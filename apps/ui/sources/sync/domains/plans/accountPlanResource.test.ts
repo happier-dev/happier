@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { createDeferred } from '@/dev/testkit';
+
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+
+import {
+    getAccountPlanEntry,
+    invalidateAccountPlan,
+    refreshAccountPlan,
+    resetAccountPlanResourceForTests,
+    retainAccountPlan,
+    retireAccountPlan,
+} from './accountPlanResource';
+
+function planFixture(overrides: Partial<AccountPlanResponseV1> = {}): AccountPlanResponseV1 {
+    return {
+        plan: null,
+        limits: {
+            sessionRetentionDays: 60,
+            subagentRetentionDays: 7,
+            toolOutputRetentionDays: null,
+            pinnedSessions: 50,
+            artifactStorageBytes: null,
+        },
+        usage: { pinnedSessions: 3, artifactStorageBytes: null },
+        supporter: { active: false, since: null, number: null, recurringSince: null },
+        supporterRing: false,
+        ...overrides,
+    };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('accountPlanResource', () => {
+    let homeNumber = 0;
+    let planReads = 0;
+    let respond: () => Response = () => new Response(JSON.stringify(planFixture()), { status: 200 });
+
+    beforeEach(async () => {
+        resetAccountPlanResourceForTests();
+        planReads = 0;
+        respond = () => new Response(JSON.stringify(planFixture()), { status: 200 });
+        setRuntimeFetch(async (input) => {
+            if (!String(input).endsWith('/v1/account/plan')) return Response.json({});
+            planReads += 1;
+            return respond();
+        });
+        await upsertAndActivateServer({ serverUrl: `http://plans-${++homeNumber}.example.test` });
+    });
+
+    afterEach(() => {
+        resetRuntimeFetch();
+    });
+
+    it('asks for the month\'s quota only while a quota reader is open, and keeps one read for both readers', async () => {
+        const urls: string[] = [];
+        const quota = { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] };
+        setRuntimeFetch(async (input) => {
+            const url = String(input);
+            if (!url.includes('/v1/account/plan')) return Response.json({});
+            urls.push(url);
+            return Response.json(url.includes('includeQuota=1') ? planFixture({ quota }) : planFixture());
+        });
+        const releasePlain = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        expect(urls).toHaveLength(1);
+        expect(urls[0]).not.toContain('includeQuota');
+
+        const releaseQuota = retainAccountPlan({ quota: true });
+        await vi.waitFor(() => expect(getAccountPlanEntry().data?.quota?.period).toBe('2026-12'));
+        expect(urls).toHaveLength(2);
+        expect(urls[1]).toContain('includeQuota=1');
+
+        // A second quota reader shares the answer; a plain reader re-reading meanwhile keeps the quota.
+        const releaseSecond = retainAccountPlan({ quota: true });
+        await refreshAccountPlan();
+        expect(urls).toHaveLength(3);
+        expect(urls[2]).toContain('includeQuota=1');
+        releaseQuota();
+        releaseSecond();
+        await refreshAccountPlan();
+        expect(urls[3]).not.toContain('includeQuota');
+        releasePlain();
+    });
+
+    it('reads once per open, shares it with a second consumer and reads nothing while nobody is mounted', async () => {
+        invalidateAccountPlan();
+        await flush();
+        expect(planReads).toBe(0);
+
+        const releaseFirst = retainAccountPlan();
+        const releaseSecond = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().data?.limits.pinnedSessions).toBe(50));
+        expect(planReads).toBe(1);
+
+        releaseFirst();
+        releaseSecond();
+        invalidateAccountPlan();
+        await flush();
+        expect(planReads).toBe(1);
+    });
+
+    it('drops a queued quota read when its last reader blurs before the lean read settles', async () => {
+        const pending = createDeferred<Response>();
+        const urls: string[] = [];
+        setRuntimeFetch(async (input) => {
+            const url = String(input);
+            if (!url.includes('/v1/account/plan')) return Response.json({});
+            urls.push(url);
+            return urls.length === 1 ? pending.promise : Response.json(planFixture());
+        });
+        const releasePlain = retainAccountPlan();
+        await vi.waitFor(() => expect(urls).toHaveLength(1));
+        const releaseQuota = retainAccountPlan({ quota: true });
+        releaseQuota();
+        pending.resolve(Response.json(planFixture()));
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        await flush();
+        expect(urls).toHaveLength(1);
+        releasePlain();
+    });
+
+    it('re-reads on a change hint while mounted and keeps the previous identity when nothing changed', async () => {
+        const release = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        const first = getAccountPlanEntry().data;
+        const firstReadAtMs = getAccountPlanEntry().readAtMs;
+
+        invalidateAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().readAtMs).not.toBe(firstReadAtMs));
+        expect(planReads).toBe(2);
+        expect(getAccountPlanEntry().data).toBe(first);
+
+        respond = () => new Response(JSON.stringify(planFixture({
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: 1, renews: true, graceEndsAt: null, overdue: false },
+        })), { status: 200 });
+        invalidateAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.id).toBe('plus'));
+        release();
+    });
+
+    it('keeps the last-known plan after a failed read and never reports a plan it did not read', async () => {
+        respond = () => new Response('nope', { status: 500 });
+        const releaseFirst = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry()).toMatchObject({ data: null, status: 'error' }));
+        releaseFirst();
+
+        respond = () => new Response(JSON.stringify(planFixture()), { status: 200 });
+        const release = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        const known = getAccountPlanEntry().data;
+        expect(known).not.toBeNull();
+
+        respond = () => new Response('nope', { status: 502 });
+        await refreshAccountPlan();
+        expect(getAccountPlanEntry()).toMatchObject({ status: 'error' });
+        expect(getAccountPlanEntry().data).toBe(known);
+        release();
+    });
+
+    it('reports an unavailable surface when the server answers 404', async () => {
+        respond = () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+        const release = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry()).toMatchObject({ data: null, status: 'unavailable' }));
+        release();
+    });
+
+    it('drops the previous Account’s plan and ignores its in-flight response on the same server', async () => {
+        const release = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+
+        const oldReadStarted = createDeferred<void>();
+        const oldReply = createDeferred<Response>();
+        setRuntimeFetch(() => {
+            oldReadStarted.resolve();
+            return oldReply.promise;
+        });
+        const oldRead = refreshAccountPlan();
+        await oldReadStarted.promise;
+        retireAccountPlan();
+        expect(getAccountPlanEntry().data).toBeNull();
+
+        setRuntimeFetch(async () => new Response(JSON.stringify(planFixture()), { status: 200 }));
+        await refreshAccountPlan();
+        oldReply.resolve(new Response(JSON.stringify(planFixture({ supporterRing: true })), { status: 200 }));
+        await oldRead;
+        expect(getAccountPlanEntry().data?.supporterRing).toBe(false);
+        release();
+    });
+});

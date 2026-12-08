@@ -1,14 +1,20 @@
 import React from 'react';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Platform } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
-import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
-import { admitInternalRouteHref, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { Text } from '@/components/ui/text/Text';
 import { useAuth } from '@/auth/context/AuthContext';
+import { useFirstRunRouteMove } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     buildApiTokenCreateResumePath,
@@ -20,6 +26,7 @@ import {
 export default function Restore() {
     const router = useRouter();
     const auth = useAuth();
+    const moveToRoute = useFirstRunRouteMove();
     const params = useLocalSearchParams<{
         returnTo?: string | string[];
         resumeCreate?: string | string[];
@@ -29,7 +36,7 @@ export default function Restore() {
         expectedAccountId?: string | string[];
     }>();
     const rawReturnTo = Array.isArray(params.returnTo) ? params.returnTo[0] : params.returnTo;
-    const returnTo = normalizeInternalReturnPath(rawReturnTo) ?? null;
+    const returnTo = admitOpaqueInternalReturnPath(rawReturnTo);
     // A token or embed create interrupted to restore encryption access resumes with its whole draft.
     const createResume = readApiTokenCreateResume(params);
     const targetServerId = String(Array.isArray(params.targetServerId)
@@ -57,34 +64,32 @@ export default function Restore() {
     const completedReturnTo = isApiTokenCreateResumeReturnPath(returnTo) && createResume && exactTarget
         ? buildApiTokenCreateResumePath(returnTo, createResume.draft, createResume.target)
         : returnTo;
+    const landAfterRestore = () => resolvePostAuthLanding({
+        replace: completedReturnTo ? router.replaceAdmitted : router.dismissTo,
+        returnTo: completedReturnTo,
+    });
 
     return (
-        <WizardModalShell
+        <AuthRouteStepFrame
+            routeBack
             testID="restore-manual-wizard"
-            stepIndex={1}
-            stepCount={3}
-            // A standalone page: Settings, token repair and the session view reach it too, so it claims no step.
-            showProgress={false}
             title={t('setupOnboarding.authSecretKeyTitle')}
             subtitle={t('setupOnboarding.authSecretKeySubtitle')}
             onBack={() => safeRouterBack({ router, fallbackHref: '/restore' })}
-            showSkip={false}
         >
             <>
                 {hasExactTargetRequest ? exactTarget ? (
                     <SecretKeyLoginForm
+                        returnTo={completedReturnTo ?? '/'}
                         target={{ ...exactTarget, ...(expectedAccountId ? { expectedAccountId } : {}),
                             requireKeyChallengeV2: Boolean(expectedAccountId) }}
                         onAuthenticated={async () => {
                             const switched = await setActiveServerAndSwitch({
                                 serverId: exactTarget.serverId,
-                                scope: 'device',
+                                scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
                                 refreshAuth: auth.refreshFromActiveServer,
                             });
-                            if (switched !== 'blocked') {
-                                if (completedReturnTo) router.replace(admitInternalRouteHref(completedReturnTo));
-                                else router.dismissTo('/');
-                            }
+                            if (switched !== 'blocked') landAfterRestore();
                         }}
                     />
                 ) : (
@@ -92,9 +97,15 @@ export default function Restore() {
                         {t('settingsAccount.nativePassword.serverUnavailable')}
                     </Text>
                 ) : (
-                    <SecretKeyLoginForm onSuccess={completedReturnTo ? () => router.replace(admitInternalRouteHref(completedReturnTo)) : undefined} />
+                    <SecretKeyLoginForm returnTo={completedReturnTo ?? '/'} onSuccess={landAfterRestore}
+                        // Signed out, the key step offers its way on when the key is gone (lab "Your recovery key").
+                        secondaryAction={auth.isAuthenticated ? undefined : {
+                            label: t('connect.lostYourKey'),
+                            testID: 'restore-open-lost-access',
+                            onPress: () => moveToRoute(() => router.push('/restore/lost-access')),
+                        }} />
                 )}
             </>
-        </WizardModalShell>
+        </AuthRouteStepFrame>
     );
 }

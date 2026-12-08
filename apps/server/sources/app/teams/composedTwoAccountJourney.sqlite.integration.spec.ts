@@ -283,6 +283,8 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
 
     it("step 5 — A creates an E2EE Session and shares it with the Team", async () => {
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: tweetnacl.box.keyPair().publicKey,
             randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -337,7 +339,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         // effective access; the key is not there yet, and that is stated.
         const listed = await post("/v2/sessions/query", state.bId, {
             v: 1, storage: "active", includeInactive: true, scope: "all_accessible",
-            attention: "any", audiences: [{ kind: "team", teamId: state.teamId }], tagIds: [],
+            attention: "any", audiences: { include: [{ kind: "team", teamId: state.teamId }], exclude: [] }, tagIds: { include: [], exclude: [] },
         });
         expect(listed.statusCode, listed.body).toBe(200);
         expect(listed.json().sessions.map((row: { id: string }) => row.id)).toEqual([state.sessionId]);
@@ -351,6 +353,8 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
 
         // A prepares B's envelope through the one envelope owner.
         const bEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: bContentKeys.publicKey,
             randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -430,7 +434,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
 
         const attention = await post("/v2/sessions/query", state.bId, {
             v: 1, storage: "active", includeInactive: true, scope: "assigned_to_me",
-            attention: "needs_my_attention", audiences: [], tagIds: [],
+            attention: "needs_my_attention", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         });
         expect(attention.statusCode, attention.body).toBe(200);
         expect(attention.json().sessions.map((row: { id: string }) => row.id)).toEqual([state.sessionId]);
@@ -447,6 +451,8 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         if (ownerKey.status !== "available" || recipientKey.status !== "available") throw new Error("Discussion recipients require current content keys");
         const discussionDataKey = tweetnacl.randomBytes(32);
         const sealKey = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'discussion',
+            suite: 'legacy',
             dataKey: discussionDataKey, recipientPublicKey, randomBytes: length => tweetnacl.randomBytes(length),
         }));
         const created = await post(DISCUSSION_HTTP_PATHS_V1.collection, state.aId, {
@@ -524,26 +530,27 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         state.boardItemRevision = created.json().itemRevision;
         state.boardLayoutRevision = created.json().layoutRevision;
 
-        // Item and placement commit together on the Session owner's tuple, and
-        // the item wrapper retains its authenticated creator while both
-        // encrypted payloads remain opaque to the server.
+        // Item and placement commit together on the Session owner's tuple;
+        // both encrypted payloads remain opaque to the server.
         const stored = await db.sessionSystemRecord.findMany({
-            where: { sessionId: state.sessionId }, select: { accountId: true, localId: true, content: true },
+            where: { sessionId: state.sessionId }, select: { id: true, accountId: true, kind: true, localId: true, content: true },
         });
         expect(stored).toHaveLength(2);
         expect(new Set(stored.map(row => row.accountId))).toEqual(new Set([state.aId]));
-        expect(stored.find(row => row.localId === BOARD_ITEM_ID)?.content).toEqual({
-            t: "session_surface_record_v1", creator: { kind: "user" }, content: itemContent,
-        });
+        expect(stored.find(row => row.localId === BOARD_ITEM_ID)?.content).toEqual(itemContent);
         expect(stored.find(row => row.localId === "layout")?.content).toEqual(layoutContent);
 
-        // B's wakeup is the surface hint, which carries no Board content.
+        // Each physical record retains an independent, content-free wake for both viewers.
         const woken = await db.accountChange.findMany({
-            where: { entityId: state.sessionId, kind: "session" }, select: { accountId: true, hint: true },
+            where: { entityId: { in: stored.map(record => `session-record:${record.id}`) }, kind: "account" }, select: { accountId: true, entityId: true, hint: true },
         });
-        const surfaceHints = woken.filter(row => (row.hint as { sessionSurfaces?: boolean } | null)?.sessionSurfaces === true);
-        expect(new Set(surfaceHints.map(row => row.accountId))).toEqual(new Set([state.aId, state.bId]));
-        expect(surfaceHints.map(row => row.hint)).toEqual(surfaceHints.map(() => ({ v: 1, sessionSurfaces: true })));
+        expect(woken).toHaveLength(4);
+        expect(new Set(woken.map(row => row.accountId))).toEqual(new Set([state.aId, state.bId]));
+        for (const change of woken) {
+            const record = stored.find(record => change.entityId === `session-record:${record.id}`)!;
+            expect(change.hint).toEqual({ v: 1, sessionRecords: { sessionId: state.sessionId,
+                address: { owner: 'host', namespace: 'surface', kind: record.kind, localId: record.localId } } });
+        }
     });
 
     it("step 12 — B refreshes through the System Record reads and both viewers converge on one shared Board", async () => {
@@ -591,7 +598,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         expect(opened.statusCode, opened.body).toBe(404);
         const listed = await post("/v2/sessions/query", state.bId, {
             v: 1, storage: "active", includeInactive: true, scope: "all_accessible",
-            attention: "any", audiences: [], tagIds: [],
+            attention: "any", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         });
         expect(listed.statusCode, listed.body).toBe(200);
         expect(listed.json().sessions).toEqual([]);

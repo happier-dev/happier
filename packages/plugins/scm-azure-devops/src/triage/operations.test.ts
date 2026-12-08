@@ -1,3 +1,8 @@
+import { createPluginTestkit, createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { AZURE_DEVOPS_PLUGIN } from '../manifest.js';
+import { activate as activateAccount } from '../accountRuntime.js';
+import { AZURE_DEVOPS_TRIAGE_ACTION_IDS } from './actions.js';
 import type {
   ConnectedAccountMetadataList,
   ConnectedAccountMaterialization,
@@ -17,6 +22,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeAzureSourceConfiguration } from './configuration.js';
+import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from './detailActions.js';
 import {
   AZURE_DEVOPS_CONNECTED_ACCOUNT_ID,
   AZURE_DEVOPS_TRIAGE_PURPOSE,
@@ -537,6 +543,56 @@ describe('Azure DevOps Triage scan', () => {
     expect(JSON.stringify(result)).not.toContain('Basic');
   });
 
+  it.each([2, 12])('reads one repository inventory per project while walking %i repositories', async (repositoryCount) => {
+    const projectIds = [PROJECT_ID, 'abcdef01-2345-4678-9abc-def012345678'];
+    const repositoriesByProject = projectIds.map((projectId) => (
+      Array.from({ length: repositoryCount }, (_unused, index) => ({
+        ...repository(`${String(index + 1).padStart(8, '0')}-2222-4333-8444-555555555555`),
+        project: { id: projectId, name: projectId },
+        isDisabled: repositoryCount === 12 && index === 0,
+      }))
+    ));
+    const recorder = createRecorder((request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('_apis/connectionData')) return { body: CONNECTION_DATA };
+      if (url.pathname.endsWith('_apis/projects')) {
+        const projectIndex = url.searchParams.has('continuationToken') ? 1 : 0;
+        return {
+          ...page([project(projectIds[projectIndex], projectIds[projectIndex])]),
+          headers: projectIndex === 0 ? { 'x-ms-continuationtoken': 'next-project' } : {},
+        };
+      }
+      const projectIndex = projectIds.findIndex((projectId) => url.pathname.includes(projectId));
+      if (url.pathname.endsWith('_apis/git/repositories')) {
+        return page([...(repositoriesByProject[projectIndex] ?? [])].reverse());
+      }
+      if (url.pathname.endsWith('/pullrequests')) return page([]);
+      throw new Error(`unexpected request: ${request.url}`);
+    });
+
+    const result = await runAzureTriageScan({
+      services: recorder.services,
+      request: { v: 1, instance: configuredInstance(), page: { kind: 'initial', limit: 64 } },
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toMatchObject({
+      kind: 'complete',
+      observations: [],
+      evidence: repositoryCount === 12
+        ? { kind: 'partial', reason: 'lane-unavailable' }
+        : { kind: 'walkFinished' },
+    });
+    for (const [projectIndex, projectId] of projectIds.entries()) {
+      const projectUrls = recorder.urls.filter((url) => url.includes(projectId));
+      expect(projectUrls.filter((url) => url.includes('_apis/git/repositories?'))).toHaveLength(1);
+      const laneUrls = projectUrls.filter((url) => url.includes('searchCriteria.'));
+      expect(laneUrls.map((url) => new URL(url).pathname.split('/').at(-2))).toEqual(
+        repositoriesByProject[projectIndex]?.filter((row) => !row.isDisabled).flatMap((row) => [row.id, row.id]),
+      );
+    }
+  });
+
   /**
    * The highest-severity currentness case this source has.
    *
@@ -572,14 +628,14 @@ describe('Azure DevOps Triage scan', () => {
     expect(recorder.urls).toHaveLength(0);
   });
 
-  it('refuses a configured base retargeted while its credential is materializing', async () => {
-    let publishedBases: readonly string[] = [BASE_URL];
-    const recorder = createRecorder(happyPath(), {
-      publishedBases: () => publishedBases,
-      onMaterialize: () => {
-        publishedBases = ['https://dev.azure.com/other-org'];
-      },
-    });
+  it('checks configured base currency once at admission rather than re-checking after materialization', async () => {
+    let listAccountCalls = 0;
+    const recorder = createRecorder(happyPath());
+    const baseListAccounts = recorder.services.connectedAccounts.listAccounts.bind(recorder.services.connectedAccounts);
+    recorder.services.connectedAccounts.listAccounts = async (...args) => {
+      listAccountCalls += 1;
+      return baseListAccounts(...args);
+    };
 
     const result = await runAzureTriageScan({
       services: recorder.services,
@@ -591,11 +647,8 @@ describe('Azure DevOps Triage scan', () => {
       signal: new AbortController().signal,
     });
 
-    expect(result.kind).toBe('failed');
-    if (result.kind !== 'failed') throw new Error('a retargeted configured base must not be read');
-    expect(result.failure.code).toBe('azure-devops/configured-base-stale');
-    expect(recorder.materializedAccounts).toEqual([accountRef('account-1')]);
-    expect(recorder.urls).toHaveLength(0);
+    expect(result.kind).toBe('complete');
+    expect(listAccountCalls).toBe(1);
   });
 
   it('does not report a configured account disconnected when a truncated listing omitted it', async () => {
@@ -667,15 +720,18 @@ describe('Azure DevOps Triage scan', () => {
   });
 
   it('keeps already-observed rows and reports partial when a later frontier read fails', async () => {
-    let repositoryReads = 0;
+    const secondProjectId = 'abcdef01-2345-4678-9abc-def012345678';
     const recorder = createRecorder((request) => {
       if (request.url.includes('_apis/connectionData')) return { body: CONNECTION_DATA };
-      if (request.url.includes('_apis/projects')) return page([project()]);
+      if (request.url.includes('_apis/projects')) {
+        return request.url.includes('continuationToken=')
+          ? page([project(secondProjectId, 'Billing')])
+          : { ...page([project()]), headers: { 'x-ms-continuationtoken': 'next-project' } };
+      }
       if (request.url.includes('_apis/git/repositories?')) {
-        repositoryReads += 1;
-        return repositoryReads === 1
-          ? page([repository()])
-          : { status: 500, body: { message: 'Server error.' } };
+        return request.url.includes(secondProjectId)
+          ? { status: 500, body: { message: 'Server error.' } }
+          : page([repository()]);
       }
       if (request.url.includes('searchCriteria.creatorId')) return page([pullRequest(17)]);
       if (request.url.includes('searchCriteria.reviewerId')) return page([]);
@@ -892,6 +948,9 @@ describe('Azure DevOps Triage scan', () => {
           pullRequest(100 + index)
         )));
       }
+      if (request.url.includes('searchCriteria.reviewerId')) {
+        return page([]);
+      }
       throw new Error(`unexpected request: ${request.url}`);
     });
 
@@ -908,7 +967,7 @@ describe('Azure DevOps Triage scan', () => {
         code: 'azure-devops/provider-overdelivery',
       },
     });
-    expect(recorder.urls.some((url) => url.includes('searchCriteria.reviewerId'))).toBe(false);
+    expect(recorder.urls.some((url) => url.includes('%24skip=30') || url.includes('$skip=30'))).toBe(false);
   });
 
   it('refuses a continuation replayed against another configured base before provider reads', async () => {
@@ -1162,6 +1221,28 @@ describe('Azure DevOps Triage scan', () => {
     const omitted = result.evidence.kind === 'partial' ? result.evidence.omittedItemCount ?? 0 : 0;
     expect(omitted).toBe(4);
     expect(result.observations.length + omitted).toBeLessThanOrEqual(limit);
+  });
+
+  it('keeps every valid sibling when a provider page contains independently malformed pull requests', async () => {
+    const recorder = createRecorder((request) => {
+      if (request.url.includes('_apis/connectionData')) return { body: CONNECTION_DATA };
+      if (request.url.includes('_apis/projects')) return page([project()]);
+      if (request.url.includes('_apis/git/repositories?')) return page([repository()]);
+      if (request.url.includes('searchCriteria.creatorId')) return page([
+        pullRequest(701), { pullRequestId: null, repository: { id: REPOSITORY_ID } },
+        pullRequest(702), pullRequest(703, { repository: { id: null } }),
+      ]);
+      if (request.url.includes('searchCriteria.reviewerId')) return page([]);
+      throw new Error(`unexpected request: ${request.url}`);
+    });
+    const result = TriageScanResultV1Schema.parse(await runAzureTriageScan({
+      services: recorder.services,
+      request: { v: 1, instance: configuredInstance(), page: { kind: 'initial', limit: 4 } },
+      signal: new AbortController().signal,
+    }));
+    if (result.kind === 'failed') throw new Error(`unexpected failure: ${result.failure.code}`);
+    expect(result.observations.map(row => row.localRef.entryId)).toEqual(['701', '702']);
+    expect(result.evidence).toMatchObject({ kind: 'partial', omittedItemCount: 2 });
   });
 
   it('attributes an undecodable repository row as partial health without charging the entry omission count', async () => {
@@ -1449,8 +1530,7 @@ describe('Azure DevOps Triage get', () => {
     expect(TriageGetResultV1Schema.parse(present.result)).toEqual(present.result);
     expect(present.result.kind).toBe('present');
     expect(present.result.localRef).toEqual({ ...localRef, collisionScope: scopeFor() });
-    // The opaque locator is this source's only endpoint route. The immutable collision scope is
-    // checked against the provider response, but it is never unpacked into a REST path.
+    // A supplied locator selects the project/repository route.
     expect(present.recorder.urls.join('\n')).toContain(
       '/Payments/_apis/git/repositories/checkout/pullrequests/17?',
     );
@@ -1516,7 +1596,7 @@ describe('Azure DevOps Triage get', () => {
     expect(result.failure.class).toBe('unsupportedContract');
   });
 
-  it('fails a first read with no locator instead of reconstructing an endpoint from identity', async () => {
+  it('refuses a malformed supplied locator before contacting the provider', async () => {
     const recorder = createRecorder(pullRequestRoute({ body: pullRequest(17) }));
     const result = await runAzureTriageGet({
       services: recorder.services,
@@ -1524,16 +1604,29 @@ describe('Azure DevOps Triage get', () => {
         v: 1,
         instance: configuredInstance(),
         localRef: { ...localRef, collisionScope: scopeFor() },
+        lastKnownLocator: { v: 1, routingToken: 'malformed' },
       },
       signal: new AbortController().signal,
     });
 
-    expect(result.kind).toBe('unresolved');
+    expect(result).toMatchObject({
+      kind: 'unresolved',
+      failure: { code: 'azure-devops/pull-request-route-unavailable' },
+    });
     expect(recorder.urls).toHaveLength(0);
   });
 });
 
 describe('Azure DevOps review-workspace preparation', () => {
+  it('retains typed HTTP refusal at the source result', async () => {
+    const failure = new PluginError({ code: 'plugin_http_origin_denied', details: { requestId: 'request-azure-http' } });
+    const recorder = createRecorder(() => { throw failure; });
+    const result = TriagePrepareReviewWorkspaceResultV1Schema.parse(await runAzureTriagePrepareReviewWorkspace({
+      services: workspaceServices(recorder, vi.fn()), request: input(), signal: new AbortController().signal,
+    }));
+    expect(result).toMatchObject({ kind: 'unavailable', reason: 'account', failure: { code: failure.code, requestId: 'request-azure-http' } });
+  });
+
   function scopeFor(base = BASE_URL): string {
     const origin = configuredOrigin(base);
     return `azure-devops:${Buffer.from(origin.baseUrl, 'utf8').toString('base64url')}:${REPOSITORY_ID}`;
@@ -1575,6 +1668,59 @@ describe('Azure DevOps review-workspace preparation', () => {
       actions: { execute } as unknown as ActionsService,
     };
   }
+
+  it.each(['prepare', 'verify'] as const)('retains structured SCM refusal through %s result', async (operation) => {
+    const recorder = createRecorder(() => ({ body: pullRequest(17, {
+      sourceRefName: 'refs/heads/feature',
+      sourceRepository: { id: REPOSITORY_ID, remoteUrl: 'https://dev.azure.com/acme/Payments/_git/checkout' },
+      lastMergeSourceCommit: { commitId: 'b3f1c0a9d2e4789012345678901234567890abcd' },
+      lastMergeTargetCommit: { commitId: 'a1b2c3d4e5f6789012345678901234567890abcd' },
+    }) }));
+    const execute = vi.fn(async () => ({
+      success: false as const,
+      errorCode: 'REMOTE_AUTH_REQUIRED' as const,
+      error: 'private provider context',
+      failureCause: { phase: 'scm.hosting_provider', errorClass: 'Error' as const, errorCode: 'credential_scope_denied', httpStatus: null },
+    }));
+    const services = workspaceServices(recorder, execute);
+    const signal = new AbortController().signal;
+    const result = operation === 'prepare'
+      ? TriagePrepareReviewWorkspaceResultV1Schema.parse(await runAzureTriagePrepareReviewWorkspace({ services, request: input(), signal }))
+      : TriageVerifyReviewWorkspaceResultV1Schema.parse(await runAzureTriageVerifyReviewWorkspace({
+        services, request: { ...input(), prepared: { repositoryPath: '/selected/workspace/review', pullRequest: { number: 17 } } }, signal,
+      }));
+    expect(result).toEqual({ kind: 'unavailable', reason: 'scmResolver', failure: { class: 'unknown', code: 'credential_scope_denied' } });
+  });
+
+  it.each(['prepare', 'verify'] as const)('retains configured-account refusal through %s result', async (operation) => {
+    const failure = new PluginError({
+      code: 'plugin_account_refused',
+      message: 'private credential context',
+      retryable: false,
+      details: { requestId: 'request-azure-workspace' },
+    });
+    const recorder = createRecorder(() => { throw new Error('authorization must fail before HTTP'); }, {
+      onMaterialize: () => { throw failure; },
+    });
+    const execute = vi.fn();
+    const services = workspaceServices(recorder, execute);
+    const signal = new AbortController().signal;
+    const result = operation === 'prepare'
+      ? TriagePrepareReviewWorkspaceResultV1Schema.parse(await runAzureTriagePrepareReviewWorkspace({ services, request: input(), signal }))
+      : TriageVerifyReviewWorkspaceResultV1Schema.parse(await runAzureTriageVerifyReviewWorkspace({
+        services,
+        request: { ...input(), prepared: { repositoryPath: '/selected/workspace/review', pullRequest: { number: 17 } } },
+        signal,
+      }));
+
+    expect(result).toMatchObject({
+      kind: 'unavailable',
+      reason: 'account',
+      failure: { code: 'plugin_account_refused', requestId: 'request-azure-workspace' },
+    });
+    expect(recorder.urls).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it('reauthorizes and rereads the exact PR before materializing its fork source tip', async () => {
     const recorder = createRecorder((request) => {
@@ -1646,6 +1792,31 @@ describe('Azure DevOps review-workspace preparation', () => {
       },
       { signal },
     );
+  });
+
+  it('preserves a typed host refusal from canonical SCM preparation', async () => {
+    const recorder = createRecorder(() => ({
+      body: pullRequest(17, {
+        sourceRepository: {
+          id: REPOSITORY_ID,
+          remoteUrl: 'https://dev.azure.com/acme/Payments/_git/checkout',
+        },
+        lastMergeSourceCommit: { commitId: 'b3f1c0a9d2e4789012345678901234567890abcd' },
+        lastMergeTargetCommit: { commitId: 'a1b2c3d4e5f6789012345678901234567890abcd' },
+      }),
+    }));
+    const refusal = new PluginError({
+      code: 'credential_scope_denied',
+      details: { requestId: 'review-workspace-host-request', scope: 'scm' },
+      remediation: { kind: 'openSettings', path: 'connected-accounts' },
+    });
+    const execute = vi.fn(async () => { throw refusal; });
+
+    await expect(runAzureTriagePrepareReviewWorkspace({
+      services: workspaceServices(recorder, execute),
+      request: input(),
+      signal: new AbortController().signal,
+    })).rejects.toBe(refusal);
   });
 
   it('fails closed when preparation receives the read-only verification success arm', async () => {
@@ -1823,7 +1994,7 @@ describe('Azure DevOps review-workspace preparation', () => {
       services: workspaceServices(recorder, execute),
       request: input(),
       signal: new AbortController().signal,
-    })).resolves.toEqual({ kind: 'workspaceMismatch' });
+    })).resolves.toEqual({ kind: 'workspaceMismatch', failure: { class: 'unknown', code: 'REMOTE_NOT_FOUND' } });
   });
 
   it('requires an explicit selected workspace without provider or local work', async () => {
@@ -1883,8 +2054,8 @@ describe('Azure DevOps final review-workspace verification', () => {
   function providerRow(overrides: Record<string, unknown> = {}) {
     return pullRequest(17, {
       sourceRefName: 'refs/heads/feature',
-      sourceRepository: {
-        id: REPOSITORY_ID,
+      repository: {
+        ...repository(),
         remoteUrl: 'https://dev.azure.com/acme/Payments/_git/checkout',
       },
       lastMergeSourceCommit: { commitId: 'b3f1c0a9d2e4789012345678901234567890abcd' },
@@ -1893,7 +2064,7 @@ describe('Azure DevOps final review-workspace verification', () => {
     });
   }
 
-  it('rereads the exact PR and asks the canonical SCM owner to verify the prepared local HEAD', async () => {
+  it.each([false, true])('verifies the local HEAD for a same-repository Azure PR (accepted checkout: %s)', async (acceptedCheckout) => {
     const recorder = createRecorder((request) => {
       if (!request.url.includes('/pullrequests/17?')) throw new Error(`unexpected request: ${request.url}`);
       return { body: providerRow() };
@@ -1909,7 +2080,10 @@ describe('Azure DevOps final review-workspace verification', () => {
 
     const result = await runAzureTriageVerifyReviewWorkspace({
       services: { ...recorder.services, actions: { execute } as unknown as ActionsService },
-      request: input(),
+      request: input(acceptedCheckout ? { prepared: {
+        kind: 'acceptedCheckout',
+        repositoryPath: '/selected/workspace/.happier/worktrees/feature',
+      } } : {}),
       signal,
     });
 
@@ -1937,6 +2111,21 @@ describe('Azure DevOps final review-workspace verification', () => {
       { signal },
     );
   });
+
+  it.each([null, { name: 'refs/heads/feature' }])(
+    'refuses unresolved fork source data (%j) before local SCM',
+    async (forkSource) => {
+      const recorder = createRecorder(() => ({ body: providerRow({ forkSource }) }));
+      const execute = vi.fn();
+
+      await expect(runAzureTriageVerifyReviewWorkspace({
+        services: { ...recorder.services, actions: { execute } as unknown as ActionsService },
+        request: input(),
+        signal: new AbortController().signal,
+      })).resolves.toEqual({ kind: 'refused', reason: 'pullRequestMoved' });
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses a changed provider revision before touching local SCM', async () => {
     const recorder = createRecorder(() => ({
@@ -2018,9 +2207,25 @@ describe('Azure DevOps final review-workspace verification', () => {
       services: { ...recorder.services, actions: { execute } as unknown as ActionsService },
       request: input(),
       signal: new AbortController().signal,
-    })).resolves.toEqual({ kind: 'unavailable', reason: 'scmResolver' });
+    })).resolves.toEqual({ kind: 'unavailable', reason: 'scmResolver', failure: { class: 'unknown', code: 'FEATURE_UNSUPPORTED' } });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(recorder.urls.filter((url) => url.includes('/pullrequests/17?'))).toHaveLength(1);
+  });
+
+  it('preserves a typed host refusal from canonical SCM verification', async () => {
+    const recorder = createRecorder(() => ({ body: providerRow() }));
+    const refusal = new PluginError({
+      code: 'credential_scope_denied',
+      details: { requestId: 'review-workspace-host-request', scope: 'scm' },
+      remediation: { kind: 'openSettings', path: 'connected-accounts' },
+    });
+    const execute = vi.fn(async () => { throw refusal; });
+
+    await expect(runAzureTriageVerifyReviewWorkspace({
+      services: { ...recorder.services, actions: { execute } as unknown as ActionsService },
+      request: input(),
+      signal: new AbortController().signal,
+    })).rejects.toBe(refusal);
   });
 
   it('maps a non-cancellation SCM transport rejection to typed unavailability', async () => {
@@ -2052,5 +2257,182 @@ describe('Azure DevOps final review-workspace verification', () => {
       signal: controller.signal,
     })).rejects.toBe(aborted);
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+function createAzureSourceActionTestkit(recorder: Recorder) {
+  return createPluginTestkit({ manifest: AZURE_DEVOPS_PLUGIN.manifest,
+    module: { activate: AZURE_DEVOPS_PLUGIN.activate, activateAccount }, services: {
+      connectedAccounts: recorder.services.connectedAccounts,
+      http: createPluginHttpFixture({ async request(input, options) {
+        expect(input.method).toBe('GET');
+        const signal = options?.signal;
+        if (signal === undefined) throw new Error('Source HTTP must carry its invocation signal');
+        const response = await recorder.services.transport({ url: input.url, method: 'GET',
+          headers: input.headers ?? {}, signal });
+        return { status: response.status, headers: response.headers, body: new TextEncoder().encode(response.bodyText) };
+      } }),
+    },
+  });
+}
+
+it('scans through Account registration and selected credentials over HTTP without a Machine', async () => {
+  const recorder = createRecorder(happyPath());
+  const kit = await createAzureSourceActionTestkit(recorder);
+  try {
+    expect(await kit.invokeAction(AZURE_DEVOPS_TRIAGE_ACTION_IDS.scan, {
+      v: 1, instance: configuredInstance(), page: { kind: 'initial', limit: 20 },
+    })).toMatchObject({ observations: [{ kind: 'present', snapshot: { title: expect.any(String) } }] });
+    expect(recorder.materializedAccounts).toEqual([accountRef('account-1')]);
+    expect(recorder.urls.some(url => url.includes('_apis/connectionData'))).toBe(true);
+    expect(recorder.urls).toHaveLength(4);
+    expect(recorder.urls.filter(url => url.includes('searchCriteria.creatorId'))).toHaveLength(1);
+    expect(recorder.urls.filter(url => url.includes('searchCriteria.reviewerId'))).toHaveLength(0);
+  } finally { await kit.dispose(); }
+});
+
+describe('Azure pull request opened from an identity-only link', () => {
+  const instance = configuredInstance({
+    localInstanceKey: SERVER_BASE_URL,
+    configuration: encodeAzureSourceConfiguration(configuredOrigin(SERVER_BASE_URL)),
+  });
+  // The deployed deep link carries a collection-scoped repository GUID and PR number.
+  const localRef = {
+    kindId: 'pull-request',
+    collisionScope: `azure-devops:${Buffer.from(SERVER_BASE_URL).toString('base64url')}:${REPOSITORY_ID}`,
+    entryId: '22',
+  };
+  const input = { v: 1 as const, instance, localRef };
+  const requestId = 'cold-azure-source-get-request';
+  const identityPath = `/tfs/DefaultCollection/_apis/git/repositories/${REPOSITORY_ID}/pullrequests/22`;
+  const retainedPath = '/tfs/DefaultCollection/Payments/_apis/git/repositories/checkout/pullrequests/22';
+
+  it('reads PR status and reviewer evidence and supplies the route for checks without a list read', async () => {
+    const body = pullRequest(22, {
+      reviewers: [{ id: VIEWER_ID, displayName: 'Ada', vote: 10, isRequired: true }],
+    });
+    const recorder = createRecorder((request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/connectionData')) return { body: CONNECTION_DATA };
+      if (path === identityPath || path === retainedPath) return { body };
+      if (path.endsWith('/pullRequests/22/statuses')) {
+        return { body: { value: [{ id: 4, state: 'succeeded', context: { genre: 'ci', name: 'gate' } }] } };
+      }
+      if (path.endsWith('/Payments/_apis/policy/evaluations')) return { body: { value: [] } };
+      throw new Error(`Unexpected Azure request path: ${path}`);
+    });
+    const kit = await createAzureSourceActionTestkit(recorder);
+    try {
+      const result = TriageGetResultV1Schema.parse(await kit.invokeAction(AZURE_DEVOPS_TRIAGE_ACTION_IDS.get, input));
+      expect(result).toMatchObject({
+        kind: 'present', localRef,
+        snapshot: {
+          state: { presentation: 'active' },
+          facts: expect.arrayContaining([
+            expect.objectContaining({ id: 'azure-devops/merge-status' }),
+            expect.objectContaining({ id: 'azure-devops/reviewer-vote' }),
+          ]),
+        },
+      });
+      if (result.kind !== 'present') throw new Error('Expected an authoritative pull request');
+      expect(recorder.urls.map((url) => new URL(url).pathname)).toEqual([
+        '/tfs/DefaultCollection/_apis/connectionData', identityPath,
+      ]);
+      const routingToken = result.locator.routingToken;
+      if (routingToken === undefined) throw new Error('Expected a source-minted detail route');
+      expect(await kit.invokeAction(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies, {
+        v: 1, instance, localRef, routingToken,
+      })).toMatchObject({ kind: 'policies', statuses: [{ state: 'succeeded', contextName: 'ci/gate' }] });
+    } finally {
+      await kit.dispose();
+    }
+  });
+
+  it.each([
+    ['an unknown or hidden PR', { status: 404, body: {} }, 'azure-devops/not-found-or-forbidden'],
+    ['a different repository', { body: pullRequest(22, { repository: repository(FORK_REPOSITORY_ID) }) }, 'azure-devops/malformed-pull-request'],
+  ] as const)('returns a typed and correlated refusal for %s', async (_name, response, code) => {
+    const recorder = createRecorder((request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/connectionData')) return { body: CONNECTION_DATA };
+      if (path === identityPath) return response;
+      throw new Error(`Unexpected Azure request path: ${path}`);
+    });
+    const kit = await createAzureSourceActionTestkit(recorder);
+    try {
+      const result = TriageGetResultV1Schema.parse(await kit.invokeAction(
+        AZURE_DEVOPS_TRIAGE_ACTION_IDS.get, input, { requestId },
+      ));
+      expect(result).toMatchObject({ kind: 'unresolved', localRef, failure: { code, requestId } });
+    } finally {
+      await kit.dispose();
+    }
+  });
+
+  it('overlaps connectionData and pull request reread in runAzureTriageGet after authorizing once', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const baseRecorder = createRecorder((request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/connectionData')) return { body: CONNECTION_DATA };
+      if (path === identityPath || path === retainedPath) return { body: pullRequest(22) };
+      throw new Error(`Unexpected Azure request path: ${path}`);
+    });
+    const baseTransport = baseRecorder.services.transport;
+    const services: AzureTriageReadServices = {
+      ...baseRecorder.services,
+      async transport(request) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return baseTransport(request);
+      },
+    };
+    const result = await runAzureTriageGet({
+      services,
+      request: input,
+      signal: new AbortController().signal,
+    });
+    expect(result.kind).toBe('present');
+    expect(maxInFlight).toBe(2);
+    expect(baseRecorder.materializedAccounts).toHaveLength(1);
+  });
+
+  it('overlaps authored and reviewer pull request lanes in walkAzureScan when both fit the remaining budget', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const baseRecorder = createRecorder(happyPath({
+      authored: [pullRequest(17)],
+      reviewer: [pullRequest(18)],
+    }));
+    const baseTransport = baseRecorder.services.transport;
+    const services: AzureTriageReadServices = {
+      ...baseRecorder.services,
+      async transport(request) {
+        const isLane = request.url.includes('searchCriteria.creatorId') || request.url.includes('searchCriteria.reviewerId');
+        if (isLane) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight -= 1;
+        }
+        return baseTransport(request);
+      },
+    };
+    const result = await runAzureTriageScan({
+      services,
+      request: {
+        v: 1,
+        instance: configuredInstance(),
+        page: { kind: 'initial', limit: 64 },
+      },
+      signal: new AbortController().signal,
+    });
+    expect(result.kind).toBe('complete');
+    if (result.kind !== 'complete') return;
+    expect(maxInFlight).toBe(2);
+    expect(result.observations.map((o) => o.localRef.entryId)).toEqual(['17', '18']);
   });
 });

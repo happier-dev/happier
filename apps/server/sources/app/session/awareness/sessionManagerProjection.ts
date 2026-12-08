@@ -1,11 +1,12 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from '@prisma/client';
-import { readCurrentSessionIdsInTx } from '@/app/session/access/sessionReadAdmission';
 import { isProjectedSessionStalledV1, projectSessionAwarenessRuntimeV1, resolveSessionAwarenessLifecycleV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
-import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { projectSessionAwarenessOperationalV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
+import { parseSessionRuntimeActivityProjectionFields, SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { isSessionAwarenessTurnFinishedV1, projectSessionAwarenessOperationalV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { readSessionAwarenessWorkStatusV1, readSessionAwarenessPresentationRankV1, type SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { type SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { resolveInboxItemAttentionV1, resolveSessionInboxAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { resolveFollowDeliveryV1, resolveInboxItemAttentionV1, resolveSessionInboxAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { isFollowDeliveryMutedV1, readPersistedFollowDeliveryMutesV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -25,6 +26,7 @@ import { readAccountFollowRuleReceiverCountsInTx } from '@/app/session/follow/ac
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { createSessionPersonalAttentionProjectionSelect, loadSessionLatestFailureSequencesInTx, projectSessionViewerAttention } from '@/app/session/personal/projection';
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
+import { readStoredPolicy } from '@/app/session/follow/storedSessionFollowPolicy';
 
 /** Content-free turn-end review barrier; FIN owns the run lifecycle and terminal vocabulary. */
 export async function readSessionPendingReviewRunCountsInTx(tx: Tx, sessionIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
@@ -43,6 +45,7 @@ const REPORT_SESSION_SELECT = {
     id: true,
     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
     archivedAt: true,
+    latestTurnId: true,
     latestTurnStatus: true,
     latestTurnStatusObservedAt: true,
     latestReadyEventSeq: true,
@@ -54,9 +57,11 @@ const REPORT_SESSION_SELECT = {
     thinkingAt: true,
     runtimeActivityState: true,
     runtimeActivityActiveCount: true,
+    runtimeActivityScheduledWake: true,
     runtimeActivityObservedAt: true,
     runtimeActivityRevision: true,
     pendingPermissionRequestCount: true,
+    pendingSharedActionConfirmationCount: true,
     pendingUserActionRequestCount: true,
     pendingRequestObservedAt: true,
     pendingCount: true,
@@ -69,10 +74,20 @@ function createReportSessionSelect(accountId: string) {
 
 type ReportSessionRow = Prisma.SessionGetPayload<{ select: ReturnType<typeof createReportSessionSelect> }>;
 
-function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
-    accountId: string; nowMs: number; latestFailureSeq: number | null; qualifiedTeamIds?: ReadonlySet<string>;
-}>) {
-    const { nowMs } = input;
+type ReportOperationalRow = Prisma.SessionGetPayload<{ select: typeof REPORT_SESSION_SELECT }>;
+
+export const SESSION_FINISHED_TURN_SELECT = { ...REPORT_SESSION_SELECT, deliveryMutes: true } as const;
+type FinishedTurnRow = Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>;
+const FINISHED_TURN_WORKER_SELECT = {
+    destinationSessionId: true,
+    sourceSession: { select: { ...REPORT_SESSION_SELECT, originKind: true } },
+    deliveredTurnId: true,
+    deliveredTurnStatus: true,
+    policyJson: true,
+} as const satisfies Prisma.SessionFollowEdgeSelect;
+type FinishedTurnWorker = Prisma.SessionFollowEdgeGetPayload<{ select: typeof FINISHED_TURN_WORKER_SELECT }>;
+
+function projectReportOperational(row: ReportOperationalRow, nowMs: number, managedWorkingCount = 0) {
     const liveFacts = hasSessionTranscriptPublicationLiveFacts(row);
     const lifecycle = {
         archivedAtMs: row.archivedAt?.getTime() ?? null,
@@ -85,6 +100,7 @@ function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
     const parsedActivity = liveFacts ? parseSessionRuntimeActivityProjectionFields({
         runtimeActivityState: row.runtimeActivityState,
         runtimeActivityActiveCount: row.runtimeActivityActiveCount,
+        ...(row.runtimeActivityScheduledWake != null ? { runtimeActivityScheduledWake: row.runtimeActivityScheduledWake } : {}),
         runtimeActivityObservedAt: readLatestTurnStatusObservedAt(row.runtimeActivityObservedAt),
         runtimeActivityRevision: readLatestTurnStatusObservedAt(row.runtimeActivityRevision),
     }) : null;
@@ -92,6 +108,7 @@ function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
     const runtime = projectSessionAwarenessRuntimeV1({
         nowMs,
         lifecycle,
+        managedWorkingCount,
         runtime: {
             presence: 'unknown',
             active: liveFacts && row.active,
@@ -100,6 +117,7 @@ function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
             thinkingAtMs: liveFacts ? row.thinkingAt?.getTime() ?? null : null,
             activityState: activity?.state ?? null,
             activityActiveCount: activity?.activeCount ?? null,
+            scheduledWake: activity?.scheduledWake,
         },
         pending: liveFacts ? {
             hasPendingPermissionRequests: row.pendingPermissionRequestCount + row.pendingSharedActionConfirmationCount > 0,
@@ -109,31 +127,123 @@ function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
             blockedInputCount: row.pendingBlockedCount,
         } : {},
     });
+    const operational = projectSessionAwarenessOperationalV1({ runtime, lifecycle });
+    const stalled = liveFacts && !runtime.archived
+        && isProjectedSessionStalledV1({ active: row.active, latestTurnStatus: lifecycle.latestTurnStatus });
+    return { lifecycle, runtime, operational, liveFacts, stalled };
+}
+
+function projectReportWorkStatus(row: ReportSessionRow, input: Readonly<{
+    accountId: string; nowMs: number; latestFailureSeq: number | null; qualifiedTeamIds?: ReadonlySet<string>;
+}>) {
+    const { lifecycle, runtime, operational, liveFacts, stalled } = projectReportOperational(row, input.nowMs);
     const attention = projectSessionViewerAttention({ row, latestFailureSeq: input.latestFailureSeq,
         viewerAccountId: input.accountId, discussion: QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
-        qualifiedTeamIds: input.qualifiedTeamIds, now: nowMs });
+        qualifiedTeamIds: input.qualifiedTeamIds, now: input.nowMs });
+    const finished = isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, operational);
     const status = readSessionAwarenessWorkStatusV1({ awareness: {
         runtime: runtime.runtime,
         freshness: runtime.freshness,
-        lifecycle: resolveSessionAwarenessLifecycleV1(lifecycle, false),
-        operational: projectSessionAwarenessOperationalV1({ runtime, lifecycle }),
+        lifecycle: resolveSessionAwarenessLifecycleV1(lifecycle, false, runtime.scheduledWakeOutcome),
+        operational,
+        scheduledWakeOutcome: runtime.scheduledWakeOutcome,
         viewer: { attention },
     } });
     const inboxAttention = resolveSessionInboxAttentionV1({ personalAttention: attention,
         hasBlockedPendingDelivery: liveFacts && row.pendingBlockedCount > 0,
-        working: status.bucket === 'working', ready: lifecycle.latestTurnStatus === 'completed' });
+        working: status.bucket === 'working', ready: finished });
     return {
         // Public runtime/lifecycle facts share Work's Protocol precedence. Content availability
         // remains a client verdict; no encryption/readability assertion is made by this count.
         status,
-        finished: lifecycle.latestTurnStatus === 'completed',
+        finished,
         needsYou: inboxAttention.section !== null && inboxAttention.type !== null && resolveInboxItemAttentionV1(inboxAttention.type).interrupt,
         // The existing presence publisher/timeout owns Session.active; only its own turn can stall it.
-        stalled: liveFacts && !runtime.archived && isProjectedSessionStalledV1({ active: row.active, latestTurnStatus: lifecycle.latestTurnStatus }),
+        stalled,
     };
 }
 
-export type SessionManagerContribution = Readonly<{
+/**
+ * This is a source-side decision. A managed report can hold its manager's work
+ * independently of any particular notification recipient's transcript access.
+ */
+export async function readSessionFinishedTurnInTx(
+    tx: Tx,
+    session: FinishedTurnRow,
+    nowMs: number,
+    options?: Readonly<{ recoverFromSnapshot: true }>,
+) {
+    return (await readSessionFinishedTurnsInTx(tx, [session], nowMs, options)).get(session.id) ?? null;
+}
+
+export async function readSessionFinishedTurnsInTx(
+    tx: Tx,
+    sessions: readonly FinishedTurnRow[],
+    nowMs: number,
+    options?: Readonly<{ recoverFromSnapshot: true }>,
+) {
+    const recovering = options?.recoverFromSnapshot === true;
+    const finished = new Map<string, string | null>(sessions.map(session => [session.id, null]));
+    const candidates = sessions.filter(session => {
+        // A read can show an expired wake as idle without authorizing delivery.
+        if (!session.latestTurnId || (recovering && (!session.active || session.runtimeActivityScheduledWake !== null))) return false;
+        const primary = projectReportOperational(session, nowMs);
+        return isSessionAwarenessTurnFinishedV1(primary.lifecycle.latestTurnStatus, primary.operational);
+    });
+    if (candidates.length === 0) return finished;
+    const workers = await tx.sessionFollowEdge.findMany({
+        where: { relation: 'manager', destinationSessionId: { in: candidates.map(session => session.id) } },
+        select: FINISHED_TURN_WORKER_SELECT,
+    });
+    const workersByManager = new Map<string, typeof workers>();
+    for (const edge of workers) {
+        const reports = workersByManager.get(edge.destinationSessionId) ?? [];
+        reports.push(edge);
+        workersByManager.set(edge.destinationSessionId, reports);
+    }
+    for (const session of candidates) {
+        finished.set(session.id, projectFinishedTurn(session, workersByManager.get(session.id) ?? [], nowMs, recovering));
+    }
+    return finished;
+}
+
+function projectFinishedTurn(
+    session: FinishedTurnRow,
+    workers: readonly FinishedTurnWorker[],
+    nowMs: number,
+    recovering: boolean,
+) {
+    const awaitingReports: string[] = [];
+    const managedWorkingCount = workers.filter(edge => {
+        const worker = edge.sourceSession;
+        if (!worker) return false;
+        if (recovering && worker.active && worker.runtimeActivityScheduledWake !== null
+            && !SessionRuntimeScheduledWakeSchema.safeParse(worker.runtimeActivityScheduledWake).data?.outcome) return true;
+        const projected = projectReportOperational(worker, nowMs);
+        if (!projected.stalled && (projected.runtime.working || projected.runtime.backgroundActive)) return true;
+        if (session.active && worker.originKind === 'session'
+            && isSessionAwarenessTurnFinishedV1(projected.lifecycle.latestTurnStatus, projected.operational)
+            && (edge.deliveredTurnId !== worker.latestTurnId || edge.deliveredTurnStatus !== 'completed')) {
+            const policy = readStoredPolicy(edge.policyJson);
+            if (policy && resolveFollowDeliveryV1({ policies: [policy], ownWorker: true, event: { kind: 'finished' } }).session.wake) {
+                awaitingReports.push(worker.id);
+            }
+        }
+        return false;
+    }).length;
+    // A delegated report already selected to wake the lead belongs to its
+    // outstanding work until the existing Follow frontier accepts that Turn.
+    if (awaitingReports.length > 0) {
+        const scopes = readPersistedFollowDeliveryMutesV1(session.deliveryMutes);
+        if (scopes && awaitingReports.some(id => !isFollowDeliveryMutedV1(scopes, {
+            senderSessionId: id, source: { kind: 'session', sessionId: id },
+        }))) return null;
+    }
+    const { lifecycle, operational } = projectReportOperational(session, nowMs, managedWorkingCount);
+    return isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, operational) ? session.latestTurnId : null;
+}
+
+type SessionManagerContribution = Readonly<{
     sessionId: string; managerSessionId: string; working: boolean; needsYou: boolean; stalled: boolean; archived: boolean;
     finished: boolean; attentionPrimary: SessionAwarenessPresentationStateV1;
 }>;
@@ -172,19 +282,6 @@ function projectCapturedReports<T extends SessionManagerProjectionRow>(sessions:
     });
 }
 
-/** Redact revoked endpoints without refreshing captured operational facts. */
-export async function readmitCapturedSessionManagerReferencesInTx<T extends Pick<V2SessionRecord,
-    'id' | 'manager' | 'managedSessions'>>(tx: Tx, input: Readonly<{
-    accountId: string; authentication: SessionAccessAuthentication;
-    accessMode: 'legacy_owner_or_direct' | 'effective_access_v1'; sessions: readonly T[];
-    contributions: readonly SessionManagerContribution[];
-}>): Promise<T[]> {
-    const relatedIds = [...new Set(input.contributions.flatMap(row => [row.sessionId, row.managerSessionId]))];
-    const current = await readCurrentSessionIdsInTx(tx, { ...input, sessionIds: relatedIds });
-    return projectCapturedReports(input.sessions, input.contributions.filter(row =>
-        current.has(row.sessionId) && current.has(row.managerSessionId)));
-}
-
 /** One batch acquires authorized relation facts for every returned list/detail row. */
 export async function projectSessionManagerForRowsInTx<T extends SessionManagerProjectionRow>(tx: Tx, input: Readonly<{
     accountId: string;
@@ -193,7 +290,6 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
     accessMode: 'legacy_owner_or_direct' | 'effective_access_v1';
     collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot;
     nowMs: number;
-    captureContributions?: (contributions: readonly SessionManagerContribution[]) => void;
     /** One containing listing snapshot may reuse its already admitted private membership read. */
     ruleReceiverCounts?: ReadonlyMap<string, number> | null;
 }>) {
@@ -218,8 +314,8 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
             })).where;
         related = await tx.session.findMany({
             where: { AND: [accessWhere, { id: { in: relatedIds } }] },
-            select: createReportSessionSelect(input.accountId),
-        });
+            select: withSessionContentSelect(createReportSessionSelect(input.accountId)),
+        }).then(decodeSessionStoredContent);
     }
     const readable = new Map(related.filter((row) => row.accountId === input.accountId || isSessionTranscriptShareable(row))
         .map((row) => [row.id, row]));
@@ -237,7 +333,6 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
         contributions.push({ sessionId: edge.sourceSessionId, managerSessionId: edge.destinationSessionId, working: status.bucket === 'working' && !stalled,
             needsYou, stalled, finished, attentionPrimary: status.state, archived: child.archivedAt != null });
     }
-    input.captureContributions?.(contributions);
     return projectCapturedReports(input.sessions.map(session => {
         const projected = { ...session, pendingReviewRuns: pendingReviewRuns.get(session.id) ?? 0 };
         delete projected.receivedRuleCount;

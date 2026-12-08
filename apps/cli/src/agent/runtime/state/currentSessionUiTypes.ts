@@ -45,6 +45,7 @@ export type HostSessionInteractionResult = InteractionTransientResultV1;
  * caller attribution; the Native Agent adapter passes it to that same owner.
  */
 export type HostSessionInteractionOptions = Readonly<{
+    buildNativeChoices?: import('@happier-dev/agents').SessionPermissionChoicesProducerV1;
     signal?: AbortSignal;
     requester?: InteractionTransientRequesterV1;
     permissionContext?: Readonly<{
@@ -56,6 +57,7 @@ export type HostSessionInteractionOptions = Readonly<{
         /** Immutable authority carried from the exact admitted input, if any. */
         causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null;
         callerPermissionMode?: string | null;
+        requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
     }>;
 }>;
 

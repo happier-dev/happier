@@ -5,15 +5,18 @@ import {
   createProviderBindingSecurityFingerprintV1,
   createProviderCatalogFingerprintV1,
   createProviderConnectionSecurityFingerprintV1,
+  createProviderConnectionSecurityFingerprintV2,
   createProviderCredentialDestinationFingerprintV1,
   createProviderEndpointFingerprintV1,
   createProviderEndpointSetFingerprintV1,
+  createProviderEndpointSetFingerprintV2,
   createProviderMachineGrantFingerprintV1,
   createProviderManagedProbeRequestFingerprintV1,
   createProviderObservationAuthorizationFingerprintV1,
   createProviderProbeObservationIdentityV1,
   createProviderProbeRequestFingerprintV1,
   createProviderSavedSecretRecordFingerprintV1,
+  createProviderUsageRequestFingerprintV1,
 } from './securityFingerprintsV1.js';
 import { assessProviderEndpoint, type AssessedProviderEndpoint } from './safety/index.js';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from './compatibility/resolve.js';
@@ -33,6 +36,23 @@ const connectionInput = {
     destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
   }],
 } as const;
+
+it('binds usage request destinations and billing slots to the same Account/Machine grant facts', () => {
+  const usageSources = [{ id: 'credits', endpointTemplateId: 'responses', path: '/credits', parser: 'example-credits',
+    billingCredential: { slotId: 'managementKey', destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } } }];
+  const input = { ...connectionInput, usageSources };
+  expect(createProviderConnectionSecurityFingerprintV1(input)).not.toBe(createProviderConnectionSecurityFingerprintV1(connectionInput));
+  expect(createProviderConnectionSecurityFingerprintV1(input)).not.toBe(createProviderConnectionSecurityFingerprintV1({ ...input,
+    usageSources: [{ ...usageSources[0]!, path: '/other-credits' }] }));
+  expect(createProviderConnectionSecurityFingerprintV1(input)).not.toBe(createProviderConnectionSecurityFingerprintV1({ ...input,
+    usageSources: [{ ...usageSources[0]!, billingCredential: { ...usageSources[0]!.billingCredential, slotId: 'otherManagementKey' } }] }));
+  const relabeled = { ...usageSources[0]!, billingCredential: { ...usageSources[0]!.billingCredential, title: 'New title', keyUrl: 'https://keys.example/' } };
+  expect(createProviderConnectionSecurityFingerprintV1(input)).toBe(createProviderConnectionSecurityFingerprintV1({ ...input, usageSources: [relabeled] }));
+  const request = { endpointUrl: 'https://example.test/v1', source: usageSources[0]!, publicHeaders: {} };
+  expect(createProviderUsageRequestFingerprintV1(request)).toBe(createProviderUsageRequestFingerprintV1({ ...request, source: relabeled }));
+  expect(createProviderUsageRequestFingerprintV1(request)).not.toBe(createProviderProbeRequestFingerprintV1({ ...request,
+    method: 'GET', path: request.source.path, parser: request.source.parser }));
+});
 
 function managedDeploymentWithPurposes(purposes: readonly string[]) {
   return {
@@ -118,6 +138,41 @@ function publicManagedDeploymentWithPurposes(purposes: readonly string[]) {
 }
 
 describe('typed provider security fingerprints', () => {
+  it('excludes managed catalog and endpoint declaration policy from destination-only consent', () => {
+    const managedDeployment = publicManagedDeploymentWithPurposes(['upstream']);
+    const input = { ...connectionInput, endpoints: [], managedDeployment };
+    const fingerprint = createProviderConnectionSecurityFingerprintV2(input);
+    expect(createProviderConnectionSecurityFingerprintV2({ ...input, managedDeployment: {
+      ...managedDeployment, managedRuntime: { ...managedDeployment.managedRuntime, dependencies: ['new-runtime'],
+        connectedAccounts: [{ ...managedDeployment.managedRuntime.connectedAccounts[0]!, title: 'Renamed source',
+          staticModels: [{ id: 'new-model', name: 'New model' }] }] },
+    } })).toBe(fingerprint);
+    const external = createProviderConnectionSecurityFingerprintV2(connectionInput);
+    expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput,
+      endpoints: [{ ...connectionInput.endpoints[0], modelIdPattern: '^new-model$', requiredPublicHeaders: ['x-title'] }],
+    })).toBe(external);
+    const endpointPair = [connectionInput.endpoints[0], { ...connectionInput.endpoints[0], endpointTemplateId: 'secondary',
+      url: 'https://secondary.example/v1' }];
+    expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput, endpoints: endpointPair }))
+      .toBe(createProviderConnectionSecurityFingerprintV2({ ...connectionInput, endpoints: [...endpointPair].reverse() }));
+    const assessedPair = endpointPair.map(endpoint => ({ endpointTemplateId: endpoint.endpointTemplateId,
+      endpoint: assessProviderEndpoint(endpoint.url, { purpose: 'configuration', privateNetworkConfirmed: true }) }));
+    expect(createProviderEndpointSetFingerprintV2({ endpoints: assessedPair }))
+      .toBe(createProviderEndpointSetFingerprintV2({ endpoints: [...assessedPair].reverse() }));
+    expect(createProviderConnectionSecurityFingerprintV2({ ...input, managedDeployment: { ...managedDeployment,
+      managedRuntime: { ...managedDeployment.managedRuntime, requestAuthUses: [{ purpose: 'upstream',
+        materialization: { kind: 'httpHeaders', origin: 'https://changed.example', headerNames: ['authorization'] } }] },
+    } })).not.toBe(fingerprint);
+    const billing = { id: 'credits', endpointTemplateId: 'responses', path: '/credits', parser: 'credits',
+      billingCredential: { slotId: 'billing', destination: { kind: 'httpHeader' as const, name: 'authorization', format: 'bearer' as const } } };
+    const billingConsent = createProviderConnectionSecurityFingerprintV2({ ...connectionInput, usageSources: [billing] });
+    expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput,
+      usageSources: [{ ...billing, id: 'renamed', path: '/renamed', parser: 'new-parser' }],
+    })).toBe(billingConsent);
+    expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput, usageSources: [{ ...billing,
+      billingCredential: { ...billing.billingCredential, slotId: 'another-key' },
+    }] })).not.toBe(billingConsent);
+  });
   it('binds managed connection grants to the selected hub and preserves the omitted session-machine contract', () => {
     const base = { ...connectionInput, endpoints: [], managedDeployment: publicManagedDeploymentWithPurposes([]) };
     const omitted = createProviderConnectionSecurityFingerprintV1(base);
@@ -169,6 +224,10 @@ describe('typed provider security fingerprints', () => {
     expect(changedProtocol).not.toBe(a);
     expect(changedAvailabilityProbe).not.toBe(a);
     expect(a).toMatch(/^connection-security:v1:/);
+    const inline = { id: 'inline', mode: 'chat-fallback' as const, endpointTemplateId: 'responses', path: '/responses', wireFormat: 'openai-responses' as const };
+    const withInline = createProviderConnectionSecurityFingerprintV1({ ...connectionInput, inlineCompletion: [inline] });
+    expect(withInline).not.toBe(a);
+    expect(createProviderConnectionSecurityFingerprintV1({ ...connectionInput, inlineCompletion: [{ ...inline, path: '/other' }] })).not.toBe(withInline);
   });
 
   it('invalidates connection trust when a local catalog command contract changes', () => {
@@ -221,6 +280,9 @@ describe('typed provider security fingerprints', () => {
           connectedAccounts: [{
             ...managedDeployment.managedRuntime.connectedAccounts[0],
             title: 'Use the renamed upstream account',
+            operationRestriction: {
+              summary: 'Chat only', sentence: 'This vendor supports chat only.',
+            },
           }],
         },
       },
@@ -468,8 +530,8 @@ describe('typed provider security fingerprints', () => {
     expect(reorderedEndpoints).not.toBe(a);
   });
 
-  it('refuses fabricated machine-hostname assessments with no complete non-public DNS set', () => {
-    const fabricated = {
+  it('accepts canonical configuration-only localhost assessments and rejects forged locality', () => {
+    const configured = {
       normalizedUrl: 'http://service.localhost:11434/',
       origin: 'http://service.localhost:11434',
       hostname: 'service.localhost',
@@ -479,9 +541,12 @@ describe('typed provider security fingerprints', () => {
       resolvedAddresses: [],
       nonPublicAddresses: [],
     } as const satisfies AssessedProviderEndpoint;
+    expect(createProviderEndpointSetFingerprintV1({ endpoints: [
+      { endpointTemplateId: 'local', endpoint: configured },
+    ] })).toMatch(/^endpoint-set:v1:/);
     expect(() => createProviderEndpointSetFingerprintV1({ endpoints: [
-      { endpointTemplateId: 'local', endpoint: fabricated },
-    ] })).toThrowError(/successful A\/AAAA resolution/u);
+      { endpointTemplateId: 'local', endpoint: { ...configured, scope: 'account', locality: 'public' } },
+    ] })).toThrowError(/canonical assessed endpoint/u);
   });
 
   it('fingerprints persisted secret records without plaintext or mutable display metadata', () => {
@@ -1080,11 +1145,11 @@ describe('typed provider security fingerprints', () => {
       binding: 'binding-security:v1:sJWzredb9c_zMusg1SuSlnmpcu1aZLg68xZq13px_Ts',
       endpointSet: 'endpoint-set:v1:f4ZdXevIRRzkFVGwThPc6Qx9j4h65iX5k50NQ_x5OAQ',
       compatibility: 'compatibility:v1:CiZD3bgW42HDQ6GXxOMx0ptNdo7KxQ5_dSpP9eGLeIs',
-      probeRequest: 'probe-request:v1:Z6W-8xY-bqWuOGOugX-lyYPaT-ka0OjrGvibqpzRhK8',
-      endpointObservation: 'endpoint-observation:v1:_yXkhiVFToIoMRDJ6g5nl8r9DIBMns6oFbl-Zyi42PE',
-      catalog: 'catalog:v1:KzohbZVoZlCNPUK8tpmzxUTMCMebiZEZXiUn-838eK4',
+      probeRequest: 'probe-request:v1:Eb16GT7N-zpr2uyyAxYGnbBuL-DEdjX6pufr3fe5pAU',
+      endpointObservation: 'endpoint-observation:v1:MBfUJQc7i00xZLOE2Yyn41miLQgncBk32-EH5q6a1rM',
+      catalog: 'catalog:v1:ZSDwlMyy2Ls_oOGjWE1Q60igc4ZkKAqOnrUNUMRXdcQ',
       observation: 'observation-authorization:v1:SuTDmbYo4O0wtiWtbteZ7gaRwUTDQfbATDiF4IuPELc',
-      probeObservation: 'probe-observation:v1:pabrD2k2rZ1bPvKbe8AOzx7I-3J1_0j-ZESeGz22Af0',
+      probeObservation: 'probe-observation:v1:RDiFNKbpEvzeeqzxwc6F7hLqUr0nV06PW8efbQANyYs',
       accountGrant: 'account-grant:v1:cI0puTgBEpYij46m9a81N7DXpwvuhKCUCmExkXrSGB8',
       machineGrant: 'machine-grant:v1:47tXQdT5LRTGbhQYMkJvPnCPM_fzgWtpdOpqI5x8SMk',
       savedSecret: 'saved-secret-record:v1:6u_bGJVm5x0_aLGfHoxELsYXFtrzLXglHBO9iLZqSeM',

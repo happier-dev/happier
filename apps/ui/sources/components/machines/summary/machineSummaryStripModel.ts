@@ -2,6 +2,8 @@ import type { MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/re
 import type { MachineMemoryPressureSourceV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatVitalsLoad } from '@/components/machines/vitals/vitalsFormat';
+import { resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import { t } from '@/text';
 
 import type { MachineSummaryMetric } from './machineSummarySettingModel';
@@ -13,11 +15,9 @@ export {
 
 export type MachineResourceTone = MachineResourceSummaryV1['cpu']['tone'];
 
-/** Tone → colour, resolved once (§4.9): calm is ink, warn amber, crit rose. Tone always comes from plan 20. */
 /**
  * The colour of a machine's attention word or sentence lead ("Short on memory"), at either level: "Needs you"
- * is the one attention amber wherever it appears, and rose means failure only (DESIGN.md). An instrument's
- * value past its threshold keeps its own `crit` tone through {@link resolveMachineResourceToneColor}.
+ * is the one attention amber wherever it appears, and rose means failure only (DESIGN.md).
  */
 export function resolveMachineAttentionWordColor(colors: Parameters<typeof resolveMachineResourceToneColor>[1]): string {
     return resolveMachineResourceToneColor('warn', colors);
@@ -27,15 +27,15 @@ export function resolveMachineResourceToneColor(
     tone: MachineResourceTone,
     colors: Readonly<{ text: Readonly<{ primary: string }>; state: Readonly<{ attention: Readonly<{ textForeground: string }>; danger: Readonly<{ textForeground: string }> }> }>,
 ): string {
-    if (tone === 'crit') return colors.state.danger.textForeground;
-    if (tone === 'warn') return colors.state.attention.textForeground;
-    return colors.text.primary;
+    // One severity: a resource that needs you (`crit`) or asks for a look (`warn`) is attention, never a failure, so its
+    // meter, word and dot share the attention amber (DESIGN.md; owner bar 11-16). Calm is ink.
+    return tone === 'calm' ? colors.text.primary : colors.state.attention.textForeground;
 }
 
 /** One instrument as every style draws it: the figure, its fill (0–1, by used), its line, its tone and its exact name. */
 export type MachineSummaryInstrument = Readonly<{
     metric: MachineSummaryMetric;
-    /** The short figure ("12%", "71 GB", "Critical"); `null` when the machine did not measure it (never "0"). */
+    /** The short figure ("12%", "71 GB", memory under pressure "94%"); `null` when the machine did not measure it (never "0"). */
     figure: string | null;
     /** How full the meter or ring is, by what is used (R9); `null` when unmeasured. */
     used: number | null;
@@ -44,7 +44,26 @@ export type MachineSummaryInstrument = Readonly<{
     tone: MachineResourceTone;
     /** The exact reading for the tooltip and the accessible name ("Memory 71 GB free, 57 GB in use"). */
     exact: string | null;
+    /** CPU only: "Load 2.31 · 18 cores" from the facts the summary holds; `null` when it holds neither (older daemon). */
+    detail?: string | null;
 }>;
+
+/**
+ * The CPU line under a filling figure. Load is the daemon's per-core-normalised observation, shown as sent (never divided
+ * again); cores are the capacity the machine has, said as "available" when a container's limit is below the host's.
+ */
+export function describeMachineCpuLoadAndCores(cpu: MachineResourceSummaryV1['cpu']): string | null {
+    const load = cpu.load1 === undefined ? null : formatVitalsLoad(cpu.load1);
+    const host = cpu.logicalCores === undefined ? null
+        : { logicalCores: cpu.logicalCores, ...(cpu.effectiveCores !== undefined ? { effectiveCores: cpu.effectiveCores } : {}) };
+    const count = host ? resolveMachineCoreCount(host) : null;
+    const limited = host !== null && host.effectiveCores !== undefined && host.effectiveCores > 0 && host.effectiveCores < host.logicalCores;
+    if (load !== null && count !== null) {
+        return t(limited ? 'machineVitals.cpu.loadAndCoresLimited' : 'machineVitals.cpu.loadAndCores', { load, count });
+    }
+    if (load !== null) return t('machineVitals.cpu.load', { load });
+    return count === null ? null : t('machineVitals.cpu.cores', { count });
+}
 
 /** CPU's line scales to its recent peak but never below 40 %, so a 2 → 3 % wiggle stays flat (no min–max). */
 export const CPU_LINE_FLOOR_PCT = 40;
@@ -52,6 +71,19 @@ export const CPU_LINE_FLOOR_PCT = 40;
 function scaleLine(points: MachineResourceSummaryV1['cpu']['series'], max: number): (number | null)[] {
     if (max <= 0) return points.map(point => (point.y === null ? null : 0));
     return points.map(point => (point.y === null ? null : Math.max(0, Math.min(1, point.y / max))));
+}
+
+/** The summary's memory line is percent available; drawn, it reads in use like CPU's line and the meters' fill. */
+function memoryInUseLine(points: MachineResourceSummaryV1['memory']['series']): (number | null)[] {
+    return scaleLine(points, 100).map(free => (free === null ? null : 1 - free));
+}
+
+/**
+ * A sparkline draws runs, not stray dots: a sample with a gap on both sides (a daemon that skipped readings under load)
+ * would be a lone dot at this size, so it is left out (owner bar 11-16). Runs keep their gaps; nothing is interpolated.
+ */
+function withoutLoneSamples(line: (number | null)[]): (number | null)[] {
+    return line.map((y, index) => y !== null && (line[index - 1] ?? null) === null && (line[index + 1] ?? null) === null ? null : y);
 }
 
 function formatRate(bps: number): string {
@@ -83,6 +115,7 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
         ? Math.max(0, Math.min(1, 1 - memory.availableBytes / memory.totalBytes)) : null;
     const pressureWord = memory.pressure === 'critical' ? t('machineSummary.pressure.critical')
         : memory.pressure === 'elevated' ? t('machineSummary.pressure.elevated') : null;
+    const pressured = pressureWord !== null && memory.tone !== 'calm';
     const memoryFree = memory.availableBytes !== null ? formatHappierDataBytes(memory.availableBytes, { kind: 'memory' }) : null;
     const memoryExact = memoryFree === null ? null : memory.availableBytes !== null && memory.totalBytes !== null
         ? t('machineSummary.exact.memory', { free: memoryFree, used: formatHappierDataBytes(Math.max(0, memory.totalBytes - memory.availableBytes), { kind: 'memory' }) })
@@ -98,18 +131,21 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
             metric: 'cpu',
             figure: cpuPct === null ? null : `${Math.round(cpuPct)}%`,
             used: cpuPct === null ? null : cpuPct / 100,
-            line: scaleLine(summary.cpu.series, cpuPeak),
+            line: withoutLoneSamples(scaleLine(summary.cpu.series, cpuPeak)),
             tone: summary.cpu.tone,
             exact: cpuPct === null ? null : t('machineSummary.exact.cpu', { percent: Math.round(cpuPct) }),
+            detail: describeMachineCpuLoadAndCores(summary.cpu),
         },
         memory: {
             metric: 'memory',
-            // A machine under pressure says the word in tone; a calm one (or one without a pressure signal) its free memory.
-            figure: pressureWord && memory.tone !== 'calm' ? pressureWord : memoryFree,
+            // Memory under pressure says how full it is, in tone (the tone is the pressure, never a word in the
+            // number's place); a calm one, or one without a pressure signal, says its free memory (OWNER-UI-1115B B1).
+            figure: pressured ? (memoryUsed !== null ? `${Math.round(memoryUsed * 100)}%` : pressureWord) : memoryFree,
             used: memoryUsed,
-            line: scaleLine(memory.series, 100),
+            line: withoutLoneSamples(memoryInUseLine(memory.series)),
             tone: memory.tone,
-            exact: memoryExact === null ? null : [memoryExact, formatMachineMemoryPressureSource(memory.pressureSource)].filter(Boolean).join(', '),
+            exact: memoryExact === null ? null
+                : [pressured ? pressureWord : null, memoryExact, formatMachineMemoryPressureSource(memory.pressureSource)].filter(Boolean).join(', '),
         },
         disk: {
             metric: 'disk',
@@ -125,13 +161,27 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
             metric: 'network',
             figure: rx === null ? null : formatRate(rx),
             used: null,
-            line: scaleLine(summary.network.rxSeries, rxPeak),
+            line: withoutLoneSamples(scaleLine(summary.network.rxSeries, rxPeak)),
             tone: summary.network.tone,
             exact: rx === null ? null : t('machineSummary.exact.network', {
                 down: formatRate(rx), up: formatRate(summary.network.txBps ?? 0),
             }),
         },
     };
+}
+
+/**
+ * The chosen metrics this summary can draw: a figure it holds, or a recent line it holds while the figure drops
+ * for a sample. A metric the machine did not measure is omitted, never drawn as a placeholder; with no summary
+ * yet, none is drawn.
+ */
+export function selectMeasuredMachineSummaryMetrics(
+    metrics: readonly MachineSummaryMetric[],
+    instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>> | null,
+): readonly MachineSummaryMetric[] {
+    if (!instruments) return [];
+    const measured = metrics.filter(metric => instruments[metric].figure !== null || instruments[metric].line.some(y => y !== null));
+    return measured.length === metrics.length ? metrics : measured;
 }
 
 /**

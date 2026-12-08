@@ -1,45 +1,67 @@
-import { activityCache } from "./sessionCache";
-import { shouldPublishPresenceToRedis } from "./presenceMode";
-import { publishMachineAlive } from "./presenceRedisQueue";
-import { log } from "@/utils/logging/log";
-import { reassertSessionLatestTurnStatus } from "@/app/session/sessionWriteService";
-import { publishSessionTurnMutationUpdate } from "@/app/session/turns/publishSessionTurnMutationUpdate";
+import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
+import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { lockMachinePresenceInTx, persistMachinePresence, type MachinePresenceRow } from './persistMachinePresence';
+import { resolvePresenceTimeoutConfig, renewLocalMachinePresenceDeadline } from './timeout';
+import { publishPresenceDeadline } from './presenceRedisQueue';
+import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
+import { db } from '@/storage/db';
+import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 
-type SessionAliveRecord = Readonly<{
-    accountId: string;
-    sessionId: string;
-    timestamp: number;
-    thinking?: boolean;
-    latestTurnStatus?: unknown;
-    latestTurnStatusObservedAt?: unknown;
-}>;
-
-export async function recordSessionAlive(params: SessionAliveRecord): Promise<void> {
-    if (params.latestTurnStatus !== undefined && params.latestTurnStatusObservedAt !== undefined) {
-        const result = await reassertSessionLatestTurnStatus({
-            actorUserId: params.accountId,
-            sessionId: params.sessionId,
-            latestTurnStatus: params.latestTurnStatus,
-            latestTurnStatusObservedAt: params.latestTurnStatusObservedAt,
-        });
-        if (result.ok) {
-            await publishSessionTurnMutationUpdate({
-                sessionId: params.sessionId,
-                actorUserId: params.accountId,
-                result,
-            });
-        }
-    }
+export interface MachineAliveAdmission {
+    recipientAccountIds: string[];
+    wasOffline: boolean;
+    lastActiveAt: Date;
+    /** This Machine's publication already queued by the semantic writer. */
+    accountChanges?: readonly AccountChangePublication[];
 }
 
-export async function recordMachineAlive(params: { accountId: string; machineId: string; timestamp: number }): Promise<void> {
-    const shouldPersist = activityCache.queueMachineUpdate(params.machineId, params.timestamp);
-    if (!shouldPersist) return;
-    if (!shouldPublishPresenceToRedis(process.env)) return;
-    try {
-        await publishMachineAlive({ accountId: params.accountId, machineId: params.machineId, timestamp: params.timestamp });
-        activityCache.markMachineUpdateSent(params.machineId, params.timestamp);
-    } catch (e) {
-        log({ module: "presence-recorder", level: "warn" }, `Failed to publish machine alive: ${e}`);
+/** The containing semantic writer may share the same admitted observation. */
+export async function recordMachineAliveInTx(
+    tx: Tx,
+    params: Readonly<{ accountId: string; machineId: string; timestamp: number; managedActivity?: ManagedActivityPresenceV1 | null }>,
+    admitInTx: (tx: Tx, machine: MachinePresenceRow) => Promise<MachineAliveAdmission | null>,
+    alreadyLockedRow?: MachinePresenceRow,
+): Promise<MachineAliveAdmission | null> {
+    const machine = await lockMachinePresenceInTx(tx, params.machineId, alreadyLockedRow);
+    if (!machine) return null;
+    const current = await admitInTx(tx, machine);
+    // Admission may wait for authority or a row lock. An expired beat cannot
+    // manufacture a recovery after that wait; future stored facts never regress.
+    if (!current || !Number.isFinite(params.timestamp)
+        || params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs <= Date.now()
+        || params.timestamp < current.lastActiveAt.getTime()
+        || await persistMachinePresence(tx, params) !== 1) return null;
+    if (current.wasOffline) await retainMachinePresenceTransitionInTx(tx, {
+        machineId: params.machineId, active: true, occurredAt: params.timestamp,
+        recipientAccountIds: current.recipientAccountIds,
+    });
+    afterTx(tx, () => {
+        renewLocalMachinePresenceDeadline({ ...params, lastActiveAt: new Date(params.timestamp) });
+        if (current.wasOffline) void publishPresenceDeadline({ kind: 'machine', accountId: params.accountId,
+            id: params.machineId, activeAt: params.timestamp });
+    });
+    return current;
+}
+
+export async function recordMachineAlive(
+    params: Readonly<{ accountId: string; machineId: string; timestamp: number; managedActivity?: ManagedActivityPresenceV1 | null }>,
+    admitInTx: (tx: Tx, machine: MachinePresenceRow) => Promise<MachineAliveAdmission | null>,
+    currentPublisher?: Readonly<{ installationId: string | null }>,
+): Promise<MachineAliveAdmission | null> {
+    if (currentPublisher) {
+        // Socket ingress already admitted ownership and local cancellation.
+        // Lifecycle and installation are fenced by the monotonic write.
+        if (Number.isFinite(params.timestamp)
+            && params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs > Date.now()
+            && await persistMachinePresence(db, params, currentPublisher) === 1) {
+            renewLocalMachinePresenceDeadline({ ...params, lastActiveAt: new Date(params.timestamp) });
+            return {
+                recipientAccountIds: [],
+                wasOffline: false, lastActiveAt: new Date(params.timestamp),
+            };
+        }
+        // Offline recovery still owns its locked transition and notification.
+        // A refused/future observation reaches that same owner without renewal.
     }
+    return await inTx(tx => recordMachineAliveInTx(tx, params, admitInTx));
 }

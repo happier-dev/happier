@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { projectReviewFindingsOverlay, type ReviewFindingsOverlayReview } from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ReviewCommentAnchorV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewFindingsV1 } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
@@ -13,6 +16,7 @@ import { useReviewRunsComments } from '@/components/sessions/reviews/findings/us
 import { resolveEffectiveReviewFindings } from '@/components/sessions/reviews/messages/resolveEffectiveReviewFindings';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useSessionMessages } from '@/sync/domains/state/storage';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -20,7 +24,7 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { loadReviewRunComments } from '@/sync/domains/reviews/comments/reviewRunComments';
+import { loadReviewRunComments, reviewRunCommentsTargetFromFindings } from '@/sync/domains/reviews/comments/reviewRunComments';
 
 import { buildWalkthroughReviewOverlay, type WalkthroughReviewOverlay } from './reviewWalkthroughOverlay';
 import { resolveReviewWalkthroughProgress, type ReviewWalkthroughProgress } from './reviewWalkthroughProgress';
@@ -30,6 +34,7 @@ type ReviewRunRead = Readonly<{
     run: ExecutionRunPublicState | null;
     payload: ReviewFindingsV1 | ReviewFindingsV2 | null;
     state: 'loading' | 'readable' | 'unread' | 'failed';
+    failure?: ActionExecuteFailure;
 }>;
 
 export type WalkthroughReviewProducer = Readonly<{
@@ -50,6 +55,7 @@ export type WalkthroughReviewState = Readonly<{
     comments: ReturnType<typeof useReviewRunsComments>;
     reviewerLabelByRunId: Readonly<Record<string, string>>;
     readStateByRunId: Readonly<Record<string, ReviewRunRead['state']>>;
+    failureByRunId?: Readonly<Record<string, ActionExecuteFailure>>;
     narrationMode: 'continued_review' | 'seeded_narrator' | null;
     /** When the review that a seeded narrator read finished ("11:04"). */
     reviewedAtMs: number | null;
@@ -95,42 +101,59 @@ export function useWalkthroughReview(params: Readonly<{
         if (!scope || runIds.length === 0 || (!sessionId && !machineId)) return;
         let current = true;
         let loading = false;
-        let refreshPending = false;
-        const load = async () => {
-            if (loading) { refreshPending = true; return; }
+        const selectedRunIds = new Set(runIds);
+        const pendingRunIds = new Set<string>();
+        const load = async (requestedRunIds: readonly string[] = runIds) => {
+            if (!current) return;
+            for (const runId of requestedRunIds) pendingRunIds.add(runId);
+            if (loading) return;
             loading = true;
             setReads((previous) => previous.key === readKey ? previous : ({
                 key: readKey,
                 reads: runIds.map((runId) => ({ runId, run: null, payload: null, state: 'loading' })),
             }));
-            const next = await Promise.all(runIds.map(async (runId): Promise<ReviewRunRead> => {
-                const got = await (sessionId
-                    ? sessionExecutionRunGet(sessionId, { runId, includeStructured: true }, { serverId: scope.serverId, scope })
-                    : createDefaultActionExecutor().execute('execution.run.get', { sessionId: null, runId, includeStructured: true }, {
-                        serverId: scope.serverId, expectedAccountId: scope.accountId, executionRunTargetMachineId: machineId!,
-                        externalActionTarget: { kind: 'machine', machineId: machineId!, project: { machineId: machineId!, directory: params.cwd } },
-                    }).then(result => result.ok ? ExecutionRunGetResponseSchema.parse(result.result) : null))
-                    .catch(() => null);
-                const payload = got && 'run' in got ? readReviewPayload(got.structuredMeta, got.reviewFindings) : null;
-                return got && 'run' in got
-                    ? { runId, run: got.run, payload, state: payload ? 'readable' : 'unread' }
-                    : { runId, run: null, payload: null, state: 'failed' };
-            }));
-            if (current) setReads((previous) => ({ key: readKey, reads: next.map((read) => {
-                const last = previous.key === readKey ? previous.reads.find((entry) => entry.runId === read.runId) : null;
-                return read.state === 'readable' ? read : { ...read, run: read.run ?? last?.run ?? null, payload: last?.payload ?? null };
-            }) }));
+            while (current && pendingRunIds.size > 0) {
+                const requested = [...pendingRunIds];
+                pendingRunIds.clear();
+                const next = await Promise.all(requested.map(async (runId): Promise<ReviewRunRead> => {
+                    const got = await (sessionId
+                        ? sessionExecutionRunGet(sessionId, { runId, includeStructured: true, includeLatestToolResult: false }, { serverId: scope.serverId, scope })
+                        : createDefaultActionExecutor().execute('execution.run.get', { sessionId: null, runId, includeStructured: true, includeLatestToolResult: false }, {
+                            serverId: scope.serverId, expectedAccountId: scope.accountId, executionRunTargetMachineId: machineId!,
+                            externalActionTarget: { kind: 'machine', machineId: machineId!, project: { machineId: machineId!, directory: params.cwd } },
+                        }).then(result => result.ok ? ExecutionRunGetResponseSchema.parse(result.result) : result))
+                        .catch(error => ({ ok: false as const, ...normalizeActionExecutorThrownError(error, 'execution.run.get') }));
+                    const failure = readActionFailureEnvelope(got);
+                    const payload = got && 'run' in got ? readReviewPayload(got.structuredMeta, got.reviewFindings) : null;
+                    return got && 'run' in got
+                        ? { runId, run: got.run, payload, state: payload ? 'readable' : 'unread' }
+                        : { runId, run: null, payload: null, state: 'failed', ...(failure ? { failure } : {}) };
+                }));
+                if (current) setReads((previous) => {
+                    const previousReads = previous.key === readKey ? previous.reads : NO_READS;
+                    const updatesByRunId = new Map(next.map(read => [read.runId, read]));
+                    const incoming = previousReads.map(last => {
+                        const read = updatesByRunId.get(last.runId);
+                        if (!read) return last;
+                        return read.state === 'readable' ? read : { ...read, run: read.run ?? last.run, payload: last.payload };
+                    });
+                    const nextReads = retainKeyedRows(previousReads, incoming, read => read.runId);
+                    return previous.key === readKey && nextReads === previous.reads ? previous : { key: readKey, reads: nextReads };
+                });
+            }
             loading = false;
-            if (current && refreshPending) { refreshPending = false; await load(); }
         };
         fireAndForget(load(), { tag: 'useWalkthroughReview.load' });
         const unsubscribe = sessionId ? subscribeExecutionRunActivity({ serverId: scope.serverId, sessionId }, (notification) => {
-            if (notification.runId !== null && !runIds.includes(notification.runId)) return;
-            fireAndForget(load(), { tag: 'useWalkthroughReview.refresh' });
+            if (notification.runId !== null && !selectedRunIds.has(notification.runId)) return;
+            fireAndForget(load(notification.runId === null ? runIds : [notification.runId]), { tag: 'useWalkthroughReview.refresh' });
         }) : () => {};
         return () => { current = false; unsubscribe(); };
     }, [runIds, readKey, scope, sessionId, machineId, params.cwd, retryVersion]);
     const runReads = reads.key === readKey ? reads.reads : NO_READS;
+    const commentRunIds = React.useMemo(() => runReads.filter(read => read.state !== 'loading').map(read => read.runId), [runReads]);
+    const reviewIdsByRunId = React.useMemo(() => Object.fromEntries(runReads.flatMap(read => read.payload
+        ? [[read.runId, reviewRunCommentsTargetFromFindings(read.payload).reviewId]] : [])), [runReads]);
 
     const commentIdsByRunId = React.useMemo(() => Object.fromEntries(runIds.map(runId => [
         runId, [...new Set([
@@ -138,13 +161,15 @@ export function useWalkthroughReview(params: Readonly<{
             ...(runReads.find(read => read.runId === runId)?.payload?.findings ?? []).flatMap(finding => finding.comment ? [finding.comment.id] : []),
         ])],
     ])), [runIds, runReads, producer]);
-    const comments = useReviewRunsComments({ scope: sessionId ? scope : null, sessionId, runIds, commentIdsByRunId, enabled: Boolean(sessionId) && runIds.length > 0 });
-    const { messages } = useSessionMessages(sessionId, { enabled: Boolean(sessionId) && runIds.length > 0 });
+    const comments = useReviewRunsComments({ scope: sessionId ? scope : null, sessionId, runIds: commentRunIds, reviewIdsByRunId, commentIdsByRunId, enabled: Boolean(sessionId) && commentRunIds.length > 0 });
+    // Effective findings read structured follow-up meta, never streamed text.
+    const { messages } = useSessionMessages(sessionId, { enabled: Boolean(sessionId) && runIds.length > 0, textUpdates: false });
     const retry = React.useCallback(async () => {
         setRetryVersion(version => version + 1);
-        if (scope && sessionId) await Promise.all(runIds.map(runId => loadReviewRunComments({ scope, sessionId, runId,
+        if (scope && sessionId) await Promise.all(commentRunIds.map(runId => loadReviewRunComments({ scope, sessionId, runId,
+            ...(reviewIdsByRunId[runId] ? { reviewId: reviewIdsByRunId[runId] } : {}),
             commentIds: commentIdsByRunId[runId] }).catch(() => undefined)));
-    }, [scope, sessionId, runIds, commentIdsByRunId]);
+    }, [scope, sessionId, commentRunIds, reviewIdsByRunId, commentIdsByRunId]);
 
     return React.useMemo(() => {
         if (runIds.length === 0) return null;
@@ -162,7 +187,7 @@ export function useWalkthroughReview(params: Readonly<{
             reviewerLabelByRunId[runId] = resolveExecutionRunBackendLabel(backendTarget)
                 ?? payload?.runRef.backendId ?? recorded?.backendId ?? runId;
             const runRef = payload?.runRef ?? { runId, callId: read?.run?.callId ?? recorded?.callId ?? runId, backendId: recorded?.backendId ?? '' };
-            const snapshot = comments[runIds.indexOf(runId)];
+            const snapshot = comments[commentRunIds.indexOf(runId)];
             const output = resolveReviewRunOutput({ payload, recorded, comments: snapshot });
             outputReadStateByRunId[runId] = output.readState;
             const findings = payload ? resolveEffectiveReviewFindings({ runRef, initialFindings: payload.findings, messages }).findings : output.findings;
@@ -209,10 +234,11 @@ export function useWalkthroughReview(params: Readonly<{
             comments,
             reviewerLabelByRunId,
             readStateByRunId,
+            failureByRunId: Object.fromEntries(runReads.flatMap(read => read.failure ? [[read.runId, read.failure]] : [])),
             narrationMode,
             reviewedAtMs: finishedAt > 0 ? finishedAt : null,
             comparisonFreshness: producer?.kind === 'review' ? producer.comparisonFreshness ?? null : null,
             retry,
         };
-    }, [comments, comparison, messages, producer, runIds, runReads, walkthrough, retry]);
+    }, [comments, commentRunIds, comparison, messages, producer, runIds, runReads, walkthrough, retry]);
 }

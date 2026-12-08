@@ -39,16 +39,19 @@ export async function stageWorkspaceFileEntry(params: Readonly<{
     });
 }
 
-async function materializeStagedWorkspaceFileEntry(params: Readonly<{
+export async function materializeStagedWorkspaceFileEntry(params: Readonly<{
     stagingRoot: WorkspaceStagingRoot;
     relativePath: string;
     digest: string;
     executable: boolean;
     stagedBlob: StagedWorkspaceFileBlob;
+    verifiedBlobDigest?: boolean;
 }>): Promise<StagedWorkspaceFileEntry> {
-    const stagedBlobDigest = await hashWorkspaceFile({ filePath: params.stagedBlob.filePath });
-    if (stagedBlobDigest !== params.digest) {
-        throw new Error(`Staged workspace file blob digest mismatch for ${params.relativePath}`);
+    if (params.verifiedBlobDigest !== true) {
+        const stagedBlobDigest = await hashWorkspaceFile({ filePath: params.stagedBlob.filePath });
+        if (stagedBlobDigest !== params.digest) {
+            throw new Error(`Staged workspace file blob digest mismatch for ${params.relativePath}`);
+        }
     }
 
     const resolvedPath = resolveWorkspaceRelativePath({

@@ -16,6 +16,7 @@ export const PLUGIN_KIND_SHELF_ORDER = [
     'scmBackends',
     'languageServers',
     'voice',
+    'modelPacks',
     'roles',
     'workflows',
     'inputTypes',
@@ -61,6 +62,8 @@ export function pluginKindShelfTitle(key: PluginKindShelfKey): string {
       return t('settingsPlugins.surfaces.kinds.languageServers');
     case 'voice':
       return t('settingsPlugins.surfaces.kinds.voice');
+    case 'modelPacks':
+      return t('machineStorage.categories.modelPacks.title');
     case 'connectedAccounts':
       return t('settingsPlugins.surfaces.kinds.connectedAccounts');
     case 'inputTypes':
@@ -94,9 +97,10 @@ function shelfKeyFor(kind: PluginContributionKind): PluginKindShelfKey | null {
     case 'pluginBrowser':
       return kind;
     case 'machineProvisioners':
+    case 'machineRecipes':
+    case 'machineSetupPresets':
       return 'machines';
     case 'voiceProviders':
-    case 'voiceModelPacks':
       return 'voice';
     case 'composerAttachments':
     case 'composerControls':
@@ -104,12 +108,19 @@ function shelfKeyFor(kind: PluginContributionKind): PluginKindShelfKey | null {
       return 'composer';
     case 'managedDependencies':
     case 'accountCollections':
+    case 'notificationCategories':
     case 'registrySources':
+    case 'backupDestinations':
     case 'atmospherePictures':
     case 'dragSources':
     case 'workItems':
     case 'dropTargets':
     case 'skills':
+    case 'accessProviders':
+    case 'botTemplates':
+    case 'deploymentTargets':
+    case 'healthCheckKinds':
+    case 'storeKinds':
       return null;
   }
   kind satisfies never;
@@ -117,7 +128,7 @@ function shelfKeyFor(kind: PluginContributionKind): PluginKindShelfKey | null {
 }
 
 /** A family a listing adds, keyed by the shelf it belongs to (skills have no shelf but are something a person adds). */
-type ListingAddsKey = PluginKindShelfKey | 'skills';
+type ListingAddsKey = PluginKindShelfKey | 'skills' | 'machineRecipes' | 'machineSetupPresets';
 
 /**
  * What a listing adds, in people words: the shelf a manifest family belongs to ("agents" → agent, "mcp" → mcp).
@@ -132,6 +143,9 @@ function listingFamilyKey(family: string): ListingAddsKey | null {
       return 'skills';
     case 'machineProvisioners':
       return 'machines';
+    case 'machineRecipes':
+    case 'machineSetupPresets':
+      return family;
     case 'providers':
     case 'scmHostingProviders':
     case 'scmBackends':
@@ -144,8 +158,9 @@ function listingFamilyKey(family: string): ListingAddsKey | null {
     case 'connectedAccountDescriptors':
       return 'connectedAccounts';
     case 'voiceProviders':
-    case 'voiceModelPacks':
       return 'voice';
+    case 'modelPacks':
+      return 'modelPacks';
     case 'composerAttachments':
     case 'composerControls':
     case 'composerRegions':
@@ -168,7 +183,9 @@ export function pluginListingAdds(families: readonly string[]): readonly PluginL
   const keys = [...new Set(families.map(listingFamilyKey).filter((key): key is ListingAddsKey => key !== null))];
   return keys.map((key) => ({
     key,
-    title: key === 'skills' ? t('capabilities.skills.title') : pluginKindShelfTitle(key),
+    title: key === 'skills' ? t('capabilities.skills.title')
+      : key === 'machineRecipes' || key === 'machineSetupPresets'
+        ? t(`settingsPlugins.surfaces.kinds.${key}`) : pluginKindShelfTitle(key),
     description: t(`settingsPlugins.catalog.addsLine.${key}`),
   }));
 }

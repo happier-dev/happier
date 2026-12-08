@@ -1,10 +1,14 @@
 /** @moduleRealm daemon */
+export { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema } from '../sessions/inputHandoff.js';
+export type { SessionInputHandoffInputV1, SessionInputHandoffResultV1, SessionInputHandoffDepsV1,
+    SessionInputHandoffExecutionV1 } from '../sessions/inputHandoff.js';
 import type { PluginOperationAvailability } from '../availability.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue } from '../identity.js';
 import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
 import type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
 export type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
+export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '@happier-dev/agents';
 import type {
     SessionMcpElicitDecisionV1,
     SessionMcpElicitRequestV1,
@@ -33,15 +37,16 @@ import { isSlashCommandSupported as protocolIsSlashCommandSupported, normalizeSl
 import { hasSessionInputContentV1 as protocolHasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import { readPendingLocalId as protocolReadPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolveTranscriptBodySessionMessageRole as protocolResolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { readTranscriptPeerSenderV1 as protocolReadTranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
 import { SessionIdSchema as protocolSessionIdSchema, SessionIndexedIdentifierMaxLengthV1 as protocolSessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionMessageProvenanceV1Schema as protocolSessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionRuntimeIssueV1Schema as protocolSessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema as protocolSessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 as CanonicalSessionRuntimeIssueV1 } from '../sessions/runtimeIssue.js';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY as protocolSessionCapabilityNoticeSidecarKey,
     SessionCapabilityNoticeV1Schema as protocolSessionCapabilityNoticeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { SessionUsageLimitRecoveryV1Schema as protocolSessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SPAWN_SESSION_ERROR_CODES as protocolSpawnSessionErrorCodes } from '@happier-dev/protocol/spawnSession';
 import { SessionAuthoringCheckoutCreationDraftV1Schema as protocolSessionAuthoringCheckoutCreationDraftV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
-import { SessionServerStartSpawnDraftV1Schema as protocolSessionServerStartSpawnDraftV1Schema, SessionSpawnNewInputV2Schema as protocolSessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionServerStartSpawnDraftV1Schema as protocolSessionServerStartSpawnDraftV1Schema, SessionSpawnNewInputV2Schema as protocolSessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 as canonicalProjectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { HappierStructuredInputV1Schema as protocolHappierStructuredInputV1Schema, normalizeSessionAttachmentUploadPath as protocolNormalizeSessionAttachmentUploadPath, readHappierStructuredInputV1FromMeta as protocolReadHappierStructuredInputV1FromMeta, readStructuredInputMentionSourcesV1 as protocolReadStructuredInputMentionSourcesV1, sanitizeHappierStructuredInputV1 as protocolSanitizeHappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { MENTION_KIND_V1 as protocolMentionKindV1, MentionRefV1Schema as protocolMentionRefV1Schema } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { CHANGE_TITLE_TOOL_NAME_ALIASES as protocolChangeTitleToolNameAliases, isChangeTitleToolNameAlias as protocolIsChangeTitleToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
@@ -49,7 +54,7 @@ import { ProjectKeyV1Schema as protocolProjectKeyV1Schema } from '@happier-dev/p
 import { readSessionModesMetadata as protocolReadSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE as protocolNativeToolApprovalRequestSource, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE as protocolNativeToolApprovalOnceRequestSource } from '@happier-dev/protocol/sessions/permissions/v1';
 import { buildAgentRequestSemanticSummary as protocolBuildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
-import { StructuredQuestionAnswersV1Schema as protocolStructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { StructuredQuestionAnswerDetailsV1Schema as protocolStructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema as protocolStructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 
 /** Accepted native mode facts; parsing and retained V1 normalization stay Protocol-owned. */
 export type SessionModeCatalog = Readonly<{
@@ -78,6 +83,8 @@ export interface SessionSchema<T> {
 
 /** Lossless answers keyed by the live requester's canonical question identity. */
 export type StructuredQuestionAnswersV1 = Readonly<Record<string, readonly string[]>>;
+export type StructuredQuestionAnswerDetailsV1 = Readonly<Record<string, Readonly<{ freeText?: string; note?: string }>>>;
+export const StructuredQuestionAnswerDetailsV1Schema: SessionSchema<StructuredQuestionAnswerDetailsV1> = protocolStructuredQuestionAnswerDetailsV1Schema;
 
 /** The canonical validator retains answer arrays and their immutable, null-prototype carrier. */
 export const StructuredQuestionAnswersV1Schema: SessionSchema<StructuredQuestionAnswersV1> = protocolStructuredQuestionAnswersV1Schema;
@@ -90,6 +97,9 @@ export type AgentRequestQuestionSummary = Readonly<{
     selection: 'text' | 'single' | 'multiple';
     required: boolean;
     allowCustom: boolean;
+    minSelections?: number;
+    maxSelections?: number;
+    allowNote?: boolean;
     choices: readonly Readonly<{ label: string; value: string; description?: string | null }>[];
     freeformDescription?: string;
     freeformPlaceholder?: string;
@@ -126,6 +136,11 @@ export const SessionAuthoringCheckoutCreationDraftV1Schema:
 /** Browser-safe server-start draft projected at the SDK author boundary. */
 export const SessionServerStartSpawnDraftV1Schema: SessionSchema<SessionServerStartSpawnDraftV1> = /* @__PURE__ */ projectProtocolValue(protocolSessionServerStartSpawnDraftV1Schema);
 
+/** Projects an admitted native draft into Action vocabulary; creation custody remains with the caller. */
+export const projectSessionSpawnNewActionInputV2: (
+    input: SessionServerStartSpawnDraftV1,
+) => PluginActionInputById['session.spawn_new'] = canonicalProjectSessionSpawnNewActionInputV2;
+
 /**
  * Declaration-neutral projection of the Protocol provenance union. The
  * runtime schema below remains the Protocol authority; spelling the public
@@ -155,6 +170,8 @@ export type SessionMessageProvenanceV1 =
         surface: 'cli' | 'mcp' | 'agent' | 'ui' | 'background' | 'unspecified';
         sourceRef?: string;
         sourceRevisionOrEpoch?: string;
+        /** Descriptive source name only; never grants routing or approval authority. */
+        displayNameSnapshot?: string;
         externalActor?: { kind: 'human' | 'bot'; displayNameSnapshot?: string };
         contentProvenance?: 'original' | 'forwarded' | 'viaBot';
     }
@@ -178,6 +195,7 @@ export type SessionMessageProvenanceV1 =
             | 'externalSessionHistory'
             | 'runtimeTranscript'
             | 'executionRunVoice'
+            | 'hostOnboarding'
             | 'agentRuntimeFirstInput';
     };
 /** Canonical runtime validator with an SDK-local author declaration. */
@@ -225,6 +243,7 @@ export type SkillMentionV1 = {
     agentId?: string;
 };
 export type HappierStructuredInputV1 = {
+    [key: string]: unknown;
     v: 1;
     mentions?: MentionRefV1[];
     vendorPluginMentions?: VendorPluginMentionV1[];
@@ -281,21 +300,7 @@ export type SessionUsageLimitRecoveryV1 = Readonly<{
     selectedAuth: unknown;
     recoveryCredits?: unknown;
 }>;
-export type SessionRuntimeIssueV1 = Readonly<{
-    v: 1;
-    scope: 'primary_session';
-    status: 'failed';
-    code: string;
-    source: string;
-    occurredAt: number;
-    sessionSeq?: number;
-    agentId?: string;
-    agentTurnId?: string;
-    sanitizedPreview?: string;
-    usageLimit?: unknown;
-    temporaryThrottle?: unknown;
-    agentProcessExitAfterSwitch?: unknown;
-}>;
+export type SessionRuntimeIssueV1 = CanonicalSessionRuntimeIssueV1;
 export type SessionStateCapabilitiesV1 = Readonly<{
     identity?: unknown;
     intent?: unknown;
@@ -334,6 +339,10 @@ export const readLeadingSlashCommandName: (value: unknown) => string | null = pr
 export const readSlashCommandNames: (value: unknown) => readonly string[] = protocolReadSlashCommandNames;
 /** @realm any */
 export const readPendingLocalId: (value: unknown) => string | null = protocolReadPendingLocalId;
+/** Protocol owns peer admission; Agent plugins share its transcript sender reader. @realm any */
+export const readTranscriptPeerSenderV1: (
+    value: unknown,
+) => Readonly<{ name: string | null; handback: boolean }> | null = protocolReadTranscriptPeerSenderV1;
 /**
  * Whether a Session input carries something to deliver.
  *
@@ -442,12 +451,18 @@ export type SessionSystemRecordDeleteRequest = Readonly<{
 
 export type SessionSummary = Readonly<{
     id: string;
+    /** Verified Home identity for host operations, even when the device link is unavailable. */
+    serverId?: string;
+    /** Exact device destination; absent when the host cannot publish a routable URL. */
+    address?: Readonly<{ sessionId: string; serverId: string; serverUrl: string }>;
     title?: string;
     machineId?: string;
     projectId?: string;
     agentId?: string;
     /** Protected birth facts were opened; omission means their presence is unknown. */
     hasAttestedContext?: boolean;
+    /** Operator pause time for admission of new work. */
+    botPausedAt?: number | null;
     state: 'active' | 'idle' | 'stopped' | 'archived';
     runtimeAvailability: PluginOperationAvailability;
     storagePolicy: 'required_e2ee' | 'optional' | 'plaintext_only';
@@ -571,7 +586,26 @@ export interface SessionMediaSourceRoot {
     ): Promise<Readonly<{ status: 'published' }>>;
     dispose(): void;
 }
+export type SessionMediaPublishToolResultRequest = Readonly<{
+    localId: string;
+    toolCallId: string;
+    /** Inline content only; this does not authorize reading plugin-supplied paths. */
+    content: JsonValue;
+    sidechainId?: string;
+    createdAtMs?: number;
+}>;
+export type SessionImagePixels = Readonly<{ width: number; height: number; rgba: Uint8Array }>;
 export interface SessionMediaService {
+    /** Read a verified capture or uploaded message image from the current Session as a small RGBA preview. */
+    readImagePixels?(
+        media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,
+        options?: PluginCancellationOptions,
+    ): Promise<SessionImagePixels>;
+    /** Optional host capability for persisting inline tool-result media in the Session workspace. */
+    publishToolResultMedia?(
+        request: SessionMediaPublishToolResultRequest,
+        options?: PluginCancellationOptions,
+    ): Promise<void>;
     registerSourceRoot(
         request: Readonly<{ rootPath: string }>,
         options?: PluginCancellationOptions,
@@ -642,6 +676,8 @@ export interface SubagentsService {
     watch(query: { parentSessionId?: string; id?: string }, listener: (event: { kind: 'snapshot' | 'upserted' | 'removed' | 'resyncRequired'; item?: SubagentSummary; id?: string }) => void): Disposable;
 }
 export type SessionWatchQuery = Readonly<{
+    /** Demand one exact Session. The host reads no other Session for this watch. */
+    sessionId?: string;
     machineId?: string;
     projectId?: string;
     state?: SessionSummary['state'];
@@ -664,6 +700,11 @@ export type SessionPage = Readonly<{
 }>;
 export interface SessionsService {
     readonly current: CurrentSessionHandle | null;
+    /** Decode an image supplied by the caller without opening a Session or a file. */
+    decodeImagePixels?(
+        image: Readonly<{ mimeType: string; base64: string }>,
+        options?: PluginCancellationOptions,
+    ): Promise<SessionImagePixels>;
     list(query?: SessionListQuery, options?: PluginCancellationOptions): Promise<SessionPage>;
     get(id: string, options?: { signal?: AbortSignal }): Promise<SessionHandle | null>;
     watch(query: SessionWatchQuery, listener: (event: SessionWatchEvent) => void): Disposable;
@@ -671,3 +712,6 @@ export interface SessionsService {
     readonly external: ExternalSessionsService;
 }
 
+
+export { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema, readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, readSessionRuntimeIssueCode, RunnerDaemonPluginServicesPreparationCauseV1Schema, readSessionRuntimeFailureCause, readSessionPreparationFailureCode, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '../sessions/runtimeIssue.js';
+export type { AgentStartupFailureDetails } from '../sessions/runtimeIssue.js';

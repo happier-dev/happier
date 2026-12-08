@@ -1,9 +1,10 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
-import { MANAGED_GITHUB_APP_ACTION_IDS_V1, MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1, MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1, MANAGED_GITHUB_APP_ACTION_PATHS_V1, type ManagedGitHubAppActionIdV1 } from '../../../identity/githubApps.js';
+import { MANAGED_GITHUB_APP_ACTION_IDS_V1, MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1, MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1, MANAGED_GITHUB_APP_ACTION_PATHS_V1, type ManagedGitHubAppActionIdV1 } from '../../../identity/githubApps.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
 
-export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = MANAGED_GITHUB_APP_ACTION_IDS_V1.map(
+export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyActionSpecArray(() => MANAGED_GITHUB_APP_ACTION_IDS_V1.map(
   (id): PreNormalizedActionSpec => {
     const metadata: Readonly<Record<ManagedGitHubAppActionIdV1, Readonly<{
       title: string;
@@ -18,6 +19,13 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = MANAGE
         safety: 'safe',
         sideEffectClass: 'read',
         cliPath: ['identity', 'github-apps', 'list'],
+      },
+      'identity.githubApps.cloneSources.list': {
+        title: 'List GitHub App clone sources',
+        description: 'List App installations and repositories available for the requester to clone.',
+        safety: 'safe',
+        sideEffectClass: 'read',
+        cliPath: ['identity', 'github-apps', 'clone-sources', 'list'],
       },
       'identity.githubApps.create': {
         title: 'Create managed GitHub App',
@@ -62,7 +70,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = MANAGE
     // one-time browser handoff, so it stays on an authenticated human caller —
     // withholding the Agent tool surface alone would still leave the same spec
     // reachable to an API-token or trusted-plugin caller through the public ABI.
-    const isSafeRead = id === 'identity.githubApps.list';
+    const isSafeRead = id === 'identity.githubApps.list' || id === MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1;
     return {
       id, approval: { result: 'required' },
       ...(['identity.githubApps.remove', 'identity.githubApps.create', 'identity.githubApps.manifestSetup.start',
@@ -125,4 +133,4 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = MANAGE
       serverTransport: { method: 'POST', path: MANAGED_GITHUB_APP_ACTION_PATHS_V1[id] },
     };
   },
-);
+));

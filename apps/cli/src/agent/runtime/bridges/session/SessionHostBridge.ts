@@ -1,3 +1,4 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type {
   BridgeLifecycleHookEventIdV1,
   BackendTargetRefV2Input,
@@ -11,56 +12,46 @@ import { SessionStateCapabilitiesV1Schema } from '@happier-dev/protocol/sessions
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 
-import {
+import type {
+  BackendExecutionSurfaces,
   resolveBackendEngineAdapterResolution,
-  resolveBackendExecutionSurfaces,
-  resolveEngineBackendIdForCatalogAgent,
-  type BackendExecutionSurfaces,
 } from '@/agent/runtime/registry/engineRegistry';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { buildRuntimePublicationFromEngineResolution } from '@/agent/runtime/identity/buildRuntimePublicationFromEngineResolution';
 import type {
   ProviderMessageMetaEnricher,
 } from '@happier-dev/agents';
-import {
-  evaluateCliSessionAttachEligibility,
-  type CliSessionAttachEligibility,
+import type {
+  CliSessionAttachEligibility,
+  CliSessionAttachEligibilityParams,
 } from '@/session/attach/evaluateCliSessionAttachEligibility';
 import {
   resolveContinueWithReplayBackendTarget,
   type ContinueWithReplayBackendTargetResolution,
 } from '@/session/replay/resolveContinueWithReplayBackendTarget';
-import {
-  resolveSessionForkBackendTarget,
-  type SessionForkBackendTargetResolution,
+import type {
+  SessionForkBackendTargetParams,
+  SessionForkBackendTargetResolution,
 } from '@/session/fork/backendTarget';
-import {
-  resolveSessionHandoffEligibility,
-  type SessionHandoffEligibility,
+import type {
+  SessionHandoffEligibility,
+  SessionHandoffEligibilityInput,
 } from '@/session/handoff/resolveSessionHandoffEligibility';
-import {
-  canonicalizeLinkedExternalSessionSource,
-  resolveExternalSessionLinkIdentity,
-  type CanonicalizedExternalSessionSourceResult,
+import type {
+  CanonicalizedExternalSessionSourceResult,
 } from './externalSessionSourceCanonicalization';
-import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import type {
   CurrentCatalogAgentExecutionSurfaces,
   SessionHostBridgeContract,
 } from './sessionBridgeContract';
 import type { ExternalSessionLinkIdentity } from '@/session/external/providerOps';
-import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/lifecycle';
+import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throwIfPluginRuntimeStartBlocked';
 import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
 import {
-  HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
-} from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
-} from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import {
-  createRunnerAgentSessionRuntimeBootstrap,
-} from '@/agent/runtime/session/process/runnerAgentSessionRuntimeSource';
+  HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
+} from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { configuration } from '@/configuration';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -68,6 +59,10 @@ import { logger } from '@/ui/logger';
 import { readSessionAttachFromEnv, readSessionAttachFromFile } from '@/agent/runtime/sessionAttach';
 
 type SessionHostRunOptions = Readonly<{
+  /** Private fact supplied by the direct CLI command composition, not params. */
+  localWorkflow?: boolean;
+  /** Machine admitted by the daemon through the peer-checked Session Host handoff. */
+  admittedMachineId?: string;
   beforeRuntimePlanCommit?: () => void | Promise<void>;
   agentRuntimeRunnerBootstrapFilePath?: string;
   agentRuntimeDaemonServiceAuthorityFilePath?: string;
@@ -96,7 +91,7 @@ type SessionHostRunOptions = Readonly<{
  */
 export class SessionHostBridge implements SessionHostBridgeContract {
   private async requireCanonicalSessionRuntime(runtime: unknown, backendId: string) {
-    const { isHostSessionRuntimePlan } = await import('@/agent/runtime/session/loop/lifecycle');
+    const { isHostSessionRuntimePlan } = await import('@/agent/runtime/session/loop/plan');
     if (isHostSessionRuntimePlan(runtime)) {
       return runtime;
     }
@@ -106,13 +101,15 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   }
 
   async resolveExecutionSurfaces(backendId?: string | null): Promise<BackendExecutionSurfaces> {
+    const { resolveBackendExecutionSurfaces } = await import('@/agent/runtime/registry/engineRegistry');
     return await resolveBackendExecutionSurfaces(backendId);
   }
 
   async resolveCurrentExecutionSurfacesForCatalogAgent(
     agentId: string,
   ): Promise<CurrentCatalogAgentExecutionSurfaces | null> {
-    const initialSnapshot = readAgentCatalogSnapshot();
+    const { resolveEngineBackendIdForCatalogAgent } = await import('@/agent/runtime/registry/engineRegistry');
+    const initialSnapshot = readAgentCatalogSnapshot({ agentId });
     const backendId = resolveEngineBackendIdForCatalogAgent(initialSnapshot, agentId);
     const agentTarget = AgentExecutionTargetV1Schema.safeParse({
       kind: 'agent',
@@ -121,7 +118,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     if (!backendId || !agentTarget.success) return null;
 
     const executionSurfaces = await this.resolveExecutionSurfaces(backendId);
-    const currentSnapshot = readAgentCatalogSnapshot();
+    const currentSnapshot = readAgentCatalogSnapshot({ agentId });
     const currentBackendId = resolveEngineBackendIdForCatalogAgent(currentSnapshot, agentId);
     const currentAgentTarget = AgentExecutionTargetV1Schema.safeParse({
       kind: 'agent',
@@ -198,7 +195,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
       const bootstrapFilePath = (
         foregroundBootstrapFilePath
         || String(
-          process.env[
+          sessionProcessEnvironment()[
             HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY
           ] ?? '',
         ).trim()
@@ -206,7 +203,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
       const readAuthorityFilePath = () => (
         hostOptions?.agentRuntimeDaemonServiceAuthorityFilePath?.trim()
         || String(
-          process.env[
+          sessionProcessEnvironment()[
             HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY
           ] ?? '',
         ).trim()
@@ -216,6 +213,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
         && readAuthorityFilePath()
         && resolutionParams.happyHomeDir
       ) {
+        const { createRunnerAgentSessionRuntimeBootstrap } = await import('@/agent/runtime/session/process/runnerAgentSessionRuntimeSource');
         const source = await createRunnerAgentSessionRuntimeBootstrap({
           happyHomeDir: resolutionParams.happyHomeDir,
           publicReleaseRing: configuration.publicReleaseRing,
@@ -282,6 +280,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
         if (attach) params = { ...record, sessionAttachSecret: attach, sessionAttachFilePath: undefined };
       }
     }
+    const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
     const resolution = await resolveBackendEngineAdapterResolution(
       backendId,
       await this.resolveEngineResolutionParams(backendId, params, hostOptions),
@@ -335,8 +334,11 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     };
     const planWithHostEvents = {
       ...planWithSessionState,
+      opts: hostOptions?.admittedMachineId === undefined ? planWithSessionState.opts
+        : { ...planWithSessionState.opts, admittedMachineId: hostOptions.admittedMachineId },
       config: {
         ...planWithSessionState.config,
+        localWorkflow: hostOptions?.localWorkflow === true,
         publishHostRuntimeEvent,
         ...(hostOptions?.pluginRuntimeRegistryLease
           ? { pluginRuntimeRegistryLease: hostOptions.pluginRuntimeRegistryLease }
@@ -368,7 +370,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
       phase: 'runtime_plan', elapsedMs: Math.round(performance.now() - startedAt),
     });
     await hostOptions?.beforeRuntimePlanCommit?.();
-    const { runHostSessionRuntimePlan } = await import('@/agent/runtime/session/loop/lifecycle');
+    const { runHostSessionRuntimePlan } = await import('@/agent/runtime/session/loop/plan');
     logger.info('[session] Runtime bridge startup phase', {
       phase: 'plan_commit', elapsedMs: Math.round(performance.now() - startedAt),
     });
@@ -376,8 +378,9 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   }
 
   async evaluateAttachEligibility(
-    params: Omit<Parameters<typeof evaluateCliSessionAttachEligibility>[0], 'resolveExecutionSurfaces'>,
+    params: Omit<CliSessionAttachEligibilityParams, 'resolveExecutionSurfaces'>,
   ): Promise<CliSessionAttachEligibility> {
+    const { evaluateCliSessionAttachEligibility } = await import('@/session/attach/evaluateCliSessionAttachEligibility');
     return await evaluateCliSessionAttachEligibility({
       ...params,
       resolveExecutionSurfaces: (backendId) => this.resolveExecutionSurfaces(backendId),
@@ -385,11 +388,9 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   }
 
   async resolveSessionHandoffEligibility(
-    params: Omit<
-      Parameters<typeof resolveSessionHandoffEligibility>[0],
-      'resolveCurrentExecutionSurfacesForAgent'
-    >,
+    params: Omit<SessionHandoffEligibilityInput, 'resolveCurrentExecutionSurfacesForAgent'>,
   ): Promise<SessionHandoffEligibility> {
+    const { resolveSessionHandoffEligibility } = await import('@/session/handoff/resolveSessionHandoffEligibility');
     return await resolveSessionHandoffEligibility({
       ...params,
       resolveCurrentExecutionSurfacesForAgent: (agentId) =>
@@ -405,8 +406,9 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   }
 
   async resolveSessionForkBackendTarget(
-    params: Parameters<typeof resolveSessionForkBackendTarget>[0],
+    params: SessionForkBackendTargetParams,
   ): Promise<SessionForkBackendTargetResolution> {
+    const { resolveSessionForkBackendTarget } = await import('@/session/fork/backendTarget');
     return await resolveSessionForkBackendTarget(params);
   }
 
@@ -417,6 +419,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     runtimeDescriptor?: RuntimeDescriptorV1 | null;
     metadata?: Record<string, unknown>;
   }>): Promise<ExternalSessionLinkIdentity> {
+    const { resolveExternalSessionLinkIdentity } = await import('./externalSessionSourceCanonicalization');
     return await resolveExternalSessionLinkIdentity(params);
   }
 
@@ -426,6 +429,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     remoteSessionId: string;
     source: ExternalSessionsSource;
   }>): Promise<CanonicalizedExternalSessionSourceResult> {
+    const { canonicalizeLinkedExternalSessionSource } = await import('./externalSessionSourceCanonicalization');
     return await canonicalizeLinkedExternalSessionSource(params);
   }
 
@@ -445,6 +449,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     timestampMs?: number;
     payload: Record<string, unknown>;
   }>): Promise<void> {
+    const { emitBridgeLifecycleHookEventBestEffort } = await import('@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort');
     await emitBridgeLifecycleHookEventBestEffort({
       happyHomeDir: params.happyHomeDir,
       event: {

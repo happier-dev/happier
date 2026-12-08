@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol';
+import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from './workflowRunDisplayName';
@@ -14,8 +15,8 @@ vi.mock('@/text', async () => {
 });
 
 import {
-    resolveWorkflowOperationUnavailableReason,
     resolveWorkflowProblemPresentation,
+    resolveWorkflowRunProblemPresentation,
     resolveWorkflowsUnavailablePresentation,
 } from './workflowProblemPresentation';
 
@@ -29,11 +30,111 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it.each([
+        ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
+        ['ACP_CATALOG_UNAVAILABLE', 'settings.acpCatalogUnavailable'],
+        ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
+    ])('shows %s on a failed Run before its invocation details arrive', (errorCode, message) => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
+    });
+
+    it('explains retained occurrence failures without using their diagnostic codes as prose', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'invalid_template' })).toMatchObject({
+            message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',
+        });
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'private-unknown-server-error' })).toMatchObject({
+            message: 'errors.operationFailed', repair: 'none',
+        });
+    });
+
+    it('names the selected Machine only for a target refusal', () => {
+        const context = { machineName: 'Build computer' };
+        expect(resolveWorkflowProblemPresentation(actionError('target_unavailable'), undefined, context).message)
+            .toContain('Build computer');
+        expect(resolveWorkflowProblemPresentation(actionError('content_unavailable'), undefined, context).message)
+            .not.toContain('Build computer');
+    });
+    it.each([
+        ['machine_offline', 'workflows.triggers.once.missedOffline'],
+        ['machine_presence_at_due_unavailable', 'workflows.triggers.once.missedUnavailable'],
+        ['private-unknown-server-error', 'workflows.triggers.once.missed'],
+    ])('explains a missed occurrence with safe recovery copy (%s)', (errorCode, message) => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'missed', errorCode })).toMatchObject({
+            code: null, message, repair: 'none', repairLabel: null,
+        });
+    });
+    it('explains missing requester custody without offering an automatic retry', () => {
+        const failure = WorkflowActionFailureV1Schema.parse({ ok: false,
+            errorCode: 'requester_custody_unavailable', error: 'requester_custody_unavailable' });
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            rawCode: failure.errorCode, message: failure.error, failure,
+        }))).toMatchObject({ code: 'requester_custody_unavailable',
+            message: 'workflows.problem.requesterCustodyUnavailable', repair: 'none', repairLabel: null });
+    });
+    it.each([
+        ['admission_unavailable', 'session.startFailure.cause.admission_unavailable'],
+        ['invalid_token', 'errors.authenticationFailed'],
+        ['event_watcher_not_owned', 'workflows.problem.accessDenied'],
+        ['event_watcher_not_current', 'workflows.problem.targetUnavailable'],
+    ])('explains %s as authorization or authentication, not unreadable content', (code, message) => {
+        const presentation = resolveWorkflowProblemPresentation(actionError(code));
+        expect(presentation).toMatchObject({
+            code, message,
+            repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
+        });
+    });
+    it('distinguishes a refused authorization from failed sign-in and retains its technical phase', () => {
+        // The Move incident's closed HTTP refusal, projected by the real transport owner.
+        const projected = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_token', authorizationRefusal: 'effect_family',
+        }));
+        const failure = WorkflowActionFailureV1Schema.safeParse(projected);
+        const error = new WorkflowActionError({ rawCode: projected.errorCode, message: projected.error,
+            ...(failure.success ? { failure: failure.data } : {}), rawDetails: projected.details });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+            code: 'invalid_token', message: 'session.startFailure.cause.permission_denied',
+            repair: 'none', repairLabel: null,
+            technicalDetails: [
+                { key: 'code', label: expect.any(String), value: 'invalid_token' },
+                { key: 'authorization-phase', label: expect.any(String), value: 'effect_family' },
+            ],
+        });
+        expect(resolveWorkflowProblemPresentation(actionError('invalid_token'))).toMatchObject({
+            code: 'invalid_token', message: 'errors.authenticationFailed',
+        });
+    });
+    it('presents renewed approval as review rather than a storage retry', () => {
+        const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(
+            Object.assign(new Error('private approval context'), { code: 'approval_required' }),
+        ));
+        const error = new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error, failure });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+            code: 'approval_required', title: 'notifications.activity.permissionFallbackBody',
+            message: 'workflows.run.approvalWantedBody', repair: 'none', repairLabel: null,
+            accessibilitySemantics: 'alert',
+        });
+    });
     it('keeps the existing target failure and retry for content-free host admission diagnostics', () => {
         const failure = WorkflowActionFailureV1Schema.parse(actionStartTargetUnavailableV1(undefined,
             'agent_start_context', 'caller_agent_unavailable'));
         const typed = new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error, failure });
-        expect(resolveWorkflowProblemPresentation(typed)).toEqual(resolveWorkflowProblemPresentation(actionError('target_unavailable')));
+        expect(resolveWorkflowProblemPresentation(typed)).toMatchObject({
+            ...resolveWorkflowProblemPresentation(actionError('target_unavailable')),
+            technicalDetails: [
+                { key: 'code', label: expect.any(String), value: 'target_unavailable' },
+                { key: 'reason', label: expect.any(String), value: 'caller_agent_unavailable' },
+            ],
+        });
+    });
+    it.each([
+        ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
+        ['workspace_conflict', 'workflows.problem.workspaceConflict'],
+        ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
+    ])('explains the precise workspace preparation refusal %s without retry', (errorCode, message) => {
+        const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode: 'target_unavailable',
+            error: 'target_unavailable', details: { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode } });
+        const error = new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error, failure });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ message, repair: 'none', repairLabel: null });
     });
     it('explains Account-wide role preparation and offers retry from the real strict failure projection', () => {
         const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(
@@ -67,7 +168,7 @@ describe('workflowProblemPresentation', () => {
             failure: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
                 details: { code: 'target_unavailable', reason: 'agent_probe_failed', agentId: 'claude', errorCode: 'cli-detection-failed' } } });
         expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
-            code: 'target_unavailable', message: 'machineAgents.unknown', repair: 'retry', accessibilitySemantics: 'alert',
+            code: 'target_unavailable', message: 'workflows.problem.preExecution.agentProbeFailed', repair: 'retry', accessibilitySemantics: 'alert',
         });
     });
     it('distinguishes unsupported architecture from a failed probe without sending install repairs to Account settings', () => {
@@ -101,7 +202,10 @@ describe('workflowProblemPresentation', () => {
             expect(name).toMatchObject({ kind: 'unavailable', reason });
             expect(formatWorkflowRunDisplayName(name)).toBe(resolveWorkflowProblemPresentation(actionError(reason)).title);
         }
-        expect(formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName({ kind: 'available', value: { title: 'My known run' } })))
+        const unread = resolveWorkflowRunDisplayName({ kind: 'unavailable', reason: 'history_not_readable' });
+        expect(formatWorkflowRunDisplayName(unread, 'failed')).toBe('workflows.run.untitled');
+        expect(formatWorkflowRunDisplayName(unread, 'succeeded')).toBe(formatWorkflowRunDisplayName(unread));
+        expect(formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName({ kind: 'available', value: { title: 'My known run' } }), 'failed'))
             .toBe('My known run');
     });
     it('names opened built-ins without overriding explicit names or unreadable state', () => {
@@ -128,8 +232,10 @@ describe('workflowProblemPresentation', () => {
             const presentation = resolveWorkflowProblemPresentation(actionError(code));
 
             expect(presentation.code).toBe(code);
-            expect(presentation.message).toMatch(/^(workflows|errors)\./);
-            expect(presentation.message).not.toContain(code);
+            expect(presentation.message).toMatch(/^(workflows|errors|session|settingsActions)\./);
+            // The text boundary returns keys; reused localized keys may contain
+            // their cause identifier, but a raw code is never the presentation.
+            expect(presentation.message).not.toBe(code);
             expect(presentation.message).not.toContain('server-internal reason');
             expect(presentation.title).not.toContain(code);
         }
@@ -163,6 +269,15 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.accessibilitySemantics).toBe('status');
     });
 
+    it('explains an Event declaration mismatch with its watcher recovery instead of a storage retry', () => {
+        const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('private diagnostics'), {
+            code: 'event_contribution_not_current',
+        }));
+        const error = new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error, failure });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ code: 'currentness_conflict',
+            message: 'workflows.problem.eventDeclarationNotCurrent', repair: 'none', repairLabel: null });
+    });
+
     it('offers the repair that can actually make progress', () => {
         expect(resolveWorkflowProblemPresentation(actionError('not_authenticated')))
             .toMatchObject({ code: 'not_authenticated', repair: 'none', repairLabel: null });
@@ -193,36 +308,6 @@ describe('workflowProblemPresentation', () => {
             .toMatchObject({ code: null, message: 'workflows.problem.generic' });
         expect(resolveWorkflowProblemPresentation(undefined))
             .toMatchObject({ code: null, message: 'workflows.problem.generic' });
-    });
-
-    it('explains a disabled control from the canonical availability reason, never its code', () => {
-        const availability = {
-            pause: false,
-            resumeBoundary: false,
-
-
-
-            restoreWorkspace: false,
-            cancel: false,
-            inspectExecution: false,
-            disabledReasons: [
-                { operation: 'cancel' as const, code: 'run_terminal' },
-                { operation: 'resume_boundary' as const, code: 'checkpoint_unavailable' },
-                { operation: 'retry' as const, code: 'a_code_this_client_does_not_know' },
-            ],
-        };
-
-        expect(resolveWorkflowOperationUnavailableReason(availability, 'cancel'))
-            .toBe('workflows.problem.runFinished');
-        expect(resolveWorkflowOperationUnavailableReason(availability, 'resume_boundary'))
-            .toBe('workflows.problem.checkpointUnavailable');
-        // An unknown reason is still a reason: it says the control is not
-        // available without leaking a server identifier.
-        expect(resolveWorkflowOperationUnavailableReason(availability, 'retry'))
-            .toBe('workflows.problem.unavailableHere');
-        // An operation the owner recorded no reason for shows none, rather than
-        // a manufactured explanation.
-        expect(resolveWorkflowOperationUnavailableReason(availability, 'pause')).toBeNull();
     });
 
     it('describes the unavailable feature as unavailable, not as a failed load', () => {

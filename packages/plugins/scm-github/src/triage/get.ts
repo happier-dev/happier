@@ -1,11 +1,14 @@
-import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/plugin-sdk/actions';
+import { projectTriageDisplayTextV1, readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
+import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
+import { GithubMergeMethodV1Schema, type GithubMergeMethodV1 } from './mutations/contracts.js';
 
 import {
   decodeGithubJsonResponse,
   type GithubApiClientV1,
   type GithubApiResponseV1,
 } from '../observations/githubApiClient.js';
-import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { GITHUB_API_ORIGIN, tryReadGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 
 import {
   classifyGithubResponseFailure,
@@ -14,7 +17,7 @@ import {
   GITHUB_ROUTE_BODY_MISMATCH_FAILURE,
   isGithubSuccessStatus,
 } from './errors.js';
-import { buildGithubCollisionScope, buildGithubEntryLocalRef } from './identity.js';
+import { buildGithubCollisionScope, buildGithubEntryLocalRef, readGithubRepositoryIdFromCollisionScope } from './identity.js';
 import { buildGithubApiUrl, parseGithubRoutingToken, type GithubRepositoryRouteV1 } from './locator.js';
 import {
   decodeGithubIssueBody,
@@ -22,24 +25,36 @@ import {
   projectGithubEntry,
   type GithubRawEntityViewV1,
 } from './mapping/entry.js';
+import { mapGithubMergeability } from './mapping/state.js';
+import { buildGithubStateRowFactsV1 } from './mapping/facts.js';
+import { readGithubChecksConditionBatch } from './checksCondition.js';
+import { projectGithubChecksRowState } from './checks.js';
 import {
+  readGithubEntryMetadataFields,
   projectGithubIssueOverview,
   projectGithubPullRequestOverview,
   readGithubNamedMembers,
+  readGithubPullRequestReviewRevision,
   type GithubIssueOverviewV1,
   type GithubPullRequestOverviewV1,
 } from './detail/overview.js';
+import { fitGithubTaskFieldChoices, readGithubPropertyChoices } from './detail/propertyChoices.js';
 import { createGithubRepositoryReader, type GithubRepositoryReaderV1 } from './repositories.js';
+import { projectGithubRepositoryCapabilities } from './capabilities.js';
 import { readGithubIssueRelations } from './relations.js';
+import { readGithubNativeSecurityAlert } from './securityAlerts/reads.js';
+import { projectGithubSecurityAlertDispatchEvidence } from './securityAlerts/dispatchEvidence.js';
 import type {
   GithubTriageEntryLocalRefV1,
+  GithubTriageEntrySnapshotV1,
   GithubTriageFailureV1,
   GithubTriageObservationV1,
   GithubTriageReviewRevisionV1,
 } from './types.js';
 
 /**
- * `get` is the ONLY operation that can conclude absence, and it fails closed.
+ * This reader owns absence conclusions and fails closed. A successful native
+ * issue-deletion payload is reduced here too; a masked 404 is not deletion proof.
  *
  * The ref says WHICH entry; the locator says WHERE TO KNOCK. A locator can be stale —
  * that is what a locator is — so a bare `200` never proves that the requested route
@@ -55,6 +70,8 @@ export type GithubGetInputV1 = Readonly<{
   localRef: GithubTriageEntryLocalRefV1;
   /** The last-known routing token from the newest source observation. */
   routingToken: unknown;
+  /** The detail will offer task edits: also read the repository's people and labels. */
+  includeTaskFieldChoices?: true;
 }>;
 
 export type GithubGetDependenciesV1 = Readonly<{
@@ -67,8 +84,12 @@ export type GithubGetDependenciesV1 = Readonly<{
 function unresolved(
   localRef: GithubTriageEntryLocalRefV1,
   failure: GithubTriageFailureV1,
+  requestId?: string,
 ): GithubTriageObservationV1 {
-  return Object.freeze({ kind: 'unresolved', localRef, failure });
+  return Object.freeze({ kind: 'unresolved', localRef,
+    failure: requestId === undefined || failure.requestId !== undefined
+      ? failure : Object.freeze({ ...failure, requestId }),
+  });
 }
 
 /** An observation that carries no pull-request facts, because none were read. */
@@ -208,31 +229,164 @@ async function confirmRepositoryIdentity(
     : 'reassigned';
 }
 
+/** The exact native read also supplies dispatch evidence without a second provider acquisition. */
 export async function runGithubTriageGet(
   input: GithubGetInputV1,
   dependencies: GithubGetDependenciesV1,
+): Promise<Readonly<{ observation: GithubTriageObservationV1; dispatchEvidence?: SessionInputForgeEvidenceV1 }>> {
+  // A pin retains identity, not provider routing. Ask GitHub for the current
+  // locator by its immutable repository id, then use the ordinary exact ladder.
+  // Malformed supplied locators remain refusals rather than alternate routing.
+  let preloadedPullRequestRead: GithubPullRequestReadV1 | undefined;
+  if (input.routingToken == null) {
+    const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
+    if (repositoryId === null) return { observation: unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId) };
+    const repositories = dependencies.repositories ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
+    const pullRequestUrl = input.localRef.kindId === 'pull-request'
+      ? buildGithubApiUrl(['repositories', repositoryId, 'pulls', input.localRef.entryId])
+      : null;
+    const [repository, pullRequestRead] = await Promise.all([
+      repositories.read({ repositoryId }),
+      pullRequestUrl === null
+        ? Promise.resolve(undefined)
+        : readGithubPullRequest(input.localRef, null, repositories, dependencies, pullRequestUrl),
+    ]);
+    if (repository.kind !== 'readable') return { observation: unresolved(input.localRef, repository.failure, dependencies.client.requestId) };
+    if (repository.repositoryId !== repositoryId) return { observation: unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId) };
+    if (repository.repositoryKey === null) return { observation: unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId) };
+    input = { ...input, routingToken: repository.repositoryKey };
+    dependencies = { ...dependencies, repositories };
+    preloadedPullRequestRead = pullRequestRead;
+  }
+  if (input.localRef.kindId !== 'dependabot-alert' && input.localRef.kindId !== 'code-scanning-alert') {
+    return { observation: await readGithubNonAlertTriageGet(input, dependencies, preloadedPullRequestRead) };
+  }
+  const route = parseGithubRoutingToken(input.routingToken);
+  if (route === null) return { observation: unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId) };
+  const repositories = dependencies.repositories ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
+  const repository = await repositories.read(route);
+  if (repository.kind !== 'readable') return { observation: unresolved(input.localRef, repository.failure, dependencies.client.requestId) };
+  const read = await readGithubNativeSecurityAlert({ localRef: input.localRef, route,
+    repositoryId: repository.repositoryId, repositoryKey: repository.repositoryKey ?? `${route.owner}/${route.name}` }, dependencies);
+  return read.kind === 'readable'
+    ? { observation: read.observation, dispatchEvidence: projectGithubSecurityAlertDispatchEvidence(read.alert) }
+    : { observation: unresolved(input.localRef, read.failure, dependencies.client.requestId) };
+}
+
+async function readGithubNonAlertTriageGet(
+  input: GithubGetInputV1,
+  dependencies: GithubGetDependenciesV1,
+  preloadedPullRequestRead?: GithubPullRequestReadV1,
 ): Promise<GithubTriageObservationV1> {
   const route = parseGithubRoutingToken(input.routingToken);
   if (route === null) {
     // No outbound call: a path is never guessed from identity, display text or a remote.
-    return unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE);
+    return unresolved(input.localRef, GITHUB_MISSING_LOCATOR_FAILURE, dependencies.client.requestId);
   }
   const repositories = dependencies.repositories
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
 
   if (input.localRef.kindId === 'pull-request') {
-    return (await readGithubPullRequest(input.localRef, route, repositories, dependencies)).observation;
+    const parsedNumber = Number(input.localRef.entryId);
+    const canOverlapPullRequestWave = preloadedPullRequestRead === undefined
+      && POSITIVE_DECIMAL_PATTERN.test(input.localRef.entryId)
+      && Number.isSafeInteger(parsedNumber)
+      && parsedNumber >= 1;
+    let read: GithubPullRequestReadV1;
+    let prefetchedChecks: Awaited<ReturnType<typeof readGithubChecksConditionBatch>>[number] | undefined;
+    let prefetchedRepository: Awaited<ReturnType<typeof repositories.read>> | undefined;
+    if (canOverlapPullRequestWave) {
+      const [prRead, [checksResult], repoResult] = await Promise.all([
+        readGithubPullRequest(input.localRef, route, repositories, dependencies),
+        readGithubChecksConditionBatch([{
+          route, pullRequestNumber: parsedNumber, depth: 'counts',
+        }], dependencies),
+        repositories.read(route),
+      ]);
+      read = prRead;
+      prefetchedChecks = checksResult;
+      prefetchedRepository = repoResult;
+    } else {
+      read = preloadedPullRequestRead ?? await readGithubPullRequest(input.localRef, route, repositories, dependencies);
+    }
+    if (read.observation.kind !== 'present' || read.facts?.headRevision == null) return read.observation;
+    const currentRoute = parseGithubRoutingToken(read.observation.locator.routingToken) ?? route;
+    const sameRoute = currentRoute.owner.toLowerCase() === route.owner.toLowerCase()
+      && currentRoute.name.toLowerCase() === route.name.toLowerCase();
+    let checks: Awaited<ReturnType<typeof readGithubChecksConditionBatch>>[number] | undefined;
+    let repository: Awaited<ReturnType<typeof repositories.read>>;
+    if (canOverlapPullRequestWave && sameRoute && prefetchedRepository !== undefined) {
+      checks = prefetchedChecks;
+      repository = prefetchedRepository;
+    } else {
+      // The opened detail needs the same head-qualified counts the list shows, not
+      // context pages. Reuse the invocation-local repository reader in parallel so
+      // initial PR detailData carries overview + capabilities without extra serial RTTs.
+      const [[freshChecks], freshRepository] = await Promise.all([
+        readGithubChecksConditionBatch([{
+          route: currentRoute, pullRequestNumber: read.facts.number, headSha: read.facts.headRevision, depth: 'counts',
+        }], dependencies),
+        repositories.read(currentRoute),
+      ]);
+      checks = freshChecks;
+      repository = freshRepository;
+    }
+    const rawSurface = checks?.surface;
+    const headSuperseded = rawSurface?.observation?.currentHeadSha != null
+      && rawSurface.observation.currentHeadSha !== read.facts.headRevision;
+    const surface = headSuperseded ? undefined : rawSurface;
+    const facts = buildGithubStateRowFactsV1({
+      reviewDecision: null,
+      checks: surface == null ? 'unavailable' : projectGithubChecksRowState(surface),
+    });
+    const baseObservation = Object.freeze({ ...read.observation, snapshot: Object.freeze({
+      ...read.observation.snapshot, rowFacts: Object.freeze([...read.observation.snapshot.rowFacts, ...facts]),
+    }) });
+    if (read.overview === null) return baseObservation;
+    const observedAtMs = dependencies.now();
+    const detailData = Object.freeze({
+      overview: Object.freeze({
+        kind: 'overview' as const,
+        kindId: 'pull-request' as const,
+        observedAtMs: Number.isSafeInteger(observedAtMs) ? observedAtMs : Date.now(),
+        ...read.overview,
+        ...(surface?.reviewDecision === undefined ? {} : { reviewDecision: surface.reviewDecision }),
+      }),
+      capabilities: repository.kind === 'readable'
+        ? Object.freeze({ kind: 'capabilities' as const, ...projectGithubRepositoryCapabilities(repository, 'pull-request') })
+        : Object.freeze({ kind: 'unavailable' as const, failure: repository.failure }),
+    });
+    const complete = Object.freeze({ ...baseObservation, detailData });
+    return isExternalActionResultWithinResponseEnvelopeLimitV1(complete) ? complete : baseObservation;
   }
-  const observation = (await readGithubIssue(input.localRef, route, repositories, dependencies)).observation;
+  if (input.localRef.kindId !== 'issue') return unresolved(input.localRef, { class: 'unsupportedContract', code: 'github_detail_kind_unsupported' }, dependencies.client.requestId);
+  const read = await readGithubIssue(input.localRef, route, repositories, dependencies);
+  const observation = read.observation;
   if (observation.kind !== 'present') return observation;
   const currentRoute = parseGithubRoutingToken(observation.locator.routingToken);
   if (currentRoute === null) return observation;
-  const relations = await readGithubIssueRelations(input.localRef, currentRoute, repositories, dependencies,
-    observation.snapshot.relations?.children);
-  return relations === undefined ? observation : Object.freeze({
-    ...observation,
-    snapshot: Object.freeze({ ...observation.snapshot, relations }),
+  // Reuse the invocation-local repository reader in parallel with relations and
+  // field choices so capability metadata does not wait for relation pagination.
+  const [relations, fieldChoices, repository] = await Promise.all([
+    readGithubIssueRelations(input.localRef, currentRoute, repositories, dependencies, observation.snapshot.relations?.children),
+    input.includeTaskFieldChoices === true
+      ? readGithubPropertyChoices({ route: currentRoute, repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope) }, dependencies.client)
+      : undefined,
+    repositories.read(currentRoute),
+  ]);
+  const detailData = read.overview === null ? undefined : Object.freeze({
+    overview: Object.freeze({ kind: 'overview' as const, kindId: 'issue' as const,
+      observedAtMs: dependencies.now(), ...read.overview }),
+    capabilities: repository.kind === 'readable'
+      ? Object.freeze({ kind: 'capabilities' as const, ...projectGithubRepositoryCapabilities(repository, 'issue') })
+      : Object.freeze({ kind: 'unavailable' as const, failure: repository.failure }),
   });
+  const complete = Object.freeze({
+    ...observation,
+    ...(detailData === undefined ? {} : { detailData }),
+    ...(relations === undefined ? {} : { snapshot: Object.freeze({ ...observation.snapshot, relations }) }),
+  });
+  return fieldChoices === undefined ? complete : fitGithubTaskFieldChoices(complete, fieldChoices);
 }
 
 /**
@@ -252,7 +406,9 @@ export type GithubPullRequestSourceTipV1 = Readonly<{
   sourceHeadSha: string;
 }>;
 
-export type GithubPullRequestFactsV1 = Readonly<{
+export type GithubPullRequestFactsV1 = GithubIssueFactsV1 & Readonly<{
+  /** Database identity used by retained pull-request lifecycle events. */
+  pullRequestId: string | null;
   /** The validated provider pull-request number from this reread. */
   number: number;
   /** GitHub's own `state`, trimmed: `open` or `closed`. */
@@ -280,6 +436,8 @@ export type GithubPullRequestFactsV1 = Readonly<{
    * question a write must not get two answers to.
    */
   nodeId: string | null;
+  /** Same REST response: null means unavailable, not a disabled request. */
+  autoMerge?: Readonly<{ enabled: boolean | null; method: GithubMergeMethodV1 | null }> | null;
 }>;
 
 export type GithubPullRequestReadV1 = Readonly<{
@@ -290,19 +448,7 @@ export type GithubPullRequestReadV1 = Readonly<{
   overview: GithubPullRequestOverviewV1 | null;
 }>;
 
-export function readGithubPullRequestReviewRevision(
-  raw: Readonly<Record<string, unknown>>,
-  headRevision: string | null,
-): GithubTriageReviewRevisionV1 | null {
-  const base = isRecord(raw.base) ? raw.base : null;
-  const head = isRecord(raw.head) ? raw.head : null;
-  const baseSha = base === null ? null : readNonEmptyString(base.sha);
-  const headSha = head === null ? null : readNonEmptyString(head.sha);
-  if (baseSha === null || headSha === null || headRevision === null || headSha !== headRevision) {
-    return null;
-  }
-  return Object.freeze({ baseSha, headSha, nativeRevision: headRevision });
-}
+export { readGithubPullRequestReviewRevision } from './detail/overview.js';
 
 function readGithubPullRequestSourceTip(
   raw: Readonly<Record<string, unknown>>,
@@ -337,9 +483,13 @@ function readGithubPullRequestFacts(
 ): GithubPullRequestFactsV1 {
   const mergedAt = typeof raw.merged_at === 'string' ? raw.merged_at.trim() : '';
   const reviewRevision = readGithubPullRequestReviewRevision(raw, headRevision);
+  const autoMergeMethod = isRecord(raw.auto_merge)
+    ? GithubMergeMethodV1Schema.safeParse(raw.auto_merge.merge_method)
+    : null;
   return Object.freeze({
+    ...readGithubIssueFacts(raw),
+    pullRequestId: tryReadGithubPositiveDecimal(raw.id),
     number,
-    state: typeof raw.state === 'string' && raw.state.trim() ? raw.state.trim() : null,
     // GitHub publishes both; either one alone is enough to prove the merge happened,
     // and requiring both would report an already-merged pull request as unmerged.
     merged: raw.merged === true || mergedAt !== '',
@@ -349,8 +499,11 @@ function readGithubPullRequestFacts(
     headRevision,
     reviewRevision,
     sourceTip: reviewRevision === null ? null : readGithubPullRequestSourceTip(raw, reviewRevision),
-    nodeId: typeof raw.node_id === 'string' && raw.node_id.trim() ? raw.node_id.trim() : null,
-  });
+    autoMerge: raw.auto_merge === null ? { enabled: false, method: null }
+      : isRecord(raw.auto_merge) ? { enabled: true,
+        method: autoMergeMethod?.success === true ? autoMergeMethod.data : null }
+        : null,
+  } satisfies GithubPullRequestFactsV1);
 }
 
 /**
@@ -363,42 +516,43 @@ function readGithubPullRequestFacts(
  */
 export async function readGithubPullRequest(
   localRef: GithubTriageEntryLocalRefV1,
-  route: GithubRepositoryRouteV1,
+  route: GithubRepositoryRouteV1 | null,
   repositories: GithubRepositoryReaderV1,
   dependencies: GithubGetDependenciesV1,
+  overrideUrl?: string,
 ): Promise<GithubPullRequestReadV1> {
-  const url = buildGithubApiUrl(['repos', route.owner, route.name, 'pulls', localRef.entryId]);
+  const url = overrideUrl ?? buildGithubApiUrl(['repos', route!.owner, route!.name, 'pulls', localRef.entryId]);
   let response: GithubApiResponseV1;
   try {
     response = await dependencies.client.request({ url });
   } catch (error) {
-    return observed(unresolved(localRef, classifyGithubTransportFailure(error)));
+    return observed(unresolved(localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
 
   if (response.status === 404) {
-    // Pull requests do not transfer; they close. The issue-only status contract is NOT
-    // generalized onto this endpoint.
-    const confirmation = await confirmRepositoryIdentity(
-      repositories,
-      route,
-      localRef.collisionScope,
-    );
-    if (confirmation === 'confirmed') {
-      return observed(Object.freeze({ kind: 'absent' as const, localRef }));
-    }
-    // A different repository now occupying this path is a stale locator, not a
-    // deleted pull request: the route no longer names this entry's repository.
+    // Repository metadata can remain readable when the credential cannot
+    // read pull requests. The repository lookup can establish that the path
+    // was reassigned, but cannot establish that the pull request is absent.
+    const confirmation = route === null
+      ? 'unreadable'
+      : await confirmRepositoryIdentity(
+        repositories,
+        route,
+        localRef.collisionScope,
+      );
     return observed(unresolved(
       localRef,
       confirmation === 'reassigned'
         ? GITHUB_ROUTE_BODY_MISMATCH_FAILURE
         : classifyGithubResponseFailure(response, dependencies.now()),
+      dependencies.client.requestId,
     ));
   }
   if (!isGithubSuccessStatus(response.status)) {
     return observed(unresolved(
       localRef,
       classifyGithubResponseFailure(response, dependencies.now()),
+      dependencies.client.requestId,
     ));
   }
 
@@ -406,21 +560,25 @@ export async function readGithubPullRequest(
   try {
     body = decodeGithubJsonResponse(response);
   } catch (error) {
-    return observed(unresolved(localRef, classifyGithubTransportFailure(error)));
+    return observed(unresolved(localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
   const view = decodeGithubPullRequestBody(body);
   if (view === null) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
   if (view.number !== localRef.entryId) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
   const number = Number(view.number);
   if (!Number.isSafeInteger(number) || number < 1) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
-  const resolved = await readRepositoryId(repositories, route, view.repositoryId);
-  if (resolved.kind === 'failed') return observed(unresolved(localRef, resolved.failure));
+  const resolved = route === null
+    ? (view.repositoryId !== null
+      ? Object.freeze({ kind: 'resolved' as const, repositoryId: view.repositoryId })
+      : Object.freeze({ kind: 'failed' as const, failure: GITHUB_ROUTE_BODY_MISMATCH_FAILURE }))
+    : await readRepositoryId(repositories, route, view.repositoryId);
+  if (resolved.kind === 'failed') return observed(unresolved(localRef, resolved.failure, dependencies.client.requestId));
 
   const observedRef = buildGithubEntryLocalRef({
     kindId: 'pull-request',
@@ -428,7 +586,7 @@ export async function readGithubPullRequest(
     nativeItemId: view.number,
   });
   if (observedRef === null || observedRef.collisionScope !== localRef.collisionScope) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
 
   const record = isRecord(body) ? body : {};
@@ -437,23 +595,53 @@ export async function readGithubPullRequest(
     additionsDeletions: readAdditionsDeletions(record),
   });
   if (projection === null) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
 
   const facts = readGithubPullRequestFacts(record, view.nativeRevision, number);
+  const overview = projectGithubPullRequestOverview(record);
+  const branches = readGithubPullRequestBranches(overview);
+  // The same exact members the issue read carries: the Triage detail leads a PR with them, as it leads an issue.
+  const labels = readGithubNamedMembers(record.labels, 'name', 'exact');
+  const assignees = readGithubNamedMembers(record.assignees, 'login', 'exact');
+  const taskFields = {
+    ...(facts.body === null ? {} : { body: facts.body }),
+    ...(labels === null ? {} : { labelIds: [...labels] }),
+    ...(assignees === null ? {} : { assigneeIds: [...assignees] }),
+  };
   return Object.freeze({
     observation: Object.freeze({
       kind: 'present' as const,
       localRef: projection.localRef,
       locator: projection.locator,
-      snapshot: facts.reviewRevision === null
+      snapshot: facts.reviewRevision === null && branches === null
         ? projection.snapshot
-        : Object.freeze({ ...projection.snapshot, reviewRevision: facts.reviewRevision }),
+        : Object.freeze({
+          ...projection.snapshot,
+          ...(facts.reviewRevision === null ? {} : { reviewRevision: facts.reviewRevision }),
+          ...(branches === null ? {} : { branches: branches.value }),
+          ...(branches?.truncated === true ? { projectionTruncated: true } : {}),
+        }),
       viewer: Object.freeze({ involvement: Object.freeze([]) }),
+      ...(Object.keys(taskFields).length === 0 ? {} : { taskFields: Object.freeze(taskFields) }),
     }),
     facts,
-    overview: projectGithubPullRequestOverview(record),
+    overview,
   });
+}
+
+/**
+ * The head → base branch names the detail header says, from the overview this read already
+ * projected (one reader of `head.ref`/`base.ref`). Both or neither: half a pair names no merge.
+ */
+function readGithubPullRequestBranches(
+  overview: GithubPullRequestOverviewV1,
+): Readonly<{ value: NonNullable<GithubTriageEntrySnapshotV1['branches']>; truncated: boolean }> | null {
+  if (overview.headBranch === undefined || overview.baseBranch === undefined) return null;
+  const head = projectTriageDisplayTextV1(overview.headBranch);
+  const base = projectTriageDisplayTextV1(overview.baseBranch);
+  if (head.value === '' || base.value === '') return null;
+  return { value: Object.freeze({ head: head.value, base: base.value }), truncated: head.truncated || base.truncated };
 }
 
 /**
@@ -466,6 +654,8 @@ export async function readGithubPullRequest(
  * confirms the exact members it named against exactly what GitHub reported.
  */
 export type GithubIssueFactsV1 = Readonly<{
+  /** Native GraphQL identity from the same validated REST entity. */
+  nodeId: string | null;
   title: string | null;
   body: string | null;
   /** GitHub's own `state`, trimmed: `open` or `closed`. */
@@ -474,6 +664,10 @@ export type GithubIssueFactsV1 = Readonly<{
   stateReason: string | null;
   labels: readonly string[];
   assignees: readonly string[];
+  milestoneNumber: number | null | undefined;
+  issueType: string | null | undefined;
+  locked: boolean | null;
+  lockReason: string | null;
 }>;
 
 export type GithubIssueReadV1 = Readonly<{
@@ -484,13 +678,24 @@ export type GithubIssueReadV1 = Readonly<{
   overview: GithubIssueOverviewV1 | null;
 }>;
 
+/** Positive native deletion acknowledgement, never inferred from a subsequent masked 404. */
+export function projectGithubIssueDeletion(
+  localRef: GithubTriageEntryLocalRefV1, payload: unknown,
+): Extract<GithubTriageObservationV1, { kind: 'absent' }> | null {
+  if (!isRecord(payload) || !isRecord(payload.repository)
+    || String(payload.repository.databaseId) !== readGithubRepositoryIdFromCollisionScope(localRef.collisionScope)) return null;
+  return { kind: 'absent', localRef };
+}
+
 /** Reads one string member off each element of a GitHub actor/label collection. */
 function readNamedMembers(value: unknown, member: string): readonly string[] {
   return readGithubNamedMembers(value, member) ?? Object.freeze([]);
 }
 
 function readGithubIssueFacts(raw: Readonly<Record<string, unknown>>): GithubIssueFactsV1 {
+  const metadata = readGithubEntryMetadataFields(raw);
   return Object.freeze({
+    nodeId: readNonEmptyString(raw.node_id),
     title: typeof raw.title === 'string' ? raw.title : null,
     body: typeof raw.body === 'string' ? raw.body : raw.body === null ? '' : null,
     state: typeof raw.state === 'string' && raw.state.trim() ? raw.state.trim() : null,
@@ -502,11 +707,27 @@ function readGithubIssueFacts(raw: Readonly<Record<string, unknown>>): GithubIss
     // silently saw no labels would report every removal as already satisfied.
     labels: readNamedMembers(raw.labels, 'name'),
     assignees: readNamedMembers(raw.assignees, 'login'),
+    milestoneNumber: metadata.milestoneNumber,
+    issueType: metadata.issueType,
+    locked: metadata.locked ?? null,
+    lockReason: metadata.lockReason ?? null,
   });
 }
 
 function observedIssue(observation: GithubTriageObservationV1): GithubIssueReadV1 {
   return Object.freeze({ observation, facts: null, overview: null });
+}
+
+/** Shared metadata uses the canonical entity reader for its admitted kind. */
+export async function readGithubEntryMetadata(
+  localRef: GithubTriageEntryLocalRefV1,
+  route: GithubRepositoryRouteV1,
+  repositories: GithubRepositoryReaderV1,
+  dependencies: GithubGetDependenciesV1,
+): Promise<GithubIssueReadV1> {
+  return localRef.kindId === 'pull-request'
+    ? readGithubPullRequest(localRef, route, repositories, dependencies)
+    : readGithubIssue(localRef, route, repositories, dependencies);
 }
 
 /**
@@ -535,7 +756,7 @@ export async function readGithubIssue(
   try {
     response = await dependencies.client.requestWithoutFollowingRedirects({ url });
   } catch (error) {
-    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error)));
+    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
 
   if (response.status === 301) {
@@ -562,6 +783,7 @@ export async function readGithubIssue(
       confirmation === 'reassigned'
         ? GITHUB_ROUTE_BODY_MISMATCH_FAILURE
         : classifyGithubResponseFailure(response, dependencies.now()),
+      dependencies.client.requestId,
     ));
   }
   if (response.status === 404) {
@@ -573,12 +795,14 @@ export async function readGithubIssue(
     return observedIssue(unresolved(
       input.localRef,
       classifyGithubResponseFailure(response, dependencies.now()),
+      dependencies.client.requestId,
     ));
   }
   if (!isGithubSuccessStatus(response.status)) {
     return observedIssue(unresolved(
       input.localRef,
       classifyGithubResponseFailure(response, dependencies.now()),
+      dependencies.client.requestId,
     ));
   }
 
@@ -586,25 +810,29 @@ export async function readGithubIssue(
   try {
     body = decodeGithubJsonResponse(response);
   } catch (error) {
-    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error)));
+    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
   const view = decodeGithubIssueBody(body, route);
   if (view === null || view.kindId !== 'issue') {
-    return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
   if (view.number !== input.localRef.entryId) {
-    return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
-  const resolved = await readRepositoryId(repositories, route, view.repositoryId);
+  const resolved = route === null
+    ? (view.repositoryId !== null
+      ? Object.freeze({ kind: 'resolved' as const, repositoryId: view.repositoryId })
+      : Object.freeze({ kind: 'failed' as const, failure: GITHUB_ROUTE_BODY_MISMATCH_FAILURE }))
+    : await readRepositoryId(repositories, route, view.repositoryId);
   if (resolved.kind === 'failed') {
-    return observedIssue(unresolved(input.localRef, resolved.failure));
+    return observedIssue(unresolved(input.localRef, resolved.failure, dependencies.client.requestId));
   }
   if (buildGithubCollisionScope(resolved.repositoryId) !== input.localRef.collisionScope) {
     // An unrelated occupant of a recreated old path is not transfer evidence.
-    return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observedIssue(unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
   }
 
-  return projectIssuePresent(input.localRef, view, resolved.repositoryId, body);
+  return projectIssuePresent(input.localRef, view, resolved.repositoryId, body, dependencies.client.requestId);
 }
 
 /**
@@ -621,10 +849,11 @@ function projectIssuePresent(
   view: GithubRawEntityViewV1,
   repositoryId: string,
   body: unknown,
+  requestId?: string,
 ): GithubIssueReadV1 {
   const projection = projectGithubEntry(view, repositoryId);
   if (projection === null) {
-    return observedIssue(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE));
+    return observedIssue(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, requestId));
   }
   const record = isRecord(body) ? body : {};
   const facts = readGithubIssueFacts(record);
@@ -658,7 +887,7 @@ async function followIssueTransfer(
   dependencies: GithubGetDependenciesV1,
 ): Promise<GithubIssueReadV1> {
   const mismatch = (): GithubIssueReadV1 => observedIssue(
-    unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE),
+    unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId),
   );
   const destination = validateGithubIssueRedirect({
     location: readTriageResponseHeaderV1(response.headers, 'location'),
@@ -674,12 +903,13 @@ async function followIssueTransfer(
   try {
     destinationResponse = await dependencies.client.request({ url: destination.url });
   } catch (error) {
-    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error)));
+    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
   if (!isGithubSuccessStatus(destinationResponse.status)) {
     return observedIssue(unresolved(
       input.localRef,
       classifyGithubResponseFailure(destinationResponse, dependencies.now()),
+      dependencies.client.requestId,
     ));
   }
 
@@ -687,7 +917,7 @@ async function followIssueTransfer(
   try {
     destinationBody = decodeGithubJsonResponse(destinationResponse);
   } catch (error) {
-    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error)));
+    return observedIssue(unresolved(input.localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
   const destinationView = decodeGithubIssueBody(destinationBody, destination.route);
   if (destinationView === null || destinationView.kindId !== 'issue') return mismatch();
@@ -713,7 +943,7 @@ async function followIssueTransfer(
     destinationRoute,
     destinationView.repositoryId,
   );
-  if (resolved.kind === 'failed') return observedIssue(unresolved(input.localRef, resolved.failure));
+  if (resolved.kind === 'failed') return observedIssue(unresolved(input.localRef, resolved.failure, dependencies.client.requestId));
   if (destination.repositoryId !== null && destination.repositoryId !== resolved.repositoryId) {
     return mismatch();
   }
@@ -736,25 +966,11 @@ async function followIssueTransfer(
       destinationView,
       resolved.repositoryId,
       destinationBody,
+      dependencies.client.requestId,
     );
   }
 
   return observedIssue(Object.freeze({ kind: 'merged', localRef: input.localRef, successor }));
-}
-
-/**
- * `Computing` is a REAL GitHub state: mergeability is asynchronously derived and
- * `mergeable` is `null` until GitHub finishes. It means "ask again shortly" and must not
- * be collapsed into unresolved, which means "we cannot determine this at all".
- */
-export function mapGithubMergeability(
-  raw: Readonly<Record<string, unknown>>,
-): 'conflicts' | 'blocked' | 'computing' | null {
-  const state = typeof raw.mergeable_state === 'string' ? raw.mergeable_state.trim() : '';
-  if (raw.mergeable === null || state === 'unknown' || state === '') return 'computing';
-  if (raw.mergeable === false || state === 'dirty') return 'conflicts';
-  if (state === 'blocked') return 'blocked';
-  return null;
 }
 
 function readAdditionsDeletions(

@@ -1,4 +1,8 @@
-import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import {
+    projectLocalServiceMachineSummaryV1,
+    type LocalServiceInventorySnapshotDeltaV1,
+    type LocalServiceMachineSummaryV1,
+} from '@happier-dev/protocol/local/services/inventory/v1';
 
 export type LocalServiceInventoryRow = Readonly<{
     id: string;
@@ -36,16 +40,45 @@ export type LocalServiceInventorySnapshot = Readonly<{
     v: 1;
     machineId: string;
     generatedAt: number;
+    previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly LocalServiceInventoryRow[];
     diagnostics: readonly unknown[];
 }>;
 
+/** A watch delta exactly as the daemon's watch response schema parses it. */
+export type LocalServiceInventorySnapshotDelta = Readonly<LocalServiceInventorySnapshotDeltaV1>;
+
+/**
+ * The snapshot a watch delta describes, rebuilt from the rows this state holds. Null when the
+ * state no longer holds the delta's base snapshot; the caller then reads the whole inventory.
+ */
+export function resolveLocalServiceInventorySnapshotDelta(
+    state: LocalServiceInventoryState,
+    delta: LocalServiceInventorySnapshotDelta,
+): LocalServiceInventorySnapshot | null {
+    if (state.machineId !== delta.machineId || state.generatedAt !== delta.baseGeneratedAt) return null;
+    const upserts = new Map(delta.upserts.map(row => [row.id, row]));
+    const removed = new Set(delta.removedIds);
+    const order = delta.order ?? [...state.rowIds.filter(id => !removed.has(id)),
+        ...delta.upserts.filter(row => !state.rowsById.has(row.id)).map(row => row.id)];
+    const entries: LocalServiceInventoryRow[] = [];
+    for (const id of order) {
+        const row = upserts.get(id) ?? state.rowsById.get(id);
+        if (!row) return null;
+        entries.push(row);
+    }
+    return { v: 1, machineId: delta.machineId, generatedAt: delta.generatedAt,
+        ...(delta.previewChangedAt === undefined ? {} : { previewChangedAt: delta.previewChangedAt }),
+        refreshState: delta.refreshState, entries, diagnostics: delta.diagnostics };
+}
+
 export type LocalServiceInventoryState = Readonly<{
     summary: LocalServiceMachineSummaryV1 | null;
     machineId: string | null;
     generatedAt: number | null;
-    refreshState: 'idle' | 'refreshing' | 'error';
+    previewChangedAt?: number;
+    refreshState: 'idle' | 'refreshing' | 'error' | 'unavailable';
     rowIds: readonly string[];
     rowsById: ReadonlyMap<string, LocalServiceInventoryRow>;
     diagnostics: readonly unknown[];
@@ -154,25 +187,27 @@ export function applyLocalServiceInventoryRefreshStarted(
 export function applyLocalServiceInventoryRefreshFailed(
     state: LocalServiceInventoryState,
     machineId: string,
+    failure: 'error' | 'unavailable' = 'error',
 ): LocalServiceInventoryState {
     if (state.machineId !== null && state.machineId !== machineId) {
         return {
             summary: null,
             machineId,
             generatedAt: null,
-            refreshState: 'error',
+            refreshState: failure,
             rowIds: [],
             rowsById: new Map(),
             diagnostics: [],
         };
     }
 
-    if (state.machineId === machineId && state.refreshState === 'error' && state.summary?.state === 'error') return state;
+    const summaryState = failure === 'unavailable' ? 'unknown' : 'error';
+    if (state.machineId === machineId && state.refreshState === failure && state.summary?.state === summaryState) return state;
     return applyLocalServiceInventorySummary(carryMachineSummarySource(state, {
         ...state,
         machineId,
-        refreshState: 'error',
-    }), { v: 1, state: 'error' });
+        refreshState: failure,
+    }), { v: 1, state: summaryState });
 }
 
 export function applyLocalServiceInventorySnapshot(
@@ -194,6 +229,7 @@ export function applyLocalServiceInventorySnapshot(
     const nextMap = sameRows ? state.rowsById : rowsById;
     const diagnostics = JSON.stringify(state.diagnostics) === JSON.stringify(snapshot.diagnostics) ? state.diagnostics : snapshot.diagnostics;
     if (state.machineId === snapshot.machineId && state.generatedAt === snapshot.generatedAt
+        && state.previewChangedAt === snapshot.previewChangedAt
         && state.refreshState === snapshot.refreshState && sameRows && diagnostics === state.diagnostics) return summaryState;
     if (!sameRows) {
         const previousPresentation = selectLocalServiceInventoryPresentationRows(state);
@@ -210,6 +246,7 @@ export function applyLocalServiceInventorySnapshot(
         summary: summaryState.summary,
         machineId: snapshot.machineId,
         generatedAt: snapshot.generatedAt,
+        ...(snapshot.previewChangedAt === undefined ? {} : { previewChangedAt: snapshot.previewChangedAt }),
         refreshState: snapshot.refreshState,
         rowIds: sameIds ? state.rowIds : rowIds,
         rowsById: nextMap,

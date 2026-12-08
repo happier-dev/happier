@@ -1,5 +1,6 @@
 import { evaluatePluginFinalPolicy } from '@happier-dev/protocol/plugins/actions/policy';
 import type { PluginSourceCustodyV1, VoiceModelPackContributionV1 } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
   admitVoiceModelPackContributionV1,
   decideInstalledVoiceModelPackLifecycleV1,
@@ -15,18 +16,17 @@ import {
   type VoiceModelPackLicenseAcceptanceV1,
   type VoiceModelPackLicenseScopeV1,
   type VoiceModelPackResourcePolicyV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import {
   resolvePluginFinalPolicyAuthorizationFacts,
-  resolveRequiredPluginNetworkOrigins,
   type PluginFinalPolicyCurrentRuntime,
 } from '@/plugins/runtime/policy/facts';
 
 /**
  * Trusted, process-local input from the installed-plugin loader. Public plugin
- * manifests only supply `contributions`; trust, grants, and enablement are host
+ * manifests only supply `contributions`; trust and enablement are host
  * facts and must never be read from contribution data.
  */
 export type DaemonVoiceModelPackPluginRecordV1 = Readonly<{
@@ -35,7 +35,6 @@ export type DaemonVoiceModelPackPluginRecordV1 = Readonly<{
   artifactBinding: VoiceModelPackArtifactBindingV1;
   enabled: boolean;
   authorization: ReturnType<typeof evaluatePluginFinalPolicy>;
-  grantedNetworkOrigins: readonly string[];
   contributions: readonly VoiceModelPackContributionV1[];
 }>;
 
@@ -83,8 +82,8 @@ export type DaemonInstalledVoiceModelPackPlacementV1 = InstalledVoiceModelPackLi
 
 /**
  * Cross-process projection seam from normalized installed manifests into the
- * daemon-owned effective catalog. Trust and grant decisions are mandatory host inputs;
- * raw manifest data cannot assert its own trust, grants, or revocation state.
+ * daemon-owned effective catalog. Trust decisions are mandatory host inputs;
+ * raw manifest data cannot assert its own trust or revocation state.
  */
 export async function projectInstalledDaemonPluginVoiceModelPackCatalogV1(params: Readonly<{
   installedPlugins: readonly PluginCatalogEntry[];
@@ -95,6 +94,7 @@ export async function projectInstalledDaemonPluginVoiceModelPackCatalogV1(params
   licenseScope?: VoiceModelPackLicenseScopeV1;
   resourcePolicy?: VoiceModelPackResourcePolicyV1;
   installedMetadata?: readonly InstalledVoiceModelPackMetadataV1[];
+  packKeys?: ReadonlySet<string>;
 }>): Promise<readonly DaemonVoiceModelPackCatalogEntryV1[]> {
   const records: DaemonVoiceModelPackPluginRecordV1[] = [];
   for (const plugin of params.installedPlugins) {
@@ -102,12 +102,13 @@ export async function projectInstalledDaemonPluginVoiceModelPackCatalogV1(params
     const current = params.currentPluginRuntimes.get(plugin.pluginId) ?? null;
     if (
       !current
-      || current.sourceCustody.kind !== 'managed'
-      || plugin.desiredGeneration !== current.sourceCustody.immutableGenerationId
+      || (current.sourceCustody.kind === 'managed'
+        ? plugin.desiredGeneration !== current.sourceCustody.immutableGenerationId
+        : current.sourceCustody.kind !== 'development')
     ) continue;
     const artifactBinding = resolveInstalledVoiceModelPackArtifactBinding(
       plugin,
-      params.resolvePluginSourceCustody?.(plugin.pluginId) ?? null,
+      params.resolvePluginSourceCustody?.(plugin.pluginId) ?? current.sourceCustody,
     );
     if (!artifactBinding) continue;
     const authorization = evaluatePluginFinalPolicy({
@@ -124,10 +125,11 @@ export async function projectInstalledDaemonPluginVoiceModelPackCatalogV1(params
       artifactBinding,
       enabled: plugin.enabled,
       authorization,
-      grantedNetworkOrigins: resolveRequiredPluginNetworkOrigins({
-        required: plugin.manifest.hostAccess.required,
-      }),
-      contributions: Object.freeze([...(plugin.manifest.contributes.voiceModelPacks ?? [])]),
+      contributions: Object.freeze((plugin.manifest.contributes.modelPacks ?? []).filter((contribution) => (
+        !params.packKeys || params.packKeys.has(buildQualifiedPluginContributionKey({
+          pluginId: plugin.pluginId, localId: contribution.id,
+        }))
+      ))),
     });
   }
   return projectDaemonPluginVoiceModelPackCatalogV1({

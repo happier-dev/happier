@@ -48,7 +48,35 @@ describe('one file menu inventory across page, phone and tree', () => {
         const uncached = resolveFileMenuItems({ ...context, hasCachedContent: false, isDirectory: true }, 'treeRow');
         expect(uncached.find(item => item.id === 'mentionInComposer')?.state).toBe('enabled');
         expect(uncached.find(item => item.id === 'download')?.state).toEqual({ disabledReason: 'offline' });
-        expect(resolveFileMenuItems({ ...context, platform: 'web' }, 'page').some(item => item.id === 'openInDefaultApp')).toBe(false);
+        // The browser's own viewer: offered only when the open owner admitted this file (a PDF), named for a tab.
+        expect(resolveFileMenuItems({ ...context, platform: 'web', machineReachable: true }, 'treeRow')
+            .find(item => item.id === 'openInDefaultApp')?.titleKey).toBe('files.viewer.openInNewTab');
+        expect(resolveFileMenuItems({ ...context, platform: 'tauri', machineReachable: true }, 'treeRow')
+            .find(item => item.id === 'openInDefaultApp')?.titleKey).toBe('files.pane.menu.openInDefaultApp');
+    });
+
+    it.each(['page', 'phone', 'treeRow'] as const)('opens and reveals the local original from %s without a daemon transfer', async surface => {
+        const open = vi.fn();
+        const reveal = vi.fn();
+        const downloadThenOpen = vi.fn();
+        const context = { ...base, platform: 'tauri' as const, machineReachable: false,
+            openInDefaultApp: downloadThenOpen, originalFile: { open, reveal, revealTitleKey: 'files.pane.menu.showInFinder' as const } };
+        const items = resolveFileMenuItems(context, surface);
+        expect(items.find(item => item.id === 'openInDefaultApp')?.state).toBe('enabled');
+        expect(items.find(item => item.id === 'revealInFileManager')).toMatchObject({
+            state: 'enabled', titleKey: 'files.pane.menu.showInFinder',
+        });
+        await items.find(item => item.id === 'openInDefaultApp')?.run();
+        await items.find(item => item.id === 'revealInFileManager')?.run();
+        expect(open).toHaveBeenCalledOnce();
+        expect(reveal).toHaveBeenCalledOnce();
+        expect(downloadThenOpen).not.toHaveBeenCalled();
+
+        const remote = resolveFileMenuItems({ ...context, originalFile: undefined, machineReachable: true }, surface);
+        expect(remote.some(item => item.id === 'revealInFileManager')).toBe(false);
+        await remote.find(item => item.id === 'openInDefaultApp')?.run();
+        expect(downloadThenOpen).toHaveBeenCalledOnce();
+        expect(resolveFileMenuItems({ ...context, isDirectory: true }, surface)).toEqual([]);
     });
 
     it('does not let partial content become a selection or directory become blame', () => {
@@ -61,5 +89,17 @@ describe('one file menu inventory across page, phone and tree', () => {
         const context = { ...base, platform: 'android' as const, shareFile: () => {} };
         expect(resolveFileMenuItems(context, 'phone').map(item => item.id)).toEqual(['shareFile']);
         expect(resolveFileMenuItems({ ...context, platform: 'web' }, 'page')).toEqual([]);
+    });
+});
+
+describe('Open as gallery (lab pr974 SG2e)', () => {
+    it('is a folder row item only, and runs the host gallery opener', async () => {
+        const openAsGallery = vi.fn();
+        const folder = resolveFileMenuItems({ ...base, isDirectory: true, openAsGallery }, 'treeRow');
+        expect(folder.map(item => item.id)).toContain('openAsGallery');
+        await folder.find(item => item.id === 'openAsGallery')?.run();
+        expect(openAsGallery).toHaveBeenCalledOnce();
+        expect(resolveFileMenuItems({ ...base, isDirectory: false, openAsGallery }, 'treeRow').some(item => item.id === 'openAsGallery')).toBe(false);
+        expect(resolveFileMenuItems({ ...base, isDirectory: true, openAsGallery }, 'page').some(item => item.id === 'openAsGallery')).toBe(false);
     });
 });

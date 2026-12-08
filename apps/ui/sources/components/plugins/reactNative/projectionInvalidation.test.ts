@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     createPluginReactNativeBundleCache,
     derivePluginReactNativeBundleCacheKey,
+    type PluginReactNativeBundleCacheIdentity,
 } from './bundleCache';
 import { createPluginReactNativeModuleRegistry } from './moduleRegistry';
 import {
@@ -12,7 +13,8 @@ import {
 } from './projectionInvalidation';
 import { getPluginUiClientExecutableComposition } from './clientExecutableContributions';
 import { createPluginUiCommonJsLoaderBackend } from './commonJsLoaderBackend';
-import { PluginContributesV2Schema } from '@happier-dev/protocol';
+import { loadPluginReactNativeBundleExport, loadPluginReactNativeBundleModule } from './loader';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { settleAppShellPluginRuntimeUpdate } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import {
@@ -22,7 +24,7 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
-function identity(projectionGeneration: number) {
+function identity(projectionGeneration: number): PluginReactNativeBundleCacheIdentity {
     return Object.freeze({
         pluginId: 'acme.preview',
         contributionId: 'client-runtime',
@@ -107,6 +109,59 @@ function createRetirableAccountLifetime(): Readonly<{
 }
 
 describe('plugin UI React Native runtime projection invalidation owner', () => {
+    it('serializes retention keys only for new artifact identities in the changed source', () => {
+        const cache = createPluginReactNativeBundleCache();
+        const surfaceModules = createPluginReactNativeModuleRegistry();
+        const owner = createPluginUiReactNativeRuntimeProjectionReconciler({ cache, surfaceModules });
+        const { lifetime, retire } = createRetirableAccountLifetime();
+        const identities = Array.from({ length: 4 }, (_, sourceIndex) =>
+            Array.from({ length: 24 }, (_, artifactIndex): ReturnType<typeof identity> => {
+                const position = sourceIndex * 24 + artifactIndex;
+                return { ...identity(12), pluginId: `acme.fixture-${position}`,
+                    artifactDigest: `sha256:${position.toString(16).padStart(64, '0')}` };
+            }));
+        const entries = identities.map((group) => group.map(bundle));
+        const sources = entries.map(() => owner.createSource());
+        const publish = (sourceIndex: number, projection: PluginUiProjectionModel) => {
+            sources[sourceIndex].update({ projection, accountLifetime: lifetime, isCurrent: lifetime.isCurrent });
+        };
+        entries.forEach((group, index) => publish(index, model(1, group)));
+        const retainedIdentity = identities[1][0];
+        const replacedIdentity = identities[0][0];
+        cache.putInstalledArtifact({ identity: retainedIdentity, format: 'plainJs', bytes: new Uint8Array([1]) });
+        cache.putInstalledArtifact({ identity: replacedIdentity, format: 'plainJs', bytes: new Uint8Array([1]) });
+        const replacement = { ...identity(13), pluginId: replacedIdentity.pluginId };
+
+        // Observe the actual serialized Account/plugin/contribution keys, with the real caches below the owner.
+        const stringify = vi.spyOn(JSON, 'stringify');
+        const countKeys = () => {
+            const count = stringify.mock.calls.filter(([value]) => Array.isArray(value)
+                && value.length === 4 && value[0] === lifetime.scope.serverId && value[1] === lifetime.scope.accountId).length;
+            stringify.mockClear();
+            return count;
+        };
+        try {
+            publish(0, model(2, entries[0]));
+            const unchanged = countKeys();
+            publish(0, model(3, [bundle(replacement), ...entries[0].slice(1)]));
+            const changed = countKeys();
+            const replacementKey = derivePluginReactNativeBundleCacheKey(replacement);
+            expect(surfaceModules.captureWriteFence(replacementKey)).not.toBeNull();
+            expect(cache.readInstalledArtifact(replacedIdentity)).toBeNull();
+            expect(cache.readInstalledArtifact(retainedIdentity)).not.toBeNull();
+
+            sources[1].dispose();
+            const disposed = countKeys();
+            expect(surfaceModules.captureWriteFence(derivePluginReactNativeBundleCacheKey(retainedIdentity))).toBeNull();
+            expect(cache.readInstalledArtifact(retainedIdentity)).not.toBeNull();
+            expect({ unchanged, changed, disposed }).toEqual({ unchanged: 0, changed: 1, disposed: 0 });
+        } finally {
+            stringify.mockRestore();
+            sources.forEach((source) => source.dispose());
+            retire();
+        }
+    });
+
     it('validates a retained source graph only when its bundles change, while rechecking currentness', () => {
         const cache = createPluginReactNativeBundleCache();
         const modules = createPluginReactNativeModuleRegistry();
@@ -247,7 +302,115 @@ describe('plugin UI React Native runtime projection invalidation owner', () => {
 
         sourceA.dispose();
         sourceB.dispose();
+        // The Artifact, not the scope that mounted it, owns its bytes; evaluated modules leave with the scope.
+        expect(cache.readInstalledArtifact(generation13Identity)).not.toBeNull();
+        expect(surfaceModules.read(generation13CacheKey)).toBeNull();
+        reconciler.retainEnabledPlugins(sourceBAccountLifetime, new Set());
         expect(cache.readInstalledArtifact(generation13Identity)).toBeNull();
         expect(surfaceModules.read(generation13CacheKey)).toBeNull();
+    });
+
+    it('keeps a shared module active until the last source leaves and retains the remaining declaration', () => {
+        const cache = createPluginReactNativeBundleCache();
+        const surfaceModules = createPluginReactNativeModuleRegistry();
+        const owner = createPluginUiReactNativeRuntimeProjectionReconciler({ cache, surfaceModules });
+        const { lifetime, retire } = createRetirableAccountLifetime();
+        const first = owner.createSource();
+        const second = owner.createSource();
+        const shared = owner.createSource();
+        const older = identity(12);
+        const newer = identity(13);
+        const olderKey = derivePluginReactNativeBundleCacheKey(older);
+        const newerKey = derivePluginReactNativeBundleCacheKey(newer);
+        const olderProjection = model(12, [bundle(older)]);
+        const publish = (source: typeof first, projection: PluginUiProjectionModel) =>
+            source.update({ projection, accountLifetime: lifetime, isCurrent: lifetime.isCurrent });
+
+        publish(shared, olderProjection);
+        publish(first, olderProjection);
+        publish(second, model(13, [bundle(newer)]));
+        for (const installed of [older, newer]) {
+            cache.putInstalledArtifact({ identity: installed, format: 'plainJs', bytes: new Uint8Array([1]) });
+        }
+        const fence = surfaceModules.captureWriteFence(olderKey)!;
+        expect(surfaceModules.write(olderKey, { renderSurface: vi.fn() }, fence)).toBe(true);
+
+        shared.dispose();
+        owner.releaseRetained();
+        expect(surfaceModules.read(olderKey)).not.toBeNull();
+        expect(cache.readInstalledArtifact(newer)).not.toBeNull();
+
+        second.dispose();
+        expect(surfaceModules.captureWriteFence(newerKey)).toBeNull();
+        expect(cache.readInstalledArtifact(newer)).toBeNull();
+        expect(surfaceModules.write(olderKey, { renderSurface: vi.fn() }, fence)).toBe(true);
+
+        first.dispose();
+        expect(surfaceModules.read(olderKey)).toBeNull();
+        expect(cache.readInstalledArtifact(older)).not.toBeNull();
+        retire();
+        expect(cache.readInstalledArtifact(older)).toBeNull();
+    });
+
+    it('compiles a plugin Artifact once across Session opens and leaves, and again only when its Artifact changes', async () => {
+        const cache = createPluginReactNativeBundleCache();
+        const surfaceModules = createPluginReactNativeModuleRegistry();
+        const reconciler = createPluginUiReactNativeRuntimeProjectionReconciler({ cache, surfaceModules });
+        const account = createRetirableAccountLifetime();
+        const backend = createPluginUiCommonJsLoaderBackend();
+        const bytes = new TextEncoder().encode(
+            'exports.renderSurface = function () { return null; }; exports.activate = function () { return exports; };',
+        );
+        const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+        let acquisitions = 0;
+        let surfaceEvaluations = 0;
+        const activationNamespaces = new Set<unknown>();
+        // One Session open: its scoped source publishes, its surface mounts (shared module) and
+        // its client executable activates (fresh namespace); leaving disposes the source.
+        const openAndLeaveSession = async (cacheIdentity: ReturnType<typeof identity>) => {
+            const source = reconciler.createSource();
+            source.update({ projection: model(1, [bundle(cacheIdentity)]), accountLifetime: account.lifetime,
+                isCurrent: account.lifetime.isCurrent });
+            if (!cache.readInstalledArtifact(cacheIdentity)) {
+                acquisitions += 1;
+                cache.putInstalledArtifact({ identity: cacheIdentity, bytes, format: 'plainJs' });
+            }
+            const cacheKey = derivePluginReactNativeBundleCacheKey(cacheIdentity);
+            if (!surfaceModules.read(cacheKey)) {
+                const fence = surfaceModules.captureWriteFence(cacheKey);
+                const loaded = await loadPluginReactNativeBundleModule({ cache, identity: cacheIdentity, backend });
+                surfaceEvaluations += 1;
+                expect(loaded.ok && fence && surfaceModules.write(cacheKey, loaded.module, fence)).toBe(true);
+            }
+            const activation = await loadPluginReactNativeBundleExport({ cache, identity: cacheIdentity,
+                moduleReference: { exportName: 'activate' }, backend });
+            if (activation.ok) activationNamespaces.add(Reflect.apply(activation.exported, undefined, []));
+            source.dispose();
+        };
+        try {
+            for (let open = 0; open < 5; open += 1) await openAndLeaveSession(identity(12));
+            expect({ acquisitions, compiles: decode.mock.calls.length, surfaceEvaluations,
+                activationNamespaces: activationNamespaces.size })
+                .toEqual({ acquisitions: 1, compiles: 1, surfaceEvaluations: 5, activationNamespaces: 5 });
+
+            await openAndLeaveSession(identity(13));
+            expect({ acquisitions, compiles: decode.mock.calls.length, surfaceEvaluations })
+                .toEqual({ acquisitions: 2, compiles: 2, surfaceEvaluations: 6 });
+            // The replaced Artifact is released; the current one stays until the census or Account drops it.
+            expect(cache.readInstalledArtifact(identity(12))).toBeNull();
+            expect(surfaceModules.read(derivePluginReactNativeBundleCacheKey(identity(12)))).toBeNull();
+            expect(cache.readInstalledArtifact(identity(13))).not.toBeNull();
+
+            reconciler.retainEnabledPlugins(account.lifetime, new Set(['acme.preview']));
+            expect(cache.readInstalledArtifact(identity(13))).not.toBeNull();
+            // Memory pressure releases what no mounted scope declares; the next open re-creates it.
+            reconciler.releaseRetained();
+            expect(cache.readInstalledArtifact(identity(13))).toBeNull();
+            await openAndLeaveSession(identity(13));
+            expect({ acquisitions, compiles: decode.mock.calls.length }).toEqual({ acquisitions: 3, compiles: 3 });
+            account.retire();
+            expect(cache.readInstalledArtifact(identity(13))).toBeNull();
+            expect(surfaceModules.read(derivePluginReactNativeBundleCacheKey(identity(13)))).toBeNull();
+        } finally { decode.mockRestore(); }
     });
 });

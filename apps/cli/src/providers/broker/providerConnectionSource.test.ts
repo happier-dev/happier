@@ -1,5 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { ManagedServiceRequest, ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
+import { mkdtemp, rm } from 'node:fs/promises';
+import tweetnacl from 'tweetnacl';
+import { encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
+import { createProviderProbeHttpClient } from '@/providers/probe/client';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { resolveTeamCredentialResourceSourceCatalogs } from './resourceTestCandidate';
+import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   AccountSettingsSchema,
   DEFAULT_PROVIDER_SETTINGS_V1,
@@ -11,30 +22,34 @@ import {
   splitProviderSettingsV1,
   type ProviderSettingsV1,
   sealSavedSecretResourceStoredContentV1,
+  createProviderConnectionSecurityFingerprintV1,
 } from '@happier-dev/protocol';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import {
   createProviderConnectionBrokerSourceOpen,
-  isProviderConnectionBrokerSourceCurrent,
   materializeProviderConnectionDirectCredential,
   isProviderConnectionDirectSourceCurrent,
   materializeProviderConnectionBrokerSource,
+  resolveAdmittedProviderConnectionSourceSnapshot,
   resolveProviderConnectionBrokerSource,
   resolveProviderConnectionDirectSourceSnapshot,
-  type ProviderConnectionCpxBridge,
   type ProviderConnectionRegistryReader,
 } from './providerConnectionSource';
+import { providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { createPrivateProviderBrokerStreamLifetime } from './daemonProviderBrokerRuntime';
-import { createProviderConnectionCpxBridge } from './providerConnectionCpxBridge';
+import { createProviderConnectionHttpTransport, type ProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
+import type { PinnedHttpStreamRequest } from '@/network/pinnedHttp';
 import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { createDevelopmentPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 
 const key = new Uint8Array(32).fill(7);
 const connectionId = ProviderConnectionIdSchema.parse('pc_team_source');
@@ -44,6 +59,7 @@ const definition = ProviderContributionV1Schema.parse({
   id: 'gateway',
   name: 'External gateway',
   kind: 'cloud',
+  requestCost: { endpointTemplateIds: ['responses'] },
   endpointTemplates: [{
     id: 'responses',
     protocol: 'openai-responses',
@@ -62,7 +78,7 @@ const definition = ProviderContributionV1Schema.parse({
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }, {
       // Valid for a different native Agent transport, but not executable by
-      // the CPX final-hop adapter. It must not make the unique header
+      // the direct HTTP transport. It must not make the unique header
       // transport ambiguous.
       id: 'query', protocols: ['openai-responses'], uses: ['runtime'],
       destination: { kind: 'queryParam', name: 'api_key', format: 'raw' },
@@ -140,10 +156,10 @@ function accountSettings(activeRegistry = registry) {
   }));
 }
 
-function providerSecret(value: string, revision = 1) {
-  return { ...sharedSecretResource, resourceId: 'secret-a', revision, displayName: 'Gateway key',
+function providerSecret(value: string, revision = 1, resourceId = 'secret-a') {
+  return { ...sharedSecretResource, resourceId, revision, displayName: 'Gateway key',
     encryptionMode: 'e2ee' as const, resourceDataKey: key,
-    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'secret-a', mode: 'e2ee',
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee',
       resourceDataKey: key, randomBytes: length => new Uint8Array(length).fill(revision + 10),
       content: { v: 1, name: 'Gateway key', kind: 'apiKey', value } }) };
 }
@@ -163,7 +179,7 @@ function snapshot(settings = accountSettings()): ActiveAccountSettingsSnapshot {
 
 function sourceFacts(settings: ActiveAccountSettingsSnapshot) {
   return { accountSettings: settings.settings, providerSettings: readProviderSettingsForCli(settings).settings,
-    savedSecretResources: settings.savedSecretResources };
+    savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(settings) };
 }
 
 function resourceSource(settings = accountSettings(), activeRegistry = registry) {
@@ -182,8 +198,278 @@ function resourceSource(settings = accountSettings(), activeRegistry = registry)
 }
 
 describe('Provider Connection Team broker source', () => {
-  it('opens the exact Provider source through CPX and leases current credential material per request', async () => {
+  it.each([
+    ['ready', null],
+    ['selection', 'source_selection_unavailable'],
+    ['selectionTransport', 'source_currentness_unknown'],
+    ['resource', 'resource_not_current'],
+    ['account', 'account_snapshot_unavailable'],
+    ['activation', 'activation_occurrence_unavailable'],
+    ['bridge', 'projection_not_current'],
+    ['projection', 'projection_not_current'],
+  ] as const)('composes a Team API-key OpenRouter-style source with OpenCode chat: %s', async (scenario, reason) => {
+    const chatDefinition = ProviderContributionV1Schema.parse({ ...definition, requestCost: undefined,
+      catalog: { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'openai/gpt-4.1-mini', name: 'GPT' }] },
+      endpointTemplates: [{ ...definition.endpointTemplates[0], id: 'openrouter-openai-chat',
+        protocol: 'openai-chat', baseUrl: 'https://openrouter.ai/api/v1' }],
+      credential: { kind: 'apiKey', required: true, transports: [{ id: 'bearer', uses: ['runtime'],
+        protocols: ['openai-chat'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+    });
+    const chatRegistry = { ...registry, providersByContributionKey: new Map(registry.providersByContributionKey)
+      .set(contributionKey, { ...contribution, definition: chatDefinition }),
+      providerActivationOccurrenceIdsByPluginId: scenario === 'activation' ? new Map<string, string>()
+        : registry.providerActivationOccurrenceIdsByPluginId };
+    const settings = accountSettings(chatRegistry);
+    const source = resourceSource(settings, chatRegistry);
+    const application = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+      endpointTemplateId: 'cliproxyapi-openai-chat', protocol: 'openai-chat' } as const;
+    const directory = await mkdtemp(join(tmpdir(), 'provider-openrouter-open-'));
+    onTestFinished(async () => { await rm(directory, { recursive: true, force: true }); });
+    // The loaded-plugin registry is the external boundary; catalog and exact selection stay real.
+    const lease: PluginRuntimeRegistryLease = { source: 'active', durableRevision: 1, release: async () => {},
+      registry: { generation: 9, contributes: { providersByContributionKey: chatRegistry.providersByContributionKey },
+        readPluginOccurrenceId: (id: string) => registry.providerActivationOccurrenceIdsByPluginId.get(id) ?? null,
+      } as unknown as ResolvedExecutablePluginRuntimeRegistry };
+    let registryUnavailable = false;
+    const failureCause = { phase: 'provider.registry', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const models = createRuntimeProviderModelManagementServices({ machineId: 'machine-a', registry: chatRegistry,
+      runtimeStore: createProviderRuntimeStateStore({ happyHomeDir: directory, machineId: 'machine-a' }),
+      client: createProviderProbeHttpClient({ transport: async () => { throw new Error('Static catalog cannot contact a vendor'); } }),
+      getAccountSettingsSnapshot: () => settings, featureGate: { isEnabled: () => true },
+      resolveAddresses: async () => ['1.1.1.1'], acquireRuntimeLease: async () => {
+        if (registryUnavailable) throw Object.assign(new Error('private runtime registry transport detail'), { failureCause });
+        return lease;
+      },
+      modelSettingsMutation: async () => { throw new Error('Read cannot mutate settings'); },
+    });
+    const catalog = (await resolveTeamCredentialResourceSourceCatalogs({ machineId: 'machine-a', teamId: 'team-a',
+      resourceId: 'team-resource', expectedResourceRevision: 4, source, application,
+      readSourceModelCatalogs: models.readSourceModelCatalogs }))[0];
+    if (!catalog) throw new Error('Expected Team source catalog');
+    registryUnavailable = scenario === 'selectionTransport';
+    const custody = { retire: async () => true };
+    const transport = createProviderConnectionHttpTransport();
+    const sourceOwner = createTeamCredentialBrokerSourceOwner({ machineId: 'machine-a', custody,
+      selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null,
+      openProviderConnectionSource: createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+        readResource: async () => ({ teamId: 'team-a', source, revision: 4, enabled: scenario !== 'resource',
+          brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+        withRegistry: async read => read(chatRegistry),
+        getAccountSettingsSnapshot: () => scenario === 'account' ? null : settings,
+        collectDnsEvidence: async () => new Map([['https://openrouter.ai/api/v1', ['1.1.1.1']]]),
+        resolveExactSelection: models.resolveTeamCredentialBrokerSourceSelection,
+        openProviderConnectionTransport: async input => {
+          if (scenario === 'bridge') return null;
+          const opened = await transport.open(input);
+          return opened && scenario === 'projection' ? { ...opened, isCurrent: () => false } : opened;
+        },
+      }),
+    });
+    const operation = { kind: 'session', sessionId: 'member-opencode' } as const;
+    const lifetime = createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation });
+    try {
+      const result = await lifetime.acquireSource({ source, resourceId: 'team-resource', brokerMachineId: 'machine-a',
+        expectedResourceRevision: 4, application, operation, modelId: 'openai/gpt-4.1-mini', sourceRevision: scenario === 'selection' ? 'catalog-r162-stale' : catalog.sourceRevision });
+      if (reason) {
+        expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', sourceOpenFailureReason: reason });
+        if (scenario === 'selectionTransport') expect(result).toMatchObject({ failureCause });
+        if (!result || !('reasonCode' in result)) throw new Error('Expected source refusal');
+        expect(providerBrokerApplicationFailureBody(result, 'team-resource').error.message).toContain(reason);
+      }
+      else expect(result).toMatchObject({ access: { endpointUrl: expect.any(Function) } });
+    } finally { await lifetime.retire(); }
+  });
+
+  it('preserves the source secret refusal instead of returning an absent broker source', async () => {
     const settings = accountSettings();
+    const source = resourceSource(settings);
+    const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+      readResource: async () => ({ teamId: 'team-a', source, enabled: true, revision: 2,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+      withRegistry: async read => read(registry),
+      getAccountSettingsSnapshot: () => ({ ...settings, savedSecretResources: [] }),
+      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
+      openProviderConnectionTransport: async () => { throw new Error('Missing secret must not start a gateway'); },
+    });
+    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+      operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
+      application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ failure: { reasonCode: 'provider_secret_missing' } });
+  });
+
+  it('carries retired catalog scope through native and Direct Team Provider source admission', async () => {
+    const settings = accountSettings();
+    if (!settings.scopeKey) throw new Error('Expected Provider account scope');
+    const source = resourceSource(settings);
+    await expect(resolveAdmittedProviderConnectionSourceSnapshot({
+      source, machineId: 'machine-a', expectedScopeKey: settings.scopeKey,
+      getAccountSettingsSnapshot: () => settings,
+      registry, dnsEvidenceByEndpointUrl,
+    })).resolves.toMatchObject({ ok: false, error: {
+      code: 'provider_authorization_changed',
+      failureCause: { phase: 'providers.catalog', errorCode: 'scope-retired' },
+    } });
+  });
+
+  it('carries retired catalog scope through a Team broker source refusal', async () => {
+    const settings = accountSettings();
+    const source = resourceSource(settings);
+    const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+      readResource: async () => ({ teamId: 'team-a', source, enabled: true, revision: 2,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+      withRegistry: async read => read(registry),
+      getAccountSettingsSnapshot: () => ({ ...settings, providerConnectionsCatalog: undefined }),
+      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
+      openProviderConnectionTransport: async () => { throw new Error('Retired catalog must not open a gateway'); },
+    });
+    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+      operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
+      application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ failure: { reasonCode: 'provider_authorization_changed',
+      failureCause: { phase: 'providers.catalog', errorCode: 'scope-retired' },
+    } });
+  });
+
+  it.each(['registry', 'transport'] as const)('retains a %s transport cause when establishing a broker source', async boundary => {
+    const settings = accountSettings();
+    const source = resourceSource(settings);
+    const failureCause = { phase: 'provider.registry', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const throwTransportFailure = async (): Promise<never> => { throw Object.assign(new Error('private runtime transport detail'), { failureCause }); };
+    const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+      withRegistry: async read => boundary === 'registry' ? await throwTransportFailure() : await read(registry),
+      readResource: async () => ({ teamId: 'team-a', source, enabled: true, revision: 2,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }), getAccountSettingsSnapshot: () => snapshot(settings),
+      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl, openProviderConnectionTransport: throwTransportFailure,
+    });
+    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+      operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
+      application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ unavailable: 'source_currentness_unknown', failureCause });
+  });
+
+  it.each(['ready', 'temporarily_unavailable'] as const)('honors admitted Saved Secret availability %s despite retained ready resource bytes', (savedSecretCatalogState) => {
+    const settings = accountSettings();
+    const resolved = resolveProviderConnectionBrokerSource({
+      source: resourceSource(settings), machineId: 'machine-a', protocol: 'openai-responses', endpointTemplateId: 'responses',
+      ...sourceFacts(settings),
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1({ ...settings, savedSecretCatalogState }),
+      registry, dnsEvidenceByEndpointUrl,
+    });
+    expect(resolved).toMatchObject(savedSecretCatalogState === 'ready'
+      ? { ok: true }
+      : { ok: false, error: { code: 'provider_secret_unavailable' } });
+  });
+
+  it.each([
+    { externalSlot: 'primary', relationship: 'owner' }, { externalSlot: 'companion', relationship: 'owner' },
+    { externalSlot: 'primary', relationship: 'recipient' }, { externalSlot: 'companion', relationship: 'recipient' },
+  ] as const)('refuses an external $externalSlot credential ($relationship) before linking or broker materialization', async ({ externalSlot, relationship }) => {
+    const pairedDefinition = ProviderContributionV1Schema.parse({ ...definition, credential: { ...definition.credential,
+      transports: [{ ...definition.credential!.transports[0], additionalCredentials: [{ slotId: 'upstreamKey',
+        destination: { kind: 'httpHeader', name: 'x-upstream-key', format: 'raw' } }] }],
+    } });
+    const pairedRegistry = { ...registry, providersByContributionKey: new Map(registry.providersByContributionKey)
+      .set(contributionKey, { ...contribution, definition: pairedDefinition }) };
+    const settings = readProviderSettingsForCli(accountSettings(pairedRegistry)).settings;
+    let current = { ...snapshotFromProviderSettings({ ...settings, secretBindingsByConnectionId: {
+      ...settings.secretBindingsByConnectionId, [connectionId]: { ...settings.secretBindingsByConnectionId[connectionId],
+        account: { apiKey: formatSharedSavedSecretRefV1('secret-a'), upstreamKey: formatSharedSavedSecretRefV1('secret-b') } },
+    } }), savedSecretResources: [providerSecret('source-secret'), providerSecret('upstream-secret', 1, 'secret-b')] };
+    const source = resourceSource(current, pairedRegistry);
+    const resolve = () => resolveProviderConnectionBrokerSource({ source, machineId: 'machine-a',
+      protocol: 'openai-responses', endpointTemplateId: 'responses', ...sourceFacts(current), registry: pairedRegistry, dnsEvidenceByEndpointUrl });
+    const admitted = resolve();
+    if (!admitted.ok) throw new Error('Expected inline credentials to be supported');
+    const resourceId = externalSlot === 'primary' ? 'secret-a' : 'secret-b';
+    current = { ...current, savedSecretResources: current.savedSecretResources.map(resource => resource.resourceId !== resourceId ? resource : {
+      ...resource, relationship, storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key,
+        randomBytes: length => new Uint8Array(length).fill(21),
+        content: { v: 2, name: 'Gateway key', kind: 'apiKey', source: { kind: 'external',
+          contribution: { pluginId: 'acme.vault', localId: 'main' }, account: 'personal', reference: 'op://vault/item/field' } },
+      }),
+    }) };
+    const unsupported = { ok: false, error: { code: 'provider_credential_transport_unavailable', retryable: false, action: 'review_credential_transport' } };
+    expect(resolve()).toMatchObject(unsupported);
+    await expect(materializeProviderConnectionBrokerSource({ expected: admitted.snapshot, registry: pairedRegistry,
+      dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: () => current })).resolves.toMatchObject(unsupported);
+  });
+
+  it('admits an exact legacy source pin after a destination-only grant and refuses changed destinations', () => {
+    const settings = accountSettings();
+    const source = { ...resourceSource(settings), connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse(createProviderConnectionSecurityFingerprintV1({
+      securityContractVersion: 1, endpoints: definition.endpointTemplates.map(endpoint => ({ endpointTemplateId: endpoint.id,
+        protocol: endpoint.protocol, url: endpoint.baseUrl ?? null, publicHeaders: endpoint.publicHeaders })),
+      credentialTransports: definition.credential?.transports ?? [], catalogProbes: [],
+    })) };
+    const request = { source, machineId: 'machine-a', ...sourceFacts(settings), registry, dnsEvidenceByEndpointUrl };
+    expect(resolveProviderConnectionBrokerSource({ ...request, protocol: 'openai-responses', endpointTemplateId: 'responses' }))
+      .toMatchObject({ ok: true });
+    expect(resolveProviderConnectionDirectSourceSnapshot(request)).toMatchObject({ ok: true });
+    const changedRegistry = { ...registry, providersByContributionKey: new Map(registry.providersByContributionKey)
+      .set(contributionKey, { ...contribution, definition: ProviderContributionV1Schema.parse({ ...definition,
+        endpointTemplates: [{ ...definition.endpointTemplates[0], baseUrl: 'https://changed.example/v1' }],
+      }) }) };
+    expect(resolveProviderConnectionBrokerSource({ ...request, registry: changedRegistry,
+      protocol: 'openai-responses', endpointTemplateId: 'responses' })).toMatchObject({ ok: false });
+    const changedDeclaration = { ...registry, providersByContributionKey: new Map(registry.providersByContributionKey)
+      .set(contributionKey, { ...contribution, definition: ProviderContributionV1Schema.parse({ ...definition,
+        catalog: { source: 'probe', manualModelPolicy: 'allowed', probes: [{ endpointTemplateId: 'responses',
+          path: '/models', parser: 'openai-models' }] },
+      }) }) };
+    expect(resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+      providerSettings: request.providerSettings, registry: changedDeclaration, dnsEvidenceByEndpointUrl }))
+      .toMatchObject({ status: 'resolved', record: { authorization: { authorized: true } } });
+    expect(resolveProviderConnectionBrokerSource({ ...request, registry: changedDeclaration,
+      protocol: 'openai-responses', endpointTemplateId: 'responses' }))
+      .toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+  });
+
+  it('leases both independent source secrets and refuses the source after companion withdrawal', async () => {
+    const pairedDefinition = ProviderContributionV1Schema.parse({ ...definition, credential: { ...definition.credential,
+      transports: [{ ...definition.credential!.transports[0], additionalCredentials: [{ slotId: 'upstreamKey',
+        destination: { kind: 'httpHeader', name: 'x-upstream-key', format: 'raw' } }] }],
+    } });
+    const pairedRegistry = { ...registry, providersByContributionKey: new Map(registry.providersByContributionKey)
+      .set(contributionKey, { ...contribution, definition: pairedDefinition }) };
+    let current = accountSettings(pairedRegistry);
+    const source = resourceSource(current, pairedRegistry);
+    const resolve = () => resolveProviderConnectionBrokerSource({ source, machineId: 'machine-a',
+      protocol: 'openai-responses', endpointTemplateId: 'responses', ...sourceFacts(current), registry: pairedRegistry, dnsEvidenceByEndpointUrl });
+    expect(resolve()).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    const settings = readProviderSettingsForCli(current).settings;
+    current = { ...snapshotFromProviderSettings({ ...settings, secretBindingsByConnectionId: {
+      ...settings.secretBindingsByConnectionId, [connectionId]: { ...settings.secretBindingsByConnectionId[connectionId],
+        account: { apiKey: formatSharedSavedSecretRefV1('secret-a'), upstreamKey: formatSharedSavedSecretRefV1('secret-b') } },
+    } }), savedSecretResources: [providerSecret('source-secret'), providerSecret('upstream-secret', 1, 'secret-b')] };
+    const resolved = resolve();
+    if (!resolved.ok) throw new Error('Expected independently bound source');
+    expect(resolveProviderConnectionDirectSourceSnapshot({ source, machineId: 'machine-a', ...sourceFacts(current),
+      registry: pairedRegistry, dnsEvidenceByEndpointUrl })).toMatchObject({ ok: false, error: { code: 'provider_credential_transport_unavailable' } });
+    const material = await materializeProviderConnectionBrokerSource({ expected: resolved.snapshot, registry: pairedRegistry,
+      dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: () => current });
+    expect(material).toMatchObject({ ok: true, lease: { credential: {
+      value: 'Bearer source-secret', additionalCredentials: [{ name: 'x-upstream-key', value: 'upstream-secret' }],
+    } } });
+    if (!material.ok) throw new Error('Expected admitted material');
+    expect(material.lease.redact('Bearer source-secret upstream-secret')).toBe('[REDACTED] [REDACTED]');
+    material.lease.close();
+    current = { ...current, savedSecretResources: [providerSecret('source-secret')] };
+    expect(await materializeProviderConnectionBrokerSource({ expected: resolved.snapshot, registry: pairedRegistry,
+      dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: () => current })).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+  });
+
+  it('opens the exact Provider source through its transport and leases current credential material per request', async () => {
+    let settings = accountSettings();
     const sourceBinding = resourceSource(settings);
     const credentialValues: string[] = [];
     // Records exactly what each hop sent, including an absent header map, so a
@@ -207,7 +493,7 @@ describe('Provider Connection Team broker source', () => {
           }
         : null
     ));
-    const openCpxProviderConnection = vi.fn<ProviderConnectionCpxBridge['open']>(async (input) => ({
+    const openProviderConnectionTransport = vi.fn<ProviderConnectionHttpTransport['open']>(async (input) => ({
       access: {
         endpointUrl: () => 'http://127.0.0.1:43123/v1',
         request: async (request) => {
@@ -272,7 +558,7 @@ describe('Provider Connection Team broker source', () => {
       withRegistry: async (read) => await read(registry),
       getAccountSettingsSnapshot: () => snapshot(settings),
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
-      openCpxProviderConnection,
+      openProviderConnectionTransport,
       resolveExactSelection,
     });
     const sourceOwner = createTeamCredentialBrokerSourceOwner({
@@ -360,9 +646,9 @@ describe('Provider Connection Team broker source', () => {
       {},
       { authorization: 'Bearer worker-must-not-cross' },
     ]);
-    expect(openCpxProviderConnection).toHaveBeenCalledOnce();
-    expect(JSON.stringify(openCpxProviderConnection.mock.calls[0]?.[0])).not.toContain('source-secret');
-    expect(JSON.stringify(openCpxProviderConnection.mock.calls[0]?.[0])).not.toContain('worker-must-not-cross');
+    expect(openProviderConnectionTransport).toHaveBeenCalledOnce();
+    expect(JSON.stringify(openProviderConnectionTransport.mock.calls[0]?.[0])).not.toContain('source-secret');
+    expect(JSON.stringify(openProviderConnectionTransport.mock.calls[0]?.[0])).not.toContain('worker-must-not-cross');
     // A policy edit only advances the revision (a mutable policy fact the Home
     // rechecks per request). The next request on this stream presents the new
     // revision and keeps the same operation, projection and source custody.
@@ -386,26 +672,26 @@ describe('Provider Connection Team broker source', () => {
     })).resolves.toMatchObject({ status: 200 });
     expect(credentialValues).toEqual(['Bearer source-secret', 'Bearer source-secret']);
     expect(retire).not.toHaveBeenCalled();
-    expect(openCpxProviderConnection).toHaveBeenCalledOnce();
-    resourceEnabled = false;
+    expect(openProviderConnectionTransport).toHaveBeenCalledOnce();
+    settings = snapshotFromProviderSettings({ ...readProviderSettingsForCli(settings).settings, accountGrants: [] });
     await expect(access.access.request({
       pathAndQuery: '/v1/responses',
       method: 'POST',
       headers: {},
       body: new TextEncoder().encode('{"model":"gateway-model"}'),
       signal: controller.signal,
-    })).rejects.toMatchObject({ failure: { reasonCode: 'source_unavailable' } });
-    // Disabling the resource is real authority loss: the refused request
-    // leases no credential material and the operation is retired.
+    })).rejects.toMatchObject({ failure: { ok: false, reasonCode: 'provider_connection_disabled' } });
+    // The next credential acquisition refuses a withdrawn source grant.
+    // Home request admission owns resource/member withdrawal and retirement.
     expect(credentialValues).toEqual(['Bearer source-secret', 'Bearer source-secret']);
-    expect(retire).toHaveBeenCalledOnce();
-    expect(cleanup).toHaveBeenCalledOnce();
+    expect(retire).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
     await streamLifetime.close();
-    expect(retire).toHaveBeenCalledOnce();
+    expect(retire).not.toHaveBeenCalled();
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it('rejects a non-CPX application before Provider or secret resolution', async () => {
+  it('rejects a different application before Provider or secret resolution', async () => {
     const settings = accountSettings();
     const readResource = vi.fn(async () => ({
       source: resourceSource(settings),
@@ -414,14 +700,14 @@ describe('Provider Connection Team broker source', () => {
       enabled: true,
     }));
     const withRegistry: ProviderConnectionRegistryReader = vi.fn(async (read) => await read(registry));
-    const openCpxProviderConnection: ProviderConnectionCpxBridge['open'] = vi.fn(async () => null);
+    const openProviderConnectionTransport: ProviderConnectionHttpTransport['open'] = vi.fn(async () => null);
     const open = createProviderConnectionBrokerSourceOpen({
       machineId: 'machine-a',
       readResource,
       withRegistry,
       getAccountSettingsSnapshot: () => snapshot(settings),
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
-      openCpxProviderConnection,
+      openProviderConnectionTransport,
     });
     await expect(open({
       source: resourceSource(settings),
@@ -436,12 +722,12 @@ describe('Provider Connection Team broker source', () => {
         protocol: 'openai-responses',
       },
       signal: new AbortController().signal,
-    })).resolves.toBeNull();
+    })).resolves.toEqual({ unavailable: 'application_unavailable' });
     expect(readResource).not.toHaveBeenCalled();
-    expect(openCpxProviderConnection).not.toHaveBeenCalled();
+    expect(openProviderConnectionTransport).not.toHaveBeenCalled();
   });
 
-  it.each(['gateway_stale', 'source_stale', 'source_unknown', 'selection_unknown'] as const)('cleans a rejected CPX join and retires only definite stale custody: %s', async failure => {
+  it.each(['gateway_stale', 'source_stale', 'source_unknown', 'selection_unknown'] as const)('settles the captured source join without repeating source admission: %s', async failure => {
     const settings = accountSettings();
     const events: string[] = [];
     let joined = false;
@@ -467,7 +753,7 @@ describe('Provider Connection Team broker source', () => {
       withRegistry: async (read) => await read(registry),
       getAccountSettingsSnapshot: () => snapshot(settings),
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
-      openCpxProviderConnection: async () => {
+      openProviderConnectionTransport: async () => {
         joined = true;
         return {
           access: {
@@ -487,7 +773,7 @@ describe('Provider Connection Team broker source', () => {
       },
     });
 
-    await expect(open({
+    const opened = await open({
       source: resourceSource(settings),
       resourceId: 'resource-a',
       resourceRevision: 7,
@@ -509,14 +795,22 @@ describe('Provider Connection Team broker source', () => {
         protocol: 'openai-responses',
       },
       signal: new AbortController().signal,
-    })).resolves.toBeNull();
-    const unknown = failure === 'source_unknown' || failure === 'selection_unknown';
-    expect(retire).toHaveBeenCalledTimes(unknown ? 0 : 1);
+    });
+    if (failure !== 'gateway_stale') {
+      expect(opened).not.toBeNull();
+      expect(retire).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      if (!opened || 'unavailable' in opened) throw new Error('Expected opened source');
+      await opened.projection.cleanup();
+    } else {
+      expect(opened).toEqual({ unavailable: 'projection_not_current' });
+      expect(retire).toHaveBeenCalledOnce();
+    }
     expect(cleanup).toHaveBeenCalledOnce();
-    expect(events).toEqual(unknown ? ['cleanup'] : ['retire', 'cleanup']);
+    expect(events).toEqual(failure === 'gateway_stale' ? ['retire', 'cleanup'] : ['cleanup']);
   });
 
-  it('projects only exact current source facts and materializes through the canonical credential owner', async () => {
+  it('materializes through the fingerprint owner without repeating captured source identity admission', async () => {
     const settings = accountSettings();
     const source = resolveProviderConnectionBrokerSource({
       source: resourceSource(settings),
@@ -535,14 +829,29 @@ describe('Provider Connection Team broker source', () => {
         credentialRef: { transport: { destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
       },
     });
+    const duplicateIdentityReads = { provider: 0, endpointUrl: 0 };
+    // Observe reads without changing the real admitted snapshot's values.
+    // Current source fingerprint admission already owns these identity facts.
+    const expected = { ...source.snapshot,
+      get provider() { duplicateIdentityReads.provider++; return source.snapshot.provider; },
+      endpoint: { ...source.snapshot.endpoint,
+        get normalizedUrl() { duplicateIdentityReads.endpointUrl++; return source.snapshot.endpoint.normalizedUrl; },
+      },
+    };
     const materialized = await materializeProviderConnectionBrokerSource({
-      expected: source.snapshot,
+      expected,
       registry,
       dnsEvidenceByEndpointUrl,
       getAccountSettingsSnapshot: () => snapshot(settings),
     });
     expect(materialized).toMatchObject({ ok: true, lease: { credential: { name: 'authorization', value: 'Bearer source-secret' } } });
     if (materialized.ok) materialized.lease.close();
+    const capture = { expected, registry, dnsEvidenceByEndpointUrl,
+      getAccountSettingsSnapshot: () => snapshot(settings) };
+    expect(await isProviderConnectionDirectSourceCurrent(capture)).toBe(true);
+    expect(await materializeProviderConnectionDirectCredential(capture))
+      .toMatchObject({ ok: true, credential: { kind: 'apiKey', value: 'source-secret' } });
+    expect(duplicateIdentityReads).toEqual({ provider: 0, endpointUrl: 0 });
   });
 
   // A contribution may publish several runtime header transports for one
@@ -631,7 +940,7 @@ describe('Provider Connection Team broker source', () => {
       protocol: 'openai-responses',
       endpointTemplateId: 'responses',
       ...sourceFacts(settings),
-      savedSecretResources: [sharedSecretResource],
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1({ ...settings, savedSecretResources: [sharedSecretResource] }),
       registry,
       dnsEvidenceByEndpointUrl,
     });
@@ -667,50 +976,7 @@ describe('Provider Connection Team broker source', () => {
     })).resolves.toMatchObject({ ok: true });
   });
 
-  it('offers a credential-free currentness check over the exact Provider snapshot', async () => {
-    const settings = accountSettings();
-    const resolved = resolveProviderConnectionBrokerSource({
-      source: resourceSource(settings), machineId: 'machine-a', protocol: 'openai-responses',
-      endpointTemplateId: 'responses', ...sourceFacts(settings), registry, dnsEvidenceByEndpointUrl,
-    });
-    if (!resolved.ok) throw new Error('expected broker source snapshot');
-    await expect(isProviderConnectionBrokerSourceCurrent({
-      expected: resolved.snapshot,
-      registry,
-      dnsEvidenceByEndpointUrl,
-      getAccountSettingsSnapshot: () => snapshot(settings),
-    })).resolves.toBe(true);
-    await expect(isProviderConnectionBrokerSourceCurrent({
-      expected: resolved.snapshot,
-      registry,
-      dnsEvidenceByEndpointUrl,
-      getAccountSettingsSnapshot: () => ({ ...settings, providerConnectionsCatalog: { status: 'loading' } }),
-    })).rejects.toMatchObject({ code: 'provider_settings_invalid' });
-    await expect(isProviderConnectionBrokerSourceCurrent({
-      expected: resolved.snapshot,
-      registry,
-      dnsEvidenceByEndpointUrl,
-      getAccountSettingsSnapshot: () => snapshot(settings),
-    })).resolves.toBe(true);
-    await expect(isProviderConnectionBrokerSourceCurrent({
-      expected: resolved.snapshot,
-      registry: { ...registry, runtimeRegistryGeneration: 10 },
-      dnsEvidenceByEndpointUrl,
-      getAccountSettingsSnapshot: () => snapshot(settings),
-    })).resolves.toBe(true);
-    await expect(isProviderConnectionBrokerSourceCurrent({
-      expected: resolved.snapshot,
-      registry: {
-        ...registry,
-        runtimeRegistryGeneration: 10,
-        providerActivationOccurrenceIdsByPluginId: new Map([['acme.gateway', 'gateway-occurrence-2']]),
-      },
-      dnsEvidenceByEndpointUrl,
-      getAccountSettingsSnapshot: () => snapshot(settings),
-    })).resolves.toBe(false);
-  });
-
-  it('invalidates connection, endpoint, and grant changes without pinning credential rotation', async () => {
+  it('keeps the source current across rename and declaration churn without pinning credential rotation', async () => {
     const settings = accountSettings();
     const resolved = resolveProviderConnectionBrokerSource({
       source: resourceSource(settings), machineId: 'machine-a', protocol: 'openai-responses',
@@ -729,10 +995,8 @@ describe('Provider Connection Team broker source', () => {
     const rotatedSecret = { ...settings, savedSecretResources: [providerSecret('rotated-secret', 2)] };
     const changedDefinition = ProviderContributionV1Schema.parse({
       ...definition,
-      endpointTemplates: definition.endpointTemplates.map((endpoint) => ({
-        ...endpoint,
-        publicHeaders: { ...endpoint.publicHeaders, 'x-revision': 'changed' },
-      })),
+      name: 'Renamed Provider declaration',
+      catalog: { ...definition.catalog, staticModels: [{ id: 'gateway-model', name: 'Renamed model' }] },
     });
     const changedRegistry = {
       ...registry,
@@ -742,22 +1006,19 @@ describe('Provider Connection Team broker source', () => {
       }]]),
     };
     for (const current of [
-      { settings: changedConnection, registry },
-      { settings, registry: changedRegistry },
+      { settings: changedConnection, registry, value: 'Bearer source-secret' },
+      { settings, registry: changedRegistry, value: 'Bearer source-secret' },
+      { settings: rotatedSecret, registry, value: 'Bearer rotated-secret' },
     ]) {
-      await expect(isProviderConnectionBrokerSourceCurrent({
+      const materialized = await materializeProviderConnectionBrokerSource({
         expected: resolved.snapshot,
         registry: current.registry,
         dnsEvidenceByEndpointUrl,
         getAccountSettingsSnapshot: () => snapshot(current.settings),
-      })).resolves.toBe(false);
+      });
+      expect(materialized).toMatchObject({ ok: true, lease: { credential: { value: current.value } } });
+      if (materialized.ok) materialized.lease.close();
     }
-    await expect(isProviderConnectionBrokerSourceCurrent({
-      expected: resolved.snapshot,
-      registry,
-      dnsEvidenceByEndpointUrl,
-      getAccountSettingsSnapshot: () => snapshot(rotatedSecret),
-    })).resolves.toBe(true);
   });
 
   it('invalidates a direct-material snapshot when its exact Saved Secret rotates or disappears', async () => {
@@ -822,55 +1083,77 @@ describe('Provider Connection Team broker source', () => {
     });
   });
 
-  it('composes the source owner through the real CPX bridge and revokes before the next request', async () => {
-    const settings = accountSettings();
-    const source = resourceSource(settings);
-    const managedRequests: ManagedServiceRequest[] = [];
-    let resourceEnabled = true;
-    const cleanup = vi.fn(async () => {});
-    const managedRequest = vi.fn(async (request: ManagedServiceRequest): Promise<ManagedServiceResponse> => {
-      managedRequests.push(request);
-      return {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        headers: { 'content-type': 'application/json' },
-        body: new Response('{"ok":true}').body,
-      };
+  it('composes the source owner through the real HTTP transport and revokes before the next request', async () => {
+    const base = accountSettings();
+    const providerSettings = readProviderSettingsForCli(base).settings;
+    const ref = 'personal-broker-key';
+    const withPersonalSecret = (state: ActiveAccountSettingsSnapshot, value: string, revision: number): ActiveAccountSettingsSnapshot => ({
+      ...state,
+      settingsSecretsReadKeys: [key],
+      settings: { ...state.settings, secrets: [{ id: ref, name: 'Broker key', kind: 'apiKey',
+        createdAt: 1, updatedAt: revision, encryptedValue: {
+          _isSecretValue: true,
+          encryptedValue: encryptSecretStringV1(value, key, length => new Uint8Array(length).fill(revision)),
+        } }] },
     });
-    const custody: ManagedProviderExplicitStartCustody = {
-      acquire: vi.fn(async () => ({
-        access: {
-          endpointUrl: () => 'http://127.0.0.1:43123/v1',
-          request: managedRequest,
-        },
-        isCurrent: () => true,
-        cleanup,
-      })),
+    let settings = withPersonalSecret(snapshotFromProviderSettings({ ...providerSettings, secretBindingsByConnectionId: {
+      [connectionId]: { account: { apiKey: ref } },
+    } }), 'source-secret', 1);
+    const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    let snapshotFailure: Error | null = null;
+    let snapshotReadsUntilFailure = 0;
+    const source = resourceSource(settings);
+    const upstreamRequests: PinnedHttpStreamRequest[] = [];
+    let resourceEnabled = true;
+    let resourceReads = 0;
+    let registryReads = 0;
+    let dnsReads = 0;
+    let selectionReads = 0;
+    const custody = {
+      acquire: vi.fn<ManagedProviderExplicitStartCustody['acquire']>(),
       retire: vi.fn(async () => true),
-      retireExternalApiKey: vi.fn(),
-      revalidateRetainedClaims: vi.fn(async () => 0),
-      retireAll: vi.fn(async () => 0),
     };
-    const bridge = createProviderConnectionCpxBridge({ custody });
+    const transport = createProviderConnectionHttpTransport({
+      openHttp: async request => {
+        upstreamRequests.push(request);
+        const chunks = [new TextEncoder().encode('{"ok":true}')];
+        return { status: 200, headers: { 'content-type': 'application/json' }, contentLength: null,
+          read: async () => chunks.shift() ?? null, cancel() {} };
+      },
+    });
+    let costCurrent = true;
+    let costEndpoints = ['responses'];
+    const costAcquisitions: unknown[] = [];
     const openProviderConnectionSource = createProviderConnectionBrokerSourceOpen({
+      acquireRequestCostParser: async (identity) => {
+        costAcquisitions.push(identity);
+        return { parse: () => 0.12, endpointTemplateIds: costEndpoints,
+          activationOccurrenceId: 'gateway-occurrence-1', isCurrent: () => costCurrent,
+          sourceCustody: createDevelopmentPluginSourceCustody('acme-gateway-root') };
+      },
       machineId: 'machine-a',
-      readResource: async () => ({
+      readResource: async () => {
+        resourceReads++;
+        return {
         teamId: 'team-a',
         source,
         brokerPlacement: { kind: 'machine' as const, machineId: 'machine-a' },
         revision: 7,
         enabled: resourceEnabled,
-      }),
-      withRegistry: async (read) => await read(registry),
-      getAccountSettingsSnapshot: () => snapshot(settings),
-      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
-      openCpxProviderConnection: bridge.open,
-      resolveExactSelection: async () => ({
+        };
+      },
+      withRegistry: async (read) => { registryReads++; return await read(registry); },
+      getAccountSettingsSnapshot: () => { if (snapshotFailure && snapshotReadsUntilFailure-- === 0) throw snapshotFailure; return snapshot(settings); },
+      collectDnsEvidence: async () => { dnsReads++; return dnsEvidenceByEndpointUrl; },
+      openProviderConnectionTransport: transport.open,
+      resolveExactSelection: async () => {
+        selectionReads++;
+        return {
         endpointTemplateId: 'responses',
         protocol: 'openai-responses' as const,
         credentialTransport: definition.credential!.transports[0]!,
-      }),
+        };
+      },
     });
     const sourceOwner = createTeamCredentialBrokerSourceOwner({
       machineId: 'machine-a',
@@ -889,6 +1172,8 @@ describe('Provider Connection Team broker source', () => {
       },
       operation: { kind: 'session', sessionId: 'session-composed' },
     });
+    const decrypt = vi.spyOn(tweetnacl.secretbox, 'open');
+    onTestFinished(() => { decrypt.mockRestore(); });
     const access = await lifetime.acquireSource({
       resourceId: 'resource-composed',
       brokerMachineId: 'machine-a',
@@ -905,7 +1190,12 @@ describe('Provider Connection Team broker source', () => {
       sourceRevision: 'source-revision-a',
     });
     expect(access).not.toBeNull();
+    expect(costAcquisitions).toHaveLength(0);
     if (!access || !('access' in access)) throw new Error('Expected acquired Provider source access');
+    expect({ resourceReads, registryReads, dnsReads, selectionReads }).toEqual({
+      resourceReads: 1, registryReads: 1, dnsReads: 1, selectionReads: 1,
+    });
+    expect(decrypt).not.toHaveBeenCalled();
     const response = await access.access.request({
       pathAndQuery: '/v1/responses',
       method: 'POST',
@@ -913,21 +1203,80 @@ describe('Provider Connection Team broker source', () => {
       body: new TextEncoder().encode('{}'),
     });
     expect(response.status).toBe(200);
-    expect(managedRequests).toHaveLength(1);
-    expect(managedRequests[0]?.headers).toMatchObject({
-      'x-happier-provider-source-credential': 'Bearer source-secret',
-      'accept-encoding': 'identity',
+    expect(custody.acquire).not.toHaveBeenCalled();
+    expect(upstreamRequests).toHaveLength(1);
+    expect(upstreamRequests[0]).toMatchObject({
+      url: 'https://gateway.example/v1/responses',
+      validatedAddresses: ['1.1.1.1'],
+      headers: { authorization: 'Bearer source-secret', 'accept-encoding': 'identity', 'x-client': 'happ' },
     });
-    expect(managedRequests[0]?.headers).not.toHaveProperty('authorization');
+    await readProviderBrokerResponseBody(response.body);
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    expect({ resourceReads, registryReads, dnsReads, selectionReads }).toEqual({
+      resourceReads: 1, registryReads: 1, dnsReads: 1, selectionReads: 1,
+    });
 
-    resourceEnabled = false;
+    snapshotFailure = Object.assign(new Error('private snapshot detail'), { failureCause });
+    await expect(access.access.request({ pathAndQuery: '/v1/responses', method: 'POST' })).rejects.toMatchObject({
+      failure: { reasonCode: 'source_unavailable', failureCause },
+    });
+    snapshotFailure = null;
+    snapshotReadsUntilFailure = 1;
+    snapshotFailure = Object.assign(new Error('private credential snapshot detail'), { failureCause });
+    await expect(access.access.request({ pathAndQuery: '/v1/responses', method: 'POST' })).rejects.toMatchObject({
+      failure: { reasonCode: 'source_unavailable', failureCause },
+    });
+    snapshotFailure = null;
+
+    const renamed = readProviderSettingsForCli(settings).settings;
+    settings = withPersonalSecret(snapshotFromProviderSettings({ ...renamed, connections: renamed.connections.map(connection => ({
+      ...connection, revision: connection.revision + 1, displayName: 'Renamed gateway',
+    })) }), 'rotated-secret', 2);
+    decrypt.mockClear();
+    const afterRename = await access.access.request({ pathAndQuery: '/v1/responses', method: 'POST',
+      body: new TextEncoder().encode('{}') });
+    expect(afterRename.status).toBe(200);
+    await new Response(await readProviderBrokerResponseBody(afterRename.body)).text();
+    expect(upstreamRequests).toHaveLength(2);
+    expect(upstreamRequests[1]?.headers).toMatchObject({ authorization: 'Bearer rotated-secret' });
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    expect({ resourceReads, registryReads, dnsReads, selectionReads }).toEqual({
+      resourceReads: 1, registryReads: 1, dnsReads: 1, selectionReads: 1,
+    });
+
+    const externalRequest = { resourceId: 'resource-composed', resourceRevision: 7, brokerMachineId: 'machine-a',
+      source, operation: { kind: 'external_api_key' as const, externalApiKeyId: 'external-key', operationId: 'operation-1',
+        assignedAccountId: 'actor', assignedTeamMembershipId: 'member' },
+      application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const },
+      signal: new AbortController().signal };
+    const external = await sourceOwner.acquire(externalRequest);
+    if (!external.ok) throw new Error('Expected external source');
+    expect(costAcquisitions).toEqual([{ pluginId: 'acme.gateway', localId: 'gateway' }]);
+    expect(external.projection.requestCostParser?.({ cost: 0.12 })).toBe(0.12);
+    costCurrent = false;
+    expect(external.projection.requestCostParser?.({ cost: 0.12 })).toBeNull();
+    await external.projection.cleanup();
+    costCurrent = true;
+    costEndpoints = ['unrelated-endpoint'];
+    const unsupported = await sourceOwner.acquire({ ...externalRequest, operation: { ...externalRequest.operation, operationId: 'operation-2' } });
+    if (!unsupported.ok) throw new Error('Expected external source');
+    expect(unsupported.projection.requestCostParser).toBeUndefined();
+    await unsupported.projection.cleanup();
+
+    settings = withPersonalSecret(snapshotFromProviderSettings({ ...readProviderSettingsForCli(settings).settings,
+      accountGrants: [],
+    }), 'rotated-secret', 2);
+    decrypt.mockClear();
     await expect(access.access.request({
       pathAndQuery: '/v1/responses',
       method: 'POST',
       body: new TextEncoder().encode('{}'),
-    })).rejects.toMatchObject({ failure: { reasonCode: 'source_unavailable' } });
-    expect(managedRequests).toHaveLength(1);
+    })).rejects.toMatchObject({ failure: { reasonCode: 'provider_connection_disabled' } });
+    expect(upstreamRequests).toHaveLength(2);
+    expect(decrypt).not.toHaveBeenCalled();
     await lifetime.close();
-    expect(cleanup).toHaveBeenCalled();
+    expect(custody.acquire).not.toHaveBeenCalled();
   });
 });

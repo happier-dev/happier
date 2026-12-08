@@ -1,4 +1,5 @@
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
+import { isPeerMediationRuntimeActionId } from '@happier-dev/protocol/actions/executor/peerMediation';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 
 import {
@@ -11,15 +12,14 @@ import {
     readRegisteredBrowserRuntimeControlAdapter,
     readRegisteredBrowserRuntimeDiagnosticsAdapter,
 } from '@/sync/domains/browser/actions/runtimeControlRegistry';
-import { readRegisteredBrowserRecordingAttachAdapter } from '@/sync/domains/browser/recording/runtimeAttachRegistry';
 import { readRegisteredBrowserContextAnnotationAdapter } from '@/sync/domains/browser/context/runtimeAnnotationRegistry';
 import { createSimulatorPreviewRuntimeActionExecutor } from '@/sync/domains/devices/simulator/actions/runtimeActionExecutor';
 import { createComputerRuntimeActionExecutor } from '@/sync/domains/computer/actions/runtimeActionExecutor';
+import { resolveComputerOwnDesktopOnly } from '@/sync/domains/computer/actions/machineRpc';
 import {
     createLocalServicesRuntimeActionExecutor,
     type CreateLocalServicesRuntimeActionExecutorInput,
 } from '@/sync/domains/local/services/actions/runtimeActionExecutor';
-import { executeLocalServiceActionViaMachineRpc } from '@/sync/domains/local/services/actions/machineRpc';
 import { fetchLocalServiceInventorySnapshotViaMachineRpc } from '@/sync/domains/local/services/inventory/machineRpc';
 import {
     fetchLocalServiceLauncherSnapshotViaMachineRpc,
@@ -71,12 +71,24 @@ export function createDefaultRuntimeActionExecutor(
     executeOnMachine?: RuntimeActionExecute,
 ): RuntimeActionExecute {
     const fallback = createUnavailableRuntimeActionExecutor();
+    // The daemon owns observability availability and scope; reuse the captured-Account
+    // Machine Action transport and preserve its result for every member of the family.
+    const peerMediation: RuntimeActionExecute = async (args) =>
+        isPeerMediationRuntimeActionId(args.actionId) && executeOnMachine
+            ? await executeOnMachine(args)
+            : await fallback(args);
     const simulator = createSimulatorPreviewRuntimeActionExecutor({
         resolveMachineId: resolveSessionMachineId,
-        fallback,
+        executeOnMachine,
+        fallback: peerMediation,
     });
     // The person's computer controls (choose a window, stop, hand back) go to the machine they name.
-    const computer = createComputerRuntimeActionExecutor({ fallback: simulator, accountLifetime });
+    const computer = createComputerRuntimeActionExecutor({
+        executeAgentAction: executeOnMachine,
+        fallback: simulator,
+        accountLifetime,
+        resolveOwnDesktopOnly: resolveComputerOwnDesktopOnly,
+    });
     const localServices = createLocalServicesRuntimeActionExecutor({
         ...input.localServices,
         executeOnMachine,
@@ -97,7 +109,6 @@ export function createDefaultRuntimeActionExecutor(
         createPublicPreviewExposure: createLocalServicePublicPreviewExposureViaMachineRpc,
         revokePublicPreviewExposure: revokeLocalServicePublicPreviewExposureViaMachineRpc,
         copyPublicPreviewUrl: copyLocalServicePublicPreviewUrlViaMachineRpc,
-        executeLocalServiceAction: input.localServices?.executeLocalServiceAction ?? executeLocalServiceActionViaMachineRpc,
         fallback: computer,
     });
     return createBrowserRuntimeActionExecutor({
@@ -115,10 +126,6 @@ export function createDefaultRuntimeActionExecutor(
         ...(input.browserAutomation ? { automation: input.browserAutomation } : {}),
         ...(!input.browserAutomation ? { resolveAutomation: (request) => readRegisteredBrowserRuntimeAutomationAdapter(request.browserSessionId, request.viewId) } : {}),
         resolveDiagnostics: (request) => readRegisteredBrowserRuntimeDiagnosticsAdapter(request.browserSessionId, request.viewId),
-        // BRW-15 attach-to-composer leaf: resolve the registered recording-attach owner so the
-        // `browser.recording.attachToComposer` action dispatches a real attach (fail-closed when
-        // no owner is registered).
-        resolveRecordingAttach: () => readRegisteredBrowserRecordingAttachAdapter(),
         // Phase 4.2 annotation family: resolve the registered in-app annotation owner (the
         // BrowserShell host) so every `browser.context.annotation.*` action dispatches a real
         // state mutation through the front door (fail-closed when no host is mounted).

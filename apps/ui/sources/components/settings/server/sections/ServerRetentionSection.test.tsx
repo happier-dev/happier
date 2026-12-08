@@ -22,6 +22,8 @@ vi.mock('@/components/ui/lists/Item', () => ({
     Item: (props: any) => React.createElement('Item', props),
 }));
 
+const { ServerRetentionSection } = await import('./ServerRetentionSection');
+
 const LEGACY_KEEP_ALL = {
     policyVersion: 1,
     enabled: true,
@@ -29,7 +31,6 @@ const LEGACY_KEEP_ALL = {
     accountChanges: { mode: 'keep_forever' },
     voiceSessionLeases: { mode: 'keep_forever' },
     userFeedItems: { mode: 'keep_forever' },
-    sessionShareAccessLogs: { mode: 'keep_forever' },
     publicShareAccessLogs: { mode: 'keep_forever' },
     terminalAuthRequests: { mode: 'keep_forever' },
     accountAuthRequests: { mode: 'keep_forever' },
@@ -45,7 +46,6 @@ function fullPolicy(domains: ReadonlyArray<Readonly<{ id: string; policy: Record
 }
 
 async function renderSection() {
-    const { ServerRetentionSection } = await import('./ServerRetentionSection');
     return renderScreen(React.createElement(ServerRetentionSection, { serverId: 'server-a' }));
 }
 
@@ -56,7 +56,6 @@ function texts(screen: Awaited<ReturnType<typeof renderSection>>): string[] {
 describe('ServerRetentionSection', () => {
     it('renders nothing without a Home to ask', async () => {
         useServerRetentionPolicy.mockReturnValue({ status: 'loading' });
-        const { ServerRetentionSection } = await import('./ServerRetentionSection');
         const screen = await renderScreen(React.createElement(ServerRetentionSection, { serverId: null }));
         expect(screen.root.findAllByType('ItemGroup' as any)).toHaveLength(0);
     });
@@ -79,10 +78,10 @@ describe('ServerRetentionSection', () => {
         // The read needs only this Home, so while it is unreachable the page's banner speaks for it.
         const load = screen.root.findAll((node) => node.props?.testID === 'server-retention-load' && node.props?.state)[0];
         expect(load?.props.state).toMatchObject({ kind: 'failed', homeServerIds: ['server-a'] });
-        expect(screen.findByTestId('server-retention-load')?.props.title).toBe('server.retention.readFailed');
+        expect(screen.getTextContent()).toContain('server.retention.readFailed');
         expect(texts(screen)).not.toContain('server.retention.detailsUnavailable');
-        // `Item` renders its trailing control from `rightElement`: the Retry button.
-        await screen.findByTestId('server-retention-load')?.props.rightElement.props.action();
+        // The section's failed read is the shared inline notice; its Retry reads again.
+        await screen.pressByTestIdAsync('server-retention-load-retry');
         expect(retry).toHaveBeenCalledTimes(1);
     });
 
@@ -90,6 +89,7 @@ describe('ServerRetentionSection', () => {
         useServerRetentionPolicy.mockReturnValue(fullPolicy([
             { id: 'sessions', policy: { mode: 'delete_inactive', inactivityDays: 30 } },
             { id: 'sessionSidechainMessages', policy: { mode: 'delete_older_than', days: 7 } },
+            { id: 'providerAccountUsageHistory', policy: { mode: 'delete_older_than', days: 90 } },
             { id: 'usageEvents', policy: { mode: 'keep_forever' } },
         ]));
         const screen = await renderSection();
@@ -100,6 +100,7 @@ describe('ServerRetentionSection', () => {
             subtitle: 'server.retention.deleteInactiveSessionsDays',
         });
         expect(screen.findByTestId('server-retention-row-sessionSidechainMessages')).not.toBeNull();
+        expect(screen.findByTestId('server-retention-row-providerAccountUsageHistory')).not.toBeNull();
         expect(screen.findByTestId('server-retention-row-usageEvents')).toBeNull();
     });
 
@@ -114,6 +115,19 @@ describe('ServerRetentionSection', () => {
         // The unknown domain is never shown by its raw id; the notice says something is not shown.
         expect(screen.findByTestId('server-retention-row-futureDomain')).toBeNull();
         expect(screen.findByTestId('server-retention-summary')?.props.title).toBe('server.retention.detailsUnavailable');
+    });
+
+    it('names enabled Review retention instead of reporting an unknown policy', async () => {
+        useServerRetentionPolicy.mockReturnValue(fullPolicy([
+            { id: 'reviews', policy: { mode: 'delete_older_than', days: 30 } },
+        ]));
+        const screen = await renderSection();
+
+        expect(screen.findByTestId('server-retention-row-reviews')?.props).toMatchObject({
+            title: 'server.retention.reviews',
+            subtitle: 'server.retention.deleteOlderThanDays',
+        });
+        expect(screen.findByTestId('server-retention-summary')).toBeNull();
     });
 
     it('says so in one row when this Home keeps everything', async () => {

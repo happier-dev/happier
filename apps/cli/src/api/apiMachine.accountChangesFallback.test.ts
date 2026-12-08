@@ -1,5 +1,8 @@
+import '@/testkit/async/mockNodeTimers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import * as persistence from '@/persistence';
@@ -9,11 +12,12 @@ import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, s
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { ApiMachineClient } from './apiMachine';
+import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 
 const { mockIo, axiosGet } = vi.hoisted(() => ({ mockIo: vi.fn(), axiosGet: vi.fn() }));
 // Network transports and on-disk credentials are system boundaries; catalog owners remain real.
 vi.mock('socket.io-client', () => ({ io: mockIo }));
-vi.mock('axios', () => ({ default: { get: axiosGet, post: vi.fn(), isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
+vi.mock('axios', () => ({ default: { get: axiosGet, post: vi.fn(), defaults: {}, isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
 vi.mock('@/persistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/persistence')>(),
     readAccountChangesCursor: vi.fn(async () => 0),
@@ -77,6 +81,80 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         }
     });
 
+    it('reconciles reconnect recovery once per transport while the changes retry owner retries only the feed', async () => {
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'retry-account' })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        const previous = getActiveAccountSettingsSnapshot();
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'retry-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        const requests: string[] = [];
+        let failingFeedReads = 2;
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            requests.push(path);
+            if (path === '/v1/account/profile') return { status: 200, data: { id: 'retry-account' } };
+            if (path === '/v2/changes') {
+                if (failingFeedReads > 0) { failingFeedReads -= 1; return { status: 500, data: { error: 'internal' } }; }
+                return { status: 200, data: { changes: [], nextCursor: 0 } };
+            }
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+            return { status: 404, data: {} };
+        });
+        let machineSnapshots = 0;
+        // The authenticated ApiClient is the injected Machine snapshot boundary.
+        const client = new ApiMachineClient(credentials.token, machine, undefined,
+            { loadMachine: async () => { machineSnapshots += 1; return machine; } });
+        await client.getMachineRoleRpcHandlerManager().invokeLocal(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const reconciliations: string[] = [];
+        const availability = vi.fn();
+        const unsubscribeAvailability = subscribePluginAccountAvailabilityChanges(availability);
+        client.onConnectedServicesProjection(async notification => { reconciliations.push(notification.source); });
+        const internals = client as unknown as {
+            startChangesSyncWithRetry(options: { reason: 'reconnect' }): void;
+            connectedServicesProjectionRetry: { waitForIdle(): Promise<void>; hasPendingWork(): boolean };
+            activeTransportGeneration: number;
+        };
+        const settle = async () => {
+            // Advance the retry owner's real backoff boundary until it is idle.
+            for (let step = 0; step < 20 && internals.connectedServicesProjectionRetry.hasPendingWork(); step += 1) {
+                await vi.advanceTimersByTimeAsync(30_000);
+            }
+        };
+        try {
+            internals.startChangesSyncWithRetry({ reason: 'reconnect' });
+            await settle();
+            // Two failed feed reads and one success: the feed is retried, recovery is not.
+            expect(requests.filter(path => path === '/v2/changes')).toHaveLength(3);
+            expect(reconciliations).toEqual(['reconnect']);
+            expect(machineSnapshots).toBe(1);
+            expect(availability).toHaveBeenCalledExactlyOnceWith(resolveAccountSettingsScopeKeyForToken(credentials.token), []);
+
+            // A new transport is the next natural boundary: its reconnect reconciles again,
+            // including when it merges into retry work still pending for the old transport.
+            failingFeedReads = 1;
+            internals.startChangesSyncWithRetry({ reason: 'reconnect' });
+            await vi.advanceTimersByTimeAsync(0);
+            internals.activeTransportGeneration += 1;
+            internals.startChangesSyncWithRetry({ reason: 'reconnect' });
+            await settle();
+            expect(reconciliations).toEqual(['reconnect', 'reconnect', 'reconnect']);
+            expect(internals.connectedServicesProjectionRetry.hasPendingWork()).toBe(false);
+        } finally {
+            unsubscribeAvailability();
+            await client.shutdown();
+            vi.useRealTimers();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
+        }
+    });
+
     it.each(['disabled', 'not-found'] as const)('refreshes demanded prompt and MCP catalogs when changes is %s', async (fallback) => {
         const previous = getActiveAccountSettingsSnapshot();
         const previousFlag = process.env.HAPPY_ENABLE_V2_CHANGES;
@@ -124,6 +202,179 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (previous) setActiveAccountSettingsSnapshot(previous);
             if (previousFlag === undefined) delete process.env.HAPPY_ENABLE_V2_CHANGES;
             else process.env.HAPPY_ENABLE_V2_CHANGES = previousFlag;
+        }
+    });
+
+    it('replays exact receiver changes before acknowledging the Account page', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const accountId = 'receiver-replay-account';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        const acknowledge = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'receiver-replay-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        const receiver = 'updated-receiver';
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+            if (path === '/v2/changes') return { status: 200, data: { nextCursor: 2, changes: [
+                { cursor: 1, kind: 'account', entityId: buildSessionFollowReceiverChangeEntityIdV1(receiver), changedAt: 1 },
+                { cursor: 2, kind: 'account', entityId: 'other-account-change', changedAt: 2 },
+            ] } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+            return { status: 404, data: {} };
+        });
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
+        const seen: unknown[] = [];
+        let unavailable = true;
+        client.onConnectedServicesProjection(async () => {});
+        client.onSessionFollowRulesChanged(change => {
+            if (!change?.receiverSessionIds) return;
+            seen.push(change);
+            if (unavailable) throw new Error('recipient_temporarily_unavailable');
+        });
+        const sync = () => (client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' }): Promise<void> })
+            .syncChangesOnConnect({ reason: 'reconnect' });
+        try {
+            await expect(sync()).rejects.toThrow('recipient_temporarily_unavailable');
+            expect(acknowledge).not.toHaveBeenCalled();
+            unavailable = false;
+            await sync();
+            expect(seen).toEqual(Array(2).fill({ full: true, workflowRunIds: [], discussionIds: [],
+                continuityReset: true, receiverSessionIds: [receiver], replayedReceivers: true }));
+            expect(acknowledge).toHaveBeenCalledOnce();
+            expect(acknowledge).toHaveBeenCalledWith(accountId, 2);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
+        }
+    });
+
+    it('retries an unconsumed Pending receipt and skips it when the same Session moves again', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const accountId = 'pending-receipt-account';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        let cursor = 0;
+        vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => cursor);
+        const acknowledge = vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_, next) => { cursor = next; });
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'pending-receipt-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        let nextCursor = 3;
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+            if (path === '/v2/changes') return { status: 200, data: { nextCursor, changes: [
+                { cursor: nextCursor, kind: 'session', entityId: 'activation-session', changedAt: 1,
+                    hint: { metadataVersion: nextCursor, pendingActivationHint: { requestId: 'request', pendingVersion: 7, afterCursor: 2 } } },
+            ] } };
+            return { status: 404, data: {} };
+        });
+        const client = new ApiMachineClient(credentials.token, machine);
+        const activate = vi.fn().mockRejectedValueOnce(new Error('Pending activation unavailable')).mockResolvedValue(undefined);
+        client.onPendingSessionActivationHint(activate);
+        const sync = () => (client as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> })
+            .syncChangesOnConnect({ reason: 'live' });
+        try {
+            await expect(sync()).rejects.toThrow('Pending activation unavailable');
+            expect(acknowledge).not.toHaveBeenCalled();
+            await sync();
+            expect(activate).toHaveBeenLastCalledWith({
+                sessionId: 'activation-session', requestId: 'request', pendingVersion: 7, source: 'changes',
+            });
+            expect(cursor).toBe(3);
+            nextCursor = 4;
+            await sync();
+            expect(activate).toHaveBeenCalledTimes(2);
+            expect(cursor).toBe(4);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
+        }
+    });
+
+    it('suppresses Follow notifications for live progress-only workflow-run changes while retaining coalesced, attention, summary, and absent-hint wakes', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'wf-follow-account' })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'wf-follow-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        let changes: Array<{ cursor: number; kind: string; entityId: string; changedAt: number; hint?: unknown }> = [];
+        let cursor = 0;
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: 'wf-follow-account' } };
+            if (path === '/v2/changes') return { status: 200, data: { changes, nextCursor: cursor } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+            return { status: 404, data: {} };
+        });
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
+        const followChanges: unknown[] = [];
+        client.onConnectedServicesProjection(async () => {});
+        client.onSessionFollowRulesChanged(change => { followChanges.push(change); });
+        const sync = client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' | 'live' }): Promise<void> };
+        try {
+            await sync.syncChangesOnConnect({ reason: 'reconnect' });
+            followChanges.length = 0;
+
+            // 1. Live progress-only workflow-run writes (previousCursor <= after) -> 0 Follow notifications.
+            changes = [
+                { cursor: 1, kind: 'account', entityId: 'workflow-run:run-progress-1', changedAt: 1,
+                    hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: null } } },
+                { cursor: 2, kind: 'account', entityId: 'workflow-run:run-progress-2', changedAt: 2,
+                    hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 0 } } },
+            ];
+            cursor = 2;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(followChanges).toEqual([]);
+
+            // 2. Live coalesced progress-only write whose previousCursor > after -> must wake Follow (fail open).
+            changes = [
+                { cursor: 5, kind: 'account', entityId: 'workflow-run:run-coalesced', changedAt: 5,
+                    hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 4 } } },
+            ];
+            cursor = 5;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(followChanges).toEqual([{ full: false, workflowRunIds: ['run-coalesced'], discussionIds: [] }]);
+            followChanges.length = 0;
+
+            // 3. Live attention/summary/absent-hint workflow-run writes -> all wake Follow.
+            changes = [
+                { cursor: 6, kind: 'account', entityId: 'workflow-run:run-attention', changedAt: 6,
+                    hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: 5 } } },
+                { cursor: 7, kind: 'account', entityId: 'workflow-run:run-terminal', changedAt: 7,
+                    hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: false, previousCursor: 5 } } },
+                { cursor: 8, kind: 'account', entityId: 'workflow-run:run-unhinted', changedAt: 8 },
+            ];
+            cursor = 8;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(followChanges).toEqual([{
+                full: false,
+                workflowRunIds: ['run-attention', 'run-terminal', 'run-unhinted'],
+                discussionIds: [],
+            }]);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
         }
     });
 });

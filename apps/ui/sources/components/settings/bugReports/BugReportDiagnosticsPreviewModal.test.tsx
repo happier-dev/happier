@@ -99,7 +99,7 @@ describe('BugReportDiagnosticsPreviewModal', () => {
             expect.objectContaining({
                 kind: 'card',
                 title: 'app-context.json',
-                subtitle: 'ui-mobile · application/json · 10 B',
+                subtitle: 'ui-mobile · application/json · 10\u00A0B',
             }),
         );
         // The title band already carries the artifact's facts; the body shows only its content.

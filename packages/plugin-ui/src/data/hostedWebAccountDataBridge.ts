@@ -1,11 +1,11 @@
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
-import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
-import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/host/registration';
+import { projectPluginAccountCollectionDeclaration, type PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { AccountKvEntry } from '@happier-dev/plugin-sdk/storage';
 import {
   PluginHostedWebAccountDataBridgeOperationV1Schema,
   PluginHostedWebAccountDataBridgeResponseV1Schema,
+  createHostedWebArtifactBinaryClient,
   type PluginHostedWebAccountDataBridgeChangeV1,
   type PluginHostedWebAccountDataBridgeOperationV1,
   type PluginHostedWebAccountDataBridgeResponseV1,
@@ -22,7 +22,7 @@ import type {
 type HostedWebAccountDataTransport = Readonly<{
   request(
     operation: PluginHostedWebAccountDataBridgeOperationV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>,
   ): Promise<PluginHostedWebAccountDataBridgeResponseV1>;
   subscribe(listener: (change: PluginHostedWebAccountDataBridgeChangeV1) => void): Readonly<{
     dispose(): void;
@@ -116,7 +116,7 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
   const requestData = async <T>(
     operation: Extract<PluginHostedWebAccountDataBridgeOperationV1, { kind: 'data' }>['operation'],
     args: readonly JsonValue[],
-    options?: Readonly<{ signal?: AbortSignal; definition?: Readonly<Record<string, unknown>> }>,
+    options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; definition?: Readonly<Record<string, unknown>> }>,
   ): Promise<T> => {
     const transport = await input.acquireTransport(
       options?.signal === undefined ? undefined : { signal: options.signal },
@@ -130,7 +130,8 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
     const response = PluginHostedWebAccountDataBridgeResponseV1Schema.parse(
       await transport.request(
         request,
-        options?.signal === undefined ? undefined : { signal: options.signal },
+        options?.fresh === true ? { signal: options.signal, fresh: true }
+          : options?.signal === undefined ? undefined : { signal: options.signal },
       ),
     );
     if (response.kind === 'error') throw new PluginError(response.error);
@@ -152,6 +153,20 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
       ...(signal === undefined ? {} : { signal }),
     });
     return Object.freeze({
+      sharing: Object.freeze<PluginUiAccountCollectionForDefinition<TDefinition>['sharing']>({
+        setGrant: async (rowId, request, options) => await requestData('collection.sharing.setGrant',
+          [rowId, request], collectionOptions(options?.signal)),
+        listGrants: async (rowId, options) => await requestData('collection.sharing.listGrants',
+          [rowId], collectionOptions(options?.signal)),
+        revokeGrant: async (rowId, request, options) => await requestData('collection.sharing.revokeGrant',
+          [rowId, request], collectionOptions(options?.signal)),
+        sharedWithMe: async (request = {}, options) => await requestData('collection.sharing.sharedWithMe',
+          [request], collectionOptions(options?.signal)),
+        get: async (address, options) => await requestData('collection.sharing.get',
+          [address], collectionOptions(options?.signal)),
+        put: async (request, options) => await requestData('collection.sharing.put',
+          [request], collectionOptions(options?.signal)),
+      }),
       identityTag: async (request, options) => await requestData(
         'collection.identityTag',
         [request as unknown as JsonValue],
@@ -212,10 +227,8 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
       [key, optionsWithoutSignal(options) as JsonValue],
       options,
     ),
-    list: async (options = {}) => await requestData(
-      'accountKv.list',
-      [optionsWithoutSignal(options) as JsonValue],
-      options,
+    list: async ({ fresh, ...options }: Parameters<PluginUiDataClient['accountKv']['list']>[0] = {}) => await requestData(
+      'accountKv.list', [optionsWithoutSignal(options) as JsonValue], { ...options, fresh },
     ),
     transaction: async (operation, options) => {
       const transactionId = await requestData<string>(
@@ -430,5 +443,23 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
     });
   };
 
-  return Object.freeze({ collection, openCollectionQuery, accountKv });
+  const watchAccountData: PluginUiDataClient['watchAccountData'] = async (selection, listener, options) => {
+    const transport = await input.acquireTransport(options);
+    const queryId = await requestData<string>('accountData.watch', [selection], options);
+    let disposed = false;
+    const subscription = transport.subscribe(change => { if (!disposed && change.queryId === queryId) listener(change.accountDataChange); });
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      subscription.dispose();
+      options?.signal?.removeEventListener('abort', dispose);
+      void requestData('accountData.unwatch', [queryId]).catch(() => undefined);
+    };
+    options?.signal?.addEventListener('abort', dispose, { once: true });
+    if (options?.signal?.aborted) dispose();
+    return Object.freeze({ dispose });
+  };
+  return Object.freeze({ collection, openCollectionQuery, accountKv, watchAccountData,
+    artifactBinary: createHostedWebArtifactBinaryClient(input.acquireTransport),
+  });
 }

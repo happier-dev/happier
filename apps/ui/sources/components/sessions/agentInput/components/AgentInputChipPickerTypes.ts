@@ -1,4 +1,7 @@
+import { createContext } from 'react';
 import { t } from '@/text';
+
+export const AgentInputChipPickerCloseContext = createContext<(() => void) | undefined>(undefined);
 
 export type AgentInputChipPickerDetailSelectOption = Readonly<{
     id: string;
@@ -40,6 +43,11 @@ export type AgentInputChipPickerOption = Readonly<{
      * but can still be focused/inspected in detailed pickers.
      */
     muted?: boolean;
+    /**
+     * A rail row that browses models across Agents (Favorites) rather than naming one engine. While it is open the
+     * composer chip keeps the chosen Agent's mark.
+     */
+    view?: true;
     sectionId?: string;
     sectionLabel?: string;
     detailTitle?: string;
@@ -80,6 +88,11 @@ export type AgentInputChipPickerOption = Readonly<{
      * means what — the reported-model presentation owner does.
      */
     statusMarker?: React.ReactNode;
+    /**
+     * The row's one direct operation, carried by its status mark (install, from the download glyph).
+     * Pressing the mark runs it and opens the row, so the row's detail follows the work.
+     */
+    statusAction?: Readonly<{ accessibilityLabel: string; testID?: string; onPress: () => void }>;
     railAction?: AgentInputChipPickerOptionRailAction;
     onApply?: () => void;
     disabled?: boolean;
@@ -98,12 +111,6 @@ export type AgentInputChipPickerPanelProps = Readonly<{
     detailPaneHeaderAccessory?: React.ReactNode;
     maxHeight?: number | null;
     detailContentOwnsScroll?: boolean;
-    /**
-     * `sheet`: a phone bottom sheet. The rail becomes a pushed list — the sheet opens on the
-     * focused option's detail with a way back to every option, so the detail keeps the whole
-     * sheet instead of sharing it with a clipped tab strip.
-     */
-    presentation?: 'popover' | 'sheet';
 }>;
 
 export type AgentInputChipPickerOptionSection = Readonly<{

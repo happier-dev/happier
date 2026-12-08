@@ -1,29 +1,43 @@
+import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { createPluginDeviceState } from './pluginDeviceState';
 import {
     PluginUiHostApiDiagnosticV1Schema,
     PluginUiHostApiOpenExternalLinkRequestV1Schema,
     PluginUiHostApiWriteClipboardRequestV1Schema,
+    PluginUiOpenResourceIntentV1Schema,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiJsonValueV1,
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
+import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
+import { artifactResourceRoute } from '@/utils/url/resourceRoute';
+import { t } from '@/text';
 import {
     getClipboardStringSafe,
-    setClipboardStringSafe,
+    writeClipboardStringFromUi,
 } from '@/utils/ui/clipboard';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import {
     createPluginSurfaceHostApiError,
+    readPluginSurfaceHostApiErrorPayload,
     type PluginSurfaceHostApiHandlers,
+    type PluginSurfaceHostApiMethodHandler,
     type PluginSurfaceHostApiRequestOptions,
 } from './createPluginSurfaceHostApi';
 
 type LocalHostHandlerInput = Readonly<{
     surfaceContext: PluginUiSurfaceContextV1;
+    deviceScope?: ServerAccountScope;
     /** The bound controller remains the only mount-currentness owner. */
     isCurrent?: () => boolean;
+    /** Reuse this mount's Action admission and plugin caller, never host UI authority. */
+    executeAction?: PluginSurfaceHostApiMethodHandler;
+    resourceContext?: Pick<OpenResourceContext, 'navigation' | 'projection'>;
 }>;
 
 function unavailable(reason: string): PluginUiJsonValueV1 {
@@ -60,9 +74,61 @@ export function createPluginSurfaceLocalHostHandlers(
     input: LocalHostHandlerInput,
 ): Pick<
     PluginSurfaceHostApiHandlers,
-    'diagnostic' | 'readClipboard' | 'writeClipboard' | 'openExternalLink'
+    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'openExternalLink' | 'openResource'
 > {
     return Object.freeze({
+        deviceState: (request: PluginUiHostApiRequestEnvelopeV1): PluginUiJsonValueV1 => {
+            const parsed = PluginUiDeviceStateRequestV1Schema.safeParse(request.payload);
+            if (!parsed.success) return invalidPayload('plugin_device_state_invalid');
+            if (!input.deviceScope) return { status: 'unavailable', reason: 'scope_unavailable' };
+            const namespace = [input.deviceScope.serverId, input.deviceScope.accountId, input.surfaceContext.pluginId, input.surfaceContext.contributionId];
+            try { return createPluginDeviceState(getPersistenceStorage(), namespace)(parsed.data); }
+            catch { return { status: 'unavailable', reason: 'storage_unavailable' }; }
+        },
+        openResource: async (request: PluginUiHostApiRequestEnvelopeV1, options?: PluginSurfaceHostApiRequestOptions): Promise<PluginUiJsonValueV1> => {
+            const parsed = PluginUiOpenResourceIntentV1Schema.safeParse(request.payload);
+            if (!parsed.success) return invalidPayload('plugin_surface_resource_payload_invalid');
+            const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+            if (refusal) return refusal;
+            const resource = parsed.data;
+            if (resource.kind === 'artifact' && 'presentation' in resource) {
+                const scope = input.deviceScope;
+                if (!scope || !input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');
+                const { artifactId, projectSourceId } = resource;
+                const result = await input.executeAction({ ...request, method: 'executeAction',
+                    payload: { action: 'artifact.get', input: { artifactId, ...(projectSourceId ? { projectSourceId } : {}) } } }, options);
+                if (readPluginSurfaceHostApiErrorPayload(result)) return result;
+                const artifact = ArtifactDocumentV1Schema.safeParse(
+                    result && typeof result === 'object' && 'artifact' in result ? result.artifact : undefined);
+                if (!artifact.success || artifact.data.artifactId !== artifactId || artifact.data.availability?.kind === 'locked') {
+                    return unavailable('plugin_surface_resource_open_unavailable');
+                }
+                const { showDocumentShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                const { kind, title } = artifact.data.header;
+                showDocumentShareSheet({
+                    artifactId, scope, kind: typeof kind === 'string' ? kind : null,
+                    name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
+                    linkPath: artifactResourceRoute(resource, scope.serverId),
+                });
+                return null;
+            }
+            let failure: PluginUiJsonValueV1 = unavailable('plugin_surface_resource_open_unavailable');
+            const opened = await requestOpenResource(resource, {
+                ...input.resourceContext,
+                serverId: input.deviceScope?.serverId,
+                openExternal: async url => {
+                    if (!input.executeAction) return false;
+                    const result = await input.executeAction({ ...request, method: 'executeAction',
+                        payload: { action: 'links.openExternal', input: { url } } }, options);
+                    failure = result;
+                    return result !== null && typeof result === 'object' && !Array.isArray(result)
+                        && 'status' in result && result.status === 'opened';
+                },
+            });
+            return opened ? null : failure;
+        },
         diagnostic: (
             request: PluginUiHostApiRequestEnvelopeV1,
             options?: PluginSurfaceHostApiRequestOptions,
@@ -98,9 +164,17 @@ export function createPluginSurfaceLocalHostHandlers(
             if (refusal) return refusal;
             // A successful platform write is already an outward effect; do not
             // rewrite it as stale/cancelled after settlement and invite a retry.
-            return await setClipboardStringSafe(parsed.data.value)
-                ? null
-                : unavailable('plugin_surface_clipboard_unavailable');
+            let failure: PluginUiJsonValueV1 = unavailable('plugin_surface_clipboard_unavailable');
+            const copied = await writeClipboardStringFromUi(parsed.data.value, async (action, actionInput) => {
+                if (!input.executeAction) return { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
+                const result = await input.executeAction({ ...request, method: 'executeAction',
+                    payload: { action, input: actionInput } }, options);
+                if (result !== null && typeof result === 'object' && !Array.isArray(result)
+                    && 'status' in result && result.status === 'copied') return { ok: true, result };
+                failure = result ?? unavailable('plugin_surface_clipboard_unavailable');
+                return { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
+            });
+            return copied.ok ? null : failure;
         },
         openExternalLink: async (
             request: PluginUiHostApiRequestEnvelopeV1,
@@ -110,12 +184,11 @@ export function createPluginSurfaceLocalHostHandlers(
             if (!parsed.success) return invalidPayload('plugin_surface_external_link_payload_invalid');
             const refusal = preflight(input, options, 'plugin_surface_external_link_cancelled');
             if (refusal) return refusal;
-            // Opening an external URL is likewise authoritative once the host
-            // platform acknowledges it; retirement cannot safely turn it into a
-            // retryable non-effect.
-            return await openExternalUrl(parsed.data.url)
-                ? null
-                : unavailable('plugin_surface_external_link_unavailable');
+            if (!input.executeAction) return unavailable('plugin_surface_external_link_unavailable');
+            const result = await input.executeAction({ ...request, method: 'executeAction',
+                payload: { action: 'links.openExternal', input: { url: parsed.data.url } } }, options);
+            return result !== null && typeof result === 'object' && !Array.isArray(result)
+                && 'status' in result && result.status === 'opened' ? null : result;
         },
     });
 }

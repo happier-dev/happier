@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -10,8 +11,6 @@ const testState = vi.hoisted(() => ({
     modalShow: vi.fn(),
     keyboardHandlers: null as KeyboardShortcutHandlers | null,
     settings: {
-        commandPaletteEnabled: true,
-        keyboardShortcutsV2Enabled: true,
         keyboardSingleKeyShortcutsEnabled: false,
         keyboardShortcutOverridesV1: {},
         keyboardShortcutDisabledCommandIdsV1: [],
@@ -37,14 +36,14 @@ vi.mock('@/auth/context/AuthContext', () => ({
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    const readSnapshot = () => ({
+    const { createStorageModuleStub, createStableStorageReader } = await import('@/dev/testkit/mocks/storage');
+    const readSnapshot = createStableStorageReader(() => ({
         sessions: {},
         settings: {
             ...settingsDefaults,
             ...testState.settings,
         },
-    });
+    }));
     const storage = Object.assign(
         ((selector?: (value: ReturnType<typeof readSnapshot>) => unknown) => {
             const snapshot = readSnapshot();
@@ -58,12 +57,8 @@ vi.mock('@/sync/domains/state/storage', async () => {
             destroy: () => undefined,
         },
     );
-    return createStorageModuleStub({ storage });
+    return createStorageModuleStub({ storage, useSetting: (key: keyof Settings) => readSnapshot().settings[key] });
 });
-
-vi.mock('zustand/react/shallow', () => ({
-    useShallow: <T,>(selector: T) => selector,
-}));
 
 vi.mock('@/hooks/session/useNavigateToSession', () => ({
     useNavigateToSession: () => vi.fn(),
@@ -77,7 +72,8 @@ vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: () => null,
 }));
 
-vi.mock('@/utils/platform/desktopHost', () => ({
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
     isDesktopHost: () => false,
     desktopHostKind: () => null,
 }));
@@ -90,12 +86,10 @@ vi.mock('@/components/settings/pets/petSettingsCommandEvents', () => ({
     requestCodexPetRefresh: vi.fn(),
 }));
 
-vi.mock('@/modal', () => ({
-    Modal: {
-        alertAsync: vi.fn(async () => {}),
-        show: testState.modalShow,
-    },
-}));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: { show: testState.modalShow } }).module;
+});
 
 vi.mock('@/keyboard', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/keyboard')>();
@@ -120,6 +114,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdFo
     resolvePreferredServerIdForSessionId: () => null,
 }));
 
+// Runner transformation is not a user operation; the owner graph test covers cold imports.
+await import('@/components/appShell/search/UniversalSearchModal');
+
 describe('CommandPaletteProvider keyboard shortcuts', () => {
     beforeEach(() => {
         vi.resetModules();
@@ -127,8 +124,6 @@ describe('CommandPaletteProvider keyboard shortcuts', () => {
         testState.keyboardHandlers = null;
         testState.modalShow.mockReset();
         testState.settings = {
-            commandPaletteEnabled: true,
-            keyboardShortcutsV2Enabled: true,
             keyboardSingleKeyShortcutsEnabled: false,
             keyboardShortcutOverridesV1: {
                 'settings.open': [{ binding: 'Alt+S' }],
@@ -160,19 +155,43 @@ describe('CommandPaletteProvider keyboard shortcuts', () => {
         });
     });
 
+    it('registers the arrangement switch only where the focused page follows an arrangement', async () => {
+        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        const { notifyShellColumnActionOwnersChanged, registerShellColumnActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+        // A phone's page: one column, no arrangement to switch.
+        let owner = { present: true, visible: true, available: true, arrangementAvailable: false };
+        const unregister = registerShellColumnActionOwner('main', () => owner);
+        try {
+            await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
+            expect(testState.keyboardHandlers?.['panes.arrangement.toggle']).toBeUndefined();
+
+            await act(async () => { owner = { ...owner, arrangementAvailable: true }; notifyShellColumnActionOwnersChanged(); });
+            expect(testState.keyboardHandlers?.['panes.arrangement.toggle']).toBeTypeOf('function');
+        } finally { unregister(); }
+    });
+
+    it('claims no Escape layer while no open is pending, so a page below it keeps its own keys', async () => {
+        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        // The module registry is reset per test: read the stack the provider registered into.
+        const { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority } = await import('@/keyboard/escape');
+        await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
+        // The Inbox moves its selection only while nothing above a pane holds Escape (useInboxItemNavigation).
+        expect(getMaxEscapeKeyBlockerPriority()).toBeLessThanOrEqual(ESCAPE_LAYER_PRIORITIES.pane);
+    });
+
     it('opens the same Search surface in text-in-files scope through its keyboard command', async () => {
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
         await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
-        testState.keyboardHandlers?.['search.textInFiles']?.();
+        await act(async () => { await testState.keyboardHandlers?.['search.textInFiles']?.(); });
         expect(testState.modalShow).toHaveBeenCalledWith(expect.objectContaining({
             props: expect.objectContaining({ initialSource: 'fileContent' }),
         }));
     });
 
-    it('keeps Search available when only its keyboard shortcut is disabled', async () => {
+    it('keeps Search and its command available when the retired palette setting is false', async () => {
         testState.settings = {
             ...testState.settings,
-            commandPaletteEnabled: false,
+            ...{ commandPaletteEnabled: false },
         };
         const { useUniversalSearchRuntime } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
@@ -185,9 +204,9 @@ describe('CommandPaletteProvider keyboard shortcuts', () => {
         const screen = await renderScreen(
             <CommandPaletteProvider><OpenSearch /></CommandPaletteProvider>,
         );
-        screen.findByType('OpenSearch')?.props.onPress();
+        await act(async () => { await screen.findByType('OpenSearch')?.props.onPress(); });
 
-        expect(testState.keyboardHandlers?.['commandPalette.open']).toBeUndefined();
+        expect(testState.keyboardHandlers?.['commandPalette.open']).toBeTypeOf('function');
         expect(testState.modalShow).toHaveBeenCalledWith(expect.objectContaining({
             props: expect.objectContaining({ initialQuery: 'needle' }),
             webPlacement: 'top',

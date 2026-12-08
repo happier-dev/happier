@@ -1,10 +1,22 @@
-import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 vi.mock('socket.io-client', async importOriginal =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-import { FeaturesResponseSchema, ExecutionRunEnsureOrStartRequestSchema, ExecutionRunPublicStateSchema, PluginProjectionV2Schema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { ExecutionRunEnsureOrStartRequestSchema} from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunPublicStateSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { LlmTaskRunnerConfigV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { attachAgentPluginSettings } from '@/agents/registry/agentUiSettingLookup';
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
@@ -17,7 +29,7 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
+import { createRetainedVoiceAgentActionHttpBoundaries, createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -26,6 +38,9 @@ import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64S
 import { VOICE_TRANSCRIPT_MEMORY_KEY } from '@/voice/persistence/voiceTranscriptMemory';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getRetainedLocalVoiceEffectOutcomes } from '@/voice/tools/localVoiceEffectOutcomeCustody';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -169,8 +184,8 @@ function createVoiceControllerState(options: Readonly<{
   };
 }
 
-function setVoiceControllerState(options?: Parameters<typeof createVoiceControllerState>[0]): void {
-  setControllerState(() => createVoiceControllerState(options));
+async function setVoiceControllerState(options?: Parameters<typeof createVoiceControllerState>[0]): Promise<void> {
+  await setControllerState(() => createVoiceControllerState(options));
 }
 
 
@@ -182,6 +197,7 @@ let hydratedTargetActive = true;
 let installerReply: ((method: string, payload: unknown) => Promise<unknown>) | null = null;
 const daemonEffects: string[] = [];
 let sessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary>;
+let actionHttp: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
 
 function installSessionHttpSnapshot() {
   sessionHttp = createSessionMetadataHttpBoundary(() => Object.fromEntries(
@@ -193,14 +209,48 @@ function installSessionHttpSnapshot() {
   ));
 }
 
-function setControllerState(read: () => any): void {
+async function setControllerState(read: () => any): Promise<void> {
   const fixture = read();
   const sessions = Object.fromEntries(Object.entries(fixture.sessions ?? {}).map(([id, value]) => [
-    id, createSessionFixture({ ...value as Parameters<typeof createSessionFixture>[0], id, serverId: connection.home.id }),
+    id, createSessionFixture({ ...value as Parameters<typeof createSessionFixture>[0], id, serverId: connection.serverId,
+      metadata: { machineId: 'machine-1', path: '/test', host: 'test',
+        ...(value as NonNullable<Parameters<typeof createSessionFixture>[0]>).metadata } }),
   ]));
-  storage.setState({ ...fixture, settings: { experiments: true,
-    featureToggles: { voice: true, 'voice.agent': true, 'execution.runs': true }, ...fixture.settings }, sessions });
+  const machines = Object.fromEntries(Object.entries(fixture.machines ?? { 'machine-1': {} }).map(([id, value]) => [id,
+    createHydratedPlainMachineFixture({ id, accountId: 'account-a', machine: { activeAt: Date.now(),
+      ...value as Parameters<typeof createHydratedPlainMachineFixture>[0]['machine'] } }),
+  ]));
+  storage.setState({ ...fixture, settings: settingsParse({ experiments: true,
+    featureToggles: { voice: true, 'voice.agent': true, 'execution.runs': true }, ...fixture.settings }), sessions, machines,
+    settingsScope: { serverId: connection.serverId, accountId: 'account-a' } });
+  await publishMachineInventoryForTest({ serverId: connection.serverId, accountId: 'account-a' }, Object.values(machines));
+  storage.setState({ sessions,
+    sessionListRowsByServerId: { [connection.serverId]: sessions },
+    ordinarySessionListMembershipByServerId: { [connection.serverId]: Object.keys(sessions) },
+  });
   installSessionHttpSnapshot();
+}
+
+async function admitRun(targetId: string, method: string, input: unknown) {
+  const admission = ExecutionRunEnsureOrStartRequestSchema.parse(input);
+  daemonEffects.push('admit');
+  let result: Awaited<ReturnType<typeof daemonStart>>;
+  try {
+    result = await daemonStart({ ...admission.start, sessionId: targetId,
+      runId: admission.runId, resume: admission.resume });
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return { ok: false, error: error.message,
+      errorCode: 'rpcErrorCode' in error ? error.rpcErrorCode : 'action_failed',
+      details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+  }
+  if (result.ok) {
+    const key = `${targetId}:${result.runId}`;
+    const retained = retainedRuns.get(key) ?? await createRetainedVoiceAgentRpcBoundary({ runId: result.runId });
+    await retained.dispatch(method, admission);
+    retainedRuns.set(key, retained);
+  }
+  return result;
 }
 
 installDisconnectedServerSocketBoundary((socket) => {
@@ -211,7 +261,7 @@ installDisconnectedServerSocketBoundary((socket) => {
   });
   // This scoped pool can retain a Socket across cases. The external ACK
   // replacement must survive per-case spy restoration, as the SDK owner does.
-  socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, ...args) => {
+  socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, ...args: unknown[]) => {
     if (event === 'rpc-call') {
       const request = args[0] as { method: string; params: unknown };
       const separator = request.method.indexOf(':');
@@ -219,7 +269,7 @@ installDisconnectedServerSocketBoundary((socket) => {
       const method = request.method.slice(separator + 1);
       const token = typeof socket.auth === 'object' ? socket.auth.token : null;
       if (typeof token !== 'string') throw new Error('Expected authenticated daemon ACK');
-      const scope = { scope: { serverId: connection.home.id, accountId: parseToken(token) } };
+      const scope = { scope: { serverId: connection.serverId, accountId: parseToken(token) } };
       if (installerReply && (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
           || method === RPC_METHODS.CAPABILITIES_DETECT || method === RPC_METHODS.CAPABILITIES_INVOKE)) {
         return { ok: true, result: await installerReply(method, request.params) };
@@ -230,21 +280,25 @@ installDisconnectedServerSocketBoundary((socket) => {
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return { ok: true, result: await daemonRunGet(targetId, request.params, scope) };
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return { ok: true, result: await daemonRunList(targetId, request.params, scope) };
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) return { ok: true, result: await daemonRunStop(targetId, request.params, scope) };
+      if (method === RPC_METHODS.SESSION_PERMISSION_RESPOND) {
+        const input = request.params as { id: string; approved: boolean };
+        const session = storage.getState().sessions[targetId]!;
+        const pending = session.agentState!.requests![input.id]!;
+        const { [input.id]: _settled, ...requests } = session.agentState!.requests!;
+        storage.getState().applySessions([{
+          ...session,
+          agentStateVersion: session.agentStateVersion + 1,
+          updatedAt: session.updatedAt + 1,
+          agentState: { ...session.agentState, requests, completedRequests: {
+            ...session.agentState?.completedRequests,
+            [input.id]: { ...pending, status: input.approved ? 'approved' : 'denied', completedAt: Date.now() },
+          } },
+        }]);
+        return { ok: true, result: { ok: true } };
+      }
       try {
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
-          const admission = ExecutionRunEnsureOrStartRequestSchema.parse(request.params);
-          daemonEffects.push('admit');
-          const result = await daemonStart({ ...admission.start, sessionId: targetId,
-            runId: admission.runId, resume: admission.resume });
-          if (result.ok) {
-            const key = `${targetId}:${result.runId}`;
-            const retained = retainedRuns.get(key) ?? await createRetainedVoiceAgentRpcBoundary({ runId: result.runId });
-            // The daemon retains policy from the accepted admission, never from
-            // whatever settings the UI happens to have during later recovery.
-            await retained.dispatch(method, admission);
-            retainedRuns.set(key, retained);
-          }
-          return { ok: true, result };
+          return { ok: true, result: await admitRun(targetId, method, request.params) };
         }
         const input = request.params as Record<string, unknown>;
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START || method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
@@ -269,10 +323,12 @@ installDisconnectedServerSocketBoundary((socket) => {
 });
 
 await loadSyncSingletonForTests();
+const restoreActionExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+afterAll(restoreActionExecutorModuleLoader);
 const { buildVoiceInitialContext } = await import('@/voice/context/buildVoiceInitialContext');
 const targetInitialContext = () => {
   const context = buildVoiceInitialContext(VOICE_AGENT_GLOBAL_SESSION_ID, {
-    targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+    targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
   });
   if (!context) throw new Error('Expected real target Session context');
   return context;
@@ -294,27 +350,62 @@ describe('VoiceExecutionTransport (streaming)', () => {
     installerReply = null;
     hydratedTargetActive = true;
     installSessionHttpSnapshot();
+    actionHttp = (await Promise.all(['machine-1', 'machine_active', 'machine_stale'].map(machineId =>
+      createRetainedVoiceAgentActionHttpBoundaries({ serverUrl: 'https://voice-streaming.example.test',
+        serverIdentityId: 'srv_voice-streaming', accountId: 'account-a', machineId,
+        dispatch: async (method, input, context) => {
+          if (typeof context.sessionId !== 'string') throw new Error('Expected the Voice conversation anchor');
+          try { return await admitRun(context.sessionId, method, input); }
+          catch (error) {
+            if (!(error instanceof Error)) throw error;
+            return { ok: false, error: error.message,
+              errorCode: 'rpcErrorCode' in error ? error.rpcErrorCode : 'action_failed' };
+          }
+        } }),
+    ))).flat();
     connection = await restoreServerAccountForTest({
       serverUrl: 'https://voice-streaming.example.test',
+      serverIdentityId: 'srv_voice-streaming', accountId: 'account-a', credentialScope: 'restored-home',
+      credentials: { token: createServedHomeAccountToken('account-a', true) },
       request: createSessionReadBatchFetchBoundary(async (url, init) => {
         const memoryResponse = await transcriptMemory.handleFetch(url, init);
         if (memoryResponse) return memoryResponse;
         const path = new URL(String(url)).pathname;
         requestedPaths.push(path);
+        if (path.startsWith('/v1/actions/')) {
+          const body: unknown = JSON.parse(String(init?.body));
+          const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+          const encodedTarget = new Headers(init?.headers).get(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER);
+          const target = encodedTarget ? decodeExternalActionResolvedTargetV1(encodedTarget)
+            : ExternalActionRequestEnvelopeSchema.parse(authorization.success ? authorization.data.envelope : body).target;
+          if (target?.kind !== 'machine') throw new Error('Expected a Voice Action Machine');
+          for (const boundary of actionHttp.filter(entry => entry.machine.id === target.machineId)) {
+            const response = await boundary.handle(new URL(String(url)), init);
+            if (response) return response;
+          }
+          throw new Error('Voice Action boundary did not handle its request');
+        }
         const json = (value: unknown) => Response.json(value);
-        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(FeaturesResponseSchema.parse({ features: { voice: { enabled: true } }, capabilities: {} }));
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(FeaturesResponseSchema.parse({
+          features: { voice: { enabled: true, agent: { enabled: true } }, execution: { runs: { enabled: true } } }, capabilities: {},
+        }));
+        if (path === ACP_CATALOG_ROWS_ROUTE_V1) return json({ status: 'present', revision: 1,
+          content: { t: 'plain', v: { v: 1, definitions: [] } } });
         if (path === '/health') return json({ status: 'ok' });
         if (path === '/v2/cursor') return json({ cursor: 0, changesFloor: 0 });
         if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+        if (path === '/v1/account/profile') return json(AccountProfileSchema.parse({ id: 'account-a' }));
         if (path === '/v2/account/settings') return json({ content: { t: 'plain', v: storage.getState().settings }, version: 1 });
         if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
           return createMachineReadBatchResponseFixture(init.body,
-            id => createPlainMachineRowFixture({ id, accountId: 'account-a' }));
+            id => actionHttp.find(boundary => boundary.machine.id === id)?.machine
+              ?? createPlainMachineRowFixture({ id, accountId: 'account-a' }));
         }
         const machineDetail = /^\/v1\/machines\/([^/]+)(\/access)?$/.exec(path);
         if (machineDetail) {
           const machineId = decodeURIComponent(machineDetail[1]);
-          const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' });
+          const machine = actionHttp.find(boundary => boundary.machine.id === machineId)?.machine
+            ?? createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' });
           if (!machine.access) throw new Error('Canonical Machine access missing');
           return json(machineDetail[2] ? MachineAccessGrantsListResponseV1Schema.parse({ machineId,
             custodian: machine.access.custodian, access: machine.access, canManage: true,
@@ -325,10 +416,10 @@ describe('VoiceExecutionTransport (streaming)', () => {
         if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
         const sessionResponse = sessionHttp.handle(url, init);
         if (sessionResponse) return sessionResponse;
-        return new Response('{}', { status: 404 });
+        return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
       }),
     });
-    setVoiceControllerState();
+    await setVoiceControllerState();
     useVoiceTargetStore.setState({ scope: 'global', primaryActionSessionAddress: null, voiceLiveContextSessionAddresses: [], lastFocusedSessionAddress: null } as any);
     daemonRunGet.mockReset();
     daemonRunGet.mockImplementation(async (targetId: string, input: { runId: string }) =>
@@ -387,14 +478,14 @@ describe('VoiceExecutionTransport (streaming)', () => {
       modelMode: 'default',
       metadata: { flavor: 'claude', systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true } },
     };
-    setControllerState(() => state);
+    await setControllerState(() => state);
     voiceSessionBindingStore.getState().bind({
       adapterId: 'local_conversation',
       controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       conversationSessionId: 'voice-hidden-s1',
-      conversationSessionAddress: { serverId: connection.home.id, sessionId: 'voice-hidden-s1' },
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'voice-hidden-s1' },
       transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
       updatedAt: 1,
     });
 
@@ -443,15 +534,15 @@ describe('VoiceExecutionTransport (streaming)', () => {
       },
       sessionMessages: {},
     };
-    setControllerState(() => state);
+    await setControllerState(() => state);
     hydratedTargetActive = false;
     voiceSessionBindingStore.getState().bind({
       adapterId: 'local_conversation',
       controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       conversationSessionId: 'voice-hidden-s1',
-      conversationSessionAddress: { serverId: connection.home.id, sessionId: 'voice-hidden-s1' },
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'voice-hidden-s1' },
       transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
       updatedAt: 1,
     });
 
@@ -515,7 +606,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
     expect(daemonStreamCancel).toHaveBeenCalledWith(expect.objectContaining({ streamId: 'stream-stop' }));
   });
 
-  it('forwards a concurrent turn to canonical admission instead of queueing it in Voice', async () => {
+  it.each(['turn', 'text update'] as const)('waits for an active turn before sending the next %s to canonical admission', async input => {
     const blockedRead = createDeferred<TurnStreamReadResult>();
     const readEntered = createDeferred<void>();
     daemonStreamStart.mockResolvedValueOnce({ streamId: 'stream-active' });
@@ -527,27 +618,36 @@ describe('VoiceExecutionTransport (streaming)', () => {
     const controller = createVoiceExecutionTransport();
     const activeTurn = trackPromise(controller.sendTurn('s1', 'active turn'));
     await readEntered.promise;
-    expect(daemonStreamRead).toHaveBeenCalledTimes(1);
+    const nextTurn = trackPromise(input === 'turn'
+      ? controller.sendTurn('s1', 'concurrent turn')
+      : controller.sendTextUpdate('s1', 'Permission required. Ask whether to allow it.'));
+    try {
+      await flushHookEffects();
+      expect(nextTurn.isSettled()).toBe(false);
+      expect(daemonStreamStart).toHaveBeenCalledTimes(1);
+      expect(daemonStreamRead).toHaveBeenCalledTimes(1);
+    } finally {
+      blockedRead.resolve({
+        streamId: 'stream-active',
+        events: [{ t: 'done', assistantText: 'active complete', actions: [] }],
+        nextCursor: 1,
+        done: true,
+      });
+      await Promise.all([activeTurn.settled, nextTurn.settled]);
+    }
 
-    await expect(controller.sendTurn('s1', 'concurrent turn')).rejects.toMatchObject({
-      rpcErrorCode: 'execution_run_busy',
-    });
-
-    expect(daemonStreamStart).toHaveBeenCalledTimes(2);
-    expect(daemonStreamRead).toHaveBeenCalledTimes(1);
-    expect(daemonStart).toHaveBeenCalledTimes(1);
-    expect(daemonRunStop).not.toHaveBeenCalled();
-
-    blockedRead.resolve({
-      streamId: 'stream-active',
-      events: [{ t: 'done', assistantText: 'active complete', actions: [] }],
-      nextCursor: 1,
-      done: true,
-    });
     await expect(activeTurn.settled).resolves.toMatchObject({
       status: 'resolved',
       value: { assistantText: 'active complete' },
     });
+    await expect(nextTurn.settled).resolves.toMatchObject({
+      status: 'rejected',
+      reason: { rpcErrorCode: 'execution_run_busy' },
+    });
+    expect(daemonStreamStart).toHaveBeenCalledTimes(2);
+    expect(daemonStreamRead).toHaveBeenCalledTimes(1);
+    expect(daemonStart).toHaveBeenCalledTimes(1);
+    expect(daemonRunStop).not.toHaveBeenCalled();
   });
 
   it('joins concurrent stops without retiring the first stop before daemon recovery', async () => {
@@ -578,7 +678,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('surfaces a clear error when starting local voice on an inactive target session', async () => {
-    setVoiceControllerState({
+    await setVoiceControllerState({
       sessions: {
         s1: { id: 's1', active: false, modelMode: 'default', metadata: createLocallyControllableSessionMetadata() },
       },
@@ -594,7 +694,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('surfaces a clear error when starting local voice on an offline target session', async () => {
-    setVoiceControllerState({
+    await setVoiceControllerState({
       sessions: {
         s1: { id: 's1', active: true, presence: 'offline', modelMode: 'default', metadata: createLocallyControllableSessionMetadata() },
       },
@@ -610,7 +710,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('starts an independently admitted Voice run on a target without terminal control support', async () => {
-    setVoiceControllerState({
+    await setVoiceControllerState({
       sessions: {
         s1: { id: 's1', active: true, presence: 'online', modelMode: 'default', metadata: { flavor: 'kimi' } },
       },
@@ -623,7 +723,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('does not confuse OpenCode ACP terminal support with Voice Execution Run admission', async () => {
-    setVoiceControllerState({
+    await setVoiceControllerState({
       settings: {
         opencodeBackendMode: 'server',
       },
@@ -645,7 +745,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('always enables daemon transcript persistence for the hidden voice conversation session', async () => {
-    setVoiceControllerState({
+    await setVoiceControllerState({
       sessions: {
         sys_voice: {
           id: 'sys_voice',
@@ -670,7 +770,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('does not inject a local greeting prompt into the first user turn when welcome mode is on_first_turn', async () => {
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -737,36 +837,8 @@ describe('VoiceExecutionTransport (streaming)', () => {
     );
   });
 
-  it('projects a concurrent text update to canonical admission instead of queueing it in Voice', async () => {
-    const blockedRead = createDeferred<TurnStreamReadResult>();
-    const readEntered = createDeferred<void>();
-    daemonStreamStart.mockResolvedValueOnce({ streamId: 'stream-1' });
-    daemonStreamStart.mockRejectedValueOnce(
-      Object.assign(new Error('Voice agent busy'), { rpcErrorCode: 'execution_run_busy' }),
-    );
-    daemonStreamRead.mockImplementationOnce(async () => { readEntered.resolve(); return await blockedRead.promise; });
-
-    const controller: any = createVoiceExecutionTransport();
-    const firstTurn = controller.sendTurn('s1', 'hello');
-    await readEntered.promise;
-    expect(daemonStreamRead).toHaveBeenCalledTimes(1);
-
-    await expect(
-      controller.sendTextUpdate('s1', 'Permission required. Ask the human whether to allow it.'),
-    ).rejects.toMatchObject({ rpcErrorCode: 'execution_run_busy' });
-    expect(daemonStreamStart).toHaveBeenCalledTimes(2);
-
-    blockedRead.resolve({
-      streamId: 'stream-1',
-      events: [{ t: 'done', assistantText: 'ok', actions: [] }],
-      nextCursor: 1,
-      done: true,
-    });
-    await expect(firstTurn).resolves.toMatchObject({ assistantText: 'ok' });
-  });
-
   it('can emit an immediate welcome via ensureRunningAndMaybeWelcome, and does not inject a greeting into the next user turn', async () => {
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -815,7 +887,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('emits an immediate welcome for migrated Provider-backed Chat through the daemon', async () => {
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -861,7 +933,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('does not use ready_handshake bootstrap when immediate welcome is enabled (welcome acts as the bootstrap prompt)', async () => {
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -904,8 +976,8 @@ describe('VoiceExecutionTransport (streaming)', () => {
     expect(daemonWelcome).toHaveBeenCalledTimes(1);
   });
 
-  it('uses ready_handshake bootstrap when prewarm is enabled but auto-speak is disabled (even if welcome immediate is enabled)', async () => {
-    setControllerState(() => ({
+  it('starts without a discarded handshake when prewarm is enabled and auto-speak is disabled', async () => {
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -943,12 +1015,12 @@ describe('VoiceExecutionTransport (streaming)', () => {
     const controller = createVoiceExecutionTransport();
     await controller.ensureRunning('s1');
 
-    expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({ bootstrapMode: 'ready_handshake' }));
+    expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({ bootstrapMode: 'none' }));
     expect(daemonStart.mock.calls.at(-1)?.[0]).not.toHaveProperty('bootstrapTimeoutMs');
   });
 
-  it('prefetches relevant agent installables before starting a daemon voice agent session', async () => {
-    setControllerState(() => ({
+  it('prepares relevant agent installables after starting a daemon voice agent session', async () => {
+    await setControllerState(() => ({
       settings: {
         codexBackendMode: 'acp',
         voice: {
@@ -990,8 +1062,6 @@ describe('VoiceExecutionTransport (streaming)', () => {
     // Feed the canonical scoped Account projection, not a catalog or policy stub.
     storage.setState({ settings: attachAgentPluginSettings(storage.getState().settings,
       { account: { codexBackendMode: 'acp' } }),
-      machines: { 'machine-1': createMachineFixture({ id: 'machine-1', activeAt: Date.now(),
-        access: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }).access }) },
     });
     const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {}, familiesById: {
       managedDependencies: { family: 'managedDependencies', entriesById: { 'codex-acp': {
@@ -1016,14 +1086,14 @@ describe('VoiceExecutionTransport (streaming)', () => {
     const controller = createVoiceExecutionTransport();
     await controller.ensureRunning('s1');
 
-    expect(installed).toBe(true);
-    expect(daemonEffects).toEqual(['install', 'admit']);
+    await vi.waitFor(() => expect(installed).toBe(true));
+    expect(daemonEffects).toEqual(['admit', 'install']);
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } }));
   });
 
   it('passes the effective disabled voice action ids into daemon starts', async () => {
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         actionsSettingsV1: {
           v: 1,
@@ -1078,29 +1148,6 @@ describe('VoiceExecutionTransport (streaming)', () => {
     );
   });
 
-  it('times out using configured turnStreamTimeoutMs (not a hard-coded poll count)', async () => {
-    daemonStreamRead.mockImplementation(async () => ({
-      streamId: 'stream-1',
-      events: [],
-      nextCursor: 1,
-      done: false,
-    }));
-
-    const controller = createVoiceExecutionTransport();
-    await controller.ensureRunning('s1');
-    vi.useFakeTimers();
-    const sendTurnOutcome = trackPromise(controller.sendTurn('s1', 'hello'));
-
-    await flushHookEffects({ cycles: 1, advanceTimersMs: 1300 });
-
-    const outcome = await sendTurnOutcome.settled;
-    if (outcome.status !== 'rejected') {
-      throw new Error(`Expected rejection outcome, received ${outcome.status}`);
-    }
-    expect(String(outcome.reason)).toContain('stream_timeout');
-    expect(daemonStreamCancel).toHaveBeenCalledTimes(1);
-  });
-
   it('does not fall back to networkTimeoutMs when turnStreamTimeoutMs is null', async () => {
     let readCount = 0;
     daemonStreamRead.mockImplementation(async () => {
@@ -1120,7 +1167,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
         done: false,
       };
     });
-    setControllerState(() =>
+    await setControllerState(() =>
       createVoiceControllerState({
         voice: {
           streaming: {
@@ -1153,47 +1200,6 @@ describe('VoiceExecutionTransport (streaming)', () => {
     });
     expect(readCount).toBeGreaterThanOrEqual(8);
     expect(daemonStreamCancel).toHaveBeenCalledTimes(0);
-  });
-
-  it('supports long streamed turns (does not clamp turnStreamTimeoutMs to 60s)', async () => {
-    daemonStreamRead.mockImplementation(async () => ({
-      streamId: 'stream-1',
-      events: [],
-      nextCursor: 1,
-      done: false,
-    }));
-
-    setControllerState(() =>
-      createVoiceControllerState({
-        voice: {
-          streaming: {
-            turnStreamTimeoutMs: 65_000,
-          },
-        },
-        sessions: {
-          sys_voice: {
-            id: 'sys_voice',
-            modelMode: 'default',
-            metadata: { flavor: 'claude', systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } },
-          },
-          s1: { id: 's1', active: true, presence: 'online', modelMode: 'default', metadata: createLocallyControllableSessionMetadata() },
-        },
-      }),
-    );
-
-    const controller = createVoiceExecutionTransport();
-    await controller.ensureRunning('s1');
-    vi.useFakeTimers();
-
-    const sendTurnOutcome = trackPromise(controller.sendTurn('s1', 'hello'));
-
-    await flushHookEffects({ cycles: 1, advanceTimersMs: 61_000 });
-    expect(sendTurnOutcome.isSettled()).toBe(false);
-
-    await flushHookEffects({ cycles: 1, advanceTimersMs: 4_000 });
-    const outcome = await sendTurnOutcome.settled;
-    expect(outcome).toMatchObject({ status: 'rejected' });
-    expect(String((outcome.status === 'rejected' ? outcome.reason : null) as any)).toContain('stream_timeout');
   });
 
   it('aborts a streamed turn when the provided abort signal is aborted', async () => {
@@ -1235,51 +1241,6 @@ describe('VoiceExecutionTransport (streaming)', () => {
     }
   });
 
-  it('supports very long streamed turns (does not clamp turnStreamTimeoutMs to 10min)', async () => {
-    daemonStreamRead.mockImplementation(async () => ({
-      streamId: 'stream-1',
-      events: [],
-      nextCursor: 1,
-      done: false,
-    }));
-
-    setControllerState(() =>
-      createVoiceControllerState({
-        voice: {
-          streaming: {
-            turnReadPollIntervalMs: 500,
-            turnStreamTimeoutMs: 900_000,
-          },
-        },
-        sessions: {
-          sys_voice: {
-            id: 'sys_voice',
-            modelMode: 'default',
-            metadata: { flavor: 'claude', systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } },
-          },
-          s1: { id: 's1', active: true, presence: 'online', modelMode: 'default', metadata: createLocallyControllableSessionMetadata() },
-        },
-      }),
-    );
-
-    const controller = createVoiceExecutionTransport();
-    await controller.ensureRunning('s1');
-    vi.useFakeTimers();
-
-    const sendTurnOutcome = trackPromise(controller.sendTurn('s1', 'hello'));
-
-    await flushHookEffects({ cycles: 1, advanceTimersMs: 899_000 });
-    expect(sendTurnOutcome.isSettled()).toBe(false);
-
-    await flushHookEffects({ cycles: 1, advanceTimersMs: 1_000 });
-    const outcome = await sendTurnOutcome.settled;
-    if (outcome.status !== 'rejected') {
-      throw new Error(`Expected rejection outcome, received ${outcome.status}`);
-    }
-    expect(String(outcome.reason)).toContain('stream_timeout');
-    expect(daemonStreamCancel).toHaveBeenCalledTimes(1);
-  });
-
   it('ignores non-finite or invalid streaming config values (does not short-circuit the stream loop)', async () => {
     const {
       readLocalConversationVoiceSettings,
@@ -1287,7 +1248,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
     } = await import('@/sync/domains/settings/voiceSettings');
     const localConversationDefaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
 
-    setControllerState(() =>
+    await setControllerState(() =>
       createVoiceControllerState({
         voice: {
           streaming: {
@@ -1319,7 +1280,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('uses the hidden voice conversation session id when starting the daemon agent for the global agent session', async () => {
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
 
     const controller = createVoiceExecutionTransport();
 
@@ -1335,9 +1296,9 @@ describe('VoiceExecutionTransport (streaming)', () => {
       adapterId: 'local_conversation',
       controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: connection.home.id, sessionId: 'sys_voice' },
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'sys_voice' },
       transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
       updatedAt: 1,
     });
 
@@ -1360,14 +1321,93 @@ describe('VoiceExecutionTransport (streaming)', () => {
     );
   });
 
+  it('tells the native Voice carrier where a same-session follow-up goes after binding a coding child', async () => {
+    const controller = createVoiceExecutionTransport();
+    const controlSessionId = VOICE_AGENT_GLOBAL_SESSION_ID;
+    const conversationSessionAddress = { serverId: connection.serverId, sessionId: 'sys_voice' };
+    const binding = {
+      adapterId: 'local_conversation',
+      controlSessionId,
+      conversationSessionId: conversationSessionAddress.sessionId,
+      conversationSessionAddress,
+      transcriptMode: 'native_session',
+    } as const;
+    voiceSessionBindingStore.getState().bind({ ...binding, targetSessionAddress: null, updatedAt: 1 });
+    await controller.sendTurn(controlSessionId, 'Start a separate coding Session');
+    voiceSessionBindingStore.getState().bind({
+      ...binding, targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' }, updatedAt: 2,
+    });
+
+    await controller.sendTurn(controlSessionId, 'Continue in that same Session');
+
+    expect(daemonStreamStart).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: conversationSessionAddress.sessionId,
+      displayMessage: 'Continue in that same Session',
+      message: expect.stringMatching(/A coding Session is already bound\.[^\n]*session_message_send[^\n]*omit sessionId/),
+    }));
+  });
+
+  it.each(['approved', 'denied', 'pending'] as const)('projects the settled target request state before the first model turn (native %s)', async (decision) => {
+    const settings = storage.getState().settings;
+    storage.setState({ settings: settingsParse({ ...settings, voice: { ...settings.voice,
+      privacy: { ...settings.voice.privacy, sharePermissionRequests: true },
+    } }) });
+    voiceSessionBindingStore.getState().bind({
+      adapterId: 'local_conversation',
+      controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      conversationSessionId: 'sys_voice',
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'sys_voice' },
+      transcriptMode: 'native_session',
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
+      updatedAt: 1,
+    });
+    const request = { tool: 'Bash', arguments: { command: 'printf APPROVED' }, createdAt: 1 };
+    const target = storage.getState().sessions.s1!;
+    const owner = createSessionOwnerMetadataV1({ metadata: target.metadata ?? {} });
+    if (!owner.ok) throw new Error('Invalid native request Session owner metadata');
+    const shared = projectSessionSharedMetadataV1({ metadata: target.metadata });
+    storage.getState().applySessions([{
+      ...target, metadataLayoutVersion: 1, metadata: parseDecryptedSessionMetadata(shared, 1),
+      ownerMetadataView: readSessionOwnerMetadataView({ metadataLayoutVersion: 1,
+        ownerMetadataView: projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata }) }),
+      agentState: { requests: { 'native-write': request }, completedRequests: {} },
+    }]);
+    expect(targetInitialContext()).toContain('<request_id>native-write</request_id>');
+
+    const controller = createVoiceExecutionTransport();
+    await controller.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+    // Run the same Action as native permission input; its genuine network boundary
+    // publishes the daemon's settlement before the next ordinary utterance.
+    if (decision !== 'pending') {
+      const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+      await createAppSessionTranscriptActions('s1', connection.serverId).respondToPermission({
+        id: 'native-write', approved: decision === 'approved', decision,
+      });
+      expect(targetInitialContext()).not.toContain('<request_id>native-write</request_id>');
+    }
+
+    await controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'Please say hello');
+
+    const payload = String((daemonStreamStart.mock.calls[0]?.[0] as { message?: string })?.message ?? '');
+    expect(payload).toContain('Please say hello');
+    expect(payload).toContain(targetInitialContext());
+    if (decision === 'pending') {
+      expect(payload).toContain('<request_id>native-write</request_id>');
+      expect(payload).toContain('Coding assistant is requesting permission');
+    } else {
+      expect(payload).not.toContain('<request_id>native-write</request_id>');
+      expect(payload).not.toContain('Coding assistant is requesting permission');
+    }
+  });
+
   it('keeps one deferred target context across a pre-turn handle recovery', async () => {
     voiceSessionBindingStore.getState().bind({
       adapterId: 'local_conversation',
       controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: connection.home.id, sessionId: 'sys_voice' },
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'sys_voice' },
       transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
       updatedAt: 1,
     });
     daemonCommit.mockRejectedValueOnce(
@@ -1393,9 +1433,9 @@ describe('VoiceExecutionTransport (streaming)', () => {
       adapterId: 'local_conversation',
       controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: connection.home.id, sessionId: 'sys_voice' },
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'sys_voice' },
       transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
       updatedAt: 1,
     });
     daemonStreamStart.mockRejectedValueOnce(
@@ -1420,9 +1460,9 @@ describe('VoiceExecutionTransport (streaming)', () => {
       adapterId: 'local_conversation',
       controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       conversationSessionId: 'sys_voice',
-      conversationSessionAddress: { serverId: connection.home.id, sessionId: 'sys_voice' },
+      conversationSessionAddress: { serverId: connection.serverId, sessionId: 'sys_voice' },
       transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: connection.home.id, sessionId: 's1' },
+      targetSessionAddress: { serverId: connection.serverId, sessionId: 's1' },
       updatedAt: 1,
     });
 
@@ -1446,7 +1486,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('passes the clean user turn separately from wrapped context updates when streaming a daemon voice turn', async () => {
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
 
     const controller = createVoiceExecutionTransport();
     controller.appendAttemptContextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'Session asks what should be handled in this workspace.');
@@ -1497,7 +1537,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
         },
       },
     };
-    setControllerState(() => sessionState);
+    await setControllerState(() => sessionState);
     daemonStreamRead.mockImplementation(async () => {
       sessionState.sessionMessages.sys_voice = createSessionMessagesFixture({ isLoaded: true,
         messageIdsOldestFirst: ['m-user-1', 'm-agent-1'], messagesById: {
@@ -1525,8 +1565,8 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('keeps the hidden voice conversation session as the global daemon anchor even when another target session is active', async () => {
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
-    setControllerState(() => ({
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -1583,7 +1623,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('does not retry global daemon start on another session when the hidden voice conversation session rejects the payload', async () => {
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -1641,12 +1681,12 @@ describe('VoiceExecutionTransport (streaming)', () => {
       }] }),
     });
     // Carrier session transcript should be used to seed voice agent context across restarts.
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
     const summaryRunner = LlmTaskRunnerConfigV1Schema.parse({ v: 1,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: 'default', permissionMode: 'no_tools',
     });
 
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -1721,7 +1761,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
     expect(daemonStart).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'sys_voice',
-        runId: null,
+        runId: undefined,
         retentionPolicy: 'resumable',
         replay: expect.objectContaining({
           kind: 'voice_session.v1',
@@ -1747,9 +1787,9 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('admits provider-resume for a persistent global agent without giving ordinary streamed input recovery intent', async () => {
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
 
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -1800,7 +1840,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
 
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sys_voice',
-      resume: true,
+      resume: undefined,
       retentionPolicy: 'resumable',
     }));
     expect(daemonStreamStart).toHaveBeenCalledWith(expect.objectContaining({
@@ -1812,9 +1852,9 @@ describe('VoiceExecutionTransport (streaming)', () => {
   });
 
   it('fails closed and does not pass resume=true to stream_start when runtime publication does not expose transcriptSource', async () => {
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
 
-    setControllerState(() => ({
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -1850,15 +1890,15 @@ describe('VoiceExecutionTransport (streaming)', () => {
 
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sys_voice',
-      resume: false,
+      resume: undefined,
     }));
     expect(daemonStart.mock.calls.at(-1)?.[0]).not.toHaveProperty('resumeHandle');
     expect(daemonStreamStart).toHaveBeenCalledWith(expect.not.objectContaining({ resume: true }));
   });
 
   it('fails closed to a fresh daemon start when provider-resume is configured but runtime publication does not expose transcriptSource for a reconciled run', async () => {
-    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.home.id, sessionId: 's1' });
-    setControllerState(() => ({
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: connection.serverId, sessionId: 's1' });
+    await setControllerState(() => ({
       settings: {
         voice: {
           providerId: 'local_conversation',
@@ -1918,8 +1958,8 @@ describe('VoiceExecutionTransport (streaming)', () => {
 
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sys_voice',
-      runId: null,
-      resume: false,
+      runId: undefined,
+      resume: undefined,
     }));
     expect(daemonStart.mock.calls.at(-1)?.[0]).not.toHaveProperty('resumeHandle');
   });

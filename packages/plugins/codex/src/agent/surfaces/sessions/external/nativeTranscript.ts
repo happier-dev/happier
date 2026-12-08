@@ -1,9 +1,12 @@
+import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash } from 'node:crypto';
 import { z } from 'zod/mini';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import type { CodexAppServerClient } from '../../../runtime/appServer/client.js';
 import { projectCodexNativeHistoryItem } from '../../../runtime/appServer/projection/historyItems.js';
 import { mapCodexProjectedEventsToExternalMessages } from '../../../rollout/projection/transcript.js';
+import { readCodexNativeHistoryTimestamps } from './readCodexNativeHistoryTimestamps.js';
+import type { CodexExternalSessionInvocationBounds } from './invocationBounds.js';
 
 const TailSchema = z.lazy(() => z.object({ position: z.nullable(z.string()), anchor: z.nullable(z.string()), fingerprint: z.nullable(z.string()) }));
 const CursorSchema = z.lazy(() => z.object({
@@ -39,6 +42,7 @@ function fingerprint(entry: Entry): string { return createHash('sha256').update(
 export async function pageCodexNativeTranscript(params: Readonly<{
   client: Pick<CodexAppServerClient, 'request'>;
   home: string;
+  sqliteHome?: string;
   remoteSessionId: string;
   direction: 'older' | 'newer';
   cursor?: string;
@@ -46,7 +50,7 @@ export async function pageCodexNativeTranscript(params: Readonly<{
   maxBytes: number;
   tailOnly?: boolean;
   hasPaginatedRollout?: boolean;
-}>) {
+}> & CodexExternalSessionInvocationBounds) {
   try {
     const decoded = decodeCodexNativeTranscriptCursor(params.cursor);
     if (params.cursor && (!decoded || decoded.home !== params.home || decoded.threadId !== params.remoteSessionId
@@ -87,21 +91,32 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       // A previously partial live item may settle in place; emit its same stable ids again.
       if (params.direction === 'newer' && fingerprint(prior) !== state.fingerprint) { state.skip -= 1; state.offset = 0; }
     }
+    const undated = page.data.slice(state.skip).filter(entry => entry.startedAtMs === null && entry.completedAtMs === null);
+    const indexedDates = params.sqliteHome && undated.length
+      ? await readCodexNativeHistoryTimestamps({ ...params, codexHome: params.home, sqliteHome: params.sqliteHome,
+        threadId: params.remoteSessionId, items: undated.map(entry => ({ turnId: entry.turnId, itemId: entry.item.id as string })) })
+      : undefined;
     const items: AgentExternalSessionTranscriptItem[] = [];
     let bytes = 0;
     let index = state.skip;
     let offset = state.offset;
+    let unsupported = 0;
+    const withDiagnostics = <T extends object>(result: T) => unsupported === 0 ? result : { ...result,
+      diagnostics: [{ code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const, count: unsupported, positions: [] }] };
     for (; index < page.data.length; index += 1, offset = 0) {
       const entry = page.data[index]!;
       const key = identity(entry);
       const projected = projectCodexNativeHistoryItem(entry.item);
-      const messages = mapCodexProjectedEventsToExternalMessages({ projected,
-        createdAtMs: entry.startedAtMs ?? entry.completedAtMs ?? 0,
-        idForIndex: action => `codex:native:${params.remoteSessionId}:${key}:${action}` });
+      const createdAtMs = entry.startedAtMs ?? entry.completedAtMs ?? indexedDates?.get(key);
+      const idForIndex = (action: number) => `codex:native:${params.remoteSessionId}:${key}:${action}`;
+      const messages = projected === null
+        ? [createExternalSessionUnsupportedTranscriptItem({ agentId: 'codex', id: idForIndex(0), createdAtMs: createdAtMs ?? 0 })]
+        : mapCodexProjectedEventsToExternalMessages({ projected, createdAtMs: createdAtMs ?? 0, idForIndex });
       if (params.direction === 'older') messages.reverse();
       if (offset > messages.length) throw new Error('Codex native history changed its partial item');
       for (; offset < messages.length; offset += 1) {
-        const item = messages[offset]!;
+        const { createdAtMs: projectedDate, ...content } = messages[offset]!;
+        const item = createdAtMs === undefined ? content : { ...content, createdAtMs: projectedDate };
         const size = Buffer.byteLength(JSON.stringify(item), 'utf8');
         if (items.length >= params.maxItems || bytes + size > params.maxBytes) {
           if (items.length === 0) throw new Error('Codex native transcript item exceeds the requested byte budget');
@@ -109,10 +124,11 @@ export async function pageCodexNativeTranscript(params: Readonly<{
             anchor: index ? identity(page.data[index - 1]!) : null,
             fingerprint: index ? fingerprint(page.data[index - 1]!) : null });
           if (params.direction === 'older') items.reverse();
-          return { items, nextCursor, tailCursor, hasMore: true, truncated: params.direction === 'newer',
-            ...(params.direction === 'newer' ? { truncationReason: 'page_limit' as const } : {}) };
+          return withDiagnostics({ items, nextCursor, tailCursor, hasMore: true, truncated: params.direction === 'newer',
+            ...(params.direction === 'newer' ? { truncationReason: 'page_limit' as const } : {}) });
         }
         items.push(item); bytes += size;
+        if (projected === null) unsupported += 1;
       }
     }
     const last = page.data.at(-1);
@@ -121,9 +137,9 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       : params.direction === 'older' ? null : encode({ ...state, skip: page.data.length, offset: 0, pendingId: null,
         anchor: last ? identity(last) : state.anchor, fingerprint: last ? fingerprint(last) : state.fingerprint });
     if (params.direction === 'older') items.reverse();
-    return { items, nextCursor, tailCursor, hasMore: page.nextCursor !== null,
+    return withDiagnostics({ items, nextCursor, tailCursor, hasMore: page.nextCursor !== null,
       truncated: params.direction === 'newer' && page.nextCursor !== null,
-      ...(params.direction === 'newer' && page.nextCursor ? { truncationReason: 'page_limit' as const } : {}) };
+      ...(params.direction === 'newer' && page.nextCursor ? { truncationReason: 'page_limit' as const } : {}) });
   } catch (error) {
     // Keep the exec owner's typed failure for safe diagnostics. Wrapping it
     // discarded EXITED/TIMEOUT identity from thread/items/list failures.

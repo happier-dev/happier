@@ -31,8 +31,20 @@ function loadSerializer(source) {
     return loaded.exports;
 }
 
-const baselineSerializer = loadSerializer(upstream);
+// Compare discovery algorithms under one chunk policy. Reversing the complete
+// dependency patch also removes intentional lazy-common/load-plan changes, so
+// transplant only pinned upstream discovery into the candidate policy.
+const discoveryFunctions = /function getEntryModulesForChunkSettings\([\s\S]*?(?=function removeEntryDepsFromAsyncChunks\()/;
+const upstreamDiscovery = upstream.match(discoveryFunctions);
+assert.ok(upstreamDiscovery, 'the pinned upstream discovery functions must be present');
+assert.match(candidate, discoveryFunctions, 'the candidate discovery functions must be present');
+const baseline = candidate.replace(discoveryFunctions, () => upstreamDiscovery[0]).replace(
+    'gatherChunks(preModules, chunks, { path: entryFile }',
+    'gatherChunks(preModules, chunks, { test: pathToRegex(entryFile) }',
+);
+const baselineSerializer = loadSerializer(baseline);
 const patchedSerializer = loadSerializer(candidate);
+console.log(JSON.stringify({ patchBasis: suppliedPatch === undefined ? 'tracked-dependency-patch' : 'explicit-candidate', serializerPatchPresent: Boolean(serializerPatch) }));
 
 function makeModule(name, dependencies = [], script = false) {
     const modulePath = `/serializer-fixture/${name}.js`;
@@ -76,6 +88,15 @@ function describeChunks(chunks) {
     }));
 }
 
+test('a dependency path deeper than the default call stack still serializes', () => {
+    // The 24k-module web graph overflowed Node's default stack in the recursive walk.
+    const depth = 40000;
+    const modules = Array.from({ length: depth }, (_, i) => makeModule(`chain-${i}`, i + 1 < depth ? [[`chain-${i + 1}`]] : []));
+    const chunks = patchedSerializer.inspectChunks(modules[0].path, [], makeGraph(modules), makeOptions());
+    assert.equal(chunks.size, 1);
+    assert.equal([...chunks][0].deps.size, depth);
+});
+
 test('chunk entry discovery visits the indexed graph linearly at export scale', () => {
     let visits = 0;
     class CountedDependencies extends Map {
@@ -97,10 +118,11 @@ test('chunk entry discovery visits the indexed graph linearly at export scale', 
     const graph = makeGraph(modules, new CountedDependencies(modules.map(module => [module.path, module])));
     const chunks = patchedSerializer.inspectChunks(modules[0].path, [], graph, makeOptions(), new CountedChunks());
     assert.equal(chunks.size, asyncCount + 2);
+    console.log(JSON.stringify({ modules: modules.length, chunks: chunks.size, entryDiscoveryVisits: visits }));
     assert.ok(visits <= modules.length, `entry discovery visited ${visits} graph records for ${modules.length} modules`);
 });
 
-test('chunk entries, membership, workers, cycles, URLs, bundle bytes and maps match the pinned upstream', async () => {
+test('chunk entries, membership, workers, cycles, URLs, bundle bytes and maps match upstream discovery under the same chunk policy', async () => {
     const modules = [
         makeModule('index', [['entry-shared'], ['a', 'async'], ['b', 'async'], ['worker', 'worker'], [null]]),
         makeModule('entry-shared'),
@@ -123,6 +145,7 @@ test('chunk entries, membership, workers, cycles, URLs, bundle bytes and maps ma
         assert.ok(actual.artifacts.some(artifact => artifact.type === 'js'));
         assert.ok(actual.artifacts.some(artifact => artifact.type === 'map'));
         assert.deepEqual(actual, expected);
+        console.log(JSON.stringify({ splitChunks, artifacts: actual.artifacts.length, identicalBundleAndMapBytes: true }));
     }
 });
 

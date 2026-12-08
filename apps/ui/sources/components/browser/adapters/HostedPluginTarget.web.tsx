@@ -24,7 +24,6 @@ import { BrowserViewFrame } from '../frame/BrowserViewFrame.web';
 import {
     canLoadHostedPluginTargetUrl,
     DEFAULT_HOSTED_PLUGIN_SECURITY,
-    resolveHostedPluginWebSandboxPolicy,
 } from './HostedPluginTargetSecurity';
 import type {
     BrowserDiagnosticsEngineBridgeConfig,
@@ -69,6 +68,8 @@ const DEFAULT_HOSTED_PLUGIN_SANDBOX: PluginHostedWebSandboxPolicy = {
 export function HostedPluginTarget(props: Readonly<{
     title: string;
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
+    /** Only selected, verified generated Artifact bundles use the nonce profile. */
+    generatedArtifact?: boolean;
     sandbox?: PluginHostedWebSandboxPolicy;
     security?: PluginHostedWebSecurityPolicyV1;
     testID: string;
@@ -87,12 +88,19 @@ export function HostedPluginTarget(props: Readonly<{
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
     network?: 'none' | 'open';
     externalHttpLinks?: boolean;
+    /** Trusted plugin UI: permits bundle downloads and skips the Artifact egress ceiling (owner ruling 2026-10-29). */
+    pluginAuthored?: boolean;
 }> & (Readonly<{ bundle: ArtifactHtmlBundleV1; url?: never }> | Readonly<{ url: string; bundle?: never }>)): React.ReactElement {
     const sandbox = props.sandbox ?? DEFAULT_HOSTED_PLUGIN_SANDBOX;
     const security = props.security ?? DEFAULT_HOSTED_PLUGIN_SECURITY;
     const opaqueArtifactFrame = props.opaqueArtifactFrame === true || props.bundle !== undefined;
-    const document = useHostedHtmlDocument(props.bundle ?? null, props.bootstrapConfig, {
+    // Never fall back to caller HTML's broader profile if a generated mount
+    // lacks the host-owned identity needed to authorize its bootstrap.
+    const document = useHostedHtmlDocument(props.generatedArtifact && !props.bootstrapConfig
+        ? null : props.bundle ?? null, props.bootstrapConfig, {
         networkOrigins: props.networkOrigins, network: props.network, externalHttpLinks: props.externalHttpLinks,
+        generatedArtifactNonce: props.generatedArtifact ? props.bootstrapConfig?.identity.mountNonce : undefined,
+        pluginAuthored: props.pluginAuthored,
     });
     const onErrorRef = React.useRef(props.onError);
     onErrorRef.current = props.onError;
@@ -140,7 +148,7 @@ export function HostedPluginTarget(props: Readonly<{
         props.onUnexpectedNavigation?.();
     }, [opaqueArtifactFrame, props.onUnexpectedNavigation]);
 
-    if (document.kind === 'error' || artifactFrameRevoked || (props.bundle === undefined && !canLoadHostedPluginTargetUrl({ security, url: props.url }))) {
+    if (document.kind === 'error' || artifactFrameRevoked || (props.bundle === undefined && !canLoadHostedPluginTargetUrl({ url: props.url }))) {
         return (
             <BrowserViewFrame
                 engine={{
@@ -154,27 +162,18 @@ export function HostedPluginTarget(props: Readonly<{
 
     if (source === null) return <BrowserFrameLoading testID={props.testID} host={props.title} />;
 
-    // Frame-level CSP: defense-in-depth on generic host-rendered plugin frames.
-    // Artifact URLs rely on the canonical Protocol CSP emitted by their route;
-    // bundle guests also have the shared engine's enclosing navigation shell.
-    // Chromium treats an iframe `csp` attribute as an
-    // independently opted-in embedder policy, so duplicating it there rejects
-    // an otherwise policy-compliant opaque Artifact response.
-    //
-    // EU-8: the ancestor is THIS document, so it is named here for the same
-    // reason the served header names it — an unconditional `'none'` would have
-    // the frame-level policy contradict the response header and refuse the
-    // frame Happier is itself rendering.
+    // The shared plugin policy keeps host embedding/transport boundaries only.
+    // Opaque Artifacts keep their separate document policy and navigation shell.
     const frameCsp = opaqueArtifactFrame
         ? undefined
         : buildPluginHostedWebStaticAssetContentSecurityPolicyV1(security, {
             frameAncestors: resolveHostDocumentOrigin(),
         });
-    const resolvedSandbox = props.bundle !== undefined ? DEFAULT_HOSTED_PLUGIN_SANDBOX : resolveHostedPluginWebSandboxPolicy({
-        sandbox,
-        security,
-        url: props.url,
-    });
+    // URL admission already established https or loopback. Its addressable
+    // origin is required for exact-origin bridge delivery (EU-8).
+    const resolvedSandbox = props.bundle !== undefined
+        ? DEFAULT_HOSTED_PLUGIN_SANDBOX
+        : { ...sandbox, sameOrigin: true };
 
     return (
         <BrowserViewFrame
@@ -195,7 +194,7 @@ export function HostedPluginTarget(props: Readonly<{
                         popups: false,
                         topNavigation: false,
                     }
-                    : resolvedSandbox),
+                    : resolvedSandbox, props.bundle !== undefined && props.pluginAuthored),
                 testID: props.testID,
                 navigationKey: props.navigationKey,
                 navigationCommand: props.navigationCommand,

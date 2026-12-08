@@ -3,7 +3,7 @@ title: Agents & subagents
 description: Use the Agents surface to launch, monitor, and interact with Subagents, Claude teams, and provider-backed agent threads.
 ---
 
-Happier now treats agent work as a first-class session surface.
+Use subagents to delegate part of a session’s work and follow the results alongside the conversation.
 
 <Callout>
   This page retains the earlier **Agents** surface vocabulary. In unreleased
@@ -174,6 +174,8 @@ Backend selection uses the same current Agent catalog and launch options as the 
 For an in-session agent or action start, omit `sessionId` to host the run in the invoking session. An explicit `sessionId` remains supported when you deliberately target another authorized session. To create a separate top-level session instead, use `session.spawn_new`; that is an independent workflow, not routine delegation.
 
 You can observe a run with a bounded wait. A wait timeout is nonterminal: the run may still be active, and the timeout does not stop or fail it. Retry a start only when the returned provider evidence marks the cause as retryable, such as a typed transient rate limit; other backend failures need their reported remedy rather than an assumed retry or backend switch.
+
+In 0.3 development builds, a Claude review waits for Claude’s follow-up answer when it delegates part of that review to a native background agent. The initial progress message stays visible while the review continues.
 
 A review, plan or delegated task always reports its result back to the session that started it. The **Side conversations report back** setting covers only long-lived background runs (side conversations), and it is off unless you turn it on. In Happier 0.2 the same setting decided this for every background run, so reviews, plans and delegated tasks now report back even when it is off.
 

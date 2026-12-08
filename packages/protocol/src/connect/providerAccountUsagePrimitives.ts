@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { sha256 } from '@noble/hashes/sha2';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { ProviderAccountSubscriptionV1Schema } from './accountSubscription.js';
 
 import { encodeBase64 } from '../crypto/base64.js';
@@ -14,12 +14,17 @@ import {
   ConnectedServiceQuotaRecoveryCreditDetailsByIdV1Schema,
 } from './connectedServiceSchemas.js';
 import { ProviderAccountUsageDiagnosticV1Schema } from './providerAccountUsageDiagnostic.js';
+import { ProviderAccountUsageStateV1Schema, type ProviderAccountUsageStateV1 } from './providerAccountUsageState.js';
+export { ProviderAccountUsageStateV1Schema, type ProviderAccountUsageStateV1 } from './providerAccountUsageState.js';
 export type { ProviderAccountUsageDiagnosticV1 } from './providerAccountUsageDiagnostic.js';
 
 export {
   ProviderAccountUsageQuotaScopeV1Schema,
   type ProviderAccountUsageQuotaScopeV1,
 } from './providerAccountUsageQuotaScopeV1.js';
+
+/** UTC partition size shared by accepted usage history and its sealed daily summaries. */
+export const PROVIDER_ACCOUNT_USAGE_DAY_MS = 86_400_000;
 
 const encoder = new TextEncoder();
 
@@ -90,14 +95,6 @@ export type ProviderAccountUsageSourceV1 = z.infer<typeof ProviderAccountUsageSo
 export const ProviderAccountUsageConfidenceV1Schema = lazyZodSchema(() => z.enum(['confirmed', 'estimated', 'unknown']));
 export type ProviderAccountUsageConfidenceV1 = z.infer<typeof ProviderAccountUsageConfidenceV1Schema>;
 
-export const ProviderAccountUsageStateV1Schema = lazyZodSchema(() => z.enum([
-  'not_loaded',
-  'loaded_empty',
-  'loaded_data',
-  'stale_data',
-  'error_last_known_good',
-]));
-export type ProviderAccountUsageStateV1 = z.infer<typeof ProviderAccountUsageStateV1Schema>;
 
 function canonicalRecordKeyJson(key: ProviderAccountUsageRecordKeyV1): string {
   return JSON.stringify({
@@ -160,6 +157,16 @@ export const ProviderAccountUsageSnapshotV1Schema = lazyZodSchema(() => z.strict
   }
 })));
 export type ProviderAccountUsageSnapshotV1 = z.infer<typeof ProviderAccountUsageSnapshotV1Schema>;
+/** Failure clocks describe a refresh attempt, never a provider observation. */
+export function getProviderAccountUsageRefreshErrorAt(
+  snapshot: Pick<ProviderAccountUsageSnapshotV1, 'state' | 'diagnostics'>,
+): number | undefined {
+  if (snapshot.state !== 'error_last_known_good') return undefined;
+  return snapshot.diagnostics?.reduce<number | undefined>((latest, diagnostic) =>
+    diagnostic.observedAtMs === undefined ? latest
+      : Math.max(latest ?? 0, diagnostic.observedAtMs), undefined);
+}
+
 /** Typed projection after retained Account content has been opened. */
 export const ProviderAccountUsageSnapshotV1StoredSchema = createStoredReadSchema(ProviderAccountUsageSnapshotV1Schema);
 

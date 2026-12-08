@@ -1,23 +1,34 @@
 import type { AccountEncryptionCurrentnessResponse, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema, type SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { StoredCredentials } from '@/persistence';
-import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { usageLimitRecoveryDisabledResult } from '@/features/usageLimitRecoveryFeatureGate';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { logger } from '@/ui/logger';
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveMachineControlLocalityProof } from '@/session/machineControlLocality';
 import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
 
 import {
   type UsageLimitRecoveryCancelExactResult,
   UsageLimitRecoveryScheduler,
 } from './UsageLimitRecoveryScheduler';
+import { resolveInactiveUsageLimitRecoverySchedulerResult } from './resolveInactiveUsageLimitRecoverySchedulerResult';
+
+const WAKE_COALESCE_WINDOW_MS = 1_000;
+
+function resolveWakeKey(recovery: SessionUsageLimitRecoveryV1): string | null {
+  const auth = recovery.selectedAuth;
+  if (auth.kind === 'native') {
+    const nativeId = auth.serviceId ?? readUsageLimitIssueFingerprintAgentId(recovery.issueFingerprint);
+    return nativeId ? [nativeId, 'native'].join('\0') : null;
+  }
+  return [auth.serviceId, auth.kind, auth.kind === 'profile' ? auth.profileId : auth.groupId].join('\0');
+}
 
 type RestoreSessionCommonInput = Readonly<{
   credentials: StoredCredentials;
@@ -30,25 +41,16 @@ type RestoreSessionCommonInput = Readonly<{
   runCheckNow: (sessionId: string) => Promise<unknown>;
 }>;
 
-type RestoreSessionInput = RestoreSessionCommonInput & Readonly<{ sessionId: string }>;
-type RestoreSessionsInput = RestoreSessionCommonInput & Readonly<{ sessions: readonly RawSessionListRow[] }>;
-
-function recoveryEnabled(input: RestoreSessionCommonInput): boolean {
-  const serverSnapshot = input.getServerFeaturesSnapshot();
-  return input.isCurrent() && resolveCliFeatureDecision({ featureId: 'sessions.usageLimitRecovery',
-    env: process.env, ...(serverSnapshot ? { serverSnapshot } : {}),
-  }).state === 'enabled';
-}
-
+type RestoreSessionInput = RestoreSessionCommonInput & Readonly<{ sessionId: string; signal?: AbortSignal }>;
 async function readRestorableSessionRecord(
   input: RestoreSessionInput,
   rawSession: RawSessionListRow,
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse,
 ): Promise<
   | Readonly<{ status: 'ready'; recovery: SessionUsageLimitRecoveryV1; active: boolean; interrupted: boolean }>
-  | Readonly<{ status: 'disabled' | 'stale' | 'unavailable' }>
+  | Readonly<{ status: 'stale' | 'unavailable' }>
 > {
-  if (!recoveryEnabled(input) || !input.isCurrent()) return { status: 'disabled' };
+  if (!input.isCurrent()) return { status: 'stale' };
   if (rawSession.id !== input.sessionId
     || readSessionAccessProjectionRoleV1(rawSession) !== 'owner' || rawSession.archivedAt != null
     || rawSession.latestTurnStatus === 'completed' || rawSession.latestTurnStatus === 'cancelled') return { status: 'stale' };
@@ -73,11 +75,11 @@ async function readRestorableSessionRecord(
 
 async function readRestorableSession(input: RestoreSessionInput): Promise<
   | Readonly<{ status: 'ready'; recovery: SessionUsageLimitRecoveryV1; active: boolean; interrupted: boolean }>
-  | Readonly<{ status: 'disabled' | 'stale' | 'unavailable' }>
+  | Readonly<{ status: 'stale' | 'unavailable' }>
 > {
-  if (!recoveryEnabled(input)) return { status: 'disabled' };
+  if (!input.isCurrent()) return { status: 'stale' };
   const serverFeaturesSnapshot = input.getServerFeaturesSnapshot();
-  const target = await resolveSessionTransportContext({ credentials: input.credentials, idOrPrefix: input.sessionId,
+  const target = await resolveSessionTransportContext({ reason: 'session-control', credentials: input.credentials, idOrPrefix: input.sessionId, exact: true, signal: input.signal,
     ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
   });
   if (!input.isCurrent()) return { status: 'stale' };
@@ -88,6 +90,16 @@ async function readRestorableSession(input: RestoreSessionInput): Promise<
 
 export function createInactiveUsageLimitRecoveryCheckOwner() {
   let nextMutationSequence = 0;
+  const projectedWaits = new Map<string, Readonly<{
+    revision: number; scheduled: boolean; lifetimeSignal: AbortSignal;
+  }>>();
+  function clearProjectedWait(sessionId: string, scheduler: UsageLimitRecoveryScheduler): void {
+    const previous = projectedWaits.get(sessionId);
+    if (!previous) return;
+    if (previous.scheduled) scheduler.clearProjectedWait(previous);
+    projectedWaits.delete(sessionId);
+  }
+
   const runnersBySessionId = new Map<string, Readonly<{
     issueFingerprint: string;
     armedAtMs: number;
@@ -131,15 +143,21 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
     }
   };
 
-  const restoreReadySession = async (input: RestoreSessionInput, initial: Extract<Awaited<ReturnType<typeof readRestorableSession>>, { status: 'ready' }>): Promise<void> => {
+  const restoreReadySession = async (input: RestoreSessionInput & Readonly<{ runInAccount: <T>(run: () => T) => T }>, initial: Extract<Awaited<ReturnType<typeof readRestorableSession>>, { status: 'ready' }>): Promise<void> => {
     if (initial.active || !initial.interrupted) return;
     const expected = initial.recovery;
     const existing = runnersBySessionId.get(input.sessionId);
-    if (existing && hasSameUsageLimitRecoveryIdentity(existing, expected)) return;
+    if (existing && hasSameUsageLimitRecoveryIdentity(existing, expected)) {
+      const scheduled = input.scheduler.read(input.sessionId);
+      if (scheduled && isPendingUsageLimitRecoveryStatus(scheduled.status)
+        && hasSameUsageLimitRecoveryIdentity(scheduled, expected) && scheduled.nextCheckAtMs === null) {
+        await input.scheduler.checkNow({ sessionId: input.sessionId });
+      }
+      return;
+    }
     await schedule({ sessionId: input.sessionId, recovery: expected, scheduler: input.scheduler,
-      runCheckNow: async () => {
+      runCheckNow: () => input.runInAccount(async () => {
         const current = await readRestorableSession(input);
-        if (current.status === 'disabled') return usageLimitRecoveryDisabledResult();
         if (current.status === 'unavailable') return { ok: false, status: 'unavailable', errorCode: 'usage_limit_recovery_context_unavailable' };
         const scheduled = input.scheduler.read(input.sessionId);
         if (current.status !== 'ready' || !hasSameUsageLimitRecoveryIdentity(current.recovery, expected)
@@ -147,11 +165,10 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
           || !hasSameUsageLimitRecoveryIdentity(scheduled, expected)) {
           return { ok: false, status: 'cancelled', errorCode: 'usage_limit_recovery_attempt_superseded' };
         }
-        if (!recoveryEnabled(input)) return usageLimitRecoveryDisabledResult();
         // Active adoption delegates to the registered live owner after exact
         // identity proof; only initial discovery is restricted to inactive Sessions.
         return await input.runCheckNow(input.sessionId);
-      },
+      }),
     });
   };
 
@@ -161,17 +178,96 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
       const runner = runnersBySessionId.get(sessionId);
       return runner ? await runner.runCheckNow() : null;
     },
+    createScheduler: (deps: Omit<ConstructorParameters<typeof UsageLimitRecoveryScheduler>[0], 'gate' | 'recover'>): UsageLimitRecoveryScheduler => {
+      const nextOpenAtMsByAuthKey = new Map<string, number>();
+      return new UsageLimitRecoveryScheduler({
+        ...deps,
+        gate: ({ sessionId, intent }) => {
+          // Missing runners still park until reconnect rather than scheduling a retry.
+          if (!runnersBySessionId.has(sessionId)) return { status: 'open' };
+          const key = resolveWakeKey(intent);
+          if (key === null) return { status: 'open' };
+          const nowMs = deps.nowMs();
+          const retryAtMs = nextOpenAtMsByAuthKey.get(key);
+          if (retryAtMs !== undefined && nowMs < retryAtMs) {
+            return { status: 'delayed', retryAtMs, reason: 'usage_limit_recovery_wake_coalesced' };
+          }
+          nextOpenAtMsByAuthKey.set(key, nowMs + WAKE_COALESCE_WINDOW_MS);
+          return { status: 'open' };
+        },
+        recover: async (_intent, { sessionId }) => {
+          if (!owner.hasRunner(sessionId)) {
+            return { status: 'wait', nextCheckAtMs: null, lastProbeError: 'usage_limit_recovery_runner_unavailable' };
+          }
+          const result = await owner.run(sessionId);
+          return resolveInactiveUsageLimitRecoverySchedulerResult({ result });
+        },
+      });
+    },
     schedule,
-    /** Reconnect uses its canonical owner-only inventory and one Account witness. */
-    restoreSessions: async (input: RestoreSessionsInput): Promise<void> => {
-      if (!recoveryEnabled(input) || input.sessions.length === 0) return;
-      const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ token: input.credentials.token });
-      if (!input.isCurrent()) return;
-      for (const rawSession of input.sessions) {
-        if (!input.isCurrent()) return;
-        const sessionInput = { ...input, sessionId: rawSession.id };
-        const initial = await readRestorableSessionRecord(sessionInput, rawSession, accountEncryptionCurrentness);
-        if (initial.status === 'ready') await restoreReadySession(sessionInput, initial);
+    observeProjectedWait: async (input: RestoreSessionCommonInput & Readonly<{
+      watch: SessionUsageLimitWaitV1; signal: AbortSignal; lifetimeSignal?: AbortSignal;
+      readWait: (sessionId: string) => Promise<SessionUsageLimitWaitV1 | undefined>;
+      runInAccount: <T>(run: () => T) => T;
+    }>): Promise<void> => {
+      const { watch, scheduler, signal, lifetimeSignal = signal } = input;
+      if (!input.isCurrent() || signal.aborted || lifetimeSignal.aborted) return;
+      const previous = projectedWaits.get(watch.sessionId);
+      if (previous && !previous.lifetimeSignal.aborted && previous.revision >= watch.intentRevision) return;
+      clearProjectedWait(watch.sessionId, scheduler);
+      if (watch.status === 'cleared') {
+        projectedWaits.set(watch.sessionId, { revision: watch.intentRevision, scheduled: false, lifetimeSignal });
+        return;
+      }
+      const scheduled = watch.dueAtMs !== null && watch.dueAtMs > Date.now();
+      const tracked = { revision: watch.intentRevision, scheduled, lifetimeSignal };
+      projectedWaits.set(watch.sessionId, tracked);
+      const restore = async () => input.runInAccount(async () => {
+        const readSignal = scheduled ? lifetimeSignal : signal;
+        if (readSignal.aborted || !input.isCurrent() || projectedWaits.get(watch.sessionId) !== tracked) return;
+        try {
+          if (scheduled) {
+            const current = await input.readWait(watch.sessionId);
+            if (projectedWaits.get(watch.sessionId) !== tracked) return;
+            if (!current || current.status !== 'armed' || current.intentRevision !== tracked.revision) {
+              clearProjectedWait(watch.sessionId, scheduler);
+              return;
+            }
+          }
+          const target = { ...input, sessionId: watch.sessionId };
+          const initial = await readRestorableSession({ ...target, signal: readSignal });
+          if (projectedWaits.get(watch.sessionId) !== tracked) return;
+          if (readSignal.aborted) {
+            clearProjectedWait(watch.sessionId, scheduler);
+            return;
+          }
+          if (initial.status === 'unavailable') throw new Error('usage_limit_recovery_context_unavailable');
+          if (initial.status === 'ready') await restoreReadySession({ ...target, signal: lifetimeSignal }, initial);
+        } catch (error) {
+          if (projectedWaits.get(watch.sessionId) === tracked) clearProjectedWait(watch.sessionId, scheduler);
+          throw error;
+        }
+      });
+      if (scheduled && watch.dueAtMs !== null) {
+        scheduler.scheduleProjectedWait({ key: tracked, notBeforeMs: watch.dueAtMs, wake: () => {
+          void restore().catch(error => {
+            if (!signal.aborted) logger.warn('[DAEMON RUN] Projected usage-limit wait remains pending', error);
+          });
+        } });
+      } else {
+        await restore();
+      }
+    },
+    clearProjectedWait,
+    /** An availability edge may retry only admitted waits that have no timer. */
+    retryParkedWaits: async (scheduler: UsageLimitRecoveryScheduler, signal?: AbortSignal): Promise<void> => {
+      for (const [sessionId, runner] of runnersBySessionId) {
+        signal?.throwIfAborted();
+        const scheduled = scheduler.read(sessionId);
+        if (scheduled?.nextCheckAtMs === null && isPendingUsageLimitRecoveryStatus(scheduled.status)
+          && hasSameUsageLimitRecoveryIdentity(scheduled, runner)) {
+          await scheduler.checkNow({ sessionId });
+        }
       }
     },
     cancelSession: async (input: Readonly<{

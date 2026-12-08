@@ -45,8 +45,27 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 }
 
 describe('getPosthogIssue', () => {
-    it('reads CRUD first and only then joins the query plane', async () => {
-        const { client, calls } = setup((call) => json(call === 1 ? crudIssueRead : queryIssueDetail));
+    it('reads CRUD and query enrichment concurrently and joins both planes', async () => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const calls: Recorded[] = [];
+        const client = createPosthogApiClient({
+            origin: ORIGIN,
+            now: () => Date.UTC(2026, 7, 14, 12, 0, 0),
+            materializeHeaders: async () => ({ ok: true, authorization: 'Bearer test-personal-api-key' }),
+            transport: async (url: string, request: PosthogTransportRequest) => {
+                calls.push({
+                    url,
+                    method: request.method,
+                    body: request.body === undefined ? undefined : JSON.parse(request.body),
+                });
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                inFlight -= 1;
+                return json(request.method === 'GET' ? crudIssueRead : queryIssueDetail);
+            },
+        });
 
         const outcome = await getPosthogIssue(client, {
             teamRouteId: 4821,
@@ -54,6 +73,7 @@ describe('getPosthogIssue', () => {
             detailWindow: DETAIL_WINDOW,
         }, {});
 
+        expect(maxInFlight).toBe(2);
         expect(calls).toEqual([
             {
                 url: `https://eu.posthog.com/api/projects/4821/error_tracking/issues/${ISSUE_ID}/`,
@@ -105,8 +125,10 @@ describe('getPosthogIssue', () => {
         expect(outcome.kind === 'present' && outcome.queryDetail).toBeUndefined();
     });
 
-    it('returns unresolved on a plain CRUD 404 and never calls the query plane', async () => {
-        const { client, calls } = setup(() => json({ detail: 'Not found.' }, 404));
+    it('returns unresolved on a plain CRUD 404 even when concurrent query enrichment succeeds', async () => {
+        const { client, calls } = setup((call) => (call === 1
+            ? json({ detail: 'Not found.' }, 404)
+            : json(queryIssueDetail)));
 
         const outcome = await getPosthogIssue(client, {
             teamRouteId: 4821,
@@ -114,7 +136,7 @@ describe('getPosthogIssue', () => {
             detailWindow: DETAIL_WINDOW,
         }, {});
 
-        expect(calls).toHaveLength(1);
+        expect(calls).toHaveLength(2);
         expect(outcome).toEqual({
             kind: 'unresolved',
             resolution: {
@@ -129,12 +151,14 @@ describe('getPosthogIssue', () => {
     it('never follows a fingerprint-qualified successor redirect it did not ask for', async () => {
         // V1 sends no fingerprint, so the provider cannot name a successor. If a
         // redirect arrives anyway it must not be followed into a different issue.
-        const { client, calls } = setup(() => new Response(null, {
-            status: 308,
-            headers: {
-                location: 'https://eu.posthog.com/api/projects/4821/error_tracking/issues/00000000-0000-4000-8000-000000000099/',
-            },
-        }));
+        const { client, calls } = setup((call) => (call === 1
+            ? new Response(null, {
+                status: 308,
+                headers: {
+                    location: 'https://eu.posthog.com/api/projects/4821/error_tracking/issues/00000000-0000-4000-8000-000000000099/',
+                },
+            })
+            : json(queryIssueDetail)));
 
         const outcome = await getPosthogIssue(client, {
             teamRouteId: 4821,
@@ -142,8 +166,7 @@ describe('getPosthogIssue', () => {
             detailWindow: DETAIL_WINDOW,
         }, {});
 
-        expect(calls).toHaveLength(1);
-        expect(calls[0]?.url).toContain(ISSUE_ID);
+        expect(calls.some((call) => call.method === 'GET' && call.url.includes(ISSUE_ID))).toBe(true);
         expect(outcome).toEqual({
             kind: 'unresolved',
             resolution: {
@@ -153,21 +176,20 @@ describe('getPosthogIssue', () => {
         });
     });
 
-    it('never calls the query plane after any CRUD failure', async () => {
+    it('keeps CRUD as the sole existence authority across all CRUD failures', async () => {
         for (const response of [
             json({}, 401),
             json({}, 403),
             json({}, 429, { 'retry-after': '10' }),
             json({}, 503),
         ]) {
-            const { client, calls } = setup(() => response.clone());
+            const { client } = setup((call) => (call === 1 ? response.clone() : json(queryIssueDetail)));
             const outcome = await getPosthogIssue(client, {
                 teamRouteId: 4821,
                 issueId: ISSUE_ID,
                 detailWindow: DETAIL_WINDOW,
             }, {});
 
-            expect(calls).toHaveLength(1);
             expect(outcome.kind).toBe('unresolved');
         }
     });

@@ -1,21 +1,28 @@
+import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NativeAbortController, NativeAbortSignal } from '@/dev/testkit/fixtures/reactNativeFetchPrimitives';
+import { installAbortSignalThrowIfAborted } from '@/boot/installAbortSignalThrowIfAborted';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
-import {
-    ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY,
-    PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
-    TokenStorage,
-} from '@/auth/storage/tokenStorage';
-import { createDeferred } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
-import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
-import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { checkAccountServiceEndpoint } from '@/sync/ops/accountDirectory/selectAccountServiceEndpoint';
+import { encodeBase64 } from '@/encryption/base64';
+import { createPasswordEnvelopeAadV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { deriveKey } from '@/encryption/deriveKey';
+import { sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 
 // The network and browser storage are the boundaries. Feature probing and decoding, the auth-entry
 // client, the key challenge, the OAuth provider and TokenStorage custody all run their real owners.
+vi.stubGlobal('window', globalThis);
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('account_directory_auth_client');
+const {
+    ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY,
+    PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
+    captureAccountDirectoryCredentialCustody,
+    TokenStorage,
+} = await import('@/auth/storage/tokenStorage');
 type Route = (endpoint: string, path: string, init?: RequestInit) => Response | Promise<Response>;
 const network = vi.hoisted(() => ({
     calls: [] as Array<{ endpoint: string; path: string; init?: RequestInit }>,
@@ -28,19 +35,35 @@ function routeRequest(endpoint: string, path: string, init?: RequestInit): Promi
     if (!route) throw new Error(`Unexpected request ${endpoint}${path}`);
     return Promise.resolve(route(endpoint, path, init));
 }
-vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
+vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
     ...await importOriginal<typeof import('@/utils/system/runtimeFetch')>(),
     runtimeFetch: (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         return routeRequest(url.origin, `${url.pathname}${url.search}`, init);
     },
-}));
+    get runtimeFetchManualResponse(): typeof import('@/utils/system/runtimeFetch').runtimeFetchManualResponse { return this.runtimeFetch; },
+};
+    return mocked;
+});
 
-import { accountDirectoryAuthClient, createVerifiedAccountServiceAuthority } from './accountDirectoryAuthClient';
+const { accountDirectoryAuthClient, createVerifiedAccountServiceAuthority } = await import('./accountDirectoryAuthClient');
+const { parseAuthenticatedAccountEntryRoute } = await import('@/components/navigation/accountEntry/authenticatedAccountEntryRoute');
+const { checkAccountServiceEndpoint } = await import('@/sync/ops/accountDirectory/selectAccountServiceEndpoint');
+const { Encryption } = await import('@/sync/encryption/encryption');
+const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+const { createDirectoryHttpFixture } = await import('@/sync/ops/accountDirectory/accountDirectoryTestFixtures');
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
     status, headers: { 'Content-Type': 'application/json' },
 });
+
+function installNativeAbortSignals() {
+    vi.stubGlobal('AbortController', NativeAbortController);
+    vi.stubGlobal('AbortSignal', NativeAbortSignal);
+    installAbortSignalThrowIfAborted();
+}
 
 /** The `/v1/features` payload an Account Service answers with. */
 function accountServiceFeatures(serverIdentityId = 'srv_directory_1') {
@@ -110,6 +133,24 @@ function oauthParamsRoute(service: Readonly<{ endpointUrl: string; serverIdentit
     };
 }
 
+async function expectRestartedDirectoryCustodyToOpen(
+    target: Readonly<{ endpoint: string; serverIdentityId: string }>,
+    secret: Uint8Array,
+    dataKey: Uint8Array,
+) {
+    const source = await Encryption.create(secret);
+    const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
+    const beforeRestart = captureAccountDirectoryCredentialCustody(target);
+    const capturedCredentials = await beforeRestart.read();
+    await expect(beforeRestart.decryptEncryptionKey!(encryptedDataKey)).resolves.toEqual(dataKey);
+    vi.resetModules();
+    const restarted = await import('@/auth/storage/tokenStorage');
+    const custody = restarted.captureAccountDirectoryCredentialCustody(target);
+    await expect(custody.read()).resolves.toEqual(capturedCredentials);
+    expect(custody.decryptEncryptionKey).toBeTypeOf('function');
+    await expect(custody.decryptEncryptionKey!(encryptedDataKey)).resolves.toEqual(dataKey);
+}
+
 describe('accountDirectoryAuthClient', () => {
     let storage: LocalStorageMockHandle;
     let restoreLocks: () => void;
@@ -119,6 +160,7 @@ describe('accountDirectoryAuthClient', () => {
     ));
 
     beforeEach(() => {
+        vi.stubGlobal('window', globalThis);
         storage = installLocalStorageMock();
         restoreLocks = installWebLockManagerMock().restore;
         directory = createDirectoryHttpFixture();
@@ -132,6 +174,44 @@ describe('accountDirectoryAuthClient', () => {
     afterEach(() => {
         restoreLocks();
         storage.restore();
+        delete (NativeAbortSignal.prototype as Partial<AbortSignal>).throwIfAborted;
+        vi.unstubAllGlobals();
+    });
+
+    it.each([true, false, undefined])('admits a deep-linked Account service according to the organization lock (%s)', async (locked) => {
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { __HAPPIER_WEB_RUNTIME_CONFIG__: locked === undefined ? {} : {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example',
+                accountService: { url: 'https://managed.example.test', locked } }),
+        } });
+        const link = new URL('happier://homes/sign-in');
+        link.searchParams.set('accountServiceEndpoint', 'https://foreign.example.test');
+        link.searchParams.set('accountServiceIdentity', 'srv_directory_1');
+        link.searchParams.set('accountIntent', JSON.stringify({ kind: 'refresh' }));
+        link.searchParams.set('accountEntryReturnTo', '/settings/account');
+        const href = resolveNativeAppLinkHref(link.href);
+        expect(href).not.toBeNull();
+        const route = new URL(href!, 'https://app.example.test');
+        const request = parseAuthenticatedAccountEntryRoute(Object.fromEntries(route.searchParams));
+        expect(request).not.toBeNull();
+        const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
+            endpointUrl: request!.service.endpointUrl,
+            expectedServerIdentityId: request!.service.serverIdentityId,
+        });
+        expect(discovery.kind).toBe(locked === true ? 'organization_policy_locked' : 'supported_account_service');
+        const foreignRequests = network.calls.filter(({ endpoint }) => endpoint === 'https://foreign.example.test');
+        if (locked === true) expect(foreignRequests).toEqual([]);
+        else expect(foreignRequests.length).toBeGreaterThan(0);
+
+        network.calls.length = 0;
+        expect((await checkAccountServiceEndpoint('https://foreign.example.test', { signal: new AbortController().signal })).kind)
+            .toBe(locked === true ? 'organization_policy_locked' : 'verified');
+        if (locked === true) expect(network.calls).toEqual([]);
+
+        // Locking a service must still allow that service's real discovery path.
+        expect((await accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl: 'https://managed.example.test' })).kind)
+            .toBe('supported_account_service');
     });
 
     it('constructs authority only from supported identity-checked discovery fields', async () => {
@@ -150,6 +230,33 @@ describe('accountDirectoryAuthClient', () => {
             capability: features.capabilities.accountDirectory,
             snapshot: discovery.snapshot,
         });
+    });
+
+    it('refuses key, password and OAuth sign-in to an unapproved service before sending credentials', async () => {
+        const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl: 'https://foreign.example.test' });
+        expect(discovery.kind).toBe('supported_account_service');
+        if (discovery.kind !== 'supported_account_service') throw new Error('Account-service fixture must be available');
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example',
+                accountService: { url: 'https://managed.example.test', locked: true } }),
+        } });
+        network.calls.length = 0;
+        const target = {
+            endpointUrl: discovery.endpointUrl,
+            endpointServerIdentityId: discovery.serverIdentityId,
+            canonicalServerUrl: discovery.canonicalServerUrl,
+            verifiedServerFeaturesSnapshot: discovery.snapshot,
+        };
+        await expect(accountDirectoryAuthClient.loginWithKey({ ...target, secret: new Uint8Array(32).fill(1) }))
+            .rejects.toMatchObject({ code: 'organization_policy_locked' });
+        await expect(accountDirectoryAuthClient.loginWithPassword({ ...target, email: 'person@example.test', password: 'test-only' }))
+            .rejects.toMatchObject({ code: 'organization_policy_locked' });
+        await expect(accountDirectoryAuthClient.startOAuth({ ...target, providerId: 'github', mode: 'keyless',
+            entryIntent: { kind: 'refresh' }, returnTo: '/homes/sign-in' }))
+            .rejects.toMatchObject({ code: 'organization_policy_locked' });
+        expect(network.calls).toEqual([]);
     });
 
     it('discovers explicit endpoint methods with another Home focused without active credential or focus dependence', async () => {
@@ -203,6 +310,24 @@ describe('accountDirectoryAuthClient', () => {
             'https://accounts-b.example.test/v1/auth/entry',
         ]);
         expect(storedDirectoryKeys()).toEqual([]);
+    });
+
+    it.each([
+        { code: 'not_account_service', kind: 'not_account_service' },
+        { code: 'authentication_policy_unavailable', kind: 'authentication_unavailable' },
+        { code: 'client_update_required', kind: 'authentication_unavailable' },
+    ])('keeps the exact service refusal $code after an earlier positive feature read', async ({ code, kind }) => {
+        serveAuthEntry({
+            v: 1,
+            state: code === 'client_update_required' ? 'update_required' : 'unavailable',
+            scope: { kind: 'home' },
+            reason: code,
+            autoRedirect: null,
+        });
+        const result = await accountDirectoryAuthClient.discoverAuthenticationMethods({
+            endpointUrl: 'https://accounts.example.test',
+        });
+        expect(result).toMatchObject(kind === 'not_account_service' ? { kind } : { kind, refusal: { reason: code } });
     });
 
     it('uses the Account Service auth-entry projection for dynamic methods', async () => {
@@ -486,9 +611,12 @@ describe('accountDirectoryAuthClient', () => {
         network.routes.set('/v1/auth/account-directory', () => json({ token: 'restricted-directory-token' }));
     }
 
-    it('logs in by key through the restricted endpoint routes and stores only Directory credentials', async () => {
+    it.each(['standard', 'native'] as const)('logs in by key with a %s signal and retains only the derived Directory content key', async (signalKind) => {
         const { service } = directory;
         serveDirectoryKeyChallenge();
+        // React Native's installed AbortSignal predates throwIfAborted and reason.
+        if (signalKind === 'native') installNativeAbortSignals();
+        const controller = new AbortController();
 
         await expect(accountDirectoryAuthClient.loginWithKey({
             endpointUrl: `${service.endpointUrl}/`,
@@ -496,8 +624,13 @@ describe('accountDirectoryAuthClient', () => {
             canonicalServerUrl: `${service.canonicalServerUrl}/`,
             secret: new Uint8Array(32).fill(11),
             verifiedServerFeaturesSnapshot: service.snapshot,
+            signal: controller.signal,
         })).resolves.toEqual({ token: 'restricted-directory-token' });
 
+        const redeem = network.calls.find(({ path }) => path === '/v1/auth/account-directory');
+        expect(JSON.parse(String(redeem?.init?.body))).toMatchObject({
+            challengeId: 'directory-challenge', proofSuite: 'ml-dsa-65', signature: expect.stringMatching(/^.{4412}$/),
+        });
         // The verified discovery snapshot is reused: only the restricted Directory key routes are called.
         expect(network.calls.map(({ endpoint, path }) => `${endpoint}${path}`)).toEqual([
             `${service.endpointUrl}/v1/auth/account-directory/challenge`,
@@ -507,6 +640,131 @@ describe('accountDirectoryAuthClient', () => {
         await expect(TokenStorage.accountDirectoryAuthCredentials.get(target))
             .resolves.toEqual({ token: 'restricted-directory-token' });
         await expect(TokenStorage.getPendingAccountDirectoryAuth(target)).resolves.toBeNull();
+        expect(storedDirectoryKeys()).toHaveLength(1);
+        await expectRestartedDirectoryCustodyToOpen(target, new Uint8Array(32).fill(11), new Uint8Array(32).fill(71));
+    });
+
+    it('logs in by password with a native signal and stores only Directory credentials', async () => {
+        installNativeAbortSignals();
+        const controller = new AbortController();
+        const { service } = directory;
+        network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'plain_password' }));
+        network.routes.set('/v1/auth/email/login', (_endpoint, _path, init) => {
+            expect(JSON.parse(String(init?.body))).toEqual({
+                v: 1, email: 'person@example.test', password: 'exact native password', credentialTarget: 'account_directory',
+            });
+            return json({ token: 'password-directory-token' });
+        });
+
+        await expect(accountDirectoryAuthClient.loginWithPassword({
+            endpointUrl: service.endpointUrl,
+            endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl,
+            email: 'person@example.test', password: 'exact native password',
+            verifiedServerFeaturesSnapshot: service.snapshot,
+            signal: controller.signal,
+        })).resolves.toEqual({ credentials: { token: 'password-directory-token' }, keyAuthSecret: null });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get({
+            endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId,
+        })).resolves.toEqual({ token: 'password-directory-token' });
+        const source = await Encryption.create(new Uint8Array(32).fill(44));
+        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(new Uint8Array(32).fill(72), { suite: 'legacy', purpose: 'session' }), 'base64');
+        const custody = captureAccountDirectoryCredentialCustody({
+            endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId,
+        });
+        await expect(custody.decryptEncryptionKey!(encryptedDataKey)).resolves.toBeNull();
+    });
+
+    it('retains the derived Directory content key from an encrypted password login across restart', async () => {
+        const { service } = directory;
+        const password = 'exact encrypted password';
+        const root = new Uint8Array(32).fill(9);
+        const secret = new Uint8Array(32).fill(4);
+        const wrapKey = await deriveKey(root, 'Happier Password Envelope', ['v1', 'wrap']);
+        const authKey = await deriveKey(root, 'Happier Password Envelope', ['v1', 'auth']);
+        const kdf = {
+            algorithm: 'argon2id13', salt: encodePasswordCredentialFieldV1(new Uint8Array(16)),
+            opsLimit: 3, memLimitBytes: 64 * 1024 * 1024, outputBytes: 32,
+        } as const;
+        const header = {
+            v: 1,
+            accountSigningPublicKey: encodePasswordCredentialFieldV1(deriveAccountSigningPublicKey(secret)),
+            kdf,
+            cipher: { algorithm: 'aes256gcm', nonce: encodePasswordCredentialFieldV1(new Uint8Array(12)) },
+        } as const;
+        const ciphertext = await sealAes256GcmBytes({
+            key: wrapKey,
+            nonce: new Uint8Array(12),
+            aad: createPasswordEnvelopeAadV1(header),
+            plaintext: secret,
+        });
+        const envelope = { ...header, cipher: { ...header.cipher, ciphertext: encodePasswordCredentialFieldV1(ciphertext) } };
+        const challenge = {
+            challengeId: 'password-directory-challenge', nonce: 'password-directory-nonce',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: service.canonicalServerUrl, serverIdentityId: service.serverIdentityId },
+        } as const;
+        vi.stubGlobal('Worker', class {
+            onmessage: ((event: { data: unknown }) => void) | null = null;
+            onerror = null;
+            onmessageerror = null;
+            postMessage(input: { password: Uint8Array }) {
+                expect(input.password).toEqual(new TextEncoder().encode(password));
+                queueMicrotask(() => this.onmessage?.({ data: { ok: true, key: root.slice() } }));
+            }
+            terminate() {}
+        });
+        network.routes.set('/v1/auth/email/prelogin', () => json({ v: 1, kind: 'e2ee_password_unlock', kdf }));
+        network.routes.set('/v1/auth/email/unlock', (_endpoint, _path, init) => {
+            expect(JSON.parse(String(init?.body))).toEqual({
+                v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey),
+            });
+            return json({ envelope, expectedAccountId: 'encrypted-account', challenge });
+        });
+        network.routes.set('/v1/auth/account-directory/challenge', () => json(challenge));
+        network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
+            expect(JSON.parse(String(init?.body))).toMatchObject({
+                expectedAccountId: 'encrypted-account', challengeId: challenge.challengeId, requireExistingAccount: true,
+            });
+            return json({ token: 'password-e2ee-directory-token' });
+        });
+
+        await expect(accountDirectoryAuthClient.loginWithPassword({
+            endpointUrl: service.endpointUrl,
+            endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl,
+            email: 'person@example.test',
+            password,
+            verifiedServerFeaturesSnapshot: service.snapshot,
+        })).resolves.toEqual({
+            credentials: { token: 'password-e2ee-directory-token' },
+            keyAuthSecret: secret,
+        });
+        await expectRestartedDirectoryCustodyToOpen(
+            { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId },
+            secret,
+            new Uint8Array(32).fill(73),
+        );
+    });
+
+    it.each(['key', 'password'] as const)('refuses %s login before network or storage when a native signal is aborted', async (method) => {
+        installNativeAbortSignals();
+        const controller = new AbortController();
+        controller.abort();
+        const { service } = directory;
+        const input = {
+            endpointUrl: service.endpointUrl,
+            endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl,
+            verifiedServerFeaturesSnapshot: service.snapshot,
+            signal: controller.signal,
+        };
+        const pending = method === 'key'
+            ? accountDirectoryAuthClient.loginWithKey({ ...input, secret: new Uint8Array(32).fill(11) })
+            : accountDirectoryAuthClient.loginWithPassword({ ...input, email: 'person@example.test', password: 'exact native password' });
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(network.calls).toEqual([]);
+        expect(storedDirectoryKeys()).toEqual([]);
     });
 
     it('fails key login when restricted credential persistence fails', async () => {

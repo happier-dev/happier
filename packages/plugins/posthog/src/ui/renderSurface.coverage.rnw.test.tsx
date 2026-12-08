@@ -327,6 +327,13 @@ afterEach(async () => {
     frameNavigation = null;
 });
 
+/** The story's one Facts line: its header is the press that unfolds the facts. */
+function openFacts(): void {
+    const header = document.querySelector<HTMLElement>('[data-testid="posthog-facts.header"] [role="button"], [data-testid="posthog-facts.header"][role="button"]');
+    if (header === null) throw new Error('No Facts line to open.');
+    header.click();
+}
+
 describe('the mounted PostHog Overview', () => {
     it('pauses unfinished root reads while Session hides the source and resumes safely', async () => {
         const overviewSignals: AbortSignal[] = [];
@@ -343,7 +350,7 @@ describe('the mounted PostHog Overview', () => {
                 sampleSignals.push(signal);
                 return await new Promise<JsonValue>((resolve) => { sampleSettlers.push(resolve); });
             },
-        }, 'occurrences');
+        }, 'overview');
         await selectTab(page, 'Session');
         expect(overviewSignals[0]?.aborted).toBe(true);
         expect(sampleSignals[0]?.aborted).toBe(true);
@@ -362,18 +369,20 @@ describe('the mounted PostHog Overview', () => {
         await expect(page.getByText('ResumedError: current sample')).resolves.toBeDefined();
         await expect(page.queryByText('aaaaaaaa-0000-4000-8000-000000000001')).resolves.toBeUndefined();
     });
-    it('keeps its pending root summary alive when the host changes panels', async () => {
+    it('retires a pending summary when Activity replaces Overview and resumes on return', async () => {
         let panel = 'overview';
-        let originalSignal: AbortSignal | undefined;
+        const overviewSignals: AbortSignal[] = [];
         let settle!: (result: JsonValue) => void;
         const pending = new Promise<JsonValue>((resolve) => { settle = resolve; });
         const page = await mountDetail(activityResult({}), SAMPLED_EVENTS, {
-            readOverview: async (signal) => { originalSignal ??= signal; return await pending; },
+            readOverview: async (signal) => { overviewSignals.push(signal); return await pending; },
         }, () => panel);
-        expect(originalSignal?.aborted).toBe(false);
+        expect(overviewSignals).toHaveLength(1);
+        expect(overviewSignals[0]?.aborted).toBe(false);
         panel = 'activity';
         await act(async () => { await page.updateSurface(createSurfaceContextFixture()); });
-        expect(originalSignal?.aborted).toBe(false);
+        expect(overviewSignals).toHaveLength(1);
+        expect(overviewSignals[0]?.aborted).toBe(true);
         await act(async () => { settle({
             observation: {
                 kind: 'present',
@@ -389,7 +398,23 @@ describe('the mounted PostHog Overview', () => {
         panel = 'overview';
         await act(async () => { await page.updateSurface(createSurfaceContextFixture()); });
         await expect(page.getByText('critical')).resolves.toBeDefined();
+        expect(overviewSignals).toHaveLength(2);
     });
+    it.each([
+        ['overview', [POSTHOG_ACTION_IDS.nativeOverview, POSTHOG_ACTION_IDS.issueEvents]],
+        ['activity', [POSTHOG_ACTION_IDS.issueActivity]],
+        ['actions', [POSTHOG_ACTION_IDS.nativeOverview]],
+        ['occurrences', [POSTHOG_ACTION_IDS.issueEvents]],
+        ['stack-trace', [POSTHOG_ACTION_IDS.issueEvents]],
+        ['affected-sessions', [POSTHOG_ACTION_IDS.issueEvents]],
+    ] as const)('dispatches only the reads consumed by the %s panel', async (panel, expected) => {
+        const dispatched: string[] = [];
+        await mountDetail(activityResult({}), SAMPLED_EVENTS, {
+            onExecute: (id) => { dispatched.push(id); },
+        }, panel);
+        expect(dispatched.sort()).toEqual([...expected].sort());
+    });
+
     it('renders the host Overview as what happened with one source-owned occurrence sample', async () => {
         const dispatched: string[] = [];
         const page = await mountDetail(activityResult({}), SAMPLED_EVENTS, {
@@ -430,6 +455,8 @@ describe('the mounted PostHog Overview', () => {
                             value: { kind: 'number', value: 57, format: 'compact', approximate: true } },
                         { id: 'posthog/first-seen', label: 'First seen', importance: 'supplementary',
                             value: { kind: 'timestamp', atMs: firstSeenMs, format: 'relative' } },
+                        { id: 'posthog/last-seen', label: 'Last seen', importance: 'secondary',
+                            value: { kind: 'timestamp', atMs: firstSeenMs + 3 * 3_600_000, format: 'relative' } },
                         { id: 'posthog/severity', label: 'Severity', importance: 'secondary', value: { kind: 'detailOnly' } },
                     ] },
                     viewer: { involvement: [] },
@@ -446,13 +473,20 @@ describe('the mounted PostHog Overview', () => {
         await expect(page.getByText('submitPlan — onboarding/plan.tsx:88')).resolves.toBeDefined();
         // ② Spread: each count once, as a tile.
         await expect(page.getByRole('heading', { name: 'Spread' })).resolves.toBeDefined();
-        await expect(page.getByText('Users affected')).resolves.toBeDefined();
+        await expect(page.getByRole('group', { name: 'Users affected: 57, Users affected' })).resolves.toBeDefined();
         const bodyText = document.body.textContent ?? '';
         expect(bodyText.match(/57/gu) ?? []).toHaveLength(1);
         expect(bodyText.match(/96/gu) ?? []).toHaveLength(1);
-        await expect(page.getByText('6 hours ago')).resolves.toBeDefined();
+        // When it first appeared is the chapter's own line (lab c7), not a third headline number.
+        await expect(page.getByText('First seen 6 hours ago')).resolves.toBeDefined();
+        await expect(page.queryByText('6 hours ago')).resolves.toBeUndefined();
+        // The facts and the counts' own caveats are reference, not the story: one Details line holds them, so the
+        // chapter's preview never cuts a fact in half.
+        await expect(page.queryByText('Last seen')).resolves.toBeUndefined();
         await act(async () => { await page.press(await page.getByRole('button', { name: 'Details' })); });
         await expect(page.getByText('9')).resolves.toBeDefined();
+        await act(async () => { openFacts(); });
+        await expect(page.getByText('Last seen')).resolves.toBeDefined();
         // The chrome the story removed: no observation metadata, no empty-facts state, no
         // pending-field badges (Severity is answered beside this panel).
         for (const gone of ['Observation', 'Observed', 'No projected facts', 'Read only in the detail plane:']) {
@@ -544,10 +578,9 @@ describe('the mounted PostHog Activity panel', () => {
 
         // The count on its own reads as the whole of what PostHog recorded, because
         // there is no Load more beside it to suggest otherwise.
-        await expect(page.getByText('1 activity record(s) read.')).resolves.toBeDefined();
-        await expect(page.getByText(
-            'PostHog recorded more activity than this list could read, so it stops here.',
-        )).resolves.toBeDefined();
+        // Calm, not amber: a permanent limit of this list, said once in plain words.
+        await expect(page.getByText('PostHog keeps older events this list doesn’t reach.')).resolves.toBeDefined();
+        await expect(page.queryByText('Activity records read: 1.')).resolves.toBeUndefined();
     });
 
     it('claims PostHog recorded nothing only when the page was genuinely empty', async () => {
@@ -564,13 +597,12 @@ describe('the mounted PostHog Activity panel', () => {
         // Three rows existed. Saying PostHog recorded no changes is a claim about the
         // provider that this read is in no position to make.
         await expect(page.getByText('No readable activity')).resolves.toBeDefined();
-        await expect(page.getByText('3 record(s) on the pages read could not be understood.'))
-            .resolves.toBeDefined();
+        await expect(page.getByText('3 couldn’t be shown.')).resolves.toBeDefined();
     });
 });
 
 describe('the mounted PostHog Occurrences panel', () => {
-    it('aborts the sampled page read when the detail retires', async () => {
+    it('keeps a sample pending between consumers and aborts when the detail retires', async () => {
         let panel = 'occurrences';
         let pendingSignal: AbortSignal | undefined;
         let settle!: (result: JsonValue) => void;
@@ -580,7 +612,7 @@ describe('the mounted PostHog Occurrences panel', () => {
         }, () => panel);
         expect(pendingSignal?.aborted).toBe(false);
         const originalSignal = pendingSignal;
-        panel = 'activity';
+        panel = 'stack-trace';
         await act(async () => { await page.updateSurface(createSurfaceContextFixture()); });
         expect(originalSignal?.aborted).toBe(false);
         expect(pendingSignal).toBe(originalSignal);
@@ -764,7 +796,7 @@ describe('the mounted PostHog Affected Sessions panel', () => {
         await selectTab(page, 'Affected sessions');
 
         await expect(page.getByText('Sampled session')).resolves.toBeDefined();
-        await expect(page.getByText('1 sampled occurrence(s)')).resolves.toBeDefined();
+        await expect(page.getByText('Sampled occurrences: 1')).resolves.toBeDefined();
         await expect(page.getByText(opaqueSessionId)).rejects.toBeDefined();
     });
 });
@@ -806,6 +838,20 @@ describe('the mounted PostHog selected-evidence control', () => {
 });
 
 describe('the mounted PostHog sensitive code-variable control', () => {
+    it('shows a host permission refusal without treating it as declined confirmation', async () => {
+        const page = await mountDetail(activityResult({}), SAMPLED_EVIDENCE, {
+            readCodeVariables: async () => { throw new PluginError({ code: 'denied' }); },
+        });
+        await selectTab(page, 'Stack trace');
+        await act(async () => {
+            await page.press(await page.getByRole('button', { name: 'Reveal captured variables' }));
+        });
+        await expect(page.getByText('Captured variables are unavailable')).resolves.toBeDefined();
+        await expect(page.getByText('denied')).resolves.toBeDefined();
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Details' })); });
+        await expect(page.getByText('Code')).resolves.toBeDefined();
+    });
+
     it('keeps reveal available after the host confirmation is cancelled', async () => {
         let attempts = 0;
         const page = await mountDetail(activityResult({}), SAMPLED_EVIDENCE, {

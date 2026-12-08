@@ -11,12 +11,16 @@ import {
 import { resolveConfiguredAgentRuntimeKindFromUiBehavior } from '@/agents/registry/registryUiBehavior';
 import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBehavior';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import type { Settings } from '@/sync/domains/settings/settings';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 export type NewSessionCapabilityProbeContext = Readonly<{
     cacheKeySuffixParts?: readonly string[] | null;
-    capabilityParams?: Readonly<Record<string, unknown> & { connectedServices?: ConnectedServiceBindingsV2 }> | null;
+    capabilityParams?: Readonly<Record<string, unknown> & {
+        modelId?: string;
+        connectedServices?: ConnectedServiceBindingsV2;
+        configOptionOverrides?: Readonly<Record<string, string>>;
+    }> | null;
     modelSuccessCacheMaxAgeMs?: number | null;
 }>;
 
@@ -64,11 +68,34 @@ export function normalizeNewSessionCapabilityProbeContextCacheKeySuffixParts(
     return normalized.length > 0 ? normalized : null;
 }
 
+const CONFIG_OPTIONS_KEY_PART = 'config-options:';
+
+/** The key parts that change what a model catalog is. Config options re-key the probe but do not change which models exist or what they are called. */
+export function withoutNewSessionConfigOptionKeyParts(parts: readonly string[] | null): readonly string[] | null {
+    return parts?.filter((part) => !part.startsWith(CONFIG_OPTIONS_KEY_PART)) ?? null;
+}
+
 export function buildNewSessionCapabilityProbeContextKey(probeContext: NewSessionCapabilityProbeContext | null | undefined): string {
     return stableJsonStringify({
         cacheKeySuffixParts: probeContext?.cacheKeySuffixParts ?? null,
         capabilityParams: probeContext?.capabilityParams ?? null,
         modelSuccessCacheMaxAgeMs: probeContext?.modelSuccessCacheMaxAgeMs ?? null,
+    });
+}
+
+export function withNewSessionConfigOptionOverrides(
+    context: NewSessionCapabilityProbeContext | null | undefined,
+    overrides: Readonly<Record<string, string>> | null | undefined,
+): NewSessionCapabilityProbeContext | null {
+    if (!overrides || Object.keys(overrides).length === 0) return context ?? null;
+    const configOptionOverrides = Object.fromEntries(Object.entries(overrides).sort(([left], [right]) => left.localeCompare(right)));
+    const cacheKeySuffixParts = [...(context?.cacheKeySuffixParts ?? []), `${CONFIG_OPTIONS_KEY_PART}${stableJsonStringify(configOptionOverrides)}`];
+    const capabilityParams = { ...(context?.capabilityParams ?? {}), configOptionOverrides };
+    return getOrCreateProbeContext({
+        key: stableJsonStringify({ cacheKeySuffixParts, capabilityParams, modelSuccessCacheMaxAgeMs: context?.modelSuccessCacheMaxAgeMs }),
+        cacheKeySuffixParts,
+        capabilityParams,
+        modelSuccessCacheMaxAgeMs: context?.modelSuccessCacheMaxAgeMs,
     });
 }
 
@@ -106,10 +133,12 @@ export function resolveNewSessionOperationalProviderId(params: Readonly<{
 
 export function resolveNewSessionCapabilityProbeContext(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
-    settings: Settings;
+    modelId?: string | null;
+    settings: Readonly<Record<string, unknown>>;
     selectedProfileId?: string | null;
     runtimeCarrierAgentId?: string | null;
     machineId?: string | null;
+    accountScope?: ServerAccountScope | null;
     pluginSettings?: AgentPluginSettingsSnapshot | null;
     runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -125,28 +154,32 @@ export function resolveNewSessionCapabilityProbeContext(params: Readonly<{
     if (!agentId) {
         return null;
     }
-    // `settings` is the canonical parsed Account settings. The open engine picker
+    // `settings` is the caller's consumed-key Account view. The open engine picker
     // resolves this on every render, so it is read as given, never re-parsed.
     const runtimeKind = params.runtimeDescriptorV1 ? null : resolveConfiguredAgentRuntimeKindFromUiBehavior({
         agentId,
         settings: params.settings,
+        accountScope: params.accountScope,
         ...(params.pluginSettings ? { pluginSettings: params.pluginSettings } : {}),
         ...(params.machineId?.trim() ? { machineId: params.machineId } : {}),
     });
     const selectedProfileId = params.selectedProfileId?.trim() || null;
+    const modelId = params.modelId === 'default' ? null : params.modelId;
     const parsedBindings = ConnectedServiceBindingsV2IngressSchema.safeParse(params.connectedServices);
     const connectedServices = parsedBindings.success ? parsedBindings.data : null;
-    if (!runtimeKind && !selectedProfileId && !params.runtimeDescriptorV1 && !connectedServices) return null;
+    if (!runtimeKind && !selectedProfileId && !modelId && !params.runtimeDescriptorV1 && !connectedServices) return null;
 
     const cacheKeySuffixParts = [
         ...(params.runtimeDescriptorV1 ? [`runtime:${stableJsonStringify(params.runtimeDescriptorV1)}`] : []),
         ...(runtimeKind ? [runtimeKind] : []),
         ...(selectedProfileId ? [`profile:${selectedProfileId}`] : []),
+        ...(modelId ? [`model:${stableJsonStringify(modelId)}`] : []),
         ...(connectedServices ? [`connected-services:${stableJsonStringify(connectedServices)}`] : []),
         ...(connectedServices && params.connectedServicesCacheIdentity ? [params.connectedServicesCacheIdentity] : []),
     ];
     const capabilityParams = {
         ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
+        ...(modelId ? { modelId } : {}),
         ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
         ...(connectedServices ? { connectedServices } : {}),
     };
@@ -159,10 +192,12 @@ export function resolveNewSessionCapabilityProbeContext(params: Readonly<{
 
 export function resolveNewSessionModelCapabilityProbeContext(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
-    settings: Settings;
+    modelId?: string | null;
+    settings: Readonly<Record<string, unknown>>;
     selectedProfileId?: string | null;
     runtimeCarrierAgentId?: string | null;
     machineId?: string | null;
+    accountScope?: ServerAccountScope | null;
     pluginSettings?: AgentPluginSettingsSnapshot | null;
     runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;

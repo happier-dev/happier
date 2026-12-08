@@ -1,14 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import axios from 'axios';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ConnectedPurposeCatalogV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import {
   createSpawnConnectedServicesTeamResourceCatalogResolver,
-  mergeSessionTeamCredentialBindingIntents,
+  readSessionSpawnConnectedServicesDefaultOptions,
   resolvePurposeTeamCredentialBindingIntents,
+  resolvePurposeTeamCredentialBindingIntentsFromHome,
   resolveSpawnConnectedServicesDefaultDisposition,
   resolveSpawnConnectedServicesDefaults,
+  resolveSessionSpawnConnectedServicesDefaultsPayload,
 } from './spawnConnectedServicesDefaults';
 
 // Codex's real declared purpose, read from the bundled contribution projection.
@@ -19,10 +34,130 @@ const CODEX_SCOPE = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
 const CODEX_CONSUMER = CODEX_SCOPE?.purpose.consumer ?? { pluginId: 'missing', localId: 'missing' };
 const CODEX_PURPOSE = CODEX_SCOPE?.purpose.purpose ?? 'missing';
 
+const CLAUDE_SCOPE = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+  agentId: 'claude',
+  contributions: readCurrentContributionRegistry(),
+})!.authorizedPurposes.find(scope => scope.serviceRefs[0]?.localId === 'claude-subscription')!;
+
+function codexTeamDefault(selection: NonNullable<ConnectedPurposeCatalogV1['teamResourceSelections']>[number]['selection']) {
+  return { status: 'ready' as const, revision: 3, record: { key: 'purposes' as const, value: {
+    v: 1 as const, bindings: [], teamResourceSelections: [
+      { purpose: { consumer: CODEX_CONSUMER, purpose: CODEX_PURPOSE }, teamId: 'team-a', selection },
+    ],
+  } } };
+}
+
+// Selected bindings stay exact; newly declared services retain native fallback.
+const nativeBindingsForAgent = (agentId: string) => Object.fromEntries(
+  resolveCatalogAgentConnectedAccountServiceIds(agentId).map(serviceId => [serviceId, { source: 'native' as const }]),
+);
+
+function resourceDisplayName(resourceId: string, value: string) {
+  return projectPrivateLabelForRecipientV1({
+    stored: sealPrivateLabelV1({ mode: 'plain', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value }),
+    recipientAccountId: 'recipient-account',
+  });
+}
+
 describe('resolveSpawnConnectedServicesDefaults', () => {
-  it('reads every recipient-catalog continuation before resolving a Team default', async () => {
+  it.each(['launch', 'options'] as const)('uses the retained authored Agent for Account defaults during %s', async mode => {
+    const pluginId = 'acme.retained-defaults';
+    const service = { pluginId, localId: 'subscription' };
+    const definition = PluginAgentContributionV2Schema.parse({
+      id: 'child', title: 'Retained child', runtime: { kind: 'custom' }, primary: 'executionRuns',
+      capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
+      connectedAccounts: [{ purpose: 'model', service,
+        materializationKinds: ['environment'], credentialKinds: ['token'] }],
+    });
+    const agent = projectManifestAgentContribution({
+      pluginId, definition, provenance: 'external', source: { kind: 'path' },
+    });
+    const contributions = createResolvedContributionRegistry({ agents: [agent] });
+    const catalogEntry = contributions.catalogEntriesById[agent.id];
+    const scope = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: agent.id, contributions, catalogEntry,
+    })?.authorizedPurposes[0];
+    if (!scope || !catalogEntry) throw new Error('Expected the authored child purpose and catalog entry');
+    expect(readCurrentContributionRegistry().agentDefinitionsById.has(agent.id)).toBe(false);
+    const purposeCatalog = ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [{
+      purpose: scope.purpose,
+      target: { kind: 'account', account: { service, accountId: 'selected-account' } },
+    }] });
+
+    const credentials = { token: 'retained-child-default', encryption: null };
+    const serverHttpBaseUrl = 'https://retained-defaults.example';
+    // Only Home HTTP is replaced; bootstrap, purpose declarations, catalog opening,
+    // Account selection and Session binding materialization all stay real.
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return { status: 200,
+        data: { version: 7, content: { t: 'plain', v: {} } } };
+      if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: {
+        status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value: purposeCatalog } },
+      } };
+      return { status: 404, data: { error: 'unsupported' } };
+    });
+    try {
+      const payload = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const operationContext = createInvocationSavedSecretOperationContextV1({
+          credentials, serverHttpBaseUrl,
+          snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials), loadedAtMs: 1,
+            settingsVersion: 7, settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [] },
+          isCurrent: async () => true,
+        });
+        const target = { agentId: agent.id, contributions, catalogEntry };
+        if (mode === 'launch') return resolveSessionSpawnConnectedServicesDefaultsPayload({ ...target, credentials, operationContext });
+        const options = await readSessionSpawnConnectedServicesDefaultOptions({ credentials, operationContext }, [
+          { ...target, explicitBindings: { v: 2, bindingsByServiceId: { [`${pluginId}/other-service`]: { source: 'native' } } } },
+          target,
+          target,
+        ]);
+        expect(options[0]).toBeNull();
+        expect(options[2]?.connectedServices).toEqual(options[1]?.connectedServices);
+        return options[1];
+      });
+      expect(payload?.connectedServices).toEqual({ v: 2, bindingsByServiceId: {
+        [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: 'selected-account' },
+      } });
+      expect(get.mock.calls.filter(([url]) => url.endsWith('/connected-accounts/purposes'))).toHaveLength(1);
+      expect(readCurrentContributionRegistry().agentDefinitionsById.has(agent.id)).toBe(false);
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('classifies a no-longer-offered Team purpose default with the canonical resource refusal', async () => {
+    if (!CODEX_SCOPE) throw new Error('Expected real Codex purpose declaration');
+    let reads = 0;
+    const resolver = createSpawnConnectedServicesTeamResourceCatalogResolver({ serverId: 'home', accountId: 'recipient',
+      homeDomainAction: async () => { reads++; return { resources: [], nextCursor: null }; } });
+    await expect(resolvePurposeTeamCredentialBindingIntentsFromHome({
+      teamResourceSelections: [{ purpose: CODEX_SCOPE.purpose, services: CODEX_SCOPE.serviceRefs,
+        teamId: 'team-a', selection: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } }],
+      resolveTeamCredentialResourceCatalog: resolver,
+    })).rejects.toMatchObject({ code: 'resource_unavailable', phase: 'purpose_binding',
+      reason: 'connected_services_team_default_requires_current_resource' });
+    expect(reads).toBe(1);
+  });
+  it.each(['resource_forbidden', 'connected_service_credential_reconnect_required'])(
+    'keeps the %s reason when resolving a purpose default through Home', async code => {
+      if (!CODEX_SCOPE) throw new Error('Expected real Codex purpose declaration');
+      let reads = 0;
+      const resolver = createSpawnConnectedServicesTeamResourceCatalogResolver({ serverId: 'home', accountId: 'recipient',
+        homeDomainAction: async () => { reads++; return { ok: false, error: { code } }; } });
+      await expect(resolvePurposeTeamCredentialBindingIntentsFromHome({
+        teamResourceSelections: [{ purpose: CODEX_SCOPE.purpose, services: CODEX_SCOPE.serviceRefs,
+          teamId: 'team-a', selection: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } }],
+        resolveTeamCredentialResourceCatalog: resolver,
+      })).rejects.toMatchObject({ code, phase: 'resource_catalog' });
+      expect(reads).toBe(1);
+    },
+  );
+  it('keeps the execution Machine on every recipient-catalog page for a Team default', async () => {
     const resource = {
-      id: 'resource-page-two', teamId: 'team-a', displayName: 'Page two', resourceRevision: 1,
+      id: 'resource-page-two', teamId: 'team-a', displayName: resourceDisplayName('resource-page-two', 'Page two'), resourceRevision: 1, sourceOwnerDisplayName: null,
       readiness: { kind: 'available' as const }, recoveryAction: null,
       mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
       sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
@@ -37,13 +172,18 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       .mockResolvedValueOnce({ resources: [resource], nextCursor: null });
 
     await expect(createSpawnConnectedServicesTeamResourceCatalogResolver({
-      homeDomainAction, serverId: 'home-a', accountId: 'account-a',
+      homeDomainAction, serverId: 'home-a', accountId: 'account-a', executionMachineId: 'machine-a',
     })({ teamIds: ['team-a'] })).resolves.toEqual({
       serverId: 'home-a', accountId: 'account-a', resources: [resource],
     });
+    expect(homeDomainAction).toHaveBeenNthCalledWith(1, {
+      actionId: 'teams.credentials.entitled.list',
+      input: { teamId: 'team-a', executionMachineId: 'machine-a' },
+      context: { surface: 'cli', serverId: 'home-a' },
+    });
     expect(homeDomainAction).toHaveBeenNthCalledWith(2, {
       actionId: 'teams.credentials.entitled.list',
-      input: { teamId: 'team-a', cursor: 'recipient-page-2' },
+      input: { teamId: 'team-a', executionMachineId: 'machine-a', cursor: 'recipient-page-2' },
       context: { surface: 'cli', serverId: 'home-a' },
     });
   });
@@ -51,32 +191,22 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
   it('preserves an exact connected group selection while availability is deferred to the daemon', () => {
     expect(resolveSpawnConnectedServicesDefaults({
       agentId: 'claude',
-      accountSettings: {
-        connectedServicesDefaultAuthByAgentIdV1: {
-          v: 1,
-          bindingsByAgentId: {
-            claude: {
-              v: 1,
-              bindingsByServiceId: {
-                'claude-subscription': {
-                  source: 'connected',
-                  selection: 'group',
-                  groupId: 'team',
-                },
-              },
-            },
-          },
-        },
+      accountSettings: {},
+      purposeCatalog: {
+        status: 'ready', revision: 3, record: { key: 'purposes', value: {
+          v: 1, bindings: [{ purpose: CLAUDE_SCOPE.purpose,
+            target: { kind: 'group', service: CLAUDE_SCOPE.serviceRefs[0]!, groupId: 'team' } }],
+        } },
       },
     })).toEqual({
       v: 2,
       bindingsByServiceId: {
+        ...nativeBindingsForAgent('claude'),
         'happier.agent.claude/claude-subscription': {
           source: 'connected',
           selection: 'group',
           groupId: 'team',
         },
-        'happier.agent.claude/anthropic': { source: 'native' },
       },
     });
   });
@@ -97,27 +227,8 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
   it('fails typed instead of falling back to native for a Team resource default without a current catalog', () => {
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings: {
-        connectedServicesDefaultAuthByAgentIdV1: {
-          v: 1,
-          bindingsByAgentId: {
-            codex: {
-              v: 2,
-              bindingsByServiceId: {
-                'happier.agent.codex/openai-codex': {
-                  source: 'team_resource',
-                  serverId: 'home-a',
-                  accountId: 'recipient-account',
-                  teamId: 'team-a',
-                  resourceId: 'resource-a',
-                  expectedResourceRevision: 7,
-                  deliveryMode: 'brokered',
-                },
-              },
-            },
-          },
-        },
-      },
+      accountSettings: {},
+      purposeCatalog: codexTeamDefault({ source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' }),
     })).toEqual({
       kind: 'unavailable',
       reason: 'connected_services_team_default_requires_current_resource',
@@ -125,28 +236,12 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
   });
 
   it('resolves an exact fresh Team resource default through the current recipient catalog', () => {
-    const settings = {
-      connectedServicesDefaultAuthByAgentIdV1: {
-        v: 1,
-        bindingsByAgentId: {
-          codex: {
-            v: 2,
-            bindingsByServiceId: {
-              'happier.agent.codex/openai-codex': {
-                source: 'team_resource', serverId: 'home-a', accountId: 'recipient-account',
-                teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
-                deliveryMode: 'brokered',
-              },
-            },
-          },
-        },
-      },
-    };
+    const purposeCatalog = codexTeamDefault({ source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' });
     const catalog = {
       serverId: 'home-a',
       accountId: 'recipient-account',
       resources: [{
-        id: 'resource-a', teamId: 'team-a', displayName: 'Shared Codex account',
+        id: 'resource-a', teamId: 'team-a', displayName: resourceDisplayName('resource-a', 'Shared Codex account'), sourceOwnerDisplayName: null,
         resourceRevision: 7, readiness: { kind: 'available' as const }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
         sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
@@ -161,12 +256,13 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
     };
 
     expect(resolveSpawnConnectedServicesDefaultDisposition({
-      agentId: 'codex', accountSettings: settings, teamCredentialResourceCatalog: catalog,
+      agentId: 'codex', accountSettings: {}, purposeCatalog, teamCredentialResourceCatalog: catalog,
     })).toEqual({
       kind: 'connected',
       bindings: {
         v: 2,
         bindingsByServiceId: {
+          ...nativeBindingsForAgent('codex'),
           'happier.agent.codex/openai-codex': {
             source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered',
           },
@@ -179,7 +275,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
     // intent carries the current revision to the Home.
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings: settings,
+      accountSettings: {}, purposeCatalog,
       teamCredentialResourceCatalog: {
         ...catalog,
         resources: [{ ...catalog.resources[0]!, resourceRevision: 8 }],
@@ -187,7 +283,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
     })).toMatchObject({ kind: 'connected' });
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings: settings,
+      accountSettings: {}, purposeCatalog,
       teamCredentialResourceCatalog: {
         ...catalog,
         resources: [{ ...catalog.resources[0]!, teamId: 'team-other' }],
@@ -199,14 +295,14 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
 
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings: settings,
+      accountSettings: {}, purposeCatalog,
       teamCredentialResourceCatalog: {
         ...catalog,
         resources: [{ ...catalog.resources[0]!, readiness: { kind: 'policy_denied' as const } }],
       },
     })).toEqual({
       kind: 'unavailable',
-      reason: 'connected_services_team_default_requires_current_resource',
+      reason: 'policy_denied',
     });
   });
 
@@ -250,7 +346,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       serverId: 'home-a',
       accountId: 'recipient-account',
       resources: [{
-        id: 'resource-a', teamId: 'team-a', displayName: 'Shared Codex account',
+        id: 'resource-a', teamId: 'team-a', displayName: resourceDisplayName('resource-a', 'Shared Codex account'), sourceOwnerDisplayName: null,
         resourceRevision: 7, readiness: { kind: 'available' as const }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
         sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
@@ -266,8 +362,35 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       agentId: 'codex', accountSettings: {}, purposeCatalog, teamCredentialResourceCatalog: catalog,
     })).toEqual({
       kind: 'connected',
-      bindings: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selection } },
+      bindings: { v: 2, bindingsByServiceId: { ...nativeBindingsForAgent('codex'), 'happier.agent.codex/openai-codex': selection } },
     });
+    expect(resolveSpawnConnectedServicesDefaultDisposition({
+      agentId: 'codex', accountSettings: {}, purposeCatalog,
+      teamCredentialResourceCatalog: { ...catalog, resources: catalog.resources.map(resource => ({ ...resource,
+        readiness: { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-10-26T00:00:00.000Z' },
+      })) },
+    })).toEqual({ kind: 'unavailable', reason: 'team_credential_usage_limit' });
+    expect(resolveSpawnConnectedServicesDefaultDisposition({
+      agentId: 'codex', accountSettings: {}, purposeCatalog,
+      teamCredentialResourceCatalog: { ...catalog, resources: catalog.resources.map(resource => ({ ...resource,
+        readiness: { kind: 'broker_unavailable' as const, reason: 'projection_unavailable' as const },
+        recoveryAction: 'retry' as const, connectedServiceSelections: [],
+      })) },
+    })).toMatchObject({ kind: 'unavailable', reason: 'broker_unavailable',
+      failureCause: { actionCause: { nativeErrorReason: 'projection_unavailable', httpStatus: null } },
+    });
+    const updateCatalog = { ...catalog, resources: catalog.resources.map(resource => ({ ...resource,
+      readiness: { kind: 'update_required' as const }, providerModels: [], connectedServiceSelections: [],
+    })) };
+    expect(resolveSpawnConnectedServicesDefaultDisposition({ agentId: 'codex', accountSettings: {}, purposeCatalog,
+      teamCredentialResourceCatalog: updateCatalog,
+    })).toEqual({ kind: 'unavailable', reason: 'update_required' });
+    expect(() => resolvePurposeTeamCredentialBindingIntents({
+      teamResourceSelections: [{ purpose: { consumer: CODEX_CONSUMER, purpose: CODEX_PURPOSE },
+        teamId: 'team-a', selection: agentPageTeamSelection,
+        services: [{ pluginId: 'happier.agent.codex', localId: 'openai-codex' }] }],
+      teamCredentialResourceCatalog: updateCatalog,
+    })).toThrow(expect.objectContaining({ code: 'update_required', phase: 'purpose_binding' }));
   });
 
   it('turns a durable Team default into the Session slot binding, and an explicit slot choice wins', () => {
@@ -283,7 +406,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       serverId: 'home-a',
       accountId: 'recipient-account',
       resources: [{
-        id: 'resource-a', teamId: 'team-a', displayName: 'Shared Codex account',
+        id: 'resource-a', teamId: 'team-a', displayName: resourceDisplayName('resource-a', 'Shared Codex account'), sourceOwnerDisplayName: null,
         resourceRevision: 9, readiness: { kind: 'available' as const }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
         sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
@@ -303,6 +426,38 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       deliveryMode: 'brokered',
       teamId: 'team-a',
     }]);
+    let refusal: unknown;
+    try {
+      resolvePurposeTeamCredentialBindingIntents({ teamResourceSelections,
+        teamCredentialResourceCatalog: { ...catalog, resources: catalog.resources.map(resource => ({ ...resource,
+          readiness: { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-10-26T00:00:00.000Z' },
+        })) },
+      });
+    } catch (error) { refusal = error; }
+    expect(refusal).toMatchObject({ code: 'team_credential_usage_limit',
+      details: { v: 1, source: 'team_credential' } });
+    for (const { readiness, refusal } of [
+      { readiness: { kind: 'broker_unavailable' as const, reason: 'projection_unavailable' as const },
+        refusal: { code: 'broker_unavailable', details: { v: 1, source: 'team_credential' } } },
+      { readiness: { kind: 'broker_unavailable' as const, reason: 'response_invalid' as const },
+        refusal: { code: 'broker_unavailable', details: { v: 1, source: 'team_credential' },
+          failureCause: { actionCause: { nativeErrorReason: 'response_invalid', httpStatus: null } } } },
+      { readiness: { kind: 'source_unavailable' as const }, refusal: { code: 'source_unavailable' } },
+      { readiness: { kind: 'resource_corrupt' as const }, refusal: { code: 'resource_corrupt' } },
+      { readiness: { kind: 'resource_unavailable' as const }, refusal: { code: 'resource_unavailable' } },
+      { readiness: { kind: 'policy_denied' as const }, refusal: { code: 'policy_denied' } },
+    ]) {
+      let error: unknown;
+      try {
+        resolvePurposeTeamCredentialBindingIntents({ teamResourceSelections,
+          teamCredentialResourceCatalog: { ...catalog, resources: catalog.resources.map(resource => ({ ...resource,
+            readiness, connectedServiceSelections: [],
+            recoveryAction: readiness.kind === 'source_unavailable' ? 'source_owner_action' as const : 'retry' as const,
+          })) },
+        });
+      } catch (cause) { error = cause; }
+      expect(error).toMatchObject(refusal);
+    }
     expect(() => resolvePurposeTeamCredentialBindingIntents({
       teamResourceSelections,
       teamCredentialResourceCatalog: { ...catalog, resources: [] },
@@ -318,7 +473,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
     expect(mergeSessionTeamCredentialBindingIntents({ explicit: undefined, admitted: null })).toBeUndefined();
   });
 
-  it('requires the exact disclosed member for a direct Team resource default', () => {
+  it.each(['available', 'limit_reached'] as const)('requires the exact disclosed member for a direct Team resource default (%s)', (readinessKind) => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
     const disclosedMember = { service, accountId: 'source-account' } as const;
     const binding = {
@@ -331,23 +486,15 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       deliveryMode: 'direct' as const,
       disclosedMember,
     };
-    const accountSettings = {
-      connectedServicesDefaultAuthByAgentIdV1: {
-        v: 1,
-        bindingsByAgentId: {
-          codex: {
-            v: 2,
-            bindingsByServiceId: { 'happier.agent.codex/openai-codex': binding },
-          },
-        },
-      },
-    };
+    const purposeCatalog = codexTeamDefault({ source: 'team_resource', resourceId: binding.resourceId,
+      deliveryMode: 'direct', disclosedMember });
     const resource = {
       id: binding.resourceId,
       teamId: binding.teamId,
-      displayName: 'Shared Codex account',
+      displayName: resourceDisplayName(binding.resourceId, 'Shared Codex account'), sourceOwnerDisplayName: null,
       resourceRevision: binding.expectedResourceRevision,
-      readiness: { kind: 'available' as const },
+      readiness: readinessKind === 'available' ? { kind: 'available' as const }
+                : { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-11-18T00:00:00Z' },
       recoveryAction: null,
       mayBroker: false,
       mayReceiveDirect: true,
@@ -370,7 +517,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
 
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings,
+      accountSettings: {}, purposeCatalog,
       teamCredentialResourceCatalog: catalog,
     })).toMatchObject({
       kind: 'connected',
@@ -388,7 +535,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
 
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings,
+      accountSettings: {}, purposeCatalog,
       teamCredentialResourceCatalog: {
         ...catalog,
         resources: [{
@@ -406,7 +553,7 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
 
     expect(resolveSpawnConnectedServicesDefaultDisposition({
       agentId: 'codex',
-      accountSettings,
+      accountSettings: {}, purposeCatalog,
       teamCredentialResourceCatalog: {
         ...catalog,
         resources: [{

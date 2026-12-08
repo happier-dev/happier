@@ -56,12 +56,49 @@ export type SoftSlideTransitionFrameProps = Readonly<{
     contentStyle?: StyleProp<ViewStyle>;
     direction: StepTransitionDirection;
     reducedMotion: boolean;
+    reducedMotionDurationMs?: number;
     style?: StyleProp<ViewStyle>;
     testID?: string;
     transitionKey: string | number;
     /** Defaults to `'signature'`; `StepTransitionFrame` owns the `'routine'` step body. */
     preset?: SlideTransitionRole;
+    /**
+     * Views that stay mounted, hidden, while they are neither current nor leaving (a sheet's own view
+     * under a view pushed inside it). A retained view slides out and back in without a remount.
+     */
+    retainedLayers?: ReadonlyArray<SoftSlideRetainedLayer>;
 }>;
+
+export type SoftSlideRetainedLayer = Readonly<{ key: string | number; children: React.ReactNode }>;
+
+/** The retained layers that are neither current nor leaving: mounted, hidden, out of the accessibility tree. */
+function renderRetainedLayers(
+    props: SoftSlideTransitionFrameProps,
+    layers: SoftSlideLayers,
+    LayerView: React.ElementType,
+): React.ReactElement[] {
+    return (props.retainedLayers ?? []).filter((layer) => layer.key !== layers.current.key && layer.key !== layers.exit?.key)
+        .map((layer) => (
+            <LayerView
+                key={layerReactKey(layer.key)}
+                pointerEvents="none"
+                aria-hidden={true}
+                accessibilityElementsHidden={true}
+                importantForAccessibility="no-hide-descendants"
+                style={RETAINED_LAYER_HIDDEN}
+            >
+                {layer.children}
+            </LayerView>
+        ));
+}
+
+const RETAINED_LAYER_HIDDEN = { display: 'none' } as const;
+
+/** A leaving layer shows its last children, unless it is retained: a retained view stays live while it leaves. */
+function exitChildren(props: SoftSlideTransitionFrameProps, exitLayer: SoftSlideTransitionLayer): React.ReactNode {
+    const retained = props.retainedLayers?.find((layer) => layer.key === exitLayer.key);
+    return retained ? retained.children : exitLayer.children;
+}
 
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
@@ -98,21 +135,20 @@ function exitOffset(direction: StepTransitionDirection, translatePx: number): nu
 }
 
 function cssTransitionStyle(
-    phase: 'enter' | 'exit',
-    reducedMotion: boolean,
+    durationMs: number,
     roleTokens: SlideTransitionRoleTokens,
 ): StyleProp<ViewStyle> {
     return {
         transitionDelay: '0ms',
-        transitionDuration: `${reducedMotion
-            ? roleTokens.reducedMotionDurationMs
-            : phase === 'enter'
-                ? roleTokens.timed.durationMs.enter
-                : roleTokens.timed.durationMs.exit}ms`,
+        transitionDuration: `${durationMs}ms`,
         transitionProperty: 'opacity, transform, filter',
         transitionTimingFunction: roleTokens.timed.easingCss,
         willChange: 'opacity, transform, filter',
     } as unknown as StyleProp<ViewStyle>;
+}
+
+function timedDurationMs(props: SoftSlideTransitionFrameProps, role: SlideTransitionRoleTokens, phase: 'enter' | 'exit') {
+    return props.reducedMotion ? props.reducedMotionDurationMs ?? role.reducedMotionDurationMs : role.timed.durationMs[phase];
 }
 
 export function SoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
@@ -126,25 +162,15 @@ function WebSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
     const styles = stylesheet;
     const roleTokens = slideTransitionTokens[props.preset ?? 'signature'];
     const transitionTokens = roleTokens.timed;
+    const enterMs = timedDurationMs(props, roleTokens, 'enter');
+    const exitMs = timedDurationMs(props, roleTokens, 'exit');
     const lastKeyRef = React.useRef(props.transitionKey);
     const { layers, completeExit } = useSoftSlideLayers(props);
-    const timeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-    const frameRef = React.useRef<ReturnType<typeof setTimeout> | number | null>(null);
+    const cancelPending = React.useRef<(() => void) | undefined>(undefined);
     const [phase, setPhase] = React.useState<WebSlidePhase>('idle');
     const exitLayer = layers.exit;
 
-    React.useEffect(() => {
-        return () => {
-            if (timeoutRef.current) clearTimeout(timeoutRef.current);
-            if (frameRef.current != null) {
-                if (typeof cancelAnimationFrame === 'function' && typeof frameRef.current === 'number') {
-                    cancelAnimationFrame(frameRef.current);
-                } else {
-                    clearTimeout(frameRef.current as ReturnType<typeof setTimeout>);
-                }
-            }
-        };
-    }, []);
+    React.useLayoutEffect(() => () => cancelPending.current?.(), []);
 
     React.useLayoutEffect(() => {
         if (lastKeyRef.current === props.transitionKey) {
@@ -152,35 +178,29 @@ function WebSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
         }
         lastKeyRef.current = props.transitionKey;
 
-        if (timeoutRef.current) {
-            clearTimeout(timeoutRef.current);
-            timeoutRef.current = null;
-        }
-
+        cancelPending.current?.();
         setPhase('prepare');
 
-        const scheduleFrame = (callback: () => void) => {
-            if (typeof requestAnimationFrame === 'function') {
-                return requestAnimationFrame(() => {
-                    frameRef.current = requestAnimationFrame(() => {
-                        frameRef.current = null;
-                        callback();
-                    });
-                });
-            }
-            return setTimeout(callback, 16);
+        const animate = () => {
+            setPhase('animate');
+            const timeout = setTimeout(() => {
+                cancelPending.current = undefined;
+                completeExit(props.transitionKey);
+                setPhase('idle');
+            }, enterMs);
+            cancelPending.current = () => clearTimeout(timeout);
         };
 
-        frameRef.current = scheduleFrame(() => {
-            setPhase('animate');
-        });
-
-        timeoutRef.current = setTimeout(() => {
-            timeoutRef.current = null;
-            completeExit(props.transitionKey);
-            setPhase('idle');
-        }, props.reducedMotion ? roleTokens.reducedMotionDurationMs : transitionTokens.durationMs.enter);
-    }, [completeExit, props.direction, props.reducedMotion, props.transitionKey, roleTokens]);
+        if (typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function') {
+            let frame = requestAnimationFrame(() => {
+                frame = requestAnimationFrame(animate);
+            });
+            cancelPending.current = () => cancelAnimationFrame(frame);
+        } else {
+            const timeout = setTimeout(animate, 16);
+            cancelPending.current = () => clearTimeout(timeout);
+        }
+    }, [completeExit, enterMs, props.transitionKey]);
 
     const currentOffset = !props.reducedMotion && phase === 'prepare'
         ? enterOffset(props.direction, transitionTokens.translatePx)
@@ -195,7 +215,8 @@ function WebSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
 
     return (
         <View style={[styles.container, props.style]} testID={props.testID}>
-            {exitLayer ? (
+            {/* One flat keyed list: a layer moving between current, leaving and retained keeps its mount. */}
+            {[exitLayer ? (
                 <View
                     key={layerReactKey(exitLayer.key)}
                     pointerEvents="none"
@@ -204,7 +225,7 @@ function WebSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                     importantForAccessibility="no-hide-descendants"
                     style={[
                         styles.exitLayer,
-                        cssTransitionStyle('exit', props.reducedMotion, roleTokens),
+                        cssTransitionStyle(exitMs, roleTokens),
                         {
                             opacity: exitOpacity,
                             filter: `blur(${exitBlur}px)`,
@@ -213,15 +234,15 @@ function WebSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                     ]}
                     testID={props.testID ? `${props.testID}-exit-layer` : undefined}
                 >
-                    {exitLayer.children}
+                    {exitChildren(props, exitLayer)}
                 </View>
-            ) : null}
+            ) : null,
             <View
                 key={layerReactKey(layers.current.key)}
                 style={[
                     styles.currentLayer,
                     props.contentStyle,
-                    cssTransitionStyle('enter', props.reducedMotion, roleTokens),
+                    cssTransitionStyle(enterMs, roleTokens),
                     {
                         opacity: currentOpacity,
                         filter: `blur(${currentBlur}px)`,
@@ -231,7 +252,8 @@ function WebSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                 testID={props.testID ? `${props.testID}-current-layer` : undefined}
             >
                 {layers.current.children}
-            </View>
+            </View>,
+            ...renderRetainedLayers(props, layers, View)]}
         </View>
     );
 }
@@ -262,6 +284,8 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
     const styles = stylesheet;
     const roleTokens = slideTransitionTokens[props.preset ?? 'signature'];
     const transitionTokens = roleTokens.timed;
+    const enterMs = timedDurationMs(props, roleTokens, 'enter');
+    const exitMs = timedDurationMs(props, roleTokens, 'exit');
     const enterProgress = React.useRef(new Animated.Value(1)).current;
     const exitProgress = React.useRef(new Animated.Value(0)).current;
     const lastKeyRef = React.useRef(props.transitionKey);
@@ -298,13 +322,13 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
         Animated.parallel([
             Animated.timing(enterProgress, {
                 toValue: 1,
-                duration: props.reducedMotion ? roleTokens.reducedMotionDurationMs : transitionTokens.durationMs.enter,
+                duration: enterMs,
                 easing: transitionTokens.easing,
                 useNativeDriver: USE_NATIVE_DRIVER,
             }),
             Animated.timing(exitProgress, {
                 toValue: 1,
-                duration: props.reducedMotion ? roleTokens.reducedMotionDurationMs : transitionTokens.durationMs.exit,
+                duration: exitMs,
                 easing: transitionTokens.easingExit,
                 useNativeDriver: USE_NATIVE_DRIVER,
             }),
@@ -315,15 +339,15 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
             if (transitionRun === transitionRunRef.current) {
                 completeExit(props.transitionKey);
             }
-        }, props.reducedMotion ? roleTokens.reducedMotionDurationMs : transitionTokens.durationMs.enter);
+        }, enterMs);
     }, [
         enterProgress,
         exitProgress,
         completeExit,
-        props.direction,
-        props.reducedMotion,
+        enterMs,
+        exitMs,
         props.transitionKey,
-        roleTokens,
+        transitionTokens,
     ]);
 
     const enterTranslateX = enterProgress.interpolate({
@@ -339,7 +363,8 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
 
     return (
         <View style={[styles.container, props.style]} testID={props.testID}>
-            {exitLayer ? (
+            {/* One flat keyed list: a layer moving between current, leaving and retained keeps its mount. */}
+            {[exitLayer ? (
                 <Animated.View
                     key={layerReactKey(exitLayer.key)}
                     pointerEvents="none"
@@ -358,7 +383,7 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                     ]}
                     testID={props.testID ? `${props.testID}-exit-layer` : undefined}
                 >
-                    {exitLayer.children}
+                    {exitChildren(props, exitLayer)}
                     {props.reducedMotion || transitionTokens.nativeBlurIntensity === 0 ? null : (
                         <NativeSlideBlurOverlay
                             intensity={transitionTokens.nativeBlurIntensity}
@@ -369,7 +394,7 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                         />
                     )}
                 </Animated.View>
-            ) : null}
+            ) : null,
             <Animated.View
                 key={layerReactKey(layers.current.key)}
                 style={[
@@ -392,7 +417,8 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                         })}
                     />
                 )}
-            </Animated.View>
+            </Animated.View>,
+            ...renderRetainedLayers(props, layers, Animated.View)]}
         </View>
     );
 }

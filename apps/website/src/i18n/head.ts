@@ -1,4 +1,5 @@
-import { LOCALES, LOCALE_META, SITE_ORIGIN, localeUrl, type Locale } from './locales';
+import { LOCALES, LOCALE_META, localeUrl, type Locale } from './locales';
+import { SITE_ORIGIN } from '../siteOrigin';
 import { messagesFor } from './messages/registry';
 
 /**

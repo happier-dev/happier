@@ -1,27 +1,38 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { randomBytes } from "node:crypto";
+import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 
 import type { Prisma } from "@prisma/client";
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type { ConnectedAccountDirectExportContractV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedServiceCredentialHealthV1Schema, type ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { StoredJsonContentEnvelopeSchema, isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialMetadataV4Schema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountConfigurationTargetV4, type QualifiedConnectedAccountCredentialMetadataV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountServiceRef, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { type QualifiedConnectedAccountConfigurationPatchV4, type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountConfigurationTargetV4, type QualifiedConnectedAccountCredentialMetadataV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountServiceRef, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
-import { acquireAccountCredentialSourceTeamAdmissionInTx } from '@/app/teams/teamChanges';
+import { readAccountScopedWritePolicyRejectionInTx, type AccountScopedWritePolicyChanged } from '../../../../encryption/accountScopedWritePolicy';
+import type { AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
+import { acquireAccountCredentialSourceTeamAdmissionInTx, type AccountCredentialSourceChange } from '@/app/teams/teamChanges';
 import { db } from "@/storage/db";
+import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
     decodeAccountContentFromAtRestStorage,
     encodeAccountContentForAtRestStorage,
 } from "../accountContentAtRestStorage";
 import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
+import { clearQualifiedUsageOwnershipRefusal } from "./usageOwnershipRefusal";
 import {
     createConnectedServiceCredentialRevision,
 } from "../credentials/credentialRevision";
@@ -61,16 +72,19 @@ import {
 import {
     settleQualifiedConnectedAccountCredentialMetadata,
 } from "./credentialMetadataSettlement";
-import { encodeQualifiedGroupStateForActiveAccount } from "./groupRepository";
+import { encodeQualifiedGroupActiveMemberData } from "./groupRepository";
 import {
     clearQualifiedConnectedAccountUsageForAccountInTx,
 } from "./usageRepository";
 
 export type QualifiedConnectedServiceCredentialMutationResult =
+    | AccountScopedWritePolicyChanged
     | Readonly<{
         status: "written";
         credentialRevision: string;
         configurationRevision: string | null;
+        /** Whether the source identity Team resolution reads changed beyond the credential revision. */
+        sourceChange: AccountCredentialSourceChange;
     }>
     | Readonly<{
         status: "superseded";
@@ -85,7 +99,10 @@ export type QualifiedConnectedServiceCredentialMutationResult =
     | Readonly<{ status: "provider_identity_mismatch" }>
     | Readonly<{ status: "authentication_mode_mismatch" }>
     | Readonly<{ status: "revision_required" }>
-    | Readonly<{ status: "storage_mode_mismatch" }>;
+    | Readonly<{ status: "storage_mode_mismatch" }>
+    /** The row's key is held by Saved Secret records; a write may not replace or inline beside them. */
+    | Readonly<{ status: "saved_secret_held" }>
+    | Readonly<{ status: "saved_secret_reference_invalid" }>;
 
 export type QualifiedConnectedAccountConfigurationMutationResult =
     | Readonly<{
@@ -118,7 +135,7 @@ export type QualifiedConnectedServiceCredentialHealthMutationResult =
             | "credential_revision_mismatch"
             | "configuration_revision_mismatch"
             | "concurrent_mutation";
-        credentialRevision: string;
+        credentialRevision: string | null;
         configurationRevision: string | null;
     }>
     | Readonly<{ status: "not_found" }>
@@ -180,6 +197,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
             runtimeStateRevision: true,
             activeProfileId: true,
             activeConnectedAccountId: true,
+            activeTeamCredentialMemberKey: true,
             stateJson: true,
             members: {
                 take: 1,
@@ -196,10 +214,15 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
         where: { accountId: params.accountId },
     });
 
+    await tx.connectedServiceAuthGroupMember.deleteMany({
+        where: { accountId: params.accountId, teamCredentialResourceId: { not: null } },
+    });
+
     let reconciledGroupCount = 0;
     for (const group of groups) {
         const structuralStateChanged =
             group.members.length > 0
+            || group.activeTeamCredentialMemberKey !== null
             || group.activeConnectedAccountId !== null
             || group.activeProfileId !== null;
         if (!structuralStateChanged) continue;
@@ -212,12 +235,12 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
                 runtimeStateRevision: group.runtimeStateRevision,
             },
             data: {
-                activeConnectedAccountId: null,
-                activeProfileId: null,
-                stateJson: encodeQualifiedGroupStateForActiveAccount({
+                ...encodeQualifiedGroupActiveMemberData({
                     currentStateJson: group.stateJson,
-                    previousActiveAccountId: group.activeConnectedAccountId,
-                    nextActiveAccountId: null,
+                    previous: group.activeTeamCredentialMemberKey !== null
+                        ? { memberKey: group.activeTeamCredentialMemberKey }
+                        : group.activeConnectedAccountId === null ? null : { connectedAccountId: group.activeConnectedAccountId },
+                    next: null,
                 }),
                 generation: { increment: 1 },
             },
@@ -284,6 +307,7 @@ type QualifiedConnectedAccountEncryptionModeReadResult =
     | Readonly<{
         status: "resolved";
         accountMode: "plain" | "e2ee";
+        accountScopedWriteV2At: Date | null;
     }>
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "storage_mode_mismatch" }>;
@@ -299,6 +323,7 @@ async function readEffectiveAccountEncryptionMode(
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            accountScopedWriteV2At: true,
         },
     });
     if (!account) return { status: "not_found" };
@@ -310,6 +335,7 @@ async function readEffectiveAccountEncryptionMode(
     return {
         status: "resolved",
         accountMode: currentness.currentness.encryptionMode,
+        accountScopedWriteV2At: account.accountScopedWriteV2At,
     };
 }
 
@@ -436,8 +462,14 @@ type QualifiedCredentialMutationCommonParams = Readonly<{
     authenticationModeId: string;
     content: StoredJsonContentEnvelope;
     metadata: QualifiedConnectedAccountCredentialMetadataV4;
-    directExportContract?: typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 | null;
+    directExportContract?: ConnectedAccountDirectExportContractV1 | null;
     contributionContractVersion?: string;
+    /** Saved Secret resources the sealed content references; omission on an update retains the stored set. */
+    savedSecretResourceIds?: readonly string[];
+    /** Internal provenance from the promotion transaction only. */
+    createdSavedSecretResourceIds?: readonly string[];
+    /** Input-only selected-reference proof; the Saved Secret owner admits it at this write. */
+    savedSecretRevisions?: readonly Readonly<{ resourceId: string; expectedRevision: number }>[];
     reconnect?: Readonly<{ allowProviderIdentityChange?: boolean }>;
     refreshLeaseOwnerId?: string;
     legacyIdentity?: Readonly<{ serviceId: string; profileId: string }>;
@@ -449,6 +481,7 @@ export type QualifiedCredentialCreateMutationParams =
     QualifiedCredentialMutationCommonParams & Readonly<{
         expectedCredentialRevision: null;
         expectedConfigurationRevision?: never;
+        expectedLegacyCiphertext?: never;
         initialConfiguration?: Readonly<{
             expectedConfigurationRevision: null;
             replacementContentEnvelope: StoredJsonContentEnvelope;
@@ -459,12 +492,21 @@ export type QualifiedCredentialUpdateMutationParams =
     QualifiedCredentialMutationCommonParams & Readonly<{
         expectedCredentialRevision: string;
         expectedConfigurationRevision: string | null;
+        expectedLegacyCiphertext?: never;
         initialConfiguration?: never;
     }>;
 
+type QualifiedCredentialResealMutationParams = QualifiedCredentialMutationCommonParams & Readonly<{
+    expectedCredentialRevision: null;
+    expectedConfigurationRevision: string | null;
+    expectedLegacyCiphertext: string;
+    initialConfiguration?: never;
+}>;
+
 export type QualifiedCredentialMutationParams =
     | QualifiedCredentialCreateMutationParams
-    | QualifiedCredentialUpdateMutationParams;
+    | QualifiedCredentialUpdateMutationParams
+    | QualifiedCredentialResealMutationParams;
 
 export type PreparedQualifiedConnectedServiceCredentialCreate = Readonly<{
     params: QualifiedCredentialCreateMutationParams;
@@ -553,14 +595,14 @@ export type QualifiedConnectedAccountSourceIdentity = Readonly<{
     credentialRevision: string;
     configurationRevision: string | null;
     authenticationModeId: string;
-    directExportContract:
-        | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
-        | null;
+    status: ReturnType<typeof resolveQualifiedConnectedAccountStoredMetadata>["status"];
+    directExportContract: ConnectedAccountDirectExportContractV1 | null;
+    directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
     contributionContractVersion: string | null;
 }>;
 
 function projectQualifiedConnectedAccountSourceIdentity(
-    current: NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>>,
+    current: Readonly<{ id: string; metadata: unknown; configurationRevision: string | null; authenticationModeId: string }>,
 ): QualifiedConnectedAccountSourceIdentity | null {
     const projection = resolveQualifiedConnectedAccountStoredMetadata({
         rowId: current.id,
@@ -573,7 +615,9 @@ function projectQualifiedConnectedAccountSourceIdentity(
         credentialRevision,
         configurationRevision: current.configurationRevision,
         authenticationModeId: current.authenticationModeId,
+        status: projection.status,
         directExportContract: projection.directExportContract,
+        ...(projection.directExportFailure ? { directExportFailure: projection.directExportFailure } : {}),
         contributionContractVersion: projection.contributionContractVersion,
     };
 }
@@ -707,6 +751,25 @@ export async function readQualifiedConnectedAccountSourceIdentityInTx(
     return projectQualifiedConnectedAccountSourceIdentity(current);
 }
 
+/**
+ * Saved Secret resources held by this Account's Connected Account credentials.
+ * The server-visible custody fact lets the resource owner refuse deleting a
+ * resource a credential still references, in either Account mode.
+ */
+export async function listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx(
+    tx: Tx,
+    accountId: string,
+): Promise<ReadonlySet<string>> {
+    const rows = await tx.serviceAccountToken.findMany({
+        where: { accountId },
+        select: { id: true, metadata: true },
+    });
+    return new Set(rows.flatMap(row => resolveQualifiedConnectedAccountStoredMetadata({
+        rowId: row.id,
+        metadata: row.metadata,
+    }).savedSecretResourceIds));
+}
+
 export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
     tx: Tx,
     params: Readonly<{
@@ -716,6 +779,8 @@ export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
 ): Promise<Readonly<{
     credentialRevision: string | null;
     configurationRevision: string | null;
+    /** Non-empty for a credential whose secrets are Saved Secret resources. */
+    savedSecretResourceIds: readonly string[];
 }> | null> {
     const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
     const current = await readCurrentByQualifiedRef(
@@ -739,6 +804,10 @@ export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
                 metadata: current.metadata,
             }),
         configurationRevision: current.configurationRevision,
+        savedSecretResourceIds: resolveQualifiedConnectedAccountStoredMetadata({
+            rowId: current.id,
+            metadata: current.metadata,
+        }).savedSecretResourceIds,
     };
 }
 
@@ -749,8 +818,9 @@ function prepareQualifiedConnectedAccountCredentialCreate(params: Readonly<{
     accountMode: "plain" | "e2ee";
     content: StoredJsonContentEnvelope;
     metadata: QualifiedConnectedAccountCredentialMetadataV4;
-    directExportContract?: typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 | null;
+    directExportContract?: ConnectedAccountDirectExportContractV1 | null;
     contributionContractVersion?: string;
+    savedSecretResourceIds?: readonly string[];
     initialConfiguration?: Readonly<{
         replacementContentEnvelope: StoredJsonContentEnvelope;
     }>;
@@ -779,6 +849,9 @@ function prepareQualifiedConnectedAccountCredentialCreate(params: Readonly<{
             ...(params.contributionContractVersion
                 ? { contributionContractVersion: params.contributionContractVersion }
                 : {}),
+            ...(params.savedSecretResourceIds?.length
+                ? { savedSecretResourceIds: [...params.savedSecretResourceIds] }
+                : {}),
             values: params.metadata,
         },
         configurationRevision,
@@ -802,7 +875,8 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     accountEncryptionTransitionMode?: "plain" | "e2ee",
 ): Promise<QualifiedConnectedServiceCredentialMutationResult> {
     const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: params.accountId, intent: 'exclusive' });
-    if (params.expectedCredentialRevision === null) {
+    const resealingLegacy = params.expectedLegacyCiphertext !== undefined;
+    if (params.expectedCredentialRevision === null && !resealingLegacy) {
         if (params.expectedConfigurationRevision !== undefined) {
             throw new Error(
                 "A qualified Connected Account credential create cannot fence an existing configuration",
@@ -814,24 +888,19 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         );
     }
 
-    const account = await tx.account.findUnique({
-        where: { id: params.accountId },
-        select: {
-            publicKey: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
-    if (!account) return { status: "storage_mode_mismatch" };
-    const currentness =
-        deriveAccountEncryptionCurrentnessFromRow(account);
-    if (currentness.status === "inconsistent") {
-        return { status: "storage_mode_mismatch" };
+    if (params.savedSecretRevisions && !await validateSavedSecretResourceReferencesInTx(tx, {
+        accountId: params.accountId,
+        ownResourcesOnly: true,
+        references: params.savedSecretRevisions.map(capture => formatSharedSavedSecretRefV1(capture.resourceId)),
+        savedSecretRevisions: params.savedSecretRevisions,
+    })) return { status: 'saved_secret_reference_invalid' };
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, 'exclusive');
+    if (fence.status !== 'ready') return { status: 'storage_mode_mismatch' };
+    const accountMode = accountEncryptionTransitionMode ?? fence.account.currentness.encryptionMode;
+    if (resealingLegacy && (!pqcWriterActivationEnabled || accountEncryptionTransitionMode
+        || accountMode !== 'e2ee' || fence.account.accountScopedWriteV2At === null)) {
+        return { status: 'revision_required' };
     }
-    const accountMode =
-        accountEncryptionTransitionMode
-        ?? currentness.currentness.encryptionMode;
     if (!isEnvelopeModeCompatible(accountMode, params.content)
         || (
             params.initialConfiguration
@@ -843,15 +912,30 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         return { status: "storage_mode_mismatch" };
     }
 
+    if (!accountEncryptionTransitionMode && params.content.t === 'encrypted') {
+        const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, params.accountId, fence, {
+            kind: 'connected_service_credential', ciphertext: params.content.c,
+        });
+        if (rejection) return rejection;
+    }
+
     const current = await readCurrentByQualifiedRef(tx, params.accountId, params.ref);
-    const currentCredentialRevision = current
-        ? resolveQualifiedConnectedAccountCredentialRevision({
-            rowId: current.id,
-            metadata: current.metadata,
-        })
+    const currentProjection = current
+        ? resolveQualifiedConnectedAccountStoredMetadata({ rowId: current.id, metadata: current.metadata })
         : null;
+    const currentCredentialRevision = currentProjection?.credentialRevision ?? null;
     const currentConfigurationRevision = current?.configurationRevision ?? null;
-    if (current && currentCredentialRevision === null) {
+    if (resealingLegacy) {
+        const previous = current && (currentProjection?.format === 'legacy_v2' || currentProjection?.format === 'legacy_v3')
+            ? decodeQualifiedConnectedServiceCredentialRowContent({
+                accountId: params.accountId, ref: params.ref, row: current, isV4: false,
+            })
+            : null;
+        if (previous?.t !== 'encrypted' || previous.c !== params.expectedLegacyCiphertext) {
+            return { status: 'superseded', reason: 'credential_revision_mismatch',
+                credentialRevision: currentCredentialRevision, configurationRevision: currentConfigurationRevision };
+        }
+    } else if (current && currentCredentialRevision === null) {
         return { status: "revision_required" };
     }
     if (
@@ -867,6 +951,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             status: "written",
             credentialRevision: preparedCreate.credentialRevision,
             configurationRevision: preparedCreate.configurationRevision,
+            sourceChange: "source",
         };
     }
     if (params.expectedCredentialRevision !== currentCredentialRevision) {
@@ -877,7 +962,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             configurationRevision: currentConfigurationRevision,
         };
     }
-    if (params.expectedCredentialRevision !== null
+    if ((params.expectedCredentialRevision !== null || resealingLegacy)
         && params.expectedConfigurationRevision !== currentConfigurationRevision) {
         return {
             status: "superseded",
@@ -904,25 +989,30 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             };
         }
     }
-    const currentProjection = current
-        ? resolveQualifiedConnectedAccountStoredMetadata({
-            rowId: current.id,
-            metadata: current.metadata,
-        })
-        : null;
+    // One record per key (F2): once a credential's key is held by Saved Secret
+    // records, no writer (Action edit, daemon reconnect, promotion) may swap or
+    // drop that set; the new key rotates the held record. Omitting the set
+    // (re-seal, Account-mode migration) keeps it.
+    const heldSavedSecretResourceIds = currentProjection?.savedSecretResourceIds ?? [];
+    if (heldSavedSecretResourceIds.length > 0 && params.savedSecretResourceIds !== undefined
+        && (params.savedSecretResourceIds.length !== heldSavedSecretResourceIds.length
+            || params.savedSecretResourceIds.some(id => !heldSavedSecretResourceIds.includes(id)))) {
+        return { status: "saved_secret_held" };
+    }
     const metadataSettlement =
         settleQualifiedConnectedAccountCredentialMetadata({
             current: currentProjection?.presentation,
-            incoming: params.metadata,
+            incoming: resealingLegacy && currentProjection ? currentProjection.presentation : params.metadata,
             allowProviderIdentityChange:
                 params.reconnect?.allowProviderIdentityChange === true,
+            preserveAuthenticationProvenance: params.refreshLeaseOwnerId !== undefined,
         });
     if (metadataSettlement.status === "provider_identity_mismatch") {
         return metadataSettlement;
     }
 
     const effectivePreparedCreate = !current
-        && params.expectedCredentialRevision === null
+        && params.expectedCredentialRevision === null && !resealingLegacy
         ? preparedCreate ?? prepareQualifiedConnectedAccountCredentialCreate({
             accountId: params.accountId,
             ref: params.ref,
@@ -935,6 +1025,9 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
                 : {}),
             ...(params.contributionContractVersion
                 ? { contributionContractVersion: params.contributionContractVersion }
+                : {}),
+            ...(params.savedSecretResourceIds
+                ? { savedSecretResourceIds: params.savedSecretResourceIds }
                 : {}),
             ...(params.initialConfiguration
                 ? { initialConfiguration: params.initialConfiguration }
@@ -954,22 +1047,31 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         ?? (authenticationModeUnchanged
             ? currentProjection?.contributionContractVersion ?? null
             : null);
-    const metadata: QualifiedConnectedServiceCredentialStoredMetadataV4 =
-        effectivePreparedCreate?.metadata ?? {
+    const retainedSavedSecretResourceIds = params.savedSecretResourceIds
+        ?? (authenticationModeUnchanged ? currentProjection?.savedSecretResourceIds ?? [] : []);
+    const createdSavedSecretResourceIds = params.createdSavedSecretResourceIds
+        ?? currentProjection?.createdSavedSecretResourceIds?.filter(id => retainedSavedSecretResourceIds.includes(id));
+    const metadata: QualifiedConnectedServiceCredentialStoredMetadataV4 = {
+        ...(effectivePreparedCreate?.metadata ?? {
             v: 4,
             storage: "stored_envelope_v1",
             values: metadataSettlement.metadata,
             credentialRevision,
-            ...(retainedDirectExportContract === CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
+            ...(retainedDirectExportContract !== null
                 ? { directExportContract: retainedDirectExportContract }
                 : {}),
             ...(retainedContributionContractVersion
                 ? { contributionContractVersion: retainedContributionContractVersion }
                 : {}),
+            ...(retainedSavedSecretResourceIds.length
+                ? { savedSecretResourceIds: [...retainedSavedSecretResourceIds] }
+                : {}),
             ...(currentProjection?.health
                 ? { health: currentProjection.health }
                 : {}),
-        };
+        }),
+        ...(createdSavedSecretResourceIds?.length ? { createdSavedSecretResourceIds: [...createdSavedSecretResourceIds] } : {}),
+    };
     const identity = createServiceAccountTokenIdentityFields({
         ref: params.ref,
         authenticationModeId: params.authenticationModeId,
@@ -1011,6 +1113,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             status: "written",
             credentialRevision,
             configurationRevision,
+            sourceChange: "source",
         };
     }
 
@@ -1045,8 +1148,10 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     const nextIdentity = metadataSettlement.metadata.providerIdentity;
     if ((previousIdentity?.accountId ?? null) !== (nextIdentity?.accountId ?? null)
         || (previousIdentity?.organizationId ?? null) !== (nextIdentity?.organizationId ?? null)) {
-        await tx.connectedServiceUsageSource.deleteMany({
-            where: { accountId: params.accountId, credentialId: current.id },
+        await clearProviderUsageSourceForIdentityChange(tx, {
+            accountId: params.accountId,
+            qualifiedIdentityDigest: identity.qualifiedIdentityDigest,
+            credentialId: current.id,
         });
     }
     await recheckAdmission();
@@ -1054,7 +1159,27 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         status: "written",
         credentialRevision,
         configurationRevision: currentConfigurationRevision,
+        sourceChange: isQualifiedConnectedAccountCredentialRotation({ current, metadata }) ? "credential_rotation" : "source",
     };
+}
+
+/**
+ * A rotation changes the credential and its revision but nothing else of the
+ * source identity Team resolution reads (lifetime, status, export contract and
+ * failure, configuration and authentication mode), e.g. a healthy token refresh.
+ */
+function isQualifiedConnectedAccountCredentialRotation(input: Readonly<{
+    current: NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>>;
+    metadata: QualifiedConnectedServiceCredentialStoredMetadataV4;
+}>): boolean {
+    const withoutRevision = (identity: QualifiedConnectedAccountSourceIdentity | null) => {
+        if (identity === null) return null;
+        const { credentialRevision: _revision, ...rest } = identity;
+        return rest;
+    };
+    const previous = withoutRevision(projectQualifiedConnectedAccountSourceIdentity(input.current));
+    const next = withoutRevision(projectQualifiedConnectedAccountSourceIdentity({ ...input.current, metadata: input.metadata }));
+    return previous !== null && next !== null && sameStrictJsonValue(previous, next);
 }
 
 export async function mutateQualifiedConnectedServiceCredentialInTx(
@@ -1117,6 +1242,10 @@ function canonicalizeQualifiedCredentialMutation(
         ...(params.contributionContractVersion
             ? { contributionContractVersion: params.contributionContractVersion }
             : {}),
+        ...(params.savedSecretResourceIds
+            ? { savedSecretResourceIds: [...params.savedSecretResourceIds] }
+            : {}),
+        ...(params.savedSecretRevisions ? { savedSecretRevisions: params.savedSecretRevisions } : {}),
         ...(params.refreshLeaseOwnerId
             ? { refreshLeaseOwnerId: params.refreshLeaseOwnerId }
             : {}),
@@ -1128,6 +1257,13 @@ function canonicalizeQualifiedCredentialMutation(
             ? { legacyExpiresAt: params.legacyExpiresAt }
             : {}),
     };
+    if (params.expectedLegacyCiphertext !== undefined) {
+        return {
+            ...canonicalBase, expectedCredentialRevision: null,
+            expectedConfigurationRevision: params.expectedConfigurationRevision,
+            expectedLegacyCiphertext: params.expectedLegacyCiphertext,
+        };
+    }
     return params.expectedCredentialRevision === null
         ? {
             ...canonicalBase,
@@ -1175,7 +1311,7 @@ export async function prepareQualifiedConnectedServiceCredentialCreate(
         return { status: "authentication_mode_mismatch" };
     }
     const canonicalParams = canonicalizeQualifiedCredentialMutation(params);
-    if (canonicalParams.expectedCredentialRevision !== null) {
+    if (canonicalParams.expectedCredentialRevision !== null || canonicalParams.expectedLegacyCiphertext !== undefined) {
         throw new Error(
             "Qualified Connected Account create preparation requires null credential CAS",
         );
@@ -1227,6 +1363,9 @@ export async function prepareQualifiedConnectedServiceCredentialCreate(
                     : {}),
                 ...(canonicalParams.contributionContractVersion
                     ? { contributionContractVersion: canonicalParams.contributionContractVersion }
+                    : {}),
+                ...(canonicalParams.savedSecretResourceIds
+                    ? { savedSecretResourceIds: canonicalParams.savedSecretResourceIds }
                     : {}),
                 ...(canonicalParams.initialConfiguration
                     ? {
@@ -1299,6 +1438,7 @@ export async function settlePreparedQualifiedConnectedServiceCredentialCreate(
                 credentialRevision: prepared.write.credentialRevision,
                 configurationRevision:
                     prepared.write.configurationRevision,
+                sourceChange: "source",
             };
         }
         return supersededPreparedCreateResult({ current });
@@ -1319,7 +1459,7 @@ export async function mutateQualifiedConnectedServiceCredential(
     ) {
         return { status: "authentication_mode_mismatch" };
     }
-    if (params.expectedCredentialRevision === null) {
+    if (params.expectedCredentialRevision === null && params.expectedLegacyCiphertext === undefined) {
         const preparation =
             await prepareQualifiedConnectedServiceCredentialCreate(params);
         if (preparation.status === "storage_mode_mismatch") {
@@ -1347,6 +1487,7 @@ export async function mutateQualifiedConnectedServiceCredential(
                 accountId: canonicalParams.accountId,
                 service: canonicalParams.ref.service,
                 reason: 'credential-replace',
+                sourceChange: result.sourceChange,
             });
         }
         return result;
@@ -1430,12 +1571,24 @@ export async function readQualifiedConnectedAccountConfiguration(params: Readonl
     });
 }
 
+async function clearProviderUsageSourceForIdentityChange(tx: Tx, input: Readonly<{
+    accountId: string;
+    credentialId: string;
+    qualifiedIdentityDigest: string;
+}>): Promise<void> {
+    await tx.connectedServiceUsageSource.deleteMany({
+        where: { accountId: input.accountId, credentialId: input.credentialId },
+    });
+    await clearQualifiedUsageOwnershipRefusal(tx, input);
+}
+
 export type QualifiedConnectedAccountConfigurationMutationParams = Readonly<{
     accountId: string;
     target: QualifiedConnectedAccountConfigurationTargetV4;
     expectedCredentialRevision: string;
     expectedConfigurationRevision: string | null;
     replacementContentEnvelope: StoredJsonContentEnvelope;
+    scopeChange?: QualifiedConnectedAccountConfigurationPatchV4['scopeChange'];
 }>;
 
 export async function mutateQualifiedConnectedAccountConfigurationInTx(
@@ -1523,6 +1676,30 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         };
     }
 
+    const scopeChange = params.scopeChange;
+    let updatedMetadata: QualifiedConnectedServiceCredentialStoredMetadataV4 | undefined;
+    let organizationChanged = false;
+    if (scopeChange) {
+        if (!row.metadata || typeof row.metadata !== 'object' || !('v' in row.metadata) || row.metadata.v !== 4) {
+            return { status: "revision_required" };
+        }
+        const stored = parseQualifiedConnectedServiceCredentialStoredMetadataV4(row.metadata);
+        const values = stored.values;
+        const { selectedScopeId, organizationId, displayName } = scopeChange;
+        organizationChanged = organizationId !== undefined && organizationId !== (values.providerIdentity?.organizationId ?? null);
+        updatedMetadata = {
+            ...stored,
+            values: {
+                ...values,
+                ...(displayName ? { displayName } : {}),
+                ...(organizationId !== undefined ? { providerIdentity: { ...values.providerIdentity, organizationId } } : {}),
+                scopeSelection: {
+                    selectedScopeId,
+                    scopes: values.scopeSelection?.scopes ?? [],
+                },
+            },
+        };
+    }
     const configurationRevision = createConfigurationRevision();
     const write = await tx.serviceAccountToken.updateMany({
         where: {
@@ -1533,6 +1710,7 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         data: {
             updatedAt: nextUpdatedAt(row.updatedAt),
             configurationRevision,
+            ...(updatedMetadata ? { metadata: updatedMetadata } : {}),
             configurationContent: encodeEnvelopeForStorage({
                 accountId: params.accountId,
                 ref: params.target.ref,
@@ -1563,6 +1741,13 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
             credentialRevision: latestCredentialRevision,
             configurationRevision: latest.configurationRevision,
         };
+    }
+    if (organizationChanged) {
+        await clearProviderUsageSourceForIdentityChange(tx, {
+            accountId: params.accountId,
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(params.target.ref),
+            credentialId: row.id,
+        });
     }
     await recheckAdmission();
     return {
@@ -1604,7 +1789,7 @@ export async function mutateQualifiedConnectedAccountConfiguration(
 
 type QualifiedConnectedAccountListStorage = Pick<
     Tx,
-    "serviceAccountToken"
+    "$queryRaw"
 >;
 
 function qualifiedConnectedAccountMigrationKey(
@@ -1624,7 +1809,7 @@ function legacyConnectedAccountMigrationKey(
 }
 
 export async function isQualifiedConnectedAccountMigrationInventoryCompleteInTx(
-    tx: QualifiedConnectedAccountListStorage,
+    tx: Pick<Tx, "serviceAccountToken">,
     params: Readonly<{
         accountId: string;
         legacyCredentials: readonly Readonly<{
@@ -1722,33 +1907,96 @@ export async function isQualifiedConnectedAccountMigrationInventoryCompleteInTx(
     return rows.length === expectedRowCount;
 }
 
+type QualifiedConnectedAccountListRow = Pick<
+    Prisma.ServiceAccountTokenGetPayload<{}>,
+    "id" | "servicePluginId" | "serviceLocalId" | "qualifiedServiceDigest"
+    | "connectedAccountId" | "qualifiedIdentityDigest" | "authenticationModeId"
+    | "configurationRevision"
+> & {
+    metadata: unknown;
+    configurationContentPresent: number | bigint;
+    // SQLite raw DateTime columns are milliseconds; the other clients return Date.
+    expiresAt: Date | number | bigint | null;
+    lastUsedAt: Date | number | bigint | null;
+};
+
+function qualifiedConnectedAccountListTimestamp(value: QualifiedConnectedAccountListRow["expiresAt"]): number | null {
+    return value === null ? null : value instanceof Date ? value.getTime() : Number(value);
+}
+
+type QualifiedConnectedAccountListSelection = Readonly<{ accountId: string }> & (
+    | Readonly<{ service: QualifiedConnectedAccountServiceRef; services?: never; refs?: never }>
+    | Readonly<{ services: readonly QualifiedConnectedAccountServiceRef[]; service?: never; refs?: never }>
+    | Readonly<{ refs: readonly QualifiedConnectedAccountRef[]; service?: never; services?: never }>
+);
+
 async function listQualifiedConnectedAccountEntriesByFilterInTx(
     tx: QualifiedConnectedAccountListStorage,
     params: Readonly<{
         accountId: string;
         service?: QualifiedConnectedAccountServiceRef;
+        services?: readonly QualifiedConnectedAccountServiceRef[];
+        refs?: readonly QualifiedConnectedAccountRef[];
     }>,
 ): Promise<Array<Readonly<{
     profile: QualifiedConnectedAccountProfileV4;
     incarnation: string;
+    health: ConnectedServiceCredentialHealthV1 | null;
+    legacyCredentialKind: "oauth" | "token" | null;
+    publishLegacyCredentialRevision: boolean;
     directExportSupport: "supported" | "unsupported";
+    directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
-    const service = params.service
-        ? QualifiedConnectedAccountServiceRefSchema.parse(params.service)
+    const refsByDigest = params.refs === undefined ? null : new Map(params.refs.map(ref => {
+        const canonicalRef = QualifiedConnectedAccountRefSchema.parse(ref);
+        return [createQualifiedConnectedAccountIdentityDigest(canonicalRef), canonicalRef];
+    }));
+    if (refsByDigest?.size === 0) return [];
+    const services = params.services !== undefined
+        ? params.services.map(service => QualifiedConnectedAccountServiceRefSchema.parse(service))
+        : params.service
+            ? [QualifiedConnectedAccountServiceRefSchema.parse(params.service)]
         : null;
-    const qualifiedServiceDigest = service
-        ? createQualifiedConnectedAccountServiceDigest(service)
+    const servicesByDigest = services
+        ? new Map(services.map(service => [createQualifiedConnectedAccountServiceDigest(service), service]))
         : null;
-    const selectedRows = await tx.serviceAccountToken.findMany({
-        where: {
-            accountId: params.accountId,
-            ...(qualifiedServiceDigest ? { qualifiedServiceDigest } : {}),
-        },
-        orderBy: [
-            { connectedAccountId: "asc" },
-            { id: "asc" },
-        ],
-    });
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const quote = provider === "mysql" ? "`" : '"';
+    // Identifiers below are fixed schema names; account/service values remain bound.
+    const identifier = (name: string) => prismaRuntime.raw(`${quote}${name}${quote}`);
+    const sql = prismaRuntime.sql;
+    const serviceFilter = servicesByDigest === null
+        ? prismaRuntime.empty
+        : servicesByDigest.size === 0
+            ? sql`AND 1 = 0`
+            : sql`AND ${identifier("qualified_service_digest")} IN (${prismaRuntime.join([...servicesByDigest.keys()])})`;
+    // Prisma select cannot project byte-column presence. Keep the sidecar check
+    // in this same statement snapshot without transferring either content body.
+    const selectedRows: QualifiedConnectedAccountListRow[] = [];
+    const identityChunks = refsByDigest === null ? [null]
+        : portableQueryChunks({ values: [...refsByDigest.keys()], bindingsPerValue: 1, fixedBindings: 1 });
+    for (const identities of identityChunks) {
+        const identityFilter = identities === null ? prismaRuntime.empty
+            : sql`AND ${identifier('qualified_identity_digest')} IN (${prismaRuntime.join([...identities])})`;
+        const chunkRows = await tx.$queryRaw<QualifiedConnectedAccountListRow[]>(sql`
+        SELECT ${identifier("id")},
+            ${identifier("service_plugin_id")} AS ${identifier("servicePluginId")},
+            ${identifier("service_local_id")} AS ${identifier("serviceLocalId")},
+            ${identifier("qualified_service_digest")} AS ${identifier("qualifiedServiceDigest")},
+            ${identifier("connected_account_id")} AS ${identifier("connectedAccountId")},
+            ${identifier("qualified_identity_digest")} AS ${identifier("qualifiedIdentityDigest")},
+            ${identifier("authentication_mode_id")} AS ${identifier("authenticationModeId")},
+            ${identifier("configuration_revision")} AS ${identifier("configurationRevision")},
+            CASE WHEN ${identifier("configuration_content")} IS NULL THEN 0 ELSE 1 END AS ${identifier("configurationContentPresent")},
+            ${identifier("metadata")}, ${identifier("expiresAt")}, ${identifier("lastUsedAt")}
+        FROM ${identifier("ServiceAccountToken")}
+        WHERE ${identifier("accountId")} = ${params.accountId}
+            ${serviceFilter}
+            ${identityFilter}
+        ORDER BY ${identifier("connected_account_id")} ASC, ${identifier("id")} ASC
+        `);
+        for (const row of chunkRows) selectedRows.push(row);
+    }
     const rows = selectedRows.filter((row) => {
         const canonicalValues = [
             row.servicePluginId,
@@ -1761,7 +2009,7 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
         const presentCount = canonicalValues.filter(
             (value) => typeof value === "string" && value.length > 0,
         ).length;
-        if (presentCount === 0 && service === null) return false;
+        if (presentCount === 0 && servicesByDigest === null) return false;
         if (presentCount !== canonicalValues.length) {
             throw new Error(
                 "Qualified Connected Account canonical identity is incomplete",
@@ -1771,11 +2019,17 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
     });
     return rows.map((row) => {
         const ref = parseStoredQualifiedConnectedAccountRef(row);
+        const selectedRef = refsByDigest?.get(row.qualifiedIdentityDigest ?? '');
+        if (refsByDigest !== null && (!selectedRef || !sameQualifiedConnectedAccountRef(ref, selectedRef))) {
+            throw new Error('Qualified Connected Account selected identity digest mismatch');
+        }
         const rowService = ref.service;
+        const service = servicesByDigest?.get(row.qualifiedServiceDigest ?? "");
         if (
-            service
+            servicesByDigest !== null
             && (
-                row.servicePluginId !== service.pluginId
+                !service
+                || row.servicePluginId !== service.pluginId
                 || row.serviceLocalId !== service.localId
             )
         ) {
@@ -1785,16 +2039,16 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
         }
         if (
             (row.configurationRevision === null)
-            !== (row.configurationContent === null)
+            !== (Number(row.configurationContentPresent) === 0)
         ) {
             throw new Error(
                 "Qualified Connected Account configuration sidecar is incomplete",
             );
         }
-        const metadata = resolveQualifiedConnectedAccountStoredMetadata({
-            rowId: row.id,
-            metadata: row.metadata,
-        });
+        const storedMetadata: unknown = provider === "sqlite" && typeof row.metadata === "string"
+            ? JSON.parse(row.metadata)
+            : row.metadata;
+        const metadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.id, metadata: storedMetadata });
         const legacyMode =
             classifyQualifiedConnectedAccountLegacyAuthenticationMode({
                 service: rowService,
@@ -1802,6 +2056,12 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
             });
         return {
             incarnation: row.id,
+            health: metadata.health,
+            legacyCredentialKind: legacyMode?.credentialKind ?? metadata.kind ?? null,
+            publishLegacyCredentialRevision: metadata.revisionSemantics === "revisioned"
+                && (metadata.format === "v4" || (storedMetadata !== null && typeof storedMetadata === "object"
+                    && "credentialRevision" in storedMetadata && typeof storedMetadata.credentialRevision === "string")),
+            ...(metadata.directExportFailure ? { directExportFailure: metadata.directExportFailure } : {}),
             directExportSupport: metadata.directExportContract === null
                 || metadata.contributionContractVersion === null
                 ? "unsupported"
@@ -1811,6 +2071,16 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
                 status: legacyMode?.support === "unsupported"
                     ? "needs_reauth"
                     : metadata.status,
+                ...(legacyMode?.support !== "unsupported" && metadata.status === "needs_reauth"
+                    && metadata.health?.lastRefreshFailureKind !== undefined
+                    ? { statusReason: metadata.health.lastRefreshFailureKind }
+                    : {}),
+                ...(metadata.health?.lastRefreshFailureAt !== undefined
+                    ? { lastRefreshFailureAt: metadata.health.lastRefreshFailureAt }
+                    : {}),
+                ...(metadata.health?.providerHttpStatus !== undefined
+                    ? { providerHttpStatus: metadata.health.providerHttpStatus }
+                    : {}),
                 authenticationModeId:
                     projectQualifiedConnectedAccountPublicAuthenticationModeId({
                         service: rowService,
@@ -1820,9 +2090,15 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
                 credentialRevision: metadata.credentialRevision,
                 configurationReady: row.configurationRevision !== null,
                 configurationRevision: row.configurationRevision,
-                kind: metadata.kind,
-                expiresAt: row.expiresAt?.getTime() ?? null,
-                lastUsedAt: row.lastUsedAt?.getTime() ?? null,
+                kind: metadata.kind ?? legacyMode?.credentialKind ?? null,
+                expiresAt: qualifiedConnectedAccountListTimestamp(row.expiresAt),
+                lastUsedAt: qualifiedConnectedAccountListTimestamp(row.lastUsedAt),
+                ...(metadata.health?.lastRefreshSuccessAt !== undefined
+                    ? { lastRefreshSuccessAt: metadata.health.lastRefreshSuccessAt }
+                    : {}),
+                ...(metadata.savedSecretResourceIds.length
+                    ? { savedSecretResourceIds: [...metadata.savedSecretResourceIds] }
+                    : {}),
                 ...metadata.presentation,
             }),
         };
@@ -1834,6 +2110,8 @@ async function listQualifiedConnectedAccountsByFilterInTx(
     params: Readonly<{
         accountId: string;
         service?: QualifiedConnectedAccountServiceRef;
+        services?: readonly QualifiedConnectedAccountServiceRef[];
+        refs?: readonly QualifiedConnectedAccountRef[];
     }>,
 ): Promise<QualifiedConnectedAccountProfileV4[]> {
     return (await listQualifiedConnectedAccountEntriesByFilterInTx(tx, params))
@@ -1854,32 +2132,34 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
     credentialIncarnation: string;
     label: string;
     directExportSupport: "supported" | "unsupported";
+    directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
     const entries = await listQualifiedConnectedAccountEntriesByFilterInTx(
         tx,
         params,
     );
-    return entries.flatMap(({ profile, incarnation, directExportSupport }) => {
-        const label = profile.displayName?.trim()
-            || profile.providerIdentity?.email?.trim()
-            || null;
-        return label
-            ? [{
-                ref: profile.ref,
-                credentialIncarnation: incarnation,
-                label,
-                directExportSupport,
-            }]
-            : [];
+    return entries.map(({ profile, incarnation, directExportSupport, directExportFailure }) => {
+        const serviceTitle = humanizeConnectedServiceIdentity(profile.ref.service.localId);
+        const label = resolveConnectedAccountPrimaryNameV1({
+            serviceTitle,
+            displayName: profile.displayName,
+            email: profile.providerIdentity?.email,
+            providerAccountId: profile.providerIdentity?.accountId,
+            accountId: profile.ref.accountId,
+        }).name ?? serviceTitle;
+        return {
+            ref: profile.ref,
+            credentialIncarnation: incarnation,
+            label,
+            directExportSupport,
+            ...(directExportFailure ? { directExportFailure } : {}),
+        };
     });
 }
 
 export async function listQualifiedConnectedAccountsInTx(
     tx: QualifiedConnectedAccountListStorage,
-    params: Readonly<{
-        accountId: string;
-        service: QualifiedConnectedAccountServiceRef;
-    }>,
+    params: QualifiedConnectedAccountListSelection,
 ): Promise<QualifiedConnectedAccountProfileV4[]> {
     return await listQualifiedConnectedAccountsByFilterInTx(tx, params);
 }
@@ -1891,6 +2171,36 @@ export async function listAllQualifiedConnectedAccountsInTx(
     return await listQualifiedConnectedAccountsByFilterInTx(tx, params);
 }
 
+/** Identify which requested services already have a credential owned by this Account. */
+export async function listPresentQualifiedConnectedAccountServices(params: Readonly<{
+    accountId: string;
+    services: readonly QualifiedConnectedAccountServiceRef[];
+}>): Promise<QualifiedConnectedAccountServiceRef[]> {
+    const servicesByDigest = new Map<string, QualifiedConnectedAccountServiceRef>();
+    for (const service of params.services) {
+        const parsed = QualifiedConnectedAccountServiceRefSchema.safeParse(service);
+        if (parsed.success) servicesByDigest.set(createQualifiedConnectedAccountServiceDigest(parsed.data), parsed.data);
+    }
+    const chunks = portableQueryChunks({ values: [...servicesByDigest.keys()], bindingsPerValue: 1, fixedBindings: 1 });
+    if (chunks.length === 0) return [];
+
+    return await inReadSnapshot(async tx => {
+        const present: QualifiedConnectedAccountServiceRef[] = [];
+        for (const chunk of chunks) {
+            // The Account/service index answers existence without loading any credential profiles.
+            const rows = await tx.serviceAccountToken.groupBy({
+                by: ['qualifiedServiceDigest'],
+                where: { accountId: params.accountId, qualifiedServiceDigest: { in: [...chunk] } },
+            });
+            for (const { qualifiedServiceDigest } of rows) {
+                const service = servicesByDigest.get(qualifiedServiceDigest);
+                if (service) present.push(service);
+            }
+        }
+        return present;
+    }, { singleStatementRead: chunks.length === 1 });
+}
+
 export async function listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
     tx: QualifiedConnectedAccountListStorage,
     params: Readonly<{ accountId: string }>,
@@ -1900,74 +2210,14 @@ export async function listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
     legacyCredentialKind: "oauth" | "token" | null;
     publishLegacyCredentialRevision: boolean;
 }>>> {
-    const accounts =
-        await listAllQualifiedConnectedAccountsInTx(tx, params);
-    const rows = await tx.serviceAccountToken.findMany({
-        where: { accountId: params.accountId },
-        select: {
-            id: true,
-            qualifiedIdentityDigest: true,
-            authenticationModeId: true,
-            metadata: true,
-        },
-    });
-    const storedByIdentityDigest = new Map(
-        rows.map((row) => [
-            row.qualifiedIdentityDigest,
-            {
-                authenticationModeId: row.authenticationModeId,
-                metadata: row.metadata,
-                projection:
-                    resolveQualifiedConnectedAccountStoredMetadata({
-                        rowId: row.id,
-                        metadata: row.metadata,
-                    }),
-            },
-        ]),
-    );
-    return accounts.map((account) => {
-        const stored = storedByIdentityDigest.get(
-            createQualifiedConnectedAccountIdentityDigest(
-                account.ref,
-            ),
-        );
-        if (!stored) {
-            throw new Error(
-                "Qualified Connected Account legacy projection row disappeared",
-            );
-        }
-        const explicitLegacyRevision =
-            stored.metadata !== null
-            && typeof stored.metadata === "object"
-            && "credentialRevision" in stored.metadata
-            && typeof stored.metadata.credentialRevision === "string";
-        const legacyMode =
-            classifyQualifiedConnectedAccountLegacyAuthenticationMode({
-                service: account.ref.service,
-                authenticationModeId: stored.authenticationModeId,
-            });
-        return {
-            account,
-            health: stored.projection.health,
-            legacyCredentialKind:
-                legacyMode?.credentialKind
-                ?? stored.projection.kind
-                ?? null,
-            publishLegacyCredentialRevision:
-                stored.projection.revisionSemantics === "revisioned"
-                && (
-                    stored.projection.format === "v4"
-                    || explicitLegacyRevision
-                ),
-        };
-    });
+    const entries = await listQualifiedConnectedAccountEntriesByFilterInTx(tx, params);
+    return entries.map(({ profile: account, health, legacyCredentialKind, publishLegacyCredentialRevision }) => ({
+        account, health, legacyCredentialKind, publishLegacyCredentialRevision,
+    }));
 }
 
 export async function listQualifiedConnectedAccounts(
-    params: Readonly<{
-        accountId: string;
-        service: QualifiedConnectedAccountServiceRef;
-    }>,
+    params: QualifiedConnectedAccountListSelection,
 ): Promise<QualifiedConnectedAccountProfileV4[]> {
     // This projection reads one credential-row SELECT, then maps synchronously.
     // Its statement snapshot already keeps identities and revisions coherent;
@@ -1978,6 +2228,8 @@ export async function listQualifiedConnectedAccounts(
 function withQualifiedCredentialHealthForStoredFormat(params: Readonly<{
     metadata: unknown;
     health: ConnectedServiceCredentialHealthV1;
+    exportProjection?: ConnectedAccountDirectExportProjectionV1;
+    assignedCredentialRevision?: string;
 }>): Prisma.InputJsonValue | null {
     if (
         params.metadata
@@ -1990,17 +2242,20 @@ function withQualifiedCredentialHealthForStoredFormat(params: Readonly<{
                 params.metadata,
             ),
             params.health,
+            params.exportProjection,
         ) as unknown as Prisma.InputJsonValue;
     }
     if (isConnectedServiceCredentialMetadataV2(params.metadata)) {
         return withCredentialHealth(
-            normalizeConnectedServiceCredentialMetadataV2(params.metadata),
+            { ...normalizeConnectedServiceCredentialMetadataV2(params.metadata),
+                ...(params.assignedCredentialRevision ? { credentialRevision: params.assignedCredentialRevision } : {}) },
             params.health,
         );
     }
     if (isConnectedServiceCredentialMetadataV3(params.metadata)) {
         return withCredentialHealth(
-            normalizeConnectedServiceCredentialMetadataV3(params.metadata),
+            { ...normalizeConnectedServiceCredentialMetadataV3(params.metadata),
+                ...(params.assignedCredentialRevision ? { credentialRevision: params.assignedCredentialRevision } : {}) },
             params.health,
         );
     }
@@ -2008,22 +2263,29 @@ function withQualifiedCredentialHealthForStoredFormat(params: Readonly<{
 }
 
 type QualifiedCredentialHealthMutationParams = Readonly<{
+    exportProjection?: ConnectedAccountDirectExportProjectionV1;
     accountId: string;
     ref: QualifiedConnectedAccountRef;
     health: ConnectedServiceCredentialHealthV1;
-    expectedCredentialRevision: string;
     expectedConfigurationRevision: string | null;
-}>;
+}> & (
+    Readonly<{ expectedCredentialRevision: string; expectedLegacyCiphertext?: never }>
+    | Readonly<{ expectedCredentialRevision: null; expectedLegacyCiphertext: string; exportProjection?: never }>
+);
 
 /** Admission and equality are shared by the read acknowledgement and fenced write. */
 async function readQualifiedCredentialHealthMutationInTx(
     tx: Tx,
     canonical: QualifiedCredentialHealthMutationParams,
+    phase: "observe" | "admit",
 ): Promise<QualifiedConnectedServiceCredentialHealthMutationResult | Readonly<{
     status: "change_required";
     current: NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>>;
     metadata: Prisma.InputJsonValue;
     credentialRevision: string;
+    previousHealth: ConnectedServiceCredentialHealthV1 | null | undefined;
+    exportProjectionChanged: boolean;
+    assignedCredentialRevision: string | undefined;
 }>> {
     const accountModeResult =
         await readEffectiveAccountEncryptionMode(
@@ -2043,86 +2305,132 @@ async function readQualifiedCredentialHealthMutationInTx(
         rowId: current.id,
         metadata: current.metadata,
     });
-    if (projection.revisionSemantics === "legacy_unfenced") {
+    if (projection.revisionSemantics === "legacy_unfenced" && canonical.expectedCredentialRevision !== null) {
         return { status: "revision_required" };
     }
-    const content =
-        decodeQualifiedConnectedServiceCredentialRowContent({
-            accountId: canonical.accountId,
-            ref: canonical.ref,
-            row: current,
-            isV4: projection.format === "v4",
-        });
-    if (!content) return { status: "unsupported_format" };
-    if (!isEnvelopeModeCompatible(
-        accountModeResult.accountMode,
-        content,
-    )) {
-        return { status: "storage_mode_mismatch" };
+    const assigningRevision = canonical.expectedCredentialRevision === null
+        && projection.revisionSemantics === "legacy_unfenced";
+    if (assigningRevision && ((!pqcWriterActivationEnabled || (projection.format !== "legacy_v2" && projection.format !== "legacy_v3"))
+        || accountModeResult.accountMode !== "e2ee" || !accountModeResult.accountScopedWriteV2At
+        || canonical.health.status !== "needs_reauth" || !canonical.health.reconnectRequired)) {
+        return { status: "revision_required" };
     }
-    const configuration =
-        decodeQualifiedConnectedAccountConfigurationRowContent({
-            accountId: canonical.accountId,
-            ref: canonical.ref,
-            row: current,
-        });
-    if (
-        configuration
-        && !isEnvelopeModeCompatible(
-            accountModeResult.accountMode,
-            configuration.configurationContent,
-        )
-    ) {
-        return { status: "storage_mode_mismatch" };
-    }
-    if (
-        canonical.expectedCredentialRevision
-            !== projection.credentialRevision
-    ) {
-        return {
-            status: "superseded",
-            reason: "credential_revision_mismatch",
-            credentialRevision: projection.credentialRevision,
-            configurationRevision: current.configurationRevision,
-        };
-    }
-    if (
-        canonical.expectedConfigurationRevision
-            !== current.configurationRevision
-    ) {
-        return {
-            status: "superseded",
-            reason: "configuration_revision_mismatch",
-            credentialRevision: projection.credentialRevision,
-            configurationRevision: current.configurationRevision,
-        };
-    }
+    const assignedCredentialRevision = assigningRevision ? createConnectedServiceCredentialRevision() : undefined;
+    const credentialRevision = projection.credentialRevision ?? assignedCredentialRevision;
     const metadata = withQualifiedCredentialHealthForStoredFormat({
         metadata: current.metadata,
         health: canonical.health,
+        exportProjection: canonical.exportProjection,
+        assignedCredentialRevision,
     });
+    const unchanged = metadata !== null && sameStrictJsonValue(metadata, current.metadata);
+    // A changed observation only requests fenced admission. Validate its stored
+    // envelopes there once; equal acknowledgements and refusals still validate
+    // this read snapshot, and legacy CAS still needs its ciphertext comparison.
+    if (phase === "admit" || assigningRevision || unchanged || metadata === null
+        || canonical.expectedCredentialRevision !== projection.credentialRevision
+        || canonical.expectedConfigurationRevision !== current.configurationRevision) {
+        const content =
+            decodeQualifiedConnectedServiceCredentialRowContent({
+                accountId: canonical.accountId,
+                ref: canonical.ref,
+                row: current,
+                isV4: projection.format === "v4",
+            });
+        if (!content) return { status: "unsupported_format" };
+        if (!isEnvelopeModeCompatible(
+            accountModeResult.accountMode,
+            content,
+        )) {
+            return { status: "storage_mode_mismatch" };
+        }
+        const configuration =
+            decodeQualifiedConnectedAccountConfigurationRowContent({
+                accountId: canonical.accountId,
+                ref: canonical.ref,
+                row: current,
+            });
+        if (
+            configuration
+            && !isEnvelopeModeCompatible(
+                accountModeResult.accountMode,
+                configuration.configurationContent,
+            )
+        ) {
+            return { status: "storage_mode_mismatch" };
+        }
+        if (
+            canonical.expectedCredentialRevision
+                !== projection.credentialRevision
+            || (assigningRevision && (content.t !== "encrypted" || content.c !== canonical.expectedLegacyCiphertext))
+        ) {
+            return {
+                status: "superseded",
+                reason: "credential_revision_mismatch",
+                credentialRevision: projection.credentialRevision,
+                configurationRevision: current.configurationRevision,
+            };
+        }
+        if (
+            canonical.expectedConfigurationRevision
+                !== current.configurationRevision
+        ) {
+            return {
+                status: "superseded",
+                reason: "configuration_revision_mismatch",
+                credentialRevision: projection.credentialRevision,
+                configurationRevision: current.configurationRevision,
+            };
+        }
+    }
+    if (!credentialRevision) return { status: "revision_required" };
     if (!metadata) return { status: "unsupported_format" };
-    if (sameStrictJsonValue(metadata, current.metadata)) {
+    if (unchanged) {
         return {
             status: "written",
-            credentialRevision: projection.credentialRevision,
+            credentialRevision,
             configurationRevision: current.configurationRevision,
         };
     }
-    return { status: "change_required", current, metadata, credentialRevision: projection.credentialRevision };
+    return { status: "change_required", current, metadata, credentialRevision, assignedCredentialRevision,
+        previousHealth: projection.health,
+        exportProjectionChanged: canonical.exportProjection !== undefined
+            && (projection.directExportContract !== canonical.exportProjection.directExportContract
+                || projection.contributionContractVersion !== canonical.exportProjection.contributionContractVersion
+                || !sameStrictJsonValue(projection.directExportFailure ?? null, canonical.exportProjection.directExportFailure ?? null)) };
+}
+
+const CREDENTIAL_HEALTH_CLOCK_FIELDS = new Set<keyof ConnectedServiceCredentialHealthV1>([
+    'lastRefreshAttemptAt', 'lastRefreshSuccessAt', 'lastRefreshFailureAt', 'lastRuntimeAuthFailureAt',
+]);
+
+function isSamePresentedCredentialHealth(
+    previous: ConnectedServiceCredentialHealthV1 | null | undefined,
+    next: ConnectedServiceCredentialHealthV1,
+): boolean {
+    if (!previous) return false;
+    const keys = new Set([...Object.keys(previous), ...Object.keys(next)] as (keyof ConnectedServiceCredentialHealthV1)[]);
+    for (const key of keys) {
+        if (CREDENTIAL_HEALTH_CLOCK_FIELDS.has(key)) continue;
+        if (previous[key] !== next[key]) return false;
+    }
+    return true;
 }
 
 export async function mutateQualifiedConnectedServiceCredentialHealth(
     params: QualifiedCredentialHealthMutationParams,
 ): Promise<QualifiedConnectedServiceCredentialHealthMutationResult> {
-    const canonical = {
-        ...params,
+    const basis = {
         ref: QualifiedConnectedAccountRefSchema.parse(params.ref),
         health: ConnectedServiceCredentialHealthV1Schema.parse(params.health),
     };
+    const canonical: QualifiedCredentialHealthMutationParams = params.expectedCredentialRevision === null
+        ? { ...params, ...basis }
+        : { ...params, ...basis, exportProjection: params.exportProjection
+            && ConnectedAccountDirectExportProjectionV1Schema.parse(params.exportProjection) };
     // An equal committed observation publishes no cursor. It can acknowledge
     // that coherent snapshot without joining unrelated Account writers.
-    const observed = await inReadSnapshot(tx => readQualifiedCredentialHealthMutationInTx(tx, canonical), {
+    const observed = await inReadSnapshot(tx => readQualifiedCredentialHealthMutationInTx(tx, canonical, "observe"), {
         transactionClass: "connected-account-credential-health-read",
     });
     if (observed.status !== "change_required") return observed;
@@ -2130,7 +2438,7 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
         const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: canonical.accountId, intent: 'content' });
         // A real publication still admits mode, credential/configuration CAS
         // and equality after the Account fence; the earlier read grants nothing.
-        const admitted = await readQualifiedCredentialHealthMutationInTx(tx, canonical);
+        const admitted = await readQualifiedCredentialHealthMutationInTx(tx, canonical, "admit");
         if (admitted.status !== "change_required") return admitted;
         const { current, metadata } = admitted;
         const write = await tx.serviceAccountToken.updateMany({
@@ -2157,7 +2465,7 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
                     rowId: latest.id,
                     metadata: latest.metadata,
                 });
-            if (latestProjection.revisionSemantics === "legacy_unfenced") {
+            if (latestProjection.revisionSemantics === "legacy_unfenced" && canonical.expectedCredentialRevision !== null) {
                 return { status: "revision_required" };
             }
             return {
@@ -2168,12 +2476,17 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
             };
         }
         await recheckAdmission();
-        await recordConnectedServiceAccountProfileChange({
-            tx,
-            accountId: canonical.accountId,
-            service: canonical.ref.service,
-            reason: 'credential-health',
-        });
+        // Refresh clocks alone stay quiet; presented health and export support changes
+        // wake the existing Account and Team source consumers.
+        if (admitted.assignedCredentialRevision || admitted.exportProjectionChanged
+            || !isSamePresentedCredentialHealth(admitted.previousHealth, canonical.health)) {
+            await recordConnectedServiceAccountProfileChange({
+                tx,
+                accountId: canonical.accountId,
+                service: canonical.ref.service,
+                reason: 'credential-health',
+            });
+        }
         return {
             status: "written",
             credentialRevision: admitted.credentialRevision,
@@ -2187,6 +2500,8 @@ type QualifiedConnectedServiceCredentialSnapshotBase = Readonly<{
     configurationRevision: string | null;
     content: StoredJsonContentEnvelope;
     metadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'];
+    createdSavedSecretResourceIds?: string[];
+    exportProjection?: ConnectedAccountDirectExportProjectionV1;
     health?: ConnectedServiceCredentialHealthV1;
 }>;
 
@@ -2280,11 +2595,50 @@ function decodeQualifiedConnectedServiceCredentialRowContent(params: Readonly<{
     }
 }
 
+/** Validate the current selected inventory through the same metadata and envelope readers as a credential GET. */
+export async function verifySelectedCredentialResealRevisionsInTx(
+    tx: Tx,
+    accountId: string,
+    fence: ReadyAccountEncryptionTransitionFence,
+    credentials: AccountScopedResealCompletionRequest['credentials'],
+): Promise<boolean> {
+    fence.assertOwner(tx, accountId);
+    const revisions = new Map(credentials.map(({ ref, revision }) => [qualifiedConnectedAccountMigrationKey(ref), revision]));
+    if (revisions.size !== credentials.length) return false;
+
+    const rows = await tx.serviceAccountToken.findMany({
+        where: { accountId },
+        select: {
+            id: true, token: true, metadata: true, vendor: true, profileId: true,
+            servicePluginId: true, serviceLocalId: true, qualifiedServiceDigest: true,
+            connectedAccountId: true, qualifiedIdentityDigest: true,
+        },
+    });
+    for (const row of rows) {
+        const ref = parseStoredQualifiedConnectedAccountRef(row);
+        const metadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.id, metadata: row.metadata });
+        const content = decodeQualifiedConnectedServiceCredentialRowContent({
+            accountId, ref, row, isV4: metadata.format === 'v4',
+        });
+        if (!content) return false;
+        if (content.t === 'plain') continue;
+        if (metadata.credentialRevision === null
+            || metadata.credentialRevision !== revisions.get(qualifiedConnectedAccountMigrationKey(ref))) return false;
+        const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, {
+            kind: 'connected_service_credential', ciphertext: content.c,
+        });
+        if (rejection) return false;
+    }
+    return true;
+}
+
 async function readQualifiedConnectedServiceCredentialInTx(
     tx: Tx,
     params: Readonly<{
         accountId: string;
         ref: QualifiedConnectedAccountRef;
+        /** Released readers cannot resolve Saved Secret references. */
+        legacyReader?: true;
     }>,
 ): Promise<QualifiedConnectedServiceCredentialLegacyReadResult> {
     const accountModeResult =
@@ -2314,6 +2668,11 @@ async function readQualifiedConnectedServiceCredentialInTx(
             rowId: row.id,
             metadata: row.metadata,
         });
+    // Convert on edit: a credential converted to Saved Secret custody gives a
+    // released reader its typed unsupported-format refusal, never partial bytes.
+    if (params.legacyReader && projection.savedSecretResourceIds.length > 0) {
+        return { status: "unsupported_format" };
+    }
     const isV4 = projection.format === "v4";
     const content = decodeQualifiedConnectedServiceCredentialRowContent({
         accountId: params.accountId,
@@ -2331,6 +2690,14 @@ async function readQualifiedConnectedServiceCredentialInTx(
         content,
         expiresAt: row.expiresAt?.getTime() ?? null,
         metadata: projection.presentation,
+        ...(!params.legacyReader && projection.createdSavedSecretResourceIds ? {
+            createdSavedSecretResourceIds: [...projection.createdSavedSecretResourceIds],
+        } : {}),
+        ...(!params.legacyReader && projection.contributionContractVersion !== null ? {
+            exportProjection: { directExportContract: projection.directExportContract,
+                ...(projection.directExportFailure ? { directExportFailure: projection.directExportFailure } : {}),
+                contributionContractVersion: projection.contributionContractVersion },
+        } : {}),
         ...(projection.health ? { health: projection.health } : {}),
     };
     const revision =
@@ -2449,6 +2816,7 @@ export async function readQualifiedConnectedServiceCredentialForLegacyProjection
         await readQualifiedConnectedServiceCredentialInTx(tx, {
             accountId: params.accountId,
             ref,
+            legacyReader: true,
         }));
 }
 
@@ -2485,6 +2853,8 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
                 configurationRevision: credential.configurationRevision,
                 content: credential.content,
                 metadata: credential.metadata,
+                ...(credential.createdSavedSecretResourceIds ? { createdSavedSecretResourceIds: credential.createdSavedSecretResourceIds } : {}),
+                ...(credential.exportProjection ? { exportProjection: credential.exportProjection } : {}),
                 ...(credential.health ? { health: credential.health } : {}),
             },
         }
@@ -2497,6 +2867,7 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
                 configurationRevision: credential.configurationRevision,
                 content: credential.content,
                 metadata: credential.metadata,
+                ...(credential.exportProjection ? { exportProjection: credential.exportProjection } : {}),
                 ...(credential.health ? { health: credential.health } : {}),
             },
         };
@@ -2619,7 +2990,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                             members: {
                                 where: {
                                     enabled: true,
-                                    credentialId: { not: current.id },
+                                    OR: [{ credentialId: { not: current.id } }, { teamCredentialResourceId: { not: null } }],
                                 },
                                 orderBy: [
                                     { priority: "asc" },
@@ -2628,6 +2999,8 @@ export async function deleteQualifiedConnectedServiceCredential(
                                 ],
                                 take: 1,
                                 select: {
+                                    id: true,
+                                    teamCredentialResourceId: true,
                                     credential: {
                                         select: {
                                             connectedAccountId: true,
@@ -2742,7 +3115,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                     {
                         vendor: string | null;
                         activeConnectedAccountId: string | null;
-                        fallback: string | null;
+                        fallback: { connectedAccountId: string } | { memberKey: string } | null;
                         generation: number;
                         runtimeStateRevision: number;
                         stateJson: string | null;
@@ -2750,13 +3123,14 @@ export async function deleteQualifiedConnectedServiceCredential(
                 >();
                 for (const membership of memberships) {
                     if (groups.has(membership.groupDbId)) continue;
+                    const successor = membership.group.members[0];
                     groups.set(membership.groupDbId, {
                         vendor: membership.group.vendor,
                         activeConnectedAccountId:
                             membership.group.activeConnectedAccountId,
-                        fallback:
-                            membership.group.members[0]?.credential
-                                .connectedAccountId ?? null,
+                        fallback: successor?.teamCredentialResourceId
+                            ? { memberKey: successor.id }
+                            : successor?.credential ? { connectedAccountId: successor.credential.connectedAccountId } : null,
                         generation: membership.group.generation,
                         runtimeStateRevision:
                             membership.group.runtimeStateRevision,
@@ -2777,19 +3151,13 @@ export async function deleteQualifiedConnectedServiceCredential(
                             data: {
                                 generation: { increment: 1 },
                                 ...(wasActive
-                                    ? {
-                                        activeConnectedAccountId:
-                                            group.fallback,
-                                        stateJson: encodeQualifiedGroupStateForActiveAccount({
-                                            currentStateJson: group.stateJson,
-                                            previousActiveAccountId: group.activeConnectedAccountId,
-                                            nextActiveAccountId: group.fallback,
-                                        }),
-                                        activeProfileId:
-                                            group.vendor === null
-                                                ? null
-                                                : group.fallback,
-                                    }
+                                    ? encodeQualifiedGroupActiveMemberData({
+                                        currentStateJson: group.stateJson,
+                                        previous: { connectedAccountId: ref.accountId },
+                                        next: group.fallback,
+                                        legacyProfileId: group.vendor !== null && group.fallback && "connectedAccountId" in group.fallback
+                                            ? group.fallback.connectedAccountId : null,
+                                    })
                                     : {}),
                             },
                         });

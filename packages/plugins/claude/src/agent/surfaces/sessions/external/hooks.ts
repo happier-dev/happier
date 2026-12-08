@@ -9,7 +9,10 @@ import type {
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import { resolveConfiguredClaudeConfigDir } from './source.js';
 
-export const CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION = '2.1.217' as const;
+// Oldest Claude release exercised by the External Session hook installation.
+export const CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION = '2.1.217' as const;
+const claudeReleaseVersionPattern = /^v?(?<release>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:\+[\w.-]+)?(?:\s+\(Claude Code\))?$/u;
+const releaseVersionOrder = new Intl.Collator('en', { numeric: true });
 export const CLAUDE_EXTERNAL_SESSION_HOOK_INSTALLATION_VARIANT_ID =
     'claude-session-lifecycle-v1' as const;
 /**
@@ -94,11 +97,6 @@ function readNonemptyString(value: unknown): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
-function readInstalledVersion(value: string): string {
-    return value.match(/(?:^|\D)(\d+\.\d+\.\d+)(?:\D|$)/u)?.[1]
-        ?? value.trim();
-}
-
 function sourceInput() {
     return { kind: 'claudeConfig' } as const;
 }
@@ -160,10 +158,8 @@ export const claudeExternalSessionHooksContribution =
         resolveInstallation(request) {
             const stopped = invocationFailure(request);
             if (stopped) return stopped;
-            if (
-                readInstalledVersion(request.installation.installedVersion)
-                !== CLAUDE_EXTERNAL_SESSION_HOOK_SUPPORTED_VERSION
-            ) {
+            const installedRelease = claudeReleaseVersionPattern.exec(request.installation.installedVersion.trim())?.groups?.release;
+            if (!installedRelease || releaseVersionOrder.compare(installedRelease, CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION) < 0) {
                 return ok({
                     kind: 'unsupported' as const,
                     reason: 'version_unsupported' as const,

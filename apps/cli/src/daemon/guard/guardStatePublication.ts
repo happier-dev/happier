@@ -1,3 +1,4 @@
+import { MACHINE_GUARD_KEEP_AWAKE_MODES_V1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import type { MachineGuardEpisodeV1, MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
 import { effectiveMachineMemoryPressureV1 } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
 import type { MachineResourceSummary } from '@/daemon/resources/machineResourceSummary';
@@ -36,7 +37,7 @@ export function createGuardStatePublication(input: Readonly<{
                 ? { status: 'unavailable', reason: 'no_pressure_signal' } : { status: 'available' };
         return { v: 1, capabilities: { memoryPressure, ceiling: input.ceilingCapability,
             keepAwake: keepAwake.unavailableReason
-                ? { modes: ['off'], unavailableReason: keepAwake.unavailableReason } : { modes: ['off', 'on', 'on_power'] },
+                ? { modes: ['off'], unavailableReason: keepAwake.unavailableReason } : { modes: [...MACHINE_GUARD_KEEP_AWAKE_MODES_V1] },
         }, keepAwakeHolding: keepAwake.holding,
         // The episode owner may retain private candidate/episode identities. Project only the public facts.
         ...(episode ? { episode: { state: episode.state, since: episode.since,

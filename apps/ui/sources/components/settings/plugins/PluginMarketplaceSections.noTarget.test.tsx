@@ -10,6 +10,9 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 
+// Collect the screen graph before the case timer starts, as the adjacent installed suite does.
+await import('./PluginMarketplaceSections');
+
 /**
  * With no machine chosen nothing has been read or searched: the page says what to do next instead
  * of an empty list or "No plugins matched this search".
@@ -91,7 +94,10 @@ describe('Plugins page without a chosen machine', () => {
         await screen.update(<DiscoverStatusSummary {...props} searchText={null} loading />);
         expect(screen.findByTestId('settings.plugins.marketplace.discover.status.summary')).not.toBeNull();
         await screen.update(<DiscoverStatusSummary {...props} searchText={null} error="read failed" />);
-        expect(screen.getTextContent()).toContain('settingsPlugins.discover.status.errorTitle');
+        // Finite read failures use the shared registry source notice, not the result summary.
+        expect(screen.findByTestId('settings.plugins.marketplace.discover.status.summary')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.discover.issue.index')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.surfaces.browseEmpty');
         await screen.update(<DiscoverStatusSummary {...props} searchText="" />);
         expect(screen.getTextContent()).toContain('settingsPlugins.surfaces.browseEmpty');
     });
@@ -110,7 +116,7 @@ describe('Plugins page without a chosen machine', () => {
         expect(onClearSearch).toHaveBeenCalledTimes(1);
     });
 
-    it('defers an empty Browse summary to the page cause but keeps retained result counts', async () => {
+    it('defers an empty Browse summary to the page cause and keeps returned results quiet', async () => {
         const { DiscoverStatusSummary } = await import('./PluginMarketplaceSections');
         const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
         const props = { loading: false, error: null, stale: false, entryCount: 0, sourceStatuses: [], diagnostics: [], nonInstallable: [], selectedSourceTitle: null, searchText: '' };
@@ -121,8 +127,9 @@ describe('Plugins page without a chosen machine', () => {
         );
         const screen = await renderScreen(view(0, true));
         expect(screen.findByTestId('settings.plugins.marketplace.discover.status.summary')).toBeNull();
+        // Returned results are their own statement (STORE-ACCEPT-1119 fix 3): no healthy count line.
         await screen.update(view(3, true));
-        expect(screen.findByTestId('settings.plugins.marketplace.discover.status.summary')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.discover.status.summary')).toBeNull();
         await screen.update(view(0, false));
         expect(screen.findByTestId('settings.plugins.marketplace.discover.status.summary')).not.toBeNull();
     });

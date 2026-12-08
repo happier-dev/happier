@@ -1,13 +1,21 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
     createSessionOwnerMetadataV1,
+    projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
     openSessionOwnerDisplayEnvelopeV1,
     openSessionSharedDisplayEnvelopeV1,
-    projectSessionSharedMetadataV1,
     SessionDisplayProjectionV1Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -99,6 +107,107 @@ function createEncryptionFixture() {
 }
 
 describe('createHostedSystemSessionEnsurer', () => {
+    it('seals current-only layout-1 owner metadata and display on the existing SELF birth request', async () => {
+        const credentials = createLegacyCredentials();
+        const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(13));
+        const material = { type: 'contentRoot' as const, contentRoot };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const routes: string[] = [];
+        const result = await createSessionCreateOrLoad({
+            credentials, accountMode: 'e2ee', encryption,
+            accountOwnerContent: { material, writePolicy: { accountScopedWriteV2At: 123 } },
+            selfBirthTarget: { machineId: 'target-machine', installationId: 'target-installation' },
+            tag: 'current-owner', metadata: { name: 'Rooted Session', path: '/private/birth' },
+            randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+            request: async (path, init) => {
+                routes.push(path);
+                const body = JSON.parse(String(init.body));
+                expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.ownerMetadata }))
+                    .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/private/birth' } } });
+                expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.displayProjectionV1.owner }))
+                    .toMatchObject({ ok: true });
+                return sessionResponse({
+                    id: 'known-by-home', metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+                    dataEncryptionKey: body.dataEncryptionKey, encryptionMode: 'e2ee', created: false,
+                });
+            },
+        });
+        expect(result).toMatchObject({ disposition: 'rejoined', session: { id: 'known-by-home' } });
+        expect(routes).toEqual(['/v1/sessions']);
+    });
+
+    it('sends a purpose-bound SELF envelope before the Home allocates a Session ID', async () => {
+        const credentials = createLegacyCredentials();
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const routes: string[] = [];
+        const result = await createSessionCreateOrLoad({
+            credentials, accountMode: 'e2ee', encryption,
+            selfBirthTarget: { machineId: 'target-machine', installationId: 'target-installation' },
+            tag: 'self-birth', metadata: { name: 'Rooted Session' }, randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+            request: async (path, init) => {
+                routes.push(path);
+                expect(new Headers(init.headers).get(SESSION_LAUNCH_HEADER_V1)).toBe(
+                    JSON.stringify({ machineId: 'target-machine', installationId: 'target-installation' }));
+                const body = JSON.parse(String(init.body));
+                expect(body).not.toHaveProperty('sessionId');
+                const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
+                expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+                const dataKey = await encryption.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: 'session' });
+                expect(dataKey).toBeInstanceOf(Uint8Array);
+                const codec = await encryption.openEncryption(dataKey);
+                const metadata = { name: 'Rooted Session' };
+                expect(await codec.decrypt([decodeBase64(body.sharedMetadata.ciphertext, 'base64')]))
+                    .toEqual([projectSessionSharedMetadataV1({ metadata, agentState: null })]);
+                return sessionResponse({ id: 'allocated-by-home', metadata: body.sharedMetadata.ciphertext,
+                    ownerMetadata: body.ownerMetadata, encryptionMode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+            },
+        });
+        expect(result).toMatchObject({ disposition: 'created', session: { id: 'allocated-by-home' } });
+        expect(routes).toEqual(['/v1/sessions']);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('publishes only timing from opened private birth metadata (%s)', async accountMode => {
+        let posted: Record<string, unknown> | undefined;
+        const credentials = accountMode === 'plain' ? { token: 'requester-token' } : createDataKeyCredentials();
+        const encryption = accountMode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : null;
+        await createSessionCreateOrLoad({
+            credentials, accountMode, encryption,
+            tag: 'timing-birth', metadata: { path: '/private-workspace', host: 'private-host',
+                forkV1: { v: 1, parentSessionId: 'private-parent', parentCutoffSeqInclusive: 7,
+                    strategy: 'private-strategy', requestId: 'private-request', createdAtMs: 123 } },
+            randomBytes: length => new Uint8Array(length).fill(4), assertCurrent: () => {},
+            // Home is the boundary; envelope and timing preparation remain real.
+            request: async (_path, init) => {
+                expect(new Headers(init.headers).has(SESSION_LAUNCH_HEADER_V1)).toBe(false);
+                const body = JSON.parse(String(init.body));
+                posted = body;
+                return sessionResponse({ id: 'timing-birth', metadata: body.sharedMetadata.ciphertext,
+                    ownerMetadata: body.ownerMetadata, encryptionMode: accountMode, dataEncryptionKey: body.dataEncryptionKey });
+            },
+        });
+        expect(posted?.usageTimingV1).toEqual({ v: 1,
+            metadata: { v: 1, minMs: 123, maxMs: 123 },
+            agentState: { v: 1, minMs: null, maxMs: null } });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('creates a template Session with the ordinary Account bearer (%s)', async accountMode => {
+        const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'browser-template-copy' });
+        let posted: Record<string, unknown> | undefined;
+        const result = await createSessionCreateOrLoad({
+            credentials: accountMode === 'plain' ? { token: 'requester-token' } : createDataKeyCredentials('requester-token'),
+            accountMode, encryption: accountMode === 'e2ee' ? createEncryptionFixture() : null,
+            tag, metadata: { name: 'My copy' }, randomBytes: length => new Uint8Array(length).fill(4), assertCurrent: () => {},
+            request: async (_path, init) => {
+                const body = JSON.parse(String(init.body));
+                posted = body;
+                expect(new Headers(init.headers).get('Authorization')).toBe('Bearer requester-token');
+                return sessionResponse({ id: 'committed-bot', metadata: body.sharedMetadata.ciphertext,
+                    ownerMetadata: body.ownerMetadata, encryptionMode: accountMode, dataEncryptionKey: body.dataEncryptionKey });
+            },
+        });
+        expect(posted).not.toHaveProperty('templateRequesterAuthorization');
+        expect(result).toMatchObject({ disposition: 'created', session: { id: 'committed-bot', encryptionMode: accountMode } });
+    });
     it('returns the server-selected row and refuses stale requester preparation', async () => {
         let current = true;
         const input = {
@@ -206,6 +315,9 @@ describe('createHostedSystemSessionEnsurer', () => {
                     owner: { t: 'plain', v: { v: 1, audience: 'owner', purpose: 'session_owner_display', display: { v: 1, hiddenSystemSession: true } } },
                 },
                 agentState: null,
+                usageTimingV1: { v: 1,
+                    metadata: { v: 1, minMs: null, maxMs: null },
+                    agentState: { v: 1, minMs: null, maxMs: null } },
                 dataEncryptionKey: null,
                 encryptionMode: 'plain',
             });
@@ -636,4 +748,44 @@ describe('createHostedSystemSessionEnsurer', () => {
         })).rejects.toThrow('Invalid Session create/load response');
         expect(hydrate).not.toHaveBeenCalled();
     });
+});
+
+
+it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee', recipientReady: false },
+    { accountMode: 'e2ee', recipientReady: true }] as const)('preserves selected access, organization and Team binding on atomic browser birth ($accountMode/$recipientReady)', async ({ accountMode, recipientReady }) => {
+    const credentials = accountMode === 'plain' ? { token: 'token' } : createDataKeyCredentials();
+    const encryption = accountMode === 'plain' ? null : await createEncryptionFromAuthCredentials(credentials);
+    const initialAccess = { grants: [{ subject: { kind: 'account' as const, accountId: 'recipient' }, accessLevel: 'view' as const, canApprovePermissions: false }] };
+    const organizationPlacement = { folderId: 'folder', tagIds: ['tag'] };
+    const recipient = tweetnacl.box.keyPair();
+    const signing = tweetnacl.sign.keyPair();
+    const calls: string[] = [];
+    let posted: unknown;
+    await createSessionCreateOrLoad({ credentials, accountMode, encryption, tag: 'selected-birth', metadata: { name: 'Bot' },
+        initialAccess, primaryTeamId: 'team', organizationPlacement, teamCredentialBindings: [], manager: { sessionId: 'lead' },
+        randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+        request: async (path, init) => {
+            calls.push(path);
+            if (path === '/v1/user/recipient') return Response.json({ user: { id: 'recipient', firstName: 'Recipient', lastName: null,
+                avatar: null, username: 'recipient', bio: null, badges: [], status: 'none',
+                publicKey: recipientReady ? [...signing.publicKey].map(value => value.toString(16).padStart(2, '0')).join('') : null,
+                contentPublicKey: recipientReady ? encodeBytes(recipient.publicKey) : null,
+                contentPublicKeySig: recipientReady ? encodeBytes(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
+                    contentPublicKey: recipient.publicKey })) : null,
+                recipientEnvelopeReadiness: recipientReady ? { status: 'available' } : { status: 'unavailable', reason: 'encryption_setup_required' } } });
+            const body = JSON.parse(String(init.body)); posted = body;
+            if (recipientReady) {
+                const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.initialAccess.grants[0].accountEnvelopeInput.encryptedDataKey, 'base64'),
+                    recipientSecretKeyOrSeed: recipient.secretKey });
+                expect(key).toEqual(await encryption!.decryptEncryptionKey(body.dataEncryptionKey));
+                const codec = await encryption!.openEncryption(key);
+                const [shared] = await codec.decrypt([decodeBase64(body.sharedMetadata.ciphertext, 'base64')]);
+                expect(shared).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team'] } });
+            }
+            return sessionResponse({ id: 'selected-bot', metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+                encryptionMode: accountMode, dataEncryptionKey: body.dataEncryptionKey });
+        },
+    });
+    expect(posted).toMatchObject({ initialAccess, primaryTeamId: 'team', organizationPlacement, teamCredentialBindings: [], manager: { sessionId: 'lead' } });
+    expect(calls).toEqual(accountMode === 'plain' ? ['/v1/sessions'] : ['/v1/user/recipient', '/v1/sessions']);
 });

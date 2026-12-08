@@ -1,12 +1,22 @@
-import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/attentionPolicyIngress';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { deriveSessionFollowOriginalOccurrenceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { guardStopWarningNotificationIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
-import { isUsageQuotaNotificationEnabled } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
-import { AccountNoticeArtifactHeaderV1Schema, AccountNoticeArtifactBodyV1Schema, ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import type { AttentionDeliveryDecision, AttentionDeliveryEventId, PluginNotificationChannelKindV1, AccountSettings } from '@happier-dev/protocol';
+import { DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, isUsageQuotaNotificationEnabled } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
+import { AccountNoticeArtifactHeaderV1Schema, AccountNoticeArtifactBodyV1Schema, ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+  ServiceHealthNoticeNotificationV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { createAccountArtifactStore, AccountNoticeWriteReceipt } from '@/api/artifacts/accountArtifactStore';
+import type { HealthCheckSourceConfigV1, HealthCheckAlertChannelV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { AttentionDeliveryDecision, AttentionDeliveryPolicyV1, PluginNotificationChannelKindV1, AccountSettings } from '@happier-dev/protocol';
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { isPushNotificationBundledSoundId, resolveExpoNotificationSoundName } from '@happier-dev/protocol/push/pushNotificationActions';
-import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
+import { resolveAttentionDeliveryPolicyDecision, resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
+import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -14,14 +24,14 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { PushNotificationClient, PushNotificationDeliveryOptions } from '@/api/pushNotifications';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { logger } from '@/ui/logger';
-import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
-  isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import { SavedSecretResolutionError, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import type { StablePluginNotificationsOwner } from '@/plugins/runtime/invocation/services/notifications';
+import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { buildActivityNotificationContent } from './buildActivityNotificationContent';
 import { createHostPluginNotificationChannels } from './pluginNotificationChannels';
-import { hydrateNotificationChannelCatalogForOperation } from '@/settings/notifications/hydrateNotificationChannelCatalog';
+import { NotificationChannelCatalogUnavailableError, prepareRuntimeNotificationCatalogRead, readRuntimeNotificationCatalog } from './runtimeNotificationCatalog';
+export { NotificationChannelCatalogUnavailableError } from './runtimeNotificationCatalog';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { resolveSessionActivityNotificationAdmission, type SessionNotificationContextReader } from './sessionActivityNotificationEligibility';
 import type { FollowEventV1, FollowPolicyV1, ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -55,6 +65,9 @@ function isTopicEnabled(channel: {
 }, event: ActivityNotificationEvent): boolean {
   const topic = event.topic;
   if (channel.enabled !== true) return false;
+  if (topic === 'service_health') return channel.topics.machines === true;
+  if (topic === 'plugin_notification') return event.type === 'approval' ? channel.topics.permissionRequest === true
+    : event.type === 'decision' || event.type === 'blocked' ? channel.topics.userActionRequest === true : channel.topics.ready === true;
   if (topic === 'follow_update') return event.follow.event.kind === 'needs_you'
     ? event.follow.event.type === 'approval' ? channel.topics.permissionRequest === true : channel.topics.userActionRequest === true
     : channel.topics.ready === true;
@@ -71,7 +84,24 @@ function isTopicEnabled(channel: {
   return false;
 }
 
-const recentDispatchesByKey = new Map<string, number>();
+const DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS = 60_000;
+const recentDispatchesByKey = new Map<string, Readonly<{ dispatchedAtMs: number; expiresAtMs: number }>>();
+let nextDedupeSweepAtMs = Number.NEGATIVE_INFINITY;
+
+function pruneExpiredDedupeRecords(nowMs: number): void {
+  if (nowMs < nextDedupeSweepAtMs) return;
+  // Sweep on dispatch at most once per default window. Records can settle out
+  // of order and use different windows, so insertion order cannot imply expiry.
+  nextDedupeSweepAtMs = nowMs + DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS;
+  const previousSize = recentDispatchesByKey.size;
+  for (const [key, record] of recentDispatchesByKey) {
+    if (record.expiresAtMs <= nowMs) recentDispatchesByKey.delete(key);
+  }
+  const evicted = previousSize - recentDispatchesByKey.size;
+  if (evicted > 0) {
+    logger.infoFile('[activityNotifications] Expired dedupe records', { evicted, retained: recentDispatchesByKey.size });
+  }
+}
 
 function notificationDedupeKey(event: ActivityNotificationEvent, accountId?: string): string | null {
   if (event.topic === 'resource_limit') return accountId
@@ -137,8 +167,8 @@ function isSuppressedDuplicate(input: Readonly<{
   if (input.dedupeWindowMs <= 0) return false;
   const key = notificationDedupeKey(input.event, input.accountId);
   if (!key) return false;
-  const lastDispatchedAtMs = recentDispatchesByKey.get(key);
-  return typeof lastDispatchedAtMs === 'number' && input.nowMs - lastDispatchedAtMs < input.dedupeWindowMs;
+  const lastDispatch = recentDispatchesByKey.get(key);
+  return lastDispatch !== undefined && input.nowMs - lastDispatch.dispatchedAtMs < input.dedupeWindowMs;
 }
 
 function recordDeliveredNotificationForDedupe(input: Readonly<{
@@ -150,12 +180,13 @@ function recordDeliveredNotificationForDedupe(input: Readonly<{
   if (input.dedupeWindowMs <= 0) return;
   const key = notificationDedupeKey(input.event, input.accountId);
   if (!key) return;
-  recentDispatchesByKey.set(key, input.nowMs);
+  recentDispatchesByKey.set(key, { dispatchedAtMs: input.nowMs, expiresAtMs: input.nowMs + input.dedupeWindowMs });
 }
 
 export function resolveActivityNotificationPolicyEvent(
   event: ActivityNotificationEvent,
-): AttentionDeliveryEventId {
+): string {
+  if (event.topic === 'plugin_notification') return event.eventId;
   if (event.topic === 'connected_service_credential_health') {
     return 'connected_service_account_switch';
   }
@@ -163,23 +194,26 @@ export function resolveActivityNotificationPolicyEvent(
   if (event.updateKind === 'completed' || event.updateKind === 'completed_with_failures') {
     return 'task_completed';
   }
-  if (event.updateKind === 'failed' || event.updateKind === 'outcome_uncertain') return 'task_failed';
+  if (event.updateKind === 'failed' || event.updateKind === 'outcome_uncertain') return ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1.failed;
   return 'user_action_request';
 }
 
 function resolveChannelDecision(params: Readonly<{
-  settings: AccountSettings;
+  policy: AttentionDeliveryPolicyV1;
   channel: PluginNotificationChannelKindV1;
   event: ActivityNotificationEvent;
   now: Date;
   follow?: ResolveFollowDeliveryV1Params;
 }>): AttentionDeliveryDecision {
   return resolveAttentionDeliveryPolicyDecision({
-    policy: params.settings.attentionDeliveryPolicyV1,
+    policy: params.policy,
     event: resolveActivityNotificationPolicyEvent(params.event),
     channel: params.channel,
     now: params.now,
     follow: params.follow,
+    // Saved health phases select outward delivery independently of the Inbox
+    // row's presentation type. Quiet hours and channel policy still apply.
+    ...(params.event.topic === 'plugin_notification' && params.event.type ? { inboxItemType: params.event.type } : {}),
   });
 }
 
@@ -193,10 +227,7 @@ function resolveExpoPushDeliveryOptions(decision: AttentionDeliveryDecision): Pu
   if (decision.sound.kind === 'system_default') {
     return { sound: 'default', priority: 'high' };
   }
-  if (decision.sound.kind === 'custom') {
-    return { sound: null, priority: 'high', androidSoundId: 'none' };
-  }
-  const soundId = decision.sound.id ?? 'default';
+  const soundId = resolveAttentionPushSoundId(decision);
   return {
     sound: resolveExpoNotificationSoundName(soundId) ?? null,
     priority: 'high',
@@ -204,73 +235,26 @@ function resolveExpoPushDeliveryOptions(decision: AttentionDeliveryDecision): Pu
   };
 }
 
-export class NotificationChannelCatalogUnavailableError extends Error {
-  readonly code = 'notification_channel_catalog_unavailable' as const;
-  constructor(readonly reason: string) {
-    super('Notification channel catalog is unavailable');
-    this.name = 'NotificationChannelCatalogUnavailableError';
-  }
-}
-
-async function readRuntimeNotificationCatalog(params: Readonly<{
-  settings: AccountSettings | null | undefined;
-  operationContext?: SavedSecretOperationContextV1;
-  notificationChannelCatalog?: NotificationChannelCatalogSnapshotV1;
-  savedSecretMaterializer?: SavedSecretMaterializerV1;
-  isCurrent?: () => boolean | Promise<boolean>;
-}>) {
-  const operation = params.operationContext;
-  if (operation) {
-    if (!await operation.isCurrent()) throw new NotificationChannelCatalogUnavailableError('scope-retired');
-    const existing = operation.readSnapshot()?.notificationChannelCatalog;
-    if (!existing || existing.status === 'loading') await hydrateNotificationChannelCatalogForOperation({ operationContext: operation });
-    const snapshot = operation.readSnapshot();
-    if (!snapshot || !await operation.isCurrent()) throw new NotificationChannelCatalogUnavailableError('scope-retired');
-    const catalog = snapshot.notificationChannelCatalog;
-    if (catalog?.status !== 'ready') throw new NotificationChannelCatalogUnavailableError(
-      catalog?.status === 'unavailable' ? catalog.reason : catalog?.status === 'partial' ? 'catalog-incomplete' : 'loading');
-    return { settings: snapshot.settings, channels: catalog.channels,
-      assertCurrent: async () => {
-        if (!await operation.isCurrent() || operation.readSnapshot() !== snapshot || params.isCurrent && !await params.isCurrent()) {
-          throw new NotificationChannelCatalogUnavailableError('scope-retired');
-        }
-      }, savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot,
-        { isCurrent: () => operation.readSnapshot() === snapshot }) };
-  }
-  const active = getActiveAccountSettingsSnapshot();
-  const captured = active?.settings === params.settings ? active : null;
-  const catalog = params.notificationChannelCatalog ?? captured?.notificationChannelCatalog ?? { status: 'loading' as const };
-  if (catalog.status !== 'ready') throw new NotificationChannelCatalogUnavailableError(
-    catalog.status === 'unavailable' ? catalog.reason : catalog.status === 'partial' ? 'catalog-incomplete' : 'loading');
-  const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-  const incumbent = !params.notificationChannelCatalog && captured?.scopeKey ? { scopeKey: captured.scopeKey, lifetimeToken } : null;
-  return { settings: params.settings, channels: catalog.channels, assertCurrent: async () => {
-    if (params.isCurrent && !await params.isCurrent()
-      || incumbent && !isActiveAccountSettingsSnapshotLifetimeCurrent(incumbent)) throw new NotificationChannelCatalogUnavailableError('scope-retired');
-  },
-    savedSecretMaterializer: params.savedSecretMaterializer ?? (!params.notificationChannelCatalog && captured
-      ? createSavedSecretMaterializerFromSnapshotV1(captured) : undefined) };
-}
-
 /** Discovery projects the same configured delivery set the Activity owner dispatches. */
 export async function listActivityNotificationChannels(params: Readonly<{
   settings: AccountSettings | null | undefined;
   operationContext?: SavedSecretOperationContextV1;
+  secretSources?: TargetSecretSourcesV1;
   notificationChannelCatalog?: NotificationChannelCatalogSnapshotV1;
   savedSecretMaterializer?: SavedSecretMaterializerV1;
   isCurrent?: () => boolean | Promise<boolean>;
   pluginNotifications?: Pick<StablePluginNotificationsOwner, 'availableHostChannels'> | null;
   pushTokenReader?: Pick<PushNotificationClient, 'fetchPushTokens'>;
-}>): Promise<readonly Readonly<{ value: string; label: string; disabled: boolean }>[]> {
+}>): Promise<readonly Readonly<{ value: string; label: string; disabled: boolean; destinationSetup?: PluginContributionRef }>[]> {
   const runtime = await readRuntimeNotificationCatalog(params);
-  const settings = accountSettingsParse(runtime.settings ?? {});
+  const policy = runtime.settings?.attentionDeliveryPolicyV1 ?? readAccountAttentionDeliveryPolicy(runtime.settings);
   const { channels, savedSecretMaterializer, assertCurrent } = runtime;
   await assertCurrent();
   const pluginNotifications = params.pluginNotifications === undefined
     ? createHostPluginNotificationChannels()
     : params.pluginNotifications;
   const configuredForNotifyMe = (kind: PluginNotificationChannelKindV1) => {
-    const decision = resolveChannelDecision({ settings, channel: kind,
+    const decision = resolveChannelDecision({ policy, channel: kind,
       event: { topic: 'notify_me', message: '' }, now: new Date() });
     // Quiet hours apply when the future occurrence delivers, not when its intent
     // is registered. Disabled channels/events remain unavailable in the catalog.
@@ -287,18 +271,113 @@ export async function listActivityNotificationChannels(params: Readonly<{
       disabled: !channel.enabled || (channel.kind === 'expo_push' ? !pushConfigured : !configuredForNotifyMe('webhook')
         || channel.signingSecretRef !== null && savedSecretMaterializer?.inspect(channel.signingSecretRef).status !== 'ready') })),
     ...pluginChannels
-      .map(({ value, label, kind }) => ({ value, label, disabled: !configuredForNotifyMe(kind) })),
+      .map(({ value, label, kind, destinationSetup }) => ({ value, label, disabled: !configuredForNotifyMe(kind),
+        ...(destinationSetup ? { destinationSetup } : {}) })),
   ];
 }
 
-export async function dispatchActivityNotificationAsync(params: Readonly<{
+function notificationFailureCause(error: unknown) {
+  const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+  const classification = classifyServerEndpointError(error);
+  return { errorClass: diagnostic.errorClass,
+    errorCode: error instanceof NotificationChannelCatalogUnavailableError || error instanceof SavedSecretResolutionError
+      ? error.code : (isPluginError(error) ? readActionErrorCodeV1(error) : diagnostic.errorCode) ?? classification.kind,
+    retryable: classification.retryable,
+    ...(classification.statusCode === undefined ? {} : { httpStatus: classification.statusCode }) };
+}
+
+function notificationOccurrenceDiagnostic(event: ActivityNotificationEvent) {
+  if (event.topic === 'follow_update' && 'sessionId' in event) {
+    return { occurrenceId: deriveSessionFollowOriginalOccurrenceKeyV1({ sourceSessionId: event.sessionId, ...event.follow }) ?? randomUUID(),
+      sourceSessionId: event.sessionId,
+      ...('sourceTurn' in event.follow && event.follow.sourceTurn ? { sourceTurnId: event.follow.sourceTurn.id }
+        : 'sourceMessage' in event.follow && event.follow.sourceMessage ? { sourceMessageSeq: event.follow.sourceMessage.seq }
+          : 'sourceRequests' in event.follow && event.follow.sourceRequests ? { agentStateVersion: event.follow.sourceRequests.agentStateVersion } : {}) };
+  }
+  if (event.topic === 'ready' && event.committedLocalId && event.committedSequence !== undefined) {
+    return { occurrenceId: deriveSessionFollowOriginalOccurrenceKeyV1({ sourceSessionId: event.sessionId,
+      sourceMessage: { localId: event.committedLocalId, seq: event.committedSequence } }),
+      sourceSessionId: event.sessionId, sourceMessageSeq: event.committedSequence };
+  }
+  if (event.topic === 'follow_update' && 'original' in event.follow && 'source' in event.follow.original) {
+    return { occurrenceId: deriveSessionFollowOriginalOccurrenceKeyV1(event.follow.original) ?? randomUUID() };
+  }
+  // A diagnostic invocation id only when the event has no scalar Follow original.
+  // Never derive it from, or log, notification bodies, authored localIds or endpoints.
+  return { occurrenceId: randomUUID(), ...('sessionId' in event && event.sessionId ? { sourceSessionId: event.sessionId } : {}) };
+}
+
+type NotificationChannelOutcome = Readonly<{
+  channelId: string;
+  kind: PluginNotificationChannelKindV1 | 'account_notice';
+  status: 'delivered' | 'failed';
+  cause?: Readonly<{ errorCode: string; retryable: boolean }>;
+}>;
+
+type DispatchOutcome = {
+  attemptedChannels: number;
+  deliveredChannels: number;
+  channels: NotificationChannelOutcome[];
+  pushSettlements: Promise<void>[];
+  markDelivered?: () => void;
+};
+
+/** One file-only info receipt per dispatch, including zero-attempt and failed preparation. */
+export async function dispatchActivityNotificationAsync(params: Parameters<typeof dispatchActivityNotification>[0]) {
+  const outcome: DispatchOutcome = {
+    attemptedChannels: 0, deliveredChannels: 0, channels: [], pushSettlements: [],
+  };
+  let cause: ReturnType<typeof notificationFailureCause> | undefined;
+  try {
+    await dispatchActivityNotification(params, outcome);
+  } catch (error) {
+    cause = notificationFailureCause(error);
+    throw error;
+  } finally {
+    if (outcome.pushSettlements.length > 0) await Promise.all(outcome.pushSettlements);
+    if (!cause && outcome.deliveredChannels > 0) outcome.markDelivered?.();
+    logger.infoFile('[activityNotifications] Dispatch outcome', { ...notificationOccurrenceDiagnostic(params.event),
+      topic: params.event.topic, attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels,
+      failedChannels: outcome.attemptedChannels - outcome.deliveredChannels, channels: outcome.channels,
+      ...(cause ? { cause } : {}) });
+  }
+  return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+}
+
+/** A diagnostic borrows the same policy decision and transport as real delivery. */
+export async function dispatchSavedHealthAlertTestAsync(params: Omit<Parameters<typeof dispatchActivityNotification>[0],
+  'event' | 'channels' | 'channelDestinations' | 'serviceHealthCommit' | 'onChannelSuppressed'> & Readonly<{
+    channel: HealthCheckAlertChannelV1;
+  }>): Promise<Readonly<{ status: 'sent' | 'paused' } | { status: 'unavailable'; reason: string }>> {
+  const { channel, ...runtime } = params;
+  let quietHours = false;
+  const result = await dispatchActivityNotificationAsync({ ...runtime,
+    channels: [channel.channelId], channelDestinations: [channel],
+    event: { topic: 'notify_me', title: 'Health alert test', message: 'Your saved health alert destination is working.' },
+    onChannelSuppressed: (_channelId, reason) => { if (reason === 'quiet_hours') quietHours = true; },
+  });
+  return result.deliveredChannels > 0 ? { status: 'sent' } : quietHours ? { status: 'paused' }
+    : { status: 'unavailable', reason: 'notification_delivery_unavailable' };
+}
+
+async function dispatchActivityNotification(params: Readonly<{
   settings: AccountSettings | null | undefined;
+  /** Stops preparation; an admitted occurrence retains its delivery settlement. */
+  signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
+  secretSources?: TargetSecretSourcesV1;
   notificationChannelCatalog?: NotificationChannelCatalogSnapshotV1;
   savedSecretMaterializer?: SavedSecretMaterializerV1;
-  isCurrent?: () => boolean | Promise<boolean>;
+  isCurrent?: (signal?: AbortSignal) => boolean | Promise<boolean>;
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   event: ActivityNotificationEvent;
+  /** Prepare channel content once it is eligible, or return null to suppress channel delivery. */
+  prepareEventContent?: () => Promise<ActivityNotificationEvent | null>;
+  /** Current local-controller native delivery only; external destinations need source opt-in. */
+  serviceHealthCommit?: Readonly<{
+    receipt: AccountNoticeWriteReceipt; machineId: string; controllerMachineId: string | null | undefined;
+    alerts?: HealthCheckSourceConfigV1['alerts'];
+  }>;
   expoPushSender?: ExpoPushActivityNotificationSender | null;
   liveActivityRemoteSender?: LiveActivityRemoteUpdateSender | null;
   nowMs?: () => number;
@@ -310,15 +389,43 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
   followEvent?: FollowEventV1;
   /** Only the admitted private evaluator supplies these; arbitrary Action policies are not an access grant. */
   admittedRulePolicies?: readonly FollowPolicyV1[];
+  settledFinished?: true;
   channels?: readonly string[];
+  channelDestinations?: readonly HealthCheckAlertChannelV1[];
+  /** The selected-channel policy owner reports suppression to explicit diagnostic callers. */
+  onChannelSuppressed?: (channelId: string, reason: AttentionDeliveryDecision['reason']) => void;
   pluginNotifications?: Pick<StablePluginNotificationsOwner, 'availableHostChannels' | 'sendHostNotification'> | null;
   usageNoticeArtifactStore?: Readonly<{ accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'create'> }>;
   /** Existing source-owned personal Follow CAS before outward delivery. Inbox rows stay derived. */
   acceptSourceFollowDelivery?: () => Promise<boolean>;
-}>): Promise<Readonly<{ attemptedChannels: number; deliveredChannels: number }>> {
+}>, outcome: DispatchOutcome): Promise<void> {
+  params.signal?.throwIfAborted();
+  const readRuntimeCatalog = prepareRuntimeNotificationCatalogRead(params);
+  const serviceHealth = params.event.topic === 'service_health';
+  if (serviceHealth) {
+    const admission = params.serviceHealthCommit;
+    const receipt = admission?.receipt;
+    const opening = receipt?.changed ? ServiceHealthNoticeNotificationV1Schema.safeParse(receipt.healthOpening) : null;
+    // No catalog hydration, credential materialization or delivery may precede
+    // a committed opening and fresh proof that this daemon is its controller.
+    if (!admission || !receipt?.changed || !receipt.revision || !opening?.success
+      || receipt.artifactId !== opening.data.data.artifactId || !isDeepStrictEqual(opening.data, params.event)
+      || !admission.controllerMachineId || admission.controllerMachineId !== admission.machineId
+      || !params.isCurrent || !await params.isCurrent(params.signal)) {
+      return;
+    }
+    params.signal?.throwIfAborted();
+    const alerts = admission.alerts;
+    const phase = opening.data.healthPhase ?? 'open';
+    if (alerts ? alerts.channels.length === 0 || !alerts.phases.includes(phase)
+      : phase !== 'open' || opening.data.type !== 'blocked') {
+      return;
+    }
+  }
   const admission = await resolveSessionActivityNotificationAdmission(params);
+  params.signal?.throwIfAborted();
   if (!admission.eligible) {
-    return { attemptedChannels: 0, deliveredChannels: 0 };
+    return;
   }
   const sourceSessionId = params.event.topic === 'ready' || params.event.topic === 'permission_request'
     || params.event.topic === 'user_action_request' || params.event.topic === 'follow_update' && 'sessionId' in params.event ? params.event.sessionId : null;
@@ -335,40 +442,64 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
     const source = original ? 'kind' in original ? { kind: 'discussion' as const, discussionId: original.discussion.discussionId }
       : original.source : null;
     if (scopes === null || isFollowDeliveryMutedV1(scopes, source ? { source,
-      ...(source.kind === 'execution_run' ? { senderSessionId: source.sessionId } : {}) }
+      ...(source.kind === 'execution_run' && 'sessionId' in source ? { senderSessionId: source.sessionId } : {}) }
       : { senderSessionId: sourceSessionId!, source: { kind: 'session', sessionId: sourceSessionId! } }))
-      return { attemptedChannels: 0, deliveredChannels: 0 };
+      return;
   }
   if (params.event.topic === 'connected_service_usage'
-    && !isUsageQuotaNotificationEnabled(accountSettingsParse(params.operationContext?.readSnapshot()?.settings
-      ?? params.settings ?? {}).usageQuotaNotificationsV1, params.event.kind)) {
-    return { attemptedChannels: 0, deliveredChannels: 0 };
+    && !isUsageQuotaNotificationEnabled((params.operationContext?.readSnapshot()?.settings
+      ?? params.settings)?.usageQuotaNotificationsV1 ?? DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, params.event.kind)) {
+    return;
   }
-  const runtime = await readRuntimeNotificationCatalog(params);
-  const settings = accountSettingsParse(runtime.settings ?? {});
-  const { channels, savedSecretMaterializer, assertCurrent } = runtime;
+  const runtime = await readRuntimeCatalog();
+  const policy = runtime.settings?.attentionDeliveryPolicyV1 ?? readAccountAttentionDeliveryPolicy(runtime.settings);
+  const clearingLiveActivity = (params.event.topic === 'permission_request' || params.event.topic === 'user_action_request')
+    && params.event.liveActivityRequest?.cleared === true;
+  // Plugin-native events use only the host push bridge, including during signing preflight.
+  const channels = clearingLiveActivity ? [] : params.event.topic === 'plugin_notification'
+    ? runtime.channels.filter(channel => channel.kind === 'expo_push') : runtime.channels;
+  let preparationSignal = params.signal;
+  const assertCurrent = () => runtime.assertCurrent(preparationSignal);
   await assertCurrent();
   const nowMs = params.nowMs?.() ?? Date.now();
-  const dedupeWindowMs = params.dedupeWindowMs ?? 60_000;
+  pruneExpiredDedupeRecords(nowMs);
+  const dedupeWindowMs = params.dedupeWindowMs ?? DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS;
   const accountId = params.usageNoticeArtifactStore?.accountId;
-  if (isSuppressedDuplicate({ event: params.event, accountId, nowMs, dedupeWindowMs })) {
-    return { attemptedChannels: 0, deliveredChannels: 0 };
+  if (!clearingLiveActivity && isSuppressedDuplicate({ event: params.event, accountId, nowMs, dedupeWindowMs })) {
+    return;
   }
   const policyNow = new Date(nowMs);
   const channelDecision = (channel: PluginNotificationChannelKindV1) => resolveChannelDecision({
-    settings, channel, event: params.event, now: policyNow,
+    policy, channel, event: params.event, now: policyNow,
     follow: params.event.topic === 'follow_update' ? admission.follow : params.follow ?? admission.follow,
   });
-  let attemptedChannels = 0;
-  let deliveredChannels = 0;
-  const selectedChannelIds = params.channels ? new Set(params.channels) : null;
+  const recordChannel = (channelId: string, kind: NotificationChannelOutcome['kind'], cause?: NotificationChannelOutcome['cause']) => {
+    outcome.channels.push({ channelId, kind, status: cause ? 'failed' : 'delivered', ...(cause ? { cause } : {}) });
+  };
+  const selectedChannelIds = serviceHealth
+    ? new Set(params.serviceHealthCommit?.alerts?.channels.map(channel => channel.channelId)
+      ?? channels.filter(channel => channel.kind === 'expo_push' && (!params.channels || params.channels.includes(channel.id)))
+        .map(channel => channel.id))
+    : params.channels ? new Set(params.channels) : null;
   const selects = (id: string) => !selectedChannelIds || selectedChannelIds.has(id);
-  const pluginNotifications = params.pluginNotifications === undefined
+  const channelDestinations = params.serviceHealthCommit?.alerts?.channels ?? params.channelDestinations;
+  const pluginNotifications = serviceHealth && params.serviceHealthCommit?.alerts === undefined ? null : params.pluginNotifications === undefined
     ? createHostPluginNotificationChannels()
     : params.pluginNotifications;
+  let preparedEventContent: ActivityNotificationEvent | null | undefined;
+  const readEventContent = async () => {
+    if (preparedEventContent === undefined) {
+      preparedEventContent = params.prepareEventContent ? await params.prepareEventContent() : params.event;
+    }
+    return preparedEventContent;
+  };
 
   // Admit the entire selected signing set before any outward delivery. A
   // missing credential must not produce a partially delivered occurrence.
+  const savedSecretMaterializer = await runtime.acquireSigningMaterializer(channels.flatMap(channel =>
+    channel.kind === 'webhook' && selects(channel.id) && isTopicEnabled(channel, params.event)
+      && channelDecision('webhook').delivery !== 'suppress' && channel.signingSecretRef
+      ? [channel.signingSecretRef] : []), params.signal);
   for (const channel of channels) {
     if (channel.kind !== 'webhook' || !selects(channel.id) || !isTopicEnabled(channel, params.event)) continue;
     const decision = channelDecision('webhook');
@@ -389,7 +520,8 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
         readyIncludeMessageText: true, requestIncludeMessageText: true, previewBehavior: 'include_preview',
       });
       await assertCurrent();
-      attemptedChannels += 1;
+      outcome.attemptedChannels += 1;
+      preparationSignal = undefined;
       try {
         await params.usageNoticeArtifactStore.store.create({
           noticeAccountId: params.usageNoticeArtifactStore.accountId,
@@ -398,36 +530,64 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
             title: content.body || content.title, status: 'open', resolved: false, type: 'update', source: { kind: 'host', topic: notice.topic }, notice }),
           body: JSON.stringify(AccountNoticeArtifactBodyV1Schema.parse({ v: 1, resolved: false, type: 'update', source: { kind: 'host', topic: notice.topic }, notice })),
         });
-        deliveredChannels += 1;
+        outcome.deliveredChannels += 1;
+        recordChannel('account_notice', 'account_notice');
       } catch (error) {
         // The Artifact id is this Account's witnessed occurrence. Never overwrite
         // its read/dismiss state or deliver the same occurrence again.
         if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'conflict') {
-          return { attemptedChannels, deliveredChannels };
+          recordChannel('account_notice', 'account_notice', { errorCode: 'conflict', retryable: false });
+          return;
         } else {
+          recordChannel('account_notice', 'account_notice', notificationFailureCause(error));
           throw error;
         }
       }
     }
   }
-  if (sourceFollow && !await params.acceptSourceFollowDelivery?.()) {
-    return { attemptedChannels, deliveredChannels };
+  if (sourceFollow || params.event.topic === 'follow_update' && 'sourceTurn' in params.event.follow) preparationSignal = undefined;
+  if ((sourceFollow || params.event.topic === 'follow_update' && 'sourceTurn' in params.event.follow)
+    && !await params.acceptSourceFollowDelivery?.()) {
+    return;
   }
 
   const expoDecision = channelDecision('expo_push');
   for (const channel of channels) {
     if (channel.kind !== 'expo_push' || !selects(channel.id) || !isTopicEnabled(channel, params.event)
-      || expoDecision.delivery === 'suppress' || admission.homeOwnsPush) continue;
-    attemptedChannels += 1;
+      || admission.homeOwnsPush) continue;
+    if (expoDecision.delivery === 'suppress') {
+      params.onChannelSuppressed?.(channel.id, expoDecision.reason);
+      continue;
+    }
     if (params.expoPushSender) {
-      await assertCurrent();
+      const event = await readEventContent();
+      if (event === null) return;
+      outcome.attemptedChannels += 1;
+      try { await assertCurrent(); } catch (error) {
+        recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
+        throw error;
+      }
+      const completeChannel = (accepted: boolean) => {
+        if (accepted) outcome.deliveredChannels += 1;
+        recordChannel(channel.id, 'expo_push', accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
+      };
+      const failChannel = (error: unknown) => {
+        recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
+        logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+      };
+      let settlementPending = false;
       try {
+        preparationSignal = undefined;
         const accepted = await sendExpoPushActivityNotificationAsync({
           channel,
-          event: params.event,
+          event,
           sender: params.expoPushSender,
           deliveryOptions: {
             ...resolveExpoPushDeliveryOptions(expoDecision),
+            onPushSettlementPending(settlement) {
+              settlementPending = true;
+              outcome.pushSettlements.push(settlement.then(completeChannel, failChannel));
+            },
             ...(params.event.topic === 'resource_limit' && params.event.phase === 'recovered'
               ? { sound: null, priority: 'normal' as const, androidSoundId: 'none' } : {}),
             ...(expoDecision.suppressIfComputerFocused === true ? { suppressIfComputerFocused: true } : {}),
@@ -435,10 +595,13 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
           previewBehavior: expoDecision.previewBehavior,
           nowMs,
         });
-        if (accepted) deliveredChannels += 1;
+        if (!settlementPending) completeChannel(accepted);
       } catch (error) {
-        logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+        failChannel(error);
       }
+    } else {
+      outcome.attemptedChannels += 1;
+      recordChannel(channel.id, 'expo_push', { errorCode: 'sender_unavailable', retryable: false });
     }
   }
 
@@ -449,81 +612,143 @@ export async function dispatchActivityNotificationAsync(params: Readonly<{
         decision: liveActivityDecision,
         serverId: params.liveActivityRemoteSender.serverId,
         nowMs,
+        settledFinished: params.settledFinished,
       })
     : null;
   if (liveActivityRequest && params.liveActivityRemoteSender) {
     await assertCurrent();
-    attemptedChannels += 1;
+    outcome.attemptedChannels += 1;
+    preparationSignal = undefined;
     try {
       await sendLiveActivityRemoteUpdate({
         request: liveActivityRequest,
         sender: params.liveActivityRemoteSender,
       });
-      deliveredChannels += 1;
+      outcome.deliveredChannels += 1;
+      recordChannel('live_activity', 'live_activity');
     } catch (error) {
+      recordChannel('live_activity', 'live_activity', notificationFailureCause(error));
       logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
     }
   }
 
+  if (clearingLiveActivity) return;
+
+  const eligibleWebhookChannels: Array<{
+    channel: Extract<(typeof channels)[number], { kind: 'webhook' }>;
+    decision: ReturnType<typeof channelDecision>;
+  }> = [];
   for (const channel of channels) {
     if (channel.kind !== 'webhook') continue;
     if (!selects(channel.id)) continue;
     if (!isTopicEnabled(channel, params.event)) continue;
     const decision = channelDecision('webhook');
     if (decision.delivery === 'suppress') {
+      params.onChannelSuppressed?.(channel.id, decision.reason);
       continue;
     }
-    await assertCurrent();
-    attemptedChannels += 1;
-    try {
-      await sendWebhookActivityNotificationAsync({
-        channel,
-        previewBehavior: decision.previewBehavior,
-        event: params.event,
-        savedSecretMaterializer,
-        assertCurrent,
-        nowMs: params.nowMs,
-        ...(params.webhookNetwork ? { network: params.webhookNetwork } : {}),
-      });
-      deliveredChannels += 1;
-    } catch (error) {
-      if (error instanceof NotificationChannelCatalogUnavailableError) throw error;
-      logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+    eligibleWebhookChannels.push({ channel, decision });
+  }
+  if (eligibleWebhookChannels.length > 0) {
+    const event = await readEventContent();
+    if (event === null) return;
+    // Prepared content keeps the occurrence's topic; plugin-native events never reach webhooks.
+    if (event.topic !== 'plugin_notification') {
+      await assertCurrent();
+      preparationSignal = undefined;
+      let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+      await Promise.all(eligibleWebhookChannels.map(async ({ channel, decision }) => {
+        outcome.attemptedChannels += 1;
+        try {
+          await sendWebhookActivityNotificationAsync({
+            channel,
+            previewBehavior: decision.previewBehavior,
+            event,
+            savedSecretMaterializer,
+            assertCurrent,
+            nowMs: params.nowMs,
+            ...(params.webhookNetwork ? { network: params.webhookNetwork } : {}),
+          });
+          outcome.deliveredChannels += 1;
+          recordChannel(channel.id, 'webhook');
+        } catch (error) {
+          recordChannel(channel.id, 'webhook', notificationFailureCause(error));
+          if (error instanceof NotificationChannelCatalogUnavailableError) {
+            catalogUnavailableError ??= error;
+            return;
+          }
+          logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+        }
+      }));
+      if (catalogUnavailableError) throw catalogUnavailableError;
     }
   }
 
   if (pluginNotifications) {
-    for (const channel of await pluginNotifications.availableHostChannels()) {
-      await assertCurrent();
+    const pluginChannels = await pluginNotifications.availableHostChannels();
+    preparationSignal?.throwIfAborted();
+    await assertCurrent();
+    const eligiblePluginDeliveries: Array<{
+      channel: (typeof pluginChannels)[number];
+      decision: ReturnType<typeof channelDecision>;
+      destination: (typeof channelDestinations extends undefined ? undefined : unknown);
+    }> = [];
+    for (const channel of pluginChannels) {
       if (!selects(channel.value)) continue;
       const decision = channelDecision(channel.kind);
-      if (decision.delivery !== 'suppress') {
-        attemptedChannels += 1;
+      if (decision.delivery === 'suppress') {
+        params.onChannelSuppressed?.(channel.value, decision.reason);
+        continue;
+      }
+      const destinations = channelDestinations === undefined ? [undefined]
+        : channelDestinations.filter(selected => selected.channelId === channel.value).map(selected => selected.destination);
+      // A destination-backed channel cannot deliver until a destination is selected.
+      const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
+      for (const destination of eligibleDestinations) {
+        eligiblePluginDeliveries.push({ channel, decision, destination });
+      }
+    }
+    if (eligiblePluginDeliveries.length > 0) {
+      const event = await readEventContent();
+      if (event === null) return;
+      preparationSignal = undefined;
+      let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+      let attachmentUnsupportedError: unknown;
+      await Promise.all(eligiblePluginDeliveries.map(async ({ channel, decision, destination }) => {
+        outcome.attemptedChannels += 1;
         try {
-          const content = buildActivityNotificationContent(params.event, {
+          const content = buildActivityNotificationContent(event, {
             readyIncludeMessageText: decision.previewBehavior === 'include_preview',
             requestIncludeMessageText: decision.previewBehavior === 'include_preview',
             previewBehavior: decision.previewBehavior,
             nowMs,
           });
-          if (await pluginNotifications.sendHostNotification({
+          const accepted = await pluginNotifications.sendHostNotification({
             channelId: channel.value, title: content.title, body: content.body, data: content.data,
+            ...(content.html === undefined ? {} : { html: content.html }),
+            ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
+            destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
             beforeSend: assertCurrent,
-          })) deliveredChannels += 1;
+          });
+          if (accepted) outcome.deliveredChannels += 1;
+          recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
         } catch (error) {
-          if (error instanceof NotificationChannelCatalogUnavailableError) throw error;
+          recordChannel(channel.value, channel.kind, notificationFailureCause(error));
+          if (error instanceof NotificationChannelCatalogUnavailableError) {
+            catalogUnavailableError ??= error;
+            return;
+          }
+          if (isPluginError(error) && readActionErrorCodeV1(error) === 'notification_attachments_unsupported') {
+            attachmentUnsupportedError ??= error;
+            return;
+          }
           logger.debug('[activityNotifications] Failed to dispatch plugin notification', serializeAxiosErrorForLog(error));
         }
-      }
+      }));
+      if (catalogUnavailableError) throw catalogUnavailableError;
+      if (attachmentUnsupportedError) throw attachmentUnsupportedError;
     }
   }
 
-  if (deliveredChannels > 0) {
-    recordDeliveredNotificationForDedupe({ event: params.event, accountId, nowMs, dedupeWindowMs });
-  }
-
-  return {
-    attemptedChannels,
-    deliveredChannels,
-  };
+  outcome.markDelivered = () => recordDeliveredNotificationForDedupe({ event: params.event, accountId, nowMs, dedupeWindowMs });
 }

@@ -1,4 +1,15 @@
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES } from './daemonVoiceInferenceErrors';
+import { readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
+import type { DaemonVoiceInferenceEndpointDecision } from '@happier-dev/protocol/daemon/voiceInference';
+
+type DaemonSpeechLatencyPhase =
+    | (Readonly<{ phase: 'endpoint_decided'; sessionId: string | null; requestId: string; streamId: string; sequence: number }> & DaemonVoiceInferenceEndpointDecision)
+    | Readonly<{ phase: 'final_stt_received'; sessionId: string | null; requestId: string; streamId: string }>
+    | Readonly<{ phase: 'agent_stream_join'; sessionId: string; streamId: string }>
+    | Readonly<{ phase: 'tts_request_sent'; sessionId: string | null; requestId: string }>
+    | Readonly<{ phase: 'first_playback_started'; sessionId: string | null; streamId: string }>;
+
+type DaemonSpeechLatencyEvent = DaemonSpeechLatencyPhase & Readonly<{ monotonicMs: number }>;
 
 export type DaemonSpeechStreamTransportKind =
     | 'binary_tunnel'
@@ -14,8 +25,7 @@ export type DaemonSpeechStreamTransportSelection = Readonly<{
 }>;
 
 export type DaemonSpeechStreamRelayEncryptionFailure = Readonly<{
-    step: 'start_metadata' | 'key_prepare' | 'key_envelope' | 'install_seal' | 'install_send'
-        | 'confirmation_wait' | 'confirmation_open' | 'confirmation_validate';
+    step: 'key_prepare';
     reason: 'failed' | 'closed' | 'aborted' | 'timeout' | 'unavailable';
 }>;
 
@@ -27,7 +37,8 @@ export type DaemonSpeechStreamBinaryTunnelReceipt = Readonly<{
     relayEvidence:
         | 'not_applicable'
         | 'pending'
-        | 'key_install_authenticated'
+        /** Plain Account: frames follow the Account mode and carry no stream key. */
+        | 'plain_account'
         | 'chunk_ack_authenticated'
         | 'finish_authenticated';
     streamIdentity: Readonly<{
@@ -53,7 +64,7 @@ export type DaemonSpeechStreamBinaryTunnelReceiptRecorder = Readonly<{
         generation: number;
     }>) => void;
     recordRelayEvidence: (evidence: Readonly<{
-        phase: 'install' | 'data' | 'finish';
+        phase: 'plain' | 'data' | 'finish';
         ackSeq?: number;
     }>) => void;
     recordOperationResult: (
@@ -74,6 +85,7 @@ export type DaemonSpeechStreamDiagnosticsSnapshot = Readonly<{
         message: string;
         step?: DaemonSpeechStreamStartStep;
         errorClass?: string;
+        failureCause?: VoiceRuntimeFailureCause;
     }> | null;
 }>;
 
@@ -104,6 +116,7 @@ function readAllowlistedFailureValue(value: unknown, allowlist: ReadonlySet<stri
 
 function readStartFailure(error: unknown, context?: Readonly<{ step: DaemonSpeechStreamStartStep }>): NonNullable<DaemonSpeechStreamDiagnosticsSnapshot['lastStartFailure']> {
     const record = error && typeof error === 'object' ? error as Record<string, unknown> : null;
+    const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
     const message = readAllowlistedFailureValue(record?.message, RETAINED_START_FAILURE_MESSAGES)
         ?? readAllowlistedFailureValue(error, RETAINED_START_FAILURE_MESSAGES)
         ?? 'redacted_start_failure';
@@ -114,6 +127,7 @@ function readStartFailure(error: unknown, context?: Readonly<{ step: DaemonSpeec
             step: context.step,
             errorClass: readAllowlistedFailureValue(record?.name, RETAINED_START_FAILURE_ERROR_CLASSES) ?? 'unknown',
         } : {}),
+        ...(failureCause ? { failureCause } : {}),
     });
 }
 
@@ -133,6 +147,7 @@ export function createDaemonSpeechStreamDiagnostics(options?: Readonly<{
     let lastStartFailure: DaemonSpeechStreamDiagnosticsSnapshot['lastStartFailure'] = null;
     let binaryTunnelReceiptGeneration = 0;
     const listeners = new Set<() => void>();
+    const latencyListeners = new Set<(event: DaemonSpeechLatencyEvent) => void>();
     let currentSnapshot: DaemonSpeechStreamDiagnosticsSnapshot = Object.freeze({
         binaryTunnelSelections,
         jsonRpcCompatibilitySelections,
@@ -196,24 +211,18 @@ export function createDaemonSpeechStreamDiagnostics(options?: Readonly<{
                 recordRelayEvidence: (evidence): void => {
                     updateCurrentReceipt((current) => {
                         if (current.routeKind !== 'server_relay') return current;
+                        if (evidence.phase === 'plain') return { ...current, relayEvidence: 'plain_account' };
                         const rank = {
                             pending: 0,
-                            key_install_authenticated: 1,
-                            chunk_ack_authenticated: 2,
-                            finish_authenticated: 3,
+                            chunk_ack_authenticated: 1,
+                            finish_authenticated: 2,
                         } as const;
-                        const nextEvidence = evidence.phase === 'install'
-                            ? 'key_install_authenticated'
-                            : evidence.phase === 'data'
-                                ? 'chunk_ack_authenticated'
-                                : 'finish_authenticated';
-                        const currentRank = current.relayEvidence === 'key_install_authenticated'
+                        const nextEvidence = evidence.phase === 'data' ? 'chunk_ack_authenticated' : 'finish_authenticated';
+                        const currentRank = current.relayEvidence === 'chunk_ack_authenticated'
                             ? 1
-                            : current.relayEvidence === 'chunk_ack_authenticated'
+                            : current.relayEvidence === 'finish_authenticated'
                                 ? 2
-                                : current.relayEvidence === 'finish_authenticated'
-                                    ? 3
-                                    : 0;
+                                : 0;
                         const relayEvidence = rank[nextEvidence] > currentRank
                             ? nextEvidence
                             : current.relayEvidence;
@@ -277,6 +286,18 @@ export function createDaemonSpeechStreamDiagnostics(options?: Readonly<{
             warn('[daemonVoiceInference] streaming STT start failed ' + JSON.stringify(lastStartFailure));
         },
         snapshot: (): DaemonSpeechStreamDiagnosticsSnapshot => currentSnapshot,
+        isLatencyObserved: (): boolean => latencyListeners.size > 0,
+        recordLatency: (phase: DaemonSpeechLatencyPhase): void => {
+            if (latencyListeners.size === 0) return;
+            const event = Object.freeze({ monotonicMs: performance.now(), ...phase });
+            for (const listener of latencyListeners) {
+                try { listener(event); } catch { /* Diagnostic observers cannot affect speech. */ }
+            }
+        },
+        subscribeLatency: (listener: (event: DaemonSpeechLatencyEvent) => void): (() => void) => {
+            latencyListeners.add(listener);
+            return () => { latencyListeners.delete(listener); };
+        },
         subscribe: (listener: () => void): (() => void) => {
             listeners.add(listener);
             return () => listeners.delete(listener);

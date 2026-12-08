@@ -44,8 +44,11 @@ export function useOpenDiscussion(input: Readonly<{
     const destinationScopeId = useDestinationPaneScopeId(sessionId ? createSessionPaneScopeId(sessionId, serverId) : '');
     const scopeId = input.paneScopeId ?? destinationScopeId;
     const openDetailsTab = useOptionalDetailsTabOpener(scopeId);
-    const details = useOptionalAppPaneContext(value => value.state.scopes[scopeId]?.details ?? null);
-    const activeTabKey = React.useMemo(() => details ? buildDetailsWorkspaceStateView(details).activeTabKey : null, [details]);
+    const activeTabKey = useOptionalAppPaneContext(value => {
+        if (sessionId === null) return null;
+        const details = value.state.scopes[scopeId]?.details;
+        return details ? buildDetailsWorkspaceStateView(details).activeTabKey : null;
+    }) ?? null;
     const inSessionPane = sessionId !== null && deviceType !== 'phone' && openDetailsTab !== null;
     const prefix = sessionId ? `discussion:${sessionAddressKey({ serverId, sessionId })}:` : null;
     const tabKey = prefix && activeTabKey?.startsWith(prefix) ? activeTabKey.slice(prefix.length) : null;
@@ -71,5 +74,5 @@ export function useOpenDiscussion(input: Readonly<{
             kind: 'discussion', address: { serverId }, discussionId, ...(messageId ? { messageId } : {}),
         }, title),
     }), [anchor, openTarget, prepareNewDraft, serverId]);
-    return { ...actions, activeDiscussionKey };
+    return React.useMemo(() => ({ ...actions, activeDiscussionKey }), [actions, activeDiscussionKey]);
 }

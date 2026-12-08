@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import {
   resolveWorkspaceBundleLockPath,
@@ -20,6 +21,7 @@ import {
 } from '@happier-dev/cli-common/workspaceBundleLock';
 
 import { repoRootDir } from '../paths';
+import { shouldUseCliSourceEntrypoint } from './providerSourcePreparation.mjs';
 import {
   ensureCliBundledPluginProjectionsCurrent,
   ensureCliDistSnapshotEntrypoint,
@@ -31,7 +33,7 @@ import {
   ensureCliDistSnapshotNodeModules,
   hasCliDistSnapshotFirstPartyCopyClosure,
 } from './cliDistSnapshotNodeModules';
-import { resolveTsxImportHookSpecifier } from './tsxImportHook';
+import { resolveTsxImportHookSpecifier, withWorkspaceSourceRuntime } from './tsxImportHook';
 import { resolveCliWorkspacePackageDir } from './workspacePackageResolution';
 
 export type CliTestLaunchSpec = Readonly<{
@@ -53,6 +55,8 @@ type CliLaunchOptions = Parameters<typeof ensureCliDistSnapshotEntrypoint>[1] & 
   preferSourceEntrypoint?: boolean;
   preparedDistSnapshotOnly?: boolean;
 };
+
+type CliLaunchRequestOptions = Omit<CliLaunchOptions, 'snapshotDir'> & { snapshotDir?: string };
 
 function resolveCliSourceEntrypoint(rootDir: string): string {
   return resolve(rootDir, 'apps', 'cli', 'src', 'index.ts');
@@ -98,7 +102,7 @@ function materializeCliSourceSnapshot(
 ): void {
   mkdirSync(snapshotDir, { recursive: true });
 
-  const linkTargets = ['src', 'scripts', 'tools', 'bin'];
+  const linkTargets = ['src', 'scripts', 'tools', 'bin', 'assets'];
   for (const relPath of linkTargets) {
     const target = resolve(rootDir, 'apps', 'cli', relPath);
     if (!existsSync(target)) continue;
@@ -330,7 +334,7 @@ function hasNoSymlinkEntries(rootPath: string): boolean {
 }
 
 function publishCliSourceSnapshotAdmission(snapshotDir: string, rootDir: string): void {
-  for (const relativePath of ['src', 'scripts', 'tools', 'bin', 'package.json', 'tsconfig.json']) {
+  for (const relativePath of ['src', 'scripts', 'tools', 'bin', 'assets', 'package.json', 'tsconfig.json']) {
     const candidatePath = resolve(snapshotDir, relativePath);
     if (!hasNoSymlinkEntries(candidatePath)) {
       throw new Error(`CLI source copy snapshot aliases live source/config: ${candidatePath}`);
@@ -418,7 +422,25 @@ async function resolveCliSourceLaunchSpec(
   rootDir: string,
   options: CliLaunchOptions,
 ): Promise<CliTestLaunchSpec> {
+  // Default source launches use workspace exports directly. Explicit snapshot
+  // modes retain their dependency preparation and publication below.
   const snapshotNodeModulesMode = resolveCliSnapshotNodeModulesMode(params.env);
+  const workspaceSourceLoader = pathToFileURL(resolve(rootDir, 'packages/cli-common/registerSourceRuntime.mjs')).href;
+  const hasWorkspaceSourceLoader = params.env.NODE_OPTIONS?.includes(workspaceSourceLoader);
+  if (snapshotNodeModulesMode === 'auto' || hasWorkspaceSourceLoader) {
+    const sourceEntrypoint = resolveCliSourceEntrypoint(rootDir);
+    if (!existsSync(sourceEntrypoint)) {
+      throw new Error(`CLI source entrypoint missing for test launch: ${sourceEntrypoint}`);
+    }
+    return {
+      command: process.execPath,
+      args: [sourceEntrypoint],
+      cwd: resolve(rootDir, 'apps/cli'),
+      env: { NODE_OPTIONS: hasWorkspaceSourceLoader
+        ? params.env.NODE_OPTIONS
+        : withWorkspaceSourceRuntime(params.env, rootDir).NODE_OPTIONS },
+    };
+  }
   const skipSharedDepsBuild = shouldSkipCliSharedDepsBuild(params.env);
   const ensureSharedDeps = async (env: NodeJS.ProcessEnv): Promise<void> => {
     await ensureCliSharedDepsBuilt(
@@ -498,6 +520,7 @@ async function resolveCliSourceLaunchSpec(
       args: ['--preserve-symlinks', '--preserve-symlinks-main', '--import', tsxHookSpecifier, sourceEntrypoint],
       cwd: snapshotDir,
       env: {
+        NODE_OPTIONS: withWorkspaceSourceRuntime(params.env, rootDir).NODE_OPTIONS,
         TSX_TSCONFIG_PATH: resolveCliTsconfigPath(snapshotDir),
       },
       ...(cleanup ? { cleanup } : {}),
@@ -519,44 +542,36 @@ async function resolveCliSourceLaunchSpec(
   }
 }
 
-export function shouldUseCliSourceEntrypoint(env: NodeJS.ProcessEnv): boolean {
-  const raw = (
-    env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT ??
-    env.HAPPY_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT ??
-    ''
-  )
-    .toString()
-    .trim()
-    .toLowerCase();
-
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'y';
-}
-
+export { shouldUseCliSourceEntrypoint };
 export async function resolveCliTestLaunchSpec(
   params: Readonly<{ testDir: string; env: NodeJS.ProcessEnv }>,
-  options: CliLaunchOptions,
+  options: CliLaunchRequestOptions = {},
 ): Promise<CliTestLaunchSpec> {
   const rootDir = options.repoRoot ?? repoRootDir();
+  const snapshotOptions = (kind: 'dist' | 'source'): CliLaunchOptions => ({
+    ...options,
+    snapshotDir: options.snapshotDir ?? resolve(rootDir, '.project', 'tmp', `cli-${kind}-snapshot`),
+  });
 
   if (options.preparedDistSnapshotOnly) {
     return {
       command: process.execPath,
-      args: ['--preserve-symlinks', resolvePreparedDistSnapshotEntrypoint(options.snapshotDir)],
+      args: ['--preserve-symlinks', resolvePreparedDistSnapshotEntrypoint(snapshotOptions('dist').snapshotDir)],
     };
   }
 
   if (options.preferSourceEntrypoint || shouldUseCliSourceEntrypoint(params.env)) {
-    return await resolveCliSourceLaunchSpec(params, rootDir, options);
+    return await resolveCliSourceLaunchSpec(params, rootDir, snapshotOptions('source'));
   }
 
   let snapshotEntrypoint: string;
   try {
-    snapshotEntrypoint = await ensureCliDistSnapshotEntrypoint(params, options);
+    snapshotEntrypoint = await ensureCliDistSnapshotEntrypoint(params, snapshotOptions('dist'));
   } catch (error) {
     if (!existsSync(resolveCliSourceEntrypoint(rootDir))) {
       throw error;
     }
-    return resolveCliSourceLaunchSpec(params, rootDir, options);
+    return resolveCliSourceLaunchSpec(params, rootDir, snapshotOptions('source'));
   }
 
   return {

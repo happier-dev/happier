@@ -32,14 +32,14 @@ describe('cli-common atomic build contract', () => {
           'packages/cli-common/scripts/packageDistBuildPlan.mjs',
           'packages/cli-common/scripts/packageDistBuildPhases.mjs',
           'packages/cli-common/scripts/verifyExports.mjs',
+          'packages/cli-common/scripts/bakeBuildDefaultProfile.mjs',
           'packages/cli-common/workspaceChildBuildEnv.mjs',
           'scripts/workspaces/copyDirectoryContents.mjs',
-          'scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
         ]) {
           mkdirSync(dirname(join(repoDir, path)), { recursive: true });
           cpSync(join(sourceRoot, path), join(repoDir, path));
         }
-        for (const path of ['workspaceBundleLock.mjs', 'workspacePackageBuildLock.mjs']) {
+        for (const path of ['workspaceBundleLock.mjs', 'workspacePackageBuildLock.mjs', 'distTypeScriptProjectConfig.mjs', 'resolveTypeScriptCliInvocation.mjs']) {
           writeFileSync(join(repoDir, 'scripts/workspaces', path),
             `export * from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'scripts/workspaces', path)).href)};\n`);
         }
@@ -52,7 +52,9 @@ describe('cli-common atomic build contract', () => {
         ({ buildPackageDistAtomically: build } = await import(pathToFileURL(join(repoDir, 'packages/cli-common/scripts/build.mjs')).href));
       }
       mkdirSync(join(packageDir, 'src'), { recursive: true });
-      symlinkSync(resolve(import.meta.dirname, '../../../node_modules'), join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      if (!existsSync(join(repoDir, 'node_modules'))) {
+        symlinkSync(resolve(import.meta.dirname, '../../../node_modules'), join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      }
       const packageJson = { name: '@fixture/cli-common', type: 'module', exports: { '.': './dist/index.js' } };
       writeFileSync(join(packageDir, 'package.json'), JSON.stringify(packageJson));
       writeFileSync(join(packageDir, 'tsconfig.json'), JSON.stringify({
@@ -125,9 +127,21 @@ describe('cli-common atomic build contract', () => {
         '--heavyweight-admission',
         '--class=package-dist',
         '--machine=local',
+        '--identity-cwd=packages/cli-common',
+        '--identity-arg=/node',
+        '--identity-arg=/repo/node_modules/@typescript/native/bin/tsc',
+        '--identity-arg=-p',
+        '--identity-arg=tsconfig.json',
+        '--identity-arg=--outDir',
+        '--identity-arg=/repo/packages/cli-common/.dist-stage/dist',
+        '--identity-arg=--noCheck',
+        '--identity-arg=false',
         '--exec-admitted',
         '--',
         '/node',
+        fileURLToPath(new URL('../../../scripts/workspaces/runAdmittedTypeScript.mjs', import.meta.url)),
+        'microsoft',
+        'package-dist',
         '/repo/node_modules/@typescript/native/bin/tsc',
         '-p',
         'tsconfig.json',
@@ -346,52 +360,6 @@ describe('cli-common atomic build contract', () => {
     }
   });
 
-  it('publishes into the workspace staged-output directory without mutating live dist', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'happier-cli-common-outer-stage-'));
-    try {
-      const packageDir = join(root, 'packages', 'cli-common');
-      const distDir = join(packageDir, 'dist');
-      const outputDir = join(root, 'workspace-staged-dist');
-      const packageJson = {
-        name: '@happier-dev/cli-common',
-        version: '0.0.0',
-        type: 'module',
-        main: './dist/index.js',
-        types: './dist/index.d.ts',
-        exports: {
-          '.': {
-            default: './dist/index.js',
-            types: './dist/index.d.ts',
-          },
-        },
-      };
-
-      mkdirSync(distDir, { recursive: true });
-      writeFileSync(join(packageDir, 'package.json'), JSON.stringify(packageJson, null, 2), 'utf8');
-      writeFileSync(join(distDir, 'index.js'), 'export const version = "old";\n', 'utf8');
-      writeFileSync(join(distDir, 'index.d.ts'), 'export declare const version: string;\n', 'utf8');
-
-      await buildPackageDistAtomically({
-        packageDir,
-        packageJson,
-        env: {
-          ...process.env,
-          HAPPIER_WORKSPACE_DIST_OUTPUT_DIR: outputDir,
-        },
-        buildIntoDistDir: async ({ stagingDistDir }) => {
-          mkdirSync(stagingDistDir, { recursive: true });
-          writeFileSync(join(stagingDistDir, 'index.js'), 'export const version = "new";\n', 'utf8');
-          writeFileSync(join(stagingDistDir, 'index.d.ts'), 'export declare const version: string;\n', 'utf8');
-        },
-      });
-
-      expect(readFileSync(join(outputDir, 'index.js'), 'utf8')).toContain('"new"');
-      expect(readFileSync(join(distDir, 'index.js'), 'utf8')).toContain('"old"');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it('stages package-root export assets before verifying package exports', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-cli-common-root-export-'));
     try {
@@ -428,16 +396,6 @@ describe('cli-common atomic build contract', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
-
-  it('splits atomic build orchestration into stage, verify, swap, and rollback cleanup phases', () => {
-    expect(buildScript).toMatchObject({
-      stagePackageDistBuild: expect.any(Function),
-      verifyStagedPackageDistExports: expect.any(Function),
-      swapStagedPackageDistIntoPlace: expect.any(Function),
-      restorePackageDistFromBackup: expect.any(Function),
-      cleanupPackageDistBuildArtifacts: expect.any(Function),
-    });
   });
 
   it('restores the previous dist after a swap failure and removes staging artifacts', async () => {

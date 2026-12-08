@@ -1,9 +1,10 @@
-import { readdir, realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { join, resolve } from 'node:path';
+import createGitIgnore from 'ignore';
 
 import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import type { ScmBackendRegistry } from '../registry';
-import { resolveScmSelection } from '../resolveScmSelection';
+import { resolveScmSelection, resolveScmSelectionOutcome } from '../resolveScmSelection';
 import {
     createScmWorkspaceIntegrationPortableWorkspacePathRequest,
     type ScmWorkspaceIntegrationPortableWorkspacePathClassification,
@@ -33,13 +34,18 @@ import {
     type ScmWorkspaceIntegrationWorkspaceTransferMetadata,
     type ScmWorkspaceIntegrationWorkspaceTransferResult,
 } from './workspaceTransfer';
-import { buildNonPortableWorkspacePathError, WorkspaceTransferSourcePathError } from './workspaceTransferErrors';
+import { buildNonPortableWorkspacePathError, WorkspaceTransferSourcePathError, WorkspaceTransferUnsupportedPathError } from './workspaceTransferErrors';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
+import { isAdministrativeWorkspacePathWithScmWorkspace } from './workspacePortability';
+import { normalizeWorkspacePath } from './workspaceExportPackaging/normalizeWorkspacePath';
 
 export { buildNonPortableWorkspacePathError } from './workspaceTransferErrors';
 
 export type ScmWorkspaceIntegrationWorkspaceReplicationSourceInputs = Readonly<{
+    selectionSource: 'scm' | 'filesystem';
     entries: readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[];
+    excludedPaths?: readonly string[];
+    unsupportedFilePaths?: readonly string[];
     workspaceIntegrationMetadata: ScmWorkspaceIntegrationWorkspaceTransferMetadata | null;
     safeFilterPolicy: WorkspaceManifestSafeFilterPolicy;
     isNestedRepoSourcePath: boolean;
@@ -71,8 +77,8 @@ export async function resolveWorkspaceTransferRootWithScmWorkspace(input: Readon
         });
         if (inspection?.scmProvider !== 'git') return null;
         const [repositoryRoot, sessionCwd] = await Promise.all([
-            realpath(inspection.rootPath).catch(() => null),
-            realpath(input.sessionCwd).catch(() => null),
+            currentWorkspaceSource().realpath(inspection.rootPath).catch(() => null),
+            currentWorkspaceSource().realpath(input.sessionCwd).catch(() => null),
         ]);
         if (!repositoryRoot || !sessionCwd) {
             throw Object.assign(new Error('Git worktree root or session directory is unavailable'), {
@@ -102,18 +108,22 @@ async function resolveWorkspaceTransferStateWithScmWorkspace(
     registry: ScmBackendRegistry;
 }>> {
     const registry = input.registry;
-    const resolved = await resolveScmSelection({
+    const outcome = await resolveScmSelectionOutcome({
         workingDirectory: input.sourcePath,
         cwd: input.sourcePath,
         registry,
     });
-    if (!resolved) {
+    // An unavailable detector is not a plain-folder source. In particular an
+    // ownership refusal must not publish raw Git administration as file content.
+    if (outcome.kind === 'undetermined') throw outcome.error;
+    if (outcome.kind === 'not_a_repository') {
         return {
             transfer: null,
             isNestedRepoSourcePath: false,
             registry,
         };
     }
+    const resolved = outcome;
 
     const isNestedRepoSourcePath = await (async () => {
         const repoRootPath = resolved.context.detection.rootPath;
@@ -123,7 +133,7 @@ async function resolveWorkspaceTransferStateWithScmWorkspace(
 
         const canonicalize = async (path: string): Promise<string> => {
             try {
-                return await realpath(path);
+                return await currentWorkspaceSource().realpath(path);
             } catch {
                 return resolve(path);
             }
@@ -246,7 +256,7 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
 }>> {
     const sourceInputs = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({
         ...input,
-        artifactDirectory: input.activeServerDir,
+        ...(input.workspaceTransfer.contentOnly ? {} : { artifactDirectory: input.activeServerDir }),
     });
     const workspaceExportArtifacts = await buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries({
         entries: sourceInputs.entries,
@@ -255,7 +265,8 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
     return {
         workspaceExportArtifacts: createScmWorkspaceIntegrationWorkspaceExportArtifacts({
             manifest: workspaceExportArtifacts.manifest,
-            workspaceIntegrationMetadata: sourceInputs.workspaceIntegrationMetadata,
+            excludedPaths: sourceInputs.excludedPaths,
+            workspaceIntegrationMetadata: input.workspaceTransfer.contentOnly ? null : sourceInputs.workspaceIntegrationMetadata,
         }),
         blobProvider: workspaceExportArtifacts.blobProvider,
     };
@@ -270,25 +281,36 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
     return runWithScmBackendRegistryLease(input.registry, async (registry) => {
         const resolved = await resolveWorkspaceTransferStateWithScmWorkspace({
             ...input,
+            artifactDirectory: input.workspaceTransfer.contentOnly ? undefined : input.artifactDirectory,
             registry,
         });
 
-        if (resolved.transfer && !(resolved.isNestedRepoSourcePath && resolved.transfer.entries.length === 0)) {
-            const entries = resolved.transfer.entries.map((entry) => createScmWorkspaceIntegrationWorkspaceTransferEntry(entry));
+        if (resolved.transfer && !(resolved.isNestedRepoSourcePath
+            && resolved.transfer.entries.length === 0
+            && resolved.transfer.excludedPaths === undefined)) {
+            const unsupportedFilePaths: string[] = [];
+            const entries = await selectWorkspaceTransferContentEntries({
+                entries: resolved.transfer.entries.map((entry) => createScmWorkspaceIntegrationWorkspaceTransferEntry(entry)),
+                sourceRoot: input.sourcePath, contentOnly: input.workspaceTransfer.contentOnly, registry,
+                unsupportedFilePaths,
+            });
             await assertPortableWorkspaceTransferEntriesWithScmWorkspace({
                 entries,
                 registry: resolved.registry,
             });
             return {
                 entries,
-                workspaceIntegrationMetadata: resolved.transfer.metadata ?? null,
+                selectionSource: 'scm',
+                ...(resolved.transfer.excludedPaths ? { excludedPaths: resolved.transfer.excludedPaths } : {}),
+                ...(unsupportedFilePaths.length ? { unsupportedFilePaths } : {}),
+                workspaceIntegrationMetadata: input.workspaceTransfer.contentOnly ? null : resolved.transfer.metadata ?? null,
                 safeFilterPolicy: await resolveWorkspaceManifestSafeFilterPolicyFromEntries(entries, resolved.registry),
                 isNestedRepoSourcePath: resolved.isNestedRepoSourcePath,
             };
         }
 
         try {
-            await readdir(input.sourcePath, { withFileTypes: true });
+            await currentWorkspaceSource().readdir(input.sourcePath);
         } catch (error) {
             if (isIgnorableWorkspaceExportAccessError(error)) {
                 throw new WorkspaceTransferSourcePathError({
@@ -299,12 +321,25 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             throw error;
         }
 
-        const entries = await listWorkspaceExportFallbackEntries({
+        const fallback = await listWorkspaceExportFallbackEntries({
             root: input.sourcePath,
-            readDirectory: async (directory) => await readdir(directory, { withFileTypes: true }),
+            readDirectory: async (directory) => await currentWorkspaceSource().readdir(directory),
         });
+        // A plain folder has no SCM owner to apply the relationship's custom
+        // ignores, so the selection owner applies them here (Git exclude syntax).
+        const extraIgnores = input.workspaceTransfer.extraIgnorePatterns ?? [];
+        const ignoreMatcher = extraIgnores.length > 0 ? createGitIgnore({ ignorecase: false }).add([...extraIgnores]) : null;
+        const excludedPaths = ignoreMatcher
+            ? fallback.entries.filter((entry) => ignoreMatcher.ignores(entry.relativePath)).map((entry) => entry.relativePath)
+            : [];
+        const entries = await selectWorkspaceTransferContentEntries({
+            entries: ignoreMatcher ? fallback.entries.filter((entry) => !ignoreMatcher.ignores(entry.relativePath)) : fallback.entries,
+            sourceRoot: input.sourcePath, contentOnly: input.workspaceTransfer.contentOnly, registry });
         return {
             entries,
+            selectionSource: 'filesystem',
+            ...(excludedPaths.length ? { excludedPaths } : {}),
+            ...(fallback.unsupportedFilePaths.length ? { unsupportedFilePaths: fallback.unsupportedFilePaths } : {}),
             workspaceIntegrationMetadata: null,
             safeFilterPolicy: entries.length > 0
                 ? await resolveWorkspaceManifestSafeFilterPolicyFromEntries(entries, resolved.registry)
@@ -312,4 +347,53 @@ export async function resolveWorkspaceReplicationSourceInputsWithScmWorkspace(in
             isNestedRepoSourcePath: resolved.isNestedRepoSourcePath,
         };
     });
+}
+
+async function selectWorkspaceTransferContentEntries(input: Readonly<{
+    entries: readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[];
+    sourceRoot: string;
+    contentOnly?: true;
+    registry: ScmBackendRegistry;
+    unsupportedFilePaths?: string[];
+}>): Promise<readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[]> {
+    if (!input.contentOnly) return input.entries;
+    const administrativeEntries = new Set(input.entries.filter(entry => isAdministrativeWorkspacePathWithScmWorkspace({
+        relativePath: entry.relativePath, registry: input.registry,
+    })));
+    const nestedRoots = new Set<string>();
+    for (const entry of administrativeEntries) {
+        const parts = normalizeWorkspacePath(entry.relativePath).split('/');
+        for (let index = 0; index < parts.length; index++) {
+            if (!isAdministrativeWorkspacePathWithScmWorkspace({ relativePath: parts.slice(0, index + 1).join('/'), registry: input.registry })) continue;
+            if (index > 0) nestedRoots.add(parts.slice(0, index).join('/'));
+            break;
+        }
+    }
+    for (const path of nestedRoots) {
+        const sourcePath = join(input.sourceRoot, ...path.split('/'));
+        const nested = await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: sourcePath, registry: input.registry });
+        if (nested && nested.repositoryRoot === await currentWorkspaceSource().realpath(sourcePath)) refuseNestedRepository(path);
+    }
+    const entries = input.entries.filter(entry => !administrativeEntries.has(entry));
+    for (const entry of entries) {
+        const stats = await currentWorkspaceSource().lstat(entry.sourcePath).catch(error => {
+            if (isIgnorableWorkspaceExportAccessError(error)) return null;
+            throw error;
+        });
+        if (!stats) continue;
+        if (!stats.isDirectory()) {
+            if (!stats.isFile() && !stats.isSymbolicLink()) input.unsupportedFilePaths?.push(entry.relativePath);
+            continue;
+        }
+        const nested = await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: entry.sourcePath, registry: input.registry });
+        if (nested && nested.repositoryRoot === await currentWorkspaceSource().realpath(entry.sourcePath)) {
+            const path = normalizeWorkspacePath(entry.relativePath).replace(/\/$/u, '');
+            refuseNestedRepository(path);
+        }
+    }
+    return entries;
+}
+
+function refuseNestedRepository(path: string): never {
+    throw new WorkspaceTransferUnsupportedPathError(path);
 }

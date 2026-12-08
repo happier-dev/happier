@@ -1,5 +1,8 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
+import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
-import { EXECUTION_RUN_INTENT_OPTIONS } from '../../execution/runs/intentPolicyMatrix.js';
+import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
 import { ExecutionRunListRequestSchema } from '../../execution/runs/listRequest.js';
 import { ExecutionRunCancelTurnRequestSchema, ExecutionRunCancelTurnResponseSchema } from '../../execution/runs/cancelTurn.js';
@@ -9,7 +12,7 @@ import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../rpc/methods.js';
 import { EXECUTION_RUN_GET_CLI_PROJECTION, EXECUTION_RUN_LIST_CLI_PROJECTION, EXECUTION_RUN_START_CLI_PROJECTION, EXECUTION_RUN_STOP_CLI_PROJECTION, EXECUTION_RUN_STREAM_CANCEL_CLI_PROJECTION, EXECUTION_RUN_STREAM_READ_CLI_PROJECTION, EXECUTION_RUN_STREAM_START_CLI_PROJECTION, EXECUTION_RUN_WAIT_CLI_PROJECTION } from './executionRunCli.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { ExecutionRunWaitConditionSchema } from '../../execution/runs/waitForTerminal.js';
 import { ExecutionRunOutputObservationSchema } from '../../reviews/reviewNarration.js';
 import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.js';
@@ -18,15 +21,18 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamReadRequestSchema } from '../../execution/runs/runPrimitives.js';
-import { ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, refineExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestBaseSchema, ExecutionRunStartRequestSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, refineExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
 import { ExecutionRunResultContractV1Schema } from '../../execution/runs/resultContractV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { SpawnConfigOptionValueSchema } from '../sessionSpawnConfigOptions.js';
 import { ExecutionRunActionPermissionModeSchema } from '../executionRunActionPermissionMode.js';
-import { StructuredQuestionAnswersV1Schema } from '../../tools/structuredQuestionAnswersV1.js';
+import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../../tools/structuredQuestionAnswersV1.js';
+import { NativePermissionChoiceAnswerV1Schema } from '../../sessions/permissions/respondRpcParamsV1.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
 
 
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
@@ -38,6 +44,7 @@ export const IntentStartCommonSchema = lazyZodSchema(() => z.looseObject({
   backendTargetKeys: z.array(BackendTargetKeyInputSchema).check(z.minLength(1)),
   instructions: z.string().check(z.trim(), z.minLength(1)),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
+  approvalProfileId: ExecutionRunStartRequestBaseSchema.shape.approvalProfileId,
   retentionPolicy: z.optional(z.enum(['ephemeral', 'resumable'])),
   runClass: z.optional(z.enum(['bounded', 'long_lived'])),
   ioMode: z.optional(z.enum(['request_response', 'streaming'])),
@@ -81,6 +88,7 @@ export const IntentStartCommonSchema = lazyZodSchema(() => z.looseObject({
 
 export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   target: z.optional(z.strictObject({ kind: z.literal('detached') })),
+  previousRoundContext: z.optional(StrictJsonValueSchema),
   permissionMode: z._default(ExecutionRunActionPermissionModeSchema, 'read_only'),
   retentionPolicy: z._default(z.enum(['ephemeral', 'resumable']), 'ephemeral'),
   runClass: z._default(z.enum(['bounded', 'long_lived']), 'bounded'),
@@ -97,10 +105,10 @@ export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMin
 })));
 
 export const VoiceAgentStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
-  permissionMode: z._default(ExecutionRunActionPermissionModeSchema, 'read_only'),
-  retentionPolicy: z._default(z.enum(['ephemeral', 'resumable']), 'ephemeral'),
-  runClass: z._default(z.enum(['bounded', 'long_lived']), 'long_lived'),
-  ioMode: z._default(z.enum(['request_response', 'streaming']), 'streaming'),
+  permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
+  retentionPolicy: z._default(z.enum(['ephemeral', 'resumable']), EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedRetentionPolicies[0]),
+  runClass: z._default(z.enum(['bounded', 'long_lived']), EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedRunClasses[0]),
+  ioMode: z._default(z.enum(['request_response', 'streaming']), EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedIoModes[0]),
 })));
 
 /**
@@ -135,7 +143,20 @@ export function preprocessRunStartConnectedServicesInput(raw: ExecutionRunStartA
   return { ...record, connectedServices: normalized.bindings };
 }
 
+function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput): unknown {
+  if (raw?.intent === 'task' && raw.kind === undefined && raw.intentInput
+    && typeof raw.intentInput === 'object' && 'taskId' in raw.intentInput
+    && raw.intentInput.taskId === 'scm_commit_message'
+    && Object.keys(raw.intentInput).every(key => key === 'taskId' || key === 'input')) {
+    const scmInput = 'input' in raw.intentInput ? raw.intentInput.input : undefined;
+    return preprocessRunStartConnectedServicesInput({ ...raw, intent: 'scm_commit_message',
+      kind: EXECUTION_RUN_KIND_BY_INTENT.scm_commit_message, intentInput: scmInput });
+  }
+  return preprocessRunStartConnectedServicesInput(raw);
+}
+
 export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Action callers use the canonical permission-intent vocabulary. The
   // execution-run RPC retains its historical wire tokens, so this shared
   // Action-boundary schema projects `safe-yolo` → `workspace_write` once,
@@ -173,6 +194,7 @@ export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend
 })));
 
 export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Trusted plugins share the public Action contract; do not let them carry
   // a second, unnormalized permission-mode vocabulary into execution runs.
   permissionMode: ExecutionRunActionPermissionModeSchema,
@@ -208,7 +230,7 @@ export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(E
   }
 })));
 
-export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessRunStartConnectedServicesInput), ExecutionRunStartActionRequestSchema));
+export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessExecutionRunStartInput), ExecutionRunStartActionRequestSchema));
 
 export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   includeStructured: z.optional(z.boolean()),
@@ -218,7 +240,7 @@ export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodM
 })));
 
 export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictObject({
-  sessionId: z.null(),
+  sessionId: z.nullable(z.string().check(z.minLength(1))),
   runId: z.string().check(z.minLength(1)),
   message: z.string().check(z.minLength(1)),
   localInputId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -234,6 +256,10 @@ export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictO
     });
   }
 })));
+
+export const ExecutionRunStopInputSchema = lazyZodSchema(() => z.extend(ExecutionRunIdInputSchema, {
+  sideQuestion: z.optional(z.literal(true)),
+}));
 
 export const ExecutionRunEnsureInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   resume: z.optional(z.boolean()),
@@ -271,8 +297,9 @@ export const ExecutionRunActionInputSchema = lazyZodSchema(() => (<T extends z.Z
 })));
 
 export const ExecutionRunPermissionRespondInputSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ runId: z.string().check(z.trim(), z.minLength(1)), requestId: z.string().check(z.trim(), z.minLength(1)), nativeChoice: NativePermissionChoiceAnswerV1Schema }),
   z.strictObject({ runId: z.string().check(z.trim(), z.minLength(1)), requestId: z.string().check(z.trim(), z.minLength(1)), approved: z.boolean() }),
-  z.strictObject({ runId: z.string().check(z.trim(), z.minLength(1)), requestId: z.string().check(z.trim(), z.minLength(1)), answers: StructuredQuestionAnswersV1Schema }),
+  z.strictObject({ runId: z.string().check(z.trim(), z.minLength(1)), requestId: z.string().check(z.trim(), z.minLength(1)), answers: StructuredQuestionAnswersV1Schema, answerDetails: z.optional(StructuredQuestionAnswerDetailsV1Schema) }),
 ]));
 
 export type ExecutionRunPermissionRespondActionInput = z.input<typeof ExecutionRunPermissionRespondInputSchema>;
@@ -301,15 +328,70 @@ export const EXECUTION_RUN_SESSION_SCOPE_HINT = {
 export const EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION =
   'Timeout only ends this observation; it does not stop, retry, or start the run. Cancellation only ends this wait.';
 
-export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
+type ExecutionRunActionSpec<
+  Id extends PreNormalizedActionSpec['id'],
+  Input extends z.ZodMiniType,
+  Output extends z.ZodMiniType,
+> = Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema' | 'surfaceBindings'> & Readonly<{
+  id: Id;
+  inputSchema: Input;
+  outputSchema: Output;
+}>;
+
+type ExecutionRunScopedInputSchema<Schema extends z.ZodMiniObject> = ReturnType<typeof z.extend<
+  Schema,
+  { sessionId: typeof ExecutionRunScopeSessionIdSchema }
+>>;
+
+// Keep per-id schema correlations without serializing every schema's implementation
+// into the inferred factory declaration. Surface-specific inputs remain distinct.
+export type ExecutionRunActionSpecs = readonly [
+  ExecutionRunActionSpec<'execution.run.start', typeof ExecutionRunStartInputSchema, typeof ExecutionRunStartResponseSchema> & Readonly<{
+    surfaceBindings: { plugin: { inputSchema: typeof ExecutionRunStartPluginInputSchema } };
+  }>,
+  ExecutionRunActionSpec<'execution.run.list', ExecutionRunScopedInputSchema<typeof ExecutionRunListRequestSchema>, typeof ExecutionRunListResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.get', typeof ExecutionRunGetInputSchema, typeof ExecutionRunGetResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.send', typeof DetachedExecutionRunSendInputSchema, typeof ExecutionRunSendResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.ensure', typeof ExecutionRunEnsureInputSchema, typeof StrictJsonValueSchema>,
+  ExecutionRunActionSpec<'execution.run.ensure_or_start', typeof ExecutionRunEnsureOrStartInputSchema, typeof StrictJsonValueSchema>,
+  ExecutionRunActionSpec<'execution.run.stream.start', typeof ExecutionRunStreamStartInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamStartResponseSchema>>,
+  ExecutionRunActionSpec<'execution.run.stream.read', typeof ExecutionRunStreamReadInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamReadResponseSchema>>,
+  ExecutionRunActionSpec<'execution.run.stream.cancel', typeof ExecutionRunStreamCancelInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamCancelResponseSchema>>,
+  ExecutionRunActionSpec<'execution.run.stop', typeof ExecutionRunStopInputSchema, typeof ExecutionRunStopResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.cancel_turn', ExecutionRunScopedInputSchema<typeof ExecutionRunCancelTurnRequestSchema>, typeof ExecutionRunCancelTurnResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.action', typeof ExecutionRunActionInputSchema, typeof StrictJsonValueSchema>,
+  ExecutionRunActionSpec<'execution.run.permission.respond', typeof ExecutionRunPermissionRespondInputSchema, z.ZodMiniObject<{ ok: z.ZodMiniLiteral<true> }, z.core.$strict>>,
+  ExecutionRunActionSpec<'execution.run.wait', typeof ExecutionRunWaitInputSchema, typeof ExecutionRunWaitResultSchema> & Readonly<{
+    surfaceBindings: { api: { inputSchema: typeof ExecutionRunWaitPublicInputSchema; outputSchema: typeof ExecutionRunWaitResultSchema } };
+  }>,
+];
+
+function executionRunStartAgentAsk(input: unknown): false | 'egress' {
+  return readExecutionRunBackgroundTaskIdV1(readRecord(input)) === undefined ? false : 'egress';
+}
+
+function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
+  return Object.freeze([
   {
     id: 'execution.run.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
+    approvalPolicy: { agentDefaultForInput: executionRunStartAgentAsk },
+    originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: (input, context) => {
+      const request = readRecord(input);
+      return typeof (request.sessionId ?? context.defaultSessionId) === 'string'
+        && request.sessionId !== null && request.intent === 'side_question'
+        && readRecord(request.replay).kind === 'side_question.v1';
+    },
+    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',
     description: `Start a new execution run. Resolve dependent model, config, and connected-service options with draftInput.backendTargetKey set to the selected backend option.value; then supply the schema-defined backendTarget object to start. Set waitForCompletion=true to wait for a terminal run result. waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: {
       rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+      rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1],
       voiceClientToolName: 'startExecutionRun',
       mcpToolName: 'execution_run_start',
     },
@@ -400,7 +482,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
     inputSchema: ExecutionRunStartInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'execution.run.list', executionPlacement: 'machine', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'execution.run.list', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List execution runs',
     description: `List agent execution runs in the selected scope. Saved workflow definitions are read with workflow.definition.list; workflow Run history is read with workflow.run.list. An empty runs result says only that this execution scope has no matching runs. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -447,11 +529,12 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
     })),
 	  } satisfies PreNormalizedActionSpec,
   {
-    id: 'execution.run.get', executionPlacement: 'machine', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'execution.run.get', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { machineAdmission: 'requester_own_work' },
     title: 'Get execution run',
     description: `Get one execution run from the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
-    placements: ['run_list', 'run_card', 'command_palette'],
+    placements: ['run_list', 'run_card'],
     prompting: { voiceHotPath: true },
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_GET, voiceClientToolName: 'getExecutionRun', mcpToolName: 'execution_run_get' },
     sideEffectClass: 'read',
@@ -480,8 +563,10 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.send', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Send to detached execution run',
-    description: 'Send a message to a detached execution run on the selected Machine. Requires sessionId: null. Session-owned runs use session.message.send with a recipient.',
+    // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
+    title: 'Send to execution run',
+    description: 'Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. Recover an attached Run in recoverable_with_input with its exact Session and Run IDs, resume=true, and a fresh localInputId. Use session.message.send with a Run recipient for ordinary attached input.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, mcpToolName: 'execution_run_send' },
@@ -495,9 +580,9 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
       rpc: true,
       },
     inputHints: {
-      title: 'Send to detached run',
+      title: 'Send to execution run',
       fields: [
-        { path: 'sessionId', title: 'Detached scope (null)', widget: 'text', required: true },
+        EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'runId', title: 'Run id', widget: 'text', required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
@@ -508,6 +593,8 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.ensure', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ensure execution run',
     description: `Ensure an existing execution run is active or resumable. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -516,7 +603,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
     sideEffectClass: 'write',
     surfaces: {
       ui: true,
-      voice: false,
+      voice: true,
       agent: true,
       mcp: true,
       cli: true,
@@ -536,6 +623,12 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.ensure_or_start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPolicy: { agentDefaultForInput: input => {
+      const { runId, start } = readRecord(input);
+      return readNonEmptyString(runId) ? false : executionRunStartAgentAsk(start);
+    } },
+    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ensure or start execution run',
     description: `Ensure an existing execution run, or start a new one when no run id is supplied. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -567,6 +660,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.stream.start', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run stream',
     description: `Start a bounded streaming turn for an execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -597,6 +691,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.stream.read', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { machineAdmission: 'requester_own_work' },
     title: 'Read execution run stream',
     description: `Read bounded deltas from an execution-run stream cursor. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -627,6 +722,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.stream.cancel', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    originalExecution: { machineAdmission: 'requester_own_work' },
     title: 'Cancel execution run stream',
     description: `Cancel a bounded streaming turn for an execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -655,11 +751,16 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.stop', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: input => {
+      const stop = ExecutionRunStopInputSchema.safeParse(input);
+      return stop.success && stop.data.sessionId !== null && stop.data.sideQuestion === true;
+    },
     title: 'Stop execution run',
     description: `Stop one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: ['run_card', 'run_list'],
-    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, voiceClientToolName: 'stopExecutionRun', mcpToolName: 'execution_run_stop' },
+    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1], voiceClientToolName: 'stopExecutionRun', mcpToolName: 'execution_run_stop' },
     sideEffectClass: 'write',
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","runId":"run_123"}' },
@@ -681,10 +782,11 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
         ],
 	    },
 	    outputSchema: ExecutionRunStopResponseSchema,
-	    inputSchema: ExecutionRunIdInputSchema,
+	    inputSchema: ExecutionRunStopInputSchema,
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.cancel_turn', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    originalExecution: { machineAdmission: 'requester_own_work' },
     title: 'Cancel this response',
     description: `Cancel the addressed active response without stopping its execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -706,11 +808,21 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.action', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
+    // Home still admits the attached Session effect. Generic Run controls use its owner-only route.
+    originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: input => {
+      const action = ExecutionRunActionInputSchema.safeParse(input);
+      return action.success && (action.data.sessionId === null
+        ? isReviewRunStartActionIdV1(action.data.actionId)
+        : action.data.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID);
+    },
     title: 'Apply execution run action',
     description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: ['run_card'],
-    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },
+    bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1], voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },
     sideEffectClass: 'write',
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","runId":"run_123","actionId":"voice_agent.commit","input":{"maxChars":1200}}' },
@@ -738,7 +850,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
   {
     id: 'execution.run.permission.respond', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     title: 'Answer detached run request',
-    description: 'Approve or deny a permission request, or answer a structured question, on an exact detached execution run. Only a present user may answer; autonomous callers can discover this operation but cannot execute it.',
+    description: 'Approve or deny a permission request, or answer a structured question, on an exact detached execution run. Agent and MCP requests follow the user’s Action approval policy. The Run must belong to the requester’s Account.',
     safety: 'safe',
     requiredAuthority: 'present_user',
     placements: [],
@@ -750,14 +862,16 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
       { path: 'requestId', title: 'Request id', widget: 'text', required: true },
       { path: 'approved', title: 'Approve permission', widget: 'boolean' },
       { path: 'answers', title: 'Question answers (JSON)', widget: 'textarea' },
+      { path: 'nativeChoice', title: 'Offered native choice (JSON)', widget: 'json' },
     ] },
     inputSchema: ExecutionRunPermissionRespondInputSchema,
     outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })),
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'execution.run.wait', executionPlacement: 'machine', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'execution.run.wait', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { machineAdmission: 'requester_own_work' },
     title: 'Wait for execution run',
-    description: `Observe an execution run until terminal by default, or select permission attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. ${EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION} ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `Observe an execution run until terminal by default, or select approval or question attention, either condition, or a changed snapshot. Pass timeoutSeconds to bound the observation; omit it for no Happier-side deadline. ${EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION} ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: {
@@ -795,4 +909,7 @@ export const EXECUTION_RUN_ACTION_SPECS = Object.freeze([
     } satisfies ActionSpecSurfaceBindings,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const EXECUTION_RUN_ACTION_SPECS: ExecutionRunActionSpecs = lazyActionSpecArray(createExecutionRunActionSpecs);
 

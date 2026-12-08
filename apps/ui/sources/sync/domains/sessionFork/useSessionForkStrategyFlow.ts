@@ -1,7 +1,10 @@
 import * as React from 'react';
+import { normalizeSpawnSessionErrorDetail, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
-import { type LlmTaskRunnerConfigV1, type SessionForkPoint } from '@happier-dev/protocol';
+import { type LlmTaskRunnerConfigV1} from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
@@ -11,6 +14,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
+import { resolveSessionSpawnErrorDetailFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 
 import { completeSessionForkNavigation } from './completeSessionForkNavigation';
 import {
@@ -37,6 +41,8 @@ export type SessionForkStrategyFailure = Readonly<{
     route: SessionForkOperationRoute;
     kind: 'update_required' | 'error';
     message: string | null;
+    errorDetail?: SpawnSessionErrorDetail;
+    actionFailure?: ActionExecuteFailure;
 }>;
 
 /**
@@ -228,9 +234,18 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                     : {}),
                 ...(request.replaySummaryRunner ? { replaySummaryRunner: request.replaySummaryRunner } : {}),
             }, { actionRequestId: requestId });
+            if (!action.ok && action.errorCode === 'action_disabled') {
+                if (mountedRef.current) setFailure({ route, kind: 'error', message: null,
+                    actionFailure: { ...action, requestId: action.requestId ?? requestId } });
+                applyPhase({ type: 'choosing' });
+                return;
+            }
             const result = action.ok
                 ? SessionForkRpcResultSchema.safeParse(action.result)
-                : { success: true as const, data: { ok: false as const, errorCode: action.errorCode, errorMessage: action.error } };
+                : { success: true as const, data: { ok: false as const, errorCode: action.errorCode, errorMessage: action.error,
+                    ...(action.effectAttempted === false ? { effectAttempted: false as const } : {}),
+                    errorDetail: normalizeSpawnSessionErrorDetail(action.details && typeof action.details === 'object'
+                        ? Reflect.get(action.details, 'errorDetail') : undefined) } };
             if (!result.success) {
                 applyPhase({ type: 'unknown', route, checking: false, lastCheck: null });
                 return;
@@ -245,7 +260,13 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                 return;
             }
             if (mountedRef.current) {
-                setFailure({ route, kind: outcome.kind, message: outcome.message });
+                // A creator refusal reads the refused-start sentence, never the daemon's diagnostic text.
+                setFailure({ route, kind: outcome.kind,
+                    message: resolveSessionSpawnErrorDetailFailureMessage(outcome.errorDetail) ?? outcome.message,
+                    ...(outcome.errorDetail ? { errorDetail: outcome.errorDetail } : {}),
+                    // The Action's typed refusal (code, cause phase, request) stays whole for the shared presenter.
+                    ...(!action.ok && outcome.kind === 'error'
+                        ? { actionFailure: { ...action, requestId: action.requestId ?? requestId } } : {}) });
             }
             applyPhase({ type: 'choosing' });
         } catch {

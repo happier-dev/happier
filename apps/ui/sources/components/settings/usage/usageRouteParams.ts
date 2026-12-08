@@ -3,20 +3,20 @@ import { omit, pick } from 'zod/mini';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
-import type {
-    UsageCostMode,
-    UsageDimension,
-    UsageMetric,
-} from '@/sync/api/account/usageAnalytics';
+import type { UsageDimension } from '@/sync/api/account/usageAnalytics';
 import { isUsagePeriod } from '@/sync/api/account/usagePeriods';
-import { UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageWidgetPageInitialFilters, UsageWidgetPageScope, UsageWidgetQueryOverrides } from './usageWidgetPageContext';
+import { UsageAccountingMetricSchema, UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
+import type { UsageWidgetPageInitialFilters, UsageWidgetQueryOverrides } from './usageWidgetPageContext';
 
 /** The route and page both project the same canonical input fields. */
 export const UsageWidgetPageScopeSchema = pick(UsageQuerySchema, { period: true, agents: true, machines: true, projects: true, sources: true, session: true, costBasis: true });
 
-export function parseUsageWidgetPageScope(value: unknown): UsageWidgetPageScope | null {
-    const parsed = UsageWidgetPageScopeSchema.safeParse(value);
+const UsageWidgetPageScopeWithoutPeriodSchema = omit(UsageWidgetPageScopeSchema, { period: true });
+
+export function parseUsageWidgetPageScope(value: unknown): UsageWidgetPageInitialFilters['scope'] | null {
+    const schema = value !== null && typeof value === 'object' && Object.hasOwn(value, 'period')
+        ? UsageWidgetPageScopeSchema : UsageWidgetPageScopeWithoutPeriodSchema;
+    const parsed = schema.safeParse(value);
     return parsed.success ? parsed.data : null;
 }
 
@@ -28,8 +28,6 @@ export type UsageRouteWritableParams = Readonly<Record<
     string | undefined
 >>;
 
-const VALID_METRICS = new Set<UsageMetric>(['tokens', 'cost']);
-const VALID_COST_MODES = new Set<UsageCostMode>(['auto', 'reported', 'estimated']);
 const VALID_DIMENSIONS = new Set<UsageDimension>([
     'agent',
     'model',
@@ -55,7 +53,7 @@ export function resolveUsagePageInitialFilters(
     params: UsageRouteSearchParams,
 ): UsageWidgetPageInitialFilters {
     const periodValue = readSingleParam(params.period);
-    const metricValue = readSingleParam(params.metric);
+    const metric = UsageAccountingMetricSchema.safeParse(readSingleParam(params.metric));
     const costModeValue = readSingleParam(params.costMode);
     const focusDimensionValue = readSingleParam(params.focusDimension);
     const focusKey = readSingleParam(params.focusKey);
@@ -70,20 +68,15 @@ export function resolveUsagePageInitialFilters(
             if (parsed.success) queryOverrides = parsed.data;
         } catch { /* Malformed canonical query clauses do not alter the admitted query. */ }
     }
-    let scope = null;
+    let scope: ReturnType<typeof parseUsageWidgetPageScope> = null;
     if (scopeValue !== null) {
         try { scope = parseUsageWidgetPageScope(JSON.parse(scopeValue)); } catch { /* Malformed route input has no admitted scope. */ }
     }
 
-    const period = isUsagePeriod(periodValue)
-        ? periodValue
-        : '7days';
-    const metric = VALID_METRICS.has(metricValue as UsageMetric)
-        ? (metricValue as UsageMetric)
-        : 'tokens';
-    const costMode = VALID_COST_MODES.has(costModeValue as UsageCostMode)
-        ? (costModeValue as UsageCostMode)
-        : 'auto';
+    // A route without a period leaves it to the page's one default (`resolveUsagePageDefaultPeriod`).
+    const period = isUsagePeriod(periodValue) ? periodValue : undefined;
+    const parsedCostMode = UsageQuerySchema.shape.costBasis.safeParse(costModeValue ?? undefined);
+    const costMode = parsedCostMode.success ? parsedCostMode.data : UsageQuerySchema.shape.costBasis.parse(undefined);
 
     const focus = VALID_DIMENSIONS.has(focusDimensionValue as UsageDimension)
         && typeof focusKey === 'string'
@@ -96,8 +89,8 @@ export function resolveUsagePageInitialFilters(
         : null;
 
     return {
-        period,
-        metric,
+        ...(period === undefined ? {} : { period }),
+        ...(metric.success ? { metric: metric.data } : {}),
         costMode,
         focus,
         ...(scope === null ? {} : { scope }),

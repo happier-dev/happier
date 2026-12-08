@@ -1,11 +1,13 @@
 import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
-import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, prefilterExternalSessionContentPaths, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, discoverCodeBuddyFiles, isRecord, resolveCodeBuddySource } from './source.js';
-import { pageCodeBuddyTranscript } from './transcript.js';
+import { pageCodeBuddyTranscript, readCodeBuddyMetadata } from './transcript.js';
 import type { CodeBuddyTranscriptPreparation } from './transcript.js';
+
+const METADATA_BATCH_SIZE = 16;
 
 type SearchCursor = { v: 1; root: string; query: string; target: string; after: string; partial?: boolean; file?: string; progress?: ExternalSessionContentSearchPageProgress; preparation?: string };
 const encode = (value: SearchCursor) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -54,39 +56,98 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
   let partial = prior?.partial ?? false;
   let nextCursor: string | null = null;
   let bytes = 0;
-  for (const file of files) {
-    if (file <= after) continue;
+  const remaining = files.filter(file => file > after);
+
+  if (target !== 'content') {
+    const lowerQuery = query.toLowerCase();
+    for (let batchStart = 0; batchStart < remaining.length; batchStart += METADATA_BATCH_SIZE) {
+      request.signal.throwIfAborted();
+      try { control.checkWork(); } catch (error) {
+        if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
+        nextCursor = encode({ v: 1, root: resolved.root, query, target, after, partial });
+        partial = true;
+        break;
+      }
+      const batch = remaining.slice(batchStart, batchStart + METADATA_BATCH_SIZE);
+      const batchData = await Promise.all(batch.map(async file => {
+        const info = await stat(file);
+        const meta = await readCodeBuddyMetadata(file, request.signal, info.size);
+        return { file, info, meta };
+      }));
+      let reachedLimit = false;
+      for (let i = 0; i < batchData.length; i += 1) {
+        const { file, info, meta } = batchData[i]!;
+        const candidate: AgentExternalSessionCandidate = {
+          remoteSessionId: basename(file, '.jsonl'),
+          updatedAtMs: Math.max(0, Math.trunc(info.mtimeMs)),
+          linkData: { sessionFile: file },
+          ...(meta.title ? { title: meta.title } : {}),
+          ...(meta.cwd ? { cwd: meta.cwd } : {}),
+        };
+        if (query && !`${candidate.title ?? ''} ${candidate.remoteSessionId}`.toLowerCase().includes(lowerQuery)) {
+          after = file;
+          continue;
+        }
+        const size = Buffer.byteLength(JSON.stringify(candidate));
+        if (candidates.length > 0 && bytes + size > request.maxSerializedBytes) {
+          nextCursor = encode({ v: 1, root: resolved.root, query, target, after, partial });
+          reachedLimit = true;
+          break;
+        }
+        if (size > request.maxSerializedBytes) throw new CodeBuddySourceError('invalid_request', 'CodeBuddy candidate exceeds the supplied result allowance.');
+        candidates.push(candidate);
+        bytes += size;
+        after = file;
+        if (candidates.length >= request.maxItems) {
+          if (batchStart + i + 1 < remaining.length) {
+            nextCursor = encode({ v: 1, root: resolved.root, query, target, after, partial });
+          }
+          reachedLimit = true;
+          break;
+        }
+      }
+      if (reachedLimit) break;
+    }
+    return { candidates, nextCursor };
+  }
+
+  let admitted: ReadonlySet<string> | null = null;
+  if (query && request.ripgrep && remaining.length > 0) {
+    admitted = await prefilterExternalSessionContentPaths({ query, paths: remaining, ripgrep: request.ripgrep, signal: request.signal });
+    if (admitted !== null) {
+      const remainingSet = new Set(remaining);
+      for (const path of admitted) {
+        if (!remainingSet.has(path)) { admitted = null; break; }
+      }
+    }
+  }
+
+  for (let index = 0; index < remaining.length; index += 1) {
+    const file = remaining[index]!;
+    if (admitted !== null && prior?.file !== file && !admitted.has(file)) { after = file; continue; }
     const progress: ExternalSessionContentSearchPageProgress = prior?.file === file && prior.progress ? { ...prior.progress } : { complete: false, itemCount: 0, match: null };
     const preparation: CodeBuddyTranscriptPreparation = { cursor: prior?.file === file ? prior.preparation : undefined };
     const continuation = () => encode({ v: 1, root: resolved.root, query, target, after, partial, file, progress, ...(preparation.cursor ? { preparation: preparation.cursor } : {}) });
     const info = await stat(file);
     let candidate: AgentExternalSessionCandidate = { remoteSessionId: basename(file, '.jsonl'), updatedAtMs: Math.max(0, Math.trunc(info.mtimeMs)), linkData: { sessionFile: file } };
     try {
-      if (target === 'content') {
-        control.checkWork();
-        const result = await searchExternalSessionContent({ query, control, pageProgress: progress,
-          // The helper owns decoding/matching; rg is only an optional prefilter.
-          decode: async (matchText, cursor) => {
-            // The outer maxItems counts Sessions, not native messages. Native
-            // batches use the containing byte allowance, so a one-hit query
-            // does not reread/hash a whole source for every individual row.
-            const page = await pageCodeBuddyTranscript({ file, cursor, maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: request.maxSerializedBytes,
-              signal: request.signal, preparation, control });
-            delete preparation.cursor;
-            partial ||= page.partial;
-            candidate = { ...candidate, ...(page.title ? { title: page.title } : {}), ...(page.cwd ? { cwd: page.cwd } : {}) };
-            return { records: page.items.map(item => { const text = visibleText(item); const snippet = text === null ? null : matchText(text); return { id: item.id, ...(snippet === null ? {} : { snippet }) }; }), partial: false, nextCursor: page.nextCursor };
-          } });
-        partial ||= result.partial;
-        if (!result.match) { after = file; continue; }
-        candidate = { ...candidate, match: result.match };
-      } else {
-        const page = await pageCodeBuddyTranscript({ file, maxItems: request.maxItems, maxSerializedBytes: request.maxSerializedBytes,
-          signal: request.signal, preparation, control });
-        delete preparation.cursor;
-        candidate = { ...candidate, ...(page.title ? { title: page.title } : {}), ...(page.cwd ? { cwd: page.cwd } : {}) };
-        if (query && !`${candidate.title ?? ''} ${candidate.remoteSessionId}`.toLowerCase().includes(query.toLowerCase())) { after = file; continue; }
-      }
+      control.checkWork();
+      const result = await searchExternalSessionContent({ query, control, pageProgress: progress,
+        // The helper owns decoding/matching; rg is only an optional prefilter.
+        decode: async (matchText, cursor) => {
+          // The outer maxItems counts Sessions, not native messages. Native
+          // batches use the containing byte allowance, so a one-hit query
+          // does not reread/hash a whole source for every individual row.
+          const page = await pageCodeBuddyTranscript({ file, cursor, maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: request.maxSerializedBytes,
+            signal: request.signal, preparation, control });
+          delete preparation.cursor;
+          partial ||= page.partial || Boolean(page.sourceDiagnostics?.length);
+          candidate = { ...candidate, ...(page.title ? { title: page.title } : {}), ...(page.cwd ? { cwd: page.cwd } : {}) };
+          return { records: page.items.map(item => { const text = visibleText(item); const snippet = text === null ? null : matchText(text); return { id: item.id, ...(snippet === null ? {} : { snippet }) }; }), partial: false, nextCursor: page.nextCursor };
+        } });
+      partial ||= result.partial;
+      if (!result.match) { after = file; continue; }
+      candidate = { ...candidate, match: result.match };
     } catch (error) {
       if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
       nextCursor = continuation(); partial = true; break;
@@ -95,7 +156,7 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
     if (candidates.length > 0 && bytes + size > request.maxSerializedBytes) { nextCursor = continuation(); break; }
     if (size > request.maxSerializedBytes) throw new CodeBuddySourceError('invalid_request', 'CodeBuddy candidate exceeds the supplied result allowance.');
     candidates.push(candidate); bytes += size; after = file;
-    if (candidates.length >= request.maxItems) { if (files.some(next => next > after)) nextCursor = encode({ v: 1, root: resolved.root, query, target, after, partial }); break; }
+    if (candidates.length >= request.maxItems) { if (index + 1 < remaining.length) nextCursor = encode({ v: 1, root: resolved.root, query, target, after, partial }); break; }
   }
-  return { candidates, nextCursor, ...(target === 'content' ? { contentCoverage: partial || nextCursor ? 'partial' : 'complete' } : {}) };
+  return { candidates, nextCursor, contentCoverage: partial || nextCursor ? 'partial' : 'complete' };
 }

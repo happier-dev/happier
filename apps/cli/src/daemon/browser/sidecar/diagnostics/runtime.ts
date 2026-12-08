@@ -3,42 +3,30 @@ import type { BrowserAdapterCapabilitiesV1, BrowserDiagnosticFamilyV1 } from '@h
 
 import type { BrowserDiagnosticsDaemonStore } from '../../diagnostics/store';
 import type {
+    BrowserSidecarContextCaptureSurface,
     BrowserSidecarCdpEventSubscriber,
     BrowserSidecarCdpPageHandle,
     BrowserSidecarViewLifecycleEvent,
     BrowserSidecarViewLifecycleSubscriber,
 } from '../controlAdapter';
 import { createBrowserSidecarDiagnosticsEventSourceBridge } from './eventSource';
-import { createSidecarCdpDiagnosticsEventSource } from './cdpEventSource';
+import { createSidecarCdpDiagnosticsEventSource, SIDECAR_CDP_DIAGNOSTIC_FAMILIES, SIDECAR_CDP_DIAGNOSTICS_FIDELITY } from './cdpEventSource';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
+import { readSidecarRequestDetail, type BrowserDiagnosticsRequestDetailInput } from './requestDetails';
+import type { BrowserDiagnosticsRequestDetailV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 
 /**
  * The diagnostics families a CDP sidecar feeds live. The product Chromium sidecar reports `cdp`
  * fidelity for each, which is what the bridge requires before it will start a source.
  */
-const SIDECAR_CDP_DIAGNOSTIC_FAMILIES: readonly BrowserDiagnosticFamilyV1[] = [
-    'network',
-    'console',
-    'pageError',
-    'pageInfo',
-];
-
 const SIDECAR_CDP_DIAGNOSTICS_CAPABILITIES: BrowserAdapterCapabilitiesV1 = BrowserAdapterCapabilitiesV1Schema.parse({
     adapterKind: 'chromiumSidecar',
     supportedTargetKinds: ['externalUrl'],
-    diagnosticsFidelityByFamily: {
-        network: 'cdp',
-        console: 'cdp',
-        pageError: 'cdp',
-        pageInfo: 'cdp',
-    },
+    diagnosticsFidelityByFamily: SIDECAR_CDP_DIAGNOSTICS_FIDELITY,
 });
 
-// openView establishes a view at the initial navigation generation (the automation service and the
-// context routes both anchor at 0). Per-navigation generation progression is a live-session concern.
-const INITIAL_NAVIGATION_GENERATION = 0;
-
 type SidecarCdpDiagnosticsContextCapture = Readonly<{
+    getNavigationState: NonNullable<BrowserSidecarContextCaptureSurface['getNavigationState']>;
     transport: Readonly<{
         dispatchPageCommand(input: BrowserSidecarCdpPageHandle & Readonly<{
             method: string;
@@ -52,7 +40,7 @@ type SidecarCdpDiagnosticsContextCapture = Readonly<{
 
 export type SidecarCdpDiagnosticsRuntimeInput = Readonly<{
     ownerAccountId: string;
-    store: Pick<BrowserDiagnosticsDaemonStore, 'publishEvent' | 'clearView' | 'clearSession'>;
+    store: Pick<BrowserDiagnosticsDaemonStore, 'publishEvent' | 'clearView' | 'clearSession' | 'getNetworkRequest' | 'getPrivateNetworkRequest'>;
     contextCapture: SidecarCdpDiagnosticsContextCapture;
     /** Live `browser.diagnostics` gate; re-read at attach and per event for fail-closed publication. */
     isEnabled: () => boolean;
@@ -62,6 +50,7 @@ export type SidecarCdpDiagnosticsRuntimeInput = Readonly<{
 }>;
 
 export type SidecarCdpDiagnosticsRuntime = Readonly<{
+    readRequestDetail(input: BrowserDiagnosticsRequestDetailInput): Promise<BrowserDiagnosticsRequestDetailV1>;
     dispose(): void;
 }>;
 
@@ -106,10 +95,9 @@ export function createSidecarCdpDiagnosticsRuntime(
             requesterAccountId: input.ownerAccountId,
             browserSessionId: view.browserSessionId,
             viewId: view.viewId,
-            navigationGeneration: INITIAL_NAVIGATION_GENERATION,
+            // The bridge reads this at publication, after the control owner has advanced the page.
+            get navigationGeneration() { return input.contextCapture.getNavigationState(view)?.navigationGeneration ?? 0; },
             adapterCapabilities: SIDECAR_CDP_DIAGNOSTICS_CAPABILITIES,
-            featureEnabled: input.isEnabled(),
-            policyAllowed: true,
             source,
             families: SIDECAR_CDP_DIAGNOSTIC_FAMILIES,
         });
@@ -124,6 +112,10 @@ export function createSidecarCdpDiagnosticsRuntime(
     });
 
     return {
+        readRequestDetail: request => readSidecarRequestDetail(request, {
+            store: input.store, resolvePageHandle: input.contextCapture.resolvePageHandle,
+            dispatchPageCommand: input.contextCapture.transport.dispatchPageCommand,
+        }),
         dispose() {
             unsubscribeLifecycle();
             bridge.dispose();

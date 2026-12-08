@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
@@ -21,7 +21,9 @@ export const HomeAdministrationActorKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type HomeAdministrationActorKindV1 = z.infer<typeof HomeAdministrationActorKindV1Schema>;
 
-export const HomeAdministrationTargetKindV1Schema = lazyZodSchema(() => z.enum(['account', 'setting', 'identity_provider', 'github_app']));
+export const HomeAdministrationTargetKindV1Schema = lazyZodSchema(() => z.enum([
+  'account', 'setting', 'identity_provider', 'github_app', 'community_index_listing',
+]));
 export type HomeAdministrationTargetKindV1 = z.infer<typeof HomeAdministrationTargetKindV1Schema>;
 
 export const HomeGovernancePolicyFieldV1Schema = lazyZodSchema(() => z.enum([
@@ -30,6 +32,7 @@ export const HomeGovernancePolicyFieldV1Schema = lazyZodSchema(() => z.enum([
   'authenticationPolicy',
   'teamProviderPolicy',
   'identityNetworkPolicy',
+  'sessionDefaults',
 ]));
 export type HomeGovernancePolicyFieldV1 = z.infer<typeof HomeGovernancePolicyFieldV1Schema>;
 
@@ -102,7 +105,18 @@ const DETAIL_SHAPES = {
   'account.sign_out_everywhere': z.strictObject({}),
   'public_profile.restricted': z.strictObject({ reason: z.string() }),
   'public_profile.restored': z.strictObject({ reason: z.string() }),
+  'community_index.listing.restricted': z.strictObject({ slug: z.string(), reason: z.string() }),
+  'community_index.listing.restored': z.strictObject({ slug: z.string(), reason: z.string() }),
+  'community_index.report.dismissed': z.strictObject({ slug: z.string(), reportId: z.string(), reason: z.string() }),
   'public_profile.handle_reclaimed': z.strictObject({ username: z.string(), reason: z.string(), notice: z.string() }),
+  'billing.plan.set': z.strictObject({ planId: z.string(), reason: z.optional(z.string()), grantId: z.optional(z.string()), subscriptionId: z.optional(z.string()), effectiveAt: z.optional(z.enum(['now', 'renewal'])) }),
+  'billing.plan.cancel': z.strictObject({ reason: z.optional(z.string()), revoked: z.number().check(z.int(), z.minimum(0)), subscriptionId: z.optional(z.string()), timing: z.optional(z.enum(['now', 'period_end'])), refundStatus: z.optional(z.enum(['not_requested', 'submitted', 'refused', 'outcome_unknown'])) }),
+  'billing.credits.adjust': z.strictObject({ meter: z.string(), amount: z.number().check(z.int()), reason: z.optional(z.string()), key: z.string() }),
+  'billing.resync': z.strictObject({ changed: z.boolean() }),
+  'billing.reset.grant': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), reason: z.optional(z.string()) }),
+  'billing.reset.token.issue': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), reason: z.optional(z.string()), grantId: z.string() }),
+  'billing.bulk.apply': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), affectedCount: z.number().check(z.int(), z.minimum(0)), note: z.optional(z.string()) }),
+  'economics.rates.apply': z.strictObject({ version: z.number().check(z.int(), z.minimum(1)) }),
   /** One ended Team membership lifetime; the Account target is its subject. */
   'teams.members.remove': z.strictObject({ teamId: z.string().check(z.minLength(1)), membershipId: z.string().check(z.minLength(1)), teamName: z.string().check(z.minLength(1)) }),
   // Home-owned identity providers and GitHub Apps (Sign-in providers). The summary names the
@@ -117,6 +131,13 @@ const DETAIL_SHAPES = {
   'github_app.update': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { secretsReplaced: z.boolean() }))),
   'github_app.installation.verify': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { organization: z.string().check(z.minLength(1)) }))),
   'github_app.installation.remove': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GitHubAppSummarySchema, { organization: z.string().check(z.minLength(1)) }))),
+  'github_app.installation.token_issue': z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    teamId: z.string().check(z.minLength(1)),
+    installationId: z.string().check(z.minLength(1)),
+    repositoryId: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
+    machineId: z.string().check(z.minLength(1)),
+  }),
 } as const;
 
 type DetailShapes = typeof DETAIL_SHAPES;
@@ -147,6 +168,17 @@ export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminat
   eventOption('public_profile.restricted'),
   eventOption('public_profile.restored'),
   eventOption('public_profile.handle_reclaimed'),
+  eventOption('community_index.listing.restricted'),
+  eventOption('community_index.listing.restored'),
+  eventOption('community_index.report.dismissed'),
+  eventOption('billing.plan.set'),
+  eventOption('billing.plan.cancel'),
+  eventOption('billing.credits.adjust'),
+  eventOption('billing.resync'),
+  eventOption('billing.reset.grant'),
+  eventOption('billing.reset.token.issue'),
+  eventOption('billing.bulk.apply'),
+  eventOption('economics.rates.apply'),
   eventOption('teams.members.remove'),
   eventOption('identity_provider.create'),
   eventOption('identity_provider.update'),
@@ -158,6 +190,7 @@ export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminat
   eventOption('github_app.update'),
   eventOption('github_app.installation.verify'),
   eventOption('github_app.installation.remove'),
+  eventOption('github_app.installation.token_issue'),
 ]));
 
 export type HomeAdministrationEventV1 = z.infer<typeof HomeAdministrationEventV1Schema>;

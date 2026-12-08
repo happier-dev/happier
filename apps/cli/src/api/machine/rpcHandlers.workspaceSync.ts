@@ -2,15 +2,22 @@ import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, Han
 import type { WorkspaceSyncConflictResolutionResultV1, WorkspaceSyncConflictResolutionV1, WorkspaceSyncConflictResolveActionInputV1, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, HandoffTargetReplacementPreflightResultV1, HandoffTargetReplacementPreflightV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncRelationshipsListRpcRequestV1, WorkspaceSyncRelationshipsListRpcResultV1, WorkspaceSyncConflictInspectRpcRequestV1, WorkspaceSyncConflictInspectRpcResultV1, WorkspaceSyncRelationshipCreateResultV1, WorkspaceSyncRelationshipCreateRpcRequestV1, WorkspaceContentPolicyV1, WorkspaceSyncStatusV1, WorkspaceSyncPrepareBetweenRequestV1, WorkspaceSyncPrepareBetweenResultV1, WorkspaceSyncLegacyStateInspectionV1, WorkspaceSyncTargetBootstrapPrepareResultV1, WorkspaceSyncTargetBootstrapPrepareV1, WorkspaceSyncTargetBootstrapReleaseResultV1, WorkspaceSyncTargetBootstrapReleaseV1, WorkspaceSyncTargetConflictStageV1, WorkspaceSyncConflictCaptureReleaseV1, WorkspaceSyncTargetConflictApplyV1, WorkspaceSyncTargetConflictApplyResultV1, WorkspaceSyncTargetConflictRecoverV1, WorkspaceSyncTargetConflictRecoverResultV1, WorkspaceSyncTargetFileReadV1, WorkspaceSyncTargetEntryObserveV1, WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectWorkspaceSyncRpcError } from './workspaceSyncRpcErrors';
 import { z } from 'zod/mini';
 import type { RpcHandler, RpcHandlerRegistrar, RpcHandlerContext } from '../rpc/types';
-import { WorkspaceSyncStatusWatchRequestV1Schema, WorkspaceSyncStatusWatchResultV1Schema,
+import { WorkspaceSyncRelationshipCreationObservationV1Schema, WorkspaceSyncStatusWatchRequestV1Schema, WorkspaceSyncStatusWatchResultV1Schema,
   type WorkspaceSyncStatusWatchRequestV1, type WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
   type WorkspaceSyncHandoffSourcePhaseRequestV1, type WorkspaceSyncHandoffSourcePhaseResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { DirectPeerOnDemandTransferScope } from '@/machines/transfer/directPeerTransport';
 import type { TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import type { WorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
+import type { ManagedWorkspaceReturnTarget } from '@/workspaces/sync/managedWorkspaceReturn';
+import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import type { WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
+import { doesWorkspaceSyncTargetPrepareMatchAdmittedAction, type PrivateWorkspaceSyncTargetAdmission, type PrivateWorkspaceSyncTargetExecutionResolution } from './machineRpcAuthorization';
 import { ProjectWorkerDependencyQueryV1Schema, ProjectWorkerDependencyV1Schema,
   type ProjectWorkerDependencyQueryV1, type ProjectWorkerDependencyV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { WorkspaceSyncCommittedCopyTargetV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema,
@@ -28,22 +35,42 @@ export type WorkspaceSyncRpcController = Readonly<{
   terminate(relationshipId: string, signal?: AbortSignal): Promise<void>;
   listConflicts(request: WorkspaceSyncConflictPageRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictPageV1>;
   listRelationships(request: WorkspaceSyncRelationshipsListRpcRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncRelationshipsListRpcResultV1>;
-  inspectConflict(request: WorkspaceSyncConflictInspectRpcRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictInspectRpcResultV1>;
+  /** The ingress context reaches the TARGET authority's installed-writer route; the admitted Relationship ids stay the controller's. */
+  inspectConflict(request: WorkspaceSyncConflictInspectRpcRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>,
+    context?: RpcHandlerContext): Promise<WorkspaceSyncConflictInspectRpcResultV1>;
   resolveConflict(
     request: WorkspaceSyncConflictResolutionV1,
     signal: AbortSignal | undefined,
     actionReceiptId: string,
   ): Promise<WorkspaceSyncConflictResolutionResultV1>;
-  readFile(request: ReadWorkspaceSyncFileV1, signal?: AbortSignal): Promise<ReadWorkspaceSyncFileResultV1>;
+  readFile(request: ReadWorkspaceSyncFileV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<ReadWorkspaceSyncFileResultV1>;
 }>;
 
 export type MachineWorkspaceSyncRpcService = Readonly<{
+  withManagedReturnTarget?(context: RpcHandlerContext, ...request: Parameters<ManagedWorkspaceReturnTarget>): Promise<void>;
+  captureSessionWorkspaceReturn?(input: Readonly<{ sessionId: string }>, context?: RpcHandlerContext): Promise<import('@happier-dev/protocol/actions/specs/session/projectFilesReturn').SessionWorkspaceReturnCaptureResultV1>;
+  /** Project Open executes an admitted native destination in its retained namespace. */
+  materializeManagedProjectTarget?(input: import('@happier-dev/protocol/projects/openProjectV1').OpenProjectInputV1,
+    context: RpcHandlerContext): Promise<import('@happier-dev/protocol/projects/openProjectV1').OpenProjectResultV1>;
+  /** Existing requester placement observation, without acquiring a Sync controller. */
+  readRequesterWorkspaceScope?(context?: RpcHandlerContext): Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRequesterAvailabilityV1>;
+  hasRetainedRecoveryAdmission?: WorkspaceSyncTargetAuthority['hasRetainedRecoveryAdmission'];
+  /** One requester Account admission for each controller call. The returned
+   * view shares the installed controller and its retained native jobs. */
+  forRequester?(context?: RpcHandlerContext, options?: Readonly<{ includeAvailability?: boolean }>): Promise<
+    Pick<MachineWorkspaceSyncRpcService, 'controller' | 'relationshipOwner'> & Readonly<{
+      requesterAvailability?: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRequesterAvailabilityV1;
+    }>>;
   handoffSourcePhase?(request: WorkspaceSyncHandoffSourcePhaseRequestV1, context?: RpcHandlerContext): Promise<WorkspaceSyncHandoffSourcePhaseResultV1>;
+  /** Handoff TARGET member capture; the TARGET decides whether capture applies. */
+  captureHandoffWorkspace?(request: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceCaptureRequestV3,
+    context: RpcHandlerContext): Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceCaptureResultV3>;
   controller: WorkspaceSyncRpcController;
   prepareBetween(request: WorkspaceSyncPrepareBetweenRequestV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncPrepareBetweenResultV1>;
   relationshipOwner: Readonly<{
     setEnabled(relationshipId: string, enabled: boolean, signal?: AbortSignal): Promise<void>;
     stop: WorkspaceSyncRelationshipOwner['stop'];
+    observeCreation?: (request: WorkspaceSyncRelationshipCreateRpcRequestV1) => Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRelationshipCreationObservationV1>;
     /** Direct Project linking; the same single relationship writer as handoff. */
     create(
       request: WorkspaceSyncRelationshipCreateRpcRequestV1,
@@ -58,16 +85,20 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
   readFileAtTarget(
     request: WorkspaceSyncTargetFileReadV1,
     signal?: AbortSignal,
+    context?: RpcHandlerContext,
   ): Promise<ReadWorkspaceSyncFileResultV1>;
   observeEntryAtTarget(
     request: WorkspaceSyncTargetEntryObserveV1,
     signal?: AbortSignal,
+    context?: RpcHandlerContext,
   ): Promise<WorkspaceSyncEntryExpectationV1>;
   preflightHandoffTargetReplacement(
     request: HandoffTargetReplacementPreflightV1,
     signal?: AbortSignal,
     context?: RpcHandlerContext,
   ): Promise<HandoffTargetReplacementPreflightResultV1>;
+  /** Installed SOURCE spends the admitted normal Action at its target transport. */
+  preflightRelationshipTarget?(request: HandoffTargetReplacementPreflightV1, context: RpcHandlerContext): Promise<HandoffTargetReplacementPreflightResultV1>;
   prepareBootstrapAtTarget(
     request: WorkspaceSyncTargetBootstrapPrepareV1,
     signal?: AbortSignal,
@@ -94,9 +125,89 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
     actionInput: WorkspaceSyncConflictResolveActionInputV1,
   ): Promise<void>;
   inspectCommittedCopyHere?(request: WorkspaceSyncCommittedCopyInspectV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncCommittedCopyInspectResultV1>;
-  removeCommittedCopyHere?(request: WorkspaceSyncCommittedCopyTargetV1, signal?: AbortSignal): Promise<WorkspaceSyncCommittedCopyTargetResultV1>;
-  readProjectWorkerDependencies?(request: ProjectWorkerDependencyQueryV1, signal?: AbortSignal): Promise<readonly ProjectWorkerDependencyV1[]>;
+  removeCommittedCopyHere?(request: WorkspaceSyncCommittedCopyTargetV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncCommittedCopyTargetResultV1>;
+  readProjectWorkerDependencies?(request: ProjectWorkerDependencyQueryV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<readonly ProjectWorkerDependencyV1[]>;
 }>;
+
+/** Admission is already current. Match only the incumbent host capture. */
+export function resolvePrivateWorkspaceSyncTargetExecution(
+  adapter: Pick<WorkspaceSyncHandoffAdapter, 'resolvePrivateExecution' | 'listPrivateExecutions'> &
+    Pick<MachineWorkspaceSyncRpcService, 'hasRetainedRecoveryAdmission'>,
+  admission: PrivateWorkspaceSyncTargetAdmission,
+): PrivateWorkspaceSyncTargetExecutionResolution {
+  const { routing } = admission;
+  const capture = routing.phase === 'recover'
+    ? adapter.resolvePrivateExecution?.({ relationshipId: routing.relationshipId })
+    : adapter.resolvePrivateExecution?.({ operationId: routing.operationId })
+      ?? adapter.resolvePrivateExecution?.({ relationshipId: routing.operationId })
+      ?? (admission.sourceOperationId !== undefined
+        && deriveWorkspaceSyncRelationshipId(admission.sourceOperationId) === routing.operationId
+        ? adapter.resolvePrivateExecution?.({ operationId: admission.sourceOperationId }) : null)
+      ?? ((routing.phase === 'prepare' || routing.phase === 'release')
+        ? adapter.listPrivateExecutions?.().find(entry => entry.input.action.kind !== 'copy_once'
+          && entry.execution.accountRowsCustody.accountId === admission.context.actorAccountId
+          && entry.execution.accountRowsCustody.serverId === routing.accountServerId
+          && entry.input.targetMachineId === routing.targetMachineId
+          && deriveWorkspaceSyncRelationshipId(entry.input.operationId) === routing.operationId) ?? null
+        : null);
+  if (!capture) {
+    if (routing.phase === 'recover' && adapter.hasRetainedRecoveryAdmission?.({ request: routing,
+      accountServerId: routing.accountServerId, actorAccountId: admission.context.actorAccountId,
+      receivingMachine: admission.receivingMachine })) return { kind: 'native_admitted' };
+    return { kind: 'no_private_capture' };
+  }
+  const { input, execution } = capture;
+  const identity = execution.executionIdentity;
+  if (!execution.nativeSync && identity?.kind !== 'isolated') return { kind: 'no_private_capture' };
+  const home = routing.accountServerId;
+  const workspaceRefId = admission.targetWorkspaceRefId;
+  const matches = identity?.kind === 'isolated'
+    && identity.requester.accountId === admission.context.actorAccountId
+    && execution.accountRowsCustody.accountId === admission.context.actorAccountId
+    // Account rows custody holds the semantic Home; requester attribution's
+    // serverId is the local profile handle and must not be used as Home identity.
+    && execution.accountRowsCustody.serverId === home
+    && input.accountServerId === home
+    && identity.requester.machineId === admission.receivingMachine.machineId
+    && identity.requester.installationId === admission.receivingMachine.installationId
+    && input.targetMachineId === admission.receivingMachine.machineId
+    && input.targetMachineId === routing.targetMachineId
+    && (routing.phase === 'recover' || !('targetRootPath' in routing) || input.targetRootPath === routing.targetRootPath)
+    && (workspaceRefId === undefined || input.targetWorkspaceRefId === workspaceRefId);
+  if (!matches) return { kind: 'private_unavailable' };
+  // The binding is installed by the canonical signed prepare, before initial
+  // ensure. It survives commit for later transfers; an operation id alone
+  // never authorizes this continuation. Native custody owns the captured root.
+  if (routing.phase === 'recover') {
+    const action = input.action;
+    const admittedRelationship = action.kind === 'create_relationship'
+      || action.kind === 'relationship' && capture.phase === 'relationship' && action.relationshipId === routing.relationshipId;
+    if (!admittedRelationship || capture.relationshipId !== routing.relationshipId
+      || input.targetWorkspaceRefId !== routing.targetWorkspaceRefId) return { kind: 'private_unavailable' };
+  }
+  if (routing.phase === 'preflight' && routing.operationId !== input.operationId) {
+    return { kind: 'private_unavailable' };
+  }
+  if (routing.phase === 'release'
+    && routing.operationId !== input.operationId
+    && !(input.action.kind !== 'copy_once' && routing.operationId === deriveWorkspaceSyncRelationshipId(input.operationId))) {
+    return { kind: 'private_unavailable' };
+  }
+  if (routing.phase === 'prepare') {
+    const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(admission.request);
+    const operation = request.owner.kind === 'copy_once' ? request.owner.operation : request.transientRelationship;
+    if (!operation || !doesWorkspaceSyncTargetPrepareMatchAdmittedAction(request, input.action)
+      || operation.alphaWorkspaceRefId !== input.sourceWorkspaceRefId
+      || operation.betaWorkspaceRefId !== input.targetWorkspaceRefId || request.endpointRole !== 'beta') return { kind: 'private_unavailable' };
+    if (request.owner.kind === 'relationship'
+      && request.owner.relationshipId !== deriveWorkspaceSyncRelationshipId(input.operationId)) return { kind: 'private_unavailable' };
+    if (request.owner.kind === 'copy_once'
+      && (request.owner.operation.operationId !== input.operationId
+        || request.bootstrapOperationId !== input.operationId
+        || routing.operationId !== input.operationId)) return { kind: 'private_unavailable' };
+  }
+  return { kind: 'matched', capture };
+}
 
 function unavailable(): never {
   throw Object.assign(new Error('Workspace sync runtime is unavailable'), {
@@ -110,79 +221,20 @@ function requireEmptyRequest(raw: unknown): void {
   throw Object.assign(new Error('Invalid workspace sync request'), { code: 'invalid_request' });
 }
 
-// Workspace Sync has no Protocol error-code schema: its transported RPCs are
-// private adapters. Keep promotion closed here so Node/fs codes never become
-// caller-visible protocol identity merely because they use `error.code`.
-const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
-  'agent_unavailable',
-  'approval_stale',
-  'approval_required',
-  'bootstrap_definition_conflict',
-  'cancelled',
-  'conflict_changed',
-  'conflict_resolution_unsupported',
-  'controller_unavailable',
-  'engine_unavailable',
-  'git_selection_unavailable',
-  'indeterminate',
-  'invalid_request',
-  'machine_carrier_unavailable',
-  'peer_unavailable',
-  'relationship_definition_conflict',
-  'relationship_not_owned',
-  'relationship_not_ready',
-  'relationship_replacement_required',
-  'relationship_runtime_mismatch',
-  'root_changed',
-  'root_mismatch',
-  'target_bootstrap_offline',
-  'target_bootstrap_required',
-  'target_unavailable',
-  'workspace_file_unsupported',
-  'workspace_machine_not_enrolled',
-  'workspace_ref_not_ready',
-  'workspace_root_identity_unavailable',
-  'workspace_root_in_use',
-  'workspace_root_ownership_compromised',
-  'workspace_root_ownership_lost',
-  'workspace_root_unsafe',
-  'workspace_sync_controller_mismatch',
-  'workspace_sync_child_unavailable',
-  'workspace_sync_settings_conflict',
-  'workspace_sync_settings_invalid',
-  'workspace_sync_settings_unavailable',
-  'workspace_sync_unavailable',
-  'workspace_sync_update_required',
-  'workspace_sync_operation_conflict',
-  'workspace_sync_prepare_missing',
-  'workspace_sync_finalize_missing',
-  'workspace_write_denied',
-  'workspace_write_escalation_denied',
-  'present_user_required',
-  'workspace_copy_not_owned',
-  'workspace_copy_preview_unavailable',
-  'workspace_copy_removal_unavailable',
-  'workspace_copy_removal_unknown',
-  'workspace_sync_relationship_in_use',
-  'workspace_sync_dependencies_unavailable',
-  'workspace_target_materialization_manual_recovery',
-] as const);
-
-function projectWorkspaceSyncRpcError(error: unknown, method: string): unknown {
-  if (readRpcErrorCode(error) !== undefined) return error;
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string'
-    && WORKSPACE_SYNC_RPC_ERROR_CODES.has(error.code)) {
-    return Object.assign(new RpcError(error.message, error.code), { code: error.code });
-  }
-  if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE) {
-    // A failed create may already retain disabled intent. Always transport a
-    // failure envelope, never an untyped error mistaken for a committed copy.
-    return Object.assign(new RpcError(
-      'Workspace linking could not complete. Check the controller sync runtime before retrying the original create request.',
-      'workspace_sync_unavailable',
-    ), { cause: error });
-  }
-  return error;
+function projectNativeTargetContext(context: RpcHandlerContext | undefined): RpcHandlerContext | undefined {
+  return context && {
+    signal: context.signal,
+    localActionContext: context.localActionContext,
+    callerInputAuthorization: context.callerInputAuthorization,
+    machineAdmission: context.machineAdmission,
+    callerAuthority: context.callerAuthority,
+    sessionActionOrigin: context.sessionActionOrigin,
+    callerInputConstraints: context.callerInputConstraints,
+    workspaceSyncTargetRouting: context.workspaceSyncTargetRouting,
+    workspaceSyncSourceWriterTargetRouting: context.workspaceSyncSourceWriterTargetRouting,
+    workspaceSyncSourceExecution: context.workspaceSyncSourceExecution,
+    verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent,
+  };
 }
 
 function createWorkspaceSyncRpcRegistrar(registrar: RpcHandlerRegistrar): RpcHandlerRegistrar {
@@ -192,7 +244,7 @@ function createWorkspaceSyncRpcRegistrar(registrar: RpcHandlerRegistrar): RpcHan
         try {
           return await handler(request, context);
         } catch (error) {
-          throw projectWorkspaceSyncRpcError(error, method);
+          throw projectWorkspaceSyncRpcError(error, method, context?.transportRequestId);
         }
       });
     },
@@ -220,7 +272,19 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
 }>): void {
   const rpcHandlerManager = createWorkspaceSyncRpcRegistrar(params.rpcHandlerManager);
   const service = (): MachineWorkspaceSyncRpcService => params.service ?? unavailable();
+  const requesterService = async (context?: RpcHandlerContext, options?: Readonly<{ includeAvailability?: boolean }>) => {
+    const current = service();
+    return current.forRequester ? await current.forRequester(context, options) : current;
+  };
   const signal = (value: AbortSignal | undefined): AbortSignal => value ?? new AbortController().signal;
+  const privateNativeTarget = (context: RpcHandlerContext | undefined) => {
+    const capture = context?.workspaceSyncPrivateExecution;
+    if (!capture) return null;
+    if (!capture.execution.nativeSync) {
+      throw new RpcError('Private workspace Sync execution is unavailable', 'agent_isolation_unavailable');
+    }
+    return capture.execution.nativeSync;
+  };
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, async (raw, context) => {
     const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse(raw);
@@ -233,7 +297,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
     const request = ProjectWorkerDependencyQueryV1Schema.parse(raw);
     const read = service().readProjectWorkerDependencies;
     if (!read) unavailable();
-    return z.array(ProjectWorkerDependencyV1Schema).parse(await read(request, signal(context?.signal)));
+    return z.array(ProjectWorkerDependencyV1Schema).parse(await read(request, signal(context?.signal), context));
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, async (raw, context) => {
@@ -245,45 +309,46 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
         return WorkspaceSyncCommittedCopyPreviewResultV1Schema.parse(await inspect(request, signal(context?.signal), context));
       }
       return await observeCommittedCopyResult(async () => WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(
-        await inspect(request, signal(context?.signal)),
+        await inspect(request, signal(context?.signal), context),
       ));
     } catch (error) {
-      if (!('kind' in request)) throw error;
-      // Passive inspection is also an Action front door. Preserve its typed
-      // refusal before RpcHandlerManager's transport-only error envelope can
-      // be mistaken for a successful preview by the UI/CLI result readers.
+      // The routed TARGET hop keeps its thrown RPC error for the SOURCE. Only
+      // the Action front door projects a typed refusal, which the UI/CLI
+      // result readers would otherwise collapse into invalid_action_output.
+      if (!('kind' in request) || context?.workspaceSyncSourceWriterTargetRouting) throw error;
       const projected = projectWorkspaceSyncRpcError(error, RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT);
-      const errorCode = readRpcErrorCode(projected) ?? 'workspace_copy_preview_unavailable';
-      return { ok: false, errorCode, error: errorCode };
+      const failureCause = projectActionFailureCauseV1(projected, 'rpc.handler');
+      const errorCode = readRpcErrorCode(projected) ?? failureCause.errorCode ?? 'workspace_copy_preview_unavailable';
+      return { ok: false, errorCode, error: errorCode, failureCause };
     }
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE, async (raw, context) => {
     const request = WorkspaceSyncCommittedCopyTargetV1Schema.parse(raw);
     const remove = service().removeCommittedCopyHere;
     if (!remove) unavailable();
-    return await observeCommittedCopyResult(() => remove(request, signal(context?.signal)));
+    return await observeCommittedCopyResult(() => remove(request, signal(context?.signal), context));
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    const status = await service().controller.get(request.relationshipId, signal(context?.signal));
+    const status = await (await requesterService(context)).controller.get(request.relationshipId, signal(context?.signal));
     return { status: status === null ? null : WorkspaceSyncStatusV1Schema.parse(status) };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST, async (raw, context) => {
     requireEmptyRequest(raw);
-    const statuses = await service().controller.list(signal(context?.signal));
+    const statuses = await (await requesterService(context)).controller.list(signal(context?.signal));
     return { statuses: statuses.map((status) => WorkspaceSyncStatusV1Schema.parse(status)) };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH, async (raw, context) => {
     const request = WorkspaceSyncStatusWatchRequestV1Schema.parse(raw);
     return WorkspaceSyncStatusWatchResultV1Schema.parse(
-      await service().controller.watchStatuses(request, signal(context?.signal)),
+      await (await requesterService(context)).controller.watchStatuses(request, signal(context?.signal)),
     );
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    const status = await service().controller.flush(request.relationshipId, signal(context?.signal));
+    const status = await (await requesterService(context)).controller.flush(request.relationshipId, signal(context?.signal));
     return { status: WorkspaceSyncStatusV1Schema.parse(status) };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN, async (raw, context) => {
@@ -294,42 +359,49 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_PAUSE, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    await service().relationshipOwner.setEnabled(request.relationshipId, false, signal(context?.signal));
+    await (await requesterService(context)).relationshipOwner.setEnabled(request.relationshipId, false, signal(context?.signal));
     return { ok: true as const };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    await service().relationshipOwner.setEnabled(request.relationshipId, true, signal(context?.signal));
+    await (await requesterService(context)).relationshipOwner.setEnabled(request.relationshipId, true, signal(context?.signal));
     return { ok: true as const };
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, async (raw, context) => {
     const request = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(raw);
     return WorkspaceSyncRelationshipCreateResultV1Schema.parse(
-      await service().relationshipOwner.create(request, signal(context?.signal)),
+      await (await requesterService(context)).relationshipOwner.create(request, signal(context?.signal)),
     );
+  });
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE, async (raw, context) => {
+    const observe = (await requesterService(context)).relationshipOwner.observeCreation;
+    if (!observe) unavailable();
+    return WorkspaceSyncRelationshipCreationObservationV1Schema.parse(await observe(WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(raw)));
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    await service().relationshipOwner.stop(request.relationshipId, signal(context?.signal));
+    await (await requesterService(context)).relationshipOwner.stop(request.relationshipId, signal(context?.signal));
     return { ok: true as const };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST, async (raw, context) => {
     const request = WorkspaceSyncConflictPageRequestV1Schema.parse(raw);
     return WorkspaceSyncConflictPageV1Schema.parse(
-      await service().controller.listConflicts(request, signal(context?.signal)),
+      await (await requesterService(context)).controller.listConflicts(request, signal(context?.signal)),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, async (raw, context) => {
     const request = WorkspaceSyncRelationshipsListRpcRequestV1Schema.parse(raw);
-    return WorkspaceSyncRelationshipsListRpcResultV1Schema.parse(
-      await service().controller.listRelationships(request, signal(context?.signal)),
-    );
+    const current = await requesterService(context, { includeAvailability: request.requesterAvailability });
+    const result = await current.controller.listRelationships(request, signal(context?.signal));
+    return WorkspaceSyncRelationshipsListRpcResultV1Schema.parse({ ...result,
+      ...(request.requesterAvailability ? { requesterAvailability: 'requesterAvailability' in current && current.requesterAvailability
+        ? current.requesterAvailability : { kind: 'unavailable', reason: 'requester_authority_unavailable' } } : {}) });
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT, async (raw, context) => {
     const request = WorkspaceSyncConflictInspectRpcRequestV1Schema.parse(raw);
     return WorkspaceSyncConflictInspectRpcResultV1Schema.parse(
-      await service().controller.inspectConflict(request, signal(context?.signal)),
+      await (await requesterService(context)).controller.inspectConflict(request, signal(context?.signal), undefined, context),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, async (raw, context) => {
@@ -340,7 +412,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
     }
     const { actionReceiptId, actionInput } = parsed.data;
     await assertConflictResolutionAuthorized(actionReceiptId, actionInput);
-    const result = await service().controller.resolveConflict(
+    const result = await (await requesterService(context)).controller.resolveConflict(
       actionInput,
       signal(context?.signal),
       actionReceiptId,
@@ -350,7 +422,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_FILE_READ, async (raw, context) => {
     const request = ReadWorkspaceSyncFileV1Schema.parse(raw);
     return ReadWorkspaceSyncFileResultV1Schema.parse(
-      await service().controller.readFile(request, signal(context?.signal)),
+      await (await requesterService(context)).controller.readFile(request, signal(context?.signal), context),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE, async (raw, context) => {
@@ -384,7 +456,10 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER, async (raw, context) => {
     const request = WorkspaceSyncTargetConflictRecoverV1Schema.parse(raw);
-    const recover = service().recoverConflictResolutionAtTarget;
+    const native = privateNativeTarget(context);
+    const recover = native ? context?.workspaceSyncPrivateExecution?.execution.recoverConflictResolutionHere
+      : service().recoverConflictResolutionAtTarget;
+    if (native && !recover) throw new RpcError('Private workspace Sync execution is unavailable', 'agent_isolation_unavailable');
     if (!recover) unavailable();
     return WorkspaceSyncTargetConflictRecoverResultV1Schema.parse(
       await recover(request, signal(context?.signal)),
@@ -393,31 +468,43 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ, async (raw, context) => {
     const request = WorkspaceSyncTargetFileReadV1Schema.parse(raw);
     return ReadWorkspaceSyncFileResultV1Schema.parse(
-      await service().readFileAtTarget(request, signal(context?.signal)),
+      await service().readFileAtTarget(request, signal(context?.signal), context),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_ENTRY_OBSERVE, async (raw, context) => {
     const request = WorkspaceSyncTargetEntryObserveV1Schema.parse(raw);
     return WorkspaceSyncEntryExpectationV1Schema.parse(
-      await service().observeEntryAtTarget(request, signal(context?.signal)),
+      await service().observeEntryAtTarget(request, signal(context?.signal), context),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, async (raw, context) => {
     const request = HandoffTargetReplacementPreflightV1Schema.parse(raw);
+    const native = privateNativeTarget(context);
     return HandoffTargetReplacementPreflightResultV1Schema.parse(
-      await service().preflightHandoffTargetReplacement(request, signal(context?.signal), context),
+      await (native ? native.preflightHandoffTargetReplacementHere(request, signal(context?.signal), projectNativeTargetContext(context))
+        : service().preflightHandoffTargetReplacement(request, signal(context?.signal), context)),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE, async (raw, context) => {
     const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(raw);
+    const native = privateNativeTarget(context);
+    if (native && context) await context.workspaceSyncPrivateExecution?.execution.bindTargetPhaseContext?.(context);
+    if (native && request.owner.kind === 'relationship') {
+      const bind = context?.workspaceSyncPrivateExecution?.bindRelationship;
+      if (!bind) throw new RpcError('Private workspace relationship custody is unavailable', 'agent_isolation_unavailable');
+      await bind(request.owner.relationshipId);
+    }
     return WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(
-      await service().prepareBootstrapAtTarget(request, signal(context?.signal), context),
+      await (native ? native.prepareBootstrapHere(request, signal(context?.signal), projectNativeTargetContext(context))
+        : service().prepareBootstrapAtTarget(request, signal(context?.signal), context)),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE, async (raw, context) => {
     const request = WorkspaceSyncTargetBootstrapReleaseV1Schema.parse(raw);
+    const native = privateNativeTarget(context);
     return WorkspaceSyncTargetBootstrapReleaseResultV1Schema.parse(
-      await service().releaseBootstrapAtTarget(request, signal(context?.signal), context),
+      await (native ? native.releaseBootstrapHere(request, signal(context?.signal), projectNativeTargetContext(context))
+        : service().releaseBootstrapAtTarget(request, signal(context?.signal), context)),
     );
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_LEGACY_INSPECT, async (raw, context) => {

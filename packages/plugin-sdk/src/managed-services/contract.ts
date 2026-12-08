@@ -16,9 +16,12 @@ import type {
 } from '../connectedAccounts.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
+import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type { PluginExecSpawnRequest } from '../services/io.js';
 import type { HttpMethod } from '../services/io.js';
 import type { PluginInvocationContext } from '../invocation.js';
+import type { PluginProjectNativeFailureV1 } from '../projectNativeAdapters.js';
+import type { ProviderUsageParseResultV1 } from '@happier-dev/protocol/providers/contributions';
 
 export type ProviderLocalId = PluginContributionLocalId;
 export const ManagedServiceLocalIdSchema: Readonly<{
@@ -140,10 +143,12 @@ export type ManagedServiceRequest = Readonly<{
     method?: HttpMethod;
     headers?: Readonly<Record<string, string>>;
     body?: Uint8Array;
+    /** Open-ended access closes with the owning scope; omitted for finite requests. */
+    interactive?: true;
     /**
      * Bounds request establishment through validated response headers. After
-     * headers arrive, the caller signal and exact handle lifecycle own a
-     * streaming response body.
+     * headers arrive, caller cancellation owns a finite response body.
+     * Explicitly interactive bodies also close with the owning scope.
      * Omission leaves establishment under that same caller/handle lifetime;
      * an ordinary native prompt has no implicit managed HTTP deadline.
      */
@@ -156,7 +161,18 @@ export type ManagedServiceResponse = Readonly<{
     status: number;
     statusText: string;
     headers: Readonly<Record<string, string>>;
-    body: ReadableStream<Uint8Array> | null;
+    /** Portable reader subset of a native byte stream; no DOM globals required. */
+    body: Readonly<{
+        cancel(reason?: unknown): Promise<void>;
+        getReader(): Readonly<{
+            read(): Promise<
+                | Readonly<{ done: false; value: Uint8Array }>
+                | Readonly<{ done: true; value?: Uint8Array }>
+            >;
+            cancel(reason?: unknown): Promise<void>;
+            releaseLock(): void;
+        }>;
+    }> | null;
 }>;
 
 export type ManagedServiceMaterializationInjection =
@@ -307,27 +323,90 @@ export type ManagedServiceNativeInstanceV1 = Readonly<{
     nativeResourceId: string;
 }>;
 
-export type ManagedServiceNativeObservationV1 = Readonly<{
-    phase: 'running' | 'stopped' | 'unknown';
-    readiness: 'ready' | 'not_ready' | 'not_reported';
+export type ManagedServiceNativeObservationV1 = Readonly<import('@happier-dev/protocol/local/services/nativeStateV1').ManagedServiceNativeStateV1 & {
     endpoint: string | null;
+    /** Source-reported clocks/counters, never host process totals or synthesized uptime. */
+    accounting?: import('@happier-dev/protocol').MachineServiceNativeRuntimeFactsV1['accounting'];
+    healthSince?: import('@happier-dev/protocol').MachineServiceNativeRuntimeFactsV1['healthSince'];
+}>;
+
+export type { ManagedServiceNativeLogCursorV1, ManagedServiceNativeLogPageV1, ManagedServiceNativeLogReadV1,
+    ManagedServiceNativeLogResultV1, ManagedServiceUnavailableReasonV1 } from '@happier-dev/protocol';
+
+/** Native push owned by one visible host demand; dispose joins native settlement. */
+export type ManagedServiceNativeLogWatchV1 = Readonly<{
+    kind: 'watch';
+    maxBytes: number;
+    cursor?: import('@happier-dev/protocol').ManagedServiceNativeLogCursorV1;
+    signal?: AbortSignal;
+    emit(result: import('@happier-dev/protocol').ManagedServiceNativeLogResultV1): void;
 }>;
 
 export interface ManagedServiceNativeLifecycleV1 {
+    /** Explicit host adoption only. Original native source coordinates, never reconstructed YAML or values. */
+    composeSource?(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions,
+        context?: PluginInvocationContext): Promise<Readonly<{ kind: 'ready'; source: Readonly<{
+            projectName: string; engineId: string; workingDirectory: string;
+            configFiles: readonly string[]; containerIds: readonly string[];
+        }> }> | PluginProjectNativeFailureV1>;
+    /** Passive, demand-owned discovery on this exact Machine; no Project root is implied. */
+    discover?(machine: Readonly<{ serverId: string; machineId: string }>, options?: PluginCancellationOptions,
+        context?: PluginInvocationContext): Promise<Readonly<{
+        kind: 'ready' | 'partial';
+        candidates: readonly Readonly<{
+            instance: ManagedServiceNativeInstanceV1;
+            name: string;
+            observation: ManagedServiceNativeObservationV1;
+        }>[];
+        failures: readonly PluginProjectNativeFailureV1[];
+    }> | PluginProjectNativeFailureV1>;
     /** Project-native hosts supply admitted services as the additive third argument.
      * Existing resource-only adapters may ignore it; it is never serialized or plugin-supplied.
      */
     inspect(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions, context?: PluginInvocationContext): Promise<ManagedServiceNativeObservationV1>;
-    /** Optional failure-diagnostic output for this exact admitted instance, not a live log stream.
-     * Called on failure transitions or an explicit failed inspection, never healthy/unchanged
-     * watchdog samples. Bound the native read using maxBytes (UTF-8), or the native tool's
-     * bounded tail granularity; the host sanitizes and retains at most that byte budget.
-     * Hosts without output support may ignore this callback; omission leaves lifecycle intact.
+    /** The adapter's own control admission for this exact instance. Hosts offer
+     * start/stop/restart only where it answers true; omission means every
+     * declared control method applies to every instance. */
+    controls?(instance: ManagedServiceNativeInstanceV1): Readonly<{ start: boolean; stop: boolean; restart: boolean }>;
+    /** Controls the existing admitted resource; never recreates it or runs a Project launcher. */
+    start?(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions,
+        context?: PluginInvocationContext): Promise<ManagedServiceNativeObservationV1 | PluginProjectNativeFailureV1>;
+    restart?(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions,
+        context?: PluginInvocationContext): Promise<ManagedServiceNativeObservationV1 | PluginProjectNativeFailureV1>;
+    /** One requested batch, not a sampler. Unknown native facts remain null. */
+    accounting?(instances: readonly ManagedServiceNativeInstanceV1[], options?: PluginCancellationOptions,
+        context?: PluginInvocationContext): Promise<Readonly<{
+        kind: 'sample';
+        samples: readonly Readonly<{
+            instance: ManagedServiceNativeInstanceV1;
+            cpuPercent: number | null;
+            memoryBytes: number | null;
+        }>[];
+    }> | PluginProjectNativeFailureV1>;
+    /** Bounded on-demand output for this admitted generation. Healthy/unchanged
+     * inspection never reads logs. Omission leaves native lifecycle intact.
+     * Caller cancellation/final release cancels the watch; disposal joins native settlement.
      */
-    logs?(instance: ManagedServiceNativeInstanceV1, options: PluginCancellationOptions & Readonly<{ maxBytes: number }>, context?: PluginInvocationContext): Promise<string>;
+    logs?: {
+        (instance: ManagedServiceNativeInstanceV1, request: import('@happier-dev/protocol').ManagedServiceNativeLogReadV1,
+            context?: PluginInvocationContext): Promise<import('@happier-dev/protocol').ManagedServiceNativeLogResultV1>;
+        (instance: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogWatchV1,
+            context?: PluginInvocationContext): Promise<Disposable>;
+    };
+    /** Person-requested command or interactive shell inside one member of this
+     * exact resource. The adapter validates `service` against the resource's
+     * own members (required when it has several) and returns the literal launch;
+     * the host admits, authorizes and spawns it. Omission leaves exec/shell unsupported.
+     */
+    serviceExec?(instance: ManagedServiceNativeInstanceV1, request: Readonly<
+        | { kind: 'command'; service?: string; argv: readonly string[] }
+        | { kind: 'shell'; service?: string }>,
+        options?: PluginCancellationOptions, context?: PluginInvocationContext,
+    ): Promise<Readonly<{ kind: 'ready'; launch: ExecSpawnRequest }> | PluginProjectNativeFailureV1>;
+    /** Refusals use the same typed failure as Start and Restart. */
     stop(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions, context?: PluginInvocationContext): Promise<Readonly<{
-        status: 'stopped' | 'accepted' | 'unsupported' | 'termination_incomplete';
-    }>>;
+        status: 'stopped' | 'accepted' | 'termination_incomplete';
+    }> | PluginProjectNativeFailureV1>;
 }
 
 export type ManagedServiceSnapshot = Readonly<{
@@ -345,6 +424,8 @@ export type ManagedServiceSnapshot = Readonly<{
     /** Native readiness is independent of an observed HTTP address. */
     readiness?: ManagedServiceNativeObservationV1['readiness'];
     nativePhase?: ManagedServiceNativeObservationV1['phase'];
+    nativeDisplayName?: ManagedServiceNativeObservationV1['displayName'];
+    nativeComposeServices?: ManagedServiceNativeObservationV1['composeServices'];
     /**
      * The validated base URL required by endpoint-producing contracts such as
      * MCP discovery: a loopback `http:` address for a service the host spawned,
@@ -368,15 +449,44 @@ export interface ManagedServiceHandle extends Disposable {
     request(request: ManagedServiceRequest): Promise<ManagedServiceResponse>;
     stop(
         options?: PluginCancellationOptions,
-    ): Promise<Readonly<{ status: 'stopped' | 'detached' }>>;
+    ): Promise<Readonly<{ status: 'stopped' | 'accepted' | 'unsupported' | 'termination_incomplete' | 'detached' }>>;
     dispose(): Promise<void>;
 }
 
+/** Existing Machine Services projection, after host resource/Machine disclosure. */
+export type ManagedWorkloadObservationV1 = import('@happier-dev/protocol').MachineServiceRowV1;
+
+export type ManagedWorkloadControlResultV1 =
+    | Readonly<{ kind: 'observed'; state: ManagedServiceSnapshot['state'] }>
+    | Readonly<{ kind: 'accepted' }>
+    | Readonly<{ kind: 'unsupported'; reason: 'unsupported' }>
+    | Readonly<{ kind: 'outcome_unknown' }>;
+
+/** Host-created, exact native generation. Contains no source or teardown custody. */
+export interface ManagedWorkloadHandleV1 extends Disposable {
+    snapshot(): ManagedWorkloadObservationV1;
+    observe(listener: (observation: ManagedWorkloadObservationV1) => void): Disposable;
+    control(operation: 'start' | 'stop' | 'restart', options?: PluginCancellationOptions): Promise<ManagedWorkloadControlResultV1>;
+    readLogs(options?: Readonly<{
+        cursor?: import('@happier-dev/protocol').ManagedServiceNativeLogCursorV1;
+        signal?: AbortSignal;
+    }>): Promise<import('@happier-dev/protocol').ManagedServiceNativeLogResultV1>;
+    watchLogs(options: Omit<ManagedServiceNativeLogWatchV1, 'kind' | 'maxBytes'>): Promise<Disposable>;
+    /** Detaches this observation and log watches; never stops the native workload. */
+    dispose(): Promise<void>;
+}
+
+export type ManagedWorkloadResultV1 =
+    | Readonly<{ kind: 'ready'; workload: ManagedWorkloadHandleV1 }>
+    | Readonly<{ kind: 'unavailable'; reason: import('@happier-dev/protocol').ManagedServiceUnavailableReasonV1 }>;
+
 export interface ManagedServices {
     readonly dependencies: ManagedDependenciesService;
+    /** Attach only within the invocation's host-admitted retained resource. */
+    observeWorkload(input: Readonly<{ serviceId: string }>, options?: PluginCancellationOptions): Promise<ManagedWorkloadResultV1>;
     supervise(
         spec: ManagedServiceSpec,
-        options?: PluginCancellationOptions,
+        options?: PluginCancellationOptions & Readonly<{ nativeLaunch?: AgentNativeLaunchQualifier }>,
     ): Promise<ManagedServiceHandle>;
 }
 
@@ -453,7 +563,16 @@ export type ProviderCatalogParseResult = Readonly<{
  */
 export type ProviderCatalogParser = (body: unknown) => ProviderCatalogParseResult;
 
+/** Maps decoded upstream usage onto Q1 facts; the host owns snapshot identity and clocks. */
+export type ProviderUsageParseResult = Readonly<ProviderUsageParseResultV1>;
+export type ProviderUsageParser = (body: unknown) => ProviderUsageParseResult;
+/** Decodes the terminal usage block's charged USD amount; null means unavailable.
+ * The host owns request correlation, completion, accounting and deduplication. */
+export type ProviderRequestCostParser = (usage: unknown) => number | null;
+
 export interface ProvidersRegistrationApi {
+    registerRequestCostParser(localId: ProviderLocalId, parse: ProviderRequestCostParser): void;
+    registerUsageParser(localId: ProviderLocalId, parserId: string, parse: ProviderUsageParser): void;
     register(localId: ProviderLocalId, runtime: ManagedProviderRuntime): void;
     /**
      * Contributes the implementation of one catalog wire format this plugin's

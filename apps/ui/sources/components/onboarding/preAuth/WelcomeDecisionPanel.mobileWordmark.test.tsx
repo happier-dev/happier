@@ -24,14 +24,12 @@ function renderPanel(variant: 'desktop' | 'mobile') {
         <WorkflowPanel
             variant={variant}
             isWelcomeStep
-            onOpenRelayCustomFlow={vi.fn()}
             transitionKey="welcome"
-            transitionDirection="replace"
         >
             <WelcomeDecisionPanel
                 authEntryOptions={baseOptions}
                 onOpenRestore={vi.fn()}
-                onChangeRelay={vi.fn()}
+                onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()}
             />
         </WorkflowPanel>,
     );
@@ -49,9 +47,9 @@ describe('WelcomeDecisionPanel mobile wordmark', () => {
         expect(screen.findByTestId('brand-wordmark')).toBeTruthy();
     });
 
-    it('does not duplicate the wordmark inside the desktop workflow pane', async () => {
+    it('stands the one wordmark in the top-left corner of every computer step (direction A)', async () => {
         const screen = await renderPanel('desktop');
 
-        expect(screen.findAllByTestId('welcome-mobile-wordmark')).toHaveLength(0);
+        expect(screen.findAllByTestId('welcome-mobile-wordmark')).toHaveLength(1);
     });
 });

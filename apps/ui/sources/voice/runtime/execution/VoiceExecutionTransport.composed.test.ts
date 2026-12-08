@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
-import { createSessionFixture } from '@/dev/testkit';
+import { createDeferred, createSessionFixture } from '@/dev/testkit';
 import { createStandaloneVoicePolicyHarness, prepareStandaloneVoicePolicyHarness } from '@/dev/testkit/harness/standaloneVoicePolicyHarness';
 import { createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -16,6 +16,183 @@ await prepareStandaloneVoicePolicyHarness();
 await import('@/voice/adapters/localConversation/localConversationAdapter');
 
 describe('real Local Voice Agent activation', () => {
+    it('publishes the admitted backend before initialization and readiness only after the Run is initialized', async () => {
+        const daemon = await createRetainedVoiceAgentRpcBoundary();
+        const startEntered = createDeferred<void>();
+        const releaseStart = createDeferred<void>();
+        let deferStart = false;
+        const fixture = await createStandaloneVoicePolicyHarness({ mode: 'off', dispatch: async (method, input) => {
+            if (deferStart && (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+                || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)) {
+                startEntered.resolve();
+                await releaseStart.promise;
+            }
+            return await daemon.dispatch(method, input);
+        } });
+        const { createVoiceExecutionTransport } = await import('./VoiceExecutionTransport');
+        const { voiceConversationRuntimeMachine: machine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { createVoiceContinuationProjection } = await import('@/voice/transcript/voiceContinuationProjection');
+        const transport = createVoiceExecutionTransport();
+        const continuation = createVoiceContinuationProjection();
+        const conversation = { serverId: fixture.handle.accountLifetime.scope.serverId, sessionId: fixture.sessionId };
+        const binding = { adapterId: 'local_conversation', controlSessionId: fixture.sessionId,
+            conversationSessionId: fixture.sessionId, conversationSessionAddress: conversation,
+            transcriptMode: 'synthetic' as const, targetSessionAddress: null, updatedAt: 1 };
+        let initialization: Promise<void> | undefined;
+        try {
+            machine.transitionToConnecting({ controlSessionId: fixture.sessionId });
+            expect(continuation.update({ snapshot: deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot()),
+                binding, deviceId: 'device', sessionSeq: 0 })).toBeNull();
+            await transport.prepareAgentSelection(fixture.sessionId, new AbortController().signal);
+            const admitted = machine.getSnapshot().agentRuntime;
+            expect(admitted).toMatchObject({ ready: false, serverId: fixture.handle.accountLifetime.scope.serverId });
+            deferStart = true;
+            initialization = transport.ensureRunning(fixture.sessionId);
+            await startEntered.promise;
+            expect(machine.getSnapshot().agentRuntime).toBe(admitted);
+            machine.transitionToListening({ controlSessionId: fixture.sessionId });
+            const firstConnected = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot());
+            expect(continuation.update({ snapshot: firstConnected, binding, deviceId: 'device', sessionSeq: 0 })).not.toBeNull();
+            expect(firstConnected.agentRuntime).toBe(admitted);
+            releaseStart.resolve();
+            await initialization;
+            expect(machine.getSnapshot().agentRuntime).toMatchObject({ ...admitted, ready: true });
+            const initializedHandle = transport.readVoiceAgentHandle(fixture.sessionId);
+            machine.transitionToDisconnected({ controlSessionId: fixture.sessionId });
+            machine.transitionToConnecting({ controlSessionId: fixture.sessionId });
+            expect(machine.getSnapshot().agentRuntime).toBeUndefined();
+            await transport.prepareAgentSelection(fixture.sessionId, new AbortController().signal);
+            expect(transport.readVoiceAgentHandle(fixture.sessionId)).toBe(initializedHandle);
+            expect(machine.getSnapshot().agentRuntime).toMatchObject({ ...admitted, ready: true });
+            const stopping = transport.stop(fixture.sessionId);
+            expect(machine.getSnapshot().agentRuntime).toBeUndefined();
+            await stopping;
+        } finally {
+            releaseStart.resolve();
+            await initialization;
+            machine.reset();
+            await fixture.dispose();
+        }
+    });
+    it.each(['primary', 'inventory'] as const)('overlaps independent cleanup inventory with primary Stop and awaits both before clearing retained metadata (%s first)', async first => {
+        const daemon = await createRetainedVoiceAgentRpcBoundary();
+        const stopEntered = createDeferred<void>();
+        const releaseStop = createDeferred<void>();
+        const releaseList = createDeferred<void>();
+        const inventoryReturned = createDeferred<void>();
+        let stopping = false;
+        let inventoryStarted = false;
+        let primaryStopRequests = 0;
+        let inventoryResponse: unknown;
+        const fixture = await createStandaloneVoicePolicyHarness({ mode: 'off', dispatch: async (method, input) => {
+            if (stopping && method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+                primaryStopRequests += 1;
+                stopEntered.resolve();
+                await releaseStop.promise;
+            }
+            if (stopping && method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) {
+                inventoryStarted = true;
+                await releaseList.promise;
+            }
+            const response = await daemon.dispatch(method, input);
+            if (stopping && method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) {
+                inventoryResponse = response;
+                inventoryReturned.resolve();
+            }
+            return response;
+        } });
+        const { createVoiceExecutionTransport } = await import('./VoiceExecutionTransport');
+        const { readVoiceAgentRunMetadataFromSession } = await import('@/voice/persistence/voiceAgentRunMetadata');
+        const transport = createVoiceExecutionTransport();
+        let completion: Promise<void> | undefined;
+        try {
+            await transport.ensureRunning(fixture.sessionId);
+            const runId = daemon.readRetainedRun()?.runId;
+            expect(runId).toBeTruthy();
+            stopping = true;
+            let completed = false;
+            completion = transport.stop(fixture.sessionId).then(() => { completed = true; });
+            await stopEntered.promise;
+            // The inventory excludes the primary Run, so an unanswered Stop
+            // must not serialize this independent network round trip.
+            await vi.waitFor(() => expect(inventoryStarted).toBe(true));
+            if (first === 'primary') {
+                releaseStop.resolve();
+                await vi.waitFor(() => expect(daemon.readRetainedRun()).toBeNull());
+            } else {
+                releaseList.resolve();
+                await inventoryReturned.promise;
+                expect(inventoryResponse).toMatchObject({ runs: [{ runId, status: 'running' }] });
+            }
+            expect(completed).toBe(false);
+            expect(readVoiceAgentRunMetadataFromSession({ sessionId: fixture.sessionId,
+                serverId: fixture.handle.accountLifetime.scope.serverId })?.runId).toBe(runId);
+            if (first === 'primary') releaseList.resolve();
+            else releaseStop.resolve();
+            await completion;
+            // An inventory obtained before primary Stop acknowledges still
+            // contains that Run. It must never trigger a second Stop for it.
+            expect(primaryStopRequests).toBe(1);
+            expect(readVoiceAgentRunMetadataFromSession({ sessionId: fixture.sessionId,
+                serverId: fixture.handle.accountLifetime.scope.serverId })).toBeNull();
+        } finally {
+            releaseStop.resolve();
+            releaseList.resolve();
+            await completion;
+            await fixture.dispose();
+        }
+    });
+
+    it('reacquires Voice when online activity precedes first Session hydration', async () => {
+        const daemon = await createRetainedVoiceAgentRpcBoundary();
+        const fixture = await createStandaloneVoicePolicyHarness({ mode: 'off', dispatch: daemon.dispatch });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { sessionRuntimeObservations } = await import('@/sync/domains/session/sessionRuntimeObservation');
+        const { createVoiceExecutionTransport } = await import('./VoiceExecutionTransport');
+        const transport = createVoiceExecutionTransport();
+        const address = { serverId: fixture.handle.accountLifetime.scope.serverId, sessionId: fixture.sessionId };
+        try {
+            expect(sessionRuntimeObservations.read(address)?.presence).toBe('online');
+            // Activity can arrive before the first full document. Retain its
+            // genuine scoped observation, with no hydrated carrier to copy it from.
+            storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+            await expect(transport.ensureRunning(fixture.sessionId)).resolves.toBeUndefined();
+            expect(transport.isActive(fixture.sessionId)).toBe(true);
+        } finally { await transport.stop(fixture.sessionId); await fixture.dispose(); }
+    });
+
+    it.each(['stopped', 'terminal'] as const)('keeps the primary Run %s when optional cleanup inventory is unavailable', async primary => {
+        const daemon = await createRetainedVoiceAgentRpcBoundary();
+        let inventoryUnavailable = false;
+        const fixture = await createStandaloneVoicePolicyHarness({ mode: 'off', dispatch: async (method, input) => {
+            if (inventoryUnavailable && method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) {
+                return { ok: false, errorCode: 'execution_run_read_unavailable', error: 'Inventory unavailable' };
+            }
+            if (inventoryUnavailable && primary === 'terminal' && method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+                return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run already ended' };
+            }
+            return daemon.dispatch(method, input);
+        } });
+        const { createVoiceExecutionTransport } = await import('./VoiceExecutionTransport');
+        const { readVoiceAgentRunMetadataFromSession } = await import('@/voice/persistence/voiceAgentRunMetadata');
+        const transport = createVoiceExecutionTransport();
+        const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await transport.ensureRunning(fixture.sessionId);
+            const run = daemon.readRetainedRun();
+            if (!run) throw new Error('Expected admitted Run');
+            if (primary === 'terminal') run.status = 'failed';
+            inventoryUnavailable = true;
+            await expect(transport.stop(fixture.sessionId, undefined, new AbortController().signal)).resolves.toBeUndefined();
+            expect(readVoiceAgentRunMetadataFromSession({ sessionId: fixture.sessionId,
+                serverId: fixture.handle.accountLifetime.scope.serverId })).toBeNull();
+            expect(warnings).toHaveBeenCalledWith(expect.stringContaining('[voiceRunRecovery]'),
+                expect.objectContaining({ errorCode: 'execution_run_read_unavailable' }));
+            expect(transport.isActive(fixture.sessionId)).toBe(false);
+        } finally { inventoryUnavailable = false; warnings.mockRestore(); await fixture.dispose(); }
+    });
+
     it('does not load hidden carrier history before starting targetless Voice', async () => {
         const daemon = await createRetainedVoiceAgentRpcBoundary();
         const fixture = await createStandaloneVoicePolicyHarness({
@@ -122,11 +299,12 @@ describe('real Local Voice Agent activation', () => {
             if (outcome === 'cancel') caller.abort();
             else loseTransport(new Error('socket has been disconnected'));
             const failure: unknown = await stopping;
-            expect(failure).not.toBeNull();
+            if (outcome === 'cleanup_disconnect') expect(failure).toBeUndefined();
+            else expect(failure).not.toBeNull();
             // An interrupted cleanup read is transport-unavailable; mutation
             // acknowledgments retain their outcome-unknown public code.
-            expect(readRpcErrorCode(failure)).toBe(outcome === 'cancel' ? 'SOCKET_RPC_ABORTED'
-                : outcome === 'cleanup_disconnect' ? RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE : RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+            if (outcome !== 'cleanup_disconnect') expect(readRpcErrorCode(failure)).toBe(outcome === 'cancel' ? 'SOCKET_RPC_ABORTED'
+                : RPC_ERROR_CODES.OUTCOME_UNKNOWN);
             if (outcome === 'cancel') {
                 expect(fixture.rpcSockets.some(socket => vi.mocked(socket.emit).mock.calls.some(([event]) => event === SOCKET_RPC_EVENTS.CANCEL))).toBe(true);
             }
@@ -148,16 +326,16 @@ describe('real Local Voice Agent activation', () => {
         }
     });
 
-    it('stops an unanswered activation and permits a new activation on the same session', async () => {
+    it('retires an admitted activation whose acknowledgement arrives during Stop', async () => {
         const daemon = await createRetainedVoiceAgentRpcBoundary();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
         let stall = false;
-        let entered!: () => void;
-        const entering = new Promise<void>(resolve => { entered = resolve; });
         const fixture = await createStandaloneVoicePolicyHarness({ mode: 'off', dispatch: async (method, input) => {
             if (stall && (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)) {
-                entered();
-                return await new Promise(() => {});
+                entered.resolve();
+                await release.promise;
             }
             return daemon.dispatch(method, input);
         } });
@@ -166,16 +344,21 @@ describe('real Local Voice Agent activation', () => {
         try {
             stall = true;
             const pending = transport.ensureRunning(fixture.sessionId).then(() => 'resolved', () => 'cancelled');
-            await entering;
+            await Promise.race([entered.promise, pending.then(() => {
+                throw new Error('Activation settled before the daemon received the request');
+            })]);
             const stopping = transport.stop(fixture.sessionId);
+            stall = false;
+            release.resolve();
             expect(await pending).toBe('cancelled');
             await stopping;
             expect(transport.isActive(fixture.sessionId)).toBe(false);
-            stall = false;
+            expect(daemon.readRetainedRun()).toBeNull();
             await transport.ensureRunning(fixture.sessionId);
             expect(transport.isActive(fixture.sessionId)).toBe(true);
         } finally {
-            stall = false;
+            release.resolve();
+            await transport.stop(fixture.sessionId);
             await fixture.dispose();
         }
     });
@@ -209,7 +392,7 @@ describe('real Local Voice Agent activation', () => {
     it('makes the hidden bound conversation active through the initializer and daemon transport, then retires its context sink', async () => {
         const daemon = await createRetainedVoiceAgentRpcBoundary();
         const fixture = await createStandaloneVoicePolicyHarness({
-            mode: 'off', initializeSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            mode: 'off',
             existingSession: createSessionFixture({ id: 'hidden-voice', active: true, metadata: {
                 path: '/voice', host: 'voice.test', flavor: 'claude',
                 ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),

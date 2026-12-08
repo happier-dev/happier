@@ -4,11 +4,19 @@ import {
     defineProtocolObject,
     defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
+import {
+    TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1,
+    TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1,
+    TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1,
+    TriageSaveActionDefaultsInputV1Schema,
+    TriageReadSessionHandoffChoicesInputV1Schema,
+    TriageSessionHandoffChoicesV1Schema,
+} from '@happier-dev/triage-protocol/v1';
 
 import {
     TRIAGE_ACTION_DRAFT_MEMBERS_V1,
     TriageActionIdV1Schema,
-    TriageActionRecordsV1Schema,
+    TriageActionReadRecordsV1Schema,
     TriageAccountKvRevisionV1Schema,
 } from '../settings/actions.js';
 
@@ -35,10 +43,11 @@ import {
  * drift from its source.
  */
 const triageActionId = TriageActionIdV1Schema;
-const triageActions = TriageActionRecordsV1Schema;
+const triageActions = TriageActionReadRecordsV1Schema;
 
 export const TriageReadActionsInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
+    fresh: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export type TriageReadActionsInputV1 = ReturnType<typeof TriageReadActionsInputV1Schema.parse>;
 
@@ -77,10 +86,21 @@ export const TriageReadActionsResultV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type TriageReadActionsResultV1 = ReturnType<typeof TriageReadActionsResultV1Schema.parse>;
 
+/** The registered Action adds one projection; legacy catalog readers stay exact. */
+export const TriageReadActionsActionInputV1Schema = defineProtocolUnion([
+    TriageReadActionsInputV1Schema, TriageReadSessionHandoffChoicesInputV1Schema,
+]);
+export type TriageReadActionsActionInputV1 = ReturnType<typeof TriageReadActionsActionInputV1Schema.parse>;
+export const TriageReadActionsActionResultV1Schema = defineProtocolUnion([
+    TriageReadActionsResultV1Schema, TriageSessionHandoffChoicesV1Schema,
+]);
+export type TriageReadActionsActionResultV1 = ReturnType<typeof TriageReadActionsActionResultV1Schema.parse>;
+
 const TriageActionDraftV1WireSchema = TRIAGE_ACTION_DRAFT_MEMBERS_V1;
 
 /**
- * Explicit create, update, delete and reorder, and nothing else.
+ * Explicit catalog operations, plus a composer snapshot written through the
+ * existing Prompt Library and Profile owners.
  *
  * Rename, disable and reconfigure are all one `update`: they are the same
  * write of the same five answers, and giving each its own command would be
@@ -89,11 +109,12 @@ const TriageActionDraftV1WireSchema = TRIAGE_ACTION_DRAFT_MEMBERS_V1;
  * dropped through it — because a shorter list would delete actions under the
  * guise of reordering.
  *
- * Every arm carries `expectedRevision`: the catalogue the caller was looking at
- * when it formed the intent. A write against a catalogue that has moved is the
- * same settled `conflict` a losing race produces, and the caller re-reads.
+ * Editor operations carry the catalogue revision the caller read. Save default
+ * reads the current record at invocation and updates only the composer-authored
+ * fields; its final catalog write uses that revision through the same CAS owner.
  */
 export const TriageAdministerActionInputV1Schema = defineProtocolUnion([
+    TriageSaveActionDefaultsInputV1Schema,
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         kind: defineProtocolLiteral('reset'),
@@ -150,7 +171,7 @@ export const TriageAdministerActionResultV1Schema = defineProtocolObject({
         defineProtocolLiteral('appliesTo'),
         defineProtocolLiteral('duplicateSubject'),
         defineProtocolLiteral('profileId'),
-        defineProtocolLiteral('workspaceMode'),
+        defineProtocolLiteral(TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1),
         defineProtocolLiteral('target'),
         defineProtocolLiteral('promptInvocationId'),
         defineProtocolLiteral('promptArgsText'),
@@ -172,6 +193,6 @@ export type TriageAdministerActionResultV1 =
     ReturnType<typeof TriageAdministerActionResultV1Schema.parse>;
 
 /** The authoritative configured-action read. */
-export const TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 = 'actions/read-v1';
-/** The one explicit create/update/delete/reorder write. */
-export const TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 = 'actions/administer-v1';
+export const TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 = TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1.localId;
+/** The incumbent catalog writer also consumes Save default snapshots. */
+export const TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 = TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1.localId;

@@ -5,6 +5,7 @@ import type { ServerAccountScope } from '../scope/serverAccountScope';
 import { sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
 import { localSettingsDefaults, localSettingsParse } from '../settings/localSettings';
 import { getPersistenceStorage } from './persistenceStorage';
+import { loadSessionActionDrafts } from './sessionPersistence';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
 const store = vi.hoisted(() => new Map<string, string>());
@@ -71,8 +72,6 @@ import {
     saveSessionReviewCommentsDrafts,
     loadWorkspaceReviewCommentsDrafts,
     saveWorkspaceReviewCommentsDrafts,
-    loadSessionActionDrafts,
-    saveSessionActionDrafts,
     loadSessionPermissionModes,
     saveSessionPermissionModes,
     loadLocalPetSourcesBySourceKey,
@@ -100,11 +99,51 @@ describe('persistence', () => {
         await clearPersistence();
     });
 
-    it('recovers known pending preferences with retired fields while admitting new deltas strictly', () => {
+    it('imports the 0.2 Session surface carrier once without overwriting current device state', () => {
+        // 0.2 420e7887 localSettingDefinitions + hooks emit this server-qualified map.
+        store.set('local-settings', JSON.stringify({ sessionLastMobileSurfaceBySessionId: {
+            'home:session-a': 'browse', 'session-a': 'git', 'home:session-b': 'terminal',
+        }, uiMultiPanePanelsEnabled: false }));
+        store.set('ui-state:session-mobile-surfaces-v1:home:session-b', JSON.stringify('chat'));
+        const settings = loadLocalSettings();
+        expect(store.get('ui-state:session-mobile-surfaces-v1:home:session-a')).toBe(JSON.stringify('browse'));
+        expect(store.get('ui-state:session-mobile-surfaces-v1:home:session-b')).toBe(JSON.stringify('chat'));
+        expect(settings).not.toHaveProperty('sessionLastMobileSurfaceBySessionId');
+        expect(settings.uiMultiPanePanelsEnabled).toBe(false);
+        expect(JSON.parse(store.get('local-settings')!)).not.toHaveProperty('sessionLastMobileSurfaceBySessionId');
+        // Deleting a migrated observation must not resurrect it on the next load.
+        getPersistenceStorage().delete('ui-state:session-mobile-surfaces-v1:home:session-a');
+        loadLocalSettings();
+        expect(store.has('ui-state:session-mobile-surfaces-v1:home:session-a')).toBe(false);
+    });
+
+    it('retains unimported predecessor surfaces through a refused copy and a later preference save', () => {
+        const legacy = { 'home:session-a': 'terminal' };
+        store.set('local-settings', JSON.stringify({ sessionLastMobileSurfaceBySessionId: legacy }));
+        const device = getPersistenceStorage();
+        const write = device.set.bind(device);
+        const refused = vi.spyOn(device, 'set').mockImplementation((key, value) => {
+            if (key.startsWith('ui-state:session-mobile-surfaces-v1:')) throw new Error('device refused');
+            write(key, value);
+        });
+        try {
+            const loaded = loadLocalSettings();
+            saveLocalSettings({ ...loaded, uiMultiPanePanelsEnabled: false });
+            expect(JSON.parse(store.get('local-settings')!).sessionLastMobileSurfaceBySessionId).toEqual(legacy);
+            store.set('local-settings', JSON.stringify({ ...JSON.parse(store.get('local-settings')!), themeProfiles: true }));
+            loadThemeRuntimeLocalState();
+            expect(JSON.parse(store.get('local-settings')!).sessionLastMobileSurfaceBySessionId).toEqual(legacy);
+        } finally { refused.mockRestore(); }
+        loadLocalSettings();
+        expect(store.get('ui-state:session-mobile-surfaces-v1:home:session-a')).toBe(JSON.stringify('terminal'));
+        expect(JSON.parse(store.get('local-settings')!)).not.toHaveProperty('sessionLastMobileSurfaceBySessionId');
+    });
+
+    it('ignores the retired Machine Administration setting in saved and new pending deltas', () => {
         const canonical = { v: 1, pluginExecutionOriginsByPluginId: {} };
         const retained = { ...canonical, targetsByKey: { plugins: { machineId: 'old' } } };
         store.set('pending-settings', JSON.stringify({ machineAdministrationSelectionsV1: retained }));
-        expect(loadPendingSettings()).toEqual({ machineAdministrationSelectionsV1: canonical });
+        expect(loadPendingSettings()).toEqual({});
         expect(parsePendingSettings({ machineAdministrationSelectionsV1: retained })).toEqual({});
     });
 
@@ -209,6 +248,17 @@ describe('persistence', () => {
     });
 
     describe('local pet sources', () => {
+        it('keeps the measured sprite version through local metadata persistence', () => {
+            saveLocalPetSourcesBySourceKey({
+                'managed:v2': {
+                    sourceKey: 'managed:v2', kind: 'happierManagedLocal', petId: 'v2', displayName: 'V2',
+                    spriteVersionNumber: 2, digest: null, sizeBytes: null,
+                    daemonTarget: { serverId: 'server-pets', machineId: 'machine-pets' },
+                },
+            });
+            expect(loadLocalPetSourcesBySourceKey()['managed:v2']).toMatchObject({ spriteVersionNumber: 2 });
+        });
+
         it('returns an empty object when nothing is persisted', () => {
             expect(loadLocalPetSourcesBySourceKey()).toEqual({});
         });
@@ -293,6 +343,61 @@ describe('persistence', () => {
     });
 
     describe('theme runtime local state', () => {
+        it('preserves released raw theme input across an unrelated local preference edit', () => {
+            const themeProfiles = { activeProfileId: 'ocean', profiles: [{ schemaVersion: 1, id: 'ocean', name: 'Ocean',
+                createdAt: '2026-05-11T00:00:00.000Z', updatedAt: '2026-05-11T00:00:00.000Z',
+                base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} },
+                newerPresentation: { retained: true } }] };
+            store.set('local-settings', JSON.stringify({ themeProfiles, themePreference: 'light' }));
+            saveLocalSettings({ ...loadLocalSettings(), themePreference: 'dark' });
+            expect(JSON.parse(store.get('local-settings')!).themeProfiles).toEqual(themeProfiles);
+        });
+        it('renders base for an unavailable tagged theme without rewriting released migration input', () => {
+            const source = { themePreference: 'dark',
+                themeProfileSelection: { light: null, dark: { kind: 'plugin', pluginId: 'custom.palette', contributionId: 'night' } },
+                themeProfiles: { activeProfileId: 'ocean', profiles: [{ schemaVersion: 1, id: 'ocean', name: 'Ocean',
+                    createdAt: '2026-05-11T00:00:00.000Z', updatedAt: '2026-05-11T00:00:00.000Z',
+                    base: { light: 'light', dark: 'dark' }, overrides: { light: { 'groupped.background': '#fafafa' }, dark: {} },
+                    newerField: { retained: true } }] } };
+            const bytes = JSON.stringify(source);
+            store.set('local-settings', bytes);
+            const write = vi.spyOn(getPersistenceStorage(), 'set');
+            try {
+                expect(loadThemeRuntimeLocalState().themeProfiles).toEqual({ profiles: [], activeProfileIds: { light: null, dark: null } });
+                expect(loadLocalSettings().themeProfileSelection).toEqual(source.themeProfileSelection);
+                expect(store.get('local-settings')).toBe(bytes);
+                expect(write.mock.calls.filter(([key]) => key === 'local-settings')).toEqual([]);
+            } finally { write.mockRestore(); }
+        });
+        it('leaves released Account bodies out of startup presentation until Artifact hydration', async () => {
+            const profile = { schemaVersion: 1, id: 'ocean', name: 'Ocean', createdAt: '2026-10-01', updatedAt: '2026-10-01',
+                base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} } };
+            store.set('account-settings:v2:8:server-a9:account-a', JSON.stringify({ settings: { themeProfiles: [profile] }, version: 1 }));
+            store.set('active-account-settings-scope', JSON.stringify(sessionLocalScopeA));
+            store.set('local-settings', JSON.stringify({ themePreference: 'dark',
+                themeProfileSelection: { light: null, dark: { kind: 'artifact', id: 'saved-ocean' } } }));
+            expect(loadThemeRuntimeLocalState().themeProfiles).toEqual({ profiles: [], activeProfileIds: { light: null, dark: null } });
+            expect(JSON.parse(store.get('account-settings:v2:8:server-a9:account-a')!).settings).toEqual({ themeProfiles: [profile] });
+            expect(loadLocalSettings().themeProfileSelection).toEqual({ light: null, dark: { kind: 'artifact', id: 'saved-ocean' } });
+        });
+
+        it('keeps the predecessor theme binding intact when UI state storage refuses its import', () => {
+            const profile = { schemaVersion: 1, id: 'retained', name: 'Retained', createdAt: '2026-10-01', updatedAt: '2026-10-01',
+                base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} } };
+            const source = { themeProfiles: { profiles: [profile], activeProfileIds: { light: null, dark: 'retained' } },
+                themeProfileLegacyAccountScope: sessionLocalScopeA };
+            store.set('local-settings', JSON.stringify(source));
+            store.set('active-account-settings-scope', JSON.stringify(sessionLocalScopeB));
+            const set = vi.spyOn(getPersistenceStorage(), 'set').mockImplementation(() => { throw new Error('storage unavailable'); });
+            try {
+                expect(loadThemeRuntimeLocalState().themeProfiles.profiles).toEqual([]);
+                expect(JSON.parse(store.get('local-settings')!)).toEqual(source);
+            } finally { set.mockRestore(); }
+            expect(loadThemeRuntimeLocalState().themeProfiles.profiles).toEqual([]);
+            expect(JSON.parse(store.get('local-settings')!)).not.toHaveProperty('themeProfileLegacyAccountScope');
+            expect(JSON.parse(store.get('ui-state:theme-profile-migration-v1:legacy-account-scope')!)).toEqual(sessionLocalScopeA);
+        });
+
         const defaultThemeState = {
             themePreference: localSettingsDefaults.themePreference,
             themeProfiles: localSettingsDefaults.themeProfiles,
@@ -319,7 +424,7 @@ describe('persistence', () => {
             saveLocalSettings(settings);
 
             expect(loadThemeRuntimeLocalState()).toEqual({ ...defaultThemeState, themePreference: 'dark' });
-            expect(loadLocalSettings().appPaneScopesV1['session:one']?.right).toMatchObject({ isOpen, selectedDestination });
+            expect(loadLocalSettings()).not.toHaveProperty('appPaneScopesV1');
         });
 
         it('returns defaults when the stored local-settings record cannot be read', () => {
@@ -353,37 +458,7 @@ describe('persistence', () => {
             });
         });
 
-        it('heals deprecated theme profile token ids in persisted local settings at startup', () => {
-            store.set('local-settings', JSON.stringify({
-                themePreference: 'light',
-                themeProfiles: {
-                    activeProfileId: 'ocean',
-                    profiles: [{
-                        schemaVersion: 1,
-                        id: 'ocean',
-                        name: 'Ocean',
-                        createdAt: '2026-05-11T00:00:00.000Z',
-                        updatedAt: '2026-05-11T00:00:00.000Z',
-                        base: { light: 'light', dark: 'dark' },
-                        overrides: {
-                            light: { 'groupped.background': '#fafafa' },
-                            dark: { surfaceHigh: '#111111' },
-                        },
-                    }],
-                },
-            }));
 
-            const state = loadThemeRuntimeLocalState();
-            const healed = JSON.parse(store.get('local-settings') ?? '{}') as {
-                themeProfiles?: { profiles?: Array<{ overrides?: unknown }> };
-            };
-
-            expect(state.themeProfiles.profiles[0]?.overrides).toEqual({
-                light: { 'background.canvas': '#fafafa' },
-                dark: { 'surface.inset': '#111111' },
-            });
-            expect(healed.themeProfiles?.profiles?.[0]?.overrides).toEqual(state.themeProfiles.profiles[0]?.overrides);
-        });
     });
 
     describe('session materialized max seq', () => {
@@ -810,19 +885,7 @@ describe('persistence', () => {
             expect(loadSessionActionDrafts(sessionLocalScopeA)).toEqual({});
         });
 
-        it('roundtrips canonical addressed drafts and drops invalid entries', () => {
-            saveSessionActionDrafts({
-                '["server-a","s1"]': [{
-                    id: 'd1',
-                    address: { serverId: 'server-a', sessionId: 's1' },
-                    accountId: 'account-a',
-                    actionId: 'review.start',
-                    createdAt: 1,
-                    status: 'editing',
-                    input: { a: 1 },
-                    error: null,
-                }],
-            }, sessionLocalScopeA);
+        it('decodes canonical addressed drafts and drops invalid entries', () => {
 
             // Inject invalid session id and invalid draft shape alongside the valid one.
             store.set('session-action-drafts-v1:scope:v2:8:server-a9:account-a', JSON.stringify({
@@ -969,6 +1032,12 @@ describe('persistence', () => {
             selectedProfileId: null, selectedSecretId: null, agentType: 'codex' as const,
             permissionMode: 'default' as const, acpSessionModeId: null, updatedAt: 42,
         };
+        it('retains an inherited Agent and qualified Project without promoting legacy Agent fallback', () => {
+            const projectContext = { projectRef: { serverId: 'home-a', projectKey: 'project-a' } };
+            saveNewSessionDraft({ ...ordinaryDraft, agentTarget: null, projectContext });
+            expect(loadNewSessionDraft()).toMatchObject({ agentTarget: null, projectContext });
+            expect(loadNewSessionDraft()).not.toHaveProperty('backendTarget');
+        });
 
         it('restores both capability kinds and folds the predecessor MCP-only stored draft', () => {
             const mcp = { v: 1, managedServersEnabled: false, forceIncludeServerIds: ['server-a'], forceExcludeServerIds: [] };

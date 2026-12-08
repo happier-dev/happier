@@ -19,6 +19,7 @@ export function projectProviderRuntimeBindingBasis(
     connectionId: binding.selection.connectionId,
     contributionKey: binding.contributionKey,
     runtimeCredentialTransport: binding.runtimeCredentialTransport,
+    ...(binding.roleModels !== undefined ? { roleModels: binding.roleModels } : {}),
     prepared: authorization.prepared,
     adapterVersion: authorization.adapterVersion,
     agentSupport: authorization.support,
@@ -40,7 +41,7 @@ export function projectProviderRuntimeBindingBasis(
               ...authorization.deployment.implementation.managedRuntime,
               connectedAccounts: authorization.deployment.implementation
                 .managedRuntime.connectedAccounts.map(
-                  ({ title: _title, ...declaration }) => declaration,
+                  ({ title: _title, operationRestriction: _restriction, ...declaration }) => declaration,
                 ),
             },
             purposeBindings:

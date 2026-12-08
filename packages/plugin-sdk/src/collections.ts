@@ -19,6 +19,12 @@ export { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_M
 import type { JsonValue, PluginJsonSchema } from './identity.js';
 import type { Disposable, PluginCancellationOptions } from './lifecycle.js';
 import type { ProtocolComposableSchema, ProtocolSchemaOutput } from './protocol/protocolFacade.js';
+import type { PluginCollectionBatchAssertV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ResourceAccessGrantRowV1, ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { PluginCollectionSharingListRequestV1, PluginCollectionSharingListResponseV1, PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
+export { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 };
 
 /**
  * Target-artifact code for one static Collection migration identity. The host
@@ -108,14 +114,46 @@ export type PluginCollectionRow<TValue extends Readonly<Record<string, JsonValue
     value: TValue;
 }>;
 
-/** One bounded keyset query against one statically declared collection index. */
+/** One item retains its owner's identity when read or edited by a grantee. */
+export type PluginSharedCollectionRow<TValue extends Readonly<Record<string, JsonValue>>> =
+    PluginCollectionRow<TValue> & Readonly<{ ownerAccountId: string; access: ResourceCallerAccessV1 }>;
+
+export type PluginCollectionSharing<
+    TValue extends Readonly<Record<string, JsonValue>>,
+    TIndexId extends string = string,
+> = Readonly<{
+    setGrant(rowId: string, request: Readonly<{
+        principal: PrincipalRefV1;
+        accessLevel: 'view' | 'edit';
+        expectedRevision: number;
+    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
+    listGrants(rowId: string, options?: PluginCancellationOptions): Promise<Readonly<{
+        ownerAccountId: string;
+        access: ResourceCallerAccessV1;
+        grants: readonly ResourceAccessGrantRowV1[];
+    }>>;
+    revokeGrant(rowId: string, request: Readonly<{ principal: PrincipalRefV1 }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
+    sharedWithMe(request?: Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
+        query?: PluginCollectionQuery<TIndexId | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>;
+    }>, options?: PluginCancellationOptions): Promise<Readonly<{
+        rows: readonly (PluginSharedCollectionRow<TValue> & Pick<PluginCollectionSharingResourceV1, 'sharedWithTeamScope'>)[];
+        nextCursor?: string;
+    } & Pick<PluginCollectionSharingListResponseV1, 'changeCursor'>>>;
+    get(address: Readonly<{ ownerAccountId: string; rowId: string }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
+    put(request: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>, options?: PluginCancellationOptions): Promise<PluginSharedCollectionRow<TValue>>;
+}>;
+
+/** One bounded keyset query against a declared index or native row recency. */
 export type PluginCollectionQuery<TIndexId extends string = string> = Readonly<{
     index: TIndexId;
     prefix?: readonly PluginCollectionIndexScalarValueV1[];
+    /** Union of exact index prefixes in one authorized paged read; cannot accompany a nonempty prefix. */
+    prefixes?: readonly (readonly PluginCollectionIndexScalarValueV1[])[];
     range?: Readonly<{
         lower?: PluginCollectionIndexScalarValueV1;
         upper?: PluginCollectionIndexScalarValueV1;
     }>;
+    /** Keyset order; both directions are supported by the Account Collection owner. */
     order: 'asc' | 'desc';
     cursor?: string;
     limit?: number;
@@ -140,12 +178,8 @@ export type PluginCollectionDeleteMutation = Readonly<{
     expectedRevision: number;
 }>;
 
-/** An exact-currentness precondition for a currently live row in an atomic batch. */
-export type PluginCollectionBatchAssert = Readonly<{
-    kind: 'assert';
-    rowId: string;
-    expectedRevision: number;
-}>;
+/** An exact-currentness precondition for a live row in this Account and plugin. */
+export type PluginCollectionBatchAssert = Readonly<PluginCollectionBatchAssertV1>;
 
 export type PluginCollectionMutation<TValue extends Readonly<Record<string, JsonValue>>> =
     | PluginCollectionPutMutation<TValue>
@@ -178,10 +212,16 @@ export type PluginCollectionBatchResult<_TValue extends Readonly<Record<string, 
  * after a change or reset rather than treating this as a FIFO row stream.
  */
 export type PluginCollectionInvalidation = Readonly<{
-    kind: 'changed' | 'reset';
     /** AccountChange cursor, not a page or row revision. */
     changeCursor: number;
-}>;
+}> & (
+    | Readonly<{
+        kind: 'changed';
+        /** Complete mutation row IDs when available, including any outside the watch's selector. */
+        rowIds?: readonly string[];
+    }>
+    | Readonly<{ kind: 'reset' }>
+);
 
 export type PluginCollectionWatchQuery<
     TIndexes extends readonly PluginCollectionIndexV1[],
@@ -239,6 +279,8 @@ export interface PluginAccountCollection<
     TValue extends Readonly<Record<string, JsonValue>>,
     TIndexes extends readonly PluginCollectionIndexV1[] = readonly PluginCollectionIndexV1[],
 > {
+    /** Item grants use the host's existing Account/Team/Group authority and key custody. */
+    readonly sharing: PluginCollectionSharing<TValue, PluginCollectionIndexId<TIndexes>>;
     get(
         rowId: string,
         options?: PluginCancellationOptions,
@@ -297,7 +339,7 @@ export interface PluginAccountCollection<
             signal?: AbortSignal;
         }>,
     ): Promise<Readonly<{ rowId: string; forgotten: true }>>;
-    query<TIndexId extends PluginCollectionIndexId<TIndexes>>(
+    query<TIndexId extends PluginCollectionIndexId<TIndexes> | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>(
         request: PluginCollectionQuery<TIndexId>,
         options?: PluginCancellationOptions,
     ): Promise<PluginCollectionPage<TValue>>;

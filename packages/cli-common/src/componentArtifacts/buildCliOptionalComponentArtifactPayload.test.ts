@@ -50,7 +50,7 @@ it('produces an independently resolvable target-specific memory runtime, preserv
     await writeFile(path, bytes);
   };
   await put('package.json', JSON.stringify({ name: 'fixture' }));
-  await put('apps/cli/package.json', JSON.stringify({ name: '@happier-dev/cli', dependencies: { '@huggingface/transformers': '3.0.0' } }));
+  await put('apps/cli/package.json', JSON.stringify({ name: '@happier-dev/cli', devDependencies: { '@huggingface/transformers': '3.0.0' } }));
   await put('node_modules/@huggingface/transformers/package.json', JSON.stringify({
     name: '@huggingface/transformers', version: '3.0.0', main: 'dist/transformers.node.mjs',
     dependencies: { 'onnxruntime-node': '1.0.0' },

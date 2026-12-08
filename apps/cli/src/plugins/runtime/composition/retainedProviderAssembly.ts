@@ -1,20 +1,15 @@
-import { isDeepStrictEqual } from 'node:util';
-
-import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol/providers/contributions';
+import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import type { PluginContributionIdentityV1, ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
 
 import type { PluginStorePaths } from '../../store/paths';
 import type { PluginSourceCustody } from '../sourceAuthority';
-import { isMachinePluginSourceCustody } from '../sourceAuthority';
 import { attestRetainedPluginSource } from '../retainedPluginSourceAttestation';
 
 export type RetainedManagedProviderAttestation = Readonly<{
     identity: PluginContributionIdentityV1;
     sessionId: string;
     occurrenceId: string;
-    sourceCustody: Exclude<PluginSourceCustody, Readonly<{ kind: 'development' }>>;
+    sourceCustody: PluginSourceCustody;
     manifestAuthority: 'external' | 'bundled_first_party';
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1 & Readonly<{
         deployment: Extract<
@@ -22,10 +17,9 @@ export type RetainedManagedProviderAttestation = Readonly<{
             Readonly<{ kind: 'managedLocal' }>
         >;
     }>;
-    declaration: ReturnType<typeof resolveProviderManagedRuntimeDeclarationV1>;
+    declaration: ReturnType<typeof resolveProviderManagedRuntimeFromContributionV1>;
     pluginVersion: string;
     requiredHostAccess: Awaited<ReturnType<typeof attestRetainedPluginSource>>['manifest']['hostAccess']['required'];
-    assertStillAvailable(): Promise<void>;
 }>;
 
 export async function attestRetainedManagedProvider(input: Readonly<{
@@ -35,25 +29,18 @@ export async function attestRetainedManagedProvider(input: Readonly<{
     occurrenceId: string;
     sourceCustody: PluginSourceCustody;
     manifestAuthority: 'external' | 'bundled_first_party';
+    runnerSnapshotIdentity?: string;
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
 }>): Promise<RetainedManagedProviderAttestation | null> {
-    const identity = createPluginContributionIdentity(input.identity);
+    const { identity, runtimeBindingBasis } = input;
     const sessionId = input.sessionId.trim();
     const occurrenceId = input.occurrenceId.trim();
-    const runtimeBindingBasis = ProviderRuntimeBindingBasisV1Schema.parse(input.runtimeBindingBasis);
     if (
         !sessionId
         || !occurrenceId
-        || !isMachinePluginSourceCustody(input.sourceCustody)
-        || input.sourceCustody.kind === 'development'
-        || (input.sourceCustody.kind === 'managed'
-            ? input.manifestAuthority !== 'external'
-            : input.manifestAuthority !== 'bundled_first_party')
         || runtimeBindingBasis.deployment.kind !== 'managedLocal'
-        || !isDeepStrictEqual(
-            runtimeBindingBasis.deployment.implementationIdentity,
-            identity,
-        )
+        || runtimeBindingBasis.deployment.implementationIdentity.pluginId !== identity.pluginId
+        || runtimeBindingBasis.deployment.implementationIdentity.localId !== identity.localId
     ) return null;
     const managedRuntimeBindingBasis = runtimeBindingBasis as
         RetainedManagedProviderAttestation['runtimeBindingBasis'];
@@ -63,6 +50,10 @@ export async function attestRetainedManagedProvider(input: Readonly<{
             paths: input.paths,
             pluginId: identity.pluginId,
             custody: input.sourceCustody,
+            // Development custody needs the retained authority and runner path.
+            // Managed and packaged custody derive their authority from the source.
+            manifestAuthority: input.sourceCustody.kind === 'development' ? input.manifestAuthority : undefined,
+            runnerSnapshotIdentity: input.runnerSnapshotIdentity,
         });
     } catch {
         return null;
@@ -72,9 +63,9 @@ export async function attestRetainedManagedProvider(input: Readonly<{
         (candidate) => candidate.id === identity.localId,
     );
     if (provider?.managedRuntime?.kind !== 'managed') return null;
-    const declaration = resolveProviderManagedRuntimeDeclarationV1({
+    const declaration = resolveProviderManagedRuntimeFromContributionV1({
         implementationIdentity: identity,
-        managedRuntime: provider.managedRuntime,
+        definition: { ...provider, managedRuntime: provider.managedRuntime },
     });
     const endpoint = provider.endpointTemplates.find(
         (candidate) => candidate.id === runtimeBindingBasis.endpoint.endpointTemplateId,
@@ -88,21 +79,15 @@ export async function attestRetainedManagedProvider(input: Readonly<{
                 managedRuntime: runtimeBindingBasis.deployment.managedRuntime,
             })
     ) return null;
-    try {
-        await retainedSource.assertStillAvailable();
-    } catch {
-        return null;
-    }
     return Object.freeze({
         identity,
         sessionId,
         occurrenceId,
         sourceCustody: input.sourceCustody,
-        manifestAuthority: input.manifestAuthority,
+        manifestAuthority: retainedSource.manifestAuthority,
         runtimeBindingBasis: managedRuntimeBindingBasis,
         declaration,
         pluginVersion: retainedSource.manifest.version,
         requiredHostAccess: retainedSource.manifest.hostAccess.required,
-        assertStillAvailable: retainedSource.assertStillAvailable,
     });
 }

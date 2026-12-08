@@ -1,3 +1,5 @@
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from "@happier-dev/protocol/changes";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
@@ -120,11 +122,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             },
         };
         if (kind === "group_update") {
-            const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Initial group", nameKey: "initial group" } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Initial group") } });
             return {
-                owner, url: "/v1/teams/groups/update", payload: { v: 1, teamId: team.id, groupId: group.id, name: "Updated group" },
+                owner, url: "/v1/teams/groups/update", payload: { v: 1, teamId: team.id, groupId: group.id, name: plainPrivateLabel("Updated group") },
                 verify: async () => {
-                    expect(await db.teamGroup.findUniqueOrThrow({ where: { id: group.id } })).toMatchObject({ name: "Updated group" });
+                    expect(await db.teamGroup.findUniqueOrThrow({ where: { id: group.id } })).toMatchObject({ name: storedPlainPrivateLabel("Updated group") });
                 },
             };
         }
@@ -184,7 +186,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
                     payload: { resourceId: resource.id, expectedRevision: resource.revision, limitId: limit.id },
                     verify: async () => {
                         expect(await db.teamCredentialUsageLimit.count({ where: { resourceId: resource.id } })).toBe(0);
-                        expect(await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).toMatchObject({ revision: resource.revision + 1 });
+                        expect(await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).toMatchObject({ revision: resource.revision });
                     },
                 };
             }
@@ -266,10 +268,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         const resourceId = randomUUID();
         return {
             owner, url: "/v1/teams/credential-resources/create", payload: {
-                teamId: team.id, resourceId, displayName: "Contended broker resource", source,
-                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+                teamId: team.id, resourceId, displayName: plainPrivateLabel("Contended broker resource"), source,
+                deliveryPolicy: { preferredAllowedModes: ["brokered"] }, sessionUsePolicy: "personal_allowed",
                 brokerPlacement: { kind: "machine", machineId: machine.id }, requestPolicy: null,
-                allMembersDeliveryMode: "brokered", groupGrants: [], memberGrants: [], usageLimits: [],
+                allMembersAllowedRoutes: ["brokered"], groupGrants: [], memberGrants: [], usageLimits: [],
             },
             verify: async (body: { id: string }) => {
                 expect(body.id).toBe(resourceId);
@@ -347,18 +349,18 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
         teamIds.push(team.id);
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Operators", nameKey: "operators" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Operators") } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
         } });
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", currentStorageState: "hosted",
             responsibleAccountId: member.id,
-            teamGrants: { create: { teamId: team.id, accessLevel: "edit", effectiveAt: new Date() } },
+            grants: { create: { principalKind: "team", teamId: team.id, accessLevel: "edit", effectiveAt: new Date() } },
         } });
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, metadata: "{}", kind: "persistent",
-            groupGrants: { create: { teamGroupId: group.id, accessLevel: "view", createdByAccountId: owner.id } },
+            grants: { create: { principalKind: 'group', teamGroupId: group.id, accessLevel: "view", createdByAccountId: owner.id } },
         } });
         const invitation = await db.teamInvitation.create({ data: {
             teamId: team.id, tokenHash: Buffer.from(randomUUID()), role: "member", historyAccess: "from_membership",
@@ -386,9 +388,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).responsibleAccountId).toBeNull();
             const revokedAt = (await db.teamInvitation.findUniqueOrThrow({ where: { id: invitation.id } })).revokedAt;
             expect(revokedAt).not.toBeNull();
-            for (const [kind, entityId] of [["session", session.id], ["machine", machine.id]] as const) {
+            for (const [kind, entityId] of [["session", session.id], [MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, machine.id]] as const) {
                 expect(await db.accountChange.count({ where: { accountId: member.id, kind, entityId } })).toBeGreaterThan(0);
             }
+            expect(await db.accountChange.count({ where: { accountId: member.id, kind: "machine", entityId: machine.id } })).toBe(0);
             const restored = await post("restore");
             expect(restored.statusCode, restored.body).toBe(200);
             expect((await sessionAccess()).get(member.id)?.capabilities.readTranscript).toBe(true);
@@ -409,16 +412,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             headers: { "x-test-user-id": input.owner.id }, payload: input.payload });
         let competitor: ReturnType<typeof post> | undefined;
         let competitorOutcome: Promise<PromiseSettledResult<Awaited<ReturnType<typeof post>>>[]> | undefined;
-        let ready!: (pid: number) => void;
-        const started = new Promise<number>(resolve => { ready = resolve; });
+        let blockedPeer = false;
         db.$transaction = new Proxy(original, { apply(target, receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
             const isCompetitor = competitorScope.getStore();
             return Reflect.apply(target, receiver, [async (tx: Tx) => {
                 if (isCompetitor) {
-                    const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
-                    ready(pid);
                     return callback(tx);
                 }
                 const dedupe = new Proxy(tx.repeatKey, { get(owner, property, receiver) {
@@ -427,15 +427,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
                         const found = await owner.findUnique(...values);
                         if (!scheduled && found === null) {
                             scheduled = true;
+                            const [{ pid: firstPid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
                             let settled = false;
                             competitor = competitorScope.run(true, post);
                             competitorOutcome = Promise.allSettled([competitor]).finally(() => { settled = true; });
-                            const pid = await Promise.race([started, competitor.then(() => { throw new Error("Creation missed rendezvous"); })]);
+                            // Authentication can use an earlier transaction on
+                            // another backend. Observe the actual waiter on
+                            // this admitted creation, not that earlier PID.
                             while (!settled) {
                                 const [{ blocked }] = await db.$queryRaw<Array<{ blocked: boolean }>>`
-                                    SELECT cardinality(pg_blocking_pids(${pid}::int)) > 0 AS blocked
+                                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                        WHERE datname = current_database()
+                                        AND ${firstPid}::int = ANY(pg_blocking_pids(pid))) AS blocked
                                 `;
-                                if (blocked) break;
+                                if (blocked) { blockedPeer = true; break; }
                             }
                         }
                         return found;
@@ -455,6 +460,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             expect(second.statusCode, second.body).toBe(200);
             teamIds.push(second.json().id);
             expect(second.json().id).toBe(first.json().id);
+            expect(blockedPeer).toBe(true);
             expect(await db.teamMembership.count({ where: { accountId: input.owner.id } })).toBe(1);
         } finally {
             db.$transaction = original;
@@ -596,7 +602,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
                 if (kind === "resource_delete") {
                     expect(repeated.statusCode, repeated.body).toBe(404);
                 } else if (kind === "limit_delete") {
-                    expect(repeated.statusCode, repeated.body).toBe(409);
+                    expect(repeated.statusCode, repeated.body).toBe(404);
+                    expect(repeated.json()).toEqual({ error: "not_found_or_not_visible" });
                 } else {
                     const repeatedDiagnostic = kind.startsWith("invitation_")
                         ? JSON.stringify({ statusCode: repeated.statusCode, error: repeated.json().error }) : repeated.body;

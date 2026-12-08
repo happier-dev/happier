@@ -33,15 +33,16 @@ import { registerEphemeralRunnerRoutes } from './routes';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { auth } from '@/app/auth/auth';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readRunnerCreatorCurrentnessInTx } from './activationCurrentness';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { RunnerEndpointFactsRecipientV1Schema, type RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { VerifiedRunnerArtifactV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { storeRunnerActivationConsent, storeRunnerActivationPhase, storeRunnerActivationReadiness, storeRunnerActivationReview } from './activationProgress';
 import { materializeEphemeralRunner } from './materializeEphemeralRunner';
-import { verifyRunnerBrokerReadinessCurrentnessInTx } from './runnerBrokerReadinessVerification';
-import { readRunnerBrokerReadinessProjectionInTx } from '@/app/teams/credentials/runnerBrokerReadinessAuthorization';
+import { readVerifiedRunnerBrokerReadinessInTx } from './runnerBrokerReadinessVerification';
+import { authorizeRunnerBrokerReadiness, readRunnerBrokerReadinessProjectionInTx } from '@/app/teams/credentials/runnerBrokerReadinessAuthorization';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
@@ -331,6 +332,8 @@ function runnerMachineContentKeyBindingPayload(input: Readonly<{
 
 function sealedDataKeyEnvelopeBase64(dataKey: Uint8Array, recipientPublicKey: Uint8Array): string {
     return Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -522,10 +525,7 @@ async function materializationFixture(
         installationSecretKey: installationKey.secretKey,
     });
     expect(await storeRunnerActivationReadiness({ activationId: activationRequest.activationId, readiness })).toMatchObject({ status: 'stored' });
-    expect(await inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-        activationId: activationRequest.activationId,
-        request: readiness.payload.brokerReadinessRequest,
-    }))).not.toBeNull();
+    expect(await inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, readiness.payload.brokerReadinessRequest))).not.toBeNull();
     expect(await inTx(tx => readRunnerBrokerReadinessProjectionInTx(tx, {
         activationId: activationRequest.activationId,
         selection: review.credentialSelectionBinding,
@@ -655,7 +655,7 @@ describe('Runner activation and draft lifecycle', () => {
             entries: [{ path: 'happier-runner', kind: 'file' as const, sizeBytes: 100, mode: 0o755 }],
         } satisfies VerifiedRunnerArtifactV1;
         runnerArtifactPublicationSnapshots.write('happier-dev/happier\u0000publicdev\u00000.3.0', [artifact]);
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp({
             ...process.env,
             HAPPIER_SERVER_IDENTITY_ID: fixture.options.homeServerIdentityId,
@@ -1166,6 +1166,28 @@ describe('Runner activation and draft lifecycle', () => {
         })).resolves.toEqual({ credentialSelection: null });
     });
 
+    it('authorizes current broker readiness in one read snapshot and refuses revoked activation authority', async () => {
+        const fixture = await materializationFixture();
+        const authorize = (custodianAccountId = fixture.resource.custodianAccountId) => authorizeRunnerBrokerReadiness({
+            custodianAccountId,
+            resourceId: fixture.resource.id,
+            request: fixture.readiness.payload.brokerReadinessRequest,
+            authentication: presentUserAuthentication,
+        });
+        const observed = await captureSqliteTransactionModes('EphemeralRunnerActivation', () => authorize());
+        expect(observed.result).toMatchObject({ ok: true, readiness: { kind: 'available' } });
+        expect({ readSnapshots: observed.readSnapshots, writeTransactions: observed.writeTransactions })
+            .toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        await expect(authorize('another-custodian')).resolves.toBeNull();
+
+        await db.account.update({ where: { id: fixture.account.id }, data: { tokenEpoch: { increment: 1 } } });
+        await expect(authorize()).resolves.toBeNull();
+        await expect(db.ephemeralRunnerActivation.findUnique({
+            where: { id: fixture.activationRequest.activationId },
+            select: { state: true },
+        })).resolves.toEqual({ state: 'consented' });
+    });
+
     it('rejects dual-signed broker readiness facts that differ from the creator-reviewed application or model', async () => {
         const fixture = await materializationFixture();
         const facts = {
@@ -1194,10 +1216,7 @@ describe('Runner activation and draft lifecycle', () => {
             installationSecretKey: fixture.installationKey.secretKey,
         });
 
-        await expect(inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: fixture.activationRequest.activationId,
-            request,
-        }))).resolves.toBeNull();
+        await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, request))).resolves.toBeNull();
 
         const wrongProtocol = signRunnerBrokerReadinessRequestV1({
             facts: {
@@ -1209,10 +1228,7 @@ describe('Runner activation and draft lifecycle', () => {
             activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
-        await expect(inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: fixture.activationRequest.activationId,
-            request: wrongProtocol,
-        }))).resolves.toBeNull();
+        await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, wrongProtocol))).resolves.toBeNull();
 
         const wrongModel = signRunnerBrokerReadinessRequestV1({
             facts: {
@@ -1224,10 +1240,7 @@ describe('Runner activation and draft lifecycle', () => {
             activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
-        await expect(inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: fixture.activationRequest.activationId,
-            request: wrongModel,
-        }))).resolves.toBeNull();
+        await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, wrongModel))).resolves.toBeNull();
     });
 
     it('rejects an absent Plain Runner Machine marker before writing materialized rows', async () => {
@@ -1430,7 +1443,7 @@ describe('Runner activation and draft lifecycle', () => {
     it('serializes creator cancellation against materialization without partial resources', async () => {
         const fixture = await materializationFixture();
         const request = materializationRequest(fixture);
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         try {
             const [canceled, materialized] = await Promise.all([
@@ -1483,8 +1496,8 @@ describe('Runner activation and draft lifecycle', () => {
         }] } } };
         expect(await materializeEphemeralRunner({ creatorAccountId: fixture.account.id, request,
             authentication: presentUserAuthentication, env: process.env })).toMatchObject({ status: 'materialized' });
-        expect(await db.sessionShare.findFirst({ where: {
-            sessionId: fixture.created.activation.sessionId, sharedWithUserId: viewer.id,
+        expect(await db.sessionGrant.findFirst({ where: { principalKind: 'account',
+            sessionId: fixture.created.activation.sessionId, accountId: viewer.id,
         } })).toMatchObject({ accessLevel: 'view' });
         expect(await db.accountChange.findFirst({ where: { accountId: viewer.id,
             kind: 'session', entityId: fixture.created.activation.sessionId } })).toMatchObject({ accountId: viewer.id });
@@ -1494,7 +1507,7 @@ describe('Runner activation and draft lifecycle', () => {
         ['Session row', 'AFTER INSERT ON "Session"'],
         ['owner DEK tuple', 'AFTER INSERT ON "SessionDataKeyEnvelope"'],
         ['owner read state', 'AFTER INSERT ON "AccountSessionReadState"'],
-        ['required Team access', 'AFTER INSERT ON "SessionTeamGrant"'],
+        ['required Team access', `AFTER INSERT ON "SessionShare" WHEN NEW."principalKind" = 'team'`],
         ['Session publication', 'AFTER INSERT ON "AccountChange" WHEN NEW."kind" = \'session\''],
         ['Runner Machine', 'AFTER INSERT ON "Machine" WHEN NEW."kind" = \'ephemeral_session_runner\''],
         ['Machine publication', 'AFTER INSERT ON "AccountChange" WHEN NEW."kind" = \'machine\''],
@@ -1533,7 +1546,7 @@ describe('Runner activation and draft lifecycle', () => {
         await expect(db.session.count({ where: { id: binding.sessionId } })).resolves.toBe(0);
         await expect(db.sessionDataKeyEnvelope.count({ where: { sessionId: binding.sessionId } })).resolves.toBe(0);
         await expect(db.accountSessionReadState.count({ where: { sessionId: binding.sessionId } })).resolves.toBe(0);
-        await expect(db.sessionTeamGrant.count({ where: { sessionId: binding.sessionId } })).resolves.toBe(0);
+        await expect(db.sessionGrant.count({ where: { principalKind: 'team', sessionId: binding.sessionId } })).resolves.toBe(0);
         await expect(db.machine.count({ where: { id: binding.machineId } })).resolves.toBe(0);
         await expect(db.accessKey.count({ where: binding })).resolves.toBe(0);
         await expect(db.ephemeralRunnerActivation.findUnique({ where: { id: request.activationId } }))
@@ -1622,8 +1635,8 @@ describe('Runner activation and draft lifecycle', () => {
             authentication: presentUserAuthentication,
             env: process.env,
         })).resolves.toMatchObject({ status: 'materialized' });
-        await expect(db.sessionTeamGrant.findUniqueOrThrow({
-            where: {
+        await expect(db.sessionGrant.findUniqueOrThrow({
+            where: { principalKind: 'team',
                 sessionId_teamId: {
                     sessionId: fixture.created.activation.sessionId,
                     teamId: fixture.team.id,
@@ -2125,7 +2138,7 @@ describe('Runner activation and draft lifecycle', () => {
         const payload = facts.payload;
         const app = await activationRouteApp({ ...process.env, HAPPIER_SERVER_IDENTITY_ID: options.homeServerIdentityId });
         const factsUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/facts`;
-        const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })}` };
+        const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` };
         try {
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(404);
             expect(await claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)).toMatchObject({ status: 'claimed' });
@@ -2350,7 +2363,7 @@ describe('Runner activation and draft lifecycle', () => {
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(409);
             expect((await app.inject({ method: 'GET', url: `/v1/ephemeral-runners/activations/${request.activationId}` })).statusCode).toBe(401);
             const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await app.inject({ method: 'GET', url: `/v1/ephemeral-runners/activations/${request.activationId}`,
                 headers: { authorization: `Bearer ${otherToken}` } })).statusCode).toBe(404);
             if (mode === 'plain') {
@@ -2458,9 +2471,9 @@ describe('Runner activation and draft lifecycle', () => {
                 composer: { ...original.document.composer, text: { mutationId: randomUUID(), value: 'Keep these newer edits' } },
             } } } });
         expect(currentDraft.status).toBe('updated');
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+        const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         const gatedApp = await activationRouteApp({ ...process.env, HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: '0' });
         const url = `/v1/ephemeral-runners/activations/${request.activationId}`;
@@ -2511,7 +2524,7 @@ describe('Runner activation and draft lifecycle', () => {
         // A newly authenticated creator may close an old package after epoch revocation.
         // Inspection/cancellation also remain available to existing terminal authority.
         await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = await activationRouteApp();
         const headers = { authorization: `Bearer ${token}` };
         const url = `/v1/ephemeral-runners/activations/${request.activationId}`;
@@ -2598,7 +2611,7 @@ describe('Runner activation and draft lifecycle', () => {
         const created = await createEphemeralRunnerActivation({ creatorAccountId: account.id, request }, options);
         if (created.status !== 'created') throw new Error('Activation setup failed');
         const claim = signRunnerClaimV1({ payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation)), activationSecretKey: activationKey.secretKey });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         try {
             const [canceled] = await Promise.all([
@@ -2626,7 +2639,7 @@ describe('Runner activation and draft lifecycle', () => {
             // Persisted pre-Session lifecycle fixture; consent verification belongs to its producer.
             await db.ephemeralRunnerActivation.update({ where: { id: request.activationId }, data: { state } });
         }
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         try {
             const response = await app.inject({ method: 'DELETE', url: `/v1/ephemeral-runners/activations/${request.activationId}`, headers: { authorization: `Bearer ${token}` } });
@@ -2652,7 +2665,7 @@ describe('Runner activation and draft lifecycle', () => {
         })).toEqual({ status: 'materialized', result: {
             v: 1, activationId: request.activationId, sessionId: binding.sessionId, machineId: binding.machineId,
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         const headers = { authorization: `Bearer ${token}` };
         try {

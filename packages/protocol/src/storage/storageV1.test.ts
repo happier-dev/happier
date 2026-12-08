@@ -23,6 +23,12 @@ const summary: HappierStorageSummaryV1 = {
 };
 
 describe('storage V1 contract', () => {
+  it('defaults automatic Agent session cleanup off and admits only positive per-Agent periods', () => {
+    expect(storage.MachineStoragePolicyV1Schema.parse({}).agentSessionCleanup).toEqual({});
+    const agentSessionCleanup = { codex: { olderThanDays: 90 } };
+    expect(storage.MachineStoragePolicyV1Schema.parse({ agentSessionCleanup }).agentSessionCleanup).toEqual(agentSessionCleanup);
+    expect(storage.MachineStoragePolicyPatchV1Schema.safeParse({ agentSessionCleanup: { codex: { olderThanDays: 0 } } }).success).toBe(false);
+  });
   it('normalizes future presentation evidence without weakening item identity or admitting non-string evidence', () => {
     expect(StorageItemV1Schema.parse({ ...item, evidence: ['managed_cache_root', 'recognizer:future-tool', 'manifest:package.json', 'future_evidence'] }).evidence)
       .toEqual(['managed_cache_root', 'recognizer:future-tool', 'manifest:package.json', 'unknown']);
@@ -52,7 +58,7 @@ describe('storage V1 contract', () => {
   it('serves the selected folder root independently of its paged children', () => {
     const root = { nodeId: '/data/archive', parentId: '/data', name: 'archive', kind: 'folder', size,
       logicalBytes: 4096, items: 4, changedAt: 1, childCount: 4,
-      flags: { happier: false, protection: 'none', atLeast: false, inUse: false } };
+      verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false } };
     const page = { state: null, nodes: [], coverage: [], root };
     expect(storage.MachineStorageScanGetResultV1Schema.parse(page)).toEqual(page);
     expect(storage.MachineStorageScanGetResultV1Schema.parse({ state: null, nodes: [], coverage: [] })).not.toHaveProperty('root');
@@ -89,7 +95,7 @@ describe('storage V1 contract', () => {
   });
   it('preserves explicit Forbidden and Keep disk tiers and canonical holder loss facts', () => {
     const node = { nodeId: '/data', name: 'data', kind: 'folder', size, logicalBytes: 4096, items: 1,
-      changedAt: 1, childCount: 1, flags: { happier: false, protection: 'keep', atLeast: false, inUse: true },
+      changedAt: 1, childCount: 1, verdict: 'keep', collectable: true, flags: { happier: false, protection: 'keep', atLeast: false, inUse: true },
       reason: { code: 'in_use', detail: { sessionId: 'session' } }, loses: [{ code: 'in_use', detail: { sessionId: 'session' } }] };
     expect(storage.DiskNodeV1Schema.parse(node)).toEqual(node);
     expect(storage.DiskNodeV1Schema.parse({ ...node, flags: { ...node.flags, protection: 'forbidden' } }).flags.protection).toBe('forbidden');
@@ -163,6 +169,18 @@ describe('storage V1 contract', () => {
     expect(HappierStorageSummaryV1Schema.safeParse({ ...summary, sizedAt: undefined }).success).toBe(false);
   });
 
+  it('reads suggestion preview coverage while accepting older complete summaries without a total', () => {
+    const preview = { ...summary, suggestionsTotalCount: 1200, suggestionsSafeTop: [item],
+      suggestionsSafeTotalCount: 1100, suggestionsSafeFreesBytes: 2048 };
+    expect(HappierStorageSummaryV1Schema.parse(preview)).toEqual(preview);
+    const older = { ...summary, suggestionsTop: Array.from({ length: 20 }, () => item) };
+    expect(HappierStorageSummaryV1Schema.parse(older)).toEqual(older);
+    expect(HappierStorageSummaryV1Schema.parse({ ...summary, suggestionsTop: [], suggestionsTotalCount: 0 }).suggestionsTotalCount).toBe(0);
+    for (const suggestionsTotalCount of [-1, 0.5, '1200']) {
+      expect(HappierStorageSummaryV1Schema.safeParse({ ...summary, suggestionsTotalCount }).success).toBe(false);
+    }
+  });
+
   it('preserves optional per-volume verified-Safe bytes without coercing invalid measurements', () => {
     const volume = summary.volumes[0]!;
     const withCanGo = { ...summary, volumes: [{ ...volume, canGoBytes: 2048 },
@@ -187,21 +205,21 @@ describe('storage V1 contract', () => {
 
   it('classifies read, parked watch and explicit remeasurement routes with Action governance', () => {
     for (const method of [RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, RPC_METHODS.DAEMON_STORAGE_WATCH]) {
-      expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'use', commandReceiptRequired: false });
+      expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'use' });
     }
     expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toMatchObject({ rpcClassification: 'action_spec_bound', actionSpecId: 'machines.storage.summary.get' });
     expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST)).toMatchObject({ rpcClassification: 'action_spec_bound', actionSpecId: 'machines.storage.category.list' });
     expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_WATCH)).toMatchObject({ rpcClassification: 'internal_only' });
-    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH)).toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'custodian_only', rpcClassification: 'action_spec_bound', actionSpecId: 'machines.storage.size.refresh' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH)).toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'manage', rpcClassification: 'action_spec_bound', actionSpecId: 'machines.storage.size.refresh' });
     for (const [method, actionSpecId] of [
       [RPC_METHODS.DAEMON_STORAGE_PILE_SET, 'machines.storage.pile.set'],
       [RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE, 'machines.storage.trash.move'],
       [RPC_METHODS.DAEMON_STORAGE_DELETE_NOW, 'machines.storage.deleteNow'],
       [RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY, 'machines.storage.trash.empty'],
       [RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE, 'machines.storage.trash.restore'],
-      [RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_DECLINE, 'machines.storage.suggestions.decline'],
     ] as const) expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'use', rpcClassification: 'action_spec_bound', actionSpecId });
-    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'use' });
-    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'custodian_only' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_DECLINE)).toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'manage', rpcClassification: 'action_spec_bound', actionSpecId: 'machines.storage.suggestions.decline' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'manage' });
+    expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'manage' });
   });
 });

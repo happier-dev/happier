@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -7,6 +8,8 @@ import { useProfilesListModel } from '@/components/profiles/useProfilesListModel
 import { ProfileCompatibilityIcon } from '@/components/sessions/new/components/ProfileCompatibilityIcon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { t } from '@/text';
@@ -21,9 +24,17 @@ import {
     resolveProfileCollectionSelection,
 } from './profileCollectionRoutes';
 import { useProfilesCollection } from './useProfilesCollection';
+import { profileRailContext, profileRailStatus } from './profileColumnAdapter';
+import { CollectionStatusGlyph } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { ProfileBulkSelection, ProfileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
@@ -47,6 +58,8 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const selection = resolveProfileCollectionSelection(pathname);
+    const addProfile = () => openProfileCollectionHref(router, newProfileRoute(), selection.kind !== 'none', 'ProfileCollectionRail.add');
+    usePublishPageCreateAction({ label: t('profiles.addProfile'), testID: 'settings.profiles.rail.add', onPress: addProfile });
     const collection = useProfilesCollection();
     const model = useProfilesListModel({
         customProfiles: collection.profiles,
@@ -57,6 +70,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         serverId: collection.executionTarget?.serverId ?? null,
     });
     const [query, setQuery] = React.useState('');
+    const selectionStore = useProfileBulkSelection();
 
     const selectedProfileId = selection.kind === 'profile' ? selection.profileId : null;
     React.useEffect(() => {
@@ -79,23 +93,38 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         profiles: searchable ? section.profiles.filter((profile) => matchesQuery(profile, query)) : section.profiles,
         defaultEnvironment: section.defaultEnvironment && defaultEnvironmentMatches,
     })).filter((section) => section.profiles.length > 0 || section.defaultEnvironment);
+    const visibleProfiles = React.useMemo(() => sections.flatMap(section => section.profiles), [
+        model.groups.favoriteProfiles, model.groups.customProfiles, model.groups.sharedProfiles, model.groups.builtInProfiles, searchable, query,
+    ]);
+    React.useEffect(() => {
+        selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
+            visibleOrderedKeys: visibleProfiles.map(profile => profile.id),
+            eligibleKeys: visibleProfiles.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
+    }, [selectionStore, visibleProfiles]);
 
     return (
+        <CollectionRowSelectionScope store={selectionStore}>
         <CollectionList
             testID="settings.profiles.rail"
             title={t('settingsFeatures.profiles')}
             // The machine environment and an open draft are collection choices too.
-            count={collection.isInitialLoading ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}
+            // Unknown is not zero: a failed first read leaves the count open.
+            count={collection.isInitialLoading || collection.isReadFailed ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}
             headerAction={(
+                <>
+                <ProfileSelectionToggle store={selectionStore} />
                 <IconButton
                     testID="settings.profiles.rail.add"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('profiles.addProfile')}
                     tooltip={t('profiles.addProfile')}
                     variant="plain"
-                    onPress={() => openProfileCollectionHref(router, newProfileRoute(), selection.kind !== 'none', 'ProfileCollectionRail.add')}
+                    onPress={addProfile}
                 />
+                </>
             )}
+            footer={<ProfileBulkSelection store={selectionStore} collection={collection} />}
             search={searchable ? {
                 value: query,
                 onChangeText: setQuery,
@@ -104,21 +133,29 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
             } : null}
         >
             {selection.kind === 'draft' ? <ProfileDraftRow /> : null}
-            {collection.isInitialLoading ? (
-                <Item
-                    testID="settings.profiles.rail.loading"
-                    title={t('common.loading')}
-                    density="compact"
-                    showChevron={false}
-                    mode="info"
+            {/* Saved profiles that never loaded are named once, above the built-in choices that still work. An open
+                profile's own page already explains the same failure and offers Retry, so the rail stays quiet then. */}
+            {collection.isReadFailed ? (
+                <SurfaceStateCard
+                    testID="settings.profiles.rail.readFailed"
+                    size="line"
+                    kind="unavailable"
+                    title={t('profilesPage.listReadFailedTitle')}
+                    action={selection.kind !== 'profile' && collection.retryRead ? {
+                        label: t('common.retry'),
+                        onPress: collection.retryRead,
+                        testID: 'settings.profiles.rail.readFailed.retry',
+                    } : undefined}
                 />
-            ) : sections.length === 0 ? (
-                <Item
-                    testID="settings.profiles.rail.empty"
-                    title={searchable && query.trim() ? t('common.noMatches') : t('profilesPage.emptyTitle')}
-                    density="compact"
-                    showChevron={false}
-                    mode="info"
+            ) : null}
+            {/* Loading and empty are the rail's one quiet line, so the list never shifts when the answer arrives. */}
+            {collection.isInitialLoading || sections.length === 0 ? (
+                <EmptyState
+                    testID={collection.isInitialLoading ? 'settings.profiles.rail.loading' : 'settings.profiles.rail.empty'}
+                    layout="line"
+                    lineLoading={collection.isInitialLoading}
+                    title={collection.isInitialLoading ? t('common.loading')
+                        : searchable && query.trim() ? t('common.noMatches') : t('profilesPage.emptyTitle')}
                 />
             ) : sections.map((section, index) => (
                 <React.Fragment key={section.id}>
@@ -140,17 +177,21 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                     ) : null}
                     {section.profiles.map((profile) => {
                         const enabled = collection.isEnabled(profile);
-                        const status = collection.describeStatus(profile);
-                        const summary = model.describeProfile(profile);
+                        const state = profileRailStatus({ enabled, migration: collection.migrationStatusOf(profile.id) });
+                        const context = profileRailContext(model.describeProfile(profile), model.strings.anyAgentLabel);
                         return (
-                            <Item
+                            <ProfileRailRow
+                                store={selectionStore}
+                                profile={profile}
+                                rowRole="catalogRow"
                                 key={`${section.id}:${profile.id}`}
                                 testID={`settings.profiles.row.${profile.id}`}
                                 title={getProfileDisplayName(profile)}
-                                titleStyle={enabled ? undefined : collectionListStyles.dimmedTitle}
-                                subtitle={status ? `${summary} · ${status}` : summary}
+                                dimmed={!enabled}
+                                subtitle={context}
+                                rightElement={state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : undefined}
                                 icon={(
-                                    <HappierCollectionListMark dimmed={!enabled}>
+                                    <HappierCollectionListMark rowRole="catalogRow" dimmed={!enabled}>
                                         <ProfileCompatibilityIcon profile={profile} backendEntries={model.resolvedBackendEntries} size={24} />
                                     </HappierCollectionListMark>
                                 )}
@@ -169,9 +210,26 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                     })}
                 </React.Fragment>
             ))}
+            <SelectionActionBarReserve store={selectionStore} />
         </CollectionList>
+        </CollectionRowSelectionScope>
     );
 });
+
+function ProfileRailRow({ store, profile, ...props }: React.ComponentProps<typeof Item> & Readonly<{
+    store: ListMultiSelectionStore;
+    profile: AIBackendProfile;
+}>) {
+    const selection = useCollectionRowSelection(profile.isBuiltIn ? undefined : store, profile.id);
+    return <Item {...props}
+        selected={selection.isSelectionMode ? selection.isSelected : props.selected}
+        {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : {})}
+        onPress={event => { if (!selection.selectOnPress(event)) props.onPress?.(event); }}
+        {...(!profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+            onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
+            accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
+            accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})} />;
+}
 
 /** The profile being added, at the top of the rail while its editor is open. */
 const ProfileDraftRow = React.memo(function ProfileDraftRow() {
@@ -179,6 +237,7 @@ const ProfileDraftRow = React.memo(function ProfileDraftRow() {
     const { theme } = useUnistyles();
     return (
         <CollectionDraftRow
+            rowRole="item"
             testID="settings.profiles.rail.draft"
             titles={titles}
             placeholder={t('profilesPage.newProfileTitle')}
@@ -199,11 +258,12 @@ const DefaultEnvironmentRow = React.memo(function DefaultEnvironmentRow(props: R
     const { theme } = useUnistyles();
     return (
         <Item
+            rowRole="catalogRow"
             testID="settings.profiles.row.defaultEnvironment"
             title={t('profiles.noProfile')}
             subtitle={t('profiles.noProfileDescription')}
             icon={(
-                <HappierCollectionListMark>
+                <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name="house" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
             )}

@@ -10,6 +10,7 @@ import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/con
 import { isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
+import { projectUsageMeterPace } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
 import { resolveSessionUsageAccount } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { useProfile } from '@/sync/store/hooks';
 import { presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
@@ -18,7 +19,7 @@ import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/component
 import { t } from '@/text';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AccountProfile } from '@happier-dev/protocol/account/profile';
-import type { ConnectedServiceAuthGroupPolicyV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import {
     SidebarUsagePopoverView,
@@ -34,7 +35,7 @@ type ConnectedAccountGroupV4 = AccountProfile['connectedAccountGroupsV4'][number
  * names the rule, never a predicted member: the daemon's selection owner picks the member at switch time.
  */
 export function describePoolNextMove(params: Readonly<{
-    policy: ConnectedServiceAuthGroupPolicyV1;
+    policy: ConnectedServiceAuthGroupPolicyV2;
     pool: string;
     account: string;
 }>): string {
@@ -82,7 +83,8 @@ export function buildUsagePopoverSession(params: Readonly<{
         const name = presentConnectedAccountName({
             serviceTitle: row?.serviceLabel
                 ?? resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(), account.account.service, t),
-            displayName: row?.accountLabel ?? null,
+            userLabel: row?.profileLabel,
+            providerDisplayName: row?.accountLabel,
             email: row?.accountEmail ?? null,
             accountId: account.account.accountId,
             presentIdentity: params.present,
@@ -110,6 +112,7 @@ export function buildUsagePopoverSession(params: Readonly<{
         };
     }
     const viewModel = params.viewModel;
+    const pace = viewModel?.paceReading && projectUsageMeterPace(viewModel.paceReading, viewModel.allMeterRows.map(row => row.meterId));
     return {
         scopeLine: agent === null ? null : t('sidebarFooter.usageSessionOwnSignIn', { agent }),
         accountKey: null,
@@ -129,6 +132,9 @@ export function buildUsagePopoverSession(params: Readonly<{
                 remainingPct: row.remainingPct,
                 resetsAt: row.resetsAt,
                 tone: resolveQuotaTone(row.remainingPct),
+                pace: pace?.get(row.meterId),
+                ...(row.reportedAmount ? { reportedAmount: row.reportedAmount } : {}),
+                ...(row.status ? { status: row.status } : {}),
             })),
         } : null,
         nextMove: null,
@@ -144,6 +150,7 @@ export function SessionUsagePopoverContent(props: Readonly<{
     metadata: unknown;
     agentId: string | null;
     viewModel: ConnectedServiceQuotaGaugeViewModel | null;
+    quotaReadFailure?: Readonly<{ onRetry?: (() => void) | null }>;
     /** The session's own usage-reset action, for a session that signs in on its own. */
     onUseReset?: () => void;
     resetPending?: boolean;
@@ -151,8 +158,7 @@ export function SessionUsagePopoverContent(props: Readonly<{
     const router = useRouter();
     const handlers = useUsagePopoverHandlers({ close: props.close, router });
     const data = useUsagePopoverData();
-    const profile = useProfile();
-    const groups = profile.connectedAccountGroupsV4;
+    const groups = useProfile(profile => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
     const { onUseReset } = props;
     const resetPending = props.resetPending === true;
     const resetAction = React.useMemo(
@@ -175,7 +181,9 @@ export function SessionUsagePopoverContent(props: Readonly<{
             privacy={data.privacy}
             refresh={data.refresh}
             session={session}
+            quotaReadFailure={props.quotaReadFailure}
             onOpenConnectedServices={handlers.openConnectedServices}
+            onOpenUsage={handlers.openUsage}
             onSignInAgain={handlers.signInAgain}
         />
     );

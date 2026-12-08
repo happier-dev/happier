@@ -1,32 +1,50 @@
+import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
+import type { AuthEntryActionV1 } from '@happier-dev/protocol/auth/entry';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { renderScreen } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { AccountServiceAuthenticationFlowProps } from './AccountServiceAuthenticationFlow';
-import { TokenStorage, type PendingAccountDirectoryAuth } from '@/auth/storage/tokenStorage';
 
-const authClient = vi.hoisted(() => ({ startOAuth: vi.fn() }));
+const network = vi.hoisted(() => ({ request: vi.fn() }));
 const linking = vi.hoisted(() => ({ openURL: vi.fn(async () => {}) }));
+const host = vi.hoisted(() => ({ os: 'web', sameTab: vi.fn(), stored: new Map<string, string>() }));
+const desktop = vi.hoisted(() => ({ invoke: vi.fn(), receive: null as ((urls: string[]) => void) | null }));
 
-vi.mock('react-native', async () => {
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    listenDesktopHostEvent: async (_event: string, receive: (urls: string[]) => void) => {
+        desktop.receive = receive;
+        return () => { desktop.receive = null; };
+    },
+}));
+
+installTokenStorageWebPlatformMocks({ reactNative: async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return { ...await createReactNativeWebMock(), Linking: linking };
-});
-vi.mock('@/auth/accountDirectory/accountDirectoryAuthClient', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/auth/accountDirectory/accountDirectoryAuthClient')>(),
-    accountDirectoryAuthClient: authClient,
-}));
-vi.mock('@/components/account/auth/AccountDirectoryKeyLoginForm', () => ({
-    AccountDirectoryKeyLoginForm: (props: Record<string, unknown>) => React.createElement('AccountDirectoryKeyLoginForm', props),
-}));
+    return createReactNativeWebMock({ Linking: linking, Platform: { get OS() { return host.os; } } });
+}, secureStore: () => ({
+    getItemAsync: async (key: string) => host.stored.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { host.stored.set(key, value); },
+    deleteItemAsync: async (key: string) => { host.stored.delete(key); },
+}) });
+installTokenStorageTestIsolation('account-service-auth-flow');
+
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
-import { AccountServiceAuthenticationFlow } from './AccountServiceAuthenticationFlow';
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { installDesktopDeepLinks } = await import('@/desktop/deepLinks/installDesktopDeepLinks');
+const { AccountServiceAuthenticationFlow } = await import('./AccountServiceAuthenticationFlow');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 
 const capability = {
     version: 1 as const,
@@ -34,6 +52,15 @@ const capability = {
     homeEnrollment: true,
     homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
 };
+
+function directoryActions(actions: AuthEntryActionV1[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
+    const projected = projectAuthEntryMethodCapabilities({ v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions });
+    return projected.authenticationActions.map(({ method, action, execution }) => {
+        if (execution.kind === 'mtls' || execution.kind === 'email_password') throw new Error('Unexpected authentication method in the Directory fixture');
+        return { method, action, execution };
+    });
+}
+
 const service = {
     authority: {
         endpointUrl: 'https://accounts.example.test', serverIdentityId: 'srv_accounts',
@@ -41,55 +68,43 @@ const service = {
         snapshot: { status: 'ready' as const, features: createRootLayoutFeaturesResponse(), serverIdentityId: 'srv_accounts' },
     },
     displayName: 'Acme',
-    authenticationActions: [
-        {
-            method: { id: 'github', enabledActions: [{ id: 'provision' as const, mode: 'either' as const }, { id: 'login' as const, mode: 'keyless' as const }] },
-            action: { id: 'provision' as const, mode: 'either' as const },
-            execution: { kind: 'oauth' as const, providerId: 'github', mode: 'keyed' as const },
-        },
-        {
-            method: { id: 'github', enabledActions: [{ id: 'provision' as const, mode: 'either' as const }, { id: 'login' as const, mode: 'keyless' as const }] },
-            action: { id: 'login' as const, mode: 'keyless' as const },
-            execution: { kind: 'oauth' as const, providerId: 'github', mode: 'keyless' as const },
-        },
-        {
-            method: { id: 'key_challenge', enabledActions: [{ id: 'provision' as const, mode: 'keyed' as const }] },
-            action: { id: 'provision' as const, mode: 'keyed' as const },
-            execution: { kind: 'generated_key' as const },
-        },
-        {
-            method: { id: 'key_challenge', enabledActions: [{ id: 'login' as const, mode: 'keyed' as const }] },
-            action: { id: 'login' as const, mode: 'keyed' as const },
-            execution: { kind: 'key_entry' as const },
-        },
-    ],
+    authenticationActions: directoryActions([
+        { kind: 'authenticate', methodId: 'github', action: 'provision', mode: 'either', origin: 'home', presentation: { displayName: 'GitHub' } },
+        { kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'GitHub' } },
+        { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Secret key' } },
+        { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Secret key' } },
+    ]),
     transport: { runtimeOrigin: 'http://127.0.0.1:43123' },
 } satisfies AccountServiceAuthenticationFlowProps['service'];
 const intent = { kind: 'enter', target: { kind: 'automatic' } } as const;
-const pending: PendingAccountDirectoryAuth = {
-    endpoint: service.authority.endpointUrl,
-    serverIdentityId: service.authority.serverIdentityId,
-    canonicalServerUrl: service.authority.canonicalServerUrl,
-    provider: 'github',
-    purpose: 'account_directory',
-    credentialTarget: 'account_directory',
-    entryIntent: intent,
-    mode: 'keyless',
-    proof: 'exact-proof',
-    createdAt: 1,
-    expiresAt: 2,
-    returnTo: '/setup/wizard',
-};
-const startResult = { url: 'https://oauth.example.test/start', pending } as const;
+const target = { endpoint: service.authority.endpointUrl, serverIdentityId: service.authority.serverIdentityId };
+function startResponse() {
+    return Response.json(ExternalOAuthParamsResponseSchema.parse({
+        url: 'https://oauth.example.test/start', purpose: 'account_directory', credentialTarget: 'account_directory',
+        endpointUrl: service.authority.endpointUrl, endpointServerIdentityId: service.authority.serverIdentityId,
+        canonicalServerUrl: service.authority.canonicalServerUrl,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+}
 
 describe('AccountServiceAuthenticationFlow', () => {
+    let restoreStorage: () => void;
+    let restoreLocks: () => void;
     beforeEach(() => {
-        authClient.startOAuth.mockReset();
+        host.os = 'web';
+        host.stored.clear();
+        host.sameTab.mockClear();
+        vi.stubGlobal('window', { location: { assign: linking.openURL } });
+        restoreStorage = installLocalStorageMock().restore;
+        restoreLocks = installWebLockManagerMock().restore;
+        network.request.mockReset();
+        setRuntimeFetch(network.request);
+        network.request.mockImplementation(async () => startResponse());
         linking.openURL.mockClear();
     });
+    afterEach(() => { vi.unstubAllGlobals(); restoreLocks(); restoreStorage(); });
 
     it('preserves exact catalog method/action order and dispatches the tuple mode', async () => {
-        authClient.startOAuth.mockResolvedValue(startResult);
         const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent} onPostAuthContinuation={() => {}}
             returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
         expect([
@@ -104,10 +119,17 @@ describe('AccountServiceAuthenticationFlow', () => {
             'account-service-auth-key_challenge-login-keyed',
         ]);
         await screen.pressByTestIdAsync('account-service-auth-github-provision-either');
-        expect(authClient.startOAuth).toHaveBeenCalledWith(expect.objectContaining({
-            providerId: 'github', mode: 'keyed', entryIntent: intent, returnTo: '/setup/wizard',
-            transport: service.transport,
-        }));
+        expect(screen.findByTestId('oauth-browser-wait-title')).toBeNull();
+        const [url] = network.request.mock.calls[0]!;
+        expect(new URL(String(url)).origin).toBe(service.transport.runtimeOrigin);
+        expect(new URL(String(url)).searchParams.get('mode')).toBe('keyed');
+        expect(new URL(String(url)).pathname).toBe('/v1/auth/external/github/params');
+        await waitForHomeGovernance(async () => {
+            expect(linking.openURL, screen.getTextContent()).toHaveBeenCalledWith('https://oauth.example.test/start');
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({
+                mode: 'keyed', entryIntent: intent, returnTo: '/setup/wizard',
+            });
+        });
     });
 
     it('starts generated-key provisioning without opening the key-entry form', async () => {
@@ -116,12 +138,104 @@ describe('AccountServiceAuthenticationFlow', () => {
 
         await screen.pressByTestIdAsync('account-service-auth-key_challenge-provision-keyed');
 
-        expect(screen.findByType('AccountDirectoryKeyLoginForm')?.props.mode).toBe('provision');
+        expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
+        expect(screen.findByTestId('account-directory-key-provision-pending') ?? screen.findByTestId('account-directory-key-provision-failed')).not.toBeNull();
+    });
+
+    it.each([
+        ['ios', 'github', { displayName: 'GitHub' }],
+        ['android', 'acme-sso', { displayName: 'Acme SSO', iconHint: 'shield-check', providerKind: 'oidc' }],
+    ] as const)('opens the %s browser wait for %s and goes Back to the methods', async (os, providerId, presentation) => {
+        host.os = os;
+        vi.stubGlobal('window', { location: { assign: host.sameTab } });
+        const authenticationActions = directoryActions([
+            { kind: 'authenticate', methodId: providerId, action: 'login', mode: 'keyless', origin: 'home', presentation },
+        ]);
+        const screen = await renderScreen(<AccountServiceAuthenticationFlow service={{ ...service, authenticationActions }} intent={intent}
+            onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+            onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+
+        const method = `account-service-auth-${providerId}-login-keyless`;
+        await screen.pressByTestIdAsync(method);
+
+        expect(linking.openURL).toHaveBeenCalledExactlyOnceWith('https://oauth.example.test/start');
+        expect(host.sameTab).not.toHaveBeenCalled();
+        expect(screen.findByTestId('oauth-browser-wait-title')).toBeTruthy();
+        expect(screen.findByTestId(method)).toBeNull();
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({ provider: providerId, returnTo: '/setup/wizard', presentation });
+
+        await screen.pressByTestIdAsync('oauth-browser-wait-back');
+        expect(screen.findByTestId(method)).toBeTruthy();
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+    });
+
+    it('routes the desktop GitHub return only to the initiating wait and cancels it on Back', async () => {
+        desktop.invoke.mockReset().mockResolvedValue(null);
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: desktop.invoke });
+        vi.stubGlobal('window', { location: { assign: host.sameTab } });
+        const nextAttempt = vi.fn().mockReturnValueOnce('desktop-attempt-one').mockReturnValueOnce('desktop-attempt-two');
+        network.request.mockImplementation(async () => Response.json({
+            ...await startResponse().json(), desktopAttemptId: nextAttempt(),
+        }));
+        const navigate = vi.fn();
+        const stop = installDesktopDeepLinks(navigate);
+        try {
+            const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent}
+                onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+                onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+
+            await screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
+            expect(desktop.invoke).toHaveBeenCalledWith('plugin:opener|open_url', { url: 'https://oauth.example.test/start' });
+            expect(host.sameTab).not.toHaveBeenCalled();
+            expect(screen.findByTestId('oauth-browser-wait-title')).toBeTruthy();
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({ desktopAttemptId: 'desktop-attempt-one' });
+
+            await screen.pressByTestIdAsync('oauth-browser-wait-back');
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+            await screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
+
+            const returnQuery = new URLSearchParams({
+                flow: 'auth', purpose: 'account_directory', endpointUrl: target.endpoint,
+                endpointServerIdentityId: target.serverIdentityId, pending: 'oauth-child-pending',
+            });
+            const returnLink = (id: string) => `happier://oauth/github?${returnQuery}&desktopAttemptId=${id}`;
+            await act(async () => {
+                desktop.receive?.([returnLink('desktop-attempt-one')]);
+                await new Promise(resolve => setTimeout(resolve, 0));
+            });
+            expect(navigate).not.toHaveBeenCalled();
+            expect(screen.findByTestId('oauth-browser-wait-title')).toBeTruthy();
+            desktop.receive?.([returnLink('desktop-attempt-two')]);
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(
+                `/oauth/github?${returnQuery}&desktopAttemptId=desktop-attempt-two`,
+            ));
+        } finally {
+            stop();
+        }
+    });
+
+    it('shows a neutral launch error when the service starts OAuth but the browser handoff rejects', async () => {
+        vi.stubGlobal('window', { location: null });
+        linking.openURL.mockRejectedValueOnce(new Error('OS rejected URL handoff'));
+        const onExternalAuthStarted = vi.fn();
+        const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent}
+            onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+            onExternalAuthStarted={onExternalAuthStarted} onBack={vi.fn()} />);
+
+        await screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
+
+        expect(linking.openURL).toHaveBeenCalledWith('https://oauth.example.test/start');
+        expect(onExternalAuthStarted).not.toHaveBeenCalled();
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+        expect(screen.findByType(SurfaceStateCard).props.title).toBe('common.error');
+        expect(screen.getTextContent()).toContain('errors.operationFailed');
+        expect(screen.getTextContent()).not.toContain('welcome.serverUnavailableTitle');
+        expect(screen.getTextContent()).not.toContain('welcome.signInServiceUnavailableTitle');
     });
 
     it('admits one sibling ceremony and releases the guard after a failed launch', async () => {
-        let reject!: (error: Error) => void;
-        authClient.startOAuth.mockReturnValue(new Promise((_resolve, rejectPromise) => { reject = rejectPromise; }));
+        const response = createDeferred<Response>();
+        network.request.mockReturnValue(response.promise);
         const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent} onPostAuthContinuation={() => {}}
             returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
         const first = screen.findByTestId('account-service-auth-github-provision-either');
@@ -130,59 +244,51 @@ describe('AccountServiceAuthenticationFlow', () => {
         const pressFirst = first.props.onPress;
         const pressSibling = sibling.props.onPress;
         act(() => { pressFirst(); pressSibling(); });
-        expect(authClient.startOAuth).toHaveBeenCalledTimes(1);
-        await act(async () => reject(new Error('failed')));
+        await vi.waitFor(() => expect(network.request).toHaveBeenCalledTimes(1));
+        await act(async () => response.resolve(Response.json({ error: 'authentication_failed' }, { status: 400 })));
+        network.request.mockImplementation(async () => startResponse());
         await screen.pressByTestIdAsync('account-service-auth-launch-failed-action');
         await screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
-        expect(authClient.startOAuth).toHaveBeenCalledTimes(2);
+        expect(network.request).toHaveBeenCalledTimes(2);
     });
 
     it('does not open a returned OAuth URL after the invoking surface becomes stale', async () => {
-        const clearPending = vi.spyOn(TokenStorage, 'clearPendingAccountDirectoryAuth')
-            .mockResolvedValue(true);
-        let resolve!: (result: typeof startResult) => void;
+        const response = createDeferred<Response>();
         let current = true;
-        authClient.startOAuth.mockReturnValue(new Promise((resolvePromise) => { resolve = resolvePromise; }));
+        network.request.mockReturnValue(response.promise);
         const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent} onPostAuthContinuation={() => {}}
             returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()}
             isCurrent={() => current} />);
 
         const launch = screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
-        await vi.waitFor(() => expect(authClient.startOAuth).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(network.request).toHaveBeenCalledTimes(1));
         current = false;
-        resolve(startResult);
+        response.resolve(startResponse());
         await launch;
 
         expect(linking.openURL).not.toHaveBeenCalled();
-        expect(clearPending).toHaveBeenCalledWith({
-            endpoint: service.authority.endpointUrl,
-            serverIdentityId: service.authority.serverIdentityId,
-        }, { expected: pending });
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
     });
 
     it('forwards cancellation and does not open a late OAuth URL after the journey aborts', async () => {
-        const clearPending = vi.spyOn(TokenStorage, 'clearPendingAccountDirectoryAuth')
-            .mockResolvedValue(true);
-        let resolve!: (result: typeof startResult) => void;
-        authClient.startOAuth.mockReturnValue(new Promise((resolvePromise) => { resolve = resolvePromise; }));
+        const response = createDeferred<Response>();
+        network.request.mockReturnValue(response.promise);
         const controller = new AbortController();
         const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent} onPostAuthContinuation={() => {}}
             returnTo="/setup/wizard" onResult={vi.fn()} onExternalAuthStarted={vi.fn()} onBack={vi.fn()}
             signal={controller.signal} />);
 
         const launch = screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
-        await vi.waitFor(() => expect(authClient.startOAuth).toHaveBeenCalledWith(expect.objectContaining({
-            signal: controller.signal,
-        })));
+        await vi.waitFor(() => expect(network.request).toHaveBeenCalledTimes(1));
+        const signal = network.request.mock.calls[0]?.[1]?.signal as AbortSignal;
+        expect(signal.aborted).toBe(false);
         controller.abort();
-        resolve(startResult);
+        expect(signal.aborted).toBe(true);
+        response.resolve(startResponse());
         await launch;
 
         expect(linking.openURL).not.toHaveBeenCalled();
-        expect(clearPending).toHaveBeenCalledWith({
-            endpoint: service.authority.endpointUrl,
-            serverIdentityId: service.authority.serverIdentityId,
-        }, { expected: pending });
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
         expect(screen.findAllByTestId('account-service-auth-launch-failed')).toHaveLength(0);
     });
 });

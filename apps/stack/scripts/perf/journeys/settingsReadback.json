@@ -1,0 +1,19 @@
+{
+  "id": "settingsReadback",
+  "intent": "U04 independent reload/readback after settingsChange committed Animated numbers off. Does not write a preference; run after settingsChange on the same disposable Account.",
+  "prepare": [],
+  "steps": [
+    {
+      "op": "open",
+      "path": "/settings/appearance/motion?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "(() => { const e = document.querySelector(\"#setting-appearance\\\\.animatedNumbers [role=\\\"switch\\\"]\"); return !!e && e.getClientRects().length > 0 && e.getAttribute(\"aria-disabled\") !== \"true\" && !e.disabled; })() && document.querySelector(\"#setting-appearance\\\\.animatedNumbers [role=\\\"switch\\\"]\")?.getAttribute(\"aria-checked\") === \"false\""
+      ]
+    }
+  ]
+}

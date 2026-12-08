@@ -1,7 +1,9 @@
+import { readIndexedBundledDeclarationManifest } from '../../projection/registry/builtIn/declarationAssetFormat.mjs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import axios from 'axios';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,7 +38,8 @@ import {
   resolveExecutablePluginRuntimeRegistry,
   type ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { createResolvedContributionRegistry, getResolvedContributionRegistry, resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
 import {
   evaluatePluginDevelopmentCandidate,
@@ -76,9 +79,7 @@ vi.mock('node:fs', async (importOriginal) => {
         && path.replaceAll('\\', '/').endsWith('/triage/dist/happier-plugin-ui/ui-artifacts.json')
         && options === 'utf8') {
         const graph = PluginUiArtifactsManifestV2Schema.parse(JSON.parse(fs.readFileSync(path, 'utf8')));
-        const manifest = normalizePluginManifestV2(JSON.parse(fs.readFileSync(
-          new URL('../../../../assets/bundled-plugin-manifests/triage.json', import.meta.url), 'utf8',
-        )));
+        const manifest = normalizePluginManifestV2(readIndexedBundledDeclarationManifest(new URL('../../../../assets/bundled-plugin-manifests/triage.json', import.meta.url)));
         const bytes = new TextEncoder().encode('exports.renderSurface = () => null;');
         const entries = [...graph.entries];
         for (const renderer of manifest.contributes.ui.renderers) {
@@ -262,7 +263,7 @@ async function createExecutableInstallFixture(
     version: '1.0.0',
     displayName: pluginId,
     description: 'Install activation fixture',
-    engines: { happier: '^0.2.0' },
+    engines: { happier: '^0.3.0' },
     runtime: { apiVersion: 1 },
     entrypoints: options?.descriptorOnly ? {} : { daemon: './daemon.mjs' },
     ...(options?.descriptorOnly || options?.lazy ? {} : { activation: { events: [{ kind: 'startup' as const }] } }),
@@ -508,7 +509,7 @@ async function createExecutableInstallFixture(
 }
 
 async function invokeIdentity(
-  registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>>,
+  registry: ResolvedExecutablePluginRuntimeRegistry,
   pluginId: string,
 ) {
   return await registry.targetActionInvocations?.invoke({
@@ -621,7 +622,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       await rm(happyHomeDir, { recursive: true, force: true });
     }
   });
-  it.each([[false, false], [true, false], [true, true]])('boots the bundled daemon catalog with currentness bindings for every admitted Resource (restored development source: %s, waived install: %s)', async (restoredDevelopmentSource, waivedInstall) => {
+  it.each([[false, false], [true, false], [true, true]])('boots the bundled daemon catalog and demands currentness bindings for every admitted Resource (restored development source: %s, waived install: %s)', async (restoredDevelopmentSource, waivedInstall) => {
     resetActiveAccountSettingsSnapshotForTests();
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-resource-startup-'));
     const developmentPluginId = 'acme.restored-development-resources';
@@ -641,7 +642,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path === '/v1/artifacts') return { status: 200, data: [...artifacts.values()] };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...artifacts.values()]) };
       if (path.startsWith('/v1/artifacts/')) {
         const artifact = artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
         return { status: artifact ? 200 : 404, data: artifact ?? {} };
@@ -652,11 +653,16 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       const path = new URL(url).pathname;
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid Artifact HTTP body');
       const body = input as Record<string, unknown>;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(input, artifactId => {
+        const artifact = artifacts.get(artifactId);
+        return artifact ? { ...artifact, id: artifactId } : null;
+      });
       if (path === '/v1/artifacts' && typeof body.id === 'string') {
         if (artifacts.has(body.id)) return { status: 409, data: {} };
-        artifacts.set(body.id, { ...body, headerVersion: 1, bodyVersion: 1, seq: 1,
+        const { idScope: _idScope, ...storedBody } = body;
+        artifacts.set(body.id, { ...storedBody, headerVersion: 1, bodyVersion: 1, seq: 1,
           createdAt: 1, updatedAt: 1, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain' });
-        return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
+        return { status: 200, data: artifacts.get(body.id) };
       }
       const artifact = artifacts.get(path.slice('/v1/artifacts/'.length));
       if (!artifact) throw new Error(`Unexpected approval HTTP write: ${path}`);
@@ -742,6 +748,20 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
           expect(registry.getPluginUiResourceCapability?.(pluginId)).toEqual({ readable: false, dynamic: false });
           continue;
         }
+        if (resource.definition.execution?.target === 'account') {
+          const activatedBefore = registry.activatedPluginIds.has(pluginId);
+          // Account Resources are executable only in their Account composition.
+          await expect(registry.activateContributionsOnDemand([{
+            pluginId, family: 'resources', localId: resource.definition.id,
+          }])).resolves.toEqual([]);
+          expect(registry.activatedPluginIds.has(pluginId), pluginId).toBe(activatedBefore);
+          continue;
+        }
+        // Dynamic Resources are demand-ready; cold startup need not activate
+        // their plugin. Exercise the same exact-contribution demand as readers.
+        await registry.activateContributionsOnDemand([{
+          pluginId, family: 'resources', localId: resource.definition.id,
+        }]);
         expect(registry.activatedPluginIds.has(pluginId), pluginId).toBe(true);
         const occurrenceId = registry.readPluginOccurrenceId?.(pluginId);
         expect(occurrenceId, pluginId).toBeTruthy();
@@ -754,11 +774,12 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
         expect(inbox.items).toHaveLength(1);
         const artifactId = inbox.items[0]!.artifactId;
         expect(inbox.items[0]).toMatchObject({ actionId: 'plugins.install', status: 'open' });
+        const pendingBefore = (await owner.changeService.listPendingPluginChanges()).changes;
+        expect(pendingBefore).toHaveLength(1);
         const request = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId: 'review-home' }));
         expect(request).toMatchObject({ preview: { pluginInstall: {
-          permissionsDisclosure: 'daemonEvaluated', pendingReview: { pendingChangeId: artifactId },
+          permissionsDisclosure: 'daemonEvaluated', pendingReview: { pendingChangeId: pendingBefore[0]!.pendingChangeId },
         } } });
-        const pendingBefore = (await owner.changeService.listPendingPluginChanges()).changes;
         await owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: reviewRoot });
         expect((await owner.changeService.listPendingPluginChanges()).changes).toEqual(pendingBefore);
         expect((await store.approvalsList({ status: 'open', limit: null, serverId: 'review-home' })).items).toHaveLength(1);
@@ -774,10 +795,15 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
           executionRunTargetMachineId: 'review-machine', actionRequestId: 'author-rejoin',
         })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
         expect((await owner.changeService.listPendingPluginChanges()).changes).toEqual(pendingBefore);
-        // A raw UI stamp is not signed Account ingress into this CLI factory.
+        // An API-token caller cannot claim present-user terminal authority.
         // Refusal must leave the exact retained candidate and Artifact open.
-        await expect(executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
-          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        const automationExecutor = createCliActionExecutor({
+          token: 'hap_v1_api-token',
+          credentials: { token: 'hap_v1_api-token', encryption: null, credentialProvenance: 'api_token' },
+          sessionId: '', mode: 'plain', ctx: null,
+        });
+        await expect(automationExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+          surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         })).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
         expect((await owner.changeService.listPendingPluginChanges()).changes).toEqual(pendingBefore);
         expect(await store.approvalsGet({ artifactId, serverId: 'review-home' })).toEqual(request);
@@ -1003,7 +1029,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     await rm(happyHomeDir, { recursive: true, force: true });
   });
 
-  it('publishes source development candidates, preserves peer occurrences, and keeps the incumbent on activation failure', async () => {
+  it('publishes source development candidates, preserves peers, and isolates activation failure', async () => {
     const slotActivations = (): Record<string, number> => (
       (globalThis as { __ppsSlotActivations?: Record<string, number> }).__ppsSlotActivations ?? {}
     );
@@ -1117,9 +1143,15 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       expect(await reloadController.getState().activeRegistry?.acquireAgentCatalogEntry?.('claude'))
         .toEqual(expect.objectContaining({ shouldUseDeferredSessionStartup: expect.any(Function) }));
 
-      const failed = prepare('acme.development.alpha', 2, true);
-      await expect(failed).rejects.toThrow('development activation failed');
-      expect(reloadController.readCurrentPluginOccurrenceId?.('acme.development.alpha')).toBe(alphaBefore);
+      // PLUGIN-ADOPT-1108: the failed plugin is unavailable in the adopted graph;
+      // healthy peers remain admitted, rather than rejecting their whole graph.
+      const failed = await prepare('acme.development.alpha', 2, true);
+      await failed.adopt();
+      expect(reloadController.getState().activeRegistry?.targetActivationFacts?.find(
+        fact => fact.pluginId === 'acme.development.alpha',
+      )).toMatchObject({ status: 'unavailable', diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: 'plugin_activation_failed' }),
+      ]) });
       expect(reloadController.readCurrentPluginOccurrenceId?.('acme.development.beta')).toBe(betaBefore);
 
       const betaSlot = reloadController.readPluginSlot?.('acme.development.beta');
@@ -1252,12 +1284,21 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     }
   });
 
-  it('preserves an external installation materialization in the committed runtime registry', async () => {
+  it('preserves an external installation materialization across development reloads', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-plugin-origin-materialization-'));
+    const pluginId = 'acme.origin-materialization';
+    const fixture = await createExecutableInstallFixture(happyHomeDir, pluginId);
+    const authority = bindPluginRuntimeSourceAuthority({
+      custody: { kind: 'development', registeredRootId: fixture.pluginRoot },
+      resolvedRoot: fixture.pluginRoot,
+      observedRevision: 1,
+    });
+    if (authority.kind !== 'development') throw new Error('Expected development authority');
     const reloadController = createPluginReloadController({ happyHomeDir });
     const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({
       happyHomeDir,
       reloadController,
+      resolveDevelopmentSourceAuthority: ({ rootPath }) => rootPath === fixture.pluginRoot ? authority : null,
       resolveCurrentMachineId: () => 'machine-lifecycle',
       resolveCurrentMachineExecutionOriginContext: async () => ({
         serverIdentityId: 'srv_lifecycle',
@@ -1265,8 +1306,6 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       }),
     });
     const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
-    const pluginId = 'acme.origin-materialization';
-    const fixture = await createExecutableInstallFixture(happyHomeDir, pluginId);
 
     await store.initialize();
     await expect(installFixtureCandidate(store, fixture.input)).resolves.toMatchObject({ status: 'committed' });
@@ -1276,36 +1315,61 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
 
     const lease = await reloadController.acquireRuntimeRegistry();
     try {
-      expect(lease.registry.contributes.materializationIdsByPluginId).toMatchObject({
-        [pluginId]: materializationId,
-      });
-      await expect(lease.registry.activateContributionsOnDemand([{
-        pluginId,
-        family: 'actions',
-        localId: 'identity',
-      }])).resolves.toEqual([{
-        pluginId,
-        diagnostics: [],
-      }]);
-      expect(lease.registry.activatedPluginIds).toContain(pluginId);
-      expect(lease.registry.resolveCurrentPluginMaterializationRef?.(pluginId)).toEqual({
-        pluginId,
-        machineId: 'machine-lifecycle',
-        materializationId,
-      });
-      await expect(invokeIdentity(lease.registry, pluginId)).resolves.toMatchObject({
-        status: 'executed',
-      });
-      await expect(lease.registry.resolveCurrentPluginExecutionOrigin?.(pluginId)).resolves.toEqual({
-        serverIdentityId: 'srv_lifecycle',
-        materializationRef: {
+      try {
+        expect(lease.registry.contributes.materializationIdsByPluginId).toMatchObject({
+          [pluginId]: materializationId,
+        });
+        await expect(lease.registry.activateContributionsOnDemand([{
+          pluginId,
+          family: 'actions',
+          localId: 'identity',
+        }])).resolves.toEqual([{
+          pluginId,
+          diagnostics: [],
+        }]);
+        expect(lease.registry.activatedPluginIds).toContain(pluginId);
+        expect(lease.registry.resolveCurrentPluginMaterializationRef?.(pluginId)).toEqual({
           pluginId,
           machineId: 'machine-lifecycle',
           materializationId,
-        },
+        });
+        await expect(invokeIdentity(lease.registry, pluginId)).resolves.toMatchObject({
+          status: 'executed',
+        });
+        await expect(lease.registry.resolveCurrentPluginExecutionOrigin?.(pluginId)).resolves.toEqual({
+          serverIdentityId: 'srv_lifecycle',
+          materializationRef: {
+            pluginId,
+            machineId: 'machine-lifecycle',
+            materializationId,
+          },
+        });
+      } finally {
+        await lease.release();
+      }
+      const entryPath = join(fixture.pluginRoot, 'daemon.mjs');
+      const manifest = JSON.parse(await readFile(join(fixture.pluginRoot, '.happier-plugin', 'plugin.json'), 'utf8'));
+      await writeFile(entryPath, `${await readFile(entryPath, 'utf8')}\nexport const manifest = ${JSON.stringify(manifest)};\n`);
+      const evaluated = await evaluatePluginDevelopmentCandidate({ locator: entryPath, sourceAuthority: authority });
+      const prepared = await runtimeLifecycle.prepareDevelopment!({
+        pluginId,
+        manifest: projectEvaluatedPluginDevelopmentSource(evaluated.evaluated).manifest,
+        sourceAuthority: authority,
+        preparedActivationGraph: evaluated.graph,
       });
+      await prepared.adopt();
+      const reloaded = await reloadController.acquireRuntimeRegistry();
+      try {
+        await expect(invokeIdentity(reloaded.registry, pluginId)).resolves.toMatchObject({ status: 'executed' });
+        expect(reloaded.registry.resolveCurrentPluginMaterializationRef?.(pluginId)).toEqual({
+          pluginId,
+          machineId: 'machine-lifecycle',
+          materializationId,
+        });
+      } finally {
+        await reloaded.release();
+      }
     } finally {
-      await lease.release();
       await reloadController.shutdown({ timeoutMs: 5_000 });
     }
   });
@@ -1694,6 +1758,37 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     await rm(happyHomeDir, { recursive: true, force: true });
   });
 
+  it('reuses an active occurrence across repeated unchanged admission refreshes', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-admission-refresh-reuse-'));
+    const reloadController = createPluginReloadController({ happyHomeDir });
+    const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController });
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
+    const fixture = await createExecutableInstallFixture(happyHomeDir, 'acme.admission-refresh');
+    try {
+      await store.initialize();
+      await expect(installFixtureCandidate(store, fixture.input)).resolves.toMatchObject({ status: 'committed' });
+      const occurrenceId = reloadController.readCurrentPluginOccurrenceId?.(fixture.input.pluginId);
+      expect(occurrenceId).toBeTruthy();
+      const incumbent = await reloadController.acquireRuntimeRegistry();
+      try {
+        await store.refreshRuntime([fixture.input.pluginId]);
+        await store.refreshRuntime([fixture.input.pluginId]);
+        const current = await reloadController.acquireRuntimeRegistry();
+        try {
+          expect(reloadController.readCurrentPluginOccurrenceId?.(fixture.input.pluginId)).toBe(occurrenceId);
+          await expect(invokeIdentity(current.registry, fixture.input.pluginId)).resolves.toMatchObject({ status: 'executed' });
+          await expect(invokeIdentity(incumbent.registry, fixture.input.pluginId)).resolves.toMatchObject({ status: 'executed' });
+          const lines = (await readFile(fixture.counterPath, 'utf8')).trim().split('\n');
+          expect(lines.filter(line => line === 'activate')).toHaveLength(1);
+          expect(lines.filter(line => line === 'cleanup')).toHaveLength(0);
+        } finally { await current.release(); }
+      } finally { await incumbent.release(); }
+    } finally {
+      await reloadController.shutdown();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps unchanged plugin activation and services live across sequential install and peer disable', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-plugin-sequential-install-'));
     const reloadController = createPluginReloadController({ happyHomeDir });
@@ -1735,7 +1830,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       version: '2.0.0',
       displayName: 'acme.sequential.first',
       description: 'Updated install activation fixture',
-      engines: { happier: '^0.2.0' },
+      engines: { happier: '^0.3.0' },
       runtime: { apiVersion: 1 },
       entrypoints: { daemon: './daemon.mjs' },
       activation: { events: [{ kind: 'startup' }] },
@@ -2146,7 +2241,6 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     });
     const coordinator = createPluginRegistryCommitCoordinator({
       paths: store.paths,
-      owner: { pid: process.pid, instanceId: 'durability-pending-fence' },
       flushCommit: async () => {
         throw new Error('fsync failed after replace');
       },
@@ -2385,7 +2479,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     expect(controller.getState().activeRegistry).toBeNull();
   });
 
-  it('executes candidate module and activation once and leaves it unpublished when registration validation fails', async () => {
+  it('executes candidate module and activation once and publishes typed unavailability when registration validation fails', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-plugin-prepare-reject-'));
     const pluginRoot = join(happyHomeDir, 'plugin-source');
     const counterPath = join(happyHomeDir, 'executions.log');
@@ -2396,7 +2490,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       version: '1.0.0',
       displayName: 'Prepare rejection fixture',
       description: 'Fails complete registration validation',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { daemon: './daemon.mjs' },
       hostAccess: { required: [], optional: [] },
       contributes: {
@@ -2458,7 +2552,7 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       }),
     });
 
-    await expect(installFixtureCandidate(store, {
+    await installFixtureCandidate(store, {
       pluginId: 'acme.prepare.reject',
       sourceRootPath: pluginRoot,
       manifestRelativePath: '.happier-plugin/plugin.json',
@@ -2466,45 +2560,79 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       trust,
       updatePolicy: 'allowed',
       optionalAccess: [],
-    })).rejects.toThrow(/missing registration/i);
+    });
 
     await expect(readPluginRegistryCommitRecord(store.paths)).resolves.toMatchObject({
-      revision: 0,
-      pluginOccurrenceIds: {},
+      revision: 1,
     });
     await expect(readFile(counterPath, 'utf8')).resolves.toBe('module\nactivate\n');
-    expect(reloadController.getState().activeRegistry).toBeNull();
+    expect(reloadController.getState().activeRegistry?.targetActivationFacts?.find(
+      fact => fact.pluginId === 'acme.prepare.reject',
+    )).toMatchObject({ status: 'unavailable', diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'plugin_activation_failed' }),
+    ]) });
+    await reloadController.shutdown();
   });
 
-  it('aborts an unpublished candidate when required primary Agent bootstrap fails', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-plugin-primary-bootstrap-reject-'));
+  it('adopts an updated Agent without construction and shows its real first-use error', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-daemon-plugin-first-use-reject-'));
     const reloadController = createPluginReloadController({ happyHomeDir });
     const store = createPluginRegistryStateStore({
       happyHomeDir,
-      runtimeLifecycle: createDaemonPluginRegistryRuntimeLifecycle({
-        happyHomeDir,
-        reloadController,
-      }),
+      runtimeLifecycle: createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController }),
     });
-    const fixture = await createExecutableInstallFixture(
-      happyHomeDir,
-      'acme.primary-bootstrap.reject',
-      { primaryRuntimeBootstrapFailure: true },
-    );
-
+    const peer = await createExecutableInstallFixture(happyHomeDir, 'acme.first-use.peer');
+    const fixture = await createExecutableInstallFixture(happyHomeDir, 'acme.first-use.reject', {
+      primaryRuntimeBootstrapFailure: true, lazy: true,
+    });
+    const runtimePath = join(fixture.pluginRoot, 'agent-runtime.mjs');
+    const failingRuntime = await readFile(runtimePath, 'utf8');
+    await writeFile(runtimePath, `export async function createBootstrapFailureRuntime() {
+      return { sessions: { capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+        async open() { throw new Error('old Agent must not serve the updated request'); } } };
+    }`);
     await store.initialize();
-    await expect(installFixtureCandidate(store, fixture.input))
-      .rejects.toThrow(/candidate primary bootstrap rejected/i);
-    await expect(readPluginRegistryCommitRecord(store.paths)).resolves.toMatchObject({
-      revision: 0,
-      pluginOccurrenceIds: {},
-    });
-    await expect(readFile(fixture.counterPath, 'utf8'))
-      .resolves.toBe('module\nactivate\nbootstrap\nbootstrap-aborted\ncleanup\n');
-    expect(reloadController.getState().activeRegistry).toBeNull();
-
-    await reloadController.shutdown();
-    await rm(happyHomeDir, { recursive: true, force: true });
+    try {
+      await expect(installFixtureCandidate(store, peer.input)).resolves.toMatchObject({ status: 'committed' });
+      const peerOccurrenceId = reloadController.readCurrentPluginOccurrenceId?.(peer.input.pluginId);
+      expect(peerOccurrenceId).toEqual(expect.any(String));
+      await expect(installFixtureCandidate(store, fixture.input)).resolves.toMatchObject({ status: 'committed' });
+      const oldGeneration = (await readPluginRegistryCommitRecord(store.paths))?.pluginOccurrenceIds[fixture.input.pluginId]?.immutableGenerationId;
+      const manifestPath = join(fixture.pluginRoot, '.happier-plugin/plugin.json');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '2.0.0' }));
+      await writeFile(runtimePath, failingRuntime);
+      await expect(installFixtureCandidate(store, {
+        ...fixture.input,
+        catalogRecord: { ...fixture.input.catalogRecord, install: { ...fixture.input.catalogRecord.install, manifestVersion: '2.0.0' } },
+      })).resolves.toMatchObject({ status: 'committed' });
+      const updated = await readPluginRegistryCommitRecord(store.paths);
+      expect(updated?.pluginOccurrenceIds[fixture.input.pluginId]?.immutableGenerationId).not.toBe(oldGeneration);
+      // Source preparation may evaluate activation to collect retained facts;
+      // it must not construct the primary Agent runtime before first use.
+      expect((await readFile(fixture.counterPath, 'utf8')).split('\n').filter(line => line === 'bootstrap')).toEqual([]);
+      const lease = await reloadController.acquireRuntimeRegistry();
+      try {
+        await lease.registry.activatePluginsForValidation([fixture.input.pluginId]);
+        const agent = lease.registry.agentRuntimesByAgentId.get(buildQualifiedPluginContributionKey({
+          pluginId: fixture.input.pluginId, localId: fixture.agentId,
+        }));
+        if (!agent?.hasPrimaryRuntime) throw new Error('Expected the adopted Agent runtime');
+        expect(lease.registry.contributes.activationTargets.find(target => target.pluginId === fixture.input.pluginId)?.manifest.version).toBe('2.0.0');
+        await expect(agent.createRuntime({ signal: new AbortController().signal }))
+          .rejects.toThrow('candidate primary bootstrap rejected');
+        expect((await readFile(fixture.counterPath, 'utf8')).split('\n').filter(line => line === 'bootstrap')).toHaveLength(1);
+        expect(lease.registry.readPluginOccurrenceId?.(peer.input.pluginId)).toBe(peerOccurrenceId);
+        await expect(invokeIdentity(lease.registry, peer.input.pluginId)).resolves.toMatchObject({
+          status: 'executed', value: { pluginId: peer.input.pluginId },
+        });
+      } finally {
+        await lease.release();
+      }
+    } finally {
+      await reloadController.shutdown();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it('publishes daemon readiness while isolating one trust-rejected external plugin', async () => {

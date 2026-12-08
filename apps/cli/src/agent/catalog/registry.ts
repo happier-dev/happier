@@ -2,8 +2,32 @@ import type {
   AgentCatalogEntry,
   CatalogAgentLookupId,
 } from './types';
-import type { ConnectedAccountServiceKey, ConnectedServiceId } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, ConnectedServiceId, PluginAgentContributionV2 } from '@happier-dev/protocol';
+import { resolveAgentIdFromSessionMetadata, type AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAgentCatalogSnapshot } from './snapshot';
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+
+/**
+ * The current declaration of one Agent. A hosted Session's own Agent is the daemon-admitted
+ * declaration bound to its scope: the same definition the catalog projects as
+ * `richDefinition.definition`. Reading it there keeps a session host serving that Session from
+ * building the full built-in registry for per-Session fields; any other Agent reads the catalog.
+ */
+export function readCurrentAgentDefinition(agentId: string): PluginAgentContributionV2 | undefined {
+  const admitted = readHostedSessionScope()?.runnerBootstrap?.bootstrap.descriptor;
+  if (admitted?.agentDeclaration && admitted.agentId === agentId) return admitted.agentDeclaration.definition;
+  return readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId)?.richDefinition?.definition;
+}
+
+/** Reads only the selected current declaration, including its absence of coverage. */
+export function resolveCatalogAgentRequestCoverageOptions(input: Readonly<{
+  agentId?: string | null;
+  metadata?: unknown;
+}>): AgentStateRequestCoverageOptions | undefined {
+  const agentId = input.agentId ?? resolveAgentIdFromSessionMetadata(input.metadata);
+  if (!agentId) return undefined;
+  return readCurrentAgentDefinition(agentId)?.requestCoverage;
+}
 
 /**
  * The one catalog lookup failure contract. A caller must never substitute a
@@ -32,22 +56,22 @@ export const AGENTS: Record<string, AgentCatalogEntry> = new Proxy(AGENT_PROXY_T
     if (typeof property !== 'string') {
       return Reflect.get(_target, property);
     }
-    return readCatalogEntriesSnapshot()[property];
+    return findCatalogEntry(property) ?? undefined;
   },
   has(_target, property) {
     if (typeof property !== 'string') {
       return Reflect.has(_target, property);
     }
-    return Object.prototype.hasOwnProperty.call(readCatalogEntriesSnapshot(), property);
+    return Object.prototype.hasOwnProperty.call(readAgentCatalogSnapshot({ agentId: property }).catalogEntriesById, property);
   },
   ownKeys() {
-    return Reflect.ownKeys(readCatalogEntriesSnapshot());
+    return Reflect.ownKeys(readAgentCatalogSnapshot().catalogEntriesById);
   },
   getOwnPropertyDescriptor(_target, property) {
     if (typeof property !== 'string') {
       return Reflect.getOwnPropertyDescriptor(_target, property);
     }
-    const value = readCatalogEntriesSnapshot()[property];
+    const value = findCatalogEntry(property);
     if (!value) {
       return undefined;
     }
@@ -69,7 +93,7 @@ const NO_DECLARED_CONNECTED_ACCOUNT_SERVICE_KEYS: readonly ConnectedAccountServi
  * that lease's entry directly.
  */
 export function findCatalogEntry(agentId: string): AgentCatalogEntry | null {
-  return AGENTS[agentId] ?? null;
+  return (readAgentCatalogSnapshot({ agentId }).catalogEntriesById[agentId] as AgentCatalogEntry | undefined) ?? null;
 }
 
 /**

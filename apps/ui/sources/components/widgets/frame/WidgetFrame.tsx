@@ -13,6 +13,7 @@ import {
     type HappierSceneInput,
     type HappierWidgetFrameSourceBinding,
     type HappierWidgetFrameSourceDescriptor,
+    type HappierWidgetFrameAnatomy,
     type HappierWidgetFramePlacement,
     type HappierWidgetFrameStyle,
     type HappierWidgetFrameTextRender,
@@ -27,23 +28,26 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
-import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem';
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { SurfaceStateCard, SurfaceStateContentContext, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, SurfaceStateContentContext, type SurfaceStateAction, type SurfaceStateContentReport } from '@/components/ui/surfaces/SurfaceStateCard';
 import { projectWidgetGroupCellContent } from '@happier-dev/plugin-ui/components';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { ItemRowActionsOverflowLabelContext } from '@/components/ui/lists/ItemRowActions';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { isWidgetResourceQuietRefresh, WidgetFrameResourceActivityContext } from './widgetFrameResourceActivity';
-import { WidgetFrameBodyRowsContext } from './widgetFrameBody';
+import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext, WidgetFrameBodySpareRoomClaimContext, WidgetFrameBodySpareRoomContext, widgetFootprintBodyRows } from './widgetFrameBody';
+import { WidgetFrameLoadingBody } from './WidgetFrameLoadingBody';
+import { WidgetFrameBodyOpenContext, WidgetFrameHeaderActionContext, type WidgetFrameBodyOpen } from './widgetFrameBodyCaption';
+import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 
@@ -62,11 +66,16 @@ export type WidgetFrameBody =
     | Readonly<{ kind: 'content'; children: React.ReactNode }>
     /** First load only: a widget with last-known rows shows them while it refreshes. */
     | Readonly<{ kind: 'loading'; accessibilityLabel: string }>
-    | Readonly<{ kind: 'empty'; title: string; reason: string; iconName?: IconName; action?: SurfaceStateAction;
+    | Readonly<{ kind: 'empty'; title: string; reason?: string; iconName?: IconName; action?: SurfaceStateAction;
         /** The Daybreak scene (A5) drawn in the glyph's place where the centred state has room for it. */
         scene?: HappierSceneInput }>
     | Readonly<{
         kind: 'error';
+        /**
+         * How bad it is, in the shared state vocabulary: a failure (`error`, the default), something to come back to
+         * (`warning`: offline, retrying), or something this viewer can't use (`unavailable`: access gone, unsupported).
+         */
+        tone?: 'error' | 'warning' | 'unavailable';
         title: string;
         reason: string;
         action?: SurfaceStateAction;
@@ -80,7 +89,7 @@ export type WidgetFrameBody =
  * refresh, or after a change to this card was refused — why it is not as expected, with Retry.
  */
 export type WidgetFrameFooter =
-    | Readonly<{ kind: 'open'; label: string; onPress: () => void;
+    | Readonly<{ kind: 'open'; label: string; onPress: () => void; attention?: string;
         secondary?: Readonly<{ label: string; onPress: () => void }> }>
     | Readonly<{ kind: 'refreshFailed'; reason: string; onRetry?: () => void | Promise<unknown> }>
     /** A change to this card waits for someone's approval. */
@@ -88,11 +97,19 @@ export type WidgetFrameFooter =
 
 export type WidgetFrameProps = Readonly<{
     testID: string;
+    /** Open independently of the frame's native body/menu controls. */
+    onOpen?: () => void;
+    /** Existing host target retaining its ref, keyboard and drag semantics. */
+    openTarget?: React.ReactNode;
+    /** Quiet domain facts, without a divided footer band. */
+    facts?: React.ReactNode;
     /** Reuse the native body/footer inside a configured instance's existing frame. */
     presentation?: 'frame' | 'body';
     /** Card (its own surface) or plain (on the page, a hairline above). See `useWidgetFrameStyle`. */
     frameStyle: WidgetFrameStyle;
     placement: WidgetFramePlacement;
+    /** A card's anatomy: a glance's one identity line (default), or a Collection item's stacked card. */
+    anatomy?: HappierWidgetFrameAnatomy;
     /** The source's mark: its glyph, or a brand mark element. */
     mark?: IconName | React.ReactElement;
     /**
@@ -112,19 +129,36 @@ export type WidgetFrameProps = Readonly<{
     titleMeta?: React.ReactNode;
     /**
      * Where the source reads: inline after the title, or on its own line beneath. The default puts it
-     * beneath on a phone or beside a `titleMeta`; a title that is a user-chosen name (a Session's) and can
-     * run long asks for `below` so the source is never pushed out of the header by it.
+     * beneath a `titleMeta`, and on a phone beside the title while both fit, wrapping beneath when they do not
+     * (lab d2top-P); a title that is a user-chosen name (a Session's) and can run long asks for `below` so the
+     * source is never pushed out of the header by it.
      */
     sourcePlacement?: 'inline' | 'below';
+    /** Hold a line for a source the widget declares before its body supplies the text. */
+    sourceHeld?: boolean;
+    /**
+     * The widget is a section of a page (a core page such as Usage): plain, it still heads its section with a title
+     * (lab wgusage), where a plain glance among grouped rows is labelled quietly (lab crows B).
+     */
+    pageSection?: boolean;
     /** The widget's controls at the end of the header: its ⋯ menu. */
     menu?: React.ReactNode;
+    /**
+     * The body draws a live picture (an agent's or plugin's HTML page): arbitrary pixels, so the menu
+     * and grip open their floating surfaces with the live-picture coat, readable over a white page in dark.
+     */
+    livePicture?: boolean;
     /** The card's move grip (Canvas, Session Board): always the last control of the header, after the ⋯ menu. */
     grip?: React.ReactNode;
     /** The move handle, before the mark, while the widget's surface is being arranged. */
     leading?: React.ReactNode;
     /** Mounted viewer-local disclosure; never writes the layout or alters Resource activity. */
     disclosure?: HappierControlledDisclosure;
-    body: WidgetFrameBody;
+    /**
+     * The widget's body. Omitted by a card that says everything in its header (a Board card: title, its
+     * description beneath, its quiet facts at the foot), so no empty body room opens between them.
+     */
+    body?: WidgetFrameBody;
     footer?: WidgetFrameFooter | null;
     /** Reserved body rows. Home keeps {@link HOME_WIDGET_BODY_ROWS}; other placements reserve none. */
     rows?: number;
@@ -134,7 +168,7 @@ export type WidgetFrameProps = Readonly<{
      * How the owning surface sizes this frame's body, apart from the body's own size and width:
      * `fixed` (a grid surface: the size's rows, scrolling inside), `grow` (at least those rows, taller
      * when the body is) or `content` (a content-height surface such as a core page: exactly the body).
-     * Default: `fixed`; inside a group, `grow` on a grid and `content` on a phone's stack.
+     * Default: `content` on Home, else `fixed`; inside a group, `grow` on a grid and `content` on a phone's stack.
      */
     bodyHeight?: 'fixed' | 'grow' | 'content';
     /** Existing native Board height, including its Auto lifecycle; not a second saved height. */
@@ -155,31 +189,15 @@ export type WidgetFrameProps = Readonly<{
     grouped?: boolean;
     /** First in its area: a plain widget's hairline separates it from the one above, so the first draws none. */
     leadsArea?: boolean;
+    /**
+     * How the area separates this widget from the one above: `rule` (default) a hairline, `space` only the area's gap
+     * (the phone Project Overview, lab phone-lists-1115 P1). The area decides it for its surface.
+     */
+    separator?: 'rule' | 'space';
     accessibilityLabel?: string;
 }>;
 
 
-/**
- * The frame's one first-load body (lab `dagent` ST "Loading · first time only"): the header shows at
- * once and quiet rows keep the card's room. Used by the frame's own `loading` body and by content that
- * is still arriving inside a frame, so a card never has two loading looks.
- */
-export function WidgetFrameLoadingBody(props: Readonly<{ testID: string; accessibilityLabel: string; rows?: number }>) {
-    const frameRows = React.useContext(WidgetFrameBodyRowsContext);
-    return (
-        <ItemLoadStateRows
-            testID={props.testID}
-            state={{ kind: 'loading' }}
-            rows={Math.max(1, Math.min(props.rows ?? frameRows ?? WIDGET_FRAME_LOADING_MAX_ROWS, WIDGET_FRAME_LOADING_MAX_ROWS))}
-            lines={2}
-            shape="list"
-            accessibilityLabel={props.accessibilityLabel}
-        />
-    );
-}
-
-/** A tall card keeps its room with space, not with a wall of placeholder rows. */
-const WIDGET_FRAME_LOADING_MAX_ROWS = 3;
 
 // The footer links draw at the WCAG 2.2 pointer floor under every pointer; a finger reaches past it through the hit area.
 const FOOTER_MIN_TARGET_PX = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
@@ -205,7 +223,7 @@ function readViewportRoom(node: unknown): WidgetBodyPresentation['geometry'] | n
     const measure = (node as { getBoundingClientRect?: () => { width: number; height: number } } | null)?.getBoundingClientRect;
     if (typeof measure !== 'function') return null;
     const { width, height } = measure.call(node);
-    return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : null;
+    return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height >= 0 ? { width, height } : null;
 }
 
 export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFrameProps) {
@@ -214,76 +232,122 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     const styles = stylesheet;
     const phone = useDeviceType() === 'phone';
     const inheritedStateSize = useSurfaceStateCardSize();
-    const [replacementStates, setReplacementStates] = React.useState<ReadonlyMap<symbol, boolean>>(() => new Map());
-    const reportContentState = React.useCallback((key: symbol, empty: boolean | null) => {
+    const [replacementStates, setReplacementStates] = React.useState<ReadonlyMap<symbol, SurfaceStateContentReport>>(() => new Map());
+    const reportContentState = React.useCallback((key: symbol, report: SurfaceStateContentReport | null) => {
         setReplacementStates(previous => {
-            if (empty === null ? !previous.has(key) : previous.get(key) === empty) return previous;
+            const current = previous.get(key);
+            if (report === null ? current === undefined
+                : current !== undefined && current.empty === report.empty && current.line === report.line && current.loading === report.loading) return previous;
             const next = new Map(previous);
-            if (empty === null) next.delete(key); else next.set(key, empty);
+            if (report === null) next.delete(key); else next.set(key, report);
             return next;
         });
     }, []);
-    const emptyBody = props.body.kind === 'empty' || (props.body.kind === 'content'
-        && replacementStates.size > 0 && [...replacementStates.values()].every(empty => empty));
+    const emptyBody = props.body?.kind === 'empty' || (props.body?.kind === 'content'
+        && replacementStates.size > 0 && [...replacementStates.values()].every(report => report.empty));
+    // Phone cards with a whole-body state hug the composition. Data restores its ordinary footprint.
+    const phoneEmpty = phone && emptyBody;
+    // A body whose only content is one-line states (offline with nothing cached, "36 machines are offline") is that
+    // line on every placement: no reserved rows, and it does not stretch to a taller card beside it (owner 2026-11-11).
+    // Loading keeps the room, so nothing below moves when the rows arrive; an empty state keeps the empty rule above.
+    const lineBody = props.body?.kind === 'content' && replacementStates.size > 0
+        && [...replacementStates.values()].every(report => report.line && !report.loading && !report.empty);
+    const contentSized = phoneEmpty || lineBody;
     const bodyFootprint = props.widgetPresentation ? projectWidgetGroupCellContent(
         { id: props.testID, ...props.widgetPresentation.footprint }, props.grouped && emptyBody ? 'empty' : undefined,
     ) : undefined;
-    const rows = bodyFootprint ? bodyFootprint.rowSpan * 2
+    const reservedRows = bodyFootprint ? widgetFootprintBodyRows(bodyFootprint)
         : props.rows ?? (props.placement === 'home' ? HOME_WIDGET_BODY_ROWS : 0);
+    const rows = contentSized ? 0 : reservedRows;
     const rowHeight = useWidgetBodyRowHeight();
     const inheritedPresentation = useWidgetPresentation();
-    const [geometry, setGeometry] = React.useState<WidgetBodyPresentation['geometry']>();
-    const onViewportLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
-        const { width, height } = event.nativeEvent.layout;
-        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
-        setGeometry(previous => previous?.width === width && previous.height === height ? previous : { width, height });
-    }, []);
-    const widgetPresentation = React.useMemo(() => props.widgetPresentation
-        ? { ...props.widgetPresentation, ...(geometry ? { geometry } : {}) } : inheritedPresentation,
-        [props.widgetPresentation, geometry, inheritedPresentation]);
-    // A widget lays itself out from its measured room (columns, strips, plot height). On the web a layout event
-    // reaches it only after the first paint, and a busy page can hold that event for seconds, so the first commit
-    // reads the room itself: nothing paints in a layout it is about to leave.
-    const viewportContentRef = React.useRef<View | null>(null);
     const inset = resolveHappierWidgetFrameInsetPx(props.frameStyle);
     // Inside a group nothing clips (A6): a grid cell keeps its rows' room and grows; a phone's stack is its content.
-    const bodyHeight = props.bodyHeight ?? (props.grouped ? phone ? 'content' : 'grow' : 'fixed');
-    // A body that sizes itself (a grown or content-height cell) is told its own room: the box its content takes, at
-    // least the rows a grown cell keeps. Never the band's: a frame stretched by a taller partner column, or by a
-    // partner that grows while it refreshes, leaves that space empty instead of handing it to a chart (lab wgusage-CD).
-    const declaredBodyHeight = bodyHeight === 'grow' ? props.viewportHeight ?? rows * rowHeight : 0;
-    // A content-height body's own box is only what its content already draws, so a chart sized from it can never
-    // draw taller than its first frame (it settles at its floor). Its room is what its footprint declares, at
-    // least: nothing is stretched to it (no minHeight), a chart simply reads how tall its cell is meant to be.
-    // A phone stacks content with no cell to declare.
-    const declaredRoomHeight = bodyHeight === 'content' && !phone && props.widgetPresentation
-        ? props.viewportHeight ?? rows * rowHeight : declaredBodyHeight;
-    const onBodyBoxLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
-        const { width, height } = event.nativeEvent.layout;
-        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
-        const room = Math.max(height, declaredRoomHeight);
-        setGeometry(previous => previous?.width === width && previous.height === room ? previous : { width, height: room });
-    }, [declaredRoomHeight]);
+    // Empty content changes the room, never the wrapper: remounting a body withdraws its empty-state
+    // report, restores the fixed wrapper, and starts its credential/data read again.
+    // A Home card hugs what it shows, never an empty footprint; its host's `fill` lines a grid row up to the row's
+    // tallest card (owner 2026-11-18). Other grid surfaces (the Board, the Companion) keep their fixed rows.
+    const bodyHeight = props.bodyHeight ?? (props.grouped ? phone ? 'content' : 'grow' : props.placement === 'home' ? 'content' : 'fixed');
+    const fixedBody = bodyHeight === 'fixed';
+    const declaredRoomHeight = props.viewportHeight ?? rows * rowHeight;
+    const [viewportLayout, setViewportLayout] = React.useState<Readonly<{ width: number; height?: number }>>();
+    const updateViewportLayout = React.useCallback(({ width, height }: NonNullable<WidgetBodyPresentation['geometry']>) => {
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height < 0) return;
+        // Only a fixed viewport supplies its own height. A content-sized body can draw a plot plus an
+        // axis or legend, so publishing that body's height back to it makes the plot grow on each layout.
+        const measuredViewportHeight = fixedBody ? height : undefined;
+        setViewportLayout(previous => previous?.width === width && previous.height === measuredViewportHeight
+            ? previous : { width, height: measuredViewportHeight });
+    }, [fixedBody]);
+    // A stretched cell's spare room: its box less its body's own flow height (lent to a body that fills its cell).
+    // Only a body that declares it reads the room (`useWidgetFrameBodySpareRoom`) has the cell watched.
+    const [spareRoomReaders, setSpareRoomReaders] = React.useState(0);
+    const claimSpareRoom = React.useCallback(() => {
+        setSpareRoomReaders(count => count + 1);
+        return () => setSpareRoomReaders(count => count - 1);
+    }, []);
+    const measuresSpareRoom = !fixedBody && spareRoomReaders > 0;
+    const measuresSpareRoomRef = React.useRef(measuresSpareRoom);
+    measuresSpareRoomRef.current = measuresSpareRoom;
+    const bodyFlowHeightRef = React.useRef<number | undefined>(undefined);
+    const cellRef = React.useRef<View | null>(null);
+    const [band, setBand] = React.useState<Readonly<{ cell?: number; body?: number }>>({});
+    const setBandEdge = React.useCallback((edge: 'cell' | 'body', value: number) => {
+        if (Number.isFinite(value)) setBand(previous => previous[edge] === value ? previous : { ...previous, [edge]: value });
+    }, []);
+    const spareRoom = measuresSpareRoom && band.cell !== undefined && band.body !== undefined
+        ? Math.max(0, Math.floor(band.cell - band.body)) : 0;
+    const onCellLayout = React.useCallback((event: HappierLayoutChangeEvent) => setBandEdge('cell', event.nativeEvent.layout.height), [setBandEdge]);
+    const onBodyLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
+        updateViewportLayout(event.nativeEvent.layout);
+        bodyFlowHeightRef.current = event.nativeEvent.layout.height;
+        if (measuresSpareRoomRef.current) setBandEdge('body', event.nativeEvent.layout.height);
+    }, [updateViewportLayout, setBandEdge]);
+    // A reader can mount after both boxes were laid out: take the body's last flow height, and on native read the cell
+    // once, since a stretched cell whose height did not change sends no layout event to a newly attached listener.
+    // The web observer reports a newly watched cell itself. A host view without window measurement leaves the cell to
+    // its next layout event, as every other native window read in the app does.
     React.useLayoutEffect(() => {
-        if (Platform.OS !== 'web' || geometry !== undefined) return;
-        // A fixed body's viewport is the scroll area that holds its content row; a sizing body's room is its own box.
+        if (!measuresSpareRoom) return;
+        if (bodyFlowHeightRef.current !== undefined) setBandEdge('body', bodyFlowHeightRef.current);
+        if (Platform.OS !== 'web') cellRef.current?.measureInWindow?.((_x, _y, _width, height) => setBandEdge('cell', height));
+    }, [measuresSpareRoom, setBandEdge]);
+    const width = viewportLayout?.width;
+    const height = fixedBody ? viewportLayout?.height : declaredRoomHeight;
+    const widgetPresentation = React.useMemo(() => props.widgetPresentation && width !== undefined && height !== undefined
+        ? { ...props.widgetPresentation, geometry: { width, height } }
+        : props.widgetPresentation ?? inheritedPresentation, [props.widgetPresentation, width, height, inheritedPresentation]);
+    // Read the first layout before paint on the web. A deferred body already has useful width at zero
+    // height. Retry when it activates if its width was unavailable.
+    const viewportContentRef = React.useRef<View | null>(null);
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !props.widgetPresentation || widgetPresentation?.geometry) return;
         const content = viewportContentRef.current as unknown as Element | null;
-        const room = readViewportRoom(bodyHeight !== 'fixed' && props.widgetPresentation ? content
-            : content?.closest?.(`[data-testid="${props.testID}.viewport"]`) ?? null);
-        if (room) setGeometry(bodyHeight !== 'fixed' ? { ...room, height: Math.max(room.height, declaredRoomHeight) } : room);
-    }, [geometry, props.testID, props.widgetPresentation, bodyHeight, declaredRoomHeight]);
+        const room = readViewportRoom(fixedBody ? content?.closest?.(`[data-testid="${props.testID}.viewport"]`) : content);
+        if (room) updateViewportLayout(room);
+    }, [props.testID, props.widgetPresentation, props.body, fixedBody, height, widgetPresentation, updateViewportLayout]);
     // A fixed body whose rows run past it fades at the cut edge, so no line reads as cut off mid-height.
     const bodyFades = useScrollEdgeFades({ enabledEdges: FIXED_BODY_FADE_EDGES });
     const onFixedViewportLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
-        onViewportLayout(event);
+        onBodyLayout(event);
         // The fades read only `nativeEvent.layout`, which the portable layout event carries.
         bodyFades.onViewportLayout(event as unknown as LayoutChangeEvent);
-    }, [bodyFades.onViewportLayout, onViewportLayout]);
+    }, [bodyFades.onViewportLayout, onBodyLayout]);
     const onFixedContentLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
         bodyFades.onContentSizeChange(event.nativeEvent.layout.width, event.nativeEvent.layout.height);
     }, [bodyFades.onContentSizeChange]);
     const bodyFadeMask = Platform.OS === 'web' ? resolveVerticalScrollEdgeMaskStyle(bodyFades.visibility) : null;
-    const footer = props.footer ?? null;
+    // The one footer row: a failed refresh or a pending change says so first; else the page a plugin body names
+    // ("Open Tasks", lent through `PaneHeaderContent onOpen`) leads past whatever its glance left out, in place of
+    // the placement's generic Open. A headerless frame belongs to a page section that draws its own link row.
+    const [lentOpen, setLentOpen] = React.useState<WidgetFrameBodyOpen | null>(null);
+    const placementFooter = props.footer ?? null;
+    const [headerAction, setHeaderAction] = React.useState<React.ReactNode>(null);
+    const footer = React.useMemo<WidgetFrameFooter | null>(() => (
+        lentOpen === null || props.title === null || placementFooter?.kind === 'refreshFailed' || placementFooter?.kind === 'pending'
+            ? placementFooter
+            : { kind: 'open', label: t('homeWidgets.open', { destination: lentOpen.destination }), onPress: lentOpen.onPress, attention: lentOpen.attention }
+    ), [lentOpen, placementFooter, props.title]);
     const [refreshingResources, setRefreshingResources] = React.useState<ReadonlySet<symbol>>(() => new Set());
     const reportResourceActivity = React.useCallback((key: symbol, refreshing: boolean) => {
         setRefreshingResources(previous => {
@@ -316,29 +380,38 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     ) : undefined;
     // A frame drawn headerless (`title={null}`: a page section that owns its title) stays headerless: a refresh
     // never grows an empty header row around a lone spinner; the body's own freshness line speaks for it.
-    const meta = !refreshing || props.title === null ? props.meta : (
+    // The documented meta is "a string, or an element": a string reads in the frame's meta text role on every
+    // presentation, never as a raw text node beside the body.
+    const authoredMeta = typeof props.meta === 'string' || typeof props.meta === 'number'
+        ? <Text testID={`${props.testID}.meta`} style={styles.source} numberOfLines={1}>{props.meta}</Text>
+        : props.meta;
+    const metaContent = !refreshing || props.title === null ? authoredMeta : (
         <View testID={`${props.testID}.refreshing`} style={styles.refreshing} accessibilityLiveRegion="polite"
             accessible accessibilityLabel={t('widgetDefinition.refreshing')}>
             <ActivitySpinner size={ICON_SIZE.xs - 2} color={theme.colors.text.tertiary} />
             {refreshingWords ? <Text style={styles.source} numberOfLines={1}>{t('widgetDefinition.refreshing')}</Text> : null}
         </View>
     );
+    const meta = headerAction === null ? metaContent : (
+        <View style={styles.headerActions}>{metaContent}{headerAction}</View>
+    );
     // The frame sizes every state inside it (W1 bodies, a refusal, a plugin's own): a card's states on
     // Home and a Board, one line under the header in a Companion or other column (lab ST "Compact").
     const stateSize = props.presentation === 'body' ? inheritedStateSize ?? (props.placement === 'companion' ? 'line' : 'pane')
-        : props.grouped && emptyBody && props.widgetPresentation?.footprint.columnSpan === 1 ? 'line'
-        // A compact footprint (Small, Wide) has one row of room: its state is the line, balanced in that row.
-        : props.widgetPresentation?.footprint.height === 'compact' ? 'line'
-        : props.placement === 'companion' ? 'line' : 'pane';
+        : props.placement === 'companion' ? 'line'
+        : emptyBody && (phone || props.widgetPresentation?.footprint.columnSpan === 1) ? 'pane'
+        // A card spanning the whole band has a drawer's room: its state reads at that measure, not a side pane's.
+        : props.widgetPresentation?.footprint.width === 'full' ? 'details' : 'pane';
 
-    // A source names what the widget is bound to ("devbox · 3ad2"): a narrow header gives up its middle, never the
-    // suffix that tells near-identical names apart. A title keeps its tail ellipsis.
-    const renderText = React.useCallback<HappierWidgetFrameTextRender>((input) => input.role !== 'title' && input.text.includes(' · ') ? (
+    // A single-line source preserves the suffix that tells near-identical names apart. A stacked phone source
+    // uses the frame's full-width two-line measure; a title keeps its tail ellipsis.
+    const pageSection = props.pageSection === true;
+    const renderText = React.useCallback<HappierWidgetFrameTextRender>((input) => input.role !== 'title' && (input.numberOfLines ?? 1) === 1 && input.text.includes(' · ') ? (
         <MiddleEllipsisText testID={input.testID} style={styles.source} value={input.text} />
     ) : (
-        <Text testID={input.testID} style={input.role === 'title' ? styles.title : styles.source} numberOfLines={1}
-            accessibilityRole={input.role === 'title' ? 'header' : undefined}>{input.text}</Text>
-    ), [styles.source, styles.title]);
+        <Text testID={input.testID} style={input.role !== 'title' ? styles.source : input.frameStyle === 'plain' && !pageSection ? styles.sectionLabel : styles.title}
+            numberOfLines={input.numberOfLines ?? 1} accessibilityRole={input.role === 'title' ? 'header' : undefined} aria-level={input.role === 'title' ? input.headingLevel ?? 2 : undefined}>{input.text}</Text>
+    ), [styles.sectionLabel, styles.source, styles.title, pageSection]);
     // A bound source's glyph from the app's icon family: the pin it is set by, or the link it follows.
     const renderSourceGlyph = React.useCallback((binding: HappierWidgetFrameSourceBinding) => (
         <Icon name={binding === 'pin' ? 'push-pin' : 'link'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
@@ -350,21 +423,27 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             ? <Icon name={props.mark} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             : props.mark;
 
+    // A card's footer stands on the inset its frame already gives its facts, so the link keeps the title's edge;
+    // plain has no card inset and pads its link itself.
+    const footerInset = props.frameStyle === 'plain' ? inset : 0;
     const footerNode = footer?.kind === 'open' ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
         <HappierPressable
             testID={`${props.testID}.open`}
             accessibilityRole="link"
-            accessibilityLabel={footer.label}
+            accessibilityLabel={footer.attention ? `${footer.attention} · ${footer.label}` : footer.label}
             onPress={footer.onPress}
             style={(state) => [
                 styles.footer, { flexGrow: 1 },
-                { paddingHorizontal: inset, minHeight: props.frameStyle === 'plain' ? undefined : FOOTER_MIN_TARGET_PX },
+                { paddingHorizontal: footerInset, minHeight: props.frameStyle === 'plain' ? undefined : FOOTER_MIN_TARGET_PX },
                 state.pressed ? styles.footerPressed : null,
                 focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
             ]}
         >
-            <Text style={styles.footerLabel} numberOfLines={1}>{footer.label}</Text>
+            <Text style={styles.footerLabel} numberOfLines={1}>
+                {footer.attention ? <Text style={styles.footerAttention}>{footer.attention} · </Text> : null}
+                {footer.label}
+            </Text>
             <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         </HappierPressable>
         {footer.secondary ? (
@@ -374,7 +453,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
                 accessibilityLabel={footer.secondary.label}
                 onPress={footer.secondary.onPress}
                 style={(state) => [styles.footer,
-                    { paddingHorizontal: inset, minHeight: FOOTER_MIN_TARGET_PX },
+                    { paddingHorizontal: footerInset, minHeight: FOOTER_MIN_TARGET_PX },
                     state.pressed ? styles.footerPressed : null,
                     focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
             >
@@ -397,36 +476,70 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         </View>
     ) : null;
 
+    const frameTitle = typeof props.title === 'string' ? props.title.trim() : '';
+    const nameOptions = React.useCallback((rowTitle: string) =>
+        t('widgetAdd.widgetOptions', { title: frameTitle || rowTitle }), [frameTitle]);
+    const menu = props.menu ? <ItemRowActionsOverflowLabelContext.Provider value={nameOptions}>
+        {props.menu}
+    </ItemRowActionsOverflowLabelContext.Provider> : props.menu;
+    const controls = props.grip ? <View style={styles.chrome}>{menu}{props.grip}</View> : menu;
+    // A plain widget is a section of its column (lab crows B): with a mouse or trackpad its controls rest out of
+    // sight and appear while the pointer is over it or focus is inside it. A finger cannot hover, so on touch they
+    // stay shown; a card always shows them.
+    const hoverCapable = useHoverCapablePrimaryPointer();
+    const revealOnHover = props.frameStyle === 'plain' && hoverCapable && Boolean(props.menu || props.grip);
+    const [engagement] = React.useState(createPlainControlsEngagement);
+    // One element topology for every style: switching Card and Plain never remounts the menu that made the switch.
+    const plainControls = controls
+        ? <PlainControls engagement={engagement} revealOnHover={revealOnHover} testID={props.testID}>{controls}</PlainControls>
+        : null;
+    // Resting out of sight, the controls take no room in the header: they stand over its end, so the meta (a count,
+    // "7 needs you") ends on the content edge where the rows' trailing words end. Shown, they keep that place and the
+    // meta steps aside by their width (owner 2026-11-11).
+    const accessory = plainControls ?? controls;
+    const shiftedMeta = revealOnHover && meta ? <PlainMetaShift engagement={engagement} testID={props.testID}>{meta}</PlainMetaShift> : meta;
+    const compactMeta = headerAction === null ? refreshingMark : meta;
+    const shiftedCompactMeta = revealOnHover && compactMeta
+        ? <PlainMetaShift engagement={engagement} testID={`${props.testID}.compact`}>{compactMeta}</PlainMetaShift> : compactMeta;
+    const body = props.body;
     if (props.presentation === 'body') {
-        return <>{props.meta}<SurfaceStateSizeProvider size={stateSize}>
-            <WidgetFrameBodyView testID={props.testID} body={props.body} rows={0} />
-        </SurfaceStateSizeProvider>{footerNode}</>;
+        return <>{authoredMeta}{body ? <SurfaceStateSizeProvider size={stateSize} actions="quiet">
+            <WidgetFrameBodyOpenContext.Provider value={setLentOpen}>
+            <WidgetFrameBodyView testID={props.testID} body={body} rows={0} />
+            </WidgetFrameBodyOpenContext.Provider>
+        </SurfaceStateSizeProvider> : null}{footerNode}</>;
     }
-    return (
-        <SurfaceStateContentContext.Provider value={props.grouped ? reportContentState : null}>
-        <WidgetFrameResourceActivityContext.Provider value={reportResourceActivity}>
+    const frame = (
         <HappierWidgetFrame
             testID={props.testID}
+            onOpen={props.onOpen}
+            openTarget={props.openTarget}
+            facts={props.facts}
             frameStyle={props.frameStyle}
             placement={props.placement}
+            {...(props.anatomy ? { anatomy: props.anatomy } : {})}
             cardStyle={styles.card}
             gradient={resolveThemeSurfaceFinish(theme, 'card')}
             renderMaterialSurface={renderThemeMaterialSurface}
-            {...(props.grouped || (props.leadsArea && props.frameStyle === 'plain') ? {} : { dividerColor: theme.colors.border.default })}
+            {...(props.grouped || props.separator === 'space' || (props.leadsArea && props.frameStyle === 'plain') ? {} : { dividerColor: theme.colors.border.default })}
             mark={mark}
             title={props.titleMeta && typeof props.title === 'string' ? (
                 <View style={styles.titleWithMeta}>
-                    {renderText({ role: 'title', text: props.title, testID: `${props.testID}.title` })}
+                    {renderText({ role: 'title', text: props.title, testID: `${props.testID}.title`, frameStyle: props.frameStyle })}
                     {props.titleMeta}
                 </View>
             ) : props.title}
             {...(props.source && !sourceRepeatsTitle(props.source, props.title) ? { source: props.source } : {})}
             renderSourceGlyph={renderSourceGlyph}
-            sourcePlacement={props.sourcePlacement ?? (phone || props.titleMeta ? 'below' : 'inline')}
-            meta={meta}
-            {...(refreshingMark ? { compactMeta: refreshingMark } : {})}
+            sourcePlacement={props.sourcePlacement ?? (props.titleMeta ? 'below' : phone ? 'fit' : 'inline')}
+            {...(props.sourceHeld ? { sourceHeld: true } : {})}
+            meta={shiftedMeta}
+            {...(shiftedCompactMeta ? { compactMeta: shiftedCompactMeta } : {})}
             {...(props.leading ? { leading: props.leading } : {})}
-            accessory={props.grip ? <View style={styles.chrome}>{props.menu}{props.grip}</View> : props.menu}
+            {...(revealOnHover ? { accessoryPlacement: 'overlay' as const } : {})}
+            accessory={props.livePicture && accessory
+                ? <GlassLivePictureBackdropContext.Provider value>{accessory}</GlassLivePictureBackdropContext.Provider>
+                : accessory}
             disclosure={props.disclosure}
             // The public driver erases Reanimated's host-private value types, as at the plugin presentation boundary.
             disclosureMotion={reanimatedDisclosureMotion as unknown as HappierDisclosureMotionDriver}
@@ -440,51 +553,147 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             footer={footerNode}
             // A card with a footprint keeps its rows' height unless its host asks it to fill its grid cell (so
             // cards sharing a row share its height); inside a group its cell is the band's, so it fills it.
-            fill={props.fill ?? (props.widgetPresentation && !props.grouped ? false : props.grouped)}
+            fill={contentSized ? false : props.fill ?? (props.widgetPresentation && !props.grouped ? false : props.grouped)}
             bodyStyle={props.bodyStyle}
             accessibilityLabel={props.accessibilityLabel
                 ?? (typeof props.source === 'string' && typeof props.title === 'string' ? `${props.title}, ${props.source}` : undefined)}
             overlay={props.fresh ? <WidgetFrameArrivalRing key={String(props.fresh)} frameStyle={props.frameStyle} /> : null}
         >
-            <SurfaceStateSizeProvider size={stateSize}>
+            {/* A card never owns its page's one primary action: its states' actions are quiet (F1). */}
+            {body ? <SurfaceStateSizeProvider size={stateSize} actions="quiet">
                 <WidgetFrameBodyRowsContext.Provider value={rows}>
+                <WidgetFrameBodyOpenContext.Provider value={setLentOpen}>
+                <WidgetFrameHeaderActionContext.Provider value={props.title === null ? null : setHeaderAction}>
                 <WidgetPresentationProvider value={widgetPresentation}>
                 {props.widgetPresentation && bodyHeight !== 'fixed' ? (
-                    // Nothing clips or scrolls here: the body is measured (its size and width still
-                    // reach it) and the frame takes the height that results. A frame stretched by its band
-                    // (a group's shorter column) grows this viewport, but the body keeps its own box: the
-                    // extra height stays empty under it, so nothing it draws stretches or jumps.
-                    <View testID={`${props.testID}.viewport`}
-                        style={{ minHeight: bodyHeight === 'grow' ? props.viewportHeight ?? rows * rowHeight : undefined, flexGrow: 1, minWidth: 0 }}>
-                        <View ref={viewportContentRef} testID={`${props.testID}.viewportBody`} onLayout={onBodyBoxLayout}
-                            style={{ minWidth: 0, ...(bodyHeight === 'grow' ? { minHeight: declaredBodyHeight } : {}) }}>
-                            <WidgetFrameBodyView testID={props.testID} body={props.body} rows={rows} />
+                    // The frame grows with its content or its band's tallest cell.
+                    <View ref={cellRef} testID={`${props.testID}.viewport`} onLayout={measuresSpareRoom ? onCellLayout : undefined}
+                        style={{ minHeight: bodyHeight === 'grow' ? declaredRoomHeight : undefined, flexGrow: 1, minWidth: 0 }}>
+                        <View ref={viewportContentRef} testID={`${props.testID}.viewportBody`} onLayout={onBodyLayout}
+                            style={{ minWidth: 0, ...(bodyHeight === 'grow' ? { minHeight: declaredRoomHeight } : {}) }}>
+                            <WidgetFrameBodySpareRoomClaimContext.Provider value={claimSpareRoom}>
+                            <WidgetFrameBodySpareRoomContext.Provider value={spareRoom}>
+                                <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
+                            </WidgetFrameBodySpareRoomContext.Provider>
+                            </WidgetFrameBodySpareRoomClaimContext.Provider>
                         </View>
                     </View>
                 ) : props.widgetPresentation ? (
                     <HappierScrollArea testID={`${props.testID}.viewport`} onLayout={onFixedViewportLayout}
                         onScroll={bodyFades.onScroll} scrollEventThrottle={16}
-                        style={{ height: props.viewportHeight ?? rows * rowHeight, minWidth: 0,
-                            ...(bodyFadeMask ? { maskImage: bodyFadeMask.maskImage, WebkitMaskImage: bodyFadeMask.WebkitMaskImage } : {}) }}
-                        contentContainerStyle={{ minHeight: '100%' }}>
+                        scrollEnabled={!contentSized}
+                        style={{ height: contentSized ? undefined : declaredRoomHeight, minWidth: 0,
+                            ...(!contentSized && bodyFadeMask ? { maskImage: bodyFadeMask.maskImage, WebkitMaskImage: bodyFadeMask.WebkitMaskImage } : {}) }}
+                        contentContainerStyle={{ minHeight: contentSized ? undefined : '100%' }}>
                         <View ref={viewportContentRef} testID={`${props.testID}.viewportContent`} onLayout={onFixedContentLayout} style={styles.fixedBodyContent}>
-                            <WidgetFrameBodyView testID={props.testID} body={props.body} rows={rows} />
+                            <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
                         </View>
                     </HappierScrollArea>
-                ) : rows > 0 ? (
-                    <WidgetFrameReservedRows rows={rows} rowHeight={rowHeight} centered={props.body.kind !== 'content'}>
-                        <WidgetFrameBodyView testID={props.testID} body={props.body} rows={rows} />
+                ) : reservedRows > 0 ? (
+                    <WidgetFrameReservedRows rows={rows} rowHeight={rowHeight} centered={body.kind !== 'content'}>
+                        <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
                     </WidgetFrameReservedRows>
                 ) : (
-                    <WidgetFrameBodyView testID={props.testID} body={props.body} rows={rows} />
+                    <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
                 )}
                 </WidgetPresentationProvider>
+                </WidgetFrameHeaderActionContext.Provider>
+                </WidgetFrameBodyOpenContext.Provider>
                 </WidgetFrameBodyRowsContext.Provider>
-            </SurfaceStateSizeProvider>
+            </SurfaceStateSizeProvider> : null}
         </HappierWidgetFrame>
+    );
+    return (
+        <SurfaceStateContentContext.Provider value={body?.kind === 'content' ? reportContentState : null}>
+        <WidgetFrameResourceActivityContext.Provider value={reportResourceActivity}>
+        <View testID={`${props.testID}.hover`} style={props.fill && !contentSized ? styles.hoverFill : styles.hover}
+            onPointerEnter={engagement.engage} onPointerLeave={engagement.release}
+            // Focus within (a keyboard reaching the ⋯) reveals the controls too; only web has focus capture.
+            {...(Platform.OS === 'web' ? { onFocusCapture: engagement.engage, onBlurCapture: engagement.release } : null)}>
+            {frame}
+        </View>
         </WidgetFrameResourceActivityContext.Provider>
         </SurfaceStateContentContext.Provider>
     );
+});
+
+/**
+ * Whether the pointer is over a plain widget or focus is inside it. Kept in a per-frame store read only by its
+ * controls, so hovering a widget re-renders its ⋯ and move handle, never its body.
+ */
+type PlainControlsEngagement = Readonly<{
+    engage: () => void;
+    release: () => void;
+    subscribe: (listener: () => void) => () => void;
+    read: () => boolean;
+    /** How far the meta steps aside while the controls show: their measured width and the header gap. */
+    readMetaShift: () => number;
+    /** The room the meta keeps for that step at rest, so nothing before it lies where it steps. */
+    readMetaReserve: () => number;
+    measureControls: (width: number) => void;
+}>;
+
+function createPlainControlsEngagement(): PlainControlsEngagement {
+    let engaged = false;
+    let controlsWidth = 0;
+    const listeners = new Set<() => void>();
+    const notify = () => { for (const listener of listeners) listener(); };
+    const set = (next: boolean) => {
+        if (engaged === next) return;
+        engaged = next;
+        notify();
+    };
+    return {
+        engage: () => set(true),
+        release: () => set(false),
+        subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        read: () => engaged,
+        readMetaShift: () => engaged && controlsWidth > 0 ? -(controlsWidth + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx) : 0,
+        readMetaReserve: () => controlsWidth > 0 ? controlsWidth + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx : 0,
+        measureControls: (width) => {
+            const next = Math.round(width);
+            if (next === controlsWidth) return;
+            controlsWidth = next;
+            // The meta's reserved room follows the controls' width at rest too.
+            notify();
+        },
+    };
+}
+
+/** At rest the controls are transparent, not removed: they stay reachable by keyboard. */
+const PLAIN_CONTROLS_AT_REST = { opacity: 0 } as const;
+
+/**
+ * The meta of a plain widget whose controls rest out of sight: it stays on the header's end and steps aside by a
+ * transform while the controls show, so nothing in the header re-lays out. Only this leaf reads the engagement.
+ */
+const PlainMetaShift = React.memo(function PlainMetaShift(props: Readonly<{
+    engagement: PlainControlsEngagement;
+    testID: string;
+    children: React.ReactNode;
+}>) {
+    const shift = React.useSyncExternalStore(props.engagement.subscribe, props.engagement.readMetaShift, props.engagement.readMetaShift);
+    // The room it steps into is its own from the first frame: the title and caption stop short of it, so a link that
+    // steps aside never draws over them (cut 81 R3: "Plans and resets" over the Limits caption at 390).
+    const reserve = React.useSyncExternalStore(props.engagement.subscribe, props.engagement.readMetaReserve, props.engagement.readMetaReserve);
+    return <View testID={`${props.testID}.metaShift`} pointerEvents="box-none"
+        style={{ paddingLeft: reserve, transform: [{ translateX: shift }] }}>{props.children}</View>;
+});
+
+const PlainControls = React.memo(function PlainControls(props: Readonly<{
+    engagement: PlainControlsEngagement;
+    /** A plain widget under a hover-capable pointer; otherwise the controls are always shown. */
+    revealOnHover: boolean;
+    testID: string;
+    children: React.ReactNode;
+}>) {
+    const engaged = React.useSyncExternalStore(props.engagement.subscribe, props.engagement.read, props.engagement.read);
+    const measure = props.engagement.measureControls;
+    const onLayout = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
+        measure(event.nativeEvent.layout.width);
+    }, [measure]);
+    return <View testID={`${props.testID}.controls`} {...(props.revealOnHover ? { onLayout } : {})}
+        style={!props.revealOnHover || engaged ? null : PLAIN_CONTROLS_AT_REST}>{props.children}</View>;
 });
 
 /**
@@ -492,16 +701,6 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
  * below moves when data arrives. Rows are two-line rows of a compact list at the reader's density
  * (widget rows are list rows), so the reserve matches the real rows' box.
  */
-function useWidgetBodyRowHeight(): number {
-    const rowMetrics = usePageRowMetrics('list');
-    return Math.max(
-        rowMetrics.minHeightPx,
-        2 * rowMetrics.paddingVerticalPx
-            + rowMetrics.title.lineHeight
-            + rowMetrics.subtitle.marginTop
-            + rowMetrics.subtitle.lineHeight,
-    );
-}
 
 /** A state (loading, empty, failed) sits centred in the reserved room; rows start at its top, like any list. */
 function WidgetFrameReservedRows(props: Readonly<{ rows: number; rowHeight: number; centered: boolean; children: React.ReactNode }>) {
@@ -555,14 +754,15 @@ function WidgetFrameBodyView(props: Readonly<{ testID: string; body: WidgetFrame
                     reason={body.reason}
                     {...(body.action ? { action: body.action } : {})}
                     {...(body.iconName ? { iconName: body.iconName } : {})}
-                    {...(body.scene ? { scene: body.scene } : {})}
+                    scene={body.scene}
                 />
             );
         case 'error':
             return (
                 <SurfaceStateCard
                     testID={`${props.testID}.error`}
-                    kind="error"
+                    kind={body.tone ?? 'error'}
+                    replacesContent
                     title={body.title}
                     reason={body.reason}
                     accessibilitySemantics="status"
@@ -587,6 +787,12 @@ const stylesheet = StyleSheet.create((theme) => {
             ...happierPageTextMetrics('sectionTitle'),
             color: theme.colors.text.primary,
         },
+        // A plain widget's title is the section label over its rows (lab crows B), on every surface.
+        sectionLabel: {
+            ...Typography.default('regular'),
+            ...happierPageTextMetrics('meta'),
+            color: theme.colors.text.secondary,
+        },
         refreshing: {
             flexDirection: 'row',
             alignItems: 'center',
@@ -594,6 +800,8 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         // Fills the fixed viewport (a state body keeps its room) and grows past it when the rows do.
         fixedBodyContent: { flexGrow: 1 },
+        hover: { minWidth: 0 },
+        hoverFill: { minWidth: 0, flexGrow: 1 },
         chrome: {
             flexDirection: 'row',
             alignItems: 'center',
@@ -621,6 +829,14 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         footerPressed: {
             opacity: motionTokens.press.opacity,
+        },
+        headerActions: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: theme.space.s6,
+        },
+        footerAttention: {
+            color: theme.colors.state.warning.foreground,
         },
         footerLabel: {
             ...Typography.default('medium'),

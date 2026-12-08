@@ -9,7 +9,7 @@ import type {
 import {
   HOST_SESSION_RUNTIME_PLAN_KIND,
   type HostSessionRuntimePlan,
-} from '@/agent/runtime/session/loop/lifecycle';
+} from '@/agent/runtime/session/loop/plan';
 import type { HostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
 import {
   resolveRuntimeActivityApplicability,
@@ -69,7 +69,6 @@ export function createCatalogHostSessionRuntimeConfig<TRuntime extends HostSessi
     providerName = displayName,
     waitingForCommandLabel = displayName,
     agentMessageType = params.agentId,
-    checkpointToolProtocol = 'acp',
     attachMetadataLogLabel = params.agentId,
     runtimeActivityApplicability: runtimeActivityApplicabilityDeclaration,
     ...config
@@ -82,7 +81,6 @@ export function createCatalogHostSessionRuntimeConfig<TRuntime extends HostSessi
     providerName,
     waitingForCommandLabel,
     agentMessageType,
-    checkpointToolProtocol,
     runtimeActivityApplicability: resolveRuntimeActivityApplicability(
       runtimeActivityApplicabilityDeclaration,
       { declarationPresent: runtimeActivityApplicabilityDeclarationPresent },
@@ -133,6 +131,9 @@ export function createCatalogHostSessionRuntimePlan<
               : {}),
             ...(createdNativeRuntime.runtimeDescriptorV1
               ? { runtimeDescriptorV1: createdNativeRuntime.runtimeDescriptorV1 }
+              : {}),
+            ...(createdNativeRuntime.runtimeCapabilities
+              ? { runtimeCapabilities: createdNativeRuntime.runtimeCapabilities }
               : {}),
             ...(createdNativeRuntime.admittedProviderBindingHandoff
               ? {

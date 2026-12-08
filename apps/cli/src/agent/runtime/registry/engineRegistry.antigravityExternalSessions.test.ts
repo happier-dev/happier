@@ -239,14 +239,9 @@ describe('engineRegistry (Antigravity External Sessions)', () => {
             ...(request.cursor ? { cursor: request.cursor } : {}),
           }),
         });
-        let firstDirectPage = await directQuery();
-        expect(firstDirectPage).toMatchObject({
-          candidates: [], nextCursor: null,
-          preparation: { kind: 'building_candidate_index' },
-        });
-        // Browse repeats the same root query while the canonical index owner
-        // reports preparation; only a complete index admits page cursors.
-        while (firstDirectPage.preparation) firstDirectPage = await directQuery();
+        // The Agent serves Browse in activity order: the first root query is
+        // the first page, with a continuation and no index preparation.
+        const firstDirectPage = await directQuery();
         expect(firstDirectPage).toMatchObject({
           candidates: expect.arrayContaining([
             expect.objectContaining({

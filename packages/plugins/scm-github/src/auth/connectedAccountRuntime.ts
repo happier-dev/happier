@@ -1,134 +1,55 @@
+import { GITHUB_TOKEN_CREDENTIAL_KEY as TOKEN_CREDENTIAL_KEY, materializeGithubCredential } from './credentialMaterialization.js';
 import type {
-  ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
   ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
-  ConnectedAccountManualCompletion as PluginConnectedAccountManualCompletion,
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
+  ConnectedAccountMaterialization,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
+import { resolveGhNativeToken } from '@happier-dev/plugin-sdk/exec';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import {
+  GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+  tryReadGitHubChannelRepositoryCredentialSelectionV1,
+} from '@happier-dev/plugin-sdk/protocol';
+import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
 
-import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
+import { refreshGithubCopilotCredential } from './copilot.js';
+import { confirmGithubIdentity, diagnostic, githubPortableAuthentication } from './authentication.js';
 
-const TOKEN_CREDENTIAL_KEY = 'token';
-const GITHUB_IDENTITY_URL = 'https://api.github.com/user';
-const GITHUB_HTTP_ORIGINS = new Set([
-  'https://api.github.com',
-  'https://github.com',
-]);
-const EMPTY_HTTP_HEADERS: Readonly<Record<string, string>> = Object.freeze({});
+type GithubConnectedAccountReadContext = Parameters<PluginConnectedAccountRuntime['status']>[0];
 
-function diagnostic(code: string, message: string) {
-  return { code, severity: 'error' as const, message };
-}
-
-function parseScopes(headers: Readonly<Record<string, string>>): readonly string[] {
-  const value = readTriageResponseHeaderV1(headers, 'x-oauth-scopes');
-  if (!value) return [];
-  return [...new Set(value.split(',').map((scope) => scope.trim()).filter(Boolean))];
-}
-
-type ConfirmedGithubIdentity = Readonly<{
-  status: 'confirmed';
-  providerAccountId: string;
-  displayName: string;
-  email?: string;
-  scopes: readonly string[];
-}>;
-type GithubIdentityFailure =
-  | Readonly<{
-      status: 'rejected';
-      diagnostic: ReturnType<typeof diagnostic>;
-    }>
-  | Readonly<{
-      status: 'unavailable';
-      diagnostic: ReturnType<typeof diagnostic>;
-    }>;
-type GithubConnectedAccountReadContext = Parameters<
-  PluginConnectedAccountRuntime['status']
->[0];
-
-function parseConfirmedIdentity(
-  body: Uint8Array,
-  headers: Readonly<Record<string, string>>,
-): ConfirmedGithubIdentity | null {
-  try {
-    const value = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
-    const providerAccountId = typeof value.id === 'number'
-      && Number.isSafeInteger(value.id)
-      && value.id > 0
-      ? String(value.id)
-      : typeof value.id === 'string' && /^[1-9][0-9]*$/.test(value.id.trim())
-        ? value.id.trim()
-        : '';
-    const displayName = typeof value.login === 'string' ? value.login.trim() : '';
-    const email = typeof value.email === 'string' ? value.email.trim() : '';
-    if (!providerAccountId || !displayName) return null;
-    return {
-      status: 'confirmed',
-      providerAccountId,
-      displayName,
-      ...(email ? { email } : {}),
-      scopes: parseScopes(headers),
-    };
-  } catch {
-    return null;
+const materializeGithubAppCredential: PluginConnectedAccountRuntime['materialize'] = async (request, context, options): Promise<ConnectedAccountMaterialization> => {
+  if (request.kind !== 'httpHeaders' || request.origin !== GITHUB_API_ORIGIN) {
+    throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope', message: 'GitHub App credentials require the GitHub API origin.' });
   }
-}
-
-async function confirmGithubIdentity(
-  token: string,
-  context: Pick<PluginConnectedAccountAuthenticationContext, 'services' | 'signal'>,
-  options?: Readonly<{ signal?: AbortSignal }>,
-): Promise<ConfirmedGithubIdentity | GithubIdentityFailure> {
+  if (!request.headerNames.some(name => name.toLowerCase() === 'authorization')) return { kind: 'httpHeaders', headers: {} };
+  const { openGitHubChannelRepositoryCredential, values } = context.configuration;
+  if (!openGitHubChannelRepositoryCredential) {
+    throw new PluginError({ code: 'publisher_unavailable', message: 'GitHub App credentials require the Channel owner’s daemon.' });
+  }
+  const selection = tryReadGitHubChannelRepositoryCredentialSelectionV1(values);
+  if (!selection) {
+    throw new PluginError({ code: 'github_app_selection_invalid', message: 'The GitHub App installation and repository must be selected again.' });
+  }
   const signal = options?.signal ?? context.signal;
-  try {
-    const response = await context.services.http.request({
-      url: GITHUB_IDENTITY_URL,
-      method: 'GET',
-      headers: createGithubRequestHeaders({ authorization: `Bearer ${token}` }),
-      redirect: 'error',
-    }, { signal });
-    if (response.status === 401) {
-      return {
-        status: 'rejected',
-        diagnostic: diagnostic(
-          'github_pat_rejected',
-          'GitHub rejected the personal access token.',
-        ),
-      };
-    }
-    if (response.status !== 200) {
-      return {
-        status: 'unavailable',
-        diagnostic: diagnostic(
-          'github_identity_unavailable',
-          'GitHub account identity could not be confirmed.',
-        ),
-      };
-    }
-    const identity = parseConfirmedIdentity(response.body, response.headers);
-    return identity ?? {
-      status: 'unavailable',
-      diagnostic: diagnostic(
-        'github_identity_invalid',
-        'GitHub returned an invalid account identity response.',
-      ),
-    };
-  } catch (error) {
-    if (signal.aborted) throw error;
-    return {
-      status: 'unavailable',
-      diagnostic: diagnostic(
-        'github_identity_unavailable',
-        'GitHub account identity could not be confirmed.',
-      ),
-    };
-  }
-}
+  const result = await openGitHubChannelRepositoryCredential(selection, signal);
+  if (!result.ok) throw new PluginError({ code: result.code, message: 'GitHub App credential issuance was refused.' });
+  const { token, expiresAtMs, githubInstallationId, botLogin } = result.credential;
+  return {
+    kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` }, expiresAt: expiresAtMs,
+    facts: { githubInstallationId, githubRepositoryId: String(selection.repositoryId), githubBotLogin: botLogin },
+  };
+};
 
 async function readHealth(
   context: GithubConnectedAccountReadContext,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<PluginConnectedAccountHealthResult> {
+  if (context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID) {
+    const selection = tryReadGitHubChannelRepositoryCredentialSelectionV1(context.configuration.values);
+    return selection ? { status: 'connected' } : { status: 'reconnectRequired', diagnostic: diagnostic(
+      'github_app_selection_invalid', 'The GitHub App installation and repository must be selected again.',
+    ) };
+  }
   const token = (await context.credentials.get(TOKEN_CREDENTIAL_KEY, options))?.trim() ?? '';
   if (!token) {
     return {
@@ -161,48 +82,49 @@ async function readHealth(
       ),
     };
   }
+  const credentialKind = await context.credentials.get('credentialKind', options);
+  const storedExpiry = await context.credentials.get('expiresAtMs', options);
+  const expiresAt = storedExpiry ? Number(storedExpiry) : undefined;
   return {
     status: 'connected',
+    credentialKind: credentialKind === 'oauth' ? 'oauth' : 'token',
+    ...(expiresAt !== undefined && Number.isFinite(expiresAt) ? { expiresAt } : {}),
+    providerIdentity: {
+      accountId: identity.providerAccountId,
+      ...(identity.email ? { email: identity.email } : {}),
+    },
     displayName: identity.displayName,
     scopes: identity.scopes,
   };
 }
 
-function isAllowedGithubOrigin(origin: string): boolean {
-  try {
-    const parsed = new URL(origin);
-    return parsed.origin === origin && GITHUB_HTTP_ORIGINS.has(parsed.origin);
-  } catch {
-    return false;
-  }
-}
 
 const githubConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
   authentication: {
     modes: {
-      'fine-grained-pat': {
+      ...githubPortableAuthentication.modes,
+      'native-import': {
         kind: 'manual',
-        async complete(
-          input: PluginConnectedAccountManualCompletion,
-          context: PluginConnectedAccountAuthenticationContext,
-          options,
-        ) {
-          const token = input.fields.token?.trim() ?? '';
-          if (!token) {
-            return {
-              status: 'rejected',
-              diagnostic: diagnostic(
-                'github_pat_invalid',
-                'GitHub requires a fine-grained personal access token.',
-              ),
-            };
+        async complete(input, context, options) {
+          if (input.fields.source !== 'native') {
+            return { status: 'rejected', diagnostic: diagnostic(
+              'github_import_source_unsupported', 'The GitHub import source is unsupported.',
+            ) };
           }
-          const identity = await confirmGithubIdentity(token, context, options);
+          const signal = options?.signal ?? context.signal;
+          const native = await resolveGhNativeToken({ signal });
+          if (!native.ok) {
+            return { status: 'unavailable', diagnostic: diagnostic(
+              'github_import_credentials_unavailable',
+              'GitHub CLI credentials are unavailable. Install gh and sign in with gh auth login on this machine.',
+            ) };
+          }
+          const identity = await confirmGithubIdentity(native.token, context, options);
           if (identity.status !== 'confirmed') return identity;
-          await context.attemptCredentials.set(TOKEN_CREDENTIAL_KEY, token, options);
+          await context.attemptCredentials.set(TOKEN_CREDENTIAL_KEY, native.token, options);
           return {
             status: 'connected',
-            accountId: identity.providerAccountId,
+            credentialKind: 'token',
             providerIdentity: {
               accountId: identity.providerAccountId,
               ...(identity.email ? { email: identity.email } : {}),
@@ -215,7 +137,8 @@ const githubConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
     },
   },
   async refresh(context, options) {
-    return readHealth(context, options);
+    if (context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID) return readHealth(context, options);
+    return await refreshGithubCopilotCredential(context, options) ?? readHealth(context, options);
   },
   async revoke() {
     return { status: 'remoteUnsupported' };
@@ -223,24 +146,29 @@ const githubConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
   async status(context, options) {
     return readHealth(context, options);
   },
-  async materialize(request, context, options) {
-    if (request.kind !== 'httpHeaders') {
-      throw new Error('GitHub connected accounts support HTTP-header materialization only');
-    }
-    if (!isAllowedGithubOrigin(request.origin)) {
-      throw new Error('GitHub connected accounts cannot materialize credentials for this origin');
-    }
-    if (!request.headerNames.some((name) => name.toLowerCase() === 'authorization')) {
-      return { kind: 'httpHeaders', headers: EMPTY_HTTP_HEADERS };
-    }
-    const token = (await context.credentials.get(TOKEN_CREDENTIAL_KEY, options))?.trim() ?? '';
-    if (!token) {
-      throw new Error('GitHub connected-account credentials are unavailable');
-    }
-    return {
-      kind: 'httpHeaders',
-      headers: { Authorization: `Bearer ${token}` },
-    };
+  materialize(request, context, options) {
+    return context.configuration?.target.modeId === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
+      ? materializeGithubAppCredential(request, context, options)
+      : materializeGithubCredential(request, context, options);
+  },
+  async materializeNative(request, context, options): Promise<ConnectedAccountMaterialization> {
+    if (request.kind !== 'httpHeaders') throw new PluginError({
+      code: 'plugin_connected_account_binding_out_of_scope',
+      message: 'Native GitHub credentials require an authorized HTTPS header request',
+    });
+    if (!request.headerNames.includes('authorization')) return { kind: 'httpHeaders', headers: {} };
+    const originHostname = new URL(request.origin).host;
+    const hostname = originHostname === 'api.github.com' ? 'github.com' : originHostname;
+    const native = await resolveGhNativeToken({
+      hostname,
+      signal: options?.signal ?? context.signal,
+    });
+    if (!native.ok) throw new PluginError({
+      code: 'plugin_connected_account_native_unavailable',
+      message: 'Sign in with gh CLI',
+      remediation: { kind: 'openUrl', url: 'https://cli.github.com/manual/gh_auth_login' },
+    });
+    return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${native.token}` } };
   },
 };
 

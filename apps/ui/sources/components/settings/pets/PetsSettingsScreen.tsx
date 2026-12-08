@@ -1,8 +1,7 @@
 import * as React from 'react';
-import { DaemonPetDiscoverResponseV1Schema, DaemonPetForgetLocalPackageResponseV1Schema, DaemonPetImportLocalPackageResponseV1Schema, DaemonPetImportResponseV1Schema, PET_DAEMON_RPC_METHODS, ImportedLocalPetPackageV1Schema, type DaemonPetDiscoverRequestV1, type DaemonPetForgetLocalPackageRequestV1, type DaemonPetImportAccountPackageRequestV1, type DaemonPetImportLocalPackageRequestV1, type DiscoveredPetPackageV1, type ImportedLocalPetPackageV1 } from '@happier-dev/protocol/pets/daemonRpc';
+import { DaemonPetDiscoverResponseV1Schema, DaemonPetForgetLocalPackageResponseV1Schema, DaemonPetImportLocalPackageResponseV1Schema, PET_DAEMON_RPC_METHODS, type DaemonPetDiscoverRequestV1, type DaemonPetForgetLocalPackageRequestV1, type DaemonPetImportLocalPackageRequestV1, type DiscoveredPetPackageV1, type ImportedLocalPetPackageV1 } from '@happier-dev/protocol/pets/daemonRpc';
 import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
 
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,7 +14,7 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
-import { storage, useLocalSettings, useSettingsSelector } from '@/sync/domains/state/storage';
+import { storage, useStorage, useLocalSetting, useSettingsSelector } from '@/sync/domains/state/storage';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
     useMachineAdministrationTargetSelection,
@@ -27,8 +26,9 @@ import { normalizeLocalPetSourceMetadata } from '@/sync/domains/pets/normalizeLo
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
-import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
-import { DESKTOP_SETTINGS } from '@/components/settings/desktop/desktopSettings';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { usePetImport } from '@/components/pets/source/usePetImport';
+import { Modal } from '@/modal';
 import { PETS_SETTINGS } from '@/components/settings/pets/petsSettings';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -36,9 +36,11 @@ import { PetsAccountLibrarySection } from './petsSettingsScreen/PetsAccountLibra
 import { PetsAccountSettingsSection } from './petsSettingsScreen/PetsAccountSettingsSection';
 import { PetsDesktopOverlaySettingsSection } from './petsSettingsScreen/PetsDesktopOverlaySettingsSection';
 import { PetsLocalLibrarySection } from './petsSettingsScreen/PetsLocalLibrarySection';
+import { PetsMoreSection } from './petsSettingsScreen/PetsMoreSection';
 import {
     buildImportPayload,
     isDetectedPet,
+    isLocalPetImportFailure,
     isManagedLocalPet,
     isRpcMethodNotAvailableError,
     managedPetToLocalPetRow,
@@ -74,8 +76,11 @@ export function PetsSettingsScreen() {
         petsSelectedPetRef: settings.petsSelectedPetRef,
         petsEnabled: settings.petsEnabled,
         petsDesktopOverlayDefaultEnabled: settings.petsDesktopOverlayDefaultEnabled,
-    }));
-    const localSettings = useLocalSettings();
+    }), ["petsSelectedPetRef","petsEnabled","petsDesktopOverlayDefaultEnabled"]);
+    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
+    const petsSelectedPetOverride = useLocalSetting('petsSelectedPetOverride');
+    const petsEnabledOverride = useLocalSetting('petsEnabledOverride');
+    const desktopPetOverlayEnabledOverride = useLocalSetting('desktopPetOverlayEnabledOverride');
     const administrationTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.pets,
     );
@@ -93,15 +98,16 @@ export function PetsSettingsScreen() {
             resolveCurrentTarget: administrationTargetSelection.resolveExecutionTarget,
         });
     }, [administrationTargetSelection.resolveExecutionTarget]);
-    const accountPetsById = storage((state) => state.accountPetsById);
-    const localPetSourcesBySourceKey = storage((state) => state.localPetSourcesBySourceKey);
+    const accountPetsById = useStorage((state) => state.accountPetsById);
+    const localPetSourcesBySourceKey = useStorage((state) => state.localPetSourcesBySourceKey);
     const applySettings = useApplySettings();
     const applyLocalSettings = useApplyLocalSettings();
-    const writeSetting = useSettingActionWriter();
+    const settingsScope = useStorage((state) => state.settingsScope);
+    const resetPositionAction = useMountedActionExecution(settingsScope);
+    const importPet = usePetImport(targetServerId);
     const selectPet = usePetSelectionAction();
     const companionEnabled = useFeatureEnabled('pets.companion');
     const syncEnabled = useFeatureEnabled('pets.sync');
-    const [desktopOverlayVisibilityModeOpen, setDesktopOverlayVisibilityModeOpen] = React.useState(false);
     const [codexDetectionState, setCodexDetectionState] = React.useState<CodexDetectionState>('idle');
     const [codexDetectionTargetKey, setCodexDetectionTargetKey] = React.useState<string | null>(null);
     const [discoveredPets, setDiscoveredPets] = React.useState<DiscoveredPetPackageV1[]>([]);
@@ -130,7 +136,7 @@ export function PetsSettingsScreen() {
         };
     }, [executionTargetKey]);
     const showDesktopOverlaySettings = settingRendersOnHost(PETS_SETTINGS.settings.desktopOverlayEnabled);
-    const companionSizeScale = normalizePetCompanionSizeScale(localSettings.petsCompanionSizeScale);
+    const companionSizeScale = normalizePetCompanionSizeScale(petsCompanionSizeScale);
     const scopedDiscoveredPets = discoveredPetsTargetKey === executionTargetKey ? discoveredPets : [];
     const scopedImportedLocalPets = importedLocalPetsTargetKey === executionTargetKey ? importedLocalPets : [];
     const scopedCodexDetectionState = codexDetectionTargetKey === executionTargetKey
@@ -144,12 +150,6 @@ export function PetsSettingsScreen() {
         { id: 'inherit', label: t('settingsPets.overrideInherit') },
         { id: 'enabled', label: t('settingsPets.overrideEnabled') },
         { id: 'disabled', label: t('settingsPets.overrideDisabled') },
-    ];
-    const visibilityModeItems: DropdownMenuItem[] = [
-        { id: 'inherit', title: t('settingsPets.visibilityModeInherit') },
-        { id: 'alwaysWhenEnabled', title: t('settingsPets.visibilityModeAlwaysWhenEnabled') },
-        { id: 'attentionOrActive', title: t('settingsPets.visibilityModeAttentionOrActive') },
-        { id: 'attentionOnly', title: t('settingsPets.visibilityModeAttentionOnly') },
     ];
 
     const localPetRows = React.useMemo((): LocalDevicePetRow[] => {
@@ -285,19 +285,14 @@ export function PetsSettingsScreen() {
             });
             if (request.signal.aborted || !isExecutionTargetCurrent(target)) return;
             const parsed = DaemonPetImportLocalPackageResponseV1Schema.parse(raw);
-            if ('ok' in parsed && parsed.ok === false) {
+            if (isLocalPetImportFailure(parsed)) {
                 setLocalImportDiagnosticTargetKey(targetKey);
                 setLocalImportDiagnostic({
                     code: typeof parsed.errorCode === 'string' ? parsed.errorCode : 'daemon_import_failed',
                 });
                 return;
             }
-            const importedPetResult = ImportedLocalPetPackageV1Schema.safeParse(parsed.importedPet);
-            if (!importedPetResult.success || importedPetResult.data.source.kind !== 'happierManagedLocal') {
-                setLocalImportDiagnostic({ code: 'invalid_response' });
-                return;
-            }
-            const importedPet = importedPetResult.data;
+            const importedPet = parsed.importedPet;
             forgottenLocalPetSourceKeysRef.current.delete(importedPet.sourceKey);
             setImportedLocalPets((pets) => upsertByKey(pets, importedPet, (pet) => pet.sourceKey));
             setImportedLocalPetsTargetKey(targetKey);
@@ -328,22 +323,20 @@ export function PetsSettingsScreen() {
         if (!importPayload) return;
         const request = beginRequest('accountImport');
         try {
-            const payload: DaemonPetImportAccountPackageRequestV1 = {
-                ...importPayload,
-                petsSyncEnabled: true,
-            };
-            const raw = await machineRpcWithServerScope<unknown, DaemonPetImportAccountPackageRequestV1>({
-                machineId: target.machine.id,
-                serverId: target.serverId,
-                method: PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE,
-                payload,
-                signal: request.signal,
-            });
+            // The import owner reads the outcome and puts an added pet in the library.
+            const outcome = await importPet(
+                { source: { kind: 'machine', machineId: target.machine.id, ...importPayload } }, { signal: request.signal });
             if (request.signal.aborted || !isExecutionTargetCurrent(target)) return;
-            const parsed = DaemonPetImportResponseV1Schema.parse(raw);
-            if (!parsed.ok || parsed.target !== 'account' || !parsed.account.ok) return;
-            const pet = parsed.account.pet;
-            storage.getState().upsertAccountPet(pet);
+            if (outcome.kind !== 'added') {
+                // The same refusal words as a shared Bot's "Add <pet>": one Action, one set of outcomes.
+                const name = candidate.displayName;
+                Modal.alert(t('settingsPets.importToAccountTitle'), outcome.kind === 'library_full' ? t('petShare.offerLibraryFull')
+                    : outcome.kind === 'pet_sync_off' ? t('petShare.offerSyncOff')
+                        // A Machine package has no catalog to reach: an unanswered import is a plain "couldn't add".
+                        : t('petShare.offerCouldNotAdd', { name }));
+                return;
+            }
+            const { pet } = outcome;
             setImportedAccountPets((pets) => upsertByKey(pets, pet, (entry) => entry.accountPetId));
             await selectPet({ petRef: { kind: 'accountPet', accountPetId: pet.accountPetId } }, { signal: request.signal });
         } catch {
@@ -351,7 +344,7 @@ export function PetsSettingsScreen() {
         } finally {
             finishRequest('accountImport', request);
         }
-    }, [administrationTargetSelection.resolveExecutionTarget, selectPet, beginRequest, finishRequest, isExecutionTargetCurrent, syncEnabled]);
+    }, [administrationTargetSelection.resolveExecutionTarget, importPet, selectPet, beginRequest, finishRequest, isExecutionTargetCurrent, syncEnabled]);
 
     const removeLocalPet = React.useCallback(async (pet: LocalDevicePetRow) => {
         const requestKey = `remove:${pet.sourceKey}`;
@@ -360,8 +353,8 @@ export function PetsSettingsScreen() {
 
         try {
             if (
-                localSettings.petsSelectedPetOverride.kind === 'happierManagedLocal'
-                && localSettings.petsSelectedPetOverride.sourceKey === pet.sourceKey
+                petsSelectedPetOverride.kind === 'happierManagedLocal'
+                && petsSelectedPetOverride.sourceKey === pet.sourceKey
             ) {
                 const selected = await selectPet({ deviceOverride: { kind: 'inherit' } }, { signal: request.signal });
                 if (!selected.ok) return;
@@ -387,7 +380,7 @@ export function PetsSettingsScreen() {
         } finally {
             finishRequest(requestKey, request);
         }
-    }, [selectPet, beginRequest, finishRequest, localSettings.petsSelectedPetOverride]);
+    }, [selectPet, beginRequest, finishRequest, petsSelectedPetOverride]);
 
     const handleSelectBuiltInPet = React.useCallback((petId: string) => {
         fireAndForget(selectPet({ petRef: { kind: 'builtIn', petId } }), { tag: 'PetsSettingsScreen.selectBuiltInPet' });
@@ -403,13 +396,15 @@ export function PetsSettingsScreen() {
     }, [selectPet]);
 
     const handleResetDesktopOverlayPosition = React.useCallback(() => {
-        fireAndForget(writeSetting(DESKTOP_SETTINGS.settings.placementMode, 'anchored'), {
-            tag: 'PetsSettingsScreen.resetDesktopActivityOverlayPosition',
+        const operation = resetPositionAction.execute('settings.invoke', { anchor: PETS_SETTINGS.settings.desktopOverlayResetPosition.anchor });
+        fireAndForget(operation, {
+            tag: 'PetsSettingsScreen.resetDesktopPetOverlayPosition',
         });
-    }, [writeSetting]);
+        return operation;
+    }, [resetPositionAction.execute]);
 
     const selectedBuiltInPetId =
-        localSettings.petsSelectedPetOverride.kind === 'inherit'
+        petsSelectedPetOverride.kind === 'inherit'
         && settings.petsSelectedPetRef.kind === 'builtIn'
             ? settings.petsSelectedPetRef.petId
             : null;
@@ -420,7 +415,7 @@ export function PetsSettingsScreen() {
         importAccountPet,
         importLocalPet,
         localPetRows,
-        petsSelectedPetOverride: localSettings.petsSelectedPetOverride,
+        petsSelectedPetOverride,
         removeLocalPet,
         syncEnabled,
         targetMachineId,
@@ -461,7 +456,7 @@ export function PetsSettingsScreen() {
                 onPetsEnabledOverrideChange={(override) => applyLocalSettings({ petsEnabledOverride: override })}
                 overrideOptions={overrideOptions}
                 petsEnabled={settings.petsEnabled}
-                petsEnabledOverride={localSettings.petsEnabledOverride}
+                petsEnabledOverride={petsEnabledOverride}
             />
 
             <PetsLocalLibrarySection
@@ -490,19 +485,16 @@ export function PetsSettingsScreen() {
                 />
             ) : null}
 
+            <PetsMoreSection />
+
             {showDesktopOverlaySettings ? (
                 <PetsDesktopOverlaySettingsSection
                     desktopOverlayDefaultEnabled={settings.petsDesktopOverlayDefaultEnabled}
-                    desktopOverlayVisibilityModeOpen={desktopOverlayVisibilityModeOpen}
-                    desktopPetOverlayEnabledOverride={localSettings.desktopPetOverlayEnabledOverride}
-                    desktopPetOverlayVisibilityModeOverride={localSettings.desktopPetOverlayVisibilityModeOverride}
+                    desktopPetOverlayEnabledOverride={desktopPetOverlayEnabledOverride}
                     onDefaultEnabledChange={(value) => applySettings({ petsDesktopOverlayDefaultEnabled: value })}
                     onDesktopOverlayOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayEnabledOverride: override })}
-                    onDesktopOverlayVisibilityModeOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayVisibilityModeOverride: override })}
-                    onDesktopOverlayVisibilityModeOpenChange={setDesktopOverlayVisibilityModeOpen}
                     onResetPosition={handleResetDesktopOverlayPosition}
                     overrideOptions={overrideOptions}
-                    visibilityModeItems={visibilityModeItems}
                 />
             ) : null}
         </ItemList>

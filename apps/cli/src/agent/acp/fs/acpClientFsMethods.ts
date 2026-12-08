@@ -1,3 +1,4 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -24,7 +25,7 @@ export function isAcpFsEnabled(): boolean {
   // Default ON: ACP agents that support the `fs` capability will route file reads/writes
   // through the client (Happier), so host-mediated operations can apply workspace policy.
   // This does not sandbox an Agent process that can access the filesystem directly.
-  const raw = process.env.HAPPIER_ACP_FS;
+  const raw = sessionProcessEnvironment().HAPPIER_ACP_FS;
   if (raw === undefined) return true;
   return isTruthyEnv(raw);
 }
@@ -56,9 +57,11 @@ export function buildInitializeRequest(params: {
   };
 }
 
+/** Apply workspace and permission policy to client filesystem calls, rechecking captured turn authority after I/O. */
 export function createAcpClientFsMethods(params: {
   cwd: string;
   permissionHandler?: AcpPermissionHandler;
+  beforeRequest?: (sessionId: string) => Promise<void | Readonly<{ assertCurrent(): void; requireExplicitApproval?: true }>>;
 }): Pick<AcpClientConnectionHandlers, 'readTextFile' | 'writeTextFile'> {
   const rootResolved = resolve(params.cwd);
   const rootRealPromise = fs.realpath(rootResolved).catch(() => rootResolved);
@@ -136,8 +139,11 @@ export function createAcpClientFsMethods(params: {
   };
 
   const readTextFile: NonNullable<AcpClientConnectionHandlers['readTextFile']> = async (req) => {
+    const owner = await params.beforeRequest?.(req.sessionId);
     const targetPath = await assertWithinCwd(req.path, { kind: 'read' });
+    owner?.assertCurrent();
     const full = await fs.readFile(targetPath, 'utf8');
+    owner?.assertCurrent();
     const line = typeof req.line === 'number' ? req.line : null;
     const limit = typeof req.limit === 'number' ? req.limit : null;
 
@@ -155,7 +161,9 @@ export function createAcpClientFsMethods(params: {
   };
 
   const writeTextFile: NonNullable<AcpClientConnectionHandlers['writeTextFile']> = async (req) => {
+    const owner = await params.beforeRequest?.(req.sessionId);
     const targetPath = await assertWithinCwd(req.path, { kind: 'write' });
+    owner?.assertCurrent();
     const reqRecord = asRecord(req) ?? {};
     const meta = asRecord(reqRecord._meta) ?? {};
     const toolCallId = typeof meta.toolCallId === 'string' ? meta.toolCallId : `acp-fs-write:${randomUUID()}`;
@@ -163,13 +171,19 @@ export function createAcpClientFsMethods(params: {
       path: targetPath,
       bytes: Buffer.byteLength(req.content, 'utf8'),
     };
-    const permissionContext = { origin: 'host_acp_fs_write' as const };
+    const permissionContext = {
+      origin: 'host_acp_fs_write' as const,
+      ...(owner?.requireExplicitApproval ? { requireExplicitApproval: true as const } : {}),
+    };
     const isApproved = (decision: string): boolean => (
       decision === 'approved'
-      || decision === 'approved_for_session'
-      || decision === 'approved_execpolicy_amendment'
+      || (!owner?.requireExplicitApproval
+        && (decision === 'approved_for_session' || decision === 'approved_execpolicy_amendment'))
     );
 
+    if (owner?.requireExplicitApproval && !params.permissionHandler) {
+      throw new Error(`Permission denied for writeTextFile (${toolCallId})`);
+    }
     if (params.permissionHandler) {
       const result = await params.permissionHandler.handleToolCall(
         toolCallId,
@@ -182,7 +196,9 @@ export function createAcpClientFsMethods(params: {
       }
     }
 
+    owner?.assertCurrent();
     await fs.mkdir(dirname(targetPath), { recursive: true });
+    owner?.assertCurrent();
     const finalDecision = params.permissionHandler?.getImmediateDecision?.(
       toolCallId,
       'writeTextFile',
@@ -193,6 +209,7 @@ export function createAcpClientFsMethods(params: {
       throw new Error(`Permission denied for writeTextFile (${toolCallId})`);
     }
     await assertWithinCwd(targetPath, { kind: 'write' });
+    owner?.assertCurrent();
     await fs.writeFile(targetPath, req.content, 'utf8');
     return {};
   };

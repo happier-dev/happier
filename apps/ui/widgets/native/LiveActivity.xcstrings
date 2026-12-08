@@ -1,0 +1,1927 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "status.actionRequired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Action required" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Acció requerida" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Aktion erforderlich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Acción requerida" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Action requise" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Azione richiesta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "操作が必要" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wymagana akcja" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Ação necessária" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Требуется действие" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要操作" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "需要操作" } }
+      }
+    },
+    "status.disconnected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Disconnected" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Desconnectat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Getrennt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Desconectado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Déconnecté" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Disconnesso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "切断済み" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Rozłączono" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Desconectado" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отключено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已断开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已中斷連線" } }
+      }
+    },
+    "status.error": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Error" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Errada" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fehler" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Error" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Erreur" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Errore" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "エラー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Błąd" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Erro" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ошибка" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "错误" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "錯誤" } }
+      }
+    },
+    "status.online": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Online" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "En línia" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Online" } },
+        "es": { "stringUnit": { "state": "translated", "value": "En línea" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En ligne" } },
+        "it": { "stringUnit": { "state": "translated", "value": "In linea" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オンライン" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "W sieci" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Em linha" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "В сети" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在线" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "線上" } }
+      }
+    },
+    "status.permissionRequired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Permission required" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permís requerit" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Berechtigung erforderlich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permiso requerido" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Permission requise" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Permesso richiesto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "権限が必要です" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wymagane uprawnienie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permissão necessária" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Требуется разрешение" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要权限" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "需要權限" } }
+      }
+    },
+    "status.ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ready" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "A punt" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Bereit" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Listo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Prêt" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Pronto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "準備完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Gotowe" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Pronto" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Готово" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已就绪" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已就緒" } }
+      }
+    },
+    "status.working": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Working…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Treballant…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Arbeitet…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Trabajando…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En cours…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Al lavoro…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "作業中…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pracuje…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Trabalhando…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Работаю…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在工作…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在工作…" } }
+      }
+    },
+    "workStatus.buckets.finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Finished" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Acabat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fertig" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Terminado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Terminé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Concluso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zakończone" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Concluído" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Завершено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已完成" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已完成" } }
+      }
+    },
+    "workStatus.words.question": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Question" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Pregunta" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Frage" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Pregunta" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Question" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Domanda" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "質問" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pytanie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Pergunta" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Вопрос" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "问题" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "問題" } }
+      }
+    },
+    "status.unread": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Unread" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "No llegit" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ungelesen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sin leer" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Non lu" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non letto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "未読" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nieprzeczytane" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não lido" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Непрочитано" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未读" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "未讀" } }
+      }
+    },
+    "liveActivity.allowOnce": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allow once" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permet una vegada" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einmal erlauben" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permitir una vez" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autoriser une fois" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Consenti una volta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "一度だけ許可" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zezwól raz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permitir uma vez" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешить один раз" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅允许一次" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "僅允許一次" } }
+      }
+    },
+    "liveActivity.allowedOnce": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allowed once" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permès una vegada" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einmal erlaubt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permitido una vez" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisé une fois" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Consentito una volta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "一度だけ許可しました" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zezwolono raz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permitido uma vez" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешено один раз" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已允许一次" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已允許一次" } }
+      }
+    },
+    "liveActivity.allowing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allowing…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "S’està permetent…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wird erlaubt…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permitiendo…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisation…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Consenso in corso…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "許可しています…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zezwalanie…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A permitir…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешение…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在允许…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在允許…" } }
+      }
+    },
+    "liveActivity.alwaysAllowed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Always allowed here" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Sempre permès aquí" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hier immer erlaubt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Siempre permitido aquí" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Toujours autorisé ici" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Sempre consentito qui" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ここでは常に許可" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zawsze dozwolone tutaj" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sempre permitido aqui" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Всегда разрешено здесь" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此处始终允许" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "此處一律允許" } }
+      }
+    },
+    "liveActivity.couldNotAllow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t allow · Open" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "No s’ha pogut permetre · Obre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erlauben fehlgeschlagen · Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "No se pudo permitir · Abrir" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisation impossible · Ouvrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Impossibile consentire · Apri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "許可できませんでした · 開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nie udało się zezwolić · Otwórz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não foi possível permitir · Abrir" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Не удалось разрешить · Открыть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法允许 · 打开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法允許 · 打開" } }
+      }
+    },
+    "liveActivity.couldNotDeny": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t deny · Open" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "No s’ha pogut denegar · Obre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ablehnen fehlgeschlagen · Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "No se pudo denegar · Abrir" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refus impossible · Ouvrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Impossibile negare · Apri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否できませんでした · 開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nie udało się odmówić · Otwórz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não foi possível negar · Abrir" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Не удалось отклонить · Открыть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法拒绝 · 打开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法拒絕 · 打開" } }
+      }
+    },
+    "liveActivity.denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Denied" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Denegat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abgelehnt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Denegado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refusé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Negato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否しました" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odmówiono" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Negado" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отклонено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已拒绝" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已拒絕" } }
+      }
+    },
+    "liveActivity.denying": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Denying…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "S’està denegant…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wird abgelehnt…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Denegando…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refus…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rifiuto in corso…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否しています…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odmawianie…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A negar…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отклонение…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在拒绝…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在拒絕…" } }
+      }
+    },
+    "liveActivity.progress": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld of %lld" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%lld de %lld" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%lld von %lld" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%lld de %lld" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%lld sur %lld" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%lld di %lld" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%lld/%lld" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "%lld z %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%lld de %lld" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "%lld из %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld/%lld" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%lld/%lld" } }
+      }
+    },
+    "liveActivity.deny": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Deny" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Denega" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ablehnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Denegar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refuser" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Nega" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odmów" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Negar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отклонить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "拒绝" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "拒絕" } }
+      }
+    },
+    "liveActivity.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Failed" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Ha fallat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fehlgeschlagen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Falló" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Échec" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non riuscito" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "失敗" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Niepowodzenie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Falhou" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ошибка" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "失败" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "失敗" } }
+      }
+    },
+    "liveActivity.finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Finished" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Acabat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abgeschlossen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Finalizado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Terminé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Terminato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zakończono" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Concluído" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Завершено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已完成" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已完成" } }
+      }
+    },
+    "liveActivity.idle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Idle" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Inactiu" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Inaktiv" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Inactivo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Inactif" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Inattivo" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "待機中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Bezczynna" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Inativo" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ожидание" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "空闲" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "閒置" } }
+      }
+    },
+    "liveActivity.item.review": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Revisió" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Review" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Revisión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Revue" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Revisione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "レビュー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przegląd" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Revisão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ревью" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "审查" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "審查" } }
+      }
+    },
+    "liveActivity.item.triage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Triatge" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Triaje" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Tri" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "トリアージ" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Triaż" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Triagem" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сортировка" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分诊" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "分診" } }
+      }
+    },
+    "liveActivity.item.workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Flux de treball" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Flujo de trabajo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ワークフロー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przepływ pracy" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Fluxo de trabalho" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Процесс" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作流" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作流程" } }
+      }
+    },
+    "liveActivity.moreNeedYou": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "variations": { "plural": { "one": { "stringUnit": { "state": "translated", "value": "%lld more needs you" } }, "other": { "stringUnit": { "state": "translated", "value": "%lld more need you" } } } } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Més sessions et necessiten (%lld)" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weitere Sitzungen brauchen dich (%lld)" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Más sesiones te necesitan (%lld)" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autres sessions à traiter (%lld)" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Altre sessioni da seguire (%lld)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ほかに %lld 件の対応が必要" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Inne sesje wymagają uwagi (%lld)" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Mais sessões precisam de si (%lld)" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Другие сеансы требуют внимания (%lld)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另有 %lld 个会话需要处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "另有 %lld 個工作階段需要處理" } }
+      }
+    },
+    "liveActivity.needsYou": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Needs you" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Et necessita" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Braucht dich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Te necesita" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vous sollicite" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ha bisogno di te" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "対応が必要" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wymaga uwagi" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Precisa de si" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Требуется ваше внимание" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要你处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "需要你處理" } }
+      }
+    },
+    "liveActivity.offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Fora de línia" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sin conexión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Hors ligne" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オフライン" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Не в сети" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "离线" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "離線" } }
+      }
+    },
+    "liveActivity.permission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Permission" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permís" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Berechtigung" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permiso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisation" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Autorizzazione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "権限" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Uprawnienie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permissão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешение" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "权限" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "權限" } }
+      }
+    },
+    "liveActivity.question": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Question" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Pregunta" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Frage" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Pregunta" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Question" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Domanda" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "質問" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pytanie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Pergunta" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Вопрос" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "问题" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "問題" } }
+      }
+    },
+    "liveActivity.reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reply" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Respon" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Antworten" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Responder" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Répondre" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rispondi" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "返信" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odpowiedz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Responder" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ответить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "回复" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "回覆" } }
+      }
+    },
+    "liveActivity.stale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Out of date" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Desactualitzat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Veraltet" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Desactualizado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Obsolète" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non aggiornato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "未更新" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nieaktualne" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Desatualizado" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Устарело" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已过时" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已過時" } }
+      }
+    },
+    "liveActivity.working": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Working" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Treballant" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Arbeitet" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Trabajando" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En cours" } },
+        "it": { "stringUnit": { "state": "translated", "value": "In corso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "作業中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pracuje" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A trabalhar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "В работе" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作中" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作中" } }
+      }
+    },
+    "liveActivity.stepOf": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "step %lld of %lld" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "pas %lld de %lld" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Schritt %lld von %lld" } },
+        "es": { "stringUnit": { "state": "translated", "value": "paso %lld de %lld" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "étape %lld sur %lld" } },
+        "it": { "stringUnit": { "state": "translated", "value": "passo %lld di %lld" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ステップ %lld/%lld" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "krok %lld z %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "passo %lld de %lld" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "шаг %lld из %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "第 %lld/%lld 步" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "第 %lld/%lld 步" } }
+      }
+    },
+    "liveActivity.findings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "variations": { "plural": { "one": { "stringUnit": { "state": "translated", "value": "%lld finding" } }, "other": { "stringUnit": { "state": "translated", "value": "%lld findings" } } } } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Troballes: %lld" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Befunde: %lld" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Hallazgos: %lld" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Constats : %lld" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rilievi: %lld" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "指摘 %lld 件" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Uwagi: %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Observações: %lld" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Замечаний: %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 条发现" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%lld 項發現" } }
+      }
+    },
+    "liveActivity.findingsBlocking": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%#@findings@, %2$lld blocking" }, "substitutions": { "findings": { "argNum": 1, "formatSpecifier": "lld", "variations": { "plural": { "one": { "stringUnit": { "state": "translated", "value": "%arg finding" } }, "other": { "stringUnit": { "state": "translated", "value": "%arg findings" } } } } } } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Troballes: %lld, bloquejants: %lld" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Befunde: %lld, blockierend: %lld" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Hallazgos: %lld, bloqueantes: %lld" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Constats : %lld, bloquants : %lld" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rilievi: %lld, bloccanti: %lld" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "指摘 %lld 件(ブロック %lld 件)" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Uwagi: %lld, blokujące: %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Observações: %lld, bloqueantes: %lld" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Замечаний: %lld, блокирующих: %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 条发现,%lld 条阻塞" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%lld 項發現,%lld 項阻擋" } }
+      }
+    },
+    "liveActivity.queue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld in your queue" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%lld a la teva cua" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%lld in deiner Warteschlange" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%lld en tu cola" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%lld dans votre file" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%lld nella tua coda" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "キューに %lld 件" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "W kolejce: %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%lld na sua fila" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "В очереди: %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "队列中有 %lld 项" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "佇列中有 %lld 項" } }
+      }
+    },
+    "liveActivity.queuePartial": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld+ in your queue" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%lld+ a la teva cua" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%lld+ in deiner Warteschlange" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%lld+ en tu cola" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%lld+ dans votre file" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%lld+ nella tua coda" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "キューに %lld 件以上" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "W kolejce: %lld+" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%lld+ na sua fila" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "В очереди: %lld+" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "队列中有 %lld+ 项" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "佇列中有 %lld+ 項" } }
+      }
+    },
+    "liveActivity.hero.permission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A Session needs your permission" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Una sessió necessita el teu permís" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Sitzung braucht deine Erlaubnis" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Una sesión necesita tu permiso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Une session demande votre autorisation" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Una sessione ha bisogno del tuo permesso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッションが許可を求めています" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sesja prosi o zgodę" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Uma sessão precisa da sua permissão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сеанс ждёт вашего разрешения" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有会话需要你的许可" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有工作階段需要你的許可" } }
+      }
+    },
+    "liveActivity.hero.question": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A Session has a question for you" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Una sessió et vol preguntar una cosa" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Sitzung hat eine Frage an dich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Una sesión tiene una pregunta para ti" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Une session a une question pour vous" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Una sessione ha una domanda per te" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッションから質問があります" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sesja ma do ciebie pytanie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Uma sessão tem uma pergunta para si" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "У сеанса есть вопрос к вам" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有会话向你提问" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有工作階段向你提問" } }
+      }
+    },
+    "liveActivity.hero.session": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A Session needs you" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Una sessió et necessita" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Sitzung braucht dich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Una sesión te necesita" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Une session vous sollicite" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Una sessione ha bisogno di te" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッションの対応が必要です" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sesja wymaga uwagi" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Uma sessão precisa de si" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сеанс требует вашего внимания" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有会话需要你处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有工作階段需要你處理" } }
+      }
+    },
+    "liveActivity.hero.workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A workflow is waiting for your review" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Un flux espera la teva revisió" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein Workflow wartet auf deine Prüfung" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Un flujo espera tu revisión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Un workflow attend votre validation" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Un workflow attende la tua revisione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ワークフローがレビューを待っています" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przepływ czeka na twoją weryfikację" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Um fluxo aguarda a sua revisão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Процесс ждёт вашей проверки" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有工作流等待你审核" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有工作流程等待你審核" } }
+      }
+    },
+    "liveActivity.hero.review": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A review needs your verdict" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Una revisió necessita el teu veredicte" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein Review braucht dein Urteil" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Una revisión necesita tu veredicto" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Une revue attend votre verdict" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Una revisione attende il tuo verdetto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "レビューの判定が必要です" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przegląd czeka na twój werdykt" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Uma revisão precisa do seu veredito" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ревью ждёт вашего решения" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有评审需要你的结论" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有審查需要你的結論" } }
+      }
+    },
+    "liveActivity.hero.triage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Something in your queue needs you" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Una cosa de la teva cua et necessita" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Etwas in deiner Warteschlange braucht dich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Algo de tu cola te necesita" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Un élément de votre file vous attend" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Qualcosa nella tua coda ha bisogno di te" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "キューに対応が必要な項目があります" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Coś w kolejce wymaga uwagi" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Algo na sua fila precisa de si" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Что-то в очереди ждёт вас" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "队列中有事项需要你处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "佇列中有事項需要你處理" } }
+      }
+    },
+    "liveActivity.hero.executionRun": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A subagent needs your input" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Un subagent necessita la teva resposta" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein Subagent braucht deine Antwort" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Un subagente necesita tu respuesta" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Un sous-agent attend votre réponse" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Un subagente ha bisogno della tua risposta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "サブエージェントが入力を待っています" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Podagent czeka na twoją odpowiedź" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Um subagente precisa da sua resposta" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Субагент ждёт вашего ответа" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有子代理需要你的输入" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有子代理需要你的輸入" } }
+      }
+    },
+    "liveActivity.reviewStep": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review step" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Revisa el pas" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Schritt prüfen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Revisar paso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Examiner l’étape" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rivedi il passo" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ステップを確認" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sprawdź krok" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Rever passo" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Проверить шаг" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "审核步骤" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "審核步驟" } }
+      }
+    },
+    "liveActivity.openReview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open review" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre la revisió" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Review öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir revisión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir la revue" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri revisione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "レビューを開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz przegląd" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir revisão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть ревью" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开评审" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開審查" } }
+      }
+    },
+    "liveActivity.openIssue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open issue" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre la incidència" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Issue öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir incidencia" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir le ticket" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri issue" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "Issue を開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz zgłoszenie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir problema" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть задачу" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开问题" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開問題" } }
+      }
+    },
+    "liveActivity.unlockToAnswer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Unlock to answer" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Desbloqueja per respondre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zum Antworten entsperren" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Desbloquea para responder" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Déverrouillez pour répondre" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Sblocca per rispondere" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ロック解除して回答" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odblokuj, aby odpowiedzieć" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Desbloqueie para responder" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разблокируйте, чтобы ответить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "解锁以回复" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "解鎖以回覆" } }
+      }
+    },
+    "liveActivity.openToAnswer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open to answer" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre per respondre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zum Antworten öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir para responder" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir pour répondre" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri per rispondere" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "開いて回答" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz, aby odpowiedzieć" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir para responder" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть, чтобы ответить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开以回复" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開以回覆" } }
+      }
+    },
+    "liveActivity.widget.workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Flux de treball" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Flujo de trabajo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ワークフロー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przepływ pracy" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Fluxo de trabalho" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Процесс" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作流" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作流程" } }
+      }
+    },
+    "liveActivity.widget.workflow.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Follow one workflow across its runs." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Segueix un flux de treball en totes les seves execucions." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Verfolge einen Workflow über alle Läufe." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sigue un flujo de trabajo en todas sus ejecuciones." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Suivez un workflow au fil de ses exécutions." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Segui un workflow in tutte le sue esecuzioni." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ひとつのワークフローを実行ごとに追えます。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Śledź jeden przepływ pracy we wszystkich uruchomieniach." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Acompanhe um fluxo de trabalho em todas as execuções." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Следите за одним процессом во всех его запусках." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "跟踪一个工作流的每次运行。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "追蹤一個工作流程的每次執行。" } }
+      }
+    },
+    "liveActivity.widget.sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sessions" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Sessions" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sitzungen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sesiones" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Sessions" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Sessioni" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッション" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sesje" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sessões" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сессии" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "会话" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作階段" } }
+      }
+    },
+    "liveActivity.widget.sessions.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "See what your Sessions need from you." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Mira què necessiten de tu les teves sessions." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sieh, was deine Sitzungen von dir brauchen." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Mira qué necesitan de ti tus sesiones." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Voyez ce que vos sessions attendent de vous." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Vedi cosa ti chiedono le tue sessioni." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッションがあなたに求めていることを確認できます。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zobacz, czego potrzebują od Ciebie Twoje sesje." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Veja o que suas sessões precisam de você." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Смотрите, что нужно от вас вашим сессиям." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看会话需要你处理的事项。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "查看工作階段需要你處理的事項。" } }
+      }
+    },
+    "liveActivity.widget.sessions.scope": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Session" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Sessió" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sitzung" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sesión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Session" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Sessione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッション" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sesja" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sessão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сессия" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "会话" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作階段" } }
+      }
+    },
+    "liveActivity.widget.triage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Triatge" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Triaje" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Tri" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "トリアージ" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Triaż" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Triagem" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разбор" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分拣" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "分流" } }
+      }
+    },
+    "liveActivity.widget.triage.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Watch a queue and what is at its head." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Vigila una cua i el que hi ha al capdavant." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Behalte eine Warteschlange und ihre Spitze im Blick." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Vigila una cola y lo que está al frente." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Surveillez une file et ce qui est en tête." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Tieni d’occhio una coda e ciò che è in cima." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "キューと先頭の項目を見守れます。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Obserwuj kolejkę i to, co jest na jej początku." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Acompanhe uma fila e o que está no topo." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Следите за очередью и тем, что в её начале." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关注一个队列及其最前面的事项。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "關注一個佇列及其最前面的事項。" } }
+      }
+    },
+    "liveActivity.widget.reviews": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reviews" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Revisions" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Reviews" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Revisiones" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Revues" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Revisioni" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "レビュー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przeglądy" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Revisões" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ревью" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "审查" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "審查" } }
+      }
+    },
+    "liveActivity.widget.reviews.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "See which reviews need your verdict." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Mira quines revisions necessiten el teu veredicte." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sieh, welche Reviews dein Urteil brauchen." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Mira qué revisiones necesitan tu veredicto." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Voyez quelles revues attendent votre verdict." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Vedi quali revisioni attendono il tuo verdetto." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "判定が必要なレビューを確認できます。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zobacz, które przeglądy czekają na Twój werdykt." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Veja quais revisões precisam do seu veredito." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Смотрите, какие ревью ждут вашего решения." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看需要你给出结论的审查。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "查看需要你給出結論的審查。" } }
+      }
+    },
+    "liveActivity.widget.usage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usage" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Ús" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nutzung" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Uso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Utilisation" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Utilizzo" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "使用量" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Użycie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Uso" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Использование" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "用量" } }
+      }
+    },
+    "liveActivity.widget.usage.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Spend, tokens and limits at a glance." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Despesa, tokens i límits d’un cop d’ull." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgaben, Tokens und Limits auf einen Blick." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Gasto, tokens y límites de un vistazo." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Dépenses, jetons et limites en un coup d’œil." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Spesa, token e limiti a colpo d’occhio." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "支出、トークン、上限をひと目で。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wydatki, tokeny i limity w skrócie." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Gastos, tokens e limites num relance." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Расходы, токены и лимиты с первого взгляда." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "一眼看清花费、令牌和限额。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "一眼看清花費、權杖和限額。" } }
+      }
+    },
+    "liveActivity.widget.status": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Status" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Estat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Status" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Estado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "État" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Stato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ステータス" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Status" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Status" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Статус" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "状态" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "狀態" } }
+      }
+    },
+    "liveActivity.widget.status.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A check, CI or a Machine: up or down, and since when." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Una comprovació, CI o una màquina: amunt o avall, i des de quan." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein Check, CI oder eine Maschine: läuft oder nicht, und seit wann." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Una comprobación, CI o una máquina: si funciona y desde cuándo." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Une vérification, la CI ou une machine : en service ou non, et depuis quand." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Un controllo, la CI o una macchina: attivo o no, e da quando." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "チェック、CI、マシンの稼働状況とその開始時刻。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Test, CI lub maszyna: działa czy nie i od kiedy." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Uma verificação, CI ou máquina: no ar ou fora, e desde quando." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Проверка, CI или машина: работает ли и с какого времени." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "检查、CI 或机器：是否正常，以及从何时开始。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "檢查、CI 或機器：是否正常，以及從何時開始。" } }
+      }
+    },
+    "liveActivity.widget.metric": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Metric" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Mètrica" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Messwert" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Métrica" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Mesure" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Metrica" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "指標" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Metryka" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Métrica" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Метрика" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "指标" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "指標" } }
+      }
+    },
+    "liveActivity.widget.metric.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A number and its trend from a connected plugin." } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Un nombre i la seva tendència d’un connector." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Zahl und ihr Verlauf aus einem verbundenen Plugin." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Un número y su tendencia de un plugin conectado." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Un nombre et sa tendance, depuis un plugin connecté." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Un numero e il suo andamento da un plugin collegato." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "接続したプラグインの数値と推移。" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Liczba i jej trend z podłączonej wtyczki." } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Um número e sua tendência de um plugin conectado." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Число и его динамика из подключённого плагина." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "来自已连接插件的数值及其趋势。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "來自已連接外掛的數值及其趨勢。" } }
+      }
+    },
+    "liveActivity.widget.showAmounts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show amounts when locked" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Mostra els imports amb el telèfon bloquejat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Beträge auch gesperrt zeigen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Mostrar importes con el bloqueo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Afficher les montants verrouillé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Mostra gli importi a schermo bloccato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ロック中も金額を表示" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pokazuj kwoty po zablokowaniu" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Mostrar valores com bloqueio" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Показывать суммы при блокировке" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "锁定时显示金额" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "鎖定時顯示金額" } }
+      }
+    },
+    "liveActivity.widget.picker.needsYou": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Needs you now" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Et necessita ara" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Braucht dich jetzt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Te necesita ahora" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vous attend" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ti aspetta ora" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "今すぐ対応" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Czeka na Ciebie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Precisa de você agora" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ждёт вас сейчас" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "现在需要你" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "現在需要你" } }
+      }
+    },
+    "liveActivity.widget.picker.recent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Recent" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Recents" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zuletzt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Recientes" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Récents" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Recenti" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "最近" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Ostatnie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Recentes" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Недавние" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "最近" } }
+      }
+    },
+    "liveActivity.widget.state.choose": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose what this shows" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Tria què mostra" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wähle, was hier steht" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Elige qué muestra" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Choisissez ce qui s’affiche" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Scegli cosa mostrare" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "表示する項目を選択" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wybierz, co ma pokazywać" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Escolha o que mostrar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Выберите, что показывать" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择要显示的内容" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "選擇要顯示的內容" } }
+      }
+    },
+    "liveActivity.widget.state.chooseHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hold, then Edit Widget" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Mantén premut i edita el giny" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gedrückt halten, dann Widget bearbeiten" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Mantén pulsado y edita el widget" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Maintenez, puis Modifier le widget" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Tieni premuto, poi Modifica widget" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "長押しして「ウィジェットを編集」" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przytrzymaj, potem Edytuj widżet" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Toque e segure e edite o widget" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Удерживайте и измените виджет" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "长按后编辑小组件" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "長按後編輯小工具" } }
+      }
+    },
+    "liveActivity.widget.state.nothing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Nothing here yet" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Encara no hi ha res" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Noch nichts da" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Aún no hay nada" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Rien pour l’instant" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ancora niente" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "まだ何もありません" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Na razie nic" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Nada ainda" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Пока пусто" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无内容" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "尚無內容" } }
+      }
+    },
+    "liveActivity.widget.state.nothingHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "It appears once Happier has one" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Apareixerà quan Happier en tingui" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erscheint, sobald Happier etwas hat" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Aparece cuando Happier tenga uno" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Apparaît dès que Happier en a un" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Compare quando Happier ne avrà uno" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "Happier に項目ができると表示されます" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pojawi się, gdy Happier coś będzie mieć" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Aparece quando o Happier tiver um" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Появится, когда в Happier что-то будет" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Happier 有内容后会显示在这里" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "Happier 有內容後會顯示在這裡" } }
+      }
+    },
+    "liveActivity.widget.state.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open Happier to load" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre Happier per carregar" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Happier öffnen zum Laden" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abre Happier para cargar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrez Happier pour charger" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri Happier per caricare" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "Happier を開いて読み込み" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz Happier, aby wczytać" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abra o Happier para carregar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Откройте Happier для загрузки" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开 Happier 以加载" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟 Happier 以載入" } }
+      }
+    },
+    "liveActivity.widget.state.gone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No longer available" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Ja no està disponible" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht mehr verfügbar" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Ya no está disponible" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Plus disponible" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non più disponibile" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "利用できなくなりました" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Już niedostępne" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não está mais disponível" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Больше недоступно" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已不可用" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已無法使用" } }
+      }
+    },
+    "liveActivity.widget.state.goneHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hold to choose another" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Mantén premut per triar-ne un altre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gedrückt halten, um anderes zu wählen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Mantén pulsado para elegir otro" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Maintenez pour en choisir un autre" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Tieni premuto per sceglierne un altro" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "長押しして別の項目を選択" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przytrzymaj, aby wybrać inny" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Toque e segure para escolher outro" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Удерживайте, чтобы выбрать другое" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "长按以选择其他项" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "長按以選擇其他項目" } }
+      }
+    },
+    "liveActivity.widget.state.noAccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "You no longer have access" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Ja no hi tens accés" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kein Zugriff mehr" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Ya no tienes acceso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vous n’y avez plus accès" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non hai più accesso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "アクセス権がなくなりました" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nie masz już dostępu" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Você não tem mais acesso" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "У вас больше нет доступа" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "你已无权访问" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "你已無權存取" } }
+      }
+    },
+    "liveActivity.widget.state.unreachable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Can’t reach %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "No es pot accedir a %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%@ nicht erreichbar" } },
+        "es": { "stringUnit": { "state": "translated", "value": "No se puede acceder a %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%@ injoignable" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%@ non raggiungibile" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ に接続できません" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Brak połączenia z %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Não foi possível acessar %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "%@ недоступен" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法连接 %@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無法連線 %@" } }
+      }
+    },
+    "liveActivity.widget.state.signedOut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sign in to Happier" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Inicia sessió a Happier" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Bei Happier anmelden" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Inicia sesión en Happier" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Connectez-vous à Happier" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Accedi a Happier" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "Happier にサインイン" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zaloguj się do Happier" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Entre no Happier" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Войдите в Happier" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "登录 Happier" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "登入 Happier" } }
+      }
+    },
+    "liveActivity.widget.state.signedOutHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Your widgets fill in after" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Els teus ginys s’ompliran després" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Deine Widgets füllen sich danach" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Tus widgets se rellenan después" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vos widgets se rempliront ensuite" } },
+        "it": { "stringUnit": { "state": "translated", "value": "I widget si riempiranno dopo" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "その後ウィジェットに表示されます" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Widżety uzupełnią się potem" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Seus widgets serão preenchidos depois" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Затем виджеты заполнятся" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "之后小组件会显示内容" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "之後小工具會顯示內容" } }
+      }
+    },
+    "liveActivity.widget.state.noData": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No data yet" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Encara no hi ha dades" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Noch keine Daten" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Aún no hay datos" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Pas encore de données" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ancora nessun dato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "まだデータがありません" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Brak danych" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sem dados ainda" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Данных пока нет" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无数据" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "尚無資料" } }
+      }
+    },
+    "liveActivity.widget.state.asOf": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "As of %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "A les %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Stand %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "A las %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "À %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Alle %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ 時点" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Stan na %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Às %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "На %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "截至 %@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "截至 %@" } }
+      }
+    },
+    "liveActivity.widget.state.unlock": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Unlock to see" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Desbloqueja per veure-ho" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zum Ansehen entsperren" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Desbloquea para ver" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Déverrouillez pour voir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Sblocca per vedere" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ロック解除で表示" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odblokuj, aby zobaczyć" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Desbloqueie para ver" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разблокируйте, чтобы увидеть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "解锁后查看" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "解鎖後查看" } }
+      }
+    },
+    "liveActivity.widget.status.ok": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Healthy" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Correcte" } },
+        "de": { "stringUnit": { "state": "translated", "value": "In Ordnung" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Correcto" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Opérationnel" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Funzionante" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "正常" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Działa" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Normal" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Работает" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正常" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正常" } }
+      }
+    },
+    "liveActivity.widget.status.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Failing" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Falla" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fehlerhaft" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Con fallos" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En échec" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non riesce" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "失敗中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nie działa" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Falhando" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сбой" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "失败中" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "失敗中" } }
+      }
+    },
+    "liveActivity.widget.status.running": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Running" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "En curs" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Läuft" } },
+        "es": { "stringUnit": { "state": "translated", "value": "En curso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En cours" } },
+        "it": { "stringUnit": { "state": "translated", "value": "In corso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "実行中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "W toku" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Em execução" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Выполняется" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "运行中" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "執行中" } }
+      }
+    },
+    "liveActivity.widget.status.waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting on you" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Et espera" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wartet auf dich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Te espera" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vous attend" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ti aspetta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "あなたの対応待ち" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Czeka na Ciebie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Aguardando você" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ждёт вас" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待你处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "等待你處理" } }
+      }
+    },
+    "liveActivity.widget.status.unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No signal" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Sense senyal" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kein Signal" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sin señal" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Aucun signal" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Nessun segnale" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "信号なし" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Brak sygnału" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Sem sinal" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Нет сигнала" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无信号" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無訊號" } }
+      }
+    },
+    "liveActivity.widget.since": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "since %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "des de les %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "seit %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "desde las %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "depuis %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "dalle %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ から" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "od %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "desde %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "с %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自 %@ 起" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "自 %@ 起" } }
+      }
+    },
+    "liveActivity.widget.steps.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Fet" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fertig" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Hecho" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Terminé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Fatto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Gotowe" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Concluído" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Готово" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "完成" } }
+      }
+    },
+    "liveActivity.widget.steps.failedAt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Failed at %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Ha fallat a %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fehler bei %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Falló en %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Échec à %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non riuscito a %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ で失敗" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Błąd w kroku %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Falhou em %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сбой на шаге %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在 %@ 失败" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "在 %@ 失敗" } }
+      }
+    },
+    "liveActivity.widget.steps.heldAt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Held at %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Aturat a %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Angehalten bei %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Detenido en %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En attente à %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Fermo a %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ で保留中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wstrzymane w kroku %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Retido em %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Остановлен на шаге %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在 %@ 暂停" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "在 %@ 暫停" } }
+      }
+    },
+    "liveActivity.widget.list.more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "+%lld more" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%lld més" } },
+        "de": { "stringUnit": { "state": "translated", "value": "+%lld weitere" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%lld más" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "+%lld autres" } },
+        "it": { "stringUnit": { "state": "translated", "value": "+%lld altri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ほか %lld 件" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "+%lld więcej" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "+%lld mais" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "ещё %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另有 %lld 项" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "另有 %lld 項" } }
+      }
+    },
+    "liveActivity.widget.vs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "vs %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "vs %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "vs. %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "vs. %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "vs %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "vs %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ 比" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "vs %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "vs %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "к %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "对比 %@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "對比 %@" } }
+      }
+    },
+    "liveActivity.widget.steps.numbered": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Step %lld" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Pas %lld" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Schritt %lld" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Paso %lld" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Étape %lld" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Passo %lld" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ステップ %lld" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Krok %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Etapa %lld" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Шаг %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "第 %lld 步" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "第 %lld 步" } }
+      }
+    },
+    "liveActivity.widget.list.waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "waiting" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "en espera" } },
+        "de": { "stringUnit": { "state": "translated", "value": "wartend" } },
+        "es": { "stringUnit": { "state": "translated", "value": "en espera" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "en attente" } },
+        "it": { "stringUnit": { "state": "translated", "value": "in attesa" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "件待ち" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "czeka" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "em espera" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "ждут" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "项待处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "項待處理" } }
+      }
+    },
+    "liveActivity.widget.list.waitingCount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ waiting" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%@ en espera" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%@ wartend" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%@ en espera" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%@ en attente" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%@ in attesa" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ 件待ち" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Czeka: %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%@ em espera" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ждут: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 项待处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%@ 項待處理" } }
+      }
+    },
+    "liveActivity.widget.list.reachable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld of %lld reachable" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%lld de %lld accessibles" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%lld von %lld erreichbar" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%lld de %lld accesibles" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%lld sur %lld joignables" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%lld di %lld raggiungibili" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%2$lld 台中 %1$lld 台に接続可能" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Osiągalne: %lld z %lld" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%lld de %lld acessíveis" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Доступно: %lld из %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%2$lld 台中 %1$lld 台可连接" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%2$lld 台中 %1$lld 台可連線" } }
+      }
+    },
+    "liveActivity.widget.list.nothingOwed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Nothing owed" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Res pendent" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nichts offen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Nada pendiente" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Rien en attente" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Niente in sospeso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "未対応なし" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nic do oceny" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Nada pendente" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ничего не ждёт" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有待审" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "沒有待審" } }
+      }
+    },
+    "liveActivity.widget.list.nothingAssigned": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Nothing assigned" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Res assignat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nichts zugewiesen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Nada asignado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Rien d’assigné" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Niente assegnato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "割り当てなし" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nic nie przypisano" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Nada atribuído" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ничего не назначено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有分配给你的项" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "沒有指派給你的項目" } }
+      }
+    },
+    "liveActivity.widget.list.lastVerdict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last verdict %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Últim veredicte %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Letztes Urteil %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Último veredicto %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Dernier verdict %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ultimo verdetto %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "最終判定 %@" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Ostatni werdykt %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Último veredito %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Последнее решение %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近裁定 %@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "最近裁定 %@" } }
+      }
+    },
+    "liveActivity.widget.stamp.started": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Started %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Inici %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Gestartet %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Inicio %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Démarré à %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Avviato alle %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ 開始" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Start %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Iniciado às %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Начато в %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 开始" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%@ 開始" } }
+      }
+    },
+    "liveActivity.widget.stamp.finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Finished %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Acabat %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fertig %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Terminado %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Terminé à %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Finito alle %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ 完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Koniec %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Concluído às %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Завершено в %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 完成" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%@ 完成" } }
+      }
+    },
+    "liveActivity.widget.meter.resetsAt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets %@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Es reinicia %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zurückgesetzt %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Se reinicia %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Réinitialisé %@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Si azzera %@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ にリセット" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odnowi się %@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Reinicia %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сброс %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 重置" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%@ 重設" } }
+      }
+    },
+    "liveActivity.widget.usual.range": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usually %@–%@" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Normalment %@–%@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Üblich %@–%@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Normalmente %@–%@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "D’habitude %@–%@" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Di solito %@–%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "通常 %@〜%@" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zwykle %@–%@" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Normalmente %@–%@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Обычно %@–%@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "通常 %@–%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "通常 %@–%@" } }
+      }
+    },
+    "liveActivity.widget.inline.waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ waiting" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "%@ en espera" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%@ wartet" } },
+        "es": { "stringUnit": { "state": "translated", "value": "%@ en espera" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%@ en attente" } },
+        "it": { "stringUnit": { "state": "translated", "value": "%@ in attesa" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@ が待機中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "%@ czeka" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "%@ em espera" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "%@ ждёт" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 等待中" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "%@ 等待中" } }
+      }
+    },
+    "liveActivity.widget.action.approve": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Approve" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Aprova" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Genehmigen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Aprobar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Approuver" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Approva" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "承認" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zatwierdź" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Aprovar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Одобрить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "批准" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "核准" } }
+      }
+    },
+    "liveActivity.widget.action.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Retry" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Torna-ho a provar" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wiederholen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Reintentar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Réessayer" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Riprova" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "再試行" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Ponów" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Tentar de novo" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Повторить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重试" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "重試" } }
+      }
+    },
+    "liveActivity.widget.action.markSeen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mark seen" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Marca com a vist" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Als gesehen markieren" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Marcar como visto" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Marquer comme vu" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Segna come visto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "確認済みにする" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Oznacz jako widziane" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Marcar como visto" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отметить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "标为已看" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "標為已看" } }
+      }
+    },
+    "liveActivity.widget.action.laterToday": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Later today" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Més tard avui" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Heute später" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Más tarde hoy" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Plus tard" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Più tardi oggi" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "今日の後ほど" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Później dziś" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Mais tarde hoje" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Позже сегодня" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今天稍后" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "今天稍後" } }
+      }
+    },
+    "liveActivity.widget.action.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開" } }
+      }
+    },
+    "liveActivity.widget.action.openReview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open to review" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre per revisar" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zum Prüfen öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir para revisar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir pour examiner" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri per rivedere" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "開いて確認" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz do sprawdzenia" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir para rever" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть для проверки" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开以审核" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開以審核" } }
+      }
+    },
+    "liveActivity.widget.meter.resetsIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets in" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Es reinicia en" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zurückgesetzt in" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Se reinicia en" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Réinitialisé dans" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Si azzera tra" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "リセットまで" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odnowi się za" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Reinicia em" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сброс через" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置倒计时" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "重設倒數" } }
+      }
+    }
+  },
+  "version": "1.0"
+}

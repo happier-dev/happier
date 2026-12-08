@@ -2,12 +2,21 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 
 export type MachineAddPathId = 'thisComputer' | 'ssh' | 'anotherComputer';
+export const MACHINE_ADD_PATH_IDS = ['thisComputer', 'ssh', 'anotherComputer'] as const satisfies readonly MachineAddPathId[];
+/** The ways the Add page's `path` opens: the connection paths, then Create one (a phone pushes each as its own page). */
+export const MACHINE_ADD_ROUTE_PATHS = [...MACHINE_ADD_PATH_IDS, 'create'] as const;
+export type MachineAddRoutePath = (typeof MACHINE_ADD_ROUTE_PATHS)[number];
+
+export function readMachineAddRoutePath(value: string | string[] | undefined): MachineAddRoutePath | undefined {
+    const first = Array.isArray(value) ? value[0] : value;
+    return MACHINE_ADD_ROUTE_PATHS.find((path) => path === first);
+}
 /**
  * One way to add a machine. `connectedMachineId`: this computer is already a machine of the Home, so the
  * path answers "is this computer set up?" with the computer itself instead of a setup (lab agent-setup S1).
  */
 export type MachineAddPath = Readonly<{ id: MachineAddPathId; runs: 'task' | 'command'; connectedMachineId?: string }>;
-export type MachineAddDevice = 'desktop' | 'browser' | 'phone';
+export type MachineAddDevice = 'desktop' | 'browser' | 'mobileBrowser' | 'phone';
 export type MachineAddPathsInput = Readonly<{
     device: MachineAddDevice;
     thisComputerJoined: boolean;
@@ -21,15 +30,23 @@ export function resolveMachineAddPaths(input: MachineAddPathsInput): readonly Ma
     const paths: MachineAddPath[] = [];
     if (input.policy.allowLocalMachineSetup && input.device === 'desktop' && input.thisComputerJoined && input.thisComputerMachineId) {
         paths.push({ id: 'thisComputer', runs: 'task', connectedMachineId: input.thisComputerMachineId });
-    } else if (input.policy.allowLocalMachineSetup && input.device !== 'phone'
+    } else if (input.policy.allowLocalMachineSetup && (input.device === 'desktop' || input.device === 'browser')
         && (input.device === 'browser' || !input.thisComputerJoined)) {
         paths.push({ id: 'thisComputer', runs: input.device === 'desktop' ? 'task' : 'command' });
     }
     if (input.policy.allowRemoteSshMachineSetup && (input.device !== 'phone' || input.nativeSshAvailable)) {
-        paths.push({ id: 'ssh', runs: input.device === 'browser' ? 'command' : 'task' });
+        paths.push({ id: 'ssh', runs: input.device === 'desktop' || input.device === 'phone' ? 'task' : 'command' });
     }
     if (input.policy.allowLocalMachineSetup) paths.push({ id: 'anotherComputer', runs: 'command' });
     return paths;
+}
+
+/**
+ * Which way in leads when the person has not chosen one (58d §D2): a phone or a browser leads with Create
+ * one in the cloud, where it is offered; a desktop leads with this computer.
+ */
+export function machineAddLeadsWithCreate(device: MachineAddDevice): boolean {
+    return device !== 'desktop';
 }
 
 /** Prefer this computer where supported; phones start with the link for another computer, not SSH. */

@@ -7,13 +7,14 @@ export function buildCodeLinesFromTextDiff(params: {
     oldText: string;
     newText: string;
     contextLines: number;
+    intraLineDiff?: Parameters<typeof buildCodeLinesFromUnifiedDiff>[0]['intraLineDiff'];
 }): CodeLine[] {
     const patch = structuredPatch('diff', 'diff', params.oldText, params.newText, undefined, undefined, {
         context: params.contextLines,
     });
     const lines = buildCodeLinesFromUnifiedDiff({
         unifiedDiff: formatPatch(patch),
-        intraLineDiff: { enabled: true, maxLines: Number.POSITIVE_INFINITY, maxLineLength: 0 },
+        intraLineDiff: params.intraLineDiff ?? { enabled: true, maxLines: Number.POSITIVE_INFINITY, maxLineLength: 0 },
     });
     const out: CodeLine[] = [];
     let bodyIndex = 0;

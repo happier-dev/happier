@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createElevenLabsByoCredentials } from '../../../test/voiceByoCredentials.js';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 
@@ -24,7 +25,7 @@ describe('ElevenLabs bundled voice UI presentation', () => {
     expect(presentation).not.toHaveProperty('providerSettings');
     expect(presentation).not.toHaveProperty('createSettingsSection');
     expect(PLUGIN_MANIFEST.contributes.voiceProviders[0]?.settings?.presentation)
-      .toMatchObject({ kind: 'voice.provider-settings.v1', modes: ['happier', 'byo'] });
+      .toMatchObject({ kind: 'voice.provider-settings.v1', modes: ['byo'] });
   });
 
   it('keeps released persistence history out of provider presentation', () => {
@@ -50,22 +51,21 @@ describe('ElevenLabs bundled voice UI presentation', () => {
     { welcome: { enabled: true, mode: 'immediate' as const }, firstMessage: '' },
   ])('preserves native literal greeting policy through the portable entry %j', async ({ welcome, firstMessage }) => {
     const runtime = createElevenLabsVoiceProviderRuntime();
+    const agentId = 'agent-native';
     const prepared = await runtime.protocol.prepare({
       controlSessionId: 'native-greeting', attemptId: 1, reason: 'initial',
       request: { initialContext: 'Authorized workspace context.' }, platform: 'ios',
-      providerConfig: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
-      credentials: { phase: 'prepare', mediated: null, raw: null },
+      providerConfig: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, agentId },
+      credentials: createElevenLabsByoCredentials(agentId, { token: 'ephemeral-token' }),
       providerConversation: null,
-      hostedConversation: {
-        start: async () => ({ allowed: true, token: 'ephemeral-token', leaseId: 'lease-native', bindingNonce: 'nonce-native', expiresAtMs: null }),
-        complete: async () => {}, abort: async () => {},
-      },
+      hostedConversation: null,
       attemptPolicy: { instructions: 'Reply in French using the admitted tools.', assistantLanguage: 'fr-FR', welcome },
       signal: new AbortController().signal,
     });
     expect(prepared).toMatchObject({ kind: 'prepared', session: {
       initialContextDelivery: 'prepared',
       config: {
+        conversationToken: 'ephemeral-token',
         overrides: { agent: { firstMessage, language: 'fr', prompt: { prompt: expect.stringContaining('{{initialConversationContext}}') } } },
         dynamicVariables: { initialConversationContext: 'Authorized workspace context.' },
       },

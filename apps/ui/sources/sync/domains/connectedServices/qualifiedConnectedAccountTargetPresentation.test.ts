@@ -7,8 +7,10 @@ import {
 import {
   presentQualifiedConnectedAccountTarget,
 } from './qualifiedConnectedAccountTargetPresentation';
-import { presentConnectedAccountIdentity } from './maskAccountEmail';
+import { presentConnectedAccountIdentity, type ConnectedAccountIdentityInput } from './maskAccountEmail';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { t } from '@/text';
 
 const service = Object.freeze({
   pluginId: 'example.external.gateway',
@@ -31,6 +33,73 @@ const group = Object.freeze({
 });
 
 describe('presentQualifiedConnectedAccountTarget', () => {
+  it('hides the provider name in an account and its active pool summary while retaining a nickname', () => {
+    const input = {
+      accounts: [account],
+      groups: [{ ...group, members: [{ enabled: true }], activeConnectedAccountId: account.ref.accountId }],
+      labelsByKey: {},
+      serviceTitle: 'External Gateway',
+      presentIdentity: (identity: ConnectedAccountIdentityInput) => presentConnectedAccountIdentity({
+        ...identity, label: identity.label ?? null, email: identity.email ?? null, accountId: identity.accountId ?? null, hidden: true,
+      }),
+    };
+    const target = { kind: 'account', account: account.ref } as const;
+    expect(presentQualifiedConnectedAccountTarget({ ...input, target }).primaryLabel).toBe('wo•••@e•••.com');
+    expect(presentQualifiedConnectedAccountTarget({ ...input, target: { kind: 'group', ...group.ref } }).summaryLabel)
+      .toBe('1 account · using wo•••@e•••.com');
+    expect(presentQualifiedConnectedAccountTarget({
+      ...input, target, accountLabelsByAccountId: { [account.ref.accountId]: 'My nickname' },
+    }).primaryLabel).toBe('My nickname');
+  });
+
+  it('says what tells two same-named connections apart on its own line, where a cut name never hides it (R7 #10)', () => {
+    const vercel = { pluginId: 'happier.deploy.vercel', localId: 'vercel-account' };
+    const connection = (accountId: string, providerAccountId: string) => ({
+      ref: { service: vercel, accountId }, displayName: "leeroybrun-gmailcom's projects",
+      providerIdentity: { accountId: providerAccountId },
+    });
+    const present = (accounts: ReturnType<typeof connection>[]) => accounts.map(entry => presentQualifiedConnectedAccountTarget({
+      target: { kind: 'account', account: entry.ref }, accounts, groups: [], labelsByKey: {}, serviceTitle: 'Vercel',
+      serviceNamedBySurface: true,
+    }).secondaryLabel);
+    // The same Vercel identity twice: only their number tells them apart.
+    const numbered = present([connection('first', 'team_same'), connection('second', 'team_same')]);
+    expect(numbered).toEqual([t('connectedServicesCollection.accountNumbered', { number: 1 }),
+      t('connectedServicesCollection.accountNumbered', { number: 2 })]);
+    // Two identities: each one's identity hint.
+    const identities = present([connection('first', 'team_one'), connection('second', 'team_two')]);
+    expect(identities[0]).toBeTruthy();
+    expect(identities[0]).not.toBe(identities[1]);
+  });
+
+  it('names the recorded vendor-native Team route without claiming direct disclosure', async () => {
+    const { presentConnectedAccountPurposeTeamResource } = await import('./qualifiedConnectedAccountTargetPresentation');
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared', teamId: 'team', displayName: null, resourceRevision: 1,
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: false,
+      allowedRoutes: ['vendor-native'], directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+      sourcePresentation: { kind: 'connected_service', service },
+    });
+    const presentation = presentConnectedAccountPurposeTeamResource({ teamResource: { teamId: 'team',
+      selection: { resourceId: 'shared', deliveryMode: 'vendor-native' } }, teamResources: [resource], serviceTitle: null });
+    expect(presentation.accessibilityLabel).toContain(t('teams.credentials.delivery.vendorNative'));
+    expect(presentation.accessibilityLabel).not.toContain(t('teams.credentials.delivery.direct'));
+  });
+
+  it('ignores stored labels for accounts or pools that this Home no longer lists', () => {
+    const targets = [{ kind: 'account', account: account.ref }, { kind: 'group', ...group.ref }] as const;
+    const input = {
+      accounts: [], groups: [], serviceTitle: 'ChatGPT',
+      accountLabelsByAccountId: { [account.ref.accountId]: 'Old nickname' },
+      labelsByKey: { [connectedEntitySubjectKeyV1(targets[1])]: 'Old pool nickname' },
+    };
+    for (const target of targets) {
+      expect(presentQualifiedConnectedAccountTarget({ ...input, target }))
+        .toMatchObject({ targetMissing: true, primaryLabel: t('common.unavailable') });
+    }
+    expect(presentQualifiedConnectedAccountTarget({ ...input, accounts: [{ ref: account.ref }], target: targets[0] }))
+      .toMatchObject({ primaryLabel: 'Old nickname' });
+  });
+
   it('keeps retained account and pool names meaningful when their descriptor title is absent', () => {
     const unnamed = { ref: account.ref };
     const pool = { ref: group.ref };
@@ -192,7 +261,7 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     });
   });
 
-  it('reads stored UUID display names tolerantly and keeps a short secondary hint when no human identity exists', () => {
+  it('reads stored UUID display names tolerantly and never shows a masked id on the second line (DESIGN-ACCEPT-WIZARD-1201 #10)', () => {
     const providerId = '00ae5eea-6286-48bc-b82a-30a5f8492864';
     const presentation = presentQualifiedConnectedAccountTarget({
       target: { kind: 'account', account: account.ref },
@@ -200,7 +269,7 @@ describe('presentQualifiedConnectedAccountTarget', () => {
       groups: [], labelsByKey: {}, serviceTitle: 'ChatGPT',
     });
     expect(presentation.primaryLabel).toBe('ChatGPT account');
-    expect(presentation.secondaryLabel).toContain('00ae5•••64');
+    expect(presentation.secondaryLabel ?? '').not.toContain('•••');
     expect(presentation.accessibilityLabel).not.toContain(providerId);
   });
   it('does not treat a service-title placeholder as an available human name', () => {
@@ -220,6 +289,52 @@ describe('presentQualifiedConnectedAccountTarget', () => {
 });
 
 describe('presentConnectedAccountNames', () => {
+  it('keeps matching display names in titles and distinguishes them by their secondary identities', async () => {
+    const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
+    const entries = ['personal', 'work'].map(key => ({
+      key, serviceTitle: 'ChatGPT', providerDisplayName: 'Leeroy Brun', email: `${key}@example.com`,
+    }));
+    const names = presentConnectedAccountNames(entries);
+    expect(names.get('personal')).toMatchObject({ primaryLabel: 'Leeroy Brun', identityLabel: 'personal@example.com' });
+    expect(names.get('work')).toMatchObject({ primaryLabel: 'Leeroy Brun', identityLabel: 'work@example.com' });
+    expect(names.get('personal')).toMatchObject({ inlineLabel: 'Leeroy Brun · personal@example.com' });
+    expect(names.get('work')).toMatchObject({ inlineLabel: 'Leeroy Brun · work@example.com' });
+    expect(presentConnectedAccountNames(entries.slice(0, 1)).get('personal')?.primaryLabel).toBe('Leeroy Brun');
+    expect(presentConnectedAccountNames(entries.slice(0, 1)).get('personal')).not.toHaveProperty('inlineLabel');
+  });
+
+  it('numbers indistinguishable names in stable key order after applying identity privacy', async () => {
+    const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
+    const entries = ['b', 'a'].map(key => ({ key, serviceTitle: 'ChatGPT', userLabel: 'Personal label',
+      email: `leeroy+${key}@example.com`,
+      presentIdentity: (identity: ConnectedAccountIdentityInput) => presentConnectedAccountIdentity({
+        ...identity, label: identity.label ?? null, email: identity.email ?? null, accountId: identity.accountId ?? null, hidden: true,
+      }),
+    }));
+    for (const order of [entries, [...entries].reverse()]) {
+      const names = presentConnectedAccountNames(order);
+      expect(names.get('a')?.primaryLabel).toBe('Personal label 1');
+      expect(names.get('b')?.primaryLabel).toBe('Personal label 2');
+      expect([...names.values()].map(name => name.primaryLabel).join(' ')).not.toContain('@example.com');
+    }
+  });
+
+  it('keeps the nickname and numbers generic labels when provider names are hidden', async () => {
+    const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
+    const entry = {
+      serviceTitle: 'ChatGPT', providerDisplayName: 'Provider Name',
+      presentIdentity: (identity: ConnectedAccountIdentityInput) => presentConnectedAccountIdentity({
+        ...identity, label: identity.label ?? null, email: identity.email ?? null, accountId: identity.accountId ?? null, hidden: true,
+      }),
+    };
+    const names = presentConnectedAccountNames([
+      { ...entry, key: 'b' }, { ...entry, key: 'a' }, { ...entry, key: 'c', userLabel: 'My nickname' },
+    ]);
+    expect(names.get('a')?.primaryLabel).toBe('ChatGPT account');
+    expect(names.get('b')?.primaryLabel).toBe('ChatGPT account 2');
+    expect(names.get('c')?.primaryLabel).toBe('My nickname');
+  });
+
   it('tells apart accounts that read as their service account by a stable order, never an id', async () => {
     const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
     const entry = (key: string, extra: Readonly<{ serviceTitle?: string; email?: string }> = {}) => ({

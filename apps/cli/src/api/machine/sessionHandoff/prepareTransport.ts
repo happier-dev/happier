@@ -1,327 +1,193 @@
 import type {
-  SessionHandoffMetadataV2,
   SessionHandoffPrepareTargetRequest,
-  TransferEndpointCandidate,
 } from '@happier-dev/protocol';
+import { bindTransferEnvelope, selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 import { copyFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { withPinnedUnixDirectory, type PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
 import { materializeWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 import type { SessionHandoffSourceExportRecord } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import { logger } from '@/ui/logger';
+import type { TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
+import { MACHINE_CARRIER_UNAVAILABLE_CODE } from '@/daemon/peer/iroh/machineCarrier';
+import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
+import { fetchDirectTransferPayloadViaCarrier, parsePreparedDirectTransferExport } from '@/workspaces/sync/directTransferSeedClient';
+import type { prepareAdmittedExternalActionHandoffCarrier } from '@/api/externalActionExecutionAuthorization';
 
 import {
-  type DirectPeerOnDemandTransferScope,
-  isDirectPeerTransferProtocolError,
+  requestDirectPeerTransferToFile,
 } from '../../../machines/transfer/directPeerTransport';
-import { requestDirectPeerTransferToFileWithRetry } from '../../../machines/transfer/requestDirectPeerTransferToFileWithRetry';
 import {
   type MachineTransferChannel,
   requestServerRoutedTransferToFile,
 } from '../../../machines/transfer/serverRoutedTransport';
-import { createMachineTransferRouteCache } from '../../../machines/transfer/transferRouteCache';
-import { createFileTransferPayloadSource, resolveTransferPayloadSizeBytes, resolveTransferPayloadManifestHash, type TransferPayloadSource } from '../../../machines/transfer/transferPayloadSource';
-import { readSessionHandoffAgentBundleFile } from '../../../session/handoff/agentBundle/file';
+import { createFileTransferPayloadSource, resolveTransferPayloadSizeBytes, resolveTransferPayloadManifestHash } from '../../../machines/transfer/transferPayloadSource';
 import {
   buildSessionHandoffAgentBundleTransferId,
   buildSessionHandoffWorkspaceSeedTransferId,
 } from '../../../session/handoff/agentBundle/transferPublication';
-import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 
-export type SessionHandoffDirectPeerTransferHandle = Readonly<{
-  publishTransfer: (input: Readonly<{
-    transferId: string;
-    payload: Readonly<Record<never, never>>;
-    payloadSource?: TransferPayloadSource;
-    onDemandScope?: DirectPeerOnDemandTransferScope;
-  }>) => readonly TransferEndpointCandidate[] | Promise<readonly TransferEndpointCandidate[]>;
-  requestPayloadFile?: (input: Readonly<{
-    transferId: string;
-    endpointCandidates: readonly TransferEndpointCandidate[];
-    destinationPath: string;
-    expectedSizeBytes?: number;
-    expectedManifestHash?: string;
-    openBody?: unknown;
-    timeoutMs?: number;
-    onProgress?: (receivedBytes: number) => Promise<void> | void;
-  }>) => Promise<Readonly<{ destinationPath: string }>>;
-  clearPublishedTransfer: (transferId: string) => void;
+type HandoffPayloadRequest = Readonly<{
+  transferId: string;
+  destinationPath: string;
+  expectedSizeBytes?: number;
+  expectedManifestHash?: string;
+  onProgress?: (receivedBytes: number) => Promise<void> | void;
+  signal?: AbortSignal;
 }>;
 
-export function directPeerTransferUnavailable() {
-  return {
-    ok: false,
-    errorCode: 'direct_peer_transfer_unavailable',
-    error: 'Direct peer transfer is unavailable and server-routed fallback is disabled',
-  } as const;
+export type HandoffPayloadTransport = Readonly<{
+  strategy: SessionHandoffPrepareTargetRequest['negotiatedTransportStrategy'];
+  requestPayload(request: HandoffPayloadRequest): Promise<TransferPayloadFileResult | void>;
+  release(): Promise<void>;
+}>;
+
+export function handoffTransportUnavailable(): Error {
+  return Object.assign(new Error('The handoff transfer is unavailable'), { code: 'transport_unavailable' });
 }
 
-export function canUseDirectPeerForSessionHandoffAgentBundle(input: Readonly<{
+export async function acquireHandoffPayloadTransport(input: Readonly<{
   request: SessionHandoffPrepareTargetRequest;
-  directPeerRequesterAvailable: boolean;
-  hasLocalAgentBundle: boolean;
-  localAgentBundleEndpointCandidates?: readonly TransferEndpointCandidate[];
-  nowMs: number;
-}>): boolean {
-  const endpointCandidates =
-    input.request.handoffMetadataV2?.agentBundleTransferPublication?.endpointCandidates
-    ?? input.localAgentBundleEndpointCandidates
-    ?? input.request.endpointCandidates;
-  return input.hasLocalAgentBundle
-    || (input.directPeerRequesterAvailable
-      && endpointCandidates.some((candidate) => candidate.expiresAt >= input.nowMs));
+  machineTransferChannel?: MachineTransferChannel;
+  transferTimeoutMs?: number;
+  signal?: AbortSignal;
+  openCarrier(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
+  prepare(carrierPublicKey: string): ReturnType<typeof prepareAdmittedExternalActionHandoffCarrier>;
+}>): Promise<HandoffPayloadTransport> {
+  const { request, machineTransferChannel, transferTimeoutMs, signal } = input;
+  const format = selectTransferEnvelopeFormat({ protectedWrite: true });
+  let admission: Awaited<ReturnType<typeof input.prepare>> | undefined;
+  const invalidExport = (message: string) => Object.assign(new Error(message), { code: 'handoff_admission_mismatch' });
+  let prepared: ReturnType<typeof parsePreparedDirectTransferExport> | undefined;
+  try {
+    const tunnel = await input.openCarrier({
+      flow: 'file_transfer', sourceMachineId: request.targetMachineId, targetMachineId: request.sourceMachineId,
+      envelopeFormat: format,
+      ...(signal ? { signal } : {}),
+      prepareAdmittedFiniteTransfer: async publicKey => {
+        admission = await input.prepare(publicKey);
+        if (admission.kind === 'unavailable') return undefined;
+        prepared = parsePreparedDirectTransferExport({
+          raw: admission.prepared, expectedTransferId: buildSessionHandoffAgentBundleTransferId(request.handoffId),
+          createInvalidError: invalidExport,
+        });
+        const bundle = request.handoffMetadataV2?.agentBundleTransferPublication;
+        if (bundle && (bundle.transferId !== prepared.transferId || bundle.sizeBytes !== prepared.sizeBytes
+            || bundle.manifestHash !== prepared.manifestHash)) throw invalidExport('Prepared handoff bundle commitment does not match');
+        return admission.carrier;
+      },
+    });
+    const exportPublication = prepared;
+    if (!exportPublication) {
+      await tunnel.close();
+      throw invalidExport('Handoff carrier has no admitted source export');
+    }
+    const envelope = bindTransferEnvelope(format, tunnel.finiteAdmission);
+    if (envelope.format === 'unavailable') {
+      await tunnel.close();
+      throw handoffTransportUnavailable();
+    }
+    return {
+      strategy: 'direct_peer',
+      requestPayload: async ({ onProgress, signal: payloadSignal, ...payload }) => {
+        const transferSignal = signal && payloadSignal ? AbortSignal.any([signal, payloadSignal]) : signal ?? payloadSignal;
+        try {
+          return await fetchDirectTransferPayloadViaCarrier({
+            ...payload, prepared: exportPublication, issuedTunnel: tunnel,
+            localMachineId: request.targetMachineId, sourceMachineId: request.sourceMachineId,
+            requireCommitment: true, createInvalidCommitmentError: invalidExport,
+            ...(transferSignal ? { signal: transferSignal } : {}),
+            fetchPayloadFile: request => requestDirectPeerTransferToFile({ ...request, envelope,
+              ...(transferTimeoutMs === undefined ? {} : { timeoutMs: transferTimeoutMs }),
+              ...(onProgress ? { onProgress } : {}),
+            }),
+          });
+        } catch (error) {
+          transferSignal?.throwIfAborted();
+          const failure = await tunnel.readFailureDiagnostic?.().catch(() => undefined);
+          if (failure?.closingStage === 'transport' || failure?.closingStage === 'stream_decision') {
+            throw handoffTransportUnavailable();
+          }
+          throw error;
+        }
+      },
+      release: async () => { try { await tunnel.close(); }
+        catch { logger.warn('[session-handoff] Finite transfer carrier cleanup failed'); } },
+    };
+  } catch (error) {
+    signal?.throwIfAborted();
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (code !== MACHINE_CARRIER_UNAVAILABLE_CODE && code !== 'transport' && code !== 'transport_timeout' && code !== 'transport_closed' && code !== 'unavailable') throw error;
+    if (format !== 'chunk_envelope_v1' || admission?.allowServerRelay !== true || !machineTransferChannel) {
+      throw handoffTransportUnavailable();
+    }
+    return {
+      strategy: 'server_routed_stream',
+      requestPayload: payload => requestServerRoutedTransferToFile({
+        ...payload, sourceMachineId: request.sourceMachineId, machineTransferChannel,
+        ...(transferTimeoutMs === undefined ? {} : { timeoutMs: transferTimeoutMs,
+          openBody: { t: 'session_handoff_prepare_v1', timeoutMs: transferTimeoutMs } }),
+      }),
+      release: async () => {},
+    };
+  }
 }
 
 /** Shared seed materialization below WorkspaceRef admission, carried by handoff's existing transports. */
 export async function materializePrepareManagedWorkspaceSeed(params: Readonly<{
   request: SessionHandoffPrepareTargetRequest;
   targetPath: string;
-  actualTransportStrategy: SessionHandoffPrepareTargetRequest['negotiatedTransportStrategy'];
+  prepareEntryAccess?: Parameters<typeof materializeWorkspaceExportArtifactsWithScmWorkspace>[0]['prepareEntryAccess'];
   localSourceExport: SessionHandoffSourceExportRecord | null;
-  machineTransferChannel?: MachineTransferChannel;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
-  transferTimeoutMs?: number;
+  payloadTransport?: HandoffPayloadTransport;
   assertCanContinue(): Promise<void>;
 }>): Promise<void> {
   const publication = params.request.handoffMetadataV2?.workspaceSeedTransferPublication;
   const transferId = buildSessionHandoffWorkspaceSeedTransferId(params.request.handoffId);
   if (!publication || publication.transferId !== transferId) throw new Error('Managed handoff workspace seed publication is unavailable');
-  const custody = await materializeWorkspaceSyncSeedExport({ operationId: transferId, targetPath: params.targetPath,
+  const materialize = async (pinnedTargetParent?: PinnedUnixDirectoryAccess) => {
+  const targetPath = pinnedTargetParent ? join(pinnedTargetParent.path, basename(params.targetPath)) : params.targetPath;
+  const custody = await materializeWorkspaceSyncSeedExport({ operationId: transferId, targetPath,
     requestPayload: async (request) => {
+      request.signal.throwIfAborted();
       await params.assertCanContinue();
       const expectedSizeBytes = request.transferId === transferId ? publication.sizeBytes : request.expectedSizeBytes;
       const expectedManifestHash = request.transferId === transferId ? publication.manifestHash : request.expectedManifestHash;
       const files = params.localSourceExport?.workspaceSeed?.files;
       const local = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
+      let written: TransferPayloadFileResult | void = undefined;
       if (local) {
         await copyFile(local.filePath, request.destinationPath);
       } else {
-        let transferred = false;
-        if (params.actualTransportStrategy === 'direct_peer' && params.directPeerTransfer?.requestPayloadFile) {
-          try {
-            await requestDirectPeerTransferToFileWithRetry({
-              requestTransferToFile: params.directPeerTransfer.requestPayloadFile,
-              transferId: request.transferId, destinationPath: request.destinationPath,
-              endpointCandidates: publication.endpointCandidates ?? params.request.endpointCandidates,
-              expectedSizeBytes, expectedManifestHash,
-              ...(params.transferTimeoutMs === undefined ? {} : { timeoutMs: params.transferTimeoutMs }),
-              onRetry: params.assertCanContinue,
-            });
-            transferred = true;
-          } catch (error) {
-            if (isSessionHandoffDirectPeerProtocolError(error)
-              || params.request.allowServerRoutedFallback === false || !params.machineTransferChannel) throw error;
-          }
-        }
-        if (!transferred) {
-          if (!params.machineTransferChannel) throw new Error(directPeerTransferUnavailable().error);
-          await requestServerRoutedTransferToFile({ transferId: request.transferId,
-            sourceMachineId: params.request.sourceMachineId, destinationPath: request.destinationPath,
-            machineTransferChannel: params.machineTransferChannel,
-            ...(params.transferTimeoutMs === undefined ? {} : { timeoutMs: params.transferTimeoutMs,
-              openBody: { t: 'session_handoff_prepare_v1', timeoutMs: params.transferTimeoutMs },
-            }),
-          });
-        }
+        if (!params.payloadTransport) throw handoffTransportUnavailable();
+        written = await params.payloadTransport.requestPayload({
+          transferId: request.transferId, destinationPath: request.destinationPath, expectedSizeBytes, expectedManifestHash, signal: request.signal,
+        });
       }
       const received = createFileTransferPayloadSource({ filePath: request.destinationPath });
-      if (expectedSizeBytes !== undefined && await resolveTransferPayloadSizeBytes(received) !== expectedSizeBytes
-        || expectedManifestHash !== undefined && await resolveTransferPayloadManifestHash(received) !== expectedManifestHash) {
+      const sizeBytes = written?.sizeBytes ?? await resolveTransferPayloadSizeBytes(received);
+      const manifestHash = written?.manifestHash ?? await resolveTransferPayloadManifestHash(received);
+      if (request.transferId === transferId && (sizeBytes !== expectedSizeBytes || manifestHash !== expectedManifestHash)) {
         throw new Error('Managed handoff workspace seed integrity mismatch');
       }
       await params.assertCanContinue();
+      return { sizeBytes, manifestHash };
     },
     materializeWorkspaceExportArtifacts: async (request) => await materializeWorkspaceExportArtifactsWithScmWorkspace({
-      ...request, assertCanContinue: params.assertCanContinue,
+      ...request, assertCanContinue: params.assertCanContinue, prepareEntryAccess: params.prepareEntryAccess, pinnedTargetParent,
     }),
   });
   try {
     await params.assertCanContinue();
     await custody.bindPromotedTarget();
-    await ensureProtectedLocalStateDirectory(params.targetPath, { authority: 'owned' });
+    if (pinnedTargetParent) await pinnedTargetParent.chmod(basename(params.targetPath), 0o700);
+    else await ensureProtectedLocalStateDirectory(params.targetPath, { authority: 'owned' });
     await custody.commit();
   } catch (error) { await custody.abort(); throw error; }
-}
-
-export function isSessionHandoffDirectPeerProtocolError(error: unknown): boolean {
-  if (isDirectPeerTransferProtocolError(error)) {
-    return true;
-  }
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  return error.message === 'Invalid session handoff transfer payload'
-    || error.message.startsWith('Direct peer transfer manifest mismatch for ');
-}
-
-async function requestServerRoutedPrepareAgentBundle(params: Readonly<{
-  transferId: string;
-  sourceMachineId: string;
-  destinationPath: string;
-  machineTransferChannel: MachineTransferChannel;
-  transferTimeoutMs?: number;
-  onProgress?: (receivedBytes: number) => Promise<void> | void;
-}>): Promise<SessionHandoffAgentBundle> {
-  const timeoutMs = params.transferTimeoutMs;
-  const openBody =
-    typeof timeoutMs === 'number'
-      ? {
-        t: 'session_handoff_prepare_v1',
-        timeoutMs,
-      }
-      : undefined;
-
-  await requestServerRoutedTransferToFile({
-    transferId: params.transferId,
-    sourceMachineId: params.sourceMachineId,
-    machineTransferChannel: params.machineTransferChannel,
-    destinationPath: params.destinationPath,
-    ...(openBody ? { openBody } : {}),
-    ...(timeoutMs ? { timeoutMs } : {}),
-    ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-  });
-  return await readSessionHandoffAgentBundleFile(params.destinationPath);
-}
-
-export async function resolvePrepareAgentBundle(params: Readonly<{
-  request: SessionHandoffPrepareTargetRequest;
-  actualTransportStrategy: SessionHandoffPrepareTargetRequest['negotiatedTransportStrategy'];
-  handoffMetadataV2?: SessionHandoffMetadataV2;
-  machineTransferChannel?: MachineTransferChannel;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
-  transferRouteCache?: ReturnType<typeof createMachineTransferRouteCache>;
-  transferTimeoutMs?: number;
-  invalidateDirectPeerRouteCacheForHandoffMachines?: (machineIds: readonly (string | undefined)[]) => void;
-  receivedAgentBundlePath: string;
-  onProgress?: (receivedBytes: number) => Promise<void> | void;
-  signal?: AbortSignal;
-  /** A locally exported bundle may still use the carrier admission gate. */
-  existingAgentBundle?: SessionHandoffAgentBundle;
-}>): Promise<SessionHandoffAgentBundle | undefined> {
-  const transferPublication = params.handoffMetadataV2?.agentBundleTransferPublication;
-  if (params.existingAgentBundle) {
-    return params.existingAgentBundle;
-  }
-  if (!transferPublication) {
-    if (params.actualTransportStrategy === 'server_routed_stream' && params.machineTransferChannel) {
-      return await requestServerRoutedPrepareAgentBundle({
-        transferId: buildSessionHandoffAgentBundleTransferId(params.request.handoffId),
-        sourceMachineId: params.request.sourceMachineId,
-        destinationPath: params.receivedAgentBundlePath,
-        machineTransferChannel: params.machineTransferChannel,
-        transferTimeoutMs: params.transferTimeoutMs,
-        ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-      });
-    }
-    return undefined;
-  }
-  const transferEndpointCandidates = transferPublication.endpointCandidates ?? params.request.endpointCandidates;
-  const allowServerRoutedFallback = params.request.allowServerRoutedFallback !== false;
-  const canFallbackToServerRouted = allowServerRoutedFallback
-    && params.machineTransferChannel !== undefined;
-
-  const agentBundle =
-    params.actualTransportStrategy === 'server_routed_stream' && params.machineTransferChannel
-      ? await requestServerRoutedPrepareAgentBundle({
-        transferId: transferPublication.transferId,
-        sourceMachineId: params.request.sourceMachineId,
-        destinationPath: params.receivedAgentBundlePath,
-        machineTransferChannel: params.machineTransferChannel,
-        transferTimeoutMs: params.transferTimeoutMs,
-        ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-      })
-      : params.actualTransportStrategy === 'direct_peer'
-        && transferEndpointCandidates
-        && params.directPeerTransfer?.requestPayloadFile
-        ? await (async (): Promise<SessionHandoffAgentBundle> => {
-          const endpointCandidates = transferEndpointCandidates.filter((candidate) => candidate.expiresAt >= Date.now());
-          if (endpointCandidates.length === 0) {
-            if (canFallbackToServerRouted && params.machineTransferChannel) {
-              return await requestServerRoutedPrepareAgentBundle({
-                transferId: transferPublication.transferId,
-                sourceMachineId: params.request.sourceMachineId,
-                destinationPath: params.receivedAgentBundlePath,
-                machineTransferChannel: params.machineTransferChannel,
-                transferTimeoutMs: params.transferTimeoutMs,
-                ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-              });
-            }
-            throw new Error(directPeerTransferUnavailable().error);
-          }
-          params.invalidateDirectPeerRouteCacheForHandoffMachines?.([
-            params.request.sourceMachineId,
-            params.request.targetMachineId,
-          ]);
-          const cachedRoute = params.transferRouteCache?.readDirectPeerRoute({
-            remoteMachineId: params.request.sourceMachineId,
-            endpointCandidates,
-          });
-          if (cachedRoute?.status === 'unavailable') {
-            if (canFallbackToServerRouted && params.machineTransferChannel) {
-              return await requestServerRoutedPrepareAgentBundle({
-                transferId: transferPublication.transferId,
-                sourceMachineId: params.request.sourceMachineId,
-                destinationPath: params.receivedAgentBundlePath,
-                machineTransferChannel: params.machineTransferChannel,
-                transferTimeoutMs: params.transferTimeoutMs,
-                ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-              });
-            }
-            throw new Error(directPeerTransferUnavailable().error);
-          }
-          const timeoutMs = params.transferTimeoutMs;
-          try {
-              await requestDirectPeerTransferToFileWithRetry({
-                requestTransferToFile: params.directPeerTransfer!.requestPayloadFile!,
-                transferId: transferPublication.transferId,
-                endpointCandidates,
-                destinationPath: params.receivedAgentBundlePath,
-                expectedSizeBytes: transferPublication.sizeBytes,
-                expectedManifestHash: transferPublication.manifestHash,
-                ...(typeof timeoutMs === 'number' ? { timeoutMs } : {}),
-                ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-                maxAttempts: 8,
-                retryDelayMs: 250,
-                onRetry: async () => {
-                  params.invalidateDirectPeerRouteCacheForHandoffMachines?.([
-                    params.request.sourceMachineId,
-                    params.request.targetMachineId,
-                  ]);
-                },
-              });
-              params.transferRouteCache?.recordDirectPeerRouteViable({
-                remoteMachineId: params.request.sourceMachineId,
-                endpointCandidates,
-              });
-              return await readSessionHandoffAgentBundleFile(params.receivedAgentBundlePath);
-            } catch (error) {
-              if (isSessionHandoffDirectPeerProtocolError(error)) {
-                throw error;
-              }
-              params.transferRouteCache?.recordDirectPeerRouteUnavailable(
-                {
-                  remoteMachineId: params.request.sourceMachineId,
-                  endpointCandidates,
-                },
-                error instanceof Error ? error.message : 'Direct peer transfer failed',
-              );
-              if (canFallbackToServerRouted && params.machineTransferChannel) {
-                return await requestServerRoutedPrepareAgentBundle({
-                  transferId: transferPublication.transferId,
-                  sourceMachineId: params.request.sourceMachineId,
-                  destinationPath: params.receivedAgentBundlePath,
-                  machineTransferChannel: params.machineTransferChannel,
-                  transferTimeoutMs: params.transferTimeoutMs,
-                  ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-                });
-              }
-              throw new Error(directPeerTransferUnavailable().error);
-            }
-        })()
-        : undefined;
-
-  if (!agentBundle) {
-    return undefined;
-  }
-
-  return agentBundle;
+  };
+  if (params.prepareEntryAccess && process.platform === 'linux') {
+    await withPinnedUnixDirectory(dirname(params.targetPath), materialize);
+  } else await materialize();
 }

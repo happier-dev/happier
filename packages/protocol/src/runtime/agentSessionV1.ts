@@ -1,63 +1,44 @@
+import { AssistantMessagePhaseV1Schema, exactString, opaqueNonBlankString, HostIdSchema, ProviderIdSchema, SafeIntegerSchema } from './agentSessionScalarsV1.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
-import * as zMini from 'zod/mini';
+import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 as LIMITS } from './agentSessionLimitsV1.js';
-import {
-  AgentSessionProviderBindingV1Schema,
-  type AgentSessionProviderBindingV1,
-} from '../providers/sessions/agentSessionProviderBindingV1.js';
-import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import {
-  AgentPermissionIntentV1Schema,
-  AgentSessionToolPolicyShapeV1,
-  type AgentPermissionIntentV1 as CanonicalAgentPermissionIntentV1,
-} from './permissionIntentV1.js';
-import { SESSION_RUNTIME_ACTIVITY_ACTIVE_COUNT_MAX } from '../sessions/runtime/activity/sessionRuntimeActivity.js';
-import { StrictJsonValueSchema, withStrictJsonInput, type JsonValue as StrictJsonValue } from '../json/strictJsonValue.js';
+import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
+import type { AgentPermissionIntentV1 as CanonicalAgentPermissionIntentV1 } from './permissionIntentV1.js';
+import { SESSION_RUNTIME_ACTIVITY_ACTIVE_COUNT_MAX, SessionRuntimeScheduledWakeSchema } from '../sessions/runtime/activity/sessionRuntimeActivity.js';
+import { StrictJsonValueSchema, type JsonValue as StrictJsonValue } from '../json/strictJsonValue.js';
 import { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from './eventKindsV1.js';
-import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { AgentRuntimeDiagnosticDataV1Schema } from './agentRuntimeDiagnosticV1.js';
-import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
-import { UsageRequestAttributionSchema } from '../usage/usageAnalyticsContracts.js';
-import { McpToolLaunchPoliciesV1Schema, type McpToolLaunchPolicyV1 } from '../mcp/servers/tools/resolveMcpToolDecisionV1.js';
+import { AgentUsageObservedPayloadV1Schema } from './agentUsageObservedPayloadV1.js';
 import { TranscriptPeerSenderV1Schema } from '../sessions/messages/transcriptPeerSenderV1.js';
+import { ProbedCatalogOptionSchema } from '../capabilities/probedCatalogOption.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AgentSessionRuntimeRetryV1Schema } from './agentSessionRuntimeRetryV1.js';
 
 export { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from './eventKindsV1.js';
-export { AgentRuntimeDiagnosticDataV1Schema } from './agentRuntimeDiagnosticV1.js';
+export { AgentRuntimeDiagnosticDataV1Schema, type AgentRuntimeDiagnosticDataV1 } from './agentRuntimeDiagnosticV1.js';
+export { AgentSessionRuntimeRetryV1Schema, type AgentSessionRuntimeRetryV1 } from './agentSessionRuntimeRetryV1.js';
+
+/** Host-resolved controls supported by a native idle-compaction runtime. */
+export const AgentSessionIdleCompactionPreferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  enabled: z.boolean(),
+  minContextTokens: z.optional(SafeIntegerSchema),
+}));
+export type AgentSessionIdleCompactionPreferenceV1 = z.infer<typeof AgentSessionIdleCompactionPreferenceV1Schema>;
 
 const HOST_ID_MAX = LIMITS.hostIndexedIdMaxCodeUnits;
-const PROVIDER_ID_MAX = LIMITS.providerIdMaxCodeUnits;
 const INPUT_IDS_MAX = LIMITS.inputIdsMaxItems;
 const NAME_MAX = LIMITS.toolNameMaxCodeUnits;
-const MODEL_ID_MAX = LIMITS.modelIdMaxCodeUnits;
-const SOURCE_MAX = LIMITS.usageSourceMaxCodeUnits;
 const PATH_MAX = LIMITS.filePathMaxCodeUnits;
 const DESCRIPTION_MAX = LIMITS.descriptionMaxCodeUnits;
-const INPUT_TEXT_CANDIDATE_MAX = LIMITS.p0MeasuredCandidates.inputTextMaxCodeUnits;
-const TRANSCRIPT_TEXT_CANDIDATE_MAX = LIMITS.p0MeasuredCandidates.transcriptTextMaxCodeUnits;
 const COMPACT_INSTRUCTIONS_MAX = LIMITS.compactInstructionsMaxCodeUnits;
-const EVENT_JSON_BYTES_CANDIDATE_MAX = LIMITS.p0MeasuredCandidates.eventMaxJsonBytes;
-const SEND_JSON_BYTES_CANDIDATE_MAX = LIMITS.p0MeasuredCandidates.sendRequestMaxJsonBytes;
 
-function exactString(max: number) {
-  return z.string().check(z.minLength(1), maxCodeUnits(max), z.refine((value) => value === value.trim(), 'Identifiers must not contain leading or trailing whitespace'));
-}
-
-function opaqueNonBlankString(max: number) {
-  return lazyZodSchema(() => NonBlankOpaqueIdentifierSchema.check(maxCodeUnits(max)));
-}
-
-const HostIdSchema = lazyZodSchema(() => exactString(HOST_ID_MAX));
-/**
- * Identifiers the Agent mints — session, turn, tool-call, message, edit and
- * observation ids. Happier correlates and replays them, never re-canonicalizes
- * them, so they are validated for presence and carried byte for byte.
- */
-const ProviderIdSchema = lazyZodSchema(() => opaqueNonBlankString(PROVIDER_ID_MAX));
 const InputIdSchema = lazyZodSchema(() => opaqueNonBlankString(HOST_ID_MAX));
-const SafeIntegerSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(LIMITS.safeIntegerMax)));
 /**
  * The strict runtime JSON value used at admission boundaries. Aggregate byte
  * limits belong to a real transport, persistence, or external contract owner;
@@ -65,21 +46,6 @@ const SafeIntegerSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonneg
  */
 export const AgentRuntimeJsonValueV1Schema: z.ZodMiniType<StrictJsonValue, unknown> = StrictJsonValueSchema;
 
-/**
- * The strict JSON value on the canonical runtime **event** union, where
- * the boundary is the event's own `eventMaxJsonBytes` ceiling and nothing else.
- *
- * The distinction remains important. `AgentSessionRuntimeEventV1Schema` is parsed
- * on read — Host Event dispatch (`plugins/events/hostV1.ts`), external-session
- * transcript replay (`apps/cli/src/session/external/terminalFollowProjection.ts`)
- * — so a tool payload that was admissible when the event was written has to
- * stay readable. Applying a smaller unrelated ceiling here would retroactively
- * refuse already-written payloads; a ~1.5 MB tool result is an ordinary size
- * for a file read or a search. The event bound is
- * the ceiling that was in force when the event was produced, so it is the only
- * one a reader may enforce.
- */
-const AgentRuntimeEventJsonValueV1Schema: z.ZodMiniType<StrictJsonValue, unknown> = StrictJsonValueSchema;
 export const AgentRuntimeJsonValueSchema = AgentRuntimeJsonValueV1Schema;
 
 export const AgentSessionProviderCheckpointMaxJsonBytesV1 = 4_096;
@@ -90,13 +56,6 @@ export const AgentSessionProviderCheckpointV1Schema = lazyZodSchema(() => AgentR
 export type AgentSessionProviderCheckpointV1 = z.infer<
   typeof AgentSessionProviderCheckpointV1Schema
 >;
-
-const TimestampedAgentValueV1Schema = <ValueSchema extends z.core.SomeType>(
-  value: ValueSchema,
-) => z.strictObject({
-  value,
-  updatedAtMs: SafeIntegerSchema,
-});
 
 const AgentLaunchEnvironmentCoreV1Schema = lazyZodSchema(() => z.strictObject({
   values: z.record(exactString(HOST_ID_MAX), z.string()),
@@ -116,53 +75,21 @@ const AgentLaunchEnvironmentCoreV1Schema = lazyZodSchema(() => z.strictObject({
 
 export const AgentLaunchEnvironmentV1Schema = lazyZodSchema(() => zMini.pipe(AgentRuntimeJsonValueV1Schema, AgentLaunchEnvironmentCoreV1Schema));
 
-const AgentConfigurationScalarV1Schema = lazyZodSchema(() => z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.null(),
-]));
 export {
   AGENT_PERMISSION_INTENTS_V1,
   AgentPermissionIntentV1Schema,
   parseAgentPermissionIntentV1Alias,
 } from './permissionIntentV1.js';
-export const AgentSessionProviderResumeV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('provider_session.v1'),
-  providerSessionId: ProviderIdSchema,
-}));
-export type AgentSessionProviderResumeV1 = z.infer<typeof AgentSessionProviderResumeV1Schema>;
-
 export { AgentSessionToolPolicyShapeV1 } from './permissionIntentV1.js';
-
-const AgentSessionConfigurationSnapshotCoreV1Schema = lazyZodSchema(() => z.strictObject({
-  ...AgentSessionToolPolicyShapeV1,
-  mode: TimestampedAgentValueV1Schema(z.nullable(exactString(MODEL_ID_MAX))),
-  model: TimestampedAgentValueV1Schema(z.nullable(exactString(MODEL_ID_MAX))),
-  permissionIntent: TimestampedAgentValueV1Schema(zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema))),
-  /** Host role restriction; independent of the permission intent used as delegation ceiling. */
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
-  options: z.record(
-    exactString(HOST_ID_MAX),
-    TimestampedAgentValueV1Schema(AgentConfigurationScalarV1Schema),
-  ),
-  /** Stable provider-owned continuation identity; never an opaque credential payload. */
-  providerSessionResume: z.optional(AgentSessionProviderResumeV1Schema),
-}));
-
-export const AgentSessionConfigurationSnapshotV1Schema = lazyZodSchema(() => withStrictJsonInput(AgentSessionConfigurationSnapshotCoreV1Schema));
-
-export type AgentSessionConfigurationUpdateV1 = z.infer<
-  typeof AgentSessionConfigurationSnapshotV1Schema
-> & Readonly<{
-  providerBinding?: AgentSessionProviderBindingV1;
-  mcpToolPolicy?: Readonly<Record<string, McpToolLaunchPolicyV1>>;
-}>;
-export const AgentSessionConfigurationUpdateV1Schema =
-  withStrictJsonInput(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AgentSessionConfigurationSnapshotCoreV1Schema, {
-      providerBinding: zMini.optional(AgentSessionProviderBindingV1Schema),
-      mcpToolPolicy: zMini.optional(McpToolLaunchPoliciesV1Schema),
-    })))) as z.ZodMiniType<AgentSessionConfigurationUpdateV1, AgentSessionConfigurationUpdateV1>;
+export {
+  AgentSessionProviderResumeV1Schema,
+  AgentSessionConfigurationSnapshotV1Schema,
+  AgentSessionConfigurationUpdateV1Schema,
+  type AgentSessionProviderResumeV1,
+  type AgentSessionConfigurationSnapshotV1,
+  type AgentSessionConfigurationUpdateV1,
+  type AgentConfigurationScalarV1,
+} from './agentSessionConfigurationV1.js';
 
 const EventBaseSchema = lazyZodSchema(() => z.strictObject({
   sequence: SafeIntegerSchema,
@@ -178,6 +105,7 @@ const RuntimeActivitySnapshotEventSchema = lazyZodSchema(() => (<T extends z.Zod
   kind: z.literal('runtime-activity-snapshot'),
   state: z.enum(['active', 'idle', 'unknown']),
   activeCount: SessionRuntimeActivitySlotActiveCountSchema,
+  scheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),
 })).check(z.superRefine((value, context) => {
   if (value.state === 'active') {
     if (value.activeCount <= 0) {
@@ -199,63 +127,6 @@ const TurnEventBaseShape = {
 };
 
 const InputIdsSchema = lazyZodSchema(() => z.tuple([InputIdSchema], InputIdSchema).check(z.refine((ids) => ids.length <= INPUT_IDS_MAX, 'Input id tuple limit exceeded'), z.refine((ids) => new Set(ids).size === ids.length, 'Input ids must be duplicate-free')));
-
-const UsageTokensSchema = lazyZodSchema(() => z.strictObject({
-  input: SafeIntegerSchema,
-  output: SafeIntegerSchema,
-  reasoning: SafeIntegerSchema,
-  cacheRead: SafeIntegerSchema,
-  cacheWrite: SafeIntegerSchema,
-  total: SafeIntegerSchema,
-}));
-
-const UsageCostSchema = lazyZodSchema(() => z.strictObject({
-  reportedUsd: z.number().check(z.nonnegative()),
-  estimatedUsd: z.number().check(z.nonnegative()),
-  invoiceUsd: z.optional(z.number().check(z.nonnegative())),
-  billingContext: z.optional(z.enum([
-    'api_usage',
-    'subscription_included',
-    'subscription_with_possible_overage',
-    'unknown',
-  ])),
-  costSource: z.optional(z.enum([
-    'provider_reported',
-    'provider_reported_api_equivalent',
-    'pricing_estimate',
-    'invoice',
-    'none',
-  ])),
-  currency: exactString(LIMITS.usage.currencyMaxCodeUnits),
-  breakdown: z.optional(z.record(
-    exactString(LIMITS.usage.breakdownKeyMaxCodeUnits),
-    z.number().check(z.nonnegative()),
-  ).check(z.refine((value) => Object.keys(value).length <= LIMITS.usage.breakdownMaxEntries, 'Usage breakdown entry limit exceeded'))),
-  effectiveUsd: z.optional(z.number().check(z.nonnegative())),
-}));
-
-const ContextUsageSchema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  modelId: z.nullable(exactString(MODEL_ID_MAX)),
-  usedTokens: SafeIntegerSchema,
-  windowTokens: z.nullable(SafeIntegerSchema),
-  totalProcessedTokens: z.nullable(SafeIntegerSchema),
-  baselineTokens: z.nullable(SafeIntegerSchema),
-  isAutoCompactEnabled: z.nullable(z.boolean()),
-  categories: z.nullable(z.array(z.strictObject({
-    key: exactString(LIMITS.usage.contextCategoryKeyMaxCodeUnits),
-    label: z.nullable(z.string().check(maxCodeUnits(LIMITS.usage.contextCategoryLabelMaxCodeUnits))),
-    tokens: SafeIntegerSchema,
-  })).check(z.maxLength(LIMITS.usage.contextCategoriesMaxItems))),
-  observedAtMs: SafeIntegerSchema,
-  source: z.enum(['provider_live', 'provider_turn', 'derived_estimate']),
-}));
-
-const UsageMeasurementShape = {
-  tokens: z.optional(UsageTokensSchema),
-  cost: z.optional(UsageCostSchema),
-  context: z.optional(ContextUsageSchema),
-};
 
 const InputCustodySchemas = [
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EventBaseSchema, {
@@ -290,7 +161,31 @@ const InputCustodySchemas = [
   }))),
 ] as const;
 
+export const AgentSessionConnectedAccountIdentityObservedEventV1Schema = lazyZodSchema(() => z.strictObject({
+  ...EventBaseSchema.shape,
+  kind: z.literal('connected-account-identity-observed'),
+  service: asProtocolZod(PluginContributionIdentityV1Schema),
+  nativeSessionId: ProviderIdSchema,
+  providerOrganizationId: z.nullable(ProviderIdSchema),
+  observedAtMs: SafeIntegerSchema,
+}));
+
+export const AgentSessionCatalogChangedEventV1Schema = lazyZodSchema(() => z.strictObject({
+  ...EventBaseSchema.shape,
+  kind: z.literal('catalog-changed'),
+  catalog: z.literal('skills'),
+}));
+export type AgentSessionCatalogChangedEventV1 = z.infer<typeof AgentSessionCatalogChangedEventV1Schema>;
+
 const LifecycleSchemas = [
+  AgentSessionCatalogChangedEventV1Schema,
+  AgentSessionConnectedAccountIdentityObservedEventV1Schema,
+  lazyZodSchema(() => z.strictObject({
+    ...EventBaseSchema.shape,
+    kind: z.literal('config-options'),
+    configOptions: z.readonly(z.array(ProbedCatalogOptionSchema)),
+    modelConfigOptionId: z.optional(NonBlankOpaqueIdentifierSchema),
+  })),
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EventBaseSchema, {
     kind: z.literal('provider-session-id'),
     providerSessionId: ProviderIdSchema,
@@ -317,12 +212,37 @@ const LifecycleSchemas = [
     })).check(z.maxLength(4_096)),
   }))),
   lazyZodSchema(() => z.strictObject({
+    ...EventBaseSchema.shape,
+    kind: z.literal('provider-continuation-registered'),
+    continuationId: ProviderIdSchema,
+    parentTurnId: HostIdSchema,
+    parentToolCallId: ProviderIdSchema,
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...EventBaseSchema.shape,
+    kind: z.literal('provider-continuation-released'),
+    continuationId: ProviderIdSchema,
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...EventBaseSchema.shape,
+    kind: z.literal('provider-tool-contexts-released'),
+    parentTurnId: HostIdSchema,
+    toolCallIds: z.array(ProviderIdSchema),
+  })),
+  lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,
     kind: z.literal('turn-start'),
     startedBy: z.enum(['host', 'provider']),
     causedByTurnId: z.optional(HostIdSchema),
+    /** Host-correlated Queue localId that caused this exact native new-turn start. */
+    startingInputId: z.optional(InputIdSchema),
+    continuationId: z.optional(ProviderIdSchema),
   })),
-  lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-progress') })),
+  lazyZodSchema(() => z.strictObject({
+    ...TurnEventBaseShape,
+    kind: z.literal('turn-progress'),
+    retry: z.optional(AgentSessionRuntimeRetryV1Schema),
+  })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-agent-id-observed'), agentTurnId: ProviderIdSchema })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-complete') })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-failed'), diagnostic: AgentRuntimeDiagnosticDataV1Schema })),
@@ -368,6 +288,7 @@ const OutputSchemas = [
     messageId: zMini.optional(ProviderIdSchema),
     channel: z.enum(['assistant', 'reasoning']),
     text: z.string(),
+    phase: z.optional(AssistantMessagePhaseV1Schema),
     sidechainId: z.optional(HostIdSchema),
   })),
   lazyZodSchema(() => z.strictObject({
@@ -376,7 +297,7 @@ const OutputSchemas = [
     kind: z.literal('tool-call'),
     toolCallId: ProviderIdSchema,
     toolName: exactString(NAME_MAX),
-    input: AgentRuntimeEventJsonValueV1Schema,
+    input: AgentRuntimeJsonValueV1Schema,
     sidechainId: z.optional(HostIdSchema),
   })),
   lazyZodSchema(() => z.strictObject({
@@ -384,7 +305,7 @@ const OutputSchemas = [
     turnId: z.optional(HostIdSchema),
     kind: z.literal('tool-progress'),
     toolCallId: ProviderIdSchema,
-    progress: AgentRuntimeEventJsonValueV1Schema,
+    progress: AgentRuntimeJsonValueV1Schema,
     sidechainId: z.optional(HostIdSchema),
   })),
   lazyZodSchema(() => z.strictObject({
@@ -392,7 +313,7 @@ const OutputSchemas = [
     turnId: z.optional(HostIdSchema),
     kind: z.literal('tool-result'),
     toolCallId: ProviderIdSchema,
-    output: AgentRuntimeEventJsonValueV1Schema,
+    output: AgentRuntimeJsonValueV1Schema,
     isError: z.optional(z.boolean()),
     sidechainId: z.optional(HostIdSchema),
   })),
@@ -400,13 +321,17 @@ const OutputSchemas = [
     kind: z.literal('transcript-message-committed'),
     messageId: ProviderIdSchema,
     role: z.enum(['user', 'assistant', 'reasoning']),
-    text: z.string().check(maxCodeUnits(TRANSCRIPT_TEXT_CANDIDATE_MAX)),
+    text: z.string(),
     turnId: z.optional(HostIdSchema),
     sidechainId: z.optional(HostIdSchema),
+    /** Opaque native user content retained for round trips; never host authority or rendered markup. */
+    nativeContent: z.optional(z.array(AgentRuntimeJsonValueV1Schema)),
     /** Assistant-channel text delivered by another agent (teammate or subagent hand-back), not the Agent's reply. */
     peer: z.optional(TranscriptPeerSenderV1Schema),
   }).check(z.refine((value) => value.peer === undefined || (value.role === 'assistant' && value.turnId === undefined),
-    'Peer-delivered text is Session-scoped assistant-channel text')))),
+    'Peer-delivered text is Session-scoped assistant-channel text'),
+    z.refine((value) => value.nativeContent === undefined || value.role === 'user',
+      'Opaque native content belongs to committed user messages')))),
   lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,
     turnId: z.optional(HostIdSchema),
@@ -414,32 +339,12 @@ const OutputSchemas = [
     editId: ProviderIdSchema,
     path: z.string().check(maxCodeUnits(PATH_MAX)),
     description: z.optional(z.string().check(maxCodeUnits(DESCRIPTION_MAX))),
-    diff: z.optional(z.string().check(maxCodeUnits(LIMITS.p0MeasuredCandidates.fileEditMemberMaxCodeUnits))),
-    oldContent: z.optional(z.string().check(maxCodeUnits(LIMITS.p0MeasuredCandidates.fileEditMemberMaxCodeUnits))),
-    newContent: z.optional(z.string().check(maxCodeUnits(LIMITS.p0MeasuredCandidates.fileEditMemberMaxCodeUnits))),
+    diff: z.optional(z.string()),
+    oldContent: z.optional(z.string()),
+    newContent: z.optional(z.string()),
     sidechainId: z.optional(HostIdSchema),
-  }).check(z.refine((value) => jsonByteLength({
-      diff: value.diff,
-      oldContent: value.oldContent,
-      newContent: value.newContent,
-    }) <= LIMITS.p0MeasuredCandidates.fileEditContentMaxJsonBytes, 'File-edit content exceeds the CORE-A candidate byte bound'))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EventBaseSchema, {
-    kind: z.literal('usage-observed'),
-    observationId: ProviderIdSchema,
-    attribution: zMini.optional(UsageRequestAttributionSchema),
-    turnId: z.optional(HostIdSchema),
-    source: exactString(SOURCE_MAX),
-    scope: z.enum(['turn_delta', 'session_cumulative', 'session_final']),
-    modelId: z.optional(exactString(MODEL_ID_MAX)),
-    accounting: z.optional(z.strictObject({
-      nativeSessionId: zMini.optional(ProviderIdSchema),
-      inferenceId: zMini.optional(ProviderIdSchema),
-      inputIncludesCache: z.optional(z.boolean()),
-      outputIncludesReasoning: z.optional(z.boolean()),
-      historyComplete: z.optional(z.boolean()),
-    })),
-    ...UsageMeasurementShape,
-  })).check(z.refine((value) => value.tokens !== undefined || value.cost !== undefined || value.context !== undefined, 'At least one usage measurement is required'))),
+  })),
+  lazyZodSchema(() => z.safeExtend(AgentUsageObservedPayloadV1Schema, EventBaseSchema.shape)),
   lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,
     kind: z.literal('turn-rollback-boundary'),
@@ -455,7 +360,7 @@ const CompactionCommonShape = {
   kind: lazyZodSchema(() => z.literal('context-compaction')),
   compactionId: HostIdSchema,
   turnId: z.optional(HostIdSchema),
-  trigger: lazyZodSchema(() => z.enum(['manual', 'automatic', 'threshold', 'overflow', 'unknown'])),
+  trigger: lazyZodSchema(() => z.enum(['manual', 'idle', 'automatic', 'threshold', 'overflow', 'unknown'])),
   retryAttempt: z.optional(SafeIntegerSchema),
 };
 
@@ -506,19 +411,18 @@ const AgentSessionRuntimeEventCoreV1Schema = lazyZodSchema(() => z.union([
   AgentSessionCompactionEventV1Schema,
 ]));
 
-function jsonByteLength(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
-}
-
 export const AgentSessionRuntimeEventV1Schema = lazyZodSchema(() => AgentSessionRuntimeEventCoreV1Schema.check(z.superRefine((value, context) => {
-  if (jsonByteLength(value) > EVENT_JSON_BYTES_CANDIDATE_MAX) {
-    context.addIssue({ code: 'custom', message: 'Agent runtime event exceeds the CORE-A candidate byte bound' });
+  if (value.kind === 'turn-start' && value.continuationId !== undefined
+    && (value.startedBy !== 'provider' || value.causedByTurnId === undefined)) {
+    context.addIssue({ code: 'custom', message: 'Provider continuations require their originating turn' });
   }
 })));
+
 export const AgentSessionRuntimeEventSchema = AgentSessionRuntimeEventV1Schema;
 
 const AgentSessionInputV1Schema = lazyZodSchema(() => z.strictObject({
-  text: z.string().check(maxCodeUnits(INPUT_TEXT_CANDIDATE_MAX)),
+  text: z.string(),
+  outputSchema: z.optional(PluginJsonSchemaV2Schema),
   structuredInput: zMini.optional(AgentRuntimeJsonValueV1Schema),
 }));
 
@@ -534,15 +438,11 @@ export const AgentSessionSendRequestV1Schema = lazyZodSchema(() => z.strictObjec
   delivery: AgentSessionDeliveryV1Schema,
   /** Immutable authority for the exact admitted input; absent for legacy/host sends. */
   causalPermissionAuthority: zMini.optional(SessionInputCausalPermissionAuthorityV1Schema),
-}).check(z.superRefine((value, context) => {
-  if (jsonByteLength(value) > SEND_JSON_BYTES_CANDIDATE_MAX) {
-    context.addIssue({ code: 'custom', message: 'Agent runtime send request exceeds the CORE-A candidate byte bound' });
-  }
-})));
+}));
 
 export const AgentSessionCompactRequestV1Schema = lazyZodSchema(() => z.strictObject({
   compactionId: HostIdSchema,
-  trigger: z.literal('manual'),
+  trigger: z.enum(['manual', 'idle']),
   instructions: z.optional(z.string().check(maxCodeUnits(COMPACT_INSTRUCTIONS_MAX))),
 }));
 
@@ -592,11 +492,7 @@ export type AgentSessionRuntimeEvent = z.infer<typeof AgentSessionRuntimeEventV1
 export type AgentSessionRuntimeEventV1 = AgentSessionRuntimeEvent;
 AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 satisfies readonly AgentSessionRuntimeEventV1['kind'][];
 export type AgentLaunchEnvironmentV1 = z.infer<typeof AgentLaunchEnvironmentV1Schema>;
-export type AgentConfigurationScalarV1 = z.infer<typeof AgentConfigurationScalarV1Schema>;
 export type AgentPermissionIntentV1 = CanonicalAgentPermissionIntentV1;
-export type AgentSessionConfigurationSnapshotV1 = z.infer<
-  typeof AgentSessionConfigurationSnapshotV1Schema
->;
 export type AgentSessionSendRequest = z.infer<typeof AgentSessionSendRequestV1Schema>;
 export type AgentSessionSendRequestV1 = AgentSessionSendRequest;
 export type AgentSessionCompactRequest = z.infer<typeof AgentSessionCompactRequestV1Schema>;

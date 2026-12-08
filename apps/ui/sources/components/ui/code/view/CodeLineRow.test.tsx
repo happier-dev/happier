@@ -35,6 +35,22 @@ installCodeViewCommonModuleMocks({
 });
 
 describe('CodeLineRow', () => {
+    it.each(['simple', 'advanced'] as const)('layers semantic roles over %s syntax without changing Find, diagnostics or text', async mode => {
+        const { CodeLineRow } = await import('./CodeLineRow');
+        const theme = createThemeFixture();
+        const screen = await renderScreen(<CodeLineRow line={{ id: 'semantic', sourceIndex: 0, hunkIndex: null, kind: 'file', oldLine: null, newLine: 1,
+            renderPrefixText: '', renderCodeText: 'const target = 1;', renderIsHeaderLine: false, selectable: true }} selected={false}
+            syntaxHighlighting={{ mode, language: 'typescript', maxLineLength: 100 }}
+            advancedTokens={[{ text: 'const ', color: theme.colors.syntax.keyword }, { text: 'target = 1;', color: theme.colors.syntax.default }]}
+            semanticTokens={[{ start: 6, end: 12, role: 'function' }]}
+            findRanges={[{ start: 6, end: 12, current: true }]}
+            diagnostics={[{ start: 6, end: 12, severity: 'error' }]} />);
+        const role = screen.tree.root.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style).color === theme.colors.syntax.function);
+        expect(role.length).toBeGreaterThan(0);
+        const match = screen.findAllByTestId('find-match-current');
+        expect(match.at(-1)?.children.join('')).toBe('target');
+        expect(role[0].findAll(node => node.props.testID === 'find-match-current').length).toBeGreaterThan(0);
+    });
     it('keeps an interactive selected-line coat translucent without fading code or selection actions', async () => {
         const { CodeLineRow } = await import('./CodeLineRow');
         const onPressLine = vi.fn();
@@ -403,6 +419,30 @@ describe('CodeLineRow', () => {
         const style = codeNode!.props.style;
         const flattened = Array.isArray(style) ? style.flat() : [style];
         expect(flattened.some((s: any) => s?.whiteSpace === 'pre-wrap')).toBe(true);
+    });
+
+    it('mounts semantic, problem and intra-line diff runs as spans of the line text, not more app text components', async () => {
+        // A file or diff view mounts these per run on every visible line; only the line's own app Text resolves
+        // typography, scaling and selectability.
+        const { CodeLineRow } = await import('./CodeLineRow');
+        const theme = createThemeFixture();
+        const appTexts = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.tree.root
+            .findAll((node) => (node.type as { render?: { name?: string } } | null)?.render?.name === 'AppText').length;
+        const base = { sourceIndex: 0, hunkIndex: null, oldLine: null, newLine: 1, renderPrefixText: '+', renderCodeText: 'const target = 1;',
+            renderIsHeaderLine: false, selectable: true } as const;
+        const highlighting = { mode: 'simple', language: 'typescript', maxLineLength: 100 } as const;
+        const plainFile = await renderScreen(<CodeLineRow line={{ ...base, id: 'plain-file', kind: 'file' }} selected={false} syntaxHighlighting={highlighting} />);
+        const plainAdd = await renderScreen(<CodeLineRow line={{ ...base, id: 'plain-add', kind: 'add' }} selected={false} syntaxHighlighting={highlighting} />);
+        const runs = await renderScreen(<CodeLineRow line={{ ...base, id: 'runs', kind: 'file' }} selected={false}
+            syntaxHighlighting={{ ...highlighting, mode: 'advanced' }}
+            advancedTokens={[{ text: 'const ', color: theme.colors.syntax.keyword }, { text: 'target = 1;', color: theme.colors.syntax.default }]}
+            semanticTokens={[{ start: 6, end: 12, role: 'function' }]}
+            diagnostics={[{ start: 6, end: 12, severity: 'error' }]} />);
+        const segments = await renderScreen(<CodeLineRow line={{ ...base, id: 'segments', kind: 'add', renderIntraLineDiffSegments: [
+            { text: 'const ', kind: 'context' }, { text: 'target', kind: 'added' }, { text: ' = 1;', kind: 'context' }] } as any}
+            selected={false} syntaxHighlighting={highlighting} />);
+        expect(appTexts(runs)).toBe(appTexts(plainFile));
+        expect(appTexts(segments)).toBe(appTexts(plainAdd));
     });
 
     it('renders intra-line diff segments when provided', async () => {

@@ -1,0 +1,120 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import {
+    computeMachineInstallationPairingAccountDigestV1,
+    readVerifiedMachineInstallationPairingCandidateV1,
+    signMachineInstallationBindingV1,
+} from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+
+const HOME_ID = 'srv_cliBindingFixture';
+
+function jwt(sub: string): string {
+    const encode = (value: object) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+    return [encode({ alg: 'none', typ: 'JWT' }), encode({ sub }), ''].join('.');
+}
+
+async function setup(registration?: object) {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-paired-binding-'));
+    process.env.HAPPIER_HOME_DIR = homeDir;
+    process.env.HAPPIER_ACTIVE_SERVER_ID = 'cloud';
+    writeFileSync(join(homeDir, 'settings.json'), JSON.stringify({
+        schemaVersion: 6, onboardingCompleted: true, activeServerId: 'cloud',
+        servers: { cloud: { id: 'cloud', name: 'cloud', serverUrl: 'https://api.happier.dev', webappUrl: 'https://app.happier.dev',
+            createdAt: 0, updatedAt: 0, lastUsedAt: 0 } },
+    }), 'utf8');
+    vi.resetModules();
+    const store = await import('./machineRegistrationStore');
+    if (registration) await store.updateMachineRegistration(() => registration);
+    return {
+        store,
+        paired: await import('./pairedInstallationBinding'),
+        registrationIdentity: await import('./resolveMachineRegistrationIdentity'),
+    };
+}
+
+async function approve(candidate: unknown, pairingSecret: Uint8Array, terminalPublicKey: Uint8Array, accountId: string) {
+    const recoverySecret = new Uint8Array(32).fill(21);
+    const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
+    const payload = readVerifiedMachineInstallationPairingCandidateV1({ candidate, pairingSecret, terminalPublicKey, homeId: HOME_ID, accountId });
+    if (!payload) throw new Error('candidate did not verify');
+    return await signMachineInstallationBindingV1({
+        payload, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+    });
+}
+
+describe('paired installation binding', () => {
+    const previous = { home: process.env.HAPPIER_HOME_DIR, server: process.env.HAPPIER_ACTIVE_SERVER_ID };
+    afterEach(() => {
+        if (previous.home === undefined) delete process.env.HAPPIER_HOME_DIR; else process.env.HAPPIER_HOME_DIR = previous.home;
+        if (previous.server === undefined) delete process.env.HAPPIER_ACTIVE_SERVER_ID; else process.env.HAPPIER_ACTIVE_SERVER_ID = previous.server;
+        vi.resetModules();
+    });
+
+    it('offers this installation in the pairing transcript and presents the approved binding at registration', async () => {
+        const { store, paired, registrationIdentity } = await setup();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, 'account-1');
+
+        expect(await paired.recordPairedInstallationBinding({ binding, token: jwt('account-1'), homeServerIdentityId: HOME_ID })).toBe(true);
+        const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-1' });
+        expect(machineId).toBe(binding!.machineId);
+        const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token: jwt('account-1') });
+        expect(identity.installationBinding).toEqual(binding);
+        expect(identity.installationXWingPublicKey).toBe(binding!.installationXWingPk);
+    });
+
+    it('keeps the Machine id of the Account it last used on this Home', async () => {
+        const { store, paired } = await setup({ machineId: 'machine-kept', accountId: 'account-1', machineIdByAccountId: { 'account-1': 'machine-kept' } });
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        expect(candidate.previousAccount).toEqual({
+            accountDigest: computeMachineInstallationPairingAccountDigestV1(HOME_ID, 'account-1'), machineId: 'machine-kept',
+        });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, 'account-1');
+        expect(binding!.machineId).toBe('machine-kept');
+        expect(await paired.recordPairedInstallationBinding({ binding, token: jwt('account-1'), homeServerIdentityId: HOME_ID })).toBe(true);
+        expect((await store.ensureLocalMachineId({ accountId: 'account-1' })).machineId).toBe('machine-kept');
+    });
+
+    it('uses the newly approved Machine id when pairing an Account used earlier on this Home', async () => {
+        const { store, paired, registrationIdentity } = await setup({
+            machineId: 'machine-current', accountId: 'account-current',
+            machineIdByAccountId: { 'account-current': 'machine-current', 'account-earlier': 'machine-earlier' },
+        });
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, 'account-earlier');
+        const token = jwt('account-earlier');
+
+        expect(await paired.recordPairedInstallationBinding({ binding, token, homeServerIdentityId: HOME_ID })).toBe(true);
+        const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-earlier' });
+        expect(machineId).toBe(binding?.machineId);
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toEqual(binding);
+        expect(await store.readMachineRegistration()).toMatchObject({ machineIdByAccountId: { 'account-current': 'machine-current' } });
+    });
+
+    it('records nothing for a binding of another Account, Home or installation', async () => {
+        const { paired, registrationIdentity, store } = await setup();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, 'account-1');
+        expect(await paired.recordPairedInstallationBinding({ binding, token: jwt('account-2'), homeServerIdentityId: HOME_ID })).toBe(false);
+        expect(await paired.recordPairedInstallationBinding({ binding, token: jwt('account-1'), homeServerIdentityId: 'srv_otherHome' })).toBe(false);
+        expect(await paired.recordPairedInstallationBinding({
+            binding: { ...binding, installationId: 'installation-elsewhere' }, token: jwt('account-1'), homeServerIdentityId: HOME_ID,
+        })).toBe(false);
+        const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-1' });
+        const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token: jwt('account-1') });
+        expect(identity.installationBinding).toBeUndefined();
+    });
+});

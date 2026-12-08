@@ -131,6 +131,7 @@ describe('OpenCode External Session observation', () => {
         accountingSource: {
           accountingSources: ['opencode-native-accounting'],
           resourceKey: expect.stringMatching(/^opencode-resource-v2:managed:[A-Za-z0-9_-]{43}$/u),
+          rootField: 'directory',
           changeObservation: 'observe_resource',
         },
       },
@@ -199,6 +200,8 @@ describe('OpenCode External Session observation', () => {
         accountingSource: {
           accountingSources: ['opencode-native-accounting'],
           resourceKey: expect.stringMatching(/^opencode-resource-v2:external:[A-Za-z0-9_-]{43}$/u),
+          rootField: 'directory',
+          rootPath: '/tmp/external-attach',
           changeObservation: 'observe_resource',
         },
       },
@@ -665,8 +668,8 @@ describe('OpenCode External Session observation', () => {
       { provenance: 'untrusted-observation', connectionGeneration: 1 },
     );
     expect(requestTranscriptRefresh.mock.calls).toEqual([
-      [first.linkKey, 'ses-shared'],
-      [otherDirectory.linkKey, 'ses-shared'],
+      [first.linkKey, 'ses-shared', undefined],
+      [otherDirectory.linkKey, 'ses-shared', { accounting: false }],
     ]);
     onEvent?.(
       {
@@ -678,7 +681,7 @@ describe('OpenCode External Session observation', () => {
       { provenance: 'untrusted-observation', connectionGeneration: 1 },
     );
     expect(requestReconcile).toHaveBeenCalledTimes(2);
-    expect(requestReconcile).toHaveBeenLastCalledWith('ses-shared');
+    expect(requestReconcile).toHaveBeenLastCalledWith('ses-shared', undefined);
     expect(requestTranscriptRefresh).toHaveBeenCalledTimes(2);
     onEvent?.(
       {
@@ -691,7 +694,7 @@ describe('OpenCode External Session observation', () => {
       { provenance: 'untrusted-observation', connectionGeneration: 1 },
     );
     expect(requestReconcile).toHaveBeenCalledTimes(3);
-    expect(requestReconcile).toHaveBeenLastCalledWith('ses-shared');
+    expect(requestReconcile).toHaveBeenLastCalledWith('ses-shared', { accounting: false });
     onEvent?.(
       {
         directory: '/tmp/project',
@@ -901,6 +904,56 @@ describe('OpenCode External Session observation', () => {
     // endpoint holds it, and observation streams through the sentinel origin.
     await vi.waitFor(() => expect(observedBaseUrl).toBe('http://opencode-managed.invalid'));
     await disposable.dispose();
+  });
+
+  it('wakes accounting for paid assistant settlement and stream gaps while following text deltas', async () => {
+    let deliver: ((event: OpenCodeGlobalEvent, delivery: OpenCodeGlobalEventDelivery) => void) | undefined;
+    const contribution = createOpenCodeExternalSessionObservationContribution({
+      subscribeGlobalEvents: async ({ onEvent, signal }) => {
+        deliver = onEvent;
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      },
+    });
+    const descriptor = contribution.describeResource(linkedManagedSource('ses-paid'));
+    const accountingWakes: (string | undefined)[] = [];
+    const transcriptWakes: string[] = [];
+    const observer = await contribution.observeResource({
+      resourceKey: descriptor.resourceKey,
+      signal: new AbortController().signal,
+      managedEndpointRead: unavailableManagedEndpointRead,
+      emit() {},
+      requestReconcile(nativeSessionId, options?: { accounting?: boolean }) {
+        if (options?.accounting !== false) accountingWakes.push(nativeSessionId);
+      },
+      requestTranscriptRefresh(linkKey, nativeSessionId, options?: { accounting?: boolean }) {
+        transcriptWakes.push(linkKey);
+        if (options?.accounting !== false) accountingWakes.push(nativeSessionId);
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(deliver).toBeDefined());
+      const event = (type: string, properties: unknown, directory?: string) => deliver?.(
+        { directory, payload: { type, properties } },
+        { provenance: 'untrusted-observation', connectionGeneration: 1 },
+      );
+      const info = { id: 'msg-paid', sessionID: 'ses-paid', role: 'assistant', time: { created: 1, completed: 2 },
+        tokens: { input: 2, output: 3 }, cost: 0.1 };
+      event('message.updated', { info }, '/tmp/project');
+      expect(accountingWakes).toEqual(['ses-paid']);
+      event('message.part.delta', { sessionID: 'ses-paid', messageID: 'msg-paid', delta: 'more text' }, '/tmp/project');
+      event('message.part.updated', { part: { sessionID: 'ses-paid', messageID: 'msg-paid', type: 'text' } }, '/tmp/project');
+      event('message.updated', { info: { ...info, role: 'user' } }, '/tmp/project');
+      expect(transcriptWakes).toEqual(Array(4).fill(descriptor.linkKey));
+      expect(accountingWakes).toEqual(['ses-paid']);
+      event('message.updated', { info }, '/tmp/project');
+      expect(accountingWakes).toEqual(['ses-paid']);
+      event('message.updated', { info: { ...info, id: 'msg-next' } }, '/tmp/project');
+      expect(accountingWakes).toEqual(['ses-paid', 'ses-paid']);
+      deliver?.({ type: 'server.connected' }, { provenance: 'connection-boundary', connectionGeneration: 2 });
+      expect(accountingWakes).toEqual(['ses-paid', 'ses-paid', undefined]);
+    } finally {
+      await observer.dispose();
+    }
   });
 
   it('reconciles each unique directory once with exact ordered outcomes and isolated failures', async () => {

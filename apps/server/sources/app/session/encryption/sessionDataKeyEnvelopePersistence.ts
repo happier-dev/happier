@@ -1,10 +1,12 @@
 import type { Prisma } from "@prisma/client";
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { encodeBase64 } from "privacy-kit";
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadinessReadScope } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadinessReadScope, type AccountRecipientEnvelopeReadinessRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { RECIPIENT_READINESS_SELECT } from "./sessionDataKeyRecipientProjection";
 
 /**
@@ -93,13 +95,39 @@ export function resolveViewerSessionNotificationContentAvailability(
     recipientReadiness: AccountRecipientEnvelopeReadinessReadScope = deriveAccountRecipientEnvelopeReadinessFromRow,
 ): boolean {
     if (row.encryptionMode === "plain") return true;
-    if (row.encryptionMode !== "e2ee") return false;
+    const tag = readCurrentViewerEnvelopeTag(row, recipientReadiness);
+    return tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG;
+}
+
+function readCurrentViewerEnvelopeTag(
+    row: SessionDataKeyEnvelopeViewerRow,
+    recipientReadiness: AccountRecipientEnvelopeReadinessReadScope,
+): ReturnType<typeof readEncryptedDataKeyEnvelopeV1Tag> {
+    if (row.encryptionMode !== "e2ee") return null;
     const envelope = row.dataKeyEnvelopes[0];
-    if (!envelope) return false;
-    if (recipientReadiness(envelope.recipientAccount).status !== "available") {
-        return false;
+    if (!envelope || recipientReadiness(envelope.recipientAccount).status !== "available") return null;
+    return readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
+}
+
+/**
+ * Whether an authorized viewer may attempt a client-side content read.
+ * Unlike a rich notification, an explicit read can use the retained owner-only
+ * Account reader when the Session envelope is genuinely absent. This is only
+ * eligibility: the key-holding reader must still authenticate/open the content.
+ * A present invalid envelope never falls back, and neither does a recipient.
+ */
+export function resolveViewerSessionContentReadAvailability(
+    row: SessionDataKeyEnvelopeViewerRow & Readonly<{
+        accountId: string;
+        account: AccountRecipientEnvelopeReadinessRow & Readonly<{ id: string }>;
+    }>,
+    viewerAccountId: string,
+): boolean {
+    if (row.encryptionMode === "plain") return true;
+    if (row.encryptionMode === "e2ee" && row.accountId === viewerAccountId && row.dataKeyEnvelopes.length === 0) {
+        return deriveAccountRecipientEnvelopeReadinessFromRow(row.account).status === "available";
     }
-    return isStructurallyValidSessionDataKeyEnvelope(envelope.encryptedDataKey);
+    return readCurrentViewerEnvelopeTag(row, deriveAccountRecipientEnvelopeReadinessFromRow) !== null;
 }
 
 /**
@@ -110,12 +138,91 @@ export function resolveViewerSessionNotificationContentAvailability(
  * only: the server cannot tell whether the recipient can actually open it.
  */
 export function isStructurallyValidSessionDataKeyEnvelope(bytes: Uint8Array): boolean {
-    return parseEncryptedDataKeyEnvelopeV1(new Uint8Array(bytes)) !== null;
+    return readEncryptedDataKeyEnvelopeV1Tag(bytes) !== null;
 }
+
+/** The exact owner tuple selects protected direct sharing for this Session. */
+export async function hasProtectedSessionOwnerEnvelopeInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    ownerAccountId: string;
+}>): Promise<boolean> {
+    const envelope = await readSessionDataKeyEnvelopeInTx(tx, {
+        sessionId: input.sessionId,
+        recipientAccountId: input.ownerAccountId,
+    });
+    return envelope !== null && readEncryptedDataKeyEnvelopeV1Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG;
+}
+
+type SessionDataKeyEnvelopeTuple = Readonly<{
+    sessionId: string;
+    recipientAccountId: string;
+    encryptedDataKey: Uint8Array;
+}>;
+
+type SessionDataKeyEnvelopeWrite = SessionDataKeyEnvelopeTuple & Readonly<{
+    /** Newborn Sessions and grant transitions already announce the changed tuple. */
+    markRecipientChanged: boolean;
+}>;
 
 export type SessionDataKeyEnvelopeWriteResult =
     | Readonly<{ ok: true }>
     | Readonly<{ ok: false; error: "invalid_envelope" }>;
+
+type PredecessorRepairPage =
+    | Readonly<{
+        sessionId: string;
+        ownerAccountId: string;
+        entries: readonly Omit<SessionDataKeyEnvelopeTuple, "sessionId">[];
+    }>
+    | Readonly<{
+        recipientAccountId: string;
+        sessions: readonly Readonly<{ id: string; accountId: string }>[];
+        entries: readonly Omit<SessionDataKeyEnvelopeTuple, "recipientAccountId">[];
+    }>;
+
+type PredecessorRepairResult =
+    | Readonly<{ ok: true; appliedCount: number }>
+    | Readonly<{ ok: false; error: "invalid_request" | "recipient_changed" }>;
+
+/** The caller already fenced the Sessions and Accounts and authorized the bounded page. */
+export async function writePredecessorSessionDataKeyEnvelopePageInTx(
+    tx: Tx,
+    page: PredecessorRepairPage,
+): Promise<PredecessorRepairResult> {
+    if (page.entries.some(entry => !isLegacyEncryptedDataKeyEnvelopeV1(entry.encryptedDataKey))) {
+        return { ok: false, error: "invalid_request" };
+    }
+    const preflight: readonly Prisma.SessionDataKeyEnvelopeWhereInput[] = "sessionId" in page
+        ? [{ sessionId: page.sessionId, recipientAccountId: { in: [
+            page.ownerAccountId, ...page.entries.map(entry => entry.recipientAccountId),
+        ] } }]
+        : portableQueryChunks({
+            values: page.sessions,
+            // One target Session ID and its exact two-column owner tuple.
+            bindingsPerValue: 3,
+            fixedBindings: 2,
+        }).map(sessions => ({
+            OR: [
+                { recipientAccountId: page.recipientAccountId, sessionId: { in: sessions.map(session => session.id) } },
+                ...sessions.map(session => ({ sessionId: session.id, recipientAccountId: session.accountId })),
+            ],
+        }));
+    for (const where of preflight) {
+        const existing = await tx.sessionDataKeyEnvelope.findMany({ where, select: { encryptedDataKey: true } });
+        if (existing.some(row => {
+            const tag = readEncryptedDataKeyEnvelopeV1Tag(row.encryptedDataKey);
+            return tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
+        })) return { ok: false, error: "recipient_changed" };
+    }
+
+    const tuples = "sessionId" in page
+        ? page.entries.map(entry => ({ ...entry, sessionId: page.sessionId }))
+        : page.entries.map(entry => ({ ...entry, recipientAccountId: page.recipientAccountId }));
+    for (const tuple of tuples) {
+        await persistSessionDataKeyEnvelopeInTx(tx, { ...tuple, markRecipientChanged: true });
+    }
+    return { ok: true, appliedCount: tuples.length };
+}
 
 /**
  * Write one recipient's envelope inside the caller's transaction.
@@ -135,24 +242,19 @@ export type SessionDataKeyEnvelopeWriteResult =
  */
 export async function writeSessionDataKeyEnvelopeInTx(
     tx: Tx,
-    params: Readonly<{
-        sessionId: string;
-        recipientAccountId: string;
-        encryptedDataKey: Uint8Array;
-        /**
-         * Creation writes the owner's own envelope while materializing the
-         * Session, which its caller already announces, and a grant transition
-         * publishes its own coalesced change. Only a standalone write to an
-         * existing Session needs to invalidate the recipient here.
-         */
-        markRecipientChanged: boolean;
-    }>,
+    params: SessionDataKeyEnvelopeWrite & Readonly<{ suite?: 'self' | 'other' }>,
 ): Promise<SessionDataKeyEnvelopeWriteResult> {
-    const encryptedDataKey = new Uint8Array(params.encryptedDataKey);
-    if (parseEncryptedDataKeyEnvelopeV1(encryptedDataKey) === null) {
+    const expectedTag = params.suite === 'self' ? ENCRYPTED_DATA_KEY_SELF_TAG
+        : params.suite === 'other' ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+    if (readEncryptedDataKeyEnvelopeV1Tag(params.encryptedDataKey) !== expectedTag) {
         return { ok: false, error: "invalid_envelope" };
     }
+    await persistSessionDataKeyEnvelopeInTx(tx, params);
+    return { ok: true };
+}
 
+async function persistSessionDataKeyEnvelopeInTx(tx: Tx, params: SessionDataKeyEnvelopeWrite): Promise<void> {
+    const encryptedDataKey = Buffer.from(params.encryptedDataKey);
     await tx.sessionDataKeyEnvelope.upsert({
         where: {
             sessionId_recipientAccountId: {
@@ -163,9 +265,9 @@ export async function writeSessionDataKeyEnvelopeInTx(
         create: {
             sessionId: params.sessionId,
             recipientAccountId: params.recipientAccountId,
-            encryptedDataKey: Buffer.from(encryptedDataKey),
+            encryptedDataKey,
         },
-        update: { encryptedDataKey: Buffer.from(encryptedDataKey) },
+        update: { encryptedDataKey },
     });
 
     if (params.markRecipientChanged) {
@@ -178,8 +280,6 @@ export async function writeSessionDataKeyEnvelopeInTx(
             entityId: params.sessionId,
         });
     }
-
-    return { ok: true };
 }
 
 /**

@@ -8,18 +8,217 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
+import { applyConnectedServiceRuntimeAuthFailureSourceBinding, recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { resolveContinuationResumePromptMode } from '@/daemon/connectedServices/continuation/switchRecovery';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { reloadConfiguration } from '@/configuration';
 import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
+import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
+import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
 import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
 import { executeBoundedBackendRun } from './bounded/loop';
 import type { ExecutionRunState } from './executionRunTypes';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
 
-it.each([false, true])('completes a Claude terminal child through the shared Session Run owner with its native reply (hook first=%s)', async hookFirst => {
+it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota failures through real recovery with continuation %s', async resumeMode => {
+    const sdk = createSdkExecFixture();
+    const readNativePromptCount = () => sdk.written.filter(record => record !== null && typeof record === 'object'
+        && 'type' in record && record.type === 'user').length;
+    const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+        { exec: sdk.service });
+    let persistedPrompt = '';
+    // Native JSONL persistence is an OS boundary. The accepted prompt is already
+    // on disk when quota fails, but its file notification has not arrived yet.
+    vi.mocked(boundary.agentRuntime.transcripts.fileFollow.follow).mockImplementation(async input => ({
+        id: 'quota-native-proof', close: async () => {}, drainNow: async () => {
+            await input.onLine({ line: JSON.stringify({ type: 'user', uuid: 'quota-user-row',
+                sessionId: 'native-consecutive-quota', message: { role: 'user', content: persistedPrompt } }),
+                sourcePath: input.path, sequence: 1 });
+        },
+    }));
+    const runtime = createClaudeNativeRuntime({
+        resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false,
+        openSession: async ({ request }) => createClaudeAgentSdkTurnOperations({
+            ctx: boundary, directory: request.cwd, happierSessionId: request.sessionId,
+            launchEnv: {}, permissionMode: 'default',
+            enableSessionResumability: true,
+            ...(request.kind === 'resume' ? { initialProviderSessionId: request.providerSessionId } : {}),
+        }),
+    });
+    const rows = new Map<string, unknown>();
+    const recoveryDecisions: Array<Readonly<{ turnId: string; status: string; reason?: string }>> = [];
+    let nowMs = Date.now();
+    const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: Date.now,
+        // Group persistence and native generation application are external
+        // boundaries. A selected single profile must never touch them.
+        loadState: async () => { throw new Error('No group state exists for this profile'); },
+        commitSwitch: async () => { throw new Error('A profile cannot commit a group switch'); },
+        applyGeneration: async () => { throw new Error('A profile cannot apply a group generation'); },
+    });
+    const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+        nowMs: () => nowMs,
+        store: { read: key => rows.get(key) ?? null, write: (key, value) => { rows.set(key, value); } },
+        resume: async () => ({ status: 'continued' }),
+    });
+    const host = createNativeAgentSessionInteractionHostRuntime({ runtime,
+        lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+            occurrenceId: 'claude-consecutive-quota', isCurrent: () => true },
+        options: { cwd: '/tmp/claude-consecutive-quota', runId: 'claude-consecutive-quota', scope: 'session_owned',
+            backendId: 'claude', permissionMode: 'read_only',
+            async prepareRuntimeFailureRecovery({ diagnostic, interruptedOriginId, signal, onRecoveryWaiting }) {
+                const details = diagnostic.details;
+                const failure = sanitizeConnectedServiceRuntimeFailureClassification(details && typeof details === 'object'
+                    && !Array.isArray(details) ? details.runtimeAuthClassification : null);
+                if (!failure) throw new Error('The SDK quota failure must retain its recovery classification');
+                const serviceId = 'happier.agent.claude/claude-subscription';
+                const profileId = 'quota-profile';
+                const resumePromptMode = await resolveContinuationResumePromptMode({ serviceId,
+                    readAccountSettings: () => ({ usageLimitRecoverySettingsV1: { resumePromptMode: resumeMode } }),
+                });
+                const result = await recoverConnectedServiceRuntimeFailure({
+                    scope: { kind: 'run', runId: 'claude-consecutive-quota' },
+                    selection: { kind: 'profile', serviceId, profileId },
+                    classification: applyConnectedServiceRuntimeAuthFailureSourceBinding(failure,
+                        { serviceId, profileId, groupId: null, generation: null, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }),
+                    switchCoordinator, temporaryThrottleScheduler, onRecoveryWaiting,
+                    continuation: { interruptedOriginId, resumePromptMode, recoveryKind: failure.kind,
+                        customResumePrompt: null }, signal, isCurrent: () => !signal.aborted, nowMs: Date.now,
+                });
+                recoveryDecisions.push({ turnId: interruptedOriginId, status: result.status,
+                    ...(result.status === 'failed' ? { reason: result.reason } : {}) });
+                return result.status === 'continue' ? { ...result, prepareResume: async () => undefined } : result;
+            },
+        },
+        sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+        createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+    });
+    const manager = new VoiceAgentManager({ createRuntime: () => withExecutionRunHostRuntimeCleanup(
+        createLazyExecutionRunHostRuntime({ resolveRuntime: async () => host }), async () => {},
+    ) });
+    try {
+        const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+            idleTtlSeconds: 60, initialContext: '' });
+        let expectedProcesses = 0;
+        for (const attempt of [1, 2]) {
+            const promptsBeforeTurn = readNativePromptCount();
+            const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: `Question ${attempt}` });
+            // Successful recovery retains its SDK query for the next ordinary
+            // turn; a terminal quota with continuation off closes that query.
+            if (attempt === 1 || resumeMode === 'off') expectedProcesses += 1;
+            await vi.waitFor(() => expect(sdk.processes).toHaveLength(expectedProcesses));
+            await vi.waitFor(() => expect(readNativePromptCount()).toBe(promptsBeforeTurn + 1));
+            const process = sdk.processes.at(-1)!;
+            await vi.waitFor(() => expect(process.written).toContainEqual(expect.objectContaining({ type: 'user' })));
+            // The process transport fixture carries unknown vendor JSON.
+            const submitted = process.written.filter(record => record !== null && typeof record === 'object'
+                && 'type' in record && record.type === 'user').at(-1) as { message: { content: string } };
+            persistedPrompt = submitted.message.content;
+            await sdk.emitSessionHook('native-consecutive-quota', { hook_event_name: 'SessionStart',
+                source: attempt === 1 ? 'startup' : 'resume', transcript_path: '/tmp/claude-consecutive-quota/native.jsonl' });
+            await sdk.emitSessionHook('native-consecutive-quota', { hook_event_name: 'UserPromptSubmit', prompt: persistedPrompt });
+            await process.emit({ type: 'assistant', uuid: `weekly-error-${attempt}`, session_id: 'native-consecutive-quota',
+                isApiErrorMessage: true, isSidechain: false, error: 'rate_limit',
+                message: { role: 'assistant', stop_reason: 'stop_sequence', content: [{ type: 'text',
+                    // The second quota follows the first reset and continuation.
+                    text: `You've hit your weekly limit · resets Nov ${attempt === 1 ? 14 : 21}, 4pm (Europe/Amsterdam)` }] } });
+            let initialSettled: Awaited<ReturnType<typeof manager.readTurnStream>> | undefined;
+            await vi.waitFor(async () => {
+                const read = await manager.readTurnStream({ voiceAgentId, streamId, cursor: 0, waitForEvents: false });
+                if (read.done) initialSettled = read;
+                expect(read.done).toBe(true);
+            });
+            expect(initialSettled!.events).toContainEqual(expect.objectContaining({ t: 'error', errorCode: 'usage_limit' }));
+            expect(initialSettled!.events.filter(event => event.t === 'error')).toHaveLength(1);
+            expect(initialSettled!.events.some(event => event.t === 'done' || event.t === 'voice_output')).toBe(false);
+            if (resumeMode === 'standard') {
+                const waiting = temporaryThrottleScheduler.read('run:claude-consecutive-quota');
+                expect(waiting).toMatchObject({ status: 'waiting', attemptCount: 0 });
+                expect(initialSettled!.events).toContainEqual(expect.objectContaining({ t: 'error',
+                    usageLimitRecovery: expect.objectContaining({ nextCheckAtMs: waiting!.nextRetryAtMs,
+                        authSelectionKind: 'profile' }) }));
+                expect(JSON.stringify(initialSettled!.events)).not.toContain('quota-profile');
+                expect(manager.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState).toBe('active_turn');
+                expect(recoveryDecisions).toHaveLength(attempt - 1);
+                // A second spoken commit must consume the retained waiting fact,
+                // without trying to admit another native turn or cancelling it.
+                const nativePromptsBeforeRepeat = readNativePromptCount();
+                const repeated = await manager.startTurnStream({ voiceAgentId, userText: 'Are you still waiting?' });
+                let settled: Awaited<ReturnType<typeof manager.readTurnStream>> | undefined;
+                await vi.waitFor(async () => {
+                    const read = await manager.readTurnStream({ voiceAgentId, streamId: repeated.streamId,
+                        cursor: 0, waitForEvents: false });
+                    if (read.done) settled = read;
+                    expect(read.done).toBe(true);
+                });
+                expect(settled!.events).toContainEqual(expect.objectContaining({ t: 'error', errorCode: 'usage_limit' }));
+                expect(settled!.events.filter(event => event.t === 'error')).toHaveLength(1);
+                expect(settled!.events).toContainEqual(expect.objectContaining({ t: 'error',
+                    usageLimitRecovery: expect.objectContaining({ nextCheckAtMs: waiting!.nextRetryAtMs }) }));
+                expect(settled!.events.some(event => event.t === 'done' || event.t === 'voice_output')).toBe(false);
+                expect(sdk.processes).toHaveLength(expectedProcesses);
+                expect(readNativePromptCount()).toBe(nativePromptsBeforeRepeat);
+                expect(temporaryThrottleScheduler.read('run:claude-consecutive-quota')).toMatchObject({ status: 'waiting', attemptCount: 0 });
+                expect(recoveryDecisions).toHaveLength(attempt - 1);
+                // Advance the real scheduler's provider reset boundary. Voice did
+                // not cancel or retry the native Run when its own stream settled.
+                nowMs = waiting!.nextRetryAtMs!;
+                await temporaryThrottleScheduler.wake({ sessionId: waiting!.sessionId, reason: 'manual' });
+                expectedProcesses += 1;
+                await vi.waitFor(() => expect(sdk.processes).toHaveLength(expectedProcesses));
+                // Once native continuation starts, the old waiting projection
+                // must no longer disguise an ordinary active-turn refusal.
+                const active = await manager.startTurnStream({ voiceAgentId, userText: 'Are you working now?' });
+                let activeSettled: Awaited<ReturnType<typeof manager.readTurnStream>> | undefined;
+                await vi.waitFor(async () => {
+                    const read = await manager.readTurnStream({ voiceAgentId, streamId: active.streamId,
+                        cursor: 0, waitForEvents: false });
+                    if (read.done) activeSettled = read;
+                    expect(read.done).toBe(true);
+                });
+                expect(activeSettled!.events).toContainEqual(expect.objectContaining({ t: 'error',
+                    errorCode: 'agent_runtime_turn_already_active' }));
+                await sdk.processes.at(-1)!.emit({ type: 'result', subtype: 'success', is_error: false,
+                    session_id: 'native-consecutive-quota', result: 'Native recovery completed.' });
+                await vi.waitFor(() => expect(manager.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState).toBe('idle'));
+            } else {
+                expect(manager.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState).toBe('idle');
+                expect(initialSettled!.events).toContainEqual(expect.objectContaining({ t: 'error',
+                    usageLimitResetAtMs: expect.any(Number) }));
+            }
+        }
+        expect(recoveryDecisions).toEqual(resumeMode === 'off' ? [
+            expect.objectContaining({ status: 'failed', reason: 'continuation_disabled' }),
+            expect.objectContaining({ status: 'failed', reason: 'continuation_disabled' }),
+        ] : [expect.objectContaining({ status: 'continue' }), expect.objectContaining({ status: 'continue' })]);
+        expect(new Set(recoveryDecisions.map(result => result.turnId)).size).toBe(2);
+        const promptsBeforeNextTurn = readNativePromptCount();
+        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Next question' });
+        await vi.waitFor(() => expect(readNativePromptCount()).toBe(promptsBeforeNextTurn + 1));
+        expect(sdk.processes).toHaveLength(expectedProcesses + (resumeMode === 'off' ? 1 : 0));
+        await sdk.processes.at(-1)!.emit({ type: 'result', subtype: 'success', is_error: false,
+            session_id: 'native-consecutive-quota', result: 'The next turn completed.' });
+        await vi.waitFor(async () => expect(await manager.readTurnStream({ voiceAgentId, streamId,
+            cursor: 0, waitForEvents: false })).toMatchObject({ done: true }));
+    } finally { temporaryThrottleScheduler.dispose(); await manager.dispose(); }
+});
+
+it.each([
+    { hookFirst: false, apiError: false },
+    { hookFirst: true, apiError: false },
+    { hookFirst: false, apiError: true },
+    { hookFirst: false, apiError: false, secret: 'synthetic-bounded-project-value' },
+])('settles a Claude terminal child through the shared Session Run owner ($hookFirst, API error=$apiError)', async ({ hookFirst, apiError, secret }) => {
     const terminal = createTerminalHostFixture();
     const hooks = createSessionHooksFixture();
     const boundary = createPluginContextFixture(terminal.service, createEventsFixture().service, { sessionHooks: hooks.service });
@@ -51,7 +250,10 @@ it.each([false, true])('completes a Claude terminal child through the shared Ses
     const messages: import('@/agent/core/AgentMessage').AgentMessage[] = [];
     const unsubscribe = host.subscribeMessages(message => messages.push(message));
     const providerSessionId = 'claude-terminal-native';
-    const text = JSON.stringify({ summary: 'C26_TERMINAL_CHILD_OK', deliverables: [{ id: 'reply', title: 'C26_TERMINAL_CHILD_OK' }] });
+    // The Agent echoes its launch's Project secret into the result it returns.
+    const summary = secret ? `C26_TERMINAL_CHILD_OK ${secret}` : 'C26_TERMINAL_CHILD_OK';
+    const text = JSON.stringify({ summary, deliverables: [{ id: 'reply', title: 'C26_TERMINAL_CHILD_OK' }] });
+    const releaseLaunch = secret ? registerTranscriptSecret(secret) : undefined;
     let unsubscribeController: (() => void) | undefined;
     try {
         const runId = 'claude-terminal-child';
@@ -75,7 +277,7 @@ it.each([false, true])('completes a Claude terminal child through the shared Ses
             writeActivityMarker: async () => {}, getNowMs: () => 2,
         }));
         const execution = executeBoundedBackendRun({ runId, callId: run.callId, sidechainId: run.sidechainId,
-            startedAtMs: 1, params: run, controllers, runs, sendAcp: async () => {}, parentProvider: 'claude',
+            startedAtMs: 1, params: { ...run, localInputId: 'terminal-input' }, controllers, runs, sendAcp: async () => {}, parentProvider: 'claude',
             getNowMs: () => 2, boundedTimeoutMs: null,
             finishRun: async (_id, result) => { runs.set(runId, { ...runs.get(runId)!, ...result }); },
         });
@@ -89,6 +291,24 @@ it.each([false, true])('completes a Claude terminal child through the shared Ses
         const prompt = vi.mocked(terminal.service.injectUserPrompt).mock.calls[0]![1].text;
         await hook(providerSessionId, { hook_event_name: 'UserPromptSubmit', session_id: providerSessionId, prompt });
         expect(boundary.agentRuntime.transcripts.followSource).toHaveBeenCalledWith({ providerSessionId, replay: 'fresh' });
+        if (apiError) {
+            await native.observeSourceTranscript({ providerSessionId, sourceId: 'terminal-429', row: {
+                type: 'assistant', uuid: 'terminal-429', sessionId: providerSessionId,
+                isApiErrorMessage: true, apiErrorStatus: 429, apiError: 'long_context_credits_required', error: 'rate_limit',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Usage credits are required for long context.' }] },
+            } });
+            await execution;
+            expect(runs.get(runId)).toMatchObject({
+                status: 'failed', error: { code: 'claude.usage_limit', runtimeIssueV1: {
+                    source: 'usage_limit', usageLimit: { limitCategory: 'rate_limit' },
+                } },
+                inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed' } },
+            });
+            expect(messages.filter(message => message.type === 'model-output')).toEqual([
+                expect.objectContaining({ fullText: 'Usage credits are required for long context.' }),
+            ]);
+            return;
+        }
         for (const [sourceId, row, phase] of [
             ['history', { type: 'assistant', uuid: 'history', sessionId: providerSessionId,
                 message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Old reply' }] } }, 'initial_replay'],
@@ -96,6 +316,9 @@ it.each([false, true])('completes a Claude terminal child through the shared Ses
                 message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Other child' }] } }],
             ['thinking', { type: 'assistant', uuid: 'thinking', sessionId: providerSessionId,
                 message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'Working', signature: 'fixture' }] } }],
+            ['compact-summary', { type: 'user', uuid: 'compact-summary', sessionId: providerSessionId,
+                isCompactSummary: true, isVisibleInTranscriptOnly: true,
+                message: { role: 'user', content: 'Internal context handoff; never assistant speech.' } }],
         ] as const) {
             await native.observeSourceTranscript({ providerSessionId, sourceId, row, ...(phase ? { phase } : {}) });
         }
@@ -103,6 +326,7 @@ it.each([false, true])('completes a Claude terminal child through the shared Ses
         expect(messages).not.toContainEqual(expect.objectContaining({ type: 'status', status: 'stopped' }));
         if (hookFirst) {
             await hook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId, last_assistant_message: text });
+            await hook(providerSessionId, { hook_event_name: 'SessionEnd', session_id: providerSessionId, reason: 'prompt_input_exit' });
             expect(messages).not.toContainEqual(expect.objectContaining({ type: 'status', status: 'stopped' }));
         }
         await native.observeSourceTranscript({ providerSessionId, sourceId: 'terminal-final', row: {
@@ -111,16 +335,23 @@ it.each([false, true])('completes a Claude terminal child through the shared Ses
         } });
         await hook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId, last_assistant_message: text });
         await execution;
-        expect(runs.get(runId)).toMatchObject({ status: 'succeeded', summary: 'C26_TERMINAL_CHILD_OK' });
+        releaseLaunch?.();
+        expect(runs.get(runId)).toMatchObject({ status: 'succeeded',
+            summary: secret ? `C26_TERMINAL_CHILD_OK ${TRANSCRIPT_SECRET_REDACTED}` : 'C26_TERMINAL_CHILD_OK',
+            inputTurns: { last: { inputIds: ['terminal-input'], state: 'completed' } } });
+        if (secret) expect(JSON.stringify(runs.get(runId))).not.toContain(secret);
         expect(ctrl.turnInFlight).toBe(false);
         expect(ctrl.turnCount).toBe(1);
         expect(messages.filter(message => message.type === 'model-output')).toEqual([
             expect.objectContaining({ type: 'model-output', fullText: text }),
         ]);
-    } finally { unsubscribeController?.(); unsubscribe(); await host.dispose(); }
+    } finally { releaseLaunch?.(); unsubscribeController?.(); unsubscribe(); await host.dispose(); }
 });
 
-it.each([true, false])('retains real Claude SDK streamed text once in the completed input result (streaming=%s)', async streamed => {
+it.each([
+    { streamed: true, quota: false }, { streamed: false, quota: false }, { streamed: false, quota: true },
+    { streamed: true, quota: false, secret: 'synthetic-long-lived-project-value' },
+])('retains Claude SDK text and refuses a terminal provider quota despite trailing success ($streamed, quota=$quota)', async ({ streamed, quota, secret }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-claude-run-text-'));
     vi.stubEnv('HAPPIER_HOME_DIR', directory);
     reloadConfiguration();
@@ -129,6 +360,7 @@ it.each([true, false])('retains real Claude SDK streamed text once in the comple
     // Only the vendor process/stdio boundary is replaced. SDK decoding, native
     // Run events, host accumulation and completed-input publication are real.
     const exec = {
+        readEnvironment: () => ({}),
         systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
         clients: { spawn: async () => {
             const handle = await sdk.service.spawnClient({ launch: { kind: 'agent-cli', agentId: 'claude' },
@@ -185,28 +417,46 @@ it.each([true, false])('retains real Claude SDK streamed text once in the comple
         sendAcp: async () => {}, parentProvider: 'claude', runs, backendSupportsResume: true,
         writeActivityMarker: async () => {}, getNowMs: () => 2,
     }));
-    const text = 'BACKGROUND DONE';
+    const text = quota ? "You've hit your weekly limit · resets Nov 10, 9pm (Europe/Amsterdam)"
+        : secret ? `BACKGROUND ${secret} DONE` : 'BACKGROUND DONE';
+    // Streamed deltas split the echoed secret; the stored result must still hold none of it.
+    const deltas = secret ? [text.slice(0, 20), text.slice(20)] : ['BACKGROUND ', 'DONE'];
+    const releaseLaunch = secret ? registerTranscriptSecret(secret) : undefined;
     try {
-        await expect(sendBackendLongLivedRun({ runId, params: { message: 'Return the marker', localInputId: 'exact-input' },
+        const admission = await sendBackendLongLivedRun({ runId, params: { message: 'Return the marker', localInputId: 'exact-input' },
             runs, controllers, budgetRegistry: null, createRuntime: () => host, maxTurns: null, getNowMs: () => 2,
             finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'claude', streamedTranscriptSession: null,
             writeActivityMarker: async () => {},
-        })).resolves.toEqual({ ok: true });
+        });
+        expect(admission, JSON.stringify(admission)).toEqual({ ok: true });
         if (streamed) {
-            for (const delta of ['BACKGROUND ', 'DONE']) {
+            for (const delta of deltas) {
                 await sdk.emit({ type: 'stream_event', uuid: `delta-${delta}`, session_id: 'native-claude', parent_tool_use_id: null,
                     event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: delta } } });
             }
             await vi.waitFor(() => expect(ctrl.buffer).toBe(text));
         }
         await sdk.emit({ type: 'assistant', uuid: 'assistant-row', session_id: 'native-claude', parent_tool_use_id: null,
+            ...(quota ? { isApiErrorMessage: true, apiError: 'usage_limit_reached', resetsAt: 1_794_340_800 } : {}),
             message: { id: 'native-message', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
         await sdk.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-claude', uuid: 'result-row',
             result: text, num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
-        await vi.waitFor(() => expect(runs.get(runId)?.inputTurns?.last?.state).toBe('completed'));
+        await vi.waitFor(() => expect(runs.get(runId)?.inputTurns?.last).toBeDefined());
+        releaseLaunch?.();
         const response = ExecutionRunGetResponseSchema.parse({ run: runs.get(runId) });
-        expect(response.run.inputTurns?.last).toMatchObject({ inputIds: ['exact-input'], state: 'completed', result: { kind: 'text', value: text } });
+        if (quota) {
+            expect(response.run).toMatchObject({ error: { runtimeIssueV1: {
+                source: 'usage_limit', usageLimit: { resetAtMs: 1_794_340_800_000 },
+            } } });
+            expect(response.run.inputTurns?.last).toMatchObject({ inputIds: ['exact-input'], state: 'failed' });
+            expect(response.run.inputTurns?.last).not.toHaveProperty('result');
+        } else {
+            expect(response.run.inputTurns?.last).toMatchObject({ inputIds: ['exact-input'], state: 'completed', result: { kind: 'text',
+                value: secret ? `BACKGROUND ${TRANSCRIPT_SECRET_REDACTED} DONE` : text } });
+            if (secret) expect(JSON.stringify(runs.get(runId))).not.toContain(secret);
+        }
     } finally {
+        releaseLaunch?.();
         unsubscribe();
         await host.dispose();
         await rm(directory, { recursive: true, force: true });

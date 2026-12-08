@@ -19,9 +19,11 @@ import { writeSessionMarker } from '../sessionRegistry';
 
 import { HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { spawnTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY } from './foregroundAdmissionContract';
 import { claimDaemonForegroundAgentRuntimeEnvironment } from '@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient';
 import { writeDaemonState } from '@/persistence';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const claimInput = {
   canonicalSessionId: 'canonical-session-codex', httpPort: 40123,
@@ -40,7 +42,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         return account.admittedRuntime;
       },
     }, async (fixture) => {
-      const trackedSessions = new Map<number, TrackedSession>();
+      const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
       const preparedBySession = new Map<string, PreparedForegroundAgentRuntimeAdmission>();
       const authorityBySession = new Map<string, NonNullable<Awaited<ReturnType<typeof readForegroundAuthority>>>>();
       let connectedServicePreparationError: unknown;
@@ -53,6 +55,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
           const result = await fixture.prepare({ connectedServices, sessionId: request.sessionId,
             attemptId: request.attemptId, foregroundPid: request.foregroundPid }, {
           activateSessionPurposeBindings: account.purposeRuntime.activateSessionPurposeBindings,
+          activatePurposeBindings: account.purposeRuntime.activatePurposeBindings,
           connectedServicesMaterializationBaseDir: join(account.happyHomeDir, 'materialized'),
           resolveConnectedServiceAuthForSpawn: async (input) => {
             try { return await resolveConnectedServiceAuthForSpawn({
@@ -60,12 +63,6 @@ describe('foreground Codex Connected Account lifecycle through real materializat
             qualifiedConnectedAccountApi: account.qualifiedApi,
             credentialRefreshService: account.coordinator,
             activeServerDir: join(account.happyHomeDir, 'active'), baseDir: join(account.happyHomeDir, 'materialized'),
-            activateQualifiedPurposeBindings: (snapshot) => account.purposeRuntime.activatePurposeBindings({
-              subject: { kind: 'operation', operationId: `foreground-materialize:${input.materializationKey}`,
-                consumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
-                isCurrent: () => fixture.runtime.controller.isRuntimeRegistryCurrent(fixture.runtime.registry) },
-              purposes: snapshot.purposes, bindings: snapshot.bindings,
-            }),
             }); } catch (error) { connectedServicePreparationError = error; throw error; }
           },
           resolveDaemonSpawnHooks: async (agentId) => {
@@ -78,12 +75,12 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         },
         getHttpPort: () => 40123,
         async promoteDaemonServiceAuthority(input) {
-          const tracked: TrackedSession = { pid: input.foregroundPid, startedBy: 'terminal',
+          const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(input.foregroundPid), pid: input.foregroundPid, startedBy: 'terminal',
             happySessionId: input.canonicalSessionId, processStartTimeMs: input.runner.processStartTimeMs,
             processCommandHash: input.runner.processCommandHash };
-          trackedSessions.set(input.foregroundPid, tracked);
+          trackedSessions.set(tracked.trackingKey, tracked);
           const markerTime = Date.now();
-          await writeSessionMarker({ pid: input.foregroundPid, startedBy: 'terminal',
+          await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: input.foregroundPid, startedBy: 'terminal',
             happySessionId: input.canonicalSessionId,
             createdAt: markerTime, updatedAt: markerTime, processStartTimeMs: input.runner.processStartTimeMs,
             processCommandHash: input.runner.processCommandHash });
@@ -125,7 +122,8 @@ describe('foreground Codex Connected Account lifecycle through real materializat
             startedAt: Date.now(), startedWithCliVersion: 'fixture' });
           // Only the daemon HTTP response is replaced: the real private handoff,
           // control client and foreground startup reader consume the owner result.
-          const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(claimed), { status: 200 }));
+          const actualTransport = await vi.importActual<typeof import('undici')>('undici');
+          const transport = stubUndiciFetch(async () => new Response(JSON.stringify(claimed), { status: 200 }));
           try {
             expect(await claimDaemonForegroundAgentRuntimeEnvironment({
               env: { [HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY]: admitted.capability.admissionFilePath },
@@ -136,7 +134,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
                 : {}),
             })).toMatchObject({ sessionConnectedAccounts: [{ purpose: 'primary', account: account.account }] });
           } finally {
-            transport.mockRestore();
+            transport.mockImplementation(actualTransport.fetch);
           }
           return claimed;
         };
@@ -147,7 +145,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
           materializationKey: provisionalSessionId,
           exactPurposeBindingSubjectId: `agent-session:${claimInput.canonicalSessionId}`,
         });
-        secondForeground = spawnTestProcess(process.execPath, [fixture.foregroundEntrypoint]);
+        secondForeground = spawnTestProcess(process.execPath, fixture.foregroundProcessArgs);
         await once(secondForeground, 'spawn');
         if (!secondForeground.pid) throw new Error('Second real foreground process unavailable');
         const secondSessionId = 'canonical-session-codex-other';
@@ -157,7 +155,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         const nativeHome = claimed.environment.CODEX_HOME;
         if (!nativeHome) throw new Error('Promoted native home unavailable');
         expect(secondNativeHome).toBe(nativeHome);
-        const tracked = trackedSessions.get(fixture.foregroundPid);
+        const tracked = trackedSessions.get(legacyPidSessionTrackingKey(fixture.foregroundPid));
         expect(tracked?.agentRuntimeDaemonServiceAuthorityFilePath).toBeTruthy();
         const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' };
         const exactPurpose = { purpose, serviceRefs: [account.service],
@@ -171,7 +169,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         await expect(stat(nativeHome)).resolves.toBeTruthy();
         const restartRequests: string[] = [];
         account.purposeRuntime.bindSessionRestartOwner(({ sessionId }) => restartRequests.push(sessionId));
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+        stubUndiciFetch(async () => new Response(JSON.stringify({
           access_token: 'access-fresh', refresh_token: 'refresh-fresh', id_token: 'id-fresh', expires_in: 3600,
         }), { status: 200 }));
         const authority = authorityBySession.get(claimInput.canonicalSessionId);
@@ -180,7 +178,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         const refresh = createSessionConnectedServiceRuntimeAuthRefreshHandler({ registry,
           captureSessionAuthority: () => ({ identity: authority, isCurrent: () => prepared.isCurrent()
             && fixture.runtime.controller.isRuntimeRegistryCurrent(fixture.runtime.registry)
-            && trackedSessions.get(fixture.foregroundPid) === tracked }),
+            && trackedSessions.get(legacyPidSessionTrackingKey(fixture.foregroundPid)) === tracked }),
           resolveDaemonAuthBridge: async (serviceId) => ({ serviceId, async refresh(request, context) {
             if (!context || !request.expectedCredentialRevision || !request.refreshAttemptId) {
               return { status: 'unavailable', reason: 'missing_authority' };
@@ -257,6 +255,16 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         if (!admitted.ok) throw new Error(admitted.error.code);
         const materialized = account.materializations[0];
         if (!materialized) throw new Error('Real Codex materialization was not prepared');
+        const operationSubjectId = materialized.materializationPurposeLease?.subjectId;
+        if (!operationSubjectId) throw new Error('Foreground materialization has no exact purpose authority');
+        const operationBinding = {
+          purpose: account.purpose, serviceRefs: [account.service],
+          exactPurposeBindingSubjectId: operationSubjectId,
+          signal: new AbortController().signal,
+        };
+        await expect(account.owner.getBinding(operationBinding)).resolves.toMatchObject({
+          account: { service: account.service, accountId: 'work' },
+        });
         const nativeHome = materialized.env[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY];
         if (!nativeHome) throw new Error('Codex materializer did not publish native-home custody');
         const nativeAuth = await readFile(join(nativeHome, 'auth.json'), 'utf8');
@@ -288,6 +296,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
         expect(claimed.environment).not.toHaveProperty('HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH');
         expect(materialized.requestAuthPurposeBindings).toEqual([]);
         await admitted.prepared.cleanup();
+        await expect(account.owner.getBinding(operationBinding)).resolves.toBeNull();
         await expect(account.owner.getBinding(exactSessionBinding)).resolves.toBeNull();
         await expect(account.owner.materialize({ ...exactSessionBinding,
           request: { kind: 'files', fileIds: ['auth.json'] },
@@ -341,7 +350,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
               throw error;
             });
             if (claimed !== null) expect(claimed).toMatchObject({
-              ok: false, error: { code: 'provider_agent_runtime_unsupported' },
+              ok: false, error: { code: 'runner_entrypoint_unavailable' },
             });
           };
           process.kill(fixture.foregroundPid);

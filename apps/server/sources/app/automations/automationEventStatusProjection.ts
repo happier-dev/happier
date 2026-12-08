@@ -1,14 +1,19 @@
-import { AutomationEventSourceStatusV1Schema, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
+import { AutomationEventSourceStatusV1Schema, explainAutomationEventSourceStatusV1, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceCatalogScopeKeyV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { type PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
 import { db } from "@/storage/db";
+import type { Tx } from "@/storage/inTx";
 
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
-import type { AutomationListItem, AutomationTriggerItem } from "./automationTypes";
+import type { AutomationTriggerSummarySource, AutomationTriggerItem } from "./automationTypes";
+
+import { loadAutomationEventPayloadSchemas } from './automationEventPayloadSchemaProjection';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 
 export type AutomationEventStatusProjection = Readonly<{
+    payloadSchema?: PluginJsonSchemaV2 | null;
     sourceStatus: AutomationEventSourceStatusV1 | null;
     sourceCatalogStatus: AutomationEventSourceCatalogStatus | null;
     durablePushEndpointMaterializationRef: PluginMachineMaterializationRefV1 | null;
@@ -70,7 +75,7 @@ function sourceStatusFromRow(row: Readonly<{
     skippedCount: number;
     revision: number;
 }>): AutomationEventSourceStatusV1 {
-    return AutomationEventSourceStatusV1Schema.parse({
+    const status = AutomationEventSourceStatusV1Schema.parse({
         automationId: row.automationId,
         triggerId: row.triggerId,
         triggerRevision: row.triggerRevision,
@@ -82,7 +87,10 @@ function sourceStatusFromRow(row: Readonly<{
             pluginId: row.eventPluginId,
         },
         reporterSourceCustody: row.reporterSourceCustody,
-        state: row.state,
+        // Historical generic failures without a deadline were already parked.
+        // Expose that fact without rewriting the row or claiming admission recovered.
+        state: row.state === "backingOff" && row.code === "admissionUnavailable" && row.nextRetryAt === null
+            ? "attention" : row.state,
         code: row.code,
         lastObservedAt: row.lastObservedAt?.getTime() ?? null,
         lastDispositionAt: row.lastDispositionAt?.getTime() ?? null,
@@ -92,6 +100,8 @@ function sourceStatusFromRow(row: Readonly<{
         skippedCount: row.skippedCount,
         revision: row.revision,
     });
+    const explanation = explainAutomationEventSourceStatusV1(status.code);
+    return explanation === undefined ? status : { ...status, explanation };
 }
 
 function catalogStatusFromRow(row: Readonly<{
@@ -104,7 +114,9 @@ function catalogStatusFromRow(row: Readonly<{
     return AutomationEventSourceCatalogStatusSchema.parse({
         observedRevision: row.observedRevision.toString(),
         adoptedRevision: row.adoptedRevision?.toString() ?? null,
-        state: row.state,
+        // Retained 0.3 development rows may carry the removed diagnostic
+        // threshold's state. Its underlying fact is still reconciliation.
+        state: row.state === "reconciliationLate" ? "reconciling" : row.state,
         scanStartedAt: row.scanStartedAt?.getTime() ?? null,
         nextRetryAt: row.nextRetryAt?.getTime() ?? null,
     });
@@ -140,8 +152,10 @@ function assignedWatcherCatalogLookup(accountId: string, trigger: PluginEventTri
  * projected into the list/detail-safe DTO.
  */
 export async function loadAutomationEventStatusProjections(params: Readonly<{
-    automations: readonly AutomationListItem[];
-}>): Promise<ReadonlyMap<string, AutomationEventStatusProjection>> {
+    automations: readonly AutomationTriggerSummarySource[];
+} & ({ includePayloadSchemas?: true; tx?: never } | { includePayloadSchemas?: never; tx: Tx })
+>): Promise<ReadonlyMap<string, AutomationEventStatusProjection>> {
+    const reader = params.tx ?? db;
     const projections = new Map<string, AutomationEventStatusProjection>();
     const eventEntries = params.automations.flatMap((automation) => automation.triggers.flatMap((trigger) => {
         projections.set(trigger.id, {
@@ -169,11 +183,26 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         }];
     });
 
-    const [sourceStatusRows, durablePushEndpoints] = await Promise.all([
-        Promise.all(automationPortableQueryChunks({
+    const insideTx = params.tx !== undefined;
+    const collectBatches = async <TItem, TResult>(
+        chunks: readonly (readonly TItem[])[],
+        readChunk: (chunk: readonly TItem[]) => Promise<readonly TResult[]>,
+    ): Promise<TResult[]> => {
+        if (chunks.length === 0) return [];
+        if (insideTx) {
+            const out: TResult[] = [];
+            for (const chunk of chunks) out.push(...await readChunk(chunk));
+            return out;
+        }
+        return (await Promise.all(chunks.map(readChunk))).flat();
+    };
+
+    const readSourceStatusRows = () => collectBatches(
+        automationPortableQueryChunks({
             values: eventEntries.map(({ trigger }) => trigger.id),
             bindingsPerValue: 1,
-        }).map((chunk) => db.automationEventSourceStatus.findMany({
+        }),
+        (chunk) => reader.automationEventSourceStatus.findMany({
             where: { triggerId: { in: [...chunk] } },
             select: {
                 triggerId: true,
@@ -195,22 +224,23 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                 skippedCount: true,
                 revision: true,
             },
-        }))).then((chunks) => chunks.flat()),
-        durablePushEntries.length === 0
-            ? Promise.resolve([])
-            : Promise.all(automationPortableQueryChunks({
+        }),
+    );
+
+    const readDurablePushEndpoints = () => durablePushEntries.length === 0
+        ? Promise.resolve([])
+        : collectBatches(
+            automationPortableQueryChunks({
                 values: durablePushEntries,
                 bindingsPerValue: 4,
-            }).map((chunk) => db.pluginWebhookEndpoint.findMany({
+            }),
+            (chunk) => reader.pluginWebhookEndpoint.findMany({
                 where: {
                     OR: chunk.map(({ automation, eventPluginId, webhookEndpointId }) => ({
                         id: webhookEndpointId,
                         accountId: automation.accountId,
                         pluginId: eventPluginId,
-                        enabled: true,
-                        revokedAt: null,
                         releasedAt: null,
-                        route: { enabled: true, revokedAt: null },
                     })),
                 },
                 select: {
@@ -221,8 +251,21 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                     targetMachineInstallationId: true,
                     targetMaterializationId: true,
                 },
-            }))).then((chunks) => chunks.flat()),
-    ]);
+            }),
+        );
+
+    let prefetchedSourceStatusRows: Awaited<ReturnType<typeof readSourceStatusRows>> | undefined;
+    let durablePushEndpoints: Awaited<ReturnType<typeof readDurablePushEndpoints>> = [];
+    if (insideTx) {
+        // Interactive Prisma transactions must execute queries sequentially.
+        prefetchedSourceStatusRows = await readSourceStatusRows();
+        durablePushEndpoints = await readDurablePushEndpoints();
+    } else if (durablePushEntries.length > 0) {
+        [prefetchedSourceStatusRows, durablePushEndpoints] = await Promise.all([
+            readSourceStatusRows(),
+            readDurablePushEndpoints(),
+        ]);
+    }
 
     const endpointById = new Map(durablePushEndpoints.map((endpoint) => [endpoint.id, endpoint]));
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
@@ -282,6 +325,71 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         registerCatalogLookup(durablePush);
     }
 
+    const readPayloadSchemas = () => params.includePayloadSchemas
+        ? loadAutomationEventPayloadSchemas(eventEntries.flatMap(({ automation, trigger }) => {
+            const reporter = currentReporterByTriggerId.get(trigger.id);
+            if (!reporter || trigger.eventPluginId === null || trigger.eventLocalId === null || trigger.sourceContractVersion === null) return [];
+            return [{ triggerId: trigger.id, accountId: automation.accountId, pluginId: trigger.eventPluginId,
+                eventLocalId: trigger.eventLocalId, sourceContractVersion: trigger.sourceContractVersion,
+                machineId: reporter.reporterMachineId, machineInstallationId: reporter.reporterMachineInstallationId,
+                materializationId: reporter.reporterMaterializationId }];
+        }))
+        : Promise.resolve(null);
+
+    const readCatalogRows = () => catalogLookups.size === 0
+        ? Promise.resolve([])
+        : collectBatches(
+            automationPortableQueryChunks({
+                values: [...catalogLookups.values()],
+                bindingsPerValue: 6,
+            }),
+            (chunk) => reader.automationEventSourceCatalogStatus.findMany({
+                where: {
+                    OR: chunk.map((lookup) => ({
+                        accountId: lookup.accountId,
+                        eventPluginId: lookup.eventPluginId,
+                        reporterMachineId: lookup.reporterMachineId,
+                        reporterMachineInstallationId: lookup.reporterMachineInstallationId,
+                        reporterMaterializationId: lookup.reporterMaterializationId,
+                        scopeKey: lookup.scopeKey,
+                    })),
+                },
+                select: {
+                    accountId: true,
+                    eventPluginId: true,
+                    reporterMachineId: true,
+                    reporterMachineInstallationId: true,
+                    reporterMaterializationId: true,
+                    scopeKey: true,
+                    observedRevision: true,
+                    adoptedRevision: true,
+                    state: true,
+                    scanStartedAt: true,
+                    nextRetryAt: true,
+                },
+            }),
+        );
+
+    let sourceStatusRows: Awaited<ReturnType<typeof readSourceStatusRows>>;
+    let payloadSchemas: ReadonlyMap<string, PluginJsonSchemaV2> | null = null;
+    let catalogRows: Awaited<ReturnType<typeof readCatalogRows>>;
+    if (insideTx) {
+        sourceStatusRows = prefetchedSourceStatusRows ?? await readSourceStatusRows();
+        catalogRows = await readCatalogRows();
+    } else if (prefetchedSourceStatusRows === undefined) {
+        [sourceStatusRows, payloadSchemas, catalogRows] = await Promise.all([
+            readSourceStatusRows(),
+            readPayloadSchemas(),
+            readCatalogRows(),
+        ]);
+    } else {
+        sourceStatusRows = prefetchedSourceStatusRows;
+        [payloadSchemas, catalogRows] = await Promise.all([
+            readPayloadSchemas(),
+            readCatalogRows(),
+        ]);
+    }
+
     // The retained summary row keeps whichever reporter wrote it last. The
     // status writer only accepts the Automation's current watcher or current
     // durable-push endpoint target, so a row whose reporter no longer matches
@@ -310,37 +418,6 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             reporterSourceCustody: row.reporterSourceCustody,
         }));
     }
-
-    const catalogRows = catalogLookups.size === 0
-        ? []
-        : (await Promise.all(automationPortableQueryChunks({
-            values: [...catalogLookups.values()],
-            bindingsPerValue: 6,
-        }).map((chunk) => db.automationEventSourceCatalogStatus.findMany({
-            where: {
-                OR: chunk.map((lookup) => ({
-                    accountId: lookup.accountId,
-                    eventPluginId: lookup.eventPluginId,
-                    reporterMachineId: lookup.reporterMachineId,
-                    reporterMachineInstallationId: lookup.reporterMachineInstallationId,
-                    reporterMaterializationId: lookup.reporterMaterializationId,
-                    scopeKey: lookup.scopeKey,
-                })),
-            },
-            select: {
-                accountId: true,
-                eventPluginId: true,
-                reporterMachineId: true,
-                reporterMachineInstallationId: true,
-                reporterMaterializationId: true,
-                scopeKey: true,
-                observedRevision: true,
-                adoptedRevision: true,
-                state: true,
-                scanStartedAt: true,
-                nextRetryAt: true,
-            },
-        })))).flat();
     const catalogStatusByLookupKey = new Map<string, AutomationEventSourceCatalogStatus>();
     for (const row of catalogRows) {
         catalogStatusByLookupKey.set(catalogStatusLookupKey({
@@ -358,6 +435,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         if (current === undefined) continue;
         const catalogLookupKey = catalogLookupKeysByTriggerId.get(trigger.id);
         projections.set(trigger.id, {
+            ...(payloadSchemas ? { payloadSchema: payloadSchemas.get(trigger.id) ?? null } : {}),
             sourceStatus: sourceStatusByTriggerId.get(trigger.id) ?? null,
             sourceCatalogStatus: catalogLookupKey === undefined
                 ? null

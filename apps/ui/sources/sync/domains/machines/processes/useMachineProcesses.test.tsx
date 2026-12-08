@@ -24,6 +24,17 @@ afterEach(async () => {
     standardCleanup(); machineProcessesStore.reset(); network.execute.mockReset();
     storage.setState(beforeState); await homes.reset();
 });
+it('settles an unsigned Home read without waiting for a Process snapshot', async () => {
+    const serverId = await homes.addHome({ name: 'Signed out', serverUrl: 'https://process-signed-out.test', accountId: null });
+    const hook = await renderHook(() => useMachineProcesses({ serverId, machineId: 'm', scope: 'happier', view: 'tree', online: true }));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+            status: 'error', answer: null, failure: { errorCode: 'signed_out' },
+        }));
+        expect(network.execute).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+});
+
 it('pauses an inactive panel without erasing its rows and aborts its parked network demand', async () => {
     const serverId = await homes.addHome({ name: 'Processes', serverUrl: 'http://process-hook.test', accountId: 'a', currentAccount: true });
     const machine = createMachineFixture({ id: 'm', active: true, activeAt: Date.now(), daemonStateVersion: 1 });

@@ -9,21 +9,22 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
-import type { ResolvedRolesSnapshotV1, PluginRoleContributionV1, SessionUsageLimitRecoveryV1, ActionExecutorDeps, BackendTargetRefV2, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
+import type { ResolvedRolesSnapshotV1, RoleEngineV1, PluginRoleContributionV1, SessionUsageLimitRecoveryV1, ActionExecutorDeps, PersistedBackendTargetRefV2, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
 import type { SessionSkillReadItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { RoleWorkspaceWritesPolicyPreparer } from '../roleActions';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import type { StoredCredentials } from '@/persistence';
-import type { DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
+import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
+import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
+import type { CreateSpawnedSessionParams, DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
 import type { ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
 import type { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
-import type { dispatchOriginalAccountAction, ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
+import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import type { ComposerAttachmentSendPreparationRegistryV1 } from '@/session/composer/prepareComposerAttachmentDraftsForSendV1';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
-import type { SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { SessionMetadataCryptoContext, SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -79,11 +80,55 @@ export type RetryTemporaryThrottleNow = (input: Readonly<{
  */
 export type SessionSpawnDirectTargetTransport = Readonly<{
   machineId: string;
+  admitMultiProviderPoolLaunchRoute?: import('@/session/creation/admitMultiProviderPoolLaunchRoute').AdmitMultiProviderPoolLaunchRoute;
+  readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
   prepare: (
     request: SessionCreationTargetPreparationRequestV1,
     options?: Readonly<{ signal?: AbortSignal }>,
   ) => Promise<SessionCreationTargetPreparationResultV1>;
   spawnedSession: DirectSpawnedSessionTransport;
+}>;
+
+/** Host-private consumption of Machine isolation or an already bound authored preset. */
+export type AcquireSessionIsolationSandbox = (request: Readonly<{
+  executeSessionIsolationAcquire: NonNullable<Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0]['executeSessionIsolationAcquire']>;
+  parent: Readonly<{
+    actionId: typeof import('@happier-dev/protocol/actions/actionIds').SESSION_SPAWN_NEW_ACTION_ID_V1;
+    input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
+  }>;
+  projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+  /** Finalize native intent from the qualified preset before admission or provision. */
+  resolveNativeSandbox?: (sandboxTypeSupportsNativeSandbox: boolean) => 'on' | 'off' | undefined;
+  context: ActionExecutorContext;
+  signal?: AbortSignal;
+}> & (Readonly<{
+  configuredSandbox: import('@happier-dev/protocol/machines/machineIsolationV1').MachineIsolationPolicyV1['configuredSandboxes'][string];
+  lifecycle: 'fresh' | 'shared-kept';
+}> | Readonly<{
+  /** Canonical fresh-placement preparation already selected this exact controller. */
+  acquisition: Extract<import('@happier-dev/protocol/machines/managed/actionsV1').ManagedAcquireInputV1,
+    { selection: { kind: 'preset' } }>;
+  enrolledSession?: Readonly<{
+    input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
+    tag: import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1').SessionCreationTagV1;
+  }>;
+}>)) => Promise<Readonly<{
+  managedCreation: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionManagedCreationV1;
+  sandboxTypeSupportsNativeSandbox: boolean;
+  projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+  nativeSandbox?: 'on' | 'off';
+  sessionResult?: never;
+}> | Readonly<{
+  sessionResult: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteResult;
+}>>;
+
+export type SessionIsolationSandboxAcquisition = AcquireSessionIsolationSandbox & Readonly<{
+  preparePresetPlacement?: (request: Readonly<{
+    acquisition: Extract<import('@happier-dev/protocol/machines/managed/actionsV1').ManagedAcquireInputV1,
+      { selection: { kind: 'preset' } }>;
+    binding: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>['binding'];
+    signal?: AbortSignal;
+  }>) => Promise<NonNullable<ActionExecutorContext['sessionCreationPresetPlacement']>>;
 }>;
 
 /** The daemon's already authenticated Machine socket; never the Account user socket. */
@@ -96,16 +141,30 @@ export type SessionActionRpcTransport = (request: Readonly<{
 }> & (Readonly<{ origin: SessionActionRpcOriginV1; executionAuthorization?: never }>
   | Readonly<{ origin?: never; executionAuthorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']> }>)) => Promise<unknown>;
 
+/** One Machine's own setup plan, answered natively on that Machine. */
+export type CliReceivingMachineSetupPlan = Readonly<{ machineId: string; plan: NonNullable<ActionExecutorDeps['machineSetupPlan']> }>;
+
 export type MachineServiceActionDirectTargetInvocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & Readonly<{
   /** Captured requester read fact; never a serialized Action operand. */
-  canReadEnvironment(environmentId: string): Promise<boolean>;
+  canReadEnvironments(environmentIds: readonly string[]): Promise<ReadonlySet<string>>;
+  observeEnvironmentAccessChanges: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
   requesterAccountId: string | null;
 }>;
 
 export type MachineActionDirectTargetTransport = Readonly<{
   machineId: string;
+  /** Private transport bound to a claimed Workflow Run. */
+  workflowRunId?: string;
+  /** The installed custodian runs cleanup and Home deletion under the original operation. */
+  sessionDelete?: (request: import('@/daemon/sessions/sessionDeleteAction').NativeSessionDeleteRequest) => Promise<unknown>;
+  /** Exact receiving daemon's native setup leaf; composition stays at the Action owner. */
+  machineSetupApply?: NonNullable<ActionExecutorDeps['machineSetupApply']>;
+  /** Exact receiving daemon's declared-removal leaf. */
+  machineSetupRemove?: NonNullable<ActionExecutorDeps['machineSetupRemove']>;
+  machineSetupUpdatesApply?: NonNullable<ActionExecutorDeps['machineSetupUpdatesApply']>;
   /** Only the installed registered owner consumes an already Home-admitted Project root. */
   openProject?: NonNullable<ActionExecutorDeps['projectsOpen']>;
+  workspaceSyncPreflightTarget?: NonNullable<import('@/api/machine/rpcHandlers.workspaceSync').MachineWorkspaceSyncRpcService['preflightRelationshipTarget']>;
   /** Exact installed service owner; never re-enter its receiving Machine RPC dispatcher. */
   machineServiceAction?: (request: MachineServiceActionDirectTargetInvocation) => ReturnType<NonNullable<ActionExecutorDeps['machineServiceAction']>>;
   /** Same receiving daemon lifecycle owner; never recursively invoke Machine RPC. */
@@ -122,6 +181,8 @@ export type MachineActionDirectTargetTransport = Readonly<{
       localActionContext?: RpcLocalActionContext;
       /** Existing admitted requester custody; never serialized in Machine RPC input. */
       rpcContext?: NonNullable<Parameters<RpcHandlerManager['invokeLocal']>[2]>['rpcContext'];
+      /** Exact native effect already admitted by the receiving Action owner. */
+      admissionResult?: NonNullable<Parameters<RpcHandlerManager['invokeLocal']>[2]>['admissionResult'];
     }>,
   ) => Promise<unknown>;
 }>;
@@ -154,9 +215,28 @@ export type CliActionExactHomeTarget =
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 export type CliActionDepsParams = Readonly<{
   token: string;
+  /** The requester reviews the wake, and its signed controller owns the effect. */
+  reviewManagedExecForRemoteDispatch?: true;
+  /** Host-local read capability for the existing Workflow family. */
+  registerWorkflowTriggerList?: (list: import('../workflowFamily').CliWorkflowTriggerList) => void;
+  /** Additional canonical owner (API token) of private exact-operation consent. */
+  readApprovedOperation?: ActionExecutorDeps['readApprovedOperation'];
   /** Local delivery only; a host without a link consumer refuses creation before HTTP. */
   onPublicLinkIssued?: (link: import('@happier-dev/protocol').ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+  consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
+  onArtifactSignedInLinkOpened?: (opened: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   credentials?: StoredCredentials;
+  readOwnedMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
+  resolveTransitionConnectedServiceAdmission?: (params: Readonly<{
+    sessionId: string;
+    signal?: AbortSignal;
+  }>) => Promise<import('@/session/agentTransition/sessionAgentTransitionCoordinator').SessionAgentTransitionParams['connectedServiceAdmission']>;
+  /** Immutable Account mode from finite requester admission, including unavailable. */
+  admittedAccountEncryptionMode?: ConnectedServiceAccountEncryptionMode;
+  /** Shared by the preview and target lifecycle of one daemon decision. */
+  decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
+  connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts;
+  openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */
   pluginChangeService?: DaemonPluginChangeService;
   /** Canonical private-secret Action adapter supplied by the captured Account host. */
@@ -167,7 +247,6 @@ export type CliActionDepsParams = Readonly<{
   machineRecipesRead?: ActionExecutorDeps['machineRecipesRead'];
   /** Currentness of this composition's already-captured credential. */
   isCredentialCurrent?: () => boolean | Promise<boolean>;
-  onRequesterSessionCredentialDisclosure?: Parameters<typeof dispatchOriginalAccountAction>[0]['onRequesterSessionCredentialDisclosure'];
   requesterSessionBootstrap?: AdmittedRequesterSessionBootstrap;
   /** Private invocation custody, never a daemon Account snapshot or a fake Session. */
   savedSecretOperationContext?: SavedSecretOperationContextV1;
@@ -176,28 +255,39 @@ export type CliActionDepsParams = Readonly<{
   /** Memory-only prompted Provider credential, promoted only by the admitted connection owner. */
   providerPreparedSavedSecret?: Parameters<typeof createCliProviderActionExecuteV1>[0]['preparedSavedSecret'];
   projectModelsForAccount?: Parameters<typeof createCliProviderActionExecuteV1>[0]['projectModelsForAccount'];
+  executeProviderForAccount?: Parameters<typeof createCliProviderActionExecuteV1>[0]['executeProviderForAccount'];
   /** Installed exact-target Project producer; absent hosts retain Trust-only behavior. */
   projectAction?: ActionExecutorDeps['projectAction'];
   /** Receiving daemon's storage carrier and admitted target executor. */
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
+  deploymentTelemetrySet?: ActionExecutorDeps['deploymentTelemetrySet'];
   resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
   prepareDeploymentAction?: ActionExecutorDeps['prepareDeploymentAction'];
-  prepareDeploymentPublish?: ActionExecutorDeps['prepareDeploymentPublish'];
-  deploymentPublish?: ActionExecutorDeps['deploymentPublish'];
+  prepareDeploymentTeardown?: ActionExecutorDeps['prepareDeploymentTeardown'];
+  prepareDeploymentEnvironmentCreate?: ActionExecutorDeps['prepareDeploymentEnvironmentCreate'];
+  prepareHostReviewedChildren?: ActionExecutorDeps['prepareHostReviewedChildren'];
+  /** Receiving daemon's exact admitted requester placement; never serialized. */
+  readRequesterWorkspaceScope?: () => Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRequesterAvailabilityV1>;
   deploymentPrepare?: ActionExecutorDeps['deploymentPrepare'];
   deploymentTemplateInstantiate?: ActionExecutorDeps['deploymentTemplateInstantiate'];
+  deploymentMoveToRepository?: ActionExecutorDeps['deploymentMoveToRepository'];
   prepareDeploymentTemplateInstantiation?: ActionExecutorDeps['prepareDeploymentTemplateInstantiation'];
   /** Receiving daemon's target-local Activity Undo owner; clients retain exact Machine transport. */
   machineGuardAction?: ActionExecutorDeps['machineGuardAction'];
+  /** Installed original Prepare operation; clients use selected-Machine ingress. */
+  machinePresetPrepare?: ActionExecutorDeps['machinePresetPrepare'];
+  machinePresetArchive?: ActionExecutorDeps['machinePresetArchive'];
   /** Machine-owned policy intersects the selected Session's confined SCM root. */
   scmFilesystemAccessPolicy?: FilesystemAccessPolicy;
+  /** The serving daemon's policy for host-local SCM effects. */
+  readScmAgentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext['read'];
   /** The daemon binds its canonical local file owner; clients use exact Machine transport. */
   projectDefinitionAction?: ActionExecutorDeps['projectDefinitionAction'];
   /** Account row/policy ports share the family with exact-Machine status and retirement. */
   projectWorkerAccountAction?: ActionExecutorDeps['projectWorkerAction'];
   stageWorkStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
   stageSessionStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').RegisteredSessionStateFieldMutationV1) => Promise<void>;
-  postSessionUpdate?: (report: SessionUpdatePostInputV1) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
+  postSessionUpdate?: (report: SessionUpdatePostInputV1, eventId?: string) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
   sessionId: string;
   /** Current authenticated receiver/source socket; no authored destination override. */
   sessionMessageReplyPublisher?: Pick<ApiSessionClient, 'sessionId' | 'mutateSessionMessageReply' | 'publishSessionMessageReply'>;
@@ -216,11 +306,14 @@ export type CliActionDepsParams = Readonly<{
     machineId?: unknown;
     workDepth?: unknown;
   }> | null;
-  getCurrentSessionBackendTarget?: (() => BackendTargetRefV2 | null | undefined) | null;
+  getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
+  getCurrentSessionProjectKey?: () => string | null | undefined;
   /** Current delivered plan of this runner; absent on a remote Account client. */
   getCurrentSessionSkillItems?: () => readonly SessionSkillReadItemV1[] | null;
   getCurrentAppliedChildSelection?: () => Promise<import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection> | import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection;
+  /** Host-only Workflow birth default; does not establish a live origin baseline. */
+  workflowStepRoleDefaultEngine?: RoleEngineV1;
   getCurrentSessionWorkDepth?: () => number | undefined;
   getAgentStartRunCaller?: () => import('../resolveCliAgentStartContextV1').AgentStartRunCallerBinding | null;
   getCurrentTurnWorkDepth?: (expectedTurnId?: string) => number | undefined;
@@ -236,6 +329,14 @@ export type CliActionDepsParams = Readonly<{
   prepareWorkspaceWritesPolicy?: RoleWorkspaceWritesPolicyPreparer;
   happyHomeDir?: string;
   resolveAutomationEventAdoptedDefinitionSet?: ResolveAutomationEventAdoptedDefinitionSetV1;
+  /** Installed publication transport; Account data and crypto still use `credentials`. */
+  automationEventPublisher?: Readonly<{
+    credentials: Pick<StoredCredentials, 'token'>;
+    requesterOperation: NonNullable<import('@happier-dev/protocol/automations/event').AutomationEventActionHttpCallerV1['requesterOperation']>;
+  }>;
+  /** The host's server-verified Account id (a daemon's Machine connection owns it); never re-read per Action. */
+  resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
+  acquireAutomationEventObservationRegistry?: import('@/deployments/platformFailureNotices').PlatformFailureNoticeHost['acquirePluginRuntimeRegistryLease'];
   revalidatePluginActionCallerMaterialization?: RevalidatePluginActionCallerMaterialization;
   revalidatePluginActionCallerOccurrence?: RevalidatePluginActionCallerOccurrence;
   isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
@@ -244,7 +345,26 @@ export type CliActionDepsParams = Readonly<{
     Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']
   >;
   sessionSpawnDirectTargetTransport?: SessionSpawnDirectTargetTransport;
+  /** Original host-owned birth facts; placement and launch policy remain with the spawn owner. */
+  sessionSpawnBirthContext?: Pick<CreateSpawnedSessionParams,
+    'sessionCreationTag' | 'spawnNonce' | 'resumeOnly' | 'initialSessionRolesV1' | 'runtimeDescriptorV1'> & Readonly<{
+      /** Portable Workflow null explicitly selects native authentication. */
+      connectedServices?: null;
+      /** Placement retained by the original accepted Workflow run. */
+      sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
+      /** Effective private preset choice frozen by the accepted Workflow. */
+      projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+      /** The original startup owner retains exact launch-retirement evidence. */
+      projectCreationFailure?: (error: unknown) => import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1;
+    }>;
+  acquireSessionIsolationSandbox?: SessionIsolationSandboxAcquisition;
+  acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];
   machineActionDirectTargetTransport?: MachineActionDirectTargetTransport;
+  /** The receiving daemon's native setup plan for its own Machine. The combined setup owner
+   * routes that Machine's targets here and every other target through the Machine transport. */
+  receivingMachineSetupPlan?: CliReceivingMachineSetupPlan;
+  /** Machine owning an installed runtime override; remote children retain Machine transport. */
+  runtimeActionMachineId?: string;
   /** The CLI's explicit `--machine-id`; the one Machine an Account-owned read goes through when the host has no Session or daemon of its own. */
   explicitMachineId?: string;
   sessionActionRpcTransport?: SessionActionRpcTransport;
@@ -255,8 +375,10 @@ export type CliActionDepsParams = Readonly<{
    * rather than dropped.
    */
   resolveComposerAttachmentSendPreparation?: () => ComposerAttachmentSendPreparationRegistryV1 | null;
+  /** Account runtimes qualify declarations locally and prepare through the target Session. */
+  composerAttachmentPreparationTarget?: 'session';
   /** Reads the daemon's already-retained snapshot for this exact Home. */
-  resolveServerFeaturesSnapshot?: () =>
+  resolveServerFeaturesSnapshot?: (signal?: AbortSignal) =>
     | CliServerFeaturesSnapshot
     | undefined
     | Promise<CliServerFeaturesSnapshot | undefined>;
@@ -266,6 +388,8 @@ export type CliActionDepsParams = Readonly<{
   readAgentStartPolicy?: (signal?: AbortSignal) => Promise<RequesterAgentStartPolicyV1 | null>;
   /** Existing Account workflow family owner, shared with notification link checks. */
   workflowAction?: ActionExecutorDeps['workflowAction'];
+  /** Privately delivered requester credentials retained by the Machine custody owner. */
+  workflowRequesterCustody?: import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody'];
   /** Exact committed contributed-Action owner supplied by this host constructor. */
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
   /** Current plugin notification owner from this host's executable registry lease. */
@@ -280,36 +404,19 @@ export type CliActionDepsParams = Readonly<{
   /** Session bearer for content Actions only; never grants Account Artifact/settings authority. */
   sessionContentCredentials?: StoredCredentials;
   /** Existing daemon authority owner shared with coordinator effect currentness. */
+  restoreManagedWorkflowWorkspaceSource?: (input: Omit<Parameters<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>[0], 'openTarget'>) =>
+    ReturnType<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>;
   workflowAcceptedAuthorizationCurrentness?: (input: Readonly<{
     authorization: import('@happier-dev/protocol').WorkflowAcceptedAuthorizationV1;
     reservation?: import('@/daemon/workflows/recovery').WorkflowDiscussionModelReservationReplay;
     signal?: AbortSignal;
   }>) => boolean | Promise<boolean>;
-}> & SessionStoredContentCryptoContext & ExternalActionHomeBinding & CliActionExactHomeTarget;
+}> & SessionMetadataCryptoContext & ExternalActionHomeBinding & CliActionExactHomeTarget;
 
 
-  export type ExecutionRunActionTransportOptions = Readonly<{
-    surface?: ActionExecutorContext['surface'];
-    authority?: ActionExecutorContext['authority'];
-    actionCaller?: ActionExecutorContext['actionCaller'];
-    actionRequestId?: ActionExecutorContext['actionRequestId'];
-    workDepth?: number;
-    workspaceWrites?: 'allow' | 'deny';
-    agentStartContext?: ActionExecutorContext['agentStartContext'];
-    sessionAgentSpawnPolicyV1?: unknown;
-    causalPermissionAuthority?: ActionExecutorContext['causalPermissionAuthority'];
-    effectiveCallerPermissionMode?: string;
-    serverId?: string | null;
-    originSessionId?: string | null;
-    targetMachineId?: string | null;
-    exactMachineId?: string | null;
-    signal?: AbortSignal;
-    permissionRequestStore?: unknown;
-    workflowObservationSink?: unknown;
-    workflowRunId?: string;
-    workflowScope?: NonNullable<ActionExecutorContext['executionRunWorkflowScope']>;
-    requesterWorkAttributionV1?: RpcLocalActionContext['requesterWorkAttributionV1'];
-  }>;
+export type ExecutionRunActionTransportOptions = NonNullable<
+  Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2]
+>;
 
 export type ResolvedSessionTransport = Extract<
     Awaited<ReturnType<typeof resolveSessionTransportContext>>,

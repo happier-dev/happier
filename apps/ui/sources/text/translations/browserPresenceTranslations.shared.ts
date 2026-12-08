@@ -6,6 +6,15 @@ export type AgentParams = Readonly<{ agent: string }>;
 
 export type BrowserPresenceTranslations = Readonly<{
     /** Names the agent when the session's agent is unknown to the catalog. */
+    remoteControls: Readonly<{
+        touch: string;
+        modifiers: string;
+        arrows: string;
+        clipboard: string;
+        sendClipboard: string;
+        receiveClipboard: string;
+        hideKeyboard: string;
+    }>;
     agentFallbackName: string;
     agentBrowsing: (params: AgentParams) => string;
     clickTarget: (params: Readonly<{ target: string }>) => string;
@@ -37,6 +46,8 @@ export type BrowserPresenceTranslations = Readonly<{
     handBack: string;
     stream: Readonly<{
         connectingTitle: (params: AgentParams) => string;
+        /** While no agent resolves: never a fallback name mid-sentence. */
+        connectingTitleAgentless: string;
         connectingBody: (params: Readonly<{ machine: string }>) => string;
         preparingTitle: string;
         preparingBody: string;
@@ -51,13 +62,20 @@ export type BrowserPresenceTranslations = Readonly<{
         sandboxFailedBody: string;
         stalled: string;
         endedTitle: (params: AgentParams) => string;
+        endedTitleAgentless: string;
         endedBody: string;
+        stoppedTitle: string;
         openPageHere: string;
         setupTitle: (params: AgentParams) => string;
         unavailableTitle: (params: AgentParams) => string;
         unavailableBody: (params: AgentParams) => string;
+        unavailableTitleAgentless: string;
+        unavailableBodyAgentless: string;
         tryAgain: string;
         inputA11y: string;
+        directMode: string;
+        trackpadMode: string;
+        resetZoom: string;
     }>;
     recording: Readonly<{
         elapsedA11y: (params: Readonly<{ elapsed: string }>) => string;
@@ -68,10 +86,45 @@ export type BrowserPresenceTranslations = Readonly<{
     /** A confidential entry holds Agent reading and recording until the page itself closes. */
     confidentialHeld: (params: AgentParams) => string;
     closePage: string;
+    interaction: Readonly<{
+        thisPage: string;
+        says: (params: Readonly<{ host: string }>) => string;
+        leaveTitle: string;
+        leaveBody: string;
+        leave: string;
+        stay: string;
+        chooserTitle: (params: Readonly<{ host: string }>) => string;
+        chooserTitleMultiple: (params: Readonly<{ host: string }>) => string;
+        chooserBody: string;
+        chooseFile: string;
+        chooseFiles: string;
+        otherViewer: string;
+        chooserUnavailable: string;
+        downloadUnavailable: string;
+        downloadProgress: (params: Readonly<{ received: string; total: string }>) => string;
+        downloadCanceled: string;
+        save: string;
+        dismissDownloads: string;
+        downloadsA11y: string;
+        popupOpened: string;
+        show: string;
+        showKeyboard: string;
+        otherViewerTitle: string;
+        otherViewerDetail: string;
+    }>;
 }>;
 
 
 export const browserPresenceTranslationsEnglish = { en: {
+        remoteControls: {
+            touch: "Touch",
+            modifiers: "Modifiers",
+            arrows: "Arrows",
+            clipboard: "Clipboard",
+            sendClipboard: "Send clipboard",
+            receiveClipboard: "Receive clipboard",
+            hideKeyboard: "Hide keyboard",
+        },
         agentFallbackName: 'The agent',
         agentBrowsing: ({ agent }) => `${agent} is browsing`,
         clickTarget: ({ target }) => `Clicking “${target}”`,
@@ -101,6 +154,7 @@ export const browserPresenceTranslationsEnglish = { en: {
         handBack: 'Hand back',
         stream: {
             connectingTitle: ({ agent }) => `Connecting to ${agent}’s browser`,
+            connectingTitleAgentless: "Connecting to the browser",
             connectingBody: ({ machine }) => `It runs on ${machine}. The page appears here as soon as the first frame arrives.`,
             preparingTitle: 'Preparing the browser…',
             preparingBody: 'Downloading Chromium on this machine. This only happens once. Your page will open when it’s ready.',
@@ -115,12 +169,19 @@ export const browserPresenceTranslationsEnglish = { en: {
             sandboxFailedBody: 'The sandbox couldn’t be allowed on this machine. Try again in a moment.',
             stalled: 'Showing the last frame · reconnecting',
             endedTitle: ({ agent }) => `${agent} closed this browser`,
+            endedTitleAgentless: "This browser was closed",
             endedBody: 'The page is no longer being shown here.',
+            stoppedTitle: 'This browser stopped',
             openPageHere: "Open page here",
             setupTitle: ({ agent }) => `${agent}’s browser isn’t set up yet`,
             unavailableTitle: ({ agent }) => `Can’t show ${agent}’s browser here`,
             unavailableBody: ({ agent }) => `${agent} keeps browsing; its actions still appear in the chat.`,
+            unavailableTitleAgentless: "Can’t show this browser here",
+            unavailableBodyAgentless: "The page is still open on that machine.",
             tryAgain: 'Try again',
+            directMode: 'Direct touch',
+            trackpadMode: 'Trackpad',
+            resetZoom: 'Fit picture',
             inputA11y: 'The page. Tap, scroll or type to take control.',
         },
         recording: {
@@ -131,4 +192,30 @@ export const browserPresenceTranslationsEnglish = { en: {
         slowPage: 'This page is taking a while',
         confidentialHeld: ({ agent }) => `Private entry here · hidden from ${agent} until the page closes`,
         closePage: 'Close page',
+        interaction: {
+            thisPage: 'This page',
+            says: ({ host }) => `${host} says`,
+            leaveTitle: 'Leave this page?',
+            leaveBody: 'Changes you made may not be saved.',
+            leave: 'Leave',
+            stay: 'Stay',
+            chooserTitle: ({ host }) => `${host} asks for a file`,
+            chooserTitleMultiple: ({ host }) => `${host} asks for files`,
+            chooserBody: 'Choose from this device. Only what you pick is uploaded to the page.',
+            chooseFile: 'Choose file',
+            chooseFiles: 'Choose files',
+            otherViewer: 'The person in control answers this.',
+            chooserUnavailable: 'This page asked for a file, but uploads aren’t available here',
+            downloadUnavailable: 'This page started a download, but downloads aren’t available here',
+            downloadProgress: ({ received, total }) => `${received} of ${total}`,
+            downloadCanceled: 'Canceled',
+            save: 'Save',
+            dismissDownloads: 'Hide downloads',
+            downloadsA11y: 'Downloads',
+            popupOpened: 'The page opened a new tab',
+            show: 'Show',
+            showKeyboard: 'Show keyboard',
+            otherViewerTitle: 'Someone else has control',
+            otherViewerDetail: 'They’re using this page from another screen',
+        },
     } } satisfies Pick<Record<string, BrowserPresenceTranslations>, "en">;

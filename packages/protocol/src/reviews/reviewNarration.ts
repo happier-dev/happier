@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { ScmDiffSummaryRefineInputSchema } from '../scm/diffSummaryResult.js';
 import { ReviewLaunchFailureSchema } from './reviewLaunchFailure.js';
 import { ScmComparisonSchema } from '../scm/comparison.js';
@@ -23,6 +23,13 @@ export const ReviewNarratorSelectionSchema = lazyZodSchema(() =>
 export type ReviewNarratorSelection = z.infer<
   typeof ReviewNarratorSelectionSchema
 >;
+
+/** Original requested output, retained with the native launch for a new round. */
+export const ReviewOutputSelectionSchema = lazyZodSchema(() => z.strictObject({
+  outputs: z.array(z.literal('walkthrough')).check(z.minLength(1)),
+  narrator: z.optional(ReviewNarratorSelectionSchema),
+}));
+export type ReviewOutputSelection = z.infer<typeof ReviewOutputSelectionSchema>;
 
 export const ReviewWalkthroughObservationSchema = lazyZodSchema(() =>
   z.strictObject({

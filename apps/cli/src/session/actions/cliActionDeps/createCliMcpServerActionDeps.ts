@@ -2,10 +2,14 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1,
   MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { readMcpPluginItemMetadataFromProjectionV1 } from '@happier-dev/protocol/mcp/servers/pluginItemsV1';
+import { parseMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { createCliMcpServerStore, createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
@@ -15,11 +19,15 @@ import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCo
 import type { readCatalogEntriesSnapshot } from '@/agent/catalog/registry';
 import type { readPluginMcpServerMetadata } from '@/mcp/runtime/pluginMcpServerItems';
 import type { resolveCliHomeTarget } from '@/server/homeTarget';
+import { resolveExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import type { McpServerStoreAuthorizationRequest } from '@/settings/mcp/mcpServerStore';
 
 /** Catalog and Machine operations retain the exact CLI invocation's Home and Account. */
 export function createCliMcpServerActionExecuteV1(params: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string;
   operationContext?: SavedSecretOperationContextV1;
+  resolveAuthorizationHeaders?: (actionId: string, context: ActionExecutorContext, request: McpServerStoreAuthorizationRequest) =>
+    Readonly<Record<string, string>> | null;
   connectedServiceAction?: ActionExecutorDeps['connectedServiceAction'];
   registryActionExecute?: ActionExecutorDeps['registryActionExecute'];
   personalSavedSecretActionExecute?: ActionExecutorDeps['personalSavedSecretActionExecute'];
@@ -31,7 +39,7 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
 }>): NonNullable<ActionExecutorDeps['mcpServerAction']> {
   return request => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async (): Promise<ActionExecuteResult> => {
     const { context } = request;
-    if (context.serverId && context.serverId !== params.serverId) {
+    if (context.serverId && !await isServerProfileHomeIdentity(params.serverId, context.serverId)) {
       return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
     }
     try {
@@ -41,14 +49,23 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
       } else {
         const { getActiveAccountSettingsSnapshot } = await import("@/settings/accountSettings/activeAccountSettingsSnapshot");
         if (!getActiveAccountSettingsSnapshot()) {
-        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-        await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
-      }
+          if (context.externalActionExecutionAuthorization || context.externalActionCredential)
+            throw Object.assign(new Error('Captured MCP Account is unavailable'), { code: 'scope-retired' });
+          const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
+          await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
+        }
       }
       const { createCliMcpServerStoreForOperation, createCliMcpServerStore } = await import("@/settings/mcp/mcpServerStore");
+      const resolveAuthorizationHeaders = (httpRequest: McpServerStoreAuthorizationRequest) => {
+        if (params.resolveAuthorizationHeaders) return params.resolveAuthorizationHeaders(request.actionId, context, httpRequest);
+        if (!context.externalActionExecutionAuthorization) return context.externalActionCredential ? null
+          : { Authorization: `Bearer ${params.credentials.token}` };
+        return resolveExternalActionRequesterServerRequestHeaders({ context, effectActionId: request.actionId,
+          serverHttpBaseUrl: params.serverHttpBaseUrl, ...httpRequest });
+      };
       const store = params.operationContext
-        ? createCliMcpServerStoreForOperation({ operationContext: params.operationContext, serverId: params.serverId, signal: context.signal })
-        : createCliMcpServerStore({ credentials: params.credentials, serverId: params.serverId, signal: context.signal });
+        ? createCliMcpServerStoreForOperation({ operationContext: params.operationContext, serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders })
+        : createCliMcpServerStore({ credentials: params.credentials, serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders });
       store.assertCurrent();
       const assertCurrent = async () => {
         store.assertCurrent();
@@ -106,9 +123,27 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
             authorization: context.rpcSessionAuthorization, effectActionId: request.actionId, exactMachine: true });
         },
         readCatalog,
-        readPluginItems: async () => { 
-        const { readPluginMcpServerMetadata } = await import("@/mcp/runtime/pluginMcpServerItems");
-        const items = await readPluginMcpServerMetadata(); await assertCurrent(); return items; },
+        readPluginItems: async (_context, selection) => {
+          if (selection?.machineId) {
+            const { machineId, serverId } = selection;
+            const mcpServer = parseMcpPluginItemIdV1(serverId);
+            if (!mcpServer) return [];
+            const response = await params.callMachineAction({
+              machineId, serverId: params.serverId, signal: context.signal, context,
+              authority: context.authority, authorization: context.rpcSessionAuthorization,
+              method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+              request: { machineId, selection: 'mcpServer', mcpServer }, effectActionId: request.actionId, exactMachine: true,
+            });
+            await assertCurrent();
+            const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(response);
+            if (!projection.success || !projection.data.projection.familiesById.mcp) return null;
+            return readMcpPluginItemMetadataFromProjectionV1(projection.data.projection, serverId);
+          }
+          const { readPluginMcpServerMetadata } = await import("@/mcp/runtime/pluginMcpServerItems");
+          const items = await readPluginMcpServerMetadata(selection?.serverId);
+          await assertCurrent();
+          return items;
+        },
         readToolAgentFacts: async () => {
           await assertCurrent();
           const [{ listCurrentAccountMachines }, { readCatalogEntriesSnapshot }] = await Promise.all([import("@/api/machine/resolveCurrentAccountMachineTarget"), import("@/agent/catalog/registry")]);

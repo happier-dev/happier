@@ -1,31 +1,40 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { applyProviderDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import { providerDeclarationContext, readAccountProviderDeclarations, readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountProviderDeclarations, readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readProviderCatalogForMutationInContext,
   writeProviderCatalogAndPublishInContext } from '@/sync/api/account/apiProviderCatalog';
-import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
-import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+import { readUiOwnedSessionForAction } from './botTemplateActionDeps';
 
 export function createUiProviderActionExecuteV1(account: LazyActionAccountContext,
   options?: Readonly<{ onRpcDispatched?: () => void }>,
 ): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   return createProviderActionExecuteV1({
     assertCurrent: context => { context.signal?.throwIfAborted(); account.assertCurrent(); },
+    readSessionMetadata: async ({ sessionId }, context) => {
+      try {
+        return (await readUiOwnedSessionForAction(account, { serverId: account.serverId, sessionId }, context)).metadata;
+      } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'session_target_unavailable') return null;
+        throw error;
+      }
+    },
     rpc: ({ machineId, method, request, context, operationTimeoutMs }) => withActionAccountRequestSignal(account, context.signal, async signal => {
-      // Personal discovery on a granted worker needs the requester's Account
-      // custody. Own workers and Team compatibility retain their raw RPC path.
-      if ((request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh')
-        && !request.input.teamCredentialModel && !context.externalActionCredential
+      // Provider reads and grants on a shared worker use the requester's Account custody.
+      if ((request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh'
+        || readRequesterProviderMachineActionRoleV1(request.actionId))
+        && (!('teamCredentialResources' in request.input) || request.input.teamCredentialResources === undefined) && !context.externalActionCredential
         && !context.externalActionExecutionAuthorization && !context.rpcSessionAuthorization) {
         if (!context.actionRequestId) throw createRpcCallError({ error: 'admission_unavailable', errorCode: 'admission_unavailable' });
         const execution = await executeOriginalAccountMachineAction({ account, machineId,
@@ -34,11 +43,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
           onTransportIssued: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
         });
         if (execution) {
-          if (!execution.ok) {
-            const error = ProviderErrorV1Schema.safeParse(execution.details);
-            if (error.success && error.data.code === execution.errorCode) throw error.data;
-            throw createRpcCallError({ error: execution.error, errorCode: execution.errorCode });
-          }
+          if (!execution.ok) throw createActionExecuteFailureError(execution);
           return execution.result;
         }
       }
@@ -54,8 +59,6 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         onDispatched: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
       });
     }),
-    readAccountCatalog: context => withActionAccountRequestSignal(account, context.signal,
-      signal => readProviderCatalogForMutationInContext(account, signal)),
     setDefault: (input, context) => account.mutateRawSettings(raw => applyProviderDefaultModelSelectionV1(raw, input),
       { signal: context.signal, observeOutcome: true }),
     account: (request, context) => {
@@ -65,7 +68,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         // require the invocation's explicitly addressed Machine authority.
         if (!machineId) return null;
         const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
-          accountLifetime: account.accountLifetime, signal: context.signal });
+          accountLifetime: account.accountLifetime, signal: context.signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
         context.signal?.throwIfAborted(); account.assertCurrent();
         return inputs?.pluginProjectionV2 ?? null;
       };
@@ -78,9 +81,9 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
             return readProviderCatalogForMutationInContext(account, context.signal);
           }
           const scope = { serverId: account.serverId, accountId: account.accountId };
-          await refreshProviderCatalog(scope);
+          const catalog = await readProviderCatalogForAction(scope, context.signal);
           context.signal?.throwIfAborted(); account.assertCurrent();
-          return getProviderCatalogSnapshot(scope)?.catalog ?? { status: 'unavailable', reason: 'authority-not-confirmed' };
+          return catalog;
         },
         writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
         readDefinitions: async () => readAccountProviderDeclarations(providerDeclarationContext(machineId, await readDeclarationProjection())),

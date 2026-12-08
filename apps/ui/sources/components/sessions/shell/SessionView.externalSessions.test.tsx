@@ -4,23 +4,40 @@ import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNaviga
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  ApprovalRequestV1Schema,
-  buildApprovalRequestArtifactHeaderV1,
+  ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import {
+  buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import {
   buildProviderAccountUsageRecordId,
-  buildSystemSessionMetadataV1,
-  ExternalSessionOperationSharedPresentationV1Schema,
-  HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
+  ProviderAccountUsageSnapshotV1Schema} from '@happier-dev/protocol/connect/account-usage-primitives';
+import {
+  buildSystemSessionMetadataV1} from '@happier-dev/protocol/sessions/control/contract';
+import {
+  ExternalSessionOperationSharedPresentationV1Schema} from '@happier-dev/protocol/sessions/external/operationV1';
+import {
+  HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1} from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import {
+  DaemonContributionRegistryProjectionDescribeRequestSchema,
   PluginProjectionV2Schema,
-  ParticipantRecipientV1Schema,
-  StrictJsonValueSchema,
-  SessionDraftDocumentV1Schema,
-  SessionCurrentProjectionRecordV1Schema,
+  type PluginProjectionV2,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+  ParticipantRecipientV1Schema} from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import {
+  StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
+import {
+  SessionDraftDocumentV1Schema} from '@happier-dev/protocol/drafts/sessionDrafts';
+import {
+  SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
+import {
   SessionMetadataTuplePatchV1Schema,
-  SessionMetadataTuplePatchSuccessV1Schema,
-  SessionRuntimeIssueV1Schema,
-  ProviderAccountUsageSnapshotV1Schema,
+  SessionMetadataTuplePatchSuccessV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+  SessionRuntimeIssueV1Schema} from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
-  encodePlainMachineStoredContent,
+  encodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
+import {
   ExternalSessionStatusGetRequestSchema,
   ExternalSessionStatusGetResponseSchema,
   ExternalSessionAttachRequestSchema,
@@ -29,13 +46,15 @@ import {
   ExternalSessionDetachResponseSchema,
   ExternalSessionTranscriptPageRequestSchema,
   ExternalSessionTranscriptPageResponseSchema,
-  ExternalSessionTranscriptRefreshReadAfterRequestV1Schema,
-  ExternalSessionTranscriptRefreshReadAfterResponseV1Schema,
   ExternalSessionTranscriptReadAfterRequestSchema,
-  ExternalSessionTranscriptReadAfterResponseSchema,
+  ExternalSessionTranscriptReadAfterResponseSchema} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import {
+  ExternalSessionTranscriptRefreshReadAfterRequestV1Schema,
+  ExternalSessionTranscriptRefreshReadAfterResponseV1Schema} from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import {
   WorkspaceAnchorsResolveRequestV1Schema,
   WorkspaceAnchorsResolveResponseV1Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/workspace/anchors/v1';
 import { ExternalSessionTakeoverStartInputV1Schema, ExternalSessionOperationActionResponseV1Schema,
   ExternalSessionOperationProgressV1Schema, EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '@happier-dev/protocol/sessions';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -64,6 +83,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { SessionHeaderExternalAgentStatus } from './view/SessionHeaderExternalAgentStatus';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } from '@/utils/system/versionUtils';
@@ -79,6 +99,7 @@ import {
   writeExistingSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readComposerText } from '@/dev/testkit/readComposerText';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as any).__DEV__ = false;
@@ -90,17 +111,49 @@ vi.mock('@/agents/backendCatalog/getResolvedBackendCatalogEntries', () => ({
   getResolvedBackendCatalogEntries: () => [],
 }));
 const daemonMergedProjectionState = vi.hoisted(() => ({
+  useTransport: false,
   current: { phase: 'idle', inputs: null as any },
 }));
-vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
-  // The fixtures publish only the facts each test exercises; the projection shape's other maps are empty.
-  useDaemonMergedProjectionInputs: () => {
-    const state = daemonMergedProjectionState.current;
-    return state.inputs
-      ? { ...state, inputs: { mergedProviderProjectionById: {}, mergedBackendProjectionById: {}, connectedAccountProjection: null, ...state.inputs } }
-      : state;
-  },
-}));
+vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/agents/backendCatalog/useDaemonMergedProjectionInputs')>();
+  return {
+    ...actual,
+    // The routing cases exercise the real hook; older scenarios still supply their own catalog fixtures.
+    useDaemonMergedProjectionInputs: (params: Parameters<typeof actual.useDaemonMergedProjectionInputs>[0]) => {
+      if (daemonMergedProjectionState.useTransport) return actual.useDaemonMergedProjectionInputs(params);
+      const state = daemonMergedProjectionState.current;
+      return state.inputs
+        ? { ...state, inputs: { mergedProviderProjectionById: {}, mergedBackendProjectionById: {}, connectedAccountProjection: null, ...state.inputs } }
+        : state;
+    },
+  };
+});
+
+const machineProjectionReplies = new Map<string, PluginProjectionV2>();
+
+function externalSessionAgentProjection(
+  agentId: string,
+  sourceKind: string,
+  writerSafety: 'native_prevention' | 'unsupported',
+): PluginProjectionV2 {
+  const identity = { pluginId: `happier.agent.${agentId}`, localId: agentId };
+  return PluginProjectionV2Schema.parse({
+    v: 2,
+    generation: 42,
+    familiesById: {},
+    agentsById: { [agentId]: { id: agentId, identity, externalSessions: {
+      agent: identity,
+      generation: 42,
+      operations: { listCandidates: true, resolveLinkIdentity: true, pageTranscript: true, readAfterTranscript: true },
+      sources: [{
+        sourceKind,
+        schema: { fields: [{ kind: 'literal', name: 'kind', value: sourceKind }] },
+        key: { segments: [{ kind: 'literal', value: sourceKind }] },
+      }],
+      writerSafety,
+    } } },
+  });
+}
 
 const machineExternalSessionStatusGetSpy = vi.hoisted(() => vi.fn());
 const machineExternalSessionAttachSpy = vi.hoisted(() => vi.fn<
@@ -124,6 +177,7 @@ const transcriptReadAfterReply = vi.hoisted(() => vi.fn());
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
 const chatListPropsSpy = vi.hoisted(() => vi.fn());
+const sessionChatFooterPropsSpy = vi.hoisted(() => vi.fn());
 const chatHeaderPropsSpy = vi.hoisted(() => vi.fn());
 const voiceSurfacePropsSpy = vi.hoisted(() => vi.fn());
 const warningActionBannerPropsSpy = vi.hoisted(() => vi.fn());
@@ -414,8 +468,8 @@ vi.mock('@/components/sessions/panes/useRegisterSessionPaneDriver', () => ({
 vi.mock('@/components/sessions/panes/url/useSessionPaneUrlSync', () => ({
   useSessionPaneUrlSync: () => {},
 }));
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-  ChatHeaderView: (props: any) => {
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+  SessionPaneHeader: (props: any) => {
     chatHeaderPropsSpy(props);
     return null;
   },
@@ -426,6 +480,17 @@ vi.mock('@/components/sessions/transcript/ChatList', () => ({
     return React.createElement('ChatList', props);
   },
 }));
+vi.mock('@/components/sessions/transcript/ChatFooter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/transcript/ChatFooter')>();
+  const React = await import('react');
+  return {
+    ...actual,
+    SessionChatFooter: (props: React.ComponentProps<typeof actual.SessionChatFooter>) => {
+      sessionChatFooterPropsSpy(props);
+      return React.createElement(actual.SessionChatFooter, props);
+    },
+  };
+});
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
   EmptyMessages: () => React.createElement('EmptyMessages'),
 }));
@@ -435,12 +500,7 @@ vi.mock('@/components/ui/forms/Deferred', () => ({
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
   SessionHeaderActionMenu: () => null,
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-  VoiceSurface: (props: any) => {
-    voiceSurfacePropsSpy(props);
-    return null;
-  },
-}));
+
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
   AttachmentFilePicker: () => null,
 }));
@@ -613,6 +673,15 @@ installDisconnectedServerSocketBoundary((socket) => {
       expect(carrier.auth.token).toBe(shellCredentials?.token);
       let result: unknown;
       switch (request.method) {
+        case `machine-1:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`:
+        case `linked-machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`: {
+          const { machineId } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.params);
+          expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`);
+          const projection = machineProjectionReplies.get(machineId);
+          if (!projection) throw new Error(`No catalog fixture for Machine ${machineId}`);
+          result = { protocolVersion: 1, projection };
+          break;
+        }
         case `s1:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`:
           result = ExecutionRunStartResponseSchema.parse(await executionRunStartReply(ExecutionRunStartRequestSchema.parse(request.params)));
           break;
@@ -682,10 +751,19 @@ const { SessionView } = await import('./SessionView');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let shellCredentials: import('@/auth/storage/tokenStorage').AuthCredentials | null = null;
 let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | null = null;
-let wireMachine: FetchedMachineRow | null = null;
+const wireMachines = new Map<string, FetchedMachineRow>();
 const { composerStructuredMentionsFromReferences, placePositionlessComposerReferences } = await import('@/components/sessions/composer/composerScopeAdapters');
 
 /** The Session header composes its own controls around the resolved right element, so search the whole tree. */
+/** The header's rendered external-Agent status: its shared pill element rendered to host nodes. */
+async function renderHeaderExternalStatus(rightElement: unknown): Promise<any> {
+  const pill = findHeaderRightElementChild(rightElement, (child: any) => child?.type === SessionHeaderExternalAgentStatus);
+  if (!pill) return undefined;
+  const screen = await renderScreen(pill);
+  return screen.findAll((node: any) => typeof node.type === 'string'
+    && typeof node.props.testID === 'string' && node.props.testID.startsWith('session-header-external-agent-status-'))[0];
+}
+
 function findHeaderRightElementChild(element: unknown, matches: (child: any) => boolean): any {
   for (const child of React.Children.toArray((element as any)?.props?.children)) {
     if (matches(child)) return child;
@@ -699,16 +777,19 @@ function syncShellStorageStore() {
   const shellStorageStore = shellStorageStoreState.current;
   if (!shellStorageStore) return;
   storageState.sessions.s1 = createSessionFixture(storageState.sessions.s1);
-  const machine = createMachineFixture({ id: 'machine-1', storageMode: 'plain', active: true, activeAt: Date.now(),
-    ...storageState.machines['machine-1'] });
-  const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-canonical' }),
-    seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
-    active: machine.active, activeAt: machine.activeAt,
-    metadata: encodePlainMachineStoredContent(machine.metadata), metadataVersion: machine.metadataVersion,
-    daemonState: machine.daemonState === null ? null : encodePlainMachineStoredContent(machine.daemonState),
-    daemonStateVersion: machine.daemonStateVersion,
-    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } satisfies FetchedMachineRow;
-  wireMachine = row;
+  const machines = Object.entries({ 'machine-1': {}, ...storageState.machines }).map(([id, overrides]) =>
+    createMachineFixture({ id, storageMode: 'plain', active: true, activeAt: Date.now(), ...overrides }));
+  for (const machine of machines) {
+    wireMachines.set(machine.id, {
+      ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-canonical' }),
+      seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
+      active: machine.active, activeAt: machine.activeAt,
+      metadata: encodePlainMachineStoredContent(machine.metadata), metadataVersion: machine.metadataVersion,
+      daemonState: machine.daemonState === null ? null : encodePlainMachineStoredContent(machine.daemonState),
+      daemonStateVersion: machine.daemonStateVersion,
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    });
+  }
   shellStorageStore.setState({
     sessions: storageState.sessions,
     isDataReady: storageState.isDataReady,
@@ -720,7 +801,7 @@ function syncShellStorageStore() {
     reviewCommentsDraftsByWorkspaceCacheKey: {
       [buildWorkspaceCacheKey({ serverId: 'server-canonical', machineId: 'machine-1', rootPath: '/tmp' })]: reviewCommentDraftsState.current,
     },
-    machines: { 'machine-1': machine },
+    machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
     sessionMessages: {
       s1: createSessionMessagesFixture({
         messageIdsOldestFirst: sessionMessagesState.current.length
@@ -735,7 +816,7 @@ function syncShellStorageStore() {
   });
   // The settled Home inventory, not the legacy active-map fallback, owns
   // whether an owner's Session still has access to its Machine.
-  shellStorageStore.getState().applyMachines([machine], true, {
+  shellStorageStore.getState().applyMachines(machines, true, {
     sourceServerId: storageState.sessions.s1.serverId,
   });
 }
@@ -845,7 +926,10 @@ describe('SessionView (direct sessions)', () => {
     });
   }
 
-  async function renderSessionView() {
+  async function renderSessionView(
+    wrapSession: (session: React.ReactElement) => React.ReactNode = session => session,
+    presentation?: React.ComponentProps<typeof SessionView>['presentation'],
+  ) {
     if (recipientStateState.current.recipient) {
       writeCanonicalSessionDraft({ recipient: recipientStateState.current.recipient,
         executionRunRequestedAction: recipientStateState.current.executionRunRequestedAction });
@@ -862,7 +946,7 @@ describe('SessionView (direct sessions)', () => {
     return renderScreen(
       <InjectedAuthProvider credentials={shellCredentials}>
         <AppPaneProvider>
-          <SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} />
+          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} presentation={presentation} />)}
         </AppPaneProvider>
       </InjectedAuthProvider>,
     );
@@ -897,7 +981,9 @@ describe('SessionView (direct sessions)', () => {
 
   beforeEach(async () => {
     wireSession = null;
-    wireMachine = null;
+    wireMachines.clear();
+    machineProjectionReplies.clear();
+    daemonMergedProjectionState.useTransport = false;
     storageState.profile = {
       connectedServicesV2: [],
       connectedServiceCredentialRevisionsV1: [],
@@ -917,10 +1003,11 @@ describe('SessionView (direct sessions)', () => {
         if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-        if (path === '/v1/machines') return Response.json(wireMachine ? [wireMachine] : []);
+        if (path === '/v1/machines') return Response.json([...wireMachines.values()]);
         if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-          id => wireMachine?.id === id ? wireMachine : null);
-        if (path === '/v1/machines/machine-1' && wireMachine) return Response.json({ machine: wireMachine });
+          id => wireMachines.get(id) ?? null);
+        const machine = wireMachines.get(path.slice('/v1/machines/'.length));
+        if (path.startsWith('/v1/machines/') && machine) return Response.json({ machine });
         if (path.endsWith('/pending') && init?.method === 'POST') return pendingHttpSpy(path, JSON.parse(String(init.body)));
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v2/sessions/s1' && wireSession) {
@@ -966,6 +1053,7 @@ describe('SessionView (direct sessions)', () => {
     activeServerAccountScopeState.current = canonicalDraftScope;
     createDefaultActionExecutorMock.mockReset();
     chatListPropsSpy.mockReset();
+    sessionChatFooterPropsSpy.mockReset();
     chatHeaderPropsSpy.mockReset();
     voiceSurfacePropsSpy.mockReset();
     warningActionBannerPropsSpy.mockClear();
@@ -1120,14 +1208,18 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('keeps external control footer status conservative and exposes one explicit takeover preflight', async () => {
+    daemonMergedProjectionState.current = {
+      phase: 'ready',
+      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
+    };
     await renderSessionView();
 
-    expect(chatListPropsSpy).toHaveBeenCalled();
-    const latestChatListProps = chatListPropsSpy.mock.calls.at(-1)?.[0];
-    expect(latestChatListProps?.externalControlFooter).toEqual({
+    const footer = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl;
+    expect(footer).toEqual({
       externalAgentPresentation: {
         state: 'unknown',
         labelKey: 'status.externalStatusUnknown',
+        needsAttention: false,
         agentLabel: 'Codex',
         machineLabel: 'happy-host',
       },
@@ -1151,7 +1243,7 @@ describe('SessionView (direct sessions)', () => {
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
 
     await act(async () => {
-      await latestChatListProps?.externalControlFooter?.onRequestTakeoverPreflight?.();
+      await footer?.onRequestTakeoverPreflight?.();
     });
 
     expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
@@ -1167,7 +1259,71 @@ describe('SessionView (direct sessions)', () => {
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['codex', { kind: 'codexHome', home: 'user' }, 'native_prevention', true],
+    ['muse', { kind: 'museNative', museHome: null }, 'unsupported', false],
+  ] as const)('reads the linked Machine catalog for a completed %s import with the routed Account', async (agentId, source, writerSafety, offered) => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { SessionViewerDestinationScope, useSessionDestinationAccountBinding } = await import('@/components/sessions/viewer/SessionViewerDestinationScope');
+    const { clearDaemonMergedProjectionCacheForTests, readDaemonMergedProjectionSummary } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    clearDaemonMergedProjectionCacheForTests();
+    onTestFinished(clearDaemonMergedProjectionCacheForTests);
+    daemonMergedProjectionState.useTransport = true;
+
+    const linkedMachineId = 'linked-machine';
+    const serverId = canonicalDraftScope.serverId;
+    storageState.machines[linkedMachineId] = {};
+    const session = storageState.sessions.s1;
+    session.currentStorageState = 'snapshot_complete';
+    session.publishedThroughServerSeq = 1;
+    session.materializedThroughSourceAt = Date.now();
+    session.metadata.flavor = agentId;
+    session.metadata.externalSessionV1 = { ...session.metadata.externalSessionV1, machineId: linkedMachineId, agentId, source };
+    machineProjectionReplies.set(linkedMachineId, externalSessionAgentProjection(agentId, source.kind, writerSafety));
+    machineProjectionReplies.set('machine-1', externalSessionAgentProjection(
+      agentId, source.kind, writerSafety === 'unsupported' ? 'native_prevention' : 'unsupported',
+    ));
+
+    // The route has already bound its Account when the shell mounts. Refuse a new
+    // credential resolution while allowing the scoped RPC to use the admitted Account.
+    let routeBound = false;
+    const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+    const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+      if (routeBound && url === 'https://server-canonical' && options?.storageReadFailure === 'surface') {
+        throw new Error('Test secure storage unavailable to new Account bindings');
+      }
+      return await readCredentials(url, options);
+    });
+    onTestFinished(() => credentials.mockRestore());
+    function RoutedShell({ children }: React.PropsWithChildren) {
+      const binding = useSessionDestinationAccountBinding('s1', serverId);
+      React.useLayoutEffect(() => {
+        routeBound = binding?.isCurrent() === true;
+      }, [binding]);
+      return binding ? children : null;
+    }
+
+    await renderSessionView(shell => (
+      <SessionViewerDestinationScope sessionId="s1" serverId={serverId}>
+        <RoutedShell>{shell}</RoutedShell>
+      </SessionViewerDestinationScope>
+    ));
+
+    await waitForHomeGovernance(() => {
+      const footer = findWarningActionBannerProps('session-chatFooter-externalControl');
+      // Without Take over the row offers nothing beyond the header, so it is withheld.
+      expect(footer !== undefined).toBe(offered);
+      if (offered) expect(footer?.actionTestID).toBe('session-chatFooter-takeOverDirect');
+      expect(readDaemonMergedProjectionSummary({ machineId: linkedMachineId, serverId }).current).toBe(true);
+    });
+    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+  });
+
   it('keeps the external control footer reference stable across unrelated shell renders', async () => {
+    daemonMergedProjectionState.current = {
+      phase: 'ready',
+      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
+    };
     let forceShellRender: (() => void) | null = null;
     function ShellRenderHarness() {
       const [renderSequence, setRenderSequence] = React.useState(0);
@@ -1187,7 +1343,7 @@ describe('SessionView (direct sessions)', () => {
     }
     const screen = await renderScreen(<ShellRenderHarness />);
     await settleExternalSessionView();
-    const initialFooter = chatListPropsSpy.mock.calls.at(-1)?.[0]?.externalControlFooter;
+    const initialFooter = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl;
     expect(initialFooter).toBeTruthy();
     expect(screen.findByTestId('shell-render-marker')?.props.accessibilityLabel).toBe('0');
 
@@ -1197,11 +1353,11 @@ describe('SessionView (direct sessions)', () => {
     await settleExternalSessionView();
 
     expect(screen.findByTestId('shell-render-marker')?.props.accessibilityLabel).toBe('1');
-    expect(chatListPropsSpy.mock.calls.at(-1)?.[0]?.externalControlFooter).toBe(initialFooter);
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl).toBe(initialFooter);
     await act(async () => { await initialFooter.onRequestTakeoverPreflight(); });
     await settleExternalSessionView();
     expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
-    expect(chatListPropsSpy.mock.calls.at(-1)?.[0]?.externalControlFooter).toMatchObject({
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl).toMatchObject({
       statusKnown: true, canTakeOverDirect: true, canTakeOverPersist: true,
     });
   });
@@ -1232,11 +1388,8 @@ describe('SessionView (direct sessions)', () => {
       });
     expect(latestChatListProps?.session.metadata.externalSessionOperationV1)
       .toBeUndefined();
-    expect(latestChatListProps?.externalControlFooter).toEqual(expect.objectContaining({
-      statusKnown: false,
-      onRequestTakeoverPreflight: undefined,
-      materialize: null,
-    }));
+    // The awaiting operation's card is the one way forward; the control row offers nothing beside it.
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl).toBeNull();
     expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
   });
@@ -1275,7 +1428,7 @@ describe('SessionView (direct sessions)', () => {
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
 
     const chatListProps = chatListPropsSpy.mock.calls.at(-1)?.[0];
-    const previousDraft = findAgentInput(screen).props.value;
+    const previousDraft = readComposerText(findAgentInput(screen));
     await act(async () => {
       chatListProps?.onEditPendingMessage?.({
         id: 'pending-1',
@@ -1284,7 +1437,7 @@ describe('SessionView (direct sessions)', () => {
         message: { id: 'pending-1', localId: 'pending-1' },
       });
     });
-    expect(findAgentInput(screen).props.value).toBe(previousDraft);
+    expect(readComposerText(findAgentInput(screen))).toBe(previousDraft);
   });
 
   it('places pending-message references into the editable composer document', async () => {
@@ -1303,31 +1456,38 @@ describe('SessionView (direct sessions)', () => {
     }]);
   });
 
-  it('renders the persistent published-snapshot banner while a linked Agent is offline', async () => {
-    const session = storageState.sessions.s1 as any;
-    session.currentStorageState = 'snapshot_complete';
-    session.publishedThroughServerSeq = 12;
-    session.materializedThroughSourceAt = Date.now() - 60_000;
-    machineReachabilityState.current = {
-      machineReachable: false,
-      machineOnline: false,
-      machineRpcTargetAvailable: false,
-      machineReachability: 'unreachable',
-    };
+  it.each(['with composer', 'without composer'] as const)(
+    'renders the persistent published-snapshot banner while a linked Agent is offline %s',
+    async (surface) => {
+      const session = storageState.sessions.s1 as any;
+      session.currentStorageState = 'snapshot_complete';
+      session.publishedThroughServerSeq = 12;
+      session.materializedThroughSourceAt = Date.now() - 60_000;
+      machineReachabilityState.current = {
+        machineReachable: false,
+        machineOnline: false,
+        machineRpcTargetAvailable: false,
+        machineReachability: 'unreachable',
+      };
 
-    const screen = await renderSessionViewAndSettle();
+      const presentation = surface === 'without composer'
+        ? { kind: 'embedded', composer: 'none', composerControls: 'session', modelPicker: false } as const
+        : undefined;
+      await renderSessionView(undefined, presentation);
+      await settleExternalSessionView();
 
-    const banner = findWarningActionBannerProps('session.externalTranscript.snapshot');
-    expect(banner).toBeDefined();
-    expect(banner).toMatchObject({ tone: 'neutral' });
-    expect(banner).not.toHaveProperty('body');
-    expect(banner).not.toHaveProperty('actionLabel');
-    expect(banner).not.toHaveProperty('actionTestID');
-    expect(banner).not.toHaveProperty('onActionPress');
-  });
+      const banner = findWarningActionBannerProps('session.externalTranscript.snapshot');
+      expect(banner).toBeDefined();
+      expect(banner).toMatchObject({ tone: 'neutral' });
+      expect(banner).not.toHaveProperty('body');
+      expect(banner).not.toHaveProperty('actionLabel');
+      expect(banner).not.toHaveProperty('actionTestID');
+      expect(banner).not.toHaveProperty('onActionPress');
+    },
+  );
 
   it('says the visible transcript is the last known one when a refresh fails over retained rows', async () => {
-    await renderSessionViewAndSettle();
+    const screen = await renderSessionViewAndSettle();
 
     const shellStorageStore = shellStorageStoreState.current;
     if (!shellStorageStore) throw new Error('Expected SessionView test storage to be mounted');
@@ -1351,6 +1511,13 @@ describe('SessionView (direct sessions)', () => {
       body: 'externalSessions.transcriptLoadFailed',
       actionLabel: 'common.retry',
     });
+    // It is a Session notice in the composer's banner stack, not a band across the top of the transcript (owner 2026-11-11).
+    const placed = screen.findAllByType('WarningActionBanner')
+      .filter((node) => node.props.testID === 'session.externalTranscript.loadIssue');
+    expect(placed).toHaveLength(1);
+    let ancestor = placed[0]!.parent;
+    while (ancestor && ancestor.props?.testID !== 'session-composer-cards') ancestor = ancestor.parent;
+    expect(ancestor?.props?.testID).toBe('session-composer-cards');
   });
 
   it('renders a retryable typed transcript-load issue instead of an authoritative empty state', async () => {
@@ -1379,7 +1546,8 @@ describe('SessionView (direct sessions)', () => {
     expect(banners).toHaveLength(1);
     const banner = banners[0].props;
     expect(banner).toMatchObject({
-      title: 'externalSessions.sharingTranscriptUnavailableTitle',
+      // The Machine that holds this external transcript is named, as the Files pane does.
+      title: 'externalSessions.transcriptLoadFailedFrom',
       body: 'externalSessions.browseAgentUnavailable',
       actionLabel: 'common.retry',
       actionTestID: 'session.externalTranscript.loadIssue.retry',
@@ -2959,14 +3127,16 @@ describe('SessionView (direct sessions)', () => {
       isConnected: false,
     }));
     const latestHeaderProps = chatHeaderPropsSpy.mock.calls.at(-1)?.[0];
-    const externalStatus = findHeaderRightElementChild(latestHeaderProps?.rightElement, (child: any) => child?.props?.testID === 'session-header-external-agent-status-working');
+    const externalStatus = await renderHeaderExternalStatus(latestHeaderProps?.rightElement);
+    expect(externalStatus?.props?.testID).toBe('session-header-external-agent-status-working');
     expect(externalStatus?.props?.accessibilityLabel).toBe('status.workingExternally');
-    expect(chatListPropsSpy.mock.calls.at(-1)?.[0]?.externalControlFooter)
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl)
       .toEqual(expect.objectContaining({
         statusKnown: false,
         externalAgentPresentation: {
           state: 'working',
           labelKey: 'status.workingExternally',
+          needsAttention: false,
           agentLabel: 'Codex',
           machineLabel: 'happy-host',
         },
@@ -3007,7 +3177,7 @@ describe('SessionView (direct sessions)', () => {
 
     await renderSessionViewAndSettle();
 
-    expect(chatListPropsSpy.mock.calls.at(-1)?.[0]?.externalControlFooter)
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl)
       .toEqual(expect.objectContaining({
         externalAgentPresentation: expect.objectContaining({
           state: 'waiting',
@@ -3018,7 +3188,7 @@ describe('SessionView (direct sessions)', () => {
 
     await flushHookEffects({ advanceTimersMs: 500, cycles: 1, turns: 2 });
 
-    expect(chatListPropsSpy.mock.calls.at(-1)?.[0]?.externalControlFooter)
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl)
       .toEqual(expect.objectContaining({
         externalAgentPresentation: expect.objectContaining({
           state: 'unknown',
@@ -3046,11 +3216,11 @@ describe('SessionView (direct sessions)', () => {
     await renderSessionViewAndSettle();
 
     const latestHeaderProps = chatHeaderPropsSpy.mock.calls.at(-1)?.[0];
-    const externalStatus = findHeaderRightElementChild(latestHeaderProps?.rightElement, (child: any) => child?.props?.testID?.startsWith('session-header-external-agent-status-'));
+    const externalStatus = await renderHeaderExternalStatus(latestHeaderProps?.rightElement);
     expect(externalStatus).toBeUndefined();
   });
 
-  it('presents an expired pushed external-Agent observation as honest unknown', async () => {
+  it('shows no external-Agent chip once a pushed observation expires', async () => {
     (storageState.sessions.s1 as any).metadata.externalAgentObservationV1 = {
       v: 1,
       qualifiedLinkIdentity: {
@@ -3073,8 +3243,9 @@ describe('SessionView (direct sessions)', () => {
     await renderSessionViewAndSettle();
 
     const latestHeaderProps = chatHeaderPropsSpy.mock.calls.at(-1)?.[0];
-    const externalStatus = findHeaderRightElementChild(latestHeaderProps?.rightElement, (child: any) => child?.props?.testID === 'session-header-external-agent-status-unknown');
-    expect(externalStatus?.props?.accessibilityLabel).toBe('status.externalStatusUnknown');
+    // An expired observation is no current evidence: the header shows no chip rather than an "unknown" one.
+    const externalStatus = await renderHeaderExternalStatus(latestHeaderProps?.rightElement);
+    expect(externalStatus).toBeUndefined();
     expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
   });
 
@@ -3158,7 +3329,7 @@ describe('SessionView (direct sessions)', () => {
       },
     });
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
-    expect(findAgentInput(screen).props.value).toBe('continue this session');
+    expect(readComposerText(findAgentInput(screen))).toBe('continue this session');
     expect(readCanonicalDraftRecipient()).toEqual({ kind: 'execution_run', runId: 'run-1' });
     expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
     expect(readCanonicalDraftMentions()).toEqual([{
@@ -3190,7 +3361,7 @@ describe('SessionView (direct sessions)', () => {
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
     expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
-    expect(findAgentInput(screen).props.value).toBe('draft survives unavailable status');
+    expect(readComposerText(findAgentInput(screen))).toBe('draft survives unavailable status');
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
       'chatFooter.externalSessionStatusUnavailable',
@@ -3304,7 +3475,7 @@ describe('SessionView (direct sessions)', () => {
     }));
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
     agentInput = findAgentInput(screen);
-    expect(agentInput.props.value).toBe('keep this execution draft');
+    expect(readComposerText(agentInput)).toBe('keep this execution draft');
   });
 
   it('keeps the composer text when direct takeover is cancelled from the send prompt', async () => {
@@ -3337,7 +3508,7 @@ describe('SessionView (direct sessions)', () => {
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
 
     agentInput = findAgentInput(screen);
-    expect(agentInput.props.value).toBe('draft stays here');
+    expect(readComposerText(agentInput)).toBe('draft stays here');
     expect(readCanonicalDraftRecipient()).toEqual({ kind: 'execution_run', runId: 'run-1' });
     expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
     expect(readCanonicalDraftMentions()).toEqual([{
@@ -3412,7 +3583,7 @@ describe('SessionView (direct sessions)', () => {
       await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session_input_target_unavailable'));
 
       agentInput = findAgentInput(screen);
-      expect(agentInput.props.value).toBe('restore this prompt $restored');
+      expect(readComposerText(agentInput)).toBe('restore this prompt $restored');
       expect(readCanonicalDraftRecipient()).toEqual(recipient);
       expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'send_now' });
       expect(readCanonicalDraftMentions()).toEqual([mention]);
@@ -3507,7 +3678,7 @@ describe('SessionView (direct sessions)', () => {
       await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session_input_target_unavailable'));
 
       agentInput = findAgentInput(screen);
-      expect(agentInput.props.value).toBe('send to $new target');
+      expect(readComposerText(agentInput)).toBe('send to $new target');
       expect(readCanonicalDraftRecipient()).toEqual(newRecipient);
       expect(readCanonicalDraftRequestedAction()).toEqual({ v: 1, kind: 'enqueue' });
       expect(readCanonicalDraftMentions()).toEqual([newMention]);
@@ -3537,7 +3708,7 @@ describe('SessionView (direct sessions)', () => {
     });
 
     agentInput = findAgentInput(screen);
-    expect(agentInput.props.value).toBe('clear me immediately');
+    expect(readComposerText(agentInput)).toBe('clear me immediately');
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
 
   });
@@ -3600,7 +3771,7 @@ describe('SessionView (direct sessions)', () => {
       },
     });
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
-    expect(findAgentInput(screen).props.value).toBe('persist this');
+    expect(readComposerText(findAgentInput(screen))).toBe('persist this');
 
   });
 
@@ -3642,7 +3813,7 @@ describe('SessionView (direct sessions)', () => {
     expect(sendVoiceSessionComposerTextSpy).not.toHaveBeenCalled();
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
     agentInput = findAgentInput(screen);
-    expect(agentInput.props.value).toBe('keep this Voice draft');
+    expect(readComposerText(agentInput)).toBe('keep this Voice draft');
   });
 
   it('routes hidden Voice conversation sends after external runner admission is verified', async () => {
@@ -3799,7 +3970,7 @@ describe('SessionView (direct sessions)', () => {
 
     expect(chatListPropsSpy).toHaveBeenCalled();
     const lastChatListProps = chatListPropsSpy.mock.calls.at(-1)?.[0];
-    expect(lastChatListProps?.externalControlFooter ?? null).toBeNull();
+    expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl ?? null).toBeNull();
     expect(lastChatListProps?.onRequestSwitchToRemote).toBeUndefined();
     expect(voiceSurfacePropsSpy).not.toHaveBeenCalled();
 

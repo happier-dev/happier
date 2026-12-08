@@ -48,18 +48,18 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
         await harness?.close();
     });
 
-    it('denies SystemRecord disclosure after share revocation during its snapshot', async () => {
+    it('finishes the admitted SystemRecord read and refuses the next read after share revocation', async () => {
         const { withSqliteReadSnapshot } = await import('@/storage/prisma');
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const collaborator = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: 'record-revocation', encryptionMode: 'plain', metadata: '{}' } });
         const authentication = createPresentUserSessionAccessAuthentication();
         const address = { owner: 'host', namespace: 'memory', kind: 'synopsis.v1', localId: 'revocation' } satisfies SessionSystemRecordAddress;
-        await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id,
-            sharedWithUserId: collaborator.id, accessLevel: 'edit' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: collaborator.id, accessLevel: 'edit' } });
         expect((await upsertSessionSystemRecordV1({ actorUserId: collaborator.id, sessionId: session.id, authentication, address,
             content: { t: 'plain', v: { v: 1, seqTo: 1, updatedAtMs: 1, synopsis: 'private record' } }, expectedRevision: null })).ok).toBe(true);
-        await db.sessionShare.update({ where: { sessionId_sharedWithUserId: { sessionId: session.id, sharedWithUserId: collaborator.id } },
+        await db.sessionGrant.update({ where: { principalKind: 'account', sessionId_accountId: { sessionId: session.id, accountId: collaborator.id } },
             data: { accessLevel: 'view' } });
         const params = { actorUserId: collaborator.id, sessionId: session.id, authentication, address };
         expect(await readSessionSystemRecordV1(params)).toMatchObject({ ok: true,
@@ -81,18 +81,18 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
         const response = readSessionSystemRecordV1(params);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
-            await db.sessionShare.delete({ where: { sessionId_sharedWithUserId: { sessionId: session.id, sharedWithUserId: collaborator.id } } });
+            await db.sessionGrant.delete({ where: { principalKind: 'account', sessionId_accountId: { sessionId: session.id, accountId: collaborator.id } } });
             resume();
             const result = await response;
             expect(await readSessionSystemRecordV1(params)).toMatchObject({ ok: false, code: 'plugin_session_not_found' });
-            expect(result).toMatchObject({ ok: false, code: 'plugin_session_not_found' });
+            expect(result).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'private record' } } } });
         } finally {
             resume(); await response;
             Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original });
         }
     });
 
-    it('denies a V1 record when its Session storage mode changes during the content snapshot', async () => {
+    it('retains the admitted V1 record mode and rejects a mismatched mode on the next read', async () => {
         const { withSqliteReadSnapshot } = await import('@/storage/prisma');
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'record-mode-currentness', encryptionMode: 'plain', metadata: '{}' } });
@@ -119,14 +119,14 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
             resume();
             const result = await response;
             expect(await readSessionSystemRecordV1(params)).toMatchObject({ ok: false, code: 'plugin_session_record_storage_mode_mismatch' });
-            expect(result).toMatchObject({ ok: false, code: 'plugin_session_record_storage_mode_mismatch' });
+            expect(result).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'private plain bytes' } } } });
         } finally {
             resume(); await response;
             Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original });
         }
     });
 
-    it('denies a runtime-principal record after its materialized binding changes during the snapshot', async () => {
+    it('finishes the admitted runtime-principal record and refuses the next read after its binding changes', async () => {
         const { withSqliteReadSnapshot } = await import('@/storage/prisma');
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -172,7 +172,7 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
             resume();
             const result = await response;
             expect(await readSessionSystemRecordV1(params)).toMatchObject({ ok: false, code: 'plugin_session_not_found' });
-            expect(result).toMatchObject({ ok: false, code: 'plugin_session_not_found' });
+            expect(result).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'runtime private record' } } } });
         } finally {
             resume(); await response;
             Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original });
@@ -186,7 +186,7 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
         const session = await db.session.create({ data: {
             accountId: account.id, tag: "system-record-read-snapshot", encryptionMode: "plain", metadata: "{}",
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const authentication = createPresentUserSessionAccessAuthentication();
         const baseParams = { actorUserId: account.id, sessionId: session.id, authentication };
         const address = { owner: "host", namespace: "memory", kind: "synopsis.v1", localId: "synopsis" } satisfies SessionSystemRecordAddress;

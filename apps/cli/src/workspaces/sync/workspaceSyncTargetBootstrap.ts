@@ -1,19 +1,19 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, join, normalize, resolve } from 'node:path';
 
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
-import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
-import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
-import { realizeWorkspaceCheckoutWithScmWorkspace } from '@/scm/workspace/workspaceCheckoutOperations';
 import type { ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult } from '@/scm/workspace/workspaceCheckoutRealization';
 import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
+import { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from './workspaceSyncSeedBaseline';
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
+import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import {
   abortWorkspaceTargetMaterializationAfterFailure,
   beginWorkspaceTargetMaterialization,
+  prepareCommittedWorkspaceTargetMaterializationRebind,
   recoverInterruptedWorkspaceTargetMaterialization,
   rehydrateWorkspaceTargetMaterializationFromReceiptPath,
   inspectCommittedWorkspaceTargetMaterialization,
@@ -28,6 +28,17 @@ import {
   computeWorkspaceSyncRootFingerprint,
   readWorkspaceSyncRootObjectIdentity,
 } from './workspaceSyncRootIdentity';
+import {
+  matchesWorkspaceSyncFinalReadyFact,
+  readWorkspaceSyncFinalReadyFactAtPath,
+  writeWorkspaceSyncFinalReadyFact as writeReadyFact,
+  type WorkspaceSyncFinalReadyFactInput,
+  type WorkspaceSyncRequesterCopyCustody,
+  type WorkspaceSyncNativeCopyOwner,
+  workspaceSyncNativeCopyOwnerKey,
+  matchesWorkspaceSyncNativeCopyReadyFact,
+} from './workspaceSyncFinalReadyFact';
+export type { WorkspaceSyncFinalReadyFact } from './workspaceSyncFinalReadyFact';
 
 export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   rootPath: string;
@@ -38,8 +49,13 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   targetWorkspaceRefId: string;
   policyDigest: string;
   contentSelection: 'git_worktree' | 'all_files';
+  /** File-only finite seeds materialize before READY, including an empty destination. */
+  contentOnly?: true;
   /** Receiving target's current persisted Home definition; never a caller's transient marker. */
   workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
+  requesterCopyCustody?: WorkspaceSyncRequesterCopyCustody;
+  /** A finite managed Project copy keeps its accepted root across reviewed child operations. */
+  nativeCopyOwner?: WorkspaceSyncNativeCopyOwner;
   /** Host-private Action approval, reinspected at this target under root custody. */
   targetReplacementApproval?: HandoffTargetReplacementApprovalV1;
   /** Owner-local proof binding the unchanged chosen child root to this physical root. */
@@ -53,8 +69,11 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   materializationDirectory: string;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   createIfMissing?: boolean;
+  signal?: AbortSignal;
   /** Explicit user intent for this target; never inferred from target contents. */
   targetBootstrap: 'use_existing' | 'materialize_from_source_workspace';
+  /** Predecessor relationship being replaced on the same physical target directory. */
+  replaceRelationshipId?: string;
   /** SCM-owned Git verification/materialization. Credentials stay inside this callback. */
   prepareGitTarget?: (input: Readonly<{
     canonicalRoot: string;
@@ -66,7 +85,7 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
     targetBootstrap: 'use_existing' | 'materialize_from_source_workspace';
     materializationReceiptPath: string;
     targetFence: WorkspaceTargetMaterializationFence;
-  }>) => Promise<WorkspaceExportMaterializationCustody | void>;
+  }>) => Promise<(WorkspaceExportMaterializationCustody & Readonly<{ manifest?: WorkspaceManifest; excludedPaths?: readonly string[] }>) | void>;
   materializeSeed?: (input: Readonly<{
     canonicalRoot: string;
     relationshipId: string;
@@ -75,7 +94,7 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
     materializationReceiptPath: string;
     originalTargetExists: boolean;
     targetFence: WorkspaceTargetMaterializationFence;
-  }>) => Promise<WorkspaceExportMaterializationCustody | void>;
+  }>) => Promise<(WorkspaceExportMaterializationCustody & Readonly<{ manifest?: WorkspaceManifest; excludedPaths?: readonly string[] }>) | void>;
 }>;
 
 export type WorkspaceSyncTargetBootstrapResult = Readonly<{
@@ -86,8 +105,11 @@ export type WorkspaceSyncTargetBootstrapResult = Readonly<{
   policyDigest: string;
   ownershipHandles: readonly WorkspaceRootOwnershipHandle[];
   materializationCustody?: WorkspaceExportMaterializationCustody;
+  copyOnceBaseline?: WorkspaceManifest;
+  copyOnceExcludedPaths?: readonly string[];
   /** True only when the exact durable READY fact was already observed or published. */
   readyPublished: boolean;
+  requesterCopyCustody?: WorkspaceSyncRequesterCopyCustody;
   publishReady(): Promise<void>;
   release(): Promise<void>;
 }>;
@@ -118,7 +140,7 @@ export type WorkspaceSyncCommittedCopyRemoval = Readonly<{
 export async function inspectWorkspaceSyncCommittedCopy(input: Omit<WorkspaceSyncCommittedCopyRemoval, 'rootFingerprint'> & Readonly<{
   rootFingerprint?: string;
   measureSize?: true;
-}>): Promise<Readonly<{ rootFingerprint: string; sizeBytes?: number }>> {
+}>): Promise<Readonly<{ canonicalRoot: string; rootFingerprint: string; sizeBytes?: number }>> {
   input.signal?.throwIfAborted();
   const receipt = await inspectCommittedWorkspaceTargetMaterialization({
     targetPath: input.rootPath,
@@ -127,20 +149,21 @@ export async function inspectWorkspaceSyncCommittedCopy(input: Omit<WorkspaceSyn
     ...(input.measureSize ? { measureSize: true } : {}),
     ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}),
   });
-  return { rootFingerprint: receipt.committed.rootFingerprint,
+  return { canonicalRoot: receipt.committed.canonicalRoot, rootFingerprint: receipt.committed.rootFingerprint,
     ...(receipt.sizeBytes === undefined ? {} : { sizeBytes: receipt.sizeBytes }) };
 }
 
 export async function removeWorkspaceSyncCommittedCopy(input: WorkspaceSyncCommittedCopyRemoval & Readonly<{
   rootOwnershipManager: WorkspaceRootOwnershipManager;
+  /** The native target already holds this exact root until removal settles. */
+  retainedOwnership?: WorkspaceRootOwnershipHandle;
 }>): Promise<void> {
-  await inspectWorkspaceSyncCommittedCopy(input);
-  const ownership = await input.rootOwnershipManager.tryAcquire({
+  const ownership = input.retainedOwnership ?? await input.rootOwnershipManager.tryAcquire({
     ownerId: input.relationshipId, canonicalRoot: input.rootPath, operation: 'bootstrap',
+    ...(input.signal ? { signal: input.signal } : {}),
   });
   if ('kind' in ownership) throw bootstrapError('workspace_root_in_use', 'Workspace copy root overlaps active work');
   try {
-    await ownership.assertCurrentRootIdentity(input.rootFingerprint);
     await removeCommittedWorkspaceTargetMaterialization({
       targetPath: input.rootPath,
       rootFingerprint: input.rootFingerprint,
@@ -149,56 +172,42 @@ export async function removeWorkspaceSyncCommittedCopy(input: WorkspaceSyncCommi
       ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}),
     });
   } finally {
-    await ownership.release();
+    if (!input.retainedOwnership) await ownership.release();
   }
 }
 
-function finalReadyPath(materializationDirectory: string, relationshipId: string, endpointRole: 'alpha' | 'beta'): string {
-  return join(resolve(materializationDirectory), `${bootstrapOperationKey(relationshipId, endpointRole)}.ready.json`);
+function finalReadyPath(materializationDirectory: string, relationshipId: string, endpointRole: 'alpha' | 'beta', nativeCopyOwner?: WorkspaceSyncNativeCopyOwner): string {
+  const key = nativeCopyOwner ? createHash('sha256').update('workspace-native-copy-v1\0')
+    .update(workspaceSyncNativeCopyOwnerKey(nativeCopyOwner)).digest('hex') : bootstrapOperationKey(relationshipId, endpointRole);
+  return join(resolve(materializationDirectory), `${key}.ready.json`);
 }
 
-export type WorkspaceSyncFinalReadyFact = Readonly<{
-  v: 1;
-  relationshipId: string;
-  endpointRole: 'alpha' | 'beta';
-  targetWorkspaceRefId: string;
-  canonicalRoot: string;
-  rootFingerprint: string;
-  policyDigest: string;
-  completedAtMs: number;
-}>;
-
 export type WorkspaceSyncTargetBootstrapDependencies = Readonly<{
-  writeReadyFact?(path: string, fact: Omit<WorkspaceSyncFinalReadyFact, 'completedAtMs'>): Promise<void>;
+  writeReadyFact?(path: string, fact: WorkspaceSyncFinalReadyFactInput): Promise<void>;
   rehydrateMaterializationFromReceiptPath?: typeof rehydrateWorkspaceTargetMaterializationFromReceiptPath;
 }>;
 
-function isExactReadyFact(value: unknown, expected: Omit<WorkspaceSyncFinalReadyFact, 'completedAtMs'>): value is WorkspaceSyncFinalReadyFact {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return record.v === expected.v
-    && record.relationshipId === expected.relationshipId
-    && record.endpointRole === expected.endpointRole
-    && record.targetWorkspaceRefId === expected.targetWorkspaceRefId
-    && record.canonicalRoot === expected.canonicalRoot
-    && record.rootFingerprint === expected.rootFingerprint
-    && record.policyDigest === expected.policyDigest
-    && typeof record.completedAtMs === 'number'
-    && Number.isFinite(record.completedAtMs);
+export async function readWorkspaceSyncFinalReadyFact(materializationDirectory: string, relationshipId: string, endpointRole: 'alpha' | 'beta') {
+  return await readWorkspaceSyncFinalReadyFactAtPath(finalReadyPath(materializationDirectory, relationshipId, endpointRole));
 }
 
-async function writeReadyFact(path: string, fact: Omit<WorkspaceSyncFinalReadyFact, 'completedAtMs'>): Promise<void> {
-  await writeJsonAtomic(path, { ...fact, completedAtMs: Date.now() });
+/** Read original seed correspondence from the accepted native root, never from its edited tree. */
+export async function readWorkspaceSyncNativeCopyOnceBaseline(input: Readonly<{
+  materializationDirectory: string; owner: WorkspaceSyncNativeCopyOwner; policyDigest: string;
+}>): Promise<WorkspaceManifest | null> {
+  const fact = await readWorkspaceSyncFinalReadyFactAtPath(finalReadyPath(input.materializationDirectory, '', 'beta', input.owner));
+  if (!fact) return null;
+  const canonicalRoot = await realpath(input.owner.target.rootPath).catch(() => null);
+  if (!canonicalRoot) return null;
+  const rootFingerprint = await computeWorkspaceSyncRootFingerprint(canonicalRoot).catch(() => null);
+  if (!rootFingerprint || !matchesWorkspaceSyncNativeCopyReadyFact(fact, input.owner,
+    { canonicalRoot, rootFingerprint, policyDigest: input.policyDigest })) return null;
+  return decodeWorkspaceSyncSeedBaseline(fact.copyOnceBaseline);
 }
 
-async function hasExactReadyFact(path: string, expected: Omit<WorkspaceSyncFinalReadyFact, 'completedAtMs'>): Promise<boolean> {
-  const raw = await readFile(path, 'utf8').catch(() => null);
-  if (raw === null) return false;
-  try {
-    return isExactReadyFact(JSON.parse(raw) as unknown, expected);
-  } catch {
-    return false;
-  }
+async function hasExactReadyFact(path: string, expected: WorkspaceSyncFinalReadyFactInput): Promise<boolean> {
+  const fact = await readWorkspaceSyncFinalReadyFactAtPath(path);
+  return fact !== null && matchesWorkspaceSyncFinalReadyFact(fact, expected);
 }
 
 function bootstrapError(code: string, message: string): Error {
@@ -210,6 +219,11 @@ function bootstrapError(code: string, message: string): Error {
  * authorized target WorkspaceRef root. Materialization owners use this same
  * verifier after they have populated a missing or empty target.
  */
+async function inspectGitWorkspaceLocation(input: Parameters<typeof import('@/scm/workspace/workspaceLocationInspection').inspectWorkspaceLocationWithScmWorkspace>[0]) {
+  const { inspectWorkspaceLocationWithScmWorkspace } = await import('@/scm/workspace/workspaceLocationInspection');
+  return inspectWorkspaceLocationWithScmWorkspace(input);
+}
+
 export async function prepareExistingGitWorkspaceSyncTarget(input: Readonly<{
   canonicalRoot: string;
   targetState: 'missing' | 'empty' | 'nonempty';
@@ -219,7 +233,7 @@ export async function prepareExistingGitWorkspaceSyncTarget(input: Readonly<{
     checkoutDiscovery: readonly Readonly<{ kind: string }>[];
   }> | null>;
 }> = {
-  inspectWorkspaceLocation: inspectWorkspaceLocationWithScmWorkspace,
+  inspectWorkspaceLocation: inspectGitWorkspaceLocation,
 }): Promise<void> {
   if (input.targetState !== 'nonempty') {
     throw bootstrapError('target_bootstrap_required', 'Git workspace sync target requires an explicit SCM bootstrap source');
@@ -267,8 +281,11 @@ export async function prepareWorkspaceSyncGitTarget(input: Readonly<{
   }>): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult | null>;
   inspectWorkspaceLocation: NonNullable<Parameters<typeof prepareExistingGitWorkspaceSyncTarget>[1]>['inspectWorkspaceLocation'];
 }> = {
-  realizeWorkspaceCheckout: realizeWorkspaceCheckoutWithScmWorkspace,
-  inspectWorkspaceLocation: inspectWorkspaceLocationWithScmWorkspace,
+  realizeWorkspaceCheckout: async input => {
+    const { realizeWorkspaceCheckoutWithScmWorkspace } = await import('@/scm/workspace/workspaceCheckoutOperations');
+    return realizeWorkspaceCheckoutWithScmWorkspace(input);
+  },
+  inspectWorkspaceLocation: inspectGitWorkspaceLocation,
 }): Promise<WorkspaceExportMaterializationCustody | void> {
   if (input.targetBootstrap === 'use_existing') {
     return await prepareExistingGitWorkspaceSyncTarget(input, {
@@ -331,15 +348,20 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
   targetWorkspaceRefId: string;
   policyDigest: string;
   contentSelection: 'git_worktree' | 'all_files';
+  contentOnly?: true;
   workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
+  requesterCopyCustody?: WorkspaceSyncRequesterCopyCustody
+    | ((stored: WorkspaceSyncRequesterCopyCustody) => WorkspaceSyncRequesterCopyCustody | undefined | Promise<WorkspaceSyncRequesterCopyCustody | undefined>);
+  nativeCopyOwner?: WorkspaceSyncNativeCopyOwner;
   materializationDirectory: string;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   /** Restart cleanup probe: do nothing unless the finite receipt exists. */
   requireMaterializationReceipt?: boolean;
   prepareGitTarget?: WorkspaceSyncTargetBootstrapInput['prepareGitTarget'];
 }>, dependencies: Pick<WorkspaceSyncTargetBootstrapDependencies, 'rehydrateMaterializationFromReceiptPath'> = {}): Promise<WorkspaceSyncTargetBootstrapResult | null> {
+  const contentSelection = input.contentOnly ? 'all_files' : input.contentSelection;
   const receiptPath = workspaceSyncMaterializationReceiptPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
-  const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
+  const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole, input.nativeCopyOwner);
   if (input.requireMaterializationReceipt
     && !(await lstat(receiptPath).catch(() => null))?.isFile()) return null;
   const requested = normalize(resolve(input.rootPath));
@@ -415,21 +437,27 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
           rootFingerprint: fingerprint,
           policyDigest: input.policyDigest,
         } as const;
-    exactReady = readyFact !== null && await hasExactReadyFact(readyPath, readyFact);
+    const persistedReady = await readWorkspaceSyncFinalReadyFactAtPath(readyPath);
+    const custody = typeof input.requesterCopyCustody === 'function'
+      ? persistedReady?.v === 2 ? await input.requesterCopyCustody(persistedReady.requesterCopyCustody) : undefined
+      : input.requesterCopyCustody;
+    exactReady = readyFact !== null && persistedReady !== null && (input.nativeCopyOwner && persistedReady.v === 3
+      ? matchesWorkspaceSyncNativeCopyReadyFact(persistedReady, input.nativeCopyOwner, readyFact)
+      : matchesWorkspaceSyncFinalReadyFact(persistedReady, { ...readyFact, ...(custody ? { requesterCopyCustody: custody } : {}) }));
     if (materializationCustody && !exactReady) {
       await materializationCustody.abort();
       materializationSettled = true;
       await ownership.release();
       return null;
     }
-    if (!exactReady || readyFact === null) {
+    if (!exactReady || readyFact === null || persistedReady === null) {
       if (currentRoot === null && !materializationCustody) {
         throw bootstrapError('root_changed', 'Workspace sync target root is unavailable');
       }
       await ownership.release();
       return null;
     }
-    if (input.contentSelection === 'git_worktree') {
+    if (contentSelection === 'git_worktree') {
       if (input.prepareGitTarget) {
         await input.prepareGitTarget({
           canonicalRoot,
@@ -458,7 +486,8 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
       ownershipHandles: [ownership],
       ...(materializationCustody ? { materializationCustody } : {}),
       readyPublished: true,
-      publishReady: async (): Promise<void> => await writeReadyFact(readyPath, readyFact),
+      ...(persistedReady.v === 2 ? { requesterCopyCustody: persistedReady.requesterCopyCustody } : {}),
+      publishReady: async (): Promise<void> => await writeReadyFact(readyPath, persistedReady),
       release: ownership.release,
     };
   } catch (error) {
@@ -477,6 +506,7 @@ export async function workspaceSyncTargetBootstrap(
   input: WorkspaceSyncTargetBootstrapInput,
   dependencies: WorkspaceSyncTargetBootstrapDependencies = { writeReadyFact },
 ): Promise<WorkspaceSyncTargetBootstrapResult> {
+  const contentSelection = input.contentOnly ? 'all_files' : input.contentSelection;
   const persistReadyFact = dependencies.writeReadyFact ?? writeReadyFact;
   if (!input.rootPath.trim()) throw bootstrapError('workspace_root_unsafe', 'workspace sync target root is blank');
   let sourceRoot: string | undefined;
@@ -495,7 +525,7 @@ export async function workspaceSyncTargetBootstrap(
   const requested = normalize(resolve(input.rootPath));
   if (requested === resolve('/')) throw bootstrapError('workspace_root_unsafe', 'workspace sync target root is invalid');
   const receiptPath = workspaceSyncMaterializationReceiptPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
-  const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
+  const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole, input.nativeCopyOwner);
   let created = false;
   let existingBeforeFence = await lstat(requested).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -520,7 +550,7 @@ export async function workspaceSyncTargetBootstrap(
   )) {
     throw bootstrapError('workspace_root_unsafe', 'workspace sync source and target roots overlap');
   }
-  if (input.contentSelection === 'git_worktree' && !input.prepareGitTarget) {
+  if (contentSelection === 'git_worktree' && !input.prepareGitTarget) {
     throw bootstrapError('target_bootstrap_required', 'Git workspace sync target requires an explicit SCM bootstrap source');
   }
 
@@ -529,9 +559,12 @@ export async function workspaceSyncTargetBootstrap(
     canonicalRoot,
     operation: 'bootstrap',
     deferRootIdentityBinding: true,
+    ...(input.signal ? { signal: input.signal } : {}),
   });
   if ('kind' in ownership) throw bootstrapError('workspace_root_in_use', 'workspace sync target root overlaps an active operation');
   let materializationCustody: WorkspaceExportMaterializationCustody | undefined;
+  let copyOnceBaseline: WorkspaceManifest | undefined;
+  let copyOnceExcludedPaths: readonly string[] | undefined;
   let trustedReadyRequiresCommitOnlyCleanup = false;
   let rejectedOriginalMaterialization = false;
   try {
@@ -543,6 +576,22 @@ export async function workspaceSyncTargetBootstrap(
     }).catch((error: unknown) => {
       throw bootstrapError('target_bootstrap_required', `Workspace sync target recovery failed: ${(error as Error).message}`);
     });
+    if (input.nativeCopyOwner) {
+      const fact = await readWorkspaceSyncFinalReadyFactAtPath(readyPath);
+      const currentRoot = await realpath(requested).catch(() => null);
+      const fingerprint = currentRoot === canonicalRoot ? await computeWorkspaceSyncRootFingerprint(canonicalRoot).catch(() => null) : null;
+      if (fact && fingerprint && matchesWorkspaceSyncNativeCopyReadyFact(fact, input.nativeCopyOwner,
+        { canonicalRoot, rootFingerprint: fingerprint, policyDigest: input.policyDigest })) {
+        materializationCustody = interruptedCustody ?? undefined;
+        trustedReadyRequiresCommitOnlyCleanup = true;
+        const baseline = decodeWorkspaceSyncSeedBaseline(fact.copyOnceBaseline);
+        await ownership.bindCurrentRootIdentity();
+        return { canonicalRoot, created: false, state: 'READY', rootFingerprint: fingerprint,
+          policyDigest: input.policyDigest, ownershipHandles: [ownership], readyPublished: true,
+          copyOnceBaseline: baseline, ...(materializationCustody ? { materializationCustody } : {}),
+          publishReady: async () => await persistReadyFact(readyPath, fact), release: ownership.release };
+      }
+    }
     if (interruptedCustody) {
       if (input.workerCopyCreation) {
         try {
@@ -558,7 +607,7 @@ export async function workspaceSyncTargetBootstrap(
         : null;
       const restartReadyFact = restartRoot === canonicalRoot && restartFingerprint !== null
         ? {
-          v: 1,
+          ...(input.requesterCopyCustody ? { v: 2 as const, requesterCopyCustody: input.requesterCopyCustody } : { v: 1 as const }),
           relationshipId: input.relationshipId,
           endpointRole: input.endpointRole,
           targetWorkspaceRefId: input.targetWorkspaceRefId,
@@ -572,7 +621,7 @@ export async function workspaceSyncTargetBootstrap(
       if (restartReady && restartReadyFact) {
         materializationCustody = interruptedCustody;
         trustedReadyRequiresCommitOnlyCleanup = true;
-        if (input.contentSelection === 'git_worktree') {
+        if (contentSelection === 'git_worktree') {
           await input.prepareGitTarget!({
             canonicalRoot,
             ...(canonicalSourceRoot === undefined ? {} : { sourceRootPath: canonicalSourceRoot }),
@@ -640,12 +689,26 @@ export async function workspaceSyncTargetBootstrap(
       if (requiredConsequences.length > 0 || input.targetReplacementApproval) {
         await input.targetReplacementApprovalTarget?.assertCurrent();
         const approval = input.targetReplacementApproval;
-        if (!approval
-          || approval.canonicalRoot !== (input.targetReplacementApprovalTarget?.canonicalRoot ?? canonicalRoot)
-          || approval.rootFingerprint !== approvalFingerprint
-          || approval.consequences.length !== requiredConsequences.length
+        let mismatch: string | undefined;
+        if (!approval) mismatch = 'approval_absent';
+        else if (approval.canonicalRoot !== (input.targetReplacementApprovalTarget?.canonicalRoot ?? canonicalRoot)) {
+          mismatch = 'canonical_root';
+        } else if (approval.rootFingerprint !== approvalFingerprint) {
+          // The proof stores a hash, so a previous present object's device,
+          // inode and birthtime cannot be recovered individually. Canonical
+          // absence has its own known hash and is distinguishable without state.
+          mismatch = !existingBeforeFence
+            || approval.rootFingerprint === computeWorkspaceSyncAbsentRootFingerprint(canonicalRoot)
+            ? 'root_fingerprint.absence_vs_presence' : 'root_fingerprint.component_unavailable';
+        } else if (approval.consequences.length !== requiredConsequences.length
           || !requiredConsequences.every((consequence, index) => approval.consequences[index] === consequence)) {
-          throw bootstrapError('approval_stale', 'Workspace target replacement approval is stale');
+          mismatch = 'consequences';
+        }
+        if (mismatch) {
+          throw Object.assign(bootstrapError('approval_stale', 'Workspace target replacement approval is stale'), {
+            failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
+              errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: mismatch },
+          });
         }
       }
     }
@@ -670,9 +733,10 @@ export async function workspaceSyncTargetBootstrap(
       }
     }
     let existing = existingBeforeFence;
-    const gitOwnsMissingTargetMaterialization = existing === null
-      && input.contentSelection === 'git_worktree';
-    if (!existing && !gitOwnsMissingTargetMaterialization) {
+    const materializerOwnsMissingTarget = existing === null
+      && (contentSelection === 'git_worktree'
+        || input.contentOnly && input.targetBootstrap === 'materialize_from_source_workspace');
+    if (!existing && !materializerOwnsMissingTarget) {
       const createdTargetMaterialization = await beginWorkspaceTargetMaterialization({
         targetPath: canonicalRoot,
         backupDirectoryPrefix: '.happier-sync-backup',
@@ -692,7 +756,7 @@ export async function workspaceSyncTargetBootstrap(
     const targetState = existingBeforeFence === null
       ? 'missing'
       : (await readdir(canonicalRoot)).length === 0 ? 'empty' : 'nonempty';
-    if (input.contentSelection === 'git_worktree') {
+    if (contentSelection === 'git_worktree') {
       const gitMaterializationCustody = await input.prepareGitTarget!({
         canonicalRoot,
         ...(canonicalSourceRoot === undefined ? {} : { sourceRootPath: canonicalSourceRoot }),
@@ -704,14 +768,18 @@ export async function workspaceSyncTargetBootstrap(
         materializationReceiptPath: receiptPath,
         targetFence,
       });
-      if (gitMaterializationCustody) materializationCustody = gitMaterializationCustody;
+      if (gitMaterializationCustody) {
+        materializationCustody = gitMaterializationCustody;
+        copyOnceBaseline = gitMaterializationCustody.manifest;
+        copyOnceExcludedPaths = gitMaterializationCustody.excludedPaths;
+      }
       const preparedIdentity = await realpath(requested);
       if (getPathRemainderWithinBase(preparedIdentity, canonicalRoot) !== ''
         || getPathRemainderWithinBase(canonicalRoot, preparedIdentity) !== ''
         || !(await lstat(preparedIdentity)).isDirectory()) {
         throw bootstrapError('root_changed', 'workspace sync target root changed during SCM bootstrap');
       }
-    } else if (targetState === 'nonempty') {
+    } else if (targetState === 'nonempty' || input.contentOnly) {
       if (input.targetBootstrap === 'materialize_from_source_workspace') {
         if (!input.materializeSeed) {
           throw bootstrapError('target_bootstrap_seed_required', 'workspace sync target requires the selected source seed');
@@ -725,7 +793,11 @@ export async function workspaceSyncTargetBootstrap(
           originalTargetExists: existingBeforeFence !== null,
           targetFence,
         });
-        if (seedMaterializationCustody) materializationCustody = seedMaterializationCustody;
+        if (seedMaterializationCustody) {
+          materializationCustody = seedMaterializationCustody;
+          copyOnceBaseline = seedMaterializationCustody.manifest;
+          copyOnceExcludedPaths = seedMaterializationCustody.excludedPaths;
+        }
       }
       const seededIdentity = await realpath(requested);
       if (seededIdentity !== canonicalRoot || !(await lstat(seededIdentity)).isDirectory()) {
@@ -741,8 +813,30 @@ export async function workspaceSyncTargetBootstrap(
     const fingerprint = await computeWorkspaceSyncRootFingerprint(canonicalRoot);
     const verifiedFingerprint = await computeWorkspaceSyncRootFingerprint(await realpath(requested));
     if (verifiedFingerprint !== fingerprint) throw bootstrapError('root_changed', 'workspace sync target root changed during bootstrap');
+    if (!materializationCustody && input.replaceRelationshipId && input.workerCopyCreation
+      && input.targetBootstrap === 'use_existing') {
+      const rebound = await prepareCommittedWorkspaceTargetMaterializationRebind({
+        targetPath: canonicalRoot,
+        previousReceiptPath: workspaceSyncMaterializationReceiptPath(
+          input.materializationDirectory,
+          input.replaceRelationshipId,
+          input.endpointRole,
+        ),
+        nextReceiptPath: receiptPath,
+        previousWorkerCopyCreation: {
+          ...input.workerCopyCreation,
+          relationshipId: input.replaceRelationshipId,
+        },
+        nextWorkerCopyCreation: input.workerCopyCreation,
+      });
+      if (rebound) {
+        materializationCustody = rebound;
+      }
+    }
     const publishReady = async (): Promise<void> => await persistReadyFact(readyPath, {
-      v: 1,
+      ...(input.nativeCopyOwner && copyOnceBaseline ? { v: 3 as const, kind: 'native_finite' as const,
+        nativeCopyOwner: input.nativeCopyOwner, copyOnceBaseline: encodeWorkspaceSyncSeedBaseline(copyOnceBaseline) }
+        : input.requesterCopyCustody ? { v: 2 as const, requesterCopyCustody: input.requesterCopyCustody } : { v: 1 as const }),
       relationshipId: input.relationshipId,
       endpointRole: input.endpointRole,
       targetWorkspaceRefId: input.targetWorkspaceRefId,
@@ -772,6 +866,8 @@ export async function workspaceSyncTargetBootstrap(
       canonicalRoot, created, state: 'READY', rootFingerprint: fingerprint, policyDigest: input.policyDigest,
       ownershipHandles: [ownership], publishReady, release: ownership.release,
       readyPublished: false,
+      ...(copyOnceBaseline ? { copyOnceBaseline } : {}),
+      ...(copyOnceExcludedPaths ? { copyOnceExcludedPaths } : {}),
       ...(retainedMaterializationCustody ? { materializationCustody: retainedMaterializationCustody } : {}),
     };
   } catch (error) {

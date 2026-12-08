@@ -1,9 +1,11 @@
-import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionMetadataRecipientProjectionV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import {
     buildSessionMetadataRecipientUpdate,
+    buildAccountChangeWakeUpdate,
     buildUpdateSessionUpdate,
     eventRouter,
+    type ClientConnection,
 } from "@/app/events/eventRouter";
 import type { SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import {
@@ -11,6 +13,7 @@ import {
     type SessionMetadataRecipientProjectionInput,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
+import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from './sessionOwnerMetadataPersistence';
 
 /**
  * The one publisher for a committed Session current view.
@@ -27,7 +30,9 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
  * - `envelope_tuple_v1` projects PER RECIPIENT (owner and shared participants
  *   legitimately see different envelopes) and publishes to every participant
  *   cursor;
- * - `legacy_v0` has no per-recipient envelope at all. The projector throws
+ * - `legacy_v0` accepts a full committed row or its exact changed fields, so
+ *   released partial socket writes need no extra snapshot read. It has no
+ *   per-recipient envelope. The projector throws
  *   `SessionMetadataPrivacyUpgradeRequiredError` for a non-owner, so this layout
  *   publishes ONLY to the owner and shared participants learn through their
  *   ordinary change cursor instead.
@@ -39,7 +44,17 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
  * remains available to every participant.
  */
 
-export type SessionCurrentViewPublicationSourceV1 =
+export type SessionCurrentViewPublicationSourceV1 = Readonly<{
+    runtimeProjection?: Parameters<typeof buildUpdateSessionUpdate>[5];
+    /**
+     * Which private tuple parts this commit changed. An unchanged owner envelope
+     * or Agent state is left out of the frame: its version is unchanged, so every
+     * reader already holds it (or recovers it through its ordinary cursor gap).
+     * Shared metadata carries the tuple revision and is always sent. Omission
+     * means "all changed".
+     */
+    changed?: Parameters<typeof buildSessionMetadataRecipientUpdate>[5];
+}> & (
     | Readonly<{
         kind: "envelope_tuple_v1";
         sessionOwnerId: string;
@@ -49,42 +64,95 @@ export type SessionCurrentViewPublicationSourceV1 =
         agentState: Readonly<{ version: number; value: string | null }>;
         /** Omission leaves the recipient's accepted identity unchanged. */
         projectKey?: string | null;
+        workspaceId?: string | null;
+        botPausedAt?: number | null;
       }>
-    | Readonly<{
+    | (Readonly<{
         kind: "legacy_v0";
         sessionOwnerId: string;
+      }> & (Readonly<{
         /**
          * The stored row, passed to the projector unchanged so IT keeps owning
          * the layout dispatch. A concurrent layout migration between the write
          * and this read must not be flattened to layout zero here.
          */
         session: SessionMetadataRecipientProjectionInput;
-      }>;
+      }> | Readonly<{
+        metadata: Readonly<{ version: number; value: string }>;
+        agentState?: Readonly<{ version: number; value: string | null }>;
+      }> | Readonly<{
+        metadata?: Readonly<{ version: number; value: string }>;
+        agentState: Readonly<{ version: number; value: string | null }>;
+      }>)));
 
 export type PublishSessionCurrentViewUpdatesResult =
     | { ok: true }
     | { ok: false };
 
+export type SessionCurrentViewPublicationAudience = Pick<SessionCurrentViewPublicationSourceV1, 'kind' | 'sessionOwnerId'>;
+
+/** Legacy owner-private tuples cannot supply a shared recipient's current view. */
+export function publishesSessionCurrentViewForAccount(source: SessionCurrentViewPublicationAudience, accountId: string): boolean {
+    return source.kind === 'envelope_tuple_v1' || accountId === source.sessionOwnerId;
+}
+
+/** A failed current-view projection must still announce the durable recovery cursor. */
+export function publishSessionCurrentViewRecoveryWake(params: Readonly<{
+    sessionId: string;
+    recipientCursors: readonly SessionRecipientCursor[];
+    source: SessionCurrentViewPublicationAudience;
+}>): void {
+    for (const { accountId, cursor } of params.recipientCursors) {
+        if (!publishesSessionCurrentViewForAccount(params.source, accountId)) continue;
+        eventRouter.emitUpdate({ userId: accountId,
+            payload: buildAccountChangeWakeUpdate(cursor, randomKeyNaked(12), {
+                changeKinds: ['session'], entityIds: [params.sessionId], sessionSystemRecords: [],
+            }),
+            recipientFilter: { type: 'account-stored-content-v3' },
+        });
+    }
+}
+
 export async function publishSessionCurrentViewUpdates(params: Readonly<{
     sessionId: string;
     recipientCursors: readonly SessionRecipientCursor[];
     source: SessionCurrentViewPublicationSourceV1;
+    skipSenderConnection?: ClientConnection;
 }>): Promise<PublishSessionCurrentViewUpdatesResult> {
+    try {
+        const result = await publishCurrentViews(params);
+        if (result.ok) return result;
+    } catch {
+        // The tuple already committed. Delivery failure retains cursor recovery.
+    }
+    publishSessionCurrentViewRecoveryWake(params);
+    return { ok: false };
+}
+
+async function publishCurrentViews(params: Parameters<typeof publishSessionCurrentViewUpdates>[0]): Promise<PublishSessionCurrentViewUpdatesResult> {
     const { sessionId, recipientCursors, source } = params;
 
     if (source.kind === "legacy_v0") {
-        let payloadProjection;
-        try {
-            payloadProjection = projectSessionMetadataForRecipient({
-                session: source.session,
-                recipient: { type: "legacy_owner", accountId: source.sessionOwnerId },
-            });
-        } catch {
-            return { ok: false };
+        let metadata: Parameters<typeof buildUpdateSessionUpdate>[3];
+        let agentState: Parameters<typeof buildUpdateSessionUpdate>[4];
+        if ("session" in source) {
+            try {
+                const projection = projectSessionMetadataForRecipient({
+                    session: source.session,
+                    recipient: { type: "legacy_owner", accountId: source.sessionOwnerId },
+                });
+                metadata = { value: projection.metadata, version: projection.metadataVersion };
+                agentState = { value: projection.agentState, version: projection.agentStateVersion };
+            } catch {
+                return { ok: false };
+            }
+        } else {
+            metadata = source.metadata;
+            agentState = source.agentState;
         }
 
         await Promise.all(recipientCursors
-            .filter(({ accountId }) => accountId === source.sessionOwnerId)
+            .filter(({ accountId }) => publishesSessionCurrentViewForAccount(source, accountId))
             .map(async ({ accountId, cursor }) => {
                 eventRouter.emitUpdate({
                     userId: accountId,
@@ -92,16 +160,12 @@ export async function publishSessionCurrentViewUpdates(params: Readonly<{
                         sessionId,
                         cursor,
                         randomKeyNaked(12),
-                        {
-                            value: payloadProjection.metadata,
-                            version: payloadProjection.metadataVersion,
-                        },
-                        {
-                            value: payloadProjection.agentState,
-                            version: payloadProjection.agentStateVersion,
-                        },
+                        metadata,
+                        agentState,
+                        source.runtimeProjection,
                     ),
                     recipientFilter: { type: "all-interested-in-session", sessionId },
+                    skipSenderConnection: params.skipSenderConnection,
                 });
             }));
         return { ok: true };
@@ -109,20 +173,29 @@ export async function publishSessionCurrentViewUpdates(params: Readonly<{
 
     let publications;
     try {
+        if (recipientCursors.length === 0) return { ok: true };
+        const ownerMetadata = parsePersistedSessionOwnerMetadataEnvelopeV1({
+            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+            accountMode: source.ownerAccountMode,
+            ownerMetadata: source.ownerMetadata.value,
+
+        });
+        if (ownerMetadata === null) return { ok: false };
         publications = recipientCursors.map(({ accountId, cursor }) => ({
             accountId,
             cursor,
-            projection: SessionMetadataRecipientProjectionV1Schema.parse(
-                projectSessionMetadataForRecipient({
+            projection: projectSessionMetadataForRecipient({
                     session: {
                         accountId: source.sessionOwnerId,
                         metadata: source.sharedMetadata.value,
                         metadataVersion: source.sharedMetadata.version,
                         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-                        ownerMetadata: source.ownerMetadata.value,
+                        ownerMetadata,
                         agentState: source.agentState.value,
                         agentStateVersion: source.agentState.version,
                         ...(source.projectKey !== undefined ? { projectKey: source.projectKey } : {}),
+                        ...(source.workspaceId !== undefined ? { workspaceId: source.workspaceId } : {}),
+                        ...(source.botPausedAt !== undefined ? { botPausedAt: source.botPausedAt } : {}),
                     },
                     recipient: accountId === source.sessionOwnerId
                         ? {
@@ -136,7 +209,6 @@ export async function publishSessionCurrentViewUpdates(params: Readonly<{
                             ownerAccountMode: source.ownerAccountMode,
                           },
                 }),
-            ),
         }));
     } catch {
         return { ok: false };
@@ -150,6 +222,8 @@ export async function publishSessionCurrentViewUpdates(params: Readonly<{
                 cursor,
                 randomKeyNaked(12),
                 projection,
+                source.runtimeProjection,
+                ...(source.changed ? [source.changed] as const : []),
             ),
             recipientFilter: { type: "all-interested-in-session", sessionId },
         });

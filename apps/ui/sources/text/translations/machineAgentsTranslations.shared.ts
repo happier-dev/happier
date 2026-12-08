@@ -20,7 +20,12 @@ export type MachineAgentsTranslation = Readonly<{
     offlineSignedOut: string;
     offlineNotInstalled: string;
     offlineUnknown: string;
+    /** The last-known fact alone, where the machine's offline state is already said once ("Last seen signed in"). */
+    lastSeenSignedIn: string;
+    lastSeenSignedOut: string;
+    lastSeenNotInstalled: string;
     unknown: string;
+    signInUnknown: string;
 
     actionInstall: string;
     actionUpdate: string;
@@ -40,6 +45,7 @@ export type MachineAgentsTranslation = Readonly<{
     installAlsoDownloads: (params: Readonly<{ what: string }>) => string;
     installThenSignIn: string;
     installAgent: (params: Readonly<{ agent: string }>) => string;
+    stepDownload: (params: Readonly<{ what: string }>) => string;
     installMyself: string;
     manualLead: (params: Readonly<{ agent: string; machine: string }>) => string;
     checkAgain: string;
@@ -47,8 +53,6 @@ export type MachineAgentsTranslation = Readonly<{
     stepCheck: string;
     stepSignIn: string;
     failedKept: string;
-    installedLine: (params: Readonly<{ agent: string; version: string }>) => string;
-    nowSignIn: string;
     signInHow: (params: Readonly<{ agent: string }>) => string;
     useService: (params: Readonly<{ service: string }>) => string;
     recommended: string;
@@ -69,9 +73,11 @@ export type MachineAgentsTranslation = Readonly<{
     signInTitle: (params: Readonly<{ agent: string }>) => string;
     readyTitle: (params: Readonly<{ agent: string }>) => string;
     notOnMachineYet: (params: Readonly<{ machine: string }>) => string;
+    notOnThisMachineYet: string;
     onMachine: (params: Readonly<{ machine: string }>) => string;
     installingOn: (params: Readonly<{ machine: string }>) => string;
     cantRunOn: (params: Readonly<{ machine: string }>) => string;
+    cantRunOnThisMachine: string;
 
     terminalTab: (params: Readonly<{ agent: string }>) => string;
     panelLead: string;
@@ -84,6 +90,10 @@ export type MachineAgentsTranslation = Readonly<{
     phoneLead: (params: Readonly<{ agent: string; machine: string }>) => string;
     panelSignedInAs: (params: Readonly<{ account: string }>) => string;
     panelChecked: string;
+    signInUnavailable: string;
+    signInChanged: string;
+    signInCancelled: string;
+    signInServiceUnsupported: string;
 
     sectionTitle: string;
     sectionDescription: string;
@@ -93,6 +103,7 @@ export type MachineAgentsTranslation = Readonly<{
     showFewer: string;
     emptyInstalled: string;
     offlineNote: (params: Readonly<{ machine: string }>) => string;
+    checkingAgents: string;
 
     firstTitle: string;
     firstLead: (params: Readonly<{ machine: string }>) => string;
@@ -112,7 +123,13 @@ export type MachineAgentsTranslation = Readonly<{
     blockSignedOutShort: (params: Readonly<{ agent: string }>) => string;
     useConnectedAccount: (params: Readonly<{ account: string }>) => string;
     spawnCliMissing: (params: Readonly<{ agent: string; machine: string }>) => string;
+    spawnCliNotReady: (params: Readonly<{ agent: string; machine: string }>) => string;
     spawnSignedOut: (params: Readonly<{ agent: string; machine: string }>) => string;
+    setupOwner: (params: Readonly<{ owner: string }>) => string;
+    setupMachineOwner: string;
+    updatePendingNotice: (params: Readonly<{ agent: string }>) => string;
+    updateFailedNotice: (params: Readonly<{ agent: string }>) => string;
+    sessionStartedWithInstalledVersion: (params: Readonly<{ machine: string }>) => string;
     draftKept: string;
     alreadySetUp: (params: Readonly<{ machine: string; home: string }>) => string;
     startSession: string;
@@ -141,7 +158,11 @@ export const en: MachineAgentsTranslation = {
     offlineSignedOut: 'Last seen signed out · machine offline',
     offlineNotInstalled: 'Not installed when last seen · machine offline',
     offlineUnknown: 'Machine offline',
+    lastSeenSignedIn: 'Last seen signed in',
+    lastSeenSignedOut: 'Last seen signed out',
+    lastSeenNotInstalled: 'Not installed when last seen',
     unknown: 'Couldn’t check this machine',
+    signInUnknown: 'Installed · sign-in status unknown',
 
     actionInstall: 'Install',
     actionUpdate: 'Update',
@@ -158,18 +179,17 @@ export const en: MachineAgentsTranslation = {
 
     installLeadManaged: ({ agent, machine }) => `Happier installs ${agent} on ${machine} for Happier only. Your own terminal setup isn’t changed.`,
     installLeadVendor: ({ agent, machine }) => `Happier runs ${agent}’s own installer on ${machine}.`,
-    installAlsoDownloads: ({ what }) => `It also downloads ${what} that sessions run.`,
+    installAlsoDownloads: ({ what }) => `It also downloads the ${what} that sessions run.`,
     installThenSignIn: 'Then you sign in.',
     installAgent: ({ agent }) => `Install ${agent}`,
+    stepDownload: ({ what }) => `Download ${what}`,
     installMyself: 'I’ll install it myself',
     manualLead: ({ agent, machine }) => `Happier can’t install ${agent} for you. Install it on ${machine} with its setup guide, then check again.`,
     checkAgain: 'Check again',
     closeNote: ({ machine }) => `You can close this; it keeps going on ${machine}.`,
     stepCheck: 'Check that it runs',
     stepSignIn: 'Sign in',
-    failedKept: 'Nothing half-installed was kept.',
-    installedLine: ({ agent, version }) => `${agent} ${version} is installed`,
-    nowSignIn: 'now sign in',
+    failedKept: 'Files created by the installer may remain on this machine.',
     signInHow: ({ agent }) => `How ${agent} signs in`,
     useService: ({ service }) => `Use your ${service}`,
     recommended: 'Recommended',
@@ -190,9 +210,11 @@ export const en: MachineAgentsTranslation = {
     signInTitle: ({ agent }) => `Sign in to ${agent}`,
     readyTitle: ({ agent }) => `${agent} is ready`,
     notOnMachineYet: ({ machine }) => `Not on ${machine} yet`,
+    notOnThisMachineYet: 'Not on this machine yet',
     onMachine: ({ machine }) => `On ${machine}`,
     installingOn: ({ machine }) => `Installing on ${machine}`,
     cantRunOn: ({ machine }) => `Can’t run on ${machine}`,
+    cantRunOnThisMachine: 'Can’t run on this machine',
 
     terminalTab: ({ agent }) => `Sign in · ${agent}`,
     panelLead: 'Finish in the browser that opened. On a different device? Open the link from there.',
@@ -205,15 +227,20 @@ export const en: MachineAgentsTranslation = {
     phoneLead: ({ agent, machine }) => `${agent} is asking you to sign in. Open the page here, finish, and ${machine} picks it up.`,
     panelSignedInAs: ({ account }) => `Signed in as ${account}.`,
     panelChecked: 'Happier checked it a moment ago.',
+    signInUnavailable: "Sign-in could not be checked. Reconnect to this machine, then check again.",
+    signInChanged: "This sign-in terminal changed. Close it and open sign-in again.",
+    signInCancelled: "Sign-in was cancelled. You can open it again when ready.",
+    signInServiceUnsupported: "This service cannot sign in to this agent. Choose another sign-in method.",
 
     sectionTitle: 'Agents',
-    sectionDescription: 'The coding agents on this machine and how each one signs in.',
+    sectionDescription: 'what sessions here can run',
     addTitle: 'Add an agent',
     addMore: ({ count }) => (count === 1 ? '1 more runs here' : `${count} more run here`),
     showAll: 'Show all',
     showFewer: 'Show fewer',
     emptyInstalled: 'No coding agent on this machine yet. Pick one below; Happier installs it and signs you in.',
     offlineNote: ({ machine }) => `${machine} is offline. This is what it last reported.`,
+    checkingAgents: 'Checking agents…',
 
     firstTitle: 'Set up your first agent',
     firstLead: ({ machine }) => `${machine} is connected, but has no coding agent yet. Pick one; Happier installs it and signs you in.`,
@@ -233,7 +260,13 @@ export const en: MachineAgentsTranslation = {
     blockSignedOutShort: ({ agent }) => `${agent} needs sign-in.`,
     useConnectedAccount: ({ account }) => `Use ${account}`,
     spawnCliMissing: ({ agent, machine }) => `${agent} isn’t installed on ${machine}.`,
+    spawnCliNotReady: ({ agent, machine }) => `${agent} needs setup on ${machine}.`,
     spawnSignedOut: ({ agent, machine }) => `${agent} is signed out on ${machine}.`,
+    setupOwner: ({ owner }) => `Ask ${owner} to set it up.`,
+    setupMachineOwner: 'Ask this Machine’s owner to set it up.',
+    updatePendingNotice: ({ agent }) => `${agent} update is pending`,
+    updateFailedNotice: ({ agent }) => `${agent} could not be updated`,
+    sessionStartedWithInstalledVersion: ({ machine }) => `Your Session started on ${machine} with the installed version.`,
     draftKept: 'Your message is kept.',
     alreadySetUp: ({ machine, home }) => `${machine} is already connected to ${home}`,
     startSession: 'Start a session',

@@ -11,17 +11,12 @@ export type VoiceInferencePaths = Readonly<{
   installsStateFilePath: string;
 }>;
 
-export function resolveVoiceInferencePaths(): VoiceInferencePaths {
+export function readVoiceInferencePaths(): VoiceInferencePaths {
   const rootDir = join(configuration.activeServerDir, 'voiceInference');
   const modelsRootDir = resolveInferenceModelsRootDir({ ownerRootDir: rootDir });
   const packsRootDir = join(rootDir, 'packs');
   const tempDir = join(rootDir, 'tmp');
   const installsStateFilePath = join(rootDir, 'installs.json');
-
-  ensurePrivateInferenceDirectory(rootDir);
-  ensurePrivateInferenceDirectory(modelsRootDir);
-  ensurePrivateInferenceDirectory(packsRootDir);
-  ensurePrivateInferenceDirectory(tempDir);
 
   return {
     rootDir,
@@ -30,4 +25,13 @@ export function resolveVoiceInferencePaths(): VoiceInferencePaths {
     tempDir,
     installsStateFilePath,
   };
+}
+
+export function resolveVoiceInferencePaths(): VoiceInferencePaths {
+  const paths = readVoiceInferencePaths();
+  ensurePrivateInferenceDirectory(paths.rootDir);
+  ensurePrivateInferenceDirectory(paths.modelsRootDir);
+  ensurePrivateInferenceDirectory(paths.packsRootDir);
+  ensurePrivateInferenceDirectory(paths.tempDir);
+  return paths;
 }

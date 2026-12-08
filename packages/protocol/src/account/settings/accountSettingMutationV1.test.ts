@@ -27,6 +27,39 @@ function connectedAccountServiceConfigurationsV1Entry(
 }
 
 describe('AccountSettingMutationV1', () => {
+  it('retires the released commit-message Agent input before applying current Settings intent', () => {
+    const legacy = { favoriteMachines: ['neighbor'], scmCommitMessageGeneratorBackendId: 'codex' };
+    const migratedRunner = accountSettingsParse(legacy).scmCommitMessageGeneratorRunnerV1;
+    expect(migratedRunner).toMatchObject({ modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex' } });
+
+    const incidental = applyAccountSettingMutationV1(legacy, { operations: [{ op: 'set', key: 'showLineNumbers', value: true }] });
+    expect(incidental).toEqual({ status: 'applied', raw: {
+      favoriteMachines: ['neighbor'], scmCommitMessageGeneratorRunnerV1: migratedRunner, showLineNumbers: true,
+    } });
+    const reset = applyAccountSettingMutationV1(legacy, { operations: [{ op: 'reset', key: 'scmCommitMessageGeneratorRunnerV1' }] });
+    expect(reset).toEqual({ status: 'applied', raw: { favoriteMachines: ['neighbor'] } });
+    expect(AccountSettingMutationV1Schema.safeParse({
+      operations: [{ op: 'set', key: 'scmCommitMessageGeneratorBackendId', value: 'codex' }],
+    }).success).toBe(false);
+  });
+
+  it('preserves caller-surface policy on an older Actions writer and allows an explicit current reset', () => {
+    const callerSurfacePolicies = { foreign_session_html: { 'session.message.send': 'off', 'acme.preview/resources/status': 'allowed' } };
+    const initial = { actionsSettingsV1: { v: 1, actions: {}, callerSurfacePolicies } };
+    const updated = applyAccountSettingMutationV1(initial, { operations: [{ op: 'set', key: 'actionsSettingsV1',
+      value: { v: 1, actions: { 'session.stop': { enabled: false } } },
+    }] });
+    expect(updated.status).toBe('applied');
+    if (updated.status !== 'applied') throw new Error('Expected settings update');
+    expect(accountSettingsParse(updated.raw).actionsSettingsV1).toMatchObject({ callerSurfacePolicies,
+      actions: { 'session.stop': { enabled: false } } });
+    const cleared = applyAccountSettingMutationV1(updated.raw, { operations: [{ op: 'set', key: 'actionsSettingsV1',
+      value: { v: 1, actions: {}, callerSurfacePolicies: {} },
+    }] });
+    expect(cleared.status).toBe('applied');
+    if (cleared.status !== 'applied') throw new Error('Expected explicit reset');
+    expect(accountSettingsParse(cleared.raw).actionsSettingsV1).toMatchObject({ callerSurfacePolicies: {} });
+  });
   it('stores an adjustable autonomous exchange check-in without changing delegation depth', () => {
     expect(accountSettingsParse({}).coordinationAutonomousCheckIn).toEqual({ afterTurns: 5 });
     for (const afterTurns of [null, 1, 10_000]) {
@@ -68,13 +101,13 @@ describe('AccountSettingMutationV1', () => {
     }).status).toBe('invalid');
   });
   it.each([
-    ['sessionAgentSpawnPolicyV1', { allowCrossMachine: 'yes' }],
-    ['sessionAgentSpawnPolicyV1', { allowCrossMachine: false, futureField: true }],
+    ['sessionAgentSpawnPolicyV1', { machineReach: { kind: 'invalid' } }],
+    ['sessionAgentSpawnPolicyV1', { machineReach: { kind: 'own_machine' }, futureField: true }],
     ['sessionAgentStartAllowListsV1', { allowedRoleIds: 'builder' }],
     ['sessionAgentStartAllowListsV1', { allowedRoleIds: ['builder'], futureField: true }],
   ] as const)('rejects malformed incoming %s without applying neighboring preferences', (key, value) => {
     const raw = {
-      sessionAgentSpawnPolicyV1: { allowCrossMachine: false, allowCustomDirectory: false },
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' }, allowCustomDirectory: false },
       sessionAgentStartAllowListsV1: { allowedRoleIds: ['builder'], allowedAgentTargetKeys: [] },
       showLineNumbers: true,
       futureSetting: { keep: true },
@@ -91,7 +124,7 @@ describe('AccountSettingMutationV1', () => {
 
   it('admits valid policy writes and explicit resets without changing neighboring restrictions', () => {
     const raw = {
-      sessionAgentSpawnPolicyV1: { allowCrossMachine: false, allowCustomDirectory: false },
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' }, allowCustomDirectory: false },
       sessionAgentStartAllowListsV1: { allowedRoleIds: ['builder'], allowedAgentTargetKeys: [] },
       futureSetting: { keep: true },
     };
@@ -148,22 +181,17 @@ describe('AccountSettingMutationV1', () => {
     expect(normalizeTransferredAccountSettingsHistoryV1(raw, { activeTransferredRoots: [] }))
       .toEqual({ status: 'unchanged', cleanupPending: true, raw });
   });
-  it('projects retained Settings fields for validation while keeping sparse writes and new inputs strict', () => {
+  it('keeps retired Machine Administration data opaque on sparse writes and rejects edits to the retired key', () => {
     const selections = { v: 1, pluginExecutionOriginsByPluginId: {},
       targetsByKey: { agents: { serverIdentityId: 'srv_home', machineId: 'machine-1' } } };
     const raw = { machineAdministrationSelectionsV1: selections, neighbor: { keep: true } };
-    expect(accountSettingsParse(raw).machineAdministrationSelectionsV1)
-      .toEqual({ v: 1, pluginExecutionOriginsByPluginId: {} });
+    expect(accountSettingsParse(raw)).toMatchObject(raw);
     expect(applyAccountSettingMutationV1(raw, {
       operations: [{ op: 'set', key: 'workDepthLimit', value: 4 }],
     })).toEqual({ status: 'applied', raw: { ...raw, workDepthLimit: 4 } });
     expect(applyAccountSettingMutationV1({}, {
       operations: [{ op: 'set', key: 'machineAdministrationSelectionsV1', value: selections }],
-    })).toEqual({ status: 'invalid', reason: 'invalidValue' });
-    expect(applyAccountSettingMutationV1({ ...raw, machineAdministrationSelectionsV1: {
-      ...selections, pluginExecutionOriginsByPluginId: { 'acme.plugin': { serverIdentityId: 'local-profile' } },
-    } }, { operations: [{ op: 'set', key: 'workDepthLimit', value: 4 }] }))
-      .toEqual({ status: 'invalid', reason: 'invalidValue' });
+    })).toEqual({ status: 'invalid', reason: 'unknownKey' });
   });
   it('keeps MCP strict enforcement as a boolean preference separate from catalog entities', () => {
     expect(accountSettingsParse({})).toMatchObject({ mcpServersStrictMode: false });

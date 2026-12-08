@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import type { AddHomeAvailabilityInput } from './addHomeFlowModel';
 
 installTokenStorageWebPlatformMocks();
 
@@ -18,8 +20,36 @@ describe('Add a Home focus at entry', () => {
         vi.resetModules();
     });
 
+    it('keeps the empty picker through discovery and only preselects a service already known to be ready', async () => {
+        const [{ renderHook }, renderer, { useAddHomeFlow }] = await Promise.all([
+            import('@/dev/testkit'), import('react-test-renderer'), import('./useAddHomeFlow'),
+        ]);
+        const hook = await renderHook(({ serviceStatus }) => useAddHomeFlow({
+            serviceStatus, serviceHostsHome: false, canSetUpServerHome: false,
+        }), { initialProps: { serviceStatus: 'loading' as AddHomeAvailabilityInput['serviceStatus'] } });
+        try {
+            expect(hook.getCurrent().pane.pane).toBe('other_service');
+            await hook.rerender({ serviceStatus: 'ready' });
+            expect(hook.getCurrent().pane.pane).toBe('other_service');
+            await renderer.act(async () => { hook.getCurrent().choosePath('service'); });
+            await hook.rerender({ serviceStatus: 'unsupported' });
+            expect(hook.getCurrent().pane.pane).toBe('service');
+        } finally {
+            await hook.unmount();
+        }
+        const ready = await renderHook(() => useAddHomeFlow({
+            serviceStatus: 'ready', serviceHostsHome: false, canSetUpServerHome: false,
+        }));
+        try {
+            expect(ready.getCurrent().pane.pane).toBe('service');
+        } finally {
+            await ready.unmount();
+        }
+    });
+
     it('focuses the first usable Home, but leaves an existing usable Home focused', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `add_home_focus_${Date.now()}_${Math.random()}`;
+        const browser = await installBrowserRuntimeForTests({ url: 'https://client.example.test' });
         const storage = installLocalStorageMock();
         const locks = installWebLockManagerMock();
         const tabValues = new Map<string, string>();
@@ -28,8 +58,6 @@ describe('Add a Home focus at entry', () => {
             setItem: (key: string, value: string) => { tabValues.set(key, value); },
             removeItem: (key: string) => { tabValues.delete(key); },
         });
-        vi.stubGlobal('window', { location: { origin: 'https://client.example.test' } });
-        vi.stubGlobal('document', { getElementById: () => null });
         try {
             const [{ renderHook }, renderer, profiles, projection, { TokenStorage }, { useAddHomeFlow }] = await Promise.all([
                 import('@/dev/testkit'),
@@ -96,6 +124,7 @@ describe('Add a Home focus at entry', () => {
         } finally {
             locks.restore();
             storage.restore();
+            browser.restore();
         }
     });
 });

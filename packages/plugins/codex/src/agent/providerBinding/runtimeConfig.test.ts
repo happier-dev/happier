@@ -1,6 +1,37 @@
 import { describe, expect, it } from 'vitest';
 
-import { CodexProviderBindingEngineConfigV1Schema } from './runtimeConfig.js';
+import {
+  buildCodexNativeUpstreamProvider,
+  CODEX_NATIVE_UPSTREAM_CONFIG_ENV,
+  CodexProviderBindingEngineConfigV1Schema,
+  codexNativeUpstreamConfigOverrides,
+} from './runtimeConfig.js';
+
+describe('Codex upstream launch config', () => {
+  it('excludes inherited ChatGPT apps from a selected custom endpoint', () => {
+    const baseUrl = 'https://gateway.example/v1';
+    const modelProvider = `happier_${'a'.repeat(32)}`;
+    const overrides = codexNativeUpstreamConfigOverrides({
+      [CODEX_NATIVE_UPSTREAM_CONFIG_ENV]: JSON.stringify({
+        v: 1, modelProvider,
+        config: { [`model_providers.${modelProvider}`]: buildCodexNativeUpstreamProvider(baseUrl) },
+      }),
+    });
+
+    expect(overrides).toContain('features.apps=false');
+    expect(overrides).toContain(`model_providers.${modelProvider}.base_url=${JSON.stringify(baseUrl)}`);
+  });
+
+  it('also excludes apps for a reserved local provider', () => {
+    expect(codexNativeUpstreamConfigOverrides({
+      [CODEX_NATIVE_UPSTREAM_CONFIG_ENV]: JSON.stringify({ v: 1, modelProvider: 'ollama', config: {} }),
+    })).toContain('features.apps=false');
+  });
+
+  it('retains native OpenAI account configuration when no upstream is selected', () => {
+    expect(codexNativeUpstreamConfigOverrides({})).toEqual([]);
+  });
+});
 
 const custom = {
   v: 1,
@@ -18,6 +49,23 @@ const custom = {
 } as const;
 
 describe('Codex provider-binding runtime config', () => {
+  it('accepts positive model windows only at their native config key', () => {
+    expect(CodexProviderBindingEngineConfigV1Schema.safeParse({ ...custom,
+      config: { ...custom.config, model_context_window: 1_048_576 },
+    }).success).toBe(true);
+    expect(CodexProviderBindingEngineConfigV1Schema.safeParse({ v: 1, modelProvider: 'ollama',
+      config: { model_context_window: 32_768 },
+    }).success).toBe(true);
+    for (const window of [0, -1, 1.5, '1048576']) {
+      expect(CodexProviderBindingEngineConfigV1Schema.safeParse({ ...custom,
+        config: { ...custom.config, model_context_window: window },
+      }).success).toBe(false);
+    }
+    expect(CodexProviderBindingEngineConfigV1Schema.safeParse({ ...custom,
+      config: { ...custom.config, arbitrary_limit: 1_048_576 },
+    }).success).toBe(false);
+  });
+
   it('accepts exact custom and reserved adapter outputs', () => {
     expect(CodexProviderBindingEngineConfigV1Schema.parse(custom)).toEqual(custom);
     expect(CodexProviderBindingEngineConfigV1Schema.safeParse({

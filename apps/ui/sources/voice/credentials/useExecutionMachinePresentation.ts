@@ -1,6 +1,7 @@
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { shallow } from 'zustand/vanilla/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { useShallow } from 'zustand/react/shallow';
 import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveVoiceExecutionMachineIdFromState, resolveVoiceExecutionMachineSelectionFromState, type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
@@ -10,6 +11,7 @@ import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/acc
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 
 export type VoiceExecutionMachinePresentation = Readonly<{
   selectedMachineId: string | null;
@@ -23,10 +25,8 @@ export type VoiceExecutionMachinePresentation = Readonly<{
 const machineNamingSource = {
   getState: () => storage.getState(),
   getInitialState: () => storage.getInitialState(),
-  subscribe: (listener: Parameters<typeof storage.subscribe>[0]) => storage.subscribe((state, previous) => {
-    if (state.machines !== previous.machines
-      || state.machineListByServerId !== previous.machineListByServerId
-      || state.machineListStatusByServerId !== previous.machineListStatusByServerId) listener(state, previous);
+  subscribe: (listener: Parameters<typeof storage.subscribe>[0]) => storage.subscribe(listener, {
+    machines: true, machineListByServerId: true, machineListStatusByServerId: true,
   }),
 };
 
@@ -70,6 +70,7 @@ export function resolveVoiceExecutionMachinePresentationFromState(state: ReturnT
  * Credential settings use this for both display and request invalidation.
  */
 function useVoiceExecutionMachineState<Value>(select: (state: ReturnType<typeof storage.getState>) => Value): Value {
+  useSetting('voice');
   const scope = useAccountSettingsScope();
   useMachinePresenceMembership(scope?.serverId ?? null);
   useVoiceTargetStore((state) => scope
@@ -78,7 +79,9 @@ function useVoiceExecutionMachineState<Value>(select: (state: ReturnType<typeof 
   // Cache selection by the stable storage snapshot: presence can expire
   // between React's reads without the storage object changing.
   // A fresh selector on render also observes local auto-target and scope wakes.
-  return useStoreWithEqualityFn(storage, state => select(state), shallow);
+  // The settings owner wakes selection only for Voice; machine and scope reads
+  // are still tracked by the storage selector, without broad settings demand.
+  return useStorage(useShallow(select), { settings: [] });
 }
 
 /** Execution consumers subscribe to selection, without machine label presentation. */

@@ -1,11 +1,14 @@
 import { createContext, createElement, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiResourceError } from './resourceStore.js';
 
 /** Host-owned loading plus the committed re-acquisition signal for mounted reads. */
 export type PluginUiHostReadiness = Readonly<{
   pending: boolean;
   /** Exact host execution admission; omitted by hosts without this observation. */
   ready?: boolean;
+  /** The mount prerequisite responsible for a settled execution refusal. */
+  cause?: PluginUiResourceError['readinessCause'];
   /** Changes only when host prerequisites settle or execution is re-admitted. */
   revision: number;
 }>;
@@ -38,9 +41,12 @@ export function PluginUiHostReadinessProviderInternal(props: Readonly<{
       requesterRevision: replaced ? 0 : observed.requesterRevision + (!observed.requesterReady && requesterReady ? 1 : 0) });
   }
   const requester = useMemo(() => Object.freeze({ pending: false, ready: requesterReady,
+    ...(!requesterReady ? { cause: 'requester_not_ready' as const } : {}),
     revision: observed.requesterRevision }), [requesterReady, observed.requesterRevision]);
+  const cause = !requesterReady ? requester.cause : ready === false ? 'machine_not_ready' : undefined;
   const value = useMemo(() => Object.freeze({ pending, ...(ready === undefined ? {} : { ready }),
-    revision: observed.revision, requester }), [pending, ready, observed.revision, requester]);
+    ...(cause === undefined ? {} : { cause }), revision: observed.revision, requester }),
+  [pending, ready, cause, observed.revision, requester]);
   return createElement(ReadinessContext.Provider, { value }, props.children);
 }
 
@@ -53,7 +59,7 @@ export function PluginUiHostReadinessProviderInternal(props: Readonly<{
 export function usePluginHostReadiness(machineBound = true): PluginUiHostReadiness {
   const readiness = useContext(ReadinessContext);
   const selected = machineBound ? readiness : readiness.requester;
-  const { pending, ready, revision } = selected;
+  const { pending, ready, cause, revision } = selected;
   return useMemo(() => Object.freeze({ pending, ...(ready === undefined ? {} : { ready }),
-    revision }), [pending, ready, revision]);
+    ...(cause === undefined ? {} : { cause }), revision }), [pending, ready, cause, revision]);
 }

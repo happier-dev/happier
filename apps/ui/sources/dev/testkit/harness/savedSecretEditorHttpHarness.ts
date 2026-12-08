@@ -3,6 +3,7 @@ import { expect } from 'vitest';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import {
     SHARED_SAVED_SECRET_ACTION_PATHS_V1,
+    SharedSavedSecretListOutputV1Schema,
     SharedSavedSecretCreateInputV1Schema,
     SharedSavedSecretGrantsSetInputV1Schema,
     SharedSavedSecretPromoteInputV1Schema,
@@ -12,15 +13,29 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happie
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { MachinePresetActionOutputSchemasV1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { createArtifactStoreBoundary } from './artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveAccountHomes, type ServedHomeRequest } from './actionHomesHttpHarness';
-import { waitForHomeGovernance } from './homeGovernanceHarness';
+import { waitForHomeGovernance, type HomeGovernanceHarness } from './homeGovernanceHarness';
 
 export const savedSecretCreatePath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
 export const savedSecretGrantsPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.grants.set'];
 export const savedSecretPromotePath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote'];
+
+/** Metadata admission and material acquisition see the same external Saved Secret resources. */
+export function installSavedSecretCatalogHttpBoundary(input: Readonly<{
+    home: HomeGovernanceHarness;
+    serverId: string;
+    resources: ReturnType<typeof SavedSecretResourceMaterialsResponseV1Schema.parse>['resources'];
+}>) {
+    const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: input.resources });
+    input.home.answer(input.serverId, '/v1/account/saved-secrets/resources/materials', { body: materials });
+    input.home.answer(input.serverId, '/v1/account/saved-secrets/resources', { body:
+        SharedSavedSecretListOutputV1Schema.parse({ resources: materials.resources.map(resource => resource.entry) }) });
+}
 
 /** External Home state only; editor, Action policy, custody, codecs and mutation owners stay real. */
 export async function serveSavedSecretEditorHomes(params: Readonly<{
@@ -63,6 +78,10 @@ export async function serveSavedSecretEditorHomes(params: Readonly<{
                 complete: true, referenceGuardRevision: 0, transferControl: { status: 'absent' }, diagnostics: [] });
             if (request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 0 });
             if (request.path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+            if (request.path === machinePresetActionEndpointPathV1('machines.presets.list')) {
+                return Response.json(MachinePresetActionOutputSchemasV1['machines.presets.list'].parse({ kind: 'listed', presets: [] }));
+            }
+            if (request.path === '/v1/machines/managed/actions/list') return Response.json(ManagedListOutputV1Schema.parse({ machines: [] }));
             if ([REMOTE_HOST_ROWS_ROUTE_V1, NOTIFICATION_CHANNELS_ROUTE_V1,
                 '/v1/account/entity-rows/mcp', '/v1/account/entity-rows/acp',
                 '/v1/account/entity-rows/provider-connections', '/v1/account/entity-rows/connected-accounts/configurations',
@@ -133,4 +152,21 @@ export async function serveSavedSecretEditorHomes(params: Readonly<{
             finally { resetTeamActionClientForTests(); restoreExecutor(); }
         },
     };
+}
+
+/**
+ * Seeds the Account's Saved Secret catalog through its one snapshot owner, as a finished catalog read would, so a
+ * screen that names secrets by reference can be tested without serving the catalog route.
+ */
+export async function seedSavedSecretCatalogForTest(
+    scope: Readonly<{ serverId: string; accountId: string }>,
+    secrets: ReadonlyArray<Readonly<{ ref: string; name: string; revision?: number }>>,
+): Promise<void> {
+    const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+    applySavedSecretCatalogPage({ scope, observedAt: 1, entries: secrets.map((secret) => ({
+        ref: secret.ref, source: 'shared_resource' as const, relationship: 'owner' as const, name: secret.name,
+        kind: 'apiKey' as const, encryptionMode: null, owner: null, accessSources: [], audience: null, ownerAccountId: null,
+        revision: secret.revision ?? 1, materialStatus: 'ready' as const,
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    })) });
 }

@@ -1,9 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { InteractionsService } from '@happier-dev/plugin-sdk/interactions';
 
 import { createClaudeNativePermissionEngine } from './nativePermissionEngine.js';
 
 describe('createClaudeNativePermissionEngine', () => {
+  it('delivers selected native feedback to Claude when a tool is declined', async () => {
+    // The public host interaction service is the plugin's process boundary.
+    const context = { services: { interactions: { requestApproval: async () => ({
+      requestId: 'approval-feedback', kind: 'approval', status: 'declined',
+      nativeChoice: { requirementId: 'tool-feedback', choiceId: 'deny', feedback: 'Use the read-only inspection tool.' },
+    }) } } } as unknown as AgentSessionRuntimeContext;
+    await expect(createClaudeNativePermissionEngine(context).canCallTool('ExitPlanMode', {}, { toolUseId: 'tool-feedback' }))
+      .resolves.toMatchObject({ behavior: 'deny', message: 'Use the read-only inspection tool.' });
+  });
+  it.each([undefined, { requirementId: 'tool-denied', choiceId: 'deny' }])(
+    'delivers a host refusal code on an ordinary denial (selection: %j)',
+    async (nativeChoice) => {
+      const context = { services: { interactions: { requestApproval: async () => ({
+        requestId: 'approval-denied', kind: 'approval', status: 'declined',
+        reasonCode: 'causal_permission_authority_invalid',
+        ...(nativeChoice ? { nativeChoice } : {}),
+      }) } } } as unknown as AgentSessionRuntimeContext;
+      await expect(createClaudeNativePermissionEngine(context).canCallTool('Bash', {}, { toolUseId: 'tool-denied' }))
+        .resolves.toEqual({ behavior: 'deny', message: 'Permission denied (causal_permission_authority_invalid)' });
+    },
+  );
+
   it('keeps an MCP Session grant on the host while returning only a native once decision', async () => {
     const engine = createClaudeNativePermissionEngine({ services: { interactions: {
       requestApproval: async (request: { allowSessionPersistence?: boolean }) => request.allowSessionPersistence === true
@@ -12,6 +35,26 @@ describe('createClaudeNativePermissionEngine', () => {
     } } } as unknown as AgentSessionRuntimeContext); // The SDK host approval transport is the external boundary.
     await expect(engine.canCallTool('mcp__docs__mutate', {})).resolves.toEqual({ behavior: 'allow', updatedInput: {} });
   });
+
+  it('asks the host for one answer when Claude requires an MCP tool approval', async () => {
+    const requestApproval = vi.fn<InteractionsService['requestApproval']>(async () => ({
+      requestId: 'native-tool', kind: 'approval', status: 'approved', persistence: 'once',
+    }));
+    const context = { services: { interactions: { requestApproval } } } as unknown as AgentSessionRuntimeContext;
+    const result = await createClaudeNativePermissionEngine(context).canCallTool('mcp__docs__mutate', {}, {
+      requestId: 'control-envelope', toolUseId: 'native-tool', requireExplicitApproval: true,
+    });
+
+    const [request, options] = requestApproval.mock.calls[0]!;
+    expect(request.subject.toolCallId).toBe('native-tool');
+    expect(request.allowSessionPersistence).toBeUndefined();
+    expect(options).toMatchObject({ requireExplicitApproval: true });
+    expect(request.nativeChoices?.choices.filter(choice => choice.response.approved)).toEqual([
+      expect.objectContaining({ id: 'allow', scope: 'once' }),
+    ]);
+    expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
+  });
+
   it('routes AskUserQuestion through the canonical interactions service and preserves every provider-native answer', async () => {
     const askQuestions = vi.fn(async () => ({
       requestId: 'questions-1',
@@ -87,18 +130,25 @@ describe('createClaudeNativePermissionEngine', () => {
     }, { signal, toolUseId: 'toolu-approval' })).resolves.toEqual({
       behavior: 'deny',
       message: 'Permission denied',
-      interrupt: true,
     });
     expect(requestApproval).toHaveBeenCalledWith({
       kind: 'approval',
       title: 'Claude permission',
+      nativeChoices: {
+        requirementId: 'toolu-approval', source: 'claude',
+        choices: [
+          { id: 'allow', label: expect.any(String), decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+          { id: 'deny', label: expect.any(String), decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+          { id: 'stop', label: expect.any(String), decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } },
+        ],
+      },
       subject: {
         kind: 'tool',
         name: 'mcp__happier__action_execute',
         toolCallId: 'toolu-approval',
         input: { actionId: 'session.board.item.remove' },
       },
-    }, { signal });
+    }, { signal, buildNativeChoices: expect.any(Function) });
     expect(confirm).not.toHaveBeenCalled();
   });
 

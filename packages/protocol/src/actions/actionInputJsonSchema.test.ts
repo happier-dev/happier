@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020.js';
 import Ajv from 'ajv';
 import { z } from 'zod/mini';
@@ -20,6 +20,38 @@ import {
 } from './actionInputJsonSchema.js';
 
 describe('actionInputJsonSchema', () => {
+  it.each(listActionSpecs())('publishes a usable title and JSON input schema for built-in Action $id', (spec) => {
+    const definition = actionSpecToActionDefinitionV1(spec, { includeOutputSchema: false });
+    expect(definition.title, spec.id).toEqual(expect.any(String));
+    expect(definition.title.trim(), spec.id).not.toBe('');
+    expect(JSON.parse(JSON.stringify(definition.inputSchema)), spec.id).toEqual(definition.inputSchema);
+  });
+
+  it('compiles one native validator per caller schema identity across repeated validations', () => {
+    const schema = { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object',
+      properties: { costOperand: { type: 'number', minimum: 1 } }, required: ['costOperand'], additionalProperties: false };
+    const compile = vi.spyOn(Ajv2020.prototype, 'compile');
+    try {
+      const validators = Array.from({ length: 20 }, () => compileActionInputJsonSchema(schema));
+      for (const validate of validators) {
+        expect(validate({ costOperand: 1 })).toBe(true);
+        expect(validate({ costOperand: 0 })).toBe(false);
+      }
+      const targetCompiles = () => compile.mock.calls.filter(([value]) =>
+        typeof value === 'object' && value !== null && 'properties' in value
+          && Object.hasOwn(value.properties ?? {}, 'costOperand')).length;
+      expect(targetCompiles()).toBe(1);
+      expect(validators.every(validate => validate === validators[0])).toBe(true);
+      const distinct = compileActionInputJsonSchema({ ...schema,
+        properties: { costOperand: { type: 'number', minimum: 2 } } });
+      expect(targetCompiles()).toBe(2);
+      expect(distinct).not.toBe(validators[0]);
+      expect(distinct({ costOperand: 1 })).toBe(false);
+      expect(distinct({ costOperand: 2 })).toBe(true);
+      expect(validators[0]!({ costOperand: 1 })).toBe(true);
+    } finally { compile.mockRestore(); }
+  });
+
   it('normalizes readonly annotations in embedded native schema fragments', () => {
     const native = z.strictObject({ entries: z.readonly(z.array(z.string().check(z.minLength(1)))) });
     const { $schema: _dialect, ...fragment } = z.toJSONSchema(native, { target: 'draft-7', io: 'input' });
@@ -231,12 +263,12 @@ describe('actionInputJsonSchema', () => {
     expect(advertised({ source: { kind: 'workspace', path: '/a' }, destination: { kind: 'project', path: '/b' } })).toBe(false);
     expect(advertised({ source: { kind: 'workspace', path: '/a', secret: true }, destination: { kind: 'workspace', path: '/b' } })).toBe(false);
   });
-  it('projects the MCP input and output for every advertised Action from the real registry', () => {
-    for (const spec of listActionSpecs().filter(spec => spec.surfaces.mcp)) {
-      // MCP eagerly registers every advertised input; a missing export must
-      // fail this census rather than being skipped and aborting initialize.
+  it.each(listActionSpecs().filter(spec => spec.surfaces.mcp))(
+    'projects the MCP schemas advertised by $id',
+    (spec) => {
       expect(spec.inputSchema, spec.id).toBeDefined();
-      for (const [kind, schema] of Object.entries({ input: spec.inputSchema, agentInput: spec.agentInputSchema, output: spec.outputSchema })) {
+      const schemas = { input: spec.inputSchema, agentInput: spec.agentInputSchema, output: spec.outputSchema };
+      for (const [kind, schema] of Object.entries(schemas)) {
         if (!schema) continue;
         try {
           const projected = zodSchemaToJsonSchemaObject(schema, { target: 'draft-7' });
@@ -245,8 +277,8 @@ describe('actionInputJsonSchema', () => {
           throw new Error(`Action ${spec.id} ${kind} schema projection failed`, { cause: error });
         }
       }
-    }
-  });
+    },
+  );
 
   it('projects genuine Mini lazy children without losing their input constraints', () => {
     const schema = z.strictObject({
@@ -470,4 +502,27 @@ it('keeps ref-rich lazy Action roots at their concrete public projection', async
   expect(automation).toMatchObject({type:'object',required:['automationId','name','enabled','executionRecipe','triggers']});
   expect(automation.$ref).toBeUndefined();
  }
+});
+
+it('freezes cached JSON Schema projections so callers cannot poison shared WeakMap entries', () => {
+  const schema = z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    nested: z.strictObject({ tags: z.array(z.string()) }),
+  });
+  const first = zodSchemaToJsonSchemaObject(schema);
+  const second = zodSchemaToJsonSchemaObject(schema);
+  expect(second).toBe(first);
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(Object.isFrozen(first.properties)).toBe(true);
+  expect(Object.isFrozen(first.required)).toBe(true);
+  expect(() => {
+    (first as Record<string, unknown>).type = 'poisoned';
+  }).toThrow(TypeError);
+  expect(() => {
+    (first.required as string[]).push('poisoned');
+  }).toThrow(TypeError);
+  expect(zodSchemaToJsonSchemaObject(schema)).toMatchObject({
+    type: 'object',
+    required: ['name', 'nested'],
+  });
 });

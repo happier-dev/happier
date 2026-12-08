@@ -6,6 +6,7 @@ import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV } from '../../runtime/server/managedServerState.js';
+import { OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } from './requestAuth/source.js';
 import {
   buildOpenCodeRequestAuthMarker,
   OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -27,6 +28,7 @@ function buildOauth(
   profileId: string,
   providerAccountId: string,
   now = 1_000,
+  tokenSuffix = '',
 ) {
   return buildConnectedServiceCredentialRecord({
     now,
@@ -35,8 +37,8 @@ function buildOauth(
     kind: 'oauth',
     expiresAt: now + 60_000,
     oauth: {
-      accessToken: ACCESS_TOKEN_SENTINEL,
-      refreshToken: REFRESH_TOKEN_SENTINEL,
+      accessToken: `${ACCESS_TOKEN_SENTINEL}${tokenSuffix}`,
+      refreshToken: `${REFRESH_TOKEN_SENTINEL}${tokenSuffix}`,
       idToken: null,
       scope: null,
       tokenType: null,
@@ -131,7 +133,8 @@ describe('OpenCode connected-account auth materialization', () => {
       expect(env.XDG_CONFIG_HOME).toBe(configHome);
       expect(env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
       expect(configPart).toEqual({
-        providers: { openai: {} },
+        provider: { openai: { options: { baseURL: OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } } },
+        providers: { openai: { settings: { baseURL: OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } } },
         plugins: [resolveOpenCodeRequestAuthV2PluginDir(configHome, 'openai')],
       });
       const pluginSource = await readFile(resolveOpenCodeRequestAuthPluginPath(configHome, 'openai'), 'utf8');
@@ -221,6 +224,12 @@ describe('OpenCode connected-account auth materialization', () => {
   it('fails closed when OAuth lacks the exact projected purpose or capability', async () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'happier-opencode-request-auth-'));
     try {
+      await expect(materializeOpenCodeAuthEnvironment({
+        connectedAccountMaterializationAuthority: 'qualified',
+        materializationId: 'missing-child-capability',
+        rootDir,
+        requestAuth: { ...requestAuth(rootDir, 'openai'), capabilityPath: '' },
+      })).rejects.toThrow(/child capability/i);
       await expect(materializeOpenCodeAuthEnvironment({
         connectedAccountMaterializationAuthority: 'qualified',
         materializationId: 'missing-qualified-request-auth',
@@ -371,7 +380,7 @@ describe('OpenCode connected-account auth materialization', () => {
     try {
       const materializeIdentity = async (profileId: string, accountId: string, now: number) => (
         await materializeOpenCodeAuthEnvironment({
-          openaiCodex: buildOauth('openai-codex', profileId, accountId, now),
+          openaiCodex: buildOauth('openai-codex', profileId, accountId, now, `-rotation-${now}`),
           connectedAccountMaterializationAuthority: 'qualified',
           materializationId: profileId,
           rootDir,

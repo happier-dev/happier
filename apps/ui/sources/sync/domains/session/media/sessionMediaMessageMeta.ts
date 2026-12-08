@@ -1,6 +1,7 @@
-import { SessionMediaFailureV1Schema, SessionMediaItemV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { SessionMediaFailureV1Schema, SessionMediaItemV1Schema, isReferenceSessionMediaVideoMimeType, type SESSION_MEDIA_VIDEO_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
+import type { SessionMediaItemV1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
 export type SessionMediaInlineImageAvailableSummary = Readonly<{
     id: string;
@@ -15,6 +16,7 @@ export type SessionMediaInlineImageAvailableSummary = Readonly<{
     height?: number;
     category: 'attachment' | 'generated' | 'tool-artifact';
     role: 'input' | 'output';
+    browserRecording?: SessionMediaItemV1['browserRecording'];
 }>;
 
 export type SessionMediaInlineImageUnavailableSummary = Readonly<{
@@ -33,12 +35,13 @@ export type SessionMediaInlineVideoAvailableSummary = Readonly<{
     mediaKind: 'video';
     name: string;
     path: string;
-    mimeType: 'video/webm';
+    mimeType: typeof SESSION_MEDIA_VIDEO_MIME_TYPES_V1[number];
     sizeBytes: number;
     sha256?: string;
     attachmentHandle?: SessionAttachmentHandleV1;
     category: 'attachment' | 'generated' | 'tool-artifact';
     role: 'input' | 'output';
+    browserRecording?: SessionMediaItemV1['browserRecording'];
 }>;
 
 export type SessionMediaInlineMediaSummary =
@@ -96,7 +99,7 @@ export function parseSessionMediaMessageMeta(value: unknown): ParsedSessionMedia
         if (!isSafeSessionMediaPath(item.path)) continue;
 
         if (item.mediaKind === 'video') {
-            if (item.mimeType !== 'video/webm') continue;
+            if (!isReferenceSessionMediaVideoMimeType(item.mimeType)) continue;
             inlineMedia.push({
                 id: item.id,
                 status: 'available',
@@ -108,6 +111,7 @@ export function parseSessionMediaMessageMeta(value: unknown): ParsedSessionMedia
                 ...(item.sha256 ? { sha256: item.sha256 } : {}),
                 category: item.category,
                 role: item.role,
+                ...(item.browserRecording ? { browserRecording: item.browserRecording } : {}),
             });
             continue;
         }
@@ -125,6 +129,7 @@ export function parseSessionMediaMessageMeta(value: unknown): ParsedSessionMedia
                 : {}),
             category: item.category,
             role: item.role,
+            ...(item.browserRecording ? { browserRecording: item.browserRecording } : {}),
         };
         inlineImages.push(imageSummary);
         inlineMedia.push({ ...imageSummary, mediaKind: 'image' });

@@ -3,7 +3,7 @@ import type { CodexRolloutPreparation } from '../../../rollout/discovery/prepara
 import type { CodexSessionMetaCache } from '../../../rollout/discovery/indexData.js';
 import type { AgentExternalSessionsPageTranscriptRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import type { JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 
 export type CodexExternalSessionInvocationBounds = Readonly<{
   signal?: AbortSignal;
@@ -52,13 +52,64 @@ export function createCodexExternalSessionJsonlScannerFileSystem(
       const handle = await open(filePath, 'r');
       try {
         throwIfCodexExternalSessionInvocationStopped(bounds);
-        const buffer = Buffer.alloc(length);
+        const buffer = Buffer.allocUnsafe(length);
         const { bytesRead } = await handle.read(buffer, 0, length, position);
         throwIfCodexExternalSessionInvocationStopped(bounds);
         return buffer.subarray(0, bytesRead);
       } finally { await handle.close(); }
     },
   };
+}
+
+/**
+ * Reuses one open FileHandle per scanned path across all bounded JSONL reads in
+ * `run` while preserving invocation stop/deadline checks around every syscall.
+ */
+export async function withCodexExternalSessionJsonlScannerFileSystem<T>(
+  bounds: CodexExternalSessionInvocationBounds,
+  run: (fileSystem: JsonlScannerFileSystem | undefined) => Promise<T>,
+): Promise<T> {
+  if (bounds.deadlineAtMs === undefined && !bounds.onProgress && !bounds.preparation) {
+    return await run(undefined);
+  }
+  const handles = new Map<string, Promise<FileHandle>>();
+  const openCached = (filePath: string): Promise<FileHandle> => {
+    let pending = handles.get(filePath);
+    if (!pending) {
+      pending = open(filePath, 'r').catch((error) => {
+        handles.delete(filePath);
+        throw error;
+      });
+      handles.set(filePath, pending);
+    }
+    return pending;
+  };
+  const fileSystem: JsonlScannerFileSystem = {
+    async stat(filePath) {
+      throwIfCodexExternalSessionInvocationStopped(bounds);
+      const metadata = await stat(filePath);
+      throwIfCodexExternalSessionInvocationStopped(bounds);
+      return metadata;
+    },
+    async read(filePath, position, length) {
+      throwIfCodexExternalSessionInvocationStopped(bounds);
+      const handle = await openCached(filePath);
+      throwIfCodexExternalSessionInvocationStopped(bounds);
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, position);
+      throwIfCodexExternalSessionInvocationStopped(bounds);
+      return buffer.subarray(0, bytesRead);
+    },
+  };
+  try {
+    return await run(fileSystem);
+  } finally {
+    const opened = await Promise.allSettled([...handles.values()]);
+    handles.clear();
+    await Promise.allSettled(
+      opened.map((result) => (result.status === 'fulfilled' ? result.value.close() : Promise.resolve())),
+    );
+  }
 }
 
 /**

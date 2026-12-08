@@ -1,9 +1,9 @@
 import type { FeatureCatalogDefinitionEntry, FeatureFailMode, FeatureRepresentation } from './catalogTypes.js';
 
-type FeatureCatalogDefinitionEntryBase = Omit<FeatureCatalogDefinitionEntry, 'dependencies'>;
+type FeatureCatalogDefinitionEntryBase = Omit<FeatureCatalogDefinitionEntry, 'dependencies' | 'aliasFor'>;
 
 function defineFeatureCatalog<
-  const T extends Record<string, FeatureCatalogDefinitionEntryBase & Readonly<{ dependencies: readonly (keyof T)[] }>>,
+  const T extends Record<string, FeatureCatalogDefinitionEntryBase & Readonly<{ dependencies: readonly (keyof T)[]; aliasFor?: keyof T }>>,
 >(catalog: T): T {
   return catalog;
 }
@@ -40,15 +40,28 @@ const FEATURE_CATALOG_DEFINITION = {
     representation: 'server',
   },
   automations: {
-    description: 'Automations feature surfaces and scheduling runtime.',
+    description: 'Released compatibility alias of workflows; not a separate switch.',
     defaultFailMode: 'fail_closed',
     dependencies: [],
     representation: 'server',
+    aliasFor: 'workflows',
   },
   workflows: {
     description: 'Structured Workflow authoring, execution, inspection, and Action surfaces.',
     defaultFailMode: 'fail_closed',
-    dependencies: ['automations'],
+    dependencies: [],
+    representation: 'server',
+  },
+  deployments: {
+    description: 'Deployment preparation, publishing, and new deployment work.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  bots: {
+    description: 'Bot creation and template authoring, releases, and instantiation.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
     representation: 'server',
   },
   'execution.runs': {
@@ -201,6 +214,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['sessions'],
     representation: 'server',
   },
+  'sessions.codeMode': {
+    description: 'Code Mode script execution and on-demand MCP tool loading.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['sessions'],
+    representation: 'server',
+  },
   'sessions.folders': {
     description: 'Organize synced sessions into user-defined folders.',
     defaultFailMode: 'fail_closed',
@@ -339,6 +358,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['machines.rpc'],
     representation: 'server',
   },
+  communityIndex: {
+    description: 'Public Community Index discovery, publication, and moderation.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   // Core local-services product gates are server-represented + default-allow (see
   // localServicesFeature.ts). The server can disable the product for its users; the daemon
   // stops scanning and the UI hides accordingly. Private `preview` (loopback-only, the user's
@@ -390,6 +415,48 @@ const FEATURE_CATALOG_DEFINITION = {
     description: 'Explicit public exposure for selected local service previews.',
     defaultFailMode: 'fail_closed',
     dependencies: ['localServices.preview'],
+    representation: 'server',
+  },
+  'localServices.temporaryPreview': {
+    description: 'Explicit sharing of local service previews through a temporary native provider.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['localServices.preview'],
+    representation: 'server',
+  },
+  'localServices.temporaryPreview.quickTunnel': {
+    description: 'Explicit public Quick Tunnel sharing when the Home has no isolated public origin.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['localServices.temporaryPreview'],
+    representation: 'server',
+  },
+  'happierCloud.recommendSignIn': {
+    description: 'Show an available Happier Cloud method first among sign-in choices.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.publishToCommunity': {
+    description: 'Offer publishing to the Happier Community from this Home.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.hostLinks': {
+    description: 'Offer encrypted link hosting on Happier Cloud from this Home.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.suggest': {
+    description: 'Show suggestions for Happier Cloud features where they can help.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.builtInContentServices': {
+    description: 'Offer built-in online sources for GIFs, photos, and icons.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
     representation: 'server',
   },
   // Core browser product gates are server-represented + default-allow (see browserFeature.ts):
@@ -483,6 +550,12 @@ const FEATURE_CATALOG_DEFINITION = {
     description: 'Durable public webhook ingress for plugin-contributed Actions.',
     defaultFailMode: 'fail_closed',
     dependencies: ['plugins'],
+    representation: 'server',
+  },
+  'plugins.githubChannelsApp': {
+    description: 'GitHub Channels backed by a Team-registered GitHub App installation.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['plugins.webhooks', 'teams'],
     representation: 'server',
   },
   'plugins.ui': {
@@ -716,12 +789,6 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'client',
   },
-  'app.ui.onboardingTour': {
-    description: 'Unified onboarding tour and demo-mode journey surfaces.',
-    defaultFailMode: 'fail_closed',
-    dependencies: ['app.ui.sessionGettingStartedGuidance'],
-    representation: 'client',
-  },
   'app.ui.liveActivities': {
     description: 'iOS Live Activities and Dynamic Island UI surfaces.',
     defaultFailMode: 'fail_closed',
@@ -733,6 +800,24 @@ const FEATURE_CATALOG_DEFINITION = {
     defaultFailMode: 'fail_closed',
     dependencies: [],
     representation: 'client',
+  },
+  plans: {
+    description: 'Plan limits, usage and offers for this server (Plans & Supporter page).',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'plans.paid': {
+    description: 'Paid plans or Team seats are sold on this server (Home console Billing and Economics).',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['plans'],
+    representation: 'server',
+  },
+  supporter: {
+    description: 'Supporter offer, avatar ring, credits, the GitHub star ask and the supporter prompt.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
   },
   bugReports: {
     description: 'Bug report submission and diagnostics capability.',
@@ -896,6 +981,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'client',
   },
+  'usage.compactBatch': {
+    description: 'Compact Usage batch delivery and grouped client-side pricing operands.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   'usage.reporting': {
     description: 'Usage reporting surfaces and telemetry views.',
     defaultFailMode: 'fail_closed',
@@ -923,20 +1014,42 @@ export function isFeatureId(value: unknown): value is FeatureId {
   return typeof value === 'string' && FEATURE_ID_SET.has(value);
 }
 
+export function getCanonicalFeatureId(featureId: FeatureId): FeatureId {
+  const entry = FEATURE_CATALOG[featureId];
+  return entry && 'aliasFor' in entry ? entry.aliasFor : featureId;
+}
+
+const NO_FEATURE_ALIASES: readonly FeatureId[] = Object.freeze([]);
+const ALIASES_BY_ID: ReadonlyMap<FeatureId, readonly FeatureId[]> = (() => {
+  const aliases = new Map<FeatureId, FeatureId[]>();
+  for (const id of FEATURE_IDS) {
+    const canonical = getCanonicalFeatureId(id);
+    if (canonical === id) continue;
+    const entries = aliases.get(canonical) ?? [];
+    entries.push(id);
+    aliases.set(canonical, entries);
+  }
+  return aliases;
+})();
+
+export function getFeatureAliases(featureId: FeatureId): readonly FeatureId[] {
+  return ALIASES_BY_ID.get(getCanonicalFeatureId(featureId)) ?? NO_FEATURE_ALIASES;
+}
+
 export function getFeatureDefinition(featureId: FeatureId): (typeof FEATURE_CATALOG)[FeatureId] {
-  return FEATURE_CATALOG[featureId];
+  return FEATURE_CATALOG[getCanonicalFeatureId(featureId)];
 }
 
 export function getFeatureDependencies(featureId: FeatureId): readonly FeatureId[] {
-  return FEATURE_CATALOG[featureId].dependencies;
+  return getFeatureDefinition(featureId).dependencies;
 }
 
 export function getFeatureRepresentation(featureId: FeatureId): FeatureRepresentation {
-  return FEATURE_CATALOG[featureId].representation;
+  return getFeatureDefinition(featureId).representation;
 }
 
 export function isFeatureServerRepresented(featureId: FeatureId): boolean {
-  return FEATURE_CATALOG[featureId].representation === 'server';
+  return getFeatureRepresentation(featureId) === 'server';
 }
 
 const REQUIRES_SERVER_SNAPSHOT_MEMO = new Map<FeatureId, boolean>();

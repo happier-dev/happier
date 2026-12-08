@@ -1,7 +1,9 @@
 import { inspectTerminalProvisioningV3Payload, resolveTerminalProvisioningVariantV2, type TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import * as privacyKit from "privacy-kit";
 
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import type { Tx } from '@/storage/inTx';
 
 const PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS = 512;
 
@@ -17,45 +19,47 @@ export type ProvisioningResponsePolicyResult =
             | "provisioning_material_unavailable";
     }>;
 
+/** Parse the public outer provisioning variant without opening its ciphertext. */
+export function inspectProvisioningResponseKind(responseBase64: string): ProvisioningResponseKind | null {
+    if (responseBase64.length === 0 || responseBase64.length > PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS) {
+        return null;
+    }
+    let payload: Uint8Array<ArrayBuffer>;
+    try {
+        payload = privacyKit.decodeBase64(responseBase64);
+    } catch {
+        return null;
+    }
+    if (privacyKit.encodeBase64(payload) !== responseBase64) return null;
+    return inspectTerminalProvisioningV3Payload(payload)?.type ?? null;
+}
+
 /**
- * Server admission for an approver-supplied terminal-v3 response.
+ * Server admission for an approver-supplied terminal or Home QR provisioning response.
  *
- * The protocol owner identifies only the public outer variant. It deliberately makes no MAC or
- * private-key validity claim: the requester, which alone holds the QR binding secret and box key,
- * authenticates and opens the response. The server supplies the authoritative persisted Account
+ * The protocol owner identifies only the public outer variant. The requester authenticates and opens the
+ * response with the private pairing secret. The server supplies the authoritative persisted Account
  * mode/currentness decision and never derives or inspects private Account key material.
  */
-export function evaluateProvisioningResponsePolicy(input: Readonly<{
+export async function evaluateProvisioningResponsePolicy(input: Readonly<{
+    tx: Tx;
+    accountId: string;
     account: Readonly<{
         publicKey: string | null;
         encryptionMode: string | null;
         contentPublicKey: Uint8Array | null;
         contentPublicKeySig: Uint8Array | null;
+        pqRecoveryRotationProofV1: unknown;
     }>;
     responseBase64: string;
     responseKind: ProvisioningResponseKind;
-}>): ProvisioningResponsePolicyResult {
-    if (
-        input.responseBase64.length === 0
-        || input.responseBase64.length > PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS
-    ) {
+    allowRotatedTerminal?: boolean;
+}>): Promise<ProvisioningResponsePolicyResult> {
+    const kind = inspectProvisioningResponseKind(input.responseBase64);
+    if (!kind) {
         return { status: "rejected", reason: "invalid_provisioning_response" };
     }
-
-    let payload: Uint8Array<ArrayBuffer>;
-    try {
-        payload = privacyKit.decodeBase64(input.responseBase64);
-    } catch {
-        return { status: "rejected", reason: "invalid_provisioning_response" };
-    }
-    if (privacyKit.encodeBase64(payload) !== input.responseBase64) {
-        return { status: "rejected", reason: "invalid_provisioning_response" };
-    }
-    const inspected = inspectTerminalProvisioningV3Payload(payload);
-    if (!inspected) {
-        return { status: "rejected", reason: "invalid_provisioning_response" };
-    }
-    if (inspected.type !== input.responseKind) {
+    if (kind !== input.responseKind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };
     }
 
@@ -63,11 +67,15 @@ export function evaluateProvisioningResponsePolicy(input: Readonly<{
     if (currentness.status !== "ready") {
         return { status: "rejected", reason: "provisioning_material_unavailable" };
     }
-    const expected = resolveTerminalProvisioningVariantV2({
-        encryptionMode: currentness.currentness.encryptionMode,
-    });
-    if (expected !== inspected.type) {
+    const encryptionMode = currentness.currentness.encryptionMode;
+    const rotatedBinding = encryptionMode === 'e2ee' && input.account.pqRecoveryRotationProofV1 !== null;
+    const expected = resolveTerminalProvisioningVariantV2({ encryptionMode, rotatedBinding });
+    if (expected !== kind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };
     }
-    return { status: "accepted", kind: inspected.type };
+    if (expected === 'rotatedContent' && (!pqcWriterActivationEnabled || !input.allowRotatedTerminal
+        || (await readCurrentAccountPqBindingInTx(input.tx, input.accountId))?.binding.v !== 2)) {
+        return { status: "rejected", reason: "provisioning_material_unavailable" };
+    }
+    return { status: "accepted", kind };
 }

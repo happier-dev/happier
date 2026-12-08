@@ -27,7 +27,7 @@ function optionalRuntime(params: Readonly<{
 export const LOCAL_EMBEDDINGS_INSTALLABLE_DESCRIPTOR = optionalRuntime({
   key: 'local-embeddings',
   componentId: 'happier-memory-runtime',
-  name: 'Local embeddings',
+  name: 'Local ML runtime',
   description: 'On-device embeddings for local memory search. Install ahead of time to use offline.',
   command: 'happier-memory-runtime',
   iconName: 'cpu',

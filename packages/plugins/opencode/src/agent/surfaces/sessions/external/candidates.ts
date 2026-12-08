@@ -8,7 +8,7 @@ import {
   ExternalSessionContentSearchYield,
   searchExternalSessionContent,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { projectOpenCodeExternalSessionMessage } from './messages.js';
+import { projectOpenCodeExternalSessionMessageForContentSearch } from './messages.js';
 
 import {
   buildOpenCodeAgentRuntimeDescriptorV1,
@@ -146,6 +146,8 @@ function decodeContentCursor(raw: string): OpenCodeContentCursor | null {
   } catch { return null; }
 }
 
+const OPENCODE_CONTENT_SEARCH_MESSAGE_LIMIT = 100;
+
 async function listOpenCodeContentCandidates(params: Parameters<typeof listOpenCodeSessionCandidates>[0]) {
   const query = params.searchTerm ?? '';
   if (!query) throw new Error('OpenCode content search requires a query.');
@@ -176,32 +178,30 @@ async function listOpenCodeContentCandidates(params: Parameters<typeof listOpenC
       try {
         const searched = await searchExternalSessionContent({ query, control, async decode(matchText) {
           const pages: { id: string; snippet?: string }[][] = [];
+          const messagePageLimit = Math.max(params.limit, OPENCODE_CONTENT_SEARCH_MESSAGE_LIMIT);
           let before: string | undefined;
           let partial = false;
           while (true) {
             control.checkWork();
-            const page = await client.sessionMessagesList({ sessionId: candidate.remoteSessionId, limit: params.limit,
+            const page = await client.sessionMessagesList({ sessionId: candidate.remoteSessionId, limit: messagePageLimit,
               ...(before ? { before } : {}), signal: params.signal });
             control.checkWork();
             const records: { id: string; snippet?: string }[] = [];
             for (const message of page.items) {
               control.checkWork();
-              const projected = projectOpenCodeExternalSessionMessage(message, candidate.remoteSessionId);
+              const projected = projectOpenCodeExternalSessionMessageForContentSearch(message, candidate.remoteSessionId);
               partial ||= projected.disposition === 'unsupported';
               for (const item of projected.items) {
-                const content = asRecord(item.raw.content);
-                const data = content?.type === 'acp' ? asRecord(content.data) : null;
-                const text = content?.type === 'text' && typeof content.text === 'string' ? content.text
-                  : data?.type === 'message' && typeof data.message === 'string' ? data.message : '';
-                const snippet = text ? matchText(text) : null;
+                const snippet = item.text ? matchText(item.text) : null;
                 records.push({ id: item.id, ...(snippet === null ? {} : { snippet }) });
               }
             }
-            pages.unshift(records);
+            pages.push(records);
             if (!page.nextCursor) break;
             if (before === page.nextCursor) throw new Error('OpenCode message continuation did not advance.');
             before = page.nextCursor;
           }
+          pages.reverse();
           return { records: pages.flat(), partial };
         } });
         partial ||= searched.partial;

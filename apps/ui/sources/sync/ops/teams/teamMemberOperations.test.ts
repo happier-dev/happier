@@ -194,4 +194,26 @@ describe('teamMemberOperations', () => {
         });
         expect(harness.requestsFor('/v1/teams/get')).toHaveLength(0);
     });
+
+    it.each(['add', 'role', 'reactivate'] as const)(
+        'reports a queued paid seat from %s as waiting for its approval, not as a membership',
+        async (operation) => {
+            const serverId = await addHome();
+            const { scope, address } = await scopeAndAddress(serverId);
+            const queued = { body: { outcome: 'seat_pending', requestId: 'seat-request-1' } };
+            harness.answer(serverId, MEMBER_ADD_PATH, queued);
+            harness.answer(serverId, '/v1/teams/members/role/set', queued);
+            harness.answer(serverId, '/v1/teams/members/reactivate', queued);
+            harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture() });
+            const owner = await operations();
+
+            const outcome = operation === 'add'
+                ? await owner.addTeamMember({ scope, address, accountId: 'account-grace', role: 'member', historyAccess: 'from_membership' })
+                : operation === 'role'
+                    ? await owner.setTeamMemberRole({ scope, address, membershipId: 'membership-1', role: 'member' })
+                    : await owner.reactivateTeamMember({ scope, address, membershipId: 'membership-1' });
+
+            expect(outcome).toEqual({ kind: 'seatPending', requestId: 'seat-request-1' });
+        },
+    );
 });

@@ -11,24 +11,29 @@ const architecture = defineProtocolUnion([defineProtocolLiteral('aarch64'), defi
 const vmType = defineProtocolUnion([defineProtocolLiteral('vz'), defineProtocolLiteral('qemu')]);
 const positiveInteger = defineProtocolNumber({ integer: true, minimum: 1 });
 const image = defineProtocolString({ minLength: 1 });
-const mounts = defineProtocolArray(defineProtocolObject({
+const preparedBase = defineProtocolObject({ operationId: defineProtocolString({ minLength: 1 }) }, closed);
+const mount = defineProtocolObject({
   location: absolutePath, mountPoint: absolutePath, writable: defineProtocolUnion([
     defineProtocolLiteral(true), defineProtocolLiteral(false),
   ]),
-}, closed));
+}, closed);
+const mounts = defineProtocolArray(mount);
+export const LimaGuestMountsSchema = defineProtocolArray(mount, { maxItems: 0 });
 
 export const LimaLaunchSchema = defineProtocolObject({
-  instance: name, store: absolutePath, image, arch: architecture, vmType,
+  store: absolutePath, image, arch: architecture, vmType,
   cpus: positiveInteger, memoryGiB: positiveInteger, diskGiB: positiveInteger,
-  mounts,
+  mounts: LimaGuestMountsSchema,
+  preparedBase: preparedBase.optional(),
 }, closed);
 
 // Draft fields keep the executable launch paths so retained recipes use the
 // same editor and native qualification. Completeness still belongs to launch.
 export const LimaOptionsInputSchema = defineProtocolObject({
-  instance: name.optional(), store: absolutePath.optional(), image: image.optional(),
+  store: absolutePath.optional(), image: image.optional(),
   arch: architecture.optional(), vmType: vmType.optional(), cpus: positiveInteger.optional(),
-  memoryGiB: positiveInteger.optional(), diskGiB: positiveInteger.optional(), mounts: mounts.optional(),
+  memoryGiB: positiveInteger.optional(), diskGiB: positiveInteger.optional(), mounts: LimaGuestMountsSchema.optional(),
+  preparedBase: preparedBase.optional(),
 }, closed);
 
 export const LimaResourceSchema = defineProtocolObject({

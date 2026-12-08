@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
+import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
 import { getActiveAccountSettingsSnapshot, resolveActiveAccountConfiguredExternalSessionSourceRevision } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
@@ -88,6 +89,7 @@ type PendingProviderRequest = Readonly<{
 type FollowState = {
   readonly key: string;
   readonly followId: string;
+  readonly acquisition: AbortController;
   binding: BindingState;
   rebinding: boolean;
   closed: boolean;
@@ -345,6 +347,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
       await state.subscription?.dispose();
     })();
     state.closePromise = attempt;
+    if (!state.subscription) state.acquisition.abort();
     try {
       await attempt;
       follows.delete(state.key);
@@ -650,6 +653,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
     const state: FollowState = {
       key,
       followId: operation.followId,
+      acquisition: new AbortController(),
       binding,
       rebinding: false,
       closed: false,
@@ -819,6 +823,11 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
       detachWaiter(state)?.resolve(result);
       await acknowledged;
     };
+    // After open returns provider progress, a new control request polls this
+    // Follow. Closing it must also abort any admission work still in flight.
+    const acquisitionSignal = signal
+      ? AbortSignal.any([state.acquisition.signal, signal])
+      : state.acquisition.signal;
     void (async () => {
       try {
         const execute = async (currentBinding: BindingState) => operation.target.kind === 'externalSession'
@@ -838,7 +847,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
                 ...(operation.admissionDeadlineAtMs === undefined
                   ? {}
                   : { admissionDeadlineAtMs: operation.admissionDeadlineAtMs }),
-                ...(signal ? { signal } : {}),
+                signal: acquisitionSignal,
               },
               listener,
             })
@@ -859,7 +868,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
                 ...(operation.admissionDeadlineAtMs === undefined
                   ? {}
                   : { admissionDeadlineAtMs: operation.admissionDeadlineAtMs }),
-                ...(signal ? { signal } : {}),
+                signal: acquisitionSignal,
               },
               listener,
             });
@@ -868,7 +877,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
           result.status === 'unavailable'
           && result.code === 'plugin_generation_retired'
           && !acquisitionDeliveredEvent
-          && await binding.port.waitForRebind(signal)
+          && await binding.port.waitForRebind(acquisitionSignal)
         ) {
           state.rebinding = true;
           try {
@@ -877,7 +886,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
               runner,
               retainedAgent,
               operation.witness,
-              signal,
+              acquisitionSignal,
             );
             state.binding = replacement;
             result = await execute(replacement);
@@ -902,7 +911,9 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
                 status: 'following',
                 startingCursor: result.startingCursor,
               }
-            : result,
+            : { status: result.status, code: result.code,
+                ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+              },
         }) as FollowOpenResult;
         const waiter = detachWaiter(state);
         if (waiter) waiter.resolve(openResult);
@@ -940,13 +951,13 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
     }) {
       switch (operation.kind) {
         case 'external_session.follow.open':
-          return await openFollow(
+          return await withExternalSessionFollowRequestId(operation.requestId, () => openFollow(
             sessionId,
             runner,
             retainedAgent,
             operation,
             signal,
-          );
+          ));
         case 'external_session.follow.next': {
           const state = resolveFollow(
             sessionId,

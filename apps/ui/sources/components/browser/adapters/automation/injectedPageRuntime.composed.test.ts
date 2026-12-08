@@ -5,6 +5,7 @@ import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actio
 import { buildInjectedBrowserDiagnosticsScript, buildInjectedBrowserDiagnosticsEvalCommandScript,
     buildInjectedBrowserDiagnosticsGetPropertiesCommandScript, parseInjectedBrowserDiagnosticsMessage } from '../diagnostics/injectedPage';
 import { createInjectedPageAutomationOwner } from './injectedPageRuntime';
+import type { BrowserAutomationJavaScriptDialogResponseV1 } from '@happier-dev/protocol/browser/automation/v1';
 
 const identity = { browserSessionId: 'browser', viewId: 'view', navigationGeneration: 0,
     collectorId: 'collector', nonce: 'nonce', capabilityVersion: '1.0.0' } as const;
@@ -31,12 +32,13 @@ function mountCollector() {
     return {
         service,
         messages,
-        run(actionKind: 'queryElements' | 'setValue' | 'type' | 'waitFor' | 'upload', payload: Record<string, unknown>, timeoutMs = 10_000) {
+        run(actionKind: 'queryElements' | 'setValue' | 'type' | 'waitFor' | 'upload', payload: Record<string, unknown>, timeoutMs = 10_000,
+            dialogResponse?: BrowserAutomationJavaScriptDialogResponseV1) {
             seq += 1;
             return execute({ actionId: `browser.automation.${actionKind}`, input: { v: 1,
                 browserSessionId: identity.browserSessionId, viewId: identity.viewId, navigationGeneration: identity.navigationGeneration,
                 automationRequestId: `request_${seq}`, requestedBy: 'agent', requesterRef: { kind: 'session', id: 'session' },
-                actionKind, timeoutMs, payload }, context: { surface: 'agent', authority: 'account_automation' } });
+                actionKind, timeoutMs, payload, ...(dialogResponse ? { dialogResponse } : {}) }, context: { surface: 'agent', authority: 'account_automation' } });
         },
     };
 }
@@ -50,12 +52,81 @@ beforeEach(() => {
 afterEach(() => { runtimeWindow.__happierBrowserRuntime?.teardown(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('mounted browser Action to installed collector', () => {
+    it('keeps eval pending beyond former deadlines until a nonce-bound cancel and ignores late completion', async () => {
+        const host = mountCollector();
+        let complete!: (value: unknown) => void;
+        vi.stubGlobal('__longEval', new Promise(resolve => { complete = resolve; }));
+        const request = { v: 1 as const, evalRequestId: 'long_eval', viewId: identity.viewId, navigationGeneration: 0,
+            tier: 'injectedPage' as const, expression: '__longEval' + ' '.repeat(5_000),
+            objectGroupId: 'group', diagnosticsInteractionEnabled: true as const };
+        const send = (command: typeof request & { action?: 'cancel' }) => new Function(
+            buildInjectedBrowserDiagnosticsEvalCommandScript({ ...identity, version: '1.0.0', request: command }))();
+        send(request);
+        await vi.advanceTimersByTimeAsync(60_001);
+        const results = () => host.messages.map(raw => parseInjectedBrowserDiagnosticsMessage(raw, identity))
+            .filter(message => message.ok && 'evalResult' in message && message.evalResult?.evalRequestId === request.evalRequestId);
+        expect(results()).toHaveLength(0);
+        send({ ...request, action: 'cancel' });
+        expect(results()).toMatchObject([{ evalResult: { status: 'cancelled' } }]);
+        complete({ late: true });
+        await Promise.resolve();
+        expect(results()).toHaveLength(1);
+    });
+
+    it.each([
+        { response: { kind: 'alert', message: 'Continue?', accept: true }, expected: undefined },
+        { response: { kind: 'confirm', message: 'Continue?', accept: true }, expected: true },
+        { response: { kind: 'confirm', message: 'Continue?', accept: false }, expected: false },
+        { response: { kind: 'prompt', message: 'Continue?', accept: true, promptText: 'Approved answer' }, expected: 'Approved answer' },
+        { response: { kind: 'prompt', message: 'Continue?', accept: true }, expected: 'Page default' },
+        { response: { kind: 'prompt', message: 'Continue?', accept: false }, expected: null },
+    ] satisfies ReadonlyArray<{ response: BrowserAutomationJavaScriptDialogResponseV1; expected: unknown }>)('answers the approved $response.kind dialog through the Action and collector', async ({ response, expected }) => {
+        const host = mountCollector();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        const original = window[response.kind];
+        let answer: unknown = 'not called';
+        field.addEventListener('input', () => {
+            answer = response.kind === 'prompt' ? window.prompt(response.message, 'Page default')
+                : response.kind === 'confirm' ? window.confirm(response.message) : window.alert(response.message);
+        });
+        expect(await host.run('setValue', { selector: '#field', value: 'after' }, 10_000, response))
+            .toMatchObject({ status: 'succeeded', resultSummary: { javascriptDialogs: {
+                count: 1, kinds: [response.kind], handling: response.accept ? 'accepted' : 'dismissed',
+            } } });
+        expect(answer).toBe(expected);
+        expect(window[response.kind]).toBe(original);
+    });
+
+    it('answers one exact matching question, dismisses others and never retains the answer for a later Action', async () => {
+        const host = mountCollector();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        const answers: unknown[] = [];
+        field.addEventListener('input', () => {
+            answers.push(window.prompt('Other question', 'Private default'));
+            answers.push(window.confirm('Continue?'));
+            answers.push(window.prompt('Continue?', 'Private default'));
+            answers.push(window.prompt('Continue?', 'Private default'));
+        });
+        expect(await host.run('setValue', { selector: '#field', value: 'after' }, 10_000,
+            { kind: 'prompt', message: 'Continue?', accept: true, promptText: 'Approved answer' }))
+            .toMatchObject({ status: 'succeeded', resultSummary: { javascriptDialogs: {
+                count: 4, kinds: ['prompt', 'confirm'], handling: 'mixed',
+            } } });
+        expect(answers).toEqual([null, false, 'Approved answer', null]);
+        expect(host.messages.join(' ')).not.toContain('Approved answer');
+        expect(host.messages.join(' ')).not.toContain('Private default');
+        expect(await host.run('setValue', { selector: '#field', value: 'again',
+            dialogResponse: { kind: 'prompt', message: 'Continue?', accept: true, promptText: 'Forged answer' } }))
+            .toMatchObject({ status: 'succeeded', resultSummary: { javascriptDialogs: { count: 4, handling: 'dismissed' } } });
+        expect(answers.slice(4)).toEqual([null, false, null, null]);
+    });
+
     it('returns full eval values and expands every retained property through the diagnostics reader', () => {
         const host = mountCollector();
         const longValue = 'x'.repeat(70_000);
         vi.stubGlobal('__fx80Value', longValue);
         const request = { v: 1 as const, evalRequestId: 'eval', viewId: identity.viewId, navigationGeneration: 0,
-            tier: 'injectedPage' as const, expression: '__fx80Value', timeoutMs: 2_000,
+            tier: 'injectedPage' as const, expression: '__fx80Value',
             objectGroupId: 'group', diagnosticsInteractionEnabled: true as const };
         new Function(buildInjectedBrowserDiagnosticsEvalCommandScript({ ...identity, version: '1.0.0', request }))();
         const scalar = parseInjectedBrowserDiagnosticsMessage(host.messages.at(-1)!, identity);
@@ -65,7 +136,7 @@ describe('mounted browser Action to installed collector', () => {
         vi.stubGlobal('__fx80Value', Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`property_${i}`, longValue])));
         new Function(buildInjectedBrowserDiagnosticsEvalCommandScript({ ...identity, version: '1.0.0', request }))();
         const object = parseInjectedBrowserDiagnosticsMessage(host.messages.at(-1)!, identity);
-        expect(object).toMatchObject({ ok: true, evalResult: { result: { previewTruncated: true } } });
+        expect(object).toMatchObject({ ok: true, evalResult: { result: { previewTruncated: false } } });
         if (!object.ok || !('evalResult' in object) || !object.evalResult?.result?.objectId) throw new Error('Expected object reference');
         new Function(buildInjectedBrowserDiagnosticsGetPropertiesCommandScript({ ...identity, version: '1.0.0', request: {
             v: 1, propertyRequestId: 'properties', viewId: identity.viewId, navigationGeneration: 0, tier: 'injectedPage',

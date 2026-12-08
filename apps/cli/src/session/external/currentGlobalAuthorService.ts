@@ -1,8 +1,10 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTakeoverTargetDirectoryV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { configuredExternalSessionSettingsRevision, subscribeConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -12,6 +14,9 @@ import {
   readAgentRoutingIdForContributionIdentity,
 } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { StoredCredentials } from '@/persistence';
+import type { ExternalSessionMaterializeAccountAdmission } from '@/session/actions/externalSessions/materializeAction';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { captureExternalSessionOperationAccountAdmission } from '@/session/actions/externalSessions/operationRecordStore';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import {
@@ -31,7 +36,7 @@ import {
 import {
   createContextualExternalSessionTakeoverAdapter,
   type ContextualExternalSessionTakeoverAdapter,
-  type ContextualExternalSessionTakeoverDependencies,
+  type ContextualExternalSessionTakeoverSourceOps,
 } from './contextualTakeoverAdmission';
 import {
   createExternalSessionsUnavailableCapabilities,
@@ -64,6 +69,7 @@ export type CurrentGlobalExternalSessionsAuthorServiceParams = Readonly<{
   activeServerDir?: string;
   activeServerId?: string;
   readCredentials(): Promise<StoredCredentials | null>;
+  readConfiguredSettings?(signal: AbortSignal): Promise<ConfiguredExternalSessionSettings>;
   resolveMachineId(): string | null;
   resolveAgentRuntime(agentId: string): CurrentAgentRuntime | null;
   onSourceRefusalsChanged?(
@@ -78,13 +84,7 @@ export type CurrentGlobalExternalSessionsAuthorServiceParams = Readonly<{
  * while a configured-source owner exists; the durable replay/conflict preflight
  * that precedes it does not depend on any of it.
  */
-export type CurrentGlobalExternalSessionsTakeoverSourceOps = Pick<
-  ContextualExternalSessionTakeoverDependencies,
-  | 'resolveCurrentSource'
-  | 'ensureLink'
-  | 'resolveAgentRoutingId'
-  | 'deriveTakeoverStartRequest'
->;
+export type CurrentGlobalExternalSessionsTakeoverSourceOps = ContextualExternalSessionTakeoverSourceOps;
 
 export type PersistedTakeoverSourceAdmission = Readonly<{
   source: ExternalSessionsSource;
@@ -100,6 +100,7 @@ export type CurrentGlobalExternalSessionsAuthorService =
       machineId: string;
       remoteSessionId: string;
       source: ExternalSessionsSource;
+      accountAdmission?: ExternalSessionMaterializeAccountAdmission;
     }>): Promise<PersistedTakeoverSourceAdmission | null>;
     bindCallerAuthorService(input: Readonly<{
       pluginId: string;
@@ -122,24 +123,9 @@ export function createCurrentGlobalExternalSessionsTakeoverAdapter(params: Reado
   pluginId: string;
   startDurableTakeover: ExternalSessionPluginTakeoverStart;
   resolveSourceOps(): CurrentGlobalExternalSessionsTakeoverSourceOps | null;
+  activateConfiguredSources?(agentId: string): Promise<void>;
 }>): ContextualExternalSessionTakeoverAdapter {
-  const requireSourceOps = (): CurrentGlobalExternalSessionsTakeoverSourceOps => {
-    const ops = params.resolveSourceOps();
-    if (!ops) throw failure('plugin_external_sources_unavailable');
-    return ops;
-  };
-  return createContextualExternalSessionTakeoverAdapter({
-    activeServerDir: params.activeServerDir,
-    pluginId: params.pluginId,
-    resolveCurrentSource: async (ref, options) =>
-      await requireSourceOps().resolveCurrentSource(ref, options),
-    ensureLink: async (input) => await requireSourceOps().ensureLink(input),
-    resolveAgentRoutingId: async (agent) =>
-      await requireSourceOps().resolveAgentRoutingId(agent),
-    deriveTakeoverStartRequest: async (input) =>
-      await requireSourceOps().deriveTakeoverStartRequest(input),
-    startDurableTakeover: params.startDurableTakeover,
-  });
+  return createContextualExternalSessionTakeoverAdapter(params);
 }
 
 export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonly<{
@@ -164,6 +150,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
         pluginId: params.pluginId,
         startDurableTakeover: params.takeoverStart,
         resolveSourceOps: () => params.resolveCurrent()?.takeoverSourceOps ?? null,
+        activateConfiguredSources: params.activateConfiguredSources,
       })
     : undefined;
   let boundOwner: CurrentGlobalExternalSessionsAuthorService | null = null;
@@ -213,7 +200,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
       throw failure('plugin_service_unavailable');
     }
     if (access.status === 'unavailable') {
-      throw failure('plugin_services_current_global_unavailable');
+      throw failure(access.code ?? 'plugin_services_current_global_unavailable');
     }
     if (!access.scopes.some((scope) => scope.access.includes(requiredAccess))) {
       throw failure('plugin_session_scope_unavailable');
@@ -226,83 +213,59 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     assertCallerCurrent(operationSignal);
     assertCurrentPublicAccess(requiredAccess);
   };
-  const resolveCurrentForInvocation = async (
-    agentId: string | undefined,
-    operationSignal: AbortSignal | undefined,
-    requiredAccess: 'read' | 'control',
-  ): Promise<HostExternalSessionsAuthorService | null> => {
-    assertCurrentPublicInvocation(operationSignal, requiredAccess);
-    await params.activateConfiguredSources(agentId);
-    assertCurrentPublicInvocation(operationSignal, requiredAccess);
-    return readCurrent();
-  };
   const unavailable = (code: string) => Object.freeze({
     status: 'unavailable' as const,
     code,
   });
-  const invoke = async <T>(input: Readonly<{
-    agentId?: string;
+  type PublicInvocation = Readonly<{
     operationSignal?: AbortSignal;
     /** Ratified Session scope level this public operation requires. */
     requiredAccess: 'read' | 'control';
-    /**
-     * Takeover alone survives an absent configured-source owner, because its
-     * durable replay/conflict admission precedes every source read. Every other
-     * operation still fails closed with `plugin_external_sources_unavailable`.
-     */
-    withoutCurrentSourceOwner?(signal: AbortSignal): Promise<T>;
-    operation(
-      service: HostExternalSessionsAuthorService,
-      signal: AbortSignal,
-    ): Promise<T>;
-  }>): Promise<T> => {
+  }>;
+  const invoke = async <T>(
+    input: PublicInvocation,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
     const invocationSignal = AbortSignal.any([
       params.signal,
       ...(input.operationSignal ? [input.operationSignal] : []),
     ]);
-    try {
-      assertCurrentPublicInvocation(input.operationSignal, input.requiredAccess);
-      return await new Promise<T>((resolve, reject) => {
-        const onAbort = () => {
-          const code = readCallerFailureCode(input.operationSignal);
-          reject(failure(code ?? 'plugin_operation_aborted'));
-        };
-        if (invocationSignal.aborted) {
-          onAbort();
-          return;
-        }
-        invocationSignal.addEventListener('abort', onAbort, { once: true });
-        void (async () => {
-          const service = await resolveCurrentForInvocation(
-            input.agentId,
-            input.operationSignal,
-            input.requiredAccess,
-          );
-          if (!service && !input.withoutCurrentSourceOwner) {
-            throw failure('plugin_external_sources_unavailable');
-          }
-          const result = service
-            ? await input.operation(service, invocationSignal)
-            : await input.withoutCurrentSourceOwner!(invocationSignal);
-          assertCurrentPublicInvocation(
-            input.operationSignal,
-            input.requiredAccess,
-          );
-          return result;
-        })().then(resolve, reject).finally(() => {
-          invocationSignal.removeEventListener('abort', onAbort);
-        });
+    assertCurrentPublicInvocation(input.operationSignal, input.requiredAccess);
+    return await new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        const code = readCallerFailureCode(input.operationSignal);
+        reject(failure(code ?? 'plugin_operation_aborted'));
+      };
+      if (invocationSignal.aborted) {
+        onAbort();
+        return;
+      }
+      invocationSignal.addEventListener('abort', onAbort, { once: true });
+      void (async () => {
+        return await operation(invocationSignal);
+      })().then(resolve, reject).finally(() => {
+        invocationSignal.removeEventListener('abort', onAbort);
       });
-    } catch (error) {
+    }).catch((error: unknown) => {
       assertCallerCurrent(input.operationSignal);
       throw error;
-    }
+    });
   };
+  const invokeWithConfiguredSources = async <T>(input: PublicInvocation & Readonly<{
+    agentId?: string;
+    operation(service: HostExternalSessionsAuthorService, signal: AbortSignal): Promise<T>;
+  }>): Promise<T> => await invoke(input, async (signal) => {
+    await params.activateConfiguredSources(input.agentId);
+    assertCallerCurrent(input.operationSignal);
+    const service = readCurrent();
+    if (!service) throw failure('plugin_external_sources_unavailable');
+    return await input.operation(service, signal);
+  });
   return Object.freeze<HostExternalSessionsAuthorService>({
     async capabilities(options) {
       try {
         const parsedOptions = readAuthorCancellationOptions(options);
-        return await invoke({
+        return await invokeWithConfiguredSources({
           requiredAccess: 'read',
           ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
           operation: async (service, signal) => await service.capabilities({ signal }),
@@ -327,7 +290,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async list(query, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
+      return await invokeWithConfiguredSources({
         ...(query?.agentId ? { agentId: query.agentId } : {}),
         requiredAccess: 'read',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
@@ -342,7 +305,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async attach(ref, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
+      return await invokeWithConfiguredSources({
         agentId: ref.agentId,
         requiredAccess: 'control',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
@@ -351,7 +314,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async readTranscript(ref, query, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
+      return await invokeWithConfiguredSources({
         agentId: ref.agentId,
         requiredAccess: 'read',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
@@ -364,7 +327,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async followTranscript(ref, options, listener) {
       try {
-        return await invoke({
+        const result = await invokeWithConfiguredSources({
           agentId: ref.agentId,
           requiredAccess: 'read',
           ...(options.signal ? { operationSignal: options.signal } : {}),
@@ -374,6 +337,21 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
             listener,
           ),
         });
+        if (result.status === 'following') {
+          try {
+            assertCurrentPublicInvocation(options.signal, 'read');
+          } catch (error) {
+            try {
+              await result.subscription.dispose();
+            } catch (cleanupError) {
+              throw isPluginError(error)
+                ? failure(error.code, cleanupError)
+                : cleanupError;
+            }
+            throw error;
+          }
+        }
+        return result;
       } catch (error) {
         if (
           isPluginError(error)
@@ -394,29 +372,23 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async takeover(ref, request, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
-        agentId: ref.agentId,
+      const invocation: PublicInvocation = {
         requiredAccess: 'control',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
-        // Same adapter instance the bound owner uses, so there is exactly one
-        // durable admission owner whether or not a source owner is current.
-        ...(contextualTakeover
-          ? {
-              withoutCurrentSourceOwner: async (signal) =>
-                await contextualTakeover.takeover(
-                  ref as Parameters<
-                    ContextualExternalSessionTakeoverAdapter['takeover']
-                  >[0],
-                  request as Parameters<
-                    ContextualExternalSessionTakeoverAdapter['takeover']
-                  >[1],
-                  Object.freeze({
-                    signal,
-                    isCurrent: () => readCallerFailureCode() === null,
-                  }),
-                ),
-            }
-          : {}),
+      };
+      if (contextualTakeover) {
+        return await invoke(invocation, async (signal) => await contextualTakeover.takeover(
+          ref as Parameters<ContextualExternalSessionTakeoverAdapter['takeover']>[0],
+          request,
+          Object.freeze({
+            signal,
+            isCurrent: () => readCallerFailureCode() === null,
+          }),
+        ));
+      }
+      return await invokeWithConfiguredSources({
+        ...invocation,
+        agentId: ref.agentId,
         operation: async (service, signal) => await service.takeover(
           ref,
           request,
@@ -512,8 +484,9 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     ref: Readonly<{ agentId: string; remoteSessionId: string }>;
     source: ExternalSessionsSource;
     signal?: AbortSignal;
+    accountAdmission?: ExternalSessionMaterializeAccountAdmission;
   }>): Promise<Readonly<{ sessionId: string }>> => {
-    const credentials = await requireCredentials(params);
+    const credentials = input.accountAdmission?.credentials ?? await requireCredentials(params);
     const machineId = requireMachineId(params);
     const agentId = ExternalSessionsAgentIdSchema.parse(input.ref.agentId);
     const linked = await ensureExternalSessionLink({
@@ -553,6 +526,13 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     indexAgentRoutingIdsByContributionIdentity(params.agents);
   const takeoverSourceOps: CurrentGlobalExternalSessionsTakeoverSourceOps =
     Object.freeze({
+      captureAccount: async () => {
+        const credentials = await requireCredentials(params);
+        const admission = params.activeServerDir
+          ? await captureExternalSessionOperationAccountAdmission(params.activeServerDir, credentials)
+          : { credentials };
+        return admission;
+      },
       resolveAgentRoutingId: async (agent) =>
         readAgentRoutingIdForContributionIdentity(
           agentRoutingIdsByContributionIdentity,
@@ -563,13 +543,17 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
       if (!current) throw failure('plugin_external_sources_unavailable');
       return await current.resolveAuthorSource(
         ref,
-        options?.signal ? { signal: options.signal } : undefined,
+        {
+          ...(options?.signal ? { signal: options.signal } : {}),
+          ...(options?.accountAdmission ? { accountScopeKey: resolveAccountSettingsScopeKey(options.accountAdmission.credentials) } : {}),
+        },
       );
     },
-    ensureLink: async ({ ref, source, signal }) => await ensureLink({
+    ensureLink: async ({ ref, source, signal, accountAdmission }) => await ensureLink({
       ref,
       source,
       ...(signal ? { signal } : {}),
+      ...(accountAdmission ? { accountAdmission } : {}),
     }),
     deriveTakeoverStartRequest: async ({
       ref,
@@ -578,8 +562,9 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
       targetStorageMode,
       durableIdempotencyKey,
       signal,
+      accountAdmission,
     }) => {
-      const credentials = await requireCredentials(params);
+      const credentials = accountAdmission?.credentials ?? await requireCredentials(params);
       const machineId = requireMachineId(params);
       const loaded = await loadLinkedExternalSession({
         credentials,
@@ -599,7 +584,15 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
           resolveCurrentExternalSessionSourceKeyOwner,
       });
       if (!loaded.ok) {
-        throw failure('plugin_external_takeover_link_unavailable');
+        const code = 'plugin_external_takeover_link_unavailable';
+        throw new PluginError({
+          code,
+          message: code,
+          failureCause: projectActionFailureCauseV1(
+            failure(loaded.error),
+            'external_sessions.takeover.load_link',
+          ),
+        });
       }
       const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(
         loaded.session.metadata,
@@ -614,44 +607,68 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
         throw failure('plugin_external_takeover_target_directory_unavailable');
       }
       return Object.freeze({
-        v: 1 as const,
-        idempotencyKey: durableIdempotencyKey,
-        sessionId,
-        source: Object.freeze({
-          machineId: loaded.session.machineId,
-          remoteSessionId: loaded.session.remoteSessionId,
-          qualifiedIdentity: linked.qualifiedIdentity,
-          linkGeneration: loaded.session.linkGeneration,
+        sourceAdmission: {
+          credentials,
+          linked: loaded.session,
+          ...(accountAdmission?.accountScope ? { accountScope: accountAdmission.accountScope } : {}),
+        },
+        request: Object.freeze({
+          v: 1 as const,
+          idempotencyKey: durableIdempotencyKey,
+          sessionId,
+          source: Object.freeze({
+            machineId: loaded.session.machineId,
+            remoteSessionId: loaded.session.remoteSessionId,
+            qualifiedIdentity: linked.qualifiedIdentity,
+            linkGeneration: loaded.session.linkGeneration,
+          }),
+          plan: 'takeover' as const,
+          targetStorageMode,
+          targetDirectory: targetDirectory.data,
+          targetRuntimeMode: 'terminal' as const,
         }),
-        plan: 'takeover' as const,
-        targetStorageMode,
-        targetDirectory: targetDirectory.data,
-        targetRuntimeMode: 'terminal' as const,
       });
     },
   });
 
   const readsConnectedProfiles =
     configuredExternalSessionSourcesUseConnectedProfiles(params.agents);
+  const declarations = params.agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []);
+  const readConfiguredSettings = params.readConfiguredSettings;
+  const initialSettings = readConfiguredSettings ? await readConfiguredSettings(new AbortController().signal) : new Map();
+  let pluginSettingsRevision = configuredExternalSessionSettingsRevision(initialSettings);
+  const readAccountRevision = () => JSON.stringify([
+    resolveActiveAccountConfiguredExternalSessionSourceRevision(
+      getActiveAccountSettingsSnapshot(), declarations, params.activeServerId ?? null, true,
+    ),
+    pluginSettingsRevision,
+  ]);
   lifecycle = await createLiveConfiguredPluginExternalSessionsAdapter({
     agents: params.agents,
     resolveCatalogEntry: params.resolveCatalogEntry,
     ...(params.activeServerDir ? { activeServerDir: params.activeServerDir } : {}),
-    readAccount: async () => readsConnectedProfiles
-      ? await fetchAccountProfile({ token: (await requireCredentials(params)).token })
-      : Object.freeze({ connectedServicesV2: [] }),
-    readAgentSettings: () => getActiveAccountSettingsSnapshot()?.settings,
+    readAccount: async () => {
+      if (!readsConnectedProfiles) return Object.freeze({ connectedServicesV2: [] });
+      const credentials = await requireCredentials(params);
+      const { connectedServicesV2 } = await fetchAccountProfile({ token: credentials.token });
+      return Object.freeze({ connectedServicesV2, accountScopeKey: resolveAccountSettingsScopeKey(credentials) });
+    },
+    readConfiguredSettings,
     ...(params.activeServerId ? { activeServerId: params.activeServerId } : {}),
-    readAccountRevision: () => resolveActiveAccountConfiguredExternalSessionSourceRevision(
-      getActiveAccountSettingsSnapshot(),
-      params.agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []),
-      params.activeServerId ?? null,
-    ),
-    subscribeAccountRevision: (listener) => subscribeActiveAccountConfiguredExternalSessionSourceRevision(
-      listener,
-      params.agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []),
-      params.activeServerId ?? null,
-    ),
+    readAccountRevision,
+    readAccountScopeKey: () => getActiveAccountSettingsSnapshot()?.scopeKey,
+    subscribeAccountRevision(listener) {
+      const unsubscribeLegacy = subscribeActiveAccountConfiguredExternalSessionSourceRevision(
+        () => listener(readAccountRevision()), declarations, params.activeServerId ?? null, true,
+      );
+      const pluginSettings = readConfiguredSettings && subscribeConfiguredExternalSessionSettings({
+        readAgents: () => params.agents,
+        readSettings: readConfiguredSettings,
+        onChange(revision) { pluginSettingsRevision = revision; listener(readAccountRevision()); },
+      });
+      pluginSettings?.observe(initialSettings);
+      return () => { unsubscribeLegacy(); pluginSettings && pluginSettings.dispose(); };
+    },
     isCurrent: params.isCurrent,
     resolveAgentOccurrence: (agentId) => {
       const runtime = params.resolveAgentRuntime(agentId);
@@ -690,12 +707,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
               occurrenceId: runtime.occurrenceId,
               sessionId: linked.sessionId,
               machineId: requireMachineId(params),
-              readAccountRevision: () =>
-                resolveActiveAccountConfiguredExternalSessionSourceRevision(
-                  getActiveAccountSettingsSnapshot(),
-                  agent.richDefinition?.definition.surfaces?.externalSession.sources,
-                  params.activeServerId ?? null,
-                ),
+              readAccountRevision,
               occurrenceRetirementSignal: runtime.retirementSignal,
               isOccurrenceCurrent: () => params.isCurrent() && runtime.isCurrent(),
               agentContribution: agent,
@@ -708,7 +720,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
             });
             if (result.status === 'unavailable') {
               await port.retire();
-              return result;
+              return Object.freeze({ status: result.status, code: result.code });
             }
             let cleanup: Promise<void> | null = null;
             return Object.freeze({
@@ -773,7 +785,10 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     ) {
       const machineId = params.resolveMachineId()?.trim() ?? '';
       if (!machineId || input.machineId !== machineId) return null;
-      return await owner.admitPersistedTakeoverSource(input);
+      return await owner.admitPersistedTakeoverSource({
+        ...input,
+        ...(input.accountAdmission ? { accountScopeKey: resolveAccountSettingsScopeKey(input.accountAdmission.credentials) } : {}),
+      });
     },
     bindCallerAuthorService({ contextualTakeover }) {
       return owner.bindAuthorService(

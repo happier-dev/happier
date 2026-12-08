@@ -1,5 +1,6 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { DaemonWorkspaceFileSearchRequestSchema, DaemonWorkspaceFileSearchResponseSchema } from '../../machines/workspaceFiles.js';
 import { DaemonWorkspaceFileReplacePreviewRequestSchema, DaemonWorkspaceFileReplacePreviewResponseSchema, DaemonWorkspaceFileReplaceApplyRequestSchema, DaemonWorkspaceFileReplaceApplyResponseSchema, WorkspaceFileReplaceOperationSchema, WorkspaceFileRestoreOperationSchema } from '../../machines/workspaceFiles.js';
 import { ActionOperationGetV1RequestSchema } from '../operations/v1.js';
@@ -27,7 +28,8 @@ export const WorkspaceFilesSearchActionInputSchema = lazyZodSchema(() => (<T ext
   machineId: z.string().check(z.trim(), z.minLength(1)),
 })));
 
-export const WORKSPACE_FILE_ACTION_SPECS = Object.freeze([
+function createWorkspaceFileActionSpecs() {
+  return Object.freeze([
   {
     id: 'workspace.files.search', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Search text in workspace files',
@@ -46,14 +48,14 @@ export const WORKSPACE_FILE_ACTION_SPECS = Object.freeze([
       { path: 'includeHidden', title: 'Include hidden files', widget: 'boolean' },
     ] },
     inputSchema: WorkspaceFilesSearchActionInputSchema,
-    contextualDefaults: { machineId: 'current_session_machine', rootPath: 'current_session_root' },
+    contextualDefaults: { rootPath: 'current_session_root' },
     outputSchema: DaemonWorkspaceFileSearchResponseSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'workspace.files.replace.preview', executionPlacement: 'machine', approval: { result: 'required' },
     title: 'Preview replacement in workspace files',
     description: 'Review matching text and raw file hashes before applying a single-line replacement. Continue with the returned cursor when hasMore is true. Machine and root default to the calling session; supply both for another Machine or outside a session.',
-    contextualDefaults: { machineId: 'current_session_machine', rootPath: 'current_session_root' },
+    contextualDefaults: { rootPath: 'current_session_root' },
     sideEffectClass: 'read', safety: 'safe', placements: [],
     bindings: { mcpToolName: 'workspace_files_replace_preview', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
@@ -71,7 +73,7 @@ export const WORKSPACE_FILE_ACTION_SPECS = Object.freeze([
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
     title: 'Replace text in workspace files',
     description: 'Apply a reviewed replacement or restore its inverse edits only when the raw file hashes still match. Machine and root default to the calling session; supply both for another Machine or outside a session.',
-    contextualDefaults: { machineId: 'current_session_machine', rootPath: 'current_session_root' },
+    contextualDefaults: { rootPath: 'current_session_root' },
     sideEffectClass: 'danger', safety: 'danger', placements: [],
     bindings: { mcpToolName: 'workspace_files_replace', sdkMethod: 'workspace.files.replace.apply', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
@@ -84,4 +86,7 @@ export const WORKSPACE_FILE_ACTION_SPECS = Object.freeze([
     ] },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const WORKSPACE_FILE_ACTION_SPECS: ReturnType<typeof createWorkspaceFileActionSpecs> = lazyActionSpecArray(createWorkspaceFileActionSpecs);
 

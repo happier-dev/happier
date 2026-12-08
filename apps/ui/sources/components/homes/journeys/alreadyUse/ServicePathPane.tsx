@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { AccountServiceMark } from '@/components/settings/account/AccountServiceMark';
+import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import type { AuthenticatedAccountEntryRequest } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { useAccountEntryFlow } from '@/components/navigation/accountEntry/useAccountEntryFlow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -10,7 +11,8 @@ import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import { useJourneySignInRequest, type JourneyAccountService } from '../useJourneyAccountService';
-import { PaneHeader, PaneHelp, PaneIdentityRow, PaneLink } from './journeyPaneKit';
+import { StepFieldHelp } from '@/components/onboarding/unauthShell/StepFormParts';
+import { PaneHeader, PaneIdentityRow, PaneLink } from './journeyPaneKit';
 
 /**
  * Path (a): the sign-in service this device finds its Homes with. The service comes first — its
@@ -26,6 +28,7 @@ export function ServicePathPane(props: Readonly<{
     onDone: () => void;
 }>) {
     const { service } = props;
+    const policy = readOrganizationPolicyFieldState('accountService');
     const phone = useViewportClass() === 'compact';
     const request = useJourneySignInRequest(service.discovery, props.shouldFocusNewHome);
     const serviceUrl = service.discovery?.endpointUrl ?? service.entry.endpoint.url;
@@ -42,8 +45,10 @@ export function ServicePathPane(props: Readonly<{
                 subtitle={service.isDefault
                     ? `${service.host} · ${t('homesJourneys.defaultServiceFact')}`
                     : service.host}
-                trailing={<PaneLink testID="already-use-happier.service-change" label={t('common.change')} onPress={props.onChangeService} />}
+                trailing={policy.disabled ? undefined : <PaneLink testID="already-use-happier.service-change" label={t('common.change')} onPress={props.onChangeService} />}
             />
+            {/* The managed service is the value above; who manages it reads right beneath it. */}
+            <OrganizationPolicyFieldNotice field="accountService" />
             {request ? (
                 <ServiceSignIn key={`${request.service.endpointUrl}|${request.service.serverIdentityId}`} request={request} onDone={props.onDone} />
             ) : service.entry.status === 'loading' ? (
@@ -58,7 +63,7 @@ export function ServicePathPane(props: Readonly<{
                     title={t('welcome.signInServiceUnsupportedTitle')}
                     reason={t('welcome.signInServiceUnsupportedBody')}
                     accessibilitySemantics="alert"
-                    action={{ label: t('homesJourneys.pathOtherServiceTitle'), onPress: props.onChangeService }}
+                    action={{ label: t('homesJourneys.pathOtherServiceTitle'), disabled: policy.disabled, onPress: props.onChangeService }}
                 />
             ) : (
                 <SurfaceStateCard
@@ -71,7 +76,7 @@ export function ServicePathPane(props: Readonly<{
                     action={{ label: t('common.retry'), onPress: service.entry.retry }}
                 />
             )}
-            <PaneHelp>{t('homesJourneys.serviceMethodsHelp', { service: service.name })}</PaneHelp>
+            <StepFieldHelp>{t('homesJourneys.serviceMethodsHelp', { service: service.name })}</StepFieldHelp>
         </View>
     );
 }

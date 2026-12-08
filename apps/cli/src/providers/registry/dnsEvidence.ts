@@ -1,8 +1,8 @@
 import { lookup } from 'node:dns/promises';
 
-import { normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
-import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
-import type { ProviderSettingsV1 } from '@happier-dev/protocol';
+import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
+import type { ProviderEndpointTemplateV1, ProviderSettingsV1 } from '@happier-dev/protocol';
+import { isProviderDestinationGrantFingerprintV2 } from '@happier-dev/protocol/providers/fingerprints';
 
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 
@@ -11,16 +11,17 @@ import {
   ProviderOperationAbandonedError,
   type ProviderOperationLifetime,
 } from '../operationLifetime';
-import {
-  PROVIDER_PROBE_DEFAULT_MAX_CONCURRENT_OPERATIONS,
-  ProviderProbeAdmissionCapacityError,
-} from '../probe/scheduler';
 
 import type {
   ProviderContributionRegistryView,
   ProviderEndpointDnsEvidence,
 } from './types';
+export async function resolveProviderAddresses(hostname: string): Promise<readonly string[]> {
+  return (await lookup(hostname, { all: true, verbatim: true })).map(answer => answer.address);
+}
+
 import { getProviderContribution } from './lookup';
+import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
 
 type ProviderConnectionEndpointUrl = Readonly<{
   normalizedUrl: string;
@@ -35,18 +36,35 @@ function collectProviderConnectionEndpointUrls(input: Readonly<{
 }>): readonly ProviderConnectionEndpointUrl[] {
   const connection = input.providerSettings.connections.find((candidate) => candidate.id === input.connectionId);
   if (!connection || connection.deployment.kind === 'managedLocal') return [];
+  const accountGrant = input.providerSettings.accountGrants.find(grant => grant.connectionId === connection.id);
+  const machineGrant = input.providerSettings.machineGrants.find(grant =>
+    grant.connectionId === connection.id && grant.machineId === input.machineId);
+  // Destination consent retains its deliberate scope without DNS. Actual
+  // daemon HTTP requests still resolve and assess each destination themselves.
+  if ([machineGrant, accountGrant].some(grant => grant && isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint))) return [];
+  const accountEnabled = accountGrant !== undefined;
+  const machineEnabled = machineGrant !== undefined;
   const rawUrls = new Set<string>();
-  for (const override of connection.endpointOverrides ?? []) rawUrls.add(override.baseUrl);
-  for (const override of readOwnRecordValue(connection.endpointOverridesByMachineId, input.machineId) ?? []) {
-    rawUrls.add(override.baseUrl);
-  }
-  if (connection.source.kind === 'custom') {
-    for (const endpoint of connection.source.template.endpointTemplates) rawUrls.add(endpoint.baseUrl);
-  } else {
-    const contribution = getProviderContribution(input.registry, connection.source.contributionKey);
-    for (const endpoint of contribution?.definition.endpointTemplates ?? []) {
-      if (endpoint.baseUrl) rawUrls.add(endpoint.baseUrl);
-      for (const candidate of endpoint.localUrlCandidates ?? []) rawUrls.add(candidate);
+  const templates: readonly ProviderEndpointTemplateV1[] = connection.source.kind === 'custom' ? connection.source.template.endpointTemplates
+    : getProviderContribution(input.registry, connection.source.contributionKey)?.definition.endpointTemplates ?? [];
+  for (const template of templates) {
+    try {
+      const effective = resolveEffectiveProviderEndpointV1({ connection, template, machineId: input.machineId });
+      if (effective.ready && effective.baseUrl) {
+        // Public Account consent does not depend on this daemon's DNS: the
+        // Agent may resolve through a proxy. Keep Machine overrides/locality
+        // discovery intact; the HTTP client assesses every actual destination.
+        if (accountEnabled && !machineEnabled && effective.machineOverrideBaseUrl === null && effective.machineOverridePublicHeaders === null
+          && new URL(effective.baseUrl).protocol === 'https:'
+          && assessProviderEndpoint(effective.baseUrl, { purpose: 'configuration' }).scope === 'account') continue;
+        rawUrls.add(effective.baseUrl);
+      }
+      else if (effective.reason === 'local_candidate_required') {
+        for (const candidate of 'localUrlCandidates' in template ? template.localUrlCandidates ?? [] : []) rawUrls.add(candidate);
+      }
+    } catch {
+      // Family and public-policy admission precedes DNS; resolution reports the typed refusal.
+      return [];
     }
   }
   const urls: ProviderConnectionEndpointUrl[] = [];
@@ -91,7 +109,7 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
    * source-scoped failures. Without this consumer, DNS admission fails closed. */
   onConnectionResolved?: (connectionId: string, result: Readonly<{
     evidence: ProviderEndpointDnsEvidence;
-    error?: ProviderOperationAbandonedError | ProviderProbeAdmissionCapacityError;
+    error?: ProviderOperationAbandonedError;
   }>) => void;
 }>): Promise<ReadonlyMap<string, ProviderEndpointDnsEvidence>> {
   const urlsByConnectionId = new Map<string, readonly ProviderConnectionEndpointUrl[]>();
@@ -107,10 +125,9 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
     for (const url of urls) hostnamesToResolve.add(url.hostname);
   }
 
-  const resolveAddresses = input.resolveAddresses ?? (async (hostname: string) =>
-    (await lookup(hostname, { all: true, verbatim: true })).map((answer) => answer.address));
+  const resolveAddresses = input.resolveAddresses ?? resolveProviderAddresses;
   const addressesByHostname = new Map<string, readonly string[]>();
-  const errorsByHostname = new Map<string, ProviderOperationAbandonedError | ProviderProbeAdmissionCapacityError>();
+  const errorsByHostname = new Map<string, ProviderOperationAbandonedError>();
   const evidenceByConnectionId = new Map<string, ProviderEndpointDnsEvidence>();
   const pendingHostsByConnectionId = new Map<string, Set<string>>();
   const connectionsByHostname = new Map<string, Set<string>>();
@@ -136,16 +153,7 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
     if (pendingHosts.size === 0) publishConnection(connectionId);
   }
   const hostnames = [...hostnamesToResolve];
-  let nextHostnameIndex = 0;
-  const resolveWorker = async (): Promise<void> => {
-    while (true) {
-      // Reserve the hostname synchronously. Every worker may resume together
-      // after the lifetime check below, so advancing the shared cursor after
-      // that yield can otherwise run workers past the end of the collection.
-      const hostnameIndex = nextHostnameIndex;
-      if (hostnameIndex >= hostnames.length) return;
-      nextHostnameIndex += 1;
-      const hostname = hostnames[hostnameIndex]!;
+  await Promise.all(hostnames.map(async (hostname): Promise<void> => {
       // Refuse before invoking the resolver, not only while awaiting it. This
       // keeps cancellation from feeding more unabortable libuv work.
       try {
@@ -161,7 +169,6 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
       } catch (error) {
         if (
           error instanceof ProviderOperationAbandonedError
-          || error instanceof ProviderProbeAdmissionCapacityError
         ) {
           if (!input.onConnectionResolved || input.lifetime.signal?.aborted) throw error;
           errorsByHostname.set(hostname, error);
@@ -174,17 +181,7 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
         pendingHosts.delete(hostname);
         if (pendingHosts.size === 0) publishConnection(connectionId);
       }
-    }
-  };
-  await Promise.all(Array.from(
-    {
-      length: Math.min(
-        PROVIDER_PROBE_DEFAULT_MAX_CONCURRENT_OPERATIONS,
-        hostnames.length,
-      ),
-    },
-    () => resolveWorker(),
-  ));
+  }));
 
   return evidenceByConnectionId;
 }

@@ -4,27 +4,43 @@ import { existsSync, rmSync } from 'node:fs';
 import { cmd, neutral, ok, warn } from '@happier-dev/cli-common/output';
 
 import {
-  clearCredentials,
+  CliReloginRequiredError,
   readStoredCredentials,
-  updateSettings,
+  type StoredCredentials,
 } from '@/persistence';
 import { configuration } from '@/configuration';
-import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
+import { isDaemonStopIncompleteError } from '@/daemon/controlClient';
 import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { clearServerScopedAuthStateInSettings } from './clearServerScopedAuthState';
+import { signOutActiveHome } from './retireActiveHomeSignIn';
 
-export async function handleAuthLogout(args: string[]): Promise<void> {
-  const logoutAll = args.includes('--all');
+export async function retireAllLocalSignIns(): Promise<void> {
   const happyDir = configuration.happyHomeDir;
+  clearActiveAccountSettingsSnapshot();
+  await stopAllDaemonsBestEffort();
+  if (existsSync(happyDir)) {
+    await createSkillStore({ happyHomeDir: happyDir }).retire();
+    rmSync(happyDir, { recursive: true, force: true });
+  }
+}
+
+export async function handleAuthLogout(args: string[], signal?: AbortSignal): Promise<void> {
+  const logoutAll = args.includes('--all');
   const targetServerId = configuration.activeServerId;
 
+  let credentials: StoredCredentials | null = null;
   if (!logoutAll) {
-    const credentials = await readStoredCredentials();
-    if (!credentials) {
-      console.log(neutral('Not signed in'));
-      return;
+    try {
+      credentials = await readStoredCredentials();
+      if (!credentials) {
+        console.log(neutral('Not signed in'));
+        return;
+      }
+    } catch (error) {
+      if (!(error instanceof CliReloginRequiredError)) throw error;
+      // The unusable credential is still present and can be cleared by confirmed logout.
     }
   }
 
@@ -32,53 +48,30 @@ export async function handleAuthLogout(args: string[]): Promise<void> {
     console.log(warn('This signs you out of Happier on all servers and removes local data'));
   } else {
     console.log(warn(`This signs you out of Happier for server ${targetServerId}`));
+    console.log(chalk.gray('  Sessions, Workflows and wakes this device started on other people’s Machines stop.'));
   }
   console.log(chalk.gray('  You will need to sign in again to use Happier.'));
 
   const confirmed = await promptConfirmYesNo(
     logoutAll ? 'Sign out everywhere and delete local data?' : 'Sign out?',
-    { default: 'no' },
+    { default: 'no', signal },
   );
 
   if (confirmed) {
     try {
-      // Logout revokes this process's Account Settings incumbent even when a
-      // best-effort daemon stop cannot complete. A later login publishes a
-      // fresh lifecycle through the canonical snapshot owner.
-      clearActiveAccountSettingsSnapshot();
+      let homeSignOutConfirmed = false;
       if (logoutAll) {
-        await stopAllDaemonsBestEffort();
-        if (existsSync(happyDir)) {
-          rmSync(happyDir, { recursive: true, force: true });
-        }
+        await retireAllLocalSignIns();
       } else {
-        let daemonStopIncomplete: Error | null = null;
-        try {
-          const stopped = await stopDaemon();
-          if (stopped.status === 'stopped') {
-            console.log(ok('Stopped the daemon'));
-          }
-        } catch (error) {
-          if (isDaemonStopIncompleteError(error)) {
-            daemonStopIncomplete = error;
-          } else {
-            throw error;
-          }
-        }
-
-        await clearCredentials();
-
-        await updateSettings((settings) => {
-          return clearServerScopedAuthStateInSettings(settings, targetServerId);
+        const retired = await signOutActiveHome(credentials, signal, () => {
+          console.log(ok('The Home signed out this device.'));
         });
-
-        // Credential removal is still authoritative for this CLI process, but
-        // do not claim logout succeeded while a verified daemon may retain its
-        // separate process-local Account custody.
-        if (daemonStopIncomplete) throw daemonStopIncomplete;
+        homeSignOutConfirmed = retired.homeSignOutConfirmed;
+        if (retired.daemonStopped) console.log(ok('Stopped the daemon'));
       }
 
-      console.log(ok('Signed out'));
+      if (logoutAll || homeSignOutConfirmed) console.log(ok('Signed out'));
+      else console.log(warn('Signed out locally. Could not confirm sign-out with the Home.'));
       console.log(chalk.gray(`  Run ${cmd('happier auth login')} to sign in again.`));
     } catch (error) {
       if (isDaemonStopIncompleteError(error)) throw error;

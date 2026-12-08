@@ -1,0 +1,13 @@
+{
+  "id": "open-browser-surface",
+  "intent": "Open the Browser companion in a disposable desktop web Session. Bind its URL-encoded Session ID in a per-run copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if ('REPLACE_WITH_RESOURCE_ID'.includes('REPLACE_' + 'WITH_')) throw new Error('Bind the URL-encoded fixture resource ID before capture'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/session/REPLACE_WITH_RESOURCE_ID?right=browser&happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"browser-view-details-surface\"]"] }
+  ]
+}

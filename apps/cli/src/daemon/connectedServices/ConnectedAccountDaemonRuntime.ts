@@ -4,6 +4,7 @@ import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { PendingConnectedAccountAttemptTransaction } from '@/api/client/connectedAccountAttemptTransactionApi';
 import { QualifiedConnectedAccountCredentialConflictError } from '@/api/client/qualifiedConnectedAccountApi';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { connectedAccountSourceCustodyV1Equal } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type {
@@ -26,19 +27,23 @@ import type { ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/conn
 import {
     ConnectedAccountRuntimeInvocationNotStartedError,
     type ConnectedAccountRuntimeLease,
+    type ConnectedAccountPortableRuntimeLease,
 } from '@/plugins/runtime/connectedAccounts/contributionRegistry';
 import {
     createConnectedAccountAuthenticationAttemptOwner,
+    executeConnectedAccountAuthenticationCommand,
+    projectConnectedAccountFailure,
     type ConnectedAccountAttemptProviderInvocation,
-} from '@/plugins/runtime/connectedAccounts/authenticationAttemptOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 import {
     createConnectedAccountConfigurationOwner,
     type ConnectedAccountConfigurationOwner,
     type ConnectedAccountConfigurationTarget,
-} from '@/plugins/runtime/connectedAccounts/configurationOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 import {
     revokeQualifiedConnectedAccount,
 } from './revokeQualifiedConnectedAccount';
+import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
 import {
     revokeRevisionedLegacyConnectedAccount,
 } from './revokeRevisionedLegacyConnectedAccount';
@@ -126,7 +131,10 @@ function projectConfigurationControlView(
         values[fieldId] = PluginJsonValueV2Schema.parse(value);
     }
     return Object.freeze({
-        ...view,
+        status: view.status,
+        revision: view.revision,
+        configuredSecretFieldIds: view.configuredSecretFieldIds,
+        missingFieldIds: view.missingFieldIds,
         values: Object.freeze(values),
     });
 }
@@ -141,7 +149,7 @@ export type ConnectedAccountDaemonPersistence = Readonly<{
     attempts: Pick<
         AttemptOwnerParams,
         'accounts' | 'oauth' | 'settlement'
-    > & Partial<Pick<AttemptOwnerParams, 'deviceTransactions' | 'lateEvidence'>>
+    > & Partial<Pick<AttemptOwnerParams, 'deviceTransactions' | 'lateEvidence' | 'attemptAddresses' | 'readHomeWebappUrl'>>
       & Readonly<{
           listPending?(service: PluginContributionRef): Promise<readonly PendingConnectedAccountAttemptTransaction[]>;
           assertAuthenticationActionAllowed?(input: Readonly<{
@@ -170,6 +178,7 @@ export type ConnectedAccountConfigurationConsequence = Readonly<{
     authenticationModeId: string;
     configurationScope: 'service' | 'account';
     behavior: 'refresh' | 'reconnect';
+    scopeChanged?: true;
     runtimeConfigurationRevision: string;
 }>;
 
@@ -225,6 +234,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
     }>): ConnectedAccountPeerOperationTransport;
     configurationConsequences: Readonly<{
         assertAvailable(): Promise<void>;
+        prepareScopeChange?: NonNullable<Parameters<ConnectedAccountConfigurationOwner['replaceForControl']>[0]['prepareScopeChange']>;
         apply(input: Omit<ConnectedAccountConfigurationConsequence, 'accounts'> & Readonly<{
             account: QualifiedConnectedAccountRef;
         }>): Promise<void>;
@@ -232,6 +242,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
     createAttemptId?: () => string;
     createAccountId?: () => string;
     now?: () => number;
+    resolveExecutionMachine?: AttemptOwnerParams['resolveExecutionMachine'];
     revocation: Pick<
         Parameters<typeof revokeQualifiedConnectedAccount>[0],
         | 'token'
@@ -239,7 +250,11 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
         | 'deleteCredential'
         | 'resolveV4Support'
         | 'resolveRemovalReviewSupport'
+        | 'cleanupAccountHomes'
     > & Readonly<{
+        /** Revocation reads revisions and receipts; Test connection invokes the same established owner. */
+        establishedRuntimeOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner,
+            'invoke' | 'invokeWithReceipt' | 'readCredentialRevision'>;
         legacyCredentialApi?: RevisionedLegacyRevocationInput['api'];
     }>;
 }>): ConnectedAccountDaemonRuntime & Readonly<{ dispose(): void }> {
@@ -253,7 +268,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
             let registryLease = await params.reloadController.acquireRuntimeRegistry();
             let retained = false;
             try {
-                let contribution: ConnectedAccountRuntimeLease | null | undefined;
+                let contribution: ConnectedAccountRuntimeLease | ConnectedAccountPortableRuntimeLease | null | undefined;
                 try {
                     contribution = await registryLease.registry.resolveConnectedAccountRuntime?.(input.service);
                 } catch (error) {
@@ -285,14 +300,13 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     return releasePromise;
                 };
                 const runtimeCustody = Object.freeze({
-                    lease: contribution,
                     async invoke(invocation: ConnectedAccountAttemptProviderInvocation) {
                         if (!invoker) throw new Error('Connected-account host runtime invoker is unavailable');
                         activeInvocations += 1;
                         try {
                             return await invoker.invokeAuthentication({
                                 ...invocation,
-                                isConfigurationCurrent: configuration.isCurrent,
+                                lease: contribution,
                                 configurationRevocationSignal: configuration.currentnessSignal,
                             });
                         } finally {
@@ -311,6 +325,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                 return Object.freeze({
                     service: contribution.ref,
                     descriptor,
+                    serviceName: resolvePluginLocalizedStringV2Text(contribution.descriptor.title),
                     authenticationModeCardinality:
                         contribution.descriptor.authentication.modes.length
                             === 1
@@ -357,7 +372,18 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
     const attempts = createConnectedAccountAuthenticationAttemptOwner({
         createAttemptId: params.createAttemptId ?? (() => `caa_${randomUUID()}`),
         createAccountId: params.createAccountId ?? (() => `ca_${randomUUID()}`),
+        createSavedSecretResourceId: randomUUID,
+        readSelectedSecrets: async (selections, signal) => {
+            const secrets = params.persistence.configuration.secrets;
+            await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });
+            return Object.fromEntries(await Promise.all(Object.entries(selections).map(async ([fieldId, selection]) => {
+                const value = await secrets.read(selection.ref, { signal });
+                if (value === null) throw new Error('connected_account_credential_secret_unavailable');
+                return [fieldId, value];
+            })));
+        },
         now: params.now ?? Date.now,
+        resolveExecutionMachine: params.resolveExecutionMachine,
         onBackgroundTransition: ({ response, service, settlementPhase }) => {
             logAuthenticationAttempt({
                 operation: 'beginProviderFlow',
@@ -373,11 +399,15 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
         configuration,
         runtime,
         oauth: params.persistence.attempts.oauth,
+        attemptAddresses: params.persistence.attempts.attemptAddresses,
         ...(params.persistence.attempts.deviceTransactions
             ? { deviceTransactions: params.persistence.attempts.deviceTransactions }
             : {}),
         ...(params.persistence.attempts.lateEvidence
             ? { lateEvidence: params.persistence.attempts.lateEvidence }
+            : {}),
+        ...(params.persistence.attempts.readHomeWebappUrl
+            ? { readHomeWebappUrl: params.persistence.attempts.readHomeWebappUrl }
             : {}),
         ...(params.persistence.attempts.assertAuthenticationActionAllowed
             ? {
@@ -531,9 +561,10 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             code: 'connected_account_attempt_discovery_unavailable',
                         });
                     }
-                    const attempts = await params.persistence.attempts.listPending(command.service);
+                    const pending = await params.persistence.attempts.listPending(command.service);
                     assertNotAborted(options?.signal);
-                    return Object.freeze({ status: 'pendingAttempts' as const, attempts });
+                    return Object.freeze({ status: 'pendingAttempts' as const,
+                        attempts: await attempts.selectResumableAttempts(pending) });
                 }
                 if (command.operation === 'describeService') {
                     const operationTransport = command.requiredOperation
@@ -622,7 +653,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                                     code: 'connected_account_service_unavailable',
                                 };
                             }
-                            if (!quotaRuntime.runtime.quota) {
+                            if (!('quota' in quotaRuntime.runtime) || !quotaRuntime.runtime.quota) {
                                 return {
                                     status: 'unavailable' as const,
                                     code: 'connected_account_v4_operation_unsupported',
@@ -661,6 +692,11 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     } finally {
                         await lease.release();
                     }
+                }
+                if (command.operation === 'testConnection') {
+                    return Object.freeze({ status: 'connectionTested' as const,
+                        result: await params.revocation.establishedRuntimeOwner.invoke({ account: command.account,
+                            operation: { kind: 'testConnection' }, ...(options?.signal ? { signal: options.signal } : {}) }) });
                 }
                 if (command.operation === 'revokeAccount') {
                     const operationTransport =
@@ -729,6 +765,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                         result = command.emergencyRevoke
                             ? Object.freeze({ ...legacyResult, remoteStatus: 'remoteNotAttempted' as const })
                             : legacyResult;
+                        if (result.status === 'deleted') await params.revocation.cleanupAccountHomes?.(command.account);
                     } else {
                         result = await revokeQualifiedConnectedAccount({
                             ...params.revocation,
@@ -774,6 +811,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     return Object.freeze({
                         status: 'configuration' as const,
                         ...basis,
+                        mode: view.mode,
                         configuration:
                             projectConfigurationControlView(view),
                     });
@@ -787,6 +825,9 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     expectedRevision: command.expectedRevision,
                     values: command.values,
                     secretValues: command.secretValues,
+                    ...(params.configurationConsequences.prepareScopeChange ? {
+                        prepareScopeChange: input => params.configurationConsequences.prepareScopeChange!(input, options?.signal),
+                    } : {}),
                 });
                 if (replacement.status !== 'committed') {
                     assertNotAborted(options?.signal);
@@ -823,6 +864,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             ? 'service' as const
                             : 'account' as const,
                         behavior: descriptor.changeBehavior,
+                        ...(replacement.scopeChanged ? { scopeChanged: true as const } : {}),
                         runtimeConfigurationRevision:
                             replacement.snapshot.revision,
                     });
@@ -868,11 +910,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                         });
                     }
                 }
-                const view = await configuration.inspect(basis);
-                if (
-                    view.revision !== replacement.snapshot.revision
-                    || !await configuration.isCurrent(replacement.snapshot)
-                ) {
+                if (!await configuration.isCurrent(replacement.snapshot)) {
                     return Object.freeze({
                         status: 'conflict' as const,
                         code: 'connected_account_configuration_consequence_stale',
@@ -881,8 +919,9 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                 return Object.freeze({
                     status: 'configurationCommitted' as const,
                     ...basis,
+                    mode: replacement.configuration.mode,
                     configuration:
-                        projectConfigurationControlView(view),
+                        projectConfigurationControlView(replacement.configuration),
                 });
             } catch (error) {
                 if (command.operation === 'revokeAccount'
@@ -891,14 +930,8 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     return Object.freeze({ status: 'removalReviewRequired' as const, account: command.account,
                         resources: Object.freeze([...error.resources]) });
                 }
-                const code = (
-                    error
-                    && typeof error === 'object'
-                    && 'code' in error
-                    && typeof error.code === 'string'
-                )
-                    ? error.code
-                    : 'connected_account_control_unavailable';
+                const { code, diagnostic } = projectConnectedAccountFailure(error, {
+                    code: { fallback: 'connected_account_control_unavailable' }, phase: 'connected_account.control' });
                 const controlStatus = (
                     error
                     && typeof error === 'object'
@@ -907,10 +940,8 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                 ) || code === 'connected_account_configuration_consequence_stale'
                     ? 'conflict' as const
                     : 'unavailable' as const;
-                return Object.freeze({
-                    status: controlStatus,
-                    code,
-                });
+                return Object.freeze(controlStatus === 'unavailable' && diagnostic
+                    ? { status: controlStatus, code, diagnostic } : { status: controlStatus, code });
             }
         },
         async execute(command, options) {
@@ -942,85 +973,11 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                 });
             };
             try {
-            const response: ConnectedAccountAttemptResponse = await (async () => {
-            switch (command.operation) {
-                case 'beginConnect':
-                    await params.persistence.attempts
-                        .assertAuthenticationActionAllowed?.({
-                            intent: 'connect',
-                            service: command.service,
-                            authenticationModeId: command.modeId,
-                        });
-                    return await attempts.beginConnect({
-                        service: command.service,
-                        modeId: command.modeId,
-                        ...(command.expectedConfigurationRevision === undefined
-                            ? {}
-                            : { expectedConfigurationRevision: command.expectedConfigurationRevision }),
-                    });
-                case 'beginReconnect':
-                    await params.persistence.attempts
-                        .assertAuthenticationActionAllowed?.({
-                            intent: 'reconnect',
-                            service: command.account.service,
-                        });
-                    return await attempts.beginReconnect({
-                        account: command.account,
-                        ...(command.expectedConfigurationRevision === undefined
-                            ? {}
-                            : { expectedConfigurationRevision: command.expectedConfigurationRevision }),
-                    });
-                case 'continueConnect':
-                    return await attempts.continueConnect({
-                        attemptId: command.attemptId,
-                        ...(command.expectedConfigurationRevision === undefined
-                            ? {}
-                            : { expectedConfigurationRevision: command.expectedConfigurationRevision }),
-                    });
-                case 'submitManual':
-                    return await attempts.submitManual({
-                        attemptId: command.attemptId,
-                        fields: command.fields,
-                        ...(options?.signal ? { signal: options.signal } : {}),
-                    });
-                case 'completeOAuth':
-                    return await attempts.completeOAuth({
-                        attemptId: command.attemptId,
-                        completion: command.completion,
-                        ...(options?.signal ? { signal: options.signal } : {}),
-                    });
-                case 'pollDevice':
-                    return await attempts.pollDevice({
-                        attemptId: command.attemptId,
-                        ...(options?.signal ? { signal: options.signal } : {}),
-                    });
-                case 'resumeDevice':
-                    return await attempts.resumeDevice({ attemptId: command.attemptId });
-                case 'reconcile':
-                    return await attempts.reconcile({
-                        attemptId: command.attemptId,
-                        ...(options?.signal ? { signal: options.signal } : {}),
-                    });
-                case 'cancel':
-                    {
-                        const cancelled = await attempts.cancel({ attemptId: command.attemptId });
-                        // Cancel closes this consumer's demand. Uncertain prepared
-                        // settlements retain their recovery state, but a terminal
-                        // response no longer needs lost-reply custody.
-                        if (cancelled.status !== 'outcomeUnknown' && cancelled.status !== 'cleanupPending') {
-                            attempts.releaseTerminalResponse(command.attemptId);
-                        }
-                        return cancelled;
-                    }
-                case 'read':
-                    return await attempts.read({
-                        attemptId: command.attemptId,
-                        ...(command.restoreKind ? { restoreKind: command.restoreKind } : {}),
-                        ...(command.waitForProviderStart === undefined ? {} : { waitForProviderStart: command.waitForProviderStart }),
-                        ...(options?.signal ? { signal: options.signal } : {}),
-                    });
-            }
-            })();
+            const response = await executeConnectedAccountAuthenticationCommand({ attempts, command,
+                ...(options?.signal ? { signal: options.signal } : {}),
+                ...(params.persistence.attempts.assertAuthenticationActionAllowed
+                    ? { assertBeginAllowed: params.persistence.attempts.assertAuthenticationActionAllowed } : {}),
+            });
             report({
                 status: response.status,
                 attemptId: 'attemptId' in response ? response.attemptId ?? attemptId : attemptId,
@@ -1029,12 +986,9 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
             });
             return response;
             } catch (error) {
-                report({
-                    status: 'unavailable',
-                    attemptId,
-                    code: error && typeof error === 'object' && 'code' in error ? error.code : 'connected_account_attempt_unavailable',
-                    diagnostic: null,
-                });
+                const { code, diagnostic } = projectConnectedAccountFailure(error, {
+                    code: { fallback: 'connected_account_attempt_unavailable' }, phase: 'connected_account.authentication' });
+                report({ status: 'unavailable', attemptId, code, diagnostic: diagnostic ?? null });
                 throw error;
             }
         },

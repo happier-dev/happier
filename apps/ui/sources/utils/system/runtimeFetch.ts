@@ -1,21 +1,77 @@
+import { Platform } from 'react-native';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { resolveTauriRuntimeFetch } from '@/utils/platform/tauri/transferFetch';
+
 export type RuntimeFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-async function resolveDefaultRuntimeFetch(input: RequestInfo | URL): Promise<RuntimeFetch> {
-    const { resolveTauriRuntimeFetch } = await import('@/utils/platform/tauri/transferFetch');
+type ExpoFetchPool = Readonly<{ retireConnections?(): Promise<void> }>;
+let nativeFetchRetirement: Promise<void> | null = null;
+
+/** A foreground transition can leave idle connections pointing at a dead peer. */
+export function retireNativeRuntimeFetchConnections(): void {
+    if ((Platform.OS !== 'ios' && Platform.OS !== 'android') || nativeFetchRetirement) return;
+    nativeFetchRetirement = import('expo-modules-core').then(({ requireOptionalNativeModule }) => (
+        requireOptionalNativeModule<ExpoFetchPool>('ExpoFetchModule')?.retireConnections?.()
+    )).catch(() => {
+        console.warn('[runtimeFetch] Could not retire native idle HTTP connections');
+    }).finally(() => { nativeFetchRetirement = null; });
+}
+
+async function waitForNativeFetchRetirement(retirement: Promise<void>, signal?: AbortSignal | null): Promise<void> {
+    throwIfAborted(signal);
+    if (!signal) return retirement;
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+        abort = () => {
+            try { throwIfAborted(signal); }
+            catch (error) { reject(error); }
+        };
+        signal.addEventListener('abort', abort, { once: true });
+    });
+    try { await Promise.race([retirement, cancelled]); }
+    finally { signal.removeEventListener('abort', abort); }
+}
+
+/** Credentialed HTTP uses the same manual-redirect adapter; reading it never makes a request. */
+export async function readRuntimeFetchHost(input: RequestInfo | URL): Promise<'browser' | 'native'> {
+    return (await resolveDefaultRuntimeFetch(input)).host;
+}
+
+async function resolveDefaultRuntimeFetch(input: RequestInfo | URL): Promise<Readonly<{
+    fetch: RuntimeFetch;
+    host: 'browser' | 'native';
+}>> {
+    // A static import: the desktop transport is tiny and loads nothing on web. On web an
+    // `import()` here was a separate chunk fetched before the first request of every load.
     const tauriRuntimeFetch = await resolveTauriRuntimeFetch(input);
     if (tauriRuntimeFetch) {
-        return tauriRuntimeFetch;
+        return { fetch: tauriRuntimeFetch, host: 'native' };
     }
 
-    const globalFetch = globalThis.fetch;
-    if (typeof globalFetch !== 'function') {
+    // React Native's XHR-backed fetch lacks response streams and ignores redirect
+    // control. Expo supplies both for bounded decoding and credentialed requests.
+    if (Platform.OS === 'ios' || Platform.OS === 'android') {
+        const { fetch: nativeFetch } = await import('expo/fetch');
+        // Expo's native Response uses its own implementation of the Fetch API.
+        const expoFetch = nativeFetch as unknown as RuntimeFetch;
+        return {
+            // Expo accepts only include/omit. Native has no browser origin to
+            // authorize ambient cookies; callers can still opt in with include.
+            fetch: (input, init) => expoFetch(input, init?.credentials === 'same-origin'
+                ? { ...init, credentials: 'omit' }
+                : init),
+            host: 'native',
+        };
+    }
+
+    if (typeof globalThis.fetch !== 'function') {
         throw new Error('globalThis.fetch is not available');
     }
 
-    return (globalFetch as unknown as RuntimeFetch);
+    return { fetch: (input, init) => globalThis.fetch(input, init), host: 'browser' };
 }
 
-const defaultRuntimeFetch: RuntimeFetch = async (input, init) => {
+const defaultRuntimeFetch = async (input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void): Promise<Response> => {
     // Some fetch implementations (notably in certain Expo/React Native web builds) default `credentials`
     // to `include`, which breaks cross-origin requests against servers that correctly use
     // `Access-Control-Allow-Origin: *` (wildcard is not permitted when credentials are included).
@@ -25,20 +81,60 @@ const defaultRuntimeFetch: RuntimeFetch = async (input, init) => {
     const mergedInit = init
         ? ({ ...init, credentials: init.credentials ?? 'same-origin' } satisfies RequestInit)
         : ({ credentials: 'same-origin' } satisfies RequestInit);
-    const runtimeFetch = await resolveDefaultRuntimeFetch(input);
-    return runtimeFetch(input, mergedInit);
+    // Platform adapters retain their required receiver, even when passed as ports.
+    const { fetch: resolvedFetch } = await resolveDefaultRuntimeFetch(input);
+    if (nativeFetchRetirement) await waitForNativeFetchRetirement(nativeFetchRetirement, init?.signal);
+    throwIfAborted(init?.signal ?? undefined);
+    onIssued?.();
+    return resolvedFetch(input, mergedInit);
 };
 
-let activeRuntimeFetch: RuntimeFetch = defaultRuntimeFetch;
+let activeRuntimeFetch = defaultRuntimeFetch;
 
 export function setRuntimeFetch(next: RuntimeFetch): void {
-    activeRuntimeFetch = next;
+    // Register the instance that received the override even if a test clears its module cache.
+    (globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+        ?.set('runtimeFetch', resetRuntimeFetch);
+    activeRuntimeFetch = (input, init, onIssued) => {
+        throwIfAborted(init?.signal ?? undefined);
+        onIssued?.();
+        return next(input, init);
+    };
 }
 
 export function resetRuntimeFetch(): void {
     activeRuntimeFetch = defaultRuntimeFetch;
 }
 
+/** Layer a scoped fetch overlay on top of the current runtimeFetch and return a disposer that restores it. */
+export function pushRuntimeFetchOverlay(
+    overlay: (next: RuntimeFetch) => RuntimeFetch,
+): () => void {
+    const previous = activeRuntimeFetch;
+    const nextFetch: RuntimeFetch = (input, init) => previous(input, init);
+    const wrapped = overlay(nextFetch);
+    const installed: typeof activeRuntimeFetch = (input, init, onIssued) => {
+        throwIfAborted(init?.signal ?? undefined);
+        onIssued?.();
+        return wrapped(input, init);
+    };
+    activeRuntimeFetch = installed;
+    return () => {
+        if (activeRuntimeFetch === installed) {
+            activeRuntimeFetch = previous;
+        }
+    };
+}
+
 export function runtimeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     return activeRuntimeFetch(input, init);
+}
+
+/** Browsers follow opaque hops; native responses use the shared HTTP redirect owner. */
+export async function runtimeFetchManualResponse(input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void): Promise<Response> {
+    const redirect = init?.redirect ?? 'manual';
+    // Expo's URLSession delegate does not establish cross-origin credential stripping.
+    // Native manual responses let nextPluginHttpRedirect apply that policy itself.
+    const nativeFollow = redirect === 'follow' && await readRuntimeFetchHost(input) === 'native';
+    return activeRuntimeFetch(input, { ...init, redirect: nativeFollow ? 'manual' : redirect }, onIssued);
 }

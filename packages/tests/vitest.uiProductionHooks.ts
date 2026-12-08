@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -7,8 +7,7 @@ import type { Plugin, UserConfig } from 'vitest/config';
 
 import {
   createWorkspacePackageSourcesPlugin,
-  readBundledPluginWorkspacePackageSpecs,
-  type WorkspacePackageSpec,
+  readHostWorkspacePackageSpecs,
 } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
 const packageRoot = dirname(fileURLToPath(import.meta.url));
@@ -50,7 +49,7 @@ function resolveSourceFile(root: string, subpath: string): string {
     resolve(requested, 'index.js'),
     resolve(requested, 'index.jsx'),
   ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? requested;
+  return candidates.find((candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile()) ?? requested;
 }
 
 function resolveAppSourceRoot(importer?: string): string {
@@ -101,61 +100,16 @@ function resolveExpoNodeModuleStub(id: string, importer?: string): string | null
   return null;
 }
 
-const workspacePackages: readonly WorkspacePackageSpec[] = [
-  {
-    packageName: 'privacy-kit',
-    packageSourceRoot: resolve(repoRoot, 'packages/privacy-kit/src'),
-  },
-  {
-    packageName: '@happier-dev/protocol',
-    packageSourceRoot: resolve(repoRoot, 'packages/protocol/src'),
-  },
-  {
-    packageName: '@happier-dev/plugin-sdk',
-    packageSourceRoot: resolve(repoRoot, 'packages/plugin-sdk/src'),
-  },
-  {
-    packageName: '@happier-dev/triage-protocol',
-    packageSourceRoot: resolve(repoRoot, 'packages/triage-protocol/src'),
-  },
-  {
-    packageName: '@happier-dev/agents',
-    packageSourceRoot: resolve(repoRoot, 'packages/agents/src'),
-  },
-  {
-    packageName: '@happier-dev/cli-common',
-    packageSourceRoot: resolve(repoRoot, 'packages/cli-common/src'),
-  },
-  {
-    packageName: '@happier-dev/release-runtime',
-    packageSourceRoot: resolve(repoRoot, 'packages/release-runtime/src'),
-  },
-  {
-    packageName: '@happier-dev/connection-supervisor',
-    packageSourceRoot: resolve(repoRoot, 'packages/connection-supervisor/src'),
-  },
-  {
-    packageName: '@happier-dev/peer-mediation',
-    packageSourceRoot: resolve(repoRoot, 'packages/peer-mediation/src'),
-  },
-  {
-    packageName: '@happier-dev/iroh-native',
-    packageSourceRoot: resolve(repoRoot, 'packages/iroh-native/src'),
-  },
-  {
-    packageName: '@happier-dev/session-core',
-    packageSourceRoot: resolve(repoRoot, 'packages/session-core/src'),
-  },
-  {
-    packageName: '@happier-dev/sync-client',
-    packageSourceRoot: resolve(repoRoot, 'packages/sync-client/src'),
-  },
-  ...readBundledPluginWorkspacePackageSpecs(repoRoot),
-] as const;
+const workspacePackages = readHostWorkspacePackageSpecs(repoRoot, resolve(repoRoot, 'apps/cli'), [
+  ...readHostWorkspacePackageSpecs(repoRoot, resolve(repoRoot, 'apps/server')),
+  ...readHostWorkspacePackageSpecs(repoRoot, uiRoot),
+  { packageName: 'privacy-kit', packageSourceRoot: resolve(repoRoot, 'packages/privacy-kit/src') },
+]);
 
 const workspaceSourcesPlugin = createWorkspacePackageSourcesPlugin(
   workspacePackages,
   'happier-tests-workspace-package-sources',
+  { exportConditions: ['happier-source'] },
 );
 
 const appSourceAliasesPlugin: Plugin = {
@@ -170,6 +124,24 @@ const appSourceAliasesPlugin: Plugin = {
     if (id === '@happier-tests/ui-machine-carrier') {
       return uiSource('dev/testkit/machineCarrierHttpIntegrationTestkit.ts');
     }
+    if (id === '@happier-tests/ui-action-client') {
+      return uiSource('dev/testkit/actionClientIntegrationTestkit.ts');
+    }
+    if (id === '@happier-tests/ui-provider-failure-presentation') {
+      return uiSource('dev/testkit/providerFailurePresentationTestkit.ts');
+    }
+    if (id === '@happier-tests/ui-attachment-dispatch') {
+      return uiSource('dev/testkit/sessionAttachmentDispatchTestkit.ts');
+    }
+    if (id === '@happier-tests/ui-terminal-enrollment') {
+      return uiSource('dev/testkit/terminalEnrollmentIntegrationTestkit.ts');
+    }
+    if (id === '@happier-tests/ui-scm-refine-admission') {
+      return uiSource('dev/testkit/scmRefineAdmissionIntegrationTestkit.ts');
+    }
+    if (id === '@happier-tests/ui-triage-attachment-lifecycle') {
+      return uiSource('dev/testkit/triageAttachmentLifecycleTestkit.ts');
+    }
     if (id === '@happier-tests/server-machine-carrier-grant') {
       return resolve(serverSourcesRoot, 'app/api/testkit/machineCarrierGrantIntegrationTestkit.ts');
     }
@@ -177,6 +149,8 @@ const appSourceAliasesPlugin: Plugin = {
     if (id === '@/platform/hmacSha512') return uiSource('platform/hmacSha512.node.ts');
     if (id === '@/platform/randomUUID') return uiSource('platform/randomUUID.node.ts');
     if (id === '@/platform/digest') return uiSource('platform/digest.node.ts');
+    // Resolve the real renderer as Metro does, without its call-time CJS loader.
+    if (id === '@/components/ui/code/editor/CodeEditor') return uiSource('components/ui/code/editor/CodeEditor.native.tsx');
     if (!id.startsWith('@/')) return null;
 
     return resolveSourceFile(resolveAppSourceRoot(importer), id.slice(2));
@@ -187,13 +161,19 @@ const expoNodeModuleStubsPlugin: Plugin = {
   name: 'happier-tests-expo-node-module-stubs',
   enforce: 'pre',
   resolveId(id, importer) {
+    if (/^\.\/xmlTags(?:\.js)?$/.test(id)
+      && /[\\/]react-native-svg[\\/]lib[\\/]module[\\/]xml\.js(?:\?.*)?$/.test(importer ?? '')) {
+      return uiDev('testkit/mocks/reactNativeSvg.ts');
+    }
     return workspaceSourcesPlugin.resolveId(id, importer)
       ?? resolveExpoNodeModuleStub(id, importer);
   },
 };
 
 export function createUiProductionHooksVitestConfig(): UserConfig {
+  const zustandRequire = createRequire(requireUiDependency.resolve('zustand/package.json'));
   return {
+    esbuild: { jsx: 'automatic' },
     define: {
       __DEV__: true,
     },
@@ -201,22 +181,33 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
       exclude: workspacePackages.map(({ packageName }) => packageName),
     },
     test: {
-      setupFiles: [uiDev('vitestSetup.ts')],
+      setupFiles: [resolve(packageRoot, 'src/testkit/vitest/setupNodeFetchCancellation.ts'), uiDev('vitestSetup.ts')],
       server: {
         deps: {
           // Production UI modules can reach React Navigation and Legend's React Native
           // entrypoints. Inline them so the node-safe aliases above see their Flow sources.
-          inline: [/@react-navigation\/native/, /@react-navigation\/elements/, /@legendapp\/list/],
+          inline: [/@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/,
+            /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/,
+            /expo-secure-store/, /expo-crypto/, /react-native-quick-base64/,
+            // Vite must apply the renderer's React alias to Zustand's hook imports.
+            /zustand/],
         },
       },
       env: {
         HAPPIER_FEATURE_POLICY_ENV: '',
         NODE_ENV: 'test',
+        VITEST_UI_SOURCES_DIR: uiSourcesRoot,
       },
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: [
+        // This source-driven test app has no Metro-packaged Plugin UI assets.
+        // Reuse the UI harness's package boundary; all artifact owners stay real.
+        {
+          find: /^(?:\.\/|.*[\\/]sync[\\/]domains[\\/]plugins[\\/]availability[\\/])generatedBundledPluginUiArtifacts(?:\.js)?$/,
+          replacement: uiDev('testkit/mocks/bundledPluginUiAssets.ts'),
+        },
         {
           find: /^react(\/.*)?$/,
           replacement: `${dirname(requireUiDependency.resolve('react/package.json'))}$1`,
@@ -229,12 +220,21 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
           find: /^react-test-renderer$/,
           replacement: requireUiDependency.resolve('react-test-renderer'),
         },
+        {
+          // This CommonJS peer requires React itself, so keep its own resolution with the renderer.
+          find: /^use-sync-external-store\/shim\/with-selector(?:\.js)?$/,
+          replacement: zustandRequire.resolve('use-sync-external-store/shim/with-selector'),
+        },
         { find: /^react-native-reanimated(?:\/.*)?$/, replacement: uiDev('reactNativeReanimatedStub.ts') },
         { find: /(?:^|[\\/])node_modules[\\/]react-native-reanimated[\\/].*$/, replacement: uiDev('reactNativeReanimatedStub.ts') },
         { find: /^react-native-keyboard-controller(?:\/.*)?$/, replacement: uiDev('reactNativeKeyboardControllerStub.ts') },
         { find: /(?:^|[\\/])node_modules[\\/]react-native-keyboard-controller[\\/].*$/, replacement: uiDev('reactNativeKeyboardControllerStub.ts') },
+        { find: /^@react-native-masked-view\/masked-view(?:\/.*)?$/, replacement: uiDev('reactNativeMaskedViewStub.tsx') },
+        { find: /(?:^|[\\/])node_modules[\\/]@react-native-masked-view[\\/]masked-view[\\/].*$/, replacement: uiDev('reactNativeMaskedViewStub.tsx') },
         { find: /^react-native\//, replacement: uiDev('reactNativeInternalStub.ts') },
         { find: /^react-native$/, replacement: uiDev('reactNativeStub.ts') },
+        { find: /^react-native-svg$/, replacement: uiDev('testkit/mocks/reactNativeSvg.ts') },
+        { find: /^(?:.*[\\/])?node_modules[\\/]react-native-svg[\\/](?!lib[\\/]module[\\/](?:xml\.js|utils[\\/]fetchData\.js)$).*$/, replacement: uiDev('testkit/mocks/reactNativeSvg.ts') },
         { find: 'react-native-safe-area-context', replacement: uiDev('reactNativeSafeAreaContextStub.ts') },
         { find: /expo-modules-core\/src\/index\.ts$/, replacement: uiDev('expoModulesCoreStub.ts') },
         { find: /^expo-modules-core(?:\/.*)?$/, replacement: uiDev('expoModulesCoreStub.ts') },
@@ -242,7 +242,8 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         { find: 'expo-localization', replacement: uiDev('expoLocalizationStub.ts') },
         { find: 'expo-video', replacement: uiDev('expoVideoStub.ts') },
         { find: 'expo-router/drawer', replacement: uiDev('expoRouterDrawerStub.ts') },
-        { find: 'expo-router', replacement: uiDev('expoRouterStub.ts') },
+        { find: /^expo-router\/build\/Route(?:\.js)?$/, replacement: uiDev('expoRouterRouteStub.ts') },
+        { find: /^expo-router$/, replacement: uiDev('expoRouterStub.ts') },
         { find: 'react-native-gesture-handler', replacement: uiDev('reactNativeGestureHandlerStub.ts') },
         { find: 'react-native-webview', replacement: uiDev('reactNativeWebviewStub.ts') },
         { find: /^expo$/, replacement: uiDev('expoStub.ts') },

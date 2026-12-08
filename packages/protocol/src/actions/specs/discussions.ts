@@ -1,11 +1,36 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { defineActionSpecs } from './definition.js';
-import type { PreNormalizedActionSpec } from './definition.js';
+import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 } from '../../discussions/actions.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
+function presentDiscussionReply(input: unknown, context?: ApprovalPresentationContext) {
+  const value = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].parse(input);
+  const destination = context?.discussionReplyDestination;
+  const matching = 'discussionId' in value && destination?.discussionId === value.discussionId && value.replyTarget.kind === 'message'
+    && destination.messageId === value.replyTarget.messageId;
+  return { ...value, ...(matching ? {
+    deliveryConnection: destination.connectionName ?? undefined,
+    deliveryConversation: destination.conversationName ?? undefined,
+  } : {}) };
+}
 
-export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
+function createDiscussionActionSpecsV1() {
+  const fromChannel = { op: 'eq', path: 'content.externalSource.kind', value: 'channel' } as const;
+  // A message reads as its words; only a document proposal keeps the structured value row (audit F11).
+  const contentIsDocProposal = { op: 'eq', path: 'content.kind', value: 'doc_edit_proposal' } as const;
+  const contentIsMessage = { op: 'not', predicate: contentIsDocProposal } as const;
+  const messageContentFields = (title: string) => [
+    { path: 'content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsMessage },
+    { path: 'content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsMessage },
+    { path: 'content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsMessage },
+    { path: 'content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsMessage },
+    { path: 'content.proposal', title, widget: 'json', required: true, visibleWhen: contentIsDocProposal },
+  ] as const;
+  return Object.freeze(defineActionSpecs([
   {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
@@ -16,7 +41,7 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
       return parsed.success && parsed.data.intent === 'preview' ? 'safe' as const : 'danger' as const;
     },
     approval: { result: 'optional', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' },
-    originalExecution: { accountRoot: 'allowed' }, placements: [],
+    placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'discussion_second_opinion_start', voiceClientToolName: 'discussion_second_opinion_start' },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'],
@@ -35,7 +60,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.list', executionPlacement: 'account', approval: {result: 'required'},
-    originalExecution: { accountRoot: 'allowed' },
     title: 'List Discussions',
     description: 'List the human discussions in the captured Home, newest activity first. Titles are opened locally; unread and mention counts are the caller’s own private facts.',
     safety: 'safe',
@@ -53,6 +77,7 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
         { path: 'state', title: 'State', widget: 'text' },
         { path: 'cursor', title: 'Page cursor', widget: 'text' },
         { path: 'limit', title: 'Page size', widget: 'integer' },
+        { path: 'anchorTask', title: 'Task reference', widget: 'json' },
       ],
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.list'],
@@ -61,7 +86,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.get', executionPlacement: 'account', approval: {result: 'required'},
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Read one Discussion',
     description: 'Read one human discussion’s opened title, activity, capabilities and the caller’s private unread facts. It returns no message bodies.',
     safety: 'safe',
@@ -76,7 +100,8 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
     inputHints: {
       title: 'Read a discussion',
       fields: [
-        { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
+        { path: 'discussionId', title: 'Discussion id', widget: 'text' },
+        { path: 'anchorTask', title: 'Task reference', widget: 'json' },
       ],
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.get'],
@@ -85,7 +110,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.read', executionPlacement: 'account', approval: {result: 'required'},
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Read discussion messages',
     description: 'Read one committed message or a bounded history page, opened locally. Local IDs select only the caller’s authored messages. Reading never advances the caller’s private read cursor.',
     safety: 'safe',
@@ -100,7 +124,8 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
     inputHints: {
       title: 'Read discussion messages',
       fields: [
-        { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
+        { path: 'discussionId', title: 'Discussion id', widget: 'text' },
+        { path: 'anchorTask', title: 'Task reference', widget: 'json' },
         { path: 'messageId', title: 'Exact message id', widget: 'text' },
         { path: 'localId', title: 'Exact private local id', widget: 'text' },
         { path: 'beforeSeq', title: 'Before sequence', widget: 'integer' },
@@ -114,7 +139,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.attachment.read', executionPlacement: 'account', approval: { result: 'required' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Read a Discussion attachment',
     description: 'Open one file from its committed Discussion message under current access. The executing client verifies the bytes with the Discussion key. Reading never advances a private read cursor.',
     safety: 'safe',
@@ -138,9 +162,25 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
       positionals: ['discussionId', 'messageId', 'blobId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
+    id: 'discussion.attachment.remove', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
+    requiredAuthority: 'present_user',
+    title: 'Remove a Discussion attachment',
+    description: 'Remove the file from storage and keep the message. The message author or Discussion owner can remove the file.',
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    irreversible: true,
+    placements: [],
+    bindings: { mcpToolName: 'discussion_attachment_remove', voiceClientToolName: 'discussion_attachment_remove' },
+    serverTransport: { method: 'DELETE', path: DISCUSSION_HTTP_PATHS_V1.attachment },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.attachment.remove'],
+    inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.attachment.remove'],
+    cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'attachments', 'remove'],
+      positionals: ['discussionId', 'messageId', 'blobId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
     id: 'discussion.create', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'participants.*.sessionId', cardinality: 'one' },
-    originalExecution: { accountRoot: 'allowed' },
     requiredAuthority: 'present_user',
     title: 'Start a Discussion',
     description: 'Start one human discussion with its title and first message in a single atomic write. Agent and MCP callers request present-user approval. To upload attachment leaves in firstMessage.content, supply attachmentSources as [{blobId,path}] with absolute file paths on the invoking Machine; the CLI host verifies the declared size and SHA-256 before upload.',
@@ -163,22 +203,22 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.post', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Post a discussion message',
-    description: 'Post one authored message to a human discussion. Every currently admitted Discussion reader sees it. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',
+    description: 'Post one authored message to a human discussion. To ask @Bot in a room, include a mention part in content with the participant’s exact Session id. The room’s answer policy controls delivery. Every currently admitted Discussion reader sees the message. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',
     safety: 'danger',
     sideEffectClass: 'danger',
     placements: [],
     bindings: { mcpToolName: 'discussion_post', voiceClientToolName: 'discussion_post' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.messages },
     examples: {
-      mcp: { argsExample: '{"discussionId":"{{discussionId}}","content":{"v":1,"parts":[{"t":"text","text":"Migration is green on all three providers."}]}}' },
+      mcp: { argsExample: '{"discussionId":"{{discussionId}}","content":{"v":1,"parts":[{"t":"mention","participant":{"kind":"session","sessionId":"{{sessionId}}"}},{"t":"text","text":" What should we review before merging?"}]}}' },
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {
       title: 'Post to a discussion',
       fields: [
-        { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
+        { path: 'discussionId', title: 'Discussion id', widget: 'text' },
+        { path: 'anchorTask', title: 'Task reference', widget: 'json' },
         { path: 'content', title: 'Message', widget: 'json', required: true },
         { path: 'mentionedAccountIds', title: 'Mentioned Account ids', widget: 'text_list', listSeparator: 'comma' },
         { path: 'mentionedSessionIds', title: 'Mentioned Session ids', widget: 'text_list', listSeparator: 'comma' },
@@ -186,11 +226,23 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.post'],
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'],
+    approvalPresentation: {
+      summary: () => null,
+      // The destination reads by the Discussion's title (a `discussion` reference); its id stays one disclosure away.
+      inputHints: { fields: [
+        { path: 'discussionId', title: 'Discussion', widget: 'text' },
+        { path: 'anchorTask', title: 'Task reference', widget: 'json' },
+        { path: 'content.externalSource.senderDisplayName', title: 'From', widget: 'text', visibleWhen: fromChannel },
+        { path: 'content.externalSource.conversationDisplayName', title: 'Conversation', widget: 'text', required: true, visibleWhen: fromChannel },
+        ...messageContentFields('Message'),
+        { path: 'mentionedAccountIds', title: 'Mentioned Accounts', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'mentionedSessionIds', title: 'Mentioned Sessions', widget: 'text_list', listSeparator: 'comma' },
+      ] },
+    },
     cli: DISCUSSION_POST_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.rename', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
-    originalExecution: { accountRoot: 'allowed' },
     requiredAuthority: 'present_user',
     title: 'Rename a discussion',
     description: 'Change one human discussion’s title. It does not reorder the discussion or touch its messages.',
@@ -213,7 +265,7 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.archive', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
-    originalExecution: { accountRoot: 'allowed' },
+    contextualDefaults: { discussionId: 'current_discussion' },
     requiredAuthority: 'present_user',
     title: 'Archive a discussion',
     description: 'Archive one human discussion. It stays readable and restorable; new posts and title changes stop.',
@@ -235,7 +287,7 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.restore', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
-    originalExecution: { accountRoot: 'allowed' },
+    contextualDefaults: { discussionId: 'current_discussion' },
     requiredAuthority: 'present_user',
     title: 'Restore a discussion',
     description: 'Restore one archived human discussion so it accepts posts again.',
@@ -257,7 +309,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.read_state.set', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
-    originalExecution: { accountRoot: 'allowed' },
     requiredAuthority: 'present_user',
     title: 'Mark a discussion read',
     description: 'Advance the executing Account’s own private read position in a discussion. Agent and MCP callers request present-user approval.',
@@ -280,27 +331,39 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.reply', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Reply in a discussion',
     description: 'Reply to one committed message in this Discussion through the same admitted message writer. A reply to an Agent-produced message can address that participant and start a turn, subject to its answer policy and current delivery admission. Replying grants no source access or additional authority. Attachment leaves accept attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine and the same verified upload as discussion.post.',
     safety: 'danger', sideEffectClass: 'danger', placements: [],
-    toolExposure: { agent: 'direct' },
     bindings: { mcpToolName: 'discussion_reply', voiceClientToolName: 'discussion_reply' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.messages },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { title: 'Reply in a discussion', fields: [
-      { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
+      { path: 'discussionId', title: 'Discussion id', widget: 'text' },
+      { path: 'anchorTask', title: 'Task reference', widget: 'json' },
       { path: 'content', title: 'Reply', widget: 'json', required: true },
       { path: 'replyTarget', title: 'Reply target', widget: 'json', required: true },
       { path: 'localId', title: 'Durable message identity for retry', widget: 'text' },
     ] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.reply'],
+    approvalPresentation: { technicalInputPaths: ['discussionId', 'replyTarget', 'localId'],
+      projectInput: presentDiscussionReply,
+      inputSchema: lazyZodSchema(() => z.union(DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].def.options.map(schema => z.safeExtend(schema, {
+        deliveryConnection: z.optional(z.string()), deliveryConversation: z.optional(z.string()),
+      })))),
+      inputHints: { title: 'Reply in a discussion', fields: [
+        { path: 'discussionId', title: 'Discussion', widget: 'text' },
+        { path: 'anchorTask', title: 'Task reference', widget: 'json' },
+        { path: 'deliveryConnection', title: 'Connection', widget: 'text' },
+        { path: 'deliveryConversation', title: 'Conversation', widget: 'text' },
+        ...messageContentFields('Reply'),
+        { path: 'replyTarget', title: 'Reply target', widget: 'json', required: true },
+        { path: 'localId', title: 'Durable message identity for retry', widget: 'text' },
+      ] } },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'reply'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.participants.list', executionPlacement: 'account', approval: { result: 'required' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'List discussion participants',
     description: 'Inspect the authorized Discussion roster through its current grants. Membership and private Follow choices remain separate.',
     safety: 'safe', sideEffectClass: 'read', placements: [],
@@ -314,7 +377,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.candidates.list', executionPlacement: 'account', approval: { result: 'required' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Find discussion participants',
     description: 'Search eligible people or page accessible Sessions on this Home. Models project only supplied ordinary authoring selections; this read never probes, starts or invites a participant.',
     safety: 'safe', sideEffectClass: 'read', placements: [],
@@ -333,7 +395,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.settings.get', executionPlacement: 'account', approval: { result: 'required' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Read discussion settings',
     description: 'Read the Discussion check-in override. An absent override inherits the Account setting; null never pauses.',
     safety: 'safe', sideEffectClass: 'read', placements: [],
@@ -348,7 +409,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.settings.set', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Set discussion settings',
     description: 'Set this Discussion’s check-in override through its current owner or admin authority. Empty settings restore Account inheritance; null never pauses.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
@@ -366,7 +426,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   {
     id: 'discussion.invite', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
     sessionTarget: { field: 'participant.sessionId', cardinality: 'one' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Invite a participant to a discussion',
     description: 'Invite a person, bind an existing Session, or reserve a model slot and start its ordinary Session without an initial prompt. Retain the same slot on an uncertain start. This grants no access to an anchored source.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
@@ -386,7 +445,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
     id: 'discussion.participant.policy.set', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' },
     sessionTarget: { field: 'participant.sessionId', cardinality: 'one' },
     approval: { result: 'optional', flow: 'deferred' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Set a discussion participant answer policy',
     description: 'Choose when addressed, reads only, private drafts for review, or watch and speak up. Watching spends model turns even when the agent stays silent. Changing Action confirmation does not waive private draft review.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
@@ -405,7 +463,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   {
     id: 'discussion.participant.remove', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' },
     approval: { result: 'optional', flow: 'deferred' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Remove a discussion invitation',
     description: 'Remove a person’s direct grant, detach an existing Session, or archive a Discussion-owned model Session through ordinary Session lifecycle. Inherited Team and Group access remains explicit.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
@@ -422,7 +479,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.leave', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' }, requiredAuthority: 'present_user',
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Leave a discussion',
     description: 'Remove only the present person’s direct invitation. An owner must transfer ownership or choose the existing archive operation; inherited access is not removed.',
     safety: 'safe', sideEffectClass: 'write', placements: [],
@@ -437,14 +493,14 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   {
     id: 'discussion.owner.transfer', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' }, requiredAuthority: 'present_user',
     irreversible: true,
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Transfer discussion ownership',
     description: 'The current owner transfers ownership to an eligible person in the same grant transaction. Cancelling approval preserves ownership.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
     bindings: { mcpToolName: 'discussion_owner_transfer', voiceClientToolName: 'discussion_owner_transfer' },
     serverTransport: { method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.ownerTransfer },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { description: 'The selected person becomes the owner. You will need their help to transfer ownership back.', fields: [
+    approvalPresentation: { summary: () => 'The selected person becomes the owner. You will need their help to transfer ownership back.' },
+    inputHints: { fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'accountId', title: 'Successor Account id', widget: 'text', required: true },
     ] },
@@ -454,7 +510,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.access.grants.list', executionPlacement: 'account', approval: { result: 'required' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Inspect discussion sharing',
     description: 'Read the Discussion’s effective access and explicit Account, Team and Group grants through the shared resource grant owner.',
     safety: 'safe', sideEffectClass: 'read', placements: [],
@@ -468,7 +523,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.access.grants.set', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Share a discussion',
     description: 'Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
@@ -487,7 +541,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
   {
     id: 'discussion.access.grants.remove', executionPlacement: 'account', approval: { result: 'optional', flow: 'deferred' },
     irreversible: true,
-    originalExecution: { accountRoot: 'allowed' },
     title: 'Remove discussion sharing',
     description: 'Remove an explicit resource grant through the same shared resource grant owner and current access checks.',
     safety: 'danger', sideEffectClass: 'write', placements: [],
@@ -503,3 +556,6 @@ export const DISCUSSION_ACTION_SPECS_V1 = Object.freeze(defineActionSpecs([
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'access', 'grants', 'remove'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
 ] as const));
+}
+
+export const DISCUSSION_ACTION_SPECS_V1: ReturnType<typeof createDiscussionActionSpecsV1> = lazyActionSpecArray(createDiscussionActionSpecsV1);

@@ -7,28 +7,45 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
-import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentCreateResponseV1Schema, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { createCliReviewCommentActionExecutorFromCredentials } from '../../../../../cli/src/agent/reviews/comments/executor';
+import { createReviewRunCommentService } from '../../../../../cli/src/agent/executionRuns/profiles/review/reviewComments';
+import { materializeWorkflowSessionReview, type WorkflowSessionReviewInput } from '../../../../../cli/src/daemon/workflows/reviewSessionStep';
+import { createWorkflowSessionStepExecutor } from '../../../../../cli/src/daemon/workflows/sessionStepExecutor';
+import { createCredentialedAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '../../../../../cli/src/api/artifacts/accountArtifactStore';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ExecutionRunState } from '../../../../../cli/src/agent/runtime/bridges/executionRun/executionRunTypes';
+import { createReviewCommentPrincipalSigningInputV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { registerReviewCommentRoutes } from './routes';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerReviewHumanRoutes } from '../reviewHumanRoutes';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 function unused(): Promise<never> {
     return Promise.reject(new Error('unexpected_action_dependency'));
@@ -49,7 +66,6 @@ function actionDependencies(overrides: Partial<ActionExecutorDeps>): ActionExecu
         sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: () => { throw new Error('unexpected_voice_dependency'); },
         teleportVoiceAgentToSessionRoot: unused,
         daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
-        isActionApprovalRequired: () => false,
         ...overrides,
     };
 }
@@ -60,6 +76,306 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-workflow-review-scope-', initAuth: true, initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['detached', 'session', 'shared_session', 'workflow_session', 'shared_workflow_session'] as const)('persists native findings through the signed host and durable Home owner: %s', async origin => {
+        const workflowSession = origin === 'workflow_session' || origin === 'shared_workflow_session';
+        const sharedMachine = origin === 'shared_session' || origin === 'shared_workflow_session';
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const machineId = randomUUID(), installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: sharedMachine ? outsider.id : account.id, machineId, installationId, keyPair });
+        const otherMachineId = randomUUID(), otherInstallationId = randomUUID();
+        await createTrustedMachineInstallation({ accountId: account.id, machineId: otherMachineId,
+            installationId: otherInstallationId, keyPair });
+        const reviewId = randomUUID();
+        if (!workflowSession) await db.artifact.create({ data: { id: reviewId, accountId: account.id,
+            header: Buffer.from(encodePlainArtifactStoredContent({ title: 'Native review' }), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent({ body: '' }), 'base64'),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'), reviewMetadata: { create: {
+                subjectKind: 'repository', sourceKind: 'direct', state: 'running', currentRoundOrdinal: 1, startedAt: new Date(1),
+            } } } });
+        const sessionId = origin === 'detached' ? null : randomUUID();
+        if (sessionId) {
+            const placement = origin === 'shared_session'
+                ? { homeId: await getOrCreateServerIdentityId(), accountId: account.id, sessionId, machineId, installationId }
+                : undefined;
+            await db.session.create({ data: { id: sessionId, accountId: account.id,
+                tag: sessionId, metadata: '{}', encryptionMode: 'plain', runtimeMachineTarget: placement } });
+            if (placement) await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId, data: '{}' } });
+        }
+        const run: ExecutionRunState = { runId: randomUUID(), callId: randomUUID(), sidechainId: randomUUID(), sessionId,
+            depth: 0, intent: 'review', backendId: 'coderabbit', backendTarget: { kind: 'builtInAgent', agentId: 'coderabbit' },
+            instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+            ioMode: 'request_response', status: 'running', startedAtMs: 1,
+            intentInput: { reviewReviewerId: 'native-reviewer' } };
+        await withAuthenticatedTestApp(app => { registerReviewCommentRoutes(app); artifactsRoutes(app);
+            registerAccountEncryptionRoutes(app); registerReviewHumanRoutes(app); }, async app => {
+            let attack: 'none' | 'machine' | 'account' | 'run' | 'engine' = 'none';
+            const requests: Array<{ path: string; status: number; body: unknown }> = [];
+            const previousAdapter = axios.defaults.adapter;
+            const adapter: AxiosAdapter = async config => {
+                const headers = AxiosHeaders.from(config.headers);
+                const path = new URL(config.url!, 'http://localhost').pathname;
+                let payload: unknown = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+                if (attack === 'account' && path.startsWith('/v1/reviews/comments')) headers.set('Authorization', `Bearer ${outsiderToken}`);
+                if ((attack === 'run' || attack === 'engine') && path.endsWith('/prepareBatch')) {
+                    const batch = ReviewCommentMutationBatchRequestV1Schema.parse(payload);
+                    payload = { items: batch.items.map(item => {
+                        if (!item.principalHeader) throw new Error('detached_run_principal_missing');
+                        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
+                            item.principalHeader, 'base64url').toString('utf8')));
+                        if (principal.actor.kind !== 'executionRun' || !principal.proof) throw new Error('detached_run_principal_missing');
+                        if (attack === 'run') principal.actor.runId = 'another-run';
+                        else {
+                            if (!principal.currentIntent) throw new Error('run_current_intent_missing');
+                            principal.actor.agentId = 'another-engine';
+                            principal.currentIntent.agentId = 'another-engine';
+                        }
+                        const { signatureBase64Url: _signature, ...unsignedProof } = principal.proof;
+                        principal.proof.signatureBase64Url = Buffer.from(tweetnacl.sign.detached(
+                            createReviewCommentPrincipalSigningInputV1({ ...principal, proof: unsignedProof }),
+                            keyPair.secretKey)).toString('base64url');
+                        return { ...item, principalHeader: Buffer.from(JSON.stringify(principal)).toString('base64url') };
+                    }) };
+                }
+                const response = await app.inject({ method: config.method?.toUpperCase() as 'GET' | 'POST' | 'PATCH',
+                    url: new URL(config.url!, 'http://localhost').pathname, headers: headers.toJSON() as Record<string, string>,
+                    ...(config.params ? { query: config.params } : {}),
+                    ...(payload === undefined ? {} : { payload: JSON.stringify(payload) }) });
+                requests.push({ path: new URL(config.url!, 'http://localhost').pathname, status: response.statusCode, body: response.json() });
+                return { data: response.json(), status: response.statusCode, statusText: response.statusMessage,
+                    headers: response.headers, config };
+            };
+            axios.defaults.adapter = adapter;
+            try {
+                const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token, encryption: null },
+                    resolveAccountId: () => account.id, resolveAccountEncryptionMode: async () => 'plain',
+                    resolvePrincipalSigningContext: async () => ({ machineId: attack === 'machine' ? otherMachineId : machineId,
+                        installationId: attack === 'machine' ? otherInstallationId : installationId,
+                        privateKeyBase64Url: Buffer.from(keyPair.secretKey).toString('base64url') }) });
+                const service = createReviewRunCommentService({ cwd: '/repo', scope: { workspace: { machineId, path: '/repo' } }, execute });
+                if (workflowSession && sessionId) {
+                    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                        createCredentialedAccountArtifactStore({ token, encryption: null })));
+                    const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review.',
+                        reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId } }] });
+                    const reviewerId = reviewReviewerIdsForStartV1(reviewInput)[0]!;
+                    const { reviewRound: reviewRound } = await records.start({ reviewId, title: 'Session Review', subjectKind: 'repository',
+                        sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
+                    // Captured mixed-review topology: the fresh model Session is
+                    // distinct from the Workflow's original source Session.
+                    const originSessionId = randomUUID(), logicalInvocationId = randomUUID(), invocationId = randomUUID();
+                    await db.session.create({ data: { id: originSessionId, accountId: account.id,
+                        tag: originSessionId, metadata: '{}', encryptionMode: 'plain' } });
+                    const step = { kind: 'step' as const, id: 'review',
+                        document: { text: 'Review', references: [], attachments: [] }, input: [],
+                        execution: { conversation: { kind: 'fresh' as const } } };
+                    const definition = validateWorkflowDefinition({ version: 1,
+                        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                        blocks: [step] }).normalizedDefinition;
+                    if (!definition) throw new Error('invalid_session_review_workflow');
+                    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+                        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+                            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                            origin: { kind: 'direct', originSessionId }, authorization: { principal: { kind: 'host' } } },
+                        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+                    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+                    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                        binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: run.runId }, acceptedSnapshot: accepted.snapshot }));
+                    await db.automationRun.create({ data: { id: run.runId, accountId: account.id,
+                        originKind: 'direct', causeKind: null, originSessionId, scheduledAt: new Date(), dueAt: new Date(),
+                        workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+                        state: 'running', workflowCustodyState: 'pending', claimedByMachineId: machineId, assignments: { create: {
+                            machineId, ...(sharedMachine ? { admittedMachineInstallationId: installationId, admittedMachineRole: 'use' } : {}),
+                        } } } });
+                    const baseProgress = { kind: 'happier.workflow-progress.v1' as const,
+                        invocationPath: { blockId: 'review', scope: [] }, blockKind: 'step' as const,
+                        attempt: '1', logicalInvocationRecordId: logicalInvocationId,
+                        execution: { kind: 'session' as const, sessionId, localInputId: 'actual-model-input' } };
+                    const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...baseProgress, previousAttemptRecordId: logicalInvocationId });
+                    for (const row of [{ id: logicalInvocationId, sequence: 1n, attempt: 0n, lifecycle: 'superseded' },
+                        { id: invocationId, sequence: 2n, attempt: 1n, lifecycle: 'running' }] as const) {
+                        await db.workflowRunInvocation.create({ data: { id: row.id, runId: run.runId,
+                            sequence: row.sequence, parentRecordId: null, memberOrdinal: 0n, attempt: row.attempt,
+                            contentRevision: 1n, lifecycle: row.lifecycle,
+                            contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                                progress: WorkflowProgressEnvelopeV1Schema.parse({ ...baseProgress, attempt: row.attempt.toString(),
+                                    ...(row.attempt === 0n ? {} : { previousAttemptRecordId: logicalInvocationId }) }),
+                                binding: { v: 1, purpose: 'invocation_progress', accountId: account.id, runId: run.runId,
+                                    recordId: row.id, sequence: row.sequence.toString(), parentRecordId: null, memberOrdinal: '0',
+                                    attempt: row.attempt.toString() } })) } });
+                    }
+                    const sessionParams = (physicalInvocationId: string, targetRound: typeof reviewRound) => ({
+                        runId: run.runId, invocationRecordId: physicalInvocationId, invocation: progress,
+                        step,
+                        input: { text: 'Review', references: [], attachments: [], values: [
+                            { reviewRound: targetRound }, { kind: 'review_session.v1', reviewerId }] },
+                        execution: {}, executionTarget: { kind: 'session' as const }, originSessionId,
+                        authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const },
+                        workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' },
+                        beforeInputAdmission: unused, onInputAccepted: unused,
+                    });
+                    const materialize = (input: WorkflowSessionReviewInput) => materializeWorkflowSessionReview({
+                        ...input,
+                        context: { surface: 'agent', serverId: 'home' },
+                        workspace: { machineId, path: '/repo' }, agentId: 'coderabbit', serverId: 'home',
+                        comments: Object.assign((request: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
+                            execute(request.actionId, request.input,
+                                request.reviewCommentPrincipal ? { principal: request.reviewCommentPrincipal } : undefined),
+                        { createBatch: execute.createBatch }),
+                    });
+                    const observeSession = (rawText: string, physicalInvocationId = invocationId, targetRound = reviewRound) => createWorkflowSessionStepExecutor({
+                        credentials: { token, encryption: null }, prepareConversation: unused, materializeConversation: unused,
+                        materializeReview: materialize,
+                        // The native Session conversation is the external boundary. Its
+                        // correlated reply goes through the real executor and materializer.
+                        sessionInput: { enqueue: unused, observe: async () => ({ ok: true, sessionId,
+                            localId: 'actual-model-input', result: { kind: 'final_text', text: rawText } }) },
+                    })(sessionParams(physicalInvocationId, targetRound));
+                    const materializeSession = (id: string, physicalInvocationId = invocationId, targetRound = reviewRound) => observeSession(JSON.stringify({
+                        reviewOutcome: 'complete', summary: 'Inspected.', overviewMarkdown: 'Inspected.',
+                        findings: [{ id, title: 'Rollback omitted', severity: 'high', category: 'correctness',
+                            summary: 'Restore the previous state when publication fails.' }], questions: [], assumptions: [],
+                    }), physicalInvocationId, targetRound);
+                    expect(await observeSession('The repository looks fine; no persisted Review receipt.'))
+                        .toMatchObject({ kind: 'completed', result: { commentIds: [], perEngineOutcome: [
+                            { key: reviewerId, outcome: 'failed', errorCode: 'invalid_output' }] } });
+                    expect(await db.reviewComment.count({ where: { reviewId } })).toBe(0);
+                    const result = await materializeSession('workflow-model-finding');
+                    expect(result, JSON.stringify(requests)).toMatchObject({ kind: 'completed', result: {
+                        reviewRound, perEngineOutcome: [{ key: reviewerId, outcome: 'completed', materialization: { kind: 'complete' } }],
+                        commentIds: [expect.any(String)],
+                    } });
+                    const stored = await db.reviewComment.findFirstOrThrow({ where: { reviewId } });
+                    expect(stored).toMatchObject({ accountId: account.id, runId: run.runId, sessionId, serverRevision: 1 });
+                    expect(JSON.parse(stored.authorJson)).toEqual({ kind: 'workflow', runId: run.runId });
+                    // Re-observing the same correlated Session reply consumes its
+                    // materialized finding; it cannot create another comment/appearance.
+                    expect(await materializeSession('workflow-model-finding')).toMatchObject({ kind: 'completed', result: {
+                        reviewRound, commentIds: [stored.id], perEngineOutcome: [{ materialization: { kind: 'complete' } }],
+                    } });
+                    expect(await db.reviewComment.findFirstOrThrow({ where: { reviewId } })).toEqual(stored);
+                    expect(await db.reviewCommentAppearance.count({ where: { reviewId } })).toBe(1);
+                    for (const kind of ['machine', 'account'] as const) {
+                        attack = kind;
+                        expect(await materializeSession(`foreign-${kind}`)).toMatchObject({ kind: 'completed', result: {
+                            commentIds: [], perEngineOutcome: [{ materialization: { kind: 'failed', errorCode: 'review_comment_permission_denied' } }],
+                        } });
+                    }
+                    attack = 'none';
+                    if (sharedMachine) {
+                        const assignment = { runId_machineId: { runId: run.runId, machineId } };
+                        await db.automationRunAssignment.update({ where: assignment,
+                            data: { admittedMachineInstallationId: randomUUID() } });
+                        expect(await materializeSession('stale-installation')).toMatchObject({ kind: 'completed', result: {
+                            commentIds: [], perEngineOutcome: [{ materialization: { kind: 'failed', errorCode: 'review_comment_permission_denied' } }],
+                        } });
+                        await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: installationId } });
+                        const installedRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                            createCredentialedAccountArtifactStore({ token: outsiderToken, encryption: null })));
+                        const { reviewRound: privateRound } = await installedRecords.start({ reviewId: randomUUID(), title: 'Installed Account Review',
+                            subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
+                        expect(await materializeSession('private-review', invocationId, privateRound)).toMatchObject({
+                            kind: 'completed', result: { commentIds: [], perEngineOutcome: [{ materialization: {
+                                kind: 'failed', errorCode: 'review_comment_encryption_material_unavailable',
+                            } }] },
+                        });
+                        expect(await db.reviewComment.count({ where: { reviewId: privateRound.reviewId } })).toBe(0);
+                    }
+                    expect(await materializeSession('foreign-invocation', randomUUID())).toMatchObject({ kind: 'completed', result: {
+                        commentIds: [], perEngineOutcome: [{ materialization: { kind: 'failed', errorCode: 'review_comment_permission_denied' } }],
+                    } });
+                    expect(await db.reviewComment.count({ where: { reviewId } })).toBe(1);
+                    if (result.kind !== 'completed') throw new Error('Expected the actual Session Review receipt');
+                    const receipt = ReviewStartTerminalValueV1Schema.parse(result.result);
+                    await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2,
+                        reviewerOutcomes: receipt.perEngineOutcome, runs: [{ kind: 'workflow', runId: run.runId }] });
+                    const humanHeaders = { authorization: `Bearer ${token}` };
+                    const request = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/reviewers`, headers: humanHeaders,
+                        payload: { roundOrdinal: 1, reviewers: [{ principal: { kind: 'account', accountId: account.id }, required: true }] } });
+                    expect(request.statusCode, request.body).toBe(200);
+                    const verdict = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/verdicts`, headers: humanHeaders,
+                        payload: { roundOrdinal: 1, verdict: 'approve' } });
+                    expect(verdict.statusCode, verdict.body).toBe(200);
+                    const readHuman = async () => {
+                        const response = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: humanHeaders });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return response.json();
+                    };
+                    expect(await readHuman()).toMatchObject({ roundOrdinal: 1, needsYou: { requestedVerdict: false } });
+                    const beforeReplay = await records.read(reviewId);
+                    const executor = createActionExecutor({ reviewRecords: () => records });
+                    // This is the built-in replay's real round-preparation Action,
+                    // consuming the prior Session receipt and the admitted Review id.
+                    const next = await executor.execute(REVIEW_PREPARE_ROUND_ACTION_ID_V1, { reviewRound, reviewInput,
+                        previousRoundContext: { runId: run.runId, state: 'succeeded', outcomes: [receipt] } }, { surface: 'ui' });
+                    expect(next, JSON.stringify(next)).toMatchObject({ ok: true,
+                        result: { reviewRound: { reviewId, roundOrdinal: 2 } } });
+                    const afterReplay = await records.read(reviewId);
+                    expect(afterReplay?.rounds[0]).toEqual(beforeReplay?.rounds[0]);
+                    expect(afterReplay?.rounds.map(round => ({ ordinal: round.ordinal, state: round.state })))
+                        .toEqual([{ ordinal: 1, state: 'completed' }, { ordinal: 2, state: 'running' }]);
+                    expect(await db.reviewMetadata.findMany({ where: { artifact: { accountId: account.id } }, select: { artifactId: true } }))
+                        .toEqual([{ artifactId: reviewId }]);
+                    expect(await db.reviewComment.count({ where: { reviewId } })).toBe(1);
+                    expect(await db.reviewCommentAppearance.count({ where: { reviewId } })).toBe(1);
+                    expect(await readHuman()).toMatchObject({ roundOrdinal: 2, needsYou: { requestedVerdict: true },
+                        verdicts: [{ roundOrdinal: 1, accountId: account.id, verdict: 'approve' }] });
+                    const currentVerdict = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/verdicts`, headers: humanHeaders,
+                        payload: { roundOrdinal: 2, verdict: 'approve' } });
+                    expect(currentVerdict.statusCode, currentVerdict.body).toBe(200);
+                    expect(await readHuman()).toMatchObject({ roundOrdinal: 2, needsYou: { requestedVerdict: false } });
+                    expect(await db.reviewVerdict.count({ where: { reviewId } })).toBe(2);
+                    return;
+                }
+                const materialize = (id: string, sourceRun = run) => service.materialize({ run: sourceRun, review: { reviewId, roundOrdinal: 1 },
+                    reviewedFingerprint: null, findings: [{ id, title: 'Rollback omitted', severity: 'high', category: 'correctness', summary: 'Restore the previous state when publication fails.' }] });
+                const result = await materialize('native-finding');
+                expect(result, JSON.stringify(requests)).toMatchObject({ status: 'materialized', failures: [] });
+                expect(result.commentIds).toHaveLength(1);
+                const stored = await db.reviewComment.findUniqueOrThrow({ where: { id: result.commentIds[0] } });
+                expect(stored).toMatchObject({ reviewId, runId: run.runId, sessionId, serverRevision: 1 });
+                expect(JSON.parse(stored.authorJson)).toEqual(sessionId
+                    ? { kind: 'agent', agentId: 'coderabbit', sessionId }
+                    : { kind: 'executionRun', agentId: 'coderabbit', runId: run.runId });
+                expect(await execute('reviews.comments.list', { reviewId, authorKind: sessionId ? 'agent' : 'executionRun',
+                    authorId: 'coderabbit', includeHistory: true })).toMatchObject({ items: [{ id: stored.id }] });
+                const read = ReviewCommentCreateResponseV1Schema.parse(await execute('reviews.comments.create', {
+                    reviewId, workspace: { machineId, path: '/repo' }, anchor: { kind: 'file', filePath: 'control.ts' },
+                    snapshot: { kind: 'none', capturedAt: 1 }, body: 'Person control', clientMutationId: randomUUID(),
+                }));
+                expect(read.comment.author).toEqual({ kind: 'user', userId: account.id });
+                if (origin === 'shared_session') {
+                    const unplacedSessionId = randomUUID();
+                    await db.session.create({ data: { id: unplacedSessionId, accountId: account.id,
+                        tag: unplacedSessionId, metadata: '{}', encryptionMode: 'plain' } });
+                    expect(await materialize('unplaced-session', { ...run, sessionId: unplacedSessionId })).toMatchObject({
+                        status: 'failed', commentIds: [], failures: [{ errorCode: 'review_comment_permission_denied' }],
+                    });
+                    attack = 'account';
+                    expect(await materialize('foreign-bearer')).toMatchObject({
+                        status: 'failed', commentIds: [], failures: [{ errorCode: 'review_comment_not_found' }],
+                    });
+                    expect(await db.reviewComment.count({ where: { reviewId } })).toBe(2);
+                }
+                if (origin === 'detached') {
+                    for (const kind of ['machine', 'account', 'run', 'engine'] as const) {
+                        attack = kind;
+                        const requestStart = requests.length;
+                        expect(await materialize(`forged-${kind}`)).toMatchObject({ status: 'failed', commentIds: [],
+                            failures: [{ errorCode: 'review_comment_permission_denied' }] });
+                        expect(requests.slice(requestStart).filter(request => request.path.startsWith('/v1/reviews/comments/mutations/')))
+                            .toMatchObject([{ path: '/v1/reviews/comments/mutations/prepareBatch', status: 200,
+                                body: { items: [{ ok: false, errorCode: 'review_comment_permission_denied' }] } }]);
+                    }
+                    expect(await db.reviewComment.count({ where: { reviewId } })).toBe(2);
+                }
+            } finally { axios.defaults.adapter = previousAdapter; }
+        }, { authentication: 'real' });
+    });
 
     it.each(['origin', 'originless', 'nested', 'nested_e2ee'] as const)('reads the admitted reviewSession through the real signed Action transport: %s', async origin => {
         const mode = origin === 'nested_e2ee' ? 'e2ee' : 'plain';
@@ -93,15 +409,18 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
             await db.session.create({ data: { id, accountId: id === targetId || id === siblingId ? targetOwner.id : account.id,
                 tag: id, metadata: '{}', encryptionMode: mode } });
         }
-        await db.sessionShare.createMany({ data: [targetId, siblingId].map(sessionId => ({
-            sessionId, sharedByUserId: targetOwner.id, sharedWithUserId: account.id, accessLevel: 'edit',
-        })) });
+        await db.sessionGrant.createMany({ data: ([targetId, siblingId].map(sessionId => ({
+            sessionId, createdByAccountId: targetOwner.id, accountId: account.id, accessLevel: 'edit',
+        }))).map(data => ({ ...data, principalKind: 'account' })) });
         // A real person explicitly chooses the target. A Session-origin field
         // does not turn this user admission into an autonomous Session grant.
         const address = { serverId: 'home', sessionId: targetId };
         const siblingAddress = { serverId: 'home', sessionId: siblingId };
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
-        await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(app => {
+            registerReviewCommentRoutes(app);
+            registerWorkflowRunStorageRoutes(app);
+        }, async app => {
             const requests: Array<{ path: string; status: number; error?: string }> = [];
             let revokeBeforeCommit = false;
             let tamperSignedScope = false;
@@ -112,7 +431,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 const url = new URL(config.url!, 'http://localhost');
                 if (revokeBeforeCommit && url.pathname === '/v1/reviews/comments/mutations/commit') {
                     revokeBeforeCommit = false;
-                    await db.sessionShare.deleteMany({ where: { sessionId: targetId, sharedWithUserId: account.id } });
+                    await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: targetId, accountId: account.id } });
                 }
                 const headers = AxiosHeaders.from(config.headers);
                 if (tamperSignedScope) {
@@ -254,40 +573,14 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                             binding: { v: 1, purpose: 'invocation_progress', accountId: account.id, runId, recordId: id,
                                 sequence: String(sequence), parentRecordId, memberOrdinal, attempt: '0' } })) } });
                 }
-                const readKeyCensus = async (id: string) => {
-                    const key = await db.workflowRunDataKeyEnvelope.findUnique({ where: { runId_recipientAccountId: { runId: id, recipientAccountId: account.id } } });
-                    const encryptedDataKey = key ? privacyKit.encodeBase64(key.encryptedDataKey) : null;
-                    return WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: id, ownerAccountId: account.id, visibleTeamId: null,
-                        encryptionMode: mode, access: 'owner', ownerAccountCurrentness: encryption.witness,
-                        dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey, recipients: [] });
-                };
                 const runs = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => account.id,
                     resolveEncryption: async () => encryption,
                     definitions: { get: unused }, normalizeAbsolutePath: path => path.startsWith('/') ? path : null, randomBytes,
                     storage: { execute: async operation => {
-                        if (operation.operation === 'invocations.list' || operation.operation === 'invocations.get') {
-                            const rows = await db.workflowRunInvocation.findMany({ where: { runId: operation.runId,
-                                ...(operation.operation === 'invocations.get' ? { id: operation.invocationId } : {}) }, orderBy: { sequence: 'asc' } });
-                            const index = (row: typeof rows[number]) => WorkflowRunInvocationIndexV1Schema.parse({ id: row.id, runId: row.runId,
-                                parentRecordId: row.parentRecordId, lifecycle: row.lifecycle,
-                                sequence: row.sequence.toString(), memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString(),
-                                contentRevision: row.contentRevision.toString(), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() });
-                            if (operation.operation === 'invocations.get') {
-                                const row = rows[0];
-                                if (!row) throw new Error('invocation_not_found');
-                                return { invocation: { index: index(row), contentEnvelope: row.contentEnvelope, parentRevision: 0 } };
-                            }
-                            return { invocations: rows.map(index), parentRevision: 0, keyCensus: await readKeyCensus(operation.runId),
-                                progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.id, row.contentEnvelope])) };
-                        }
-                        if (operation.operation !== 'get') throw new Error('unexpected_storage_operation');
-                        const row = await db.automationRun.findUniqueOrThrow({ where: { id: operation.runId } });
-                        return { run: WorkflowRunSummaryV1Schema.parse({ id: row.id, sourceArtifactId: null, ownerAccountId: account.id, visibleTeamId: null,
-                            origin: accepted.snapshot.origin, state: 'queued', revision: 0, machineId, workflowCustodyState: 'pending', originDeliveryAckRevision: null,
-                            availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
-                            createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() }),
-                            acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope: null, resultEnvelope: null,
-                            keyCensus: await readKeyCensus(row.id) };
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                            headers: { authorization: `Bearer ${token}` }, payload: operation });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return response.json();
                     } } });
                 let producedPrincipal: ReviewCommentPrincipalHeaderV1 | undefined;
                 const executor = createActionExecutor(actionDependencies({ workflowAction: args => runs.execute(args),
@@ -303,6 +596,10 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 }));
                 const context = {
                     surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: account.id,
+                    // The person allowed this Action on the Agent surface; signed Home access remains real below.
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+                        'reviews.comments.setDisposition': ['agent'],
+                    } }),
                     ...(origin !== 'originless' ? { defaultSessionId: originId } : {}),
                     actionRequestId, actionCaller: { kind: 'workflowRun', runId, authorization: accepted.snapshot.authorization },
                 } as const;
@@ -313,7 +610,8 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 const firstPrincipal = producedPrincipal;
                 if (nested) {
                     expect(await executor.execute('reviews.comments.list', { sessionId: siblingId }, context))
-                        .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+                        .toMatchObject({ ok: false });
+                    expect(requests.at(-1)).toMatchObject({ status: 400, error: 'review_comment_permission_denied' });
                     const sibling = await executor.execute('reviews.comments.list', { sessionId: siblingId }, {
                         ...context, actionRequestId: `${runId}/${siblingInvocationId}/0`,
                     });
@@ -324,7 +622,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 }
                 const verdictContext = { ...context, actionRequestId: `${runId}/${verdictInvocationId}/0` };
                 const verdict = await executor.execute('reviews.comments.setDisposition', verdictInput(targetId), verdictContext);
-                expect(verdict, JSON.stringify(requests)).toMatchObject({ ok: true, result: { comment: {
+                expect(verdict, JSON.stringify({ requests, verdict })).toMatchObject({ ok: true, result: { comment: {
                     id: comments.get(targetId), sessionId: targetId, serverRevision: 2, dispositions: { [`workflow:${runId}`]: 'blocking' },
                 } } });
                 // A repeated stale mutation retains the incumbent CAS contract;
@@ -391,7 +689,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                     expect(await db.reviewComment.findUniqueOrThrow({ where: { id: comments.get(targetId)! }, select: { serverRevision: true } }))
                         .toEqual({ serverRevision: 2 });
                 }
-                await db.sessionShare.deleteMany({ where: { sessionId: targetId, sharedWithUserId: account.id } });
+                await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: targetId, accountId: account.id } });
                 await expect(transport('reviews.comments.list', { sessionId: targetId }, { principal: firstPrincipal }))
                     .rejects.toMatchObject({ code: 'review_comment_permission_denied' });
             } finally {

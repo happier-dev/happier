@@ -1,6 +1,6 @@
 /** Per-direction flow accounting: receive window, credit and ack cadence. */
-import {
-    type PeerTcpTunnelDirectionV1,
+import type {
+    PeerTcpTunnelDirectionV1,
 } from '@happier-dev/protocol';
 
 type DirectionState = {

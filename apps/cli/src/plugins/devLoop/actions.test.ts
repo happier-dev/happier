@@ -6,13 +6,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
+import { startPluginDevelopmentSourceObserver } from '@/plugins/authoring/sourceObserver';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 
 import { executePluginDevLoopAction } from './actions';
+import { createCliApprovalActionDeps } from '@/session/actions/approvals/cliActionDeps';
 
 const daemonControl = vi.hoisted(() => ({
   request: vi.fn(),
@@ -46,7 +55,7 @@ async function materializeDevPlugin(rootDir: string, pluginId = 'acme.dev-loop')
       version: '1.0.0',
       displayName: 'Acme Dev Loop',
       description: 'Dev-loop action fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: {
         daemon: './daemon.mjs',
         development: './src/daemon.ts',
@@ -66,6 +75,22 @@ describe('executePluginDevLoopAction', () => {
     daemonControl.development.mockReset();
   });
 
+  it('carries the daemon busy reason through uninstall and the public approval result projection', async () => {
+    daemonControl.request.mockResolvedValue({ kind: 'busy', pluginId: 'acme.dev-loop' });
+    const result = await executePluginDevLoopAction({ actionId: 'plugins.uninstall', input: { pluginId: 'acme.dev-loop' } });
+    const request = ApprovalRequestV2Schema.parse({ v: 2, actionId: 'plugins.uninstall',
+      actionArgs: { pluginId: 'acme.dev-loop' }, status: 'executed', summary: 'Remove plugin',
+      createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home-1', serverIdentityId: 'home-identity', accountId: 'account-1', machineId: 'machine-1',
+        target: { kind: 'machine', machineId: 'machine-1' }, actionId: 'plugins.uninstall', requestId: 'uninstall-1' },
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+      execution: { executedAtMs: 3, ok: true, result },
+    });
+    expect(readApprovalExecutionFailure(request)).toMatchObject({ ok: false, errorCode: 'busy',
+      error: expect.stringContaining('acme.dev-loop') });
+  });
+
   it('unregisters the exact development root through the daemon owner and reports failures', async () => {
     const status = { roots: [], plugins: [] };
     daemonControl.development.mockResolvedValueOnce({ kind: 'status', status });
@@ -81,6 +106,59 @@ describe('executePluginDevLoopAction', () => {
     await expect(executePluginDevLoopAction({
       actionId: 'plugins.dev.unregister', input: { projectRoot: '/workspace/plugin' },
     })).resolves.toEqual({ ok: false, kind: 'plugins_dev_unregister', diagnostics: [{ code: 'root_missing', message: 'Missing root' }] });
+  });
+
+  const failureCause = { phase: 'plugins.change.prepare', errorClass: 'Error' as const,
+    errorCode: 'plugin_change_superseded', httpStatus: null };
+  const registryRequirement = { registryOrigin: 'https://registry.example.test',
+    packageName: '@acme/dev-loop', registryProfileId: null };
+
+  it.each([
+    {
+      name: 'failure cause',
+      input: { path: '/workspace/plugin', dev: true },
+      daemonResult: { kind: 'failed', code: 'plugin_change_failed', details: { failureCause } },
+      failure: { errorCode: 'plugin_change_failed', failureCause },
+    },
+    {
+      name: 'registry profile requirement',
+      input: { source: { kind: 'marketplace', sourceId: 'catalog-1', pluginId: 'acme.dev-loop',
+        version: '1.0.0', packageName: registryRequirement.packageName } },
+      daemonResult: { kind: 'registryProfileRequired', ...registryRequirement },
+      failure: { errorCode: 'plugin_registry_profile_required', details: registryRequirement },
+    },
+  ])('retains the daemon $name in install approval preparation', async ({ input, daemonResult, failure }) => {
+    daemonControl.request.mockResolvedValueOnce(daemonResult);
+    const deps = createCliApprovalActionDeps({}, {
+      approvalsStore: null,
+      managedMachineReferences: async () => { throw new Error('Unexpected Machine lookup'); },
+      normalizeStringValue: value => typeof value === 'string' ? value : null,
+      pluginInstallApprovalChangeServices: {},
+      readRecord: value => value && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown> : {},
+      resolvePluginInstallWorkspaceRoot: async () => undefined,
+      resolvePluginInstallRegistry: async () => ({ ok: true, registry: createCliRegistryHostV1() }),
+    });
+    if (!deps.buildApprovalPreview) throw new Error('Expected approval preview owner');
+    await expect(deps.buildApprovalPreview({ actionId: 'plugins.install',
+      input, context: { surface: 'cli' }, defaultPreview: { actionId: 'plugins.install', actionArgs: input, summary: 'Install plugin' },
+    })).resolves.toMatchObject({ ok: false, ...failure });
+  });
+
+  it.each(['prepare', 'adopt'] as const)('retains the daemon %s failure cause in the install Action', async (phase) => {
+    const failureCause = { phase: `plugins.development.${phase}`, errorClass: 'Error' as const,
+      errorCode: 'plugin_change_superseded', httpStatus: null };
+    const failed = { kind: 'failed', code: 'plugin_change_failed', details: { failureCause } };
+    const pending = { kind: 'reviewRequired', reviewKind: 'installation', pendingChangeId: 'pending-cause',
+      reason: 'firstInstall', currentVersion: null, authorityExpansion: [], review: createPluginInstallationReviewFixture() };
+    daemonControl.request.mockResolvedValueOnce(phase === 'prepare' ? failed : pending);
+    daemonControl.status.mockResolvedValueOnce(pending);
+    daemonControl.decide.mockResolvedValueOnce(failed);
+    await expect(executePluginDevLoopAction({ actionId: 'plugins.install',
+      input: { path: '/workspace/plugin', dev: true },
+    }, { installEffectAdmitted: true })).resolves.toMatchObject({
+      ok: false, errorCode: 'plugin_change_failed', failureCause,
+    });
   });
 
   it('rejects remote archive locators before the installer can fetch network content', async () => {
@@ -648,6 +726,78 @@ describe('executePluginDevLoopAction', () => {
       }, {});
       expect(daemonControl.decide).not.toHaveBeenCalled();
     } finally {
+      await removeTempDir(sourceRoot);
+      await removeTempDir(home);
+    }
+  });
+
+  it.each([
+    { invalidSettings: true, expectedCode: 'PLUGIN_SETTINGS_DEFAULT_INVALID' },
+    { invalidSettings: false, expectedCode: 'plugin_dev_manifest_invalid' },
+  ])('preserves the source refusal through native Submit ($expectedCode)', async ({ invalidSettings, expectedCode }) => {
+    const home = await createTempDir('happier-plugin-submit-diagnostic-home-');
+    const sourceRoot = await createTempDir('happier-plugin-submit-diagnostic-source-');
+    const authoredValue = 'private-authored-default';
+    const pluginId = 'acme.submit-diagnostic';
+    const manifest = createPluginManifestV2Fixture({
+      id: pluginId,
+      ...(invalidSettings ? {
+        contributes: {
+          settings: [{
+            id: 'preferences', title: 'Preferences', scope: 'daemon', target: { kind: 'plugin' },
+            fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: authoredValue }],
+          }],
+        },
+      } : { version: 'invalid-version' }),
+    });
+    const service = createDaemonPluginChangeService({
+      prepare: createDaemonPathPluginChangePreparer({
+        happyHomeDir: home,
+        runtimeLifecycle: { prepare: async () => { throw new Error('Invalid sources must not activate plugin code'); } },
+        runManagedPluginPnpm: async () => { throw new Error('Invalid sources must not launch dependency tooling'); },
+      }),
+    });
+    const owner = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir: home,
+      submitObservation: async ({ request }) => service.requestPluginChange({
+        ...request, sourceRootPath: request.projectRoot,
+      }),
+      // Only OS watches, dependency processes and plugin execution are system
+      // boundaries; source admission, change service and Action remain real.
+      startCollectionObserver: async () => ({ stop() {} }),
+      startSourceObserver: async (projectRoot, onObservation) => startPluginDevelopmentSourceObserver({
+        projectRoot, onObservation,
+        startWatchingDirectory: () => ({ ready: Promise.resolve(), stop() {} }),
+      }),
+    });
+    try {
+      await mkdir(join(sourceRoot, '.happier-plugin'));
+      await writeFile(join(sourceRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(manifest));
+      await owner.initialize();
+
+      const result = await executePluginDevLoopAction({
+        actionId: 'plugins.dev.submit', input: { projectRoot: sourceRoot }, happyHomeDir: home,
+      }, { controlPluginDevelopment: request => owner.control(request) });
+
+      expect(result).toMatchObject({
+        ok: false, kind: 'plugins_dev_submit', diagnostics: [{ code: expectedCode }],
+      });
+      const serialized = JSON.stringify(result);
+      if (invalidSettings) {
+        expect(serialized).toContain(pluginId);
+        expect(serialized).toContain('preferences');
+        expect(serialized).toContain('enabled');
+      } else {
+        expect(serialized).not.toContain('PLUGIN_SETTINGS_');
+      }
+      expect(serialized).not.toContain(authoredValue);
+      expect(owner.readStatus().plugins).toEqual([
+        expect.objectContaining({ phase: 'unavailable', diagnostic: expect.objectContaining({ code: expectedCode }) }),
+      ]);
+      expect((await createPluginStateStore({ happyHomeDir: home }).read()).plugins).toEqual({});
+    } finally {
+      await owner.stop();
+      await service.shutdown();
       await removeTempDir(sourceRoot);
       await removeTempDir(home);
     }

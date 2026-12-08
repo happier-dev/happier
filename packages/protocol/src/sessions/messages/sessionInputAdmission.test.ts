@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { SessionMessageProvenanceV1Schema as publicSessionMessageProvenanceV1Schema } from '../general.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
+import { compilePluginJsonSchema } from '../../plugins/actions/jsonSchemaValidation.js';
 import { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '../../runtime/input/composerAttachmentV1.js';
 import { RawIngressStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { deriveSessionMutationEqualityTagV1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '../mutations/sessionMutationEqualityV1.js';
@@ -16,6 +17,47 @@ import {
 const protocol = { ...sessionInputAdmission, SessionMessageMetaSchema };
 
 describe('session input admission metadata', () => {
+  it('retains the typed runtime cause in a failed completion wait wire result', () => {
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'auth_error',
+      source: 'auth_error', occurredAt: 5,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required' } };
+    const result = { status: 'failed', code: 'session_input_turn_failed', localId: 'failed-wait', runtimeIssueV1 };
+    expect(protocol.SessionMessageSendResultV1Schema.parse(result)).toEqual(result);
+    const validate = compilePluginJsonSchema(protocol.SessionMessageSendResultV1ProtocolSchema.jsonSchema);
+    expect(validate(result)).toBe(true);
+    expect(protocol.SessionMessageSendResultV1Schema.safeParse({ ...result,
+      runtimeIssueV1: { ...runtimeIssueV1, failureCause: { ...runtimeIssueV1.failureCause, transcript: 'private' } } }).success).toBe(false);
+  });
+
+  it('publishes a projectable failed-resume result retaining the typed continuity cause', () => {
+    const errorDetail = { kind: 'connected_service_resume_unreachable',
+      continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity',
+      agentId: 'gemini', reason: 'gemini_resume_unreachable', uxDiagnostic: {
+        code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', source: 'spawn_resume',
+        agentId: 'gemini', retryable: false, suggestedActions: ['start_fresh_under_selected_account'],
+      } };
+    const result = { status: 'failed', code: 'resume_failed', localId: 'refused-input',
+      admissionResult: { status: 'accepted', localId: 'refused-input' }, errorDetail };
+    const validate = compilePluginJsonSchema(protocol.SessionMessageSendResultV1ProtocolSchema.jsonSchema);
+    expect(validate(result)).toBe(true);
+    expect(protocol.SessionMessageSendResultV1Schema.parse(result)).toEqual(result);
+    expect(validate({ ...result, errorDetail: { ...errorDetail, failurePhase: 'unknown' } })).toBe(false);
+    expect(protocol.SessionMessageSendResultV1Schema.safeParse({ ...result,
+      errorDetail: { ...errorDetail, uxDiagnostic: { ...errorDetail.uxDiagnostic,
+        diagnostics: { persistedSessionFile: '/private/native-session' } } } }).success).toBe(false);
+  });
+  it('settles onboarding as host input with the recipient permission mode and no person attribution', () => {
+    const request = protocol.SessionInputRequestV1Schema.parse({ v: 1, producer: 'hostOnboarding',
+      caller: { kind: 'host' }, permission: {} });
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'recipient', sessionRelationship: 'owner' };
+    expect(protocol.settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'read-only', inputAdmissionReceipt }))
+      .toMatchObject({ producer: 'hostOnboarding', permission: { admittedPermissionCeiling: 'read-only' } });
+    expect(protocol.settleSessionMessageProvenanceV1({ request, inputAdmissionReceipt,
+      requestedProvenance: { v: 1, kind: 'happierApp', actor: { kind: 'owner' } } }))
+      .toEqual({ v: 1, kind: 'host', producer: 'hostOnboarding' });
+    expect(protocol.SessionInputRequestV1Schema.safeParse({ ...request,
+      caller: { kind: 'plugin', pluginId: 'happier.test', contributionLocalId: 'test' } }).success).toBe(false);
+  });
   it('retains a Workflow-selected Discussion cutoff only with the exact Machine receipt', () => {
     const workflow = { purpose: 'invocation', runId: 'run', invocationRecordId: 'invocation' } as const;
     const discussionAddressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'receiver' };
@@ -708,6 +750,11 @@ describe('session input admission metadata', () => {
         remoteApprovalMaxScope: 'request',
         requestedPermissionCeiling: 'read-only',
       },
+      forgeEvidence: { v: 1, items: [{
+        source: { kind: 'pullRequest', label: 'PR #42', url: 'https://github.com/example/repo/pull/42' },
+        author: { kind: 'bot', label: 'Review bot' },
+        text: 'The integration check failed.',
+      }] },
       attachments: [{
         attachmentLocalId: 'entry',
         value: {
@@ -734,6 +781,7 @@ describe('session input admission metadata', () => {
       { ...shared, recipient: { ...shared.recipient, label: 'display-only' } },
       { ...shared, source: { ...shared.source, sourceRevisionOrEpoch: undefined } },
       { ...shared, attachments: [] },
+      { ...shared, forgeEvidence: { ...shared.forgeEvidence, authority: 'present_user' } },
     ]) {
       expect(protocol.PluginSessionInputRequestV1Schema.safeParse({
         kind: 'userText',
@@ -746,6 +794,12 @@ describe('session input admission metadata', () => {
         ...malformed,
       }).success).toBe(false);
     }
+
+    // The actual executor also re-admits the same input with the canonical
+    // Action schema, not just its plugin-facing surface projection.
+    expect(getActionSpec('session.message.send').inputSchema.parse({
+      sessionId: 'session-a', message: 'Review this', ...shared,
+    })).toMatchObject({ forgeEvidence: shared.forgeEvidence });
 
     expect(protocol.PluginSessionInputRequestV1Schema.safeParse({
       kind: 'userText',
@@ -768,6 +822,7 @@ describe('session input admission metadata', () => {
       pluginId: 'example.channels',
       contributionLocalId: 'inbound',
       surface: 'background',
+      displayNameSnapshot: 'Telegram · Release planning',
       externalActor: { kind: 'human', displayNameSnapshot: 'Ada' },
       contentProvenance: 'forwarded',
     } as const;
@@ -897,6 +952,21 @@ describe('session input admission metadata', () => {
   });
 
   it.each([
+    { surface: 'ui' as const, sentFrom: 'web', expectedSentFrom: 'web' },
+    { surface: 'voice' as const, sentFrom: undefined, expectedSentFrom: 'cli' },
+  ])('preserves display source and admitted provenance for $surface protected input', ({ surface, sentFrom, expectedSentFrom }) => {
+    const admission = protocol.buildTrustedHostSessionInputAdmissionV1(surface);
+    const record = protocol.buildProtectedSessionInputTextRecordV1({ text: 'Authored prompt', admission,
+      meta: { ...(sentFrom ? { sentFrom } : {}), source: 'cli',
+        happierProvenanceV1: { v: 1, kind: 'voice' },
+        happierInputRequestV1: { v: 1, producer: 'voiceInput', caller: { kind: 'host' }, permission: {} } } });
+    expect(record).toMatchObject({ role: 'user', content: { type: 'text', text: 'Authored prompt' }, meta: {
+      sentFrom: expectedSentFrom, source: 'ui', happierProvenanceV1: admission.provenance,
+      happierInputRequestV1: admission.request,
+    } });
+  });
+
+  it.each([
     ['owner', 'owner'],
     ['sharedEditor', 'sharedCollaborator'],
     ['sharedAdmin', 'sharedCollaborator'],
@@ -915,6 +985,32 @@ describe('session input admission metadata', () => {
         sessionRelationship,
       },
     })).toEqual({ v: 1, kind: 'happierApp', actor: { kind: actorKind } });
+  });
+
+  it('retains the protected UI requester as a person through Machine settlement without claiming ownership', () => {
+    const admission = protocol.buildTrustedHostSessionInputAdmissionV1('ui');
+    const cause = { requestRef: 'refine-input', requester: { serverId: 'home', accountId: 'person' },
+      persona: { serverId: 'home', sessionId: 'saved-session' }, origin: null };
+    const settle = (requester: typeof cause.requester | null) => protocol.settleSessionMessageProvenanceV1({
+      request: { ...admission.request, actionRequestAttributionV1: { ...cause, requester } },
+      requestedProvenance: admission.provenance, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+    });
+    expect(settle(cause.requester)).toEqual({ v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'person' } });
+    // Unattributed host prompts and old Machine inputs cannot invent a person.
+    expect(settle(null)).toEqual(admission.provenance);
+    expect(protocol.settleSessionMessageProvenanceV1({
+      request: { ...admission.request, actionRequestAttributionV1: cause,
+        returnedAnswer: { requestSessionId: 'worker', requestLocalId: 'question', outcome: 'answer', delivery: 'wake' } },
+      requestedProvenance: admission.provenance, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+    })).toEqual(admission.provenance);
+    expect(protocol.settleSessionMessageProvenanceV1({ request: admission.request,
+      requestedProvenance: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'forged' } },
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } })).toEqual(admission.provenance);
+    // Descriptive requester retention never relaxes the protected Machine route.
+    expect(() => protocol.settleSessionMessageProvenanceV1({
+      request: { ...admission.request, actionRequestAttributionV1: cause }, requestedProvenance: admission.provenance,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'person', sessionRelationship: 'sharedEditor' },
+    })).toThrow();
   });
 
   it('builds transcript-only provenance only for live transcript producers', () => {

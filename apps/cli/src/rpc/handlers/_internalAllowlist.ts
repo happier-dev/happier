@@ -1,3 +1,4 @@
+import { RPC_INTERNAL_METHOD_FAMILIES } from '@happier-dev/protocol/rpc/methodDescriptors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 export type InternalOnlyRpcMethodEntry = Readonly<{
@@ -37,6 +38,11 @@ const VOICE_FOUNDATION_INTERNAL_METHODS = Object.freeze([
 // Downstream A.12 domain packets append their own rows when a method is proven
 // internal-only rather than action-backed.
 export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
+    {
+        method: RPC_METHODS.SCM_WORKSPACE_WATCH,
+        rationale: 'Native workspace invalidation observation shares daemon-owned watches and carries no repository snapshot or mutation; public SCM Actions remain the snapshot and effect owners.',
+        ownerPacket: 'SCM-LIVE-WATCH',
+    },
     ...VOICE_FOUNDATION_INTERNAL_METHODS.map((method) => ({
         method,
         rationale: 'Daemon-executed Voice operations are closed, machine-owned transport RPCs, not public ActionSpec action surfaces.',
@@ -97,11 +103,6 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'same-session-cross-agent-continuation',
     },
     {
-        method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST,
-        rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',
-        ownerPacket: 'PMS-5',
-    },
-    {
         method: RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE,
         rationale: 'Exact-Machine daemon-owned Run currentness proof for Home broker admission; no Run mirror or credential authority.',
         ownerPacket: 'teams-lane-10',
@@ -112,140 +113,25 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'PMS-5',
     },
     {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
+        method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
         rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',
         ownerPacket: 'PMS-5',
     },
     {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
+        method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
         rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',
         ownerPacket: 'PMS-5',
     },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
+    ...RPC_INTERNAL_METHOD_FAMILIES.voiceModelAdmin.map((method) => ({
+        method,
         rationale: VOICE_INFERENCE_MODEL_ADMIN_RATIONALE,
         ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT,
-        rationale: VOICE_INFERENCE_MODEL_ADMIN_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE,
-        rationale: VOICE_INFERENCE_MODEL_ADMIN_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM,
-        rationale: VOICE_INFERENCE_MODEL_ADMIN_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE,
+    })),
+    ...RPC_INTERNAL_METHOD_FAMILIES.voiceInferenceTransport.map((method) => ({
+        method,
         rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
         ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_FINALIZE,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_ABORT,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CANCEL,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_CANCEL,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_STATUS,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_ABORT,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_CANCEL,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
-    {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_STATUS,
-        rationale: VOICE_INFERENCE_TRANSPORT_RATIONALE,
-        ownerPacket: 'A.12-voice-cleanup',
-    },
+    })),
     {
         method: RPC_METHODS.DAEMON_EXTENSIONS_RELOAD_STATUS,
         rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',
@@ -324,6 +210,11 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         method: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
         rationale: 'LSV-1 daemon-owned local-services inventory change watch (long poll over the inventory registry push producer); remains internal transport, not a public action surface.',
         ownerPacket: 'LSV-1',
+    },
+    {
+        method: RPC_METHODS.DAEMON_BROWSER_VIEW_WATCH,
+        rationale: 'Browser view discovery parks on the canonical daemon broker lifecycle until Session view membership changes; no Action effect or polling.',
+        ownerPacket: 'RU2',
     },
     {
         method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
@@ -495,46 +386,11 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         rationale: 'PMS-5 daemon session-runner bulk restart bridge; command-receipted machine RPC delegates to local runtime supervision.',
         ownerPacket: 'PMS-5',
     },
-    {
-        method: RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
+    ...RPC_INTERNAL_METHOD_FAMILIES.promptTransfer.map((method) => ({
+        method,
         rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
         ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_CHUNK,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_FINALIZE,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_ABORT,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_INIT,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_CHUNK,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_FINALIZE,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
-    {
-        method: RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_ABORT,
-        rationale: PROMPT_TRANSFER_CONTROL_RATIONALE,
-        ownerPacket: 'A.12-daemon-admin',
-    },
+    })),
     {
         method: RPC_METHODS.SCM_BACKEND_DESCRIBE,
         rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',

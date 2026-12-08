@@ -5,27 +5,21 @@ import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfile
 import { DaemonProviderConnectionMutationRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isProviderActionMachineRequiredV1, parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentials } from '@/persistence';
-import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
+import type { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
 import { resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
-import {
-  bootstrapAccountSettingsContext,
-  type AccountSettingsContext,
-} from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
   getActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
-import { ensureMachineIdForCredentials } from '@/ui/auth';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import { ProviderCliError, type ProviderCliDependencies } from './types';
-import { routeProviderCliActions } from './actionDependencies';
 
 const MAX_ADVANCED_JSON_BYTES = 64 * 1024;
 
@@ -50,21 +44,32 @@ export function readProviderCliActiveSnapshot(
 }
 
 export async function resolveProviderCliDependencies(requestOptions: Readonly<{ signal?: AbortSignal }> = {}): Promise<ProviderCliDependencies> {
-  const providersFeature = await resolveCliFeatureDecisionForServer({
-    featureId: 'providers',
-    env: process.env,
-    serverUrl: resolveServerHttpBaseUrl(),
-  });
+  const [providersFeature, credentials] = await Promise.all([
+    resolveCliFeatureDecisionForServer({
+      featureId: 'providers',
+      env: process.env,
+      serverUrl: resolveServerHttpBaseUrl(),
+    }),
+    readStoredCredentials(),
+  ]);
   if (providersFeature.decision.state !== 'enabled') {
     throw new ProviderCliError('provider_feature_disabled', 'Providers are disabled by server policy');
   }
-  const credentials = await readStoredCredentials();
   if (!credentials) throw new ProviderCliError('authentication_required', 'Sign in before managing providers');
   const loadProviderCliSnapshot = async () => {
+    const [
+      { bootstrapAccountSettingsContext },
+      { ensureMachineIdForCredentials },
+      { resolveMergedContributionRegistry },
+    ] = await Promise.all([
+      import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
+      import('@/ui/auth'),
+      import('@/plugins/projection/registry/createResolvedContributionRegistry'),
+    ]);
     const [accountContext, machine, declarations] = await Promise.all([
       bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false }),
       ensureMachineIdForCredentials(credentials),
-      resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir }),
+      resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir, contributionDomain: 'providers' }),
     ]);
     const activeSnapshot = readProviderCliActiveSnapshot(accountContext);
     return {
@@ -84,6 +89,7 @@ export async function resolveProviderCliDependencies(requestOptions: Readonly<{ 
   let observedMachineId: string | undefined;
   let connectionRuntimeServices: ReturnType<typeof createRuntimeProviderConnectionServices> | null = null;
   const resolveConnectionServices = async (expectedMachineId?: string) => {
+    const { createRuntimeProviderConnectionServices } = await import('@/providers/connections/runtimeServices');
     const snapshot = await loadProviderCliSnapshot();
     if (expectedMachineId && snapshot.machineId !== expectedMachineId) {
       throw new ProviderCliError('provider_machine_mismatch', 'The captured local Provider machine is no longer current');
@@ -96,10 +102,13 @@ export async function resolveProviderCliDependencies(requestOptions: Readonly<{ 
       featureGate: { isEnabled: () => providersFeature.decision.state === 'enabled' },
       // This private preparation owner can write the approved static binding,
       // but only the daemon can attest executable status in a standalone CLI.
-      runtimeSummary: async () => ({ status: 'error' }),
+      runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_machine_unavailable', {
+        machineId: snapshot.machineId,
+      }) }),
     });
     return connectionRuntimeServices.service;
   };
+  const { routeProviderCliActions } = await import('./actionDependencies');
   const deps: Parameters<typeof routeProviderCliActions>[0] = {
     assertProvidersFeatureEnabled: () => {
       if (providersFeature.decision.state !== 'enabled') {
@@ -144,6 +153,7 @@ export async function resolveProviderCliDependencies(requestOptions: Readonly<{ 
     // writes keep the canonical CLI's deferred approval behavior unchanged.
     const invocationSignal = options?.signal ?? requestOptions.signal;
     const signal = preparedSavedSecret ? invocationSignal ?? new AbortController().signal : invocationSignal;
+    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
     const executor = createCliActionExecutorFromCredentials({ credentials,
       ...(preparedSavedSecret ? {
         providerPreparedSavedSecret: preparedSavedSecret,

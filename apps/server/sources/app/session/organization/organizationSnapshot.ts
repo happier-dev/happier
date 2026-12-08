@@ -1,6 +1,7 @@
 import { type SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
+import type { SessionOrganizationSessionAppearance } from '@happier-dev/protocol/sessions/organization/appearances';
 import { type SessionOrganizationContentEnvelope, type SessionOrganizationDisplayState } from '@happier-dev/protocol/sessions/organization/content';
-import { type SessionFolderAssignment, type SessionOrganizationFolder } from '@happier-dev/protocol/sessions/organization/folders';
+import { type OrganizationEntityFolderAssignmentV1, type SessionFolderAssignment, type SessionOrganizationFolder } from '@happier-dev/protocol/sessions/organization/folders';
 import { type SessionOrganizationLabel, type SessionOrganizationOrderEntry } from '@happier-dev/protocol/sessions/organization/ordering';
 import { type SessionOrganizationPin } from '@happier-dev/protocol/sessions/organization/pins';
 import { type SessionOrganizationSnapshot } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -9,6 +10,7 @@ import { type SessionOrganizationTag, type SessionTagAssignment } from '@happier
 import type { EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { parseSessionOrganizationDisplayEnvelope } from "./contentEnvelope";
 import type {
+    SessionAppearanceRecord,
     SessionAttentionStandingRecord,
     SessionOrganizationFolderRecord,
     SessionOrganizationLabelRecord,
@@ -72,6 +74,17 @@ export function mapSessionAttentionStanding(row: SessionAttentionStandingRecord)
         sessionId: row.sessionId,
         standing: row.standing,
         ...(row.remindAt ? { remindAt: row.remindAt.getTime() } : {}),
+        updatedAt: row.updatedAt.getTime(),
+    };
+}
+
+export function mapSessionAppearance(
+    row: SessionAppearanceRecord,
+    expectedMode?: EffectiveAccountEncryptionMode | null,
+): SessionOrganizationSessionAppearance {
+    return {
+        sessionId: row.sessionId,
+        ...projectSessionOrganizationDisplay(row.displayDbValue, expectedMode),
         updatedAt: row.updatedAt.getTime(),
     };
 }
@@ -147,11 +160,13 @@ export function createSessionOrganizationSnapshot(params: Readonly<{
     pins: SessionOrganizationPin[];
     folders: SessionOrganizationFolder[];
     folderAssignments: SessionFolderAssignment[];
+    entityFolderAssignments?: OrganizationEntityFolderAssignmentV1[];
     tags: SessionOrganizationTag[];
     tagAssignments: SessionTagAssignment[];
     orderEntries: SessionOrganizationOrderEntry[];
     labels: SessionOrganizationLabel[];
     attentionStandings?: SessionAttentionStanding[];
+    sessionAppearances?: SessionOrganizationSessionAppearance[];
 }>): SessionOrganizationSnapshot {
     return {
         schemaVersion: 1,
@@ -159,6 +174,7 @@ export function createSessionOrganizationSnapshot(params: Readonly<{
         pins: params.pins,
         folders: params.folders,
         folderAssignments: params.folderAssignments,
+        ...(params.entityFolderAssignments ? { entityFolderAssignments: params.entityFolderAssignments } : {}),
         tags: params.tags,
         tagAssignments: params.tagAssignments,
         orderEntries: params.orderEntries,
@@ -166,5 +182,6 @@ export function createSessionOrganizationSnapshot(params: Readonly<{
         // Omitted unless the request asked for standings: an absent array means "not fetched",
         // which every reader must be able to tell apart from "the account has none".
         ...(params.attentionStandings ? { attentionStandings: params.attentionStandings } : {}),
+        ...(params.sessionAppearances ? { sessionAppearances: params.sessionAppearances } : {}),
     };
 }

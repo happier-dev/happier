@@ -1,4 +1,5 @@
 import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
@@ -12,7 +13,7 @@ import {
     type TriageConfiguredSourceInstanceV1,
     type TriageEntryRefV1,
 } from '@happier-dev/triage-protocol/v1';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import {
@@ -28,6 +29,7 @@ import {
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
+import { setAdmittedReview, setReviewSkip } from '../corpus/marks/setPinned.js';
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
 import {
     TriageReadEntryDetailInputV1Schema,
@@ -35,6 +37,10 @@ import {
 } from './entryDetailProtocol.js';
 import { createTriageReadEntryDetailActionHandler } from './readEntryDetail.js';
 import type { TriageAdmittedSourceV1 } from './listEntries.js';
+import { readTriageEntryDetailState } from '../ui/detail/useTriageEntryDetail.js';
+import { TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from '../../../telemetry/src/exceptions/source.js';
+import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 
 /**
  * The durable half of one mounted detail input.
@@ -42,9 +48,8 @@ import type { TriageAdmittedSourceV1 } from './listEntries.js';
  * The shell can select a row; without this read it holds nothing the strict
  * `TriageDetailSurfaceInputV1` will admit, because two of that value's three
  * members are Account Collection state a mounted surface cannot reach. These
- * cases are about the two ways that would go wrong quietly: handing over the
- * wrong connection's configuration, and letting any plugin ask for a source's
- * private one.
+ * cases preserve the exact source and connection correspondence for every
+ * same-Account reader, including other installed plugins.
  */
 
 const SOURCE = Object.freeze({ pluginId: 'happier.example.forge', localId: 'example-forge' });
@@ -112,6 +117,10 @@ function createContext(input: Readonly<{
     collections: CorpusCollectionsV1;
     callerPluginId?: string;
     hostSurface?: PluginAccountActionContext['surface'];
+    relationFailure?: Error;
+    readRelations?: () => Promise<unknown>;
+    readReview?: (reviewId: string) => Promise<unknown>;
+    sources?: readonly TriageAdmittedSourceV1[];
 }>): PluginAccountActionContext {
     return {
         signal: new AbortController().signal,
@@ -120,14 +129,26 @@ function createContext(input: Readonly<{
         services: {
             targetedContributions: {
                 observeForSelf: () => ({
-                    readCurrent: async () => ({ contributions: [{
+                    readCurrent: async () => ({ contributions: input.sources ?? [{
                         contributor: { pluginId: SOURCE.pluginId, contributionId: SOURCE.localId },
                         descriptor: { v: 1, purpose: 'triage-source', displayName: 'Example source', kinds: [
                             { id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' },
-                        ] }, operations: {},
+                        ] }, operations: input.relationFailure === undefined && input.readRelations === undefined ? {} : {
+                            readSessionLinks: { role: 'readSessionLinks' }, linkSession: { role: 'linkSession' },
+                        },
                     } as unknown as TriageAdmittedSourceV1] }),
                     dispose: () => {},
                 }),
+            },
+            actions: {
+                executeAdmittedTargetedOperation: async () => {
+                    if (input.readRelations !== undefined) return await input.readRelations();
+                    throw input.relationFailure;
+                },
+                execute: async (actionId: string, actionInput: { reviewId: string }) => {
+                    if (actionId !== 'review.get' || input.readReview === undefined) throw new Error('Unexpected Action');
+                    return await input.readReview(actionInput.reviewId);
+                },
             },
             storage: {
                 account: {
@@ -166,7 +187,96 @@ async function seedTwoConnections(): Promise<Readonly<{ collections: CorpusColle
 }
 
 describe('the entry detail read', () => {
-    it.each(['agent', 'mcp', 'cli', 'api'] as const)('returns the exact admitted configured connection to a host %s caller', async (hostSurface) => {
+    it('opens a setup-free exceptions entry by its catalog row address with its linked Session', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        // The host contribution boundary supplies the source descriptor; no executable relation role is declared.
+        const source = { contributor: { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+            contributionId: TELEMETRY_EXCEPTION_SOURCE_V1.localId }, descriptor: TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1,
+            operations: {} } as unknown as TriageAdmittedSourceV1;
+        const context = createContext({ collections, hostSurface: 'ui', sources: [source] });
+        const entryRef = { source: TELEMETRY_EXCEPTION_SOURCE_V1, kindId: 'exception', collisionScope: 'account', entryId: 'exception-1' };
+        const admitted = indexTriageAdmittedSourcesV1([source]);
+        const catalog = await readActiveConfiguredSourceRows(collections.sourceInstances, {
+            accountDataSources: readAccountDataSourceRecordsV1(admitted),
+        });
+        const record = catalog.records.find(row => row.value.sourceQualifiedId === 'happier.telemetry/exceptions');
+        expect(record).toBeDefined();
+        if (!record) throw new Error('Missing exceptions catalog row');
+        expect(await linkEntryToSession({ collections, entryRef, sessionId: SESSION_ID, nowMs: 2_000,
+            display: { locator: { v: 1, displayPath: 'Exception 1' }, scopeLabel: 'Happier exceptions' },
+        })).toMatchObject({ status: 'linked' });
+        const handler = createTriageReadEntryDetailActionHandler();
+        const input = { v: 1 as const, entryRef, sourceInstanceId: record.value.configured.instance.sourceInstanceId };
+        const ordinary = await handler(input, context);
+        expect(ordinary).toMatchObject({ kind: 'read', instance: record.value.configured });
+        if (ordinary.kind !== 'read') throw new Error('Expected the admitted detail');
+        expect(ordinary.linkedSessions).toEqual([{ sessionId: SESSION_ID }]);
+        expect(await handler({ ...input, sourceInstanceRowId: record.rowId }, context)).toEqual(ordinary);
+        expect(await handler({ ...input, sourceInstanceRowId: 'missing-exceptions-row' }, context)).toEqual({ kind: 'unavailable' });
+        expect((await collections.sourceInstances.query({ index: 'by-lifecycle', order: 'asc' })).rows).toEqual([]);
+    });
+
+    it.each(['present', 'wrongId', 'retired', 'wrongSource', 'missing', 'denied'] as const)(
+        'resolves a known row address without catalog discovery when it is %s', async mode => {
+            const { collections, control } = createTestkitCorpusCollections();
+            const sourceInstanceRowId = `a${'0'.repeat(42)}`;
+            const configured = configuredInstance({ source: mode === 'wrongSource' ? OTHER_SOURCE : SOURCE,
+                sourceInstanceId: mode === 'wrongId' ? INSTANCE_B : INSTANCE_A, token: 'canonical' });
+            if (mode !== 'missing') control.sourceInstances.seed(toCorpusStoredValue(instanceRow({
+                tag: sourceInstanceRowId, configured, ...(mode === 'retired' ? { lifecycle: 'retired' } : {}),
+            })));
+            for (let index = 0; index < 200; index++) control.sourceInstances.seed(toCorpusStoredValue(instanceRow({
+                tag: String(index).padStart(43, 'b'), configured: configuredInstance({ source: OTHER_SOURCE,
+                    sourceInstanceId: `22222222-2222-4222-8222-${String(index).padStart(12, '0')}`, token: `unrelated-${index}` }),
+            })));
+            const get = vi.spyOn(collections.sourceInstances, 'get');
+            const query = vi.spyOn(collections.sourceInstances, 'query');
+            if (mode === 'denied') get.mockRejectedValueOnce(new Error('Account row read denied'));
+            const context = createContext({ collections, hostSurface: 'ui' });
+            const state = await readTriageEntryDetailState({ executeAction: async (_action, input) => (
+                await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), context)
+            ) }, { selection: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE_A, sourceInstanceRowId }, observation: {
+                entryRef: ENTRY_REF, observedAtMs: 2_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+            } });
+            expect(state).toMatchObject(mode === 'retired'
+                ? { kind: 'unreachable', failure: { code: 'triage_source_retired', data: { retryable: false } } }
+                : { kind: mode === 'present' ? 'ready' : mode === 'denied' ? 'unreachable' : 'unavailable' });
+            if (state.kind === 'ready') expect(state.input.instance).toEqual(configured);
+            expect(get).toHaveBeenCalledTimes(1);
+            expect(query).not.toHaveBeenCalled();
+        },
+    );
+
+    it('lets another same-Account plugin load the configured entry detail', async () => {
+        const { collections } = await seedTwoConnections();
+        const context = createContext({ collections, callerPluginId: OTHER_SOURCE.pluginId });
+        const sourceReads = vi.spyOn(context.services.targetedContributions, 'observeForSelf');
+        const state = await readTriageEntryDetailState({ executeAction: async (_action, input) => (
+            await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), context)
+        ) }, { selection: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE_A }, observation: {
+            entryRef: ENTRY_REF, observedAtMs: 2_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+        } });
+        expect(state).toMatchObject({ kind: 'ready' });
+        expect(sourceReads).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['typed', 'untyped'] as const)('opens the entry while a %s Session-link refusal reaches the mounted reader', async kind => {
+        const { collections } = await seedTwoConnections();
+        const failure = new PluginError({ code: 'machine_not_found', retryable: false,
+            details: { requestId: 'detail-request-51' }, diagnostics: [{ code: 'target_machine_required', severity: 'error' }] });
+        const context = createContext({ collections, relationFailure: kind === 'typed' ? failure : new Error('External transport failed') });
+        let reads = 0;
+        const state = await readTriageEntryDetailState({ executeAction: async (_action, input) => {
+            reads++;
+            return await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), context);
+        } }, { selection: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE_A }, observation: {
+            entryRef: ENTRY_REF, observedAtMs: 2_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+        } });
+        expect(state).toMatchObject({ kind: 'ready', linkedSessions: [], linkedSessionsAttention: true });
+        expect(reads).toBe(1);
+    });
+
+    it.each(['ui', 'voice', 'agent', 'mcp', 'cli', 'api'] as const)('returns the exact admitted configured connection to a host %s caller', async (hostSurface) => {
         const { collections } = await seedTwoConnections();
         const handler = createTriageReadEntryDetailActionHandler();
         const context = createContext({ collections, hostSurface });
@@ -177,7 +287,7 @@ describe('the entry detail read', () => {
         expect(await handler({ ...detailInput(INSTANCE_A), entryRef: { ...ENTRY_REF, kindId: 'undeclared' } },
             context)).toEqual({ kind: 'unavailable' });
         expect(await handler(detailInput(INSTANCE_A), { ...context, caller: caller(OTHER_SOURCE.pluginId) }))
-            .toEqual({ kind: 'invalidCaller' });
+            .toEqual(result);
     });
 
     it('reports when the bounded linked-Session page has more rows', async () => {
@@ -282,6 +392,80 @@ describe('the entry detail read', () => {
         })).not.toThrow();
     });
 
+    it('reads the admitted Review while the configured source Session-link read is pending', async () => {
+        const { collections } = await seedTwoConnections();
+        const admittedReview = { reviewId: 'review-admitted', roundOrdinal: 3 };
+        await setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview,
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        const relations = Promise.withResolvers<unknown>();
+        const readRelations = vi.fn(() => relations.promise);
+        const readReview = vi.fn(async (reviewId: string) => ({ review: { reviewId } }));
+        const outcome = createTriageReadEntryDetailActionHandler()(detailInput(INSTANCE_A),
+            createContext({ collections, readRelations, readReview }));
+        try {
+            await vi.waitFor(() => expect(readRelations).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(readReview.mock.calls).toEqual([[admittedReview.reviewId]]));
+        } finally {
+            relations.resolve({ kind: 'complete', links: [{ sessionId: SESSION_ID,
+                linkedAtMs: 2_000, displayPath: 'example/repository#17',
+                localRef: { kindId: ENTRY_REF.kindId, collisionScope: ENTRY_REF.collisionScope,
+                    entryId: ENTRY_REF.entryId } }] });
+        }
+        expect(await outcome).toMatchObject({ kind: 'read', admittedReview, linkedSessions: [{ sessionId: SESSION_ID }] });
+    });
+
+    it('carries the entry\'s admitted Review and round into the mounted detail input, and omits a missing Review without erasing the stored relation', async () => {
+        const { collections } = await seedTwoConnections();
+        const admittedReview = { reviewId: 'review-admitted', roundOrdinal: 3 };
+        let refusal: string | undefined;
+        const readReview = vi.fn(async (reviewId: string) => {
+            if (refusal !== undefined) throw new PluginError({ code: refusal });
+            return { review: { reviewId } };
+        });
+        const read = async () => await readTriageEntryDetailState({ executeAction: async (_action, input) => (
+            await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), createContext({ collections, readReview }))
+        ) }, { selection: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE_A }, observation: {
+            entryRef: ENTRY_REF, observedAtMs: 2_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+        } });
+
+        const before = await read();
+        expect(before.kind === 'ready' ? before.input.admittedReview : 'unread').toBeUndefined();
+        await setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview,
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        const after = await read();
+        expect(after.kind === 'ready' ? after.input.admittedReview : 'unread').toEqual(admittedReview);
+        refusal = 'plugin_action_unavailable';
+        const unavailable = await read();
+        expect(unavailable.kind === 'ready' ? unavailable.input.admittedReview : 'unread').toEqual(admittedReview);
+        refusal = 'review_not_found';
+        const deleted = await read();
+        expect(deleted.kind === 'ready' ? deleted.input.admittedReview : 'unread').toBeUndefined();
+        expect(readReview.mock.calls).toEqual([[admittedReview.reviewId], [admittedReview.reviewId], [admittedReview.reviewId]]);
+        refusal = undefined;
+        const visibleAgain = await read();
+        expect(visibleAgain.kind === 'ready' ? visibleAgain.input.admittedReview : 'unread').toEqual(admittedReview);
+    });
+
+    it('carries the entry\'s skipped Review only while it judged the observed head', async () => {
+        const { collections } = await seedTwoConnections();
+        const head = 'a'.repeat(40);
+        const reviewSkip = { headSha: head, reason: 'draft' as const, occurrence: {}, automationId: 'automation-1',
+            rules: { skipDrafts: true, baseRevision: 'b'.repeat(40), provenance: { skipDrafts: 'baseCommit' as const } } };
+        await setReviewSkip({ collections, entryRef: ENTRY_REF, reviewSkip,
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        const read = async (headSha: string) => await readTriageEntryDetailState({ executeAction: async (_action, input) => (
+            await createTriageReadEntryDetailActionHandler()(TriageReadEntryDetailInputV1Schema.parse(input), createContext({ collections }))
+        ) }, { selection: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE_A }, observation: {
+            entryRef: ENTRY_REF, observedAtMs: 2_000, locator: testkitLocator(), viewer: testkitViewer(),
+            snapshot: testkitSnapshot({ reviewRevision: { baseSha: 'b'.repeat(40), headSha, nativeRevision: headSha } }),
+        } });
+
+        const current = await read(head);
+        expect(current.kind === 'ready' ? current.input.reviewSkip : 'unread').toEqual(reviewSkip);
+        const pushed = await read('c'.repeat(40));
+        expect(pushed.kind === 'ready' ? pushed.input.reviewSkip : 'unread').toBeUndefined();
+    });
+
     it('refuses a retired connection instead of opening it', async () => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(instanceRow({
@@ -290,12 +474,17 @@ describe('the entry detail read', () => {
             lifecycle: 'retired',
         })));
 
-        const result = await createTriageReadEntryDetailActionHandler()(
+        await expect(createTriageReadEntryDetailActionHandler()(
             detailInput(INSTANCE_A),
             createContext({ collections }),
-        );
-
-        expect(result).toEqual({ kind: 'unavailable' });
+        )).rejects.toMatchObject({ code: 'triage_source_retired', data: { retryable: false } });
+        await expect(createTriageReadEntryDetailActionHandler()(
+            TriageReadEntryDetailInputV1Schema.parse({ ...detailInput(INSTANCE_A), forSessionPullRequest: true }),
+            createContext({ collections, hostSurface: 'agent' }),
+        )).rejects.toMatchObject({
+            code: 'sourceUnavailable',
+            message: expect.stringContaining('Connect the repository in PRs & Issues'),
+        });
     });
 
     it('refuses a connection that belongs to a different source than the entry', async () => {
@@ -325,10 +514,8 @@ describe('the entry detail read', () => {
         const result = TriageReadEntryDetailResultV1Schema.parse(
             await createTriageReadEntryDetailActionHandler()(
                 detailInput(INSTANCE_A),
-                // No targeted-contribution service exists in this context. The
-                // exact mounted snapshot owns descriptor facts; this Action
-                // reads only Account state and must remain usable without a
-                // daemon.
+                // The portable Account context supplies admitted descriptors
+                // without requiring a daemon or Machine.
                 createContext({ collections }),
             ),
         );
@@ -339,17 +526,63 @@ describe('the entry detail read', () => {
         expect(Object.hasOwn(result, 'sourceDescriptor')).toBe(false);
     });
 
-    it('refuses a caller that is not this target', async () => {
+    it('lets another plugin read the exact source while refusing source and kind mismatches', async () => {
         const { collections } = await seedTwoConnections();
+        const handler = createTriageReadEntryDetailActionHandler();
+        const context = createContext({ collections, callerPluginId: OTHER_SOURCE.pluginId });
+        const input = detailInput(INSTANCE_A);
+        expect(await handler(input, context)).toMatchObject({ kind: 'read', instance: {
+            instance: { source: SOURCE, sourceInstanceId: INSTANCE_A },
+        } });
+        expect(await handler({ ...input, entryRef: { ...ENTRY_REF, source: OTHER_SOURCE } }, context))
+            .toEqual({ kind: 'unavailable' });
+        expect(await handler({ ...input, entryRef: { ...ENTRY_REF, kindId: 'undeclared' } }, context))
+            .toEqual({ kind: 'unavailable' });
+    });
 
-        const result = await createTriageReadEntryDetailActionHandler()(
-            detailInput(INSTANCE_A),
-            createContext({ collections, callerPluginId: OTHER_SOURCE.pluginId }),
+    it('skips user-mark and review.get reads when paging linked Sessions with linkedSessionsCursor', async () => {
+        const { collections } = await seedTwoConnections();
+        for (let index = 0; index < MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1; index += 1) {
+            await linkEntryToSession({
+                collections,
+                entryRef: ENTRY_REF,
+                display: { locator: { v: 1, displayPath: 'example/repository#17' }, scopeLabel: 'example/repository' },
+                sessionId: `session-page-${index}`,
+                nowMs: 1_000 + index,
+            });
+        }
+        await setAdmittedReview({
+            collections,
+            entryRef: ENTRY_REF,
+            admittedReview: { reviewId: 'review-paged-1', roundOrdinal: 1 },
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' },
+            nowMs: 2_000,
+        });
+
+        const userMarkGetSpy = vi.spyOn(collections.userMarks, 'get');
+        const readReview = vi.fn(async () => ({ id: 'review-paged-1' }));
+        const handler = createTriageReadEntryDetailActionHandler();
+
+        const first = TriageReadEntryDetailResultV1Schema.parse(
+            await handler(detailInput(INSTANCE_A), createContext({ collections, readReview })),
         );
+        expect(first.kind).toBe('read');
+        if (first.kind !== 'read') return;
+        expect(first.admittedReview?.reviewId).toBe('review-paged-1');
+        expect(first.linkedSessionsNextCursor).toBeDefined();
+        expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
+        expect(readReview).toHaveBeenCalledTimes(1);
 
-        // The aggregate list Action deliberately withholds the account binding
-        // and the configuration token from its summaries. An exact-instance read
-        // any plugin could call would be the way around that decision.
-        expect(result).toEqual({ kind: 'invalidCaller' });
+        const second = TriageReadEntryDetailResultV1Schema.parse(
+            await handler(
+                { ...detailInput(INSTANCE_A), linkedSessionsCursor: first.linkedSessionsNextCursor },
+                createContext({ collections, readReview }),
+            ),
+        );
+        expect(second.kind).toBe('read');
+        if (second.kind !== 'read') return;
+        expect(second.linkedSessions.length).toBeGreaterThan(0);
+        expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
+        expect(readReview).toHaveBeenCalledTimes(1);
     });
 });

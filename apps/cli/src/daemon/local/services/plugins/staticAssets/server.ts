@@ -4,6 +4,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { LocalServicePreviewResourceV1, LocalServicePreviewTargetV1 } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 
 import { createHostedWebStaticAssetPreviewResource } from '../hostedWeb';
 import {
@@ -46,6 +48,7 @@ export type StartHostedWebStaticAssetServerInput =
         }>;
         registerPreview?: (
             resource: Omit<LocalServicePreviewResourceV1, 'browserTarget'>,
+            occurrence: Readonly<{ isCurrent(): boolean }>,
         ) => unknown | Promise<unknown>;
         unregisterPreview?: (
             previewId: string,
@@ -215,7 +218,8 @@ export async function startHostedWebStaticAssetServer(
                 return;
             }
             response.end(bytes);
-        } catch {
+        } catch (error) {
+            logger.warnLocalFile('[static-assets] request failed', projectActionFailureCauseV1(error, 'static_assets.request', { allowUnknownErrorCode: false }));
             sendFailure(response, 500, 'static_asset_server_error');
         }
     });
@@ -234,15 +238,17 @@ export async function startHostedWebStaticAssetServer(
         frameAncestorToken,
     });
     let previewRegistration: unknown = null;
+    let stopPromise: Promise<void> | null = null;
     try {
         previewRegistration = input.registerPreview
-            ? await input.registerPreview(previewResource)
+            ? await input.registerPreview(previewResource, { isCurrent: () => server.listening && stopPromise === null })
             : null;
     } catch (error) {
-        await stopServer(server).catch(() => undefined);
+        await stopServer(server).catch((cleanupError) => {
+            logger.warnLocalFile('[static-assets] cleanup failed', projectActionFailureCauseV1(cleanupError, 'static_assets.cleanup', { allowUnknownErrorCode: false }));
+        });
         throw error;
     }
-    let stopPromise: Promise<void> | null = null;
     const stopOnce = async (): Promise<void> => {
         let unregisterError: unknown = null;
         try {

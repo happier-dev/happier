@@ -1,7 +1,9 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { networkInterfaces } from 'node:os';
 import * as fsPromises from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
+import type { Socket } from 'node:net';
 import type { LiveWorkProducerV1, LiveWorkInventoryV1, LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import type { TransferPayloadFileResult } from './transferPayloadFileSink';
 
@@ -17,7 +19,10 @@ import {
   createTransferManifestHash,
   parseTransferRecipientPublicKeyBase64,
   resolveEncryptedTransferChunkJsonBodyMaxBytes,
+  startFiniteTransfer,
 } from '@happier-dev/transfers/node';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, isFiniteTransferRecipientPublicKeyBase64,
+  predecessorTransferEnvelope, selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import {
   resolveDirectPeerAdvertisedHosts,
   resolveDirectPeerTransferBindHost,
@@ -38,6 +43,7 @@ import {
 import { IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR, resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
 import {
+  DirectPeerTransferResponseSchema,
   decodeDirectPeerTransferPathKey,
   DIRECT_PEER_AUTH_TOKEN_HARD_MAX_CHARS,
   DIRECT_PEER_RECIPIENT_PUBLIC_KEY_BASE64_HARD_MAX_CHARS,
@@ -55,7 +61,6 @@ export {
 import {
   createDirectTransferImportSessionManager,
   type DirectTransferImportOpenRequest,
-  type DirectTransferImportOpenResponse,
   type DirectTransferImportSessionManager,
   type PreparedImportTransferSettlement,
 } from './directTransferImportSession';
@@ -65,7 +70,7 @@ import type { ComposerMediaStageUploadTargetDeps } from '@/transfers/targets/res
 import type { TransferUploadInitAttachmentDeps } from '@/transfers/targets/resolveTransferUploadInitTarget';
 import type { WorkspaceFinalizeFileOperationsFactory } from '@/transfers/targets/resolveWorkspaceFileUploadTarget';
 import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
-import { assertPreparedFilesystemTransferScope, type PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
+import { assertPreparedFilesystemTransferScope, readFilesystemTransferErrorCode, type PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
 
 // Direct-peer transfers are used for session handoff and finite workspace transfers, which can take
 // significantly longer than 30s on large repos/slow disks/VMs (host <-> Lima). Keep the default
@@ -79,10 +84,6 @@ const DIRECT_TRANSFER_CORS_ALLOW_HEADERS = [
   'content-type',
   DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER,
 ].join(',');
-
-function readAdvertisedHosts(networkInterfacesFn: typeof networkInterfaces): string[] {
-  return resolveDirectPeerAdvertisedHosts(networkInterfacesFn);
-}
 
 function readDirectPeerTtlMs(): number {
   return resolveDirectPeerTransferTtlMs();
@@ -111,25 +112,36 @@ export type PublishedDirectPeerTransfer = Readonly<{
   expiresAt: number;
 }>;
 
-type PublishDirectPeerTransferInput = Readonly<{
+export type PublishDirectPeerTransferInput = Readonly<{
   transferId: string;
   payload?: Buffer;
   payloadSource?: TransferPayloadSource;
   onDemandScope?: DirectPeerOnDemandTransferScope;
   filesystemScope?: PreparedFilesystemTransferScope;
+  finiteCarrierGrantId?: string;
+  requiresAdmittedEnvelope?: true;
+}>;
+
+type FiniteDownload = Readonly<{
+  admission: FiniteCarrierAdmission;
+  recipientPublicKeyBase64: string;
+  chunkBytes: number;
+  start: ReturnType<typeof startFiniteTransfer>;
 }>;
 
 type StoredPublishedTransfer = Readonly<{
+  requiredEnvelopeFormat: TransferEnvelopeFormat;
   transferToken: string;
   transferTokenDigest: Buffer;
   expiresAt: number;
   payloadSource: TransferPayloadSource;
   filesystemScope?: PreparedFilesystemTransferScope;
+  finiteCarrierGrantId?: string;
   filesystemSettlement?: Readonly<{
     result: Promise<PreparedFilesystemExportSettlement>;
     settle: (result: PreparedFilesystemExportSettlement) => void;
   }>;
-}>;
+}> & { finiteDownload?: FiniteDownload };
 
 export type PreparedFilesystemExportSettlement = Readonly<
   | { success: true; sizeBytes: number; manifestHash: string }
@@ -215,22 +227,31 @@ export function buildDirectTransferImportSessionEndpointCandidates(params: Reado
 }
 
 type StoredOnDemandScope = Readonly<{
+  requiredEnvelopeFormat: TransferEnvelopeFormat;
+  finiteCarrierGrantId?: string;
   expiresAt: number;
   allowTransferId: (transferId: string) => boolean;
   resolvePayloadSourceOnOpen: DirectPeerOnDemandTransferScope['resolvePayloadSourceOnOpen'];
   maxResolvedTransfers: number;
   resolvedTransferIds: Set<string>;
+  filesystemScope?: PreparedFilesystemTransferScope;
 }>;
+
+function retainFilesystemSourceAuthority(source: TransferPayloadSource, scope?: PreparedFilesystemTransferScope): TransferPayloadSource {
+  if (!scope?.assertCurrentAuthority) return source;
+  return { ...source, assertCurrentAuthority: async () => {
+    await scope.assertCurrentAuthority?.();
+    await source.assertCurrentAuthority?.();
+  } };
+}
 
 export function createDirectPeerTransferRegistry(params: Readonly<{
   advertisedPort: number;
   now?: () => number;
-  networkInterfacesFn?: typeof networkInterfaces;
   onPublishedTransfersChanged?: () => void;
   beforeDisposePayloadSource?: (transferToken: string) => Promise<void>;
 }>) {
   const now = params.now ?? Date.now;
-  const networkInterfacesFn = params.networkInterfacesFn ?? networkInterfaces;
   const publishedTransfers = new Map<string, StoredPublishedTransfer>();
   const onDemandScopesByToken = new Map<string, StoredOnDemandScope>();
   const inFlightOnDemandTransfers = new Map<string | Promise<TransferPayloadFileResult>,
@@ -239,6 +260,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   const activityListeners = new Set<() => void>();
   const disposedPayloadSources = new WeakSet<object>();
   const pendingPayloadDisposals = new Set<Promise<void>>();
+  const finiteCarrierPublications = new Map<string, { count: number; format: TransferEnvelopeFormat }>();
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
 
@@ -284,11 +306,24 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         continue;
       }
       publishedTransfers.delete(candidateId);
+      if (entry.finiteCarrierGrantId !== undefined) {
+        const bound = finiteCarrierPublications.get(entry.finiteCarrierGrantId);
+        if (bound && --bound.count === 0) finiteCarrierPublications.delete(entry.finiteCarrierGrantId);
+      }
       entry.filesystemSettlement?.settle({ success: false, error: 'Prepared filesystem export ended without destination completion', errorCode: 'indeterminate' });
       changed = true;
       disposePayloadSourceBestEffort(entry.payloadSource, token);
     }
     return changed;
+  };
+
+  const storePublication = (transferId: string, entry: StoredPublishedTransfer): void => {
+    publishedTransfers.set(transferId, entry);
+    if (entry.finiteCarrierGrantId !== undefined) {
+      const bound = finiteCarrierPublications.get(entry.finiteCarrierGrantId);
+      if (bound) bound.count += 1;
+      else finiteCarrierPublications.set(entry.finiteCarrierGrantId, { count: 1, format: entry.requiredEnvelopeFormat });
+    }
   };
 
   function getNextPublishedTransferExpiryAt(): number | null {
@@ -365,7 +400,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     const transferToken = randomBytes(24).toString('base64url');
     const expiresAt = now() + readDirectPeerTtlMs();
     const endpointPath = buildDirectPeerTransferEndpointPath(input.transferId);
-    const httpEndpointCandidates = filterDirectTransferEndpointCandidatesForAdvertisement(readAdvertisedHosts(networkInterfacesFn)
+    const httpEndpointCandidates = filterDirectTransferEndpointCandidatesForAdvertisement(resolveDirectPeerAdvertisedHosts()
       .map((host) => ({
         kind: 'http' as const,
         url: `http://${formatCandidateHost(host)}:${params.advertisedPort}${endpointPath}`,
@@ -380,28 +415,39 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
               && entry.authorizationToken === candidate.authorizationToken,
           ) === index,
       ));
-    const endpointCandidates: TransferEndpointCandidate[] = [...httpEndpointCandidates];
+    const endpointCandidates: TransferEndpointCandidate[] = input.finiteCarrierGrantId === undefined
+      ? [...httpEndpointCandidates]
+      : [{ kind: 'http', url: `http://127.0.0.1:${params.advertisedPort}${endpointPath}`, authorizationToken: transferToken, expiresAt }];
 
     let settleFilesystemExport!: (result: PreparedFilesystemExportSettlement) => void;
     const filesystemSettlement = input.filesystemScope
       ? new Promise<PreparedFilesystemExportSettlement>((resolve) => { settleFilesystemExport = resolve; })
       : null;
-    publishedTransfers.set(input.transferId, {
+    const requiredEnvelopeFormat = (input.finiteCarrierGrantId === undefined
+      ? undefined : finiteCarrierPublications.get(input.finiteCarrierGrantId)?.format) ?? selectTransferEnvelopeFormat({
+      protectedWrite: input.requiresAdmittedEnvelope === true || input.filesystemScope !== undefined || input.finiteCarrierGrantId !== undefined,
+    });
+    storePublication(input.transferId, {
+      requiredEnvelopeFormat,
       transferToken,
       transferTokenDigest: hashTransferToken(transferToken),
       expiresAt,
-      payloadSource,
+      payloadSource: retainFilesystemSourceAuthority(payloadSource, input.filesystemScope),
       ...(input.filesystemScope ? { filesystemScope: input.filesystemScope } : {}),
+      ...(input.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: input.finiteCarrierGrantId } : {}),
       ...(filesystemSettlement ? { filesystemSettlement: { result: filesystemSettlement, settle: settleFilesystemExport } } : {}),
     });
 
     if (input.onDemandScope) {
       onDemandScopesByToken.set(transferToken, {
+        requiredEnvelopeFormat,
         expiresAt,
         allowTransferId: input.onDemandScope.allowTransferId,
         resolvePayloadSourceOnOpen: input.onDemandScope.resolvePayloadSourceOnOpen,
         maxResolvedTransfers: input.onDemandScope.maxResolvedTransfers ?? 10_000,
         resolvedTransferIds: new Set<string>(),
+        ...(input.filesystemScope ? { filesystemScope: input.filesystemScope } : {}),
+        ...(input.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: input.finiteCarrierGrantId } : {}),
       });
     }
 
@@ -419,9 +465,12 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     transferId: string;
     transferToken: string;
     transferTokenDigest?: Buffer;
-  }>): TransferPayloadSource | null {
+    finiteCarrierGrantId?: string;
+    requesterAccountId?: string;
+  }>): StoredPublishedTransfer | null {
     const stored = publishedTransfers.get(input.transferId);
-    if (!stored) return null;
+    if (!stored || stored.finiteCarrierGrantId !== undefined && stored.finiteCarrierGrantId !== input.finiteCarrierGrantId) return null;
+    if (input.requesterAccountId && stored.filesystemScope && stored.filesystemScope.requesterAccountId !== input.requesterAccountId) return null;
     // `expiresAt` is generated locally; do not apply requester clock-skew tolerance to auth TTL.
     if (stored.expiresAt <= now()) {
       const changed = clearPublishedTransfersForToken(stored.transferToken);
@@ -434,22 +483,25 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     if (!timingSafeEqual(inboundDigest, stored.transferTokenDigest)) {
       return null;
     }
-    return stored.payloadSource;
+    return stored;
   }
 
   async function resolveOnDemandTransferOnOpen(input: Readonly<{
     transferId: string;
     transferToken: string;
     requestBody: unknown;
+    finiteCarrierGrantId?: string;
+    requesterAccountId?: string;
   }>): Promise<TransferPayloadSource | null> {
     if (disposed) {
       return null;
     }
     cleanupExpiredPublishedTransfers();
     const scope = onDemandScopesByToken.get(input.transferToken);
-    if (!scope) {
+    if (!scope || scope.finiteCarrierGrantId !== undefined && scope.finiteCarrierGrantId !== input.finiteCarrierGrantId) {
       return null;
     }
+    if (input.requesterAccountId && scope.filesystemScope && scope.filesystemScope.requesterAccountId !== input.requesterAccountId) return null;
     if (scope.expiresAt < now()) {
       onDemandScopesByToken.delete(input.transferToken);
       return null;
@@ -472,10 +524,13 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     }
 
     const resolution = (async (): Promise<TransferPayloadSource | null> => {
-      const payloadSource = await scope.resolvePayloadSourceOnOpen({
+      await scope.filesystemScope?.assertCurrentAuthority?.();
+      const payloadSource = retainFilesystemSourceAuthority(await scope.resolvePayloadSourceOnOpen({
         transferId: input.transferId,
         requestBody: input.requestBody,
-      });
+      }), scope.filesystemScope);
+      try { await payloadSource.assertCurrentAuthority?.(); }
+      catch (error) { disposePayloadSourceBestEffort(payloadSource); throw error; }
       const currentScope = onDemandScopesByToken.get(input.transferToken);
       if (currentScope !== scope || scope.expiresAt <= now()) {
         disposePayloadSourceBestEffort(payloadSource);
@@ -498,11 +553,21 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         disposePayloadSourceBestEffort(payloadSource);
         throw error;
       }
-      publishedTransfers.set(input.transferId, {
+      // Another phase may already own the same retained export ID. Its token and
+      // carrier binding must be settled through the existing publication owner.
+      const currentPublication = publishedTransfers.get(input.transferId);
+      if (currentPublication && (scope.finiteCarrierGrantId !== undefined || currentPublication.finiteCarrierGrantId !== undefined)) {
+        disposePayloadSourceBestEffort(payloadSource);
+        return null;
+      }
+      storePublication(input.transferId, {
+        requiredEnvelopeFormat: scope.requiredEnvelopeFormat,
         transferToken: input.transferToken,
         transferTokenDigest: hashTransferToken(input.transferToken),
         expiresAt: scope.expiresAt,
         payloadSource,
+        ...(scope.filesystemScope ? { filesystemScope: scope.filesystemScope } : {}),
+        ...(scope.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: scope.finiteCarrierGrantId } : {}),
       });
       scope.resolvedTransferIds.add(input.transferId);
       emitPublishedTransfersChanged();
@@ -548,6 +613,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     const retainedPayloadSources = [...publishedTransfers.values()];
     const inFlightResolutions = [...inFlightOnDemandTransfers.values()].map(entry => entry.request);
     publishedTransfers.clear();
+    finiteCarrierPublications.clear();
     // Transfer the source's real lifetime into existing disposal custody
     // before publishing removal; readers must not observe an idle gap.
     const payloadDisposals = retainedPayloadSources.map(entry => disposePayloadSourceOnce(entry.payloadSource, entry.transferToken));
@@ -587,6 +653,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     },
     publishTransfer,
     readPublishedTransfer,
+    readCarrierPublicationEnvelopeFormat: (grantId: string) => finiteCarrierPublications.get(grantId)?.format,
     resolveOnDemandTransferOnOpen,
     clearPublishedTransfer,
     async completeFilesystemExport(input: Readonly<{
@@ -599,6 +666,9 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         || stored.filesystemScope.destinationId !== input.outcome.destinationId
         || !readPublishedTransfer(input)) return { success: false, error: 'Prepared filesystem export is unavailable' };
       if (input.outcome.success) {
+        try { await stored.payloadSource.assertCurrentAuthority?.(); }
+        catch (error) { return { success: false, error: 'Prepared filesystem export is unavailable',
+          errorCode: readFilesystemTransferErrorCode(error) }; }
         const [sizeBytes, manifestHash] = await Promise.all([
           resolveTransferPayloadSizeBytes(stored.payloadSource),
           resolveTransferPayloadManifestHash(stored.payloadSource),
@@ -635,47 +705,45 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   };
 }
 
-const DirectPeerTransferResponseSchema = z.strictObject({
-    transferId: z.string().check(z.minLength(1)),
-    manifestHash: z.string().check(z.minLength(1)),
-    totalChunks: z.number().check(z.int(), z.positive()),
-    sizeBytes: z.optional(z.number().check(z.int(), z.nonnegative())),
-    name: z.optional(z.string().check(z.minLength(1))),
-  });
 
-const DirectTransferImportOpenResponseSchema = z.strictObject({
+const DirectPeerTransferFailureSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false), error: z.string(), errorCode: z.optional(z.string()),
+}));
+
+const DirectTransferImportOpenResponseSchema = lazyZodSchema(() => z.strictObject({
     uploadId: z.string().check(z.minLength(1)),
     destDisplayPath: z.string().check(z.minLength(1)),
     expectedSizeBytes: z.number().check(z.int(), z.nonnegative()),
     chunkSizeBytes: z.number().check(z.int(), z.positive()),
     recipientPublicKeyBase64: z.string().check(z.minLength(1)),
     expiresAt: z.number().check(z.int(), z.positive()),
-  });
+  }));
 
-const DirectTransferImportChunkRequestSchema = z.strictObject({
+const DirectTransferImportChunkRequestSchema = lazyZodSchema(() => z.strictObject({
     contentBase64: z.optional(z.string().check(z.minLength(1))),
     payloadBase64: z.optional(z.string().check(z.minLength(1))),
     encryptedDataKeyEnvelopeBase64: z.optional(z.string().check(z.minLength(1))),
-  });
+  }));
 
-const DirectTransferImportChunkResponseSchema = z.union([z.strictObject({
+const DirectTransferImportChunkResponseSchema = lazyZodSchema(() => z.union([z.strictObject({
     success: z.literal(true),
-  }), z.strictObject({ success: z.literal(false), error: z.string() })]);
+  }), z.strictObject({ success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()) })]));
 
-const DirectTransferImportFinalizeOrdinaryFailureResponseSchema = z.strictObject({
+const DirectTransferImportFinalizeOrdinaryFailureResponseSchema = lazyZodSchema(() => z.strictObject({
     success: z.literal(false),
     error: z.string(),
+    errorCode: z.optional(z.string()),
     keepSession: z.optional(z.boolean()),
-  });
+  }));
 
-const DirectTransferImportFinalizeRecoveryFailureResponseSchema = z.strictObject({
+const DirectTransferImportFinalizeRecoveryFailureResponseSchema = lazyZodSchema(() => z.strictObject({
     success: z.literal(false),
     error: z.string(),
     errorCode: z.literal(TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE),
     keepSession: z.literal(true),
-  });
+  }));
 
-const DirectTransferImportFinalizeResponseSchema = z.union([z.union([z.strictObject({
+const DirectTransferImportFinalizeResponseSchema = lazyZodSchema(() => z.union([z.union([z.strictObject({
     success: z.literal(true),
     finalized: z.strictObject({
       success: z.literal(true),
@@ -684,9 +752,9 @@ const DirectTransferImportFinalizeResponseSchema = z.union([z.union([z.strictObj
       result: z.optional(z.unknown()),
     }),
     sha256: z.string().check(z.minLength(1)),
-  }), DirectTransferImportFinalizeOrdinaryFailureResponseSchema]), DirectTransferImportFinalizeRecoveryFailureResponseSchema]);
+  }), DirectTransferImportFinalizeOrdinaryFailureResponseSchema]), DirectTransferImportFinalizeRecoveryFailureResponseSchema]));
 
-const DirectTransferImportAbortResponseSchema = z.union([z.strictObject({ success: z.literal(true) }), z.strictObject({ success: z.literal(false), error: z.string() })]);
+const DirectTransferImportAbortResponseSchema = lazyZodSchema(() => z.union([z.strictObject({ success: z.literal(true) }), z.strictObject({ success: z.literal(false), error: z.string() })]));
 
 function isDirectTransferRoutePath(url: string | undefined): boolean {
   const normalizedUrl = String(url ?? '').trim();
@@ -709,15 +777,21 @@ function applyDirectTransferCorsHeaders(params: Readonly<{
 
 export function createDirectPeerTransferApp(params: Readonly<{
   admissionDrain?: NonNullable<Parameters<typeof createDirectTransferImportSessionManager>[0]>['admissionDrain'];
+  readFiniteCarrierGrantId?: (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => string | undefined;
+  readTransferEnvelope?: (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => TransferEnvelope | undefined;
   readPublishedTransfer: (input: Readonly<{
     transferId: string;
     transferToken: string;
     transferTokenDigest?: Buffer;
-  }>) => TransferPayloadSource | null;
+    finiteCarrierGrantId?: string;
+    requesterAccountId?: string;
+  }>) => StoredPublishedTransfer | null;
   resolveOnDemandTransfer?: (input: Readonly<{
     transferId: string;
     transferToken: string;
     requestBody: unknown;
+    finiteCarrierGrantId?: string;
+    requesterAccountId?: string;
   }>) => Promise<TransferPayloadSource | null>;
   importSessionManager?: DirectTransferImportSessionManager;
   completeFilesystemExport?: (input: Readonly<{ transferId: string; transferToken: string;
@@ -789,6 +863,20 @@ export function createDirectPeerTransferApp(params: Readonly<{
     parseTransferRecipientPublicKeyBase64(recipientPublicKeyBase64);
   };
 
+  const readTransferEnvelope = (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) =>
+    params.readTransferEnvelope?.(connection) ?? predecessorTransferEnvelope;
+  const readAdmission = (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => {
+    const envelope = readTransferEnvelope(connection);
+    return envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
+  };
+  const canReadPublication = (publication: StoredPublishedTransfer, envelope: TransferEnvelope): boolean => {
+    if (publication.requiredEnvelopeFormat === 'finite_manifest_v1' && envelope.format !== 'finite_manifest_v1') return false;
+    const pinned = publication.finiteDownload?.admission;
+    if (pinned && (envelope.format !== 'finite_manifest_v1' || envelope.admission.homeId !== pinned.homeId
+      || envelope.admission.accountId !== pinned.accountId || envelope.admission.grantId !== pinned.grantId)) return false;
+    return true;
+  };
+
   const closeCachedFileHandle = async (key: string, handlePromise: Promise<FileHandle>): Promise<void> => {
     let handle: FileHandle;
     try { handle = await handlePromise; }
@@ -857,6 +945,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
     }
 
     const handle = await cacheFileHandle(input.cacheKey, input.payloadSource.filePath);
+    await input.payloadSource.assertCurrentAuthority?.();
     const chunkBuffer = Buffer.allocUnsafe(input.length);
     const { bytesRead } = await handle.read(chunkBuffer, 0, input.length, input.offset);
     return chunkBuffer.subarray(0, bytesRead);
@@ -940,17 +1029,19 @@ export function createDirectPeerTransferApp(params: Readonly<{
       body: DirectTransferImportChunkRequestSchema,
       response: {
         200: DirectTransferImportChunkResponseSchema,
-        400: z.strictObject({ success: z.literal(false), error: z.string() }),
-        404: z.strictObject({ success: z.literal(false), error: z.string() }),
+        400: DirectTransferImportChunkResponseSchema,
+        404: DirectTransferImportChunkResponseSchema,
       },
     },
   }, async (request, reply) => {
+    const admission = readAdmission(request.raw.socket);
     const result = await importSessionManager.writeImportTransferChunk({
       uploadId: request.params.uploadId,
       index: request.params.sequence,
       contentBase64: request.body.contentBase64,
       payloadBase64: request.body.payloadBase64,
       encryptedDataKeyEnvelopeBase64: request.body.encryptedDataKeyEnvelopeBase64,
+      ...(admission ? { admission } : {}),
     });
     if (!result.success) {
       reply.code(result.error === 'Upload session not found' ? 404 : 400);
@@ -962,6 +1053,9 @@ export function createDirectPeerTransferApp(params: Readonly<{
   typed.post('/machine-transfers/direct/imports/:uploadId/finalize', {
     schema: {
       params: z.object({ uploadId: z.string().check(z.minLength(1)) }),
+      body: z.nullish(z.strictObject({
+        encryptedDataKeyEnvelopeBase64: z.string().check(z.length(FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH)),
+      })),
       response: {
         200: DirectTransferImportFinalizeResponseSchema,
         400: DirectTransferImportFinalizeOrdinaryFailureResponseSchema,
@@ -971,8 +1065,11 @@ export function createDirectPeerTransferApp(params: Readonly<{
       },
     },
   }, async (request, reply) => {
+    const admission = readAdmission(request.raw.socket);
     const result = await importSessionManager.finalizeImportTransferSession({
       uploadId: request.params.uploadId,
+      ...(admission ? { admission } : {}),
+      ...(request.body ? { encryptedDataKeyEnvelopeBase64: request.body.encryptedDataKeyEnvelopeBase64 } : {}),
     });
     if (!result.success) {
       const { expiresAt, ...response } = result;
@@ -1026,10 +1123,10 @@ export function createDirectPeerTransferApp(params: Readonly<{
       body: z.optional(z.unknown()),
       response: {
         200: DirectPeerTransferResponseSchema,
-        400: z.strictObject({ ok: z.literal(false), error: z.string() }),
-        401: z.strictObject({ ok: z.literal(false), error: z.string() }),
-        503: z.strictObject({ ok: z.literal(false), error: z.string() }),
-        404: z.strictObject({ ok: z.literal(false), error: z.string() }),
+        400: DirectPeerTransferFailureSchema,
+        401: DirectPeerTransferFailureSchema,
+        503: DirectPeerTransferFailureSchema,
+        404: DirectPeerTransferFailureSchema,
       },
     },
   }, async (request, reply) => {
@@ -1047,59 +1144,99 @@ export function createDirectPeerTransferApp(params: Readonly<{
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
+    const envelope = readTransferEnvelope(request.raw.socket);
+    const admission = envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
+    const recipientPublicKeyBase64 = request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER];
     try {
-      validateRecipientPublicKey(
-        request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER],
-      );
+      if (envelope.format === 'finite_manifest_v1') {
+        if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) throw new Error('Invalid finite transfer recipient');
+      } else {
+        validateRecipientPublicKey(recipientPublicKeyBase64);
+      }
     } catch {
       reply.code(400);
       return { ok: false as const, error: 'Invalid direct peer transfer request' };
     }
     const transferTokenDigest = resolveOpenTransferTokenDigest(transferToken);
-    let payloadSource = params.readPublishedTransfer({
+    const finiteCarrierGrantId = admission?.grantId ?? params.readFiniteCarrierGrantId?.(request.raw.socket);
+    const lookup = {
       transferId,
       transferToken,
       transferTokenDigest,
-    });
-    if (!payloadSource && params.resolveOnDemandTransfer) {
+      ...(finiteCarrierGrantId === undefined ? {} : { finiteCarrierGrantId }),
+      ...(admission ? { requesterAccountId: admission.accountId } : {}),
+    };
+    let publication = params.readPublishedTransfer(lookup);
+    if (!publication && params.resolveOnDemandTransfer) {
       try {
-        payloadSource = await params.resolveOnDemandTransfer({
+        await params.resolveOnDemandTransfer({
           transferId,
           transferToken,
           requestBody: request.body,
+          ...(finiteCarrierGrantId === undefined ? {} : { finiteCarrierGrantId }),
+          ...(admission ? { requesterAccountId: admission.accountId } : {}),
         });
+        publication = params.readPublishedTransfer(lookup);
       } catch (error) {
         if (error instanceof Error && error.message === 'Direct peer transfer not ready') {
           reply.code(503);
           return { ok: false as const, error: error.message };
         }
         reply.code(400);
-        return { ok: false as const, error: 'Invalid direct peer transfer request' };
+        return { ok: false as const, error: 'Invalid direct peer transfer request',
+          ...(error && typeof error === 'object' && ('errorCode' in error || 'code' in error)
+            ? { errorCode: readFilesystemTransferErrorCode(error) } : {}) };
       }
     }
-    if (!payloadSource) {
+    if (!publication || !canReadPublication(publication, envelope)) {
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
+    const { payloadSource } = publication;
+    try { await payloadSource.assertCurrentAuthority?.(); }
+    catch (error) { reply.code(401); return { ok: false as const, error: 'Direct peer transfer not available',
+      errorCode: readFilesystemTransferErrorCode(error) }; }
     const cacheKey = readOpenCacheKeyFromDigest(transferId, transferTokenDigest);
     const sizeBytes = await cachePromise(
       openSizeBytesCache,
       cacheKey,
       async () => await resolveTransferPayloadSizeBytes(payloadSource),
     );
-    return {
+    const manifestHash = await cachePromise(
+      openManifestHashCache,
+      cacheKey,
+      async () => await resolveTransferPayloadManifestHash(payloadSource),
+    );
+    const chunkBytes = publication.finiteDownload?.chunkBytes ?? readDirectPeerChunkBytes();
+    const manifest = {
       transferId,
-      manifestHash: await cachePromise(
-        openManifestHashCache,
-        cacheKey,
-        async () => await resolveTransferPayloadManifestHash(payloadSource),
-      ),
-      totalChunks: Math.max(1, Math.ceil(sizeBytes / readDirectPeerChunkBytes())),
+      manifestHash,
+      totalChunks: Math.max(1, Math.ceil(sizeBytes / chunkBytes)),
       sizeBytes,
       ...(typeof payloadSource.name === 'string' && payloadSource.name.length > 0
         ? { name: payloadSource.name }
         : {}),
     };
+    // Metadata calculation can yield while another open claims this publication.
+    if (!canReadPublication(publication, envelope)
+      || (publication.finiteDownload && publication.finiteDownload.recipientPublicKeyBase64 !== recipientPublicKeyBase64)) {
+      reply.code(401);
+      return { ok: false as const, error: 'Direct peer transfer not available' };
+    }
+    if (envelope.format === 'chunk_envelope_v1') return manifest;
+    const finiteDownload = publication.finiteDownload ??= {
+      admission: envelope.admission, recipientPublicKeyBase64, chunkBytes,
+      start: startFiniteTransfer({
+        context: { ...envelope.admission, transferId, direction: 'download' }, manifest, recipientPublicKeyBase64,
+      }),
+    };
+    try {
+      return { ...manifest, encryptedDataKeyEnvelopeBase64: (await finiteDownload.start).manifest.encryptedDataKeyEnvelopeBase64 };
+    } catch {
+      if (publication.finiteDownload === finiteDownload) delete publication.finiteDownload;
+      reply.code(400);
+      return { ok: false as const, error: 'Invalid direct peer transfer request' };
+    }
   });
 
   typed.post('/machine-transfers/direct/:transferId/complete', {
@@ -1111,7 +1248,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
           manifestHash: z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/i)) }),
         z.strictObject({ destinationId: z.string().check(z.minLength(1)), success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()) }),
       ]),
-      response: { 200: DirectTransferImportAbortResponseSchema, 400: z.strictObject({ success: z.literal(false), error: z.string() }) },
+      response: { 200: DirectTransferImportAbortResponseSchema, 400: z.strictObject({ success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()) }) },
     },
   }, async (request, reply) => {
     const transferId = decodeDirectPeerTransferPathKey(request.params.transferId);
@@ -1135,13 +1272,13 @@ export function createDirectPeerTransferApp(params: Readonly<{
       querystring: z.looseObject({}),
       headers: z.looseObject({
         authorization: z.optional(z.string().check(z.minLength(1))),
-        [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: z.string().check(z.minLength(1)),
+        [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: z.optional(z.string().check(z.minLength(1))),
       }),
       response: {
         200: TransferChunkEnvelopeSchema,
-        400: z.strictObject({ ok: z.literal(false), error: z.string() }),
-        401: z.strictObject({ ok: z.literal(false), error: z.string() }),
-        404: z.strictObject({ ok: z.literal(false), error: z.string() }),
+        400: DirectPeerTransferFailureSchema,
+        401: DirectPeerTransferFailureSchema,
+        404: DirectPeerTransferFailureSchema,
       },
     },
   }, async (request, reply) => {
@@ -1159,25 +1296,35 @@ export function createDirectPeerTransferApp(params: Readonly<{
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
+    const envelope = readTransferEnvelope(request.raw.socket);
+    const admission = envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
+    const recipientPublicKeyBase64 = request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER];
     try {
-      validateRecipientPublicKey(
-        request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER],
-      );
+      if (envelope.format === 'chunk_envelope_v1') validateRecipientPublicKey(recipientPublicKeyBase64 ?? '');
     } catch {
       reply.code(400);
       return { ok: false as const, error: 'Invalid direct peer transfer request' };
     }
     const transferTokenDigest = resolveOpenTransferTokenDigest(transferToken);
-    const payloadSource = params.readPublishedTransfer({
+    const finiteCarrierGrantId = admission?.grantId ?? params.readFiniteCarrierGrantId?.(request.raw.socket);
+    const publication = params.readPublishedTransfer({
       transferId,
       transferToken,
       transferTokenDigest,
+      ...(finiteCarrierGrantId === undefined ? {} : { finiteCarrierGrantId }),
+      ...(admission ? { requesterAccountId: admission.accountId } : {}),
     });
-    if (!payloadSource) {
+    if (!publication || !canReadPublication(publication, envelope)
+      || (envelope.format === 'finite_manifest_v1' && (!publication.finiteDownload || (recipientPublicKeyBase64 !== undefined
+        && recipientPublicKeyBase64 !== publication.finiteDownload.recipientPublicKeyBase64)))) {
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
-    const chunkBytes = readDirectPeerChunkBytes();
+    const { payloadSource, finiteDownload } = publication;
+    try { await payloadSource.assertCurrentAuthority?.(); }
+    catch (error) { reply.code(401); return { ok: false as const, error: 'Direct peer transfer not available',
+      errorCode: readFilesystemTransferErrorCode(error) }; }
+    const chunkBytes = finiteDownload?.chunkBytes ?? readDirectPeerChunkBytes();
     const cacheKey = readOpenCacheKeyFromDigest(transferId, transferTokenDigest);
     const sizeBytes = await cachePromise(
       openSizeBytesCache,
@@ -1192,25 +1339,28 @@ export function createDirectPeerTransferApp(params: Readonly<{
 
     try {
       const offset = request.params.sequence * chunkBytes;
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId,
-        sequence: request.params.sequence,
-        payload: await readTransferPayloadChunkForRequest({
-          payloadSource,
-          cacheKey,
-          offset,
-          length: chunkBytes,
-        }),
-        recipientPublicKeyBase64: request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER],
-      });
+      const payload = await readTransferPayloadChunkForRequest({ payloadSource, cacheKey, offset, length: chunkBytes });
+      if (!canReadPublication(publication, envelope)) {
+        reply.code(401);
+        return { ok: false as const, error: 'Direct peer transfer not available' };
+      }
+      const sequence = request.params.sequence;
+      const encryptedChunk = finiteDownload
+        ? { payloadBase64: await (await finiteDownload.start).sealChunk(sequence, payload) }
+        : createEncryptedTransferChunkEnvelope({ transferId, sequence, payload, recipientPublicKeyBase64: recipientPublicKeyBase64 ?? '' });
       return {
         transferId,
         kind: 'chunk' as const,
         sequence: request.params.sequence,
-        payloadBase64: encryptedChunk.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+        ...encryptedChunk,
       };
-    } catch {
+    } catch (error) {
+      if (error && typeof error === 'object' && ('errorCode' in error || 'code' in error)
+        && readFilesystemTransferErrorCode(error) === 'filesystem_identity_custody_unavailable') {
+        reply.code(401);
+        return { ok: false as const, error: 'Direct peer transfer not available',
+          errorCode: readFilesystemTransferErrorCode(error) };
+      }
       reply.code(400);
       return { ok: false as const, error: 'Invalid direct peer transfer request' };
     }
@@ -1222,11 +1372,9 @@ export function createDirectPeerTransferApp(params: Readonly<{
 export async function startDirectPeerTransferServer(params: Readonly<{
   admissionDrain?: NonNullable<Parameters<typeof createDirectTransferImportSessionManager>[0]>['admissionDrain'];
   attachmentUpload?: TransferUploadInitAttachmentDeps;
-  readPublishedTransfer: (input: Readonly<{
-    transferId: string;
-    transferToken: string;
-    transferTokenDigest?: Buffer;
-  }>) => TransferPayloadSource | null;
+  readFiniteCarrierGrantId?: Parameters<typeof createDirectPeerTransferApp>[0]['readFiniteCarrierGrantId'];
+  readTransferEnvelope?: Parameters<typeof createDirectPeerTransferApp>[0]['readTransferEnvelope'];
+  readPublishedTransfer: Parameters<typeof createDirectPeerTransferApp>[0]['readPublishedTransfer'];
   resolveOnDemandTransfer?: Parameters<typeof createDirectPeerTransferApp>[0]['resolveOnDemandTransfer'];
   completeFilesystemExport?: Parameters<typeof createDirectPeerTransferApp>[0]['completeFilesystemExport'];
   accessPolicy?: FilesystemAccessPolicy;
@@ -1239,17 +1387,14 @@ export async function startDirectPeerTransferServer(params: Readonly<{
 }>): Promise<Readonly<{
   activity: LiveWorkProducerV1;
   port: number;
-  requestPreparedTransfer: (input: PreparedTransferRpcRequestV1) => Promise<PreparedTransferRpcResponseV1>;
+  requestPreparedTransfer: (input: PreparedTransferRpcRequestV1, admission?: FiniteCarrierAdmission) => Promise<PreparedTransferRpcResponseV1>;
   stop: () => Promise<void>;
   releasePublishedTransferHandles: (transferToken: string) => Promise<void>;
   issueImportOpenAuthorizationToken: (input: DirectTransferImportOpenRequest) => Readonly<{
     authorizationToken: string;
     expiresAt: number;
   }>;
-  openTrustedImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope, privateStagingDirectory?: string) => Promise<
-    | Readonly<{ success: true; response: DirectTransferImportOpenResponse }>
-    | Readonly<{ success: false; error: string }>
-  >;
+  openTrustedImportSession: ReturnType<typeof createDirectTransferImportSessionManager>['openTrustedImportSession'];
   abortImportTransferSession: (
     input: Readonly<{ uploadId: string }>,
     filesystemScope?: PreparedFilesystemTransferScope | null,
@@ -1270,16 +1415,18 @@ export async function startDirectPeerTransferServer(params: Readonly<{
       : {}),
   });
   let releasePublishedTransferHandles!: (transferToken: string) => Promise<void>;
+  const routedEnvelope = new AsyncLocalStorage<TransferEnvelope>();
   const app = createDirectPeerTransferApp({
     ...params,
     importSessionManager,
+    readTransferEnvelope: socket => routedEnvelope.getStore() ?? params.readTransferEnvelope?.(socket),
     onPublishedTransferCacheReady: release => { releasePublishedTransferHandles = release; },
   });
   await app.ready();
   // bindHost is local listener configuration. Clamp it independently from any advertised remote
   // candidates so a direct caller cannot restore plaintext nonloopback exposure.
   const address = await app.listen({
-    port: typeof params.bindPort === 'number' && params.bindPort > 0 ? Math.floor(params.bindPort) : readDirectPeerBindPort(),
+    port: typeof params.bindPort === 'number' && params.bindPort >= 0 ? Math.floor(params.bindPort) : readDirectPeerBindPort(),
     host: resolveDirectPeerTransferBindHost(params.bindHost),
   });
   const port = Number.parseInt(String(address).split(':').pop() ?? '', 10);
@@ -1290,9 +1437,11 @@ export async function startDirectPeerTransferServer(params: Readonly<{
   return {
     port,
     activity: importSessionManager.activity,
-    requestPreparedTransfer: async (input) => {
+    requestPreparedTransfer: async (input, admission) => {
       const request = PreparedTransferRpcRequestV1Schema.parse(input);
-      const response = await app.inject({
+      const envelope = bindTransferEnvelope(selectTransferEnvelopeFormat({ protectedWrite: false, preferFinite: admission !== undefined }), admission);
+      if (envelope.format === 'unavailable') return { status: 401, body: JSON.stringify({ success: false, errorCode: envelope.errorCode }) };
+      const response = await routedEnvelope.run(envelope, async () => await app.inject({
         method: request.httpMethod,
         url: request.path,
         headers: {
@@ -1301,7 +1450,7 @@ export async function startDirectPeerTransferServer(params: Readonly<{
           ...(request.body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(request.body === undefined ? {} : { payload: JSON.stringify(request.body) }),
-      });
+      }));
       const contentType = response.headers['content-type'];
       const sessionExpiresAt = response.headers[DIRECT_TRANSFER_SESSION_EXPIRES_AT_HEADER];
       return { status: response.statusCode, body: response.body,
@@ -1310,7 +1459,7 @@ export async function startDirectPeerTransferServer(params: Readonly<{
     },
     releasePublishedTransferHandles,
     issueImportOpenAuthorizationToken: (input) => importSessionManager.issueImportOpenAuthorizationToken(input),
-    openTrustedImportSession: async (input, filesystemScope, privateStagingDirectory) => await importSessionManager.openTrustedImportSession(input, filesystemScope, privateStagingDirectory),
+    openTrustedImportSession: importSessionManager.openTrustedImportSession,
     abortImportTransferSession: async (input, filesystemScope) =>
       await importSessionManager.abortImportTransferSession(input, filesystemScope),
     waitForImportTransferSettlement: (uploadId, filesystemScope) => importSessionManager.waitForImportTransferSettlement(uploadId, filesystemScope),

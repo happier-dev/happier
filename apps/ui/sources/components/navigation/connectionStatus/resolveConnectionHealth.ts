@@ -1,4 +1,5 @@
 import { computeMachinesSummary } from '@/components/sessions/guidance/computeMachinesSummary';
+import { presentSocketStatus } from '@/sync/api/session/socketStatusPresentation';
 
 import type {
     ConnectionHealth,
@@ -16,14 +17,16 @@ type ConnectionEndpointStatus =
 type ConnectionSyncErrorKind = 'auth' | 'config' | 'network' | 'server' | 'unknown';
 type ConnectionEndpointReason = 'server_restarting' | string | null;
 
-export function resolveConnectionHealth(params: Readonly<{
-    socketStatus: ConnectionSocketStatus;
+export function resolveConnectionHealth(input: Readonly<{
+    /** `paused`: the applied socket's intentional visibility pause, presented as reconnecting until it settles. */
+    socketStatus: ConnectionSocketStatus | 'paused';
     endpointStatus?: ConnectionEndpointStatus;
     endpointReason?: ConnectionEndpointReason;
     hasSyncError?: boolean;
     syncErrorKind?: ConnectionSyncErrorKind;
     machineGroups: ReadonlyArray<ConnectionHealthMachineGroup>;
 }>): ConnectionHealth {
+    const params = { ...input, socketStatus: input.socketStatus === 'idle' ? input.socketStatus : presentSocketStatus(input.socketStatus) };
     let hasUnknownReadyCount = false;
     let readyCount = 0;
     const machines = computeMachinesSummary(
@@ -99,7 +102,12 @@ export function resolveConnectionHealth(params: Readonly<{
         };
     }
 
-    if (params.hasSyncError || params.socketStatus === 'error' || params.machineGroups.some((group) => group.status === 'error')) {
+    // An online endpoint and a connected or still-opening socket take precedence
+    // over a generic sync error. Explicit socket and Home read errors still surface.
+    const onlineWithActiveSocket = params.endpointStatus === 'online'
+        && (params.socketStatus === 'connected' || params.socketStatus === 'connecting');
+    if ((params.hasSyncError && !onlineWithActiveSocket)
+        || params.socketStatus === 'error' || params.machineGroups.some((group) => group.status === 'error')) {
         return {
             kind: 'server_error',
             machineCount: machines.machineCount,

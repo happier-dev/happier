@@ -1,0 +1,24 @@
+{
+  "basis": "The Console is ready with a selected Machine-local SQLite or Environment PostgreSQL target and a one-row read statement. The Run click needs one execution proof and one dispatch that returns the result. The request counts have no retry allowance. The byte ceilings round the representative signed proof and invocation envelopes up to the next KiB.",
+  "responseBytes": "responseBodyWireBytes",
+  "operations": [
+    {
+      "id": "run-selected-statement",
+      "consumer": "The open Console result grid",
+      "reason": "feature",
+      "why": "Execute the selected read against its admitted target and render the returned row.",
+      "http": [
+        {
+          "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
+          "count": 1,
+          "bytes": 5120
+        },
+        {
+          "endpoint": "POST /v1/actions/action.invoke",
+          "count": 1,
+          "bytes": 14336
+        }
+      ]
+    }
+  ]
+}

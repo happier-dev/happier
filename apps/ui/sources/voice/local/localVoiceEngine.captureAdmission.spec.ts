@@ -1,6 +1,6 @@
 import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     loadLocalVoiceEngineWithCompatState,
@@ -14,6 +14,19 @@ const restoreHarnessModuleLoader = await warmLocalVoiceEngineHarnessGraph();
 afterAll(() => restoreHarnessModuleLoader());
 
 describe('localVoiceEngine capture admission', () => {
+    it('uses admitted store settings without parsing the full settings schema again', async () => {
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        const settings = await import('@/sync/domains/settings/settings');
+        const parse = vi.spyOn(settings, 'settingsParse');
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            expect(parse).toHaveBeenCalledTimes(0);
+        } finally {
+            parse.mockRestore();
+            await engine.stopLocalVoiceSession();
+        }
+    });
+
     it('fails closed before mic acquisition while Dictation owns capture, then recovers after release', async () => {
         const { voiceCaptureAdmissionController } = await import(
             '@/voice/runtime/input/VoiceCaptureAdmissionController'

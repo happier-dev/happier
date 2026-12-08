@@ -95,7 +95,6 @@ describe('fetchAndApplyMachines error propagation', () => {
     it('keeps retained E2EE machines explicitly locked when token-only credentials have no encryption material', async () => {
         const credentials: AuthCredentials = { token: 'token-only' };
         const applyMachines = vi.fn();
-        const applyMachineDisplayEntries = vi.fn();
         const request = vi.fn(async (_path: string, _init: RequestInit) => ({
             ok: true,
             async json() {
@@ -123,32 +122,32 @@ describe('fetchAndApplyMachines error propagation', () => {
             machineDataKeys,
             request,
             applyMachines,
-            applyMachineDisplayEntries,
+            displayFirst: true,
         });
 
         expect(request).toHaveBeenCalledTimes(1);
         expect(request.mock.calls[0]?.[1]?.method).toBeUndefined();
         expect(machineDataKeys).toEqual(new Map());
-        expect(applyMachineDisplayEntries).toHaveBeenCalledWith([
+        expect(applyMachines).toHaveBeenCalledWith(expect.any(Array), false, expect.any(Array), [
             expect.objectContaining({ id: 'retained-e2ee' }),
-        ], { replace: false });
+        ]);
         expect(applyMachines).toHaveBeenCalledWith([
             expect.objectContaining({
                 id: 'retained-e2ee',
                 metadata: null,
                 metadataVersion: 7,
                 daemonState: null,
-                daemonStateVersion: 11,
+                daemonStateVersion: 0,
                 storageMode: 'e2ee',
                 availability: {
                     kind: 'locked',
                     reason: 'encryption_material_unavailable',
                 },
             }),
-        ], false, expect.any(Array));
+        ], false, expect.any(Array), expect.any(Array));
     });
 
-    it('keeps authoritative versions and reports a locked machine when E2EE content decryption fails', async () => {
+    it('keeps the authoritative metadata version, opens no daemon revision, and reports a locked machine when E2EE content decryption fails', async () => {
         const credentials: AuthCredentials = { token: 't', secret: 's' };
         const applyMachines = vi.fn();
         const decryptDaemonState = vi.fn(async () => ({ status: 'running' }));
@@ -200,7 +199,8 @@ describe('fetchAndApplyMachines error propagation', () => {
                 metadata: null,
                 metadataVersion: 23,
                 daemonState: null,
-                daemonStateVersion: 29,
+                // Nothing opened under a locked view; the published revision is a hint.
+                daemonStateVersion: 0,
                 storageMode: 'e2ee',
                 availability: {
                     kind: 'locked',
@@ -213,7 +213,6 @@ describe('fetchAndApplyMachines error propagation', () => {
     it('still applies cached machine display rows when machine encryption initialization fails', async () => {
         const credentials: AuthCredentials = { token: 't', secret: 's' };
         const applyMachines = vi.fn();
-        const applyMachineDisplayEntries = vi.fn();
 
         await fetchAndApplyMachines({
             credentials,
@@ -262,17 +261,17 @@ describe('fetchAndApplyMachines error propagation', () => {
                     ];
                 },
             } as any)),
-            cachedMachineDisplayEntries: {
-                m1: { metadataVersion: 1, displayName: 'one', host: 'h1', homeDir: '/h1' } as any,
-                m2: { metadataVersion: 2, displayName: 'two', host: 'h2', homeDir: '/h2' } as any,
-            },
-            applyMachineDisplayEntries,
+            getCachedMachineDisplayEntry: (machineId) => machineId === 'm1'
+                ? { metadataVersion: 1, displayName: 'one', host: 'h1', homeDir: '/h1' } as any
+                : machineId === 'm2'
+                    ? { metadataVersion: 2, displayName: 'two', host: 'h2', homeDir: '/h2' } as any
+                    : undefined,
+            displayFirst: true,
             applyMachines,
         });
 
-        expect(applyMachineDisplayEntries).toHaveBeenCalledTimes(1);
         expect(applyMachines).toHaveBeenCalledTimes(1);
-        expect(applyMachineDisplayEntries.mock.calls[0]?.[0]).toHaveLength(2);
+        expect(applyMachines.mock.calls[0]?.[3]).toHaveLength(2);
         expect(applyMachines.mock.calls[0]?.[0]).toHaveLength(2);
         expect(applyMachines.mock.calls[0]?.[0]).toEqual([
             expect.objectContaining({

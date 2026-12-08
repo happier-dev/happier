@@ -1,17 +1,20 @@
 import { randomBytes } from 'node:crypto';
 
+import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import {
-  accountSettingsParse,
-  AccountSettingsPersistedObjectSchema,
   AccountSettingsV2GetResponseSchema,
   AccountSettingsV2UpdateResponseSchema,
+} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountSettings,
   type AccountScopedCryptoMaterial,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { fetchJson } from './http';
 
@@ -21,6 +24,7 @@ type EncryptedAccountSettingsMaterial =
 
 export type EncryptedAccountSettingsV2Row = Readonly<{
   settings: AccountSettings;
+  rawSettings: Record<string, unknown>;
   settingsVersion: number;
 }>;
 
@@ -64,6 +68,7 @@ function openEncryptedAccountSettingsV2Row(
   }
   return {
     settings: accountSettingsParse(rawSettings.data),
+    rawSettings: rawSettings.data,
     settingsVersion: current.version,
   };
 }
@@ -84,6 +89,7 @@ export async function readEncryptedAccountSettingsV2OrEmpty(params: Readonly<{
   if (current.content === null) {
     return {
       settings: accountSettingsParse({}),
+      rawSettings: {},
       settingsVersion: current.version,
     };
   }
@@ -162,6 +168,7 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'account_settings',
           material: resolveAccountSettingsMaterial(params),
           payload: params.settings,

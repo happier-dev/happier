@@ -2,7 +2,8 @@ import Clibsodium
 import Foundation
 
 enum HappierCryptoWorkerDataKeyEnvelope {
-  private static let envelopeVersion: UInt8 = 0
+  private static let legacyTag: UInt8 = 0
+  private static let selfTag: UInt8 = 1
   private static let envelopeVersionBytes = 1
   private static let publicKeyBytes = 32
   private static let secretKeyBytes = 32
@@ -10,48 +11,33 @@ enum HappierCryptoWorkerDataKeyEnvelope {
   private static let macBytes = 16
   private static let sha512Bytes = 64
   private static let dataKeyBytes = 32
-  private static let envelopeTotalBytes = envelopeVersionBytes + publicKeyBytes + nonceBytes + macBytes + dataKeyBytes
+  private static let legacyEnvelopeBytes = envelopeVersionBytes + publicKeyBytes + nonceBytes + macBytes + dataKeyBytes
 
-  static func decryptDataKeyEnvelopeV1Batch(_ items: [[String: String]]) -> [String?] {
-    items.map { item in
-      guard
-        let envelopeBase64 = item["envelopeBase64"],
-        let secretBase64 = item["recipientSecretKeyOrSeedBase64"],
-        let envelope = HappierCryptoWorkerBase64.decode(envelopeBase64),
-        let secret = HappierCryptoWorkerBase64.decode(secretBase64),
-        let opened = openDataKeyEnvelopeV1(envelope: envelope, recipientSecretKeyOrSeed: secret)
-      else {
-        return nil
+  private static let selfEnvelopeBytes = envelopeVersionBytes + nonceBytes + macBytes + dataKeyBytes
+
+  static func decryptDataKeyEnvelopeV1Batch(_ envelopes: [String], material: [String: String]) -> [String?] {
+    let legacyKey = material["recipientSecretKeyOrSeedBase64"].flatMap(HappierCryptoWorkerBase64.decode).map { [UInt8]($0) }
+    let selfKey = material["selfWrappingKeyBase64"].flatMap(HappierCryptoWorkerBase64.decode)
+    return envelopes.map { encoded in
+      guard let envelope = HappierCryptoWorkerBase64.decode(encoded) else { return nil }
+      if envelope.first == selfTag, envelope.count == selfEnvelopeBytes, let selfKey {
+        return HappierCryptoWorkerSecretbox.openSecretbox(ciphertext: Data(envelope.dropFirst()), key: selfKey)?.base64EncodedString()
       }
-      return opened.base64EncodedString()
+      guard envelope.first == legacyTag, envelope.count == legacyEnvelopeBytes,
+        let legacyKey, legacyKey.count == secretKeyBytes else { return nil }
+      return openLegacyEnvelope(envelope: envelope, secret: legacyKey)?.base64EncodedString()
     }
   }
 
-  private static func openDataKeyEnvelopeV1(envelope: Data, recipientSecretKeyOrSeed: Data) -> Data? {
-    guard sodium_init() >= 0 else {
-      return nil
-    }
-    guard recipientSecretKeyOrSeed.count == secretKeyBytes else {
-      return nil
-    }
-    // The envelope carries exactly one fixed-size data key, so a differently
-    // sized but cryptographically valid envelope is rejected before opening.
-    guard envelope.count == envelopeTotalBytes else {
-      return nil
-    }
-
+  private static func openLegacyEnvelope(envelope: Data, secret: [UInt8]) -> Data? {
+    guard sodium_init() >= 0 else { return nil }
     let envelopeBytes = [UInt8](envelope)
-    guard envelopeBytes[0] == envelopeVersion else {
-      return nil
-    }
-
     let bundleOffset = envelopeVersionBytes
     let ephemeralPublicKey = Array(envelopeBytes[bundleOffset..<bundleOffset + publicKeyBytes])
     let nonceOffset = bundleOffset + publicKeyBytes
     let nonce = Array(envelopeBytes[nonceOffset..<nonceOffset + nonceBytes])
     let boxedOffset = nonceOffset + nonceBytes
     let boxed = Array(envelopeBytes[boxedOffset..<envelopeBytes.count])
-    let secret = [UInt8](recipientSecretKeyOrSeed)
 
     if let opened = openBoxBundle(ephemeralPublicKey: ephemeralPublicKey, nonce: nonce, boxed: boxed, secretKey: secret) {
       return opened.count == dataKeyBytes ? Data(opened) : nil

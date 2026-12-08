@@ -169,6 +169,27 @@ describe('Home search FTS5 owner', () => {
         db.close();
     });
 
+    it('reuses search statements while binding fresh scope and query values', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-search-statements-'));
+        const db = await openHomeSearchDb({ dbPath: join(root, 'search.sqlite') });
+        const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare');
+        try {
+            db.upsertMany([
+                { id: 'm-1', sessionId: 's-1', seq: 1, createdAtMs: 1, text: 'first needle' },
+                { id: 'm-2', sessionId: 's-2', seq: 2, createdAtMs: 2, text: 'second needle' },
+            ]);
+            expect(db.search({ query: 'first', sessionId: 's-1', sessionConstraints: [{ sessionId: 's-1', maximumSeq: 1 }] }).map(hit => hit.id)).toEqual(['m-1']);
+            prepare.mockClear();
+            expect(db.search({ query: 'second', sessionId: 's-2', sessionConstraints: [{ sessionId: 's-2', maximumSeq: 2 }] }).map(hit => hit.id)).toEqual(['m-2']);
+            expect(db.search({ query: 'second', sessionId: 's-2', sessionConstraints: [{ sessionId: 's-2', maximumSeq: 1 }] })).toEqual([]);
+            expect(prepare).not.toHaveBeenCalled();
+        } finally {
+            prepare.mockRestore();
+            db.close();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('requires every query term, honors prefix stars, and returns match-centered snippets', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-home-search-terms-'));
         const db = await openHomeSearchDb({ dbPath: join(root, 'search.sqlite') });
@@ -197,6 +218,24 @@ describe('Home search FTS5 owner', () => {
         expect(db.search({ query: '👍🏽' }).map((hit) => hit.id)).toEqual(['m-e']);
         expect(db.search({ query: '🚀' })).toEqual([]);
         db.close();
+    });
+
+    it('centers a long ASCII snippet without invoking grapheme segmentation', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-search-snippet-ascii-'));
+        const db = await openHomeSearchDb({ dbPath: join(root, 'search.sqlite') });
+        const text = 'left '.repeat(500) + 'MiXeD token ' + 'right '.repeat(500);
+        db.upsert({ id: 'm-ascii', sessionId: 's-1', seq: 1, createdAtMs: 1, text });
+
+        // Instrument the Intl boundary after indexing to measure snippet work only.
+        const { Segmenter } = Intl as typeof Intl & { Segmenter: { prototype: { segment(text: string): Iterable<unknown> } } };
+        const segment = vi.spyOn(Segmenter.prototype, 'segment');
+        try {
+            expect(db.search({ query: 'mixed' })[0]!.snippet).toMatch(/^….*MiXeD.*…$/u);
+            expect(segment.mock.calls.some(([input]) => input.includes('MiXeD token'))).toBe(false);
+        } finally {
+            segment.mockRestore();
+            db.close();
+        }
     });
 
     it('keeps match-centered snippet boundaries Unicode-safe', async () => {

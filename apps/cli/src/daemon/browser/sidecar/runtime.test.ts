@@ -3,7 +3,92 @@ import { describe, expect, it } from 'vitest';
 import * as runtime from './runtime';
 
 describe('daemon browser sidecar runtime planning', () => {
-    it('fails closed when the browser.sidecar feature gate is disabled', async () => {
+    it.each(['darwin', 'linux', 'win32'] as const)('isolates headless managed profiles from the login Keychain on %s without changing other platforms', (platform) => {
+        const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { configurable: true, value: platform });
+        try {
+            for (const storageMode of ['ephemeral', 'session', 'user', 'plugin'] as const) {
+                const plan = runtime.createSidecarLaunchPlan({
+                    sidecarId: 'keychain-isolation', nowMs: 2_000,
+                    profile: { profileId: 'managed', storageMode,
+                        owner: { kind: storageMode === 'ephemeral' ? 'session' : storageMode, id: 'owner' }, cleanupOnSessionClose: storageMode === 'ephemeral' },
+                    profileDirectory: '/profiles/managed',
+                    binaryResolution: { ok: true, source: 'managedBrowserPackage', executablePath: '/managed/chrome', discoveryKind: 'managedRuntime', diagnostics: [] },
+                });
+                expect(plan.publicResult.accepted).toBe(true);
+                expect(new Set(plan.privateLaunch?.args)).toEqual(new Set([
+                    '--headless=new',
+                    '--user-data-dir=/profiles/managed', '--remote-debugging-pipe',
+                    '--no-first-run', '--no-default-browser-check',
+                    ...(platform === 'darwin' ? ['--use-mock-keychain'] : []),
+                ]));
+            }
+        } finally {
+            Object.defineProperty(process, 'platform', originalPlatform);
+        }
+    });
+
+    it.each(['darwin', 'linux', 'win32'] as const)('isolates windowed managed profiles from the login Keychain on %s without changing other platforms', (platform) => {
+        const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { configurable: true, value: platform });
+        try {
+            for (const storageMode of ['ephemeral', 'session', 'user', 'plugin'] as const) {
+                const plan = runtime.createSidecarLaunchPlan({
+                    sidecarId: 'keychain-isolation', nowMs: 2_000, presentation: 'window',
+                    profile: { profileId: 'managed', storageMode,
+                        owner: { kind: storageMode === 'ephemeral' ? 'session' : storageMode, id: 'owner' }, cleanupOnSessionClose: storageMode === 'ephemeral' },
+                    profileDirectory: '/profiles/managed',
+                    binaryResolution: { ok: true, source: 'managedBrowserPackage', executablePath: '/managed/chrome', discoveryKind: 'managedRuntime', diagnostics: [] },
+                });
+                expect(plan.publicResult.accepted).toBe(true);
+                expect(new Set(plan.privateLaunch?.args)).toEqual(new Set([
+                    '--user-data-dir=/profiles/managed', '--remote-debugging-pipe',
+                    '--no-first-run', '--no-default-browser-check',
+                    ...(platform === 'darwin' ? ['--use-mock-keychain'] : []),
+                ]));
+            }
+        } finally {
+            Object.defineProperty(process, 'platform', originalPlatform);
+        }
+    });
+
+    it('keeps the same managed profile and CDP flags when an admitted local view requests a window', () => {
+        const plan = runtime.createSidecarLaunchPlan({
+            sidecarId: 'local-window', nowMs: 2_000,
+            presentation: 'window',
+            profile: { profileId: 'temporary', storageMode: 'ephemeral', owner: { kind: 'session', id: 'local' }, cleanupOnSessionClose: true },
+            profileDirectory: '/profiles/temporary',
+            binaryResolution: { ok: true, source: 'managedBrowserPackage', executablePath: '/managed/chrome', discoveryKind: 'managedRuntime', diagnostics: [] },
+        });
+        expect(plan.publicResult.accepted).toBe(true);
+        expect(plan.privateLaunch?.args.some(arg => arg.startsWith('--remote-debugging-port'))).toBe(false);
+        expect(plan.privateLaunch?.args).not.toContain('--headless=new');
+        expect(plan.privateLaunch?.args).toEqual(expect.arrayContaining(['--user-data-dir=/profiles/temporary', '--remote-debugging-pipe']));
+        expect(plan.privateLaunch?.cleanupOnStop).toBe(true);
+    });
+    it('loads only selected extension directories for a persistent profile', () => {
+        const input = {
+            sidecarId: 'sidecar', nowMs: 2_000,
+            profile: { profileId: 'personal', storageMode: 'user' as const, owner: { kind: 'user' as const, id: 'person' }, cleanupOnSessionClose: false },
+            profileDirectory: '/profiles/personal',
+            binaryResolution: { ok: true as const, source: 'managedBrowserPackage' as const,
+                executablePath: '/managed/chrome', discoveryKind: 'managedRuntime' as const, diagnostics: [] },
+            extensionDirectories: ['/profiles/personal/extensions/a', '/profiles/personal/extensions/b'],
+        };
+        const plan = runtime.createSidecarLaunchPlan(input);
+        expect(plan.publicResult.accepted).toBe(true);
+        expect(plan.privateLaunch?.cleanupOnStop).toBe(false);
+        expect(plan.privateLaunch?.args).toEqual(expect.arrayContaining([
+            '--load-extension=/profiles/personal/extensions/a,/profiles/personal/extensions/b',
+            '--disable-extensions-except=/profiles/personal/extensions/a,/profiles/personal/extensions/b',
+        ]));
+        expect(JSON.stringify(plan.publicResult)).not.toContain('/extensions/');
+        const ephemeral = runtime.createSidecarLaunchPlan({ ...input,
+            profile: { profileId: 'temporary', storageMode: 'ephemeral', owner: { kind: 'session', id: 'session' }, cleanupOnSessionClose: true } });
+        expect(ephemeral.privateLaunch?.args.some(arg => arg.startsWith('--load-extension=') || arg.startsWith('--disable-extensions-except='))).toBe(false);
+    });
+
+    it('plans the already admitted source without replaying its feature decision', async () => {
         const mod = runtime;
 
         expect(mod).not.toBeNull();
@@ -12,8 +97,6 @@ describe('daemon browser sidecar runtime planning', () => {
         const plan = mod.createSidecarLaunchPlan({
             sidecarId: 'sidecar_1',
             nowMs: 2_000,
-            featureEnabled: false,
-            allowPersistentProfiles: false,
             profile: {
                 profileId: 'profile_1',
                 storageMode: 'ephemeral',
@@ -32,11 +115,10 @@ describe('daemon browser sidecar runtime planning', () => {
 
         expect(plan.publicResult).toMatchObject({
             v: 1,
-            accepted: false,
-            state: 'unavailable',
-            errorCode: 'feature_disabled',
+            accepted: true,
+            state: 'ready',
         });
-        expect(plan.privateLaunch).toBeNull();
+        expect(plan.privateLaunch).not.toBeNull();
         expect(JSON.stringify(plan.publicResult)).not.toContain('/managed/chrome');
     });
 
@@ -49,8 +131,6 @@ describe('daemon browser sidecar runtime planning', () => {
         const plan = mod.createSidecarLaunchPlan({
             sidecarId: 'sidecar_1',
             nowMs: 2_000,
-            featureEnabled: true,
-            allowPersistentProfiles: false,
             profile: {
                 profileId: 'profile_1',
                 storageMode: 'ephemeral',
@@ -85,7 +165,7 @@ describe('daemon browser sidecar runtime planning', () => {
             args: expect.arrayContaining([
                 '--headless=new',
                 '--user-data-dir=/tmp/happier/browser/profile_1',
-                '--remote-debugging-port=0',
+                '--remote-debugging-pipe',
             ]),
             cleanupOnStop: true,
         });

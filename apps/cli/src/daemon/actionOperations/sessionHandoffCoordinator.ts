@@ -1,9 +1,12 @@
-import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema, SessionHandoffExistingStateCheckResponseV3Schema, type SessionHandoffExistingStateCheckRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffPrepareTargetResponseSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema, SessionHandoffAbortResponseSchema, SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { HandoffWorkspaceOutcomeV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ActionExecuteResult, HandoffWorkspaceOutcomeV1, WorkspaceSyncCleanupWarningV1, SessionHandoffPrepareTargetResponse, SessionHandoffStatus, SessionHandoffStorageMode, HandoffWorkspaceActionV1, HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 
 import type { ActionOperationOwnerUpdate } from './actionOperationTypes';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import type {
   PrepareWorkspaceSyncHandoffInput,
   WorkspaceSyncHandoffCommitted,
@@ -49,10 +52,9 @@ type CoordinatorInput = Readonly<{
   signal: AbortSignal;
   start: () => Promise<ActionExecuteResult>;
   resolveSource: (sessionId: string, signal: AbortSignal) => Promise<SourceContext>;
-  checkExistingTarget: (request: SessionHandoffExistingStateCheckRequestV3, signal: AbortSignal) => Promise<RpcResult>;
   prepareTarget: (request: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<RpcResult>;
-  getPreparedTargetResult: (request: Readonly<{ handoffId: string }>, signal: AbortSignal) => Promise<RpcResult>;
-  getTargetStatus: (request: Readonly<{ handoffId: string }>, signal: AbortSignal) => Promise<RpcResult>;
+  observePreparedTarget: (request: Readonly<{ handoffId: string; after?: SessionHandoffStatus }>,
+    signal: AbortSignal, onStatus: (status: SessionHandoffStatus) => void) => Promise<RpcResult>;
   resumeTarget: (request: Readonly<{
     sessionId: string;
     targetMachineId: string;
@@ -71,8 +73,9 @@ type CoordinatorInput = Readonly<{
   }>, signal: AbortSignal) => Promise<RpcResult>;
   abort: (request: Readonly<{ machineId: string; handoffId: string; reason: string }>) => Promise<unknown>;
   publishOwnerUpdate: (update: ActionOperationOwnerUpdate) => void;
-  wait?: (signal: AbortSignal) => Promise<void>;
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
+  /** The ingress-admitted requester; workspace preparation observes the other endpoint with its custody. */
+  workspaceSyncContext?: RpcHandlerContext;
   callWorkspaceSourcePhase?: PrepareWorkspaceSyncHandoffInput['callWorkspaceSourcePhase'];
 }>;
 
@@ -88,30 +91,32 @@ function readFailure(value: unknown, fallback: string): Failure | null {
   const errorCode = typeof record.errorCode === 'string' && record.errorCode.trim()
     ? record.errorCode.trim()
     : fallback;
-  const error = typeof record.error === 'string' && record.error.trim()
-    ? record.error.trim()
-    : errorCode;
-  return { ok: false, errorCode, error };
+  const failure = readActionFailureEnvelope({ ...record, errorCode })!;
+  return { ...failure,
+    ...(failure.failureCause !== undefined || errorCode === 'target_unavailable'
+      ? { failureCause: projectActionFailureCauseV1(failure, `session.handoff.${fallback}`) } : {}) };
 }
 
 function readThrownFailure(error: unknown, fallback: string): Failure {
+  const failure = readActionFailureEnvelope(error);
+  const errorCode = failure?.errorCode ?? readActionErrorCodeV1(error) ?? fallback;
+  // The preparation owner can throw the same refusal after cleanup, keeping the typed RPC reply in Error.cause.
+  const cause = !failure && error instanceof Error ? readActionFailureEnvelope(error.cause) : null;
+  const carried = failure ?? (cause?.errorCode === errorCode ? cause : null);
+  const phase = `session.handoff.${fallback}`;
+  if (carried) {
+    return carried.failureCause !== undefined || carried.errorCode !== 'target_unavailable' ? carried
+      : { ...carried, failureCause: projectActionFailureCauseV1(error, phase) };
+  }
   const record = asRecord(error);
-  const errorCode = typeof record?.code === 'string' && record.code.trim()
-    ? record.code.trim()
-    : typeof record?.errorCode === 'string' && record.errorCode.trim()
-      ? record.errorCode.trim()
-      : fallback;
   const message = error instanceof Error && error.message.trim()
     ? error.message.trim()
     : typeof record?.error === 'string' && record.error.trim()
       ? record.error.trim()
       : errorCode;
-  return {
-    ok: false,
-    errorCode,
-    error: message,
-    ...(record?.details === undefined ? {} : { details: record.details }),
-  };
+  return readActionFailureEnvelope({ ...record, ok: false, errorCode, error: message,
+    ...(record?.failureCause !== undefined || errorCode === 'target_unavailable'
+      ? { failureCause: projectActionFailureCauseV1(error, phase) } : {}) })!;
 }
 
 function cleanupFailureMessage(error: unknown): string {
@@ -125,39 +130,8 @@ function cleanupFailureMessage(error: unknown): string {
     : String(error);
 }
 
-function readTargetStatus(
-  value: unknown,
-): Readonly<{ ok: true; status: SessionHandoffStatus }> | Failure {
-  const failure = readFailure(value, 'session_handoff_status_failed');
-  if (failure) return failure;
-  const parsed = SessionHandoffStatusSchema.safeParse(asRecord(value)?.status);
-  return parsed.success
-    ? { ok: true, status: parsed.data }
-    : {
-        ok: false,
-        errorCode: 'session_handoff_status_invalid',
-        error: 'session_handoff_status_invalid',
-      };
-}
-
 function isPrepareObservationPending(errorCode: string): boolean {
   return errorCode === 'not_found' || errorCode === 'awaiting_user_resume';
-}
-
-function readTerminalPrepareStatusFailure(status: SessionHandoffStatus): Failure | null {
-  if (
-    status.status !== 'aborted'
-    && status.status !== 'failed'
-    && status.status !== 'awaiting_recovery'
-    && status.status !== 'reconciliation_required'
-  ) {
-    return null;
-  }
-  return {
-    ok: false,
-    errorCode: status.status,
-    error: status.failure?.message ?? `Prepare-target job is ${status.status}`,
-  };
 }
 
 function publishPhase(
@@ -223,21 +197,6 @@ async function abortBoth(
     if (response.status !== 'fulfilled') return false;
     const parsed = SessionHandoffAbortResponseSchema.safeParse(response.value);
     return parsed.success && parsed.data.status.status === 'aborted';
-  });
-}
-
-function defaultWait(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const finish = () => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    };
-    const timer = setTimeout(finish, 500);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason ?? new Error('Session handoff operation aborted'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -325,27 +284,9 @@ export async function coordinateTrackedSessionHandoff(
     if (workspaceSyncAction && workspaceSyncAction.kind !== 'none') {
       return { ok: false, errorCode: 'invalid_input', error: 'Existing session state requires no workspace transfer.' };
     }
-    // The source start owner defaults an omitted path to owner metadata's path.
-    // Managed allocation cannot provide an existing target directory before start.
-    const existingTargetPath = input.input.targetDirectory?.kind === 'managed'
-      ? undefined : input.input.targetPath ?? source.sourceRootPath;
-    if (!existingTargetPath) {
+    if (input.input.targetDirectory?.kind === 'managed' || !(input.input.targetPath ?? source.sourceRootPath)) {
       return { ok: false, errorCode: 'existing_session_state_unavailable', error: 'The target session directory is unavailable. Turn session data transfer on.' };
     }
-    input.signal.throwIfAborted();
-    const checked = SessionHandoffExistingStateCheckResponseV3Schema.safeParse(await input.checkExistingTarget({
-      sessionId: input.input.sessionId,
-      sourceMachineId: source.sourceMachineId,
-      targetMachineId: input.input.targetMachineId,
-      targetPath: existingTargetPath,
-      sourceSessionStorageMode: source.sessionStorageMode,
-      ...(input.input.targetSessionStorageMode ? { targetSessionStorageMode: input.input.targetSessionStorageMode } : {}),
-    }, input.signal));
-    input.signal.throwIfAborted();
-    if (!checked.success) {
-      return { ok: false, errorCode: 'session_handoff_existing_state_check_invalid', error: 'The target could not verify existing session state. Turn session data transfer on.' };
-    }
-    if (!checked.data.ok) return { ok: false, errorCode: checked.data.errorCode, error: checked.data.error ?? checked.data.errorCode };
   }
 
   // Workspace preparation is intentionally before source stop (start()). The adapter owns
@@ -398,7 +339,9 @@ export async function coordinateTrackedSessionHandoff(
       if (workspaceSyncAction.kind === 'linked_workspace') {
         publishPhase(input.publishOwnerUpdate, 'preparing_linked_workspace', 'Updating linked workspace');
       }
-      preparedWorkspace = await input.workspaceSyncAdapter.prepare(workspaceInput);
+      preparedWorkspace = input.workspaceSyncContext
+        ? await input.workspaceSyncAdapter.prepare(workspaceInput, undefined, input.workspaceSyncContext)
+        : await input.workspaceSyncAdapter.prepare(workspaceInput);
     } catch (error) {
       return readThrownFailure(error, 'workspace_sync_prepare_failed');
     }
@@ -428,12 +371,21 @@ export async function coordinateTrackedSessionHandoff(
     progress: { phase: 'preparing_target', label: 'Preparing target' },
   });
 
-  const negotiatedTransportStrategy = started.data.status.transportStrategy;
-  if (negotiatedTransportStrategy !== 'direct_peer' && negotiatedTransportStrategy !== 'server_routed_stream') {
+  const sourceStopped = started.data.status.recoveryActions.includes('restart_on_source');
+  const settleFailedCutover = async (failure: Failure): Promise<Failure> => {
     await abortWorkspace();
-    await abortBoth(input, source.sourceMachineId, handoffId, 'transport_unavailable');
-    return withWorkspaceAbortFailure({ ok: false, errorCode: 'transport_unavailable', error: 'transport_unavailable' });
-  }
+    const acknowledged = await abortBoth(input, source.sourceMachineId, handoffId, failure.errorCode);
+    const settled = withWorkspaceAbortFailure(failure);
+    // Once launch may have begun, a rejected or lost abort cannot establish
+    // that it is safe to offer recovery while the target outcome is uncertain.
+    if (sourceStopped && (!cancellationClosed || acknowledged)) {
+      input.publishOwnerUpdate({ outcome: {
+        ...settled,
+        details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } },
+      } });
+    }
+    return settled;
+  };
 
   // `start()` has now quiesced the source session. Move the final workspace
   // delta before preparing or resuming the target so the target never observes
@@ -457,20 +409,18 @@ export async function coordinateTrackedSessionHandoff(
         // aborting here could terminate the only runtime behind a durable row.
         return failure;
       }
-      await abortWorkspace();
-      await abortBoth(input, source.sourceMachineId, handoffId, failure.errorCode);
-      return withWorkspaceAbortFailure(failure);
+      return await settleFailedCutover(failure);
     }
   }
 
   const preparedRaw = await input.prepareTarget({
     handoffId,
     ...(input.input.stateTransfer ? { stateTransfer: input.input.stateTransfer } : {}),
-    ...(input.input.stateTransfer === 'existing' ? { sessionId: input.input.sessionId } : {}),
+    sessionId: input.input.sessionId,
     sourceMachineId: source.sourceMachineId,
     targetMachineId: input.input.targetMachineId,
     ...(input.input.targetDirectory?.kind === 'managed'
-      ? { targetDirectory: input.input.targetDirectory, operationId: input.input.operationId, sessionId: input.input.sessionId }
+      ? { targetDirectory: input.input.targetDirectory, operationId: input.input.operationId }
       : { targetPath: input.input.targetPath ?? started.data.targetPath }),
     ...(input.input.workspaceSyncTargetRootPath
       && input.input.workspaceSyncTargetSessionRelativeCwd !== undefined
@@ -479,72 +429,48 @@ export async function coordinateTrackedSessionHandoff(
           workspaceSessionRelativeCwd: input.input.workspaceSyncTargetSessionRelativeCwd,
         }
       : {}),
-    negotiatedTransportStrategy,
+    // V3 retains this wire field. The receiving daemon selects the carrier at prepare time.
+    negotiatedTransportStrategy: 'direct_peer',
     sourceSessionStorageMode: source.sessionStorageMode,
     ...(input.input.targetSessionStorageMode
       ? { targetSessionStorageMode: input.input.targetSessionStorageMode }
       : {}),
-    endpointCandidates: started.data.endpointCandidates,
     ...(started.data.handoffMetadataV2 ? { handoffMetadataV2: started.data.handoffMetadataV2 } : {}),
     ...(workspaceSyncAction ? { workspaceAction: workspaceSyncAction } : {}),
-  }, input.signal);
+  }, input.signal).catch((error: unknown) => {
+    const refusal = readThrownFailure(error, 'session_handoff_prepare_failed');
+    if (refusal.effectAttempted === false) return refusal;
+    throw error;
+  });
   publishTargetStatusProgress(input.publishOwnerUpdate, preparedRaw);
   const prepareFailure = readFailure(preparedRaw, 'session_handoff_prepare_failed');
   if (prepareFailure && !isPrepareObservationPending(prepareFailure.errorCode)) {
-    await abortWorkspace();
-    await abortBoth(input, source.sourceMachineId, handoffId, prepareFailure.errorCode);
-    return withWorkspaceAbortFailure(prepareFailure);
+    return await settleFailedCutover(prepareFailure);
   }
 
   let prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(preparedRaw);
-  const wait = input.wait ?? defaultWait;
-  while (!prepared.success || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
+  if (!prepared.success || prepared.data.status.status !== 'ready_for_cutover'
+    || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
     input.signal.throwIfAborted();
-    if (prepared.success) {
-      input.publishOwnerUpdate({ progress: {
-        phase: 'preparing_target',
-        label: prepared.data.status.phase,
-      } });
-    }
-    const resultRaw = await input.getPreparedTargetResult({ handoffId }, input.signal);
+    const resultRaw = await input.observePreparedTarget({
+      handoffId, ...(prepared.success ? { after: prepared.data.status } : {}),
+    }, input.signal, status => {
+      if (!publishTargetStatusProgress(input.publishOwnerUpdate, status)) {
+        input.publishOwnerUpdate({
+          progress: status.status === 'awaiting_user_resume'
+            ? { phase: 'awaiting_user_resume', label: 'Waiting for Resume' }
+            : { phase: 'preparing_target', label: status.phase },
+        });
+      }
+    });
     const resultFailure = readFailure(resultRaw, 'session_handoff_prepare_failed');
-    if (resultFailure && !isPrepareObservationPending(resultFailure.errorCode)) {
-      await abortWorkspace();
-      await abortBoth(input, source.sourceMachineId, handoffId, resultFailure.errorCode);
-      return withWorkspaceAbortFailure(resultFailure);
-    }
+    if (resultFailure) return await settleFailedCutover(resultFailure);
     const result = SessionHandoffPrepareTargetResultGetSuccessResponseSchema.safeParse(resultRaw);
-    if (result.success) {
-      prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(result.data);
-      break;
-    }
-    const targetStatus = readTargetStatus(
-      await input.getTargetStatus({ handoffId }, input.signal),
-    );
-    if (!targetStatus.ok) {
-      await abortWorkspace();
-      await abortBoth(input, source.sourceMachineId, handoffId, targetStatus.errorCode);
-      return withWorkspaceAbortFailure(targetStatus);
-    }
-    const terminalFailure = readTerminalPrepareStatusFailure(targetStatus.status);
-    if (terminalFailure) {
-      await abortWorkspace();
-      await abortBoth(input, source.sourceMachineId, handoffId, terminalFailure.errorCode);
-      return withWorkspaceAbortFailure(terminalFailure);
-    }
-    if (!publishTargetStatusProgress(input.publishOwnerUpdate, targetStatus.status)) {
-      input.publishOwnerUpdate({
-        progress: targetStatus.status.status === 'awaiting_user_resume'
-          ? { phase: 'awaiting_user_resume', label: 'Waiting for Resume' }
-          : { phase: 'preparing_target', label: targetStatus.status.phase },
-      });
-    }
-    await wait(input.signal);
+    prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(result.success ? result.data : resultRaw);
   }
-  if (!prepared.success || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
-    await abortWorkspace();
-    await abortBoth(input, source.sourceMachineId, handoffId, 'session_handoff_prepare_invalid');
-    return withWorkspaceAbortFailure({ ok: false, errorCode: 'session_handoff_prepare_invalid', error: 'session_handoff_prepare_invalid' });
+  if (!prepared.success || prepared.data.status.status !== 'ready_for_cutover'
+    || !prepared.data.resume || !prepared.data.remoteSessionId || !prepared.data.directSource) {
+    return await settleFailedCutover({ ok: false, errorCode: 'session_handoff_prepare_invalid', error: 'session_handoff_prepare_invalid' });
   }
 
   publishPhase(input.publishOwnerUpdate, 'resuming_target', 'Resuming target session');
@@ -565,9 +491,7 @@ export async function coordinateTrackedSessionHandoff(
       errorCode: 'session_handoff_resume_failed',
       error: 'session_handoff_resume_failed',
     };
-    await abortWorkspace();
-    await abortBoth(input, source.sourceMachineId, handoffId, failure.errorCode);
-    return withWorkspaceAbortFailure(failure);
+    return await settleFailedCutover(failure);
   }
 
   publishPhase(input.publishOwnerUpdate, 'confirming_target', 'Confirming target custody');
@@ -583,9 +507,7 @@ export async function coordinateTrackedSessionHandoff(
       errorCode: 'session_handoff_target_unconfirmed',
       error: 'session_handoff_target_unconfirmed',
     };
-    await abortWorkspace();
-    await abortBoth(input, source.sourceMachineId, handoffId, failure.errorCode);
-    return withWorkspaceAbortFailure(failure);
+    return await settleFailedCutover(failure);
   }
 
   publishPhase(input.publishOwnerUpdate, 'committing_target', 'Committing target');
@@ -602,61 +524,61 @@ export async function coordinateTrackedSessionHandoff(
       errorCode: 'session_handoff_commit_invalid',
       error: 'session_handoff_commit_invalid',
     };
-    await abortWorkspace();
-    await abortBoth(input, source.sourceMachineId, handoffId, failure.errorCode);
-    return withWorkspaceAbortFailure(failure);
+    return await settleFailedCutover(failure);
   }
   committedTarget = committedResponse.data;
 
-  let workspaceCommitted: WorkspaceSyncHandoffCommitted | undefined;
-  let workspaceCleanupFailure: Failure | null = null;
-  if (preparedWorkspace) {
+  const commitWorkspace = async (): Promise<{
+    committed: WorkspaceSyncHandoffCommitted | undefined;
+    failure?: Failure;
+  }> => {
+    if (!preparedWorkspace) return { committed: undefined };
     try {
-      workspaceCommitted = await input.workspaceSyncAdapter.commit({
+      const committed = await input.workspaceSyncAdapter.commit({
         operationId: workspaceOperationId,
         prepared: preparedWorkspace,
         signal: completionSignal,
       });
+      return { committed };
     } catch (error) {
-      workspaceCleanupFailure = readThrownFailure(error, 'workspace_sync_commit_failed');
-      workspaceCommitted = finalizedWorkspace;
       // Durable relationship publication completed during finalize and target
-      // custody is committed. Only fence release remains, so this is cleanup
-      // debt and must not invoke abort/relationship compensation.
+      // custody is committed. Only fence release remains.
+      return { committed: finalizedWorkspace, failure: readThrownFailure(error, 'workspace_sync_commit_failed') };
     } finally {
       preparedWorkspace = undefined;
     }
-  }
+  };
 
-  publishPhase(input.publishOwnerUpdate, 'cleaning_source', 'Cleaning up source');
-  let cleanupWarning: Failure | null = null;
-  try {
-    const cleanup = await input.cleanupSource({
-      machineId: source.sourceMachineId,
-      handoffId,
-      mode: 'source_cleanup',
-    }, completionSignal);
-    const cleanupFailure = readFailure(cleanup, 'session_handoff_source_cleanup_failed');
-    const cleanupResponse = SessionHandoffCommitResponseSchema.safeParse(cleanup);
-    cleanupWarning = cleanupFailure ?? (!cleanupResponse.success
-      ? {
-          ok: false as const,
-          errorCode: 'session_handoff_source_cleanup_invalid',
-          error: 'session_handoff_source_cleanup_invalid',
-        }
-      : null);
-  } catch (error) {
-    // Target custody is already committed. Source cleanup is an idempotent
-    // source-side commit mode, so a throw or cancellation is explicit cleanup
-    // debt for a later retry, never authority to abort the committed target.
-    cleanupWarning = readThrownFailure(error, 'session_handoff_source_cleanup_failed');
-  }
+  const cleanupSource = async (): Promise<Failure | null> => {
+    try {
+      publishPhase(input.publishOwnerUpdate, 'cleaning_source', 'Cleaning up source');
+      const cleanup = await input.cleanupSource({
+        machineId: source.sourceMachineId,
+        handoffId,
+        mode: 'source_cleanup',
+      }, completionSignal);
+      const cleanupFailure = readFailure(cleanup, 'session_handoff_source_cleanup_failed');
+      const cleanupResponse = SessionHandoffCommitResponseSchema.safeParse(cleanup);
+      return cleanupFailure ?? (!cleanupResponse.success
+        ? {
+            ok: false,
+            errorCode: 'session_handoff_source_cleanup_invalid',
+            error: 'session_handoff_source_cleanup_invalid',
+          }
+        : null);
+    } catch (error) {
+      // Source cleanup is an idempotent source-side commit. Its failure is
+      // cleanup debt and never aborts the already committed target.
+      return readThrownFailure(error, 'session_handoff_source_cleanup_failed');
+    }
+  };
+  const [workspace, cleanupWarning] = await Promise.all([commitWorkspace(), cleanupSource()]);
   // Workspace cleanup debt belongs to the workspace outcome; the top-level
   // warning stays the source-cleanup owner so neither is reported as the other.
   committedWorkspaceOutcome = buildWorkspaceOutcome(
-    workspaceCommitted,
-    workspaceCleanupFailure
-      ? { code: workspaceCleanupFailure.errorCode, message: workspaceCleanupFailure.error }
+    workspace.committed,
+    workspace.failure
+      ? { code: workspace.failure.errorCode, message: workspace.failure.error }
       : null,
   );
 

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 
-import type { DoctorSnapshot } from '@happier-dev/protocol';
+import type { DoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
@@ -35,6 +35,9 @@ vi.mock('@/text', async () => {
         },
     });
 });
+
+// Collect the real component graph outside the timed rendering contracts.
+await import('./MachineDoctorRuntimeInventorySection');
 
 describe('MachineDoctorRuntimeInventorySection', () => {
     it('renders a summary plus installations, services, and warnings', async () => {

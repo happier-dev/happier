@@ -1,8 +1,30 @@
 export { projectWidgetGroupCellContent, resolveWidgetGroupCells, resolveWidgetGroupColumns, packWidgetGroupBands } from '../data/widgetGroupLayout.js';
+export { formatUsageDurationCompact } from '@happier-dev/plugin-sdk/ui';
 export * from './Action.js';
+export { AutomationsSection, AutomationSubjectPicker, type AutomationsSectionProps,
+  type AutomationSubjectPickerProps, type AutomationSubjectPickerDemand, type AutomationSubjectKind } from './Automations.js';
+export { BotFace, type BotFaceProps, type BotFaceValue } from './BotFace.js';
+export {
+  PlanChecklistCard,
+  type PlanChecklistCardProps,
+  type PlanChecklistPhase,
+  type PlanChecklistItemStatus,
+  type PlanChecklistKind,
+  type PlanChecklistVariant,
+  type PlanChecklistLogEntry,
+  type PlanChecklistExecutionError,
+  type PlanChecklistExecutionState,
+  type PlanChecklistItem,
+} from './PlanChecklistCard.js';
+export {
+  PageAsideColumns, PagePinnedBar, KeyboardStickyFooter,
+  type PageAsideColumnsProps, type PagePinnedBarProps, type KeyboardStickyFooterProps,
+} from './PageLayout.js';
+export { HappierRequesterDisclosureContent, type HappierRequesterDisclosureModel,
+  type HappierRequesterDisclosureHost, type HappierRequesterDisclosureContentProps } from './RequesterDisclosureContent.js';
 export * from './UsageCharts.js';
 export type { PublicUsageOriginalLabels, PublicUsageMetricId } from '../presentation/account/PublicProfileUsage.js';
-export { HappierPublicProfile, HappierPublicProfileWidget, type HappierPublicProfileLabels, type HappierPublicProfileProps,
+export { HappierPublicProfile, HappierPublicProfileWidget, HappierPublicProfileDataProvider, type HappierPublicProfileLabels, type HappierPublicProfileProps,
   type HappierPublicProfileUsageHost, type HappierPublicProfileUsageLabels } from './PublicProfile.js';
 export { projectPublicUsageChartModels, projectPublicUsageRecords, type PublicUsageChartModels,
   type PublicUsageRecordKind } from '../data/publicUsageChartModels.js';
@@ -11,31 +33,85 @@ export { countUsageChartCalendarDates, projectUsageRiverWeekRange } from '../dat
 export type { UsageCalendarArtModel, UsageNinetyPlanetsModel, UsageStreakThreadModel, UsageDaysOnSurfaceModel,
   UsageRingedStreaksModel, UsageAroundPeriodModel, UsageWeeksSkylineModel, UsageMoonsModel, UsageMachinesModel,
   UsageProjectsModel, UsageAtmosphereModel, UsageGalaxyModel } from '../presentation/usage/charts/publicUsageChartModels.js';
+export { PullRequestPreviewSection, type PullRequestPreviewSectionProps, type PullRequestPreviewChild } from './PullRequestPreviewSection.js';
+export { ApprovalFields, type ApprovalFieldRow, type ApprovalFieldsProps } from './ApprovalFields.js';
 export { ApprovalPendingNotice, type ApprovalPendingNoticeProps } from './ApprovalPendingNotice.js';
 export { ApprovalPrompt, type ApprovalPromptProps } from './ApprovalPrompt.js';
-export * from './Button.js';
-export * from './Collection.js';
+export { AgentActionButton, type AgentActionButtonProps, type AgentActionLaunchMode } from './AgentActionButton.js';
+export { ReviewRunnerPicker, type ReviewRunnerPickerOption, type ReviewRunnerPickerProps } from './ReviewRunnerPicker.js';
+export { ConnectedAccountPurposeTargetChooser, type ConnectedAccountPurposeTargetChooserProps } from './ConnectedAccountPurposeTargetChooser.js';
+export {
+  Button,
+  IconButton,
+  type ButtonProps,
+  type ButtonSize,
+  type ButtonVariant,
+  type IconButtonProps,
+} from './Button.js';
+export {
+  Collection, CollectionLoadingRows,
+  type CollectionField, type CollectionAnatomy, type CollectionGlyphBadge, type CollectionGroupAction,
+  type CollectionSort, type CollectionSummaryRow, type CollectionRowActions, type CollectionDetailHeader,
+  type CollectionHeaderSlots, type CollectionDetailRenderContext, type CollectionSingleChoice,
+  type CollectionProps, type CollectionLoadingRowsProps,
+  type CollectionTableCell, type CollectionTableColumnResize,
+} from './Collection.js';
+export type { CollectionColumnsBinding } from './collectionColumnChoice.js';
+export {
+  CaptureList, CaptureMoreButton, CaptureQueries, CaptureTimeMeta,
+  type CaptureListDetail, type CapturePageMore,
+} from './capture/CaptureQueries.js';
+export { CaptureEndpoints, CaptureLogs, CaptureTraces, type CaptureEndpointAction } from './capture/CaptureViews.js';
+export { CapturedLogLines, type CapturedLogBody, type CapturedLogBodyReader } from './capture/CapturedLogLines.js';
+export { displayDatabaseStatementShape, formatCaptureShare, requestLabelOf } from './capture/capturePresentation.js';
+export { CollectionRowNeedsYouHighlight, useCollectionRowNeedsYouHighlight,
+  type CollectionRowNeedsYouHighlightProps } from './CollectionRowNeedsYouHighlight.js';
+export * from './CollectionSavedViewsStrip.js';
+export { EntityFlatReorderList, type EntityFlatReorderItem, type EntityFlatReorderControls,
+  type EntityFlatReorderListProps } from './EntityFlatReorderList.js';
+export { CollectionAddMenu, type CollectionAddMenuItem, type CollectionAddMenuProps } from './CollectionAddMenu.js';
 export {
   useCollectionSavedViewsControl,
+  useCollectionSavedViewsSelection,
   type CollectionSavedViewItem,
   type CollectionSavedViewsLabels,
   type CollectionSavedViewsControlProps,
+  type CollectionSavedViewsSelectionProps,
 } from './CollectionSavedViews.js';
 export * from './CollectionFilter.js';
-export { CollectionConditionEditor, type CollectionConditionEditorProps } from './CollectionConditionEditor.js';
 export {
-  HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS,
-  HappierCollectionConditionEditor,
-  type HappierCollectionConditionEditorHost,
+  buildCollectionConditionEditorLabels,
+  CollectionFilterMenu,
+  useCollectionConditionEditorLabels,
+  type CollectionFilter,
+  type CollectionFilterMenuProps,
+  type CollectionFilterViews,
+} from './CollectionConditionEditor.js';
+export { CollectionConditionTokens, type CollectionConditionTokensProps } from './CollectionConditionTokens.js';
+export { HappierFilterChip, type HappierFilterChipProps } from '../presentation/collection/FilterChip.js';
+export {
+  buildCollectionConditionMenu,
+  buildCollectionWhoseField,
+  buildCollectionConditionTokens,
+  collectionConditionOperatorChoices,
+  isCollectionConditionMenuId,
+  resolveCollectionConditionMenuSelection,
+  resolveCollectionConditionOperatorEdit,
+  type CollectionConditionMenuItem,
+  type CollectionConditionOperatorChoice,
+  type CollectionConditionSource,
+  type CollectionConditionToken,
   type HappierCollectionConditionEditorLabels,
-  type HappierCollectionConditionEditorProps,
-  type HappierCollectionConditionIcon,
-  type HappierCollectionConditionTextRole,
   type HappierCollectionConditionValuePicker,
 } from '../presentation/collection/CollectionConditionEditor.js';
 export { CollectionToolbar, type CollectionToolbarFreshness, type CollectionToolbarProps } from './CollectionToolbar.js';
 export type { CollectionVirtualizer, CollectionVirtualizerHandle, CollectionVirtualizerRequest } from '../presentation/collection/collectionVirtualizer.js';
 export * from './Content.js';
+export {
+  HappierSocialCardPreview, HappierSocialThreadPreview,
+  type HappierSocialCard, type HappierSocialCardPreviewProps, type HappierSocialNetwork,
+  type HappierSocialPostPart, type HappierSocialThreadPreviewProps,
+} from '../presentation/content/SocialPreview.js';
 export { useResizableSize, type ResizableSizeInput, type ResizableSizeResult, type DockedPaneResizeCommitMeta } from '../presentation/layout/resize/useResizableSize.js';
 export { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
 export {
@@ -44,7 +120,7 @@ export {
   type HappierMemoryFactRowHost,
   type HappierMemoryFactRowProps,
 } from '../presentation/content/MemoryFactRow.js';
-export { Chart, DataRows, DataTable, Metric, type ChartProps, type DataRowsProps, type MetricProps } from './Data.js';
+export { Chart, DataRows, DataTable, Metric, useSeriesAreaWash, type ChartProps, type DataRowsProps, type MetricProps } from './Data.js';
 export {
   AgentCursor,
   PresenceCapsule,
@@ -54,19 +130,25 @@ export {
   type StatusCapsuleProps,
 } from './Copresence.js';
 export { Avatar, type AvatarProps } from './Avatar.js';
-export { DetailsPane, DetailsPaneFooter, type DetailsPaneProps } from './DetailsPane.js';
+export { DetailPage, DetailsPane, DetailsPaneFooter, useDetailPageLead, type DetailPageProps, type DetailsPaneProps } from './DetailsPane.js';
 export { DetailsPaneOpenAsPageButton, type DetailsPaneOpenAsPageButtonProps } from './DetailsPaneOpenAsPageButton.js';
 export { DiffStat, type DiffStatProps } from './DiffStat.js';
+export { FactStrip, type FactStripProps } from './FactStrip.js';
 export { InlineCode, type InlineCodeProps } from './InlineCode.js';
 export { TaskStatusGlyph, type TaskStatusCategory, type TaskStatusGlyphProps } from './TaskStatusGlyph.js';
+export { ProgressRing, type ProgressRingProps } from './ProgressRing.js';
+export { PropertyList, type PropertyChoice, type PropertyChoiceDirectory, type PropertyEditor, type PropertyListItem, type PropertyListProps, type PropertyNameTones } from './PropertyList.js';
+export { RelationList, type RelationListEntry, type RelationListProps } from './RelationList.js';
 export { CheckStatusGlyph, type CheckStatusGlyphProps, type CheckStatusKind } from './CheckStatusGlyph.js';
 export { AnsiText, type AnsiTextProps } from './AnsiText.js';
+export { LogLine, type LogLineProps } from './LogLine.js';
 export { PaneHeaderContent, type PaneHeaderContentProps, type PaneHeaderContentLineSegment } from './PaneHeaderContent.js';
 export {
   type PluginUiFocusTarget,
   usePluginUiFocusTarget,
 } from './Focus.js';
 export { ComposerStatusBadge, type ComposerStatusBadgeEmphasis, type ComposerStatusBadgeProps, type ComposerStatusBadgeTone } from './ComposerStatusBadge.js';
+export { RowStatusLine, type RowStatusLineProps, type RowStatusTone, type RowStatusAction } from './RowStatusLine.js';
 export * from './Foundation.js';
 export * from './Form.js';
 export {
@@ -74,11 +156,18 @@ export {
   type FollowPolicyEditorDelivery, type FollowPolicyEditorEvent, type FollowPolicyEditorProps,
   type FollowPolicyEditorReceiver,
 } from './FollowPolicyEditor.js';
+export {
+  EndpointHeadersEditor,
+  type EndpointHeadersEditorCopy, type EndpointHeadersEditorProps, type EndpointHeadersLayer,
+} from './EndpointHeadersEditor.js';
+export { Checkbox, type CheckboxProps, type CheckboxSize } from './Checkbox.js';
 export { Icon, type IconName, type IconProps } from './Icon.js';
 export * from './Image.js';
 export { MotionFeedback, type MotionFeedbackProps } from './MotionFeedback.js';
 export { ModalHeader, type ModalHeaderProps } from './ModalHeader.js';
+export { FlowSheet, type FlowSheetProps } from './FlowSheet.js';
 export * from './StoredImage.js';
+export { PassiveDocument, type PassiveDocumentProps } from './PassiveDocument.js';
 export * from './Layout.js';
 export { LinkDelivery, type LinkDeliveryProps } from './LinkDelivery.js';
 export {
@@ -92,6 +181,8 @@ export {
   type ItemProps, type ListItemProps, type ListAccessibilityPattern, type ItemGroupProps,
 } from './List.js';
 export { CountedDisclosureItem, type CountedDisclosureItemProps } from './CountedDisclosureItem.js';
+export { WorkflowRunsForSubject, type WorkflowRunsForSubjectProps } from './WorkflowRunsForSubject.js';
+export { WorkflowRunFoldHeader, type WorkflowRunFoldHeaderProps } from './WorkflowRunFoldHeader.js';
 export {
   TechnicalDetailsDisclosure, type TechnicalDetailsDisclosureProps, type TechnicalDetailsLine,
 } from './TechnicalDetailsDisclosure.js';
@@ -126,7 +217,21 @@ export {
   type ExecutableParticipantPickerSelection,
   type ExecutableParticipantPickerProps,
 } from './ExecutableParticipantPicker.js';
+export {
+  SecretValueControls,
+  SecretValueText,
+  type SecretValueControlsProps,
+  type SecretValueTextProps,
+} from './SecretValueDisclosure.js';
+export {
+  SavedSecretChoiceList,
+  type SavedSecretChoiceListProps,
+  type SavedSecretChoiceSelection,
+} from './SavedSecretChoiceList.js';
 export * from './Session.js';
+export { SessionCard, type SessionCardProps, type SessionCardStatus } from './SessionCard.js';
+export { WorkerUpdateCard, type WorkerUpdateCardProps, type WorkerUpdateCardRunV1 } from './WorkerUpdateCard.js';
+export { AnchoredDiscussionThread, type AnchoredDiscussionThreadProps } from './AnchoredDiscussionThread.js';
 export * from './Spinner.js';
 export * from './State.js';
 export * from './Status.js';
@@ -138,8 +243,24 @@ export * from './Tabs.js';
 export { Timeline, type TimelineProps, type TimelineItemContent } from './Timeline.js';
 export { ThreadMessage, type ThreadMessageProps } from './ThreadMessage.js';
 export { ReplyQuote, type ReplyQuoteProps } from './ReplyQuote.js';
+export { AccountByline, useAccountActorName, type AccountActorLabel, type AccountBylineProps } from './AccountByline.js';
+export {
+  HappierAccountByline,
+  type HappierAccountActorLabel,
+  type HappierAccountBylineProps,
+  type HappierAccountBylineTextProps,
+} from '../presentation/account/AccountByline.js';
 export { HappierReplyQuote, type HappierReplyQuoteProps, type HappierReplyQuoteSource, type HappierReplyQuoteTextProps } from '../presentation/content/ReplyQuote.js';
 export { ReturnedAnswerQuote, type ReturnedAnswerOutcome, type ReturnedAnswerQuestion, type ReturnedAnswerQuoteProps } from './ReturnedAnswerQuote.js';
+export { ContentPreview, type ContentPreviewProps } from './ContentPreview.js';
+export { ChangedFilesReview, type ChangedFilesReviewProps, type ChangedFile, type ChangedFileDiff } from './ChangedFilesReview.js';
+export {
+  MarkdownEditor,
+  MarkdownEditorModeToggle,
+  useMarkdownEditorModeControl,
+  type MarkdownEditorModeToggleProps,
+  type MarkdownEditorProps,
+} from './MarkdownEditor.js';
 export {
   HappierReturnedAnswerQuote,
   type HappierReturnedAnswerOutcome,
@@ -198,6 +319,7 @@ export { DragSource, DropTarget, type DragSourceProps, type DropTargetProps } fr
 export {
   WidgetPresentationProvider,
   useWidgetPresentation,
+  widgetFootprintBodyRows,
   type WidgetPresentation,
   type WidgetPresentationProviderProps,
 } from './WidgetPresentation.js';
@@ -219,7 +341,7 @@ export {
 } from '../presentation/collection/TechnicalDetailsDisclosure.js';
 export {
   HAPPIER_MODAL_HEADER_METRICS, HappierModalHeader, resolveHappierModalHeaderLayout,
-  type HappierModalHeaderLayout, type HappierModalHeaderProps, type HappierModalHeaderSpace,
+  type HappierModalHeaderLayout, type HappierModalHeaderPresentation, type HappierModalHeaderProps, type HappierModalHeaderSpace,
   type HappierModalHeaderTextRender,
 } from '../presentation/layout/ModalHeader.js';
 export { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../presentation/interaction/focusVisible.js';
@@ -250,7 +372,7 @@ export { HappierDisclosure } from '../presentation/collection/Disclosure.js';
 export { HAPPIER_INSTANT_DISCLOSURE_MOTION } from '../presentation/collection/collectionMotion.js';
 export { HappierPressable } from '../presentation/interaction/Pressable.js';
 export { HappierStateLine } from '../presentation/state/InfoState.js';
-export { StackedSeriesChart, type StackedSeriesBand } from '../presentation/data/StackedSeriesChart.js';
+export { StackedSeriesChart, type StackedSeriesBand, type StackedSeriesPlot } from '../presentation/data/StackedSeriesChart.js';
 export { Heatmap } from '../presentation/data/Heatmap.js';
 export { DotGrid } from '../presentation/data/DotGrid.js';
 export { IntervalTimeline } from '../presentation/data/IntervalTimeline.js';
@@ -273,6 +395,10 @@ export {
   type HappierArtifactPreviewCardHost,
   type HappierArtifactPreviewCardProps,
 } from '../presentation/artifacts/ArtifactPreviewCard.js';
+export {
+  HappierSavedSkillCard,
+  type HappierSavedSkillCardProps,
+} from '../presentation/artifacts/SavedSkillCard.js';
 export {
   HappierArtifactRevisionList,
   type HappierArtifactRevisionListProps,
@@ -300,6 +426,7 @@ export {
   type HappierCollectionListProps,
   type HappierCollectionListSearch,
   type HappierCollectionListTextRole,
+  type HappierCollectionRowRole,
   useHappierCollectionDraftRowTitle,
 } from '../presentation/collection/CollectionList.js';
 export {
@@ -485,6 +612,12 @@ export {
   type HappierDiffStatTextProps,
 } from '../presentation/content/DiffStat.js';
 export {
+  HappierFactStrip,
+  type HappierFactStripFact,
+  type HappierFactStripProps,
+  type HappierFactStripTextProps,
+} from '../presentation/data/FactStrip.js';
+export {
   HAPPIER_INLINE_CODE_METRICS,
   HappierInlineCode,
   type HappierInlineCodeProps,
@@ -494,6 +627,18 @@ export {
   resolveHappierDiffViewerRequest,
   type HappierDiffViewerRequest,
 } from '../presentation/content/DiffViewer.js';
+export {
+  resolveHappierChangedFilesReviewRequest,
+  type HappierChangedFilesReviewRequest,
+  type HappierChangedFile,
+  type HappierChangedFileDiff,
+} from '../presentation/content/ChangedFilesReview.js';
+export {
+  createHappierMarkdownEditorModeControl,
+  resolveHappierMarkdownEditorRequest,
+  type HappierMarkdownEditorModeControl,
+  type HappierMarkdownEditorRequest,
+} from '../presentation/content/MarkdownEditor.js';
 export {
   HAPPIER_BADGE_METRICS,
   HappierBadge,
@@ -510,6 +655,11 @@ export {
   type HappierBannerPoint,
   type HappierMetadataEntry,
 } from '../presentation/content/Foundation.js';
+export {
+  HAPPIER_METADATA_LEADER_METRICS,
+  HAPPIER_METADATA_PRICE_METRICS,
+  type HappierMetadataTotal,
+} from '../presentation/content/metadataPresentations.js';
 export {
   HAPPIER_ICON_NAMES,
   isHappierIconName,
@@ -540,6 +690,17 @@ export {
   type HappierSetupStepsProps,
   type HappierSetupStepsVariant,
 } from '../presentation/content/SetupSteps.js';
+export {
+  HAPPIER_STEP_DOTS_METRICS,
+  HappierFlowResultLine,
+  HappierStepDots,
+  resolveHappierStepDotState,
+  type HappierFlowResultLineProps,
+  type HappierStepDotState,
+  type HappierStepDotsColors,
+  type HappierStepDotsKind,
+  type HappierStepDotsProps,
+} from '../presentation/content/StepDots.js';
 export {
   HappierStep,
   HappierStepMarkerView,
@@ -576,6 +737,13 @@ export {
   type HappierPresenceCapsuleProps,
   type HappierPresenceTakeControlResult,
 } from '../presentation/copresence/PresenceCapsule.js';
+// Live viewer input (browser, Computer and simulator viewers) and the disclosure caret authors compose.
+export { HappierLiveStreamInputLayer } from '../presentation/media/LiveStreamInputLayer.js';
+export {
+  HappierDisclosureToggle,
+  type HappierDisclosureCaretDensity,
+  type HappierDisclosureToggleProps,
+} from '../presentation/collection/DisclosureToggle.js';
 export {
   type BurnUpChartProps,
 } from '../presentation/data/BurnUpChart.js';
@@ -647,9 +815,11 @@ export {
   formatHappierDataBytesParts,
   formatHappierDataShare,
   formatHappierDataValue,
+  formatHappierDuration,
   mixHappierColorOverPaper,
   resolveHappierDataShares,
   resolveHappierDataTableColumns,
+  resolveHappierSeriesAreaWash,
   resolveHappierSeriesRampColor,
   type HappierDataBytesKind,
   type HappierDataColumn,
@@ -677,6 +847,8 @@ export {
   type HappierTreemapRect,
   type HappierTreemapTile,
 } from '../presentation/data/treemapLayout.js';
+/** A text body (a story or widget body): rows inside it stand on the body's text edge. */
+export { HappierBodyEdgeContext } from '../presentation/layout/columnEdge.js';
 export {
   HAPPIER_SKELETON_PULSE_V1,
   HappierSkeletonBlock,
@@ -729,6 +901,15 @@ export {
   type HappierFindBarProps,
 } from '../presentation/find/FindBar.js';
 export {
+  HAPPIER_PROMPT_PICKER_METRICS,
+  HappierPromptPickerMetaLine,
+  HappierPromptPickerPreview,
+  HappierPromptPickerRow,
+  type HappierPromptPickerColors,
+  type HappierPromptPickerHost,
+  type HappierPromptPickerMetaPart,
+} from '../presentation/prompts/PromptPicker.js';
+export {
   HappierFindHighlightedText,
   sliceFindRanges,
   type FindMarkStyle,
@@ -771,7 +952,9 @@ export {
   HappierFieldStepper,
 } from '../presentation/form/FieldStepper.js';
 export {
+  HAPPIER_FIELD_ROW_METRICS,
   HappierField,
+  HappierFieldRow,
   HappierForm,
   HappierFormActions,
   HappierSelect,
@@ -781,6 +964,7 @@ export {
   planHappierSelectOptions,
   resolveHappierFormPending,
   type HappierFieldProps,
+  type HappierFieldRowProps,
   type HappierFormActionsProps,
   type HappierFormPendingInput,
   type HappierFormProps,
@@ -802,10 +986,20 @@ export {
   type HappierLocalDateTimePickerRequest,
 } from '../presentation/form/LocalDateTimeField.js';
 export {
+  HAPPIER_CHOICE_ROW_METRICS,
   HAPPIER_RADIO_CHOICE_LIST_METRICS,
   HappierRadioChoiceList,
+  type HappierRadioChoiceListProps,
   type HappierRadioChoiceOption,
 } from '../presentation/form/RadioChoiceList.js';
+export { HappierChoiceField } from '../presentation/form/ChoiceField.js';
+export { HappierInlineStateRow, type HappierInlineStateRowProps, type HappierInlineStateRowAction } from '../presentation/form/InlineStateRow.js';
+export {
+  HAPPIER_DECISION_BLOCK_METRICS,
+  HappierDecisionBlock,
+  type HappierDecisionBlockConsent,
+  type HappierDecisionBlockProps,
+} from '../presentation/form/DecisionBlock.js';
 export {
   HAPPIER_RADIO_MARK_METRICS,
   HappierRadioMark,
@@ -938,6 +1132,7 @@ export {
   resolveHappierMenuContent,
   resolveHappierMenuKeyAction,
   resolveHappierMenuRadioGroups,
+  resolveHappierMenuRowNavigation,
   resolveHappierMenuSelection,
   resolveHappierMenuTypeahead,
   resolveHappierPopoverPlacement,
@@ -1209,6 +1404,11 @@ export {
   type HappierPageBackPlacement,
 } from '../presentation/layout/pageMetrics.js';
 export {
+  HAPPIER_SECTION_RULE_METRICS,
+  HappierSectionRule,
+  type HappierSectionRuleProps,
+} from '../presentation/layout/SectionRule.js';
+export {
   normalizeHappierPageOperations,
   readHappierPageOperation,
   type HappierPageOperation,
@@ -1257,9 +1457,12 @@ export {
   type HappierLiveStreamProps,
 } from '../presentation/media/LiveStream.js';
 export {
+  HAPPIER_GESTURE_TIMING,
   type HappierLiveStreamGestureGeometry,
   type HappierLiveStreamInputControlKind,
   type HappierLiveStreamInputGesture,
+  type HappierLiveStreamInputMode,
+  type HappierLiveStreamViewTransform,
   type HappierLiveStreamOrientation,
   type HappierLiveStreamPoint,
   type HappierLiveStreamRect,
@@ -1499,6 +1702,7 @@ export {
   HappierWorkRowShell,
   HappierWorkStatusWord,
   HappierWorkSummary,
+  isHappierWorkSummaryMultiline,
   type HappierWorkRowDensity,
   type HappierWorkRowShellProps,
   type HappierWorkSummaryPhase,
@@ -1521,6 +1725,29 @@ export {
   type HappierWorkUpdateCardProps,
   type HappierWorkUpdateCardSurface,
 } from '../presentation/work/WorkUpdateCard.js';
+export {
+  HappierReviewGlanceLine,
+  HappierReviewSummary,
+  projectHappierReviewGlance,
+  type HappierReviewGlance,
+  type HappierReviewSummaryProps,
+  type HappierReviewSummaryRow,
+  type HappierReviewTone,
+} from '../presentation/work/ReviewSummary.js';
+export {
+  HappierReviewFinding,
+  HappierReviewFindingBody,
+  formatHappierReviewFindingLocation,
+  type HappierReviewFindingProps,
+  type HappierReviewFindingBodyProps,
+  type HappierReviewFindingDecision,
+} from './ReviewFinding.js';
+export { HappierReviewSummaryHost, type HappierReviewSummaryHostProps, type HappierReviewSummaryHandle, type HappierReviewFindingWindow } from './ReviewSummaryHost.js';
+export { ReviewPublicationSummaryPreview } from './ReviewPublicationSummaryPreview.js';
+export {
+  ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationFindingTitle, reviewPublicationPublish, useReviewPublicationSelection,
+  type ReviewPublicationBlockedCause, type ReviewPublicationSheetProps,
+} from './ReviewPublicationSheet.js';
 export {
   buildHappierWorkMap,
   formatHappierWorkMapNodeName,
@@ -1596,6 +1823,7 @@ export {
 } from './Capabilities.js';
 export {
   CapabilityAddBody,
+  CapabilityAddDetailAction,
   type CapabilityAddBodyProps,
   type CapabilityAddConfig,
   type CapabilityAddDetailFooter,
@@ -1603,6 +1831,11 @@ export {
   type CapabilityAddLevel,
   type CapabilityAddMode,
 } from './CapabilityAddBody.js';
+export {
+  CapabilityListingSections,
+  type CapabilityListingFacts,
+  type CapabilityListingSectionsProps,
+} from './CapabilityListingSections.js';
 /** The most blocking capability status that speaks at a placement; null when none does (healthy is quiet). */
 export { pickMostBlockingHappierCapabilityStatus as pickMostBlockingCapabilityStatus } from '../presentation/capabilities/capabilityStatus.js';
 export {
@@ -1616,3 +1849,116 @@ export {
   type HappierCollectionRowDensity,
   type HappierCollectionRowTextMetrics,
 } from '../presentation/collection/CollectionRowContent.js';
+
+export {
+  RemoteViewerControlBar,
+  type RemoteViewerControlBarHost,
+  type RemoteViewerControlBarLabels,
+  type RemoteViewerControlBarProps,
+  type RemoteViewerControls,
+} from '../presentation/media/RemoteViewerControlBar.js';
+export {
+  REMOTE_VIEWER_KEYS,
+  useRemoteViewerActions,
+  type RemoteViewerActions,
+  type RemoteViewerActionResult,
+  type RemoteViewerClipboardResult,
+  type RemoteViewerClipboardShortcut,
+  type RemoteViewerKeyboard,
+  type RemoteViewerModifier,
+  type RemoteViewerModifierState,
+} from '../presentation/media/useRemoteViewerActions.js';
+export { AvatarStack, type AvatarStackEntry, type AvatarStackProps } from './AvatarStack.js';
+export { PageLoadingRows, type PageLoadingRowsProps } from './PageLoadingRows.js';
+export { ModalCardFooterActions, type ModalCardFooterActionsProps } from './ModalCardFooterActions.js';
+export type { HappierModalCardFooterNote } from '../presentation/interaction/ModalCardFooterActions.js';
+export { HorizontalScrollEdgeMask, type HorizontalScrollEdgeMaskProps } from './HorizontalScrollEdgeMask.js';
+export { RegistryShelf, RegistryShelfAddControl, RegistrySourcesUnavailable, type RegistryShelfProps, type RegistryShelfProjection, type RegistryShelfUnavailable, type RegistryShelfAddControlProps, type RegistryShelfAddState, type RegistrySourceFailure, type RegistrySourcesUnavailableProps } from './RegistryShelf.js';
+export { CollectionTitleButton, CollectionTitleNaturalWidthContext, type CollectionTitleButtonProps } from './CollectionTitleButton.js';
+export { CollectionSpaceIcon, type CollectionSpaceIconProps } from './CollectionSpaceIcon.js';
+
+export { UsageMeterRow, UsageMeterStack, USAGE_METER_METRICS, type UsageMeterRowProps, type UsageMeterStackProps, type UsageMeterSize, type UsageMeterTone } from './UsageMeterRow.js';
+export { OfferedChoices, OfferedChoiceFeedbackInput, type OfferedChoice, type OfferedChoicesProps, type OfferedChoiceFeedbackInputProps } from './OfferedChoices.js';
+export {
+  ThemePalettePreview,
+  type ThemePalettePreviewProps,
+  type ThemePreviewPalette,
+  type ThemePreviewPaint,
+  type ThemeMiniatureForm,
+} from './ThemePalettePreview.js';
+export {
+  CodeEditor,
+  type CodeEditorProps,
+  type CodeEditorHandle,
+  type CodeEditorSelectionRange,
+  type CodeEditorCompletionSource,
+  type CodeEditorCompletionPosition,
+  type CodeEditorCompletionItem,
+} from './CodeEditor.js';
+export * from './ShareGrantRow.js';
+export * from './shareGrantModels.js';
+export * from './shareSelectionListTypes.js';
+export * from './shareSheetModels.js';
+export * from './ShareSheet.js';
+export * from './shareSheetHost.js';
+export * from './buildShareSheetSelectionStep.js';
+export * from './buildDirectorySelectionSection.js';
+export * from './ShareConnectedPeoplePrompt.js';
+
+export {
+  FloatingTabBarSurface,
+  resolveFloatingTabBarHeight,
+  resolveFloatingTabBarSlotCount,
+  resolveFloatingTabBarAccessorySlotWidth,
+  type FloatingTabBarSurfaceProps,
+  type FloatingTabBarSurfaceHost,
+} from '../presentation/navigation/FloatingTabBarSurface.js';
+export { resolveFloatingTabBarBottomPadding } from '../presentation/navigation/floatingTabBarBottomInset.js';
+export {
+  ALWAYS_ON_OFFER_UNAVAILABLE,
+  formatMinorAmount,
+  resolveAlwaysOnOffer,
+  resolveCloudCheckUsage,
+  resolveManagedServerBilling,
+  type AlwaysOnOffer,
+  type AlwaysOnPrice,
+  type CloudCheckUsage,
+  type ManagedServerBillingState,
+} from './alwaysOn/alwaysOnOffer.js';
+export {
+  AlwaysOnPlacementChoice,
+  useAlwaysOnPriceUnit,
+  type AlwaysOnPlacement,
+  type AlwaysOnPlacementChoiceProps,
+} from './alwaysOn/AlwaysOnPlacementChoice.js';
+export {
+  alwaysOnPlanAdvantages,
+  type AlwaysOnFocus,
+} from './alwaysOn/alwaysOnPlanAdvantages.js';
+export {
+  CloudCheckPackDetail,
+  ManagedServerBillingBlock,
+  type CloudCheckPackDetailProps,
+  type ManagedServerBillingBlockProps,
+} from './alwaysOn/ManagedServerBillingBlock.js';
+export {
+  HomeTokenInformation,
+  LookedAfterByChoiceRows,
+  LookedAfterByField,
+  lookedAfterByChoiceId,
+  resolveLookedAfterByOptions,
+  type HomeTokenInformationProps,
+  type LookedAfterByChoice,
+  type LookedAfterByChoiceRowsProps,
+  type LookedAfterByFieldProps,
+  type LookedAfterByMachine,
+  type LookedAfterByOption,
+  type LookedAfterByPurpose,
+} from './alwaysOn/LookedAfterBy.js';
+export {
+  ALWAYS_ON_WAKE_STEPS,
+  AlwaysOnWakeView,
+  type AlwaysOnWakeMessage,
+  type AlwaysOnWakeStep,
+  type AlwaysOnWakeViewProps,
+} from './alwaysOn/AlwaysOnWakeView.js';

@@ -1,11 +1,15 @@
 import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
+import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
@@ -16,7 +20,8 @@ import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposit
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { describeExecutionRunProtocolV2 } from './preflight';
-import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
 
@@ -35,8 +40,9 @@ const DETACHED_EXECUTION_RUN_CALLER_LIFECYCLE_METHODS = new Set<string>([
   SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
   SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
 ]);
-export type CliExecutionRunActionDeps = Pick<ActionExecutorDeps, "executionRunCheckProtocolV2" | "executionRunStart" | "executionRunList" | "executionRunGet" | "detachedExecutionRunSend" | "executionRunEnsure" | "executionRunEnsureOrStart" | "executionRunStreamStart" | "executionRunStreamRead" | "executionRunStreamCancel" | "executionRunCancelTurn" | "executionRunStop" | "executionRunAction" | "executionRunPermissionRespond" | "executionRunWait">;
+export type CliExecutionRunActionDeps = Pick<ActionExecutorDeps, "executionRunCheckProtocolV2" | "executionRunStart" | "executionRunList" | "executionRunGet" | "detachedExecutionRunSend" | "detachedSessionDelete" | "executionRunEnsure" | "executionRunEnsureOrStart" | "executionRunStreamStart" | "executionRunStreamRead" | "executionRunStreamCancel" | "executionRunCancelTurn" | "executionRunStop" | "executionRunAction" | "executionRunPermissionRespond" | "executionRunWait"> & Required<Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'detachedExecutionRunSend' | 'executionRunWait'>>;
 export type CliExecutionRunHost = Readonly<{
+  readActionAutomationPort?: () => ActionExecutorDeps['actionAutomations'];
   resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
     code: string;
@@ -66,6 +72,22 @@ export type CliExecutionRunFamily = Readonly<{
   readExecutionRunTransportMachineId: (transport: ResolvedSessionTransport) => string | null;
 }>;
 export function createCliExecutionRunActionDeps(params: CliActionDepsParams, host: CliExecutionRunHost): CliExecutionRunFamily {
+  const sessionRpcAuthority = (effectActionId: ActionId, opts?: ExecutionRunActionTransportOptions) => {
+    const ceiling = executionRunAuthorityCeiling(opts);
+    if (!opts || (opts.externalActionCredential === undefined && opts.externalActionExecutionAuthorization === undefined)) return ceiling;
+    if (!opts.externalActionExecutionAuthorization || !opts.externalActionTarget
+      || !params.externalActionMachineInstallationId || !params.externalActionMachineRequestPrivateKey) {
+      throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+    }
+    // Keep the Account admission on the existing signed Session RPC path. Its
+    // requester custody carries the invocation; Run input never supplies it.
+    return { ...ceiling, externalAction: {
+      context: { ...opts, surface: opts.surface ?? 'rpc', callerPermissionMode: opts.effectiveCallerPermissionMode },
+      effectActionId,
+      installationId: params.externalActionMachineInstallationId,
+      privateKey: params.externalActionMachineRequestPrivateKey,
+    } };
+  };
   const { resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure } = host;
 
   type ExecutionRunMachineTarget =
@@ -123,6 +145,38 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
       || opts?.effectiveCallerPermissionMode !== undefined;
 
+  const projectExecutionRunContext = (opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext => ({
+      ...(opts?.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: opts.admittedHostWorkflowRequester } : {}),
+      ...(opts?.surface ? { surface: opts.surface } : {}),
+      ...(opts?.authority ? { authority: opts.authority } : {}),
+      ...(opts?.actionCaller ? { actionCaller: opts.actionCaller } : {}),
+      ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
+      ...(opts?.workDepth === undefined ? {} : {
+        surface: 'agent' as const,
+        authority: 'account_automation' as const,
+        agentStartWorkDepth: opts.workDepth,
+        agentStartContext: opts.agentStartContext,
+        sessionAgentSpawnPolicyV1: opts.sessionAgentSpawnPolicyV1,
+        callerPermissionMode: opts.agentStartContext?.callerPermissionCeiling,
+      }),
+      // Retained sends have no start depth, but still carry their
+      // admitted authority and current narrowed permission mode.
+      ...(opts?.workDepth !== undefined || opts?.causalPermissionAuthority !== undefined
+        ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}),
+      ...(opts?.effectiveCallerPermissionMode !== undefined
+        ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
+      ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
+      ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
+      ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
+      ...(opts?.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: opts.requesterWorkAttributionV1 } : {}),
+  });
+
+  const admitExecutionRunContext = async (opts?: ExecutionRunActionTransportOptions): Promise<LocalSessionRpcActionContext | null> => {
+    const permitted = await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
+      ?? { ...opts, serverId: opts?.serverId ?? params.serverId }, readAccountIdFromToken(params.token), params.serverId);
+    return permitted ? projectExecutionRunContext(opts) : null;
+  };
+
   const callDetachedExecutionRunRpc = async (
     sessionId: string | null,
     method: string,
@@ -130,10 +184,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     opts?: ExecutionRunActionTransportOptions,
   ): Promise<unknown> => {
     const isStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_START;
-    const failure = (code: string, runCreation: 'noRunCreated' | 'outcomeUnknown', message?: string) => ({
+    const failure = (code: string, runCreation: 'noRunCreated' | 'outcomeUnknown', message?: string,
+      failureCause?: ActionFailureCauseV1) => ({
       ok: false as const,
       code,
       ...(message ? { message } : {}),
+      ...(failureCause ? { failureCause } : {}),
       ...(isStart
         ? { details: withExecutionRunStartFailureDetails(undefined, runCreation) }
         : {}),
@@ -150,36 +206,38 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return failure('execution_run_target_unavailable', 'noRunCreated');
       }
       if (direct?.machineId === target.machineId) {
+        // The installed receiver already holds the requester’s private Account
+        // custody for a signed Action or a claimed Workflow Run.
+        const requester = readRequesterAccountActionContext(opts?.externalActionExecutionAuthorization);
+        const binding = requester?.authorization.binding;
+        const hasRequesterCustody = binding?.machineId === direct.machineId
+          && binding.installationId === params.externalActionMachineInstallationId;
+        const hasWorkflowCustody = opts?.workflowRunId && direct.workflowRunId === opts.workflowRunId;
+        const localActionContext = hasRequesterCustody || hasWorkflowCustody
+          ? projectExecutionRunContext(opts) : await admitExecutionRunContext(opts);
+        // A Workflow caller's contextual Session is its accepted origin; it travels with that Run's identity.
+        const workflowOriginSessionId = isStart && sessionId === null && opts?.workflowRunId
+          ? normalizeStringValue(opts.originSessionId) : null;
+        if (!localActionContext) return failure('execution_run_target_unavailable', 'noRunCreated');
+        const actionAutomationPort = host.readActionAutomationPort?.();
         result = await direct.invoke(method, request, {
           ...(opts?.signal ? { signal: opts.signal } : {}),
           ...(params.requesterSessionBootstrap
             ? { rpcContext: { requesterSessionBootstrap: params.requesterSessionBootstrap } }
             : {}),
           localActionContext: {
-            ...(opts?.surface ? { surface: opts.surface } : {}),
-            ...(opts?.authority ? { authority: opts.authority } : {}),
-            ...(opts?.actionCaller ? { actionCaller: opts.actionCaller } : {}),
-            ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
-            ...(opts?.workDepth === undefined ? {} : {
-              surface: 'agent' as const,
-              authority: 'account_automation' as const,
-              agentStartWorkDepth: opts.workDepth,
-              agentStartContext: opts.agentStartContext,
-              sessionAgentSpawnPolicyV1: opts.sessionAgentSpawnPolicyV1,
-              callerPermissionMode: opts.agentStartContext?.callerPermissionCeiling,
-            }),
-            // Retained sends have no start depth, but still carry their
-            // admitted authority and current narrowed permission mode.
-            ...(opts?.workDepth !== undefined || opts?.causalPermissionAuthority !== undefined
-              ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}),
-            ...(opts?.effectiveCallerPermissionMode !== undefined
-              ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
-            ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
+            ...localActionContext,
+            // Private requester ports stay on this in-process dispatch only.
+            ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),
+            ...(actionAutomationPort ? { actionAutomationPort } : {}),
+            ...(opts?.externalActionExecutionAuthorization
+              ? { externalActionExecutionAuthorization: opts.externalActionExecutionAuthorization } : {}),
+            ...(opts?.externalActionTarget ? { externalActionTarget: opts.externalActionTarget } : {}),
+            ...(hasRequesterCustody && opts?.runtimeAccountContext?.signExternalActionApprovalInput
+              ? { signExternalActionApprovalInput: opts.runtimeAccountContext.signExternalActionApprovalInput } : {}),
             ...(opts?.permissionRequestStore === undefined ? {} : { executionRunPermissionRequestStore: opts.permissionRequestStore }),
             ...(opts?.workflowObservationSink === undefined ? {} : { executionRunWorkflowObservationSink: opts.workflowObservationSink }),
-            ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
-            ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
-            ...(opts?.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: opts.requesterWorkAttributionV1 } : {}),
+            ...(workflowOriginSessionId ? { executionRunWorkflowOriginSessionId: workflowOriginSessionId } : {}),
           },
           ...(opts?.permissionRequestStore === undefined
             ? {}
@@ -189,6 +247,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : { executionRunWorkflowObservationSink: opts.workflowObservationSink }),
           ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
           ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
+        });
+      } else if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION
+        && request !== null && typeof request === 'object' && 'actionId' in request
+        && typeof request.actionId === 'string' && isReviewRunStartActionIdV1(request.actionId)) {
+        result = await callMachineAction({ machineId: target.machineId, method,
+          request: { ...request, sessionId }, effectActionId: 'execution.run.action',
+          context: { ...opts, surface: opts?.surface ?? 'cli', callerPermissionMode: opts?.effectiveCallerPermissionMode },
+          authority: opts?.authority, serverId: opts?.serverId ?? undefined, timeoutMs: null,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
         });
       } else {
         const getRequest = method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
@@ -211,6 +278,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         });
       }
     } catch (error) {
+      const refusal = readActionFailureEnvelope(error);
+      if (refusal) return refusal;
       const { readMachineRpcRequestDisposition } = await import("@/session/transport/rpc/machineRpc");
       const requestDisposition = readMachineRpcRequestDisposition(error);
       const runCreation = requestDisposition === 'notSent'
@@ -229,7 +298,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (isExecutionRunActionAbort(error, opts?.signal)) {
         return failure('cancelled', runCreation);
       }
-      return failure('execution_run_target_unavailable', runCreation);
+      // A failed Start keeps its transport's code-only cause (for example ECONNRESET) under the outer disposition.
+      return failure('execution_run_target_unavailable', runCreation, undefined,
+        isStart ? projectActionFailureCauseV1(error, method) : undefined);
     }
     // A received refusal is not a lost acknowledgement. Keep it outside the
     // transport uncertainty handler and ahead of any successful Run schema.
@@ -255,6 +326,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     return await describeExecutionRunProtocolV2(callMachineAction, target.machineId, requirement, opts);
   };
   const actionDeps: CliExecutionRunActionDeps = {
+    detachedSessionDelete: async ({ input, context }) => readMachineActionRpcResult(await callMachineAction({
+      machineId: input.machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: input,
+      effectActionId: 'session.delete', exactMachine: true, context,
+      ...(context.authority ? { authority: context.authority } : {}),
+      ...(context.serverId ? { serverId: context.serverId } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+      ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+    })),
     executionRunCheckProtocolV2: async (sessionId, requirement, opts) => {
       if (
         !requirement.detachedScope
@@ -276,12 +355,16 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
-      // Public Session RPC cannot authenticate a host-private admission stamp.
-      // Refuse before resuming/sending instead of losing the admitted ceiling.
-      if (opts?.workDepth !== undefined || opts?.workspaceWrites !== undefined) {
-        return { ok: false, code: 'execution_run_target_unavailable',
-          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
-      }
+      const localActionContext = requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts) : undefined;
+      const unavailable = () => ({ ok: false as const, code: 'execution_run_target_unavailable',
+        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
+      // Only the exact local daemon can carry an already-admitted start. Check its
+      // receiver capability before Resume; public Session RPC cannot retain these facts.
+      if (localActionContext === null || localActionContext && (!params.machineActionDirectTargetTransport
+        || opts?.permissionRequestStore !== undefined || opts?.workflowObservationSink !== undefined
+        || !resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext }))) return unavailable();
+      const rpcAuthority = localActionContext ? executionRunAuthorityCeiling(opts) : sessionRpcAuthority('execution.run.start', opts);
       let transport: Awaited<ReturnType<typeof resolveTransportForSession>>;
       try {
         transport = await resolveTransportForSession(sessionId, opts?.signal);
@@ -300,6 +383,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };
       }
+      if (localActionContext && readExecutionRunTransportMachineId(transport) !== params.machineActionDirectTargetTransport?.machineId) {
+        return unavailable();
+      }
       const admittedMachineId = normalizeStringValue(opts?.exactMachineId);
       if (
         admittedMachineId
@@ -315,6 +401,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         transport,
         localId: `execution.run.start:${randomUUID()}`,
         effectActionId: 'execution.run.start',
+        ...(opts?.authority ? { executionAuthority: opts.authority } : {}),
         ...(opts?.signal ? { signal: opts.signal } : {}),
         waitForReady: true,
       });
@@ -331,7 +418,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...rpcAuthority,
+        ...(localActionContext ? { localActionContext } : {}),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -383,13 +471,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
     },
-    detachedExecutionRunSend: async (sessionId, request, opts) =>
-      await callDetachedExecutionRunRpc(
-        sessionId,
-        SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
-        { ...request, sessionId },
-        opts,
-      ),
+    detachedExecutionRunSend: async (sessionId, request, opts) => {
+      if (sessionId === null) return await callDetachedExecutionRunRpc(
+        sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_SEND, { ...request, sessionId }, opts,
+      );
+      const transport = await resolveTransportForSession(sessionId, opts?.signal);
+      if (!transport.ok) return { ok: false, code: transport.code };
+      const { sendExecutionRunMessage } = await import('@/session/services/executionRuns');
+      return await sendExecutionRunMessage({
+        ...transport, token: params.token, sessionId: transport.sessionId,
+        ...sessionRpcAuthority('execution.run.send', opts), request: { ...request, sessionId: transport.sessionId },
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+    },
     executionRunEnsure: async (sessionId, request, opts) => {
       if (sessionId === null) {
         return await callDetachedExecutionRunRpc(
@@ -399,6 +493,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
+      const rpcAuthority = sessionRpcAuthority('execution.run.ensure', opts);
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { details: transport.candidates } : {}) };
@@ -408,7 +503,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...rpcAuthority,
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -422,6 +517,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
+      const rpcAuthority = sessionRpcAuthority('execution.run.ensure_or_start', opts);
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { details: transport.candidates } : {}) };
@@ -431,7 +527,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...rpcAuthority,
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -537,7 +633,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...(request.sideQuestion === true ? sessionRpcAuthority('execution.run.stop', opts) : executionRunAuthorityCeiling(opts)),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -560,7 +656,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...executionRunAuthorityCeiling(opts),
+        ...(request.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
+          ? sessionRpcAuthority('execution.run.action', opts) : executionRunAuthorityCeiling(opts)),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });

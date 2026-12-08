@@ -1,5 +1,5 @@
-import { MachinePoolCreateInputV1Schema, MachinePoolDeleteInputV1Schema, MachinePoolDeleteOutputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema, MachinePoolViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MachinePoolCreateInputV1Schema, MachinePoolErrorV1Schema, MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolListOutputV1Schema, MachinePoolResolveInputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolUpdateInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -9,12 +9,17 @@ import {
     deleteMachinePool,
     getMachinePool,
     listMachinePools,
+    prepareMachinePoolDelete,
     resolveMachinePool,
     updateMachinePool,
 } from "@/app/machines/pools/machinePoolService";
 import type { Fastify } from "../../../types";
+import { getMachinePoolMemberEligibility } from '@/app/machines/pools/machinePoolMemberAdmission';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
+import { resolveManagedPresetPool } from '@/app/machines/managed/machinePresetPool';
 
-function statusForError(code: string): 400 | 404 | 409 {
+function statusForError(code: string): 400 | 403 | 404 | 409 {
+    if (code === 'team_seat_required') return 403;
     if (code === "pool_not_found") return 404;
     if (code === "pool_changed") return 409;
     return 400;
@@ -27,6 +32,7 @@ export function registerMachinePoolRoutes(
     const preHandler = [app.authenticate, createServerFeatureGatePreHandler("machines.pools")];
     const errors = {
         400: MachinePoolErrorV1Schema,
+        403: MachinePoolErrorV1Schema,
         404: z.union([MachinePoolErrorV1Schema, z.strictObject({ error: z.literal("not_found") })]),
         409: MachinePoolErrorV1Schema,
     };
@@ -37,46 +43,60 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolListInputV1Schema, response: { 200: MachinePoolListOutputV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        return await reply.send({ pools: [...await listMachinePools({ accountId: request.userId, io: deps.io })] });
+        const { memberMachineIds, projection, sharedWithTeamId } = request.body;
+        const eligibility = memberMachineIds === undefined ? undefined
+            : getMachinePoolMemberEligibility({ accountId: request.userId, machineIds: memberMachineIds });
+        if (projection === 'eligibility') {
+            return await reply.send({ pools: [], memberEligibility: [...(await eligibility ?? [])] });
+        }
+        const [listed, memberEligibility] = await Promise.all([
+            listMachinePools({ accountId: request.userId, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request),
+                ...(sharedWithTeamId ? { sharedWithTeamId } : {}) }),
+            eligibility,
+        ]);
+        if (listed.teamUnavailable === 'team_seat_required') return await reply.code(403).send({ code: 'team_seat_required' });
+        return await reply.send({ ...listed, ...(memberEligibility === undefined ? {} : { memberEligibility: [...memberEligibility] }) });
     });
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.get"), {
         preHandler,
         attachValidation: true,
-        schema: { body: MachinePoolGetInputV1Schema, response: { 200: MachinePoolViewV1Schema, ...errors } },
+        schema: { body: MachinePoolGetInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.get"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await getMachinePool({ accountId: request.userId, poolId: request.body.poolId, io: deps.io });
+        const result = await getMachinePool({ accountId: request.userId, poolId: request.body.poolId, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.create"), {
         preHandler,
         attachValidation: true,
-        schema: { body: MachinePoolCreateInputV1Schema, response: { 200: MachinePoolViewV1Schema, ...errors } },
+        schema: { body: MachinePoolCreateInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.create"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await createMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
+        const result = await createMachinePool({ accountId: request.userId, input: request.body, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.update"), {
         preHandler,
         attachValidation: true,
-        schema: { body: MachinePoolUpdateInputV1Schema, response: { 200: MachinePoolViewV1Schema, ...errors } },
+        schema: { body: MachinePoolUpdateInputV1Schema, response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.update"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await updateMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
+        const result = await updateMachinePool({ accountId: request.userId, input: request.body, io: deps.io, authentication: readTeamOperationAuthenticationFromRequest(request) });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 
     app.post(machinePoolActionEndpointPathV1("machines.pools.delete"), {
         preHandler,
         attachValidation: true,
-        schema: { body: MachinePoolDeleteInputV1Schema, response: { 200: MachinePoolDeleteOutputV1Schema, ...errors } },
+        schema: { body: MachinePoolWireInputSchemasV1["machines.pools.delete"], response: { 200: MachinePoolWireOutputSchemasV1["machines.pools.delete"], ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await deleteMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
+        const result = "prepareDelete" in request.body
+            ? await prepareMachinePoolDelete({ accountId: request.userId, poolId: request.body.poolId })
+            : await deleteMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 
@@ -86,7 +106,10 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolResolveInputV1Schema, response: { 200: MachinePoolResolveResultV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
+        const result = request.body.purpose === 'managed-preset'
+            ? await resolveManagedPresetPool({ accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request),
+                input: request.body, io: deps.io, forwardRpcForUser: app.forwardRpcForUser })
+            : await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 }

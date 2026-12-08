@@ -9,6 +9,79 @@ import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcrip
 import { createExternalSessionTerminalFollowProjector } from './terminalFollowProjection';
 
 describe('createExternalSessionTerminalFollowProjector', () => {
+  it('publishes an untimed Muse call through the runtime writer using host emission time', async () => {
+    const writes: unknown[] = [];
+    const session = { sessionId: 'session-1', enqueueAgentMessageCommitted: async (provider: string, body: unknown) => {
+      writes.push({ provider, body }); return { persisted: true as const, delivered: true as const };
+    } };
+    const events: AgentSessionRuntimeEvent[] = [];
+    const publish = createExternalSessionTerminalFollowProjector({ sessionId: session.sessionId, agentId: 'muse',
+      projectRuntimeEvent: (event, admission) => {
+        events.push(event);
+        return projectRuntimeTranscriptEvent({ session, provider: 'muse', event, admission });
+      },
+    });
+    const before = Date.now();
+    await publish({ kind: 'data', fromCursor: null, nextCursor: 'next', items: [{
+      id: 'native:tool-call', kind: 'event', data: { role: 'agent', content: {
+        type: 'acp', agentId: 'muse', data: { type: 'tool-call', callId: 'call', name: 'search', input: {} },
+      } },
+    }] });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: 'tool-call', toolCallId: 'call' });
+    expect(events[0].emittedAtMs).toBeGreaterThanOrEqual(before);
+    expect(events[0].emittedAtMs).toBeLessThanOrEqual(Date.now());
+    expect(writes).toEqual([expect.objectContaining({ provider: 'muse', body: expect.objectContaining({ type: 'tool-call', callId: 'call' }) })]);
+  });
+  it('retains opaque native user content through the real host transcript writer', async () => {
+    const nativeContent = [{ type: 'audio', fileId: 'native-audio', runtimeTurnId: 'inert' }];
+    const writes: unknown[] = [];
+    const session = { sessionId: 'session-1', enqueueUserTextMessageCommitted: async (_text: string, options: unknown) => {
+      writes.push(options); return { persisted: true as const, delivered: true as const };
+    } };
+    const publish = createExternalSessionTerminalFollowProjector({ sessionId: session.sessionId, agentId: 'codex',
+      projectRuntimeEvent: (event, admission) => projectRuntimeTranscriptEvent({ session, event, admission }),
+    });
+    await publish({ kind: 'data', fromCursor: null, nextCursor: 'cursor-1', items: [{ id: 'native-user', localId: 'native-user',
+      kind: 'user', userProjection: 'terminal_origin', timestampMs: 1,
+      data: { role: 'user', content: { type: 'text', text: 'Inspect audio' }, meta: { nativeContent, runtimeTurnId: 'not authoritative' } },
+    }] });
+    expect(writes).toEqual([expect.objectContaining({ meta: {
+      nativeContent, happierProvenanceV1: { v: 1, kind: 'host', producer: 'runtimeTranscript' },
+    } })]);
+  });
+
+  it('materializes image-bearing source rows only after their semantic item reaches durable admission', async () => {
+    const order: string[] = [];
+    const materializeTranscriptMedia = vi.fn(async () => { order.push('media'); });
+    const publish = createExternalSessionTerminalFollowProjector({
+      sessionId: 'session-1', agentId: 'claude', materializeTranscriptMedia,
+      projectRuntimeEvent: async () => { order.push('tool'); return { projected: true as const }; },
+    });
+    const event = {
+      kind: 'data', providerSessionId: 'native-1', source: { kind: 'claudeConfig', projectId: 'project' }, fromCursor: null, nextCursor: 'cursor-1',
+      items: [{ id: 'claude:000000000000:tool_result:0', timestampMs: 10, kind: 'event',
+        toolResultMedia: { sourceMessageId: 'claude-jsonl:main:user:image-1', toolCallId: 'read-1' },
+        data: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+          type: 'tool-result', callId: 'read-1', output: [{ type: 'image' }],
+        } } },
+      }],
+    } satisfies Parameters<typeof publish>[0];
+    await publish(event);
+    expect(order).toEqual(['tool', 'media']);
+    expect(materializeTranscriptMedia).toHaveBeenCalledWith(expect.objectContaining({
+      remoteSessionId: 'native-1', itemId: 'claude:000000000000:tool_result:0',
+      sourceMessageId: 'claude-jsonl:main:user:image-1', toolCallId: 'read-1', cursor: 'cursor-1',
+    }));
+    materializeTranscriptMedia.mockClear();
+    const reject = createExternalSessionTerminalFollowProjector({
+      sessionId: 'session-1', agentId: 'claude', materializeTranscriptMedia,
+      projectRuntimeEvent: async () => ({ projected: false as const, reason: 'test-rejection' }),
+    });
+    await expect(reject(event)).rejects.toThrow('external_session_terminal_transcript_projection_rejected');
+    expect(materializeTranscriptMedia).not.toHaveBeenCalled();
+  });
+
   it('delivers historical source correlation in order while preserving only display projection', async () => {
     const order: string[] = [];
     const observed: unknown[] = [];
@@ -84,6 +157,7 @@ describe('createExternalSessionTerminalFollowProjector', () => {
         messageId: 'agent-1',
       }),
       { ...admission, requireDelivery: true },
+      'agent-1',
     );
   });
 
@@ -707,6 +781,7 @@ describe('createExternalSessionTerminalFollowProjector', () => {
         createdAt: 11,
         updatedAt: 11,
         provenance: { kind: 'non_dependent', source: 'external' },
+        meta: { source: 'runtime', runtimeEventKind: 'transcript-message-committed' },
       },
     );
   });

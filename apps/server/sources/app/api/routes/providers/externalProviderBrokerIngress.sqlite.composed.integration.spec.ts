@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import Fastify, { type RouteOptions } from "fastify";
 import * as privacyKit from "privacy-kit";
 
+import { storedPlainPrivateLabel, plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -24,7 +25,7 @@ import {
     type ExternalProviderBrokerDispatch,
 } from "./registerExternalProviderApiRoutes";
 import { formatTeamCredentialExternalApiKeyV1, createTeamCredentialExternalApiKeyDisplayPrefixV1 } from "@happier-dev/protocol/teams";
-import { resolveTeamCredentialExternalBrokerPlacement } from "@/app/teams/credentials/externalBrokerPlacement";
+import { readTeamCredentialExternalBrokerOpenInTx, resolveTeamCredentialExternalBrokerPlacement } from "@/app/teams/credentials/externalBrokerPlacement";
 import { updateMachinePool } from "@/app/machines/pools/machinePoolService";
 import { readExternalBrokerOperation, retireExternalBrokerOperationInTx } from "@/app/teams/credentials/externalBrokerOperation";
 import { resolveTeamCredentialBrokerPlacementFingerprint } from "@/app/teams/credentials/brokerPlacementResolver";
@@ -33,6 +34,7 @@ import { mapProviderBrokerApplicationFailure } from './externalProviderBrokerDis
 import { writeProviderBrokerApplicationFailure } from '../../../../../../cli/src/providers/broker/providerBrokerApplicationServer';
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { enableApiCompression } from '@/app/api/utils/enableApiCompression';
+import { createServiceAccountTokenIdentityFields } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 
 /**
  * A Home that can actually serve this API also has the route-grant signing
@@ -78,6 +80,67 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
 
     afterAll(async () => {
         await harness?.close();
+    });
+
+    it('refuses new opens that need reconnect and lets the retained Home operation reserve usage', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'External source health', memberships: { create: { accountId: owner.id, role: 'owner' } } } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+        const account = { service: { pluginId: 'example.connected-accounts', localId: 'service' }, accountId: 'external-health-source' };
+        const metadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', values: {} };
+        const credential = await db.serviceAccountToken.create({ data: { accountId: owner.id,
+            ...createServiceAccountTokenIdentityFields({ ref: account, authenticationModeId: 'api-key' }),
+            token: Buffer.from('constructed-test-token'), metadata } });
+        const broker = await db.machine.create({ data: { id: `external-health-broker-${owner.id}`, accountId: owner.id,
+            metadata: '{}', kind: 'persistent', operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 } });
+        const resource = await db.teamCredentialResource.create({ data: { teamId: team.id, custodianAccountId: owner.id,
+            displayName: storedPlainPrivateLabel('External source'), disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', brokerMachineId: broker.id,
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id }),
+            memberGrants: { create: { teamMembershipId: member.id, deliveryMode: 'brokered' } } } });
+        const key = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, { authentication: TEST_AUTHENTICATION,
+            actorAccountId: owner.id, resourceId: resource.id, teamMembershipId: member.id, keyId: crypto.randomUUID(), label: plainPrivateLabel('Source health'), expiresAt: null }));
+        if (!key.ok) throw new Error(key.error);
+        const dispatch = vi.fn(async (_input: Parameters<ExternalProviderBrokerDispatch>[0]) => ({ ok: true as const,
+            statusCode: 200, headers: {}, body: (async function* () { yield Buffer.from('{}'); })() }));
+        const app = Fastify();
+        registerExternalProviderApiRoutes(app as never, { env: { ...process.env, ...DEPLOYED_ROUTE_GRANT_SIGNING_ENV,
+            HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+            HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES_EXTERNAL_API__ENABLED: '1', HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' },
+            dispatch, readCurrentBrokerPresence: async () => ({ state: 'known', machineIds: new Set([broker.id]) }),
+            readPoolSourceEligibility: async () => ({ eligibleMachineIds: new Set([broker.id]) }) });
+        await app.ready();
+        const send = () => app.inject({ method: 'POST', url: '/api/provider-broker/v1/chat/completions',
+            headers: { authorization: `Bearer ${key.token}` }, payload: { model: 'model-1', messages: [] } });
+        try {
+            expect((await send()).statusCode).toBe(200);
+            const opened = dispatch.mock.calls[0]![0];
+            await db.serviceAccountToken.update({ where: { id: credential.id }, data: { metadata: { ...metadata,
+                health: { v: 1, status: 'needs_reauth', reconnectRequired: true } } } });
+            dispatch.mockClear();
+            const refused = await send();
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: { code: 'connected_service_credential_reconnect_required' } });
+            expect(dispatch).not.toHaveBeenCalled();
+            expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
+            // The daemon owns source readiness on an already dispatched call.
+            // Its Home usage call consumes the operation that ingress sealed.
+            const admission = await inTx(tx => admitTeamCredentialExternalProviderRequestInTx(tx, {
+                authenticatedBrokerAccountId: owner.id, observedAt: new Date(), request: { v: 1,
+                    binding: { v: 1, kind: 'external_api_key', teamId: team.id, resourceId: resource.id,
+                        externalApiKeyId: key.key.keyId, assignedAccountId: recipient.id, assignedTeamMembershipId: member.id,
+                        requestId: opened.request.requestId, operationId: opened.target.operationId,
+                        brokerPlacementFingerprint: opened.target.brokerPlacementFingerprint },
+                    brokerMachineId: broker.id, expectedResourceRevision: resource.revision,
+                    application: { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'chat', protocol: 'openai-chat' },
+                    requestFacts: { generation: true, routeKind: 'openai_chat_completions', modelId: 'model-1', reasoningEffort: null } },
+            }));
+            expect(admission).toMatchObject({ ok: true, usageEventId: expect.any(String) });
+            expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(1);
+            await db.serviceAccountToken.update({ where: { id: credential.id }, data: { metadata } });
+            expect((await send()).statusCode).toBe(200);
+        } finally { await app.close(); }
     });
 
     it("keeps a Pool-backed key's operation on the one Machine that established it; Pool tier changes affect only future opens", async () => {
@@ -131,7 +194,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             data: {
                 teamId: team.id,
                 custodianAccountId: manager.id,
-                displayName: "Pool ingress provider",
+                displayName: storedPlainPrivateLabel("Pool ingress provider"),
                 disclosureCeiling: "brokered_only",
                 sessionUsePolicy: "personal_allowed",
                 sourceBindingJson: JSON.stringify({
@@ -150,7 +213,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             actorAccountId: manager.id,
             resourceId: resource.id,
             teamMembershipId: membership.id,
-            label: "Pool-backed client",
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Pool-backed client"),
             expiresAt: null,
         }));
         expect(created.ok).toBe(true);
@@ -160,7 +223,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             actorAccountId: manager.id,
             resourceId: resource.id,
             teamMembershipId: membership.id,
-            label: "Later Pool-backed client",
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Later Pool-backed client"),
             expiresAt: null,
         }));
         expect(laterKey.ok).toBe(true);
@@ -200,7 +263,6 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
         });
         await app.ready();
         const application = {
-            agentTargetKey: "agent:happier.agent.codex/codex",
             implementationIdentity: { pluginId: "happier.provider.cliproxyapi", localId: "cliproxyapi" },
             endpointTemplateId: "cliproxyapi-openai-chat",
             protocol: "openai-chat",
@@ -277,13 +339,16 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
         };
         const firstKey = { token: created.token, keyId: created.key.keyId };
         const secondKey = { token: laterKey.token, keyId: laterKey.key.keyId };
+        const place = async (token: string, input: Omit<Parameters<typeof resolveTeamCredentialExternalBrokerPlacement>[0], "open">) => {
+            const open = await inTx(tx => readTeamCredentialExternalBrokerOpenInTx(tx, token));
+            if (!open.ok) throw new Error("expected a verified external key");
+            return resolveTeamCredentialExternalBrokerPlacement({ ...input, open });
+        };
         try {
             // A fresh selection still refuses rather than rotating when its
             // chosen member changes between ranking and the final recheck.
             let presenceReadCount = 0;
-            await expect(resolveTeamCredentialExternalBrokerPlacement({
-                externalApiKeyId: created.key.keyId,
-                observedAt: new Date(),
+            await expect(place(created.token, {
                 signal: new AbortController().signal,
                 readCurrentPresence: async () => {
                     presenceReadCount += 1;
@@ -333,9 +398,8 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             ]);
             await expect(serve(firstKey)).resolves.toBe(broker.id);
             // A genuinely new operation (another key) follows the current tiers.
-            const concurrentOpens = await Promise.all([0, 1].map(() => resolveTeamCredentialExternalBrokerPlacement({
-                externalApiKeyId: secondKey.keyId,
-                observedAt: new Date(), signal: new AbortController().signal,
+            const concurrentOpens = await Promise.all([0, 1].map(() => place(secondKey.token, {
+                signal: new AbortController().signal,
                 readCurrentPresence: async () => ({ state: "known", machineIds: new Set(presentMachineIds) }),
                 readPoolSourceEligibility: async () => ({ eligibleMachineIds: sourceEligibleMachineIds }),
             })));
@@ -379,13 +443,20 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             // Only the retained exact custodian can retire it. A new operation
             // then follows current tiers, and a delayed old acknowledgement
             // cannot clear that new operation.
-            if (!("operationId" in beforeAdmission) || !beforeAdmission.operationId) throw new Error("expected operation");
+            if (!("operationId" in beforeAdmission) || !beforeAdmission.operationId
+                || !beforeAdmission.brokerPlacementFingerprint) throw new Error("expected operation");
             const retire = (machineId: string, operationId: string) => inTx((tx) => retireExternalBrokerOperationInTx(tx, {
                 authenticatedAccountId: manager.id, authenticatedMachineId: machineId,
                 externalApiKeyId: firstKey.keyId, operationId,
             }));
             await expect(retire(fallbackBroker.id, beforeAdmission.operationId)).resolves.toEqual({ ok: false, reasonCode: "resource_forbidden" });
+            await expect(admitOn(firstKey.keyId, fallbackBroker.id, "wrong-retained-machine",
+                beforeAdmission.operationId, beforeAdmission.brokerPlacementFingerprint))
+                .resolves.toEqual({ ok: false, reasonCode: "operation_not_current" });
             await expect(retire(broker.id, beforeAdmission.operationId)).resolves.toEqual({ ok: true, retired: true });
+            await expect(admitOn(firstKey.keyId, broker.id, "retired-operation",
+                beforeAdmission.operationId, beforeAdmission.brokerPlacementFingerprint))
+                .resolves.toEqual({ ok: false, reasonCode: "operation_not_current" });
             await setPoolMembers([
                 { machineId: broker.id, priorityTier: 5, enabled: true },
                 { machineId: fallbackBroker.id, priorityTier: 1, enabled: true },
@@ -409,7 +480,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                 actorAccountId: manager.id,
                 resourceId: resource.id,
                 teamMembershipId: membership.id,
-                label: "Unplaced Pool-backed client",
+                keyId: crypto.randomUUID(), label: plainPrivateLabel("Unplaced Pool-backed client"),
                 expiresAt: null,
             }));
             if (!unplacedKey.ok) throw new Error("expected a third key");
@@ -420,9 +491,8 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             // daemon. Moving the resource must not silently clear that claim;
             // the existing explicit key replacement is the recovery path.
             await setPoolMembers([{ machineId: broker.id, priorityTier: 0, enabled: true }]);
-            const stranded = await resolveTeamCredentialExternalBrokerPlacement({
-                externalApiKeyId: unplacedKey.key.keyId,
-                observedAt: new Date(), signal: new AbortController().signal,
+            const stranded = await place(unplacedKey.token, {
+                signal: new AbortController().signal,
                 readCurrentPresence: async () => ({ state: "known", machineIds: presentMachineIds }),
                 readPoolSourceEligibility: async () => ({ eligibleMachineIds: sourceEligibleMachineIds }),
             });
@@ -451,7 +521,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             }))).resolves.toMatchObject({ ok: true, revoked: true });
             const replacementKey = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
                 actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
-                label: unplacedKey.key.label, expiresAt: null, authentication: TEST_AUTHENTICATION,
+                keyId: crypto.randomUUID(), label: plainPrivateLabel("Unplaced Pool-backed client"), expiresAt: null, authentication: TEST_AUTHENTICATION,
             }));
             if (!replacementKey.ok) throw new Error("expected replacement key");
             expect(replacementKey.key.keyId).not.toBe(unplacedKey.key.keyId);
@@ -523,7 +593,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                 data: {
                     teamId: team.id,
                     custodianAccountId: manager.id,
-                    displayName: "Ingress provider",
+                    displayName: storedPlainPrivateLabel("Ingress provider"),
                     disclosureCeiling: "brokered_only",
                     sessionUsePolicy: "personal_allowed",
                     sourceBindingJson: JSON.stringify({
@@ -545,7 +615,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                 actorAccountId: manager.id,
                 resourceId: resource.id,
                 teamMembershipId: membership.id,
-                label: "Generated runner",
+                keyId: crypto.randomUUID(), label: plainPrivateLabel("Generated runner"),
                 expiresAt: null,
             }));
             expect(generated.ok).toBe(true);
@@ -561,7 +631,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                     id: underscoreKeyId,
                     resourceId: resource.id,
                     teamMembershipId: membership.id,
-                    label: "Underscore runner",
+                    label: storedPlainPrivateLabel("Underscore runner"),
                     displayPrefix: createTeamCredentialExternalApiKeyDisplayPrefixV1(underscoreKeyId),
                     secretDigest: digestForTest(underscoreSecret),
                     createdAt: new Date(),
@@ -785,6 +855,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             expect(admission).toMatchObject({
                 ok: true,
                 resourceId: resource.id,
+                quotaVisible: true,
                 operation: { kind: "external_api_key", externalApiKeyId: underscoreKeyId },
                 usageEventId: expect.any(String),
                 terminalRequestId: `external:${underscoreKeyId}:ingress-request-1`,
@@ -807,6 +878,12 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                 observedAt: new Date(admittedAt.getTime() + 20),
             }))).resolves.toEqual({ ok: false, reasonCode: "resource_forbidden" });
 
+            await expect(inTx((tx) => updateTeamCredentialResourceInTx(tx, {
+                actorAccountId: manager.id,
+                authentication: TEST_AUTHENTICATION,
+                patch: { resourceId: resource.id, expectedRevision: resource.revision, quotaVisible: false },
+            }))).resolves.toMatchObject({ ok: true, revision: resource.revision });
+
             // Terminal success, failure, and cancellation each record one immutable fact.
             // The terminal writer correlates on the admission request identity, so each
             // distinct outcome needs its own admitted request to keep the fixture honest.
@@ -817,7 +894,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                     request: admissionRequest(`ingress-request-${suffix}`),
                     observedAt: new Date(admittedAt.getTime() + 30),
                 }));
-                expect(extra.ok).toBe(true);
+                expect(extra).toMatchObject({ ok: true, quotaVisible: false });
                 if (!extra.ok || !extra.usageEventId || !extra.terminalRequestId) throw new Error("expected extra admission");
                 extraAdmissions.push({ requestId: `ingress-request-${suffix}`, usageEventId: extra.usageEventId, terminalRequestId: extra.terminalRequestId });
             }
@@ -854,8 +931,9 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
                     // Cost stays unknown: no canonical price covers these routes,
                     // and an unknown cost is never recorded as a zero-cost request.
                     costSource: null,
-                    reportedCostUsd: 0,
-                    estimatedCostUsd: 0,
+                    reportedCostUsd: null,
+                    estimatedCostUsd: null,
+                    invoiceCostUsd: null,
                 });
             const failedAdmission = extraAdmissions[0];
             if (!failedAdmission) throw new Error("expected failed admission");
@@ -1014,7 +1092,7 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             data: {
                 teamId: team.id,
                 custodianAccountId: custodian.id,
-                displayName: `Route shape provider ${label}`,
+                displayName: storedPlainPrivateLabel(`Route shape provider ${label}`),
                 disclosureCeiling: "brokered_only",
                 sessionUsePolicy: "personal_allowed",
                 sourceBindingJson: JSON.stringify({
@@ -1029,14 +1107,15 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             },
         });
         const created = await inTx((tx) => createTeamCredentialExternalApiKeyInTx(tx, {
+            keyId: crypto.randomUUID(),
             authentication: TEST_AUTHENTICATION,
             actorAccountId: custodian.id,
             resourceId: resource.id,
             teamMembershipId: membership.id,
-            label: `Route shape ${label}`,
+            label: plainPrivateLabel(`Route shape ${label}`),
             expiresAt: null,
         }));
-        if (!created.ok) throw new Error("route-shape fixture requires a real external API key");
+        if (!created.ok) throw new Error(`route-shape fixture requires a real external API key: ${created.error}`);
         return {
             custodianAccountId: custodian.id,
             brokerMachineId: broker.id,
@@ -1150,6 +1229,69 @@ describe("external Provider broker ingress network vertical (SQLite)", () => {
             .toBe(JSON.stringify({ model: "gpt-test", stream: true }));
         expect(responseHeaders.authorization).toBeUndefined();
         expect(responseHeaders["content-type"]).toBe("text/event-stream");
+    }, 180_000);
+
+    it("rejects ambiguous and private headers before dispatching a valid key", async () => {
+        const fixture = await createDirectBrokerIngressFixture("header-refusals");
+        const dispatch = vi.fn();
+        const routes = fixture.register({ dispatch });
+        const selected = routes.find((route) => route.url === "/api/provider-broker/v1/responses");
+        const authorization = `Bearer ${fixture.token}`;
+        const forbiddenHeaders = [
+            { "proxy-authorization": "blocked" },
+            { cookie: "blocked" },
+            { "x-happier-machine-local-capability": "blocked" },
+            { cookie: ["blocked", "blocked"] },
+            { accept: ["application/json", "text/event-stream"] },
+        ];
+        for (const { headers, rawHeaders } of [
+            ...forbiddenHeaders.map(headers => ({ headers, rawHeaders: [] })),
+            { headers: {}, rawHeaders: ["Content-Type", "application/json", "content-type", "application/json"] },
+        ]) {
+            const reply = {
+                raw: new EventEmitter(),
+                header() { return this; },
+                code: vi.fn(() => reply),
+                send: vi.fn(),
+            };
+            await (selected?.handler as (request: unknown, reply: unknown) => Promise<unknown>)({
+                headers: { authorization, "content-type": "application/json", ...headers },
+                raw: Object.assign(new EventEmitter(), { rawHeaders }),
+                url: "/api/provider-broker/v1/responses",
+                body: { model: "gpt-test", input: "hello" },
+            }, reply);
+            expect(reply.code).toHaveBeenCalledWith(400);
+            expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({
+                error: expect.objectContaining({ code: "invalid_request" }),
+            }));
+        }
+        expect(dispatch).not.toHaveBeenCalled();
+    }, 180_000);
+
+    it("preserves the upstream refusal and retry timing at public ingress", async () => {
+        const fixture = await createDirectBrokerIngressFixture("upstream-refusal");
+        const body = JSON.stringify({ error: { type: "rate_limit_error", code: "rate_limit_exceeded" } });
+        // Only the broker network response is substituted; key verification,
+        // Home admission and the public HTTP route remain real.
+        const dispatch: ExternalProviderBrokerDispatch = async () => ({
+            ok: true, statusCode: 429,
+            headers: { "content-type": "application/json", "Retry-After": "120",
+                authorization: "never-forward", "x-happier-provider-broker-error-code": "never-forward" },
+            body: (async function* () { yield Buffer.from(body); })(),
+        });
+        const app = Fastify();
+        for (const route of fixture.register({ dispatch })) app.route(route as unknown as RouteOptions);
+        try {
+            const response = await app.inject({ method: "GET", url: "/api/provider-broker/v1/models",
+                headers: { authorization: `Bearer ${fixture.token}` } });
+            expect(response.statusCode).toBe(429);
+            expect(response.body).toBe(body);
+            expect(response.headers["retry-after"]).toBe("120");
+            expect(response.headers.authorization).toBeUndefined();
+            expect(response.headers["x-happier-provider-broker-error-code"]).toBeUndefined();
+        } finally {
+            await app.close();
+        }
     }, 180_000);
 
     it("returns the stable public 429 code and Retry-After only for a deterministic exhaustion reset", async () => {

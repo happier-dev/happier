@@ -1,20 +1,32 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
+    buildChangesReadRequest,
+    CHANGES_AFTER_CURSOR_HTTP_HEADER,
     ChangesResponseSchema,
     CurrentCursorResponseSchema,
     CursorGoneErrorSchema,
     type ChangeEntry,
 } from '@happier-dev/protocol/changes';
 
+const REQUEST_ORIGIN = {
+    owner: 'account-changes', purpose: 'read-catchup-page',
+    callSite: 'sync/api/session/apiChanges.ts#fetchChanges',
+} satisfies RequestOriginDeclaration;
+
 export async function fetchChanges(params: {
     credentials: AuthCredentials;
     afterCursor: string | null;
     limit: number;
     request?: ServerFetch;
+    /** Required for an injected transport to consume that Home's negotiated support. */
+    serverId?: string;
     sessionId?: string;
 }): Promise<
-    | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string }
+    | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string; full?: boolean }
     | { status: 'cursor-gone'; currentCursor: string }
     | { status: 'error' }
 > {
@@ -26,19 +38,31 @@ export async function fetchChanges(params: {
     })();
 
     const limit = Number.isFinite(params.limit) ? Math.min(Math.max(Math.floor(params.limit), 1), 500) : 200;
+    // An opaque request may target another Home. Never borrow the focused Home's support for it.
+    const serverId = params.serverId ?? (params.request ? undefined : getActiveServerSnapshot().serverId);
+    const features = serverId ? getCachedServerFeaturesSnapshot({ serverId }) : null;
+    const cursorHeader = features?.status === 'ready' && features.features.capabilities.changes?.cursorHeaderVersion === 1;
+    const read = buildChangesReadRequest({ after, limit, sessionId: params.sessionId, cursorHeader });
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
-            `/v2/changes?after=${after}&limit=${limit}${params.sessionId ? `&sessionId=${encodeURIComponent(params.sessionId)}` : ''}`,
+            read.path,
             {
                 headers: {
                     Authorization: `Bearer ${params.credentials.token}`,
-                    'Content-Type': 'application/json',
+                    ...read.headers,
                 },
             },
-            { includeAuth: false, recoveryRead: 'paged' },
+            // /v2/changes enforces limit <= 500; this is a bounded native recovery page.
+            { includeAuth: false, requestOrigin: REQUEST_ORIGIN, recoveryRead: 'paged' },
         );
     } catch {
+        return { status: 'error' };
+    }
+
+    // A stale capability observation must not turn an ignored header into a successful read from zero.
+    if (cursorHeader && (response.ok || response.status === 410)
+        && response.headers.get(CHANGES_AFTER_CURSOR_HTTP_HEADER) !== String(after)) {
         return { status: 'error' };
     }
 
@@ -65,7 +89,8 @@ export async function fetchChanges(params: {
         if (!parsed.success) {
             return { status: 'error' };
         }
-        return { status: 'ok', changes: parsed.data.changes, nextCursor: String(parsed.data.nextCursor) };
+        const { changes, nextCursor, full } = parsed.data;
+        return { status: 'ok', changes, nextCursor: String(nextCursor), ...(full === undefined ? {} : { full }) };
     } catch {
         return { status: 'error' };
     }
@@ -74,7 +99,7 @@ export async function fetchChanges(params: {
 export async function fetchCurrentChangesCursor(params: {
     credentials: AuthCredentials;
     request?: ServerFetch;
-}): Promise<{ status: 'ok'; cursor: string } | { status: 'error' }> {
+}): Promise<{ status: 'ok'; cursor: string; changesFloor: number } | { status: 'error' }> {
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
@@ -82,9 +107,9 @@ export async function fetchCurrentChangesCursor(params: {
             {
                 headers: {
                     Authorization: `Bearer ${params.credentials.token}`,
-                    'Content-Type': 'application/json',
                 },
             },
+            // The cursor route returns only the cursor and prune floor.
             { includeAuth: false, recoveryRead: 'paged' },
         );
     } catch {
@@ -101,7 +126,7 @@ export async function fetchCurrentChangesCursor(params: {
         if (!parsed.success) {
             return { status: 'error' };
         }
-        return { status: 'ok', cursor: String(parsed.data.cursor) };
+        return { status: 'ok', cursor: String(parsed.data.cursor), changesFloor: parsed.data.changesFloor };
     } catch {
         return { status: 'error' };
     }

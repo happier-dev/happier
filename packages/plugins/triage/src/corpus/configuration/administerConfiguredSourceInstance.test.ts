@@ -11,6 +11,7 @@ import { fromCorpusStoredRow } from '../collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../collections/rows.js';
 import { createTestkitCorpusCollections } from '../testkit/corpusCollections.test-support.js';
 import { administerConfiguredSourceInstance } from './administerConfiguredSourceInstance.js';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1, INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 
 /**
  * The one canonical `source-instances` lifecycle writer.
@@ -68,6 +69,24 @@ const ID_A = '11111111-1111-4111-8111-111111111111';
 const ID_B = '22222222-2222-4222-8222-222222222222';
 const ID_C = '33333333-3333-4333-8333-333333333333';
 
+it('reuses an automatic Account instance without creating a removable connection or accepting another address', async () => {
+    const { collections } = createTestkitCorpusCollections();
+    const configured = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+    const input = {
+        collections, source: configured.instance.source, declaredPurpose: configured.binding.purpose,
+        accountDataSources: [INTERNAL_TASK_SOURCE_RECORD_V1], nowMs: 1,
+        mintSourceInstanceId: mintSequence(ID_A),
+    };
+    const draft = INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.draft;
+    expect(await administerConfiguredSourceInstance({ ...input, request: { kind: 'create', draft } }))
+        .toEqual({ kind: 'reused', sourceInstanceId: configured.instance.sourceInstanceId });
+    expect(await administerConfiguredSourceInstance({ ...input,
+        request: { kind: 'reconfigure', draft, sourceInstanceId: ID_B } })).toMatchObject({ kind: 'invalidCaller' });
+    expect(await administerConfiguredSourceInstance({ ...input,
+        request: { kind: 'remove', sourceInstanceId: configured.instance.sourceInstanceId } })).toEqual({ kind: 'conflict' });
+    expect(await liveRows(collections.sourceInstances)).toEqual([]);
+});
+
 async function liveRows(
     sourceInstances: CorpusCollectionHandleV1,
 ): Promise<readonly CorpusSourceInstanceRowV1[]> {
@@ -100,6 +119,22 @@ function barrierAtRead(
 }
 
 describe('the canonical configured source instance writer', () => {
+    it('uses the acknowledged source ID without rereading the created row', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const result = await administerConfiguredSourceInstance({
+            collections,
+            source: SOURCE,
+            declaredPurpose: PURPOSE,
+            request: { kind: 'create', draft: draft() },
+            nowMs: 10,
+            mintSourceInstanceId: mintSequence(ID_A),
+        });
+
+        expect(result).toEqual({ kind: 'active', sourceInstanceId: ID_A });
+        expect((await liveRows(collections.sourceInstances)).map(row => row.configured.instance.sourceInstanceId)).toEqual([ID_A]);
+        expect(control.sourceInstances.getCallCount()).toBe(1);
+    });
+
     it('creates one stable source instance when two same-tuple administration creates race', async () => {
         const { collections } = createTestkitCorpusCollections();
         const mint = mintSequence(ID_A, ID_B);
@@ -318,7 +353,7 @@ describe('the canonical configured source instance writer', () => {
             request: { kind: 'remove', sourceInstanceId: ID_A },
             nowMs: 20,
             mintSourceInstanceId: mintSequence(),
-        })).toEqual({ kind: 'invalidCaller' });
+        })).toMatchObject({ kind: 'invalidCaller', failure: { code: 'sourceAdministrationInstanceNotOwned' } });
 
         expect(await administerConfiguredSourceInstance({
             collections,
@@ -327,7 +362,7 @@ describe('the canonical configured source instance writer', () => {
             request: { kind: 'remove', sourceInstanceId: ID_B },
             nowMs: 20,
             mintSourceInstanceId: mintSequence(),
-        })).toEqual({ kind: 'invalidCaller' });
+        })).toMatchObject({ kind: 'invalidCaller', failure: { code: 'sourceAdministrationInstanceNotOwned' } });
 
         expect(await liveRows(collections.sourceInstances)).toHaveLength(1);
     });
@@ -344,7 +379,7 @@ describe('the canonical configured source instance writer', () => {
             mintSourceInstanceId: mintSequence(ID_A),
         });
 
-        expect(result).toEqual({ kind: 'invalidCaller' });
+        expect(result).toMatchObject({ kind: 'invalidCaller', failure: { code: 'sourceAdministrationPurposeMismatch' } });
         expect(await liveRows(collections.sourceInstances)).toHaveLength(0);
     });
 
@@ -401,30 +436,4 @@ describe('configured source membership', () => {
         expect(await liveRows(collections.sourceInstances)).toHaveLength(33);
     });
 
-    it('lets a retired row be restored while the active set has room', async () => {
-        const { collections } = createTestkitCorpusCollections();
-        const common = {
-            collections,
-            source: SOURCE,
-            declaredPurpose: PURPOSE,
-            mintSourceInstanceId: mintSequence(ID_A),
-        } as const;
-
-        await administerConfiguredSourceInstance({
-            ...common,
-            request: { kind: 'create', draft: draft() },
-            nowMs: 1,
-        });
-        await administerConfiguredSourceInstance({
-            ...common,
-            request: { kind: 'remove', sourceInstanceId: ID_A },
-            nowMs: 2,
-        });
-
-        expect(await administerConfiguredSourceInstance({
-            ...common,
-            request: { kind: 'reactivate', sourceInstanceId: ID_A, draft: draft() },
-            nowMs: 3,
-        })).toEqual({ kind: 'reactivated', sourceInstanceId: ID_A });
-    });
 });

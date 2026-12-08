@@ -4,6 +4,7 @@ import type {
   PluginContributionIdentityV1,
   ProviderDiscoveryCandidateV1,
   ProviderErrorV1,
+  ProviderRuntimeStateFileV1,
   QualifiedConnectedAccountPurposeBindingsV1,
   SavedSecret,
   ProviderSettingsV1,
@@ -29,6 +30,7 @@ import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/man
 import type {
   SavedSecretCatalogResourceInputV1,
   SavedSecretCatalogState,
+  SavedSecretMaterializerV1,
 } from '@/settings/secrets/savedSecretCatalog';
 
 type DescribeSuccess = Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }>;
@@ -84,6 +86,7 @@ export type ProviderConnectionServiceSnapshot = Readonly<{
   accountSettings: AccountSettings;
   /** Genuine Account preference/material bytes; never a Provider catalog overlay. */
   rawAccountSettings: Readonly<Record<string, unknown>>;
+  savedSecretMaterializer: SavedSecretMaterializerV1;
   providerSettings: ProviderSettingsV1;
   providerSettingsDiagnostics?: readonly Readonly<{ path: string; reason: string }>[];
   /**
@@ -113,9 +116,13 @@ export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   accountSettings: ProviderConnectionServiceSnapshot['accountSettings'];
   providerSettings: ProviderSettingsV1;
   savedSecretResources?: ProviderConnectionServiceSnapshot['savedSecretResources'];
+  savedSecretMaterializer: ProviderConnectionServiceSnapshot['savedSecretMaterializer'];
   registry: ProviderConnectionServiceSnapshot['registry'];
   dnsEvidence: ProviderEndpointDnsEvidence;
   resolution: Extract<ProviderConnectionResolution, { status: 'resolved' }>;
+  /** Share one runtime-state observation across the connections in this description. */
+  readRuntimeState?(read: () => Promise<ProviderRuntimeStateFileV1>): Promise<ProviderRuntimeStateFileV1>;
+  refreshOnDetailOpen?: boolean;
   /** The public description/mutation budget that admitted this runtime read. */
   lifetime: ProviderOperationLifetime;
 }>;
@@ -130,12 +137,18 @@ export type ProviderConnectionServiceDeps = Readonly<{
   featureGate: Readonly<{ isEnabled(featureId: 'providers' | 'providers.localDiscovery'): boolean }>;
   loadSnapshot(
     registryProjection?: ProviderConnectionRegistryProjection,
+    secretSelection?: Readonly<{ connectionId?: string }>,
+    signal?: AbortSignal,
+    catalogObservation?: 'settled',
   ): Promise<ProviderConnectionServiceSnapshot>;
   updateProviderSettings(
     mutate: (
       settings: ProviderSettingsV1,
     ) => ProviderSettingsV1,
-    options?: Readonly<{ preparedSavedSecret?: ProviderConnectionCreateInput['preparedSavedSecret'] }>,
+    options?: Readonly<{
+      preparedSavedSecret?: ProviderConnectionCreateInput['preparedSavedSecret'];
+      selectedSavedSecretId?: string | null;
+    }>,
   ): Promise<ProviderSettingsV1 | void>;
   collectDnsEvidence(input: Readonly<{
     providerSettings: ProviderSettingsV1;

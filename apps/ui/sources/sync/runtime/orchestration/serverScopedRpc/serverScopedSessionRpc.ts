@@ -1,3 +1,5 @@
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
   callSocketRpc,
   createSocketRpcAbortError,
@@ -88,12 +90,17 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       signal: params.signal,
       ...(params.context.encryption
         ? {
-            decryptEncryptionKey: (value: string) =>
-              params.context.encryption!.decryptEncryptionKey(value),
+            decryptEncryptionKey: (value, scope) =>
+              params.context.encryption!.decryptEncryptionKey(value, {
+                ...scope, serverId: params.context.targetServerId, signal: params.signal,
+              }),
           }
         : {}),
     });
     if (params.signal?.aborted) throw createSocketRpcAbortError();
+    if (cryptoContext.encryptionMode === 'unknown' && cryptoContext.httpStatus === 404) {
+      throw createRpcCallError({ error: 'session_not_found', errorCode: 'session_not_found' });
+    }
 
     const socket = await createEphemeralServerSocketClient(
       {
@@ -109,6 +116,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
     if (params.signal?.aborted) throw createSocketRpcAbortError();
     if (cryptoContext.encryptionMode === 'plain') {
       return await callSocketRpc<R>({
+        origin: uiRequestOrigin(),
         randomBytes: getRandomBytes,
         socket,
         target: { kind: 'session', id: params.sessionId },
@@ -150,6 +158,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
     }
 
     return await callSocketRpc<R>({
+      origin: uiRequestOrigin(),
       randomBytes: getRandomBytes,
       socket,
       target: { kind: 'session', id: params.sessionId },
@@ -184,6 +193,9 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   transferRouting?: SessionTransferRoutingV1;
 }>): Promise<R> {
   if (params.signal?.aborted) throw markRpcRequestDisposition(createSocketRpcAbortError(), 'notSent');
+  const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: params.sessionId }, method: params.method,
+    payload: params.payload, serverId: params.serverId, signal: params.signal, onIssued: params.onIssued });
+  if (local) return local;
   const sessionId = normalizeId(params.sessionId);
   const context = await resolveServerAccountRequestContext({
     serverId: params.serverId,
@@ -257,6 +269,9 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   transferRouting?: SessionTransferRoutingV1;
 }>): Promise<R> {
   if (params.signal?.aborted) throw markRpcRequestDisposition(createSocketRpcAbortError(), 'notSent');
+  const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: params.sessionId }, method: params.method,
+    payload: params.payload, serverId: params.scope.serverId, signal: params.signal, onIssued: params.onIssued });
+  if (local) return local;
   const context = await resolveServerAccountRequestContext({
     serverId: params.scope.serverId,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),

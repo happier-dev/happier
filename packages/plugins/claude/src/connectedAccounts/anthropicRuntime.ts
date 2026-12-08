@@ -2,6 +2,7 @@ import type {
   ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ANTHROPIC_API_KEY_ENV } from './service.js';
 
 type ConnectedAccountCredentialReader =
   Parameters<PluginConnectedAccountRuntime['status']>[0]['credentials'];
@@ -26,7 +27,7 @@ async function readHealth(
   credentials: ConnectedAccountCredentialReader,
 ): Promise<PluginConnectedAccountHealthResult> {
   return await readToken(credentials)
-    ? { status: 'connected', displayName: 'Anthropic API key', scopes: [] }
+    ? { status: 'connected', credentialKind: 'token', displayName: 'Anthropic API key', scopes: [] }
     : {
         status: 'unavailable',
         diagnostic: diagnostic(
@@ -78,7 +79,7 @@ const anthropicConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime 
             ) };
           }
           signal.throwIfAborted();
-          if (response.status === 401 || response.status === 403) {
+          if (response.status === 401) {
             return { status: 'rejected', diagnostic: diagnostic(
               'anthropic_api_key_rejected',
               'Anthropic rejected this key. Retry with an active API key.',
@@ -93,6 +94,7 @@ const anthropicConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime 
           await context.attemptCredentials.set(TOKEN_CREDENTIAL_KEY, token, { signal });
           return {
             status: 'connected',
+            credentialKind: 'token',
             ...(context.attempt.kind === 'reconnect'
               ? { accountId: context.attempt.account.accountId }
               : {}),
@@ -117,7 +119,7 @@ const anthropicConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime 
     if (!token) throw new Error('Anthropic connected-account credentials are unavailable');
     if (request.kind === 'environment') {
       const env: Record<string, string> = {};
-      if (request.keys.includes('ANTHROPIC_API_KEY')) env.ANTHROPIC_API_KEY = token;
+      if (request.keys.includes(ANTHROPIC_API_KEY_ENV)) env[ANTHROPIC_API_KEY_ENV] = token;
       return {
         kind: 'environment',
         env,

@@ -1,0 +1,79 @@
+import { useCallback, useEffect, useReducer, useState } from 'react';
+import { EmptyState, ErrorState, Icon, Item, ItemGroup, List, LoadingState, usePluginSurfaceActivity, useProjectRepositoryCatalogChanges } from '@happier-dev/plugin-ui';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { z } from 'zod/v4';
+
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoRef } from '../../actions/designRepoContracts.js';
+import type { DesignStudioProject } from '../designStudioRoutes.js';
+import { errorText } from './designNativeActions.js';
+
+type RepoWork = z.infer<typeof DesignRepoListResultSchema>['works'][number];
+type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string }>;
+const EMPTY: readonly RepoWork[] = [];
+const repoWorkKey = (work: RepoWork) => work.ref.path;
+
+function retainRows(previous: readonly RepoWork[], next: readonly RepoWork[]): readonly RepoWork[] {
+  const byPath = new Map(previous.map((work) => [work.ref.path, work]));
+  const rows = next.map((work) => {
+    const prior = byPath.get(work.ref.path);
+    return prior && prior.title === work.title ? prior : work;
+  });
+  return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
+}
+
+export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly<{
+  hostApi: PluginUiHostApi;
+  checkout: NonNullable<DesignStudioProject['checkout']>;
+  onOpen(ref: DesignRepoRef): void;
+}>) {
+  const { active } = usePluginSurfaceActivity();
+  const { machineId, workspaceId } = checkout;
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [attempt, refresh] = useReducer((current: number) => current + 1, 0);
+  useProjectRepositoryCatalogChanges(DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, refresh);
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    void hostApi.executeAction(DESIGN_ACTION_IDS.listRepo, { workspaceId, machineId }, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const { works } = DesignRepoListResultSchema.parse(result);
+        setCatalog((previous) => {
+          const rows = retainRows(previous?.rows ?? EMPTY, works);
+          return previous?.rows === rows && previous.error === undefined ? previous : { rows };
+        });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = errorText(error, 'Repository designs could not be listed.');
+        setCatalog((previous) => previous?.error === message ? previous : { rows: previous?.rows ?? EMPTY, error: message });
+      });
+    return () => controller.abort();
+  }, [active, attempt, hostApi, machineId, workspaceId]);
+
+  const renderWork = useCallback((work: RepoWork) => (
+    <Item title={work.title} icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)} />
+  ), [onOpen]);
+
+  return (
+    <ItemGroup title={`In repository (${DESIGN_REPO_DIRECTORY})`}>
+      {catalog?.rows.length ? (
+        <List
+          accessibilityLabel="Repository designs"
+          items={catalog.rows}
+          keyForItem={repoWorkKey}
+          renderItem={renderWork}
+        />
+      ) : null}
+      {catalog?.error ? (
+        <ErrorState layout="line" title="Repository designs could not be listed" description={catalog.error} onRetry={refresh} />
+      ) : catalog === undefined ? (
+        <LoadingState layout="line" title="Loading repository designs" />
+      ) : catalog.rows.length === 0 ? (
+        <EmptyState layout="line" title="No designs in this checkout" />
+      ) : null}
+    </ItemGroup>
+  );
+}

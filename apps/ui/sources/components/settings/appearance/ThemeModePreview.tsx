@@ -7,28 +7,35 @@ import { glassElementsCoatColor, glassSurfaceBackgroundColor, glassSurfaceTintCo
 import { resolveGlassBackdropMap, type GlassSurfaceMaterials, type GlassMaterialSettings, type GlassMaterialEnvironment } from '@/components/ui/glass/glassMaterial';
 import { resolveGlassPresentationVariables } from '@/components/ui/glass/glassDocumentPresentation';
 import { createBackdropWebStyle } from '@/components/ui/overlays/createBackdropLayerStyle';
+import type { ThemeMiniatureData } from '@/theme/profiles/themeProfileTypes';
+import type { ThemeSurfaceStyleTable } from '@/theme/css/types';
+import type { ThemeRadiusScaleName } from '@happier-dev/protocol/account/settings/themeProfiles';
 
-type Palette = Readonly<{
-    dark?: boolean;
-    colors: Readonly<{
-        background: Readonly<{ canvas: string }>;
-        surface: Readonly<{ base: string; elevated: string }>;
-        text?: Readonly<{ primary: string }>;
-        border: Readonly<{ default: string; strong: string }>;
-        /** The surface ladder: Elements and floating fills (absent on palettes that predate it). */
-        edge?: Readonly<{ cardFill: string; floatingFill: string }>;
-    }>;
-}>;
+import {
+    ThemePalettePreview as SharedThemePalettePreview,
+    type ThemeMiniatureForm,
+    type ThemePreviewPalette,
+    type ThemePreviewPaint,
+} from '@happier-dev/plugin-ui/presentation';
 
-const MINIATURE_BAR_HEIGHT = 14;
-/** Today's (soft) radii at miniature scale, kept for tiles that do not preview a radius scale. */
-const DEFAULT_MINIATURE_RADIUS = 5;
+export type { ThemeMiniatureForm, ThemePreviewPalette };
+
+/**
+ * The narrowest card that still reads as a theme's miniature (lab A1/C1): four across the 704 pt reading
+ * column, two across a 390 pt phone. Theme grids pass it to their Collection as `minCardWidth`.
+ */
+export const THEME_MINIATURE_CARD_MIN_WIDTH = 150;
+type Palette = ThemePreviewPalette;
+
+/** The soft scale uses the shared drawing's default; the other scales override it. */
+const MINIATURE_RADIUS_BY_SCALE: Readonly<Record<ThemeRadiusScaleName, number | undefined>> = { sharp: 1, soft: undefined, round: 8 };
 
 /**
  * A miniature of a Happier window painted from a theme's own tokens, so the tile shows what the theme
  * looks like rather than naming it. This is an illustrative app shell, not a session preview.
  * Static: no subscriptions, no runtime theme reads. Pass any resolved theme (a base theme or a theme
- * profile resolved with `resolveThemeProfile`).
+ * profile resolved with `resolveThemeProfile`). Every position is a share of the miniature, so one
+ * drawing serves a grid tile, the editor's preview and a header mark.
  */
 export function ThemePalettePreview(props: Readonly<{
     palette: Palette;
@@ -39,10 +46,16 @@ export function ThemePalettePreview(props: Readonly<{
     backdrop?: React.ReactNode;
     /** Browsers and phones preview their floating layer over page content, not desktop glass. */
     floatingOnly?: boolean;
+    /** The theme's accent, drawn as the composer's send mark (a compact theme header carries it). */
+    accent?: string;
+    /** The theme's corner shape at miniature scale; tiles that do not preview one keep today's soft radii. */
+    radius?: ThemeRadiusScaleName;
+    form?: ThemeMiniatureForm;
+    /** Already-prepared supported styles, supplied only by an opened detail or preview. */
+    surfaceStyles?: ThemeSurfaceStyleTable;
 }>) {
     const c = props.palette.colors;
-    const bubbleRadius = DEFAULT_MINIATURE_RADIUS;
-    const composerRadius = DEFAULT_MINIATURE_RADIUS;
+    const radius = props.radius ? MINIATURE_RADIUS_BY_SCALE[props.radius] : undefined;
     const materials = props.materials;
     // Material-bearing objects take their real roles and ladder fills, as GlassSurface paints them live.
     const cardFill = glassElementsCoatColor(c.edge?.cardFill ?? c.surface.base, c.surface.base);
@@ -72,42 +85,66 @@ export function ThemePalettePreview(props: Readonly<{
         const opacity = Number.parseFloat(variables[`--happier-glass-${group}-${nested ? 'nested-opacity' : 'opacity'}`]!) / 100;
         return Color(tintColor).alpha(opacity).rgb().string();
     };
-    const line = (width: `${number}%`, color: string, marginTop = 5) => (
-        <View style={{ height: 5, borderRadius: 3, width, backgroundColor: color, marginTop }} />
-    );
+    const floatingBackground = paint(floatingFill, 'floating');
+    const resolvedPaint: ThemePreviewPaint = {
+        ...(materials ? {
+            chrome: paint(c.surface.base, 'chrome'),
+            sidebar: paint(c.surface.base, 'sidebar'),
+            content: paint(c.surface.base, 'content'),
+            card: paint(cardFill, 'card'),
+        } : {}),
+        floating: floatingBackground,
+        rootStyle: materialStyle as unknown as ThemePreviewPaint['rootStyle'],
+        floatingStyle: Platform.OS === 'web' ? createBackdropWebStyle({ backgroundColor: floatingBackground,
+            blurPx: 0, surfaceGroup: 'floating', backdropTone,
+            fallbackBackgroundColorWhenBlurDisabled: floatingFill }) as unknown as ThemePreviewPaint['floatingStyle'] : undefined,
+    };
+    return <SharedThemePalettePreview palette={props.palette} paint={resolvedPaint} backdrop={props.backdrop}
+        floatingOnly={props.floatingOnly} accent={props.accent} radius={radius} form={props.form}
+        surfaceStyles={props.surfaceStyles} />;
+}
+
+/**
+ * A theme drawn from its compact library header (`ThemeMiniatureData`): the same window miniature, painted from
+ * the header's colours, its accent and its corner shape. Static and body-free, so grids, cards, the Store and
+ * the command palette can draw any number of themes without opening one.
+ */
+export const ThemeMiniaturePreview = React.memo(function ThemeMiniaturePreview(props: Readonly<{ miniature: ThemeMiniatureData; form?: ThemeMiniatureForm; surfaceStyles?: ThemeSurfaceStyleTable }>) {
+    const palette = React.useMemo(() => miniaturePalette(props.miniature), [props.miniature]);
+    return <ThemePalettePreview palette={palette} accent={props.miniature.accent} radius={props.miniature.radius} form={props.form} surfaceStyles={props.surfaceStyles} />;
+});
+
+/**
+ * A theme's mark in a command row (⌘K Change theme): the same miniature, drawn at a window's proportions and
+ * scaled to the row's mark box, so its lines and corners keep their proportion instead of crowding.
+ */
+export const ThemeCommandMark = React.memo(function ThemeCommandMark(props: Readonly<{ miniature: ThemeMiniatureData }>) {
     return (
-        <View style={[{ flex: 1, flexDirection: 'row', overflow: 'hidden', backgroundColor: props.backdrop ? 'transparent' : c.background.canvas }, materialStyle]}>
-          {props.backdrop}
-          {props.floatingOnly ? <View style={{ flex: 1, padding: 12, backgroundColor: c.surface.base }}>
-            {line('92%', c.border.strong, 0)}
-            {line('65%', c.border.strong)}
-            {line('82%', c.border.strong)}
-            <View style={{ position: 'absolute', left: 12, right: 12, bottom: 8, height: 38, overflow: 'hidden', borderRadius: 12 }}>
-                {/* The lab's coloured page remains behind the floating coat on this device. */}
-                {props.backdrop}
-                <View style={[{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', borderRadius: 12, backgroundColor: paint(floatingFill, 'floating'), borderWidth: 1, borderColor: c.border.default }, Platform.OS === 'web' ? createBackdropWebStyle({ backgroundColor: paint(floatingFill, 'floating'), blurPx: 0, surfaceGroup: 'floating', backdropTone, fallbackBackgroundColorWhenBlurDisabled: floatingFill }) as unknown as ViewStyle : null]}>
-                    {[0, 1, 2, 3].map(id => <View key={id} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.border.strong }} />)}
-                </View>
-            </View>
-          </View> : <View style={{ flex: 1 }}>
-            {props.materials ? <View style={{ height: MINIATURE_BAR_HEIGHT, backgroundColor: paint(c.surface.base, 'chrome') }} /> : null}
-            <View style={{ flex: 1, flexDirection: 'row' }}>
-            <View style={{ width: '34%', paddingHorizontal: 6, paddingTop: 5, backgroundColor: paint(c.surface.base, 'sidebar'), borderRightWidth: 1, borderRightColor: c.border.default }}>
-                {line('70%', c.border.strong, 3)}
-                {line('90%', c.surface.elevated)}
-                {line('80%', c.surface.elevated)}
-                {line('60%', c.surface.elevated)}
-            </View>
-            <View style={{ flex: 1, paddingHorizontal: 8, paddingTop: 7, backgroundColor: props.materials ? paint(c.background.canvas, 'content') : undefined }}>
-                {line('55%', c.border.strong, 0)}
-                {line('85%', c.surface.elevated)}
-                <View style={{ height: MINIATURE_BAR_HEIGHT, width: '60%', alignSelf: 'flex-end', marginTop: 6, borderRadius: bubbleRadius, backgroundColor: props.materials ? paint(cardFill, 'card') : c.surface.elevated }} />
-                <View style={{ position: 'absolute', left: 8, right: 8, bottom: 7, height: MINIATURE_BAR_HEIGHT, borderRadius: composerRadius, backgroundColor: props.materials ? paint(cardFill, 'card') : c.surface.base, borderWidth: 1, borderColor: c.border.default }} />
-            </View>
-            </View>
-          </View>}
+        <View style={COMMAND_MARK_FRAME} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <View style={COMMAND_MARK_CANVAS}><ThemeMiniaturePreview miniature={props.miniature} /></View>
         </View>
     );
+});
+
+const COMMAND_MARK_SCALE = 0.25;
+const COMMAND_MARK_FRAME: ViewStyle = { width: 32, height: 20, borderRadius: 4, overflow: 'hidden' };
+const COMMAND_MARK_CANVAS: ViewStyle = {
+    width: 32 / COMMAND_MARK_SCALE, height: 20 / COMMAND_MARK_SCALE,
+    transform: [{ scale: COMMAND_MARK_SCALE }], transformOrigin: 'top left',
+};
+
+/** The header's roles in the miniature's palette shape: the page, the raised paper, ink and hairlines. */
+function miniaturePalette(m: ThemeMiniatureData): Palette {
+    const tint = Color(m.mutedText).alpha(0.22).rgb().string();
+    return {
+        dark: m.mode === 'dark',
+        colors: {
+            background: { canvas: m.canvas },
+            surface: { base: m.raised, elevated: tint, selected: tint },
+            text: { primary: m.text },
+            border: { default: m.border, strong: Color(m.text).alpha(0.55).rgb().string() },
+        },
+    };
 }
 
 export const ThemeModePreview = React.memo(function ThemeModePreview(props: Readonly<{ mode: 'adaptive' | 'light' | 'dark' }>) {

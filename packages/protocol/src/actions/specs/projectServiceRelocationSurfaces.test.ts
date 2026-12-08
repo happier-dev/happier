@@ -17,6 +17,10 @@ describe('service relocation Action surfaces', () => {
       mcpToolName: 'projects_service_relocate',
       voiceClientToolName: 'projects_service_relocate',
     });
+    expect(spec?.cli?.commands).toContainEqual({
+      path: ['projects', 'service', 'relocate'],
+      visibility: 'canonical',
+    });
     const voiceArgs = JSON.parse(spec?.examples?.voice?.argsExample ?? 'null');
     expect(spec?.inputSchema.safeParse(voiceArgs).success).toBe(true);
   });

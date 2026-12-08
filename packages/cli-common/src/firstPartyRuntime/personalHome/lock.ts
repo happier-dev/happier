@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { probeProcessLiveness } from '../../process/processLiveness.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import { unlinkCreatedJsonOwnerFileLock } from '../../fs/jsonOwnerFileLock.js';
 
 export type PersonalHomeOperationKind = 'inspect' | 'backup' | 'verify_backup' | 'restore' | 'erase' | 'relocate' | 'uninstall' | 'upgrade' | 'lifecycle' | 'claim_owner';
 export type PersonalHomeOperationRole = 'source' | 'destination';
@@ -55,22 +57,30 @@ function parseLockRecord(value: string): LockRecord {
 
 async function ownerAlive(record: LockRecord): Promise<boolean | null> {
   if (record.host !== hostname()) return null;
+  const liveness = probeProcessLiveness(record.pid);
+  return liveness === 'alive' ? true : liveness === 'absent' ? false : null;
+}
+
+async function publishExclusiveLockRecord(path: string, record: LockRecord): Promise<void> {
+  const handle = await open(path, 'wx', 0o600);
   try {
-    process.kill(record.pid, 0);
-    return true;
+    await handle.writeFile(`${JSON.stringify(record)}\n`);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH' ? false : null;
+    // Capture our exclusive create before closing for Windows; the shared owner
+    // preserves any successor. Cleanup must not replace the publication error.
+    const createdIdentity = await handle.stat().catch(() => null);
+    await handle.close().catch(() => undefined);
+    if (createdIdentity) {
+      await unlinkCreatedJsonOwnerFileLock(path, createdIdentity).catch(() => undefined);
+    }
+    throw error;
   }
+  await handle.close();
 }
 
 async function writeExclusiveTakeoverClaim(path: string, record: LockRecord): Promise<boolean> {
   const temporaryPath = `${path}.${record.token}.tmp`;
-  const handle = await open(temporaryPath, 'wx', 0o600);
-  try {
-    await handle.writeFile(`${JSON.stringify(record)}\n`);
-  } finally {
-    await handle.close();
-  }
+  await publishExclusiveLockRecord(temporaryPath, record);
   try {
     await link(temporaryPath, path);
     return true;
@@ -162,12 +172,7 @@ async function acquirePersonalHomeOperationLease(
       continue;
     }
     try {
-      const handle = await open(path, 'wx', 0o600);
-      try {
-        await handle.writeFile(`${JSON.stringify(record)}\n`);
-      } finally {
-        await handle.close();
-      }
+      await publishExclusiveLockRecord(path, record);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -188,23 +193,24 @@ async function acquirePersonalHomeOperationLease(
 
       if (!(await writeExclusiveTakeoverClaim(takeoverPath, record))) continue;
       try {
-        // The claimant record identifies the takeover process so an interrupted takeover is
-        // recoverable. This separate hard link pins the exact stale inode being replaced.
-        await link(path, pinnedTakeoverPath);
-        const [current, pinned] = await Promise.all([lstat(path), lstat(pinnedTakeoverPath)]);
-        const pinnedRecord = parseLockRecord(await readFile(pinnedTakeoverPath, 'utf8'));
-        if (current.dev !== pinned.dev || current.ino !== pinned.ino || pinnedRecord.token !== existing.token) {
-          throw new PersonalHomeOperationError('operation_in_progress', 'Personal Home lock changed during stale takeover');
+        try {
+          // The claimant record identifies the takeover process so an interrupted takeover is
+          // recoverable. This separate hard link pins the exact stale inode being replaced.
+          await link(path, pinnedTakeoverPath);
+          const [current, pinned] = await Promise.all([lstat(path), lstat(pinnedTakeoverPath)]);
+          const pinnedRecord = parseLockRecord(await readFile(pinnedTakeoverPath, 'utf8'));
+          if (current.dev !== pinned.dev || current.ino !== pinned.ino || pinnedRecord.token !== existing.token) {
+            throw new PersonalHomeOperationError('operation_in_progress', 'Personal Home lock changed during stale takeover');
+          }
+          await unlink(path);
+        } catch (claimError) {
+          const code = (claimError as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT' || code === 'EEXIST') continue;
+          if (claimError instanceof PersonalHomeOperationError) throw claimError;
+          throw new PersonalHomeOperationError('ambiguous_stale_lock', 'Filesystem cannot safely claim the stale Personal Home lock');
         }
-        await unlink(path);
-        const handle = await open(path, 'wx', 0o600);
-        try { await handle.writeFile(`${JSON.stringify(record)}\n`); } finally { await handle.close(); }
+        await publishExclusiveLockRecord(path, record);
         break;
-      } catch (claimError) {
-        const code = (claimError as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'EEXIST') continue;
-        if (claimError instanceof PersonalHomeOperationError) throw claimError;
-        throw new PersonalHomeOperationError('ambiguous_stale_lock', 'Filesystem cannot safely claim the stale Personal Home lock');
       } finally {
         await releaseExactTakeoverClaim(takeoverPath, pinnedTakeoverPath, record.token);
       }

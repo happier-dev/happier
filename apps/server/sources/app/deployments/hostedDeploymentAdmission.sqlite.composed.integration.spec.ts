@@ -1,0 +1,900 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema,
+    DeploymentReceiptResultV1Schema, createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
+import { projectDeploymentReceiptUrlFactsV1 } from '@happier-dev/deployments';
+import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import * as privacyKit from 'privacy-kit';
+import nacl from 'tweetnacl';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
+import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/actions/approvals/artifactStore';
+import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/createCliDeploymentActionDeps';
+import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+const serverId = `srv_${'a'.repeat(32)}`;
+const sha = 'a'.repeat(40);
+const gitRepository = { kind: 'github', deployment: 'https://github.com', repository: 'example/backend' };
+const connectedAccount = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'selected' };
+const pluginId = 'happier.deploy.vercel';
+
+async function storeArtifact(accountId: string, kind: string, content: object, recipientKey?: Uint8Array) {
+    const key = nacl.randomBytes(32);
+    const header = { kind, title: 'Hosted Git deployment' };
+    const body = { body: JSON.stringify(content) };
+    const artifact = await createArtifact({
+        actorUserId: accountId, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+        header: recipientKey ? new Uint8Array(await sealSessionDataKeyBundleV0(header, key)) : privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
+        body: recipientKey ? new Uint8Array(await sealSessionDataKeyBundleV0(body, key)) : privacyKit.decodeBase64(encodePlainArtifactStoredContent(body)),
+        dataEncryptionKey: recipientKey
+            ? new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: recipientKey, randomBytes: nacl.randomBytes }))
+            : privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+    });
+    if (!artifact.ok) throw new Error(artifact.error);
+    return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+}
+
+async function storeCredential(accountId: string, consent = true) {
+    const id = randomUUID();
+    await db.savedSecretResource.create({ data: {
+        id, ownerAccountId: accountId, displayName: 'Vercel', kind: 'token', encryptionMode: 'plain', revision: 1,
+        storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', id, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Vercel', kind: 'token', value: 'provider-fixture-token',
+                hostedWorkerConsents: consent ? [{ service: 'always_on', purpose: 'api_deploy' }] : [] } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        }),
+    } });
+    return { resourceId: id, resourceRevision: 1 };
+}
+
+async function createHostedDeploymentFixture(encryptionMode: 'plain' | 'e2ee' = 'plain') {
+    const recipientKey = encryptionMode === 'e2ee' ? nacl.box.keyPair().publicKey : undefined;
+    const account = await db.account.create({ data: { encryptionMode, ...(recipientKey ? createSignedAccountContentBinding(recipientKey) : {}) } });
+    const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const credential = await storeCredential(account.id);
+    const foreignCredential = await storeCredential(stranger.id);
+    const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+        serverId, requestKey: randomUUID(), name: 'Hosted Git deployment', audience: [],
+        repository: {
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'example/backend', defaultBranch: 'main' }, protocol: 'https',
+        },
+    }));
+    if (!source.ok) throw new Error(source.error);
+    const person = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+    const other = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+    const agent = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
+    const foreignAgent = await createAccountTokenForTests(stranger.id, { kind: 'terminal', authority: 'account_automation' });
+    expect(await db.machine.count()).toBe(0);
+    const provider = vi.fn<typeof fetch>(async (url, init) => {
+        const target = new URL(String(url));
+        expect(target.origin).toBe('https://api.vercel.com');
+        expect(target.searchParams.get('teamId')).toBe('team_exact');
+        expect(init?.redirect).toBe('error');
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+        if (target.pathname === '/v13/deployments') {
+            expect(init?.method).toBe('POST');
+            expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({ project: 'prj_exact', gitSource: { sha } });
+            return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'fixture', target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['fixture.vercel.app'], url: 'fixture-deployment.vercel.app' });
+        }
+        if (target.pathname === '/v1/projects/prj_exact/rollback/dpl_exact') {
+            expect(init?.method).toBe('POST');
+            return new Response(null, { status: 201 });
+        }
+        expect(target.pathname).toBe('/v9/projects/prj_exact');
+        expect(init?.method).toBe('GET');
+        return Response.json({ id: 'prj_exact', accountId: 'team_exact',
+            lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact', jobStatus: 'succeeded' } });
+    });
+    return { account, recipientKey, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider, credential };
+}
+
+function hostedDeploymentRoutes(app: Parameters<typeof registerDeploymentRoutes>[0]) {
+    registerDeploymentRoutes(app);
+    artifactsRoutes(app);
+    registerSavedSecretResourceRoutes(app);
+}
+
+function bindHostedDeploymentFixture(app: Parameters<typeof registerDeploymentRoutes>[0], fixture: Awaited<ReturnType<typeof createHostedDeploymentFixture>>) {
+    const { account, source, person, agent, credential, recipientKey } = fixture;
+    const post = (url: string, payload: object, bearer = person, authorityCeiling?: 'account_automation') => app.inject({
+        method: 'POST', url, headers: { authorization: `Bearer ${bearer}`,
+            ...(authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: authorityCeiling } : {}) }, payload,
+    });
+    const environmentPayload = async (projectSourceId: string) => ({
+        serverId, requestKey: randomUUID(), projectSourceId, purpose: 'standard',
+        protection: 'nonProduction', deployerMode: 'managers',
+        ...await storeArtifact(account.id, 'deployment-environment.v1', createDeploymentEnvironmentDetailV1().content, recipientKey),
+    });
+    const postEnvironment = async (projectSourceId: string, agentInitiated = false) => await post('/v1/deployments/environments', {
+        ...await environmentPayload(projectSourceId), controllerMachineId: null,
+    }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
+    async function createEnvironment() {
+        const response = await postEnvironment(source.source.id);
+        expect(response.statusCode, response.body).toBe(200);
+        const body = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
+        if (!body.ok) throw new Error(body.error);
+        return body;
+    }
+    const targetContent = {
+        credentialPrincipal: { kind: 'account', accountId: account.id,
+            purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+            target: { kind: 'account', account: connectedAccount } },
+        providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        repositoryAccess: { status: 'ready', repository: gitRepository },
+        preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: '123' } },
+    };
+    async function linkTarget(placement: { pluginId: string; sourceMethod: 'gitIntegration' | 'upload'; machineId?: string; prepared?: DeploymentTargetLinkProviderContentV1 }, agentInitiated = false) {
+        const env = await createEnvironment();
+        const path = `/v1/deployments/environments/${env.environmentId}`;
+        const link = { ...(placement.prepared ?? targetContent), sourceMethod: placement.sourceMethod };
+        const linked = await post(`${path}/targets`, {
+            serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+            role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+            ...(placement.machineId ? { machineId: placement.machineId, installationId: 'installation' } : {}),
+            source: { kind: 'plugin', contribution: { pluginId: placement.pluginId, localId: 'runtime' } },
+            ...await storeArtifact(account.id, 'deployment-target-link.v1', link),
+        }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
+        return { env, path, linked };
+    }
+    function storeReceipt(targetLinkRevision: number, prepared?: DeploymentTargetLinkProviderContentV1) {
+        return storeArtifact(account.id, 'deployment-receipt.v1', {
+            sourceMethod: 'gitIntegration',
+            sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
+            machines: [], images: [], machineResults: [], steps: [],
+            platform: { ...(prepared ?? targetContent), sourceMethod: 'gitIntegration', targetLinkRevision,
+                observation: { v: 1, state: 'queued', observedAtMs: Date.now() } },
+        });
+    }
+    async function prepare(prepared?: DeploymentTargetLinkProviderContentV1) {
+        const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared });
+        expect(linked.statusCode, linked.body).toBe(200);
+        const body = linked.json<{ targetLinkId: string; targetLinkRevision: number; revision: number }>();
+        return { path, input: { serverId, environmentId: env.environmentId, expectedRevision: body.revision,
+            targetLinkId: body.targetLinkId, expectedTargetLinkRevision: body.targetLinkRevision,
+            requestKey: randomUUID(), actionOperationId: randomUUID(), ...await storeReceipt(body.targetLinkRevision, prepared),
+            hostedCredential: credential } };
+    }
+    return { ...fixture, app, post, environmentPayload, postEnvironment, createEnvironment, linkTarget, storeReceipt, prepare };
+}
+
+async function withHostedDeploymentFixture(verify: (fixture: ReturnType<typeof bindHostedDeploymentFixture>) => Promise<void>,
+    encryptionMode?: 'plain' | 'e2ee',
+) {
+    const fixture = await createHostedDeploymentFixture(encryptionMode);
+    await withAuthenticatedTestApp(hostedDeploymentRoutes, app => verify(bindHostedDeploymentFixture(app, fixture)), { authentication: 'real' });
+}
+
+describe('hosted deployment admission', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-hosted-deployment-admission-', initEncrypt: true, initAuth: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
+        });
+    }, 180_000);
+
+    afterAll(async () => { if (harness) await harness.close(); });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('creates a Home Environment without a prepared Artifact on a %s Account', async mode => {
+        await withHostedDeploymentFixture(async ({ source, account, post, other }) => {
+            const path = '/v1/deployments/environments';
+            const request = { serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                controllerMachineId: null, name: 'Staging', purpose: 'standard', protection: 'nonProduction',
+                deployerMode: 'managers', definition: { from: 'repository', ref: 'staging' } };
+            const created = await post(path, request);
+            expect(created.statusCode, created.body).toBe(200);
+            const { environmentId } = created.json<{ environmentId: string }>();
+            const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            expect(environment).toMatchObject({ controllerMachineId: null, createdByAccountId: account.id });
+            const content = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                artifactId: environment.contentArtifactId }));
+            expect(content).toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+            if (!content.ok) throw new Error(content.error);
+            const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(content.artifact.body));
+            expect(JSON.parse(body)).toMatchObject({ name: 'Staging', definition: { kind: 'repository', ref: 'staging' } });
+            expect((await post(path, request)).json()).toMatchObject({ environmentId, replayed: true });
+            expect((await post(path, request, other)).json()).toMatchObject({ ok: false });
+            expect(await db.machine.count()).toBe(0);
+            if (mode === 'e2ee') {
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
+                    installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+                try {
+                    const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = environment;
+                    expect((await post(path, { serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                        controllerMachineId: machine.id, purpose: request.purpose, protection: request.protection,
+                        deployerMode: request.deployerMode, contentArtifactId, contentHeaderVersion, contentBodyVersion,
+                    })).json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+                } finally {
+                    await db.machine.delete({ where: { id: machine.id } });
+                }
+            }
+        }, mode);
+    });
+
+    it('admits a Home deploy from the linked target without a prepared receipt', async () => {
+        await withHostedDeploymentFixture(async ({ linkTarget, post, credential, provider, account }) => {
+            const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential,
+                commitSha: sha, requestKey: randomUUID() };
+            const response = await post(`${path}/deploy`, input);
+            expect(response.statusCode, response.body).toBe(200);
+            const receipt = response.json<{ deploymentId: string; state: string }>();
+            expect(receipt.state).toBe('queued');
+            expect((await post(`${path}/deploy`, input)).json()).toMatchObject({ deploymentId: receipt.deploymentId });
+            const worker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                await worker.settled();
+                expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.deploymentId } }))
+                    .toMatchObject({ state: 'succeeded', requestedByAccountId: account.id });
+                expect(await db.machine.count()).toBe(0);
+                expect(provider).toHaveBeenCalledTimes(1);
+            } finally { await worker.stop(); }
+        });
+    });
+
+    it('admits a signed Session execution from its source installation without a deployment controller', async () => {
+        await withHostedDeploymentFixture(async ({ account, stranger, app, linkTarget, credential, provider }) => {
+            const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const url = `${path}/deploy`;
+            const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential, commitSha: sha, requestKey: randomUUID() };
+            const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+            const admit = async (requester: typeof account) => {
+                const keys = nacl.sign.keyPair();
+                const installationId = randomUUID();
+                const machine = await db.machine.create({ data: {
+                    id: randomUUID(), accountId: requester.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                    metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
+                        homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                    dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                } });
+                try {
+                    const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+                    await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+                    const target = { kind: 'machine', machineId: machine.id } as const;
+                    const requestId = input.requestKey;
+                    const body = projectNativeJsonValueForTransport(input);
+                    const authorization = await auth.mintExternalActionExecutionAuthorization({
+                        accountId: requester.id, serverIdentityId: serverId,
+                        authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
+                        machineId: machine.id, target, requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, target, requestId, input: body }),
+                        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                            sourceTurnId: 'approved-turn', callerPermissionMode: null, requestId },
+                        sessionActionSource: { machineId: machine.id, installationId },
+                    }, { input: body, resolveCurrentSessionMachine: async () => machine.id });
+                    app.resolveCurrentSessionMachine = async source =>
+                        source.sessionId === session.id && source.accountId === requester.id ? machine.id : null;
+                    return await app.inject({ method: 'POST', url, payload: input, headers: {
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target, requestId, installationId,
+                            method: 'POST', path: url, body, privateKey: keys.secretKey,
+                        }),
+                    } });
+                } finally {
+                    await db.accessKey.deleteMany({ where: { machineId: machine.id } });
+                    await db.machine.delete({ where: { id: machine.id } });
+                }
+            };
+            await expect(admit(stranger)).rejects.toThrow();
+            const worker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                const response = await admit(account);
+                expect(response.statusCode, response.body).toBe(200);
+                await worker.settled();
+                const receipt = await db.deployment.findUniqueOrThrow({ where: { id: response.json().deploymentId } });
+                expect(receipt).toMatchObject({ state: 'succeeded', requestedByAccountId: account.id, acceptedControllerMachineId: null });
+                expect(await db.machine.count()).toBe(0);
+            } finally { await worker.stop(); }
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('publishes the live provider receipt and admits a hosted rollback on a %s Account', async mode => {
+        await withHostedDeploymentFixture(async ({ account, createEnvironment, post, provider, credential }) => {
+            const env = await createEnvironment();
+            const path = `/v1/deployments/environments/${env.environmentId}`;
+            const contribution = { pluginId, localId: 'runtime' };
+            const linked = await post(`${path}/targets`, {
+                serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                source: { kind: 'plugin', contribution },
+                hostedProvider: { t: 'plain', v: {
+                    credentialPrincipal: { kind: 'account', accountId: account.id,
+                        purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential: credential } },
+                    providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+                    providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                    sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: gitRepository },
+                    preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: '123' } },
+                } },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const intent = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential };
+            const deployed = await post(`${path}/deploy`, { ...intent, commitSha: sha });
+            expect(deployed.statusCode, deployed.body).toBe(200);
+            const { deploymentId } = deployed.json<{ deploymentId: string }>();
+            const worker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                await worker.settled();
+                const receipt = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                expect(receipt.state).toBe('succeeded');
+                const opened = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id, artifactId: receipt.contentArtifactId! }));
+                if (!opened.ok) throw new Error(opened.error);
+                const body = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(opened.artifact.body));
+                if (typeof body.body !== 'string') throw new Error('Expected receipt content');
+                const content = DeploymentContentV1Schema.parse(JSON.parse(body.body));
+                expect(content.platform?.observation).toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact' });
+                expect(projectDeploymentReceiptUrlFactsV1(content).urls).toEqual(['https://fixture.vercel.app']);
+                const redeployed = await post(`${path}/deploy`, { ...intent, commitSha: sha });
+                expect(redeployed.statusCode, redeployed.body).toBe(200);
+                await worker.settled();
+                const rollback = await post(`${path}/rollback`, { ...intent, deploymentId });
+                expect(rollback.statusCode, rollback.body).toBe(200);
+                await worker.settled();
+                expect(await db.deployment.findUniqueOrThrow({ where: { id: rollback.json().deploymentId } }))
+                    .toMatchObject({ state: 'succeeded', operation: 'rollback', rollbackOfDeploymentId: deploymentId });
+                expect(await db.machine.count()).toBe(0);
+            } finally { await worker.stop(); }
+        }, mode);
+    });
+
+    const apiTargets = [
+        { kind: 'vercel', pluginId, localId: 'runtime', purpose: 'deploy.manage',
+            providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+            selection: { kind: 'production' }, native: { projectName: 'backend', gitSource: { type: 'github', repoId: '123' }, gitBranch: 'main' },
+            origin: 'https://api.vercel.com', path: '/v13/deployments', state: 'succeeded',
+            respond: (init: RequestInit | undefined) => {
+                const request = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+                expect(request.gitSource).toEqual({ type: 'github', repoId: '123', ref: 'main' });
+                return { id: 'provider-receipt', projectId: 'prj_exact', name: 'backend', target: 'production', readyState: 'READY' };
+            } },
+        { kind: 'railway', pluginId: 'happier.deploy.railway', localId: 'runtime', purpose: 'cloud-api',
+            providerIdentity: { providerAccountId: 'project', providerResourceId: 'service', providerEnvironment: 'environment' },
+            selection: { projectId: 'project', environmentId: 'environment', serviceId: 'service' },
+            native: { projectName: 'backend' }, origin: 'https://backboard.railway.com', path: '/graphql/v2', state: 'running_unverified',
+            respond: (init: RequestInit | undefined) => {
+                const request = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+                expect(request.query).toContain('serviceInstanceDeployV2');
+                expect(request.variables).toEqual({ environmentId: 'environment', serviceId: 'service' });
+                return { data: { serviceInstanceDeployV2: 'provider-receipt' } };
+            } },
+        { kind: 'cloudflare-pages', pluginId: 'happier.deploy.cloudflare', localId: 'pages', purpose: 'deploy.manage',
+            providerIdentity: { providerAccountId: 'cf_account', providerResourceId: 'project', providerEnvironment: 'production' },
+            selection: { kind: 'production' }, native: { projectName: 'backend', pages: { projectMode: 'gitIntegration', productionBranch: 'main' } },
+            origin: 'https://api.cloudflare.com', path: '/client/v4/accounts/cf_account/pages/projects/backend/deployments', state: 'succeeded',
+            respond: (init: RequestInit | undefined) => {
+                expect(new TextDecoder().decode(init?.body as Uint8Array)).toMatch(/name="branch"\r?\n\r?\nmain/);
+                return { success: true, result: { id: 'provider-receipt', environment: 'production', latest_stage: { name: 'deploy', status: 'success' } } };
+            } },
+        { kind: 'cloudflare-workers', pluginId: 'happier.deploy.cloudflare', localId: 'workers', purpose: 'deploy.manage',
+            providerIdentity: { providerAccountId: 'cf_account', providerResourceId: 'script-tag', providerEnvironment: 'script:backend' },
+            selection: { kind: 'script', scriptName: 'backend' }, native: { projectName: 'backend', triggerUuid: 'worker-trigger' },
+            origin: 'https://api.cloudflare.com', path: '/client/v4/accounts/cf_account/builds/triggers/worker-trigger/builds', state: 'running_unverified',
+            respond: (init: RequestInit | undefined) => {
+                expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toEqual({ branch: 'main' });
+                return { success: true, result: { build_uuid: 'provider-receipt', status: 'queued' } };
+            } },
+    ] as const;
+
+    it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({ target, mode }))))(
+        'admits a $target.kind Home deploy on a $mode Account through the linked Git target', async ({ target, mode }) => {
+            vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', '1');
+            await withHostedDeploymentFixture(async ({ account, other, foreignCredential, createEnvironment, post }) => {
+                const payload = { resourceId: randomUUID(), displayName: 'Provider API token',
+                    kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Provider API token', kind: 'token', value: 'provider-fixture-token',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } } };
+                if (mode === 'e2ee') {
+                    const refused = await post('/v1/account/saved-secrets/resources', { ...payload, resourceId: randomUUID(),
+                        storedContent: { t: 'plain', v: { ...payload.storedContent.v, hostedWorkerConsents: undefined } } });
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toEqual({ error: 'account_mode_mismatch' });
+                }
+                const saved = await post('/v1/account/saved-secrets/resources', payload);
+                expect(saved.statusCode, saved.body).toBe(200);
+                const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+                const hostedCredential = { resourceId, resourceRevision };
+                const env = await createEnvironment();
+                const path = `/v1/deployments/environments/${env.environmentId}`;
+                const source = { kind: 'plugin', contribution: { pluginId: target.pluginId, localId: target.localId } };
+                const link = { serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                    role: 'runtime', targetId: target.localId, targetKind: target.kind, machines: [], source,
+                    hostedProvider: { t: 'plain', v: { credentialPrincipal: { kind: 'account', accountId: account.id,
+                        purpose: { consumer: source.contribution, purpose: target.purpose }, target: { kind: 'hosted', hostedCredential } },
+                    providerIdentity: target.providerIdentity, providerEnvironment: { kind: 'native', selection: target.selection },
+                    sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: gitRepository }, preparedNative: target.native } } };
+                const linked = await post(`${path}/targets`, link);
+                expect(linked.statusCode, linked.body).toBe(200);
+                const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+                const linkRow = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                expect(await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                    artifactId: linkRow.contentArtifactId, projection: 'headers' })))
+                    .toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+                const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential };
+                expect((await post(`${path}/deploy`, input, other)).json()).toMatchObject({ ok: false });
+                expect((await post(`${path}/deploy`, { ...input, hostedCredential: foreignCredential })).json())
+                    .toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                expect(await db.hostedUsageBucket.count({ where: { ownerKind: 'account', ownerId: account.id } })).toBe(0);
+                const provider = vi.fn<typeof fetch>(async (url, init) => {
+                    expect(new URL(String(url)).origin).toBe(target.origin);
+                    expect(new URL(String(url)).pathname).toBe(target.path);
+                    expect(init?.method).toBe('POST');
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                    return Response.json(target.respond(init));
+                });
+                const worker = startDeploymentWorker({ fetchProvider: provider });
+                try {
+                    const deploy = await post(`${path}/deploy`, input);
+                    expect(deploy.statusCode, deploy.body).toBe(200);
+                    const { deploymentId } = deploy.json<{ deploymentId: string }>();
+                    await worker.settled();
+                    const receipt = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                    const receiptArtifactId = receipt.contentArtifactId;
+                    if (!receiptArtifactId) throw new Error('Hosted receipt is missing its content Artifact');
+                    expect(receipt).toMatchObject({ state: target.state, requestedByAccountId: account.id,
+                        acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-receipt' } } } });
+                    expect(await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                        artifactId: receiptArtifactId, projection: 'headers' })))
+                        .toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+                    expect(provider).toHaveBeenCalledTimes(1);
+                    expect(await db.hostedUsageBucket.findMany({ where: { ownerKind: 'account', ownerId: account.id } })).toMatchObject([
+                        { metric: 'hosted_ingress_events', settled: 1, reserved: 0 },
+                    ]);
+                    expect(await inTx(tx => countAccountManagedServersInTx(tx, account.id))).toBe(0);
+                    expect(await db.machine.count()).toBe(0);
+                    if (mode === 'e2ee' && target.kind === 'vercel') {
+                        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
+                            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+                        try {
+                            const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                            const reassigned = await post(`${path}/controller`, { serverId, environmentId: env.environmentId,
+                                expectedRevision: current.revision, controllerMachineId: machine.id });
+                            expect(reassigned.statusCode, reassigned.body).toBe(200);
+                            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } }))
+                                .toMatchObject({ controllerMachineId: machine.id });
+                            for (const artifactId of [linkRow.contentArtifactId, receiptArtifactId]) {
+                                expect(await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                                    artifactId, projection: 'headers' }))).toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+                            }
+                        } finally {
+                            await db.deploymentEnvironment.update({ where: { id: env.environmentId },
+                                data: { controllerMachineId: null } });
+                            await db.machine.delete({ where: { id: machine.id } });
+                        }
+                    }
+                } finally { await worker.stop(); }
+            }, mode);
+        },
+    );
+
+    it('links and deploys a Home inspection directly, and finds the saved association on the next check', async () => {
+        await withHostedDeploymentFixture(async ({ source, credential, provider, post, prepare }) => {
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
+                    link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } });
+                if (path.startsWith('/v1/integrations')) return Response.json({ repos: [{ id: 123, provider: 'github',
+                    namespace: 'example', slug: 'backend' }] });
+                return provider(url, init);
+            }));
+            const request = { serverId, projectSourceId: source.source.id, controllerMachineId: null,
+                target: { pluginId, localId: 'runtime' }, hostedCredential: credential, fields: {
+                    providerAccountId: 'team_exact', projectId: 'prj_exact', providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                } };
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, request);
+            expect(checked.statusCode, checked.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+            if (inspection.kind !== 'ready') throw new Error(checked.body);
+            const { path, input } = await prepare(inspection.provider);
+            const again = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, { ...request, environmentId: input.environmentId });
+            expect(again.statusCode, again.body).toBe(200);
+            expect(again.json()).toMatchObject({ kind: 'alreadyLinked', association: { targetLinkId: input.targetLinkId } });
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const deploymentId = submitted.json<{ deploymentId: string }>().deploymentId;
+            const worker = startDeploymentWorker();
+            try {
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+            } finally { await worker.stop(); }
+            expect(await db.machine.count()).toBe(0);
+        });
+    });
+
+    it.each(['startup', 'deadline'] as const)('recovers a crashed worker receipt on %s and frees the same Environment', async (recovery) => {
+        await withHostedDeploymentFixture(async ({ prepare, post, storeReceipt, provider }) => {
+            const { path, input } = await prepare();
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const deploymentId = submitted.json().deploymentId;
+            expect(await inTx(tx => claimHostedDeploymentInTx(tx, { environmentId: input.environmentId, deploymentId }))).toBeTruthy();
+            const staleRunningAfterMs = 10_000;
+            const startedAt = new Date(Date.now() - (recovery === 'startup' ? staleRunningAfterMs + 1_000 : 0));
+            await db.deployment.update({ where: { id: deploymentId }, data: { startedAt } });
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            const options = { fetchProvider: provider, staleRunningAfterMs };
+            const worker = startDeploymentWorker(options);
+            try {
+                await worker.settled();
+                if (recovery === 'deadline') {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } }))
+                        .resolves.toMatchObject({ state: 'running' });
+                    await vi.advanceTimersByTimeAsync(staleRunningAfterMs);
+                    await worker.settled();
+                }
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } }))
+                    .resolves.toMatchObject({ state: 'outcome_unknown',
+                        acceptedHostedOperation: { outcome: { error: 'provider_outcome_unknown' } } });
+                expect(provider).not.toHaveBeenCalled();
+                vi.useRealTimers();
+                const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: input.environmentId } });
+                const next = await post(`${path}/deploy`, {
+                    ...input, expectedRevision: current.revision, requestKey: randomUUID(), actionOperationId: randomUUID(),
+                    ...await storeReceipt(input.expectedTargetLinkRevision),
+                });
+                expect(next.statusCode, next.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: next.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+                expect(provider).toHaveBeenCalledTimes(1);
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('aborts a hung provider request and settles the receipt before it goes stale', async () => {
+        await withHostedDeploymentFixture(async ({ prepare, post, provider, storeReceipt }) => {
+            const { path, input } = await prepare();
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const where = { id: submitted.json().deploymentId };
+            let aborted = false;
+            provider.mockImplementationOnce(async (_url, init) => {
+                const signal = init?.signal;
+                if (!signal) throw new Error('Expected the provider request to receive an abort signal');
+                signal.throwIfAborted();
+                return new Promise<Response>((_resolve, reject) => {
+                    signal.addEventListener('abort', () => {
+                        aborted = true;
+                        reject(signal.reason);
+                    }, { once: true });
+                });
+            });
+            const staleRunningAfterMs = 2_000;
+            const worker = startDeploymentWorker({ fetchProvider: provider, staleRunningAfterMs, executionTimeoutMs: 500 });
+            try {
+                await vi.waitFor(() => expect(aborted).toBe(true));
+                await worker.settled();
+                const receipt = await db.deployment.findUniqueOrThrow({ where });
+                expect(receipt).toMatchObject({ state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'provider_outcome_unknown' } } });
+                if (!receipt.startedAt) throw new Error('Expected the timed-out receipt to have been claimed');
+                expect(Date.now() - receipt.startedAt.getTime()).toBeLessThan(staleRunningAfterMs);
+                expect(provider).toHaveBeenCalledTimes(1);
+
+                const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: input.environmentId } });
+                const next = await post(`${path}/deploy`, {
+                    ...input, expectedRevision: current.revision, requestKey: randomUUID(), actionOperationId: randomUUID(),
+                    ...await storeReceipt(input.expectedTargetLinkRevision),
+                });
+                expect(next.statusCode, next.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: next.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+                expect(provider).toHaveBeenCalledTimes(2);
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('retries a transient drain failure and cancels a pending retry on shutdown', async () => {
+        await withHostedDeploymentFixture(async ({ prepare, post, provider }) => {
+            const { path, input } = await prepare();
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const where = { id: submitted.json().deploymentId };
+            // Override the driver delegate at the database boundary and preserve its
+            // original method, which Prisma exposes through a model proxy.
+            const deployment = db.deployment;
+            const findFirst = deployment.findFirst;
+            const readQueue = vi.fn(findFirst.bind(deployment)).mockRejectedValueOnce(new Error('database connection dropped'));
+            Object.assign(deployment, { findFirst: readQueue });
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            try {
+                const worker = startDeploymentWorker({ fetchProvider: provider });
+                try {
+                    await worker.settled();
+                    await expect(db.deployment.findUniqueOrThrow({ where })).resolves.toMatchObject({ state: 'queued' });
+                    await vi.advanceTimersByTimeAsync(5_000);
+                    await worker.settled();
+                    await expect(db.deployment.findUniqueOrThrow({ where })).resolves.toMatchObject({ state: 'succeeded' });
+                    expect(provider).toHaveBeenCalledTimes(1);
+                } finally {
+                    await worker.stop();
+                }
+
+                readQueue.mockRejectedValueOnce(new Error('database connection dropped again'));
+                const restarted = startDeploymentWorker({ fetchProvider: provider });
+                try {
+                    await restarted.settled();
+                } finally {
+                    await restarted.stop();
+                }
+                readQueue.mockClear();
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(readQueue).not.toHaveBeenCalled();
+            } finally {
+                Object.assign(deployment, { findFirst });
+            }
+        });
+    });
+
+    it.each([
+        { home: 'self-hosted', meter: false },
+        { home: 'metered', meter: true },
+    ])('admits a reviewed Git deploy and settles its Account receipt on a $home Home with zero Machines', async ({ meter }) => {
+        vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', meter ? '1' : undefined);
+        await withHostedDeploymentFixture(async ({
+            account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider,
+            app, post, environmentPayload, postEnvironment, linkTarget, storeReceipt, prepare, credential,
+        }) => {
+            const localSource = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+                serverId, requestKey: randomUUID(), name: 'Local project', audience: [],
+            }));
+            if (!localSource.ok) throw new Error(localSource.error);
+            const omittedController = await post('/v1/deployments/environments', await environmentPayload(source.source.id));
+            expect(omittedController.statusCode).toBe(400);
+            expect(omittedController.json()).toMatchObject({ ok: false, error: 'deployment_invalid' });
+            await expect(postEnvironment(localSource.source.id).then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            await expect(postEnvironment(source.source.id, true).then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            const refusedLink = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' }, true);
+            expect(refusedLink.linked.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            expect(await db.deploymentTargetLink.count({ where: { environmentId: refusedLink.env.environmentId } })).toBe(0);
+            for (const invalidTarget of [
+                { pluginId, sourceMethod: 'upload' },
+                { pluginId: 'example.third-party', sourceMethod: 'gitIntegration' },
+                { pluginId, sourceMethod: 'gitIntegration', machineId: 'local-builder' },
+            ] as const) {
+                const { env, linked } = await linkTarget(invalidTarget);
+                expect(linked.json()).toMatchObject({ ok: false, error: 'unsupported_action' });
+                expect(await db.deploymentTargetLink.count({ where: { environmentId: env.environmentId } })).toBe(0);
+            }
+            const git = await prepare();
+            const environment = await app.inject({ method: 'GET', url: `${git.path}?serverId=${serverId}`,
+                headers: { authorization: `Bearer ${person}` } });
+            expect(environment.statusCode, environment.body).toBe(200);
+            expect(environment.json()).toMatchObject({ ok: true, environment: { controllerMachineId: null } });
+            await expect(post(`${git.path}/deploy`, { ...git.input, hostedCredential: foreignCredential }).then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            await expect(post(`${git.path}/deploy`, git.input, other).then(response => response.json())).resolves.toMatchObject({ ok: false });
+            await expect(post(`${git.path}/deploy`, git.input, agent, 'account_automation').then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            const foreignSubmission = await post(`${git.path}/deploy`, git.input, foreignAgent, 'account_automation');
+            expect([403, 404]).toContain(foreignSubmission.statusCode);
+            expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(0);
+            let result: unknown;
+            const { actionOperationId: _machineOperationId, ...intent } = git.input;
+            const actionOperationId = intent.requestKey;
+            if (meter) {
+                const unconsented = await storeCredential(account.id, false);
+                const denied = await post(`${git.path}/deploy`, { ...intent, hostedCredential: unconsented });
+                expect(denied.statusCode, denied.body).toBe(403);
+                expect(denied.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                expect(await db.hostedUsageBucket.count({ where: { ownerId: account.id } })).toBe(0);
+                expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(0);
+                const submitted = await post(`${git.path}/deploy`, intent);
+                expect(submitted.statusCode, submitted.body).toBe(200);
+                result = submitted.json();
+            } else {
+                const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+                result = await runWithServerHttpBaseUrl(origin, async () => {
+                    const approvals = (token: string) => createCliApprovalsArtifactStore({ credentials: { token, encryption: null },
+                        serverId, serverHttpBaseUrl: origin, getAccountEncryptionMode: async () => 'plain' });
+                    const executorFor = (accountId: string, token: string) => createActionExecutor({
+                        ...createUnavailableActionTransportDeps(), ...approvals(token),
+                        // The Account client binds this fixture's active Home and authenticated Account.
+                        isApprovalExecutionOriginCurrent: async ({ origin }) =>
+                            origin.accountId === accountId && origin.serverIdentityId === serverId,
+                        ...createCliDeploymentActionDeps({
+                            serverHttpBaseUrl: origin,
+                            admitAccount: (home, ctx) => home === serverId && ctx.runtimeAccountId === accountId ? null
+                                : { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' },
+                            resolveRequestHeaders: ctx => ctx.runtimeAccountId !== accountId ? null
+                                : ctx.authority === 'present_user' ? { authorization: `Bearer ${token}` }
+                                    : { authorization: `Bearer ${agent}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+                            dispatchReceipt: async () => { throw new Error('A Home receipt must never require a Machine'); },
+                        }),
+                    });
+                    const reviewer = { surface: 'cli', authority: 'present_user', serverId, serverIdentityId: serverId,
+                        runtimeAccountId: account.id, actionCaller: { kind: 'host' }, actionRequestId: randomUUID() } as const;
+                    const agentRequest = { ...reviewer, surface: 'agent', authority: 'account_automation',
+                        actionRequestId: randomUUID() } as const;
+                    const executor = executorFor(account.id, person);
+                    const asked = await executor.execute(DEPLOYMENT_DEPLOY_ACTION_ID_V1, intent, agentRequest);
+                    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    if (!asked.ok || !asked.result || typeof asked.result !== 'object'
+                        || !('artifactId' in asked.result) || typeof asked.result.artifactId !== 'string') {
+                        throw new Error('Expected the Agent deploy to require human approval');
+                    }
+                    const decision = { artifactId: asked.result.artifactId, decision: 'approve' } as const;
+                    const foreign = await executorFor(stranger.id, other).execute('approval.request.decide', decision,
+                        { ...reviewer, runtimeAccountId: stranger.id });
+                    expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false });
+                    expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(0);
+                    const approved = await executor.execute('approval.request.decide', decision, reviewer);
+                    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed',
+                        execution: { ok: true, result: { ok: true, state: 'queued' } } } });
+                    const approval = await approvals(person).approvalsGet({ artifactId: decision.artifactId, serverId });
+                    expect(approval).toMatchObject({ status: 'executed', executionOriginV1: { accountId: account.id,
+                        requestId: agentRequest.actionRequestId, authority: 'account_automation' } });
+                    return approval?.status === 'executed' ? approval.execution?.result : undefined;
+                });
+            }
+            const receipt = DeploymentReceiptResultV1Schema.parse(result);
+            if (!receipt.ok || !('deploymentId' in receipt)) throw new Error('No admitted receipt');
+            expect(receipt.state).toBe('queued');
+
+            const worker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                await worker.settled();
+                const url = `${git.path}/deployments/${receipt.deploymentId}?serverId=${serverId}`;
+                const observed = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${person}` } });
+                expect(observed.statusCode, observed.body).toBe(200);
+                expect(observed.json()).toMatchObject({ ok: true, deployment: { id: receipt.deploymentId, state: 'succeeded',
+                    requestedByAccountId: account.id, actionOperationId } });
+                const serving = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: git.input.targetLinkId } });
+                expect(serving).toMatchObject({ activeDeploymentId: receipt.deploymentId, machineId: null });
+                await expect(post(`${git.path}/deploy`, { ...git.input, actionOperationId }).then(response => response.json()))
+                    .resolves.toMatchObject({ ok: true, deploymentId: receipt.deploymentId, state: 'succeeded' });
+                await expect(post(`${git.path}/deploy`, { ...git.input, actionOperationId, hostedCredential: foreignCredential }).then(response => response.json()))
+                    .resolves.toMatchObject({ ok: false, error: 'deployment_conflict' });
+                expect(provider).toHaveBeenCalledTimes(1);
+                const usage = () => db.hostedUsageBucket.findMany({ where: { ownerKind: 'account', ownerId: account.id } });
+                expect(await usage()).toEqual(meter
+                    ? [expect.objectContaining({ metric: 'hosted_ingress_events', settled: 1, reserved: 0 })]
+                    : []);
+                expect(await inTx(tx => countAccountManagedServersInTx(tx, account.id))).toBe(0);
+                if (meter) {
+                    const next = await prepare();
+                    const refused = await post(`${next.path}/deploy`, next.input);
+                    expect(refused.statusCode, refused.body).toBe(413);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'hosted_ingress_events_limit', limit: 1, current: 1 });
+                    expect(await db.machine.count()).toBe(0);
+                    expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(1);
+                    expect(await usage()).toEqual([expect.objectContaining({ metric: 'hosted_ingress_events', settled: 1, reserved: 0 })]);
+                    return;
+                }
+
+                const rollback = {
+                    ...git.input, deploymentId: receipt.deploymentId, expectedTargetLinkRevision: serving.revision,
+                    expectedRevision: (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: git.input.environmentId } })).revision,
+                    requestKey: randomUUID(), actionOperationId: randomUUID(), ...await storeReceipt(serving.revision),
+                };
+                await expect(post(`${git.path}/rollback`, rollback, agent, 'account_automation').then(response => response.json()))
+                    .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                const rolledBack = await post(`${git.path}/rollback`, rollback);
+                expect(rolledBack.statusCode, rolledBack.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: rolledBack.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded', operation: 'rollback' });
+                expect(provider).toHaveBeenCalledTimes(3);
+
+                const next = await prepare();
+                const admittedWhileIdle = await post(`${next.path}/deploy`, next.input);
+                expect(admittedWhileIdle.statusCode, admittedWhileIdle.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: admittedWhileIdle.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+                expect(provider).toHaveBeenCalledTimes(4);
+                expect(await db.machine.count()).toBe(0);
+            } finally {
+                await worker.stop();
+            }
+            const rotated = await prepare();
+            const stale = await post(`${rotated.path}/deploy`, rotated.input);
+            expect(stale.statusCode, stale.body).toBe(200);
+            await db.savedSecretResource.update({ where: { id: credential.resourceId }, data: { revision: 2 } });
+            const resumedWorker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                await resumedWorker.settled();
+                const rejected = await db.deployment.findUniqueOrThrow({ where: { id: stale.json().deploymentId } });
+                expect(rejected).toMatchObject({ state: 'failed', acceptedHostedOperation: { outcome: { error: 'resource_changed' } } });
+                expect(provider).toHaveBeenCalledTimes(4);
+                expect(await db.machine.count()).toBe(0);
+            } finally {
+                await resumedWorker.stop();
+            }
+        });
+    });
+    it('keeps Machine-backed target links encrypted when the same Account has a hosted link', async () => {
+        await withHostedDeploymentFixture(async ({ account, source, post, environmentPayload, createEnvironment, credential, recipientKey }) => {
+            const env = await createEnvironment();
+            const contribution = { pluginId, localId: 'runtime' };
+            const provider = {
+                credentialPrincipal: { kind: 'account', accountId: account.id,
+                    purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential: credential } },
+                providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: gitRepository },
+                preparedNative: { projectName: 'backend', gitSource: { type: 'github', repoId: '123' }, gitBranch: 'main' },
+            };
+            const input = { serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                source: { kind: 'plugin', contribution } };
+            const hosted = await post(`/v1/deployments/environments/${env.environmentId}/targets`, {
+                ...input, hostedProvider: { t: 'plain', v: provider },
+            });
+            expect(hosted.statusCode, hosted.body).toBe(200);
+            const hostedLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: hosted.json().targetLinkId } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
+                installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            const machineEnv = await post('/v1/deployments/environments', {
+                ...await environmentPayload(source.source.id), controllerMachineId: machine.id,
+            });
+            expect(machineEnv.statusCode, machineEnv.body).toBe(200);
+            const { environmentId, revision: expectedRevision } = machineEnv.json();
+            const path = `/v1/deployments/environments/${environmentId}/targets`;
+            const placement = { ...input, environmentId, expectedRevision, requestKey: randomUUID(), machineId: machine.id,
+                installationId: machine.installationId };
+            expect((await post(path, { ...placement, hostedProvider: { t: 'plain', v: provider } })).json())
+                .toMatchObject({ ok: false, error: 'unsupported_action' });
+            const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = hostedLink;
+            expect((await post(path, { ...placement, contentArtifactId, contentHeaderVersion, contentBodyVersion })).json())
+                .toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+            const privateLink = await storeArtifact(account.id, 'deployment-target-link.v1', provider, recipientKey);
+            const encrypted = await post(path, { ...placement, ...privateLink });
+            expect(encrypted.statusCode, encrypted.body).toBe(200);
+        }, 'e2ee');
+    });
+
+});

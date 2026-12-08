@@ -1,85 +1,30 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
+import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { createSessionWithCiphertexts, fetchSessionV2 } from '../../src/testkit/sessions';
-import { repoRootDir } from '../../src/testkit/paths';
+import { connectExternalMcp, parseToolJson, type ExternalMcpClient, type ExternalMcpTransport } from '../../src/testkit/externalMcp';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
+import { resolveCliTestLaunchSpec, shouldUseCliSourceEntrypoint, type CliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-type McpToolCallResult = {
-  content?: Array<{ text?: unknown }>;
-};
-
-type ExternalMcpTransport = {
-  stderr?: {
-    on(event: 'data', listener: (chunk: Buffer) => void): void;
-  };
-  close(): Promise<void>;
-};
-
-type ExternalMcpClient = {
-  connect(transport: ExternalMcpTransport): Promise<void>;
-  close(): Promise<void>;
-  listTools(): Promise<{ tools: Array<{ name: string }> }>;
-  callTool(request: { name: string; arguments?: Record<string, unknown> }): Promise<McpToolCallResult>;
-};
-
-async function connectExternalMcp(params: Readonly<{
-  cliEntrypoint: string;
-  sessionId: string;
-  cliHome: string;
-  serverBaseUrl: string;
-}>): Promise<{
-  client: ExternalMcpClient;
-  transport: ExternalMcpTransport;
-  stderrLines: string[];
-}> {
-  const sdkClientIndexPath = resolve(repoRootDir(), 'apps/cli/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
-  const sdkClientStdioPath = resolve(repoRootDir(), 'apps/cli/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js');
-  const { Client } = await import(pathToFileURL(sdkClientIndexPath).href);
-  const { StdioClientTransport } = await import(pathToFileURL(sdkClientStdioPath).href);
-
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [params.cliEntrypoint, 'mcp', 'serve', '--session', params.sessionId],
-    env: {
-      ...process.env,
-      CI: '1',
-      HAPPIER_HOME_DIR: params.cliHome,
-      HAPPIER_SERVER_URL: params.serverBaseUrl,
-    },
-    stderr: 'pipe',
-  }) as ExternalMcpTransport;
-
-  const stderrLines: string[] = [];
-  transport.stderr?.on('data', (chunk: Buffer) => {
-    stderrLines.push(chunk.toString('utf8'));
-  });
-
-  const client = new Client({ name: 'happier-e2e', version: '0.0.0' }) as ExternalMcpClient;
-  await client.connect(transport);
-  return { client, transport, stderrLines };
-}
-
-function parseToolJson<T = Record<string, unknown>>(call: McpToolCallResult): T {
-  return JSON.parse(String(call.content?.[0]?.text ?? '')) as T;
-}
 
 async function createScenario(): Promise<{
   authToken: string;
   client: ExternalMcpClient;
   cliHome: string;
+  cliLaunch: CliTestLaunchSpec;
   secret: Uint8Array;
+  person: Awaited<ReturnType<typeof connectUiPersonActionClient>>;
   server: StartedServer;
   serverBaseUrl: string;
   sessionId: string;
@@ -97,7 +42,7 @@ async function createScenario(): Promise<{
   await mkdir(cliHome, { recursive: true });
   await mkdir(workspaceDir, { recursive: true });
 
-  const secret = Uint8Array.from(randomBytes(32));
+  const secret = auth.accountSigningSeed;
   await seedCliAuthForTestAccount({ cliHome, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
 
   await upsertEncryptedAccountSettingsV2({
@@ -114,16 +59,17 @@ async function createScenario(): Promise<{
             disabledSurfaces: [],
             disabledPlacements: [],
             approvalRequiredSurfaces: ['mcp'],
+            toolExposureModes: { mcp: 'direct' },
           },
         },
       },
     },
   });
 
-  const metadataCiphertextBase64 = encryptLegacyBase64(
-    { path: workspaceDir, host: 'e2e', name: 'external-mcp-title-approvals', createdAt: Date.now() },
-    secret,
-  );
+  // Creation time belongs to the Session row, not the metadata privacy namespaces.
+  const metadata = { path: workspaceDir, host: 'e2e', name: 'external-mcp-title-approvals' };
+  expect(createSessionOwnerMetadataV1({ metadata })).toMatchObject({ ok: true });
+  const metadataCiphertextBase64 = encryptLegacyBase64(metadata, secret);
   const { sessionId } = await createSessionWithCiphertexts({
     baseUrl: serverBaseUrl,
     token: auth.token,
@@ -132,22 +78,40 @@ async function createScenario(): Promise<{
     agentStateCiphertextBase64: null,
   });
 
-  const cliEntrypoint = await ensureCliDistBuilt(
-    { testDir, env: process.env },
-    { lockPath: resolve(testDir, 'cli-dist-build.lock') },
+  const cliLaunch = await resolveCliTestLaunchSpec(
+    { testDir, env: shouldUseCliSourceEntrypoint(process.env) ? withWorkspaceSourceRuntime(process.env) : process.env },
+    { snapshotDir: resolve(testDir, 'cli-runtime'), lockPath: resolve(testDir, 'cli-dist-build.lock') },
   );
 
   const { client, transport, stderrLines } = await connectExternalMcp({
-    cliEntrypoint,
+    cliLaunch,
     sessionId,
     cliHome,
     serverBaseUrl,
   });
 
+  const person = await connectUiPersonActionClient({ serverUrl: serverBaseUrl, accountSecret: secret });
+  try {
+    const control = await person.executeConfirmed('session.title.set', { sessionId, title: 'Ordinary person title' }, {
+      surface: 'ui', authority: 'present_user', serverId: person.serverId, actionCaller: { kind: 'host' },
+    });
+    if (!control.ok) throw new Error(`Ordinary Session title refused (${control.errorCode}; cause=${JSON.stringify(control.failureCause)})`);
+    expect(control.result).toMatchObject({ ok: true });
+  } catch (error) {
+    await person.close();
+    await transport.close().catch(() => {});
+    await client.close().catch(() => {});
+    await cliLaunch.cleanup?.();
+    await server.stop();
+    throw error;
+  }
+
   return {
+    person,
     authToken: auth.token,
     client,
     cliHome,
+    cliLaunch,
     secret,
     server,
     serverBaseUrl,
@@ -192,14 +156,11 @@ describe('core e2e: external MCP approvals for session.title.set', () => {
       expect(snapAfterRename.metadataVersion).toBe(beforeMetadataVersion);
       expect(snapAfterRename.metadata).toBe(beforeMetadataCiphertext);
 
-      const decideCall = await scenario.client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'approval.request.decide',
-          input: { artifactId: titlePayload.artifactId, decision: 'approve' },
-        },
+      const decideCall = await scenario.person.executeConfirmed('approval.request.decide', { artifactId: titlePayload.artifactId, decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: scenario.person.serverId, actionCaller: { kind: 'host' },
       });
-      const decidePayload = parseToolJson(decideCall);
+      if (!decideCall.ok) throw new Error(`Person approval refused (${decideCall.errorCode}; cause=${JSON.stringify(decideCall.failureCause)})`);
+      const decidePayload = decideCall.result;
       expect(decidePayload).toEqual(expect.objectContaining({
         ok: true,
         status: 'executed',
@@ -216,8 +177,10 @@ describe('core e2e: external MCP approvals for session.title.set', () => {
       const stderrDump = scenario.stderrLines.join('');
       throw Object.assign(new Error(`external mcp stdio server failed (stderr follows)\n\n${stderrDump}`), { cause: error });
     } finally {
+      await scenario.person.close();
       await scenario.transport.close().catch(() => {});
       await scenario.client.close().catch(() => {});
+      await scenario.cliLaunch.cleanup?.();
     }
   }, 240_000);
 
@@ -248,14 +211,11 @@ describe('core e2e: external MCP approvals for session.title.set', () => {
       expect(snapAfterRename.metadataVersion).toBe(beforeMetadataVersion);
       expect(snapAfterRename.metadata).toBe(beforeMetadataCiphertext);
 
-      const decideCall = await scenario.client.callTool({
-        name: 'action_execute',
-        arguments: {
-          actionId: 'approval.request.decide',
-          input: { artifactId: actionPayload.artifactId, decision: 'approve' },
-        },
+      const decideCall = await scenario.person.executeConfirmed('approval.request.decide', { artifactId: actionPayload.artifactId, decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: scenario.person.serverId, actionCaller: { kind: 'host' },
       });
-      const decidePayload = parseToolJson(decideCall);
+      if (!decideCall.ok) throw new Error(`Person approval refused (${decideCall.errorCode}; cause=${JSON.stringify(decideCall.failureCause)})`);
+      const decidePayload = decideCall.result;
       expect(decidePayload).toEqual(expect.objectContaining({
         ok: true,
         status: 'executed',
@@ -272,8 +232,10 @@ describe('core e2e: external MCP approvals for session.title.set', () => {
       const stderrDump = scenario.stderrLines.join('');
       throw Object.assign(new Error(`external mcp stdio server failed (stderr follows)\n\n${stderrDump}`), { cause: error });
     } finally {
+      await scenario.person.close();
       await scenario.transport.close().catch(() => {});
       await scenario.client.close().catch(() => {});
+      await scenario.cliLaunch.cleanup?.();
     }
   }, 240_000);
 });

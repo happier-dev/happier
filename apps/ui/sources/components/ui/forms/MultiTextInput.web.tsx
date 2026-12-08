@@ -1,32 +1,31 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import type { CSSProperties } from 'react';
 import type { LayoutChangeEvent, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { Typography } from '@/constants/Typography';
-import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
 import { useWebFileDropZone } from '@/hooks/ui/useWebFileDropZone.web';
 import { normalizeKeyboardKeyPressEvent, type KeyPressEvent as KeyboardKeyPressEvent } from '@/keyboard/events';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { recordLargeTextInputDiagnostic } from '@/utils/system/userInteractionDiagnostics';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from './multiTextInputTypography';
 import { TEXT_INPUT_LARGE_TEXT_CHANGE_DEBOUNCE_MS, containsLikelyNonWhitespace, isLargeTextInputValueLength } from './largeTextInputPolicy';
 import { createComposerEditorController, type ComposerEditorDocument } from './composerEditor/composerEditorController.web';
 import { ComposerChipView } from './composerEditor/ComposerChipView.web';
 import { ComposerChipHoverCard, type ComposerChipHoverTarget } from './composerEditor/ComposerChipHoverCard.web';
 import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewPopover';
-import { ensureReferenceChipStyles, referenceChipCssVariables } from '@/components/ui/referenceChip/referenceChipStyles';
-import type { ComposerEditorCaretRect, ComposerEditorDecoration, ComposerEditorReference } from './composerEditor/composerEditorTypes';
+import { ensureReferenceChipStyles } from '@/components/ui/referenceChip/referenceChipStyles';
+import { isUnrenderedLayoutBox } from '@/components/ui/presentation/retainedPresentationGeometry';
+import { COMPOSER_EDITOR_CONTENT_STYLE, resolveComposerEditorHostStyle } from './composerEditor/composerEditorHostStyle.web';
+import type { ComposerEditorCaretRect, ComposerEditorDecoration, ComposerEditorHistoryEffect, ComposerEditorReference } from './composerEditor/composerEditorTypes';
+import { attachWebScrollReadingAnchor } from '@/components/ui/scroll/webScrollReadingAnchor';
 
 export type { SupportedKey } from '@/keyboard/events';
 export interface TextInputState { text: string; selection: { start: number; end: number } }
 export type KeyPressEvent = KeyboardKeyPressEvent & Readonly<{ inputState?: TextInputState }>;
 export type OnKeyPressCallback = (event: KeyPressEvent) => boolean;
 export interface MultiTextInputHandle {
-    setTextAndSelection: (text: string, selection: { start: number; end: number }) => void;
+    setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
     flushPendingTextChange: () => string;
@@ -76,6 +75,8 @@ export interface MultiTextInputProps {
     accessibilityLabel?: string;
     accessibilityHint?: string;
     onFilesPasted?: (files: readonly File[]) => void;
+    /** Receives normalized plain text at the real editor selection. Return true after consuming the paste. */
+    onPasteText?: (text: string, range: TextInputState['selection']) => boolean;
     onFilesDropped?: (files: readonly File[]) => void;
     onFileDragActiveChange?: (active: boolean) => void;
     accessibilityRole?: 'combobox';
@@ -186,7 +187,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         onCaretChange: notifyCaret,
         onFocus: () => currentProps.current.onFocus?.(),
         onBlur: () => currentProps.current.onBlur?.(),
-        onOpenLink: (url: string) => { void openExternalUrl(url, { platformOS: 'web' }); },
+        onOpenLink: (url: string) => { void openExternalUrl(url); },
         onKeyDown: (event: KeyboardEvent, document: ComposerEditorDocument) => {
             const latest = currentProps.current;
             const normalized = normalizeKeyboardKeyPressEvent(event);
@@ -204,6 +205,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             if (files.length === 0) return false;
             currentProps.current.onFilesPasted(files); event.preventDefault(); return true;
         },
+        onPasteText: (text: string, range: TextInputState['selection']) => currentProps.current.onPasteText?.(text, range) ?? false,
         renderChip: (host: HTMLElement, reference: ComposerEditorReference, selected: boolean, remove: () => void) => {
             const root = createRoot(host);
             let current: ComposerChipHoverTarget | null = null;
@@ -212,7 +214,8 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             const openCurrent = () => current?.open?.();
             const render = (reference: ComposerEditorReference, selected: boolean) => {
                 const open = reference.onOpen
-                    ?? (currentProps.current.onReferencePress ? () => currentProps.current.onReferencePress?.(reference.ref) : undefined);
+                    ? () => reference.onOpen?.(host)
+                    : currentProps.current.onReferencePress ? () => currentProps.current.onReferencePress?.(reference.ref) : undefined;
                 current = { element: host, reference, ...(open ? { open } : {}), remove: removeFromMessage };
                 // Every document update refreshes every chip; draw again only when what it shows changed.
                 if (shown && shown.selected === selected && sameChipPresentation(shown.reference, reference)) return;
@@ -244,13 +247,25 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         const dom = controller.editor.view.dom;
         const onScroll = () => { currentProps.current.onScrollYChange?.(host.scrollTop); notifyCaret(); };
         host.addEventListener('scroll', onScroll);
-        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+        // A hidden retained pane reports every observed box 0×0; its content height did not change.
+        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+            if (!isUnrenderedLayoutBox(host, host.offsetWidth, host.offsetHeight)) measure();
+        }) : null;
         for (let node: Element | null = host; node && observer; node = node.parentElement) observer.observe(node);
-        Object.assign(dom.style, { whiteSpace: 'pre-wrap', outline: 'none', minHeight: '1lh', overflowWrap: 'anywhere' });
+        Object.assign(dom.style, COMPOSER_EDITOR_CONTENT_STYLE);
+        // A long prompt scrolls in this host. A width change (phone ↔ wide) reflows its lines; the one
+        // reading-anchor owner keeps the words the person is at in place instead of the raw offset.
+        type AnchorInput = Parameters<typeof attachWebScrollReadingAnchor>[0];
+        const detachReadingAnchor = attachWebScrollReadingAnchor({
+            scroller: host as unknown as AnchorInput['scroller'],
+            content: dom,
+            win: window as unknown as AnchorInput['win'],
+        });
         if (currentProps.current.autoFocus) dom.focus();
         measure();
         return () => {
             clearTimer(); pending.current = null; host.removeEventListener('scroll', onScroll);
+            detachReadingAnchor();
             observer?.disconnect(); controller.destroy(); controllerRef.current = null;
         };
     }, []);
@@ -272,7 +287,8 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         const attributes: Record<string, string | undefined> = {
             'data-testid': props.testID, 'data-placeholder': props.placeholder,
             'aria-label': props.accessibilityLabel, 'aria-description': props.accessibilityHint,
-            role: props.accessibilityRole ?? 'textbox', 'aria-multiline': 'true',
+            // aria-multiline belongs to a textbox; a combobox does not allow it (axe aria-allowed-attr).
+            role: props.accessibilityRole ?? 'textbox', 'aria-multiline': props.accessibilityRole === undefined ? 'true' : undefined,
             'aria-expanded': props.accessibilityState?.expanded === undefined ? undefined : String(props.accessibilityState.expanded),
             'aria-haspopup': props['aria-haspopup'], 'aria-autocomplete': props['aria-autocomplete'],
             'aria-controls': props['aria-controls'], 'aria-activedescendant': props['aria-activedescendant'],
@@ -291,11 +307,18 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         measure();
     });
     React.useImperativeHandle(ref, () => ({
-        setTextAndSelection: (text, selection) => { controllerRef.current?.setTextAndSelection(text, selection); flush(); },
+        setTextAndSelection: (text, selection, references, history) => { controllerRef.current?.setTextAndSelection(text, selection, references, history); flush(); },
         setSelection: selection => { if (controllerRef.current?.read().text === currentProps.current.value) controllerRef.current.setSelection(selection); },
         getText: () => controllerRef.current?.read().text ?? currentProps.current.value,
         flushPendingTextChange: flush,
-        focus: () => controllerRef.current?.editor.view.dom.focus(),
+        // The editor's own focus keeps its selection (a restored caret) instead of the browser's
+        // default caret, then brings that caret into view.
+        focus: () => {
+            const view = controllerRef.current?.editor.view;
+            if (!view) return;
+            view.focus();
+            view.dispatch(view.state.tr.scrollIntoView());
+        },
         blur: () => controllerRef.current?.editor.view.dom.blur(),
         measureInWindow: callback => { const rect = hostRef.current?.getBoundingClientRect(); if (rect) callback(rect.left, rect.top, rect.width, rect.height); },
         getReactNodeTag: () => null,
@@ -312,31 +335,15 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             if (files.length > 0) currentProps.current.onFilesDropped?.(files);
         },
     });
-    const scaled = scaleTextStyle(props.textStyle ?? { fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE }, uiFontScale);
     const placeholderInk = useGlassBackedInk()(props.placeholderTextColor ?? theme.colors.input.placeholder);
-    const maxHeight = Number.isFinite(props.maxHeight) && (props.maxHeight ?? 0) > 0 ? props.maxHeight : 120;
-    const style = {
-        width: '100%', position: 'relative', boxSizing: 'border-box', backgroundColor: 'transparent',
-        color: scaled.color ?? theme.colors.input.text, caretColor: theme.colors.input.text,
-        fontFamily: scaled.fontFamily ?? Typography.default().fontFamily,
-        fontSize: scaled.fontSize, fontWeight: scaled.fontWeight, fontStyle: scaled.fontStyle,
-        letterSpacing: scaled.letterSpacing, lineHeight: scaled.lineHeight ? `${scaled.lineHeight}px` : '1.4',
+    const style = resolveComposerEditorHostStyle({
+        theme, uiFontScale, textStyle: props.textStyle, placeholderInk,
         paddingTop: props.paddingTop, paddingBottom: props.paddingBottom, paddingLeft: props.paddingLeft, paddingRight: props.paddingRight,
-        maxHeight, overflowY: 'auto', overscrollBehavior: 'contain', scrollbarWidth: 'none',
-        '--happier-placeholder-color': placeholderInk,
-        '--happier-composer-monospace': Typography.mono().fontFamily,
-        '--happier-composer-muted': theme.colors.text.secondary,
-        '--happier-composer-warning': theme.colors.state.warning.foreground,
-        '--happier-composer-success': theme.colors.state.success.foreground,
-        '--happier-composer-accent': theme.colors.accent.blue,
-        ...referenceChipCssVariables({
-            secondary: theme.colors.text.secondary, tertiary: theme.colors.text.tertiary,
-            accent: theme.colors.accent.blue, focus: theme.colors.border.focus,
-        }),
-    } as CSSProperties;
+        maxHeight: props.maxHeight,
+    });
     const hoveredChip = chipHover.mode !== 'closed' ? chipHover.target : null;
     return <>
-        <div ref={hostRef} data-composer-editor="" style={style} />
+        <div ref={hostRef} data-composer-editor="" data-testid={props.testID ? `${props.testID}-viewport` : undefined} style={style} />
         {hoveredChip ? <ComposerChipHoverCard target={hoveredChip} panelHoverProps={chipHover.panelHoverProps} onRequestClose={chipHover.close} /> : null}
     </>;
 });

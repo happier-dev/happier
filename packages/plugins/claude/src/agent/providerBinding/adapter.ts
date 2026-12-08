@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type {
   AgentProviderBindingAdapter,
   AgentProviderBindingMaterializeInput,
@@ -5,6 +6,9 @@ import type {
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash } from 'node:crypto';
+import { normalizeProviderCredentialHeaderName } from '@happier-dev/plugin-sdk/providers';
+import { CLAUDE_PROVIDER_MODEL_ROLES } from './modelRoles.js';
+import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from '../auth/services/runtime/env.js';
 
 type ProviderBindingMaterialization = Awaited<ReturnType<AgentProviderBindingAdapter['materialize']>>;
 type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'spawnEnv' }>['env'];
@@ -12,18 +16,10 @@ type ProviderCredentialTransport = NonNullable<
   AgentProviderBindingMaterializeInput['binding']['runtimeCredentialTransport']
 >;
 
-export const CLAUDE_PROVIDER_BINDING_ADAPTER_VERSION_V1 = 3;
+export const CLAUDE_PROVIDER_BINDING_ADAPTER_VERSION_V1 = 4;
 
 export const CLAUDE_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
-  'ANTHROPIC_BASE_URL',
-  'ANTHROPIC_CUSTOM_HEADERS',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_OAUTH_TOKEN',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
-  'CLAUDE_CODE_OAUTH_SCOPES',
-  'CLAUDE_CODE_SETUP_TOKEN',
+  ...CLAUDE_AUTH_ISOLATION_ENV_KEYS,
   'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
 ] as const);
 
@@ -49,7 +45,7 @@ export function isClaudeProviderOwnedEnvName(name: string): boolean {
 
 function resolveHelperModelPins(
   modelId: string,
-  models: NonNullable<AgentProviderBindingMaterializeInput['binding']['claudeHelperModels']>,
+  models: NonNullable<AgentProviderBindingMaterializeInput['binding']['roleModels']>,
 ) {
   return {
     fast: models.fast ?? modelId,
@@ -60,7 +56,7 @@ function resolveHelperModelPins(
 
 function helperModelBindingKey(
   modelId: string,
-  models: NonNullable<AgentProviderBindingMaterializeInput['binding']['claudeHelperModels']>,
+  models: NonNullable<AgentProviderBindingMaterializeInput['binding']['roleModels']>,
 ): string {
   // The existing binding key participates in host live/restart policy. Pin changes
   // need a new Claude process; model-only changes with identical pins remain live.
@@ -68,14 +64,14 @@ function helperModelBindingKey(
 }
 
 function prepareClaudeProviderBindingV1(input?: AgentProviderBindingPrepareInput): AgentProviderBindingPrepared {
-  if (input?.claudeHelperModels !== undefined && !input.model) {
+  if (input?.roleModels !== undefined && !input.model) {
     throw new Error('Claude helper model preparation requires the selected model');
   }
   return {
     v: 1,
     materialization: 'spawnEnv',
-    ...(input?.claudeHelperModels !== undefined && input.model ? {
-      adapterBindingKey: helperModelBindingKey(input.model.id, input.claudeHelperModels),
+    ...(input?.roleModels !== undefined && input.model ? {
+      adapterBindingKey: helperModelBindingKey(input.model.id, input.roleModels),
     } : {}),
   };
 }
@@ -88,14 +84,20 @@ function transportsEqual(
 }
 
 function resolveCredential(input: AgentProviderBindingMaterializeInput): Readonly<{
-  envKey: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN' | null;
-  value: string | null;
+  apiKey: string | null;
+  authToken: string | null;
+  headers: Readonly<Record<string, string>>;
+  redactionValues: readonly string[];
 }> {
+  const headers = { ...input.binding.endpoint.publicHeaders };
+  let apiKey: string | null = null;
+  let authToken: string | null = null;
+  const redactionValues: string[] = [];
   if (input.credential.kind === 'none') {
     if (input.binding.runtimeCredentialTransport !== null) {
       throw new Error('Claude provider binding credential does not match its selected transport');
     }
-    return { envKey: null, value: null };
+    return { apiKey, authToken, headers, redactionValues };
   }
 
   const { transport, value } = input.credential;
@@ -107,22 +109,45 @@ function resolveCredential(input: AgentProviderBindingMaterializeInput): Readonl
     || transport.destination.kind !== 'httpHeader') {
     throw new Error('Claude provider binding does not support this credential transport');
   }
-  const header = transport.destination.name.toLowerCase();
-  if (header === 'authorization' && transport.destination.format === 'bearer') {
-    return { envKey: 'ANTHROPIC_AUTH_TOKEN', value };
+  const supplied = input.credential.additionalCredentials ?? [];
+  const declared = transport.additionalCredentials ?? [];
+  if (supplied.length !== declared.length || new Set(supplied.map(row => row.slotId)).size !== supplied.length) {
+    throw new Error('Claude provider binding companion credentials do not match the selected transport');
   }
-  if (header === 'x-api-key' && transport.destination.format === 'raw') {
-    return { envKey: 'ANTHROPIC_API_KEY', value };
+  const materials = [{ destination: transport.destination, value }, ...declared.map(row => {
+    const material = supplied.find(candidate => candidate.slotId === row.slotId);
+    if (!material) throw new Error('Claude provider binding companion credential is missing');
+    return { destination: row.destination, value: material.value };
+  })];
+  const names = new Set(Object.keys(headers).map(name => name.toLowerCase()));
+  for (const material of materials) {
+    const { destination, value: secret } = material;
+    if (destination.kind !== 'httpHeader' || (destination.format !== 'raw' && destination.format !== 'bearer')) {
+      throw new Error('Claude provider binding does not support this credential transport');
+    }
+    const header = normalizeProviderCredentialHeaderName(destination.name);
+    if (!secret || /[\u0000-\u001f\u007f]/u.test(secret) || names.has(header)) {
+      throw new Error('Claude provider binding credential header is invalid or collides with another header');
+    }
+    names.add(header);
+    const rendered = destination.format === 'bearer' ? `Bearer ${secret}` : secret;
+    redactionValues.push(secret, rendered);
+    if (header === 'authorization' && destination.format === 'bearer') authToken = secret;
+    else if (header === 'x-api-key' && destination.format === 'raw') apiKey = secret;
+    else headers[header] = rendered;
   }
-  throw new Error('Claude provider binding does not support this credential transport');
+  if (!apiKey && !authToken) {
+    throw new Error('Claude provider binding requires native startup authentication');
+  }
+  return { apiKey, authToken, headers, redactionValues };
 }
 
-function buildOwnedEnvironment(input: Readonly<{
+export function buildClaudeNativeUpstreamEnvironment(input: Readonly<{
   baseUrl: string;
   customHeaders: string | null;
-  credentialKey: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN' | null;
-  credentialValue: string | null;
-  helperModels: AgentProviderBindingMaterializeInput['binding']['claudeHelperModels'];
+  apiKey: string | null;
+  authToken: string | null;
+  helperModels: AgentProviderBindingMaterializeInput['binding']['roleModels'];
   sessionModelId: string;
 }>): ProviderBindingEnvOverlay {
   const pins = input.helperModels === undefined
@@ -135,8 +160,10 @@ function buildOwnedEnvironment(input: Readonly<{
       ? input.baseUrl
       : name === 'ANTHROPIC_CUSTOM_HEADERS'
         ? input.customHeaders
-      : name === input.credentialKey
-        ? input.credentialValue
+      : name === 'ANTHROPIC_API_KEY'
+        ? input.apiKey
+      : name === 'ANTHROPIC_AUTH_TOKEN'
+        ? input.authToken
         : name === 'ANTHROPIC_DEFAULT_HAIKU_MODEL' && pins !== null
           ? pins.fast
         : name === 'ANTHROPIC_DEFAULT_SONNET_MODEL' && pins !== null
@@ -160,12 +187,12 @@ function renderCustomHeaders(headers: Readonly<Record<string, string>>): string 
 async function materializeClaudeProviderBindingV1(
   input: AgentProviderBindingMaterializeInput,
 ): Promise<ProviderBindingMaterialization> {
-  const expectedKey = input.binding.claudeHelperModels === undefined
+  const expectedKey = input.binding.roleModels === undefined
     ? undefined
-    : helperModelBindingKey(input.binding.selection.model.id, input.binding.claudeHelperModels);
+    : helperModelBindingKey(input.binding.selection.model.id, input.binding.roleModels);
   if (input.prepared.materialization !== 'spawnEnv'
     || input.prepared.adapterBindingKey !== expectedKey) {
-    throw new Error('Claude provider binding preparation is invalid');
+    throw new PluginError({ code: 'claude_provider_binding_preparation_invalid', message: 'Claude provider binding preparation is invalid' });
   }
   if (input.binding.endpoint.protocol !== 'anthropic') {
     throw new Error('Claude provider binding supports only the Anthropic protocol');
@@ -174,21 +201,22 @@ async function materializeClaudeProviderBindingV1(
   return {
     v: 1,
     kind: 'spawnEnv',
-    env: buildOwnedEnvironment({
+    env: buildClaudeNativeUpstreamEnvironment({
       baseUrl: input.binding.endpoint.normalizedUrl,
-      customHeaders: renderCustomHeaders(input.binding.endpoint.publicHeaders),
-      credentialKey: credential.envKey,
-      credentialValue: credential.value,
-      helperModels: input.binding.claudeHelperModels,
+      customHeaders: renderCustomHeaders(credential.headers),
+      apiKey: credential.apiKey,
+      authToken: credential.authToken,
+      helperModels: input.binding.roleModels,
       sessionModelId: input.binding.selection.model.id,
     }),
+    ...(credential.redactionValues.length ? { additionalRedactionValues: credential.redactionValues } : {}),
   };
 }
 
 export const CLAUDE_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
   v: 1,
   adapterVersion: CLAUDE_PROVIDER_BINDING_ADAPTER_VERSION_V1,
-  supportsClaudeHelperModels: true,
+  modelRoles: CLAUDE_PROVIDER_MODEL_ROLES,
   prepare: prepareClaudeProviderBindingV1,
   materialize: materializeClaudeProviderBindingV1,
 } satisfies AgentProviderBindingAdapter);

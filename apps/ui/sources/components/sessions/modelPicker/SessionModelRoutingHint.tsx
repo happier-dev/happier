@@ -2,54 +2,63 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
-import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
+import { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { UsagePooledValueDetails } from '@/components/settings/usage/widgets/plans/UsagePooledValueDetails';
 import { readUsageWidgetSelection } from '@/components/settings/usage/usageWidgetSelectionRead';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
-import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import {
+  type ConnectedServiceQuotaAccountPresentation,
+  type ConnectedServiceQuotaSummary,
+  useConnectedServiceQuotaSummaries,
+} from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 import { t } from '@/text';
 import {
   buildSessionModelRoutingHint,
-  sessionModelRoutingHintPoolKey,
+  collectSessionModelRoutingHintPools,
+  observeSessionModelRoutingHintSelections,
+  type SessionModelRoutingHint as RoutingHint,
+  type SessionModelRoutingHintSelection,
   type SessionModelRoutingHintCandidate,
   type SessionModelRoutingHintPool,
   type SessionModelRoutingHintTarget,
 } from './sessionModelRoutingHintModel';
 
-type SelectionState =
-  | ConnectedServicePoolSelectionGetResponseV1
-  | 'loading'
-  | 'failed';
+const EMPTY_SELECTIONS: ReadonlyMap<string, SessionModelRoutingHintSelection> = new Map();
 
 /**
- * The picker's disableable routing hint (lab `d2route` R1, without its cross-Agent "most room"
- * ranking): for the selected Agent's own pools, the account the daemon selector uses and its order.
+ * Shows the account selected by the daemon and the preference order for the selected Agent's pools.
  * Mounted only while the picker is open; off means no read at all.
  */
 export function SessionModelRoutingHint(
   props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
     machineId: string | null;
+    serverId?: string;
+    accountScope?: ServerAccountScope | null;
     testID?: string;
   }>,
 ) {
   const enabled = useSetting('usageRoutingHintsEnabled');
+  const activeScope = useActiveServerAccountScope(props.serverId, enabled !== false && props.serverId !== undefined);
   const { setSetting } = useSettingActionFeedback();
-  if (enabled === false) return null;
-  return <RoutingHintBody {...props} onHide={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.routingHints, false); }} />;
+  if (enabled === false || (props.serverId !== undefined && !activeScope)
+    || (props.accountScope && !areServerAccountScopesEqual(props.accountScope, activeScope))) return null;
+  return <RoutingHintSelection {...props} onHide={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.routingHints, false); }} />;
 }
 
-function RoutingHintBody(
+function RoutingHintSelection(
   props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
     machineId: string | null;
@@ -57,98 +66,103 @@ function RoutingHintBody(
     onHide: () => void;
   }>,
 ) {
-  const { catalog, legacySettings } = useConnectedAccountPurposeDefaults();
+  const { catalog } = useConnectedAccountPurposeDefaults();
   const { entry } = props;
   const targets = React.useMemo(
     (): readonly SessionModelRoutingHintTarget[] =>
       entry.identity && catalog.value
         ? resolveAgentConnectedAccountPurposeDefaults({
-            settings: legacySettings,
             purposeBindings: catalog.value,
-            agentId: entry.agentId,
             consumer: entry.identity,
             declarations: entry.connectedAccounts,
           }).flatMap((value) => (value.target ? [value.target] : []))
         : [],
     [
       catalog.value,
-      entry.agentId,
       entry.connectedAccounts,
       entry.identity,
-      legacySettings,
     ],
   );
-  const pools = React.useMemo(
-    () =>
-      targets.flatMap((target) => (target.kind === 'group' ? [target] : [])),
-    [targets],
-  );
-  const poolsKey = pools.map(sessionModelRoutingHintPoolKey).join('\u0000');
-  const [selections, setSelections] = React.useState<
-    ReadonlyMap<string, SelectionState>
-  >(new Map());
+  const pools = React.useMemo(() => collectSessionModelRoutingHintPools(targets), [targets]);
+  const poolsKey = React.useMemo(() => JSON.stringify([...pools.keys()].sort()), [pools]);
+  const lifetime = useActiveServerAccountScopeLifetime(pools.size > 0);
+  const machineId = props.machineId;
+  const readScope = React.useMemo(() => ({ lifetime, machineId, poolsKey }), [lifetime, machineId, poolsKey]);
+  const [loaded, setLoaded] = React.useState<Readonly<{
+    scope: typeof readScope;
+    selections: ReadonlyMap<string, SessionModelRoutingHintSelection>;
+  }>>();
   React.useEffect(() => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!props.machineId || !lifetime || pools.length === 0) {
-      setSelections(
-        new Map(
-          pools.map((pool) => [
-            sessionModelRoutingHintPoolKey(pool),
-            'failed' as const,
-          ]),
-        ),
-      );
+    if (pools.size === 0) return;
+    const { lifetime, machineId } = readScope;
+    if (!machineId || !lifetime) {
+      setLoaded({
+        scope: readScope,
+        selections: new Map([...pools.keys()].map((key) => [key, 'failed' as const])),
+      });
       return;
     }
     const abort = new AbortController();
-    setSelections(new Map());
-    for (const pool of pools) {
-      void readUsageWidgetSelection({
-        lifetime,
-        signal: abort.signal,
-        request: {
-          machineId: props.machineId,
-          group: { service: pool.service, groupId: pool.groupId },
-        },
-      }).then((result) => {
-        if (!abort.signal.aborted)
-          setSelections((current) =>
-            new Map(current).set(
-              sessionModelRoutingHintPoolKey(pool),
-              result.ok ? result.result : 'failed',
-            ),
-          );
-      });
-    }
+    const reads = Array.from(pools, ([key, group]) => [key, readUsageWidgetSelection({
+      lifetime,
+      signal: abort.signal,
+      request: {
+        machineId,
+        group: { service: group.service, groupId: group.groupId },
+      },
+    })] as const);
+    observeSessionModelRoutingHintSelections(
+      reads,
+      () => !abort.signal.aborted && lifetime.isCurrent(),
+      (selections) => setLoaded({ scope: readScope, selections }),
+    );
     return () => abort.abort();
     // Pool identities, not the array instance, decide what to read.
-  }, [poolsKey, props.machineId]);
+  }, [readScope]);
   const hint = buildSessionModelRoutingHint({
     enabled: true,
     targets,
-    selections,
+    selections: loaded?.scope === readScope && lifetime?.isCurrent() !== false ? loaded.selections : EMPTY_SELECTIONS,
   });
-  // Names only from what this launch already read: opening the picker never starts a quota read.
-  const summaries = useConnectedServiceQuotaSummaries({
-    fetchPolicy: 'cache_only',
-  });
+  if (!hint) return null;
+  return <RoutingHintWithQuotaLabels hint={hint} testID={props.testID} onHide={props.onHide} />;
+}
+
+type RoutingHintPresentationProps = Readonly<{
+  hint: RoutingHint;
+  testID?: string;
+  onHide: () => void;
+}>;
+
+function RoutingHintWithQuotaLabels(props: RoutingHintPresentationProps) {
+  // Pool plan labels come from the account-scoped quota snapshots already in the cache.
+  const { accountIdentities, summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
+  return <RoutingHintBody {...props} accountIdentities={accountIdentities} summaries={summaries} />;
+}
+
+function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
+  accountIdentities: readonly ConnectedServiceQuotaAccountPresentation[];
+  summaries: readonly ConnectedServiceQuotaSummary[];
+}>) {
+  const { hint, accountIdentities, summaries } = props;
   const { present } = useConnectedAccountIdentityPrivacy();
   const names = React.useMemo(
     () =>
       presentConnectedAccountNames(
-        summaries.summaries.map((summary) => ({
+        accountIdentities.map((summary) => ({
           key: `${summary.service.pluginId}/${summary.service.localId}:${summary.profileId}`,
           serviceTitle: summary.serviceLabel,
-          displayName: summary.accountLabel ?? summary.profileLabel ?? null,
+          userLabel: summary.profileLabel,
+          providerDisplayName: summary.accountLabel,
           email: summary.accountEmail ?? null,
           accountId: summary.profileId,
           presentIdentity: present,
         })),
       ),
-    [present, summaries.summaries],
+    [present, accountIdentities],
   );
   const serviceLabelOf = (pool: SessionModelRoutingHintPool) =>
-    summaries.summaries.find(
+    accountIdentities.find(
       (summary) =>
         summary.service.pluginId === pool.group.service.pluginId &&
         summary.service.localId === pool.group.service.localId,
@@ -158,20 +172,20 @@ function RoutingHintBody(
     candidate: SessionModelRoutingHintCandidate,
   ) => {
     const key = `${pool.group.service.pluginId}/${pool.group.service.localId}:${candidate.accountId}`;
-    const summary = summaries.summaries.find(
+    const summary = summaries.find(
       (entry) =>
         `${entry.service.pluginId}/${entry.service.localId}:${entry.profileId}` ===
         key,
     );
+    const name = names.get(key);
     return (
       summary?.planLabel ??
-      names.get(key)?.primaryLabel ??
+      (name ? [name.primaryLabel, name.identityLabel].filter(Boolean).join(' · ') : undefined) ??
       t('connectedServicesCollection.accountLabel', {
         service: serviceLabelOf(pool),
       })
     );
   };
-  if (!hint) return null;
   return (
     <View
       testID={props.testID ?? 'session-model-routing-hint'}
@@ -228,11 +242,15 @@ function RoutingHintBody(
             <Text style={styles.quiet}>
               {pool.state === 'loading'
                 ? t('usage.board.plans.hintLoading')
-                : t('usage.board.plans.hintUnavailable')}
+                : pool.state === 'failed'
+                  ? t('usage.board.plans.hintReadFailed')
+                  : t('usage.board.plans.hintUnavailable')}
             </Text>
           )}
         </View>
       ))}
+      <UsagePooledValueDetails value={USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE}
+        testID={`${props.testID ?? 'session-model-routing-hint'}.pooledValueDetails`} />
       <View style={styles.footer}>
         <Text style={styles.footerText} numberOfLines={1}>
           {t('usage.board.plans.hintFooter')}
@@ -251,12 +269,11 @@ function RoutingHintBody(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // A section of the picker's paper on the menu's text edge, not a tile inside the popover (owner 11-16: no grey tiles).
   section: {
     gap: theme.space.s8,
-    paddingHorizontal: theme.space.s12,
+    paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
     paddingVertical: theme.space.s10,
-    borderRadius: 12,
-    backgroundColor: theme.colors.surface.inset,
   },
   title: {
     ...Typography.variant('meta', 'semiBold'),

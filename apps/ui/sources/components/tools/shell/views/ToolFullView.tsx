@@ -12,16 +12,17 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ToolCallDetailsSections } from './ToolCallDetailsSections';
+import { CopyToolApprovalScope } from '../approvals/CopyToolApproval';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { normalizeToolCallForRendering } from "@happier-dev/session-core/tools";
-import { PermissionFooter } from '../permissions/PermissionFooter';
+import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
-import { resolvePermissionPromptSurface, shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
@@ -29,6 +30,8 @@ import {
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { toolDetailsTranscriptSource } from '@/components/sessions/transcript/source/toolDetailsTranscriptSource';
+import { useDetachedToolOutput } from './useDetachedToolOutput';
+import { TranscriptNicknameSidechainScope } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { createAppSidechainHistoryLoader } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
 import {
@@ -39,6 +42,8 @@ import { isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import { resolveToolPermissionTerminalErrorMessage } from '../permissions/resolveToolPermissionTerminalErrorMessage';
+import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -82,6 +87,7 @@ export function ToolFullView(props: ToolFullViewProps) {
 function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, header, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
+    const detachedOutput = useDetachedToolOutput(source, tool);
     // This view opens one historical row on its own screen, so the row's own
     // Agent — published by the opener — outranks the Session's current one.
     const historicalAgentId = useHistoricalTranscriptAgentId();
@@ -89,11 +95,16 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // baked-in `layout.maxWidth` would freeze the user's content-width preference.
     const contentMaxWidthStyle = useLayoutMaxWidthStyle();
     const toolForRendering = React.useMemo<ToolCall>(() => {
+        const currentTool = detachedOutput?.status === 'available' ? { ...tool, result: detachedOutput.result }
+            : detachedOutput?.status === 'expired' ? { ...tool, toolOutputAvailability: detachedOutput, result: undefined }
+            : tool;
         return resolveInactiveSessionToolCallFailure({
-            tool: normalizeToolCallForRendering(tool),
+            tool: normalizeToolCallForRendering(currentTool),
             permissionDisabledReason: interaction?.permissionDisabledReason,
         });
-    }, [interaction?.permissionDisabledReason, tool]);
+    }, [detachedOutput, interaction?.permissionDisabledReason, tool]);
+
+    const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
 
     const permissionTerminalErrorMessage = React.useMemo(() => {
         return resolveToolPermissionTerminalErrorMessage({
@@ -106,7 +117,9 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 
     const permissionTerminalError = permissionTerminalErrorMessage ? (
         <TextSelectabilityScope selectable>
-            <ToolError message={permissionTerminalErrorMessage} />
+            {formatToolPermissionDecisionLabel(toolForRendering.permission)
+                ? <ToolOutcomeStatus testID="tool-details-permission-decision" label={permissionTerminalErrorMessage} glyph="minus-circle" tone="quiet" />
+                : <ToolError message={permissionTerminalErrorMessage} />}
         </TextSelectabilityScope>
     ) : null;
 
@@ -189,22 +202,12 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
 
-    const permissionFooter =
-        isWaitingForPermission &&
-        toolForRendering.permission &&
-        normalizedSessionId &&
-        showPermissionPromptsInTranscript &&
-        shouldShowGenericPermissionPromptForRequest({ toolName: toolForRendering.name, requestKind: toolForRendering.permission.kind }) ? (
-            <PermissionFooter
-                permission={toolForRendering.permission}
-                sessionId={normalizedSessionId}
-                toolName={normalizedToolName}
-                toolInput={toolForRendering.input}
-                metadata={metadata || null}
-                canApprovePermissions={interaction.canApprovePermissions}
-                disabledReason={interaction?.permissionDisabledReason}
-            />
-        ) : null;
+    const permissionFooter = renderToolPermissionFooter({
+        tool: toolForRendering, toolName: normalizedToolName, sessionId: normalizedSessionId,
+        serverId: serverId ?? undefined, metadata: metadata || null,
+        canApprovePermissions: interaction.canApprovePermissions, disabledReason: interaction.permissionDisabledReason,
+        showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+    });
 
     // The raw record (with its transport envelope) stays one deliberate press away, as its own quiet section.
     const debugSection = (
@@ -227,7 +230,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             state: toolForRendering.state,
                             description: toolForRendering.description,
                             input: toolForRendering.input,
-                            result: toolForRendering.result,
+                            result: outputExpired ? undefined : toolForRendering.result,
                             createdAt: toolForRendering.createdAt,
                             startedAt: toolForRendering.startedAt,
                             completedAt: toolForRendering.completedAt,
@@ -274,6 +277,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             <View style={[styles.container, { paddingHorizontal: screenWidth > 700 ? 16 : 0 }]}>
                 <View style={[styles.contentWrapper, contentMaxWidthStyle, { flex: 1, minHeight: 0 }]}>
                     <View style={styles.transcriptSection}>
+                        <TranscriptNicknameSidechainScope sidechainId={transcriptDatasetIdentity}>
                         <ChainTranscriptList
                             key={sidechainDatasetKey}
                             sessionId={normalizedSessionId}
@@ -301,6 +305,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             }
                             messageWrapperTestIdPrefix="tool-fullview-transcript-message"
                         />
+                        </TranscriptNicknameSidechainScope>
                     </View>
                 </View>
             </View>
@@ -308,10 +313,10 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     }
 
     const structuredPage = usesStructuredToolDetailsPage(normalizedToolName);
-    return (
+    const page = (
         <ItemList testID="tool-details-page">
             {header}
-            {structuredPage || !SpecializedFullView ? (
+            {outputExpired || structuredPage || !SpecializedFullView ? (
                 <TextSelectabilityScope selectable>
                     <ToolCallDetailsSections tool={toolForRendering} serverId={serverId} sessionId={sessionId} declinedApproval={declinedApproval} />
                 </TextSelectabilityScope>
@@ -324,11 +329,18 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             messages={messages}
                             sessionId={sessionId}
                             detailLevel="full"
+                            jumpChildId={normalizedJumpChildId}
                             interaction={interaction}
                         />
                     </TextSelectabilityScope>
                 </PageContentColumn>
             )}
+            {!outputExpired && (detachedOutput?.status === 'loading' || detachedOutput?.status === 'unavailable' || detachedOutput?.status === 'corrupt') ? (
+                <ItemGroup title={t('tools.fullView.output')} testID="tool-details-detached-output-status">
+                    <Item title={t(detachedOutput.status === 'loading' ? 'common.loading'
+                        : detachedOutput.status === 'corrupt' ? 'common.error' : 'common.unavailable')} mode="info" showChevron={false} />
+                </ItemGroup>
+            ) : null}
             {permissionTerminalError || permissionFooter ? (
                 <PageContentColumn style={styles.pageBody}>
                     {permissionTerminalError}
@@ -338,6 +350,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             {debugSection}
         </ItemList>
     );
+    return <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>;
 }
 
 const styles = StyleSheet.create((theme) => ({

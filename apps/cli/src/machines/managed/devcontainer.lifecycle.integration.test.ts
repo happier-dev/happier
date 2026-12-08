@@ -1,6 +1,14 @@
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
+import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
+import { deliverManagedNativeFile } from './nativeFileDelivery';
+import type { ManagedNativeBootstrapIO } from './enrollment';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,14 +18,16 @@ import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { defineMachineProvisionerSchemas, MachineProvisionerBootstrapCarrierV1Schema,
   MachineProvisionerCheckResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema,
-  MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema,
-  MachineProvisionerOptionsResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+  MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { fetchGitHubReleaseByTag } from '@happier-dev/release-runtime/github';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { ManagedAdmissionInputV1Schema, ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionInputV1Schema, ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { signMachineInstallationProof, verifyMachineInstallationProof, MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ApiClient } from '@/api/api';
@@ -31,8 +41,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { buildTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/buildTargetActionRegistry';
 import { createTargetActionHostBindingResolver, createTargetActionHostPolicyResolver } from '@/plugins/runtime/hostAccess/resolve';
 import { deriveContributionRegistrationRightsForManifest } from '@/plugins/runtime/api/registrationRightsHost';
-import { addExecServiceBinding, createLoggerAvailablePluginInvocationServiceBinding,
-  createPluginInvocationServicesFactory, createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
+import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory, createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
@@ -67,7 +76,7 @@ function resource(name: string) {
 /** An external author's native resource simulator. Host admission, catalog,
  * activation, dispatch, correlation and ordinary Machine registration stay real. */
 async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => void | Promise<void>) => void,
-  firstPartyNativeRun?: ExecService['run']) {
+  firstPartyNativeRun?: ExecService['run'], nativeIO?: ManagedNativeBootstrapIO) {
   const effects: string[] = [];
   const pluginId = firstPartyNativeRun ? DEVCONTAINER_PLUGIN.manifest.id : 'examples.child-lifecycle';
   const contributionRef = { pluginId, localId: firstPartyNativeRun ? 'devcontainer' : 'child' };
@@ -97,10 +106,20 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
         run: async () => MachineProvisionerPowerResultV1Schema.parse({ kind: 'confirmed' }) },
       exec: { title: 'Native exec', surfaces: ['plugin'], dangerLevel: 'safe', execution: { target: 'daemon' },
         inputSchema: schemas.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
-        run: async () => { throw new Error('Default fixture must stop before native installation'); } },
+        run: async input => {
+          if (!nativeIO) throw new Error('Default fixture must stop before native installation');
+          const result = await promisify(execFile)(input.argv[0]!, input.argv.slice(1));
+          return { termination: { requestedBy: { kind: 'none' as const }, observed: { kind: 'exit' as const, exitCode: 0 } },
+            stdoutBase64: Buffer.from(result.stdout).toString('base64'),
+            stderrBase64: Buffer.from(result.stderr).toString('base64'), stdoutTruncated: false, stderrTruncated: false };
+        } },
       'put-file': { title: 'Native file', surfaces: ['plugin'], dangerLevel: 'safe', execution: { target: 'daemon' },
         inputSchema: schemas.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
-        run: async () => { throw new Error('Default fixture must stop before payload delivery'); } },
+        run: async input => {
+          if (!nativeIO) throw new Error('Default fixture must stop before payload delivery');
+          await nativeIO.putFile({ path: input.guestPath, bytes: Buffer.from(input.bytesBase64, 'base64') });
+          return { kind: 'confirmed' as const };
+        } },
     },
   });
   const manifest = normalizePluginManifestV2(author.manifest);
@@ -142,7 +161,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
         resolvePath: async () => { throw new Error('Unexpected native path resolution outside the run boundary'); },
       },
     }) : createUnavailablePluginServicesFactory();
-  const invocations = buildTargetActionInvocationRegistry({ contributes,
+  const invocations = buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined, contributes,
     targetRegistrations: activated.registrations.map(registration => ({ pluginId, occurrenceId, registration })),
     targetActivationFacts: [{ pluginId, pluginVersion: manifest.version, source: 'localPath', occurrenceId,
       host: 'daemon', platform: 'linux', occurredAtMs: 1, status: activated.status,
@@ -153,8 +172,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
       resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
     resolveHostPolicy: createTargetActionHostPolicyResolver(),
     resolveHostBinding: createTargetActionHostBindingResolver(firstPartyNativeRun ? {
-      createServiceBinding: (occurrence, id, requests) => addExecServiceBinding(
-        createLoggerAvailablePluginInvocationServiceBinding(occurrence, id), requests ?? [], true),
+      createServiceBinding: (occurrence, id) => createPluginInvocationServiceBinding(occurrence, id),
     } : undefined),
     createServices(seed, binding) {
       const services = invocationServices(seed, binding);
@@ -179,7 +197,8 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
   let row = ManagedMachineV1Schema.parse({ id: 'retained-child', homeId, custodianAccountId: 'owner', controller,
     launch: { provider: contributionRef, schemaVersion: 1, name: 'Child', choices: { name: 'native-original' } },
     allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
-    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    enrollmentIdentity: { kind: 'existingUser', role: 'adopted' } });
   const requests: string[] = [];
   const approvals: unknown[] = [];
   let stopBeforeEnrollment: AbortController | undefined;
@@ -203,13 +222,14 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
       row = ManagedMachineV1Schema.parse({ ...row, enrolledMachineId: registration.id });
       return { status: 200, data: { machine: { id: registration.id, metadata: registration.metadata, metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0, storageMode: 'plain', dataEncryptionKey: null,
-        devcontainerChild: deriveManagedDevcontainerChildProjectionV1({ managedMachineId: row.id, controllerMachineId: row.controller.machineId,
+        devcontainerChild: deriveManagedDevcontainerChildProjectionV1({ managedMachineId: row.id, controllerMachineId: controller.machineId,
           enrolledMachineId: row.enrolledMachineId, resource: row.resource }) ?? null } } };
     }
     if (path.endsWith('/admit')) {
       const admission = ManagedAdmissionInputV1Schema.parse(body);
       if (admission.input.selection.kind !== 'one-off') throw new Error('This boundary accepts only the reviewed one-off selection');
-      row = ManagedMachineV1Schema.parse({ ...row, launch: admission.input.selection.launch });
+      row = ManagedMachineV1Schema.parse({ ...row, launch: admission.input.selection.launch,
+        reviewedFacts: admission.input.reviewedFacts, enrollmentIdentity: admission.input.enrollmentIdentity });
       return { status: 200, data: { machine: row, replayed: false } };
     }
     if (path.endsWith('/context')) return { status: 200, data: { machine: row, requestId: 'approved-create' } };
@@ -241,7 +261,7 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
     operationOwnerUpdate: { update() {} } } };
   const client = createManagedMachineControllerClient(input, options, 'machines.managed.acquire');
   const native = createManagedNativeInvocation({ input, options, client, machine: row, action: 'machines.managed.acquire' }, () => row);
-  const correlation = () => ManagedEnrollmentCorrelationV1Schema.parse({ ...client.correlation(row), resource: row.resource });
+  const correlation = () => ManagedEnrollmentFullCorrelationV1Schema.parse({ ...client.correlation(row), resource: row.resource });
   async function register(machineId: string, admitted = correlation()) {
     const keys = tweetnacl.sign.keyPair();
     const installationId = `${machineId}-installation`;
@@ -257,6 +277,50 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('public-author Devcontainer lifecycle composition', () => {
+  it('delivers a real-size CLI archive through admitted native Actions', async ({ onTestFinished }) => {
+    await withTempDir('happier-large-native-archive-', async root => {
+      const env = createEnvKeyScope(['HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT']);
+      onTestFinished(() => env.restore());
+      const f = await lifecycleFixture(root, onTestFinished, undefined, {
+        exec: async () => { throw new Error('Execution uses the native process boundary'); },
+        putFile: async ({ path, bytes }) => { await writeFile(path, bytes); },
+      });
+      const before = f.readRow();
+      await f.client.submit(before);
+      const acquired = AcquireResultV1Schema.parse(await f.native.invoke('acquire', { managedId: before.id, launch: before.launch.choices }));
+      if (acquired.kind !== 'bound') throw new Error('Guest was not acquired');
+      await f.client.reportIssuedAcquireFact(before, acquired);
+      const native = createManagedNativeBootstrapIO({ resource: acquired.resource }, f.native.invoke);
+      const payload = join(root, 'payload');
+      await mkdir(payload);
+      await writeFile(join(payload, 'happier'), '#!/bin/sh\nexit 0\n');
+      const file = await open(join(payload, 'runtime-data'), 'w');
+      // Match the observed installed payload scale. Repeated random MiB blocks
+      // remain incompressible across gzip's much smaller dictionary window.
+      const block = randomBytes(1024 * 1024);
+      try { for (let written = 0; written < 1_278_760_198; written += block.length) {
+        await file.write(block.subarray(0, Math.min(block.length, 1_278_760_198 - written)));
+      } } finally { await file.close(); }
+      env.patch({ HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: payload });
+      const delivered = join(root, 'delivered.tar.gz');
+      const digest = async (path: string) => {
+        const hash = createHash('sha256');
+        for await (const bytes of createReadStream(path)) hash.update(bytes);
+        return hash.digest('hex');
+      };
+      await installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli' }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
+        copyLocalDirectoryToRemote: async ({ localPath }) => {
+          const [name] = await readdir(localPath);
+          const archive = join(localPath, name!);
+          await deliverManagedNativeFile({ localPath: archive, guestPath: delivered, resource: acquired.resource.value }, native);
+          expect(await digest(delivered)).toBe(await digest(archive));
+        },
+      });
+      expect((await stat(delivered)).size).toBeGreaterThan(1024 * 1024 * 1024);
+    });
+  }, 180_000);
   it('consumes the first-party native contribution through the managed driver and retains its bound namespace when the signed installer is unavailable', async ({ onTestFinished }) => {
     await withTempDir('happier-first-party-child-lifecycle-', async root => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', 'NODE_ENV']);
@@ -311,10 +375,24 @@ describe('public-author Devcontainer lifecycle composition', () => {
       const reviewed = MachineProvisionerOptionsResultV1Schema.parse(await driver.execute('machines.provisioners.options', {
         homeId, controller, contribution, selectors: { workspaceFolder: root, configPath },
       }, f.options));
-      expect(reviewed.choices[0]).toMatchObject({ available: true, effectReview: { kind: 'devcontainer' } });
+      expect(reviewed.base).toMatchObject({ available: true, effectReview: { kind: 'devcontainer' } });
+      const authoredDescriptor = DEVCONTAINER_PLUGIN.manifest.contributes.machineProvisioners?.[0];
+      if (!authoredDescriptor) throw new Error('Missing Devcontainer provisioner');
+      // The host consumes the protocol-normalized contribution, as the reconciler does.
+      const descriptor = MachineProvisionerContributionV1Schema.parse(authoredDescriptor);
+      const selected = projectMachineProvisionerSelectionV1({ options: reviewed, selection: {}, launchSchema: descriptor.launchSchema });
+      expect(selected.kind).toBe('ready');
+      if (selected.kind !== 'ready') throw new Error('Reviewed Devcontainer launch was not executable');
+      expect(selected.launch).toEqual(reviewed.base?.launch);
+      expect(selected.effectReview).toEqual(reviewed.base?.effectReview);
       expect(nativeRequests.some(request => request.args?.[0] === 'up')).toBe(false);
-      const launch = { provider: contribution, schemaVersion: 1, name: 'First-party child', choices: reviewed.choices[0]!.launch };
-      const failedEnrollment = driver.execute('machines.managed.acquire', { selection: { kind: 'one-off', homeId, launch,
+      const launch = { provider: contribution, schemaVersion: 1, name: 'First-party child', choices: selected.launch };
+      const reviewedFacts = buildManagedConfigurationFactsV1({ launch,
+        choicesSchema: createPluginJsonSchemaZodValueAdapter(descriptor.launchSchema), optionProjection: selected, optionStatus: 'current',
+        prerequisites: [], billing: descriptor.billing, retentionCapabilities: descriptor.retention });
+      expect(reviewedFacts.reviewedEffectDigest).toBe(selected.effectReview?.reviewedEffectDigest);
+      expect(reviewedFacts.launch.choices).not.toHaveProperty('reviewedEffectDigest');
+      const failedEnrollment = driver.execute('machines.managed.acquire', { reviewedFacts, enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, selection: { kind: 'one-off', homeId, launch,
         controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } }, f.options);
       await expect(failedEnrollment).rejects.toBeInstanceOf(SystemTaskExecutionError);
       await expect(failedEnrollment).rejects.toMatchObject({ code: 'system_task_failed' });
@@ -322,6 +400,7 @@ describe('public-author Devcontainer lifecycle composition', () => {
       expect(releaseRequests, `Release HTTP boundary was not reached: ${failure instanceof Error ? failure.message : String(failure)}; native commands: ${JSON.stringify(nativeRequests.map(request => request.args))}`)
         .toBeGreaterThan(0);
       const bound = f.readRow();
+      expect(bound.reviewedFacts?.reviewedEffectDigest).toBe(reviewedFacts.reviewedEffectDigest);
       expect(bound).toMatchObject({ id: 'retained-child', allocation: 'bound', controller,
         resource: { contributionRef: contribution, value: { containerId, user: 'custom-user', workspaceRoot: '/work/custom' },
           devcontainerObservation: { nativeResourceId: containerId, user: 'custom-user', workspaceFolder: '/work/custom',
@@ -376,7 +455,7 @@ describe('public-author Devcontainer lifecycle composition', () => {
         resource: { value: { name: 'native-original-replacement' } } });
       expect(f.readRow().enrolledMachineId).toBeUndefined();
       let staleDelivery = false;
-      await expect(runManagedMachineEnrollment({ correlation: oldCorrelation, target,
+      await expect(runManagedMachineEnrollment({ correlation: oldCorrelation, homeCorrelation: oldCorrelation, target,
         carrier: { kind: 'native', transport: { contributionRef, schemaVersion: 1 } } }, {
         readCurrentManagedRow: async () => f.readRow(), native: { exec: async () => { staleDelivery = true; return { status: 0, stdout: '', stderr: '' }; },
           putFile: async () => { staleDelivery = true; } },
@@ -444,7 +523,7 @@ describe('public-author Devcontainer lifecycle composition', () => {
         const taskOwner = (await import('@/capabilities/systemTasks/liveSystemTasksRunner')).getLiveSystemTasksRunnerAdapter();
         onTestFinished(async () => { if (taskId) { await taskOwner.cancel({ taskId }); await taskOwner.wait({ taskId }); } });
         const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
-        const result = await runManagedMachineEnrollment({ correlation: admitted, target,
+        const result = await runManagedMachineEnrollment({ correlation: admitted, homeCorrelation: admitted, target,
           carrier: { kind: 'native', transport: { contributionRef, schemaVersion: 1 } },
           // This downloads and verifies the public stable artifact through the
           // real installer. Guest command outputs represent the CURRENT source

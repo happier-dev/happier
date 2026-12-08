@@ -1,11 +1,12 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowProjectTargetV1Schema, WorkflowAcceptedWorkspaceTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import {  WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
@@ -18,6 +19,7 @@ import {
   type WorkflowWorkspaceCreationIntent,
   type WorkflowWorkspaceDescriptor,
 } from './resolveWorkflowWorkspace';
+import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 
 describe('recorded Workflow workspace restoration', () => {
@@ -298,7 +300,93 @@ describe('resolveWorkflowWorkspace', () => {
     }
   });
 
-  it('freezes the canonical nested project directory and original committed revision before admission', async () => {
+  it.each([
+    { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+    { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' }, configuredSandbox: {
+      kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
+      provisioner: { pluginId: 'happier.machine.test', localId: 'sandbox' }, presetId: 'development',
+    } },
+    { kind: 'preset', homeId: 'home-1', presetId: 'cloud-development' },
+  ] as const)('retains saved Session placement in the accepted Workflow host context ($kind)', async sessionPlacement => {
+    const selected = { machineId: 'machine-1', directory: '/repo', sessionPlacement };
+    const prepared = await prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: WorkflowProjectTargetV1Schema.parse(selected), definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
+      pathIsDirectory: async () => true, inspectLocation: async () => null,
+    });
+    expect(prepared).toEqual({ ok: true, workspaceTarget: {
+      project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' }, sessionPlacement,
+    } });
+    if (prepared.ok) expect(WorkflowAcceptedWorkspaceTargetV1Schema.parse(prepared.workspaceTarget)).toEqual(prepared.workspaceTarget);
+  });
+
+  it('freezes the authored repository and branch for a source-less preset Workflow child', async () => {
+    const projectFiles = { kind: 'git_clone' as const, source: { provider: {
+      id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com',
+    }, repository: { nameWithOwner: 'acme/web' }, protocol: 'https' as const }, branch: 'release' };
+    const sessionPlacement = { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud', projectFiles };
+    const prepared = await prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: WorkflowProjectTargetV1Schema.parse({ machineId: 'controller', directory: '~', sessionPlacement }),
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
+      env: { HOME: '/controller/home' }, platform: 'linux', pathIsDirectory: async () => true,
+      inspectLocation: async () => null,
+    });
+    expect(prepared).toMatchObject({ ok: true, workspaceTarget: { projectFiles,
+      project: { machineId: 'controller', directory: '/controller/home' } } });
+    if (prepared.ok) expect(WorkflowAcceptedWorkspaceTargetV1Schema.parse(prepared.workspaceTarget)).toEqual(prepared.workspaceTarget);
+  });
+
+  it.each(['missing', 'admission_unavailable', 'managed_target_access_unavailable'] as const)(
+    'refuses an admitted in-place address when guest custody is %s before reading files', async denial => {
+    const workspace = {
+      v: 2, kind: 'managed', serverId: 'server-1', workspaceId: 'guest-ref', managedId: 'guest-id',
+      controller: { machineId: 'machine-1', installationId: 'controller-installation' }, rootPath: '/repo',
+    } as const;
+    const pathIsDirectory = vi.fn(async () => true);
+    const inspectLocation = vi.fn(async () => ({ inspection: { rootPath: workspace.rootPath } }));
+    const result = await prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: { machineId: 'machine-1', directory: workspace.rootPath,
+        sessionPlacement: { kind: 'in_place', workspace } },
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
+      currentServerId: workspace.serverId, accountId: 'requester-account',
+      resolveWorkspaceRef: () => ({
+        v: 2, kind: 'managed', serverId: workspace.serverId, id: workspace.workspaceId,
+        managedId: workspace.managedId, controller: workspace.controller, rootPath: workspace.rootPath,
+        createdAtMs: 1,
+      }),
+      restoreManagedWorkspaceSource: async () => {
+        if (denial === 'missing') return null;
+        throw Object.assign(new Error(denial), { code: denial });
+      },
+      pathIsDirectory, inspectLocation,
+    });
+    expect(result).toEqual({ ok: false, code: 'workspace_unavailable' });
+    expect(pathIsDirectory).not.toHaveBeenCalled();
+    expect(inspectLocation).not.toHaveBeenCalled();
+  });
+
+  it('refuses in-place placement for a detached Run before opening the admitted workspace', async () => {
+    const restoreManagedWorkspaceSource = vi.fn(async () => null);
+    const workspace = {
+      v: 2, kind: 'managed', serverId: 'server-1', workspaceId: 'guest-ref', managedId: 'guest-id',
+      controller: { machineId: 'machine-1', installationId: 'controller-installation' }, rootPath: '/repo',
+    } as const;
+    await expect(prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: { machineId: 'machine-1', directory: workspace.rootPath,
+        sessionPlacement: { kind: 'in_place', workspace } },
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [] },
+      executionTargetKind: 'detached_run', currentServerId: workspace.serverId, accountId: 'requester-account',
+      resolveWorkspaceRef: () => ({
+        v: 2, kind: 'managed', serverId: workspace.serverId, id: workspace.workspaceId,
+        managedId: workspace.managedId, controller: workspace.controller, rootPath: workspace.rootPath,
+        createdAtMs: 1,
+      }),
+      restoreManagedWorkspaceSource,
+    })).resolves.toEqual({ ok: false, code: 'workflow_in_place_not_available' });
+    expect(restoreManagedWorkspaceSource).not.toHaveBeenCalled();
+  });
+
+  it.each(['defaults', 'end cleanup'] as const)('freezes the original committed revision before admission from %s', async (source) => {
+    const workspace = { kind: 'new_worktree', source: { kind: 'original' } } as const;
     const inspectLocation = vi.fn(async () => ({
       inspection: {
         rootPath: '/repo',
@@ -310,8 +398,11 @@ describe('resolveWorkflowWorkspace', () => {
       definition: {
         version: 1,
         inputs: [],
-        defaults: { workspace: { kind: 'new_worktree', source: { kind: 'original' } } },
+        defaults: source === 'defaults' ? { workspace } : {},
         blocks: [],
+        ...(source === 'end cleanup' ? { alwaysAtEnd: [{ kind: 'step', id: 'cleanup',
+          document: { text: 'Cleanup', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          execution: { workspace } }] } : {}),
       },
       pathIsDirectory: async () => true,
       inspectLocation,
@@ -327,6 +418,34 @@ describe('resolveWorkflowWorkspace', () => {
       },
     });
     expect(inspectLocation).toHaveBeenCalledWith({ candidatePath: '/repo/packages/app' });
+  });
+
+  it('prepares an accepted plain directory for a first Wait-only Run without a Session or repository', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workflow-plain-start-'));
+    try {
+      const directory = join(root, 'nested');
+      await mkdir(directory);
+      const scm = createGitWorkflowWorkspaceTestDependencies();
+      const prepare = (selectedDirectory: string) => prepareWorkflowAcceptedWorkspaceTarget({
+        projectTarget: { machineId: 'machine-1', directory: selectedDirectory, workspaceRefId: 'workspace-1' },
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'wait', id: 'review', document: { text: 'Wait', references: [], attachments: [] } },
+        ] },
+        currentServerId: 'server-1',
+        resolveWorkspaceRef: () => ({ id: 'workspace-1', serverId: 'server-1', machineId: 'machine-1',
+          rootPath: root, createdAtMs: 1 }),
+        inspectLocation: scm.inspectLocation,
+      });
+      for (const selectedDirectory of [root, directory]) {
+        await expect(prepare(selectedDirectory)).resolves.toEqual({ ok: true, workspaceTarget: { project: {
+          machineId: 'machine-1', directory: selectedDirectory, checkoutRootPath: root, workspaceRefId: 'workspace-1',
+        } } });
+      }
+      await expect(prepare(tmpdir())).resolves.toEqual({ ok: false, code: 'workspace_conflict' });
+      await expect(prepare(join(root, 'missing'))).resolves.toEqual({ ok: false, code: 'workspace_unavailable' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('requires a committed revision only when the accepted workflow forks from original', async () => {
@@ -535,6 +654,34 @@ describe('resolveWorkflowWorkspace', () => {
       pathIsDirectory: async () => true,
       inspectLocation: async () => null,
     })).resolves.toBe('available');
+  });
+
+  it('re-enters the admitted guest for a retained Workflow checkout instead of the same-path controller directory', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'workflow-retained-source-'));
+    try {
+      const controllerDirectory = join(scratch, 'controller');
+      const guestDirectory = join(scratch, 'guest');
+      await mkdir(controllerDirectory);
+      const projectWorkspace = { ...project, directory: controllerDirectory, checkoutRootPath: controllerDirectory };
+      const workspaceSource: WorkspaceSource = { ...currentWorkspaceSource(), kind: 'target', id: 'retained-guest',
+        stat: (path) => stat(path === controllerDirectory ? guestDirectory : path) };
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const runId = 'retained-guest-run';
+      const key = workflowInvocationKey({ runId, blockId: 'inspect', scope: [], attempt: 0 });
+      const invocation = await store.ensureIntent({ key, recordId: 'retained-guest-inspection', runId, blockId: 'inspect',
+        blockKind: 'step', path: { blockId: 'inspect', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'admitting',
+        workspace: { descriptor: projectWorkspace } });
+      const admitted = { workspaceSource };
+      const resolve = createCoordinatorWorkspaceResolver({ store, projectWorkspace, ...admitted,
+        scm: createGitWorkflowWorkspaceTestDependencies() });
+      const request = { runId, definition: { version: 1 as const, inputs: [], defaults: {}, blocks: [] },
+        step: { id: 'inspect' }, invocation, scope: [], producerBinding: { resolve: async () => null } };
+      await expect(resolve(request)).resolves.toEqual({ ok: false, code: 'workspace_unavailable' });
+      await mkdir(guestDirectory);
+      await expect(resolve(request)).resolves.toEqual({ ok: true, workspace: projectWorkspace });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   it('binds exact producer scope and row-local creation progress through the coordinator store', async () => {
@@ -768,7 +915,6 @@ describe('resolveWorkflowWorkspace', () => {
       let producerInput: readonly unknown[] | undefined;
       const coordinator = () => createWorkflowCoordinator({ store,
         resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace, scm }),
-        isAcceptedAuthorizationCurrent: async () => true,
         // Agent admission/observation is the process boundary; frame and SCM behavior stays real.
         executeStep: async (params) => {
           if (params.step.id === 'b' && !interrupted) {
@@ -990,6 +1136,80 @@ describe('resolveWorkflowWorkspace', () => {
         displayName: 'workflow-run-real-git-isolated',
         branchMode: 'new',
       }]);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies a real SCM workspace once per Run claim with a stat guard and re-verifies on stat change, abort, or reclaim', async () => {
+    const fixture = await createTemporaryGitProject();
+    const git = createGitWorkflowWorkspaceTestDependencies();
+    try {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const runId = 'run-claim-scm-memo';
+      const projectWorkspace: WorkflowWorkspaceDescriptor = {
+        machineId: 'machine-1',
+        directory: fixture.projectDirectory,
+        checkoutRootPath: fixture.root,
+      };
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [] };
+      const verifySpy = vi.fn(git.verifyRecordedWorkspace);
+      const claimAbort = new AbortController();
+      const resolver = createCoordinatorWorkspaceResolver({
+        store,
+        projectWorkspace,
+        signal: claimAbort.signal,
+        scm: { ...git, verifyRecordedWorkspace: verifySpy },
+      });
+
+      const resolveStep = async (blockId: string, activeResolver = resolver) => {
+        const key = workflowInvocationKey({ runId, blockId, scope: [], attempt: 0 });
+        const invocation = await store.ensureIntent({
+          key, recordId: `inv-${blockId}`, runId, blockId, blockKind: 'step',
+          path: { blockId, scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'admitting',
+        });
+        return await activeResolver({
+          runId, definition, step: { id: blockId }, invocation, scope: [], producerBinding: noProducerBinding,
+        });
+      };
+
+      // 1. Multi-step Run claim verifies SCM workspace once (sequential + parallel concurrent steps).
+      expect(await resolveStep('step-1')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(await resolveStep('step-2')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(await resolveStep('step-3')).toEqual({ ok: true, workspace: projectWorkspace });
+      const concurrent = await Promise.all([resolveStep('par-1'), resolveStep('par-2'), resolveStep('par-3')]);
+      expect(concurrent).toEqual(Array(3).fill({ ok: true, workspace: projectWorkspace }));
+      expect(verifySpy).toHaveBeenCalledTimes(1);
+
+      // 2. Directory stat change (e.g. mtime/ctime change) invalidates the stat guard and re-verifies.
+      const beforeStat = await stat(fixture.projectDirectory);
+      const nextTime = new Date(beforeStat.mtimeMs + 5_000);
+      await utimes(fixture.projectDirectory, nextTime, nextTime);
+      expect(await resolveStep('step-after-utimes')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(2);
+      // Subsequent step with the new steady stat reuses the updated verification.
+      expect(await resolveStep('step-after-utimes-2')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(2);
+
+      // 3. Reclaim (new Run claim resolver) re-verifies the workspace from scratch.
+      const reclaimedResolver = createCoordinatorWorkspaceResolver({
+        store,
+        projectWorkspace,
+        signal: new AbortController().signal,
+        scm: { ...git, verifyRecordedWorkspace: verifySpy },
+      });
+      expect(await resolveStep('step-reclaimed', reclaimedResolver)).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(3);
+
+      // 4. Aborting the original claim signal drops its claim-scoped cache immediately (never a TTL cache).
+      claimAbort.abort();
+      expect(await resolveStep('step-after-abort')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(4);
+
+      // 5. Removing .git inside the checkout root triggers a stat-guard miss and fails closed with workspace_conflict / re-verification.
+      await rm(join(fixture.root, '.git'), { recursive: true, force: true });
+      expect(await resolveStep('step-after-git-removed', reclaimedResolver)).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(5);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

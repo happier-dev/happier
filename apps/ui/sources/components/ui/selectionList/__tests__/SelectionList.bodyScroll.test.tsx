@@ -18,14 +18,23 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
         ScrollView: React.forwardRef((props: Record<string, unknown> & { children?: React.ReactNode }, ref) => {
-            React.useImperativeHandle(ref, () => ({ scrollTo: scrollToSpy }));
-            return React.createElement('ScrollView', { ...props, ref }, props.children);
+            const [offset, setOffset] = React.useState(0);
+            React.useImperativeHandle(ref, () => ({ scrollTo: (args: { y: number; animated?: boolean }) => {
+                setOffset(args.y); scrollToSpy(args);
+            } }));
+            return React.createElement('ScrollView', { ...props, ref, testScrollOffset: offset,
+                onScroll: (event: { nativeEvent: { contentOffset: { y: number } } }) => {
+                    setOffset(event.nativeEvent.contentOffset.y);
+                    (props.onScroll as ((event: unknown) => void) | undefined)?.(event);
+                },
+            }, props.children);
         }),
     });
 });
 
 const { module: capturedLegendList } = createCapturingLegendListMock({ renderItems: true });
-vi.mock('@legendapp/list/react-native', () => ({
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
     LegendList: capturedLegendList.LegendList,
 }));
 
@@ -59,6 +68,8 @@ function defaultProps(rootStep: SelectionListStep, overrides: Partial<SelectionL
  * (`sl:bodyScroll`) so other tests + the popover surface contract can rely on
  * the ownership boundary.
  */
+const { SelectionList } = await import('../SelectionList');
+
 describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () => {
     beforeEach(() => {
         scrollToSpy.mockClear();
@@ -71,6 +82,19 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
     afterEach(() => {
         standardCleanup();
         vi.unstubAllGlobals();
+    });
+
+    it('opens a new step at the top after scrolling its parent', async () => {
+        const root: SelectionListStep = { id: 'root', sections: [{ kind: 'static', id: 'entries', options: [{
+            id: 'teams', label: 'Teams', openStep: { id: 'teams', sections: [{ kind: 'static', id: 'teams', options: makeOptions(5) }] },
+        }] }] };
+        const screen = await renderScreen(<SelectionList {...defaultProps(root)} />);
+        await act(async () => screen.find(node => String(node.type) === 'ScrollView' && node.props.testID === 'sl:bodyScroll').props.onScroll({ nativeEvent: {
+            contentOffset: { x: 0, y: 600 }, layoutMeasurement: { width: 300, height: 200 }, contentSize: { width: 300, height: 900 },
+        } }));
+        expect(screen.find(node => String(node.type) === 'ScrollView' && node.props.testID === 'sl:bodyScroll').props.testScrollOffset).toBe(600);
+        await screen.pressByTestIdAsync('sl:root:option:teams');
+        expect(screen.find(node => String(node.type) === 'ScrollView' && node.props.testID === 'sl:bodyScroll').props.testScrollOffset).toBe(0);
     });
 
     it('wraps non-virtualized rows in a ScrollView so all rows remain reachable', async () => {
@@ -86,7 +110,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 200 })} />,
         );
@@ -130,7 +153,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 { id: 'tab', label: 'Tab', description: 'autocomplete' },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 300, keyboardHintsEnabled: true })} />,
         );
@@ -169,7 +191,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 { id: 'enter', label: '↵', description: 'commit' },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 300, keyboardHintsEnabled: true })} />,
         );
@@ -210,7 +231,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 300 })} />,
         );
@@ -244,7 +264,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, {
                 maxHeight: 200,
@@ -270,6 +289,38 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         expect(scrollToSpy).toHaveBeenCalledWith({ y: 432, animated: false });
     });
 
+    it('opens on a disabled selected row instead of following the seeded focus to the first enabled row', async () => {
+        // QA D7: every Machine was offline (disabled) and the only enabled rows were the trailing
+        // "New machine" actions, so the seeded focus scrolled the picker to its bottom.
+        const options: SelectionListOption[] = makeOptions(30, 'short').map((option, index) => (
+            index < 29 ? { ...option, disabled: true } : option
+        ));
+        const root: SelectionListStep = {
+            id: 'root',
+            inputPlaceholder: 'Search',
+            sections: [{ kind: 'static', id: 'shorty', title: 'SHORTY', options }],
+        };
+        const screen = await renderScreen(
+            <SelectionList {...defaultProps(root, { maxHeight: 200, selectedOptionId: 'short-5' })} />,
+        );
+        const bodyScroll = screen.findByTestId('sl:bodyScroll');
+        const selectedRow = screen.findByTestId('sl:root:option-wrapper:short-5');
+        const lastRow = screen.findByTestId('sl:root:option-wrapper:short-29');
+
+        await act(async () => {
+            bodyScroll?.props?.onLayout?.({ nativeEvent: { layout: { height: 120 } } });
+            bodyScroll?.props?.onContentSizeChange?.(320, 1200);
+            selectedRow?.props?.onLayout?.({ nativeEvent: { layout: { y: 200, height: 40 } } });
+            lastRow?.props?.onLayout?.({ nativeEvent: { layout: { y: 1160, height: 40 } } });
+        });
+        await act(async () => {});
+
+        const lastScroll = scrollToSpy.mock.calls.at(-1)?.[0];
+        expect(lastScroll).toBeDefined();
+        expect(lastScroll!.y).toBeLessThanOrEqual(200);
+        expect(lastScroll!.y + 120).toBeGreaterThanOrEqual(240);
+    });
+
     it('uses section offsets when scrolling selected rows from later sections', async () => {
         const root: SelectionListStep = {
             id: 'root',
@@ -289,7 +340,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, {
                 maxHeight: 200,
@@ -326,7 +376,6 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
                 { kind: 'static', id: 'existing-worktrees', title: 'EXISTING', options: makeOptions(20, 'worktree') },
             ],
         };
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList {...defaultProps(root, { maxHeight: 200, selectedOptionId: 'worktree-12' })} />,
         );

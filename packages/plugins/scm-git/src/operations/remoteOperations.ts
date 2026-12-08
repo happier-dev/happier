@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { redactGitRemotePasswords } from '../remoteListParser.js';
 import type { ScmOperationEffect, ScmOperationErrorCode, ScmOperationOutcome, ScmOperationRepositoryState, ScmRemoteRequest, ScmRemoteResponse, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
 import { normalizeScmOperationOutcome, SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
@@ -10,16 +11,24 @@ import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingPro
 import { readGitOperationRepositoryState } from './branchOperationState.js';
 import { readGitSnapshotForChecks } from './snapshotChecks.js';
 import { applyGitStashOid, buildHappierTransientStashMarker, createGitStashPush, dropGitStashOid } from './stashOperations.js';
+import { runGitPushWithConnectedAccount, runGitRemoteCommand } from './connectedAccountPush.js';
 
 type RemoteTarget = { remote: string; branch?: string };
 type RecoveryStash = NonNullable<ScmOperationOutcome['recoveryStash']>;
 
 function failure(errorCode: ScmOperationErrorCode, error: string): ScmRemoteResponse {
-    return { success: false, errorCode, error, outcome: normalizeScmOperationOutcome({ success: false, errorCode, error }) };
+    const message = redactGitRemotePasswords(error);
+    return { success: false, errorCode, error: message, outcome: normalizeScmOperationOutcome({ success: false, errorCode, error: message }) };
 }
 
 async function git(context: ScmBackendContext, args: string[], timeoutMs = 10_000) {
     return runScmCommand({ bin: 'git', cwd: context.cwd, args, timeoutMs, env: buildScmNonInteractiveEnv() });
+}
+
+/** A fetch or pull from one remote: the network owner selects whose credential, if any, authenticates. */
+async function gitFetchFrom(context: ScmBackendContext, remote: string | undefined, args: string[]) {
+    return runGitRemoteCommand({ remote, direction: 'fetch',
+        command: { bin: 'git', cwd: context.cwd, args, timeoutMs: 30_000, env: buildScmNonInteractiveEnv() } });
 }
 
 async function refresh(context: ScmBackendContext): Promise<ScmOperationRepositoryState | undefined> {
@@ -67,27 +76,29 @@ export async function evaluateGitPushConfiguration(input: { context: ScmBackendC
 }
 
 function commandCode(command: ScmExecResult) {
-    return getScmCommandIndeterminateErrorCode(command) ?? mapGitErrorCode(`${command.stderr}\n${command.stdout}`);
+    return command.errorCode ?? getScmCommandIndeterminateErrorCode(command) ?? mapGitErrorCode(`${command.stderr}\n${command.stdout}`);
 }
 
 function warning(input: { command: ScmExecResult; effect: ScmOperationEffect; errorCode: ScmOperationErrorCode; error: string; repositoryState?: ScmOperationRepositoryState; recoveryStash?: RecoveryStash }): ScmRemoteResponse {
-    return { success: true, stdout: input.command.stdout, stderr: input.command.stderr, errorCode: input.errorCode, error: input.error, outcome: { v: 1, kind: 'effect_applied_with_warning', effect: input.effect, errorCode: input.errorCode, message: input.error, repositoryState: input.repositoryState, recoveryStash: input.recoveryStash, nextActions: [{ kind: 'refresh' }] } };
+    return { success: true, stdout: redactGitRemotePasswords(input.command.stdout), stderr: redactGitRemotePasswords(input.command.stderr), errorCode: input.errorCode, error: redactGitRemotePasswords(input.error), outcome: { v: 1, kind: 'effect_applied_with_warning', effect: input.effect, errorCode: input.errorCode, message: redactGitRemotePasswords(input.error), repositoryState: input.repositoryState, recoveryStash: input.recoveryStash, nextActions: [{ kind: 'refresh' }] } };
 }
 
 export async function finalizeGitRemoteMutation(input: { context: ScmBackendContext; kind: 'fetch' | 'pull' | 'push'; command: ScmExecResult; target?: RemoteTarget; effect?: ScmOperationEffect; recoveryStash?: RecoveryStash }): Promise<ScmRemoteResponse> {
-    const { context, command, target, effect, recoveryStash } = input;
+    const { context, target, effect, recoveryStash } = input;
+    const command = { ...input.command, stdout: redactGitRemotePasswords(input.command.stdout),
+        stderr: redactGitRemotePasswords(input.command.stderr) };
     const errorCode = commandCode(command);
     let remoteRefreshFailed = false;
     if (!command.success && input.kind === 'push' && errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_NON_FAST_FORWARD && target) {
-        const fetched = await git(context, ['fetch', '--prune', target.remote, ...(target.branch ? [`refs/heads/${target.branch}`] : [])], 30_000);
+        const fetched = await gitFetchFrom(context, target.remote, ['fetch', '--prune', target.remote, ...(target.branch ? [`refs/heads/${target.branch}`] : [])]);
         remoteRefreshFailed = !fetched.success;
     }
     const repositoryState = await refresh(context);
     const common = { v: 1 as const, repositoryState, recoveryStash };
     const error = command.stderr || command.stdout || `${input.kind} failed`;
     const uncertainEffect = getScmCommandIndeterminateErrorCode(command) !== null || (!command.success && input.kind === 'push' && errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED);
-    if (uncertainEffect || (!command.success && !repositoryState)) {
-        const unknownCode = uncertainEffect ? errorCode : SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED;
+    if (uncertainEffect) {
+        const unknownCode = errorCode;
         return { success: false, stdout: command.stdout, stderr: command.stderr, errorCode: unknownCode, error, outcome: { ...common, kind: 'outcome_unknown', errorCode: unknownCode, message: error, reconciliation: input.kind === 'push' && target ? { kind: 'remote_ref', ...target } : { kind: 'repository_status', cwd: context.cwd }, nextActions: [{ kind: 'refresh' }] } };
     }
     if (repositoryState?.hasConflicts) {
@@ -107,7 +118,8 @@ export async function finalizeGitRemoteMutation(input: { context: ScmBackendCont
     }
     if (!repositoryState) {
         if (effect) return warning({ command, effect, errorCode: SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED, error: 'Mutation applied, but repository refresh failed', recoveryStash });
-        return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED, outcome: { ...common, kind: 'outcome_unknown', errorCode: SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED, reconciliation: { kind: 'repository_status', cwd: context.cwd }, nextActions: [{ kind: 'refresh' }] } };
+        const message = 'Mutation applied, but repository refresh failed';
+        return { success: true, stdout: command.stdout, stderr: command.stderr, errorCode: SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED, error: message, outcome: { ...common, kind: 'succeeded', message, nextActions: [{ kind: 'refresh' }] } };
     }
     return { success: true, stdout: command.stdout, stderr: command.stderr, outcome: { ...common, kind: 'succeeded', effect: effect?.kind === 'branch' ? { ...effect, headOid: repositoryState.headOid } : effect, nextActions: [] } };
 }
@@ -115,7 +127,7 @@ export async function finalizeGitRemoteMutation(input: { context: ScmBackendCont
 export async function gitRemoteFetch(input: { context: ScmBackendContext; request: ScmRemoteRequest }): Promise<ScmRemoteResponse> {
     const normalized = normalizeScmRemoteRequest(input.request);
     if (!normalized.ok) return failure(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, normalized.error);
-    const command = await git(input.context, ['fetch', '--prune', ...(normalized.request.remote ? [normalized.request.remote] : [])], 30_000);
+    const command = await gitFetchFrom(input.context, normalized.request.remote, ['fetch', '--prune', ...(normalized.request.remote ? [normalized.request.remote] : [])]);
     const response = await finalizeGitRemoteMutation({ context: input.context, kind: 'fetch', command });
     invalidatePrStatusCacheAfterSuccessfulScmMutation({ response, context: input.context });
     return response;
@@ -141,7 +153,7 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
         if (!stash.ok) return { ...failure(stash.errorCode, stash.error), stdout: stash.stdout, stderr: stash.stderr, ...(stash.outcome ? { outcome: stash.outcome } : {}) };
         if (stash.stashCreated && stash.stashOid) recoveryStash = { stashOid: stash.stashOid, ...(stash.stashRef ? { stashRef: stash.stashRef } : {}) };
     }
-    const command = await git(context, buildGitPullArgs(request), 30_000);
+    const command = await gitFetchFrom(context, request.remote, buildGitPullArgs(request));
     const effect: ScmOperationEffect = { kind: 'branch', name: snapshot.branch.head ?? 'HEAD' };
     if (command.success) invalidatePrStatusCacheAfterSuccessfulScmMutation({ response: { success: true }, context, headBranch: snapshot.branch.head });
     if (command.success && recoveryStash) {
@@ -162,7 +174,7 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
     return response;
 }
 
-export async function gitRemotePush(input: { context: ScmBackendContext; request: ScmRemoteRequest }): Promise<ScmRemoteResponse> {
+export async function gitRemotePush(input: { context: ScmBackendContext; request: ScmRemoteRequest; signal?: AbortSignal }): Promise<ScmRemoteResponse> {
     const { context } = input;
     const normalized = normalizeScmRemoteRequest(input.request);
     if (!normalized.ok) return failure(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, normalized.error);
@@ -178,7 +190,9 @@ export async function gitRemotePush(input: { context: ScmBackendContext; request
         const rejected = await evaluateGitPushConfiguration({ context, remote: target.remote, hasExplicitRefspec: Boolean(request.branch) });
         if (rejected) return rejected;
     }
-    const command = await git(context, buildGitPushArgs(request), 30_000);
+    const command = await runGitPushWithConnectedAccount({ remote: target?.remote,
+        command: { bin: 'git', cwd: context.cwd, args: buildGitPushArgs(request), timeoutMs: 30_000,
+            env: buildScmNonInteractiveEnv(), signal: input.signal } });
     const response = await finalizeGitRemoteMutation({ context, kind: 'push', command, target, effect: target ? { kind: 'remote', ...target } : undefined });
     invalidatePrStatusCacheAfterSuccessfulScmMutation({ response, context, headBranch: snapshot.branch.head });
     return response;

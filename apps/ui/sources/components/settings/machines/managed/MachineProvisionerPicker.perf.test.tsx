@@ -1,0 +1,400 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+  buildDeferredDaemonProjectionSections,
+  DaemonContributionRegistryProjectionDescribeResponseSchema,
+  PluginProjectedActionV2Schema,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { ProvisionersCheckBatchInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createManagedControllerMachineFixture as createControllerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { buildMachineAdministrationCandidateInventoryRowsFromSnapshots } from '@/sync/domains/machines/administration/targetState';
+import { MachineAdministrationTargetV1Schema } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
+import { PLUGIN as VERCEL_PLUGIN } from '../../../../../../../packages/plugins/machine-vercel/src/manifest';
+import { LIMA_PLUGIN } from '../../../../../../../packages/plugins/machine-lima/src/manifest';
+
+const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+  const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+  return createServerScopedMachineRpcBoundaryMock(boundary.rpc);
+});
+
+installApprovalCommonModuleMocks({
+  text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+  router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+});
+
+const harness = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(harness);
+
+const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+const { resetMachineProjectionReadsForTests } = await import('@/sync/ops/machineContributionRegistryProjection');
+const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+
+const vercelManifest = PluginPortableReleaseManifestV1Schema.parse(VERCEL_PLUGIN.manifest);
+const limaManifest = PluginPortableReleaseManifestV1Schema.parse(LIMA_PLUGIN.manifest);
+
+type LoadedBundledDeclaration = Readonly<{
+  pluginId: string;
+  pluginVersion: string;
+  packageName: string;
+  displayName: string;
+  hasMachineProvisioners: true;
+  entriesById: Record<string, never>;
+  normalizedManifest: typeof vercelManifest;
+}>;
+let activeVercelLoader: () => Promise<LoadedBundledDeclaration> = async () => ({
+  pluginId: vercelManifest.id,
+  pluginVersion: vercelManifest.version,
+  packageName: '@happier-dev/plugins-machine-vercel',
+  displayName: 'Vercel Machines',
+  hasMachineProvisioners: true,
+  entriesById: {},
+  normalizedManifest: vercelManifest,
+});
+const loadVercelSpy = vi.fn(() => activeVercelLoader());
+const loadLimaSpy = vi.fn(async () => ({
+  pluginId: limaManifest.id,
+  pluginVersion: limaManifest.version,
+  packageName: '@happier-dev/plugins-machine-lima',
+  displayName: 'Lima Machines',
+  hasMachineProvisioners: true,
+  entriesById: {},
+  normalizedManifest: limaManifest,
+}));
+const vercelPresentationManifest = PluginPortableReleaseManifestV1Schema.parse({
+  ...VERCEL_PLUGIN.manifest,
+  contributes: {},
+});
+const limaPresentationManifest = PluginPortableReleaseManifestV1Schema.parse({
+  ...LIMA_PLUGIN.manifest,
+  contributes: {},
+});
+installBundledPluginUiDeclarationsForTests([
+  {
+    pluginId: vercelManifest.id,
+    pluginVersion: vercelManifest.version,
+    packageName: '@happier-dev/plugins-machine-vercel',
+    displayName: 'Vercel Machines',
+    hasMachineProvisioners: true,
+    entriesById: {},
+    presentationManifest: vercelPresentationManifest,
+    loadDeclaration: loadVercelSpy,
+  },
+  {
+    pluginId: limaManifest.id,
+    pluginVersion: limaManifest.version,
+    packageName: '@happier-dev/plugins-machine-lima',
+    displayName: 'Lima Machines',
+    hasMachineProvisioners: true,
+    entriesById: {},
+    presentationManifest: limaPresentationManifest,
+    loadDeclaration: loadLimaSpy,
+  },
+]);
+
+describe('MachineProvisionerPicker open cost contracts', () => {
+  beforeEach(async () => {
+    await harness.reset();
+    resetScopedHomeActionExecutorsForTests();
+    clearDaemonMergedProjectionCacheForTests();
+    resetMachineProjectionReadsForTests();
+    clearPluginAccountAvailabilityProjection();
+    boundary.rpc.mockReset();
+    loadVercelSpy.mockClear();
+    loadLimaSpy.mockClear();
+  });
+
+  afterEach(async () => {
+    standardCleanup();
+    clearPluginAccountAvailabilityProjection();
+    clearDaemonMergedProjectionCacheForTests();
+    resetMachineProjectionReadsForTests();
+    await harness.reset();
+  });
+
+  it('does not hydrate actionsById/resourcesById/connectedAccounts, does not re-issue list, and skips bundled loads when controller covers account offers', async () => {
+
+    const serverId = await harness.addHome({
+      name: 'Build',
+      serverUrl: 'https://picker-sections.example',
+      serverIdentityId: 'srv_picker_sections',
+      accountId: 'owner',
+      currentAccount: true,
+    });
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+    replacePluginAccountAvailabilityProjection({
+      scope: { serverId: scopeId, accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, inventoryComplete: false, intentReads: [], materializations: [], snapshots: [] },
+    });
+
+    const machine = createControllerFixture({ id: 'controller-1', installationId: 'inst-1', activeAt: Date.now() });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine }), installationId: 'inst-1' };
+
+    const vercelDescriptor = vercelManifest.contributes.machineProvisioners[0]!;
+    const controllerProvisioners: MachineProvisionersListResultV1['provisioners'] = Array.from({ length: 26 }, (_, index) => {
+      const localId = index === 0 ? vercelDescriptor.id : `test-offer-${index}`;
+      return {
+        contribution: { pluginId: vercelManifest.id, localId },
+        occurrenceId: 'occ:vercel',
+        credentialPurposes: [],
+        acquireExecutionTarget: 'daemon',
+        descriptor: { ...vercelDescriptor, id: localId },
+      };
+    });
+
+    const sectionsRead = new Set<string>();
+    const actionKey = buildQualifiedPluginContributionKey({ pluginId: vercelManifest.id, localId: 'repair' });
+    const projectedAction = PluginProjectedActionV2Schema.parse({
+      id: 'repair',
+      pluginId: vercelManifest.id,
+      occurrenceId: 'occ:vercel',
+      title: 'Repair Vercel',
+      scopes: ['global'],
+      surfaces: ['ui'],
+      execution: { target: 'daemon' },
+      dangerLevel: 'safe',
+      available: true,
+    });
+    const deferred = buildDeferredDaemonProjectionSections(
+      DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1,
+        projectionDigest: 'a'.repeat(64),
+        projection: {
+          ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+          agentsById: {},
+          diagnostics: [],
+          installedPackagesById: {
+            [vercelManifest.id]: {
+              id: vercelManifest.id,
+              displayName: 'Vercel',
+              version: '1.0.0',
+              enabled: true,
+              source: { kind: 'bundled' as const, locator: `bundled:${vercelManifest.id}` },
+            },
+          },
+          actionsById: { [actionKey]: projectedAction },
+          resourcesById: {
+            [`${vercelManifest.id}/guide`]: {
+              id: 'guide',
+              pluginId: vercelManifest.id,
+              occurrenceId: 'occ:vercel',
+              resourceKind: 'asset',
+              path: 'guide.txt',
+              contentType: 'text/plain',
+            },
+          },
+        },
+      }),
+    );
+    const sectionByDigest = new Map(Object.entries(deferred.manifest.sections).map(([section, digest]) => [digest, section]));
+    boundary.rpc.mockImplementation(async (request: { method: string; payload: unknown }) => {
+      if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+        return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+      }
+      const read = (request.payload as { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } })?.sectionRead;
+      if (!read) return deferred.manifest;
+      for (const digest of [read.digest, ...(read.includeDigests ?? [])]) {
+        const section = sectionByDigest.get(digest);
+        if (section) sectionsRead.add(section);
+      }
+      return deferred.read(read.digest, read.offset, read.includeDigests);
+    });
+
+    const listBoundary = await answerExternalActionAccountForHome(harness, serverId, {
+      machineId: machine.id,
+      installationId: 'inst-1',
+      actionId: 'machines.provisioners.list',
+      tokenEpoch: 0,
+      requesterInvocation: 'optional',
+      execute: () => ({
+        controller: { machineId: machine.id, installationId: 'inst-1' },
+        provisioners: controllerProvisioners,
+      }),
+    });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      machineId: machine.id,
+      installationId: 'inst-1',
+      actionId: 'machines.provisioners.check',
+      tokenEpoch: 0,
+      requesterInvocation: 'optional',
+      execute: input => {
+        const batch = ProvisionersCheckBatchInputV1Schema.parse(input);
+        expect(batch.contributions).toEqual(controllerProvisioners.map(offer => offer.contribution));
+        return { checks: batch.contributions.map(() => ({ ok: true, result: { available: true } })) };
+      },
+    });
+    const installedMachineRow = { ...machineRow, installationPublicKey: listBoundary.machine.installationPublicKey };
+    harness.answer(serverId, 'POST /v1/machines/read-batch', {
+      select: async (body) => ({
+        body: await createMachineReadBatchResponseFixture(body, (id) => (id === installedMachineRow.id ? installedMachineRow : null)).json(),
+      }),
+    });
+
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <MachineProvisionerPicker serverId={serverId} />
+      </ListPresentationProvider>,
+    );
+    try {
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll((node) => Array.isArray(node.props.cards)).flatMap((node) => node.props.cards);
+        const cardsById = new Map(cards.map(card => [card.id, card]));
+        for (const offer of controllerProvisioners) {
+          expect(cardsById.get(buildQualifiedPluginContributionKey(offer.contribution))?.needsSetup).toBeUndefined();
+          expect(cardsById.has(buildQualifiedPluginContributionKey(offer.contribution))).toBe(true);
+        }
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      expect(sectionsRead.has('actionsById')).toBe(false);
+      expect(sectionsRead.has('resourcesById')).toBe(false);
+      expect(sectionsRead.has('familiesById.connectedAccounts')).toBe(false);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.list')).toHaveLength(1);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(1);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check/execution-authorization')).toHaveLength(1);
+      const projectionReads = boundary.rpc.mock.calls.flatMap(([request]) =>
+        request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+          ? [request.payload.sectionRead ? 'section' : 'manifest'] : []);
+      expect(projectionReads).toEqual(['manifest', 'section', 'section']);
+      // Vercel is already answered by controller, Lima is unconditionally controller-local: zero bundled declaration loads!
+      expect(loadVercelSpy).not.toHaveBeenCalled();
+      expect(loadLimaSpy).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('publishes controller provisioners immediately and does not re-issue list when missing account declarations load', async () => {
+    const deferredVercel = createDeferred<LoadedBundledDeclaration>();
+    activeVercelLoader = () => deferredVercel.promise;
+
+    const serverId = await harness.addHome({
+      name: 'Build',
+      serverUrl: 'https://picker-fast-publish.example',
+      serverIdentityId: 'srv_picker_fast_publish',
+      accountId: 'owner',
+      currentAccount: true,
+    });
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+    replacePluginAccountAvailabilityProjection({
+      scope: { serverId: scopeId, accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, inventoryComplete: false, intentReads: [], materializations: [], snapshots: [] },
+    });
+
+    const machine = createControllerFixture({ id: 'controller-2', installationId: 'inst-2', activeAt: Date.now() });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine }), installationId: 'inst-2' };
+
+    const limaDescriptor = limaManifest.contributes.machineProvisioners[0]!;
+    const listBoundary = await answerExternalActionAccountForHome(harness, serverId, {
+      machineId: machine.id,
+      installationId: 'inst-2',
+      actionId: 'machines.provisioners.list',
+      tokenEpoch: 0,
+      requesterInvocation: 'optional',
+      execute: () => ({
+        controller: { machineId: machine.id, installationId: 'inst-2' },
+        provisioners: [{
+          contribution: { pluginId: limaManifest.id, localId: limaDescriptor.id },
+          occurrenceId: 'occ:lima',
+          credentialPurposes: [],
+          acquireExecutionTarget: 'daemon' as const,
+          descriptor: limaDescriptor,
+        }],
+      }),
+    });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      machineId: machine.id,
+      installationId: 'inst-2',
+      actionId: 'machines.provisioners.check',
+      tokenEpoch: 0,
+      requesterInvocation: 'optional',
+      execute: () => ({ available: true }),
+    });
+    const installedMachineRow = { ...machineRow, installationPublicKey: listBoundary.machine.installationPublicKey };
+    harness.answer(serverId, 'POST /v1/machines/read-batch', {
+      select: async (body) => ({
+        body: await createMachineReadBatchResponseFixture(body, (id) => (id === installedMachineRow.id ? installedMachineRow : null)).json(),
+      }),
+    });
+    boundary.rpc.mockResolvedValue({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <MachineProvisionerPicker serverId={serverId} />
+      </ListPresentationProvider>,
+    );
+    try {
+      // Lima from controller MUST appear even while Vercel's bundled declaration load is still pending!
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll((node) => Array.isArray(node.props.cards)).flatMap((node) => node.props.cards);
+        expect(cards.some((c) => c.id === buildQualifiedPluginContributionKey({ pluginId: limaManifest.id, localId: limaDescriptor.id }))).toBe(true);
+      });
+      // Now resolve Vercel's bundled declaration: Vercel should merge in WITHOUT re-issuing controller machines.provisioners.list!
+      deferredVercel.resolve({
+        pluginId: vercelManifest.id,
+        pluginVersion: vercelManifest.version,
+        packageName: '@happier-dev/plugins-machine-vercel',
+        displayName: 'Vercel Machines',
+        hasMachineProvisioners: true,
+        entriesById: {},
+        normalizedManifest: vercelManifest,
+      });
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll((node) => Array.isArray(node.props.cards)).flatMap((node) => node.props.cards);
+        expect(cards.some((c) => c.id === buildQualifiedPluginContributionKey({ pluginId: vercelManifest.id, localId: vercelManifest.contributes.machineProvisioners[0]!.id }))).toBe(true);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.list')).toHaveLength(1);
+    } finally {
+      deferredVercel.resolve({
+        pluginId: vercelManifest.id,
+        pluginVersion: vercelManifest.version,
+        packageName: '@happier-dev/plugins-machine-vercel',
+        displayName: 'Vercel Machines',
+        hasMachineProvisioners: true,
+        entriesById: {},
+        normalizedManifest: vercelManifest,
+      });
+      await screen.unmount();
+    }
+  });
+
+  it('validates 470 machine administration targets without invoking per-machine Zod safeParse', () => {
+    const spy = vi.spyOn(MachineAdministrationTargetV1Schema, 'safeParse');
+    const machines = Array.from({ length: 470 }, (_, idx) =>
+      createControllerFixture({ id: `machine-${idx}`, installationId: `inst-${idx}`, activeAt: 1000 + idx }),
+    );
+    const rows = buildMachineAdministrationCandidateInventoryRowsFromSnapshots({
+      snapshots: [{
+        kind: 'resolved',
+        profileId: 'home-1',
+        serverIdentityId: 'srv_validhome123456',
+        serverName: 'Home',
+        accountId: 'owner',
+        observation: 'settled',
+        machines,
+      }],
+    });
+    expect(rows).toHaveLength(470);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(2);
+    spy.mockRestore();
+  });
+});

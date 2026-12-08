@@ -1,20 +1,19 @@
 import type { CommandContext } from '@/cli/commandRegistry';
-import { printBrowserHelp, printBrowserSandboxHelp } from './browserHelp';
-import { handleActionCliRootCommand, renderActionCliRootHelp } from '@/cli/actions/rootCommand';
-import { resolveManagedBrowserSidecarCandidate } from '@/daemon/browser/sidecar/source';
-import { installManagedChromiumSandbox, managedChromiumAppArmorProfile } from '@/daemon/browser/sidecar/sandbox';
 
 /** Explicit local OS prerequisite installation; delegates artifact acquisition to the managed owner. */
 export async function handleBrowserCliCommand(context: CommandContext): Promise<void> {
     const args = context.args.slice(1);
     if (args[0] !== 'sandbox') {
         if (!args.length || args.includes('--help') || args.includes('-h')) {
-            printBrowserHelp();
+            const { printBrowserHelp } = await import('./browserHelp');
+            await printBrowserHelp();
             return;
         }
+        const { handleActionCliRootCommand } = await import('@/cli/actions/rootCommand');
         return handleActionCliRootCommand('browser', context);
     }
     if (args.includes('--help') || args.includes('-h')) {
+        const { printBrowserSandboxHelp } = await import('./browserHelp');
         printBrowserSandboxHelp();
         return;
     }
@@ -23,11 +22,16 @@ export async function handleBrowserCliCommand(context: CommandContext): Promise<
     }
     if (process.platform !== 'linux') throw new Error('Browser sandbox profile installation applies only to Linux with AppArmor.');
     if (args.includes('--print')) {
+        const [{ resolveManagedBrowserSidecarCandidate }, { managedChromiumAppArmorProfile }] = await Promise.all([
+            import('@/daemon/browser/sidecar/source'),
+            import('@/daemon/browser/sidecar/sandbox'),
+        ]);
         const candidate = await resolveManagedBrowserSidecarCandidate();
         if (!candidate?.available || !candidate.executablePath) throw new Error('Managed Chromium is not installed. Open an agent browser first, then run this command.');
         console.log(managedChromiumAppArmorProfile(candidate.executablePath).content);
         return;
     }
+    const { installManagedChromiumSandbox } = await import('@/daemon/browser/sidecar/sandbox');
     const installed = await installManagedChromiumSandbox();
     if (installed.status === 'failed') throw new Error(`Browser sandbox installation failed: ${installed.code}`);
     console.log('Managed Chromium sandbox profile installed. Retry the browser action.');

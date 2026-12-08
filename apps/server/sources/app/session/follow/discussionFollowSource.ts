@@ -3,11 +3,11 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussio
 import { DiscussionMessageAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
+import { createSessionInputReplyProgressInTx, hasDiscussionInputAdmissionReceipt } from '@/app/session/messages/sessionMessageReply';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { createDeliveryMuteReaderInTx, isDeliveryMutedInTx } from './sessionDeliveryMuteService';
 import { sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { FollowPolicyV1Schema, resolveFollowDeliveryV1, serializeFollowPolicyV1, type FollowEventV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -18,6 +18,10 @@ import { projectReadableMessagesInTx } from '@/app/discussions/queries';
 import { DISCUSSION_MESSAGE_SELECT } from '@/app/discussions/projection';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionFollowDiscussionOccurrenceRoutesRequestV1, SessionFollowDiscussionOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+
+const STORED_FOLLOW_POLICY_SCHEMA = createStoredReadSchema(FollowPolicyV1Schema);
+const STORED_DISCUSSION_ADDRESSING_SCHEMA = createStoredReadSchema(DiscussionMessageAddressingV1Schema);
+const STORED_DISCUSSION_PRODUCER_SCHEMA = createStoredReadSchema(DiscussionProducerV1Schema);
 
 export type DiscussionFollowOccurrenceUnavailableCode = 'discussion_follow_unavailable' | 'discussion_unavailable'
     | 'discussion_message_absent' | 'discussion_message_unreadable' | 'discussion_message_invalid'
@@ -36,8 +40,9 @@ export async function observeAccountDiscussionFollowOccurrenceInTx(tx: Tx, input
     const deliveredSeq = follow.deliveredDiscussionSeq;
     const context = await resolveDiscussionContextInTx(tx, { discussionId: source.discussionId,
         accountId: input.accountId, authentication: input.authentication });
-    const discussion = await tx.discussion.findUnique({ where: { id: source.discussionId }, select: { archivedAt: true, anchorV1: true } });
+    const discussion = await tx.discussion.findUnique({ where: { id: source.discussionId }, select: { archivedAt: true, anchorV1: true, messageSeq: true } });
     if (!context?.keyReadiness || !discussion || discussion.archivedAt !== null) return unavailable('discussion_unavailable');
+    if (!messageId && discussion.messageSeq <= deliveredSeq) return unavailable('occurrence_absent');
     let afterSeq = deliveredSeq;
     for (;;) {
         const rows = await tx.discussionMessage.findMany({ where: { discussionId: source.discussionId,
@@ -91,11 +96,40 @@ export async function detachDiscussionFollowSourceInTx(tx: Tx, input: Readonly<{
     if (edges.length) await invalidateSessionRelationProjectionsInTx(tx, edges.map(edge => edge.destinationSessionId));
 }
 
-function receiptHasAddressing(value: unknown, addressing: DiscussionAddressingV1): boolean {
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
-    return receipt.success && receipt.data.issuer === 'authenticatedMachine'
-        && receipt.data.admittedTarget?.sessionId === addressing.participantSessionId
-        && isDeepStrictEqual(receipt.data.discussionAddressing, addressing);
+/** Recovery only needs admitted original identity, so fetch just its receipt. */
+async function readUnacceptedDiscussionInputsInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]): Promise<Set<string>> {
+    const byLocalId = new Map(addresses.map(address => [deriveDiscussionFollowInputLocalIdV1(address), address]));
+    if (!byLocalId.size) return new Set();
+    const select = { localId: true, inputAdmissionReceipt: true } as const;
+    // Each address contributes up to two identity bindings, in addition to Prisma's OFFSET bind.
+    for (const chunk of portableQueryChunks({ values: [...byLocalId.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+        const where = { sessionId: { in: [...new Set(chunk.map(address => address.participantSessionId))] },
+            localId: { in: chunk.map(deriveDiscussionFollowInputLocalIdV1) } };
+        const settled = await Promise.all([tx.sessionPendingMessage.findMany({ where, select }), tx.sessionMessage.findMany({ where, select })]);
+        for (const original of settled.flat()) {
+            const address = original.localId ? byLocalId.get(original.localId) : undefined;
+            if (address && hasDiscussionInputAdmissionReceipt(original.inputAdmissionReceipt, address)) byLocalId.delete(original.localId!);
+        }
+    }
+    return new Set(byLocalId.keys());
+}
+
+/** Match outstanding asks against their exact attachment's delivered frontier. */
+export async function readDiscussionFollowFrontierPendingInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]): Promise<Set<string>> {
+    if (!addresses.length) return new Set();
+    const frontier = new Map<string, number>();
+    // Two identity bindings per address, plus relation and Prisma's OFFSET.
+    for (const chunk of portableQueryChunks({ values: addresses, bindingsPerValue: 2, fixedBindings: 2 })) {
+        const edges = await tx.sessionFollowEdge.findMany({ where: {
+            destinationSessionId: { in: [...new Set(chunk.map(address => address.participantSessionId))] },
+            sourceDiscussionId: { in: [...new Set(chunk.map(address => address.discussionId))] }, relation: 'follower',
+        }, select: { destinationSessionId: true, sourceDiscussionId: true, deliveredTranscriptSeq: true } });
+        for (const edge of edges) frontier.set(JSON.stringify([edge.sourceDiscussionId, edge.destinationSessionId]), edge.deliveredTranscriptSeq);
+    }
+    return new Set(addresses.flatMap(address => {
+        const delivered = frontier.get(JSON.stringify([address.discussionId, address.participantSessionId]));
+        return delivered !== undefined && delivered < address.throughSeq ? [deriveDiscussionFollowInputLocalIdV1(address)] : [];
+    }));
 }
 
 /**
@@ -112,34 +146,37 @@ function receiptHasAddressing(value: unknown, addressing: DiscussionAddressingV1
  * classification; current creation defaults never reinterpret an attachment.
  */
 export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly<{
-    destinationSessionId: string; destinationRuntimeAccountId: string;
+    destinationSessionId: string; destinationRuntimeAccountId: string; sourceDiscussionId?: string;
 }>, readDeliveryMuted = createDeliveryMuteReaderInTx(tx, {
     accountId: input.destinationRuntimeAccountId,
     receiver: { kind: 'session', sessionId: input.destinationSessionId },
 })): Promise<SessionFollowDiscussionPendingObservationV1[]> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { destinationSessionId: input.destinationSessionId,
-        sourceDiscussionId: { not: null }, relation: 'follower' },
-        select: { sourceDiscussionId: true, deliveredTranscriptSeq: true, policyJson: true }, orderBy: { sourceDiscussionId: 'asc' } });
+        sourceDiscussionId: input.sourceDiscussionId ?? { not: null }, relation: 'follower' },
+        select: { sourceDiscussionId: true, deliveredTranscriptSeq: true, policyJson: true,
+            sourceDiscussion: { select: { messageSeq: true } } }, orderBy: { sourceDiscussionId: 'asc' } });
     const observations: SessionFollowDiscussionPendingObservationV1[] = [];
     for (const edge of edges) {
         const discussionId = edge.sourceDiscussionId;
         if (!discussionId) continue;
+        if (edge.sourceDiscussion && edge.sourceDiscussion.messageSeq <= edge.deliveredTranscriptSeq) continue;
         let policy: FollowPolicyV1;
         try {
-            policy = createStoredReadSchema(FollowPolicyV1Schema).parse(JSON.parse(edge.policyJson));
+            policy = STORED_FOLLOW_POLICY_SCHEMA.parse(JSON.parse(edge.policyJson));
         } catch {
             continue;
         }
         let afterSeq = edge.deliveredTranscriptSeq;
+        let matched = false;
         for (;;) {
             const rows = await tx.discussionMessage.findMany({ where: { discussionId, seq: { gt: afterSeq } },
                 select: { id: true, discussionId: true, seq: true, addressingV1: true, producerV1: true }, orderBy: { seq: 'asc' }, take: DISCUSSION_DEFAULT_PAGE_SIZE_V1 });
             if (!rows.length) break;
             const candidates = rows.flatMap(row => {
-                const snapshot = createStoredReadSchema(DiscussionMessageAddressingV1Schema).safeParse(row.addressingV1);
+                const snapshot = STORED_DISCUSSION_ADDRESSING_SCHEMA.safeParse(row.addressingV1);
                 if (!snapshot.success || snapshot.data.throughSeq !== row.seq
                     || !snapshot.data.participantSessionIds.includes(input.destinationSessionId)) return [];
-                const producer = row.producerV1 === null ? null : createStoredReadSchema(DiscussionProducerV1Schema).safeParse(row.producerV1);
+                const producer = row.producerV1 === null ? null : STORED_DISCUSSION_PRODUCER_SCHEMA.safeParse(row.producerV1);
                 if (producer && !producer.success) return [];
                 const event: FollowEventV1 = snapshot.data.watcherSessionIds?.includes(input.destinationSessionId)
                     ? { kind: producer?.success ? 'message' : 'person_wrote' }
@@ -150,13 +187,9 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
                     sourceSession: producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
                     senderSessionId: producer?.success && producer.data.kind === 'agent' ? producer.data.sessionId : undefined }];
             });
-            const localIds = candidates.map(candidate => candidate.localId);
-            const settled = localIds.length ? await Promise.all([
-                tx.sessionPendingMessage.findMany({ where: { sessionId: input.destinationSessionId, localId: { in: localIds } }, select: { localId: true, inputAdmissionReceipt: true } }),
-                tx.sessionMessage.findMany({ where: { sessionId: input.destinationSessionId, localId: { in: localIds } }, select: { localId: true, inputAdmissionReceipt: true } }),
-            ]) : [];
+            const unaccepted = await readUnacceptedDiscussionInputsInTx(tx, candidates.map(candidate => candidate.addressing));
             for (const candidate of candidates) {
-                if (settled.flat().some(original => original.localId === candidate.localId && receiptHasAddressing(original.inputAdmissionReceipt, candidate.addressing))) continue;
+                if (!unaccepted.has(candidate.localId)) continue;
                 const reply = await createSessionInputReplyProgressInTx(tx, { accountId: input.destinationRuntimeAccountId,
                     reply: { mode: 'return', discussion: candidate.addressing,
                         ...(candidate.sourceSession ? { sourceSession: candidate.sourceSession } : {}) } });
@@ -171,9 +204,10 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
                     discussionInput: { addressing: candidate.addressing, original: candidate.original, reply } }).selected) continue;
                 observations.push({ source: { kind: 'discussion', discussionId }, destinationSessionId: input.destinationSessionId,
                     addressing: candidate.addressing, policy, event: candidate.event });
+                matched = true;
                 break;
             }
-            if (observations.some(observation => observation.source.discussionId === discussionId) || rows.length < DISCUSSION_DEFAULT_PAGE_SIZE_V1) break;
+            if (matched || rows.length < DISCUSSION_DEFAULT_PAGE_SIZE_V1) break;
             afterSeq = rows[rows.length - 1]!.seq;
         }
     }
@@ -183,7 +217,7 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
 /** Pending admission re-enters C1's exact current occurrence, not caller-authored routing. */
 export async function admitDiscussionFollowAddressingInTx(tx: Tx, input: Readonly<{ accountId: string; discussion: DiscussionAddressingV1 }>): Promise<boolean> {
     const current = await observeDiscussionFollowSourcesInTx(tx, { destinationSessionId: input.discussion.participantSessionId,
-        destinationRuntimeAccountId: input.accountId });
+        destinationRuntimeAccountId: input.accountId, sourceDiscussionId: input.discussion.discussionId });
     return current.some(observation => isDeepStrictEqual(observation.addressing, input.discussion));
 }
 
@@ -192,7 +226,7 @@ export async function acknowledgeDiscussionFollowInputInTx(tx: Tx, input: Readon
     if (deriveDiscussionFollowInputLocalIdV1(input.addressing) !== input.localInputId) throw new Error('Discussion Follow input identity mismatch');
     const original = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: {
         sessionId: input.addressing.participantSessionId, localId: input.localInputId } }, select: { status: true, inputAdmissionReceipt: true } });
-    if (!original || original.status !== 'queued' || !receiptHasAddressing(original.inputAdmissionReceipt, input.addressing)) throw new Error('Discussion Follow Pending acceptance is unavailable');
+    if (!original || original.status !== 'queued' || !hasDiscussionInputAdmissionReceipt(original.inputAdmissionReceipt, input.addressing)) throw new Error('Discussion Follow Pending acceptance is unavailable');
     // Advance only through this exact accepted original; receiver admission
     // retains unaccepted questions before any Pending receipt or source ACK.
     const changed = await tx.sessionFollowEdge.updateMany({ where: { destinationSessionId: input.addressing.participantSessionId,

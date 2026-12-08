@@ -1,14 +1,15 @@
 import * as React from 'react';
+import { runRemoteCliUpdateTask } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { buildMachineUpdateFactsRequest } from '@/capabilities/requests';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
-import { resolveDaemonCapabilitiesCacheKeySalt } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
+import { createMachineUpdateFactsCacheInputKey, MACHINE_UPDATE_FACTS_CACHE_SALT } from './machineUpdateFacts';
 import { machineCapabilitiesInvoke, type MachineCapabilitiesInvokeResult } from '@/sync/ops/capabilities';
-import { startAgentInstallJob, waitForAgentInstallJob, type AgentInstallJobStartOptions } from '@/agents/machineAgents/installJobs/installJobStore';
+import { ensureMachineAgentInstallJobs, readAgentInstallJob, startAgentInstallJob, waitForAgentInstallJob, type AgentInstallJobStartOptions } from '@/agents/machineAgents/installJobs/installJobStore';
+import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import type { MachineAgentJob } from '@/agents/machineAgents/machineAgentTypes';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
-import { MACHINE_RPC_POLL_INTERVAL_MS } from '@/sync/ops/machineRpcPollInterval';
 import { t } from '@/text';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -138,6 +139,33 @@ export function useUpdateBatch(
     return { batch, updateAll, updateGroup, stopAfterCurrent };
 }
 
+/** Explicit checks outlive the view that started them, just like Update All. */
+const checksByServer = new Map<string, Promise<void>>();
+const checkListeners = new Set<() => void>();
+
+export function useUpdateCheck(serverId: string, check: () => Promise<void>): Readonly<{
+    checking: boolean;
+    checkNow: () => Promise<void>;
+}> {
+    const read = React.useCallback(() => checksByServer.has(serverId), [serverId]);
+    const checking = React.useSyncExternalStore(React.useCallback((listener: () => void) => {
+        checkListeners.add(listener);
+        return () => { checkListeners.delete(listener); };
+    }, []), read, read);
+    const checkNow = React.useCallback(() => {
+        const current = checksByServer.get(serverId);
+        if (current) return current;
+        const pending = Promise.resolve().then(check).finally(() => {
+            checksByServer.delete(serverId);
+            for (const listener of checkListeners) listener();
+        });
+        checksByServer.set(serverId, pending);
+        for (const listener of checkListeners) listener();
+        return pending;
+    }, [check, serverId]);
+    return { checking, checkNow };
+}
+
 /**
  * The one record of machine-side update runs started from this app (agent CLIs, helper
  * installables, another machine's Happier CLI). Each run is the executor's own call — a machine
@@ -256,66 +284,9 @@ function describeInstallFailure(code: string | undefined): string {
 /** Five minutes: the existing installer invoke budget (`InstallableDepInstaller`). */
 const INSTALL_INVOKE_TIMEOUT_MS = 5 * 60_000;
 
-type RemoteTaskOutcome =
-    | Readonly<{ kind: 'started' }>
-    | Readonly<{ kind: 'failed'; code: string | undefined }>
-    /** The machine stopped answering before the task said whether it admitted the update. */
-    | Readonly<{ kind: 'unknown' }>;
-
-function readTaskResult(value: unknown): Readonly<{ ok: boolean; code?: string }> | null {
-    if (!value || typeof value !== 'object') return null;
-    const record = value as { ok?: unknown; error?: { code?: unknown } };
-    if (record.ok === true) return { ok: true };
-    if (record.ok === false) return { ok: false, code: typeof record.error?.code === 'string' ? record.error.code : undefined };
-    return null;
-}
-
-/**
- * `tool.systemTasks` `start` only returns a task id; the task's own outcome (it started the
- * detached updater, or a named refusal) arrives through `poll`. Ask until the task reports it, at
- * the app's machine-RPC cadence. No deadline is guessed: the task settles as soon as the updater
- * is spawned. A machine that stops answering first leaves the outcome unknown, never admitted.
- */
-async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: string, taskId: string): Promise<RemoteTaskOutcome> {
-    for (;;) {
-        const polled = await machineCapabilitiesInvoke(machineId, {
-            id: 'tool.systemTasks',
-            method: 'poll',
-            params: { taskId, cursor: 0 },
-        }, scope);
-        if (!polled.supported || !polled.response.ok) return { kind: 'unknown' };
-        const payload = polled.response.result as { result?: unknown } | null;
-        const result = readTaskResult(payload?.result);
-        if (result) return result.ok ? { kind: 'started' } : { kind: 'failed', code: result.code };
-        await new Promise((resolve) => setTimeout(resolve, MACHINE_RPC_POLL_INTERVAL_MS));
-    }
-}
-
 async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, machineId: string, lastUpdateSignature: string): Promise<void> {
     const serverId = scope.serverId;
-    const started = await machineCapabilitiesInvoke(machineId, {
-        id: 'tool.systemTasks',
-        method: 'start',
-        params: { spec: { protocolVersion: 1, kind: 'cli.update.v1', params: {} } },
-    }, scope);
-    if (!started.supported) {
-        // A transport loss may still have reached the machine: unknown (Retry), not a refusal.
-        setRecord(serverId, itemId, {
-            status: 'failed',
-            message: started.reason === 'error' ? t('updates.row.outcomeUnknown') : describeRemoteFailure(undefined),
-        });
-        return;
-    }
-    if (!started.response.ok) {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(started.response.error.code) });
-        return;
-    }
-    const taskId = (started.response.result as { taskId?: unknown } | null)?.taskId;
-    if (typeof taskId !== 'string' || !taskId) {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(undefined) });
-        return;
-    }
-    const outcome = await awaitRemoteTaskOutcome(scope, machineId, taskId);
+    const outcome = await runRemoteCliUpdateTask(request => machineCapabilitiesInvoke(machineId, request, scope));
     if (outcome.kind === 'unknown') {
         setRecord(serverId, itemId, { status: 'failed', message: t('updates.row.outcomeUnknown') });
         return;
@@ -335,15 +306,16 @@ async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, mac
  * latest version) through the capability-cache owner, so a finished update resolves its row and
  * the pill count from the machine's own answer.
  */
-export function refreshMachineUpdateFacts(serverId: string, machineId: string, options?: Readonly<{ accountScope: ServerAccountScope }>): void {
+export async function refreshMachineUpdateFacts(serverId: string, machineId: string, options?: Readonly<{ accountScope: ServerAccountScope }>): Promise<void> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId)
         || (options?.accountScope && (options.accountScope.accountId !== lifetime.scope.accountId
             || !areServerProfileIdentifiersEquivalent(options.accountScope.serverId, serverId)))) return;
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
-    void prefetchMachineCapabilities({ machineId, serverId, signal: controller.signal, accountLifetime: lifetime,
-        cacheKeySalt: resolveDaemonCapabilitiesCacheKeySalt({ id: machineId }, serverId) || null,
+    await prefetchMachineCapabilities({ machineId, serverId, signal: controller.signal, accountLifetime: lifetime,
+        cacheKeySalt: MACHINE_UPDATE_FACTS_CACHE_SALT,
+        cacheInputKey: createMachineUpdateFactsCacheInputKey({ machineId, serverId, accountId: lifetime.scope.accountId }),
         request: { ...buildMachineUpdateFactsRequest(), bypassCache: true } }).finally(() => retirement.dispose());
 }
 
@@ -353,7 +325,15 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
     const target = { ...scope, machineId: item.machineId, agentId: item.subject.agentId };
     setRecord(scope.serverId, item.id, { status: 'running' });
     try {
-        const job = await startAgentInstallJob(target, 'update', options);
+        const previous = readAgentInstallJob(target);
+        let job: MachineAgentJob;
+        if (previous?.readFailure && !previous.outcome) {
+            // Retry observation of the admitted job; its installer may already have finished.
+            await ensureMachineAgentInstallJobs(target);
+            const recovered = readAgentInstallJob(target);
+            if (!recovered) throw new AgentInstallJobRpcError('job_not_found');
+            job = recovered;
+        } else job = await startAgentInstallJob(target, 'update', options);
         // The Action returns the real job id immediately. The existing store keeps settlement
         // observable when the row closes, and the batch can wait on that very same admitted job.
         void (async () => {
@@ -391,7 +371,7 @@ export async function runMachineItemUpdate(
 ): Promise<void | MachineCapabilitiesInvokeResult> {
     const machineId = item.machineId;
     if (!machineId || item.action.kind !== 'run') return;
-    // Captured once: mutation and polls authenticate as the account that initiated this row.
+    // Captured once: the mutation and its observation authenticate as the account that initiated this row.
     const scope = context.scope;
     const serverId = scope.serverId;
     if (readScope(serverId).get(item.id)?.status === 'running') return;
@@ -402,35 +382,52 @@ export async function runMachineItemUpdate(
         } catch { /* The shared projection already retains the admitted job's failure. */ }
         return;
     }
-    setRecord(serverId, item.id, { status: 'running' });
-
     const subject = item.subject;
-    try {
-        if (subject.kind === 'happier-cli') {
+    if (subject.kind === 'happier-cli') {
+        setRecord(serverId, item.id, { status: 'running' });
+        try {
             await runRemoteCliUpdate(scope, item.id, machineId, context.lastUpdateSignature ?? '');
-            return;
-        }
-
-        const request = subject.kind === 'installable'
-                ? (() => {
-                    const entry = getInstallablesRegistryEntries().find((candidate) => candidate.key === subject.key);
-                    return entry ? { id: entry.capabilityId, method: 'upgrade' } : null;
-                })()
-                : null;
-        if (!request) {
+        } catch {
             setRecord(serverId, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
-            return;
+            return { supported: false, reason: 'error' };
+        } finally {
+            await refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
         }
-        const result = await machineCapabilitiesInvoke(machineId, request, { ...scope, timeoutMs: INSTALL_INVOKE_TIMEOUT_MS });
+        return;
+    }
+    const entry = subject.kind === 'installable'
+        ? getInstallablesRegistryEntries().find(candidate => candidate.key === subject.key)
+        : undefined;
+    if (!entry) {
+        setRecord(serverId, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
+        return;
+    }
+    return observeMachineToolItemUpdate(item.id, scope, machineId, () =>
+        machineCapabilitiesInvoke(machineId, { id: entry.capabilityId, method: 'upgrade' },
+            { ...scope, timeoutMs: INSTALL_INVOKE_TIMEOUT_MS }));
+}
+
+/** Project an admitted Tool invocation into the Updates row. */
+export async function observeMachineToolItemUpdate(
+    itemId: string,
+    scope: ServerAccountScope,
+    machineId: string,
+    invoke: () => Promise<MachineCapabilitiesInvokeResult>,
+): Promise<MachineCapabilitiesInvokeResult> {
+    const serverId = scope.serverId;
+    setRecord(serverId, itemId, { status: 'running' });
+    let completed: 'finished' | 'alreadyCurrent' | null = null;
+    try {
+        const result = await invoke();
         if (!result.supported) {
-            setRecord(serverId, item.id, {
+            setRecord(serverId, itemId, {
                 status: 'failed',
                 message: result.reason === 'not-supported' ? t('deps.installNotSupported') : t('updates.row.failedGeneric'),
             });
             return result;
         }
         if (!result.response.ok) {
-            setRecord(serverId, item.id, {
+            setRecord(serverId, itemId, {
                 status: 'failed',
                 message: readRuntimeSentence(result.response.error.message) ?? describeInstallFailure(result.response.error.code),
                 logPath: typeof result.response.logPath === 'string' ? result.response.logPath : null,
@@ -439,16 +436,19 @@ export async function runMachineItemUpdate(
         }
         const outcome = result.response.result as { alreadyCurrent?: unknown } | null | undefined;
         if (outcome?.alreadyCurrent === true) {
-            setRecord(serverId, item.id, { status: 'alreadyCurrent' });
+            completed = 'alreadyCurrent';
             return result;
         }
-        setRecord(serverId, item.id, { status: 'finished' });
-        recordUpdateCompleted(scope, item.id);
+        completed = 'finished';
         return result;
     } catch (error) {
-        setRecord(serverId, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
+        setRecord(serverId, itemId, { status: 'failed', message: t('updates.row.failedGeneric') });
         return { supported: false, reason: 'error' };
     } finally {
-        refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
+        await refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
+        if (completed) {
+            setRecord(serverId, itemId, { status: completed });
+            if (completed === 'finished') recordUpdateCompleted(scope, itemId);
+        }
     }
 }

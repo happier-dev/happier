@@ -1,8 +1,39 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
+import { createThinkingFoldedPredicate } from './transcriptRowRhythm';
 import type { TranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { useTranscriptToolCallsExpansionState } from './useTranscriptToolCallsExpansionState';
+
+/** What decides a plan step's default disclosure. */
+export type TranscriptPlanStepDisclosureFacts = Readonly<{
+    /** The step has not finished (it runs, waits for the person, or is blocked). */
+    active: boolean;
+    /** It holds rows that were unread when this transcript was opened. */
+    holdsUnread: boolean;
+    /** One of its calls waits for the person's approval. */
+    awaitsApproval: boolean;
+}>;
+
+export type TranscriptPlanStepDisclosure = Readonly<{ expanded: boolean; foldable: boolean }>;
+
+const OPEN_UNFOLDABLE: TranscriptPlanStepDisclosure = Object.freeze({ expanded: true, foldable: false });
+const OPEN: TranscriptPlanStepDisclosure = Object.freeze({ expanded: true, foldable: true });
+const FOLDED: TranscriptPlanStepDisclosure = Object.freeze({ expanded: false, foldable: true });
+
+/**
+ * A plan step is open while it is active and folds when done, like thinking's default; a finished step that holds
+ * unread rows stays open so the New divider is never buried. A person's open or close wins for the visit, except
+ * that a step waiting on an approval cannot fold.
+ */
+export function resolveTranscriptPlanStepDisclosure(
+    facts: TranscriptPlanStepDisclosureFacts,
+    override: boolean | undefined,
+): TranscriptPlanStepDisclosure {
+    if (facts.awaitsApproval) return OPEN_UNFOLDABLE;
+    const expanded = override ?? (facts.active || facts.holdsUnread);
+    return expanded ? OPEN : FOLDED;
+}
 
 export function useTranscriptExpansionState(params: Readonly<{
     showToolCalls?: boolean;
@@ -13,8 +44,8 @@ export function useTranscriptExpansionState(params: Readonly<{
         recordLocalTranscriptInteractionIntent,
         prepareLocalHeightChange,
     } = params;
-    const sessionThinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
-    const sessionThinkingInlinePresentation = useSetting('sessionThinkingInlinePresentation');
+    const sessionThinkingDisplayMode = useTranscriptSetting('sessionThinkingDisplayMode');
+    const sessionThinkingInlinePresentation = useTranscriptSetting('sessionThinkingInlinePresentation');
     const thinkingDefaultExpanded =
         sessionThinkingDisplayMode === 'inline' && sessionThinkingInlinePresentation === 'full';
     const [thinkingExpandedByMessageId, setThinkingExpandedByMessageId] = React.useState<ReadonlyMap<string, boolean>>(
@@ -51,6 +82,25 @@ export function useTranscriptExpansionState(params: Readonly<{
         prepareExpansionStateChange,
     });
 
+    // Plan steps keep only the person's choices: the default follows the step's own facts.
+    const [planStepExpandedById, setPlanStepExpandedById] = React.useState<ReadonlyMap<string, boolean>>(
+        () => new Map<string, boolean>(),
+    );
+    const resolvePlanStepDisclosure = React.useCallback(
+        (stepId: string, facts: TranscriptPlanStepDisclosureFacts): TranscriptPlanStepDisclosure =>
+            resolveTranscriptPlanStepDisclosure(facts, planStepExpandedById.get(stepId)),
+        [planStepExpandedById],
+    );
+    const setPlanStepExpanded = React.useCallback((stepId: string, expanded: boolean) => {
+        prepareExpansionStateChange({ reason: expanded ? 'expand' : 'collapse', sourceId: stepId });
+        setPlanStepExpandedById((prev) => {
+            if (prev.get(stepId) === expanded) return prev;
+            const next = new Map(prev);
+            next.set(stepId, expanded);
+            return next;
+        });
+    }, [prepareExpansionStateChange]);
+
     const setThinkingExpanded = React.useCallback((messageId: string, expanded: boolean) => {
         if (resolveThinkingExpanded(messageId) === expanded) return;
         prepareExpansionStateChange({
@@ -60,9 +110,18 @@ export function useTranscriptExpansionState(params: Readonly<{
         applyThinkingExpanded(messageId, expanded);
     }, [applyThinkingExpanded, prepareExpansionStateChange, resolveThinkingExpanded]);
 
+    // An inline thought folded to its one line: it draws no action row, so it joins its run (`transcriptRowRhythm.ts`).
+    const resolveThinkingFolded = React.useMemo(
+        () => createThinkingFoldedPredicate(sessionThinkingDisplayMode, resolveThinkingExpanded),
+        [resolveThinkingExpanded, sessionThinkingDisplayMode],
+    );
+
     return {
         ...toolCallsExpansion,
+        resolvePlanStepDisclosure,
         resolveThinkingExpanded,
+        resolveThinkingFolded,
+        setPlanStepExpanded,
         setThinkingExpanded,
     };
 }

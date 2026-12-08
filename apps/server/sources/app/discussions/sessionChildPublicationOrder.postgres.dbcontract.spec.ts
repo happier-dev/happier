@@ -158,7 +158,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Session child p
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), metadata: JSON.stringify({ t: "encrypted", c: "" }), encryptionMode: "e2ee",
         } });
-        const envelope = () => sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const envelope = () => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: binding.contentPublicKey, randomBytes: length => tweetnacl.randomBytes(length) });
         const replacement = new Uint8Array(envelope());
         await db.sessionDataKeyEnvelope.create({ data: {

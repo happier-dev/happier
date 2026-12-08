@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 
@@ -17,19 +18,23 @@ const authentication = createPresentUserSessionAccessAuthentication();
  * the decisions this contract is about.
  */
 const badgePushes = vi.hoisted(() => [] as { accountId: string; badge: number | undefined; type: unknown }[]);
-vi.mock("@/app/activity/accountPushTransport", () => ({
-    sendAccountExpoPushMessages: async (
-        deliveries: ReadonlyArray<{ accountId: string; message: { badge?: number; data?: { type?: unknown } } }>,
-    ) => {
-        for (const delivery of deliveries) {
-            badgePushes.push({
-                accountId: delivery.accountId,
-                badge: delivery.message.badge,
-                type: delivery.message.data?.type,
-            });
-        }
-    },
-}));
+vi.mock("expo-server-sdk", async (importOriginal) => {
+    const { Expo } = await importOriginal<typeof import("expo-server-sdk")>();
+    return {
+        Expo: class extends Expo {
+            override async sendPushNotificationsAsync(messages: import("expo-server-sdk").ExpoPushMessage[]) {
+                return messages.map((message) => {
+                    badgePushes.push({
+                        accountId: String(message.to).slice("ExponentPushToken[".length, -1),
+                        badge: message.badge,
+                        type: message.data?.type,
+                    });
+                    return { status: "ok" as const, id: "discussion-test-ticket" };
+                });
+            }
+        },
+    };
+});
 
 /** The refresh is coalesced on a 25 ms timer, so settle before asserting. */
 async function settledBadgePushes(): Promise<Map<string, number | undefined>> {
@@ -59,13 +64,14 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         const owner = await account();
         const follower = await account();
         const browser = await account();
+        await makeShareEligibleForTest(owner.id, [follower.id, browser.id]);
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain",
             metadata: JSON.stringify({ t: "plain", v: {} }),
         } });
         for (const reader of [follower, browser]) {
-            await db.sessionShare.create({ data: {
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: reader.id, accessLevel: "edit",
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: reader.id, accessLevel: "edit",
             } });
             await db.accountPushToken.create({ data: {
                 accountId: reader.id, token: `ExponentPushToken[${reader.id}]`,
@@ -114,6 +120,15 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         expect(afterCreate.has(browser.id)).toBe(false);
 
         badgePushes.length = 0;
+        expect((await setDiscussionReadCursor({
+            actorAccountId: follower.id,
+            discussionId: created.value.discussion.id,
+            lastReadSeq: 1,
+            authentication,
+        })).ok).toBe(true);
+        expect((await settledBadgePushes()).get(follower.id)).toBe(0);
+
+        badgePushes.length = 0;
         expect((await postDiscussionMessage({
             actorAccountId: owner.id,
             discussionId: created.value.discussion.id,
@@ -157,5 +172,11 @@ describe("Discussion grants control Account badge facts (SQLite)", () => {
         const settled = await settledBadgePushes();
         expect([...settled.keys()]).toEqual([follower.id]);
         expect(settled.get(follower.id)).toBe(0);
+        const change = await db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: follower.id, kind: 'discussion', entityId: created.value.discussion.id } },
+            select: { hint: true },
+        });
+        // A private cursor never erases the pending first-message invalidation.
+        expect(change.hint).toEqual({ v: 1, discussions: true, changes: { resource: true, readState: true } });
     });
 });

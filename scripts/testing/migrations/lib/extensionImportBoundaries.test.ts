@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -7,6 +7,13 @@ import { fileURLToPath } from 'node:url';
 
 import { validateExtensionImportBoundaries } from './extensionImportBoundaries.ts';
 import { collectFileInventory } from './collectFileInventory.ts';
+
+test('database workbench imports the shared databases package through the public plugin boundary', () => {
+  const result = validateExtensionImportBoundaries({
+    changedFiles: ['packages/plugins/database-workbench/src/manifest.ts', 'packages/plugins/database-workbench/src/worktreeTargets.ts'],
+  });
+  assert.deepEqual(result.errors, []);
+});
 
 test('Codex production sources consume only the public plugin boundary', () => {
   const rootDir = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -297,6 +304,54 @@ test('extension import boundary validator rejects Protocol runtime dependencies 
   );
 });
 
+test('published database library exports remain public without opening host-private packages or subpaths', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const databaseExports = { '.': './dist/index.js', './postgresql': './dist/postgresql/index.js',
+    './mysql': './dist/mysql/index.js', './sqlite': './dist/sqlite/index.js' };
+  const databaseSpecifiers = Object.keys(databaseExports)
+    .map(key => key === '.' ? '@happier-dev/databases' : `@happier-dev/databases/${key.slice(2)}`)
+    .sort();
+  const librarySourcePath = 'packages/databases/src/index.ts';
+  const libraryManifestPath = join(rootDir, 'packages/databases/package.json');
+  const libraryManifest = { name: '@happier-dev/databases', private: false, exports: databaseExports };
+  const files = {
+    'packages/database-protocol/package.json': JSON.stringify({ name: '@happier-dev/database-protocol', private: false,
+      exports: { '.': './dist/index.js', './v1': './dist/v1/index.js', './testing/v1': './dist/testing/v1/index.js' } }),
+    'packages/databases/package.json': JSON.stringify(libraryManifest),
+    [librarySourcePath]: "import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata'; export type Access = ActionRequiredAuthority;",
+    'packages/host-dependent/package.json': JSON.stringify({ name: '@happier-dev/host-dependent', private: false,
+      exports: { '.': './dist/index.js' } }),
+    'packages/host-dependent/src/index.ts': "export * from '@happier-dev/protocol/actions/metadata';",
+    'packages/plugins/acme/package.json': JSON.stringify({ dependencies: { '@happier-dev/database-protocol': '0.0.0',
+      '@happier-dev/databases': '0.0.0', '@happier-dev/host-dependent': '0.0.0' } }),
+    'packages/plugins/acme/src/index.ts': [
+      "import '@happier-dev/database-protocol';", "import '@happier-dev/database-protocol/v1';",
+      ...databaseSpecifiers.map(specifier => `import '${specifier}';`),
+    ].join('\n'),
+  };
+  for (const [filePath, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(rootDir, filePath)), { recursive: true });
+    writeFileSync(join(rootDir, filePath), content);
+  }
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations.map(({ specifier, kind }) => ({ specifier, kind })),
+    databaseSpecifiers.map(specifier => ({ specifier, kind: 'forbidden-private-happier-import' })));
+  writeFileSync(join(rootDir, librarySourcePath),
+    "import type { PluginInvocationContext } from '@happier-dev/plugin-sdk'; export type Access = PluginInvocationContext;");
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations, []);
+  writeFileSync(join(rootDir, 'packages/plugins/acme/src/private.ts'),
+    "import '@happier-dev/databases/internal'; import '@happier-dev/host-dependent';");
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations.map(({ specifier, kind }) => ({ specifier, kind })), [
+    { specifier: '@happier-dev/databases/internal', kind: 'forbidden-private-happier-import' },
+    { specifier: '@happier-dev/host-dependent', kind: 'forbidden-private-happier-import' },
+  ]);
+  writeFileSync(libraryManifestPath, JSON.stringify({ ...libraryManifest, private: true }));
+  const privateLibrary = validateExtensionImportBoundaries({ rootDir });
+  for (const specifier of databaseSpecifiers) {
+    assert.ok(privateLibrary.violations.some(violation => violation.specifier === specifier && violation.kind === 'forbidden-private-happier-import'));
+  }
+});
+
 test('extension import boundary validator admits published feature-protocol exports while rejecting private Protocol and Agents packages', () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
   mkdirSync(join(rootDir, 'packages/plugins/acme/src'), { recursive: true });
@@ -401,24 +456,37 @@ test('extension import boundary validator default-denies declared private @happi
         '.': './dist/index.js',
         './agents/runtime': './dist/agents/runtime/index.js',
         './host/registration': './dist/host/registration/index.js',
+        './first-party/runtime': './dist/first-party/runtime/index.js',
       },
     }),
     'utf8',
   );
-  mkdirSync(join(rootDir, 'packages/plugin-ui'), { recursive: true });
+  mkdirSync(join(rootDir, 'packages/plugin-ui/src'), { recursive: true });
   writeFileSync(
     join(rootDir, 'packages/plugin-ui/package.json'),
-    JSON.stringify({ exports: { '.': './dist/index.js' } }),
+    JSON.stringify({
+      name: '@happier-dev/plugin-ui',
+      private: false,
+      exports: {
+        '.': './dist/index.js',
+        './components': './dist/components/index.js',
+        './presentation/typeScale': './dist/presentation/typeScale.js',
+      },
+    }),
     'utf8',
   );
+  writeFileSync(join(rootDir, 'packages/plugin-ui/src/index.ts'), 'export const usePluginUi = () => null;', 'utf8');
   writeFileSync(
     join(rootDir, 'packages/plugins/acme/src/agent/runtime.ts'),
     [
       "import { privateRuntime } from '@happier-dev/agents';",
       "import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';",
+      "import { bundledRuntime } from '@happier-dev/plugin-sdk/first-party/runtime';",
       "import { missingPublicProjection } from '@happier-dev/plugin-sdk/not-public';",
       "import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';",
       "import { usePluginUi } from '@happier-dev/plugin-ui';",
+      "import { Button } from '@happier-dev/plugin-ui/components';",
+      "import { typeScale } from '@happier-dev/plugin-ui/presentation/typeScale';",
       'export const ok: AgentRuntime | null = privateRuntime && createPluginRegistrationScope && missingPublicProjection ? null : usePluginUi;',
       '',
     ].join('\n'),
@@ -437,6 +505,12 @@ test('extension import boundary validator default-denies declared private @happi
       },
       {
         filePath: 'packages/plugins/acme/src/agent/runtime.ts',
+        specifier: '@happier-dev/plugin-sdk/first-party/runtime',
+        kind: 'forbidden-private-happier-import',
+        details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
+      },
+      {
+        filePath: 'packages/plugins/acme/src/agent/runtime.ts',
         specifier: '@happier-dev/plugin-sdk/host/registration',
         kind: 'forbidden-private-happier-import',
         details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
@@ -444,6 +518,12 @@ test('extension import boundary validator default-denies declared private @happi
       {
         filePath: 'packages/plugins/acme/src/agent/runtime.ts',
         specifier: '@happier-dev/plugin-sdk/not-public',
+        kind: 'forbidden-private-happier-import',
+        details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
+      },
+      {
+        filePath: 'packages/plugins/acme/src/agent/runtime.ts',
+        specifier: '@happier-dev/plugin-ui/presentation/typeScale',
         kind: 'forbidden-private-happier-import',
         details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
       },
@@ -580,19 +660,16 @@ test('extension import boundary validator admits a public shared package authore
   );
 });
 
-test('extension import boundary validator scopes privileged adapter exceptions to an exact file and specifier', () => {
+test('extension import boundary validator rejects a private request-auth import in a former exception path', () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
-  const privilegedFile = 'packages/plugins/opencode/src/agent/auth/services/requestAuth/assets.ts';
-  const neighboringFile = 'packages/plugins/opencode/src/agent/auth/services/requestAuth/unapproved.ts';
-  for (const filePath of [privilegedFile, neighboringFile]) {
-    const absolutePath = join(rootDir, filePath);
-    mkdirSync(dirname(absolutePath), { recursive: true });
-    writeFileSync(
-      absolutePath,
-      "import { requestAuth } from '@happier-dev/agents/request-auth';\nexport const ok = requestAuth;\n",
-      'utf8',
-    );
-  }
+  const formerExceptionPath = 'packages/plugins/opencode/src/agent/auth/services/requestAuth/assets.ts';
+  const absolutePath = join(rootDir, formerExceptionPath);
+  mkdirSync(dirname(absolutePath), { recursive: true });
+  writeFileSync(
+    absolutePath,
+    "import { requestAuth } from '@happier-dev/agents/request-auth';\nexport const ok = requestAuth;\n",
+    'utf8',
+  );
   writeFileSync(
     join(rootDir, 'packages/plugins/opencode/package.json'),
     JSON.stringify({
@@ -606,7 +683,7 @@ test('extension import boundary validator scopes privileged adapter exceptions t
   assert.deepEqual(
     result.violations.filter((violation) => violation.kind === 'forbidden-private-happier-import'),
     [{
-      filePath: neighboringFile,
+      filePath: formerExceptionPath,
       specifier: '@happier-dev/agents/request-auth',
       kind: 'forbidden-private-happier-import',
       details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
@@ -1028,4 +1105,96 @@ test('extension import boundary validator distinguishes generated upstream sourc
   assert.ok(pluginImport.violations.every((violation) => (
     violation.filePath !== 'packages/plugins/acme/src/agent/generatedExtension.ts'
   )));
+});
+
+
+test('changed-file validation inspects selected sources and checks manifests against their whole plugin', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const files = {
+    'packages/plugins/acme/package.json': JSON.stringify({ dependencies: { zod: '1' } }),
+    'packages/plugins/acme/src/selected.ts': "import { z } from 'zod';",
+    'packages/plugins/acme/src/unselected.ts': "import { hidden } from '@happier-dev/agents';",
+  };
+  for (const [filePath, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(rootDir, filePath)), { recursive: true });
+    writeFileSync(join(rootDir, filePath), content);
+  }
+  assert.equal(validateExtensionImportBoundaries({ rootDir, changedFiles: [
+    'packages\\plugins\\acme\\src\\selected.ts', 'packages/plugins/acme/src/deleted.ts',
+  ] }).ok, true);
+  assert.equal(validateExtensionImportBoundaries({ rootDir, changedFiles: [] }).ok, true);
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir, changedFiles: ['packages/plugins/acme/package.json'] })
+    .violations.map(({ filePath }) => filePath), ['packages/plugins/acme/src/unselected.ts']);
+  assert.equal(validateExtensionImportBoundaries({ rootDir }).ok, false);
+});
+
+test('module namespace, bracket access and inline createRequire loads cannot bypass plugin boundaries', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const shapes = [
+    "import * as modules from 'node:module'; modules.createRequire(import.meta.url)('@happier-dev/agents');",
+    "import modules from 'node:module'; const load = modules.createRequire(import.meta.url); load('@happier-dev/agents');",
+    "import { createRequire } from 'node:module'; createRequire(import.meta.url)('@happier-dev/agents');",
+    "module['require']('@happier-dev/agents');",
+    "const load = require; load('@happier-dev/agents');",
+    "const load = module['require']; load('@happier-dev/agents');",
+    "import modules = require('node:module'); modules.createRequire(import.meta.url)('@happier-dev/agents');",
+    "const { createRequire } = await import('node:module'); createRequire(import.meta.url)('@happier-dev/agents');",
+    "const { createRequire } = require('node:module'); const load = createRequire(import.meta.url); load('@happier-dev/agents');",
+    "const modules = require('node:module'); const load = modules['createRequire'](import.meta.url); load('@happier-dev/agents');",
+  ];
+  const inventory = shapes.map((content, index) => ({ filePath: `packages/plugins/acme/src/load${index}.ts`, content }));
+  const result = validateExtensionImportBoundaries({ rootDir, inventory });
+  assert.deepEqual(result.violations.filter(({ kind }) => kind === 'forbidden-private-happier-import')
+    .map(({ filePath }) => filePath), inventory.map(({ filePath }) => filePath));
+});
+
+
+test('public shared-package admission follows public dependencies without admitting host-private chains', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const packages = {
+    'a-dependent': { private: false, dependency: '@happier-dev/z-leaf' },
+    'z-leaf': { private: false, dependency: '@happier-dev/plugin-sdk' },
+    'host-leaf': { private: false, dependency: '@happier-dev/agents' },
+    'host-dependent': { private: false, dependency: '@happier-dev/host-leaf' },
+    'private-leaf': { private: true, dependency: '@happier-dev/plugin-sdk' },
+    'host-relative': { private: false, dependency: '../../agents/src/index.ts' },
+    'host-alias': { private: false, dependency: '@/host' },
+    'host-app': { private: false, dependency: 'apps/cli/src/host' },
+    'host-dynamic': { private: false, dependency: '@happier-dev/plugin-sdk' },
+  };
+  for (const [name, { private: isPrivate, dependency }] of Object.entries(packages)) {
+    mkdirSync(join(rootDir, `packages/${name}/src`), { recursive: true });
+    writeFileSync(join(rootDir, `packages/${name}/package.json`), JSON.stringify({
+      name: `@happier-dev/${name}`, private: isPrivate, exports: { '.': './dist/index.js' },
+    }));
+    writeFileSync(join(rootDir, `packages/${name}/src/index.ts`), `export * from '${dependency}';`);
+  }
+  writeFileSync(join(rootDir, 'packages/host-dynamic/src/index.ts'), 'export const value = import(process.env.HOST_MODULE);');
+  const names = Object.keys(packages).map(name => `@happier-dev/${name}`);
+  mkdirSync(join(rootDir, 'packages/plugins/acme/src'), { recursive: true });
+  writeFileSync(join(rootDir, 'packages/plugins/acme/package.json'), JSON.stringify({
+    dependencies: Object.fromEntries(names.map(name => [name, '1'])),
+  }));
+  writeFileSync(join(rootDir, 'packages/plugins/acme/src/index.ts'), names.map(name => `export * from '${name}';`).join('\n'));
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir }).violations.map(({ specifier }) => specifier),
+    ['@happier-dev/host-alias', '@happier-dev/host-app', '@happier-dev/host-dependent', '@happier-dev/host-dynamic', '@happier-dev/host-leaf', '@happier-dev/host-relative', '@happier-dev/private-leaf']);
+});
+
+
+test('declaration artifacts do not duplicate authored plugin source boundary findings', (t) => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'happier-extension-import-boundary-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const inventory = [
+    { filePath: 'packages/plugins/acme/src/index.d.ts', content: "export * from '@happier-dev/agents';" },
+    { filePath: 'packages/plugins/acme/src/index.d.mts', content: "export * from '@happier-dev/agents';" },
+    { filePath: 'packages/plugins/acme/src/index.d.cts', content: "export * from '@happier-dev/agents';" },
+    { filePath: 'packages/plugins/acme/src/index.ts', content: 'export const value = true;' },
+  ];
+  assert.equal(validateExtensionImportBoundaries({ rootDir, inventory }).ok, true);
+  inventory[3]!.content = "export type Value = import('@happier-dev/agents').Value;";
+  assert.deepEqual(validateExtensionImportBoundaries({ rootDir, inventory }).violations.map(({ filePath }) => filePath),
+    ['packages/plugins/acme/src/index.ts']);
 });

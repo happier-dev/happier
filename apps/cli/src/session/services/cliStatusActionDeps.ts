@@ -18,7 +18,9 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
+import type { createCliMachineInventoryActionDeps } from '@/session/actions/cliActionDeps/machineInventory';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionWorkStateGet' | 'sessionWaitIdle'>;
 export function createCliSessionStatusActionDeps(
@@ -37,7 +39,7 @@ export function createCliSessionStatusActionDeps(
     resolveProjectHomeIdentity: CliProjectAdmission['resolveProjectHomeIdentity'];
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     withProjectHome: CliProjectAdmission['withProjectHome'];
-    machinesAgentsList: NonNullable<ActionExecutorDeps['machinesAgentsList']>;
+    machinesAgentsList: ReturnType<typeof createCliMachineInventoryActionDeps>['machinesAgentsList'];
     readHomeDomainAction: () => ActionExecutorDeps['homeDomainAction'];
   }>,
 ): FamilyActionDeps {
@@ -57,6 +59,7 @@ export function createCliSessionStatusActionDeps(
       };
       if (!await sessionHome(serverId) || !await sessionHome(context?.serverId)) return executionRunActionFailure('server_scope_mismatch');
       const credentials = params.credentials;
+      const effectActionId = context?.externalActionExecutionAuthorization?.binding.actionId ?? 'session.status.get';
       // Only the existing admitted host authority may use the ordinary Account
       // transport. Preserve signed/custom credentials and automation ceilings;
       // a different read token must never borrow the content credential to write.
@@ -66,44 +69,46 @@ export function createCliSessionStatusActionDeps(
       const { getSessionStatus } = await import("@/session/services/getSessionStatus");
       const read = () => getSessionStatus({ credentials, idOrPrefix: sessionId, live: live === true,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
-        ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspace: async (metadata: unknown) => {
-          if (await projectAccountAdmission(serverId ?? undefined, context)) return undefined;
+        ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
+          const unavailable = { projectContextSource: { kind: 'unavailable' as const } };
+          if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;
           try {
             await assertProjectRequesterCurrent(context);
             const [{ readProjectAccountRows }, { resolveSessionProjectKeyV1, workspaceAddressFromRefV1 }] = await Promise.all([
               import('@/workspaces/projectAccountRows'), import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1'),
             ]);
+            const { resolveSessionProjectContextSourceV1 } = await import('@happier-dev/protocol/projects/projectListProjectionV1');
             const homeId = await resolveProjectHomeIdentity();
-            const workspaceId = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-              ? Reflect.get(metadata, 'workspaceId') : undefined;
             const accountId = readAccountIdFromToken(credentials.token);
-            if (!context?.externalActionExecutionAuthorization && !accountId) return undefined;
+            if (!context?.externalActionExecutionAuthorization && !accountId) return unavailable;
             if (params.savedSecretOperationContext && (params.savedSecretOperationContext.credentials.token !== credentials.token
               || params.savedSecretOperationContext.serverHttpBaseUrl.replace(/\/+$/, '')
-                !== (params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, ''))) return undefined;
+                !== (params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, ''))) return unavailable;
             const authority: ProjectAccountRowsInput = context?.externalActionExecutionAuthorization
-              ? projectRowsAuthority(context, 'session.status.get', operationSignal)
+              ? projectRowsAuthority(context, effectActionId, operationSignal)
               : { credentials, serverId: projectHomeId, ...(operationSignal ? { signal: operationSignal } : {}),
                 sessionCustody: { serverId: projectHomeId, accountId: accountId!,
                   serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
                   isCurrent: async () => !await projectAccountAdmission(serverId ?? undefined, context)
                     && (await params.savedSecretOperationContext?.isCurrent(operationSignal) ?? true) } };
-            // An accepted id needs one row; older path-associated Sessions use the canonical Home-scoped census.
+            const { waitForPendingAcceptedSessionWorkspace } = await import('@/daemon/sessions/registerAcceptedSessionWorkspace');
+            const pendingRegistration = waitForPendingAcceptedSessionWorkspace(resolvedSessionId, operationSignal);
+            if (pendingRegistration) await pendingRegistration;
+            // Source association belongs to the accepted Project, including its sibling checkouts.
             const rows = await readProjectAccountRows({ ...authority,
-              selection: typeof workspaceId === 'string' && workspaceId.trim()
-                ? { key: { kind: 'workspace-ref', serverId: homeId, id: workspaceId.trim() } }
-                : { kinds: ['workspace-ref'], serverId: homeId } });
+              selection: { kinds: ['workspace-ref'], serverId: homeId } });
             await assertProjectRequesterCurrent(context);
-            if (await projectAccountAdmission(serverId ?? undefined, context)) return undefined;
+            if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;
             operationSignal?.throwIfAborted();
             const resolved = resolveSessionProjectKeyV1(metadata, homeId, rows.workspaceRefs);
-            if (resolved.kind !== 'resolved' || !resolved.ref) return undefined;
-            return { checkout: workspaceAddressFromRefV1(resolved.ref),
-              ...(resolved.ref.repositoryIdentity ? { repository: resolved.ref.repositoryIdentity } : {}) };
-          } catch {
+            return { projectContextSource: resolveSessionProjectContextSourceV1({ resolution: resolved, workspaceRefs: rows.workspaceRefs }),
+              ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: { checkout: workspaceAddressFromRefV1(resolved.ref),
+                ...(resolved.ref.repositoryIdentity ? { repository: resolved.ref.repositoryIdentity } : {}) } } : {}) };
+          } catch (error) {
             operationSignal?.throwIfAborted();
             // Unavailable or inadmissible private rows do not turn into a guessed checkout.
-            return undefined;
+            return { projectContextSource: { kind: 'unavailable' as const,
+              failureCause: projectActionFailureCauseV1(error, 'session.accepted_workspace') } };
           }
         } } : {}),
         ...(operation ? { operation } : {}), ...(credentialPurpose ? { credentialPurpose } : {}),
@@ -112,45 +117,82 @@ export function createCliSessionStatusActionDeps(
         ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
         ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
         resolveAuthorizationHeaders: ordinaryAccountRead ? undefined
-          : request => resolveServerRequestHeaders(context, 'session.status.get', request),
+          : request => resolveServerRequestHeaders(context, effectActionId, request),
         ...(context?.externalActionExecutionAuthorization ? { authorization: context.externalActionExecutionAuthorization } : {}),
         // A credential-only external root has no requester Machine projection. Never use host custody instead.
         ...(!context?.externalActionCredential || context.externalActionExecutionAuthorization ? {
-          readReadinessInventory: input => machinesAgentsList(input, context ?? { surface: 'cli' }),
+          readReadinessInventory: (input, providerIsolation) =>
+            machinesAgentsList(input, context ?? { surface: 'cli' }, undefined, providerIsolation),
+          readReadinessTeamProviderResources: async ({ teamId, resourceId }) => {
+            const homeDomainAction = readHomeDomainAction();
+            if (!homeDomainAction) return [];
+            const { readSpawnConnectedServicesTeamResources } = await import('./sessionTeamCredentialCatalog');
+            return readSpawnConnectedServicesTeamResources({
+              homeDomainAction: request => homeDomainAction({ ...request, context: context ?? request.context }),
+              teamIds: [teamId], resourceId, serverId, signal: operationSignal,
+            });
+          },
           readReadinessCredential: async ({ machineId, purpose, machineAccess, teamSelection }) => {
             const currentContext = context ?? { surface: 'cli' as const };
-            const described = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(await callMachineAction({
+            const authorizeRequest = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+              resolveServerRequestHeaders(currentContext, effectActionId, request);
+            const describePromise = callMachineAction({
               machineId, method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
               request: { machineId, selection: 'connectedAccountAdmission' },
               context: currentContext, effectActionId: 'session.status.get', exactMachine: true,
               ...(operationSignal ? { signal: operationSignal } : {}),
-            }));
-            const authorizeRequest = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
-              resolveServerRequestHeaders(currentContext, 'session.status.get', request);
-            const [{ createCliConnectedAccountCatalogStore }, { fetchAccountProfile }] = await Promise.all([import("@/settings/connectedAccounts/connectedAccountCatalogStore"), import("@/api/accountProfile")]);
-            const store = teamSelection ? null : createCliConnectedAccountCatalogStore({ credentials, operationContext: params.savedSecretOperationContext,
-              authorizeRequest, ...(operationSignal ? { signal: operationSignal } : {}) });
-            const catalog = store ? await store.readAdmittedCatalog('purposes') : null;
-            if (!teamSelection && (!catalog || catalog.status !== 'ready' || catalog.record.key !== 'purposes')) return { kind: 'unknown' as const };
-            const profile = teamSelection ? null : await fetchAccountProfile({ token: credentials.token, authorizeRequest,
-              ...(operationSignal ? { signal: operationSignal } : {}) });
-            store?.assertCurrent();
-            if (profile && homeAccountId && profile.id !== homeAccountId) return { kind: 'unknown' as const };
-            const team = teamSelection;
-            let resource: TeamCredentialResourceCatalogEntryV1 | null = null;
+            }).then(raw => DaemonContributionRegistryProjectionDescribeResponseSchema.parse(raw));
             const homeDomainAction = readHomeDomainAction();
-            if (team && homeDomainAction) {
+            const readTeamResource = async (): Promise<TeamCredentialResourceCatalogEntryV1 | null> => {
+              if (!teamSelection || !homeDomainAction) return null;
               let cursor: string | null = null;
+              let found: TeamCredentialResourceCatalogEntryV1 | null = null;
               do {
                 const page = TeamCredentialResourceEntitledPageV1Schema.parse(await homeDomainAction({
-                  actionId: 'teams.credentials.entitled.list', input: { teamId: team.teamId, ...(cursor ? { cursor } : {}) },
-                  context: currentContext, ...(operationSignal ? { signal: operationSignal } : {}),
+                  actionId: 'teams.credentials.entitled.list',
+                  input: {
+                    teamId: teamSelection.teamId,
+                    resourceId: teamSelection.selection.resourceId,
+                    ...(cursor ? { cursor } : {}),
+                  },
+                  context: currentContext,
+                  ...(operationSignal ? { signal: operationSignal } : {}),
                 }));
-                resource = page.resources.find(candidate => candidate.id === team.selection.resourceId) ?? null;
+                found = page.resources.find(candidate => candidate.id === teamSelection.selection.resourceId) ?? null;
                 cursor = page.nextCursor;
-              } while (!resource && cursor);
-            }
+              } while (!found && cursor);
+              return found;
+            };
+            const readPersonalContext = async () => {
+              if (teamSelection) return { store: null, catalog: null, profile: null };
+              const [{ createCliConnectedAccountCatalogStore }, { fetchAccountProfile }] = await Promise.all([
+                import("@/settings/connectedAccounts/connectedAccountCatalogStore"),
+                import("@/api/accountProfile"),
+              ]);
+              const store = createCliConnectedAccountCatalogStore({
+                credentials,
+                operationContext: params.savedSecretOperationContext,
+                authorizeRequest,
+                ...(operationSignal ? { signal: operationSignal } : {}),
+              });
+              const [catalog, profile] = await Promise.all([
+                store.readAdmittedCatalog('purposes'),
+                fetchAccountProfile({
+                  token: credentials.token,
+                  authorizeRequest,
+                  ...(operationSignal ? { signal: operationSignal } : {}),
+                }),
+              ]);
+              return { store, catalog, profile };
+            };
+            const [described, { store, catalog, profile }, resource] = await Promise.all([
+              describePromise,
+              readPersonalContext(),
+              readTeamResource(),
+            ]);
+            if (!teamSelection && (!catalog || catalog.status !== 'ready' || catalog.record.key !== 'purposes')) return { kind: 'unknown' as const };
             store?.assertCurrent();
+            if (profile && homeAccountId && profile.id !== homeAccountId) return { kind: 'unknown' as const };
             const descriptors = Object.values(described.projection.familiesById.connectedAccounts?.entriesById ?? {}).flatMap(entry => {
               const parsed = ConnectedAccountUiProjectionEntryV1Schema.safeParse(entry);
               return parsed.success && parsed.data.availability.state === 'available' ? [parsed.data] : [];
@@ -180,15 +222,14 @@ export function createCliSessionStatusActionDeps(
 	      if (!params.credentials) {
 	        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
 	      }
-	      const normalizedTimeoutSeconds =
-	        typeof timeoutSeconds === 'number' && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
-	          ? Math.min(3600, timeoutSeconds)
-	          : 300;
-	      const { waitForSessionIdle } = await import("@/session/services/waitForSessionIdle");
-	      return await waitForSessionIdle({
+	      const [{ waitForSessionIdle }, { resolveSessionIdleWaitDurationMs }] = await Promise.all([
+          import("@/session/services/waitForSessionIdle"), import('@happier-dev/session-core/transcript'),
+        ]);
+      return await waitForSessionIdle({
 	        credentials: params.credentials,
 	        idOrPrefix: sessionId,
-	        timeoutMs: Math.max(1, Math.floor(normalizedTimeoutSeconds * 1000)),
+	        timeoutMs: resolveSessionIdleWaitDurationMs(timeoutSeconds),
+	        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
 	        ...(signal ? { signal } : {}),
 	      });
 	    },

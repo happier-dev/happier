@@ -16,11 +16,43 @@ internet — which is disabled by default and remains a development feature.
 
 | Capability | Status | Default |
 | --- | --- | --- |
-| Detecting local services and listing them in the launchpad | Shipped | On |
-| Opening a private preview from the app | Shipped, with a usable signer and a relay port allowlist | Feature on; relay tunnel and ports need configuration |
-| Public exposure through a shareable secret link | Development only | Off |
+| Detecting local services and listing them in the launchpad | Current 0.3 development source | On |
+| Opening a private preview from the app | Current 0.3 development source, with a usable signer and relay tunnel | Feature on; relay tunnel needs configuration; arbitrary ports also need an allowlist |
+| Sharing a running service with specific people, or through a secret link | Development only | Off |
 
 Private previews are the normal path and the rest of this page is mostly about them.
+The table describes the current checkout; it does not certify stable or preview
+release availability.
+
+In development CLI builds, `services copy-url` prints the selected destination;
+with `--json`, read `data.destinationUrl`. `services open` and
+`services launcher open` use the browser on the computer running the CLI. A
+headless CLI reports `browser_unavailable`; use the copied destination in your
+browser instead.
+
+For a running worktree service, Copy in the launcher, Copy in the Browser
+address bar, and `services copy-url` all return the service declaration’s
+private preview destination. Open the link while signed in to the same Home.
+Happier opens the current preview for that declaration. If the service has
+stopped, start it from the Project’s Services panel and try the link again.
+
+Automatic discovery lists recognized development servers and listeners owned by
+a Happier Shell, including those with an unrecognized runtime. Known
+low-signal listeners, such as database and browser helper processes, stay out of
+the Services list. Other unrecognized servers can be declared as Project Services. Open
+checks the selected server's HTTP or HTTPS endpoint and reports a failure if it
+cannot resolve one; appearing in the list does not certify HTTP readiness.
+
+In the Project right rail, **More → Browser** opens the Browser launcher. See
+[managed browser controls](/sessions/session-settings#use-a-managed-browser) for
+page input, downloads and sign-in import in development builds.
+
+**Local service scan needs attention** describes a discovery problem. Its detail
+identifies an unreadable or missing Project folder, unavailable open-project
+information, a partial scan, or a failure to list the Machine's processes. A
+partial scan means some services may be missing; it does not mean a service
+failed to start. Restore the named folder access or Machine prerequisite before
+refreshing discovery. Service start and preview failures have their own outcomes.
 
 In unreleased 0.3 development builds, every Home derives its route-grant signer from its
 existing master secret by default, including generic, Team/shared, dev, QA, preview and
@@ -34,14 +66,28 @@ default is a development-source contract, not a stable or preview availability c
   there is no separate “until review” activation switch.
 </Callout>
 
+## Worktree destinations (0.3 development)
+
+The worktree integration is unreleased and still undergoing integrated
+validation. An assigned port describes the worktree's planned address, not proof
+that its app is listening. A private worktree destination identifies the selected
+service declaration; opening it resolves that service's current serving instance
+through the existing preview access flow.
+
+Stopping and explicitly restarting the service preserves the destination while
+creating a new serving instance. An old access grant remains tied to its original
+instance: another program binding the former port must not become its preview.
+The worktree destination is not a permanent application origin for OAuth
+callbacks or frontend environment configuration.
+
 ## What you need first
 
 - A relay you control the environment of. All of this is server-side; **nothing is
   configured on the machine running the dev server.**
 - For an explicit override, the ability to generate and store a private key as an
   environment variable.
-- A rough idea of which ports your people actually develop on. The relay needs an explicit
-  allowlist and it starts empty.
+- For services started outside Happier, the ports your people need to reach. The relay's
+  arbitrary-port allowlist starts empty. Happier-started declared services use their verified bound port.
 
 ## How a preview actually travels
 
@@ -94,8 +140,8 @@ navigation identity when following links, even when several panes open the same
 service. Preview admission remains separate from that identity, and the page's
 original Content Security Policy still applies.
 
-In 0.3 development, private and public preview cookies use `SameSite=None; Secure;
-HttpOnly; Partitioned` within the preview's own host and path. This lets a preview embedded
+In 0.3 development, embedded private and public previews use `SameSite=None; Secure;
+HttpOnly; Partitioned` cookies within the preview's own host and path. This lets a preview embedded
 under another site retain its admission. Browsers that support
 [partitioned cookies](https://privacysandbox.google.com/cookies/chips) keep that admission
 scoped to the top-level viewer site; opening under another site needs a fresh admission.
@@ -108,21 +154,35 @@ Home's scheme and port. Other names, including `.local` and raw loopback IP addr
 require HTTPS. Set the preview domain even for a local Home; previews still need
 their own hostnames and never share the Home's API origin.
 
-The cookie attributes above remain required on loopback HTTP. Chromium accepts them
-on localhost names, including subdomains. WebKit support depends on the operating
-system's cookie storage, so Safari and Tauri's WebKit clients need a check on the
-actual target system. If exchange fails there, use HTTPS or a supported native direct
+For HTTP localhost previews, a request identified by the browser as a document
+navigation uses a host-only `HttpOnly; SameSite=Lax` cookie after the same admission
+exchange. This lets native WebKit viewers retain that admission on subsequent page
+and WebSocket requests. HTTPS, embedded previews and requests without that document
+context keep the secure, partitioned attributes above.
+
+Chromium accepts those secure attributes on localhost names, including subdomains.
+WebKit support for that cookie form depends on the operating system's cookie storage;
+if an embedded preview's exchange fails, use HTTPS or a supported native direct
 preview. See [WebKit's loopback-cookie support change](https://github.com/WebKit/WebKit/commit/aa297f89b9a6)
-for its platform restrictions. This exception concerns local-service previews; it
-does not change the stored-content public-link requirements below.
+for its platform restrictions. These exceptions concern local-service previews;
+stored-content public links retain their existing requirements below.
 
 In 0.3 development, disabling the Home preview feature refuses new admissions and subsequent
 requests from existing viewers. Registrations remain available if the feature is enabled again.
 If a Home configuration read fails during a WebSocket upgrade, that socket closes and the server
 continues serving other requests.
 
-Final effective access loss closes the affected viewer's streams. Losing the starter's
-serving admission retires the service's exposures immediately, even if native Stop is
+Each new registration, access-URL request or publication admits the viewer and
+starter once. Forwarding checks the admitted registration and installation;
+it does not repeat the full Machine permission decision at each step. A later
+request must be admitted again.
+
+Final effective access loss removes the affected viewer's URL credentials and
+native registrations and closes their open streams. The same sweep cancels
+in-flight credential and public-link creation, so a delayed admission reply
+cannot mint access after it was withdrawn. A new request can succeed after access
+is restored. Losing the starter's serving admission retires the service's exposures
+immediately, even if native Stop is
 unsupported or its outcome is still uncertain. Another valid overlapping grant preserves
 access. A shared actor without a genuine requester credential channel gets
 `requester_credentials_unavailable`; the daemon cannot borrow its custodian's credential.
@@ -130,6 +190,32 @@ access. A shared actor without a genuine requester credential channel gets
 These are development-source contracts, not certification of a loaded Project journey,
 native-device support or released availability. The private relay configuration below
 continues to apply.
+
+### Preview recovery in 0.3 development
+
+**This preview has ended** names the Service when known and retains the last
+page title, falling back to its displayed address. If the matching Service is
+stopped and can be started, **Start ‹Service›** uses the same Start review and
+approval as Services, including from a Project without a Services pane. Once
+it is running, **Open again** requests fresh preview access. **Close tab**
+closes the viewer.
+
+**Can't reach** names the Machine when known and offers **Retry**. It means
+the preview is not answering; the Machine itself may still be reachable. A
+temporary listener outage in the same live process does not end its preview.
+Restore the service's listener, then retry. Process exit or replacement ends
+that occurrence and requires opening its replacement.
+
+**Open in your browser** stays disabled for an ended preview or stopped or
+failed Service and explains why beside the menu item. When available, it
+acquires fresh access rather than reusing an expired native viewer address.
+It does not start a stopped Service.
+
+The declaration-observation warning concerns watching Project service
+definitions, not necessarily scanning native listeners. In current development
+source, a missing workspace root is watched for creation without blocking other
+roots. Actual watch failures retain a warning until declaration refresh succeeds;
+the banner may still use a generic scan-attention sentence.
 
 ### Process ownership and restart in development
 
@@ -143,10 +229,10 @@ you to confirm that this closes the terminal.
 
 **Start again** reuses the service definition reviewed at its original start.
 A changed definition is refused until the existing service-start review has
-shown the actual new effect and you accept it. Declining starts nothing. The
-Processes Action does not inherit a different service Action's approval or
-bypass this definition review. These development contracts do not certify the
-integrated authenticated restart journey.
+shown the actual new effect and you accept it. Declining starts nothing.
+Agent requests through Processes ask by default, just as a direct service
+start does. A refused start is shown as a failure. These development
+contracts do not certify the integrated authenticated restart journey.
 
 ## Turn on private previews
 
@@ -216,21 +302,24 @@ reports preview relay readiness as unavailable. Configuring key bytes is not eno
 key must still be valid when a preview is admitted. This does not expire an already-open
 TCP tunnel.
 
-### 3. Allow the ports previews may reach
+### 3. Enable relay access and allow arbitrary ports when needed
 
 ```bash
 HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED=true
 HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS=3000,4200,5173,8000,8080
 ```
 
-These two are a pair and both are restrictive by default: the relay-routed tunnel is **off**
-unless you turn it on, and the allowlist is **empty**, which denies every port. A preview to
-a port outside the list is refused when the grant is minted — the port is checked before any
-connection is attempted, not after.
+The relay-routed tunnel is **off** unless you turn it on. In current 0.3 development,
+a declared service started by Happier can open at whatever port it bound, including an
+OS-assigned port. The Machine's existing service owner verifies the exact running occurrence
+and endpoint at preview admission. The viewer and service starter must retain their existing
+Machine access; knowing a port does not grant access.
 
-Pick the ports your framework defaults actually use rather than a wide range. The allowlist
-is the only thing standing between "preview my dev server" and "preview anything listening
-on loopback", including a database admin console or another person's tool.
+The allowlist starts **empty** and applies to every other port, including passively detected
+services and servers started outside Happier. Those ports must be listed before a route grant
+can be minted. Pick only the ports your people need: an arbitrary loopback listener could be
+a database admin console or another person's tool. An empty list leaves Happier-started
+declared-service previews available when the other relay prerequisites are met.
 
 ### 4. Optional: private preview settings
 
@@ -238,12 +327,29 @@ on loopback", including a database admin console or another person's tool.
 | --- | --- | --- |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` | on | The private preview feature itself. Loopback-only, no internet exposure, so it defaults on. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__TOKEN_TTL_MS` | 5 minutes | How long a preview access token stays valid. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN` | unset | A base domain for host-mode previews, so each preview gets its own origin instead of a path under the API host. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN` | unset | A base domain for host-mode previews. Use a separate registrable domain from your Home. |
+
+For an HTTPS Home at `home.example.com`, set the preview base to a domain such
+as `preview.example.net`. Point wildcard DNS for `*.preview.example.net` to
+your reverse proxy and serve a TLS certificate that covers that wildcard. Preserve
+the original `Host` header and forward WebSocket upgrades to the Home server.
+Keep the server-routed machine tunnel enabled as described above. For local
+development, an HTTP Home on `localhost` or `127.0.0.1` may use `localhost`
+as the preview base. Preview hostnames still receive a resource-specific prefix.
+
+After setup, open a preview and verify its generated hostname resolves, presents
+a trusted certificate, and loads the service. If the service uses WebSockets,
+verify that its connection upgrades successfully on the preview hostname.
 
 The complete index of every variable in this family is on
 [Feature environment variables](/self-hosting/feature-env).
 
 ## When it goes wrong
+
+In unreleased 0.3 source, TCP tunnels have no default concurrent-tunnel or
+substream-count cap. Operators may configure those counts explicitly. Frame,
+payload and credit-window bounds still apply; removing the default count caps
+does not remove transport bounds or public-exposure policy.
 
 The app names the specific unmet prerequisite on the service row itself, so start there
 rather than in the logs. Each sentence maps to exactly one thing:
@@ -251,7 +357,7 @@ rather than in the logs. Each sentence maps to exactly one thing:
 | What the app says | What is missing |
 | --- | --- |
 | "The server relay for machine tunnels is turned off." | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` |
-| "The server allows no tunnel ports." | `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` |
+| A service started outside Happier reports a port refusal | Add its port to `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` |
 | "Local service previews are turned off on the server." | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` |
 | "Public previews are turned off on the server." | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` — expected, and correct |
 
@@ -268,9 +374,9 @@ Its symptoms:
 
 Two more that look alike and are not:
 
-- **A preview to one port works and another does not.** The second port is not in
+- **An arbitrary-port preview works on one port and fails on another.** Check
   `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS`. Ports are matched exactly; there are no
-  ranges.
+  ranges. Happier-started declared services instead use their verified bound endpoint.
 - **Previews worked and then stopped everywhere at once.** Check
   `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT`. Once it passes, machines stop
   trusting the key. The 0.3 development relay also stops advertising that signer and
@@ -279,21 +385,37 @@ Two more that look alike and are not:
 <Callout type="info">
   `HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED` sounds like it would help here and
   does not enable the server-relayed preview path. That path needs the server-routed gate
-  and port allowlist above. In 0.3 development, native direct preview admission additionally
+  above, plus the port allowlist for arbitrary destinations. In 0.3 development, native direct preview admission additionally
   uses the direct-peer policy and an actually available Machine native transport; turning
   on that gate alone does not supply the transport.
 </Callout>
 
 ## Public exposure, and why it is off
 
-Public exposure takes a private preview and gives it a URL anyone on the internet can open,
-with no sign-in, for a limited time. It is gated behind
+Public exposure takes a private preview and gives it a URL on its own origin for a limited time:
+for specific signed-in people, or for anyone holding a secret link. It is gated behind
 `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED`, which defaults to off.
 
 The default private-only deployment leaves it off. Enabling public exposure makes a port on
 someone's Machine reachable without sign-in; only use a development deployment whose
 operator intends that exposure. Current development admission is controlled by the real
 server policy, not a separate review-completion condition.
+
+`HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES` lists the modes people may choose,
+comma-separated, and the app, API and agents all receive the same list:
+
+- `people` shares one running service with specific people, Teams or Groups on this Home, without
+  sharing the Machine. The link opens a page in the Happier app. A viewer who is signed in and in
+  the share's audience is admitted once, gets a cookie for that preview, and opens it; nobody else
+  can, and a signed-out viewer is asked to sign in first. The person sharing must still have the
+  service running. Who can be named follows the usual sharing rule (friends, Team co-members, and
+  your Teams and Groups). Sharing with a Team does not include that Team's guests; sharing with
+  a Group does.
+- `secret_link` gives a link that anyone holding it can open, for people outside Happier.
+- `public` opens the preview to anyone.
+
+Revoking or expiry ends a people share at the viewer's next request. To change who can open
+it, revoke it and share again.
 
 If you enable it, the relay still refuses to mint links until six further prerequisites
 are all satisfied, and the app names whichever ones are missing on the service row:
@@ -321,6 +443,22 @@ is removed from the address before the request reaches the service.
 Revocation and expiry close existing preview connections even when the audit sink is
 unavailable. The exposure status records the audit failure; new access still requires
 working audit storage.
+
+### Temporary Dev server addresses in 0.3 development
+
+In unreleased 0.3 builds, the same public exposure switch lets you choose a temporary
+address for an admitted Dev server. The share dialog shows the audience before you confirm.
+
+- **Cloudflare Quick Tunnel** is offered when the Home has no usable isolated preview
+  origin and the Machine has `cloudflared` from its reviewed Setup action. Anyone with
+  the address can open the service. Use it for testing.
+- **Tailscale Serve** is offered on an eligible Machine for viewers on its tailnet. If the
+  HTTPS root is occupied, the dialog shows the conflict and the existing route keeps serving.
+
+The selected connector serves the admitted application. Use the share controls to copy the
+address or stop the route. Expiry, connector exit or retirement of the preview ends the route.
+Home-relayed sharing still applies its own audience, audit and rate-limit policy. A failed
+Home share keeps its reason and you can review a temporary address separately.
 
 ## Stored-content public links in 0.3 development
 
@@ -351,15 +489,30 @@ the row shows **Fixed by your deployment**. Admins can read it, but only owners
 can change it. Restart after changing restart-applied isolated-host or limiter
 configuration. An isolated domain stays preferred when configured.
 
+For example, a development Home already served over HTTPS by
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) can set
+`HAPPIER_PUBLIC_SERVER_URL=https://your-machine.your-tailnet.ts.net:8443` to its
+actual Serve address, configure the fixed-window checker above, then enable
+**Allow public links on this hostname**. An example policy allows 120 requests per
+60,000 ms window; choose values for your deployment rather than treating these
+as defaults. Serve remains reachable only within its permitted tailnet audience;
+a Happier public link does not make the endpoint internet-accessible.
+
 Links on the Home's own hostname use the same restricted HTML sandbox. PDFs are
 download-only there; isolated share hosts retain inline PDF preview. Turning the
 option off blocks links on the main hostname without deleting their stored
 shares. Turning it back on restores those links, subject to expiry, revocation,
 use limits and the configured limiter.
 
-This option does not supply a fallback for local-service public exposure,
-private local-service web previews, or private HTML Artifact previews. Those
-still need isolated origins. A single-hostname HTTPS endpoint, including
+The initial shared-content page is a generic viewer shell. Loading it does not
+read the publication or spend a content-view allowance. The following content
+request checks access, consent, expiry, revocation, use limits and rate limits;
+a successfully loaded shell is not proof that the shared content is available.
+
+This option does not supply a fallback for local-service public exposure
+or private local-service web previews: those still need isolated origins.
+Private HTML Artifacts use the app's opaque sandbox and need no isolated preview
+host. A single-hostname HTTPS endpoint, including
 Tailscale Serve, does not change who can reach that endpoint.
 
 Without an admitted viewer origin or limiter, creation returns HTTP 503

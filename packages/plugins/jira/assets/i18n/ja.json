@@ -80,7 +80,7 @@
   "plugins.triage.detailStory.noLineCounts": "行数は報告されていません",
   "plugins.triage.detailStory.fileLines": "{path}: {additions} 行追加、{deletions} 行削除",
   "plugins.triage.detailStory.notAllRead": "未読のチェックがあります",
-  "plugins.triage.detailStory.showMore": "さらに表示",
+  "plugins.triage.detailStory.showMore": "続きを読む",
   "plugins.triage.detailStory.showLess": "表示を減らす",
   "plugins.triage.detailStory.inFiles.one": "{count} 個のファイル",
   "plugins.triage.detailStory.inFiles.few": "{count} 個のファイル",
@@ -157,7 +157,7 @@
   "plugins.triage.sourceWrite.uncertain.description": "もう一度試す前に、そちらで確認してください。",
   "plugins.triage.sourceWrite.open": "{source} で開く",
   "plugins.triage.sourceWrite.comment.label": "コメント",
-  "plugins.triage.sourceWrite.comment.placeholder": "コメントを書く",
-  "plugins.triage.sourceWrite.comment.publish": "コメントを投稿",
+  "plugins.triage.sourceWrite.comment.placeholder": "{source} で返信…",
+  "plugins.triage.sourceWrite.comment.publish": "{source} に投稿",
   "plugins.triage.sourceWrite.comment.published": "コメントを投稿しました"
 }

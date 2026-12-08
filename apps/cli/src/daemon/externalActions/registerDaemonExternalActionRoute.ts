@@ -1,11 +1,15 @@
+import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { Buffer } from 'node:buffer';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { ExternalActionAuthorizationHttpResult } from '@/api/externalActionAuthorizationHttp';
+import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDaemonControlRequestLifetime as createRequestLifetime } from '../controlRequestLifetime';
 
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
-import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol';
+import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol';
 import type { AccountServerPatEncryptionAccessReader } from '../auth/accountServerPatEncryptionAccess';
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, projectExternalActionHttpError, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionHttpErrorCode, PreparedExternalActionResponseEnvelope } from '@happier-dev/protocol/actions';
@@ -64,8 +68,11 @@ function sendExternalActionHttpError(
   reply: FastifyReply,
   code: ExternalActionHttpErrorCode,
   requestId?: string,
+  diagnostic?: MachineAvailabilityDiagnosticV1,
+  failureCause?: ActionFailureCauseV1,
+  origin?: Parameters<typeof projectExternalActionHttpError>[7],
 ): FastifyReply {
-  const error = projectExternalActionHttpError(code, requestId);
+  const error = projectExternalActionHttpError(code, requestId, undefined, undefined, undefined, diagnostic, failureCause, origin);
   return sendExternalActionJson(reply, error.statusCode, error.payload);
 }
 
@@ -125,6 +132,7 @@ export function registerDaemonExternalActionRoute(
     currentServerHttpBaseUrl?: string;
     verifyPat: DaemonPatVerifier;
     executor: ExternalActionExecutor;
+    invokeResource?: Parameters<typeof executeExternalAction>[0]['invokeResource'];
     acquirePluginRuntimeRegistryLease?: Parameters<typeof executeExternalAction>[0]['acquirePluginRuntimeRegistryLease'];
     resolvePluginExecutionOriginContext?: Parameters<typeof executeExternalAction>[0]['resolvePluginExecutionOriginContext'];
     resolveAccountPluginExecutionSelection?: Parameters<typeof executeExternalAction>[0]['resolveAccountPluginExecutionSelection'];
@@ -143,10 +151,7 @@ export function registerDaemonExternalActionRoute(
       machineId: string;
       pat: string;
       signal?: AbortSignal;
-    }>) => Promise<
-      | Readonly<{ ok: true; authorization: ExternalActionExecutionAuthorizationV1 }>
-      | Readonly<{ ok: false; code: 'invalid_token' | 'credential_scope_denied' | 'auth_unavailable' | 'server_unavailable' | 'target_unavailable' }>
-    >;
+    }>) => Promise<ExternalActionAuthorizationHttpResult>;
     externalActionMachineRequestPrivateKey?: string | Uint8Array;
     resolveInstallationId?: () => string | null;
     verifyExecutionAuthorization?: VerifyExternalActionExecutionAuthorization;
@@ -176,7 +181,8 @@ export function registerDaemonExternalActionRoute(
       if (!input.readEncryptionAccess) return sendExternalActionJson(reply, 409, { error: 'api_token_encryption_unavailable' });
       const result = await input.readEncryptionAccess(token, lifetime.signal);
       return sendExternalActionJson(reply, result.statusCode, result.body);
-    } catch {
+    } catch (error) {
+      recordFailureCause(error, 'external_action.requester_authentication');
       return sendExternalActionJson(reply, 503, { error: 'auth_unavailable' });
     } finally { lifetime.dispose(); }
   });
@@ -217,8 +223,9 @@ export function registerDaemonExternalActionRoute(
           principal,
           lifetime,
         };
-      } catch {
+      } catch (error) {
         lifetime.dispose();
+        recordFailureCause(error, 'external_action.requester_authentication');
         return sendExternalActionHttpError(reply, 'auth_unavailable');
       }
     },
@@ -238,8 +245,18 @@ export function registerDaemonExternalActionRoute(
             signal: admission.lifetime.signal,
           })
         : null;
-      if (minted && !minted.ok && (minted.code === 'invalid_token' || minted.code === 'credential_scope_denied')) {
-        return sendExternalActionHttpError(reply, minted.code);
+      if (minted && !minted.ok && (minted.code === 'invalid_token' || minted.code === 'credential_scope_denied' || minted.code === 'present_user_required')) {
+        const requestId = minted.requestId ?? (envelope.success ? envelope.data.requestId : undefined);
+        if (minted.code === 'credential_scope_denied' && minted.details !== undefined) {
+          const projected = projectExternalActionHttpError(minted.code, requestId,
+            undefined, undefined, undefined, undefined, minted.failureCause);
+          return sendExternalActionJson(reply, projected.statusCode, { ...projected.payload, details: minted.details });
+        }
+        return sendExternalActionHttpError(reply, minted.code, requestId, undefined, minted.failureCause);
+      }
+      if (minted && !minted.ok && minted.code === 'target_unavailable' && minted.diagnostic) {
+        return sendExternalActionHttpError(reply, minted.code,
+          minted.requestId ?? (envelope.success ? envelope.data.requestId : undefined), minted.diagnostic, minted.failureCause);
       }
       const installationId = input.resolveInstallationId?.();
       const verifyExecutionAuthorization = input.verifyExecutionAuthorization;
@@ -256,16 +273,22 @@ export function registerDaemonExternalActionRoute(
         } : {}),
         ...(verifyExecutionAuthorization ? {
           verifyExecutionAuthorization: async (verification) => {
+            // Publicly one generic refusal; privately the deciding branch is logged once.
+            const refuse = (branch: 'installation' | 'current' | 'installation_after') => {
+              recordFailureCause(undefined, `external_action.execution_authorization.${branch}`);
+              return false;
+            };
             const installationId = verification.authorization.binding.installationId;
-            if (input.resolveInstallationId?.() !== installationId) return false;
-            const current = await verifyExecutionAuthorization(verification);
-            return current && input.resolveInstallationId?.() === installationId;
+            if (input.resolveInstallationId?.() !== installationId) return refuse('installation');
+            if (!await verifyExecutionAuthorization(verification)) return refuse('current');
+            return input.resolveInstallationId?.() === installationId || refuse('installation_after');
           },
         } : {}),
         resolveEncryption: input.resolveEncryption,
         prepareRequesterAccountContext: input.prepareRequesterAccountContext,
         resolveTarget: input.resolveTarget,
         executor: input.executor,
+        invokeResource: input.invokeResource,
         acquirePluginRuntimeRegistryLease: input.acquirePluginRuntimeRegistryLease,
         resolvePluginExecutionOriginContext: input.resolvePluginExecutionOriginContext,
         resolveAccountPluginExecutionSelection: input.resolveAccountPluginExecutionSelection,
@@ -280,6 +303,9 @@ export function registerDaemonExternalActionRoute(
           reply,
           result.errorCode,
           result.requestId ?? readExternalActionProtectedRequestId(request.body),
+          undefined,
+          result.failureCause,
+          'daemon',
         );
       }
       return sendExternalActionResponse(reply, result.prepared);

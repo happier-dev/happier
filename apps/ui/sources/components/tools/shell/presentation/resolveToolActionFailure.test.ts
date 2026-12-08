@@ -3,6 +3,8 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import { resolveToolActionFailure } from './resolveToolActionFailure';
 import { resolveToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { resolveToolErrorSummary } from './resolveToolErrorSummary';
 
 /** A first-party Action call as the transcript stores it: the MCP text envelope around the typed outcome. */
 function actionCall(actionId: string, outcome: unknown): ToolCall {
@@ -17,6 +19,42 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
+    it.each([{ message: ' Check requires review. ', stderr: 'PRIVATE' }, { message: false, stderr: 'PRIVATE' }, null])('presents intercepted Actions as refused using only their safe reason (%j)', details => {
+        const tool = actionCall('session.stop', { ok: false, errorCode: 'action_interception_rejected', error: 'PRIVATE', details });
+        const failure = resolveToolActionFailure(tool);
+        expect(failure).toMatchObject({ outcome: 'refused', code: 'action_interception_rejected',
+            message: typeof details?.message === 'string' ? details.message.trim() : null,
+            messageTrust: 'workflow_supplied_untrusted' });
+        expect(JSON.stringify(failure)).not.toContain('PRIVATE');
+        expect(resolveToolErrorSummary(tool)).toBe('Refused');
+    });
+
+    it('shows withdrawn Machine access for the issuer’s typed refusal', async () => {
+        const { t } = await import('@/text');
+        const tool = actionCall('computer.control.status', { ok: false, errorCode: 'credential_scope_denied',
+            error: 'credential_scope_denied', details: { reason: 'access_removed' },
+            failureCause: { phase: 'session.authorization.mint', errorClass: 'HttpStatusError',
+                errorCode: 'access_removed', httpStatus: 403 } });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused',
+            code: 'credential_scope_denied', cause: 'access_removed',
+            summary: t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) });
+    });
+
+    it('explains the Machine admission owner Manage refusal', () => {
+        const tool = actionCall('action.invoke', { ok: false, errorCode: 'credential_scope_denied',
+            error: 'credential_scope_denied', failureCause: { phase: 'execution_authorization',
+                errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused',
+            code: 'credential_scope_denied', summary: 'This Action needs Manage on this Machine.' });
+    });
+
+    it('presents an installed Account Review custody denial as refused', () => {
+        const code = 'review_comment_account_custody_denied';
+        const tool = actionCall('reviews.comments.claimPublicationDispatch', { ok: false, errorCode: code,
+            error: 'This action cannot use the installed Account’s Review access from this context.' });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code });
+    });
+
     it('explains a host Run tool-policy refusal without exposing its diagnostic code', () => {
         const tool: ToolCall = { ...actionCall('execution.run.start', {}), name: 'SubAgentRun', state: 'error',
             input: { runId: 'run_1' }, result: { status: 'failed', runId: 'run_1',
@@ -28,6 +66,9 @@ describe('resolveToolActionFailure', () => {
     it.each(['approval_rejected', 'approval_canceled'])('presents a declined approval (%s) as refused: the person said no, nothing failed', (code) => {
         const tool: ToolCall = { ...actionCall('mcp.servers.signIn.start', { errorCode: code, error: code }), state: 'error' };
         expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code });
+        const label = formatApprovalStatusLabel(code === 'approval_rejected' ? 'rejected' : 'canceled');
+        expect(resolveToolActionFailure(tool)?.summary).toBe(label);
+        expect(resolveToolErrorSummary(tool)).toBe(label);
     });
     it('presents a policy refusal as refused, with the cause in words and the typed code kept', () => {
         const tool = actionCall('session.stop', {

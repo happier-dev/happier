@@ -1,5 +1,14 @@
-# Shared native Linux process identity for admission and remote custody. The
-# kernel start token guards PID reuse; '-' means no strong identity is available.
+# Shared native process identity for admission and remote custody. The kernel
+# start token guards PID reuse; '-' means no strong identity is available.
+print_native_temp_owner() {
+  local pid=$1 token=$2 group=$3 boot_id
+  case "$pid:$token:$group" in *[!0-9:]*|:*|*::*|*:) return 1 ;; esac
+  [ "$pid" -gt 1 ] && [ "$group" -gt 1 ] || return 1
+  IFS= read -r boot_id </proc/sys/kernel/random/boot_id || return 1
+  [ -n "$boot_id" ] || return 1
+  printf 'happier-test-temp-v1\n%s\n%s\n%s\n%s\n' "$boot_id" "$pid" "$token" "$group"
+}
+
 heavyweight_read_process_token() {
   heavyweight_token_pid=$1
   heavyweight_process_token_value=-
@@ -21,6 +30,14 @@ heavyweight_read_process_token() {
     heavyweight_process_state=$1
     shift 19
     case "$1" in ''|*[!0-9]*) ;; *) heavyweight_process_token_value=$1 ;; esac
+  elif [ ! -d /proc/self ] && [ "$(uname -s)" = Darwin ]; then
+    # The Darwin process table exposes birth time rather than Linux ticks.
+    # Keep the numeric token format shared by custody records and signal events.
+    set -- $(LC_ALL=C TZ=UTC ps -p "$heavyweight_token_pid" -o lstart=,stat= 2>/dev/null)
+    [ "$#" -eq 6 ] || return 0
+    heavyweight_process_state=${6%"${6#?}"}
+    heavyweight_birth=$(LC_ALL=C date -j -u -f '%a %b %e %T %Y' "$1 $2 $3 $4 $5" +%s 2>/dev/null) || return 0
+    case "$heavyweight_birth" in ''|*[!0-9]*) ;; *) heavyweight_process_token_value=$heavyweight_birth ;; esac
   fi
 }
 
@@ -28,6 +45,14 @@ heavyweight_process_token() {
   heavyweight_read_process_token "$1"
   printf '%s' "$heavyweight_process_token_value"
 }
+
+collect_descendants() (
+  # Keep the iterator private to each recursive call in POSIX shells too.
+  for child in $(ps -eo pid=,ppid= | awk -v parent="$1" '$2 == parent {print $1}'); do
+    collect_descendants "$child"
+  done
+  printf '%s\n' "$1"
+)
 
 heavyweight_process_is_current() {
   heavyweight_current_pid=$1
@@ -44,4 +69,28 @@ heavyweight_process_is_current() {
   fi
   [ "$heavyweight_process_token_value" != - ] || return 1
   [ "$heavyweight_process_token_value" = "$heavyweight_current_token" ]
+}
+
+# Retirement is weaker than authenticated custody: an unreadable birth witness
+# cannot authorize reuse, but also cannot prove that a reservation is gone.
+# Keep parity with ownership.mjs#isRecordedStackProcessRetired: definite absence,
+# birth mismatch retires; inconclusive observations retain custody. Native
+# records carry boot-relative ticks, not a wall-clock birth/boot witness, so a
+# reboot alone cannot prove retirement of a legacy record with matching ticks.
+# Callers observe only their host's kernel PID space and host-local records.
+heavyweight_process_is_provably_retired() {
+  heavyweight_retired_pid=$1
+  heavyweight_retired_token=$2
+  heavyweight_process_state=-
+  case "$heavyweight_retired_pid" in ''|*[!0-9]*|0) return 0 ;; esac
+  [ "${#heavyweight_retired_pid}" -le 10 ] && [ "$heavyweight_retired_pid" -le 2147483647 ] || return 0
+  heavyweight_read_process_token "$heavyweight_retired_pid"
+  case "$heavyweight_process_state" in Z|X|x) return 0 ;; esac
+  if [ "$heavyweight_retired_token" != - ] && [ "$heavyweight_process_token_value" != - ] \
+    && [ "$heavyweight_retired_token" != "$heavyweight_process_token_value" ]; then return 0; fi
+  kill -0 "$heavyweight_retired_pid" 2>/dev/null && return 1
+  # POSIX shell kill has no errno API. Its C-locale ESRCH diagnostic is the
+  # native boundary adapter; permission and every unknown error remain present.
+  heavyweight_absence_error=$(LC_ALL=C kill -0 "$heavyweight_retired_pid" 2>&1) && return 1
+  case "$heavyweight_absence_error" in *'No such process'*) return 0 ;; *) return 1 ;; esac
 }

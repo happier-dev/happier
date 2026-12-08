@@ -2,7 +2,8 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { OPEN_CODE_REQUEST_AUTH_TARGET_ORIGINS } from './purposes.js';
 
-export type OpenCodeRequestAuthProvider = 'openai' | 'anthropic';
+import type { OpenCodeRequestAuthProvider } from '../purposes.js';
+export type { OpenCodeRequestAuthProvider } from '../purposes.js';
 
 export const OPEN_CODE_REQUEST_AUTH_PLUGIN_VERSION = '1';
 export const OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL = 'https://chatgpt.com/backend-api';
@@ -67,22 +68,13 @@ function requireRequestAuthDestination(url) {
   return destination.toString();
 }
 
-function isRedirectResponse(response) {
-  return response.status === 301
-    || response.status === 302
-    || response.status === 303
-    || response.status === 307
-    || response.status === 308;
-}
-
 function mergeRequiredHeaders(init, lease) {
   const headers = new Headers(init && init.headers ? init.headers : {});
   headers.delete("authorization");
   headers.delete("chatgpt-account-id");
   headers.delete("x-api-key");
   headers.delete("x-claude-code-session-id");
-  headers.set("authorization", "Bearer " + lease.accessToken);
-  for (const [name, value] of Object.entries(lease.requiredHeaders || {})) {
+  for (const [name, value] of Object.entries(lease.headers)) {
     headers.set(name, value);
   }
   if (PROVIDER === "openai") {
@@ -138,51 +130,6 @@ function injectAnthropicIdentity(init) {
   }
 }
 
-async function reportExactFailure(response, lease, signal) {
-  if (response.status === 401) {
-    return await reportConnectedAccountAuthFailure({
-      credentialContext: lease.credentialContext,
-      normalizedFailure: {
-        class: "authentication",
-        evidence: {
-          httpStatus: 401,
-          limitCategory: "auth_invalid",
-          quotaScope: "unknown",
-          evidenceSource: { kind: "structured" },
-        },
-      },
-      signal,
-    });
-  } else if (response.status === 429) {
-    return await reportConnectedAccountQuotaFailure({
-      credentialContext: lease.credentialContext,
-      normalizedFailure: {
-        class: "quota",
-        evidence: {
-          httpStatus: 429,
-          limitCategory: "rate_limit",
-          quotaScope: "unknown",
-          evidenceSource: { kind: "structured" },
-        },
-      },
-      signal,
-    });
-  }
-  return null;
-}
-
-function isReplayableRequest(requestInput, init) {
-  const inputReplayable = typeof requestInput === "string"
-    || (typeof URL !== "undefined" && requestInput instanceof URL);
-  const body = init && init.body;
-  return inputReplayable && (body === undefined || body === null || typeof body === "string");
-}
-
-function canRetryAfterOutcome(outcome) {
-  return outcome
-    && (outcome.status === "stale_context" || outcome.status === "current_changed");
-}
-
 async function requestAuthFetch(requestInput, init) {
   const url = typeof requestInput === "string"
     ? requestInput
@@ -197,43 +144,14 @@ async function requestAuthFetch(requestInput, init) {
   const destination = requireRequestAuthDestination(
     PROVIDER === "openai" ? rewriteCodexUrl(url) : url,
   );
-  const retrySafe = isReplayableRequest(requestInput, shaped);
-  let retryUsed = false;
-  while (true) {
-    // This is the attempt boundary: no child cache, TTL, or shared in-flight lookup.
-    const lease = await lookupConnectedAccountRequestAuth({
-      purpose: PURPOSE,
-      signal: shaped && shaped.signal,
-    });
-    const response = await fetch(
-      destination,
-      { ...shaped, redirect: "manual", headers: mergeRequiredHeaders(shaped, lease) },
-    );
-    if (isRedirectResponse(response)) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error("happier_opencode_request_auth_redirect_rejected");
-    }
-    if (response.status !== 401 && response.status !== 429) return response;
-
-    let outcome = null;
-    try {
-      outcome = await reportExactFailure(response, lease, shaped && shaped.signal);
-    } catch {
-      // Preserve the exact upstream rejection if daemon recovery is unavailable.
-    }
-    if (
-      retryUsed
-      || !retrySafe
-      || !canRetryAfterOutcome(outcome)
-      || (shaped && shaped.signal && shaped.signal.aborted)
-    ) {
-      return response;
-    }
-    // Once this leaf admits a replay, the rejected response is no longer observable.
-    // Release its stream before starting the one allowed replacement attempt.
-    await response.body?.cancel().catch(() => undefined);
-    retryUsed = true;
-  }
+  return await fetchWithConnectedAccountRequestAuth({
+    purpose: PURPOSE,
+    destination,
+    init: shaped,
+    headers: (lease) => mergeRequiredHeaders(shaped, lease),
+    replayable: isConnectedAccountRequestReplayable(requestInput, shaped),
+    redirectError: "happier_opencode_request_auth_redirect_rejected",
+  });
 }
 
 ${input.pluginDefinitionSource}
@@ -308,7 +226,7 @@ export default {
       evt.request = prepared.request;
     }, { providerID: PROVIDER });
     await ctx.session.hook("http.response", async (evt) => {
-      if (isRedirectResponse(evt.response)) {
+      if (requestAuthIsRedirect(evt.response)) {
         await evt.response.body?.cancel().catch(() => undefined);
         throw new Error("happier_opencode_request_auth_redirect_rejected");
       }
@@ -317,13 +235,13 @@ export default {
       if (!state) return;
       let outcome = null;
       try {
-        outcome = await reportExactFailure(evt.response, state.lease, evt.request.signal);
+        outcome = await requestAuthReportExactFailure(evt.response, state.lease, evt.request.signal);
       } catch {
         // Preserve the exact upstream rejection if daemon recovery is unavailable.
       }
       if (
         !state.retrySafe
-        || !canRetryAfterOutcome(outcome)
+        || !requestAuthHostNamedNewCredential(outcome)
         || evt.request.signal.aborted
       ) return;
       await evt.response.body?.cancel().catch(() => undefined);
@@ -335,7 +253,7 @@ export default {
       evt.response = await fetch(prepared.request);
       if (evt.response.status === 401 || evt.response.status === 429) {
         try {
-          await reportExactFailure(evt.response, freshLease, evt.request.signal);
+          await requestAuthReportExactFailure(evt.response, freshLease, evt.request.signal);
         } catch {
           // The one allowed replay remains the observable upstream response.
         }

@@ -1,26 +1,29 @@
 import type { BrowserSidecarResourceTarget } from '../browser/sidecar/controlAdapter';
 import type { NormalizedLocalServiceInventorySnapshot } from '../local/services/inventory/scanner';
 import type { ManagedServiceResourceTarget } from '@/plugins/runtime/invocation/services/managedServicesOwner';
-import { readWorkspaceSessionIdle, type LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
+import { readWorkspaceSessionIdle, type LiveWorkInventoryV1, type LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
 import type { TrackedSession } from '../types';
 import type { SessionEligibility } from './sessionEligibility';
-import type { GuardFacts, GuardOwnership, GuardTarget } from './guardPlanner';
+import { readGuardSessionPss, type GuardFacts, type GuardOwnership, type GuardTarget, type ReadSessionPss } from './guardPlanner';
 import { equalProcessStart, processOwnerKey, type HappierProcessRoot } from '../processes/ownership/types';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readTrackedSessionProcessIdentity } from '../processes/roots/listHappierProcessRoots';
+import { readGuardSessionTitle } from './readGuardSessionTitle';
 
 export type ReadGuardFactsDependencies = Readonly<{
   readBrowsers: () => readonly BrowserSidecarResourceTarget[];
   readServices: (signal?: AbortSignal) => Promise<NormalizedLocalServiceInventorySnapshot>;
-  readInventory: () => Promise<LiveWorkInventoryV1>;
+  readInventory: (scope?: LiveWorkReadScopeV1) => Promise<LiveWorkInventoryV1>;
+  readSessionPss?: ReadSessionPss;
   readServiceTargets?: () => readonly ManagedServiceResourceTarget[];
   trackedSessions: () => Iterable<TrackedSession>;
   readSessionEligibility: (tracked: TrackedSession, inventory: LiveWorkInventoryV1, signal?: AbortSignal) => Promise<SessionEligibility>;
 }>;
 
-/** Projects already-admitted owners; it never reads or reclassifies a process census. */
+/** Projects already-admitted owners without taking a second ownership census. */
 export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
-  return async (input: Readonly<{ ownership: GuardOwnership; inventory: LiveWorkInventoryV1; signal?: AbortSignal }>): Promise<GuardFacts> => {
+  return async (input: Readonly<{ ownership: GuardOwnership; inventory: LiveWorkInventoryV1; signal?: AbortSignal;
+    scope?: LiveWorkReadScopeV1 }>): Promise<GuardFacts> => {
     const { ownership, inventory: initialInventory } = input;
     if (ownership.status !== 'ok') return { ownership, inventory: initialInventory, targets: [] };
     const tracked = [...dependencies.trackedSessions()];
@@ -40,14 +43,15 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
     const targets: GuardTarget[] = await Promise.all(sessionRoots.map(async ({ root, session, sessionId }) => ({
       kind: 'session' as const, root, tracked: session,
       eligibility: await dependencies.readSessionEligibility(session, initialInventory, input.signal),
-      label: session.happySessionMetadataFromLocalWebhook?.summary?.text
-        ?? session.happySessionMetadataFromLocalWebhook?.name ?? 'Session',
+      label: readGuardSessionTitle(session.happySessionMetadataFromLocalWebhook),
       wayBack: [{ label: 'resume' as const, actionId: 'session.open' as const,
         input: { sessionId, intent: 'resume', ...(session.requesterWorkAttributionV1?.serverId
           ? { serverId: session.requesterWorkAttributionV1.serverId } : {}) } }],
     })));
+    const sessionPssByPid = dependencies.readSessionPss
+      ? await readGuardSessionPss(ownership, targets, dependencies.readSessionPss) : undefined;
     // All draft/resume and inventory transports finish before native socket/control observations.
-    const inventory = await dependencies.readInventory();
+    const inventory = await dependencies.readInventory(input.scope);
     const services = await dependencies.readServices(input.signal);
     const serviceTargets = dependencies.readServiceTargets?.() ?? [];
     const sessionsById = new Map<string, TrackedSession | undefined>();
@@ -61,7 +65,7 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
         && processOwnerKey(target.root.owner) === processOwnerKey(root.owner)
         && (!target.root.start || equalProcessStart(target.root.start, root.start))
         && (target.root.processStartTimeMs === undefined || target.root.processStartTimeMs === root.start.startTimeMs));
-      if (!original?.project) continue;
+      if (!original?.project || original.lifecyclePurpose !== 'development') continue;
       const project = original.project;
       const isOwnedListenerMember = (pid: number): boolean => {
         const member = ownershipByPid.get(pid);
@@ -105,6 +109,6 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
       targets.push({ ...browser, kind: 'browser', root,
         ownerRef: sessionsById.get(browser.ownerRef) ?? browser.ownerRef });
     }
-    return { ownership, inventory, targets };
+    return { ownership, inventory, targets, ...(sessionPssByPid ? { sessionPssByPid } : {}) };
   };
 }

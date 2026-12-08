@@ -84,4 +84,92 @@ describe('live-stream payload wire contract', () => {
       } },
     }).success).toBe(false);
   });
+
+  it('seals and opens frames without canonical-JSON serializing the frame payload and rejects extra frame keys', async () => {
+    const largeBytes = new Uint8Array(48 * 1024).fill(0x5a);
+    const largeFrame = {
+      ...frameEnvelope,
+      message: {
+        kind: 'frame' as const,
+        frame: {
+          ...frameEnvelope.message.frame,
+          payloadBase64: encodeBase64(largeBytes),
+          payloadSizeBytes: largeBytes.byteLength,
+        },
+      },
+    };
+    const e2ee = content();
+    const sealedPlain = await sealMachineLiveStreamEnvelopeV1(largeFrame, { mode: 'plain' });
+    const sealedE2ee = await sealMachineLiveStreamEnvelopeV1(largeFrame, e2ee);
+    if (!sealedPlain.ok || !sealedE2ee.ok) throw new Error('expected frame seal to succeed');
+
+    const origStringify = JSON.stringify;
+    let stringifyCalls = 0;
+    JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+      stringifyCalls += 1;
+      return origStringify(...args);
+    }) as typeof JSON.stringify;
+    try {
+      const openedPlain = await openMachineLiveStreamEnvelopeV1(sealedPlain.value, { mode: 'plain' });
+      expect(openedPlain).toEqual({ ok: true, value: largeFrame });
+      const openedE2ee = await openMachineLiveStreamEnvelopeV1(sealedE2ee.value, {
+        mode: 'e2ee',
+        cipher: {
+          encryptRaw: e2ee.cipher.encryptRaw,
+          decryptRaw: async () => ({ purpose: 'machine_live_stream_v1', envelope: largeFrame }),
+        },
+      });
+      expect(openedE2ee).toEqual({ ok: true, value: largeFrame });
+    } finally {
+      JSON.stringify = origStringify;
+    }
+    // Frame header binding is verified structurally without canonical-JSON serializing large base64 payloads.
+    expect(stringifyCalls).toBe(0);
+
+    // Security invariant: extra unknown keys inside decrypted E2EE frame/message still fail closed.
+    const extraFrameKey = await openMachineLiveStreamEnvelopeV1(sealedE2ee.value, {
+      mode: 'e2ee',
+      cipher: {
+        encryptRaw: e2ee.cipher.encryptRaw,
+        decryptRaw: async () => ({
+          purpose: 'machine_live_stream_v1',
+          envelope: {
+            ...largeFrame,
+            message: {
+              kind: 'frame',
+              frame: { ...largeFrame.message.frame, smuggled: true },
+            },
+          },
+        }),
+      },
+    });
+    expect(extraFrameKey).toEqual({ ok: false, code: 'stream_payload_authentication_failed' });
+
+    const extraMessageKey = await openMachineLiveStreamEnvelopeV1(sealedE2ee.value, {
+      mode: 'e2ee',
+      cipher: {
+        encryptRaw: e2ee.cipher.encryptRaw,
+        decryptRaw: async () => ({
+          purpose: 'machine_live_stream_v1',
+          envelope: {
+            ...largeFrame,
+            message: { kind: 'frame', frame: largeFrame.message.frame, smuggled: true },
+          },
+        }),
+      },
+    });
+    expect(extraMessageKey).toEqual({ ok: false, code: 'stream_payload_authentication_failed' });
+
+    // Security invariant: mismatched timestampMs / payloadKind / optional viewerSocketId / codecId fail closed.
+    for (const mutated of [
+      { ...sealedE2ee.value, viewerSocketId: undefined },
+      ...(sealedE2ee.value.message.kind === 'frame' ? [
+        { ...sealedE2ee.value, message: { kind: 'frame', frame: { ...sealedE2ee.value.message.frame, timestampMs: 9999 } } },
+        { ...sealedE2ee.value, message: { kind: 'frame', frame: { ...sealedE2ee.value.message.frame, payloadKind: 'image_delta' } } },
+      ] : []),
+    ]) {
+      const res = await openMachineLiveStreamEnvelopeV1(mutated, e2ee);
+      expect(res.ok).toBe(false);
+    }
+  });
 });

@@ -2,7 +2,7 @@ import type { PreNormalizedActionSurfaces } from './definition.js';
 import { SessionTargetV1Schema } from '../sessionTargetV1.js';
 import { type ActionInputHints } from '../metadata.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import type { RuntimeActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -12,6 +12,7 @@ export type RuntimeActionSpecTextMap = Readonly<Partial<Record<RuntimeActionIdV1
 export type RuntimeActionSchemaMap = Readonly<Partial<Record<RuntimeActionIdV1, z.ZodMiniType>>>;
 
 export type RuntimeActionSpecFamily = Readonly<{
+  originalExecution?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['originalExecution']>>>;
   confirmationFacts?: Readonly<Partial<Record<RuntimeActionIdV1, Pick<PreNormalizedActionSpec, 'confirmVerb' | 'irreversible'>>>>;
   approvalPolicies?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['approvalPolicy']>>>;
   /** Input paths the approval page reads under Technical details (see ActionSpec `approvalPresentation`). */
@@ -20,6 +21,8 @@ export type RuntimeActionSpecFamily = Readonly<{
   approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown) => string | null>>>;
   titles: RuntimeActionSpecTextMap;
   descriptions?: RuntimeActionSpecTextMap;
+  /** Agent-only call instructions (ActionSpec `prompting.agentGuidance`); descriptions stay readable by people. */
+  agentGuidance?: RuntimeActionSpecTextMap;
   /** Canonical per-id schema rows for public/runtime projections. */
   inputSchemas?: RuntimeActionSchemaMap;
   outputSchemas?: RuntimeActionSchemaMap;

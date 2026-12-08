@@ -12,10 +12,11 @@ import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/s
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { listExternalSessionBrowseProviderIds, resolveExternalSessionBrowseSourceOptions,
     resolveExternalSessionBrowseContentSearchSupported } from '@/components/sessions/external/browse/resolveExternalSessionBrowseSourceOptions';
 import { authorizeMemorySearchResult, captureMemorySearchSessionReadAuthority,
-    readMemorySearchSessionForServerScope, readMemorySearchSessionHydrationConcurrencyLimit } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
+    readMemorySearchSessionHydrationConcurrencyLimit } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { searchConversations, type ConversationSearchSource, type ConversationSearchResult } from '@/sync/domains/search/searchConversations';
 
@@ -26,7 +27,8 @@ export async function readConversationSearchSources(input: Readonly<{
     const { serverId, accountId } = input.accountLifetime.scope;
     input.signal?.throwIfAborted();
     if (!input.accountLifetime.isCurrent()) return [];
-    const inputs = await loadDaemonMergedProjectionInputs({ machineId: input.machineId, serverId, accountLifetime: input.accountLifetime, signal: input.signal });
+    const inputs = await loadDaemonMergedProjectionInputs({ machineId: input.machineId, serverId, accountLifetime: input.accountLifetime,
+        signal: input.signal, sections: DAEMON_AGENT_CATALOG_SECTIONS });
     input.signal?.throwIfAborted();
     const projection = inputs?.pluginProjectionV2;
     if (!projection || !input.accountLifetime.isCurrent()) return [];
@@ -94,7 +96,7 @@ export async function searchConversationsForAccount(input: Readonly<{
             controller.signal.throwIfAborted();
             const credentials = authority.context.credentials;
             if (!credentials) throw new Error('Conversation machine inventory credentials are unavailable');
-            inventory = (await fetchMachineRows({ credentials,
+            inventory = (await fetchMachineRows({ credentials, daemonStateScope: 'active',
                 readTransport: authority.readTransport, signal: controller.signal,
                 request: (path, init) => authority!.request(path, { ...init, signal: controller.signal }),
             })).filter(isMachineVisibleForSelection);
@@ -117,6 +119,8 @@ export async function searchConversationsForAccount(input: Readonly<{
         const result = await searchConversations({ serverId, accountId, query,
             machines: machines.map(machine => ({ id: machine.id, online: isMachineReachable(input.accountLifetime.scope, machine) })),
             retryUnreachableMachines: input.retryUnreachableMachines,
+            // Temporary (rpc-lost-ack-1028): restores the pre-perf-r337 Machine cap so search
+            // settles while wide fan-out loses relay replies. Remove when that fix lands.
             concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(),
             mode: input.mode, ...input.providers, homeSessions, signal: controller.signal,
             continuation: input.continuation,
@@ -127,21 +131,20 @@ export async function searchConversationsForAccount(input: Readonly<{
             readSources: machineId => input.source ? Promise.resolve([input.source])
                 : readConversationSearchSources({ machineId, accountLifetime: input.accountLifetime, signal: controller.signal }),
             authorize: async rows => {
-                const indexed = rows.filter(row => row.mode === 'indexed');
-                // Native/document rows already crossed the exact Account-bound machine
-                // RPC. Only Happier Sessions require the additional HTTP visibility read.
-                if (!indexed.some(row => isMemorySessionSearchHitV1(row.hit))) {
+                const daemonHits = rows.flatMap(row => row.mode === 'indexed' && row.machineId !== null ? [row.hit] : []);
+                // Home search enforced visibility in its captured Account snapshot.
+                // Only retained daemon Session hits need a separate visibility read.
+                if (!daemonHits.some(isMemorySessionSearchHitV1)) {
                     controller.signal.throwIfAborted();
                     return input.accountLifetime.isCurrent() ? rows : [];
                 }
                 authority ??= await captureMemorySearchSessionReadAuthority({ serverId, accountId });
-                const authorized = await authorizeMemorySearchResult({ result: { v: 1, ok: true, hits: indexed.map(row => row.hit) },
+                const authorized = await authorizeMemorySearchResult({ result: { v: 1, ok: true, hits: daemonHits },
                     serverId, accountId, authority: authority!, accountLifetime: input.accountLifetime,
-                    readSessionForServerScope: readMemorySearchSessionForServerScope,
                     concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(), signal: controller.signal });
                 controller.signal.throwIfAborted();
                 const allowed = new Set(authorized.ok ? authorized.hits : []);
-                return rows.filter(row => row.mode !== 'indexed' || allowed.has(row.hit));
+                return rows.filter(row => row.mode !== 'indexed' || row.machineId === null || allowed.has(row.hit));
             },
         });
         controller.signal.throwIfAborted();

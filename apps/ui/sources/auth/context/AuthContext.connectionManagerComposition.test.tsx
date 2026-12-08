@@ -2,20 +2,21 @@ import React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
-import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { initializeTerminalRouteRuntimeForTests } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
 
 const nativeStorage = vi.hoisted(() => ({
     values: new Map<string, string>(),
@@ -27,14 +28,18 @@ const nativeStorageBoundary = {
     deleteItemAsync: async (key: string) => { nativeStorage.values.delete(key); },
 };
 installTokenStorageWebPlatformMocks({ secureStore: () => nativeStorageBoundary });
+// Install storage and transport boundaries before runtime-bearing helpers load their consumers.
+const { initializeAuthRouteRuntimeForTests } = await import('@/dev/testkit/harness/authRouteRuntimeHarness');
+const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
 const { encodeBase64 } = await import('@/encryption/base64');
 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
 // Route replacement is an external navigation boundary; mounted Action and Auth lifetimes remain real.
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // Reset before the real manager starts: its generation state shares this runtime's lifetime.
 // Rewinding only serverProfiles between tests leaves the manager ahead of every new target.
 (await import('@/sync/domains/server/serverProfiles')).resetServerProfilesRuntimeForTests();
-await initializeTerminalRouteRuntimeForTests();
+await initializeAuthRouteRuntimeForTests();
 
 describe('AuthContext with the production connection manager', () => {
     let restoreStorage: (() => void) | undefined;
@@ -56,7 +61,7 @@ describe('AuthContext with the production connection manager', () => {
         vi.unstubAllGlobals();
     });
 
-    it('completes login and persists auth while the real connection owner awaits Sync bootstrap', async () => {
+    it('completes Plain login and applies its transport while Account bootstrap is pending', async () => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
         vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
@@ -102,7 +107,9 @@ describe('AuthContext with the production connection manager', () => {
             });
             expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
             expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials });
-            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+            // Plain credentials have no encryption material to resolve before the transport applies.
+            // Account content bootstrap can still be pending after that connection is available.
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
             mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
             await act(async () => {
                 await connection.switchConnectionToActiveServer();
@@ -324,6 +331,8 @@ describe('AuthContext with the production connection manager', () => {
             initialCredentials: homeACredentials, children: React.createElement(React.Fragment, null),
         }));
         try {
+            // Finish the mounted provider's initial refresh before delaying a new read.
+            await connection.switchConnectionToActiveServer();
             const auth = getCurrentAuth();
             if (!auth) throw new Error('Expected AuthContext to be mounted');
             holdHomeARead = true;
@@ -350,6 +359,7 @@ describe('AuthContext with the production connection manager', () => {
         { name: 'approved all-credentials forget with failed navigation', entrypoint: 'forget-navigation' },
         { name: 'stale all-credentials forget', entrypoint: 'stale-forget' },
         { name: 'mounted focused sign-out during its own route replacement', entrypoint: 'mounted-signout' },
+        { name: 'mounted workspace sign-out without returning to Account', entrypoint: 'mounted-workspace-signout' },
         { name: 'mounted focused sign-out after unrelated caller unmount', entrypoint: 'mounted-cancel' },
         { name: 'mounted focused sign-out with failed own route replacement', entrypoint: 'mounted-navigation-failure' },
         { name: 'approved Account deletion with renewed resource review', entrypoint: 'delete' },
@@ -371,13 +381,47 @@ describe('AuthContext with the production connection manager', () => {
         }
         vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
         vi.stubGlobal('document', {});
+        const workspace = entrypoint === 'mounted-workspace-signout';
+        const routeWrites: string[] = [];
+        const location = {
+            origin: 'https://origin.example.test', pathname: '/settings/account', search: '', hash: '',
+            get href() { return this.origin + this.pathname + this.search + this.hash; },
+        };
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (!href) return;
+                const next = new URL(href, location.origin);
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+                routeWrites.push(next.pathname);
+            },
+            pushState: (state: unknown, unused: string, href?: string | URL | null) => history.replaceState(state, unused, href),
+            go: () => {},
+        };
+        if (workspace) {
+            const { Platform } = await import('react-native');
+            const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+            restorePlatform = () => { if (previous) Object.defineProperty(Platform, 'OS', previous); };
+            const events = new EventTarget();
+            vi.stubGlobal('window', { location, history, sessionStorage: { getItem: () => 'main' },
+                addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+                dispatchEvent: events.dispatchEvent.bind(events) });
+        }
         const { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_CONFIRMATION_V1, AccountErasureRequestV1Schema } = await import('@happier-dev/protocol/auth/accountErasure');
+        const { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/accountSignIns');
         const { createManagedResourceDependencyFixture } = await import('@/dev/testkit/fixtures/managedResourceDependencyFixtures');
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
+        // Bearers each Home was asked to sign out with; the Home is the network boundary.
+        const homeSignOutBearers: string[] = [];
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
+            if (url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+                homeSignOutBearers.push(new Headers(init?.headers).get('authorization') ?? '');
+                return Response.json({ status: 'signed_out' });
+            }
             if (url.pathname === ACCOUNT_ERASURE_HTTP_PATH_V1) {
                 erasureRequests.push(AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body))));
                 return erasureRequests.length <= retainedResources.length
@@ -386,6 +430,7 @@ describe('AuthContext with the production connection manager', () => {
                     : Response.json({ status: 'deleted' });
             }
             if (url.pathname === '/test/approval') return Response.json({ ok: true });
+            if (url.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -412,13 +457,14 @@ describe('AuthContext with the production connection manager', () => {
         await profiles.setActiveServerId(home.id, { scope: 'device' });
         await (await import('@/sync/runtime/orchestration/connectionManager')).switchConnectionToActiveServer();
         (await import('@/sync/domains/state/storage')).storage.getState().activateProfileScope({ serverId: home.id, accountId: 'account-a' });
-        const { AuthProvider } = await import('./AuthContext');
+        const { AuthProvider, useAuth } = await import('./AuthContext');
         const mounted = entrypoint.startsWith('mounted');
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+        const mountedActionOptions = { executorOptions: { presentUserActionConfirmation: async () => true } };
         let author: ReturnType<typeof useMountedActionExecution> | undefined;
         let removeAuthor: (() => void) | undefined;
         function MountedAccountAuthor() {
-            author = useMountedActionExecution({ serverId: home.id, accountId: 'account-a' });
+            author = useMountedActionExecution({ serverId: home.id, accountId: 'account-a' }, mountedActionOptions);
             return null;
         }
         function NavigationOwner() {
@@ -426,16 +472,34 @@ describe('AuthContext with the production connection manager', () => {
             removeAuthor = () => { setVisible(false); };
             return visible ? React.createElement(MountedAccountAuthor) : null;
         }
-        const screen = await renderScreen(React.createElement(AuthProvider, { initialCredentials: credentials,
-            children: mounted ? React.createElement(NavigationOwner) : React.createElement(React.Fragment, null) }));
+        let children: React.ReactElement = mounted ? React.createElement(NavigationOwner) : React.createElement(React.Fragment, null);
+        let restoreWorkspaceSettings: (() => void) | undefined;
+        if (workspace) {
+            const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+            const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+            const { storage } = await import('@/sync/domains/state/storage');
+            const previous = { isDataReady: storage.getState().isDataReady, settings: storage.getState().settings };
+            restoreWorkspaceSettings = () => storage.setState(previous);
+            storage.setState({ isDataReady: true, settings: { ...storage.getState().settings, workspaceTabsSyncEnabled: false } });
+            const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            const authorElement = children;
+            function AccountWorkspace() {
+                return React.createElement(WorkspaceProvider, { enabled: useAuth().isAuthenticated,
+                    catalog, children: authorElement });
+            }
+            children = React.createElement(AccountWorkspace);
+        }
+        const screen = await renderScreen(React.createElement(AuthProvider, { initialCredentials: credentials, children }));
         const account = await (await import('@/sync/ops/actions/actionAccountContext')).captureLazyActionAccountContext(home.id);
         const { createUiAccountLifecycleAction } = await import('@/sync/ops/actions/accountLifecycleActionDeps');
         const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
         const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
         const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
         const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
-        const { isApprovalRequiredByActionsSettings } = await import('@happier-dev/protocol/actions/actionApprovalPolicy');
-        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+
+
         const { Modal } = await import('@/modal/ModalManager');
         type Presentation = Parameters<Parameters<typeof Modal.registerProvider>[0]['showModal']>[0];
         const presentations: { id: string; config: Presentation }[] = [];
@@ -449,6 +513,7 @@ describe('AuthContext with the production connection manager', () => {
             hideModal: () => {}, hideAllModals: () => {}, updateCustomModalProps: () => {},
         }) : undefined;
         let request: import('@happier-dev/protocol/approvals/approvalRequestV1').ApprovalRequestV2 | null = null;
+        const confirmations: { resolve: (confirmed: boolean) => void }[] = [];
         const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'account.signOut': { approvalRequiredSurfaces: ['ui'] } },
             ...(entrypoint === 'delete-waived' ? { approvalWaivedSurfaces: { 'account.delete': ['agent'] } } : {}) });
         let credentialReplacedDuringGuard = false;
@@ -466,22 +531,17 @@ describe('AuthContext with the production connection manager', () => {
             accountLifecycleAction: createUiAccountLifecycleAction(account, async () => {
                 if (entrypoint === 'forget-navigation') throw new Error('Navigation unavailable');
             }),
-            isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id, settings, context, getActionSpec(id).safety, undefined, input),
+            readActionsSettings: () => settings,
+            presentUserActionConfirmation: () => new Promise<boolean>(resolve => { confirmations.push({ resolve }); }),
             isApprovalExecutionOriginCurrent: async () => account.accountLifetime.isCurrent(),
             approvalsCreate: async input => {
                 request = ApprovalRequestV2Schema.parse(input.request);
                 return { artifactId: 'logout' };
             },
-            approvalsGet: async () => request,
-            approvalsUpdate: async input => {
-                // The real captured request owner refuses this external write after logout.
-                await account.request('/test/approval', { method: 'POST', body: '{}' });
-                request = ApprovalRequestV2Schema.parse(input.request);
-                return { ok: true };
-            },
         }));
         const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
             serverId: home.id, expectedAccountId: 'account-a', runtimeAccountId: 'account-a', actionRequestId: 'leave-home' };
+        let pendingOwnAction: ReturnType<typeof executor.execute> | undefined;
         try {
             if (mounted) {
                 await flushHookEffects({ cycles: 10 });
@@ -492,9 +552,14 @@ describe('AuthContext with the production connection manager', () => {
                 const { router } = await import('expo-router');
                 const replace = vi.spyOn(router, 'replace').mockImplementation(() => {
                     if (entrypoint === 'mounted-navigation-failure') throw new Error('Navigation unavailable');
+                    if (workspace) {
+                        act(() => { history.replaceState(history.state, '', '/'); });
+                        return;
+                    }
                     // Expo navigation unmounts the Account route, not the app's Auth provider.
                     act(() => { remove(); });
                 });
+                routeWrites.length = 0;
                 if (entrypoint === 'mounted-cancel') await act(async () => { remove(); });
                 const result = await execute('account.signOut', { serverId: home.id, accountId: 'account-a' });
                 expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
@@ -509,7 +574,11 @@ describe('AuthContext with the production connection manager', () => {
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
                     expect(result).toMatchObject({ ok: false });
                 } else {
-                    expect(replace).toHaveBeenCalledWith('/');
+                    if (workspace) {
+                        expect(routeWrites).toContain('/');
+                        expect(routeWrites).not.toContain('/settings/account');
+                        expect(location.pathname).toBe('/');
+                    } else expect(replace).toHaveBeenCalledWith('/');
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
                     expect(result).toEqual({ ok: true, result: { status: 'signed_out' } });
                 }
@@ -570,9 +639,10 @@ describe('AuthContext with the production connection manager', () => {
                 }
                 return;
             }
-            const leaving = await executor.execute(actionId, { serverId: home.id, accountId: 'account-a',
+            pendingOwnAction = executor.execute(actionId, { serverId: home.id, accountId: 'account-a',
                 ...(forgetting ? { scope: 'all-credentials' } : {}) }, context);
-            expect(leaving).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'logout' } });
+            await vi.waitFor(() => expect(confirmations).toHaveLength(1));
+            expect(request).toBeNull();
             expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
             if (deleting) {
                 expect(presentations).toEqual([]);
@@ -580,22 +650,24 @@ describe('AuthContext with the production connection manager', () => {
                 if (entrypoint === 'delete-stale') {
                     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, replacement);
                 }
-                const decision = executor.execute('approval.request.decide', { artifactId: 'logout',
-                    decision: entrypoint === 'delete-reject' ? 'reject' : 'approve' }, context);
+                confirmations[0]!.resolve(entrypoint !== 'delete-reject');
                 if (entrypoint === 'delete' || entrypoint === 'delete-resource-cancel') {
                     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
                     for (const [index, resource] of retainedResources.entries()) {
                         await waitForHomeGovernance(() => expect(presentations[index]?.config.type).toBe('confirm'));
                         const presentation = presentations[index];
-                        expect('message' in presentation.config && presentation.config.message)
-                            .toContain(JSON.stringify(resource, null, 2));
+                        const { describeManagedRemovalResource } = await import('@/components/settings/machines/managed/reviewManagedResourceRemoval');
+                        // `showModal` receives a non-distributive Omit of the modal union, so read the confirm field structurally.
+                        expect(presentation.config.type === 'confirm' && 'messageParagraphs' in presentation.config ? presentation.config.messageParagraphs : undefined)
+                            .toContainEqual({ text: describeManagedRemovalResource(resource) });
                         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
                         Modal.resolveConfirm(presentation.id, entrypoint !== 'delete-resource-cancel');
                         Modal.hide(presentation.id);
                         if (entrypoint === 'delete-resource-cancel') break;
                     }
                 }
-                const settled = await decision;
+                const settled = await pendingOwnAction;
+                expect(request).toBeNull();
                 expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
                 if (entrypoint === 'delete') {
                     expect(erasureRequests).toEqual([{ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 },
@@ -606,16 +678,18 @@ describe('AuthContext with the production connection manager', () => {
                                 expectedRecovery: resource.recovery, responsibility: 'manual' }],
                         }))]);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
-                    expect(settled).toMatchObject({ ok: true, result: { status: 'executed' } });
+                    expect(settled).toMatchObject({ ok: true, result: { status: 'deleted' } });
                 } else {
                     expect(erasureRequests).toHaveLength(entrypoint === 'delete-resource-cancel' ? 1 : 0);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))
                         .toEqual(entrypoint === 'delete-stale' ? replacement : credentials);
-                    if (entrypoint === 'delete-reject') expect(settled).toMatchObject({ ok: true, result: { status: 'rejected' } });
+                    if (entrypoint === 'delete-reject') expect(settled).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
                 }
                 return;
             }
-            const approved = await executor.execute('approval.request.decide', { artifactId: 'logout', decision: 'approve' }, context);
+            confirmations[0]!.resolve(true);
+            const approved = await pendingOwnAction;
+            expect(request).toBeNull();
             if (entrypoint === 'stale-forget') {
                 expect(credentialReplacedDuringGuard).toBe(true);
                 expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(replacement);
@@ -628,20 +702,25 @@ describe('AuthContext with the production connection manager', () => {
                 // left keeps every credential and reports the failure.
                 expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
                 expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
-                expect(approved).toMatchObject({ ok: true, result: { status: 'failed',
-                    execution: { ok: false, errorCode: 'action_failed', error: 'Navigation unavailable' } } });
+                expect(approved).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'Navigation unavailable' });
                 return;
             }
             expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
             expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(forgetting ? null : other);
-            expect(approved).toMatchObject({ ok: true, result: { status: 'executed' } });
+            expect(approved).toMatchObject({ ok: true, result: { status: forgetting ? 'forgotten' : 'signed_out' } });
+            // Forgetting every credential signs this device out of every Home it held, as focused sign-out does for one.
+            expect([...homeSignOutBearers].sort()).toEqual((forgetting
+                ? [credentials.token, other.token] : [credentials.token]).map(token => `Bearer ${token}`).sort());
         } finally {
+            for (const confirmation of confirmations) confirmation.resolve(false);
             for (const presentation of presentations) {
                 if (presentation.config.type === 'prompt') Modal.resolvePrompt(presentation.id, null);
                 else if (presentation.config.type === 'confirm') Modal.resolveConfirm(presentation.id, false);
                 else if (presentation.config.type === 'alert') Modal.resolveAlert(presentation.id);
             }
+            await pendingOwnAction;
             releasePresentation?.(); account.dispose(); await screen.unmount();
+            restoreWorkspaceSettings?.();
         }
     });
 
@@ -699,7 +778,7 @@ describe('AuthContext with the production connection manager', () => {
             expect(erasures).toEqual([homeA.serverUrl]);
             await act(async () => { await profiles.setActiveServerId(homeB.id, { scope: 'device' }); await auth.refreshFromActiveServer(); });
             expect(getCurrentAuth()?.credentials).toEqual(other);
-            await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed' }); });
+            await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } }); });
             expect(erasures).toEqual([homeA.serverUrl]);
             expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id })).toBeNull();
             expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id })).toEqual(other);

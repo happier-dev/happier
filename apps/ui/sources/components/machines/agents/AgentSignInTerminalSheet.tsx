@@ -4,52 +4,62 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
+import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { t } from '@/text';
 
-import { AgentSignInTerminal } from './AgentSignInTerminal';
 import type { AgentSignInTerminalTarget } from './signInTerminalHost';
+
+const LazyAgentSignInTerminal = retryableLazy(() =>
+    import('./AgentSignInTerminal').then((module) => ({ default: module.AgentSignInTerminal })),
+);
 
 /**
  * The agent's own sign-in for surfaces with no bottom pane (Home's composer popover, phones): the same
- * view in a modal — the phone sheet (link first, terminal behind a disclosure, lab T1p), or the
- * terminal-and-panel layout on wide screens.
+ * view in the shared card — a bottom sheet on phones (link first, terminal behind a disclosure, lab T1p),
+ * the terminal-and-panel layout in a large card on wide screens. The view names itself, so the card adds no title band.
  */
 export function showAgentSignInTerminalSheet(target: AgentSignInTerminalTarget): void {
-    let modalId: string | null = null;
-    const close = () => {
-        if (!modalId) return;
-        Modal.hide(modalId);
-        modalId = null;
-    };
-    modalId = Modal.show({
+    Modal.show({
         component: AgentSignInTerminalModal,
-        onRequestClose: close,
         props: { target },
+        chrome: buildChrome(target, false),
     });
 }
 
-function AgentSignInTerminalModal(props: Readonly<{ target: AgentSignInTerminalTarget; onClose: () => void }>) {
+function buildChrome(target: AgentSignInTerminalTarget, phone: boolean): CustomModalChromeCardConfig {
+    return {
+        kind: 'card',
+        phonePresentation: 'sheet',
+        header: 'none',
+        material: 'solid',
+        title: t('machineAgents.signInTitle', { agent: target.agentTitle }),
+        testID: 'agent-sign-in-sheet',
+        // Phone: the sheet fits its content and scrolls inside the viewport bound. Wide: the terminal fills the card.
+        scrollHost: phone ? 'bounded' : 'body',
+        ...(phone ? {} : { bodyScroll: 'none' as const }),
+        dimensions: { size: 'lg' },
+    };
+}
+
+function AgentSignInTerminalModal(props: Readonly<{ target: AgentSignInTerminalTarget; onClose: () => void }> & CustomModalInjectedProps) {
     const phone = useDeviceType() === 'phone';
+    useModalCardChrome(props.setChrome, React.useMemo(() => buildChrome(props.target, phone), [props.target, phone]));
     return (
-        <View style={phone ? styles.sheet : styles.wide}>
-            <AgentSignInTerminal {...props.target} layout={phone ? 'sheet' : 'pane'} onClose={props.onClose} />
+        <View style={phone ? null : styles.pane}>
+            <React.Suspense fallback={null}>
+                <LazyAgentSignInTerminal {...props.target} layout={phone ? 'sheet' : 'pane'} onClose={props.onClose} />
+            </React.Suspense>
         </View>
     );
 }
 
-const styles = StyleSheet.create((theme) => ({
-    sheet: {
-        width: '100%',
-        maxHeight: '90%',
-        backgroundColor: theme.colors.surface.base,
-        borderTopLeftRadius: 18,
-        borderTopRightRadius: 18,
-    },
-    wide: {
-        width: 880,
-        maxWidth: '96%',
-        height: 360,
-        borderRadius: 16,
-        overflow: 'hidden',
-        backgroundColor: theme.colors.surface.base,
+const styles = StyleSheet.create(() => ({
+    // The terminal-and-panel layout fills the card; this is its floor, as the machine terminal card's.
+    pane: {
+        flex: 1,
+        minHeight: 360,
+        minWidth: 0,
     },
 }));

@@ -1,4 +1,3 @@
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS } from '@happier-dev/protocol/providers/safety/limits';
 import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { createProviderCatalogFingerprintV1, createProviderEndpointFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderManagedProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -26,6 +25,8 @@ import {
 } from './client';
 import type { ProviderProbeManagedServiceRequest } from './client';
 import { providerProbeFailureHealthState, providerProbeSuccessHealthState } from './health';
+import { projectManagedProviderModelFacts } from './managedModelFacts';
+import type { ProviderLocalCatalogFallbackResult } from './localCommand';
 import {
   awaitWithinProviderOperation,
   observeProviderOperationPhase,
@@ -39,6 +40,7 @@ export type ProviderProbeEndpoint = Readonly<{
   normalizedUrl: string;
   publicHeaders: Readonly<Record<string, string>>;
   credentialPolicy?: 'none' | 'optional' | 'required';
+  customEndpoint?: boolean;
 }>;
 
 export type ProviderManagedCatalogSource = Readonly<{
@@ -90,14 +92,13 @@ export type ContributedProviderCatalogParsers = NonNullable<
 >;
 
 /**
- * Contributed catalog formats bound to the plugin activation generation that
- * owns them. Probe work outlives plugin replacement, so the generation handle
- * travels with the implementations and a retired generation refuses before its
- * output is parsed or persisted rather than authoring a current observation.
+ * Catalog formats acquired from the canonical plugin registry at admission.
+ * A finite refresh keeps these implementations until it settles; a plugin
+ * replacement changes the next acquisition, not an admitted refresh.
  */
 export type ContributedProviderCatalogParserBinding = Readonly<{
+  pluginId: string;
   parsersByFormat: ContributedProviderCatalogParsers;
-  isCurrent(): boolean;
 }>;
 
 export type ProviderCatalogRefreshResult =
@@ -221,6 +222,20 @@ function managedProbeRequestFingerprint(
   });
 }
 
+function fingerprintManagedCatalog(
+  sources: ReturnType<typeof resolveManagedCatalogSources>,
+  probeRequestFingerprints: readonly ReturnType<typeof createProviderManagedProbeRequestFingerprintV1>[],
+  fallback: ProviderCatalogCommandFallbackV1 | undefined,
+) {
+  if (fallback && !sources.byEndpointTemplateId.has(fallback.endpointTemplateId)) {
+    throw new TypeError('Managed Provider catalog fallback references another endpoint template');
+  }
+  return createProviderCatalogFingerprintV1({
+    probeRequestFingerprints,
+    ...(fallback ? { managedCatalogFallback: fallback } : {}),
+  });
+}
+
 export function createProviderCatalogRefreshFingerprint(input: Readonly<{
   endpoints: readonly ProviderProbeEndpoint[];
   probes: readonly ProviderCatalogProbeV1[];
@@ -232,14 +247,7 @@ export function createProviderCatalogRefreshFingerprint(input: Readonly<{
     const sources = resolveManagedCatalogSources(input.managedSources);
     const probeRequestFingerprints = input.probes.map((probe) =>
       managedProbeRequestFingerprint(managedSourceForProbe(sources, probe), probe));
-    if (input.catalogFallback
-      && !sources.byEndpointTemplateId.has(input.catalogFallback.endpointTemplateId)) {
-      throw new TypeError('Managed Provider catalog fallback references another endpoint template');
-    }
-    return createProviderCatalogFingerprintV1({
-      probeRequestFingerprints,
-      ...(input.catalogFallback ? { managedCatalogFallback: input.catalogFallback } : {}),
-    });
+    return fingerprintManagedCatalog(sources, probeRequestFingerprints, input.catalogFallback);
   }
   return resolveProviderProbeRequests(input).catalogFingerprint;
 }
@@ -260,6 +268,7 @@ function providerErrorFromClient(
   return createProviderErrorV1(error.code, {
     connectionId: context.connectionId,
     machineId: context.machineId,
+    ...(error.failureCause ? { failureCause: error.failureCause } : {}),
     ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
   });
 }
@@ -277,10 +286,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
       endpointUrl: string;
       contributedCatalogParsers?: ContributedProviderCatalogParsers;
       lifetime?: ProviderOperationLifetime;
-    }>): Promise<Readonly<{
-      status: 'success';
-      models: readonly ProviderModelDescriptorV1[];
-    }> | Readonly<{ status: 'unavailable' }>>;
+    }>): Promise<ProviderLocalCatalogFallbackResult>;
   }>;
 }>) {
   const now = dependencies.now ?? Date.now;
@@ -293,12 +299,12 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
     try {
       await dependencies.runtimeStore.update(async (state) => {
         for (const authorization of authorizations) {
-          const validation = await dependencies.authorization.revalidate(
+          const validation = await dependencies.authorization.revalidate?.(
             authorization.ticket,
             authorization.request,
             operationScope,
           );
-          if (!validation.ok) throw new ProviderProbeCommitAuthorizationError(validation.error);
+          if (validation?.ok === false) throw new ProviderProbeCommitAuthorizationError(validation.error);
         }
         return transform(state);
       });
@@ -320,12 +326,12 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
     try {
       await dependencies.runtimeStore.updateTransientEndpointHealth(async (endpointHealth) => {
         for (const authorization of authorizations) {
-          const validation = await dependencies.authorization.revalidate(
+          const validation = await dependencies.authorization.revalidate?.(
             authorization.ticket,
             authorization.request,
             operationScope,
           );
-          if (!validation.ok) throw new ProviderProbeCommitAuthorizationError(validation.error);
+          if (validation?.ok === false) throw new ProviderProbeCommitAuthorizationError(validation.error);
         }
         return transform([...endpointHealth]);
       }, options);
@@ -357,25 +363,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
       const machineId = ProviderMachineIdSchema.parse(input.machineId);
       const contributedParsers = input.contributedCatalogParsers;
       const operationScope = input.operationScope;
-      // A contributed format's implementation belongs to one activation
-      // generation. Queued or in-flight probe work can outlive a plugin
-      // replacement, so refuse before dispatch and again before persistence
-      // instead of letting a retired implementation author a current catalog.
-      const contributionRetired = (): boolean => {
-        if (!contributedParsers) return false;
-        try {
-          return contributedParsers.isCurrent() !== true;
-        } catch {
-          return true;
-        }
-      };
-      const contributionUnavailable = (): ProviderCatalogRefreshResult => ({
-        status: 'error',
-        error: createProviderErrorV1('provider_contribution_unavailable', {
-          connectionId,
-          machineId,
-        }),
-      });
+      const catalogParsers = contributedParsers?.parsersByFormat;
       if (input.managedSources) {
         if (input.mode === 'health') return { status: 'not_supported' };
         if (!dependencies.managedCatalogRuntime) {
@@ -410,12 +398,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           };
           return { source, probe, request, probeRequestFingerprint };
         });
-        const catalogFingerprint = createProviderCatalogRefreshFingerprint({
-          endpoints: [],
-          probes: input.probes,
-          ...(input.catalogFallback ? { catalogFallback: input.catalogFallback } : {}),
-          managedSources: input.managedSources,
-        });
+        const catalogFingerprint = fingerprintManagedCatalog(sources,
+          requests.map(request => request.probeRequestFingerprint), input.catalogFallback);
         const authorizations: Array<Readonly<{
           source: ProviderManagedCatalogSource;
           probe: ProviderCatalogProbeV1;
@@ -430,12 +414,12 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           if (authorization.credentialRef !== null) {
             throw new TypeError('Managed Provider catalog authorization must be credential-free');
           }
-          const initialValidation = await dependencies.authorization.revalidate(
+          const initialValidation = await dependencies.authorization.revalidate?.(
             authorization.ticket,
             request.request,
             operationScope,
           );
-          if (!initialValidation.ok) return { status: 'error', error: initialValidation.error };
+          if (initialValidation?.ok === false) return { status: 'error', error: initialValidation.error };
           authorizations.push({
             ...request,
             ticket: authorization.ticket,
@@ -454,12 +438,12 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         }
         const revalidateAll = async () => {
           for (const authorization of authorizations) {
-            const validation = await dependencies.authorization.revalidate(
+            const validation = await dependencies.authorization.revalidate?.(
               authorization.ticket,
               authorization.request,
               operationScope,
             );
-            if (!validation.ok) return validation;
+            if (validation?.ok === false) return validation;
           }
           return { ok: true as const };
         };
@@ -485,7 +469,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             operationScope?.lifetime ?? {
               ...(input.signal ? { signal: input.signal } : {}),
               wallDeadlineAtMs: input.wallDeadlineAtMs
-                ?? now() + PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs,
+                ?? Infinity,
             },
             now,
           );
@@ -514,9 +498,10 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         try {
           const commitManagedCatalog = async (
             authorization: typeof authorizations[number],
-            models: ProviderCatalogGetResult['catalog']['models'],
+            observedModels: ProviderCatalogGetResult['catalog']['models'],
             loadStates: ProviderCatalogGetResult['catalog']['loadStates'],
           ): Promise<ProviderCatalogRefreshResult> => {
+            const models = projectManagedProviderModelFacts(authorization.source, observedModels);
             const observedAt = now();
             const catalogObservationId = dependencies.createObservationId();
             const commitError = await updateAuthorized(
@@ -618,14 +603,13 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               parser: authorization.probe.parser,
               publicHeaders: authorization.source.publicHeaders,
             });
-            if (contributionRetired()) return contributionUnavailable();
             try {
               const result = await observeProviderOperationPhase(operationScope?.lifetime, 'catalog_dispatch', () => dependencies.client.getCatalog({
                 endpointUrl,
                 path: authorization.probe.path,
                 parser: authorization.probe.parser,
-                ...(contributedParsers
-                  ? { contributedCatalogParsers: contributedParsers.parsersByFormat }
+                ...(catalogParsers
+                  ? { contributedCatalogParsers: catalogParsers }
                   : {}),
                 publicHeaders: authorization.source.publicHeaders,
                 credentialPolicy: 'required',
@@ -651,7 +635,6 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               if (result.requestFingerprint !== exactRuntimeFingerprint) {
                 throw new TypeError('Managed Provider probe client returned a mismatched realized request fingerprint');
               }
-              if (contributionRetired()) return contributionUnavailable();
               return await commitManagedCatalog(
                 authorization,
                 result.catalog.models,
@@ -680,7 +663,6 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               if (!fallbackValidation.ok) {
                 return { status: 'error', error: fallbackValidation.error };
               }
-              if (contributionRetired()) return contributionUnavailable();
               const fallback = await observeProviderOperationPhase(operationScope?.lifetime, 'catalog_dispatch', () => dependencies.localCatalogFallback!.run({
                 descriptor: catalogFallback,
                 endpointUrl: fallbackEndpointUrl,
@@ -688,14 +670,14 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
                   signal: input.signal,
                   wallDeadlineAtMs: input.wallDeadlineAtMs ?? Infinity,
                 },
-                ...(contributedParsers
-                  ? { contributedCatalogParsers: contributedParsers.parsersByFormat }
+                ...(catalogParsers
+                  ? { contributedCatalogParsers: catalogParsers }
                   : {}),
               }));
-              if (contributionRetired()) return contributionUnavailable();
               if (fallback.status === 'success') {
                 return await commitManagedCatalog(fallbackAuthorization, fallback.models, []);
               }
+              if (fallback.error) lastError = fallback.error;
             }
           }
           return {
@@ -733,12 +715,12 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         };
         const authorization = await dependencies.authorization.authorize(authorizationRequest, operationScope);
         if (!authorization.ok) return { status: 'error', error: authorization.error };
-        const secretResolutionValidation = await dependencies.authorization.revalidate(
+        const secretResolutionValidation = await dependencies.authorization.revalidate?.(
           authorization.ticket,
           authorizationRequest,
           operationScope,
         );
-        if (!secretResolutionValidation.ok) {
+        if (secretResolutionValidation?.ok === false) {
           return { status: 'error', error: secretResolutionValidation.error };
         }
         const endpointFingerprint = createProviderEndpointFingerprintV1({
@@ -806,19 +788,16 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         };
         try {
           const credentialRef = authorization.credentialRef;
-          if (contributionRetired()) {
-            await clearCheckingActivity();
-            return contributionUnavailable();
-          }
           const result = await observeProviderOperationPhase(operationScope?.lifetime, 'catalog_dispatch', () => dependencies.client.getCatalog({
             endpointUrl: request.endpoint.normalizedUrl,
             path: request.probe.path,
             parser: request.probe.parser,
-            ...(contributedParsers
-              ? { contributedCatalogParsers: contributedParsers.parsersByFormat }
+            ...(catalogParsers
+              ? { contributedCatalogParsers: catalogParsers }
               : {}),
             publicHeaders: request.endpoint.publicHeaders,
             credentialPolicy: request.endpoint.credentialPolicy ?? 'optional',
+            ...(request.endpoint.customEndpoint ? { customEndpoint: true } : {}),
             authorizeDestination: async (destination) => {
               const result = await dependencies.authorization.authorizeDestination(
                 authorization.ticket,
@@ -840,10 +819,6 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           }));
           if (result.requestFingerprint !== request.requestFingerprint) {
             throw new TypeError('Provider probe client returned a mismatched request fingerprint');
-          }
-          if (contributionRetired()) {
-            await clearCheckingActivity();
-            return contributionUnavailable();
           }
           const observedAt = now();
           const catalogObservationId = dependencies.createObservationId();
@@ -971,13 +946,12 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         if (!fallbackAuthorization || !fallbackEndpoint) {
           throw new TypeError('Provider catalog fallback does not match an authorized failed probe endpoint');
         }
-        const validation = await dependencies.authorization.revalidate(
+        const validation = await dependencies.authorization.revalidate?.(
           fallbackAuthorization.ticket,
           fallbackAuthorization.request,
           operationScope,
         );
-        if (!validation.ok) return { status: 'error', error: validation.error };
-        if (contributionRetired()) return contributionUnavailable();
+        if (validation?.ok === false) return { status: 'error', error: validation.error };
         const fallback = await observeProviderOperationPhase(operationScope?.lifetime, 'catalog_dispatch', () => dependencies.localCatalogFallback!.run({
           descriptor: catalogFallback,
           endpointUrl: fallbackEndpoint.normalizedUrl,
@@ -985,11 +959,10 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             signal: input.signal,
             wallDeadlineAtMs: input.wallDeadlineAtMs ?? Infinity,
           },
-          ...(contributedParsers
-            ? { contributedCatalogParsers: contributedParsers.parsersByFormat }
+          ...(catalogParsers
+            ? { contributedCatalogParsers: catalogParsers }
             : {}),
         }));
-        if (contributionRetired()) return contributionUnavailable();
         if (fallback.status === 'success') {
           const observedAt = now();
           const catalogObservationId = dependencies.createObservationId();
@@ -1031,6 +1004,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             requestFingerprint: fallbackAuthorization.request.probeRequestFingerprint,
           };
         }
+        if (fallback.error) lastError = fallback.error;
       }
 
       const failedAt = now();

@@ -1,7 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { AgentModelOptionValueIdSchema } from '../../models/descriptor.js';
 
-import { ConnectedServiceIdSchema } from '../../connect/connectedServiceBindings.js';
+import { ConnectedAccountServiceKeyIngressSchema } from '../../connect/connectedServiceBindings.js';
+import { checkUniqueSessionEnvName, SessionEnvOverlayEntryV1Schema } from '../../spawn/envOverlay.js';
 import { ProviderCredentialFormatKindV1Schema } from '../credentials/v1.js';
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
@@ -69,8 +71,11 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
     statefulResponses: z.optional(z.literal(true)),
     reasoningControls: z.optional(z.literal(true)),
   }),
+  requiresModelContextWindow: z.optional(z.literal(true)),
   credentialSupport: z.strictObject({
     supportsNoAuth: z.boolean(),
+    /** The adapter consumes every independent companion secret on a transport. */
+    supportsAdditionalCredentials: z.optional(z.literal(true)),
     /**
      * Narrows `supportsNoAuth` to the protocols the Agent's driver can actually
      * dispatch without an Authorization header. Absent means every accepted
@@ -80,31 +85,40 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
      */
     noAuthProtocols: z.optional(z.array(ProviderWireProtocolSchema).check(z.minLength(1), z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration))),
     apiKeyTransports: z.array(AgentCredentialTransportSupportV1Schema).check(z.maxLength(32)),
+    /** Alternatives scoped by protocol: primary or companion must match at least one; no entry means no extra constraint. */
+    requiredApiKeyTransports: z.optional(z.array(AgentCredentialTransportSupportV1Schema).check(z.minLength(1), z.maxLength(32))),
   }),
   authIsolation: z.strictObject({
-    suppressConnectedServiceIds: z.array(ConnectedServiceIdSchema).check(z.maxLength(32)),
-    ownedEnvKeys: z.array(z.string().check(z.minLength(1), z.maxLength(256), z.regex(/^[A-Z_][A-Z0-9_]*$/u))).check(z.maxLength(64)),
+    suppressConnectedServiceIds: z.array(ConnectedAccountServiceKeyIngressSchema).check(z.maxLength(32)),
+    ownedEnvKeys: z.array(SessionEnvOverlayEntryV1Schema.shape.name),
     /** Declared session configuration keys emitted only when this binding consumes them. */
-    optionalOwnedEnvKeys: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256), z.regex(/^[A-Z_][A-Z0-9_]*$/u))).check(z.maxLength(64))),
-  }),
+    optionalOwnedEnvKeys: z.optional(z.array(SessionEnvOverlayEntryV1Schema.shape.name)),
+  }).check(z.superRefine(({ ownedEnvKeys, optionalOwnedEnvKeys }, ctx) => {
+    const seen = new Set<string>();
+    for (const name of ownedEnvKeys) {
+      checkUniqueSessionEnvName(seen, name, ctx, ['ownedEnvKeys'], 'Owned environment keys must be unique');
+    }
+    for (const name of optionalOwnedEnvKeys ?? []) {
+      checkUniqueSessionEnvName(
+        seen, name, ctx, ['optionalOwnedEnvKeys'], 'Optional environment keys must be unique and disjoint from required keys',
+      );
+    }
+  })),
   materialization: z.enum(['spawnEnv', 'engineConfig', 'configFile']),
   applyPolicy: ModelSelectionApplyPolicySchema,
+  /** Additional model selections consumed by this Agent's Provider binding adapter. */
+  modelRoles: z.optional(z.array(z.strictObject({ id: z.string(), title: z.string() }))),
   supportsFreeformModelIds: z.boolean(),
   /** Applies the selected Provider model's canonical reasoning_effort option. */
   supportsReasoningEffort: z.optional(z.literal(true)),
+  /** Native effort values the Agent can apply; omitted accepts the Provider's declared values. */
+  reasoningEffortValues: z.optional(z.array(AgentModelOptionValueIdSchema).check(z.minLength(1))),
 }).check(z.superRefine((value, ctx) => {
   if (new Set(value.acceptsProtocols).size !== value.acceptsProtocols.length) {
     ctx.addIssue({ code: 'custom', path: ['acceptsProtocols'], message: 'Accepted protocols must be unique' });
   }
   if (new Set(value.authIsolation.suppressConnectedServiceIds).size !== value.authIsolation.suppressConnectedServiceIds.length) {
     ctx.addIssue({ code: 'custom', path: ['authIsolation', 'suppressConnectedServiceIds'], message: 'Suppressed service ids must be unique' });
-  }
-  if (new Set(value.authIsolation.ownedEnvKeys).size !== value.authIsolation.ownedEnvKeys.length) {
-    ctx.addIssue({ code: 'custom', path: ['authIsolation', 'ownedEnvKeys'], message: 'Owned environment keys must be unique' });
-  }
-  const allOwnedEnvKeys = [...value.authIsolation.ownedEnvKeys, ...(value.authIsolation.optionalOwnedEnvKeys ?? [])];
-  if (new Set(allOwnedEnvKeys).size !== allOwnedEnvKeys.length) {
-    ctx.addIssue({ code: 'custom', path: ['authIsolation', 'optionalOwnedEnvKeys'], message: 'Optional environment keys must be unique and disjoint from required keys' });
   }
   const noAuthProtocols = value.credentialSupport.noAuthProtocols;
   if (noAuthProtocols) {
@@ -154,6 +168,7 @@ export const PROVIDER_COMPATIBILITY_REASON_CODES_V1 = [
   'capability_reasoningControls_unsupported',
   'capability_reasoningControls_unknown',
   'model_required_for_capability_resolution',
+  'model_context_window_required',
   'model_capability_toolRoundTrips_unsupported',
   'model_capability_toolRoundTrips_unknown',
   'model_capability_reasoningControls_unsupported',
@@ -181,7 +196,7 @@ export const ProviderBindingCompatibilityV1Schema = lazyZodSchema(() => z.discri
     reasons: z.array(ProviderCompatibilityReasonCodeV1Schema).check(z.minLength(1)),
     confirmationScope: z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('connection') }),
-      z.strictObject({ kind: z.literal('model'), modelId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)) }),
+      z.strictObject({ kind: z.literal('model'), modelId: z.string().check(z.trim(), z.minLength(1)) }),
     ]),
     evidence: z.optional(ProviderCompatibilityEvidenceV1Schema),
   }),

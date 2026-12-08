@@ -10,6 +10,43 @@ import { clearSessionMessageDerivedCachesForServerScopeReset, readSessionMessage
 import { clearSessionTranscriptDerivedCachesForSession } from '@/sync/runtime/sessionTranscriptDerivedCaches';
 
 describe('storage fixture setting readers', () => {
+    it('selects from the current fixture for partial modules, store modules, and standalone stubs', async () => {
+        const original = createStorageModuleStub({});
+        const importOriginal = async <T,>() => original as T;
+        const first = createStorageStoreMock({ profileScope: { serverId: 'first', accountId: 'account' } });
+        const second = createStorageStoreMock({ profileScope: { serverId: 'second', accountId: 'account' } });
+        let current = first;
+        const overrides = { getStorage: () => current };
+        const fixtures = [
+            await createStorageModuleMock({ importOriginal, overrides }),
+            await createStorageStoreModuleMock({ importOriginal, overrides }),
+            createStorageModuleStub(overrides),
+        ];
+        for (const fixture of fixtures) {
+            current = first;
+            expect(fixture.useStorage(state => state.profileScope?.serverId)).toBe('first');
+            current = second;
+            expect(fixture.useStorage().profileScope?.serverId).toBe('second');
+        }
+    });
+
+    it('selects from storage overrides and preserves an explicit hook override', async () => {
+        const original = createStorageModuleStub({});
+        const importOriginal = async <T,>() => original as T;
+        const storage = createStorageStoreMock({ profileScope: { serverId: 'fixture', accountId: 'account' } });
+        const useStorage = createStorageStoreMock({ profileScope: { serverId: 'explicit', accountId: 'account' } });
+        for (const createFixture of [
+            (overrides: { storage: typeof storage; useStorage?: typeof useStorage }) =>
+                createStorageModuleMock({ importOriginal, overrides }),
+            (overrides: { storage: typeof storage; useStorage?: typeof useStorage }) =>
+                createStorageStoreModuleMock({ importOriginal, overrides }),
+            createStorageModuleStub,
+        ]) {
+            expect((await createFixture({ storage })).useStorage(state => state.profileScope?.serverId)).toBe('fixture');
+            expect((await createFixture({ storage, useStorage })).useStorage(state => state.profileScope?.serverId)).toBe('explicit');
+        }
+    });
+
     it('keeps the real Account lifetime stable until the fixture Home retires', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getStorage } = await import('@/sync/domains/state/storageStore');

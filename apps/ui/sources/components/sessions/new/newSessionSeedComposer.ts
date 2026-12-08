@@ -5,13 +5,18 @@ import {
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { buildSessionInputForgeEvidenceAttachmentValueV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
+    from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { seedNewSessionDraftV1 } from './newSessionDraftSeed';
+import { seedNewSessionDraftV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
 import type { NewSessionComposerAttachmentSeedV1, NewSessionDraft } from '@/sync/domains/state/persistence';
 import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
+import { admitComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
+import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
+import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 
 /**
  * The Session-owned settlement behind the semantic `openNewSession` method.
@@ -88,11 +93,17 @@ export function seedAndOpenNewSession(params: Readonly<{
      * The plugin whose surface asked for the seed. It is the caller identity
      * the composer mount qualifies a seeded attachment's local id against —
      * the same qualification a live `attachment.add` from that plugin gets —
-     * so a seed with attachments and no caller identity places nothing.
+     * so a seed with attachments or a post-create Action requires this identity.
      */
     pluginId?: string;
+    /** Host-stamped source contribution for the seeded Action's caller context. */
+    contributionLocalId?: string;
     /** Internal same-setup projection, never part of plugin-authored wire input. */
     configurationDraft?: NewSessionDraft;
+    /** Host-resolved source intent. The mounted draft owns entitlement. */
+    teamModelSeed?: NewSessionTeamModelSeed;
+    /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
+    media?: ComposerDraftAppendContent;
     /** Replay remains a one-shot continuation intent, not remembered configuration. */
     sourceContextHandoff?: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId'>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
@@ -112,21 +123,6 @@ export function seedAndOpenNewSession(params: Readonly<{
 }>): SessionNewSessionSeedOutcome {
     const seed = readPluginNewSessionSeedV1(params.seed);
     if (!seed) return { kind: 'invalid', reason: 'seed_invalid' };
-    // A seed that declares nothing must not navigate: it would drop the reader
-    // onto the New Session screen having asked for nothing at all.
-    if (
-        seed.prompt === undefined
-        && seed.sessionName === undefined
-        && seed.initialSessionFacts === undefined
-        && seed.promptStack === undefined
-        && seed.currentUiContext === undefined
-        && seed.profileId === undefined
-        && seed.agentTarget === undefined
-        && seed.checkoutIntent === undefined
-        && seed.placement === undefined
-        && seed.candidates === undefined
-        && seed.attachments === undefined
-    ) return { kind: 'invalid', reason: 'seed_empty' };
     // A seed that asks for attachments and names no caller cannot place any of
     // them, and opening the screen anyway would show the reader a New Session
     // that quietly lost every entry they chose. It is refused before anything
@@ -135,6 +131,8 @@ export function seedAndOpenNewSession(params: Readonly<{
     if ((seed.attachments?.length ?? 0) > 0 && !pluginId) {
         return { kind: 'invalid', reason: 'seed_attachments_uncredited' };
     }
+    const postCreateAction = seed.postCreateAction;
+    if (postCreateAction && !pluginId) return { kind: 'invalid', reason: 'seed_invalid' };
     if (params.signal?.aborted === true) return { kind: 'unavailable', reason: 'aborted' };
     if (!readIsCurrent(params.isCurrent)) return { kind: 'stale', reason: 'host_retired' };
     if (seed.origin && (seed.origin.accountId !== params.scope.accountId
@@ -144,6 +142,8 @@ export function seedAndOpenNewSession(params: Readonly<{
     }
     const checkoutSettlement = settleNewSessionCheckoutIntent(seed.checkoutIntent);
     if (checkoutSettlement.kind === 'unavailable') return checkoutSettlement;
+    const media = params.media ? admitComposerDraftItems(params.media) : null;
+    if (media?.status === 'invalidOperation') return { kind: 'invalid', reason: 'seed_invalid' };
 
     const draftId = (params.createDraftId ?? randomUUID)();
 
@@ -152,6 +152,12 @@ export function seedAndOpenNewSession(params: Readonly<{
     // requests therefore wait in the Account + draft keyed pre-admission owner;
     // they never enter destructively consumed route data.
     const attachmentSeeds: readonly NewSessionComposerAttachmentSeedV1[] = [
+        ...(seed.forgeEvidence ? [{
+            instanceId: randomUUID(),
+            pluginId: SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1.pluginId,
+            attachmentLocalId: SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1.localId,
+            value: buildSessionInputForgeEvidenceAttachmentValueV1(seed.forgeEvidence),
+        }] : []),
         ...(seed.attachments ?? []).map((attachment) => ({
             instanceId: randomUUID(),
             pluginId: pluginId ?? '',
@@ -173,14 +179,26 @@ export function seedAndOpenNewSession(params: Readonly<{
     ];
     const seededDraftId = (params.seedDraft ?? seedNewSessionDraftV1)({
         seed: {
+            ...(seed.actionDefault === undefined ? {} : { actionDefault: seed.actionDefault }),
+            ...(seed.creationReview === undefined ? {} : { creationReview: seed.creationReview }),
+            ...(postCreateAction && pluginId ? {
+                postCreateAction: {
+                    intent: postCreateAction,
+                    pluginId,
+                    ...(params.contributionLocalId === undefined ? {} : { contributionLocalId: params.contributionLocalId }),
+                    authoringScope: params.scope,
+                },
+            } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
             ...(seed.prompt === undefined ? {} : { prompt: { text: seed.prompt, mode: 'replace' as const } }),
             ...(seed.profileId === undefined ? {} : { profileId: seed.profileId }),
-            ...(seed.agentTarget === undefined ? {} : { agentTarget: seed.agentTarget }),
+            ...(params.teamModelSeed ?? (seed.agentTarget === undefined ? {} : { agentTarget: seed.agentTarget })),
+            ...(seed.permissionMode === undefined ? {} : { permissionMode: seed.permissionMode }),
             ...(seed.checkoutIntent === undefined ? {} : { checkoutIntent: seed.checkoutIntent }),
             ...(seed.placement === undefined ? {} : { placement: seed.placement }),
+            ...(seed.directoryIntent === undefined ? {} : { directoryIntent: seed.directoryIntent }),
             ...(seed.candidates === undefined ? {} : { candidates: seed.candidates }),
             ...(seed.origin === undefined ? {} : { origin: seed.origin }),
             // The public seed retains author-shaped attachment requests in the
@@ -191,9 +209,13 @@ export function seedAndOpenNewSession(params: Readonly<{
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
         attachmentSeeds,
+        ...(media ? { composerItems: media.items } : {}),
     });
     if (seededDraftId === null) {
         return { kind: 'invalid', reason: 'seed_empty' };
+    }
+    if (media) {
+        writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), media.drafts, params.scope);
     }
     const dataId = params.sourceContextHandoff ? storeTempData(params.sourceContextHandoff) : null;
     try {

@@ -1,23 +1,27 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
-import { Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { Text } from '@/components/ui/text/Text';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { t } from '@/text';
 
-import { describeMachineAlertsRow } from './machineAlertsPresentation';
+import { describeMachineAlertsFoot } from './machineAlertsPresentation';
 
 /**
- * The Overview's Alerts row (lab `rv` O / OE): one destination that says the current state — off and what
- * turning one on gives, or the rule that is on — and opens the machine's Alerts page in the same door.
+ * The Overview's Alerts line, in the vitals sheet's foot (lab b1 `vitfoot`): the state and what is watched, and Edit,
+ * which opens the machine's Alerts page in the same door. A host without the sheet sets it in a sheet of its own.
  */
 export const MachineAlertsRow = React.memo(function MachineAlertsRow(
   props: Readonly<{ serverId: string; machineId: string; machineName: string }>,
 ) {
+  const { theme } = useUnistyles();
   const router = useRouter();
   const door = useMachinesDoor();
   const policy = useMachineResourcesPolicy({
@@ -26,20 +30,20 @@ export const MachineAlertsRow = React.memo(function MachineAlertsRow(
   });
   const alerts =
     policy.status === 'ready' ? (policy.policy?.alerts ?? null) : null;
-  const subtitle = describeMachineAlertsRow({
+  const line = describeMachineAlertsFoot({
     machineName: props.machineName,
     alerts,
     readOnlyReason: policy.readOnlyReason,
   });
   return (
-    <ItemGroup>
-      <Item
-        testID="machine-vitals-alerts-row"
-        icon={<Icon name="bell" />}
-        title={t('machineVitals.alerts.title')}
-        subtitle={subtitle}
-        subtitleLines={2}
-        showChevron
+    <View testID="machine-vitals-alerts-foot" style={styles.foot}>
+      <Icon name="bell" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+      <Text variant="body" numberOfLines={2} style={[styles.line, { color: theme.colors.text.secondary }]}>{line}</Text>
+      <SectionActionButton
+        testID="machine-vitals-alerts-edit"
+        destination
+        title={t('common.edit')}
+        accessibilityLabel={`${t('common.edit')} ${t('machineVitals.alerts.title')}`}
         onPress={() =>
           router.push(
             machinePageHref({
@@ -50,6 +54,22 @@ export const MachineAlertsRow = React.memo(function MachineAlertsRow(
           )
         }
       />
-    </ItemGroup>
+    </View>
   );
 });
+
+const styles = StyleSheet.create((theme) => ({
+  // On the tiles' text edge; the small action sets the line's height.
+  foot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s10,
+    paddingLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    paddingRight: theme.space.s8,
+    paddingVertical: theme.space.s8,
+  },
+  line: {
+    flex: 1,
+    minWidth: 0,
+  },
+}));

@@ -1,12 +1,15 @@
-import tweetnacl from 'tweetnacl';
-import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { randomBytes } from 'node:crypto';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
 import type { AccountDirectoryHomeEntryV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
 import {
   observeAccountServiceHomeApproval,
+  openDirectoryHomeLoginToken,
   resolveEffectiveSignInService,
   runAccountServiceDirectoryJourney,
   selectAccountServiceAuthenticationMethod,
@@ -21,17 +24,16 @@ import {
   projectAuthenticationMethodCatalogFromAuthEntry,
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
-import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
-import { libsodiumDecryptForSecretKey } from '@/api/encryption';
-import { registerMachineWithAuthenticatedHomeRuntime } from '@/ui/auth';
+import { openCliPrivateLabel } from '@/api/privateLabels';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { buildTerminalAuthorityCeilingHttpHeaders } from '@/settings/accountSettings/resolveEffectiveTerminalPresentUserPolicy';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import {
@@ -39,7 +41,7 @@ import {
   useServerProfile,
 } from '@/server/serverProfiles';
 import {
-  readStoredCredentialsForServerId,
+  readStoredCredentialCustodyForServerId,
   writeStoredCredentialsForServerId,
 } from '@/persistence';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
@@ -58,7 +60,10 @@ import {
 import {
   authenticateCliAccountService,
   parseCliAccountServiceRecoveryKey,
+  type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
+import { configuration } from '@/configuration';
+import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 
 type CliHomeEnrollmentTransport = Extract<
@@ -109,6 +114,38 @@ function endpointUrl(endpoint: string, path: string): string {
   return `${endpoint.replace(/\/+$/u, '')}${path}`;
 }
 
+class CliAccountDirectoryLabelUnavailableError extends Error {}
+
+/**
+ * Cross the private-label boundary exactly once, before cli-common receives
+ * Directory homes. A null wire label is the server's legacy keyless bootstrap
+ * marker, so it gets only a transient neutral display label.
+ */
+function openAccountDirectoryHomes(input: Readonly<{
+  homes: readonly AccountDirectoryHomeEntryV1[];
+  accountContentEncryptionMode: 'plain' | 'e2ee';
+  accountContentPrivateKey?: Uint8Array;
+}>): readonly OpenedAccountDirectoryHomeEntryV1[] {
+  return input.homes.map((home) => {
+    const label = home.label === null
+      ? 'Home'
+      : openCliPrivateLabel({
+          binding: {
+            entity: 'account_directory_home',
+            field: 'label',
+            id: home.homeServerIdentityId,
+          },
+          label: home.label,
+          readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
+          ...(input.accountContentPrivateKey
+            ? { accountKey: input.accountContentPrivateKey }
+            : {}),
+        });
+    if (!label) throw new CliAccountDirectoryLabelUnavailableError();
+    return OpenedAccountDirectoryHomeEntryV1Schema.parse({ ...home, label });
+  });
+}
+
 function readCommittedMaterialStageError(error: unknown): Readonly<{
   profileId: string;
   retryMaterial: () => Promise<CliHomeEnrollmentCommit>;
@@ -125,7 +162,7 @@ function readCommittedMaterialStageError(error: unknown): Readonly<{
 }
 
 async function jsonRequest(url: string, init: RequestInit): Promise<unknown> {
-  const response = await fetch(url, init);
+  const response = await fetchWithCredentialRedirectRefusal(url, init);
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return await response.json();
 }
@@ -144,14 +181,15 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
 }>): Promise<StoredAccountServiceCredentialValidation> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   try {
-    const response = await fetch(endpointUrl(input.requestOrigin, '/v1/account-directory/me'), {
-      headers: { Authorization: `Bearer ${input.credential.token}`, ...buildTerminalAuthorityCeilingHttpHeaders({ token: input.credential.token, serverHttpBaseUrl: input.requestOrigin }) },
+    const response = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, '/v1/account-directory/me'), {
+      headers: { Authorization: `Bearer ${input.credential.token}` },
       signal: input.signal,
     });
     if (response.ok) return { kind: 'valid' };
     if (response.status === 401 || response.status === 403) return { kind: 'rejected' };
     return { kind: 'account_service_unavailable' };
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return input.signal?.aborted
       ? { kind: 'cancelled' }
       : { kind: 'account_service_unavailable' };
@@ -229,7 +267,7 @@ async function discoverService(
   if (snapshot.status !== 'ready') return { kind: 'account_service_unavailable' };
   if (input.selfTarget && input.selfRuntime) {
     try {
-      verifyTerminalAuthEnrollmentRuntime({ target: input.selfTarget, runtime: input.selfRuntime, snapshot });
+      verifyTerminalAuthEnrollmentRuntime({ target: input.selfTarget, runtime: input.selfRuntime, snapshot, phase: 'first_contact' });
     } catch {
       return { kind: 'identity_mismatch' };
     }
@@ -278,7 +316,7 @@ async function chooseMethod(
     catalogOrder: readonly [number, number];
   }>[],
   input: CliAccountServiceSetupEntryInput,
-): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: Uint8Array }> | null> {
+): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: CliAccountServiceRecoveryKey }> | null> {
   const presentedMethods = [
     ...oauthMethods.map((method, index) => ({ kind: 'oauth' as const, method, displayIndex: index + 1 })),
     ...keyMethods.map((method) => ({ kind: 'key' as const, method })),
@@ -355,12 +393,20 @@ export async function runCliAccountServiceSetupEntry(
   input: CliAccountServiceSetupEntryInput,
 ): Promise<CliAccountServiceSetupEntryOutcome> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
+  const organizationPolicy = configuration.organizationPolicy;
+  const policyAccountService = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.accountService : undefined;
+  if (input.endpoint !== undefined || organizationPolicy.status === 'invalid') {
+    assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', input.endpoint ?? '');
+  }
   const session = createCliAccountServiceSessionOwner({ happyHomeDir: resolveHappyHomeDirFromEnvironment(process.env) });
   const persistedSelection = input.endpoint === undefined
     ? await session.readSelection()
     : null;
   const context = input.context ?? { kind: 'none' };
-  const builtInNoTargetDefault = input.builtInNoTargetDefault;
+  const defaultAccountService = policyAccountService ?? configuration.buildDefaultProfile.accountService;
+  const builtInNoTargetDefault = policyAccountService
+    ? { endpoint: policyAccountService.url }
+    : input.builtInNoTargetDefault ?? (defaultAccountService ? { endpoint: defaultAccountService.url } : undefined);
   let contextTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
   let selfTransport: CliHomeEnrollmentTransport | null = null;
@@ -392,7 +438,7 @@ export async function runCliAccountServiceSetupEntry(
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
-        verifyTerminalAuthEnrollmentRuntime({ target: contextTarget, runtime: acquired.runtime, snapshot });
+        verifyTerminalAuthEnrollmentRuntime({ target: contextTarget, runtime: acquired.runtime, snapshot, phase: 'first_contact' });
         const entry = await fetchCliHomeAuthEntry({
           serverUrl: acquired.runtime.runtimeOrigin,
           purpose: 'home',
@@ -413,14 +459,17 @@ export async function runCliAccountServiceSetupEntry(
           selfTransport = null;
         }
       }
-    } catch {
+    } catch (error) {
       if (selfTransport) await selfTransport.close().catch(() => undefined);
+      if (error instanceof CredentialRequestRedirectError) throw error;
       return input.signal?.aborted
         ? { kind: 'cancelled' }
         : { kind: 'account_service_unavailable' };
     }
   }
-  const effectiveService = input.endpoint
+  const effectiveService = policyAccountService?.locked
+    ? { kind: 'no_target_default' as const, endpoint: policyAccountService.url }
+    : input.endpoint
     ? { kind: 'no_target_default' as const, endpoint: input.endpoint, ...(input.expectedServerIdentityId ? { expectedServerIdentityId: input.expectedServerIdentityId } : {}) }
     : resolveEffectiveSignInService({
         targetContext: context.kind === 'none'
@@ -482,6 +531,7 @@ export async function runCliAccountServiceSetupEntry(
   const canonicalEndpoint = effectiveService.kind === 'self'
     ? selfTarget!.canonicalAuthUrl
     : effectiveService.endpoint;
+  assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', canonicalEndpoint);
   const expectedServerIdentityId = effectiveService.kind === 'self'
     ? selfTarget!.homeServerIdentityId ?? undefined
     : effectiveService.expectedServerIdentityId;
@@ -585,7 +635,7 @@ export async function runCliAccountServiceSetupEntry(
         const result = await authenticateCliAccountService(
           { service, method, ...(key ? { key } : {}), signal: authSignal, timeoutMs },
           {
-            request: async (path, init) => await fetch(endpointUrl(requestOrigin, path), init),
+            request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init),
             write: announce,
           },
         );
@@ -600,6 +650,7 @@ export async function runCliAccountServiceSetupEntry(
     if (auth.kind !== 'authenticated') {
       if (auth.kind === 'timed_out') return { kind: 'timed_out' };
       if (auth.kind === 'cancelled') return { kind: 'cancelled' };
+      if (auth.error instanceof CredentialRequestRedirectError) throw auth.error;
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
@@ -637,10 +688,30 @@ export async function runCliAccountServiceSetupEntry(
     authenticateExactMethod,
     runDirectoryJourney: async ({ credential, signal }) => {
       try {
-        const directory = AccountDirectoryHomesResponseV1Schema.parse(await jsonRequest(
-          endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
-          { headers: { Authorization: `Bearer ${credential.token}`, ...buildTerminalAuthorityCeilingHttpHeaders({ token: credential.token, serverHttpBaseUrl: requestOrigin }) }, signal },
+        const accountSubject = AccountDirectoryMeResponseV1Schema.parse(await jsonRequest(
+          endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1),
+          { headers: { Authorization: `Bearer ${credential.token}` }, signal },
         ));
+        const accountContentEncryptionMode = await admitCliReportedAccountMode(accountSubject.encryptionMode, {
+          encryption: credential.accountContentPrivateKey ?? null,
+        });
+        if (accountContentEncryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
+          throw new CliAccountDirectoryLabelUnavailableError();
+        }
+        const rawDirectory = AccountDirectoryHomesResponseV1Schema.parse(await jsonRequest(
+          endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
+          { headers: { Authorization: `Bearer ${credential.token}` }, signal },
+        ));
+        const directory = {
+          ...rawDirectory,
+          homes: openAccountDirectoryHomes({
+            homes: rawDirectory.homes,
+            accountContentEncryptionMode,
+            ...(credential.accountContentPrivateKey
+              ? { accountContentPrivateKey: credential.accountContentPrivateKey }
+              : {}),
+          }),
+        };
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
           runtimeOrigin: string;
           profileId: string;
@@ -651,22 +722,24 @@ export async function runCliAccountServiceSetupEntry(
           let mode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>>;
           try {
             mode = await readAccountEncryptionModeOnce({
+              credentials: inputValue.credential,
               request: async () => {
-                const response = await fetch(endpointUrl(inputValue.runtimeOrigin, '/v1/account/encryption'), {
-                  headers: { Authorization: `Bearer ${inputValue.credential.token}`, ...buildTerminalAuthorityCeilingHttpHeaders({ token: inputValue.credential.token, serverHttpBaseUrl: inputValue.runtimeOrigin }) },
+                const response = await fetchWithCredentialRedirectRefusal(endpointUrl(inputValue.runtimeOrigin, '/v1/account/encryption'), {
+                  headers: { Authorization: `Bearer ${inputValue.credential.token}` },
                   signal: inputValue.signal,
                 });
                 return { status: response.status, data: await response.json().catch(() => null) };
               },
             });
           } catch (cause) {
+            if (cause instanceof CredentialRequestRedirectError) throw cause;
             throw Object.assign(new Error('Home encryption mode unavailable', { cause }), { stage: 'material' });
           }
           if (mode.kind !== 'resolved') {
             throw Object.assign(new Error('Home encryption mode unavailable'), { stage: 'material' });
           }
 
-          const committed = await readStoredCredentialsForServerId(inputValue.profileId);
+          const committed = await readStoredCredentialCustodyForServerId(inputValue.profileId);
           if (!committed || committed.token !== inputValue.credential.token) {
             throw new Error('Committed Home credential is unavailable');
           }
@@ -682,6 +755,7 @@ export async function runCliAccountServiceSetupEntry(
           }
           try {
             await runWithServerProfileSelection(inputValue.profileId, async () => {
+              const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
               await registerMachineWithAuthenticatedHomeRuntime({
                 credentials: committed,
                 forceNew: true,
@@ -689,7 +763,8 @@ export async function runCliAccountServiceSetupEntry(
               });
             });
             return { profileId: inputValue.profileId, material: 'ready', machineRegistered: true };
-          } catch {
+          } catch (error) {
+            if (error instanceof CredentialRequestRedirectError) throw error;
             return { profileId: inputValue.profileId, material: 'ready', machineRegistered: false };
           }
         };
@@ -741,12 +816,12 @@ export async function runCliAccountServiceSetupEntry(
           operationSignal?: AbortSignal,
         ): CliHomeEnrollmentAdapters => ({
             createRequesterKeyPair: async () => {
-              const pair = tweetnacl.box.keyPair();
+              const pair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), randomBytes);
               return { publicKeyBase64: encodeBase64(pair.publicKey), secretKey: pair.secretKey };
             },
             requestAssertion: async ({ homeServerIdentityId, clientBoxPublicKeyBase64 }) => HomeLoginAssertionResponseV1Schema.parse(await jsonRequest(
               endpointUrl(requestOrigin, buildAccountDirectoryHomeLoginAssertionHttpPathV1(homeServerIdentityId)),
-              { method: 'POST', headers: { Authorization: `Bearer ${credential.token}`, ...buildTerminalAuthorityCeilingHttpHeaders({ token: credential.token, serverHttpBaseUrl: requestOrigin }), 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, homeServerIdentityId, clientBoxPublicKeyBase64 }), signal: operationSignal },
+              { method: 'POST', headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, homeServerIdentityId, clientBoxPublicKeyBase64 }), signal: operationSignal },
             )),
             openHomeTransport: async (home) => {
               const acquired = await acquireTerminalAuthEnrollmentRuntime(
@@ -770,11 +845,7 @@ export async function runCliAccountServiceSetupEntry(
               endpointUrl(transport.runtime.runtimeOrigin, HOME_LOGIN_HTTP_PATH_V1),
               { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, assertion, ...(approvalId ? { approvalId } : {}) }), signal: operationSignal },
             )),
-            decodeHomeCredential: async ({ redemption, secretKey }) => {
-              const opened = libsodiumDecryptForSecretKey(decodeBase64(redemption.sealedHomeTokenBase64Url, 'base64url'), secretKey);
-              if (!opened) return null;
-              try { return HomeLoginCredentialPayloadV1Schema.parse(JSON.parse(new TextDecoder().decode(opened))); } catch { return null; }
-            },
+            decodeHomeCredential: openDirectoryHomeLoginToken,
             observeAuthenticatedHome: async ({ transport, credential }) => {
               const observed = await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, token: credential.token, signal: operationSignal });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Authenticated Home observation unavailable');
@@ -787,7 +858,7 @@ export async function runCliAccountServiceSetupEntry(
             commitHomeCredential: async ({ transport, home, credential }) => {
               const profileId = profileIds.get(home.homeServerIdentityId);
               if (!profileId) throw new Error('Home profile was not adopted');
-              const existing = await readStoredCredentialsForServerId(profileId);
+              const existing = await readStoredCredentialCustodyForServerId(profileId);
               const existingMaterialMatchesAccount = existing?.encryption
                 ? resolveAccountSettingsCachePath({ token: existing.token })
                   === resolveAccountSettingsCachePath({ token: credential.token })
@@ -796,7 +867,13 @@ export async function runCliAccountServiceSetupEntry(
               await writeStoredCredentialsForServerId(
                 profileId,
                 existingMaterialMatchesAccount && existing?.encryption
-                  ? { token: credential.token, encryption: existing.encryption }
+                  ? {
+                    token: credential.token,
+                    encryption: existing.encryption,
+                    ...(existing.accountE2eeCustody === 'historical'
+                      ? { accountE2eeCustody: 'historical' as const }
+                      : {}),
+                  }
                   : { token: credential.token, encryption: null },
               );
               try {
@@ -892,6 +969,7 @@ export async function runCliAccountServiceSetupEntry(
               try {
                 commit = await failure.retryMaterial();
               } catch (retryError) {
+                if (retryError instanceof CredentialRequestRedirectError) throw retryError;
                 return mapCommittedMaterialFailure(homeServerIdentityId, retryError, selection, directoryAdoptionFailures)
                   ?? { kind: 'home_unavailable' };
               }
@@ -960,6 +1038,7 @@ export async function runCliAccountServiceSetupEntry(
             };
           }
           if (enrollment.kind === 'unavailable') {
+            if (enrollment.error instanceof CredentialRequestRedirectError) throw enrollment.error;
             const materialFailure = mapCommittedMaterialFailure(
               homeServerIdentityId,
               enrollment.error,
@@ -970,7 +1049,7 @@ export async function runCliAccountServiceSetupEntry(
           }
           return { kind: 'home_unavailable' };
         };
-        const adoptDirectoryHome = async (home: AccountDirectoryHomeEntryV1) => {
+        const adoptDirectoryHome = async (home: OpenedAccountDirectoryHomeEntryV1) => {
           const adopted = await adoptServerProfileHomeConnectionDescriptor({
             descriptor: home.connectionDescriptor, suggestedName: home.label, observation: 'advisory',
           });
@@ -1068,7 +1147,8 @@ export async function runCliAccountServiceSetupEntry(
           adoptHome: adoptDirectoryHome,
           enrollmentAdapters,
         }));
-      } catch {
+      } catch (error) {
+        if (error instanceof CredentialRequestRedirectError) throw error;
         return { kind: 'account_service_unavailable' };
       }
     },

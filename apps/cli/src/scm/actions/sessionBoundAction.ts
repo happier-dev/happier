@@ -1,48 +1,54 @@
+import { ActionRefusalDiagnosticV1Schema, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from '@/session/actions/cliActionDeps/machineTransport';
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { admitScmRemotePolicy } from '@happier-dev/protocol/scm/remotePolicy';
 import { admitScmCommitPolicy, admitScmCommitUndoLast } from '@happier-dev/protocol/scm/capabilities';
 import { ScmBackendDescribeResponseSchema, ScmRemoteRequestSchema, ScmCommitCreateRequestSchema } from '@happier-dev/protocol/scm';
 import type { ScmCapabilities } from '@happier-dev/protocol/scm';
-import { ScmPullRequestOpenOrReuseResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
-import type { SessionPullRequestBindingInputV1 } from '@happier-dev/channels-protocol/v1';
-import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { ScmPullRequestOpenOrReuseResponseSchema, type ScmPullRequestOpenOrReuseResponse } from '@happier-dev/protocol/scm/pullRequests';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
+import type { ResolvedSessionPullRequestBindingInputV1 } from '@/session/actions/createCliActionDeps';
+import { createTargetedActionRpcRequestV1, ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import type { ScmCommitCreateActionInput, ScmRemotePushActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { resolveCwd } from '@/scm/runtime';
 import type { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { isStoredScmReviewEvidenceAction, type bindScmActionToSessionWorkspace, type isRetainedScmReviewAction } from '@/scm/actions/placement';
-import { requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/socketRpc';
-import type { ActionExecutorDeps, ActionExecutorContext, ScmDiffSummaryGenerateInput } from '@happier-dev/protocol';
-import { BackendTargetRefV2Schema, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { ActionExecutorDeps, ActionExecutorContext, ScmComparisonCaptureInput, ScmDiffSummaryGenerateInput } from '@happier-dev/protocol';
+import { getActionSpec, requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isOriginalOwnAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import type { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
-import type { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import type { sendFileReviewNoteToSession } from '@/session/services/sendFileReviewNote';
 import type { createCliScmReviewedMarkAction } from '@/scm/actions/executeScmReviewedMarkAction';
 import type { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
 import type { createRepositoryCheckpointTranscriptPageReader } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
-import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -54,11 +60,11 @@ type ResolvedSessionTransport = Extract<
   >;
 
 export function createSessionBoundScmAction(
-  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'scmFilesystemAccessPolicy' | 'serverHttpBaseUrl' | 'serverId' | 'token' | 'sessionId' | 'rawSession'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'scmFilesystemAccessPolicy' | 'readScmAgentIsolation' | 'serverHttpBaseUrl' | 'serverId' | 'serverIdentityId' | 'externalActionMachineInstallationId' | 'token' | 'sessionId' | 'rawSession'>,
   { callMachineAction, isMachineActionServerScopeCurrent, invokeSessionPullRequestBinding, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
-    invokeSessionPullRequestBinding: (input: SessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => Promise<SessionPullRequestBindingResultV1>;
+    invokeSessionPullRequestBinding: (input: ResolvedSessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => Promise<SessionPullRequestBindingResultV1>;
     normalizeStringValue: (value: unknown) => string | null;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
     readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
@@ -76,6 +82,7 @@ export function createSessionBoundScmAction(
     input,
     context,
     executeCanonicalAction,
+    executeHostingProviderAction,
   }) => {
     const localReviewHomeCurrent = async () => {
       const { isServerProfileHomeIdentity } = await import("@/server/serverProfiles");
@@ -89,8 +96,8 @@ export function createSessionBoundScmAction(
       } catch { return false; }
     };
     const localReviewContext = { ...context, serverId: configuration.activeServerId };
-    const requesterAccountId = context.externalActionCredential?.accountId ?? context.runtimeAccountId;
-    const [{ createCliScmReviewedMarkAction }, { resolveBackendTargetFromSessionMetadata }, { readAgentRoutingIdForContributionIdentity, indexAgentRoutingIdsByContributionIdentity }, { createRepositoryCheckpointTranscriptPageReader }, { isRetainedScmReviewAction, bindScmActionToSessionWorkspace }, { resolveSessionMachineWorkspacePath }, { executeScmActionOperation }] = await Promise.all([import("@/scm/actions/executeScmReviewedMarkAction"), import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata"), import("@/plugins/projection/registry/agentRoutingIdentity"), import("@/scm/checkpoints/readRepositoryCheckpointTranscriptPage"), import("@/scm/actions/placement"), import("@/session/machineControlLocality"), import("@/scm/actions/executeScmActionOperation")]);
+    const requesterAccountId = readActionPrincipalAccountId(context);
+    const [{ createCliScmReviewedMarkAction }, { resolveBackendTargetFromSessionMetadata }, { createRepositoryCheckpointTranscriptPageReader }, { isRetainedScmReviewAction, bindScmActionToSessionWorkspace }, { resolveSessionMachineWorkspacePath }, { executeScmActionOperation }] = await Promise.all([import("@/scm/actions/executeScmReviewedMarkAction"), import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata"), import("@/scm/checkpoints/readRepositoryCheckpointTranscriptPage"), import("@/scm/actions/placement"), import("@/session/machineControlLocality"), import("@/scm/actions/executeScmActionOperation")]);
     const accountMarksDeps = params.credentials ? {
       executeReviewedMarks: (evidence: import('@happier-dev/protocol').ScmComparison | import('@happier-dev/protocol').ScmReviewedMarksSource, request: import('@happier-dev/protocol').ScmReviewedUnmarkInput, reviewed: boolean) => createCliScmReviewedMarkAction({
         credentials: params.credentials!, ...('id' in evidence ? { comparison: evidence } : { source: evidence }),
@@ -103,7 +110,7 @@ export function createSessionBoundScmAction(
     } : {};
     const attachSuccessfulPullRequest = async (response: unknown) => {
       const sessionId = normalizeStringValue(context.defaultSessionId);
-      if (actionId !== 'scm.pullRequest.openOrReuse' || !sessionId) return response;
+      if (actionId !== SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 || !sessionId) return response;
       const parsed = ScmPullRequestOpenOrReuseResponseSchema.safeParse(response);
       if (!parsed.success || !parsed.data.success || !parsed.data.pullRequest) return response;
       const pr = parsed.data.pullRequest;
@@ -111,12 +118,35 @@ export function createSessionBoundScmAction(
       try {
         const result = await invokeSessionPullRequestBinding({ kind: 'attach', sessionId,
           pullRequest: { repository: pr.provider.nameWithOwner, number: pr.number } }, context);
-        if (result.kind !== 'attached') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        if (result.kind !== 'attached') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_operation_mismatch') });
         return response;
       } catch (error) {
-        const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-          ? error.code : 'target_unavailable';
-        return { ok: false, errorCode: code, error: code, details: { pullRequest: pr, scmEffectCommitted: true } };
+        const code = readActionErrorCodeV1(error) ?? 'target_unavailable';
+        const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
+        const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details && typeof details === 'object' ? Reflect.get(details, 'diagnostic') : undefined);
+        const reason = diagnostic.success ? `${code}/${diagnostic.data.reason}` : code;
+        const authorDetails = isPluginErrorData(details) && 'details' in details ? details.details : undefined;
+        const requestId = readPluginErrorRequestIdV1({ details: authorDetails });
+        const remedy = authorDetails && typeof authorDetails === 'object' && 'remedy' in authorDetails
+          && typeof authorDetails.remedy === 'string' ? authorDetails.remedy : undefined;
+        const reference = requestId ? `${reason}. Request ID ${requestId}` : reason;
+        const message = remedy
+          ? `The pull request is open. ${remedy} (${reference}).`
+          : `The pull request is open. Its link to this Session could not be confirmed (${reference}). Link the existing pull request to this Session.`;
+        const nativeOutcome = parsed.data.outcome;
+        return {
+          ...parsed.data,
+          outcome: {
+            v: 1,
+            kind: 'effect_applied_with_warning',
+            errorCode: nativeOutcome?.kind === 'effect_applied_with_warning' ? nativeOutcome.errorCode : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+            effect: { kind: 'pull_request', url: pr.url, number: pr.number },
+            nextActions: nativeOutcome?.nextActions ?? [],
+            ...(nativeOutcome?.repositoryState ? { repositoryState: nativeOutcome.repositoryState } : {}),
+            ...(nativeOutcome?.recoveryStash ? { recoveryStash: nativeOutcome.recoveryStash } : {}),
+            message: nativeOutcome?.message ? `${nativeOutcome.message} ${message}` : message,
+          },
+        } satisfies ScmPullRequestOpenOrReuseResponse;
       }
     };
     const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
@@ -129,22 +159,6 @@ export function createSessionBoundScmAction(
         return await sendFileReviewNoteToSession({ credentials: reviewNoteCredentials, sessionId, note });
       }
       : undefined;
-    const { readAgentCatalogSnapshot } = await import("@/agent/catalog/snapshot");
-    const resolveScmBackendTarget = (metadata: Record<string, unknown> | null) => {
-      const selector = inputRecord.modelSelector;
-      const selectorRecord = selector && typeof selector === 'object' && !Array.isArray(selector)
-        ? selector as Readonly<Record<string, unknown>> : {};
-      const targetKey = normalizeStringValue(selectorRecord.backendTargetKey);
-      if (!targetKey) return resolveBackendTargetFromSessionMetadata(metadata);
-      try {
-        const target = parseBackendTargetKeyV2(targetKey);
-        if (target.kind === 'backend' || target.definitionId) return readBackendTargetRefV2(target);
-        const catalog = readAgentCatalogSnapshot();
-        const agentId = readAgentRoutingIdForContributionIdentity(
-          indexAgentRoutingIdsByContributionIdentity([...catalog.agentDefinitionsById.values()]), target.identity);
-        return agentId ? BackendTargetRefV2Schema.parse({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' }) : null;
-      } catch { return null; }
-    };
     const readComparisonTranscriptPage = params.credentials ? createRepositoryCheckpointTranscriptPageReader({
       credentials: params.credentials,
       resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.transcript.get', request),
@@ -155,15 +169,42 @@ export function createSessionBoundScmAction(
       // runtime owner's credentials. Ordinary CLI callers prove access at Home.
       if (context.actionCaller?.kind === 'session' && context.actionCaller.sessionId !== sessionId) return false;
       if (context.rpcSessionAuthorization) return context.rpcSessionAuthorization.sessionId === sessionId;
-      // Retained results/captures belong to the Machine. Its authenticated
-      // custodian can still read exact evidence and retry personal mark Reset
-      // after the generator Session is gone. Shared Machine and Session callers retain
-      // the Session ceiling; a target selector alone never grants access.
-      if (machineCustodianReviewAccess) return true;
-      // Absent saved provenance needs custodian authority; a shared caller
-      // cannot prove standalone access through a Session lookup.
+      // A verified Machine requester can reach its own Account shelf after the
+      // generator Session is gone. Session callers retain their Session ceiling.
+      if (machineRequesterReviewAccess) return true;
+      // Standalone evidence needs an admitted Machine requester.
       if (!sessionId) return false;
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
+      if (requesterBootstrap) {
+        const [{ isAdmittedRequesterSessionBootstrapCurrent }, { isServerProfileHomeIdentity }] = await Promise.all([
+          import("@/daemon/sessionEncryption/requesterSessionCredentials"),
+          import("@/server/serverProfiles"),
+        ]);
+        if (requesterBootstrap.attribution.accountId !== requesterAccountId
+          || !await isServerProfileHomeIdentity(params.serverId ?? configuration.activeServerId, requesterBootstrap.attribution.serverId)
+          || !await isAdmittedRequesterSessionBootstrapCurrent({
+            requesterSessionBootstrap: requesterBootstrap,
+            ...(admission ? { machineAdmission: admission } : {}),
+            ...(context.signal ? { signal: context.signal } : {}),
+          })
+          || (admission && machineContext.verifyMachineAdmissionCurrent
+            && !await machineContext.verifyMachineAdmissionCurrent().catch(() => false))) {
+          return false;
+        }
+        const snapshot = await fetchSessionById({
+          reason: 'session-action',
+          token: requesterBootstrap.credentials.token,
+          serverUrl: requesterBootstrap.serverHttpBaseUrl,
+          sessionId,
+          ...(context.signal ? { signal: context.signal } : {}),
+        }).catch(() => null);
+        return snapshot?.id === sessionId;
+      }
+      if (admission && admission.actorAccountId !== admission.custodianAccountId && !signedAuthorization) {
+        // Another Account on a shared Machine without its own admitted requester
+        // credentials must never borrow this daemon's custodian token.
+        return false;
+      }
       const snapshot = await fetchSessionById({ reason: 'session-action', token: params.token, sessionId,
         ...(params.serverHttpBaseUrl ? { serverUrl: params.serverHttpBaseUrl } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request),
@@ -171,62 +212,72 @@ export function createSessionBoundScmAction(
       }).catch(() => null);
       return snapshot?.id === sessionId;
     };
-    const readPullRequestComparisonPage: ReadPullRequestComparisonPage = async ({ sourceAction, continuation }) => {
-      const input = sourceAction.input;
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pull-request source Action requires object input');
-      const selectedSourceInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'continuation'));
-      const result = await executeCanonicalAction('action.invoke', {
-        action: sourceAction.action,
-        input: { ...selectedSourceInput, comparison: true, ...(continuation ? { continuation } : {}) },
-      }, { requiredContributedActionDangerLevel: 'safe' });
+    const readPullRequestComparisonPage = createPullRequestComparisonPageReader(async (action, input) => {
+      const result = await executeCanonicalAction('action.invoke', { action, input }, { requiredContributedActionDangerLevel: 'safe' });
       if (!result.ok) throw new Error(`Pull-request source Action unavailable: ${result.errorCode}`);
       return result.result;
-    };
+    });
     const machineInventory = requiresExplicitScmMachineTarget(actionId);
     // These operations consume protected saved evidence/revisions, not a live
     // backend. Keep their existing local Home/Session access and currentness owner.
     const retainedReviewAction = isRetainedScmReviewAction(actionId, inputRecord);
-    const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>;
+    const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'>;
     const admission = machineContext.machineAdmission;
+    const requesterBootstrap = machineContext.requesterSessionBootstrap;
     // Capture the current transport authority once per Action, not once per saved body.
     const signedAuthorization = context.externalActionExecutionAuthorization;
     const signedRequester = signedAuthorization?.requesterHttpProjection;
     const targetMachineId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : null;
-    const machineCustodianReviewAccess = isStoredScmReviewEvidenceAction(actionId, inputRecord)
+    const machineRequesterReviewAccess = isStoredScmReviewEvidenceAction(actionId, inputRecord)
       && !context.rpcSessionAuthorization
       && context.actionCaller?.kind !== 'session' && context.externalActionTarget?.kind === 'machine'
       && (admission
         ? admission.machineId === targetMachineId && admission.role === 'manage'
-          && admission.actorAccountId === admission.custodianAccountId
+          && admission.actorAccountId === requesterAccountId
           && await machineContext.verifyMachineAdmissionCurrent?.().catch(() => false)
         // Signed public Actions carry their own already-admitted Home witness, not
         // a socket Machine stamp. Consume its private currentness port in place;
         // a serialized binding or a Session/delegated invocation is insufficient.
-        : signedAuthorization && signedRequester && isOriginalOwnAccountActionCustody(signedAuthorization.binding)
+        : signedAuthorization && signedRequester && isOriginalAccountActionCustody(signedAuthorization.binding)
           && !signedAuthorization.binding.sessionActionSource
           && signedAuthorization.binding.actionId === actionId
           && signedAuthorization.binding.machineId === targetMachineId
           && externalActionTargetsEqualV1(signedAuthorization.binding.target, context.externalActionTarget)
           && signedRequester.accountId === signedAuthorization.binding.accountId
-          && signedRequester.accountId === context.runtimeAccountId
+          && signedRequester.accountId === requesterAccountId
           && signedRequester.serverId === (params.serverId ?? configuration.activeServerId)
           && signedRequester.serverIdentityId === signedAuthorization.binding.serverIdentityId
           && await signedRequester.isCurrent().catch(() => false));
     if (machineInventory && context.externalActionTarget?.kind !== 'machine') {
       return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
     }
+    const workspace = actionId === 'scm.commit.create' || actionId === 'scm.remote.push'
+      ? (inputRecord as ScmCommitCreateActionInput | ScmRemotePushActionInput).workspace : undefined;
+    const target = context.externalActionTarget;
+    if (workspace && (target?.kind !== 'machine' || target.machineId !== workspace.controller.machineId
+      || context.actionCaller?.kind === 'session' || context.rpcSessionAuthorization
+      || (target.project && target.project.directory !== workspace.rootPath))) {
+      return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+    }
+    const addressManagedWorkspace = (request: unknown) => ManagedWorkspaceScmRpcRequestV1Schema.parse({
+      v: 1, kind: 'targeted_action_rpc', target: workspace, input: request,
+    });
     const executeMachineScmAction = async (machineId: string | null, selectedInput: Readonly<Record<string, unknown>>,
-      sessionAuthorization = context.rpcSessionAuthorization, sessionRoot?: string) => {
+      sessionAuthorization = context.rpcSessionAuthorization, sessionRoot?: string, scmSessionWorkspace?: NonNullable<RpcHandlerContext['localActionContext']>['scmSessionWorkspace']) => {
       const selectedTarget = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined;
-      const root = sessionRoot ?? selectedTarget?.project?.directory;
+      const root = workspace?.rootPath ?? sessionRoot ?? selectedTarget?.project?.directory;
       const [{ bindScmActionToSessionWorkspace }, { tryAcquireAuthoritativePluginRuntimeRegistryLease }, { executeCapturedMachineAction }] = await Promise.all([import("@/scm/actions/placement"), import("@/plugins/runtime/reload/runtimeLease"), import("@/api/machine/capturedMachineAction")]);
-      const inputRecord = root && context.defaultSessionId && context.actionCaller?.kind === 'session'
-        ? bindScmActionToSessionWorkspace(actionId, selectedInput, root, context.defaultSessionId) : selectedInput;
+      const { workspace: _workspace, ...nativeInput } = selectedInput;
+      const scmInput = workspace ? nativeInput : selectedInput;
+      const sessionInput = root && context.defaultSessionId && context.actionCaller?.kind === 'session'
+        ? bindScmActionToSessionWorkspace(actionId, scmInput, root, context.defaultSessionId) : scmInput;
+      const inputRecord = root && !machineInventory && actionId !== 'scm.repository.clone' && sessionInput.cwd === undefined
+        ? { ...sessionInput, cwd: root } : sessionInput;
       const cwd = normalizeStringValue(actionId === 'scm.repository.clone'
         ? inputRecord.destinationParentPath
         : inputRecord.cwd);
       const method = getActionSpec(actionId).bindings?.rpcMethod;
-      if (!machineId || (!machineInventory && !cwd) || !method || actionId === 'scm.reviewWorkspace.materializePrepared') {
+      if (!machineId || (!machineInventory && !cwd) || !method) {
         return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
       }
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) {
@@ -236,26 +287,34 @@ export function createSessionBoundScmAction(
         ...(context.signal ? { signal: context.signal } : {}) })) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
       // Only the installed daemon has a serving runtime. A runner on the same
       // Machine must still take transport; it cannot recreate that registry.
-      const nativeScmAction = actionId.startsWith('scm.diffSummary.') || actionId === 'scm.blame.get';
+      const nativeScmAction = actionId.startsWith('scm.diffSummary.') || actionId === 'scm.blame.get'
+        || actionId === 'scm.diff.file' && retainedReviewAction;
       const localRuntime = !retainedReviewAction && nativeScmAction
         ? tryAcquireAuthoritativePluginRuntimeRegistryLease() : null;
       const installedScmOwner = localRuntime !== null;
       await localRuntime?.release();
-      if (params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner)) {
+      // Live work for another Account needs the receiving identity owner.
+      const { scmRpcOperationContextStorage } = await import('@/scm/rpc/operationContext');
+      const operation = scmRpcOperationContextStorage.getStore();
+      const captureScope = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && context.rpcSessionAuthorization
+        && operation?.context.authorization === context.rpcSessionAuthorization ? operation : undefined;
+      if (operation && params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner
+        && (captureScope || !signedAuthorization || signedAuthorization.binding.accountId === signedAuthorization.binding.custodianAccountId))) {
         const currentMachine = await readCurrentMachineControlIdentity();
         if (currentMachine.machineId === machineId) {
           if (!await localReviewHomeCurrent()) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
           const [{ executeScmActionOperation }, { resolveCwd }, { resolveFilesystemAccessPolicy }] = await Promise.all([import("@/scm/actions/executeScmActionOperation"), import("@/scm/runtime"), import("@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy")]);
-          return executeScmActionOperation({ actionId, input: inputRecord, workingDirectory: cwd ?? process.cwd(),
+          return executeScmActionOperation({ actionId, input: inputRecord,
+            workingDirectory: captureScope?.workingDirectory ?? cwd ?? process.cwd(),
             emitFileReviewNote,
             ...(root && context.defaultSessionId && (context.actionCaller?.kind === 'session'
               || sessionAuthorization?.sessionId === context.defaultSessionId) ? { sessionId: context.defaultSessionId } : {}),
-            accessPolicy: root ? { kind: 'restrictedRoots', roots: resolveCwd(root, cwd ?? process.cwd(),
+            accessPolicy: captureScope?.accessPolicy ?? (root ? { kind: 'restrictedRoots', roots: resolveCwd(root, cwd ?? process.cwd(),
               params.scmFilesystemAccessPolicy ?? resolveFilesystemAccessPolicy()).ok ? [root] : [] }
-              : params.scmFilesystemAccessPolicy ?? resolveFilesystemAccessPolicy(),
+              : params.scmFilesystemAccessPolicy ?? resolveFilesystemAccessPolicy()),
             ...(readComparisonTranscriptPage ? { readComparisonTranscriptPage } : {}), readPullRequestComparisonPage,
             authorizeSession: authorizeReviewSession,
-            executeCanonicalAction, actionContext: localReviewContext, ...accountMarksDeps, ...(context.signal ? { signal: context.signal } : {}),
+            executeCanonicalAction, executeHostingProviderAction, actionContext: localReviewContext, ...accountMarksDeps, ...(context.signal ? { signal: context.signal } : {}),
             executeDiffSummary: async ({ request }) => {
               const summary = request as ScmDiffSummaryGenerateInput;
               const parent = summary.sessionId ? await resolveTransportForSession(summary.sessionId, context.signal) : null;
@@ -268,10 +327,11 @@ export function createSessionBoundScmAction(
               }
               const { executeScmDiffSummaryAction } = await import("@/scm/actions/executeScmDiffSummaryAction");
               return await executeScmDiffSummaryAction({
+                actionContext: localReviewContext,
                 request: summary, machineId, credentials: params.credentials,
                 ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
                 ...(readComparisonTranscriptPage ? { readTranscriptPage: readComparisonTranscriptPage } : {}), readPullRequestComparisonPage,
-                backendTarget: resolveScmBackendTarget(metadata), executeCanonicalAction,
+                backendTarget: resolveBackendTargetFromSessionMetadata(metadata), executeCanonicalAction,
                 ...(context.signal ? { signal: context.signal } : {}),
               });
             },
@@ -288,9 +348,10 @@ export function createSessionBoundScmAction(
       if (admitPolicy && !admitPolicy().success) {
         let capabilities: ScmCapabilities | undefined;
         try {
+          const describe = { cwd, ...(inputRecord.backendPreference ? { backendPreference: inputRecord.backendPreference } : {}), outcomeVersion: 1 };
           const description = ScmBackendDescribeResponseSchema.safeParse(await callMachineAction({
             machineId, serverId: context.serverId ?? undefined, method: 'scm.backend.describe',
-            request: { cwd, ...(inputRecord.backendPreference ? { backendPreference: inputRecord.backendPreference } : {}), outcomeVersion: 1 },
+            request: workspace ? addressManagedWorkspace(describe) : describe,
             authority: context.authority, context, effectActionId: 'scm.backend.describe', exactMachine: true,
             ...(context.signal ? { signal: context.signal } : {}),
           }));
@@ -309,8 +370,10 @@ export function createSessionBoundScmAction(
           : { outcomeVersion: 1 }),
         ...(actionId === 'scm.status.snapshot' ? { operationStateVersion: 1 } : {}),
       };
-      const request = root ? createTargetedActionRpcRequestV1(machineInput,
+      const request = workspace ? addressManagedWorkspace(machineInput) : root ? createTargetedActionRpcRequestV1(machineInput,
         { kind: 'machine', machineId, project: selectedTarget?.project ?? { machineId, directory: root } }, context) : machineInput;
+      const capture = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE ? inputRecord as ScmComparisonCaptureInput : undefined;
+      const sourceAction = !capture?.comparisonId && capture?.source?.kind === 'pullRequest' ? capture.source.locator.sourceAction : undefined;
       const invoke = () => executeCapturedMachineAction({ actionId,
         assertCurrent: async () => {
           if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId, context,
@@ -321,6 +384,8 @@ export function createSessionBoundScmAction(
         invoke: options => callMachineAction({ machineId, serverId: context.serverId ?? undefined, method, request,
           ...(sessionAuthorization ? { authorization: sessionAuthorization } : {}),
           context, effectActionId: actionId,
+          ...(scmSessionWorkspace ? { scmSessionWorkspace } : {}),
+          ...(sourceAction ? { scmPullRequestComparisonRead: { sourceAction, readPage: readPullRequestComparisonPage } } : {}),
           authority: context.authority, exactMachine: true,
           // SCM reads, like effects, belong to the containing Action lifetime.
           timeoutMs: null,
@@ -332,34 +397,56 @@ export function createSessionBoundScmAction(
       } catch (error) {
         if (actionId !== 'scm.change.discard') throw error;
         const { readMachineRpcRequestDisposition } = await import("@/session/transport/rpc/machineRpc");
-        if (readMachineRpcRequestDisposition(error) === 'notSent'
+        const disposition = readMachineRpcRequestDisposition(error);
+        if (disposition === 'notSent'
           || isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) {
           return { success: false, errorCode: 'COMPARISON_UNAVAILABLE', error: 'Prepared Undo delivery is unavailable' };
         }
+        // Receiver failures already carry the Action executor's typed error.
+        if (isRpcError(error) && !isActionOutcomeUnknownErrorCodeV1(error.rpcErrorCode)
+          && disposition !== 'outcomeUnknown') throw error;
         // A lost acknowledgement must never trigger a local mutation/replay.
         return { success: false, errorCode: 'COMMAND_OUTCOME_UNKNOWN', error: 'The Machine discard outcome could not be established' };
       }
     };
-    if (context.externalActionTarget?.kind === 'machine') {
-      return await executeMachineScmAction(normalizeStringValue(context.externalActionTarget.machineId), inputRecord);
-    }
-    if (!params.credentials) {
-      return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-    }
     if (actionId === 'scm.reviewWorkspace.materializePrepared') {
+      if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       const selectedRoot = normalizeStringValue(inputRecord.cwd);
       if (!selectedRoot) {
         return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
       }
+      const currentMachine = await readCurrentMachineControlIdentity();
+      if (context.externalActionTarget?.kind === 'machine'
+        && context.externalActionTarget.machineId !== currentMachine.machineId) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      }
+      if (!await localReviewHomeCurrent()) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+      const custodianAccountId = readAccountIdFromToken(params.credentials.token);
+      const installationId = params.externalActionMachineInstallationId;
+      const admission = createFilesystemEffectAdmission({
+        readAgentIsolation: params.readScmAgentIsolation,
+        resolveHomeServerIdentityId: async () => params.serverIdentityId ?? null,
+        resolveHostIdentity: async () => custodianAccountId && currentMachine.machineId && installationId
+          ? { custodianAccountId, machineId: currentMachine.machineId, installationId } : null,
+      });
+      const failure = await admission.actionOnHostWorkspace(context as RpcActionExecutorContext);
+      if (failure) return { ok: false, ...failure };
       const { executeScmActionOperation } = await import("@/scm/actions/executeScmActionOperation");
       return await executeScmActionOperation({
         actionId,
         input: inputRecord,
         workingDirectory: selectedRoot,
+        executeHostingProviderAction,
         emitFileReviewNote,
         accessPolicy: { kind: 'restrictedRoots', roots: [selectedRoot] },
         ...(context.signal ? { signal: context.signal } : {}),
       });
+    }
+    if (context.externalActionTarget?.kind === 'machine') {
+      return await executeMachineScmAction(normalizeStringValue(context.externalActionTarget.machineId), inputRecord);
+    }
+    if (!params.credentials) {
+      return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     }
     const sessionId = normalizeStringValue(context.defaultSessionId);
     if (!sessionId) {
@@ -431,11 +518,14 @@ export function createSessionBoundScmAction(
     }
 
     const sessionBoundInput = bindScmActionToSessionWorkspace(actionId, inputRecord, workingDirectory, transport.sessionId);
-    if (!retainedReviewAction) {
+    const { isScmRpcOperationActive } = await import('@/scm/rpc/operationContext');
+    if (!retainedReviewAction || !isScmRpcOperationActive()) {
       if (!sessionMachineId) return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
+      const accessLevel = transport.rawSession.effectiveAccess?.level;
       return await executeMachineScmAction(sessionMachineId, sessionBoundInput,
         context.rpcSessionAuthorization ?? (resolveSocketRpcSessionAuthorization(getActionSpec(actionId).bindings?.rpcMethod ?? '')
-          ? { kind: 'session.write', sessionId: transport.sessionId } : undefined), workingDirectory);
+          ? { kind: 'session.write', sessionId: transport.sessionId } : undefined), workingDirectory,
+        accessLevel === 'edit' || accessLevel === 'owner' ? { sessionId: transport.sessionId, access: accessLevel } : undefined);
     }
 
     if (actionId.startsWith('scm.diffSummary.') && !await localReviewHomeCurrent()) {
@@ -453,6 +543,7 @@ export function createSessionBoundScmAction(
       sessionId: transport.sessionId,
       authorizeSession: authorizeReviewSession,
       executeCanonicalAction,
+      executeHostingProviderAction,
       actionContext: localReviewContext,
       ...accountMarksDeps,
       ...(context.signal ? { signal: context.signal } : {}),

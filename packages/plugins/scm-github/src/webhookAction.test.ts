@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  conversationConnectionWebhookSourceInstanceIdV1,
+} from '@happier-dev/channels-protocol/v1';
 
 import { activate } from './activate.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
@@ -69,12 +74,85 @@ const issueCommentInput = {
 };
 
 describe('GitHub webhook Action', () => {
-  it('declares the account-endpoint routed verifier and registers its same-plugin handler', async () => {
-    expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual([expect.objectContaining({
+  it('fans one opened delivery out to existing and lifecycle subscribers with one source read', async () => {
+    const admissions: unknown[] = [];
+    const lifecycleRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+    const openedRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-opened-v1' };
+    const execute = vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId === 'automation.event.sources.list') return { kind: 'page', revision: '7', nextCursor: null,
+        definitions: [{ ...sourceDefinition('automation-1', 'github:repository:77'), eventRef: openedRef },
+          { ...sourceDefinition('automation-2', 'github:repository:77'), eventRef: lifecycleRef }] };
+      if (actionId === 'automation.event.admit') { admissions.push(value); return { results: [{ kind: 'admitted', runId: 'run-1', checkpointSafe: true }] }; }
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+    const body = Buffer.from(JSON.stringify({ action: 'opened', repository: { id: 77, full_name: 'acme/widgets' },
+      pull_request: { id: 455, number: 33, title: 'Preview', created_at: '2026-08-10T12:04:05Z',
+        labels: [{ name: 'agent-ok' }], assignees: [{ login: 'octocat' }],
+        user: { id: 99, login: 'octocat', type: 'User' },
+        head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+        base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } } }));
+    const result = await createGithubWebhookActionHandlerV1()({ ...input,
+      request: { ...input.request, headers: [{ name: 'x-github-event', value: 'pull_request' }], rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
+      verified: { verifier: 'github_hmac_sha256_v1', eventType: 'pull_request' },
+    }, contextWithActions(execute));
+    expect(result).toEqual({ kind: 'settled', disposition: 'accepted' });
+    expect(admissions).toMatchObject([
+      { eventRef: openedRef, payload: { pullRequest: { labels: ['agent-ok'], assignees: ['octocat'] } } },
+      { eventRef: lifecycleRef, payload: { pullRequest: { headSha: 'a'.repeat(40), action: 'opened', labels: ['agent-ok'], assignees: ['octocat'] } } },
+    ]);
+    expect(execute.mock.calls.filter(([actionId]) => actionId === 'automation.event.sources.list')).toHaveLength(1);
+  });
+
+  it('admits only the issue label addition and preserves the provider delivery identity on redelivery', async () => {
+    const admissions: unknown[] = [];
+    const issueOpenedRef = { pluginId: PLUGIN_MANIFEST.id, localId: 'automation/issue-opened-v1' };
+    const issueLabeledRef = { pluginId: PLUGIN_MANIFEST.id, localId: 'automation/issue-labeled-v1' };
+    const execute = vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId === 'automation.event.sources.list') return { kind: 'page', revision: '7', nextCursor: null,
+        definitions: [{ ...sourceDefinition('automation-1', 'github:repository:77'), eventRef: issueOpenedRef },
+          { ...sourceDefinition('automation-2', 'github:repository:77'), eventRef: issueLabeledRef }] };
+      if (actionId === 'automation.event.admit') { admissions.push(value); return { results: [{ kind: 'admitted', runId: 'run-1', checkpointSafe: true }] }; }
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+    const handler = createGithubWebhookActionHandlerV1();
+    const deliver = (action: 'labeled' | 'unlabeled', providerDeliveryId: string) => {
+      const body = Buffer.from(JSON.stringify({ action, repository: { id: 77, full_name: 'acme/widgets' },
+        label: { name: 'agent-ok' }, issue: {
+          id: 455, number: 33, title: 'Queue for an agent', created_at: '2026-08-10T12:03:05Z', updated_at: '2026-08-10T12:04:05Z',
+          labels: [{ name: 'bug' }, ...(action === 'labeled' ? [{ name: 'agent-ok' }] : [])], assignees: [{ login: 'octocat' }],
+        } }));
+      return handler({ ...input,
+        delivery: { ...input.delivery, providerDeliveryId },
+        request: { ...input.request, headers: [{ name: 'x-github-event', value: 'issues' }], rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
+        verified: { verifier: 'github_hmac_sha256_v1', eventType: 'issues' },
+      }, contextWithActions(execute));
+    };
+
+    expect(await deliver('labeled', 'first-addition')).toEqual({ kind: 'settled', disposition: 'accepted' });
+    expect(await deliver('labeled', 'first-addition')).toEqual({ kind: 'settled', disposition: 'accepted' });
+    expect(await deliver('unlabeled', 'removed')).toEqual({ kind: 'settled', disposition: 'ignored' });
+    expect(await deliver('labeled', 'second-addition')).toEqual({ kind: 'settled', disposition: 'accepted' });
+    expect(admissions).toMatchObject(['first-addition', 'first-addition', 'second-addition'].map(providerDeliveryId => ({
+      eventRef: issueLabeledRef,
+      occurrenceId: `github:repository:77:delivery:${providerDeliveryId}`,
+      occurredAt: Date.parse('2026-08-10T12:04:05Z'),
+      definitions: [{ automationId: 'automation-2' }],
+      payload: { label: 'agent-ok', issue: { id: '455', labels: ['bug', 'agent-ok'], assignees: ['octocat'] } },
+    })));
+  });
+  it('declares separate account and Home installation routes to the same webhook handler', async () => {
+    expect(PLUGIN_MANIFEST.contributes.webhooks).toHaveLength(2);
+    expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual(expect.arrayContaining([expect.objectContaining({
       id: 'github-events',
       verifier: { kind: 'github_hmac_sha256_v1', routing: 'accountEndpoint' },
       handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
-    })]);
+    }), expect.objectContaining({
+      id: 'github-app-events',
+      verifier: { kind: 'github_hmac_sha256_v1', routing: 'providerInstallation' },
+      handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
+    })]));
     const declaredAction = (PLUGIN_MANIFEST.contributes.actions ?? []).find(
       (action) => action.id === GITHUB_WEBHOOK_ACTION_ID,
     );
@@ -83,18 +161,22 @@ describe('GitHub webhook Action', () => {
       inputSchema: expect.objectContaining({
         $schema: 'http://json-schema.org/draft-07/schema#',
         type: 'object',
-        properties: expect.objectContaining({ v: { const: 1 } }),
+        properties: expect.objectContaining({
+          v: expect.objectContaining({ const: 1 }),
+          endpoint: expect.objectContaining({ properties: expect.objectContaining({ webhookEndpointId: expect.any(Object) }) }),
+        }),
         additionalProperties: false,
       }),
       resultSchema: expect.objectContaining({
         $schema: 'http://json-schema.org/draft-07/schema#',
-        anyOf: expect.any(Array),
+        oneOf: expect.any(Array),
       }),
     }));
     const register = vi.fn();
 
     const cleanup = await activate({
       actions: { register },
+      resources: { registerDynamicResource: vi.fn() },
       backgroundServices: { register: vi.fn() },
       connectedAccounts: { register: vi.fn() },
       scm: { registerHostingProvider: vi.fn() },
@@ -104,6 +186,7 @@ describe('GitHub webhook Action', () => {
       expect(register).toHaveBeenCalledWith(
         GITHUB_WEBHOOK_ACTION_ID,
         expect.any(Function),
+        undefined,
       );
     } finally {
       await disposeActivation(cleanup);
@@ -114,6 +197,7 @@ describe('GitHub webhook Action', () => {
     const register = vi.fn();
     const cleanup = await activate({
       actions: { register },
+      resources: { registerDynamicResource: vi.fn() },
       backgroundServices: { register: vi.fn() },
       connectedAccounts: { register: vi.fn() },
       scm: { registerHostingProvider: vi.fn() },
@@ -169,6 +253,7 @@ describe('GitHub webhook Action', () => {
     const firstRegister = vi.fn();
     const firstCleanup = await activate({
       actions: { register: firstRegister },
+      resources: { registerDynamicResource: vi.fn() },
       backgroundServices: { register: vi.fn() },
       connectedAccounts: { register: vi.fn() },
       scm: { registerHostingProvider: vi.fn() },
@@ -199,6 +284,7 @@ describe('GitHub webhook Action', () => {
     const secondRegister = vi.fn();
     const secondCleanup = await activate({
       actions: { register: secondRegister },
+      resources: { registerDynamicResource: vi.fn() },
       backgroundServices: { register: vi.fn() },
       connectedAccounts: { register: vi.fn() },
       scm: { registerHostingProvider: vi.fn() },
@@ -548,6 +634,97 @@ describe('GitHub webhook Action', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('ingests an exact Team App issue comment and ignores the bot and another installation', async () => {
+    const connectionId = 'github-channel';
+    const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const admissions: unknown[] = [];
+    const execute = vi.fn(async (action: { pluginId: string; localId: string }, value: unknown) => {
+      expect(action.pluginId).toBe(CONVERSATION_CORE_PLUGIN_ID_V1);
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+        expect(value).toEqual({ connectionId, webhookEndpointId });
+        return { [connectionId]: {
+          v: 1, connectionId, enabled: true, deletionState: 'none', authorityEpoch: 5,
+          requiresFullSharedMessageContent: true, providerConnectionKey: 'github:repository:77', providerConfigVersion: 1,
+          providerConfig: { v: 1, githubAppInstallationId: '301',
+            repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+            integrationPrincipal: { id: '98', label: 'channels-team[bot]' } },
+          credentialRef: null,
+        } };
+      }
+      expect(action.localId).toBe(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest);
+      admissions.push(value);
+    });
+    const deliver = (installationId: number, user: { id: number; login: string; type: string }, repositoryId = 77) => {
+      const body = JSON.parse(new TextDecoder().decode(issueCommentRawBody));
+      body.repository.id = repositoryId;
+      body.comment.user = user;
+      body.installation = { id: installationId };
+      const bytes = Buffer.from(JSON.stringify(body));
+      return createGithubWebhookActionHandlerV1()({ ...issueCommentInput,
+        endpoint: { ...input.endpoint, webhookEndpointId, sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connectionId) },
+        request: { ...issueCommentInput.request, rawBodyBytes: bytes.length, rawBodyBase64: bytes.toString('base64') },
+      }, contextWithActions(execute));
+    };
+    const human = { id: 99, login: 'octocat', type: 'User' };
+    await expect(deliver(301, human)).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+    await expect(deliver(302, human)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await expect(deliver(301, human, 78)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await expect(deliver(301, { id: 98, login: 'channels-team[bot]', type: 'Bot' }))
+      .resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    expect(admissions).toMatchObject([{ connectionId, authorityEpoch: 5, entry: { eventCandidate: null, observation: {
+      kind: 'fullText', observation: {
+        occurrenceId: 'github:repository:77:issue-comment:444', actor: { principalId: '99', isIntegrationSelf: false },
+        message: { text: 'Please investigate this failure.' },
+      },
+    } } }]);
+  });
+
+  it('carries GitHub repository permission evidence into pull request comment admission', async () => {
+    const connectionId = 'github-pr-channel';
+    const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const credentialRef = {
+      accountId: 'repository-app',
+      service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
+    };
+    const snapshots = { [connectionId]: {
+      v: 1, connectionId, enabled: true, deletionState: 'none', authorityEpoch: 5,
+      requiresFullSharedMessageContent: true, providerConnectionKey: 'github:repository:77', providerConfigVersion: 1,
+      providerConfig: { v: 1, githubAppInstallationId: '301',
+        repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+        integrationPrincipal: { id: '98', label: 'channels-team[bot]' } },
+      credentialRef,
+    } };
+    const admissions: unknown[] = [];
+    let repositoryWriteAccess = false;
+    const execute = vi.fn(async (action: { pluginId: string; localId: string }, value: unknown) => {
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) return snapshots;
+      if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) {
+        admissions.push(value);
+        return;
+      }
+      expect(action.pluginId).toBe('happier.scm.forge.github');
+      expect(value).toMatchObject({ connection: { credentialRef }, actor: { id: '99', label: 'octocat' } });
+      return { repositoryWriteAccess };
+    });
+    const body = JSON.parse(new TextDecoder().decode(issueCommentRawBody));
+    body.issue.pull_request = { url: 'https://api.github.com/repos/acme/widgets/pulls/4' };
+    body.installation = { id: 301 };
+    const bytes = Buffer.from(JSON.stringify(body));
+    const delivery = { ...issueCommentInput,
+      endpoint: { ...input.endpoint, webhookEndpointId, sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connectionId) },
+      request: { ...issueCommentInput.request, rawBodyBytes: bytes.length, rawBodyBase64: bytes.toString('base64') },
+    };
+    const handler = createGithubWebhookActionHandlerV1();
+    await expect(handler(delivery, contextWithActions(execute))).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    repositoryWriteAccess = true;
+    await expect(handler(delivery, contextWithActions(execute))).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    expect(admissions).toMatchObject([false, true].map((writeAccess) => ({
+      entry: { observation: { kind: 'fullText', observation: {
+        scopedTriggerKind: 'prComment', actor: { principalId: '99', repositoryWriteAccess: writeAccess },
+      } } },
+    })));
+  });
+
   it('reports the canonical durable-push source health the pull twin already reports', async () => {
     const reports: unknown[] = [];
     const execute = vi.fn(async (actionId: string, actionInput: unknown) => {
@@ -616,7 +793,7 @@ describe('GitHub webhook Action', () => {
     ]);
   });
 
-  it('uses the canonical backing-off status when the admission the delivery needs is unavailable', async () => {
+  it('uses the canonical attention status when the admission the delivery needs is unavailable', async () => {
     const reports: unknown[] = [];
     const execute = vi.fn(async (actionId: string, actionInput: unknown) => {
       if (actionId === 'automation.event.sources.list') {
@@ -651,7 +828,7 @@ describe('GitHub webhook Action', () => {
     expect(reports).toContainEqual(expect.objectContaining({
       kind: 'source',
       automationId: 'automation-1',
-      state: 'backingOff',
+      state: 'attention',
       code: 'admissionUnavailable',
       // A retried delivery is re-observed, so the terminal counters stay put
       // rather than double counting the same occurrence on every attempt.
@@ -786,6 +963,129 @@ describe('GitHub webhook Action', () => {
     await expect(handler(input, {
       signal: controller.signal,
     } as never)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('reports automation webhook status concurrently and isolates non-abort report failures', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+    const reportGates: Array<ReturnType<typeof createDeferred<unknown>>> = [];
+    const execute = vi.fn(async (actionId: string) => {
+      if (actionId === 'automation.event.sources.list') {
+        return {
+          kind: 'page' as const,
+          revision: '7',
+          definitions: [
+            sourceDefinition('automation-1', 'github:repository:77'),
+            sourceDefinition('automation-2', 'github:repository:77'),
+          ],
+          nextCursor: null,
+        };
+      }
+      if (actionId === 'automation.event.admit') {
+        return {
+          results: [
+            { kind: 'admitted' as const, runId: 'run-1', checkpointSafe: true as const },
+            { kind: 'admitted' as const, runId: 'run-2', checkpointSafe: true as const },
+          ],
+        };
+      }
+      if (actionId === 'automation.event.source.status.report') {
+        const gate = createDeferred<unknown>();
+        reportGates.push(gate);
+        return await gate.promise;
+      }
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+
+    const running = createGithubWebhookActionHandlerV1()(input, contextWithActions(execute));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 1 catalog report + 2 source status reports must all be in flight concurrently.
+    expect(reportGates).toHaveLength(3);
+
+    // Reject the first report with a non-abort error; siblings still succeed and delivery settles.
+    reportGates[0]!.reject(new Error('transient_status_failure'));
+    reportGates[1]!.resolve({});
+    reportGates[2]!.resolve({});
+
+    await expect(running).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+  });
+
+  it('admits independent normalized webhook events concurrently while preserving deterministic disposition', async () => {
+    const createDeferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => { resolve = res; });
+      return { promise, resolve };
+    };
+    const lifecycleRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+    const openedRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-opened-v1' };
+    const admitGates = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
+    const startedEventIds: string[] = [];
+
+    const execute = vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId === 'automation.event.sources.list') {
+        return {
+          kind: 'page' as const,
+          revision: '7',
+          nextCursor: null,
+          definitions: [
+            { ...sourceDefinition('automation-1', 'github:repository:77'), eventRef: openedRef },
+            { ...sourceDefinition('automation-2', 'github:repository:77'), eventRef: lifecycleRef },
+          ],
+        };
+      }
+      if (actionId === 'automation.event.admit') {
+        const localId = (value as { eventRef: { localId: string } }).eventRef.localId;
+        startedEventIds.push(localId);
+        const gate = createDeferred<unknown>();
+        admitGates.set(localId, gate);
+        return await gate.promise;
+      }
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+
+    const body = Buffer.from(JSON.stringify({
+      action: 'opened',
+      repository: { id: 77, full_name: 'acme/widgets' },
+      pull_request: {
+        id: 455,
+        number: 33,
+        title: 'Preview',
+        created_at: '2026-08-10T12:04:05Z',
+        labels: [{ name: 'agent-ok' }],
+        assignees: [{ login: 'octocat' }],
+        user: { id: 99, login: 'octocat', type: 'User' },
+        head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+        base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
+      },
+    }));
+
+    const running = createGithubWebhookActionHandlerV1()({
+      ...input,
+      request: {
+        ...input.request,
+        headers: [{ name: 'x-github-event', value: 'pull_request' }],
+        rawBodyBytes: body.byteLength,
+        rawBodyBase64: body.toString('base64'),
+      },
+      verified: { verifier: 'github_hmac_sha256_v1', eventType: 'pull_request' },
+    }, contextWithActions(execute));
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // Both independent normalized events must enter admit concurrently before either settles.
+    expect(startedEventIds).toEqual([openedRef.localId, lifecycleRef.localId]);
+
+    // Settle out of order: lifecycle first, then opened.
+    admitGates.get(lifecycleRef.localId)!.resolve({ results: [{ kind: 'admitted', runId: 'run-2', checkpointSafe: true }] });
+    admitGates.get(openedRef.localId)!.resolve({ results: [{ kind: 'admitted', runId: 'run-1', checkpointSafe: true }] });
+
+    await expect(running).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
   });
 });
 

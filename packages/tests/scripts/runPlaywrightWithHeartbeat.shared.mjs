@@ -1,7 +1,10 @@
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { runManagedChildCommand } from '../../../scripts/testing/process/managedChildLifecycle.mjs';
+import { createTestTempDirectory } from '../../../scripts/testing/process/temporaryDirectories.mjs';
+import { sweepE2eRunLogs } from '../../../scripts/testing/evidenceRetention.mjs';
+import { resolveTestManagedToolsRoot } from '../../../scripts/testing/testManagedTools.mjs';
 import { sweepStaleProcessOwnershipLeases } from './sweepProcessOwnershipLeases.mjs';
 import {
   appendHeartbeatDiagnostic,
@@ -160,10 +163,52 @@ export async function runHeartbeatWrappedCommand(params) {
     clearInterval(heartbeat);
   }
 
+  try {
+    const { removed } = sweepE2eRunLogs(params.runLogBaseDir);
+    if (removed.length) console.log(`[tests] reclaimed ${removed.length} expired run capture(s)`);
+  } catch (error) {
+    console.warn(`[tests] run-log retention failed: ${error.message}`);
+  }
+  let spawnOptions = {
+    ...params.spawnOptions,
+    env: { ...(params.spawnOptions.env ?? process.env),
+      HAPPIER_MANAGED_TOOLS_ROOT: resolveTestManagedToolsRoot(params.spawnOptions.env ?? process.env),
+      HAPPIER_TEST_TEMP_ROOTS: process.env.HAPPIER_TEST_TEMP_ROOTS },
+  };
+  const childEnv = spawnOptions.env ?? process.env;
+  let ownedRunLogDir;
+  if (childEnv.HAPPIER_E2E_LOGS_DIR === undefined) {
+    await mkdir(params.runLogBaseDir, { recursive: true });
+    const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
+    ownedRunLogDir = await mkdtemp(join(params.runLogBaseDir, `${stamp}-${params.toolName}-run-`));
+    spawnOptions = {
+      ...spawnOptions,
+      env: { ...childEnv, HAPPIER_E2E_OWNED_RUN_LOGS_DIR: ownedRunLogDir },
+    };
+  }
+  if (params.toolName === 'playwright') {
+    const { root } = createTestTempDirectory('happier-playwright-');
+    spawnOptions = {
+      ...spawnOptions,
+      env: { ...spawnOptions.env, HAPPIER_TEST_TEMP_ROOTS: process.env.HAPPIER_TEST_TEMP_ROOTS, TMPDIR: root, TMP: root, TEMP: root },
+    };
+  }
+
+  let cleanup;
+  const finishOwnedCleanup = () => cleanup ??= (async () => {
+    try {
+      await params.afterChildExit?.();
+      return true;
+    } catch (error) {
+      console.error('[tests] owned resource cleanup failed', error);
+      return false;
+    }
+  })();
+
   const result = await runManagedChildCommand({
     command: params.command,
     args: params.args,
-    spawnOptions: params.spawnOptions,
+    spawnOptions,
     cleanupPollMs: 25,
     signalCleanupGraceMs: 0,
     exitCleanupGraceMs: 1_000,
@@ -187,11 +232,13 @@ export async function runHeartbeatWrappedCommand(params) {
     },
     onParentDeath: async () => {
       clearHeartbeat();
+      await finishOwnedCleanup();
       process.exit(1);
     },
   });
 
   clearHeartbeat();
+  const cleanupSucceeded = await finishOwnedCleanup();
 
   if (result.ok && result.timedOut === true && wrapperTimeoutMs !== null) {
     await writeTimeoutArtifact(params, wrapperTimeoutMs, process.env);
@@ -214,7 +261,8 @@ export async function runHeartbeatWrappedCommand(params) {
     process.exit(1);
   }
 
-  const exitCode = result.timedOut === true ? 124 : params.resolveExitCode(result);
+  const childExitCode = result.timedOut === true ? 124 : params.resolveExitCode(result);
+  const exitCode = childExitCode || (cleanupSucceeded ? 0 : 1);
   const finalMemory = params.diagnosticPath ? await readCgroupMemorySnapshot() : null;
   const oomKillDelta = resolveOomKillDelta(initialMemory, finalMemory);
   if (params.diagnosticPath) {
@@ -232,7 +280,15 @@ export async function runHeartbeatWrappedCommand(params) {
     // eslint-disable-next-line no-console
     console.error(`[tests] cgroup reported ${oomKillDelta} OOM-killed process(es) during ${commandMetadata.tool}`);
   }
-  // eslint-disable-next-line no-console
+  if (ownedRunLogDir && exitCode === 0) {
+    try {
+      await rm(ownedRunLogDir, { recursive: true, force: true });
+    } catch (error) {
+      console.warn(`[tests] could not remove passing run logs at ${ownedRunLogDir}: ${error.message}`);
+    }
+  } else if (ownedRunLogDir) {
+    console.error(`[tests] retained run logs at ${ownedRunLogDir}`);
+  }
   console.log(`[tests] completed in ${elapsedSeconds(startedAt)}s with code ${exitCode}`);
   process.exit(exitCode);
 }

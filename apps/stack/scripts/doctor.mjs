@@ -1,4 +1,5 @@
 import './utils/env/env.mjs';
+import { inspectStackRelay } from './utils/server/infra/iroh/runtime.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
 import { pathExists } from './utils/fs/fs.mjs';
 import { runCapture, runCaptureResult } from './utils/proc/proc.mjs';
@@ -137,7 +138,7 @@ async function main() {
   const runtimeSnapshotRequired = runtimeMode.mode === 'require' && !runtimeInspection.valid;
   const borrowedExpoProducerStackName = String(process.env.HAPPIER_STACK_EXPO_SOURCE_STACK ?? '').trim();
   const sourceUi = sourceSnapshot ? resolveSourceQaUiMode({
-    uiMode: runtimeState?.sourceUi === 'disabled' ? undefined : runtimeState?.sourceUi ?? undefined,
+    uiMode: runtimeState?.sourceUi === 'disabled' ? undefined : runtimeState?.sourceUi ?? 'borrowed',
     noUi: runtimeState?.sourceUi === 'disabled' || (runtimeState?.sourceUi == null
       && (runtimeState?.serveUi === false || process.env.HAPPIER_STACK_SERVE_UI === '0')),
     consumerStackName: stackName, producerStackName: borrowedExpoProducerStackName,
@@ -186,6 +187,8 @@ async function main() {
   assertServerComponentDirMatches({ rootDir, serverComponentName, serverDir });
 
   const report = {
+    // Optional transport health must not turn an ordinary HTTPS Home unhealthy.
+    irohRelay: await inspectStackRelay({ env: process.env, runtimeState, repoDir: rootDir, stackBaseDir }),
     paths: {
       rootDir,
       homeDir,

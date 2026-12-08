@@ -2,16 +2,50 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { createCliBoundSessionMetadataReader, resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
+import {
+  createCliBoundSessionMetadataReader,
+  projectCliRawSessionCallerFacts,
+  resolveCliActionCallerSession,
+  resolveCliActionCallerWorkflowTarget,
+} from './resolveCliActionCallerSession';
 
 describe('Account Action caller Session metadata authority', () => {
+  it('uses the bound Session Machine workspace for caller admission', async () => {
+    const sessionId = 'bound-session';
+    const directory = 'relative/repo';
+    const machineId = 'caller-machine';
+    await expect(resolveCliActionCallerSession({
+      context: { defaultSessionId: sessionId }, boundSessionId: sessionId,
+      readBoundSession: async () => ({ machineId, directory, workDepth: 0, backendTarget: null,
+        metadata: { path: directory, machineId, sessionWorkspaceLocationV1: {
+          v: 1, machineId, agentPath: directory, machinePath: '/owner/repo',
+        } } }),
+      resolveTransportForSession: async () => { throw new Error('bound_session_must_not_fetch'); },
+    })).resolves.toMatchObject({ sessionId, machineId, directory: '/owner/repo' });
+  });
+  it('settles an unloaded live snapshot without fetching and reads later metadata on the next admission', async () => {
+    const credentials = { token: 'token', encryption: null };
+    let snapshot: Readonly<Record<string, unknown>> | null = null;
+    const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('live_snapshot_must_not_fetch'));
+    try {
+      const read = createCliBoundSessionMetadataReader({ credentials, token: credentials.token,
+        sessionId: 'c111111111111111111111111', mode: 'plain', ctx: null,
+        getCurrentSessionMetadata: () => snapshot,
+        resolveTransportForSession: (id, signal) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id, signal }),
+      });
+      await expect(read()).resolves.toBeNull();
+      snapshot = { path: '/workspace', machineId: 'machine-1' };
+      await expect(read()).resolves.toEqual(snapshot);
+      expect(get).not.toHaveBeenCalled();
+    } finally { get.mockRestore(); }
+  });
   it.each(['cli-global', 'plugin-global'])('keeps the unbound %s host out of Session selector transport', async sessionId => {
     const credentials = { token: 'token', encryption: null };
     const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('unbound_host_has_no_session'));
     const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unbound_host_has_no_session'));
     try {
       const read = createCliBoundSessionMetadataReader({ credentials, token: credentials.token, sessionId, mode: 'plain', ctx: null,
-        resolveTransportForSession: (id, signal) => resolveSessionTransportContext({ credentials, idOrPrefix: id, signal }),
+        resolveTransportForSession: (id, signal) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id, signal }),
       });
       await expect(read()).resolves.toBeNull();
       expect(get).not.toHaveBeenCalled();
@@ -37,7 +71,7 @@ describe('Account Action caller Session metadata authority', () => {
         context: { surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
           defaultSessionId: sessionId, signal: caller.signal },
         readBoundSession: async () => ({ metadata: null, workDepth: undefined, backendTarget: null, machineId: null, directory: null }),
-        resolveTransportForSession: (id, signal?: AbortSignal) => resolveSessionTransportContext({ credentials, idOrPrefix: id, signal }),
+        resolveTransportForSession: (id, signal?: AbortSignal) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id, signal }),
       }).then(value => ({ value }), error => ({ error }));
       await ready;
       const reason = new Error('caller cancelled');
@@ -77,19 +111,27 @@ describe('Account Action caller Session metadata authority', () => {
     try {
       const read = createCliBoundSessionMetadataReader({ credentials, token: credentials.token, sessionId, mode: 'plain', ctx: null,
         ...(source === 'cached' ? { rawSession } : {}),
-        resolveTransportForSession: (id) => resolveSessionTransportContext({ credentials, idOrPrefix: id }),
+        resolveTransportForSession: (id) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
       });
       await expect(read()).resolves.toMatchObject({ path: '/bound/owner', machineId: 'bound-machine' });
+      if (source === 'fetched') {
+        expect(get).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}`),
+          expect.objectContaining({ headers: expect.objectContaining({
+            'X-Happier-Request-Purpose': 'session-detail:requester-binding',
+          }) }));
+      }
     } finally { get.mockRestore(); }
   });
 
   it.each([0, 1] as const)('opens caller workspace and Agent using layout %s, not the bound host', async (layout) => {
     const sessionId = 'c111111111111111111111111';
     const credentials = { token: 'token', encryption: null };
+    const sessionWorkspaceLocationV1 = { v: 1 as const, machineId: 'caller-machine',
+      agentPath: 'relative/repo', machinePath: '/owner/repo' };
     const rawSession = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'plain', workDepth: 2,
-      ...(layout === 0 ? { metadata: JSON.stringify({ path: '/owner/repo', machineId: 'caller-machine', flavor: 'codex' }) }
+      ...(layout === 0 ? { metadata: JSON.stringify({ path: 'relative/repo', machineId: 'caller-machine', flavor: 'codex', sessionWorkspaceLocationV1 }) }
         : { metadataLayoutVersion: 1, share: null, metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: 'codex' } }),
-          ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/owner/repo', machineId: 'caller-machine' },
+          ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: 'relative/repo', machineId: 'caller-machine', sessionWorkspaceLocationV1 },
             nativeSession: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } } } } }),
     });
     // Only HTTP is replaced; transport identity, content-mode opening and
@@ -105,7 +147,7 @@ describe('Account Action caller Session metadata authority', () => {
         readBoundSession: async () => ({ metadata: { flavor: 'claude' }, workDepth: 0,
           backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
           machineId: 'wrong-machine', directory: '/wrong/repo' }),
-        resolveTransportForSession: (id: string) => resolveSessionTransportContext({ credentials, idOrPrefix: id }),
+        resolveTransportForSession: (id: string) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
       } satisfies Parameters<typeof resolveCliActionCallerSession>[0];
       const result = await resolveCliActionCallerSession(params);
       expect(result).toMatchObject({ sessionId, workDepth: 2, directory: '/owner/repo', machineId: 'caller-machine',
@@ -131,7 +173,7 @@ describe('Account Action caller Session metadata authority', () => {
       await expect(resolveCliActionCallerSession({ credentials, boundSessionId: 'cli-global',
         context: { surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, defaultSessionId: sessionId },
         readBoundSession: async () => ({ metadata: null, workDepth: undefined, backendTarget: null, machineId: null, directory: null }),
-        resolveTransportForSession: (id) => resolveSessionTransportContext({ credentials, idOrPrefix: id }),
+        resolveTransportForSession: (id) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
       })).resolves.toBeNull();
     } finally { get.mockRestore(); }
   });
@@ -147,7 +189,7 @@ describe('Account Action caller Session metadata authority', () => {
         : { session: rawSession } }));
     const params = { credentials, boundSessionId: 'cli-global',
       readBoundSession: async () => ({ metadata: null, workDepth: undefined, backendTarget: null, machineId: null, directory: null }),
-      resolveTransportForSession: (id: string) => resolveSessionTransportContext({ credentials, idOrPrefix: id }),
+      resolveTransportForSession: (id: string) => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
     };
     try {
       await expect(resolveCliActionCallerSession({ ...params,
@@ -158,7 +200,42 @@ describe('Account Action caller Session metadata authority', () => {
       })).resolves.toBeNull();
       await expect(resolveCliActionCallerSession({ ...params,
         context: { surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, defaultSessionId: sessionId },
-      })).resolves.toBeNull();
+      })).rejects.toMatchObject({ code: 'session_detail_invalid_response',
+        issues: [expect.objectContaining({ path: ['session', 'id'] })] });
     } finally { get.mockRestore(); }
+  });
+
+  it('projects workDepth, machineId, and workspace directory from a raw session and owner metadata', () => {
+    const rawSession = {
+      ...createSessionRecordFixture({ id: 'c333333333333333333333333', workDepth: 3 }),
+      machineId: '   ',
+      path: '/wire/fallback',
+    };
+    const projected = projectCliRawSessionCallerFacts(rawSession, {
+      machineId: 'meta-machine',
+      path: '  ',
+      sessionWorkspaceLocationV1: {
+        v: 1,
+        machineId: 'meta-machine',
+        agentPath: '/wire/fallback',
+        machinePath: '/host/resolved',
+      },
+    });
+    expect(projected).toEqual({
+      metadata: {
+        machineId: 'meta-machine',
+        path: '  ',
+        sessionWorkspaceLocationV1: {
+          v: 1,
+          machineId: 'meta-machine',
+          agentPath: '/wire/fallback',
+          machinePath: '/host/resolved',
+        },
+      },
+      workDepth: 3,
+      botPausedAt: undefined,
+      machineId: 'meta-machine',
+      directory: '/host/resolved',
+    });
   });
 });

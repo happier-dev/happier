@@ -1,14 +1,16 @@
+import type { Stats } from 'node:fs';
 import { lstat, opendir, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import type { JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
-import { readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
+import { projectExternalSessionCandidateTitle, readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
   readAntigravityTranscriptHeadRecord,
   snapshotAntigravityTranscriptSource,
+  snapshotAntigravityTranscriptSourceFromStats,
 } from './transcript/jsonl.js';
 import { mapAntigravityTranscriptRecordToSteps } from './transcript/mapper.js';
 
@@ -59,14 +61,21 @@ export type AntigravityConversationTranscriptAuthorization =
   | Readonly<{ status: 'unavailable' }>
   | Readonly<{ status: 'unauthorized' }>;
 
-export async function authorizeAntigravityConversationTranscriptFile(params: Readonly<{
+type AntigravityConversationTranscriptAuthorizationInternal =
+  | Readonly<{ status: 'authorized'; transcriptPath: string; stats: Stats }>
+  | Readonly<{ status: 'unavailable' }>
+  | Readonly<{ status: 'unauthorized' }>;
+
+async function authorizeAntigravityConversationTranscriptFileInternal(params: Readonly<{
   brainDir: string;
   conversationId: string;
-}>): Promise<AntigravityConversationTranscriptAuthorization> {
+  canonicalBrainDir?: string;
+}>): Promise<AntigravityConversationTranscriptAuthorizationInternal> {
   if (!isSafeAntigravityConversationId(params.conversationId)) {
     return { status: 'unauthorized' };
   }
-  const canonicalBrainDir = await realpath(params.brainDir).catch(() => resolve(params.brainDir));
+  const canonicalBrainDir = params.canonicalBrainDir
+    ?? await realpath(params.brainDir).catch(() => resolve(params.brainDir));
   const pathSegments = [
     params.conversationId,
     '.system_generated',
@@ -74,6 +83,7 @@ export async function authorizeAntigravityConversationTranscriptFile(params: Rea
     'transcript_full.jsonl',
   ] as const;
   let currentPath = canonicalBrainDir;
+  let finalEntry: Stats | null = null;
   for (const [index, segment] of pathSegments.entries()) {
     currentPath = join(currentPath, segment);
     const entry = await lstat(currentPath).catch(() => null);
@@ -82,12 +92,24 @@ export async function authorizeAntigravityConversationTranscriptFile(params: Rea
     if (isTranscript ? !entry.isFile() : !entry.isDirectory()) {
       return { status: 'unauthorized' };
     }
+    if (isTranscript) finalEntry = entry;
   }
+  if (!finalEntry) return { status: 'unavailable' };
   const physicalTranscriptPath = await realpath(currentPath).catch(() => null);
   if (!physicalTranscriptPath) return { status: 'unavailable' };
   return isCanonicalAbsolutePathInsideRoot(canonicalBrainDir, physicalTranscriptPath)
-    ? { status: 'authorized', transcriptPath: physicalTranscriptPath }
+    ? { status: 'authorized', transcriptPath: physicalTranscriptPath, stats: finalEntry }
     : { status: 'unauthorized' };
+}
+
+export async function authorizeAntigravityConversationTranscriptFile(params: Readonly<{
+  brainDir: string;
+  conversationId: string;
+}>): Promise<AntigravityConversationTranscriptAuthorization> {
+  const result = await authorizeAntigravityConversationTranscriptFileInternal(params);
+  return result.status === 'authorized'
+    ? { status: 'authorized', transcriptPath: result.transcriptPath }
+    : result;
 }
 
 export type AntigravityConversationCandidate = Readonly<{
@@ -106,7 +128,7 @@ const CONVERSATION_TITLE_MAX_CHARS = 120;
  * to normalize whitespace and bound the length.
  */
 function formatAntigravityConversationTitle(text: string): string | null {
-  const normalized = readSessionInputPromptUserTextV1(text).replace(/\s+/g, ' ').trim();
+  const normalized = projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(text), { source: 'prompt' });
   if (!normalized) return null;
   return normalized.length <= CONVERSATION_TITLE_MAX_CHARS
     ? normalized
@@ -147,15 +169,18 @@ async function resolveAntigravityCandidateSourceGeneration(brainDir: string): Pr
   }
 }
 
+const ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY = 16;
+
 export async function resolveAntigravityConversationCandidate(params: Readonly<{
   brainDir: string;
   conversationId: string;
+  canonicalBrainDir?: string;
   fileSystem?: JsonlScannerFileSystem;
 }>): Promise<AntigravityConversationCandidate | null> {
-  const authorization = await authorizeAntigravityConversationTranscriptFile(params);
+  const authorization = await authorizeAntigravityConversationTranscriptFileInternal(params);
   if (authorization.status !== 'authorized') return null;
   const transcriptPath = authorization.transcriptPath;
-  const snapshot = await snapshotAntigravityTranscriptSource(transcriptPath);
+  const snapshot = snapshotAntigravityTranscriptSourceFromStats(authorization.stats);
   if (!snapshot) return null;
   const title = await readAntigravityConversationTitle({
     transcriptPath,
@@ -168,6 +193,32 @@ export async function resolveAntigravityConversationCandidate(params: Readonly<{
     updatedAtMs: snapshot.mtimeMs,
     ...(title ? { title } : {}),
   };
+}
+
+/**
+ * Browse's cheap activity fact for every conversation: the transcript's mtime,
+ * which is also the published `updatedAtMs`. One readdir plus one stat per
+ * conversation; no transcript is opened here.
+ */
+export async function listAntigravityConversationActivity(params: Readonly<{
+  brainDir: string;
+  signal?: AbortSignal;
+}>): Promise<readonly Readonly<{ remoteSessionId: string; updatedAtMs: number }>[]> {
+  let entries;
+  try {
+    entries = await readdir(params.brainDir, { withFileTypes: true });
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
+  }
+  params.signal?.throwIfAborted();
+  const rows = await Promise.all(entries.map(async (entry) => {
+    if (!entry.isDirectory() || !isSafeAntigravityConversationId(entry.name)) return null;
+    const snapshot = await snapshotAntigravityTranscriptSource(resolveAntigravityTranscriptFullPath(params.brainDir, entry.name));
+    return snapshot ? { remoteSessionId: entry.name, updatedAtMs: snapshot.mtimeMs } : null;
+  }));
+  params.signal?.throwIfAborted();
+  return rows.filter((row): row is NonNullable<typeof row> => row !== null);
 }
 
 export async function pageAntigravityConversationCandidates(params: Readonly<{
@@ -235,23 +286,36 @@ export async function pageAntigravityConversationCandidates(params: Readonly<{
     if (scanned >= limit) break;
   }
 
-  const candidates: (AntigravityConversationCandidate & Readonly<{
-    directoryEntryOffset: number;
-  }>)[] = [];
-  for (const selectedEntry of selected) {
-    params.signal?.throwIfAborted();
-    const candidate = await resolveAntigravityConversationCandidate({
-      brainDir: params.brainDir,
-      conversationId: selectedEntry.conversationId,
-      ...(params.fileSystem ? { fileSystem: params.fileSystem } : {}),
-    });
-    if (candidate) {
-      candidates.push({
-        ...candidate,
-        directoryEntryOffset: selectedEntry.directoryEntryOffset,
-      });
-    }
+  const resolved = new Array<
+    (AntigravityConversationCandidate & Readonly<{ directoryEntryOffset: number }>) | null
+  >(selected.length);
+  if (selected.length > 0) {
+    const canonicalBrainDir = await realpath(params.brainDir).catch(() => resolve(params.brainDir));
+    let nextIndex = 0;
+    const workerCount = Math.min(ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY, selected.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < selected.length) {
+          params.signal?.throwIfAborted();
+          const index = nextIndex;
+          nextIndex += 1;
+          const selectedEntry = selected[index]!;
+          const candidate = await resolveAntigravityConversationCandidate({
+            brainDir: params.brainDir,
+            canonicalBrainDir,
+            conversationId: selectedEntry.conversationId,
+            ...(params.fileSystem ? { fileSystem: params.fileSystem } : {}),
+          });
+          resolved[index] = candidate
+            ? { ...candidate, directoryEntryOffset: selectedEntry.directoryEntryOffset }
+            : null;
+        }
+      }),
+    );
   }
+  const candidates = resolved.filter(
+    (candidate): candidate is NonNullable<typeof candidate> => candidate !== null,
+  );
   const finalSourceGeneration = await resolveAntigravityCandidateSourceGeneration(params.brainDir);
   if (finalSourceGeneration !== sourceGeneration) {
     throw new AntigravityCandidateSourceChangedError(

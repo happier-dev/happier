@@ -1,0 +1,655 @@
+// @happier-test-preparation source-condition
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
+import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
+
+const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
+
+for (const mode of ['live', 'artifact']) {
+  test(`protocol preparation uses the target generator in ${mode} mode`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'hstack-protocol-target-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const packageRoot = join(root, 'packages/protocol');
+    await mkdir(join(packageRoot, 'scripts'), { recursive: true });
+    await mkdir(join(packageRoot, 'src'));
+    const manifest = '{"name":"target-protocol","exports":{"./historical":"./src/index.ts"}}\n';
+    await writeFile(join(packageRoot, 'package.json'), manifest);
+    await writeFile(join(packageRoot, 'tsconfig.json'), '{"compilerOptions":{"target":"ES2022"},"include":["src/**/*.ts"]}');
+    await writeFile(join(packageRoot, 'src/index.ts'), 'export const target = true;');
+    await writeFile(join(packageRoot, 'export-aliases.json'), '{}');
+    await writeFile(join(packageRoot, 'scripts/generate-exports.mjs'), `
+      import { writeFile } from 'node:fs/promises';
+      import { delimiter, dirname, join } from 'node:path';
+      export async function prepareProtocolExports({ packageRoot, publicationMode }) {
+        await writeFile(join(packageRoot, 'target-generator.json'), JSON.stringify({ packageRoot, publicationMode }));
+      }
+    `);
+    const result = spawnSync(process.execPath, [entry, '--prepare-protocol-exports', root,
+      ...(mode === 'artifact' ? ['--artifact'] : [])], { encoding: 'utf8',
+      env: { ...process.env, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', npm_lifecycle_event: '' } });
+    assert.equal(result.status, 0, result.stderr);
+    // The primary generator rewrites this valid manifest in live mode.
+    assert.equal(await readFile(join(packageRoot, 'package.json'), 'utf8'), manifest);
+    assert.deepEqual(JSON.parse(await readFile(join(packageRoot, 'target-generator.json'), 'utf8')),
+      { packageRoot, publicationMode: mode });
+  });
+}
+
+test('protocol preparation leaves a checkout without a generator unchanged', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-protocol-no-generator-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(root, 'packages/protocol');
+  await mkdir(packageRoot, { recursive: true });
+  const manifest = '{"exports":{"./historical":"./historical.js"}}\n';
+  await writeFile(join(packageRoot, 'package.json'), manifest);
+  const result = spawnSync(process.execPath, [entry, '--prepare-protocol-exports', root], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(join(packageRoot, 'package.json'), 'utf8'), manifest);
+});
+
+// Only the external installer is replaced: dependency admission, readiness,
+// publication and the target generator all run through their real owners.
+test('different basis lockfiles share only their own install across sibling commands', {
+  skip: process.platform === 'win32' ? 'POSIX installer executable fixture' : false,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-protocol-cold-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
+  await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  for (const name of ['stack', 'ui', 'server']) {
+    await mkdir(join(root, 'apps', name), { recursive: true });
+    await writeFile(join(root, 'apps', name, 'package.json'), '{}');
+  }
+  const protocol = join(root, 'packages/protocol');
+  await mkdir(join(protocol, 'scripts'), { recursive: true });
+  await writeFile(join(protocol, 'package.json'), '{"name":"@happier-dev/protocol","type":"module"}');
+  await writeFile(join(protocol, 'scripts/generate-exports.mjs'), `
+    import { once } from 'node:events';
+    import { stat, writeFile } from 'node:fs/promises';
+    import { ready } from 'generator-tool';
+    export async function prepareProtocolExports({ packageRoot, signal, env }) {
+      const { ino } = await stat(new URL('../../node_modules/generator-tool/index.js', 'file://' + packageRoot + '/'));
+      await writeFile(packageRoot + '/prepared', JSON.stringify({ ready, ino }));
+      if (env.FIXTURE_WAIT_FOR_ABORT === '1') await once(signal, 'abort');
+    }
+  `);
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  const installLog = join(root, 'install.log');
+  const storage = join(root, 'stack-state');
+  await writeFile(join(bin, 'pnpm'), `#!${process.execPath}
+    const fs = require('node:fs');
+    if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+    if (!process.argv.includes('install')) process.exit(8);
+    const dep = process.cwd() + '/node_modules/generator-tool';
+    if (fs.existsSync(dep)) process.exit(27); // A warm reader must not reinstall.
+    fs.mkdirSync(dep, { recursive: true });
+    fs.writeFileSync(dep + '/package.json', JSON.stringify({type:'module',exports:'./index.js'}));
+    const lockfile = fs.readFileSync('pnpm-lock.yaml', 'utf8');
+    fs.appendFileSync(${JSON.stringify(installLog)}, JSON.stringify(lockfile) + String.fromCharCode(10));
+    fs.writeFileSync(dep + '/index.js', 'export const ready = ' + JSON.stringify(lockfile) + ';');
+  `);
+  await chmod(join(bin, 'pnpm'), 0o755);
+  const env = { ...process.env, PATH: bin + delimiter + process.env.PATH,
+    HAPPIER_STACK_STORAGE_DIR: storage, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+      CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '',
+      HAPPIER_STACK_DISABLE_REFRESH_DEPS: '', npm_execpath: '', npm_lifecycle_event: '' };
+  const prepare = repository => spawnSync(process.execPath, [entry, '--prepare-protocol-exports', repository], {
+    encoding: 'utf8', env,
+  });
+  const lender = await mkdtemp(join(tmpdir(), 'hstack-protocol-lender-'));
+  t.after(() => rm(lender, { recursive: true, force: true }));
+  await cp(root, lender, { recursive: true });
+  const tool = join(lender, 'node_modules/generator-tool');
+  await mkdir(tool, { recursive: true });
+  await writeFile(join(tool, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }));
+  await writeFile(join(tool, 'index.js'), 'export const ready = true;');
+  await mkdir(join(lender, 'node_modules/@tools/probe'), { recursive: true });
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: lender });
+  await publishDependencyRefreshMarker({ installDir: lender, identity: installIdentity });
+  const options = { repository: root, executorRepository: lender };
+  await prepareCommandProtocolExports(options);
+  assert.deepEqual(JSON.parse(await readFile(join(protocol, 'prepared'), 'utf8')), {
+    ready: true, ino: (await stat(join(tool, 'index.js'))).ino,
+  });
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
+  await assert.rejects(access(join(protocol, 'node_modules')), { code: 'ENOENT' });
+
+  await rm(join(protocol, 'prepared'));
+  const cancellation = new AbortController();
+  const preparation = assert.rejects(
+    prepareCommandProtocolExports({ ...options, env: { ...process.env, FIXTURE_WAIT_FOR_ABORT: '1' }, signal: cancellation.signal }), { name: 'AbortError' },
+  );
+  try {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const prepared = await access(join(protocol, 'prepared')).then(() => true, () => false);
+      if (prepared) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await access(join(protocol, 'prepared'));
+    assert.equal((await stat(join(root, 'node_modules/generator-tool/index.js'))).ino,
+      (await stat(join(tool, 'index.js'))).ino);
+    const successor = prepareCommandProtocolExports(options).then(
+      () => ({ completed: true }), error => ({ error }),
+    );
+    cancellation.abort();
+    await preparation;
+    assert.deepEqual(await successor, { completed: true });
+  } finally {
+    cancellation.abort();
+    await preparation;
+  }
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
+  await assert.rejects(access(join(protocol, 'node_modules')), { code: 'ENOENT' });
+  assert.match(await readFile(join(tool, 'index.js'), 'utf8'), /ready/u);
+
+  const sameBasis = await mkdtemp(join(tmpdir(), 'hstack-protocol-same-basis-'));
+  t.after(() => rm(sameBasis, { recursive: true, force: true }));
+  await cp(root, sameBasis, { recursive: true });
+  const basisLock = 'lockfileVersion: 9\nsettings: { excludeLinksFromLockfile: true }\n';
+  for (const checkout of [root, sameBasis]) await writeFile(join(checkout, 'pnpm-lock.yaml'), basisLock);
+  await symlink(join(lender, 'node_modules'), join(sameBasis, 'node_modules'), 'dir');
+  const fresh = prepare(root);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const prepared = JSON.parse(await readFile(join(protocol, 'prepared'), 'utf8'));
+  assert.equal(prepared.ready, basisLock);
+  const cached = prepare(sameBasis);
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.deepEqual(JSON.parse(await readFile(join(sameBasis, 'packages/protocol/prepared'), 'utf8')), prepared);
+  assert.equal(await readFile(installLog, 'utf8'), JSON.stringify(basisLock) + '\n');
+  assert.equal(await readlink(join(sameBasis, 'node_modules')), join(lender, 'node_modules'));
+  assert.equal(await readFile(join(tool, 'index.js'), 'utf8'), 'export const ready = true;');
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
+});
+
+// A private sibling worktree borrows its owner's node_modules. Publication
+// imports the lender's tools as installed; the worker replica installs its
+// own tree, so routing such a worktree needs no controller-side install.
+test('borrowed sibling publishes exports with its lender tools without installing', {
+  skip: process.platform === 'win32' ? 'POSIX installer executable fixture' : false,
+}, async t => {
+  const base = await mkdtemp(join(tmpdir(), 'hstack-protocol-borrowed-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const lender = join(base, 'owner');
+  const tool = join(lender, 'node_modules', 'generator-tool');
+  await mkdir(tool, { recursive: true });
+  await writeFile(join(tool, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }));
+  await writeFile(join(tool, 'index.js'), 'export const ready = "lender";');
+  const root = join(base, 'worktree');
+  await mkdir(root);
+  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
+  await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  await symlink(join('..', 'owner', 'node_modules'), join(root, 'node_modules'));
+  const protocol = join(root, 'packages/protocol');
+  await mkdir(join(protocol, 'scripts'), { recursive: true });
+  await writeFile(join(protocol, 'package.json'), '{"name":"@happier-dev/protocol","type":"module"}');
+  await writeFile(join(protocol, 'scripts/generate-exports.mjs'), `
+    import { writeFile } from 'node:fs/promises';
+    import { ready } from 'generator-tool';
+    export async function prepareProtocolExports({ packageRoot }) {
+      await writeFile(packageRoot + '/prepared', String(ready));
+    }
+  `);
+  const bin = join(base, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'pnpm'), '#!/bin/sh\nexit 9\n'); // The borrowed tree is never installed into.
+  await chmod(join(bin, 'pnpm'), 0o755);
+  for (const name of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'packages/protocol/package.json']) {
+    await mkdir(join(lender, name, '..'), { recursive: true });
+    await writeFile(join(lender, name), await readFile(join(root, name)));
+  }
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: lender });
+  await publishDependencyRefreshMarker({ installDir: lender, identity: installIdentity });
+  const result = spawnSync(process.execPath, [entry, '--prepare-protocol-exports', root], {
+    encoding: 'utf8', env: { ...process.env, PATH: bin + delimiter + process.env.PATH,
+      CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '',
+      HAPPIER_STACK_DISABLE_REFRESH_DEPS: '', npm_execpath: '', npm_lifecycle_event: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(join(protocol, 'prepared'), 'utf8'), 'lender');
+});
+
+test('cold worker dependency installation preserves the disk owner floor refusal and leaves admitted loans usable', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-dependency-floor-' });
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const workerRepoDir = join(root, 'worker'), repoDir = join(root, 'replica');
+  const bin = join(root, 'bin'), scratchRoot = join(root, 'scratch');
+  await Promise.all([workerRepoDir, repoDir, bin, scratchRoot].map(path => mkdir(path)));
+  for (const repo of [workerRepoDir, repoDir]) {
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# matching installation\n');
+  }
+  await mkdir(join(workerRepoDir, 'node_modules'));
+  await writeFile(join(workerRepoDir, 'node_modules/installed-tool'), 'admitted dependency');
+  await writeFile(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999936 64 100%% /\\n"\n', { mode: 0o700 });
+  const installerStarted = join(root, 'installer-started');
+  await writeFile(join(bin, 'pnpm'), `#!/bin/sh\nif [ "$1" = --version ]; then printf '12.14.0\\n'; exit 0; fi\nprintf invoked > '${installerStarted}'\nexit 91\n`, { mode: 0o700 });
+  withPatchedProcessEnv(t, { PATH: bin + delimiter + process.env.PATH, TMPDIR: scratchRoot });
+  // The modeled worker exposes no historical system scratch. All other
+  // filesystem observations, custody and reclamation logic remain real.
+  const readDirectory = fs.readdirSync;
+  const systemScratch = t.mock.method(fs, 'readdirSync', (path, ...args) =>
+    path === '/var/tmp' ? [] : readDirectory(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { systemScratch.mock.restore(); syncBuiltinESMExports(); });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+    HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp,
+    HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '131072' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepoDir, env });
+  await publishDependencyRefreshMarker({ installDir: workerRepoDir, identity: installIdentity });
+  const call = run => withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, run);
+  await call(async ({ borrowed }) => {
+    assert.equal(borrowed, true);
+    assert.equal(await readFile(join(repoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
+  });
+  await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# cold dependency identity\n');
+  await assert.rejects(call(() => assert.fail('refused installation must never launch validation')), error => {
+    assert.equal(error.code, 'WORKER_DISK_FLOOR_NOT_MET');
+    assert.equal(error.minimumFreeBytes, 131072);
+    assert.equal(error.filesystems[0].availableBytes, 65536);
+    return true;
+  });
+  await assert.rejects(access(installerStarted), { code: 'ENOENT' });
+  await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(workerRepoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
+});
+
+test('finite worker validation keeps private links and caches and recovers interrupted views', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'hstack-finite-reader-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const lender = join(root, 'worker');
+  const packet = join(root, 'packet');
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const packageDir = 'packages/example';
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
+  for (const repo of [lender, packet]) {
+    await mkdir(join(repo, packageDir), { recursive: true });
+    await writeFile(join(repo, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# same worker installation\n');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(repo, packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/example' }));
+    await writeFile(join(repo, packageDir, 'owner'), repo);
+  }
+  const lenderTool = join(lender, 'node_modules', '@tools', 'configured', 'index.cjs');
+  await mkdir(dirname(lenderTool), { recursive: true });
+  await writeFile(lenderTool, 'module.exports = 42;');
+  const selected = await inspectDependencyRefresh({ installDir: lender, env });
+  await publishDependencyRefreshMarker({ installDir: lender, identity: selected.installIdentity });
+
+  const packetModules = join(packet, 'node_modules');
+  const packageModules = join(packet, packageDir, 'node_modules');
+  const verifyBorrow = async ({ borrowed, env: packetEnv }) => {
+    assert.equal(borrowed, true);
+    assert.equal(packetEnv.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR, lender);
+    assert.equal((await stat(join(packetModules, '@tools/configured/index.cjs'))).ino, (await stat(lenderTool)).ino);
+    assert.equal(await readFile(join(packetModules, '@happier-dev/example/owner'), 'utf8'), packet);
+    await mkdir(join(packageModules, '.cache'));
+    assert.deepEqual(await readdir(join(packet, packageDir)).then(names => names.sort()), ['node_modules', 'owner', 'package.json']);
+  };
+  const checkRetired = async () => {
+    await assert.rejects(stat(packetModules), { code: 'ENOENT' });
+    await assert.rejects(stat(packageModules), { code: 'ENOENT' });
+    assert.equal(await readFile(lenderTool, 'utf8'), 'module.exports = 42;');
+  };
+  const call = (run, signal) => withRemoteValidationDependencies({
+    repoDir: packet, workerRepoDir: lender, env, signal, log: () => {},
+  }, run);
+  await call(verifyBorrow);
+  await checkRetired();
+
+  const ready = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = call(async options => {
+    await verifyBorrow(options);
+    ready.resolve();
+    await release.promise;
+  });
+  await ready.promise;
+  let secondStarted = false;
+  const second = call(async options => {
+    secondStarted = true;
+    if (options.borrowed) await verifyBorrow(options);
+    return options.borrowed;
+  });
+  // A second request must queue behind custody and cannot dispatch a
+  // bootstrap through the first request's mounted tools.
+  await new Promise(resolve => setTimeout(resolve, 25));
+  const ranConcurrently = secondStarted;
+  release.resolve();
+  const [, borrowedAgain] = await Promise.all([first, second]);
+  assert.equal(borrowedAgain, true);
+  assert.equal(ranConcurrently, false);
+  await checkRetired();
+
+  const controller = new AbortController();
+  const failure = new Error('cancelled by existing run owner');
+  await assert.rejects(call(async options => {
+    await verifyBorrow(options);
+    controller.abort(failure);
+    controller.signal.throwIfAborted();
+  }, controller.signal), error => error === failure);
+  await checkRetired();
+
+  const lenderCache = join(lender, 'node_modules', '.vite');
+  await mkdir(lenderCache);
+  await writeFile(join(lenderCache, 'before'), 'worker cache bytes');
+  const snapshot = async directory => Object.fromEntries(await Promise.all((await readdir(directory, { recursive: true, withFileTypes: true }))
+    .map(async entry => {
+      const path = join(entry.parentPath, entry.name);
+      const content = entry.isFile() ? await readFile(path, 'base64') : entry.isSymbolicLink() ? await readlink(path) : null;
+      return [path.slice(directory.length), content];
+    })));
+  await writeFile(join(packet, 'reader.test.mjs'), "import { test, expect } from 'vitest'; test('reader', () => expect(42).toBe(42));");
+  const vitest = fileURLToPath(new URL('../../../../../node_modules/vitest/vitest.mjs', import.meta.url));
+  await symlink(dirname(vitest), join(lender, 'node_modules', 'vitest'), 'dir');
+  const before = await snapshot(lender);
+  await call(async ({ borrowed, env }) => {
+    assert.equal(borrowed, true);
+    const result = spawnSync(process.execPath, [vitest, 'run', 'reader.test.mjs', '--maxWorkers=1'], {
+      cwd: packet, env, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const writes = await snapshot(join(packetModules, '.vite'));
+    assert.ok(Object.keys(writes).some(path => path.endsWith('/results.json')));
+  });
+  assert.deepEqual(await snapshot(lender), before, 'real Vitest must leave the lender byte-unchanged');
+  await checkRetired();
+
+  const installLog = join(root, 'worker-installs');
+  const pnpm = join(root, 'pnpm');
+  await writeFile(pnpm, `#!${process.execPath}
+    const fs = require('node:fs');
+    if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+    if (!process.argv.includes('install')) process.exit(8);
+    const lockfile = fs.readFileSync('pnpm-lock.yaml', 'utf8');
+    fs.appendFileSync(${JSON.stringify(installLog)}, lockfile);
+    const tool = 'node_modules/@tools/configured';
+    fs.mkdirSync(tool, { recursive: true });
+    fs.writeFileSync(tool + '/index.cjs', lockfile);
+  `, { mode: 0o755 });
+  env.PATH = root + delimiter + env.PATH;
+  env.HAPPIER_STACK_STORAGE_DIR = join(root, 'stack-state');
+  const basisLock = '# different dependencies\n';
+  await writeFile(join(packet, 'pnpm-lock.yaml'), basisLock);
+  const secondPacket = join(root, 'second-packet');
+  await cp(packet, secondPacket, { recursive: true });
+  for (const repoDir of [packet, secondPacket]) {
+    await withRemoteValidationDependencies({ repoDir, workerRepoDir: lender, env }, async ({ borrowed }) => {
+      assert.equal(borrowed, true);
+      assert.equal(await readFile(join(repoDir, 'node_modules/@tools/configured/index.cjs'), 'utf8'), basisLock);
+      assert.equal(await readFile(join(repoDir, 'node_modules/@happier-dev/example/owner'), 'utf8'), packet);
+    });
+    await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(installLog, 'utf8'), basisLock, 'second basis does not run pnpm');
+  await checkRetired();
+  await writeFile(join(packet, 'pnpm-lock.yaml'), '# same worker installation\n');
+
+  const interruptedTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(interruptedTemp, { recursive: true, force: true }));
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { withRemoteValidationDependencies } from ${JSON.stringify(new URL('./remote_validation_dependency_view.mjs', import.meta.url).href)};
+    const [repoDir, workerRepoDir] = process.argv.slice(1);
+    await withRemoteValidationDependencies({ repoDir, workerRepoDir }, ({ borrowed }) => {
+      if (!borrowed) process.exit(3);
+      process.kill(process.pid, 'SIGKILL');
+    });
+  `, packet, lender], { env: { ...env, TMPDIR: interruptedTemp, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: interruptedTemp }, encoding: 'utf8' });
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr || interrupted.stdout);
+  assert.ok((await stat(packetModules)).isDirectory());
+  const refreshed = await withDependencyRefresh({
+    installDir: packet, env: { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '0' },
+  }, async () => {
+    await checkRetired();
+    await mkdir(packetModules);
+    await writeFile(join(packetModules, 'private-install'), 'fresh ordinary preparation');
+  });
+  assert.equal(refreshed.refreshed, true);
+  assert.equal(await readFile(join(packetModules, 'private-install'), 'utf8'), 'fresh ordinary preparation');
+  assert.deepEqual(await snapshot(lender), before);
+  await assert.rejects(stat(interruptedTemp), { code: 'ENOENT' });
+});
+
+for (const basis of ['matching', 'changed', 'linked']) {
+  test(`a command replica with ${basis} legacy dependencies uses shared installs and restores its original paths`, {
+    skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+  }, async t => {
+    const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+    const { renderCommandReplicaOwner } = await import('./remote_commands.mjs');
+    const { root } = await createTempFixture(t, { prefix: 'hstack-dependency-legacy-' });
+    const commandTemp = await mkdtemp('/var/tmp/hstack-');
+    t.after(() => rm(commandTemp, { recursive: true, force: true }));
+    const workerRepoDir = join(root, 'worker'), repoDir = join(root, 'replica');
+    const packageDir = 'packages/example';
+    for (const repo of [workerRepoDir, repoDir]) {
+      await mkdir(join(repo, packageDir), { recursive: true });
+      await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+      await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+      await writeFile(join(repo, 'pnpm-lock.yaml'), '# matching installation\n');
+      await writeFile(join(repo, packageDir, 'package.json'), '{"name":"@happier-dev/example"}');
+      await writeFile(join(repo, packageDir, 'owner'), repo);
+    }
+    await mkdir(join(repoDir, '.happier'));
+    await writeFile(join(repoDir, '.happier/command-replica.json'), renderCommandReplicaOwner({ repoDir, executorRepoDir: workerRepoDir }));
+    const workerTool = join(workerRepoDir, 'node_modules/external-tool/index.cjs');
+    await mkdir(dirname(workerTool), { recursive: true });
+    await writeFile(workerTool, 'shared installation');
+    const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+      HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+      HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
+    const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepoDir, env });
+    await publishDependencyRefreshMarker({ installDir: workerRepoDir, identity: installIdentity });
+    const originals = ['', packageDir].map(dir => join(repoDir, dir, 'node_modules/legacy-tool'));
+    for (const original of originals) {
+      await mkdir(dirname(original), { recursive: true });
+      await writeFile(original, 'original private installation');
+    }
+    if (basis === 'linked') {
+      await writeFile(join(workerRepoDir, 'node_modules/legacy-tool'), 'original private installation');
+      await rm(join(repoDir, 'node_modules'), { recursive: true });
+      await symlink(join(workerRepoDir, 'node_modules'), join(repoDir, 'node_modules'), 'dir');
+    }
+    const originalInodes = await Promise.all(originals.map(path => stat(path).then(info => info.ino)));
+    let retainedOriginals = originals;
+    if (basis === 'changed') {
+      const { moveInPlaceInstallationIntoGeneration, retainDependencyGeneration } = await import('../proc/dependency_generations.mjs');
+      const generation = await moveInPlaceInstallationIntoGeneration(repoDir);
+      retainDependencyGeneration(`${resolveDependencyRefreshLockPath(repoDir, env)}.readers`, generation.name, [process.pid]);
+      retainedOriginals = ['', packageDir].map(dir => join(generation.genRoot, dir, 'node_modules/legacy-tool'));
+    }
+    const installs = join(root, 'installs');
+    await writeFile(join(root, 'pnpm'), `#!${process.execPath}
+      const fs = require('node:fs');
+      if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+      if (!process.argv.includes('install')) process.exit(8);
+      fs.appendFileSync(${JSON.stringify(installs)}, process.cwd() + String.fromCharCode(10));
+      if (process.cwd() === ${JSON.stringify(repoDir)}) process.exit(97);
+      fs.mkdirSync('node_modules/external-tool', { recursive: true });
+      fs.writeFileSync('node_modules/external-tool/index.cjs', 'shared installation');
+    `, { mode: 0o755 });
+    env.PATH = root + delimiter + env.PATH;
+    if (basis === 'changed') await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# changed installation\n');
+    const failure = new Error('payload failed');
+    for (const fail of [false, true]) {
+      const operation = withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, async ({ borrowed, env: validationEnv }) => {
+        assert.equal(borrowed, true, 'legacy paths must not dispatch the private installer');
+        assert.equal(await readFile(join(repoDir, 'node_modules/external-tool/index.cjs'), 'utf8'), 'shared installation');
+        assert.equal(await readFile(join(repoDir, 'node_modules/@happier-dev/example/owner'), 'utf8'), repoDir);
+        for (const original of basis === 'linked' ? originals.slice(1) : originals) {
+          await assert.rejects(access(original), { code: 'ENOENT' });
+        }
+        if (basis === 'changed') {
+          assert.deepEqual(await Promise.all(retainedOriginals.map(path => stat(path).then(info => info.ino))), originalInodes);
+          for (const original of retainedOriginals) assert.equal(await readFile(original, 'utf8'), 'original private installation');
+        }
+        const admission = spawnSync(process.execPath, ['--input-type=module', '-e', `
+          import { withDependencyConsumption } from ${JSON.stringify(new URL('../proc/dependency_refresh.mjs', import.meta.url).href)};
+          await withDependencyConsumption({ installDir: process.argv[1], wait: false }, () => {});
+        `, repoDir], { env: validationEnv, encoding: 'utf8' });
+        assert.equal(admission.status, 0, admission.stderr || admission.stdout);
+        if (fail) throw failure;
+      });
+      if (fail) await assert.rejects(operation, error => error === failure);
+      else await operation;
+      assert.deepEqual(await Promise.all(originals.map(path => stat(path).then(info => info.ino))), originalInodes);
+      for (const original of originals) assert.equal(await readFile(original, 'utf8'), 'original private installation');
+    }
+    const installationDirs = await readFile(installs, 'utf8').catch(error => error.code === 'ENOENT' ? '' : Promise.reject(error));
+    if (basis !== 'changed') assert.equal(installationDirs, '');
+    else {
+      assert.equal(installationDirs.trim().split('\n').length, 1, 'changed identity installs only once');
+      assert.notEqual(installationDirs.trim(), repoDir);
+    }
+    if (basis === 'matching') {
+      const interruptedTemp = await mkdtemp('/var/tmp/hstack-');
+      t.after(() => rm(interruptedTemp, { recursive: true, force: true }));
+      const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { withRemoteValidationDependencies } from ${JSON.stringify(new URL('./remote_validation_dependency_view.mjs', import.meta.url).href)};
+        const [repoDir, workerRepoDir] = process.argv.slice(1);
+        await withRemoteValidationDependencies({ repoDir, workerRepoDir }, ({ borrowed }) => {
+          if (!borrowed) process.exit(3);
+          process.kill(process.pid, 'SIGKILL');
+        });
+      `, repoDir, workerRepoDir], {
+        env: { ...env, TMPDIR: interruptedTemp, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: interruptedTemp }, encoding: 'utf8',
+      });
+      assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr || interrupted.stdout);
+      const holders = (await readdir(join(repoDir, '.happier'))).filter(name => name.startsWith('dependency-view-'));
+      assert.equal(holders.length, 1);
+      const preserved = originals.map((_, index) => join(repoDir, '.happier', holders[0], `.held-${index}`, 'legacy-tool'));
+      assert.deepEqual(await Promise.all(preserved.map(path => stat(path).then(info => info.ino))), originalInodes);
+      for (const original of preserved) assert.equal(await readFile(original, 'utf8'), 'original private installation');
+      await withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, async ({ borrowed }) => {
+        assert.equal(borrowed, true);
+        assert.equal(await readFile(join(repoDir, 'node_modules/external-tool/index.cjs'), 'utf8'), 'shared installation');
+      });
+      await assert.rejects(access(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+      assert.deepEqual(await Promise.all(preserved.map(path => stat(path).then(info => info.ino))), originalInodes);
+      for (const original of preserved) assert.equal(await readFile(original, 'utf8'), 'original private installation');
+    }
+  });
+}
+
+test('a replica on another filesystem shares worker dependencies without a private install', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-dependency-filesystems-' });
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const repoDir = await mkdtemp('/dev/shm/hstack-dependency-replica-');
+  t.after(() => rm(repoDir, { recursive: true, force: true }));
+  assert.notEqual((await stat(repoDir)).dev, (await stat(commandTemp)).dev,
+    'fixture must exercise two real filesystems');
+  const workerRepoDir = join(root, 'worker');
+  const packageDir = 'packages/example';
+  for (const repo of [workerRepoDir, repoDir]) {
+    await mkdir(join(repo, packageDir), { recursive: true });
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# compatible dependency inputs\n');
+    await writeFile(join(repo, packageDir, 'package.json'), '{"name":"@happier-dev/example"}');
+    await writeFile(join(repo, packageDir, 'owner'), repo);
+  }
+  const tool = join(workerRepoDir, 'node_modules/external-tool/index.cjs');
+  await mkdir(dirname(tool), { recursive: true });
+  await writeFile(tool, 'module.exports = 42;');
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepoDir, env });
+  await publishDependencyRefreshMarker({ installDir: workerRepoDir, identity: installIdentity });
+  await withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, async ({ borrowed }) => {
+    assert.equal(borrowed, true, 'a matching install must not dispatch the private installer');
+    const mountedTool = await stat(join(repoDir, 'node_modules/external-tool/index.cjs'));
+    const installedTool = await stat(tool);
+    assert.deepEqual([mountedTool.dev, mountedTool.ino], [installedTool.dev, installedTool.ino]);
+    assert.equal(await readFile(join(repoDir, 'node_modules/@happier-dev/example/owner'), 'utf8'), repoDir);
+  });
+  await assert.rejects(access(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+  await assert.rejects(access(join(repoDir, packageDir, 'node_modules')), { code: 'ENOENT' });
+  assert.equal(await readFile(tool, 'utf8'), 'module.exports = 42;');
+});
+
+test('borrowed server validation refreshes Prisma from the basis schema before launching', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'hstack-finite-server-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const workerRepoDir = join(root, 'worker');
+  const repoDir = join(root, 'basis');
+  const componentRelativeDir = 'apps/server';
+  for (const [repo, schema] of [[workerRepoDir, 'worker-model'], [repoDir, 'basis-model']]) {
+    const server = join(repo, componentRelativeDir);
+    await mkdir(join(server, 'scripts'), { recursive: true });
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# compatible dependency inputs\n');
+    await writeFile(join(server, 'package.json'), '{"name":"@happier-dev/server","scripts":{"generate:providers":"node generate.cjs"}}');
+    await writeFile(join(server, 'schema'), schema);
+    await cp(new URL('../../../../server/scripts/prismaInstallLayout.mjs', import.meta.url),
+      join(server, 'scripts/prismaInstallLayout.mjs'));
+  }
+  const installed = join(workerRepoDir, 'node_modules', '@prisma', 'client');
+  await mkdir(installed, { recursive: true });
+  await writeFile(join(installed, 'package.json'), '{"name":"@prisma/client"}');
+  const workerGenerated = join(workerRepoDir, 'node_modules', '.prisma', 'client', 'index.js');
+  await mkdir(dirname(workerGenerated), { recursive: true });
+  await writeFile(workerGenerated, 'worker-model');
+  const pnpm = join(root, 'pnpm');
+  // Only the package-manager child is replaced. Layout, custody and view cleanup are real.
+  await writeFile(pnpm, `#!${process.execPath}
+    const fs = require('node:fs');
+    const path = require('node:path');
+    if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+    if (!process.argv.includes('generate:providers')) process.exit(24);
+    const server = path.resolve('apps/server');
+    const output = path.join(server, 'generated/default-client/index.js');
+    const bytes = fs.readFileSync(path.join(server, 'schema'), 'utf8');
+    if (process.argv.includes('--check')) process.exit(fs.existsSync(output) && fs.readFileSync(output, 'utf8') === bytes ? 0 : 1);
+    if (!fs.existsSync(process.env.FIXTURE_DEPENDENCY_LOCK)) process.exit(25);
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, bytes);
+  `, { mode: 0o755 });
+  const env = { ...process.env, PATH: root + delimiter + process.env.PATH, npm_execpath: '', npm_node_execpath: '',
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
+  env.FIXTURE_DEPENDENCY_LOCK = resolveDependencyRefreshLockPath(repoDir, env);
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepoDir, env });
+  await publishDependencyRefreshMarker({ installDir: workerRepoDir, identity: installIdentity });
+
+  for (const schema of ['basis-model', 'edited-model']) {
+    await writeFile(join(repoDir, componentRelativeDir, 'schema'), schema);
+    await withRemoteValidationDependencies({ repoDir, workerRepoDir, componentRelativeDir, env }, async ({ borrowed }) => {
+      assert.equal(borrowed, true);
+      assert.equal(await readFile(join(repoDir, componentRelativeDir, 'generated/default-client/index.js'), 'utf8'), schema);
+    });
+    await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+    assert.equal(await readFile(workerGenerated, 'utf8'), 'worker-model');
+  }
+});

@@ -17,7 +17,7 @@ import type { WorkStatusTone } from './resolveWorkStatusTone';
  * Happier core's binding of the shared Work status treatment (`@happier-dev/plugin-ui/presentation`,
  * the one owner plugin authors use too): the app's Work colours and the treatment (INT §5.3, R-11)
  * as Unistyles entries. Kept free of components so every status consumer can import it cheaply; the
- * Work theme and text host for the shared components are bound in `components/work/map/WorkMapView`.
+ * Work theme and text host for the shared components are bound in `components/work/workTheme`.
  *
  * The treatment's rule — healthy work is neutral; work that needs the person or is in trouble gets a
  * soft full ring, a faint tint and its state word in the tone, never a coloured left edge — lives in
@@ -84,12 +84,26 @@ type ToneColors = Readonly<{
 }>;
 
 /** A state glyph's colour in this tone (an icon has no text style): quiet secondary ink while healthy. */
+/**
+ * Work in motion is the turning arc wherever a status mark draws it (lab ideas-1118-shell scene 7): at a status slot's
+ * size the loading styles' 3 × 3 dot grids read as a drag grip. Settings › Appearance keeps choosing loading spinners.
+ */
+export const WORK_STATUS_WORKING_SPINNER_VARIANT = 'classicRing' as const;
+
 export function workStatusGlyphColor(colors: ToneColors, tone: WorkStatusTone): string {
     return resolveHappierWorkStatusGlyphColor(tone, {
         secondaryText: colors.text.secondary,
         attention: resolveAttentionStateColors(colors.state),
         danger: colors.state.danger,
     });
+}
+
+/**
+ * The unread ink: full-strength primary ink, never an accent. A Session row's news dot and the transcript's "New"
+ * divider both draw with it, so unread looks the same everywhere (UI refinements D1, 2026-11-20).
+ */
+export function workStatusUnreadInk(colors: Readonly<{ text: Readonly<{ primary: string }> }>): string {
+    return colors.text.primary;
 }
 
 /** Explicit quiet ink also works for standalone/custom subtitle text in either theme. */

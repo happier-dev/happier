@@ -2,7 +2,8 @@ import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { View } from 'react-native';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { PageHeaderMenu, type PageHeaderMenuIntent } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -15,11 +16,14 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { QualifiedConnectedAccountUiGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 import { t } from '@/text';
-import { type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
-import { parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
+import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import {
     presentQualifiedConnectedAccountTarget,
     type QualifiedConnectedAccountTargetPresentation,
@@ -31,13 +35,25 @@ import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { AgentDefaultMenuButton } from '../defaults/AgentDefaultMenuButton';
 import type { AgentDefaultChoice } from '../defaults/agentDefaultChoices';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
+import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
+import { AccountDetailUsedBySectionView, type AccountDetailUsedBySlots } from './AccountDetailSections';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { useCopyProviderAccountId } from './useCopyProviderAccountId';
+import {
+    describeConnectedAccountIncludedApiKey,
+    presentConnectedAccountAccessMode,
+    type ConnectedAccountAccessMode,
+    type ConnectedAccountIncludedApiKey,
+} from '../model/presentConnectedAccountAccessMode';
 
 export type QualifiedAccountDetailViewProps = Readonly<{
     /** Qualified identity of the account this screen describes. */
     account: QualifiedConnectedAccountRef;
     /** Resolved service display name (already translated by the caller). */
     serviceLabel: string;
+    /** The brand alone ("Vercel" where the service is "Vercel account"), for copy that says "account" itself. */
+    serviceBrand?: string;
     /** Released built-in service id, used only to show the service's brand mark. */
     legacyServiceId?: string | null;
     /** Canonical qualified-target presentation from the current service owner. */
@@ -51,6 +67,7 @@ export type QualifiedAccountDetailViewProps = Readonly<{
      * rather than guessing a state the caller did not report.
      */
     status?: unknown;
+    statusReason?: QualifiedConnectedAccountProfileV4['statusReason'];
     /**
      * Pools of this account's service. Membership is derived here from the
      * qualified account id so one rule owns it. Omit this prop to hide the pools
@@ -64,6 +81,10 @@ export type QualifiedAccountDetailViewProps = Readonly<{
     labelsByKey?: Readonly<Record<string, string | undefined>>;
     /** The plan the provider reports ("Pro"), shown with the service in the header. */
     planLabel?: string | null;
+    /** Subscription or API key, from the account's record; the header's meta says it once (lab `muse-accounts` A1). */
+    accessMode?: ConnectedAccountAccessMode | null;
+    /** A key the account created when it connected: a fact row in Sign-in, never its value. */
+    includedApiKey?: ConnectedAccountIncludedApiKey | null;
     /** ★ "Default for <agent>": the per-agent default menu (never a per-service default). */
     agentDefaults?: Readonly<{
         choices: readonly AgentDefaultChoice[];
@@ -78,10 +99,19 @@ export type QualifiedAccountDetailViewProps = Readonly<{
     onOpenPool?: (groupId: string) => void;
     /** Rename in place (lab D2): the name people gave the account, and the writer of a new one. */
     rename?: Readonly<{ currentLabel: string; onRename: (label: string) => void | boolean | Promise<void | boolean> }>;
-    /** Starts the canonical Team credential offer journey for this source. */
-    onShareWithTeam?: () => void;
+    /** Where this account is shared from: the header Share action opens the one credential share sheet. */
+    shareSource?: TeamCredentialSourceHint;
+    /** An API-key account's key (value, Replace, what else picks it), from its Saved Secret record. */
+    keySection?: React.ReactNode;
     sharedWithTeamsAdministration?: React.ReactNode;
     onReconnect?: () => void;
+    /** One shared Action, presented in Sign-in and overflow for every connected account. */
+    testConnection?: Readonly<{
+        run(): void | Promise<void>;
+        pending: boolean;
+        disabledReason?: string;
+        message?: string;
+    }>;
     onRefresh?: () => void;
     refreshing?: boolean;
     onConfigureAccount?: () => void;
@@ -91,6 +121,7 @@ export type QualifiedAccountDetailViewProps = Readonly<{
         modeId: string;
         title: string;
         blocked: boolean;
+        failureReason?: string;
         onConfigure: () => void;
     }>[];
     onDisconnect?: () => void | Promise<void>;
@@ -100,11 +131,29 @@ export type QualifiedAccountDetailViewProps = Readonly<{
      * them so this view stays presentational.
      */
     usageSection?: React.ReactNode;
-    usedBySection?: React.ReactNode;
+    /**
+     * Used by (lab `s2svc:account`): one section for the agents that sign in with the account, the pools
+     * that hold it and the ★ default control. The wiring owner supplies the agent rows' reader; this view
+     * hands it the pool rows and the default control, so the section stays one card.
+     */
+    renderUsedBy?: (slots: AccountDetailUsedBySlots) => React.ReactNode;
     worksOnSection?: React.ReactNode;
     machineSetupSection?: React.ReactNode;
+    /**
+     * The one quiet line saying which machine signing in again and removing run on, when none is usable.
+     * It is a row of the Sign-in group, not a sheet of its own.
+     */
+    machineScopeLine?: React.ReactNode;
+    /** A reconnect stays inside this account's existing Sign-in section. */
+    signInFlow?: React.ReactNode;
     /** How the account signed in ("Signed in with a code") and when a session last used it. */
     authenticationModeTitle?: string | null;
+    /** Held authentication evidence; absence is unknown, including native imports. */
+    authenticationProvenance?: QualifiedConnectedAccountProfileV4['authenticationProvenance'];
+    /** The provenance Machine's name when this Home knows it; otherwise the row says when, not where. */
+    authenticationMachineName?: string | null;
+    /** Credential-health refresh time, not quota freshness or a new sign-in. */
+    lastRefreshSuccessAt?: QualifiedConnectedAccountProfileV4['lastRefreshSuccessAt'];
     lastUsedAt?: number | null;
     testID?: string;
 }>;
@@ -116,7 +165,7 @@ const NO_LOCAL_PROFILE_LABELS: Readonly<Record<string, string | undefined>> = Ob
 /** "First of 2 · in use now": where the account sits in the pool's order, and whether it is the active one. */
 function describeMembership(group: QualifiedConnectedAccountUiGroup, account: QualifiedConnectedAccountRef): string {
     const ordered = [...group.members].sort((left, right) => left.priority - right.priority);
-    const position = ordered.findIndex((member) => member.ref.accountId === account.accountId) + 1;
+    const position = ordered.findIndex((member) => 'ref' in member && member.ref.accountId === account.accountId) + 1;
     return [
         t('connectedServicesCollection.poolPosition', { position, count: ordered.length }),
         group.activeAccountId === account.accountId ? t('connectedServicesCollection.poolInUseNow') : null,
@@ -128,7 +177,7 @@ function isMemberOf(
     account: QualifiedConnectedAccountRef,
 ): boolean {
     return group.members.some((member) => (
-        member.ref.accountId === account.accountId
+        'ref' in member && member.ref.accountId === account.accountId
         && member.ref.service.pluginId === account.service.pluginId
         && member.ref.service.localId === account.service.localId
     ));
@@ -164,25 +213,46 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
         groups,
         onOpenPool,
         rename,
-        onShareWithTeam,
         onReconnect,
         onDisconnect,
     } = props;
     const testID = props.testID ?? DEFAULT_TEST_ID;
+    const planLabel = props.planLabel?.trim();
+    const planIncludesService = planLabel === serviceLabel || planLabel?.startsWith(`${serviceLabel} `);
+    const servicePlanLabel = planIncludesService ? planLabel : [serviceLabel, planLabel].filter(Boolean).join(' ');
+    // With a recorded mode the meta says it once: the plan (or "Subscription"), or "API key · ends 7Qa2".
+    const modeLabel = props.accessMode
+        ? presentConnectedAccountAccessMode(props.accessMode, planLabel ? servicePlanLabel : null)
+        : servicePlanLabel;
 
     const [disconnectPending, setDisconnectPending] = React.useState(false);
     const [renameOpen, setRenameOpen] = React.useState(false);
-    const [moreOpen, setMoreOpen] = React.useState(false);
+    const { copyProviderAccountId, onMenuOpenChange } = useCopyProviderAccountId();
+    const share = useCredentialShareAction({ name: presentation.primaryLabel, source: props.shareSource });
     const [compact, setCompact] = React.useState(false);
     const renameAnchorRef = React.useRef<View>(null);
-    const identityAnchorRef = React.useRef<View>(null);
 
     const status = parseDisplayableCredentialHealthStatus(props.status);
+    const signedOut = isConnectedAccountSignedOut(status);
     // An account titled by its email (no name of its own, or a name that is that address) doesn't repeat it.
     const providerEmailText = providerEmail?.trim() ?? '';
     const email = presentation.primaryLabelKind === 'email' || presentation.primaryLabel.trim() === providerEmailText
         ? '' : providerEmailText;
     const providerAccount = providerAccountId?.trim() ?? '';
+    const provenance = props.authenticationProvenance;
+    const signInFacts = [
+        props.lastRefreshSuccessAt
+            ? t('connectedServicesSettings.detailRefreshedAt', { time: formatAsOfTime(props.lastRefreshSuccessAt) })
+            : null,
+        provenance
+            ? props.authenticationMachineName
+                ? t('connectedServicesSettings.detailSignedInOnMachine', { time: formatAsOfTime(provenance.authenticatedAt), machine: props.authenticationMachineName })
+                : t('connectedServicesSettings.detailSignedInAt', { time: formatAsOfTime(provenance.authenticatedAt) })
+            : null,
+    ].filter((fact): fact is string => fact !== null);
+    const lastUsedFact = props.lastUsedAt
+        ? t('connectedServicesSettings.detailLastUsed', { time: formatAsOfTime(props.lastUsedAt) })
+        : null;
 
     const memberships = React.useMemo(
         () => (groups ?? []).filter((group) => isMemberOf(group, account)),
@@ -207,22 +277,69 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
         }
     }, [disconnectPending, onDisconnect]);
 
+    // "email · ChatGPT Pro · in Codex pool" (lab `s2svc:account`): one line of facts, read left to right.
+    const factSeparator = <Text style={stylesheet.factSeparator} accessibilityElementsHidden importantForAccessibility="no">·</Text>;
+    const connectionTest = props.testConnection;
+    const connectionTestUnavailable = connectionTest?.disabledReason
+        ?? (!connectionTest ? t('connectedServicesSettings.testConnectionUnsupported') : undefined);
+    const connectionTestTitle = t('connectedServicesSettings.testConnection');
+    // A key has no sign-in (lab `muse-accounts` A1): Replace lives with the key and the page ends with "Remove key".
+    const isKey = props.accessMode?.kind === 'apiKey';
+    const disconnectTitle = isKey ? t('connectedServicesSettings.detailRemoveKey') : t('connectedServicesSettings.detailRemoveAccount');
+    const hasSignInRow = Boolean(onReconnect || props.authenticationModeTitle || props.signInFlow);
+    const signInFlow = props.signInFlow ? <SectionContentRow>
+        <SurfaceFreshnessOnSheetProvider>{props.signInFlow}</SurfaceFreshnessOnSheetProvider>
+    </SectionContentRow> : null;
+    const defaultControl = props.agentDefaults ? (
+        <AgentDefaultMenuButton
+            testID={`${testID}:default-for`}
+            choices={props.agentDefaults.choices}
+            onChange={props.agentDefaults.setDefault}
+            disabledReason={props.agentDefaults.disabledReason}
+        />
+    ) : null;
+    // The pools that hold the account sit with the agents it serves (lab `s2svc:account` Used by).
+    const poolRows = showPools ? (memberships.length > 0 ? memberships.map((group) => (
+        <Item
+            key={group.ref.groupId}
+            testID={`${testID}:pool:${group.ref.groupId}`}
+            title={poolLabel(group)}
+            subtitle={describeMembership(group, account)}
+            icon={<Icon name="stack" size={17} color={theme.colors.text.secondary} />}
+            onPress={onOpenPool ? () => onOpenPool(group.ref.groupId) : undefined}
+            showChevron={onOpenPool !== undefined}
+            mode={onOpenPool ? 'interactive' : 'info'}
+        />
+    )) : (
+        <EmptyState
+            testID={`${testID}:pools-empty`}
+            layout="line"
+            titleTestID={`${testID}:pools-empty:title`}
+            icon={<Icon name="stack-simple" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+            title={t('connectedServices.profile.pools.emptyTitle')}
+            subtitle={t('connectedServices.profile.pools.emptySubtitle')}
+        />
+    )) : null;
+    const usedBySlots: AccountDetailUsedBySlots = { action: defaultControl, children: poolRows };
+    const usedBy = props.renderUsedBy
+        ? props.renderUsedBy(usedBySlots)
+        : <AccountDetailUsedBySectionView rows={[]} {...usedBySlots} />;
+
     return (
         <ItemList testID={testID} pageColumn="wide" onLayout={(event) => {
-            const width = event.nativeEvent.layout.width;
-            if (width > 0) setCompact(width < PAGE_LIST_METRICS.rowStackBelowWidthPx);
+            const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+            if (width !== null) setCompact(width < PAGE_LIST_METRICS.rowStackBelowWidthPx);
         }}>
-            <View ref={identityAnchorRef} collapsable={false}>
             <SettingsPageHeader
                 testID={`${testID}:header`}
                 title={presentation.primaryLabel}
                 alwaysShowTitle
                 compactPresentation="centered"
-                primaryAction={compact && rename ? { testID: `${testID}:action:edit-label`, title: t('connectedServicesPool.rename'), onPress: () => setRenameOpen(true) } : undefined}
-                leading={<ConnectedServiceMark legacyServiceId={props.legacyServiceId ?? null} size="page" />}
+                leading={<ConnectedServiceMark service={props.account.service} legacyServiceId={props.legacyServiceId ?? null} size="page" />}
                 titleAccessory={rename ? (
                     <View ref={renameAnchorRef} collapsable={false}>
-                        {!compact ? <IconButton
+                        {/* Renaming is rare: the pencil beside the name, on a phone too, never the bar's primary. */}
+                        {<IconButton
                             testID={`${testID}:action:edit-label`}
                             iconName="pencil-simple"
                             size={26}
@@ -231,11 +348,11 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             accessibilityLabel={t('connectedServices.detail.actions.editLabel')}
                             tooltip={t('connectedServices.detail.actions.editLabel')}
                             onPress={() => setRenameOpen(true)}
-                        /> : null}
+                        />}
                         <ConnectedAccountRenamePopover
                             testID={`${testID}:rename`}
                             open={renameOpen}
-                            anchorRef={compact ? identityAnchorRef : renameAnchorRef}
+                            anchorRef={renameAnchorRef}
                             currentLabel={rename.currentLabel}
                             serviceLabel={serviceLabel}
                             onSave={async (label) => {
@@ -251,24 +368,22 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                     <View style={[stylesheet.facts, compact ? { justifyContent: 'center' } : null]}>
                         {email ? (
                             <View style={stylesheet.fact}>
-                                {!compact ? <Icon name="envelope" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
                                 <ConnectedAccountIdentityText testID={`${testID}:meta:email`} value={email} style={stylesheet.factText} numberOfLines={1} />
                             </View>
                         ) : null}
+                        {email ? factSeparator : null}
                         <Text testID={`${testID}:meta:plan`} style={stylesheet.factText} numberOfLines={1}>
-                            {[serviceLabel, props.planLabel].filter(Boolean).join(' ')}
+                            {modeLabel}
                         </Text>
-                        {providerAccount && !compact ? (
-                            <ConnectedAccountIdentityText
-                                testID={`${testID}:meta:account-id`}
-                                value={t('connectedServicesCollection.accountIdFact', { id: providerAccount })}
-                                style={[stylesheet.factText, stylesheet.mono]}
-                                numberOfLines={1}
-                            />
+                        {memberships.length > 0 ? factSeparator : null}
+                        {memberships.length > 0 ? (
+                            <Text testID={`${testID}:meta:pool`} style={stylesheet.factText} numberOfLines={1}>
+                                {t('connectedServicesSettings.detailInPool', { pool: poolLabel(memberships[0]!) })}
+                            </Text>
                         ) : null}
                         {/* A state that is neither healthy nor signed out (a refresh that failed) is a quiet fact;
                             signed out speaks once, in the banner below. */}
-                        {status && status !== 'connected' && status !== 'needs_reauth' ? (
+                        {status && status !== 'connected' && !signedOut ? (
                             <View style={stylesheet.fact}>
                                 <Icon name="warning" size={ICON_SIZE.xs} color={theme.colors.state.warning.foreground} />
                                 <Text testID={`${testID}:meta:status`} style={stylesheet.factText}>
@@ -279,39 +394,43 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                     </View>
                 )}
                 actions={<View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
-                    {props.agentDefaults ? (
-                    <AgentDefaultMenuButton
-                        testID={`${testID}:default-for`}
-                        choices={props.agentDefaults.choices}
-                        onChange={props.agentDefaults.setDefault}
-                        disabledReason={props.agentDefaults.disabledReason}
-                    />
+                    {/* Wide, Share is the header's one button (lab `muse-accounts` A1); a phone keeps it in the ⋯ menu. */}
+                    {share && !compact && props.shareSource ? (
+                        <CredentialShareButton testID={`${testID}:share`} name={presentation.primaryLabel} source={props.shareSource} />
                     ) : null}
-                    {props.onRefresh && status !== 'needs_reauth' ? compact
-                        ? <RoundButton testID={`${testID}:refresh`} size="small" display="inverted" title={t('common.refresh')} leading={<Icon name="arrow-clockwise" size={14} />} loading={props.refreshing} disabled={props.refreshing} onPress={props.onRefresh} />
-                        : <IconButton testID={`${testID}:refresh`} iconName="arrow-clockwise" variant="plain" accessibilityLabel={t('common.refresh')} disabled={props.refreshing} onPress={props.onRefresh} />
+                    {/* Wide, the Usage section's "As of · Refresh" owns refresh; a phone's Usage drops its button, so the bar carries it. */}
+                    {props.onRefresh && !signedOut && compact
+                        ? <RoundButton testID={`${testID}:refresh`} display="inverted" title={t('common.refresh')} leading={<Icon name="arrow-clockwise" size={14} />} loading={props.refreshing} disabled={props.refreshing} onPress={props.onRefresh} />
                         : null}
-                    {!compact && (rename || onReconnect || onDisconnect || onShareWithTeam) ? <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen} items={[
-                        ...(rename ? [{ id: 'rename', title: t('connectedServicesPool.rename') }] : []),
-                        ...(onReconnect ? [{ id: 'reconnect', title: t('connectedServicesSettings.signInAgain') }] : []),
-                        ...(onShareWithTeam ? [{ id: 'share', title: t('teams.credentials.create.action') }] : []),
-                        ...(onDisconnect ? [{ id: 'disconnect', title: t('modals.disconnect'), destructive: true }] : []),
-                    ]} onSelect={(id) => {
-                        if (id === 'rename') setRenameOpen(true);
-                        if (id === 'reconnect') onReconnect?.();
-                        if (id === 'share') onShareWithTeam?.();
-                        if (id === 'disconnect') void handleDisconnect();
-                    }} trigger={({ toggle }) => <IconButton testID={`${testID}:more`} iconName="dots-three" variant="plain" accessibilityLabel={t('connectedServicesPool.moreActions')} onPress={toggle} />} rowKind="item" /> : null}
+                    {/* The ⋯ menu holds rare actions, on a phone too: the provider's raw id is copied from here, never a page row. */}
+                    <PageHeaderMenu
+                        triggerTestID={`${testID}:more`}
+                        accessibilityLabel={t('connectedServicesPool.moreActions')}
+                        onOpenChange={onMenuOpenChange}
+                        // A key has no Sign-in section, so its connection test lives here.
+                        actions={[
+                            ...(providerAccount ? [{ id: 'copy-account-id', title: t('connectedServicesSettings.detailCopyAccountId'), onSelect: () => copyProviderAccountId(providerAccount) }] : []),
+                            ...(isKey ? [{ id: 'test-connection', title: connectionTestTitle,
+                                disabled: !connectionTest || Boolean(connectionTestUnavailable), loading: connectionTest?.pending,
+                                subtitle: connectionTestUnavailable ?? connectionTest?.message,
+                                onSelect: () => connectionTest?.run() }] : []),
+                            ...(share && compact ? [{ id: 'share', testID: `${testID}:share`, title: t('secretsSettings.share'), onSelect: (intent?: PageHeaderMenuIntent) => share(intent?.anchor) }] : []),
+                            ...(onDisconnect ? [{
+                                id: 'disconnect', testID: `${testID}:menu:disconnect`, title: disconnectTitle,
+                                destructive: true, loading: disconnectPending, onSelect: handleDisconnect,
+                            }] : []),
+                        ]}
+                    />
                 </View>}
             />
-            </View>
-            {status === 'needs_reauth' ? (
+            {signedOut ? (
                 // Signed out blocks this account, so the banner lives here (and only here), with the fix.
                 <AttentionBanner
                     compactActionPlacement="full-width"
                     testID={`${testID}:signed-out-banner`}
-                    title={t('connectedServicesSettings.detailSignedOutTitle', { service: serviceLabel })}
-                    action={onReconnect ? {
+                    title={resolveConnectedAccountCredentialStatusLabel(status, props.statusReason)}
+                    // A running sign-in (in the Sign-in section below) is the fix in progress, not one to start again.
+                    action={onReconnect && !props.signInFlow ? {
                         label: t('connectedServicesSettings.signInAgain'),
                         display: 'default',
                         testID: `${testID}:signed-out-banner:sign-in-again`,
@@ -319,60 +438,73 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                     } : null}
                 />
             ) : null}
+            {props.keySection ?? null}
             {props.usageSection ?? null}
-            {props.machineSetupSection ?? null}
-            {compact && providerAccount ? <ItemGroup title={t('connectedServices.profile.providerAccountId')}><Item title={t('connectedServices.profile.providerAccountId')} subtitle={<ConnectedAccountIdentityText value={providerAccount} style={[stylesheet.factText, stylesheet.mono]} />} showChevron={false} mode="info" /></ItemGroup> : null}
-            {props.usedBySection ?? null}
-            {showPools ? (
-                <ItemGroup title={t('connectedServices.profile.poolsGroupTitle')}>
-                    {memberships.length > 0 ? (
-                        memberships.map((group) => (
-                            <Item
-                                key={group.ref.groupId}
-                                testID={`${testID}:pool:${group.ref.groupId}`}
-                                title={presentQualifiedConnectedAccountTarget({
-                                    target: {
-                                        kind: 'group',
-                                        service: group.ref.service,
-                                        groupId: group.ref.groupId,
-                                    },
-                                    accounts: [],
-                                    groups: [group],
-                                    labelsByKey: props.labelsByKey ?? NO_LOCAL_PROFILE_LABELS,
-                                    serviceTitle: serviceLabel,
-                                }).primaryLabel}
-                                subtitle={describeMembership(group, account)}
-                                icon={<Icon name="stack" size={17} color={theme.colors.text.secondary} />}
-                                onPress={onOpenPool ? () => onOpenPool(group.ref.groupId) : undefined}
-                                showChevron={onOpenPool !== undefined}
-                                mode={onOpenPool ? 'interactive' : 'info'}
+            {usedBy}
+
+            {/* Lab `s2svc:account`: identity, Usage, Used by and pools, then Sign-in with where it works and the
+                machine its operations run on, configuration, sharing, and removal last. */}
+            {isKey ? (
+                signInFlow || props.machineScopeLine ? <ItemGroup>{signInFlow}{props.machineScopeLine}</ItemGroup> : null
+            ) : <ItemGroup title={t('connectedServicesSettings.detailSignInTitle')}>
+                    {hasSignInRow ? <Item
+                        testID={`${testID}:sign-in`}
+                        title={props.authenticationModeTitle ?? t('connectedServices.detail.actions.reconnect')}
+                        // Provenance and freshness are said only when they are held (a native import or an older
+                        // record knows neither); last use is the quiet fallback, then the credential's own state —
+                        // never an invented sign-in, and never a row without a state line.
+                        subtitle={[
+                            signedOut ? t('connectedServicesSettings.detailSignInNeeded') : null,
+                            ...(signInFacts.length > 0 ? signInFacts : [lastUsedFact]),
+                        ].filter(Boolean).join(' · ') || (status && !signedOut ? resolveConnectedAccountCredentialStatusLabel(status) : undefined)}
+                        mode="info"
+                        showChevron={false}
+                        // Signed out, the banner above owns Sign in again; a running sign-in owns this section.
+                        rightElement={onReconnect && !signedOut && !props.signInFlow ? (
+                            <RoundButton
+                                testID={`${testID}:action:reconnect`}
+                                size="small"
+                                display="secondary"
+                                title={t('connectedServicesSettings.signInAgain')}
+                                onPress={onReconnect}
                             />
-                        ))
-                    ) : (
-                        <EmptyState
-                            testID={`${testID}:pools-empty`}
-                            layout="line"
-                            titleTestID={`${testID}:pools-empty:title`}
-                            icon={<Icon name="stack-simple" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-                            title={t('connectedServices.profile.pools.emptyTitle')}
-                            subtitle={t('connectedServices.profile.pools.emptySubtitle')}
-                        />
-                    )}
-                </ItemGroup>
-            ) : null}
-
-            {onShareWithTeam ? (
-                <ItemGroup>
+                        ) : undefined}
+                        rightElementOutsidePressable
+                    /> : null}
+                    {/* A running or waiting sign-in continues the row above it, drawn on this sheet rather than as a
+                        second box inside it. */}
+                    {signInFlow}
+                    {/* One row, one decision: the row names what it checks and its last result; the button is the verb. */}
                     <Item
-                        testID={`${testID}:action:share-with-team`}
-                        title={t('teams.credentials.create.action')}
-                        onPress={onShareWithTeam}
+                        testID={`${testID}:test-connection`}
+                        title={t('connectedServicesSettings.detailConnectionTitle')}
+                        subtitle={connectionTestUnavailable ?? connectionTest?.message ?? t('connectedServicesSettings.detailConnectionHint')}
+                        mode="info"
+                        showChevron={false}
+                        rightElement={<RoundButton
+                            testID={`${testID}:action:test-connection`}
+                            size="small"
+                            display="secondary"
+                            title={t('connectedServicesSettings.detailConnectionTest')}
+                            accessibilityLabel={connectionTestTitle}
+                            loading={connectionTest?.pending}
+                            disabled={!connectionTest || Boolean(connectionTestUnavailable) || connectionTest.pending}
+                            onPress={() => { void connectionTest?.run(); }}
+                        />}
+                        rightElementOutsidePressable
                     />
-                </ItemGroup>
-            ) : null}
-            {props.sharedWithTeamsAdministration}
-
-            {props.worksOnSection ?? null}
+                    {/* A fact, not a control: the key exists because the account connected; its value stays sealed. */}
+                    {props.includedApiKey ? <Item
+                        testID={`${testID}:included-api-key`}
+                        title={t('connectedServicesSettings.detailIncludesApiKey')}
+                        subtitle={describeConnectedAccountIncludedApiKey(props.includedApiKey)}
+                        mode="info"
+                        showChevron={false}
+                    /> : null}
+                    {props.worksOnSection ?? null}
+                    {props.machineScopeLine ?? null}
+            </ItemGroup>}
+            {props.machineSetupSection ?? null}
 
             {props.onConfigureAccount ? (
                 <ItemGroup>
@@ -395,7 +527,7 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             key={configuration.modeId}
                             testID={`connected-service-configuration-settings:${configuration.modeId}`}
                             title={t('connectedServices.account.configurationTitle')}
-                            detail={[configuration.title, configuration.blocked ? t('common.blocked') : null].filter(Boolean).join(' · ')}
+                            detail={[configuration.title, configuration.failureReason ?? (configuration.blocked ? t('common.blocked') : null)].filter(Boolean).join(' · ')}
                             disabled={props.configurationDisabled}
                             onPress={configuration.onConfigure}
                         />
@@ -403,34 +535,7 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                 </ItemGroup>
             ) : null}
 
-            {onReconnect || props.authenticationModeTitle ? (
-                <ItemGroup title={t('connectedServicesSettings.detailSignInTitle')}>
-                    <Item
-                        testID={`${testID}:sign-in`}
-                        title={props.authenticationModeTitle ?? t('connectedServices.detail.actions.reconnect')}
-                        subtitle={[
-                            status === 'needs_reauth'
-                                ? t('connectedServicesSettings.detailSignInNeeded')
-                                : t('connectedServicesSettings.detailSignInKeptFresh'),
-                            props.lastUsedAt
-                                ? t('connectedServicesSettings.detailLastUsed', { time: formatAsOfTime(props.lastUsedAt) })
-                                : null,
-                        ].filter(Boolean).join(' · ')}
-                        mode="info"
-                        showChevron={false}
-                        rightElement={onReconnect ? (
-                            <RoundButton
-                                testID={`${testID}:action:reconnect`}
-                                size="small"
-                                display="secondary"
-                                title={t('connectedServicesSettings.signInAgain')}
-                                onPress={onReconnect}
-                            />
-                        ) : undefined}
-                        rightElementOutsidePressable
-                    />
-                </ItemGroup>
-            ) : null}
+            {props.sharedWithTeamsAdministration}
 
             {onDisconnect ? (
                 // The irreversible action closes the page as a quiet button row, with its
@@ -453,16 +558,16 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             testID={`${testID}:action:disconnect`}
                             size="small"
                             display="destructive"
-                            title={t('modals.disconnect')}
+                            title={disconnectTitle}
                             loading={disconnectPending}
-                            disabled={memberships.length > 0}
                             onPress={handleDisconnect}
                         />
                     </View>
                     <Text style={stylesheet.dangerNote}>
                         {memberships.length > 0
                             ? t('connectedServicesSettings.detailRemovePooledNote', { pool: poolLabel(memberships[0]!) })
-                            : t('connectedServices.profile.disconnectSubtitle')}
+                            : isKey ? t('connectedServicesSettings.detailRemoveKeyNote')
+                            : t('connectedServicesSettings.detailRemoveNote', { service: props.serviceBrand ?? serviceLabel })}
                     </Text>
                 </ItemGroup>
             ) : null}
@@ -477,7 +582,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
-        columnGap: theme.space.s12,
+        columnGap: theme.space.s6,
         rowGap: theme.space.s2,
     },
     fact: {
@@ -486,25 +591,24 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s4,
         minWidth: 0,
     },
+    factSeparator: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.tertiary,
+    },
     factText: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
-    mono: {
-        // An id beside body facts: the meta role in the one mono face.
-        ...Typography.variant('meta'),
-        ...Typography.mono(),
-    },
     dangerRow: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        justifyContent: 'flex-end',
+        // Removal closes the page as the pool page's Delete does (lab `s2svc:account`/`s2svc:pool`): from the column's edge.
+        justifyContent: 'flex-start',
         gap: theme.space.s8,
     },
     dangerNote: {
         marginTop: theme.space.s8,
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
-        textAlign: 'right',
     },
 }));

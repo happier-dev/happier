@@ -14,6 +14,7 @@ export function runHeartbeatWrappedCommand(params: {
   args: string[];
   config: string;
   toolName: string;
+  runLogBaseDir: string;
   diagnosticPath?: string;
   spawnOptions: {
     stdio: 'inherit';
@@ -21,6 +22,7 @@ export function runHeartbeatWrappedCommand(params: {
     detached: boolean;
   };
   defaultTimeoutMs?: number | null;
+  afterChildExit?: () => Promise<void>;
   resolveExitCode: (result: {
     child: unknown;
     ok: true;

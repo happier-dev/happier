@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -55,14 +56,8 @@ function runNode(args, { cwd, env, timeoutMs = 15000 }) {
 }
 
 function createIsolatedStackCommandEnv({ tempRoot, fakeRepo, storageDir, stackName, extra = {} }) {
-    const env = Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => {
-            if (key.startsWith('HAPPIER_STACK_')) return false;
-            return key !== 'HAPPIER_HOME_DIR' && key !== 'HAPPIER_SERVER_URL' && key !== 'HAPPIER_ACTIVE_SERVER_ID';
-        }),
-    );
     return {
-        ...env,
+        ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tempRoot }),
         CI: '1',
         HAPPIER_STACK_HOME_DIR: join(tempRoot, 'home'),
         HAPPIER_STACK_REPO_DIR: fakeRepo,

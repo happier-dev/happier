@@ -3,7 +3,7 @@ import { TriageGetResultV1Schema, TriageTaskWriteResultV1Schema } from '@happier
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { describe, expect, it } from 'vitest';
 
-import { activate } from '../activate.js';
+import { activate, activateAccount } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
 import { GITHUB_ISSUE_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from './__fixtures__/githubResponses.js';
@@ -58,10 +58,14 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       }
       return undefined;
     } });
-    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: {
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
+      expect(await plugin.invokeAction('github/issue/create', { v: 1, instance, kindId: 'issue',
+        initialStatusId: 'native-state', fields: { title: 'Created task', scopeId: route },
+      })).toEqual({ kind: 'refused', reason: 'unsupported_field' });
+      expect(transport.requests).toHaveLength(0);
       const createdRaw = await plugin.invokeAction('github/issue/create', {
         v: 1, instance: { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
           selection: { kind: 'selected', unitIds: [route] } }) } },
@@ -69,6 +73,11 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       });
       const created = TriageTaskWriteResultV1Schema.parse(createdRaw);
       expect(created).toMatchObject({ kind: 'applied', observation: { kind: 'present', snapshot: { title: 'Created task', scopeUnitId: route } } });
+      const beforeRefusal = transport.requests.length;
+      expect(await plugin.invokeAction('github/issue/create', { v: 1, instance, kindId: 'issue',
+        placeId: 'octo-org/other-app', fields: { title: 'Must not create', scopeId: route },
+      })).toEqual({ kind: 'refused', reason: 'unsupported_field' });
+      expect(transport.requests).toHaveLength(beforeRefusal);
       const edited = TriageTaskWriteResultV1Schema.parse(await plugin.invokeAction('github/issue/edit', {
         v: 1, instance, localRef, lastKnownLocator: locator,
         fields: { title: 'Updated task', body: 'Changed', assigneeIds: ['new-owner'], labelIds: ['new-label'] },
@@ -76,8 +85,14 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       expect(edited).toMatchObject({ kind: 'applied', observation: { kind: 'present', snapshot: { title: 'Updated task' } } });
       expect(issue.assignees).toEqual([{ login: 'concurrent-owner' }, { login: 'new-owner' }]);
       expect(issue.labels).toEqual([{ name: 'concurrent-label' }, { name: 'new-label' }]);
-      const closed = TriageTaskWriteResultV1Schema.parse(await plugin.invokeAction('github/issue/transition', {
+      const beforeTransition = transport.requests.length;
+      expect(await plugin.invokeAction('github/issue/transition', {
         v: 1, instance, localRef, lastKnownLocator: locator, transitionId: 'not_planned',
+        fieldValues: [{ fieldId: 'resolution', value: 'done' }],
+      })).toEqual({ kind: 'refused', reason: 'unsupported_field' });
+      expect(transport.requests).toHaveLength(beforeTransition);
+      const closed = TriageTaskWriteResultV1Schema.parse(await plugin.invokeAction('github/issue/transition', {
+        v: 1, instance, localRef, lastKnownLocator: locator, transitionId: 'not_planned', fieldValues: [],
       }));
       expect(closed).toMatchObject({ kind: 'applied', observation: { snapshot: { state: { presentation: 'closed', completionReason: 'canceled' } } } });
       const writes = transport.requests.filter(({ method }) => method !== 'GET');
@@ -88,12 +103,90 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
     } finally { await plugin.dispose(); }
   });
 
+  it('refuses create in a readable repository excluded from the configured selection', async () => {
+    const issue = { ...GITHUB_ISSUE_RESPONSE, repository_url: `https://api.github.com/repos/${route}`,
+      html_url: `https://github.com/${route}/issues/${issueNumber}`, title: 'Created task', assignees: [], labels: [] };
+    const transport = createStubGithubTransport({ respond: (request) => {
+      if (request.method === 'POST') return { status: 201, body: issue };
+      if (new URL(request.url).pathname === `/repos/${route}/issues/${issueNumber}`) return { status: 200, body: issue };
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const all = { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1, selection: { kind: 'all' } }) } };
+      const selected = { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
+        selection: { kind: 'selected', unitIds: ['octo-org/other-app'] } }) } };
+      const fields = { title: 'Created task', scopeId: route };
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance: all, scopeId: route }))
+        .toMatchObject({ kind: 'page', places: [{ id: route }] });
+      expect(await plugin.invokeAction('github/issue/create', { v: 1, instance: all, kindId: 'issue', fields }))
+        .toMatchObject({ kind: 'applied' });
+      const place = await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance: selected, scopeId: route });
+      expect(place).toEqual({ kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_repository_not_included' } });
+      expect(await plugin.invokeAction('github/issue/create', { v: 1, instance: selected, kindId: 'issue', fields }))
+        .toEqual({ kind: 'refused', reason: 'github_repository_not_included' });
+      expect(transport.requests.filter(({ method }) => method === 'POST')).toHaveLength(1);
+    } finally { await plugin.dispose(); }
+  });
+
+  it('checks an exact creation place by full name or a unique configured repository name', async () => {
+    const transport = createStubGithubTransport({ respond: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/search/repositories') return { status: 404, body: { message: 'Not Found' } };
+      if (path === `/repos/${route}`) return { status: 200, body: { ...GITHUB_REPOSITORY_RESPONSE, full_name: route, has_issues: true } };
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const place = { id: route, label: route, kindId: 'issue', fields: { scopeId: route } };
+      const expected = { kind: 'page', status: 'complete', places: [place] };
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, scopeId: route })).toEqual(expected);
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: route })).toEqual(expected);
+      const name = route.split('/')[1]!;
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: name })).toEqual(expected);
+      const ambiguous = { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
+        selection: { kind: 'selected', unitIds: [route, `another-owner/${name}`] } }) } };
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance: ambiguous, query: name }))
+        .toMatchObject({ kind: 'failed', failure: { code: 'github_not_found' } });
+    } finally { await plugin.dispose(); }
+  });
+
+  it.each([200, 404])('preserves the directory for an inferred repository (exact HTTP %s)', async exactStatus => {
+    const alternative = 'another-owner/example-app';
+    const transport = createStubGithubTransport({ respond: (request) => {
+      const url = new URL(request.url);
+      const repository = { ...GITHUB_REPOSITORY_RESPONSE, full_name: route, has_issues: true };
+      if (url.pathname === `/repos/${route}`) return { status: exactStatus, body: repository };
+      if (url.pathname !== '/search/repositories') return undefined;
+      if (url.searchParams.get('page') === '2') {
+        return { status: 200, body: { total_count: 2, items: [{ ...repository, full_name: alternative, id: repository.id + 1 }] } };
+      }
+      url.searchParams.set('page', '2');
+      return { status: 200, body: { total_count: 2, items: [repository] }, headers: { link: `<${url}>; rel="next"` } };
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const read = { v: 1, instance, query: 'example-app' };
+      const first = await plugin.invokeAction('triage/list-github-creation-places', read);
+      expect(first).toMatchObject({ kind: 'page', status: 'partial', places: [{ id: route }], nextCursor: { v: 1 } });
+      const { nextCursor } = first as { nextCursor: { v: number; token: string } };
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { ...read, cursor: nextCursor }))
+        .toMatchObject({ kind: 'page', places: [{ id: alternative, refusal: { reason: 'github_repository_not_included' } }] });
+    } finally { await plugin.dispose(); }
+  });
+
   it('does not replay a create whose response is lost or guess the created identity', async () => {
     const transport = createStubGithubTransport({ respond: (request) => {
       if (request.method === 'POST') throw new Error('response lost after dispatch');
       return undefined;
     } });
-    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: {
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
@@ -114,7 +207,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       if (new URL(request.url).pathname.endsWith(`/issues/${issueNumber}`)) return { status: 200, body: issue };
       return undefined;
     } });
-    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: {
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
@@ -139,7 +232,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       } };
       return undefined;
     } });
-    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: {
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
@@ -158,28 +251,48 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
   it.each(['named', 'repository-id'] as const)('reads live parent, paged %s sub-issues and blocked-by identities without inventing missing permissions', async (routeKind) => {
     let denied = false;
     const related = (number: number, state = 'open') => ({ ...GITHUB_ISSUE_RESPONSE, number, state, html_url: `https://github.com/${route}/issues/${number}`, repository_url: `https://api.github.com/repos/${route}` });
+    const crossRepository = 'other-org/child-repo';
+    const child = { ...related(43, 'closed'), title: 'Cross-repository\nchild',
+      repository: { id: 9876, owner: { login: 'other-org' }, name: 'child-repo' },
+      repository_url: `https://api.github.com/repos/${crossRepository}`,
+      html_url: `https://github.com/${crossRepository}/issues/43` };
     const transport = createStubGithubTransport({ respond: (request) => {
       const url = new URL(request.url);
       if (url.pathname.endsWith(`/issues/${issueNumber}`)) return { status: 200, body: { ...related(Number(issueNumber)), sub_issues_summary: { total: 2, completed: 1 } } };
       if (denied && /parent|sub_issues|blocked_by/u.test(url.pathname)) return { status: 403, body: { message: 'Forbidden' } };
       if (url.pathname.endsWith('/parent')) return { status: 200, body: related(41) };
       if (url.pathname.endsWith('/sub_issues')) return url.searchParams.get('page') === '2'
-        ? { status: 200, body: [related(43, 'closed')] }
-        : { status: 200, body: [related(42)], headers: { link: `<${routeKind === 'named' ? url.toString()
+        ? { status: 200, body: [child] }
+        : { status: 200, body: [{ ...related(42), title: 'First native child' }], headers: { link: `<${routeKind === 'named' ? url.toString()
           : url.toString().replace(`/repos/${route}/`, `/repositories/${String(GITHUB_REPOSITORY_RESPONSE.id)}/`)}&page=2>; rel="next"` } };
       if (url.pathname.endsWith('/dependencies/blocked_by')) return { status: 200, body: [related(44)] };
       return undefined;
     } });
-    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: {
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
       const result = TriageGetResultV1Schema.parse(await plugin.invokeAction('triage/get-github-entry', { v: 1, instance, localRef, lastKnownLocator: locator }));
       expect(result).toMatchObject({ kind: 'present', snapshot: { relations: {
         parent: { ...localRef, entryId: '41', source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' } },
-        children: { total: 2, completed: 1, complete: true, entries: [expect.objectContaining({ entryId: '42' }), expect.objectContaining({ entryId: '43' })] },
+        children: { total: 2, completed: 1, complete: true, entries: [
+          expect.objectContaining({ entryId: '42', title: 'First native child',
+            locator: { v: 1, routingToken: route, displayPath: `${route}#42`, webUrl: `https://github.com/${route}/issues/42` } }),
+          expect.objectContaining({ entryId: '43', collisionScope: 'github:9876', title: 'Cross-repository child',
+            locator: { v: 1, routingToken: crossRepository, displayPath: `${crossRepository}#43`, webUrl: child.html_url } }),
+        ] },
         blockedBy: [expect.objectContaining({ entryId: '44' })],
       } } });
+      // Titles and routing come from the same paged relation DTOs: no per-child
+      // issue or repository read is needed to present the returned child rows.
+      expect(transport.requests.map(({ url }) => new URL(url).pathname).sort()).toEqual([
+        `/repos/${route}`, `/repos/${route}/issues/${issueNumber}`,
+        `/repos/${route}/issues/${issueNumber}/parent`,
+        `/repos/${route}/issues/${issueNumber}/sub_issues`,
+        routeKind === 'named' ? `/repos/${route}/issues/${issueNumber}/sub_issues`
+          : `/repositories/${String(GITHUB_REPOSITORY_RESPONSE.id)}/issues/${issueNumber}/sub_issues`,
+        `/repos/${route}/issues/${issueNumber}/dependencies/blocked_by`,
+      ].sort());
       denied = true;
       const unavailable = TriageGetResultV1Schema.parse(await plugin.invokeAction('triage/get-github-entry', { v: 1, instance, localRef, lastKnownLocator: locator }));
       expect(unavailable.kind).toBe('present');

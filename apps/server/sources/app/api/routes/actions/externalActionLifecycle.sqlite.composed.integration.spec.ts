@@ -1,19 +1,32 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import nacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { encodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { createCliWorkflowRunStorage } from '../../../../../../cli/src/session/actions/workflowRunStorage';
+import { resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import * as currentMachineInstallation from '../../../../../../cli/src/daemon/identity/currentMachineInstallation';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { auth } from '@/app/auth/auth';
-import { verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
+import { verifyCurrentExternalActionPrincipal, verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 describe('installed Session signed lifecycle scope', () => {
     let harness: LightSqliteHarness;
@@ -23,7 +36,7 @@ describe('installed Session signed lifecycle scope', () => {
     }, 300_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture(actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.open', installed = true) {
+    async function fixture(actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.open' | 'discussion.second_opinion.start' | 'review.start' | 'review.new_round' | 'review.prepare_round' | 'review.settle_round' | 'usage.recap.compose' | 'usage.recap.export' | 'usage.recap.deliver' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.apply' | 'usage.coach.undo' | 'artifact.get' | 'action.operations.cancel', installed = true, sessionTarget = false, projectDirectory?: string) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
@@ -46,25 +59,38 @@ describe('installed Session signed lifecycle scope', () => {
         let publisherCurrent = true;
         const resolveCurrentSessionMachine = async () => publisherCurrent ? machine.id : null;
         const requestId = crypto.randomUUID();
+        const target = sessionTarget ? { kind: 'session' as const, sessionId: root.id }
+            : { kind: 'machine' as const, machineId: machine.id,
+                ...(projectDirectory ? { project: { machineId: machine.id, directory: projectDirectory } } : {}) };
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId,
-            target: { kind: 'machine', machineId: machine.id },
-            input: { sessionId: grandchild.id, ...(actionId === 'session.open' ? { intent: 'resume' } : {}) } });
+            target,
+            input: actionId === 'discussion.second_opinion.start' ? {
+                intent: 'preview', source: { kind: 'session', message: { kind: 'session',
+                    session: { serverId: 'home-1', sessionId: root.id }, messageId: 'answer-1' } },
+                title: 'Review', question: 'Please check', reviewers: [],
+                retry: { creationLocalId: 'create-opinion', quoteLocalId: 'quote-opinion', questionLocalId: 'ask-opinion' },
+            } : actionId === 'review.start' ? { sessionId: sessionTarget ? root.id : grandchild.id,
+                ...(sessionTarget ? { cwd: '/repo' } : {}),
+                reviewers: sessionTarget ? [{ kind: 'session', session: { serverId: 'home-1', sessionId: root.id } }]
+                    : [{ kind: 'engine', engineId: 'codex', includeSessionTranscript: true }], instructions: 'Review source claims.',
+                sourceSession: { serverId: 'home-1', sessionId: otherRoot.id } }
+                : { sessionId: grandchild.id, ...(actionId === 'session.open' ? { intent: 'resume' } : {}) } });
         // The production issuer and strict signed consumer use a disposable real
         // database. Only live publisher discovery is a process boundary fixture.
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await auth.mintExternalActionExecutionAuthorization({
             serverIdentityId: await getOrCreateServerIdentityId(), accountId: account.id,
             authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, actionId,
-            machineId: machine.id, target: { kind: 'machine', machineId: machine.id }, requestId,
+            machineId: machine.id, target, requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             ...(installed ? { sessionActionOrigin: { v: 1 as const,
                 caller: { kind: 'session' as const, sessionId: root.id, starterDepth: 0, turnDepth: 0 },
                 sourceTurnId: 'turn', callerPermissionMode: null, requestId },
                 sessionActionSource: { machineId: machine.id, installationId: machine.installationId! } } : {}),
         }, { resolveCurrentSessionMachine }));
-        const verifyRequest = async (method: string, path: string, body?: unknown, sessionId?: string, effectActionId = actionId) => {
+        const verifyRequest = async (method: string, path: string, body?: unknown, sessionId?: string, effectActionId: string = actionId, sessionRouteActionId?: 'session.transcript.get') => {
             return verifyExternalActionDomainExecutionRequest({ authorizationToken: authorization.token,
                 effectActionId, encodedTarget: encodeExternalActionResolvedTargetV1(authorization.binding.target),
-                method, path, body, ...(sessionId ? { sessionRouteTarget: { kind: 'session' as const, sessionId } } : {}), resolveCurrentSessionMachine,
+                method, path, body, ...(sessionId ? { sessionRouteTarget: { kind: 'session' as const, sessionId, ...(sessionRouteActionId ? { actionId: sessionRouteActionId } : {}) } } : {}), resolveCurrentSessionMachine,
                 machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
                     effectActionId, target: authorization.binding.target, installationId: machine.installationId!,
                     requestId: authorization.binding.requestId, method, path, body, privateKey: keys.secretKey }),
@@ -72,8 +98,8 @@ describe('installed Session signed lifecycle scope', () => {
         };
         const verify = (sessionId: string, method = 'GET', body?: unknown, suffix = '', effectActionId = actionId) =>
             verifyRequest(method, `/v2/sessions/${encodeURIComponent(sessionId)}${suffix}`, body, sessionId, effectActionId);
-        const observe = (underSessionId: string) => verifyRequest('POST', '/v2/sessions/query', SessionListQueryV1Schema.parse({
-            v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: [], tagIds: [], underSessionId,
+        const observe = (underSessionId?: string) => verifyRequest('POST', '/v2/sessions/query', SessionListQueryV1Schema.parse({
+            v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, ...(underSessionId ? { underSessionId } : {}),
         }));
         const verifyStopRpc = (effectActionId: 'session.stop' | 'session.archive' = 'session.stop') => {
             const method = `${machine.id}:${RPC_METHODS.STOP_SESSION}`;
@@ -86,9 +112,43 @@ describe('installed Session signed lifecycle scope', () => {
                     method, requestId, params, privateKey: keys.secretKey }),
             }, { method, requestId, params, resolveCurrentSessionMachine });
         };
-        return { account, machine, root, child, grandchild, otherRoot, createSession, attach, verify, observe, verifyRequest, verifyStopRpc,
+        return { account, machine, root, child, grandchild, otherRoot, createSession, attach, verify, observe, verifyRequest, verifyStopRpc, authorization, keys,
             retirePublisher: () => { publisherCurrent = false; } };
     }
+
+    it.each(['usage.recap.compose', 'usage.recap.export', 'usage.recap.deliver',
+        'usage.coach.dismiss', 'usage.coach.snooze', 'usage.coach.apply', 'usage.coach.undo', 'artifact.get', 'action.operations.cancel'] as const)(
+        'admits shared feature discovery before the specialized Account purpose for %s', async actionId => {
+            const f = await fixture(actionId);
+            expect(await f.verifyRequest('GET', '/v1/features/authenticated')).not.toBeNull();
+            expect(await f.verifyRequest('GET', '/v1/features/authenticated?extra=1')).toBeNull();
+        });
+
+    it('checks Account mode, epoch and status in one Account read for a signed Action', async () => {
+        const f = await fixture('session.stop');
+        const { binding } = f.authorization;
+        expect(binding.accountEncryptionMode).toBe('plain');
+        let accountReads = 0;
+        const stop = observeSqliteRequests({
+            before({ model, action, args }) {
+                if (model !== 'Account' || action !== 'findUnique' || !args || typeof args !== 'object'
+                    || !('select' in args) || !args.select || typeof args.select !== 'object') return;
+                if ('encryptionMode' in args.select || 'tokenEpoch' in args.select) accountReads++;
+            },
+        });
+        try {
+            expect(await verifyCurrentExternalActionPrincipal(binding)).toMatchObject({ accountId: f.account.id });
+            expect(accountReads).toBe(1);
+        } finally {
+            stop();
+        }
+        await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: 'e2ee' } });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+        await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: 'plain', status: 'suspended' } });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+        await db.account.update({ where: { id: f.account.id }, data: { status: 'active', tokenEpoch: { increment: 1 } } });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+    });
 
     it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
         'admits a recursive descendant for %s and rejects removed or reparented membership', async actionId => {
@@ -133,9 +193,19 @@ describe('installed Session signed lifecycle scope', () => {
 
     it('admits lifecycle observation under a nested selected lead only while it remains in the readable subtree', async () => {
         const f = await fixture('session.archive');
+        // Keep cross-Account isolation observable even if a later subtree assertion fails.
+        const foreignAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const foreign = await f.createSession(foreignAccount.id);
+        await f.attach(foreign.id, f.root.id);
+        expect(await f.observe(foreign.id)).toBeNull();
         expect(await f.observe(f.root.id)).not.toBeNull();
         expect(await f.observe(f.child.id)).not.toBeNull();
-        expect(await f.observe(f.otherRoot.id)).toBeNull();
+        expect.soft(await f.observe(f.otherRoot.id)).toBeNull();
+        expect.soft(await f.observe()).toBeNull();
+        expect.soft(await f.verifyRequest('POST', '/v2/sessions/read-batch', {
+            sessionIds: [f.otherRoot.id], underSessionId: f.otherRoot.id,
+            includeSnapshot: true, includeTurns: false, includeMessages: false,
+        })).toBeNull();
         await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: f.child.id, relation: 'manager' } });
         await f.attach(f.child.id, f.otherRoot.id);
         expect(await f.observe(f.child.id)).toBeNull();
@@ -143,12 +213,205 @@ describe('installed Session signed lifecycle scope', () => {
         expect(await f.observe(f.child.id)).toBeNull();
         await f.attach(f.child.id, f.root.id);
         expect(await f.observe(f.child.id)).not.toBeNull();
-        const foreignAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const foreign = await f.createSession(foreignAccount.id);
-        await f.attach(foreign.id, f.root.id);
-        expect(await f.observe(foreign.id)).toBeNull();
         f.retirePublisher();
         expect(await f.observe(f.child.id)).toBeNull();
+    });
+
+    it('keeps Second opinion source transcript reads from admitting other caller Session GETs', async () => {
+        const f = await fixture('discussion.second_opinion.start');
+        expect(await f.verifyRequest('GET', `/v1/sessions/${f.root.id}/messages`, undefined,
+            f.root.id, 'discussion.second_opinion.start', 'session.transcript.get')).not.toBeNull();
+        expect(await f.verifyRequest('GET', `/v2/sessions/${f.root.id}/messages/replies/pending`, undefined,
+            f.root.id, 'discussion.second_opinion.start', 'session.transcript.get')).toBeNull();
+    });
+
+    it.each([true, false] as const)(
+        'admits Review source transcript preparation without granting sibling Session reads (installed=%s)', async installed => {
+        const f = await fixture('review.start', installed);
+        expect(await f.verifyRequest('GET', '/v1/account/encryption/currentness')).not.toBeNull();
+        expect(await f.verifyRequest('GET', `/v2/sessions/${f.root.id}`, undefined,
+            f.root.id, 'review.start', 'session.transcript.get')).toMatchObject({
+            principal: { accountId: f.account.id },
+        });
+        expect(await f.verifyRequest('GET', `/v1/sessions/${f.root.id}/messages`, undefined,
+            f.root.id, 'review.start', 'session.transcript.get')).not.toBeNull();
+        expect(await f.verifyRequest('GET', `/v2/sessions/${f.root.id}?accessProjectionVersion=1`, undefined,
+            f.root.id, 'review.start', 'session.transcript.get')).not.toBeNull();
+        expect(await f.verifyRequest('GET', `/v1/sessions/${f.otherRoot.id}/messages`, undefined,
+            f.otherRoot.id, 'review.start', 'session.transcript.get')).not.toBeNull();
+        // Wrong-purpose negatives: sibling metadata/pending route, mutation, or mismatched effectActionId.
+        expect(await f.verifyRequest('GET', `/v2/sessions/${f.root.id}/messages/replies/pending`, undefined,
+            f.root.id, 'review.start', 'session.transcript.get')).toBeNull();
+        expect(await f.verifyRequest('POST', `/v1/sessions/${f.root.id}/messages`, { text: 'nope' },
+            f.root.id, 'review.start', 'session.transcript.get')).toBeNull();
+        expect(await f.verifyRequest('GET', `/v2/sessions/${f.root.id}`, undefined,
+            f.root.id, 'session.transcript.get', 'session.transcript.get')).toBeNull();
+        // Cross-person negative: another Account's installation key cannot sign under the requester's Review token.
+        const foreignKeys = nacl.sign.keyPair();
+        expect(await verifyExternalActionDomainExecutionRequest({
+            authorizationToken: f.authorization.token,
+            effectActionId: 'review.start',
+            encodedTarget: encodeExternalActionResolvedTargetV1(f.authorization.binding.target),
+            method: 'GET',
+            path: `/v2/sessions/${f.root.id}`,
+            sessionRouteTarget: { kind: 'session', sessionId: f.root.id, actionId: 'session.transcript.get' },
+            machineSignature: signExternalActionMachineRequestV1({
+                authorizationToken: f.authorization.token,
+                effectActionId: 'review.start',
+                target: f.authorization.binding.target,
+                installationId: f.machine.installationId!,
+                requestId: f.authorization.binding.requestId,
+                method: 'GET',
+                path: `/v2/sessions/${f.root.id}`,
+                privateKey: foreignKeys.secretKey,
+            }),
+        })).toBeNull();
+    });
+
+    it.each(['review.start', 'review.new_round', 'review.prepare_round', 'review.settle_round'] as const)(
+        'admits %s requester Review records without granting unrelated Artifact mutations', async actionId => {
+        const f = await fixture(actionId, false, true);
+        const id = crypto.randomUUID();
+        const path = `/v1/artifacts/${id}`;
+        const kind = encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 });
+        const reviewMetadata = { projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'running', currentRoundOrdinal: 1, startedAt: Date.now(), finishedAt: null };
+        // Home verifies signed JSON grammar and non-content Review metadata;
+        // the Artifact route owns access and the Account codec owns sealed bytes.
+        const create = ArtifactJsonCreateHttpInputV1Schema.parse({ id, kind, reviewMetadata,
+            header: 'sealed-header', body: 'sealed-body', dataEncryptionKey: 'sealed-key' });
+        const update = ArtifactJsonUpdateHttpInputV1Schema.parse({ kind, reviewMetadata,
+            header: 'sealed-header', body: 'sealed-body', expectedHeaderVersion: 0, expectedBodyVersion: 0 });
+        expect.soft(await f.verifyRequest('GET', path)).not.toBeNull();
+        expect.soft(await f.verifyRequest('POST', '/v1/artifacts', create)).not.toBeNull();
+        expect.soft(await f.verifyRequest('POST', path, update)).not.toBeNull();
+        const envelopes = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.parse({ artifactId: id,
+            expectedDataEncryptionKey: Buffer.alloc(SESSION_DATA_KEY_ENVELOPE_BYTES_V1).toString('base64'),
+            recipientKeyEnvelopes: [] });
+        expect.soft(await f.verifyRequest('GET', `${path}/access/recipients`)).not.toBeNull();
+        expect.soft(await f.verifyRequest('POST', `${path}/access/key-envelopes`, envelopes)).not.toBeNull();
+        expect(await f.verifyRequest('GET', `${path}/access/recipients?extra=1`)).toBeNull();
+        expect(await f.verifyRequest('POST', `${path}/access/key-envelopes`, { ...envelopes, artifactId: 'other' })).toBeNull();
+        expect(await f.verifyRequest('PUT', path, { body: 'changed' })).toBeNull();
+        expect(await f.verifyRequest('GET', `${path}/access/grants`)).toBeNull();
+        expect(await f.verifyRequest('GET', `${path}?extra=1`)).toBeNull();
+        expect(await f.verifyRequest('POST', '/v1/artifacts', { ...create, kind: 'prompt' })).toBeNull();
+        const { reviewMetadata: _reviewMetadata, ...unrelatedUpdate } = update;
+        expect(await f.verifyRequest('POST', path, unrelatedUpdate)).toBeNull();
+        expect(await f.verifyRequest('POST', `${path}/revisions/0/restore`, update)).toBeNull();
+        expect(await f.verifyRequest('POST', path, update, undefined,
+            actionId === 'review.start' ? 'review.new_round' : 'review.start')).toBeNull();
+    });
+
+    it.each([
+        { rootAction: 'review.start', childAction: 'scm.diffSummary.capture', sessionTarget: false },
+        { rootAction: 'review.prepare_round', childAction: 'scm.diffSummary.capture', sessionTarget: true },
+        { rootAction: 'review.new_round', childAction: 'scm.diffSummary.capture', sessionTarget: false },
+        { rootAction: 'review.start', childAction: 'scm.status.snapshot', sessionTarget: false },
+        { rootAction: 'review.new_round', childAction: 'scm.status.snapshot', sessionTarget: false },
+    ] as const)('admits $rootAction SCM preparation $childAction under its signed workspace', async ({ rootAction, childAction, sessionTarget }) => {
+        const f = await fixture(rootAction, false, sessionTarget, '/repo');
+        const target = f.authorization.binding.target;
+        const prepared = await f.verifyRequest('GET', `/v1/machines/${f.machine.id}`, undefined, undefined, childAction);
+        expect.soft(prepared).toMatchObject({ effectActionId: childAction, target,
+            principal: { accountId: f.account.id } });
+        expect(await f.verifyRequest('GET', `/v1/machines/${crypto.randomUUID()}`, undefined, undefined, childAction)).toBeNull();
+        expect(await f.verifyRequest('DELETE', `/v1/machines/${f.machine.id}`, undefined, undefined, childAction)).toBeNull();
+        expect(await f.verifyRequest('GET', '/v1/features/authenticated', undefined, undefined, childAction)).toBeNull();
+        expect(await f.verifyRequest('GET', `/v1/machines/${f.machine.id}`, undefined, undefined, 'scm.remote.push')).toBeNull();
+
+        const nativeMethod = getActionSpec(childAction).bindings?.rpcMethod;
+        if (!nativeMethod) throw new Error('Expected addressed SCM preparation');
+        const method = `${f.machine.id}:${nativeMethod}`;
+        const requestId = crypto.randomUUID();
+        const input = childAction === 'scm.diffSummary.capture'
+            ? { cwd: '/repo', source: { kind: 'branch', base: 'main', head: 'HEAD' }, projection: { kind: 'index' } }
+            : { cwd: '/repo', detail: 'facts', operationStateVersion: 1, outcomeVersion: 1 };
+        const params = createTargetedActionRpcRequestV1(input, target);
+        const signature = signExternalActionMachineRpcRequestV1({ authorizationToken: f.authorization.token,
+            effectActionId: childAction, target, installationId: f.machine.installationId!, method, requestId, params,
+            privateKey: f.keys.secretKey });
+        const execution = { v: 1 as const, authorization: f.authorization, effectActionId: childAction, target,
+            installationId: f.machine.installationId!, machineSignature: signature };
+        expect.soft(await verifyExternalActionMachineRpcExecution(execution, { method, requestId, params }))
+            .toMatchObject({ effectActionId: childAction, target, principal: { accountId: f.account.id } });
+        // The admitted target owns workspace identity; the signature owns the child bytes.
+        if (target.kind === 'machine' && target.project) {
+            const changedTarget = { ...target, project: { ...target.project, directory: '/other-repo' } };
+            const changedParams = createTargetedActionRpcRequestV1({ ...input, cwd: '/other-repo' }, changedTarget);
+            const changedSignature = signExternalActionMachineRpcRequestV1({ authorizationToken: f.authorization.token,
+                effectActionId: childAction, target: changedTarget, installationId: f.machine.installationId!, method,
+                requestId, params: changedParams, privateKey: f.keys.secretKey });
+            expect(await verifyExternalActionMachineRpcExecution({ ...execution, target: changedTarget, machineSignature: changedSignature },
+                { method, requestId, params: changedParams })).toBeNull();
+        }
+        expect(await verifyExternalActionMachineRpcExecution(execution, { method, requestId,
+            params: createTargetedActionRpcRequestV1({ ...input, cwd: '/other-repo', source: { kind: 'branch', base: 'private', head: 'HEAD' } }, target) })).toBeNull();
+        const wrongMethod = `${f.machine.id}:${getActionSpec('scm.remote.push').bindings?.rpcMethod}`;
+        const wrongMethodSignature = signExternalActionMachineRpcRequestV1({ authorizationToken: f.authorization.token,
+            effectActionId: childAction, target, installationId: f.machine.installationId!, method: wrongMethod,
+            requestId, params, privateKey: f.keys.secretKey });
+        expect(await verifyExternalActionMachineRpcExecution({ ...execution, machineSignature: wrongMethodSignature },
+            { method: wrongMethod, requestId, params })).toBeNull();
+        for (const unrelatedRoot of ['review.settle_round', 'execution.run.action']) {
+            const unrelated = await fixture(unrelatedRoot, false, false, '/repo');
+            expect(await unrelated.verifyRequest('GET', `/v1/machines/${unrelated.machine.id}`, undefined, undefined, childAction)).toBeNull();
+        }
+    });
+
+    it.each([
+        { rootAction: 'review.start', childAction: 'workflow.run.start', sessionTarget: true },
+        { rootAction: 'review.new_round', childAction: 'workflow.run.get', sessionTarget: false },
+        { rootAction: 'review.new_round', childAction: 'workflow.run.start', sessionTarget: false },
+    ] as const)('admits $rootAction child $childAction through the real Workflow storage adapter', async ({ rootAction, childAction, sessionTarget }) => {
+        const f = await fixture(rootAction, false, sessionTarget);
+        // Replace HTTP and the local installation lookup; retain storage, signing and server admission.
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: null });
+        const installation = vi.spyOn(currentMachineInstallation, 'readCurrentMachineInstallation').mockResolvedValue(null);
+        try {
+            const storage = createCliWorkflowRunStorage({ token: 'unused-daemon-token', serverHttpBaseUrl: 'https://home.test' },
+                async () => null, (context, effectActionId, request) => {
+                    const resolved = resolveExternalActionServerRequestHeaders({ context, effectActionId, ...request,
+                        daemonToken: 'unused-daemon-token', serverIdentityId: f.authorization.binding.serverIdentityId,
+                        installationId: f.machine.installationId!, privateKey: f.keys.secretKey });
+                    if (!resolved.ok) throw new Error(resolved.reason);
+                    return resolved.headers;
+                }, value => typeof value === 'string' && value.trim() ? value.trim() : null);
+            const execute = async (targetId: string) => {
+                const target = sessionTarget ? { kind: 'session' as const, sessionId: targetId }
+                    : { kind: 'machine' as const, machineId: targetId };
+                // workflowFamily passes the actual child Action and unchanged context to this factory.
+                await storage.createWorkflowRunStorage({ actionId: childAction, context: {
+                    surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: f.authorization,
+                    externalActionTarget: target,
+                } }).execute({ operation: 'get', runId: crypto.randomUUID() }, { publisherMachineId: f.machine.id });
+                const call = post.mock.calls.at(-1)!;
+                const header = (name: string) => {
+                    const value: unknown = call[2]?.headers?.[name];
+                    if (typeof value !== 'string') throw new Error(`Missing signed header ${name}`);
+                    return value;
+                };
+                expect(header(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBe(childAction);
+                expect(header(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER)).toBe(encodeExternalActionResolvedTargetV1(target));
+                const refusals: string[] = [];
+                const verified = await verifyExternalActionDomainExecutionRequest({
+                    authorizationToken: header(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER),
+                    effectActionId: header(EXTERNAL_ACTION_EFFECT_ACTION_HEADER),
+                    encodedTarget: header(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER),
+                    machineSignature: header(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER),
+                    method: 'POST', path: new URL(call[0]).pathname, body: call[1],
+                    resolveCurrentSessionMachine: async () => f.machine.id,
+                    onRefusal: phase => refusals.push(phase),
+                });
+                expect(refusals).toEqual(targetId === (sessionTarget ? f.root.id : f.machine.id) ? [] : ['resolved_target']);
+                return verified;
+            };
+            expect.soft(await execute(sessionTarget ? f.root.id : f.machine.id)).not.toBeNull();
+            expect(await execute(f.otherRoot.id)).toBeNull();
+            expect(await f.verifyRequest('POST', '/v3/automations/runs/workflow-storage',
+                { operation: 'cancel', runId: crypto.randomUUID(), publisherMachineId: f.machine.id, expectedRevision: 1 },
+                undefined, 'workflow.run.cancel')).toBeNull();
+        } finally { post.mockRestore(); installation.mockRestore(); }
     });
 
     it('retains the Archive root while admitting only its led Stop preparation effect', async () => {

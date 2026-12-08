@@ -1,12 +1,35 @@
+import { withActionFailureDiagnostic, carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { randomUUID } from 'node:crypto';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import { readTargetActionDiagnosticConfidentiality } from './diagnostics';
+import { projectContributedActionExecuteResult } from './services/actions';
+import { createMachineProvisionersInvocationService } from './services/machineProvisioners';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { ActionOperationProgressV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { FileDownloadDestinationV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import { consumeApprovedEnvironmentApprovalScopeV1,
+    type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
+import { withMachineLocalDatabaseAgentLevelV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
+import { createActionAutomationInvocationV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
+import { isActionEffectHookableV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createPluginActionInvocation, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginHostAccessRequestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import type { PluginActionPresentUserGatePolicy, PluginActionInputParser } from '@happier-dev/protocol';
@@ -28,9 +51,16 @@ import {
     type PluginActionOperationProgressUpdateV1,
     type PluginInvocationCaller,
     type PluginInvocationContext,
+    type PluginServices,
+    type Disposable,
 } from '@happier-dev/plugin-sdk';
+import type { PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
+import { bindActionSessionTargetOperands, readActionSessionTargetOperands } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createHostReviewedChildPortV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionReadSetFailureV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import {
-    type ActionHandler,
     type PluginActionHandlerInvocation,
 } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -39,7 +69,6 @@ import {
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import {
     createTargetActionExecutor,
-    fingerprintTargetActionPolicy,
     projectTargetActionFailure,
     type TargetActionExecutionResult,
     type ResolvedTargetAction,
@@ -58,8 +87,12 @@ import type {
     PluginExternalActionContext,
     PluginInvocationServiceBinding,
     ManagedBootstrapCredentialInvocationBinding,
+    ManagedNativeCredentialInvocationBinding,
+    PluginInvocationServicesSeed,
 } from './services/types';
 import { createPluginInvocationPresentation } from './services/interactions';
+import { readReviewedSharedSaveAdmission } from './sharedSaveAdmission';
+import type { PluginSharedSaveAdmission } from '../context/secrets';
 import {
     createPluginInvocationLifetime,
     type PluginInvocationLifetime,
@@ -75,9 +108,16 @@ import {
     type HostCurrentSessionUiServices,
 } from '@/agent/runtime/state/currentSessionUiTypes';
 
+function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
+    return Array.isArray(value);
+}
+
 export type TargetActionDefinition = Readonly<{
     id: string;
     dangerLevel: PluginActionDangerLevelV2;
+    readOnly?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['readOnly'];
+    approvalScope?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['approvalScope'];
+    sessionTarget?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['sessionTarget'];
     scopes: readonly string[];
     surfaces: readonly string[];
     inputSchema?: object;
@@ -112,23 +152,57 @@ export type TargetActionInvocationRegistration = Readonly<{
     definition: TargetActionDefinition;
     inputParser?: PluginActionInputParser;
     resultParser?: PluginActionInputParser;
-    handler: ActionHandler<JsonValue, JsonValue | void>;
+    handler(input: JsonValue, context: PluginInvocationContext, admitted?: ActionExecutorContext): JsonValue | void | Promise<JsonValue | void>;
+    observeRead?: PluginActionReadObserver;
 }>;
 
-export type TargetActionInvocationResult = TargetActionExecutionResult;
+export type TargetActionInvocationResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>;
 
 type TargetActionPreDispatchResult = Readonly<{
     status: 'unavailable' | 'invalid';
     code: string;
     message: string;
 }>;
+type TargetActionFormAdmission = Readonly<{
+    status: 'admitted';
+    connectedAccountPurposeTarget?: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeBindingTargetV1;
+    connectedAccountTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
+    connectedAccountPlatformOperation?: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }>;
+    connectedAccountPurposeRuntime?: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime>;
+    connectedAccountPurposeBindings?: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>;
+    deploymentSource?: PluginInvocationServicesSeed['deploymentSource'];
+    managedWorkloads?: PluginInvocationServicesSeed['managedWorkloads'];
+    /** Captured by target-role admission, never derived from handler input. */
+    readDataRole?: PluginInvocationServicesSeed['readDataRole'];
+}>;
 
 type TargetActionConnectedAccountOperationBinding = Readonly<{
-    exactPurposeBindingSubjectId: string;
+    exactPurposeBindingSubjectId?: string;
+    watcherHttpAdapter?: PluginInvocationServiceBinding['watcherHttpAdapter'];
+    executeBrokeredAction?: Extract<import('@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission').ActionPurposeBindingAdmission, { kind: 'brokered' }>['execute'];
+    connectedAccountsOwner?: import('./services/connectedAccounts').StablePluginConnectedAccountsOwner;
     dispose(): void;
 }>;
 
+export type BrokeredActionCustodianGrant = Readonly<{
+    teamId: string;
+    resourceId: string;
+    purpose: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeV1;
+    source: import('@happier-dev/protocol/teams/credentials/sourceBindingV1').TeamCredentialSourceBindingV1;
+}>;
+
 export type InvokeTargetActionParams = Readonly<{
+    /** Existing originating operation identity, diagnostic only. */
+    requestId?: string;
+    /** Host-private sink captured from an admitted Domain's controller and receiver. */
+    machineConnectorSecrets?: PluginServices['machineConnectorSecrets'];
+    /**
+     * Set only by in-process host code that hands the executed value to a native
+     * executor as operands. That value skips the diagnostic redaction which
+     * corrupts machine data (URL userinfo). Failures and every other caller keep
+     * the public projection; the host consumer owns keeping it out of output.
+     */
+    hostConsumesExecutedValue?: true;
     pluginId: string;
     localId: string;
     input: unknown;
@@ -144,7 +218,14 @@ export type InvokeTargetActionParams = Readonly<{
     /** Host-private external API authority; never projected into plugin context. */
     externalActionContext?: PluginExternalActionContext;
     /** Original host-admitted source, distinct from immediate plugin capability identity. */
-    approvalContext?: import('@happier-dev/protocol').ActionExecutorContext;
+    approvalContext?: import('@happier-dev/protocol').ActionExecutorContext & Readonly<{
+        machineAdmission?: Pick<SocketRpcMachineAdmissionContextV1, 'actorAccountId' | 'machineId' | 'installationId'>;
+        authenticatedLocalRootCustody?: import('@/api/rpc/types').RpcLocalActionContext['authenticatedLocalRootCustody'];
+    }>;
+    /** Current daemon identity from the already matched approval replay placement. */
+    approvalReplayMachine?: PluginInvocationContext['chosenMachine'];
+    /** Account custody retained by the admitted containing Session. */
+    requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     /**
      * Exact target-occurrence fact from an admitted targeted operation. It is
      * private Action-dispatch evidence, not a caller assertion or SDK input.
@@ -154,8 +235,7 @@ export type InvokeTargetActionParams = Readonly<{
         occurrenceId: string;
     }>;
     /**
-     * Daemon ingress revalidates a mounted caller's live machine context at
-     * the last owner-controlled point before the target handler can effect.
+     * Local liveness of the admitted mount at the point of target effect.
      * This is request-scoped evidence, never persisted caller authority.
      */
     isMountedCallerCurrent?: () => boolean | Promise<boolean>;
@@ -165,37 +245,58 @@ export type InvokeTargetActionParams = Readonly<{
     messageAction?: MessageActionAvailableSnapshotV1;
     sessionId?: string;
     signal?: AbortSignal;
+    /** Resource-only constraint, enforced on the canonical normalized operand. */
+    requiredReadOnly?: true;
+    resourceSessionId?: string;
+    /** Host-private subscription sink; never authored Action input. */
+    readObservation?: Readonly<{ authorityPurpose?: string; invalidate(): void;
+        emit?(result: JsonValue): Promise<void>;
+        retire?(error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract): void;
+        accept(subscription: Disposable): void }>;
     facts?: ContributionPolicyFacts;
     requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
     /** Host-stamped durable target for exact API approval replay. */
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
-    /** Revalidate a durable approval against current policy before execution. */
+    /** Require consent for this admission even when the initial policy does not ask. */
     requireCurrentIntent?: true;
-    /** Current host Action-settings enablement for this exact qualified target Action. */
-    isEnabledByActionSettings?: () => boolean;
+    approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
     /** Current host Action-settings policy for this exact qualified target Action. */
-    isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown) => boolean;
+    isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
+        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean;
+    resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
+    operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
+    operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
     /** Host-private custody admission; never projected into plugin context. */
     beforeHandlerInvocation?: () => Promise<void>;
     /** Live host-owned managed credential lease, never selected by plugin code. */
     exactPurposeBindingSubjectId?: string;
+    /** Host-private custodian broker grant: Home verified this exact Team resource, purpose, and input digest. */
+    brokeredGrant?: BrokeredActionCustodianGrant;
+    /** Captured host route after managed custody admission. */
+    executeBrokeredAction?: TargetActionConnectedAccountOperationBinding['executeBrokeredAction'];
     /** Host-only streaming observer for an admitted managed native Exec role. */
     execOutputObserver?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
+    /** Host-only input of an admitted managed native `stream` channel. */
+    execChannelInput?: (process: Pick<import('@happier-dev/plugin-sdk/exec').PluginProcessHandle, 'write' | 'closeStdin'>) => () => void;
     execInvocationTimeoutMs?: number | null;
     /** Host-private exact admitted row material; never projected into SDK context. */
     managedBootstrapCredential?: ManagedBootstrapCredentialInvocationBinding;
-    /** Host-private cleanup retention for an issued, custody-admitted managed acquire. */
-    retainHandlerResultAfterCancellation?: true;
+    managedSshHostTrust?: PluginInvocationServicesSeed['managedSshHostTrust'];
+    managedNativeCredentials?: ManagedNativeCredentialInvocationBinding;
 }>;
 
 export type TargetActionInvocationPreparation = Readonly<
     | { kind: 'settled'; result: TargetActionInvocationResult }
     | {
         kind: 'ready';
+        actor?: ActionActorV1 | null;
         run(options?: Readonly<{
+            signal?: AbortSignal;
             operationProgress?: TargetActionOperationProgressPort;
+            operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
+            operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
         }>): Promise<TargetActionInvocationResult>;
     }
 >;
@@ -263,8 +364,15 @@ function unavailable(code: string, message: string): TargetActionInvocationResul
 
 export function createTargetActionInvocationRegistry(params: Readonly<{
     actions: readonly TargetActionInvocationRegistration[];
+    executionRealm?: 'account';
+    admitContributedSessionReadSet?: ReturnType<typeof createActionExecutor>['admitContributedSessionReadSet'];
+    resourceSessionHomeServerId?: string;
+    subjectKinds?: readonly PluginAutomationSubjectKindDeclarationV1[];
     expectedActions?: readonly Readonly<{ pluginId: string; localId: string }>[];
     readActions?: () => readonly TargetActionInvocationRegistration[];
+    resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
+    /** Required: a host without the Machine-local level reader would drop worktree/manual database approval floors (F10). */
+    readMachineLocalDatabaseAgentLevel: Parameters<typeof withMachineLocalDatabaseAgentLevelV1>[1];
     resolveAuthorizationFacts: (action: ResolvedTargetAction) => TargetActionAuthorizationFacts;
     evaluateCatalogPolicy?: (params: Readonly<{
         pluginId: string;
@@ -283,9 +391,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
     /** Join the host's exact demand before synchronous invocation services are exposed, including warm Actions. */
     prepareInvocationServices?(input: Readonly<{ pluginId: string; localId: string }>): Promise<void>;
     beginDiagnosticScope?: BeginPluginInvocationDiagnosticScope;
+    /** `purpose: 'result'` projects a successful result: credential material only, not declared operands. */
     redactDiagnosticText?: (
         scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
         value: string,
+        purpose?: 'result',
     ) => string;
     completeDiagnosticScope?: (
         scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
@@ -309,19 +419,30 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         sessionId?: string;
         signal: AbortSignal;
         isCurrent(): boolean;
-    }>): Promise<TargetActionPreDispatchResult | null>;
+        approvalContext?: import('@happier-dev/protocol').ActionExecutorContext;
+        brokeredGrant?: BrokeredActionCustodianGrant;
+        exactPurposeBindingSubjectId?: string;
+    }>): Promise<TargetActionPreDispatchResult | TargetActionFormAdmission | null>;
     /**
      * Host-private binding for this one admitted target-Action correlation.
      * It is deliberately neither a occurrenceId nor a background-service lease.
      */
     bindConnectedAccountActionOperation?(input: Readonly<{
         pluginId: string;
+        pluginVersion: string;
+        caller?: PluginInvocationCaller;
+        approvalContext?: import('@happier-dev/protocol').ActionExecutorContext;
         localId: string;
-        input: unknown;
+        input: JsonValue;
         correlationId: string;
         signal: AbortSignal;
         isCurrent(): boolean;
         recordOperationCredentialUse?: import('@happier-dev/protocol').ActionExecutorContext['recordOperationCredentialUse'];
+        admittedPurposeTarget?: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeBindingTargetV1;
+        admittedTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
+        admittedPlatformOperation?: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }>;
+        admittedPurposeRuntime?: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime>;
+        admittedPurposeBindings?: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>;
     }>): Promise<TargetActionConnectedAccountOperationBinding | TargetActionPreDispatchResult | null>;
 }>): Readonly<{
     expects(pluginId: string, localId: string): boolean;
@@ -351,9 +472,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
      * `refresh()` re-indexes every Action, so recompiling an unchanged Action occurrence wastes
      * preparation even when another plugin is the one that changed.
      *
-     * `createPluginActionInvocation` reads only the ids, the two schemas and the registry
-     * signal. When all of those are the identical values the previous entry was prepared from,
-     * a recompilation can only reproduce the validators it already holds.
+     * A republish may rebuild the JSON declarations of the same occurrence. Keep the prepared
+     * invocation when its schemas, read effect and executable parsers still agree so a pending
+     * dispatch keeps the admission it already prepared.
      */
     function canReusePreparedInvocation(
         previous: IndexedAction,
@@ -364,10 +485,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             && previous.registration.pluginId === registration.pluginId
             && previous.registration.localId === registration.localId
             && previous.registration.occurrenceId === registration.occurrenceId
-            && previous.registration.definition.inputSchema === registration.definition.inputSchema
-            && previous.registration.definition.resultSchema === registration.definition.resultSchema
             && previous.registration.inputParser === registration.inputParser
-            && previous.registration.resultParser === registration.resultParser;
+            && previous.registration.resultParser === registration.resultParser
+            && sameStrictJsonValue(previous.registration.definition.readOnly, registration.definition.readOnly)
+            && sameStrictJsonValue(previous.registration.definition.inputSchema, registration.definition.inputSchema)
+            && sameStrictJsonValue(previous.registration.definition.resultSchema, registration.definition.resultSchema);
     }
 
     function buildIndex(
@@ -387,6 +509,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             const definition: TargetActionDefinition = Object.freeze({
                 id: registration.definition.id,
                 dangerLevel: registration.definition.dangerLevel,
+                ...(registration.definition.approvalScope === undefined ? {} : { approvalScope: registration.definition.approvalScope }),
+                ...(registration.definition.readOnly === undefined ? {} : { readOnly: registration.definition.readOnly }),
+                ...(registration.definition.sessionTarget === undefined ? {} : { sessionTarget: registration.definition.sessionTarget }),
                 scopes: Object.freeze([...registration.definition.scopes]),
                 surfaces: Object.freeze([...registration.definition.surfaces]),
                 ...(registration.definition.confirmation === undefined
@@ -429,6 +554,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 : createPluginActionInvocation({
                     pluginId: registration.pluginId,
                     localId: registration.localId,
+                    declaration: definition,
                     ...(definition.inputSchema === undefined ? {} : { inputSchema: definition.inputSchema }),
                     ...(registration.inputParser === undefined ? {} : { inputParser: registration.inputParser }),
                     ...(definition.resultSchema === undefined ? {} : { resultSchema: definition.resultSchema }),
@@ -474,33 +600,77 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         serviceBinding: PluginInvocationServiceBinding,
         correlationId: string,
         lifetime: PluginInvocationLifetime,
+        sharedSaveAdmission?: PluginSharedSaveAdmission,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
+        const admittedContext = invocation.approvalContext;
+        const requesterAccountId = readAdmittedActionRequesterAccountId(
+            admittedContext, invocation.externalActionContext?.externalActionExecutionAuthorization,
+        );
+        const readCurrentPluginOccurrenceId = params.readCurrentPluginOccurrenceId;
         let actionHandlerInvocation: PluginActionHandlerInvocation | undefined = 'notStarted';
         const operationProgress = registration.definition.operation
             ? invocation.operationProgress
             : undefined;
         let operationSettled = false;
-        const result = await preparedInput.invoke({
+        const invokePrepared = invocation.readObservation ? preparedInput.observe : preparedInput.invoke;
+        let admittedPurposeTarget: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeBindingTargetV1 | undefined;
+        let admittedTeamPrincipal: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }> | undefined;
+        let admittedPlatformOperation: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }> | undefined;
+        let admittedPurposeRuntime: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime> | undefined;
+        let admittedPurposeBindings: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding> | undefined;
+        let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
+        let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
+        let readDataRole: PluginInvocationServicesSeed['readDataRole'];
+        const redactDiagnosticText = params.redactDiagnosticText;
+        const result = await invokePrepared({
+            recordDiagnostic: diagnostic => logger.warnLocalFile('[Deployment] Unavailable', {
+                ...diagnostic, requestId: invocation.requestId ?? correlationId,
+            }),
+            ...(redactDiagnosticText ? { recordUnexpectedHandlerFailure: (error: unknown) => {
+                if (!(error instanceof Error)) return;
+                const scope = { pluginId: registration.pluginId, occurrenceId: registration.occurrenceId, correlationId };
+                const stack = error.stack;
+                const message = error.message;
+                const topFrame = stack?.split('\n').slice(1).find(line => /^\s+at /.test(line))?.trim();
+                logger.warnLocalFile('Plugin Action handler exception', {
+                    pluginId: registration.pluginId, localId: registration.localId,
+                    requestId: invocation.requestId ?? correlationId,
+                    message: redactDiagnosticText(scope, message),
+                    ...(topFrame ? { topFrame: redactDiagnosticText(scope, topFrame) } : {}),
+                });
+            } } : {}),
             ...(invocation.signal ? { signal: invocation.signal } : {}),
-            ...(invocation.retainHandlerResultAfterCancellation
-                ? { retainHandlerResultAfterCancellation: () => actionHandlerInvocation === undefined }
-                : {}),
             ...(params.revalidateActionFormInput
                 ? {
-                    preDispatch: ({ input, signal }) => (
-                        params.revalidateActionFormInput!({
+                    preDispatch: async ({ input, signal }) => {
+                        const admission = await params.revalidateActionFormInput!({
                             pluginId: registration.pluginId,
                             localId: registration.localId,
                             input,
                             ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
                             signal,
                             isCurrent: indexed.isCurrent,
-                        })
-                    ),
+                            ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+                            ...(invocation.brokeredGrant ? { brokeredGrant: invocation.brokeredGrant } : {}),
+                            ...(invocation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: invocation.exactPurposeBindingSubjectId } : {}),
+                        });
+                        if (admission?.status === 'admitted') {
+                            admittedPurposeTarget = admission.connectedAccountPurposeTarget;
+                            admittedTeamPrincipal = admission.connectedAccountTeamPrincipal;
+                            admittedPurposeRuntime = admission.connectedAccountPurposeRuntime;
+                            admittedPurposeBindings = admission.connectedAccountPurposeBindings;
+                            admittedPlatformOperation = admission.connectedAccountPlatformOperation;
+                            deploymentSource = admission.deploymentSource;
+                            managedWorkloads = admission.managedWorkloads;
+                            readDataRole = admission.readDataRole;
+                            return null;
+                        }
+                        return admission;
+                    },
                 }
                 : {}),
-            handler: async ({ input, qualifiedId, signal }) => {
+            handler: async ({ input, qualifiedId, signal, isReadOnly }) => {
                 const abortContext = () => {
                     lifetime.settleContext();
                 };
@@ -523,7 +693,59 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 const messageAction = invocation.messageAction
                     ? Object.freeze({ ...invocation.messageAction })
                     : undefined;
+                const destination = isJsonObject(input)
+                    ? FileDownloadDestinationV1Schema.safeParse(input.destination) : null;
+                const fileDownload = invocation.approvalContext?.prepareFileDownload
+                    && (registration.definition.dangerLevel === 'writesLocal' || registration.definition.dangerLevel === 'destructive')
+                    && !isReadOnly
+                    && destination?.success ? Object.freeze({ destinationId: destination.data.destinationId,
+                        retirementSignal: registryController.signal, operationAcceptance: invocation.operationAcceptance,
+                        operationOwnerUpdate: invocation.operationOwnerUpdate,
+                        publish: invocation.approvalContext.prepareFileDownload }) : undefined;
+                let observedAuthorityRetired = false;
+                const retireObservedRead = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => {
+                    if (observedAuthorityRetired) return;
+                    observedAuthorityRetired = true;
+                    if (invocation.readObservation?.retire) invocation.readObservation.retire(error);
+                    else invocation.readObservation?.invalidate();
+                };
+                const retireReadObservation = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => {
+                    if (lifetime.signal.aborted || !indexed.isCurrent()) return;
+                    retireObservedRead(error);
+                    lifetime.settleContext();
+                };
+                const context = invocation.approvalContext;
+                // The policy gate has admitted this exact handler input. The
+                // person's own app press supplies intent for its nested effects;
+                // relaying to the Account host must not create another Ask.
+                const ownUiPress = context?.surface === 'ui'
+                    && (isPresentUserHostInvocation(context)
+                        || isHomeAdmittedPresentUserHostInvocation(context, 'action.invoke'));
+                const completedReviewParent = readHostReviewedParentV1(context);
+                // A bare press admits only the pressed Action (owner 2026-11-15, option A).
+                const reviewedParentByPress = !completedReviewParent && ownUiPress;
+                const reviewedParent = completedReviewParent
+                    ?? (ownUiPress ? createHostReviewedChildPortV1({
+                        actionId: 'action.invoke',
+                        input: { action: { pluginId: registration.pluginId, localId: registration.localId }, input },
+                        context, reviewAdmitted: true,
+                    }).parent : null);
+                const operationAcceptance = invocation.operationAcceptance ?? invocation.approvalContext?.operationAcceptance;
+                const operationOwnerUpdate = invocation.operationOwnerUpdate ?? invocation.approvalContext?.operationOwnerUpdate;
                 const seed = Object.freeze({
+                    admittedRequesterAccountId: requesterAccountId ?? null,
+                    ...(invocation.machineConnectorSecrets ? { machineConnectorSecrets: invocation.machineConnectorSecrets } : {}),
+                    ...(deploymentSource ? { deploymentSource } : {}),
+                    ...(managedWorkloads ? { managedWorkloads } : {}),
+                    ...(readDataRole ? { readDataRole } : {}),
+                    ...(reviewedParent ? { reviewedParent } : {}),
+                    ...(reviewedParentByPress ? { reviewedParentByPress: true as const } : {}),
+                    ...(ownUiPress ? { presentUserIntent: 'confirmed' as const } : {}),
+                    ...(operationAcceptance && operationOwnerUpdate ? { finiteOperation: Object.freeze({
+                        operationAcceptance, operationOwnerUpdate,
+                    }) } : {}),
+                    ...(fileDownload ? { fileDownload } : {}),
+                    ...(sharedSaveAdmission ? { sharedSaveAdmission } : {}),
                     plugin: Object.freeze({ id: registration.pluginId, version: registration.pluginVersion }),
                     contribution: Object.freeze({ id: registration.localId, qualifiedId }),
                     occurrenceId: registration.occurrenceId,
@@ -531,6 +753,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ? {}
                         : { sourceCustody: registration.sourceCustody }),
                     correlationId,
+                    ...(invocation.requestId === undefined ? {} : { requestId: invocation.requestId }),
                     surface: invocation.surface,
                     ...(invocation.caller ? { caller: invocation.caller } : {}),
                     ...(invocation.initiatingActionCaller ? { initiatingActionCaller: invocation.initiatingActionCaller } : {}),
@@ -539,6 +762,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ? { externalActionContext: invocation.externalActionContext }
                         : {}),
                     ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+                    ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
+                    actionInput: input,
                     ...(invocation.selectedActionInputCarrier
                         ? { selectedActionInputCarrier: invocation.selectedActionInputCarrier }
                         : {}),
@@ -560,9 +785,17 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     signal: lifetime.signal,
                     redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
                     isOccurrenceCurrent: indexed.isCurrent,
+                    ...(readCurrentPluginOccurrenceId
+                        ? { readCurrentOccurrenceId: () => readCurrentPluginOccurrenceId(registration.pluginId) }
+                        : {}),
                     retainCleanup: lifetime.retainCleanup,
+                    ...(invocation.readObservation ? { retireReadObservation } : {}),
                     ...(invocation.managedBootstrapCredential
                         ? { managedBootstrapCredential: invocation.managedBootstrapCredential }
+                        : {}),
+                    ...(invocation.managedSshHostTrust ? { managedSshHostTrust: invocation.managedSshHostTrust } : {}),
+                    ...(invocation.managedNativeCredentials
+                        ? { managedNativeCredentials: invocation.managedNativeCredentials }
                         : {}),
                 });
                 let connectedAccountOperationBinding:
@@ -599,12 +832,20 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     // immediately before this handler (the executor `invoke`
                     // callback). Admitted work now runs under its captured
                     // lease; only cancellation stops it.
-                    const operationResult = await runTracedExternalActionInnerStage('contributed.connected_account.bind', async () => invocation.exactPurposeBindingSubjectId === undefined
+                    const operationResult = await runTracedExternalActionInnerStage('contributed.connected_account.bind', async () => invocation.exactPurposeBindingSubjectId === undefined && invocation.executeBrokeredAction === undefined
                         ? await params.bindConnectedAccountActionOperation?.({
                         pluginId: registration.pluginId,
+                        pluginVersion: registration.pluginVersion,
+                        ...(invocation.caller ? { caller: invocation.caller } : {}),
+                        ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
                         localId: registration.localId,
                         input,
                         correlationId,
+                        ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
+                        ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
+                        ...(admittedPurposeRuntime ? { admittedPurposeRuntime } : {}),
+                        ...(admittedPurposeBindings ? { admittedPurposeBindings } : {}),
+                        ...(admittedPlatformOperation ? { admittedPlatformOperation } : {}),
                         ...(seed.approvalContext?.recordOperationCredentialUse
                             ? { recordOperationCredentialUse: seed.approvalContext.recordOperationCredentialUse }
                             : {}),
@@ -629,26 +870,73 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             message: 'Plugin action operation retired before dispatch',
                         });
                     }
+                    const executeBrokeredAction = invocation.executeBrokeredAction
+                        ?? connectedAccountOperationBinding?.executeBrokeredAction;
+                    if (executeBrokeredAction) {
+                        const carriesGuestHostKey = seed.managedBootstrapCredential?.role === 'acquire'
+                            && isJsonObject(input) && typeof input.guestHostPublicKey === 'string';
+                        const remote = projectContributedActionExecuteResult(await executeBrokeredAction({
+                            input,
+                            ...(carriesGuestHostKey ? { readGuestHostPrivateKey: async () => {
+                                const service = createMachineProvisionersInvocationService({ seed });
+                                if (!service) throw new PluginError({ code: 'plugin_service_unavailable' });
+                                const lease = await service.materializeGuestHostCredential();
+                                try { return new TextDecoder().decode(lease.bytes); }
+                                finally { await lease.dispose(); }
+                            } } : {}),
+                            ...(invocation.beforeHandlerInvocation ? { beforeHandlerInvocation: invocation.beforeHandlerInvocation } : {}),
+                        }));
+                        if (remote.status !== 'executed') {
+                            const failure = { code: remote.code, message: remote.message,
+                                ...(remote.retryable === undefined ? {} : { retryable: remote.retryable }),
+                                ...readPluginActionFailureAuthorPayload(remote.data) };
+                            if (remote.actionHandlerInvocation === 'notStarted') throw createPluginActionHandlerNotStartedError(failure);
+                            actionHandlerInvocation = undefined;
+                            throw new PluginError(failure);
+                        }
+                        actionHandlerInvocation = undefined;
+                        return remote.value;
+                    }
                     const exactPurposeBindingSubjectId = invocation.exactPurposeBindingSubjectId
                         ?? connectedAccountOperationBinding?.exactPurposeBindingSubjectId;
+                    const watcherHttpAdapter = connectedAccountOperationBinding?.watcherHttpAdapter;
                     const effectiveServiceBinding = exactPurposeBindingSubjectId !== undefined
-                        || invocation.execOutputObserver !== undefined || invocation.execInvocationTimeoutMs !== undefined
+                        || watcherHttpAdapter !== undefined
+                        || invocation.execOutputObserver !== undefined || invocation.execChannelInput !== undefined
+                        || invocation.execInvocationTimeoutMs !== undefined
                         ? Object.freeze({
                             ...serviceBinding,
                             ...(exactPurposeBindingSubjectId === undefined ? {} : { exactPurposeBindingSubjectId }),
+                            ...(watcherHttpAdapter ? { watcherHttpAdapter } : {}),
+                            ...(connectedAccountOperationBinding?.connectedAccountsOwner
+                                ? { connectedAccountsOwner: connectedAccountOperationBinding.connectedAccountsOwner } : {}),
                             ...(invocation.execOutputObserver === undefined ? {} : { execOutputObserver: invocation.execOutputObserver }),
+                            ...(invocation.execChannelInput === undefined ? {} : { execChannelInput: invocation.execChannelInput }),
                             ...(invocation.execInvocationTimeoutMs === undefined ? {} : { execInvocationTimeoutMs: invocation.execInvocationTimeoutMs }),
                         })
                         : serviceBinding;
                     const services = params.createServices(seed, effectiveServiceBinding);
+                    const localCustody = admittedContext?.authenticatedLocalRootCustody;
+                    const savedHealthCheck = admittedContext?.admittedSavedHealthCheck;
+                    const chosenMachine = savedHealthCheck?.observer ?? admittedContext?.machineAdmission
+                        ?? localCustody ?? invocation.approvalReplayMachine;
                     const context: PluginInvocationContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
                         surface: seed.surface,
                         invokedAtMs: lifetime.invokedAtMs,
                         invocationId: seed.correlationId,
+                        ...(seed.requestId === undefined ? {} : { requestId: seed.requestId }),
                         ...(seed.caller ? { caller: seed.caller } : {}),
+                        ...(seed.admittedRequesterAccountId ? { requesterAccount: Object.freeze({ accountId: seed.admittedRequesterAccountId }) } : {}),
+                        ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
+                            installationId: chosenMachine.installationId }) } : {}),
+                        ...(admittedContext ? { agentCaller: isAgentCaller(admittedContext),
+                            ...(admittedContext.authority ? { authority: admittedContext.authority } : {}),
+                        } : {}),
                         ...(seed.session ? { session: seed.session } : {}),
+                        ...(invocation.approvalContext?.sessionTargetsV1
+                            ? { sessionTargetsV1: invocation.approvalContext.sessionTargetsV1 } : {}),
                         ...(seed.messageAction ? { messageAction: seed.messageAction } : {}),
                         ...(registration.definition.operation?.progress === 'reported' && operationProgress
                             ? {
@@ -682,16 +970,72 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         }
                     }
                     actionHandlerInvocation = undefined;
+                    if (invocation.readObservation) {
+                        const observer = registration.observeRead;
+                        if (!observer && !invocation.readObservation.authorityPurpose) throw new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'The read Action has no dependency observer' });
+                        const invalidation = Object.freeze(Object.assign(() => {
+                            if (!lifetime.signal.aborted && indexed.isCurrent()) invocation.readObservation?.invalidate();
+                        }, { retire: retireReadObservation,
+                            ...(invocation.readObservation.emit ? { emit: async (value: JsonValue) => {
+                                if (lifetime.signal.aborted || !indexed.isCurrent()) return;
+                                const emitted = indexed.invocation.projectResult(value);
+                                const projected = projectTargetActionFailure(emitted, params.redactDiagnosticText
+                                    ? text => params.redactDiagnosticText!({ pluginId: registration.pluginId,
+                                        occurrenceId: registration.occurrenceId, correlationId }, text,
+                                        emitted.status === 'executed' ? 'result' : undefined) : undefined);
+                                if (projected.status !== 'executed') throw new PluginError({ code: projected.code, message: projected.message });
+                                await invocation.readObservation?.emit?.(projected.value);
+                            } } : {}),
+                        }));
+                        const subscription = invocation.readObservation.authorityPurpose
+                            ? context.services.connectedAccounts.watch(invocation.readObservation.authorityPurpose, () => {})
+                            : await observer!(input, invalidation, context);
+                        if (!subscription || typeof subscription.dispose !== 'function') {
+                            throw new PluginError({ code: 'plugin_action_read_observation_invalid', message: 'The read Action returned an invalid dependency observer' });
+                        }
+                        if (lifetime.signal.aborted || !indexed.isCurrent()) {
+                            await subscription.dispose();
+                            throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Observed Action authority retired during attachment' });
+                        }
+                        let disposed = false;
+                        let cleanup: void | Promise<void>;
+                        const onAbort = () => {
+                            void Promise.resolve(dispose()).catch(() => {});
+                            // A target can retire while its caller Resource remains
+                            // demanded. Its authority must be re-read, not silently kept.
+                            retireObservedRead();
+                        };
+                        const dispose = () => {
+                            if (disposed) return cleanup;
+                            disposed = true;
+                            lifetime.signal.removeEventListener('abort', onAbort);
+                            try { cleanup = subscription.dispose(); }
+                            catch (error) { cleanup = Promise.reject(error); }
+                            // Abort cleanup cannot replace the admitted read fact;
+                            // the invocation's existing private-cleanup owner retains it.
+                            if (cleanup) void cleanup.catch(() => {});
+                            return cleanup;
+                        };
+                        lifetime.retainCleanup({ async dispose() { await dispose(); } });
+                        lifetime.signal.addEventListener('abort', onAbort, { once: true });
+                        if (lifetime.signal.aborted || !indexed.isCurrent()) dispose();
+                        invocation.readObservation.accept(Object.freeze({ dispose }));
+                        return null;
+                    }
                     return await runTracedExternalActionInnerStage('contributed.handler', () =>
-                        registration.handler(input, context), { invocationId: correlationId });
+                        registration.handler(input, context, admittedContext), { invocationId: correlationId });
                 } finally {
                     signal.removeEventListener(
                         'abort',
                         abortConnectedAccountOperationBinding,
                     );
-                    disposeConnectedAccountOperationBinding();
+                    if (invocation.readObservation && !lifetime.signal.aborted) {
+                        // Its exact purpose selection belongs to the observed
+                        // dependency lifetime, not only observer installation.
+                        lifetime.retainCleanup({ async dispose() { disposeConnectedAccountOperationBinding(); } });
+                    } else disposeConnectedAccountOperationBinding();
                     signal.removeEventListener('abort', abortContext);
-                    lifetime.settleContext();
+                    if (!invocation.readObservation) lifetime.settleContext();
                 }
             },
         });
@@ -733,18 +1077,47 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 kind: 'settled' as const,
                 result: unavailable('plugin_action_handler_missing', 'No committed target action registration exists'),
             });
+            let correlationId: string = randomUUID();
+            const generationUnavailable = (
+                reason: 'registry_disposed' | 'registration_withdrawn' | 'occurrence_not_current' | 'prepared_invocation_replaced',
+            ): TargetActionInvocationResult => {
+                const realm = params.executionRealm ?? 'machine';
+                const code = 'plugin_action_generation_retired';
+                logger.warnLocalFile('Plugin Action generation refused', {
+                    pluginId: invocation.pluginId, localId: invocation.localId,
+                    code, realm, requestId: invocation.requestId ?? correlationId,
+                    reason, occurrenceId: indexed.registration.occurrenceId,
+                    currentOccurrenceId: actionsByKey.get(key)?.registration.occurrenceId ?? null,
+                    registryRetired: registryController.signal.aborted,
+                });
+                return Object.freeze({
+                    status: 'unavailable',
+                    code,
+                    message: 'Plugin action occurrence is no longer current',
+                    actionHandlerInvocation: 'notStarted',
+                    data: { failureCause: {
+                        phase: `plugin.action_generation.${realm}`,
+                        errorClass: 'Error',
+                        errorCode: code,
+                        nativeErrorReason: reason,
+                        httpStatus: null,
+                    } },
+                });
+            };
             if (registryController.signal.aborted) {
                 return Object.freeze({
                     kind: 'settled' as const,
-                    result: unavailable('plugin_action_generation_retired', 'Plugin action occurrence is no longer current'),
+                    result: generationUnavailable('registry_disposed'),
                 });
             }
             if (!indexed.isCurrent()) return Object.freeze({
                 kind: 'settled' as const,
-                result: unavailable('plugin_action_generation_retired', 'Plugin action occurrence is no longer current'),
+                result: generationUnavailable('occurrence_not_current'),
             });
             let operationProgress = invocation.operationProgress;
-            let correlationId: string = randomUUID();
+            let operationAcceptance = invocation.operationAcceptance;
+            let operationOwnerUpdate = invocation.operationOwnerUpdate;
+            let sharedSaveAdmission: PluginSharedSaveAdmission | undefined;
             const lifetime = createPluginInvocationLifetime(AbortSignal.any([
                 registryController.signal,
                 ...(invocation.signal ? [invocation.signal] : []),
@@ -778,9 +1151,13 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             if (rawInput.success) beginDiagnosticScope(rawInput.data);
             // The same normalized value is disclosed, fingerprinted and dispatched.
             // Durable replay must not run a transforming executable parser again.
-            const preparedInput = indexed.invocation.prepare(invocation.input, {
+            const qualifiedActionId = formatQualifiedPluginActionId({ pluginId: invocation.pluginId, localId: invocation.localId });
+            const admittedEffect = invocation.requireCurrentIntent === true
+                && invocation.approvalContext?.actionAutomationAdmission?.actionId === qualifiedActionId;
+            let preparedInput = indexed.invocation.prepare(invocation.input, {
                 ...(invocation.signal ? { signal: invocation.signal } : {}),
                 ...(invocation.requireCurrentIntent === true ? { inputAlreadyNormalized: true as const } : {}),
+                ...(admittedEffect ? { admittedEffect: true as const } : {}),
             });
             if (preparedInput.kind === 'settled') {
                 try {
@@ -790,7 +1167,185 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             rawInput.success ? { input: rawInput.data, secretInputPaths: indexed.registration.definition.secretInputPaths ?? [] } : undefined) });
                 } finally { await complete(); }
             }
+            if (invocation.readObservation && !invocation.readObservation.authorityPurpose && !indexed.registration.observeRead) {
+                await complete();
+                return Object.freeze({ kind: 'settled' as const, result: {
+                    ...unavailable('plugin_action_read_observation_unavailable', 'The read Action has no dependency observer'),
+                    actionHandlerInvocation: 'notStarted' as const,
+                } });
+            }
+            if ((invocation.requiredReadOnly || invocation.readObservation)
+                && !preparedInput.isReadOnly) {
+                await complete();
+                return Object.freeze({ kind: 'settled' as const,
+                    result: { ...unavailable('plugin_action_read_only_required', 'This Resource requires an explicitly declared read operand'), actionHandlerInvocation: 'notStarted' as const } });
+            }
+            const sessionTarget = indexed.registration.definition.sessionTarget;
+            let readSetFailures: readonly ActionSessionReadSetFailureV1[] | undefined;
+            if (sessionTarget && isActionSessionReadSetV1(sessionTarget)) {
+                const declaration = { ...sessionTarget, field: `input.${sessionTarget.field}` };
+                const snapshot = invocation.approvalContext?.sessionTargetsV1;
+                const wrappedInput = { input: preparedInput.input, action: { pluginId: invocation.pluginId, localId: invocation.localId } };
+                const resourceHome = invocation.resourceSessionId ? params.resourceSessionHomeServerId : undefined;
+                const serverId = invocation.approvalContext?.serverId ?? resourceHome;
+                if (!preparedInput.isReadOnly || invocation.resourceSessionId && !resourceHome) {
+                    await complete();
+                    return { kind: 'settled', result: unavailable('plugin_action_read_only_required', 'Session sets require a bound read Action') };
+                }
+                if (snapshot?.actionId === ACTION_INVOKE_ACTION_ID_V1 && snapshot.field === declaration.field
+                    && snapshot.contributedActionId === qualifiedActionId
+                    && bindActionSessionTargetOperands(wrappedInput, snapshot, declaration, true)
+                    && (!invocation.resourceSessionId || snapshot.targets.length === 1
+                        && snapshot.targets[0]?.sessionId === invocation.resourceSessionId
+                        && areServerProfileIdentifiersEquivalent(snapshot.targets[0].serverId, resourceHome)
+                        && areServerProfileIdentifiersEquivalent(snapshot.targets[0].serverId, serverId))) {
+                    // The outer Action admitted these exact operands. Preserve its single decision.
+                } else {
+                    const admit = params.admitContributedSessionReadSet;
+                    if (!admit) {
+                        await complete();
+                        return { kind: 'settled', result: unavailable('session_target_unavailable', 'Session read admission is unavailable') };
+                    }
+                    const readSet = await admit(declaration, wrappedInput, {
+                        ...invocation.approvalContext,
+                        ...(serverId ? { serverId } : {}),
+                        surface: invocation.surface,
+                        actionCaller: invocation.initiatingActionCaller ?? invocation.approvalContext?.actionCaller,
+                        sessionTargetsV1: undefined,
+                        signal: lifetime.signal,
+                        ...(invocation.resourceSessionId && resourceHome
+                            ? { expectedSessionAddress: { serverId: resourceHome, sessionId: invocation.resourceSessionId } } : {}),
+                    }).catch(error => { if (lifetime.signal.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' }; throw error; });
+                    if ('ok' in readSet) {
+                        await complete();
+                        return { kind: 'settled', result: unavailable(readSet.errorCode, readSet.error) };
+                    }
+                    if (readSet.targets) {
+                        const filtered = indexed.invocation.prepare(readSet.input.input, { signal: lifetime.signal, inputAlreadyNormalized: true });
+                        if (filtered.kind === 'settled') {
+                            await complete();
+                            return { kind: 'settled', result: filtered.result };
+                        }
+                        preparedInput = filtered;
+                        readSetFailures = readSet.failures;
+                        invocation = { ...invocation, approvalContext: { ...invocation.approvalContext, sessionTargetsV1: readSet.targets } };
+                    } else if (readSet.failures) {
+                        await complete();
+                        return { kind: 'settled', result: { status: 'executed',
+                            value: { kind: 'sessionReadSet', result: null, failures: readSet.failures } } };
+                    }
+                }
+            }
+            if (!isActionSessionReadSetV1(sessionTarget) && invocation.resourceSessionId && indexed.registration.definition.sessionTarget
+                && preparedInput.input !== null && typeof preparedInput.input === 'object' && !isJsonArray(preparedInput.input)) {
+                const operands = readActionSessionTargetOperands(preparedInput.input, indexed.registration.definition.sessionTarget.field);
+                if (operands.some(operand => operand.value !== invocation.resourceSessionId)) {
+                    await complete();
+                    return Object.freeze({ kind: 'settled' as const, result: {
+                        ...unavailable('plugin_action_resource_session_mismatch', 'Resource reads retain their exact host-stamped Session'),
+                        actionHandlerInvocation: 'notStarted' as const,
+                    } });
+                }
+            }
+            if (!isActionSessionReadSetV1(sessionTarget) && invocation.readObservation && indexed.registration.definition.sessionTarget
+                && preparedInput.input !== null && typeof preparedInput.input === 'object' && !isJsonArray(preparedInput.input)) {
+                const operands = readActionSessionTargetOperands(preparedInput.input, indexed.registration.definition.sessionTarget.field);
+                if (operands.some(operand => {
+                    try { return typeof normalizeSessionTargetV1(operand.value) !== 'string'; }
+                    catch { return true; }
+                })) {
+                    await complete();
+                    return Object.freeze({ kind: 'settled' as const, result: {
+                        ...unavailable('plugin_action_read_observation_session_unresolved', 'Read observation requires exact host-resolved Session operands'),
+                        actionHandlerInvocation: 'notStarted' as const,
+                    } });
+                }
+            }
             beginDiagnosticScope(preparedInput.input);
+            let environmentAdmission: ActionEnvironmentApprovalScopeAdmissionV1 | undefined;
+            const environmentScoped = indexed.registration.definition.approvalScope === 'environment';
+            if (invocation.requireCurrentIntent) {
+                const admitted = consumeApprovedEnvironmentApprovalScopeV1(environmentScoped, invocation.approvedEnvironmentScope);
+                if (admitted && 'ok' in admitted) {
+                    await complete();
+                    return { kind: 'settled', result: unavailable(admitted.errorCode, admitted.error) };
+                }
+                environmentAdmission = admitted;
+            } else if (environmentScoped) {
+                const resolveEnvironment = invocation.resolveEnvironmentApprovalScope ?? params.resolveEnvironmentApprovalScope
+                    ?? (async () => withActionFailureDiagnostic(
+                        { ok: false as const, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' },
+                        { phase: 'deployment.plugin.approval.scope', causeKind: 'client_required' },
+                        diagnostic => logger.warnLocalFile('[Deployment] Unavailable', { ...diagnostic, requestId: invocation.requestId ?? correlationId })));
+                // The requester may supply Environment custody. Machine-local policy still comes from this Machine.
+                const resolveScope = withMachineLocalDatabaseAgentLevelV1(resolveEnvironment, params.readMachineLocalDatabaseAgentLevel);
+                try {
+                    const admitted = await resolveScope({
+                        actionId: formatQualifiedPluginActionId({ pluginId: invocation.pluginId, localId: invocation.localId }),
+                        input: preparedInput.input,
+                        context: { ...invocation.approvalContext, signal: lifetime.signal },
+                        phase: 'prepare',
+                    });
+                    if ('errorCode' in admitted) {
+                        const diagnostic = readActionOutputDiagnostic(admitted);
+                        if (diagnostic) logger.warnLocalFile('[Deployment] Unavailable', {
+                            ...diagnostic, requestId: invocation.requestId ?? correlationId,
+                        });
+                        await complete();
+                        return Object.freeze({ kind: 'settled' as const, result: carryActionFailureDiagnostic({
+                            status: 'failed' as const, code: admitted.errorCode, message: admitted.error,
+                            actionHandlerInvocation: 'notStarted' as const,
+                        }, admitted) });
+                    }
+                    environmentAdmission = admitted;
+                } catch (error) {
+                    await complete();
+                    return Object.freeze({ kind: 'settled' as const, result: withActionFailureDiagnostic({
+                        status: 'failed' as const, code: 'deployment_unavailable', message: 'deployment_unavailable',
+                        actionHandlerInvocation: 'notStarted' as const,
+                    }, { phase: 'deployment.plugin.approval.scope', causeKind: 'native_failure', error },
+                    diagnostic => logger.warnLocalFile('[Deployment] Unavailable', { ...diagnostic, requestId: invocation.requestId ?? correlationId })) });
+                }
+            }
+            const automationPort = invocation.approvalContext?.actionAutomationPort;
+            const effectHookable = isActionEffectHookableV1(preparedInput.isReadOnly ? 'read' : 'external');
+            const context = { ...invocation.approvalContext,
+                actionRequestId: invocation.approvalContext?.actionRequestId || invocation.requestId || correlationId };
+            const projected = projectPluginActionApprovalScopeV1({
+                actionId: qualifiedActionId,
+                declaration: indexed.registration.definition.approvalScope, input: preparedInput.input,
+                pluginId: invocation.pluginId, subjectKinds: params.subjectKinds,
+                serverId: context.serverIdentityId ?? context.serverId,
+            });
+            if (!projected.ok) {
+                await complete();
+                return Object.freeze({ kind: 'settled' as const, result: Object.freeze({
+                    status: projected.code === 'subject_kind_unavailable' ? 'unavailable' as const : 'invalid' as const,
+                    code: projected.code === 'subject_kind_unavailable' ? 'plugin_action_generation_retired' : 'plugin_action_input_schema_invalid',
+                    message: projected.code, actionHandlerInvocation: 'notStarted' as const,
+                }) });
+            }
+            const subjects = projected.subjects;
+            if (!invocation.requireCurrentIntent && automationPort && effectHookable && !invocation.readObservation
+                && invocation.approvalContext?.actionAutomationAdmission?.actionId !== qualifiedActionId) {
+                const selection = await automationPort.select({ actionId: qualifiedActionId, input: preparedInput.input, context,
+                    ...(environmentAdmission?.scope ? { approvalScope: environmentAdmission.scope } : {}),
+                    ...(subjects.length ? { subjects } : {}),
+                    signal: lifetime.signal });
+                invocation = { ...invocation, approvalContext: { ...context,
+                    actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: qualifiedActionId,
+                        context, selection, port: automationPort }) } };
+            }
+            const settleAutomation = async (result: TargetActionInvocationResult) => {
+                const admission = invocation.approvalContext?.actionAutomationAdmission;
+                if (!effectHookable || invocation.readObservation || admission?.actionId !== qualifiedActionId
+                    || result.status === 'deferred') return result;
+                const settled = await admission.settle(withActionAutomationNoticesV1(
+                    result.status === 'executed' ? { ok: true, result: result.value }
+                        : { ok: false, errorCode: result.code, error: result.message }, result.automationNotices),
+                invocation.approvalContext);
+                return settled.automationNotices ? { ...result, automationNotices: settled.automationNotices } : result;
+            };
             const resolveCurrentAction = (): ResolvedTargetAction | null => {
                 const current = actionsByKey.get(key);
                 if (!current) return null;
@@ -811,12 +1366,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             invocation.invocationSurface ?? invocation.surface,
                             preparedInput.input,
                             invocation.invocationAuthority,
-                        ), preparedInput.input);
+                        ), preparedInput.input, environmentAdmission);
                 } catch {
                     // A failed host settings re-read cannot authorize a plugin Action.
                     approvalRequiredByActionSettings = true;
                 }
-                const action = {
+                return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
                     pluginId: registration.pluginId, localId: registration.localId,
                     occurrenceId: registration.occurrenceId, dangerLevel: registration.definition.dangerLevel,
@@ -838,17 +1393,33 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     })),
                     ...(availability ? { availability } : {}),
                     input: preparedInput.input,
+                    ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
                     secretInputPaths: registration.definition.secretInputPaths ?? [],
                     ...(registration.definition.secretInputLabels === undefined ? {} : {
                         secretInputLabels: registration.definition.secretInputLabels,
                     }),
                     pluginVersion: registration.pluginVersion,
                     ...(registration.definition.inputSchema === undefined ? {} : { inputSchema: registration.definition.inputSchema }),
-                };
-                return Object.freeze({ ...action, policyFingerprint: fingerprintTargetActionPolicy(action) });
+                    declaration: registration.definition,
+                    // The executor fingerprints the held policy when it requests current intent.
+                    policyFingerprint: '',
+                });
             };
             const executor = createTargetActionExecutor({
                 rawDiagnosticConfidentiality,
+                ...(invocation.hostConsumesExecutedValue ? { hostConsumesExecutedValue: true as const } : {}),
+                diagnostic: fact => {
+                    if (fact.status === 'failed') {
+                        logger.warnLocalFile('Plugin Action failed', {
+                            pluginId: invocation.pluginId, localId: invocation.localId, code: fact.code,
+                            requestId: invocation.requestId ?? correlationId,
+                            ...(fact.causeClass ? { causeClass: fact.causeClass } : {}),
+                            ...(fact.causeCode ? { causeCode: fact.causeCode } : {}),
+                            ...(fact.projectionCollapsed ? { projectionCollapsed: true } : {}),
+                            ...(fact.failureCause ? { failureCause: fact.failureCause } : {}),
+                        });
+                    }
+                },
                 resolve: resolveCurrentAction,
                 resolveAuthorizationFacts: params.resolveAuthorizationFacts,
                 resolveHostBinding: async (action) => await params.resolveHostBinding(action, {
@@ -859,22 +1430,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }),
                 invoke: async (action, args, serviceBinding) => {
                     const current = actionsByKey.get(key);
-                    if (!current || !indexed.isCurrent() || current.invocation !== indexed.invocation) {
-                        return unavailable('plugin_action_generation_retired', 'Plugin action occurrence is no longer current');
+                    if (!current) return generationUnavailable('registration_withdrawn');
+                    if (!indexed.isCurrent()) {
+                        return generationUnavailable(registryController.signal.aborted ? 'registry_disposed' : 'occurrence_not_current');
                     }
-                    try {
-                        if (invocation.isEnabledByActionSettings?.() === false) {
-                            return unavailable(
-                                'plugin_action_unavailable',
-                                'Plugin action is disabled by Action settings',
-                            );
-                        }
-                    } catch {
-                        return unavailable(
-                            'plugin_action_unavailable',
-                            'Plugin action settings are unavailable',
-                        );
-                    }
+                    if (current.invocation !== indexed.invocation) return generationUnavailable('prepared_invocation_replaced');
                     if (invocation.isMountedCallerCurrent) {
                         let mountedCallerCurrent = false;
                         try {
@@ -917,21 +1477,36 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                                 },
                             } } : {}),
                             ...(operationProgress ? { operationProgress } : {}),
+                            ...(operationAcceptance ? { operationAcceptance } : {}),
+                            ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
                         }),
                         serviceBinding,
                         correlationId,
                         lifetime,
+                        // A host-reviewed parent (e.g. the app's carried confirmation of this exact
+                        // action.invoke) admitted these operands instead of a current-intent round.
+                        sharedSaveAdmission ?? (args.reviewedChild
+                            ? readReviewedSharedSaveAdmission(preparedInput.input, assertSharedSaveCurrent) : undefined),
                     );
                 },
                 ...(params.redactDiagnosticText
                     ? {
-                        redactFailureText: (_action, value) => params.redactDiagnosticText!(
+                        redactFailureText: (_action, value, purpose) => params.redactDiagnosticText!(
                             diagnosticScope,
                             value,
+                            purpose,
                         ),
                     }
                     : {}),
             });
+            // A proposed shared save is admitted only by the reviewed current-intent round,
+            // so it takes that round even when the Action's own policy needs none.
+            const proposesSharedSave = readReviewedSharedSaveAdmission(preparedInput.input, () => {}) !== undefined;
+            const assertSharedSaveCurrent = () => {
+                if (lifetime.signal.aborted || !indexed.isCurrent()) {
+                    throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Shared save Action authority retired' });
+                }
+            };
             const prepared = await executor.prepare({
                     pluginId: invocation.pluginId, localId: invocation.localId, input: preparedInput.input,
                     surface: invocation.surface,
@@ -940,10 +1515,19 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
                     signal: lifetime.signal,
                     ...(invocation.replayPlacement ? { replayPlacement: invocation.replayPlacement } : {}),
-                    ...(invocation.requireCurrentIntent === true ? { requireCurrentIntent: true as const } : {}),
+                    ...(invocation.requireCurrentIntent === true || proposesSharedSave
+                        || invocation.approvalContext?.actionAutomationAdmission?.selection.before.length
+                        || [...(invocation.approvalContext?.actionAutomationAdmission?.selection.before ?? []),
+                            ...(invocation.approvalContext?.actionAutomationAdmission?.selection.after ?? [])]
+                            .some(row => row.consent && row.consent.status !== 'current')
+                        ? { requireCurrentIntent: true as const } : {}),
+                    ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
                     ...(invocation.requestCurrentIntent ? {
                         requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => {
+                            const reviewedSave = readReviewedSharedSaveAdmission(request.action.input, assertSharedSaveCurrent);
                             const result = await invocation.requestCurrentIntent!(request);
+                            sharedSaveAdmission = result.status === 'approved' && result.fingerprint === request.fingerprint
+                                ? reviewedSave : undefined;
                             if (result.status === 'approved' && result.fingerprint === request.fingerprint
                                 && result.artifactId !== undefined) {
                                 // Approval custody, not this preparation attempt, owns replay identity.
@@ -961,24 +1545,31 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     } : {}),
             });
             if (prepared.kind === 'settled') {
+                const result = await settleAutomation(prepared.result);
                 await complete();
-                return prepared;
+                return { ...prepared, result };
             }
             let runPromise: Promise<TargetActionInvocationResult> | null = null;
             return Object.freeze({
                 kind: 'ready' as const,
+                ...(prepared.actor === undefined ? {} : { actor: prepared.actor }),
                 run(options?: Readonly<{
+                    signal?: AbortSignal;
                     operationProgress?: TargetActionOperationProgressPort;
+                    operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
+                    operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
                 }>): Promise<TargetActionInvocationResult> {
                     if (runPromise) return runPromise;
                     operationProgress = options?.operationProgress ?? operationProgress;
-                    runPromise = prepared.run().then(async result => {
+                    operationAcceptance = options?.operationAcceptance ?? operationAcceptance;
+                    operationOwnerUpdate = options?.operationOwnerUpdate ?? operationOwnerUpdate;
+                    const abortFromOperation = () => { lifetime.settleContext(); };
+                    options?.signal?.addEventListener('abort', abortFromOperation, { once: true });
+                    if (options?.signal?.aborted) abortFromOperation();
+                    const completeAfterSettlement = async () => {
                         try {
                             await complete();
-                        } catch (error) {
-                            // An issued, validated native fact remains true
-                            // when releasing its private local lease fails.
-                            if (!invocation.retainHandlerResultAfterCancellation || result.status !== 'executed') throw error;
+                        } catch {
                             logger.warn('Plugin invocation private cleanup failed', {
                                 code: 'plugin_invocation_private_cleanup_failed',
                                 pluginId: diagnosticScope.pluginId,
@@ -986,11 +1577,25 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                                 correlationId: diagnosticScope.correlationId,
                             });
                         }
-                        return result;
-                    }, async error => {
-                        await complete();
-                        throw error;
-                    });
+                    };
+                    runPromise = (async () => {
+                        let retainObservation = false;
+                        try {
+                            const result = await settleAutomation(await prepared.run());
+                            retainObservation = Boolean(invocation.readObservation
+                                && result.status === 'executed' && !lifetime.signal.aborted);
+                            if (retainObservation) {
+                                // A successful observation retains target-owned services until
+                                // its Resource demand or the target occurrence retires.
+                                lifetime.signal.addEventListener('abort', () => { void completeAfterSettlement(); }, { once: true });
+                            }
+                            return readSetFailures && result.status === 'executed' ? { ...result,
+                                value: { kind: 'sessionReadSet', result: result.value ?? null, failures: readSetFailures } } : result;
+                        } finally {
+                            if (!retainObservation) await completeAfterSettlement();
+                            options?.signal?.removeEventListener('abort', abortFromOperation);
+                        }
+                    })();
                     return runPromise;
                 },
             });

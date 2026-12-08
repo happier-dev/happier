@@ -12,94 +12,12 @@
  */
 
 import { AcpBackend, type AcpBackendOptions } from './AcpBackend';
-import type { AcpPermissionHandler } from './permissions/acpPermissionHandler';
-import { DefaultTransport, type TransportHandler } from '../transport';
-import type {
-  AcpExtensionContextFactory,
-  AcpExtensionRegistration,
-} from './connection/types';
 
 /**
- * Simplified options for creating an ACP backend
+ * Options for creating an ACP backend: exactly the backend's own options, so the
+ * factory can never silently drop a field a caller sets.
  */
-export interface CreateAcpBackendOptions {
-  /** Agent name for identification */
-  agentName: string;
-
-  /** Working directory for the agent */
-  cwd: string;
-
-  /** Command to spawn the ACP agent. Required unless `networkTransport` is set. */
-  command?: string;
-
-  /** Arguments for the agent command */
-  args?: string[];
-
-  /** Environment variables to pass to the agent */
-  env?: Record<string, string>;
-
-  /** Environment variable names removed from the inherited child environment. */
-  unsetEnv?: readonly string[];
-
-  /** The host Exec owner supplied the complete process tuple. */
-  hostFinalizedLaunch?: true;
-
-  windowsVerbatimArguments?: boolean;
-
-  transformAgentChildLaunchEnvironment?:
-    AcpBackendOptions['transformAgentChildLaunchEnvironment'];
-
-  /** Declared ACP network endpoint used instead of spawning a child process. */
-  networkTransport?: AcpBackendOptions['networkTransport'];
-
-  /** MCP servers to make available to the agent */
-  mcpServers?: AcpBackendOptions['mcpServers'];
-
-  /** Optional permission handler for tool approval */
-  permissionHandler?: AcpPermissionHandler;
-
-  /** Optional per-backend ACP fs capability override */
-  fsEnabled?: boolean;
-
-  /** Optional transport handler for agent-specific behavior */
-  transportHandler?: TransportHandler;
-
-  /** Optional ACP auth method to invoke after initialize. */
-  authMethodId?: string;
-  isAuthenticationSetupFailure?: AcpBackendOptions['isAuthenticationSetupFailure'];
-
-  /** Optional ACP authenticate metadata forwarded as `_meta`. */
-  authMeta?: Record<string, unknown>;
-
-  /** Selects authentication from the final bounded initialize response. */
-  authSelector?: AcpBackendOptions['authSelector'];
-
-  /** Whether the ACP agent should advertise its parameterized model picker. */
-  parameterizedModelPicker?: boolean;
-
-  /** Declarative ACP config-option id used instead of legacy session/set_model. */
-  modelConfigOptionId?: string;
-
-  projectModel?: AcpBackendOptions['projectModel'];
-
-  sessionModelAdapter?: AcpBackendOptions['sessionModelAdapter'];
-
-  prepareSessionModels?: AcpBackendOptions['prepareSessionModels'];
-
-  projectSetModelResponse?: AcpBackendOptions['projectSetModelResponse'];
-
-  projectSetModelResponseAwaitable?: AcpBackendOptions['projectSetModelResponseAwaitable'];
-
-  prepareToolUpdate?: AcpBackendOptions['prepareToolUpdate'];
-
-  transformPromptRequest?: AcpBackendOptions['transformPromptRequest'];
-
-  extensions?: ReadonlyArray<AcpExtensionRegistration>;
-  createExtensionContext?: AcpExtensionContextFactory;
-  onProcessExit?: AcpBackendOptions['onProcessExit'];
-  onConnectionLost?: AcpBackendOptions['onConnectionLost'];
-  onPublishedTerminalToolResult?: AcpBackendOptions['onPublishedTerminalToolResult'];
-}
+export type CreateAcpBackendOptions = AcpBackendOptions;
 
 /**
  * Create a generic ACP backend.
@@ -121,61 +39,5 @@ export interface CreateAcpBackendOptions {
  * @returns AcpBackend instance
  */
 export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
-  const backendOptions: AcpBackendOptions = {
-    agentName: options.agentName,
-    cwd: options.cwd,
-    ...(options.command ? { command: options.command } : {}),
-    args: options.args,
-    env: options.env,
-    ...(options.unsetEnv ? { unsetEnv: options.unsetEnv } : {}),
-    ...(options.hostFinalizedLaunch ? { hostFinalizedLaunch: true } : {}),
-    ...(options.windowsVerbatimArguments === undefined ? {} : { windowsVerbatimArguments: options.windowsVerbatimArguments }),
-    ...(options.transformAgentChildLaunchEnvironment
-      ? {
-          transformAgentChildLaunchEnvironment:
-            options.transformAgentChildLaunchEnvironment,
-        }
-      : {}),
-    ...(options.networkTransport ? { networkTransport: options.networkTransport } : {}),
-    mcpServers: options.mcpServers,
-    permissionHandler: options.permissionHandler,
-    ...(typeof options.fsEnabled === 'boolean' ? { fsEnabled: options.fsEnabled } : {}),
-    transportHandler: options.transportHandler ?? new DefaultTransport(options.agentName),
-    ...(options.authMethodId ? { authMethodId: options.authMethodId } : {}),
-    isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
-    ...(options.authMeta ? { authMeta: options.authMeta } : {}),
-    ...(options.authSelector ? { authSelector: options.authSelector } : {}),
-    ...(typeof options.parameterizedModelPicker === 'boolean'
-      ? { parameterizedModelPicker: options.parameterizedModelPicker }
-      : {}),
-    ...(options.modelConfigOptionId
-      ? { modelConfigOptionId: options.modelConfigOptionId }
-      : {}),
-    ...(options.projectModel ? { projectModel: options.projectModel } : {}),
-    ...(options.sessionModelAdapter ? { sessionModelAdapter: options.sessionModelAdapter } : {}),
-    ...(options.prepareSessionModels
-      ? { prepareSessionModels: options.prepareSessionModels }
-      : {}),
-    ...(options.projectSetModelResponse
-      ? { projectSetModelResponse: options.projectSetModelResponse }
-      : {}),
-    ...(options.projectSetModelResponseAwaitable
-      ? { projectSetModelResponseAwaitable: options.projectSetModelResponseAwaitable }
-      : {}),
-    ...(options.prepareToolUpdate ? { prepareToolUpdate: options.prepareToolUpdate } : {}),
-    ...(options.transformPromptRequest
-      ? { transformPromptRequest: options.transformPromptRequest }
-      : {}),
-    ...(options.extensions ? { extensions: options.extensions } : {}),
-    ...(options.createExtensionContext
-      ? { createExtensionContext: options.createExtensionContext }
-      : {}),
-    ...(options.onProcessExit ? { onProcessExit: options.onProcessExit } : {}),
-    ...(options.onConnectionLost ? { onConnectionLost: options.onConnectionLost } : {}),
-    ...(options.onPublishedTerminalToolResult
-      ? { onPublishedTerminalToolResult: options.onPublishedTerminalToolResult }
-      : {}),
-  };
-
-  return new AcpBackend(backendOptions);
+  return new AcpBackend(options);
 }

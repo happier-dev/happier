@@ -1,13 +1,101 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   projectSessionSpawnNewActionResultV1,
+  projectSessionSpawnNewRefusalFailureV1,
   readSessionSpawnNewActionResultV1,
   SessionSpawnNewActionResultV1Schema,
+  SessionAgentUpdateNoticeV1Schema,
   SessionSpawnNewResultV1Schema,
 } from './sessionSpawnNewResultV1.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
+import { completeSpawnActionResult, settleActionOutput } from '../../actions/executor/resultProjection.js';
+import { SessionSpawnNewResultV1Schema as preObservationResultSchema } from './testFixtures/sessionSpawnResultBeforeCommitObservation.js';
 
 describe('Session creation fork files', () => {
+  it('retains optional update Request IDs and accepts notices from before the diagnostic field', () => {
+    const previous = { agentId: 'codex', status: 'pending' };
+    expect(SessionAgentUpdateNoticeV1Schema.parse(previous)).toEqual(previous);
+    const current = { ...previous, requestId: 'manual:optional-update' };
+    expect(SessionAgentUpdateNoticeV1Schema.parse(current)).toEqual(current);
+    expect(SessionAgentUpdateNoticeV1Schema.safeParse({ ...current, requestId: ' ' }).success).toBe(false);
+  });
+
+  it('preserves Agent setup recovery identity when an installed Agent needs attention', () => {
+    const failure = { type: 'error', code: 'agent_cli_not_ready', agentId: 'fixture-agent', retryable: false };
+    expect(SessionSpawnNewResultV1Schema.parse(failure)).toEqual(failure);
+    expect(SessionSpawnNewActionResultV1Schema.parse(failure)).toEqual(failure);
+  });
+
+  it('preserves only canonical content-free runtime causes on launch failures', () => {
+    const legacy = { type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Runner exited' } };
+    expect(SessionSpawnNewResultV1Schema.parse(legacy)).toEqual(legacy);
+    const failureCause = { code: 'agent_startup_failed', phase: 'client_start', failureReason: 'unclassified_provider_error' };
+    const current = { ...legacy, launchError: { ...legacy.launchError, failureCause } };
+    expect(SessionSpawnNewResultV1Schema.parse(current)).toEqual(current);
+    expect(SessionSpawnNewActionResultV1Schema.parse(current)).toEqual(current);
+    for (const invalid of [
+      { ...failureCause, message: 'PRIVATE_PROVIDER_BODY' },
+      { ...failureCause, path: '/private/person' },
+      { ...failureCause, code: 'PRIVATE provider prose' },
+      { ...failureCause, failureReason: 'PRIVATE_PROVIDER_BODY' },
+    ]) {
+      expect(SessionSpawnNewResultV1Schema.safeParse({ ...legacy,
+        launchError: { ...legacy.launchError, failureCause: invalid } }).success).toBe(false);
+    }
+  });
+
+  it('bounds child exit diagnostics without a platform TextEncoder', () => {
+    vi.stubGlobal('TextEncoder', undefined);
+    try {
+      const result = { type: 'error', code: 'spawn_failed', retryable: true,
+        launchError: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Runner exited',
+          childExit: { code: null, signal: 'SIGTERM', stderrHead: '🙂'.repeat(512) } } };
+      expect(SessionSpawnNewResultV1Schema.parse(result)).toEqual(result);
+      expect(SessionSpawnNewResultV1Schema.safeParse({ ...result,
+        launchError: { ...result.launchError, childExit: { ...result.launchError.childExit,
+          stderrHead: `${result.launchError.childExit.stderrHead}🙂` } } }).success).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves optional closed child exit presentation while accepting legacy launch failures', () => {
+    const legacy = { type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Runner exited' } };
+    expect(SessionSpawnNewResultV1Schema.parse(legacy)).toEqual(legacy);
+    const childExit = { code: null, signal: 'SIGTERM', stderrHead: 'Cannot find module [REDACTED]',
+      cause: { kind: 'module_not_found', specifierBasename: 'nacl-fast.js' } };
+    const current = { ...legacy, launchError: { ...legacy.launchError, childExit } };
+    expect(SessionSpawnNewResultV1Schema.parse(current)).toEqual(current);
+    expect(SessionSpawnNewActionResultV1Schema.parse(current)).toEqual(current);
+    const unicode = { ...current, launchError: { ...current.launchError,
+      childExit: { ...childExit, cause: { ...childExit.cause, specifierBasename: '缺少.js' } } } };
+    expect(SessionSpawnNewResultV1Schema.parse(unicode)).toEqual(unicode);
+    for (const invalid of [
+      { ...childExit, cwd: '/private/person' },
+      { ...childExit, cause: { ...childExit.cause, specifierBasename: '/private/nacl-fast.js' } },
+      { ...childExit, stderrHead: '🙂'.repeat(2_048) },
+    ]) {
+      expect(SessionSpawnNewResultV1Schema.safeParse({ ...legacy,
+        launchError: { ...legacy.launchError, childExit: invalid } }).success).toBe(false);
+    }
+  });
+
+  it('carries committed Session proof only on an accepted pending receipt', () => {
+    const accepted = { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: 'session-1',
+      operation: { serverId: 'home', machineId: 'machine', operationId: 'operation' } };
+    expect(SessionSpawnNewResultV1Schema.parse(accepted)).toEqual(accepted);
+    expect(SessionSpawnNewActionResultV1Schema.parse(accepted)).toEqual(accepted);
+    expect(preObservationResultSchema.safeParse(accepted).success).toBe(false);
+    const { sessionId: _committedProof, ...legacyPending } = accepted;
+    expect(preObservationResultSchema.parse(legacyPending)).toEqual(legacyPending);
+    expect(SessionSpawnNewResultV1Schema.safeParse({ ...accepted, outcome: 'unknown' }).success).toBe(false);
+    expect(SessionSpawnNewActionResultV1Schema.safeParse({ ...accepted, outcome: 'unknown' }).success).toBe(false);
+    expect(SessionSpawnNewResultV1Schema.parse({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }))
+      .not.toHaveProperty('sessionId');
+  });
   it('projects the public Action section vocabulary and restores the internal placement', () => {
     const internal = SessionSpawnNewResultV1Schema.parse({
       type: 'success', disposition: 'created', sessionId: 'session-1',
@@ -116,12 +204,17 @@ describe('Session creation Provider recovery', () => {
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, terminalHostError: { ...terminalHostError, localPath: '/private' } }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ type: 'error', code: 'incompatible_target', retryable: false }).success).toBe(true);
   });
-  it('preserves bounded Provider details and their canonical retryability', () => {
-    const providerError = createProviderErrorV1('provider_not_enabled_on_machine', {
+  it.each(['provider_not_enabled_on_machine', 'provider_compatibility_unverified', 'provider_materialization_failed',
+    'provider_incompatible_with_agent', 'provider_credential_transport_unavailable'] as const)(
+    'preserves bounded Provider details and their canonical retryability (%s)', code => {
+    const providerError = createProviderErrorV1(code, {
       connectionId: 'pc_work', machineId: 'machine-1',
     });
     const result = { type: 'error', code: 'spawn_failed', retryable: false, providerError };
     expect(SessionSpawnNewResultV1Schema.safeParse(result)).toMatchObject({ success: true, data: result });
+    expect(SessionSpawnNewActionResultV1Schema.safeParse(result)).toMatchObject({ success: true, data: result });
+    expect(settleActionOutput('session.spawn_new', completeSpawnActionResult(result)))
+      .toMatchObject({ ok: true, result });
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, retryable: true }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, code: 'machine_offline' }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, providerError: { ...providerError, token: 'secret' } }).success).toBe(false);
@@ -161,5 +254,32 @@ describe('Session creation initial-access failures', () => {
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, retryable: !retryable }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, details: { publicKey: 'secret' } }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, providerError: { code: 'provider_unknown', retryable: false } }).success).toBe(false);
+  });
+});
+
+describe('projectSessionSpawnNewRefusalFailureV1', () => {
+  it('preserves OS spawnFailure errno and reason on SPAWN_NO_PID without leaking cwd', () => {
+    const refusal = {
+      type: 'error' as const,
+      code: 'spawn_failed' as const,
+      retryable: true,
+      launchError: {
+        kind: 'launch_error' as const,
+        code: 'SPAWN_NO_PID',
+        message: 'Failed to spawn Happier process - no PID returned',
+        spawnFailure: { reason: 'other' as const, errno: 'EACCES', nativeErrno: -13, cwd: '/private/work' },
+      },
+    };
+    const projected = projectSessionSpawnNewRefusalFailureV1(refusal);
+    expect(projected.failureCause).toEqual({
+      phase: 'session.launch',
+      errorClass: 'Error',
+      errorCode: 'SPAWN_NO_PID',
+      nativeErrorCode: 'EACCES',
+      nativeErrorReason: 'other',
+      httpStatus: null,
+    });
+    expect(ActionFailureCauseV1Schema.safeParse(projected.failureCause).success).toBe(true);
+    expect(JSON.stringify(projected.failureCause)).not.toContain('/private/work');
   });
 });

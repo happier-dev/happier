@@ -1,3 +1,6 @@
+import { lazyActionSpecArray } from './lazyActionSpecValue.js';
+import { ScmRepositoryDiscoverRequestSchema, ScmRepositoryDiscoverResponseSchema } from '../scm/repositoryDiscovery.js';
+
 import {
   ScmPullRequestCheckoutRequestSchema,
   ScmPullRequestCheckoutResponseSchema,
@@ -31,7 +34,7 @@ import {
 import {
   ScmDiffSummaryGenerateInputSchema,
   ScmDiffSummaryGenerateOutputSchema,
-  ScmComparisonCaptureInputSchema,
+  createScmComparisonCaptureInputSchema,
   ScmComparisonCaptureOutputSchema,
 } from '../scm/diffSummary.js';
 import {
@@ -54,14 +57,16 @@ import {
 } from '../scm/diffSummaryResult.js';
 import { ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, ScmReviewedMarkResponseSchema } from '../scm/reviewedMarks.js';
 import { ScmCommitPlanAcceptInputSchema, ScmCommitPlanControlInputSchema, ScmCommitPlanIncludeHookChangesInputSchema } from '../scm/diffSummaryCommitPlan.js';
-import { RPC_METHODS } from '../rpc/methods.js';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '../rpc/methods.js';
 import * as scm from '../scm/index.js';
+import { ScmNativeOperationRefusalSchema } from '../scm/operationError.js';
 import * as branches from '../scm/branches.js';
 import * as stash from '../scm/stash.js';
 import * as worktrees from '../scm/worktrees.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionTargetV1Schema } from './sessionTargetV1.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 import { ScmHistoryEntriesInputV1Schema, ScmHistoryEntriesResponseSchema } from '../scm/entriesHistoryV1.js';
 import type { ActionId } from './actionIds.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
@@ -82,11 +87,13 @@ import {
 /** Machine-wide SCM reads have no repository scope and cannot inherit a Session target. */
 export function requiresExplicitScmMachineTarget(actionId: string): boolean {
   return actionId === 'scm.diffSummary.result.list' || actionId === 'scm.diffSummary.result.clear'
+    || actionId === 'scm.repository.discover'
     || actionId === 'scm.hostingRepository.resolveAddress' || actionId === 'scm.hostingRepository.get';
 }
 
 /** These SCM operations admit or continue an Agent Run using the original requester's custody. */
-export function isScmDiffSummaryRunAction(actionId: string): boolean {
+export function isScmDiffSummaryRunAction(actionId: string): actionId is 'scm.diffSummary.generate' | 'scm.diffSummary.draftPullRequest'
+  | 'scm.diffSummary.refine' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.discuss' {
   return actionId === 'scm.diffSummary.generate' || actionId === 'scm.diffSummary.draftPullRequest'
     || actionId === 'scm.diffSummary.refine' || actionId === 'scm.diffSummary.addOutputs'
     || actionId === 'scm.diffSummary.discuss';
@@ -100,7 +107,32 @@ export type ScmActionSpecDefinition<
 > = Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema'> & Readonly<{
   id: TId;
   inputSchema: TInput;
-  outputSchema: TOutput;
+  outputSchema: TOutput | z.ZodMiniUnion<[typeof ScmNativeOperationRefusalSchema, TOutput]>;
+  /**
+   * Works only on the local repository at the input's folder, with Git alone, so it can run as the OS user who
+   * owns that folder. `read` (status, history, diffs, file content) may also run as a requesting person with Can
+   * use. `write` (stage, commit, branch, stash, remotes) needs Manage unless it is a `memberFolderWrite`, or a
+   * `hostingCredentials` method run with the person's own accounts (fetch, pull, push, publish). Never set on forge,
+   * hosting, saved-result or Agent-starting methods.
+   */
+  localRepository?: 'read' | 'write';
+  /**
+   * A `localRepository: 'write'` whose whole effect stays in the repository at the input's folder (index, working
+   * tree, branches, merges and rebases, stash, worktree records, local remote configuration): no network, no
+   * credential, no other folder, no host Project lifecycle. A Can use person runs it as their member user in their
+   * own member folder, with their own Git identity and hooks, as their own Agent already can there (owner,
+   * 2026-11-23: "On Machines with isolation on, Use works inside isolation"; 2026-11-26: all Git options work for
+   * a guest with their own identity).
+   */
+  memberFolderWrite?: true;
+  /**
+   * Authenticates to a hosting provider (fetch, pull, push, publish, clone, pull requests, hosting repositories).
+   * Whose credential: the Machine's owner uses this Machine's logins and connected accounts; anyone else uses only
+   * their own connected accounts (owner ruling 2026-11-26). Where the Machine keeps people in separate OS users,
+   * it runs for a person only in their own member folder, in their member process; in a member folder it is
+   * refused `credential_scope_denied` for anyone but that folder's member.
+   */
+  hostingCredentials?: true;
 }>;
 
 /**
@@ -120,13 +152,30 @@ function defineScmActionSpec<
   const TId extends ActionId,
   TInput extends z.ZodMiniType,
   TOutput extends z.ZodMiniType,
->(spec: ScmActionSpecDefinition<TId, TInput, TOutput>): ScmActionSpecDefinition<TId, TInput, TOutput> {
-  return spec;
+>(spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput }): ScmActionSpecDefinition<TId, TInput, TOutput> {
+  return { executionPlacement: 'machine', ...spec,
+    // The native owner may refuse before Git runs: operation-specific result fields
+    // (publication evidence, per-file results) do not exist at that boundary.
+    outputSchema: spec.localRepository || spec.hostingCredentials
+      ? lazyZodSchema(() => z.union([ScmNativeOperationRefusalSchema, spec.outputSchema]))
+      : spec.outputSchema,
+  };
 }
+
+const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmCommitCreateRequestSchema, {
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
+}));
+export type ScmCommitCreateActionInput = z.infer<typeof ScmCommitCreateActionInputSchema>;
+
+const ScmRemotePushActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmRemoteRequestSchema, {
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
+}));
+export type ScmRemotePushActionInput = z.infer<typeof ScmRemotePushActionInputSchema>;
 
 const SessionScmStatusInputSchema = lazyZodSchema(() => z.extend(scm.ScmStatusSnapshotRequestSchema, {
   sessionId: z.optional(SessionTargetV1Schema),
 }));
+const SessionScmComparisonCaptureInputSchema = lazyZodSchema(() => createScmComparisonCaptureInputSchema(SessionTargetV1Schema));
 const SessionScmPullInputSchema = lazyZodSchema(() => z.extend(scm.ScmRemoteRequestSchema, {
   sessionId: z.optional(SessionTargetV1Schema),
 }));
@@ -140,7 +189,60 @@ function sessionScmExecutionPlacement(input: unknown): 'session' | 'machine' {
 }
 
 /** Core repository Actions reuse the backend's canonical request and result schemas. */
-const SCM_GIT_ACTION_SPECS_PREFIX = [
+const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
+  ScmActionSpecDefinition<'scm.suggestion.apply', typeof scm.ScmSuggestionApplyRequestSchema, typeof scm.ScmSuggestionApplyResponseSchema>,
+  ScmActionSpecDefinition<'scm.backend.describe', typeof scm.ScmBackendDescribeRequestSchema, typeof scm.ScmBackendDescribeResponseSchema>,
+  ScmActionSpecDefinition<'scm.status.snapshot', typeof SessionScmStatusInputSchema, typeof scm.ScmStatusSnapshotResponseSchema>,
+  ScmActionSpecDefinition<'scm.worktrees.enrichment', typeof scm.ScmWorktreesEnrichmentRequestSchema, typeof scm.ScmWorktreesEnrichmentResponseSchema>,
+  ScmActionSpecDefinition<'scm.diff.file', typeof scm.ScmDiffFileActionRequestSchema, typeof scm.ScmDiffFileResponseSchema>,
+  ScmActionSpecDefinition<'scm.file.read', typeof scm.ScmFileAtRevisionRequestSchema, typeof scm.ScmFileReadResponseSchema>,
+  ScmActionSpecDefinition<'scm.blame.get', typeof scm.ScmBlameFileRequestSchema, typeof scm.ScmBlameFileResponseSchema>,
+  ScmActionSpecDefinition<'scm.diff.commit', typeof scm.ScmDiffCommitRequestSchema, typeof scm.ScmDiffCommitResponseSchema>,
+  ScmActionSpecDefinition<'scm.change.include', typeof scm.ScmChangeApplyRequestSchema, typeof scm.ScmChangeApplyResponseSchema>,
+  ScmActionSpecDefinition<'scm.change.exclude', typeof scm.ScmChangeApplyRequestSchema, typeof scm.ScmChangeApplyResponseSchema>,
+  ScmActionSpecDefinition<'scm.change.discard', typeof scm.ScmChangeDiscardRequestSchema, typeof scm.ScmChangeDiscardResponseSchema>,
+  ScmActionSpecDefinition<'scm.commit.create', typeof ScmCommitCreateActionInputSchema, typeof scm.ScmCommitCreateResponseSchema>,
+  ScmActionSpecDefinition<'scm.commit.resolveOutcome', typeof scm.ScmCommitResolveOutcomeRequestSchema, typeof scm.ScmCommitResolveOutcomeResponseSchema>,
+  ScmActionSpecDefinition<'scm.commit.undoLast', typeof scm.ScmCommitUndoLastRequestSchema, typeof scm.ScmCommitUndoLastResponseSchema>,
+  ScmActionSpecDefinition<'scm.commit.backout', typeof scm.ScmCommitBackoutRequestSchema, typeof scm.ScmCommitBackoutResponseSchema>,
+  ScmActionSpecDefinition<'scm.history.entries', ReturnType<typeof z.lazy<typeof ScmHistoryEntriesInputV1Schema>>, ReturnType<typeof z.lazy<typeof ScmHistoryEntriesResponseSchema>>>,
+  ScmActionSpecDefinition<'scm.log.list', typeof scm.ScmLogListRequestSchema, typeof scm.ScmLogListResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.list', typeof branches.ScmBranchListRequestSchema, typeof branches.ScmBranchListResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.create', typeof branches.ScmBranchCreateRequestSchema, typeof branches.ScmBranchCreateResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.checkout', typeof branches.ScmBranchCheckoutRequestSchema, typeof branches.ScmBranchCheckoutResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.merge', typeof scm.ScmBranchIntegrationRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.rebase', typeof scm.ScmBranchIntegrationRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.operation.continue', typeof scm.ScmBranchOperationControlRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.operation.skip', typeof scm.ScmBranchOperationControlRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.branch.operation.abort', typeof scm.ScmBranchOperationControlRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.conflict.acceptSide', typeof scm.ScmConflictAcceptSideRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.conflict.markResolved', typeof scm.ScmConflictMarkResolvedRequestSchema, typeof scm.ScmBranchIntegrationResponseSchema>,
+  ScmActionSpecDefinition<'scm.worktree.create', typeof worktrees.ScmWorktreeCreateRequestSchema, typeof worktrees.ScmWorktreeCreateResponseSchema>,
+  ScmActionSpecDefinition<'scm.worktree.remove', typeof worktrees.ScmWorktreeRemoveRequestSchema, typeof worktrees.ScmWorktreeRemoveResponseSchema>,
+  ScmActionSpecDefinition<'scm.worktree.prune', typeof worktrees.ScmWorktreePruneRequestSchema, typeof worktrees.ScmWorktreePruneResponseSchema>,
+  ScmActionSpecDefinition<'scm.remote.add', typeof scm.ScmRemoteAddRequestSchema, typeof scm.ScmRemoteManagementResponseSchema>,
+  ScmActionSpecDefinition<'scm.remote.setUrl', typeof scm.ScmRemoteSetUrlRequestSchema, typeof scm.ScmRemoteManagementResponseSchema>,
+  ScmActionSpecDefinition<'scm.remote.remove', typeof scm.ScmRemoteRemoveRequestSchema, typeof scm.ScmRemoteManagementResponseSchema>,
+  ScmActionSpecDefinition<'scm.remote.fetch', typeof scm.ScmRemoteRequestSchema, typeof scm.ScmRemoteResponseSchema>,
+  ScmActionSpecDefinition<'scm.remote.pull', typeof SessionScmPullInputSchema, typeof scm.ScmRemoteResponseSchema>,
+] = lazyActionSpecArray(() => [
+  defineScmActionSpec({
+    id: 'scm.suggestion.apply',
+    title: 'Apply review suggestions',
+    description: 'Apply commit-bound suggestions to the selected Session checkout without committing.',
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    executionPlacement: 'session',
+    workspaceWrite: true,
+    safety: 'danger',
+    approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
+    placements: [],
+    bindings: { rpcMethod: 'scm.suggestion.apply' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    inputSchema: scm.ScmSuggestionApplyRequestSchema,
+    outputSchema: scm.ScmSuggestionApplyResponseSchema,
+  }),
   defineScmActionSpec({
     id: 'scm.backend.describe', approval: {result: 'required'},
     title: 'Backend describe',
@@ -149,7 +251,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.backend.describe' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmBackendDescribeRequestSchema,
     outputSchema: scm.ScmBackendDescribeResponseSchema,
     inputHints: {
@@ -169,7 +271,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.status.snapshot' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: SessionScmStatusInputSchema,
     outputSchema: scm.ScmStatusSnapshotResponseSchema,
     inputHints: {
@@ -189,7 +291,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.worktrees.enrichment' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmWorktreesEnrichmentRequestSchema,
     outputSchema: scm.ScmWorktreesEnrichmentResponseSchema,
     inputHints: {
@@ -207,9 +309,9 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.diff.file' },
-    surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
-    inputSchema: scm.ScmDiffFileRequestSchema,
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    sideEffectClass: 'read', localRepository: 'read',
+    inputSchema: scm.ScmDiffFileActionRequestSchema,
     outputSchema: scm.ScmDiffFileResponseSchema,
     inputHints: {
       title: 'Diff file',
@@ -223,17 +325,18 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
   defineScmActionSpec({
     id: 'scm.file.read', approval: { result: 'required' },
     title: 'Read file at revision',
-    description: 'Read the exact bytes of a comparison blob or the before side of a source-control file.',
+    description: 'Read the exact bytes of a comparison blob, a committed file or the before side of a source-control file.',
     safety: 'safe', placements: [],
     bindings: { rpcMethod: 'scm.file.read' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmFileAtRevisionRequestSchema,
     outputSchema: scm.ScmFileReadResponseSchema,
     inputHints: { title: 'Read file at revision', fields: [
       { path: 'cwd', title: 'cwd', widget: 'text' },
       { path: 'path', title: 'path', widget: 'text' },
       { path: 'selector.blobId', title: 'Blob ID', widget: 'text' },
+      { path: 'selector.commit', title: 'Commit', widget: 'text' },
       { path: 'selector.side', title: 'Side', widget: 'text' },
       { path: 'selector.area', title: 'Area', widget: 'text' },
       { path: 'maxBytes', title: 'Preview byte budget', widget: 'number' },
@@ -247,7 +350,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SCM_BLAME_FILE },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmBlameFileRequestSchema,
     outputSchema: scm.ScmBlameFileResponseSchema,
     inputHints: {
@@ -267,7 +370,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.diff.commit' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmDiffCommitRequestSchema,
     outputSchema: scm.ScmDiffCommitResponseSchema,
     inputHints: {
@@ -289,7 +392,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.change.include' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmChangeApplyRequestSchema,
     outputSchema: scm.ScmChangeApplyResponseSchema,
     inputHints: {
@@ -312,7 +415,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.change.exclude' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmChangeApplyRequestSchema,
     outputSchema: scm.ScmChangeApplyResponseSchema,
     inputHints: {
@@ -338,7 +441,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.change.discard' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary },
     inputSchema: scm.ScmChangeDiscardRequestSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,
@@ -361,8 +464,8 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.commit.create' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
-    inputSchema: scm.ScmCommitCreateRequestSchema,
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
+    inputSchema: ScmCommitCreateActionInputSchema,
     outputSchema: scm.ScmCommitCreateResponseSchema,
     inputHints: {
       title: 'Commit create',
@@ -385,7 +488,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SCM_COMMIT_RESOLVE_OUTCOME, mcpToolName: 'scm_commit_resolve_outcome' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     cli: { commands: [{ path: ['scm', 'commit', 'resolve-outcome'], visibility: 'canonical' }] },
     inputSchema: scm.ScmCommitResolveOutcomeRequestSchema,
     outputSchema: scm.ScmCommitResolveOutcomeResponseSchema,
@@ -407,7 +510,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.commit.undoLast' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmCommitUndoLastRequestSchema,
     outputSchema: scm.ScmCommitUndoLastResponseSchema,
     inputHints: {
@@ -429,7 +532,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.commit.backout' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmCommitBackoutRequestSchema,
     outputSchema: scm.ScmCommitBackoutResponseSchema,
     inputHints: {
@@ -448,7 +551,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SCM_HISTORY_ENTRIES },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     // The catalog needs classic Zod composition; parsing stays at the one Mini owner.
     inputSchema: z.lazy(() => ScmHistoryEntriesInputV1Schema),
     outputSchema: z.lazy(() => ScmHistoryEntriesResponseSchema),
@@ -467,7 +570,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.log.list' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmLogListRequestSchema,
     outputSchema: scm.ScmLogListResponseSchema,
     inputHints: {
@@ -489,7 +592,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.list' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: branches.ScmBranchListRequestSchema,
     outputSchema: branches.ScmBranchListResponseSchema,
     inputHints: {
@@ -511,7 +614,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.create' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: branches.ScmBranchCreateRequestSchema,
     outputSchema: branches.ScmBranchCreateResponseSchema,
     inputHints: {
@@ -535,7 +638,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.checkout' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: branches.ScmBranchCheckoutRequestSchema,
     outputSchema: branches.ScmBranchCheckoutResponseSchema,
     inputHints: {
@@ -558,7 +661,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.merge' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmBranchMergeApprovalSummary },
     inputSchema: scm.ScmBranchIntegrationRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
@@ -580,7 +683,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.rebase' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmBranchRebaseApprovalSummary },
     inputSchema: scm.ScmBranchIntegrationRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
@@ -603,7 +706,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.operation.continue' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmBranchOperationControlRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
@@ -624,7 +727,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.operation.skip' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmBranchOperationSkipApprovalSummary },
     inputSchema: scm.ScmBranchOperationControlRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
@@ -647,7 +750,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.branch.operation.abort' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmBranchOperationControlRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
@@ -668,7 +771,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.conflict.acceptSide' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmConflictAcceptSideRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
@@ -690,7 +793,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.conflict.markResolved' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmConflictMarkResolvedRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
@@ -711,7 +814,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.worktree.create' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write',
     inputSchema: worktrees.ScmWorktreeCreateRequestSchema,
     outputSchema: worktrees.ScmWorktreeCreateResponseSchema,
     inputHints: {
@@ -726,6 +829,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
   }),
   defineScmActionSpec({
     id: 'scm.worktree.remove', approval: {result: 'required'},
+    operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
     irreversible: true,
     approvalPresentation: { summary: describeScmWorktreeRemoveApprovalSummary },
     workspaceWrite: true,
@@ -735,7 +839,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.worktree.remove' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', localRepository: 'write',
     inputSchema: worktrees.ScmWorktreeRemoveRequestSchema,
     outputSchema: worktrees.ScmWorktreeRemoveResponseSchema,
     inputHints: {
@@ -745,6 +849,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
         { path: 'worktreePath', title: 'worktree Path', widget: 'text' },
         { path: 'confirmed', title: 'confirmed', widget: 'boolean' },
         { path: 'authorizationToken', title: 'authorization Token', widget: 'text' },
+        { path: 'skipCleanup', title: 'Remove without cleanup', widget: 'boolean' },
       ],
     },
   }),
@@ -757,7 +862,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.worktree.prune' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmWorktreePruneApprovalSummary },
     inputSchema: worktrees.ScmWorktreePruneRequestSchema,
     outputSchema: worktrees.ScmWorktreePruneResponseSchema,
@@ -778,7 +883,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.add' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmRemoteAddRequestSchema,
     outputSchema: scm.ScmRemoteManagementResponseSchema,
     inputHints: {
@@ -801,7 +906,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.setUrl' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmRemoteSetUrlRequestSchema,
     outputSchema: scm.ScmRemoteManagementResponseSchema,
     inputHints: {
@@ -824,7 +929,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.remove' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: scm.ScmRemoteRemoveRequestSchema,
     outputSchema: scm.ScmRemoteManagementResponseSchema,
     inputHints: {
@@ -846,7 +951,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.fetch' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', hostingCredentials: true, localRepository: 'write',
     inputSchema: scm.ScmRemoteRequestSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
@@ -872,7 +977,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.pull' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', hostingCredentials: true, localRepository: 'write',
     inputSchema: SessionScmPullInputSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
@@ -887,9 +992,26 @@ const SCM_GIT_ACTION_SPECS_PREFIX = [
       ],
     },
   }),
-] as const;
+] as const);
 
-const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
+const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
+  ScmActionSpecDefinition<'scm.remote.push', typeof ScmRemotePushActionInputSchema, typeof scm.ScmRemoteResponseSchema>,
+  ScmActionSpecDefinition<'scm.remote.publish', typeof branches.ScmRemotePublishRequestSchema, typeof branches.ScmRemotePublishResponseSchema>,
+  ScmActionSpecDefinition<'scm.stash.list', typeof stash.ScmStashListRequestSchema, typeof stash.ScmStashListResponseSchema>,
+  ScmActionSpecDefinition<'scm.stash.show', typeof stash.ScmStashShowRequestSchema, typeof stash.ScmStashShowResponseSchema>,
+  ScmActionSpecDefinition<'scm.stash.create', typeof stash.ScmStashCreateRequestSchema, typeof stash.ScmStashCreateResponseSchema>,
+  ScmActionSpecDefinition<'scm.stash.apply', typeof stash.ScmStashApplyRequestSchema, typeof stash.ScmStashApplyResponseSchema>,
+  ScmActionSpecDefinition<'scm.stash.pop', typeof stash.ScmStashPopRequestSchema, typeof stash.ScmStashPopResponseSchema>,
+  ScmActionSpecDefinition<'scm.stash.drop', typeof stash.ScmStashDropRequestSchema, typeof stash.ScmStashDropResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.list', typeof ScmPullRequestListRequestSchema, typeof ScmPullRequestListResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.get', typeof SessionScmPullRequestGetInputSchema, typeof ScmPullRequestGetResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.openOrReuse', typeof ScmPullRequestOpenOrReuseRequestSchema, typeof ScmPullRequestOpenOrReuseResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.openCompose', typeof ScmPullRequestOpenComposeRequestSchema, typeof ScmPullRequestOpenComposeResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.checkout', typeof ScmPullRequestCheckoutRequestSchema, typeof ScmPullRequestCheckoutResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.prepareWorktree', typeof ScmPullRequestPrepareWorktreeRequestSchema, typeof ScmPullRequestPrepareWorktreeResponseSchema>,
+  ScmActionSpecDefinition<'scm.reviewWorkspace.materializePrepared', typeof ScmReviewWorkspaceMaterializePreparedRequestSchema, typeof ScmReviewWorkspaceMaterializePreparedResponseSchema>,
+  ScmActionSpecDefinition<'scm.pullRequest.runStacked', typeof ScmPullRequestRunStackedRequestSchema, typeof ScmPullRequestRunStackedResponseSchema>,
+] = lazyActionSpecArray(() => [
   defineScmActionSpec({
     id: 'scm.remote.push', approval: {result: 'required'},
     examples: { voice: { argsExample: '{"cwd":"/repo","remote":"origin"}' } },
@@ -902,8 +1024,8 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.push' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'external',
-    inputSchema: scm.ScmRemoteRequestSchema,
+    sideEffectClass: 'external', hostingCredentials: true, localRepository: 'write',
+    inputSchema: ScmRemotePushActionInputSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
       title: 'Remote push',
@@ -926,7 +1048,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.remote.publish' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', hostingCredentials: true, localRepository: 'write',
     inputSchema: branches.ScmRemotePublishRequestSchema,
     outputSchema: branches.ScmRemotePublishResponseSchema,
     inputHints: {
@@ -945,7 +1067,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.stash.list' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: stash.ScmStashListRequestSchema,
     outputSchema: stash.ScmStashListResponseSchema,
     inputHints: {
@@ -964,7 +1086,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.stash.show' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', localRepository: 'read',
     inputSchema: stash.ScmStashShowRequestSchema,
     outputSchema: stash.ScmStashShowResponseSchema,
     inputHints: {
@@ -986,7 +1108,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.stash.create' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashCreateRequestSchema,
     outputSchema: stash.ScmStashCreateResponseSchema,
     inputHints: {
@@ -1007,7 +1129,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.stash.apply' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashApplyRequestSchema,
     outputSchema: stash.ScmStashApplyResponseSchema,
     inputHints: {
@@ -1028,7 +1150,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.stash.pop' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashPopRequestSchema,
     outputSchema: stash.ScmStashPopResponseSchema,
     inputHints: {
@@ -1040,7 +1162,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.stash.drop', approval: {result: 'required'},
+    id: 'scm.stash.drop', irreversible: true, approval: {result: 'required'},
     approvalPresentation: { summary: describeScmStashDropApprovalSummary },
     workspaceWrite: true,
     title: 'Delete stash',
@@ -1049,7 +1171,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
     placements: [],
     bindings: { rpcMethod: 'scm.stash.drop' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', localRepository: 'write', memberFolderWrite: true,
     inputSchema: stash.ScmStashDropRequestSchema,
     outputSchema: stash.ScmStashDropResponseSchema,
     inputHints: {
@@ -1078,7 +1200,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', hostingCredentials: true,
     outputSchema: ScmPullRequestListResponseSchema,
     inputSchema: ScmPullRequestListRequestSchema,
     inputHints: {
@@ -1124,7 +1246,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', hostingCredentials: true,
     outputSchema: ScmPullRequestGetResponseSchema,
     inputSchema: SessionScmPullRequestGetInputSchema,
     inputHints: {
@@ -1157,7 +1279,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', hostingCredentials: true,
     outputSchema: ScmPullRequestOpenOrReuseResponseSchema,
     inputSchema: ScmPullRequestOpenOrReuseRequestSchema,
     inputHints: {
@@ -1192,7 +1314,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', hostingCredentials: true,
     outputSchema: ScmPullRequestOpenComposeResponseSchema,
     inputSchema: ScmPullRequestOpenComposeRequestSchema,
     inputHints: {
@@ -1224,7 +1346,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', hostingCredentials: true,
     outputSchema: ScmPullRequestCheckoutResponseSchema,
     inputSchema: ScmPullRequestCheckoutRequestSchema,
     inputHints: {
@@ -1370,9 +1492,36 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW = [
       ],
     },
   }),
-] as const;
+] as const);
 
-const SCM_GIT_ACTION_SPECS_REPOSITORY = [
+const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
+  ScmActionSpecDefinition<'scm.repository.discover', typeof ScmRepositoryDiscoverRequestSchema, typeof ScmRepositoryDiscoverResponseSchema>,
+  ScmActionSpecDefinition<'scm.repository.clone', typeof ScmRepositoryCloneInputSchema, typeof ScmRepositoryCloneOutputSchema>,
+  ScmActionSpecDefinition<'scm.repository.init', typeof ScmRepositoryInitRequestSchema, typeof ScmRepositoryInitResponseSchema>,
+  ScmActionSpecDefinition<'scm.repository.removeIndexLock', typeof ScmRepositoryRemoveIndexLockRequestSchema, typeof ScmRepositoryRemoveIndexLockResponseSchema>,
+  ScmActionSpecDefinition<'scm.hostingRepository.resolveAddress', typeof ScmHostingRepositoryResolveAddressRequestV1Schema, typeof ScmHostingRepositoryResolveAddressResponseV1Schema>,
+  ScmActionSpecDefinition<'scm.hostingRepository.get', typeof ScmHostingRepositoryGetRequestV1Schema, typeof ScmHostingRepositoryGetResponseV1Schema>,
+  ScmActionSpecDefinition<'scm.hostingRepository.describePublishTargets', typeof ScmHostingRepositoryDescribePublishTargetsRequestSchema, typeof ScmHostingRepositoryDescribePublishTargetsResponseSchema>,
+  ScmActionSpecDefinition<'scm.hostingRepository.publish', typeof ScmHostingRepositoryPublishRequestSchema, typeof ScmHostingRepositoryPublishResponseSchema>,
+  ScmActionSpecDefinition<'scm.diffSummary.capture', typeof SessionScmComparisonCaptureInputSchema, typeof ScmComparisonCaptureOutputSchema>,
+  ScmActionSpecDefinition<'scm.diffSummary.draftPullRequest', typeof ScmDiffSummaryGenerateInputSchema, typeof ScmDiffSummaryGenerateOutputSchema>,
+  ScmActionSpecDefinition<'scm.diffSummary.generate', typeof ScmDiffSummaryGenerateInputSchema, typeof ScmDiffSummaryGenerateOutputSchema>,
+] = lazyActionSpecArray(() => [
+  defineScmActionSpec({
+    id: 'scm.repository.discover', approval: { result: 'required' },
+    localRepository: 'read',
+    title: 'Find existing clones',
+    description: 'Find matching repository origins in the immediate child folders of a selected directory.',
+    safety: 'safe', placements: [], sideEffectClass: 'read',
+    bindings: { rpcMethod: 'scm.repository.discover', sdkMethod: 'scm.repository.discover' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    inputSchema: ScmRepositoryDiscoverRequestSchema,
+    outputSchema: ScmRepositoryDiscoverResponseSchema,
+    inputHints: { title: 'Find existing clones', fields: [
+      { path: 'cwd', title: 'Folder to search', widget: 'text', required: true },
+      { path: 'repositories', title: 'Repository identities', widget: 'json', required: true },
+    ] },
+  }),
   defineScmActionSpec({
     id: 'scm.repository.clone', approval: {result: 'optional',flow: 'deferred'},
     workspaceWrite: true,
@@ -1392,7 +1541,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', hostingCredentials: true,
     outputSchema: ScmRepositoryCloneOutputSchema,
     inputSchema: ScmRepositoryCloneInputSchema,
     inputHints: {
@@ -1437,7 +1586,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', localRepository: 'write', memberFolderWrite: true,
     outputSchema: ScmRepositoryInitResponseSchema,
     inputSchema: ScmRepositoryInitRequestSchema,
     inputHints: {
@@ -1468,7 +1617,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', localRepository: 'write', memberFolderWrite: true,
     outputSchema: ScmRepositoryRemoveIndexLockResponseSchema,
     inputSchema: ScmRepositoryRemoveIndexLockRequestSchema,
     inputHints: {
@@ -1497,7 +1646,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
     id: 'scm.hostingRepository.get', approval: {result: 'required'},
     title: 'Read hosting repository',
     description: 'Read authoritative public repository metadata through the selected Machine’s SCM hosting provider.',
-    safety: 'safe', placements: [], sideEffectClass: 'read',
+    safety: 'safe', placements: [], sideEffectClass: 'read', hostingCredentials: true,
     bindings: { rpcMethod: RPC_METHODS.SCM_HOSTING_REPOSITORY_GET, sdkMethod: 'scm.hostingRepository.get' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     cli: { commands: [{ path: ['scm', 'hosting-repository', 'get'], visibility: 'canonical' }] },
@@ -1523,7 +1672,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'read',
+    sideEffectClass: 'read', hostingCredentials: true,
     outputSchema: ScmHostingRepositoryDescribePublishTargetsResponseSchema,
     inputSchema: ScmHostingRepositoryDescribePublishTargetsRequestSchema,
     inputHints: {
@@ -1565,7 +1714,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', hostingCredentials: true,
     outputSchema: ScmHostingRepositoryPublishResponseSchema,
     inputSchema: ScmHostingRepositoryPublishRequestSchema,
     inputHints: {
@@ -1633,6 +1782,8 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
   }),
   defineScmActionSpec({
     id: 'scm.diffSummary.capture', approval: {result: 'required'},
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    executionPlacementForInput: sessionScmExecutionPlacement,
     examples: { voice: { argsExample: '{"cwd":"/repo","source":{"kind":"workingTree"}}' } },
     title: 'Capture source-control comparison',
     description: 'Read comparison inventory and evidence without starting model analysis.',
@@ -1641,12 +1792,12 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     cli: { commands: [{ path: ['scm', 'diff-summary', 'capture'], visibility: 'canonical' }] },
     sideEffectClass: 'read',
-    inputSchema: ScmComparisonCaptureInputSchema,
+    inputSchema: SessionScmComparisonCaptureInputSchema,
     outputSchema: ScmComparisonCaptureOutputSchema,
     inputHints: { title: 'Capture comparison', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
-      { path: 'source.kind', title: 'Comparison source', widget: 'text', required: true },
+      { path: 'source.kind', title: 'Comparison source', widget: 'text' },
     ] },
   }),
   defineScmActionSpec({
@@ -1722,7 +1873,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY = [
       ],
     },
   }),
-] as const;
+] as const);
 
 const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
   ScmActionSpecDefinition<'scm.diffSummary.result.list', typeof ScmDiffSummaryResultListInputSchema, typeof ScmDiffSummaryResultListResponseSchema>,
@@ -1741,7 +1892,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
   ScmActionSpecDefinition<'scm.diffSummary.refine', typeof ScmDiffSummaryRefineInputSchema, typeof ScmDiffSummaryResultResponseSchema>,
   ScmActionSpecDefinition<'scm.diffSummary.addOutputs', typeof ScmDiffSummaryAddOutputsInputSchema, typeof ScmDiffSummaryResultResponseSchema>,
   ScmActionSpecDefinition<'scm.diffSummary.discuss', typeof ScmDiffSummaryDiscussInputSchema, typeof ScmDiffSummaryResultResponseSchema>,
-] = [
+] = lazyActionSpecArray(() => [
   defineScmActionSpec({
     id: 'scm.diffSummary.result.list', approval: {result: 'required'}, title: 'List saved change explanations',
     description: 'Read permitted saved results, storage usage and available seven-day cost records from the selected machine.',
@@ -1832,7 +1983,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
   defineScmActionSpec({
     id: 'scm.diffSummary.commitPlan.recover', approval: {result: 'required'}, title: 'Reconcile an uncertain commit outcome',
     description: 'Resolve recorded Git publication without retrying or rolling back.',
-    safety: 'safe', placements: [], sideEffectClass: 'read',
+    safety: 'safe', placements: [], sideEffectClass: 'write',
     bindings: { rpcMethod: 'scm.diffSummary.commitPlan.recover', sdkMethod: 'scm.diffSummary.commitPlan.recover', mcpToolName: 'scm_diff_summary_commit_plan_recover', voiceClientToolName: 'recoverScmCommitPlan' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmCommitPlanControlInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
@@ -1999,7 +2150,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     ] },
   }),
 
-] as const;
+] as const);
 
 // Preserve exact Action/schema correlations without serializing one oversized tuple.
 export const SCM_GIT_ACTION_SPECS: readonly (
@@ -2007,10 +2158,44 @@ export const SCM_GIT_ACTION_SPECS: readonly (
   | (typeof SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW)[number]
   | (typeof SCM_GIT_ACTION_SPECS_REPOSITORY)[number]
   | (typeof SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS)[number]
-)[] = [...SCM_GIT_ACTION_SPECS_PREFIX, ...SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW,
-  ...SCM_GIT_ACTION_SPECS_REPOSITORY, ...SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS];
+)[] = lazyActionSpecArray(() => [...SCM_GIT_ACTION_SPECS_PREFIX, ...SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW,
+  ...SCM_GIT_ACTION_SPECS_REPOSITORY, ...SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS]);
 
 /** A projection of the declaration owner, not a separate operation taxonomy. */
 export function getScmRpcSideEffectClass(method: string) {
-  return SCM_GIT_ACTION_SPECS.find((spec) => spec.bindings && 'rpcMethod' in spec.bindings && spec.bindings.rpcMethod === method)?.sideEffectClass;
+  return findScmRpcSpec(method)?.sideEffectClass;
+}
+
+function readScmLocalRepositoryAccess(method: string) {
+  return method === RPC_METHODS.SCM_WORKSPACE_WATCH ? 'read' : findScmRpcSpec(method)?.localRepository;
+}
+
+/** Local repository reads a Can use person may run, including internal observation. */
+export function isScmLocalRepositoryReadRpcMethod(method: string): boolean {
+  return readScmLocalRepositoryAccess(method) === 'read';
+}
+
+/** Local repository work a Can use person runs as their member user, only in their own member folder. */
+export function isScmMemberFolderRpcMethod(method: string): boolean {
+  return isScmLocalRepositoryReadRpcMethod(method) || findScmRpcSpec(method)?.memberFolderWrite === true;
+}
+
+/** The managed workspace carries its exact placement through these RPCs. */
+export function supportsManagedWorkspaceScmRpcMethod(method: string): boolean {
+  return method === RPC_METHODS.SCM_COMMIT_CREATE || method === RPC_METHODS.SCM_REMOTE_PUSH
+    || findScmRpcSpec(method)?.localRepository === 'read';
+}
+
+/** A projection of `localRepository` on the declaration owner: any read or write that runs as the folder's owner. */
+export function isScmLocalRepositoryRpcMethod(method: string): boolean {
+  return readScmLocalRepositoryAccess(method) !== undefined;
+}
+
+/** A projection of `hostingCredentials` on the declaration owner. */
+export function isScmHostingCredentialRpcMethod(method: string): boolean {
+  return findScmRpcSpec(method)?.hostingCredentials === true;
+}
+
+function findScmRpcSpec(method: string) {
+  return SCM_GIT_ACTION_SPECS.find((spec) => spec.bindings && 'rpcMethod' in spec.bindings && spec.bindings.rpcMethod === method);
 }

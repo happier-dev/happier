@@ -1,0 +1,270 @@
+import { expect, it } from 'vitest';
+import fastify from 'fastify';
+import { Server, type Socket } from 'socket.io';
+import { FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createCliApprovalsArtifactStore } from './artifactStore';
+import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
+
+it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revoked', 'decision-bearer-revoked',
+  'changed-input', 'local-reject', 'presentation-failure'] as const
+)('resumes the original CLI target approval through its published origin (%s)', async mode => {
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'terminal', tokenEpoch: 1,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+  const decisionToken = `${token}-decider`;
+  const isDecisionBearer = (authorization: string | undefined) => authorization === `Bearer ${decisionToken}`;
+  const app = fastify();
+  const sockets = new Server(app.server, { path: '/v1/updates' });
+  const registrations = new Map<string, Socket>();
+  const calls: string[] = [];
+  const artifactTraffic: string[] = [];
+  const decisionArtifactTraffic: string[] = [];
+  const rows = new Map<string, Record<string, unknown>>();
+  let accountMode: 'plain' | 'e2ee' = 'plain';
+  let decisionModeReadsUntilRevoked = 0;
+  let decisionBearerRevoked = false;
+  let revokeAfterModeRead = false;
+  let bearerRevoked = false;
+  let created!: (id: string) => void;
+  const published = new Promise<string>(resolve => { created = resolve; });
+  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_tunnel' } } });
+  app.get('/v1/features', async () => features);
+  app.get('/v1/features/authenticated', async () => features);
+  app.get('/v1/account/encryption', async (request, reply) => {
+    const deciding = isDecisionBearer(request.headers.authorization);
+    if (deciding ? decisionBearerRevoked : bearerRevoked) return reply.code(401).send({ error: 'Unauthorized' });
+    if (revokeAfterModeRead) {
+      // The receipt's mode read was authorized. Its write still needs Home
+      // authorization, which can retire before the receipt reaches Home.
+      revokeAfterModeRead = false;
+      bearerRevoked = true;
+    }
+    if (deciding && decisionModeReadsUntilRevoked > 0) {
+      decisionModeReadsUntilRevoked -= 1;
+      if (decisionModeReadsUntilRevoked === 0) decisionBearerRevoked = true;
+    }
+    return { mode: accountMode, updatedAt: accountMode === 'plain' ? 1 : 2 };
+  });
+  app.get('/v1/account/profile', async () => ({ id: 'alice' }));
+  app.get('/v1/machines/context-machine', async () => ({ machine: { id: 'context-machine', active: true,
+    kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } }));
+  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => {
+    const deciding = isDecisionBearer(request.headers.authorization);
+    const traffic = deciding ? decisionArtifactTraffic : artifactTraffic;
+    traffic.push('read');
+    if (deciding ? decisionBearerRevoked : bearerRevoked) return reply.code(401).send({ error: 'Unauthorized' });
+    if (deciding && traffic.length === 1) {
+      // Authorize opening the preview and checking mode for its decision CAS.
+      // The Home then retires the bearer before the write arrives.
+      decisionModeReadsUntilRevoked = 2;
+    }
+    return rows.get(request.params.id) ?? reply.code(404).send();
+  });
+  app.post<{ Body: { id: string; header: string; body: string; dataEncryptionKey: string } }>('/v1/artifacts', async request => {
+    const row = { ...request.body, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    rows.set(row.id, row);
+    created(row.id);
+    return row;
+  });
+  app.post<{ Params: { id: string }; Body: { header: string; body: string; expectedHeaderVersion: number;
+    expectedBodyVersion: number } }>('/v1/artifacts/:id', async (request, reply) => {
+    const previous = rows.get(request.params.id)!;
+    const deciding = isDecisionBearer(request.headers.authorization);
+    const traffic = deciding ? decisionArtifactTraffic : artifactTraffic;
+    traffic.push(`write:${request.body.expectedBodyVersion}`);
+    if (deciding ? decisionBearerRevoked : bearerRevoked || request.headers.authorization !== `Bearer ${token}`) {
+      traffic.push('write:unauthorized');
+      return reply.code(401).send({ error: 'Unauthorized' });
+    }
+    if (accountMode !== previous.encryptionMode) {
+      return reply.code(409).send({ error: 'account_mode_mismatch' });
+    }
+    if (request.body.expectedHeaderVersion !== previous.headerVersion || request.body.expectedBodyVersion !== previous.bodyVersion) {
+      return { success: false, error: 'version-mismatch', currentHeaderVersion: previous.headerVersion, currentBodyVersion: previous.bodyVersion };
+    }
+    const row = { ...previous, header: request.body.header, body: request.body.body,
+      headerVersion: request.body.expectedHeaderVersion + 1, bodyVersion: request.body.expectedBodyVersion + 1 };
+    rows.set(request.params.id, row);
+    return { success: true, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion };
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing Home fixture address');
+  const serverUrl = `http://127.0.0.1:${address.port}`;
+  const store = createCliApprovalsArtifactStore({ credentials, serverId: 'original-cli', serverHttpBaseUrl: serverUrl });
+  // This Home boundary models a different daemon process: that daemon does not
+  // possess the original CLI's live operands or authenticated decision waiter.
+  const daemonDecision = createTargetActionApprovalDecision({
+    read: artifactId => store.targetActionApprovalsGet({ artifactId }),
+    update: args => store.targetActionApprovalsUpdate(args), hasLiveInvocation: () => false,
+  });
+  sockets.on('connection', socket => {
+    expect(socket.handshake.auth.token).toBe(token);
+    socket.on(SOCKET_RPC_EVENTS.REGISTER, (packet: { method: string }) => {
+      registrations.set(packet.method, socket);
+      socket.emit(SOCKET_RPC_EVENTS.REGISTERED, packet);
+    });
+    socket.on('disconnect', () => { for (const [method, owner] of registrations) if (owner === socket) registrations.delete(method); });
+    socket.on(SOCKET_RPC_EVENTS.UNREGISTER, (packet: { method: string }) => registrations.delete(packet.method));
+    socket.on(SOCKET_RPC_EVENTS.CALL, async (packet, ack) => {
+      calls.push(packet.method);
+      const owner = registrations.get(packet.method);
+      if (owner?.connected) {
+        const unavailable = () => ack({ ok: false, error: 'method_not_found' });
+        owner.once('disconnect', unavailable);
+        owner.emit(SOCKET_RPC_EVENTS.REQUEST, { ...packet, callerAuthority: 'present_user' }, (result: unknown) => {
+          owner.off('disconnect', unavailable);
+          ack({ ok: true, result });
+        });
+      }
+      else if (packet.method !== 'context-machine:approval.request.decide') ack({ ok: false, error: 'method_not_found' });
+      else ack({ ok: true, result: await runWithServerHttpBaseUrl(serverUrl, () => daemonDecision({
+        artifactId: packet.params.artifactId, decision: 'approve', context: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' },
+      })) });
+    });
+  });
+  const lifetime = new AbortController();
+  const pendingApprovals: string[] = [];
+  let notificationSignal: AbortSignal | undefined;
+  let notified!: () => void;
+  const notification = new Promise<void>(resolve => { notified = resolve; });
+  let effects = 0;
+  const pending = runWithServerHttpBaseUrl(serverUrl, async () => {
+    const admitted = await createCredentialedTargetActionCurrentIntent(credentials, {
+      onApprovalRequested: async (artifactId, signal, decide) => {
+        pendingApprovals.push(artifactId);
+        notificationSignal = signal;
+        notified();
+        if (mode === 'local-reject') return await decide('reject');
+        if (mode === 'presentation-failure') throw new Error('approval presentation failed');
+      },
+    })({
+      action: { qualifiedId: 'acme.tunnel/actions/configure', pluginId: 'acme.tunnel', localId: 'configure', occurrenceId: 'tunnel',
+        sourceCustody: { kind: 'development', registeredRootId: 'tunnel-root' }, dangerLevel: 'writesRemote', scopes: ['global'],
+        surfaces: ['cli'], hostAccess: [], input: { hostname: 'qa.example.test', service: 'http://127.0.0.1:37597' },
+        policyFingerprint: 'a'.repeat(64), confirmation: { title: 'Prepare this tunnel?' } },
+      fingerprint: 'b'.repeat(64), surface: 'cli', approvalInputCustody: 'live_only', signal: lifetime.signal,
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'original-cli', serverIdentityId: 'srv_tunnel', machineId: 'context-machine',
+        target: { kind: 'machine', machineId: 'context-machine' }, actionId: 'action.invoke', requestId: 'original-tunnel-invocation' },
+    });
+    if (admitted.status === 'approved' && admitted.settleExecution) {
+      effects++;
+      const artifactId = admitted.artifactId!;
+      const claimed = rows.get(artifactId)!;
+      expect(claimed).toMatchObject({ headerVersion: 3, bodyVersion: 3 });
+      if (mode === 'advanced-revision') rows.set(artifactId, { ...claimed, headerVersion: 4, bodyVersion: 4 });
+      if (mode === 'account-mode-changed') accountMode = 'e2ee';
+      if (mode === 'bearer-revoked') revokeAfterModeRead = true;
+      const settlement = admitted.settleExecution({ artifactId, execution: { ok: true, effectAttempted: true } });
+      if (mode === 'account-mode-changed' || mode === 'bearer-revoked') {
+        await expect(settlement).rejects.toThrow('approval_execution_outcome_unknown');
+        expect(rows.get(artifactId)).toBe(claimed);
+      } else {
+        await settlement;
+      }
+    }
+    return admitted;
+  });
+  void pending.catch(() => undefined);
+  try {
+    const artifactId = await Promise.race([published, pending.then(result => { throw new Error(`Original invocation ended before publication: ${JSON.stringify(result)}`); })]);
+    // A published live wait must be visible before another device decides it.
+    await notification;
+    expect(pendingApprovals).toEqual([artifactId]);
+    if (mode === 'local-reject' || mode === 'presentation-failure') {
+      if (mode === 'local-reject') {
+        expect(await pending).toMatchObject({ status: 'rejected', code: 'plugin_action_current_intent_rejected' });
+        expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
+          .toMatchObject({ status: 'rejected' });
+      } else await expect(pending).rejects.toThrow('approval presentation failed');
+      expect(notificationSignal?.aborted).toBe(true);
+      expect(effects).toBe(0);
+      return;
+    }
+    if (mode === 'decision-bearer-revoked') {
+      const decidingCredentials = { ...credentials, token: decisionToken };
+      const decisionStore = createCliApprovalsArtifactStore({ credentials: decidingCredentials, serverId: 'original-cli',
+        serverHttpBaseUrl: serverUrl, retainTargetDecisionBasis: true });
+      const decide = createDaemonExternalActionContributedApprovalReplay({ credentials: decidingCredentials,
+        targetActionApprovals: decisionStore });
+      const open = rows.get(artifactId)!;
+      const decided = await runWithServerHttpBaseUrl(serverUrl, async () => {
+        const request = await decisionStore.approvalsGet({ artifactId, serverId: null });
+        expect(request).toMatchObject({ status: 'open' });
+        return await decide({ artifactId, decision: 'approve', initialRead: { request },
+          context: { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' } });
+      });
+      expect(decided, JSON.stringify({ decided, decisionArtifactTraffic })).toMatchObject({ ok: false, errorCode: 'update_failed' });
+      expect(decisionBearerRevoked).toBe(true);
+      expect(decisionArtifactTraffic).toEqual(['read', 'write:1', 'write:unauthorized', 'read']);
+      expect(open).toMatchObject({ headerVersion: 1, bodyVersion: 1 });
+      expect(rows.get(artifactId)).toBe(open);
+      expect(effects).toBe(0);
+      return;
+    }
+    const standalone = createCliActionExecutorFromCredentials({ credentials, serverId: 'deciding-cli', serverApiUrl: serverUrl,
+      actionsSettingsProvider: createActionSettingsProvider() });
+    if (mode === 'changed-input') {
+      const request = await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId }));
+      if (!request) throw new Error('Missing original approval');
+      // Keep the Home boundary's replacement body/header consistent through
+      // the same producer codecs; only the live waiter's subject has changed.
+      const changed = { ...request, input: { hostname: 'different.example.test', service: 'http://127.0.0.1:37597' } };
+      const row = rows.get(artifactId)!;
+      rows.set(artifactId, { ...row,
+        header: encodePlainArtifactStoredContent(buildTargetActionApprovalArtifactHeaderV1(changed)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(changed) }) });
+    }
+    const decided = await runWithServerHttpBaseUrl(serverUrl, () => standalone.execute('approval.request.decide',
+      { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' }));
+    if (mode === 'changed-input') {
+      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
+        .toMatchObject({ status: 'open' });
+      expect(effects).toBe(0);
+    } else {
+      expect(decided, JSON.stringify({ decided, calls })).toMatchObject({ ok: true });
+      expect(await pending).toMatchObject({ status: 'approved' });
+      expect(notificationSignal?.aborted).toBe(true);
+      const executionClaim = artifactTraffic.indexOf('write:2');
+      expect(executionClaim).toBeGreaterThanOrEqual(0);
+      expect(effects).toBe(1);
+      if (mode === 'account-mode-changed') {
+        expect(artifactTraffic.slice(executionClaim + 1)).toEqual(['read']);
+        return;
+      }
+      if (mode === 'bearer-revoked') {
+        expect(artifactTraffic.slice(executionClaim + 1)).toEqual(['write:3', 'write:unauthorized', 'read']);
+        return;
+      }
+      const terminalReceipt = artifactTraffic.indexOf(mode === 'advanced-revision' ? 'write:4' : 'write:3');
+      expect(terminalReceipt).toBeGreaterThan(executionClaim);
+      expect(artifactTraffic.slice(executionClaim + 1, terminalReceipt)).toEqual(
+        mode === 'advanced-revision' ? ['write:3', 'read'] : []);
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId }))).toMatchObject({ status: 'executed', execution: { ok: true } });
+      expect(effects).toBe(1);
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => standalone.execute('approval.request.decide',
+        { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', runtimeAccountId: 'alice' })))
+        .toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(effects).toBe(1);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatch(/^approval-origin\..+:approval\.origin\.decide$/);
+    }
+  } finally {
+    lifetime.abort();
+    await pending.catch(() => undefined);
+    getSharedBlockingApprovalCoordinator().dispose();
+    await new Promise<void>(resolve => sockets.close(() => resolve()));
+    await app.close();
+  }
+});

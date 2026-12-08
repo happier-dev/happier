@@ -8,6 +8,8 @@ import type { NativeForkSource } from '@/session/shared/spawnSessionContract';
 import type { DaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import { createSpawnHappyCliEnvScope, publishPinnedRunnerSnapshotFixture } from '@/testkit/process/spawnHappyCliHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const mocks = vi.hoisted(() => ({
   prepareSourceDevSharedDepsForHappyCliSpawn: vi.fn(),
@@ -101,19 +103,19 @@ function createParams() {
       backendId: 'opencode',
     },
     directoryCreated: false,
-    extraEnvForChildWithMessage: {},
+    extraEnvForChildWithMessage: { [SESSION_REQUESTED_DIRECTORY_ENV]: '/tmp/happier-project' },
     processEnv,
     happyHomeDir: '/tmp/happier-home',
-    pidToTrackedSession: new Map(),
-    pidToAwaiter: new Map(),
-    pidToSpawnResultResolver: new Map(),
-    pidToSpawnWebhookTimeout: new Map(),
+    trackedSessionsByKey: new Map(),
+    spawnAwaiterByKey: new Map(),
+    spawnResultResolverByKey: new Map(),
+    spawnWebhookTimeoutByKey: new Map(),
     resolveCanonicalTrackedSessionId: vi.fn(() => 'session-1'),
     onChildExited: vi.fn(),
     spawnLifecycleCallbacks: {
       registerConnectedServiceSpawnTarget: vi.fn(),
-      registerSpawnResourceCleanupForPid: vi.fn(),
-      consumeSessionAttachCleanupForPid: vi.fn(),
+      registerSpawnResourceCleanupForSession: vi.fn(),
+      consumeSessionAttachCleanupForSession: vi.fn(),
       cleanupPendingSessionAttach: vi.fn(async () => {}),
       persistAcceptedSpawnMarker: vi.fn(async () => {}),
       removeAcceptedSpawnMarkerIfOwned:
@@ -405,7 +407,7 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
         'daemon',
       ]),
       launchOptions: { preferWindowsPackagedBinary: true },
-      logDebug: params.logDebug,
+      processEnv: params.processEnv,
       workspaceNames: ['plugins-opencode'],
     });
     expect(mocks.spawnRegularProcessAndWaitForWebhook).not.toHaveBeenCalled();
@@ -461,17 +463,17 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
 
   it('threads one live-runner retention decision through tmux, regular/cgroup, and Windows launch owners', async () => {
     const tracked = {
-      pid: 42,
+      trackingKey: legacyPidSessionTrackingKey(42), pid: 42,
       startedBy: 'daemon',
       processCommand: 'node /repo/apps/cli/.runner-snapshots/live-old/index.mjs opencode',
     };
     const params = createParams();
-    const pidToTrackedSession = new Map([[42, tracked]]);
+    const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
     const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
 
     await routeSpawnModeAndWaitForWebhook({
       ...params,
-      pidToTrackedSession,
+      trackedSessionsByKey,
     } as Parameters<typeof routeSpawnModeAndWaitForWebhook>[0]);
     const tmuxOptions = mocks.spawnTmuxHostedSessionAndWaitForWebhook.mock.calls.at(-1)?.[0]?.runnerLaunchOptions;
     const regularOptions = mocks.spawnRegularProcessAndWaitForWebhook.mock.calls.at(-1)?.[0]?.runnerLaunchOptions;
@@ -481,7 +483,7 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
     mocks.resolveWindowsRemoteSessionConsoleMode.mockReturnValueOnce('console');
     await routeSpawnModeAndWaitForWebhook({
       ...params,
-      pidToTrackedSession,
+      trackedSessionsByKey,
     } as Parameters<typeof routeSpawnModeAndWaitForWebhook>[0]);
     const windowsOptions = mocks.spawnWindowsHostedSessionAndWaitForWebhook.mock.calls.at(-1)?.[0]?.runnerLaunchOptions;
     expect(windowsOptions).toEqual(tmuxOptions);
@@ -588,7 +590,8 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
         '--started-by',
         'daemon',
       ],
-      directory: '/tmp/happier-project',
+      directory: process.cwd(),
+      extraEnvForChildWithMessage: expect.objectContaining({ HAPPIER_SESSION_REQUESTED_DIRECTORY: '/tmp/happier-project' }),
     }));
     expect(mocks.spawnWindowsHostedSessionAndWaitForWebhook).not.toHaveBeenCalled();
   }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
@@ -695,5 +698,34 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
     expect(onUntrackedHostedChild).not.toHaveBeenCalled();
     expect(mocks.spawnRegularProcessAndWaitForWebhook).not.toHaveBeenCalled();
     expect(mocks.spawnWindowsHostedSessionAndWaitForWebhook).not.toHaveBeenCalled();
+  }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
+
+  it('A7: skips source-dev shared deps preflight and JS runtime check when joining an already-live sessionHost', async () => {
+    mocks.spawnRegularProcessAndWaitForWebhook.mockResolvedValueOnce(successResult);
+    const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
+    const liveSessionHost = {
+      isRunning: () => true,
+      addSession: vi.fn(),
+      prestart: vi.fn(),
+      readIdleHost: vi.fn(),
+      stopIdleHost: vi.fn(),
+      adoptReattachedSessions: vi.fn(() => 0),
+    };
+    const base = createParams();
+    const runtimeBackedEnv = {
+      ...base.processEnv,
+      HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '1',
+    };
+
+    await expect(routeSpawnModeAndWaitForWebhook({
+      ...base,
+      processEnv: runtimeBackedEnv,
+      sessionHost: liveSessionHost,
+    })).resolves.toEqual(successResult);
+
+    expect(mocks.prepareSourceDevSharedDepsForHappyCliSpawn).toHaveBeenCalledTimes(0);
+    expect(mocks.ensureManagedJavaScriptRuntimeCommand).toHaveBeenCalledTimes(0);
+    expect(mocks.spawnRegularProcessAndWaitForWebhook).toHaveBeenCalledTimes(1);
+    expect(mocks.spawnRegularProcessAndWaitForWebhook.mock.calls[0]?.[0]?.sessionHost).toBe(liveSessionHost);
   }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
 });

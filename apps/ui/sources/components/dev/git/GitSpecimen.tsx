@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ScmLogEntry } from '@happier-dev/protocol';
+import type { ScmLogEntry } from '@happier-dev/protocol/scm';
 import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
@@ -208,8 +208,10 @@ function GitFrame(props: Readonly<{ state: FrameState; phone: boolean }>) {
             entries={state.history}
             incoming={state.incoming}
             loading={false}
+            error={false}
             hasMore
             onLoadMore={NOOP}
+            onRetry={NOOP}
             onOpenCommit={NOOP}
             landedSha={state.landedSha ?? null}
         />
@@ -242,7 +244,7 @@ function GitFrame(props: Readonly<{ state: FrameState; phone: boolean }>) {
                 machineName="MacBook Pro"
                 machineReachable={!state.offline}
                 machineLastSeenAt={state.offline ? today(10, 30) : null}
-                recovery={{ fetch: NOOP, retry: NOOP, refresh: NOOP, showConflicts: NOOP, publish: NOOP, pullWith: NOOP, pullThenPush: NOOP, openTerminal: NOOP, undoCommit: NOOP }}
+                recovery={{ fetch: NOOP, retry: NOOP, refresh: NOOP, showConflicts: NOOP, publish: NOOP, pullWith: NOOP, pullThenPush: NOOP, openTerminal: NOOP, connectRepository: NOOP, undoCommit: NOOP }}
                 authenticationCommand={state.operation?.provider === 'GitHub' ? 'gh auth login' : null}
                 haptics={false}
             />
@@ -398,6 +400,10 @@ const FRAMES: ReadonlyArray<{ id: string; title: string; state: FrameState }> = 
     {
         id: 'S5', title: 'S5 · can’t sign in to origin',
         state: { ...AFTER_COMMIT, landedSha: null, operation: { phase: 'needs_input', action: 'push', id: 'a', at: AT, message: '', machine: 'MacBook Pro', provider: 'GitHub', outcome: { v: 1, kind: 'needs_input', errorCode: 'REMOTE_AUTH_REQUIRED', nextActions: [{ kind: 'authenticate' }] } } },
+    },
+    {
+        id: 'S5R', title: 'S5R · no repository to push to',
+        state: { ...AFTER_COMMIT, landedSha: null, operation: { phase: 'needs_input', action: 'push', id: 'nr', at: AT, message: '', provider: 'GitHub', outcome: { v: 1, kind: 'needs_input', errorCode: 'REMOTE_AUTH_REQUIRED', nextActions: [{ kind: 'connect_repository' }] } } },
     },
     {
         id: 'S6', title: 'S6 · machine offline',

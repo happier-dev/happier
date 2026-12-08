@@ -1,0 +1,392 @@
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
+import * as privacyKit from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+  DeploymentReceiptGetResultV1Schema,
+  DeploymentTargetLinkResultV1Schema,
+  encodePlainArtifactStoredContent,
+  openEncryptedDataKeyEnvelopeV1,
+  openSessionDataKeyBundleV0,
+  sealEncryptedDataKeyEnvelopeV1,
+  sealSessionDataKeyBundleV0,
+} from '@happier-dev/protocol';
+import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import {
+  DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+  DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+} from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+
+// The owner's Team-change wake repair drives the real owed census, key-envelope and read routes;
+// only HTTP transport is an adapter, and the owner's key opening stands in for the app's Account cipher.
+describe('Artifact keys for later Team and Group members (real SQLite)', () => {
+  const serverId = `srv_${'d'.repeat(32)}`;
+  let harness: LightSqliteHarness;
+  beforeAll(async () => {
+    harness = await createLightSqliteHarness({
+      tempDirPrefix: 'happier-artifact-later-member-',
+      initEncrypt: true,
+      initAuth: true,
+      env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_SERVER_IDENTITY_ID: serverId },
+    });
+  }, 180_000);
+  afterAll(async () => {
+    if (harness) await harness.close();
+  });
+
+  const protocolHeaders = { 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+  async function e2eeAccount() {
+    const content = tweetnacl.box.keyPair();
+    const account = await db.account.create({ data: { ...createSignedAccountContentBinding(content.publicKey), encryptionMode: 'e2ee' } });
+    return { id: account.id, secretKey: content.secretKey, publicKey: content.publicKey };
+  }
+  async function e2eeArtifact(owner: Readonly<{ id: string; publicKey: Uint8Array }>) {
+    const dataKey = tweetnacl.randomBytes(32);
+    const artifact = await db.artifact.create({ data: {
+      id: crypto.randomUUID(), accountId: owner.id,
+      header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
+      dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
+      headerVersion: 1, bodyVersion: 1,
+    } });
+    return { id: artifact.id, dataKey };
+  }
+  type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
+  /** The wake as the app runs it, counting each HTTP request it makes. */
+  function createWake(app: App, owner: Readonly<{ id: string; secretKey: Uint8Array }>) {
+    const requests: string[] = [];
+    const request = async (method: 'GET' | 'POST', url: string, payload?: object) => {
+      requests.push(`${method} ${url.split('?')[0]}`);
+      const response = await app.inject({ method, url, headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, ...(payload ? { payload } : {}) });
+      if (response.statusCode !== 200) throw Object.assign(new Error(response.body), { status: response.statusCode });
+      return response.json();
+    };
+    const run = () => prepareOwedArtifactRecipientKeysV1({
+      randomBytes: tweetnacl.randomBytes,
+      readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
+      openKeys: async census => {
+        const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({
+          envelope: privacyKit.decodeBase64(census.dataEncryptionKey), recipientSecretKeyOrSeed: owner.secretKey }) : null;
+        return dataKey ? { dataKey, provenanceDataKey: null } : null;
+      },
+      commit: input => request('POST', `/v1/artifacts/${input.artifactId}/access/key-envelopes`, input),
+    });
+    return { requests, run };
+  }
+
+  it('seals an existing shared Artifact key for a later Team or Group member, never for an outsider or a removed member', async () => {
+    const owner = await e2eeAccount();
+    const early = await e2eeAccount();
+    const removed = await e2eeAccount();
+    const later = await e2eeAccount();
+    const groupLater = await e2eeAccount();
+    const outsider = await e2eeAccount();
+    const team = await db.team.create({ data: { name: 'Artifact audience' } });
+    const groupTeam = await db.team.create({ data: { name: 'Artifact group audience' } });
+    await db.teamMembership.createMany({ data: [
+      { teamId: team.id, accountId: owner.id, role: 'owner' },
+      { teamId: team.id, accountId: early.id, role: 'member' },
+      { teamId: team.id, accountId: removed.id, role: 'member' },
+      { teamId: groupTeam.id, accountId: owner.id, role: 'owner' },
+    ] });
+    const groupLaterMembership = await db.teamMembership.create({ data: { teamId: groupTeam.id, accountId: groupLater.id, role: 'member' } });
+    const group = await db.teamGroup.create({ data: { teamId: groupTeam.id, name: storedPlainPrivateLabel('Reviewers') } });
+    const teamShared = await e2eeArtifact(owner);
+    const groupShared = await e2eeArtifact(owner);
+    const unshared = await e2eeArtifact(owner);
+    await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: teamShared.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+    await db.artifactGrant.create({ data: { principalKind: 'group', artifactId: groupShared.id, teamGroupId: group.id, accessLevel: 'view', createdByAccountId: owner.id } });
+
+    await withAuthenticatedTestApp(artifactsRoutes, async (app) => {
+      const opens = async (account: Readonly<{ id: string; secretKey: Uint8Array }>, artifact: Readonly<{ id: string; dataKey: Uint8Array }>) => {
+        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: { 'x-test-user-id': account.id, ...protocolHeaders } });
+        if (response.statusCode !== 200) return response.statusCode;
+        const opened = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(response.json().dataEncryptionKey), recipientSecretKeyOrSeed: account.secretKey });
+        return opened !== null && Buffer.from(opened).equals(Buffer.from(artifact.dataKey)) ? 'opened' : 'unopenable';
+      };
+
+      // Share time: the members of that moment are owed and prepared.
+      await createWake(app, owner).run();
+      expect(await opens(early, teamShared)).toBe('opened');
+
+      // The audience changes: one member leaves, one joins the Team, one joins the Group.
+      await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: removed.id } } });
+      await db.teamMembership.create({ data: { teamId: team.id, accountId: later.id, role: 'member' } });
+      await db.teamGroupMembership.create({ data: { teamId: groupTeam.id, teamGroupId: group.id, teamMembershipId: groupLaterMembership.id, nativeContribution: true } });
+      expect(await opens(later, teamShared)).toBe(409);
+      expect(await opens(groupLater, groupShared)).toBe(409);
+
+      // The Team-change wake: N owed → one owed page, then one fenced commit per owed Artifact; no per-Artifact census.
+      const wake = createWake(app, owner);
+      await wake.run();
+      expect(wake.requests.sort()).toEqual([
+        'GET /v1/artifacts/access/recipients/owed',
+        `POST /v1/artifacts/${groupShared.id}/access/key-envelopes`,
+        `POST /v1/artifacts/${teamShared.id}/access/key-envelopes`,
+      ].sort());
+
+      expect(await opens(later, teamShared)).toBe('opened');
+      expect(await opens(groupLater, groupShared)).toBe('opened');
+      expect(await opens(outsider, teamShared)).toBe(404);
+      expect(await opens(removed, teamShared)).toBe(404);
+      const recipients = async (artifactId: string) => (await db.artifactKeyEnvelope.findMany({ where: { artifactId }, select: { recipientAccountId: true } }))
+        .map(row => row.recipientAccountId).sort();
+      // The removed member's earlier wrap is kept (no retraction); the outsider and the unshared Artifact never get one.
+      expect(await recipients(teamShared.id)).toEqual([early.id, later.id, removed.id].sort());
+      expect(await recipients(groupShared.id)).toEqual([groupLater.id]);
+      expect(await recipients(unshared.id)).toEqual([]);
+
+      // Nothing owed: a second wake is exactly one request and commits nothing.
+      const before = await db.artifactKeyEnvelope.findMany({ orderBy: { recipientAccountId: 'asc' } });
+      const idle = createWake(app, owner);
+      await idle.run();
+      expect(idle.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+      expect(await db.artifactKeyEnvelope.findMany({ orderBy: { recipientAccountId: 'asc' } })).toEqual(before);
+
+      // The owed census is owner-only by query: a member's own wake sees nothing of the owner's Artifacts.
+      const memberWake = createWake(app, later);
+      await memberWake.run();
+      expect(memberWake.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+    });
+  });
+
+  it('repairs full receipt history for Team readers and only the granted Link history for Group Guests', async () => {
+    const [owner, member, guest, ungrantedGuest, removedMember] = await Promise.all(Array.from({ length: 5 }, () => e2eeAccount()));
+    const team = await db.team.create({ data: { name: 'Deployment readers' } });
+    await db.teamMembership.createMany({ data: [
+      { teamId: team.id, accountId: owner.id, role: 'owner' },
+      { teamId: team.id, accountId: member.id, role: 'member' },
+      { teamId: team.id, accountId: ungrantedGuest.id, role: 'guest' },
+      { teamId: team.id, accountId: removedMember.id, role: 'member' },
+    ] });
+    const guestMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: 'guest' } });
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Preview readers') } });
+    await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+      teamMembershipId: guestMembership.id, nativeContribution: true } });
+    const source = await db.projectSource.create({ data: { createdByAccountId: owner.id, name: 'Preview source',
+      owner: { kind: 'account', accountId: owner.id }, attachments: [], audience: [
+        { principal: { kind: 'team', teamId: team.id }, level: 'view' },
+        { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' },
+      ] } });
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, installationId, metadata: '{}' } });
+    const otherInstallationId = crypto.randomUUID();
+    const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+      installationId: otherInstallationId, metadata: '{}' } });
+    await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'account',
+      accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id } });
+    await withAuthenticatedTestApp(app => { artifactsRoutes(app); registerDeploymentRoutes(app); }, async app => {
+      const create = async (kind: string, storedKind: string) => {
+        const id = crypto.randomUUID();
+        const dataKey = tweetnacl.randomBytes(32);
+        const document = { kind, id };
+        const response = await app.inject({ method: 'POST', url: '/v1/artifacts',
+          headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { id, kind: storedKind,
+            header: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ kind }, dataKey)),
+            body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(document, dataKey)),
+            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+              recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
+          } });
+        expect(response.statusCode, response.body).toBe(200);
+        const { headerVersion, bodyVersion } = response.json();
+        return { id, document, ref: { contentArtifactId: id, contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion } };
+      };
+      const [definition, linkContent, receiptContent, previousReceiptContent] = await Promise.all([
+        create(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1),
+        create(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1),
+        create(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1),
+        create(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1),
+      ]);
+      const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.id, createdByAccountId: owner.id,
+        protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id, ...definition.ref } });
+      const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: owner.id,
+        role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...linkContent.ref,
+        machines: { create: { machineId: machine.id, installationId, position: 0, state: 'active' } } } });
+      const receipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
+        operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+        actionOperationId: crypto.randomUUID(), ...receiptContent.ref } });
+      const previousReceipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
+        operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+        actionOperationId: crypto.randomUUID(), ...previousReceiptContent.ref } });
+      await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
+      await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+      const ungrantedReceipts = [];
+      const ungrantedDeploymentIds: string[] = [];
+      for (const targetMachine of [machine, otherMachine]) {
+        const otherLinkContent = await create(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+        const otherLink = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: owner.id,
+          role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+          machineId: targetMachine.id, ...otherLinkContent.ref } });
+        const content = await create(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        const otherReceipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: otherLink.id,
+          operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+          actionOperationId: crypto.randomUUID(), requestedAt: new Date('2100-01-01T00:00:00Z'), ...content.ref } });
+        ungrantedReceipts.push(content);
+        ungrantedDeploymentIds.push(otherReceipt.id);
+      }
+      const grant = await app.inject({ method: 'PUT', url: `/v1/artifacts/${linkContent.id}/access/grants`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { artifactId: linkContent.id,
+          principal: { kind: 'group', teamId: team.id, groupId: group.id }, accessLevel: 'view' } });
+      expect(grant.statusCode, grant.body).toBe(200);
+
+      const heads = [definition, linkContent, receiptContent, previousReceiptContent];
+      const read = (id: string, accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      for (const artifact of heads) {
+        for (const reader of [member, guest]) {
+          const denied = await read(artifact.id, reader.id);
+          expect(denied.statusCode, artifact.document.kind).toBe(409);
+          expect(denied.json()).toMatchObject({ error: 'artifact_content_unavailable' });
+        }
+      }
+      for (const artifact of ungrantedReceipts) {
+        const denied = await read(artifact.id, guest.id);
+        expect(denied.statusCode, denied.body).toBe(404);
+        expect(denied.json()).toEqual({ error: 'Artifact not found' });
+      }
+
+      const beforeRemoval = await read(previousReceiptContent.id, removedMember.id);
+      expect(beforeRemoval.statusCode).toBe(409);
+      expect(beforeRemoval.json()).toMatchObject({ error: 'artifact_content_unavailable' });
+      await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: removedMember.id } } });
+      await createWake(app, owner).run();
+
+      for (const artifact of [...heads, ...ungrantedReceipts]) {
+        const guestAdmitted = heads.includes(artifact);
+        const readers = guestAdmitted ? [member, guest] : [member];
+        for (const reader of readers) {
+          const opened = await read(artifact.id, reader.id);
+          expect(opened.statusCode, artifact.document.kind).toBe(200);
+          const { dataEncryptionKey, body } = opened.json();
+          const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(dataEncryptionKey),
+            recipientSecretKeyOrSeed: reader.secretKey });
+          assert(dataKey);
+          expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(body), dataKey)).toEqual({
+            status: 'authenticated', value: artifact.document,
+          });
+        }
+        expect((await read(artifact.id, ungrantedGuest.id)).statusCode).toBe(404);
+        expect((await read(artifact.id, removedMember.id)).statusCode).toBe(404);
+        if (!guestAdmitted) expect((await read(artifact.id, guest.id)).statusCode).toBe(404);
+        const envelopes = await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id },
+          select: { recipientAccountId: true }, orderBy: { recipientAccountId: 'asc' } });
+        expect(envelopes.map(row => row.recipientAccountId)).toEqual(readers.map(reader => reader.id).sort());
+      }
+
+      const historyPath = `/v1/deployments/environments/${environment.id}/deployments`;
+      const deploymentRead = (path: string, accountId: string) => app.inject({ method: 'GET',
+        url: `${path}?serverId=${serverId}`, headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      for (const [reader, expectedIds] of [[guest, [receipt.id, previousReceipt.id]],
+        [member, [receipt.id, previousReceipt.id, ...ungrantedDeploymentIds]]] as const) {
+        const result = await deploymentRead(historyPath, reader.id);
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json().items.map((item: { id: string }) => item.id).sort()).toEqual([...expectedIds].sort());
+        const get = await deploymentRead(`${historyPath}/${previousReceipt.id}`, reader.id);
+        expect(get.statusCode, get.body).toBe(200);
+      }
+      for (const id of ungrantedDeploymentIds) {
+        const result = await deploymentRead(`${historyPath}/${id}`, guest.id);
+        expect(result.statusCode, result.body).toBe(404);
+        expect(result.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+      }
+      const listEnvironments = (accountId: string) => app.inject({ method: 'GET',
+        url: `/v1/deployments/environments?serverId=${serverId}&projectSourceId=${source.id}`,
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      const guestInventory = await listEnvironments(guest.id);
+      expect(guestInventory.statusCode, guestInventory.body).toBe(200);
+      expect(guestInventory.json()).toMatchObject({ currentDeployments: [], servingDeployments: [{ id: receipt.id }] });
+      const memberInventory = await listEnvironments(member.id);
+      expect(memberInventory.statusCode, memberInventory.body).toBe(200);
+      expect(ungrantedDeploymentIds).toContain(memberInventory.json().currentDeployments[0]?.id);
+
+      const destinationContent = await create(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+      const move = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/targets`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { serverId, environmentId: environment.id,
+          expectedRevision: environment.revision, replacesLinkId: link.id, expectedTargetLinkRevision: link.revision,
+          requestKey: crypto.randomUUID(), role: 'runtime', targetId: 'own-server', ...destinationContent.ref,
+          machines: [{ machineId: otherMachine.id, installationId: otherInstallationId }] } });
+      expect(move.statusCode, move.body).toBe(200);
+      const moved = DeploymentTargetLinkResultV1Schema.parse(move.json());
+      assert(moved.ok);
+      expect(moved.targetLinkId).not.toBe(link.id);
+      const createMoveReceipt = async () => {
+        const content = await create(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        const row = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: moved.targetLinkId,
+          operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+          actionOperationId: crypto.randomUUID(), ...content.ref } });
+        return { content, path: `${historyPath}/${row.id}`, id: row.id };
+      };
+      const movedReceipt = await createMoveReceipt();
+      expect((await deploymentRead(movedReceipt.path, owner.id)).statusCode).toBe(200);
+      const awaitingKey = await deploymentRead(movedReceipt.path, guest.id);
+      expect(awaitingKey.statusCode, awaitingKey.body).toBe(409);
+      expect(awaitingKey.json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+      expect((await read(movedReceipt.content.id, guest.id)).statusCode).toBe(409);
+      await createWake(app, owner).run();
+      const guestReceipt = await deploymentRead(movedReceipt.path, guest.id);
+      expect(guestReceipt.statusCode, guestReceipt.body).toBe(200);
+      expect(DeploymentReceiptGetResultV1Schema.parse(guestReceipt.json())).toMatchObject({ ok: true, deployment: { id: movedReceipt.id } });
+      const movedHistory = await deploymentRead(historyPath, guest.id);
+      expect(movedHistory.statusCode, movedHistory.body).toBe(200);
+      expect(movedHistory.json().items.map((item: { id: string }) => item.id).sort())
+        .toEqual([receipt.id, previousReceipt.id, movedReceipt.id].sort());
+      const opened = await read(movedReceipt.content.id, guest.id);
+      expect(opened.statusCode, opened.body).toBe(200);
+      const { dataEncryptionKey, body } = opened.json();
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(dataEncryptionKey), recipientSecretKeyOrSeed: guest.secretKey });
+      assert(dataKey);
+      expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(body), dataKey))
+        .toEqual({ status: 'authenticated', value: movedReceipt.content.document });
+      expect((await deploymentRead(`${historyPath}/${ungrantedDeploymentIds[1]}`, guest.id)).statusCode).toBe(404);
+
+      // Move migrated the non-custody group grant from the superseded Link onto the new head Link.
+      expect(await db.artifactGrant.count({ where: { artifactId: linkContent.id, teamGroupId: group.id } })).toBe(0);
+      expect(await db.artifactGrant.count({ where: { artifactId: destinationContent.id, teamGroupId: group.id, accessLevel: 'view' } })).toBe(1);
+      const revoked = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${destinationContent.id}/access/grants`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { artifactId: destinationContent.id,
+          principal: { kind: 'group', teamId: team.id, groupId: group.id } } });
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect((await deploymentRead(movedReceipt.path, guest.id)).statusCode).toBe(404);
+      expect((await read(movedReceipt.content.id, guest.id)).statusCode).toBe(404);
+      const afterRevocation = await createMoveReceipt();
+      await createWake(app, owner).run();
+      expect((await read(afterRevocation.content.id, member.id)).statusCode).toBe(200);
+      expect((await read(afterRevocation.content.id, guest.id)).statusCode).toBe(404);
+      expect(await db.artifactKeyEnvelope.count({ where: { artifactId: afterRevocation.content.id, recipientAccountId: guest.id } })).toBe(0);
+    });
+  });
+
+  it("owes nothing for a Plain owner's Artifacts", async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: 'Plain audience' } });
+    await db.teamMembership.createMany({ data: [
+      { teamId: team.id, accountId: owner.id, role: 'owner' },
+      { teamId: team.id, accountId: member.id, role: 'member' },
+    ] });
+    const artifact = await db.artifact.create({ data: {
+      id: crypto.randomUUID(), accountId: owner.id,
+      header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' })),
+      body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'plain' })),
+      dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+      headerVersion: 1, bodyVersion: 1,
+    } });
+    await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+    await withAuthenticatedTestApp(artifactsRoutes, async (app) => {
+      const response = await app.inject({ method: 'GET', url: '/v1/artifacts/access/recipients/owed', headers: { 'x-test-user-id': owner.id, ...protocolHeaders } });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ items: [], nextCursor: null });
+      const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: { 'x-test-user-id': member.id, ...protocolHeaders } });
+      expect(read.statusCode).toBe(200);
+    });
+    expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id } })).toBe(0);
+  });
+});

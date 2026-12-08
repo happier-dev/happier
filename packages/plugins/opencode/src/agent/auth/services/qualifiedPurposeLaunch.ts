@@ -1,9 +1,11 @@
-import { isPluginError, isRecord, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { isPluginError, isRecord, PluginError, projectPluginFailureText, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createSecureTempDirectorySync, type SecureTempDirectory } from '@happier-dev/plugin-sdk/fs';
 import {
   CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
   CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1,
-} from '@happier-dev/plugin-sdk/first-party/connected-accounts';
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
   AgentExecutionRunRuntime,
   AgentExecutionRunEvent,
@@ -11,68 +13,55 @@ import type {
   AgentSessionOpenRequest,
   AgentSessionRuntime,
   AgentSessionRuntimeEvent,
+  AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { buildOpenCodeQualifiedAuthContent, materializeOpenCodeAuthEnvironment } from './materialize/index.js';
+import { buildOpenCodeQualifiedAuthContent, materializeOpenCodeAuthEnvironment, type OpenCodeNativeAccountCredential } from './materialize/index.js';
+import type { OpenCodeConfigPart } from '../../runtime/server/opencodeConfigContent.js';
 import { OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV } from './requestAuth/env.js';
-import { OPEN_CODE_REQUEST_AUTH_CONSUMER } from './requestAuth/purposes.js';
+import { OPEN_CODE_REQUEST_AUTH_DECLARED_PURPOSES } from './requestAuth/purposes.js';
 import { buildOpenCodeConfigLaunchEnvironment } from '../../runtime/server/spawnSpec.js';
+import { normalizeOpenCodePromptConfigUpdate } from '../../runtime/server/promptConfig.js';
 import {
   OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID,
   OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
-  OPEN_CODE_CONNECTED_ACCOUNT_PURPOSE_IDS,
+  OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS,
+  OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS,
+  OPEN_CODE_NATIVE_AUTH_ENV_KEYS,
+  OPEN_CODE_NATIVE_ACCOUNT_DESCRIPTORS,
+  openCodeAccountProviders,
+  isOpenCodeNativeProvider,
   OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID,
   OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID,
   type OpenCodeConnectedAccountPurposeId,
+  type OpenCodeNativeConnectedAccountPurposeId,
+  type OpenCodeRequestAuthProvider,
+  type OpenCodeNativeProvider,
 } from './purposes.js';
 
 type Binding = Awaited<ReturnType<
   AgentRuntimeContext['services']['connectedAccounts']['getBinding']
 >>;
 
-type ExpectedService = Readonly<{ pluginId: string; localId: string }>;
-
-const EXPECTED_SERVICES = Object.freeze({
-  [OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID]: Object.freeze({
-    pluginId: 'happier.agent.claude',
-    localId: 'claude-subscription',
-  }),
-  [OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID]: Object.freeze({
-    pluginId: 'happier.agent.codex',
-    localId: 'openai-codex',
-  }),
-  [OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID]: Object.freeze({
-    pluginId: 'happier.voice.openai',
-    localId: 'openai',
-  }),
-  [OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID]: Object.freeze({
-    pluginId: 'happier.agent.claude',
-    localId: 'anthropic',
-  }),
-} satisfies Readonly<Record<OpenCodeConnectedAccountPurposeId, ExpectedService>>);
-
-const OPEN_CODE_NATIVE_AUTH_ENV_KEYS = Object.freeze([
-  'OPENCODE_AUTH_CONTENT',
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey,
-] as const);
-
-type OpenCodeAccountLaunchRequest = Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'providerBinding'>;
+type OpenCodeAccountLaunchRequest = Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'providerBinding' | 'configuration'>;
 type OpenCodeAccountLaunchContext = Readonly<{
   signal?: AbortSignal;
-  services: Readonly<{ connectedAccounts: Pick<AgentRuntimeContext['services']['connectedAccounts'], 'getBinding' | 'materialize' | 'watch'> }>;
+  catalogObservation?: true;
+  services: Readonly<{ connectedAccounts: Pick<AgentRuntimeContext['services']['connectedAccounts'], 'getBinding' | 'materialize' | 'watch'>;
+    logger?: Pick<LoggerService, 'warn'> }>;
 }>;
 
 export type PreparedOpenCodeQualifiedConnectedAccounts<
   Request extends OpenCodeAccountLaunchRequest,
 > = Readonly<{
   request: Request;
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   isInvalidated(): boolean;
   bindSession(session: AgentSessionRuntime): AgentSessionRuntime;
   bindExecutionRun(runtime: AgentExecutionRunRuntime): AgentExecutionRunRuntime;
   dispose(): Promise<void>;
+  disposeAfterFailure(): Promise<void>;
 }>;
 
 function assertExpectedBinding(
@@ -80,7 +69,9 @@ function assertExpectedBinding(
   binding: Binding,
 ): binding is NonNullable<Binding> {
   if (!binding) return false;
-  const expected = EXPECTED_SERVICES[purpose];
+  const expected = OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.find(
+    ({ declaration }) => declaration.purpose === purpose,
+  )!.declaration.service;
   if (
     binding.purpose !== purpose
     || binding.service.pluginId !== expected.pluginId
@@ -116,25 +107,32 @@ function mergeQualifiedLaunchEnvironment<Request extends OpenCodeAccountLaunchRe
   request: Request;
   authContent: string;
   requestAuthEnvironment?: Awaited<ReturnType<typeof materializeOpenCodeAuthEnvironment>>;
+  nativeEnvironment: Readonly<Record<string, string>>;
+  nativeConfig?: OpenCodeConfigPart;
 }>): Request {
   const launchValues = {
     ...(input.request.launchEnvironment?.values ?? {}),
     ...input.requestAuthEnvironment?.env,
   };
-  const values = { ...(input.requestAuthEnvironment?.configPart
-    ? buildOpenCodeConfigLaunchEnvironment(launchValues, [input.requestAuthEnvironment.configPart])
+  const configParts = [
+    ...(input.requestAuthEnvironment?.configPart ? [input.requestAuthEnvironment.configPart] : []),
+    ...(input.nativeConfig ? [input.nativeConfig] : []),
+  ];
+  const values = { ...(configParts.length > 0
+    ? buildOpenCodeConfigLaunchEnvironment(launchValues, configParts)
     : launchValues) };
   for (const key of OPEN_CODE_NATIVE_AUTH_ENV_KEYS) delete values[key];
   Object.assign(values, {
     OPENCODE_AUTH_CONTENT: input.authContent,
     OPENAI_API_KEY: '',
     ANTHROPIC_API_KEY: '',
+    ...input.nativeEnvironment,
   });
   const valueKeys = new Set(Object.keys(values));
   const unset = new Set(
     (input.request.launchEnvironment?.unset ?? []).filter((key) => !valueKeys.has(key)),
   );
-  unset.add(CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey);
+  for (const key of OPEN_CODE_NATIVE_AUTH_ENV_KEYS) if (!valueKeys.has(key)) unset.add(key);
   return Object.freeze({
     ...input.request,
     launchEnvironment: Object.freeze({
@@ -142,6 +140,13 @@ function mergeQualifiedLaunchEnvironment<Request extends OpenCodeAccountLaunchRe
       unset: Object.freeze([...unset]),
     }),
   });
+}
+
+function modelSelectionRequired(): PluginError {
+  return new PluginError({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
+    message: 'Choose a model for the selected OpenCode Connected Account provider.',
+    details: { failureCause: { code: 'opencode_connected_account_model_required',
+      phase: 'client_start', failureReason: 'model_selection_required', retryable: false } } });
 }
 
 async function waitForInitialPurposeObservations(
@@ -181,64 +186,76 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       bindSession: (session) => session,
       bindExecutionRun: (runtime) => runtime,
       async dispose() {},
+      async disposeAfterFailure() {},
     });
   }
   const subscriptions: Array<Readonly<{ dispose(): void }>> = [];
   let invalidated = false;
-  let invalidationHandler: (() => Promise<void>) | null = null;
   let disposed = false;
   let requestAuthAssets: SecureTempDirectory | undefined;
   const initialObservations = new Map<OpenCodeConnectedAccountPurposeId, Promise<void>>();
   const resolveInitial = new Map<OpenCodeConnectedAccountPurposeId, () => void>();
 
   const retirePurposeObservations = (): void => {
-    if (disposed) return;
-    disposed = true;
-    for (const subscription of subscriptions) subscription.dispose();
+    for (const subscription of subscriptions.splice(0)) subscription.dispose();
   };
   const dispose = async (): Promise<void> => {
+    disposed = true;
     retirePurposeObservations();
     const assets = requestAuthAssets;
     requestAuthAssets = undefined;
     assets?.cleanup();
   };
+  const disposeAfterFailure = async (): Promise<void> => {
+    try {
+      await dispose();
+    } catch (error) {
+      // Catalog preflight has no diagnostic sink. Runtime cleanup uses the
+      // existing host logger without replacing the primary launch failure.
+      try {
+        context.services.logger?.warn('OpenCode account cleanup failed after a primary failure', {
+          error: projectPluginFailureText(error),
+        });
+      } catch { /* Diagnostic delivery cannot replace the primary failure. */ }
+    }
+  };
   const invalidate = async (): Promise<void> => {
     invalidated = true;
-    await invalidationHandler?.();
   };
 
   try {
-    for (const purpose of OPEN_CODE_CONNECTED_ACCOUNT_PURPOSE_IDS) {
+    for (const purpose of OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS) {
       initialObservations.set(purpose, new Promise<void>((resolve) => {
         resolveInitial.set(purpose, resolve);
       }));
       let initial = true;
-      subscriptions.push(context.services.connectedAccounts.watch(purpose, () => {
+      subscriptions.push(context.services.connectedAccounts.watch(purpose, (event) => {
         if (initial) {
           initial = false;
           resolveInitial.get(purpose)?.();
           resolveInitial.delete(purpose);
           return;
         }
+        if (!event.authorityChanged) return;
         return invalidate();
       }));
     }
     await waitForInitialPurposeObservations(initialObservations.values(), context.signal);
 
     const bindingEntries = await Promise.all(
-      OPEN_CODE_CONNECTED_ACCOUNT_PURPOSE_IDS.map(async (purpose) => [
+      OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS.map(async (purpose) => [
         purpose,
         await context.services.connectedAccounts.getBinding(
           purpose,
-          { signal: context.signal },
+          { signal: context.signal, observation: true },
         ),
       ] as const),
     );
     const bindings = Object.fromEntries(bindingEntries) as Record<
-      OpenCodeConnectedAccountPurposeId,
+      OpenCodeNativeConnectedAccountPurposeId,
       Binding
     >;
-    for (const purpose of OPEN_CODE_CONNECTED_ACCOUNT_PURPOSE_IDS) {
+    for (const purpose of OPEN_CODE_NATIVE_CONNECTED_ACCOUNT_PURPOSE_IDS) {
       assertExpectedBinding(purpose, bindings[purpose]);
     }
     const openAiCodexBinding = bindings[OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID];
@@ -246,15 +263,24 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
     const anthropicRequestAuthBinding = bindings[OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID];
     const anthropicBinding = bindings[OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID];
 
-    const directAccountCredentials: Partial<Record<'openai' | 'anthropic', Readonly<{ key: string; service: PluginContributionRef }>>> = {};
-    const requiredRequestAuthProviders: Array<'openai' | 'anthropic'> = [];
-    let usedBinding = false;
+    const hasSelectedAccount = bindingEntries.some(([, binding]) => Boolean(binding));
+    const selectedModel = normalizeOpenCodePromptConfigUpdate({ modelId: request.configuration?.model.value }).model;
+    // Session/Run launches need a concrete model of the selected Account provider;
+    // native saved/default models may target another provider. Catalog observation
+    // prepares credentials before the person can choose a model.
+    if (!context.catalogObservation && hasSelectedAccount && (!selectedModel || !OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.some(
+      (row) => bindings[row.declaration.purpose] && openCodeAccountProviders(row).some(provider => provider === selectedModel.providerID),
+    ))) {
+      throw modelSelectionRequired();
+    }
+
+    const directAccountCredentials: Partial<Record<OpenCodeNativeProvider, OpenCodeNativeAccountCredential>> = {};
+    const nativeEnvironment: Record<string, string> = {};
+    const requiredRequestAuthProviders: OpenCodeRequestAuthProvider[] = [];
 
     if (openAiCodexBinding) {
-      usedBinding = true;
       requiredRequestAuthProviders.push('openai');
     } else if (openAiBinding) {
-      usedBinding = true;
       const materialized = await context.services.connectedAccounts.materialize(
         OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID,
         { kind: 'environment', keys: ['OPENAI_API_KEY'] },
@@ -268,7 +294,6 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
     }
 
     if (anthropicRequestAuthBinding) {
-      usedBinding = true;
       try {
         const materialized = await context.services.connectedAccounts.materialize(
           OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
@@ -296,7 +321,6 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         requiredRequestAuthProviders.push('anthropic');
       }
     } else if (anthropicBinding) {
-      usedBinding = true;
       const materialized = await context.services.connectedAccounts.materialize(
         OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID,
         { kind: 'environment', keys: ['ANTHROPIC_API_KEY'] },
@@ -309,6 +333,39 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       ), service: anthropicBinding.service };
     }
 
+    for (const row of OPEN_CODE_NATIVE_ACCOUNT_DESCRIPTORS) {
+      const purpose = row.declaration.purpose;
+      const binding = bindings[purpose];
+      if (!binding) continue;
+      const result = await context.services.connectedAccounts.materialize(purpose,
+        { kind: 'environment', keys: [...row.environmentKeys] },
+        { signal: context.signal, expectedAccount: binding.account });
+      if (result.kind !== 'environment') throw new Error(`OpenCode ${purpose} returned an invalid environment materialization`);
+      const key = result.env[row.nativeEnvironmentAuth.key];
+      if (row.provider === 'google' && !key?.trim()) {
+        if (selectedModel?.providerID === 'google') throw modelSelectionRequired();
+        const files = await context.services.connectedAccounts.materialize(purpose,
+          { kind: 'files', fileIds: ['google-service-account.json'] },
+          { signal: context.signal, expectedAccount: binding.account });
+        if (files.kind !== 'files' || !files.files['google-service-account.json']) {
+          throw new Error('OpenCode Gemini did not materialize service-account ADC');
+        }
+        context.signal?.throwIfAborted();
+        requestAuthAssets ??= createSecureTempDirectorySync({ prefix: 'opencode-account-auth' });
+        const path = join(requestAuthAssets.path, 'google-service-account.json');
+        await writeFile(path, files.files['google-service-account.json'], { mode: 0o600 });
+        Object.assign(nativeEnvironment, result.env, { GOOGLE_APPLICATION_CREDENTIALS: path });
+        directAccountCredentials['google-vertex'] = { service: binding.service };
+        continue;
+      }
+      if (!key?.trim()) throw new Error(`OpenCode ${purpose} did not materialize ${row.nativeEnvironmentAuth.key}`);
+      if (row.provider === 'google' && selectedModel?.providerID === 'google-vertex') throw modelSelectionRequired();
+      const provider = openCodeAccountProviders(row).find(provider => provider === selectedModel?.providerID) ?? row.provider;
+      const baseURL = 'baseURLKey' in row.nativeEnvironmentAuth ? result.env[row.nativeEnvironmentAuth.baseURLKey] : undefined;
+      if ('baseURLKey' in row.nativeEnvironmentAuth && !baseURL?.trim()) throw new Error(`OpenCode ${purpose} did not materialize its native endpoint`);
+      directAccountCredentials[provider] = { key, service: binding.service, ...(baseURL ? { baseURL } : {}) };
+    }
+
     let requestAuthEnvironment: Awaited<ReturnType<typeof materializeOpenCodeAuthEnvironment>> | undefined;
     if (requiredRequestAuthProviders.length > 0) {
       const capabilityPath = request.launchEnvironment?.values[OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV];
@@ -316,7 +373,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         throw new Error('OpenCode request-auth materialization requires the host child capability');
       }
       context.signal?.throwIfAborted();
-      requestAuthAssets = createSecureTempDirectorySync({ prefix: 'opencode-request-auth' });
+      requestAuthAssets ??= createSecureTempDirectorySync({ prefix: 'opencode-request-auth' });
       // The host has already selected and authorized these purposes. Materialize
       // only native transport assets here; OAuth bytes stay with request auth.
       requestAuthEnvironment = await materializeOpenCodeAuthEnvironment({
@@ -326,11 +383,10 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         requestAuth: {
           capabilityPath,
           purposeBindings: requiredRequestAuthProviders.map((provider) => {
-            const purpose = provider === 'openai'
-              ? OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID
-              : OPEN_CODE_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID;
+            const declaredPurpose = OPEN_CODE_REQUEST_AUTH_DECLARED_PURPOSES[provider];
+            const purpose = declaredPurpose.purpose;
             return {
-              purpose: { consumer: OPEN_CODE_REQUEST_AUTH_CONSUMER, purpose },
+              purpose: declaredPurpose,
               target: { kind: 'account', account: bindings[purpose]!.account },
             };
           }),
@@ -338,7 +394,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       });
       context.signal?.throwIfAborted();
     }
-    const qualifiedAuth = usedBinding ? buildOpenCodeQualifiedAuthContent({
+    const qualifiedAuth = hasSelectedAccount ? buildOpenCodeQualifiedAuthContent({
       baseAuthContent: requestAuthEnvironment?.env.OPENCODE_AUTH_CONTENT,
       directAccountCredentials,
       requiredRequestAuthProviders,
@@ -348,17 +404,19 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
           request,
           authContent: qualifiedAuth.authContent,
           requestAuthEnvironment,
+          nativeEnvironment,
+          nativeConfig: qualifiedAuth.configPart,
         })
       : request;
 
     function projectNativeAccountFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunEvent>(event: Event): Event {
-      if (invalidated || disposed || context.signal?.aborted || !qualifiedAuth
+      if (disposed || context.signal?.aborted || !qualifiedAuth
         || (event.kind !== 'turn-failed' && event.kind !== 'run-failed')) return event;
       const diagnostic = event.diagnostic;
       if (!diagnostic || !isRecord(diagnostic.details)) return event;
       const evidence = diagnostic.details.nativeProviderFailure;
       if (!isRecord(evidence) || evidence.httpStatus !== 429
-        || (evidence.providerId !== 'openai' && evidence.providerId !== 'anthropic')) return event;
+        || !isOpenCodeNativeProvider(evidence.providerId)) return event;
       const service = qualifiedAuth.nativeAccountServicesByProvider[evidence.providerId];
       if (!service) return event; // Proxy slots already report exact failures at their request-auth leaf.
       const classification = {
@@ -376,6 +434,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
 
     return Object.freeze({
       request: preparedRequest,
+      ...(hasSelectedAccount ? { catalogConfidence: 'account_unverified' as const } : {}),
       isInvalidated: () => invalidated || context.signal?.aborted === true,
       bindSession(session) {
         let sessionDisposed = false;
@@ -386,19 +445,23 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
           async dispose(reason) {
             if (sessionDisposed) return;
             sessionDisposed = true;
+            disposed = true;
             retirePurposeObservations();
             try {
               await session.dispose(reason);
-            } finally {
-              await dispose();
+            } catch (error) {
+              await disposeAfterFailure();
+              throw error;
             }
+            await dispose();
           },
         };
-        invalidationHandler = async () => await preparedSession.dispose('runtime_recovery');
-        if (invalidated) void invalidationHandler();
+        // Startup already passed admission; observations govern the next open.
         return preparedSession;
       },
       bindExecutionRun(runtime) {
+        // The admitted run retains its source and assets until explicit disposal.
+        retirePurposeObservations();
         let runtimeDisposed = false;
         const watch: AgentExecutionRunRuntime['watch'] = listener => runtime.watch(event => listener(projectNativeAccountFailure(event)));
         const preparedRuntime: AgentExecutionRunRuntime = {
@@ -407,22 +470,24 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
           async dispose() {
             if (runtimeDisposed) return;
             runtimeDisposed = true;
+            disposed = true;
             retirePurposeObservations();
             try {
               await runtime.dispose();
-            } finally {
-              await dispose();
+            } catch (error) {
+              await disposeAfterFailure();
+              throw error;
             }
+            await dispose();
           },
         };
-        invalidationHandler = async () => await preparedRuntime.dispose();
-        if (invalidated) void invalidationHandler();
         return preparedRuntime;
       },
       dispose,
+      disposeAfterFailure,
     });
   } catch (error) {
-    await dispose();
+    await disposeAfterFailure();
     throw error;
   }
 }

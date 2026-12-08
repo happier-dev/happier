@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { buildProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { createDeferred } from '@/testkit/async/deferred';
 import { readProviderAccountUsageQuotaV4 } from './readQuota';
 
 function fixture() {
@@ -11,6 +14,93 @@ function fixture() {
 }
 
 describe('qualified quota read', () => {
+  it('reads day aggregates alongside empty detail while exact witnesses stay absent', async () => {
+    const { source, snapshot } = fixture();
+    const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs: 0, snapshots: [snapshot] });
+    const enteredRecord = createDeferred();
+    const releaseRecord = createDeferred();
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = String(url);
+      if (path.includes('/sources/resolve')) return { status: 200, data: {
+        source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000,
+      } };
+      if (path.includes('/day-summaries')) return { status: 200, data: { summaries: [
+        { dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content: { t: 'plain', v: summary } } },
+      ], missingDays: [] } };
+      if (path.includes('/history')) return { status: 200, data: { entries: [], nextCursor: null } };
+      enteredRecord.resolve();
+      await releaseRecord.promise;
+      return { status: 200, data: { content: { t: 'plain', v: snapshot },
+        metadata: { fetchedAt: 250, staleAfterMs: 1000, status: 'ok' }, sources: [source] } };
+    });
+    try {
+      const reading = readProviderAccountUsageQuotaV4({ source, history: { range: { startAtMs: 0, endAtMs: 1000 }, pageSize: 10 } },
+        { credentials: { token: 'token', encryption: null }, accountMode: 'plain', nowMs: 500, includePendingWork: false });
+      await enteredRecord.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const concurrentReads = http.mock.calls.filter(([url]) => /\/(history|day-summaries)/.test(String(url))).length;
+      releaseRecord.resolve();
+      const result = await reading;
+      expect(result.history?.entries).toEqual([]);
+      expect(result.pageFacts?.resetWitness).toBeNull();
+      expect(result.pageFacts?.dayQuotaHistory).toEqual([summary]);
+      expect(concurrentReads).toBe(2);
+    } finally { releaseRecord.resolve(); http.mockRestore(); }
+  });
+  it.each(['plain', 'e2ee'] as const)('projects the requested %s range through its last accepted page', async accountMode => {
+    const { snapshot } = fixture();
+    const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' } };
+    const range = { startAtMs: 0, endAtMs: 86_400_000 };
+    const first = { ...snapshot, fetchedAtMs: 125, observedAtMs: 125 };
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const randomBytes = (size: number) => new Uint8Array(size).fill(3);
+    const record = (value: typeof snapshot) => {
+      const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ material, snapshot: value, randomBytes }) : null;
+      return { content: sealed ? { t: 'encrypted', c: sealed.ciphertext, subscription: sealed.subscription,
+        recoveryCreditDetails: sealed.recoveryCreditDetails } : { t: 'plain', v: value },
+        metadata: { fetchedAt: value.fetchedAtMs, staleAfterMs: value.staleAfterMs, status: 'ok' }, sources: [source] };
+    };
+    const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs: 0, snapshots: [first, snapshot] });
+    const firstCursor = { id: 'first', observedAtMs: 125 };
+    let tailAvailable = true;
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname, searchParams } = new URL(String(url));
+      if (pathname.endsWith('/sources/resolve')) return { status: 200, data: {
+        source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000,
+      } };
+      if (pathname.endsWith('/day-summaries')) return { status: 200, data: { summaries: [{ dayStartAtMs: 0, payload: {
+        v: 1, coverage: { observationCount: 0, frontier: null }, content: accountMode === 'plain' ? { t: 'plain', v: summary }
+          : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes }),
+      } }], missingDays: [] } };
+      if (pathname.endsWith('/history')) {
+        const { history } = JSON.parse(searchParams.get('query')!);
+        if (!history.cursor) return { status: 200, data: { entries: [{ ...firstCursor, record: record(first) }], nextCursor: firstCursor } };
+        return tailAvailable ? { status: 200, data: {
+          entries: [{ id: 'accepted', observedAtMs: 250, record: record(snapshot) }], nextCursor: null,
+        } } : { status: 404, data: {} };
+      }
+      return { status: 200, data: record(snapshot) };
+    });
+    try {
+      const request = { source, projection: { range, resolution: 'accepted_observations' as const } };
+      const options = { credentials: { token: 'token', encryption: accountMode === 'plain' ? null : material }, accountMode, nowMs: 500, includePendingWork: false };
+      const result = await readProviderAccountUsageQuotaV4(request, options);
+      expect(result.history).toBeUndefined();
+      expect(result.pageFacts).toMatchObject({ historyStatus: 'complete', resetWitness: { id: 'accepted' } });
+      expect(result.pageFacts?.dayQuotaHistory).toEqual([summary]);
+      if (accountMode === 'e2ee') {
+        await expect(readProviderAccountUsageQuotaV4(request, {
+          ...options,
+          credentials: { token: 'token', encryption: {
+            type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(5), recoveryLocator: new Uint8Array(32).fill(6),
+          } },
+        })).rejects.toMatchObject({ code: 'encryption_material_unavailable' });
+      }
+      tailAvailable = false;
+      await expect(readProviderAccountUsageQuotaV4(request, options)).rejects.toMatchObject({ code: 'provider_account_usage_content_unavailable' });
+    } finally { http.mockRestore(); }
+  });
+
   it('reads reset admission facts without unrelated Account-wide Pending work', async () => {
     const { source, snapshot } = fixture();
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
@@ -22,6 +112,7 @@ describe('qualified quota read', () => {
         ...{ includePendingWork: false } });
       expect(result.current).toEqual(snapshot);
       expect(pendingHttp).not.toHaveBeenCalled();
+      expect(http.mock.calls.some(([url]) => String(url).includes('/day-summaries'))).toBe(false);
     } finally { http.mockRestore(); pendingHttp.mockRestore(); }
   });
   it.each(['pending', 'witness'] as const)('samples completion time after held %s HTTP without changing explicit as-of reads', async held => {
@@ -66,6 +157,7 @@ describe('qualified quota read', () => {
     const { source, snapshot } = fixture();
     let historyAvailable = false;
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).includes('/day-summaries')) return { status: 404, data: {} };
       if (String(url).includes('/history')) {
         // This transport's validateStatus explicitly admits HTTP 404.
         if (!historyAvailable) return { status: 404, data: {} };

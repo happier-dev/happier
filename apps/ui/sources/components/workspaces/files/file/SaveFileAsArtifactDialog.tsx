@@ -3,13 +3,17 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
+import { ArtifactQuotaNotice } from '@/components/artifacts/ArtifactQuotaNotice';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FileIcon } from '@/components/ui/media/FileIcon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
+import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
@@ -27,6 +31,14 @@ export type SaveFileAsArtifactDialogProps = CustomModalInjectedProps & Readonly<
  * Save as Artifact… (lab AD1s): the crossing from a file to an Artifact is an explicit copy, so the
  * consequence is said first, the title is the file's name until changed, and Only you is the default.
  */
+/** The one way Save as Artifact… opens, for a file page and for a folder row alike. */
+export function useOpenSaveFileAsArtifactDialog() {
+    const commandBridge = useCurrentUiContextCommandBridge();
+    return React.useCallback((props: Omit<SaveFileAsArtifactDialogProps, keyof CustomModalInjectedProps>) => {
+        Modal.show({ component: SaveFileAsArtifactDialog, props, commandBridge });
+    }, [commandBridge]);
+}
+
 export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
     const { theme } = useUnistyles();
     const model = useSaveWorkspaceFileAsArtifact(props.source);
@@ -58,19 +70,20 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
         { id: 'private' as const, label: t('files.pane.page.artifactOnlyYou') },
     ] : null;
     const shareFailed = status.kind === 'failed' && status.receipt !== undefined && model.team !== null;
+    const quota = status.kind === 'failed' && !status.receipt ? status.failure.quota : undefined;
     const statusLine = shareFailed && model.team ? t('files.pane.page.artifactShareFailed', { team: model.team.name })
-        : status.kind === 'failed' ? t('files.pane.page.artifactFailed')
+        : status.kind === 'failed' && !quota ? t('files.pane.page.artifactFailed')
         : status.kind === 'approval' ? t('files.pane.page.artifactApproval') : null;
     return (
         <ModalCardFrame
             testID="save-as-artifact-dialog"
             title={t('files.pane.page.artifactTitle')}
-            subtitle={t('files.pane.page.artifactDescription')}
+            subtitle={model.folder ? t('files.pane.page.artifactFolderDescription') : t('files.pane.page.artifactDescription')}
             onClose={close}
             dimensions={{ width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, size: 'dialog' }}
             footer={(
                 <View style={styles.footer}>
-                    {statusLine ? <Text testID="save-as-artifact-status" style={[styles.status, status.kind === 'failed' ? { color: theme.colors.state.danger.foreground } : null]}>{statusLine}</Text> : null}
+                    {statusLine ? <Text testID="save-as-artifact-status" style={[styles.status, status.kind === 'failed' ? { color: theme.colors.state.danger.textForeground } : null]}>{statusLine}</Text> : null}
                     <RoundButton testID="save-as-artifact-cancel" display="inverted" title={t('common.cancel')} onPress={close} />
                     {savedId && props.onOpenArtifact ? (
                         // The copy exists: Open it; when only sharing failed, sharing again is the one primary.
@@ -89,8 +102,10 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
             )}
         >
             <View style={styles.body}>
+                {quota ? <ArtifactQuotaNotice testID="save-as-artifact-quota" placement="inline" quota={quota} onOpenUsage={close} /> : null}
                 <View testID="save-as-artifact-source" style={[styles.source, { backgroundColor: theme.colors.surface.inset }]}>
-                    <FileIcon fileName={fileName} size={20} appearance="line" />
+                    {model.folder ? <Icon name="folder" size={20} color={theme.colors.text.secondary} />
+                        : <FileIcon fileName={fileName} size={20} appearance="line" />}
                     <View style={styles.sourceText}>
                         <Text style={styles.sourceName} numberOfLines={1}>{fileName}</Text>
                         {props.sourceFacts ? <Text style={styles.sourceFacts} numberOfLines={1}>{props.sourceFacts}</Text> : null}
@@ -103,6 +118,16 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
                         accessibilityLabelledBy="save-as-artifact-title-label" editable={model.canEditFields}
                         returnKeyType="done" onSubmitEditing={() => { void submit(); }} />
                 </View>
+                {model.folder ? (
+                    // A folder publishes the page it opens with and every file beside it, as one HTML Artifact.
+                    <View style={styles.field}>
+                        <Text nativeID="save-as-artifact-entrypoint-label" style={styles.label}>{t('files.pane.page.artifactEntrypointLabel')}</Text>
+                        <FieldTextInput testID="save-as-artifact-entrypoint" value={model.entrypoint} onChangeText={model.setEntrypoint}
+                            accessibilityLabel={t('files.pane.page.artifactEntrypointLabel')}
+                            accessibilityLabelledBy="save-as-artifact-entrypoint-label" editable={model.canEditFields}
+                            returnKeyType="done" onSubmitEditing={() => { void submit(); }} />
+                    </View>
+                ) : null}
                 {audience ? (
                     <View style={styles.field}>
                         <Text style={styles.label}>{t('files.pane.page.artifactAudience')}</Text>

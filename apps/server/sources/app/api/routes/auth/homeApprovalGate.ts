@@ -2,15 +2,16 @@ import { randomBytes } from "node:crypto";
 import { HOME_LOGIN_APPROVALS_HTTP_PATH_V1, HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HomeDeviceApprovalDecisionRequestV1Schema, HomeDeviceApprovalDecisionResponseV1Schema, HomeDeviceApprovalListV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { resolveHomeDeviceApprovalRequiredFromEnv } from "@happier-dev/cli-common/firstPartyRuntime/personalHome/configuration";
 import { z } from "zod/mini";
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Fastify } from "../../types";
 import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { resolvePairingAuthPolicyFromEnv } from "./pairingAuthPolicy";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { recordAuthEnrollmentOutcome } from "@/app/monitoring/metrics/authMetrics";
 import { cleanupExpiredAuthPairingSessions } from "@/app/retention/rules/authPairingSessionRetentionRule";
 import type { HomeApprovalGate } from "@/app/auth/homeApprovalGateContract";
 
@@ -30,15 +31,12 @@ export function createHomeApprovalGate(env: NodeJS.ProcessEnv = process.env): Ho
             if (input.approvalId) {
                 const row = await db.authPairingSession.findUnique({ where: { id: input.approvalId } });
                 if (!row) {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "wrong_target" });
                     return { kind: "invalid" };
                 }
                 if (row.accountId !== input.accountId) {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "wrong_target" });
                     return { kind: "invalid" };
                 }
                 if (row.flow !== "account_assertion") {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "wrong_binding" });
                     return { kind: "invalid" };
                 }
                 if (
@@ -47,11 +45,9 @@ export function createHomeApprovalGate(env: NodeJS.ProcessEnv = process.env): Ho
                     || row.requesterIssuerServerIdentityId !== input.issuerServerIdentityId
                     || row.requesterIssuerSubjectId !== input.issuerSubjectId
                 ) {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "wrong_binding" });
                     return { kind: "invalid" };
                 }
                 if (row.expiresAt <= now || assertionExpiresAtMs <= now.getTime()) {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "expired" });
                     return { kind: "expired" };
                 }
                 if (row.approvalStatus === "pending") {
@@ -65,11 +61,9 @@ export function createHomeApprovalGate(env: NodeJS.ProcessEnv = process.env): Ho
                     };
                 }
                 if (row.approvalStatus === "rejected") {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "rejected" });
                     return { kind: "rejected" };
                 }
                 if (row.approvalStatus !== "approved") {
-                    recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "wrong_binding" });
                     return { kind: "invalid" };
                 }
                 return {
@@ -103,9 +97,12 @@ export function createHomeApprovalGate(env: NodeJS.ProcessEnv = process.env): Ho
                 if (existing) {
                     const effectiveExpiresAtMs = Math.min(existing.expiresAt.getTime(), assertionExpiresAtMs);
                     if (effectiveExpiresAtMs < existing.expiresAt.getTime()) {
-                        await tx.authPairingSession.updateMany({
+                        const shortened = await tx.authPairingSession.updateMany({
                             where: { id: existing.id, approvalStatus: "pending", expiresAt: existing.expiresAt },
                             data: { expiresAt: new Date(effectiveExpiresAtMs) },
+                        });
+                        if (shortened.count > 0) await markAccountChanged(tx, {
+                            accountId: input.accountId, kind: 'account', entityId: HOME_LOGIN_APPROVALS_HTTP_PATH_V1,
                         });
                     }
                     return {
@@ -137,6 +134,11 @@ export function createHomeApprovalGate(env: NodeJS.ProcessEnv = process.env): Ho
                         approvalStatus: "pending",
                     },
                     select: { id: true, expiresAt: true, requestedDeviceLabel: true },
+                });
+                // Invalidate the exact Account's reconstructible approval list after commit.
+                // The wake carries no requester key, device label, or approval binding.
+                await markAccountChanged(tx, {
+                    accountId: input.accountId, kind: 'account', entityId: HOME_LOGIN_APPROVALS_HTTP_PATH_V1,
                 });
                 return {
                     kind: "approval_required" as const,
@@ -173,10 +175,20 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
                 requesterIssuerSubjectId: { not: null },
             },
             orderBy: { createdAt: "asc" },
+            select: {
+                id: true,
+                accountId: true,
+                requestedPublicKey: true,
+                requesterIssuerServerIdentityId: true,
+                requesterIssuerSubjectId: true,
+                requestedDeviceLabel: true,
+                expiresAt: true,
+            },
         });
         return reply.send(rows.flatMap((row) => {
             if (
                 typeof row.requestedPublicKey !== "string"
+                || !readHomeEnrollmentTokenRecipient(row.requestedPublicKey)
                 || typeof row.requesterIssuerServerIdentityId !== "string"
                 || typeof row.requesterIssuerSubjectId !== "string"
             ) return [];
@@ -226,7 +238,12 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
                 },
                 data: { approvalStatus: status, decidedAt: now },
             });
-            if (transition.count === 1) return status;
+            if (transition.count === 1) {
+                await markAccountChanged(tx, {
+                    accountId: request.userId, kind: 'account', entityId: HOME_LOGIN_APPROVALS_HTTP_PATH_V1,
+                });
+                return status;
+            }
             const existing = await tx.authPairingSession.findFirst({
                 where: { id: approvalId, accountId: request.userId, flow: "account_assertion", expiresAt: { gt: now } },
                 select: { approvalStatus: true },
@@ -236,7 +253,6 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
         });
         if (outcome !== "not_found") {
             if (outcome === "rejected") {
-                recordAuthEnrollmentOutcome({ flow: "home_approval", outcome: "rejected" });
             }
             return reply.send({ status: outcome });
         }

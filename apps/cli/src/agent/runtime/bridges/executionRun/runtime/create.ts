@@ -1,10 +1,12 @@
+import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 
 import type { AgentId } from '@happier-dev/agents';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2, writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, PluginContributionIdentityV1, ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, PluginContributionIdentityV1, TeamCredentialProviderModelSelectionV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 
 import type {
     ExecutionRunHostRuntime,
@@ -26,16 +28,19 @@ import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/regi
 import { resolveBackendEngineAdapterResolution } from '@/agent/runtime/registry/engineRegistry';
 import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throwIfPluginRuntimeStartBlocked';
 import { configuration } from '@/configuration';
+import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import {
     LaunchSecretReferenceOverlayError,
-    readLaunchSecretReferenceOverlayProviderErrorCodeV1,
+    attachLaunchSecretReferenceOverlayProviderError,
     resolveSecretReferenceOverlayEnvironment,
 } from '@/settings/secrets/secretReferenceOverlay';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import type { DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
@@ -45,8 +50,9 @@ import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/p
 
 import { withExecutionRunHostRuntimeCleanup } from '../hostRuntime/cleanup';
 import { createLazyExecutionRunHostRuntime } from '../hostRuntime/lazy';
-import { sanitizeExecutionRunError } from '../errors';
+import { createExecutionRunProviderRefusal, sanitizeExecutionRunError } from '../errors';
 import {
+    ExecutionRunConnectedServicesError,
     hasConnectedExecutionRunBinding,
     resolveExecutionRunConnectedServicesEnv,
     resolveExecutionRunConnectedServicesSelection,
@@ -55,11 +61,15 @@ import {
 import { cleanupExecutionRunIsolationBundle } from './isolation';
 import { buildExecutionRunConfiguration } from './openInputs';
 import {
-    prepareExecutionRunProviderLaunch,
+    type ExecutionRunConnectedAccountProviderLaunch,
     type ExecutionRunTeamCredentialProviderBindingPreparer,
     type ExecutionRunProviderLaunchServices,
     type PreparedExecutionRunProviderLaunch,
 } from './providerLaunch';
+import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
+import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
+import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 /**
  * The Run's resolved connected-services selection, reported to its Run owner
@@ -147,6 +157,13 @@ type LazyExecutionRunRuntimeShellConfig = Parameters<typeof createLazyExecutionR
 }>;
 
 function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
+    backgroundTaskDirect?: true | 'voice_auto';
+    nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
+    onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
+    functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
+    workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
+    readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -160,10 +177,12 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     agentTarget?: AgentExecutionTargetV1;
+    runnerAgentTarget?: AgentExecutionTargetV1;
     backendSourceKind?: string;
     modelId?: string;
+    modelSelectionSource?: CreateCliExecutionRunBackendParams['modelSelectionSource'];
     onEffectiveEngine?: (engine: Readonly<{ agentId: string; modelId?: string }>) => void;
-    modelSelection?: ProviderBoundModelRef;
+    modelSelection?: PersonalSessionModelRef;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -190,6 +209,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     machineId?: string;
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+    resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+    managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
+    connectedAccountProviderLaunch?: ExecutionRunConnectedAccountProviderLaunch;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     providerLaunch?: ExecutionRunProviderLaunchServices;
@@ -205,6 +227,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
         signal.throwIfAborted();
         if (resolvedBackendPromise) return await resolvedBackendPromise;
         resolvedBackendPromise = (async () => {
+            assertExecutionRunProviderLaunchPlacement({ scope: opts.scope,
+                selection: opts.modelSelection, teamCredentialModel: opts.teamCredentialModel,
+                providerLaunch: opts.providerLaunch });
             const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
                 traceRunPreparationPhase(opts.runId, phase, signal, work);
             const engineResolution = await trace('engine_resolution', () => opts.engineRegistry
@@ -221,8 +246,20 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             if (!engineResolution) {
                 throw new Error(`Unsupported execution-run backend: ${opts.backendId}`);
             }
+            const credentialResolution = opts.runnerAgentTarget
+                ? await (opts.engineRegistry
+                    ? opts.engineRegistry.resolveForAgentTarget(opts.runnerAgentTarget)
+                    : resolveBackendEngineAdapterResolution(resolveExecutionRunRuntimeBackendId(opts.runnerAgentTarget), {
+                        happyHomeDir: opts.happyHomeDir ?? configuration.happyHomeDir, agentTarget: opts.runnerAgentTarget,
+                    }))
+                : engineResolution;
+            if (!credentialResolution) throw new Error('Unsupported execution-run runner Agent');
+            throwIfPluginRuntimeStartBlocked(credentialResolution);
+            const credentialBackendTarget = opts.runnerAgentTarget
+                ? readBackendTargetRefV2(resolveExecutionRunRuntimeBackendTarget(opts.runnerAgentTarget, opts.engineRegistry?.contributions)!)
+                : opts.backendTarget ? readBackendTargetRefV2(opts.backendTarget) : null;
             const runtimeCore = engineResolution.engineAdapter.runtimeCore;
-            if (typeof runtimeCore?.createExecutionRunBackend !== 'function') {
+            if (!opts.backgroundTaskDirect && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
                 throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
             }
             const effectiveBackendTarget = opts.backendTarget
@@ -234,6 +271,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             const boundedOpenInputs = effectiveBackendTarget
                 ? buildExecutionRunConfiguration({
                     backendTarget: effectiveBackendTarget,
+                    runnerAgentTarget: opts.runnerAgentTarget,
+                    modelSelectionSource: opts.modelSelectionSource,
                     ...(opts.modelId ? { modelId: opts.modelId } : {}),
                     ...(opts.modelSelection
                         ? { modelSelection: opts.modelSelection }
@@ -251,17 +290,21 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(opts.start?.allowedTools !== undefined ? { allowedTools: opts.start.allowedTools } : {}),
                     ...(opts.start?.unlistedTools !== undefined ? { unlistedTools: opts.start.unlistedTools } : {}),
                     workspaceWrites: opts.workspaceWrites,
+                    nativeSandbox: opts.nativeSandbox,
                     updatedAtMs: Date.now(),
                 })
                 : null;
-            const connectedServicesSelection =
-                await trace('connected_services_selection', () => resolveExecutionRunConnectedServicesSelection({
-                    backendId: engineResolution.backendId,
+            const resolveConnectedServicesSelection = (connectedServices: ConnectedServiceBindingsV2 | null | undefined) =>
+                trace('connected_services_selection', () => resolveExecutionRunConnectedServicesSelection({
+                    runId: opts.runId,
+                    backendId: credentialResolution.backendId,
+                    agentCatalogEntry: credentialResolution.agent.catalogEntry ?? null,
+                    contributions: opts.engineRegistry?.contributions,
                     signal,
                     backendSourceKind:
                         opts.backendSourceKind ?? 'built_in',
-                    ...(opts.connectedServices !== undefined
-                        ? { connectedServices: opts.connectedServices }
+                    ...(connectedServices !== undefined
+                        ? { connectedServices }
                         : {}),
                     ...(opts.connectedServicesDefaultServiceIds
                         && opts.connectedServicesDefaultServiceIds.length > 0
@@ -271,6 +314,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         }
                         : {}),
                 }));
+            const usesProviderAccount = opts.modelSelection && 'source' in opts.modelSelection;
+            const connectedServicesSelection = usesProviderAccount
+                ? null
+                : await resolveConnectedServicesSelection(opts.connectedServices);
             const prepareRunTeamCredentialProviderBinding = opts.teamCredentialModel
                 ? opts.prepareRunTeamCredentialProviderBinding
                     ?? opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
@@ -278,50 +325,58 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let providerLaunch: PreparedExecutionRunProviderLaunch | null = null;
             if (effectiveBackendTarget && (
                 opts.modelSelection || opts.teamCredentialModel || opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
+                || (connectedServicesSelection && hasConnectedExecutionRunBinding(connectedServicesSelection.bindings))
             )) {
-                const featureEnabled =
-                    !opts.modelSelection
-                    || opts.modelSelection.providerConnectionId === null
-                    || await trace('provider_features', () => opts.resolveProvidersFeatureEnabled?.()) === true;
-                const accountSettingsSnapshot = await trace('account_snapshot', () => opts.resolveAccountSettingsSnapshot?.()) ?? null;
-                const providerLaunchServices = opts.providerLaunch;
-                const modelSelection = opts.modelSelection;
-                if (providerLaunchServices && modelSelection?.providerConnectionId) {
-                    const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey;
-                    if (!expectedAccountSettingsScopeKey) throw Object.assign(new Error('provider_connection_not_found'), { code: 'provider_connection_not_found' });
-                    providerLaunch = await trace('provider_launch', () => providerLaunchServices.prepareLaunch({
-                        selection: modelSelection, backendTarget: effectiveBackendTarget,
-                        agentId: engineResolution.agentId, runId: String(opts.runId ?? '').trim(),
-                        ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
-                        connectedServices: connectedServicesSelection?.bindings ?? null,
-                        expectedAccountSettingsScopeKey,
-                    }, signal));
-                    if (providerLaunch.cleanupOnExit) providerResources.register(providerLaunch.cleanupOnExit);
-                } else providerLaunch = await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
+                providerLaunch = await prepareExecutionRunRuntimeProviderLaunch({
                     signal,
+                    ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
+                    scope: opts.scope,
+                    providerLaunch: opts.providerLaunch,
+                    controllerOccurrenceId: opts.controllerOccurrenceId,
                     ...(opts.modelSelection ? { selection: opts.modelSelection } : {}),
+                    sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides,
                     ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
                     backendTarget: effectiveBackendTarget,
+                    runnerAgentTarget: opts.runnerAgentTarget,
                     machineId: opts.machineId,
                     agentId: engineResolution.agentId,
                     runId: String(opts.runId ?? '').trim(),
-                    connectedServices:
-                        connectedServicesSelection?.bindings ?? null,
-                    featureEnabled,
+                    connectedServices: usesProviderAccount
+                        ? opts.connectedServices ?? null
+                        : connectedServicesSelection?.bindings ?? null,
                     happyHomeDir:
                         opts.happyHomeDir ?? configuration.happyHomeDir,
-                    accountSettingsSnapshot,
-                    savedSecretOperationContext: opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined,
+                    resolveProvidersFeatureEnabled: opts.resolveProvidersFeatureEnabled,
+                    resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
                     ...(opts.resolveManagedPurposeBindingIntent ? { resolveManagedPurposeBindingIntent: opts.resolveManagedPurposeBindingIntent } : {}),
+                    ...(opts.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: opts.resolveManagedPurposeBindingIntentSelection } : {}),
+                    managedProviderAccountAuthority: opts.managedProviderAccountAuthority,
+                    connectedAccountProviderLaunch: opts.connectedAccountProviderLaunch,
                     ...(opts.readModelProjection ? { readModelProjection: opts.readModelProjection } : {}),
                     ...(opts.prepareManagedEndpoint ? { prepareManagedEndpoint: opts.prepareManagedEndpoint } : {}),
                     retainCleanup: providerResources.register,
                     ...(prepareRunTeamCredentialProviderBinding
                         ? { prepareTeamCredentialProviderBinding: prepareRunTeamCredentialProviderBinding }
                         : {}),
-                }));
+                });
             }
-            const materializedConnectedServicesSelection:
+            if (opts.backgroundTaskDirect && providerLaunch?.generateBackgroundTaskText) {
+                if (!opts.runId) {
+                    throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_endpoint_unavailable'));
+                }
+                const current = await providerLaunch.revalidateBeforeCommit(signal);
+                if (!current.ok) throw createExecutionRunProviderRefusal(current.error);
+                const generate = providerLaunch.generateBackgroundTaskText;
+                if (opts.backgroundTaskDirect === 'voice_auto') {
+                    if (!generate.createStreaming) throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_endpoint_unavailable'));
+                    return createBackgroundTaskRuntime(opts.runId, generate, bindDirectVoiceTurn(generate.createStreaming));
+                }
+                return createBackgroundTaskRuntime(opts.runId, generate);
+            }
+            if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
+                throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
+            }
+            let materializedConnectedServicesSelection:
                 ResolvedExecutionRunConnectedServicesSelection | null =
                 providerLaunch?.providerBinding
                 && providerLaunch.connectedServices
@@ -350,20 +405,38 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
             try {
+                const providerSource = providerLaunch?.providerBinding?.source;
+                if (providerSource?.kind === 'connected_account' && providerLaunch?.connectedServices) {
+                    materializedConnectedServicesSelection = await resolveConnectedServicesSelection(providerLaunch.connectedServices);
+                }
+                if (credentialBackendTarget && usesExecutionRunProviderModel(opts)) {
+                    await assertExecutionRunStructuredAnalysisModelAllowed({
+                        backendTarget: convertBackendTargetRefV2ToV1(credentialBackendTarget),
+                        intent: opts.start?.intent,
+                        modelId: opts.modelId,
+                        modelSelection: opts.modelSelection,
+                        teamCredentialModel: opts.teamCredentialModel,
+                        prepared: providerLaunch ?? undefined,
+                        signal,
+                    });
+                }
                 // The Run owner learns its exact selection before the daemon
                 // materializes it: direct Team material is opened inside that
                 // materialization, and the Home asks the Run owner to attest it.
                 if (materializedConnectedServicesSelection && opts.onConnectedServicesSelection) {
                     await opts.onConnectedServicesSelection({
                         connectedServicesBindings: materializedConnectedServicesSelection.bindings,
-                        agentContribution: engineResolution.agent.identity ?? null,
+                        agentContribution: credentialResolution.agent.identity ?? null,
                     });
                 }
                 connectedServicesEnv = await trace('connected_services_materialization', () => resolveExecutionRunConnectedServicesEnv({
                     signal,
                     runId: connectedServicesRunKey,
-                    backendId: engineResolution.backendId,
+                    ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
+                    backendId: credentialResolution.backendId,
                     backendSourceKind: opts.backendSourceKind ?? 'built_in',
+                    agentCatalogEntry: credentialResolution.agent.catalogEntry ?? null,
+                    contributions: opts.engineRegistry?.contributions,
                     ...(opts.connectedServices !== undefined
                         ? {
                             connectedServices:
@@ -403,7 +476,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     if (!snapshot) {
                         throw new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch');
                     }
+                    const operationContext = opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
                     secretReferenceEnvironment = resolveSecretReferenceOverlayEnvironment({
+                        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext }),
                         accountSettings: snapshot.settings,
                         settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
                         ...(snapshot.savedSecretResources
@@ -418,18 +493,26 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         error instanceof LaunchSecretReferenceOverlayError
                         || error instanceof SavedSecretOperationAdmissionError
                     ) {
-                        throw Object.assign(error, {
-                            code: readLaunchSecretReferenceOverlayProviderErrorCodeV1(error.reason),
-                        });
+                        throw attachLaunchSecretReferenceOverlayProviderError(error);
                     }
                     throw error;
                 }
             }
-            if (Object.keys(secretReferenceEnvironment).length > 0) {
+            const diagnosticValues = Object.values(secretReferenceEnvironment);
+            // The admitted overlay values are this Run's secrets: kept out of its process output and,
+            // in the Run's own transcript scope, out of what its Agent writes.
+            let releaseSecretReferenceTranscript: readonly (() => void)[] = [];
+            if (diagnosticValues.length > 0) {
                 secretReferenceRedaction = createProviderRedactionLease({
-                    values: Object.values(secretReferenceEnvironment),
+                    values: diagnosticValues,
                 });
+                releaseSecretReferenceTranscript = diagnosticValues.filter(value => value.length > 0)
+                    .map(registerSessionTranscriptSecret);
             }
+            const closeSecretReference = () => {
+                for (const release of releaseSecretReferenceTranscript) release();
+                secretReferenceRedaction?.close();
+            };
             let isolationUnsetEnvKeys = normalizeUnsetEnvKeys([
                 ...(connectedServicesEnv?.unsetEnvKeys ?? []),
                 ...(providerLaunch?.unsetEnvKeys ?? []),
@@ -440,6 +523,29 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(providerLaunch?.environment ?? {}),
                 ...secretReferenceEnvironment,
             }, isolationUnsetEnvKeys);
+            const prepareRunnerAccount = credentialResolution.agent.catalogEntry?.prepareConnectedAccountLaunchEnvironment;
+            const prepareRunnerLaunch = () => {
+                if (!opts.runnerAgentTarget) return undefined;
+                if (connectedServicesEnv && connectedServicesEnv.producedConnectedAccountPurposes === undefined) {
+                    throw new ExecutionRunConnectedServicesError('Execution-run Connected Account purpose materialization is unavailable. Restart the daemon.', 'connected_service_run_materialization_unavailable');
+                }
+                const purposes = connectedServicesEnv?.producedConnectedAccountPurposes ?? [];
+                const prepared = prepareRunnerAccount?.({ purposes, launchEnvironment: { values: isolationEnv, unset: isolationUnsetEnvKeys },
+                    modelId: boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId });
+                if (prepared) {
+                    isolationEnv = { ...prepared.launchEnvironment.values };
+                    isolationUnsetEnvKeys = [...prepared.launchEnvironment.unset];
+                }
+                return { purposes: prepared?.purposes ?? purposes, materialization: prepared?.materialization };
+            };
+            let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
+            try { runnerAccount = prepareRunnerLaunch(); }
+            catch (error) {
+                await connectedServicesEnv?.cleanup();
+                await providerLaunch?.cleanupOnExit?.();
+                closeSecretReference();
+                throw error;
+            }
             const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async input => {
                 const incumbent = connectedServicesEnv;
                 if (!incumbent) return { status: 'failed' };
@@ -463,6 +569,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                                 ...(pluginIsolationBundle?.env ?? {}), ...next.env,
                                 ...(providerLaunch?.environment ?? {}), ...secretReferenceEnvironment,
                             }, isolationUnsetEnvKeys);
+                            runnerAccount = prepareRunnerLaunch();
                             input.signal.throwIfAborted();
                             await opts.onConnectedServicesRegistration?.(next.registration);
                         }
@@ -477,6 +584,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
                 cwd: opts.cwd,
                 scope: opts.scope,
+                nativeProcessOwner: opts.nativeProcessOwner,
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,
                 ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
@@ -487,6 +595,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     : {}),
                 backendId: engineResolution.backendId,
                 backendTarget: opts.backendTarget,
+                runnerAgentTarget: opts.runnerAgentTarget,
                 modelId: opts.modelId,
                 ...(boundedOpenInputs?.modelSelection
                     ? { modelSelection: boundedOpenInputs.modelSelection }
@@ -517,11 +626,17 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             ) ?? providerLaunch?.sanitizeDiagnosticText(value) ?? value,
                     }
                     : {}),
+                ...(runnerAccount ? { runnerConnectedAccountPurposes: runnerAccount.purposes,
+                    ...(runnerAccount.materialization ? { runnerConnectedAccountMaterialization: runnerAccount.materialization } : {}) } : {}),
                 permissionMode: opts.permissionMode,
                 workspaceWrites: opts.workspaceWrites,
                 accountSettings: opts.accountSettings ?? null,
                 ...(opts.resolveAccountSettingsSnapshot ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot } : {}),
+                ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),
+                ...(opts.readApprovalProfileSelection ? { readApprovalProfileSelection: opts.readApprovalProfileSelection } : {}),
                 start: opts.start ?? null,
+                ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
+                ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
                 ...(opts.parentSessionStateTarget ? { parentSessionStateTarget: opts.parentSessionStateTarget } : {}),
                 ...(opts.happierSessionId ? { happierSessionId: opts.happierSessionId } : {}),
                 ...(opts.sessionInteractionHost ? { sessionInteractionHost: opts.sessionInteractionHost } : {}),
@@ -547,13 +662,18 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 const providerCurrent = providerLaunch
                     ? await trace('runtime_provider_commit', () => providerLaunch.revalidateBeforeCommit(signal)) : undefined;
                 if (providerCurrent && !providerCurrent.ok) {
-                    const error = Object.assign(
-                        new Error(providerCurrent.error.code),
-                        { code: providerCurrent.error.code },
-                    );
-                    throw error;
+                    throw createExecutionRunProviderRefusal(providerCurrent.error);
                 }
-                runtime = await trace('runtime_create', () => runtimeCore.createExecutionRunBackend!(runtimeOpts));
+                const selectedModelSupportsStructuredOutput = opts.start?.intent === 'review'
+                    ? providerLaunch?.providerBinding && effectiveBackendTarget
+                        ? await readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget: convertBackendTargetRefV2ToV1(credentialBackendTarget ?? effectiveBackendTarget),
+                            prepared: providerLaunch, signal })
+                        : await opts.start.readSelectedModelStructuredOutputSupport?.(signal) ?? false
+                    : undefined;
+                runtime = await trace('runtime_create', () => runtimeCore!.createExecutionRunBackend!({
+                    ...runtimeOpts,
+                    ...(selectedModelSupportsStructuredOutput !== undefined ? { selectedModelSupportsStructuredOutput } : {}),
+                }));
             } catch (error) {
                 if (pluginIsolationBundle?.shouldCleanupIsolation) {
                     await cleanupExecutionRunIsolationBundle(pluginIsolationBundle);
@@ -564,7 +684,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     const sanitized = sanitizeExecutionRunError(error, value => secretReferenceRedaction?.redact(
                         providerLaunch?.sanitizeDiagnosticText(value) ?? value,
                     ) ?? providerLaunch?.sanitizeDiagnosticText(value) ?? value, opts.runId ? { runId: opts.runId } : undefined);
-                    secretReferenceRedaction?.close();
+                    closeSecretReference();
                     throw sanitized;
                 }
                 throw error;
@@ -573,6 +693,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             const runtimeWithIdentity = withExecutionRunRuntimeIdentityPublication({
                 runtime,
                 identity: buildExecutionRunRuntimeIdentityPublication(engineResolution),
+                modelContextWindowTokens: providerLaunch?.providerBinding?.model.contextWindowTokens,
             });
             opts.onEffectiveEngine?.({
                 agentId: engineResolution.agentId,
@@ -602,7 +723,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             const withSecretReferenceCleanup = secretReferenceRedaction
                 ? withExecutionRunHostRuntimeCleanup(
                     withProviderCleanup,
-                    async () => { secretReferenceRedaction?.close(); },
+                    async () => { closeSecretReference(); },
                 )
                 : withProviderCleanup;
             return connectedServicesEnv
@@ -614,6 +735,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
 
     return {
         resolveRuntime: resolveBackend,
+        ownsDetachedAgentProcesses: opts.scope === 'detached',
         async retireProviderResources() {
             // Generic lazy disposal intentionally does not await provisioning.
             // Provider acquisition must settle before its retained scopes retire.
@@ -629,6 +751,13 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
 }
 
 export function createExecutionRunRuntime(opts: Readonly<{
+    backgroundTaskDirect?: true | 'voice_auto';
+    nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
+    onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
+    functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
+    workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
+    readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     projectLaunchContext?: CreateCliExecutionRunBackendParams['projectLaunchContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
@@ -641,9 +770,11 @@ export function createExecutionRunRuntime(opts: Readonly<{
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
+    runnerAgentTarget?: AgentExecutionTargetV1;
     modelId?: string;
+    modelSelectionSource?: CreateCliExecutionRunBackendParams['modelSelectionSource'];
     onEffectiveEngine?: (engine: Readonly<{ agentId: string; modelId?: string }>) => void;
-    modelSelection?: ProviderBoundModelRef;
+    modelSelection?: PersonalSessionModelRef;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -668,6 +799,9 @@ export function createExecutionRunRuntime(opts: Readonly<{
     machineId?: string;
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+    resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+    managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
+    connectedAccountProviderLaunch?: ExecutionRunConnectedAccountProviderLaunch;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     providerLaunch?: ExecutionRunProviderLaunchServices;
@@ -702,6 +836,13 @@ export function createExecutionRunRuntime(opts: Readonly<{
         }
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
+            ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
+            nativeSandbox: opts.nativeSandbox,
+            nativeProcessOwner: opts.nativeProcessOwner,
+            ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
+                ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
+            ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),
+            ...(opts.readApprovalProfileSelection ? { readApprovalProfileSelection: opts.readApprovalProfileSelection } : {}),
             ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
             ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
             ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
@@ -716,9 +857,11 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 : {}),
             backendId: runtimeBackendId,
             ...(agentTarget ? { agentTarget } : {}),
+            ...(opts.runnerAgentTarget ? { runnerAgentTarget: opts.runnerAgentTarget } : {}),
             ...(runtimeBackendTarget ? { backendTarget: runtimeBackendTarget } : {}),
             backendSourceKind: resolvedBackendTarget?.canonical.sourceKind ?? 'built_in',
             modelId: opts.modelId,
+            modelSelectionSource: opts.modelSelectionSource,
             ...(opts.onEffectiveEngine ? { onEffectiveEngine: opts.onEffectiveEngine } : {}),
             ...(opts.modelSelection
                 ? { modelSelection: opts.modelSelection }
@@ -772,12 +915,13 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot }
                 : {}),
             ...(opts.resolveManagedPurposeBindingIntent ? { resolveManagedPurposeBindingIntent: opts.resolveManagedPurposeBindingIntent } : {}),
+            ...(opts.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: opts.resolveManagedPurposeBindingIntentSelection } : {}),
+            managedProviderAccountAuthority: opts.managedProviderAccountAuthority,
+            connectedAccountProviderLaunch: opts.connectedAccountProviderLaunch,
             ...(opts.readModelProjection ? { readModelProjection: opts.readModelProjection } : {}),
             ...(opts.prepareManagedEndpoint ? { prepareManagedEndpoint: opts.prepareManagedEndpoint } : {}),
             ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),
         });
     const runtime = createLazyExecutionRunHostRuntime(runtimeShellConfig);
-    return opts.modelSelection?.providerConnectionId
-        ? withExecutionRunHostRuntimeCleanup(runtime, runtimeShellConfig.retireProviderResources)
-        : runtime;
+    return withExecutionRunHostRuntimeCleanup(runtime, runtimeShellConfig.retireProviderResources);
 }

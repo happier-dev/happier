@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol';
+import type { SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { PersonalFollowOnceOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createReducer } from '@happier-dev/session-core/reducer';
@@ -14,6 +14,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { buildInboxSessionPresentation, classifyInboxSessionCandidate } from './buildInboxSessionPresentation';
 import { buildInboxWorkGroups } from './buildInboxWorkGroups';
 import { buildInboxItems } from '@/components/inbox/inboxItems';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
+import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 
 function candidate(
     id: string,
@@ -43,6 +46,51 @@ function candidate(
 }
 
 describe('buildInboxSessionPresentation', () => {
+    it('reads transcripts only for request details when a Brief projects a large failed-session inventory', () => {
+        // B3's capture reports many failed Sessions. A scale-shaped Account also has
+        // one actionable request: suppressing all detail reads must not pass.
+        const failed = Array.from({ length: 1_000 }, (_, index) => candidate(`failed-${index}`, ['failed']));
+        const permission = candidate('permission', ['permission_required'], 'server-a', {
+            active: true, activeAt: 1_000,
+            agentState: { requests: { approve: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 950 } } },
+        });
+        const reads: string[] = [];
+        const candidates = [...failed, permission];
+        const messages: NonNullable<ActivityAttentionSource['sessionMessagesById']> = {};
+        for (const entry of candidates) {
+            const transcript = createSessionMessagesFixture();
+            Object.defineProperty(messages, entry.sessionId, { enumerable: true, get: () => {
+                reads.push(entry.sessionId);
+                return transcript;
+            } });
+        }
+        const source: ActivityAttentionSource = {
+            isDataReady: true,
+            sessionsById: Object.fromEntries(candidates.map(entry => [entry.sessionId,
+                createSessionFixture({ id: entry.sessionId, serverId: 'server-a' })])),
+            sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
+            sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {}, sessionMessagesById: messages,
+        };
+        const result = buildInboxSessionPresentation({
+            overview: buildActivityOverviewFromCandidates(candidates),
+            resolveMessages: entry => readActivitySourceAttentionMessages(source, entry.address),
+        });
+        expect(result.sessionsNeedingAttention).toHaveLength(1_001);
+        expect(result.sessionsNeedingAttention.find(entry => entry.candidate.sessionId === 'permission')?.requestDetails?.permissions)
+            .toMatchObject([{ id: 'approve', tool: 'Bash' }]);
+        expect(reads).toEqual(['permission']);
+    });
+    it('carries the canonical effective colour for exact-Home Inbox sessions', () => {
+        const first = candidate('same-id', ['permission_required'], 'a');
+        const second = candidate('same-id', ['permission_required'], 'b');
+        const color = { kind: 'accent', key: 'purple' } as const;
+        const result = buildInboxSessionPresentation({
+            overview: buildActivityOverviewFromCandidates([first, second]),
+            appearanceColorsBySessionKey: new Map([[sessionAddressKey({ serverId: 'a', sessionId: 'same-id' }), color]]),
+        });
+        expect(result.sessionsNeedingAttention.find(entry => entry.candidate.serverId === 'a')).toHaveProperty('appearanceColor', color);
+        expect(result.sessionsNeedingAttention.find(entry => entry.candidate.serverId === 'b')).toHaveProperty('appearanceColor', null);
+    });
     it('does not publish a request type when the candidate has no admitted Inbox section', () => {
         const permission = candidate('quiet-permission', ['permission_required']);
         expect(classifyInboxSessionCandidate({ ...permission, hasAttention: false }))
@@ -84,6 +132,20 @@ describe('buildInboxSessionPresentation', () => {
         }
     });
 
+    it.each(['stopped', 'failed'] as const)('places a %s wake exit in Inbox attention with its terminal status', outcome => {
+        const entry = candidate('interrupted-wake', ['failed', 'unread'], 'server-a', {
+            active: true, activeAt: 1_000, encryptionMode: 'plain',
+            latestTurnId: 'completed-answer', latestTurnStatus: 'completed', latestTurnStatusObservedAt: 950,
+            runtimeActivityState: 'idle', runtimeActivityActiveCount: 0,
+            runtimeActivityScheduledWake: { pendingUntil: 120_000, outcome },
+            runtimeActivityObservedAt: 990, runtimeActivityRevision: 2,
+        });
+        expect(entry.attentionState).toBe(outcome);
+        const inbox = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([entry]) });
+        expect(inbox.sessionsNeedingAttention.map(item => item.candidate.sessionId)).toEqual([entry.sessionId]);
+        expect(inbox.readySessions).toEqual([]);
+    });
+
     it('preserves a blocked question type from the actual pending request owner', () => {
         const question = candidate('blocked-question', ['user_action_required'], 'server-a', {
             active: true, activeAt: 1_000,
@@ -102,9 +164,12 @@ describe('buildInboxSessionPresentation', () => {
     it('does not offer an inactive native dialog as an answerable Inbox request', () => {
         const inactive = candidate('inactive', ['user_action_required'], 'server-a', { active: false,
             agentState: { requests: { dialog: { tool: 'AskUserQuestion', kind: 'user_action',
-                source: 'claude_unified_terminal_dialog_choice', arguments: {}, createdAt: 950 } } } });
+                source: 'claude_unified_terminal_dialog_choice', arguments: { questions: [{ question: 'How should this resume?' }] }, createdAt: 950 } } } });
         const result = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([inactive]) });
         expect(result.sessionsNeedingAttention[0]?.pendingUserActions).toEqual([]);
+        expect(result.sessionsNeedingAttention[0]?.requestDetails?.userActions).toMatchObject([
+            { id: 'dialog', arguments: { questions: [{ question: 'How should this resume?' }] } },
+        ]);
         expect(result.pendingRequestHydrationTargets).toEqual([]);
     });
     it('does not recover a missing exact-Home transcript from the ambient same-id session', () => {

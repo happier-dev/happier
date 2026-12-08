@@ -111,23 +111,24 @@ describe('useWorkflowRunComposerModal', () => {
         expect(mounted.visible()).toHaveLength(1);
         expect(mounted.visible()[0]).toMatchObject({
             focusReturnRef: anchorRef,
-            chrome: { phonePresentation: 'sheet', material: 'solid' },
+            // The card's body scrolls, so Start stays reachable under a long preview at large text (FIN-QA-LARGETEXT F7).
+            chrome: { phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto' },
         });
         expect(mounted.screen.findByType(ModalCardFrame).props.presentation).toBe('sheet');
         expect(mounted.screen.findAllByType(Popover)).toHaveLength(0);
         expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull();
     });
 
-    it('returns an anchored start surface without opening a second modal card', async () => {
+    it('hosts a wide anchored start in the shared returning sheet chrome', async () => {
         const anchorRef = React.createRef<React.ElementRef<typeof View>>();
         const mounted = await present({
             open: true, props: sheetProps(), anchorRef,
         }, true);
         expect(anchorRef.current).not.toBeNull();
-        expect(mounted.visible()).toHaveLength(0);
-        const popover = mounted.screen.findByType(Popover);
-        expect(popover.props.anchorRef).toBe(anchorRef);
-        expect(popover.props.focusReturnRef).toBe(anchorRef);
+        expect(mounted.visible()).toHaveLength(1);
+        expect(mounted.visible()[0]).toMatchObject({ focusReturnRef: anchorRef,
+            chrome: { phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
+                anchor: { kind: 'view', ref: anchorRef } } });
         expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull();
     });
 
@@ -151,7 +152,8 @@ describe('useWorkflowRunComposerModal', () => {
         await mounted.update({ open: true, props: sheetProps({ pending: true }) });
         expect(mounted.visible().map((entry) => entry.id)).toEqual([id]);
         expect(mounted.screen.findAllByType(WorkflowRunComposer)).toHaveLength(1);
-        expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        // Pending is busy, while declared-disabled keeps the unavailable visual (05c48b40fc3).
+        expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState.busy).toBe(true);
     });
 
     it('presents nothing until the caller has both intent and a read definition', async () => {

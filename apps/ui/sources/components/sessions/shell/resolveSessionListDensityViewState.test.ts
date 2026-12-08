@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-    SESSION_LIST_ROW_HEIGHT_COMPACT,
-    SESSION_LIST_ROW_HEIGHT_DEFAULT,
-    SESSION_LIST_ROW_HEIGHT_MINIMAL,
-    SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE,
-} from './sessionListRowHeights';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
+
+// The session list's rows are the sidebar's own rows (owner, 2026-12-01). Lines 3 and 2 estimate the one-line row plus
+// one detail line (lab ideas-1118-shell scene 7); rows are measured once drawn.
+const LINED_ROW_ESTIMATE = HAPPIER_COLLECTION_ROW_METRICS.height.sidebar
+    + HAPPIER_COLLECTION_ROW_METRICS.detailLine.minHeight + HAPPIER_COLLECTION_ROW_METRICS.detailLine.gap;
+const SESSION_LIST_ROW_HEIGHT_DEFAULT = LINED_ROW_ESTIMATE;
+const SESSION_LIST_ROW_HEIGHT_COMPACT = LINED_ROW_ESTIMATE;
+const SESSION_LIST_ROW_HEIGHT_MINIMAL = HAPPIER_COLLECTION_ROW_METRICS.height.sidebar;
+const SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE = HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact;
 import { resolveSessionListDensityViewState } from './resolveSessionListDensityViewState';
-import { SessionListRowSubtitle, SessionListRowTitle } from './row/SessionListRowPresentation';
+import { CollectionRowLine as SessionListRowSubtitle, CollectionRowTitle as SessionListRowTitle } from '@/components/ui/lists/collection/CollectionRowContent';
 
 describe('resolveSessionListDensityViewState', () => {
     it('uses the default row height and expanded flags for detailed or unknown density values', () => {
@@ -84,6 +88,17 @@ describe('resolveSessionListDensityViewState', () => {
         });
     });
 
+    it('keeps bound Compact sidebar rows readable on a phone and tight on desktop', async () => {
+        const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
+        const compact = resolveSessionRowLayout({ preset: 'compact' });
+        expect(resolveSessionListDensityViewState(compact, {
+            sidebar: true, isTablet: false, platform: 'ios',
+        }).rowHeight).toBe(SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE);
+        expect(resolveSessionListDensityViewState(compact, {
+            sidebar: true, isTablet: false, platform: 'web', windowWidth: 1200,
+        }).rowHeight).toBe(SESSION_LIST_ROW_HEIGHT_MINIMAL);
+    });
+
     it('raises the row floor for large UI text without changing the density choice', () => {
         expect(resolveSessionListDensityViewState('detailed', {
             isTablet: false,
@@ -99,17 +114,27 @@ describe('resolveSessionListDensityViewState', () => {
 
     it('allows long localized row title and context lines to reflow at large text scale', () => {
         const title = SessionListRowTitle({
-            density: 'default',
+            density: 'detailed',
             textScale: 1.3,
             children: 'A long localized session title that must remain readable',
         });
         const subtitle = SessionListRowSubtitle({
-            density: 'default',
+            density: 'detailed',
             textScale: 1.3,
             children: 'Home · Team · Project · a duplicated context label',
         });
 
         expect(title).toHaveProperty('props.numberOfLines', 2);
         expect(subtitle).toHaveProperty('props.numberOfLines', 2);
+    });
+});
+
+describe('resolveSessionListItemDensity', () => {
+    it('gives a minimal Drafts / Scheduled / "Show more" row the session row\'s identity gap, so its title shares their edge', async () => {
+        const { resolveSessionListItemDensity } = await import('./resolveSessionListDensityViewState');
+        const { ITEM_ICON_MARGIN_RIGHT } = await import('@/components/ui/lists/itemDensityMetrics');
+        // Minimal session rows draw on the collection row's compact anatomy (identity slot, then contentGap).
+        expect(ITEM_ICON_MARGIN_RIGHT[resolveSessionListItemDensity('minimal')])
+            .toBe(HAPPIER_COLLECTION_ROW_METRICS.contentGap.compact);
     });
 });

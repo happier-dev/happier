@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 /**
  * The typed Team domain results a route may map to HTTP.
@@ -11,9 +11,11 @@ import { z } from 'zod/mini';
  */
 export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_team_input',
+  'managed_default_machine_not_member_usable',
   'invalid_team_cursor',
   'invalid_team_authentication_policy',
   'team_forbidden',
+  'terms_acceptance_required',
   'team_not_found',
   'teams_unavailable',
   'team_archived',
@@ -68,8 +70,23 @@ export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'account_not_found',
   /** The target Account is not active and cannot hold Team membership. */
   'account_ineligible',
+  'team_member_limit_reached',
+  /** A paid-Team guest needs a seated role to use this resource. */
+  'team_seat_required',
+  /** A retry targets an existing pending seat request with different admission facts. */
+  'team_seat_request_conflict',
+  /** Polar confirmed a seat but current membership admission cannot complete. */
+  'team_seat_admission_unavailable',
+  /** Team Free membership or paid-Team guest capacity is exhausted. */
+  'team_seats_required',
 ]));
 export type TeamErrorCodeV1 = z.infer<typeof TeamErrorCodeV1Schema>;
+
+export const TeamSeatsRequiredDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  current: z.int().check(z.minimum(0)),
+  free: z.int().check(z.minimum(0)),
+}));
+export type TeamSeatsRequiredDetailsV1 = z.infer<typeof TeamSeatsRequiredDetailsV1Schema>;
 
 export const TeamAuthenticationPolicyUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   reason: z.literal('provider_test_required'),
@@ -78,6 +95,43 @@ export type TeamAuthenticationPolicyUnavailableDetailsV1 = z.infer<
   typeof TeamAuthenticationPolicyUnavailableDetailsV1Schema
 >;
 
+const TeamInputErrorDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  field: z.enum(['name', 'description', 'initialOwnerAccountId']),
+  reason: z.string().check(z.trim(), z.minLength(1)),
+}));
+
+const TeamCreationPolicyRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.enum(['managed_only', 'disabled']),
+}));
+export type TeamCreationPolicyRefusalDetailsV1 = z.infer<typeof TeamCreationPolicyRefusalDetailsV1Schema>;
+
+/** Action carriers retain the Team error body and may add transport metadata around it. */
+export function readTeamCreationPolicyRefusalV1(
+  code: unknown,
+  body: unknown,
+): TeamCreationPolicyRefusalDetailsV1 | null {
+  if (code !== 'team_forbidden' || !body || typeof body !== 'object'
+    || !('error' in body) || body.error !== code || !('details' in body)) return null;
+  return TeamCreationPolicyRefusalDetailsV1Schema.safeParse(body.details).data ?? null;
+}
+
+/**
+ * Why Team routes refused a credential the Home still accepts elsewhere: a
+ * released 0.2 Home sign-in. `team_forbidden` alone also answers a member whose
+ * role lacks a capability; only this cause is fixed by signing in again.
+ */
+const TeamLegacyCredentialRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.literal('legacy_home_credential'),
+}));
+export const TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 = Object.freeze({ reason: 'legacy_home_credential' as const });
+
+/** Whether a Team failure body is the refusal of a released 0.2 Home sign-in. */
+export function isTeamLegacyCredentialRefusalV1(code: unknown, body: unknown): boolean {
+  if (code !== 'team_forbidden' || !body || typeof body !== 'object'
+    || !('error' in body) || body.error !== code || !('details' in body)) return false;
+  return TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(body.details).success;
+}
+
 /**
  * The one error body every Team route sends. Clients read `error`; a route that
  * invented its own envelope would make the same domain result unreadable
@@ -85,13 +139,26 @@ export type TeamAuthenticationPolicyUnavailableDetailsV1 = z.infer<
  */
 export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: TeamErrorCodeV1Schema,
-  details: z.optional(TeamAuthenticationPolicyUnavailableDetailsV1Schema),
+  details: z.optional(z.union([
+    TeamAuthenticationPolicyUnavailableDetailsV1Schema,
+    TeamInputErrorDetailsV1Schema,
+    TeamCreationPolicyRefusalDetailsV1Schema,
+    TeamLegacyCredentialRefusalDetailsV1Schema,
+    TeamSeatsRequiredDetailsV1Schema,
+  ])),
 }).check(z.superRefine((value, context) => {
-  if (value.details !== undefined && value.error !== 'team_authentication_policy_unavailable') {
+  if (value.details !== undefined && !(
+    (value.error === 'team_authentication_policy_unavailable'
+      && TeamAuthenticationPolicyUnavailableDetailsV1Schema.safeParse(value.details).success)
+    || (value.error === 'invalid_team_input' && TeamInputErrorDetailsV1Schema.safeParse(value.details).success)
+    || (value.error === 'team_forbidden' && (TeamCreationPolicyRefusalDetailsV1Schema.safeParse(value.details).success
+      || TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(value.details).success))
+    || (value.error === 'team_seats_required' && TeamSeatsRequiredDetailsV1Schema.safeParse(value.details).success)
+  )) {
     context.addIssue({
       code: "custom",
       path: ['details'],
-      message: 'Team authentication-policy details require the matching unavailable error',
+      message: 'Team failure details require their matching error code',
     });
   }
 })));
@@ -108,10 +175,13 @@ export type TeamErrorV1 = z.infer<typeof TeamErrorV1Schema>;
 export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 409 | 503 {
   switch (code) {
     case 'invalid_team_input':
+    case 'managed_default_machine_not_member_usable':
     case 'invalid_team_cursor':
     case 'invalid_team_authentication_policy':
       return 400;
     case 'team_forbidden':
+    case 'terms_acceptance_required':
+    case 'team_seat_required':
     case 'team_authentication_required':
     // Not being a member is a permission answer, not a hidden resource: the
     // caller already reached a Team it may address, so 404 would be a lie.
@@ -139,6 +209,10 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'managed_by_directory':
     case 'team_owner_transfer_required':
     case 'account_ineligible':
+    case 'team_member_limit_reached':
+    case 'team_seat_request_conflict':
+    case 'team_seat_admission_unavailable':
+    case 'team_seats_required':
       return 409;
   }
 }

@@ -1,13 +1,80 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
-import { readNonEmptyString } from '../../inputs/inputRecords.js';
-import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
+import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
+import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import * as z from '../../zodRuntimePolicy.js';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { SessionDiscussionParticipantV1Schema } from '../../sessions/creation/sessionDiscussionParticipantV1.js';
 import { normalizeId, assignIfDefined } from './inputReading.js';
 import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { SessionCreationDirectoryApprovalV1Schema, type SessionCreationDirectoryApprovalV1 } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
+import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
+import { deriveDeploymentPrepareSessionCreationIdentityV1 } from '../../sessions/creation/sessionCreationAuthorizationV1.js';
+import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { createPersonalSessionModelSelection, type SessionModelSelection } from '../../providers/selection/v2.js';
+import type { MachineIsolationPolicyV1 } from '../../machines/machineIsolationV1.js';
+import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
+
+type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
+  'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'discussionParticipant'>;
+
+function selectsNewSessionProject(input: SpawnConfigurationInput): boolean {
+  return (input.projectContext?.projectRef !== undefined || input.projectContext?.sourceRef !== undefined)
+    && input.sourceContext === undefined && input.configuration?.providerSessionResume === undefined;
+}
+
+/** Project the work kind after the caller has established its run or Bot origin. */
+export function resolveSessionSpawnIsolationWorkKind(input: Readonly<{ workflowRun?: boolean; bot?: boolean }>): keyof MachineIsolationPolicyV1['workKinds'] {
+  return input.workflowRun ? 'automationsWorkflows' : input.bot ? 'botsChannels' : 'sessions';
+}
+
+/** Retained and ordinary attached Sessions consume captured choices, rather than current defaults. */
+export function readSessionSpawnConfigurationSource(
+  input: Pick<SpawnConfigurationInput, 'sourceContext' | 'configuration'> & Partial<SpawnConfigurationInput>, parentSessionId?: string | null,
+): 'retained' | 'parent' | 'defaults' {
+  if (input.sourceContext !== undefined || input.configuration?.providerSessionResume !== undefined) return 'retained';
+  return parentSessionId && !selectsNewSessionProject(input) && !input.roleId && !input.discussionParticipant ? 'parent' : 'defaults';
+}
+
+/** An omitted choice can inherit. Automatic and an authored model slot both occupy the model facet. */
+export function readSessionSpawnModelChoice(
+  input: Pick<SessionSpawnNewActionInputV2, 'modelSelection' | 'configuration' | 'teamCredentialBindings'>,
+  agentTarget: PersistedBackendTargetRefV2,
+): SessionModelSelection | null | undefined {
+  const selection = readAuthoredSessionModelSelection({ ...input, agentTarget });
+  if (selection) return selection;
+  const model = input.configuration?.model;
+  if (model?.value) return { v: 1, updatedAt: model.updatedAtMs,
+    ref: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: model.value } };
+  if (model?.value === null && model.selectionSource !== 'inherited') return null;
+  if (input.teamCredentialBindings?.some(intent => intent.slot.kind === 'provider_model')) return null;
+  return undefined;
+}
+
+const capturedModelOperand = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
+  agentTarget: true, sourceContext: true, configuration: true, projectContext: true, roleId: true,
+  discussionParticipant: true, modelSelection: true, teamCredentialBindings: true,
+}).shape));
+
+/** Freeze the current applied parent model into the admitted operand, including Machine RPC replay. */
+export function projectCapturedSessionSpawnModel(
+  input: Readonly<Record<string, unknown>>,
+  context: AgentStartContextV1,
+): Readonly<Record<string, unknown>> {
+  const captured = context.baseline.configuration?.modelSelection;
+  if (context.caller.kind !== 'session' || !captured) return input;
+  const operand = capturedModelOperand.safeParse(input);
+  if (!operand.success || !operand.data.agentTarget
+    || readSessionSpawnConfigurationSource(operand.data, context.caller.sessionId) !== 'parent'
+    || readSessionSpawnModelChoice(operand.data, operand.data.agentTarget) !== undefined) return input;
+  const selection = 'ref' in captured ? captured : createPersonalSessionModelSelection(captured, 0);
+  return selection.ref.agentTargetKey === buildBackendTargetKeyV2(operand.data.agentTarget) ? { ...input, modelSelection: selection } : input;
+}
 
 function resolveSessionSpawnNewCreationKey(
   data: Readonly<Record<string, unknown>>,
@@ -29,7 +96,7 @@ function resolveSessionSpawnNewCreationKey(
  * artifact is the only replay input; the later present-user decision has its
  * own context and must not need (or inherit) the original external request.
  */
-export function materializeSessionSpawnApprovalInput(
+function materializeSessionSpawnApprovalInput(
   input: unknown,
   ctx: ActionExecutorContext,
 ): unknown {
@@ -41,12 +108,25 @@ export function materializeSessionSpawnApprovalInput(
     : canonical.data;
 }
 
+/** Bind ordinary and template-backed creation before reviewed children or deferred approval. */
+export function materializeSessionCreationActionInput(
+  actionId: ActionId,
+  input: unknown,
+  ctx: ActionExecutorContext,
+): unknown {
+  if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) return materializeSessionSpawnApprovalInput(input, ctx);
+  if (actionId !== BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) return input;
+  const data = readRecord(input);
+  return { ...data, creation: materializeSessionSpawnApprovalInput(data.creation, ctx) };
+}
+
 export function buildSessionSpawnNewArgs(
-  data: Readonly<Record<string, unknown>>,
+  data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
+    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
   ctx: ActionExecutorContext,
   legacyMetadataLabel?: string,
   discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
-): Parameters<ActionExecutorDeps['sessionSpawnNew']>[0] | null {
+): Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | null {
   const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
   const discussionParticipant = participant.success ? participant.data : null;
   const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnNewCreationKey(data, ctx);
@@ -92,16 +172,26 @@ export function buildSessionSpawnNewArgs(
     : ctx.authority === 'present_user'
     ? 'user'
     : null;
-  if (!callerCreationNamespace) return null;
+  const workflowCreationTag = !discussionParticipant && ctx.actionCaller?.kind === 'workflowRun' && normalizeId(ctx.serverId)
+    ? deriveWorkflowSessionCreationTag(normalizeId(ctx.serverId), ctx.actionCaller.runId, creationKey) : null;
+  const prepareIdentity = ctx.externalActionExecutionAuthorization
+    ? deriveDeploymentPrepareSessionCreationIdentityV1(ctx.externalActionExecutionAuthorization.binding) : null;
+  const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag ?? (callerCreationNamespace
+    ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
+  if (!sessionCreationTag) return null;
+  const selectsNewProject = selectsNewSessionProject(data);
   const args: Record<string, unknown> = {
     ...data,
+    // A new Project launch selects its own defaults. Ordinary attached or
+    // retained launches inherit their Session's choice, including no profile.
+    approvalProfileId: data.approvalProfileId === undefined
+        && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId == null))
+      ? undefined
+      : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,
-    sessionCreationTag: deriveSessionCreationTagV1({
-      callerCreationNamespace,
-      creationKey,
-    }),
+    sessionCreationTag,
     actionCaller: ctx.actionCaller ?? { kind: 'host' },
     context: ctx,
   };
@@ -124,7 +214,7 @@ export function buildSessionSpawnNewArgs(
   if (callerGrant) {
     args.callerInputConstraints = { models: callerGrant.models, permissionModes: callerGrant.permissionModes };
   }
-  if (ctx.externalActionExecutionAuthorization) {
+  if (ctx.externalActionExecutionAuthorization?.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     args.creationAuthorization = { token: ctx.externalActionExecutionAuthorization.token };
   }
   assignIfDefined(args, 'workDepth', ctx.agentStartWorkDepth);
@@ -150,7 +240,7 @@ export function buildSessionSpawnNewArgs(
   if (ctx.surface === 'agent') {
     assignIfDefined(args, 'sessionAgentSpawnPolicyV1', ctx.sessionAgentSpawnPolicyV1);
   }
-  return args as Parameters<ActionExecutorDeps['sessionSpawnNew']>[0];
+  return args as Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
 }
 
 export function sameSessionCreationDirectoryApproval(

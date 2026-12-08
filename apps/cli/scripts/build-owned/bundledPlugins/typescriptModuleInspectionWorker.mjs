@@ -1,13 +1,19 @@
+import { writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 const OUTPUT_MARKER = '__HAPPIER_GENERATOR_MODULE_JSON__';
 
-const { register } = await import('tsx/esm/api');
-const runtimeTsconfigPath = fileURLToPath(new URL('../tsconfig.generator-runtime.json', import.meta.url));
-// One session has one immutable inspection graph. tsImport creates a fresh
-// namespace per request and re-evaluates shared source dependencies each time.
-const sourceLoader = register({ namespace: 'happier-typescript-inspection', tsconfig: runtimeTsconfigPath });
+// Exiting closes this process's esbuild service, whose exit the session also
+// hears (esbuildServiceExit.sh). Announce the worker's own exit first, with a
+// synchronous write, so the session does not mistake it for a dead service.
+process.on('exit', code => {
+  try { writeSync(2, `\n__HAPPIER_INSPECTION_WORKER_EXIT__ ${code}\n`); } catch { /* stderr already closed */ }
+});
+
+// The session's process already preloads the canonical source runtime. Its
+// module cache shares dependencies within this session; the process isolates
+// the next session without adding a second namespaced loader.
 
 function serializeModule(imported, requestedExports) {
   const selected = imported && typeof imported === 'object'
@@ -40,7 +46,7 @@ for await (const line of lines) {
     if (!Number.isSafeInteger(request?.id) || typeof request?.path !== 'string') {
       throw new Error('invalid inspection request');
     }
-    const imported = await sourceLoader.import(pathToFileURL(request.path).href, import.meta.url);
+    const imported = await import(pathToFileURL(request.path).href);
     const payload = serializeModule(imported, request.exports);
     const response = JSON.stringify({ id: request.id, ok: true, payload });
     process.stdout.write(`${OUTPUT_MARKER}${response}\n`);
@@ -55,7 +61,6 @@ for await (const line of lines) {
 
 // EOF is the inspection owner's terminal signal. Authored imports can retain
 // runtime handles; drain the response pipe before ending this isolated worker.
-await sourceLoader.unregister();
 await new Promise((resolve, reject) => {
   process.stdout.write('', error => error ? reject(error) : resolve());
 });

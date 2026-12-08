@@ -1,14 +1,12 @@
-import { PROJECT_WORKER_ACTION_IDS_V1 } from './projectWorkersActionIdsV1.js';
+import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
+import { PROJECT_WORKER_ACTION_IDS_V1, isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from './projectWorkersActionIdsV1.js';
 export { PROJECT_WORKER_ACTION_IDS_V1 } from './projectWorkersActionIdsV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineFinitePolicyGetResultV1Schema, MachineFinitePolicyMutationResultV1Schema,
   MachineFinitePolicyMutationV1Schema } from '../../machines/machineFinitePolicyV1.js';
-import { WorkspaceExecutionConfigAddressV1Schema, WorkspaceExecutionConfigRevisionV1Schema,
-  WorkspaceWorkerPreferenceExpectationV1Schema, WorkspaceWorkerPreferenceMutationResultV1Schema,
-  WorkspaceWorkerPreferenceReadResultV1Schema, WorkspaceWorkerPreferenceV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
-import { WorkerDestinationV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
+import * as workerPreferences from '../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectMemoryDemandV1Schema } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema } from '../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { ProjectWorkerMemoryObservationV1Schema, WorkerLoadObservationV1Schema } from '../../workspaces/projectWorkerExecutionV1.js';
@@ -17,20 +15,21 @@ import type { ActionInputFieldHint } from '../actionInputHintsRuntime.js';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema } from '../projectWorkerRefusal.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { WorkspaceSyncCommittedCopyPreviewV1Schema, WorkspaceSyncCommittedCopyPreviewResultV1Schema } from '../../sessions/control/handoff/workspaceSyncCommittedCopyV1.js';
 import { PROJECT_SERVICE_PLACEMENT_ACTION_SPECS, ProjectServicePlacementActionInputSchemasV1, ProjectServicePlacementActionOutputSchemasV1 } from './projectServicePlacement.js';
 export type ProjectWorkerActionIdV1 = typeof PROJECT_WORKER_ACTION_IDS_V1[number];
 export const ProjectWorkerActionIdV1Schema = lazyZodSchema(() => z.enum(PROJECT_WORKER_ACTION_IDS_V1));
 
 export const WorkspaceWorkerPreferenceGetInputV1Schema = lazyZodSchema(() => z.strictObject({
-  workspace: WorkspaceExecutionConfigAddressV1Schema,
+  workspace: workerPreferences.WorkspaceExecutionConfigAddressV1Schema,
 }));
 export const WorkspaceWorkerPreferenceResetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkspaceWorkerPreferenceGetInputV1Schema, {
-  expectedRevision: WorkspaceExecutionConfigRevisionV1Schema,
-  expected: WorkspaceWorkerPreferenceExpectationV1Schema,
+  expectedRevision: workerPreferences.WorkspaceExecutionConfigRevisionV1Schema,
+  expected: workerPreferences.WorkspaceWorkerPreferenceExpectationV1Schema,
 })));
 export const WorkspaceWorkerPreferenceSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkspaceWorkerPreferenceResetInputV1Schema, {
-  next: WorkspaceWorkerPreferenceV1Schema,
+  next: workerPreferences.WorkspaceWorkerPreferenceV1Schema,
 })));
 export const WorkspaceWorkerPreferenceSetInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(WorkspaceWorkerPreferenceSetInputV1Schema));
 export const MachineWorkerPolicyGetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -39,9 +38,9 @@ export const MachineWorkerPolicyGetInputV1Schema = lazyZodSchema(() => z.strictO
 export const MachineWorkerPolicySetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineFinitePolicyMutationV1Schema, MachineWorkerPolicyGetInputV1Schema.shape)));
 
 export const ProjectWorkerStatusInputV1Schema = lazyZodSchema(() => z.strictObject({
-  workspace: WorkspaceExecutionConfigAddressV1Schema,
+  workspace: workerPreferences.WorkspaceExecutionConfigAddressV1Schema,
   // Pool resolution belongs to the incumbent pool caller, never this exact daemon read.
-  destination: WorkerDestinationV1Schema._zod.def.options[0],
+  destination: workerPreferences.WorkerDestinationV1Schema._zod.def.options[0],
   purpose: z.enum(['finite', 'service-start']),
   memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
 }));
@@ -56,7 +55,8 @@ export const ProjectWorkerStatusResultV1Schema = lazyZodSchema(() => z.discrimin
     observedMemory: z.optional(ProjectWorkerMemoryObservationV1Schema),
     lastCleanSyncAtMs: WorkspaceSyncStatusV1Schema.shape.lastCleanSyncAtMs,
     explanation: z.enum(['not_accepting', 'draining', 'policy_unavailable', 'unsupported', 'forbidden',
-      'workspace_unavailable', 'worker_copy_missing', 'unavailable', 'capability_unknown', 'memory_insufficient', 'memory_unavailable']),
+      'workspace_unavailable', 'worker_copy_missing', 'workspace_sync_paused', 'workspace_sync_conflicted',
+      'unavailable', 'capability_unknown', 'memory_insufficient', 'memory_unavailable']),
     workerCopy: ProjectWorkerNoAcceptanceFailureDetailsV1Schema.shape.workerCopy,
   }).check(z.refine(value => (value.explanation === 'worker_copy_missing') === (value.workerCopy !== undefined))),
 ]));
@@ -70,12 +70,13 @@ export type ProjectWorkerCopyInspectInputV1 = z.infer<typeof ProjectWorkerCopyIn
 export type ProjectWorkerCopyInspectResultV1 = z.infer<typeof ProjectWorkerCopyInspectResultV1Schema>;
 
 export const ProjectWorkerCopyRetireInputV1Schema = lazyZodSchema(() => z.strictObject({
-  workspace: WorkspaceExecutionConfigAddressV1Schema,
+  workspace: workerPreferences.WorkspaceExecutionConfigAddressV1Schema,
   machineId: z.string().check(z.trim(), z.minLength(1)),
   expectedRelationship: WorkspaceSyncRelationshipV1Schema,
   removeTargetCopy: z.optional(z.strictObject({
     workspaceRefId: WorkspaceSyncTargetBootstrapPrepareResultV1Schema.shape.targetWorkspaceRefId,
     rootFingerprint: WorkspaceSyncTargetBootstrapPrepareResultV1Schema.shape.rootFingerprint,
+    skipCleanup: z.optional(z.boolean()),
   })),
 }).check(z.superRefine((input, context) => {
   if (input.removeTargetCopy && input.removeTargetCopy.workspaceRefId !== input.expectedRelationship.alphaWorkspaceRefId
@@ -85,11 +86,17 @@ export const ProjectWorkerCopyRetireInputV1Schema = lazyZodSchema(() => z.strict
   }
 })));
 /** Only emitted after confirmed Sync reconciliation and any separately requested removal. */
-export const ProjectWorkerCopyRetireResultV1Schema = lazyZodSchema(() => z.strictObject({ status: z.literal('retired') }));
+export const ProjectWorkerCopyRetireResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('retired'),
+  /** Definition-only retirement could not observe dependent work on these Machines. */
+  uncheckedMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+}));
 export type ProjectWorkerCopyRetireInputV1 = z.infer<typeof ProjectWorkerCopyRetireInputV1Schema>;
 export type ProjectWorkerCopyRetireResultV1 = z.infer<typeof ProjectWorkerCopyRetireResultV1Schema>;
 
-export const ProjectWorkerActionInputSchemasV1 = {
+// Preferences and service placement can enter Actions before their own exports
+// initialize. Defer both imported schemas and map spreads until consumption.
+export const ProjectWorkerActionInputSchemasV1 = lazyDefinition(() => ({
   ...ProjectServicePlacementActionInputSchemasV1,
   'projects.worker.preferences.get': WorkspaceWorkerPreferenceGetInputV1Schema,
   'projects.worker.preferences.set': WorkspaceWorkerPreferenceSetInputV1Schema,
@@ -99,18 +106,18 @@ export const ProjectWorkerActionInputSchemasV1 = {
   'projects.worker.status': ProjectWorkerStatusInputV1Schema,
   'projects.worker.copy.inspect': ProjectWorkerCopyInspectInputV1Schema,
   'projects.worker.copy.retire': ProjectWorkerCopyRetireInputV1Schema,
-} as const satisfies Record<ProjectWorkerActionIdV1, z.ZodMiniType>;
-export const ProjectWorkerActionOutputSchemasV1 = {
+} as const satisfies Record<ProjectWorkerActionIdV1, z.ZodMiniType>));
+export const ProjectWorkerActionOutputSchemasV1 = lazyDefinition(() => ({
   ...ProjectServicePlacementActionOutputSchemasV1,
-  'projects.worker.preferences.get': WorkspaceWorkerPreferenceReadResultV1Schema,
-  'projects.worker.preferences.set': WorkspaceWorkerPreferenceMutationResultV1Schema,
-  'projects.worker.preferences.reset': WorkspaceWorkerPreferenceMutationResultV1Schema,
+  'projects.worker.preferences.get': lazyZodSchema(() => workerPreferences.WorkspaceWorkerPreferenceReadResultV1Schema),
+  'projects.worker.preferences.set': lazyZodSchema(() => workerPreferences.WorkspaceWorkerPreferenceMutationResultV1Schema),
+  'projects.worker.preferences.reset': lazyZodSchema(() => workerPreferences.WorkspaceWorkerPreferenceMutationResultV1Schema),
   'machines.worker.policy.get': MachineFinitePolicyGetResultV1Schema,
   'machines.worker.policy.set': MachineFinitePolicyMutationResultV1Schema,
   'projects.worker.status': ProjectWorkerStatusResultV1Schema,
   'projects.worker.copy.inspect': ProjectWorkerCopyInspectResultV1Schema,
   'projects.worker.copy.retire': ProjectWorkerCopyRetireResultV1Schema,
-} as const satisfies Record<ProjectWorkerActionIdV1, z.ZodMiniType>;
+} as const satisfies Record<ProjectWorkerActionIdV1, z.ZodMiniType>));
 export type ProjectWorkerActionInputV1<TActionId extends ProjectWorkerActionIdV1 = ProjectWorkerActionIdV1> =
   z.infer<typeof ProjectWorkerActionInputSchemasV1[TActionId]>;
 export type ProjectWorkerActionOutputV1<TActionId extends ProjectWorkerActionIdV1 = ProjectWorkerActionIdV1> =
@@ -184,12 +191,18 @@ const voiceInputs = {
     expectedRelationship: exampleRelationship, targetMachineId: 'worker', targetWorkspaceRefId: 'copy' },
   'projects.worker.copy.retire': { workspace: exampleWorkspace, machineId: 'controller', expectedRelationship: exampleRelationship },
 } satisfies { [Id in keyof typeof titles]: ProjectWorkerActionInputV1<Id> };
-export const PROJECT_WORKER_ACTION_SPECS = [...PROJECT_SERVICE_PLACEMENT_ACTION_SPECS,
+export const PROJECT_WORKER_ACTION_SPECS: ActionSpecArrayConcat<readonly [
+  typeof PROJECT_SERVICE_PLACEMENT_ACTION_SPECS,
+  PreNormalizedActionSpec[],
+]> = lazyActionSpecArray(() => [...PROJECT_SERVICE_PLACEMENT_ACTION_SPECS,
   ...(Object.keys(titles) as (keyof typeof titles)[]).map((id): PreNormalizedActionSpec => {
   const read = id.endsWith('.get') || id === 'projects.worker.status' || id === 'projects.worker.copy.inspect';
   const machine = id === 'projects.worker.status' || id === 'projects.worker.copy.inspect' || id === 'projects.worker.copy.retire';
+  const retire = isProjectWorkerCopyRetireActionIdV1(id);
   return {
     id, approval: read ? { result: 'required' } : { result: 'optional', flow: 'deferred' },
+    ...(id === 'projects.worker.preferences.get' || id === 'projects.worker.status'
+      ? { contextualDefaults: { workspace: 'current_session_workspace_config' as const } } : {}),
     approvalPolicy: { uiConfirmation: id === 'projects.worker.copy.retire' ? 'policy' : 'direct' }, title: titles[id], description: id === 'projects.worker.preferences.get'
       ? 'Read current worker preferences for this exact Home/checkout. Ready values describe the saved destination, per-script overrides, fallback and explicit ad-hoc opt-in; locked, invalid or unavailable is not disabled or primary. After projects.inspect, use these facts to explain the effective default without overriding a primary-only declaration. Observe an exact Machine with projects.worker.status; for a pool use machines.pools.resolve with purpose finite and this workspace. Reads and saved choices do not accept work or grant Action approval.'
       : id === 'projects.worker.status'
@@ -201,8 +214,17 @@ export const PROJECT_WORKER_ACTION_SPECS = [...PROJECT_SERVICE_PLACEMENT_ACTION_
       : read ? 'Read current worker settings or advisory status without waking a Machine or starting work.'
       : 'Change future Project work preferences or admission without cancelling or retargeting accepted work.',
     safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
+    ...(id === 'projects.worker.copy.retire' ? { operation: { version: 1 as const, visibility: 'activity' as const,
+      progress: 'reported' as const, presentation: { onStart: 'current' as const } } } : {}),
     // Policy writes are Account-side key-holder operations; an offline guest is not their authority.
     executionPlacement: machine ? 'machine' : 'account', placements: [],
+    ...(retire || isProjectWorkerCopyInspectActionIdV1(id) ? {
+      originalExecution: { accountRoot: 'allowed',
+        ...(isProjectWorkerCopyInspectActionIdV1(id) ? { requesterCredentials: 'none' as const } : {}),
+        ...(retire ? { daemonIngressSurfaces: ['cli', 'ui'] } : {}) },
+      // Physical removal opens the selected checkout's private setup on the requester’s controller.
+      ...(retire ? { requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).removeTargetCopy !== undefined } : {}),
+    } : {}),
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true,
       rpc: machine },
     bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'),
@@ -212,4 +234,4 @@ export const PROJECT_WORKER_ACTION_SPECS = [...PROJECT_SERVICE_PLACEMENT_ACTION_
     examples: { voice: { argsExample: JSON.stringify(voiceInputs[id]) } },
     inputSchema: ProjectWorkerActionInputSchemasV1[id], outputSchema: ProjectWorkerActionOutputSchemasV1[id],
   };
-})];
+})]);

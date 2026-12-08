@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import {
   AccountSettingsSchema, ApprovalRequestV2Schema, FeaturesResponseSchema, createActionExecutor,
@@ -17,9 +17,12 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
+import { createCliActionDeps } from '../createCliActionDeps';
+import { createDeferredOutcomeDeliveryBoundary } from './deferredOutcomeDelivery.testkit';
 
 // Only authenticated HTTP and RPC boundaries are substituted. The CLI executor, its
 // executionRunGet adapter/service, strict codecs and approval replay stay real.
@@ -34,8 +37,9 @@ afterEach(() => {
 });
 
 describe('finished child approval through the credentialed CLI replay owner', () => {
-  it.each(['unchanged', 'replaced', 'read-refused', 'home-unavailable', 'read-threw'] as const)(
-    'uses the real Session Run adapter when the occurrence is %s', async scenario => {
+  // A later Run occurrence does not withdraw an exact reviewed approval.
+  it.each(['unchanged', 'replaced'] as const)(
+    'executes the approved finished-child effect once when the Run occurrence is %s', async scenario => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN',
         'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_ACCOUNT_SETTINGS_MODE', 'HAPPIER_ACTIONS_SETTINGS_V1']);
       try {
@@ -57,6 +61,14 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             capabilities: { serverIdentity: { serverIdentityId: 'srv_finished_child' } } });
           const sessionId = 'c123456789012345678901234';
           const workspace = { machineId: 'machine', path: '/workspace' };
+          const origin = await createDeferredOutcomeDeliveryBoundary({ accountId: 'account', serverId,
+            serverIdentityId: 'srv_finished_child', machineId: 'machine', sessionId, sessionCrypto: { mode: 'plain', ctx: null },
+            callerAuthority: 'account_automation', readReceiver: () => originExecutor });
+          onTestFinished(() => origin.close());
+          const originExecutor = createActionExecutor(createCliActionDeps({ credentials, token, sessionId: '', mode: 'plain', ctx: null,
+            serverId, serverIdentityId: 'srv_finished_child', serverHttpBaseUrl: endpoint,
+            externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: origin.installation.secretKey,
+            machineAdmissionTransport: origin.machineAdmissionTransport }));
           let comment = ReviewCommentV1Schema.parse({ v: 1, id: 'comment', accountId: 'account', workspace, sessionId,
             anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Original finding',
             bodyVersion: 1, edits: [], author: { kind: 'plugin', pluginId: 'acme.external-review' }, state: 'open', flags: {},
@@ -87,10 +99,6 @@ describe('finished child approval through the credentialed CLI replay owner', ()
           rpc.mockImplementation(async (request: { method: string; sessionId: string }) => {
             expect(request.sessionId).toBe(sessionId);
             expect(request.method).toBe(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);
-            if (scenario === 'read-threw') throw Object.assign(new Error('Network unavailable'), { code: 'ECONNRESET' });
-            if (scenario === 'home-unavailable') return { ok: false,
-              errorCode: 'project_requester_home_unavailable', error: 'Home unavailable' };
-            if (scenario === 'read-refused') return { ok: false, errorCode: 'permission_denied', error: 'Read refused' };
             return run;
           });
           const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
@@ -102,6 +110,13 @@ describe('finished child approval through the credentialed CLI replay owner', ()
           });
           vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/machines/machine') return { status: 200, data: { machine: origin.machine } };
+            const prefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
+            if (path.startsWith(prefix)) {
+              const message = origin.readMessage(decodeURIComponent(path.slice(prefix.length)));
+              if (message) return { status: 200, data: { message } };
+              throw Object.assign(new axios.AxiosError('Message not found'), { response: { status: 404, data: { error: 'Message not found' } } });
+            }
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'account' } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
@@ -111,8 +126,17 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             throw new Error(`Unexpected HTTP read: ${path}`);
           });
           let effects = 0;
+          const pendingInputs = new Map<string, ReturnType<typeof UserMessageSchema.parse>>();
           vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
             const path = new URL(String(url)).pathname;
+            if (path === `/v2/sessions/${sessionId}/pending`) {
+              const content = SessionMessageContentSchema.parse(input.content);
+              if (content.t !== 'plain') throw new Error('Expected plain outcome input');
+              const message = UserMessageSchema.parse(content.v);
+              const didWrite = !pendingInputs.has(input.localId);
+              pendingInputs.set(input.localId, message);
+              return { status: 200, data: { didWrite, message: { localId: input.localId } } };
+            }
             if (path === '/v1/artifacts/approval') {
               expect(input.expectedHeaderVersion).toBe(artifact.headerVersion);
               expect(input.expectedBodyVersion).toBe(artifact.bodyVersion);
@@ -136,29 +160,24 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
           });
           // The same adapter already works through the public Action normalizer.
-          if (scenario === 'unchanged' || scenario === 'replaced') {
-            await expect(executor.execute('execution.run.get', { sessionId, runId: 'run-child' }, { surface: 'cli' }))
-              .resolves.toMatchObject({ ok: true, result: run });
-          }
+          await expect(executor.execute('execution.run.get', { sessionId, runId: 'run-child' }, { surface: 'cli' }))
+            .resolves.toMatchObject({ ok: true, result: run });
+          const runReadsBeforeDecision = rpc.mock.calls.length;
           const decision = await decide();
-          expect(decision, JSON.stringify(decision)).toMatchObject(scenario === 'unchanged'
-            ? { ok: true, result: { status: 'executed', execution: { ok: true } } }
-            : scenario === 'replaced'
-              ? { ok: true, result: { status: 'failed', execution: { ok: false, effectAttempted: false,
-                  errorCode: 'approval_stale', details: { reason: 'run_occurrence_changed' } } } }
-              : { ok: false, errorCode: scenario === 'read-refused' ? 'permission_denied'
-                  : scenario === 'home-unavailable' ? 'project_requester_home_unavailable' : 'server_unreachable' });
-          expect(rpc).toHaveBeenCalled();
-          if (scenario !== 'unchanged' && scenario !== 'replaced') {
-            await expect(executor.execute('approval.request.get', { artifactId: 'approval' }, {
-              surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-            })).resolves.toMatchObject({ ok: true, result: { request: { status: 'approved' } } });
-          }
-          expect(comment.body).toBe(scenario === 'unchanged' ? 'Approved edit' : 'Original finding');
+          expect(decision, JSON.stringify(decision)).toMatchObject(
+            { ok: true, result: { status: 'executed', execution: { ok: true },
+              delivery: { status: 'accepted', localId: 'approval-result:approval' } } });
+          // The approval owner no longer reads the Run to decide currentness.
+          expect(rpc.mock.calls.length).toBe(runReadsBeforeDecision);
+          expect(comment.body).toBe('Approved edit');
           expect(comment.author).toEqual({ kind: 'plugin', pluginId: 'acme.external-review' });
-          expect(effects).toBe(scenario === 'unchanged' ? 1 : 0);
+          expect(effects).toBe(1);
           await decide();
-          expect(effects).toBe(scenario === 'unchanged' ? 1 : 0);
+          expect(effects).toBe(1);
+          expect([...pendingInputs.keys()]).toEqual(['approval-result:approval']);
+          expect(pendingInputs.get('approval-result:approval')).toMatchObject({ content: { type: 'text',
+            text: expect.stringContaining('"artifactId":"approval"') } });
+          expect(origin.replayArtifacts).toEqual([{ artifactId: 'approval' }]);
         });
       } finally {
         env.restore();

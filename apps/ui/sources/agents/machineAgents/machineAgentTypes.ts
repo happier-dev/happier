@@ -8,9 +8,9 @@
  * sign-in client (`signIn/`) all live in this folder and produce these shapes.
  */
 
-import type { AgentId } from '@happier-dev/agents';
+import type { AgentId, ConnectedServicesAccountGroupOption } from '@happier-dev/agents';
 import type { MachineAgentInventoryItem, MachineAgentInventoryUnavailable } from '@happier-dev/protocol/capabilities';
-import type { AgentInstallJobFailureCode, AgentInstallJobIntent, AgentInstallJobOutcome } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import type { AgentInstallJob, AgentInstallJobFailureCode, AgentInstallJobIntent, AgentInstallJobOutcome } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
 /** The one state a surface shows for an agent on a machine (first match wins, see the resolver). */
 export type MachineAgentState =
@@ -44,7 +44,8 @@ export type MachineAgentConnectedService = Readonly<{
     /** The connected account's label ("Work · Max"), when connected. */
     profileLabel: string | null;
     /** Exact account health; absent while descriptor/transport facts cannot evaluate profiles. */
-    profiles?: readonly Readonly<{ profileId: string; healthy: boolean; profileLabel: string | null; reconnectRequired?: boolean }>[];
+    profiles?: readonly Readonly<{ profileId: string; healthy: boolean; profileLabel: string | null; providerEmail?: string | null; reconnectRequired?: boolean }>[];
+    groups?: readonly ConnectedServicesAccountGroupOption[];
 }>;
 
 export type MachineAgentSignIn = Readonly<{
@@ -64,7 +65,7 @@ export type MachineAgentSignIn = Readonly<{
         | null;
     /** The agent's own login, from its manifest. `unsupported` = it has none (Gemini: key or account only). */
     nativeLogin: 'terminal' | 'statusOnly' | 'manual' | 'unsupported';
-    /** Connected services this agent accepts, in the order the form offers them (first = recommended). */
+    /** Connected services this agent accepts, in declaration order. */
     connectedServices: readonly MachineAgentConnectedService[];
 }>;
 
@@ -73,6 +74,7 @@ export type MachineAgentPlatform =
     | Readonly<{ supported: false; reason: 'os' | 'arch' }>;
 
 export type MachineAgentInstall = Readonly<{
+    executionScope?: MachineAgentInventoryItem['install']['executionScope'];
     /** Happier can install it on this machine (managed or vendor recipe). */
     available: boolean;
     mode: 'managed' | 'vendor_recipe' | 'manual' | 'none';
@@ -103,6 +105,7 @@ export type MachineAgentJobStep = Readonly<{
 export type MachineAgentJobFailureCode = AgentInstallJobFailureCode;
 
 export type MachineAgentJob = Readonly<{
+    executionScope?: AgentInstallJob['executionScope'];
     jobId: string;
     intent: AgentInstallJobIntent;
     startedAtMs: number;
@@ -110,6 +113,8 @@ export type MachineAgentJob = Readonly<{
     /** The last short log line (a file name and byte count), when the daemon reports one. */
     logLine: string | null;
     outcome: AgentInstallJobOutcome | null;
+    /** A refused observation is not an installer outcome; the existing Retry resumes reading. */
+    readFailure?: string;
 }>;
 
 export type MachineAgent = Readonly<{
@@ -119,6 +124,9 @@ export type MachineAgent = Readonly<{
     fit?: MachineAgentInventoryItem['fit'];
     title: string;
     state: MachineAgentState;
+    /** Inventory-owned last verified sign-in attention, retained through an unverified refresh.
+     * Absent before verification or after resolution; execution still uses state and stale. */
+    signInTrouble?: true;
     installed: boolean;
     version: string | null;
     latestVersion: string | null;
@@ -128,9 +136,12 @@ export type MachineAgent = Readonly<{
     install: MachineAgentInstall;
     dependencies: readonly MachineAgentDependency[];
     job: MachineAgentJob | null;
-    /** Last-known facts of a machine that is not answering right now. */
+    /** Last-known facts that no settled check of the current Machine has confirmed yet. */
     stale: boolean;
-    /** Presence loss and failed checks both invalidate facts, but only presence loss means offline. */
+    /**
+     * Presence loss and failed checks both invalidate facts, but only presence loss means offline. Absent while
+     * stale: the Machine answers and the re-check of retained facts has not settled yet.
+     */
     staleReason?: 'offline' | 'error';
     /** The latest probe failed; retained facts cannot admit a Session. */
     unavailableReason?: Omit<MachineAgentInventoryUnavailable, 'agentId' | 'definitionId'>;

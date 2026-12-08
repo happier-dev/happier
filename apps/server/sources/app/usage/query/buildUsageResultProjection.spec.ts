@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
+import { Session } from "node:inspector";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "../usageMetrics";
 import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
-import { buildUsageResultProjection } from "./buildUsageResultProjection";
+import { buildUsageResultProjection, resolveUsageContributionProviderAttribution } from "./buildUsageResultProjection";
+import type { UsageAnalyticsQueryRequest } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 
 function row(id: string, total: number): ScopedUsageContribution {
     return {
@@ -16,6 +20,82 @@ function row(id: string, total: number): ScopedUsageContribution {
 }
 
 describe("canonical usage result projection", () => {
+    it("does not validate absent fallback Provider dimensions for historical contributions", () => {
+        const provider = vi.spyOn(ProviderContributionKeySchema, "safeParse");
+        const connection = vi.spyOn(ProviderConnectionIdSchema, "safeParse");
+        try {
+            const historical = row("historical", 10);
+            let unknown = 0;
+            for (let index = 0; index < 74_212; index++) {
+                if (resolveUsageContributionProviderAttribution(historical).providerAttribution === "unknown") unknown++;
+            }
+            expect(unknown).toBe(74_212);
+            expect(provider.mock.calls.length, "absent Provider ids do not construct per-event schema errors").toBe(0);
+            expect(connection.mock.calls.length, "absent connection ids do not construct per-event schema errors").toBe(0);
+            const witnessed = { ...historical, metadata: { usageAccounting: { path: "runtime", status: "available", historyComplete: true },
+                providerId: "happier.provider.openrouter/openrouter", providerConnectionId: "connection" } };
+            expect(resolveUsageContributionProviderAttribution(witnessed)).toMatchObject({
+                providerId: "happier.provider.openrouter/openrouter", providerConnectionId: "connection" });
+            expect(provider.mock.calls.length).toBe(1);
+            expect(connection.mock.calls.length).toBe(1);
+            const captured = { ...witnessed, metadata: { ...witnessed.metadata,
+                usageAttribution: { v: 1, turnId: "historical", source: { kind: "native", connectedAccount: null } } } };
+            expect(resolveUsageContributionProviderAttribution(captured)).toMatchObject({ providerId: null,
+                providerConnectionId: null, providerAttribution: "known", providerSource: "native" });
+            expect(provider.mock.calls.length).toBe(1);
+            expect(connection.mock.calls.length).toBe(1);
+        } finally { provider.mockRestore(); connection.mockRestore(); }
+    });
+    it("exposes the same witnessed attribution tuple for native and unknown hourly contributions", () => {
+        const service = { pluginId: "acme.accounts", localId: "native" };
+        const known = { ...row("known", 10), metadata: {
+            usageAccounting: { path: "runtime", status: "available", historyComplete: true },
+            usageAttribution: { v: 1, turnId: "known", source: { kind: "native",
+                connectedAccount: { service, accountId: "account-a" } } },
+        } };
+        const unknown = { ...row("unknown", 10), metadata: {
+            usageAccounting: { path: "runtime", status: "available", historyComplete: true },
+            usageAttribution: { v: 1, turnId: "another-turn", source: { kind: "native",
+                connectedAccount: { service, accountId: "account-b" } } },
+        } };
+        expect(resolveUsageContributionProviderAttribution(known)).toEqual({
+            providerId: null, providerConnectionId: null, providerAttribution: "known",
+            providerSource: "native", connectedAccount: { service, accountId: "account-a" },
+        });
+        expect(resolveUsageContributionProviderAttribution(unknown)).toEqual({
+            providerId: null, providerConnectionId: null, providerAttribution: "unknown",
+            providerSource: "unknown", connectedAccount: null,
+        });
+        const projected = buildUsageResultProjection({ contributions: [known, unknown], evidenceRows: [],
+            coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0,
+                includeSeries: false, topLimit: 20 } });
+        expect(projected.contributions.map(({ providerId, providerConnectionId, providerAttribution,
+            providerSource, connectedAccount }) => ({ providerId, providerConnectionId, providerAttribution,
+            providerSource, connectedAccount }))).toEqual([
+            resolveUsageContributionProviderAttribution(known), resolveUsageContributionProviderAttribution(unknown),
+        ]);
+    });
+    it("releases historical evidence after materializing coverage while keeping its selector usable", async () => {
+        const request = { granularity: "day" as const, timeZoneOffsetMinutes: 0, includeSeries: false, topLimit: 20 };
+        const prepare = () => {
+            const evidence = row("historical-evidence", 10);
+            const weak = new WeakRef(evidence);
+            const projection = buildUsageResultProjection({ contributions: [], evidenceRows: [evidence],
+                coverageReasons: [], request });
+            return { weak, projection };
+        };
+        const { weak, projection } = prepare();
+        // A WeakRef keeps its target alive until the current job finishes.
+        await nextTurn();
+        const inspector = new Session();
+        inspector.connect();
+        try {
+            await new Promise<void>((resolve, reject) => inspector.post("HeapProfiler.collectGarbage",
+                error => error ? reject(error) : resolve()));
+        } finally { inspector.disconnect(); }
+        expect(weak.deref(), "coverage retains aggregated facts, not the historical evidence population").toBeUndefined();
+        expect(projection.projectCoverage(request, [], false)).toEqual(projection.coverage);
+    });
     it("retains witnessed machine origins and capture kinds without publishing private source metadata", () => {
         const measured = row("measured", 10);
         const otherMachine = { ...measured, id: "measured-other-machine", machineId: "other-machine" };
@@ -35,7 +115,7 @@ describe("canonical usage result projection", () => {
             expect.objectContaining({ source: "runtime", machineId: "machine", captureKind: "measured", eventCount: 1 }),
             expect.objectContaining({ source: "runtime", machineId: "other-machine", captureKind: "measured", eventCount: 1 }),
             expect.objectContaining({ source: "runtime", machineId: "second-machine", captureKind: "from_logs", eventCount: 1 }),
-            { source: "legacy_usage_report", machineId: "legacy-machine", path: "legacy", status: "unknown", eventCount: 1 },
+            { source: "legacy_usage_report", machineId: "legacy-machine", path: "legacy", status: "partial", eventCount: 1 },
             { source: "runtime", path: "unknown", status: "unknown", eventCount: 1 },
             { source: "unsupported-source", path: "unknown", status: "unsupported", captureKind: "not_added", eventCount: 1 },
         ]);
@@ -79,22 +159,11 @@ describe("canonical usage result projection", () => {
         ]);
     });
 
-    it("retains named monetary facts without recovering an unavailable presentation basis", () => {
-        const unknown = { ...row("unknown-basis", 10), cost: { ...createEmptyUsageCost(), reportedUsd: 2 } };
-        const result = buildUsageResultProjection({ contributions: [unknown], evidenceRows: [unknown], coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } });
-        expect(result.costFacts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "reported", amountUsd: 2 })]));
-        expect(result.costPresentation).toBeUndefined();
-    });
-    it("groups cost kinds without blending them and preserves vendor token categories", () => {
+    it("preserves ranked coverage before the canonical money projection", () => {
         const api = { ...row("api", 10), cost: { ...createEmptyUsageCost(), reportedUsd: 0.2, costSource: "provider_reported_api_equivalent" as const } };
         const unpriced = row("unpriced", 20);
         const result = buildUsageResultProjection({ contributions: [api, unpriced], evidenceRows: [api, unpriced], coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 1 }, ranked: [{ dimension: "model", totalEntries: 2, returnedEntries: 1, complete: false }] });
-        expect(result.costFacts).toEqual(expect.arrayContaining([
-            expect.objectContaining({ kind: "reported", source: "provider_reported_api_equivalent", amountUsd: 0.2, tokens: expect.objectContaining({ input: 10, cacheRead: 5, total: 10 }) }),
-            expect.objectContaining({ kind: "unpriced", amountUsd: null, tokens: expect.objectContaining({ total: 20 }) }),
-        ]));
-        expect(result.costPresentation).toBeUndefined();
-        expect(result.coverage.reasons).toEqual(expect.arrayContaining(["unpriced_tokens", "ranked_truncation"]));
+        expect(result.coverage.reasons).toEqual(expect.arrayContaining(["ranked_truncation"]));
     });
 
     it("uses producer status even for zero rows and keeps absent evidence unknown", () => {
@@ -107,14 +176,6 @@ describe("canonical usage result projection", () => {
         expect(unknown.coverage.status).toBe("unknown");
     });
 
-    it("distinguishes a proven zero price from defaults and separates invoice from vendor reported money", () => {
-        const free = { ...row("free", 10), cost: { ...createEmptyUsageCost(), costSource: "pricing_estimate" as const } };
-        const paid = { ...row("paid", 20), cost: { ...createEmptyUsageCost(), reportedUsd: 2, invoiceUsd: 1, costSource: "provider_reported_api_equivalent" as const } };
-        const result = buildUsageResultProjection({ contributions: [free, paid], evidenceRows: [free, paid], coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } });
-        expect(result.costFacts.map((fact) => [fact.kind, fact.amountUsd])).toEqual(expect.arrayContaining([["estimated", 0], ["reported", 2], ["invoice", 1]]));
-        expect(result.costFacts.some((fact) => fact.kind === "unpriced")).toBe(false);
-        expect(result.costPresentation).toBeUndefined();
-    });
     it("projects every selected row's categories only with witnessed overlap semantics", () => {
         const inclusive = { ...row("inclusive", 120), tokens: { input: 100, output: 20, reasoning: 5, cacheRead: 30, cacheWrite: 0, total: 120 }, metadata: { usageAccounting: { inputIncludesCache: true, outputIncludesReasoning: true } } };
         const result = buildUsageResultProjection({ contributions: [inclusive], evidenceRows: [inclusive], coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } });
@@ -123,7 +184,7 @@ describe("canonical usage result projection", () => {
         expect(result.contributions[0].tokenCategories?.input).toBe(70);
         const unknown = row("unknown", 10);
         const partial = buildUsageResultProjection({ contributions: [inclusive, unknown], evidenceRows: [inclusive, unknown], coverageReasons: [], request: { granularity: "day", timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 } });
-        expect(partial.tokenCategories).toBeUndefined();
+        expect(partial.tokenCategories).toEqual(result.tokenCategories);
         expect(partial.coverage.reasons).toContain("unknown_token_categories");
     });
 });

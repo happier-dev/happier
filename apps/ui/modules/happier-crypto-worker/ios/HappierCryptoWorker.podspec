@@ -14,6 +14,7 @@ Pod::Spec.new do |s|
   s.swift_version  = '5.9'
   s.source         = { :path => '.' }
   s.static_framework = true
+  s.libraries = 'z'
 
   s.dependency 'ExpoModulesCore'
   s.dependency 'react-native-libsodium'
@@ -28,6 +29,7 @@ Pod::Spec.new do |s|
     'HappierCryptoWorkerBase64.swift',
     'HappierCryptoWorkerDataKeyEnvelope.swift',
     'HappierCryptoWorkerModule.swift',
+    'HappierCryptoWorkerOtherDataKeyEnvelope.swift',
     'HappierCryptoWorkerPassword.swift',
     'HappierCryptoWorkerSecretbox.swift',
     'HappierCryptoWorkerSessionCrypto.swift',

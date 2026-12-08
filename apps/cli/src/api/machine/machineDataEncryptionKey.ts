@@ -1,11 +1,11 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
 
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import type { AccountScopedCryptoMaterial, ExpectedRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
+import type { ExpectedRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { decodeBase64, encodeBase64 } from '../encryption';
+import { admitCliMachineRowPlainMode } from '@/api/client/accountModeAdmission';
+import { openResourceDataKeyEnvelope } from '../encryption/resourceDataKey';
 import {
   createMachineContentCodec,
   type MachineContentCodec,
@@ -74,30 +74,22 @@ export function resolveExpectedRunnerMachineContentKeyBindingScope(params: Reado
  * that envelope; neither failed opening nor malformed presence permits fallback.
  * Genuine null/absence retains the released credential-specific Machine reader.
  */
-export function resolvePublishedMachineEncryptionContext(
+export async function resolvePublishedMachineEncryptionContext(
   params: PublishedMachineContentInput,
-): MachineContentEncryptionContext {
+): Promise<MachineContentEncryptionContext> {
   const published = params.publishedDataEncryptionKey;
   if (params.expectedAccountMode === 'unknown') {
     throw new MachineContentKeyUnavailableError(params.machineId);
   }
   const encryption = params.credentials.encryption;
-  const accountScopedMaterial: AccountScopedCryptoMaterial | null = encryption?.type === 'dataKey'
-    ? { type: 'dataKey', machineKey: encryption.machineKey }
-    : encryption?.type === 'legacy'
-      ? { type: 'legacy', secret: encryption.secret }
-      : null;
-  const accountContentSecret = encryption?.type === 'dataKey'
-    ? encryption.machineKey
-    : encryption?.type === 'legacy'
-      ? deriveAccountMachineKeyFromRecoverySecret(encryption.secret)
-      : null;
+  const accountScopedMaterial = resolveCliAccountScopedPredecessorMaterial(params.credentials);
   const openedDataEncryptionKey =
     typeof published === 'string'
     && !isPlainMachineDataKeyMarker(published)
-    && accountContentSecret
-      ? openPublishedEnvelope(published, accountContentSecret)
+    && encryption
+      ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published, purpose: 'machine' })
       : null;
+  const viewerAccountId = readAccountIdFromToken(params.credentials.token) ?? undefined;
   const resolution = resolvePublishedMachineDataEncryptionKeyV1({
     machine: {
       id: params.machineId,
@@ -109,7 +101,7 @@ export function resolvePublishedMachineEncryptionContext(
     },
     openedDataEncryptionKey,
     expectedAccountMode: params.expectedAccountMode,
-    viewerAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
+    viewerAccountId,
     // The verifier identity is the creator's activation signing key, recovered
     // from the creator-sealed fact on the published binding. A daemon holds no
     // creator device custody, so Account material is the whole trust input.
@@ -122,8 +114,12 @@ export function resolvePublishedMachineEncryptionContext(
         }
       : {}),
   });
-  if (resolution.status === 'plain') return { encryptionMode: 'plain' };
-  if (resolution.status === 'legacy' && encryption) {
+  if (resolution.status === 'plain') {
+    admitCliMachineRowPlainMode({ access: params.access, credentials: params.credentials, viewerAccountId });
+    return { encryptionMode: 'plain' };
+  }
+  if (resolution.status === 'legacy' && encryption && encryption.type !== 'rotatedContent'
+    && (encryption.type === 'dataKey' || !encryption.recoveryLocator)) {
     return encryption.type === 'legacy'
       ? { encryptionMode: 'e2ee', encryptionKey: encryption.secret, encryptionVariant: 'legacy' }
       : { encryptionMode: 'e2ee', encryptionKey: encryption.machineKey, encryptionVariant: 'dataKey' };
@@ -138,22 +134,6 @@ export function resolvePublishedMachineEncryptionContext(
   throw new MachineContentKeyUnavailableError(params.machineId);
 }
 
-export function resolvePublishedMachineContentCodec(params: PublishedMachineContentInput): MachineContentCodec {
-  return createMachineContentCodec(resolvePublishedMachineEncryptionContext(params));
-}
-
-function openPublishedEnvelope(
-  published: string,
-  accountContentSecret: Uint8Array,
-): Uint8Array | null {
-  try {
-    const envelope = decodeBase64(published);
-    if (encodeBase64(envelope) !== published) return null;
-    return openEncryptedDataKeyEnvelopeV1({
-      envelope,
-      recipientSecretKeyOrSeed: accountContentSecret,
-    });
-  } catch {
-    return null;
-  }
+export async function resolvePublishedMachineContentCodec(params: PublishedMachineContentInput): Promise<MachineContentCodec> {
+  return createMachineContentCodec(await resolvePublishedMachineEncryptionContext(params));
 }

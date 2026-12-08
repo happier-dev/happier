@@ -1,4 +1,121 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_STATUS_LABEL_KEYS_V1 } from '../../sessions/awareness/presentationV1.js';
+import { buildAgentRequestSemanticSummary } from '../agentRequestSummary.js';
+
+import {
+  countLiveActivityContentBytes,
+  encodeHappierFocusLiveActivityContent,
+  HappierFocusLiveActivityContentStateV1Schema,
+  LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES,
+  projectActivityItemPreview,
+  projectExecutionRunActivityForm,
+  projectHappierFocusLiveActivityContent,
+  projectLocalActivityAskFacts,
+  projectLocalActivityItemContent,
+  projectLocalActivityItemForm,
+  type LocalActivityItemDescriptor,
+  type LocalActivityPresentationFacts,
+} from './remoteUpdates.js';
+
+it.each(['workflow', 'review', 'triage'])('projects only %s display fields through each ceiling', (kind) => {
+  const title = `${kind} title`;
+  const subtitle = `${kind} secondary line`;
+  const item = { title, subtitle, body: 'PRIVATE-BODY', code: 'PRIVATE-CODE', secret: 'PRIVATE-SECRET' };
+  expect(projectActivityItemPreview(item, 'status_only')).toEqual({ title: null, subtitle: null });
+  expect(projectActivityItemPreview(item, 'title_only')).toEqual({ title, subtitle: null });
+  expect(projectActivityItemPreview(item, 'include_preview')).toEqual({ title, subtitle });
+});
+
+it('exposes the Ask headline only when preview privacy permits the request content', () => {
+  const semanticSummary = buildAgentRequestSemanticSummary({
+    kind: 'permission', toolName: 'Bash', toolInput: { permission: { title: 'a test run in happier' } },
+  });
+  const request = { sinceMs: 950, semanticSummary };
+  expect(projectLocalActivityAskFacts(request, 'include_preview', true))
+    .toEqual({ askHeadline: 'Allow a test run in happier?', askSinceMs: 950, decisionsAllowed: true });
+  expect(projectLocalActivityAskFacts(request, 'include_preview', false).decisionsAllowed).toBe(false);
+  for (const ceiling of ['status_only', 'title_only'] as const) {
+    expect(projectLocalActivityAskFacts(request, ceiling, true)).toEqual({ askSinceMs: 950, decisionsAllowed: false });
+  }
+});
+
+it('projects actual Execution Run attention under its parent without inferring stalls', () => {
+  const parent = { kind: 'session', id: 'session', serverId: 'home' } as const;
+  const children = [{ state: 'running' }, { state: 'waiting' }, { state: 'done' }];
+  const branch = projectExecutionRunActivityForm(parent, [
+    { status: 'running' },
+    { status: 'running', attention: { kind: 'user_action_required', requestIds: ['question'] } },
+    { status: 'succeeded' },
+  ]);
+  const expected = { subagentCount: 3, waiting: true, children };
+  expect(branch).toEqual({ parent, ...expected });
+  expect(projectLocalActivityItemForm({ executionRun: branch }, 'status_only')).toEqual({ executionRun: expected });
+});
+
+it('fits dense local forms without losing progress, the held step, or the leading admitted items', () => {
+  const longText = '😀"\\\n'.repeat(4096);
+  const item = {
+    kind: 'workflow_run', template: 'progress', openTarget: 'opaque-workflow-target',
+    progress: { completed: 2, total: 300 },
+    workflow: { stepNames: Array.from({ length: 300 }, () => longText), heldStepIndex: 2 },
+  } satisfies LocalActivityItemDescriptor;
+  const otherItems = [
+    { kind: 'account_notice', glyph: 'review', form: 'needs_you' },
+    ...Array.from({ length: 300 }, () => ({ kind: 'account_notice', glyph: 'triage', form: 'status' } as const)),
+  ] satisfies NonNullable<LocalActivityPresentationFacts['otherItems']>;
+  const fitted = projectLocalActivityItemContent({
+    item, title: longText, subtitle: longText, previewText: null, statusText: longText, otherItems,
+  });
+  expect(fitted?.item.progress).toEqual(item.progress);
+  expect(fitted?.item.workflow.heldStepIndex).toBe(2);
+  expect(fitted?.otherItems[0]).toEqual(otherItems[0]);
+  expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(4096);
+});
+
+it('keeps the Triage floor within the ActivityKit budget and exposes its titles from title-only', () => {
+  const queue = { outstanding: 400, partial: true, sourceLabel: 'Issues', headTitle: 'Head', tailTitles: ['Tail'] } as const;
+  expect(projectLocalActivityItemForm({ triage: queue }, 'status_only').triage).toEqual({ outstanding: 400, partial: true });
+  for (const ceiling of ['title_only', 'include_preview'] as const) {
+    expect(projectLocalActivityItemForm({ triage: queue }, ceiling).triage).toEqual(queue);
+  }
+
+  const longText = '😀"\\\n'.repeat(4096);
+  const item = { kind: 'account_notice', template: 'needs_you', openTarget: 'opaque-triage-target',
+    triage: { ...queue, headTitle: longText, tailTitles: [longText, longText] },
+  } satisfies LocalActivityItemDescriptor;
+  const otherItems = Array.from({ length: 301 }, () => ({ kind: 'account_notice', glyph: 'triage', form: 'status' } as const));
+  const fitted = projectLocalActivityItemContent({
+    item, title: longText, subtitle: longText, previewText: null, statusText: longText, otherItems,
+  });
+  expect(fitted?.item.triage).toMatchObject({ outstanding: 400, partial: true });
+  expect(fitted?.otherItems[0]).toEqual(otherItems[0]);
+  expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(4096);
+});
+
+it('preserves local activity item identity and counts within the actual ActivityKit byte limit', () => {
+  const interactionTarget = 'open-activity-item:' + 'a'.repeat(64);
+  const item = { kind: 'workflow_run', template: 'progress', openTarget: interactionTarget,
+    sinceMs: Number.MAX_SAFE_INTEGER,
+    progress: { completed: Number.MAX_SAFE_INTEGER - 1, total: Number.MAX_SAFE_INTEGER },
+    workflow: { stepNames: ['Test', 'Deploy'], currentStepIndex: 1, heldStepIndex: 1 },
+  } satisfies LocalActivityItemDescriptor;
+  const forms = {
+    askSinceMs: 1_762_000_000_000,
+    decisionsAllowed: false,
+    otherItems: [{ kind: 'account_notice', glyph: 'review', form: 'needs_you' }],
+  } satisfies LocalActivityPresentationFacts;
+  const longText = '😀"\\\n'.repeat(4096);
+  const content = {
+    ...createContentState({ sessionId: null, defaultTarget: interactionTarget, sessionTarget: interactionTarget }),
+    ...forms, item, title: longText, subtitle: longText, previewText: null, statusText: longText,
+  };
+  const fitted = projectLocalActivityItemContent(content);
+  expect(fitted).not.toBeNull();
+  expect(fitted?.item).toEqual(item);
+  expect(fitted?.otherItems).toEqual(forms.otherItems);
+  expect(fitted?.title.endsWith('…')).toBe(true);
+  expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES);
+});
 
 async function loadRemoteUpdatesModule() {
   return import('./remoteUpdates.js').catch(() => null);
@@ -49,6 +166,26 @@ function createRemoteUpdateRequest(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Live Activity remote update protocol', () => {
+  it('keeps the owner question word when the status-only ceiling removes the ask', () => {
+    const snapshot = projectHappierFocusLiveActivityContent({
+      generatedAt: 1_762_000_000_000,
+      staleAt: 1_762_001_800_000,
+      sessionId: 'session-1',
+      title: 'private title',
+      subtitle: 'private subtitle',
+      previewText: 'private question',
+      statusText: null,
+      attentionState: 'action_required',
+    }, { serverId: 'server-1', previewCeiling: 'status_only', question: true });
+    expect(HappierFocusLiveActivityContentStateV1Schema.parse(snapshot)).toMatchObject({
+      ask: null, statusLabelKey: SESSION_STATUS_LABEL_KEYS_V1.question, titleKey: 'liveActivity.state',
+    });
+    expect(JSON.stringify(snapshot)).not.toContain('private');
+    expect(HappierFocusLiveActivityContentStateV1Schema.safeParse({
+      ...snapshot, statusLabelKey: 'private question',
+    }).success).toBe(false);
+  });
+
   it('accepts the canonical Session presentation states without collapsing failure or stopped work', async () => {
     const remoteUpdates = await loadRemoteUpdatesModule();
     expect(remoteUpdates).not.toBeNull();

@@ -26,7 +26,8 @@ export function resolveMachineAgentSetupPaneHead(agent: MachineAgent, machineNam
         case 'unsupported':
             return { title: agent.title, subtitle: t('machineAgents.cantRunOn', { machine: machineName }) };
         default:
-            return { title: t('machineAgents.setupTitle', { agent: agent.title }), subtitle: t('machineAgents.notOnMachineYet', { machine: machineName }) };
+            return { title: t('machineAgents.setupTitle', { agent: agent.title }),
+                subtitle: agent.installed ? t('machineAgents.onMachine', { machine: machineName }) : t('machineAgents.notOnMachineYet', { machine: machineName }) };
     }
 }
 
@@ -58,6 +59,8 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
     serverId: string;
     machineId: string;
     machineName: string;
+    /** The form is about to take the person to another page. */
+    onLeave?: () => void;
 }>) {
     return (
         <MachineAgentSetupPaneView
@@ -72,6 +75,7 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
                     agentId={props.agent.agentId}
                     definitionId={props.agent.definitionId}
                     layout="compact"
+                    {...(props.onLeave ? { onLeave: props.onLeave } : {})}
                 />
             )}
         />
@@ -82,7 +86,9 @@ const styles = StyleSheet.create((theme) => ({
     pane: {
         gap: theme.space.s12,
         paddingHorizontal: theme.space.s4,
-        paddingTop: theme.space.s2,
+        // The engine pane leaves its top and bottom inset to its detail, which scrolls.
+        paddingTop: theme.space.s16,
+        paddingBottom: theme.space.s16,
     },
     head: {
         gap: 1,

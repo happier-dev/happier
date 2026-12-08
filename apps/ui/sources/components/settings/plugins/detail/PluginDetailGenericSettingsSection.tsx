@@ -5,6 +5,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { createPluginAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
+import { isFeatureId } from '@happier-dev/protocol/features/catalog';
+import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
+import { resolveRuntimeFeatureDecisionFromSnapshot, useServerFeaturesRuntimeSnapshot, useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 
 import type {
@@ -17,10 +20,10 @@ import {
 } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SchemaFieldControl, resolveSchemaFieldKind } from '@/components/settings/schemaFields/SchemaFieldControl';
 import { SchemaFieldRow, SchemaFieldStatusLine } from '@/components/settings/schemaFields/SchemaFieldRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
@@ -28,8 +31,11 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useMountedPluginSettingsActionAdapter } from '@/components/settings/plugins/model/useMountedPluginSettingsActionAdapter';
+import { requiresPluginSettingSetup, type PluginSettingSetupObservation, type PublishPluginSettingSetup } from '../model/pluginSettingSetupObservation';
 import { projectAccountDeclaredPluginSettingsGroups } from '@/sync/domains/plugins/settings/accountDeclaredPluginSettings';
 import {
+    formatPluginSettingsAdministrationRevision,
+    readScopedPluginSettingValue,
     resolveScopedPluginSettingsTarget,
     type ScopedPluginSettingsAccountTarget,
     type ScopedPluginSettingsDaemonTarget,
@@ -38,13 +44,13 @@ import {
     type ScopedPluginSettingsTarget,
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import {
-    createScopedPluginSettingsSetMutation,
     projectScopedPluginSettingsField,
     projectScopedPluginSettingsFields,
     readScopedPluginSettingsDeclaredFieldValue,
     resolveScopedPluginSettingsDeclaredFieldMutation,
     scopedPluginSettingsFieldDeclarationIdentity,
     type ScopedPluginSettingsFieldModel,
+    type ScopedPluginSettingsProjectionState,
     useScopedPluginSettingsProjection,
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsProjection';
 import {
@@ -172,8 +178,6 @@ export function PluginSettingTextField(props: Readonly<{
     onCommit: () => void;
     /** Account SavedSecret deletion is always an explicit user action. */
     onDelete?: () => void;
-    /** Binds a host-private existing SavedSecret without projecting its id. */
-    onBindExisting?: () => void;
     /** Removes only the current binding; it preserves the SavedSecret record. */
     onUnbind?: () => void;
     /** Safe presence state only; the SavedSecret value never reaches the control. */
@@ -187,7 +191,6 @@ export function PluginSettingTextField(props: Readonly<{
      */
     disabledReason?: string | null;
 }>) {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
     const isSecret = isRedactedField(props.field);
     const multiline = props.field.control === 'textarea';
@@ -260,11 +263,10 @@ export function PluginSettingTextField(props: Readonly<{
                                 <RoundButton
                                     testID={`settings.plugins.detail.${props.pluginId}.settings.${props.group.id}.${props.field.key}.delete`}
                                     size="normal"
-                                    display="inverted"
+                                    display="quietDestructive"
                                     title={t('settingsPlugins.secretFieldActions.delete')}
                                     accessibilityLabel={`${t('settingsPlugins.secretFieldActions.delete')}: ${props.field.title}`}
                                     accessibilityHint={t('settingsPlugins.secretFieldActions.deleteHint')}
-                                    textStyle={{ color: theme.colors.state.danger.foreground }}
                                     disabled={props.saving || props.persistenceDisabled}
                                     onPress={props.onDelete}
                                 />
@@ -279,17 +281,6 @@ export function PluginSettingTextField(props: Readonly<{
                                     accessibilityHint={t('settingsPlugins.secretFieldActions.unbindHint')}
                                     disabled={props.saving || props.persistenceDisabled}
                                     onPress={props.onUnbind}
-                                />
-                            ) : null}
-                            {props.onBindExisting ? (
-                                <RoundButton
-                                    testID={`settings.plugins.detail.${props.pluginId}.settings.${props.group.id}.${props.field.key}.bind`}
-                                    size="normal"
-                                    display="inverted"
-                                    title={t('settings.mcpServersImportMappingSavedSecret')}
-                                    accessibilityLabel={`${t('settings.mcpServersImportMappingSavedSecret')}: ${props.field.title}`}
-                                    disabled={props.saving || props.persistenceDisabled}
-                                    onPress={props.onBindExisting}
                                 />
                             ) : null}
                             <RoundButton
@@ -314,6 +305,104 @@ export function PluginSettingTextField(props: Readonly<{
 }
 
 /**
+ * An Account-custodied secret setting: whether a key is linked, and the one control that links one
+ * (Add key, or Replace once linked) through the Connect sheet. Delete and Remove keep their meanings;
+ * the secret's value never reaches this control.
+ */
+function PluginSettingSecretBindingField(props: Readonly<{
+    pluginId: string;
+    group: PluginProjectionEditableSettingsGroup;
+    field: PluginProjectionEditableSettingField;
+    configured: boolean;
+    saving: boolean;
+    persistenceDisabled: boolean;
+    /** Receives the press, so the sheet hangs from the button that opened it. */
+    onChoose: (event?: unknown) => void;
+    onDelete?: () => void;
+    onUnbind?: () => void;
+    errorMessage?: string | null;
+}>) {
+    const id = `settings.plugins.detail.${props.pluginId}.settings.${props.group.id}.${props.field.key}`;
+    const chooseLabel = t(props.configured ? 'settingsProvidersCollection.replace' : 'settingsProvidersCollection.addKey');
+    const busy = props.saving || props.persistenceDisabled;
+    return (
+        <SchemaFieldRow
+            testID={`${id}.input.row`}
+            title={props.field.title}
+            hint={props.field.subtitle ?? undefined}
+            layout="stacked"
+            control={(
+                <View style={stylesheet.fieldStack}>
+                    {props.configured ? (
+                        <SchemaFieldStatusLine testID={`${id}.status`}>
+                            {t('memorySearchSettings.embeddings.secretSet')}
+                        </SchemaFieldStatusLine>
+                    ) : null}
+                    {props.errorMessage ? (
+                        <SchemaFieldStatusLine testID={`${id}.error`} tone="danger">
+                            {props.errorMessage}
+                        </SchemaFieldStatusLine>
+                    ) : null}
+                    <SectionButtonRow
+                        trailing={(
+                            <>
+                            {props.onDelete ? (
+                                <RoundButton
+                                    testID={`${id}.delete`}
+                                    size="normal"
+                                    display="quietDestructive"
+                                    title={t('settingsPlugins.secretFieldActions.delete')}
+                                    accessibilityLabel={`${t('settingsPlugins.secretFieldActions.delete')}: ${props.field.title}`}
+                                    accessibilityHint={t('settingsPlugins.secretFieldActions.deleteHint')}
+                                    disabled={busy}
+                                    onPress={props.onDelete}
+                                />
+                            ) : null}
+                            {props.onUnbind ? (
+                                <RoundButton
+                                    testID={`${id}.unbind`}
+                                    size="normal"
+                                    display="inverted"
+                                    title={t('settingsPlugins.secretFieldActions.unbind')}
+                                    accessibilityLabel={`${t('settingsPlugins.secretFieldActions.unbind')}: ${props.field.title}`}
+                                    accessibilityHint={t('settingsPlugins.secretFieldActions.unbindHint')}
+                                    disabled={busy}
+                                    onPress={props.onUnbind}
+                                />
+                            ) : null}
+                            <RoundButton
+                                testID={`${id}.bind`}
+                                size="normal"
+                                display={props.configured ? 'inverted' : undefined}
+                                title={chooseLabel}
+                                accessibilityLabel={`${chooseLabel}: ${props.field.title}`}
+                                disabled={busy}
+                                loading={props.saving}
+                                onPress={props.onChoose}
+                            />
+                            </>
+                        )}
+                    >
+                        {null}
+                    </SectionButtonRow>
+                </View>
+            )}
+        />
+    );
+}
+
+function useRequiredSettingSetupObservation(
+    publish: PublishPluginSettingSetup | undefined,
+    field: PluginProjectionEditableSettingField,
+    status: PluginSettingSetupObservation['status'],
+) {
+    React.useLayoutEffect(() => {
+        if (!publish || !requiresPluginSettingSetup(field)) return;
+        return publish([{ field, status }]);
+    }, [publish, field, status]);
+}
+
+/**
  * Account-redacted declarative Settings have a different persistence owner
  * than ordinary Account plugin-record fields. This control is deliberately
  * presentation-only: its adapter projects configured/missing state, never a
@@ -328,6 +417,8 @@ function PluginSettingAccountSecretField(props: Readonly<{
     enabled: boolean;
     /** Current generation/declaration boundary for presentation-local bytes. */
     lifetimeIdentity: string;
+    onSetupObservation?: PublishPluginSettingSetup;
+    observeOnly?: boolean;
 }>) {
     const secretField = React.useMemo(() => projectScopedPluginSettingsField(props.field), [props.field]);
     const secretFields = React.useMemo(() => [secretField], [secretField]);
@@ -348,17 +439,12 @@ function PluginSettingAccountSecretField(props: Readonly<{
         ? secretSettings.state.revision
         : null;
     const loading = secretSettings.state.loading;
-    // Raw Account-secret input is presentation-local and disappears with this
-    // host control. The shared record owns only safe status/revision/mutation.
-    const [draft, setDraft] = React.useState('');
     const [saving, setSaving] = React.useState(false);
     const [saveFailed, setSaveFailed] = React.useState(false);
     const [saveOutcomeUnknown, setSaveOutcomeUnknown] = React.useState(false);
-    const [dirty, setDirty] = React.useState(false);
     const writePending = secretSettings.state.writePending;
     const mountedRef = React.useRef(true);
     const operationIdRef = React.useRef(0);
-    const draftVersionRef = React.useRef(0);
     const lifetimeIdentityRef = React.useRef(props.lifetimeIdentity);
     const targetIdentity = props.target?.serverIdentityId ?? '';
     const accountScopeIsCurrent = React.useCallback((): boolean => {
@@ -370,8 +456,11 @@ function PluginSettingAccountSecretField(props: Readonly<{
             return false;
         }
     }, [props.accountLifetime]);
-    const configured = accountScopeIsCurrent()
-        && secretSettings.state.secretStates[props.field.key] === 'configured';
+    const accountCurrent = accountScopeIsCurrent();
+    const configured = accountCurrent && secretSettings.state.secretStates[props.field.key] === 'configured';
+    useRequiredSettingSetupObservation(props.onSetupObservation, props.field,
+        accountCurrent && props.enabled && secretSettings.state.ready
+            ? secretSettings.state.secretStates[props.field.key] ?? 'unknown' : 'unknown');
 
     React.useLayoutEffect(() => {
         mountedRef.current = true;
@@ -386,12 +475,8 @@ function PluginSettingAccountSecretField(props: Readonly<{
         if (!lifetime) return;
         const retirement = lifetime.onRetire(() => {
             // The shared Account record retires its read/watch/write state.
-            // This presentation owner also holds raw draft/error bytes, so
-            // clear them synchronously and fence its pending continuation.
+            // Retire the field-local mutation result with the Account lifetime.
             operationIdRef.current += 1;
-            draftVersionRef.current += 1;
-            setDraft('');
-            setDirty(false);
             setSaving(false);
             setSaveFailed(false);
             setSaveOutcomeUnknown(false);
@@ -403,9 +488,6 @@ function PluginSettingAccountSecretField(props: Readonly<{
         lifetimeIdentityRef.current = props.lifetimeIdentity;
         const operationId = operationIdRef.current + 1;
         operationIdRef.current = operationId;
-        draftVersionRef.current += 1;
-        setDraft('');
-        setDirty(false);
         setSaving(false);
         setSaveFailed(false);
         setSaveOutcomeUnknown(false);
@@ -425,7 +507,6 @@ function PluginSettingAccountSecretField(props: Readonly<{
         ) return;
         const operationId = operationIdRef.current + 1;
         operationIdRef.current = operationId;
-        const draftVersion = draftVersionRef.current;
         setSaving(true);
         setSaveFailed(false);
         setSaveOutcomeUnknown(false);
@@ -467,10 +548,6 @@ function PluginSettingAccountSecretField(props: Readonly<{
                 setSaveFailed(result !== null);
                 return;
             }
-            if (draftVersionRef.current === draftVersion) {
-                setDraft('');
-                setDirty(false);
-            }
             setSaving(false);
             setSaveFailed(false);
             setSaveOutcomeUnknown(false);
@@ -487,11 +564,6 @@ function PluginSettingAccountSecretField(props: Readonly<{
         });
     }, [accountScopeIsCurrent, loading, props.enabled, props.field.key, props.lifetimeIdentity, revision, saving, secretSettings, writePending]);
 
-    const save = React.useCallback(() => {
-        const mutation = createScopedPluginSettingsSetMutation(draft);
-        if (mutation) commit(mutation);
-    }, [commit, draft]);
-
     const deleteSecret = React.useCallback(() => {
         commit({ kind: 'delete' });
     }, [commit]);
@@ -502,54 +574,24 @@ function PluginSettingAccountSecretField(props: Readonly<{
 
     const bindExistingSecret = React.useCallback(() => {
         if (!revision || loading || saving || writePending || !props.enabled || !accountScopeIsCurrent()) return;
-        Modal.show({
-            component: SavedSecretPickerModal,
-            props: {
-                // A binding identity is never projected back into the control,
-                // so this picker is deliberately not told which secret is
-                // currently configured.
-                selectedId: null,
-                includeNoneRow: false,
-                allowAdd: false,
-                allowEdit: false,
-                onSelectId: (savedSecretId) => {
-                    if (!savedSecretId) return;
-                    commit({ kind: 'bind', savedSecretId });
-                },
-            },
-            chrome: {
-                kind: 'card',
-                title: t('settings.mcpServersPickSecretTitle'),
-                dimensions: { size: 'lg' },
-            },
-            closeOnBackdrop: true,
+        void presentConnectSheet({ intent: 'link', service: { kind: 'key', suggestedName: props.field.title }, scope: props.accountLifetime?.scope ?? null, bindingTarget: { kind: 'plugin', pluginId: props.pluginId, localId: props.field.key } }).then(result => {
+            if (result.kind !== 'dismissed') commit({ kind: 'bind', savedSecretId: result.secretRef });
         });
-    }, [accountScopeIsCurrent, commit, loading, props.enabled, revision, saving, writePending]);
+    }, [accountScopeIsCurrent, commit, loading, props.accountLifetime, props.enabled, props.field.key, props.field.title, props.pluginId, revision, saving, writePending]);
 
+    if (props.observeOnly) return null;
+    // The value is never typed here: Add key / Replace opens the Connect sheet (a new key or a saved one).
     return (
-        <PluginSettingTextField
+        <PluginSettingSecretBindingField
             pluginId={props.pluginId}
             group={props.group}
             field={props.field}
-            value={draft}
-            dirty={dirty}
+            configured={configured}
             saving={saving}
-            saveFailed={saveFailed}
             persistenceDisabled={!props.enabled || !accountScopeIsCurrent() || loading || writePending || revision === null}
-            acceptDraftInputWhileBusy={props.enabled && accountScopeIsCurrent() && !loading && revision !== null}
-            onChangeText={(value) => {
-                if (!accountScopeIsCurrent()) return;
-                draftVersionRef.current += 1;
-                setDraft(value);
-                setDirty(true);
-                setSaveFailed(false);
-                setSaveOutcomeUnknown(false);
-            }}
-            onCommit={save}
+            onChoose={bindExistingSecret}
             onDelete={configured ? deleteSecret : undefined}
-            onBindExisting={bindExistingSecret}
             onUnbind={configured ? unbindSecret : undefined}
-            status={configured ? t('memorySearchSettings.embeddings.secretSet') : null}
             errorMessage={saveOutcomeUnknown
                 ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
                 : saveFailed ? t('settingsPlugins.genericSettingsSaveError') : null}
@@ -614,6 +656,8 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     isDaemonTargetCurrent?: (target: ScopedPluginSettingsDaemonTarget) => boolean;
     /** Current generation/declaration boundary for presentation-local bytes. */
     lifetimeIdentity: string;
+    onSetupObservation?: PublishPluginSettingSetup;
+    observeOnly?: boolean;
     renderField?: (state: Readonly<{
         value: string;
         dirty: boolean;
@@ -879,6 +923,9 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     const ready = status.kind === 'ready';
     const secretConfigured = !endpointSettingsLoading && ready && status.state === 'configured';
     const secretUsable = !endpointSettingsLoading && ready && (status.state === 'configured' || status.state === 'missing');
+    useRequiredSettingSetupObservation(props.onSetupObservation, props.field,
+        props.enabled && !endpointSettingsLoading && ready && accountScopeIsCurrent() && targetIsCurrent(props.target)
+            && (status.state === 'configured' || status.state === 'missing') ? status.state : 'unknown');
     const persistenceDisabled = !props.enabled
         || endpointSettingsLoading
         || !originIsReady
@@ -895,6 +942,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
         setSaveFailed(false);
         setSaveOutcomeUnknown(false);
     };
+    if (props.observeOnly) return null;
     const onDelete = secretConfigured ? () => commit('delete') : undefined;
     if (props.renderField) {
         return props.renderField({
@@ -937,6 +985,11 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     );
 }
 
+export type PluginSettingsAccountContentProjection = Readonly<
+    Pick<ScopedPluginSettingsProjectionState, 'values' | 'ready' | 'loading' | 'writePending'>
+    & { revision: string | null; error: boolean }
+>;
+
 type PluginDetailGenericSettingsSectionProps = Readonly<{
     pluginId: string;
     projection: PluginProjectionEntry | null;
@@ -964,7 +1017,10 @@ type PluginDetailGenericSettingsSectionProps = Readonly<{
      * (`sections`, the default). On a page about something else (an Agent) they are expert
      * detail: one titled section of disclosures, one per declared section, each summarised.
      */
-    presentation?: Readonly<{ kind: 'sections' }> | Readonly<{ kind: 'disclosures'; title: string }>;
+    presentation?: Readonly<{ kind: 'sections' | 'setupPresence' }> | Readonly<{ kind: 'disclosures'; title: string }>;
+    renderAccountContent?: (projection: PluginSettingsAccountContentProjection) => React.ReactNode;
+    /** Publish field presence from this mounted Settings owner without adding reads. Supply a stable callback. */
+    onSetupObservation?: PublishPluginSettingSetup;
 }>;
 
 function isSameSettingValue(value: unknown, fallback: unknown): boolean {
@@ -978,9 +1034,10 @@ function isSameSettingValue(value: unknown, fallback: unknown): boolean {
 function countChangedSettings(
     fields: readonly PluginProjectionEditableSettingField[],
     values: Readonly<Record<string, unknown>>,
+    serverIdentityId: string | null,
 ): number {
     return fields.filter((field) => !isSameSettingValue(
-        values[field.key],
+        readScopedPluginSettingValue({ values, field: projectScopedPluginSettingsField(field), serverIdentityId }),
         field.defaultValue ?? field.defaultBooleanValue,
     )).length;
 }
@@ -996,7 +1053,7 @@ const PluginSettingsSectionDisclosure = React.memo(function PluginSettingsSectio
     summary: string;
     forceExpanded: boolean;
     showDivider: boolean;
-    children: React.ReactNode;
+    renderRows: () => React.ReactNode;
 }>) {
     const [expanded, setExpanded] = React.useState(false);
     return (
@@ -1012,16 +1069,55 @@ const PluginSettingsSectionDisclosure = React.memo(function PluginSettingsSectio
                     subtitle={props.description ?? undefined}
                     subtitleLines={2}
                     detail={props.summary}
-                    showChevron={false}
-                    rightElement={<ExpandableItemCaret expanded={state.expanded} />}
                 />
             )}
         >
-            {props.children}
+            <PluginSettingsDisclosureBody renderRows={props.renderRows} />
         </ExpandableItem>
     );
 });
 
+function PluginSettingsDisclosureBody(props: Readonly<{ renderRows: () => React.ReactNode }>) {
+    return props.renderRows();
+}
+
+function expressionUsesHostFeature(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const record = value as Record<string, unknown>;
+    if (record.fact === 'host.feature') return true;
+    if (Array.isArray(record.all) && record.all.some(expressionUsesHostFeature)) return true;
+    if (Array.isArray(record.any) && record.any.some(expressionUsesHostFeature)) return true;
+    if (record.not !== undefined && expressionUsesHostFeature(record.not)) return true;
+    return false;
+}
+
+function PluginDetailHostFeaturePolicyBridge(props: Readonly<{
+    serverId: string | null;
+    policyContext?: PluginUiPolicyEvaluationContext;
+    children: (policyContext: PluginUiPolicyEvaluationContext | undefined) => React.ReactNode;
+}>) {
+    const settings = useFeatureLocalPolicySettings();
+    const serverId = typeof props.serverId === 'string' ? props.serverId.trim() : '';
+    const runtimeSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: serverId.length === 0 });
+    const scopedSnapshot = useServerFeaturesSnapshotForServerId(serverId, { enabled: serverId.length > 0 });
+    const policyContext = React.useMemo<PluginUiPolicyEvaluationContext>(() => {
+        const snapshot = serverId.length > 0 ? scopedSnapshot : runtimeSnapshot;
+        const scope = serverId.length > 0
+            ? ({ scopeKind: 'spawn', serverId } as const)
+            : ({ scopeKind: 'runtime' } as const);
+        return {
+            ...props.policyContext,
+            isFeatureEnabled: (featureId: string) => isFeatureId(featureId)
+                && resolveRuntimeFeatureDecisionFromSnapshot({
+                    featureId,
+                    settings,
+                    snapshot,
+                    scope,
+                })?.state === 'enabled',
+        };
+    }, [props.policyContext, runtimeSnapshot, scopedSnapshot, serverId, settings]);
+    return <>{props.children(policyContext)}</>;
+}
 export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSettingsSectionProps) {
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const groups = React.useMemo(() => (
@@ -1037,11 +1133,17 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
         projection: props.projection,
         accountSettingsDeclaration: props.accountSettingsDeclaration,
     });
-    const { accountGroups, daemonGroups } = React.useMemo(() => ({
-        accountGroups: groups
-            .filter((group) => group.scope.kind === 'account'),
-        daemonGroups: groups.filter((group) => group.scope.kind === 'daemon'),
-    }), [groups]);
+    const observeOnly = props.presentation?.kind === 'setupPresence';
+    const { accountGroups, daemonGroups } = React.useMemo(() => {
+        const accountGroups = groups.filter(group => group.scope.kind === 'account');
+        const daemonGroups = groups.filter(group => group.scope.kind === 'daemon');
+        const relevant = (scopedGroups: typeof groups) => !observeOnly || scopedGroups.some(group =>
+            group.fields.some(field => field.presentation?.hidden !== true && requiresPluginSettingSetup(field)));
+        return {
+            accountGroups: relevant(accountGroups) ? accountGroups : [],
+            daemonGroups: relevant(daemonGroups) ? daemonGroups : [],
+        };
+    }, [groups, observeOnly]);
     // Daemon storage authority stays exact-machine, but its mounted record,
     // LKG, and parked watch are UI Account-lifetime state. Capture the one
     // incumbent lifetime for either Settings scope so Account A cannot leak
@@ -1063,11 +1165,15 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
     const daemonSecretTarget = daemonTarget?.kind === 'daemon' ? daemonTarget : null;
 
     if (accountGroups.length === 0 && daemonGroups.length === 0) return null;
-    return (
+    const needsHostFeaturePolicy = !props.policyContext?.isFeatureEnabled && groups.some((group) =>
+        group.fields.some((field) => expressionUsesHostFeature(field.availability?.when)),
+    );
+    const renderSections = (policyContext: PluginUiPolicyEvaluationContext | undefined) => (
         <>
             {accountGroups.length > 0 ? (
                 <PluginDetailScopedSettingsSection
                     {...props}
+                    policyContext={policyContext}
                     groups={accountGroups}
                     scope={ACCOUNT_PLUGIN_SETTINGS_SCOPE}
                     target={accountTarget}
@@ -1080,6 +1186,7 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
             {daemonGroups.length > 0 ? (
                 <PluginDetailScopedSettingsSection
                     {...props}
+                    policyContext={policyContext}
                     groups={daemonGroups}
                     scope={DAEMON_PLUGIN_SETTINGS_SCOPE}
                     target={daemonTarget}
@@ -1091,6 +1198,14 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
             ) : null}
         </>
     );
+    if (needsHostFeaturePolicy) {
+        return (
+            <PluginDetailHostFeaturePolicyBridge serverId={props.serverId} policyContext={props.policyContext}>
+                {renderSections}
+            </PluginDetailHostFeaturePolicyBridge>
+        );
+    }
+    return renderSections(props.policyContext);
 }
 
 function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSectionProps & Readonly<{
@@ -1105,6 +1220,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const observeOnly = props.presentation?.kind === 'setupPresence';
     const groups = props.groups;
     const sortedGroups = React.useMemo(() => [...groups].sort(compareSettingsGroups), [groups]);
     // Secret raw bytes remain inside their dedicated presentation controls.
@@ -1162,18 +1278,23 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         () => new Map(scopedSettings.fieldModels.map((model) => [model.field.key, model] as const)),
         [scopedSettings.fieldModels],
     );
-    const visibleGroups = React.useMemo(() => sortedGroups.flatMap((group) => {
-        const visibleFields = group.fields.filter((field) => (
-            field.presentation?.hidden !== true
-            && evaluatePluginUiPolicy(
-                { availability: field.availability },
-                { ...props.policyContext, data: values },
-            ).visible
-        ));
+    const accountContentProjection = React.useMemo<PluginSettingsAccountContentProjection>(() => ({
+        values: Object.fromEntries(ordinaryFields.map(field => [field.key, readScopedPluginSettingsDeclaredFieldValue({
+            values, field, serverIdentityId: props.perActiveServerIdentityId ?? null,
+        })])),
+        revision: scopedSettings.state.revision === null ? null : formatPluginSettingsAdministrationRevision(scopedSettings.state.revision),
+        ready: scopedSettings.state.ready,
+        loading: scopedSettings.state.loading,
+        writePending: scopedSettings.state.writePending,
+        error: scopedSettings.state.error !== null,
+    }), [ordinaryFields, values, props.perActiveServerIdentityId, scopedSettings.state.revision,
+        scopedSettings.state.ready, scopedSettings.state.loading, scopedSettings.state.writePending, scopedSettings.state.error]);
+    const asDisclosures = props.presentation?.kind === 'disclosures';
+    const orderedSections = React.useMemo(() => sortedGroups.flatMap((group) => {
         if (group.presentation.sections.length === 0) {
-            return [{ ...group, fields: visibleFields }];
+            return [{ ...group, fields: [...group.fields].sort(compareSettingsFields) }];
         }
-        const fieldById = new Map(visibleFields.map((field) => [field.key, field] as const));
+        const fieldById = new Map(group.fields.map((field) => [field.key, field] as const));
         return group.presentation.sections.map((section) => ({
             ...group,
             id: `${group.id}/${section.id}`,
@@ -1182,9 +1303,61 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
             fields: section.fields.flatMap((fieldId) => {
                 const field = fieldById.get(fieldId);
                 return field ? [field] : [];
-            }),
+            }).sort(compareSettingsFields),
         }));
-    }), [props.policyContext, sortedGroups, values]);
+    }), [sortedGroups]);
+    const { visibleGroups, policies, changedByGroup } = React.useMemo(() => {
+        const policies = new Map<PluginProjectionEditableSettingField, ReturnType<typeof evaluatePluginUiPolicy>>();
+        const changedByGroup = new Map<string, number>();
+        const context = { ...props.policyContext, data: values };
+        const visibleGroups = orderedSections.map((group) => {
+            const fields = group.fields.filter((field) => {
+                if (field.presentation?.hidden === true) return false;
+                let policy = policies.get(field);
+                if (!policy) {
+                    policy = evaluatePluginUiPolicy({ availability: field.availability }, context);
+                    policies.set(field, policy);
+                }
+                return policy.visible;
+            });
+            if (asDisclosures) {
+                changedByGroup.set(group.id, countChangedSettings(fields, values, props.perActiveServerIdentityId ?? null));
+            }
+            return { ...group, fields };
+        });
+        return { visibleGroups, policies, changedByGroup };
+    }, [asDisclosures, orderedSections, props.perActiveServerIdentityId, props.policyContext, values]);
+    const hasHydratedCurrentScope = scopedOperationsAvailable && props.target !== null && (
+        adapterFields.length === 0 || scopedSettings.state.ready
+    );
+    const unavailable = !props.target || (props.scope.kind === 'account' && !scopedOperationsAvailable);
+    const showsSectionStatus = !observeOnly && !hasAccountSavedSecretFields
+        && (unavailable || (!hasHydratedCurrentScope && (loading || loadError !== null)));
+    const publishSetupObservation = props.onSetupObservation;
+    React.useLayoutEffect(() => {
+        if (!publishSetupObservation) return;
+        const ready = scopedOperationsAvailable && props.target !== null && accountContentProjection.ready;
+        const candidates = ready ? visibleGroups : sortedGroups;
+        const ordinaryKeys = new Set(ordinaryFields.map(field => field.key));
+        const observations: PluginSettingSetupObservation[] = [];
+        for (const group of candidates) {
+            for (const field of group.fields) {
+                if (field.presentation?.hidden === true || !requiresPluginSettingSetup(field)) continue;
+                if (ordinaryKeys.has(field.key)) {
+                    const missing = isSameSettingValue(accountContentProjection.values[field.key], undefined);
+                    observations.push({ field, status: ready ? (missing ? 'missing' : 'configured') : 'unknown' });
+                } else if (isAccountSavedSecretField(field) || isDaemonCustodiedSecretField(field)) {
+                    // The editor can show a load status instead of mounting the secret's presence control.
+                    // Until ordinary values load, conditional visibility can be unsettled too.
+                    if (showsSectionStatus || (!ready && adapterFields.length > 0 && field.availability !== undefined)) {
+                        observations.push({ field, status: 'unknown' });
+                    }
+                }
+            }
+        }
+        if (observations.length > 0) return publishSetupObservation(observations);
+    }, [publishSetupObservation, scopedOperationsAvailable, props.target, accountContentProjection, adapterFields.length,
+        ordinaryFields, sortedGroups, visibleGroups, showsSectionStatus]);
     const commitOrdinaryField = React.useCallback((params: Readonly<{
         field: PluginProjectionEditableSettingField;
         model: ScopedPluginSettingsFieldModel;
@@ -1201,16 +1374,16 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
             ...(params.hasDraft ? { draft: params.draft } : {}),
             ...(isCurrent ? { isCurrent } : {}),
         }).then((result) => {
-            if (result?.status !== 'ready') return;
+            if (result?.status !== 'ready' && result?.status !== 'applied') return;
             emitPluginSettingChangedEvent({
                 pluginId: props.pluginId,
                 scope: props.scope.kind,
                 previousValue,
-                nextValue: readScopedPluginSettingsDeclaredFieldValue({
+                nextValue: result.status === 'ready' ? readScopedPluginSettingsDeclaredFieldValue({
                     values: result.snapshot.values,
                     field: params.field,
                     serverIdentityId: props.daemonServerIdentityId ?? null,
-                }),
+                }) : params.hasDraft ? params.draft : params.model.draft,
                 field: params.field,
             });
         });
@@ -1221,18 +1394,12 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         props.scope.kind,
         props.target,
     ]);
-    const hasHydratedCurrentScope = scopedOperationsAvailable && props.target !== null && (
-        adapterFields.length === 0 || scopedSettings.state.ready
-    );
 
     if (sortedGroups.length === 0) {
         return null;
     }
 
-    if (
-        (!props.target || (props.scope.kind === 'account' && !scopedOperationsAvailable))
-        && !hasAccountSavedSecretFields
-    ) {
+    if (showsSectionStatus && unavailable) {
         return (
             <ItemGroup title={t('settingsPlugins.genericSettingsTitle')}>
                 <Item
@@ -1246,7 +1413,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         );
     }
 
-    if (loading && !hasHydratedCurrentScope && !hasAccountSavedSecretFields) {
+    if (showsSectionStatus && loading) {
         return (
             <ItemGroup title={t('settingsPlugins.genericSettingsTitle')}>
                 <Item
@@ -1259,7 +1426,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         );
     }
 
-    if (loadError && !hasHydratedCurrentScope && !hasAccountSavedSecretFields) {
+    if (showsSectionStatus && loadError) {
         return (
             <ItemGroup title={t('settingsPlugins.genericSettingsTitle')}>
                 <Item
@@ -1279,7 +1446,6 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
     // simply has none on its page. A read failure still shows, with its Retry, in the first group.
     const groupsWithFields = visibleGroups.filter((group) => group.fields.length > 0);
     const shownGroups = groupsWithFields.length === 0 && loadError ? visibleGroups.slice(0, 1) : groupsWithFields;
-    const asDisclosures = props.presentation?.kind === 'disclosures';
     const disclosureTitle = props.presentation?.kind === 'disclosures' ? props.presentation.title : undefined;
     const loadErrorRow = (
         <Item
@@ -1293,7 +1459,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
         />
     );
     const sectionElements = shownGroups.map((group, groupIndex) => {
-                const fields = [...group.fields].sort(compareSettingsFields);
+                const fields = group.fields;
                 const groupOutcomeUnknown = fields.some(
                     (field) => fieldModelByKey.get(field.key)?.error === 'outcomeUnknown',
                 );
@@ -1310,8 +1476,8 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                     ? 'settingsPlugins.genericSettingsAccountFooter'
                     : 'settingsPlugins.genericSettingsFooter');
                 // An array, not a fragment: the section counts its rows for corners and dividers.
-                const rows = [
-                        groupIndex === 0 && loadError && !asDisclosures ? (
+                const renderRows = () => [
+                        !observeOnly && groupIndex === 0 && loadError && !asDisclosures ? (
                             <Item
                                 key="load-error"
                                 testID={`settings.plugins.detail.${props.pluginId}.settings.error`}
@@ -1324,10 +1490,9 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                             />
                         ) : null,
                         ...fields.map((field) => {
-                            const policy = evaluatePluginUiPolicy(
-                                { availability: field.availability },
-                                { ...props.policyContext, data: values },
-                            );
+                            if (observeOnly && (!requiresPluginSettingSetup(field)
+                                || (!isAccountSavedSecretField(field) && !isDaemonCustodiedSecretField(field)))) return null;
+                            const policy = policies.get(field)!;
                             const secretLifetimeIdentity = `${props.sourceLifetimeIdentity}:${scopedPluginSettingsFieldDeclarationIdentity(field)}`;
                             if (isAccountSavedSecretField(field)) {
                                 return (
@@ -1340,6 +1505,8 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                         accountLifetime={props.accountLifetime}
                                         enabled={policy.enabled}
                                         lifetimeIdentity={secretLifetimeIdentity}
+                                        onSetupObservation={props.onSetupObservation}
+                                        observeOnly={observeOnly}
                                     />
                                 );
                             }
@@ -1359,6 +1526,8 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                             accountLifetime={props.accountLifetime}
                                             isDaemonTargetCurrent={props.isDaemonTargetCurrent}
                                             lifetimeIdentity={secretLifetimeIdentity}
+                                            onSetupObservation={props.onSetupObservation}
+                                            observeOnly={observeOnly}
                                         />
                                     );
                                 }
@@ -1373,6 +1542,8 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                         enabled={policy.enabled && props.daemonOperationsAvailable}
                                         isDaemonTargetCurrent={props.isDaemonTargetCurrent}
                                         lifetimeIdentity={secretLifetimeIdentity}
+                                        onSetupObservation={props.onSetupObservation}
+                                        observeOnly={observeOnly}
                                     />
                                 );
                             }
@@ -1451,8 +1622,9 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                             );
                         }),
                 ];
+                if (observeOnly) return <React.Fragment key={group.id}>{renderRows()}</React.Fragment>;
                 if (asDisclosures) {
-                    const changed = countChangedSettings(fields, values);
+                    const changed = changedByGroup.get(group.id) ?? 0;
                     return (
                         <PluginSettingsSectionDisclosure
                             key={group.id}
@@ -1464,9 +1636,8 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                 : t('settingsPlugins.genericSettingsDefaults')}
                             forceExpanded={groupHasSaveError}
                             showDivider={groupIndex < shownGroups.length - 1}
-                        >
-                            {rows}
-                        </PluginSettingsSectionDisclosure>
+                            renderRows={renderRows}
+                        />
                     );
                 }
                 return (
@@ -1475,12 +1646,14 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                         title={group.title}
                         description={groupDescription ? `${groupDescription}\n${scopeDescription}` : scopeDescription}
                     >
-                        {rows}
+                        {renderRows()}
                     </ItemGroup>
                 );
             });
+    if (observeOnly) return <>{sectionElements}</>;
     return (
         <>
+            {props.scope.kind === 'account' ? props.renderAccountContent?.(accountContentProjection) : null}
             {asDisclosures && shownGroups.length > 0 ? (
                 <ItemGroup
                     title={disclosureTitle}

@@ -11,6 +11,10 @@ import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryptio
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { McpServerCatalogContentV1Schema, McpServerCatalogRowMutationV1Schema,
+    StoredMcpServerCatalogContentV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+
 const route = '/v1/account/entity-rows/mcp';
 const catalog = { t: 'plain' as const, v: { v: 1 as const, servers: [], bindings: [] } };
 
@@ -54,7 +58,7 @@ describe('MCP catalog Account row (SQLite)', () => {
             const headers = { 'x-test-user-id': account.id };
             const read = () => app.inject({ method: 'GET', url: route, headers });
             expect((await read()).json()).toEqual({ status: 'absent' });
-            const mutate = (payload: unknown) => app.inject({ method: 'POST', url: route, headers, payload });
+            const mutate = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: route, headers, payload });
             expect((await mutate({ expectedRevision: 'absent', sourceSettingsVersion: 2, content: catalog })).json())
                 .toEqual({ status: 'settings-conflict', revision: 3 });
             expect((await read()).json()).toEqual({ status: 'absent' });
@@ -69,6 +73,47 @@ describe('MCP catalog Account row (SQLite)', () => {
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion).toBe(3);
             expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
         });
+    });
+
+    it('admits an existing catalog update with one fence and one read of each row owner', async () => {
+        const { registerMcpServerCatalogRoutes } = await import('./registerMcpServerCatalogRoutes');
+        const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 3 } });
+        await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/mcp/v1/catalog', version: 4,
+            value: new TextEncoder().encode(JSON.stringify(catalog)) } });
+        const cost = { fences: 0, accountModeReads: 0, settingsBlobReads: 0, catalogReads: 0,
+            ingressParses: 0, repeatedMutationParses: 0, repeatedCandidateParses: 0, storedParses: 0 };
+
+        await withAuthenticatedTestApp(app => registerMcpServerCatalogRoutes(app as unknown as Fastify), async app => {
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (action === 'executeRaw' && JSON.stringify(args).includes('settingsVersion')) cost.fences++;
+                if (model === 'Account' && action === 'findUnique' && typeof args === 'object' && args !== null
+                    && 'select' in args && typeof args.select === 'object' && args.select !== null) {
+                    if ('encryptionMode' in args.select) cost.accountModeReads++;
+                    if ('settings' in args.select) cost.settingsBlobReads++;
+                }
+                if (model === 'UserKVStore' && (action === 'findUnique' || action === 'findMany')) cost.catalogReads++;
+            } });
+            const ingress = vi.spyOn(McpServerCatalogRowMutationV1Schema, 'safeParse');
+            const mutation = vi.spyOn(McpServerCatalogRowMutationV1Schema, 'parse');
+            const candidate = vi.spyOn(McpServerCatalogContentV1Schema, 'safeParse');
+            const stored = vi.spyOn(StoredMcpServerCatalogContentV1Schema, 'safeParse');
+            try {
+                const response = await app.inject({ method: 'POST', url: route, headers: { 'x-test-user-id': account.id },
+                    payload: { expectedRevision: 4, content: catalog } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ status: 'updated', revision: 5 });
+                cost.ingressParses = ingress.mock.calls.length;
+                cost.repeatedMutationParses = mutation.mock.calls.length;
+                cost.repeatedCandidateParses = candidate.mock.calls.length;
+                cost.storedParses = stored.mock.calls.length;
+            } finally {
+                stop();
+                for (const spy of [ingress, mutation, candidate, stored]) spy.mockRestore();
+            }
+        });
+
+        expect(cost).toEqual({ fences: 1, accountModeReads: 1, settingsBlobReads: 0, catalogReads: 1,
+            ingressParses: 1, repeatedMutationParses: 0, repeatedCandidateParses: 0, storedParses: 1 });
     });
 
     it('refuses an encrypted envelope in Plain mode before mutation or disclosure', async () => {
@@ -107,12 +152,12 @@ describe('MCP catalog Account row (SQLite)', () => {
         const write = (expectedVersion: number, settings: Record<string, unknown>) => inTx(tx => writeAccountSettingsInTx({
             tx, accountId: account.id, expectedVersion, next: { kind: 'v2', content: { t: 'plain', v: settings } },
         }));
-        expect(await write(0, { mcpServersSettingsV1: source })).toEqual({ status: 'success', version: 1 });
+        expect(await write(0, { mcpServersSettingsV1: source })).toMatchObject({ status: 'success', version: 1 });
         await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/mcp/v1/catalog',
             version: 1, value: null } });
         expect(await write(1, { mcpServersSettingsV1: source, unrelatedPreference: true }))
-            .toEqual({ status: 'success', version: 2 });
-        expect(await write(2, { unrelatedPreference: false })).toEqual({ status: 'success', version: 3 });
+            .toMatchObject({ status: 'success', version: 2 });
+        expect(await write(2, { unrelatedPreference: false })).toMatchObject({ status: 'success', version: 3 });
         expect(await write(3, { mcpServersSettingsV1: source })).toEqual({ status: 'invalid_content' });
     });
 
@@ -127,7 +172,7 @@ describe('MCP catalog Account row (SQLite)', () => {
             env: { PUBLIC_CONFIG: { t: 'literal', v: 'retained', literalMetadata: { note: 'Retained' } } },
         }], bindings: [] };
         const envelopeMetadata = { note: 'Retained envelope', flags: [true, false] };
-        const source = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_mcp_catalog',
+        const source = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_mcp_catalog',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(43) }, payload: rawCatalog,
             randomBytes: tweetnacl.randomBytes }), envelopeMetadata };
         const content = { t: 'plain', v: rawCatalog, envelopeMetadata };
@@ -166,7 +211,7 @@ describe('MCP catalog Account row (SQLite)', () => {
         const account = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const content = mode === 'plain' ? catalog : { t: 'encrypted' as const,
-            c: sealAccountScopedBlobCiphertext({ kind: 'account_mcp_catalog',
+            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_mcp_catalog',
                 material: { type: 'legacy', secret: new Uint8Array(32).fill(43) }, payload: catalog.v, randomBytes: tweetnacl.randomBytes }) };
         const retained = { ...content,
             futureEnvelopeCredential: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:future' } };
@@ -187,5 +232,39 @@ describe('MCP catalog Account row (SQLite)', () => {
         expect(await db.userKVStore.findUniqueOrThrow({ where: { id: row.id } })).toEqual(row);
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(accountBefore);
         expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it('serves GET /v1/account/entity-rows/mcp in one LEFT JOIN statement with no transaction frame (CM2-S2)', async () => {
+        const { registerMcpServerCatalogRoutes } = await import('./registerMcpServerCatalogRoutes');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/mcp/v1/catalog', version: 2,
+            value: new TextEncoder().encode(JSON.stringify(catalog)) } });
+
+        const operations: string[] = [];
+        const instrumented = globalThis as { PRISMA_INSTRUMENTATION?: unknown };
+        const previous = instrumented.PRISMA_INSTRUMENTATION;
+        await withAuthenticatedTestApp(app => registerMcpServerCatalogRoutes(app as unknown as Fastify), async app => {
+            // Warm up SQLite's read-only connection (PRAGMA query_only) before counting per-request statements.
+            await app.inject({ method: 'GET', url: route, headers: { 'x-test-user-id': account.id } });
+            instrumented.PRISMA_INSTRUMENTATION = { helper: {
+                isEnabled: () => false,
+                getTraceParent: () => '00-10-10-00',
+                dispatchEngineSpans: () => undefined,
+                getActiveContext: () => undefined,
+                runInChildSpan: (options: { name?: string; attributes?: { name?: string } } | string, callback: () => unknown) => {
+                    if (typeof options === 'object' && options.name === 'operation') operations.push(options.attributes?.name ?? '?');
+                    return callback();
+                },
+            } };
+            try {
+                const response = await app.inject({ method: 'GET', url: route, headers: { 'x-test-user-id': account.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ status: 'present', revision: 2, content: catalog });
+            } finally {
+                instrumented.PRISMA_INSTRUMENTATION = previous;
+            }
+        });
+        // Single LEFT JOIN SELECT (queryRaw) and 0 BEGIN/ROLLBACK transaction frame statements (was 2 SELECTs + tx frame).
+        expect(operations).toEqual(['queryRaw']);
     });
 });

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -308,6 +310,31 @@ describe('resolveActivitySurfaceDeliveryAdmission', () => {
         expect(admission.privacyModeFor(homeACandidate!)).toBeNull();
     });
 
+    it('binds explicit opens to the exact Account, desktop channel and privacy even without mute facts', () => {
+        const scope = AUDIENCE_SCOPES.get(HOME_B)!;
+        const admit = (accountId: string, enabled: boolean) => resolveActivitySurfaceDeliveryAdmission({
+            candidates: overview.candidates.filter(candidate => candidate.sessionId === SHARED_SESSION_ID),
+            surface: 'desktop_overlay',
+            intent: { kind: 'explicit_open', scope: { serverId: HOME_B, accountId } },
+            accountDeliveryMutesByServerId: {},
+            resolveAccountSettings: createResolver({
+                [HOME_A]: {},
+                [HOME_B]: { attentionDeliveryPolicyV1: {
+                    v: 1, channels: { desktop_overlay: { enabled } },
+                    privacy: { surfaces: { desktop_overlay: 'status_only' } },
+                } },
+            }),
+            localSettings: LOCAL_SETTINGS,
+            now: NOW,
+        });
+
+        const allowed = admit(scope.accountId, true);
+        expect(candidateAddresses(allowed.candidates)).toEqual([`${HOME_B}/${SHARED_SESSION_ID}`]);
+        expect(allowed.privacyModeFor(allowed.candidates[0]!)).toBe('status_only');
+        expect(admit(AUDIENCE_SCOPES.get(HOME_A)!.accountId, true).candidates).toEqual([]);
+        expect(admit(scope.accountId, false).candidates).toEqual([]);
+    });
+
     it('suppresses a Home whose Account quiet hours suppress the surface', () => {
         const quietHours = {
             attentionDeliveryPolicyV1: {
@@ -348,6 +375,38 @@ describe('resolveActivitySurfaceDeliveryAdmission', () => {
         expect(admission.candidates.length).toBe(3);
         for (const candidate of admission.candidates) {
             expect(admission.privacyModeFor(candidate)).toBe('status_only');
+        }
+    });
+});
+
+describe('Activity surface kind visibility', () => {
+    const overview = buildActivityOverviewFromSource({ source: createTwoHomeSource(), nowMs: +NOW });
+    it('admits all kinds by default and suppresses a kind on its configured surface and Home only', () => {
+        const items = [HOME_A, HOME_B].flatMap(serverId => {
+            const summary = createWorkflowRunSummaryFixture({ id: 'run' });
+            const workflow = buildWorkflowActivityItem({ id: summary.id, updatedAt: +NOW, summary, metadata: null },
+                AUDIENCE_SCOPES.get(serverId)!)!;
+            return [workflow, ...(['review', 'triage'] as const).map(glyph => ({
+                ...workflow, glyph, activityInstanceKey: `${workflow.activityInstanceKey}/${glyph}`,
+            }))];
+        });
+        const admit = (surface: Parameters<typeof admitActivitySurface>[0]['surface'], settings: Record<string, unknown>) =>
+            resolveActivitySurfaceDeliveryAdmission({
+                candidates: overview.candidates, items, surface, localSettings: LOCAL_SETTINGS, now: NOW,
+                resolveAccountSettings: createResolver({ [HOME_A]: settings, [HOME_B]: {} }),
+            });
+        const settings = { activityLiveActivityHiddenKinds: ['session', 'workflow'],
+            activityHomeWidgetHiddenKinds: ['review'], activityDesktopNotchHiddenKinds: ['triage'] };
+        for (const [surface, hidden] of [
+            ['live_activity', 'workflow'], ['home_widget', 'review'], ['desktop_overlay', 'triage'],
+        ] as const) {
+            const baseline = admit(surface, {});
+            expect(baseline.items).toEqual(items);
+            expect(baseline.candidates).toEqual(overview.candidates);
+            const filtered = admit(surface, settings);
+            expect(filtered.items).toEqual(items.filter(item => item.scope.serverId !== HOME_A || item.glyph !== hidden));
+            expect(filtered.candidates).toEqual(overview.candidates.filter(candidate =>
+                surface !== 'live_activity' || candidate.serverId !== HOME_A));
         }
     });
 });

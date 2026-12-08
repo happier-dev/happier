@@ -1,10 +1,18 @@
 import * as React from 'react';
+import { ConnectedServiceBindingSelectionV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
+import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { resolveAgentRoutingId } from '@happier-dev/agents';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { buildAcpConfigOptionOverridesV1FromConfigOptions } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
-import { isNativeAutomaticModelSelectionInputV1, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema, isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
+import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
 import {
     projectAgentConnectedAccountPurposeDefaultsToSessionBindings,
@@ -35,9 +43,13 @@ import {
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
-import { useSettings } from '@/sync/store/hooks';
+import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
+import { useProviderDefaultModelSelections } from '@/providers/hooks/useProviderSettings';
+import { readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
+import { useSessionDraftActions } from '@/components/sessions/composer/useSessionDraftActions';
 
 import {
     buildSessionAgentPickerDetailContent,
@@ -52,6 +64,7 @@ import {
     type SessionAgentContinuationEligibility,
     type SessionAgentContinuationMachineTarget,
     type SessionAgentContinuationSourceState,
+    type SessionAgentContinuationInspectionState,
 } from './resolveSessionAgentContinuationEligibility';
 
 /**
@@ -63,6 +76,8 @@ import {
  */
 type ArmedAgentContinuation = SessionArmedAgentContinuation;
 
+const STORED_ARMED_AGENT_CONTINUATION_SCHEMA = createStoredReadSchema(SessionArmedAgentContinuationSchema);
+
 function readPersistedArmedContinuation(
     scope: ServerAccountScope | null,
     sessionId: string,
@@ -70,9 +85,9 @@ function readPersistedArmedContinuation(
     if (!scope) return undefined;
     const snapshot = getSessionDraftSnapshot(scope, { kind: 'session', sessionId });
     if (!snapshot || snapshot.document.target.kind !== 'session') return undefined;
-    const parsed = createStoredReadSchema(SessionArmedAgentContinuationSchema).safeParse(
-        snapshot.document.target.routing.agentContinuation.value,
-    );
+    const raw = snapshot.document.target.routing.agentContinuation.value;
+    if (raw === null || raw === undefined) return undefined;
+    const parsed = STORED_ARMED_AGENT_CONTINUATION_SCHEMA.safeParse(raw);
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -179,27 +194,30 @@ export type SessionAgentPickerTargetDetailContext = Readonly<{
 
 function InSessionAgentPickerDetailContent(props: Omit<
     Parameters<typeof buildSessionAgentPickerDetailContent>[0],
-    'settings' | 'connectedServices'
+    'settings'
 > & Readonly<{ accountScope: ServerAccountScope | null }>) {
-    const settings = useSettings();
-    const { accountScope, ...detail } = props;
+    const settings = useAgentUiSettings({ agentIds: [props.runtimeCarrierAgentId ?? props.agentCatalogEntry.agentId],
+        machineId: props.selectedMachineId, accountScope: props.accountScope, domain: 'runtime' });
+    const { accountScope, connectedServices: explicitBindings, ...detail } = props;
     const current = getConnectedAccountCatalogValue(accountScope, 'purposes');
     const identity = detail.agentCatalogEntry.identity;
-    const connectedServices = identity && current.value
+    const defaults = identity && current.value
         ? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(
             resolveAgentConnectedAccountPurposeDefaults({
-                settings,
                 purposeBindings: current.value,
-                agentId: detail.runtimeCarrierAgentId ?? detail.agentCatalogEntry.agentId,
                 consumer: identity,
                 declarations: detail.agentCatalogEntry.connectedAccounts,
             }),
         )
         : null;
-    return buildSessionAgentPickerDetailContent({ ...detail, settings, connectedServices });
+    const connectedServices = explicitBindings ? {
+        v: 2 as const,
+        bindingsByServiceId: { ...defaults?.bindingsByServiceId, ...explicitBindings.bindingsByServiceId },
+    } : defaults;
+    return buildSessionAgentPickerDetailContent({ ...detail, accountScope, settings, connectedServices });
 }
 
-/** A target Agent starts at its own defaults, exactly as New Session starts it. */
+/** A target Agent with no Account default model starts at its own defaults. */
 const DEFAULT_TARGET_SELECTION: SessionAgentPickerSelection = {
     modelId: 'default',
     modelSelection: null,
@@ -209,22 +227,39 @@ const DEFAULT_TARGET_SELECTION: SessionAgentPickerSelection = {
 };
 
 /**
+ * A target Agent starts on the Account's default model for that Agent (Settings
+ * › Agents), the same choice a child run takes when it names no model; with
+ * none set, the Agent's own default.
+ */
+function resolveDefaultTargetSelection(
+    entry: ResolvedBackendCatalogEntry,
+    defaultsByAgentTargetKey: unknown,
+): SessionAgentPickerSelection {
+    const selection = readAgentDefaultModelSelectionV1(defaultsByAgentTargetKey, entry.backendTarget);
+    return selection ? { ...DEFAULT_TARGET_SELECTION, modelId: selection.ref.modelId, modelSelection: selection } : DEFAULT_TARGET_SELECTION;
+}
+
+/**
  * `default` is the native Agent's "no model choice" sentinel, so it can only
- * mean Automatic when no Provider connection is bound. A Provider is allowed to
+ * mean Automatic when no model source is bound. A Provider is allowed to
  * serve a model literally named `default`, and the strict transition schema
  * requires a `modelId` whenever a connection is set.
  */
 function isNativeAutomaticSelection(selection: SessionAgentPickerSelection): boolean {
+    if (selection.modelSelection && isSessionModelRefSourceBound(selection.modelSelection.ref)) return false;
     return isNativeAutomaticModelSelectionInputV1({
-        providerConnectionId: selection.modelSelection?.ref.providerConnectionId ?? null,
+        providerConnectionId: null,
         modelId: selection.modelId,
     });
 }
 
 function resolveContinuationAgentId(entry: ResolvedBackendCatalogEntry): string {
     return entry.backendTarget.kind === 'agent' && entry.backendTarget.definitionId
-        ? `acp:${entry.backendTarget.definitionId}`
-        : entry.agentId;
+        ? formatLegacyConfiguredAcpAgentId(entry.backendTarget.definitionId)
+        : resolveAgentRoutingId(entry.agentCatalogEntry.qualifiedId, [{
+            id: entry.agentId,
+            identity: entry.agentCatalogEntry.identity,
+        }]) ?? entry.agentId;
 }
 
 function buildTargetSelection(
@@ -239,19 +274,21 @@ function buildTargetSelection(
     return {
         v: 1,
         agentId: resolveContinuationAgentId(entry),
-        ...(isNativeAutomaticSelection(selection) ? {} : { modelId: selection.modelId }),
-        ...(selection.modelSelection?.ref.providerConnectionId
-            ? { providerConnectionId: selection.modelSelection.ref.providerConnectionId }
-            : {}),
-        ...(selection.sessionModeId !== null ? { acpSessionModeId: selection.sessionModeId } : {}),
+        ...(isNativeAutomaticSelection(selection) ? {} : selection.modelSelection
+            ? { modelSelection: selection.modelSelection.ref }
+            : { modelId: selection.modelId }),
+        ...(selection.sessionModeId ? { acpSessionModeId: selection.sessionModeId } : {}),
         ...(overrides ? { sessionConfigOptionOverrides: overrides } : {}),
     };
 }
 
 function projectPersistedArmSelection(arm: ArmedAgentContinuation): SessionAgentPickerSelection {
     const selection = arm.intent.selection;
-    const modelId = selection.modelId ?? 'default';
-    const modelSelection: SessionModelSelectionV1 | null = selection.modelId
+    const modelId = selection.modelSelection?.modelId ?? selection.modelId ?? 'default';
+    const modelSelection: SessionModelSelection | null = selection.modelSelection
+        ? SessionModelSelectionSchema.parse({ v: 'source' in selection.modelSelection ? 2 : 1,
+            updatedAt: 0, ref: selection.modelSelection })
+        : selection.modelId
         ? selection.providerConnectionId == null
             ? {
                 v: 1,
@@ -298,6 +335,7 @@ function buildArmedContinuation(
     entry: ResolvedBackendCatalogEntry,
     sourceAgentId: string,
     selection: SessionAgentPickerSelection,
+    connectedServices?: ConnectedServiceBindingsV2,
 ): ArmedAgentContinuation {
     return {
         backendTargetKey: entry.backendTargetKey,
@@ -314,7 +352,10 @@ function buildArmedContinuation(
             // Inspection uses a stable timestamp-free projection. The persisted
             // selection is a real new choice, so its existing canonical builder
             // owns the timestamp on the wire envelope.
-            selection: buildTargetSelection(entry, selection, Date.now()),
+            selection: {
+                ...buildTargetSelection(entry, selection, Date.now()),
+                ...(connectedServices ? { connectedServices } : {}),
+            },
         },
     };
 }
@@ -347,6 +388,7 @@ export type InSessionAgentPickerControls = Readonly<{
     /** The armed target, or null so the composer keeps selecting the current Agent. */
     agentPickerSelectedOptionId: string | null;
     armedContinuation: ArmedAgentContinuation['intent'] | null;
+    setArmedBinding: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
     /**
      * The stable localId the submit path must carry for {@link armedContinuation}.
      * Non-null exactly when `armedContinuation` is.
@@ -366,12 +408,17 @@ export type InSessionAgentPickerControls = Readonly<{
     armedContinuationSubmissionIntent: ArmedAgentContinuation['intent'] | null;
     clearArmedContinuation: () => void;
     /** Spends the matching live and persisted submission once canonical custody consumes it. */
-    clearArmedContinuationSubmissionIfCurrent: (submission: SessionArmedAgentContinuationSubmission) => boolean;
+    clearArmedContinuationSubmissionIfCurrent: (
+        submission: SessionArmedAgentContinuationSubmission,
+        armDisposition?: 'clear' | 'keep',
+    ) => boolean;
     /**
      * Captures the exact canonical user-message request before the transition
      * RPC leaves this process. The existing arm remains the one persisted owner.
      */
     recordArmedContinuationSubmission: (submission: SessionArmedAgentContinuationSubmission) => boolean;
+    applyDraftAgentIntent: (intent: NewSessionDraftAgentIntent) => Promise<boolean>;
+    applyDraftModelIntent: (intent: NewSessionDraftModelIntent) => Promise<boolean>;
     /**
      * The composer's Agent picker became visible or hidden. It scopes the rail
      * decision: one open popover keeps the one shape it opened with.
@@ -379,7 +426,7 @@ export type InSessionAgentPickerControls = Readonly<{
     onAgentPickerVisibilityChange: (visible: boolean) => void;
 }>;
 
-type UnavailableEligibility = Extract<SessionAgentContinuationEligibility, { status: 'unavailable' }>;
+type UnavailableEligibility = Extract<SessionAgentContinuationEligibility, { status: 'unavailable' | 'indeterminate' }>;
 
 type SessionAgentPickerTargetRow = Readonly<{
     entry: ResolvedBackendCatalogEntry;
@@ -390,10 +437,10 @@ type SessionAgentPickerTargetRow = Readonly<{
  * Why this one Agent is blocked, or null when the reason is a fact about the whole
  * Session rather than about this Agent.
  *
- * A Session-scoped reason is never rendered. When one applies it applies to every
- * target at once, and the picker then drops the Agent rail entirely rather than
- * repeating one fact down a list of choices that cannot be taken. Only a reason
- * that can single out one Agent inside an otherwise live rail has copy.
+ * A Session-scoped reason applies to every target at once. Read-only and external
+ * Sessions drop the Agent rail entirely. A Session that names no Machine keeps its
+ * other Agents listed and says why once, as their shared group heading, the way an
+ * offline machine does, so the picker never reads as a hole (REREVIEW-C-1207 #5).
  */
 function resolveTargetRowUnavailableText(
     eligibility: UnavailableEligibility,
@@ -409,15 +456,15 @@ function resolveTargetRowUnavailableText(
                 return t('session.agentContinuation.unavailable.unsupportedSession', { agent: agentLabel });
             case 'target_unavailable':
                 return t('session.agentContinuation.unavailable.targetUnavailable', { agent: agentLabel });
-            // Presence is one fact held for the Session, so an offline machine
-            // blocks every row and the rail is gone before this could be read.
             case 'machine_offline':
-                return null;
+                return t('session.machineOfflineNoticeTitle');
         }
     }
     switch (eligibility.reason) {
         case 'target_no_sessions':
             return t('session.agentContinuation.unavailable.targetNoSessions', { agent: agentLabel });
+        case 'no_machine':
+            return t('session.agentContinuation.unavailable.noMachine');
         // Facts about this Session, decided before any target is considered.
         case 'read_only':
         case 'external_session':
@@ -432,8 +479,8 @@ function resolveTargetRowUnavailableText(
  * Choosing an Agent, or one of its models, *is* the choice — the same commit-on-select
  * contract every other model picker in the product follows. There is no confirm step.
  *
- * What that choice does is arm the next message, and nothing else: no request, no
- * stop, no start, no write happens until the reader actually sends. Hovering or
+ * What that choice does is inspect and persist the next-message intent; the
+ * running Agent stops or starts only when the reader actually sends. Hovering or
  * travelling over a row does nothing at all; only deliberate activation — tap, click,
  * Enter or Space — selects.
  */
@@ -441,6 +488,7 @@ export function useInSessionAgentPickerControls(
     params: UseInSessionAgentPickerControlsParams,
 ): InSessionAgentPickerControls {
     const { accountScope, currentAgentId, currentAgentLabel, entries, sessionId, source } = params;
+    const sourceMachineId = params.detail.machineId;
     const accountScopeIsCurrent = params.accountScopeIsCurrent ?? ACCOUNT_SCOPE_ALWAYS_CURRENT;
     const featureEnabled = params.featureDecision?.state === 'enabled';
     const featureDefinitelyDisabled = params.featureDecision?.state === 'disabled';
@@ -448,6 +496,13 @@ export function useInSessionAgentPickerControls(
 
     const currentAgentReportedStatus = resolveReportedModelStatus(params.currentAgentSessionActive);
     const [armed, setArmed] = React.useState<ArmedAgentContinuation | null>(null);
+    // The existing latest pending choice owns completion when exact inspections
+    // answer out of order, including a later choice of the running Agent.
+    const pendingArmRef = React.useRef<Readonly<{
+        backendTargetKey: string;
+        sourceAgentId: string;
+        selection: SessionAgentPickerSelection;
+    }> | null>(null);
     const draftSessionId = sessionId.trim().length > 0 ? sessionId.trim() : null;
     const persistedArmedContinuation = draftSessionId === null || !accountScopeIsCurrent()
         ? undefined
@@ -485,15 +540,17 @@ export function useInSessionAgentPickerControls(
             writePersistedArmedContinuation(accountScope, draftSessionId, next);
         }
     }, [accountScope, accountScopeIsCurrent, draftSessionId]);
-    // Whether the composer's Agent picker is on screen. Its only job is to scope
-    // the rail decision below to one open popover.
+    // Whether the composer's Agent picker is on screen: the inspection demand
+    // boundary and the scope of one popover's geometry.
     const [pickerVisible, setPickerVisible] = React.useState(false);
+    const draftRef = React.useMemo(() => ({ kind: 'session' as const, sessionId }), [sessionId]);
+    const draftActions = useSessionDraftActions(draftRef, accountScope);
 
     const targetEntries = React.useMemo(() => entries.filter((entry) => (
         entry.backendTargetKey !== source.currentBackendTargetKey
     )), [entries, source.currentBackendTargetKey]);
     const purposeCatalog = useConnectedAccountCatalog('purposes', pickerVisible
-        && targetEntries.some(entry => entry.agentCatalogEntry.connectedAccounts.length > 0) ? accountScope : null);
+        && targetEntries.some(entry => entry.agentCatalogEntry.connectedAccounts.length > 0) ? accountScope : null, { sourceMachineId });
     const purposeDefaultsReady = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
         if (entry.agentCatalogEntry.connectedAccounts.length === 0) return true;
         const current = getConnectedAccountCatalogValue(accountScope, 'purposes');
@@ -507,11 +564,15 @@ export function useInSessionAgentPickerControls(
     const [selectionByTargetKey, setSelectionByTargetKey] = React.useState<
         ReadonlyMap<string, SessionAgentPickerSelection>
     >(() => new Map());
+    const defaultModelsByAgentTargetKey = useProviderDefaultModelSelections(accountScope);
     const readTargetSelection = React.useCallback(
-        (backendTargetKey: string): SessionAgentPickerSelection => (
-            selectionByTargetKey.get(backendTargetKey) ?? DEFAULT_TARGET_SELECTION
-        ),
-        [selectionByTargetKey],
+        (backendTargetKey: string): SessionAgentPickerSelection => {
+            const authored = selectionByTargetKey.get(backendTargetKey);
+            if (authored) return authored;
+            const entry = entries.find(candidate => candidate.backendTargetKey === backendTargetKey);
+            return entry ? resolveDefaultTargetSelection(entry, defaultModelsByAgentTargetKey) : DEFAULT_TARGET_SELECTION;
+        },
+        [defaultModelsByAgentTargetKey, entries, selectionByTargetKey],
     );
     const targetSelectionByTargetKey = React.useMemo(() => new Map(
         targetEntries.map((entry) => [
@@ -533,22 +594,14 @@ export function useInSessionAgentPickerControls(
             : []
     ), [featureEnabled, sessionReason, targetEntries, targetSelectionByTargetKey]);
 
-    // The rail decision has to be settled BEFORE the click that opens the popover.
-    // That click also chooses between the shared Agent picker and the running
-    // Agent's model-only picker. Starting this request from hover, focus or
-    // press-in is therefore racy: the click can observe the old empty option list
-    // and open the model-only surface even though switching is supported.
-    //
-    // Preflight the exact eligible targets when this Session view is ready. This
-    // remains bounded: a closed gate, read-only or external Session, offline
-    // machine, or Session with no other Agent supplies no request, and one batched
-    // answer serves the mounted view for the current runtime pair.
+    // Opening demands the offered rows; an explicit draft Action requests only
+    // its exact selection through the same inspection owner below.
     const inspections = useSessionContinuationInspections({
         sessionId,
         machine: params.machine,
         machinePresence: source.machinePresence,
         targetSelections: inspectableTargetSelections,
-        demanded: inspectableTargetSelections.length > 0,
+        demanded: pickerVisible && inspectableTargetSelections.length > 0,
     });
     const readInspection = inspections.read;
 
@@ -559,54 +612,46 @@ export function useInSessionAgentPickerControls(
                 entry,
                 source,
                 inspection: readInspection(targetSelectionByTargetKey.get(entry.backendTargetKey)
-                    ?? buildTargetSelection(entry, DEFAULT_TARGET_SELECTION)),
+                    ?? buildTargetSelection(entry, readTargetSelection(entry.backendTargetKey))),
             }),
         }))
-    ), [readInspection, source, targetEntries, targetSelectionByTargetKey]);
+    ), [readInspection, readTargetSelection, source, targetEntries, targetSelectionByTargetKey]);
 
-    // The rail exists to offer a choice, and a question still in flight is not a
-    // choice. Only a target the machine has actually cleared sustains the rail:
-    // counting an unanswered one is what let the rail appear on the strength of
-    // questions the machine then refused, and take itself away half a second
-    // later with the reader already looking at it.
+    // Pending targets keep the shared picker reachable before its first open;
+    // only answered eligible targets can be armed.
     const hasSwitchableTarget = targetRows.some((row) => row.eligibility.status === 'eligible');
-    // Every target has been decided — answered by the machine, or refused by the
-    // local rules before the machine was ever asked.
-    const railDecisionSettled = targetRows.every((row) => row.eligibility.status !== 'checking');
+    // Only an eligibility verdict settles the question; a failed read does not.
+    const railDecisionSettled = targetRows.every((row) => (
+        row.eligibility.status !== 'checking' && row.eligibility.status !== 'indeterminate'
+    ));
 
     // What the rail decision would be from everything known right now; the latch
-    // below turns it into the one value this popover keeps.
+    // below keeps offered rows reachable throughout this popover.
     //
     // A closed gate produces no rail — not a rail of rows stuck on "checking"
     // because nothing was ever asked, and not a rail of disabled rows repeating
     // one fact about the deployment down a list of Agents. Nor does a Session
     // with no other Agent, or one whose every target has been refused.
     //
-    // It stays one value, because two things depend on it and they must not
+    // Both consumers share one value, because they must not
     // disagree: the rows the composer is given, and whether an armed choice is
     // still cancellable.
     const railOffersRowsNow = featureEnabled
         && currentAgentId !== null
         && targetRows.length > 0
-        && hasSwitchableTarget;
+        && (hasSwitchableTarget || (!railDecisionSettled && inspectableTargetSelections.length > 0));
 
-    // One open popover keeps one shape.
-    //
-    // Inspection is answered over the network while the popover is opening, so
-    // the honest value of the line above changes mid-open. Rendering that change
-    // is the defect: a rail that appears and then vanishes is worse than either
-    // steady answer, and a rail frozen on the optimistic pending value would be a
-    // list of dead rows, which is worse still.
-    //
-    // The first visible render decides the whole open. A cached positive answer
-    // therefore opens with the rail, while an unresolved answer opens without it
-    // and cannot inject a new column after the reader has started navigating.
-    //
-    // While the picker is closed the live value is used directly: nothing is on
-    // screen to disturb, and the next open must start from the truth.
+    // Once offered, keep rows throughout an open popover. Pending rows may
+    // settle disabled, but do not remove a column under the reader. Closing
+    // uses the settled answer for the next open.
     const railLatchRef = React.useRef<Readonly<{ open: boolean; decided: boolean | null }>>(
         { open: false, decided: null },
     );
+    // Feature/catalog readiness can arrive after opening. Reveal those targets
+    // without requiring a close/reopen, while retaining any already offered rows.
+    if (pickerVisible && railOffersRowsNow && railLatchRef.current.decided !== true) {
+        railLatchRef.current = { open: true, decided: true };
+    }
     const railOffersRows = pickerVisible
         ? railLatchRef.current.decided === true
         : railOffersRowsNow;
@@ -673,26 +718,34 @@ export function useInSessionAgentPickerControls(
     }
 
     const clearArmedContinuation = React.useCallback(() => {
+        pendingArmRef.current = null;
         persistArmedContinuation(null);
     }, [persistArmedContinuation]);
 
     const clearArmedContinuationSubmissionIfCurrent = React.useCallback((
         expected: SessionArmedAgentContinuationSubmission,
+        armDisposition: 'clear' | 'keep' = 'clear',
     ): boolean => {
         if (!accountScopeIsCurrent()) return false;
-        // Custody spends both projections, even before target metadata arrives.
-        // Ordinary disarming retains submitted custody; this owner consumes only
-        // the exact snapshot and preserves any newer choice.
+        // Settle the exact issued submission in both projections. A definitive
+        // refusal releases the input snapshot so the choice can still be edited.
         const persisted = draftSessionId === null
             ? undefined
             : readPersistedArmedContinuation(accountScope, draftSessionId);
         const persistedMatches = isSameArmedContinuationSubmission(persisted?.submission, expected);
         const liveMatches = isSameArmedContinuationSubmission(armed?.submission, expected);
         if (!persistedMatches && !liveMatches) return false;
-        if (persistedMatches && draftSessionId !== null) {
-            writePersistedArmedContinuation(accountScope, draftSessionId, null);
+        const settle = (current: ArmedAgentContinuation): ArmedAgentContinuation | null => {
+            if (armDisposition === 'clear') return null;
+            const { submission: _submission, ...choice } = current;
+            return choice;
+        };
+        if (persistedMatches && persisted && draftSessionId !== null) {
+            writePersistedArmedContinuation(accountScope, draftSessionId, settle(persisted));
         }
-        setArmed((current) => isSameArmedContinuationSubmission(current?.submission, expected) ? null : current);
+        setArmed((current) => current && isSameArmedContinuationSubmission(current.submission, expected)
+            ? settle(current)
+            : current);
         return true;
     }, [accountScope, accountScopeIsCurrent, armed?.submission, draftSessionId]);
 
@@ -737,14 +790,9 @@ export function useInSessionAgentPickerControls(
     // in the context it was made in, and persistence must not defeat the scope
     // that protects it: the gate has to still be open, the Session has to still
     // run the Agent the arm was formed against, and the exact row it was chosen
-    // from has to still be offered and still be eligible. An arm restored onto an
-    // Agent that can no longer be switched to is strictly worse than no arm — the
-    // send control would promise a continuation the machine has already refused.
-    //
-    // The decision therefore waits for the rail to settle. Before every target has
-    // answered, "not eligible" only means "not answered yet", and clearing on that
-    // would throw away a good arm every time the reader returns to the Session.
-    //
+    // from must not have been refused. A closed picker restores the choice
+    // without refreshing its label: opening owns inspection, and Send owns
+    // admission. An unanswered target is not evidence the saved choice is stale.
     const reconciledArmScopeKeyRef = React.useRef<string | null>(null);
     React.useEffect(() => {
         if (draftSessionId === null) return;
@@ -772,7 +820,7 @@ export function useInSessionAgentPickerControls(
         }
 
         if (reconciledArmScopeKeyRef.current === armScopeKey) return;
-        if (!accountScopeIsCurrent() || !featureEnabled || !railDecisionSettled || currentAgentId === null) return;
+        if (!accountScopeIsCurrent() || !featureEnabled || currentAgentId === null) return;
         if (armed !== null) return;
 
         const persisted = readPersistedArmedContinuation(accountScope, draftSessionId);
@@ -795,7 +843,9 @@ export function useInSessionAgentPickerControls(
 
         const row = targetRows.find(({ entry }) => entry.backendTargetKey === persisted.backendTargetKey);
         const stillHonourable = row !== undefined
-            && row.eligibility.status === 'eligible'
+            && (row.eligibility.status === 'eligible'
+                || row.eligibility.status === 'checking'
+                || row.eligibility.status === 'indeterminate')
             && resolveContinuationAgentId(row.entry) === persisted.intent.selection.agentId
             && persisted.intent.sourceAgentId === currentAgentId;
         if (stillHonourable) {
@@ -829,75 +879,123 @@ export function useInSessionAgentPickerControls(
     ]);
 
     const armedTargetKey = featureEnabled ? armed?.backendTargetKey ?? null : null;
+    const armedBindings = armed?.intent.selection.connectedServices;
 
-    // A target detail choice may change model, provider connection, mode or
-    // configuration. It is not armable until the inspection has answered for
-    // that exact full selection; the existing picker selection remains the
-    // authority while this tiny pending reference waits for that answer.
-    const pendingArmRef = React.useRef<Readonly<{
-        backendTargetKey: string;
-        sourceAgentId: string;
-        selection: SessionAgentPickerSelection;
-    }> | null>(null);
+    const setArmedBinding = React.useCallback((serviceId: string, binding: ConnectedServicesServiceBinding) => {
+        if (!featureEnabled || !armed || armed.submission || !accountScopeIsCurrent()) return;
+        const admitted = ConnectedServiceBindingSelectionV2Schema.safeParse(binding);
+        if (!admitted.success || admitted.data.source === 'team_resource') return;
+        persistArmedContinuation({
+            ...armed,
+            intent: {
+                ...armed.intent,
+                selection: {
+                    ...armed.intent.selection,
+                    connectedServices: {
+                        v: 2,
+                        bindingsByServiceId: { ...armedBindings?.bindingsByServiceId, [serviceId]: admitted.data },
+                    },
+                },
+            },
+        });
+    }, [accountScopeIsCurrent, armed, armedBindings, featureEnabled, persistArmedContinuation]);
 
     const armExactSelection = React.useCallback((
         entry: ResolvedBackendCatalogEntry,
         sourceAgentId: string,
         selection: SessionAgentPickerSelection,
+        inspection: SessionAgentContinuationInspectionState,
+        connectedServices?: ConnectedServiceBindingsV2,
     ) => {
+        if (!featureEnabled || retainedSubmissionArm !== null || !accountScopeIsCurrent() || currentAgentId !== sourceAgentId) return false;
         if (!purposeDefaultsReady(entry)) {
-            pendingArmRef.current = null;
             persistArmedContinuation(null);
-            return;
+            return false;
         }
         const eligibility = resolveSessionAgentContinuationEligibility({
             entry,
             source,
-            inspection: readInspection(buildTargetSelection(entry, selection)),
+            inspection,
         });
         if (eligibility.status === 'eligible') {
-            pendingArmRef.current = null;
-            persistArmedContinuation(buildArmedContinuation(entry, sourceAgentId, selection));
-            return;
+            persistArmedContinuation(buildArmedContinuation(entry, sourceAgentId, selection, connectedServices));
+            return true;
         }
-        // Changing a selected target's configuration invalidates the former
-        // exact choice. Hold no arm while the new complete selection is being
-        // inspected; an answered refusal simply leaves it clear.
         persistArmedContinuation(null);
-        pendingArmRef.current = eligibility.status === 'checking'
-            ? { backendTargetKey: entry.backendTargetKey, sourceAgentId, selection }
-            : null;
-    }, [persistArmedContinuation, purposeDefaultsReady, readInspection, source]);
+        return false;
+    }, [accountScopeIsCurrent, currentAgentId, featureEnabled, persistArmedContinuation, purposeDefaultsReady, retainedSubmissionArm, source]);
 
-    React.useEffect(() => {
-        const pending = pendingArmRef.current;
-        if (pending === null) return;
-        if (!featureEnabled || currentAgentId !== pending.sourceAgentId) {
-            pendingArmRef.current = null;
-            return;
-        }
-        const entry = targetEntries.find((candidate) => candidate.backendTargetKey === pending.backendTargetKey);
-        if (!entry || !purposeDefaultsReady(entry) || JSON.stringify(readTargetSelection(entry.backendTargetKey)) !== JSON.stringify(pending.selection)) {
-            pendingArmRef.current = null;
-            return;
-        }
-        const eligibility = resolveSessionAgentContinuationEligibility({
-            entry,
-            source,
-            inspection: readInspection(buildTargetSelection(entry, pending.selection)),
-        });
-        if (eligibility.status === 'checking') return;
+    const armOwnerRef = React.useRef(armExactSelection);
+    armOwnerRef.current = armExactSelection;
+    const applySelection = React.useCallback(async (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => {
+        if (!accountScope || !accountScopeIsCurrent() || currentAgentId === null) return false;
+        if (selection.modelSelection && (!backendTargetKeysMatch(selection.modelSelection.ref.agentTargetKey, entry.backendTarget)
+            || selection.modelSelection.ref.modelId !== selection.modelId)) return false;
+        if (!inspectableTargetSelections.some(selection => selection.agentId === resolveContinuationAgentId(entry))) return false;
+        const admittedScopeKey = armScopeRef.current.key;
+        const pending = { backendTargetKey: entry.backendTargetKey, sourceAgentId: currentAgentId, selection };
+        pendingArmRef.current = pending;
+        setSelectionByTargetKey(current => new Map(current).set(entry.backendTargetKey, selection));
+        // A changed exact choice stops being armed while its demanded inspection
+        // settles. Run purpose-catalog refresh and target inspection in parallel
+        // because buildTargetSelection does not depend on purpose defaults.
+        persistArmedContinuation(null);
+        const [, inspection] = await Promise.all([
+            purposeDefaultsReady(entry)
+                ? Promise.resolve()
+                : refreshConnectedAccountCatalog(accountScope, 'purposes', { sourceMachineId }),
+            inspections.request(buildTargetSelection(entry, selection)),
+        ]);
+        if (pendingArmRef.current !== pending || armScopeRef.current.key !== admittedScopeKey) return false;
         pendingArmRef.current = null;
-        if (eligibility.status === 'eligible') {
-            persistArmedContinuation(buildArmedContinuation(entry, pending.sourceAgentId, pending.selection));
+        const applied = armOwnerRef.current(entry, currentAgentId, selection, inspection,
+            armedTargetKey === entry.backendTargetKey ? armedBindings : undefined);
+        return applied;
+    }, [accountScope, accountScopeIsCurrent, armedBindings, armedTargetKey, currentAgentId, inspectableTargetSelections, inspections.request, persistArmedContinuation, purposeDefaultsReady, sourceMachineId]);
+
+    const applyDraftAgentIntent = React.useCallback(async (intent: NewSessionDraftAgentIntent) => {
+        if (intent.kind === 'picker') {
+            const key = resolveBackendTargetKeyV2(intent.backendTarget);
+            if (source.currentBackendTargetKey && backendTargetKeysMatch(key, source.currentBackendTargetKey)) {
+                if (!accountScope || !accountScopeIsCurrent() || sessionReason !== null) return false;
+                clearArmedContinuation();
+                return true;
+            }
+            const entry = targetEntries.find(candidate => backendTargetKeysMatch(candidate.backendTarget, key));
+            return entry ? await applySelection(entry, intent.selection) : false;
         }
-    }, [currentAgentId, featureEnabled, persistArmedContinuation, purposeCatalog, purposeDefaultsReady, readInspection, readTargetSelection, source, targetEntries]);
+        const entry = targetEntries.find(candidate => candidate.backendTargetKey === armed?.backendTargetKey);
+        if (!entry || !armed) return false;
+        const selection = readTargetSelection(entry.backendTargetKey);
+        return await applySelection(entry, intent.kind === 'mode'
+            ? { ...selection, sessionModeId: intent.sessionModeId }
+            : { ...selection, configOverrides: { ...selection.configOverrides, [intent.configId]: intent.value } });
+    }, [accountScope, accountScopeIsCurrent, applySelection, armed, clearArmedContinuation, readTargetSelection, sessionReason, source.currentBackendTargetKey, targetEntries]);
+
+    const applyDraftModelIntent = React.useCallback(async (intent: NewSessionDraftModelIntent) => {
+        const entry = targetEntries.find(candidate => candidate.backendTargetKey === armed?.backendTargetKey);
+        if (!entry || !armed) return false;
+        let ref = intent.kind === 'selection' ? intent.ref : null;
+        if (intent.kind === 'team' && intent.selection) {
+            const { kind: _kind, ...modelRef } = intent.selection;
+            ref = { source: 'team_resource', ...modelRef };
+        }
+        const selection = readTargetSelection(entry.backendTargetKey);
+        return await applySelection(entry, { ...selection,
+            modelId: intent.kind === 'mode' ? intent.modelId : ref?.modelId ?? 'default', modelLabel: null,
+            modelSelection: ref ? SessionModelSelectionSchema.parse({
+                v: 'source' in ref ? 2 : 1, updatedAt: Date.now(), ref,
+            }) : null,
+        });
+    }, [applySelection, armed, readTargetSelection, targetEntries]);
 
     const targetOptions = React.useMemo(() => {
         // A retained submitted snapshot is already in custody reconciliation. It
         // is not a next-message arm, and offering another one before the existing
         // localId is spent could overwrite the only retry identity.
-        if (!featureEnabled || !railOffersRows || retainedSubmissionArm !== null) return [];
+        // A Session that names no Machine offers no rail to arm (`railOffersRows`), yet lists its other Agents,
+        // all unavailable under one heading that says why.
+        if (!featureEnabled || retainedSubmissionArm !== null || !railOffersRows && sessionReason !== 'no_machine') return [];
         // A continuation intent has to name the Agent it leaves. The rail decision
         // already proves one exists, but it is latched through a ref now, so the
         // proof is re-established here as a value the nested callbacks can carry.
@@ -906,6 +1004,13 @@ export function useInSessionAgentPickerControls(
         const eligibilityByTargetKey = new Map(
             targetRows.map(({ entry, eligibility }) => [entry.backendTargetKey, eligibility] as const),
         );
+        // A reason several rows share ("Machine is offline") is said once, as their group's heading.
+        const unavailableTextCounts = new Map<string, number>();
+        for (const { entry, eligibility } of targetRows) {
+            if (eligibility.status !== 'unavailable' && eligibility.status !== 'indeterminate') continue;
+            const text = resolveTargetRowUnavailableText(eligibility, entry.title);
+            if (text) unavailableTextCounts.set(text, (unavailableTextCounts.get(text) ?? 0) + 1);
+        }
         return buildSessionAgentPickerOptions({
             entries: targetEntries,
             identityScope: {
@@ -915,7 +1020,11 @@ export function useInSessionAgentPickerControls(
             },
             favoriteBackendTargetKeys: params.favoriteBackendTargetKeys ?? [],
             resolvePresentation: (entry) => {
-                if (!purposeDefaultsReady(entry)) return { disabled: true, muted: true };
+                if (!purposeDefaultsReady(entry)) return {
+                    subtitle: t(purposeCatalog.status === 'loading' ? 'common.loading' : 'common.unavailable'),
+                    disabled: true,
+                    muted: true,
+                };
                 const eligibility = eligibilityByTargetKey.get(entry.backendTargetKey);
                 // A row still being asked about is held in the same restrained
                 // treatment as an unavailable one, so nothing can be armed before
@@ -927,11 +1036,23 @@ export function useInSessionAgentPickerControls(
                         muted: true,
                     };
                 }
-                // A blocked row is plainly disabled and says nothing in the rail.
-                // Its reason is stated once, in the detail pane, for whoever asks
-                // — never twice on the same screen.
-                if (eligibility.status === 'unavailable') {
-                    return { disabled: true, muted: true };
+                // Disabled rows cannot open their detail pane. Keep the owner's
+                // reason on the row itself, including an inconclusive read.
+                if (eligibility.status === 'unavailable' || eligibility.status === 'indeterminate') {
+                    const text = resolveTargetRowUnavailableText(eligibility, entry.title);
+                    if (text && (unavailableTextCounts.get(text) ?? 0) > 1) {
+                        return {
+                            accessibilityLabel: `${entry.title}, ${text}`,
+                            section: { id: `unavailable:${text}`, label: text, rank: 1 },
+                            disabled: true,
+                            muted: true,
+                        };
+                    }
+                    return {
+                        subtitle: text ?? undefined,
+                        disabled: true,
+                        muted: true,
+                    };
                 }
                 // No subtitle for the armed row either: a second line wraps in the
                 // rail and breaks its rhythm, which is exactly why the running row
@@ -947,14 +1068,9 @@ export function useInSessionAgentPickerControls(
             },
             resolveBehavior: ({ entry, presentation }) => {
                 if (presentation.disabled) {
-                    const eligibility = eligibilityByTargetKey.get(entry.backendTargetKey);
                     return {
                         detailTitle: entry.title,
-                        detailDescription: !purposeDefaultsReady(entry)
-                            ? t(purposeCatalog.status === 'loading' ? 'common.loading' : 'common.unavailable')
-                            : eligibility?.status === 'unavailable'
-                            ? resolveTargetRowUnavailableText(eligibility, entry.title) ?? undefined
-                            : t('session.agentContinuation.checking'),
+                        detailDescription: presentation.subtitle ?? presentation.section?.label,
                     };
                 }
                 // Choosing this Agent, or one of its models, IS the choice. There is
@@ -987,28 +1103,25 @@ export function useInSessionAgentPickerControls(
                             ? t('session.agentContinuation.detailDescription')
                             : t('session.agentContinuation.detailDescriptionEmpty')}
                         selection={readTargetSelection(entry.backendTargetKey)}
+                        connectedServices={armedTargetKey === entry.backendTargetKey ? armedBindings : undefined}
                         onSelectionChange={(next) => {
-                            setSelectionByTargetKey((current) => {
-                                const nextMap = new Map(current);
-                                nextMap.set(entry.backendTargetKey, next);
-                                return nextMap;
-                            });
                             // Re-arm rather than announce: the model row's own selected
                             // state is the feedback here, exactly as in every sibling
                             // picker, and re-speaking on each model tap would nag. The
                             // submission identity is derived from the intent, so it
                             // re-mints itself for what is genuinely a different switch.
-                            armExactSelection(entry, sourceAgentId, next);
+                            return draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget, selection: next });
                         }}
                     />;
                     },
                     // Fired on deliberate activation of the row — tap, click, Enter or
                     // Space — never on hover or pointer travel.
-                    onSelectImmediate: () => {
-                        armExactSelection(entry, sourceAgentId, readTargetSelection(entry.backendTargetKey));
+                    onSelectImmediate: async () => {
+                        const applied = await draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget,
+                            selection: readTargetSelection(entry.backendTargetKey) });
                         // The one thing a vanished confirm step would otherwise cost a
                         // screen-reader user: what just changed, and that nothing was sent.
-                        announceAccessibilityMessage(
+                        if (applied) announceAccessibilityMessage(
                             t('session.agentContinuation.announcement', { agent: entry.title }),
                         );
                     },
@@ -1020,17 +1133,19 @@ export function useInSessionAgentPickerControls(
         });
     }, [
         armedTargetKey,
+        armedBindings,
         accountScope,
         currentAgentId,
         featureEnabled,
         params.detail,
         params.favoriteBackendTargetKeys,
-        armExactSelection,
+        draftActions.setAgent,
         purposeCatalog,
         purposeDefaultsReady,
         railOffersRows,
         readTargetSelection,
         retainedSubmissionArm,
+        sessionReason,
         targetEntries,
         targetRows,
     ]);
@@ -1082,14 +1197,18 @@ export function useInSessionAgentPickerControls(
                 // than displacing it.
                 onSelectImmediate: () => {
                     option.onSelectImmediate?.();
-                    clearArmedContinuation();
+                    if (source.currentBackendTargetKey) return draftActions.setAgent({ kind: 'picker',
+                        backendTarget: parseBackendTargetKeyV2(source.currentBackendTargetKey),
+                        selection: readTargetSelection(source.currentBackendTargetKey) });
                 },
             })),
             ...targetOptions,
         ];
     }, [
         armedTargetKey,
-        clearArmedContinuation,
+        draftActions.setAgent,
+        readTargetSelection,
+        source.currentBackendTargetKey,
         currentAgentLabel,
         currentAgentReportedStatus,
         targetOptions,
@@ -1099,6 +1218,7 @@ export function useInSessionAgentPickerControls(
         composeAgentPickerOptions,
         agentPickerSelectedOptionId,
         armedContinuation: featureEnabled ? armed?.intent ?? null : null,
+        setArmedBinding,
         armedContinuationLocalId: featureEnabled ? armedContinuationLocalId : null,
         armedContinuationModelLabel: featureEnabled ? armed?.modelLabel ?? null : null,
         armedContinuationSubmission: submissionArm?.submission ?? null,
@@ -1106,6 +1226,8 @@ export function useInSessionAgentPickerControls(
         clearArmedContinuation,
         clearArmedContinuationSubmissionIfCurrent,
         recordArmedContinuationSubmission,
+        applyDraftAgentIntent,
+        applyDraftModelIntent,
         onAgentPickerVisibilityChange,
     };
 }

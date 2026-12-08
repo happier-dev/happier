@@ -17,7 +17,159 @@ import {
   sealSessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol';
 
+// PR912-PORT reads coherent activity pages. Keep page parsing and reduction real.
+function serveTranscriptPages(
+    after: (request: { afterSeq: number; limit: number }) => Promise<readonly unknown[]>,
+    latest: () => Promise<readonly unknown[]>,
+) {
+    vi.doUnmock('@/api/session/fetchEncryptedTranscriptWindow');
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const parsed = new URL(String(url));
+        if (!parsed.pathname.endsWith('/messages')) throw new Error('Unexpected transcript fixture read');
+        const query = parsed.searchParams;
+        return { status: 200, data: {
+            hasMore: false,
+            messages: query.has('afterSeq')
+                ? await after({ afterSeq: Number(query.get('afterSeq')), limit: Number(query.get('limit')) })
+                : await latest(),
+            ...(query.get('projection') === 'activity' ? { activity: {
+                pendingCount: 0, pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0,
+                pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, latestTurnStatus: null,
+            } } : {}),
+        } };
+    });
+}
+
 describe('sendSessionMessage', () => {
+    it.each([
+        { name: 'refuses a causal same-Session steer before it creates queued input', causal: true, kind: 'steer_now', outcome: 'refused' },
+        { name: 'keeps a person-authored mid-turn steer as steer_now', causal: false, kind: 'steer_now', outcome: 'home' },
+        { name: 'keeps a causal Pending Send queued for later delivery', causal: true, kind: 'enqueue', outcome: 'machine' },
+    ] as const)('$name', async ({ causal, kind, outcome }) => {
+        vi.doUnmock('@/api/session/pendingQueueV2Transport');
+        const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+        const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+        const { SessionInputEnqueueResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { sendSessionMessage } = await import('./sendSessionMessage');
+        const sessionId = 'c111111111111111111111111';
+        const serverUrl = 'https://causal-steer.test';
+        const session = createSessionRecordFixture({ id: sessionId, active: true, latestTurnStatus: 'in_progress', encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), share: null,
+            ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/repo', machineId: 'machine-session' } } } });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (String(url) === `${serverUrl}/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+            throw new Error('Unexpected Home read');
+        });
+        const localId = 'exact-steer-input';
+        const pendingUrl = `${serverUrl}/v2/sessions/${sessionId}/pending`;
+        const writeToHome = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            if (String(url) !== pendingUrl) throw new Error('Unexpected Home write');
+            return { status: 200, data: { didWrite: true, message: { localId } } };
+        });
+        const admitOnMachine = vi.fn(async () => ({ status: 'accepted' as const, localId }));
+        const result = await runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
+            credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId,
+            message: 'Input for this Session', localId, wait: false, timeoutMs: 10_000,
+            requestedAction: { v: 1, kind }, executionAuthority: causal ? 'account_automation' : 'present_user',
+            ...(causal ? { inputAdmission: {
+                request: { v: 1, producer: 'sessionAction',
+                    sourceSession: { sourceSessionId: sessionId, sourceTurnId: 'source-turn', via: 'action' }, permission: {} },
+                provenance: { v: 1, kind: 'happierSession', sourceSessionId: sessionId, via: 'action' },
+            } } : {}),
+            machineAdmissionTransport: admitOnMachine,
+        }));
+
+        if (outcome === 'refused') {
+            expect(result.ok).toBe(false);
+            expect(SessionInputEnqueueResultV1Schema.parse(result.admissionResult)).toMatchObject({
+                status: 'rejected', code: 'session_input_invalid', effectAttempted: false,
+                failureCause: { nativeErrorCode: 'steering_unavailable' },
+            });
+            expect(admitOnMachine).not.toHaveBeenCalled();
+            expect(writeToHome).not.toHaveBeenCalled();
+            return;
+        }
+        expect(result).toMatchObject({ ok: true, localId });
+        const pendingInput = expect.objectContaining({ localId, requestedAction: { v: 1, kind } });
+        if (outcome === 'home') {
+            expect(writeToHome).toHaveBeenCalledExactlyOnceWith(pendingUrl, pendingInput, expect.anything());
+        } else {
+            expect(admitOnMachine).toHaveBeenCalledExactlyOnceWith(pendingInput, expect.anything());
+        }
+    });
+
+    it('admits causal Session input without an optional caller through its source Machine', async () => {
+        const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+        const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+        const { sendSessionMessage } = await import('./sendSessionMessage');
+        const sessionId = 'c111111111111111111111111';
+        const sourceSessionId = 'c222222222222222222222222';
+        const serverUrl = 'https://causal-admission.test';
+        const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), share: null,
+            ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/repo', machineId: 'machine-session' } } } });
+        // Home HTTP and authenticated Machine admission are the system boundaries.
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (String(url) === `${serverUrl}/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+            if (String(url).endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+            throw new Error('Unexpected Home read');
+        });
+        const localId = 'causal-session-input';
+        const result = await runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
+            credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId,
+            message: 'Session input', localId, wait: false, timeoutMs: 10_000, executionAuthority: 'present_user',
+            inputAdmission: {
+                request: { v: 1, producer: 'sessionAction',
+                    sourceSession: { sourceSessionId, sourceTurnId: 'source-turn', via: 'action' }, permission: {} },
+                provenance: { v: 1, kind: 'happierSession', sourceSessionId, via: 'action' },
+            },
+            machineAdmissionTransport: async () => ({ status: 'accepted', localId }),
+        }));
+        expect(result).toEqual(expect.objectContaining({ ok: true,
+            admissionResult: expect.objectContaining({ status: 'accepted', localId }) }));
+    });
+
+    it('carries a protected Workflow binding through Machine admission without a Discussion destination', async () => {
+        const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
+        const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+        const { deriveWorkflowSessionInputLocalIdV2 } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { SessionPendingEnqueueByMachineRequestV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1');
+        const { sendSessionMessage } = await import('./sendSessionMessage');
+        const sessionId = 'c111111111111111111111111';
+        const serverUrl = 'https://workflow-admission.test';
+        const workflow = { purpose: 'invocation', runId: 'workflow-run', invocationRecordId: 'workflow-invocation' } as const;
+        const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+        const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), share: null,
+            ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/repo', machineId: 'machine-session' } } } });
+        // Home HTTP and the authenticated Machine transport are the system boundaries.
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (String(url) === `${serverUrl}/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+            if (String(url).endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+            throw new Error('Unexpected Home read');
+        });
+        let admittedReply: unknown;
+        let admittedTiming: unknown;
+        const result = await runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
+            credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId,
+            message: 'Workflow step', localId, wait: false, timeoutMs: 10_000,
+            inputAdmission: { request: { v: 2, producer: 'workflow', caller: { kind: 'host' },
+                workflow, permission: {}, replyIntent: { mode: 'wait' } },
+                provenance: { v: 2, kind: 'workflow_invocation', runId: workflow.runId, invocationRecordId: workflow.invocationRecordId } },
+            machineAdmissionTransport: async request => {
+                admittedTiming = Reflect.get(request, 'usageTimingV1');
+                admittedReply = SessionPendingEnqueueByMachineRequestV1Schema.parse(request).reply;
+                return { status: 'accepted', localId };
+            },
+        }));
+        expect(result).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId } });
+        expect(admittedReply).toEqual({ mode: 'wait', workflow });
+        expect(admittedTiming).toEqual({ v: 1, minMs: null, maxMs: null });
+    });
+
     it('keeps a slow Pending acknowledgement within the caller admission budget', async () => {
         vi.doUnmock('@/api/session/pendingQueueV2Transport');
         const { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
@@ -190,10 +342,7 @@ describe('sendSessionMessage', () => {
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -689,8 +838,8 @@ describe('sendSessionMessage', () => {
     }, 60_000);
 
     it('returns wait_failed when the current prompt delivery is blocked before transcript materialization', async () => {
-        const readPendingQueueV2DeliveryFailureByLocalIdFromServer = vi.fn(async () => ({
-            localId: 'blocked-local',
+        const readPendingQueueV2DeliveryStatusByLocalIdFromServer = vi.fn(async () => ({
+            status: 'blocked' as const,
             reason: 'runtime_disposed_before_delivery' as const,
         }));
         const materializeNextPendingQueueV2MessageViaHttp = vi.fn(async () => undefined);
@@ -717,12 +866,9 @@ describe('sendSessionMessage', () => {
                 suppressed: false,
             })),
             materializeNextPendingQueueV2MessageViaHttp,
-            readPendingQueueV2DeliveryFailureByLocalIdFromServer,
+            readPendingQueueV2DeliveryStatusByLocalIdFromServer,
         }));
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -780,7 +926,7 @@ describe('sendSessionMessage', () => {
             timeoutMs: expect.any(Number),
         }));
         expect(waitForTranscriptEncryptedMessageByLocalId.mock.calls[0]?.[0]?.timeoutMs).toBeLessThanOrEqual(10_000);
-        expect(readPendingQueueV2DeliveryFailureByLocalIdFromServer).toHaveBeenCalledWith(expect.objectContaining({
+        expect(readPendingQueueV2DeliveryStatusByLocalIdFromServer).toHaveBeenCalledWith(expect.objectContaining({
             token: 'token',
             sessionId: 'sess-1',
             localId: 'blocked-local',
@@ -823,10 +969,7 @@ describe('sendSessionMessage', () => {
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -954,10 +1097,7 @@ describe('sendSessionMessage', () => {
             return { idle: true as const, observedAt: 102 };
         });
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -1032,10 +1172,7 @@ describe('sendSessionMessage', () => {
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -1125,10 +1262,7 @@ describe('sendSessionMessage', () => {
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -1334,10 +1468,7 @@ describe('sendSessionMessage', () => {
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -1452,10 +1583,7 @@ describe('sendSessionMessage', () => {
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             findTranscriptEncryptedMessageByLocalId: waitForTranscriptEncryptedMessageByLocalId,
             waitForTranscriptEncryptedMessageByLocalId,
@@ -2057,10 +2185,7 @@ describe('sendSessionMessage', () => {
         });
         const callSessionRpc = vi.fn(async (_params: unknown) => ({ ok: true }));
 
-        vi.doMock('@/api/session/fetchEncryptedTranscriptWindow', () => ({
-            fetchEncryptedTranscriptPageAfterSeq,
-            fetchEncryptedTranscriptPageLatest,
-        }));
+        serveTranscriptPages(fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest);
         vi.doMock('@/session/transport/http/sessionsHttp', () => ({
             fetchSessionById,
             fetchSessionTurnsProjection: vi.fn(async () => null),

@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { WorkspaceRepositoryTreeList } from './WorkspaceRepositoryTreeList';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
+import { storage } from '@/sync/domains/state/storage';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -42,9 +45,12 @@ vi.mock('@/components/workspaces/files/repositoryTree/useScmTreeBadgeIndex', () 
 
 const repositoryTreeBrowserState = vi.hoisted(() => ({
     rootLoading: false,
+    rootLoaded: true,
     liveFileWrites: new Map(),
     arrivedPaths: new Set<string>(),
     rootError: null as string | null,
+    rootErrorCode: null as string | null,
+    recoveryInFlight: false,
     nodes: [
         { path: 'src', name: 'src', type: 'directory', depth: 0, isExpanded: false, isLoadingChildren: false },
         { path: 'README.md', name: 'README.md', type: 'file', depth: 0 },
@@ -56,7 +62,10 @@ const treeBrowserInputs = vi.hoisted(() => ({ current: null as any }));
 vi.mock('@/hooks/workspaces/files/useWorkspaceRepositoryTreeBrowser', () => ({
     useWorkspaceRepositoryTreeBrowser: (input: any) => (treeBrowserInputs.current = input, {
         rootLoading: repositoryTreeBrowserState.rootLoading,
+        rootLoaded: repositoryTreeBrowserState.rootLoaded,
         rootError: repositoryTreeBrowserState.rootError,
+        rootErrorCode: repositoryTreeBrowserState.rootErrorCode,
+        recoveryInFlight: repositoryTreeBrowserState.recoveryInFlight,
         nodes: repositoryTreeBrowserState.nodes,
         liveFileWrites: repositoryTreeBrowserState.liveFileWrites,
         arrivedPaths: repositoryTreeBrowserState.arrivedPaths,
@@ -80,6 +89,7 @@ vi.mock('@/components/ui/filesystemBrowser/FilesystemBrowser', () => ({
         return React.createElement(
             'View',
             { testID: 'workspace-repository-tree-list' },
+            props.listHeader ?? null,
             ...(props.nodes ?? []).map((node: any, index: number) => React.createElement(
                 React.Fragment,
                 { key: node.path },
@@ -98,10 +108,12 @@ vi.mock('@/components/ui/filesystemBrowser/FilesystemBrowserRow', () => ({
         const content = React.createElement('FilesystemBrowserRow', {
             testID: props.testID,
             title: props.title,
+            selected: props.selected,
             onPress: props.onPress,
             onDoublePress: props.onDoublePress,
             onDisclosurePress: props.onDisclosurePress,
             rowPresentation: props.rowPresentation,
+            treeItemProps: props.treeItemProps,
         });
         if (typeof props.wrapContent === 'function') {
             return props.wrapContent({ node: props.node, content });
@@ -124,18 +136,40 @@ describe('WorkspaceRepositoryTreeList', () => {
                 neutral: { foreground: '#333' },
                 success: { foreground: '#0f0' },
                 danger: { foreground: '#f00' },
+                active: { foreground: '#09f', textForeground: '#09f' },
             },
         },
     } as any;
 
     beforeEach(() => {
         repositoryTreeBrowserState.rootLoading = false;
+        repositoryTreeBrowserState.recoveryInFlight = false;
         repositoryTreeBrowserState.rootError = null;
+        repositoryTreeBrowserState.rootErrorCode = null;
         repositoryTreeBrowserState.nodes = [
             { path: 'src', name: 'src', type: 'directory', depth: 0, isExpanded: false, isLoadingChildren: false },
             { path: 'README.md', name: 'README.md', type: 'file', depth: 0 },
         ];
         latestFilesystemBrowserProps.current = null;
+    });
+
+    it('keeps checkout identity on a managed directory drag without a file href', async () => {
+        const account = { serverId: 'home-test', accountId: 'account-test' };
+        const prior = storage.getState().profileScope;
+        storage.setState({ profileScope: account });
+        try {
+            const guest = { v: 2, kind: 'managed', id: 'guest-checkout', serverId: account.serverId, managedId: 'guest',
+                controller: { machineId: 'm1', installationId: 'install-a' }, rootPath: '/repo', createdAtMs: 1 } as const;
+            const screen = await renderScreen(<WorkspaceRepositoryTreeList theme={theme}
+                scope={workspaceScopeFromProject(guest, guest.rootPath)}
+                expandedPaths={[]} onExpandedPathsChange={() => {}} onOpenFile={() => {}} />);
+            const directory = screen.tree.root.findAllByType(WorkspaceDestinationRow)
+                .map(row => row.props.entityItem)
+                .find(item => item?.kind === 'repository-file' && item.entryKind === 'directory');
+            expect(directory).toMatchObject({ scope: account, workspaceId: guest.id, path: '/repo/src' });
+        } finally {
+            storage.setState({ profileScope: prior });
+        }
     });
 
     it('names a failed folder load and preserves its retry and diagnostic cause', async () => {
@@ -156,6 +190,87 @@ describe('WorkspaceRepositoryTreeList', () => {
         expect(state?.props.reason).toBe('errors.daemonUnavailableBody');
         expect(state?.props.diagnosticCode).toBe('RPC method not available');
         expect(state?.props.action?.label).toBe('common.retry');
+    });
+
+    it('lets a failed first listing be the whole body: the summary header above it does not render', async () => {
+        repositoryTreeBrowserState.rootError = 'RPC method not available';
+        repositoryTreeBrowserState.nodes = [];
+        await renderScreen(
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                listHeader={React.createElement('View', { testID: 'history-strip' })}
+            />,
+        );
+
+        expect(latestFilesystemBrowserProps.current?.listEmpty).toBeTruthy();
+        expect(latestFilesystemBrowserProps.current?.listHeader ?? null).toBeNull();
+    });
+
+    it('while the controller comes back, keeps the rows and says it is reconnecting instead of naming a failure', async () => {
+        repositoryTreeBrowserState.rootError = 'admission_unavailable';
+        repositoryTreeBrowserState.recoveryInFlight = true;
+        await renderScreen(
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                machineName="api-dev"
+            />,
+        );
+
+        const browser = latestFilesystemBrowserProps.current;
+        expect(browser?.nodes).toHaveLength(2);
+        expect(browser?.rootError ?? null).toBeNull();
+        expect(browser?.rootLoading).toBe(true);
+        expect(browser?.loadingLabel).toBe('files.pane.reconnectingTo');
+    });
+
+    it('reads the typed startup admission refusal on a cold entry as loading, not as a failed listing', async () => {
+        repositoryTreeBrowserState.rootError = 'Machine admission is not ready yet';
+        repositoryTreeBrowserState.rootErrorCode = 'admission_unavailable';
+        repositoryTreeBrowserState.nodes = [];
+        await renderScreen(
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                machineName="api-dev"
+                listHeader={React.createElement('View', { testID: 'history-strip' })}
+            />,
+        );
+
+        const browser = latestFilesystemBrowserProps.current;
+        expect(browser?.rootError ?? null).toBeNull();
+        expect(browser?.rootLoading).toBe(true);
+        expect(browser?.listEmpty ?? null).toBeNull();
+    });
+
+    it('over the rows it kept, says a stopped workspace is stopped instead of a listing failure (lab project-stopped)', async () => {
+        repositoryTreeBrowserState.rootError = 'managed_power_required';
+        const screen = await renderScreen(
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                machineName="api-dev"
+            />,
+        );
+
+        expect(latestFilesystemBrowserProps.current?.rootError ?? null).toBeNull();
+        expect(latestFilesystemBrowserProps.current?.nodes).toHaveLength(2);
+        const stopped = screen.findByTestId('repository-tree-stopped');
+        expect(stopped?.props.title).toBe('files.pane.managedStoppedTitle');
+        expect(stopped?.props.size).toBe('line');
     });
 
     it('assigns one repository-tree row testID per shared workspace tree row on web', async () => {
@@ -179,6 +294,33 @@ describe('WorkspaceRepositoryTreeList', () => {
         expect(readmeRows).toHaveLength(1);
     });
 
+    it('mounts no wrapper host per row concern around the browser row (scrolling mounts each row anew)', async () => {
+        const screen = await renderScreen(
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                webFileDropEnabled
+            />,
+        );
+        const wrapperHosts = (path: string) => {
+            const row = screen.findAllByTestId(`repository-tree-row-${toTestIdSafeValue(path)}`)
+                .find((node) => String(node.type) === 'FilesystemBrowserRow');
+            if (!row) throw new Error(`row ${path} was not rendered`);
+            const hosts: string[] = [];
+            for (let node = row.parent; node && node.props.testID !== 'workspace-repository-tree-list'; node = node.parent) {
+                if (typeof node.type === 'string') hosts.push(node.type);
+            }
+            return hosts;
+        };
+        // The drop target owns file drops (and the destination, when the row has one, its gestures and
+        // proposal emphasis). No separate host exists per concern.
+        expect(wrapperHosts('README.md')).toEqual(['WebDropTargetView']);
+        expect(wrapperHosts('src')).toEqual(['WebDropTargetView']);
+    });
+
     it('reports root loading and can suppress the inline loading header while rows stay mounted', async () => {
         repositoryTreeBrowserState.rootLoading = true;
         const onRootLoadingChange = vi.fn();
@@ -199,6 +341,27 @@ describe('WorkspaceRepositoryTreeList', () => {
         expect(latestFilesystemBrowserProps.current?.rootLoading).toBe(true);
         expect(latestFilesystemBrowserProps.current?.showInlineLoadingHeader).toBe(false);
         expect(screen.findAllByTestId(`repository-tree-row-${toTestIdSafeValue('src')}`).length).toBeGreaterThan(0);
+    });
+
+    it('reports no refresh while the root is listed for the first time: the body says it is loading', async () => {
+        repositoryTreeBrowserState.rootLoading = true;
+        repositoryTreeBrowserState.rootLoaded = false;
+        const onRootLoadingChange = vi.fn();
+        try {
+            await renderScreen(
+                <WorkspaceRepositoryTreeList
+                    theme={theme}
+                    scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                    expandedPaths={[]}
+                    onExpandedPathsChange={() => {}}
+                    onOpenFile={() => {}}
+                    onRootLoadingChange={onRootLoadingChange}
+                />,
+            );
+            expect(onRootLoadingChange).not.toHaveBeenCalledWith(true);
+        } finally {
+            repositoryTreeBrowserState.rootLoaded = true;
+        }
     });
 
     it('keeps file browser row plumbing stable when equivalent row actions change identity', async () => {
@@ -345,5 +508,65 @@ describe('WorkspaceRepositoryTreeList', () => {
         });
         expect(latestFilesystemBrowserProps.current?.extraData).not.toBe(before);
         badgeIndexState.current = null;
+    });
+
+    it('moves the selected mark between rows without redrawing every mounted row', async () => {
+        repositoryTreeBrowserState.nodes = [
+            { path: 'a.ts', name: 'a.ts', type: 'file', depth: 0 },
+            { path: 'b.ts', name: 'b.ts', type: 'file', depth: 0 },
+            { path: 'c.ts', name: 'c.ts', type: 'file', depth: 0 },
+        ];
+        const renders: string[] = [];
+        const element = (selectedPath: string) => (
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                selectedPath={selectedPath}
+            />
+        );
+        const screen = await renderScreen(element('a.ts'));
+        const before = latestFilesystemBrowserProps.current?.extraData;
+        const selectedOf = (path: string) => screen.findAll((node) => (node.type as any) === 'FilesystemBrowserRow'
+            && node.props.testID === `repository-tree-row-${toTestIdSafeValue(path)}`)[0]?.props.selected;
+        expect(selectedOf('a.ts')).toBe(true);
+        await act(async () => { screen.update(element('b.ts')); });
+        // Every mounted row reads extraData; a selection change must not republish it.
+        expect(latestFilesystemBrowserProps.current?.extraData).toBe(before);
+        expect(selectedOf('a.ts')).toBe(false);
+        expect(selectedOf('b.ts')).toBe(true);
+        expect(selectedOf('c.ts')).toBe(false);
+        void renders;
+    });
+
+    it('moves the roving tab stop between rows without redrawing every mounted row', async () => {
+        repositoryTreeBrowserState.nodes = [
+            { path: 'a.ts', name: 'a.ts', type: 'file', depth: 0 },
+            { path: 'b.ts', name: 'b.ts', type: 'file', depth: 0 },
+            { path: 'c.ts', name: 'c.ts', type: 'file', depth: 0 },
+        ];
+        const screen = await renderScreen(
+            <WorkspaceRepositoryTreeList
+                theme={theme}
+                scope={{ serverId: 'server', machineId: 'm1', rootPath: '/repo' }}
+                expandedPaths={[]}
+                onExpandedPathsChange={() => {}}
+                onOpenFile={() => {}}
+                selectedPath={null}
+            />,
+        );
+        const rowOf = (path: string) => screen.findAll((node) => (node.type as any) === 'FilesystemBrowserRow'
+            && node.props.testID === `repository-tree-row-${toTestIdSafeValue(path)}`)[0];
+        expect(rowOf('a.ts')?.props.treeItemProps.webTabIndex).toBe(0);
+        const before = latestFilesystemBrowserProps.current?.extraData;
+        // Clicking a row focuses it, which moves the tree's single tab stop.
+        await act(async () => { rowOf('b.ts')?.props.treeItemProps.onFocus(); });
+        // Every mounted row reads extraData; a tab-stop move must not republish it.
+        expect(latestFilesystemBrowserProps.current?.extraData).toBe(before);
+        expect(rowOf('a.ts')?.props.treeItemProps.webTabIndex).toBe(-1);
+        expect(rowOf('b.ts')?.props.treeItemProps.webTabIndex).toBe(0);
+        expect(rowOf('c.ts')?.props.treeItemProps.webTabIndex).toBe(-1);
     });
 });

@@ -1,8 +1,9 @@
 import * as React from 'react';
+import { useTranscriptWorkflowRunCardsAvailable, useTranscriptWorkflowRunStarts } from './source/useTranscriptWorkflowRuns';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { resolveTranscriptToolVisibility } from './resolveTranscriptToolVisibility';
 import {
-    useSessionActionDrafts,
+    useStorage,
     useSessionPendingMessages,
     useSessionReferenceTarget,
     useSetting,
@@ -12,6 +13,7 @@ import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/stor
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import {
+    EMPTY_MESSAGE_IDS,
     EMPTY_MESSAGES_BY_ID,
 } from '@/components/sessions/transcript/chatListEmptyValues';
 import type {
@@ -23,6 +25,10 @@ import { useStableValueBySignature } from '@/components/sessions/transcript/item
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
 import { useSessionManagedWorkflowRuns } from '@/components/workflows/run/useContextManagedWorkflowRuns';
 import { useTranscriptRootDerivedItems } from '@/components/sessions/transcript/items/useTranscriptRootDerivedItems';
+import { normalizeTranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import { useTranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/useTranscriptPlanSteps';
+import { useTranscriptMarkerInputs } from '@/components/sessions/transcript/markers/useTranscriptMarkerInputs';
+import { projectTranscriptTurnEnds } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import { useTranscriptRootNavigationState } from '@/components/sessions/transcript/navigation/useTranscriptRootNavigationState';
 import { useTranscriptRootPendingRequests } from '@/components/sessions/transcript/items/useTranscriptRootPendingRequests';
 import { useTranscriptRootRollbackActions } from '@/components/sessions/transcript/items/useTranscriptRootRollbackActions';
@@ -32,6 +38,7 @@ import {
     resolveTranscriptEventEmphasisByMessageId,
     resolveTranscriptHostWakeCountByMessageId,
 } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
+import { resolveTranscriptRuntimeIssueRepeatCountByMessageId } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
 import type { Message } from "@happier-dev/session-core/messages";
 import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
 import { readExternalSessionOperationPresentationFromMetadata } from '@/components/sessions/transcript/items/externalSessionOperationMetadata';
@@ -44,9 +51,13 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS, TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { useDaemonProjectionPluginSlices } from '@/agents/backendCatalog/useDaemonProjectionPluginSlices';
+import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { usePluginTranscriptActivities } from '@/components/sessions/transcript/items/usePluginTranscriptActivities';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import {
     openPluginContributedActionSessionReference,
 } from '@/components/plugins/actions/openPluginContributedAction';
@@ -104,7 +115,6 @@ export function useChatListRootState(props: ChatListProps) {
         serverId: props.session.serverId,
         sessionId: props.session.id,
     });
-    const actionDrafts = useSessionActionDrafts({ serverId: sessionServerId, sessionId: props.session.id });
     const transcriptGroupingMode = useSetting('transcriptGroupingMode');
     const transcriptGroupToolCalls = useSetting('transcriptGroupToolCalls');
     const transcriptShowToolCalls = useSetting('transcriptShowToolCalls');
@@ -113,16 +123,21 @@ export function useChatListRootState(props: ChatListProps) {
     const toolViewTimelineChromeMode = transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode;
 
     const activeServerAccountScope = useActiveServerAccountScope();
+    const sessionTurns = props.session.sessionTurns?.turns;
+    const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(sessionTurns), [sessionTurns]);
     const {
         sessionMessagePins,
+        setRailHistoryDemand,
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
     } = useTranscriptRootNavigationState({
         activeServerAccountScope,
         forkedTranscriptEnabled,
+        forkMetadataByMessageId: forkAwareMessageDescriptors?.metadataByMessageId,
         messageIdsOldestFirst,
         messagesById,
         sessionId: props.session.id,
+        turnEnds,
     });
     const pendingUserActionRequests = useTranscriptRootPendingRequests({
         messageIdsOldestFirst,
@@ -178,6 +193,9 @@ export function useChatListRootState(props: ChatListProps) {
     // same session machine/server authority as the existing session operation;
     // shared/read-only viewers do not probe a local plugin Resource.
     const pluginActivityProjection = usePluginUiProjectionCurrentness({
+        // Activities read only their Transcript Activity declarations (UI family);
+        // the complete UI catalogue belongs to its own presenting consumers.
+        sections: TRANSCRIPT_ACTIVITY_PROJECTION_SECTIONS,
         machineId: operationMachineId,
         serverId: sessionServerId,
         enabled: isExactOwner,
@@ -258,7 +276,11 @@ export function useChatListRootState(props: ChatListProps) {
         transcriptToolCallsCollapsedPreviewCount: toolVisibility.collapsedPreviewCount,
     }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls]);
     const toolCallsGroupStrategy =
-        transcriptTurnToolCallsGroupStrategy === 'all_tools_in_turn' ? 'all_tools_in_turn' : 'consecutive_tools';
+        normalizeTranscriptTurnToolCallsGroupStrategy(transcriptTurnToolCallsGroupStrategy);
+    // Only plan-step grouping reads the plan; other strategies never project it.
+    const planSteps = useTranscriptPlanSteps(
+        groupToolCalls && toolCallsGroupStrategy === 'by_plan_step' ? stableSessionMetadata : null,
+    );
 
     const latestCommittedActivityKey = resolveLatestCommittedActivityKey({
         messageIdsOldestFirst,
@@ -271,18 +293,25 @@ export function useChatListRootState(props: ChatListProps) {
         sessionMetadataSignature,
         stableSessionMetadata,
     });
+    // The shell Session does not move with thinking (it changes several times a turn); this list reads it live.
+    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, { sessions: [props.session.id] });
+    const sessionThinking = (liveSessionThinking ?? props.session.thinking) === true;
     const activeThinkingMessageId = useTranscriptRootThinkingState({
         latestCommittedActivityKey,
         sessionId: props.session.id,
-        sessionThinking: props.session.thinking === true,
+        sessionThinking,
     });
+    const transcriptSource = useSessionTranscriptSource();
+    const indexedEventEmphasis = transcriptSource.useEventEmphasis?.(
+        forkedTranscriptEnabled ? null : messageIdsOldestFirst, props.session.active === true,
+    );
     const eventEmphasisByMessageId = React.useMemo(() => (
-        resolveTranscriptEventEmphasisByMessageId({
+        indexedEventEmphasis ?? resolveTranscriptEventEmphasisByMessageId({
             messageIdsOldestFirst,
             messagesById,
             sessionActive: props.session.active === true,
         })
-    ), [messageIdsOldestFirst, messagesById, props.session.active]);
+    ), [indexedEventEmphasis, messageIdsOldestFirst, messagesById, props.session.active]);
     const hostWakeCounts = React.useMemo(() => (
         resolveTranscriptHostWakeCountByMessageId({ messageIdsOldestFirst, messagesById })
     ), [messageIdsOldestFirst, messagesById]);
@@ -291,8 +320,19 @@ export function useChatListRootState(props: ChatListProps) {
         hostWakeCounts,
         Object.entries(hostWakeCounts).map(([id, count]) => `${id}:${count}`).join('|'),
     );
+    const runtimeIssueRepeatCounts = React.useMemo(() => (
+        resolveTranscriptRuntimeIssueRepeatCountByMessageId({ messageIdsOldestFirst, messagesById })
+    ), [messageIdsOldestFirst, messagesById]);
+    // Only the drawn failure row of a repeated run reads this; it changes only when a run grows.
+    const runtimeIssueRepeatCountByMessageId = useStableValueBySignature(
+        runtimeIssueRepeatCounts,
+        Object.entries(runtimeIssueRepeatCounts).map(([id, count]) => `${id}:${count}`).join('|'),
+    );
 
-    const transcriptSource = useSessionTranscriptSource();
+    const hasWorkflowPrompt = transcriptSource.useHasWorkflowPrompt?.();
+    const workflowRunCardsAvailable = useTranscriptWorkflowRunCardsAvailable(transcriptSource.serverId);
+    const workflowRunStarts = useTranscriptWorkflowRunStarts(transcriptSource.sessionId, transcriptSource.serverId,
+        transcriptSource.kind === 'app' && workflowRunCardsAvailable);
     const interaction = transcriptSource.useInteraction();
     // Trigger Runs that fired from this Session's turn ends, read through the one Account Run owner, so a
     // Run that wrote no turn (Keep going checked done) still gets its fold (07 U9).
@@ -301,57 +341,67 @@ export function useChatListRootState(props: ChatListProps) {
         serverId: sessionServerId,
         enabled: transcriptSource.kind === 'app',
     });
-    // Whole-message Actions consume the generic normalized daemon projection,
-    // but only while this transcript's existing local-owner projection remains
-    // current. Exact Action occurrence/source admission remains with the shared
-    // controller; an unrelated daemon observation is not transcript retirement.
-    const pluginMessageActionProjection = useDaemonMergedProjectionInputs({
-        machineId: pluginActivityProjection.machineId,
-        serverId: pluginActivityProjection.serverId,
-        enabled: isExactOwner && pluginActivityProjection.interactionEnabled,
-        staleMs: 60_000,
+    // Message Actions share the exact Home's Account + Machine catalog. Live
+    // transcript Activities above retain their Machine-owned Resource demand.
+    const pluginMessageActionProjection = useScopedPluginUiProjection({
+        sections: SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS,
+        machineId: operationMachineId,
+        serverId: sessionServerId,
+        enabled: isExactOwner,
     });
-    const pluginMessageActionsReady = pluginActivityProjection.pluginUiProjection?.generation != null
-        && pluginMessageActionProjection.inputs?.pluginProjectionV2 != null;
+    const pluginMessageActionSlices = useDaemonProjectionPluginSlices({
+        machineId: pluginMessageActionProjection.machineId,
+        serverId: pluginMessageActionProjection.serverId,
+        accountLifetime: pluginMessageActionProjection.accountLifetime,
+    });
+    // The Session's slices are not the AppShell's complete catalogue: they feed
+    // its executable owner as mounted demand, so their client Actions register.
+    const pluginMessageActionClientSource = React.useMemo(() => {
+        const projection = pluginMessageActionProjection.pluginUiProjection;
+        const machineId = pluginMessageActionProjection.machineId;
+        return projection && machineId && isExactOwner ? { projection,
+            directMachineAuthority: { machineId, serverId: pluginMessageActionProjection.serverId } } : null;
+    }, [isExactOwner, pluginMessageActionProjection.machineId, pluginMessageActionProjection.pluginUiProjection,
+        pluginMessageActionProjection.serverId]);
+    useMountedClientActionDemand(pluginMessageActionProjection.accountLifetime, pluginMessageActionClientSource);
     const pluginMessageActionSnapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
     const pluginMessageActionScope = React.useMemo(
         () => new AbortController(),
         [
             isExactOwner,
             interaction.canSendMessages,
-            pluginActivityLifetime,
-            pluginActivityProjection.interactionEnabled,
-            pluginActivityProjection.machineId,
-            pluginActivityProjection.serverId,
-            pluginMessageActionsReady,
-            pluginMessageActionProjection.phase,
+            pluginMessageActionProjection.accountLifetime,
+            pluginMessageActionProjection.interactionEnabled,
+            pluginMessageActionProjection.machineId,
+            pluginMessageActionProjection.serverId,
             props.session.id,
         ],
     );
     React.useEffect(() => () => pluginMessageActionScope.abort(), [pluginMessageActionScope]);
     const pluginMessageActionSnapshot = React.useMemo<PluginContributedActionCurrentSnapshot | null>(() => {
-        const inputs = pluginMessageActionProjection.inputs;
+        const projection = pluginMessageActionProjection.pluginUiProjection;
         if (
             !isExactOwner
             || interaction.canSendMessages !== true
-            || pluginActivityProjection.interactionEnabled !== true
-            || pluginMessageActionProjection.phase !== 'ready'
-            || !inputs
-            || !pluginMessageActionsReady
+            || pluginMessageActionProjection.interactionEnabled !== true
+            || !projection
         ) {
             return null;
         }
-        const resolveContributedAction = createPluginUiProjectedActionResolver(inputs.pluginUiProjection.actionsById);
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection.actionsById);
         const snapshot: PluginContributedActionCurrentSnapshot = {
-            pluginProjectionById: inputs.pluginProjectionById,
-            pluginUiProjection: inputs.pluginUiProjection,
+            pluginProjectionById: buildV2PluginProjectionById({ generation: projection.generation,
+                installedPackagesById: projection.installedPackagesById,
+                actionsById: projection.actionsById, resourcesById: projection.resourcesById }),
+            pluginUiProjection: projection,
             resolveContributedAction,
+            pluginSlices: pluginMessageActionSlices,
             host: {
-                machineId: pluginActivityProjection.machineId,
-                serverId: pluginActivityProjection.serverId,
+                machineId: pluginMessageActionProjection.machineId,
+                serverId: pluginMessageActionProjection.serverId,
                 sessionId: props.session.id,
                 signal: pluginMessageActionScope.signal,
-                accountLifetime: pluginActivityLifetime,
+                accountLifetime: pluginMessageActionProjection.accountLifetime,
                 ...(destinationNavigation ? { openSurface: destinationNavigation.openSurface } : {}),
                 ...(currentUiContextReader
                     ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
@@ -371,14 +421,13 @@ export function useChatListRootState(props: ChatListProps) {
         isExactOwner,
         currentUiContextReader,
         destinationNavigation,
-        pluginActivityLifetime,
-        pluginActivityProjection.interactionEnabled,
-        pluginActivityProjection.machineId,
-        pluginActivityProjection.serverId,
-        pluginMessageActionsReady,
-        pluginMessageActionProjection.inputs,
-        pluginMessageActionProjection.phase,
+        pluginMessageActionProjection.accountLifetime,
+        pluginMessageActionProjection.interactionEnabled,
+        pluginMessageActionProjection.machineId,
+        pluginMessageActionProjection.serverId,
+        pluginMessageActionProjection.pluginUiProjection,
         pluginMessageActionScope,
+        pluginMessageActionSlices,
         props.session.id,
     ]);
     pluginMessageActionSnapshotRef.current = pluginMessageActionSnapshot;
@@ -396,9 +445,9 @@ export function useChatListRootState(props: ChatListProps) {
         clientExecutableRegistrationRevision,
         pluginMessageActionScope,
         pluginMessageActionSnapshot !== null,
-        pluginMessageActionProjection.inputs?.pluginUiProjection.actionsById,
-        pluginMessageActionProjection.inputs?.pluginUiProjection.installedPackagesById,
-        pluginMessageActionProjection.inputs?.pluginUiProjection.translationsByPluginId,
+        pluginMessageActionProjection.pluginUiProjection?.actionsById,
+        pluginMessageActionProjection.pluginUiProjection?.installedPackagesById,
+        pluginMessageActionProjection.pluginUiProjection?.translationsByPluginId,
     ]);
     const isPluginTranscriptActivityActionAvailable = React.useCallback((action: Readonly<{
         pluginId: string;
@@ -411,13 +460,13 @@ export function useChatListRootState(props: ChatListProps) {
     // measurement signature, so an offline Action cannot leave a hidden row's
     // reservation behind in the virtualizer.
     const { groupedItems, transcriptMaxTurnEntriesPerListItem } = useTranscriptRootDerivedItems({
-        actionDrafts,
         discardedPendingMessages,
         fork,
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         groupToolCalls,
         groupingMode,
+        hasWorkflowPrompt: forkedTranscriptEnabled ? undefined : hasWorkflowPrompt,
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
@@ -432,7 +481,9 @@ export function useChatListRootState(props: ChatListProps) {
         sessionId: props.session.id,
         sessionTurns: props.session.sessionTurns?.turns ?? null,
         triggerRuns: originRuns.runs,
+        workflowRunStarts,
         toolCallsGroupStrategy,
+        planSteps,
     });
     const onOpenPluginTranscriptActivityAction = React.useCallback((action: Readonly<{
         pluginId: string;
@@ -456,12 +507,18 @@ export function useChatListRootState(props: ChatListProps) {
     ), [
         pluginMessageActionScope,
         pluginMessageActionSnapshot !== null,
-        pluginMessageActionProjection.inputs?.pluginUiProjection.actionsById,
-        pluginMessageActionProjection.inputs?.pluginUiProjection.installedPackagesById,
-        pluginMessageActionProjection.inputs?.pluginUiProjection.translationsByPluginId,
+        pluginMessageActionProjection.pluginUiProjection?.actionsById,
+        pluginMessageActionProjection.pluginUiProjection?.installedPackagesById,
+        pluginMessageActionProjection.pluginUiProjection?.translationsByPluginId,
         props.session.id,
     ]);
     const internalMessagesById = forkedTranscriptEnabled ? messagesById : EMPTY_MESSAGES_BY_ID;
+    const transcriptMarkers = useTranscriptMarkerInputs(
+        props.session,
+        messageIdsOldestFirst.length > 0,
+        transcriptSessionCommon.messageDisplay.accountActorViewerScope ?? null,
+        turnEnds,
+    );
 
     return {
         boundary: {
@@ -471,21 +528,26 @@ export function useChatListRootState(props: ChatListProps) {
             selectionEnabled: transcriptSessionCommon.messageDisplay.transcriptMessageSelectionEnabled === true,
         },
         pluginMessageActionHost,
+        runtimeIssueRepeatCountByMessageId,
         internalProps: {
             metadata: stableSessionMetadata,
             sessionId: props.session.id,
             sessionServerId,
             sessionSurfaceKey,
             sessionActive: props.session.active === true,
-            sessionThinking: props.session.thinking === true,
+            sessionThinking,
             groupingMode,
             forkedTranscriptEnabled,
             items: groupedItems,
+            transcriptMarkers,
+            planSteps,
             maxTurnEntriesPerListItem: transcriptMaxTurnEntriesPerListItem,
             transcriptNavigationEntries,
+            onRailHistoryDemandChange: setRailHistoryDemand,
             messagePins: sessionMessagePins,
             onToggleMessagePin: togglePersistedSessionMessagePin,
             messagesById: internalMessagesById,
+            messageIdsOldestFirst: forkAwareMessageDescriptors?.messageIdsOldestFirst ?? EMPTY_MESSAGE_IDS,
             eventEmphasisByMessageId,
             hostWakeCountByMessageId,
             forkMessageMetadataById: forkAwareMessageDescriptors?.metadataByMessageId ?? null,
@@ -495,11 +557,6 @@ export function useChatListRootState(props: ChatListProps) {
             rollbackRanges,
             rollbackActionsByMessageId,
             isLoaded,
-            bottomNotice: props.bottomNotice,
-            controlledByUserOverride: props.controlledByUserOverride,
-            controlSwitchTo: props.controlSwitchTo ?? null,
-            onRequestSwitchToRemote: props.onRequestSwitchToRemote,
-            externalControlFooter: props.externalControlFooter,
             approvalRequests: props.approvalRequests,
             interaction,
             jumpToSeq: props.jumpToSeq ?? null,

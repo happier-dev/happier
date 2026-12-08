@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHomeHubAccountStore } from './homeHubAccountStore';
-import { HOME_HUB_DEFAULT_LAYOUT, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
+import { getHomeHubDefaultLayoutV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
 
 function fixture() {
@@ -11,6 +11,60 @@ function fixture() {
 }
 
 describe('mounted Home Account Artifact projection', () => {
+    it('shows the last verified layout before a held Artifact read and retains its identity when confirmed', async () => {
+        const { transport, owner } = fixture();
+        await owner.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true });
+        const layout = await owner.read();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const store = createHomeHubAccountStore({
+            accountId: 'one',
+            transport: { ...transport, read: async (...args) => { await held; return transport.read(...args); } },
+            isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+            readWarmProjection: async () => ({ headerVersion: 1, bodyVersion: 1, layout }),
+        });
+        const refresh = store.refresh();
+        try {
+            await Promise.resolve();
+            expect(store.getSnapshot()).toMatchObject({ status: 'ready', hasSnapshot: true, layout, preview: true });
+            await expect(store.dispatch({ kind: 'reset' }, { rethrow: true })).rejects.toMatchObject({ code: 'home_hub_unavailable' });
+            expect(await owner.read()).toEqual(layout);
+        } finally {
+            release();
+            await refresh;
+        }
+        expect(store.getSnapshot().layout).toBe(layout);
+        expect(store.getSnapshot().preview).toBeUndefined();
+    });
+
+    it('keeps Retry available when IndexedDB returns the last layout after the live read fails', async () => {
+        const { boundary, transport, owner } = fixture();
+        await owner.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true });
+        const layout = await owner.read();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const store = createHomeHubAccountStore({
+            accountId: 'one', transport, isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+            async readWarmProjection() {
+                await held;
+                return { headerVersion: 1, bodyVersion: 1, layout };
+            },
+        });
+        boundary.offline(true);
+        await store.refresh();
+        expect(store.getSnapshot().status).toBe('error');
+        release();
+        await held;
+        await Promise.resolve();
+        expect(store.getSnapshot()).toMatchObject({ status: 'error', preview: true, layout });
+        boundary.offline(false);
+        await store.retry();
+        expect(store.getSnapshot()).toMatchObject({ status: 'ready', layout });
+        expect(store.getSnapshot().preview).toBeUndefined();
+    });
+
     it('publishes a group title to a newly loaded client only after its Artifact acknowledgement', async () => {
         const { transport, owner } = fixture();
         await owner.apply({ kind: 'widget_add', instance: { v: 1, id: 'checks',
@@ -135,7 +189,7 @@ describe('mounted Home Account Artifact projection', () => {
         await store.refresh();
         const intent = { kind: 'setup_visibility' as const, stepId: 'addPhone', hidden: true };
         await store.dispatch(intent);
-        expect(store.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'server_unreachable', failedIntent: intent, layout: HOME_HUB_DEFAULT_LAYOUT });
+        expect(store.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'server_unreachable', failedIntent: intent, layout: getHomeHubDefaultLayoutV1() });
         await store.refresh();
         expect(store.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'server_unreachable', failedIntent: intent });
         fail = false;
@@ -161,5 +215,46 @@ describe('mounted Home Account Artifact projection', () => {
         await store.dispatch({ kind: 'reset' });
         expect(await owner.read()).toEqual(acknowledged.layout);
         expect(store.getSnapshot()).toBe(acknowledged);
+    });
+
+    it('does not advance heldRevision when a read races a local write and is discarded (SECURITY-51 L2)', async () => {
+        const { transport, owner } = fixture();
+        await owner.apply({ kind: 'visibility', sectionId: 'setup', hidden: true });
+        let finishRead!: () => void;
+        let readStarted!: () => void;
+        const readGate = new Promise<void>(resolve => { finishRead = resolve; });
+        const readEntered = new Promise<void>(resolve => { readStarted = resolve; });
+        let intercept = false;
+        const racingTransport: HomeHubArtifactTransportV1 = {
+            ...transport,
+            read: async (id, options) => {
+                if (intercept) {
+                    intercept = false;
+                    readStarted();
+                    await readGate;
+                }
+                return transport.read(id, options);
+            },
+        };
+        const store = createHomeHubAccountStore({
+            accountId: 'one',
+            transport: racingTransport,
+            isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+        });
+        await store.refresh();
+        expect(store.holdsRevision({ headerVersion: 1, bodyVersion: 1 })).toBe(true);
+
+        // Start a refresh that will see R2 (headerVersion: 2, bodyVersion: 2), then race it with a local write.
+        intercept = true;
+        const racingRefresh = store.refresh();
+        await readEntered;
+        await store.dispatch({ kind: 'setup_visibility', stepId: 'addMachine', hidden: true });
+        finishRead();
+        await racingRefresh;
+
+        // Because the read was discarded (before !== writes), heldRevision must NOT have advanced to R2.
+        expect(store.holdsRevision({ headerVersion: 2, bodyVersion: 2 })).toBe(false);
+        expect(store.holdsRevision({ headerVersion: 2 })).toBe(false);
     });
 });

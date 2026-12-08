@@ -1,0 +1,100 @@
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
+import { RegistryKindV1Schema } from './registrySourcesV1.js';
+
+export { COMMUNITY_INDEX_HTTP_PATH_V1 } from './registrySourcesV1.js';
+export const COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 = '/v1/account-directory/community-index/publisher-credential';
+
+// String keys fit the shared MySQL indexed String representation. UUIDs are reserved for private Artifact packs.
+const indexedText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
+const nonemptyText = z.string().check(z.trim(), z.minLength(1));
+const count = z.number().check(z.int(), z.nonnegative());
+const publicReportKinds = ['abuse', 'malware', 'impersonation'] as const;
+export const CommunityIndexSlugV1Schema = indexedText.check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  z.refine(value => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value), 'UUIDs identify Artifact packs'));
+export const CommunityIndexVersionV1Schema = indexedText.check(z.regex(/^[0-9A-Za-z][0-9A-Za-z._+-]*$/));
+export const CommunityIndexSlugParamsV1Schema = z.strictObject({ slug: CommunityIndexSlugV1Schema });
+export const CommunityIndexVersionParamsV1Schema = z.strictObject({ slug: CommunityIndexSlugV1Schema, version: CommunityIndexVersionV1Schema });
+export const CommunityIndexCreatorParamsV1Schema = z.strictObject({ accountId: indexedText });
+export const CommunityIndexReportParamsV1Schema = z.strictObject({ reportId: indexedText });
+
+const listingMetadata = {
+  title: indexedText,
+  summary: z.string(),
+  markdownDescription: z.string(),
+  galleryKeys: z.array(indexedText),
+  tags: z.array(indexedText),
+  cover: z.nullable(indexedText),
+  category: z.nullable(indexedText),
+  license: indexedText,
+  publisherByline: indexedText,
+};
+
+export const CommunityIndexVersionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  version: CommunityIndexVersionV1Schema,
+  changelog: z.optional(nonemptyText),
+  payload: RegistryItemPayloadV1Schema,
+}));
+export type CommunityIndexVersionInputV1 = z.infer<typeof CommunityIndexVersionInputV1Schema>;
+
+export const CommunityIndexPublishInputV1Schema = lazyZodSchema(() => z.strictObject({
+  slug: CommunityIndexSlugV1Schema,
+  kind: RegistryKindV1Schema,
+  ...listingMetadata,
+  ...CommunityIndexVersionInputV1Schema.shape,
+}));
+export type CommunityIndexPublishInputV1 = z.infer<typeof CommunityIndexPublishInputV1Schema>;
+export const CommunityIndexMetadataPatchV1Schema = lazyZodSchema(() => {
+  const fields = z.partial(z.strictObject(listingMetadata)).shape;
+  return z.strictObject(fields).check(z.refine(patch => Object.keys(patch).length > 0, 'Specify listing metadata to change'));
+});
+export type CommunityIndexMetadataPatchV1 = z.infer<typeof CommunityIndexMetadataPatchV1Schema>;
+
+export const CommunityIndexVersionSummaryV1Schema = z.strictObject({
+  version: CommunityIndexVersionV1Schema, changelog: z.nullable(z.string()), createdAt: count,
+});
+export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('live'), summary: RegistryItemSummaryV1Schema, markdownDescription: z.string(),
+  galleryKeys: z.array(z.string()), cover: z.nullable(z.string()), creatorAccountId: z.nullable(z.string()),
+  versions: z.array(CommunityIndexVersionSummaryV1Schema),
+}));
+export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.literal('restricted'), reason: z.string() });
+export const CommunityIndexNotFoundV1Schema = z.strictObject({ status: z.literal('not_found') });
+export const CommunityIndexPublisherListingV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string(), slug: CommunityIndexSlugV1Schema, kind: RegistryKindV1Schema,
+  status: z.enum(['live', 'restricted', 'withdrawn']), restrictionReason: z.nullable(z.string()),
+  ...listingMetadata,
+  versions: z.array(CommunityIndexVersionSummaryV1Schema), reportCount: count,
+}));
+export const CommunityIndexMineV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(CommunityIndexPublisherListingV1Schema) }));
+
+export const CommunityIndexPublicReportInputV1Schema = z.strictObject({
+  kind: z.enum(publicReportKinds), details: nonemptyText,
+});
+export const CommunityIndexReportDetailsInputV1Schema = z.strictObject({ details: nonemptyText });
+export const CommunityIndexPresentUserReportInputV1Schema = z.strictObject({
+  ...CommunityIndexReportDetailsInputV1Schema.shape,
+  kind: z.enum([...publicReportKinds, 'copyright_dmca']),
+});
+export const CommunityIndexReportKindV1Schema = z.enum([...publicReportKinds, 'copyright_dmca', 'appeal_counter_notice']);
+export const CommunityIndexReportV1Schema = z.strictObject({
+  id: z.string(), slug: CommunityIndexSlugV1Schema,
+  kind: CommunityIndexReportKindV1Schema, details: z.string(),
+  status: z.enum(['open', 'triaged', 'resolved', 'dismissed']), createdAt: count,
+});
+export const CommunityIndexReportsV1Schema = z.strictObject({ reports: z.array(CommunityIndexReportV1Schema) });
+export const CommunityIndexModerateInputV1Schema = z.strictObject({ reason: nonemptyText });
+export const CommunityIndexReportReceiptV1Schema = z.strictObject({ id: z.string() });
+export const CommunityIndexAdoptionReceiptV1Schema = z.strictObject({ recorded: z.boolean() });
+export const CommunityIndexListingUpdateReceiptV1Schema = CommunityIndexSlugParamsV1Schema;
+export const CommunityIndexPublishReceiptV1Schema = CommunityIndexVersionParamsV1Schema;
+export const CommunityIndexLikeInputV1Schema = z.strictObject({ liked: z.boolean() });
+export const CommunityIndexFollowInputV1Schema = z.strictObject({ following: z.boolean() });
+export const CommunityIndexModerationReceiptV1Schema = z.strictObject({ ok: z.literal(true) });
+export const CommunityIndexActionErrorV1Schema = z.strictObject({ error: z.enum([
+  'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken',
+  'version_exists', 'byline_changed', 'listing_unavailable',
+]) });
+export const CommunityIndexFollowingV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(RegistryItemSummaryV1Schema) }));
+export const CommunityIndexPublisherCredentialV1Schema = z.strictObject({ token: z.string() });

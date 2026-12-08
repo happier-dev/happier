@@ -1,31 +1,134 @@
+import { projectResourceGrantRows, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { resourceGrantRelationsSelect, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
-import { artifactVisibleWhere } from './artifactClassification';
+import { resourceGrantAccessSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
+import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
+import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 
-export function artifactAccessFactsSelect(actorAccountId?: string) {
-    return {
-        accountId: true, account: { select: { encryptionMode: true } },
-        ...resourceGrantRelationsSelect(actorAccountId),
-    } as const;
+export function artifactAccessFactsSelect(actorAccountId?: string | readonly string[]) {
+    return { ...artifactAudienceFactsSelect(actorAccountId), account: { select: { encryptionMode: true } } } as const;
 }
 
-async function readArtifactAccessFactsInTx(tx: Tx, artifactId: string, actorAccountId?: string) {
-    return tx.artifact.findFirst({ where: { id: artifactId, ...artifactVisibleWhere }, select: artifactAccessFactsSelect(actorAccountId) });
+function artifactAudienceFactsSelect(actorAccountId?: string | readonly string[]) {
+    return { id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId) } as const;
 }
 
-export type ArtifactAccessFacts = NonNullable<Awaited<ReturnType<typeof readArtifactAccessFactsInTx>>>;
+export type StoredArtifactAudienceFacts = Omit<StoredArtifactAccessFacts, 'account'> & Partial<Pick<StoredArtifactAccessFacts, 'account'>>;
+type OrdinaryArtifactAudience = Readonly<Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'>>;
 
-export function artifactGrantFacts(row: ArtifactAccessFacts): ResourceGrantAccessFacts {
-    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
-    return { ownerAccountId: row.accountId, encryptionMode: mode.status === 'ready' ? mode.mode : null,
-        accountGrants: row.accountGrants, teamGrants: row.teamGrants, groupGrants: row.groupGrants };
+export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string): Promise<Readonly<{
+    accountIds: readonly string[];
+    ownerAccountId?: string;
+    ordinaryAudience?: OrdinaryArtifactAudience;
+}>> {
+    const row = await tx.artifact.findUnique({ where: { id: artifactId, ...artifactVisibleWhere }, select: artifactAudienceFactsSelect() });
+    if (!row) return { accountIds: [] };
+    if (!isProjectSourceContentStoredKind(row.kind)) {
+        return {
+            accountIds: row.grants.length === 0 ? [row.accountId]
+                : resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] })),
+            ownerAccountId: row.accountId,
+            ordinaryAudience: { accountId: row.accountId, kind: row.kind },
+        };
+    }
+    const [facts] = await withArtifactSourceReadersInTx(tx, [row]);
+    return { accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(facts!)), ownerAccountId: row.accountId };
+}
+
+/** Only a recipient outside the accounts already covered by the fence can require replay. */
+export async function matchesCoveredArtifactAudienceInTx(tx: Tx, artifactId: string,
+    audience: OrdinaryArtifactAudience, accountIds: readonly string[]): Promise<boolean> {
+    // The same list is bound in each grant arm. Use the ordinary audience
+    // reader when the exclusion cannot fit in a single portable statement.
+    if (portableQueryChunks({ values: accountIds, bindingsPerValue: 3,
+        fixedBindings: 12 + TEAM_PRINCIPAL_ROLES_V1.length }).length !== 1) return false;
+    const grants = resourceGrantArmWheres({ notIn: [...accountIds] });
+    return await tx.artifact.findFirst({ where: { id: artifactId, ...artifactVisibleWhere, ...audience,
+        grants: { none: { OR: [grants.account, grants.team, grants.group] } },
+    }, select: { id: true } }) !== null;
+}
+
+async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly string[], actorAccountId?: string) {
+    return tx.artifact.findMany({ where: { id: { in: [...artifactIds] }, ...artifactVisibleWhere }, select: artifactAccessFactsSelect(actorAccountId) });
+}
+
+export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
+export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true }>;
+
+export function artifactGrantFacts(row: StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'>): ResourceGrantAccessFacts {
+    const mode = row.account ? resolveEffectiveAccountEncryptionModeFromAccountRow(row.account) : null;
+    const grants = projectResourceGrantRows(row.grants);
+    return { ownerAccountId: row.accountId, encryptionMode: mode?.status === 'ready' ? row.hostedDeploymentContent ? 'plain' : mode.mode : null,
+        accountGrants: [...grants.accountGrants, ...row.sourceReaderAccounts.map(reader => ({ ...reader, accessLevel: 'view' as const }))],
+        teamGrants: grants.teamGrants, groupGrants: grants.groupGrants };
+}
+
+/** Admit an exact identity set through the same live grant and Artifact lifecycle predicates. */
+export async function readAccessibleArtifactIdsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactIds: readonly string[];
+}>): Promise<ReadonlySet<string>> {
+    const mysql = getDbProviderFromEnv(process.env, 'postgres') === 'mysql';
+    const identifier = (name: string) => prismaRuntime.raw(mysql ? `\`${name}\`` : `"${name}"`);
+    const access = resourceGrantAccessSqlPredicate({ actorAccountId: input.actorAccountId,
+        resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+    const admitted = new Set<string>();
+    for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds)], bindingsPerValue: 1,
+        fixedBindings: access.values.length })) {
+        const rows = await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+            SELECT a.${identifier('id')} FROM ${identifier('Artifact')} a
+            WHERE a.${identifier('id')} IN (${prismaRuntime.join([...ids])})
+                AND a.${identifier('deletedAt')} IS NULL
+                AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(mysql))} AND ${access}`);
+        for (const row of rows) admitted.add(row.id);
+    }
+    const missing = [...new Set(input.artifactIds)].filter(id => !admitted.has(id));
+    const rows: StoredArtifactAccessFacts[] = [];
+    for (const ids of portableQueryChunks({ values: missing, bindingsPerValue: 1, fixedBindings: 1 })) {
+        rows.push(...await tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere },
+            select: artifactAccessFactsSelect(input.actorAccountId) }));
+    }
+    for (const row of await withArtifactSourceReadersInTx(tx, rows, input.actorAccountId)) {
+        if (resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId)) admitted.add(row.id);
+    }
+    return admitted;
+}
+
+/**
+ * Hint writes use the owner fence and read Account currentness separately.
+ * Artifacts without grants or Project Source custody only need owner identity.
+ */
+export async function readArtifactHintAccessFactsInTx(tx: Tx, artifactIds: readonly string[]) {
+    const unshared = new Map<string, ResourceGrantAccessFacts>();
+    for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.artifact.findMany({
+            where: { id: { in: [...ids] }, ...artifactVisibleWhere, grants: { none: {} } },
+            select: { id: true, accountId: true, kind: true },
+        });
+        for (const row of rows) {
+            if (!isProjectSourceContentStoredKind(row.kind)) unshared.set(row.id, artifactGrantFacts({
+                ...row, grants: [], sourceReaderAccounts: [],
+            }));
+        }
+    }
+    const shared = await artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, artifactIds.filter(id => !unshared.has(id)));
+    return new Map([...unshared, ...shared]);
 }
 
 /** Artifact storage only; access policy never loads an Artifact body or content key. */
 export const artifactGrantStorageAdapter: ResourceGrantStorageAdapter = {
+    async readAccessFactsBatchInTx(tx, artifactIds, actorAccountId) {
+        const rows: StoredArtifactAccessFacts[] = [];
+        for (const ids of portableQueryChunks({ values: [...new Set(artifactIds)], bindingsPerValue: 1,
+            fixedBindings: actorAccountId === undefined ? 0 : 3 })) {
+            rows.push(...await readArtifactAccessFactsBatchInTx(tx, ids, actorAccountId));
+        }
+        return new Map((await withArtifactSourceReadersInTx(tx, rows, actorAccountId)).map(row => [row.id, artifactGrantFacts(row)]));
+    },
     async readAccessFactsInTx(tx, artifactId, actorAccountId) {
-        const row = await readArtifactAccessFactsInTx(tx, artifactId, actorAccountId);
-        return row ? artifactGrantFacts(row) : null;
+        return (await artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, [artifactId], actorAccountId)).get(artifactId) ?? null;
     },
 };

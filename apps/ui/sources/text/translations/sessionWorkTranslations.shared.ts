@@ -5,7 +5,8 @@ export const en = {
         title: "Scheduled",
         writesHere: "Writes here",
         empty: "No workflows are scheduled to write here.",
-        step: ({ ordinal, title } : { ordinal: number; title: string }) => `step ${ordinal} · ${title}`,
+        // The step that writes here, by its name: an ordinal beside a name ("step 1 · Summarize") adds nothing a person reads.
+        step: ({ title } : { ordinal: number; title: string }) => title,
         provenanceWorkflowStep: ({ source, step } : { source: string; step: string }) => `From ${source} · step ${step}`,
         notifyOnlyReported: "Only if the agent reported something",
         notifyOnlyReportedDescription: "Skip the notification when the agent returns no text.",
@@ -54,7 +55,6 @@ export const en = {
     subtitle: {
         sessions: ({ count }: { count: number }) => (count === 1 ? '1 session' : `${count} sessions`),
         runs: ({ count }: { count: number }) => (count === 1 ? '1 run' : `${count} runs`),
-        nothingStarted: 'Nothing started',
         archived: ({ count }: { count: number }) => `${count} archived`,
     },
     states: {
@@ -68,6 +68,55 @@ export const en = {
         map: 'Map',
         expandMap: 'Open the map beside the session',
     },
+    questions: {
+        send: ({ count }: { count: number }) => `Send ${count} now`,
+        sent: 'Sent',
+        sentAll: ({ count }: { count: number }) => count === 1 ? 'Sent 1 answer' : `Sent ${count} answers`,
+        sentSome: ({ sent, total }: { sent: number; total: number }) => `Sent ${sent} of ${total}`,
+        replaced: 'Question changed. Your draft is held.',
+        previousDraft: 'Previous draft',
+        unconfirmed: 'Delivery unconfirmed',
+    },
+    comingUp: {
+        title: 'Coming up',
+        automations: 'Automations',
+        openAll: 'Automations',
+        enabledCount: ({ count }: { count: number }) => `${count} on`,
+        failedCount: ({ count }: { count: number }) => `${count} failed`,
+        more: ({ count }: { count: number }) => count === 1 ? '1 more in Automations' : `${count} more in Automations`,
+    },
+    questionOpenElsewhere: 'Answer open in another view',
+    connections: {
+        title: 'Connections',
+        conversations: 'Conversations',
+        conversationAttention: ({ count }: { count: number }) => `${count} need attention`,
+        accounts: 'Accounts',
+        mcpCount: ({ count }: { count: number }) => count === 1 ? '1 MCP server on' : `${count} MCP servers on`,
+        conversationsUnavailable: 'Conversations are unavailable.',
+        runsThisSession: 'Runs this session',
+        signIn: 'Sign in',
+        signInRequired: 'Sign-in required',
+        usage: ({ meter, percent }: { meter: string; percent: number }) => `${meter} · ${percent}% used`,
+        conversationsDescription: 'Chats, channels and mailboxes that talk to this session.',
+        allConversations: 'All conversations',
+        mcpDescription: 'What it can use while it works. A switch here changes this session only.',
+        accountsDescription: 'Who it acts as. Signed in once in Settings.',
+    },
+    automationsPane: {
+        pauseBot: ({ name }: { name: string }) => `Pause ${name}`,
+        pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don't replay when you resume.",
+        suggestions: 'Suggestions',
+        suggestionsDescription: ({ name }: { name: string }) => `${name} can review its memory and recent work once a week.`,
+        lookAround: 'Look around',
+        lookAroundDescription: 'Runs weekly upkeep for this Bot.',
+        suggestionsSaveFailed: 'Could not save suggestions',
+        openRun: 'Open run',
+    },
+    botControls: {
+        pause: 'Pause',
+        resume: 'Resume',
+        openWork: 'Open Work',
+    },
     map: {
         folded: ({ names }: { names: string }) => `Finished work stays in List: ${names}`,
         backgroundRuns: ({ count }: { count: number }) => (count === 1 ? "1 background run" : `${count} background runs`),
@@ -79,14 +128,17 @@ export const en = {
         unarchive: 'Unarchive',
     },
     putUnder: {
-        title: "Put under…",
-        subtitle: "Report to another session",
+        title: "Report to…",
+        subtitle: "Set who this session reports to",
+        leadSessions: "Sessions that lead work",
+        otherSessions: "Other sessions",
+        noteDeliveryUnconfirmed: "Lead changed. Note delivery isn’t confirmed.",
         search: "Find a session",
         topLevel: "Top level — reports to no one",
         errors: {
             cycle: "That session already reports to this one",
             changed: "This session was just moved. Try again",
-            forbidden: "You can’t put it under that session",
+            forbidden: "You can’t set that session as lead",
             failed: "Couldn’t move this session",
         },
     },
@@ -96,6 +148,8 @@ export const en = {
         backgroundRun: 'Background run',
     },
     showMore: ({ count }: { count: number }) => `Show ${count} more`,
+    showOlderSessions: ({ count }: { count: number }) => `Show ${count} older`,
+    hideOlderSessions: 'Hide older',
     role: {
         none: 'None',
         handsOff: 'hands-off',
@@ -107,6 +161,17 @@ export const en = {
     },
     row: {
         a11y: ({ title, status }: { title: string; status: string }) => `${title}, ${status}`,
+        reportsTo: ({ lead }: { lead: string }) => `reports to ${lead}`,
+        asksQuestion: 'asks a question',
+        needsApproval: ({ tool }: { tool: string }) => `wants approval: ${tool}`,
+        asksPermission: 'asks for permission',
+    },
+    /** A worker's card under Work › Needs you (lab session-orchestration W1): what it asks, and the way to its chat. */
+    needsYou: {
+        questions: ({ count }: { count: number }) => count === 1 ? '1 question' : `${count} questions`,
+        permissions: ({ count }: { count: number }) => count === 1 ? '1 permission' : `${count} permissions`,
+        showInChat: 'Show in chat',
+        answered: ({ answered, total }: { answered: number; total: number }) => `${answered} of ${total} answered`,
     },
     progress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total}`,
     strip: {
@@ -118,15 +183,34 @@ export const en = {
     leadArchived: ({ count }: { count: number }) => `This session is archived · ${count} still working`,
     managedBy: 'Managed by',
     plan: 'Plan',
+    digest: {
+        title: 'Digest',
+        fromMemory: 'from memory',
+        latestUpdate: 'latest update',
+        refresh: 'Ask for a fresh digest',
+        refreshRequest: 'Please post a fresh digest: what needs me, and what has moved since your last one.',
+        statusSentence: ({ title, status }: { title: string; status: string }) => `${title} ${status}.`,
+        empty: 'Nothing yet. Its memory summary, or the latest update from a session it manages, shows here.',
+        unavailable: 'The digest can\'t be read on this device.',
+    },
     runsStale: 'Workflow runs may be out of date',
     list: {
         level: ({ level }: { level: number }) => `Level ${level}`,
+        coordinator: 'Coordinator',
         subSessions: ({ count }: { count: number }) => (count === 1 ? '1 sub-session' : `${count} sub-sessions`),
         transcriptSessions: ({ count }: { count: number }) => `Sessions · ${count}`,
         showReports: ({ name, count }: { name: string; count: number }) => (count > 0 ? `Show ${count} sessions under ${name}` : `Show sessions under ${name}`),
         hideReports: ({ name }: { name: string }) => `Hide sessions under ${name}`,
         reportsWorking: ({ count }: { count: number }) => `${count} working`,
+        botPaused: 'Paused · nothing new starts',
+        /** A Bot row's hover card (lab session-orchestration list-L1 hover): what runs now, and what is scheduled next. */
+        botCardNow: 'Now',
+        botCardNext: 'Next',
+        asksTopic: ({ topic }: { topic: string }) => `Asks: ${topic}`,
         reportsNeedYou: ({ count }: { count: number }) => (count === 1 ? '1 sub-session needs you' : `${count} sub-sessions need you`),
+        reportsDoneA11y: ({ finished, total }: { finished: number; total: number }) => `${finished} of ${total} sub-sessions done`,
+        progressA11y: ({ label, done, total }: { label: string; done: number; total: number }) => (label ? `${label}, ${done} of ${total} done` : `${done} of ${total} done`),
+        noteAge: ({ age }: { age: string }) => `${age} ago`,
     },
     archive: {
         alsoArchiveReports: ({ count }: { count: number }) => (count === 1 ? 'Also archive 1 sub-session' : `Also archive ${count} sub-sessions`),
@@ -148,7 +232,7 @@ export const en = {
 };
 
 
-export const notifyEnglish = { en: { attention: 'Notify me when this needs me', armed: 'You’ll be notified', cancel: 'Cancel notification', failed: 'Couldn’t update the notification. Try again.', turnFinished: 'This session’s turn finished.', needsYou: 'This session needs you.', settings: 'Notification settings' } };
+export const notifyEnglish = { en: { attention: 'Notify me when this needs me', cancel: 'Cancel notification', failed: 'Couldn’t update the notification. Try again.', turnFinished: 'This session’s turn finished.', needsYou: 'This session needs you.', settings: 'Notification settings' } };
 
 
 export const runNotifyEnglish = { en: { run: 'Notify me when this finishes', runFinished: 'This run finished.', runNeedsYou: 'This run needs you.', setup: 'Set up notifications', walkthroughUpdate: 'Your walkthrough has an update.', commitPlanUpdate: 'Your commit proposals have an update.' } };

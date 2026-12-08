@@ -27,6 +27,27 @@ function applied(result: ReturnType<typeof applyWorkBoardIntentV1>): WorkBoardsV
 }
 
 describe('WorkBoardV1', () => {
+    it('requires an Artifact creation id for new Boards while retaining stored ids and item references', () => {
+        for (const id of ['board', '', '22222222-2222-4222-7222-222222222222']) {
+            expect(WorkBoardIntentV1Schema.safeParse({ kind: 'create', board: { id, name: 'Board' } }).success).toBe(false);
+        }
+        const id = '22222222-2222-4222-8222-222222222222';
+        expect(WorkBoardIntentV1Schema.parse({ kind: 'create', board: { id, name: 'Board' } }))
+            .toEqual({ kind: 'create', board: { id, name: 'Board' } });
+        const stored = WorkBoardsV1Schema.parse({ v: 1, boards: [{ id: 'retained', name: 'Old Board',
+            source: { picked: [session('home', 'non-uuid-session')] } }] });
+        expect(stored.boards[0]).toMatchObject({ id: 'retained', source: { picked: [session('home', 'non-uuid-session')] } });
+        expect(applied(applyWorkBoardIntentV1(stored, WorkBoardIntentV1Schema.parse({
+            kind: 'update', boardId: 'retained', patch: { name: 'Renamed' },
+        }))).boards[0]).toMatchObject({ id: 'retained', name: 'Renamed' });
+    });
+    it.each([{ futureCore: { value: 'narrow' } }, { extensions: { 'acme.future': { kind: 'future', value: true } } }])('preserves unknown stored filter narrowing without accepting a current mutation (%j)', narrowing => {
+        const filter = { ...normalizeSessionListFilterV1({ homeServerIds: ['home'] }), ...narrowing };
+        const board = { ...createWorkBoardV1({ id: 'future', name: 'Future' }), source: { picked: [], filter } };
+        const stored = WorkBoardsV1Schema.parse({ v: 1, boards: [board] });
+        expect(stored.boards[0]?.source.filter).toEqual(filter);
+        expect(WorkBoardV1StrictSchema.safeParse(board).success).toBe(false);
+    });
     it('normalizes external plugin task references without mixing their identities or losing positions', () => {
         const ref = { kind: 'task', qualifiedId: { serverId: ' home-a ', id: ' issue-7 ' }, pluginId: ' com.acme.tasks ' };
         const other = { ...ref, pluginId: 'com.other.tasks' };
@@ -65,19 +86,20 @@ describe('WorkBoardV1', () => {
         expect(stored.boards[0]?.source.unknown?.picked).toEqual([ref]);
     });
 
-    it('reads known persisted fields and drops extras throughout the Board collection', () => {
+    it('drops presentation extras but preserves unknown filter narrowing in the Board collection', () => {
         const ref = session('home-a', 's1');
         const key = buildWorkBoardItemKeyV1(ref);
-        const filter = normalizeSessionListFilterV1({ audiences: [{ kind: 'team', serverId: 'home-a', teamId: 'team' }],
-            tagIds: [{ serverId: 'home-a', tagId: 'tag' }] });
+        const filter = normalizeSessionListFilterV1({ audiences: { include: [{ kind: 'team', serverId: 'home-a', teamId: 'team' }], exclude: [] },
+            tagIds: { include: [{ serverId: 'home-a', tagId: 'tag' }], exclude: [] } });
         const board = { ...createWorkBoardV1({ id: 'b1', name: 'B' }), source: { sections: ['needs_you'], filter, picked: [ref] },
             positionsByItemRef: { [key]: { x: 24, y: 48 } } };
         const stored = { ...board, extra: true, source: { ...board.source, extra: true,
-            filter: { ...filter, extra: true, audiences: filter.audiences.map(value => ({ ...value, extra: true })),
-                tagIds: filter.tagIds.map(value => ({ ...value, extra: true })) },
+            filter: { ...filter, extra: true, audiences: { ...filter.audiences, include: filter.audiences.include.map(value => ({ ...value, extra: true })) },
+                tagIds: { ...filter.tagIds, include: filter.tagIds.include.map(value => ({ ...value, extra: true })) } },
             picked: [{ ...ref, extra: true, qualifiedId: { ...ref.qualifiedId, extra: true } }] },
             positionsByItemRef: { [key]: { x: 24, y: 48, extra: true } } };
-        expect(WorkBoardsV1Schema.parse({ v: 1, boards: [stored], extra: true })).toEqual({ v: 1, boards: [board] });
+        expect(WorkBoardsV1Schema.parse({ v: 1, boards: [stored], extra: true })).toEqual({ v: 1,
+            boards: [{ ...board, source: { ...board.source, filter: { ...filter, extra: true } } }] });
         for (const value of [stored, { ...board, source: stored.source }, { ...board, positionsByItemRef: stored.positionsByItemRef }]) {
             expect(WorkBoardV1StrictSchema.safeParse(value).success).toBe(false);
         }
@@ -345,6 +367,29 @@ describe('WorkBoardV1', () => {
         expect(next.pinnedInSessions).toBe(true);
         expect(next.snap).toBe(true);
         expect(next.positionsByItemRef).toEqual({ [key]: { x: 10, y: 20 } });
+    });
+
+    it('persists Board inputs and replays partial and reset edits through the Board owner', () => {
+        const base = boardsWith(createWorkBoardV1({ id: 'b1', name: 'Metrics' }));
+        const set = WorkBoardIntentV1Schema.parse({ kind: 'board_inputs', boardId: 'b1', bindings: {
+            period: { kind: 'value', value: 'last_30_days' }, environment: { kind: 'value', value: 'production' },
+        } });
+        const first = applied(applyWorkBoardIntentV1(base, set));
+        const persisted = WorkBoardsV1Schema.parse(JSON.parse(JSON.stringify(first)));
+        expect(persisted.boards[0]?.context).toEqual({
+            period: { kind: 'value', value: 'last_30_days' }, environment: { kind: 'value', value: 'production' },
+        });
+        const changed = applied(applyWorkBoardIntentV1(persisted, WorkBoardIntentV1Schema.parse({
+            kind: 'board_inputs', boardId: 'b1', bindings: { period: { kind: 'value', value: 'last_7_days' } }, paths: ['period'],
+        })));
+        expect(changed.boards[0]?.context).toEqual({
+            period: { kind: 'value', value: 'last_7_days' }, environment: { kind: 'value', value: 'production' },
+        });
+        const reset = applied(applyWorkBoardIntentV1(changed, WorkBoardIntentV1Schema.parse({
+            kind: 'board_inputs_reset', boardId: 'b1', paths: ['period'],
+        })));
+        expect(reset.boards[0]?.context).toEqual({ environment: { kind: 'value', value: 'production' } });
+        expect(WorkBoardsV1Schema.parse({ v: 1, boards: [createWorkBoardV1({ id: 'old', name: 'Old' })] }).boards[0]?.context).toBeUndefined();
     });
 
 });

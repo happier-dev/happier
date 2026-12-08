@@ -4,20 +4,18 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import type { ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { createPlainMachineRowFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-// The Machine RPC transport is a network boundary; the observation reader, Trust API and Account
-// admission beneath it remain real.
-const machineTransport = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (...args: unknown[]) => machineTransport.read(...args),
-}));
+// The external daemon responder runs below the real scoped RPC, encryption and admission owners.
+const machineTransport = { read: vi.fn() };
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -32,15 +30,24 @@ const mutatePath = `${PROJECT_TRUST_ROUTE_V1}/mutate`;
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
 const randomBytes = (size: number) => new Uint8Array(size).fill(9);
 function encrypted(payload: unknown, kind: 'project_setup_trust' | 'account_profile_record' = 'project_setup_trust') {
-    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind, material, payload, randomBytes }) };
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload, randomBytes }) };
 }
 beforeEach(async () => {
     machineTransport.read.mockReset();
+    installSessionActionRpcBoundary(request => {
+        const separator = request.method.indexOf(':');
+        if (separator < 1) throw new Error('Expected a Machine daemon RPC');
+        return machineTransport.read({ machineId: request.method.slice(0, separator),
+            method: request.method.slice(separator + 1), payload: request.params });
+    });
     await homes.reset();
     installHomeGovernanceBoundaries(homes);
     await loadSyncSingletonForTests();
     const serverId = await homes.addHome({ name: 'Trust Home', serverUrl: 'https://trust-api.test', accountId: 'approver', active: false });
     scope = { serverId, accountId: 'approver' };
+    homes.answer(serverId, '/v1/machines/target', { body: { machine: createPlainMachineRowFixture({
+        id: 'target', accountId: 'approver', machine: createMachineFixture({ id: 'target', activeAt: Date.now() }),
+    }) } });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     homes.answer(serverId, readPath, { body: { status: 'present', revision: 4, content: { t: 'plain', v: value } } });
     homes.answer(serverId, mutatePath, { body: { status: 'updated', revision: 5, cursor: 1 } });
@@ -136,10 +143,12 @@ describe('Project Trust captured UI Account API', () => {
             installHomeGovernanceBoundaries(homes);
         }
     });
-    it('remembers only the captured Account’s currently accepted exact checkout, not another Account’s rows or a moved root', async () => {
+    it.each(['associated', 'self'] as const)('remembers only the captured Account’s currently accepted exact checkout through its %s Project, not another Account’s rows or a moved root', async association => {
         const { storage } = await import('@/sync/domains/state/storage');
-        const { decideProjectSetupConsent } = await import('@/components/projects/projectSetup/projectSetupConsentDecision');
-        const workspace = { id: 'accepted', serverId: scope.serverId, machineId: 'machine', rootPath: '/checkout', projectKey: 'project', createdAtMs: 1 };
+        const { rememberAdmittedProjectSetupConsent } = await import('@/sync/ops/actions/projectSetupTrustConsent');
+        const projectId = association === 'associated' ? 'project' : 'accepted';
+        const workspace = { id: 'accepted', serverId: scope.serverId, machineId: 'machine', rootPath: '/checkout',
+            ...(association === 'associated' ? { projectKey: projectId } : {}), createdAtMs: 1 };
         const address = { serverId: workspace.serverId, workspaceId: workspace.id, machineId: workspace.machineId, rootPath: workspace.rootPath };
         const rows = { scope, status: 'ready', coverage: 'complete', workspaceRefs: [workspace], relationships: [], organizations: [], revisionsByPhysicalKey: {} } satisfies ProjectAccountRowsSnapshot;
         const operation = heldOperation(scope, address, value.reviewedEffectDigest);
@@ -149,7 +158,7 @@ describe('Project Trust captured UI Account API', () => {
             { ...rows, workspaceRefs: [{ ...workspace, rootPath: '/moved-checkout' }] },
         ]) {
             storage.setState({ profileScope: scope, projectAccountRows: snapshot });
-            expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope, workspace: address, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+            expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
                 .toEqual({ kind: 'unavailable', code: 'project_unavailable' });
             expect(homes.requestsFor(readPath)).toEqual([]);
             expect(homes.requestsFor(mutatePath)).toEqual([]);
@@ -158,17 +167,17 @@ describe('Project Trust captured UI Account API', () => {
         machineTransport.read.mockResolvedValueOnce({ kind: 'found', operation: operation.snapshot })
             .mockResolvedValueOnce({ kind: 'found', operation: { ...operation.snapshot, setupReview: undefined,
                 domainRef: { ...operation.snapshot.domainRef!, cwd: '/worker-checkout/setup-subdirectory' } } });
-        expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope, workspace: address, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'remembered', operation: expect.objectContaining({ operationId: operation.snapshot.operationId }) });
         expect(homes.requestsFor(mutatePath).map(request => ProjectTrustMutationRequestV1Schema.parse(request.input)))
-            .toEqual([{ project: { serverId: workspace.serverId, projectId: 'project' }, expectedRevision: 'absent',
-                content: { t: 'plain', v: { project: { serverId: workspace.serverId, projectId: 'project' },
+            .toEqual([{ project: { serverId: workspace.serverId, projectId }, expectedRevision: 'absent',
+                content: { t: 'plain', v: { project: { serverId: workspace.serverId, projectId },
                     reviewedEffectDigest: value.reviewedEffectDigest, approvedAtMs: expect.any(Number) } } }]);
     });
     it('remembers the retained review through a registered Source Home alias without accepting an unknown Home', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-        const { decideProjectSetupConsent } = await import('@/components/projects/projectSetup/projectSetupConsentDecision');
+        const { rememberAdmittedProjectSetupConsent } = await import('@/sync/ops/actions/projectSetupTrustConsent');
         // Home-published identities use the protocol's srv_ shape; the real profile owner retains
         // the device-local URL id as an alias of this portable Home identity.
         const alias = await homes.addHome({ name: 'Alias Trust Home', serverUrl: 'https://alias-trust.test',
@@ -184,15 +193,18 @@ describe('Project Trust captured UI Account API', () => {
             relationships: [], organizations: [], revisionsByPhysicalKey: {},
         } });
         const operation = heldOperation(captured, canonicalWorkspace, value.reviewedEffectDigest);
-        expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope: captured, workspace: { ...workspace, serverId: 'unknown-home' },
-            operation, reviewedEffectDigest: value.reviewedEffectDigest })).toEqual({ kind: 'unavailable', code: 'project_setup_review_unavailable' });
+        expect(await rememberAdmittedProjectSetupConsent({ scope: captured, workspace: { ...workspace, serverId: 'unknown-home' },
+            operation, reviewedEffectDigest: value.reviewedEffectDigest })).toEqual({ kind: 'unavailable', code: 'project_unavailable' });
         expect(machineTransport.read).not.toHaveBeenCalled();
         homes.answer(alias, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        homes.answer(alias, '/v1/machines/target', { body: { machine: createPlainMachineRowFixture({
+            id: 'target', accountId: 'approver', machine: createMachineFixture({ id: 'target', activeAt: Date.now() }),
+        }) } });
         homes.answer(alias, readPath, { body: { status: 'absent' } });
         homes.answer(alias, mutatePath, { body: { status: 'updated', revision: 1, cursor: 1 } });
         machineTransport.read.mockResolvedValueOnce({ kind: 'found', operation: operation.snapshot })
             .mockResolvedValueOnce({ kind: 'found', operation: { ...operation.snapshot, setupReview: undefined } });
-        expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope: captured, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        expect(await rememberAdmittedProjectSetupConsent({ scope: captured, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'remembered', operation: expect.objectContaining({ operationId: operation.snapshot.operationId }) });
         expect(homes.requestsFor(mutatePath).map(request => ProjectTrustMutationRequestV1Schema.parse(request.input)))
             .toEqual([{ project: { serverId, projectId: 'project' }, expectedRevision: 'absent',
@@ -202,7 +214,7 @@ describe('Project Trust captured UI Account API', () => {
     });
     it('remeasures the retained target review before replacing Trust, including an already matching grant', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
-        const { decideProjectSetupConsent } = await import('@/components/projects/projectSetup/projectSetupConsentDecision');
+        const { rememberAdmittedProjectSetupConsent } = await import('@/sync/ops/actions/projectSetupTrustConsent');
         const workspace = { serverId: scope.serverId, workspaceId: 'accepted', machineId: 'source', rootPath: '/checkout' };
         storage.setState({ profileScope: scope, projectAccountRows: {
             scope, status: 'ready', coverage: 'complete', workspaceRefs: [{ id: 'accepted', serverId: scope.serverId,
@@ -216,22 +228,22 @@ describe('Project Trust captured UI Account API', () => {
         machineTransport.read.mockResolvedValue({ kind: 'found', operation: {
             ...operation.snapshot, setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-on-worker' },
         } });
-        expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'changed' });
         expect(homes.requestsFor(mutatePath)).toEqual([]);
         expect(homes.requestsFor(readPath)).toEqual([]);
-        expect(machineTransport.read.mock.calls[0]?.[0]).toMatchObject({ machineId: 'target', serverId: scope.serverId,
-            accountId: scope.accountId, payload: { operationId: 'held-operation' } });
+        expect(machineTransport.read.mock.calls[0]?.[0]).toMatchObject({ machineId: 'target', payload: { operationId: 'held-operation' } });
     });
     it('does not replace consent without a current review producer, and does not report Allowed after continuation reholds', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
-        const { decideProjectSetupConsent } = await import('@/components/projects/projectSetup/projectSetupConsentDecision');
+        const { rememberAdmittedProjectSetupConsent } = await import('@/sync/ops/actions/projectSetupTrustConsent');
         const workspace = { serverId: scope.serverId, workspaceId: 'accepted', machineId: 'source', rootPath: '/checkout' };
         storage.setState({ profileScope: scope, projectAccountRows: {
             scope, status: 'ready', coverage: 'complete', workspaceRefs: [{ id: 'accepted', serverId: scope.serverId,
                 machineId: 'source', rootPath: '/checkout', projectKey: 'project', createdAtMs: 1 }],
             relationships: [], organizations: [], revisionsByPhysicalKey: {},
         } });
+        const { decideProjectSetupConsent } = await import('@/components/projects/projectSetup/projectSetupConsentDecision');
         expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope, workspace, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'unavailable', code: 'project_setup_requester_review_unavailable' });
         expect(homes.requestsFor(mutatePath)).toEqual([]);
@@ -244,7 +256,7 @@ describe('Project Trust captured UI Account API', () => {
             { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef!, sourceWorkspace: undefined } },
         ]) {
             machineTransport.read.mockResolvedValue({ kind: 'found', operation: snapshot });
-            expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+            expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
                 .toEqual({ kind: 'unavailable', code: 'project_setup_review_unavailable' });
             expect(homes.requestsFor(readPath)).toEqual([]);
             expect(homes.requestsFor(mutatePath)).toEqual([]);
@@ -253,7 +265,7 @@ describe('Project Trust captured UI Account API', () => {
         machineTransport.read.mockResolvedValueOnce({ kind: 'found', operation: operation.snapshot })
             .mockResolvedValueOnce({ kind: 'found', operation: { ...operation.snapshot,
                 setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-after-write' } } });
-        expect(await decideProjectSetupConsent({ decision: 'untilChanged', scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'changed' });
         expect(homes.requestsFor(mutatePath)).toHaveLength(1);
     });
@@ -298,13 +310,76 @@ describe('Project Trust captured UI Account API', () => {
             await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: expect.stringMatching(/project_trust_(identity_mismatch|content_mode_mismatch)/u) });
         }
     });
+    it('seals remembered consent with the admitted Account write format and still reads predecessor consent', async () => {
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://trust-api.test', { serverId: scope.serverId });
+        if (!credentials) throw new Error('Missing boundary credentials');
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: credentials.token, secret: Buffer.from(material.secret).toString('base64url') });
+        homes.answer(scope.serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+        homes.answer(scope.serverId, '/v1/account/encryption/currentness', { body: {
+            ...createLegacyAccountEncryptionCurrentnessFixture({ secret: material.secret }), accountScopedWriteV2At: 5000,
+        } });
+        homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: encrypted(value) } });
+        const api = await import('./apiProjectTrust');
+        expect(await api.readProjectTrust(scope, project)).toEqual({ status: 'present', revision: 4, value });
+        await api.rememberReviewedProjectEffect(scope, { ...value, currentEffectDigest: value.reviewedEffectDigest, expectedRevision: 4 });
+        const mutation = ProjectTrustMutationRequestV1Schema.parse(homes.requestsFor(mutatePath)[0]?.input);
+        if (mutation.content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: mutation.content.c,
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) } })?.value).toEqual(value);
+    });
+    it('remembers consent with verified rotated custody and a different current Account root', async () => {
+        const { createProjectTrustClientForAccount } = await import('./apiProjectTrust');
+        const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+        const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+        const old = createLegacyAccountEncryptionCurrentnessFixture({ secret: material.secret });
+        const rotatedSecret = new Uint8Array(32).fill(17);
+        const locator = new Uint8Array(32).fill(29);
+        const contentRoot = deriveAccountContentRootV2(rotatedSecret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+        const currentness = { ...old, signingKeyFingerprint, rotatedContentKeyFingerprint, accountScopedWriteV2At: 5000 };
+        const managed = await TokenStorage.getCredentialsForServerUrl('https://trust-api.test', { serverId: scope.serverId });
+        if (!managed) throw new Error('Missing boundary credentials');
+        const credentials = { token: managed.token, secret: Buffer.from(rotatedSecret).toString('base64url'),
+            recoveryLocator: Buffer.from(locator).toString('base64url') };
+        const encryption = await createEncryptionFromAuthCredentials(credentials, {
+            signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
+            readHistory: { readContent: async () => { throw new Error('New consent does not need recovery history'); } },
+        });
+        let written: unknown;
+        const client = createProjectTrustClientForAccount({ ...scope, credentials, assertCurrent: () => undefined,
+            resolveAccountEncryption: async () => ({ accountMode: 'e2ee' as const, encryption }),
+            request: async (path, init) => {
+                if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+                if (path === mutatePath) {
+                    written = JSON.parse(String(init?.body));
+                    return Response.json({ status: 'updated', revision: 5, cursor: 9 });
+                }
+                throw new Error(`Unexpected request ${path}`);
+            },
+        });
+        try {
+            await client.remember({ ...value, currentEffectDigest: value.reviewedEffectDigest, expectedRevision: 4 });
+            const { content } = ProjectTrustMutationRequestV1Schema.parse(written);
+            if (content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+            expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c,
+                material: { type: 'contentRoot', contentRoot } })?.value).toEqual(value);
+            expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', ciphertext: content.c,
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) } })).toBeNull();
+        } finally { encryption.retireAccountMaterial(); }
+    });
     it('fails closed on incompatible Account content, missing E2EE material and unavailable storage before disclosure', async () => {
         const api = await import('./apiProjectTrust');
         homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: encrypted(value) } });
         await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: 'project_trust_content_mode_mismatch' });
         homes.answer(scope.serverId, readPath, { status: 503, body: { error: 'project_trust_storage_unavailable', reason: 'account-mode-mismatch' } });
         await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
-        homes.answer(scope.serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+        homes.answer(scope.serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret: material.secret }) });
+        homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: encrypted(value) } });
         await expect(api.readProjectTrust(scope, project)).rejects.toMatchObject({ code: 'project_trust_encryption_material_unavailable' });
     });
     it('does not expose credential-bearing native HTTP errors through public read or Remember failures', async () => {

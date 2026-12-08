@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ModelCatalogRow } from './buildModelCatalogRows';
-import { formatModelCatalogRowDetail } from './formatModelCatalogRowDetail';
+import { formatModelCatalogRowDetail, formatModelCatalogRowFacts } from './formatModelCatalogRowDetail';
 
 function row(overrides: Partial<ModelCatalogRow>): ModelCatalogRow {
     return {
@@ -12,10 +12,14 @@ function row(overrides: Partial<ModelCatalogRow>): ModelCatalogRow {
         state: 'not_installed',
         progress: null,
         loadedArtifactBytes: null,
+        languages: null,
+        archiveBytes: null,
+        inUse: null,
         lastError: null,
         isDefault: false,
         canInstall: true,
         canRemove: false,
+        canSetDefault: false,
         licenseReview: null,
         sourcePluginId: null,
         ...overrides,
@@ -34,7 +38,7 @@ describe('formatModelCatalogRowDetail', () => {
             state: 'ready',
             loadedArtifactBytes,
         }));
-        expect(ready).toContain('5.24 MB model files');
+        expect(ready).toContain('5.24\u00A0MB model files');
         // Installed (cold) reports no loaded-artifact line even if a value leaks through.
         const installed = formatModelCatalogRowDetail(row({
             state: 'installed',
@@ -46,5 +50,39 @@ describe('formatModelCatalogRowDetail', () => {
     it('appends the last error message for error rows', () => {
         const detail = formatModelCatalogRowDetail(row({ state: 'error', lastError: 'boom' }));
         expect(detail).toContain('boom');
+    });
+});
+
+describe('formatModelCatalogRowFacts', () => {
+    it('leaves out languages the catalog does not list, and still says an unknown download size', () => {
+        const facts = formatModelCatalogRowFacts(row({ languages: null, archiveBytes: null }));
+        expect(facts).toBe('Download size unknown');
+    });
+
+    it('names one or two languages and counts longer lists, with the archive size as a download', () => {
+        expect(formatModelCatalogRowFacts(row({ languages: ['en'], archiveBytes: 487_170_055 })))
+            .toBe('English · 487\u00A0MB download');
+        expect(formatModelCatalogRowFacts(row({ languages: ['bg', 'hr', 'cs', 'da', 'nl'], archiveBytes: null })))
+            .toBe('5 languages · Download size unknown');
+    });
+
+    it('says what an installed model covers and its size, never a download', () => {
+        for (const state of ['installed', 'ready', 'warming', 'evicted'] as const) {
+            expect(formatModelCatalogRowFacts(row({ state, languages: ['en'], archiveBytes: null }))).toBe('English');
+        }
+        expect(formatModelCatalogRowFacts(row({ state: 'installed', languages: null, archiveBytes: 82_000_000 })))
+            .toBe('82\u00A0MB');
+        expect(formatModelCatalogRowFacts(row({ state: 'ready', languages: ['en'], archiveBytes: 1, loadedArtifactBytes: 82_000_000 })))
+            .toBe('English · 82\u00A0MB');
+        expect(formatModelCatalogRowFacts(row({ state: 'error', languages: ['en'], archiveBytes: null })))
+            .toBe('English · Download size unknown');
+    });
+});
+
+describe('formatModelCatalogRowDetail in-use', () => {
+    it('says In use only when the daemon reported a live lease on an installed pack', () => {
+        expect(formatModelCatalogRowDetail(row({ state: 'ready', inUse: true }))).toBe('In use');
+        expect(formatModelCatalogRowDetail(row({ state: 'ready', inUse: null }))).toBe('Ready');
+        expect(formatModelCatalogRowDetail(row({ state: 'not_installed', inUse: true }))).toBe('Not installed');
     });
 });

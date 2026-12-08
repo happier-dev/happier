@@ -1,6 +1,6 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import type { HappierSelectionActionBarAction } from '@happier-dev/plugin-ui/presentation';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -13,17 +13,17 @@ import {
     type SessionBulkActionRequest,
     type SessionBulkActionTarget,
 } from '@/components/sessions/actions/sessionBulkActionExecution';
-import {
-    listSessionBulkActionDescriptors,
-    type SessionBulkActionDescriptor,
-} from '@/components/sessions/actions/sessionBulkActionPresentation';
+import { type SessionBulkActionDescriptor } from '@/components/sessions/actions/sessionBulkActionPresentation';
+import { listSessionSelectionBarDescriptors } from '@/components/sessions/authoring/bulk/bulkSessionComposerEntry';
+import { buildBulkSessionComposeHref } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
+import { useRouter } from 'expo-router';
 import { buildSessionBulkActionResultSummary } from '@/components/sessions/actions/sessionActionResultMessages';
-import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { SelectionActionBar, type SelectionActionBarAction } from '@/components/ui/selection/SelectionActionBar';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
+import { useClaimSidebarNewSessionSlot } from '@/components/ui/navigation/sidebarNewSessionSlot';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import type { SessionFolderWorkspaceRefV1 } from '@/sync/domains/session/folders';
 import {
     useOptionalSessionListSelectionActions,
     useOptionalSessionListSelectionState,
@@ -33,7 +33,13 @@ import { Icon } from '@/components/ui/icons/Icon';
 
 type MoveFolderSelection = Readonly<{
     folderId: string | null;
-    destinationWorkspace: SessionFolderWorkspaceRefV1;
+    destinationServerId: string;
+    executionContext?: Pick<SessionBulkActionExecutionContext, 'setSessionFolderAssignment'>;
+}>;
+
+type PreparedBulkAction = Readonly<{
+    request: SessionBulkActionRequest;
+    executionContext?: Pick<SessionBulkActionExecutionContext, 'setSessionFolderAssignment'>;
 }>;
 
 export type SessionListSelectionActionBarHostProps = Readonly<{
@@ -48,8 +54,7 @@ type RunningActionState = Readonly<{
     progress: SessionBulkActionProgressSnapshot;
 }>;
 
-type ConfirmActionState = Readonly<{
-    request: SessionBulkActionRequest;
+type ConfirmActionState = PreparedBulkAction & Readonly<{
     descriptor: SessionBulkActionDescriptor;
     targets: readonly SessionBulkActionTarget[];
 }>;
@@ -167,6 +172,11 @@ const stylesheet = StyleSheet.create(() => ({
         alignItems: 'center',
         pointerEvents: 'box-none',
     },
+    phoneHost: {
+        bottom: 0,
+        left: 0,
+        right: 0,
+    },
     stateMarker: {
         position: 'absolute',
         width: 0,
@@ -177,7 +187,7 @@ const stylesheet = StyleSheet.create(() => ({
 
 export function SessionListSelectionActionBarHost(props: SessionListSelectionActionBarHostProps = {}): React.ReactElement | null {
     const styles = stylesheet;
-    const safeAreaInsets = useOptionalSafeAreaInsets();
+    const phone = useDeviceType() === 'phone';
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const selection = useOptionalSessionListSelectionState();
     const selectionActions = useOptionalSessionListSelectionActions();
@@ -195,26 +205,36 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         }
         return targets;
     }, [props.targetsByKey, selection.selectedKeys, selection.visibleOrderedKeys]);
-    const actionDescriptors = React.useMemo(() => listSessionBulkActionDescriptors({
+    const router = useRouter();
+    // Compose leads the bar as its one primary action; the shipped mutations follow and fold under ⋯.
+    const actionDescriptors = React.useMemo(() => listSessionSelectionBarDescriptors({
         targets: selectedTargets,
         tagsEnabled: props.tagsEnabled === true,
         moveEnabled: typeof props.onRequestMoveToFolder === 'function',
-    }), [props.onRequestMoveToFolder, props.tagsEnabled, selectedTargets]);
+        composeTitle: t('sessionsList.selectionCompose'),
+        seed: { targets: selectedTargets.flatMap(target => target.serverId
+            ? [{ serverId: target.serverId, sessionId: target.sessionId }] : []) },
+        // The composer froze its targets; the list returns to browsing (lab bc compose frames).
+        onNavigate: (dataId) => {
+            router.push(buildBulkSessionComposeHref(dataId) as never);
+            selectionActions?.exit();
+        },
+    }), [props.onRequestMoveToFolder, props.tagsEnabled, router, selectedTargets, selectionActions]);
     const visible = selection.isSelectionMode || runningAction !== null || result !== null || confirmAction !== null;
     const presentedCountRef = React.useRef(selection.count);
     if (selection.isSelectionMode) {
         presentedCountRef.current = selection.count;
     }
     const presentedCount = selection.isSelectionMode ? selection.count : presentedCountRef.current;
-    const actionBarBottomInset = resolveSelectionActionBarBottomInset({
-        bottomChromeHeight,
-        safeAreaBottom: safeAreaInsets.bottom,
-        isWeb: Platform.OS === 'web',
-    });
-    const visibleEligibleKeys = React.useMemo(() => selection.visibleOrderedKeys.filter((key) => (
-        selection.eligibleKeys.has(key) && props.targetsByKey?.has(key) === true
-    )), [props.targetsByKey, selection.eligibleKeys, selection.visibleOrderedKeys]);
-    const hasUnselectedVisibleTargets = visibleEligibleKeys.some((key) => !selection.selectedKeys.has(key));
+    // In the desktop column the bar takes the floating "+" slot while it shows; the "+" steps aside.
+    const newSessionSlotBottom = useClaimSidebarNewSessionSlot(!phone && visible);
+    const actionBarBottomInset = resolveSelectionActionBarBottomInset({ bottomChromeHeight, newSessionSlotBottom });
+    // Select all is offered while it would add a row: the visible, eligible rows the selection owner's
+    // selectAllVisible takes. `targetsByKey` holds only the selected rows' targets, so it cannot decide this.
+    const hasUnselectedVisibleTargets = React.useMemo(() => selection.visibleOrderedKeys.some((key) => {
+        const entityKey = selection.entityKeysByOccurrenceKey?.get(key) ?? key;
+        return selection.eligibleKeys.has(entityKey) && !selection.selectedKeys.has(entityKey);
+    }), [selection.eligibleKeys, selection.entityKeysByOccurrenceKey, selection.selectedKeys, selection.visibleOrderedKeys]);
 
     const applyRemainingSelection = React.useCallback((nextResult: SessionBulkActionExecutionResult) => {
         selectionActions?.setSelectedKeys(nextResult.remainingSelectedKeys);
@@ -223,6 +243,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
     const executeAction = React.useCallback(async (
         action: SessionBulkActionRequest,
         targetSnapshot: readonly SessionBulkActionTarget[] = selectedTargets,
+        executionContext?: PreparedBulkAction['executionContext'],
     ) => {
         if (!selectionActions) return;
         setConfirmAction(null);
@@ -239,6 +260,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                 targets,
                 context: {
                     ...(props.bulkActionContext ?? {}),
+                    ...executionContext,
                     cancelSignal: {
                         isCancelled: () => cancelStateRef.current?.cancelled === true,
                     },
@@ -267,7 +289,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         }
     }, [applyRemainingSelection, props.bulkActionContext, selectedTargets, selectionActions]);
 
-    const resolveActionRequest = React.useCallback(async (actionId: SessionBulkActionId): Promise<SessionBulkActionRequest | null> => {
+    const resolveActionRequest = React.useCallback(async (actionId: SessionBulkActionId): Promise<PreparedBulkAction | null> => {
         switch (actionId) {
             case SESSION_BULK_ACTION_IDS.tagsAdd:
             case SESSION_BULK_ACTION_IDS.tagsRemove:
@@ -286,28 +308,31 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     },
                 );
                 const tags = parsePromptTags(prompted);
-                return tags ? { id: actionId, tags } : null;
+                return tags ? { request: { id: actionId, tags } } : null;
             }
             case SESSION_BULK_ACTION_IDS.moveToFolder: {
                 const selectedTarget = await props.onRequestMoveToFolder?.(selectedTargets);
                 return selectedTarget
                     ? {
-                        id: SESSION_BULK_ACTION_IDS.moveToFolder,
-                        folderId: selectedTarget.folderId,
-                        destinationWorkspace: selectedTarget.destinationWorkspace,
+                        request: { id: SESSION_BULK_ACTION_IDS.moveToFolder,
+                            folderId: selectedTarget.folderId,
+                            destinationServerId: selectedTarget.destinationServerId },
+                        executionContext: selectedTarget.executionContext,
                     }
                     : null;
             }
-            default:
-                return simpleBulkActionRequest(actionId);
+            default: {
+                const request = simpleBulkActionRequest(actionId);
+                return request ? { request } : null;
+            }
         }
     }, [props.onRequestMoveToFolder, selectedTargets]);
 
     const handleActionPress = React.useCallback(async (descriptor: SessionBulkActionDescriptor) => {
         if (runningAction) return;
-        let request: SessionBulkActionRequest | null;
+        let prepared: PreparedBulkAction | null;
         try {
-            request = await resolveActionRequest(descriptor.id);
+            prepared = await resolveActionRequest(descriptor.id);
         } catch (error) {
             const failedResult = buildFailureResult({
                 actionId: descriptor.id,
@@ -318,17 +343,17 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
             applyRemainingSelection(failedResult);
             return;
         }
-        if (!request) return;
+        if (!prepared) return;
         if (descriptor.requiresConfirmation) {
             setResult(null);
             setConfirmAction({
-                request,
+                ...prepared,
                 descriptor,
                 targets: [...selectedTargets],
             });
             return;
         }
-        await executeAction(request);
+        await executeAction(prepared.request, selectedTargets, prepared.executionContext);
     }, [applyRemainingSelection, executeAction, resolveActionRequest, runningAction, selectedTargets]);
 
     const handleCancelRunningAction = React.useCallback(() => {
@@ -362,7 +387,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         label: string;
         labelAccessibilityLabel?: string;
         labelTestID?: string;
-        actions: readonly HappierSelectionActionBarAction[];
+        count?: number;
+        selectAll?: React.ComponentProps<typeof SelectionActionBar>['selectAll'];
+        actions: readonly SelectionActionBarAction[];
         dismiss: React.ComponentProps<typeof SelectionActionBar>['dismiss'];
     }> = runningAction
         ? {
@@ -405,7 +432,8 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                         label: confirmDescriptor.title,
                         accessibilityLabel: t('sessionsList.selectionConfirmA11yLabel', { action: confirmDescriptor.title }),
                         emphasis: confirmDescriptor.destructive ? 'destructive' : 'primary',
-                        onPress: () => executeAction(confirmAction.request, confirmAction.targets),
+                        renderIcon: (color, size) => <Icon name={confirmDescriptor.icon} size={size} color={color} />,
+                        onPress: () => executeAction(confirmAction.request, confirmAction.targets, confirmAction.executionContext),
                     }],
                     dismiss: {
                         label: t('common.cancel'),
@@ -417,27 +445,30 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     label: t('sessionsList.selectionSelectedCount', { count: presentedCount }),
                     labelAccessibilityLabel: t('sessionsList.selectionA11ySelectedCount', { count: presentedCount }),
                     labelTestID: 'session-list-selection-count-label',
+                    count: presentedCount,
+                    // Select all lives with the count, offered while some visible Sessions are not selected yet.
+                    ...(hasUnselectedVisibleTargets ? { selectAll: {
+                        testID: 'session-list-selection-select-all-visible',
+                        label: t('sessionsList.selectionSelectAllVisible'),
+                        shortcutCommandId: 'sessions.selection.selectAll' as const,
+                        onPress: () => selectionActions?.selectAllVisible(),
+                    } } : {}),
                     actions: [
-                        ...actionDescriptors.map((descriptor): HappierSelectionActionBarAction => ({
+                        ...actionDescriptors.map((descriptor): SelectionActionBarAction => ({
                             id: descriptor.id,
                             testID: `session-list-selection-action-${safeActionTestId(descriptor.id)}`,
                             label: descriptor.title,
-                            emphasis: descriptor.destructive ? 'destructive' : 'secondary',
+                            placement: 'kind' in descriptor ? undefined : descriptor.placement,
+                            emphasis: 'kind' in descriptor ? 'primary' : descriptor.destructive ? 'destructive' : 'secondary',
                             disabled: selectedTargets.length === 0,
-                            renderIcon: (color) => <Icon name={descriptor.icon} size={14} color={color} />,
-                            onPress: () => handleActionPress(descriptor),
+                            renderIcon: (color, size) => <Icon name={descriptor.icon} size={size} color={color} />,
+                            onPress: () => 'kind' in descriptor ? descriptor.onPress() : handleActionPress(descriptor),
                         })),
-                        ...(hasUnselectedVisibleTargets ? [{
-                            id: 'select-all-visible',
-                            testID: 'session-list-selection-select-all-visible',
-                            label: t('sessionsList.selectionSelectAllVisible'),
-                            accessibilityLabel: t('sessionsList.selectionSelectAllVisibleA11yLabel'),
-                            onPress: () => selectionActions?.selectAllVisible(),
-                        }] : []),
                     ],
                     dismiss: {
                         testID: 'session-list-selection-cancel',
                         label: t('sessionsList.selectionCancelA11yLabel'),
+                        shortcutCommandId: 'sessions.selection.clear',
                         onPress: handleCancelSelection,
                     },
                 };
@@ -446,15 +477,19 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         <View
             testID="session-list-selection-action-bar-host"
             pointerEvents="box-none"
-            style={[styles.host, { bottom: actionBarBottomInset }]}
+            // On a phone the bar is the page's pinned bar (it takes the tab bar's slot); in a column it floats here.
+            style={[styles.host, phone ? styles.phoneHost : { bottom: actionBarBottomInset }]}
         >
-            <SelectionActionBar
+            <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessions}
+                placement={phone ? 'pinned' : 'inline'}
                 visible={visible}
                 testID={visible ? 'session-list-selection-action-bar' : undefined}
                 accessibilityLabel={t('sessionsList.selectionA11ySelectedCount', { count: presentedCount })}
                 label={barState.label}
                 labelAccessibilityLabel={barState.labelAccessibilityLabel}
                 labelTestID={barState.labelTestID}
+                count={barState.count}
+                selectAll={barState.selectAll}
                 actions={barState.actions}
                 dismiss={barState.dismiss}
             />

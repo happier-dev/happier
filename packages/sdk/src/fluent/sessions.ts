@@ -1,5 +1,4 @@
 import type { PublicActionInputById, PublicActionResultById } from '../actions/generated.js';
-import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionListQueryV1 } from '@happier-dev/protocol';
 import type { FollowTranscriptOptions, HappierTranscriptItem } from '../subscriptions.js';
 import type { HappierSessionController, HappierSessionLiveOptions } from '../live/types.js';
@@ -21,7 +20,7 @@ type SessionSpawnSuccessWithInitialInputFailure = SessionSpawnSuccessResult & Re
   initialInput: SessionSpawnInitialInputFailure;
 }>;
 type AgentBackendInventoryItem = PublicActionResultById['agents.backends.list']['items'][number];
-type AgentIdentity = SessionSpawnActionInput['agentTarget']['identity'];
+type AgentIdentity = NonNullable<SessionSpawnActionInput['agentTarget']>['identity'];
 
 /**
  * Author-facing Session creation input for a client already bound to a
@@ -46,8 +45,8 @@ export type HappierSessionSpawnOptions = ActionExecutionOptions;
 
 /** Exact folder membership and tag membership each use ANY; the two filters combine with AND. */
 export type HappierSessionListInput = Readonly<Partial<Pick<SessionListQueryV1,
-  'folderIds' | 'tagIds' | 'storage' | 'includeInactive' | 'cursor' | 'limit'
->>>;
+  'folderIds' | 'storage' | 'includeInactive' | 'cursor' | 'limit'
+>> & { tagIds?: SessionListQueryV1['tagIds']['include'] }>;
 
 type HappierMachineSessionOptions = Readonly<Omit<ActionExecutionOptions, 'target'>>;
 
@@ -214,7 +213,7 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
       runs: createSessionExecutionRuns<TOptions>({ sessionId: id, execute: params.execute, optionsForSession }),
       send: async (message: string, options?: TOptions) => await params.execute(
         'session.message.send',
-        bindPublicActionInput('session.message.send', { sessionId: id, message }, options?.requestId),
+        await bindPublicActionInput('session.message.send', { sessionId: id, message }, options?.requestId),
         optionsForSession(options),
       ),
       sendAndWait: async (message: string, input = {}, options?: TOptions) => {
@@ -223,7 +222,7 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
         const { wait: _legacyWait, ...fields } = { ...input, wait: undefined };
         return await params.execute(
           'session.message.send',
-          bindPublicActionInput(
+          await bindPublicActionInput(
             'session.message.send',
             { ...fields, sessionId: id, message, reply: 'wait' },
             options?.requestId,
@@ -233,19 +232,19 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
       },
       waitForIdle: async (input = {}, options?: TOptions) => await params.execute(
         'session.wait.idle',
-        bindPublicActionInput('session.wait.idle', { ...input, sessionId: id }, options?.requestId),
+        await bindPublicActionInput('session.wait.idle', { ...input, sessionId: id }, options?.requestId),
         optionsForSession(options),
       ),
       history: async (input = {}, options?: TOptions) => await params.execute(
         'session.transcript.get',
-        bindPublicActionInput('session.transcript.get', { ...input, sessionId: id }, options?.requestId),
+        await bindPublicActionInput('session.transcript.get', { ...input, sessionId: id }, options?.requestId),
         optionsForSession(options),
       ),
       followTranscript: (options?: FollowTranscriptOptions) => params.followTranscript(id, options),
       live: (options?: HappierSessionLiveOptions) => params.live(id, options),
       stop: async (options?: TOptions) => await params.execute(
         'session.stop',
-        bindPublicActionInput('session.stop', { sessionId: id }, options?.requestId),
+        await bindPublicActionInput('session.stop', { sessionId: id }, options?.requestId),
         optionsForSession(options),
       ),
     });
@@ -256,16 +255,15 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
       const { folderIds, tagIds, cursor, limit, storage, includeInactive, ...query } = input;
       return await params.execute(
         'session.list',
-        bindPublicActionInput('session.list', { query: {
+        await bindPublicActionInput('session.list', { query: {
           v: 1,
           storage: storage === undefined ? 'active' : storage,
           includeInactive: includeInactive === undefined ? true : includeInactive,
           scope: 'all_accessible',
           attention: 'any',
-          audiences: [],
+          audiences: { include: [], exclude: [] },
           ...query,
-          // The fluent query accepts immutable inputs; the public Action request owns its array.
-          tagIds: [...(tagIds ?? [])],
+          tagIds: { include: [...(tagIds ?? [])], exclude: [] },
           ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
           ...(cursor === undefined ? {} : { cursor }),
           ...(limit === undefined ? {} : { limit }),
@@ -277,6 +275,7 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
       const { agent, initialMessage, ...actionInput } = input;
       let identity: AgentIdentity;
       if (agent.startsWith('agent:')) {
+        const { parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
         const target = parseBackendTargetKeyV2(agent);
         if (target.kind !== 'agent') throw new HappierAgentUnavailableError(agent, 'identity_unavailable');
         // A create-only grant need not admit catalog discovery. The canonical
@@ -290,7 +289,7 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
         );
         identity = resolveAgentIdentity(inventory.items, agent);
       }
-      const result = await params.spawn(bindPublicActionInput('session.spawn_new', {
+      const result = await params.spawn(await bindPublicActionInput('session.spawn_new', {
         ...actionInput,
         ...(initialMessage === undefined ? {} : { initialInput: { text: initialMessage } }),
         agentTarget: { kind: 'agent', identity },

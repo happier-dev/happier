@@ -19,7 +19,16 @@ import { PluginAgentUiBehaviorContributionV2Schema } from './v2.js';
 const SUPPORTED_DECLARATION = {
   behavior: {
     descriptorId: 'acme.uiBehavior.v1',
-    permissions: { footer: { usePermissionUpdates: true, stopHandling: 'denyAndAbortRun' } },
+    connectedServices: {
+      poolSettings: [{
+        id: 'native-limit-waiting',
+        kind: 'boolean',
+        policyKey: 'nativeUsageLimitContinuation',
+        serviceLocalIds: ['subscription', 'api'],
+        titleKey: 'acme.pool.nativeWaiting',
+        subtitleKey: 'acme.pool.nativeWaitingDescription',
+      }],
+    },
     resume: {
       experimentSwitches: [{
         id: 'acme.fastResume',
@@ -112,6 +121,17 @@ function parse(value: unknown) {
 }
 
 describe('public Agent UI authoring grammar', () => {
+  it('refuses retired permission answer policy declarations', () => {
+    expect(PluginAgentUiBehaviorContributionV2Schema.safeParse({ behavior: { permissions: {
+      promptProtocol: 'claude', footer: { usePermissionUpdates: true, stopHandling: 'denyAndAbortRun' },
+    } } }).success).toBe(false);
+  });
+  it('admits boolean runtime selection without a spawn configuration output', () => {
+    expect(parse({ behavior: { payload: { sessionExtras: {
+      values: ['sdk', 'terminal'], settingKey: { scope: 'account', localId: 'useTerminal' },
+      booleanValues: { true: 'terminal', false: 'sdk' }, defaultValue: 'sdk',
+    } } } }).success).toBe(true);
+  });
   it('admits an optional Agent identity hue without requiring behavior or controls', () => {
     const declaration = { identityColor: { light: '#eb6834', dark: '#d95926' } };
     const result = parse(declaration);

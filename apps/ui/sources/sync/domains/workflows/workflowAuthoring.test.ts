@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 
 import {
   buildWorkflowEditorDraftFromDefinition,
@@ -10,19 +11,17 @@ import {
   listWorkflowProducerOptions,
   listWorkflowStepOverriddenFields,
   projectWorkflowRunInputFields,
-  repairWorkflowPullRequestInput,
   resolveEffectiveWorkflowStepExecution,
   resolveWorkflowExportBlockedReason,
   resolveWorkflowIssueBlockId,
   resolveWorkflowReferenceScopeFacts,
   resolveWorkflowRunBlockedReason,
   resolveWorkflowSaveBlockedReason,
-  resolveWorkflowStepFieldInheritance,
   validateWorkflowEditorDraft,
   workflowIssuesForBlock,
 } from './workflowAuthoring';
-import { createWorkflowEditorDraft, type WorkflowEditorDraft } from './workflowEditorDraft';
-import { collectWorkflowBlockIds, createWorkflowBlock, setWorkflowDefaultField, setWorkflowInputs, setWorkflowStepExecutionField, setWorkflowStepText, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { createWorkflowEditorDraft, insertWorkflowStarterExample, type WorkflowEditorDraft } from './workflowEditorDraft';
+import { collectWorkflowBlockIds, createWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs, setWorkflowStepExecutionField, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 const CLAUDE_AGENT_TARGET = {
   kind: 'agent' as const,
@@ -49,35 +48,33 @@ function draftWith(blocks: readonly WorkflowBlock[]): WorkflowEditorDraft {
 }
 
 describe('draft validation through the canonical validator', () => {
-  it.each([false, true])('explicitly repairs the selected nested=%s PR step without rewriting authored content', nested => {
-    const selected = step('selected', '  Keep these authored bytes\n');
-    const loop = createWorkflowBlock('loop', new Set<string>());
-    if (loop.kind !== 'loop') throw new Error('Expected loop fixture');
-    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
-      blocks: [nested ? { ...loop, body: [selected] } : selected, step('literal')],
+  it('publishes the first prompt result as the final output of a new blank workflow', () => {
+    const blank = createWorkflowEditorDraft({ draftId: 'first-workflow', defaults: { agentTarget: CLAUDE_AGENT_TARGET } });
+    const firstStep = blank.blocks[0]!;
+    const draft = setWorkflowStepText(blank, firstStep.id, 'Summarize the work.');
+
+    const validation = validateWorkflowEditorDraft(draft);
+    expect(validation.valid).toBe(true);
+    expect(validation.normalizedDefinition?.finalOutput).toEqual({
+      kind: 'result', producer: { blockId: firstStep.id, scope: { kind: 'current' } }, path: [],
     });
-    const repaired = repairWorkflowPullRequestInput({ definition, stepId: 'selected' });
-    expect(repaired?.inputs).toEqual([{ name: 'prUpdate', valueType: 'json', required: true }]);
-    expect(walkWorkflowBlocks(repaired?.blocks ?? []).find(block => block.id === 'selected'))
-      .toMatchObject({ document: selected.document, input: [{ kind: 'input', name: 'prUpdate' }] });
-    expect(repaired?.blocks[1]).toBe(definition.blocks[1]);
-    expect(definition.inputs).toEqual([]);
-    expect(walkWorkflowBlocks(definition.blocks).find(block => block.id === 'selected')).toMatchObject({ input: [] });
-    if (!repaired) throw new Error('Expected explicit repair');
-    expect(repairWorkflowPullRequestInput({ definition: repaired, stepId: 'selected' })).toBe(repaired);
+    expect(validateWorkflowEditorDraft(setWorkflowFinalOutput(draft, null)).normalizedDefinition?.finalOutput).toBeUndefined();
   });
-  it('does not reinterpret incompatible declared inputs or select a different step during repair', () => {
-    const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
-      inputs: [{ name: 'prUpdate', valueType: 'string', required: true }], defaults: {}, blocks: [step('literal')],
-    });
-    expect(repairWorkflowPullRequestInput({ definition, stepId: 'literal' })).toBeNull();
-    expect(repairWorkflowPullRequestInput({ definition: { ...definition, inputs: [] }, stepId: 'missing' })).toBeNull();
-    expect(repairWorkflowPullRequestInput({ definition: { ...definition, inputs: [],
-      blocks: [step('no-input', '', { inputMode: 'none' })] }, stepId: 'no-input' })).toBeNull();
+
+  it('replaces the untouched prompt and its default result when starting from an example', () => {
+    const blank = createWorkflowEditorDraft({ draftId: 'first-workflow' });
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'ask-once')!;
+    const { draft, replacedPlaceholder } = insertWorkflowStarterExample(blank, example);
+
+    expect(replacedPlaceholder).toBe(true);
+    expect(draft.blocks).toHaveLength(1);
+    expect(draft.blocks[0]?.id).not.toBe(blank.blocks[0]?.id);
+    expect(draft.finalOutput?.producer.blockId).toBe(draft.blocks[0]?.id);
   });
+
   it('keeps portable role declarations in the current draft admitted by Run now', () => {
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [],
-      defaults: { engine: { role: 'portable_builder' } }, blocks: [step('build')],
+      defaults: { roleId: 'portable_builder' }, blocks: [step('build')],
       roles: [{ roleId: 'portable_builder', name: 'Builder', instructions: 'Build carefully', runsAs: { kind: 'session' } }],
     });
     const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Portable', definition });
@@ -216,11 +213,10 @@ describe('draft validation through the canonical validator', () => {
 
     const reopenedStep = reopened.blocks[1] as WorkflowStep;
     expect(reopenedStep.execution?.terminal).toEqual(terminal);
-    expect(resolveWorkflowStepFieldInheritance(reopenedStep, 'terminal')).toBe('override');
     expect(reopenedStep.execution?.connectedServices).toBeNull();
-    expect(resolveWorkflowStepFieldInheritance(reopenedStep, 'connectedServices')).toBe('override');
     // Untouched by this step, so it still inherits the workflow default.
-    expect(resolveWorkflowStepFieldInheritance(reopenedStep, 'runtimeDescriptorV1')).toBe('inherited');
+    expect(listWorkflowStepOverriddenFields(reopenedStep)).toEqual(expect.arrayContaining(['terminal', 'connectedServices']));
+    expect(listWorkflowStepOverriddenFields(reopenedStep)).not.toContain('runtimeDescriptorV1');
     expect(resolveEffectiveWorkflowStepExecution(reopened, reopenedStep).runtimeDescriptorV1)
       .toEqual(runtimeDescriptorV1);
 
@@ -231,13 +227,13 @@ describe('draft validation through the canonical validator', () => {
 describe('inheritance projection', () => {
   it('distinguishes inherited, overridden and explicitly-null fields', () => {
     const base = setWorkflowDefaultField(draftWith([step('a')]), 'profileId', 'reviewer');
-    expect(resolveWorkflowStepFieldInheritance(base.blocks[0] as WorkflowStep, 'profileId')).toBe('inherited');
+    expect(listWorkflowStepOverriddenFields(base.blocks[0] as WorkflowStep)).not.toContain('profileId');
 
     const overridden = setWorkflowStepExecutionField(base, 'a', 'profileId', 'auditor');
-    expect(resolveWorkflowStepFieldInheritance(overridden.blocks[0] as WorkflowStep, 'profileId')).toBe('override');
+    expect(listWorkflowStepOverriddenFields(overridden.blocks[0] as WorkflowStep)).toContain('profileId');
 
     const explicitNull = setWorkflowStepExecutionField(base, 'a', 'profileId', null);
-    expect(resolveWorkflowStepFieldInheritance(explicitNull.blocks[0] as WorkflowStep, 'profileId')).toBe('override');
+    expect(listWorkflowStepOverriddenFields(explicitNull.blocks[0] as WorkflowStep)).toContain('profileId');
   });
 
   it('keeps an override equal to the current default explicit when the default later changes', () => {
@@ -390,9 +386,20 @@ describe('command eligibility', () => {
       code: 'invalid_max_concurrent',
       path: `/blocks/0/maxConcurrent`,
     });
-    expect(resolveWorkflowRunBlockedReason({ validation, targetResolved: true })).toBe('definition_invalid');
+    expect(resolveWorkflowRunBlockedReason({ draft, validation, targetResolved: true })).toBe('definition_invalid');
     expect(resolveWorkflowSaveBlockedReason({ draft, validation })).toBe('definition_invalid');
     expect(resolveWorkflowExportBlockedReason({ validation })).toBe('definition_invalid');
+  });
+});
+
+describe('Run now with no steps', () => {
+  it('reads a workflow with no steps as steps_required, ahead of its Machine and folder', () => {
+    const draft = createWorkflowEditorDraft({ draftId: 'draft-empty', name: 'Empty', blocks: [] });
+    const validation = validateWorkflowEditorDraft(draft);
+    expect(resolveWorkflowRunBlockedReason({ draft, validation, targetResolved: false })).toBe('steps_required');
+    expect(resolveWorkflowRunBlockedReason({ draft, validation, targetResolved: true })).toBe('steps_required');
+    // A command already in flight still answers first.
+    expect(resolveWorkflowRunBlockedReason({ draft, validation, targetResolved: true, pending: true })).toBe('pending');
   });
 });
 

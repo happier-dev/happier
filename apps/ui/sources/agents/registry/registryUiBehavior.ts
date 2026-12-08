@@ -1,20 +1,18 @@
 import type { ReactNode } from 'react';
-import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents';
 import { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { type ExternalSessionsAgentId, ExternalSessionLinkEnsureRequest, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { PendingDeliveryDetailV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import type { AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import type { AgentUiAccountingSourcePresentationV1, AgentUiConnectedServicePoolSettingV1, AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
-import type { AgentCoreConfig, AgentId, BundledAgentId, CanonicalAgentId, PermissionPromptProtocol } from './registryCore';
+import type { AgentId, CanonicalAgentId } from './registryCore';
 import {
-    CANONICAL_AGENT_IDS,
-    getAgentCore,
     isBundledAgentId,
     resolveAgentIdFromFlavor,
     resolveAgentIdFromSessionMetadata,
@@ -30,16 +28,12 @@ import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUnivers
 import type { GoalActionCapabilities } from '@/components/sessions/workState/goalActionVisibility';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput';
+import type { BooleanOptionActionChipDefinition } from './agentUiBehavior/booleanOptionChipPlacement';
 import type { PendingInputServerWireMode } from '@/sync/engine/pending/pendingInputServerWireContract';
+import { readOwnerMetadataFromSessionLike } from './agentUiBehaviorDescriptors';
 import {
-    BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS,
-    type BundledAgentUiBehaviorDescriptor,
-} from './generatedBundledPluginEntries.uiBehaviorOverrides';
-import {
-    createAgentUiBehaviorFromDescriptor,
-    readOwnerMetadataFromSessionLike,
-} from './agentUiBehaviorDescriptors';
-import {
+    CANONICAL_AGENTS_UI_BEHAVIOR,
+    mergeAgentUiBehavior,
     resolveProjectedAgentUiBehaviorEntry,
     type ProjectedAgentUiBehaviorEntry,
 } from './agentUiBehaviorProjection';
@@ -109,14 +103,6 @@ function mergeAgentBehaviorSettings(
 }
 
 export type AgentTranscriptStorageMode = 'persisted' | 'direct';
-export type AgentPermissionFooterStopHandling = 'denyOnly' | 'denyAndAbortRun';
-export type AgentPermissionFooterBehavior = Readonly<{
-    usePermissionUpdates: boolean;
-    forceReadOnlyAfterStop: boolean;
-    supportsExecPolicyAmendment: boolean;
-    stopHandling: AgentPermissionFooterStopHandling;
-}>;
-
 export type AgentAskUserQuestionDialogBehavior = Readonly<{
     dialogId: string;
     settingMutation?: Readonly<{
@@ -198,7 +184,15 @@ export type AgentSessionSubagentLaunchSurface = Readonly<{
     launchInput?: PluginUiJsonValueV1;
 }>;
 
+export type AgentUiPoolSetting = Readonly<AgentUiConnectedServicePoolSettingV1 & {
+    pluginId: string;
+    title?: string;
+    subtitle?: string;
+}>;
+
 export type AgentUiBehavior = Readonly<{
+    accountingSourcePresentation?: readonly Readonly<AgentUiAccountingSourcePresentationV1[number] & { translatedTitle?: string }>[];
+    connectedServices?: Readonly<{ poolSettings: readonly AgentUiPoolSetting[] }>;
     /**
      * The bundled Agent that owns this behavior. It is deliberately absent
      * for the neutral unknown fallback so callers cannot mistake an unknown
@@ -237,18 +231,6 @@ export type AgentUiBehavior = Readonly<{
     }>;
     guidance?: Readonly<{
         includeInSessionGettingStartedCliExamples?: boolean;
-    }>;
-    permissions?: Readonly<{
-        /**
-         * Which permission-prompt conversation this Agent speaks. It selects the
-         * footer's whole semantic action model — button set, handlers and
-         * terminal-decision reading — not just its wording, so it is a behavior
-         * fact rather than presentation. A bundled Agent's build-time core
-         * supplies it here; an installed Agent declares it in the same public
-         * block, so the footer has ONE owner for both.
-         */
-        promptProtocol?: PermissionPromptProtocol;
-        footer?: Partial<AgentPermissionFooterBehavior>;
     }>;
     askUserQuestion?: AgentAskUserQuestionBehavior;
     resume?: Readonly<{
@@ -289,6 +271,13 @@ export type AgentUiBehavior = Readonly<{
         }>) => Record<string, unknown> | undefined;
     }>;
     newSession?: Readonly<{
+        /** Account dependencies are declared beside the descriptor interpreter that reads them. */
+        configuredRuntimeSettingKeys?: readonly string[];
+        /** Account reads made by installable dependency and resume experiment callbacks. */
+        availabilitySettingKeys?: readonly string[];
+        transcriptStorageSettingKeys?: readonly string[];
+        /** Parsed native declarations for descriptive consumers; no chip factories or option-state reads. */
+        agentInputExtraActionChipDefinitions?: readonly BooleanOptionActionChipDefinition[];
         /** Agent-authored portable runtime choice, bound to its declared setting. */
         runtimeDescriptorV1?: Readonly<{
             backendMode: Readonly<{
@@ -298,7 +287,7 @@ export type AgentUiBehavior = Readonly<{
         }>;
         resolveConfiguredRuntimeKind?: (ctx: {
             agentId: AgentLookupId;
-            settings: Settings;
+            settings: Readonly<Record<string, unknown>>;
             pluginSettings?: AgentPluginSettingsSnapshot | null;
         }) => string | null;
         buildNewSessionOptions?: (ctx: {
@@ -313,7 +302,7 @@ export type AgentUiBehavior = Readonly<{
         }) => ReadonlyArray<AgentInputExtraActionChip> | undefined;
         supportsTranscriptStorageMode?: (ctx: {
             agentId: AgentLookupId;
-            settings: Settings;
+            settings: Readonly<Record<string, unknown>>;
             storageMode: AgentTranscriptStorageMode;
         }) => boolean;
         getPreflightIssues?: (ctx: NewSessionPreflightContext) => readonly NewSessionPreflightIssue[];
@@ -471,183 +460,15 @@ export function resolveAgentPluginSettingsPreflightIssue(
     };
 }
 
-function mergeMessageBehavior(
-    a: AgentUiBehavior['message'] | undefined,
-    b: AgentUiBehavior['message'] | undefined,
-): AgentUiBehavior['message'] | undefined {
-    if (!a && !b) return undefined;
-    if (!a?.buildOverrides || !b?.buildOverrides) {
-        return { ...(a ?? {}), ...(b ?? {}) };
-    }
-    return {
-        ...a,
-        ...b,
-        buildOverrides: (ctx) => {
-            const first = a.buildOverrides?.(ctx) ?? ctx.metaOverrides;
-            return b.buildOverrides?.({
-                ...ctx,
-                metaOverrides: first,
-            }) ?? first;
-        },
-    };
-}
+export { CANONICAL_AGENTS_UI_BEHAVIOR };
 
-function mergeAgentUiBehavior(a: AgentUiBehavior, b: AgentUiBehavior): AgentUiBehavior {
-    const message = mergeMessageBehavior(a.message, b.message);
-    return {
-        ...(b.agentId ? { agentId: b.agentId } : a.agentId ? { agentId: a.agentId } : {}),
-        ...(a.pendingDelivery || b.pendingDelivery
-            ? { pendingDelivery: { ...(a.pendingDelivery ?? {}), ...(b.pendingDelivery ?? {}) } }
-            : {}),
-        ...(a.attachedSessionTerminal || b.attachedSessionTerminal
-            ? {
-                attachedSessionTerminal: {
-                    ...(a.attachedSessionTerminal ?? {}),
-                    ...(b.attachedSessionTerminal ?? {}),
-                },
-            }
-            : {}),
-        ...(a.guidance || b.guidance ? { guidance: { ...(a.guidance ?? {}), ...(b.guidance ?? {}) } } : {}),
-        ...(a.permissions || b.permissions
-            ? {
-                permissions: {
-                    ...(a.permissions ?? {}),
-                    ...(b.permissions ?? {}),
-                    ...(a.permissions?.footer || b.permissions?.footer
-                        ? { footer: { ...(a.permissions?.footer ?? {}), ...(b.permissions?.footer ?? {}) } }
-                        : {}),
-                },
-            }
-            : {}),
-        ...(b.askUserQuestion
-            ? { askUserQuestion: b.askUserQuestion }
-            : a.askUserQuestion
-                ? { askUserQuestion: a.askUserQuestion }
-                : {}),
-        ...(a.resume || b.resume ? { resume: { ...(a.resume ?? {}), ...(b.resume ?? {}) } } : {}),
-        ...(a.workState || b.workState ? { workState: { ...(a.workState ?? {}), ...(b.workState ?? {}) } } : {}),
-        ...(a.sessionComposer || b.sessionComposer
-            ? { sessionComposer: { ...(a.sessionComposer ?? {}), ...(b.sessionComposer ?? {}) } }
-            : {}),
-        ...(a.contextWindow || b.contextWindow
-            ? { contextWindow: { ...(a.contextWindow ?? {}), ...(b.contextWindow ?? {}) } }
-            : {}),
-        ...(message ? { message } : {}),
-        ...(a.newSession || b.newSession ? { newSession: { ...(a.newSession ?? {}), ...(b.newSession ?? {}) } } : {}),
-        ...(a.externalSessions || b.externalSessions
-            ? {
-                externalSessions: {
-                    ...(a.externalSessions ?? {}),
-                    ...(b.externalSessions ?? {}),
-                    ...(a.externalSessions?.browse || b.externalSessions?.browse
-                        ? { browse: { ...(a.externalSessions?.browse ?? {}), ...(b.externalSessions?.browse ?? {}) } }
-                        : {}),
-                },
-            }
-            : {}),
-        ...(a.sessionHandoff || b.sessionHandoff
-            ? { sessionHandoff: { ...(a.sessionHandoff ?? {}), ...(b.sessionHandoff ?? {}) } }
-            : {}),
-        ...(a.payload || b.payload ? { payload: { ...(a.payload ?? {}), ...(b.payload ?? {}) } } : {}),
-        ...(a.sessionSubagents || b.sessionSubagents
-            ? { sessionSubagents: { ...(a.sessionSubagents ?? {}), ...(b.sessionSubagents ?? {}) } }
-            : {}),
-    };
-}
-
-function buildDefaultAgentUiBehaviorFromCore(core: Pick<AgentCoreConfig, 'permissions' | 'sessionStorage'>): AgentUiBehavior {
-    const promptProtocol = core.permissions.promptProtocol;
-
-    return {
-        permissions: {
-            promptProtocol,
-            footer: {
-                usePermissionUpdates: promptProtocol === 'claude',
-                forceReadOnlyAfterStop: promptProtocol !== 'codexDecision',
-                supportsExecPolicyAmendment: false,
-                stopHandling: 'denyAndAbortRun',
-            },
-        },
-        newSession: {
-            supportsTranscriptStorageMode: ({ storageMode }) => core.sessionStorage[storageMode] === true,
-        },
-    };
-}
-
-function buildDefaultAgentUiBehavior(agentId: BundledAgentId): AgentUiBehavior {
-    const core = getAgentCore(agentId);
-    return core ? buildDefaultAgentUiBehaviorFromCore(core) : {};
-}
-
-function resolveGeneratedAgentUiBehavior(agentId: CanonicalAgentId): AgentUiBehavior {
-    const generatedDescriptor = BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS[agentId]?.descriptor;
-    const generatedBehavior = generatedDescriptor
-        ? createAgentUiBehaviorFromDescriptor({
-            kind: 'plugin.ui.v1',
-            version: 1,
-            agentId,
-            pluginId: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId,
-            behavior: generatedDescriptor,
-        }, agentId).behavior
-        : {};
-    return generatedBehavior;
-}
-
-export const CANONICAL_AGENTS_UI_BEHAVIOR: Readonly<Record<CanonicalAgentId, AgentUiBehavior>> = Object.freeze(
-    Object.fromEntries(
-        CANONICAL_AGENT_IDS.map((id: CanonicalAgentId) => {
-            const base: AgentUiBehavior = {
-                agentId: id,
-                ...buildDefaultAgentUiBehavior(id),
-            };
-            const descriptorBehavior = resolveGeneratedAgentUiBehavior(id);
-            return [
-                id,
-                mergeAgentUiBehavior(base, descriptorBehavior),
-            ] as const;
-        }),
-    ) as Record<CanonicalAgentId, AgentUiBehavior>,
-);
-
-export const AGENTS_UI_BEHAVIOR: Readonly<Record<CanonicalAgentId, AgentUiBehavior>> = Object.freeze({
-    ...CANONICAL_AGENTS_UI_BEHAVIOR,
-});
+export const AGENTS_UI_BEHAVIOR = CANONICAL_AGENTS_UI_BEHAVIOR;
 
 const UNKNOWN_AGENT_UI_BEHAVIOR: AgentUiBehavior = Object.freeze({
-    permissions: {
-        footer: {
-            usePermissionUpdates: false,
-            forceReadOnlyAfterStop: true,
-            supportsExecPolicyAmendment: false,
-            stopHandling: 'denyAndAbortRun' as const,
-        },
-    },
     newSession: {
         supportsTranscriptStorageMode: () => false,
     },
 });
-
-export type BundledAgentUiBehaviorProjection = Readonly<{
-    descriptor: BundledAgentUiBehaviorDescriptor;
-    behavior: AgentUiBehavior;
-}>;
-
-/**
- * Resolves behavior only for an explicitly declared bundled backing Agent.
- * Callers retain their own Agent identity: this is presentation projection,
- * never an alias for session/runtime/handoff ownership.
- */
-export function resolveBundledAgentUiBehaviorProjection(
-    agentId: string | null | undefined,
-): BundledAgentUiBehaviorProjection | null {
-    if (!isBundledAgentId(agentId)) return null;
-    const descriptor = BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS[agentId];
-    if (!descriptor) return null;
-    return {
-        descriptor,
-        behavior: CANONICAL_AGENTS_UI_BEHAVIOR[agentId],
-    };
-}
 
 function resolveKnownAgentUiBehavior(agentId: string | null | undefined): AgentUiBehavior | null {
     if (isBundledAgentId(agentId)) {
@@ -718,11 +539,12 @@ export function resolveAgentUiBehavior(
 
 export function resolveConfiguredAgentRuntimeKindFromUiBehavior(params: Readonly<{
     agentId: string;
-    settings: Settings;
+    settings: Readonly<Record<string, unknown>>;
     pluginSettings?: AgentPluginSettingsSnapshot | null;
     machineId?: string | null;
+    accountScope?: ServerAccountScope | null;
 }>): string | null {
-    return resolveAgentUiBehavior(params.agentId, params.machineId)
+    return resolveAgentUiBehavior(params.agentId, params.machineId, params.accountScope)
         .newSession
         ?.resolveConfiguredRuntimeKind?.({
             agentId: params.agentId,
@@ -853,6 +675,7 @@ export function classifyAgentSessionComposerNonSteerablePayload(opts: {
         : null;
     const configuredBackend = readAcpConfiguredBackendV1FromMetadata(ownerMetadata);
     const agentTargetKey = explicitAgentTargetKey
+        || readSessionModelSelectionV2FromMetadata(ownerMetadata)?.ref.agentTargetKey
         || (canonicalIntent?.success
             ? canonicalIntent.data.selection?.agentTargetKey ?? ''
             : '')

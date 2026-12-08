@@ -1,20 +1,23 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
 import { ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
-import { DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
+import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
+export { CanvasEditAcceptTransportInputV1Schema, type CanvasEditAcceptTransportInputV1 } from './artifactCollaborationV1.js';
 import { DiscussionAddressV1Schema, DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
-import { DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
+import { DiscussionCanvasNodeCommentContentV1Schema, DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
   DiscussionDocEditProposalContentV1Schema } from '../discussions/content.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema,
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema, DiscussionPostInputV1Schema, DiscussionReplyInputV1Schema,
   type DiscussionCreateInputV1, type DiscussionPostInputV1 } from '../discussions/actions.js';
 import { DocEditProposalDispositionV1Schema } from '../discussions/models.js';
 import type { DiscussionOpenedMessageV1 } from '../discussions/actions.js';
 import { prepareDocEditBodyV1 } from './artifactPassageV1.js';
 import { artifactSupportsProseCollaborationV1 } from './artifactSharingV1.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
+import { DiscussionInitialParticipantsV1Schema } from '../discussions/participants.js';
+import { DiscussionListQueryV1Schema } from '../discussions/query.js';
 
 export const DocReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   ref: PromptDocArtifactRefV1Schema,
@@ -33,6 +36,7 @@ export const DocCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
   localId: DiscussionLocalIdSchema,
   content: DiscussionTextMessageContentV1Schema,
+  participants: z.optional(DiscussionInitialParticipantsV1Schema),
 }).check(z.refine(value => value.target.ref.serverId === undefined
   || ((value.discussionRef === undefined || value.target.ref.serverId === value.discussionRef.serverId)
     && (value.parentMessageRef === undefined || value.target.ref.serverId === value.parentMessageRef.discussion.serverId)),
@@ -40,8 +44,80 @@ export const DocCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
 z.refine(value => value.discussionRef === undefined || value.parentMessageRef === undefined
   || (value.discussionRef.serverId === value.parentMessageRef.discussion.serverId
     && value.discussionRef.discussionId === value.parentMessageRef.discussion.discussionId),
-  'Parent message must belong to the selected Discussion')));
+  'Parent message must belong to the selected Discussion'),
+z.refine(value => !value.participants?.length || (value.discussionRef === undefined && value.parentMessageRef === undefined),
+  'Initial invitations require a new Discussion')));
 export type DocCommentReplyInputV1 = z.infer<typeof DocCommentReplyInputV1Schema>;
+
+export const CanvasCommentListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: CanvasArtifactRefV1Schema,
+  cursor: DiscussionListQueryV1Schema.shape.cursor,
+}));
+
+const canvasCommentFields = () => ({
+  target: CanvasNodeRefV1Schema,
+  localId: DiscussionLocalIdSchema,
+  content: DiscussionTextMessageContentV1Schema,
+});
+
+export const CanvasCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...canvasCommentFields(), parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
+}));
+
+export const CanvasCommentAskAgentInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...canvasCommentFields(), parentMessageRef: DiscussionMessageRefV1Schema, sessionId: DiscussionIdSchema,
+}));
+
+export const CanvasEditProposeInputV1Schema = lazyZodSchema(() => z.strictObject({
+  proposal: CanvasEditProposalV1Schema, parentMessageRef: DiscussionMessageRefV1Schema, localId: DiscussionLocalIdSchema,
+}).check(z.refine(value => value.proposal.target.ref.serverId === value.parentMessageRef.discussion.serverId,
+  'Canvas and Discussion must belong to the same Home')));
+
+export const CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
+  accept: '/v1/artifacts/canvas-edit-proposals/accept',
+  decline: '/v1/artifacts/canvas-edit-proposals/decline',
+} as const;
+
+export const CanvasEditDecisionInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('decision', [
+  z.strictObject({ decision: z.literal('accept'), proposalRef: DiscussionMessageRefV1Schema, expectedRevision: ArtifactRevisionV1Schema }),
+  z.strictObject({ decision: z.literal('decline'), proposalRef: DiscussionMessageRefV1Schema }),
+]));
+export type CanvasEditDecisionInputV1 = z.infer<typeof CanvasEditDecisionInputV1Schema>;
+
+export type PrepareCanvasEditCandidateV1 = (proposal: z.infer<typeof CanvasEditProposalV1Schema>, artifact: Readonly<{
+  header: Readonly<Record<string, unknown>>;
+  body: unknown;
+  revision: z.infer<typeof ArtifactRevisionV1Schema>;
+}>, bytes?: Uint8Array) => string | Readonly<{ bytes: Uint8Array; mime: string }>;
+
+/** Prepare a single Discussion mutation. The Discussion owns recipients, retries and dispatch. */
+export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: string, sessionId?: string):
+  Readonly<{ actionId: 'discussion.create'; input: DiscussionCreateInputV1 }>
+  | Readonly<{ actionId: 'discussion.reply'; input: z.infer<typeof DiscussionReplyInputV1Schema> }> {
+  const { target, localId, content, parentMessageRef } = CanvasCommentReplyInputV1Schema.parse(input);
+  const { ref, baseRevision: revision } = target;
+  if (ref.serverId !== serverId || (parentMessageRef && parentMessageRef.discussion.serverId !== serverId)) {
+    throw Object.assign(new Error('Select a Design thread on this Home.'), { code: 'server_target_mismatch' });
+  }
+  if (sessionId !== undefined && (!parentMessageRef || content.parts.some(part => part.t === 'mention' && part.participant.kind === 'session'))) {
+    throw Object.assign(new Error('Choose a committed parent and one Session to address.'), { code: 'discussion_invalid_reply_target' });
+  }
+  const authored = DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
+    content: sessionId === undefined ? content : {
+      ...content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...content.parts],
+    },
+  });
+  if (parentMessageRef) return { actionId: 'discussion.reply', input: DiscussionReplyInputV1Schema.parse({
+    discussionId: parentMessageRef.discussion.discussionId, localId, content: authored,
+    replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },
+    ...(sessionId === undefined ? {} : { mentionedSessionIds: [sessionId] }),
+  }) };
+  return { actionId: 'discussion.create', input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse({
+    creationLocalId: computeCanonicalDomainSeparatedDigest('design.comment.discussion.v1', [ref.serverId, ref.artifactId, localId]),
+    anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'Design comments',
+    firstMessage: { localId, content: authored, replyTarget: { kind: 'canvas_node', canvas: { ref, revision } } },
+  }) };
+}
 
 /** The existing C3 creation identity, shared with its draft/reconciliation consumer. */
 export function deriveDocCommentDiscussionCreationLocalIdV1(input: Readonly<{
@@ -51,7 +127,8 @@ export function deriveDocCommentDiscussionCreationLocalIdV1(input: Readonly<{
   return computeCanonicalDomainSeparatedDigest('doc.comment.discussion.v1', [input.ref.serverId, input.ref.artifactId, input.localId]);
 }
 
-export const DocEditProposeInputV1Schema = lazyZodSchema(() => z.safeExtend(DocEditProposalV1Schema, {
+/** Fully bound proposal retained by approval and publication replay. */
+export const DocEditProposeResolvedInputV1Schema = lazyZodSchema(() => z.safeExtend(DocEditProposalV1Schema, {
   discussionRef: DiscussionAddressV1Schema,
   replyTo: z.optional(DiscussionMessageRefV1Schema),
   localId: DiscussionLocalIdSchema,
@@ -62,6 +139,18 @@ z.refine(value => value.replyTo === undefined
   || (value.replyTo.discussion.serverId === value.discussionRef.serverId
     && value.replyTo.discussion.discussionId === value.discussionRef.discussionId),
   'Reply must belong to the selected Discussion')));
+export type DocEditProposeResolvedInputV1 = z.infer<typeof DocEditProposeResolvedInputV1Schema>;
+
+/** A thread already owns the passage, quote and full revision; callers author only the change. */
+export const DocEditProposeInputV1Schema = lazyZodSchema(() => z.union([
+  DocEditProposeResolvedInputV1Schema,
+  z.strictObject({
+    discussionRef: DiscussionAddressV1Schema,
+    localId: DiscussionLocalIdSchema,
+    after: z.string(),
+    reason: z.optional(z.string()),
+  }),
+]));
 export type DocEditProposeInputV1 = z.infer<typeof DocEditProposeInputV1Schema>;
 
 export const DocEditAcceptInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -94,9 +183,9 @@ export const DocEditAcceptHostInputV1Schema = lazyZodSchema(() => z.strictObject
   'Preparation must use the same Home and complete reviewed revision')));
 export type DocEditAcceptHostInputV1 = z.infer<typeof DocEditAcceptHostInputV1Schema>;
 /** Same packet shape at HTTP; preparation.body is encoded Artifact content, never opened E2EE text. */
-export const DocEditAcceptTransportInputV1Schema = DocEditAcceptHostInputV1Schema;
+export const DocEditAcceptTransportInputV1Schema: typeof DocEditAcceptHostInputV1Schema = DocEditAcceptHostInputV1Schema;
 export type DocEditAcceptTransportInputV1 = z.infer<typeof DocEditAcceptTransportInputV1Schema>;
-export const DocEditDeclineTransportInputV1Schema = DocEditDeclineInputV1Schema;
+export const DocEditDeclineTransportInputV1Schema: typeof DocEditDeclineInputV1Schema = DocEditDeclineInputV1Schema;
 export const DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
   accept: '/v1/artifacts/doc-edit-proposals/accept',
   decline: '/v1/artifacts/doc-edit-proposals/decline',
@@ -162,7 +251,7 @@ export type PreparedDocDiscussionMutationV1 = Readonly<{ actionId: 'discussion.c
   | Readonly<{ actionId: 'discussion.post' | 'discussion.reply'; input: DiscussionPostInputV1 }>;
 export function prepareDocDiscussionMutationV1(actionId: 'doc.comment.reply' | 'doc.edit.propose', input: unknown,
   serverId: string): PreparedDocDiscussionMutationV1 {
-  const request = actionId === 'doc.comment.reply' ? DocCommentReplyInputV1Schema.parse(input) : DocEditProposeInputV1Schema.parse(input);
+  const request = actionId === 'doc.comment.reply' ? DocCommentReplyInputV1Schema.parse(input) : DocEditProposeResolvedInputV1Schema.parse(input);
   const isComment = 'content' in request;
   const parent = isComment ? request.parentMessageRef : request.replyTo;
   const discussion = request.discussionRef ?? parent?.discussion;
@@ -180,9 +269,10 @@ export function prepareDocDiscussionMutationV1(actionId: 'doc.comment.reply' | '
       creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: { ...target.ref, serverId: target.ref.serverId ?? serverId }, localId: request.localId }),
       anchor: { kind: 'doc', doc: { ref: target.ref, revision: target.revision } },
       title: 'Document comments', firstMessage: { localId: request.localId, content, replyTarget },
+      ...(isComment && request.participants !== undefined ? { participants: request.participants } : {}),
     }) };
   }
   const childId = parent ? 'discussion.reply' as const : 'discussion.post' as const;
-  return { actionId: childId, input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1[childId].parse({ discussionId: discussion.discussionId,
+  return { actionId: childId, input: (parent ? DiscussionReplyInputV1Schema : DiscussionPostInputV1Schema).parse({ discussionId: discussion.discussionId,
     localId: request.localId, content, replyTarget }) };
 }

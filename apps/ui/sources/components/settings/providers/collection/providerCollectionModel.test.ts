@@ -11,7 +11,6 @@ import {
   buildProviderCollection,
   buildProviderGatewayCollection,
   providerConnectionDetailRoute,
-  resolveProviderCollectionLandingId,
   resolveProviderConnectionIcon,
 } from './providerCollectionModel';
 
@@ -129,6 +128,47 @@ describe('buildProviderCollection', () => {
       null,
     ]);
   });
+  it('gives a gateway no saved-model count: it serves its Connected accounts, not models saved to the Account', () => {
+    const data = createProviderConnectionsDescribeFixture({
+      connections: [
+        createProviderConnectionViewFixture({
+          connectionId: 'pc_gateway',
+          contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
+          deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null },
+          managedLocalOption: null,
+        }),
+        createProviderConnectionViewFixture({ connectionId: 'pc_direct' }),
+      ],
+    });
+    const rows = buildProviderCollection({ declarationContext: { kind: 'account' },
+      data: data as never,
+      query: '',
+      localDiscoveryEnabled: false,
+      catalogCounts: { pc_gateway: { shown: 0, total: 0 }, pc_direct: { shown: 2, total: 2 } },
+    }).connections;
+    expect(rows.map((row) => [row.connectionId, row.gateway, row.catalogCount])).toEqual([
+      ['pc_gateway', true, null],
+      ['pc_direct', false, { shown: 2, total: 2 }],
+    ]);
+  });
+  it('says a gateway needs an account only from the typed missing-bindings cause', () => {
+    const missing = { v: 1, code: 'provider_connection_invalid', retryable: false, action: 'review_connection',
+      connectionId: 'pc_gateway', reason: 'managed_purpose_bindings_missing' } as const;
+    const gatewayView = (connectionId: string, authorizationError: unknown) => createProviderConnectionViewFixture({
+      connectionId, contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
+      deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null }, managedLocalOption: null,
+      authorizationError: authorizationError as never,
+    });
+    const data = createProviderConnectionsDescribeFixture({
+      connections: [gatewayView('pc_gateway', missing), gatewayView('pc_bound', null), createProviderConnectionViewFixture({ connectionId: 'pc_direct' })],
+    });
+    const rows = buildProviderCollection({ declarationContext: { kind: 'account' }, data: data as never, query: '',
+      localDiscoveryEnabled: false, catalogCounts: {} }).connections;
+    expect(rows.map((row) => [row.connectionId, row.needsAccount])).toEqual([
+      ['pc_gateway', true], ['pc_bound', false], ['pc_direct', false],
+    ]);
+  });
+
   it('draws a found local server with its bundled source mark', () => {
     const data = createProviderConnectionsDescribeFixture({
       discoveryCandidates: [
@@ -186,12 +226,12 @@ describe('buildProviderCollection', () => {
       },
     });
     const rows = buildProviderGatewayCollection({ declarationContext: { kind: 'account' },
-      connections: [managed, external, ollama],
+      connections: [managed, external, ollama], accountGrants: [], machineGrants: [],
     });
     expect(resolveProviderConnectionIcon(managed, { kind: 'account' })).toBe(PROVIDER_GATEWAY_ICON);
     expect(resolveProviderConnectionIcon(managed, { kind: 'machine', projection: null })).toBeNull();
     expect(buildProviderGatewayCollection({ declarationContext: { kind: 'machine', projection: null },
-      connections: [managed],
+      connections: [managed], accountGrants: [], machineGrants: [],
     })).toEqual([]);
     expect(rows).toEqual([
       expect.objectContaining({
@@ -248,12 +288,28 @@ describe('buildProviderCollection', () => {
     });
 
     const rows = buildProviderGatewayCollection({ declarationContext: { kind: 'account' },
-      connections: [gateway, unset],
+      connections: [gateway, unset], accountGrants: [], machineGrants: [],
     });
     expect(rows.map((row) => [row.connectionId, row.slotServices])).toEqual([
       ['pc_gateway', [codex]],
       ['pc_unset', []],
     ]);
+  });
+  it('says a gateway is on only with the Account grant and a Machine grant its header switch writes together', () => {
+    const gateway = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_on', source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+      role: 'named', displayName: 'Main gateway', displayNameMode: 'custom', deployment: { kind: 'managedLocal' },
+      revision: 1, createdAt: 1, updatedAt: 1,
+    });
+    const off = ProviderConnectionV1Schema.parse({ ...gateway, id: 'pc_off', displayName: 'Second gateway' });
+    // Admitted for the Account but enabled on no machine: it runs nowhere, so it is not "on".
+    const accountOnly = ProviderConnectionV1Schema.parse({ ...gateway, id: 'pc_account_only', displayName: 'Third gateway' });
+    const rows = buildProviderGatewayCollection({ declarationContext: { kind: 'account' },
+      connections: [gateway, off, accountOnly],
+      accountGrants: [{ connectionId: 'pc_on' }, { connectionId: 'pc_account_only' }],
+      machineGrants: [{ connectionId: 'pc_on' }],
+    });
+    expect(rows.map((row) => [row.connectionId, row.enabled])).toEqual([['pc_on', true], ['pc_off', false], ['pc_account_only', false]]);
   });
   it('lists found servers that are not connections yet, once per contribution', () => {
     const data = createProviderConnectionsDescribeFixture({
@@ -336,14 +392,5 @@ describe('buildProviderCollection', () => {
       'pc_b',
     ]);
     expect(collection.total).toBe(2);
-  });
-});
-
-describe('resolveProviderCollectionLandingId', () => {
-  it('prefers the last visited connection that still exists, else the first, else none', () => {
-    const rows = [{ connectionId: 'pc_a' }, { connectionId: 'pc_b' }];
-    expect(resolveProviderCollectionLandingId(rows, 'pc_b')).toBe('pc_b');
-    expect(resolveProviderCollectionLandingId(rows, 'pc_gone')).toBe('pc_a');
-    expect(resolveProviderCollectionLandingId([], 'pc_a')).toBeNull();
   });
 });

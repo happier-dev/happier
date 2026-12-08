@@ -19,7 +19,9 @@ import {
     readRetainedFavoriteModelSelectionsV1,
 } from '@/sync/domains/settings/sessionAuthoringSelectionPersistence';
 import { buildRememberedEngineSelectionScopeKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
-import { PluginProjectionV2Schema, ProviderConnectionIdSchema, SessionModelSelectionV1Schema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { DaemonProviderModelProjectionResponseV1Schema, RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
@@ -157,7 +159,7 @@ const persistedDraft = vi.hoisted(() => ({
     automationDraft: NewSessionAutomationDraft;
     updatedAt: number;
     backendTarget?: { kind: 'builtInAgent'; agentId: string };
-    access?: import('@happier-dev/protocol').SessionInitialAccessDraftV1 | null;
+    access?: import('@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1').SessionInitialAccessDraftV1 | null;
     primaryTeamId?: string | null;
     resumeSessionId?: string | null;
     targetServerId?: string | null;
@@ -201,6 +203,7 @@ const automationActionChipsState = vi.hoisted(() => ({
     enabled: false,
 }));
 const describeProviderModelsMock = vi.hoisted(() => vi.fn());
+const routeFocus = vi.hoisted(() => ({ current: true }));
 
 function daemonAgentProjection(input: Readonly<{
     title: string;
@@ -551,7 +554,6 @@ installNewSessionScreenModelCommonModuleMocks({
                     };
                 },
             },
-            useWindowDimensions: () => ({ width: 900, height: 800 }),
         });
     },
     unistyles: async () => {
@@ -588,6 +590,7 @@ vi.mock('@/components/sessions/external/browse/openExternalSessionsResumeIdPicke
 
 vi.mock('react-native-safe-area-context', () => ({
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    SafeAreaInsetsContext: undefined,
 }));
 
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
@@ -604,12 +607,16 @@ vi.mock('@/components/sessions/agentInput/components/AgentInputChipPickerPopover
         React.createElement('AgentInputChipPickerPopover', props, props.children),
 }));
 
-vi.mock('@react-navigation/native', () => ({
-    useIsFocused: () => true,
-    useFocusEffect: (fn: any) => {
-        focusEffectRef.current.push(fn);
-    },
-}));
+vi.mock('@react-navigation/native', async () => {
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return {
+        ...createReactNavigationNativeMock(),
+        useIsFocused: () => routeFocus.current,
+        useFocusEffect: (fn: () => void | (() => void)) => {
+            focusEffectRef.current.push(fn);
+        },
+    };
+});
 
 function installNewSessionScreenModelStorageMock() {
     vi.doMock('@/sync/domains/state/storage', async (importOriginal) => {
@@ -746,7 +753,8 @@ vi.mock('@/utils/system/fireAndForget', () => ({
     },
 }));
 
-vi.mock('@/utils/sessions/recentPaths', () => ({
+vi.mock('@/utils/sessions/recentPaths', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/sessions/recentPaths')>(),
     getRecentPathsForMachine: () => [],
 }));
 
@@ -991,6 +999,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         externalSessionBrowseSupportState.supported = false;
         automationActionChipsState.enabled = false;
         describeProviderModelsMock.mockReset();
+        routeFocus.current = true;
         describeProviderModelsMock.mockResolvedValue({
             status: 'success',
             agentTargetKey: 'agent:happier.agent.claude/claude',
@@ -1701,7 +1710,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(projectAuthoringMemory(authoringMemoryState).currentRememberedEngineSelectionsByScopeV1[scopeKey]?.acpSessionModeId).toBeNull();
     });
 
-    it('does not expose a retained Provider projection after the spawn-scoped feature decision disables Providers', async () => {
+    it('reads the Provider model catalog on picker demand and drops it when Providers are disabled', async () => {
         settingsState.useEnhancedSessionWizard = true;
         featureFlags.providersEnabled = true;
         const retainedGroup = retainedProviderProjectionGroup();
@@ -1715,6 +1724,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         type CapturedWizardModel = Readonly<{
             wizardProps?: Readonly<{
                 agent?: Readonly<{
+                    onModelPickerOpenChange?: (open: boolean) => void;
                     providerModelGroups?: readonly SessionModelProjectionGroup[];
                     providerModelProjectionAuthoritative?: boolean;
                     modelSelection?: ReturnType<typeof SessionModelSelectionV1Schema.parse> | null;
@@ -1727,7 +1737,16 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             renderedModels.push(nextModel as CapturedWizardModel);
         });
         expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelProjectionAuthoritative).toBe(false);
-        await waitForModelAssertion(() => { expect(describeProviderModelsMock).toHaveBeenCalled(); });
+        await settleNewSessionScreenModel();
+        expect(describeProviderModelsMock).toHaveBeenCalledTimes(0);
+        routeFocus.current = false;
+        await hook.rerender();
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(true); });
+        await settleNewSessionScreenModel();
+        expect(describeProviderModelsMock).toHaveBeenCalledTimes(0);
+        routeFocus.current = true;
+        await hook.rerender();
+        await waitForModelAssertion(() => { expect(describeProviderModelsMock).toHaveBeenCalledTimes(1); });
 
         providerProjection.resolve({
             status: 'success',
@@ -1739,6 +1758,22 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelGroups).toEqual([retainedGroup]);
             expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelProjectionAuthoritative).toBe(true);
         });
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(false); });
+        await settleNewSessionScreenModel();
+        expect(describeProviderModelsMock).toHaveBeenCalledTimes(1);
+        expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelGroups).toEqual([retainedGroup]);
+        const lateProjection = createDeferred<Awaited<typeof providerProjection.promise>>();
+        describeProviderModelsMock.mockReturnValue(lateProjection.promise);
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(true); });
+        await waitForModelAssertion(() => { expect(describeProviderModelsMock).toHaveBeenCalledTimes(2); });
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(false); });
+        await settleNewSessionScreenModel();
+        const closedRenders = renderedModels.length;
+        lateProjection.resolve({ status: 'success', agentTargetKey: 'agent:happier.agent.claude/claude', groups: [] });
+        await settleNewSessionScreenModel();
+        expect(renderedModels.length - closedRenders).toBe(0);
+        expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelGroups).toEqual([retainedGroup]);
+        describeProviderModelsMock.mockReturnValue(providerProjection.promise);
 
         const exactSelection = SessionModelSelectionV1Schema.parse({
             v: 1,
@@ -1753,6 +1788,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         });
         await settleNewSessionScreenModel({ cycles: 2, turns: 2 });
 
+        const selected = renderedModels.at(-1)?.wizardProps?.agent?.modelSelection;
+        expect(selected?.ref).toEqual(exactSelection.ref);
         const disabledRenderStart = renderedModels.length;
         featureFlags.providersEnabled = false;
         await hook.rerender();
@@ -1766,7 +1803,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(disabledRenders.every((model) => (
             model.wizardProps?.agent?.providerModelProjectionAuthoritative === false
         ))).toBe(true);
-        expect(disabledRenders.at(-1)?.wizardProps?.agent?.modelSelection).toEqual(exactSelection);
+        expect(disabledRenders.at(-1)?.wizardProps?.agent?.modelSelection).toEqual(selected);
     }, 120_000);
 
     it('shares the pending experimental-model transaction with compact agent-picker details', async () => {
@@ -1824,6 +1861,25 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             modalResult.resolve(false);
             await confirmationResult;
         });
+    });
+
+    it.each(['native', 'account_provider_connection'] as const)('retains the %s V2 carrier through the wizard model Action', async (source) => {
+        const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
+        Object.assign(settingsState, { useEnhancedSessionWizard: true });
+        persistedDraft.agentType = 'codex';
+        persistedDraft.backendTarget = { kind: 'builtInAgent', agentId: 'codex' };
+        const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 100, ref: {
+            source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'shared-model',
+            ...(source === 'account_provider_connection' ? { providerConnectionId: ProviderConnectionIdSchema.parse('pc_work') } : {}),
+        } });
+        const hook = await renderNewSessionScreenModel(() => {});
+        const model = hook.getCurrent();
+        if (model.variant !== 'wizard') throw new Error('Expected enhanced wizard');
+        await act(async () => { model.wizardProps.agent.setModelSelection?.(selection); });
+        await settleNewSessionScreenModel({ cycles: 2, turns: 2 });
+        const updatedModel = hook.getCurrent();
+        if (updatedModel.variant !== 'wizard') throw new Error('Expected enhanced wizard');
+        expect(updatedModel.wizardProps.agent.modelSelection).toMatchObject({ v: 2, ref: selection.ref });
     });
 
     it('remembers the exact Provider-bound model selection chosen in the enhanced wizard', async () => {
@@ -2193,13 +2249,14 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             model = nextModel;
         }, { draftId });
 
-        const chip = model?.simpleProps?.agentInputExtraActionChips?.find(
+        // One where-it-runs control: the candidates lead the folder chip's own picker, with no second chip.
+        expect(model?.simpleProps?.agentInputExtraActionChips?.find(
             (entry: any) => entry?.key === 'new-session-seeded-placement',
-        );
-        const popover = chip?.collapsedOptionsPopover;
-        if (!popover || popover.presentation !== 'list') throw new Error('expected seeded placement list');
-        const section = popover.rootStep.sections[0];
-        if (!section || section.kind !== 'static') throw new Error('expected seeded placement options');
+        )).toBeUndefined();
+        const requestClose = vi.fn();
+        const content = model?.simpleProps?.pathPopover?.renderContent?.({ requestClose });
+        const section = content?.props?.leadingSections?.[0];
+        if (!section || section.kind !== 'static') throw new Error('expected seeded placement options in the folder picker');
 
         // Presentation alone never turns the first candidate into a target.
         expect(routerSetParamsMock).not.toHaveBeenCalled();
@@ -2221,10 +2278,10 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             selectedPath: '/worktrees/web',
             executionTarget: { kind: 'machine', target: { serverId: 'server-web', machineId: 'machine-web' } },
         }));
+        expect(requestClose).toHaveBeenCalled();
         await settleNewSessionScreenModel();
-        expect(model?.simpleProps?.agentInputExtraActionChips?.find(
-            (entry: any) => entry?.key === 'new-session-seeded-placement',
-        )).toBeUndefined();
+        const settled = model?.simpleProps?.pathPopover?.renderContent?.({ requestClose: () => {} });
+        expect(settled?.props?.leadingSections ?? []).toHaveLength(0);
 
         await hook.unmount();
     });

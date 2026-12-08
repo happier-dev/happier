@@ -1,15 +1,13 @@
 import { useProjectSurfaceActions } from '@/components/projects/detail/useProjectSurfaceActions';
 import { useProjectSurfaceController } from '@/components/projects/detail/useProjectSurfaceController';
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable } from 'react-native';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -20,8 +18,11 @@ import { PluginDetailsPaneOverlay } from '@/components/appShell/panes/details/su
 import {
     BrowserSurfaceOpenButton,
     createBrowserLaunchpadDetailsTab,
+    readBrowserViewDetailsResource,
+    readBrowserViewLaunchpadResource,
     type BrowserSurfaceProductModels,
 } from '@/components/browser/surfaces';
+import { normalizePluginDetailsDestinationResource } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import {
@@ -36,10 +37,10 @@ import { useWorkspaceRefs, useWorkspaceReviewCommentsDrafts } from '@/sync/domai
 import type { LocalServiceLauncherState } from '@/sync/domains/local/services/launch';
 import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browser/targets';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { resolveWorkspaceRefByAddress, resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useWorkspaceDetailsMachineName } from './useWorkspaceDetailsMachineName';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { buildWorkspaceCacheKey, tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
@@ -58,6 +59,20 @@ import { buildActiveDetailsRouteParams, parseSessionPaneUrlState } from '@/compo
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { EmptyEditorPage } from '@/components/workspaces/files/EmptyEditorPage';
 import { useWorkspaceFileWriteTabPresentation } from '@/components/workspaces/files/useWorkspaceFileWriteTabPresentation';
+import { useProjectContext } from '@/components/projects/useProjectContext';
+
+const WORKSPACE_DETAILS_PROJECTION_SECTIONS = Object.freeze(['familiesById.pluginUi'] as const);
+const WORKSPACE_DETAILS_PLUGIN_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'actionsById',
+    'resourcesById',
+] as const);
+const WORKSPACE_DETAILS_BROWSER_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
 
 export type WorkspaceDetailsPanelHeaderActionRenderParams = Readonly<{
     iconButtonStyle: Readonly<Record<string, unknown>>;
@@ -67,10 +82,11 @@ export type WorkspaceDetailsPanelHeaderActionRenderParams = Readonly<{
 export type WorkspaceDetailsPanelProps = Readonly<{
     workspaceRef: WorkspaceRefV1;
     scopeId: string;
+    /** A destination window presents one retained tab using this same scoped renderer. */
+    destinationTab?: DetailsTabState | null;
     activeRootPath?: string;
     activeWorktreeId?: string | null;
     displayPathOverride?: string;
-    forceOverviewMode?: boolean;
     showTerminalHeaderAction?: boolean;
     sessionIdForAugmentation?: string | null;
     /**
@@ -85,7 +101,6 @@ export type WorkspaceDetailsPanelProps = Readonly<{
     platform?: LocalServicePreviewPlatform;
     nowMs?: () => number;
     renderHeaderActionsPrefix?: (params: WorkspaceDetailsPanelHeaderActionRenderParams) => React.ReactNode;
-    renderEmptyStateSupplementaryContent?: () => React.ReactNode;
 }>;
 
 export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelProps) => {
@@ -110,6 +125,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         });
         return result.kind === 'resolved' ? result.ref : null;
     }, [effectiveRootPath, props.workspaceRef, workspaceRefs]);
+    const projectContext = useProjectContext({ serverId: props.workspaceRef.serverId, projectRef: props.workspaceRef, activeCheckout: selectedWorkspaceRef });
     const filesController = useProjectSurfaceController({ scopeId: props.scopeId, workspaceRef: props.workspaceRef, activeRootPath: effectiveRootPath, activeWorktreeId: props.activeWorktreeId });
     const navigateFiles = React.useCallback(() => {
         if (deviceType === 'phone') filesController.navigateToSurface('browse');
@@ -127,9 +143,23 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     // generic details surfaces. An optional explicit projection remains a
     // test/embedding override, while interaction/currentness comes from the
     // canonical scoped projection owner rather than a guessed `true` bit.
+    const detailsTabs = props.destinationTab !== undefined
+        ? (props.destinationTab ? [props.destinationTab] : [])
+        : (pane.scopeState?.details.tabs ?? []);
+    const hasBrowserDetailsTab = detailsTabs.some(
+        (tab) => readBrowserViewDetailsResource(tab.resource) !== null || readBrowserViewLaunchpadResource(tab.resource) !== null,
+    );
+    const hasPluginDetailsSurface = pane.scopeState?.details.overlay != null
+        || detailsTabs.some((tab) => normalizePluginDetailsDestinationResource(tab.resource) !== null);
+    const detailsProjectionSections = hasBrowserDetailsTab
+        ? WORKSPACE_DETAILS_BROWSER_PROJECTION_SECTIONS
+        : hasPluginDetailsSurface
+            ? WORKSPACE_DETAILS_PLUGIN_PROJECTION_SECTIONS
+            : WORKSPACE_DETAILS_PROJECTION_SECTIONS;
     const scopedPluginProjection = useScopedPluginUiProjection({
         machineId: props.workspaceRef.machineId,
         serverId: props.workspaceRef.serverId,
+        sections: detailsProjectionSections,
     });
     const pluginUiProjection = props.pluginUiProjection !== undefined
         ? props.pluginUiProjection
@@ -140,11 +170,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     const pluginInteractionEnabled = scopedPluginProjection.phase === 'current'
         && scopedPluginProjection.interactionEnabled === true;
 
-    const workspaceScope = React.useMemo((): WorkspaceScopeBase => ({
-        serverId: props.workspaceRef.serverId,
-        machineId: props.workspaceRef.machineId,
-        rootPath: effectiveRootPath,
-    }), [effectiveRootPath, props.workspaceRef.machineId, props.workspaceRef.serverId]);
+    const workspaceScope = filesController.workspaceScope;
 
     const workspaceCacheKey = React.useMemo(() => buildWorkspaceCacheKey(workspaceScope), [workspaceScope]);
     const resolveTabPresentation = useWorkspaceFileWriteTabPresentation(workspaceScope);
@@ -182,15 +208,11 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         pane.openDetailsTab(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' });
     }, [pane.openDetailsTab]);
     const workspaceSyncSelectedRefId = React.useCallback((summary: Parameters<typeof createWorkspaceSyncRelationshipDetailsTab>[0]) => {
-        const selectedKey = tryBuildWorkspaceCacheKey({
-            serverId: props.workspaceRef.serverId,
-            machineId: props.workspaceRef.machineId,
-            rootPath: effectiveRootPath,
-        });
-        return [summary.alpha, summary.beta].find((endpoint) =>
-            endpoint.workspaceRef && tryBuildWorkspaceCacheKey(endpoint.workspaceRef) === selectedKey,
-        )?.workspaceRefId ?? props.workspaceRef.id;
-    }, [effectiveRootPath, props.workspaceRef.id, props.workspaceRef.machineId, props.workspaceRef.serverId]);
+        const selected = selectedWorkspaceRef ?? props.workspaceRef;
+        const endpoints = [summary.alpha, summary.beta].flatMap(({ workspaceRef }) => workspaceRef ? [workspaceRef] : []);
+        const resolved = resolveWorkspaceRefByAddress(endpoints, workspaceAddressFromRefV2(selected));
+        return resolved.kind === 'resolved' ? resolved.ref.id : selected.id;
+    }, [props.workspaceRef, selectedWorkspaceRef]);
     const openWorkspaceSyncConflicts = React.useCallback((summary: Parameters<typeof createWorkspaceSyncConflictDetailsTab>[0]) => {
         pane.openDetailsTab(createWorkspaceSyncConflictDetailsTab(summary, workspaceSyncSelectedRefId(summary)), { intent: 'pinned' });
     }, [pane.openDetailsTab, workspaceSyncSelectedRefId]);
@@ -205,34 +227,10 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         }, openWorkspaceSyncDetails);
     }, [effectiveRootPath, openWorkspaceSyncDetails, props.workspaceRef.machineId, props.workspaceRef.serverId, selectedWorkspaceRef]);
 
-    const emptyEditorScope = React.useMemo(() => ({
-        serverId: props.workspaceRef.serverId, machineId: props.workspaceRef.machineId, rootPath: effectiveRootPath,
-    }), [effectiveRootPath, props.workspaceRef.machineId, props.workspaceRef.serverId]);
-    // The editor column with nothing open (lab EM1). The Project's own facts live on its Overview, so
-    // the column invites opening a file instead of repeating them; a forced overview keeps the facts.
-    const renderEmptyState = React.useCallback(() => props.forceOverviewMode ? (
-        <ItemList testID="project-details-info" containerStyle={{ paddingTop: theme.space.s12 }}>
-            <ItemGroup title={t('projects.detail.groupTitle')}>
-                <Item title={t('projects.detail.fields.name')} detail={displayName} mode="info" />
-                <Item title={t('projects.detail.fields.machine')} detail={machineName} mode="info" />
-                <Item title={t('projects.detail.fields.path')} detail={displayPath} mode="info" copy={displayPath} />
-            </ItemGroup>
-            <WorkspaceSyncRelationshipList
-                title={t('workspaceSync.availableOn')}
-                serverId={props.workspaceRef.serverId}
-                workspaceRefId={selectedWorkspaceRef?.id ?? null}
-                onAddMachine={openWorkspaceSyncAddMachineForProject}
-                onOpenDetails={openWorkspaceSyncDetails}
-                onOpenConflicts={openWorkspaceSyncConflicts}
-            />
-            {props.renderEmptyStateSupplementaryContent ? props.renderEmptyStateSupplementaryContent() : null}
-            <View style={{ alignItems: 'center', paddingHorizontal: theme.space.s24, paddingTop: theme.space.s6 }}>
-                <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('body'),  textAlign: 'center', maxWidth: 680 }}>
-                    {t('projects.details.emptyBody')}
-                </Text>
-            </View>
-        </ItemList>
-    ) : (
+    const emptyEditorScope = workspaceScope;
+    // The editor column with nothing open (lab EM1). The Project's own facts and where it is available open from the
+    // Project's menu as the workspace-info tab, so the column invites opening a file instead of repeating them.
+    const renderEmptyState = React.useCallback(() => (
         <EmptyEditorPage
             scope={emptyEditorScope}
             title={t('panes.emptyEditor.projectTitle')}
@@ -241,21 +239,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
             onOpenFile={openFileInDetailsPinned}
             onReview={openReviewAllChanges}
         />
-    ), [
-        emptyEditorScope,
-        openFileInDetailsPinned,
-        openReviewAllChanges,
-        displayName,
-        displayPath,
-        machineName,
-        openWorkspaceSyncConflicts,
-        openWorkspaceSyncDetails,
-        openWorkspaceSyncAddMachineForProject,
-        selectedWorkspaceRef,
-        pluginSurfacePlatform,
-        props,
-        theme.colors.text.secondary,
-    ]);
+    ), [emptyEditorScope, openFileInDetailsPinned, openReviewAllChanges]);
 
     const renderWorkspaceInfo = React.useCallback(() => (
         <ItemList testID="project-details-workspace-info" containerStyle={{ paddingTop: theme.space.s12 }}>
@@ -310,8 +294,11 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         scopeId: props.scopeId, scope: 'workspaceDetails', accountLifetime: scopedPluginProjection.accountLifetime,
         openDetailsTab: pane.openDetailsTab, platform: resolveBrowserSurfacePlatform(props.platform),
         browserProfile: props.browserProductModels?.browserProfile?.profile,
+        localServiceAddressScope: { machineId: props.workspaceRef.machineId,
+            scope: 'workspace', workspaceRoot: effectiveRootPath },
     });
     const detailsSurfaceRenderers = React.useMemo(() => createWorkspaceDetailsSurfaceRenderers({
+        projectContext,
         localServiceLauncherState: props.localServiceLauncherState,
         localServicePreviewServerId: props.workspaceRef.serverId,
         onOpenTarget: openBrowserViewTarget,
@@ -344,6 +331,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         nowMs: props.nowMs,
     }), [
         revealInFilesTree,
+        projectContext,
         openBrowserViewTarget,
         openChanges,
         deviceType,
@@ -375,7 +363,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
 
     const renderTabContent = React.useCallback((tab: DetailsTabState) => {
         return (
-            <DetailsSurfaceHost
+            <DetailsSurfaceHost paneScopeId={props.scopeId}
                 tab={tab}
                 scope={detailsSurfaceScope}
                 region="details"
@@ -387,6 +375,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         detailsSurfaceCallbacks,
         detailsSurfaceRenderers,
         detailsSurfaceScope,
+        props.scopeId,
     ]);
 
     const renderOverlay = React.useCallback((overlay: NonNullable<typeof pane.scopeState>['details']['overlay']) => {
@@ -398,7 +387,9 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 overlay={overlay}
                 callbacks={detailsSurfaceCallbacks}
                 mount={{
-                    projectId: props.workspaceRef.id,
+                    projectId: projectContext.target?.checkout?.id,
+                    projectContext,
+                    policyContext: projectContext.policyContext,
                     machineId: props.workspaceRef.machineId,
                     serverId: props.workspaceRef.serverId,
                     platform: pluginSurfacePlatform,
@@ -410,6 +401,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         );
     }, [
         pluginSurfacePlatform,
+        projectContext,
         pluginSurfaceFormFactor,
         scopedPluginProjection.phase,
         detailsSurfaceCallbacks,
@@ -428,7 +420,6 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         return (
             <>
                 {props.renderHeaderActionsPrefix ? props.renderHeaderActionsPrefix({ iconButtonStyle, iconColor: theme.colors.text.secondary }) : null}
-                {newSession.approvalNotice}
                 {/* A phone's Project bar carries the browser and Terminal (its File page has no strip). */}
                 {deviceType !== 'phone' ? (
                     <BrowserSurfaceOpenButton
@@ -478,7 +469,6 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         deviceType,
         effectiveRootPath,
         newSession.open,
-        newSession.approvalNotice,
     ]);
 
     // The pane's own control: the docked column or drawer closes here (Editor first keeps its editor column).
@@ -495,7 +485,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 <Icon name="caret-right" size={16} color={theme.colors.text.secondary} />
             </Pressable>
         );
-        if (editorArrangement || props.forceOverviewMode) return null;
+        if (editorArrangement) return null;
         return (
             <IconButton
                 variant="plain"
@@ -506,7 +496,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 icon={<Icon name="x" size={DETAILS_TAB_STRIP_METRICS.actionGlyphPx} color={theme.colors.text.secondary} />}
             />
         );
-    }, [deviceType, editorArrangement, iconButtonStyle, props.forceOverviewMode, props.onRequestClose, requestClose, theme.colors.text.secondary]);
+    }, [deviceType, editorArrangement, iconButtonStyle, props.onRequestClose, requestClose, theme.colors.text.secondary]);
 
     const resolveTabHref = React.useCallback((tab: DetailsTabState) => {
         const details = parseSessionPaneUrlState(buildActiveDetailsRouteParams([tab], tab.key))?.details;
@@ -520,6 +510,8 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         });
     }, [effectiveRootPath, props.activeWorktreeId, props.workspaceRef.id, props.workspaceRef.serverId, props.workspaceRef.rootPath]);
 
+    if (props.destinationTab !== undefined) return props.destinationTab ? renderTabContent(props.destinationTab) : renderEmptyState();
+
     return (
         <DetailsSplitWorkspace
             pane={pane}
@@ -530,7 +522,6 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 tab: (safeTabKey) => `workspace-details-tab-${safeTabKey}`,
                 tabClose: (safeTabKey) => `workspace-details-tab-close-${safeTabKey}`,
             }}
-            forceEmptyState={props.forceOverviewMode}
             resolveTabHref={resolveTabHref}
             resolveTabPresentation={resolveTabPresentation}
             renderTabContent={renderTabContent}

@@ -1,7 +1,10 @@
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsageQuotaPageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { describe, expect, it } from 'vitest';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import {
   ConnectedServiceQuotaGetResultV1Schema,
+  projectProviderAccountUsageQuotaReadV1,
   type ConnectedServiceQuotaGetResultV1,
 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import {
@@ -11,6 +14,18 @@ import {
   resolveUsageResetStartBinding,
   summarizeUsagePlanFit,
 } from './usagePlansModel';
+import { deriveProviderAccountUsageDayQuotaHistoryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { projectUsageDailyQuotaHistory } from './usageDailyQuotaHistoryModel';
+
+it('distinguishes a settled empty quota read from unavailable or loading plans', () => {
+  expect(projectUsagePlans([], NOW, undefined, [{ source: 'quota', status: 'available' }]).noPlansConnected).toBe(true);
+  for (const status of ['pending', 'error', 'partial', 'stale', 'not_loaded'] as const) {
+    expect(projectUsagePlans([], NOW, undefined, [{ source: 'quota', status }]).noPlansConnected).toBe(false);
+  }
+  expect(projectUsagePlans(undefined, NOW, undefined, [{ source: 'quota', status: 'available' }]).noPlansConnected).toBe(false);
+  expect(projectUsagePlans([quotaRead({ accountId: 'connected', meters: [] })], NOW, undefined,
+    [{ source: 'quota', status: 'available' }]).noPlansConnected).toBe(false);
+});
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -21,6 +36,8 @@ type MeterInput = Readonly<{
   meterId: string;
   label: string;
   usedPct: number | null;
+  used?: number;
+  limit?: number;
   resetAtMs?: number;
   windowDurationMs?: number;
   unit?: 'count' | 'tokens';
@@ -78,8 +95,8 @@ function quotaRead(
       meters: input.meters.map((meter) => ({
         meterId: meter.meterId,
         label: meter.label,
-        used: null,
-        limit: null,
+        used: meter.used ?? null,
+        limit: meter.limit ?? null,
         usedPct: meter.usedPct,
         utilizationPct: meter.usedPct,
         unit: meter.unit ?? 'count',
@@ -97,17 +114,209 @@ function quotaRead(
   });
 }
 
+describe('Pooled Limits headline', () => {
+  const weekly = { meterId: 'weekly', label: 'Weekly', windowDurationMs: 7 * DAY };
+  const counted = { ...weekly, used: 0, limit: 20, usedPct: null };
+  const group = { service, groupId: 'pool' };
+  const pool = (memberAccountIds: string[]) => ({
+    group, memberAccountIds, activeAccountId: null, selection: { status: 'pending' as const },
+  });
+  const headlineOf = (reads: readonly ConnectedServiceQuotaGetResultV1[] | undefined, pools: NonNullable<Parameters<typeof projectUsagePlans>[2]>) => {
+    const query = normalizeUsageQuery({ includeAccounting: false });
+    return resolveUsageQuotaPageAggregation({ queries: [query], nowMs: NOW, pools: [{ query, value: pools }],
+      ...(reads ? { quota: { status: 'available', value: [...reads] } } : {}) }).results[0]!.pooledHeadline;
+  };
+  const read = (accountId: string, ...meters: MeterInput[]) => quotaRead({ accountId, meters });
+
+  it('projects borrowed member windows from the selector even when the recipient owns no plans', () => {
+    const makeCandidate = (profileId: string, remainingPercent: number) => ({
+      profileId, priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: remainingPercent,
+    });
+    const candidates = [makeCandidate('team:first', 100), makeCandidate('team:second', 31)];
+    const observed = {
+      group, observedAtMs: NOW, activeSince: null,
+      selection: {
+        selected: candidates[0]!, reason: 'selected' as const, excluded: [],
+        decisionTrace: {
+          activeProfileId: null, reason: 'selected' as const, strategy: 'least_limited' as const,
+          selectionBasis: 'preference' as const, sticky: false, orderedEligibleCandidates: candidates,
+          candidates: candidates.map(({ profileId }) => ({
+            profileId, decision: 'eligible' as const, quotaEvidence: { status: 'fresh' as const },
+          })),
+        },
+      },
+      borrowedQuota: candidates.map(({ profileId, leastLimitedScore }) => ({
+        profileId,
+        freshness: { capturedAtMs: NOW - 100, staleAfterMs: 1000 },
+        windows: [{ meterId: 'weekly', label: 'Weekly', remainingPct: leastLimitedScore,
+          windowDurationMs: 7 * DAY, resetsAt: NOW + DAY }],
+      })),
+    };
+    const plans = projectUsagePlans(undefined, NOW, [{
+      ...pool(candidates.map(candidate => candidate.profileId)), selection: { status: 'available', value: observed },
+    }], [{ source: 'quota', status: 'unsupported', errorCode: 'no_connected_accounts' }]);
+    expect(plans.events).toHaveLength(2);
+    expect(plans.events.map(event => event.atMs)).toEqual([NOW + DAY, NOW + DAY]);
+    expect(plans.noPlansConnected).toBe(false);
+    expect(plans.pools[0]?.accountKeys).toEqual(plans.accounts.map(account => account.key));
+    expect(plans.accounts.map(account => account.headline)).toMatchObject([
+      { label: 'Weekly', remainingFraction: 1, resetAtMs: NOW + DAY },
+      { label: 'Weekly', remainingFraction: 0.31, resetAtMs: NOW + DAY },
+    ]);
+    expect(headlineOf(undefined, [pool(candidates.map(candidate => candidate.profileId))]))
+      .toEqual({ kind: 'member_count', accountCount: 2 });
+  });
+
+  it('uses sum of remaining allowance / sum of total allowance across comparable pool members', () => {
+    const daily = { ...counted, meterId: 'daily', label: 'Daily', windowDurationMs: DAY };
+    const reads = [
+      read('small', daily, counted),
+      read('large', { ...counted, used: 60, limit: 80 }),
+      read('spent', { ...counted, used: 20 }),
+      read('tokens', { ...counted, unit: 'tokens' }),
+      read('daily', daily),
+      read('percent-only', { ...weekly, usedPct: 0 }),
+      read('unknown', { ...weekly, usedPct: null }),
+      read('outside', counted),
+    ];
+    const members = ['large', 'small', 'spent'];
+    const headline = headlineOf(reads, [pool(members), {
+      ...pool(['small']), group: { ...group, groupId: 'overlapping-pool' },
+    }]);
+    expect(headline).toMatchObject({
+      kind: 'available', accountCount: 3, windowLabel: 'Weekly', remainingFraction: 40 / 120,
+    });
+    expect(headline?.kind === 'available' && headline.segments).toEqual(
+      ['large', 'small', 'spent'].map(accountId => ({ accountId, meterId: 'weekly' })));
+  });
+
+  it('preserves a borrowed member whose window could not be read', () => {
+    const plans = projectUsagePlans(undefined, NOW, [{
+      ...pool(['team:first', 'team:second']),
+      selection: { status: 'error' },
+    }]);
+    expect(plans.unreadAccounts.map(account => account.accountId)).toEqual(['team:first', 'team:second']);
+    expect(plans.accounts.every(account => account.headline === null && account.source === null)).toBe(true);
+  });
+
+  it('keeps stale and elapsed windows out of the signed headline', () => {
+    const roster = [pool(['small', 'old'])];
+    const freshReset = { ...counted, resetAtMs: NOW + DAY };
+    const pastReset = { ...counted, resetAtMs: NOW - HOUR };
+    const count = { kind: 'member_count', accountCount: 2 };
+    expect(headlineOf([read('small', freshReset),
+      quotaRead({ accountId: 'old', observedAtMs: NOW - 2 * HOUR, meters: [freshReset] })], roster)).toEqual(count);
+    expect(headlineOf([read('small', pastReset), read('old', pastReset)], roster)).toEqual(count);
+  });
+
+  it('keeps a failed borrowed member distinct from an owned account with the same profile ID in another pool', () => {
+    const owned = pool(['team:shared', 'personal']);
+    const shared = { ...pool(['team:shared']), group: { ...owned.group, groupId: 'shared' },
+      borrowedMemberAccountIds: ['team:shared'], selection: { status: 'error' as const } };
+    const reads = [read('team:shared', counted), read('personal', counted)];
+    expect(headlineOf(reads, [owned, shared])).toEqual({ kind: 'member_count', accountCount: 3 });
+    const plans = projectUsagePlans(reads, NOW, [owned, shared]);
+    expect(plans.unreadAccounts.map(({ accountId, groupId }) => ({ accountId, groupId })))
+      .toEqual([{ accountId: 'team:shared', groupId: 'shared' }]);
+  });
+
+  it('shows the full member count when only a subset can be weighted', () => {
+    const headline = headlineOf([
+      read('small', counted),
+      read('large', { ...counted, used: 60, limit: 80 }),
+      read('percent-only', { ...weekly, usedPct: 20 }),
+    ], [pool(['small', 'large', 'percent-only', 'unread'])]);
+    expect(headline).toEqual({ kind: 'member_count', accountCount: 4 });
+  });
+
+  it.each([
+    { reason: 'single member', reads: [read('first', counted)] },
+    { reason: 'mixed units', reads: [read('first', counted), read('second', { ...counted, unit: 'tokens' })] },
+    { reason: 'mixed windows', reads: [read('first', counted), read('second', { ...counted, windowDurationMs: DAY })] },
+    { reason: 'different limits in the same window', reads: [read('first', counted), read('second', { ...counted, meterId: 'weekly-model' })] },
+    { reason: 'no reported caps', reads: [read('first', { ...weekly, usedPct: 10 }), read('second', { ...weekly, usedPct: 20 })] },
+    { reason: 'no reading', reads: [] },
+  ])('has no pooled percentage when there is no comparable pair ($reason)', ({ reason, reads }) => {
+    expect(headlineOf(reads, [pool(reason === 'single member' ? ['first'] : ['first', 'second'])]))
+      .toEqual(reason === 'single member' ? undefined : { kind: 'member_count', accountCount: 2 });
+  });
+});
+
 describe('Plans projection of admitted allowance reads', () => {
-  it('separates observed accounts from unread placeholders and excludes ineligible services', () => {
+  const day1 = Date.UTC(2026, 9, 3);
+  const day3 = Date.UTC(2026, 9, 5);
+  const day6 = Date.UTC(2026, 9, 8);
+  const weeklyReset = Date.UTC(2026, 9, 10);
+  const resetBetweenReadings = Date.UTC(2026, 9, 6);
+  const nextWeeklyReset = Date.UTC(2026, 9, 13);
+
+  it.each([
+    { scenario: 'three equal observations in one weekly window', firstReset: weeklyReset, day6Reset: weeklyReset, retainedDays: [day1, day3, day6] },
+    { scenario: 'three equal observations across a reset', firstReset: resetBetweenReadings, day6Reset: nextWeeklyReset, retainedDays: [day1, day3, day6] },
+    { scenario: 'the middle observation missing', firstReset: weeklyReset, day6Reset: weeklyReset, retainedDays: [day1, day6] },
+    { scenario: 'the last observation missing from history despite a current reading', firstReset: weeklyReset, day6Reset: weeklyReset, retainedDays: [day1, day3] },
+  ])('charts only the observed quota days with $scenario', ({ firstReset, day6Reset, retainedDays }) => {
+    const quotaAt = (day: number) => quotaRead({
+      accountId: 'sparse-weekly', observedAtMs: day + 12 * HOUR,
+      meters: [{ meterId: 'week', label: 'Weekly', usedPct: 20,
+        resetAtMs: day === day6 ? day6Reset : firstReset, windowDurationMs: 7 * DAY }],
+    });
+    const latest = quotaAt(day6);
+    const current = latest.current!;
+    const daySummaries = deriveProviderAccountUsageDayQuotaHistoryV1({
+      recordId: current.recordId, snapshots: retainedDays.map(day => day === day6 ? current : quotaAt(day).current!),
+    });
+    const read = projectProviderAccountUsageQuotaReadV1({
+      input: { source: latest.source, projection: {
+        range: { startAtMs: day1, endAtMs: NOW + 1 }, resolution: 'accepted_observations',
+      } },
+      current, daySummaries, recentHistory: { entries: [], nextCursor: null }, nowMs: NOW,
+    });
+
+    expect(projectUsageDailyQuotaHistory(projectUsagePlans([read], NOW).accounts)).toMatchObject([
+      { meterId: 'week', measure: 'percent', days: retainedDays.map(dayStartAtMs => {
+        const resetAtMs = dayStartAtMs === day6 ? day6Reset : firstReset;
+        return { dayStartAtMs, last: 20, peak: null, windows: [
+          { windowStartAtMs: resetAtMs - 7 * DAY, resetAtMs, lastObservedAtMs: dayStartAtMs + 12 * HOUR },
+        ] };
+      }) },
+    ]);
+  });
+
+  it('keeps daily amount and percentage axes separate and leaves an unreported peak unknown', () => {
+    const first = quotaRead({ accountId: 'percentage-only', observedAtMs: NOW - DAY,
+      meters: [{ meterId: 'week', label: 'Weekly', usedPct: 70 }] });
+    const latest = quotaRead({ accountId: 'percentage-only', observedAtMs: NOW,
+      meters: [{ meterId: 'week', label: 'Weekly', usedPct: 50 }] });
+    const days = deriveProviderAccountUsageDayQuotaHistoryV1({ recordId: latest.current!.recordId,
+      snapshots: [first.current!, latest.current!] });
+    const read = ConnectedServiceQuotaGetResultV1Schema.parse({ ...latest, pageFacts: {
+      dayQuotaHistory: days, historyStatus: 'complete', resetWitness: null, witnessedResets: [], earlierCurves: [],
+    } });
+    const history = projectUsageDailyQuotaHistory(projectUsagePlans([read], NOW).accounts);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ measure: 'percent', days: [
+      { last: 70, peak: null }, { last: 50, peak: null },
+    ] });
+    first.current!.meters[0]!.used = 7;
+    first.current!.meters[0]!.limit = 10;
+    const mixed = ConnectedServiceQuotaGetResultV1Schema.parse({ ...read, pageFacts: { ...read.pageFacts,
+      dayQuotaHistory: deriveProviderAccountUsageDayQuotaHistoryV1({ recordId: latest.current!.recordId,
+        snapshots: [first.current!, latest.current!] }),
+    } });
+    expect(projectUsageDailyQuotaHistory(projectUsagePlans([mixed], NOW).accounts)[0]).toMatchObject({
+      measure: 'amount', days: [{ last: 7, peak: 7 }, { last: null, peak: null }],
+    });
+  });
+  it('separates admitted observations from pending qualified sources', () => {
     const observed = quotaRead({ accountId: 'observed', meters: [] });
     const unread = { bindingKind: 'account' as const, ref: { service, accountId: 'unread' } };
-    const email = { bindingKind: 'account' as const, ref: { service: { pluginId: 'acme.email', localId: 'email' }, accountId: 'mail' } };
+    const external = { bindingKind: 'account' as const, ref: { service: { pluginId: 'acme.sleeping', localId: 'usage' }, accountId: 'external' } };
     const projection = projectUsagePlans([observed], NOW, undefined,
-      [unread, email].map(source => ({ source: `quota:${JSON.stringify(source)}`, status: 'pending' as const })),
-      candidate => candidate.pluginId === service.pluginId && candidate.localId === service.localId);
-    expect(projection.accounts.map(account => account.accountId)).toEqual(['unread', 'observed']);
+      [unread, external].map(source => ({ source: `quota:${JSON.stringify(source)}`, status: 'pending' as const })));
+    expect(projection.accounts.map(account => account.accountId)).toEqual(['unread', 'external', 'observed']);
     expect(projection.readAccounts.map(account => account.accountId)).toEqual(['observed']);
-    expect(projection.unreadAccounts.map(account => account.accountId)).toEqual(['unread']);
+    expect(projection.unreadAccounts.map(account => account.accountId)).toEqual(['unread', 'external']);
     expect(projection.readAccountCount).toBe(1);
   });
   it('compares every retained observation while refresh and history reads are outstanding', () => {
@@ -161,11 +370,11 @@ describe('Plans projection of admitted allowance reads', () => {
     expect(retained.accounts[0]).toMatchObject({ stale: true, state: { status: 'stale', errorCode: 'snapshot_read_failed' } });
     expect(retained.accounts[0]?.headline?.remainingFraction).toBe(0.6);
   });
-  it('gives an account that was never read no observation instant instead of the epoch placeholder', () => {
+  it.each(['not_loaded', 'loaded_empty'] as const)('gives a %s epoch placeholder no observation instant', (state) => {
     const read = quotaRead({ accountId: 'unread', meters: [] });
     const neverRead = ConnectedServiceQuotaGetResultV1Schema.parse({
       ...read,
-      current: { ...read.current, state: 'not_loaded', confidence: 'unknown', observedAtMs: 0, fetchedAtMs: 0 },
+      current: { ...read.current, state, confidence: 'unknown', observedAtMs: 0, fetchedAtMs: 0 },
     });
     expect(projectUsagePlans([neverRead], NOW).accounts[0]).toMatchObject({ observedAtMs: null });
   });
@@ -294,6 +503,17 @@ describe('Plans projection of admitted allowance reads', () => {
     ).toBeNull();
   });
 
+  it('reports the shared reading and unavailability for stale projection rows', () => {
+    const account = projectUsagePlans([quotaRead({ accountId: 'stale', meters: [
+      { meterId: 'short', label: 'Short', usedPct: 20 },
+      { meterId: 'long', label: 'Long', usedPct: 40 },
+    ] })], NOW + 2 * DAY).accounts[0]!;
+    expect(account.windows.map(window => window.paceUnavailable)).toEqual(['stale', 'stale']);
+    expect(projectUsagePlans([account.read!], NOW + 2 * DAY)).toMatchObject({ projectionReading: {
+      status: 'unavailable', sharedObservedAtMs: account.observedAtMs, staleByWindow: {},
+    } });
+  });
+
   it('keeps pool membership and display order, with no rank across pools or accounts', () => {
     const reads = [
       quotaRead({
@@ -362,6 +582,35 @@ describe('Plans projection of admitted allowance reads', () => {
       ['reset', 5 * DAY],
       ['ends', 30 * DAY],
     ]);
+  });
+
+  it('updates subscription price and ending without moving the quota window or pool membership', () => {
+    const read = quotaRead({ accountId: 'work', groupId: 'pool',
+      meters: [{ meterId: 'week', label: 'Weekly', usedPct: 20, resetAtMs: NOW + DAY, windowDurationMs: 7 * DAY }] });
+    const startAtMs = NOW - DAY;
+    const oldEnd = NOW + 10 * DAY;
+    const newEnd = NOW + 17 * DAY;
+    const project = (renewal: 'on' | 'off', amount: number, observedAtMs: number, endAtMs: number) => {
+      const revised = ConnectedServiceQuotaGetResultV1Schema.parse({ ...read, current: { ...read.current,
+        subscription: { status: 'subscribed', renewal, observedAtMs, staleAfterMs: HOUR,
+          currentPeriodStartAtMs: startAtMs, currentPeriodEndAtMs: endAtMs,
+          monetaryFacts: [{ kind: 'paid', amount, currency: 'USD', period: { startAtMs, endAtMs },
+            source: { kind: 'provider', id: 'provider-invoice', version: '1' }, effectiveAtMs: observedAtMs, asOfMs: observedAtMs }],
+        },
+      } });
+      return projectUsagePlans([revised], NOW);
+    };
+
+    const before = project('on', 20, NOW - 30_000, oldEnd);
+    const after = project('off', 35, NOW - 10_000, newEnd);
+    expect(before.accounts[0]?.prices.paid).toMatchObject({ amount: 20, currency: 'USD' });
+    expect(after.accounts[0]?.prices.paid).toMatchObject({ amount: 35, currency: 'USD' });
+    expect(before.events.map(({ kind, atMs }) => [kind, atMs])).toEqual([['reset', NOW + DAY], ['renews', oldEnd]]);
+    expect(after.events.map(({ kind, atMs }) => [kind, atMs])).toEqual([['reset', NOW + DAY], ['ends', newEnd]]);
+    expect(after.accounts[0]).toMatchObject({ accountId: 'work', groupId: 'pool', observedAtMs: NOW - 60_000,
+      windows: before.accounts[0]!.windows });
+    expect(after.pools).toEqual(before.pools);
+    expect(after.pools).toMatchObject([{ groupId: 'pool', accountKeys: ['happier.agent.claude/claude-subscription:work'] }]);
   });
 });
 

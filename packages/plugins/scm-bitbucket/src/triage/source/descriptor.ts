@@ -1,4 +1,8 @@
+import { BITBUCKET_TRIAGE_SORT_FIELDS } from '../sort.js';
+import { bitbucketDetailTabDeclaration } from '../../ui/detail/tabDeclarations.js';
 import type { TriageSourceDescriptorV1 } from '@happier-dev/triage-protocol/v1';
+
+import { BITBUCKET_MIN_PAGE_LENGTH } from '../pagination.js';
 
 /**
  * The declared Connected Account purpose. It is the host-access request id, and it is the exact
@@ -18,6 +22,7 @@ export const BITBUCKET_TRIAGE_ACTION_IDS = Object.freeze({
   listInstances: 'triage-list-instances',
   scan: 'triage-scan',
   get: 'triage-get',
+  resolveResource: 'triage-resolve-resource',
   prepareReviewWorkspace: 'triage-prepare-review-workspace',
   verifyReviewWorkspace: 'triage-verify-review-workspace',
 });
@@ -64,6 +69,8 @@ export const BITBUCKET_TRIAGE_DESCRIPTOR: TriageSourceDescriptorV1 = Object.free
   // contributor identity the host already admitted.
   settingsPageId: BITBUCKET_TRIAGE_SETTINGS_PAGE_ID,
   displayName: 'Bitbucket Cloud',
+  sortFields: BITBUCKET_TRIAGE_SORT_FIELDS,
+  minimumScanPageSize: BITBUCKET_MIN_PAGE_LENGTH,
   kinds: Object.freeze([
     Object.freeze({
       id: BITBUCKET_PULL_REQUEST_KIND_ID,
@@ -73,10 +80,10 @@ export const BITBUCKET_TRIAGE_DESCRIPTOR: TriageSourceDescriptorV1 = Object.free
       // r0.42: the Triage detail frame draws these tabs and asks this source
       // for each as a panel; the writes render as the header `actions` panel.
       detailTabs: Object.freeze([
-        Object.freeze({ kind: 'shared', id: 'overview' }),
-        Object.freeze({ kind: 'shared', id: 'activity' }),
-        Object.freeze({ kind: 'shared', id: 'files' }),
-        Object.freeze({ kind: 'shared', id: 'checks' }),
+        Object.freeze({ kind: 'shared', id: 'overview', scrollOwner: bitbucketDetailTabDeclaration('overview').scrollOwner }),
+        Object.freeze({ kind: 'shared', id: 'activity', scrollOwner: bitbucketDetailTabDeclaration('activity').scrollOwner }),
+        Object.freeze({ kind: 'shared', id: 'files', scrollOwner: 'scrollArea' }),
+        Object.freeze({ kind: 'shared', id: 'checks', scrollOwner: bitbucketDetailTabDeclaration('builds').scrollOwner, summaryFact: 'bitbucket/builds' }),
       ]),
       detailActions: true,
     }),

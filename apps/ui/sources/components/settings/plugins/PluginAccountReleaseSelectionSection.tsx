@@ -1,16 +1,20 @@
+import type { InstalledPluginCapabilityDistributionV1 } from '@happier-dev/protocol/capabilities';
 import * as React from 'react';
-import type { PluginProjectionV2 } from '@happier-dev/protocol';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { readPluginAccountReleaseSelectionEligibility } from '@/sync/domains/plugins/availability/releaseSelectionEligibility';
 import { observePluginAccountPackageAssetPublication } from '@/sync/domains/plugins/availability/accountPackageAssetPublication';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
@@ -68,6 +72,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
      */
     version: string | null;
     reader: PluginAccountAvailabilityReader | null;
+    installedDistribution?: InstalledPluginCapabilityDistributionV1 | null;
     /** The live raw daemon projection, if this Account action can use it. */
     projection: PluginProjectionV2 | null;
     daemon: Readonly<{
@@ -78,16 +83,22 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
     testID: string;
 }>): React.ReactElement | null {
     const [pending, setPending] = React.useState(false);
+    const [releaseEligibility, setReleaseEligibility] = React.useState(() => readPluginAccountReleaseSelectionEligibility({
+        pluginId: props.pluginId, version: props.version, reader: props.reader,
+        installedDistribution: props.installedDistribution,
+        serverIdentityId: props.daemon.serverIdentityId, machineId: props.daemon.machineId,
+    }));
     const [hasUiArtifactSlots, setHasUiArtifactSlots] = React.useState(false);
     const [hostedStatus, setHostedStatus] = React.useState<ReturnType<PluginAccountReleaseSelectionController['readHostedArtifactStatus']>>('unavailable');
     const controllerLifetimeRef = React.useRef<ControllerLifetime | null>(null);
     const accountScope = useActiveServerAccountScope();
-    const { requestApproval } = useActionApprovalContinuation({
+    const approval = useActionApprovalContinuation({
         scopeKey: accountScope ? serverAccountScopeKeySuffix(accountScope) : '',
         serverId: accountScope?.serverId ?? '',
         onExecuted: () => {},
-        openOnRequest: true,
     });
+    const { requestApproval } = approval;
+    const approvalReview = useInPlaceApprovalReview(approval);
 
     React.useEffect(() => {
         const lifetime: ControllerLifetime = {
@@ -118,12 +129,17 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                 pluginId: props.pluginId,
                 reader: props.reader,
             }));
+            setReleaseEligibility(readPluginAccountReleaseSelectionEligibility({
+                pluginId: props.pluginId, version: props.version, reader: props.reader,
+                installedDistribution: props.installedDistribution,
+                serverIdentityId: props.daemon.serverIdentityId, machineId: props.daemon.machineId,
+            }));
             const administration = props.reader?.readCurrentHostedArtifactAdministration({ pluginId: props.pluginId });
             setHasUiArtifactSlots(administration?.kind === 'available' && administration.release.uiSlots.length > 0);
         };
         update();
-        return props.reader?.subscribe(update);
-    }, [props.pluginId, props.reader]);
+        return props.reader?.subscribe(update, props.pluginId);
+    }, [props.pluginId, props.reader, props.version, props.daemon.serverIdentityId, props.daemon.machineId, props.installedDistribution]);
 
     React.useEffect(() => {
         const reader = props.reader;
@@ -212,9 +228,25 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
             title={t('settingsPlugins.accountReleaseSelection.groupTitle')}
             description={version === null
                 ? t('settingsPlugins.accountReleaseSelection.hostedGroupFooter')
-                : t('settingsPlugins.accountReleaseSelection.groupFooter')}
+                : releaseEligibility.kind === 'eligible' ? t('settingsPlugins.accountReleaseSelection.groupFooter') : undefined}
         >
-            {version !== null ? (
+            {approvalReview.waiting ? (
+                <ActionApprovalPendingNotice
+                    testID={`${props.testID}.approvalWaiting`}
+                    message={t('approvals.waitingForYou')}
+                    summary={approval.approvalSummary}
+                    onOpenApproval={approvalReview.reopen}
+                />
+            ) : null}
+            {version !== null && releaseEligibility.kind === 'ineligible' ? (
+                <Item
+                    testID={`${props.testID}.machineLocal`}
+                    title={t('settingsPlugins.machineMatrix.state.localOnly')}
+                    subtitle={t('settingsPlugins.accountReleaseSelection.nonPortableBody')}
+                    showChevron={false}
+                />
+            ) : null}
+            {version !== null && releaseEligibility.kind === 'eligible' ? (
                 <Item
                     testID={props.testID}
                     title={t('settingsPlugins.accountReleaseSelection.entryTitle')}

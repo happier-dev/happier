@@ -1,3 +1,5 @@
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
+import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
@@ -17,8 +19,10 @@ import type {
   ManagedServiceHandle,
   ManagedServiceResponse,
   ManagedServiceSnapshot,
+  ManagedServiceSpec,
   ManagedServices,
 } from '@happier-dev/plugin-sdk/managed-services';
+import { createCLIProxyAPIManagedHealthResponse } from '../../../../../packages/plugins/cliproxyapi/src/provider/managedHealth.testkit';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
   activate as activateCliProxyApi,
@@ -107,35 +111,6 @@ function connectedAccounts(
   });
 }
 
-function healthyIdentityFor(_boundPurposes: readonly ManagedPurpose[]) {
-  const families = [
-    Object.freeze({
-          purpose: 'openai-upstream',
-          protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
-        }),
-    Object.freeze({
-          purpose: 'anthropic-upstream',
-          protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
-        }),
-  ];
-  return Object.freeze({
-    v: 1,
-    contractVersion: 'happier.cliproxyapi-managed/v2',
-    sdkVersion: 'v7.2.95',
-    wrapperBuildVersion: 'cliproxyapi-test-build',
-    protocols: [...new Set(families.flatMap((family) => family.protocols))],
-    purposes: families.map((family) => Object.freeze({
-      consumer: Object.freeze({
-        pluginId: 'happier.provider.cliproxyapi',
-        localId: 'cliproxyapi',
-      }),
-      purpose: family.purpose,
-    })),
-    modelListEnabled: true,
-    sourceClass: 'connected_account',
-  });
-}
-
 describe('CLIProxyAPI composed public managed Provider start', () => {
   it('does not project endpoint access when the live wrapper identity is incompatible', async () => {
     const dispose = vi.fn(async () => undefined);
@@ -181,6 +156,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
       connectedAccounts: connectedAccounts(),
       custody: Object.freeze({
         managedServices: Object.freeze({
+            ...createUnavailableManagedServices(),
           dependencies: Object.freeze({}) as never,
           supervise,
         }),
@@ -206,13 +182,8 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
   it('projects proven downstream endpoints for the bound OpenAI upstream before endpoint publication', async () => {
     const boundPurposes = ['openai-upstream'] as const;
     const dispose = vi.fn(async () => undefined);
-    const request = vi.fn<ManagedServiceHandle['request']>(async () => Object.freeze({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      headers: Object.freeze({ 'content-type': 'application/json' }),
-      body: new Response(JSON.stringify(healthyIdentityFor(boundPurposes))).body,
-    }) satisfies ManagedServiceResponse);
+    let launch: ManagedServiceSpec | undefined;
+    const request = vi.fn<ManagedServiceHandle['request']>(async () => createCLIProxyAPIManagedHealthResponse(launch));
     const service = Object.freeze({
       snapshot: () => healthySnapshot,
       observe: vi.fn(() => Object.freeze({ dispose() {} })),
@@ -221,7 +192,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
       stop: vi.fn(async () => Object.freeze({ status: 'stopped' as const })),
       dispose,
     }) satisfies ManagedServiceHandle;
-    const supervise = vi.fn<ManagedServices['supervise']>(async () => service);
+    const supervise = vi.fn<ManagedServices['supervise']>(async spec => { launch = spec; return service; });
     const runtime = await captureCliProxyApiRuntime();
     const resolved = Object.freeze({
       runtime,
@@ -252,6 +223,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
       connectedAccounts: connectedAccounts(boundPurposes),
       custody: Object.freeze({
         managedServices: Object.freeze({
+            ...createUnavailableManagedServices(),
           dependencies: Object.freeze({}) as never,
           supervise,
         }),
@@ -300,8 +272,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
       };
       const upstream = vi.fn(async () => ({ ok: true, status: 200, statusText: 'OK', headers: {}, body: null }));
       let current = true;
-      const handler = createProviderBrokerRequestHandler({ resolveTrustRoots: () => [], nowMs: () => 150,
-        resolveRequestPolicy: async () => null, createRequestId: () => 'unused',
+      const handler = createProviderBrokerRequestHandler({ resolveRequestPolicy: async () => null, createRequestId: () => 'unused',
         admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }) });
       const context = { kind: 'account_connection' as const, authority: opened.authority,
         authenticatedRemoteEndpointId: opened.authority.payload.initiator.endpointId,
@@ -313,13 +284,15 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
         expectedConnectionSecurityFingerprint: source.expectedConnectionSecurityFingerprint,
         expectedManagedRuntimeBindingFingerprint: source.expectedManagedRuntimeBindingFingerprint,
         signal: new AbortController().signal, openBroker: async () => opened,
-        admitConsumer: async () => current ? { ok: true } : { ok: false, reasonCode: 'operation_not_current' },
+        // Home admission is the network boundary; broker routing beneath it stays real.
+        admitConsumer: async () => ({ ok: true }),
         openTunnel: async () => ({ localPort: 45124, localCapability: 'c'.repeat(64), observedPath: 'relay',
           retire: async () => {}, close: async () => {} }),
         fetchImpl: async (url, init) => {
           const response = await handler({ context, request: { method: 'GET', pathAndQuery: new URL(String(url)).pathname,
             signal: init?.signal ?? undefined } });
-          return response.ok ? new Response(response.response.body, { status: response.response.status, headers: response.response.headers })
+          return response.ok ? new Response(response.response.body ? await readProviderBrokerResponseBody(response.response.body) : null,
+            { status: response.response.status, headers: response.response.headers })
             : new Response(null, { status: 403 });
         },
       });
@@ -344,7 +317,9 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
           : protocol === 'openai-responses' ? '/v1/responses' : '/v1/chat/completions');
         expect(upstream).not.toHaveBeenCalled();
         current = false;
-        await expect(access.readHttpBinding()).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+        // Reading the admitted endpoint does not reacquire or revalidate its
+        // source; the next broker request owns its activity boundary.
+        expect(await access.readHttpBinding()).toEqual(binding);
       } finally { await access.cleanup(); }
     }
 
@@ -380,6 +355,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
       connectedAccounts: connectedAccounts([]),
       custody: Object.freeze({
         managedServices: Object.freeze({
+            ...createUnavailableManagedServices(),
           dependencies: Object.freeze({}) as never,
           supervise,
         }),

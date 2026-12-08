@@ -1,17 +1,18 @@
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ScheduledWorkflowGroup, ScheduledWorkflowSectionView } from './ScheduledWorkflowSection';
 import { projectScheduledWorkflowRows } from './scheduledWorkflowRows';
 
 // Native Markdown SDK boundary, not schedule projection or presentation logic.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-afterEach(async () => { await standardCleanup(); vi.useRealTimers(); });
+afterEach(async () => { setScreenSharingPrivacyActive(false); await standardCleanup(); vi.useRealTimers(); });
 
 describe('Scheduled Work rows', () => {
     it('names a destination through its Account Home even when another Home has the same Session id', async () => {
@@ -33,6 +34,17 @@ describe('Scheduled Work rows', () => {
             const screen = await renderScreen(<ScheduledWorkflowSectionView rows={projectScheduledWorkflowRows([set])} onOpen={() => {}} />);
             expect(screen.findByTestId('scheduled-workflow:habit:timer-destination:session-one')?.props.accessibilityLabel).toBe('Release review');
             expect(screen.getTextContent()).not.toContain('message.sessionReferenceUnavailable');
+            await act(async () => {
+                storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'schedule-home': ['private'] } });
+                storage.getState().setSessionTagAssignmentsOptimistic('schedule-home', session.id, ['private']);
+                setScreenSharingPrivacyActive(true);
+            });
+            expect(screen.findByTestId('scheduled-workflow:habit:timer-destination:session-one')?.props.accessibilityLabel)
+                .toBe('message.sessionReferenceUnavailable');
+            expect(screen.getTextContent()).not.toContain('Release review');
+            await act(async () => setScreenSharingPrivacyActive(false));
+            expect(screen.findByTestId('scheduled-workflow:habit:timer-destination:session-one')?.props.accessibilityLabel).toBe('Release review');
+
         } finally { await act(async () => { storage.setState(previous); }); }
     });
     it('refreshes the occurrence at its rounded display boundary without a data update', async () => {
@@ -76,11 +88,32 @@ describe('Scheduled Work rows', () => {
         expect(screen.findByTestId('scheduled-workflow:habit:timer-next')?.props.children).toContain('nextHours(count=3)');
         expect(screen.getTextContent().split('nextHours').length - 1).toBe(1);
         await screen.update(<ScheduledWorkflowSectionView rows={rows} onOpen={() => {}} sessionId="session-one" />);
-        expect(screen.findByTestId('scheduled-workflow:habit:timer-next')?.props.children).toContain('nextHours(count=3)');
+        // In a Session's Writes here the next run is the title line's meta, not the trailing column.
+        expect(screen.findByTestId('scheduled-workflow:habit:timer-next')).toBeNull();
+        expect(screen.getTextContent().split('nextHours(count=3)').length - 1).toBe(1);
         const subtitle = screen.findByTestId('scheduled-workflow:habit:timer-subtitle');
         expect(JSON.stringify(subtitle?.props.children)).toContain('sessionWork.scheduled.step(ordinal=2,title=Draft the notes)');
         expect(JSON.stringify(subtitle?.props.children)).not.toContain('nextHours');
     });
+    // R11 M8: in Writes here a hold is a state sentence; it moves beneath the title so the title keeps its words.
+    it('moves a due hold beneath the title in a Session section and keeps a time beside it', async () => {
+        const now = new Date(2026, 9, 10, 10).getTime();
+        vi.useFakeTimers();
+        vi.setSystemTime(now);
+        const trigger = { id: 'timer', revision: 1, enabled: true, kind: 'schedule', nextRunAt: now - 60_000,
+            createdAt: now, updatedAt: now, triggerDefinitionEnvelope: null,
+            schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'held', revision: 1, enabled: true, health: 'available',
+            destinations: { targetSessionIds: ['session-one'], usesOriginSession: false, unresolvedWorkflowRefs: [], leaves: [] },
+            scheduleHolds: [{ triggerId: 'timer', reason: 'open_occurrence', runId: 'run-held', runState: 'interrupted' }],
+            triggers: [trigger] });
+        const screen = await renderScreen(<ScheduledWorkflowSectionView rows={projectScheduledWorkflowRows([set])}
+            onOpen={() => {}} sessionId="session-one" />);
+        const subtitle = JSON.stringify(screen.findByTestId('scheduled-workflow:held:timer-subtitle')?.props.children);
+        expect(subtitle).toContain('workflows.triggers.row.heldInterruptedShort');
+        expect(screen.getTextContent().split('workflows.triggers.row.heldInterruptedShort').length - 1).toBe(1);
+    });
+
     it('keeps the Account Scheduled group out of the session list until it has rows, and says a failed read once', async () => {
         // The group may not exist: drawing a loading strip that later turns into a group (or vanishes)
         // moves every session row under it. Last-known rows stay put while a read refreshes.

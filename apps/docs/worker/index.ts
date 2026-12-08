@@ -57,6 +57,10 @@ async function proxyToPostHog(request: Request, url: URL): Promise<Response> {
     const target = new URL(path + url.search, origin);
 
     const outbound = new Request(target, request);
+    // Strip credentials and cookies so visitor auth/session state is never
+    // forwarded to PostHog.
+    outbound.headers.delete('cookie');
+    outbound.headers.delete('authorization');
     // PostHog derives the cookieless identity hash from the request; the
     // forwarded Host must be its own, and the client IP must survive the hop or
     // the hash degrades to one bucket per Cloudflare colo.

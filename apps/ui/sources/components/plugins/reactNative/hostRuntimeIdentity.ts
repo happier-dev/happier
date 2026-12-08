@@ -34,6 +34,7 @@ function normalizeNativeChannel(value: unknown): NativeRuntimeChannel | null {
         case 'preview':
         case 'dev':
         case 'publicdev':
+        case 'alpha':
         case 'stable':
             return 'store';
         default:

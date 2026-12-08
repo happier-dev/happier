@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -10,6 +10,10 @@ import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/message
 import { WorkflowDiscussionOriginV1Schema } from '../workflows/workflowDestinationsV1.js';
 import { DiscussionAttachmentBindingsV1Schema, DiscussionAttachmentSourcesV1Schema } from './attachments.js';
 import { readDiscussionAttachmentReferencesV1 } from './content.js';
+import { DiscussionErrorCodeV1Schema } from './errors.js';
+import { TaskResourcePromotionV1Schema } from '../todos/taskResourceV1.js';
+export { DISCUSSION_ERROR_CODES_V1, DiscussionErrorCodeV1Schema } from './errors.js';
+export type { DiscussionErrorCodeV1 } from './errors.js';
 
 import {
   SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
@@ -28,8 +32,9 @@ import {
   DiscussionIdSchema,
   DiscussionLocalIdSchema,
   DiscussionMessageContentV1Schema,
+  DiscussionMessageIdSchema,
   DiscussionWorkflowProducerV1Schema,
-  isDiscussionDocEditProposalContentV1,
+  isDiscussionArtifactEditProposalContentV1,
   type DiscussionMessageContentV1,
 } from './content.js';
 import {
@@ -37,6 +42,7 @@ import {
   DiscussionMessageV1Schema,
   DiscussionReadCursorV1Schema,
   DiscussionSummaryV1Schema,
+  DiscussionWrappedTaskKeyV1Schema,
 } from './models.js';
 import { DiscussionListQueryV1Schema } from './query.js';
 export {
@@ -50,34 +56,6 @@ export type {
   DiscussionListQueryV1,
   DiscussionMessagesQueryV1,
 } from './query.js';
-
-export const DISCUSSION_ERROR_CODES_V1 = [
-  'discussions_unavailable',
-  'discussion_not_found',
-  'discussion_archived',
-  'discussion_read_denied',
-  'discussion_post_denied',
-  'discussion_manage_denied',
-  'discussion_access_forbidden',
-  'discussion_owner_grant_invalid',
-  'discussion_content_unavailable',
-  'discussion_encryption_mode_mismatch',
-  'discussion_invalid_content',
-  'discussion_invalid_mention',
-  'discussion_invalid_reply_target',
-  'discussion_idempotency_conflict',
-  'discussion_read_cursor_invalid',
-  'discussion_owner_transfer_required',
-  'discussion_subject_not_found',
-  'discussion_subject_ineligible',
-  'discussion_invalid_recipient_envelope',
-  'discussion_data_key_changed',
-  'recipient_key_unavailable',
-  'data_key_not_required',
-] as const;
-
-export const DiscussionErrorCodeV1Schema = lazyZodSchema(() => z.enum(DISCUSSION_ERROR_CODES_V1));
-export type DiscussionErrorCodeV1 = z.infer<typeof DiscussionErrorCodeV1Schema>;
 
 /**
  * The Discussion grant lifecycle establishes private cursor baselines. An
@@ -102,11 +80,13 @@ export type DiscussionErrorResponseV1 = z.infer<typeof DiscussionErrorResponseV1
 export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   collection: '/v1/discussions',
   attention: '/v1/discussions/attention',
+  readBatch: '/v1/discussions/read-batch',
   discussion: '/v1/discussions/:discussionId',
   settings: '/v1/discussions/:discussionId/settings',
   archive: '/v1/discussions/:discussionId/archive',
   restore: '/v1/discussions/:discussionId/restore',
   messages: '/v1/discussions/:discussionId/messages',
+  exactMessages: '/v1/discussions/messages/read',
   upload: '/v1/discussions/upload',
   attachment: '/v1/discussions/:discussionId/messages/:messageId/attachments/:blobId',
   attachmentUpload: '/v1/discussions/attachments/uploads/:uploadId',
@@ -122,17 +102,38 @@ export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   recipientEnvelopes: '/v1/discussions/:discussionId/data-key/envelopes',
 } as const);
 
+export const DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 = 'application/vnd.happier.discussion-list-archive+json';
+
+export const DiscussionReadBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionIds: z.array(DiscussionIdSchema),
+}));
+
+export const DiscussionReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  discussions: z.array(DiscussionSummaryV1Schema),
+  // Only explicit refusals already exposed by the exact read. Private and missing IDs are omitted.
+  refusals: z.optional(z.array(z.strictObject({
+    discussionId: DiscussionIdSchema,
+    error: DiscussionErrorResponseV1Schema.shape.error,
+  }))),
+}));
+export type DiscussionReadBatchResponseV1 = z.infer<typeof DiscussionReadBatchResponseV1Schema>;
+
 export const DiscussionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   discussions: z.array(DiscussionSummaryV1Schema),
   nextCursor: z.nullable(z.string()),
+  hasArchived: z.optional(z.boolean()),
 }));
 export type DiscussionListResponseV1 = z.infer<typeof DiscussionListResponseV1Schema>;
 
 /** Owner-native private attention read. It never acknowledges a person's cursor. */
 export const DiscussionAttentionQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionId: z.optional(DiscussionIdSchema),
+  /** Inclusive oldest loaded occurrence; cursor remains the exclusive page bound. */
+  afterCursor: DiscussionListQueryV1Schema.shape.cursor,
   cursor: DiscussionListQueryV1Schema.shape.cursor,
   limit: DiscussionListQueryV1Schema.shape.limit,
-}));
+}).check(z.refine(value => value.afterCursor === undefined || value.discussionId !== undefined,
+  'A loaded attention frontier requires exact Discussion selection')));
 export const DiscussionAttentionTypeV1Schema = lazyZodSchema(() => z.enum(['decision', 'mention', 'update']));
 export const DiscussionAttentionResponseV1Schema = lazyZodSchema(() => z.strictObject({
   discussions: z.array(z.strictObject({
@@ -145,12 +146,38 @@ export const DiscussionAttentionResponseV1Schema = lazyZodSchema(() => z.strictO
 export type DiscussionAttentionQueryV1 = z.infer<typeof DiscussionAttentionQueryV1Schema>;
 export type DiscussionAttentionResponseV1 = z.infer<typeof DiscussionAttentionResponseV1Schema>;
 
+export const DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 = 'application/json;happier-discussion-projection=exact-message-key-context';
+
+const DiscussionMessageKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
+  encryptionMode: DiscussionSummaryV1Schema.shape.encryptionMode,
+  keyReadiness: DiscussionSummaryV1Schema.shape.keyReadiness,
+  dataEncryptionKey: DiscussionSummaryV1Schema.shape.dataEncryptionKey,
+  taskKey: DiscussionSummaryV1Schema.shape.taskKey,
+}));
+
 export const DiscussionMessagesResponseV1Schema = lazyZodSchema(() => z.strictObject({
   messages: z.array(DiscussionMessageV1Schema),
   hasMoreOlder: z.boolean(),
   messageSeq: z.number().check(z.int(), z.minimum(0)),
+  keyContext: z.optional(DiscussionMessageKeyContextV1Schema),
 }));
 export type DiscussionMessagesResponseV1 = z.infer<typeof DiscussionMessagesResponseV1Schema>;
+
+export const DiscussionExactMessagesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  messages: z.array(z.strictObject({ discussionId: DiscussionIdSchema, messageId: DiscussionMessageIdSchema })),
+}));
+export type DiscussionExactMessagesRequestV1 = z.infer<typeof DiscussionExactMessagesRequestV1Schema>;
+
+/** Exact, readable messages and the envelopes needed to open them without loading history. */
+export const DiscussionExactMessagesResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  discussions: z.array(z.strictObject({
+    discussionId: DiscussionIdSchema,
+    titleContent: DiscussionSummaryV1Schema.shape.titleContent,
+    keyContext: DiscussionMessageKeyContextV1Schema,
+    messages: z.array(DiscussionMessageV1Schema),
+  })),
+}));
+export type DiscussionExactMessagesResponseV1 = z.infer<typeof DiscussionExactMessagesResponseV1Schema>;
 
 const MentionedAccountIdsSchema = lazyZodSchema(() => z.array(DiscussionAccountIdSchema).check(z.refine((value) => new Set(value).size === value.length, 'Mentioned Account ids must be deduplicated')));
 const MentionedSessionIdsSchema = lazyZodSchema(() => z.array(DiscussionSessionParticipantRefV1Schema.shape.sessionId).check(z.refine((value) => new Set(value).size === value.length, 'Mentioned Session ids must be deduplicated')));
@@ -218,6 +245,11 @@ function refineEqualityEvidenceForEnvelope(
   }
 }
 
+const DiscussionTaskKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
+  wrappedDiscussionKey: DiscussionWrappedTaskKeyV1Schema,
+  promotion: z.optional(TaskResourcePromotionV1Schema),
+}));
+
 export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: DiscussionLocalIdSchema,
   creationEqualityEvidenceV1: z.optional(SessionMutationEqualityEvidenceV1Schema),
@@ -228,6 +260,7 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   dataEncryptionKey: z.optional(SessionDataKeyEnvelopeBytesV1Schema),
   expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
   recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
+  taskKey: z.optional(DiscussionTaskKeyWriteV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.creationLocalId === value.firstMessage.localId) {
     context.addIssue({
@@ -255,6 +288,10 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   }
   if ((value.dataEncryptionKey === undefined) !== (value.expectedOwnerContentPublicKeyFingerprint === undefined)) {
     context.addIssue({ code: 'custom', path: ['dataEncryptionKey'], message: 'Owner key envelope and current fingerprint must be supplied together' });
+  }
+  if (value.taskKey && (value.anchor?.kind !== 'task' || value.titleContent.t !== 'encrypted'
+    || value.dataEncryptionKey !== undefined || value.recipientKeyEnvelopes !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['taskKey'], message: 'A task key wraps an encrypted Discussion on that Task' });
   }
 })));
 export type DiscussionCreateRequestV1 = z.infer<typeof DiscussionCreateRequestV1Schema>;
@@ -385,6 +422,7 @@ export type DiscussionCreateMutationRequestBodyInputV1 = Readonly<{
   dataEncryptionKey?: string;
   expectedOwnerContentPublicKeyFingerprint?: string;
   recipientKeyEnvelopes?: readonly ResourceRecipientKeyEnvelopeInputV1[];
+  taskKey?: DiscussionCreateRequestV1['taskKey'];
   firstMessage: Readonly<{
     localId: string;
     requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
@@ -448,6 +486,7 @@ export function buildDiscussionMutationRequestBodyV1(
       ...(input.dataEncryptionKey === undefined ? {} : { dataEncryptionKey: input.dataEncryptionKey }),
       ...(input.expectedOwnerContentPublicKeyFingerprint === undefined ? {} : { expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint }),
       ...(input.recipientKeyEnvelopes === undefined ? {} : { recipientKeyEnvelopes: [...input.recipientKeyEnvelopes] }),
+      ...(input.taskKey === undefined ? {} : { taskKey: input.taskKey }),
       firstMessage: {
         localId: input.firstMessage.localId,
         ...(input.firstMessage.requestEqualityEvidenceV1
@@ -455,7 +494,7 @@ export function buildDiscussionMutationRequestBodyV1(
           : {}),
         content: input.firstMessage.content,
         ...buildDiscussionAttachmentBindingsV1(authoredContent, input.firstMessage.content.t),
-        ...(isDiscussionDocEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
+        ...(isDiscussionArtifactEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
         mentionedAccountIds: [...input.firstMessage.mentionedAccountIds],
         ...(input.firstMessage.mentionedSessionIds === undefined ? {} : { mentionedSessionIds: [...input.firstMessage.mentionedSessionIds] }),
         ...(input.firstMessage.replyTarget === undefined ? {} : { replyTarget: input.firstMessage.replyTarget }),
@@ -471,7 +510,7 @@ export function buildDiscussionMutationRequestBodyV1(
         : {}),
       content: input.content,
       ...buildDiscussionAttachmentBindingsV1(authoredContent, input.content.t),
-      ...(isDiscussionDocEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
+      ...(isDiscussionArtifactEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
       mentionedAccountIds: [...input.mentionedAccountIds],
       ...(input.mentionedSessionIds === undefined ? {} : { mentionedSessionIds: [...input.mentionedSessionIds] }),
       ...(input.replyTarget === undefined ? {} : { replyTarget: input.replyTarget }),
@@ -546,7 +585,7 @@ export const DiscussionAgentPublisherResponseV1Schema = lazyZodSchema(() => z.un
 ]));
 export type DiscussionAgentPublisherResponseV1 = z.infer<typeof DiscussionAgentPublisherResponseV1Schema>;
 
-export const DiscussionReadResponseV1Schema = DiscussionReadCursorV1Schema;
+export const DiscussionReadResponseV1Schema = lazyZodSchema(() => DiscussionReadCursorV1Schema);
 export type DiscussionReadResponseV1 = z.infer<typeof DiscussionReadResponseV1Schema>;
 
 export { DiscussionAttentionFactsV1Schema };

@@ -6,8 +6,10 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveFeaturesFromEnv } from "@/app/features/registry";
+import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
 
 import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from "./startupHomeEnv";
+import { readHostedDatabaseNetworkPolicy } from './hostedDatabaseNetworkPolicy';
 import {
     readHomeConfigEnv,
     readHomeSettingsInTx,
@@ -47,16 +49,83 @@ afterEach(async () => {
 });
 
 describe("Home settings owner", () => {
+    it("reads legacy unversioned hard deletion as cloud-copy removal until the owner re-saves it", async () => {
+        const owner = await createAccount("owner");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: {
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "delete_inactive",
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: 30,
+        } } });
+        const legacy = await inTx(tx => readHomeSettingsInTx(tx));
+        expect(legacy.values.HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("remove_cloud_copy");
+        const projected = await inTx(tx => readHomeSettingsProjectionInTx(tx, { actorAccountId: owner }));
+        expect(projected.status).toBe("ok");
+        if (projected.status === "ok") {
+            expect(projected.projection.entries.find(entry => entry.key === "HAPPIER_SERVER_RETENTION__SESSIONS__MODE")?.value)
+                .toBe("remove_cloud_copy");
+        }
+        const saved = await setHomeSettings({ actorAccountId: owner, write: { expectedRevision: 1, values: {
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "delete_inactive",
+        } } });
+        expect(saved).toMatchObject({ status: "applied", projection: { revision: 2 } });
+        const stored = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
+        expect((stored.values as Record<string, unknown>).HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("delete_inactive");
+        expect((stored.values as Record<string, unknown>).__retentionPolicyContractVersion).toBe(1);
+        expect((await inTx(tx => readHomeSettingsInTx(tx))).values.HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("delete_inactive");
+    });
+
+    it("refuses a retention start saved before the full notice window", async () => {
+        const owner = await createAccount("owner");
+        const tooSoon = await setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: {
+                HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(Date.now() + 29 * 86_400_000).toISOString(),
+            } },
+        });
+        expect(tooSoon).toMatchObject({ status: "invalid", key: "HAPPIER_SERVER_RETENTION__STARTS_AT" });
+        expect(await db.homeSettings.findUnique({ where: { id: "home" } })).toBeNull();
+        const valid = await setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: {
+                HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(Date.now() + 31 * 86_400_000).toISOString(),
+            } },
+        });
+        expect(valid).toMatchObject({ status: "applied", projection: { revision: 1 } });
+    });
+
     it("publishes an owner-set Home name to other devices without borrowing the Account Service name", async () => {
         const owner = await createAccount("owner");
+        const viewer = await createAccount("admin");
+        const readViewerSeq = async () => (await db.account.findUniqueOrThrow({
+            where: { id: viewer }, select: { seq: true },
+        })).seq;
+        const before = await readViewerSeq();
+        const values = { HAPPIER_HOME_DISPLAY_NAME: "Studio" };
         const applied = await setHomeSettings({
             actorAccountId: owner,
-            write: { expectedRevision: 0, values: { HAPPIER_HOME_DISPLAY_NAME: "Studio" } },
+            write: { expectedRevision: 0, values },
         });
-        expect(applied.status).toBe("applied");
+        expect(applied).toMatchObject({ status: "applied", projection: { revision: 1 } });
+        expect(await readViewerSeq() - before).toBe(1);
+        for (let i = 0; i < 3; i++) {
+            await expect(setHomeSettings({ actorAccountId: owner, write: { expectedRevision: 1, values } }))
+                .resolves.toMatchObject({ status: "applied", projection: { revision: 1 } });
+        }
+        expect(await readViewerSeq() - before).toBe(1);
         const features = resolveFeaturesFromEnv(await readHomeConfigEnv({}));
         expect(features.homePresentation).toEqual({ v: 1, displayName: "Studio" });
         expect(features.accountServicePresentation).toBeUndefined();
+    });
+
+    it("carries an operator database allowlist through the Home configuration overlay", async () => {
+        const owner = await createAccount("owner");
+        const allowlist = { hostnames: ['database.internal'], cidrs: ['10.0.0.0/8'] };
+        expect(await setHomeSettings({ actorAccountId: owner,
+            write: { expectedRevision: 0, values: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: allowlist } },
+        })).toMatchObject({ status: 'applied' });
+        const configured = await readHomeConfigEnv({});
+        expect(readHostedDatabaseNetworkPolicy(configured, 'postgresql')).toMatchObject({
+            address: { kind: 'privateAllowlist', ...allowlist }, allowedPorts: [5432],
+        });
     });
 
     it("rejects a Home name that its public presentation cannot carry", async () => {
@@ -170,6 +239,22 @@ describe("Home settings owner", () => {
             .resolves.toEqual({ status: "revision_conflict" });
         const record = await inTx(async (tx) => await readHomeSettingsInTx(tx));
         expect(record.values).toEqual({ METRICS_PORT: 9191 });
+    });
+
+    it("projects the address the GitHub OAuth callback route answers at, and none without a public server URL", async () => {
+        const admin = await createAccount("admin");
+        const read = async () => {
+            const result = await inTx(async (tx) => await readHomeSettingsProjectionInTx(tx, { actorAccountId: admin }));
+            if (result.status !== "ok") throw new Error(result.status);
+            return result.projection;
+        };
+        delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+        expect((await read()).githubOAuthCallbackUrl).toBeUndefined();
+
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://studio.example.test/";
+        const address = new URL((await read()).githubOAuthCallbackUrl ?? "");
+        expect(address.origin).toBe("https://studio.example.test");
+        expect(address.pathname).toBe(OAUTH_CALLBACK_ROUTE.replace(":provider", "github"));
     });
 
     it("clears a value and a secret, recording set to unset", async () => {

@@ -1,30 +1,34 @@
 import { useAuth } from '@/auth/context/AuthContext';
-import { View } from 'react-native';
+import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { Platform, View } from 'react-native';
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
-import { useRouter, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, useLocalSearchParams, useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { MainView } from '@/components/navigation/shell/MainView';
-import { clearPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
-import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
-import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
+import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
+import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { HostedSignedOutRouteContext } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
+
+const LazyPreAuthOnboardingWizardEntry = retryableLazy<React.ComponentProps<typeof import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry')['PreAuthOnboardingWizardEntry']>>(
+    () => import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry').then((module) => ({ default: module.PreAuthOnboardingWizardEntry })),
+);
 import { usePendingSetupIntent } from '@/components/onboarding/state/usePendingSetupIntent';
-import { useOnboardingJourneySessionActive } from '@/components/onboarding/tour/state/journeySession';
-import { readJourneyReplayBeatId } from '@/components/onboarding/tour/state/journeyReplayIntent';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { isAuthenticatedRootDeepLinkRedirectAllowed } from '@/auth/routing/authenticatedRootDeepLinkRedirectAllowed';
-import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { resolveLegacySessionDeepLinkRoute } from '@/sync/domains/server/url/consumeLegacySessionDeepLinkFromWebLocation';
+import { readLegacySessionDeepLinkFromWebLocation, resolveLegacySessionDeepLinkRoute } from '@/sync/domains/server/url/consumeLegacySessionDeepLinkFromWebLocation';
 import { resolveNewSessionAuthContinuation } from '@/components/sessions/new/navigation/newSessionAuthContinuation';
-import { useVoiceSurfaceE2eFixtureComposition } from '@/dev/testkit/harness/useVoiceSurfaceE2eFixtureComposition';
-import { isPersonalHomeBootstrapRuntimeHost } from '@/components/personalHome/bootstrap/personalHomeBootstrapHost';
-import { PersonalHomeBootstrapContent } from '@/components/personalHome/bootstrap/PersonalHomeBootstrapGate';
+import { PersonalHomeBootstrapContent, usePersonalHomeBootstrapActive } from '@/components/personalHome/bootstrap/PersonalHomeBootstrapGate';
+import { useFirstRunPersonalHome } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { shouldKeepDesktopPersonalHomeShell } from '@/components/personalHome/bootstrap/personalHomeIndexRoutePolicy';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
+import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 
 const stylesheet = StyleSheet.create({
     root: {
@@ -33,116 +37,150 @@ const stylesheet = StyleSheet.create({
     },
 });
 
-export function Home() {
-    const auth = useAuth();
-    const activeServerSnapshot = useActiveServerSnapshot();
-    const onboardingJourneyActive = useOnboardingJourneySessionActive();
-    const onboardingTourDecision = useFeatureDecision('app.ui.onboardingTour', { scopeKind: 'runtime' });
-    const voiceE2eFixture = useVoiceSurfaceE2eFixtureComposition();
-    // Explicit replay and a live journey own the viewport; a persisted machine-add
-    // continuation routes to its draft instead of relaunching the setup journey.
-    const hasExplicitJourneyReplayIntent =
-        onboardingTourDecision?.state === 'enabled'
-        && readJourneyReplayBeatId() != null;
-    const keepDesktopPersonalHomeShell = shouldKeepDesktopPersonalHomeShell({
-        isAuthenticated: auth.isAuthenticated,
-        isPersonalHomeBootstrapHost: isPersonalHomeBootstrapRuntimeHost(),
-    });
-    if (
-        (!auth.isAuthenticated && !keepDesktopPersonalHomeShell)
-        || onboardingJourneyActive
-        || hasExplicitJourneyReplayIntent
-    ) {
-        // The provider-level Personal Home gate is the sole Desktop bootstrap-readiness owner.
-        // Once it releases this route, adoption/auth recovery stays in the real shell rather
-        // than re-entering the retired pre-auth setup journey.
-        return (
-            <PreAuthOnboardingWizardEntry />
-        );
-    }
-    return (
-        <Authenticated
-            activeServerId={activeServerSnapshot.serverId}
-            shouldSuppressSetupContinuation={voiceE2eFixture.shouldSuppressOnboarding}
-        />
-    );
+function firstParam(value?: string | string[]): string | null {
+    return (Array.isArray(value) ? value[0] : value) ?? null;
 }
 
-function Authenticated(props: Readonly<{
-    activeServerId: string;
-    shouldSuppressSetupContinuation: boolean;
-}>) {
+export function Home() {
+    const { isAuthenticated } = useAuth();
+    const router = useRouter();
+    const focused = useIsFocused();
+    const destinationInstance = useDestinationInstanceKey();
+    const signedOutHosted = React.useContext(HostedSignedOutRouteContext) === '/';
+    const workspaceWillHostHome = React.useContext(WorkspaceShellWillHostRoutesContext);
+    const phoneHomeArrival = React.useContext(WorkspacePhoneHomeArrivalContext);
     const params = useLocalSearchParams<{
         id?: string | string[];
         messageId?: string | string[];
         jumpChildId?: string | string[];
+        prompt?: string | string[];
         serverId?: string | string[];
         newSessionAuthContinuation?: string | string[];
         spawnServerId?: string | string[];
         draftId?: string | string[];
     }>();
-    const router = useRouter();
-    const activeServerAccountScope = useActiveServerAccountScope();
+    const { serverId } = useActiveServerSnapshot();
+    const scope = useActiveServerAccountScope(serverId);
+    const pendingSetup = usePendingSetupIntent();
+    const firstRun = useFirstRunPersonalHome();
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
+    const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
+        isAuthenticated,
+        isPersonalHomeBootstrapActive: usePersonalHomeBootstrapActive(),
+    });
+    const [homeVisible, setHomeVisible] = React.useState(false);
+    const interactive = React.useRef(!isAuthenticated && !keepBootstrapShell);
+    const applying = React.useRef(false);
+    useMarkLaunchDestinationBodyMounted(focused && firstRun);
 
-    const sessionId = typeof params.id === 'string' ? params.id : Array.isArray(params.id) ? (params.id[0] ?? null) : null;
-    const messageId = typeof params.messageId === 'string' ? params.messageId : Array.isArray(params.messageId) ? (params.messageId[0] ?? null) : null;
-    const jumpChildId = typeof params.jumpChildId === 'string' ? params.jumpChildId : Array.isArray(params.jumpChildId) ? (params.jumpChildId[0] ?? null) : null;
-    const shouldSuppressSetupContinuation = props.shouldSuppressSetupContinuation;
-    const legacySessionRoute = resolveLegacySessionDeepLinkRoute({ sessionId, serverId: params.serverId, messageId, jumpChildId });
-    const newSessionAuthContinuation = React.useMemo(() => {
-        return resolveNewSessionAuthContinuation({
-            activeServerId: props.activeServerId,
-            routeParams: params,
-        });
-    }, [params, props.activeServerId]);
-    const pendingSetupIntent = usePendingSetupIntent();
-    const consumedIntentRef = React.useRef<typeof pendingSetupIntent>(null);
-    const pendingTerminalConnect = getPendingTerminalConnect();
-    React.useEffect(() => {
-        if (!shouldSuppressSetupContinuation || !pendingSetupIntent || pendingSetupIntent.branch === 'askHappier' || pendingSetupIntent.phase === 'dismissed') return;
-        setPendingSetupIntent({ ...pendingSetupIntent, phase: 'dismissed' });
-    }, [pendingSetupIntent, shouldSuppressSetupContinuation]);
-
-    React.useEffect(() => {
-        if (!newSessionAuthContinuation) return;
-        router.replace(newSessionAuthContinuation);
-    }, [newSessionAuthContinuation, router]);
-
-    React.useEffect(() => {
-        if (!legacySessionRoute) return;
-        if (!isAuthenticatedRootDeepLinkRedirectAllowed()) return;
-        router.replace(legacySessionRoute);
-    }, [legacySessionRoute, router]);
-
-    React.useEffect(() => {
-        if (normalizeSessionId(sessionId) || newSessionAuthContinuation) return;
-        if (!isAuthenticatedRootDeepLinkRedirectAllowed()) return;
-        if ((shouldSuppressSetupContinuation && pendingSetupIntent?.branch !== 'askHappier') || pendingTerminalConnect) return;
-        if (!pendingSetupIntent || consumedIntentRef.current === pendingSetupIntent) return;
-        if (pendingSetupIntent.phase !== 'awaiting_auth' && pendingSetupIntent.phase !== 'post_auth') return;
-
-        if (pendingSetupIntent.branch === 'askHappier') {
-            // The authenticated Account can exist before this mounted Action
-            // binding resolves. Keep its intent until the same owner can run it.
-            if (!askHappierReady) return;
-            const lifetime = captureActiveServerAccountScopeLifetime();
-            if (!lifetime) return;
-            consumedIntentRef.current = pendingSetupIntent;
-            clearPendingSetupIntent();
-            fireAndForget((async () => {
-                await startAskHappier({ lifetime, context: pendingSetupIntent.context,
-                    currentUiContext: pendingSetupIntent.currentUiContext });
-            })(), { tag: 'Home.askHappierAuthContinuation' });
+    // Only the focused root completes inline auth. A separate auth route owns its
+    // explicit continuation and arrives here already authenticated if it chose Home.
+    React.useLayoutEffect(() => {
+        if (firstRun) {
+            interactive.current = true;
             return;
         }
-        consumedIntentRef.current = pendingSetupIntent;
-        clearPendingSetupIntent();
-        router.replace(buildMachineAddHref({
-            path: pendingSetupIntent.branch === 'remoteMachine' ? 'ssh' : 'thisComputer',
-        }));
-    }, [activeServerAccountScope, askHappierReady, newSessionAuthContinuation, pendingSetupIntent, pendingTerminalConnect, router, sessionId, shouldSuppressSetupContinuation, startAskHappier]);
+        if (!isAuthenticated) {
+            applying.current = false;
+            interactive.current = focused && !keepBootstrapShell;
+            setHomeVisible(false);
+            return;
+        }
+        if (!focused) {
+            interactive.current = false;
+            applying.current = false;
+            return;
+        }
+        if (Platform.OS === 'web' && !isAuthenticatedRootDeepLinkRedirectAllowed()) {
+            interactive.current = false;
+            setHomeVisible(true);
+            return;
+        }
+        if (applying.current) return;
+        const admittedHome = phoneHomeArrival?.take();
+        if (admittedHome) {
+            applying.current = true;
+            router.replace(admittedHome);
+            return;
+        }
 
+        const apply = (continuation?: Parameters<typeof resolvePostAuthLanding>[0]['continuation'], afterReveal?: () => void) => {
+            applying.current = true;
+            resolvePostAuthLanding({
+                replace: router.replace, continuation,
+                revealHome: (href) => {
+                    interactive.current = false;
+                    if (href === '/home') {
+                        if (!phoneHomeArrival?.defer(href)) router.replace(href);
+                    } else {
+                        applying.current = false;
+                        setHomeVisible(true);
+                    }
+                    afterReveal?.();
+                },
+            });
+        };
+        const terminal = resolveTerminalConnectPostAuthResume();
+        if (terminal) {
+            // Custody is only claimed by its Home Account. Leave the entry in place
+            // while that binding hydrates, without showing Home or a lower-priority route.
+            if (terminal.kind === 'ready') apply(terminal.href);
+            return;
+        }
+
+        const continuation = resolveNewSessionAuthContinuation({ activeServerId: serverId, routeParams: params })
+            ?? (Platform.OS === 'web' ? readLegacySessionDeepLinkFromWebLocation() : null)
+            ?? resolveLegacySessionDeepLinkRoute({
+                sessionId: firstParam(params.id), serverId: params.serverId,
+                messageId: firstParam(params.messageId), jumpChildId: firstParam(params.jumpChildId), prompt: params.prompt,
+            });
+        if (continuation) {
+            apply(continuation);
+            return;
+        }
+
+        if (pendingSetup && (pendingSetup.phase === 'awaiting_auth' || pendingSetup.phase === 'post_auth')) {
+            if (pendingSetup.branch === 'askHappier') {
+                // The credentials can arrive before the Action binding.
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!askHappierReady || !lifetime) return;
+                clearPendingSetupIntent();
+                apply(undefined, () => fireAndForget(startAskHappier({
+                    lifetime, context: pendingSetup.context, currentUiContext: pendingSetup.currentUiContext,
+                }), { tag: 'Home.askHappierAuthContinuation' }));
+                return;
+            }
+            clearPendingSetupIntent();
+            apply(buildMachineAddHref({ path: pendingSetup.branch === 'remoteMachine' ? 'ssh' : 'thisComputer' }));
+            return;
+        }
+
+        if (!homeVisible) {
+            if (interactive.current) apply();
+            else setHomeVisible(true);
+        }
+    }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, params, pendingSetup,
+        phoneHomeArrival, router, scope, serverId, startAskHappier]);
+
+    if (signedOutHosted) return null;
+    if (firstRun) {
+        return (
+            <PersonalHomeBootstrapContent>
+                <React.Suspense fallback={null}>
+                    <LazyPreAuthOnboardingWizardEntry />
+                </React.Suspense>
+            </PersonalHomeBootstrapContent>
+        );
+    }
+    if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
+        return !isAuthenticated || interactive.current ? (
+            <React.Suspense fallback={null}>
+                <LazyPreAuthOnboardingWizardEntry />
+            </React.Suspense>
+        ) : null;
+    }
+    // Expo keeps the public step long enough to capture it. The retained workspace owns the next Home.
+    if (!keepBootstrapShell && workspaceWillHostHome && destinationInstance === null) return null;
     return (
         <View style={stylesheet.root}>
             <PersonalHomeBootstrapContent>

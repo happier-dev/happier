@@ -1,11 +1,6 @@
 import { basename, dirname, join } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import {
-    resolveFirstPartyInstallLayout,
-    resolveFirstPartyVersionRootIdentity,
-} from '@happier-dev/cli-common/firstPartyRuntime';
-import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
 
 import {
     type BundledFirstPartyPluginSourceCustodyV1,
@@ -17,17 +12,20 @@ import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPat
 import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { resolvePublishedPinnedRunnerSnapshotById } from '@happier-dev/cli-common/pinnedRunnerSnapshot';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../projection/registry/sources/generatedBundledPluginManifests';
-import { readPluginManifest } from '../manifest/read';
+import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '../manifest/read';
 import { ingestCanonicalPluginManifest } from '../manifest/ingest';
-import { readBundledPluginManifest } from '../projection/registry/builtIn/locators';
+import { resolveInstalledPluginSource } from '../discovery/sources/resolve';
+import { readBundledPluginManifestInput } from '../projection/registry/builtIn/manifestFile';
 import { createBundledActivationSourceResolver } from './bundledActivationSource';
 import type { CanonicalPluginManifest } from '../manifest/types';
 import type { PluginStorePaths } from '../store/paths';
-import type { AgentSessionRunnerBindingV1 } from './runner/agentSessionRunnerFactoryBinding';
+import type { AgentExecutionRunRunnerBindingV1, AgentSessionRunnerBindingV1 } from './runner/agentSessionRunnerFactoryBinding';
 import { createAgentSessionRunnerFactoryBinding } from './runner/agentSessionRunnerFactoryBinding';
 import { readRetainedBundledAgentFactory } from './retainedBundledAgentFactory';
+import { readPluginRegistryCommitRecord } from '../store/registry/commitRecord';
 import {
     assertContainedRegularGenerationFile,
+    readPluginRegistryCommitInstallationAuthority,
     readPreparedImmutablePluginGeneration,
 } from '../store/registry/generationStore';
 
@@ -36,11 +34,33 @@ export type RetainedBundledPluginRoot = Readonly<{
     cacheIdentity: string;
 }>;
 
+/** Reads the same accepted declaration that installed discovery gives the daemon. */
+export async function readRetainedExternalDevelopmentSource(params: Readonly<{
+    paths: PluginStorePaths;
+    pluginId: string;
+    registeredRootId: string;
+}>) {
+    const commit = await readPluginRegistryCommitRecord(params.paths);
+    const revision = commit && await readPluginRegistryCommitInstallationAuthority(params.paths, commit);
+    const record = revision?.runtimeCatalog?.plugins[params.pluginId];
+    if (record?.source.kind !== 'path'
+        || record.source.devWatch !== true
+        || record.source.trustPolicy !== 'local_trusted'
+        || record.source.locator !== params.registeredRootId) {
+        return null;
+    }
+    const source = await resolveInstalledPluginSource({
+        record,
+        approvedAuthorityManifest: revision?.plugins[params.pluginId]?.approvedAuthorityManifest,
+    });
+    return source.ok ? source : null;
+}
+
 /** Source-mode first-party declarations belong to the runner's tracked CLI assets. */
 export function readRetainedFirstPartyDevelopmentManifest(params: Readonly<{ pluginId: string; runtimeRoot?: string }>): CanonicalPluginManifest {
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === params.pluginId);
     if (!locator) throw new Error('Retained first-party development declaration is unavailable');
-    const ingestion = ingestCanonicalPluginManifest(readBundledPluginManifest(locator, params.runtimeRoot), {
+    const ingestion = ingestCanonicalPluginManifest(readBundledPluginManifestInput(locator, params.runtimeRoot), {
         purpose: 'installedRead',
         manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource',
     });
@@ -69,6 +89,21 @@ function resolveRunnerPathSourceRoot(runnerSnapshotIdentity: string): string | n
     const runtimeRoot = runnerSnapshotIdentity.slice('path:'.length);
     if (basename(runtimeRoot) !== 'cli' || basename(dirname(runtimeRoot)) !== 'apps') return null;
     return dirname(dirname(runtimeRoot));
+}
+
+async function attestFirstPartyDevelopmentRoot(
+    pluginId: string,
+    registeredRootId: string,
+    runnerSourceRoot: string | null,
+): Promise<string> {
+    const developmentRoot = await realpath(registeredRootId);
+    const canonicalRunnerSourceRoot = runnerSourceRoot ? await realpath(runnerSourceRoot) : null;
+    if (!canonicalRunnerSourceRoot
+        || await resolveRetainedFirstPartyDevelopmentRoot({ pluginId, repoRoot: canonicalRunnerSourceRoot }) !== developmentRoot
+        || !isCanonicalAbsolutePathInsideRoot(canonicalRunnerSourceRoot, developmentRoot)) {
+        throw new Error('Retained first-party development source does not belong to the runner path');
+    }
+    return developmentRoot;
 }
 
 /** Only bundled development leaves execute from the runner's source publication. */
@@ -101,7 +136,7 @@ export function selectRunnerManagedDependencySourceCustody(
         : registeredCustody;
 }
 
-/** The runner's retained publication owns its first-party Agent declaration and version. */
+/** Source-path runners keep the admitted binding. Packaged runners select their retained publication. */
 export async function attestFreshRunnerAgentBinding(params: Readonly<{
     binding: AgentSessionRunnerBindingV1;
     paths: PluginStorePaths;
@@ -112,38 +147,23 @@ export async function attestFreshRunnerAgentBinding(params: Readonly<{
     const snapshotId = params.runnerSnapshotIdentity.startsWith('snapshot:')
         ? params.runnerSnapshotIdentity.slice('snapshot:'.length)
         : '';
-    const isBundledFirstPartyDevelopmentSource = isRunnerPinnedDevelopmentAgentSource(params.binding);
+    const developmentCustody = custody.kind === 'development' && isRunnerPinnedDevelopmentAgentSource(params.binding)
+        ? custody
+        : null;
     const isPinnedBundledSource = custody.kind === 'bundled_first_party'
         && custody.packagedRuntime.kind === 'pinned_runner_snapshot';
-    if (!isBundledFirstPartyDevelopmentSource && !isPinnedBundledSource) {
+    if (!developmentCustody && !isPinnedBundledSource) {
         return params.binding;
     }
     if (!snapshotId || snapshotId.includes('/') || snapshotId.includes('\\')) {
-        if (isBundledFirstPartyDevelopmentSource) {
+        if (developmentCustody) {
             if (!params.runnerSnapshotIdentity.startsWith('path:')) return params.binding;
-            const source = await attestRetainedPluginSource({
-                paths: params.paths,
-                pluginId: params.binding.pluginId,
-                custody,
-                manifestAuthority: 'bundled_first_party',
-                runnerSnapshotIdentity: params.runnerSnapshotIdentity,
-            });
-            if (!source.manifest.contributes.agents.some(
-                (agent) => agent.id === params.binding.localAgentId,
-            )) {
-                throw new Error('Runner Agent development source has no admitted Agent declaration');
-            }
-            if ('kind' in params.binding) {
-                return Object.freeze({ ...params.binding, pluginVersion: source.manifest.version });
-            }
-            const factory = readRetainedBundledAgentFactory(source.manifest, params.binding.localAgentId);
-            return createAgentSessionRunnerFactoryBinding({
-                ...params.binding,
-                pluginVersion: source.manifest.version,
-                locator: factory.locator,
-                normalizedModulePath: factory.normalizedModulePath,
-                loadMode: factory.loadMode,
-            });
+            await attestFirstPartyDevelopmentRoot(
+                params.binding.pluginId,
+                developmentCustody.registeredRootId,
+                resolveRunnerPathSourceRoot(params.runnerSnapshotIdentity),
+            );
+            return params.binding;
         }
         throw new Error('Runner Agent bundled source has no pinned snapshot identity');
     }
@@ -191,7 +211,7 @@ export async function attestFreshRunnerAgentBinding(params: Readonly<{
 
 export function retainedAgentSourceMatchesRunner(
     runnerSnapshotIdentity: string,
-    binding: AgentSessionRunnerBindingV1,
+    binding: AgentExecutionRunRunnerBindingV1,
 ): boolean {
     const custody = binding.sourceCustody;
     if (custody.kind === 'development') {
@@ -211,8 +231,8 @@ export function retainedAgentSourceMatchesRunner(
 /** A current registration supplies policy; the retained runner supplies its own attested code. */
 export function currentAgentBindingMatchesRetainedRunner(params: Readonly<{
     runnerSnapshotIdentity: string;
-    currentBinding: AgentSessionRunnerBindingV1;
-    retainedBinding: AgentSessionRunnerBindingV1;
+    currentBinding: AgentExecutionRunRunnerBindingV1;
+    retainedBinding: AgentExecutionRunRunnerBindingV1;
 }>): boolean {
     if (!retainedAgentSourceMatchesRunner(
         params.runnerSnapshotIdentity,
@@ -243,6 +263,7 @@ export async function resolveRetainedBundledPluginRoot(params: Readonly<{
     const authoritativeRuntime = resolveAuthoritativePackagedRuntimeCustody({
         moduleUrl,
         ...(params.processEnv ? { processEnv: params.processEnv } : {}),
+        ...(packagedRuntime.kind === 'cli_version_root' ? { retainedVersionRootId: packagedRuntime.versionRootId } : {}),
     });
     const expectedIdentity = packagedRuntime.kind === 'pinned_runner_snapshot'
         ? packagedRuntime.snapshotId
@@ -265,34 +286,8 @@ export async function resolveRetainedBundledPluginRoot(params: Readonly<{
             throw new Error('Retained bundled runner snapshot is unavailable or untrusted');
         }
         runtimeRoot = location.snapshotRoot;
-    } else {
-        if (authoritativeRuntime.packagedRuntime.kind !== 'cli_version_root') {
-            throw new Error('Retained bundled source custody does not match the executing packaged runtime');
-        }
-        const processEnv = params.processEnv ?? process.env;
-        const retainedVersionRoot = PUBLIC_RELEASE_RING_IDS.flatMap((channel) => {
-            const layout = resolveFirstPartyInstallLayout({
-                componentId: 'happier-cli',
-                channel,
-                processEnv,
-            });
-            try {
-                resolveFirstPartyVersionRootIdentity({
-                    layout,
-                    runtimeRoot: authoritativeRuntime.root,
-                });
-                return [resolveFirstPartyVersionRootIdentity({
-                    layout,
-                    runtimeRoot: join(layout.versionsDir, packagedRuntime.versionRootId),
-                }).root];
-            } catch {
-                return [];
-            }
-        })[0];
-        if (!retainedVersionRoot) {
-            throw new Error('Retained bundled source custody does not match an available packaged version root');
-        }
-        runtimeRoot = retainedVersionRoot;
+    } else if (authoritativeRuntime.packagedRuntime.kind !== 'cli_version_root') {
+        throw new Error('Retained bundled source custody does not match the executing packaged runtime');
     }
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(
         (candidate) => candidate.pluginId === params.pluginId,
@@ -355,22 +350,15 @@ export async function attestRetainedPluginSource(params: Readonly<{
             custody: custody,
         })
         : null;
-    const developmentRoot = custody.kind === 'development'
-        ? await realpath(custody.registeredRootId)
-        : null;
     const runnerSourceRoot = custody.kind === 'development'
         ? resolveRunnerPathSourceRoot(params.runnerSnapshotIdentity ?? '')
         : null;
-    if (developmentRoot) {
-        const canonicalRunnerSourceRoot = runnerSourceRoot ? await realpath(runnerSourceRoot) : null;
-        const expectedPluginRoot = canonicalRunnerSourceRoot
-            ? await resolveRetainedFirstPartyDevelopmentRoot({ pluginId: params.pluginId, repoRoot: canonicalRunnerSourceRoot }) : null;
-        if (!canonicalRunnerSourceRoot
-            || params.manifestAuthority !== 'bundled_first_party'
-            || expectedPluginRoot !== developmentRoot
-            || !isCanonicalAbsolutePathInsideRoot(canonicalRunnerSourceRoot, developmentRoot)) {
+    let developmentRoot: string | null = null;
+    if (custody.kind === 'development') {
+        if (params.manifestAuthority !== 'bundled_first_party') {
             throw new Error('Retained first-party development source does not belong to the runner path');
         }
+        developmentRoot = await attestFirstPartyDevelopmentRoot(params.pluginId, custody.registeredRootId, runnerSourceRoot);
     }
     if (generation) {
         await assertContainedRegularGenerationFile(
@@ -394,6 +382,7 @@ export async function attestRetainedPluginSource(params: Readonly<{
             : join(rootPath, '.happier-plugin', 'plugin.json'),
         manifestAuthority,
         sourceProvenance: generation?.record.sourceProvenance ?? 'localSource',
+        registryPackageName: generation ? await readAdmittedGenerationNpmPackageName(generation) : undefined,
     });
     if (!manifest.ok || manifest.manifest.id !== params.pluginId) {
         throw new Error('Retained plugin immutable declaration source mismatch');

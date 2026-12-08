@@ -1,3 +1,4 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { MemorySearchScope } from '@happier-dev/protocol/memory/memorySearch';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
@@ -6,7 +7,7 @@ import {
     resolveSessionTranscriptPublicationConstraints,
     type SessionTranscriptPublicationConstraint,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 
 /** Resolve current access and publication ceilings, narrowing Session scope at the query owner. */
 export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
@@ -14,7 +15,7 @@ export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
     authentication: SessionAccessAuthentication;
     scope: MemorySearchScope;
 }>): Promise<readonly SessionTranscriptPublicationConstraint[]> {
-    return resolveSessionTranscriptPublicationConstraints(await inTx(async tx => {
+    return resolveSessionTranscriptPublicationConstraints(await inReadSnapshot(async tx => {
         const accessWhere = await buildSessionAccessWhere({
             tx,
             accountId: input.accountId,
@@ -26,7 +27,7 @@ export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
             where: input.scope.type === 'session'
                 ? { AND: [accessWhere, { id: input.scope.sessionId }] }
                 : accessWhere,
-            select: { id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT },
-        });
+            select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+        }).then(decodeSessionStoredContent);
     }));
 }

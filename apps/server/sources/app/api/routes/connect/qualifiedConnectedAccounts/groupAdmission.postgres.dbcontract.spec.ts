@@ -6,6 +6,7 @@ import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { initEncrypt } from '@/modules/encrypt';
 import { inTx, type Tx } from '@/storage/inTx';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { TEAM_CHANGE_ENTITY_ID } from '@/app/teams/teamChanges';
 import { mutateQualifiedConnectedServiceCredential } from './credentialRepository';
 import {
@@ -168,8 +169,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
                 accountId: owner.id, groupId: groupRef.groupId,
             });
             const assertPublished = async () => {
+                const { kind, entityId } = buildConnectedServicesAccountChangeV1(undefined, { sharedSource: true });
                 for (const accountId of [recipient.id, joiningRecipient.id]) {
-                    expect(await db.accountChange.count({ where: { accountId, kind: 'account', entityId: TEAM_CHANGE_ENTITY_ID } })).toBe(1);
+                    expect(await db.accountChange.findMany({ where: { accountId, kind, entityId: { in: [entityId, TEAM_CHANGE_ENTITY_ID] } },
+                        select: { entityId: true },
+                    })).toEqual([{ entityId }]);
                 }
                 await db.accountChange.deleteMany({ where: { accountId: { in: [recipient.id, joiningRecipient.id] } } });
             };

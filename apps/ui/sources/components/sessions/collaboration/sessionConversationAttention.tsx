@@ -5,7 +5,8 @@ import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { RailBadgeSignalRenderer } from '@/components/navigation/shell/appRail/AppRailBadge';
 
 export type SessionConversationAttentionReason = 'mentioned' | 'unread_discussion';
 
@@ -33,7 +34,7 @@ export function classifySessionConversationAttention(
 export function useSessionConversationAttentionReason(target: SessionAddress | null): SessionConversationAttentionReason | null {
     const serverId = target?.serverId ?? null;
     const sessionId = target?.sessionId ?? null;
-    return getStorage()((state) => classifySessionConversationAttention(
+    return useStorage((state) => classifySessionConversationAttention(
         readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.viewer,
     ));
 }
@@ -52,9 +53,11 @@ export const SessionCollaborationRailBadge = React.memo(function SessionCollabor
     /** `inline`: at the end of a row (the phone More sheet) instead of on a rail glyph's corner. */
     placement?: 'glyph' | 'inline';
     testID?: string;
+    renderSignal?: RailBadgeSignalRenderer;
 }>) {
     const { theme } = useUnistyles();
     const mentioned = useSessionConversationMentioned(props.target);
+    if (props.renderSignal) return <>{props.renderSignal(mentioned ? { kind: 'dot', tone: 'neutral' } : null)}</>;
     if (!mentioned) return null;
     return (
         <TabBadge

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { normalizeStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 
 describe('createCanonicalJsonSigningInput', () => {
@@ -17,6 +18,21 @@ describe('createCanonicalJsonSigningInput', () => {
   it('preserves canonical numeric-key ordering, prototype-named data and scalar escaping', () => {
     const value = JSON.parse('{"z":"\\ud800","__proto__":{"z":-0,"a":"quote\\\""},"10":10,"2":2}');
     expect(createCanonicalJsonSigningInput(value)).toBe('{"2":2,"10":10,"__proto__":{"a":"quote\\\"","z":0},"z":"\\ud800"}');
+  });
+
+  it('orders a mix of fresh and admitted JSON without building a second record graph', () => {
+    const admitted = normalizeStrictJsonValue({ z: 1, a: 2 });
+    const fromEntries = vi.spyOn(Object, 'fromEntries');
+    let serialized: string;
+    let recordCopies: number;
+    try {
+      serialized = createCanonicalJsonSigningInput({ z: [admitted], a: 3 });
+      recordCopies = fromEntries.mock.calls.length;
+    } finally {
+      fromEntries.mockRestore();
+    }
+    expect(serialized).toBe('{"a":3,"z":[{"a":2,"z":1}]}');
+    expect(recordCopies).toBe(0);
   });
 
   it.each([

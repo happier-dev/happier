@@ -1,65 +1,272 @@
 import * as React from 'react';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows';
+import { getBuiltinWorkflowCatalogV1, type BuiltinWorkflowCatalogEntryV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { workflowDefinitionPreviewReviewScopesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { hasWorkingWorkflowLibraryRun } from './workflowRunStrip';
-import { formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
-import type { WorkflowLibraryDefinition } from './workflowLibraryReads';
-import type { WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
+import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from './workflowLibraryReads';
+import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, type WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
+import { projectWorkflowLibraryRecords, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
+import { useWorkflowSections } from './useWorkflowSections';
+import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
+import { splitLibraryDefinitions } from '../column/workflowsColumnModel';
 import type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
-import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { registerWorkflowLibraryScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import { useActiveServerAccountScopeLifetime, useAuthoringMemoryField, useProjectAccountRows } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { useWorkflowProjectGroupDisplay } from './workflowLibraryProjectGroups';
+import { registerWorkflowViewScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import { compileWorkflowListFilterV1, DEFAULT_WORKFLOW_LIST_FILTER_V1, WorkflowListFilterPatchV1Schema,
+    workflowListFilterFieldsV1, type WorkflowListFilterV1, type WorkflowListFilterFactsV1 } from '@happier-dev/protocol/workflows/listing/workflowListFilterV1';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import { getUnsupportedEntityFilterFieldsV1 } from '@happier-dev/protocol/collections/filter/fieldRegistryV1';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import { createCollectionSpaceDraftStore, useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCollectionSpaceFilter';
+import { t, tLoose, usePreferredLanguage } from '@/text';
 
 export type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
 
-export type WorkflowLibraryRow = Readonly<{
-    key: string;
-    group: 'library' | 'sharedWithYou';
-    definition: WorkflowLibraryDefinition;
-}> | Readonly<{ key: string; group: 'fromPlugins'; plugin: WorkflowPluginSourceV1 }>;
-export const workflowLibraryRowTitle = (row: WorkflowLibraryRow) => row.group === 'fromPlugins'
-    ? row.plugin.title : formatWorkflowDefinitionLibraryTitle(row.definition);
+export type WorkflowLibraryRow = WorkflowLibraryRecordRow | Readonly<{ key: string; group: 'fromPlugins'; plugin: WorkflowPluginSourceV1 }>
+    /** Protocol's built-ins are filter rows like the others (R8-7); their sections render them, not the Collection. */
+    | Readonly<{ key: string; group: 'builtin'; entry: BuiltinWorkflowCatalogEntryV1 }>;
+export const workflowLibraryRowTitle = (row: WorkflowLibraryRow) => row.group === 'fromPlugins' ? row.plugin.title
+    : row.group === 'builtin' ? tLoose(row.entry.titleKey) : row.name;
 
-/** Attached triggers and the same summaries drawn by the run strips own membership. */
-function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null) {
-    const triggered = new Set<string>();
-    const running = new Set<string>();
-    for (const row of rows) {
-        if (row.group === 'fromPlugins') continue;
-        if (row.definition.triggers.length > 0) triggered.add(row.key);
-        if (hasWorkingWorkflowLibraryRun(summaries?.get(row.definition.definitionId))) running.add(row.key);
+/** Adapt only facts already admitted by the library and its shared summary owner. */
+export function workflowLibraryRowFilterFacts(row: WorkflowLibraryRow | Readonly<{ key: string; group: 'library' | 'sharedWithYou'; definition: WorkflowLibraryDefinition }>, summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null): WorkflowListFilterFactsV1 {
+    // Plugin and built-in workflows carry no Account triggers or library runs.
+    if (row.group === 'fromPlugins' || row.group === 'builtin') return { triggered: false, running: false,
+        hunts: workflowDefinitionPreviewReviewScopesV1((row.group === 'builtin' ? row.entry : row.plugin).definition.blocks).includes('repository') };
+    if ('accountTrigger' in row) {
+        const lastRun = row.lastRunSummary?.lastRun;
+        return {
+            triggered: row.accountTrigger.triggers.length > 0,
+            ...(row.accountTrigger.target?.kind === 'inline'
+                ? { hunts: workflowDefinitionPreviewReviewScopesV1(row.accountTrigger.target.definition.blocks).includes('repository') } : {}),
+            ...(row.lastRunSummary ? { running: hasWorkingWorkflowLibraryRun({ recent: lastRun ? [{ ...lastRun, runId: lastRun.id }] : [] }) } : {}),
+        };
     }
-    const offered: WorkflowLibraryView[] = ['all', ...(triggered.size > 0 ? ['triggered' as const] : []), ...(running.size > 0 ? ['running' as const] : [])];
-    return { offered, members: { triggered, running } };
+    const summary = summaries?.get(row.definition.definitionId);
+    return {
+        ...(row.definition.contentStatus === 'available' && row.definition.previewReviewScopes !== undefined
+            ? { hunts: row.definition.previewReviewScopes.includes('repository') } : {}),
+        ...(row.definition.contentStatus === 'available' && row.definition.triggerSummaryErrorCode === undefined
+            ? { triggered: row.definition.triggers.length > 0 } : {}),
+        ...(summary ? { running: hasWorkingWorkflowLibraryRun(summary) } : {}),
+    };
 }
 
-export function useWorkflowLibraryView(rows: readonly WorkflowLibraryRow[], summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null, focused: boolean) {
+function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null) {
+    let triggered = false;
+    let running = false;
+    let hunts = false;
+    for (const row of rows) {
+        const facts = workflowLibraryRowFilterFacts(row, summaries);
+        triggered ||= facts.triggered === true;
+        running ||= facts.running === true;
+        hunts ||= facts.hunts === true;
+    }
+    return ['all', ...(triggered ? ['triggered' as const] : []), ...(running ? ['running' as const] : []), ...(hunts ? ['hunts' as const] : [])] satisfies WorkflowLibraryView[];
+}
+
+const ACCOUNT_ALL = { scope: 'account_all' } as const;
+const DEMANDED = { demanded: true } as const;
+const UNDEMANDED = { demanded: false } as const;
+const UNOBSERVED = { demanded: false, observed: false } as const;
+const EMPTY_STRING_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_SPLIT: ReturnType<typeof splitLibraryDefinitions> = Object.freeze({
+    library: Object.freeze([]),
+    sharedWithYou: Object.freeze([]),
+    fromPlugins: Object.freeze([]),
+});
+const EMPTY_RECORD_ROWS: readonly WorkflowLibraryRecordRow[] = Object.freeze([]);
+const EMPTY_LIBRARY_ROWS: readonly WorkflowLibraryRow[] = Object.freeze([]);
+const EMPTY_PROJECT_MAP: ReadonlyMap<string, Readonly<{ key: string; title: string }>> = new Map();
+const DEFAULT_LIBRARY_VIEWS: readonly WorkflowLibraryView[] = Object.freeze(['all']);
+const EMPTY_VISIBLE_KEY_SET: ReadonlySet<string> = new Set();
+const EMPTY_FILTER_RESULT: EntityListFilterResultV1 = Object.freeze({ matchedCount: 0, coverage: 'unavailable' });
+const EMPTY_FILTER_STATE = Object.freeze({
+    visibleKeys: EMPTY_STRING_IDS,
+    visibleKeySet: EMPTY_VISIBLE_KEY_SET,
+    filterResult: EMPTY_FILTER_RESULT,
+});
+
+export type UseWorkflowLibraryViewOptions = Readonly<{
+    enabled?: boolean;
+    projectGrouping?: boolean;
+}>;
+
+/** The one Workflow draft every mounted library list narrows through (column and library home, R8-7). */
+const workflowLibraryDraft = createCollectionSpaceDraftStore<'workflow'>();
+
+/**
+ * The Workflow library's rows and their one filter controller: saved, shared, plugin and built-in workflows
+ * narrowed by the selected space, its added conditions and the free-text search. The Workflows column and
+ * the library home both read it; presented columns and focused homes answer the same Workflow scope Actions.
+ */
+export function useWorkflowLibraryView(focused: boolean, observesSummaries = true, options?: UseWorkflowLibraryViewOptions) {
+    const enabled = options?.enabled !== false;
+    const projectGrouping = options?.projectGrouping ?? true;
+    const activeFocus = enabled && focused;
+    const language = usePreferredLanguage();
+    // Unfocused, the library releases its demand but keeps its last-good rows: a hidden list that
+    // returns shows them as they stood rather than rebuilding every row (P03-TAB-CONTENT-2 W6).
+    const demand = activeFocus ? DEMANDED : UNDEMANDED;
+    const libraryRef = React.useRef<ReturnType<typeof useWorkflowDefinitionLibrary> | undefined>(undefined);
+    const library = retainShallow(libraryRef.current, useWorkflowDefinitionLibrary(demand));
+    libraryRef.current = library;
+    const accountWorkflowsRef = React.useRef<ReturnType<typeof useWorkflowTriggerSets> | undefined>(undefined);
+    const accountWorkflows = retainShallow(accountWorkflowsRef.current, useWorkflowTriggerSets(ACCOUNT_ALL, undefined, demand));
+    accountWorkflowsRef.current = accountWorkflows;
+    const split = React.useMemo(() => enabled ? splitLibraryDefinitions(library.definitions, library.pluginWorkflows) : EMPTY_SPLIT,
+        [enabled, library.definitions, library.pluginWorkflows]);
+    // Hold summary demand until both library and Account inventory legs leave initial loading so
+    // cold /workflows loads coalesce source and automation demands into one combined NDP-06 POST.
+    const savedLibraryIncomplete = library.status === 'loading' || library.hasMore;
+    const inventoryPending = library.status === 'loading' || accountWorkflows.status === 'loading';
+    // The same per-definition summary read for every reader (one request owner, shared demand).
+    const summaryIds = React.useMemo(() => enabled ? [...split.library, ...split.sharedWithYou].map((definition) => definition.definitionId) : EMPTY_STRING_IDS,
+        [enabled, split.library, split.sharedWithYou]);
+    const summaryObservation = enabled && observesSummaries ? (activeFocus && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
+    const { summaries } = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
+    const automationIds = React.useMemo(() => enabled ? accountWorkflows.sets.map(set => set.automationId) : EMPTY_STRING_IDS,
+        [enabled, accountWorkflows.sets]);
+    const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);
     const lifetime = useActiveServerAccountScopeLifetime();
-    const [state, setState] = React.useState(() => ({ lifetime, view: 'all' as WorkflowLibraryView, searchQuery: '' }));
-    const { view, searchQuery } = state.lifetime === lifetime ? state : { view: 'all' as const, searchQuery: '' };
-    const views = React.useMemo(() => resolveLibraryViews(rows, summaries), [rows, summaries]);
-    const activeView = views.offered.includes(view) ? view : 'all';
-    React.useEffect(() => {
-        if (!views.offered.includes(view)) setState(current => current.lifetime === lifetime ? { ...current, view: 'all' } : current);
-    }, [lifetime, view, views.offered]);
+    const previousRecords = React.useRef<Readonly<{
+        lifetime: ServerAccountScopeLifetime | null;
+        rows: readonly WorkflowLibraryRecordRow[];
+    }> | null>(null);
+    const records = React.useMemo(() => {
+        if (!enabled) return EMPTY_RECORD_ROWS;
+        const previous = previousRecords.current?.lifetime === lifetime ? previousRecords.current.rows : undefined;
+        const rows = projectWorkflowLibraryRecords({ definitions: split, accountTriggers: accountWorkflows.sets,
+            summaries, automationSummaries: automationSummaries.summaries, savedLibraryIncomplete, inventoryPending, previous });
+        previousRecords.current = { lifetime, rows };
+        return rows;
+    },
+        [enabled, lifetime, split, accountWorkflows.sets, summaries, automationSummaries.summaries, savedLibraryIncomplete, inventoryPending, language]);
+    const libraryRows = React.useMemo(() => records.filter(row => row.group === 'library'), [records]);
+    const libraryCount = libraryRows.length;
+    const workflowSections = useWorkflowSections(activeFocus, lifetime, summaryIds);
+    const census = useProjectAccountRows();
+    const projectDisplay = useWorkflowProjectGroupDisplay(census, activeFocus && projectGrouping);
+    const placements = useAuthoringMemoryField('workflowProjectTargetsByDefinitionId');
+    const projectsByWorkflow = React.useMemo(() => {
+        if (!enabled || !projectGrouping) return EMPTY_PROJECT_MAP;
+        const resolve = census?.sessionProjectKeyResolver;
+        if (!lifetime || !census || !resolve || census.coverage !== 'complete' || !projectDisplay) return EMPTY_PROJECT_MAP;
+        const result = new Map<string, { key: string; title: string }>();
+        for (const { key } of records) {
+            const placement = placements[key];
+            if (!placement) continue;
+            const association = resolve({
+                machineId: placement.machineId,
+                path: placement.directory,
+                workspaceId: placement.workspaceRefId,
+            }, lifetime.scope.serverId);
+            if (association.kind !== 'resolved') continue;
+            const projectKey = projectGroupIdentityKey(association.projectKey);
+            const title = projectDisplay.get(projectKey)?.title;
+            if (title) result.set(key, { key: projectKey, title });
+        }
+        return result;
+    }, [enabled, projectGrouping, lifetime, census, placements, projectDisplay, records]);
+    const rows = React.useMemo((): readonly WorkflowLibraryRow[] => enabled ? [
+        ...records,
+        ...split.fromPlugins.map(plugin => ({ key: plugin.workflow, group: 'fromPlugins' as const, plugin })),
+        ...getBuiltinWorkflowCatalogV1().map(entry => ({ key: entry.id, group: 'builtin' as const, entry })),
+    ] : EMPTY_LIBRARY_ROWS, [enabled, records, split.fromPlugins]);
+    const libraryRowCount = enabled ? rows.length - getBuiltinWorkflowCatalogV1().length : 0;
+    const sourceCoverage: EntityListFilterResultV1['coverage'] = !enabled ? 'unavailable'
+        : inventoryPending && libraryRowCount === 0 ? 'unavailable'
+        : library.hasMore || library.status !== 'loaded' || accountWorkflows.status !== 'ready' ? 'partial' : 'complete';
+    const libraryIsEmpty = enabled && libraryRowCount === 0 && sourceCoverage === 'complete';
+    const binding = useCollectionSpaceFilter('workflow', { lifetime,
+        defaultName: t('sessionsList.spacesAllWorkflows'), defaultFilter: DEFAULT_WORKFLOW_LIST_FILTER_V1, draft: workflowLibraryDraft });
+    const { filters, searchQuery } = binding;
+    const selectedSpaceId = binding.selectedSpaceId;
+    const offeredViews = React.useMemo(() => enabled ? resolveLibraryViews(rows, summaries) : DEFAULT_LIBRARY_VIEWS, [enabled, rows, summaries]);
+    const match = React.useMemo(() => enabled ? compileWorkflowListFilterV1(filters) : () => 'unavailable' as const, [enabled, filters]);
     const needle = searchQuery.trim().toLocaleLowerCase();
-    const filter = React.useCallback((row: WorkflowLibraryRow) => (activeView === 'all' || views.members[activeView].has(row.key))
-        && (needle.length === 0 || workflowLibraryRowTitle(row).toLocaleLowerCase().includes(needle)), [activeView, needle, views]);
-    const visibleKeys = React.useMemo(() => rows.filter(filter).map(row => row.key), [rows, filter]);
-    const update = React.useCallback((patch: Readonly<{ view?: WorkflowLibraryView; searchQuery?: string }>): boolean => {
-        if (!lifetime?.isCurrent() || (patch.view !== undefined && !views.offered.includes(patch.view))) return false;
-        setState(current => {
-            const previous = current.lifetime === lifetime ? current : { lifetime, view: 'all' as const, searchQuery: '' };
-            const next = { lifetime, view: patch.view ?? previous.view, searchQuery: patch.searchQuery ?? previous.searchQuery };
-            return next.view === previous.view && next.searchQuery === previous.searchQuery ? previous : next;
-        });
-        return true;
-    }, [lifetime, views.offered]);
-    const setView = React.useCallback((view: WorkflowLibraryView) => { update({ view }); }, [update]);
+    const { visibleKeys, visibleKeySet, filterResult } = React.useMemo(() => {
+        if (!enabled) return EMPTY_FILTER_STATE;
+        const visibleKeySet = new Set<string>();
+        let unavailable = !binding.spacesReady || !binding.bound;
+        for (const row of binding.bound ? rows : []) {
+            if (needle.length > 0 && !workflowLibraryRowTitle(row).toLocaleLowerCase().includes(needle)) continue;
+            const result = match(workflowLibraryRowFilterFacts(row, summaries));
+            if (result === 'match') visibleKeySet.add(row.key);
+            else if (result === 'unavailable') unavailable = true;
+        }
+        const coverage = unavailable ? visibleKeySet.size ? 'partial' : 'unavailable' : sourceCoverage;
+        const filterResult: EntityListFilterResultV1 = { matchedCount: visibleKeySet.size, coverage };
+        return { visibleKeys: [...visibleKeySet], visibleKeySet, filterResult };
+    }, [enabled, binding.spacesReady, binding.bound, match, needle, rows, sourceCoverage, summaries]);
+    const filter = React.useCallback((row: WorkflowLibraryRow) => visibleKeySet.has(row.key), [visibleKeySet]);
+    const isVisible = React.useCallback((key: string) => visibleKeySet.has(key), [visibleKeySet]);
+    const visibleLibraryRows = React.useMemo(() => enabled ? libraryRows.filter(row => visibleKeySet.has(row.key)) : EMPTY_RECORD_ROWS, [enabled, libraryRows, visibleKeySet]);
+    const update = React.useCallback((patch: Readonly<{ filters?: Partial<WorkflowListFilterV1>; searchQuery?: string }>): boolean => {
+        const nextFilters = patch.filters ? WorkflowListFilterPatchV1Schema.safeParse(patch.filters) : null;
+        if (nextFilters && (!nextFilters.success || getUnsupportedEntityFilterFieldsV1(workflowListFilterFieldsV1, { ...DEFAULT_WORKFLOW_LIST_FILTER_V1, ...nextFilters.data }, 'list').length > 0)) return false;
+        return binding.update({ ...(nextFilters?.success ? { filters: nextFilters.data } : {}), searchQuery: patch.searchQuery });
+    }, [binding.update]);
+    const reset = binding.reset;
+    const setView = React.useCallback((view: WorkflowLibraryView) => { update({ filters: { view } }); }, [update]);
     const setSearchQuery = React.useCallback((searchQuery: string) => { update({ searchQuery }); }, [update]);
-    const controller = { lifetime, focused, view: activeView, searchQuery, offeredViews: views.offered, visibleKeys, filter, needle, update, setView, setSearchQuery };
+    const candidateController = React.useMemo(() => ({
+        kind: 'library' as const,
+        lifetime,
+        focused: activeFocus,
+        filters,
+        selectedSpaceId,
+        spaces: binding.spaces,
+        selectedSpace: binding.selectedSpace,
+        activeSpace: binding.activeSpace,
+        spacesEnabled: binding.spacesEnabled,
+        spacesReady: binding.spacesReady,
+        spaceSettingsScope: binding.spaceSettingsScope,
+        view: filters.view,
+        searchQuery,
+        offeredViews,
+        visibleKeys,
+        filterResult,
+        filter,
+        isVisible,
+        needle,
+        update,
+        setFilters: binding.setFilters,
+        reset,
+        setView,
+        setSearchQuery,
+        library,
+        split,
+        rows,
+        projectsByWorkflow,
+        workflowSections,
+        summaries,
+        accountWorkflows,
+        automationSummaries,
+        libraryRows,
+        libraryCount,
+        visibleLibraryRows,
+        libraryCoverage: sourceCoverage,
+        libraryIsEmpty,
+        inventoryPending,
+    }), [
+        accountWorkflows, activeFocus, automationSummaries, binding.activeSpace, binding.selectedSpace,
+        binding.setFilters, binding.spaceSettingsScope, binding.spaces, binding.spacesEnabled, binding.spacesReady,
+        filter, filterResult, filters, inventoryPending, isVisible, library, libraryCount, libraryIsEmpty,
+        libraryRows, lifetime, needle, offeredViews, projectsByWorkflow, reset, rows, searchQuery,
+        selectedSpaceId, setSearchQuery, setView, sourceCoverage, split, summaries, update,
+        visibleKeys, visibleLibraryRows, workflowSections,
+    ]);
+    const controllerRef = React.useRef<typeof candidateController | undefined>(undefined);
+    const controller = retainShallow(controllerRef.current, candidateController);
+    controllerRef.current = controller;
     const latest = React.useRef(controller);
     React.useLayoutEffect(() => { latest.current = controller; });
-    React.useEffect(() => focused && lifetime?.isCurrent()
-        ? registerWorkflowLibraryScopeActionOwner(() => latest.current) : undefined, [focused, lifetime]);
+    React.useEffect(() => activeFocus && lifetime?.isCurrent()
+        ? registerWorkflowViewScopeActionOwner(() => latest.current) : undefined, [activeFocus, lifetime]);
     return controller;
 }
 

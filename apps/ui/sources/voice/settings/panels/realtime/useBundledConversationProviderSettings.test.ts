@@ -88,17 +88,18 @@ describe('Work conversation voice source', () => {
     expect(hook.getCurrent().sessionChoice?.targetKey).not.toBe(target);
   });
 
-  it('retains the selected conversation display identity for a true realtime provider', async () => {
-    const entry = createDefaultVoiceProviderRegistry().get('happier.voice.openai/realtime-openai');
-    const option = entry?.selectionOptions?.[0];
-    if (!entry?.providerSettings || !option) throw new Error('OpenAI settings declaration missing');
-    const voice = voiceSettingsParse({ providerId: 'happier.voice.openai/realtime-openai', providers: {
-      'happier.voice.openai/realtime-openai': { schemaVersion: entry.providerSettings.schemaVersion,
-        config: entry.providerSettings.defaultConfig },
+  it.each([
+    ['byo', 'settingsVoice.mode.openaiRealtime'],
+    ['custom', 'settingsVoice.mode.openaiRealtimeCustom'],
+  ])('retains the selected OpenAI Realtime display identity (%s)', async (billingMode, titleKey) => {
+    const providerId = 'happier.voice.openai/realtime-openai';
+    const settings = createDefaultVoiceProviderRegistry().get(providerId)?.providerSettings;
+    if (!settings) throw new Error('OpenAI settings declaration missing');
+    const voice = voiceSettingsParse({ providerId, providers: {
+      [providerId]: { schemaVersion: settings.schemaVersion, config: { ...settings.defaultConfig, billingMode } },
     } });
     const hook = await renderHook(() => useBundledConversationProviderSettings(voice));
-    expect(hook.getCurrent().sessionChoice).toMatchObject({ providerId: 'happier.voice.openai/realtime-openai',
-      providerTitleKey: option.titleKey });
+    expect(hook.getCurrent().sessionChoice).toMatchObject({ providerId, providerTitleKey: titleKey });
   });
 
   it('invalidates the local catalog on pack/execution changes, not on voice or speed changes', async () => {

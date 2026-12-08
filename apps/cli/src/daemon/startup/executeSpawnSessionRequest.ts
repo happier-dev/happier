@@ -1,15 +1,48 @@
+import { createRequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
+import { describeProtectedSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
+import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
+import { randomUUID } from 'node:crypto';
+import { projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSecretRequests';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
+import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
+import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
+import { prepareAdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
+import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import type { PersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { configuration } from '@/configuration';
+import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
+import { prepareManagedSessionProjectFilesSeed, prepareManagedSessionProjectFilesSync } from './prepareManagedSessionProjectFilesSync';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
+import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
+import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
+import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
+    retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
+import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { createSessionInitialAccessFile } from '../spawn/sessionInitialAccessFile';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import type {
+    ConnectedServiceBindingsV2,
+    QualifiedConnectedAccountPurposeBindingV1,
+    QualifiedConnectedAccountPurposeV1,
+} from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
-import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
-import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResourceCatalog,
+import {
     SessionTeamCredentialLaunchUnavailableError, type NormalizedSessionTeamCredentialLaunch } from '@/session/services/sessionTeamCredentialLaunch';
+import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase } from '@/session/services/sessionTeamCredentialLaunchError';
+import { prepareSessionTeamCredentialLaunch } from './prepareSessionTeamCredentialLaunch';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
@@ -34,20 +67,36 @@ import type {
 } from '@/session/shared/spawnSessionContract';
 import {
     SPAWN_SESSION_ERROR_CODES,
+    projectSpawnValidationFailure,
+    projectWorkspaceSpawnFailure,
+    projectDaemonSpawnUnavailable,
+    projectSessionRunnerLaunchAdmissionFailure,
 } from '@/session/shared/spawnSessionContract';
 import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
-import { routeSpawnModeAndWaitForWebhook } from '../spawn/routeSpawnModeAndWaitForWebhook';
+import { projectAccountPluginCensusLaunchError } from '@/plugins/projection/registry/builtIn/enablement';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
+import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook } from '../spawn/routeSpawnModeAndWaitForWebhook';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
+import { readConnectedServiceMaterializationIdentityFromSpawnOptions } from '../connectedServices/materialization/identity';
+import type { ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import type { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ensureSessionDirectory } from './ensureSessionDirectory';
+import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { seedManagedSessionDirectory } from '@/session/creation/seedManagedSessionDirectory';
+import { prepareDaemonAgentIsolationIdentity } from '../spawn/prepareDaemonAgentIsolationIdentity';
+import { projectPluginCodeRefusal } from '../spawn/pluginCodeRefusal';
+import { projectAgentIsolationLaunchMaterialFailure } from '../agentIsolation/agentIsolationLaunchMaterialFailure';
+import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
 import { resolveExistingSessionSpawnPreGate } from '../spawn/resolveExistingSessionSpawnPreGate';
 import { probeSessionRunnerPresence } from '../sessions/isSessionRunnerActive';
+import type { SessionAttachCleanupByKey, SpawnResourceCleanupByKey } from '../sessions/cleanupSessionResources';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 import {
     type ProviderSpawnAuthorizationAttempt,
@@ -56,13 +105,16 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createSpawnPluginRuntimeLease } from '../spawn/spawnPluginRuntimeLease';
+import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
+import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
 import {
     prepareDaemonConnectedServices,
     type MissingConnectedServiceMaterializationIdentityRepair,
 } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonSpawnChildEnvironment } from '../spawn/prepareDaemonSpawnChildEnvironment';
-import { validateSpawnAgentCliLaunch } from '../spawn/resolveSpawnChildEnvironment';
+import { validateSpawnAgentCliLaunch, type AdmittedSpawnAgentCliLaunch } from '../spawn/resolveSpawnChildEnvironment';
 import { resolveBackendDisabledSpawnRefusal } from '@/settings/backendEnabled';
 import { prepareDaemonSpawnLifecycle } from '../spawn/prepareDaemonSpawnLifecycle';
 import {
@@ -72,9 +124,11 @@ import {
     type CommittedDaemonLaunchSession,
 } from '../spawn/commitDaemonLaunchSession';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
+import { settleCommittedSessionLaunchFailure } from '@/session/services/settleCommittedSessionLaunchFailure';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { bindAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { AgentCliNotFoundError } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
-import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/spawnSession';
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import {
     resolveRunnerAgentSessionDescriptorForLease,
 } from '../spawn/prepareAgentRuntimeSessionBridge';
@@ -103,25 +157,31 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
+import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { AccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { resolveSpawnLaunchProfileDefaults } from '../spawn/resolveSpawnLaunchProfileDefaults';
+import { refuseSpawnLaunchProfile, resolveSpawnLaunchProfileDefaults } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
     LaunchSecretReferenceOverlayError,
-    readLaunchSecretReferenceOverlayProviderErrorCodeV1,
+    createLaunchSecretReferenceOverlayProviderErrorV1,
     resolveLaunchProfileSavedSecretEnvironment,
 } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
+import { readStoredCredentialLaunchIdentity } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
 import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
+import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
 
 /** `SpawnSessionOptions.connectedServices` is wire-typed; read its team-resource selection through the canonical schema. */
 function hasTeamResourceConnectedServiceBinding(connectedServices: unknown): boolean {
@@ -133,18 +193,46 @@ function hasTeamResourceConnectedServiceBinding(connectedServices: unknown): boo
 type SpawnCredentials = NonNullable<Parameters<typeof resolveSpawnBackendIdentity>[0]['credentials']>;
 type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api'];
 type SpawnAccountUsageStore = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['accountUsageStore'];
-type SpawnAuthGroupSwitchCoordinator = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['authGroupSwitchCoordinator'];
 type SpawnPredictiveSwitchGuard = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['predictiveSwitchGuard'];
 export type ExecuteSpawnSessionRequestParams = Readonly<{
+    organizationPolicy?: import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').OrganizationPolicyLoadResult;
+    prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
+    prepareNativeFilesystemEffect?: import('@/api/apiMachine').ApiMachineClient['prepareNativeSessionFilesystemEffect'];
+    prepareNativeTeamCredentialBinding?: (input: Readonly<{
+        sessionId: string;
+        created: boolean;
+        binding: Exclude<import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1, { resourceId: null }>;
+        agentTargetKey: string;
+        modelId: string;
+        spawnActionContext?: SpawnSessionOptions['spawnActionContext'];
+        providerSettingsOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+        signal?: AbortSignal;
+    }>) => Promise<() => Promise<void>>;
+    readInstalledTeamCredentialProviderModel?: import('@/providers/broker/sessionTeamCredentialNativeBinding').SessionTeamCredentialInstalledModelRead;
+    agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     signal?: AbortSignal;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
+    /** Present when multi-Session hosting is enabled: headless Sessions join this session host. */
+    sessionHost?: import('../sessionHost/daemonSessionHost').DaemonSessionHost;
+    readAccountChangesCheckpoint?: () => AccountChangesCheckpoint | undefined;
+    freshCallerDemand?: AbortSignal;
+    /** This daemon's Machine id: carried in the session host's launch record. */
+    machineId?: string;
     readSpawnFailureLimits?: SpawnFailureLimitsReader;
     checkRegistryUpdates?: () => Promise<void>;
     options: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
+    readRequesterModelProjection?: import('@/providers/spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
+    projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
     retainedTerminalRecovery?: 'adopt';
     persistedTakeoverAdmissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'getRegistration'>;
     credentials: SpawnCredentials;
+    /** The managed driver's Session-target custody (daemon-held; see `managedTargetPlacement`). */
+    openManagedSessionTarget?: OpenManagedSessionTarget;
+    /** Current daemon relationship owner, resolved when target files are prepared. */
+    resolveManagedProjectFilesSync?: () => import('./createProductionDaemonWorkspaceSyncRuntime').ProductionDaemonWorkspaceSyncRuntime['prepareManagedProjectFilesSync'] | null;
+    resolveManagedProjectFilesSeed?: () => import('./createProductionDaemonWorkspaceSyncRuntime').ProductionDaemonWorkspaceSyncRuntime['prepareManagedProjectFilesSeed'] | null;
+    resolveManagedProjectFilesBaseline?: () => import('./createProductionDaemonWorkspaceSyncRuntime').ProductionDaemonWorkspaceSyncRuntime['readManagedProjectFilesBaseline'] | null;
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
     api: SpawnApi;
     connectedServicesMaterializationBaseDir: string;
@@ -152,7 +240,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null;
     connectedServiceRuntimeRegistry: Pick<ConnectedServiceRuntimeRegistry, 'registerTarget'>;
     providerAccountUsageStore?: SpawnAccountUsageStore;
-    authGroupSwitchCoordinator?: SpawnAuthGroupSwitchCoordinator | null;
+    createConnectedServiceLaunchAuthGroupCoordinator?: ConnectedServiceLaunchAuthGroupCoordinatorFactory;
     predictiveSwitchGuard?: SpawnPredictiveSwitchGuard;
     repairMissingConnectedServiceMaterializationIdentityForSpawn?: (input: Readonly<{
         sessionId: string;
@@ -160,15 +248,15 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
         connectedServices: ConnectedServiceBindingsV2;
         vendorResumeId: string | null;
     }>) => Promise<MissingConnectedServiceMaterializationIdentityRepair | null>;
-    pidToTrackedSession: Map<number, TrackedSession>;
-    pidToAwaiter: Map<number, (session: TrackedSession) => void>;
-    pidToSpawnResultResolver: Map<number, (result: SpawnSessionResult) => void>;
-    pidToSpawnWebhookTimeout: Map<number, NodeJS.Timeout>;
-    resolveCanonicalTrackedSessionId: (pid: number) => string;
+    trackedSessionsByKey: TrackedSessionMap;
+    spawnAwaiterByKey: Map<SessionTrackingKey, (session: TrackedSession) => void>;
+    spawnResultResolverByKey: Map<SessionTrackingKey, (result: SpawnSessionResult) => void>;
+    spawnWebhookTimeoutByKey: Map<SessionTrackingKey, NodeJS.Timeout>;
+    resolveCanonicalTrackedSessionId: (trackingKey: SessionTrackingKey) => string;
     onChildExited: (pid: number, exit: { reason: string; code: number | null; signal: string | null }) => void | Promise<void>;
     onTrackedSessionRegistered?: () => void;
-    spawnResourceCleanupByPid: Map<number, () => void | Promise<void>>;
-    sessionAttachCleanupByPid: Map<number, () => Promise<void>>;
+    spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
+    sessionAttachCleanupByKey: SessionAttachCleanupByKey;
     processEnv?: NodeJS.ProcessEnv;
     /** Canonical daemon/server feature decision. Missing or non-enabled fails provider spawns closed. */
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
@@ -177,7 +265,12 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
         'activate' | 'retire'
     >;
     connectedAccountRequestAuthHttpPort?: number;
+    connectedAccountRequestAuth?: import('@/providers/lifecycle/managedPurposeLaunch').ManagedPurposeLaunchContext['connectedAccountRequestAuth'];
+    observeConnectedAccountSourceModels?: import('@/providers/lifecycle/managedPurposeLaunch').ManagedPurposeLaunchContext['observeConnectedAccountSourceModels'];
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+    resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+    prepareConnectedAccountOperationSelection?: ConnectedAccountPurposeBindingOwner['prepareOperationSelection'];
+    managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     activateSessionPurposeBindings?: ConnectedAccountPurposeBindingOwner['activateSessionPurposeBindings'];
     activatePurposeBindings?: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
     resolveSessionSyncPendingInputServerContractResult?: () =>
@@ -205,12 +298,15 @@ export async function executeSpawnSessionRequest(
     let diagnosticSessionId = params.options.sessionId ?? params.options.existingSessionId
         ?? params.options.requesterSessionBootstrap?.preparedSessionId;
     const diagnosticOperationId = params.options.projectSetupOperation?.operationAcceptance?.operationId;
-    const recordPreparationPhase = (phase: string): void => {
+    const recordPreparationPhase = (phase: string, refusal?: Readonly<{
+        code: TeamCredentialLaunchFailureCode; phase: TeamCredentialLaunchFailurePhase;
+    }>): void => {
         const now = performance.now();
         logger.infoFile('[DAEMON RUN] Spawn preparation phase', {
             ...(diagnosticSessionId ? { sessionId: diagnosticSessionId } : {}),
             ...(diagnosticOperationId ? { operationId: diagnosticOperationId } : {}),
             phase, durationMs: Math.round(now - phaseStartedAt), elapsedMs: Math.round(now - startedAt),
+            ...(refusal ? { operation: 'spawn_session', outcome: 'refused', failurePhase: refusal.phase, code: refusal.code } : {}),
         });
         phaseStartedAt = now;
     };
@@ -221,8 +317,7 @@ export async function executeSpawnSessionRequest(
     if (options.requesterSessionBootstrap) {
         if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
             || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
-            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Requester Account runtime unavailable' };
+            return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Account runtime unavailable');
         }
         params = { ...params, credentials: requesterRuntime.bootstrap.credentials, api: requesterRuntime.api,
             connectedServicesMaterializationBaseDir: requesterRuntime.connectedServicesMaterializationBaseDir,
@@ -230,15 +325,47 @@ export async function executeSpawnSessionRequest(
             connectedServiceQuotasCoordinator: requesterRuntime.connectedServiceQuotasCoordinator,
             connectedServiceRuntimeRegistry: requesterRuntime.connectedServiceRuntimeRegistry,
             providerAccountUsageStore: requesterRuntime.providerAccountUsageStore,
-            authGroupSwitchCoordinator: requesterRuntime.authGroupSwitchCoordinator,
             predictiveSwitchGuard: requesterRuntime.predictiveSwitchGuard,
             resolveManagedPurposeBindingIntent: requesterRuntime.resolveManagedPurposeBindingIntent,
+            resolveManagedPurposeBindingIntentSelection: requesterRuntime.resolveManagedPurposeBindingIntentSelection,
+            managedProviderAccountAuthority: params.managedProviderAccountAuthority ?? null,
             activateSessionPurposeBindings: requesterRuntime.activateSessionPurposeBindings,
             activatePurposeBindings: requesterRuntime.activatePurposeBindings };
     }
+    const requesterAttribution = options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
+    const credentialAccountId = readAccountIdFromToken(params.credentials.token);
+    const requesterAccountId = requesterAttribution?.accountId ?? credentialAccountId;
     const requesterAdmissionFailure = await resolveRequesterLaunchAdmissionFailure(options);
-    if (requesterAdmissionFailure) return requesterAdmissionFailure;
+    if (requesterAdmissionFailure) {
+        const detail = requesterAdmissionFailure.errorDetail;
+        logger.infoFile('[DAEMON RUN] Spawn launch admission refused', {
+            cause: detail?.kind === 'launch_error' ? detail.code : detail?.kind,
+            ...(diagnosticSessionId ? { sessionId: diagnosticSessionId } : {}),
+            elapsedMs: Math.round(performance.now() - startedAt),
+        });
+        return requesterAdmissionFailure;
+    }
+    const authorization = options.executionAuthorization;
+    const transitionLaunch = options.existingSessionId
+        ? observeTransitionTargetSpawn(options.existingSessionId, options.spawnNonce,
+            authorization?.provenance === 'user_request' ? authorization.requestId : undefined)
+        : undefined;
     let takeoverAdmission: ReturnType<PersistedTakeoverAdmissionWaiter['getRegistration']> = null;
+    let releaseHostHold: (() => void) | undefined;
+    let stopObservingHostDemand: (() => void) | undefined;
+    const prestartHost = () => {
+        const { sessionHost, freshCallerDemand } = params;
+        if (!sessionHost || !freshCallerDemand || freshCallerDemand.aborted || releaseHostHold) return;
+        const hold = new AbortController();
+        const release = () => hold.abort();
+        releaseHostHold = release;
+        freshCallerDemand.addEventListener('abort', release, { once: true });
+        stopObservingHostDemand = () => freshCallerDemand.removeEventListener('abort', release);
+        const signal = params.signal ? AbortSignal.any([hold.signal, params.signal]) : hold.signal;
+        void sessionHost.prestart(signal, { preloadRunner: false }).catch(() => {
+            logger.warn('[DAEMON RUN] Fresh Session host prestart failed');
+        });
+    };
     try {
         takeoverAdmission = options.persistedTakeoverAdmission
             ? params.persistedTakeoverAdmissionWaiter?.getRegistration(options.persistedTakeoverAdmission) ?? null
@@ -250,6 +377,18 @@ export async function executeSpawnSessionRequest(
                 errorMessage: 'Takeover admission attempt is unavailable',
             };
         }
+        // Explicit plain launches need no profile overlay to determine the
+        // host. Start the idle host during account policy reads; the normal
+        // placement path still admits the Session and starts its runner.
+        if (options.terminal?.mode === 'plain' && !options.existingSessionId?.trim() && !options.resume?.trim()
+            && resolveSpawnTerminalPresentationHost({
+                requested: 'plain',
+                platform: process.platform,
+                windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
+                env: params.processEnv ?? process.env,
+            }) === 'plain') {
+            prestartHost();
+        }
         // Start policy belongs to the admitted Account. A literal launch does
         // not need the unrelated Account Launch Profile catalog.
         if (requesterRuntime) {
@@ -259,33 +398,11 @@ export async function executeSpawnSessionRequest(
                 () => readRequesterAgentStartPolicyV1({ runtime: requesterRuntime,
                     minSettingsVersion: options.accountSettingsVersionHint, signal: preparationSignal }), preparationSignal);
             preparationSignal?.throwIfAborted();
-            if (!settingsCurrent) return {
-                type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage: 'Requester Account settings unavailable' };
+            if (!settingsCurrent) return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
         } else await refreshAccountSettingsForSpawn(params);
         recordPreparationPhase('account_settings');
 
         let activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
-        let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
-        if (options.profileId) {
-            try {
-                // The daemon resolves a selected stable Launch Profile id from
-                // its current catalog; callers never supply the profile overlay.
-                if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
-                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, preparationSignal), preparationSignal)) {
-                    return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                        errorMessage: 'Requester Account settings unavailable' };
-                }
-                profilesSnapshot = requesterRuntime ? await requesterRuntime.readAccountLaunchProfiles()
-                    : await readAccountLaunchProfiles(activeAccountSettingsSnapshot?.settings, params.credentials);
-            } catch (error) {
-                if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
-                return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: error.message };
-            }
-            activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
-        }
-        const profileSettings = readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot);
-        const launchProfileArtifacts = profilesSnapshot?.artifactsById;
         const acpOperationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
         void params.checkRegistryUpdates?.()
             .catch(error => logger.warn('[DAEMON RUN] Registry update check failed before spawn', error));
@@ -313,6 +430,7 @@ export async function executeSpawnSessionRequest(
             await assertCurrent();
             return readSnapshot()?.acpCatalog ?? { status: 'unavailable', reason: 'catalog-unobserved' };
         };
+        await pluginReloadController.recoverFailedAccountCensus(preparationSignal);
         let prepared = await prepareExecuteSpawnSessionRequest({
             request: {
                 ...params,
@@ -322,11 +440,35 @@ export async function executeSpawnSessionRequest(
                 ...(acpOperationContext ? { operationContext: acpOperationContext } : {}),
             },
             validateEnvVarRecordStrict,
+            onTeamCredentialRefusal: refusal => recordPreparationPhase('team_credential', refusal),
         });
         recordPreparationPhase('request_admission');
         if ('type' in prepared) {
             return prepared;
         }
+
+        options = { ...options, profileId: prepared.profileId,
+            ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
+        let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
+        if (options.profileId) {
+            try {
+                // The daemon resolves a selected stable Launch Profile id from
+                // its current catalog; callers never supply the profile overlay.
+                if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
+                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, preparationSignal), preparationSignal)) {
+                    return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
+                }
+                profilesSnapshot = requesterRuntime ? await requesterRuntime.readAccountLaunchProfiles()
+                    : await readAccountLaunchProfiles(activeAccountSettingsSnapshot?.settings, params.credentials);
+            } catch (error) {
+                if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
+                return refuseSpawnLaunchProfile({ profileId: options.profileId,
+                    reason: error.code, catalogStatus: error.status }, error.message);
+            }
+            activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
+        }
+        const profileSettings = readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot);
+        const launchProfileArtifacts = profilesSnapshot?.artifactsById;
 
         // Recheck through the same admission owner now that persisted native
         // identity is resolved; an earlier per-Happier-id probe cannot see aliases.
@@ -334,9 +476,9 @@ export async function executeSpawnSessionRequest(
             const admission = await resolveExistingSessionSpawnPreGate({
                 existingSessionId: prepared.normalizedExistingSessionId,
                 providerConversation: { backendTarget: prepared.effectiveBackendTargetV2, resumeId: prepared.effectiveResume },
-                pidToTrackedSession: params.pidToTrackedSession,
+                trackedSessionsByKey: params.trackedSessionsByKey,
                 probeSessionRunnerPresence: async (sessionId) => await probeSessionRunnerPresence({
-                    sessionId, trackedSessions: params.pidToTrackedSession.values(),
+                    sessionId, trackedSessions: params.trackedSessionsByKey.values(),
                 }),
                 waitForExitTimeoutMs: configuration.daemonSpawnExistingSessionWaitForExitMs,
                 waitForExitPollIntervalMs: configuration.daemonSpawnExistingSessionWaitForExitPollIntervalMs,
@@ -374,7 +516,8 @@ export async function executeSpawnSessionRequest(
                 // must not turn an existing Session into a model transition.
                 modelSelection:
                     prepared.persistedProviderResumeState.selection
-                    ?? options.modelSelection,
+                    ?? options.modelSelection
+                    ?? prepared.modelSelection,
                 // The caller overlay was validated by preparation and the
                 // profile overlay came from the strict Protocol schema.
                 environmentVariablesValidation: {
@@ -387,24 +530,56 @@ export async function executeSpawnSessionRequest(
         const {
             directory: preparedDirectory,
             sessionId,
-            permissionMode,
-            permissionModeUpdatedAt,
+            permissionMode: requestedPermissionMode,
+            permissionModeUpdatedAt: requestedPermissionModeUpdatedAt,
             agentModeId,
             agentModeUpdatedAt,
-            modelSelection,
             normalizedExistingSessionId,
             effectiveResume,
             effectiveBackendTargetV2,
             sessionAttachPayload,
+            readExistingSessionMetadata,
             catalogAgentId,
             daemonSpawnHooks,
             environmentVariablesValidation,
             persistedProviderResumeState,
         } = prepared;
+        // Supervision supplies this hand-off for the previously admitted Agent it verified.
+        const organizationAdmission = options.adoptSessionHolder ? undefined : admitOrganizationPolicyLaunch({
+            policy: params.organizationPolicy ?? configuration.organizationPolicy,
+            agentId: catalogAgentId,
+            sessionModeDescriptor: prepared.sessionModeDescriptor,
+            backendTarget: effectiveBackendTargetV2,
+            permissionMode: requestedPermissionMode,
+            permissionModeUpdatedAt: requestedPermissionModeUpdatedAt,
+            readExistingSessionMetadata,
+            accountSettings: activeAccountSettingsSnapshot?.settings,
+        });
+        if (organizationAdmission?.ok === false) return { type: 'error', errorCode: organizationAdmission.error.code,
+            errorMessage: organizationAdmission.error.message, errorDetail: organizationAdmission.error };
+        // Warm the admitted launch's headless host alongside provider and workspace preparation.
+        if (params.sessionHost && params.freshCallerDemand && !normalizedExistingSessionId
+            && (options.terminal?.mode === 'plain' || (!options.terminal?.mode && !prepared.profileId))) {
+            const terminal = resolveTerminalRequestFromSpawnOptions({
+                happyHomeDir: configuration.happyHomeDir,
+                terminal: options.terminal,
+                environmentVariables: environmentVariablesValidation.env,
+            });
+            if (resolveSpawnTerminalPresentationHost({
+                requested: terminal.requested,
+                platform: process.platform,
+                windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
+                env: params.processEnv ?? process.env,
+            }) === 'plain') prestartHost();
+        }
+        const permissionMode = organizationAdmission?.permissionMode ?? requestedPermissionMode;
+        const permissionModeUpdatedAt = organizationAdmission?.permissionModeUpdatedAt ?? requestedPermissionModeUpdatedAt;
+        let modelSelection = prepared.modelSelection;
         diagnosticSessionId = sessionId || normalizedExistingSessionId || diagnosticSessionId;
         let directory = preparedDirectory;
         options = {
             ...options,
+            ...(organizationAdmission?.permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
             directoryKind: prepared.directoryKind,
             ...(prepared.runtimeDescriptorV1 ? { runtimeDescriptorV1: prepared.runtimeDescriptorV1 } : {}),
             ...(prepared.sessionCreationTag ? { sessionCreationTag: prepared.sessionCreationTag } : {}),
@@ -415,9 +590,7 @@ export async function executeSpawnSessionRequest(
             ...(prepared.connectedServiceMaterializationIdentityV1
                 ? { connectedServiceMaterializationIdentityV1: prepared.connectedServiceMaterializationIdentityV1 } : {}),
         };
-        const managedDirectoryOwner = prepared.directoryKind === 'managed'
-            ? createManagedSessionDirectories()
-            : null;
+        let managedDirectoryOwner: ReturnType<typeof createManagedSessionDirectories> | null = null;
         let managedAllocation: Readonly<{ allocationId: string; created: boolean }> | null = null;
         let childLaunchSubmitted = false;
         const rollbackManagedAllocation = async () => {
@@ -445,66 +618,31 @@ export async function executeSpawnSessionRequest(
         launchResourceScope.register(
             providerDiagnosticRedactionLease.close,
         );
-        let profileLaunchEnvironment = environmentVariablesValidation.env;
-        if (options.profileId) {
-            if (!profilesSnapshot) throw new ProfileCatalogUnavailableError('unavailable');
-            const matchingProfiles = profilesSnapshot.visibleProfiles.filter((profile) => profile.id === options.profileId);
-            if (matchingProfiles.length === 1 && activeAccountSettingsSnapshot) {
+        const operationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
+        const projectLookupMachineId = requesterRuntime?.bootstrap.attribution.machineId ?? options.machineId ?? params.machineId;
+        const launchProject = projectLookupMachineId ? createSessionBirthProjectLookup({
+            credentials: params.credentials, operationContext, machineId: projectLookupMachineId,
+            serverId: requesterRuntime?.bootstrap.attribution.serverId, signal: params.signal,
+        }) : undefined;
+        const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope, async registry => {
+            const scopesByPluginId = requesterRuntime
+                ? [...await (await import('@/plugins/runtime/accountPluginActivationSource')).readCurrentAccountPluginEnablementIntents({
+                    credentials: params.credentials, serverUrl: operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+                    pluginIds: (registry.contributes.pluginDeclarations ?? []).map(plugin => plugin.pluginId), signal: params.signal,
+                })].flatMap(([pluginId, intent]) => intent?.projectScope ? [[pluginId, intent.projectScope] as const] : [])
+                : Object.entries(registry.contributes.pluginEnablementById ?? {}).flatMap(([pluginId, fact]) =>
+                    fact.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : []);
+            return await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
+                if (!launchProject || prepared.directoryKind === 'managed') return null;
                 try {
-                    const savedSecretEnvironment =
-                        resolveLaunchProfileSavedSecretEnvironment({
-                            profile: matchingProfiles[0]!,
-                            accountSettings:
-                                activeAccountSettingsSnapshot.settings,
-                            settingsSecretsReadKeys:
-                                activeAccountSettingsSnapshot
-                                    .settingsSecretsReadKeys,
-                            savedSecretResources:
-                                activeAccountSettingsSnapshot
-                                    .savedSecretResources,
-                            ...(requesterRuntime ? { isCurrent: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot()
-                                === activeAccountSettingsSnapshot } : {}),
-                            foregroundSatisfiedSecretRequirementNames: [],
-                            ...(options.secretReferenceOverlay
-                                ? {
-                                    secretReferenceOverlay:
-                                        options.secretReferenceOverlay,
-                                }
-                                : {}),
-                        });
-                    profileLaunchEnvironment = Object.freeze({
-                        ...profileLaunchEnvironment,
-                        ...savedSecretEnvironment,
-                    });
-                    providerDiagnosticRedactionLease.add(
-                        Object.values(savedSecretEnvironment),
-                    );
+                    const project = await launchProject.readAssociation(directory);
+                    return project.kind === 'resolved' ? project.projectKey : null;
                 } catch (error) {
-                    if (!(error instanceof LaunchSecretReferenceOverlayError)) {
-                        throw error;
-                    }
-                    await launchResourceScope.retire();
-                    return buildProviderSpawnErrorResult(createProviderErrorV1(
-                        readLaunchSecretReferenceOverlayProviderErrorCodeV1(
-                            error.reason,
-                        ),
-                        { sourceProfileId: options.profileId },
-                    ));
+                    if (error instanceof PromptStackPreparationError) return null;
+                    throw error;
                 }
-            } else if (options.secretReferenceOverlay) {
-                await launchResourceScope.retire();
-                return buildProviderSpawnErrorResult(createProviderErrorV1(
-                    'provider_settings_invalid',
-                    { sourceProfileId: options.profileId },
-                ));
-            }
-        } else if (options.secretReferenceOverlay) {
-            await launchResourceScope.retire();
-            return buildProviderSpawnErrorResult(createProviderErrorV1(
-                'provider_settings_invalid',
-            ));
-        }
-        const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope);
+            } });
+        });
         let launchRetirementOutcome:
             Promise<string | null> | null = null;
         const retireLaunchResources =
@@ -544,6 +682,8 @@ export async function executeSpawnSessionRequest(
                 return launchRetirementOutcome;
             };
 
+        let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'> | null = null;
+        const executeLaunch = async (): Promise<SpawnSessionResult> => {
         try {
             const cleanupSpawnResources = async () => {
                 const incompleteRetirement =
@@ -552,23 +692,40 @@ export async function executeSpawnSessionRequest(
                     throw new Error(incompleteRetirement);
                 }
             };
+            type SpawnRefusal = Extract<
+                SpawnSessionResult,
+                { type: 'error' | 'requestToApproveDirectoryCreation' }
+            >;
+            const retireRefusedSpawnResources = async (
+                result: SpawnRefusal,
+            ): Promise<SpawnRefusal> => {
+                const incompleteRetirement = await retireLaunchResources();
+                if (!incompleteRetirement) return result;
+
+                const detail = result.type === 'error' ? result.errorDetail : undefined;
+                if (detail?.kind === 'provider_error') return result;
+                if (detail?.kind === 'launch_error' && detail.failureCause?.phase === 'workspace') {
+                    return result;
+                }
+                return {
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: incompleteRetirement,
+                };
+            };
             const refuseSpawn = async (
-                result: Extract<
-                    SpawnSessionResult,
-                    { type: 'error' | 'requestToApproveDirectoryCreation' }
-                >,
+                result: SpawnRefusal,
             ): Promise<SpawnSessionResult> => {
+                const cause = result.type === 'error' && result.errorDetail?.kind === 'launch_error'
+                    ? result.errorDetail.failureCause : undefined;
+                if (cause?.phase === 'workspace') {
+                    logger.infoFile('[DAEMON RUN] Workspace preparation refused', {
+                        ...(diagnosticOperationId ? { operationId: diagnosticOperationId } : {}),
+                        phase: cause.phase, code: cause.code,
+                    });
+                }
                 await rollbackManagedAllocation();
-                const incompleteRetirement =
-                    await retireLaunchResources();
-                return incompleteRetirement
-                    ? {
-                        type: 'error',
-                        errorCode:
-                            SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                        errorMessage: incompleteRetirement,
-                    }
-                    : result;
+                return retireRefusedSpawnResources(result);
             };
 
             const requestedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
@@ -577,42 +734,93 @@ export async function executeSpawnSessionRequest(
                 ?? null;
             const appliedPluginRuntimeLease = await pluginRuntimeLease.acquire();
             recordPreparationPhase('plugin_runtime');
+            let profileLaunchEnvironment = environmentVariablesValidation.env;
+            if (options.profileId) {
+                if (!profilesSnapshot) throw new ProfileCatalogUnavailableError('unavailable');
+                const matchingProfiles = profilesSnapshot.visibleProfiles.filter((profile) => profile.id === options.profileId);
+                if (matchingProfiles.length === 1 && activeAccountSettingsSnapshot) {
+                    try {
+                        const savedSecretEnvironment =
+                            await resolveLaunchProfileSavedSecretEnvironment({
+                                profile: matchingProfiles[0]!,
+                                expectedScopeKey: activeAccountSettingsSnapshot.scopeKey ?? '',
+                                operationContext: requesterRuntime?.bootstrap.savedSecretOperationContext,
+                                secretSources: appliedPluginRuntimeLease.registry.secretSources,
+                                signal: preparationSignal,
+                                accountSettings:
+                                    activeAccountSettingsSnapshot.settings,
+                                settingsSecretsReadKeys:
+                                    activeAccountSettingsSnapshot
+                                        .settingsSecretsReadKeys,
+                                savedSecretResources:
+                                    activeAccountSettingsSnapshot
+                                        .savedSecretResources,
+                                foregroundSatisfiedSecretRequirementNames: [],
+                                ...(options.secretReferenceOverlay
+                                    ? {
+                                        secretReferenceOverlay:
+                                            options.secretReferenceOverlay,
+                                    }
+                                    : {}),
+                            });
+                        activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
+                        profileLaunchEnvironment = Object.freeze({
+                            ...profileLaunchEnvironment,
+                            ...savedSecretEnvironment,
+                        });
+                        providerDiagnosticRedactionLease.add(
+                            Object.values(savedSecretEnvironment),
+                        );
+                    } catch (error) {
+                        if (!(error instanceof LaunchSecretReferenceOverlayError)) {
+                            throw error;
+                        }
+                        return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
+                            error.reason,
+                            { sourceProfileId: options.profileId },
+                        )));
+                    }
+                } else if (options.secretReferenceOverlay) {
+                    return await refuseSpawn(buildProviderSpawnErrorResult(createProviderErrorV1(
+                        'provider_settings_invalid',
+                        { sourceProfileId: options.profileId },
+                    )));
+                }
+            } else if (options.secretReferenceOverlay) {
+                return await refuseSpawn(buildProviderSpawnErrorResult(createProviderErrorV1('provider_settings_invalid')));
+            }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
-            const hasTeamSelection = options.teamCredentialBindings?.some(binding => (
-                binding.slot.kind === 'provider_model' && binding.resourceId !== null
-            )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices);
+            const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
+            const hasTeamSelection = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
+                || options.teamCredentialBindings?.some(binding => (
+                    binding.resourceId !== null
+                    && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
+                )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
+                || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
             if (hasTeamSelection) {
                 const homeDomainAction = createAccountServerActionDeps({
                     token: params.credentials.token, credentials: params.credentials,
                 }).homeDomainAction;
-                if (!catalogAgentId || !homeDomainAction) return await refuseSpawn({ type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                    errorMessage: 'team_credential_provider_selection_not_current' });
-                const agentTargetKey = buildBackendTargetKeyV2(effectiveBackendTargetV2);
-                const applications = projectAgentProviderBrokerApplications({
-                    registry: appliedPluginRuntimeLease.registry.contributes,
-                    agentTargetKey,
-                    acceptedProtocols: readLeasedAgentProviderRequirements({
-                        lease: appliedPluginRuntimeLease, agentId: catalogAgentId,
-                    })?.acceptsProtocols ?? [],
-                });
                 try {
-                    const normalized = await normalizeSessionTeamCredentialLaunch({
+                    const normalized = await prepareSessionTeamCredentialLaunch({
                         options: { ...options, ...(modelSelection ? { modelSelection } : {}),
                             ...(normalizedExistingSessionId ? { existingSessionId: normalizedExistingSessionId } : {}) },
-                        agentId: catalogAgentId, agentTargetKey,
-                        contributions: appliedPluginRuntimeLease.registry.contributes,
-                        applications,
-                        readCatalog: () => readSessionTeamCredentialResourceCatalog({
-                            homeDomainAction, applications, ...(params.signal ? { signal: params.signal } : {}),
-                        }),
+                        agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
+                        lease: appliedPluginRuntimeLease, homeDomainAction,
+                        executionMachineId: options.machineId,
+                        acceptedTeamCredentialBinding: retainedTeamBinding,
+                        readInstalledTeamCredentialProviderModel: params.readInstalledTeamCredentialProviderModel,
+                        ...(params.signal ? { signal: params.signal } : {}),
                     });
                     options = normalized.options;
+                    modelSelection = options.modelSelection;
                     teamModelRow = normalized.teamModelRow;
                 } catch (error) {
                     if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
-                    return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                        errorMessage: error.code });
+                    recordPreparationPhase('team_credential', error);
+                    return await refuseSpawn(projectSessionRunnerLaunchAdmissionFailure({
+                        kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause,
+                    })!);
                 }
             }
             // The Provider decision runs before the workspace is created and
@@ -621,9 +829,29 @@ export async function executeSpawnSessionRequest(
             // file, but it cannot un-create the workspace or un-activate a
             // runtime, so every refusal this owner can already establish is
             // established first.
+            const installedAccountIsCurrent = () =>
+                getActiveAccountSettingsSnapshotLifetimeToken() === acpLifetimeToken
+                && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(params.credentials);
+            const { projectProviderModelsForAccount, resolveManagedPurposeBindingIntent } = params;
+            const localAdmittedProjection = !requesterRuntime && params.machineId
+                && projectProviderModelsForAccount && resolveManagedPurposeBindingIntent
+                ? {
+                    machineId: params.machineId,
+                    read: (request, signal, admittedPrimaryCredential) => projectProviderModelsForAccount(request, {
+                        getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+                        resolveManagedPurposeBindingIntent,
+                        resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection,
+                        observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
+                        admittedPrimaryCredential,
+                        signal,
+                        isCurrent: installedAccountIsCurrent,
+                    }),
+                } satisfies NonNullable<Parameters<typeof createAccountScopedProviderModelProjectionReader>[0]['localAdmittedProjection']>
+                : undefined;
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
+                agentIsolation: params.agentIsolation,
                 signal: params.signal,
-                readModelProjection: createAccountScopedProviderModelProjectionReader({
+                readModelProjection: params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
                     serverUrl: requesterRuntime?.bootstrap.savedSecretOperationContext.serverHttpBaseUrl
                         ?? resolveServerHttpBaseUrl(),
                     readCredentials: async () => params.credentials,
@@ -632,8 +860,8 @@ export async function executeSpawnSessionRequest(
                         : getActiveAccountSettingsSnapshot(),
                     isCurrent: async () => requesterRuntime
                         ? await requesterRuntime.isCurrent()
-                        : getActiveAccountSettingsSnapshotLifetimeToken() === acpLifetimeToken
-                            && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(params.credentials),
+                        : installedAccountIsCurrent(),
+                    localAdmittedProjection,
                 }),
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
                     readAccountSettingsSnapshot: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot(),
@@ -659,27 +887,89 @@ export async function executeSpawnSessionRequest(
                             params.resolveManagedPurposeBindingIntent,
                     }
                     : {}),
+                ...(params.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection } : {}),
+                managedProviderAccountAuthority: params.managedProviderAccountAuthority,
+                connectedAccountRequestAuth: params.connectedAccountRequestAuth,
+                purposeBindings: params.activatePurposeBindings ? { activatePurposeBindings: params.activatePurposeBindings } : undefined,
+                observeConnectedAccountSourceModels: requesterRuntime ? undefined : params.observeConnectedAccountSourceModels,
                 processEnv: params.processEnv ?? process.env,
             });
             recordPreparationPhase('provider_authorization');
             if (!daemonProviderLaunch.ok) {
                 return await refuseSpawn(daemonProviderLaunch.result);
             }
+            const preparedAgentIsolationIdentity = await prepareDaemonAgentIsolationIdentity({
+                hasAgentRuntime: catalogAgentId !== null, prepareAgentIsolationMember: params.prepareAgentIsolationMember,
+                requesterWorkAttributionV1: requesterAttribution,
+                signal: preparationSignal ?? params.signal,
+                ...(prepared.directoryKind === 'managed' ? { managedDirectory: {
+                    directory, workspaceRoots: params.agentIsolation?.read()?.workspaceRoots ?? [],
+                } } : {}),
+            });
+            if (!preparedAgentIsolationIdentity.ok) return await refuseSpawn(preparedAgentIsolationIdentity.result);
+            let nativeDirectory: Extract<import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').NativeSessionDirectoryResult, { ok: true }> | undefined;
+            if (prepared.directoryKind !== 'managed' && preparedAgentIsolationIdentity.requesterNativeIdentity) {
+                if (!params.prepareNativeFilesystemEffect) throw new Error('Session native filesystem owner is unavailable');
+                const signal = preparationSignal ?? params.signal ?? new AbortController().signal;
+                const scm = options.checkoutCreationDraft
+                    ? await prepareAdmittedScmEffect({ registry: appliedPluginRuntimeLease.registry }) : undefined;
+                const channel = await params.prepareNativeFilesystemEffect({
+                    preparedIdentity: preparedAgentIsolationIdentity.requesterNativeIdentity,
+                    operationKey: randomUUID(), signal,
+                });
+                try {
+                    scm?.assertCurrent();
+                    const target = NativeSessionDirectoryResultSchema.parse(await channel.request({
+                        kind: 'session.directory.prepare', request: { directory: { kind: 'path', path: directory },
+                            ...(options.checkoutCreationDraft ? { checkoutCreationDraft: options.checkoutCreationDraft } : {}),
+                            ...(options.sessionCreationTag ? { sessionCreationTag: options.sessionCreationTag } : {}) },
+                        approvedNewDirectoryCreation: options.approvedNewDirectoryCreation ?? true,
+                        ...(scm ? { scm: scm.effect } : {}),
+                    }));
+                    if (!target.ok) {
+                        if (requesterAccountId) invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
+                        return await refuseSpawn(target.result);
+                    }
+                    nativeDirectory = target;
+                    directory = target.directory;
+                    options = { ...options, directory, checkoutCreationDraft: undefined,
+                        ...(target.checkoutCreated ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const } : {}) };
+                } finally { await channel.dispose(); }
+            } else {
+                // This branch runs filesystem preparation locally. The native
+                // branch above resolves home intent in its selected process.
+                directory = expandHomeDirPath(directory, params.processEnv ?? process.env);
+                if (options.checkoutCreationDraft) {
+                    const target = await prepareSessionCreationTarget({
+                        request: { directory: { kind: 'path', path: directory },
+                            checkoutCreationDraft: options.checkoutCreationDraft,
+                            ...(options.sessionCreationTag ? { sessionCreationTag: options.sessionCreationTag } : {}) },
+                        env: params.processEnv ?? process.env,
+                        signal: preparationSignal ?? params.signal,
+                    });
+                    if (!target.ok) {
+                        return await refuseSpawn(projectSpawnValidationFailure(target.code));
+                    }
+                    directory = target.directory;
+                    options = { ...options, directory, checkoutCreationDraft: undefined,
+                        attachMetadataIdentityPolicy: 'replace_with_runtime_identity' };
+                }
+            }
+            managedDirectoryOwner = prepared.directoryKind === 'managed'
+                ? createManagedSessionDirectories({ payloadPlacement: preparedAgentIsolationIdentity.payloadPlacement }) : null;
             const managedDirectory = managedDirectoryOwner
                 ? await managedDirectoryOwner.prepareForSpawn({
                     directory,
                     sessionCreationTag: options.sessionCreationTag,
                     existingSessionId: normalizedExistingSessionId,
+                    existingSessionCreationTag: sessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.sessionCreationTag,
                     freshSessionCreation: options.freshSessionCreation,
                     approvedNewDirectoryCreation: options.approvedNewDirectoryCreation,
                     resumeRequestId: options.executionAuthorization?.requestId,
                 })
                 : null;
             if (managedDirectory && !managedDirectory.ok) {
-                return await refuseSpawn({
-                    type: 'error', errorCode: managedDirectory.errorCode,
-                    errorMessage: 'The private Session directory is missing. Confirm creation of a new directory to resume.',
-                });
+                return await refuseSpawn(projectWorkspaceSpawnFailure(managedDirectory.errorCode, 'workspace_managed_missing'));
             }
             if (managedDirectory?.ok) {
                 managedAllocation = { allocationId: managedDirectory.allocationId, created: managedDirectory.created === true };
@@ -690,7 +980,7 @@ export async function executeSpawnSessionRequest(
                     ...(identityChanged ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
                 };
             }
-            const ensuredDirectory = managedDirectory?.ok
+            const ensuredDirectory = nativeDirectory ? { ok: true as const, directoryCreated: nativeDirectory.directoryCreated } : managedDirectory?.ok
                 ? { ok: true as const, directoryCreated: managedDirectory.directoryCreated === true }
                 : await ensureSessionDirectory({
                     directory,
@@ -709,20 +999,18 @@ export async function executeSpawnSessionRequest(
                 return await refuseSpawn(ensuredDirectory.response);
             }
             const directoryCreated = ensuredDirectory.directoryCreated;
-            if (managedDirectoryOwner && options.managedDirectorySeed) {
-                if (!options.sessionCreationTag || (normalizedExistingSessionId && !options.freshSessionCreation)) {
+            if (managedDirectory?.ok && options.managedDirectorySeed) {
+                if (normalizedExistingSessionId && !options.freshSessionCreation) {
                     return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                         errorMessage: 'Managed directory seeding requires a fresh creation allocation' });
                 }
                 const seeded = await seedManagedSessionDirectory({
                     activeServerDir: configuration.activeServerDir,
-                    sessionCreationTag: options.sessionCreationTag,
-                    targetPath: directory,
+                    allocationId: managedDirectory.allocationId,
                     seed: options.managedDirectorySeed,
                 });
                 if (!seeded.ok) {
-                    return await refuseSpawn({ type: 'error', errorCode: seeded.errorCode,
-                        errorMessage: 'The source private Session directory is missing; fork files could not be copied.' });
+                    return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
                 }
             }
             if (params.controlPluginDevelopment) {
@@ -765,7 +1053,10 @@ export async function executeSpawnSessionRequest(
             }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
             const terminalPresentation = await resolveDaemonSessionTerminalPresentation(executionSurfaces, {
                 cwd: directory,
-                requestedHost: selectedTerminalRequest.requested ?? 'plain',
+                requestedHost: resolveSpawnTerminalPresentationHost({ requested: selectedTerminalRequest.requested,
+                    platform: process.platform,
+                    windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
+                    env: params.processEnv ?? process.env }),
                 runtimeDescriptorV1: options.runtimeDescriptorV1,
                 // This is the admitted selection context, before native auth
                 // materialization. The child-environment owner prepares and
@@ -825,6 +1116,19 @@ export async function executeSpawnSessionRequest(
                 ));
             }
 
+            // The relay admits only this Session's runner; read live (a wrapper→runner promotion moves the pid).
+            let sessionTargetRunner: Readonly<{ pid: number }> | null = null;
+            // The placed Session's runner process exit (its target authority outlives a Stop's resource retirement).
+            let settleSessionTargetRunnerExit: () => void = () => undefined;
+            const sessionTargetRunnerExit = new Promise<void>(resolve => { settleSessionTargetRunnerExit = resolve; });
+            let sessionTarget: Extract<Awaited<ReturnType<typeof prepareSessionTargetPlacement>>, { ok: true }> | undefined;
+            let sessionTargetWorkspace: Readonly<{ hostRoot: string; targetRoot: string }> | undefined;
+            let sessionTargetBaseline: WorkspaceManifest | null | undefined;
+            let sessionTargetOrigin: SessionProjectFilesOriginV1 | undefined;
+            let sessionTargetGitCheckoutPath: string | undefined;
+            const sessionTargetKey = optionsWithProviderIsolation.spawnNonce ?? normalizedExistingSessionId ?? randomUUID();
+
+
             // Direct Team launch material is disclosed only to an existing
             // Session carrying its Home-accepted Team binding (lane 10 child 06
             // L10D-R11, §15; child 01 principle 3). Such a fresh launch commits
@@ -833,18 +1137,28 @@ export async function executeSpawnSessionRequest(
             let launchExistingSessionId = normalizedExistingSessionId;
             let launchSessionAttachPayload = sessionAttachPayload;
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
+            let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
-            const requesterCommitAdmissionFailure = await resolveRequesterLaunchAdmissionFailure(options);
-            if (requesterCommitAdmissionFailure) return await refuseSpawn(requesterCommitAdmissionFailure);
+            let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (
                 !normalizedExistingSessionId
-                && daemonLaunchRequiresCommittedSession(optionsWithProviderIsolation)
+                && daemonLaunchRequiresCommittedSession(optionsWithProviderIsolation, {
+                    // Provider native state must belong to the canonical Session
+                    // from the first child, including an upstream-refused turn.
+                    requiresSessionConsumer: Boolean(daemonProviderLaunch.attempt || daemonProviderLaunch.managedPurpose),
+                })
             ) {
+                if (resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
+                    prestartHost();
+                }
                 // A definite missing executable must not consume the creation
                 // key with a durable row that a later retry can only rejoin.
                 // Credential checks still need the Home-accepted Team binding
                 // and therefore remain at final child-environment admission.
-                if (catalogAgentId) {
+                // Member executable admission belongs to the native resolver in
+                // final child-environment preparation, after launch material exists.
+                // The daemon cannot establish presence in that member's private HOME.
+                if (catalogAgentId && !preparedAgentIsolationIdentity.memberIdentity) {
                     const executable = await validateSpawnAgentCliLaunch({
                         agentId: catalogAgentId, options: optionsWithProviderIsolation,
                         happyHomeDir: configuration.happyHomeDir,
@@ -858,13 +1172,49 @@ export async function executeSpawnSessionRequest(
                     if (!executable.ok) return await refuseSpawn({ type: 'error',
                         errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
                         errorMessage: executable.errorMessage, agentId: catalogAgentId });
+                    admittedAgentCliLaunch = executable;
                 }
+                // Events after the durable birth still belong to the unborn host's recovery.
+                birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;
                 const committed = await commitDaemonLaunchSession({
-                    ...(requesterRuntime ? { accountSettings: requesterRuntime.readAccountSettingsSnapshot().settings } : {}),
+                    onCommitted: async birth => {
+                        // The durable birth now owns any live hold through host admission.
+                        stopObservingHostDemand?.();
+                        committedBirth = birth;
+                        // Retain the committed row's directory even if attach or
+                        // native binding preparation refuses before returning.
+                        if (managedAllocation && managedDirectoryOwner) {
+                            await managedDirectoryOwner.bind({ allocationId: managedAllocation.allocationId, sessionId: birth.sessionId });
+                        }
+                    },
+                    ...(params.prepareNativeTeamCredentialBinding ? { prepareNativeTeamCredentialBinding: async ({ sessionId: committedSessionId, created, binding }) => {
+                        const model = optionsWithProviderIsolation.modelSelection?.ref;
+                        if (!model) throw new SessionTeamCredentialLaunchUnavailableError();
+                        return await params.prepareNativeTeamCredentialBinding!({ sessionId: committedSessionId, created, binding,
+                            agentTargetKey: model.agentTargetKey, modelId: model.modelId,
+                            spawnActionContext: options.spawnActionContext,
+                            providerSettingsOperationContext: acpOperationContext,
+                            signal: optionsWithProviderIsolation.projectSetupOperation?.signal ?? params.signal });
+                    } } : {}),
+                    ...(requesterRuntime ? {
+                        accountSettings: requesterRuntime.readAccountSettingsSnapshot().settings,
+                        localBirthMachineId: requesterRuntime.bootstrap.allowNativeAccountCredentials ? requesterRuntime.bootstrap.attribution.machineId : undefined,
+                    } : {}),
                     api: params.api,
                     credentials: params.credentials,
                     options: optionsWithProviderIsolation,
                     directory,
+                    readProjectPlacement: async () => {
+                        if (!requesterRuntime || !await requesterRuntime.isCurrent(params.signal)) return undefined;
+                        if (prepared.directoryKind === 'managed') return { projectKey: null };
+                        try {
+                            return await launchProject?.readPlacement(directory);
+                        } catch (error) {
+                            if (!(error instanceof PromptStackPreparationError)) throw error;
+                            logger.debug('[DAEMON RUN] Project placement unavailable before Session birth', { code: error.code });
+                            return undefined;
+                        }
+                    },
                     ...(agentModeId ? { agentModeId } : {}),
                     ...(typeof agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt } : {}),
                 });
@@ -875,16 +1225,12 @@ export async function executeSpawnSessionRequest(
                 launchSessionAttachPayload = committed.session.attachPayload;
                 launchOptions = committed.session.options;
                 if (committed.session.created) {
-                    const committedSessionId = committed.session.sessionId;
                     launchResourceScope.register({
-                        // Archive this launch's new row on pre-runner refusal;
-                        // once submitted, the runner owns it.
+                        // Release binding custody on refusal; the result owner
+                        // below settles and archives its new Session.
                         onFailure: async () => {
                             if (childLaunchSubmitted) return;
-                            await archiveSessionOnceInactive({
-                                token: params.credentials.token,
-                                sessionId: committedSessionId,
-                            }).catch(() => undefined);
+                            await committed.session.releaseNativeBindingOnLaunchFailure?.();
                         },
                         onExit: () => undefined,
                     });
@@ -892,11 +1238,32 @@ export async function executeSpawnSessionRequest(
             }
 
             recordPreparationPhase('session_commit');
+            // The Home has exclusively associated a fresh shared target before guest preparation.
+            // Start guest target placement concurrently with host requester custody & connected-services materialization.
+            const sessionTargetPlacementPromise = optionsWithProviderIsolation.managedTargetPlacement
+                ? prepareSessionTargetPlacement({ request: optionsWithProviderIsolation.managedTargetPlacement,
+                    sessionKey: sessionTargetKey,
+                    ...(launchExistingSessionId ? { committedSessionId: launchExistingSessionId } : {}),
+                    requesterAccountId,
+                    ...(optionsWithProviderIsolation.projectSetupOperation && !optionsWithProviderIsolation.adoptSessionHolder
+                        ? { operation: optionsWithProviderIsolation.projectSetupOperation } : {}),
+                    holderVersion: configuration.currentCliVersion,
+                    readTrustedCallerPid: () => sessionTargetRunner?.pid ?? null,
+                    ...(params.openManagedSessionTarget ? { openManagedSessionTarget: params.openManagedSessionTarget } : {}),
+                    // A respawn adopting the crashed runner's held Agent keeps that holder as the Session's primary.
+                    ...(optionsWithProviderIsolation.adoptSessionHolder ? { primarySocketPath: optionsWithProviderIsolation.adoptSessionHolder.socketPath } : {}),
+                    runnerExit: sessionTargetRunnerExit,
+                    launchResourceScope }).then(result => {
+                    recordPreparationPhase('session_target_placement');
+                    return result;
+                })
+                : null;
             const acceptedTeamBinding = launchSessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
             if (acceptedTeamBinding?.slot.kind === 'provider_model' && acceptedTeamBinding.resourceId !== null) {
                 logger.infoFile('[DAEMON RUN] Team credential launch binding', {
                     stage: 'session_commit',
-                    code: acceptedTeamBinding.deliveryMode === 'brokered' ? 'accepted_brokered_provider_model' : 'accepted_direct_provider_model',
+                    code: acceptedTeamBinding.deliveryMode === 'brokered' ? 'accepted_brokered_provider_model'
+                        : acceptedTeamBinding.deliveryMode === 'vendor-native' ? 'accepted_vendor_native_provider_model' : 'accepted_direct_provider_model',
                     ...(diagnosticOperationId ? { operationId: diagnosticOperationId } : {}),
                     ...(launchExistingSessionId ? { sessionId: launchExistingSessionId } : {}),
                     resourceId: acceptedTeamBinding.resourceId,
@@ -905,19 +1272,32 @@ export async function executeSpawnSessionRequest(
             }
             if (requesterRuntime) {
                 const tag = launchOptions.sessionCreationTag;
+                // The committed Session's Agent home; it is removed when that Session is deleted.
+                const materializationKey = readConnectedServiceMaterializationIdentityFromSpawnOptions(launchOptions)?.id;
                 const custody = normalizedExistingSessionId
                     && requesterRuntime.bootstrap.getBoundSessionId() === normalizedExistingSessionId
-                    ? await requesterRuntime.bootstrap.bindExistingSession(normalizedExistingSessionId)
+                    ? await requesterRuntime.bootstrap.bindExistingSession(normalizedExistingSessionId, materializationKey)
                     : launchExistingSessionId && tag
-                      ? await requesterRuntime.bootstrap.bindSession(launchExistingSessionId, tag) : null;
-                if (!custody) return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                    errorMessage: 'Requester Session custody unavailable' });
+                      ? await requesterRuntime.bootstrap.bindSession(launchExistingSessionId, tag, materializationKey,
+                            committedLaunchSession?.created ? {
+                                sessionCreatedByCaller: true,
+                                ...(committedLaunchSession.machineAccessBindingCommittedFor
+                                    ? { machineAccessBindingCommittedFor: committedLaunchSession.machineAccessBindingCommittedFor } : {}),
+                                ...(committedLaunchSession.openedBirthMetadata
+                                    ? { openedBirthMetadata: committedLaunchSession.openedBirthMetadata } : {}),
+                            } : undefined) : null;
+                if (!custody) {
+                    if (sessionTargetPlacementPromise) await sessionTargetPlacementPromise.catch(() => undefined);
+                    return await refuseSpawn(projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session custody unavailable'));
+                }
                 launchOptions = { ...launchOptions, requesterSessionCredentialFile: custody.path };
                 launchResourceScope.register({ onFailure: custody.cleanup, onExit: () => undefined });
             }
             recordPreparationPhase('requester_custody');
 
-            const connectedServices = await prepareDaemonConnectedServices({
+            const connectedServicesPromise = prepareDaemonConnectedServices({
+                preparedAgentIsolationIdentity,
+                signal: params.signal,
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
                     activeServerDir: requesterRuntime.activeServerDir,
                     connectedAccountsOwner: requesterRuntime.connectedAccountsOwner,
@@ -925,17 +1305,23 @@ export async function executeSpawnSessionRequest(
                     isAccountRuntimeCurrent: requesterRuntime.bootstrap.savedSecretOperationContext.isCurrent,
                 } : {}),
                 options: launchOptions,
+                onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
+                transitionAccountAdmission: transitionLaunch?.accountAdmission,
+                managedPurpose: daemonProviderLaunch.managedPurpose,
+                providerMaterialization: daemonProviderLaunch.attempt?.authorization.sessionBindingMetadata.materialization,
+                profileEnvironmentVariables: profileLaunchEnvironment,
                 normalizedExistingSessionId: launchExistingSessionId,
                 requestedSessionId,
                 effectiveResume,
                 catalogAgentId,
+                candidatePersistedSessionFile: prepared.candidatePersistedSessionFile,
                 credentials: params.credentials,
                 api: params.api,
                 ...(params.providerAccountUsageStore
                     ? { providerAccountUsageStore: params.providerAccountUsageStore }
                     : {}),
                 connectedServiceRefreshCoordinator: params.connectedServiceRefreshCoordinator,
-                authGroupSwitchCoordinator: params.authGroupSwitchCoordinator,
+                createConnectedServiceLaunchAuthGroupCoordinator: params.createConnectedServiceLaunchAuthGroupCoordinator,
                 predictiveSwitchGuard: params.predictiveSwitchGuard,
                 processEnv: params.processEnv ?? process.env,
                 connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
@@ -949,17 +1335,44 @@ export async function executeSpawnSessionRequest(
                     ?? null,
                 repairMissingMaterializationIdentity:
                     params.repairMissingConnectedServiceMaterializationIdentityForSpawn,
+            }).then(result => {
+                recordPreparationPhase('connected_services');
+                return result;
             });
-            recordPreparationPhase('connected_services');
+
+            const [placed, connectedServices] = await Promise.all([
+                sessionTargetPlacementPromise,
+                connectedServicesPromise,
+            ]);
+            let connectedServiceCleanupHandledByChildEnv = false;
+            if (connectedServices.ok && connectedServices.auth?.cleanupOnFailure) {
+                const cleanupOnFailure = connectedServices.auth.cleanupOnFailure;
+                launchResourceScope.register({
+                    onFailure: async () => {
+                        if (connectedServiceCleanupHandledByChildEnv) return;
+                        await cleanupOnFailure();
+                    },
+                    onExit: () => undefined,
+                });
+            }
+            if (connectedServices.ok && connectedServices.auth?.materializationPurposeLease) {
+                launchResourceScope.register({
+                    onFailure: () => connectedServices.auth?.materializationPurposeLease?.dispose(),
+                    onExit: () => connectedServices.auth?.materializationPurposeLease?.dispose(),
+                });
+            }
+            if (placed) {
+                if (!placed.ok) return await refuseSpawn(placed.result);
+                sessionTarget = placed;
+            }
             if (!connectedServices.ok) {
                 return await refuseSpawn(connectedServices.result);
             }
             const connectedServiceAuth = connectedServices.auth;
-            if (connectedServiceAuth?.materializationPurposeLease) {
-                launchResourceScope.register({
-                    onFailure: () => connectedServiceAuth.materializationPurposeLease?.dispose(),
-                    onExit: () => connectedServiceAuth.materializationPurposeLease?.dispose(),
-                });
+            // Connected Account credentials materialized into the Agent env or runtime home join
+            // this launch's lease, so the runner keeps them out of the transcript.
+            if (connectedServiceAuth?.secretValues?.length) {
+                providerDiagnosticRedactionLease.add(connectedServiceAuth.secretValues);
             }
             const connectedServiceMaterializationIdentity = connectedServices.materializationIdentity;
             const effectiveOptionsForSpawn = connectedServices.options;
@@ -977,6 +1390,82 @@ export async function executeSpawnSessionRequest(
             const managedPurposes = managedPurposeBindings.map(
                 (binding) => binding.purpose,
             );
+            const retainedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system
+                ?.sessionCreationCorrespondenceV1?.recipe;
+            const inPlaceWorkspace = retainedRecipe?.inPlaceWorkspace
+                ?? effectiveOptionsForSpawn.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
+            const projectFiles = resolveProjectFilesForManagedLaunch({
+                inPlaceWorkspace,
+                placement: effectiveOptionsForSpawn.managedTargetPlacement?.projectFiles,
+                recipe: retainedRecipe?.projectFiles,
+            });
+            const projectFilesGitAccount = projectFiles?.kind === 'git_clone'
+                ? projectFiles.gitAccount
+                : undefined;
+            let projectFilesScmAuthorization: Exclude<
+                ReturnType<
+                    typeof deriveScmHostingProviderConnectedAccountPurposeAuthorization
+                >,
+                null
+            > | undefined;
+            let projectFilesPurposeBindingSnapshot:
+                | Readonly<{
+                    purposes: readonly QualifiedConnectedAccountPurposeV1[];
+                    bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
+                }>
+                | undefined;
+            if (projectFilesGitAccount && projectFiles?.kind === 'git_clone') {
+                const providers = (
+                    appliedPluginRuntimeLease.registry.contributes
+                        .scmHostingProviders ?? []
+                ).filter((provider) => (
+                    provider.pluginId !== undefined
+                    && `${provider.pluginId}/${provider.definition.id}`
+                        === projectFiles.source.provider.id
+                ));
+                const authorizations = providers
+                    .map(
+                        deriveScmHostingProviderConnectedAccountPurposeAuthorization,
+                    )
+                    .filter((authorization) => authorization !== null);
+                const [authorization] = authorizations;
+                const signal = preparationSignal
+                    ?? params.signal
+                    ?? new AbortController().signal;
+                if (
+                    authorizations.length !== 1
+                    || !authorization
+                    || !params.resolveManagedPurposeBindingIntentSelection
+                ) {
+                    return await refuseSpawn(projectSpawnValidationFailure('connected_account_session_binding_unavailable'));
+                }
+                try {
+                    const selection =
+                        await params.resolveManagedPurposeBindingIntentSelection({
+                            purpose: authorization.purpose,
+                            target: {
+                                kind: 'account',
+                                account: projectFilesGitAccount,
+                            },
+                            serviceRefs: authorization.serviceRefs,
+                            signal,
+                        });
+                    if (!await selection.isCurrent(signal)) {
+                        throw new Error(
+                            'project_files_connected_account_selection_unavailable',
+                        );
+                    }
+                    projectFilesScmAuthorization = authorization;
+                    projectFilesPurposeBindingSnapshot = {
+                        purposes: [authorization.purpose],
+                        bindings: [selection.binding],
+                    };
+                } catch (error) {
+                    const failure = projectSpawnValidationFailure('connected_account_session_binding_unavailable');
+                    const failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'session.project_files.connected_account');
+                    return await refuseSpawn({ ...failure, errorDetail: { ...failure.errorDetail, failureCause } });
+                }
+            }
             let sessionPurposeBindingSnapshot:
                 ReturnType<
                     typeof composeConnectedAccountSessionPurposeBindingSnapshot
@@ -993,15 +1482,12 @@ export async function executeSpawnSessionRequest(
                                 bindings: managedPurposeBindings,
                             }]
                             : []),
+                        ...(projectFilesPurposeBindingSnapshot
+                            ? [projectFilesPurposeBindingSnapshot]
+                            : []),
                     ]);
             } catch {
-                return await refuseSpawn({
-                    type: 'error',
-                    errorCode:
-                        SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                    errorMessage:
-                        'connected_account_session_binding_snapshot_invalid',
-                });
+                return await refuseSpawn(projectSpawnValidationFailure('connected_account_session_binding_snapshot_invalid'));
             }
             type SessionPurposeBindingLease = ReturnType<
                 ConnectedAccountPurposeBindingOwner['activateSessionPurposeBindings']
@@ -1028,13 +1514,7 @@ export async function executeSpawnSessionRequest(
                 ) {
                     return {
                         ok: false,
-                        failure: {
-                            type: 'error',
-                            errorCode:
-                                SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                            errorMessage:
-                                'connected_account_session_binding_unavailable',
-                        },
+                        failure: projectSpawnValidationFailure('connected_account_session_binding_unavailable'),
                     };
                 }
                 let activatedLease: SessionPurposeBindingLease;
@@ -1058,13 +1538,7 @@ export async function executeSpawnSessionRequest(
                 } catch {
                     return {
                         ok: false,
-                        failure: {
-                            type: 'error',
-                            errorCode:
-                                SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                            errorMessage:
-                                'connected_account_session_binding_activation_failed',
-                        },
+                        failure: projectSpawnValidationFailure('connected_account_session_binding_activation_failed'),
                     };
                 }
                 if (requestAuthPurposeBindings.length === 0) {
@@ -1089,13 +1563,7 @@ export async function executeSpawnSessionRequest(
                 ) {
                     return {
                         ok: false,
-                        failure: {
-                            type: 'error',
-                            errorCode:
-                                SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                            errorMessage:
-                                'connected_account_request_auth_unavailable',
-                        },
+                        failure: projectSpawnValidationFailure('connected_account_request_auth_unavailable'),
                     };
                 }
                 try {
@@ -1121,6 +1589,7 @@ export async function executeSpawnSessionRequest(
                                     : {}),
                                 registerRedaction:
                                     providerDiagnosticRedactionLease.add,
+                                transcriptSessionId: canonicalSessionId,
                             }),
                         registry: requestAuthRegistry,
                         launchResourceScope,
@@ -1128,26 +1597,14 @@ export async function executeSpawnSessionRequest(
                 } catch {
                     return {
                         ok: false,
-                        failure: {
-                            type: 'error',
-                            errorCode:
-                                SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                            errorMessage:
-                                'connected_account_request_auth_activation_failed',
-                        },
+                        failure: projectSpawnValidationFailure('connected_account_request_auth_activation_failed'),
                     };
                 }
                 return { ok: true, lease: activatedLease };
             };
             if (sessionPurposeBindingSnapshot.purposes.length > 0) {
                 if (!params.activateSessionPurposeBindings) {
-                    return await refuseSpawn({
-                        type: 'error',
-                        errorCode:
-                            SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                        errorMessage:
-                            'connected_account_session_binding_unavailable',
-                    });
+                    return await refuseSpawn(projectSpawnValidationFailure('connected_account_session_binding_unavailable'));
                 }
                 if (connectedServiceAuthSessionId) {
                     const activation =
@@ -1160,15 +1617,14 @@ export async function executeSpawnSessionRequest(
                     sessionPurposeBindingLease = activation.lease;
                 }
             } else if (requestAuthPurposeBindings.length > 0) {
-                return await refuseSpawn({
-                    type: 'error',
-                    errorCode:
-                        SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                    errorMessage:
-                        'connected_account_request_auth_unavailable',
-                });
+                return await refuseSpawn(projectSpawnValidationFailure('connected_account_request_auth_unavailable'));
             }
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
+                admittedAgentCliLaunch,
+                providerToolPrerequisitesAdmitted: daemonProviderLaunch.providerToolPrerequisitesAdmitted,
+                memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connectedServices.agentLaunchMaterials,
+                    managedHappierBinaryPath: selectManagedHappierBinaryPath(params.agentIsolation,
+                        connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath), signal: params.signal }),
                 savedSecretOperationContext: acpOperationContext,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 options: effectiveOptionsForSpawn,
@@ -1185,6 +1641,8 @@ export async function executeSpawnSessionRequest(
                 connectedServiceAuth,
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
+                managedPurpose: daemonProviderLaunch.managedPurpose,
+                managedTarget: sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,
                 launchResourceScope,
@@ -1193,32 +1651,233 @@ export async function executeSpawnSessionRequest(
             if (!childEnvironment.ok) {
                 return await refuseSpawn(childEnvironment.result);
             }
+            connectedServiceCleanupHandledByChildEnv = true;
+            const agentLaunchMaterials = childEnvironment.agentLaunchMaterials;
             // Resolve/validate the Agent early, but write its private launch
             // carrier only after the Account owner has materialized exact refs.
             const runnerAgentSessionBootstrap = runnerAgentSessionDescriptor
-                ? await createRunnerAgentSessionBootstrapAuthorization({
+                ? await measureSessionLaunchPhase('runner_bootstrap_selection', { sessionId: diagnosticSessionId }, () => createRunnerAgentSessionBootstrapAuthorization({
                     happyHomeDir: configuration.happyHomeDir,
                     publicReleaseRing: configuration.publicReleaseRing,
                     descriptor: runnerAgentSessionDescriptor,
+                    requesterCatalogs: createRequesterLaunchCatalogDemand(requesterRuntime?.bootstrap,
+                        options.machineId ?? params.machineId, launchSessionAttachPayload?.snapshot?.metadata,
+                        options.capabilitySelection),
+                    ...(organizationAdmission?.permissionMode === undefined ? {} : { admittedPermission: {
+                        mode: organizationAdmission.permissionMode,
+                        ...(permissionModeUpdatedAt === undefined ? {} : { updatedAt: permissionModeUpdatedAt }),
+                    } }),
+                    // The runner writes this Session's transcript: hand it every secret value this
+                    // launch's materializers injected (the lease is complete once the child env is).
+                    transcriptSecretValues: providerDiagnosticRedactionLease.values(),
                     ...(startupRuntimeDescriptorV1 ? { launch: {
                         runtimeDescriptorV1: startupRuntimeDescriptorV1,
+                        ...projectAgentIsolationSessionBootstrap(params.agentIsolation, agentLaunchMaterials),
                         ...(terminalPresentation.kind === 'managed_terminal' || terminalPresentation.kind === 'provider_attach'
                             ? { terminalHostOwner: 'runtime' as const } : {}),
                         ...(connectedServices.sessionConnectedAccounts ? {
                             sessionConnectedAccounts: [...connectedServices.sessionConnectedAccounts],
                         } : {}),
                     } } : {}),
-                })
+                }))
                 : null;
             recordPreparationPhase('runner_bootstrap');
             if (runnerAgentSessionBootstrap) {
                 launchResourceScope.register(runnerAgentSessionBootstrap.cleanupBootstrapFile);
             }
             const { spawnEnvironment, extraEnv, extraEnvForChild, trackedSpawnOptions, terminalRequest } = childEnvironment;
+            if (sessionTarget && effectiveOptionsForSpawn.managedTargetPlacement) {
+                // The launch step: this Session's own Agent material and CLI into the target, then the placement to the runner.
+                try {
+                    let cloneAccountSelection: Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['prepareOperationSelection']>> | undefined;
+                    if (projectFilesGitAccount && projectFilesScmAuthorization) {
+                        const prepareCloneAccountSelection = requesterRuntime
+                            ? requesterRuntime.connectedAccountsOwner.prepareOperationSelection
+                            : requesterAccountId === credentialAccountId
+                                ? params.prepareConnectedAccountOperationSelection : undefined;
+                        if (!prepareCloneAccountSelection) {
+                            throw new PluginError({
+                                code: 'project_files_connected_account_selection_unavailable',
+                                message: 'The selected Git account is unavailable for this Project checkout',
+                                retryable: false,
+                            });
+                        }
+                        cloneAccountSelection = await prepareCloneAccountSelection({
+                            ...projectFilesScmAuthorization,
+                            account: projectFilesGitAccount,
+                            operationId: sessionTarget.sessionKey,
+                            signal: sessionTarget.signal,
+                        });
+                    }
+                    try {
+                    const committedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
+                    const retainedOrigin = committedRecipe?.projectFilesOrigin;
+                    sessionTargetOrigin = retainedOrigin;
+                    const managedPlacement = { ...effectiveOptionsForSpawn.managedTargetPlacement,
+                        ...(retainedOrigin?.contentPolicyDigest ? { projectFilesSourceWorkspace: retainedOrigin.sourceWorkspace } : {}) };
+                    const targetPreparationSignal = AbortSignal.any([
+                        sessionTarget.signal, ...(preparationSignal ? [preparationSignal] : []), ...(params.signal ? [params.signal] : []),
+                    ]);
+                    const projectFilesCustody = (signal: AbortSignal) => {
+                        if (!requesterAccountId) throw Object.assign(new Error('Requester Sync custody is unavailable'), { code: 'project_requester_authority_unavailable' });
+                        return { targetManaged: { managedId: managedPlacement.managedId,
+                            ...(effectiveOptionsForSpawn.managedCreation?.controller
+                                ? { controller: effectiveOptionsForSpawn.managedCreation.controller } : {}) },
+                            requesterAccountId, credentials: params.credentials,
+                            openProject: async (request: OpenProjectInputV1) => {
+                                const result = await invokeReviewedProjectOpen({ request,
+                                    role: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role,
+                                    invokeReviewedChild: effectiveOptionsForSpawn.spawnActionContext?.hostReviewedChild?.invoke,
+                                    signal });
+                                if (!result.ok) throw Object.assign(new Error(result.error, { cause: result }), {
+                                    code: result.errorCode, ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+                                    ...(result.details !== undefined ? { details: result.details } : {}),
+                                    ...(result.effectAttempted !== undefined ? { effectAttempted: result.effectAttempted } : {}),
+                                });
+                                return result.opened;
+                            },
+                            ...(managedPlacement.projectFilesSourceWorkspace ? { sourceWorkspace: managedPlacement.projectFilesSourceWorkspace } : {}),
+                            ...(effectiveOptionsForSpawn.spawnActionContext ? { actionContext: effectiveOptionsForSpawn.spawnActionContext } : {}),
+                            ...(requesterRuntime ? { bootstrap: requesterRuntime.bootstrap } : {}),
+                            ...(preparedAgentIsolationIdentity.requesterNativeIdentity
+                                ? { sourceExecutionIdentity: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity,
+                                    sourceHomeServerIdentityId: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity.homeServerIdentityId } : {}) };
+                    };
+                    const launch = await deliverSessionTargetLaunch({ target: sessionTarget.target, sessionKey: sessionTarget.sessionKey,
+                        sessionId: diagnosticSessionId,
+                        runnerEnvironment: extraEnvForChild, onSessionEnd: sessionTarget.onSessionEnd,
+                        providerEnvironmentKeys: [...new Set([...(spawnEnvironment.providerEnvKeys ?? []),
+                            ...Object.keys(connectedServiceAuth?.env ?? {})])],
+                        agent: catalogAgentId ? { id: catalogAgentId, catalog: appliedPluginRuntimeLease.registry } : null,
+                        materializedRoot: connectedServiceAuth?.targetMaterializedRoot ?? null,
+                        requestAuthMaterializedRoot: connectedServiceAuth?.requestAuthMaterializedRoot ?? null,
+                        agentCommand: spawnEnvironment.agentCliLaunchSpec?.command ?? null,
+                        workspace: { hostRoot: directory,
+                            targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
+                        ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
+                            activeServerDir: configuration.activeServerDir,
+                            ...(projectFiles.kind === 'git_clone' && projectFiles.gitHubApp ? {
+                                acquireGitHubAppCloneToken: async (selection, signal) => {
+                                    const { acquireGitHubAppCloneToken } = await import('@/providers/broker/githubAppCloneCredential');
+                                    const operation = effectiveOptionsForSpawn.projectSetupOperation;
+                                    const authorization = operation?.externalActionExecutionAuthorization;
+                                    const original = operation?.setupAutostart?.parent;
+                                    return acquireGitHubAppCloneToken({ selection,
+                                        admittedAction: authorization && original?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+                                            ? { authorization, input: original.input } : undefined, signal });
+                                },
+                            } : {}),
+                            ...(effectiveOptionsForSpawn.projectSetupOperation
+                                ? { onProgress: effectiveOptionsForSpawn.projectSetupOperation.operationProgress.update } : {}),
+                            ...(managedPlacement.projectFilesSource ? { projectFilesSource: managedPlacement.projectFilesSource } : {}),
+                            ...(managedPlacement.projectFilesSourceWorkspace ? { projectFilesSourceWorkspace: managedPlacement.projectFilesSourceWorkspace } : {}),
+                            prepareSource: async request => {
+                                const runtime = params.resolveManagedProjectFilesSeed?.();
+                                if (!runtime) throw Object.assign(new Error('Managed Workspace Sync is unavailable'), { code: 'workspace_sync_unavailable' });
+                                const prepared = await measureSessionLaunchPhase('guest_project_files', { sessionId: diagnosticSessionId }, () =>
+                                    prepareManagedSessionProjectFilesSeed({ ...projectFilesCustody(request.signal), ...request, runtime,
+                                        sourceRootPath: request.sourceWorkspace.rootPath }));
+                                return { ...prepared, targetRootPath: prepared.targetWorkspace.rootPath };
+                            },
+                            prepareSync: async request => {
+                                const runtime = params.resolveManagedProjectFilesSync?.();
+                                if (!runtime) throw Object.assign(new Error('Managed Workspace Sync is unavailable'), { code: 'workspace_sync_unavailable' });
+                                return await prepareManagedSessionProjectFilesSync({ ...projectFilesCustody(request.signal), ...request, runtime });
+                            },
+                            onWorkspaceSeed: (baseline, targetWorkspace, preparedContentPolicyDigest) => {
+                                sessionTargetBaseline = baseline;
+                                if (!sessionTargetOrigin && managedPlacement.projectFilesSourceWorkspace && targetWorkspace) {
+                                    const contentPolicyDigest = preparedContentPolicyDigest ?? (managedPlacement.projectFiles
+                                        && 'contentPolicy' in managedPlacement.projectFiles
+                                        ? managedPlacement.projectFiles.contentPolicy?.policyDigest : undefined);
+                                    sessionTargetOrigin = { sourceWorkspace: managedPlacement.projectFilesSourceWorkspace, targetWorkspace,
+                                        ...(contentPolicyDigest ? { contentPolicyDigest } : {}) };
+                                }
+                            },
+                            onManagedGitCheckout: checkoutPath => { sessionTargetGitCheckoutPath = checkoutPath; },
+                            resolveScmRegistry: async signal => {
+                                signal.throwIfAborted();
+                                const registry = await resolveDefaultScmBackendRegistry({
+                                    pluginRuntimeRegistry: cloneAccountSelection
+                                        ? {
+                                            ...appliedPluginRuntimeLease.registry,
+                                            resolveConnectedAccountPurposeBindingOwner: () => cloneAccountSelection.owner,
+                                        }
+                                        : appliedPluginRuntimeLease.registry,
+                                    includeHostingProviders: projectFiles?.kind === 'git_clone',
+                                });
+                                signal.throwIfAborted();
+                                return registry;
+                            } } }),
+                        agentCliInstall: { env: params.processEnv ?? process.env },
+                        signal: targetPreparationSignal });
+                    sessionTargetWorkspace = launch.workspace;
+                    if (sessionTargetGitCheckoutPath && projectFiles?.kind === 'git_clone'
+                        && committedRecipe?.managedCreation && launchExistingSessionId && launchSessionAttachPayload) {
+                        const repository = readScmHostingRepositoryIdentity({ ...projectFiles.source.provider,
+                            nameWithOwner: projectFiles.source.repository.nameWithOwner });
+                        if (repository) {
+                            const bootstrap = requesterRuntime?.bootstrap;
+                            const targetWorkspace = await retainManagedGitCheckoutWorkspace({ credentials: params.credentials,
+                                creation: committedRecipe.managedCreation, checkoutPath: sessionTargetGitCheckoutPath,
+                                ...(bootstrap ? { sessionCustody: {
+                                    accountId: bootstrap.attribution.accountId,
+                                    serverId: bootstrap.homeServerIdentityId ?? bootstrap.attribution.serverId,
+                                    serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+                                    isCurrent: () => bootstrap.isCurrent(targetPreparationSignal),
+                                } } : {}), signal: targetPreparationSignal });
+                            const retained = await persistSessionManagedGitCheckout({ credentials: params.credentials,
+                                sessionId: launchExistingSessionId, checkout: { repository, targetWorkspace,
+                                    checkoutPath: sessionTargetGitCheckoutPath } });
+                            launchSessionAttachPayload = { ...launchSessionAttachPayload, snapshot: {
+                                ...launchSessionAttachPayload.snapshot, ...retained.snapshot,
+                            } };
+                        }
+                    }
+                    if (!sessionTargetOrigin && committedLaunchSession
+                        && !managedPlacement.projectFilesSource && !managedPlacement.projectFilesSourceWorkspace
+                        && (projectFiles === undefined || projectFiles?.kind === 'copy_once')) {
+                        const bootstrap = requesterRuntime?.bootstrap;
+                        sessionTargetOrigin = await retainImplicitManagedProjectFilesOrigin({ credentials: params.credentials,
+                            recipe: committedRecipe, workspace: launch.workspace,
+                            ...(bootstrap ? { sessionCustody: {
+                                accountId: bootstrap.attribution.accountId,
+                                serverId: bootstrap.homeServerIdentityId ?? bootstrap.attribution.serverId,
+                                serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+                                isCurrent: () => bootstrap.isCurrent(targetPreparationSignal),
+                            } } : {}), signal: targetPreparationSignal });
+                    }
+                    if (!retainedOrigin && sessionTargetOrigin && launchExistingSessionId && launchSessionAttachPayload) {
+                        const retained = await persistSessionProjectFilesOrigin({ credentials: params.credentials,
+                            sessionId: launchExistingSessionId, origin: sessionTargetOrigin });
+                        sessionTargetOrigin = retained.origin;
+                        launchSessionAttachPayload = { ...launchSessionAttachPayload, snapshot: {
+                            ...launchSessionAttachPayload.snapshot, ...retained.snapshot,
+                        } };
+                    }
+                    if (sessionTargetBaseline === undefined && sessionTargetOrigin?.targetWorkspace.kind === 'managed'
+                        && sessionTargetOrigin.contentPolicyDigest && launchExistingSessionId) {
+                        sessionTargetBaseline = await params.resolveManagedProjectFilesBaseline?.()?.({
+                            sessionId: launchExistingSessionId, targetWorkspace: sessionTargetOrigin.targetWorkspace, credentials: params.credentials,
+                            contentPolicyDigest: sessionTargetOrigin.contentPolicyDigest,
+                            signal: targetPreparationSignal,
+                        }) ?? undefined;
+                    }
+                    extraEnvForChild[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify({ ...sessionTarget.placement, launch } satisfies SessionTargetPlacement);
+                    } finally {
+                        cloneAccountSelection?.dispose();
+                    }
+                } catch (error) {
+                    return await refuseSpawn(projectSessionTargetLaunchFailure(error));
+                }
+                recordPreparationPhase('session_target_launch');
+            }
             const runnerAgentInvocationContext =
                 runnerAgentSessionBootstrap
                     ? Object.freeze({
                         cwd: directory,
+                        ...(options.profileId ? { profileId: options.profileId } : {}),
+                        ...(options.secretReferenceOverlay ? { secretReferenceOverlay: options.secretReferenceOverlay } : {}),
                         environment: Object.freeze({}),
                         ...(spawnEnvironment.agentCliLaunchSpec
                             ? {
@@ -1255,14 +1914,6 @@ export async function executeSpawnSessionRequest(
                     activateConnectedAccountSessionBindingOnCanonicalSession =
                         activateConnectedAccountSessionBinding;
                 }
-            } else if (requestAuthPurposeBindings.length > 0) {
-                return await refuseSpawn({
-                    type: 'error',
-                    errorCode:
-                        SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                    errorMessage:
-                        'connected_account_request_auth_unavailable',
-                });
             }
             // Existing Sessions already own their birth context. Keep it for
             // daemon preparation and protected attach, never fresh runner creation.
@@ -1272,9 +1923,26 @@ export async function executeSpawnSessionRequest(
                 : await createSessionInitialAccessFile(configuration.happyHomeDir, effectiveOptionsForSpawn.initialAccess);
             if (initialAccessFile) launchResourceScope.register(initialAccessFile.cleanup);
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
+                ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
                 ...(requesterRuntime ? { requesterSessionRuntimeContext: requesterRuntime } : {}),
-                onTrackedSessionRegistered: params.onTrackedSessionRegistered,
+                // One registry lease per spawn: its post-report reconciliation reads this one.
+                readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
+                onTrackedSessionRegistered: (trackedSession) => {
+                    // This is the runtime's admitted Account and OS placement, not a
+                    // Session metadata or a later Action caller's path selection.
+                    if (catalogAgentId && requesterAccountId && !sessionTarget) {
+                        trackedSession.commandSecretCustody = projectSessionCommandSecretCustody({ accountId: requesterAccountId,
+                            daemonAccountId: credentialAccountId, native: preparedAgentIsolationIdentity.requesterNativeIdentity,
+                            nativeStateRoot: agentLaunchMaterials?.runtimeHome });
+                    }
+                    if (pluginRuntimeLease.projectRefusals) trackedSession.pluginProjectRefusals = pluginRuntimeLease.projectRefusals;
+                    if (sessionTarget) trackedSession.sessionProviderTarget = sessionTarget.target;
+                    sessionTargetRunner = trackedSession;
+                    void observeSessionTargetRunnerExit(trackedSession).then(settleSessionTargetRunnerExit);
+                    childLaunchSubmitted = true;
+                    params.onTrackedSessionRegistered?.();
+                },
                 runnerAgentSessionBootstrap,
                 normalizedExistingSessionId: launchExistingSessionId,
                 spawnNonce: effectiveOptionsForSpawn.spawnNonce,
@@ -1306,8 +1974,8 @@ export async function executeSpawnSessionRequest(
                 connectedServiceRefreshCoordinator: params.connectedServiceRefreshCoordinator,
                 connectedServiceQuotasCoordinator: params.connectedServiceQuotasCoordinator,
                 connectedServiceRuntimeRegistry: params.connectedServiceRuntimeRegistry,
-                spawnResourceCleanupByPid: params.spawnResourceCleanupByPid,
-                sessionAttachCleanupByPid: params.sessionAttachCleanupByPid,
+                spawnResourceCleanupByKey: params.spawnResourceCleanupByKey,
+                sessionAttachCleanupByKey: params.sessionAttachCleanupByKey,
                 setPendingSessionAttachCleanup: (cleanup) => {
                     cleanupPendingSessionAttach = cleanup;
                 },
@@ -1322,16 +1990,18 @@ export async function executeSpawnSessionRequest(
             recordPreparationPhase('launch_custody');
 
             let providerCleanupTransferred = false;
-            const revalidateProviderBeforeCommit = providerBindingAttempt
+            const revalidateManagedProvider = childEnvironment.revalidateManagedProviderBeforeCommit;
+            const revalidateProviderBeforeCommit = providerBindingAttempt || revalidateManagedProvider
                 ? async (): Promise<SpawnSessionResult | null> => {
-                    const providerCommitAuthorization = await providerBindingAttempt!.revalidateBeforeCommit();
-                    if (!providerCommitAuthorization.ok) {
-                        await cleanupSpawnResources();
+                    const providerCommitAuthorization = providerBindingAttempt
+                        ? await providerBindingAttempt.revalidateBeforeCommit()
+                        : await revalidateManagedProvider?.(preparationSignal ?? params.signal);
+                    if (providerCommitAuthorization?.ok === false) {
                         return buildProviderSpawnErrorResult(providerCommitAuthorization.error);
                     }
-                    if (!providerCleanupTransferred) {
+                    if (providerBindingAttempt && !providerCleanupTransferred) {
                         providerCleanupTransferred = true;
-                        const providerCleanupOnExit = providerBindingAttempt!.takeCleanupOnExit();
+                        const providerCleanupOnExit = providerBindingAttempt.takeCleanupOnExit();
                         launchResourceScope.register(providerCleanupOnExit);
                     }
                     return null;
@@ -1339,28 +2009,44 @@ export async function executeSpawnSessionRequest(
                 : undefined;
 
             const revalidateLaunchAdmission = async (): Promise<SpawnSessionResult | null> => {
-                const requesterFailure = await resolveRequesterLaunchAdmissionFailure(options);
-                const cause = requesterFailure
-                    ? requesterFailure.errorDetail?.kind === 'requester_home_unavailable'
-                        ? 'requester_home_unavailable' : 'requester_machine_admission_unavailable'
-                    : options.beforeSessionRunnerLaunch && !await options.beforeSessionRunnerLaunch()
-                        ? 'session_handoff_launch_custody_unavailable'
-                        : null;
-                if (!cause) return null;
+                preparationSignal?.throwIfAborted();
+                const refusal = projectSessionRunnerLaunchAdmissionFailure(options.beforeSessionRunnerLaunch
+                    ? await options.beforeSessionRunnerLaunch() : true);
+                if (!refusal) return null;
+                const cause = refusal.errorDetail?.kind === 'launch_error'
+                    ? refusal.errorDetail.code : refusal.errorDetail?.kind;
                 logger.infoFile('[DAEMON RUN] Spawn launch admission refused', {
                     cause, sessionId, elapsedMs: Math.round(performance.now() - startedAt),
                 });
-                return await refuseSpawn(requesterFailure ?? {
-                    type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                    errorMessage: 'Session handoff launch custody unavailable',
-                });
+                return await refuseSpawn(refusal);
             };
-            const launchAdmissionRefusal = await revalidateLaunchAdmission();
-            if (launchAdmissionRefusal) return launchAdmissionRefusal;
-            childLaunchSubmitted = true;
             recordPreparationPhase('runner_launch');
             const launchResources = params.readMachineResourcesPolicy?.();
+            // The launch record's Account: the Machine Account's own stored sign-in only (requester
+            // custody and API tokens keep their per-launch read in the Session).
+            const sessionHostLaunchIdentity = params.sessionHost && !requesterRuntime && params.machineId
+                ? readStoredCredentialLaunchIdentity(params.credentials) : null;
+            const protectedBootstrap = requesterRuntime?.bootstrap;
+            const protectedSessionId = protectedBootstrap?.getBoundSessionId();
+            const sessionHostProtectedCurrentness = params.sessionHost && protectedBootstrap?.subscribeEncryptionCurrentness
+                && protectedSessionId && protectedSessionId === launchExistingSessionId && launchOptions.requesterSessionCredentialFile
+                ? {
+                    scope: describeProtectedSessionHostAccountCurrentness({
+                        sessionId: protectedSessionId, accountId: protectedBootstrap.attribution.accountId,
+                        serverId: protectedBootstrap.attribution.serverId, token: protectedBootstrap.credentials.token,
+                    }),
+                    subscribe: protectedBootstrap.subscribeEncryptionCurrentness,
+                } : undefined;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
+                ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness } : {}),
+                ...(birthAccountCheckpoint && committedLaunchSession?.created ? {
+                    sessionHostAccountChangesCheckpoint: { ...birthAccountCheckpoint, sessionId: committedLaunchSession.sessionId },
+                } : {}),
+                ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold } : {}),
+                ...(sessionHostLaunchIdentity && params.machineId
+                    ? { sessionHostLaunchAccount: { ...sessionHostLaunchIdentity, machineId: params.machineId,
+                        ...(getActiveAccountSettingsSnapshot()?.settingsVersion === undefined ? {}
+                            : { settingsVersion: getActiveAccountSettingsSnapshot()!.settingsVersion }) } } : {}),
                 memoryHighBytes: launchResources
                     ? resolveSessionMemoryCeilingBytes(launchSessionAttachPayload?.snapshot?.metadata,
                         launchResources.status === 'ready' ? launchResources.policy.guard : undefined)
@@ -1395,11 +2081,11 @@ export async function executeSpawnSessionRequest(
                 runnerAgentInvocationContext,
                 processEnv: params.processEnv ?? process.env,
                 happyHomeDir: configuration.happyHomeDir,
-                pidToTrackedSession: params.pidToTrackedSession,
-                pidToAwaiter: params.pidToAwaiter,
+                trackedSessionsByKey: params.trackedSessionsByKey,
+                spawnAwaiterByKey: params.spawnAwaiterByKey,
                 takeoverAdmission: takeoverAdmission ?? undefined,
-                pidToSpawnResultResolver: params.pidToSpawnResultResolver,
-                pidToSpawnWebhookTimeout: params.pidToSpawnWebhookTimeout,
+                spawnResultResolverByKey: params.spawnResultResolverByKey,
+                spawnWebhookTimeoutByKey: params.spawnWebhookTimeoutByKey,
                 resolveCanonicalTrackedSessionId: params.resolveCanonicalTrackedSessionId,
                 onChildExited: params.onChildExited,
                 spawnLifecycleCallbacks: spawnLifecycle.spawnLifecycleCallbacks,
@@ -1410,19 +2096,33 @@ export async function executeSpawnSessionRequest(
                 createStreamingSanitizer: childEnvironment.createStreamingSanitizer,
                 revalidateBeforeCommit: async () => {
                     // Preparation and Provider authorization may outlive Stop or
-                    // requester custody. Reuse their admission at physical commit.
-                    const before = await revalidateLaunchAdmission();
-                    if (before || !revalidateProviderBeforeCommit) return before;
-                    const providerRefusal = await revalidateProviderBeforeCommit();
-                    return providerRefusal ?? await revalidateLaunchAdmission();
+                    // requester custody. Reuse their admission once at physical commit.
+                    if (revalidateProviderBeforeCommit) {
+                        const providerRefusal = await revalidateProviderBeforeCommit();
+                        if (providerRefusal) return providerRefusal;
+                    }
+                    return await revalidateLaunchAdmission();
                 },
                 onUntrackedHostedChild: () => {
                     retainResourcesForUntrackedHostedChild = true;
                 },
             });
             if (spawnResult.type === 'success') diagnosticSessionId = spawnResult.sessionId || diagnosticSessionId;
+            else if (preparedAgentIsolationIdentity.requesterNativeIdentity && requesterAccountId) {
+                invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
+            }
+            if (spawnResult.type === 'success' && spawnResult.sessionId && sessionTarget?.placement.primarySocketPath
+                && sessionTargetWorkspace) {
+                // Files/Git for this Session use its target workspace through the primary Agent's holder.
+                const target = sessionTarget.target;
+                const signal = sessionTarget.signal;
+                registerSessionTargetWorkspace({ sessionId: spawnResult.sessionId, lifetime: signal, primarySocketPath: sessionTarget.placement.primarySocketPath,
+                    target: { id: target.id, lifetime: target.lifetime, holderPath: target.holderPath, helperPath: target.helperPath, socketDirectory: target.socketDirectory,
+                        exec: command => target.exec(command, signal), openChannel: argv => target.openChannel(argv, signal) },
+                    workspace: sessionTargetWorkspace, baseline: sessionTargetBaseline ?? undefined });
+            }
             recordPreparationPhase('runner_webhook');
-            if (spawnResult.type === 'success' && spawnResult.sessionId && managedAllocation && managedDirectoryOwner) {
+            if (spawnResult.type === 'success' && spawnResult.sessionId && !launchExistingSessionId && managedAllocation && managedDirectoryOwner) {
                 try {
                     await managedDirectoryOwner.bind({ allocationId: managedAllocation.allocationId, sessionId: spawnResult.sessionId });
                 } catch (error) {
@@ -1435,20 +2135,14 @@ export async function executeSpawnSessionRequest(
             }
             if (spawnResult.type === 'error' && !retainResourcesForUntrackedHostedChild) {
                 if (isDefiniteSpawnPreAdmissionRejection(spawnResult.errorCode)) await rollbackManagedAllocation();
-                const incompleteRetirement =
-                    await retireLaunchResources();
-                if (incompleteRetirement) {
-                    spawnResult = {
-                        type: 'error',
-                        errorCode:
-                            SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                        errorMessage: incompleteRetirement,
-                    };
-                }
+                spawnResult = await retireRefusedSpawnResources(spawnResult);
             }
             if (!providerBindingAttempt && !retainResourcesForUntrackedHostedChild) {
                 await pluginRuntimeLease.release();
             }
+            await reportTemplateAcceptedVersionAfterLaunch({ result: spawnResult,
+                requester: requesterRuntime?.bootstrap, ownerMetadata: launchSessionAttachPayload?.snapshot?.ownerMetadata,
+                signal: preparationSignal });
             return spawnResult;
         } catch (error) {
             if (!childLaunchSubmitted) await rollbackManagedAllocation();
@@ -1465,10 +2159,26 @@ export async function executeSpawnSessionRequest(
             logger.debug('[DAEMON RUN] Session spawn failed after startup preparation', {
                 error: errorMessage,
             });
+            if (error instanceof AcpCatalogUnavailableError && !incompleteRetirement) {
+                if (error.reason === 'credentials-unavailable') {
+                    const { failureCause } = new ConnectedServicesDefaultUnavailableError(
+                        'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired',
+                    );
+                    const refusal = projectSpawnValidationFailure(failureCause.code);
+                    return { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause } };
+                }
+                return projectSpawnValidationFailure(error.code, 'The selected Custom ACP definition is unavailable.');
+            }
             if (error instanceof AgentCliNotFoundError && !incompleteRetirement) {
                 return { type: 'error', errorCode: error.errorCode, agentId: error.agentId, errorMessage };
             }
-            const launchCause = SessionSpawnLaunchErrorV1Schema.safeParse({ kind: 'launch_error',
+            const pluginCodeRefusal = !incompleteRetirement ? projectPluginCodeRefusal(error, { platform: process.platform,
+                role: (requesterRuntime?.bootstrap.savedSecretOperationContext.machineAdmission
+                    ?? options.spawnActionContext?.machineAdmission)?.role,
+                target: requesterAttribution }) : undefined;
+            const materialFailure = !incompleteRetirement ? projectAgentIsolationLaunchMaterialFailure(error) : undefined;
+            const censusFailure = !incompleteRetirement ? projectAccountPluginCensusLaunchError(error) : null;
+            const launchCause = SessionSpawnLaunchErrorV1Schema.safeParse(pluginCodeRefusal ?? materialFailure ?? censusFailure ?? { kind: 'launch_error',
                 code: incompleteRetirement ? 'STARTUP_RETIREMENT_INCOMPLETE' : rawCauseCode,
                 message: incompleteRetirement ?? errorMessage });
             return {
@@ -1491,6 +2201,36 @@ export async function executeSpawnSessionRequest(
                     ),
             };
         }
+        };
+        // Only the operation cancellation owner distinguishes a person's Cancel
+        // from a disconnected transport or failed target preparation.
+        let personCancelled = false;
+        const stopObservingCancellation = options.projectSetupOperation?.operationCancellation?.onRequest(() => {
+            personCancelled = true;
+        });
+        try {
+            const result = await executeLaunch();
+            // Only this creator's fresh, unlaunched row belongs to this settlement.
+            // Host-seeded births settle at their creator; resumed/running Sessions
+            // keep their existing runner lifecycle.
+            const committed = committedBirth as Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'> | null;
+            if (!committed || result.type !== 'error') return result;
+            if (committed.created && !childLaunchSubmitted && !retainResourcesForUntrackedHostedChild) {
+                await settleCommittedSessionLaunchFailure({ token: params.credentials.token,
+                    sessionId: committed.sessionId, failure: result }).catch(() => {
+                    logger.warn('[DAEMON RUN] Could not record the committed Session launch failure', { sessionId: committed.sessionId });
+                });
+                // Same-key Retry needs the admitted managed target. A terminal
+                // refusal or a person's Cancel releases its creation scope.
+                if (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable) {
+                    await archiveSessionOnceInactive({ token: params.credentials.token,
+                        sessionId: committed.sessionId }).catch(() => {
+                        logger.warn('[DAEMON RUN] Could not archive the unstarted Session', { sessionId: committed.sessionId });
+                    });
+                }
+            }
+            return { ...result, sessionId: committed.sessionId };
+        } finally { stopObservingCancellation?.(); }
     } catch (error) {
         logger.warn('[DAEMON RUN] Failed before spawn session work started', {
             hasExistingSessionId: typeof options.existingSessionId === 'string' && options.existingSessionId.trim().length > 0,
@@ -1499,6 +2239,9 @@ export async function executeSpawnSessionRequest(
         });
         throw error;
     } finally {
+        stopObservingHostDemand?.();
+        releaseHostHold?.();
+        transitionLaunch?.finish();
         takeoverAdmission?.cancel();
     }
 }

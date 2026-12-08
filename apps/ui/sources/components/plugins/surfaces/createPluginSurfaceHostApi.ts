@@ -1,10 +1,10 @@
+import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import {
     PLUGIN_UI_HOST_METHODS_V1,
     PluginUiHostMethodV1Schema,
     PluginUiHostApiErrorPayloadV1Schema,
     PluginUiHostApiResponseEnvelopeV1Schema,
     PluginUiSurfaceContextV1Schema,
-    type PluginUiHostApiErrorCodeV1,
     type PluginUiHostApiErrorPayloadV1,
     type PluginUiHostApiRequestMethodV1,
     type PluginUiHostApiRequestEnvelopeV1,
@@ -15,7 +15,13 @@ import {
     type PluginUiSelectActionInputResultV1,
     type PluginUiTargetedContributionOperationV1,
 } from '@happier-dev/protocol/plugins/ui';
-import type { PluginErrorData } from '@happier-dev/plugin-sdk';
+import { isPluginError, readPluginErrorRequestIdV1, type PluginErrorData } from '@happier-dev/plugin-sdk';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { createPluginConnectionSettlement } from './connectionSettlement';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { log } from '@/log';
 
 /**
  * The CALLER's cancellation for one in-flight request (§3.4).
@@ -32,14 +38,37 @@ import type { PluginErrorData } from '@happier-dev/plugin-sdk';
  * must not report the withdrawal as a user decision.
  */
 export type PluginSurfaceHostApiRequestOptions = Readonly<{
+    /** Caller correlation for a finite request; never an authority grant. */
+    requestId?: string;
+    /** Mounted control delivery/release belongs to the physical subscription, never author JSON. */
+    actionControlSubscription?: Readonly<{
+        publish: (event: import('@happier-dev/protocol/plugins/ui').PluginUiActionControlEventV1) => void;
+        retain: (release: () => void) => void;
+    }>;
     /** The existing subscription carrier owns delivery and release, never author JSON. */
     entityDragDropSubscription?: Readonly<{
         publish: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void;
         retain: (release: () => void) => void;
     }>;
+    presenceSubscription?: Readonly<{
+        publish: (snapshot: import('@happier-dev/protocol/plugins/ui').PluginUiPresenceSnapshotV1) => void;
+        retain: (release: () => void) => void;
+    }>;
+    currentUiActionSubscription?: Readonly<{
+        publish: (event: import('@happier-dev/protocol/plugins/ui').PluginUiCurrentUiActionResultV1) => void;
+        retain: (release: () => void) => void;
+    }>;
     signal?: AbortSignal;
+    /** Host-private finite admission; the caller's signal becomes subscriber detachment after this point. */
+    onDaemonActionOperationAdmitted?: (requestId: string) => void;
+    /** Incumbent host declaration held only beside pre-invocation settlement, never author JSON. */
+    expectedContributedAction?: PluginUiActionProjection;
     /** Physical iframe/WebView embedding, measured by its host rather than authored JSON. */
     getHostedFrameBounds?: () => Promise<import('@/components/ui/treeDragDrop/treeDragDropTypes').WindowBounds | null>;
+    /** Host-private activity stamp from the installed hosted-web bridge. */
+    activeHostedWebUi?: true;
+    /** Host-private activity stamp from a mounted renderer, never author JSON. */
+    activeMountedUi?: true;
     /** Host-private one-use proof minted by the exact physical frame. */
     consumeHostTransientActivation?: () => boolean;
     /**
@@ -131,22 +160,30 @@ const pluginSurfaceHostApiErrorPayloads = new WeakMap<object, Readonly<{
  * below; the returned value itself remains ordinary strict JSON.
  */
 export function createPluginSurfaceHostApiError(
-    code: PluginUiHostApiErrorCodeV1,
+    code: string,
     diagnostics: readonly string[] = [],
     message?: string,
-    options?: Readonly<{ connectionPendingEligible?: boolean }>,
+    options?: Readonly<{ connectionPendingEligible?: boolean }> & Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'failureCause' | 'remediation' | 'requestId' | 'effectAttempted'>,
 ): PluginUiJsonValueV1 {
+    const writtenMessage = message ?? (options?.layer ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).body : undefined);
     const payload = PluginUiHostApiErrorPayloadV1Schema.parse({
         code,
-        ...(message === undefined ? {} : { message }),
+        ...(options?.details === undefined ? {} : { details: options.details }),
+        ...(options?.failureCause === undefined ? {} : { failureCause: options.failureCause }),
+        ...(options?.remediation === undefined ? {} : { remediation: options.remediation }),
+        ...(options?.requestId === undefined ? {} : { requestId: options.requestId }),
+        ...(options?.effectAttempted === undefined ? {} : { effectAttempted: options.effectAttempted }),
+        ...(options?.layer === undefined ? {} : { layer: options.layer }),
+        ...(options?.phase === undefined ? {} : { phase: options.phase }),
+        ...(options?.retryable === undefined ? {} : { retryable: options.retryable }),
+        ...(writtenMessage === undefined ? {} : { message: writtenMessage }),
         diagnostics: diagnostics.flatMap((diagnostic) => {
             const normalized = diagnostic.trim();
             return normalized.length > 0 ? [normalized] : [];
         }),
     });
     const result = Object.freeze({
-        code: payload.code,
-        ...(payload.message === undefined ? {} : { message: payload.message }),
+        ...payload,
         diagnostics: Object.freeze([...payload.diagnostics]),
     }) satisfies PluginUiJsonValueV1;
     pluginSurfaceHostApiErrorPayloads.set(result, { payload, connectionPendingEligible: options?.connectionPendingEligible === true });
@@ -158,15 +195,26 @@ export function createPluginSurfaceHostApiError(
  * exception shape consumed by both physical transports.
  */
 export function createPluginSurfaceHostApiPluginErrorData(
-    code: PluginUiHostApiErrorCodeV1,
+    code: string,
     diagnostics: readonly string[] = [],
     message?: string,
+    metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'failureCause' | 'remediation' | 'requestId' | 'effectAttempted'> & Readonly<{ requestId?: string }>,
 ): PluginErrorData {
     return {
         name: 'PluginError',
+        ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
+        ...(metadata?.remediation === undefined ? {} : { remediation: metadata.remediation }),
         code,
         ...(message === undefined ? {} : { message }),
-        retryable: code === 'unavailable' || code === 'timeout',
+        // A coarse wrapper code says nothing about whether an effect entered.
+        retryable: metadata?.retryable ?? false,
+        ...(metadata && (metadata.details !== undefined || metadata.effectAttempted !== undefined || metadata.layer !== undefined || metadata.phase !== undefined || metadata.requestId !== undefined) ? { details: {
+            ...(metadata.details && typeof metadata.details === 'object' && !Array.isArray(metadata.details) ? metadata.details : {}),
+            ...(metadata.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
+            ...(metadata.requestId === undefined ? {} : { requestId: metadata.requestId }),
+            ...(metadata.layer === undefined ? {} : { layer: metadata.layer }),
+            ...(metadata.phase === undefined ? {} : { phase: metadata.phase }),
+        } } : {}),
         ...(diagnostics.length === 0
             ? {}
             : {
@@ -175,6 +223,19 @@ export function createPluginSurfaceHostApiPluginErrorData(
                     severity: 'error' as const,
                 })),
             }),
+    };
+}
+
+/** Read only the closed failure metadata from the incumbent SDK details seam. */
+export function readPluginSurfaceHostApiFailureMetadata(
+    details: unknown,
+): Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase'> {
+    if (!details || typeof details !== 'object' || Array.isArray(details)) return {};
+    const layer = PluginUiHostApiErrorPayloadV1Schema.shape.layer.safeParse(Reflect.get(details, 'layer'));
+    const phase = PluginUiHostApiErrorPayloadV1Schema.shape.phase.safeParse(Reflect.get(details, 'phase'));
+    return {
+        ...(layer.success && layer.data !== undefined ? { layer: layer.data } : {}),
+        ...(phase.success && phase.data !== undefined ? { phase: phase.data } : {}),
     };
 }
 
@@ -200,25 +261,42 @@ export async function settlePluginSurfaceHostApiRequest(
         surface: request.surface,
         method: request.method,
     };
+    const settleError = (error: PluginUiHostApiErrorPayloadV1) => {
+        if (request.method === 'executeAction' || request.method === 'admitAction') {
+            const requestId = error.requestId ?? request.requestId;
+            const stage = error.failureCause?.phase ?? error.phase ?? 'host_settlement';
+            log.log(`[Plugin Action] refusal ${JSON.stringify({ requestId, code: error.code, stage })}`);
+            return PluginUiHostApiResponseEnvelopeV1Schema.parse({
+                ...base, kind: 'error', payload: { ...error, requestId },
+            });
+        }
+        return PluginUiHostApiResponseEnvelopeV1Schema.parse({ ...base, kind: 'error', payload: error });
+    };
     try {
         const payload = await invoke();
         const error = readPluginSurfaceHostApiErrorPayload(payload);
-        return PluginUiHostApiResponseEnvelopeV1Schema.parse(error
-            ? { ...base, kind: 'error' as const, payload: error }
-            : { ...base, kind: 'result' as const, payload });
+        return error ? settleError(error)
+            : PluginUiHostApiResponseEnvelopeV1Schema.parse({ ...base, kind: 'result', payload });
     } catch (error) {
+        if (isPluginError(error)) {
+            return settleError({
+                ...readPluginActionFailureAuthorPayload(error.data),
+                code: error.code, message: error.message, retryable: error.retryable,
+                requestId: readPluginErrorRequestIdV1(error) ?? request.requestId,
+                ...(isJsonObject(error.details)
+                    && typeof error.details.effectAttempted === 'boolean' ? { effectAttempted: error.details.effectAttempted } : {}),
+                ...readPluginSurfaceHostApiFailureMetadata(error.details),
+                diagnostics: error.diagnostics?.map(diagnostic => diagnostic.code) ?? [],
+            });
+        }
         const aborted = error !== null && typeof error === 'object'
             && 'name' in error && error.name === 'AbortError';
-        return PluginUiHostApiResponseEnvelopeV1Schema.parse({
-            ...base,
-            kind: 'error',
-            payload: aborted ? {
-                code: 'unavailable',
-                diagnostics: ['plugin_ui_invocation_aborted'],
-            } : {
-                code: 'internal_error',
-                diagnostics: ['host_api_handler_failed'],
-            },
+        return settleError(aborted ? {
+            code: 'unavailable',
+            diagnostics: ['plugin_ui_invocation_aborted'],
+        } : {
+            code: 'internal_error',
+            diagnostics: ['host_api_handler_failed'],
         });
     }
 }
@@ -236,16 +314,20 @@ export type CreatePluginSurfaceHostApiInput = Readonly<{
      * the request facade; it never creates a second lifecycle/epoch owner.
      */
     isCurrent?: () => boolean;
+    /** The controller's captured Account, which can retire while a handler is pending. */
+    accountLifetime?: Pick<import('@/sync/domains/scope/serverAccountScope').ServerAccountScopeLifetime, 'onRetire'>;
     /**
      * A controller-owned live capability predicate. It can narrow an otherwise
      * installed method during an environment refresh without replacing the
      * mount, its public adapter, or its cancellation lifetime.
      */
-    isMethodAvailable?: (method: PluginUiHostMethodV1) => boolean;
+    /** A request also passes its payload, so an owner can admit one exact call its method set withholds. */
+    isMethodAvailable?: (method: PluginUiHostMethodV1, payload?: unknown) => boolean;
     /** Host-private context for an existing provenance-tagged unavailable result. */
     resolveUnavailableError?: (error: PluginUiHostApiErrorPayloadV1, request: PluginUiHostApiRequestEnvelopeV1) => PluginUiHostApiErrorPayloadV1 | undefined;
     /** Positive host readiness observation; unrelated or settled refusals remain terminal. */
-    isConnectionPending?: (error: PluginUiHostApiErrorPayloadV1, request: PluginUiHostApiRequestEnvelopeV1) => boolean;
+    isConnectionPending?: (error: PluginUiHostApiErrorPayloadV1, request: PluginUiHostApiRequestEnvelopeV1,
+        options?: PluginSurfaceHostApiRequestOptions) => boolean;
     /** Called once when the mount retires this host API. */
     onDispose?: () => void;
 }>;
@@ -261,8 +343,18 @@ export function resolveInstalledPluginSurfaceHostMethods(
     handlers: PluginSurfaceHostApiHandlers,
 ): readonly PluginUiHostMethodV1[] {
     return Object.freeze(PLUGIN_UI_HOST_METHODS_V1.filter(
-        (method) => method === 'context' || handlers[method] !== undefined,
+        (method) => method === 'context' || method === 'presentActionFailure' || handlers[method] !== undefined,
     ));
+}
+
+/** Bind the native renderer's activity to finite Action requests from its own facade. */
+export function bindMountedPluginUiActivity(
+    handleRequest: PluginSurfaceHostApiV1['handleRequest'],
+    isActive: () => boolean,
+): PluginSurfaceHostApiV1['handleRequest'] {
+    return (request, options) => handleRequest(request, request.method === 'executeAction' && isActive()
+        ? { ...options, activeMountedUi: true }
+        : options);
 }
 
 function createDisabledPluginSurfaceHostApi(
@@ -302,24 +394,17 @@ export function createPluginSurfaceHostApi(
             installedMethods.includes(method) || input.admissionMethods?.includes(method),
         ));
     };
-    const isMethodAvailable = input.isMethodAvailable;
+    const isMethodAvailable = input.isMethodAvailable
+        ? (method: PluginUiHostMethodV1, payload?: unknown) => method === 'presentActionFailure' || input.isMethodAvailable!(method, payload)
+        : undefined;
     let disposed = false;
-    const connectionWaiters = new Set<() => void>();
+    const connectionSettlement = createPluginConnectionSettlement();
     const waitForConnectionSettlement: NonNullable<PluginSurfaceHostApiV1['waitForConnectionSettlement']> = (error, request, options) => {
-        if (input.isConnectionPending?.(error, request) !== true) return null;
-        if (disposed || input.isCurrent?.() === false || options?.signal?.aborted) return Promise.resolve();
-        return new Promise<void>(resolve => {
-            const finish = () => {
-                connectionWaiters.delete(resume);
-                options?.signal?.removeEventListener('abort', finish);
-                resolve();
-            };
-            const resume = () => {
-                if (!disposed && input.isCurrent?.() !== false && input.isConnectionPending?.(error, request) === true) return;
-                finish();
-            };
-            connectionWaiters.add(resume);
-            options?.signal?.addEventListener('abort', finish, { once: true });
+        if (error.retryable === false) return null;
+        return connectionSettlement.wait({
+            isPending: () => input.isConnectionPending?.(error, request, options) === true,
+            isCurrent: () => !disposed && input.isCurrent?.() !== false,
+            signal: options?.signal,
         });
     };
     const enrichUnavailable = (result: PluginUiJsonValueV1, request: PluginUiHostApiRequestEnvelopeV1,
@@ -341,10 +426,10 @@ export function createPluginSurfaceHostApi(
             if (disposed || input.isCurrent?.() === false) {
                 return createPluginSurfaceHostApiError('stale_surface', ['plugin_surface_retired']);
             }
-            return pending.then(() => handleRequest(request, options));
+            return pending.then(() => dispatchRequest(request, options));
         }
         const resolved = input.resolveUnavailableError?.(error, request) ?? error;
-        return resolved === error ? result : createPluginSurfaceHostApiError(resolved.code, resolved.diagnostics, resolved.message);
+        return resolved === error ? result : createPluginSurfaceHostApiError(resolved.code, resolved.diagnostics, resolved.message, resolved);
     };
     const resolveLiveInstalledMethods = (): readonly PluginUiHostMethodV1[] => {
         // A retired mount cannot serve even its locally synthesized context.
@@ -357,7 +442,7 @@ export function createPluginSurfaceHostApi(
         return Object.freeze(installedMethods.filter((method) => isMethodAvailable(method)));
     };
     const onDispose = input.onDispose;
-    function handleRequest(
+    function dispatchRequest(
         request: PluginUiHostApiRequestEnvelopeV1,
         options?: PluginSurfaceHostApiRequestOptions,
     ): PluginUiJsonValueV1 | Promise<PluginUiJsonValueV1> {
@@ -372,8 +457,8 @@ export function createPluginSurfaceHostApi(
         // A request admits only its addressed method. Enumerating the full
         // live set repeats currentness and unrelated method admissions;
         // negotiation getters still read that complete set independently.
-        if (releasedMethod.success && ((releasedMethod.data !== 'context' && handlers[releasedMethod.data] === undefined)
-            || (isMethodAvailable !== undefined && !isMethodAvailable(releasedMethod.data)))) {
+        if (releasedMethod.success && ((releasedMethod.data !== 'context' && releasedMethod.data !== 'presentActionFailure' && handlers[releasedMethod.data] === undefined)
+            || (isMethodAvailable !== undefined && !isMethodAvailable(releasedMethod.data, request.payload)))) {
             // Structural absence and transient narrowing are different facts.
             // Keep the method admitted while its connection is pending; a
             // settled outage still returns the existing unavailable envelope.
@@ -388,6 +473,12 @@ export function createPluginSurfaceHostApi(
                 );
         }
         if (request.method === 'context') return surfaceContext;
+        if (request.method === 'presentActionFailure') {
+            const parsed = PluginUiPresentActionFailureRequestV1Schema.safeParse(request.payload);
+            if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+            return import('../../../sync/ops/actions/resolveActionExecutionFailureMessage')
+                .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data));
+        }
 
         const handler = handlers[request.method];
         const invoke = handler ?? input.fallback;
@@ -403,9 +494,26 @@ export function createPluginSurfaceHostApi(
             [`host_api_method_not_installed:${request.method}`],
         );
     }
-    const notifyConnectionSettled = () => {
-        for (const resume of [...connectionWaiters]) resume();
-    };
+    function handleRequest(
+        request: PluginUiHostApiRequestEnvelopeV1,
+        options?: PluginSurfaceHostApiRequestOptions,
+    ): PluginUiJsonValueV1 | Promise<PluginUiJsonValueV1> {
+        const result = dispatchRequest(request, options);
+        const lifetime = input.accountLifetime;
+        if (!lifetime || !(result instanceof Promise)) return result;
+
+        // Account retirement settles the caller even if its transport never
+        // answers. Physical disposal alone can be caused by a successful effect
+        // (for example navigation), so only Account retirement competes here.
+        let retirement: ReturnType<typeof lifetime.onRetire> | undefined;
+        const retired = new Promise<PluginUiJsonValueV1>(resolve => {
+            retirement = lifetime.onRetire(() => resolve(createPluginSurfaceHostApiError(
+                'stale_surface', ['plugin_surface_retired'], undefined, { retryable: false },
+            )));
+        });
+        return Promise.race([result, retired]).finally(() => retirement?.dispose());
+    }
+    const notifyConnectionSettled = connectionSettlement.notify;
     return Object.freeze({
         platform: surfaceContext.platform,
         channel: surfaceContext.channel,
@@ -419,7 +527,7 @@ export function createPluginSurfaceHostApi(
         dispose: (): void => {
             if (disposed) return;
             disposed = true;
-            notifyConnectionSettled();
+            connectionSettlement.dispose();
             onDispose?.();
         },
     });

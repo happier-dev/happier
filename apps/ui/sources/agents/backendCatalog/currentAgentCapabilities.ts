@@ -1,11 +1,19 @@
 import type {
-    PluginAgentCapabilitiesV2,
-    PluginContributionIdentityV1,
+    PluginAgentCapabilitiesV2} from '@happier-dev/protocol/plugins/contributions/v2';
+import type {
+    PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
+    PluginProjectedAgentV2,
     PluginProjectionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { requiresReplayForSessionForkWorkspace } from '@happier-dev/protocol/sessions/fork';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { parseExternalSessionsSourceForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import type { AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
 import {
     evaluateAgentSessionCapabilitySupport,
+    evaluateAgentSessionCompactionAvailability,
     type AgentSessionCapabilityKey,
 } from '@happier-dev/agents';
 
@@ -35,6 +43,36 @@ export type CurrentProjectedAgentCapabilities = Readonly<{
 function normalizeAgentId(value: string | null | undefined): string | null {
     const normalized = typeof value === 'string' ? value.trim() : '';
     return normalized.length > 0 ? normalized : null;
+}
+
+export function resolveProjectedExternalSessionsAgent(params: Readonly<{
+    providerId: string;
+    projection: PluginProjectionV2 | null | undefined;
+}>): Readonly<{
+    agent: PluginProjectedAgentV2;
+    externalSessions: NonNullable<PluginProjectedAgentV2['externalSessions']>;
+}> | null {
+    const projection = params.projection;
+    const agent = projection?.agentsById[params.providerId];
+    const externalSessions = agent?.externalSessions;
+    if (!projection || !agent || agent.id !== params.providerId
+        || !externalSessions || externalSessions.generation !== projection.generation) return null;
+
+    const installedPackage = projection.installedPackagesById[externalSessions.agent.pluginId];
+    if (installedPackage?.id !== externalSessions.agent.pluginId || installedPackage.enabled !== true) return null;
+    return { agent, externalSessions };
+}
+
+/** Import and background observation both need to page the exact source and read its append frontier. */
+export function supportsProjectedExternalSessionTranscript(
+    externalSessions: PluginProjectedAgentV2['externalSessions'] | undefined,
+    source: ExternalSessionsSource,
+): boolean {
+    if (externalSessions?.operations.pageTranscript !== true
+        || externalSessions.operations.readAfterTranscript !== true) return false;
+    const declaration = externalSessions.sources.find(candidate => candidate.sourceKind === source.kind);
+    return declaration !== undefined && declaration.resumeOnly !== true
+        && parseExternalSessionsSourceForDeclaration(declaration, source) !== null;
 }
 
 /**
@@ -80,14 +118,6 @@ export function supportsCurrentProjectedAgentConversationRollback(
     return currentAgent?.capabilities.sessions?.conversationRollback === true;
 }
 
-export function supportsCurrentProjectedAgentUsageLimitRecovery(
-    currentAgent: CurrentProjectedAgentCapabilities | null | undefined,
-    activity: 'active' | 'inactive',
-    operation: CurrentProjectedAgentUsageLimitRecoveryOperation,
-): boolean {
-    return currentAgent?.capabilities.sessions?.usageLimitRecovery?.[activity]?.includes(operation) === true;
-}
-
 export function supportsCurrentProjectedAgentSurface(
     currentAgent: CurrentProjectedAgentCapabilities | null | undefined,
     surface: CurrentProjectedAgentCapabilitySurface,
@@ -98,18 +128,18 @@ export function supportsCurrentProjectedAgentSurface(
 /**
  * The lifecycle questions UI surfaces ask about the Agent behind a Session.
  *
- * Fork, rollback, usage-limit recovery and the terminal surface used to be
+ * Fork, rollback and the terminal surface used to be
  * decided inline at each call site, and each site picked its evidence by
  * testing the Agent id against the bundled list. That made every surface a
  * capability decision-maker in its own right. The vocabulary below is the one
  * question shape; {@link supportsAgentLifecycleCapability} is the one answer.
  */
 export type AgentLifecycleCapability =
+    | 'session.compact'
     | 'sessionFork.conversation'
     | 'sessionFork.fromMessage'
     | 'sessionRollback.conversation'
     | 'usageReporting'
-    | 'usageLimitRecovery.checkNow'
     | 'surface.terminal';
 
 export type AgentLifecycleCapabilityQuery = Readonly<{
@@ -117,11 +147,42 @@ export type AgentLifecycleCapabilityQuery = Readonly<{
     capability: AgentLifecycleCapability;
     /** Owner metadata for the exact Session being asked about, when there is one. */
     metadata?: unknown;
-    /** Session activity, which V2 declares separate recovery operations for. */
-    sessionActive?: boolean;
     /** Exact declaration from a ready daemon V2 projection. */
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }>;
+
+function readLifecycleAgentId(query: Pick<AgentLifecycleCapabilityQuery, 'agentId' | 'metadata'>): string | null {
+    const agentId = normalizeAgentId(query.agentId);
+    const descriptor = readRuntimeDescriptorV1FromMetadata(query.metadata);
+    return descriptor && descriptor.agentId !== agentId ? null : agentId;
+}
+
+const NO_USAGE_LIMIT_RECOVERY_OPERATIONS: readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] = Object.freeze([]);
+
+/** The exact declaration is authoritative for executable recovery operations. */
+export function readAgentSessionUsageLimitRecoveryOperations(
+    query: Omit<AgentLifecycleCapabilityQuery, 'capability'> & Readonly<{ sessionActive: boolean }>,
+): readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] {
+    const agentId = readLifecycleAgentId(query);
+    const current = query.currentAgentCapabilities;
+    if (!agentId || current?.agentId !== agentId) return NO_USAGE_LIMIT_RECOVERY_OPERATIONS;
+    const activity = query.sessionActive ? 'active' : 'inactive';
+    return current.capabilities.sessions?.usageLimitRecovery?.[activity] ?? NO_USAGE_LIMIT_RECOVERY_OPERATIONS;
+}
+
+/** The shared compaction owner resolves both declaration and opened-runtime evidence. */
+export function readAgentSessionCompactionAvailability(
+    query: Omit<AgentLifecycleCapabilityQuery, 'capability'>,
+): AgentSessionCompactionAvailabilityV1 {
+    const agentId = readLifecycleAgentId(query);
+    const current = query.currentAgentCapabilities?.agentId === agentId
+        ? query.currentAgentCapabilities : null;
+    return evaluateAgentSessionCompactionAvailability({
+        agentId: agentId ?? '',
+        metadata: agentId ? query.metadata : null,
+        ...(current ? { declaredCapability: current.capabilities.sessions?.compaction ?? null } : {}),
+    });
+}
 
 function readPublishedLocalControlSupport(metadata: unknown): boolean | null {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
@@ -156,53 +217,36 @@ function supportsSessionCapability(
  * Provider-owned runtime descriptors remain opaque to generic UI code.
  */
 export function supportsAgentLifecycleCapability(query: AgentLifecycleCapabilityQuery): boolean {
-    const agentId = normalizeAgentId(query.agentId);
+    const agentId = readLifecycleAgentId(query);
     if (!agentId) return false;
-    const descriptor = readRuntimeDescriptorV1FromMetadata(query.metadata);
-    if (descriptor && descriptor.agentId !== agentId) return false;
 
     const currentAgent = query.currentAgentCapabilities?.agentId === agentId
         ? query.currentAgentCapabilities
         : null;
 
     switch (query.capability) {
+        case 'session.compact':
+            return readAgentSessionCompactionAvailability(query).status === 'supported';
         case 'usageReporting':
             return currentAgent?.capabilities.sessions?.usageReporting === true
                 && supportsSessionCapability(query, agentId, 'usageReporting', true);
         case 'sessionFork.conversation':
-            return supportsSessionCapability(
-                query,
-                agentId,
-                'sessionFork.conversation',
-                supportsCurrentProjectedAgentSessionOpen(currentAgent, 'fork'),
-            );
         case 'sessionFork.fromMessage':
-            // V2's static `open: ['fork']` declares conversation-level fork
-            // admission, not an exact transcript cutoff. Only the live runtime
-            // publication can advertise the finer from-message operation.
-            return supportsSessionCapability(
-                query,
-                agentId,
-                'sessionFork.fromMessage',
-                false,
-            );
+            // Only the live publication advertises an exact transcript cutoff.
+            return !requiresReplayForSessionForkWorkspace(currentAgent?.capabilities.sessions, query.metadata)
+                && supportsSessionCapability(
+                    query,
+                    agentId,
+                    query.capability,
+                    query.capability === 'sessionFork.conversation'
+                        && supportsCurrentProjectedAgentSessionOpen(currentAgent, 'fork'),
+                );
         case 'sessionRollback.conversation':
             return supportsSessionCapability(
                 query,
                 agentId,
                 'sessionRollback.conversation',
                 supportsCurrentProjectedAgentConversationRollback(currentAgent),
-            );
-        case 'usageLimitRecovery.checkNow':
-            return supportsSessionCapability(
-                query,
-                agentId,
-                'usageLimitRecovery.checkNow',
-                supportsCurrentProjectedAgentUsageLimitRecovery(
-                    currentAgent,
-                    query.sessionActive === true ? 'active' : 'inactive',
-                    'checkNow',
-                ),
             );
         case 'surface.terminal': {
             const published = readPublishedLocalControlSupport(query.metadata);

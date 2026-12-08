@@ -363,6 +363,7 @@ async function createConnectedServiceProfile(params: Readonly<{
         },
     });
     const ciphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: params.secret },
         payload: record,

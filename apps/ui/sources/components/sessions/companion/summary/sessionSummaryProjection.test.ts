@@ -1,8 +1,9 @@
+import { projectSessionTaskProgressV1, type SessionWorkDisplayItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { describe, expect, it } from 'vitest';
 
 import { t } from '@/text';
 
-import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol';
+import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 
 import {
     projectSessionSummaryCard,
@@ -11,7 +12,7 @@ import {
     resolveSessionSummaryVisibleRows,
     type SessionSummaryInput,
 } from './sessionSummaryProjection';
-import type { SessionPendingPermission } from '@/sync/ops/sessionPendingPermissions';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { projectSessionAgentPlan } from '../plan/sessionAgentPlan';
 
 function awareness(overrides: Partial<SessionAwarenessProjectionV1> = {}): SessionAwarenessProjectionV1 {
@@ -218,25 +219,18 @@ describe('resolveSessionSummaryVisibleRows', () => {
     });
 });
 
-function pending(requestId: string, createdAtMs: number, answers: SessionPendingPermission['answers'] = ['allowOnce', 'allowForSession', 'deny']): SessionPendingPermission {
-    return {
-        requestId,
-        toolName: 'Bash',
-        summary: 'Run yarn test:ui',
-        command: 'yarn test:ui',
-        createdAtMs,
-        policy: { protocol: 'standard', usePermissionUpdates: false },
-        answers,
-    };
+function pending(id: string, createdAt: number): SessionPendingRequest {
+    return { id, kind: 'permission', tool: 'Bash', arguments: { command: 'yarn test:ui' }, createdAt };
 }
 
-const fivePlan = projectSessionAgentPlan([
-    { id: 'a', content: 'Find why', status: 'completed', priority: 'medium' },
-    { id: 'b', content: 'Key it', status: 'completed', priority: 'medium' },
-    { id: 'c', content: 'Test it', status: 'completed', priority: 'medium' },
-    { id: 'd', content: 'Run the suite', status: 'in_progress', priority: 'medium' },
-    { id: 'e', content: 'Open the PR', status: 'pending', priority: 'medium' },
-]);
+const fivePlanTasks: readonly SessionWorkDisplayItemV1[] = [
+    { id: 'a', title: 'Find why', status: 'complete', kind: 'todo' },
+    { id: 'b', title: 'Key it', status: 'complete', kind: 'todo' },
+    { id: 'c', title: 'Test it', status: 'complete', kind: 'todo' },
+    { id: 'd', title: 'Run the suite', status: 'active', kind: 'todo' },
+    { id: 'e', title: 'Open the PR', status: 'pending', kind: 'todo' },
+];
+const fivePlan = projectSessionAgentPlan(fivePlanTasks, projectSessionTaskProgressV1(fivePlanTasks));
 
 describe('the live hero (lab CA)', () => {
     it.each([
@@ -273,9 +267,9 @@ describe('the live hero (lab CA)', () => {
             turnStartedAtMs: 500,
         }));
 
-        expect(model.needsYou).toMatchObject({ request: { requestId: 'req-1' }, moreCount: 1 });
+        expect(model.needsYou).toMatchObject({ request: { id: 'req-1' }, moreCount: 1 });
         expect(model.sinceMs).toBe(1_000);
-        expect(model.progress).toEqual({ step: 4, total: 5 });
+        expect(model.plan).toBe(fivePlan);
     });
 
     it('times a working turn from its start and shows no timer when no start is known', () => {
@@ -284,11 +278,12 @@ describe('the live hero (lab CA)', () => {
         expect(projectSessionSummaryCard(input()).needsYou).toBeNull();
     });
 
-    it('recomposes subagents, changes and context into three facts and keeps the rest as detail rows', () => {
+    it('uses awareness for running work, alongside changes and context', () => {
         const model = projectSessionSummaryCard(input({
             openApprovalCount: 1,
             awareness: awareness({
                 currentWork: { title: 'Reviewing access', activeWorkflowRunCount: 1 },
+                runningWorkCount: 4,
                 workspace: { projectName: 'happier' },
             }),
             activity: { live: 2, total: 3, headline: null },
@@ -297,7 +292,7 @@ describe('the live hero (lab CA)', () => {
         }));
 
         expect(model.facts).toEqual([
-            { kind: 'subagents', live: 2, total: 3, destination: 'workTab' },
+            { kind: 'runningWork', count: 4, destination: 'workTab' },
             { kind: 'changes', count: 14, destination: 'git' },
             { kind: 'context', percent: 62, stale: false, destination: 'usage' },
         ]);

@@ -1,11 +1,13 @@
 import type { ConnectedAccountPurposeTargetEligibilityReason } from './connectedAccountPurposeTargetEligibility';
 import type {
-  PluginContributionIdentityV1,
-  QualifiedConnectedAccountPurposeBindingTargetV1,
+  PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
+  QualifiedConnectedAccountPurposeBindingTargetV1} from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type {
   QualifiedConnectedAccountRef,
-  TeamResourceConnectedServiceSelectionV2,
-} from '@happier-dev/protocol';
-import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { TeamCredentialResourceCatalogEntryV1, TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
+import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 
 import { t } from '@/text';
@@ -15,12 +17,15 @@ import { abbreviateConnectedAccountId } from './maskAccountEmail';
 import { humanizeConnectedServiceIdentity } from './connectedServiceIdentityLabel';
 
 import {
+  resolveConnectedAccountPrimaryNameV1,
   resolveQualifiedConnectedAccountLabel,
 } from './connectedServiceProfilePreferences';
 
 /** The non-secret account facts a qualified-target surface may present. */
 export type QualifiedConnectedAccountPresentationAccount = Readonly<{
   ref: QualifiedConnectedAccountRef;
+  /** The credential's health as the Account published it; read through `parseDisplayableCredentialHealthStatus`. */
+  status?: string | null;
   displayName?: string | null;
   providerIdentity?: Readonly<{
     email?: string | null;
@@ -51,6 +56,8 @@ export type QualifiedConnectedAccountTargetPresentation = Readonly<{
   secondaryLabel?: string;
   /** A pool's own state ("2 accounts · using Work"); absent for accounts and empty pools. */
   summaryLabel?: string;
+  /** The recorded account or pool is not on this Home's list (any more, or not yet read). */
+  targetMissing?: true;
   /** The canonical passive eligibility owner's repair guidance, when supplied. */
   unavailableReason?: string;
   /** Why it cannot serve: only `targetMissing` is a wrong value; the rest are repairs the user can make. */
@@ -126,9 +133,21 @@ export type ConnectedAccountNamePresentation = Readonly<{
   serviceFallback: boolean;
   /** Identity beside the name: its email when that is not the name, else a short provider id hint. */
   identityLabel: string | null;
+  /** Distinguishes matching names where a compact consumer has no secondary identity line. */
+  inlineLabel?: string;
+  /**
+   * Names that nothing else tells apart are numbered ("Name 2"): the shared name and the number, for a consumer that
+   * gives the number its own line so truncating the name never cuts it.
+   */
+  numbered?: Readonly<{ label: string; number: number }>;
   /** The email as the privacy policy shows it. */
   email: string | null;
 }>;
+
+/** Single-line consumers retain the same presented identity that rows show beside the name. */
+export function formatConnectedAccountNameInline(name: Pick<ConnectedAccountNamePresentation, 'primaryLabel' | 'identityLabel'>): string {
+  return uniqueNonEmpty([name.primaryLabel, name.identityLabel]).join(' · ');
+}
 
 /**
  * The one connected-account naming rule. The canonical `accountId` is routing identity and is never
@@ -139,34 +158,33 @@ export type ConnectedAccountNamePresentation = Readonly<{
 export function presentConnectedAccountName(input: Readonly<{
   serviceTitle: string;
   userLabel?: string | null;
-  displayName?: string | null;
+  providerDisplayName?: string | null;
   email?: string | null;
   providerAccountId?: string | null;
   accountId?: string | null;
   presentIdentity?: ConnectedAccountIdentityPresenter;
 }>): ConnectedAccountNamePresentation {
   const serviceTitle = input.serviceTitle;
-  const userLabel = nonEmptyText(input.userLabel);
   const email = nonEmptyText(input.email);
   const providerAccountId = nonEmptyText(input.providerAccountId);
-  const storedDisplayName = nonEmptyText(input.displayName);
-  // Earlier producers used the provider id as displayName. Read those stored
-  // facts without requiring an Account write or a reconnect to fix the title.
-  const displayName = storedDisplayName === providerAccountId || storedDisplayName === nonEmptyText(input.accountId) || storedDisplayName === serviceTitle
-    ? null : storedDisplayName;
+  const name = resolveConnectedAccountPrimaryNameV1({
+    ...input, displayName: input.providerDisplayName,
+  });
+  const isProviderName = nonEmptyText(input.providerDisplayName) !== null
+    && !nonEmptyText(input.userLabel) && !!name.name && !name.labelKind;
   const fallbackLabel = t('connectedServicesCollection.accountLabel', { service: serviceTitle });
-  const primaryLabel = userLabel ?? displayName ?? email ?? fallbackLabel;
-  const primaryLabelKind = !userLabel && !displayName && email ? 'email' : undefined;
-  const shown = input.presentIdentity?.({ label: primaryLabel, labelKind: primaryLabelKind, email, accountId: providerAccountId })
+  const primaryLabel = name.name ?? fallbackLabel;
+  const primaryLabelKind = name.labelKind;
+  const shown = input.presentIdentity?.({ label: primaryLabel, labelKind: isProviderName ? 'providerName' : primaryLabelKind, email, accountId: providerAccountId })
     ?? { label: primaryLabel, email, accountId: providerAccountId };
   const shownPrimaryLabel = shown.label ?? fallbackLabel;
   const identityLabel = shown.email && shown.email !== shownPrimaryLabel
     ? shown.email
-    : !email && !displayName && !userLabel ? abbreviateConnectedAccountId(shown.accountId) : null;
+    : shownPrimaryLabel === fallbackLabel ? abbreviateConnectedAccountId(shown.accountId) : null;
   return {
     primaryLabel: shownPrimaryLabel,
     ...(primaryLabelKind ? { primaryLabelKind } : {}),
-    serviceFallback: primaryLabel === fallbackLabel,
+    serviceFallback: shownPrimaryLabel === fallbackLabel,
     identityLabel,
     email: shown.email,
   };
@@ -179,9 +197,9 @@ export type ConnectedAccountNameEntry = Parameters<typeof presentConnectedAccoun
 
 /**
  * The naming rule over a list shown together: accounts of one service that would all read as that
- * service's account are told apart by number ("Claude account", "Claude account 2"). The number follows
- * the stable key order, so it does not move when the list reorders (by usage left, say); creation time
- * is not in the client projection. Never an id.
+ * service's account are told apart by number ("Claude account", "Claude account 2"). Matching human
+ * names keep their distinct, privacy-presented identity in the secondary line, or use a number when that identity also matches.
+ * Numbers follow stable key order, so reordering by usage left does not rename accounts. Never an id.
  */
 export function presentConnectedAccountNames(entries: readonly ConnectedAccountNameEntry[]): ReadonlyMap<string, ConnectedAccountNamePresentation> {
   const names = new Map<string, ConnectedAccountNamePresentation>();
@@ -201,6 +219,35 @@ export function presentConnectedAccountNames(entries: readonly ConnectedAccountN
       if (index === 0) return;
       const name = names.get(key)!;
       names.set(key, { ...name, primaryLabel: t('connectedServicesCollection.accountLabelNumbered', { service, number: index + 1 }) });
+    });
+  }
+  const keysByName = new Map<string, string[]>();
+  for (const [key, name] of names) {
+    const keys = keysByName.get(name.primaryLabel) ?? [];
+    keys.push(key);
+    keysByName.set(name.primaryLabel, keys);
+  }
+  for (const keys of keysByName.values()) {
+    if (keys.length < 2) continue;
+    const identityCounts = new Map<string, number>();
+    for (const key of keys) {
+      const identity = names.get(key)!.identityLabel;
+      if (identity) identityCounts.set(identity, (identityCounts.get(identity) ?? 0) + 1);
+    }
+    const indistinguishable: string[] = [];
+    for (const key of keys) {
+      const name = names.get(key)!;
+      if (name.identityLabel && identityCounts.get(name.identityLabel) === 1) {
+        names.set(key, { ...name, inlineLabel: formatConnectedAccountNameInline(name) });
+        continue;
+      } else {
+        indistinguishable.push(key);
+      }
+    }
+    if (indistinguishable.length < 2) continue;
+    [...indistinguishable].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).forEach((key, index) => {
+      const name = names.get(key)!;
+      names.set(key, { ...name, primaryLabel: [name.primaryLabel, index + 1].join(' '), numbered: { label: name.primaryLabel, number: index + 1 } });
     });
   }
   return names;
@@ -231,8 +278,15 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
   sourceNegotiation?: ConnectedAccountUiNegotiation;
   /** The consuming device's identity privacy policy, applied before visible and assistive text. */
   presentIdentity?: ConnectedAccountIdentityPresenter;
+  /**
+   * The surface already names the service (a one-service chooser whose menu section is the service): the second
+   * line keeps only what tells targets apart (an email, a pool's state), never the service again (R4 N3).
+   * Assistive text still names it.
+   */
+  serviceNamedBySurface?: boolean;
 }>): QualifiedConnectedAccountTargetPresentation {
   const target = input.target;
+  const serviceSecondary = (title: string) => input.serviceNamedBySurface ? null : title;
   const service = target.kind === 'account' ? target.account.service : target.service;
   const serviceTitle = nonEmptyText(input.serviceTitle)
     ?? (humanizeConnectedServiceIdentity(service.localId) || t('connectedServices.fallbackName'));
@@ -248,11 +302,11 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
       && candidate.ref.accountId === accountRef.accountId
     ));
     if (!account) {
-      return createPresentation({
+      return { ...createPresentation({
         serviceTitle,
         primaryLabel: missingTargetLabel,
         secondaryParts: [],
-      });
+      }), targetMissing: true };
     }
     const name = presentConnectedAccountNames(input.accounts
       .filter((candidate) => sameService(candidate.ref.service, accountRef.service))
@@ -265,7 +319,7 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
             service: candidate.ref.service,
             accountId: candidate.ref.accountId,
           }),
-        displayName: candidate.displayName ?? null,
+        providerDisplayName: candidate.displayName ?? null,
         email: candidate.providerIdentity?.email ?? null,
         providerAccountId: candidate.providerIdentity?.accountId ?? null,
         accountId: candidate.ref.accountId,
@@ -276,10 +330,14 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
       primaryLabel: name.primaryLabel,
       primaryLabelKind: name.primaryLabelKind,
       identityLabel: name.identityLabel,
+      // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
+      // the identity hint where a list must tell same-named accounts apart (`identityLabel`). Same names keep what tells
+      // them apart on that line, where truncating the name never cuts it: the identity hint, or the number (R7 #10).
       secondaryParts: [
-        name.serviceFallback ? null : serviceTitle,
+        name.serviceFallback ? null : serviceSecondary(serviceTitle),
         name.email,
-        name.identityLabel,
+        name.numbered ? t('connectedServicesCollection.accountNumbered', { number: name.numbered.number })
+          : name.inlineLabel && name.identityLabel !== name.email ? name.identityLabel : null,
       ],
     });
   }
@@ -290,11 +348,11 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
     && candidate.ref.groupId === groupTarget.groupId
   ));
   if (!group) {
-    return createPresentation({
+    return { ...createPresentation({
       serviceTitle,
       primaryLabel: missingTargetLabel,
       secondaryParts: [],
-    });
+    }), targetMissing: true };
   }
   const displayName = nonEmptyText(group.displayName);
   const primaryLabel = resolveQualifiedConnectedAccountGroupLabel({ group: group.ref, labelsByKey: input.labelsByKey })
@@ -317,7 +375,7 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
     serviceTitle,
     primaryLabel,
     secondaryParts: [
-      primaryLabel === serviceTitle ? null : serviceTitle,
+      primaryLabel === serviceTitle ? null : serviceSecondary(serviceTitle),
       summaryLabel,
     ],
     summaryLabel,
@@ -333,9 +391,10 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
 export function presentConnectedAccountPurposeTeamResource(input: Readonly<{
   teamResource: Readonly<{
     teamId: string;
-    selection: Pick<TeamResourceConnectedServiceSelectionV2, 'resourceId' | 'deliveryMode'>;
+    selection: Readonly<{ resourceId: string; deliveryMode: TeamCredentialRouteV1 }>;
   }>;
   teamResources: readonly TeamCredentialResourceCatalogEntryV1[];
+  teamResourceDisplayNames?: Readonly<Record<string, string | null>>;
   teamNameById?: Readonly<Record<string, string>>;
   serviceTitle: string | null | undefined;
 }>): QualifiedConnectedAccountTargetPresentation {
@@ -353,12 +412,10 @@ export function presentConnectedAccountPurposeTeamResource(input: Readonly<{
   }
   return createPresentation({
     serviceTitle,
-    primaryLabel: nonEmptyText(resource.displayName) ?? serviceTitle,
+    primaryLabel: nonEmptyText(input.teamResourceDisplayNames?.[resource.id]) ?? serviceTitle,
     secondaryParts: [
       nonEmptyText(input.teamNameById?.[resource.teamId]),
-      t(input.teamResource.selection.deliveryMode === 'brokered'
-        ? 'teams.credentials.delivery.brokered'
-        : 'teams.credentials.delivery.direct'),
+      deliveryModeLabel(input.teamResource.selection.deliveryMode),
       serviceTitle,
     ],
   });

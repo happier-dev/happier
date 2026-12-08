@@ -48,17 +48,23 @@ export function CompositionStrip(props: CompositionStripProps) {
   const columnCount = 10;
   const rows = Array.from({ length: rowCount }, (_, index) => ({ id: String(index), label: '' }));
   const columns = Array.from({ length: columnCount }, (_, index) => ({ id: String(index), label: '' }));
+  const cellSegments = new Map<string, number>();
   const cells = props.variant === 'waffle' && disjoint ? rows.flatMap((row, rowIndex) => columns.map((column, columnIndex) => {
     const fraction = (rowIndex * columnCount + columnIndex + 0.5) / (rowCount * columnCount);
     let cumulative = 0;
     const segmentIndex = shares.findIndex(share => { cumulative += share ?? 0; return fraction < cumulative; });
     const segment = props.segments[segmentIndex];
+    if (segment) cellSegments.set(`${row.id}:${column.id}`, segmentIndex);
     return { id: `${row.id}:${column.id}`, row: row.id, column: column.id, label: '', value: 1,
       color: segment ? segment.color ?? props.theme.colors.accent : props.theme.colors.surface };
   })) : [];
   return <View testID={props.testID} accessibilityLabel={`${props.label}: ${totalLabel}`} style={{ gap: props.theme.spacing.small }}>
     {props.variant === 'legend' ? null : props.variant === 'waffle' && disjoint ? <Heatmap theme={props.theme} label={props.label} rows={rows} columns={columns}
-      cells={cells} decorative size={props.size} testID={props.testID ? `${props.testID}-grid` : undefined} />
+      cells={cells} decorative={!props.renderBarSegment} showReadout={false} size={props.size} testID={props.testID ? `${props.testID}-grid` : undefined}
+      renderCell={props.renderBarSegment ? (cell, visual) => {
+        const index = cellSegments.get(cell.id);
+        return index === undefined ? visual : props.renderBarSegment!(props.segments[index]!, visual, shares[index] ?? null);
+      } : undefined} />
     : disjoint ? <HappierProgress theme={props.theme} label={props.label} semantics="none" height={props.appearance?.height ?? 12}
       minimumVisibleFraction={props.minimumVisibleFraction} minimumFillWidth={props.minimumFillWidth} segmentGap={props.segmentGap}
       renderSegment={(_segment, solid, index) => {
@@ -78,7 +84,7 @@ export function CompositionStrip(props: CompositionStripProps) {
       {props.segments.map((segment, index) => {
         const share = shares[index] ?? null;
         const exact = segment.value === null || !Number.isFinite(segment.value) ? props.unknownLabel ?? 'Unknown' : formatHappierDataValue(segment.value, text.locale);
-        const spokenShare = share === null ? undefined : formatHappierDataShare(share, text.locale);
+        const spokenShare = share === null ? undefined : props.shareFormatter?.(share) ?? formatHappierDataShare(share, text.locale);
         const spoken = props.valueKind === 'share' ? [segment.label, spokenShare ?? exact] : [segment.label, exact, props.basis, spokenShare];
         const swatchColor = segment.color ?? props.theme.colors.accent;
         const swatch = segment.pattern === 'hatched' ? <View style={{ width: 8, height: 8, borderRadius: props.theme.radii.small, overflow: 'hidden', borderWidth: 1,
@@ -92,10 +98,10 @@ export function CompositionStrip(props: CompositionStripProps) {
             </HappierText>
           : share === null ? null : props.appearance ? <HappierText allowFontScaling={props.appearance.allowFontScaling}
             style={{ ...text.captionStrong, ...props.appearance.textStyle }} tabularNumbers>
-            {props.shareFormatter?.(share) ?? formatHappierDataShare(share, text.locale)}
+            {spokenShare}
           </HappierText> : <View style={{ borderRadius: props.theme.radii.small, paddingHorizontal: props.theme.spacing.xsmall,
-            backgroundColor: props.theme.colors.control }}><HappierText style={{ ...text.captionStrong, color: segment.color ?? props.theme.colors.accent }} tabularNumbers>
-            {props.shareFormatter?.(share) ?? formatHappierDataShare(share, text.locale)}
+            backgroundColor: props.theme.colors.control }}><HappierText style={{ ...text.captionStrong, color: props.theme.colors.text }} tabularNumbers>
+            {spokenShare}
           </HappierText></View>;
         // A compact legend sits in narrow hosts (a rail, a small widget): name and figure are one text group beside the swatch, so when they do not fit one line the figure
         // drops under the name (flush with its left edge) and the swatch stays on the first line instead of the entry clipping.
@@ -118,9 +124,17 @@ export function CompositionStrip(props: CompositionStripProps) {
           {mark}
           {label}
           {figure}
-          <HappierText style={{ ...text.caption, marginLeft: 'auto' }} tabularNumbers>{segment.value !== null && Number.isFinite(segment.value) ? props.valueFormatter?.(segment.value) ?? exact : exact}</HappierText>
+          {/* One entry a row keeps its amount in the right-aligned column. In two columns the amount follows its own share,
+              quiet: pushed to the column's end it sat beside the next entry's name (80B P2). */}
+          <HappierText style={props.size === 'inline' ? { ...text.caption, marginLeft: 'auto' }
+            : { ...text.caption, color: props.theme.colors.secondaryText }} tabularNumbers>{segment.value !== null && Number.isFinite(segment.value) ? props.valueFormatter?.(segment.value) ?? exact : exact}</HappierText>
         </View>;
-        return <View key={segment.id} style={keyed ? { width: '100%' } : props.appearance ? { maxWidth: '100%' } : { width: props.size === 'inline' ? '100%' : '50%', paddingRight: props.theme.spacing.small }}>
+        // One or two entries are one row and pack from the leading edge, beside each other; the two-column grid is for a
+        // legend that wraps, where its columns line up. In it "Output 2%" stood at mid-row, far from "Input" (C93-19).
+        const packed = props.size !== 'inline' && props.segments.length <= 2;
+        return <View key={segment.id} style={keyed ? { width: '100%' } : props.appearance ? { maxWidth: '100%' }
+          : packed ? { maxWidth: '100%', paddingRight: props.theme.spacing.medium }
+            : { width: props.size === 'inline' ? '100%' : '50%', paddingRight: props.theme.spacing.small }}>
           {props.renderSegment?.(segment, visual, share) ?? visual}
         </View>;
       })}

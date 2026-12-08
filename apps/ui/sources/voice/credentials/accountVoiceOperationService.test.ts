@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { createDeferred } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import {
-  createRecipientContractDigestV1,
   normalizeRecipientContractV1,
-  resolveRequiredRecipientContractApprovalDigestV1,
+} from '@happier-dev/protocol/plugins/recipientContractV1';
+import {
   VoiceProviderContributionSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/voice';
 import {
   captureActiveServerAccountScopeLifetime,
   retireActiveServerAccountScopeLifetime,
@@ -23,7 +26,7 @@ import {
   resetSavedSecretCatalogSnapshotsForTests,
   resolveSavedSecretReference,
 } from '@/sync/store/settings/savedSecretCatalogSnapshot';
-import { mutateScopedAccountVoiceCredentialSource, resolveAccountVoiceCredentialApprovalDigest } from './accountVoiceCredential';
+import { mutateScopedAccountVoiceCredentialSource } from './accountVoiceCredential';
 import { ConnectedAccountCatalogRowMutationV1Schema, ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import {
   applyConnectedAccountCatalogSnapshot,
@@ -35,6 +38,9 @@ import {
   createAccountVoiceOperationService as createQualifiedAccountVoiceOperationService,
 } from './accountVoiceOperationService';
 import { createVoiceClientRawCredentialAccess } from './rawCredentialClient';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 
 const contribution = Object.freeze({
   pluginId: 'happier.voice.openai',
@@ -159,13 +165,15 @@ let accountScope = { serverId: 'server-1', accountId: 'account-1' };
 
 // The Home's authorized Saved Secret catalog read is the network boundary; the
 // catalog engine, snapshot store and resolver below it stay real.
-const catalogBoundary = { readMaterials: vi.fn(async () => Response.json({ resources: [] })) };
+const catalogBoundary = {
+  readMetadata: vi.fn(async () => Response.json({ resources: [] })),
+  readMaterials: vi.fn(async (_query?: URLSearchParams) => Response.json({ resources: [] })),
+};
 let accountRowBoundary: ((path: string, init?: RequestInit) => Response | null) | null = null;
 
 function createSettings(
   secretId: string,
   updatedAt: number,
-  approvedRecipientContractDigest: string | null = recipientContractDigest,
 ) {
   return {
     voiceSettingsV1: {
@@ -183,9 +191,6 @@ function createSettings(
         credentialSlotId: 'api_key',
         credentialSource: { kind: 'savedSecret' as 'savedSecret' | 'connectedAccount' | 'none' },
         credentialBindings: { account: { api_key: secretId } },
-        ...(approvedRecipientContractDigest
-          ? { approvedRecipientContractDigest }
-          : {}),
       }],
     },
     secrets: [{
@@ -284,7 +289,6 @@ const recipientContract = normalizeRecipientContractV1({
     }),
   })]),
 });
-const recipientContractDigest = createRecipientContractDigestV1(recipientContract);
 
 const phaseSeparatedCredentialDeclaration = VoiceProviderContributionSchema.parse({
   id: contribution.localId,
@@ -475,7 +479,8 @@ await loadSyncSingletonForTests();
 describe('account Voice operation service', () => {
   beforeEach(async () => {
     accountRowBoundary = null;
-    catalogBoundary.readMaterials.mockClear();
+    catalogBoundary.readMetadata.mockReset();
+    catalogBoundary.readMaterials.mockReset();
     resetConnectedAccountCatalogSnapshotsForTests();
     resetSavedSecretCatalogSnapshotsForTests();
     retireActiveServerAccountScopeLifetime();
@@ -489,10 +494,16 @@ describe('account Voice operation service', () => {
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-        if (path === '/v1/account/saved-secrets/resources/materials') return catalogBoundary.readMaterials();
+        if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Response.json({
+          status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes',
+            value: credentialFixture.settings.connectedPurposes ?? { v: 1, bindings: [] } } },
+        });
+        if (path === '/v1/account/saved-secrets/resources') return catalogBoundary.readMetadata();
+        if (path === '/v1/account/saved-secrets/resources/materials') return catalogBoundary.readMaterials(new URL(String(url)).searchParams);
         return Response.json({}, { status: 404 });
       },
     });
+    await sync.awaitBootstrapForegroundAcquisition();
     accountScope = { serverId: connection.home.id, accountId: 'account-1' };
     expect(storage.getState().profileScope).toEqual(accountScope);
     expect(captureActiveServerAccountScopeLifetime()).not.toBeNull();
@@ -558,7 +569,6 @@ describe('account Voice operation service', () => {
           secretId: selectedRef, expectedSecretId: null, expectedSecretUpdatedAt: null,
         },
       },
-      expectedDeclaration: defaultCredentialDeclaration,
       resolveCurrentDeclaration: () => defaultCredentialDeclaration,
     })).rejects.toThrow();
     expect(persistedSettings).toEqual({});
@@ -569,13 +579,16 @@ describe('account Voice operation service', () => {
     const selectedRef = 'happier:shared-secret:v1:resource-voice-bound';
     let persistedSettings: Readonly<Record<string, unknown>> = {};
     let purposeRevision = 1;
+    const entry = {
+      ref: selectedRef, source: 'shared_resource', relationship: 'owner',
+      name: 'Voice key', kind: 'apiKey', revision: 7, materialStatus: 'ready',
+      capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    };
+    catalogBoundary.readMetadata.mockImplementationOnce(async () => Response.json({ resources: [entry] }));
     catalogBoundary.readMaterials.mockImplementationOnce(async () => Response.json({ resources: [{
       resourceId: 'resource-voice-bound', encryptionMode: 'plain', recipientEnvelope: null,
       storedContent: { t: 'plain', v: { v: 1, name: 'Voice key', kind: 'apiKey', value: 'private-voice-key' } },
-      entry: { ref: selectedRef, source: 'shared_resource', relationship: 'owner',
-        name: 'Voice key', kind: 'apiKey', revision: 7, materialStatus: 'ready',
-        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
-      },
+      entry,
     }] }));
     accountRowBoundary = (path, init) => {
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: persistedSettings }, version: 1 });
@@ -600,7 +613,6 @@ describe('account Voice operation service', () => {
           secretId: selectedRef, expectedSecretId: null, expectedSecretUpdatedAt: null,
         },
       },
-      expectedDeclaration: defaultCredentialDeclaration,
       resolveCurrentDeclaration: () => defaultCredentialDeclaration,
     })).resolves.toMatchObject({ status: 'applied', settingsVersion: 2 });
     expect(purposeRevision).toBe(2);
@@ -626,7 +638,6 @@ describe('account Voice operation service', () => {
     await expect(mutateScopedAccountVoiceCredentialSource({
       scope: accountScope,
       mutation: { contribution, credentialSlotId: 'api_key', selection: { kind: 'none' }, expectedSettingsVersion: 1 },
-      expectedDeclaration: defaultCredentialDeclaration,
       resolveCurrentDeclaration: () => defaultCredentialDeclaration,
     })).resolves.toMatchObject({ status: 'applied', settingsVersion: 2 });
     const settings = settingsParse(persistedSettings);
@@ -667,6 +678,35 @@ describe('account Voice operation service', () => {
     expect(lease.isCurrent()).toBe(false);
   });
 
+  it.each(['ready', 'absent', 'failed'] as const)('awaits the first Saved Secret metadata resolution before credential admission (%s)', async outcome => {
+    const ref = 'happier:shared-secret:v1:first-call';
+    accountFixture.state = { ...accountFixture.state, settings: { ...createSettings(ref, 1), secrets: [] } };
+    const readStarted = createDeferred<void>();
+    const read = createDeferred<Response>();
+    catalogBoundary.readMetadata.mockImplementationOnce(() => { readStarted.resolve(); return read.promise; });
+    const catalogRead = refreshSavedSecretCatalog(accountScope, { includeMaterial: false }).catch(() => undefined);
+    await readStarted.promise;
+    expect(resolveSavedSecretReference(accountScope, [], ref).status).toBe('temporarily_unavailable');
+    const service = createAccountVoiceOperationService({ providerId: 'happier.voice.openai/realtime-openai',
+      recipientContract, signal: new AbortController().signal, isCurrent: () => true });
+    let settled = false;
+    const admission = service.inspectAvailability().then(() => ({ ok: true as const }), error => ({ ok: false as const, error }))
+      .finally(() => { settled = true; });
+    await Promise.race([readStarted.promise, admission]);
+    const pendingBeforeRead = !settled;
+    const entry = { ref, source: 'shared_resource', relationship: 'owner', name: 'Voice', kind: 'apiKey',
+      encryptionMode: 'plain', owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: null,
+      revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } };
+    read.resolve(outcome === 'failed' ? Response.json({}, { status: 503 }) : Response.json({ resources: outcome === 'absent' ? [] : [entry] }));
+    const result = await admission;
+    await catalogRead;
+    if (outcome === 'ready') expect(result).toEqual({ ok: true });
+    else expect(result).toMatchObject({ ok: false, error: { code: outcome === 'absent' ? 'credential_unavailable' : 'service_temporarily_unavailable' } });
+    expect(pendingBeforeRead).toBe(true);
+    expect(catalogBoundary.readMetadata).toHaveBeenCalledTimes(1);
+    expect(catalogBoundary.readMaterials).toHaveBeenCalledTimes(0);
+  });
+
   it('uses a shared-only catalog ref and fails closed once that scoped material is stale', async () => {
     const ref = 'happier:shared-secret:v1:resource-voice';
     const scope = accountScope;
@@ -705,16 +745,10 @@ describe('account Voice operation service', () => {
       }],
       observedAt: 1,
     });
-    const requiredApproval = resolveRequiredRecipientContractApprovalDigestV1(externalRecipientContract);
-    const approval = resolveAccountVoiceCredentialApprovalDigest({
-      requiredRecipientContractDigest: requiredApproval,
-      savedSecret: resolveSavedSecretReference(scope, [], ref),
-    });
-    if (!approval) throw new Error('expected shared approval');
     accountFixture.state = {
       ...accountFixture.state,
       settings: {
-        ...createSettings(ref, 7, approval),
+        ...createSettings(ref, 7),
         secrets: [],
       },
     };
@@ -733,6 +767,37 @@ describe('account Voice operation service', () => {
 
     invalidateSavedSecretCatalog(scope);
     await expect(service.inspectAvailability()).rejects.toMatchObject({ code: 'voice_account_operation_cancelled' });
+  });
+
+  it('inspects Saved Secret metadata and requests material only for the selected revision at use', async () => {
+    const resourceId = 'resource-voice-exact';
+    const ref = `happier:shared-secret:v1:${resourceId}`;
+    const entry = {
+      ref, source: 'shared_resource', relationship: 'owner', name: 'Voice key', kind: 'apiKey',
+      encryptionMode: 'plain', owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: null,
+      revision: 3, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    };
+    catalogBoundary.readMetadata.mockImplementation(async () => Response.json({ resources: [entry] }));
+    catalogBoundary.readMaterials.mockImplementation(async () => Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+      resourceId, encryptionMode: 'plain', entry, recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+        content: { v: 1, name: 'Voice key', kind: 'apiKey', value: 'exact-fixture-value' } }),
+    }] })));
+    accountFixture.state = { ...accountFixture.state, settings: { ...createSettings(ref, 3), secrets: [] } };
+    const fetch = vi.fn(async (_url: Parameters<typeof globalThis.fetch>[0], _init?: RequestInit) => new Response('{}', {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
+    const service = createAccountVoiceOperationService({
+      providerId: 'happier.voice.openai/realtime-openai', recipientContract,
+      signal: new AbortController().signal, isCurrent: () => true, fetch,
+    });
+
+    await expect(service.inspectAvailability()).resolves.toBeUndefined();
+    expect(catalogBoundary.readMaterials).toHaveBeenCalledTimes(0);
+    await requestClientAuth(service);
+    expect(catalogBoundary.readMaterials.mock.calls.map(([query]) => [query?.get('resourceId'), query?.get('expectedRevision')]))
+      .toEqual([[resourceId, '3']]);
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer exact-fixture-value');
   });
 
   it('re-reads the Home before a new request spends a shared secret whose revocation hint was missed', async () => {
@@ -765,14 +830,9 @@ describe('account Voice operation service', () => {
       }],
       observedAt: 1,
     });
-    const approval = resolveAccountVoiceCredentialApprovalDigest({
-      requiredRecipientContractDigest: resolveRequiredRecipientContractApprovalDigestV1(externalRecipientContract),
-      savedSecret: resolveSavedSecretReference(scope, [], ref),
-    });
-    if (!approval) throw new Error('expected shared approval');
     accountFixture.state = {
       ...accountFixture.state,
-      settings: { ...createSettings(ref, 3, approval), secrets: [] },
+      settings: { ...createSettings(ref, 3), secrets: [] },
     };
     // The owner removed the grant; the AccountChange that would have said so
     // never arrived, so the local catalog still holds a ready row.
@@ -791,7 +851,8 @@ describe('account Voice operation service', () => {
     // The re-read withdrew the captured authority, which the service reports
     // as a cancelled operation, exactly as for any authority change.
     await expect(requestClientAuth(service)).rejects.toMatchObject({ code: 'voice_account_operation_cancelled' });
-    expect(resolveSavedSecretReference(scope, [], ref).status).toBe('access_removed');
+    expect(catalogBoundary.readMaterials.mock.calls.map(([query]) => [query?.get('resourceId'), query?.get('expectedRevision')]))
+      .toEqual([['resource-voice-revoked', '3']]);
     // The revoked value never reached the Provider.
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1206,7 +1267,7 @@ describe('account Voice operation service', () => {
     accountFixture.state = {
       ...accountFixture.state,
       settings: {
-        ...createSettings('secret-1', 1, null),
+        ...createSettings('secret-1', 1),
         secrets: [],
       },
     };
@@ -1323,6 +1384,50 @@ describe('account Voice operation service', () => {
   );
 
   it.each([
+    { status: 204, noBody: true, jsonHeader: false, bytes: '', accepted: true },
+    { status: 200, noBody: true, jsonHeader: false, bytes: '', accepted: true },
+    { status: 200, noBody: false, jsonHeader: false, bytes: '', accepted: false },
+    { status: 200, noBody: false, jsonHeader: true, bytes: '', accepted: false },
+    { status: 200, noBody: true, jsonHeader: true, bytes: '{}', accepted: false },
+  ])('enforces declared empty response bodies ($status, noBody=$noBody, jsonHeader=$jsonHeader, bytes=$bytes)', async ({ status, noBody, jsonHeader, bytes, accepted }) => {
+    const contract = normalizeRecipientContractV1({
+      ...multiPurposeRecipientContract,
+      operations: multiPurposeRecipientContract.operations.map(operation => ({
+        ...operation,
+        response: noBody ? { maxBytes: 0, contentTypes: [] } : operation.response,
+      })),
+    });
+    const declaration = VoiceProviderContributionSchema.parse({
+      ...defaultCredentialDeclaration,
+      credentials: {
+        ...defaultCredentialDeclaration.credentials!,
+        hostMediated: { operations: contract.operations },
+      },
+    });
+    if (declaration.kind !== 'conversation') throw new Error('Expected conversation provider');
+    const service = createQualifiedAccountVoiceOperationService({
+      providerId: 'happier.voice.openai/realtime-openai',
+      contribution,
+      declaration,
+      phase: 'prepare',
+      recipientContract: contract,
+      signal: new AbortController().signal,
+      isCurrent: () => true,
+      fetch: async () => new Response(bytes || null, {
+        status,
+        headers: jsonHeader ? { 'content-type': 'application/json' } : {},
+      }),
+      materializeSecret: async () => 'account-secret',
+    });
+    const result = requestClientAuth(service);
+    if (accepted) {
+      await expect(result).resolves.toMatchObject({ status, headers: {}, body: new Uint8Array() });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'provider_response_invalid' });
+    }
+  });
+
+  it.each([
     {
       name: 'a non-success HTTP status',
       response: () => new Response('private provider response', { status: 422 }),
@@ -1383,12 +1488,35 @@ describe('account Voice operation service', () => {
     });
   });
 
-  it('never reads or retains provider response prose on a non-success HTTP status', async () => {
+  it('retains only schema validation locations and codes in a typed 422 failure', async () => {
+    const response = new Response(JSON.stringify({ detail: [
+      { loc: ['body', 'session', 'extra'], type: 'extra_forbidden',
+        msg: 'private prompt account-secret', input: 'account-secret', ctx: { error: 'private prompt' } },
+      { loc: ['body', 'account-secret'], type: 'account-secret', msg: 'account-secret' },
+    ] }), { status: 422, headers: { 'content-type': 'application/json' } });
+    const service = createAccountVoiceOperationService({
+      providerId: 'happier.voice.openai/realtime-openai', recipientContract,
+      signal: new AbortController().signal, isCurrent: () => true,
+      fetch: async () => response, materializeSecret: async () => 'account-secret',
+    });
+    const failure = await requestClientAuth(service).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'provider_response_invalid', responseFailure: {
+      kind: 'http_status', status: 422,
+      validation: [{ path: 'body.session.extra', code: 'extra_forbidden' }],
+    } });
+    const { projectSafeSettingsActionFailure } = await import('@/voice/settings/voiceProviderSettingsActionInvoker');
+    expect(projectSafeSettingsActionFailure(failure).responseFailure).toMatchObject({
+      validation: [{ path: 'body.session.extra', code: 'extra_forbidden' }],
+    });
+    expect(JSON.stringify(failure)).not.toMatch(/private prompt|account-secret|"input"|"ctx"/);
+  });
+
+  it('never reads or retains provider response prose on a non-validation HTTP failure', async () => {
     // A provider error body is arbitrary text: it can legitimately carry user
     // or startup instructions, tool definitions, workspace/agent identifiers,
     // and transcript fragments that are not byte-identical to any registered
-    // credential. The owner therefore keeps the structural failure tuple and
-    // never consumes the body at all, so nothing can reach a diagnostic later.
+    // credential. Non-validation failures therefore keep the structural tuple
+    // without consuming the body, so nothing can reach a diagnostic later.
     const sentinel = 'HAPPIER_PROVIDER_PROSE_SENTINEL agent_prompt.tool_ids is not owned by this workspace';
     const response = new Response(
       JSON.stringify({ detail: { status: 'invalid_tool_ids', message: sentinel } }),
@@ -1441,34 +1569,91 @@ describe('account Voice operation service', () => {
     expect(serialized).not.toContain('account-secret');
   });
 
-  it('retains a bounded response failure diagnostic for a followed redirect', async () => {
-    const response = new Response('{}', {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
+  it.each([302, 307, 308].flatMap(status => [
+    { status, header: 'authorization', crossOrigin: true },
+    { status, header: 'xi-api-key', crossOrigin: true },
+    { status, header: 'xi-api-key', crossOrigin: false },
+  ]))('scopes $header and secret-body replay on a $status provider redirect (crossOrigin=$crossOrigin)', async ({ status, header, crossOrigin }) => {
+    const customHeader = header === 'xi-api-key';
+    const redirectContract = customHeader ? normalizeRecipientContractV1({
+      ...recipientContract,
+      operations: recipientContract.operations.map(operation => ({
+        ...operation,
+        request: {
+          ...operation.request,
+          method: 'GET',
+          bodyTemplate: { kind: 'none' },
+          credential: { kind: 'httpHeader', name: header, format: 'raw' },
+        },
+        parameters: { schema: { type: 'object', properties: {}, additionalProperties: false }, mapping: [] },
+      })),
+    }) : recipientContract;
+    let firstHopCredential = false;
+    let secondHopRequests = 0;
+    let secondHopCredential = false;
+    let secondHopBody = false;
+    let redirect = true;
+    const server = createServer(async (request, response) => {
+      let body = '';
+      for await (const chunk of request) body += String(chunk);
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing listener port');
+      if (request.url === '/provider' && redirect) {
+        firstHopCredential ||= Boolean(request.headers[header]);
+        response.writeHead(status, { Location: crossOrigin
+          ? `http://localhost:${address.port}/second-hop?secret=not-for-diagnostics`
+          : 'https://api.openai.com/second-hop' });
+        response.end();
+        return;
+      }
+      if (request.url?.startsWith('/second-hop')) {
+        secondHopRequests += 1;
+        secondHopCredential ||= Boolean(request.headers[header]);
+        secondHopBody ||= body.length > 0;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('{"value":"ephemeral-response"}');
     });
-    Object.defineProperty(response, 'redirected', { value: true });
-    const service = createAccountVoiceOperationService({
-      providerId: 'happier.voice.openai/realtime-openai',
-      recipientContract,
-      signal: new AbortController().signal,
-      isCurrent: () => true,
-      fetch: async () => response,
-      materializeSecret: async () => 'account-secret',
-    });
-
-    await expect(requestClientAuth(service)).rejects.toMatchObject({
-      code: 'provider_response_invalid',
-      responseFailure: { kind: 'redirect', status: 200, statusClass: '2xx' },
-    });
+    server.listen(0);
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing listener port');
+      // Exercise the default transport too: the Account harness disposes this
+      // HTTP boundary after the test. Only provider traffic reaches the listener.
+      setRuntimeFetch((url, init) => globalThis.fetch(String(url).startsWith('https://api.openai.com/')
+        ? `http://127.0.0.1:${address.port}${String(url).endsWith('/second-hop') ? '/second-hop' : '/provider'}` : url, init));
+      const service = createAccountVoiceOperationService({
+        providerId: 'happier.voice.openai/realtime-openai', recipientContract: redirectContract,
+        signal: new AbortController().signal, isCurrent: () => true,
+        materializeSecret: async () => 'synthetic-provider-credential',
+      });
+      const requestOperation = () => customHeader ? service.request({
+        operationId: 'client-auth', parameters: {}, signal: new AbortController().signal,
+      }) : requestClientAuth(service);
+      const followsRedirect = customHeader || status === 302;
+      if (followsRedirect) await expect(requestOperation()).resolves.toMatchObject({ status: 200 });
+      else await expect(requestOperation()).rejects.toMatchObject({ code: 'credential_request_redirect_refused', retryable: false, status });
+      expect(firstHopCredential).toBe(true);
+      expect(secondHopRequests).toBe(followsRedirect ? 1 : 0);
+      expect(secondHopCredential).toBe(!crossOrigin);
+      expect(secondHopBody).toBe(false);
+      redirect = false;
+      await expect(requestOperation()).resolves.toMatchObject({ status: 200 });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   });
 
-  it('retains the selected secret but blocks use until recipient access is reviewed', async () => {
+  it('uses the selected own secret without a Voice recipient approval record', async () => {
     accountFixture.state = {
       ...accountFixture.state,
-      settings: createSettings('secret-1', 1, null),
+      settings: createSettings('secret-1', 1),
     };
     const materializeSecret = vi.fn(async () => 'account-secret');
-    const fetch = vi.fn();
+    const fetch = vi.fn(async () => new Response('{"value":"ephemeral"}',
+      { status: 200, headers: { 'content-type': 'application/json' } }));
     const service = createAccountVoiceOperationService({
       providerId: 'happier.voice.openai/realtime-openai',
       recipientContract: externalRecipientContract,
@@ -1478,23 +1663,19 @@ describe('account Voice operation service', () => {
       materializeSecret,
     });
 
-    await expect(requestClientAuth(service)).rejects.toMatchObject({
-      code: 'credential_access_review_required',
-      message: 'credential_access_review_required',
+    await expect(requestClientAuth(service)).resolves.toMatchObject({
+      status: 200,
     });
-    expect(materializeSecret).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(materializeSecret).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
     expect(accountFixture.state.settings.voiceSettingsV1.credentialBindings[0]?.credentialBindings.account.api_key)
       .toBe('secret-1');
   });
 
-  it('keeps a first-party bundled recipient usable after an update changed its operations', async () => {
-    // The stored approval was collected for the operations Happier shipped
-    // before the update; a contract Happier itself authored must not revoke
-    // itself, so the credential still reaches the declared origin.
+  it('uses the current bundled recipient endpoint for the selected own secret', async () => {
     accountFixture.state = {
       ...accountFixture.state,
-      settings: createSettings('secret-1', 1, 'sha256:' + 'f'.repeat(64)),
+      settings: createSettings('secret-1', 1),
     };
     const materializeSecret = vi.fn(async () => 'account-secret');
     const fetch = vi.fn(async () => new Response(
@@ -1547,8 +1728,22 @@ describe('account Voice operation service', () => {
     }
   });
 
-  it.each(['materialization', 'response', 'responseBody', 'refusal'] as const)(
-    'preserves mutation uncertainty when authority retires during %s', async (retirement) => {
+  it('preserves a read transport failure without reporting an uncertain mutation', async () => {
+    const failure = new TypeError('Failed to fetch');
+    const service = createAccountVoiceOperationService({
+      providerId: 'happier.voice.openai/realtime-openai',
+      recipientContract,
+      signal: new AbortController().signal,
+      isCurrent: () => true,
+      fetch: async () => { throw failure; },
+      materializeSecret: async () => 'account-secret',
+    });
+
+    await expect(requestClientAuth(service)).rejects.toBe(failure);
+  });
+
+  it.each(['materialization', 'response', 'responseBody', 'refusal', 'refusalBody', 'transport'] as const)(
+    'preserves mutation uncertainty during %s', async (retirement) => {
       let current = true;
       const mutationContract = normalizeRecipientContractV1({
         ...recipientContract,
@@ -1567,15 +1762,18 @@ describe('account Voice operation service', () => {
       });
       if (declaration.kind !== 'conversation') throw new Error('Expected conversation declaration');
       const fetch = vi.fn(async () => {
+        // A lost PATCH reply can leave the remote mutation applied while the
+        // still-current caller receives only Fetch's native TypeError.
+        if (retirement === 'transport') throw new TypeError('Failed to fetch');
         if (retirement === 'response' || retirement === 'refusal') current = false;
         const body = new ReadableStream<Uint8Array>({
           pull(controller) {
-            if (retirement === 'responseBody') current = false;
+            if (retirement === 'responseBody' || retirement === 'refusalBody') current = false;
             controller.enqueue(new TextEncoder().encode('{"ok":true}'));
             controller.close();
           },
         }, { highWaterMark: 0 });
-        return new Response(body, { status: retirement === 'refusal' ? 422 : 200,
+        return new Response(body, { status: retirement === 'refusal' || retirement === 'refusalBody' ? 422 : 200,
           headers: { 'content-type': 'application/json' } });
       });
       const service = createQualifiedAccountVoiceOperationService({
@@ -1593,7 +1791,7 @@ describe('account Voice operation service', () => {
         },
       });
 
-      await expect(requestClientAuth(service)).rejects.toMatchObject(retirement === 'refusal' ? {
+      await expect(requestClientAuth(service)).rejects.toMatchObject(retirement === 'refusal' || retirement === 'refusalBody' ? {
         code: 'provider_response_invalid',
         responseFailure: { kind: 'http_status', status: 422, statusClass: '4xx' },
       } : {
@@ -1714,7 +1912,38 @@ describe('account Voice operation service', () => {
     }
   });
 
-  it('withdraws authority when the account credential binding rotates while reading the response', async () => {
+  it.each((['savedSecret', 'connectedAccount'] as const).flatMap(source =>
+    [false, true].map(mutation => ({ source, mutation })),
+  ))('settles an admitted $source response after re-selection and refuses the next acquisition (mutation: $mutation)', async ({ source, mutation }) => {
+    if (source === 'connectedAccount') {
+      const selectedSettings = createSettings('secret-1', 1);
+      accountFixture.state = {
+        ...accountFixture.state,
+        settings: {
+          ...selectedSettings,
+          voiceSettingsV1: {
+            ...selectedSettings.voiceSettingsV1,
+            credentialBindings: [{
+              ...selectedSettings.voiceSettingsV1.credentialBindings[0]!,
+              credentialSource: { kind: 'connectedAccount' },
+            }],
+          },
+          connectedPurposes: {
+            v: 1,
+            bindings: [{
+              purpose: { consumer: contribution, purpose: 'voice.client-auth' },
+              target: {
+                kind: 'account',
+                account: {
+                  service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+                  accountId: 'codex-work',
+                },
+              },
+            }],
+          },
+        },
+      };
+    }
     const fetch = vi.fn(async () => {
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -1728,16 +1957,45 @@ describe('account Voice operation service', () => {
       });
       return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
     });
-    const service = createAccountVoiceOperationService({
+    const declaration = VoiceProviderContributionSchema.parse({
+      ...defaultCredentialDeclaration,
+      credentials: {
+        ...defaultCredentialDeclaration.credentials,
+        hostMediated: {
+          operations: defaultCredentialDeclaration.credentials!.hostMediated!.operations.map(operation => ({
+            ...operation, ...(mutation && operation.id === 'client-auth' ? { effect: 'mutation' as const } : {}),
+          })),
+        },
+      },
+    });
+    if (declaration.kind !== 'conversation') throw new Error('Expected conversation declaration');
+    const service = createQualifiedAccountVoiceOperationService({
       providerId: 'happier.voice.openai/realtime-openai',
-      recipientContract,
+      contribution,
+      declaration,
+      phase: 'prepare',
+      recipientContract: mutation ? normalizeRecipientContractV1({
+        ...recipientContract,
+        operations: recipientContract.operations.map(operation => ({ ...operation, effect: 'mutation' })),
+      }) : recipientContract,
       signal: new AbortController().signal,
       isCurrent: () => true,
       fetch,
       materializeSecret: async () => 'account-secret',
+      executeConnectedAccountOperation: async () => {
+        const response = await fetch();
+        return {
+          status: response.status,
+          finalUrl: 'https://api.openai.com/v1/realtime/client_secrets',
+          headers: { 'content-type': 'application/json' },
+          body: new Uint8Array(await response.arrayBuffer()),
+        };
+      },
     });
 
+    await expect(requestClientAuth(service)).resolves.toMatchObject({ status: 200 });
     await expect(requestClientAuth(service)).rejects.toMatchObject({ code: 'voice_account_operation_cancelled' });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('keeps a selected SavedSecret operation current when an unrelated Account Settings entry changes', async () => {

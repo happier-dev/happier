@@ -1,12 +1,15 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ActionInputHintsSchema } from '../actions/actionInputHints.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema as CanonicalPluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema as CanonicalPluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/targetedContributions.js';
-import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
-import { PluginJsonSchemaV2Schema } from '../plugins/contributions/publicTypes.js';
+import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '../plugins/runtime/sourceCustody.js';
+import { PluginMachineExecutionOriginV1Schema, getPluginMachineExecutionOriginRef } from '../machines/administration/pluginMachineExecutionOriginV1.js';
+import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
+import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { PluginEventAutomationDeclarationV1Schema } from '../automations/automationEventDeclarationV1.js';
+import { PluginWebhookEndpointAuthoringSetupV1Schema } from '../plugins/webhooks/endpointV1.js';
 
 const PluginContributionIdentityV1Schema = lazyZodSchema(() => asProtocolZod(CanonicalPluginContributionIdentityV1Schema));
 const PluginUiRuntimeOccurrenceIdV1Schema = lazyZodSchema(() => asProtocolZod(CanonicalPluginUiRuntimeOccurrenceIdV1Schema));
@@ -33,12 +36,37 @@ export const AutomationEligibleEventCatalogEntryV1Schema = lazyZodSchema(() => z
     sourceCustody: PluginSourceCustodyV1Schema,
     title: z.string().check(z.trim(), z.minLength(1)),
     description: z.nullable(z.string().check(z.trim(), z.minLength(1))),
+    localizedPresentation: z.optional(z.strictObject({
+      title: PluginLocalizedStringV2Schema,
+      description: z.optional(PluginLocalizedStringV2Schema),
+    })),
     payloadSchema: z.optional(PluginJsonSchemaV2Schema),
     automation: PluginEventAutomationDeclarationV1Schema,
   }),
   setupAction: DaemonContributionRegistryProjectionAutomationEligibleEventActionV1Schema,
   historyGapResetAction: z.optional(DaemonContributionRegistryProjectionAutomationEligibleEventActionV1Schema),
+  /** Derived from the admitted webhook declaration; no credential is projected. */
+  webhookEndpointSetup: z.optional(PluginWebhookEndpointAuthoringSetupV1Schema),
+  /** Same current daemon source, with its actual host-owned observer assignment. */
+  observationBinding: z.optional(z.strictObject({
+    executionOrigin: PluginMachineExecutionOriginV1Schema,
+    materializationRef: PluginMachineMaterializationRefV1Schema,
+  })),
 }).check(z.superRefine((entry, context) => {
+  const binding = entry.observationBinding;
+  if (binding) {
+    const source = getPluginMachineExecutionOriginRef(binding.executionOrigin);
+    if (source.pluginId !== entry.event.identity.pluginId
+      || binding.materializationRef.pluginId !== entry.event.identity.pluginId
+      || source.machineId !== binding.materializationRef.machineId
+      || ('materializationRef' in binding.executionOrigin
+        && binding.executionOrigin.materializationRef.materializationId !== binding.materializationRef.materializationId)
+      || ('sourceRef' in binding.executionOrigin
+        && !pluginSourceCustodyV1Equal(binding.executionOrigin.sourceRef.sourceCustody, entry.event.sourceCustody))) {
+      context.addIssue({ code: 'custom', path: ['observationBinding'],
+        message: 'Observer assignment must match the exact admitted Event source and host.' });
+    }
+  }
   const requireSamePluginOccurrence = (
     value: Readonly<{ identity: Readonly<{ pluginId: string }>; occurrenceId: string }>,
     path: (string | number)[],
@@ -60,7 +88,9 @@ export const AutomationEligibleEventsCatalogV1Schema = lazyZodSchema(() => z.arr
 export function projectAutomationEligibleEventsCatalogV1(
   events: readonly AutomationEligibleEventCatalogEntryV1[],
 ): AutomationEligibleEventCatalogEntryV1[] {
-  return AutomationEligibleEventsCatalogV1Schema.parse(events.map(({ event, setupAction, historyGapResetAction }) => ({
+  return events.map(({ event, setupAction, historyGapResetAction, webhookEndpointSetup, observationBinding }) => ({
     event, setupAction, ...(historyGapResetAction === undefined ? {} : { historyGapResetAction }),
-  })));
+    ...(webhookEndpointSetup === undefined ? {} : { webhookEndpointSetup }),
+    ...(observationBinding === undefined ? {} : { observationBinding }),
+  }));
 }

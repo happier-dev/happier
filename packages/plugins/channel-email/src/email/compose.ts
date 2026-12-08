@@ -30,6 +30,7 @@ export async function composeEmail(input: {
   mailbox: string;
   recipients: readonly string[];
   content: { text: string; html?: string };
+  attachments?: readonly Readonly<{ cid?: string; filename: string; mime: string; bytes: Uint8Array }>[];
   deliveryKey: string;
   subject?: string;
   reply?: { messageId: string; references: readonly string[]; subject: string; text: string };
@@ -72,6 +73,12 @@ export async function composeEmail(input: {
     html: Buffer.from(html),
     messageId,
     envelope,
+    ...(input.attachments?.length ? { attachments: input.attachments.map((attachment) => ({
+      filename: attachment.filename,
+      contentType: attachment.mime,
+      content: Buffer.from(attachment.bytes),
+      ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+    })) } : {}),
     ...(input.reply ? {
       inReplyTo: input.reply.messageId,
       references: [...new Set([...input.reply.references, input.reply.messageId])],

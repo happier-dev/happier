@@ -39,7 +39,7 @@ test('install.ps1 performs deterministic Windows lock hygiene before payload pro
   );
   assert.match(
     trimmed,
-    /\$happierProcessNames\s*=\s*@\(\s*"happier",\s*"hprev",\s*"hdev"\s*\)/i,
+    /\$happierProcessNames\s*=\s*@\(\s*"happier",\s*"hprev",\s*"hdev",\s*"halpha"\s*\)/i,
     'expected lock hygiene to target known Happier process names only',
   );
   assert.match(

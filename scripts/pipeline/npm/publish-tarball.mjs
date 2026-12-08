@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { admitNpmPublication } from '../release/admit-release.mjs';
+import { assertReleaseRingActive, formatPublicReleaseChannelChoices, normalizePublicReleaseChannel, resolveNpmDistTagForChannel } from '../release/lib/public-release-rings.mjs';
 import { assertCliManagedRuntimeTarballPublication } from './cli-managed-runtime-tarball.mjs';
 
 const CLI_PACKAGE_NAME = '@happier-dev/cli';
@@ -203,41 +204,16 @@ function sleepSync(milliseconds) {
 }
 
 /**
- * @param {{ npmVersion: string; env: Record<string, string>; packageName: string; version: string; integrity: string; distTag: string; publishedNow: boolean; canRepair: boolean }} opts
+ * @param {{ npmVersion: string; env: Record<string, string>; packageName: string; version: string; distTag: string; publishedNow: boolean; canRepair: boolean }} opts
  */
 function ensurePublication(opts) {
-  const verificationDelaysMs = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
   if (opts.publishedNow) {
-    // npm scans accepted uploads before exposing them; its processing times are not an SLA.
-    // Reconcile reads only, under the containing job/process lifetime (or native operator
-    // cancellation for standalone use). Never republish or repair a tag while processing.
-    for (let attempt = 0; ; attempt += 1) {
-      const integrity = queryPublishedIntegrity({
-        npmVersion: opts.npmVersion,
-        env: opts.env,
-        packageSpec: `${opts.packageName}@${opts.version}`,
-      });
-      if (integrity && integrity !== opts.integrity) {
-        throw new Error(`Refusing to accept ${opts.packageName}@${opts.version}: npm has a different integrity (${integrity})`);
-      }
-      let tagVisible = false;
-      if (integrity) {
-        try {
-          tagVisible = queryDistTags(opts)[opts.distTag] === opts.version;
-        } catch (error) {
-          if (!isNpmNotFoundError(error)) throw error;
-        }
-      }
-      if (integrity && tagVisible) {
-        console.log(`[pipeline] npm publication verified with matching integrity: ${opts.packageName}@${opts.version}; ${opts.distTag} -> ${opts.version}`);
-        return;
-      }
-      const delayMs = verificationDelaysMs[Math.min(attempt, verificationDelaysMs.length - 1)];
-      console.log(`[pipeline] npm publication accepted; registry ${integrity ? 'dist-tag' : 'integrity'} visibility pending for ${opts.packageName}@${opts.version}; retrying reads in ${delayMs}ms (no further mutation)`);
-      sleepSync(delayMs);
-    }
+    // npm publish success owns completion; registry/CDN readback can lag acceptance.
+    console.log(`[pipeline] npm publication accepted: ${opts.packageName}@${opts.version}; ${opts.distTag} -> ${opts.version}`);
+    return;
   }
 
+  const verificationDelaysMs = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
   const current = queryDistTags(opts);
   if (current[opts.distTag] === opts.version) {
     console.log(`[pipeline] npm dist-tag verified: ${opts.distTag} -> ${opts.version}`);
@@ -267,12 +243,14 @@ function ensurePublication(opts) {
 
 /**
  * @param {string} channel
- * @returns {'latest' | 'next'}
+ * @returns {'latest' | 'next' | 'dev' | 'alpha'}
  */
 function defaultDistTagForChannel(channel) {
-  if (channel === 'production') return 'latest';
-  if (channel === 'preview') return 'next';
-  fail(`--channel must be 'production' or 'preview' (got: ${channel})`);
+  const channelId = normalizePublicReleaseChannel(channel);
+  if (!channelId) {
+    fail(`--channel must be ${formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'stable'] })} (got: ${channel})`);
+  }
+  return resolveNpmDistTagForChannel(channelId);
 }
 
 /**
@@ -345,6 +323,7 @@ function main() {
 
   const overrideTag = String(values.tag ?? '').trim();
   const distTag = overrideTag || defaultDistTagForChannel(channel);
+  if (distTag === 'next') assertReleaseRingActive('preview');
 
   const tarballRaw = String(values.tarball ?? '').trim();
   const tarballDirRaw = String(values['tarball-dir'] ?? '').trim();
@@ -465,7 +444,6 @@ function main() {
     env: publishEnv,
     packageName: metadata.name,
     version: metadata.version,
-    integrity: metadata.integrity,
     distTag,
     publishedNow,
     canRepair: npmToken !== '',

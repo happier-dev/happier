@@ -30,7 +30,8 @@ vi.mock('./self/maybeRunVersionGatedRuntimeMigration', () => ({
   maybeRunVersionGatedRuntimeMigration: (params: unknown) => maybeRunVersionGatedRuntimeMigrationMock(params),
 }));
 
-vi.mock('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners', () => ({
+vi.mock('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners')>(),
   quiesceInstalledCliWindowsPayloadOwners: (params: unknown) => quiesceInstalledCliWindowsPayloadOwnersMock(params),
 }));
 
@@ -60,13 +61,17 @@ describe('happier self __install-payload', () => {
         versionId: '1.2.3',
         selectAsDefaultReleaseChannel: true,
       });
-      expect(quiesceInstalledCliWindowsPayloadOwnersMock).toHaveBeenCalledWith({
-        channel: 'stable',
-        processEnv: process.env,
-      });
-      expect(quiesceInstalledCliWindowsPayloadOwnersMock.mock.invocationCallOrder[0]).toBeLessThan(
-        installVersionedPayloadMock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
-      );
+      if (process.platform === 'win32') {
+        expect(quiesceInstalledCliWindowsPayloadOwnersMock).toHaveBeenCalledWith({
+          channel: 'stable',
+          processEnv: process.env,
+        });
+        expect(quiesceInstalledCliWindowsPayloadOwnersMock.mock.invocationCallOrder[0]).toBeLessThan(
+          installVersionedPayloadMock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+        );
+      } else {
+        expect(quiesceInstalledCliWindowsPayloadOwnersMock).not.toHaveBeenCalled();
+      }
     } finally {
       logSpy.mockRestore();
     }

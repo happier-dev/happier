@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import axios from 'axios';
 import type { ApiMachineClient } from '@/api/apiMachine';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 type ShutdownSource = 'happier-app' | 'happier-cli' | 'os-signal' | 'exception';
 type BuildHappyCliSubprocessLaunchSpec = typeof import('@/utils/spawnHappyCLI').buildHappyCliSubprocessLaunchSpec;
@@ -70,6 +71,7 @@ const harness = vi.hoisted(() => {
         pause: vi.fn(async () => {}),
         resume: vi.fn(async () => {}),
         refreshAssignments: vi.fn(async () => {}),
+        catchUp: vi.fn(async () => {}),
         handleServerUpdate: vi.fn(),
     }));
     const apiMachine = {
@@ -104,8 +106,6 @@ const harness = vi.hoisted(() => {
         shutdown: vi.fn(),
         onMachineTransferEnvelope: vi.fn(() => () => {}),
         sendMachineTransferEnvelope: vi.fn(),
-        onTransferRelayV2Envelope: vi.fn(() => () => {}),
-        sendTransferRelayV2Envelope: vi.fn(),
         onPeerTcpTunnelRelayEnvelope: vi.fn(() => () => {}),
         sendPeerTcpTunnelRelayEnvelope: vi.fn(),
         onMachineLiveStreamRelayEnvelope: vi.fn(() => () => {}),
@@ -600,10 +600,6 @@ vi.mock('./sessions/stopSession', () => ({
     createStopSession: vi.fn(() => vi.fn(async () => ({ status: 'stopped' as const }))),
 }));
 
-vi.mock('./sessions/resolveSpawnWebhookResult', () => ({
-    resolveSpawnWebhookResult: vi.fn(({ result }) => result),
-}));
-
 vi.mock('./lifecycle/heartbeat', () => ({
     startDaemonHeartbeatLoop: vi.fn(() => setInterval(() => {}, 60_000)),
 }));
@@ -754,8 +750,6 @@ vi.mock('./connectedServices/quotas/createConnectedServiceQuotaFetchers', () => 
 vi.mock('./connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions', () => ({
     resolveConnectedServiceQuotasDaemonOptions: vi.fn(() => ({
         fetchTimeoutMs: 1000,
-        discoveryEnabled: false,
-        discoveryIntervalMs: 1000,
         failureBackoffMinMs: 1000,
         failureBackoffMaxMs: 1000,
         failureBackoffJitterPct: 0,
@@ -891,7 +885,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
         });
         const { ApiMachineClient: ProductionApiMachineClient } = await import('@/api/apiMachine');
         const legacyMachineTransferSend = vi.spyOn(ProductionApiMachineClient.prototype, 'sendMachineTransferEnvelope');
-        const userSocketRelaySend = vi.spyOn(ProductionApiMachineClient.prototype, 'sendTransferRelayV2Envelope');
         harness.setMachineClientFactory((machine, ownershipMetadata, lifecycleDependencies) => {
             const machineRecord = machine as Readonly<Record<string, unknown>>;
             let client: ApiMachineClient;
@@ -1137,7 +1130,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
             ).t)).toEqual(expect.arrayContaining(['list', 'create', 'resume', 'flush']));
             expect(harness.apiMachine.setRPCHandlers).not.toHaveBeenCalled();
             expect(legacyMachineTransferSend).not.toHaveBeenCalled();
-            expect(userSocketRelaySend).not.toHaveBeenCalled();
         } finally {
             delete process.env.HAPPIER_E2E_FAKE_CLAUDE_LOG;
             await rm(sourcePath, { recursive: true, force: true });
@@ -1145,131 +1137,17 @@ describe('startDaemon session handoff wiring (integration)', () => {
         }
     }, 360_000);
 
-  it('starts the direct peer HTTP server lazily on first publication instead of daemon boot', async () => {
+    it('registers the handoff carrier without starting the prepared HTTP listener at daemon boot', async () => {
         vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-
-        try {
-            await startDaemonForHandoffTest();
-
-            const { startDirectPeerTransferServer } = await import('@/machines/transfer/directPeerTransport');
-            expect(startDirectPeerTransferServer).toHaveBeenCalledTimes(0);
-
-            const { directPeerTransfer } = requireRegisteredMachineRpcHandlers();
-            expect(directPeerTransfer).toBeDefined();
-            if (!directPeerTransfer) {
-                throw new Error('Expected direct-peer transfer handlers');
-            }
-            expect(directPeerTransfer.requestPayloadFile).toEqual(expect.any(Function));
-
-            const payloadSource = {
-                kind: 'file' as const,
-                filePath: '/tmp/handoff-payload.bin',
-                sizeBytes: 123,
-                manifestHash: 'sha256:test-manifest',
-                dispose: vi.fn(async () => {}),
-            };
-
-            const endpointCandidates = await directPeerTransfer.publishTransfer({
-                transferId: 'handoff_rns',
-                payload: {
-                    agentBundle: {
-                        providerId: 'claude',
-                        remoteSessionId: 'claude_session_source',
-                        transcriptBase64: 'e30K',
-                    },
-                },
-                payloadSource,
-            });
-
-            expect(startDirectPeerTransferServer).toHaveBeenCalledTimes(1);
-            const startedArgs = (startDirectPeerTransferServer as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(0)?.[0] as {
-                resolveOnDemandTransfer?: (input: { transferId: string; transferToken: string; requestBody: unknown }) => Promise<unknown>;
-            } | undefined;
-            expect(startedArgs?.resolveOnDemandTransfer).toEqual(expect.any(Function));
-            await startedArgs?.resolveOnDemandTransfer?.({ transferId: 'on-demand-1', transferToken: 'token_1', requestBody: { ok: true } });
-            expect(harness.directPeerRegistry.resolveOnDemandTransferOnOpen).toHaveBeenCalledTimes(1);
-
-            expect(harness.directPeerRegistry.publishTransfer).toHaveBeenCalledTimes(1);
-            const publishedCall = harness.directPeerRegistry.publishTransfer.mock.calls.at(0);
-            expect(publishedCall).toBeDefined();
-            const [published] = publishedCall as unknown as readonly [{
-                transferId: string;
-                payloadSource: typeof payloadSource;
-            }];
-            expect(published.transferId).toBe('handoff_rns');
-            expect(published.payloadSource).toBe(payloadSource);
-            expect(endpointCandidates).toEqual([
-                {
-                    kind: 'http',
-                    url: 'http://127.0.0.1:46001/machine-transfers/direct/handoff_1',
-                    authorizationToken: 'token_1',
-                    expiresAt: 30_000,
-                },
-            ]);
-        } finally {
-            await rm('/tmp/server/session-handoff/local-metadata', { recursive: true, force: true }).catch(() => undefined);
-        }
-    });
-
-    it('does not start the direct peer HTTP server when direct peer local mode is disabled', async () => {
-        process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED = 'false';
-        vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+        await startDaemonForHandoffTest();
 
         const { startDirectPeerTransferServer } = await import('@/machines/transfer/directPeerTransport');
-        await startDaemonForHandoffTest();
-
-        expect(startDirectPeerTransferServer).toHaveBeenCalledTimes(0);
-
-        const { directPeerTransfer } = requireRegisteredMachineRpcHandlers();
-        expect(directPeerTransfer).toBeUndefined();
-    });
-
-    it('does not start the direct peer HTTP server when the server feature is disabled', async () => {
-        process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED = 'false';
-        vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-
-        const { startDirectPeerTransferServer } = await import('@/machines/transfer/directPeerTransport');
-        await startDaemonForHandoffTest();
-
-        expect(startDirectPeerTransferServer).toHaveBeenCalledTimes(0);
-
-        const { directPeerTransfer } = requireRegisteredMachineRpcHandlers();
-        expect(directPeerTransfer).toBeUndefined();
-    });
-
-    it('forwards timeoutMs through the daemon direct-peer requestPayloadFile bridge', async () => {
-        vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-
-        await startDaemonForHandoffTest();
-
-        const { directPeerTransfer } = requireRegisteredMachineRpcHandlers();
-        expect(directPeerTransfer?.requestPayloadFile).toEqual(expect.any(Function));
-        if (!directPeerTransfer?.requestPayloadFile) {
-            throw new Error('Expected direct-peer payload-file handler');
-        }
-
-        const endpointCandidates = [
-            {
-                kind: 'http' as const,
-                url: 'http://127.0.0.1:46001/machine-transfers/direct/handoff_timeout_bridge',
-                authorizationToken: 'token_timeout_bridge',
-                expiresAt: 30_000,
-            },
-        ];
-
-        await directPeerTransfer.requestPayloadFile({
-            transferId: 'handoff_timeout_bridge',
-            endpointCandidates,
-            destinationPath: '/tmp/handoff-timeout-bridge.bin',
-            timeoutMs: 23_456,
-        });
-
-        expect(harness.requestDirectPeerTransferToFile).toHaveBeenCalledWith({
-            transferId: 'handoff_timeout_bridge',
-            endpointCandidates,
-            destinationPath: '/tmp/handoff-timeout-bridge.bin',
-            timeoutMs: 23_456,
-        });
+        expect(startDirectPeerTransferServer).not.toHaveBeenCalled();
+        const { directTransferExport } = requireRegisteredMachineRpcHandlers();
+        expect(directTransferExport?.prepareExportSession).toEqual(expect.any(Function));
+        expect(harness.apiMachine.setRPCHandlers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            acquireSessionHandoffPayloadTransport: expect.any(Function),
+        }));
     });
 
     it('wires a local session metadata loader for handoff-back starts', async () => {
@@ -1278,6 +1156,7 @@ describe('startDaemon session handoff wiring (integration)', () => {
         try {
             const onHappySessionWebhookModule = await import('./sessions/onHappySessionWebhook');
             type TrackedSessionRef = {
+                trackingKey: SessionTrackingKey;
                 startedBy: string;
                 pid: number;
                 happySessionId?: string;
@@ -1285,9 +1164,9 @@ describe('startDaemon session handoff wiring (integration)', () => {
                 vendorResumeId?: string;
                 spawnOptions?: Record<string, unknown>;
             };
-            const trackedSessionCapture: { current: Map<number, TrackedSessionRef> | null } = { current: null };
-            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ pidToTrackedSession }) => {
-                trackedSessionCapture.current = pidToTrackedSession as Map<number, TrackedSessionRef>;
+            const trackedSessionCapture: { current: Map<SessionTrackingKey, TrackedSessionRef> | null } = { current: null };
+            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ trackedSessionsByKey }) => {
+                trackedSessionCapture.current = trackedSessionsByKey as Map<SessionTrackingKey, TrackedSessionRef>;
                 return vi.fn();
             });
 
@@ -1303,7 +1182,8 @@ describe('startDaemon session handoff wiring (integration)', () => {
             if (!trackedSessions) {
                 throw new Error('Expected tracked session map from webhook wiring');
             }
-            trackedSessions.set(1557, {
+            trackedSessions.set(legacyPidSessionTrackingKey(1557), {
+                trackingKey: legacyPidSessionTrackingKey(1557),
                 startedBy: 'daemon',
                 pid: 1557,
                 happySessionId: 'sess_handoff_back',
@@ -1327,7 +1207,8 @@ describe('startDaemon session handoff wiring (integration)', () => {
                     }),
                 }),
             );
-            trackedSessions.set(2660, {
+            trackedSessions.set(legacyPidSessionTrackingKey(2660), {
+                trackingKey: legacyPidSessionTrackingKey(2660),
                 startedBy: 'daemon',
                 pid: 2660,
                 happySessionId: 'sess_handoff_pre_webhook',
@@ -1382,6 +1263,7 @@ describe('startDaemon session handoff wiring (integration)', () => {
         try {
             const onHappySessionWebhookModule = await import('./sessions/onHappySessionWebhook');
             type TrackedSessionRef = {
+                trackingKey: SessionTrackingKey;
                 startedBy: string;
                 pid: number;
                 happySessionId?: string;
@@ -1389,9 +1271,9 @@ describe('startDaemon session handoff wiring (integration)', () => {
                 vendorResumeId?: string;
                 spawnOptions?: Record<string, unknown>;
             };
-            const trackedSessionCapture: { current: Map<number, TrackedSessionRef> | null } = { current: null };
-            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ pidToTrackedSession }) => {
-                trackedSessionCapture.current = pidToTrackedSession as Map<number, TrackedSessionRef>;
+            const trackedSessionCapture: { current: Map<SessionTrackingKey, TrackedSessionRef> | null } = { current: null };
+            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ trackedSessionsByKey }) => {
+                trackedSessionCapture.current = trackedSessionsByKey as Map<SessionTrackingKey, TrackedSessionRef>;
                 return vi.fn();
             });
 
@@ -1407,7 +1289,8 @@ describe('startDaemon session handoff wiring (integration)', () => {
             if (!trackedSessions) {
                 throw new Error('Expected tracked session map from webhook wiring');
             }
-            trackedSessions.set(3661, {
+            trackedSessions.set(legacyPidSessionTrackingKey(3661), {
+                trackingKey: legacyPidSessionTrackingKey(3661),
                 startedBy: 'daemon',
                 pid: 3661,
                 happySessionId: 'sess_handoff_resume_fallback',
@@ -1459,6 +1342,7 @@ describe('startDaemon session handoff wiring (integration)', () => {
         try {
             const onHappySessionWebhookModule = await import('./sessions/onHappySessionWebhook');
             type TrackedSessionRef = {
+                trackingKey: SessionTrackingKey;
                 startedBy: string;
                 pid: number;
                 happySessionId?: string;
@@ -1466,9 +1350,9 @@ describe('startDaemon session handoff wiring (integration)', () => {
                 vendorResumeId?: string;
                 spawnOptions?: Record<string, unknown>;
             };
-            const trackedSessionCapture: { current: Map<number, TrackedSessionRef> | null } = { current: null };
-            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ pidToTrackedSession }) => {
-                trackedSessionCapture.current = pidToTrackedSession as Map<number, TrackedSessionRef>;
+            const trackedSessionCapture: { current: Map<SessionTrackingKey, TrackedSessionRef> | null } = { current: null };
+            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ trackedSessionsByKey }) => {
+                trackedSessionCapture.current = trackedSessionsByKey as Map<SessionTrackingKey, TrackedSessionRef>;
                 return vi.fn();
             });
 
@@ -1484,7 +1368,8 @@ describe('startDaemon session handoff wiring (integration)', () => {
             if (!trackedSessions) {
                 throw new Error('Expected tracked session map from webhook wiring');
             }
-            trackedSessions.set(4662, {
+            trackedSessions.set(legacyPidSessionTrackingKey(4662), {
+                trackingKey: legacyPidSessionTrackingKey(4662),
                 startedBy: 'daemon',
                 pid: 4662,
                 happySessionId: 'sess_handoff_overlay_only',
@@ -1502,6 +1387,7 @@ describe('startDaemon session handoff wiring (integration)', () => {
         try {
             const onHappySessionWebhookModule = await import('./sessions/onHappySessionWebhook');
             type TrackedSessionRef = {
+                trackingKey: SessionTrackingKey;
                 startedBy: string;
                 pid: number;
                 happySessionId?: string;
@@ -1509,9 +1395,9 @@ describe('startDaemon session handoff wiring (integration)', () => {
                 vendorResumeId?: string;
                 spawnOptions?: Record<string, unknown>;
             };
-            const trackedSessionCapture: { current: Map<number, TrackedSessionRef> | null } = { current: null };
-            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ pidToTrackedSession }) => {
-                trackedSessionCapture.current = pidToTrackedSession as Map<number, TrackedSessionRef>;
+            const trackedSessionCapture: { current: Map<SessionTrackingKey, TrackedSessionRef> | null } = { current: null };
+            vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(({ trackedSessionsByKey }) => {
+                trackedSessionCapture.current = trackedSessionsByKey as Map<SessionTrackingKey, TrackedSessionRef>;
                 return vi.fn();
             });
 
@@ -1528,7 +1414,8 @@ describe('startDaemon session handoff wiring (integration)', () => {
                 throw new Error('Expected tracked session map from webhook wiring');
             }
             const opaqueVendorResumeId = ' sess-handoff-direct-vendor-only\n';
-            trackedSessions.set(5663, {
+            trackedSessions.set(legacyPidSessionTrackingKey(5663), {
+                trackingKey: legacyPidSessionTrackingKey(5663),
                 startedBy: 'daemon',
                 pid: 5663,
                 vendorResumeId: opaqueVendorResumeId,
@@ -1563,31 +1450,4 @@ describe('startDaemon session handoff wiring (integration)', () => {
         }
     });
 
-    it('fails closed when a direct-peer publish request omits the file-backed payload source', async () => {
-        vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-
-        try {
-            await startDaemonForHandoffTest();
-
-            const { directPeerTransfer } = requireRegisteredMachineRpcHandlers();
-            expect(directPeerTransfer).toBeDefined();
-            if (!directPeerTransfer) {
-                throw new Error('Expected direct-peer transfer handlers');
-            }
-
-            await expect(directPeerTransfer.publishTransfer({
-                transferId: 'handoff_missing_payload_source',
-                payload: {
-                    agentBundle: {
-                        providerId: 'claude',
-                        remoteSessionId: 'claude_session_source',
-                        transcriptBase64: 'e30K',
-                    },
-                },
-            })).rejects.toThrow('Direct peer handoff publish requires a file-backed payload source');
-            expect(harness.directPeerRegistry.publishTransfer).not.toHaveBeenCalled();
-        } finally {
-            harness.requestShutdown('happier-cli');
-        }
-    });
 });

@@ -1,6 +1,7 @@
-import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeDefinition, AgentAcpToolNameResolver } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { DefaultTransport, type TransportHandler } from '@/agent/transport';
+import { markPureJsonObjectOrArrayStdoutFilter } from '@/agent/transport/utils/jsonStdoutFilter';
 import { normalizePermissionOptionKind, pickPermissionOptionId } from '@/agent/acp/permissions/permissionMapping';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { ToolNameContext, ToolPattern } from '@/agent/transport/TransportHandler';
@@ -82,35 +83,54 @@ function normalizedLowerSet(values: readonly string[] | undefined): ReadonlySet<
   return new Set(normalizeStringList(values).map((value) => value.toLowerCase()));
 }
 
-function normalizeResolvedToolName(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0
-    ? value.trim()
-    : null;
+export function normalizeResolvedToolName(
+  value: ReturnType<AgentAcpToolNameResolver>,
+  semanticToolName: string,
+  nativeToolName?: string,
+): NonNullable<ReturnType<AgentAcpToolNameResolver>> | null {
+  if (typeof value === 'object' && value !== null) return value;
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || (name === nativeToolName && name !== semanticToolName)) return null;
+  return name;
 }
 
-function matchesTextRule(text: string, rule: Readonly<{
+type CompiledTextRule = Readonly<{
+  caseSensitive: boolean;
+  needles: readonly string[];
+}>;
+
+type CompiledStatusErrorRule = CompiledTextRule & Readonly<{
+  detail: string;
+}>;
+
+function compileTextRule(rule: Readonly<{
   includes: readonly string[];
   caseSensitive?: boolean;
-}>): boolean {
-  const needles = normalizeStringList(rule.includes);
-  if (needles.length === 0) {
-    return false;
-  }
-  const haystack = rule.caseSensitive === true ? text : text.toLowerCase();
-  return needles.every((needle) => haystack.includes(rule.caseSensitive === true ? needle : needle.toLowerCase()));
+}>): CompiledTextRule | null {
+  const caseSensitive = rule.caseSensitive === true;
+  const needles = normalizeStringList(rule.includes).map((needle) => (caseSensitive ? needle : needle.toLowerCase()));
+  return needles.length > 0 ? { caseSensitive, needles } : null;
+}
+
+function matchesCompiledTextRule(text: string, lowerText: string, rule: CompiledTextRule): boolean {
+  const haystack = rule.caseSensitive ? text : lowerText;
+  return rule.needles.every((needle) => haystack.includes(needle));
 }
 
 function resolveStderrRuleMessage(
-  definition: AcpTransportBehaviorDefinition,
+  suppressRules: readonly CompiledTextRule[],
+  statusErrorRules: readonly CompiledStatusErrorRule[],
   text: string,
 ): Readonly<{ message: AgentMessage | null; suppress?: boolean }> | null {
-  for (const rule of definition.stderrRules?.suppress ?? []) {
-    if (matchesTextRule(text, rule)) {
+  if (suppressRules.length === 0 && statusErrorRules.length === 0) return null;
+  const lowerText = text.toLowerCase();
+  for (const rule of suppressRules) {
+    if (matchesCompiledTextRule(text, lowerText, rule)) {
       return { message: null, suppress: true };
     }
   }
-  for (const rule of definition.stderrRules?.statusErrors ?? []) {
-    if (matchesTextRule(text, rule)) {
+  for (const rule of statusErrorRules) {
+    if (matchesCompiledTextRule(text, lowerText, rule)) {
       return {
         message: {
           type: 'status',
@@ -146,31 +166,32 @@ function resolveCallbackToolName(params: Readonly<{
   toolCallId: string;
   input: Record<string, unknown>;
   context: ToolNameContext;
-}>): string | null {
+}>): ReturnType<typeof normalizeResolvedToolName> {
   const callback = params.definition.callbacks?.toolNameResolver;
   if (!callback) {
     return null;
   }
   return normalizeResolvedToolName(callback({
-    toolName: params.toolName,
+    toolName: params.context.nativeToolName ?? params.toolName,
     toolCallId: params.toolCallId,
     input: params.input,
     context: params.context,
-  }));
+  }), params.toolName, params.context.nativeToolName);
 }
 
 function resolveHintInputToolName(params: Readonly<{
-  definition: AcpTransportBehaviorDefinition;
+  hintInputFields: readonly string[];
   input: Record<string, unknown>;
   patterns: readonly ToolPatternWithInputFields[];
   preferLongestMatch: boolean;
 }>): string | null {
+  if (params.hintInputFields.length === 0) return null;
   const acpMetadata = params.input._acp !== null
     && typeof params.input._acp === 'object'
     && !Array.isArray(params.input._acp)
     ? params.input._acp as Readonly<Record<string, unknown>>
     : null;
-  for (const field of normalizeStringList(params.definition.toolNameInference?.hintInputFields)) {
+  for (const field of params.hintInputFields) {
     const raw = params.input[field]
       ?? (field === 'title' ? acpMetadata?.title : undefined);
     if (typeof raw !== 'string' || raw.trim().length === 0) {
@@ -187,42 +208,23 @@ function resolveHintInputToolName(params: Readonly<{
 }
 
 function isInferredInvestigationTool(
-  definition: AcpTransportBehaviorDefinition,
+  idPatterns: readonly string[],
+  kinds: ReadonlySet<string>,
   toolCallId: string,
   toolKind?: string,
 ): boolean {
-  const lowerToolCallId = toolCallId.toLowerCase();
-  for (const pattern of normalizeStringList(definition.toolNameInference?.investigationToolIdPatterns)) {
-    if (lowerToolCallId.includes(pattern.toLowerCase())) {
-      return true;
+  if (idPatterns.length > 0) {
+    const lowerToolCallId = toolCallId.toLowerCase();
+    for (const pattern of idPatterns) {
+      if (lowerToolCallId.includes(pattern)) {
+        return true;
+      }
     }
   }
-  if (typeof toolKind === 'string' && toolKind.trim().length > 0) {
-    const kinds = normalizedLowerSet(definition.toolNameInference?.investigationToolKinds);
+  if (kinds.size > 0 && typeof toolKind === 'string' && toolKind.trim().length > 0) {
     return kinds.has(toolKind.trim().toLowerCase());
   }
   return false;
-}
-
-function resolveToolKindTimeoutMs(
-  definition: AcpTransportBehaviorDefinition,
-  toolKind?: string,
-): number | null | undefined {
-  if (typeof toolKind !== 'string' || toolKind.trim().length === 0) {
-    return undefined;
-  }
-  const timeouts = definition.timeouts?.toolKindTimeouts;
-  if (!timeouts) {
-    return undefined;
-  }
-  const normalizedToolKind = toolKind.trim().toLowerCase();
-  for (const [kind, timeout] of Object.entries(timeouts)) {
-    if (kind.trim().toLowerCase() !== normalizedToolKind) {
-      continue;
-    }
-    return readPositiveMsOrNull(timeout);
-  }
-  return undefined;
 }
 
 export function createAcpTransportHandlerFromDefinition(
@@ -238,55 +240,56 @@ export function createAcpTransportHandlerFromDefinition(
   const initMs = readPositiveMs(timeouts?.initMs);
   const initDelayMs = readPositiveMs(definition.transportLifecycle?.initDelayMs) ?? readPositiveMs(timeouts?.initDelayMs);
   const idleMs = readPositiveMs(timeouts?.idleMs);
-  const toolCallMs = readPositiveMsOrNull(timeouts?.toolCallMs);
   const promptLivenessMs = readPositiveMsOrNull(timeouts?.promptLivenessMs);
   const postPromptNoUpdatesMs = readPositiveMsOrNull(timeouts?.postPromptNoUpdatesMs);
   const postToolCallIdleMs = readPositiveMs(timeouts?.postToolCallIdleMs);
   const idleWithoutAssistantMessageMs = readPositiveMs(timeouts?.idleWithoutAssistantMessageMs);
   const preToolCallIdleMs = readPositiveMs(timeouts?.preToolCallIdleMs);
+  // Pre-normalize immutable definition tables once per transport instead of per tool call or stderr line.
+  const normalizedPatterns = normalizeToolPatterns(definition);
+  const unknownToolNames = normalizeUnknownToolNames(definition);
+  const hintInputFields = normalizeStringList(definition.toolNameInference?.hintInputFields);
+  const preferLongestMatch = definition.toolNameInference?.preferLongestPattern === true;
+  const investigationIdPatterns = normalizeStringList(definition.toolNameInference?.investigationToolIdPatterns)
+    .map((pattern) => pattern.toLowerCase());
+  const investigationKinds = normalizedLowerSet(definition.toolNameInference?.investigationToolKinds);
+  const suppressStderrRules = (definition.stderrRules?.suppress ?? [])
+    .map(compileTextRule)
+    .filter((rule): rule is CompiledTextRule => rule !== null);
+  const statusErrorStderrRules = (definition.stderrRules?.statusErrors ?? [])
+    .flatMap((rule) => {
+      const compiled = compileTextRule(rule);
+      return compiled ? [{ ...compiled, detail: rule.detail }] : [];
+    });
+  const filterStdoutLine = markPureJsonObjectOrArrayStdoutFilter((line: string) => {
+    const filtered = base.filterStdoutLine?.(line);
+    return filtered === undefined ? line : filtered;
+  });
 
   const handler: TransportHandler = {
     agentName: base.agentName,
     getPermissionRequestScope: () => definition.permissions?.scope ?? 'turn',
+    ...(definition.permissions?.projectPlanReview ? { projectPlanReview: definition.permissions.projectPlanReview } : {}),
     getInitTimeout: () => initMs ?? base.getInitTimeout(),
     ...(initDelayMs !== undefined ? { getInitDelayMs: () => initDelayMs } : {}),
-    filterStdoutLine: (line) => {
-      const filtered = base.filterStdoutLine?.(line);
-      return filtered === undefined ? line : filtered;
-    },
+    filterStdoutLine,
     handleStderr: (text, context) => (
-      resolveStderrRuleMessage(definition, text)
+      resolveStderrRuleMessage(suppressStderrRules, statusErrorStderrRules, text)
       ?? base.handleStderr?.(text, context)
       ?? { message: null }
     ),
-    getToolPatterns: () => {
-      const patterns = normalizeToolPatterns(definition);
-      return patterns.length > 0 ? toPublicToolPatterns(patterns) : base.getToolPatterns();
-    },
+    getToolPatterns: () => (
+      normalizedPatterns.length > 0 ? toPublicToolPatterns(normalizedPatterns) : base.getToolPatterns()
+    ),
     isInvestigationTool: (toolCallId, toolKind) => (
-      isInferredInvestigationTool(definition, toolCallId, toolKind)
+      isInferredInvestigationTool(investigationIdPatterns, investigationKinds, toolCallId, toolKind)
       || base.isInvestigationTool?.(toolCallId, toolKind)
       || false
     ),
-    getToolCallTimeout: (toolCallId: string, toolKind?: string) => {
-      if (isInferredInvestigationTool(definition, toolCallId, toolKind)) {
-        return readPositiveMsOrNull(timeouts?.investigationToolCallMs)
-          ?? base.getToolCallTimeout(toolCallId, toolKind);
-      }
-      const kindTimeout = resolveToolKindTimeoutMs(definition, toolKind);
-      if (kindTimeout !== undefined) {
-        return kindTimeout;
-      }
-      if (toolCallMs !== undefined) {
-        return toolCallMs;
-      }
-      return base.getToolCallTimeout(toolCallId, toolKind);
-    },
     extractToolNameFromId: (toolCallId) => {
-      const patterns = normalizeToolPatterns(definition);
-      if (patterns.length > 0) {
-        return findToolNameFromId(toolCallId, patterns, {
-          preferLongestMatch: definition.toolNameInference?.preferLongestPattern === true,
+      if (normalizedPatterns.length > 0) {
+        return findToolNameFromId(toolCallId, normalizedPatterns, {
+          preferLongestMatch,
         });
       }
       return base.extractToolNameFromId?.(toolCallId) ?? null;
@@ -301,11 +304,9 @@ export function createAcpTransportHandlerFromDefinition(
           ? metadata.title : undefined;
         if (typeof title === 'string' && parseMcpToolWireNameV1(title, definition.mcpServerKeys)) return title;
       }
-      const patterns = normalizeToolPatterns(definition);
-      if (patterns.length === 0 && !definition.callbacks?.toolNameResolver) {
+      if (normalizedPatterns.length === 0 && !definition.callbacks?.toolNameResolver) {
         return base.determineToolName?.(toolName, toolCallId, input, context) ?? toolName;
       }
-      const preferLongestMatch = definition.toolNameInference?.preferLongestPattern === true;
       if (definition.toolNameInference?.shellBridgeHint === true) {
         const shellBridgeToolName = extractHappierToolsShellBridgeToolNameHint(input);
         if (shellBridgeToolName) return shellBridgeToolName;
@@ -313,29 +314,28 @@ export function createAcpTransportHandlerFromDefinition(
 
       if (callbackToolName) return callbackToolName;
 
-      const directToolName = findToolNameFromId(toolName, patterns, { preferLongestMatch });
+      const directToolName = findToolNameFromId(toolName, normalizedPatterns, { preferLongestMatch });
       if (directToolName) return directToolName;
 
-      const unknownToolNames = normalizeUnknownToolNames(definition);
       const normalizedName = toolName.trim().toLowerCase();
       if (!unknownToolNames.has(normalizedName)) {
         return toolName;
       }
 
-      const idToolName = findToolNameFromId(toolCallId, patterns, { preferLongestMatch });
+      const idToolName = findToolNameFromId(toolCallId, normalizedPatterns, { preferLongestMatch });
       if (idToolName) return idToolName;
 
       const hintInputToolName = resolveHintInputToolName({
-        definition,
+        hintInputFields,
         input,
-        patterns,
+        patterns: normalizedPatterns,
         preferLongestMatch,
       });
       if (hintInputToolName) return hintInputToolName;
-      const inputToolName = findToolNameFromInputFields(input, patterns);
+      const inputToolName = findToolNameFromInputFields(input, normalizedPatterns);
       if (inputToolName) return inputToolName;
       if (isEmptyToolInput(input)) {
-        return findEmptyInputDefaultToolName(patterns) ?? toolName;
+        return findEmptyInputDefaultToolName(normalizedPatterns) ?? toolName;
       }
       return toolName;
     },

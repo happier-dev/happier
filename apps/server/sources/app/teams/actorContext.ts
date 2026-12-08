@@ -6,6 +6,7 @@ import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 import {
     readHomeGovernanceAccountInTx,
     resolveHomeGovernanceAuthority,
@@ -24,11 +25,13 @@ export type TeamOperationAuthenticationContext = Readonly<{
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     authenticationAuthority: "present_user" | "account_automation";
     legacyHomeCredential?: boolean;
+    authenticatedTokenEpoch?: number;
 }>;
 
 export function readTeamOperationAuthenticationFromRequest(request: Readonly<{
     authAuthority?: "present_user" | "account_automation";
     authTokenLegacy?: boolean;
+    authTokenEpoch?: number;
     authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
 }>, env: NodeJS.ProcessEnv = process.env): TeamOperationAuthenticationContext & Readonly<{ env: NodeJS.ProcessEnv }> {
     if (!request.authAuthority) {
@@ -39,6 +42,7 @@ export function readTeamOperationAuthenticationFromRequest(request: Readonly<{
         authenticationEvidence: request.authTokenAuthenticationEvidence,
         authenticationAuthority: request.authAuthority,
         legacyHomeCredential: request.authTokenLegacy === true,
+        ...(request.authTokenEpoch === undefined ? {} : { authenticatedTokenEpoch: request.authTokenEpoch }),
     };
 }
 
@@ -77,6 +81,8 @@ export type TeamActorContext = Readonly<{
         role: TeamRole;
         status: TeamMembershipStatus;
         managedExternally: boolean;
+        /** Membership creation time projected for the viewer's Home setup offer. */
+        joinedAt?: number;
     }> | null;
     homeAuthority: HomeGovernanceAuthority;
     /** Team-membership authority before the independent Home detail/lifecycle arm is composed. */
@@ -132,6 +138,34 @@ export async function resolveTeamActorContextInTx(
     return resolveTeamActorContextForTeamInTx(tx, { team, actorAccountId: input.actorAccountId });
 }
 
+/** Current structural membership witnesses for resource custodians, without per-row context reads.
+ * The requesting actor's capabilities and credential qualification remain with their context owner. */
+export async function readActiveTeamMembershipsInTx(
+    tx: Tx,
+    input: Readonly<{ memberships: readonly Readonly<{ teamId: string; accountId: string }>[] }>,
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+    const requested = new Map<string, Set<string>>();
+    for (const { teamId, accountId } of input.memberships) {
+        const accounts = requested.get(teamId) ?? new Set<string>();
+        accounts.add(accountId);
+        requested.set(teamId, accounts);
+    }
+    const pairs = [...requested].flatMap(([teamId, accounts]) => [...accounts].map(accountId => ({ teamId, accountId })));
+    const active = new Map<string, Set<string>>();
+    for (const memberships of portableQueryChunks({ values: pairs, bindingsPerValue: 2, fixedBindings: 2 })) {
+        const rows = await tx.teamMembership.findMany({
+            where: { OR: [...memberships], status: TeamMembershipStatus.active, account: { status: AccountStatus.active } },
+            select: { teamId: true, accountId: true },
+        });
+        for (const { teamId, accountId } of rows) {
+            const accounts = active.get(teamId) ?? new Set<string>();
+            accounts.add(accountId);
+            active.set(teamId, accounts);
+        }
+    }
+    return active;
+}
+
 /** Serialize Team lifecycle and owner-set decisions before their authority reads
  * and Session effects. Account admission must precede this resource lock. */
 export async function acquireTeamMutationLockInTx(tx: Tx, teamId: string): Promise<void> {
@@ -153,33 +187,36 @@ export async function resolveTeamActorContextsInTx(
 ): Promise<ReadonlyMap<string, TeamActorContext>> {
     const teamIds = [...new Set(input.teamIds)];
     if (teamIds.length === 0) return new Map();
-    const [teamPages, account, membershipPages, ownerPages] = await Promise.all([
-        Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids =>
-            tx.team.findMany({ where: { id: { in: [...ids] } }, select: TEAM_PROJECTION_SELECT }))),
-        readHomeGovernanceAccountInTx(tx, input.actorAccountId),
-        // Actor id plus the two one-to-one relation LIMIT operands on PostgreSQL.
-        Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 }).map(ids => tx.teamMembership.findMany({
+    const teams: TeamRecord[] = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        teams.push(...await tx.team.findMany({ where: { id: { in: [...ids] } }, select: TEAM_PROJECTION_SELECT }));
+    }
+    const account = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    const membershipByTeam = new Map<string, NonNullable<TeamActorContext['membership']>>();
+    // Actor id plus the two one-to-one relation LIMIT operands on PostgreSQL.
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const memberships = await tx.teamMembership.findMany({
             where: { teamId: { in: [...ids] }, accountId: input.actorAccountId },
-            select: { id: true, teamId: true, role: true, status: true,
+            select: { id: true, teamId: true, role: true, status: true, createdAt: true,
                 provisionedIdentity: { select: { id: true } },
                 identityConnectionManagement: { select: { teamMembershipId: true } } },
-        }))),
-        Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 4 }).map(ids => tx.teamMembership.findMany({
+        });
+        for (const { teamId, createdAt, provisionedIdentity, identityConnectionManagement, ...membership } of memberships) {
+            membershipByTeam.set(teamId, { ...membership, joinedAt: createdAt.getTime(),
+                managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null });
+        }
+    }
+    const ownerCounts = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const ownerRows = await tx.teamMembership.findMany({
             where: {
                 teamId: { in: [...ids] }, role: TeamRole.owner, status: TeamMembershipStatus.active,
                 account: { status: AccountStatus.active },
             },
             select: { teamId: true },
-        }))),
-    ]);
-    const teams = teamPages.flat();
-    const memberships = membershipPages.flat();
-    const ownerRows = ownerPages.flat();
-    const membershipByTeam = new Map(memberships.map(({ teamId, provisionedIdentity, identityConnectionManagement, ...membership }) => [teamId, {
-        ...membership, managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null,
-    }] as const));
-    const ownerCounts = new Map<string, number>();
-    for (const row of ownerRows) ownerCounts.set(row.teamId, (ownerCounts.get(row.teamId) ?? 0) + 1);
+        });
+        for (const row of ownerRows) ownerCounts.set(row.teamId, (ownerCounts.get(row.teamId) ?? 0) + 1);
+    }
     const accountStatus = account?.status ?? AccountStatus.disabled;
     const homeAuthority = resolveHomeGovernanceAuthority(account);
     return new Map(teams.map(team => [team.id, composeTeamActorContext({
@@ -253,6 +290,7 @@ export async function qualifyTeamOperationAuthenticationsInTx(
     input: Partial<TeamOperationAuthenticationContext> & Readonly<{
         contexts: readonly TeamActorContext[];
     }>,
+    readCapture?: TeamAuthenticationReadCapture,
 ): Promise<ReadonlyMap<string, Readonly<{ ok: true }> | Readonly<{
     ok: false;
     error: Extract<TeamErrorCodeV1,
@@ -283,7 +321,7 @@ export async function qualifyTeamOperationAuthenticationsInTx(
         // an evidence-bearing caller without a verified authority already failed
         // closed above.
         operationContext: { kind: input.authenticationAuthority ?? "present_user" },
-    });
+    }, readCapture);
     return new Map(contexts.map((context) => {
         const qualification = qualifications.get(context.team.id) ?? { status: "unavailable" as const };
         return [context.team.id, qualification.status === "satisfied"
@@ -390,7 +428,7 @@ export async function resolveTeamActorContextForTeamInTx(
 
     const membership = await tx.teamMembership.findUnique({
         where: { teamId_accountId: { teamId: team.id, accountId: input.actorAccountId } },
-        select: { id: true, role: true, status: true,
+        select: { id: true, role: true, status: true, createdAt: true,
             provisionedIdentity: { select: { id: true } },
             identityConnectionManagement: { select: { teamMembershipId: true } } },
     });
@@ -403,6 +441,7 @@ export async function resolveTeamActorContextForTeamInTx(
         accountStatus,
         membership: membership ? {
             id: membership.id, role: membership.role, status: membership.status,
+            joinedAt: membership.createdAt.getTime(),
             managedExternally: membership.provisionedIdentity !== null || membership.identityConnectionManagement !== null,
         } : null,
         homeAuthority,

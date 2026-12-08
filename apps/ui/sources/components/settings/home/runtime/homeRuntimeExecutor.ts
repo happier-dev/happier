@@ -18,8 +18,10 @@ import {
     resolveServerProfileScopeId,
 } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createUiHomeRuntimeActionClient } from '@/sync/ops/actions/homeRuntimeActionClient';
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+import { t } from '@/text';
 
 import { resolveHomeRuntimeExecutor, type HomeRuntimeExecutor } from './resolveHomeRuntimeExecutor';
 
@@ -120,7 +122,8 @@ export async function restartHomeRuntime(
                             const executed = await actions.execute(actionId, actionInput,
                                 { surface: 'ui', authority: 'present_user', serverId: scope.serverId,
                                     expectedAccountId: scope.accountId, ...(context.signal ? { signal: context.signal } : {}) });
-                            if (!executed.ok) return { kind: 'failed', message: executed.error };
+                            if (!executed.ok) return isActionApprovalDeclinedErrorCode(executed.errorCode)
+                                ? { kind: 'cancelled' } : { kind: 'failed', message: resolveActionExecutionErrorMessage(executed, t('errors.operationFailed')) };
                             const pending = ActionApprovalRequestCreatedResultSchema.safeParse(executed.result);
                             if (!pending.success) return { kind: 'completed', value: executed.result };
                             if (pending.data.actionId !== actionId) return { kind: 'failed', message: 'approval_binding_mismatch' };
@@ -133,8 +136,9 @@ export async function restartHomeRuntime(
                             return { approvalPending: true };
                         },
                         succeeded: value => ({ kind: 'completed', value }),
-                        failed: code => isActionApprovalDeclinedErrorCode(code)
-                            ? { kind: 'cancelled' } : { kind: 'failed', message: code },
+                        failed: (code, failure) => isActionApprovalDeclinedErrorCode(code)
+                            ? { kind: 'cancelled' }
+                            : { kind: 'failed', message: resolveActionExecutionErrorMessage(failure ?? { code }, t('errors.operationFailed')) },
                         aborted: () => ({ kind: 'cancelled' }),
                         ...(context.signal ? { signal: context.signal } : {}),
                     });
@@ -178,7 +182,9 @@ export async function restartHomeRuntime(
                                 } },
                                 ...(context.signal ? { signal: context.signal } : {}),
                             });
-                            if (!executed.ok) return { kind: 'failed', message: executed.errorCode === 'request_not_sent' ? null : executed.error };
+                            if (!executed.ok) return isActionApprovalDeclinedErrorCode(executed.errorCode)
+                                ? { kind: 'cancelled' } : { kind: 'failed', message: executed.errorCode === 'request_not_sent'
+                                    ? null : resolveActionExecutionErrorMessage(executed, t('errors.operationFailed')) };
                             const pending = ActionApprovalRequestCreatedResultSchema.safeParse(executed.result);
                             if (!pending.success) return { kind: 'completed', value: executed.result };
                             if (pending.data.actionId !== actionId) return { kind: 'failed', message: 'approval_binding_mismatch' };
@@ -191,8 +197,9 @@ export async function restartHomeRuntime(
                             return { approvalPending: true };
                         },
                         succeeded: value => ({ kind: 'completed', value }),
-                        failed: code => isActionApprovalDeclinedErrorCode(code)
-                            ? { kind: 'cancelled' } : { kind: 'failed', message: code },
+                        failed: (code, failure) => isActionApprovalDeclinedErrorCode(code)
+                            ? { kind: 'cancelled' }
+                            : { kind: 'failed', message: resolveActionExecutionErrorMessage(failure ?? { code }, t('errors.operationFailed')) },
                         aborted: () => ({ kind: 'cancelled' }),
                         ...(context.signal ? { signal: context.signal } : {}),
                     });
@@ -201,7 +208,11 @@ export async function restartHomeRuntime(
                     if (!output.success) return { kind: 'outcome_unknown', ...(taskId ? { taskId } : {}) };
                     if (output.data.status === 'outcome_unknown') return { kind: 'outcome_unknown',
                         ...(output.data.taskId ? { taskId: output.data.taskId } : {}) };
-                    if (output.data.status === 'unavailable') return { kind: 'failed', message: null };
+                    if (output.data.status === 'unavailable') {
+                        return { kind: 'failed', message: output.data.reason === 'system_tasks_unavailable'
+                            ? t('homeGovernance.runtime.restartFromHost', { host: executor.hostName })
+                            : null };
+                    }
                     return completedRestart(output.data.taskId, output.data.result);
                 } finally { account.dispose(); }
             }

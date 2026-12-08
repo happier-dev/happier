@@ -2,15 +2,21 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-    createWorkflowAccountRunActionOwner,
-    ActionExecuteFailureSchema,
+    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import {
+    createWorkflowAccountRunActionOwner} from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import {
+    ActionExecuteFailureSchema} from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorSchema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import {
     WorkflowRunStartRequestV1Schema,
     WorkflowRunGetResultV1Schema,
-    WorkflowRunRecipientCensusResponseV1Schema,
-    prepareWorkflowRunStartV1,
     type WorkflowRunStartResultV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/workflows/actionsV1';
+import {
+    WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import {
+    prepareWorkflowRunStartV1} from '@happier-dev/protocol/workflows';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -19,8 +25,11 @@ import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shipped
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 
 installDisconnectedServerSocketBoundary();
+const { useNewSessionWorkflowStart } = await import('@/components/sessions/new/hooks/useNewSessionWorkflowStart');
+const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
 const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
 const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
 const { useWorkflowInlineRunControls } = await import('./useWorkflowInlineRunControls');
@@ -33,6 +42,7 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Native DOM primitives stay at the SDK boundary; Modal custody stays real.
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 // Adapt Metro's synchronous loader to Vitest while retaining the real executor.
@@ -53,7 +63,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed', holdFirstMissingRead = false, anotherRound = false, inlineRound = false) {
+async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, inlineReplay = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -98,9 +108,17 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed',
     const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId,
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (currentOutcome === 'admission-unavailable'
+                && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
+                // An invalid Home authorization reply is rejected before Action dispatch.
+                return json({});
+            }
+            if (currentOutcome === 'not-admitted' && path === '/v1/actions/workflow.run.start') {
+                return json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_not_admitted' }), 500);
+            }
             const handled = await external.handle(new URL(String(url)), init);
             if (handled) return handled;
-            const path = new URL(String(url)).pathname;
             if (path === '/health') return json({});
             if (path === '/v1/features') return json({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {
                 accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -151,7 +169,7 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed',
         priorDetail = opened;
         if (!opened.acceptedContext) throw new Error('prior_context_unavailable');
         const prepared = prepareWorkflowRunStartV1({ definition: priorDefinition, acceptedContext: opened.acceptedContext,
-            replay: { runId: priorId, intent: 'another_round' } });
+            replay: { runId: priorId, ...(inlineReplay ? {} : { intent: 'another_round' as const }) } });
         source = { runId, source: prepared.source, inputs: prepared.inputs };
         admissions = 0;
     }
@@ -161,7 +179,9 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed',
         dispatches++;
         const actual = WorkflowRunStartRequestV1Schema.parse(request);
         dispatchedInput = actual;
-        if (inlineRound) admittedRunId = actual.runId;
+        if (inlineRound || inlineReplay) admittedRunId = actual.runId;
+        if (currentOutcome === 'refused') return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable',
+            details: { reason: 'account_role_overrides_unavailable' } };
         if (currentOutcome === 'not-sent') return { ok: false, errorCode: 'target_unavailable', error: 'offline before dispatch' };
         if (currentOutcome === 'delayed') {
             if (dispatches === 1) {
@@ -187,17 +207,36 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed',
         const inline = useWorkflowInlineRunControls({ run: priorDetail?.run ?? createWorkflowRunSummaryFixture({ id: runId }),
             definition: null, acceptedContext: null, supportsAnotherRound: inlineRound, accountLifetime: lifetime, canEdit: true,
             onStarted: result => { opened(result); } });
-        const start = inlineRound ? inline.start : controller;
+        const start = inlineReplay ? inline.replayStart : inlineRound ? inline.start : controller;
         state = start.stateFor(start.pendingRunId ?? admittedRunId);
         return <WorkflowRunComposer inputs={[]} definition={definition} values={{}} onChangeValues={() => {}} onCancel={() => {}}
             pending={state === 'submitting' || state === 'reconciling'}
             reconciling={state === 'reconciling'}
-            startProblem={start.refusal?.message ?? null}
-            onRun={() => { pending = inlineRound ? inline.anotherRound?.()
+            startProblem={start.refusal}
+            onRun={() => { pending = inlineReplay ? inline.runAgain?.() : inlineRound ? inline.anotherRound?.()
                 : controller.runNow({ ...input, project: context.externalActionTarget.project, refusal: 'inline' }).then(result => { if (result) opened(result); }); }} />;
     };
+    const panelProps = {
+        popoverBoundaryRef: React.createRef() as NewSessionSimplePanelProps['popoverBoundaryRef'], headerHeight: 0, safeAreaTop: 0, safeAreaBottom: 0,
+        newSessionTopPadding: 0, newSessionSidePadding: 0, newSessionBottomPadding: 0, containerStyle: {},
+        promptStore: createNewSessionPromptStore('Keep this brief'), setSessionPrompt: () => {},
+        handleCreateSession: () => {}, canCreate: true, isCreating: false,
+        emptyAutocompleteKinds: [], emptyAutocompleteSuggestions: async () => [],
+        agentType: 'codex', handleAgentClick: undefined, permissionMode: 'default',
+        handlePermissionModeChange: undefined, modelMode: 'default', setModelMode: undefined,
+        modelOptions: [], connectionStatus: undefined, machineName: undefined,
+        selectedMachineId: 'machine-a', selectedPath: '/repo', targetServerId: account.serverId,
+        useProfiles: false, selectedProfileId: null, showResumePicker: false, resumeSessionId: null,
+        isResumeSupportChecking: false,
+    } satisfies NewSessionSimplePanelProps;
+    let workflowChip: ReturnType<typeof useNewSessionWorkflowStart>['chip'] | undefined;
+    const NewSessionHost = () => {
+        const workflow = useNewSessionWorkflowStart({ panelProps, prompt: 'Keep this brief' });
+        workflowChip = workflow.chip;
+        return workflow.composer;
+    };
     let mount = 0;
-    const renderHost = () => <ModalProvider><Host key={mount} /></ModalProvider>;
+    const renderHost = () => <ModalProvider>{newSession ? <NewSessionHost key={mount} /> : <Host key={mount} />}</ModalProvider>;
     const screen = await renderScreen(renderHost());
     disposals.push(screen.unmount);
     return { screen, opened, owner, input, context, account, readState: () => state, readModals: () => modals,
@@ -206,10 +245,55 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed',
         remount: async () => { mount++; await screen.update(renderHost()); },
         recoverTransport: () => { currentOutcome = 'admitted'; },
         finishOriginal: async () => { releaseOriginal.resolve(); return original; },
-        releaseFirstMissingRead: () => firstMissingRead.resolve() };
+        releaseFirstMissingRead: () => firstMissingRead.resolve(),
+        selectNewSessionWorkflow: async () => {
+            const content = workflowChip?.collapsedContentPopover?.renderContent;
+            if (typeof content !== 'function') throw new Error('Workflow picker content is missing');
+            const node = content({ requestClose: () => {}, maxHeight: 420 });
+            if (!React.isValidElement(node)) throw new Error('Workflow picker is missing');
+            const picker = await renderScreen(node);
+            disposals.push(picker.unmount);
+            await picker.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
+        } };
 }
 
 describe('Run start response-loss through the real composer, authenticated HTTP and Account owner', () => {
+    it('retains typed Start diagnostics through the New Session workflow entry', async () => {
+        const h = await harness('refused', false, false, false, true);
+        await h.selectNewSessionWorkflow();
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(h.counts().dispatches).toBe(1));
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull());
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+        expect(h.screen.getTextContent()).toContain('content_unavailable');
+        expect(h.screen.getTextContent()).toContain('account_role_overrides_unavailable');
+        expect(h.counts()).toMatchObject({ admissions: 0, reads: 0, dispatches: 1 });
+    });
+
+    it('keeps the typed refusal from authenticated Start through the controller to Technical details', async () => {
+        const h = await harness('refused');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await h.pending();
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+        expect(h.screen.getTextContent()).toContain('content_unavailable');
+        expect(h.screen.getTextContent()).toContain('account_role_overrides_unavailable');
+        expect(h.counts()).toMatchObject({ admissions: 0, reads: 0, dispatches: 1 });
+        expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+    });
+
+    it('replays the accepted inputs from an inline Run without adding another-round context (RUN-BAND B3)', async () => {
+        const h = await harness('admitted', false, true, false, false, true);
+        expect(h.counts()).toMatchObject({ reads: 0, dispatches: 0 });
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.opened).toHaveBeenCalledWith(expect.objectContaining({ admission: 'existing' }));
+        expect(h.counts()).toMatchObject({ admissions: 1, dispatches: 1 });
+        expect(h.dispatchedInput()).toMatchObject({ ...h.input, runId: h.admittedRunId() });
+        const opened = await h.owner.execute({ actionId: 'workflow.run.get', input: { runId: h.admittedRunId() }, context: h.context });
+        expect(opened).toMatchObject({ acceptedContext: { inputs: { participants: ['retained-participant'] } } });
+        expect(WorkflowRunGetResultV1Schema.parse(opened).acceptedContext.inputs).not.toHaveProperty('previousRoundContext');
+    });
     it('opens inline continuation detail only on press and reconciles one ordinary new Run', async () => {
         const h = await harness('admitted', false, true, true);
         expect(h.counts()).toMatchObject({ reads: 0, dispatches: 0 });
@@ -258,10 +342,24 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         // 04 §4.8: a known refusal stays in the review, never a system alert.
         expect(h.readModals()).toEqual([]);
         await vi.waitFor(() => expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children)
-            .toBe('workflows.problem.targetUnavailable'));
+            .toBe('tester.local: workflows.problem.targetUnavailable'));
         expect(h.readState()).toBe('idle');
         expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
         expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 1 });
+    });
+    it.each([
+        { outcome: 'admission-unavailable', reason: 'session.startFailure.cause.admission_unavailable' },
+        { outcome: 'not-admitted', reason: 'workflows.problem.generic' },
+    ] as const)('does not reconcile or dispatch after a generic known no-admission result ($outcome)', async ({ outcome, reason }) => {
+        const h = await harness(outcome);
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.opened).not.toHaveBeenCalled();
+        expect(h.readModals()).toEqual([]);
+        expect(h.readState()).toBe('idle');
+        expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe(reason);
+        expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
     });
     it('rejoins an absent Start and a delayed original consumes the same canonical admission', async () => {
         const h = await harness('delayed', true);
@@ -271,7 +369,7 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         await act(async () => {});
         expect(h.readModals()).toEqual([]);
         expect(h.opened).not.toHaveBeenCalled();
-        expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        expect(h.screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState).toMatchObject({ disabled: true, busy: true });
         expect(h.screen.findHostByTestId('workflow-run-inputs-reconciling')).not.toBeNull();
         await act(async () => { h.releaseFirstMissingRead(); await h.pending(); });
         await vi.waitFor(() => expect(h.opened).toHaveBeenCalled());

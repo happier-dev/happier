@@ -1,0 +1,267 @@
+import { expect, it } from 'vitest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { designBlockActions, DESIGN_BLOCK_ACTION_IDS as ids } from './designBlockActions.js';
+import { designActions } from './designActions.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { projectDesignFrameReferences, serializeDesignMarkup } from '../artifacts/designCode.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { editDesignWorkLayers, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { decodeDesignSystemContent } from '../artifacts/projectDesignPrompt.js';
+import { addDesignGrading, designGradingOf, DESIGN_NEUTRAL_LEVELS, removeDesignGrading, setDesignGrading } from '../ui/editor/designGrading.js';
+
+const ref = (artifactId: string) => ({ artifactId, serverId: 'home' });
+const revision = { headerVersion: 1, bodyVersion: 1 };
+const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [],
+    provenance: [], specimens: [], assets: [] };
+const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+const blob = (bytes: Uint8Array) => ({ mime: DESIGN_PACKAGE_MIME_V1, blobId: '4bf041e4-0b2f-4c8f-a821-869172e606fd',
+    sha256: computeSha256HexDigest(bytes), sizeBytes: bytes.length });
+const makeWork = (html: string, assetId?: string) => {
+    const layerTree = importDesignHtml(html);
+    for (const layer of Object.values(layerTree.nodes)) {
+        if (layer.kind === 'element' && layer.tag === 'img' && assetId) layer.assetId = assetId;
+    }
+    return DesignWorkV1Schema.parse({
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Frame', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree, stylesheet: '', styles: {} } },
+        themeModes: [], assets: assetId ? [assetId] : [], viewports: [],
+    });
+};
+
+function setup() {
+    type Row = { header: { kind: string }; revision: typeof revision; body: string | { mime: string }; bytes?: Uint8Array };
+    const rows = new Map<string, Row>();
+    function seed(id: string, snapshot: typeof system | ReturnType<typeof makeWork>, bytes?: Uint8Array) {
+        rows.set(id, { header: { kind: snapshot.kind }, revision, body: bytes ? blob(bytes) : JSON.stringify(snapshot), bytes });
+    }
+    seed('system', system);
+    seed('target', makeWork('<p>Before</p>'));
+    const context = {
+        signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'requester' },
+        services: { actions: { async execute(id: string, value: unknown, options?: {
+            artifactBinaryTransfer?: NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']>;
+        }) {
+            if (id === 'artifact.get') {
+                const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+                const row = rows.get(artifactId);
+                if (row?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, row.bytes);
+                return { artifact: row ? { artifactId, ...row } : null };
+            }
+            if (id !== 'artifact.update') throw new Error(`Unexpected Artifact Action ${id}`);
+            const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+            const row = rows.get(update.artifactId)!;
+            expect(update.expectedRevision).toEqual(row.revision);
+            if (update.uploadHandle) {
+                row.bytes = options?.artifactBinaryTransfer?.consume?.({ ...update, uploadHandle: update.uploadHandle })?.bytes;
+                if (!row.bytes) throw new Error('Artifact update lost its binary bytes');
+                row.body = blob(row.bytes);
+            } else {
+                if (typeof update.body !== 'string') throw new Error('Expected inline body');
+                row.body = update.body;
+            }
+            row.revision = { ...row.revision, bodyVersion: row.revision.bodyVersion + 1 };
+            return { artifactId: update.artifactId, revision: row.revision };
+        } } },
+    } as unknown as PluginAccountActionContext;
+    const invoke = (id: keyof typeof designBlockActions, input: Parameters<typeof designBlockActions[typeof ids.list]['run']>[0]) =>
+        designBlockActions[id].run(input, context);
+    function readWork(id: string) {
+        const row = rows.get(id)!;
+        return DesignWorkV1Schema.parse(JSON.parse(row.bytes ? decodeDesignPackageV1(row.bytes).snapshot : row.body as string));
+    }
+    return { rows, seed, invoke, readWork, context };
+}
+
+it('retains the packaged System images when changing tokens and inserts a library image into a Work', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const library = { ...system, assets: [image.assetId], tokenModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-primary': '#f00' } }] };
+    seed('system', library, encodeDesignPackageV1({ snapshot: JSON.stringify(library), assets: [image] }));
+    await designActions[DESIGN_ACTION_IDS.setTokens].run({ ref: ref('system'), expectedRevision: revision,
+        modeId: 'light', tokens: { '--sc-primary': '#00f' } }, context);
+    const row = rows.get('system')!;
+    expect(decodeDesignSystemContent(row.body, row.bytes).tokenModes[0]?.tokens).toEqual({ '--sc-primary': '#00f' });
+    expect(decodeDesignPackageV1(row.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    await invoke(ids.insertImage, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), assetId: image.assetId, alt: 'Logo' });
+    const work = readWork('target');
+    expect(work.frames.frame!.layerTree.nodes[work.frames.frame!.layerTree.roots[1]!]).toMatchObject({
+        tag: 'img', assetId: image.assetId, attributes: { alt: 'Logo' },
+    });
+    expect(decodeDesignPackageV1(rows.get('target')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+});
+
+it('copies a Work subtree and its media into a System, then inserts remapped layers with the bundled asset', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    const source = makeWork('<section><img alt="Logo"></section>', image.assetId);
+    seed('source', source, encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [image] }));
+    const sourceRoot = source.frames.frame!.layerTree.roots[0]!;
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'header', title: 'Header',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: sourceRoot } });
+    const row = rows.get('system')!;
+    expect(decodeDesignSystemContent(row.body, row.bytes).assets).toEqual([image.assetId]);
+    expect(decodeDesignPackageV1(row.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'header', revision: 1 }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), blockId: 'header' });
+    const inserted = readWork('target');
+    const rootId = inserted.frames.frame!.layerTree.roots[1]!;
+    expect(rootId).not.toBe(sourceRoot);
+    expect(inserted.frames.frame!.layerTree.nodes[rootId]).toMatchObject({ attributes: {
+        'data-design-block-system': 'system', 'data-design-block-id': 'header', 'data-design-block-rev': '1',
+    } });
+    expect(inserted.assets).toEqual([image.assetId]);
+    expect(decodeDesignPackageV1(rows.get('target')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    await expect(invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), blockId: 'header' })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(readWork('target')).toEqual(inserted);
+});
+
+it('saves bound parameter definitions and gives each placement an independent field', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    const source = makeWork('<h2 data-design-param="headline">Default</h2>');
+    source.parameters = [{ kind: 'text', label: 'Headline', key: 'headline' }];
+    seed('source', source);
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'hero', title: 'Hero',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
+    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ parameters: source.parameters }] });
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    }
+    const work = readWork('target');
+    const tree = work.frames.frame!.layerTree;
+    const keys = tree.roots.slice(1).map(id => {
+        const layer = tree.nodes[id]!;
+        return layer.kind === 'element' && layer.attributes['data-design-param'];
+    });
+    expect(new Set(keys).size).toBe(2);
+    expect(work.parameters?.map(field => field.key)).toEqual(keys);
+});
+
+it.each([
+    ['div', '<div data-name="Graded"></div>'],
+    ['circle', '<svg width="80" height="60" viewBox="0 0 160 120"><circle data-name="Graded" cx="80" cy="60" r="40" /></svg>'],
+])('saves a graded %s and inserts two visible, independently editable instances', async (tag, html) => {
+    const { rows, seed, invoke, readWork } = setup();
+    const work = makeWork(html);
+    const layerId = Object.entries(work.frames.frame!.layerTree.nodes)
+        .find(([, layer]) => layer.kind === 'element' && layer.attributes['data-name'] === 'Graded')![0];
+    const source = editDesignWorkLayers(work, 'frame',
+        addDesignGrading(work.frames.frame!.layerTree, layerId, DESIGN_NEUTRAL_LEVELS)!, 2).work;
+    seed('source', source);
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'graded', title: 'Graded',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: layerId } });
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: 'graded' });
+    }
+    const inserted = readWork('target');
+    const tree = inserted.frames.frame!.layerTree;
+    const rendered = importDesignHtml(serializeDesignMarkup(projectDesignFrameReferences(inserted.frames.frame!).layerTree));
+    const visible = Object.values(rendered.nodes).filter(layer => layer.kind === 'element' && layer.tag === tag && layer.styles.filter);
+    expect(visible).toHaveLength(2);
+    if (tag === 'circle') {
+        expect(Object.values(rendered.nodes).filter(layer => layer.kind === 'element' && layer.tag === 'svg'
+            && layer.attributes.viewBox === '0 0 160 120')).toHaveLength(2);
+    }
+    const [first, second] = Object.keys(tree.nodes).filter(id => designGradingOf(tree, id));
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    const edited = editDesignWorkLayers(inserted, 'frame', setDesignGrading(tree, first!, { ...DESIGN_NEUTRAL_LEVELS, exposure: 2 })!, 4).work;
+    expect(designGradingOf(edited.frames.frame!.layerTree, first!)).toMatchObject({ exposure: 2 });
+    const removed = editDesignWorkLayers(edited, 'frame', removeDesignGrading(edited.frames.frame!.layerTree, first!)!, 5).work;
+    expect(designGradingOf(removed.frames.frame!.layerTree, first!)).toBeUndefined();
+    expect(designGradingOf(removed.frames.frame!.layerTree, second!)).toEqual(DESIGN_NEUTRAL_LEVELS);
+});
+
+it('rejects refresh when it would replace a locked descendant', async () => {
+    const { rows, invoke, readWork } = setup();
+    const systemRef = ref('system');
+    const workRef = ref('target');
+    const block = { ref: systemRef, blockId: 'hero', title: 'Hero' };
+    await invoke(ids.put, { ...block, expectedRevision: revision,
+        layerTree: importDesignHtml('<article><h2 data-design-lock="full">Legal</h2></article>') });
+    await invoke(ids.insert, { ref: workRef, expectedRevision: revision, frameId: 'frame', systemRef, blockId: block.blockId });
+    const before = readWork('target');
+    await invoke(ids.put, { ...block, expectedRevision: rows.get('system')!.revision,
+        layerTree: importDesignHtml('<article><h2>Replacement</h2></article>') });
+    await expect(invoke(ids.refresh, { ref: workRef, expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', systemRef, nodeId: before.frames.frame!.layerTree.roots[1]! }))
+        .rejects.toMatchObject({ code: 'design_layer_locked' });
+    expect(readWork('target')).toEqual(before);
+});
+
+it('refreshes a placement, restores it with the inverse, and deletes the library block', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    seed('second', makeWork('<p>Before</p>'));
+    const old = importDesignHtml('<article><h2 data-design-param="title">Default</h2><p data-design-param="note">Note</p></article>');
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'hero', title: 'Hero', layerTree: old });
+    for (const id of ['target', 'second']) {
+        await invoke(ids.insert, { ref: ref(id), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    }
+    await invoke(ids.insert, { ref: ref('second'), expectedRevision: rows.get('second')!.revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const inserted = readWork('target');
+    const frame = inserted.frames.frame!;
+    const rootId = frame.layerTree.roots[1]!;
+    const headingId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h2')![0];
+    const before = editDesignWorkLayers(inserted, 'frame', [{ op: 'set_styles', nodeId: headingId, styles: { color: 'red' } }], 3).work;
+    rows.get('target')!.body = JSON.stringify(before);
+    const next = importDesignHtml('<section><h2 data-design-param="title" style="font-size:20px">New default</h2></section>');
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'hero', title: 'Hero', layerTree: next });
+    const result = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame',
+        systemRef: ref('system'), nodeId: rootId });
+    expect(result).toMatchObject({ localChangesKept: 1, inverse: expect.any(Array) });
+    expect(Object.values(readWork('target').frames.frame!.layerTree.nodes)).toEqual(expect.arrayContaining([
+        { kind: 'text', text: 'New default' }, expect.objectContaining({ tag: 'h2', styles: { color: 'red', 'font-size': '20px' } }),
+    ]));
+    const { DesignLayerEditBatchV1Schema } = await import('../artifacts/designWorkV1.js');
+    const inverse = DesignLayerEditBatchV1Schema.parse(result && typeof result === 'object' && 'inverse' in result ? result.inverse : null);
+    expect(editDesignWorkLayers(readWork('target'), 'frame', inverse, 4).work.frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
+    const unchanged = rows.get('target')!.revision;
+    await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: unchanged, frameId: 'frame',
+        systemRef: ref('system'), nodeId: rootId })).resolves.toMatchObject({ revision: unchanged });
+    await invoke(ids.refresh, { ref: ref('target'), expectedRevision: unchanged, frameId: 'frame',
+        systemRef: ref('system'), nodeId: rootId, mode: 'reset' });
+    expect(Object.values(readWork('target').frames.frame!.layerTree.nodes)).toContainEqual(expect.objectContaining({
+        tag: 'h2', styles: { 'font-size': '20px' },
+    }));
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'banner', title: 'Banner',
+        layerTree: importDesignHtml('<aside><p>New banner</p></aside>') });
+    await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame',
+        systemRef: ref('system'), nodeId: rootId, mode: 'swap', blockId: 'banner' });
+    expect(readWork('target').frames.frame!.layerTree.nodes[rootId]).toMatchObject({
+        tag: 'aside', attributes: { 'data-design-block-id': 'banner' },
+    });
+    await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame', nodeId: rootId, mode: 'detach' });
+    expect(readWork('target').frames.frame!.layerTree.nodes[rootId]).toMatchObject({ tag: 'aside', attributes: {} });
+    await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame',
+        systemRef: ref('system'), nodeId: rootId })).rejects.toMatchObject({ code: 'design_invalid_edit' });
+    await invoke(ids.delete, { ref: ref('system'), blockId: 'hero', expectedRevision: rows.get('system')!.revision });
+    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'banner' }] });
+});
+
+it('omits block layerTree payloads when includeLayerTrees is false while preserving full trees by default', async () => {
+    const { invoke } = setup();
+    const tree = importDesignHtml('<section><h2>Promo</h2><p>Body copy</p></section>');
+    await invoke(ids.put, {
+        ref: ref('system'), expectedRevision: revision, blockId: 'promo', title: 'Promo',
+        category: 'Marketing', description: 'Hero strip', layerTree: tree,
+    });
+    const summary = await invoke(ids.list, { ref: ref('system'), includeLayerTrees: false } as never) as {
+        revision: typeof revision;
+        blocks: Array<Record<string, unknown>>;
+    };
+    expect(summary.blocks).toEqual([{
+        id: 'promo', title: 'Promo', revision: 1, category: 'Marketing', description: 'Hero strip',
+    }]);
+    expect(summary.blocks[0]).not.toHaveProperty('layerTree');
+    const full = await invoke(ids.list, { ref: ref('system') }) as {
+        blocks: Array<Record<string, unknown>>;
+    };
+    expect(full.blocks[0]?.layerTree).toEqual(tree);
+});

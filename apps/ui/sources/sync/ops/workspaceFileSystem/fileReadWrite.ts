@@ -1,6 +1,6 @@
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, type WorkspaceStatFileResponse } from '@happier-dev/protocol/rpc';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 
 import { encodeBase64 } from '@/encryption/base64';
@@ -15,7 +15,7 @@ import {
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 
-import type { WorkspaceFileSystemTarget } from './directoryBrowsing';
+import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from './workspaceTarget';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
@@ -27,9 +27,12 @@ import {
     isFilesystemWriteGuardErrorCode,
 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE } from '@/sync/domains/transfers/runtime/transferRuntime';
-import { invokeWorkspaceFileSystemAction } from './actionInvocation';
+import { invokeWorkspaceFileSystemAction, projectWorkspaceFileSystemActionFailure, type WorkspaceFileSystemFailure } from './actionInvocation';
 import { callAdmittedFilesystemActionRpc } from '@/sync/ops/actions/filesystemActionDeps';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { resumeActionExecutionResult, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 const WORKSPACE_FILE_INLINE_MAX_BYTES_ENV_KEY = 'EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES';
 const DEFAULT_WORKSPACE_FILE_INLINE_MAX_BYTES = 256 * 1024;
@@ -58,7 +61,7 @@ function bytesToHex(bytes: Uint8Array): string {
 
 export type WorkspaceReadFileResponse =
   | Readonly<{ success: true; content: string; sizeBytes?: number; eof?: boolean }>
-  | Readonly<{ success: false; error: string }>;
+  | WorkspaceFileSystemFailure;
 
 /**
  * The workspace file-details owner exposes this narrow stat alongside its
@@ -66,23 +69,7 @@ export type WorkspaceReadFileResponse =
  * plugin surfaces receive only owner-derived metadata through their opaque
  * openable-content binding.
  */
-export type WorkspaceStatFileResponse =
-  | Readonly<{
-      success: true;
-      exists: boolean;
-      kind?: 'file' | 'directory' | 'other';
-      sizeBytes?: number;
-      modifiedMs?: number;
-      /**
-       * Status-change time, when the daemon reports it. Size and modification
-       * time alone cannot distinguish an equal-size edit that preserved mtime;
-       * exact revision consumers request `contentHash` below.
-       */
-      changedMs?: number;
-      /** SHA-256 of the file bytes when the daemon can provide an exact revision. */
-      contentHash?: string;
-    }>
-  | Readonly<{ success: false; error: string; errorCode?: string }>;
+export type { WorkspaceStatFileResponse } from '@happier-dev/protocol/rpc';
 
 export async function workspaceStatFile(
     target: WorkspaceFileSystemTarget,
@@ -90,10 +77,8 @@ export async function workspaceStatFile(
     options?: Readonly<{ signal?: AbortSignal | null; includeContentHash?: boolean }>,
 ): Promise<WorkspaceStatFileResponse> {
     return await callDaemonWorkspaceStatFileRpc({
-        machineId: target.machineId,
-        serverId: target.serverId,
-        rootPath: target.rootPath,
-        agentRootPath: target.agentRootPath,
+        ...projectWorkspaceFileSystemRoute(target),
+        ...(target.kind === 'managed' ? { workspace: target.workspace } : {}),
         request: { path },
         ...(options?.includeContentHash ? { includeContentHash: true } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -111,22 +96,22 @@ export async function workspaceReadFile(
         knownSizeBytes?: number | null;
     }>,
 ): Promise<WorkspaceReadFileResponse> {
+    const route = projectWorkspaceFileSystemRoute(target);
     const inlineMaxBytes = resolveWorkspaceFileInlineMaxBytes();
     const maxBytes =
         typeof options?.maxBytes === 'number' && Number.isFinite(options.maxBytes)
             ? Math.min(Math.max(0, Math.floor(options.maxBytes)), HARD_OPENABLE_CONTENT_MAX_BYTES_V1)
             : options?.range?.length ?? inlineMaxBytes;
     const result = await invokeWorkspaceFileSystemAction(target, 'daemon.filesystem.readFile', {
-        rootPath: target.rootPath,
+        rootPath: route.rootPath,
         path: resolveMachineAbsolutePath({
-            rootPath: target.rootPath,
-            agentRootPath: target.agentRootPath,
+            ...route,
             requestPath: path,
             pathKind: 'workspace_entry',
         }),
         ...(options?.range ? { offset: options.range.offset, length: options.range.length } : {}),
     }, { signal: options?.signal,
-        ...(!options?.range && maxBytes > inlineMaxBytes ? { delivery: async ({ actionId, input, context }) => {
+        ...(target.kind !== 'managed' && !options?.range && maxBytes > inlineMaxBytes ? { delivery: async ({ actionId, input, context }) => {
             // A preview ceiling is an admission bound, not the file's size.
             // Keep small files on the ordinary reader even when the viewer
             // permits larger previews. Reuse its admitted RPC and Account custody.
@@ -147,15 +132,10 @@ export async function workspaceReadFile(
                 callAdmittedAction: params => callAdmittedFilesystemTransferActionRpc({ ...params, context, requestId: context.actionRequestId ?? undefined }),
             });
             return read.ok ? { success: true, content: read.contentBase64 }
-                : { success: false, error: read.error };
+                : { success: false, error: read.error, ...(read.errorCode ? { errorCode: read.errorCode } : {}) };
         } } : {}),
     });
-    if (!result.ok) {
-        return {
-            success: false,
-            error: result.error,
-        };
-    }
+    if (!result.ok) return projectWorkspaceFileSystemActionFailure(result);
 
     const response = FilesystemReadFileOutputSchema.safeParse(result.result);
     if (!response.success) {
@@ -185,12 +165,12 @@ export async function workspaceReadFile(
 
 export type WorkspaceWriteFileResponse =
   | Readonly<{ success: true; hash: string }>
-  | Readonly<{ success: false; error: string; errorCode?: string; approvalArtifactId?: string; kind: WorkspaceWriteFileFailureKind }>;
+  | Readonly<WorkspaceFileSystemFailure & { approvalArtifactId?: string; kind: WorkspaceWriteFileFailureKind }>;
 
 export type WorkspaceWriteFileFailureKind = 'conflict' | 'approval_required' | 'unreachable' | 'unsupported' | 'failed';
 
 export function classifyWorkspaceWriteFileFailure(
-    failure: Readonly<{ success: false; error: string; errorCode?: string; approvalArtifactId?: string }>,
+    failure: Readonly<WorkspaceFileSystemFailure & { approvalArtifactId?: string }>,
 ): Extract<WorkspaceWriteFileResponse, { success: false }> {
     const code = failure.errorCode;
     const kind: WorkspaceWriteFileFailureKind = isFilesystemWriteGuardErrorCode(code) ? 'conflict'
@@ -215,21 +195,30 @@ export async function workspaceWriteFile(
     path: string,
     content: string | Uint8Array,
     expectedHash?: string | null,
-    options?: Readonly<{ signal?: AbortSignal | null }>,
+    options?: Readonly<{ signal?: AbortSignal | null; accountId?: string | null;
+        onApprovalPending?: (registration: ActionApprovalContinuation) => void }>,
 ): Promise<WorkspaceWriteFileResponse> {
     options?.signal?.throwIfAborted();
+    const route = projectWorkspaceFileSystemRoute(target);
     const contentBytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
     const inlineMaxBytes = resolveWorkspaceFileInlineMaxBytes();
+    const serverId = route.serverId ?? captureActiveServerAccountScopeLifetime()?.scope.serverId;
+    const account = options?.onApprovalPending && serverId ? await captureLazyActionAccountContext(serverId) : null;
+    try {
 
     // View cancellation ends observation; an admitted write keeps the Action's
     // Account lifetime and must not be reported as definitely unwritten.
-    const operation = invokeWorkspaceFileSystemAction(target, 'daemon.filesystem.writeFile', {
-        rootPath: target.rootPath,
-        path: resolveMachineAbsolutePath({ rootPath: target.rootPath, agentRootPath: target.agentRootPath,
-            requestPath: path, pathKind: 'workspace_entry' }),
+    const input = {
+        rootPath: route.rootPath,
+        path: resolveMachineAbsolutePath({ ...route, requestPath: path, pathKind: 'workspace_entry' }),
         content: encodeBase64(contentBytes, 'base64'),
+        ...(target.kind === 'managed' ? { workspace: target.workspace } : {}),
         ...(expectedHash === undefined ? {} : { expectedHash }),
-    }, contentBytes.byteLength > inlineMaxBytes ? { delivery: async ({ context }) => {
+    };
+    const accountId = options?.accountId ?? account?.accountId;
+    const operation = invokeWorkspaceFileSystemAction(account && target.kind !== 'managed' ? { ...target, serverId: account.serverId } : target,
+        'daemon.filesystem.writeFile', input, { ...(accountId ? { accountId } : {}),
+        ...(target.kind !== 'managed' && contentBytes.byteLength > inlineMaxBytes ? { delivery: async ({ context }) => {
         const recoveryObservation = mergeAbortSignals([options?.signal ?? undefined, context.signal]);
         try {
             const sha256 = bytesToHex(await digest('SHA-256', contentBytes));
@@ -294,13 +283,20 @@ export async function workspaceWriteFile(
                 errorCode: normalizeWorkspaceWriteFileErrorCode(readRpcErrorCode(error)),
             };
         } finally { recoveryObservation.dispose(); }
-    } } : undefined);
-    const result = await observeTransferOperation(operation, options?.signal);
-    if (!result.ok) return classifyWorkspaceWriteFileFailure({ success: false, error: result.error,
+    } } : {}) });
+    let result = await observeTransferOperation(operation, options?.signal);
+    if (account && options?.onApprovalPending && result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        result = await withActionAccountRequestSignal({ accountLifetime: account.accountOnlyLifetime }, options.signal ?? undefined,
+            signal => resumeActionExecutionResult({ result, actionId: 'daemon.filesystem.writeFile', actionInput: input,
+                scope: { serverId: account.serverId, accountId: account.accountId }, signal,
+                onApprovalPending: options.onApprovalPending! }));
+    }
+    if (!result.ok) return classifyWorkspaceWriteFileFailure({ ...projectWorkspaceFileSystemActionFailure(result),
         errorCode: normalizeWorkspaceWriteFileErrorCode(result.errorCode) });
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (approval.success) return classifyWorkspaceWriteFileFailure({ success: false, error: 'The Action awaits approval.', errorCode: 'approval_required', approvalArtifactId: approval.data.artifactId });
     const response = FilesystemWriteFileOutputSchema.safeParse(result.result);
     if (!response.success) return classifyWorkspaceWriteFileFailure({ success: false, error: 'The filesystem Action response could not be validated.', errorCode: 'invalid_action_output' });
     return response.data.success ? response.data : classifyWorkspaceWriteFileFailure(response.data);
+    } finally { account?.dispose(); }
 }

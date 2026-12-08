@@ -17,6 +17,8 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveCurrentExternalSessionAgentRoutingId } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
+import { readSessionLiveWorkEligibility } from '@/agent/runtime/session/input/sessionLiveWorkEligibility';
+import { readKnownPendingQueueState } from '@/api/session/pendingQueueState';
 
 export type SessionEligibilityReason = Readonly<{
   kind: 'working' | 'waiting_for_you' | 'subagents_running' | 'unsent_draft' | 'draft_unknown'
@@ -32,19 +34,7 @@ export type SessionEligibility = Readonly<
 export function readSessionActivityEligibility(tracked: TrackedSession, inventory: LiveWorkInventoryV1): Readonly<
   { eligible: true; settledAt: number } | { eligible: false; reasons: readonly SessionEligibilityReason[] }
 > {
-  const items = inventory.items.filter(item => item.ownerRef === tracked);
-  const settledAt = items.find(item => item.category === 'session')?.settledAt;
-  const reasons: SessionEligibilityReason[] = [];
-  if (items.some(item => item.state === 'unknown') || settledAt === undefined
-    || !Number.isSafeInteger(settledAt) || settledAt < 0) reasons.push({ kind: 'activity_unknown' });
-  for (const item of items) {
-    if (item.state !== 'active') continue;
-    const reason: SessionEligibilityReason = item.category === 'attention' ? { kind: 'waiting_for_you' }
-      : item.category === 'agents' ? { kind: 'subagents_running', ...(item.activeCount !== undefined ? { count: item.activeCount } : {}) }
-      : { kind: 'working' };
-    if (!reasons.some(existing => existing.kind === reason.kind)) reasons.push(reason);
-  }
-  return reasons.length || settledAt === undefined ? { eligible: false, reasons } : { eligible: true, settledAt };
+  return readSessionLiveWorkEligibility(inventory.items.filter(item => item.ownerRef === tracked));
 }
 
 export async function readCurrentSessionEligibility(input: Readonly<{
@@ -64,6 +54,10 @@ export async function readCurrentSessionEligibility(input: Readonly<{
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials: access.credentials,
         accountEncryptionMode: access.accountEncryptionMode, rawSession: access.rawSession });
       if (!metadata) return unavailable;
+      // A fresh Session read is the Pending authority for a stop decision: the runner's
+      // projection may not have received a `pending-changed` committed just before it.
+      const serverPending = readKnownPendingQueueState(access.rawSession);
+      if (serverPending && serverPending.pendingCount > 0) return { eligible: false, reasons: [{ kind: 'working' }] };
       const resume = { sessionId: access.sessionId, rawSession: access.rawSession, metadata,
         fallbackMachineId: input.access.machineId };
       const readAcpCatalogSnapshot = async () => {

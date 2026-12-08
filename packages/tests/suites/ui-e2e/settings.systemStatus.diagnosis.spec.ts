@@ -190,6 +190,7 @@ test.describe('ui e2e: System Status + Diagnosis screens', () => {
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/system-status`);
       await expect(page.getByTestId('system-status-screen')).toHaveCount(1, { timeout: 60_000 });
+      await page.getByTestId('system-status-refresh-machine-attribution').click();
       await expect(page.getByTestId('machine-runtime-inventory-summary')).toHaveCount(1, { timeout: 120_000 });
       await expect(page.getByTestId('machine-runtime-inventory-repair-summary')).toHaveCount(1, { timeout: 120_000 });
 

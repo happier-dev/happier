@@ -1,12 +1,12 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     resolveSessionContextLine,
@@ -19,19 +19,24 @@ import {
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { SessionContextChips } from '@/components/sessions/context/SessionContextChips';
-import { Icon } from '@/components/ui/icons/Icon';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { readApprovalSessionEndpointLabels } from './approvalEndpointLabels';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { ApprovalSessionReadingStatus } from './useApprovalSessionReading';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
+    approvalOriginNamesRequester,
     describeApprovalAgent,
     describeApprovalOrigin,
     describeUnnamedApprovalRequester,
     resolveApprovalHomeSentenceName,
 } from './approvalRequesterLabels';
+import { useApprovalAccountLabel } from './useApprovalAccountLabel';
 
 const ApprovalContextLine = React.memo(function ApprovalContextLine(props: Readonly<{
     context: SessionContextPresentation | null;
@@ -56,7 +61,8 @@ const ApprovalContextLine = React.memo(function ApprovalContextLine(props: Reado
  */
 export const ApprovalSessionContextCard = React.memo(function ApprovalSessionContextCard(props: Readonly<{
     session: Session | SessionListRenderableSession | null;
-    machine: Machine | null;
+    /** The asking machine's settled name (`useServerScopedMachineLabel`). */
+    machineLabel: string | null;
     serverId: string | null;
     context: SessionContextPresentation | null;
     /** Source facts let the context-line leaf date an unavailable Home without repainting this card. */
@@ -74,53 +80,78 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     requesterSessionId?: string | null;
     requesterStatus?: ApprovalSessionReadingStatus;
     requesterAgentId: string | null;
+    /** The Account the request was admitted for; names the person who asked when no Session or Agent did. */
+    requesterAccountId?: string | null;
     requesterSurface: string;
+    /** Happier's own host asked (Guard's Asks); a Session it names is the work's owner, not the requester. */
+    requestedByGuard?: boolean;
 }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
     const homeName = props.homeName?.trim() || null;
-    const namedSession = props.sessionName?.trim() || null;
+    const guard = props.requestedByGuard === true;
+    const isRecordingVisible = useSessionRecordingVisibility();
+    // The person who asked, as this viewer may see them: You, a known name, or nothing (never guessed).
+    const personLabel = useApprovalAccountLabel(props.serverId, guard ? undefined : props.requesterAccountId?.trim() || undefined);
+    const requesterId = props.requesterSessionId ?? props.session?.id;
+    const recordingVisible = !requesterId || isRecordingVisible({ sessionId: requesterId,
+        serverId: props.serverId ?? props.session?.serverId });
+    const namedSession = guard || !recordingVisible ? null : props.sessionName?.trim() || null;
     // A session this device cannot name is never shown by its id: it reads by where it lives.
     const sentenceHome = homeName ?? resolveApprovalHomeSentenceName(props.serverId);
     const sessionTitle = namedSession
-        ?? (props.requesterSessionId?.trim() && props.requesterStatus !== 'resolving' ? describeUnnamedApprovalRequester(props.requesterSurface, sentenceHome) : null);
-    const agentLabel = describeApprovalAgent(props.requesterAgentId);
-    const originLabel = describeApprovalOrigin(props.requesterSurface);
+        ?? (!guard && props.requesterSessionId?.trim() && props.requesterStatus !== 'resolving' ? describeUnnamedApprovalRequester(props.requesterSurface, sentenceHome) : null);
+    // The agent that asked: the request's own record, else the asking Session's Agent (R12 (d)).
+    const sessionAgentId = guard || !props.session ? null
+        : resolveAgentIdFromSessionMetadata(readSessionOwnerMetadataView(props.session));
+    const agentLabel = recordingVisible ? describeApprovalAgent(props.requesterAgentId ?? sessionAgentId) : null;
+    // A named Agent is the more exact fact than "Asked by an agent" or "Asked by Happier": one fact once.
+    const surface = props.requesterSurface.trim();
+    const originLabel = guard || (agentLabel && (surface === 'system' || surface === 'agent' || surface === 'session_agent'))
+        ? null : describeApprovalOrigin(props.requesterSurface);
     const endpointLabels = readApprovalSessionEndpointLabels({
-        session: props.session,
-        machine: props.machine,
+        session: recordingVisible ? props.session : null,
+        machine: null,
     });
-    const machineLabel = endpointLabels.machineLabel;
-    const pathLabel = props.serverId ? props.context?.workspace?.label ?? null : endpointLabels.pathLabel;
+    const machineLabel = recordingVisible ? props.machineLabel : null;
+    const pathLabel = !recordingVisible ? null : props.serverId ? props.context?.workspace?.label ?? null : endpointLabels.pathLabel;
     // Each fact once: the chips carry the machine and the folder, so the context line leaves the
     // folder out. The Home is named by this section's own Home line (the app's name for it, not the address the
     // session context falls back to), so the context line carries only what else is known.
-    const contextLine = resolveSessionContextLine(
+    const contextLine = guard || !recordingVisible ? null : resolveSessionContextLine(
         props.context ? { segments: props.context.segments.filter((segment) => segment.kind !== 'home') } : null,
         { showWorkspace: !pathLabel },
     );
     // While the asking session is read, its line is held by a neutral placeholder: nothing claims it is
     // elsewhere, and nothing else takes the lead only to be replaced when the name lands.
-    const sessionResolving = !namedSession && props.requesterStatus === 'resolving' && Boolean(props.requesterSessionId?.trim());
-    const homeLabel = namedSession || (!sessionTitle && !sessionResolving)
+    const sessionResolving = !guard && !namedSession && props.requesterStatus === 'resolving' && Boolean(props.requesterSessionId?.trim());
+    const homeLabel = guard ? null : namedSession || (!sessionTitle && !sessionResolving)
         ? homeName ?? props.homeDisplayId?.trim() ?? null
         // "A session on <Home>" already names the Home.
         : sentenceHome ? null : props.homeDisplayId?.trim() ?? null;
 
-    if (!sessionTitle && !sessionResolving && !pathLabel && !machineLabel && !agentLabel && !originLabel && !homeLabel) {
+    // The main line names who asked: the session, else the Agent or an origin that is itself the asker ("Asked by
+    // Happier"), else the person (You, or their name). A Home's label never stands in for them, and a channel alone
+    // ("Asked from the command line") names no one: with nobody to name, the section is left out (UI refinements
+    // 2026-11-25 14:53Z, item 3).
+    const noSession = !sessionTitle && !sessionResolving;
+    const askerLine = noSession && (agentLabel || (originLabel && approvalOriginNamesRequester(surface)))
+        ? joinHappierFacts(agentLabel, originLabel) : null;
+    const personLeads = noSession && !askerLine && Boolean(personLabel);
+    if (!guard && !sessionTitle && !sessionResolving && !askerLine && !personLeads) {
         return null;
     }
-    // The section always leads with one main line: the session, else the Home that asked (by its
-    // name, so it is not also repeated as a "Home: …" fact), else who asked and how.
-    const homeLeads = !sessionTitle && !sessionResolving && Boolean(homeLabel);
-    const requesterFacts = agentLabel || originLabel ? joinHappierFacts(agentLabel, originLabel) : null;
-    const factsLead = !sessionTitle && !sessionResolving && !homeLeads;
-    const mainLine = sessionTitle ?? (homeLeads ? homeLabel : requesterFacts);
+    // Who asked, how, and from which Home: one quiet facts line, not a separate "Home: …" label.
+    const requesterFacts = askerLine ? homeLabel
+        : agentLabel || originLabel || homeLabel ? joinHappierFacts(agentLabel, originLabel, homeLabel) : null;
+    const mainLine = guard ? t('detailPages.approval.requesterGuard') : sessionTitle ?? askerLine ?? (personLeads ? personLabel : null);
 
     return (
         <ItemGroup
             title={t('detailPages.approval.contextTitle')}
-            description={t('detailPages.approval.contextDescription')}
+            // The description promises a session only when one asked.
+            description={t(guard ? 'detailPages.approval.requesterGuardDescription'
+                : sessionTitle || sessionResolving ? 'detailPages.approval.contextDescription' : 'detailPages.approval.contextDescriptionNoSession')}
         >
         <SectionContentRow>
         <View style={styles.card}>
@@ -135,30 +166,28 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
                             <SessionContextChips machineLabel={machineLabel} pathLabel={pathLabel} />
                         </View>
                     ) : null}
-                    {contextLine || props.contextFacts ? <ApprovalContextLine context={props.context}
+                    {recordingVisible && (contextLine || (!guard && props.contextFacts)) ? <ApprovalContextLine context={props.context}
                         facts={props.contextFacts} showWorkspace={!pathLabel} /> : null}
-                    {homeLabel && !homeLeads ? (
-                        <Text style={styles.homeLabel}>{t('actionConfirmations.homeTarget', { serverId: homeLabel })}</Text>
-                    ) : null}
                 </View>
 
-                {props.session?.id ? (
-                    <Pressable
+                {!guard && props.session?.id ? (
+                    <IconButton
                         testID="approvals.open-session"
-                        accessibilityRole="button"
                         accessibilityLabel={t('runs.openSession')}
+                        iconName="arrow-square-out"
+                        size={32}
+                        iconSize={16}
+                        surfaceRadius={10}
+                        tone="primary"
                         onPress={() => router.push(buildScopedSessionRouteHref({
                             sessionId: props.session!.id,
                             serverId: props.serverId,
                         }))}
-                        style={({ pressed }) => [styles.openButton, pressed && styles.openButtonPressed]}
-                    >
-                        <Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />
-                    </Pressable>
+                    />
                 ) : null}
             </View>
 
-            {requesterFacts && !factsLead ? (
+            {requesterFacts ? (
                 // Who asked and how it arrived, as one quiet line of words (never the stored enum).
                 <Text testID="approvals.requester-origin" style={styles.metaText}>
                     {requesterFacts}
@@ -204,18 +233,5 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 13,
         color: theme.colors.text.secondary,
         lineHeight: 18,
-    },
-    openButton: {
-        width: 32,
-        height: 32,
-        borderRadius: 10,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
-    },
-    openButtonPressed: {
-        backgroundColor: theme.colors.surface.pressedOverlay,
     },
 }));

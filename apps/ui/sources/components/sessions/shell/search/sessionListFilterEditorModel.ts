@@ -1,10 +1,9 @@
-import type { SessionListScopeV1 } from '@happier-dev/protocol';
-import {
-    listSessionPresentationStatesForWorkStatusFilterV1,
-    SESSION_WORK_STATUS_FILTERS_V1,
-    type SessionWorkStatusFilterV1,
-} from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
+import type { SessionWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ProjectPickerOption } from '@/components/projects/useProjectPickerOptions';
+import type { QualifiedSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type {
     SelectionListOption,
     SelectionListSelection,
@@ -65,10 +64,10 @@ export type SessionListFilterEditorLabels = Readonly<{
     projectIsNot: string;
 }>;
 
-export type SessionListFilterProjectOption = QualifiedProjectKeyV1 & Readonly<{
-    label: string;
-    disabled?: boolean;
-}>;
+export type SessionListFilterProjectOption = ProjectPickerOption;
+
+export type SessionListFilterAgentOption = Readonly<{ agentTargetKey: string; label: string; disabled?: boolean }>;
+export type SessionListFilterSectionOption = QualifiedSessionSectionV1 & Readonly<{ label: string; disabled?: boolean }>;
 
 export function readSessionListFilterStatusLabel(
     choice: SessionWorkStatusFilterV1,
@@ -88,17 +87,18 @@ export function buildSessionListFilterProjectOptionId(project: QualifiedProjectK
     return `project:${JSON.stringify([project.serverId.trim(), project.projectKey.trim()])}`;
 }
 
-function projectKey(project: QualifiedProjectKeyV1): string {
-    return buildSessionListFilterProjectOptionId(project);
+/** Keep the first presentation of each qualified Project in the Sessions filter choices. */
+export function uniqueSessionListFilterProjects(projects: readonly SessionListFilterProjectOption[]): SessionListFilterProjectOption[] {
+    const seen = new Set<string>();
+    return projects.filter((project) => {
+        const id = buildSessionListFilterProjectOptionId(project);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+    });
 }
 
-/** A choice is selected when the filter holds every presentation state of its Work status. */
-function isStatusChoiceSelected(filters: SessionListViewFilters, choice: SessionWorkStatusFilterV1): boolean {
-    const selected = new Set(filters.statuses ?? []);
-    return listSessionPresentationStatesForWorkStatusFilterV1(choice).every((state) => selected.has(state));
-}
-
-/** Project and status describe Sessions; a Runs-only view has neither fact. */
+/** Project describes Sessions; Runs have their own canonical work Status. */
 function offersSessionFacets(filters: SessionListViewFilters, fixedShow: SessionListViewFilters['show'] | undefined): boolean {
     return (fixedShow ?? filters.show) !== 'runs';
 }
@@ -219,19 +219,16 @@ function selectedIds(
         selected.add(`inactive:${includeInactive ? 'show' : 'hide'}`);
     }
     for (const serverId of filters.homeServerIds) selected.add(`home:${serverId}`);
-    for (const audience of filters.audiences) {
+    for (const audience of filters.audiences.include) {
         selected.add(encodeId('audience', buildQualifiedAudienceSelectionKey(audience)));
     }
-    for (const tag of filters.tagIds) {
+    for (const tag of filters.tagIds.include) {
         selected.add(buildSessionListFilterTagOptionId(tag));
-    }
-    for (const choice of SESSION_WORK_STATUS_FILTERS_V1) {
-        if (isStatusChoiceSelected(filters, choice)) selected.add(`status:${choice}`);
     }
     const excluding = (filters.projects?.include.length ?? 0) === 0 && (filters.projects?.exclude.length ?? 0) > 0;
     if (filters.projects) selected.add(excluding ? 'project-mode:exclude' : 'project-mode:include');
     for (const project of excluding ? filters.projects!.exclude : filters.projects?.include ?? []) {
-        selected.add(projectKey(project));
+        selected.add(buildSessionListFilterProjectOptionId(project));
     }
     return selected;
 }
@@ -320,19 +317,15 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
             disabled: tag.disabled,
         }));
     const sessionFacets = offersSessionFacets(input.filters, input.fixedShow);
-    const statusOptions: SelectionListOption[] = SESSION_WORK_STATUS_FILTERS_V1.map((choice) => ({
-        id: `status:${choice}`,
-        label: readSessionListFilterStatusLabel(choice, input.labels),
-    }));
     const excludingProjects = (input.filters.projects?.include.length ?? 0) === 0
         && (input.filters.projects?.exclude.length ?? 0) > 0;
     const chosenProjects = excludingProjects ? input.filters.projects!.exclude : input.filters.projects?.include ?? [];
-    const listedProjects = (input.projects ?? []).filter((project) => homeSet.has(project.serverId));
-    const listedProjectIds = new Set(listedProjects.map(projectKey));
+    const listedProjects = uniqueSessionListFilterProjects((input.projects ?? []).filter((project) => homeSet.has(project.serverId)));
+    const listedProjectIds = new Set(listedProjects.map(buildSessionListFilterProjectOptionId));
     const projectOptions: SelectionListOption[] = [
-        ...listedProjects.map((project) => ({ id: projectKey(project), label: project.label, disabled: project.disabled })),
-        ...chosenProjects.filter((project) => !listedProjectIds.has(projectKey(project)))
-            .map((project) => ({ id: projectKey(project), label: project.projectKey })),
+        ...listedProjects.map((project) => ({ id: buildSessionListFilterProjectOptionId(project), label: project.label, disabled: project.disabled })),
+        ...chosenProjects.filter((project) => !listedProjectIds.has(buildSessionListFilterProjectOptionId(project)))
+            .map((project) => ({ id: buildSessionListFilterProjectOptionId(project), label: project.projectKey })),
     ];
     const showOptionsAvailable = showOptions.some((option) => option.disabled !== true);
     const archivedOptions: SelectionListOption[] = input.archivedLabel
@@ -386,12 +379,6 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
                     options: [
                         { id: 'coordinator:only', label: input.labels.onlyCoordinators, subtitle: input.labels.onlyCoordinatorsDescription },
                     ],
-                }] : []),
-                ...(sessionFacets ? [{
-                    kind: 'static' as const,
-                    id: 'status',
-                    title: input.labels.status,
-                    options: statusOptions,
                 }] : []),
                 ...(sessionFacets && projectOptions.length > 0 ? [{
                     kind: 'static' as const,
@@ -470,6 +457,7 @@ function parseQualifiedKey(value: string): readonly string[] | null {
 }
 
 export type SessionListFilterEditorSelectionContext = Readonly<{
+    operator?: 'is' | 'is_not';
     /**
      * Audience selectors this host pins (the parent Team inside Team Sessions).
      * A pinned Team is the corpus the person is browsing, so choosing one of its
@@ -485,7 +473,9 @@ function reduceAudienceSelection(
     context: SessionListFilterEditorSelectionContext | undefined,
 ): SessionListViewFilters {
     const key = buildQualifiedAudienceSelectionKey(audience);
-    const exists = filters.audiences.some((candidate) => buildQualifiedAudienceSelectionKey(candidate) === key);
+    const operator = context?.operator ?? 'is';
+    const selected = operator === 'is_not' ? filters.audiences.exclude : filters.audiences.include;
+    const exists = selected.some((candidate) => buildQualifiedAudienceSelectionKey(candidate) === key);
     const pinnedTeamKey = audience.kind === 'group'
         ? buildQualifiedAudienceSelectionKey({
             serverId: audience.serverId,
@@ -493,31 +483,36 @@ function reduceAudienceSelection(
             teamId: audience.teamId,
           })
         : null;
-    const narrowsPinnedTeam = pinnedTeamKey !== null
+    const narrowsPinnedTeam = operator === 'is' && pinnedTeamKey !== null
         && context?.fixedAudienceKeys?.has(pinnedTeamKey) === true;
     const viewContext = narrowsPinnedTeam && audience.kind === 'group'
         ? { kind: 'team' as const, team: { serverId: audience.serverId, teamId: audience.teamId } }
         : undefined;
 
     if (!exists && narrowsPinnedTeam) {
-        return normalizeSessionListViewFilters({
-            ...filters,
-            audiences: [
-                ...filters.audiences.filter(
+        return normalizeSessionListViewFilters(replaceSetCondition(filters, 'audiences', operator, [
+                ...selected.filter(
                     (candidate) => buildQualifiedAudienceSelectionKey(candidate) !== pinnedTeamKey,
                 ),
                 audience,
-            ],
-        }, viewContext);
+            ]), viewContext);
     }
 
-    const remaining = filters.audiences.filter(
+    const remaining = selected.filter(
         (candidate) => buildQualifiedAudienceSelectionKey(candidate) !== key,
     );
-    return normalizeSessionListViewFilters({
-        ...filters,
-        audiences: exists ? remaining : [...filters.audiences, audience],
-    }, viewContext);
+    return normalizeSessionListViewFilters(replaceSetCondition(filters, 'audiences', operator,
+        exists ? remaining : [...selected, audience]), viewContext);
+}
+
+function replaceSetCondition(
+    filters: SessionListViewFilters,
+    fieldId: 'audiences' | 'tagIds',
+    operator: 'is' | 'is_not',
+    values: readonly (QualifiedAudienceSelection | QualifiedTagAddress)[],
+): SessionListViewFilters {
+    const field = sessionWorkFilterFields.find(candidate => candidate.id === fieldId)!;
+    return { ...field.conditions!.replace(filters, { operator, values: [...values] }), searchQuery: filters.searchQuery };
 }
 
 export function reduceSessionListFilterEditorSelection(
@@ -551,16 +546,6 @@ export function reduceSessionListFilterEditorSelection(
     if (optionId === 'source:all') return { ...filters, source: 'all' };
     if (optionId === 'source:persisted') return { ...filters, source: 'persisted' };
     if (optionId === 'source:direct') return { ...filters, source: 'direct' };
-    if (optionId.startsWith('status:')) {
-        const choice = SESSION_WORK_STATUS_FILTERS_V1.find((candidate) => `status:${candidate}` === optionId);
-        if (!choice) return filters;
-        const states = listSessionPresentationStatesForWorkStatusFilterV1(choice);
-        const { statuses: current = [], ...rest } = filters;
-        const next = isStatusChoiceSelected(filters, choice)
-            ? current.filter((state) => !states.includes(state))
-            : [...new Set([...current, ...states])];
-        return next.length > 0 ? { ...rest, statuses: next } : rest;
-    }
     if (optionId === 'project-mode:include' || optionId === 'project-mode:exclude') {
         if (!filters.projects) return filters;
         const chosen = [...filters.projects.include, ...filters.projects.exclude];
@@ -574,9 +559,9 @@ export function reduceSessionListFilterEditorSelection(
         if (!parts || parts.length !== 2 || !parts[0] || !parts[1]) return filters;
         const project = { serverId: parts[0], projectKey: parts[1] };
         const excluding = (filters.projects?.include.length ?? 0) === 0 && (filters.projects?.exclude.length ?? 0) > 0;
-        const key = projectKey(project);
-        const toggle = (list: readonly QualifiedProjectKeyV1[]) => list.some((candidate) => projectKey(candidate) === key)
-            ? list.filter((candidate) => projectKey(candidate) !== key)
+        const key = buildSessionListFilterProjectOptionId(project);
+        const toggle = (list: readonly QualifiedProjectKeyV1[]) => list.some((candidate) => buildSessionListFilterProjectOptionId(candidate) === key)
+            ? list.filter((candidate) => buildSessionListFilterProjectOptionId(candidate) !== key)
             : [...list, project];
         const include = excluding ? filters.projects?.include ?? [] : toggle(filters.projects?.include ?? []);
         const exclude = excluding ? toggle(filters.projects?.exclude ?? []) : filters.projects?.exclude ?? [];
@@ -599,13 +584,12 @@ export function reduceSessionListFilterEditorSelection(
         if (!parts || parts.length !== 2) return filters;
         const tag = { serverId: parts[0]!, tagId: parts[1]! };
         const key = buildQualifiedTagAddressKey(tag);
-        const exists = filters.tagIds.some((candidate) => buildQualifiedTagAddressKey(candidate) === key);
-        return normalizeSessionListViewFilters({
-            ...filters,
-            tagIds: exists
-                ? filters.tagIds.filter((candidate) => buildQualifiedTagAddressKey(candidate) !== key)
-                : [...filters.tagIds, tag],
-        });
+        const operator = context?.operator ?? 'is';
+        const selected = operator === 'is_not' ? filters.tagIds.exclude : filters.tagIds.include;
+        const exists = selected.some((candidate) => buildQualifiedTagAddressKey(candidate) === key);
+        return normalizeSessionListViewFilters(replaceSetCondition(filters, 'tagIds', operator, exists
+            ? selected.filter(candidate => buildQualifiedTagAddressKey(candidate) !== key)
+            : [...selected, tag]));
     }
     if (optionId.startsWith('audience:')) {
         const parts = parseQualifiedKey(optionId.slice('audience:'.length));

@@ -1,7 +1,10 @@
 import type { HappierPortableStyle } from '../portableTypes.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from './focusVisible.js';
+import { happierHoverPaintTransitionStyle } from './pressFeedback.js';
 
 export const HAPPIER_ICON_BUTTON_SIZE = 28;
+/** How far a plain icon button's box reaches past its drawn glyph on each side: a trailing button's glyph, not its box, ends on its row's edge, and a label that takes the button's place keeps that edge too. */
+export const HAPPIER_ICON_BUTTON_HIT_PAD = 4;
 /** A `well` is the object on its row (the phone toolbar's Filters and ⋯ beside the search), not a glyph in a rail. */
 export const HAPPIER_ICON_BUTTON_WELL_SIZE = 34;
 
@@ -21,6 +24,25 @@ export function resolveHappierIconButtonRadius(size: number, variant: HappierIco
   return variant === 'plain' ? Math.round(size * 0.28) : size / 2;
 }
 
+const ICON_BUTTON_FRAME: HappierPortableStyle = {
+  alignItems: 'center',
+  justifyContent: 'center',
+  // The frame is the hit box; the ring belongs to the drawn square (`surface`).
+  ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+};
+const ICON_BUTTON_FRAMES: readonly [HappierPortableStyle, HappierPortableStyle] = [
+  Object.freeze({ ...ICON_BUTTON_FRAME }),
+  Object.freeze({ ...ICON_BUTTON_FRAME, opacity: 0.5 }),
+];
+
+/**
+ * The press frame alone, shared per disabled state: a press host that never paints reads this rather than building
+ * the drawn square's style (fill, hover timing, ring) only to discard it.
+ */
+export function resolveHappierIconButtonFrame(disabled: boolean): HappierPortableStyle {
+  return ICON_BUTTON_FRAMES[disabled ? 1 : 0];
+}
+
 /**
  * The shared visible icon-control chrome; adapters supply their semantic theme colors.
  *
@@ -37,6 +59,8 @@ export function resolveHappierIconButtonChrome(input: Readonly<{
   pressed: boolean;
   focused: boolean;
   disabled: boolean;
+  /** Keeps the hover fill immediate both ways (the shared hover timing otherwise fades it out). */
+  reducedMotion?: boolean;
   colors: Readonly<{
     background: string;
     border: string;
@@ -47,13 +71,7 @@ export function resolveHappierIconButtonChrome(input: Readonly<{
   }>;
 }>): Readonly<{ frame: HappierPortableStyle; surface: HappierPortableStyle }> {
   return {
-    frame: {
-      alignItems: 'center',
-      justifyContent: 'center',
-      ...(input.disabled ? { opacity: 0.5 } : {}),
-      // The frame is the hit box; the ring belongs to the drawn square (`surface`).
-      ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
-    },
+    frame: resolveHappierIconButtonFrame(input.disabled),
     surface: {
       width: input.size,
       height: input.size,
@@ -66,6 +84,8 @@ export function resolveHappierIconButtonChrome(input: Readonly<{
             : input.variant === 'plain' ? undefined : input.colors.background,
       ...(input.variant === 'outlined' ? { borderWidth: 1, borderColor: input.colors.border } : {}),
       ...happierFocusRingStyle({ visible: input.focused, color: input.colors.focus }),
+      // The fill lives here, not on the press frame: it takes the shared hover timing (in at once, out over the fade).
+      ...happierHoverPaintTransitionStyle(input.hovered || input.pressed, input.reducedMotion === true),
     },
   };
 }

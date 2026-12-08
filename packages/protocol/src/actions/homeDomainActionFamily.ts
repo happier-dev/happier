@@ -1,9 +1,17 @@
+import { ReviewCommentOperationErrorCodeV1Schema } from '../reviews/comments/actions.js';
+import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfilePreparedRequestV1 } from '../account/publicProfilePublication.js';
-import { ACTION_ID_FAMILIES_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+  COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
+import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
+import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema,
+  PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1, type ReviewHumanActionIdV1 } from './actionIdsReviewHumanV1.js';
 import { FriendsMutationErrorSchema } from '../social/friends.js';
 
 import {
@@ -17,11 +25,14 @@ import {
 } from '../identity/providers.js';
 import {
   MANAGED_GITHUB_APP_ACTION_IDS_V1,
+  MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1,
+  ManagedGitHubAppsListInputV1Schema,
   type ManagedGitHubAppActionIdV1,
 } from '../identity/githubApps.js';
 import { getActionSpec } from './actionSpecs.js';
+import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { bindHomeDomainHttpRequestV1, type HomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
-import { HomeGovernanceErrorV1Schema } from '../home/governance/errors.js';
+import { HomeGovernanceErrorV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '../home/governance/errors.js';
 import { HomeSettingsInvalidErrorV1Schema } from '../home/governance/settings.js';
 import { TeamErrorV1Schema } from '../teams/errors.js';
 import { TeamIdentityErrorV1Schema } from '../teams/identity/errors.js';
@@ -32,11 +43,18 @@ import { ManagedIdentityProviderErrorV1Schema } from '../identity/providers.js';
 import { ManagedGitHubAppErrorV1Schema } from '../identity/githubApps.js';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '../auth/accountDirectory.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
+import { DeploymentActionFailureV1Schema } from '../deployments/deploymentActionsV1.js';
+import { ProjectDeploymentDefaultsFailureV1Schema } from '../projects/projectDeploymentDefaultsV1.js';
 import {
-  SHARED_SAVED_SECRET_ACTION_IDS_V1,
   SavedSecretResourceActionErrorV1Schema,
-  type SharedSavedSecretActionIdV1,
 } from '../account/settings/savedSecretResourceActionsV1.js';
+import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, type SharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
+import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
+import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
+import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
+import { PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
+import { CommunityIndexActionErrorV1Schema } from '../registries/communityIndexV1.js';
+import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -51,31 +69,55 @@ import {
  */
 type AccountProfileHomeDomainActionIdV1 = Exclude<typeof ACTION_ID_FAMILIES_V1.account_profile[number], 'account.public_profile.preview'>;
 export const HOME_DOMAIN_ACTION_IDS_V1 = [
+  ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
+  ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+  HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+  USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
+  PLANS_RESET_REDEEM_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
+  ...Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
   ...HOME_IDENTITY_ACTION_IDS_V1,
   ...TEAM_HOME_ACTION_IDS_V1,
   ...MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
   ...MANAGED_GITHUB_APP_ACTION_IDS_V1,
-  ...SHARED_SAVED_SECRET_ACTION_IDS_V1,
+  ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
+  ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
+  ...ACTION_ID_FAMILIES_V1.collection_space_membership,
+  ...ACTION_ID_FAMILIES_V1.review_reads,
+  ...Object.values(REVIEW_HUMAN_ACTION_IDS_V1),
   'session.delete',
   'session.section.set',
   'session.tags.set',
+  PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1,
+  'projects.deploymentDefaults.set',
 ] as const;
 
 export type HomeDomainActionIdV1 =
+  | typeof ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1
+  | typeof ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1
+  | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
+  | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
+  | typeof PLANS_RESET_REDEEM_ACTION_ID
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
   | HomeGovernanceActionIdV1
+  | typeof COMMUNITY_INDEX_ACTION_IDS_V1[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1]
   | HomeIdentityActionIdV1
   | typeof TEAM_HOME_ACTION_IDS_V1[number]
   | ManagedIdentityProviderActionIdV1
   | ManagedGitHubAppActionIdV1
-  | SharedSavedSecretActionIdV1
+  | SharedSavedSecretHomeActionIdV1
+  | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
-  | 'session.delete' | 'session.section.set' | 'session.tags.set';
+  | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]
+  | typeof ACTION_ID_FAMILIES_V1.review_reads[number]
+  | ReviewHumanActionIdV1
+  | 'session.delete' | 'session.section.set' | 'session.tags.set'
+  | typeof PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1
+  | 'projects.deploymentDefaults.set';
 
 export const HomeDomainActionIdV1Schema = lazyZodSchema(() => z.enum(HOME_DOMAIN_ACTION_IDS_V1));
 
@@ -86,6 +128,14 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
 }
 
 const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
+  CommunityIndexActionErrorV1Schema,
+  ArtifactQuotaExceededV1Schema,
+  AlwaysOnAddOnSetFailureV1Schema,
+  AlwaysOnServerEnrollmentSetFailureV1Schema,
+  HomeMonitorPlacementSetFailureV1Schema,
+  PlanResetRedeemFailureV1Schema,
+  ReviewHumanErrorV1Schema,
+  lazyZodSchema(() => z.strictObject({ error: ReviewCommentOperationErrorCodeV1Schema })),
   AccountUsernameUpdateErrorV1Schema,
   FriendsMutationErrorSchema,
   HomeGovernanceErrorV1Schema,
@@ -98,6 +148,8 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   ManagedGitHubAppErrorV1Schema,
   AccountDirectoryRouteErrorResponseV1Schema,
   SavedSecretResourceActionErrorV1Schema,
+  DeploymentActionFailureV1Schema,
+  ProjectDeploymentDefaultsFailureV1Schema,
 ] as const;
 
 type HomeDomainActionObjectErrorV1 = z.infer<
@@ -108,7 +160,8 @@ type HomeDomainActionObjectErrorV1 = z.infer<
 export type HomeDomainActionErrorCodeV1 =
   | HomeDomainActionObjectErrorV1['error']
   | z.infer<typeof ProviderErrorV1Schema>['code']
-  | 'session_absent' | 'session_active' | 'session_delete_conflict';
+  | 'session_absent' | 'session_active' | 'session_delete_conflict'
+  | z.infer<typeof HostedDataViewActionFailureV1Schema>['code'];
 
 // The session DELETE route predates typed error codes. Keep its exact released
 // refusals at the same Home error boundary as the other domain envelopes.
@@ -124,10 +177,19 @@ const SessionDeleteRefusalSchema = lazyZodSchema(() => z.strictObject({
 export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   code: HomeDomainActionErrorCodeV1;
   details: unknown;
+  actionDetails?: ReturnType<typeof projectAccountErasureDeploymentActionDetailsV1>;
 }> | null {
+  const hostedDataView = HostedDataViewActionFailureV1Schema.safeParse(value);
+  if (hostedDataView.success) return { code: hostedDataView.data.code, details: hostedDataView.data };
   for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
     const parsed = schema.safeParse(value);
-    if (parsed.success) return { code: parsed.data.error, details: parsed.data };
+    if (parsed.success) return {
+      code: parsed.data.error,
+      details: parsed.data,
+      ...(parsed.data.error === 'account_erasure_deployment_cleanup_required' && 'blocker' in parsed.data
+        ? { actionDetails: projectAccountErasureDeploymentActionDetailsV1(parsed.data.blocker) }
+        : {}),
+    };
   }
   const sessionDelete = SessionDeleteRefusalSchema.safeParse(value);
   if (sessionDelete.success) return {
@@ -177,6 +239,12 @@ export function homeDomainActionInputSchemaV1(actionId: HomeDomainActionIdV1): z
   return getActionSpec(actionId).inputSchema;
 }
 
+/** The row owns any distinct host-prepared grammar consumed by HTTP binding and authorization. */
+export function homeDomainActionHttpWireInputSchemaV1(actionId: HomeDomainActionIdV1): z.ZodMiniType {
+  const spec = getActionSpec(actionId);
+  return spec.serverTransport?.inputSchema ?? spec.inputSchema;
+}
+
 /** Bind the exact Action row and strict input to its Home-local HTTP request. */
 export function bindHomeDomainActionHttpRequestV1(
   actionId: HomeDomainActionIdV1,
@@ -184,9 +252,23 @@ export function bindHomeDomainActionHttpRequestV1(
 ): HomeDomainHttpRequestV1 {
   const request = bindHomeDomainHttpRequestV1({
     transport: homeDomainActionTransportV1(actionId),
-    inputSchema: homeDomainActionInputSchemaV1(actionId),
+    inputSchema: homeDomainActionHttpWireInputSchemaV1(actionId),
     input,
   });
+  if (actionId === 'review.get') {
+    const { includeContentArtifact, ...body } = ReviewGetRequestV1Schema.parse(request.body);
+    // Older Homes ignore this projection hint and receive the same closed POST body.
+    return includeContentArtifact
+      ? { ...request, path: `${request.path}?${REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1}=true`, body }
+      : request;
+  }
+  if (actionId === 'identity.githubApps.list') {
+    const { registrationId, ...body } = ManagedGitHubAppsListInputV1Schema.parse(request.body);
+    // Older Homes ignore the selector and use the same closed POST body.
+    if (registrationId !== undefined) {
+      return { ...request, path: `${request.path}?${MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1}=${encodeURIComponent(registrationId)}`, body };
+    }
+  }
   // Both closed input shapes belong to the same admitted Action. Finite Team
   // probes keep their route; known catalog sets use the existing discovery route.
   return actionId === 'teams.credentials.entitled.list' && request.body

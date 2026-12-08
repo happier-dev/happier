@@ -7,6 +7,9 @@ import {
   moveFileWithCrossDeviceFallback,
 } from '@/utils/fs/moveFileWithCrossDeviceFallback';
 import { writeFileHandleFully } from '@happier-dev/transfers/node';
+import { createTransferPayloadChunkReader, resolveTransferPayloadManifestHash, resolveTransferPayloadSizeBytes,
+  type TransferPayloadSource } from './transferPayloadSource';
+import { resolveDirectPeerTransferChunkBytes } from './transferRuntimeConfig';
 
 export type TransferPayloadFileResult = Readonly<{
   destinationPath: string;
@@ -19,6 +22,38 @@ export type TransferPayloadFileSink = Readonly<{
   finalize: (expectedManifestHash: string) => Promise<TransferPayloadFileResult>;
   abort: () => Promise<void>;
 }>;
+
+/** Materialize callback-backed bytes through the incumbent hash/commit sink. */
+export async function writeTransferPayloadSourceToFile(input: Readonly<{
+  source: TransferPayloadSource; destinationPath: string; signal?: AbortSignal;
+  expectedSizeBytes?: number; expectedManifestHash?: string;
+}>): Promise<TransferPayloadFileResult> {
+  input.signal?.throwIfAborted();
+  const sizeBytes = await resolveTransferPayloadSizeBytes(input.source);
+  const manifestHash = await resolveTransferPayloadManifestHash(input.source);
+  if ((input.expectedSizeBytes !== undefined && sizeBytes !== input.expectedSizeBytes)
+    || (input.expectedManifestHash !== undefined && manifestHash !== input.expectedManifestHash)) {
+    throw new Error('Transfer source does not match the admitted payload');
+  }
+  input.signal?.throwIfAborted();
+  const sink = await createTransferPayloadFileSink({ destinationPath: input.destinationPath });
+  const reader = createTransferPayloadChunkReader(input.source, sizeBytes);
+  try {
+    let offset = 0;
+    const chunkSizeBytes = resolveDirectPeerTransferChunkBytes();
+    while (offset < sizeBytes) {
+      input.signal?.throwIfAborted();
+      const bytes = await reader.readChunk({ offset, length: Math.min(chunkSizeBytes, sizeBytes - offset) });
+      if (bytes.length === 0) throw new Error('Transfer source ended before its admitted size');
+      await sink.appendChunk(bytes);
+      offset += bytes.length;
+    }
+    input.signal?.throwIfAborted();
+    if (offset !== sizeBytes) throw new Error('Transfer source exceeds its admitted size');
+    return await sink.finalize(manifestHash);
+  } catch (error) { await sink.abort(); throw error; }
+  finally { await reader.close().catch(() => undefined); }
+}
 
 export async function createTransferPayloadFileSink(input: Readonly<{
   destinationPath: string;

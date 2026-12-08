@@ -126,7 +126,7 @@ export async function mutateProfileTransferInTx(tx: Tx, input: Readonly<{
     // Transfer certifies the complete Profile prefix. Exclude its content
     // writers before scanning; a control-row CAS alone cannot cover new rows.
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId,
-        isAccountLocalProfileTransfer(mutation) ? "exclusive" : "content");
+        isAccountLocalProfileTransfer(mutation) ? "exclusive" : "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     const current = await readProfileTransferControlInTx(tx, input);

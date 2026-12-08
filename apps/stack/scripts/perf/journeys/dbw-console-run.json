@@ -1,0 +1,86 @@
+{
+  "id": "dbw-console-run",
+  "intent": "In the Workbench Console, run one read statement and wait for its result grid. The statement is entered before the measured window, so it covers Run, the worker and the rendered rows. Bind REPLACE_WITH_CONSOLE_PATH to the exact mounted Machine or Environment Workbench path ending in /console, in a per-run copy passed with --journey.",
+  "prepare": [
+    {
+      "op": "open",
+      "path": "/?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "[data-testid=\"app-rail\"]"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "eval",
+        "(() => { if ([\"REPLACE_WITH_CONSOLE_PATH\"].some(id => id.includes('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable fixture address before capture'); return true; })()"
+      ]
+    },
+    {
+      "op": "open",
+      "path": "/REPLACE_WITH_CONSOLE_PATH?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        ".monaco-editor [role=\"textbox\"]"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "click",
+        ".monaco-editor"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "press",
+        "Control+a"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "keyboard",
+        "inserttext",
+        "SELECT 1 AS probe"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "Array.from(document.querySelectorAll('.monaco-editor .view-line')).some(line => line.textContent.replace(/\\s/gu, ' ').includes('SELECT 1 AS probe'))"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "browser",
+      "args": [
+        "find",
+        "role",
+        "button",
+        "click",
+        "--name",
+        "Run",
+        "--exact"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "[data-testid^=\"database-result-row:\"]"
+      ]
+    }
+  ]
+}

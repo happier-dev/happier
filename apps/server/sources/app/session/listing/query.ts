@@ -31,6 +31,20 @@ export function conjoinSessionListWhereInputs(
     return { AND: clauses };
 }
 
+/** Execute the scope owner's union through independently indexable keysets. */
+export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereInput): Prisma.SessionWhereInput[] {
+    const { OR, ...rest } = scope;
+    if (!OR) return [scope];
+    const owned = OR.find(arm => Object.keys(arm).length === 1 && typeof arm.accountId === 'string');
+    if (!owned || typeof owned.accountId !== 'string') return [scope];
+    // Factor the compiled ownership equality, not the personal scope policy.
+    // The other arm keeps P03's BitmapOr over responsibility and exact ids.
+    // Excluding owned rows makes these two sources disjoint before their limit.
+    return [conjoinSessionListWhereInputs(rest, owned), conjoinSessionListWhereInputs(rest, {
+        accountId: { not: owned.accountId }, OR: OR.filter(arm => arm !== owned),
+    })];
+}
+
 /** Legacy GET visibility stays owner/direct; broad audience and personal scopes are separate contracts. */
 export function createLegacySessionListWhere(params: Readonly<{
     userId: string;
@@ -58,18 +72,43 @@ export function createLegacyActiveSessionListWhere(now: number): Prisma.SessionW
 
 export function createSessionViewerTagWhere(params: Readonly<{
     accountId: string;
-    tagIds: readonly string[];
+    tagIds: SessionListQueryV1['tagIds'];
 }>): Prisma.SessionWhereInput {
-    return params.tagIds.length === 0
-        ? {}
-        : {
-            sessionTagAssignments: {
-                some: {
-                    accountId: params.accountId,
-                    tagId: { in: [...params.tagIds] },
-                },
-            },
-        };
+    return conjoinSessionListWhereInputs(
+        params.tagIds.include.length ? {
+            sessionTagAssignments: { some: {
+                accountId: params.accountId, tagId: { in: [...params.tagIds.include] },
+            } },
+        } : undefined,
+        params.tagIds.exclude.length ? {
+            sessionTagAssignments: { none: {
+                accountId: params.accountId, tagId: { in: [...params.tagIds.exclude] },
+            } },
+        } : undefined,
+    );
+}
+
+/**
+ * A Project selection admits published members plus Sessions whose owner has not
+ * classified them yet: those stay candidates for the client's canonical Workspace
+ * resolver (project identity is Home-local/E2EE, so SQL never guesses it). A Session
+ * the owner published as in no Project is never a member of an included Project,
+ * and never a member of an excluded one.
+ */
+function createSessionProjectSelectionWhere(projectKeys: Readonly<{
+    include: readonly string[];
+    exclude: readonly string[];
+    none?: true;
+}>): Prisma.SessionWhereInput {
+    // The owner's reclassification candidates: Sessions it published as in no Project.
+    if (projectKeys.none) return { projectKey: null, projectKeyNone: true };
+    const keyed = { projectKey: {
+        ...(projectKeys.include.length ? { in: [...projectKeys.include] } : {}),
+        ...(projectKeys.exclude.length ? { notIn: [...projectKeys.exclude] } : {}),
+    } };
+    return projectKeys.include.length
+        ? { OR: [{ projectKey: null, projectKeyNone: false }, keyed] }
+        : { OR: [{ projectKey: null }, keyed] };
 }
 
 /**
@@ -90,9 +129,13 @@ export function createFilteredSessionListWhere(params: Readonly<{
     return conjoinSessionListWhereInputs(
         params.accessWhere,
         createSessionListStorageWhere(query.storage),
+        query.workspaceId ? { OR: [{ workspaceId: query.workspaceId }, { workspaceId: null }] } : undefined,
         params.scopeWhere,
         params.audienceWhere,
         createSessionViewerTagWhere({ accountId: params.accountId, tagIds: query.tagIds }),
+        query.projectKeys && (query.projectKeys.include.length || query.projectKeys.exclude.length || query.projectKeys.none)
+            ? createSessionProjectSelectionWhere(query.projectKeys)
+            : undefined,
         query.folderIds?.length
             ? {
                 sessionFolderAssignments: {

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Linking, Platform } from 'react-native';
+import { Platform } from 'react-native';
+import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -10,6 +11,7 @@ import {
 } from '@/sync/domains/settings/voiceSettings';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import {
   VoiceCredentialItem,
   type VoiceCredentialItemStatus,
@@ -83,8 +85,6 @@ export function BundledConversationSettingsSection(props: Readonly<{
   const { providerId, bundledUi, descriptor, owner, resolved, config, sessionChoice } = useBundledConversationProviderSettings(voice);
   const settingRef = useVoiceContributedSettingRefs(providerId ?? '');
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const billingMode = config && typeof config.billingMode === 'string' ? config.billingMode : null;
-  const byoActive = descriptor?.mode === 'byo' || billingMode === 'byo';
   const providerEntry = providerId ? providerRegistry.get(providerId) : null;
   const settingsActions = providerEntry?.kind === 'voice.conversation-provider.v1'
     && providerEntry.declaration?.kind === 'conversation'
@@ -110,6 +110,8 @@ export function BundledConversationSettingsSection(props: Readonly<{
   const visibleDescriptor = React.useMemo<RealtimeSettingsDescriptor | null>(() => {
     return descriptor ? resolveVisibleRealtimeSettingsDescriptor(descriptor, config) : null;
   }, [config, descriptor]);
+  const providerConnectionActive = visibleDescriptor?.fields.some(field => field.kind === 'provider_connection') === true;
+  const byoActive = !providerConnectionActive && resolveVoiceConversationsMode(voice, providerRegistry) === 'external';
   const credentialTargetKey = providerId ?? '';
   const [credentialState, setCredentialState] = React.useState<Readonly<{
     targetKey: string;
@@ -148,7 +150,7 @@ export function BundledConversationSettingsSection(props: Readonly<{
     ? readDeclaredVoiceSettingsCatalog(sessionChoice.declaration) : null, [sessionChoice?.declaration]);
   const { catalog, requestCatalog, resetCatalog } = useRealtimeVoiceCatalog({
     providerId,
-    catalogAvailable: Boolean(bundledUi?.client), credentialUsable, targetKey: sessionChoice?.targetKey ?? credentialTargetKey,
+    catalogAvailable: !providerConnectionActive && sessionChoice?.catalogAvailable === true, credentialUsable, targetKey: sessionChoice?.targetKey ?? credentialTargetKey,
     declaredRows,
   });
 
@@ -179,7 +181,6 @@ export function BundledConversationSettingsSection(props: Readonly<{
     && contribution !== null
     && credentialDeclaration !== null
     && credentialDeclaration.sources.some((source) => source.kind === 'connectedAccount');
-  const accountCredentialSlot = providerRegistry.get(providerId)?.accountCredentialSlot;
   const primarySettingsVisible = credentialSettingsVisible
     || credentialSourceVisible
     || visibleDescriptor.fields.length > 0
@@ -225,12 +226,6 @@ export function BundledConversationSettingsSection(props: Readonly<{
           : undefined}
         credentialSourceDeclaration={credentialProviderDeclaration ?? undefined}
         rawCredentialReviewGrants={selectedSavedSecretRawReviewGrants}
-        recipientContract={accountCredentialSlot?.id === credential.kind
-          ? accountCredentialSlot.recipientContract
-          : null}
-        recipientContractDigest={accountCredentialSlot?.id === credential.kind
-          ? accountCredentialSlot.recipientContractDigest
-          : null}
         disclosePlainStorage={true}
         onStatusChanged={onCredentialStatusChanged}
         onChanged={onCredentialChanged}
@@ -314,9 +309,7 @@ export function BundledConversationSettingsSection(props: Readonly<{
           : kind === 'apiKeys' ? providerEntry?.presentation?.resources?.apiKeysTitleKey : undefined)
           ?? `settingsVoice.realtimeProviders.links.${kind}.title`)}
         subtitle={providerEntry?.presentation?.resources ? undefined : tLoose(`settingsVoice.realtimeProviders.links.${kind}.subtitle`)}
-        onPress={() => fireAndForget((async () => {
-          if (await Linking.canOpenURL(url)) await Linking.openURL(url);
-        })(), { tag: `BundledConversationSettings.openLink.${kind}` })}
+        onPress={() => fireAndForget(requestOpenExternalUrl(url), { tag: `BundledConversationSettings.openLink.${kind}` })}
       />)}
     </ItemGroup>}
 

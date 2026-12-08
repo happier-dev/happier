@@ -8,6 +8,8 @@ import { MediaStage } from './MediaStage';
 import { MediaPicture } from '../MediaPicture';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { ENTER_FROM_RECT_MS } from '@/components/ui/motion/rectFlight';
 
 const windowSize = vi.hoisted(() => ({ width: 1024, height: 900 }));
 vi.mock('react-native', async () => {
@@ -27,8 +29,39 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
+vi.mock('@shopify/react-native-skia', async () => {
+    const { createSkiaModuleMock } = await import('@/dev/testkit/mocks/skia');
+    return createSkiaModuleMock().module;
+});
+// Bundled font acquisition is a native asset boundary; keep the annotation owner real.
+vi.mock('expo-asset', () => ({ Asset: { fromModule: () => ({ localUri: 'file:///inter.ttf' }) } }));
 
 describe('canonical media stage opener', () => {
+    it('closes once when origin measurement never replies and ignores the late opening reply', async () => {
+        vi.useFakeTimers();
+        setReducedMotionPreferenceOverride(false);
+        const measurements: Array<(x: number, y: number, width: number, height: number) => void> = [];
+        const originRef = { current: { measureInWindow: (callback: typeof measurements[number]) => measurements.push(callback) } as unknown as View };
+        const onClose = vi.fn();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><MediaStage initialIndex={0} onClose={onClose}
+            items={[{ kind: 'image', title: 'hero.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:hero' } }, originRef }]} /></InjectedAuthProvider>);
+        try {
+            await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 1284, height: 902 } }));
+            const close = screen.findByTestId('media-stage-close')!.props.onPress;
+            await act(async () => { close(); close(); });
+            await act(async () => vi.advanceTimersByTime(ENTER_FROM_RECT_MS));
+            expect(onClose).toHaveBeenCalledTimes(1);
+            await act(async () => { for (const reply of measurements) reply(12, 40, 120, 72); });
+            await act(async () => vi.runOnlyPendingTimers());
+            expect(onClose).toHaveBeenCalledTimes(1);
+            expect(measurements).toHaveLength(2);
+        } finally {
+            await screen.unmount();
+            setReducedMotionPreferenceOverride(null);
+            vi.useRealTimers();
+        }
+    });
+
     it('pages a phone gallery through its controls when the current item is a document', async () => {
         const { openMediaStage } = await import('./useMediaStage');
         windowSize.width = 390; windowSize.height = 844;
@@ -46,6 +79,28 @@ describe('canonical media stage opener', () => {
             expect(screen.findByTestId('media-stage-image')!.props.source).toEqual({ uri: 'blob:hero' });
             expect(screen.findByTestId('media-stage-previous')!.props.disabled).toBe(true);
         } finally { windowSize.width = 1024; windowSize.height = 900; await screen.unmount(); }
+    });
+    it('reads a paused received video frame once, shows progress meanwhile, then holds the frame to mark', async () => {
+        const { openMediaStage } = await import('./useMediaStage');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><></></ModalProvider></InjectedAuthProvider>);
+        try {
+            await act(async () => { openMediaStage([{ kind: 'video', title: 'checkout-1440.mp4',
+                source: { enabled: true, source: { kind: 'uri', uri: 'blob:clip' } } }], 0); });
+            // The player (a media element boundary) hands the stage its transport once it is mounted.
+            let release: (frame: { uri: string; width: number; height: number; timeSeconds: number }) => void = () => {};
+            let reads = 0;
+            const controls = { seekTo: () => {}, playback: { play: () => {}, pause: () => {}, readTime: () => 18, subscribe: () => () => {} },
+                readFrame: () => { reads += 1; return new Promise<{ uri: string; width: number; height: number; timeSeconds: number }>(resolve => { release = resolve; }); } };
+            const player = screen.find(node => node.props.testID === 'media-stage-video' && typeof node.props.props?.onVideoControls === 'function');
+            await act(async () => { player.props.props.onVideoControls(controls); });
+            await act(async () => { screen.findByTestId('media-stage-annotate')!.props.onPress(); });
+            expect(screen.find(node => node.props.testID === 'media-stage-annotate' && node.props.busy !== undefined).props.busy).toBe(true);
+            await act(async () => { screen.findByTestId('media-stage-annotate')!.props.onPress(); });
+            expect(reads).toBe(1);
+            await act(async () => { release({ uri: 'data:image/png;base64,AQID', width: 40, height: 30, timeSeconds: 18 }); });
+            expect(screen.findByTestId('media-stage-video')).toBeFalsy();
+            expect(screen.findByTestId('media-stage-image')!.props.source).toEqual({ uri: 'data:image/png;base64,AQID' });
+        } finally { await screen.unmount(); }
     });
     it('lets a pointer hide the controls and bring them back while they are hidden', async () => {
         const { openMediaStage } = await import('./useMediaStage');
@@ -109,6 +164,39 @@ describe('canonical media stage opener', () => {
             expect(screen.findAllByType(MediaStage)).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
+    it('shows a phone gallery its strip above the bottom bar and pages from a thumb (lab pr974 ST1)', async () => {
+        const { openMediaStage } = await import('./useMediaStage');
+        windowSize.width = 390; windowSize.height = 844;
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><></></ModalProvider></InjectedAuthProvider>);
+        try {
+            const items: MediaStageItem[] = Array.from({ length: 5 }, (_, index) => ({ kind: 'image', title: `Shot ${index}`, source: { enabled: true, source: { kind: 'uri', uri: `blob:shot-${index}` } } }));
+            await act(async () => { openMediaStage(items, 1); });
+            const list = screen.findByTestId('media-stage-gallery')!;
+            expect(list.props.data).toHaveLength(5);
+            // The current thumb is the wide one: its neighbours after it move along by the difference.
+            expect(list.props.getItemLayout(items, 1).length).toBeGreaterThan(list.props.getItemLayout(items, 0).length);
+            expect(list.props.getItemLayout(items, 2).offset).toBe(list.props.getItemLayout(items, 1).offset + list.props.getItemLayout(items, 1).length);
+            const third = screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'Shot 3' && typeof node.props.onPress === 'function')[0];
+            await act(async () => third.props.onPress());
+            expect(screen.findByTestId('media-stage-image')!.props.source).toEqual({ uri: 'blob:shot-3' });
+        } finally { windowSize.width = 1024; windowSize.height = 900; await screen.unmount(); }
+    });
+
+    it('offers Show in chat only for a picture that came with a message', async () => {
+        const { openMediaStage } = await import('./useMediaStage');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><></></ModalProvider></InjectedAuthProvider>);
+        try {
+            const showInChat = vi.fn();
+            const items: MediaStageItem[] = [
+                { kind: 'image', title: 'Attached.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:a' } }, showInChat },
+                { kind: 'image', title: 'Capture.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:b' } } },
+            ];
+            await act(async () => { openMediaStage(items, 0); });
+            await act(async () => screen.findByTestId('media-stage-show-in-chat')!.props.onPress());
+            expect(showInChat).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
     it('admits only visible cached strip pictures while retaining every scrollable gallery item', async () => {
         const { openMediaStage } = await import('./useMediaStage');
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><></></ModalProvider></InjectedAuthProvider>);

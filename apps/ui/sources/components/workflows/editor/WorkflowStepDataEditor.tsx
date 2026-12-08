@@ -1,59 +1,36 @@
+import { formatWorkflowResultFieldType, formatWorkflowValueReference, workflowResultFieldText } from '../presentation/workflowValuePresentation';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_TYPE_SCALE, HappierPageRowFieldLayoutContext, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
+import { useLocalSetting } from '@/sync/store/hooks';
 
-import type { JsonValue } from '@happier-dev/protocol';
-import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
-import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowAuthoredResultReference, WorkflowReferenceScope, WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowAuthoredResultReference, WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import type { WorkflowResultContract, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
-import {
-    projectWorkflowResultFields,
-    type WorkflowResultField,
-    type WorkflowResultFieldType,
-    type WorkflowResultListItemType,
-} from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { projectWorkflowResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { WorkflowBlockActionsMenu } from './WorkflowBlockActionsMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
-import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
-import {
-    listWorkflowProducerOptions,
-    resolveWorkflowReferenceScopeFacts,
-} from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { t } from '@/text';
-import { en } from '@/text/translations/en';
 
-import { listWorkflowDeclaredResultFields } from '@/components/workflows/flow/workflowFlowProjection';
 import { workflowEditorStyles } from './workflowEditorStyles';
-
-type ItemReferenceField = Extract<WorkflowValueReference, { kind: 'item' }>['field'];
-type IterationReferenceField = Extract<WorkflowValueReference, { kind: 'iteration' }>['field'];
-
-/** The canonical field vocabulary of each loop-scoped reference kind, in the schema's order. */
-const ITEM_REFERENCE_FIELDS: readonly ItemReferenceField[] = ['value', 'index', 'position', 'count'];
-const ITERATION_REFERENCE_FIELDS: readonly IterationReferenceField[] = ['index', 'position', 'count', 'stopReason'];
-
-/** The same human field name reads an Action row, a child input and a reference. */
-export function formatWorkflowFieldLabel(name: string, title?: string): string {
-    if (Object.hasOwn(en.workflows.page.fields, name)) {
-        return t(`workflows.page.fields.${name as keyof typeof en.workflows.page.fields}`);
-    }
-    // An extension's declared title is presentation metadata; preserve it.
-    // Undeclared bindings still need a readable label while staying repairable.
-    const label = (title ?? name).replace(/\s*\((?:json|string|number|boolean|object|array)\)\s*$/iu, '').trim()
-        .replace(/([a-z\d])([A-Z])/gu, '$1 $2').replace(/[_\-.]+/gu, ' ');
-    return label.length === 0 ? t('workflows.input.label') : label[0]!.toLocaleUpperCase() + label.slice(1);
-}
+import { listWorkflowActionFieldTextParts } from './workflowActionTextField';
+import { WorkflowReferenceRawPathInput, WorkflowValuePicker } from './WorkflowValuePicker';
 
 function literalText(value: JsonValue): string {
     return typeof value === 'string' ? value : JSON.stringify(value);
@@ -61,12 +38,6 @@ function literalText(value: JsonValue): string {
 
 function parseLiteral(value: string): JsonValue {
     try { return JSON.parse(value) as JsonValue; } catch { return value; }
-}
-
-/** One field-path parser for input and result bindings, including the workflow's final result. */
-function parseWorkflowFieldPath(value: string): (string | number)[] {
-    return value.trim().length === 0 ? []
-        : value.split('.').filter(Boolean).map(part => /^(0|[1-9][0-9]*)$/u.test(part) ? Number(part) : part);
 }
 
 const WHOLE_RESULT = 'whole';
@@ -116,156 +87,43 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
     </>;
 }
 
-function WorkflowReferenceRawPathInput<Reference extends Extract<WorkflowValueReference, { kind: 'result' | 'input' }>>(props: Readonly<{
-    reference: Reference;
-    onChange: (reference: Reference) => void;
-    testID: string;
-    style?: React.ComponentProps<typeof TextInput>['style'];
-}>): React.ReactElement {
-    const sourceIdentity = props.reference.kind === 'result' ? props.reference.producer : props.reference.name;
-    const source = JSON.stringify([sourceIdentity, props.reference.path ?? []]);
-    const pathText = (props.reference.path ?? []).join('.');
-    const [buffer, setBuffer] = React.useState({ source, value: pathText });
-    React.useEffect(() => {
-        setBuffer(current => current.source === source ? current : { source, value: pathText });
-    }, [source, pathText]);
-    return <TextInput
-        testID={props.testID}
-        style={props.style ?? workflowEditorStyles.inlineValue}
-        value={buffer.value}
-        autoCapitalize="none" autoCorrect={false}
-        accessibilityLabel={t('workflows.finalOutput.fieldPath')}
-        placeholder={t('workflows.finalOutput.fieldPath')}
-        onChangeText={(value) => {
-            const path = parseWorkflowFieldPath(value);
-            setBuffer({ source: JSON.stringify([sourceIdentity, path]), value });
-            props.onChange({ ...props.reference, path });
-        }}
-    />;
-}
-
-function scopeKey(scope: WorkflowReferenceScope): string {
-    if (scope.kind === 'outer') return `outer-${scope.levels}`;
-    if (scope.kind === 'previous_iteration') return `previous-${scope.loopBlockId}`;
-    return 'current';
-}
-
-function scopeLabel(scope: WorkflowReferenceScope): string {
-    if (scope.kind === 'outer') return t('workflows.input.scopeOuter', { levels: scope.levels });
-    if (scope.kind === 'previous_iteration') return t('workflows.input.scopePreviousIteration');
-    return t('workflows.input.scopeCurrent');
-}
-
-function referenceKindLabel(kind: WorkflowValueReference['kind']): string {
-    if (kind === 'literal') return t('workflows.condition.valuePlaceholder');
-    if (kind === 'input') return t('workflows.input.label');
-    // A step's result is not the workflow's Final output; only the one root
-    // binding is, so the reference kind carries its own name.
-    if (kind === 'result') return t('workflows.input.result');
-    if (kind === 'workspace') return t('workflows.workspace.title');
-    if (kind === 'item') return t('workflows.input.currentItem');
-    return t('workflows.input.iteration');
-}
-
-/**
- * A reference read as words ("Workflow input files", "Check the build result ·
- * verdict", "Item value"): the one reading Step options sentences, container
- * headings and condition summaries share, so a reference is never worded two
- * ways.
- */
-export function formatWorkflowValueReference(draft: WorkflowEditorDraft, reference: WorkflowValueReference, fieldName?: string): string {
-    const blockLabel = (blockId: string) => {
-        const block = findWorkflowBlock(draft, blockId);
-        return block === null ? t('workflows.contentUnavailable') : workflowBlockReferenceLabel(block);
-    };
-    const withPath = (label: string, path: readonly (string | number)[] | undefined) => (
-        path === undefined || path.length === 0 ? label : `${label} · ${path.map(part => typeof part === 'number' ? String(part) : formatWorkflowFieldLabel(part)).join(' · ')}`
-    );
-    // A step's name already names one step, so a result read from an enclosing list reads as that
-    // step ("Gather changes · Issues", lab E1); only the previous round is another value of it. The
-    // producer select still says each scope (its option subtitles), where the choice is made.
-    const producerLabel = (producer: Readonly<{ blockId: string; scope: WorkflowReferenceScope }>) => (
-        producer.scope.kind === 'previous_iteration' ? `${blockLabel(producer.blockId)} · ${scopeLabel(producer.scope)}` : blockLabel(producer.blockId)
-    );
-    switch (reference.kind) {
-        case 'literal':
-            // Only a declared Action field gives a literal execution meaning.
-            // An arbitrary authored string or object must keep its own value.
-            if (fieldName === 'target' && reference.value !== null && typeof reference.value === 'object'
-                && !Array.isArray(reference.value) && Object.keys(reference.value).length === 1
-                && Reflect.get(reference.value, 'kind') === 'detached') return t('workflows.page.sections.aBackgroundRun');
-            if (fieldName === 'permissionMode' && typeof reference.value === 'string') {
-                const mode = parsePermissionIntentAlias(reference.value);
-                if (mode === 'read-only') return t('executionRuns.newRun.permissionModes.readOnly');
-                if (mode === 'default') return t('executionRuns.newRun.permissionModes.default');
-            }
-            return formatWorkflowLiteralValue(reference.value);
-        case 'input':
-            return withPath(t('workflows.input.workflowInput', { name: formatWorkflowFieldLabel(reference.name) }), reference.path);
-        case 'result':
-            // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
-            return reference.path.length === 0
-                ? t('workflows.input.previousResult', { block: producerLabel(reference.producer) })
-                : withPath(producerLabel(reference.producer), reference.path);
-        case 'loop_trailing_count':
-            return t('workflows.input.trailingCount', {
-                source: withPath(t('workflows.input.previousResult', { block: producerLabel(reference.producer) }), reference.path),
-                value: formatWorkflowLiteralValue(reference.equals),
-            });
-        case 'workspace':
-            return `${t('workflows.workspace.title')} · ${producerLabel(reference.producer)} · ${t(reference.field === 'directory' ? 'workflows.workspace.projectCheckout' : 'workflows.input.checkoutRoot')}`;
-        case 'item':
-            return withPath(t(`workflows.input.itemField.${reference.field}`), reference.path);
-        case 'iteration':
-            return t(`workflows.input.iterationField.${reference.field}`);
-        case 'session_context':
-            return t('workflows.input.sessionContext', { turns: reference.recentTurns });
-        case 'session_context_field':
-            return reference.field === 'usage.tokensUsed' ? t('workflows.input.tokensUsed') : t('workflows.input.goalTokenBudget');
-        default:
-            return t('workflows.input.unavailableValue');
-    }
-}
-
-/** Literal data is readable too; typed loop outcomes never leak their wire objects. */
-function formatWorkflowLiteralValue(value: JsonValue): string {
-    const outcome = WorkflowLoopOutcomeV1Schema.safeParse(value);
-    if (outcome.success) {
-        switch (outcome.data.kind) {
-            case 'stop_condition': return outcome.data.arm === undefined ? t('workflows.input.stopCondition')
-                : t('workflows.input.stopConditionArm', { arm: outcome.data.arm + 1 });
-            case 'exhausted': return t('workflows.input.roundLimit', { rounds: outcome.data.rounds });
-            case 'decision': return `${t('workflows.input.decision')} · ${outcome.data.value}${outcome.data.reason ? ` · ${outcome.data.reason}` : ''}`;
-        }
-    }
-    if (typeof value === 'string') return `“${value}”`;
-    if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
-    if (value === null) return t('workflows.page.inspector.none');
-    if (typeof value === 'number') return String(value);
-    if (Array.isArray(value)) return value.length === 0 ? t('workflows.page.inspector.none') : value.map(formatWorkflowLiteralValue).join(', ');
-    const entries = Object.entries(value);
-    return entries.length === 0 ? t('workflows.page.inspector.none')
-        : entries.map(([name, nested]) => `${formatWorkflowFieldLabel(name)}: ${formatWorkflowLiteralValue(nested)}`).join('; ');
-}
 
 /**
  * The document's reference token, including in a loop/condition sentence. A literal is the value
  * itself, so it reads as words in the sentence ("Repeat 2 times"), never as a binding token.
  */
-export function WorkflowValueReferenceToken(props: Readonly<{ draft: WorkflowEditorDraft; reference: WorkflowValueReference; testID?: string }>): React.ReactElement {
+export function WorkflowValueReferenceToken(props: Readonly<{
+    draft?: WorkflowEditorDraft | null; reference: WorkflowValueReference; label?: string; testID?: string;
+    /** `1`: one line ending in an ellipsis, where the token stands in a control (the Result field select). */
+    numberOfLines?: 1;
+}>): React.ReactElement {
     const { theme } = useUnistyles();
+    const resolvedLabel = props.label ?? (props.draft ? formatWorkflowValueReference(props.draft, props.reference) : '');
     if (props.reference.kind === 'literal') {
-        return <Text testID={props.testID} selectable>{formatWorkflowValueReference(props.draft, props.reference)}</Text>;
+        return <Text testID={props.testID} selectable>{resolvedLabel}</Text>;
     }
     // A reference reads as the lab's tinted chip (`.uwe-ref`): the accent's own tint behind accent words,
     // inline in a sentence or on a step's footer line, never a bare link-coloured run of text.
-    return <Text testID={props.testID} style={{ color: theme.colors.state.active.foreground, backgroundColor: theme.colors.state.active.background,
-        borderRadius: theme.borderRadius.sm, paddingHorizontal: theme.space.s4 }} selectable>{`↵ ${formatWorkflowValueReference(props.draft, props.reference)}`}</Text>;
+    return <Text testID={props.testID} style={{ color: theme.colors.state.active.textForeground, backgroundColor: theme.colors.state.active.background,
+        borderRadius: theme.borderRadius.sm, paddingHorizontal: theme.space.s4,
+        // On one line it ends in an ellipsis at its field's edge rather than running past the card (FIN-DESIGN-ACCEPT-3 R5).
+        ...(props.numberOfLines === undefined ? {} : { maxWidth: '100%' as const }) }} selectable
+        {...(props.numberOfLines === undefined ? {} : { numberOfLines: props.numberOfLines })}>
+        {/* A chip wraps whole, never inside its words (owner 2026-11-06): its spaces do not break. */}
+        {`↵ ${resolvedLabel}`.replace(/ /g, '\u00A0')}</Text>;
 }
 
 /** Keeps the localized sentence intact while its references use the same token owner. */
-export function WorkflowReferenceSentence(props: Readonly<{ draft: WorkflowEditorDraft; sentence: string; references: readonly WorkflowValueReference[] }>): React.ReactElement {
-    const labels = props.references.map(reference => ({ reference, label: formatWorkflowValueReference(props.draft, reference) }))
+export function WorkflowReferenceSentence(props: Readonly<{
+    draft?: WorkflowEditorDraft | null;
+    sentence: string;
+    references: readonly WorkflowValueReference[];
+    referenceLabels?: readonly string[];
+}>): React.ReactElement {
+    const labels = props.references.map((reference, index) => ({
+        reference,
+        label: props.referenceLabels?.[index] ?? (props.draft ? formatWorkflowValueReference(props.draft, reference) : ''),
+    }))
         .filter(item => item.label.length > 0).sort((a, b) => b.label.length - a.label.length);
     const parts: React.ReactNode[] = [];
     let offset = 0;
@@ -274,10 +132,33 @@ export function WorkflowReferenceSentence(props: Readonly<{ draft: WorkflowEdito
             .filter(item => item.at >= 0).sort((a, b) => a.at - b.at)[0];
         if (!next) { parts.push(props.sentence.slice(offset)); break; }
         parts.push(props.sentence.slice(offset, next.at));
-        parts.push(<WorkflowValueReferenceToken key={next.at} draft={props.draft} reference={next.reference} />);
+        parts.push(<WorkflowValueReferenceToken key={next.at} draft={props.draft} reference={next.reference} label={next.label} />);
         offset = next.at + next.label.length;
     }
     return <>{parts}</>;
+}
+
+/** An Action field's text with workflow values inside: its words, each value as the same token chip a sentence uses. */
+/**
+ * A structured (JSON) field's text with values inside reads at rest as what it holds ("1 item"), never
+ * as its JSON source. Values inside are counted, not read: the summary parses with each value as null.
+ */
+function readWorkflowStructuredTextSummary(binding: WorkflowActionTextBindingV1): string | null {
+    const rendered = renderWorkflowActionTextV1(binding.document, 'json', () => null);
+    if (!rendered.ok || !Array.isArray(rendered.value)) return null;
+    return t('workflows.page.blocks.structuredItems', { count: rendered.value.length });
+}
+
+export function WorkflowActionFieldTextValue(props: Readonly<{ draft: WorkflowEditorDraft; binding: WorkflowActionTextBindingV1; testID?: string }>): React.ReactElement {
+    const parts = React.useMemo(() => listWorkflowActionFieldTextParts(props.binding), [props.binding]);
+    return (
+        <Text testID={props.testID} style={workflowEditorStyles.actionFieldText} selectable>
+            {parts.map((part, index) => part.kind === 'text' ? part.text
+                : part.reference.kind === 'origin_session_id'
+                    ? <Text key={index} selectable>{formatWorkflowValueReference(props.draft, part.reference)}</Text>
+                    : <WorkflowValueReferenceToken key={index} draft={props.draft} reference={part.reference} label={part.label} />)}
+        </Text>
+    );
 }
 
 /**
@@ -291,9 +172,13 @@ export function WorkflowReferenceSentence(props: Readonly<{ draft: WorkflowEdito
 export function WorkflowBindingRow(props: Readonly<{
     label: string;
     required?: boolean;
+    /** The field takes a JSON structure: at rest its text with values inside reads as its item count. */
+    structured?: boolean;
     /** A fact about how this field binds ("Values go in as environment variables"). */
     note?: string;
     binding: WorkflowActionFieldBindingV1 | undefined;
+    /** The row producer's words for references, independent of unrelated prompt edits. */
+    referenceLabels?: readonly string[];
     /** The value an unset field resolves to, already in the reader's words. */
     defaultLabel?: string;
     draft: WorkflowEditorDraft;
@@ -309,8 +194,16 @@ export function WorkflowBindingRow(props: Readonly<{
     onEdit?: () => void;
     /** Binds an unset field (editing only). */
     onSet?: () => void;
-    /** Draws the bound value's editor (editing only). */
+    /**
+     * Draws the bound value's editor (editing only). For an unset field with a `defaultLabel`, it may draw the
+     * field reading that default (non-null); `null` keeps the default as the row's pressable value.
+     */
     renderEditor?: () => React.ReactNode;
+    /**
+     * The editor draws the field's label line itself, with Insert at its end (round 1116b g: a text
+     * field's label sits above its box). Only while editing; at rest the row keeps the card's label track.
+     */
+    editorOwnsLabel?: boolean;
     /** This field's revealed issue, in the editor's words; marks the row (DESIGN-6 P3). */
     issue?: string | null;
     /** A bound literal in the field's own option words ("Acme reviewer"), when it has options. */
@@ -319,13 +212,12 @@ export function WorkflowBindingRow(props: Readonly<{
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const { binding } = props;
-    const track = React.useContext(WorkflowKindCardLabelTrack);
     const editing = props.editable && props.editing !== false;
     // "+ Set" unmounts the control that had focus; its value editor takes it, so focus never drops
     // to the page body (DESIGN-9 N5). Web only: native focus has no body to fall to.
     const valueRef = React.useRef<View>(null);
     const focusValueOnOpen = React.useRef(false);
-    const valueEditorOpen = binding !== undefined && editing && props.renderEditor !== undefined;
+    const valueEditorOpen = (binding !== undefined || props.defaultLabel !== undefined) && editing && props.renderEditor !== undefined;
     React.useEffect(() => {
         if (!focusValueOnOpen.current || !valueEditorOpen) return;
         focusValueOnOpen.current = false;
@@ -340,13 +232,19 @@ export function WorkflowBindingRow(props: Readonly<{
     // on a phone (DESIGN-7 N5). Editing, the binding's own controls take the presses.
     let rowAction: Readonly<{ testID: string; accessibilityLabel: string; onPress: () => void }> | null = null;
     let value: React.ReactNode;
-    if (binding === undefined) {
+    // A declared default is the field's value until one is chosen: selected, the caller's editor draws the same
+    // field a chosen value gets, reading the default (an Action field's `unsetLabel`, FIN-DESIGN-ACCEPT-10 M4).
+    const unsetEditor = binding === undefined && editing && props.defaultLabel !== undefined ? props.renderEditor?.() ?? null : null;
+    if (unsetEditor !== null) {
+        value = unsetEditor;
+    } else if (binding === undefined) {
         const settable = props.editable && props.onSet !== undefined;
         if (settable) rowAction = { testID: `${props.testID}-set`, accessibilityLabel: `${t('workflows.page.blocks.set')} ${props.label}`, onPress: () => {
             focusValueOnOpen.current = true;
             props.onSet!();
         } };
-        value = props.defaultLabel !== undefined ? <Text style={workflowEditorStyles.metaText}>{props.defaultLabel}</Text>
+        // The default reads as the value it is, in the value's ink; only "Not set" is a quiet caption.
+        value = props.defaultLabel !== undefined ? <Text style={workflowEditorStyles.actionFieldText}>{props.defaultLabel}</Text>
             : settable ? (
                 <View style={workflowEditorStyles.addRow}>
                     <Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
@@ -359,57 +257,128 @@ export function WorkflowBindingRow(props: Readonly<{
         if (props.editable && props.onEdit !== undefined) {
             rowAction = { testID: `${props.testID}-edit`, accessibilityLabel: `${t('common.edit')} ${props.label}`, onPress: props.onEdit };
         }
+        const structuredSummary = props.structured === true && binding.kind === 'text' ? readWorkflowStructuredTextSummary(binding) : null;
         value = (
             <View testID={`${props.testID}-value`} style={workflowEditorStyles.metaRow}>
-                {(binding.kind === 'list' ? binding.items : [binding]).map((reference, index) =>
-                    reference.kind === 'origin_session_id'
-                        ? <Text key={index} style={workflowEditorStyles.actionFieldText} selectable>{t('workflows.page.inspector.originSession')}</Text>
-                        : reference.kind === 'literal'
-                            ? isBlankWorkflowLiteral(reference.value)
-                                // A blank value is no value: it reads as unset, never as an empty row (DESIGN-7 N24).
-                                ? <Text key={index} style={workflowEditorStyles.metaText}>{t('workflows.page.blocks.notSet')}</Text>
-                                : <Text key={index} style={workflowEditorStyles.actionFieldText} selectable>
-                                    {props.formatLiteral?.(reference.value) ?? formatWorkflowBindingLiteral(props.draft, reference, props.fieldName)}
-                                </Text>
-                            : <WorkflowValueReferenceToken key={index} draft={props.draft} reference={reference} />)}
+                {structuredSummary !== null ? <Text style={workflowEditorStyles.actionFieldText}>{structuredSummary}</Text>
+                    : binding.kind === 'text' ? <WorkflowActionFieldTextValue draft={props.draft} binding={binding} /> : (binding.kind === 'object' ? Object.entries(binding.fields)
+                    : (binding.kind === 'list' ? binding.items : [binding]).map(reference => [null, reference] as const)).map(([field, reference], index) => (
+                    <React.Fragment key={field ?? index}>
+                        {field === null ? null : <Text style={workflowEditorStyles.actionFieldLabel}>{field}</Text>}
+                        {reference.kind === 'origin_session_id'
+                            ? <Text style={workflowEditorStyles.actionFieldText} selectable>{formatWorkflowValueReference(props.draft, reference)}</Text>
+                            : reference.kind === 'literal'
+                                ? isBlankWorkflowLiteral(reference.value)
+                                    // A blank value is no value: it reads as unset, never as an empty row (DESIGN-7 N24).
+                                    ? <Text style={workflowEditorStyles.metaText}>{t('workflows.page.blocks.notSet')}</Text>
+                                    : <Text style={workflowEditorStyles.actionFieldText} selectable>
+                                        {props.formatLiteral?.(reference.value) ?? formatWorkflowBindingLiteral(props.draft, reference, props.fieldName)}
+                                    </Text>
+                                // A value token stands alone in the row, so it stays on one line inside the field's width.
+                                : <WorkflowValueReferenceToken draft={props.draft} reference={reference} label={props.referenceLabels?.[index]} numberOfLines={1} />}
+                    </React.Fragment>
+                ))}
             </View>
         );
     }
-    const pair = (
-        <>
-            <View
-                style={[workflowEditorStyles.actionFieldLabelColumn, track?.width == null ? null : { width: track.width }]}
-                onLayout={track === null || track.width !== null ? undefined
-                    : (event) => track.report(props.testID, event.nativeEvent.layout.width)}
-            >
-                <Text style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
-                {props.required === true && (binding === undefined || (binding.kind === 'literal' && isBlankWorkflowLiteral(binding.value))) ? (
-                    <Text testID={`${props.testID}-required`} style={workflowEditorStyles.actionFieldMarker}>{t('workflows.page.blocks.required')}</Text>
-                ) : null}
-            </View>
-            <View ref={valueRef} style={workflowEditorStyles.actionFieldValue}>
+    if (editing && binding !== undefined && props.renderEditor !== undefined && props.editorOwnsLabel === true) {
+        return (
+            <View testID={props.testID} ref={valueRef} style={workflowEditorStyles.actionFieldStacked}>
                 {value}
-                {/* How a field binds is help for the one changing it: it shows under the value while the
-                    step is selected, never as a paragraph in the label column of a resting card. */}
-                {props.note === undefined || !editing ? null
+                {props.note === undefined ? null
                     : <Text testID={`${props.testID}-note`} style={workflowEditorStyles.kindCardNote}>{props.note}</Text>}
                 {props.issue === undefined || props.issue === null ? null
                     : <Text testID={`${props.testID}-issue`} style={workflowEditorStyles.issueText}>{props.issue}</Text>}
             </View>
-        </>
+        );
+    }
+    const pair = (
+        <WorkflowFieldPair
+            label={props.label}
+            trackKey={props.testID}
+            valueRef={valueRef}
+            marker={props.required === true && (binding === undefined || (binding.kind === 'literal' && isBlankWorkflowLiteral(binding.value))) ? (
+                <Text testID={`${props.testID}-required`} style={workflowEditorStyles.actionFieldMarker}>{t('workflows.page.blocks.required')}</Text>
+            ) : null}
+        >
+            {value}
+            {/* How a field binds is help for the one changing it: it shows under the value while the
+                step is selected, never as a paragraph in the label column of a resting card. */}
+            {props.note === undefined || !editing ? null
+                : <Text testID={`${props.testID}-note`} style={workflowEditorStyles.kindCardNote}>{props.note}</Text>}
+            {props.issue === undefined || props.issue === null ? null
+                : <Text testID={`${props.testID}-issue`} style={workflowEditorStyles.issueText}>{props.issue}</Text>}
+        </WorkflowFieldPair>
     );
     return (
         <View testID={props.testID}>
             {rowAction === null ? <View style={workflowEditorStyles.actionFieldRow}>{pair}</View> : (
                 <HappierPressable testID={rowAction.testID} accessibilityRole="button"
                     accessibilityLabel={rowAction.accessibilityLabel} onPress={rowAction.onPress}
-                    style={(state) => [workflowEditorStyles.actionFieldRow, workflowEditorStyles.actionFieldRowTarget,
+                    style={(state) => [workflowEditorStyles.actionFieldRow,
                         state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
                     {pair}
                 </HappierPressable>
             )}
         </View>
+    );
+}
+
+const VALUE_TRACK_FIELD_LAYOUT = Object.freeze({ maxWidthPx: null, stacked: true });
+/** A label level with a field box's first line: the box's height less the label's line, halved, above it. */
+const CONTROL_LABEL_ALIGN = Object.freeze({
+    alignSelf: 'flex-start' as const,
+    paddingTop: (FIELD_BOX_METRICS.minHeightPx - HAPPIER_TYPE_SCALE.label.lineHeight) / 2,
+});
+/** The inspector's label column (S6 `.uwe-kr`, Option A) at the default text size, from the UI System owner. */
+const ACTION_FIELD_LABEL_COLUMN_PX = HAPPIER_PAGE_METRICS.inspectorLabelColumnPx;
+
+/**
+ * A typed row's label column and value track (lab `.uwe-kr`): the label says what the value is, on the
+ * card's one label track, and the value starts where every other value on the card starts.
+ */
+export function WorkflowFieldPair(props: Readonly<{
+    /** Empty on a field's further values: they keep the label column, so they line up under the first. */
+    label: string;
+    /** Identifies the row on the card's label track. */
+    trackKey: string;
+    marker?: React.ReactNode;
+    valueRef?: React.Ref<View>;
+    /**
+     * `control`: the value is a field box with lines beneath it (a Machine's outcome), so the label reads level with the
+     * box's first line rather than centred on the whole value (WF-ACCEPT-1118 item 9). Default: centred on the value.
+     */
+    labelAlign?: 'center' | 'control';
+    /**
+     * What the row's choice means, as quiet copy beneath the whole row (label edge to row edge), never inside the label
+     * or the control column, so the label stays level with its control (WF-ACCEPT-1119 item 1).
+     */
+    note?: React.ReactNode;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    const track = React.useContext(WorkflowKindCardLabelTrack);
+    // The column is measured in text: at a larger text size it widens with its labels, so "Command" never runs into its value.
+    const { metricScale } = useHappierTextPresentation({ textScale: useLocalSetting('uiFontScale') });
+    return (
+        <>
+            <View
+                style={[workflowEditorStyles.actionFieldLabelColumn, { flexBasis: track?.stacked === true ? '100%' : ACTION_FIELD_LABEL_COLUMN_PX * metricScale },
+                    track?.width == null ? null : { width: track.width },
+                    props.labelAlign === 'control' && track?.stacked !== true ? CONTROL_LABEL_ALIGN : null]}
+                onLayout={track === null || track.width !== null || track.stacked === true ? undefined
+                    : (event) => track.report(props.trackKey, event.nativeEvent.layout.width)}
+            >
+                <Text style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
+                {props.marker ?? null}
+            </View>
+            <View ref={props.valueRef} style={workflowEditorStyles.actionFieldValue}>
+                {/* The value track owns its width: a field box in it spans the track, the room this row gives it,
+                    rather than holding a page field's inline minimum past a narrow card's edge. */}
+                <HappierPageRowFieldLayoutContext.Provider value={VALUE_TRACK_FIELD_LAYOUT}>{props.children}</HappierPageRowFieldLayoutContext.Provider>
+            </View>
+            {props.note == null ? null : <View style={workflowEditorStyles.actionFieldNoteLine}>{props.note}</View>}
+        </>
     );
 }
 
@@ -439,42 +408,12 @@ export function formatWorkflowBindingLiteral(draft: WorkflowEditorDraft, referen
 export const WorkflowKindCardLabelTrack = React.createContext<Readonly<{
     width: number | null;
     report: (rowKey: string, width: number) => void;
+    /** A phone sheet's rows (Step options at 390): each label sits on its own line above its value. */
+    stacked?: boolean;
 }> | null>(null);
 
-/** A declared result field inside the "Returns …" sentence: its words, lower-case ("missingEvidence" → "missing evidence"). */
-function formatWorkflowResultFieldWord(name: string): string {
-    const words = name.replace(/([a-z\d])([A-Z])/gu, '$1 $2').replace(/[_\-.]+/gu, ' ').trim();
-    // Only a key is lower-cased; an authored title keeps its own capitals.
-    return /^[a-z][A-Za-z\d_\-.]*$/u.test(name) ? words.toLocaleLowerCase() : words;
-}
-
-export const WORKFLOW_RESULT_FIELD_TYPE_LABEL_KEY = {
-  boolean: 'typeBoolean',
-  text: 'typeText',
-  number: 'typeNumber',
-  choice: 'typeChoice',
-  list: 'typeList',
-} as const satisfies Record<WorkflowResultFieldType, string>;
-const ITEMS_LABEL_KEY = {
-  text: 'itemsText',
-  number: 'itemsNumber',
-  boolean: 'itemsBoolean',
-} as const satisfies Record<WorkflowResultListItemType, string>;
-
-export function workflowResultFieldText(key: string, params?: Record<string, string | number>): string {
-  // The key is chosen at runtime from one known group; `t`'s per-key parameter typing cannot follow it.
-  const translate = t as unknown as (key: string, params?: Record<string, string | number>) => string;
-  return translate(`workflows.page.inspector.resultFields.${key}`, params);
-}
-
-/** "Yes/No", "Choice", "List of text": the type a field returns, in words. */
-export function formatWorkflowResultFieldType(
-  field: WorkflowResultField,
-): string {
-  return field.type === 'list'
-    ? workflowResultFieldText('listOf', { items: workflowResultFieldText(ITEMS_LABEL_KEY[field.itemType ?? 'text']) })
-    : workflowResultFieldText(WORKFLOW_RESULT_FIELD_TYPE_LABEL_KEY[field.type]);
-}
+/** Step options presented as the phone sheet: labels above their values, no shared column to measure. */
+export const WORKFLOW_STACKED_LABEL_TRACK = Object.freeze({ width: null, report: () => {}, stacked: true });
 
 /** The Result row's one line: "Named fields · fixed Yes/No, notes Text". */
 export function formatWorkflowNamedResultSummary(
@@ -491,7 +430,7 @@ export function formatWorkflowNamedResultSummary(
 }
 
 
-/** What a result contract returns, in the footer and in Step options' Result row. */
+/** What a result contract returns, in Step options' Result row. */
 export function formatWorkflowResultSummary(result: WorkflowResultContract | undefined): string {
     if (result === undefined || result.kind === 'text') return t('workflows.page.blocks.returnsText');
     if (result.kind === 'json') return formatWorkflowNamedResultSummary(result) ?? t('workflows.page.inspector.returnsStructured');
@@ -554,12 +493,15 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
     index: number;
     draft: WorkflowEditorDraft;
     stepId: string;
+    initialLiteral?: JsonValue;
     /** True for a loop's after-each-round consumer (`stopWhen`), which resolves inside the body. */
     continuation?: boolean;
     /** The consuming field's canonical contract accepts authored literals only. */
     literalOnly?: boolean;
     onChange: (value: WorkflowValueReference) => void;
     onRemove?: () => void;
+    /** The field this value fills, named by its row's "…" menu. */
+    label?: string;
     /**
      * Draws a literal value with the consumer's own field (an Action field's
      * options picker), in place of the plain text entry. The binding stays this
@@ -568,62 +510,12 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
     renderLiteral?: (value: unknown, onChange: (next: unknown) => void) => React.ReactNode;
     testIDPrefix: string;
 }>): React.ReactElement {
-    const { theme } = useUnistyles();
     const rowId = `${props.testIDPrefix}-input-${props.index}`;
-    const consumer = props.continuation === true ? { continuation: true } : {};
-    const producers = listWorkflowProducerOptions(props.draft, props.stepId, consumer);
     const reference = props.reference;
-    const inputName = reference.kind === 'input' ? reference.name : undefined;
-    const producerReference = reference.kind === 'result' || reference.kind === 'workspace'
-        ? reference
-        : undefined;
-    const resultReference = reference.kind === 'result' ? reference : undefined;
-    const workspaceReference = reference.kind === 'workspace' ? reference : undefined;
-    const itemReference = reference.kind === 'item' ? reference : undefined;
-    const iterationReference = reference.kind === 'iteration' ? reference : undefined;
-    // Loop-scoped kinds are offered only where the canonical validator accepts
-    // them; a reference already authored there stays visible for repair.
-    const scopeFacts = resolveWorkflowReferenceScopeFacts(props.draft, props.stepId, consumer);
-    const kinds = props.literalOnly === true ? ['literal'] as const : [
-        'literal',
-        'input',
-        'result',
-        'workspace',
-        ...(scopeFacts.insideItemsLoop || itemReference !== undefined ? ['item' as const] : []),
-        ...(scopeFacts.insideLoop || iterationReference !== undefined ? ['iteration' as const] : []),
-    ] as const satisfies readonly WorkflowValueReference['kind'][];
-    const setKind = (kind: (typeof kinds)[number]): void => {
-        if (kind === 'literal') props.onChange({ kind, value: '' });
-        else if (kind === 'input') props.onChange({ kind, name: props.draft.inputs[0]?.name ?? 'input' });
-        else if (kind === 'result') props.onChange({
-            kind,
-            producer: producers[0] === undefined
-                ? { blockId: props.stepId, scope: { kind: 'current' } }
-                : { blockId: producers[0].blockId, scope: producers[0].scope },
-            path: [],
-        });
-        else if (kind === 'workspace') props.onChange({
-            kind,
-            producer: producers[0] === undefined
-                ? { blockId: props.stepId, scope: { kind: 'current' } }
-                : { blockId: producers[0].blockId, scope: producers[0].scope },
-            field: 'directory',
-        });
-        else if (kind === 'item') props.onChange({ kind, field: 'value' });
-        else props.onChange({ kind, field: 'index' });
-    };
     return (
-        <View style={workflowEditorStyles.inlineControl}>
-            {props.literalOnly !== true || reference.kind !== 'literal' ? <WorkflowFieldSelect
-                testID={`${rowId}-kind`}
-                label={t('workflows.input.valueKindGroup')}
-                items={kinds.map((kind) => ({ id: kind, testID: `${rowId}-kind-${kind}`, title: referenceKindLabel(kind) }))}
-                selectedId={reference.kind}
-                onSelect={(id) => {
-                    const kind = kinds.find((candidate) => candidate === id);
-                    if (kind !== undefined) setKind(kind);
-                }}
-            /> : null}
+        <View style={[workflowEditorStyles.inlineControl, workflowEditorStyles.bindingLine]}>
+            {/* A typed value is the field itself, first, so one press on "+ Set" lands in it and typing
+                starts (owner G1, 11-15); choosing a value from elsewhere is the picker after it. */}
             {reference.kind === 'literal' && props.renderLiteral !== undefined
                 // The consumer's own field sits on the binding's line, like the plain value entry.
                 ? <View style={workflowEditorStyles.inlineLiteral}>{props.renderLiteral(reference.value, (next) => props.onChange({
@@ -642,120 +534,57 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
                     onChangeText={(value) => props.onChange({ kind: 'literal', value: parseLiteral(value) })}
                 />
             ) : null}
-            {inputName === undefined ? null : (
-                <WorkflowFieldSelect
-                    testID={`${rowId}-input-name`}
-                    label={t('workflows.input.inputNameGroup')}
-                    items={props.draft.inputs.map((input) => ({ id: input.name, testID: `${rowId}-input-name-${input.name}`, title: formatWorkflowFieldLabel(input.name) }))}
-                    selectedId={inputName}
-                    onSelect={(name) => props.onChange({ ...reference, kind: 'input', name })}
-                />
-            )}
-            {reference.kind === 'input' ? <WorkflowReferenceRawPathInput
-                testID={`${rowId}-path`}
-                style={[workflowEditorStyles.inlineValue, workflowEditorStyles.pathValue]}
+            {props.literalOnly === true && reference.kind === 'literal' ? null : <WorkflowValuePicker
+                draft={props.draft}
+                consumerBlockId={props.stepId}
+                {...(props.continuation === true ? { continuation: true } : {})}
+                {...(props.literalOnly === true ? { fixedOnly: true } : {})}
                 reference={reference}
-                onChange={props.onChange}
-            /> : null}
-            {producerReference === undefined ? null : (
-                <WorkflowFieldSelect
-                    testID={`${rowId}-producer`}
-                    label={t('workflows.input.producerGroup')}
-                    items={producers.map((producer) => ({
-                        id: `${producer.blockId}:${scopeKey(producer.scope)}`,
-                        testID: `${rowId}-producer-${producer.blockId}-${scopeKey(producer.scope)}`,
-                        title: producer.label,
-                        subtitle: scopeLabel(producer.scope),
-                    }))}
-                    selectedId={`${producerReference.producer.blockId}:${scopeKey(producerReference.producer.scope)}`}
-                    onSelect={(id) => {
-                        const producer = producers.find((candidate) => `${candidate.blockId}:${scopeKey(candidate.scope)}` === id);
-                        if (producer !== undefined) props.onChange({
-                            ...producerReference,
-                            producer: { blockId: producer.blockId, scope: producer.scope },
-                        });
-                    }}
-                />
-            )}
-            {resultReference === undefined ? null : (
-                <WorkflowResultFieldPathInput
-                    draft={props.draft}
-                    testID={`${rowId}-path`}
-                    style={[workflowEditorStyles.inlineValue, workflowEditorStyles.pathValue]}
-                    reference={resultReference}
-                    onChange={props.onChange}
-                />
-            )}
-            {workspaceReference === undefined ? null : (
-                <WorkflowFieldSelect
-                    testID={`${rowId}-workspace-field`}
-                    label={t('workflows.input.workspaceFieldGroup')}
-                    items={(['directory', 'checkoutRootPath'] as const).map((field) => ({
-                        id: field,
-                        testID: `${rowId}-workspace-field-${field}`,
-                        title: field === 'directory' ? t('workflows.workspace.title') : t('workflows.workspace.projectCheckout'),
-                    }))}
-                    selectedId={workspaceReference.field}
-                    onSelect={(id) => {
-                        if (id === 'directory' || id === 'checkoutRootPath') props.onChange({ ...workspaceReference, field: id });
-                    }}
-                />
-            )}
-            {itemReference === undefined ? null : (
-                <WorkflowFieldSelect
-                    testID={`${rowId}-item-field`}
-                    label={t('workflows.input.itemFieldGroup')}
-                    items={ITEM_REFERENCE_FIELDS.map((field) => ({
-                        id: field, testID: `${rowId}-item-field-${field}`, title: t(`workflows.input.itemField.${field}`),
-                    }))}
-                    selectedId={itemReference.field}
-                    onSelect={(id) => {
-                        const field = ITEM_REFERENCE_FIELDS.find((candidate) => candidate === id);
-                        if (field !== undefined) props.onChange({ kind: 'item', field });
-                    }}
-                />
-            )}
-            {iterationReference === undefined ? null : (
-                <WorkflowFieldSelect
-                    testID={`${rowId}-iteration-field`}
-                    label={t('workflows.input.iterationFieldGroup')}
-                    items={ITERATION_REFERENCE_FIELDS.map((field) => ({
-                        id: field, testID: `${rowId}-iteration-field-${field}`, title: t(`workflows.input.iterationField.${field}`),
-                    }))}
-                    selectedId={iterationReference.field}
-                    onSelect={(id) => {
-                        const field = ITERATION_REFERENCE_FIELDS.find((candidate) => candidate === id);
-                        if (field !== undefined) props.onChange({ kind: 'iteration', field });
-                    }}
-                />
-            )}
+                label={t('workflows.input.valueKindGroup')}
+                // Moving between inputs keeps the path into them; every other choice names its own.
+                onChange={(next) => props.onChange(next.kind === 'input' && reference.kind === 'input' && next.path === undefined && reference.path !== undefined
+                    ? { ...next, path: reference.path } : next)}
+                onChooseFixedValue={() => props.onChange({ kind: 'literal', value: props.initialLiteral ?? '' })}
+                // A typed value is the field itself: choosing one from elsewhere is a quiet press beside it, as a
+                // condition's compared value is, never a second select naming the mode (FIN-DESIGN-ACCEPT-2 F12).
+                {...(reference.kind === 'literal' ? { renderTrigger: ({ toggle }: Readonly<{ toggle: () => void }>) => (
+                    <IconButton testID={`${rowId}-value-trigger`} variant="plain" iconName="link"
+                        accessibilityLabel={t('workflows.condition.chooseValue')} tooltip={t('workflows.condition.chooseValue')} onPress={toggle} />
+                ) } : {})}
+                testID={`${rowId}-value`}
+                pathTestID={`${rowId}-path`}
+            />}
+            {/* Removing a value lives in its row's own "…", never an x beside the field (UI refinements ruling
+                2026-11-21); the menu keeps the picker's line on a phone. */}
             {props.onRemove === undefined ? null : (
-                <HappierPressable
-                    accessibilityRole="button"
-                    onPress={props.onRemove}
-                    style={(state) => [workflowEditorStyles.actionTarget, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
-                >
-                    <Text style={workflowEditorStyles.footAction}>{t('workflows.editor.remove')}</Text>
-                </HappierPressable>
+                <WorkflowBlockActionsMenu testID={`${rowId}-actions`} blockLabel={props.label ?? t('workflows.condition.valuePlaceholder')}
+                    actions={[{ id: 'remove', label: t('workflows.editor.remove'), destructive: true,
+                        testID: `${rowId}-remove`, onSelect: props.onRemove }]} />
             )}
         </View>
     );
 }
 
+/**
+ * The values a step's prompt gets without naming them (owner 2026-11-15: no "Uses …" or
+ * "Returns …" lines). A value the prompt mentions reads in the prompt as its token; the runtime
+ * appends every other bound value after the prompt text, so those trail the prompt as tokens, in
+ * the card body. Selected, each trailing value is its binding editor; at rest pressing one selects
+ * the step. What a step returns is Step options' Result row.
+ */
 export function WorkflowStepDataEditor(props: Readonly<{
-    draft: WorkflowEditorDraft;
+    draft?: WorkflowEditorDraft | null;
+    readDraft?: () => WorkflowEditorDraft;
+    trailingReferenceLabels?: readonly Readonly<{ index: number; label: string }>[];
     step: WorkflowStep;
     editable?: boolean;
-    /**
-     * Whether the input bindings' editors show: while the step is selected, as a typed card's
-     * values do (`WorkflowBindingRow`). At rest an editable step reads its inputs as the document
-     * reads them, tokens on the footer line, and pressing them selects the step.
-     */
+    /** Whether the trailing values' binding editors show: while the step is selected. */
     editing?: boolean;
-    /** Selects the step so its inputs can be edited (pressing them at rest). */
+    /** Selects the step so its values can be edited (pressing them at rest). */
     onEdit?: () => void;
     onChangeInput: (input: readonly WorkflowValueReference[]) => void;
-    /** A reader's fact that ends the footer line (05's "Open conversation"). */
+    onRemoveInput?: (index: number) => void;
+    /** A reader's fact on the step's footer line (05's "Open conversation", a Test Run's output). */
     footerAccessory?: React.ReactNode;
     testIDPrefix: string;
 }>): React.ReactElement | null {
@@ -763,43 +592,38 @@ export function WorkflowStepDataEditor(props: Readonly<{
     const id = `${props.testIDPrefix}-step-${props.step.id}`;
     const editable = props.editable !== false;
     const editing = editable && props.editing !== false;
-    const textResult = props.step.result === undefined || props.step.result.kind === 'text';
-    const namedFields = listWorkflowDeclaredResultFields(props.step.result);
-    // The footer says facts only, the same selected or at rest (DESIGN-7 N27): named results
-    // ("Returns issues, commits, summary"), a decision, or nothing for plain text (lab E1). Adding
-    // named results or an input is Step options' (Result, Add input), so selecting moves nothing.
-    // Field names read as words in a sentence ("missing evidence, next step"), never as wire keys.
-    const returns = namedFields !== undefined ? t('workflows.page.blocks.returnsFields', { fields: namedFields.map(formatWorkflowResultFieldWord).join(', ') })
-        : textResult ? null : formatWorkflowResultSummary(props.step.result);
-    const inputTokens = editing ? [] : props.step.input;
-    const showsLine = returns !== null || inputTokens.length > 0 || props.footerAccessory != null;
-    // Nothing to say renders nothing: an empty line would still take the step's row gap.
-    if (!showsLine && (!editing || props.step.input.length === 0)) return null;
-    const tokens = inputTokens.map((reference, index) => (
-        <WorkflowValueReferenceToken key={index} draft={props.draft} reference={reference} testID={`${id}-input-${index}`} />
+    const trailing = listWorkflowStepTrailingInputIndexes(props.step);
+    const labelByIndex = React.useMemo(
+        () => props.trailingReferenceLabels ? new Map(props.trailingReferenceLabels.map(entry => [entry.index, entry.label])) : null,
+        [props.trailingReferenceLabels],
+    );
+    if (trailing.length === 0 && props.footerAccessory == null) return null;
+    const activeDraft = editing ? (props.draft ?? props.readDraft?.() ?? null) : null;
+    const tokens = editing ? [] : trailing.map((index) => (
+        <WorkflowValueReferenceToken key={index} draft={props.draft} label={labelByIndex?.get(index)}
+            reference={props.step.input[index]!} testID={`${id}-input-${index}`} />
     ));
     return (
         <View>
-            {!editing ? null : props.step.input.map((reference, index) => (
-                <WorkflowValueReferenceEditor
-                    key={index}
-                    reference={reference}
-                    index={index}
-                    draft={props.draft}
-                    stepId={props.step.id}
-                    onChange={(value) => props.onChangeInput(props.step.input.map((current, candidate) => (
-                        candidate === index ? value : current
-                    )))}
-                    onRemove={() => props.onChangeInput(props.step.input.filter((_current, candidate) => candidate !== index))}
-                    // Rows are addressed by their step, exactly as the loop editors
-                    // address theirs; the bare editor prefix gave every step's first
-                    // input the same identity.
-                    testIDPrefix={id}
-                />
+            {!editing || activeDraft === null ? null : trailing.map((index) => (
+                <View key={index} testID={`${id}-input-${index}-row`} style={workflowEditorStyles.actionFieldRow}>
+                    <WorkflowValueReferenceEditor
+                        reference={props.step.input[index]!}
+                        index={index}
+                        draft={activeDraft}
+                        stepId={props.step.id}
+                        onChange={(value) => props.onChangeInput(props.step.input.map((current, candidate) => (
+                            candidate === index ? value : current
+                        )))}
+                        onRemove={props.onRemoveInput ? () => props.onRemoveInput?.(index) : undefined}
+                        // Rows are addressed by their step, exactly as the loop editors
+                        // address theirs; the bare editor prefix gave every step's first
+                        // input the same identity.
+                        testIDPrefix={id}
+                    />
+                </View>
             ))}
-            {/* One footer line (07 S7): what the step returns. A reading document has no binding
-                controls, so the step's inputs sit on that line as tokens. */}
-            {!showsLine ? null : <View testID={`${id}-footer`} style={workflowEditorStyles.metaRow}>
+            {tokens.length === 0 && props.footerAccessory == null ? null : <View testID={`${id}-footer`} style={workflowEditorStyles.metaRow}>
                 {editable && tokens.length > 0 && props.onEdit !== undefined ? (
                     <HappierPressable
                         testID={`${id}-inputs-edit`}
@@ -813,9 +637,19 @@ export function WorkflowStepDataEditor(props: Readonly<{
                         {tokens}
                     </HappierPressable>
                 ) : tokens}
-                {returns === null ? null : <Text testID={`${id}-returns`} style={workflowEditorStyles.groupSummary}>{returns}</Text>}
                 {props.footerAccessory ?? null}
             </View>}
         </View>
     );
+}
+
+/** The step's bound values its prompt does not mention by token, in their bound order. */
+export function listWorkflowStepTrailingInputIndexes(step: WorkflowStep): readonly number[] {
+    const mentioned = new Set<number>();
+    for (const reference of step.document.references) {
+        if (reference.kind !== MENTION_KIND_V1.workflowInput) continue;
+        const index = readWorkflowStepInputIndexV1(reference.ref);
+        if (index !== null) mentioned.add(index);
+    }
+    return step.input.flatMap((_, index) => (mentioned.has(index) ? [] : [index]));
 }

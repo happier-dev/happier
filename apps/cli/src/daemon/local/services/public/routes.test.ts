@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { LocalServicePublicExposureV1, LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { createLocalServicePublicPreviewServerRoutes, LocalServicePublicPreviewCreateRefusal } from './routes';
 import { DaemonLocalServicePublicPreviewCreateRequestV1Schema } from '@happier-dev/protocol/local/services/public/v1';
@@ -43,22 +44,94 @@ const snapshot: LocalServicePublicPreviewSnapshotV1 = {
 };
 
 describe('createLocalServicePublicPreviewServerRoutes', () => {
-    it.each(['create', 'later_status'] as const)('retains the positive create-refusal phase and code (%s)', async phase => {
+    it('opens an explicitly selected temporary route against the admitted preview and settles on connector exit', async () => {
+        const origin = new AbortController();
+        const { promise: settled, resolve: settle } = createDeferred<{ reason: 'connector_exited' }>();
+        const close = vi.fn(async () => {});
+        const acquire = vi.fn(async () => ({ url: 'http://127.0.0.1:39101', signal: origin.signal, close }));
+        const open = vi.fn(async () => ({ kind: 'ready' as const, handle: {
+            route: { url: 'https://fixture.trycloudflare.com', audience: 'public' as const, testOnly: true },
+            settled, stop: async () => ({ reason: 'stopped_by_request' as const }),
+        } }));
+        const post = vi.fn(async () => { throw new Error('Unexpected Home HTTP request'); });
+        const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', accountId: 'account_owner', homeEnabled: () => false,
+            http: { post, async delete() { throw new Error('Unexpected revoke'); } },
+            temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: () => true,
+                acquire, open, inspect: async () => ({ kind: 'available' }), now: () => 5_000 },
+        });
+        const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId };
+        const created = await routes.createExposure({ ...binding, temporaryProvider: 'cloudflareQuick', mode: 'public', ttlMs: 60_000,
+            confirmation: { acknowledged: true } });
+        expect(created.exposure).toMatchObject({ publicUrl: 'https://fixture.trycloudflare.com', state: 'active',
+            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true } });
+        expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ...binding, temporaryProvider: 'cloudflareQuick' }), undefined);
+        expect(open).toHaveBeenCalledWith('cloudflareQuick', expect.objectContaining({ url: 'http://127.0.0.1:39101' }), undefined);
+        expect(routes.readNativeRoutes?.('account_owner')).toEqual([{ kind: 'visible', audience: 'public',
+            target: { ...binding, exposureId: created.exposure.exposureId },
+        }]);
+        expect(routes.readNativeRoutes?.('account_other')).toEqual([{ kind: 'restricted' }]);
+        settle({ reason: 'connector_exited' });
+        const state = await routes.getStatus(binding);
+        expect(state.exposures).toEqual([expect.objectContaining({ state: 'stopped', stopReason: 'connector_exited' })]);
+        expect(routes.readNativeRoutes?.('account_owner')).toEqual([]);
+        await expect(routes.copyUrl({ ...binding, exposureId: created.exposure.exposureId })).rejects.toThrow();
+        expect(close).toHaveBeenCalledOnce();
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it.each(['session', 'managed_service'] as const)('forwards selected people through the strict HTTP create contract (%s)', async binding => {
+        const audience = [{ kind: 'account' as const, accountId: 'recipient_1' },
+            { kind: 'team' as const, teamId: 'team_1' },
+            { kind: 'group' as const, teamId: 'team_1', groupId: 'group_1' }];
+        const peopleExposure: LocalServicePublicExposureV1 = { ...exposure, mode: 'people', audience,
+            ...(binding === 'managed_service' ? { sessionId: undefined, serviceTarget: { kind: 'managed_service',
+                machineId: exposure.machineId, managedServiceId: 'instance_1', cwd: '/workspace/app',
+                declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } } } : {}) };
+        const peopleSnapshot = { ...snapshot, sessionId: peopleExposure.sessionId, exposures: [peopleExposure] };
+        const routes = createLocalServicePublicPreviewServerRoutes({ token: 'token_1', serverBaseUrl: 'https://home.example.test', http: {
+            async post(url, body) {
+                if (url.endsWith('/status')) return { data: { protocolVersion: 1, snapshot: peopleSnapshot } };
+                // The remote server uses this strict schema; missing people are rejected,
+                // rather than replaced by a successful canned HTTP response.
+                const request = DaemonLocalServicePublicPreviewCreateRequestV1Schema.parse(body);
+                return { data: { exposure: { ...peopleExposure, audience: request.audience }, snapshot: peopleSnapshot } };
+            }, async delete() { throw new Error('Unexpected revoke'); },
+        } });
+        await expect(routes.createExposure({ machineId: peopleExposure.machineId, sessionId: peopleExposure.sessionId,
+            ...(peopleExposure.serviceTarget ? { serviceTarget: peopleExposure.serviceTarget } : {}), previewId: peopleExposure.previewId,
+            mode: 'people', audience, ttlMs: 60_000, rateLimitProfileId: 'default', confirmation: { acknowledged: true } }))
+            .resolves.toMatchObject({ exposure: { mode: 'people', audience }, snapshot: { exposures: [{ audience }] } });
+    });
+    it('retains the positive create-refusal phase and code', async () => {
         const refusal = { isAxiosError: true, response: { status: 503,
             data: { error: 'public_preview_unavailable', reasonCode: 'audit_sink_unavailable' } } };
         const routes = createLocalServicePublicPreviewServerRoutes({ token: 'token_1', http: {
-            async post(url) {
-                if (phase === 'later_status' && !url.endsWith('/status')) return { data: { exposure } };
-                throw refusal;
-            }, async delete() { return { data: {} }; },
+            async post() { throw refusal; }, async delete() { return { data: {} }; },
         } });
         let caught: unknown;
         try { await routes.createExposure({ machineId: exposure.machineId, sessionId: exposure.sessionId,
             previewId: exposure.previewId, mode: 'secret_link', ttlMs: 60_000 }); } catch (error) { caught = error; }
         expect(caught).toMatchObject({ rpcErrorCode: 'audit_sink_unavailable' });
-        expect(caught instanceof LocalServicePublicPreviewCreateRefusal).toBe(phase === 'create');
+        expect(caught instanceof LocalServicePublicPreviewCreateRefusal).toBe(true);
     });
-    it.each(['status', 'create', 'revoke', 'copy'] as const)('preserves typed disabled policy through the real RPC error envelope for %s', async operation => {
+    // NEON-A #3 keeps the minted link as the result while removing the confirming HTTP read.
+    it.each([
+        ['absent', undefined],
+        ['malformed', ''],
+        ['foreign binding', { ...snapshot, machineId: 'another_machine',
+            exposures: [{ ...exposure, machineId: 'another_machine' }] }],
+    ] as const)('reports the created link without optional mutation snapshot context (%s)', async (_label, returnedSnapshot) => {
+        const post = vi.fn(async () => ({ data: { exposure, snapshot: returnedSnapshot } }));
+        const routes = createLocalServicePublicPreviewServerRoutes({ token: 'token_1', http: {
+            post, async delete() { throw new Error('Unexpected revoke'); },
+        } });
+        const result = await routes.createExposure({ machineId: exposure.machineId, sessionId: exposure.sessionId,
+            previewId: exposure.previewId, mode: 'secret_link', ttlMs: 60_000, confirmation: { acknowledged: true } });
+        expect(result).toEqual({ protocolVersion: 1, exposure });
+        expect(post).toHaveBeenCalledTimes(1);
+    });
+    // SEC-BATCH-1120E Part B, SV-C17 narrows noncreate disclosures while preserving create policy refusals.
+    it.each(['status', 'create', 'revoke', 'copy'] as const)('keeps disabled policy detail on create and a generic refusal on other controls (%s)', async operation => {
         const refusal = { isAxiosError: true, response: { status: 403,
             data: { error: 'public_preview_denied', reasonCode: 'public_preview_disabled' } } };
         const routes = createLocalServicePublicPreviewServerRoutes({ token: 'token_1', http: {
@@ -72,21 +145,49 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
                 previewId: binding.previewId, mode: 'secret_link', ttlMs: 60_000 })
                 : operation === 'revoke' ? routes.revokeExposure(binding) : routes.copyUrl(binding));
         await expect(rpc.handleRequest({ method: 'machine:public-status', params: {} })).resolves.toMatchObject({
-            errorCode: 'public_preview_disabled', error: 'public_preview_disabled',
+            errorCode: operation === 'create' ? 'public_preview_disabled' : RPC_ERROR_CODES.FORBIDDEN,
+            error: operation === 'create' ? 'public_preview_disabled' : 'public_preview_denied',
         });
     });
 
+    // SEC-BATCH-1120E Part B, SV-C17: only these control failure causes may reach the requester.
     it.each([
-        { data: { error: 'public_preview_denied', reasonCode: 'session_not_authorized' }, code: 'session_not_authorized' },
-        { data: { error: 'public_preview_denied', reasonCode: 'machine_not_authorized' }, code: RPC_ERROR_CODES.FORBIDDEN },
-    ])('preserves status authorization refusal as a coded failure: $code', async ({ data, code }) => {
+        { status: 404, data: { error: 'public_preview_not_found', reasonCode: 'exposure_not_found' } },
+        { status: 403, data: { error: 'public_preview_denied', reasonCode: 'audit_sink_unavailable' } },
+        { status: 503, data: { error: 'public_preview_unavailable', reasonCode: 'audit_sink_unavailable' } },
+    ])('preserves the approved public control cause through RPC: $data.reasonCode ($status)', async ({ status, data }) => {
         const routes = createLocalServicePublicPreviewServerRoutes({ token: 'token_1', http: {
-            async post() { throw { isAxiosError: true, response: { status: 403, data } }; },
-            async delete() { return { data: {} }; },
+            async post() { throw { isAxiosError: true, response: { status, data } }; },
+            async delete() { throw { isAxiosError: true, response: { status, data } }; },
         } });
         const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
-        rpc.registerHandler('public-status', async () => routes.getStatus({ machineId: 'machine_1' }));
-        await expect(rpc.handleRequest({ method: 'machine:public-status', params: {} })).resolves.toMatchObject({ errorCode: code });
+        const binding = { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', exposureId: 'public_preview_1' };
+        rpc.registerHandler('public-control', async () => status === 404 ? routes.revokeExposure(binding) : routes.getStatus(binding));
+        await expect(rpc.handleRequest({ method: 'machine:public-control', params: {} })).resolves.toMatchObject({
+            errorCode: data.reasonCode, error: data.reasonCode,
+        });
+    });
+
+    it.each(['session_not_authorized', 'preview_binding_mismatch', 'exposure_binding_mismatch', 'machine_not_authorized'] as const)(
+        'does not disclose %s to a public control requester', async reasonCode => {
+        const routes = createLocalServicePublicPreviewServerRoutes({ token: 'token_1', http: {
+            async post() { throw { isAxiosError: true, response: { status: 403,
+                data: { error: 'public_preview_denied', reasonCode } } }; },
+            async delete() { throw { isAxiosError: true, response: { status: 403,
+                data: { error: 'public_preview_denied', reasonCode } } }; },
+        } });
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
+        const binding = { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', exposureId: 'public_preview_1' };
+        rpc.registerHandler('public-status', async () => routes.getStatus(binding));
+        rpc.registerHandler('public-create', async () => routes.createExposure({ ...binding, mode: 'secret_link', ttlMs: 60_000 }));
+        rpc.registerHandler('public-revoke', async () => routes.revokeExposure(binding));
+        for (const method of ['public-status', 'public-create', 'public-revoke']) {
+            const response = await rpc.handleRequest({ method: `machine:${method}`, params: {} });
+            expect(response).toMatchObject({
+                errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'public_preview_denied',
+            });
+            expect(JSON.stringify(response)).not.toContain(reasonCode);
+        }
     });
 
     it('does not mislabel an untyped missing endpoint as feature disabled', async () => {
@@ -121,6 +222,16 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
         httpReached = false;
         await expect(routes.getStatus({ machineId: exposure.machineId, sessionId: exposure.sessionId },
             { ...ownContext, verifyMachineAdmissionCurrent: async () => false }))
+            .resolves.toEqual(snapshot);
+        expect(httpReached).toBe(true);
+        httpReached = false;
+        const cancelled = new AbortController();
+        cancelled.abort();
+        await expect(routes.getStatus({ machineId: exposure.machineId, sessionId: exposure.sessionId },
+            { ...ownContext, signal: cancelled.signal })).rejects.toThrow('requester_credentials_unavailable');
+        await expect(routes.revokeExposure({ machineId: exposure.machineId, sessionId: exposure.sessionId,
+            previewId: exposure.previewId, exposureId: exposure.exposureId },
+        { ...ownContext, verifyMachineAdmissionCurrent: async () => false }))
             .rejects.toThrow('requester_credentials_unavailable');
         expect(httpReached).toBe(false);
     });
@@ -184,7 +295,7 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
         );
     });
 
-    it('creates, revokes, and copies only machine/session/preview-bound exposures', async () => {
+    it('creates, copies, and revokes bound exposures with one HTTP request per mutation', async () => {
         const revokedExposure: LocalServicePublicExposureV1 = {
             ...exposure,
             state: 'revoked',
@@ -200,9 +311,9 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
                     },
                 };
             }
-            return { data: { exposure } };
+            return { data: { exposure, snapshot } };
         });
-        const deleteRequest = vi.fn(async () => ({ data: { ok: true } }));
+        const deleteRequest = vi.fn(async () => ({ data: { ok: true, snapshot: { ...snapshot, exposures: [revokedExposure] } } }));
         const routes = createLocalServicePublicPreviewServerRoutes({
             token: 'token_1',
             serverBaseUrl: 'https://app.happier.test/',
@@ -225,6 +336,7 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
             exposure,
             snapshot,
         });
+        expect(post).toHaveBeenCalledTimes(1);
         expect(post).toHaveBeenCalledWith(
             'https://app.happier.test/v1/local-services/public',
             {
@@ -244,15 +356,21 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
             },
         );
 
-        post.mockResolvedValueOnce({
-            data: {
-                protocolVersion: 1,
-                snapshot: {
-                    ...snapshot,
-                    exposures: [revokedExposure],
-                },
-            },
+        await expect(routes.copyUrl({
+            machineId: 'machine_1',
+            sessionId: 'session_1',
+            previewId: 'preview_1',
+            exposureId: 'public_preview_1',
+        })).resolves.toEqual({
+            protocolVersion: 1,
+            machineId: 'machine_1',
+            sessionId: 'session_1',
+            previewId: 'preview_1',
+            exposureId: 'public_preview_1',
+            publicUrl: exposure.publicUrl,
         });
+        expect(post).toHaveBeenCalledTimes(2);
+
         await expect(routes.revokeExposure({
             machineId: 'machine_1',
             sessionId: 'session_1',
@@ -267,6 +385,8 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
                 exposures: [revokedExposure],
             },
         });
+        expect(post).toHaveBeenCalledTimes(2);
+        expect(deleteRequest).toHaveBeenCalledTimes(1);
         expect(deleteRequest).toHaveBeenCalledWith(
             'https://app.happier.test/v1/local-services/public/public_preview_1',
             {
@@ -283,19 +403,6 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
             },
         );
 
-        await expect(routes.copyUrl({
-            machineId: 'machine_1',
-            sessionId: 'session_1',
-            previewId: 'preview_1',
-            exposureId: 'public_preview_1',
-        })).resolves.toEqual({
-            protocolVersion: 1,
-            machineId: 'machine_1',
-            sessionId: 'session_1',
-            previewId: 'preview_1',
-            exposureId: 'public_preview_1',
-            publicUrl: exposure.publicUrl,
-        });
     });
 
     it('rejects status snapshots that do not bind to the daemon request', async () => {

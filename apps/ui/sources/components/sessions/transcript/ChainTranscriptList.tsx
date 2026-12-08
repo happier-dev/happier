@@ -5,9 +5,12 @@ import { resolveTranscriptToolVisibility } from './resolveTranscriptToolVisibili
 import { useTranscriptToolCallsExpansionState } from './rowHost/useTranscriptToolCallsExpansionState';
 import { TranscriptSessionActivityLine } from './TranscriptSessionActivityLine';
 import { Platform, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { buildTranscriptRunRowTrailingGaps, createThinkingFoldedPredicate, runRowTrailingGapStyle } from './rowHost/transcriptRowRhythm';
+import { resolveTranscriptRhythmLayout } from './messageActions/messageActionNeighbourGap';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 
-import { resolveMessageRouteIdForDisplay, type Message } from "@happier-dev/session-core/messages";
+import { type Message } from "@happier-dev/session-core/messages";
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -18,6 +21,7 @@ import {
     type ChatListItem,
     type ChatListItemsBuildCache,
 } from '@/components/sessions/chatListItems';
+import { projectPendingTranscriptItems } from '@/components/sessions/transcript/items/projectPendingTranscriptItems';
 import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/MessageView';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -30,11 +34,11 @@ import { ToolCallsGroupUnitHeaderRowWithSessionCommon } from '@/components/sessi
 import { ToolCallsGroupUnitExpandRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitExpandRow';
 import { ToolCallsGroupUnitToolRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitToolRow';
 import { ToolCallsGroupUnitFooterRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitFooterRow';
-import { buildTranscriptTurnsCached, type TranscriptTurnsBuildCache } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
-import { buildTranscriptTurnUnits, type TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
+import { buildTranscriptTurnsCached, normalizeTranscriptTurnToolCallsGroupStrategy, type TranscriptTurnsBuildCache } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import { buildTranscriptTurnUnits, type TranscriptPlanStepUnitItem, type TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
+import { resolveTranscriptToolRouteMessageId, useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from './source/readOnlySessionTranscriptSource';
 import type { SessionTranscriptSource } from './source/types';
@@ -77,7 +81,9 @@ export type ChainTranscriptLoadOlderResult = TranscriptOlderPageLoadResult;
 
 type ChainTranscriptListItem =
     | ChatListItem
-    | TranscriptToolGroupUnitItem;
+    | TranscriptToolGroupUnitItem
+    // A chain never passes plan steps, but shares the unit builder's row union.
+    | TranscriptPlanStepUnitItem;
 
 type ChainTranscriptCommittedProjection = Readonly<{
     canonicalItems: readonly ChainTranscriptListItem[];
@@ -229,7 +235,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         transcriptToolCallsCollapsedPreviewCount: toolVisibility.collapsedPreviewCount,
     }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls]);
     const toolCallsGroupStrategy =
-        transcriptTurnToolCallsGroupStrategy === 'all_tools_in_turn' ? 'all_tools_in_turn' : 'consecutive_tools';
+        normalizeTranscriptTurnToolCallsGroupStrategy(transcriptTurnToolCallsGroupStrategy);
 
     // Preserve referential stability so an unchanged empty target queue cannot
     // invalidate the transcript projection caches on every render.
@@ -263,7 +269,6 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             messagesById,
             pendingMessages: targetPendingMessages,
             discardedMessages: targetDiscardedMessages,
-            actionDrafts: [],
             groupConsecutiveToolCalls: groupToolCalls,
         });
     }, [groupToolCalls, groupingMode, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages]);
@@ -306,32 +311,24 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             // intra-row tool-group growth becomes between-row insertion.
             const turns = turnsCache?.turns ?? [];
             const turnUnits = buildTranscriptTurnUnits({
-                items: turns.map((turn) => ({ kind: 'turn', id: turn.id, turn })),
+                items: projectPendingTranscriptItems({
+                    items: turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn })),
+                    messageIdsOldestFirst,
+                    messagesById,
+                    pendingMessages: targetPendingMessages,
+                    discardedMessages: targetDiscardedMessages,
+                }),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
                 collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             });
-            // Pending/discarded input is a synthetic transcript row owned by
-            // buildChatListItems in linear mode too. Reuse that owner so turn
-            // grouping changes only committed-message layout and cannot make
-            // the target-scoped Pending queue disappear (including an otherwise
-            // empty Run transcript).
-            const pendingUnits = buildChatListItems({
-                messageIdsOldestFirst,
-                messagesById,
-                pendingMessages: targetPendingMessages,
-                discardedMessages: targetDiscardedMessages,
-                actionDrafts: [],
-                includeCommittedMessages: false,
-            });
-            return [...turnUnits, ...pendingUnits];
+            return turnUnits;
         }
         return linearCache?.items ?? buildChatListItems({
             messageIdsOldestFirst,
             messagesById,
             pendingMessages: targetPendingMessages,
             discardedMessages: targetDiscardedMessages,
-            actionDrafts: [],
             groupConsecutiveToolCalls: groupToolCalls,
         });
     }, [expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
@@ -548,7 +545,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     // main transcript already passes a stable one (`useTranscriptItemsPipeline`, `TranscriptList`).
     const keyExtractor = React.useCallback((item: ChainTranscriptListItem) => item.id, []);
 
-    const renderItem = React.useCallback(({ item }: { item: ChainTranscriptListItem }) => {
+    const renderItemContent = React.useCallback((item: ChainTranscriptListItem) => {
         if (item.kind === 'tool-group-header') {
             const headerGroupId = item.groupId;
             const headerToolMessageIds = item.toolMessageIds;
@@ -614,7 +611,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     forkCommon={transcriptSessionCommon.fork}
                     messageDisplayCommon={transcriptSessionCommon.messageDisplay}
                     toolChromeCommon={toolChromeCommon}
-                    messageRouteId={resolveMessageRouteIdForDisplay({ message: toolMessage, ...transcriptSessionCommon.toolRoute })}
+                    messageRouteId={resolveTranscriptToolRouteMessageId(toolMessage, transcriptSessionCommon.toolRoute)}
                 />
             );
         }
@@ -656,8 +653,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         }
 
         if (item.kind === 'pending-queue') {
-            // The queue is a transcript row, not a footer: it sits at the tail of this exact
-            // sidechain and carries its target so edit/reorder/retry/send-now/remove operate
+            // The queue is a transcript row and carries its target so edit/reorder/retry/send-now/remove operate
             // on this run's rows only.
             return (
                 <PendingMessagesTranscriptBlock
@@ -665,6 +661,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     serverId={props.serverId ?? null}
                     recipient={props.pendingRecipient}
                     pendingMessages={item.pendingMessages}
+                    pendingQueueContexts={item.pendingQueueContexts}
                     discardedMessages={item.discardedMessages}
                 />
             );
@@ -715,6 +712,26 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         toolChromeCommon,
         transcriptSessionCommon.toolRoute,
     ]);
+    // The space after a run row is decided from the row after it, once over the rendered list (`transcriptRowRhythm.ts`).
+    const { theme: rhythmTheme, rt: rhythmRuntime } = useUnistyles();
+    const rhythmLayout = resolveTranscriptRhythmLayout(rhythmRuntime.breakpoint);
+    const rhythmS4 = rhythmTheme.space.s4;
+    const rhythmS12 = rhythmTheme.space.s12;
+    const rhythmS16 = rhythmTheme.space.s16;
+    const runRowTrailingGaps = React.useMemo(() => buildTranscriptRunRowTrailingGaps({
+        items: renderedItems,
+        orientation: 'standard',
+        getMessageById: (messageId) => messagesById[messageId] ?? null,
+        toolRowsAreRuns: toolViewTimelineChromeMode === 'activity_feed',
+        isThinkingFolded: createThinkingFoldedPredicate(sessionThinkingDisplayMode, resolveThinkingExpanded),
+        layout: rhythmLayout,
+        space: { s4: rhythmS4, s12: rhythmS12, s16: rhythmS16 },
+    }), [messagesById, renderedItems, resolveThinkingExpanded, rhythmLayout, rhythmS4, rhythmS12, rhythmS16, sessionThinkingDisplayMode, toolViewTimelineChromeMode]);
+    const renderItem = React.useCallback(({ item }: { item: ChainTranscriptListItem }) => {
+        const gapStyle = runRowTrailingGapStyle(runRowTrailingGaps.get(item.id));
+        const content = renderItemContent(item);
+        return gapStyle ? <View style={gapStyle}>{content}</View> : content;
+    }, [renderItemContent, runRowTrailingGaps]);
 
     const edgeSlots = resolveTranscriptListShellEdgeSlots<React.ReactNode>({
         frame: shellFrame,

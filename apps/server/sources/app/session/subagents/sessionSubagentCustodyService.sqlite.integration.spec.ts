@@ -240,28 +240,30 @@ describe('durable subagent custody on SQLite', () => {
         const { account: owner, session } = await seed();
         const participant = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
-        const share = await db.sessionShare.create({
-            data: {
+        const share = await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: participant.id,
+                createdByAccountId: owner.id,
+                accountId: participant.id,
                 accessLevel: 'view',
                 canApprovePermissions: false,
             },
         });
         const scope = custodyScope();
         const sharedIdentity = `shared-id-${randomUUID()}`;
-        const ownerWrite = request(session.id, { scope, subagentId: sharedIdentity, operationId: 'same-operation' });
-        const participantWrite = request(session.id, { scope, subagentId: sharedIdentity, operationId: 'same-operation' });
+        const ownerWrite = request(session.id, { scope, subagentId: sharedIdentity, operationId: 'same-operation',
+            groupId: 'owner-group', status: 'running' });
+        const participantWrite = request(session.id, { scope, subagentId: sharedIdentity, operationId: 'same-operation',
+            groupId: 'participant-group', status: 'completed' });
 
         await expect(mutateSessionSubagentCustody({ actorUserId: owner.id, authentication, sessionId: session.id, request: ownerWrite }))
             .resolves.toMatchObject({ ok: true, replayed: false });
         await expect(mutateSessionSubagentCustody({ actorUserId: participant.id, authentication, sessionId: session.id, request: participantWrite }))
             .resolves.toMatchObject({ ok: true, replayed: false });
         await expect(listSessionSubagentCustody({ actorUserId: owner.id, authentication, sessionId: session.id, query: { ...scope, custodyKey: ownerWrite.custodyKey } }))
-            .resolves.toMatchObject({ ok: true, records: [{ subagentId: sharedIdentity }] });
+            .resolves.toMatchObject({ ok: true, records: [{ subagentId: sharedIdentity, groupId: 'owner-group', status: 'running' }] });
         await expect(listSessionSubagentCustody({ actorUserId: participant.id, authentication, sessionId: session.id, query: { ...scope, custodyKey: ownerWrite.custodyKey } }))
-            .resolves.toMatchObject({ ok: true, records: [{ subagentId: sharedIdentity }] });
+            .resolves.toMatchObject({ ok: true, records: [{ subagentId: sharedIdentity, groupId: 'participant-group', status: 'completed' }] });
         await expect(mutateSessionSubagentCustody({ actorUserId: outsider.id, authentication, sessionId: session.id, request: request(session.id, { scope }) }))
             .resolves.toEqual({ ok: false, error: 'session-not-found' });
         await expect(db.sessionSubagentCustody.groupBy({ by: ['accountId'], where: { sessionId: session.id }, _count: true }))
@@ -270,7 +272,7 @@ describe('durable subagent custody on SQLite', () => {
                 expect.objectContaining({ accountId: participant.id, _count: 1 }),
             ]));
 
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         await expect(listSessionSubagentCustody({ actorUserId: participant.id, authentication, sessionId: session.id, query: { ...scope, custodyKey: ownerWrite.custodyKey } }))
             .resolves.toEqual({ ok: false, error: 'session-not-found' });
     });
@@ -579,11 +581,11 @@ describe('durable subagent custody on SQLite', () => {
             data: { accountId: owner.id, tag: `tag-${randomUUID()}`, metadata: '{}', encryptionMode: 'e2ee' },
         });
         const participant = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: participant.id,
+                createdByAccountId: owner.id,
+                accountId: participant.id,
                 accessLevel: 'view',
                 canApprovePermissions: false,
             },

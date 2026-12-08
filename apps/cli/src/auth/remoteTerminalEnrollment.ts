@@ -1,7 +1,10 @@
+import { buildTerminalInstallationBindingCandidate, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { ManagedEnrollmentCorrelationV1Schema, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineEnrollmentCorrelationV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -14,6 +17,7 @@ import {
   claimTerminalAuthRequest,
   createTerminalAuthRequest,
   readTerminalAuthRequestStatus,
+  resolveAuthenticatedExactHomeConnectionDescriptorObservation,
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
@@ -25,10 +29,20 @@ import {
 import {
   fetchServerFeaturesSnapshot,
   observeServerFeaturesSnapshot,
+  type CliServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
 import { retryHomeOperation, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
+import { configuration } from '@/configuration';
+import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
+import { runWithServerProfileSelection } from '@/server/serverSelection';
 
 const MAX_PROVISIONING_RESPONSE_B64_CHARS = 4096;
+
+function enrollmentError(code: 'AUTH_ENROLL_REMOTE_CANCELLED' | 'AUTH_ENROLL_REMOTE_TIMEOUT'
+  | 'AUTH_ENROLL_REMOTE_REQUEST_EXPIRED' | 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE' | 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH'
+  | 'AUTH_ENROLL_REMOTE_INVALID_RESPONSE' | 'AUTH_ENROLL_REMOTE_PAIRING_REQUIRED', message: string): Error & { code: typeof code } {
+  return Object.assign(new Error(message), { code });
+}
 
 export type RemoteTerminalEnrollmentPairingRequest = Readonly<{
   publicKey: string;
@@ -48,6 +62,7 @@ export type RemoteTerminalEnrollmentResult = Readonly<{
   machineId: string;
   encryptionType: 'dataKey' | 'tokenOnly';
   pairingAuthentication: 'v3';
+  remoteProfileId: string;
 }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,17 +75,17 @@ function remainingMs(deadlineMs: number): number {
 
 function throwIfStopped(signal: AbortSignal | undefined, deadlineMs: number): void {
   if (signal?.aborted) {
-    throw new Error('Remote Home enrollment was cancelled.');
+    throw enrollmentError('AUTH_ENROLL_REMOTE_CANCELLED', 'Remote Home enrollment was cancelled.');
   }
   if (Date.now() >= deadlineMs) {
-    throw new Error('Remote Home enrollment timed out.');
+    throw enrollmentError('AUTH_ENROLL_REMOTE_TIMEOUT', 'Remote Home enrollment timed out.');
   }
 }
 
 async function delayWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(finish, ms);
-    const onAbort = () => finish(new Error('Remote Home enrollment was cancelled.'));
+    const onAbort = () => finish(enrollmentError('AUTH_ENROLL_REMOTE_CANCELLED', 'Remote Home enrollment was cancelled.'));
     function finish(error?: Error): void {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
@@ -85,6 +100,27 @@ async function delayWithSignal(ms: number, signal: AbortSignal | undefined): Pro
   });
 }
 
+async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, homeServerIdentityId: string, snapshot: CliServerFeaturesSnapshot): Promise<string> {
+  const observation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot, expectedHomeServerIdentityId: homeServerIdentityId });
+  if (observation.kind === 'available') {
+    const { profile, outcome } = await adoptServerProfileHomeConnectionDescriptor({
+      descriptor: observation.descriptor, suggestedName: 'custom', webappUrl: target.webappUrl, observation: 'exact',
+    });
+    if (outcome !== 'stale') {
+      await setServerProfileEndpointsById({ id: profile.id, serverUrl: profile.serverUrl,
+        localServerUrl: target.applicationUrl, webappUrl: profile.webappUrl });
+    }
+    return profile.id;
+  }
+  // Without a published descriptor, authenticated identity can select an existing scope but cannot replace its routes.
+  if (snapshot.status === 'ready' && snapshot.provenance === 'authenticated') {
+    const retained = await readExactServerProfileForHomeIdentity(homeServerIdentityId);
+    if (retained) return retained.id;
+  }
+  return (await upsertServerProfileByUrl({ name: 'custom', serverUrl: target.canonicalAuthUrl,
+    localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id;
+}
+
 /**
  * SSH automation's canonical terminal enrollment owner. Ephemeral key, claim,
  * and v3 pairing secrets never leave this process. Only the short-lived v3
@@ -92,7 +128,10 @@ async function delayWithSignal(ms: number, signal: AbortSignal | undefined): Pro
  */
 export async function runRemoteTerminalEnrollment(params: Readonly<{
   target: ResolvedHomeTarget;
-  managedEnrollment?: ManagedEnrollmentCorrelationV1;
+  managedEnrollment?: MachineEnrollmentCorrelationV1;
+  machineDisplayName?: string;
+  initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
+  deploymentAppBinding?: DeploymentAppMachineBindingV1;
   signal?: AbortSignal;
   timeoutMs: number;
   pollIntervalMs?: number;
@@ -103,9 +142,12 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
   const homeRetry = { deadlineMs, pollIntervalMs, signal: params.signal };
   throwIfStopped(params.signal, deadlineMs);
   const managedEnrollment = params.managedEnrollment === undefined ? undefined
-    : ManagedEnrollmentCorrelationV1Schema.parse(params.managedEnrollment);
+    : MachineEnrollmentCorrelationV1Schema.parse(params.managedEnrollment);
   if (managedEnrollment && params.target.homeServerIdentityId !== managedEnrollment.homeId) {
-    throw new Error('Managed enrollment does not match the selected Home.');
+    throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Managed enrollment does not match the selected Home.');
+  }
+  if (!params.target.descriptor) {
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', params.target.canonicalAuthUrl);
   }
 
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
@@ -114,7 +156,8 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     params.signal,
   );
   if (!acquired.ok) {
-    throw new Error('Unable to acquire the selected Home enrollment carrier.');
+    throw Object.assign(enrollmentError('AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier.'),
+      { cause: acquired.error, carrierFailure: acquired.carrierFailure });
   }
 
   try {
@@ -128,6 +171,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       target: params.target,
       runtime: acquired.runtime,
       snapshot: initialSnapshot,
+      phase: 'first_contact',
     });
 
     const secretKey = new Uint8Array(randomBytes(32));
@@ -146,6 +190,9 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       publicKey,
       supportsV2: true,
       claimSecretHash,
+      installationBindingCandidate: await buildTerminalInstallationBindingCandidate({
+        pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: verified.homeServerIdentityId,
+      }),
       headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       timeoutMs: remainingMs(deadlineMs),
       signal: params.signal,
@@ -174,7 +221,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       });
       const status = isRecord(statusData) ? statusData.status : undefined;
       if (status === 'not_found') {
-        throw new Error('Remote Home enrollment request expired.');
+        throw enrollmentError('AUTH_ENROLL_REMOTE_REQUEST_EXPIRED', 'Remote Home enrollment request expired.');
       }
       if (status !== 'authorized') {
         await delayWithSignal(Math.min(pollIntervalMs, remainingMs(deadlineMs)), params.signal);
@@ -197,14 +244,14 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         ? claimData.serverIdentityId.trim()
         : '';
       if (claimedIdentity !== verified.homeServerIdentityId) {
-        throw new Error('Remote Home enrollment response identity does not match the selected Home.');
+        throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Remote Home enrollment response identity does not match the selected Home.');
       }
       const token = typeof claimData.token === 'string' ? claimData.token : '';
       const responseB64 = typeof claimData.response === 'string' ? claimData.response : '';
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {
-        throw new Error('Remote Home enrollment returned an invalid provisioning response.');
+        throw enrollmentError('AUTH_ENROLL_REMOTE_INVALID_RESPONSE', 'Remote Home enrollment returned an invalid provisioning response.');
       }
-      await retryHomeOperation(homeRetry, async () => {
+      const authenticatedSnapshot = await retryHomeOperation(homeRetry, async () => {
         throwIfStopped(params.signal, deadlineMs);
         const authenticatedSnapshot = await observeServerFeaturesSnapshot({
           serverUrl: acquired.runtime.runtimeOrigin,
@@ -212,11 +259,16 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
           timeoutMs: remainingMs(deadlineMs),
           signal: params.signal,
         });
-        verifyTerminalAuthEnrollmentRuntime({
+        const observed = verifyTerminalAuthEnrollmentRuntime({
           target: params.target,
           runtime: acquired.runtime,
           snapshot: authenticatedSnapshot,
+          phase: 'post_claim',
         });
+        if (observed.homeServerIdentityId !== claimedIdentity) {
+          throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Authenticated Home identity changed during remote enrollment.');
+        }
+        return authenticatedSnapshot;
       });
       const opened = openTerminalProvisioningResponse({
         payload: decodeBase64(responseB64),
@@ -226,27 +278,38 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         nowMs: Date.now(),
         supportsTokenOnly: true,
       });
-      if (!opened) {
-        throw new Error('Authenticated terminal pairing v3 is required.');
+      if (opened.type === 'failure') {
+        const code = opened.code === 'AUTH_PAIRING_V3_REQUIRED' ? 'AUTH_ENROLL_REMOTE_PAIRING_REQUIRED'
+          : opened.code === 'AUTH_REQUEST_EXPIRED' ? 'AUTH_ENROLL_REMOTE_REQUEST_EXPIRED' : 'AUTH_ENROLL_REMOTE_INVALID_RESPONSE';
+        throw enrollmentError(code, opened.message);
       }
+      await recordPairedInstallationBinding({
+        binding: claimData.installationBinding, token, homeServerIdentityId: verified.homeServerIdentityId,
+      });
       throwIfStopped(params.signal, deadlineMs);
-      let completion: Readonly<{ machineId: string; encryptionType: 'dataKey' | 'tokenOnly' }>;
-      if (managedEnrollment) {
-        completion = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
-          runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment,
-          homeRetry,
-          assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
-      } else {
+      const complete = async () => {
+        throwIfStopped(params.signal, deadlineMs);
+        if (managedEnrollment) {
+          return await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
+            runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment,
+            machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
+            homeRetry,
+            assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
+        }
         const persisted = await persistTerminalEnrollmentCredential({ token, opened });
         const machineId = await registerTerminalEnrollmentMachine(persisted.credentials, acquired.runtime.runtimeOrigin, undefined, homeRetry);
         throwIfStopped(params.signal, deadlineMs);
-        completion = { machineId, encryptionType: persisted.encryptionType };
-      }
+        return { machineId, encryptionType: persisted.encryptionType };
+      };
+      const remoteProfileId = params.target.descriptor ? configuration.activeServerId
+        : await selectRemoteUrlEnrollmentProfile(params.target, claimedIdentity, authenticatedSnapshot);
+      const completion = params.target.descriptor ? await complete() : await runWithServerProfileSelection(remoteProfileId, complete);
       return {
         success: true,
         homeServerIdentityId: verified.homeServerIdentityId,
         ...completion,
         pairingAuthentication: 'v3',
+        remoteProfileId,
       };
     }
   } finally {

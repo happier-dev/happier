@@ -20,6 +20,7 @@ export type SessionUsageLimitRecoveryControlAdapterParams = Readonly<{
 
 export type SessionUsageLimitRecoveryControlAdapter = Readonly<{
   checkNow?: (params: SessionUsageLimitRecoveryControlAdapterParams) => Promise<unknown>;
+  probeProviderReadiness?: (params: SessionUsageLimitRecoveryControlAdapterParams) => Promise<SessionUsageLimitRecoveryReadinessProbeResult>;
   consumeResetCredit?: (params: SessionUsageLimitRecoveryControlAdapterParams) => Promise<unknown>;
 }>;
 
@@ -27,10 +28,6 @@ export type SessionUsageLimitRecoveryBackoffPolicy = Readonly<{
   providerId: string;
   issueProviderFilter?: string | null;
   defaultNativeServiceId?: import('@happier-dev/protocol').ConnectedAccountServiceKey | null;
-  fallbackBackoffEnvKey?: string;
-  maxAttemptsEnvKey?: string;
-  defaultFallbackBackoffMs?: number;
-  defaultMaxAttempts?: number;
 }>;
 
 export type SessionUsageLimitRecoveryReadinessProbeResult =

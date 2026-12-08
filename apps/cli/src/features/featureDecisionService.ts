@@ -1,7 +1,8 @@
 import { applyFeatureDependencies, evaluateFeatureDecisionBase } from '@happier-dev/protocol/features/featureDecisionEngine';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { createFeatureDecision } from '@happier-dev/protocol/features/decision';
-import { isFeatureServerRepresented } from '@happier-dev/protocol/features/catalog';
+import { resolveUiFeatureToggleEnabled } from '@happier-dev/protocol/actions/settings/featurePreferenceMutations';
+import { getCanonicalFeatureId, isFeatureServerRepresented } from '@happier-dev/protocol/features/catalog';
 import { isServerFeatureOperationReady } from '@happier-dev/protocol/features/payload/capabilities/teamCredentialCapabilities';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { FeatureDecision, FeatureId } from '@happier-dev/protocol';
@@ -19,10 +20,12 @@ export type { CliServerFeaturesSnapshot } from './serverFeaturesClient';
 
 function resolveCliFeatureDecisionFromInputs(
   inputs: CliFeatureDecisionInputs,
+  settings?: Parameters<typeof resolveUiFeatureToggleEnabled>[0],
 ): FeatureDecision {
   const memo = new Map<FeatureId, FeatureDecision>();
 
   const resolve = (featureId: FeatureId): FeatureDecision => {
+    featureId = getCanonicalFeatureId(featureId);
     const cached = memo.get(featureId);
     if (cached) return cached;
 
@@ -40,7 +43,8 @@ function resolveCliFeatureDecisionFromInputs(
       scope: { scopeKind: 'runtime' },
       supportsClient: true,
       buildPolicy: featureInputs.buildPolicy,
-      localPolicyEnabled: featureInputs.localPolicyEnabled,
+      localPolicyEnabled: featureInputs.localPolicyEnabled
+        && (!settings || resolveUiFeatureToggleEnabled(settings, featureId)),
       serverSupported: true,
       serverEnabled: true,
     });
@@ -134,20 +138,21 @@ function resolveCliFeatureDecisionFromInputs(
 
 export function resolveCliFeatureDecision(params: {
   featureId: FeatureId;
-  env: ProcessEnvInput;
+  env?: ProcessEnvInput;
   serverSnapshot?: CliServerFeaturesSnapshot;
+  settings?: Parameters<typeof resolveUiFeatureToggleEnabled>[0];
 }): FeatureDecision {
   const inputs = createCliFeatureDecisionInputs({
     featureId: params.featureId,
     env: params.env,
     serverSnapshot: params.serverSnapshot,
   });
-  return resolveCliFeatureDecisionFromInputs(inputs);
+  return resolveCliFeatureDecisionFromInputs(inputs, params.settings);
 }
 
 export async function resolveCliFeatureDecisionForServer(params: {
   featureId: FeatureId;
-  env: ProcessEnvInput;
+  env?: ProcessEnvInput;
   serverUrl: string;
   timeoutMs?: number;
   resolveAuthorizationHeaders?: (request: Readonly<{

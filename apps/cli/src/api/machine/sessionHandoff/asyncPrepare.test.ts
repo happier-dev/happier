@@ -7,7 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { requestServerRoutedTransferToFile, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import type { HandoffPayloadTransport } from './prepareTransport';
+
+const writerSeam = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ get pqcWriterActivationEnabled() { return writerSeam.enabled; } }));
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -43,6 +47,15 @@ function createAvailableMachineTransferChannel(): MachineTransferChannel {
   };
 }
 
+function acquireTestRelay(machineTransferChannel: MachineTransferChannel) {
+  return async ({ sourceMachineId }: { sourceMachineId: string }): Promise<HandoffPayloadTransport> => ({
+    strategy: 'server_routed_stream',
+    requestPayload: async request => {
+      await requestServerRoutedTransferToFile({ ...request, sourceMachineId, machineTransferChannel });
+    },
+    release: async () => {},
+  });
+}
 
 const enabledServerFeaturesSnapshot = {
   status: 'ready' as const,
@@ -63,6 +76,70 @@ const enabledServerFeaturesSnapshot = {
 };
 
 describe('rpcHandlers (session handoff async prepare)', () => {
+  it.each([false, true])('admits only a named handoff target and exact transfer ID on the relay (protected: %s)', async (protectedWriter) => {
+    writerSeam.enabled = protectedWriter;
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-relay-custody-'));
+    try {
+      const { registerMachineSessionHandoffRpcHandlers } = await import('./handlers');
+      const { requestServerRoutedTransferToFile } = await import('@/machines/transfer/serverRoutedTransport');
+      const { buildSessionHandoffAgentBundleTransferId } = await import('@/session/handoff/agentBundle/transferPublication');
+      type Listener = Parameters<MachineTransferChannel['onEnvelope']>[0];
+      const listeners = new Map<string, Listener>();
+      const channel = (machineId: string): MachineTransferChannel => ({
+        onEnvelope(listener) {
+          listeners.set(machineId, listener);
+          return () => { listeners.delete(machineId); };
+        },
+        sendEnvelope(payload) {
+          queueMicrotask(() => listeners.get(payload.targetMachineId)?.({ ...payload, sourceMachineId: machineId }));
+        },
+      });
+      const methods = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+      registerMachineSessionHandoffRpcHandlers({
+        localMachineId: 'source',
+        resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
+        rpcHandlerManager: {
+          registerHandler(method: string, handler: (input: unknown, context?: RpcHandlerContext) => Promise<unknown>) {
+            methods.set(method, handler);
+          },
+        } as never,
+        runtimeConfig: { activeServerDir },
+        loadSessionMetadata: async () => ({
+          machineId: 'source', path: '/repo', flavor: 'claude', claudeSessionId: 'source-session',
+        }),
+        exportSessionBundle: async () => ({
+          agentBundle: { agentId: 'claude', remoteSessionId: 'source-session', transcriptBase64: 'e30K' },
+          targetPath: '/repo',
+        }),
+        machineTransferChannel: channel('source'),
+      });
+      const result = await methods.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
+        sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
+        sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'],
+      });
+      expect(result).toMatchObject({ handoffId: expect.any(String) });
+      const { handoffId } = result as { handoffId: string };
+      const download = (machineId: string, requestedHandoffId: string) => requestServerRoutedTransferToFile({
+        transferId: buildSessionHandoffAgentBundleTransferId(requestedHandoffId),
+        sourceMachineId: 'source',
+        destinationPath: join(activeServerDir, machineId + '.bin'),
+        machineTransferChannel: channel(machineId),
+      });
+      if (protectedWriter) {
+        await expect(download('target', handoffId)).rejects.toMatchObject({ reason: 'transport_unavailable' });
+        await expect(readFile(join(activeServerDir, 'target.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
+        return;
+      }
+      await expect(download('target', handoffId)).resolves.toBeDefined();
+      await expect(download('other-machine', handoffId)).rejects.toMatchObject({ reason: 'transfer_not_found' });
+      await expect(readFile(join(activeServerDir, 'other-machine.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(download('target', ' ' + handoffId)).rejects.toMatchObject({ reason: 'transfer_not_found' });
+    } finally {
+      writerSeam.enabled = false;
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('forwards coordinator-refreshed private input to the destructive start leaf', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-fresh-private-input-'));
     try {
@@ -214,11 +291,11 @@ describe('rpcHandlers (session handoff async prepare)', () => {
       const registeredA = new Map<string, (params: unknown) => Promise<any>>();
       const registeredB = new Map<string, (params: unknown) => Promise<any>>();
 
-      const directPeerTransfer = {
-        publishTransfer: () => [],
-        requestPayloadFile: async (input: Readonly<{
+      const acquirePayloadTransport = async () => ({
+        strategy: 'direct_peer' as const,
+        requestPayload: async (input: Readonly<{
           transferId: string;
-          endpointCandidates: readonly unknown[];
+
           destinationPath: string;
         }>) => {
           await writeFile(input.destinationPath, JSON.stringify({
@@ -226,10 +303,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             remoteSessionId: 'claude_session_source',
             transcriptBase64: 'e30K',
           }));
-          return { destinationPath: input.destinationPath };
         },
-        clearPublishedTransfer: () => undefined,
-      };
+        release: async () => {},
+      });
 
       const importSessionBundleA = vi.fn(async () => {
         await continueImportSession.promise;
@@ -275,7 +351,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             registeredA.set(method, handler);
           },
         } as any,
-        directPeerTransfer: directPeerTransfer as any,
+        acquirePayloadTransport,
         importSessionBundle: importSessionBundleA,
       });
 
@@ -286,7 +362,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             registeredB.set(method, handler);
           },
         } as any,
-        directPeerTransfer: directPeerTransfer as any,
+        acquirePayloadTransport,
         importSessionBundle: importSessionBundleB,
       });
 
@@ -423,11 +499,11 @@ describe('rpcHandlers (session handoff async prepare)', () => {
       const registered = new Map<string, (params: unknown) => Promise<any>>();
       const continueImportSession = createDeferred<void>();
 
-      const directPeerTransfer = {
-        publishTransfer: () => [],
-        requestPayloadFile: async (input: Readonly<{
+      const acquirePayloadTransport = async () => ({
+        strategy: 'direct_peer' as const,
+        requestPayload: async (input: Readonly<{
           transferId: string;
-          endpointCandidates: readonly unknown[];
+
           destinationPath: string;
         }>) => {
           // Provide a minimal provider bundle file for the prepare job.
@@ -436,10 +512,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             remoteSessionId: 'claude_session_source',
             transcriptBase64: 'e30K',
           }));
-          return { destinationPath: input.destinationPath };
         },
-        clearPublishedTransfer: () => undefined,
-      };
+        release: async () => {},
+      });
 
       const importSessionBundle = vi.fn(async () => {
         await continueImportSession.promise;
@@ -467,7 +542,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             registered.set(method, handler);
           },
         } as any,
-        directPeerTransfer: directPeerTransfer as any,
+        acquirePayloadTransport,
         importSessionBundle,
       });
 
@@ -641,11 +716,11 @@ describe('rpcHandlers (session handoff async prepare)', () => {
 
       const registered = new Map<string, (params: unknown) => Promise<any>>();
 
-      const directPeerTransfer = {
-        publishTransfer: () => [],
-        requestPayloadFile: async (input: Readonly<{
+      const acquirePayloadTransport = async () => ({
+        strategy: 'direct_peer' as const,
+        requestPayload: async (input: Readonly<{
           transferId: string;
-          endpointCandidates: readonly unknown[];
+
           destinationPath: string;
         }>) => {
           await writeFile(input.destinationPath, JSON.stringify({
@@ -653,10 +728,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             remoteSessionId: 'claude_session_source',
             transcriptBase64: 'e30K',
           }));
-          return { destinationPath: input.destinationPath };
         },
-        clearPublishedTransfer: () => undefined,
-      };
+        release: async () => {},
+      });
 
       const importSessionBundle = vi.fn(async () => {
         await continueImportSession.promise;
@@ -684,7 +758,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             registered.set(method, handler);
           },
         } as any,
-        directPeerTransfer: directPeerTransfer as any,
+        acquirePayloadTransport,
         importSessionBundle,
       });
 
@@ -988,11 +1062,11 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             registered.set(method, handler);
           },
         } as any,
-        directPeerTransfer: {
-          publishTransfer: () => [],
-          requestPayloadFile: async (input: Readonly<{
+        acquirePayloadTransport: async () => ({
+          strategy: 'direct_peer' as const,
+          requestPayload: async (input: Readonly<{
             transferId: string;
-            endpointCandidates: readonly unknown[];
+
             destinationPath: string;
           }>) => {
             await writeFile(input.destinationPath, JSON.stringify({
@@ -1000,10 +1074,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
               remoteSessionId: 'claude_session_source',
               transcriptBase64: 'e30K',
             }));
-            return { destinationPath: input.destinationPath };
           },
-          clearPublishedTransfer: () => undefined,
-        } as any,
+          release: async () => {},
+        }),
         importSessionBundle,
       });
 
@@ -1284,7 +1357,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         };
       });
 
+      const machineTransferChannel = createAvailableMachineTransferChannel();
       registerMachineSessionHandoffRpcHandlers({
+        localMachineId: 'machine_source',
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
         rpcHandlerManager: {
           registerHandler: (method: string, handler: (params: unknown) => Promise<any>) => {
@@ -1305,7 +1380,8 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           targetPath: '/repo',
         }),
-        machineTransferChannel: createAvailableMachineTransferChannel(),
+        machineTransferChannel,
+        acquirePayloadTransport: acquireTestRelay(machineTransferChannel),
         importSessionBundle,
       });
 
@@ -1432,7 +1508,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         };
       });
 
+      const machineTransferChannel = createAvailableMachineTransferChannel();
       registerMachineSessionHandoffRpcHandlers({
+        localMachineId: 'machine_source',
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
         rpcHandlerManager: {
           registerHandler: (method: string, handler: (params: unknown) => Promise<any>) => {
@@ -1453,7 +1531,8 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           targetPath: '/repo',
         }),
-        machineTransferChannel: createAvailableMachineTransferChannel(),
+        machineTransferChannel,
+        acquirePayloadTransport: acquireTestRelay(machineTransferChannel),
         importSessionBundle,
       });
 

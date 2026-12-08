@@ -1,19 +1,17 @@
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { projectPluginEventSourceConnectionStatusV1, type PluginEventSourceConnectionStatusV1 } from '@happier-dev/plugin-sdk/events';
 import {
-  assertConversationChannelsCoreCallerV1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
-  ConversationProviderConnectionReadResultV1Schema,
-  ConversationProviderConnectionStopInputV1Schema,
   ConversationProviderConnectionsSnapshotV1Schema,
   ConversationTransportFactReportResultV1Schema,
   type ConversationProviderConnectionReconciliationSnapshotV1,
-  type ConversationProviderConnectionStopResultV1,
   type ConversationTransportFactReportInputV1,
 } from '@happier-dev/channels-protocol/v1';
 import { materializeExactSlackCredentials, readSlackConnectionConfiguration } from './slackActions.js';
 import { createSlackApi } from './slackApi.js';
-import { SLACK_CREDENTIAL_PURPOSE, SLACK_PLUGIN_ID, SLACK_SOCKET_BACKGROUND_SERVICE_ID, SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID } from './slackPluginConstants.js';
+import { SLACK_CREDENTIAL_PURPOSE, SLACK_PLUGIN_ID, SLACK_SOCKET_BACKGROUND_SERVICE_ID, SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID,
+  SLACK_AUTOMATION_MESSAGE_EVENT_ID, SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION, createSlackConnectionKey } from './slackPluginConstants.js';
 import { startSlackSocketWorker, type SlackSocketWorker, type SlackSocketWorkerResult } from './slackSocketWorker.js';
 
 // Repair failed authority/fact reads at the existing CHAN-28 cadence. Settled
@@ -26,9 +24,8 @@ type WorkerEntry = {
   controller: AbortController;
   worker: SlackSocketWorker | null;
   completion: Promise<void>;
-  stopIntent: 'explicit' | 'reconcile' | 'authorityUnavailable' | 'generationRetired' | null;
+  stopIntent: 'reconcile' | 'generationRetired' | null;
   replacement: Snapshot | null;
-  stopEpoch: number | null;
 };
 
 function sameJson(left: unknown, right: unknown): boolean {
@@ -45,14 +42,39 @@ function sameJson(left: unknown, right: unknown): boolean {
 }
 
 function factKey(snapshot: Snapshot): string { return JSON.stringify([snapshot.connectionId, snapshot.authorityEpoch]); }
-function eligible(snapshot: Snapshot): boolean { return snapshot.enabled && snapshot.deletionState === 'none'; }
+function eligible(snapshot: Snapshot): boolean {
+  if (!snapshot.enabled || snapshot.deletionState !== 'none') return false;
+  const configuration = readSlackConnectionConfiguration(snapshot);
+  return 'kind' in configuration || configuration.transport !== 'durablePush';
+}
+function connectionFingerprint(snapshot: Snapshot): string {
+  const configuration = readSlackConnectionConfiguration(snapshot);
+  return JSON.stringify({ connectionId: snapshot.connectionId, providerConnectionKey: snapshot.providerConnectionKey,
+    providerConfigVersion: snapshot.providerConfigVersion, credentialRef: snapshot.credentialRef,
+    enabled: snapshot.enabled, deletionState: snapshot.deletionState,
+    configuration: 'kind' in configuration ? configuration
+      : [configuration.teamId, configuration.appId, configuration.botUserId, configuration.botId],
+  });
+}
+
+/** Socket health stays with this supervisor; the SDK projects current Workflow sources. */
+async function projectSourceConnectionStatus(snapshot: Snapshot, status: PluginEventSourceConnectionStatusV1, context: PluginInvocationContext): Promise<void> {
+  const configuration = readSlackConnectionConfiguration(snapshot);
+  if ('kind' in configuration) return;
+  await projectPluginEventSourceConnectionStatusV1({
+    eventRef: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_AUTOMATION_MESSAGE_EVENT_ID },
+    sourceContractVersion: SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
+    sourceInstanceIdPrefix: `${createSlackConnectionKey(configuration)}:channel:`,
+    scope: { kind: 'socket' }, status,
+  }, context);
+}
 
 /** Process-local socket custody only. Core Actions remain the Account authority. */
 export function createSlackSocketSupervisor() {
   const workers = new Map<string, WorkerEntry>();
   const pendingFacts = new Map<string, Fact[]>();
   const retryAt = new Map<string, number>();
-  let wake = (): void => {};
+  let wake: (connectionId?: string) => void = () => {};
   let running: Promise<void> | null = null;
   let abortRun: AbortController | null = null;
   let disposed = false;
@@ -84,7 +106,7 @@ export function createSlackSocketSupervisor() {
     wake();
   };
   const stopEntry = (entry: WorkerEntry, intent: NonNullable<WorkerEntry['stopIntent']>): void => {
-    if (entry.stopIntent === null || intent === 'explicit') entry.stopIntent = intent;
+    if (entry.stopIntent === null) entry.stopIntent = intent;
     entry.controller.abort();
     entry.worker?.stop();
   };
@@ -94,6 +116,10 @@ export function createSlackSocketSupervisor() {
     await Promise.allSettled(entries.map(entry => entry.completion));
   };
   const recordResult = (entry: WorkerEntry, result: SlackSocketWorkerResult): void => {
+    if (result.kind === 'stopped' && !result.unprovenContinuity && entry.stopIntent === null) {
+      // Routine Socket Mode refresh is ready for immediate reconciliation.
+      retryAt.set(entry.snapshot.connectionId, Date.now());
+    }
     if (result.kind === 'historyGap') addFact(entry.snapshot, result);
     if (result.kind === 'notReady') {
       if (result.transportFact) addFact(entry.snapshot, result.transportFact);
@@ -107,12 +133,10 @@ export function createSlackSocketSupervisor() {
     }
     if (result.kind === 'stopped' && result.unprovenContinuity) {
       if (entry.stopIntent === 'reconcile' && entry.replacement) addFact(entry.replacement, { kind: 'historyGap', reason: 'providerHistoryUnavailable' });
-      if (entry.stopIntent === 'authorityUnavailable' || entry.stopIntent === 'generationRetired') {
+      if (entry.stopIntent === 'generationRetired') {
         addFact(entry.snapshot, { kind: 'historyGap', reason: 'applicationAdmissionLost' });
       }
     }
-    if (entry.stopIntent === 'explicit') addFact({ ...entry.snapshot, authorityEpoch: entry.stopEpoch ?? entry.snapshot.authorityEpoch },
-      { kind: 'stopConfirmed', reason: 'explicitStop' });
   };
 
   const runWorkerAttempt = async (snapshot: Snapshot, context: PluginInvocationContext): Promise<void> => {
@@ -123,13 +147,13 @@ export function createSlackSocketSupervisor() {
       throw new Error('Slack socket worker attempts require the current background supervisor.');
     }
     const entry = workers.get(snapshot.connectionId);
-    if (!entry || !sameJson(entry.snapshot, snapshot) || entry.controller.signal.aborted || context.signal.aborted) return;
+    if (!entry || connectionFingerprint(entry.snapshot) !== connectionFingerprint(snapshot) || entry.controller.signal.aborted || context.signal.aborted) return;
     let result: SlackSocketWorkerResult = { kind: 'stopped' };
     try {
       const configuration = readSlackConnectionConfiguration(snapshot);
       if ('kind' in configuration) { result = { kind: 'notReady', failure: configuration }; return; }
       if (!snapshot.credentialRef) { result = { kind: 'notReady', failure: { kind: 'notReady', reason: 'credentialInvalid' } }; return; }
-      const credentials = await materializeExactSlackCredentials(context, snapshot.credentialRef);
+      const credentials = await materializeExactSlackCredentials(context, snapshot.credentialRef, true);
       if ('kind' in credentials) { result = { kind: 'notReady', failure: credentials }; return; }
       const api = createSlackApi({ credentials, http: context.services.http });
       const identity = await api.getIdentity({ signal: context.signal });
@@ -141,7 +165,7 @@ export function createSlackSocketSupervisor() {
       }
       if (context.signal.aborted || entry.controller.signal.aborted) return;
       entry.worker = startSlackSocketWorker({
-        connection: { connectionId: snapshot.connectionId, authorityEpoch: snapshot.authorityEpoch, identity }, api,
+        connection: { connectionId: snapshot.connectionId, get authorityEpoch() { return entry.snapshot.authorityEpoch; }, identity }, api,
         webSockets: context.services.http, signal: context.signal,
         async admitObservation(value, options) {
           try {
@@ -151,7 +175,7 @@ export function createSlackSocketSupervisor() {
         reportConnectionStatus() {
           if (workers.get(snapshot.connectionId) === entry && !context.signal.aborted && !entry.controller.signal.aborted) {
             retryAt.delete(snapshot.connectionId);
-            addFact(snapshot, { kind: 'providerReadiness', status: 'ready' });
+            addFact(entry.snapshot, { kind: 'providerReadiness', status: 'ready' });
           }
         },
       });
@@ -159,7 +183,13 @@ export function createSlackSocketSupervisor() {
     } catch (error) {
       if (!stopOnCollectionUpdateRequired(error, context) && !context.signal.aborted && !entry.controller.signal.aborted) result = { kind: 'notReady', failure: {
         kind: 'notReady', reason: 'network', diagnostic: 'Slack Socket Mode could not be initialized.' } };
-    } finally { recordResult(entry, result); }
+    } finally {
+      recordResult(entry, result);
+      if (result.kind === 'notReady' && workers.get(snapshot.connectionId) === entry
+        && !entry.controller.signal.aborted && !context.signal.aborted) {
+        await projectSourceConnectionStatus(snapshot, 'reconnecting', context);
+      }
+    }
   };
 
   const publishFacts = async (snapshot: Snapshot, context: BackgroundServiceContext): Promise<boolean> => {
@@ -167,7 +197,6 @@ export function createSlackSocketSupervisor() {
     const key = factKey(snapshot);
     const facts = pendingFacts.get(key);
     if (!facts?.length) return true;
-    let historyGap = false;
     for (const fact of facts) {
       if (updateRequired || context.signal.aborted) return false;
       try {
@@ -175,63 +204,46 @@ export function createSlackSocketSupervisor() {
           pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport,
         }, { connectionId: snapshot.connectionId, authorityEpoch: snapshot.authorityEpoch, fact }, { signal: context.signal }));
         if (result.kind === 'staleAuthority') { pendingFacts.delete(key); return false; }
-        if (fact.kind === 'historyGap') historyGap = true;
+        if (fact.kind === 'historyGap') await projectSourceConnectionStatus(snapshot, 'historyGap', context);
+        else if (fact.kind === 'providerReadiness' && fact.status === 'ready') await projectSourceConnectionStatus(snapshot, 'ready', context);
       } catch (error) { if (!stopOnCollectionUpdateRequired(error, context)) retryReconciliation(); return false; }
     }
     // Preserve any newer fact queued while publication was in flight.
     const remaining = (pendingFacts.get(key) ?? []).filter(fact => !facts.includes(fact));
     if (remaining.length) pendingFacts.set(key, remaining); else pendingFacts.delete(key);
-    return !historyGap;
+    return true;
   };
 
-  const reconcile = async (context: BackgroundServiceContext): Promise<void> => {
-    if (updateRequired) return;
-    recoveryAt = undefined;
+  const reconcile = async (context: BackgroundServiceContext, connectionId?: string): Promise<void> => {
+    if (updateRequired || context.signal.aborted) return;
+    if (connectionId === undefined) recoveryAt = undefined;
     let listed: ReturnType<typeof ConversationProviderConnectionsSnapshotV1Schema.parse>;
     try {
       listed = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute({
-        pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
-      }, {}, { signal: context.signal }));
+        pluginId: 'happier.channels', localId: connectionId === undefined
+          ? CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList : CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
+      }, connectionId === undefined ? {} : { connectionId }, { signal: context.signal }));
     } catch (error) {
       if (stopOnCollectionUpdateRequired(error, context)) return;
-      await stopAll('authorityUnavailable'); retryReconciliation(); return;
+      retryReconciliation(); return;
     }
     const current = new Set<string>();
     const retainedFactKeys = new Set<string>();
-    for (const discovery of Object.values(listed)) {
-      current.add(discovery.connectionId);
-      let snapshot: Snapshot;
-      try {
-        const read = ConversationProviderConnectionReadResultV1Schema.parse(await context.services.actions.execute({
-          pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
-        }, { connectionId: discovery.connectionId }, { signal: context.signal }));
-        const values = Object.values(read);
-        if (values.length !== 1 || values[0]?.connectionId !== discovery.connectionId) throw new Error('Slack connection authority is unavailable.');
-        snapshot = values[0];
-      } catch (error) {
-        if (stopOnCollectionUpdateRequired(error, context)) return;
-        retryReconciliation();
-        const entry = workers.get(discovery.connectionId);
-        if (entry) { retainedFactKeys.add(factKey(entry.snapshot)); stopEntry(entry, 'authorityUnavailable'); }
-        continue;
-      }
+    // The caller-scoped list is the authoritative census. Each snapshot already
+    // includes current authority and demand; the next push reconciles changes.
+    for (const snapshot of Object.values(listed)) {
+      current.add(snapshot.connectionId);
       retainedFactKeys.add(factKey(snapshot));
       const entry = workers.get(snapshot.connectionId);
-      if (entry && !sameJson(entry.snapshot, snapshot)) {
+      if (entry && connectionFingerprint(entry.snapshot) !== connectionFingerprint(snapshot)) {
         entry.replacement = snapshot;
         stopEntry(entry, 'reconcile');
         // Only this connection waits for its predecessor. Other connections
         // keep reconciling while cancellation settles at the host boundary.
         continue;
       }
+      if (entry) entry.snapshot = snapshot;
       const factsReady = await publishFacts(snapshot, context);
-      if (snapshot.deletionState === 'pendingStopReconciliation') {
-        if (!workers.has(snapshot.connectionId)) {
-          addFact(snapshot, { kind: 'stopConfirmed', reason: 'notRunningOnReconcile' });
-          await publishFacts(snapshot, context);
-        }
-        continue;
-      }
       if (!eligible(snapshot) || !factsReady) {
         const active = workers.get(snapshot.connectionId);
         if (active) stopEntry(active, 'reconcile');
@@ -240,7 +252,7 @@ export function createSlackSocketSupervisor() {
       if (workers.has(snapshot.connectionId) || (retryAt.get(snapshot.connectionId) ?? 0) > Date.now()) continue;
       retryAt.delete(snapshot.connectionId);
       const controller = new AbortController();
-      const next: WorkerEntry = { snapshot, controller, worker: null, completion: Promise.resolve(), stopIntent: null, replacement: null, stopEpoch: null };
+      const next: WorkerEntry = { snapshot, controller, worker: null, completion: Promise.resolve(), stopIntent: null, replacement: null };
       workers.set(snapshot.connectionId, next);
       next.completion = (async () => {
         try {
@@ -254,9 +266,17 @@ export function createSlackSocketSupervisor() {
         }
       })();
     }
-    for (const [id, entry] of workers) if (!current.has(id)) stopEntry(entry, 'reconcile');
-    for (const key of pendingFacts.keys()) if (!retainedFactKeys.has(key)) pendingFacts.delete(key);
-    for (const id of retryAt.keys()) if (!current.has(id)) retryAt.delete(id);
+    for (const [id, entry] of workers) {
+      if ((connectionId === undefined || connectionId === id) && !current.has(id)) stopEntry(entry, 'reconcile');
+    }
+    for (const key of pendingFacts.keys()) {
+      if (retainedFactKeys.has(key)) continue;
+      const [id]: readonly [string, number] = JSON.parse(key);
+      if (connectionId === undefined || connectionId === id) pendingFacts.delete(key);
+    }
+    for (const id of retryAt.keys()) {
+      if ((connectionId === undefined || connectionId === id) && !current.has(id)) retryAt.delete(id);
+    }
   };
 
   const run = async (context: BackgroundServiceContext): Promise<void> => {
@@ -264,20 +284,33 @@ export function createSlackSocketSupervisor() {
     if (updateRequired) return;
     const controller = new AbortController();
     abortRun = controller;
-    let invalidated = true;
+    let discoverAll = true;
+    const changedConnections = new Set<string>();
+    const invalidated = () => discoverAll || changedConnections.size > 0;
     let resume: (() => void) | undefined;
-    wake = () => { invalidated = true; resume?.(); };
+    wake = connectionId => {
+      if (connectionId === undefined) discoverAll = true;
+      else changedConnections.add(connectionId);
+      resume?.();
+    };
     const abort = () => { controller.abort(); wake(); };
     context.signal.addEventListener('abort', abort, { once: true });
     if (context.signal.aborted) abort();
-    const credentials = context.services.connectedAccounts.watch(SLACK_CREDENTIAL_PURPOSE, () => { retryAt.clear(); wake(); });
+    const credentials = context.services.connectedAccounts.watch(SLACK_CREDENTIAL_PURPOSE, event => {
+      if (!event.authorityChanged) return;
+      retryAt.clear();
+      wake();
+    });
     running = (async () => {
       try {
         while (!controller.signal.aborted) {
-          invalidated = false;
-          await reconcile({ ...context, signal: controller.signal });
+          const selected = discoverAll || changedConnections.size === 0 ? [undefined] : [...changedConnections];
+          discoverAll = false;
+          changedConnections.clear();
+          const current = { ...context, signal: controller.signal };
+          for (const connectionId of selected) await reconcile(current, connectionId);
           if (controller.signal.aborted) break;
-          if (invalidated) continue;
+          if (invalidated()) continue;
           const deadlines = [...retryAt.values()].filter(at => at > Date.now());
           if (recoveryAt !== undefined) deadlines.push(recoveryAt);
           const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
@@ -286,7 +319,7 @@ export function createSlackSocketSupervisor() {
             await new Promise<void>(resolve => {
               resume = resolve;
               if (deadline !== undefined) timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-              if (invalidated || controller.signal.aborted) resolve();
+              if (invalidated() || controller.signal.aborted) resolve();
             });
           } finally { clearTimeout(timer); resume = undefined; }
         }
@@ -303,25 +336,8 @@ export function createSlackSocketSupervisor() {
 
   return {
     run,
-    invalidateConnections(): void { wake(); },
+    invalidateConnections(connectionId?: string): void { wake(connectionId); },
     runWorkerAttempt,
-    async stop(input: unknown, context: PluginInvocationContext): Promise<ConversationProviderConnectionStopResultV1> {
-      assertConversationChannelsCoreCallerV1(context, { code: 'slack_channels_core_caller_required', message: 'Slack socket stop requires the Channels core.' });
-      const request = ConversationProviderConnectionStopInputV1Schema.parse(input);
-      const entry = workers.get(request.connectionId);
-      if (!entry) return { kind: 'notRunning' };
-      if (entry.snapshot.authorityEpoch !== request.authorityEpoch - 1
-        || entry.snapshot.providerConnectionKey !== request.providerConnectionKey
-        || entry.snapshot.providerConfigVersion !== request.providerConfigVersion
-        || !sameJson(entry.snapshot.providerConfig, request.providerConfig)
-        || !sameJson(entry.snapshot.credentialRef, request.credentialRef)) {
-        return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'The Slack worker does not match the frozen old connection.' };
-      }
-      entry.stopEpoch = request.authorityEpoch;
-      stopEntry(entry, 'explicit');
-      await entry.completion;
-      return { kind: 'stopped' };
-    },
     async dispose(): Promise<void> {
       disposed = true;
       abortRun?.abort();

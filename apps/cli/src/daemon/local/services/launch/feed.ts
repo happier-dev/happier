@@ -1,23 +1,40 @@
-import type { LocalServiceLauncherSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionOperationSnapshotV1, LocalServiceLauncherSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
+import { hasUncertainLocalServiceNativeCustodyV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
-import { expandHomeDirPath } from '../../../../utils/path/expandHomeDirPath';
+import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
+import { canonicalAbsolutePathsEqual, expandHomeDirPath } from '../../../../utils/path/expandHomeDirPath';
+import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { isWorkspacePathWithin } from '../inventory/provenance';
 import type { LocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import { buildLocalServicePreviewBrowserTarget, listLocalServicePreviewResources, type LocalServicePreviewRegistry } from '../preview/registry';
-import type { LocalServiceLauncherRunTarget } from './runTargets';
+import { readProjectManagedServicePreviewEndpoint } from '../preview/projectEndpoint';
+import { selectVisibleMachineProjectServices } from './machineServiceDisclosure';
+import type { LocalServiceLauncherRunTarget, LocalServiceRunTargetDiscovery, LocalServiceRunTargetDiscoveryOptions } from './runTargets';
 import type { LocalServiceLauncherHistoryStore } from './leaves';
 import { buildLocalServiceLauncherSnapshot, formatLocalServiceLauncherTitle } from './suggestions';
 import type { createManagedServicesOwner, ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { selectManagedOwnedTreeEndpoint } from '@/plugins/runtime/invocation/services/managedOwnedTreeEndpoint';
+import { projectStartingServiceTargets } from './starting';
 
-type ProjectManagedServicesFeed = Pick<ReturnType<typeof createManagedServicesOwner>, 'listProjectServices' | 'readProcessRoots'>;
+type ProjectManagedServicesFeed = Pick<ReturnType<typeof createManagedServicesOwner>, 'listProjectServices' | 'readProcessRoots'>
+    & Partial<Pick<ReturnType<typeof createManagedServicesOwner>, 'restoreProjectServices'>>;
 
 export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
+    /** Host-only lifetime of the requesting launcher observation. */
+    signal?: AbortSignal;
     sessionId?: string;
     /** Host-only mutation read: an unresolved Workspace must not broaden to Machine scope. */
     requireWorkspaceScope?: true;
     projection?: 'managed_bindings';
+    /** Host-private Home admission; never accepted from launcher wire operands. With the
+     * requester's own Session, the read is that Session's workspace, whatever scope or root was
+     * asked, discovered under their own Account; otherwise their installed bindings only. */
+    requesterManagedServices?: Readonly<{ serverId: string; accountId: string; ownSession?: Readonly<{
+        sessionId: string; account: NonNullable<LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount']> }> }>;
+    /** Host-only material update: use admitted discovery facts and live supervisor state. */
+    discovery?: 'cached';
     /** Explicit scope: `machine` skips workspace scoping; `workspace` (default) keeps it. */
     scope?: 'workspace' | 'machine';
     /** Session-less project scoping by repo root (canonicalized at this daemon boundary). */
@@ -30,7 +47,7 @@ export type LocalServiceLauncherFeed = Readonly<{
 }>;
 
 export type LocalServiceRunTargetsProvider =
-    () => readonly LocalServiceLauncherRunTarget[] | Promise<readonly LocalServiceLauncherRunTarget[]>;
+    (workspaceRoots?: readonly string[], options?: LocalServiceRunTargetDiscoveryOptions) => LocalServiceRunTargetDiscovery | Promise<LocalServiceRunTargetDiscovery>;
 
 /**
  * Resolves the workspace PATH(s) a session id is anchored to. The feed turns a
@@ -48,6 +65,9 @@ export type CreateLocalServiceLauncherFeedInput = Readonly<{
     previewRegistry: LocalServicePreviewRegistry;
     runTargets?: readonly LocalServiceLauncherRunTarget[] | LocalServiceRunTargetsProvider;
     projectManagedServices?: ProjectManagedServicesFeed;
+    worktreePorts?: Pick<WorktreePortsOwner, 'read'>;
+    /** Already scoped by the installed Account operation owner, never client pending state. */
+    startOperations?: () => readonly ActionOperationSnapshotV1[];
     history?: Pick<LocalServiceLauncherHistoryStore, 'isDismissed'>;
     onRunTargetsError?: (error: unknown) => void;
     terminateDetectedEnabled?: () => boolean;
@@ -69,7 +89,7 @@ function fenceExecutableAuthority(target: LocalServiceLaunchTargetV1): LocalServ
 }
 
 function sourcePriority(target: LocalServiceLaunchTargetV1): number {
-    if (target.source === 'managed_service' && target.serviceState !== 'stopped') return 0;
+    if (target.source === 'managed_service' && (target.serviceState !== 'stopped' || !target.sourceClass)) return 0;
     if (target.source === 'registered_preview') return 0;
     if (target.source === 'inventory_entry' && target.browserTarget) return 1;
     if (target.source === 'inventory_entry') return 2;
@@ -85,38 +105,53 @@ function sourcePriority(target: LocalServiceLaunchTargetV1): number {
 function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchTargetV1 {
     const snapshot = handle.snapshot();
     const servingCurrent = handle.isCurrent();
-    const selection = handle.declaration.selection;
-    const unavailableReason = snapshot.state !== 'stopped' && snapshot.nativePhase === 'unknown'
+    const title = handle.kind === 'environment' ? handle.composeService : formatLocalServiceLauncherTitle(
+        handle.declaration.selection.kind === 'manifest' ? handle.declaration.selection.name : handle.declaration.selection.source.target);
+    const active = snapshot.state !== 'stopped' && snapshot.state !== 'failed';
+    const unavailableReason = active && snapshot.nativePhase === 'unknown'
         ? 'managed_service_native_state_unknown'
-        : snapshot.state !== 'stopped' && snapshot.nativePhase === 'stopped'
+        : active && snapshot.nativePhase === 'stopped'
             ? 'managed_service_native_cleanup_unconfirmed' : undefined;
+    const endpointUrl = servingCurrent && !unavailableReason ? snapshot.baseUrl : null;
+    const diagnostics: NonNullable<LocalServiceLaunchTargetV1['diagnostics']> =
+        handle.kind === 'workspace' && active ? [...(handle.launchEnvironmentDiagnostics ?? [])] : [];
+    if (snapshot.state === 'failed' || snapshot.state === 'unhealthy') {
+        // The supervisor owns sanitization and retention bounds for process output.
+        for (const { code, severity, message } of snapshot.diagnostics) {
+            diagnostics.push({ code, severity, ...(message !== undefined ? { message } : {}) });
+        }
+    }
     return {
         id: handle.serviceId, source: 'managed_service',
         sourceClass: { kind: 'managed_service', managedServiceId: handle.instanceId },
+        ...(handle.kind === 'environment' ? { machineId: handle.machineId, lifecyclePurpose: handle.lifecyclePurpose,
+            environment: { environmentId: handle.environmentId, environmentInstanceId: handle.environmentInstanceId,
+                deploymentId: handle.deploymentId, composeService: handle.composeService } } : {
         machineId: handle.workspace.machineId, workspaceId: handle.workspace.id,
         workspace: { serverId: handle.workspace.serverId, workspaceId: handle.workspace.id,
             machineId: handle.workspace.machineId, rootPath: handle.workspace.rootPath },
         declaration: handle.declaration, cwd: handle.cwd,
-        ...(handle.execution ? { execution: handle.execution } : {}),
-        title: formatLocalServiceLauncherTitle(selection.kind === 'manifest' ? selection.name : selection.source.target),
-        subtitle: handle.cwd, confidence: 'high',
+        ...(handle.execution ? { execution: handle.execution } : {}), startedByAccountId: handle.requester.accountId }),
+        title,
+        ...(handle.terminalView ? { terminalView: handle.terminalView } : {}),
+        ...(handle.kind === 'workspace' && handle.portSource ? { portSource: handle.portSource } : {}),
+        ...(handle.kind === 'workspace' ? { browserTarget: { kind: 'localServicePreview' as const,
+            targetId: handle.serviceId, machineId: handle.workspace.machineId, display: { title } } } : {}),
+        ...(handle.kind === 'workspace' ? { subtitle: handle.cwd } : {}), confidence: 'high',
         state: snapshot.state === 'starting' ? 'starting' : 'available',
         serviceState: snapshot.state,
-        // The supervisor owns sanitization and retention bounds. Publish only its
-        // presentation fields while failed; private details/remediation stay local.
-        ...((snapshot.state === 'failed' || snapshot.state === 'unhealthy') && snapshot.diagnostics.length > 0
-            ? { diagnostics: snapshot.diagnostics.map(({ code, severity, message }) => ({
-                code, severity, ...(message !== undefined ? { message } : {}),
-            })) } : {}),
+        ...(diagnostics.length ? { diagnostics } : {}),
         ...(unavailableReason ? { unavailableReason } : {}),
         ...(snapshot.startedAtMs !== null ? { startedAtMs: snapshot.startedAtMs } : {}),
-        startedByAccountId: handle.requester.accountId,
         endpointKind: handle.endpointKind === 'none' && snapshot.baseUrl ? 'http' : handle.endpointKind,
         ...(snapshot.readiness ? { readiness: snapshot.readiness } : {}),
-        ...(servingCurrent && !unavailableReason && snapshot.baseUrl ? { endpointUrl: snapshot.baseUrl } : {}),
+        ...(endpointUrl ? { endpointUrl } : {}),
         // Serving retirement does not settle native custody. The authenticated
         // Machine control path still owns Stop/retry for that exact occurrence.
-        actions: snapshot.state !== 'stopped' ? ['manage'] : [],
+        // The private-preview owner admits Workspace occurrences. Opening one does
+        // not depend on a scanner listener or a pre-existing registration.
+        actions: active ? ['manage', ...(handle.kind === 'workspace' && readProjectManagedServicePreviewEndpoint(handle)
+            ? ['register_preview' as const] : [])] : [],
     };
 }
 
@@ -131,15 +166,17 @@ function sortTargets(targets: readonly LocalServiceLaunchTargetV1[]): LocalServi
 async function resolveRunTargets(
     value: CreateLocalServiceLauncherFeedInput['runTargets'],
     onError: CreateLocalServiceLauncherFeedInput['onRunTargetsError'],
-): Promise<readonly LocalServiceLauncherRunTarget[]> {
-    if (!value) return [];
-    if (typeof value !== 'function') return value;
+    workspaceRoots?: readonly string[],
+    options?: LocalServiceRunTargetDiscoveryOptions,
+): Promise<LocalServiceRunTargetDiscovery | undefined> {
+    if (!value) return { targets: [], worktreePortDefinitions: [] };
+    if (typeof value !== 'function') return { targets: value, worktreePortDefinitions: [] };
 
     try {
-        return await value();
+        return await value(workspaceRoots, options);
     } catch (error) {
         onError?.(error);
-        return [];
+        return undefined;
     }
 }
 
@@ -166,39 +203,113 @@ async function resolveScopePaths(input: Readonly<{
 
 export function createLocalServiceLauncherFeed(
     input: CreateLocalServiceLauncherFeedInput,
-): LocalServiceLauncherFeed {
+): LocalServiceLauncherFeed & Readonly<{
+    refreshRunTargets(workspaceRoots?: readonly string[], signal?: AbortSignal, options?: LocalServiceRunTargetDiscoveryOptions): Promise<void>;
+    resolveWorkspaceScope(request?: LocalServiceLauncherFeedSnapshotRequest): Promise<readonly string[] | undefined>;
+}> {
     const now = input.now ?? (() => Date.now());
     // Custody can settle before the next scan. Retain only correlations proven
     // against native roots for the cached provenance object, never an address or
     // PID tombstone that could hide a fresh listener after process reuse.
     const cachedInventoryOwners = new WeakMap<NonNullable<NormalizedLocalServiceInventoryEntry['provenance']>, string>();
-    return {
-        async getSnapshot(request, observedInventoryEntries) {
-            if (request?.projection === 'managed_bindings' && !input.projectManagedServices) {
-                throw Object.assign(new Error('Project Service binding owner is unavailable'), {
-                    code: 'project_service_bindings_unavailable',
-                });
-            }
-            const sessionId = request?.sessionId ?? input.sessionId;
-            const workspaceScopePaths = await resolveScopePaths({
-                scope: request?.scope,
-                workspaceRoot: request?.workspaceRoot,
-                resolver: input.resolveSessionWorkspacePaths,
-                sessionId,
+    // Discovery and native lifecycle advance independently. A native readiness/exit
+    // publication projects the last discovery observation without repeating its I/O.
+    // Keep suggestions separate at ingestion so Machine reads never walk the retained
+    // checkout × script collection, including after a Workspace read or watch update.
+    let observedDeclarations: readonly LocalServiceLauncherRunTarget[] = [];
+    let observedPackageScripts: readonly LocalServiceLauncherRunTarget[] = [];
+    let observedWorktreePortDefinitions: LocalServiceRunTargetDiscovery['worktreePortDefinitions'] = [];
+    // Record which scopes have their first observation; the collections above remain
+    // the sole data owner. An unscoped read does not admit a later, newly requested root.
+    const declarationScopes = new Set<string | undefined>();
+    const packageScriptScopes = new Set<string | undefined>();
+    const hasObservation = (scopes: ReadonlySet<string | undefined>, roots?: readonly string[]) => roots
+        ? roots.every(root => [...scopes].some(observed => observed !== undefined && isWorkspacePathWithin(observed, root)))
+        : scopes.has(undefined);
+    let discovery = Promise.resolve();
+    const refreshRunTargets = (workspaceRoots?: readonly string[], signal?: AbortSignal, options?: LocalServiceRunTargetDiscoveryOptions,
+        reuseObservation = false): Promise<void> => {
+        const read = discovery.then(async () => {
+            if (signal?.aborted) return;
+            // Decide inside the existing serial read so concurrent first demands share it.
+            if (reuseObservation && hasObservation(declarationScopes, workspaceRoots)
+                && (options?.includePackageScripts === false || hasObservation(packageScriptScopes, workspaceRoots))) return;
+            const observation = resolveRunTargets(input.runTargets, input.onRunTargetsError, workspaceRoots, options).then(result => {
+                // A retired read can finish native I/O, but may neither hold a
+                // fresh viewer nor replace its admitted declarations afterward.
+                if (signal?.aborted || result === undefined) return;
+                const declarations: LocalServiceLauncherRunTarget[] = [];
+                const packageScripts: LocalServiceLauncherRunTarget[] = [];
+                for (const target of result.targets) {
+                    if ('launchIntent' in target || target.packageScript) packageScripts.push(target);
+                    else declarations.push(target);
+                }
+                const replaceObservation = (current: readonly LocalServiceLauncherRunTarget[], next: readonly LocalServiceLauncherRunTarget[]) => workspaceRoots ? [
+                    ...current.filter(target => !workspaceRoots.some(root => isWorkspacePathWithin(root, target.cwd))),
+                    ...next.filter(target => workspaceRoots.some(root => isWorkspacePathWithin(root, target.cwd))),
+                ] : next;
+                observedDeclarations = replaceObservation(observedDeclarations, declarations);
+                observedWorktreePortDefinitions = workspaceRoots ? [
+                    ...observedWorktreePortDefinitions.filter(observed => !workspaceRoots.some(root => isWorkspacePathWithin(root, observed.rootPath))),
+                    ...result.worktreePortDefinitions.filter(observed => workspaceRoots.some(root => isWorkspacePathWithin(root, observed.rootPath))),
+                ] : result.worktreePortDefinitions;
+                for (const root of workspaceRoots ?? [undefined]) declarationScopes.add(root);
+                // A declarations-only read has no new observation of Workspace suggestions.
+                if (options?.includePackageScripts !== false) {
+                    observedPackageScripts = replaceObservation(observedPackageScripts, packageScripts);
+                    for (const root of workspaceRoots ?? [undefined]) packageScriptScopes.add(root);
+                }
             });
-            if (request?.requireWorkspaceScope && !workspaceScopePaths?.length) {
-                throw Object.assign(new Error('Local service workspace scope is unavailable'), {
-                    code: 'local_service_workspace_scope_unavailable',
-                });
+            if (signal) await waitForChangeOrDeadline({ signal, waitForChange: () => observation });
+            else await observation;
+        });
+        discovery = read.catch(() => undefined);
+        return read;
+    };
+    const resolveWorkspaceScope = (request?: LocalServiceLauncherFeedSnapshotRequest) => resolveScopePaths({
+        scope: request?.scope,
+        workspaceRoot: request?.workspaceRoot,
+        resolver: input.resolveSessionWorkspacePaths,
+        sessionId: request?.sessionId ?? input.sessionId,
+    });
+    return {
+        refreshRunTargets,
+        resolveWorkspaceScope,
+        async getSnapshot(request, observedInventoryEntries) {
+            const ownSession = request?.requesterManagedServices?.ownSession;
+            const ownSessionId = ownSession?.sessionId;
+            const bindingsOnly = request?.projection === 'managed_bindings'
+                || request?.requesterManagedServices !== undefined && ownSessionId === undefined;
+            if (bindingsOnly && !input.projectManagedServices) {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'project_service_bindings_unavailable', error: 'Project Service binding owner is unavailable' });
             }
-            const bindingsOnly = request?.projection === 'managed_bindings';
+            const sessionId = ownSessionId ?? request?.sessionId ?? input.sessionId;
+            const workspaceScopePaths = await resolveWorkspaceScope(ownSessionId ? { sessionId: ownSessionId } : request);
+            if ((request?.requireWorkspaceScope || ownSessionId) && !workspaceScopePaths?.length) {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'local_service_workspace_scope_unavailable', error: 'Local service workspace scope is unavailable' });
+            }
+            const includePackageScripts = ownSessionId !== undefined || request?.scope !== 'machine';
             // Complete bindings read cached listener evidence without waiting for discovery.
             // Both projections must retain the same managed identity and preview presentation.
-            const runTargets = bindingsOnly ? [] : await resolveRunTargets(input.runTargets, input.onRunTargetsError);
+            // The requester's own discovery stays private to this read: their Account qualifies its
+            // Projects, and the Machine's shared observation is neither read nor replaced.
+            const own = ownSession ? await resolveRunTargets(input.runTargets, input.onRunTargetsError, workspaceScopePaths,
+                { includePackageScripts, projectDefinitionAccount: ownSession.account }) : undefined;
+            if (!bindingsOnly && !ownSession && request?.discovery !== 'cached') {
+                await refreshRunTargets(workspaceScopePaths, request?.signal, { includePackageScripts }, true);
+            }
+            const selectedRoot = !bindingsOnly && workspaceScopePaths?.length === 1 ? workspaceScopePaths[0] : undefined;
+            const declaredPorts = selectedRoot ? (own?.worktreePortDefinitions ?? observedWorktreePortDefinitions).find(definition => canonicalAbsolutePathsEqual(definition.rootPath, selectedRoot)) : undefined;
+            const worktreePorts = selectedRoot && declaredPorts
+                ? { rootPath: selectedRoot, declaredSlots: declaredPorts.slots, result: await (input.worktreePorts ?? getHostWorktreePortsOwner()).read({ rootPath: selectedRoot }) }
+                : undefined;
+            const runTargets = bindingsOnly ? [] : ownSession ? own?.targets ?? [] : includePackageScripts
+                ? [...observedDeclarations, ...observedPackageScripts] : observedDeclarations;
             // The scan publisher projects this same observation before deciding whether to wake
             // readers. Ordinary reads use the registry's annotated, visible inventory.
-            const inventoryEntries = observedInventoryEntries ?? input.inventoryRegistry.getSnapshot().entries;
-            const previewResources = listLocalServicePreviewResources(input.previewRegistry);
+            const inventoryEntries = request?.requesterManagedServices ? []
+                : observedInventoryEntries ?? input.inventoryRegistry.getSnapshot().entries;
+            const previewResources = request?.requesterManagedServices ? [] : listLocalServicePreviewResources(input.previewRegistry);
             const managedPreviews = new Map(previewResources.flatMap(resource => resource.machineId === input.machineId && resource.serviceTarget
                 ? [[resource.serviceTarget.managedServiceId, resource] as const] : []));
             const snapshot = buildLocalServiceLauncherSnapshot({
@@ -212,16 +323,22 @@ export function createLocalServiceLauncherFeed(
                 previewResources,
                 terminateDetectedEnabled: input.terminateDetectedEnabled?.() === true,
             });
-            const processRoots = input.projectManagedServices?.readProcessRoots() ?? [];
+            await input.projectManagedServices?.restoreProjectServices?.();
+            const processRoots = request?.requesterManagedServices ? [] : input.projectManagedServices?.readProcessRoots() ?? [];
             const inventoryTargets = new Map(snapshot.targets.flatMap(target => target.sourceClass?.kind === 'inventory_entry'
                 ? [[target.sourceClass.inventoryEntryId, target] as const] : []));
             const correlatedInventoryIds = new Set<string>();
             const handles = bindingsOnly ? await input.projectManagedServices!.listProjectServices({ requireComplete: true,
                 ...(workspaceScopePaths?.length === 1 ? { workspaceRoot: workspaceScopePaths[0] } : {}) })
                 : input.projectManagedServices?.listProjectServices() ?? [];
-            const managed = handles
-                .filter(handle => (!bindingsOnly || handle.isCurrent()) && handle.workspace.machineId === input.machineId
-                    && (!workspaceScopePaths || workspaceScopePaths.some(root => isWorkspacePathWithin(root, handle.cwd))))
+            const visibleHandles = request?.requesterManagedServices ? await selectVisibleMachineProjectServices(
+                { serverId: request.requesterManagedServices.serverId, machineId: input.machineId }, handles,
+                { requesterAccountId: request.requesterManagedServices.accountId },
+            ) : handles.filter(handle => (!bindingsOnly || handle.isCurrent())
+                && (handle.kind === 'workspace' ? handle.workspace.machineId : handle.machineId) === input.machineId);
+            const managed = visibleHandles
+                .filter(handle => !workspaceScopePaths || handle.kind === 'workspace'
+                    && workspaceScopePaths.some(root => isWorkspacePathWithin(root, handle.cwd)))
                 .map(handle => {
                     const nativeTarget = managedTarget(handle);
                     const preview = nativeTarget.endpointUrl ? managedPreviews.get(handle.instanceId) : undefined;
@@ -250,14 +367,24 @@ export function createLocalServiceLauncherFeed(
                         || a.id.localeCompare(b.id))[0];
                     const listener = entry ? inventoryTargets.get(entry.id) : undefined;
                     if (!entry || !listener) return target;
+                    const { subtitle, kind, commandPreview } = listener;
+                    // Missing presentation fields must remain absent when the client echoes the snapshot.
                     return { ...target,
                         sourceClass: { kind: 'managed_service' as const, managedServiceId: handle.instanceId, inventoryEntryId: entry.id },
-                        subtitle: listener.subtitle, kind: listener.kind, commandPreview: listener.commandPreview,
-                        actions: [...target.actions, ...listener.actions.filter(action => action === 'register_preview')],
+                        ...(subtitle !== undefined ? { subtitle } : {}),
+                        ...(kind !== undefined ? { kind } : {}),
+                        ...(commandPreview !== undefined ? { commandPreview } : {}),
                     };
                 });
             if (bindingsOnly) return { v: 1, machineId: input.machineId, updatedAt: snapshot.updatedAt, targets: sortTargets(managed) };
-            const managedIds = new Set(managed.map(target => target.id));
+            // Hide dismisses a settled occurrence, never the Project's declaration: the declaration
+            // stays in the feed as Ready to start, so a hidden service can still be started again.
+            const shownManaged = managed.filter(target => !input.history?.isDismissed(target.id));
+            const managedIds = new Set(shownManaged.map(target => target.id));
+            // Discovery owns the current declaration link; retained native history
+            // contributes lifecycle facts, never an independent Start decision.
+            const declarations = new Map(runTargets.flatMap(target => 'declaration' in target
+                ? [[target.id, target] as const] : []));
             const declaredIds = new Set([...snapshot.targets, ...managed]
                 .filter(target => target.declaration).map(target => target.id));
             for (const entry of inventoryEntries) {
@@ -267,12 +394,24 @@ export function createLocalServiceLauncherFeed(
             }
             return {
                 ...snapshot,
-                targets: [...sortTargets([
+                ...(worktreePorts ? { worktreePorts } : {}),
+                targets: [...sortTargets(projectStartingServiceTargets([
                     ...snapshot.targets.filter(target => !managedIds.has(target.id)
                         && !(target.sourceClass?.kind === 'inventory_entry' && correlatedInventoryIds.has(target.sourceClass.inventoryEntryId)))
                         .map(fenceExecutableAuthority),
-                    ...managed,
-                ]).filter(target => !input.history?.isDismissed(target.id))],
+                    ...shownManaged,
+                ].map(target => {
+                    const declaration = declarations.get(target.id);
+                    if (target.state !== 'available' || target.serviceState !== 'stopped'
+                        || hasUncertainLocalServiceNativeCustodyV1(target)) return target;
+                    if (!declaration) return target.declaration
+                        ? { ...target, unavailableReason: 'launcher_start_declaration_unavailable' } : target;
+                    // Start means review this declaration. The existing Start owner
+                    // still admits its current files, placement and execution policy.
+                    return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
+                        actions: [...target.actions, 'start' as const] };
+                }), input.startOperations?.() ?? [], input.machineId, workspaceScopePaths))
+                    .filter(target => target.declaration !== undefined || !input.history?.isDismissed(target.id))],
             };
         },
     };

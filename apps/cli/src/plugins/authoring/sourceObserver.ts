@@ -5,6 +5,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { isPluginAuthorTransientWorkspaceConfig, PLUGIN_DEVELOPMENT_DEPENDENCY_INPUT_PATHS } from '@/plugins/authoring/developmentDependencyInputs';
 import { resolvePluginDaemonEntryPath } from '@/plugins/manifest/daemonEntry';
+import { projectPluginAttributedCompatibilityFailure } from '@/plugins/manifest/diagnostics';
 import { resolvePluginAuthoringSource } from './sourceModule';
 
 export type PluginDevelopmentSourceRequest = Readonly<{
@@ -24,7 +25,7 @@ export type PluginDevelopmentSourceDiagnostic = Readonly<{
     | 'plugin_dev_package_invalid'
     | 'plugin_dev_observation_failed';
   message: string;
-}>;
+}> | NonNullable<ReturnType<typeof projectPluginAttributedCompatibilityFailure>>;
 
 export type PluginDevelopmentSourceObservation =
   | Readonly<{
@@ -61,7 +62,8 @@ export type StartWatchingPluginDirectory = (
 }>;
 
 export type PluginDevelopmentSourceObserverHandle = Readonly<{
-  stop(): void;
+  /** Stop watching immediately and settle any already delivered observation. */
+  stop(): void | Promise<void>;
   /**
    * Settles (rejects) when a post-start scheduled refresh fails. The observer
    * stops itself exactly once on that failure, and the owning command races
@@ -176,9 +178,12 @@ async function inventoryProject(rootPath: string): Promise<Readonly<{
   };
 }
 
+type ObservedFileSignature = Readonly<{ metadata: string; digest: string }>;
+
 async function readObservedFileSignatures(
   observation: Extract<PluginDevelopmentSourceObservation, { ok: true }>,
-): Promise<ReadonlyMap<string, string>> {
+  previous?: ReadonlyMap<string, ObservedFileSignature>,
+): Promise<ReadonlyMap<string, ObservedFileSignature>> {
   const entries = await Promise.all(observation.observedRelativePaths.map(async (relativePath) => {
     const absolutePath = join(observation.sourceRootPath, ...relativePath.split('/'));
     try {
@@ -186,9 +191,16 @@ async function readObservedFileSignatures(
       if (metadata.isSymbolicLink() || !metadata.isFile()) return null;
       if (relativePath === 'pnpm-workspace.yaml'
         && isPluginAuthorTransientWorkspaceConfig(await readFile(absolutePath, 'utf8'))) return null;
+      const metadataSignature = `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}:${metadata.ctimeMs}`;
+      const prior = previous?.get(relativePath);
+      // Filesystem touches and atomic publication can change identity/times
+      // without changing source. Only changed bytes submit a new candidate.
       return [
         relativePath,
-        `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}:${metadata.ctimeMs}`,
+        prior?.metadata === metadataSignature ? prior : {
+          metadata: metadataSignature,
+          digest: createHash('sha256').update(await readFile(absolutePath)).digest('hex'),
+        },
       ] as const;
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
@@ -199,11 +211,11 @@ async function readObservedFileSignatures(
 }
 
 function diffObservedFileSignatures(
-  previous: ReadonlyMap<string, string>,
-  next: ReadonlyMap<string, string>,
+  previous: ReadonlyMap<string, ObservedFileSignature>,
+  next: ReadonlyMap<string, ObservedFileSignature>,
 ): string[] {
   return [...new Set([...previous.keys(), ...next.keys()])]
-    .filter((relativePath) => previous.get(relativePath) !== next.get(relativePath))
+    .filter((relativePath) => previous.get(relativePath)?.digest !== next.get(relativePath)?.digest)
     .sort();
 }
 
@@ -228,10 +240,11 @@ export async function inspectPluginDevelopmentSource(input: Readonly<{
   if (!sourceResolution.ok) {
     return {
       ok: false,
-      diagnostics: sourceResolution.diagnostics.map((entry) => diagnostic(
-        'plugin_dev_manifest_invalid',
-        entry.message,
-      )),
+      diagnostics: sourceResolution.diagnostics.map((entry) =>
+        projectPluginAttributedCompatibilityFailure([entry]) ?? diagnostic(
+          'plugin_dev_manifest_invalid',
+          entry.message,
+        )),
     };
   }
 
@@ -375,12 +388,13 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let refreshing = false;
+  let delivery: ReturnType<typeof input.onObservation> | undefined;
   let refreshAgain = false;
   let dependencyInputSignatures: ReadonlyMap<string, string | null> | undefined;
-  let observedFileSignatures: ReadonlyMap<string, string> | undefined;
+  let observedFileSignatures: ReadonlyMap<string, ObservedFileSignature> | undefined;
   // Adoption controls which inputs remain pending, while the last attempt
   // prevents output-only watcher events from replaying a rejected candidate.
-  let attemptedFileSignatures: ReadonlyMap<string, string> | undefined;
+  let attemptedFileSignatures: ReadonlyMap<string, ObservedFileSignature> | undefined;
   let attemptedDependencySignatures: ReadonlyMap<string, string | null> | undefined;
 
   let rejectFailure!: (error: Error) => void;
@@ -442,17 +456,18 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
         projectRoot: input.projectRoot,
         ...(input.sdkRegistryOrigin ? { sdkRegistryOrigin: input.sdkRegistryOrigin } : {}),
       });
-      let nextObservedFileSignatures: ReadonlyMap<string, string> | undefined;
+      let nextObservedFileSignatures: ReadonlyMap<string, ObservedFileSignature> | undefined;
       let nextDependencyInputSignatures: ReadonlyMap<string, string | null> | undefined;
       if (observation.ok) {
         const previousObservedFileSignatures = observedFileSignatures;
-        nextObservedFileSignatures = await readObservedFileSignatures(observation);
+        nextObservedFileSignatures = await readObservedFileSignatures(observation, attemptedFileSignatures);
         nextDependencyInputSignatures = observation.sourceKind === 'singleFile'
           ? new Map<string, string | null>()
           : await readDependencyInputSignatures(observation.sourceRootPath);
         if (attemptedFileSignatures && attemptedDependencySignatures
           && diffObservedFileSignatures(attemptedFileSignatures, nextObservedFileSignatures).length === 0
           && [...nextDependencyInputSignatures].every(([path, signature]) => attemptedDependencySignatures?.get(path) === signature)) {
+          attemptedFileSignatures = nextObservedFileSignatures;
           await reconcileWatches(observation);
           return;
         }
@@ -485,14 +500,15 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
       // the caller has released the observer and no longer owns the consequences
       // of a change request raised on its behalf.
       if (stopped) return;
-      const delivery = await input.onObservation(observation);
+      delivery = input.onObservation(observation);
+      const deliveryResult = await delivery;
       if (observation.ok && nextObservedFileSignatures && nextDependencyInputSignatures) {
         attemptedFileSignatures = nextObservedFileSignatures;
         attemptedDependencySignatures = nextDependencyInputSignatures;
       }
       if (
         observation.ok
-        && delivery === 'adopted'
+        && deliveryResult === 'adopted'
         && nextObservedFileSignatures
         && nextDependencyInputSignatures
       ) {
@@ -500,6 +516,7 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
         dependencyInputSignatures = nextDependencyInputSignatures;
       }
     } finally {
+      delivery = undefined;
       refreshing = false;
       if (refreshAgain && !stopped) {
         refreshAgain = false;
@@ -525,11 +542,15 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
   }
 
   return {
-    stop(): void {
-      if (stopped) return;
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      stopWatching();
+    stop() {
+      if (!stopped) {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        stopWatching();
+      }
+      if (delivery !== undefined) {
+        return Promise.resolve(delivery).then(() => undefined, () => undefined);
+      }
     },
     failure,
   };

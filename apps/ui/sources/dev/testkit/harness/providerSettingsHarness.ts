@@ -1,4 +1,5 @@
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import {
     DaemonProviderConnectionViewV1Schema,
@@ -11,6 +12,7 @@ import {
     DaemonProviderModelSettingsMutationResponseV1Schema,
     DaemonProviderModelsResponseV1Schema,
     DaemonProviderProbeResponseV1Schema,
+    DaemonProviderUsageRefreshResponseV1Schema,
     DaemonProviderProfileMigrationPreviewResponseV1Schema,
     DaemonProviderProfileMigrationConfirmResponseV1Schema,
     DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
@@ -25,6 +27,7 @@ import {
     type DaemonProviderModelSettingsMutationResponseV1,
     type DaemonProviderModelsResponseV1,
     type DaemonProviderProbeResponseV1,
+    type DaemonProviderUsageRefreshResponseV1,
     type DaemonProviderProfileMigrationPreviewResponseV1,
     type DaemonProviderProfileMigrationConfirmResponseV1,
     type DaemonProviderProfileMigrationConflictConfirmResponseV1,
@@ -44,6 +47,7 @@ import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/ac
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { parseCapabilitiesDetectResponse, parseCapabilitiesInvokeResponse, type CapabilitiesDetectResponse, type CapabilitiesInvokeResponse } from '@/sync/api/capabilities/capabilitiesProtocol';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '../fixtures/accountBootstrapHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type AddHomeOptions, type HomeGovernanceHarness, type HomeDomainAnswer } from './homeGovernanceHarness';
@@ -91,11 +95,14 @@ export function installProviderConnectionsCatalogHttpBoundary(input: Readonly<{
 }
 
 type ProviderRpcResponse =
+    | CapabilitiesDetectResponse
+    | CapabilitiesInvokeResponse
     | ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>
     | DaemonProviderConnectionsDescribeResponseV1
     | DaemonProviderConnectionMutationResponseV1
     | DaemonProviderBindingStatusResponseV1
     | DaemonProviderProbeResponseV1
+    | DaemonProviderUsageRefreshResponseV1
     | DaemonProviderModelsResponseV1
     | DaemonProviderModelProjectionResponseV1
     | DaemonProviderModelSettingsMutationResponseV1
@@ -170,7 +177,12 @@ function createDefaultConnection(): DaemonProviderConnectionViewV1 {
 }
 
 export function createProviderConnectionViewFixture(
-    overrides: Omit<Partial<DaemonProviderConnectionViewV1>, 'connectionId'> & { connectionId?: string } = {},
+    overrides: Omit<Partial<DaemonProviderConnectionViewV1>, 'connectionId' | 'grants' | 'runtime'> & {
+        connectionId?: string;
+        /** Merged over the default grants and runtime facts, so a fixture names only what it changes. */
+        grants?: Partial<DaemonProviderConnectionViewV1['grants']>;
+        runtime?: Partial<DaemonProviderConnectionViewV1['runtime']>;
+    } = {},
 ): DaemonProviderConnectionViewV1 {
     return DaemonProviderConnectionViewV1Schema.parse({
         ...createDefaultConnection(),
@@ -257,20 +269,21 @@ export function createProviderModelProjectionGroupFixture(
 export function createProviderModelProjectionFixture(input: Readonly<{
     agentTargetKey?: string;
     groups?: readonly DaemonProviderModelProjectionGroupV1[];
+    teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }> = {}): Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }> {
     return DaemonProviderModelProjectionResponseV1Schema.parse({
         status: 'success',
         agentTargetKey: input.agentTargetKey ?? 'backend:codex',
         groups: input.groups ?? [createProviderModelProjectionGroupFixture()],
         currentSelectionRecovery: null,
+        ...(input.teamCredentialResources ? { teamCredentialResources: input.teamCredentialResources } : {}),
     }) as Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 }
 
 /**
- * The selected worker's answer for a Team provider model whose recipient consent the worker already
- * holds: the projection a Team model selection reads before it commits (`useConfirmExperimentalProviderModel`).
+ * An experimental personal source projected by the selected worker, before any Account confirmation.
  */
-export function createConfirmedTeamModelProjectionFixture(input: Readonly<{
+export function createExperimentalProviderModelProjectionFixture(input: Readonly<{
     agentTargetKey: string;
     modelId: string;
     modelName?: string;
@@ -286,14 +299,17 @@ export function createConfirmedTeamModelProjectionFixture(input: Readonly<{
                 sources: { manual: false, static: false, probe: false }, confidence: 'account_unverified',
                 compatibility: { result: { status: 'experimental', reasons: ['compatibility_evidence_missing'],
                     selectedProtocol: 'openai-responses', confirmationScope: { kind: 'model', modelId: input.modelId } },
-                    compatibilityFingerprint: 'compatibility:v1:worker', confirmed: true },
+                    compatibilityFingerprint: 'compatibility:v1:worker', confirmed: false },
                 endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
             }] })] });
 }
 
 function defaultResponses(): ProviderRpcResponseByMethod {
     return {
+        'capabilities.detect': { protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1,
+            data: { installedPlugins: [] } } } },
         [RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS]: DaemonProviderBindingStatusResponseV1Schema.parse({ status: 'current' }),
+        [RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH]: DaemonProviderUsageRefreshResponseV1Schema.parse({ status: 'not_supported' }),
         [RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE]: createProviderConnectionsDescribeFixture(),
         [RPC_METHODS.DAEMON_PROVIDERS_PROBE]: DaemonProviderProbeResponseV1Schema.parse({
             status: 'success', models: [], requestFingerprint: 'probe-request:v1:test',
@@ -314,6 +330,16 @@ function defaultResponses(): ProviderRpcResponseByMethod {
 
 function parseResponse(method: string, response: unknown): ProviderRpcResponse {
     switch (method) {
+        case RPC_METHODS.CAPABILITIES_INVOKE: {
+            const parsed = parseCapabilitiesInvokeResponse(response);
+            if (!parsed) throw new Error('Malformed capability invoke boundary fixture');
+            return parsed;
+        }
+        case 'capabilities.detect': {
+            const parsed = parseCapabilitiesDetectResponse(response);
+            if (!parsed) throw new Error('Malformed capabilities boundary fixture');
+            return parsed;
+        }
         case RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS:
             return DaemonProviderBindingStatusResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
@@ -324,6 +350,8 @@ function parseResponse(method: string, response: unknown): ProviderRpcResponse {
             return DaemonProviderConnectionMutationResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_PROBE:
             return DaemonProviderProbeResponseV1Schema.parse(response);
+        case RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH:
+            return DaemonProviderUsageRefreshResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_MODELS:
             return DaemonProviderModelsResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION:
@@ -484,7 +512,13 @@ export function installProviderSettingsRpcBoundary(harness: ProviderSettingsHarn
 }
 
 /** A fixture Machine admits the real bundled declarations, not a mocked classifier/writer. */
-export function installBundledProviderDeclarationsRpcBoundary(harness: ProviderSettingsHarness): void {
+/**
+ * Serves the bundled Provider declarations as the Machine's merged projection. `amend` adds declaration
+ * fields a test needs (for example `usageSources`) to one contribution, keyed by its contribution key.
+ */
+export function installBundledProviderDeclarationsRpcBoundary(harness: ProviderSettingsHarness,
+    amend: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
+    options?: Readonly<{ contributionKeys: readonly string[] }>): void {
     harness.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () => {
         const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
@@ -495,10 +529,11 @@ export function installBundledProviderDeclarationsRpcBoundary(harness: ProviderS
                         ...(declaration.providerRequirements ? { providerRequirements: declaration.providerRequirements } : {}),
                     }]] : [])),
                 familiesById: { providers: { family: 'providers',
-                entriesById: Object.fromEntries(readAccountProviderDeclarations({ kind: 'account' }).map(row => [
+                entriesById: Object.fromEntries(readAccountProviderDeclarations({ kind: 'account' })
+                    .filter(row => !options || options.contributionKeys.includes(row.contributionKey)).map(row => [
                     row.contributionKey, { id: row.contributionKey,
                         pluginId: row.contributionKey.slice(0, row.contributionKey.indexOf('/')),
-                        provenance: row.provenance, sourceKind: 'bundled', definition: row.definition },
+                        provenance: row.provenance, sourceKind: 'bundled', definition: { ...row.definition, ...amend[row.contributionKey] } },
                 ])),
             } } },
         });
@@ -599,7 +634,11 @@ export function createProviderSettingsAccountHarness() {
             // This fixture publishes a complete HTTP census, including an authoritative empty list.
             machineDataKeys: new Map(), sourceServerId: targetServerId, throwOnError: true, replace: true,
             request: (path, init) => home.request(new URL(path, homeRecord.serverUrl), init),
-            applyMachines: (rows, replace) => storage.getState().applyMachines(rows, replace, { sourceServerId: targetServerId }),
+            applyMachines: (rows, replace) => storage.getState().applyMachines(rows, replace, {
+                sourceServerId: targetServerId, sourceAccountId: accountId,
+            }),
+            onListComplete: () => storage.getState().markMachineListSettled(targetServerId),
+            onListUnavailable: () => storage.getState().markMachineListUnavailable(targetServerId),
         });
     }
     async function selectMachine(targetServerId: string, machineId: string | null, selectionKey?: string) {
@@ -661,6 +700,8 @@ export function createProviderSettingsAccountHarness() {
             waivedActions?: readonly ActionSettingsActionId[];
             machines?: readonly Machine[];
             features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
+            /** Genuine Home HTTP overrides installed before the first Account bootstrap read. */
+            httpAnswers?: Readonly<Record<string, HomeDomainAnswer>>;
             /** Explicit synthetic E2EE Account fixture, not a key-presence mode decision. */
             e2eeSecret?: Uint8Array;
         }> = {}) {
@@ -703,6 +744,7 @@ export function createProviderSettingsAccountHarness() {
             };
             const encryption = secret ? await (await import('@/sync/encryption/encryption')).Encryption.create(secret) : null;
             const settingsContent = encryption ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'account_settings', material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() }, payload: settings,
                 // Synthetic boundary fixture only; no production keys or private data are used.
                 randomBytes: length => new Uint8Array(length).fill(17),
@@ -764,6 +806,7 @@ export function createProviderSettingsAccountHarness() {
             }
             const machines = options.machines ?? installedProviderSettingsHarness.current?.state.machines;
             if (machines) await publishMachines(serverId, machines);
+            for (const [path, answer] of Object.entries(options.httpAnswers ?? {})) home.answer(serverId, path, answer);
             connection = await restoreServerAccountForTest({ serverUrl, accountId, request: bootstrapHome.request, credentials,
                 ...(options.activation ? { activation: options.activation } : {}) });
             // Account restoration scopes its bootstrap port to one Home. Subsequent

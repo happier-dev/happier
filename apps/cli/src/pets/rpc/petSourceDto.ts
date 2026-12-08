@@ -1,32 +1,13 @@
-import type { PetPackageDiscoveryCache } from '../discovery/petPackageDiscoveryCache';
+import type { DiscoveredPetPackageV1 } from '@happier-dev/protocol/pets/daemonRpc';
+import type { DiscoveredPetPackage } from '../discovery/discoverCodexPets';
 
-type PetPackageDiscoveryCacheEntry = NonNullable<ReturnType<PetPackageDiscoveryCache['get']>>;
-
-export type DiscoveredPetPackageDto = Readonly<{
-  sourceKey: string;
-  kind: PetPackageDiscoveryCacheEntry['source']['kind'];
-  petId: string;
-  displayName: string;
-  description: string;
-  originLabel: string;
-  packageFormat: PetPackageDiscoveryCacheEntry['packageFormat'];
-  manifest: PetPackageDiscoveryCacheEntry['manifest'];
-  previewHandle: Readonly<{
-    kind: 'daemonSourceKey';
-    sourceKey: string;
-  }>;
-  mediaType: PetPackageDiscoveryCacheEntry['mediaType'];
-  digest?: string;
-  sizeBytes?: number;
-}>;
-
-function originLabelForSource(source: PetPackageDiscoveryCacheEntry['source']): string {
+function originLabelForSource(source: DiscoveredPetPackage['source']): string {
   if (source.kind === 'happierManagedLocal') return 'This device';
   if ('homeKind' in source && source.homeKind === 'connectedService') return 'Connected Codex home';
   return 'Codex home';
 }
 
-export function toDiscoveredPetPackageDto(entry: PetPackageDiscoveryCacheEntry): DiscoveredPetPackageDto {
+export function toDiscoveredPetPackageDto(entry: DiscoveredPetPackage): DiscoveredPetPackageV1 {
   return {
     sourceKey: entry.sourceKey,
     kind: entry.source.kind,

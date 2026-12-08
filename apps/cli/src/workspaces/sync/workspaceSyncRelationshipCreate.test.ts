@@ -56,16 +56,28 @@ function createHarness(options: Readonly<{
   preparedStatus?: (relationshipId: string) => WorkspaceSyncStatusV1;
   existingRelationships?: readonly WorkspaceSyncRelationshipV1[];
   freshTarget?: boolean;
+  targetCopy?: 'present' | 'absent' | 'unavailable';
+  managedSource?: boolean;
 }> = {}) {
+  let failReadAfterNextWrite = false;
+  let failRead = false;
   let snapshot = parseProjectAccountSnapshotV1({
     workspaceRefs: [
-      { id: 'source_ref', serverId: 'server_a', machineId: 'machine_source', rootPath: '/source', createdAtMs: 1 },
+      options.managedSource
+        ? { v: 2, kind: 'managed', id: 'source_ref', serverId: 'server_a', managedId: 'managed_source',
+          controller: { machineId: 'machine_source', installationId: 'installation_source' }, rootPath: '/source', createdAtMs: 1 }
+        : { id: 'source_ref', serverId: 'server_a', machineId: 'machine_source', rootPath: '/source', createdAtMs: 1 },
       ...(options.freshTarget ? [] : [{ id: 'target_ref', serverId: 'server_a', machineId: 'machine_target', rootPath: '/target', createdAtMs: 1 }]),
     ],
     relationships: options.existingRelationships ?? [],
   });
   const mutateProjectSnapshot: ProjectAccountSnapshotMutation = vi.fn(async mutate => {
     snapshot = await mutate(snapshot);
+    if (failReadAfterNextWrite) {
+      failReadAfterNextWrite = false;
+      failRead = true;
+      return { status: 'outcomeUnknown', lastKnownVersion: 1 };
+    }
     return { status: 'applied', version: 1, snapshot } satisfies ProjectAccountSnapshotMutationResult;
   });
   const ensurePreparations: (EnsurePreparation | undefined)[] = [];
@@ -85,7 +97,13 @@ function createHarness(options: Readonly<{
   const owner = createWorkspaceSyncRelationshipOwner({
     localMachineId: 'machine_source',
     mutateProjectSnapshot,
-    readProjectSnapshot: async () => snapshot,
+    readProjectSnapshot: async () => {
+      if (failRead) {
+        failRead = false;
+        throw new Error('Home read unavailable');
+      }
+      return snapshot;
+    },
     ensureRelationship,
     flushRelationship,
     terminateRelationshipRuntime,
@@ -97,6 +115,10 @@ function createHarness(options: Readonly<{
     })(),
     deriveRelationshipId: (operationId) => `relationship_${operationId}`,
     nowMs: () => 100,
+    observeRelationshipTarget: async () => {
+      if (options.targetCopy === 'unavailable') throw new Error('Target offline');
+      return options.targetCopy ?? 'present';
+    },
   });
   return {
     dependencies: {
@@ -107,6 +129,7 @@ function createHarness(options: Readonly<{
       },
       relationshipOwner: owner,
     },
+    loseNextWriteAcknowledgement: () => { failReadAfterNextWrite = true; },
     ensurePreparations,
     ensureRelationship,
     terminateRelationshipRuntime,
@@ -139,6 +162,119 @@ function request(overrides: Readonly<{
 }
 
 describe('createWorkspaceSyncRelationshipForProject', () => {
+  it('explicitly replaces immutable mode while preserving the endpoint refs and attached folder intent', async () => {
+    const h = createHarness();
+    const initial = await createWorkspaceSyncRelationshipForProject(h.dependencies, request());
+    const refs = h.readRefs();
+    const replacement = request({ operationId: 'replace_1', mode: 'keep_synced' });
+    const result = await createWorkspaceSyncRelationshipForProject(h.dependencies, {
+      ...replacement, actionInput: { ...replacement.actionInput, replaceRelationshipId: initial.relationshipId },
+    });
+    expect(result.relationshipId).toBe('relationship_replace_1');
+    expect(h.readRelationships()).toMatchObject([{ relationshipId: result.relationshipId, mode: 'keep_synced' }]);
+    expect(h.readRelationships()).toHaveLength(1);
+    expect(h.readRefs()).toEqual(refs);
+    expect(h.ensurePreparations.at(-1)).toMatchObject({ targetBootstrap: 'use_existing' });
+    const replay = await createWorkspaceSyncRelationshipForProject(h.dependencies, {
+      ...replacement, actionInput: { ...replacement.actionInput, replaceRelationshipId: initial.relationshipId },
+    });
+    expect(replay).toMatchObject({ relationshipId: result.relationshipId, created: false });
+  });
+
+  it('refuses replacement aimed at another endpoint before retiring the selected link', async () => {
+    const h = createHarness();
+    const initial = await createWorkspaceSyncRelationshipForProject(h.dependencies, request());
+    const replacement = request({ operationId: 'replace_wrong_target', mode: 'keep_synced' });
+    await expect(createWorkspaceSyncRelationshipForProject(h.dependencies, {
+      ...replacement, actionInput: { ...replacement.actionInput, targetPath: '/different', replaceRelationshipId: initial.relationshipId },
+    })).rejects.toMatchObject({ code: 'relationship_definition_conflict' });
+    expect(h.readRelationships()).toMatchObject([{ relationshipId: initial.relationshipId, mode: 'keep_both_in_sync' }]);
+    expect(h.readRelationships()).toHaveLength(1);
+  });
+  it('refuses replacement that reuses the selected link identity', async () => {
+    const h = createHarness();
+    const initial = await createWorkspaceSyncRelationshipForProject(h.dependencies, request());
+    const replacement = request({ mode: 'keep_synced' });
+    await expect(createWorkspaceSyncRelationshipForProject(h.dependencies, {
+      ...replacement, actionInput: { ...replacement.actionInput, replaceRelationshipId: initial.relationshipId },
+    })).rejects.toMatchObject({ code: 'relationship_definition_conflict' });
+    expect(h.readRelationships()).toMatchObject([{ relationshipId: initial.relationshipId, mode: 'keep_both_in_sync' }]);
+    expect(h.terminateRelationshipRuntime).not.toHaveBeenCalled();
+  });
+  it('keeps the selected worker link when its target no longer belongs to the source Project', async () => {
+    const previous: WorkspaceSyncRelationshipV1 = { v: 1, relationshipId: 'worker', controllerMachineId: 'machine_source',
+      alphaWorkspaceRefId: 'source_ref', betaWorkspaceRefId: 'target_ref', mode: 'keep_synced', contentPolicy: policy,
+      provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'source_ref', targetWorkspaceRefId: 'target_ref' },
+      committedAtMs: 1, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
+    const h = createHarness({ existingRelationships: [previous] });
+    const raw = request({ operationId: 'replace_worker', mode: 'keep_synced' });
+    await expect(createWorkspaceSyncRelationshipForProject(h.dependencies, {
+      ...raw, actionInput: { ...raw.actionInput, purpose: 'worker_clean_copy', replaceRelationshipId: previous.relationshipId },
+    })).rejects.toMatchObject({ code: 'project_workspace_changed' });
+    expect(h.readRelationships()).toEqual([previous]);
+    expect(h.terminateRelationshipRuntime).not.toHaveBeenCalled();
+  });
+  it('keeps a committed copy when Home loses the write acknowledgement and readback is unavailable', async () => {
+    const h = createHarness({ freshTarget: true, targetCopy: 'present' });
+    h.commitRelationshipTarget.mockImplementationOnce(async () => { h.loseNextWriteAcknowledgement(); });
+    const raw = request({ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace' });
+    const worker = { ...raw, actionInput: { ...raw.actionInput, purpose: 'worker_clean_copy' as const } };
+    await expect(createWorkspaceSyncRelationshipForProject(h.dependencies, worker)).rejects.toMatchObject({ code: 'indeterminate' });
+    expect(h.readRelationships()).toEqual([expect.objectContaining({ enabled: true, committedAtMs: expect.any(Number) })]);
+    await expect(h.owner.observeCreation({ ...worker, serverId: 'server_a' })).resolves.toMatchObject({ outcome: 'succeeded' });
+  });
+
+  it('observes an interrupted admission without preparing another copy and distinguishes committed, absent and offline targets', async () => {
+    const raw = request({ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace' });
+    const worker = { ...raw, actionInput: { ...raw.actionInput, purpose: 'worker_clean_copy' as const } };
+    for (const targetCopy of ['present', 'absent', 'unavailable'] as const) {
+      const h = createHarness({ targetCopy, freshTarget: true });
+      await createWorkspaceSyncRelationshipForProject(h.dependencies, worker);
+      const effects = h.ensureRelationship.mock.calls.length;
+      const observation = await h.owner.observeCreation({ ...worker, serverId: 'server_a' });
+      expect(observation).toMatchObject(targetCopy === 'present'
+        ? { outcome: 'succeeded', relationshipId: 'relationship_link_1', targetWorkspaceRefId: 'unexpected_source' }
+        : targetCopy === 'absent' ? { outcome: 'failed', errorCode: 'workspace_sync_copy_absent' }
+          : { outcome: 'unknown' });
+      expect(h.ensureRelationship.mock.calls).toHaveLength(effects);
+    }
+    const h = createHarness();
+    await expect(h.owner.observeCreation({ ...worker, serverId: 'server_a' })).resolves.toEqual({
+      outcome: 'failed', errorCode: 'workspace_sync_relationship_not_committed',
+    });
+    expect(h.ensureRelationship).not.toHaveBeenCalled();
+  });
+
+  it.each([null, undefined])('does not observe an uncommitted copy as created (timestamp=%s)', async committedAtMs => {
+    const raw = request({ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace' });
+    const worker = { ...raw, actionInput: { ...raw.actionInput, purpose: 'worker_clean_copy' as const } };
+    const h = createHarness({ existingRelationships: [{ v: 1, relationshipId: 'relationship_link_1',
+      controllerMachineId: 'machine_source', alphaWorkspaceRefId: 'source_ref', betaWorkspaceRefId: 'target_ref',
+      mode: 'keep_synced', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1,
+      ...(committedAtMs === null ? { committedAtMs } : {}),
+      provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'source_ref', targetWorkspaceRefId: 'target_ref' } }] });
+    await expect(h.owner.observeCreation({ ...worker, serverId: 'server_a' })).resolves.toEqual({
+      outcome: 'failed', errorCode: 'workspace_sync_relationship_not_committed',
+    });
+    expect(h.readRelationships()).toHaveLength(1);
+  });
+
+  it('keeps an admitted creation unknown while its original effect is still active', async () => {
+    const h = createHarness({ freshTarget: true, targetCopy: 'absent' });
+    const requested = request({ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace' });
+    const raw = { ...requested, actionInput: { ...requested.actionInput, purpose: 'worker_clean_copy' as const } };
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    h.ensureRelationship.mockImplementationOnce(async definition => { entered(); await pending; return status(definition.relationshipId); });
+    const creation = createWorkspaceSyncRelationshipForProject(h.dependencies, raw);
+    await started;
+    try {
+      await expect(h.owner.observeCreation({ ...raw, serverId: 'server_a' })).resolves.toEqual({ outcome: 'unknown' });
+    } finally { release(); await creation; }
+  });
+
   it('creates a dedicated copy at the explicitly chosen root with provenance before bootstrap and preserves it on retry', async () => {
     const h = createHarness({ freshTarget: true });
     const raw = request({ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace' });
@@ -164,16 +300,6 @@ describe('createWorkspaceSyncRelationshipForProject', () => {
     expect(h.readRelationships()[0]).toMatchObject({ enabled: false, committedAtMs: 100 });
     await h.owner.setEnabled(first.relationshipId, true);
     expect(h.readRelationships()[0]).toMatchObject({ enabled: true, committedAtMs: 100 });
-  });
-
-  it('leaves a failed worker copy without commitment in the stored creation intent', async () => {
-    const h = createHarness({ freshTarget: true });
-    const raw = request({ mode: 'keep_synced', destinationIntent: 'materialize_from_source_workspace' });
-    const failure = new Error('Target commit failed');
-    h.commitRelationshipTarget.mockRejectedValueOnce(failure);
-    await expect(createWorkspaceSyncRelationshipForProject(h.dependencies,
-      { ...raw, actionInput: { ...raw.actionInput, purpose: 'worker_clean_copy' } })).rejects.toBe(failure);
-    expect(h.readRelationships()[0]).toMatchObject({ enabled: false, committedAtMs: null });
   });
 
   it('never upgrades an ordinary existing relationship into a worker copy', async () => {
@@ -294,6 +420,24 @@ describe('createWorkspaceSyncRelationshipForProject', () => {
     )).rejects.toMatchObject({ code: 'workspace_sync_controller_mismatch' });
     expect(harness.ensureRelationship).not.toHaveBeenCalled();
     expect(harness.readRelationships()).toEqual([]);
+  });
+
+  it('links a managed source to a controller folder while retaining its guest namespace', async () => {
+    const harness = createHarness({ managedSource: true });
+    const refs = harness.readRefs();
+
+    await expect(createWorkspaceSyncRelationshipForProject(
+      harness.dependencies,
+      request(),
+    )).resolves.toMatchObject({ created: true, sourceWorkspaceRefId: 'source_ref', targetWorkspaceRefId: 'target_ref' });
+
+    expect(harness.readRelationships()).toEqual([expect.objectContaining({
+      alphaWorkspaceRefId: 'source_ref', betaWorkspaceRefId: 'target_ref',
+    })]);
+    expect(harness.readRefs()).toEqual([
+      refs[0],
+      expect.objectContaining({ id: 'target_ref', machineId: 'machine_target', rootPath: '/target' }),
+    ]);
   });
 
   it('refuses a selection that is not present in current settings', async () => {

@@ -2,12 +2,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { eventRouter } from "@/app/events/eventRouter";
 import { register } from "@/app/monitoring/metrics/registry";
 import { db } from "@/storage/db";
+import { inTx, type Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
 import { UsageEventIngestRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
-import { queryUsageAnalytics } from './usageQueryService';
+import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from './usageQueryService';
+import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 
 // Only process-external event delivery is stubbed; payload builders remain real.
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
@@ -57,10 +61,65 @@ describe("usageWriteService", () => {
         await harness.resetDbTables([
             () => db.usageEvent.deleteMany(),
             () => db.usageReport.deleteMany(),
+            () => db.accessKey.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('stores a child native identity with null measurements and retains measured zero separately', async () => {
+        const account = await db.account.create({ data: { publicKey: 'unknown-native-measurements' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'unknown-native-measurements', encryptionMode: 'plain', metadata: '{}' } });
+        const request = UsageEventIngestRequestSchema.parse({
+            sessionId: session.id, observedAt: 100, agentId: 'muse', source: 'muse-native-accounting',
+            scope: 'session_cumulative', externalKey: 'child-observation', isCumulative: true,
+            tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' },
+            metadata: { usageAccounting: { path: 'runtime', status: 'partial', nativeSessionId: 'child-native' } },
+        });
+        expect(await recordUsageEvent(account.id, request)).toMatchObject({ ok: true });
+        const unknown = await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id, externalKey: 'child-observation' } });
+        expect(unknown).toMatchObject({ inputTokens: null, outputTokens: null, reasoningTokens: null,
+            cacheReadTokens: null, cacheWriteTokens: null, totalTokens: null, reportedCostUsd: null,
+            estimatedCostUsd: null, invoiceCostUsd: null,
+            metadata: { usageAccounting: { nativeSessionId: 'child-native', status: 'partial' } } });
+        expect(unknown.turnId).toBeNull();
+        expect(await recordUsageEvent(account.id, { ...request, externalKey: 'measured-zero',
+            tokens: { ...request.tokens, total: 0 }, cost: { ...request.cost, reportedUsd: 0 } })).toMatchObject({ ok: true });
+        const measured = await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id, externalKey: 'measured-zero' } });
+        expect(measured).toMatchObject({ totalTokens: 0, reportedCostUsd: 0, inputTokens: null,
+            estimatedCostUsd: null, invoiceCostUsd: null });
+    });
+
+    it('pushes the captured Provider connection for a completed request without inferring the current Session selection', async () => {
+        const account = await db.account.create({ data: { publicKey: 'provider-connection-usage-wake' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: 'provider-connection-usage-wake', encryptionMode: 'plain',
+            metadata: JSON.stringify({ providerConnectionId: 'connection-selected-later' }),
+        } });
+        await db.machine.create({ data: { id: 'provider-usage-machine', accountId: account.id, metadata: '{}' } });
+        const request = UsageEventIngestRequestSchema.parse({
+            sessionId: session.id, machineId: 'provider-usage-machine', turnId: 'turn-1', externalKey: 'request-1',
+            observedAt: 100, agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
+            attribution: { v: 1, turnId: 'turn-1', source: { kind: 'provider', providerId: null, providerConnectionId: 'connection-used' } },
+            tokens: { input: 2, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 3 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        });
+        expect(await recordUsageEvent(account.id, request)).toMatchObject({ ok: true });
+        const wake = vi.mocked(eventRouter.emitEphemeral).mock.calls.at(-1)?.[0];
+        expect(wake).toMatchObject({ userId: account.id, recipientFilter: { type: 'user-scoped-only' } });
+        expect(EphemeralUpdateSchema.parse(wake?.payload)).toMatchObject({
+            type: 'usage', id: session.id, providerConnectionId: 'connection-used', machineId: 'provider-usage-machine',
+            accountingChange: { sessionId: session.id, observedFromMs: 100 },
+        });
+        expect(await recordUsageEvent(account.id, request)).toMatchObject({ ok: true });
+        expect(vi.mocked(eventRouter.emitEphemeral).mock.calls.filter(([event]) => event.payload.type === 'usage')).toHaveLength(1);
+
+        const { attribution: _attribution, ...withoutAttribution } = request;
+        expect(await recordUsageEvent(account.id, { ...withoutAttribution, externalKey: 'legacy-request' })).toMatchObject({ ok: true });
+        const unattributedWake = vi.mocked(eventRouter.emitEphemeral).mock.calls.at(-1)?.[0];
+        expect(unattributedWake?.payload).not.toHaveProperty('providerConnectionId');
     });
 
     it('retains the earliest matching runtime order on a delayed duplicate without upgrading stored attribution', async () => {
@@ -100,6 +159,95 @@ describe("usageWriteService", () => {
         expect(stored.totalTokens).toBe(3);
         expect(stored.observedAt.getTime()).toBe(100);
         expect(stored.metadata).toMatchObject({ usageAccounting: { runtimeEventOrder: { runtimeIncarnationId: 'runtime-A', sequence: 2 } } });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] },
+            includeSeries: true, includeActivity: true, includeInsights: true, includeModelTimeline: true, includePriceCatalog: true });
+        const maintained = await queryUsageAnalytics(account.id, query);
+        const scalar = await inTx(async tx => {
+            const captured = await captureUsageAnalyticsInTx(tx, account.id, query);
+            const rows = await tx.usageEvent.findMany({ where: { accountId: account.id }, orderBy: { observedAt: 'asc' } });
+            return projectUsageAnalytics({ ...captured, rows }, query);
+        }, { readOnly: true, isolationLevel: 'Serializable' });
+        expect(maintained).toEqual(scalar);
+    });
+
+    it('removes retained usage from the persisted accounting result when the retention rule deletes its event', async () => {
+        const account = await db.account.create({ data: { publicKey: 'usage-retention-projection' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-retention-projection', encryptionMode: 'plain', metadata: '{}' } });
+        const event = (externalKey: string, observedAt: number, total: number) => UsageEventIngestRequestSchema.parse({
+            sessionId: session.id, externalKey, observedAt, agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
+            tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        });
+        expect(await recordUsageEvent(account.id, event('old', Date.parse('2025-01-01T00:00:00.000Z'), 3))).toMatchObject({ ok: true });
+        expect(await recordUsageEvent(account.id, event('recent', Date.parse('2025-01-07T00:00:00.000Z'), 7))).toMatchObject({ ok: true });
+        const request = UsageAnalyticsQueryRequestSchema.parse({ filters: { sessionIds: [session.id] } });
+        expect((await queryUsageAnalytics(account.id, request)).totals.tokens.total).toBe(10);
+
+        const basePolicy = readRetentionPolicyFromEnv({});
+        const result = await createUsageEventRetentionRule().run({
+            policy: { ...basePolicy, enabled: true,
+                domains: { ...basePolicy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            batchSize: 10, maxDeletesPerRulePerRun: 10, dryRun: false,
+            now: new Date('2025-01-08T00:00:00.000Z'),
+        });
+        expect(result.deleted).toBe(1);
+        expect((await queryUsageAnalytics(account.id, request)).totals.tokens.total).toBe(7);
+        expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1);
+    });
+
+    it('retains large source diagnostics on raw writes without initializing a projection', async () => {
+        const account = await db.account.create({ data: { publicKey: 'coverage-payload-diagnostics' } });
+        const unrelated = await db.account.create({ data: { publicKey: 'coverage-payload-unrelated' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'coverage-payload-diagnostics', encryptionMode: 'plain', metadata: '{}' } });
+        await db.machine.create({ data: { id: 'coverage-diagnostic-machine', accountId: account.id, metadata: '{}' } });
+        const subject = { kind: 'native', machineId: 'coverage-diagnostic-machine',
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceRootKey: 'root',
+            nativeSessionKey: 'session', linkedSessionId: session.id };
+        const diagnosticMarker = 'unrelated-coverage-diagnostic-' + 'x'.repeat(128 * 1024);
+        const initialMetadata = { accountingSubject: subject, usageAccounting: { path: 'runtime', status: 'partial',
+            historyComplete: false, asOfMs: 100, inferenceId: 'inference',
+            runtimeEventOrder: { runtimeIncarnationId: 'diagnostic-run', sequence: 2 } }, diagnosticMarker };
+        const ingest = UsageEventIngestRequestSchema.parse({
+            sessionId: session.id, turnId: 'turn', externalKey: 'large-diagnostic', observedAt: 100,
+            agentId: 'codex', modelId: 'model', machineId: 'coverage-diagnostic-machine',
+            projectKey: 'project', workspaceId: 'workspace', backendMode: 'remote',
+            source: 'runtime', scope: 'turn_delta', isCumulative: false,
+            tokens: { input: 5, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 7 },
+            cost: { reportedUsd: 0.025, estimatedUsd: 0.02, currency: 'USD' },
+            metadata: initialMetadata,
+        });
+        expect(await db.usageAccountingProjection.count({ where: { accountId: account.id } })).toBe(0);
+        const first = await recordUsageEvent(account.id, ingest);
+        expect(first).toMatchObject({ ok: true });
+        expect(await db.usageAccountingProjection.count({ where: { accountId: account.id } })).toBe(0);
+        expect(await db.usageAccountingProjection.count({ where: { accountId: unrelated.id } })).toBe(0);
+        const raw = await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id, externalKey: 'large-diagnostic' } });
+        expect(raw.totalTokens).toBe(7);
+        expect(raw.metadata).toMatchObject({ diagnosticMarker, accountingSubject: subject,
+            usageAccounting: { path: 'runtime', status: 'partial' } });
+    });
+
+    it('admits a hosted member Session native subject on the Machine its Session is bound to', async () => {
+        // MACH-PRINCIPAL-AUDIT-1116: a Can-use member's native Session runs on the
+        // owner's Machine and publishes its usage as the member.
+        const owner = await db.account.create({ data: { publicKey: 'hosted-usage-owner' } });
+        const member = await db.account.create({ data: { publicKey: 'hosted-usage-member' } });
+        await db.machine.create({ data: { id: 'hosted-usage-machine', accountId: owner.id, metadata: '{}' } });
+        const hosted = await db.session.create({ data: { accountId: member.id, tag: 'hosted-usage', encryptionMode: 'plain', metadata: '{}' } });
+        const unbound = await db.session.create({ data: { accountId: member.id, tag: 'unbound-usage', encryptionMode: 'plain', metadata: '{}' } });
+        await db.accessKey.create({ data: { accountId: member.id, machineId: 'hosted-usage-machine', sessionId: hosted.id, data: 'opaque' } });
+        const ingest = (sessionId: string, externalKey: string) => UsageEventIngestRequestSchema.parse({
+            sessionId, turnId: 'turn', externalKey, observedAt: 100, agentId: 'codex', modelId: 'model',
+            source: 'runtime', scope: 'turn_delta', isCumulative: false,
+            tokens: { input: 5, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 7 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+            metadata: { accountingSubject: { kind: 'native', machineId: 'hosted-usage-machine',
+                agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceRootKey: 'root', nativeSessionKey: externalKey },
+            usageAccounting: { path: 'runtime', status: 'available' } },
+        });
+        expect(await recordUsageEvent(member.id, ingest(hosted.id, 'hosted'))).toMatchObject({ ok: true });
+        expect(await recordUsageEvent(member.id, ingest(unbound.id, 'unbound'))).toEqual({ ok: false, error: 'machine-not-found' });
+        expect(await db.usageEvent.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
     it('retains request-bound switched account identity through ingest and query, ignoring metadata guesses', async () => {
@@ -140,7 +288,8 @@ describe("usageWriteService", () => {
         const first = await recordUsageEvent(account.id, request);
         expect(first).toMatchObject({ ok: true });
         const wake = vi.mocked(eventRouter.emitEphemeral).mock.calls.at(-1)?.[0];
-        expect(wake).toMatchObject({ userId: account.id, recipientFilter: { type: 'user-scoped-only' }, payload: { type: 'usage', id: null } });
+        expect(wake).toMatchObject({ userId: account.id, recipientFilter: { type: 'user-scoped-only' },
+            payload: { type: 'usage', id: null, accountingChange: { sessionId: null } } });
         expect(EphemeralUpdateSchema.safeParse(wake?.payload).success).toBe(true);
         expect(await recordUsageEvent(account.id, request)).toEqual(first);
         expect(await recordUsageEvent(other.id, request)).toEqual({ ok: false, error: 'machine-not-found' });
@@ -162,6 +311,31 @@ describe("usageWriteService", () => {
         expect(await db.session.count()).toBe(0);
     });
 
+    it('canonicalizes bundled native routing ids and refuses a bare id for an installed Agent', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-agent-routing' } });
+        const machine = await db.machine.create({ data: { id: 'native-agent-machine', accountId: account.id, metadata: '{}' } });
+        const request = UsageEventIngestRequestSchema.parse({
+            subject: { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'root', nativeSessionKey: 'native' },
+            observedAt: 10, agentId: 'happier.agent.codex/codex', source: 'native', scope: 'turn_delta',
+            externalKey: 'record', isCumulative: false,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        });
+        expect(await recordUsageEvent(account.id, request)).toMatchObject({ ok: true });
+        const bundled = await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id } });
+        expect(bundled.agentId).toBe('codex');
+        const installed = { ...request, subject: { ...request.subject!, agent: { pluginId: 'acme.agent', localId: 'codex' } } };
+        expect(await recordUsageEvent(account.id, { ...installed, agentId: 'acme.agent/codex' })).toMatchObject({ ok: true });
+        expect(await recordUsageEvent(account.id, { ...installed, agentId: 'codex' })).toEqual({ ok: false, error: 'invalid-params' });
+        const query = (agentId: string) => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({
+            filters: { agentIds: [agentId] },
+        }));
+        expect((await query('happier.agent.codex/codex')).contributions?.map(row => row.agentId)).toEqual(['codex']);
+        await db.usageEvent.update({ where: { id: bundled.id }, data: { agentId: 'happier.agent.codex/codex' } });
+        expect((await query('codex')).contributions?.map(row => row.agentId)).toEqual(['codex']);
+    });
+
     it('keeps native replay identity without inventing an inference witness', async () => {
         const account = await db.account.create({ data: { publicKey: 'native-replay-only-account' } });
         await db.machine.create({ data: { id: 'native-replay-only-machine', accountId: account.id, metadata: 'ciphertext' } });
@@ -181,6 +355,49 @@ describe("usageWriteService", () => {
             metadata: { accountingSubject: request.subject, captureOrigin: 'native', usageAccounting: { status: 'partial', historyComplete: false } } });
         const accounting = Reflect.get(rows[0].metadata ?? {}, 'usageAccounting');
         expect(accounting).not.toHaveProperty('inferenceId');
+    });
+
+    it.each(['native', 'runtime'] as const)('does not count replayed %s deltas or cumulative checkpoints twice', async (path) => {
+        const account = await db.account.create({ data: { publicKey: 'usage-replay-counter-account' } });
+        const machine = await db.machine.create({ data: { id: 'usage-replay-restart-machine', accountId: account.id, metadata: 'ciphertext' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-replay-counter', encryptionMode: 'plain', metadata: '{}' } });
+        const subject = { kind: 'native', machineId: machine.id,
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'configured-root', nativeSessionKey: 'native-counter' };
+        const start = Date.parse('2026-07-01T10:00:00Z');
+        const measure = (step: number, total: number, incarnation: string) => UsageEventIngestRequestSchema.parse({
+            ...(path === 'native' ? {
+                subject, accounting: { status: 'available', historyComplete: true, counterEpoch: 'stable-epoch',
+                    ...(step === 0 ? { inferenceKey: 'first-inference' } : {}) },
+            } : {
+                sessionId: session.id, metadata: { accountingSubject: subject,
+                    usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, counterEpoch: 'stable-epoch',
+                        runtimeEventOrder: { runtimeIncarnationId: incarnation, sequence: step + 1 },
+                        ...(step === 0 ? { inferenceId: 'first-inference' } : {}) } },
+            }),
+            source: 'codex-native-accounting', agentId: 'codex', observedAt: start + step * 1_000,
+            externalKey: `observation-${step}`, scope: step === 0 ? 'turn_delta' : 'session_cumulative', isCumulative: step !== 0,
+            tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' },
+        });
+        const query = () => queryUsageAnalytics(account.id, UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', includeSeries: true }));
+        const counters = [8, 10, 16];
+        const ingested = [];
+        for (const [step, total] of counters.entries()) {
+            const result = await recordUsageEvent(account.id, measure(step, total, 'first-runtime'));
+            expect(result.ok).toBe(true);
+            ingested.push(result);
+        }
+        expect((await query()).totals.tokens.total).toBe(16);
+        for (const [step, total] of counters.entries()) {
+            expect(await recordUsageEvent(account.id, measure(step, total, 'restarted-runtime'))).toEqual(ingested[step]);
+        }
+        expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(3);
+        expect((await query()).totals.tokens.total).toBe(16);
+
+        expect((await recordUsageEvent(account.id, measure(3, 22, 'restarted-runtime'))).ok).toBe(true);
+        expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(4);
+        expect((await query()).totals.tokens.total).toBe(22);
     });
 
     it('reconciles Session runtime and null-Session native replay before Account, Session and dimension filtering', async () => {
@@ -307,6 +524,49 @@ describe("usageWriteService", () => {
                 }),
             ]),
         );
+    });
+
+    it.each([false, true])('limits transferred legacy bridge metadata (retained string: %s)', async stringMetadata => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const report = { accountId: account.id, sessionId: null, key: 'known-bridge',
+            tokens: { total: 12, input: 12 }, cost: { total: 0.12 } };
+        const created = await recordLegacyUsageReport(report);
+        if (!created.ok || !created.usageEventId) throw new Error('Expected the real initial bridge');
+        if (stringMetadata) {
+            const row = await db.usageEvent.findUniqueOrThrow({ where: { id: created.usageEventId } });
+            await db.usageEvent.update({ where: { id: row.id }, data: { metadata: JSON.stringify(row.metadata) } });
+        }
+        await db.usageEvent.createMany({ data: Array.from({ length: 20 }, (_, index) => ({
+            accountId: account.id, observedAt: new Date(index + 1), agentId: 'legacy',
+            source: 'legacy_usage_report', scope: 'unknown', metadata: { legacyKey: `other-${index}` },
+        })) });
+
+        let metadataRows = 0;
+        const originalTransaction = db.$transaction;
+        db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, [run, ...options]) {
+            if (typeof run !== 'function') return Reflect.apply(target, receiver, [run, ...options]);
+            return Reflect.apply(target, receiver, [(tx: Tx) => run(new Proxy(tx, { get(transaction, property, txReceiver) {
+                if (property !== 'usageEvent') return Reflect.get(transaction, property, txReceiver);
+                return new Proxy(transaction.usageEvent, { get(events, method, eventsReceiver) {
+                    if (method !== 'findMany') return Reflect.get(events, method, eventsReceiver);
+                    return async (args: Prisma.UsageEventFindManyArgs) => {
+                        const rows = await events.findMany(args);
+                        if (args.select?.metadata && args.where?.source === 'legacy_usage_report') metadataRows += rows.length;
+                        return rows;
+                    };
+                } });
+            } })), ...options]);
+        } });
+        try {
+            await expect(recordLegacyUsageReport({ ...report, tokens: { total: 15, input: 15 } }))
+                .resolves.toMatchObject({ ok: true, changed: true, usageEventId: expect.any(String) });
+        } finally {
+            db.$transaction = originalTransaction;
+        }
+        const query = UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' });
+        expect((await queryUsageAnalytics(account.id, query)).totals.tokens.total).toBe(15);
+        expect(await db.usageEvent.count({ where: { accountId: account.id, source: 'legacy_usage_report' } })).toBe(22);
+        expect(metadataRows).toBe(stringMetadata ? 1 : 0);
     });
 
     it("writes sessionless legacy usage reports into the append-only ledger", async () => {
@@ -603,15 +863,15 @@ describe("usageWriteService", () => {
         expect(rows[0]?.idempotencyKey).not.toContain(externalKey);
     });
 
-    it("treats retries against legacy raw idempotency rows as duplicates during rollout", async () => {
+    it("avoids upsert and Team credential counter groupBy for personal non-cumulative turn_delta events", async () => {
         const account = await db.account.create({
-            data: { publicKey: "pk-usage-service-legacy-idempotency" },
+            data: { publicKey: "pk-usage-service-personal-turn-delta-cost" },
             select: { id: true },
         });
         const session = await db.session.create({
             data: {
                 accountId: account.id,
-                tag: "usage-service-legacy-idempotency",
+                tag: "usage-service-personal-turn-delta-cost",
                 encryptionMode: "e2ee",
                 metadata: "ciphertext",
                 metadataVersion: 1,
@@ -625,13 +885,17 @@ describe("usageWriteService", () => {
             select: { id: true },
         });
 
-        const externalKey = "vendor-turn-legacy";
-        const legacyIdempotencyKey = JSON.stringify([account.id, session.id, "claude_sdk", externalKey]);
-        const legacyRow = await db.usageEvent.create({
-            data: {
-                accountId: account.id,
+        const actions: string[] = [];
+        const { observePrismaRequests } = await import("@/testkit/observeSqliteRequests");
+        const stop = observePrismaRequests(db, {
+            before(request) {
+                if (request.model === "UsageEvent") actions.push(request.action);
+            },
+        });
+        try {
+            const created = await recordUsageEvent(account.id, {
                 sessionId: session.id,
-                observedAt: new Date(1_714_000_020_000),
+                observedAt: 1_714_000_021_000,
                 agentId: "claude",
                 backendMode: "remote",
                 modelId: "claude-sonnet",
@@ -640,55 +904,20 @@ describe("usageWriteService", () => {
                 machineId: null,
                 source: "claude_sdk",
                 scope: "turn_delta",
-                externalKey,
-                idempotencyKey: legacyIdempotencyKey,
-                turnId: "turn-legacy",
+                externalKey: "vendor-turn-cost-check",
+                turnId: null,
                 isCumulative: false,
-                inputTokens: 8,
-                outputTokens: 4,
-                reasoningTokens: 0,
-                cacheReadTokens: 0,
-                cacheWriteTokens: 0,
-                totalTokens: 12,
-                reportedCostUsd: 0.11,
-                estimatedCostUsd: 0,
-                invoiceCostUsd: 0,
-                billingContext: null,
-                costSource: null,
-                currency: "USD",
-                contextUsedTokens: 12,
-                contextWindowTokens: 200000,
-                metadata: null,
-            },
-            select: { id: true, idempotencyKey: true },
-        });
-
-        const retried = await recordUsageEvent(account.id, {
-            sessionId: session.id,
-            observedAt: 1_714_000_021_000,
-            agentId: "claude",
-            backendMode: "remote",
-            modelId: "claude-sonnet",
-            projectKey: null,
-            workspaceId: null,
-            machineId: null,
-            source: "claude_sdk",
-            scope: "turn_delta",
-            externalKey,
-            turnId: "turn-legacy",
-            isCumulative: false,
-            tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
-            cost: { reportedUsd: 0.11, estimatedUsd: 0, currency: "USD" },
-            context: { usedTokens: 12, windowTokens: 200000 },
-        });
-
-        expect(retried).toMatchObject({ ok: true });
-        if (!retried.ok) {
-            throw new Error("Expected usage event retry to be accepted");
+                tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
+                cost: { reportedUsd: 0.11, estimatedUsd: 0, currency: "USD" },
+                context: { usedTokens: 12, windowTokens: 200000 },
+            });
+            expect(created).toMatchObject({ ok: true });
+        } finally {
+            stop();
         }
-
-        expect(retried.event.id).toBe(legacyRow.id);
-        expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1);
+        expect(actions).not.toContain("groupBy");
+        expect(actions).not.toContain("upsert");
+        expect(actions).toEqual(["findUnique", "createOne"]);
     });
 
     it("persists invoice, billing context, and cost source on usage events", async () => {

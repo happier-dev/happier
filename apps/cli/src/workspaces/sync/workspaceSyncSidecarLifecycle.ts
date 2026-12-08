@@ -1,3 +1,4 @@
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createSupervisedProcess, type SupervisedProcess } from '@/subprocess/supervision/supervisedProcess';
 import type { TerminationEvent } from '@/subprocess/supervision/types';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -97,8 +98,15 @@ function readiness(): Readiness {
   return { promise, resolve, reject };
 }
 
-function engineUnavailable(error: unknown): WorkspaceSyncEngineError {
-  if (error instanceof WorkspaceSyncEngineError) return error;
+/** Carry the runtime owner's typed code through lifecycle and startup projection. */
+export function readWorkspaceSyncRuntimeErrorCode(error: unknown): string | undefined {
+  return readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error && typeof error.code === 'string'
+    ? error.code : undefined);
+}
+
+function engineUnavailable(error: unknown): Error & { code: string } {
+  const code = readWorkspaceSyncRuntimeErrorCode(error);
+  if (error instanceof Error && code) return Object.assign(error, { code });
   const message = error instanceof Error ? error.message : String(error);
   return new WorkspaceSyncEngineError('engine_unavailable', `Workspace sync engine unavailable: ${message}`, {
     cause: error,
@@ -320,8 +328,18 @@ export class WorkspaceSyncSidecarLifecycle {
     this.publishReadiness({ state: 'starting' });
     let broker: WorkspaceSyncSidecarBroker | null = null;
     let process: WorkspaceSyncSidecarProcess | null = null;
+    let startupTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const runtime = await this.dependencies.resolveRuntime();
+      const startupDeadline = new Promise<never>((_resolve, reject) => {
+        startupTimer = setTimeout(
+          () => reject(new Error('sidecar startup deadline exceeded')),
+          this.dependencies.startupDeadlineMs ?? WORKSPACE_SYNC_SIDECAR_STARTUP_DEADLINE_MS,
+        );
+        startupTimer.unref();
+      });
+      // Directory and broker preparation can be awaiting when the shared deadline fires.
+      void startupDeadline.catch(() => undefined);
       this.assertNotStopping();
       await this.dependencies.ensurePrivateDirectory(runtime.dataDir);
       this.assertNotStopping();
@@ -337,50 +355,35 @@ export class WorkspaceSyncSidecarLifecycle {
         openExternalStream: this.dependencies.openExternalStream,
       });
       this.assertNotStopping();
-      const startupDeadlineMs = this.dependencies.startupDeadlineMs
-        ?? WORKSPACE_SYNC_SIDECAR_STARTUP_DEADLINE_MS;
-      let startupTimer: ReturnType<typeof setTimeout> | undefined;
-      const startupDeadline = new Promise<never>((_resolve, reject) => {
-        startupTimer = setTimeout(
-          () => reject(new Error('sidecar startup deadline exceeded')),
-          startupDeadlineMs,
-        );
-        startupTimer.unref();
+      const spawn = this.dependencies.spawn({
+        executablePath: runtime.managerPath,
+        args: ['--daemon', '--data-directory', runtime.dataDir, '--broker-descriptor', '3'],
+        inheritedBrokerDescriptor: broker.bootstrapDescriptor,
+        onSpawned: (pid) => broker?.setExpectedSidecarPid?.(pid),
       });
-      let termination!: Promise<TerminationEvent>;
       try {
-        const spawn = this.dependencies.spawn({
-          executablePath: runtime.managerPath,
-          args: ['--daemon', '--data-directory', runtime.dataDir, '--broker-descriptor', '3'],
-          inheritedBrokerDescriptor: broker.bootstrapDescriptor,
-          onSpawned: (pid) => broker?.setExpectedSidecarPid?.(pid),
-        });
-        try {
-          process = await Promise.race([spawn, startupDeadline]);
-        } catch (error) {
-          this.retainLateSpawn(spawn);
-          throw error;
-        }
-        this.assertNotStopping();
-        // Custody begins at spawn, not authentication. Processes must be able to
-        // request this supervisor's stop while the broker handshake is awaiting.
-        this.activeBroker = broker;
-        this.activeProcess = process;
-        termination = process.waitForTermination();
-        const startup = (async () => {
-          await broker.waitForReady(process.pid);
-          await broker.command({ t: 'list', requestId: this.dependencies.randomId(), limit: 100 });
-        })();
-        await Promise.race([
-          startup,
-          termination.then((event) => {
-            throw new Error(`sidecar terminated before readiness: ${JSON.stringify(event)}`);
-          }),
-          startupDeadline,
-        ]);
-      } finally {
-        if (startupTimer !== undefined) clearTimeout(startupTimer);
+        process = await Promise.race([spawn, startupDeadline]);
+      } catch (error) {
+        this.retainLateSpawn(spawn);
+        throw error;
       }
+      this.assertNotStopping();
+      // Custody begins at spawn, not authentication. Processes must be able to
+      // request this supervisor's stop while the broker handshake is awaiting.
+      this.activeBroker = broker;
+      this.activeProcess = process;
+      const termination = process.waitForTermination();
+      const startup = (async () => {
+        await broker.waitForReady(process.pid);
+        await broker.command({ t: 'list', requestId: this.dependencies.randomId(), limit: 100 });
+      })();
+      await Promise.race([
+        startup,
+        termination.then((event) => {
+          throw new Error(`sidecar terminated before readiness: ${JSON.stringify(event)}`);
+        }),
+        startupDeadline,
+      ]);
       this.assertNotStopping();
       this.authenticated = true;
       this.currentAuthenticatedReadiness?.resolve();
@@ -413,15 +416,20 @@ export class WorkspaceSyncSidecarLifecycle {
           () => { this.activeBroker = broker; },
         );
       }
+      const unavailable = this.authenticated && !this.stopping && !readWorkspaceSyncRuntimeErrorCode(error)
+        ? Object.assign(error instanceof Error ? error : new Error('Workspace Sync reconciliation failed', { cause: error }),
+          { code: 'workspace_sync_unavailable' })
+        : engineUnavailable(error);
       this.ready = false;
       this.authenticated = false;
-      const unavailable = engineUnavailable(error);
       this.publishReadiness({ state: 'unavailable', errorCode: unavailable.code });
       this.currentReadiness?.reject(unavailable);
       this.currentAuthenticatedReadiness?.reject(unavailable);
       this.currentReadiness = null;
       this.currentAuthenticatedReadiness = null;
       throw unavailable;
+    } finally {
+      if (startupTimer !== undefined) clearTimeout(startupTimer);
     }
   }
 
@@ -454,7 +462,8 @@ export class WorkspaceSyncSidecarLifecycle {
     if (event.type !== 'spawn_error') this.activeProcess = null;
     this.ready = false;
     this.authenticated = false;
-    if (!this.stopping) {
+    // spawnOne already published the originating startup/reconciliation cause.
+    if (!this.stopping && (event.type !== 'spawn_error' || this.publishedReadiness?.state !== 'unavailable')) {
       this.publishReadiness({ state: 'unavailable', errorCode: 'engine_unavailable' });
     }
     if (broker) {

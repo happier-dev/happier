@@ -1,3 +1,17 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
+import { UsageTimingBoundsV1Schema, type UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { isPrismaErrorCode, isPrismaUniqueConstraintError } from '@/storage/prisma';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
+import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
+import { encodeSessionMessageContentForStorage } from '@/storage/sessionMessageContent';
+import type { Prisma } from '@prisma/client';
+import { createLegacyInlineContentDigestV1, readSessionToolOutputBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
+import { prepareSessionMessageToolOutputForWrite, SessionMessageToolOutputInvalidError } from '@/storage/sessionMessageToolOutput';
+import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
@@ -6,22 +20,64 @@ import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionEncryp
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isMessageStructuredPresentationV1Candidate, readMessageStructuredPresentationV1 } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
 import { SessionMessageRoleSchema, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
-import { type SessionInputAdmissionReceiptV1, type SessionInputRequestEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { StoredPendingRequestEqualityEvidenceV1 } from "./pending/pendingRequestEqualityEvidence";
 import { type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { advanceCaughtUpViewerReadCursorsInTx, stampViewerUnreadEntryInTx } from "./personal/readState";
+import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "./sessionTranscriptPublicationPolicy";
 import { resolveMessageAttentionImpact } from "./messageAttentionImpact";
 import { isDeepStrictEqual } from "node:util";
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { notifySessionTranscriptMutationAfterCommit } from './sessionTranscriptMutationObserver';
-import { isPrismaErrorCode } from "@/storage/prisma";
+import {
+    allocateSessionTranscriptSequenceInTx,
+    isSessionTranscriptWriteAuthorityAllowed,
+    notifySessionTranscriptMessageBatchInsertAfterCommit,
+    notifySessionTranscriptMessageInsertAfterCommit,
+    prepareSessionTranscriptMessageInsertData,
+    TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH,
+} from './sessionTranscriptMessageInsert';
 import { SessionTranscriptSurfaceItemReferenceInputV1Schema, getSessionTranscriptSurfaceItemReferenceSourceKeyV1, readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1, type SessionTranscriptSurfaceItemReferencesV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { readPublishedSessionSurfaceItemInTx } from './systemRecords/sessionSystemRecordService';
 import { isSessionSystemRecordRevisionAtLeastAcknowledged } from './systemRecords/sessionSystemRecordRevision';
 import { SessionMessageRowRevisionRaceError, updateSessionMessageAtCurrentRevisionInTx } from './sessionMessageRevisionWrite';
+
+let resolvedSurfaceItemReferenceSchema: typeof SessionTranscriptSurfaceItemReferenceInputV1Schema | null = null;
+function getSurfaceItemReferenceSchema(): typeof SessionTranscriptSurfaceItemReferenceInputV1Schema {
+    if (resolvedSurfaceItemReferenceSchema === null) {
+        void SessionTranscriptSurfaceItemReferenceInputV1Schema._zod;
+        resolvedSurfaceItemReferenceSchema = getResolvedLazyDefinitionValue(
+            SessionTranscriptSurfaceItemReferenceInputV1Schema,
+        ) as typeof SessionTranscriptSurfaceItemReferenceInputV1Schema;
+    }
+    return resolvedSurfaceItemReferenceSchema;
+}
+
+let resolvedSessionMessageRoleSchema: typeof SessionMessageRoleSchema | null = null;
+function getSessionMessageRoleSchema(): typeof SessionMessageRoleSchema {
+    if (resolvedSessionMessageRoleSchema === null) {
+        void SessionMessageRoleSchema._zod;
+        resolvedSessionMessageRoleSchema = getResolvedLazyDefinitionValue(
+            SessionMessageRoleSchema,
+        ) as typeof SessionMessageRoleSchema;
+    }
+    return resolvedSessionMessageRoleSchema;
+}
+
+let resolvedUsageTimingBoundsSchema: typeof UsageTimingBoundsV1Schema | null = null;
+function getUsageTimingBoundsSchema(): typeof UsageTimingBoundsV1Schema {
+    if (resolvedUsageTimingBoundsSchema === null) {
+        void UsageTimingBoundsV1Schema._zod;
+        resolvedUsageTimingBoundsSchema = getResolvedLazyDefinitionValue(
+            UsageTimingBoundsV1Schema,
+        ) as typeof UsageTimingBoundsV1Schema;
+    }
+    return resolvedUsageTimingBoundsSchema;
+}
 
 /** A candidate is a publication hint, never authority over another Session or a record incarnation. */
 export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, params: Readonly<{
@@ -30,7 +86,8 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
     sessionEncryptionMode: SessionEncryptionMode;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
 }>): Promise<SessionTranscriptSurfaceItemReferencesV1 | undefined> {
-    const candidate = SessionTranscriptSurfaceItemReferenceInputV1Schema.safeParse(params.surfaceItemReference);
+    if (params.surfaceItemReference === undefined) return undefined;
+    const candidate = getSurfaceItemReferenceSchema().safeParse(params.surfaceItemReference);
     if (!candidate.success) return undefined;
     const accountId = params.accountId ?? (await tx.session.findUnique({
         where: { id: params.sessionId }, select: { accountId: true },
@@ -49,6 +106,33 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
     return references.length ? { v: 1, references } : undefined;
 }
 
+/** Historical retry and late native settlement enrich the same row without rewriting its body or sequence. */
+export async function enrichSessionTranscriptSurfaceItemReferencesInTx(tx: Tx, params: Readonly<{
+    sessionId: string;
+    sessionEncryptionMode: SessionEncryptionMode;
+    stored: Readonly<{ id: string; rowRevision: bigint; surfaceItemReference?: unknown }>;
+    surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
+}>) {
+    const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, params);
+    if (!admitted) return null;
+    const references = new Map<string, SessionTranscriptSurfaceItemReferencesV1['references'][number]>();
+    const candidates: SessionTranscriptSurfaceItemReferencesV1['references'] = [...admitted.references,
+        ...(readSessionTranscriptSurfaceItemReferencesV1(params.stored.surfaceItemReference) ?? [])];
+    for (const reference of candidates) {
+        const key = 'sourceItemId' in reference
+            ? getSessionTranscriptSurfaceItemReferenceSourceKeyV1(reference)
+            : `legacy:${JSON.stringify(reference)}`;
+        if (!references.has(key)) references.set(key, reference);
+    }
+    const enriched: SessionTranscriptSurfaceItemReferencesV1 = { v: 1, references: [...references.values()] };
+    if (isDeepStrictEqual(params.stored.surfaceItemReference, enriched)) return null;
+    const updated = await updateSessionMessageAtCurrentRevisionInTx({
+        tx, id: params.stored.id, rowRevision: params.stored.rowRevision,
+        data: { surfaceItemReference: enriched, rowRevision: { increment: BigInt(1) } },
+    });
+    return { ...updated, surfaceItemReference: enriched };
+}
+
 export const SESSION_TRANSCRIPT_WRITE_SELECT = {
     id: true,
     sessionId: true,
@@ -56,7 +140,7 @@ export const SESSION_TRANSCRIPT_WRITE_SELECT = {
     localId: true,
     sidechainId: true,
     messageRole: true,
-    content: true,
+    contentBytes: true, content: true,
     sourceCreatedAt: true,
     sourceUpdatedAt: true,
     transcriptObservationProvenance: true,
@@ -75,6 +159,8 @@ export type SessionTranscriptWriteRejectionCode =
     | EncryptionPolicyRejectionCode
     | "session_storage_authority_mismatch"
     | "session_message_role_conflict"
+    | "session_tool_output_part_invalid"
+    | "session_tool_output_already_expired"
     | "session_structured_presentation_invalid"
     | "session_structured_presentation_unavailable";
 
@@ -117,8 +203,10 @@ export function compareSessionMessageContentAndRole(params: Readonly<{
         messageRole: SessionMessageRole | null;
     }>;
 }>): SessionMessageContentRoleComparison {
-    const parsedExistingRole = SessionMessageRoleSchema.safeParse(params.existing.messageRole);
-    const existingMessageRole = parsedExistingRole.success ? parsedExistingRole.data : null;
+    const parsedExistingRole = params.existing.messageRole === null || params.existing.messageRole === undefined
+        ? null
+        : getSessionMessageRoleSchema().safeParse(params.existing.messageRole);
+    const existingMessageRole = parsedExistingRole?.success ? parsedExistingRole.data : null;
 
     if (!isDeepStrictEqual(params.existing.content, params.candidate.content)) {
         return { kind: "content-mismatch", existingMessageRole };
@@ -145,17 +233,6 @@ export type SessionTranscriptStorageModeConflict = Readonly<{
     code: SessionTranscriptWriteRejectionCode;
 }>;
 
-function isSessionTranscriptWriteAuthorityAllowed(
-    currentStorageState: string,
-    writeAuthority: SessionTranscriptWriteAuthority,
-): boolean {
-    return writeAuthority === "hosted"
-        ? currentStorageState === "hosted"
-        : currentStorageState === "machine_only"
-            || currentStorageState === "server_partial"
-            || currentStorageState === "snapshot_complete";
-}
-
 export async function validateSessionTranscriptWriteAuthorityInTx(
     tx: Tx,
     params: Readonly<{
@@ -173,11 +250,7 @@ export async function validateSessionTranscriptWriteAuthorityInTx(
     )) {
         return { ok: true };
     }
-    return {
-        ok: false,
-        error: "storage-mode-conflict",
-        code: "session_storage_authority_mismatch",
-    };
+    return TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH;
 }
 
 export function validateSessionTranscriptStoredContent(params: Readonly<{
@@ -231,20 +304,27 @@ export type SessionTranscriptMessageWriteParams = Readonly<{
     sessionEncryptionMode: SessionEncryptionMode;
     storagePolicy: SessionTranscriptStoragePolicy;
     content: PrismaJson.SessionMessageContent;
+    usageTimingV1?: UsageTimingBoundsV1 | null;
+    toolOutputPart?: StrictSessionStoredMessageContentEnvelope;
     localId: string | null;
     sidechainId: string | null;
     messageRole: SessionMessageRole | null;
     /** Authenticated command classification; absent uses the canonical content classifier. */
     attentionImpact?: SessionMessageAttentionImpact;
     createdAt?: Date;
-    meaningfulActivityAt?: Date;
+    /** The message is meaningful Session activity: the sequence write also sets `meaningfulActivityAt` to its `createdAt`. */
+    recordsMeaningfulActivity?: boolean;
+    /** The Session's active followers, when the caller already read them in this transaction. */
+    activelyFollowingAccountIds?: readonly string[];
     sourceCreatedAt?: Date;
     sourceUpdatedAt?: Date;
     transcriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
     deliveryResolution?: SessionMessageDeliveryResolutionV1;
     /** Only the Pending admission/settlement owner may supply immutable input evidence. */
     inputAdmissionReceipt?: SessionInputAdmissionReceiptV1;
-    requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
+    /** Already-locked Account display profile read in the same transaction, avoiding a redundant lookup. */
+    knownAuthorAccountProfile?: AccountDisplayProfileRow | null;
+    requestEqualityEvidenceV1?: StoredPendingRequestEqualityEvidenceV1;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
 }>;
 
@@ -253,21 +333,330 @@ export type HistoricalSessionMessageItem = Readonly<{
     sidechainId: string | null;
     messageRole: SessionMessageRole | null;
     content: PrismaJson.SessionMessageContent;
+    toolOutputPart?: StrictSessionStoredMessageContentEnvelope;
+    legacyInlineContentDigest?: string;
+    usageTimingV1?: UsageTimingBoundsV1 | null;
     sourceCreatedAt?: Date;
     sourceUpdatedAt?: Date;
     transcriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
 }>;
 
+async function readSurvivingSessionMessageAuthorInTx<Select extends Prisma.AccountSelect>(
+    tx: Tx,
+    actorAccountId: string | null,
+    select: Select,
+) {
+    if (actorAccountId === null) return null;
+    // Erasure clears the relational projection, not the immutable admission.
+    // An already-admitted input can still settle after its Account disappears.
+    return await tx.account.findUnique({ where: { id: actorAccountId }, select });
+}
+
 export async function resolveSurvivingSessionMessageAuthorAccountIdInTx(
     tx: Tx,
     actorAccountId: string | null,
 ): Promise<string | null> {
-    if (actorAccountId === null) return null;
-    // Erasure clears the relational projection, not the immutable admission.
-    // An already-admitted input can still settle after its Account disappears.
-    const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: { id: true } });
+    const account = await readSurvivingSessionMessageAuthorInTx(tx, actorAccountId, { id: true });
     return account?.id ?? null;
+}
+
+function assertValidSessionTranscriptUsageTiming(usageTiming: UsageTimingBoundsV1 | null | undefined): void {
+    if (usageTiming !== undefined && usageTiming !== null && !getUsageTimingBoundsSchema().safeParse(usageTiming).success) {
+        throw new Error('Invalid message Usage timing');
+    }
+}
+
+async function applyHostedTranscriptAttentionInTx(
+    tx: Tx,
+    session: Readonly<{ tag: string; accountId: string; seq: number }>,
+    message: Pick<SessionTranscriptMessageWriteParams, 'sessionId' | 'content' | 'localId' | 'attentionImpact' | 'activelyFollowingAccountIds'>,
+    createdAt: Date,
+): Promise<void> {
+    const voiceHistory = session.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
+    const impact = resolveMessageAttentionImpact({
+        content: message.content,
+        localId: message.localId,
+        explicitAttentionImpact: message.attentionImpact,
+    });
+    if (voiceHistory || !impact.affectsUnread) {
+        await advanceCaughtUpViewerReadCursorsInTx(tx, {
+            sessionId: message.sessionId,
+            // Voice history is the existing system-Session exception: it never creates unread.
+            previousVisibleSeq: voiceHistory ? 0 : session.seq - 1,
+            nextVisibleSeq: session.seq,
+            ownerAccountId: session.accountId,
+            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+        });
+    } else {
+        await stampViewerUnreadEntryInTx(tx, {
+            sessionId: message.sessionId,
+            visibleSessionSeq: session.seq,
+            at: createdAt,
+            ownerAccountId: session.accountId,
+            activelyFollowingAccountIds: message.activelyFollowingAccountIds,
+        });
+    }
+}
+
+type PostgresAllocatedHostedSessionRow = Readonly<{
+    _allocated: boolean;
+    _insertedMessageId?: string | null;
+    id: string | null;
+    tag: string | null;
+    accountId: string | null;
+    seq: number | string | null;
+    currentStorageState: string | null;
+    acceptedThroughServerSeq: number | string | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | string | null;
+}>;
+
+const POSTGRES_INSERT_HOSTED_MESSAGE_CTE = `inserted_message AS (
+    INSERT INTO "public"."SessionMessage" (
+        "id",
+        "sessionId",
+        "seq",
+        "localId",
+        "sidechainId",
+        "messageRole",
+        "content",
+        "contentBytes",
+        "toolOutputBytes",
+        "usageTimingV1",
+        "inputAdmissionReceipt",
+        "authorAccountId",
+        "requestEqualityEvidenceV1",
+        "sourceCreatedAt",
+        "sourceUpdatedAt",
+        "transcriptObservationProvenance",
+        "deliveryResolution",
+        "createdAt",
+        "updatedAt"
+    )
+    SELECT
+        $7::text,
+        allocated."id",
+        allocated."seq",
+        $8::text,
+        $9::text,
+        $10::text,
+        CAST($11 AS jsonb),
+        $12::bytea,
+        $13::bytea,
+        CAST($14 AS jsonb),
+        CAST($15 AS jsonb),
+        $16::text,
+        CAST($17 AS jsonb),
+        CAST($18 AS timestamp),
+        CAST($19 AS timestamp),
+        CAST($20 AS jsonb),
+        CAST($21 AS jsonb),
+        CAST($4 AS timestamp),
+        CAST($4 AS timestamp)
+    FROM allocated
+    RETURNING "id"
+)`;
+
+const POSTGRES_ALLOCATE_INSERT_HOSTED_AND_STAMP_UNREAD_SQL = `WITH allocated AS (
+    UPDATE "public"."Session"
+    SET "seq" = "seq" + 1,
+        "meaningfulActivityAt" = COALESCE(CAST($3 AS timestamp), "meaningfulActivityAt"),
+        "updatedAt" = CAST($4 AS timestamp)
+    WHERE "id" = $1 AND "currentStorageState" = $2
+    RETURNING "id", "tag", "accountId", "seq", "currentStorageState",
+              "acceptedThroughServerSeq", "materializationPublicationId",
+              "materializedThroughSourceAt", "publishedThroughServerSeq"
+),
+read_state_stamp AS (
+    UPDATE "AccountSessionReadState" AS r
+    SET "unreadSince" = CAST($4 AS timestamp)
+    FROM allocated, "Account" AS a
+    WHERE allocated."tag" <> $6
+      AND r."sessionId" = allocated."id"
+      AND r."unreadSince" IS NULL
+      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND r."lastViewedSessionSeq" < allocated."seq"
+      AND a."id" = r."accountId"
+      AND a."status" = 'active'
+),
+read_state_voice AS (
+    UPDATE "AccountSessionReadState" AS r
+    SET "lastViewedSessionSeq" = allocated."seq", "unreadSince" = NULL
+    FROM allocated, "Account" AS a
+    WHERE allocated."tag" = $6
+      AND r."sessionId" = allocated."id"
+      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND r."lastViewedSessionSeq" >= 0
+      AND r."lastViewedSessionSeq" < allocated."seq"
+      AND a."id" = r."accountId"
+      AND a."status" = 'active'
+),
+${POSTGRES_INSERT_HOSTED_MESSAGE_CTE}
+SELECT (a."id" IS NOT NULL) AS "_allocated", (SELECT "id" FROM inserted_message LIMIT 1) AS "_insertedMessageId", a.*
+FROM (SELECT 1) AS _probe
+LEFT JOIN allocated AS a ON TRUE`;
+
+const POSTGRES_ALLOCATE_INSERT_HOSTED_AND_ADVANCE_CAUGHT_UP_SQL = `WITH allocated AS (
+    UPDATE "public"."Session"
+    SET "seq" = "seq" + 1,
+        "meaningfulActivityAt" = COALESCE(CAST($3 AS timestamp), "meaningfulActivityAt"),
+        "updatedAt" = CAST($4 AS timestamp)
+    WHERE "id" = $1 AND "currentStorageState" = $2
+    RETURNING "id", "tag", "accountId", "seq", "currentStorageState",
+              "acceptedThroughServerSeq", "materializationPublicationId",
+              "materializedThroughSourceAt", "publishedThroughServerSeq"
+),
+read_state_advance AS (
+    UPDATE "AccountSessionReadState" AS r
+    SET "lastViewedSessionSeq" = allocated."seq", "unreadSince" = NULL
+    FROM allocated, "Account" AS a
+    WHERE r."sessionId" = allocated."id"
+      AND (r."accountId" = allocated."accountId" OR r."accountId" = ANY($5::text[]))
+      AND r."lastViewedSessionSeq" >= CASE WHEN allocated."tag" = $6 THEN 0 ELSE GREATEST(0, allocated."seq" - 1) END
+      AND r."lastViewedSessionSeq" < allocated."seq"
+      AND a."id" = r."accountId"
+      AND a."status" = 'active'
+),
+${POSTGRES_INSERT_HOSTED_MESSAGE_CTE}
+SELECT (a."id" IS NOT NULL) AS "_allocated", (SELECT "id" FROM inserted_message LIMIT 1) AS "_insertedMessageId", a.*
+FROM (SELECT 1) AS _probe
+LEFT JOIN allocated AS a ON TRUE`;
+
+function rethrowNormalizedUniqueConstraintError(error: unknown): never {
+    if (isPrismaUniqueConstraintError(error) && !isPrismaErrorCode(error, 'P2002')) {
+        const cause = readPrismaDriverErrorCause(error);
+        const extractedIndex = cause?.constraint?.index
+            ?? /unique constraint "([^"]+)"/iu.exec(cause?.message ?? (error instanceof Error ? error.message : ''))?.[1];
+        const normalized = new Error(
+            error instanceof Error ? error.message : 'Unique constraint failed on SessionMessage',
+        ) as Error & { code: string; meta?: Record<string, unknown> };
+        normalized.code = 'P2002';
+        normalized.meta = {
+            modelName: 'SessionMessage',
+            driverAdapterError: {
+                cause: {
+                    kind: 'UniqueConstraintViolation',
+                    originalCode: cause?.code ?? '23505',
+                    originalMessage: cause?.message,
+                    constraint: {
+                        ...(cause?.constraint?.fields ? { fields: cause.constraint.fields } : {}),
+                        ...(extractedIndex ? { index: extractedIndex } : {}),
+                    },
+                },
+            },
+        };
+        throw normalized;
+    }
+    throw error;
+}
+
+function generateSessionMessageCuidLikeId(): string {
+    return `c${randomKeyNaked(24).toLowerCase()}`;
+}
+
+async function tryAllocateInsertHostedMessageAndApplyAttentionPostgresInTx(
+    tx: Tx,
+    params: SessionTranscriptMessageWriteParams,
+    createdAt: Date,
+    toolOutputBytes: Uint8Array<ArrayBuffer> | null,
+    authorAccountId: string | null,
+): Promise<
+    | Readonly<{
+        ok: true;
+        session: Readonly<{
+            tag: string;
+            accountId: string;
+            seq: number;
+            currentStorageState: string;
+            acceptedThroughServerSeq: number | null;
+            materializationPublicationId: string | null;
+            materializedThroughSourceAt: bigint | null;
+            publishedThroughServerSeq: number | null;
+        }>;
+        messageId: string;
+      }>
+    | SessionTranscriptStorageModeConflict
+    | null
+> {
+    if (
+        params.writeAuthority !== "hosted"
+        || params.activelyFollowingAccountIds === undefined
+        || params.surfaceItemReference !== undefined
+        || resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
+        || typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function"
+    ) {
+        return null;
+    }
+    const impact = resolveMessageAttentionImpact({
+        content: params.content,
+        localId: params.localId,
+        explicitAttentionImpact: params.attentionImpact,
+    });
+    const sql = impact.affectsUnread
+        ? POSTGRES_ALLOCATE_INSERT_HOSTED_AND_STAMP_UNREAD_SQL
+        : POSTGRES_ALLOCATE_INSERT_HOSTED_AND_ADVANCE_CAUGHT_UP_SQL;
+    const storedContent = encodeSessionMessageContentForStorage(params.content);
+    const createdAtIso = createdAt.toISOString();
+    const messageId = generateSessionMessageCuidLikeId();
+    let rows: PostgresAllocatedHostedSessionRow[];
+    try {
+        rows = await tx.$queryRawUnsafe<PostgresAllocatedHostedSessionRow[]>(
+            sql,
+            params.sessionId,
+            "hosted",
+            params.recordsMeaningfulActivity ? createdAtIso : null,
+            createdAtIso,
+            [...params.activelyFollowingAccountIds],
+            VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
+            messageId,
+            params.localId,
+            params.sidechainId,
+            params.messageRole,
+            storedContent.content === null ? "null" : JSON.stringify(storedContent.content),
+            storedContent.contentBytes === null ? null : Buffer.from(storedContent.contentBytes),
+            toolOutputBytes === null ? null : Buffer.from(toolOutputBytes),
+            params.usageTimingV1 === undefined || params.usageTimingV1 === null ? null : JSON.stringify(params.usageTimingV1),
+            params.inputAdmissionReceipt === undefined ? null : JSON.stringify(params.inputAdmissionReceipt),
+            authorAccountId,
+            params.requestEqualityEvidenceV1 === undefined ? null : JSON.stringify(params.requestEqualityEvidenceV1),
+            params.sourceCreatedAt ? params.sourceCreatedAt.toISOString() : null,
+            params.sourceUpdatedAt ? params.sourceUpdatedAt.toISOString() : null,
+            params.transcriptObservationProvenance === undefined ? null : JSON.stringify(params.transcriptObservationProvenance),
+            params.deliveryResolution === undefined ? null : JSON.stringify(params.deliveryResolution),
+        );
+    } catch (error) {
+        rethrowNormalizedUniqueConstraintError(error);
+    }
+    const row = Array.isArray(rows) ? rows[0] : undefined;
+    if (!row || typeof row._allocated !== "boolean") {
+        return null;
+    }
+    if (!row._allocated || typeof row.accountId !== "string" || typeof row.tag !== "string" || row.seq === null) {
+        return TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH;
+    }
+    if (typeof row._insertedMessageId !== "string") {
+        return null;
+    }
+    return {
+        ok: true as const,
+        messageId: row._insertedMessageId,
+        session: {
+            tag: row.tag,
+            accountId: row.accountId,
+            seq: Number(row.seq),
+            currentStorageState: row.currentStorageState ?? "hosted",
+            acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
+            materializationPublicationId: row.materializationPublicationId,
+            materializedThroughSourceAt: row.materializedThroughSourceAt === null
+                ? null
+                : typeof row.materializedThroughSourceAt === "bigint"
+                    ? row.materializedThroughSourceAt
+                    : BigInt(row.materializedThroughSourceAt),
+            publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
+        },
+    };
 }
 
 /**
@@ -281,105 +670,102 @@ export async function writeSessionTranscriptMessageInTx(
     tx: Tx,
     params: SessionTranscriptMessageWriteParams,
 ) {
+    assertValidSessionTranscriptUsageTiming(params.usageTimingV1);
     const content = normalizeSessionMessageContentForStorage(params.content);
     if (!content) throw new Error("Session message content cannot be represented in storage");
     params = { ...params, content };
     const storageAdmission = validateSessionTranscriptStoredContent(params);
     if (!storageAdmission.ok) return storageAdmission;
-
-    await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
-    const createdAt = params.createdAt ?? new Date();
-    let next: { seq: number; tag: string };
+    let toolOutputBytes: Uint8Array<ArrayBuffer> | null;
     try {
-        next = await tx.session.update({
-            where: {
-                id: params.sessionId,
-                currentStorageState: params.writeAuthority === "hosted"
-                    ? "hosted"
-                    : { in: ["machine_only", "server_partial", "snapshot_complete"] },
-            },
-            select: { seq: true, tag: true },
-            data: {
-                seq: { increment: 1 },
-                ...(params.meaningfulActivityAt ? { meaningfulActivityAt: params.meaningfulActivityAt } : {}),
-            },
-        });
+        if (params.toolOutputPart && !params.localId) throw new SessionMessageToolOutputInvalidError();
+        toolOutputBytes = prepareSessionMessageToolOutputForWrite(content, params.toolOutputPart && params.localId
+            ? { sessionId: params.sessionId, localId: params.localId, part: params.toolOutputPart } : undefined);
     } catch (error) {
-        if (!isPrismaErrorCode(error, "P2025")) throw error;
-        return {
-            ok: false as const,
-            error: "storage-mode-conflict" as const,
-            code: "session_storage_authority_mismatch" as const,
-        };
+        if (!(error instanceof SessionMessageToolOutputInvalidError)) throw error;
+        return { ok: false, error: "storage-mode-conflict", code: error.code } as const;
     }
-    const surfaceItemReference = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
-        sessionId: params.sessionId,
-        sessionEncryptionMode: params.sessionEncryptionMode, surfaceItemReference: params.surfaceItemReference,
-    });
-    const message = await tx.sessionMessage.create({
-        data: {
-            sessionId: params.sessionId,
-            seq: next.seq,
-            content: params.content,
-            localId: params.localId,
-            sidechainId: params.sidechainId,
-            messageRole: params.messageRole,
-            ...(surfaceItemReference ? { surfaceItemReference } : {}),
-            createdAt,
-            ...(params.sourceCreatedAt ? { sourceCreatedAt: params.sourceCreatedAt } : {}),
-            ...(params.sourceUpdatedAt ? { sourceUpdatedAt: params.sourceUpdatedAt } : {}),
-            ...(params.transcriptObservationProvenance
-                ? { transcriptObservationProvenance: params.transcriptObservationProvenance }
-                : {}),
-            ...(params.deliveryResolution ? { deliveryResolution: params.deliveryResolution } : {}),
-            ...(params.inputAdmissionReceipt ? { inputAdmissionReceipt: params.inputAdmissionReceipt } : {}),
-            // Derived here, in the same transaction as the receipt, so the
-            // relational query projection can never be caller-supplied or drift
-            // from the immutable actor authority.
-            authorAccountId: await resolveSurvivingSessionMessageAuthorAccountIdInTx(tx, deriveSessionMessageAuthorAccountIdV1({
-                messageRole: params.messageRole,
-                inputAdmissionReceipt: params.inputAdmissionReceipt,
-            })),
-            ...(params.requestEqualityEvidenceV1
-                ? { requestEqualityEvidenceV1: params.requestEqualityEvidenceV1 }
-                : {}),
-        },
-        select: SESSION_TRANSCRIPT_WRITE_SELECT,
-    });
 
-    if (params.writeAuthority === "hosted") {
-        const voiceHistory = next.tag === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG;
-        const impact = resolveMessageAttentionImpact({
-            content: params.content,
-            localId: params.localId,
-            explicitAttentionImpact: params.attentionImpact,
-        });
-        if (voiceHistory || !impact.affectsUnread) {
-            await advanceCaughtUpViewerReadCursorsInTx(tx, {
+    // Writing a transcript row changes no Session audience.
+    await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [], { reuseHeldAudience: true });
+    const createdAt = params.createdAt ?? new Date();
+    // A surviving author is derived in the same transaction as the immutable receipt.
+    const admittedAuthorId = deriveSessionMessageAuthorAccountIdV1({
+        messageRole: params.messageRole,
+        inputAdmissionReceipt: params.inputAdmissionReceipt,
+    });
+    const canRunCombinedInsert =
+        admittedAuthorId === null || params.knownAuthorAccountProfile?.id === admittedAuthorId;
+    if (canRunCombinedInsert) {
+        const knownAuthorAccountProfile = admittedAuthorId === null ? null : params.knownAuthorAccountProfile ?? null;
+        const combined = await tryAllocateInsertHostedMessageAndApplyAttentionPostgresInTx(
+            tx,
+            params,
+            createdAt,
+            toolOutputBytes,
+            knownAuthorAccountProfile?.id ?? null,
+        );
+        if (combined !== null) {
+            if (!combined.ok) return combined;
+            const message = {
+                id: combined.messageId,
                 sessionId: params.sessionId,
-                // Voice history is the existing system-Session exception: it never creates unread.
-                previousVisibleSeq: voiceHistory ? 0 : next.seq - 1,
-                nextVisibleSeq: next.seq,
-            });
-        } else {
-            await stampViewerUnreadEntryInTx(tx, { sessionId: params.sessionId, visibleSessionSeq: next.seq, at: createdAt });
+                seq: combined.session.seq,
+                localId: params.localId,
+                sidechainId: params.sidechainId,
+                messageRole: params.messageRole,
+                content,
+                sourceCreatedAt: params.sourceCreatedAt ?? null,
+                sourceUpdatedAt: params.sourceUpdatedAt ?? null,
+                transcriptObservationProvenance: params.transcriptObservationProvenance ?? null,
+                deliveryResolution: params.deliveryResolution ?? null,
+                createdAt,
+                updatedAt: createdAt,
+                inputAdmissionReceipt: params.inputAdmissionReceipt ?? null,
+                authorAccountId: knownAuthorAccountProfile?.id ?? null,
+            };
+            notifySessionTranscriptMessageInsertAfterCommit(tx, message);
+            return {
+                ok: true as const,
+                message,
+                publication: combined.session,
+                authorAccountProfile: knownAuthorAccountProfile,
+            };
         }
     }
 
-    notifySessionTranscriptMutationAfterCommit(tx, {
-        kind: 'upsert',
-        message: {
-            id: message.id,
-            sessionId: message.sessionId,
-            seq: message.seq,
-            createdAtMs: message.createdAt.getTime(),
-            updatedAtMs: message.updatedAt.getTime(),
-            role: typeof message.messageRole === 'string' ? message.messageRole : null,
-            content: message.content,
-        },
+    const allocation = await allocateSessionTranscriptSequenceInTx(tx, {
+        sessionId: params.sessionId,
+        writeAuthority: params.writeAuthority,
+        count: 1,
+        select: withSessionContentSelect({ tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+        ...(params.recordsMeaningfulActivity ? { meaningfulActivityAt: createdAt } : {}),
     });
+    if (!allocation.ok) return allocation;
+    const next = decodeSessionStoredContent(allocation.session);
+    const surfaceItemReference = params.surfaceItemReference === undefined
+        ? undefined
+        : await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
+            sessionId: params.sessionId,
+            sessionEncryptionMode: params.sessionEncryptionMode, surfaceItemReference: params.surfaceItemReference,
+        });
+    const authorAccountProfile = admittedAuthorId !== null && params.knownAuthorAccountProfile?.id === admittedAuthorId
+        ? params.knownAuthorAccountProfile
+        : await readSurvivingSessionMessageAuthorInTx(tx, admittedAuthorId, ACCOUNT_DISPLAY_PROFILE_SELECT);
+    const message = await tx.sessionMessage.create({
+        data: prepareSessionTranscriptMessageInsertData(params, {
+            seq: next.seq, createdAt, toolOutputBytes, surfaceItemReference, authorAccountId: authorAccountProfile?.id ?? null,
+        }),
+        select: SESSION_TRANSCRIPT_WRITE_SELECT,
+    }).then(row => decodeStoredSessionMessage(row));
 
-    return { ok: true as const, message };
+    if (params.writeAuthority === "hosted") {
+        await applyHostedTranscriptAttentionInTx(tx, next, params, createdAt);
+    }
+
+    notifySessionTranscriptMessageInsertAfterCommit(tx, message);
+
+    return { ok: true as const, message, publication: next, authorAccountProfile };
 }
 
 /** Historical import is deliberately only a command-specific name over the canonical writer. */
@@ -399,16 +785,17 @@ function historicalItemMatchesStoredMessage(
         localId: string | null;
         sidechainId: string | null;
         messageRole: unknown;
-        content: unknown;
+        content: PrismaJson.SessionMessageContent;
         sourceCreatedAt: Date | null;
         sourceUpdatedAt: Date | null;
         transcriptObservationProvenance: unknown;
     }>,
+    matchesLegacyContent: boolean,
 ): boolean {
     return stored.localId === item.localId
         && stored.sidechainId === item.sidechainId
         && stored.messageRole === item.messageRole
-        && isDeepStrictEqual(stored.content, item.content)
+        && (isDeepStrictEqual(stored.content, item.content) || matchesLegacyContent)
         && stored.sourceCreatedAt?.getTime() === item.sourceCreatedAt?.getTime()
         && stored.sourceUpdatedAt?.getTime() === item.sourceUpdatedAt?.getTime()
         && isDeepStrictEqual(
@@ -419,31 +806,39 @@ function historicalItemMatchesStoredMessage(
 
 /**
  * Canonical stable-history batch core. The caller declares the storage authority
- * it already owns; this batch has no publication, attention, Pending, ready, or
- * hosted-turn behavior of its own.
+ * it already owns. The hosted authority applies ordinary transcript attention
+ * in sequence order. Publication, Pending and hosted-turn effects belong to callers.
  */
-async function writeHistoricalSessionMessageBatchWithModeInTx(
+export async function writeHistoricalSessionMessageBatchInTx(
     tx: Tx,
     params: Readonly<{
         sessionId: string;
-        writeAuthority: SessionTranscriptWriteAuthority;
-        sessionEncryptionMode: SessionEncryptionMode;
+        writeAuthority?: SessionTranscriptWriteAuthority;
         storagePolicy: SessionTranscriptStoragePolicy;
         items: readonly HistoricalSessionMessageItem[];
     }>,
 ) {
+    // Read encryption and storage authority under the same fence as sequence allocation.
     await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
-    const authority = await validateSessionTranscriptWriteAuthorityInTx(tx, {
-        sessionId: params.sessionId,
-        writeAuthority: params.writeAuthority,
+    const session = await tx.session.findUnique({
+        where: { id: params.sessionId },
+        select: { encryptionMode: true, currentStorageState: true },
     });
-    if (!authority.ok) return authority;
+    if (!session) return { ok: false as const, error: "session-not-found" as const };
+    const writeAuthority = params.writeAuthority ?? "historical_import";
+    if (!isSessionTranscriptWriteAuthorityAllowed(session.currentStorageState, writeAuthority)) {
+        return TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH;
+    }
+    const sessionEncryptionMode = session.encryptionMode === "plain" ? "plain" : "e2ee";
 
     if (params.items.length === 0) {
-        return { ok: true as const, didWrite: false, messages: [], firstSeq: null, lastSeq: null };
+        return { ok: true as const, didWrite: false, messages: [], insertedMessages: [], firstSeq: null, lastSeq: null };
     }
 
-    const itemByLocalId = new Map<string, HistoricalSessionMessageItem>();
+    const itemByLocalId = new Map<string, {
+        item: HistoricalSessionMessageItem;
+        toolOutputBytes: Uint8Array<ArrayBuffer> | null;
+    }>();
     for (const rawItem of params.items) {
         const content = normalizeSessionMessageContentForStorage(rawItem.content);
         if (!content) return { ok: false as const, error: "invalid-item" as const };
@@ -463,124 +858,139 @@ async function writeHistoricalSessionMessageBatchWithModeInTx(
         }
         const storageAdmission = validateSessionTranscriptStoredContent({
             content: item.content,
-            sessionEncryptionMode: params.sessionEncryptionMode,
+            sessionEncryptionMode,
             storagePolicy: params.storagePolicy,
         });
         if (!storageAdmission.ok) return storageAdmission;
+        const output = item.toolOutputPart;
+        if (item.legacyInlineContentDigest !== undefined && (!output || writeAuthority !== "historical_import")) {
+            return { ok: false as const, error: "invalid-item" as const };
+        }
+        let toolOutputBytes: Uint8Array<ArrayBuffer> | null;
+        try {
+            toolOutputBytes = prepareSessionMessageToolOutputForWrite(item.content, output
+                ? { sessionId: params.sessionId, localId: item.localId, part: output } : undefined);
+        } catch (error) {
+            if (!(error instanceof SessionMessageToolOutputInvalidError)) throw error;
+            return { ok: false, error: "storage-mode-conflict", code: error.code } as const;
+        }
         const prior = itemByLocalId.get(item.localId);
-        if (prior && !isDeepStrictEqual(prior, item)) {
+        if (prior && !isDeepStrictEqual(prior.item, item)) {
             return { ok: false as const, error: "stable-item-conflict" as const, localId: item.localId };
         }
-        itemByLocalId.set(item.localId, item);
+        itemByLocalId.set(item.localId, { item, toolOutputBytes });
     }
 
     const orderedItems = [...itemByLocalId.values()];
     const existing = await tx.sessionMessage.findMany({
-        where: { sessionId: params.sessionId, localId: { in: orderedItems.map((item) => item.localId) } },
-        select: { ...SESSION_TRANSCRIPT_WRITE_SELECT, surfaceItemReference: true, rowRevision: true },
-    });
+        where: { sessionId: params.sessionId, localId: { in: orderedItems.map(({ item }) => item.localId) } },
+        select: { ...SESSION_TRANSCRIPT_WRITE_SELECT, surfaceItemReference: true, rowRevision: true, toolOutputExpiredAfterDays: true },
+    }).then(row => decodeStoredSessionMessages(row));
     const existingByLocalId = new Map(
         existing.flatMap((message) => message.localId ? [[message.localId, message] as const] : []),
     );
-    for (const item of orderedItems) {
+    const legacyCandidates = orderedItems.flatMap(({ item }) => {
         const stored = existingByLocalId.get(item.localId);
-        if (stored && !historicalItemMatchesStoredMessage(item, stored)) {
-            return { ok: false as const, error: "stable-item-conflict" as const, localId: item.localId };
+        return stored && item.legacyInlineContentDigest !== undefined && stored.toolOutputExpiredAfterDays === null
+            && stored.content.t === item.content.t && !isDeepStrictEqual(stored.content, item.content)
+            && (stored.content.t === 'encrypted' || readSessionToolOutputBindingV1(stored.content.v).status === 'absent')
+            ? [stored.id] : [];
+    });
+    const inlineRowIds = new Set(legacyCandidates.length > 0 ? (await tx.sessionMessage.findMany({
+        where: { sessionId: params.sessionId, id: { in: legacyCandidates }, toolOutputBytes: null },
+        select: { id: true },
+    })).map(row => row.id) : []);
+    for (const { item } of orderedItems) {
+        const stored = existingByLocalId.get(item.localId);
+        const matchesLegacyContent = stored !== undefined && inlineRowIds.has(stored.id)
+            && item.legacyInlineContentDigest === createLegacyInlineContentDigestV1(params.sessionId, item.localId, stored.content);
+        if (stored && !historicalItemMatchesStoredMessage(item, stored, matchesLegacyContent)) {
+            return { ok: false as const, error: "stable-item-conflict" as const, localId: item.localId, storedSeq: stored.seq };
         }
     }
 
     const messages = [];
+    const insertedMessages = [];
+    const inserts: typeof orderedItems = [];
     let didWrite = false;
-    for (const item of orderedItems) {
+    for (const candidate of orderedItems) {
+        const { item } = candidate;
         const stored = existingByLocalId.get(item.localId);
         if (stored) {
             // Only an explicit retry can enrich an exact existing native row. Omitted or
             // unavailable associations never withdraw its previously admitted members.
-            const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
-                sessionId: params.sessionId, sessionEncryptionMode: params.sessionEncryptionMode,
+            const updated = await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, {
+                sessionId: params.sessionId, sessionEncryptionMode,
+                stored,
                 surfaceItemReference: item.surfaceItemReference,
             });
-            if (!admitted) {
+            if (!updated) {
                 messages.push(stored);
                 continue;
             }
-            const references = new Map<string, SessionTranscriptSurfaceItemReferencesV1['references'][number]>();
-            const collectedReferences: SessionTranscriptSurfaceItemReferencesV1['references'] = [
-                ...admitted.references,
-                ...(readSessionTranscriptSurfaceItemReferencesV1(stored.surfaceItemReference) ?? []),
-            ];
-            for (const reference of collectedReferences) {
-                const key = 'sourceItemId' in reference
-                    ? getSessionTranscriptSurfaceItemReferenceSourceKeyV1(reference)
-                    : `legacy:${JSON.stringify(reference)}`;
-                if (!references.has(key)) references.set(key, reference);
-            }
-            const enriched: SessionTranscriptSurfaceItemReferencesV1 = { v: 1, references: [...references.values()] };
-            if (isDeepStrictEqual(stored.surfaceItemReference, enriched)) {
-                messages.push(stored);
-                continue;
-            }
-            const updated = await updateSessionMessageAtCurrentRevisionInTx({
-                tx, id: stored.id, rowRevision: stored.rowRevision,
-                data: { surfaceItemReference: enriched, rowRevision: { increment: BigInt(1) } },
-            });
             didWrite = true;
-            messages.push({ ...stored, updatedAt: updated.updatedAt, rowRevision: updated.rowRevision, surfaceItemReference: enriched });
+            messages.push({ ...stored, updatedAt: updated.updatedAt, rowRevision: updated.rowRevision,
+                surfaceItemReference: updated.surfaceItemReference });
             continue;
         }
-        const persisted = await writeSessionTranscriptMessageInTx(tx, {
-            sessionId: params.sessionId,
-            writeAuthority: params.writeAuthority,
-            sessionEncryptionMode: params.sessionEncryptionMode,
-            storagePolicy: params.storagePolicy,
-            content: item.content,
-            localId: item.localId,
-            ...(item.surfaceItemReference ? { surfaceItemReference: item.surfaceItemReference } : {}),
-            sidechainId: item.sidechainId,
-            messageRole: item.messageRole,
-            ...(item.sourceCreatedAt ? { sourceCreatedAt: item.sourceCreatedAt } : {}),
-            ...(item.sourceUpdatedAt ? { sourceUpdatedAt: item.sourceUpdatedAt } : {}),
-            ...(item.transcriptObservationProvenance
-                ? { transcriptObservationProvenance: item.transcriptObservationProvenance }
-                : {}),
-        });
-        if (!persisted.ok) return persisted;
-        didWrite = true;
-        messages.push(persisted.message);
+        inserts.push(candidate);
     }
 
-    const orderedMessages = [...messages].sort((left, right) => left.seq - right.seq);
+    if (inserts.length > 0) {
+        const allocation = await allocateSessionTranscriptSequenceInTx(tx, {
+            sessionId: params.sessionId,
+            writeAuthority,
+            count: inserts.length,
+            select: { seq: true, tag: true, accountId: true },
+        });
+        if (!allocation.ok) return allocation;
+        const firstSeq = allocation.session.seq - inserts.length + 1;
+        const data: Prisma.SessionMessageCreateManyInput[] = [];
+        for (const [index, { item, toolOutputBytes }] of inserts.entries()) {
+            assertValidSessionTranscriptUsageTiming(item.usageTimingV1);
+            const surfaceItemReference = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {
+                accountId: allocation.session.accountId,
+                sessionId: params.sessionId,
+                sessionEncryptionMode,
+                surfaceItemReference: item.surfaceItemReference,
+            });
+            const row = prepareSessionTranscriptMessageInsertData({ ...item, sessionId: params.sessionId }, {
+                seq: firstSeq + index, createdAt: new Date(), toolOutputBytes, surfaceItemReference, authorAccountId: null,
+            });
+            // Keep the insert shape stable for mixed nullable fields in the same batch.
+            data.push({
+                ...row,
+                toolOutputBytes: row.toolOutputBytes ?? null,
+                sourceCreatedAt: row.sourceCreatedAt ?? null,
+                sourceUpdatedAt: row.sourceUpdatedAt ?? null,
+            });
+        }
+        // createMany plus one read of the newly allocated rows preserves Prisma-generated IDs on all providers.
+        await tx.sessionMessage.createMany({ data });
+        const inserted = await tx.sessionMessage.findMany({
+            where: { sessionId: params.sessionId, seq: { gte: firstSeq, lte: allocation.session.seq } },
+            orderBy: { seq: "asc" },
+            select: SESSION_TRANSCRIPT_WRITE_SELECT,
+        }).then(decodeStoredSessionMessages);
+        if (writeAuthority === "hosted") {
+            for (const message of inserted) {
+                await applyHostedTranscriptAttentionInTx(tx, { ...allocation.session, seq: message.seq }, message, message.createdAt);
+            }
+        }
+        notifySessionTranscriptMessageBatchInsertAfterCommit(tx, inserted);
+        insertedMessages.push(...inserted);
+        didWrite = true;
+    }
+
+    const orderedMessages = [...messages, ...insertedMessages].sort((left, right) => left.seq - right.seq);
     return {
         ok: true as const,
         didWrite,
         messages: orderedMessages,
+        insertedMessages,
         firstSeq: orderedMessages[0]?.seq ?? null,
         lastSeq: orderedMessages[orderedMessages.length - 1]?.seq ?? null,
     };
-}
-
-export async function writeHistoricalSessionMessageBatchInTx(
-    tx: Tx,
-    params: Readonly<{
-        sessionId: string;
-        writeAuthority?: SessionTranscriptWriteAuthority;
-        storagePolicy: SessionTranscriptStoragePolicy;
-        items: readonly HistoricalSessionMessageItem[];
-    }>,
-) {
-    // Storage admission must observe the mode after the same Session fence
-    // that protects sequence allocation and historical-row replacement.
-    await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
-    const session = await tx.session.findUnique({
-        where: { id: params.sessionId },
-        select: { encryptionMode: true },
-    });
-    if (!session) return { ok: false as const, error: "session-not-found" as const };
-    return await writeHistoricalSessionMessageBatchWithModeInTx(tx, {
-        ...params,
-        writeAuthority: params.writeAuthority ?? "historical_import",
-        sessionEncryptionMode: session.encryptionMode === "plain" ? "plain" : "e2ee",
-    });
 }
 
 /**

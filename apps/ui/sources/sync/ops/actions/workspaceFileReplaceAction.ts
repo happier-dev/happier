@@ -6,20 +6,23 @@ import { DaemonWorkspaceFileReplaceApplyResponseSchema, type DaemonWorkspaceFile
 import { DaemonLspApplyResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { getActionOperation } from '@/sync/ops/actionOperations';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+import { projectExternalActionRequesterCallerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 
 type MachineWriteContext = Parameters<NonNullable<ActionExecutorDeps['workspaceFilesReplace']>>[1];
-type WriteTarget = Readonly<{ machineId: string; rootPath: string }>;
+type WriteTarget = Pick<WorkspaceScopeBase, 'machineId' | 'rootPath' | 'workspace'>;
 
 function acknowledgeResult(account: LazyActionAccountContext, input: WriteTarget,
     result: Extract<DaemonWorkspaceFileReplaceApplyResponse, { ok: true }>) {
     if (!account.accountOnlyLifetime.isCurrent()) return;
-    acknowledgeWorkspaceFileWrites({ serverId: account.serverId, accountId: account.accountId, machineId: input.machineId, rootPath: input.rootPath },
+    acknowledgeWorkspaceFileWrites({ serverId: account.serverId, accountId: account.accountId, machineId: input.machineId,
+        rootPath: input.rootPath, ...(input.workspace ? { workspace: input.workspace } : {}) },
         result.results.filter(file => file.status === 'replaced' || file.status === 'restored').flatMap(file => file.renameTo
             ? [{ path: file.path, hash: null }, { path: file.renameTo, hash: file.hash ?? null }]
             : [{ path: file.path, hash: file.hash ?? null }]));
@@ -92,10 +95,10 @@ function admitUiMachineWrite(account: LazyActionAccountContext | undefined, mach
         || context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, account.serverId)
         || context.runtimeAccountId && context.runtimeAccountId !== account.accountId) return null;
     const invocation = ExternalActionRequesterInvocationV1Schema.safeParse({
-        caller: context.actionCaller ?? { kind: 'host' }, surface: context.surface ?? 'rpc',
+        caller: projectExternalActionRequesterCallerV1(context.actionCaller ?? { kind: 'host' }), surface: context.surface ?? 'rpc',
         authority: context.authority ?? 'account_automation', callerPermissionMode: context.callerPermissionMode,
         callerInputConstraints: context.callerInputConstraints, workspaceWrites: context.workspaceWrites,
-        defaultSessionId: context.defaultSessionId,
+        ...(context.defaultSessionId != null ? { defaultSessionId: context.defaultSessionId } : {}),
     });
     if (!invocation.success) return null;
     return { account, target, requestId: context.actionRequestId, invocation: invocation.data };
@@ -133,9 +136,12 @@ export function createUiLanguageIntelligenceApplyAction(account?: LazyActionAcco
     return async ({ machineId, request, actionId }, context) => {
         const admitted = admitUiMachineWrite(account, machineId, context);
         if (!admitted) return failure('admission_unavailable');
+        const target = { machineId, rootPath: request.rootPath, path: request.path,
+            ...(request.languageId ? { languageId: request.languageId } : {}) };
         const input = request.operation.kind === 'codeAction' ? { machineId, ...request }
-            : { machineId, rootPath: request.rootPath, path: request.path,
-                ...(request.languageId ? { languageId: request.languageId } : {}), files: request.operation.files };
+            : request.operation.kind === 'format' || request.operation.kind === 'organizeImports'
+                ? { ...target, operation: { kind: 'apply', files: request.operation.files } }
+                : { ...target, files: request.operation.files };
         const live = admitted.account;
         // Like replace: cancellation never abandons the terminal receipt and its inverse edits.
         return await withActionAccountRequestSignal({ accountLifetime: live.accountOnlyLifetime }, undefined, async signal => {

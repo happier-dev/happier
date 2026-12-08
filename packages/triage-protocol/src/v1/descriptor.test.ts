@@ -30,6 +30,35 @@ const MINIMAL = Object.freeze({
 });
 
 describe('the V1 source descriptor', () => {
+    it('declares a closed server-side sort capability set', () => {
+        const parsed = TriageSourceDescriptorV1Schema.parse({
+            ...MINIMAL,
+            sortFields: ['updated', 'created', 'status'],
+        });
+        expect(parsed.sortFields).toEqual(['updated', 'created', 'status']);
+        expect(TriageSourceDescriptorV1Schema.safeParse({ ...MINIMAL, sortFields: ['title'] }).success).toBe(false);
+        expect(TriageSourceDescriptorV1Schema.safeParse({ ...MINIMAL, sortFields: ['updated', 'updated'] }).success).toBe(false);
+    });
+
+    it('retains a source-declared minimum scan page without requiring one from other sources', () => {
+        expect(TriageSourceDescriptorV1Schema.parse({ ...MINIMAL, minimumScanPageSize: 10 }))
+            .toMatchObject({ minimumScanPageSize: 10 });
+        expect(TriageSourceDescriptorV1Schema.parse(MINIMAL)).not.toHaveProperty('minimumScanPageSize');
+        for (const minimumScanPageSize of [0, -1, 1.5]) {
+            expect(TriageSourceDescriptorV1Schema.safeParse({ ...MINIMAL, minimumScanPageSize }).success).toBe(false);
+        }
+    });
+    it('admits only a nonempty unique subset of declared kinds for source Session relations', () => {
+        const scoped = { ...MINIMAL, sessionRelations: { kindIds: ['pull-request'] } };
+        expect(admitTriageSourceDescriptorV1(scoped)).toMatchObject({ ok: true,
+            descriptor: { sessionRelations: { kindIds: ['pull-request'] } },
+        });
+        for (const kindIds of [[], ['unknown'], ['pull-request', 'pull-request']]) {
+            expect(admitTriageSourceDescriptorV1({ ...MINIMAL, sessionRelations: { kindIds } }).ok).toBe(false);
+        }
+        expect(admitTriageSourceDescriptorV1({ ...MINIMAL, sessionRelations: { authority: 'other' } }).ok).toBe(false);
+        expect(admitTriageSourceDescriptorV1({ ...MINIMAL, sessionRelations: {} })).toMatchObject({ ok: true });
+    });
     it('preserves a separately authored source’s natural selection unit', () => {
         const scopeUnit = { singularLabel: 'Repository', pluralLabel: 'Repositories' };
         const parsed = TriageSourceDescriptorV1Schema.parse({ ...MINIMAL, scopeUnit });
@@ -41,6 +70,7 @@ describe('the V1 source descriptor', () => {
     it('declares task edits and native transitions while retaining read-only source admission', () => {
         const taskCapabilities = {
             createFields: ['title', 'body', 'scopeId'], editFields: ['title', 'body', 'assigneeIds'],
+            initialStatuses: [{ id: 'planned', label: 'Planned', state: { presentation: 'active', stage: 'backlog' } }],
             transitions: [{ id: 'begin', label: 'In progress', state: { presentation: 'active', stage: 'started' } }],
         };
         const admitted = admitTriageSourceDescriptorV1({
@@ -49,6 +79,19 @@ describe('the V1 source descriptor', () => {
         expect(admitted.ok).toBe(true);
         expect(admitted.ok && admitted.descriptor.kinds[0]).toMatchObject({ task: true, taskCapabilities });
         expect(admitTriageSourceDescriptorV1(MINIMAL).ok).toBe(true);
+    });
+    it('retains the optional source default marker without requiring it from other sources', () => {
+        for (const marker of [{}, { isDefault: true }]) {
+            const initialStatuses = [{ id: 'planned', label: 'Planned',
+                state: { presentation: 'active', stage: 'backlog' }, ...marker }];
+            const admitted = admitTriageSourceDescriptorV1({
+                ...MINIMAL, kinds: [{ ...MINIMAL.kinds[0], task: true,
+                    taskCapabilities: { initialStatuses } }],
+            });
+            expect(admitted.ok).toBe(true);
+            if (!admitted.ok) throw new Error('Expected the source creation catalog');
+            expect(admitted.descriptor.kinds[0]!.taskCapabilities!.initialStatuses).toEqual(initialStatuses);
+        }
     });
     it('carries the source own Settings page so the target can offer a way to configure it', () => {
         const parsed = TriageSourceDescriptorV1Schema.safeParse({
@@ -152,6 +195,19 @@ describe('per-kind detail tab declarations (r0.42)', () => {
             .toEqual({ ok: false, reason: 'invalid' });
     });
 
+    it('carries closed source-declared scroll ownership on shared and source panels', () => {
+        const tabs = [
+            { kind: 'shared', id: 'activity', scrollOwner: 'list' },
+            { kind: 'source', id: 'events', title: 'Events', scrollOwner: 'list' },
+            { kind: 'source', id: 'summary', title: 'Summary', scrollOwner: 'scrollArea' },
+        ];
+        const admitted = admitTriageSourceDescriptorV1(withTabs(tabs));
+        expect(admitted.ok && admitted.descriptor.kinds[0]?.detailTabs).toEqual(tabs);
+        expect(admitTriageSourceDescriptorV1(withTabs([
+            { kind: 'source', id: 'events', title: 'Events', scrollOwner: 'unknown' },
+        ]))).toEqual({ ok: false, reason: 'invalid' });
+    });
+
     it('keeps a kind with no declaration as the whole-detail source it was', () => {
         const admitted = admitTriageSourceDescriptorV1(MINIMAL);
         expect(admitted.ok && 'detailTabs' in admitted.descriptor.kinds[0]!).toBe(false);
@@ -188,5 +244,25 @@ describe('the detail header actions panel (r0.42)', () => {
             ...MINIMAL,
             kinds: [{ ...MINIMAL.kinds[0], detailTabs: [{ kind: 'source', id: 'actions', title: 'Actions' }] }],
         })).toEqual({ ok: false, reason: 'duplicateDetailTabId' });
+    });
+});
+
+
+describe('setup-free Account source declaration', () => {
+    const declaration = {
+        sourceInstanceId: '6d04cf37-0f5b-4ccd-9a4b-370491c8c393', configurationRowId: 'happier-exceptions',
+        draft: { v: 1, binding: { purpose: MINIMAL.purpose, source: 'accountData' }, localInstanceKey: 'account',
+            keyStability: 'stable', configuration: { v: 1, token: 'account-v1' }, locator: { v: 1, displayLabel: 'Account source' } },
+    } as const;
+    it('admits an immutable Account instance while retaining old descriptors, and rejects a connection or unstable declaration', () => {
+        expect(admitTriageSourceDescriptorV1(MINIMAL).ok).toBe(true);
+        expect(admitTriageSourceDescriptorV1({ ...MINIMAL, accountDataInstance: declaration })).toMatchObject({
+            ok: true, descriptor: { accountDataInstance: declaration },
+        });
+        for (const draft of [
+            { ...declaration.draft, keyStability: 'unstable' },
+            { ...declaration.draft, binding: { purpose: 'another-purpose', source: 'accountData' } },
+            { ...declaration.draft, binding: { purpose: MINIMAL.purpose, source: 'native', service: { pluginId: 'happier.example', localId: 'service' } } },
+        ]) expect(admitTriageSourceDescriptorV1({ ...MINIMAL, accountDataInstance: { ...declaration, draft } }).ok).toBe(false);
     });
 });

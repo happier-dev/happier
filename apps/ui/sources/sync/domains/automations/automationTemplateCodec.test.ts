@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 
 import { decodeAutomationTemplate, encodeAutomationTemplate } from './automationTemplateCodec';
 
@@ -45,46 +45,27 @@ describe('automationTemplateCodec', () => {
         expect(decodeAutomationTemplate(JSON.stringify({ directory: '' }))).toBeNull();
     });
 
-    it('roundtrips provider-bound model selection identity', () => {
+    it('writes only the canonical selection when legacy model fields are also present', () => {
         const modelSelection = SessionModelSelectionV1Schema.parse({
             v: 1,
             updatedAt: 123,
             ref: {
                 agentTargetKey: 'agent:happier.agent.codex/codex',
-                providerConnectionId: 'pc_01J00000000000000000000000',
-                modelId: 'openai/gpt-5.5',
+                providerConnectionId: null,
+                modelId: 'gpt-5.5',
             },
         });
-
-        const decoded = decodeAutomationTemplate(encodeAutomationTemplate({
-            directory: '/tmp/project',
-            backendTarget: { kind: 'backend', backendId: 'codex' },
-            modelSelection,
-        }));
-
-        expect(decoded?.modelSelection).toEqual(modelSelection);
-    });
-
-    it('writes only the canonical selection when legacy model fields are also present', () => {
         const encoded = encodeAutomationTemplate({
             directory: '/tmp/project',
-            modelSelection: SessionModelSelectionV1Schema.parse({
-                v: 1,
-                updatedAt: 123,
-                ref: {
-                    agentTargetKey: 'agent:happier.agent.codex/codex',
-                    providerConnectionId: null,
-                    modelId: 'gpt-5.5',
-                },
-            }),
+            modelSelection,
             modelId: 'legacy-model',
             modelUpdatedAt: 10,
         });
 
-        expect(JSON.parse(encoded)).not.toEqual(expect.objectContaining({
-            modelId: expect.anything(),
-            modelUpdatedAt: expect.anything(),
-        }));
+        const payload: unknown = JSON.parse(encoded);
+        expect(payload).toMatchObject({ modelSelection });
+        expect(payload).not.toHaveProperty('modelId');
+        expect(payload).not.toHaveProperty('modelUpdatedAt');
     });
 
     it('maps legacy experimentalCodexAcp payloads onto runtimeDescriptorV1 on decode', () => {

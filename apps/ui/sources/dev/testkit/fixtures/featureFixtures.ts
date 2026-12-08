@@ -39,6 +39,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
         | 'pets'
         | 'providers'
         | 'teams'
+        | 'plans'
     > &
         Readonly<{
             attachments?: Partial<RootLayoutFeatures['features']['attachments']>;
@@ -61,6 +62,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
             pets?: Partial<RootLayoutFeatures['features']['pets']>;
             providers?: Partial<RootLayoutFeatures['features']['providers']>;
             teams?: Partial<RootLayoutFeatures['features']['teams']>;
+            plans?: Partial<RootLayoutFeatures['features']['plans']>;
         }>;
     capabilities?: Omit<
         Partial<RootLayoutFeatures['capabilities']>,
@@ -81,8 +83,13 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
 
 const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
     features: {
+        usage: { compactBatch: { enabled: true } },
         artifacts: FeatureGatesSchema.shape.artifacts.parse(undefined),
         account: FeatureGatesSchema.shape.account.parse(undefined),
+        // Current Homes advertise deployments by default; schema omission models an older Home.
+        deployments: { enabled: true },
+        bots: FeatureGatesSchema.shape.bots.parse(undefined),
+        plans: FeatureGatesSchema.shape.plans.parse(undefined),
         teams: FeatureGatesSchema.shape.teams.parse(undefined),
         bugReports: { enabled: true },
         e2ee: {
@@ -137,7 +144,10 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             pendingQueueV2: { enabled: false },
             pendingDeliveryState: { enabled: false },
         },
-        sessions: FeatureGatesSchema.shape.sessions.parse(undefined),
+        sessions: {
+            ...FeatureGatesSchema.shape.sessions.parse(undefined),
+            codeMode: { enabled: true },
+        },
         machines: FeatureGatesSchema.shape.machines.parse(undefined),
         localServices: {
             enabled: false,
@@ -147,6 +157,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             actions: { enabled: false, terminate: { enabled: false } },
             preview: { enabled: false },
             publicPreview: { enabled: false },
+            temporaryPreview: FeatureGatesSchema.shape.localServices.parse(undefined).temporaryPreview,
         },
         browser: {
             enabled: false,
@@ -379,6 +390,10 @@ export function createRootLayoutFeaturesResponse(overrides?: RootLayoutFeaturesO
             teams: {
                 ...BASE_ROOT_LAYOUT_FEATURES.features.teams,
                 ...nextFeatures.teams,
+            },
+            plans: {
+                ...BASE_ROOT_LAYOUT_FEATURES.features.plans,
+                ...nextFeatures.plans,
             },
             e2ee: {
                 ...BASE_ROOT_LAYOUT_FEATURES.features.e2ee,

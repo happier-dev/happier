@@ -1,21 +1,25 @@
 import { ShortcutsSheet } from './shortcutsSheet/ShortcutsSheet';
 import * as React from 'react';
+import { followSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { HappierFindBarProps } from '@happier-dev/plugin-ui/presentation';
 import { useFindSurfaceRegistrationWithHost, type FindSurfaceRegistrationHost } from '@happier-dev/plugin-ui/advanced';
 import { Platform } from 'react-native';
-import { useShallow } from 'zustand/react/shallow';
 
 import { Modal } from '@/modal';
-import { storage } from '@/sync/domains/state/storage';
+import { useLocalSetting, useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { FocusReturnProvider } from './focusReturn';
-import { KeyboardShortcutLabelsContext, NO_KEYBOARD_SHORTCUT_LABELS } from './shortcutLabels';
+import { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext, NO_KEYBOARD_SHORTCUT_LABELS, type KeyboardShortcutLabels } from './shortcutLabels';
 import {
     buildKeyboardShortcutLabels,
     buildNativeConsumableSignature,
     createKeyboardShortcutDispatcher,
+    inspectKeyboardEvent,
     hasAnyAvailableKeyboardHandler,
     isFindKeyboardCommand,
+    isActionKeyboardCommand,
     isKeyboardTargetHidden,
     normalizeKeyboardEvent,
     normalizeNativeHardwareKeyboardEvent,
@@ -23,16 +27,22 @@ import {
     resolveNativeHardwareKeyboardConsumableEventSignatures,
     resolveKeyboardPlatform,
     type KeyboardShortcutHandlers,
+    type KeyboardActionInvocation,
+    type KeyboardShortcutDispatcherOptions,
     type NativeHardwareKeyboardEventLike,
 } from './runtime';
 import type { KeyboardCommandId, KeyboardSurface, KeybindingRule, NormalizedKeyboardEvent } from './types';
+import { getKeyboardCommand } from './commands';
 import * as nativeKeyboardBridge from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { createFindSurfaceRegistry, type FindSurfaceRegistration, type FindSurfaceRegistry } from './findSurfaceRegistry';
 import { registerFindActionRuntime } from './findActionRuntime';
-import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from './escape';
-import { focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
+import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority, useEscapeLayer } from './escape';
+import { isComposerTypeToFocusKey } from './composer';
+import { focusNamedPaneRegion, focusPaneRegion, isNamedPaneRegionVisible, type PaneKeyboardRegion } from '@/components/appShell/panes/paneRegionFocus';
+import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { selectEmbeddedKeyboardHandlers } from './embeddedKeyboard';
+import { attachModifierHoldHints } from './modifierHoldHints';
 
 type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
     subscribeToNativeHardwareKeyboardEvents?: (
@@ -41,11 +51,49 @@ type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
 }>;
 
 type KeyboardShortcutRegistrationContextValue = Readonly<{
-    registerHandlers: (handlers: KeyboardShortcutHandlers, nativeInput?: NativeKeyboardInputRegistration) => () => void;
-    executeCommand: (commandId: KeyboardCommandId) => boolean;
+    registerGesture: (gesture: KeyboardGesture) => () => void;
+    labels: Pick<StoreApi<KeyboardShortcutLabels>, 'subscribe' | 'getState'>;
+    /** True while the primary modifier is held alone: every visible control with a command shows its key. */
+    hintsShown: Pick<StoreApi<boolean>, 'subscribe' | 'getState'>;
+    registerHandlers: (handlers: KeyboardShortcutHandlers, nativeInput?: NativeKeyboardInputRegistration, context?: KeyboardShortcutHandlerContext) => () => void;
+    executeCommand: (commandId: KeyboardCommandId, invocation?: KeyboardActionInvocation) => boolean;
+    isCommandAvailable: (commandId: KeyboardCommandId) => boolean;
     submitFindInput: () => boolean;
+    inspectNextKey: () => void;
+    beginKeyRecording: () => () => void;
     find: FindSurfaceRegistry;
     refreshFindAvailability: () => void;
+}>;
+
+/** Transient held-key lifetimes share this provider's delivery and teardown. */
+export type KeyboardGesture = Readonly<{
+    keyDown: (event: KeyboardEvent) => boolean;
+    keyUp: (event: KeyboardEvent) => boolean;
+    cancel: () => void;
+    /** Some held gestures settle when focus leaves the window; all others cancel. */
+    blur?: () => void;
+}>;
+
+export function useKeyboardGesture(gesture: KeyboardGesture): void {
+    const registerGesture = React.useContext(KeyboardShortcutRegistrationContext)?.registerGesture;
+    const latest = React.useRef(gesture);
+    latest.current = gesture;
+    React.useEffect(() => registerGesture?.({
+        keyDown: event => latest.current.keyDown(event),
+        keyUp: event => latest.current.keyUp(event),
+        cancel: () => latest.current.cancel(),
+        blur: () => (latest.current.blur ?? latest.current.cancel)(),
+    }), [registerGesture]);
+}
+
+/** Native keyboard events identify an editable view; its mounted composer supplies focus ownership. */
+type KeyboardShortcutHandlerContext = Readonly<{
+    isComposerTarget?: boolean;
+    /**
+     * This registration owns its keys while it is registered (an open media stage, like the annotator's
+     * tools): neither app-wide opt-in gates its commands. Every other registrant of the same commands stays gated.
+     */
+    ownsKeys?: boolean;
 }>;
 
 type NativeKeyboardInputRegistration = Readonly<{
@@ -61,31 +109,52 @@ type EmbeddedKeyboardChannel = Readonly<{
 const EmbeddedKeyboardContext = React.createContext<Readonly<{
     find: EmbeddedKeyboardChannel;
     editor: EmbeddedKeyboardChannel;
+    browser: EmbeddedKeyboardChannel;
 }> | null>(null);
 
 export type KeyboardShortcutContextSnapshot = Readonly<{
     registration: KeyboardShortcutRegistrationContextValue | null;
-    labels: React.ContextType<typeof KeyboardShortcutLabelsContext>;
 }>;
+
+/** Person-invoked, one-key diagnostics; native delivery is not exposed by this surface. */
+export function useKeyboardKeyInspection(): (() => void) | undefined {
+    const registration = React.useContext(KeyboardShortcutRegistrationContext);
+    return Platform.OS === 'web' ? registration?.inspectNextKey : undefined;
+}
+
+/** Capture dialogs own delivery only during their mounted recording lifetime. */
+export function useKeyboardShortcutRecording(): void {
+    const registration = React.useContext(KeyboardShortcutRegistrationContext);
+    React.useEffect(() => registration?.beginKeyRecording(), [registration?.beginKeyRecording]);
+}
 
 /** Modal hosts outside the caller's subtree keep using its one keyboard runtime. */
 export function useKeyboardShortcutContextSnapshot(): KeyboardShortcutContextSnapshot {
     const registration = React.useContext(KeyboardShortcutRegistrationContext);
-    const labels = React.useContext(KeyboardShortcutLabelsContext);
-    return React.useMemo(() => ({ registration, labels }), [registration, labels]);
+    return React.useMemo(() => ({ registration }), [registration]);
 }
 
-/** Replays context only; listeners, preferences and command dispatch remain provider-owned. */
+/** Bridges live labels and registration; keyboard listeners and preferences remain provider-owned. */
 export function KeyboardShortcutContextBridge(props: React.PropsWithChildren<Readonly<{
     snapshot: KeyboardShortcutContextSnapshot;
 }>>): React.ReactElement {
+    const source = props.snapshot.registration?.labels;
     return <KeyboardShortcutRegistrationContext.Provider value={props.snapshot.registration}>
-        <KeyboardShortcutLabelsContext.Provider value={props.snapshot.labels}>
-            {props.children}
+        <KeyboardShortcutLabelsContext.Provider value={source ?? null}>
+            <KeyboardShortcutHintsShownContext.Provider value={props.snapshot.registration?.hintsShown ?? null}>
+                {props.children}
+            </KeyboardShortcutHintsShownContext.Provider>
         </KeyboardShortcutLabelsContext.Provider>
     </KeyboardShortcutRegistrationContext.Provider>;
 }
 
+const NO_DISABLED_COMMAND_IDS: readonly KeyboardCommandId[] = Object.freeze([]);
+const NO_OWNED_COMMAND_IDS: readonly KeyboardCommandId[] = Object.freeze([]);
+const NO_SHORTCUT_OVERRIDES: NonNullable<Parameters<typeof buildKeyboardShortcutLabels>[2]>['overrides'] = Object.freeze({});
+
+/** Each named focus command's region, from the one metadata owner its handler is built from. */
+const PANE_FOCUS_REGION_BY_COMMAND_ID: ReadonlyMap<KeyboardCommandId, PaneKeyboardRegion> = new Map(
+    PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, region }) => [id, region]));
 const HANDLER_KEY_SIGNATURE_SEPARATOR = '\u0000';
 
 function buildHandlerKeySignature(handlers: KeyboardShortcutHandlers): string {
@@ -102,6 +171,7 @@ function buildKeybindingRuleSignature(rule: KeybindingRule): string {
         buildSignatureListKey(rule.platforms ?? []),
         buildSignatureListKey(rule.blockedSurfaces ?? []),
         rule.webHost ?? '',
+        rule.targetMode ?? '',
         rule.allowInEditable == null ? '' : String(rule.allowInEditable),
         rule.nativeConsumable == null ? '' : String(rule.nativeConsumable),
         rule.conflictScope ?? '',
@@ -120,17 +190,28 @@ function buildKeyboardShortcutOverridesSignature(
         .join(HANDLER_KEY_SIGNATURE_SEPARATOR);
 }
 
-export function useKeyboardShortcutHandlers(handlers: KeyboardShortcutHandlers): boolean {
+export function useKeyboardShortcutHandlers(
+    handlers: KeyboardShortcutHandlers,
+    /**
+     * The host's focus, followed by subscription: the handlers are registered only while it is true, and a
+     * focus change re-registers without rendering the host. Absent means always.
+     */
+    active?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>,
+    context?: KeyboardShortcutHandlerContext,
+): boolean {
     const registration = React.useContext(KeyboardShortcutRegistrationContext);
     const latestHandlersRef = React.useRef(handlers);
     latestHandlersRef.current = handlers;
     const handlerKeySignature = buildHandlerKeySignature(handlers);
+    const isComposerTarget = context?.isComposerTarget;
+    const ownsKeys = context?.ownsKeys === true;
     const registeredHandlers = React.useMemo<KeyboardShortcutHandlers>(() => {
         if (!handlerKeySignature) return {};
         const next: KeyboardShortcutHandlers = {};
         const keys = handlerKeySignature.split(HANDLER_KEY_SIGNATURE_SEPARATOR) as KeyboardCommandId[];
         for (const key of keys) {
             if (isFindKeyboardCommand(key)) next[key] = (event) => latestHandlersRef.current[key]?.(event);
+            else if (isActionKeyboardCommand(key)) next[key] = (invocation) => latestHandlersRef.current[key]?.(invocation);
             else next[key] = () => latestHandlersRef.current[key]?.();
         }
         return next;
@@ -139,13 +220,31 @@ export function useKeyboardShortcutHandlers(handlers: KeyboardShortcutHandlers):
     React.useEffect(() => {
         if (!registration) return;
         if (!handlerKeySignature) return;
-        return registration.registerHandlers(registeredHandlers);
-    }, [handlerKeySignature, registeredHandlers, registration]);
+        const handlerContext = isComposerTarget === undefined && !ownsKeys ? undefined
+            : { ...(isComposerTarget === undefined ? {} : { isComposerTarget }), ...(ownsKeys ? { ownsKeys } : {}) };
+        if (!active) return registration.registerHandlers(registeredHandlers, undefined, handlerContext);
+        return followSignal(active, (isActive) => isActive ? registration.registerHandlers(registeredHandlers, undefined, handlerContext) : undefined);
+    }, [active, handlerKeySignature, registeredHandlers, registration, isComposerTarget, ownsKeys]);
 
     return registration != null;
 }
 
 /** Explicit UI actions share command handlers without depending on keyboard binding preferences. */
+export function useCollectionFindFocus(open: (() => boolean) | null, active: LayoutPresentationSignal): void {
+    const registration = React.useContext(KeyboardShortcutRegistrationContext);
+    const latest = React.useRef(open);
+    latest.current = open;
+    const enabled = open !== null;
+    React.useEffect(() => {
+        if (!registration || !enabled) return;
+        return followSignal(active, on => {
+            const stop = on ? registration.find.registerOpenFallback(() => latest.current?.() ?? false) : undefined;
+            registration.refreshFindAvailability();
+            return () => { stop?.(); registration.refreshFindAvailability(); };
+        });
+    }, [active, enabled, registration]);
+}
+
 export function useKeyboardCommand(): (commandId: KeyboardCommandId) => boolean {
     const registration = React.useContext(KeyboardShortcutRegistrationContext);
     return React.useCallback((commandId: KeyboardCommandId) => registration?.executeCommand(commandId) ?? false, [registration]);
@@ -166,8 +265,26 @@ export function useNativeKeyboardInput(input: NativeKeyboardInputRegistration | 
     }, [registration, bindingsKey]);
 }
 
-export function useFindSurfaceRegistration(surface: FindSurfaceRegistration | null): void {
-    useFindSurfaceRegistrationWithHost(surface, useFindSurfaceRegistrationHost());
+/**
+ * Registers `surface` with the provider's Find owner. With `active`, the surface is registered only while
+ * the signal is true, and it follows the signal by subscription: its owner does not render when it flips.
+ */
+export function useFindSurfaceRegistration(surface: FindSurfaceRegistration | null, active?: LayoutPresentationSignal): void {
+    const host = useFindSurfaceRegistrationHost();
+    const following = React.useMemo<FindSurfaceRegistrationHost | null>(() => host && active ? {
+        register: (registration) => {
+            let first = true;
+            return followSignal(active, (on) => {
+                const dispose = on ? host.register(registration) : undefined;
+                // The registration hook refreshes after the first run; each later flip refreshes here.
+                if (!first) host.refresh();
+                first = false;
+                return dispose;
+            });
+        },
+        refresh: host.refresh,
+    } : host, [active, host]);
+    useFindSurfaceRegistrationWithHost(surface, following);
 }
 
 /** The plugin presentation adapter forwards registrations into this provider's one owner. */
@@ -180,12 +297,12 @@ export function useFindSurfaceRegistrationHost(): FindSurfaceRegistrationHost | 
 
 /** Menu intents are independent of keyboard preference disablement. */
 export function useFindSurfaceRuntime(): Readonly<{
-    open(surfaceId?: string): boolean;
+    open(surfaceId?: string, options?: Readonly<{ whenRegistered?: boolean }>): boolean;
     keyboardHandlers: HappierFindBarProps['keyboardHandlers'];
 }> {
     const registration = React.useContext(KeyboardShortcutRegistrationContext);
     return React.useMemo(() => ({
-        open: (surfaceId?: string) => registration?.find.open(surfaceId) ?? false,
+        open: (surfaceId?: string, options?: Readonly<{ whenRegistered?: boolean }>) => registration?.find.open(surfaceId, options) ?? false,
         keyboardHandlers: registration ? {
             // Physical keys belong to the web capture listener or native hardware bridge.
             onKeyPress: () => undefined,
@@ -206,18 +323,61 @@ export function useEmbeddedFindKeyboard(): Readonly<{
 export function useEmbeddedEditorKeyboard(): EmbeddedKeyboardChannel {
     return React.useContext(EmbeddedKeyboardContext)?.editor ?? EMPTY_EMBEDDED_KEYBOARD;
 }
+/** Browser guests forward the effective browser bindings, never a second shortcut registry. */
+export function useEmbeddedBrowserKeyboard(): EmbeddedKeyboardChannel {
+    return React.useContext(EmbeddedKeyboardContext)?.browser ?? EMPTY_EMBEDDED_KEYBOARD;
+}
 const EMPTY_EMBEDDED_KEYBOARD: EmbeddedKeyboardChannel = { signatures: [], dispatch: () => false };
 
 
+function getWebKeyboardDispatchOptions(
+    currentOptions: KeyboardShortcutDispatcherOptions,
+    event: KeyboardEvent,
+    captureEmbedded: boolean,
+): KeyboardShortcutDispatcherOptions {
+    const capturedHandlers = {
+        ...selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'editor'),
+        ...selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'browser'),
+    };
+    const hiddenReviewTarget = captureEmbedded && isKeyboardTargetHidden(event.target);
+    if (hiddenReviewTarget) {
+        for (const id of Object.keys(currentOptions.handlers) as KeyboardCommandId[]) {
+            if (id.startsWith('review.')) Object.assign(capturedHandlers, { [id]: currentOptions.handlers[id] });
+        }
+    }
+    const ordinaryHandlers = { ...currentOptions.handlers };
+    for (const id of Object.keys(capturedHandlers) as KeyboardCommandId[]) delete ordinaryHandlers[id];
+    return {
+        ...currentOptions,
+        handlers: captureEmbedded ? capturedHandlers : ordinaryHandlers,
+        getContext: () => ({
+            ...readKeyboardContextFromEventTarget(event.target),
+            ...(hiddenReviewTarget ? { isEditableTarget: false, isInteractiveTarget: false } : {}),
+            isComposing: event.isComposing === true,
+        }),
+    };
+}
+
 export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly<{
     handlers: KeyboardShortcutHandlers;
-    enabledWhenDisabledCommandIds?: readonly KeyboardCommandId[];
+    nativeDeliveryAvailable?: boolean;
+    enabled?: boolean;
 }>>) {
+    const enabled = props.enabled !== false;
+    const gestures = React.useRef(new Set<KeyboardGesture>());
+    const registerGesture = React.useCallback((gesture: KeyboardGesture) => {
+        gestures.current.add(gesture);
+        return () => { gestures.current.delete(gesture); gesture.cancel(); };
+    }, []);
+    // A modal opens before its handlers register. Publish the owner's live labels,
+    // not an opening-time copy, across its out-of-tree context bridge.
+    const [labels] = React.useState(() => createStore<KeyboardShortcutLabels>(() => NO_KEYBOARD_SHORTCUT_LABELS));
+    const [hintsShown] = React.useState(() => createStore<boolean>(() => false));
     const [find] = React.useState(createFindSurfaceRegistry);
     const [findAvailability, setFindAvailability] = React.useState({ available: false, open: false, inputFocused: false });
     const refreshFindAvailability = React.useCallback(() => {
         const resolved = find.resolve();
-        const available = resolved !== undefined;
+        const available = resolved !== undefined || find.hasOpenFallback();
         const open = resolved?.isOpen() === true;
         const inputFocused = resolved?.isInputFocused() === true;
         setFindAvailability(current => current.available === available && current.open === open && current.inputFocused === inputFocused
@@ -225,15 +385,15 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     }, [find]);
     React.useEffect(() => registerFindActionRuntime(find), [find]);
     const nextScopedHandlerIdRef = React.useRef(1);
-    const [scopedHandlerEntries, setScopedHandlerEntries] = React.useState<ReadonlyMap<number, Readonly<{ handlers: KeyboardShortcutHandlers; nativeInput?: NativeKeyboardInputRegistration }>>>(
+    const [scopedHandlerEntries, setScopedHandlerEntries] = React.useState<ReadonlyMap<number, Readonly<{ handlers: KeyboardShortcutHandlers; nativeInput?: NativeKeyboardInputRegistration; context?: KeyboardShortcutHandlerContext }>>>(
         () => new Map(),
     );
-    const registerHandlers = React.useCallback((handlers: KeyboardShortcutHandlers, nativeInput?: NativeKeyboardInputRegistration) => {
+    const registerHandlers = React.useCallback((handlers: KeyboardShortcutHandlers, nativeInput?: NativeKeyboardInputRegistration, context?: KeyboardShortcutHandlerContext) => {
         const id = nextScopedHandlerIdRef.current;
         nextScopedHandlerIdRef.current += 1;
         setScopedHandlerEntries((current) => {
             const next = new Map(current);
-            next.set(id, { handlers, nativeInput });
+            next.set(id, { handlers, nativeInput, context });
             return next;
         });
         return () => {
@@ -252,37 +412,39 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         }
         return next;
     }, [scopedHandlerEntries]);
+    // The commands whose effective (latest) registration owns its keys; a later ordinary registrant takes them back.
+    const ownedCommandIdsKey = React.useMemo(() => {
+        const owned = new Set<KeyboardCommandId>();
+        for (const entry of scopedHandlerEntries.values()) {
+            for (const id of Object.keys(entry.handlers) as KeyboardCommandId[]) {
+                if (entry.context?.ownsKeys === true) owned.add(id);
+                else owned.delete(id);
+            }
+        }
+        return [...owned].sort().join(HANDLER_KEY_SIGNATURE_SEPARATOR);
+    }, [scopedHandlerEntries]);
+    const ownedCommandIds = React.useMemo<readonly KeyboardCommandId[]>(
+        () => (ownedCommandIdsKey ? ownedCommandIdsKey.split(HANDLER_KEY_SIGNATURE_SEPARATOR) as KeyboardCommandId[] : NO_OWNED_COMMAND_IDS),
+        [ownedCommandIdsKey]);
     const nativeInputs = React.useMemo(() => [...scopedHandlerEntries.values()]
         .flatMap((entry) => entry.nativeInput ? [entry.nativeInput] : []).reverse(), [scopedHandlerEntries]);
     const nativeInputsRef = React.useRef(nativeInputs);
     nativeInputsRef.current = nativeInputs;
+    const composerInputFocused = [...scopedHandlerEntries.values()].some(entry => entry.context?.isComposerTarget === true);
     const propHandlers = props.handlers;
     const platform = React.useMemo(resolveKeyboardPlatform, []);
     const surface: KeyboardSurface = Platform.OS === 'web' ? 'web' : 'native';
     const webHost = isDesktopHost() ? 'desktop' as const : 'browser' as const;
-    const {
-        keyboardShortcutsV2Enabled,
-        keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutOverridesV1,
-        keyboardShortcutDisabledCommandIdsV1,
-    } = storage(useShallow((state) => ({
-        keyboardShortcutsV2Enabled: state.settings.keyboardShortcutsV2Enabled,
-        keyboardSingleKeyShortcutsEnabled: state.settings.keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutOverridesV1: state.settings.keyboardShortcutOverridesV1,
-        keyboardShortcutDisabledCommandIdsV1: state.settings.keyboardShortcutDisabledCommandIdsV1,
-    })));
+    const keyboardSingleKeyShortcutsEnabled = useSetting('keyboardSingleKeyShortcutsEnabled');
+    const keyboardShortcutOverridesV1 = useSetting('keyboardShortcutOverridesV1');
+    const keyboardShortcutDisabledCommandIdsV1 = useSetting('keyboardShortcutDisabledCommandIdsV1');
     const singleKeyShortcutsEnabled = keyboardSingleKeyShortcutsEnabled === true;
-    // Find and Inbox navigation are local surface interactions. Their handlers
-    // are present only while that surface owns focus; explicit per-command
-    // disablement and the letter-key preference still apply.
-    const enabledWhenDisabledCommandIds = React.useMemo<readonly KeyboardCommandId[]>(() => [
-        ...(props.enabledWhenDisabledCommandIds ?? []), 'find.open', 'find.next', 'find.previous',
-        'inbox.item.next', 'inbox.item.previous', 'inbox.item.open', 'inbox.item.close',
-    ], [props.enabledWhenDisabledCommandIds]);
-    const disabledCommandIds = keyboardShortcutDisabledCommandIdsV1 ?? [];
-    const overrides = keyboardShortcutOverridesV1 ?? {};
+    const disabledCommandIds = keyboardShortcutDisabledCommandIdsV1 ?? NO_DISABLED_COMMAND_IDS;
+    const overrides = keyboardShortcutOverridesV1 ?? NO_SHORTCUT_OVERRIDES;
     const defaultLabelContext = React.useMemo(() => ({
         isEditableTarget: false,
+        // Hints describe the registered composer's command; event dispatch checks actual focus.
+        isComposerTarget: true,
         isComposing: false,
     }), []);
     // Web always advertises Find; focus changes only its command-time destination.
@@ -291,6 +453,8 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const rootHandlers = React.useMemo<KeyboardShortcutHandlers>(() => ({
         'panes.region.next': () => focusPaneRegion('next') ? 'handled' : 'pass',
         'panes.region.previous': () => focusPaneRegion('previous') ? 'handled' : 'pass',
+        ...Object.fromEntries(PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, region }) =>
+            [id, () => focusNamedPaneRegion(region) ? 'handled' : 'pass'])),
         ...(findOpenAvailable ? {
             'find.open': (event) => find.command('find.open', event),
         } satisfies KeyboardShortcutHandlers : {}),
@@ -310,13 +474,20 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         () => buildKeyboardShortcutLabels(platform, surface, {
             webHost,
             disabledCommandIds,
+            ownedCommandIds,
             overrides,
             singleKeyShortcutsEnabled,
             handlers: labelHandlers,
             context: defaultLabelContext,
         }),
-        [defaultLabelContext, disabledCommandIds, labelHandlers, overrides, platform, singleKeyShortcutsEnabled, surface, webHost],
+        [defaultLabelContext, disabledCommandIds, labelHandlers, overrides, ownedCommandIds, platform, singleKeyShortcutsEnabled, surface, webHost],
     );
+    // The canonical store retains equal labels: a recompute with the same content
+    // (handler registrations changing, a fresh `handlers` prop) must not re-render every label consumer.
+    const retainedLabelsRef = React.useRef<KeyboardShortcutLabels | undefined>(undefined);
+    const retainedLabels = retainIfEqual(retainedLabelsRef.current, shortcutLabels);
+    retainedLabelsRef.current = retainedLabels;
+    React.useLayoutEffect(() => { labels.setState(retainIfEqual(labels.getState(), retainedLabels), true); }, [labels, retainedLabels]);
 
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => ({
         ...rootHandlers,
@@ -328,8 +499,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     }), [disabledCommandIds, overrides, platform, rootHandlers, singleKeyShortcutsEnabled, webHost]);
     const handlerKeySignature = buildHandlerKeySignature(handlers);
     const nativeKeyboardConfigurationKey = React.useMemo(() => [
-        keyboardShortcutsV2Enabled === true ? 'enabled' : 'disabled',
-        buildSignatureListKey(enabledWhenDisabledCommandIds),
+        ownedCommandIdsKey,
         platform,
         surface,
         singleKeyShortcutsEnabled === true ? 'single-key-on' : 'single-key-off',
@@ -339,16 +509,14 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     ].join(HANDLER_KEY_SIGNATURE_SEPARATOR), [
         disabledCommandIds,
         handlerKeySignature,
-        keyboardShortcutsV2Enabled,
         overrides,
         platform,
-        enabledWhenDisabledCommandIds,
+        ownedCommandIdsKey,
         singleKeyShortcutsEnabled,
         surface,
     ]);
     const dispatcherOptions = React.useMemo(() => ({
-        enabled: keyboardShortcutsV2Enabled === true,
-        enabledWhenDisabledCommandIds,
+        ownedCommandIds,
         platform,
         surface,
         webHost,
@@ -358,6 +526,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         handlers,
         getContext: () => ({
             isEditableTarget: false,
+            isComposerTarget: composerInputFocused,
             isComposing: false,
             findInputFocused: find.resolve()?.isInputFocused() === true,
         }),
@@ -365,21 +534,72 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         disabledCommandIds,
         find,
         handlers,
-        keyboardShortcutsV2Enabled,
         overrides,
         platform,
-        enabledWhenDisabledCommandIds,
+        ownedCommandIds,
         singleKeyShortcutsEnabled,
         surface,
         webHost,
+        composerInputFocused,
     ]);
     const dispatcherOptionsRef = React.useRef(dispatcherOptions);
     dispatcherOptionsRef.current = dispatcherOptions;
-    const executeCommand = React.useCallback((commandId: KeyboardCommandId): boolean => {
+    const recordingCountRef = React.useRef(0);
+    const beginKeyRecording = React.useCallback(() => {
+        recordingCountRef.current += 1;
+        return () => { recordingCountRef.current -= 1; };
+    }, []);
+    const inspectNextKeyRef = React.useRef(false);
+    const inspectNextKey = React.useCallback(() => {
+        void Modal.alertAsync(t('settingsKeyboard.inspectKeyTitle'), t('settingsKeyboard.inspectKeyMessage')).then(() => {
+            inspectNextKeyRef.current = true;
+        });
+    }, []);
+    const inspectDeliveredKey = React.useCallback((event: KeyboardEvent): boolean => {
+        if (!inspectNextKeyRef.current) return false;
+        if (['Meta', 'Control', 'Alt', 'Shift'].includes(event.key) || event.isComposing) return false;
+        inspectNextKeyRef.current = false;
+        if (event.key !== 'Escape') {
+            const result = inspectKeyboardEvent(normalizeKeyboardEvent(event), [
+                getWebKeyboardDispatchOptions(dispatcherOptionsRef.current, event, true),
+                getWebKeyboardDispatchOptions(dispatcherOptionsRef.current, event, false),
+            ]);
+            // Only registered binding labels and command names reach presentation, never typed text. What runs
+            // leads; every other command on these keys says, in its own line, why it does not.
+            const others = result.candidates.filter(candidate => candidate !== result.winner);
+            const message = result.candidates.length ? [
+                result.winner ? t('settingsKeyboard.inspectKeyRuns', { command: readKeyboardCommandName(result.winner.commandId) })
+                    : t('settingsKeyboard.inspectKeyRunsNothing'),
+                ...(others.length ? ['', t('settingsKeyboard.inspectKeyOthers'), ...others.map(candidate =>
+                    `${readKeyboardCommandName(candidate.commandId)}: ${t(`settingsKeyboard.inspectKeyReason.${candidate.reason ?? 'ready'}`)}`)] : []),
+            ].join('\n') : t('settingsKeyboard.inspectKeyNoMatch');
+            void Modal.alertAsync(result.candidates[0]?.label ?? t('settingsKeyboard.inspectKeyResultTitle'), message);
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        return true;
+    }, []);
+    const composerTypeToFocusEnabledRef = React.useRef(true);
+    composerTypeToFocusEnabledRef.current = useLocalSetting('composerTypeToFocusEnabled');
+    const executeCommand = React.useCallback((commandId: KeyboardCommandId, invocation?: KeyboardActionInvocation): boolean => {
+        if (!enabled) return false;
+        if (isActionKeyboardCommand(commandId)) {
+            const handler = dispatcherOptionsRef.current.handlers[commandId];
+            return handler ? handler(invocation) !== 'pass' : false;
+        }
         const handler = dispatcherOptionsRef.current.handlers[commandId];
         if (!handler) return false;
         return handler() !== 'pass';
-    }, []);
+    }, [enabled]);
+    const isCommandAvailable = React.useCallback((commandId: KeyboardCommandId): boolean => {
+        const options = dispatcherOptionsRef.current;
+        // A named focus command exists only while its region is drawn: a phone has no rail, list column or right tabs.
+        const focusRegion = PANE_FOCUS_REGION_BY_COMMAND_ID.get(commandId);
+        return enabled && options.handlers[commandId] !== undefined
+            && (focusRegion === undefined || isNamedPaneRegionVisible(focusRegion))
+            && (getKeyboardCommand(commandId)?.when?.(options.getContext()) ?? true);
+    }, [enabled]);
     const submitFindInput = React.useCallback((): boolean => {
         const currentOptions = dispatcherOptionsRef.current;
         const { 'find.next': next, 'find.previous': previous } = currentOptions.handlers;
@@ -397,27 +617,31 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         }));
     }, [find]);
     const embeddedKeyboard = React.useMemo(() => {
-        const channel = (surface: 'find' | 'editor'): EmbeddedKeyboardChannel => {
+        const channel = (surface: 'find' | 'editor' | 'browser'): EmbeddedKeyboardChannel => {
             const options = { ...dispatcherOptions, handlers: selectEmbeddedKeyboardHandlers(dispatcherOptions.handlers, surface) };
             const signatures = [...resolveNativeHardwareKeyboardConsumableEventSignatures(options)];
-            if (findAvailability.open) signatures.push('Escape|shift=false|ctrl=false|meta=false|alt=false');
+            if (surface !== 'browser' && findAvailability.open) signatures.push('Escape|shift=false|ctrl=false|meta=false|alt=false');
             return { signatures, dispatch: (nativeEvent: NativeHardwareKeyboardEventLike) => {
+                if (!enabled) return false;
                 const event = normalizeNativeHardwareKeyboardEvent(nativeEvent);
-                if (find.closeFromKeyboard(event) === 'handled') return true;
+                if (surface !== 'browser' && find.closeFromKeyboard(event) === 'handled') return true;
                 const current = dispatcherOptionsRef.current;
                 return createKeyboardShortcutDispatcher({ ...current,
                     handlers: selectEmbeddedKeyboardHandlers(current.handlers, surface),
-                    getContext: () => ({ isEditableTarget: true, isComposing: event.isComposing, findInputFocused: find.resolve()?.isInputFocused() === true }),
+                    getContext: () => ({ isEditableTarget: surface === 'browser' ? nativeEvent.isEditableTarget === true : true,
+                        isComposing: event.isComposing, findInputFocused: find.resolve()?.isInputFocused() === true }),
                 })(event);
             } };
         };
-        return { find: channel('find'), editor: channel('editor') };
-    }, [dispatcherOptions, find, findAvailability.open, findAvailability.inputFocused]);
+        return { find: channel('find'), editor: channel('editor'), browser: channel('browser') };
+    }, [dispatcherOptions, enabled, find, findAvailability.open, findAvailability.inputFocused]);
     const registrationContextValue = React.useMemo<KeyboardShortcutRegistrationContextValue>(
-        () => ({ registerHandlers, executeCommand, submitFindInput, find, refreshFindAvailability }),
-        [registerHandlers, executeCommand, submitFindInput, find],
+        () => ({ registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability }),
+        [registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability],
     );
+    const nativeDeliveryAvailable = enabled && Platform.OS !== 'web' && props.nativeDeliveryAvailable !== false;
     const nativeHardwareKeyboardRegistration = React.useMemo(() => {
+        if (!nativeDeliveryAvailable) return null;
         const hasAvailableHandler = hasAnyAvailableKeyboardHandler(dispatcherOptions) || nativeInputs.length > 0;
         const consumableEventSignatures = hasAvailableHandler
             ? [...resolveNativeHardwareKeyboardConsumableEventSignatures(dispatcherOptions)]
@@ -440,7 +664,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
                 ].join(HANDLER_KEY_SIGNATURE_SEPARATOR)
                 : '',
         };
-    }, [dispatcherOptions, findAvailability.open, findAvailability.inputFocused, nativeKeyboardConfigurationKey, nativeInputs, platform]);
+    }, [dispatcherOptions, findAvailability.open, findAvailability.inputFocused, nativeDeliveryAvailable, nativeKeyboardConfigurationKey, nativeInputs, platform]);
     const nativeHardwareKeyboardRegistrationRef = React.useRef(nativeHardwareKeyboardRegistration);
     nativeHardwareKeyboardRegistrationRef.current = nativeHardwareKeyboardRegistration;
 
@@ -452,47 +676,96 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     });
 
     React.useEffect(() => {
-        if (Platform.OS !== 'web') return;
-        const dispatchEvent = (event: KeyboardEvent, captureEditor: boolean) => {
+        if (Platform.OS !== 'web' || !enabled) return;
+        const dispatchEvent = (event: KeyboardEvent, captureEmbedded: boolean) => {
+            if (recordingCountRef.current > 0) return;
+            if (captureEmbedded && inspectDeliveredKey(event)) return;
             if (event.defaultPrevented === true) return;
-            const currentOptions = dispatcherOptionsRef.current;
-            const editorHandlers = selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'editor');
-            const hiddenReviewTarget = captureEditor && isKeyboardTargetHidden(event.target);
-            if (hiddenReviewTarget) {
-                for (const id of Object.keys(currentOptions.handlers) as KeyboardCommandId[]) {
-                    if (id.startsWith('review.')) editorHandlers[id] = currentOptions.handlers[id];
-                }
-            }
-            const ordinaryHandlers = { ...currentOptions.handlers };
-            for (const id of Object.keys(editorHandlers) as KeyboardCommandId[]) delete ordinaryHandlers[id];
-            const dispatcher = createKeyboardShortcutDispatcher({
-                ...currentOptions,
-                handlers: captureEditor ? editorHandlers : ordinaryHandlers,
-                getContext: () => ({
-                    ...readKeyboardContextFromEventTarget(event.target),
-                    ...(hiddenReviewTarget ? { isEditableTarget: false, isInteractiveTarget: false } : {}),
-                    isComposing: event.isComposing === true,
-                }),
-            });
+            const dispatcher = createKeyboardShortcutDispatcher(getWebKeyboardDispatchOptions(
+                dispatcherOptionsRef.current, event, captureEmbedded,
+            ));
             const normalized = normalizeKeyboardEvent(event);
-            if (!dispatcher(normalized)) return;
+            if (!dispatcher(normalized)) {
+                if (!captureEmbedded) focusComposerForTyping(event);
+                return;
+            }
             event.preventDefault();
             event.stopPropagation();
-            if (captureEditor) event.stopImmediatePropagation();
+            if (captureEmbedded) event.stopImmediatePropagation();
         };
-        const captureEditor = (event: KeyboardEvent) => dispatchEvent(event, true);
+        // Unhandled typing outside a text field moves into the current composer. Focus moves during
+        // keydown and the default action stays, so the browser types this first character there.
+        const focusComposerForTyping = (event: KeyboardEvent) => {
+            if (!composerTypeToFocusEnabledRef.current) return;
+            if (!isComposerTypeToFocusKey({
+                key: event.key,
+                ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
+                metaKey: event.metaKey,
+                isComposing: event.isComposing,
+                altGraph: event.getModifierState?.('AltGraph') === true,
+            })) return;
+            if (readKeyboardContextFromEventTarget(event.target).isEditableTarget) return;
+            // Modals trap focus inside their dialog; popovers, menus and Find register on the escape stack.
+            if ((event.target as HTMLElement | null)?.closest?.('[role="dialog"], [aria-modal="true"]')) return;
+            if (getMaxEscapeKeyBlockerPriority() > ESCAPE_LAYER_PRIORITIES.overlay) return;
+            executeCommand('composer.focus');
+        };
+        // Streamed pages and editors consume their own keydown events before the bubble listener.
+        const captureEmbedded = (event: KeyboardEvent) => {
+            if ([...gestures.current].reverse().some(gesture => gesture.keyDown(event))) {
+                event.preventDefault(); event.stopImmediatePropagation(); return;
+            }
+            dispatchEvent(event, true);
+        };
+        const handleKeyUp = (event: KeyboardEvent) => {
+            if ([...gestures.current].reverse().some(gesture => gesture.keyUp(event))) {
+                event.preventDefault(); event.stopImmediatePropagation();
+            }
+        };
         const handleKeyDown = (event: KeyboardEvent) => dispatchEvent(event, false);
-        window.addEventListener('keydown', captureEditor, true);
+        const recordInteraction = (event: Event) => {
+            find.recordInteraction(event.target);
+            refreshFindAvailability();
+        };
+        const handleBlur = () => {
+            inspectNextKeyRef.current = false;
+            for (const gesture of gestures.current) (gesture.blur ?? gesture.cancel)();
+        };
+        window.addEventListener('blur', handleBlur);
+        window.addEventListener('keydown', captureEmbedded, true);
+        window.addEventListener('keyup', handleKeyUp, true);
         window.addEventListener('keydown', handleKeyDown);
-        window.addEventListener('focusin', refreshFindAvailability);
+        window.addEventListener('pointerdown', recordInteraction, true);
+        // Native click focus may move to a pane ancestor outside the registered
+        // viewport. The completed click still belongs to its original surface.
+        window.addEventListener('click', recordInteraction, true);
+        window.addEventListener('focusin', recordInteraction);
         window.addEventListener('focusout', refreshFindAvailability);
         return () => {
-            window.removeEventListener('keydown', captureEditor, true);
+            window.removeEventListener('blur', handleBlur);
+            window.removeEventListener('keydown', captureEmbedded, true);
+            window.removeEventListener('keyup', handleKeyUp, true);
+            for (const gesture of gestures.current) gesture.cancel();
             window.removeEventListener('keydown', handleKeyDown);
-            window.removeEventListener('focusin', refreshFindAvailability);
+            window.removeEventListener('pointerdown', recordInteraction, true);
+            window.removeEventListener('click', recordInteraction, true);
+            window.removeEventListener('focusin', recordInteraction);
             window.removeEventListener('focusout', refreshFindAvailability);
         };
-    }, [find]);
+    }, [enabled, executeCommand, find, inspectDeliveredKey]);
+
+    // Hardware-keyboard web and desktop only: a phone has no modifier to hold.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        return attachModifierHoldHints({
+            platform,
+            target: window,
+            document: typeof document === 'undefined' ? null : document,
+            // The store publishes only real changes, so a repeated hide on every keystroke renders nothing.
+            setShown: (shown) => hintsShown.setState(shown, true),
+        });
+    }, [hintsShown, platform]);
 
     React.useEffect(() => {
         if (Platform.OS === 'web') return;
@@ -500,13 +773,15 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         const subscribeToNativeHardwareKeyboardEvents = bridge.subscribeToNativeHardwareKeyboardEvents;
         if (!subscribeToNativeHardwareKeyboardEvents) return;
 
-        if (!nativeHardwareKeyboardRegistration.key) return;
-        const { consumableEventSignatures } = nativeHardwareKeyboardRegistrationRef.current;
+        const registration = nativeHardwareKeyboardRegistrationRef.current;
+        if (!registration?.key) return;
+        const { consumableEventSignatures } = registration;
         bridge.configureNativeHardwareKeyboardConsumableEventSignatures?.(
             consumableEventSignatures,
         );
 
         const subscription = subscribeToNativeHardwareKeyboardEvents((nativeEvent) => {
+            if (recordingCountRef.current > 0) return;
             const event = normalizeNativeHardwareKeyboardEvent(nativeEvent);
             if (nativeInputsRef.current.some((input) => input.handleKey(event))) return;
             const currentOptions = dispatcherOptionsRef.current;
@@ -517,6 +792,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
                     // that are unsafe in editors. Missing values from an older bridge
                     // fail closed until native focus ownership is known.
                     isEditableTarget: nativeEvent.isEditableTarget !== false,
+                    isComposerTarget: currentOptions.getContext().isComposerTarget === true && nativeEvent.isEditableTarget !== false,
                     isComposing: event.isComposing,
                 }),
             });
@@ -527,15 +803,23 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             subscription?.remove();
             bridge.configureNativeHardwareKeyboardConsumableEventSignatures?.([]);
         };
-    }, [nativeHardwareKeyboardRegistration.key]);
+    }, [nativeHardwareKeyboardRegistration?.key]);
 
     return (
         <KeyboardShortcutRegistrationContext.Provider value={registrationContextValue}>
             <EmbeddedKeyboardContext.Provider value={embeddedKeyboard}>
-            <KeyboardShortcutLabelsContext.Provider value={keyboardShortcutsV2Enabled === true ? shortcutLabels : NO_KEYBOARD_SHORTCUT_LABELS}>
+            <KeyboardShortcutLabelsContext.Provider value={labels}>
+            <KeyboardShortcutHintsShownContext.Provider value={hintsShown}>
                 <FocusReturnProvider>{props.children}</FocusReturnProvider>
+            </KeyboardShortcutHintsShownContext.Provider>
             </KeyboardShortcutLabelsContext.Provider>
             </EmbeddedKeyboardContext.Provider>
         </KeyboardShortcutRegistrationContext.Provider>
     );
+}
+
+/** A command as Settings → Keyboard names it; its id only when no title is registered. */
+function readKeyboardCommandName(commandId: KeyboardCommandId): string {
+    const command = getKeyboardCommand(commandId);
+    return command?.settingsTitle ?? (command ? t(command.settingsTitleKey) : commandId);
 }

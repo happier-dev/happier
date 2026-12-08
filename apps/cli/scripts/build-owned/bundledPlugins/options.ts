@@ -77,13 +77,15 @@ export function printGeneratorUsage(): void {
     '--agent-definitions selects its bounded source preparation phase.',
     '',
     '--package-artifacts additionally prepares the installed plugin manifests and runtime',
-    'bytes for npm publication. Ordinary projection writes and checks consume authored source.',
+    'bytes for npm publication, limited to selected workspaces when scoped. Scoped writes',
+    'validate selected source against published peers; checks and unscoped writes read all source.',
     '',
     '--daemon-projections checks only the daemon source entry locator table and manifest',
     'assets, including runner factories derived from authored registration. It requires',
     '--mode check and cannot be combined with other preparation selectors.',
     '--daemon-output-root DIR derives those same projections into a private output root',
-    'with --daemon-projections --mode write; checkout outputs stay read-only.',
+    'with --daemon-projections --mode write, plus each package\'s serialized',
+    '.happier-plugin/plugin.json under packages/plugins/<id>; checkout outputs stay read-only.',
   ].join('\n'));
 }
 
@@ -187,8 +189,8 @@ export function parseGeneratorCliArgs(argv: readonly string[]): GeneratorOptions
     throw new Error('--daemon-output-root requires --daemon-projections --mode write without --scope');
   }
   if (daemonProjectionsOnly && ((mode !== 'check' && !daemonOutputRoot) || aggregateOnly || compilerInputsOnly
-    || agentDefinitionsOnly || workspaceNames.length > 0 || packageArtifacts || inheritedFailuresStdin)) {
-    throw new Error('--daemon-projections requires an unscoped --mode check without other preparation selectors');
+    || agentDefinitionsOnly || (workspaceNames.length > 0 && mode !== 'check') || packageArtifacts || inheritedFailuresStdin)) {
+    throw new Error('--daemon-projections does not support these preparation selectors');
   }
   if (aggregateOnly && workspaceNames.length > 0) {
     throw new Error('--aggregate cannot be combined with --workspace');

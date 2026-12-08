@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,6 +26,8 @@ const modelStore = vi.hoisted(() => {
 
 const motionState = vi.hoisted(() => ({
     contextGaugeStyle: 'gauge' as 'gauge' | 'text' | 'hidden',
+    entrance: { kind: 'crossfade', durationMs: 150 } as { kind: 'crossfade' | 'travel'; durationMs: number },
+    reduceMotion: false,
 }));
 
 vi.mock('./useInstrumentStripModel', () => ({
@@ -35,8 +38,8 @@ vi.mock('@/components/instrument', () => ({
     useMotionPreferences: () => ({
         level: 'subtle',
         contextGaugeStyle: motionState.contextGaugeStyle,
-        entrance: { kind: 'crossfade', durationMs: 150 },
-        reduceMotion: false,
+        entrance: motionState.entrance,
+        reduceMotion: motionState.reduceMotion,
     }),
     INSTRUMENT_DURATIONS: { entrance: 360 },
     staggerDelayForIndex: (index: number) => Math.min(index, 7) * 50,
@@ -51,8 +54,11 @@ vi.mock('./ContextGaugeInstrument', () => ({
         }),
 }));
 vi.mock('./QuotaRingInstrument', () => ({
-    QuotaRingInstrument: (props: { showProviderGlyph: boolean }) =>
-        React.createElement('QuotaRingInstrument', { testID: 'quota', 'data-glyph': props.showProviderGlyph }),
+    QuotaRingInstrument: (props: React.ComponentProps<typeof import('./QuotaRingInstrument').QuotaRingInstrument>) =>
+        React.createElement('QuotaRingInstrument', {
+            testID: props.viewModel === null ? 'quota-unavailable' : 'quota',
+            'data-glyph': props.showProviderGlyph,
+        }),
 }));
 vi.mock('./GitDeltaInstrument', () => ({
     GitDeltaInstrument: (props: { compact: boolean }) =>
@@ -80,6 +86,10 @@ vi.mock('../resolveContextWarningWindowTokens', () => ({
     resolveContextWarningWindowTokens: () => 200_000,
 }));
 vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit/mocks/storage')).createStorageModuleStub({ useSetting: () => false }));
+// The Account-scope hook reads the sync runtime singleton (a boundary); the strip only needs "no bound scope".
+vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
+    useServerCredentialAccountScopeResolution: () => ({ kind: 'unbound' }),
+}));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 
 import { SessionInstrumentStrip } from './SessionInstrumentStrip';
@@ -107,6 +117,8 @@ describe('SessionInstrumentStrip', () => {
     beforeEach(() => {
         modelStore.state.current = modelWith({});
         motionState.contextGaugeStyle = 'gauge';
+        motionState.entrance = { kind: 'crossfade', durationMs: 150 };
+        motionState.reduceMotion = false;
     });
     afterEach(() => {
         act(() => tree?.unmount());
@@ -118,6 +130,15 @@ describe('SessionInstrumentStrip', () => {
         act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} />); });
         layout(tree!, 420);
         expect(tree!.root.findAll((n) => n.props?.testID === 'ctx')).toHaveLength(1);
+    });
+
+    it('tells a failed first quota read apart from no quota: the ring says it is unavailable', () => {
+        act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} quota={{ readFailed: true }} />); });
+        layout(tree!, 420);
+        expect(tree!.root.findAll((n) => n.props?.testID === 'quota-unavailable')).toHaveLength(1);
+        expect(tree!.root.findAll((n) => n.props?.testID === 'quota')).toHaveLength(0);
+        act(() => { tree!.update(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} quota={null} />); });
+        expect(tree!.root.findAll((n) => n.props?.testID === 'quota-unavailable')).toHaveLength(0);
     });
 
     it('renders a host trailing action even when the strip has no other status content', () => {
@@ -192,19 +213,18 @@ describe('SessionInstrumentStrip', () => {
         expect(tree!.root.findAll((n) => n.props?.testID === 'secondary')).toHaveLength(0);
     });
 
-    it('keeps a line whose action is a name to one line, and lets other actions wrap the sentence', () => {
+    it('keeps the status line to one line whatever its action (owner 2026-11-11: the sentence ellipsizes)', () => {
         const text = () => tree!.root.findAll((n) => n.props?.testID === 'agent-input-connection-status-text' && typeof n.type !== 'string')[0]!;
         const status = { text: 'Claude needs sign-in', color: '#b60', dotColor: '#b60',
             action: { label: 'ai1@happier.dev', onPress: vi.fn(), truncates: true } };
         act(() => { tree = create(<SessionInstrumentStrip connectionStatus={status} />); });
         expect(text().props.numberOfLines).toBe(1);
         act(() => { tree!.update(<SessionInstrumentStrip connectionStatus={{ ...status, action: { label: 'Restart', onPress: vi.fn() } }} />); });
-        expect(text().props.numberOfLines).toBe(2);
+        expect(text().props.numberOfLines).toBe(1);
     });
 
     it('cross-fades the line when the guard moment changes, and simply shows the first line', () => {
-        const line = () => tree!.root.findAll((n) => n.props?.style === undefined ? false : n.props?.testID === undefined
-            && n.findAll((c) => c.props?.testID === 'agent-input-connection-status-text').length > 0 && 'entering' in n.props)[0]!;
+        const line = () => tree!.root.findAll((n) => n.props?.testID === 'agent-input-connection-line' && 'entering' in n.props)[0]!;
         act(() => { tree = create(<SessionInstrumentStrip connectionStatus={{ text: 'Stopping in', color: '#b60', dotColor: '#b60', transitionKey: 'warning' }} />); });
         expect(line().props.entering).toBeUndefined();
         act(() => { tree!.update(<SessionInstrumentStrip connectionStatus={{ text: 'Stopped to free memory', color: '#999', dotColor: '#999', transitionKey: 'stopped' }} />); });
@@ -286,6 +306,55 @@ describe('SessionInstrumentStrip', () => {
         layout(tree!, 340);
         const ctx = tree!.root.findAll((n) => n.props?.testID === 'ctx')[0];
         expect(ctx!.props['data-percent-text']).toBe(false);
+    });
+
+    it('presents a plugin status card in the same frame that it takes up space', () => {
+        motionState.entrance = { kind: 'travel', durationMs: 360 };
+        const card = React.createElement('View', { key: 'plugin', testID: 'plugin-status-card', style: { height: 240 } });
+        act(() => { tree = create(<SessionInstrumentStrip />); });
+        layout(tree!, 390);
+        act(() => { tree!.update(<SessionInstrumentStrip statusRegions={[{ node: card }]} />); });
+        const cardInstance = tree!.root.findByProps({ testID: 'plugin-status-card' });
+        for (let node = cardInstance.parent; node; node = node.parent) {
+            expect(StyleSheet.flatten(node.props.style)?.opacity).not.toBe(0);
+        }
+    });
+
+    it('fades a leaving instrument out with its entrance motion, and not at all under reduced motion', () => {
+        const wrapper = () => tree!.root.findAll((n) => 'exiting' in (n.props ?? {})
+            && n.findAll((c) => c.props?.testID === 'creating-badge').length > 0)[0]!;
+        const render = () => act(() => {
+            tree = create(<SessionInstrumentStrip statusBadges={[{ key: 'creating', label: 'Creating vercel-1', testID: 'creating-badge' }]} />);
+        });
+        motionState.entrance = { kind: 'travel', durationMs: 360 };
+        render();
+        // The same Reanimated layout primitive and kit duration as the entrance (a joined machine's badge settles).
+        expect(wrapper().props.exiting).toBeDefined();
+        act(() => tree!.unmount());
+        motionState.reduceMotion = true;
+        render();
+        expect(wrapper().props.exiting).toBeUndefined();
+    });
+
+    it('announces a popover badge as expanded exactly while its popover is open', () => {
+        act(() => {
+            tree = create(
+                <SessionInstrumentStrip
+                    statusBadges={[
+                        { key: 'work', label: 'Goal paused', testID: 'work-badge', renderPopover: ({ open }) => (open ? React.createElement('WorkPopover') : null) },
+                        { key: 'plain', label: 'Note', testID: 'plain-badge' },
+                    ]}
+                />,
+            );
+        });
+        const badge = (testID: string) => tree!.root.findAll((n) => n.props?.testID === testID)[0]!;
+        expect(badge('work-badge').props.accessibilityState).toEqual({ expanded: false });
+        // A badge that opens nothing has no expanded state to announce.
+        expect(badge('plain-badge').props.accessibilityState).toBeUndefined();
+        act(() => badge('work-badge').props.onPress());
+        expect(badge('work-badge').props.accessibilityState).toEqual({ expanded: true });
+        act(() => badge('work-badge').props.onPress());
+        expect(badge('work-badge').props.accessibilityState).toEqual({ expanded: false });
     });
 
     it('honors contextGaugeStyle="hidden" (no gauge) and "text" (warning line)', () => {

@@ -4,8 +4,10 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     type TeamCredentialExternalApiKeySummaryV1,
 } from '@happier-dev/protocol/teams';
+import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import {
     resolveApiTokenExpiryInstant,
     type ApiTokenExpiryPreset,
@@ -18,8 +20,15 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { Modal } from '@/modal';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { randomUUID } from '@/platform/randomUUID';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
+import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
 import {
     authorizeTeamCredentialExternalApiKey,
     createTeamCredentialExternalApiKey,
@@ -27,9 +36,10 @@ import {
     revokeAllTeamCredentialExternalApiKeys,
     revokeTeamCredentialExternalApiKey,
 } from '@/sync/ops/teams/teamCredentialOperations';
+import { teamCredentialExternalApiKeyObservations, teamCredentialExternalKeyObservationKey } from '@/sync/store/teams/teamsSnapshots';
 import { t, type TranslationKey } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
+import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import {
     runUnsavedChangesGuard,
     type ActiveUnsavedChangesGuard,
@@ -38,12 +48,21 @@ import {
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamCredentialExternalApiPath } from '../teamsRoutes';
-import { credentialApprovalFailureMessage, credentialFailureMessage } from './teamCredentialPresentation';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
+import {
+    credentialApprovalFailureMessage,
+    credentialExternalApiFailureLabel,
+    credentialExternalApiUnavailableLabel,
+    credentialFailureMessage,
+    presentCredentialReadFailure,
+} from './teamCredentialPresentation';
 import { useTeamCredentialResourceView } from './useTeamCredentialResourceView';
 import { useTeamCredentialExternalApiAvailability } from './useTeamCredentialExternalApiAvailability';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
+import { teamCredentialExternalApiKeyLabelBinding } from '@/sync/ops/teams/teamCredentialLabels';
 
 const KEY_LABEL_MAX_LENGTH = 120;
+const NO_KEYS: readonly TeamCredentialExternalApiKeySummaryV1[] = Object.freeze([]);
 const EXPIRY_PRESETS: readonly ApiTokenExpiryPreset[] = ['30d', '90d', '1y', 'none'];
 const EXPIRY_LABELS = {
     '30d': 'settingsApiTokens.create.expiryOptions.30d',
@@ -90,7 +109,8 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
     resourceId: string;
 }>) {
     const { context, resourceId } = props;
-    const view = useTeamCredentialResourceView({ context, resourceId });
+    const readFailureAction = useTeamReadFailureAction(context.address);
+    const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: true, failureTestIDPrefix: 'team-credential-external-resource' });
     const canReadKeys = view.canManage || view.catalogResource?.mayBroker === true;
     const availability = useTeamCredentialExternalApiAvailability(context.scope.serverId);
     const roster = useTeamMembersRoster({
@@ -99,9 +119,9 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
         filter: 'all',
         enabled: availability.available && view.canManage,
     });
-    const [keys, setKeys] = React.useState<readonly TeamCredentialExternalApiKeySummaryV1[]>([]);
-    const [resolved, setResolved] = React.useState(false);
-    const [listError, setListError] = React.useState(false);
+    const [, keysChanged] = React.useReducer((revision: number) => revision + 1, 0);
+    const [resolvedKey, setResolvedKey] = React.useState<string | null>(null);
+    const [listFailure, setListFailure] = React.useState<HomeDomainFailure<string> | null>(null);
     const [listing, setListing] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
     const [label, setLabel] = React.useState('');
@@ -109,29 +129,56 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
     const [membershipName, setMembershipName] = React.useState<string | null>(null);
     const [expiry, setExpiry] = React.useState<ApiTokenExpiryPreset>('none');
     const [replacing, setReplacing] = React.useState<TeamCredentialExternalApiKeySummaryV1 | null>(null);
+    const creationBaseline = React.useRef<Readonly<{ membershipId: string | null; expiry: ApiTokenExpiryPreset }>>({ membershipId: null, expiry: 'none' });
     const [reveal, setReveal] = React.useState<Reveal | null>(null);
     const [secretCopied, setSecretCopied] = React.useState(false);
     const copyFeedback = useHappierCopyFeedback(1_500);
+    const copyAction = useMountedActionExecution(context.scope, {
+        onApprovalPending: context.requestApproval,
+        retainInvocation: true,
+    });
     const [notice, setNotice] = React.useState<string | null>(null);
     const navigation = useNavigation();
     const router = useRouter();
     const replaceRoute = router.replace;
     // This route can be reused while its qualified Home/resource parameters
-    // change. Keep the identity current during render so an older Home's
-    // response cannot paint keys (or a one-time bearer) into the new target.
-    const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resourceId}`;
+    // change. The accepted route owns the key summaries and the separate one-time reveal.
+    const targetKey = teamCredentialExternalKeyObservationKey(context.scope, context.address, resourceId);
     const targetPath = teamCredentialExternalApiPath(context.address, resourceId);
     const currentTargetKey = React.useRef(targetKey);
     const actionLifetime = React.useRef<AbortController | null>(null);
+    const acceptedTarget = React.useRef({ key: targetKey, path: targetPath });
+    const mayList = availability.available && canReadKeys;
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(mayList ? context.scope.serverId : null);
+    const currentBinding = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, context.scope) ? binding : null;
+    const requestKey = JSON.stringify([targetKey, currentBinding?.revision, currentBinding?.credentialKey]);
+    const retainedKeys = mayList && acceptedTarget.current.key === targetKey && (currentBinding !== null || resolution.kind === 'resolving')
+        ? teamCredentialExternalApiKeyObservations.get(targetKey)
+        : undefined;
+    const keys = retainedKeys ?? NO_KEYS;
+    const resolved = currentBinding !== null && resolvedKey === requestKey;
+    const setKeys = React.useCallback((update: React.SetStateAction<readonly TeamCredentialExternalApiKeySummaryV1[]>) => {
+        if (!currentBinding?.isCurrent() || acceptedTarget.current.key !== targetKey) return;
+        const keys = typeof update === 'function' ? update(teamCredentialExternalApiKeyObservations.get(targetKey) ?? NO_KEYS) : update;
+        teamCredentialExternalApiKeyObservations.apply(targetKey, currentBinding, keys);
+        keysChanged();
+    }, [currentBinding, targetKey]);
+    const keyLabelRequests = React.useMemo(() => keys.map((key) => ({
+        key: key.keyId,
+        binding: teamCredentialExternalApiKeyLabelBinding(key.keyId),
+        label: key.label,
+        readPolicy: { kind: 'team-resource' as const },
+    })), [keys]);
+    const openedKeyLabels = useOpenedPrivateLabels({
+        scope: context.scope,
+        requests: keyLabelRequests,
+        enabled: view.featureEnabled && canReadKeys,
+    });
     React.useEffect(() => {
         const controller = new AbortController();
         actionLifetime.current = controller;
         return () => controller.abort();
     }, [targetKey]);
-    const acceptedTarget = React.useRef({
-        key: targetKey,
-        path: targetPath,
-    });
     const listingTargetKey = React.useRef<string | null>(null);
     // The accepted target whose key list has already been requested by the
     // screen itself. Accepting a target and the view becoming manageable both
@@ -159,26 +206,40 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
         requestDecision: requestRevealLossDecision,
         tag: 'TeamCredentialExternalApiScreen.reveal.beforeRemove',
     }), [requestRevealLossDecision]);
+    const draftWouldBeLost = label.length > 0 || replacing !== null
+        || membershipId !== creationBaseline.current.membershipId || expiry !== creationBaseline.current.expiry;
+    const departureWouldLoseWork = revealWouldBeLost || draftWouldBeLost;
+    const departureDirtyRef = React.useRef(departureWouldLoseWork);
+    departureDirtyRef.current = departureWouldLoseWork;
+    const requestDepartureDecision = React.useCallback(() => revealWouldBeLost
+        ? requestRevealLossDecision()
+        : promptUnsavedChangesAlert((title, message, buttons) => Modal.alert(title, message, buttons), {
+            title: t('common.discardChanges'), message: t('common.unsavedChangesWarning'),
+            discardText: t('common.discard'), keepEditingText: t('common.keepEditing'),
+        }), [requestRevealLossDecision, revealWouldBeLost]);
+    const departureGuard = React.useMemo(() => ({
+        isDirtyRef: departureDirtyRef,
+        requestDecision: requestDepartureDecision,
+        tag: 'TeamCredentialExternalApiScreen.beforeRemove',
+    } satisfies ActiveUnsavedChangesGuard), [requestDepartureDecision]);
     const continuePreventedNavigation = React.useCallback((action: unknown) => {
         if (!action) return;
         (navigation as { dispatch?: (value: unknown) => void }).dispatch?.(action);
     }, [navigation]);
 
     useUnsavedChangesBeforeRemoveGuard({
-        isDirty: revealWouldBeLost,
-        isDirtyRef: revealWouldBeLostRef,
-        requestDecision: requestRevealLossDecision,
+        isDirty: departureWouldLoseWork,
+        ...departureGuard,
         onContinue: continuePreventedNavigation,
-        tag: revealLossGuard.tag,
     });
 
     React.useEffect(() => {
         // Native-stack swipe dismissal can bypass beforeRemove on some platform
-        // versions. While the only clear bearer has not been copied, keep exits
+        // versions. Keep departures that lose a draft or the only clear bearer
         // on the guarded header/system navigation path.
         (navigation as { setOptions?: (options: { gestureEnabled: boolean }) => void })
-            .setOptions?.({ gestureEnabled: !revealWouldBeLost });
-    }, [navigation, revealWouldBeLost]);
+            .setOptions?.({ gestureEnabled: !departureWouldLoseWork });
+    }, [navigation, departureWouldLoseWork]);
 
     React.useEffect(() => () => {
         (navigation as { setOptions?: (options: { gestureEnabled: boolean }) => void })
@@ -194,16 +255,16 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
             path: targetPath,
         };
         let active = true;
-        void Promise.resolve(runUnsavedChangesGuard(revealLossGuard, () => {
+        void Promise.resolve(runUnsavedChangesGuard(departureGuard, () => {
             if (!active) return;
             acceptedTarget.current = nextTarget;
             currentTargetKey.current = nextTarget.key;
-            setKeys([]);
-            setResolved(false);
-            setListError(false);
+            setResolvedKey(null);
+            setListFailure(null);
             setListing(false);
             listingTargetKey.current = null;
             setBusy(false);
+            creationBaseline.current = { membershipId: null, expiry: 'none' };
             setLabel('');
             setMembershipId(null);
             setMembershipName(null);
@@ -213,7 +274,7 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
             setSecretCopied(false);
             copyFeedback.clearCopiedFeedback();
             setNotice(null);
-            initialListTargetKey.current = nextTarget.key;
+            initialListTargetKey.current = null;
             reloadAcceptedTarget.current();
         })).then((continued) => {
             if (active && !continued) replaceRoute(previousPath);
@@ -221,50 +282,56 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
         return () => {
             active = false;
         };
-    }, [copyFeedback.clearCopiedFeedback, replaceRoute, revealLossGuard, targetKey, targetPath]);
+    }, [copyFeedback.clearCopiedFeedback, replaceRoute, departureGuard, targetKey, targetPath]);
 
     const reload = React.useCallback(async () => {
         const requestedTargetKey = targetKey;
         // A same-mounted route replacement is not authoritative until the
         // one-time-reveal guard accepts it. Do not read the next resource early;
         // the acceptance continuation below starts its one canonical reload.
-        if (acceptedTarget.current.key !== requestedTargetKey) return;
-        if (listingTargetKey.current === requestedTargetKey) return;
-        listingTargetKey.current = requestedTargetKey;
+        if (!currentBinding?.isCurrent() || acceptedTarget.current.key !== requestedTargetKey) return;
+        if (listingTargetKey.current === requestKey) return;
+        listingTargetKey.current = requestKey;
+        initialListTargetKey.current = requestKey;
         const signal = actionLifetime.current?.signal;
         setListing(true);
         try {
             const outcome = await listTeamCredentialExternalApiKeys({ scope: context.scope, resourceId,
                 signal });
-            if (currentTargetKey.current !== requestedTargetKey) return;
-            setResolved(true);
+            if (signal?.aborted || !currentBinding.isCurrent() || currentTargetKey.current !== requestedTargetKey) return;
+            setResolvedKey(requestKey);
             if (outcome.kind === 'succeeded') {
                 setKeys(outcome.value.keys);
-                setListError(false);
+                setListFailure(null);
                 setNotice(null);
             } else {
-                setListError(true);
-                setNotice(t('teams.credentials.externalApi.keysLoadFailed'));
+                if (isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind)
+                    || outcome.failure.code === 'feature_disabled'
+                    || outcome.failure.code === 'team_authentication_policy_unavailable') {
+                    teamCredentialExternalApiKeyObservations.apply(targetKey, currentBinding, null);
+                }
+                setListFailure(outcome.failure);
             }
         } catch (error) {
             if (!signal?.aborted) throw error;
         } finally {
-            if (listingTargetKey.current === requestedTargetKey) listingTargetKey.current = null;
-            if (currentTargetKey.current === requestedTargetKey) setListing(false);
+            if (listingTargetKey.current === requestKey) {
+                listingTargetKey.current = null;
+                setListing(false);
+            }
         }
-    }, [context.scope, resourceId, targetKey]);
+    }, [context.scope, currentBinding, requestKey, resourceId, setKeys, targetKey]);
     reloadAcceptedTarget.current = () => void reload();
     const applyMutationFailure = React.useCallback((failure: Parameters<typeof credentialFailureMessage>[0]) => {
-        setNotice(credentialFailureMessage(failure));
+        setNotice(credentialExternalApiFailureLabel(failure) ?? credentialFailureMessage(failure));
         if (failure.kind === 'outcome_unknown') void reload();
     }, [reload]);
 
     React.useEffect(() => {
         if (!availability.available || !canReadKeys) return;
-        if (acceptedTarget.current.key !== targetKey || initialListTargetKey.current === targetKey) return;
-        initialListTargetKey.current = targetKey;
+        if (acceptedTarget.current.key !== targetKey || initialListTargetKey.current === requestKey) return;
         void reload();
-    }, [availability.available, canReadKeys, reload, targetKey]);
+    }, [availability.available, canReadKeys, reload, requestKey, targetKey]);
 
     const clearReveal = React.useCallback(() => {
         if (!reveal) return;
@@ -276,6 +343,9 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
     const closeReveal = React.useCallback(() => {
         void runUnsavedChangesGuard(revealLossGuard, clearReveal);
     }, [clearReveal, revealLossGuard]);
+    const keyLabel = (key: TeamCredentialExternalApiKeySummaryV1): string => (
+        openedKeyLabels[key.keyId] ?? t('common.unavailable')
+    );
 
     if (!view.featureEnabled) {
         return (
@@ -288,7 +358,19 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
             </ItemGroup>
         );
     }
-    if (view.resolved && !canReadKeys) {
+    const refusalLine = view.refusal ? (
+        <ItemGroup description={view.refusal.message}>
+            {view.refusal.action ? (
+                <Item
+                    testID={view.refusal.action.testID}
+                    title={view.refusal.action.label}
+                    onPress={view.refusal.action.onPress}
+                    showChevron={false}
+                />
+            ) : null}
+        </ItemGroup>
+    ) : null;
+    if (view.resolved && !canReadKeys && !view.refusal) {
         return (
             <ItemGroup description={view.resource ? t('teams.credentials.forbidden') : t('teams.credentials.detail.notFound')}>
                 <Item testID="team-credential-external-forbidden" title={t('teams.denied.title')} showChevron={false} />
@@ -296,24 +378,19 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
         );
     }
     if (view.resource === null && view.catalogResource === null) {
-        return (
-            <ItemGroup description={view.error ? credentialFailureMessage(view.error) : undefined}>
+        return refusalLine ?? (
+            <ItemGroup>
                 <Item
-                    testID={view.error
-                        ? 'team-credential-external-resource-retry'
-                        : 'team-credential-external-loading'}
-                    title={view.error ? t('teams.unavailable.retry') : t('common.loading')}
-                    loading={!view.error}
-                    onPress={view.error ? () => void view.reload() : undefined}
+                    testID="team-credential-external-loading"
+                    title={t('common.loading')}
+                    loading
                     showChevron={false}
                 />
             </ItemGroup>
         );
     }
     if (!availability.available) {
-        const unavailable = availability.reason === 'home_not_public_https'
-            ? t('teams.credentials.externalApi.publicHttpsRequired')
-            : t('teams.credentials.externalApi.unavailable');
+        const unavailable = credentialExternalApiUnavailableLabel(availability.reason);
         return (
             <ItemGroup description={unavailable}>
                 <Item
@@ -337,11 +414,23 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
     // trustworthy key snapshot. An initial read failure is not an empty list,
     // and a failed refresh must not enable a duplicate while currentness is
     // unknown. Previously acknowledged rows remain visible below for recovery.
-    const keyListTrusted = resolved && !listError;
+    const keyListTrusted = resolved && !listFailure;
+    const currentListFailure = resolved ? listFailure : null;
+    const deploymentRefusal = currentListFailure ? credentialExternalApiFailureLabel(currentListFailure) : null;
+    const listRefusal = !currentListFailure ? null
+        : currentListFailure.code === 'resource_corrupt'
+            ? { message: t('teams.credentials.externalApi.keysUnreadable'), action: undefined }
+            : deploymentRefusal
+                ? { message: deploymentRefusal, action: undefined }
+                : presentCredentialReadFailure(currentListFailure, () => readFailureAction(currentListFailure, {
+                    testIDPrefix: 'team-credential-external',
+                    onPress: () => void reload(),
+                }));
+    const showListRefusal = listRefusal && listRefusal.message !== view.refusal?.message;
     const memberNames = new Map(roster.rows.map((member) => [member.id, formatAccountDisplayName(member.account)]));
 
     async function authorizeKey(key: TeamCredentialExternalApiKeySummaryV1) {
-        if (operationBusy || !key.canAuthorize) return;
+        if (operationBusy || !keyListTrusted || !key.canAuthorize) return;
         const requestedTargetKey = targetKey;
         const applyAuthorizedKey = (value: Readonly<{ key: TeamCredentialExternalApiKeySummaryV1 }>) => {
             if (currentTargetKey.current !== requestedTargetKey) return;
@@ -372,7 +461,7 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
     }
 
     async function revokeKey(key: TeamCredentialExternalApiKeySummaryV1) {
-        if (operationBusy) return;
+        if (operationBusy || !keyListTrusted) return;
         const signal = actionLifetime.current?.signal;
         if (!signal || signal.aborted) return;
         const requestedTargetKey = targetKey;
@@ -440,7 +529,17 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                     detail={copyFeedback.isCopied(item.id) ? t('common.copied') : t('common.copy')}
                     accessibilityLabel={`${item.title}, ${copyFeedback.isCopied(item.id) ? t('common.copied') : t('common.copy')}`}
                     onPress={async () => {
-                        const ok = await setClipboardStringSafe(item.value);
+                        if (acceptedTarget.current.key !== targetKey) return;
+                        const requestedTargetKey = targetKey;
+                        const signal = actionLifetime.current?.signal;
+                        let ok = false;
+                        try {
+                            const result = await copyAction.execute('clipboard.write', { text: item.value }, { signal });
+                            ok = result.ok && ClipboardWriteResultSchema.safeParse(result.result).success;
+                        } catch {
+                            // Admission and platform failures use the same existing copy feedback.
+                        }
+                        if (signal?.aborted || currentTargetKey.current !== requestedTargetKey) return;
                         if (!ok) {
                             await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
                             return;
@@ -454,7 +553,7 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
             {reveal.replacedKey ? (
                 <Item
                     testID="team-credential-external-replace-revoke-old"
-                    title={t('teams.credentials.externalApi.revokeTitle', { name: reveal.replacedKey.label })}
+                    title={t('teams.credentials.externalApi.revokeTitle', { name: keyLabel(reveal.replacedKey) })}
                     detail={t('common.remove')}
                     destructive
                     disabled={operationBusy}
@@ -511,11 +610,11 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                     <Item
                         testID="team-credential-external-replace-staged"
                         title={t('secrets.actions.replace')}
-                        subtitle={replacing.label}
+                        subtitle={keyLabel(replacing)}
                         detail={t('common.cancel')}
                         accessibilityLabel={[
                             t('secrets.actions.replace'),
-                            replacing.label,
+                            keyLabel(replacing),
                             t('common.cancel'),
                         ].join(', ')}
                         disabled={operationBusy}
@@ -590,10 +689,24 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                         // one reveal-loss question leaving the screen asks.
                         if (!await runUnsavedChangesGuard(revealLossGuard, clearReveal)) return;
                         const requestedTargetKey = targetKey;
+                        const signal = actionLifetime.current?.signal;
+                        if (!signal || signal.aborted) return;
                         setBusy(true); setNotice(null);
                         try {
+                            const keyId = randomUUID();
+                            const sealedLabel = await createPrivateLabelClient(context.scope).seal({
+                                owner: { kind: 'team', teamId: context.address.teamId },
+                                binding: teamCredentialExternalApiKeyLabelBinding(keyId),
+                                value: trimmedLabel,
+                                signal,
+                            });
+                            if (currentTargetKey.current !== requestedTargetKey) return;
+                            if (sealedLabel === null) {
+                                setNotice(t('teams.errors.generic'));
+                                return;
+                            }
                             const outcome = await createTeamCredentialExternalApiKey({
-                                scope: context.scope, resourceId, teamMembershipId: membershipId, label: trimmedLabel,
+                                scope: context.scope, resourceId, teamMembershipId: membershipId, keyId, label: sealedLabel,
                                 expiresAt: resolveApiTokenExpiryInstant(expiry, Date.now()),
                                 handlers: {
                                     // Creation's answer is the only copy of the
@@ -609,6 +722,7 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                                         ]);
                                         setReveal({ token: value.token, replacedKey: replacing });
                                         setSecretCopied(false);
+                                        creationBaseline.current = { membershipId, expiry };
                                         setLabel('');
                                         setReplacing(null);
                                     },
@@ -626,6 +740,7 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                                 ]);
                                 setReveal({ token: outcome.value.token, replacedKey: replacing });
                                 setSecretCopied(false);
+                                creationBaseline.current = { membershipId, expiry };
                                 setLabel('');
                                 setReplacing(null);
                             } else applyMutationFailure(outcome.failure);
@@ -649,8 +764,8 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                     ? t('teams.credentials.externalApi.keysEmptyBody')
                     : undefined}
             >
-                {!resolved ? <Item testID="team-credential-external-loading" title={t('common.loading')} loading showChevron={false} /> : null}
-                {keyListTrusted && keys.length === 0 ? (
+                {!resolved && retainedKeys === undefined ? <Item testID="team-credential-external-loading" title={t('common.loading')} loading showChevron={false} /> : null}
+                {retainedKeys !== undefined && keys.length === 0 ? (
                     <Item
                         testID="team-credential-external-empty"
                         title={t('teams.credentials.externalApi.keysEmpty')}
@@ -661,12 +776,12 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                     <Item
                         key={key.keyId}
                         testID={`team-credential-external-key:${key.keyId}`}
-                        title={key.label}
+                        title={keyLabel(key)}
                         // The safe prefix is the only part of a key that may be
                         // shown again; it is enough to tell two keys apart.
                         subtitle={`${key.displayPrefix} · ${keyStatusLine(key, now)}`}
                         detail={view.canManage ? `${t('teams.credentials.externalApi.assignLabel')} ${memberNames.get(key.teamMembershipId) ?? t('teams.credentials.limits.unknownSubject')}` : undefined}
-                        accessibilityLabel={[key.label, keyStatusLine(key, now), ...(view.canManage ? [memberNames.get(key.teamMembershipId) ?? t('teams.credentials.limits.unknownSubject')] : [])].join(', ')}
+                        accessibilityLabel={[keyLabel(key), keyStatusLine(key, now), ...(view.canManage ? [memberNames.get(key.teamMembershipId) ?? t('teams.credentials.limits.unknownSubject')] : [])].join(', ')}
                         disabled={operationBusy}
                         showChevron={false}
                     />
@@ -676,7 +791,7 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                         key={`authorize:${key.keyId}`}
                         testID={`team-credential-external-authorize:${key.keyId}`}
                         title={t('teams.credentials.externalApi.authorize')}
-                        subtitle={key.label}
+                        subtitle={keyLabel(key)}
                         disabled={operationBusy || !keyListTrusted || !context.canMutate}
                         onPress={() => void authorizeKey(key)}
                         showChevron={false}
@@ -687,10 +802,10 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                         key={`replace:${key.keyId}`}
                         testID={`team-credential-external-replace:${key.keyId}`}
                         title={t('secrets.actions.replace')}
-                        disabled={operationBusy}
+                        disabled={operationBusy || !keyListTrusted}
                         onPress={() => {
                             setReplacing(key);
-                            setLabel(key.label);
+                            setLabel(openedKeyLabels[key.keyId] ?? '');
                             setMembershipId(key.teamMembershipId);
                             setMembershipName(memberNames.get(key.teamMembershipId) ?? null);
                         }}
@@ -701,31 +816,23 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                         testID={`team-credential-external-revoke:${key.keyId}`}
                         title={t('common.remove')}
                         destructive
-                        disabled={operationBusy}
+                        disabled={operationBusy || !keyListTrusted}
                         onPress={() => void revokeKey(key)}
                         showChevron={false}
                     />,
                 ]) : null}
-                {listError ? <Item
-                    testID="team-credential-external-retry"
-                    title={t('teams.credentials.externalApi.keysRetry')}
+                {showListRefusal ? <Item
+                    testID={listRefusal.action?.testID ?? 'team-credential-external-list-error'}
+                    title={listRefusal.message}
+                    subtitle={listRefusal.action?.label}
                     loading={listing}
                     disabled={listing}
-                    onPress={listing ? undefined : () => void reload()}
+                    onPress={listing ? undefined : listRefusal.action?.onPress}
                     showChevron={false}
                 /> : null}
             </ItemGroup>
 
-            {view.resource !== null && view.error ? (
-                <ItemGroup description={credentialFailureMessage(view.error)}>
-                    <Item
-                        testID="team-credential-external-resource-retry"
-                        title={t('teams.unavailable.retry')}
-                        onPress={() => void view.reload()}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
+            {refusalLine}
 
             {view.canManage && keys.length > 0 ? (
                 // Revoking every key turns external access off: the page's closing quiet button row.
@@ -737,9 +844,9 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
                         display="destructive"
                         title={t('teams.credentials.externalApi.revokeAll')}
                         loading={operationBusy}
-                        disabled={operationBusy}
+                        disabled={operationBusy || !keyListTrusted}
                         onPress={async () => {
-                            if (operationBusy) return;
+                            if (operationBusy || !keyListTrusted) return;
                             const signal = actionLifetime.current?.signal;
                             if (!signal || signal.aborted) return;
                             const requestedTargetKey = targetKey;

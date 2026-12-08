@@ -10,32 +10,92 @@ import type {
     CapabilityId,
     ChecklistId,
 } from './types';
-import { CapabilityError } from './errors';
+import { CapabilityError, readCapabilityRefusalDetails } from './errors';
+import { readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import type { DetectCliSnapshot } from './snapshots/cliSnapshot';
+import type { AgentSessionFactorySource } from '@/agent/catalog/runtimeEntry';
+import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ManagedInstallationServerOriginV1 } from '@happier-dev/protocol/machines/managed/managedInstallationV1';
+/** Host-private current Machine ingress, never a capability/Action operand. */
+export type MachineSystemTaskResponseContext = Readonly<{
+    admission: NonNullable<import('@/api/rpc/types').RpcHandlerContext['machineAdmission']>;
+    callerAuthority: import('@/api/rpc/types').RpcHandlerContext['callerAuthority'];
+    verifyCurrent: NonNullable<import('@/api/rpc/types').RpcHandlerContext['verifyMachineAdmissionCurrent']>;
+    signal: AbortSignal;
+}>;
+
+/** Shared transient-input admission for an already owned Machine operation. */
+export async function assertMachineSystemTaskResponseCurrent(authorization: unknown, expected: Readonly<{
+    admission: MachineSystemTaskResponseContext['admission'];
+    verifyCurrent(): Promise<boolean>;
+}>): Promise<void> {
+    // The capabilities ingress supplies this private value, never the operand.
+    const response = authorization && typeof authorization === 'object'
+        ? authorization as Partial<MachineSystemTaskResponseContext> : null;
+    const admission = response?.admission;
+    if (!admission || response?.callerAuthority !== 'present_user' || admission.role !== 'manage'
+        || admission.actorAccountId !== expected.admission.actorAccountId
+        || admission.custodianAccountId !== expected.admission.custodianAccountId
+        || admission.machineId !== expected.admission.machineId
+        || admission.installationId !== expected.admission.installationId
+        || admission.encryptionMode !== expected.admission.encryptionMode
+        || !response.signal || response.signal.aborted || typeof response.verifyCurrent !== 'function'
+        || !await response.verifyCurrent() || !await expected.verifyCurrent() || response.signal.aborted) {
+        throw new SystemTaskExecutionError('permission_denied', 'Current operation Machine admission is required');
+    }
+}
+export type CapabilitiesInvokeContext = Readonly<{ signal?: AbortSignal; managedInstallationAuthorization?: ManagedInstallationServerOriginV1;
+    machineSystemTaskResponse?: MachineSystemTaskResponseContext; executeEffects?: CapabilityEffectExecution }>;
+
+/** Host-owned effect facts, not a wire descriptor or caller-selected permission. */
+export type CapabilityEffects = readonly ('private_read' | 'file_write' | 'process' | 'machine_install')[];
+export type CapabilityEffectExecution = <T>(effects: CapabilityEffects, execute: (source?: AgentSessionFactorySource) => Promise<T>,
+    detectRequest?: CapabilitiesDetectRequest) => Promise<T>;
+const UNCLASSIFIED_EFFECTS: CapabilityEffects = ['private_read', 'file_write', 'process'];
 
 export type CapabilitiesDetectContext = {
+    memberNotPrepared?: true;
     accountId?: string;
     cliSnapshot: DetectCliSnapshot | null;
+    readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1) => Promise<ManagedDependencyStatus>;
+    dispose?: () => Promise<void>;
+    /** Host-selected requester scope, never a request operand. Cold inventory
+     * declares member scope without claiming a prepared native binding. */
+    agentInstallExecutionScope?: 'member';
 };
 
-export type CapabilitiesDetectContextBuilder = (requests: CapabilityDetectRequest[]) => Promise<CapabilitiesDetectContext>;
+export type CapabilitiesDetectContextBuilder = (requests: CapabilityDetectRequest[], source?: AgentSessionFactorySource) => Promise<CapabilitiesDetectContext>;
 
 export type Capability = {
     descriptor: CapabilityDescriptor;
+    optionalMethods?: Readonly<Record<string, Readonly<{
+        descriptor: { title?: string };
+        isAvailable(): Promise<boolean>;
+    }>>>;
+    /** Empty means public data only. Unclassified definitions fail closed. */
+    effects?: Readonly<{
+        detect: CapabilityEffects | ((request: CapabilityDetectRequest) => CapabilityEffects);
+        invoke?: Readonly<Record<string, CapabilityEffects | ((request: CapabilitiesInvokeRequest) => CapabilityEffects)>>;
+    }>;
     detect: (args: { request: CapabilityDetectRequest; context: CapabilitiesDetectContext }) => Promise<unknown>;
     invoke?: (args: {
         method: string;
         params?: Record<string, unknown>;
         signal?: AbortSignal;
+        managedInstallationAuthorization?: ManagedInstallationServerOriginV1;
+        machineSystemTaskResponse?: MachineSystemTaskResponseContext;
     }) => Promise<CapabilitiesInvokeResponse>;
 };
 
 export type CapabilitiesService = {
-    describe: () => CapabilitiesDescribeResponse;
-    detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string }>) => Promise<CapabilitiesDetectResponse>;
+    describe: () => Promise<CapabilitiesDescribeResponse>;
+    detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string; executeEffects?: CapabilityEffectExecution }>) => Promise<CapabilitiesDetectResponse>;
     invoke: (
         data: CapabilitiesInvokeRequest,
-        context?: Readonly<{ signal?: AbortSignal }>,
+        context?: CapabilitiesInvokeContext,
     ) => Promise<CapabilitiesInvokeResponse>;
 };
 
@@ -84,13 +144,18 @@ export function createCapabilitiesService(opts: {
         capabilityMap.set(cap.descriptor.id, cap);
     }
 
-    const describe = (): CapabilitiesDescribeResponse => ({
+    const describe = async (): Promise<CapabilitiesDescribeResponse> => ({
         protocolVersion: 1,
-        capabilities: opts.capabilities.map((c) => c.descriptor),
+        capabilities: await Promise.all(opts.capabilities.map(async ({ descriptor, optionalMethods }) => {
+            if (!optionalMethods) return descriptor;
+            const available = await Promise.all(Object.entries(optionalMethods).map(async ([name, method]) =>
+                await method.isAvailable() ? [[name, method.descriptor] as const] : []));
+            return { ...descriptor, methods: { ...descriptor.methods, ...Object.fromEntries(available.flat()) } };
+        })),
         checklists: opts.checklists,
     });
 
-    const detect = async (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string }>): Promise<CapabilitiesDetectResponse> => {
+    const detect: CapabilitiesService['detect'] = async (data, custody) => {
         const selectedChecklistId = data?.checklistId;
         const rawRequests = selectRequestsFromChecklist({
             checklistId: selectedChecklistId,
@@ -102,33 +167,59 @@ export function createCapabilitiesService(opts: {
             mergeOverrides(rawRequests, data?.overrides),
             { bypassCache: data?.bypassCache === true },
         );
-        const checkedAt = Date.now();
-        const context = { ...await opts.buildContext(requests), accountId: custody?.accountId };
-
-        const results: Partial<Record<CapabilityId, CapabilityDetectResult>> = {};
-        for (const req of requests) {
-            const cap = capabilityMap.get(req.id);
-            if (!cap) {
-                results[req.id] = { ok: false, checkedAt, error: { message: `Unknown capability: ${req.id}`, code: 'unknown-capability' } };
-                continue;
-            }
+        // Select the complete effective request before shared discovery: a mixed
+        // checklist must not run its public prefix before a protected refusal.
+        const parentRequests: CapabilityDetectRequest[] = [];
+        const requesterRequests: CapabilityDetectRequest[] = [];
+        const effects = [...new Set(requests.flatMap(request => {
+            const cap = capabilityMap.get(request.id);
+            const definition = cap?.effects?.detect;
+            const selected = cap
+                ? typeof definition === 'function' ? definition(request) : definition ?? UNCLASSIFIED_EFFECTS
+                : [];
+            (selected.length ? requesterRequests : parentRequests).push(request);
+            return selected;
+        }))];
+        const execute = async (selectedRequests: CapabilityDetectRequest[], source?: AgentSessionFactorySource): Promise<CapabilitiesDetectResponse> => {
+            const checkedAt = Date.now();
+            const context = { ...await opts.buildContext(selectedRequests.filter(request => capabilityMap.has(request.id)), source), accountId: custody?.accountId };
 
             try {
-                const dataOut = await cap.detect({ request: req, context });
-                results[req.id] = { ok: true, checkedAt, data: dataOut };
-            } catch (e) {
-                const message = e instanceof Error ? e.message : 'Detect failed';
-                const code = e instanceof CapabilityError ? e.code : 'detect-failed';
-                results[req.id] = { ok: false, checkedAt, error: { message, code } };
-            }
-        }
+                const results: Partial<Record<CapabilityId, CapabilityDetectResult>> = {};
+                for (const req of selectedRequests) {
+                    const cap = capabilityMap.get(req.id);
+                    if (!cap) {
+                        results[req.id] = { ok: false, checkedAt, error: { message: `Unknown capability: ${req.id}`, code: 'unknown-capability' } };
+                        continue;
+                    }
 
-        return { protocolVersion: 1, results };
+                    try {
+                        const dataOut = await cap.detect({ request: req, context });
+                        results[req.id] = { ok: true, checkedAt, data: dataOut };
+                    } catch (e) {
+                        const message = e instanceof Error ? e.message : 'Detect failed';
+                        const code = e instanceof CapabilityError ? e.code : 'detect-failed';
+                        results[req.id] = { ok: false, checkedAt, error: { message, code } };
+                    }
+                }
+                return { protocolVersion: 1, results };
+            } finally {
+                await context.dispose?.();
+            }
+        };
+        if (!effects.length || !custody?.executeEffects) return await execute(requests);
+        // The same effect classification selects placement once. Admit the
+        // physical group before any discovery, and retain public daemon facts
+        // in their owning process instead of asking the requester to infer them.
+        const physical = await custody.executeEffects(effects, source => execute(requesterRequests, source), { requests: requesterRequests });
+        if (!parentRequests.length) return physical;
+        const parent = await execute(parentRequests);
+        return { protocolVersion: 1, results: { ...physical.results, ...parent.results } };
     };
 
     const invoke = async (
         data: CapabilitiesInvokeRequest,
-        context: Readonly<{ signal?: AbortSignal }> = {},
+        context: CapabilitiesInvokeContext = {},
     ): Promise<CapabilitiesInvokeResponse> => {
         const id = data?.id as CapabilityId | undefined;
         const method = typeof data?.method === 'string' ? data.method.trim() : '';
@@ -140,20 +231,41 @@ export function createCapabilitiesService(opts: {
         if (!cap || !cap.invoke) {
             return { ok: false, error: { message: `Unsupported capability: ${String(id)}`, code: 'unsupported-capability' } };
         }
-        if (!Object.prototype.hasOwnProperty.call(cap.descriptor.methods ?? {}, method)) {
+        const optionalMethod = Object.hasOwn(cap.optionalMethods ?? {}, method) ? cap.optionalMethods?.[method] : undefined;
+        if (!Object.hasOwn(cap.descriptor.methods ?? {}, method) && !await optionalMethod?.isAvailable()) {
             return { ok: false, error: { message: `Unsupported method: ${method}`, code: 'unsupported-method' } };
         }
 
         try {
-            return await cap.invoke({
+            const definition = cap.effects?.invoke?.[method];
+            const effects = typeof definition === 'function' ? definition(data) : definition ?? UNCLASSIFIED_EFFECTS;
+            const execute = async () => await cap.invoke!({
                 method,
                 params: data?.params,
                 ...(context.signal ? { signal: context.signal } : {}),
+                ...(context.managedInstallationAuthorization ? { managedInstallationAuthorization: context.managedInstallationAuthorization } : {}),
+                ...(context.machineSystemTaskResponse ? { machineSystemTaskResponse: context.machineSystemTaskResponse } : {}),
             });
+            return effects.length && context.executeEffects
+                ? await context.executeEffects(effects, execute) : await execute();
         } catch (e) {
-            const message = e instanceof Error ? e.message : 'Invoke failed';
-            const code = e instanceof CapabilityError ? e.code : 'invoke-failed';
-            return { ok: false, error: { message, code } };
+            // Native Agent errors also carry a typed code without adopting the
+            // SDK PluginError envelope. Admit only a code token, never prose.
+            const failure = readCapabilityInvokeFailure(e) ?? (
+                e instanceof Error && 'code' in e && typeof e.code === 'string'
+                    && /^[A-Za-z][A-Za-z0-9_-]*(?![\s\S])/.test(e.code)
+                    ? readCapabilityInvokeFailure({ errorCode: e.code,
+                        ...('retryable' in e ? { retryable: e.retryable } : {}),
+                        ...('details' in e ? { details: e.details } : {}),
+                    }) : null
+            );
+            const details = readCapabilityRefusalDetails(e);
+            const failureCause = projectSessionRuntimeFailureCause(e, 'client_start', 'capabilities.invoke');
+            if (failure) return { ok: false, error: { code: failure.errorCode, message: failure.errorCode,
+                ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
+                ...(details ? { details } : {}), ...(failureCause ? { failureCause } : {}) } };
+            return { ok: false, error: { message: 'invoke-failed', code: 'invoke-failed',
+                ...(failureCause ? { failureCause } : {}) } };
         }
     };
 

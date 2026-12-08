@@ -14,16 +14,18 @@ This page is the “source of truth” for:
 
 ## Update channels
 
-Most artifacts are published into channels:
+The preview channel no longer receives updates. [Switch to stable (recommended) or dev](/releases#switching-from-preview). The retirement notice and CLI service follow-up are upcoming 0.2 changes; installing the chosen channel directly remains available.
+
+Stable and dev receive updates; preview is retained for existing installations:
 
 - `stable` (production)
-- `preview` (pre-release / early access)
+- `preview` (retired; receives no new releases)
 - `dev` (rolling nightly / newest public `dev` branch builds)
 
 Only those three names are part of the public user contract.
 Internal release-ring ids are implementation details used by the pipeline/config layer and should not appear in user commands or public docs.
 
-Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Those tags are updated to point at the newest version in that channel.
+Under the hood, channels are implemented using **rolling release tags** (for example `cli-stable`, `cli-preview`, `cli-dev`, `server-preview`, `ui-web-dev`). Active stable/dev tags move to the newest version. Preview tags remain frozen, except the Docker `:preview` compatibility tag follows stable after the next stable publication.
 
 Availability still depends on the artifact. For example, some assets expose all three public rings (`stable`, `preview`, `dev`), while others may currently expose only a subset.
 
@@ -43,9 +45,44 @@ The table below covers all user-facing released assets and how updates work.
 | **UI “embedded” in relay-server npm runner** | Downloaded + cached by the runner (not shipped inside npm tarball) | The runner downloads the UI bundle when needed | Yes (on restart) | Same controls as the runner: `--ui-tag …`, `--without-ui`, or set `HAPPIER_SERVER_UI_DIR` to a fixed directory |
 | **Managed Relay runtime** (`happier relay host …`) | Install the Happier CLI, then run `happier relay host install …` | You rerun `happier relay host install` | No | `happier relay host install` (local or with `--ssh user@host`) |
 | **CLI installer** (`https://happier.dev/install`) | `curl …install \| bash` / `irm …install.ps1` | You rerun it (or use the CLI’s self-update for installer installs) | No | Re-run the installer, or run the lane-specific command (`happier`, `hprev`, or `hdev`) with `self update` |
-| **CLI installer payload** | Installed under `~/.happier/cli{,-preview,-dev}/{versions,current,previous}` with lane-specific shims in `~/.happier/bin` and `~/.local/bin` (or Windows equivalent) | You run `happier self update`, `hprev self update`, `hdev self update`, or rerun the installer | No (but it can show notices) | Installer lanes are `stable` (`happier`), `preview` (`hprev`), and `dev` (`hdev`). You can still target `--channel preview|dev` or `--to versionOrTag` explicitly. |
-| **CLI npm package** (`@happier-dev/cli`) | `npm install -g @happier-dev/cli` | You upgrade the npm package | No (but it can show notices) | `npm install -g @happier-dev/cli@latest` (or `@next` for preview) |
+| **CLI installer payload** | Installed under `~/.happier/cli{,-preview,-dev}/{versions,current,previous}` with lane-specific shims in `~/.happier/bin` and `~/.local/bin` (or Windows equivalent) | You run `happier self update`, `hprev self update`, `hdev self update`, or rerun the installer | No (but it can show notices) | Installer lanes are `stable` (`happier`), `preview` (`hprev`), and `dev` (`hdev`). You can still target `--channel stable|dev` or `--to versionOrTag` explicitly. |
+| **CLI npm package** (`@happier-dev/cli`) | `npm install -g @happier-dev/cli` | You upgrade the npm package | No (but it can show notices) | `npm install -g @happier-dev/cli@latest` (or `@next` for preview, `@dev` for the rolling dev channel) |
 | **Stack npm package** (`@happier-dev/stack`) | `npm install -g @happier-dev/stack` | You upgrade the npm package (or use `hstack self update` runtime install) | No (but it can show notices) | `hstack self update` (recommended in-stack) or `npm install -g @happier-dev/stack@latest` |
+
+## Provisioned guest machines (0.3 development)
+
+Update and Retry install use the same installer as machine creation when they
+need a new guest CLI.
+When you select **Retry install**, review and confirm the retry on the existing machine to continue.
+To update a guest that has
+already enrolled, its provider must offer a native bootstrap transport. With
+other providers, Happier reports `guest_update_not_supported` and keeps the
+installed CLI. Development Homes use their own guest payload. Released Homes
+select the newest signed public CLI on their
+release line, such as `0.3.x`, and channel, then install that exact version. Stable
+Homes use stable releases; preview and dev Homes use only their own channel.
+Updates refuse to cross release lines or replace an installed CLI with an older version.
+If initial setup failed after an SSH guest registered, Retry resumes service setup
+on the same guest using its installed CLI and existing enrollment.
+If the guest is online and the installation still reports that the requester’s
+Home is unavailable, wait for Home to recover and select **Retry install**. Retry
+uses the installed CLI to finish the reviewed creation policies. Any
+administrator policy you saved on the guest takes precedence.
+If a development Home's guest payload is unavailable, choose a connected
+controller with that payload, then retry. An older Home that does not advertise
+its guest CLI source must be updated before managed installation can continue.
+
+In current development source, launch source controllers through the Stack
+wrapper after the source producer has prepared the guest payload. The launcher
+passes that payload to the controller; starting a CLI does not build it.
+
+If a provisioned machine cannot connect and its controller is offline, restore
+the controller with a compatible CLI and its existing Account/Home profile, then
+run the machine's Update or Retry install. Development Home payloads are supplied
+by that controller; the guest cannot download them through public self-update.
+A Home responding to a health check can still require a newer compatible CLI.
+An older guest that cannot provide diagnostic reports returns
+`guest_cli_incompatible` when inspected; use Retry install to replace its CLI.
 
 ## Integrity verification (binaries + bundles)
 
@@ -118,16 +155,17 @@ Inspect or change the default release channel followed by the `happier` shim:
 ```bash
 happier self release-channel status
 happier self release-channel use stable
-happier self release-channel use preview
 happier self release-channel use dev
 ```
 
 If this computer has a default-following automatic startup entry, the release-channel switch also runs or prompts for the background-service follow-up so automatic startup uses the selected lane.
 
-Preview channel:
+Switch from preview with the upcoming retirement update:
 
 ```bash
-happier self update --channel=preview
+hprev self update --channel=stable
+# Or dev
+hprev self update --dev
 ```
 
 Dev channel:
@@ -136,7 +174,7 @@ Dev channel:
 hdev self update
 ```
 
-Pin to a specific version (or rolling tag like `latest`/`next`):
+Pin to a specific published version:
 
 ```bash
 happier self update --to 0.1.2
@@ -148,6 +186,13 @@ restarts the service on the new version. If the service does not come back on it
 version is put back and restarted, and the update reports that it was rolled back (or, if even the
 previous version does not come back, that it failed). On Windows, `self update` stops the
 background service and ends running sessions before it switches versions, as the installer does.
+
+If you created your own systemd service, save your work and restart that service on its host after installing the update. In current development source, the **Updates** screen shows the installed CLI version and asks for a restart when the daemon still runs a different version.
+
+In current development source (not yet released), Windows self-update also repairs a legacy
+PowerShell task action before restarting its service, using the native hidden launcher. It keeps
+the service's existing startup preference and Desktop ownership. Custom command prefixes that
+cannot be preserved are kept with a repair warning.
 
 Rerunning the installer is also a valid update path:
 
@@ -167,6 +212,12 @@ Preview:
 
 ```bash
 npm install -g @happier-dev/cli@next
+```
+
+For the rolling nightly channel, install the explicit `dev` dist-tag:
+
+```bash
+npm install -g @happier-dev/cli@dev
 ```
 
 ## Installers & binaries (what’s automatic vs manual)

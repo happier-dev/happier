@@ -1,10 +1,14 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { ConfiguredSshHostsV1Schema } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
 
 import { discoverConfiguredSshHosts } from './discoverConfiguredSshHosts.js';
+import { createSystemTasksRunner } from '../systemTasks/interactiveTaskKinds.js';
+import { createDiscoverConfiguredSshHostsSystemTaskKind, DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND } from '../systemTasks/ssh/discoverConfiguredSshHosts.js';
 
 function createHomeFixture(): string {
   const homeDir = join(tmpdir(), `happier-ssh-discovery-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -20,6 +24,51 @@ function writeHomeFile(homeDir: string, relativePath: string, text: string): str
 }
 
 describe('discoverConfiguredSshHosts', () => {
+  it('returns a known-empty inventory when optional SSH files and include directories are absent', async () => {
+    const homeDir = createHomeFixture();
+    expect(await discoverConfiguredSshHosts({ homeDir })).toEqual([]);
+
+    writeHomeFile(homeDir, '.ssh/config', 'Include missing.conf missing.d/*.conf\n');
+    expect(await discoverConfiguredSshHosts({ homeDir })).toEqual([]);
+  });
+
+  it.each(['config', 'known_hosts', 'included.conf', 'conf.d'] as const)(
+    'preserves a permission failure while reading %s instead of claiming an empty inventory',
+    async (source) => {
+      const homeDir = createHomeFixture();
+      if (source === 'included.conf') writeHomeFile(homeDir, '.ssh/config', 'Include included.conf\n');
+      if (source === 'conf.d') writeHomeFile(homeDir, '.ssh/config', 'Include conf.d/*.conf\n');
+      const inaccessiblePath = join(homeDir, '.ssh', source);
+      const permissionError = Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+
+      // The filesystem adapter is the OS boundary; parsing and Include traversal stay real.
+      await expect(discoverConfiguredSshHosts({ homeDir, fs: {
+        readFile: async (path, encoding) => {
+          if (path === inaccessiblePath) throw permissionError;
+          return await readFile(path, encoding);
+        },
+        readdir: async (path, options) => {
+          if (path === inaccessiblePath) throw permissionError;
+          return await readdir(path, options);
+        },
+      } })).rejects.toBe(permissionError);
+    },
+  );
+
+  it('publishes a task failure when an existing SSH config cannot be read as a file', async () => {
+    const homeDir = createHomeFixture();
+    mkdirSync(join(homeDir, '.ssh/config'));
+    const runner = createSystemTasksRunner({ kinds: {
+      [DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND]: createDiscoverConfiguredSshHostsSystemTaskKind({ homeDir }),
+    } });
+    await runner.start({ taskId: 'ssh-discovery', kind: DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND, params: {} });
+
+    expect(await runner.wait({ taskId: 'ssh-discovery' })).toMatchObject({
+      ok: false,
+      error: { code: 'system_task_failed' },
+    });
+  });
+
   it('discovers concrete SSH config hosts with hostname, username, and port', async () => {
     const homeDir = createHomeFixture();
     const configPath = writeHomeFile(homeDir, '.ssh/config', `
@@ -44,6 +93,7 @@ Host web-*,db?
 `);
 
     const hosts = await discoverConfiguredSshHosts({ homeDir });
+    expect(ConfiguredSshHostsV1Schema.parse(hosts)).toEqual(hosts);
 
     expect(hosts.map(({ alias, hostname, username, port, source, sourcePath }) => ({
       alias,
@@ -189,38 +239,34 @@ alpha.example.test ssh-ed25519 AAAA
     expect(new Set(first.map(({ id }) => id)).size).toBe(first.length);
   });
 
-  it('preserves distinct config aliases that resolve to the same SSH target', async () => {
+  it('collapses aliases of one destination while retaining distinct ports and users', async () => {
     const homeDir = createHomeFixture();
     writeHomeFile(homeDir, '.ssh/config', `
-Host prod prod-short
-  HostName prod.example.test
+Host local local-alias
+  HostName 127.0.0.1
   User deploy
-  Port 2206
+Host explicit-default
+  HostName 127.0.0.1
+  User deploy
+  Port 22
+Host local-admin
+  HostName 127.0.0.1
+  User admin
+`);
+    writeHomeFile(homeDir, '.ssh/known_hosts', `
+127.0.0.1 ssh-ed25519 AAAA
+[127.0.0.1]:22 ssh-ed25519 AAAA
+[127.0.0.1]:53210 ssh-ed25519 AAAA
+[127.0.0.1]:53210 ssh-rsa AAAA
+[127.0.0.1]:53617 ssh-ed25519 AAAA
 `);
 
     const hosts = await discoverConfiguredSshHosts({ homeDir });
-
-    expect(hosts.map(({ alias, hostname, username, port, source }) => ({
-      alias,
-      hostname,
-      username,
-      port,
-      source,
-    }))).toEqual([
-      {
-        alias: 'prod',
-        hostname: 'prod.example.test',
-        username: 'deploy',
-        port: 2206,
-        source: 'ssh-config',
-      },
-      {
-        alias: 'prod-short',
-        hostname: 'prod.example.test',
-        username: 'deploy',
-        port: 2206,
-        source: 'ssh-config',
-      },
+    expect(hosts.map(({ alias, hostname, username, port }) => [alias, hostname, username, port])).toEqual([
+      ['local', '127.0.0.1', 'deploy', null],
+      ['local-admin', '127.0.0.1', 'admin', null],
+      ['127.0.0.1', '127.0.0.1', null, 53210],
+      ['127.0.0.1', '127.0.0.1', null, 53617],
     ]);
   });
 });

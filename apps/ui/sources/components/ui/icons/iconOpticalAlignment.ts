@@ -26,3 +26,40 @@ export const ICON_LABEL_OPTICAL_NUDGE_PX = 0.7;
 export const ICON_LABEL_OPTICAL_NUDGE_STYLE: { transform: { translateY: number }[] } = {
     transform: [{ translateY: ICON_LABEL_OPTICAL_NUDGE_PX }],
 };
+
+/**
+ * How much of a glyph slot a brand mark (an Agent, provider or service logo) takes beside interface glyphs.
+ *
+ * Interface glyphs (Phosphor) keep their drawing inside a padded live area, so an 18 px chip glyph inks about
+ * 15.5-16.5 px (measured in the composer: shield 15 x 16.5, rocket 16 x 15.5). Brand artwork is trimmed to its box
+ * and mostly solid, so drawn at the slot size it inks the whole 18 px and reads a size larger than the glyphs
+ * beside it. Three quarters of the slot, before the mark's own optical scale (`pickerIconScale`, which only evens
+ * marks against each other), lands a solid mark on the glyphs' visual weight. `resolveBrandMarkGlyphSlotPx` is the
+ * one place that applies it (`AgentGlyphSlotMark` draws an Agent's mark through it).
+ */
+const BRAND_MARK_GLYPH_SLOT_RATIO = 0.75;
+
+/** The drawn size of a brand mark in a glyph slot of `slotPx`; `markScale` is the mark's own optical scale. */
+export function resolveBrandMarkGlyphSlotPx(slotPx: number, markScale = 1): number {
+    return Math.round(slotPx * BRAND_MARK_GLYPH_SLOT_RATIO * markScale);
+}
+
+/**
+ * An interface glyph's ink across its slot: what is left is its own side bearing. Measured in the composer at 18 px
+ * (path bounds, 2026-12-01): shield 13.5, rocket 14.2, "+" 12, so 14 of 18 (a 2 px bearing each side).
+ */
+const INTERFACE_GLYPH_INK_RATIO = 14 / 18;
+
+/** The empty room an interface glyph leaves each side of its `slotPx` slot. */
+export function resolveInterfaceGlyphBearingPx(slotPx: number): number {
+    return (slotPx * (1 - INTERFACE_GLYPH_INK_RATIO)) / 2;
+}
+
+/**
+ * How far a brand mark's slot gives back each side when the mark stands beside a label (a composer chip): the empty
+ * room the smaller mark leaves past an interface glyph's own side bearing, so mark→label and edge→mark read as
+ * glyph→label and edge→glyph (owner, 2026-12-01: the GPT mark's label stood ~1 px further off than the shield's).
+ */
+export function resolveBrandMarkSlotTrimPx(slotPx: number, markPx: number): number {
+    return Math.max(0, (slotPx - markPx) / 2 - resolveInterfaceGlyphBearingPx(slotPx));
+}

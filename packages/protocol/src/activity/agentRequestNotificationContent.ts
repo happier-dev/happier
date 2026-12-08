@@ -1,3 +1,4 @@
+import { projectNotificationQuestion } from '../push/notificationQuestionActions.js';
 import {
   buildAgentRequestSemanticSummary,
   requiresFullFormForRemoteUserAction,
@@ -14,6 +15,8 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
   turnId?: string;
   toolName: string;
   toolInput?: unknown;
+  /** The host's display name for the tool (see `AgentRequestSemanticSummary.toolLabel`). */
+  toolLabel?: string | null;
   toolDetails?: string | null;
   includeMessageText?: boolean;
 }>): Readonly<{
@@ -32,18 +35,25 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
     kind: params.kind,
     toolName: params.toolName,
     toolInput: params.toolInput,
+    toolLabel: params.toolLabel,
   });
   const fullFormRequired = params.kind === 'user_action' && requiresFullFormForRemoteUserAction(summary.questions);
+  const question = params.includeMessageText !== false && params.turnId ? projectNotificationQuestion(summary) : null;
   const toolDetails = params.includeMessageText === false ? null : !fullFormRequired && typeof params.toolDetails === 'string' && params.toolDetails.trim()
     ? params.toolDetails.trim()
     : summarizeToolInputForNotification(params.toolName, params.toolInput);
-  const body = params.kind === 'user_action'
-    ? toolDetails
-      ? `${agentDisplayName} needs your input for ${summary.normalizedToolLabel}\n${toolDetails}`
-      : `${agentDisplayName} needs your input for ${summary.normalizedToolLabel}`
-    : toolDetails
-      ? `${agentDisplayName} asks permission to use ${summary.normalizedToolLabel}\n${toolDetails}`
-      : `${agentDisplayName} asks permission to use ${summary.normalizedToolLabel}`;
+  const includeText = params.includeMessageText !== false;
+  const body = question?.body ?? (params.kind === 'user_action'
+    ? !includeText
+      ? `${agentDisplayName} needs your input`
+      : toolDetails
+        ? `${agentDisplayName} needs your input for ${summary.toolLabel}\n${toolDetails}`
+        : `${agentDisplayName} needs your input for ${summary.toolLabel}`
+    : !includeText
+      ? `${agentDisplayName} asks for permission`
+      : toolDetails
+        ? `${agentDisplayName} asks permission to use ${summary.toolLabel}\n${toolDetails}`
+        : `${agentDisplayName} asks permission to use ${summary.toolLabel}`);
 
   return {
     title,
@@ -52,7 +62,8 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
       sessionId: params.sessionId,
       requestId: params.requestId,
       ...(params.turnId ? { turnId: params.turnId } : {}),
-      tool: params.toolName,
+      ...(question ? { questionAnswerV1: question.descriptor } : {}),
+      ...(includeText ? { tool: params.toolName } : {}),
       type,
       kind: params.kind,
     },

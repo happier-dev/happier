@@ -4,9 +4,65 @@ import type { ClientConnection } from "@/app/events/eventPayloadTypes";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { observeSessionScopedBindingStage } from "@/app/monitoring/metrics/sessionBindingMetrics";
 import { db } from "@/storage/db";
+import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Tx } from "@/storage/inTx";
-import { readSessionMachineBindingStateInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { readSessionMachineBindingAdmissionInTx, readSessionMachineBindingStateInTx, type SessionMachineBindingState } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { buildMachineAdmissionFactsSelect, projectActiveMachineAdmissionFromFacts } from '@/app/machines/machineAccess';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { warn } from "@/utils/logging/log";
+
+/** One current exact tuple, with the facts its binding and Machine admission owners reuse. */
+export async function readCurrentSessionScopedMachineAccessFactsInTx(params: Readonly<{
+    tx: Tx; accountId: string; machineId: string; sessionId: string;
+}>) {
+    const access = await params.tx.accessKey.findUnique({
+        where: { accountId_machineId_sessionId: {
+            accountId: params.accountId, machineId: params.machineId, sessionId: params.sessionId,
+        } },
+        select: {
+            machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.accountId)) },
+            session: { select: { accountId: true, originKind: true, originRunId: true } },
+        },
+    });
+    return access && { ...access, machine: decodeMachineStoredContent(access.machine) };
+}
+
+type CurrentSessionScopedMachineAccessFacts = Awaited<ReturnType<typeof readCurrentSessionScopedMachineAccessFactsInTx>>;
+
+/** INIT admits current Use once. Continuations carry only the exact Session
+ * binding; the receiver's TransferSessionStore owns the admitted operation.
+ */
+export async function readCurrentSessionScopedMachineAdmissionInTx(params: Readonly<{
+    tx: Tx; accountId: string; machineId: string; sessionId: string;
+    phase: 'init' | 'continuation';
+}>): Promise<SocketRpcMachineAdmissionContextV1 | null> {
+    if (params.phase === 'continuation') {
+        const binding = await params.tx.accessKey.findUnique({
+            where: { accountId_machineId_sessionId: {
+                accountId: params.accountId, machineId: params.machineId, sessionId: params.sessionId,
+            } },
+            select: {
+                session: { select: { accountId: true } },
+                machine: { select: { accountId: true, installationId: true,
+                    account: { select: { encryptionMode: true } } } },
+            },
+        });
+        if (!binding || binding.session.accountId !== params.accountId || !binding.machine.installationId) return null;
+        const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(binding.machine.account);
+        if (mode.status !== 'ready') return null;
+        // This role describes the held transfer; it grants no new Machine work.
+        return { actorAccountId: params.accountId, custodianAccountId: binding.machine.accountId,
+            machineId: params.machineId, installationId: binding.machine.installationId,
+            role: binding.machine.accountId === params.accountId ? 'manage' : 'use', encryptionMode: mode.mode };
+    }
+    const facts = await readCurrentSessionScopedMachineAccessFactsInTx(params);
+    if (!facts || facts.session.accountId !== params.accountId) return null;
+    return projectActiveMachineAdmissionFromFacts(params.tx, facts.machine, params.accountId);
+}
+
 
 export type SessionScopedBindingProof = "owner-session" | "machine-access-key";
 
@@ -19,12 +75,7 @@ export type SessionScopedSocketBinding = Readonly<{
 export type SessionScopedSocketBindingCacheWarmState = Readonly<{
     session: Readonly<{
         active: boolean;
-        lastActiveAt: Date | null;
     }>;
-    machine: Readonly<{
-        active: boolean;
-        lastActiveAt: Date | null;
-    }> | null;
 }>;
 
 type SessionScopedBindingResolution =
@@ -63,43 +114,47 @@ export async function hasCurrentMachineAccessForSessionInTx(params: Readonly<{
     return false;
 }
 
-/** Revalidates the exact machine/session access relationship inside the caller's transaction. */
-export async function hasCurrentSessionScopedMachineAccessInTx(params: Readonly<{
+type SessionScopedMachineBinding = Readonly<{
     tx: Tx;
     accountId: string;
     machineId: string;
     sessionId: string;
     /** Prepared append already holds its Account/Session/resource parents. */
     lockAuthority?: boolean;
-}>): Promise<boolean> {
-    if (params.lockAuthority && getDbProviderFromEnv(process.env, 'postgres') === 'postgres') {
+    currentFacts?: CurrentSessionScopedMachineAccessFacts;
+}>;
+
+async function readCurrentSessionScopedMachineBindingInTx(params: SessionScopedMachineBinding): ReturnType<typeof readSessionMachineBindingAdmissionInTx> {
+    if (params.lockAuthority && resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
         const machines = await params.tx.$queryRawUnsafe<Array<{ id: string }>>('SELECT "id" FROM "Machine" WHERE "id" = $1 FOR SHARE', params.machineId);
-        if (machines.length === 0) return false;
+        if (machines.length === 0) return { state: "missing" };
         const keys = await params.tx.$queryRawUnsafe<Array<{ accountId: string }>>(
             'SELECT "accountId" FROM "AccessKey" WHERE "accountId" = $1 AND "machineId" = $2 AND "sessionId" = $3 FOR SHARE',
             params.accountId, params.machineId, params.sessionId,
         );
         // An absent lookup does not lock a future tuple. Do not borrow a key
         // created after this authority read from the unlocked ordinary reread.
-        if (keys.length === 0) return false;
+        if (keys.length === 0) return { state: "missing" };
     }
-    const accessKey = await params.tx.accessKey.findUnique({
-        where: {
-            accountId_machineId_sessionId: {
-                accountId: params.accountId,
-                machineId: params.machineId,
-                sessionId: params.sessionId,
-            },
-        },
-        select: {
-            machine: { select: { revokedAt: true, replacedByMachineId: true } },
-            session: { select: { accountId: true } },
-        },
-    });
-    return accessKey !== null
-        && accessKey.session.accountId === params.accountId
-        && classifyMachineAvailabilityState(accessKey.machine) === "available"
-        && await readSessionMachineBindingStateInTx(params.tx, params) === "available";
+    const accessKey = !params.lockAuthority && params.currentFacts !== undefined
+        ? params.currentFacts
+        : await readCurrentSessionScopedMachineAccessFactsInTx(params);
+    if (!accessKey || accessKey.session.accountId !== params.accountId
+        || classifyMachineAvailabilityState(accessKey.machine) !== "available") return { state: "missing" };
+    return readSessionMachineBindingAdmissionInTx(params.tx, params, accessKey);
+}
+
+async function readCurrentSessionScopedMachineAccessStateInTx(params: SessionScopedMachineBinding) {
+    return (await readCurrentSessionScopedMachineBindingInTx(params)).state;
+}
+
+export async function readCurrentAttachedRunMachineAdmissionInTx(params: SessionScopedMachineBinding): Promise<SocketRpcMachineAdmissionContextV1 | null> {
+    return (await readCurrentSessionScopedMachineBindingInTx(params)).receipt ?? null;
+}
+
+/** Revalidates the exact machine/session access relationship inside the caller's transaction. */
+export async function hasCurrentSessionScopedMachineAccessInTx(params: SessionScopedMachineBinding): Promise<boolean> {
+    return await readCurrentSessionScopedMachineAccessStateInTx(params) === "available";
 }
 
 type SessionActionRpcSourceBinding = Readonly<{
@@ -113,31 +168,55 @@ type SessionActionRpcSourceBinding = Readonly<{
 }>;
 
 /** Current persisted half of the already-admitted publisher source proof. */
-export async function hasCurrentSessionActionRpcSourceBindingInTx(tx: Tx, params: SessionActionRpcSourceBinding): Promise<boolean> {
-    const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: {
-        installationId: true, kind: true, revokedAt: true, replacedByMachineId: true,
-    } });
-    if (classifyMachineAvailabilityState(machine) !== 'available'
-        || machine?.kind === 'ephemeral_session_runner' || machine?.installationId !== params.installationId
-        || !await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: params.accountId,
-            machineId: params.machineId, sessionId: params.sourceSessionId, lockAuthority: params.lockAuthority })) return false;
+async function readCurrentSessionActionRpcSourceBindingInTx(tx: Tx, params: SessionActionRpcSourceBinding): Promise<SessionMachineBindingState> {
+    let state: SessionMachineBindingState;
+    if (params.lockAuthority) {
+        const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: {
+            installationId: true, kind: true, revokedAt: true, replacedByMachineId: true,
+        } });
+        if (classifyMachineAvailabilityState(machine) !== 'available'
+            || machine?.kind === 'ephemeral_session_runner' || machine?.installationId !== params.installationId) return "missing";
+        state = await readCurrentSessionScopedMachineAccessStateInTx({ tx, accountId: params.accountId,
+            machineId: params.machineId, sessionId: params.sourceSessionId, lockAuthority: params.lockAuthority });
+    } else {
+        const currentFacts = await readCurrentSessionScopedMachineAccessFactsInTx({
+            tx, accountId: params.accountId, machineId: params.machineId, sessionId: params.sourceSessionId,
+        });
+        if (!currentFacts || classifyMachineAvailabilityState(currentFacts.machine) !== 'available'
+            || currentFacts.machine.kind === 'ephemeral_session_runner'
+            || currentFacts.machine.installationId !== params.installationId) return "missing";
+        state = await readCurrentSessionScopedMachineAccessStateInTx({ tx, accountId: params.accountId,
+            machineId: params.machineId, sessionId: params.sourceSessionId, currentFacts });
+    }
+    if (state !== "available") return state;
     if (params.targetSessionId && params.targetSessionId !== params.sourceSessionId) {
         const target = await tx.session.findUnique({ where: { id: params.targetSessionId }, select: { accountId: true } });
-        if (target?.accountId !== params.accountId) return false;
+        if (target?.accountId !== params.accountId) return "missing";
     }
-    return true;
+    return "available";
 }
 
-/** The installed daemon may attest original Session facts only while it hosts that Account's Session. */
-export async function hasCurrentSessionActionRpcSourceBinding(params: SessionActionRpcSourceBinding & Readonly<{
+export async function hasCurrentSessionActionRpcSourceBindingInTx(tx: Tx, params: SessionActionRpcSourceBinding): Promise<boolean> {
+    return await readCurrentSessionActionRpcSourceBindingInTx(tx, params) === "available";
+}
+
+type InstalledSessionActionRpcSource = SessionActionRpcSourceBinding & Readonly<{
     resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>;
-}>): Promise<boolean> {
-    if (!params.resolveCurrentSessionMachine) return false;
-    if (!await hasCurrentSessionActionRpcSourceBindingInTx(db, params)) return false;
+}>;
+
+/** The installed daemon may attest original Session facts only while it hosts that Account's Session. */
+export async function readCurrentSessionActionRpcSourceBinding(params: InstalledSessionActionRpcSource): Promise<SessionMachineBindingState> {
+    if (!params.resolveCurrentSessionMachine) return "missing";
+    const state = await readCurrentSessionActionRpcSourceBindingInTx(db, params);
+    if (state !== "available") return state;
     try {
         return await params.resolveCurrentSessionMachine({ accountId: params.accountId, sessionId: params.sourceSessionId }) === params.machineId
-            && await hasCurrentSessionActionRpcSourceBindingInTx(db, params);
-    } catch { return false; }
+            ? "available" : "missing";
+    } catch { return "missing"; }
+}
+
+export async function hasCurrentSessionActionRpcSourceBinding(params: InstalledSessionActionRpcSource): Promise<boolean> {
+    return await readCurrentSessionActionRpcSourceBinding(params) === "available";
 }
 
 function normalizeNonEmptyString(value: unknown): string | null {
@@ -161,7 +240,7 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
         const startedAt = Date.now();
         const session = await db.session.findUnique({
             where: { id: sessionId },
-            select: { accountId: true, active: true, lastActiveAt: true },
+            select: { accountId: true, active: true },
         });
         if (!session || session.accountId !== params.userId) {
             observeSessionScopedBindingStage({
@@ -186,15 +265,13 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
             cacheWarmState: {
                 session: {
                     active: session.active,
-                    lastActiveAt: session.lastActiveAt,
                 },
-                machine: null,
             },
         };
     }
 
     const startedAt = Date.now();
-    const accessKey = await db.accessKey.findUnique({
+    const rawAccessKey = await db.accessKey.findUnique({
             where: {
                 accountId_machineId_sessionId: {
                     accountId: params.userId,
@@ -207,23 +284,25 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
                 session: {
                     select: {
                         active: true,
-                        lastActiveAt: true,
+                        accountId: true,
+                        originKind: true,
+                        originRunId: true,
                     },
                 },
                 machine: {
-                    select: {
-                        active: true,
-                        lastActiveAt: true,
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                    },
+                    select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.userId)),
                 },
             },
         });
+    const accessKey = rawAccessKey && { ...rawAccessKey, machine: decodeMachineStoredContent(rawAccessKey.machine) };
+    const bindingFacts = accessKey && typeof accessKey.session?.accountId === "string"
+        && Array.isArray((accessKey.machine as { grants?: unknown } | null)?.grants)
+        ? accessKey
+        : undefined;
     if (
         !accessKey
         || classifyMachineAvailabilityState(accessKey.machine) !== "available"
-        || await readSessionMachineBindingStateInTx(db, { accountId: params.userId, sessionId, machineId }) !== "available"
+        || await readSessionMachineBindingStateInTx(db, { accountId: params.userId, sessionId, machineId }, bindingFacts) !== "available"
     ) {
         observeSessionScopedBindingStage({
             stage: "machine_access_key_lookup",
@@ -248,17 +327,26 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
         cacheWarmState: {
             session: {
                 active: accessKey.session.active,
-                lastActiveAt: accessKey.session.lastActiveAt,
-            },
-            machine: {
-                active: accessKey.machine.active,
-                lastActiveAt: accessKey.machine.lastActiveAt,
             },
         },
     };
 }
 
-export function readSessionScopedSocketBinding(socket: Socket): SessionScopedSocketBinding | null {
+/**
+ * The resource identity a connected socket's rooms and connection record are keyed by. A
+ * Session-scoped socket uses the identity its handshake admitted, so Session-delete and
+ * Machine revoke/replacement evictions (`getMachineBoundSessionSocketRoom`) reach it.
+ */
+export function resolveSocketResourceIdentity(data: unknown): Readonly<{ sessionId?: string; machineId?: string }> {
+    const raw = (data ?? {}) as { sessionId?: unknown; machineId?: unknown };
+    const binding = readSessionScopedSocketBinding({ data: raw });
+    const sessionId = binding?.sessionId ?? (typeof raw.sessionId === "string" ? raw.sessionId : undefined);
+    const machineId = binding ? binding.machineId ?? undefined
+        : typeof raw.machineId === "string" ? raw.machineId : undefined;
+    return { ...(sessionId !== undefined ? { sessionId } : {}), ...(machineId !== undefined ? { machineId } : {}) };
+}
+
+export function readSessionScopedSocketBinding(socket: Pick<Socket, 'data'>): SessionScopedSocketBinding | null {
     const binding = (socket.data as { sessionScopedBinding?: unknown } | undefined)?.sessionScopedBinding;
     if (!binding || typeof binding !== "object") return null;
     const candidate = binding as Record<string, unknown>;
@@ -299,17 +387,78 @@ async function canUseSessionScopedRpcMethodWithMachineAccessKey(params: Readonly
         return false;
     }
 
-    const machineId = binding.machineId;
-    if (!machineId) {
+    if (!binding.machineId) {
         return false;
     }
 
-    return hasCurrentSessionScopedMachineAccessInTx({
-        tx: db,
-        accountId: params.accountId,
-        sessionId: binding.sessionId,
-        machineId,
+    // Connect admitted this Machine access for the socket's own Account; the access owner pushes
+    // its withdrawal.
+    return (params.socket.data as { userId?: unknown } | undefined)?.userId === params.accountId
+        && !withdrawnSessionScopedMachineAccess.has(params.socket);
+}
+
+/**
+ * Session-scoped sockets whose Machine access the access owner withdrew after connect admission.
+ * Withdrawal arrives as `receiveMachineAccessLoss` (grant removal through `machineAccessEffects`,
+ * Machine revoke, replacement or installation change; local and cluster). Machine revoke and
+ * Session deletion also disconnect the bound socket. The admitted publisher keeps finishing its
+ * work (ruling 2026-10-29); new RPC registration and calls are refused from the withdrawal on.
+ */
+const withdrawnSessionScopedMachineAccess = new WeakSet<object>();
+
+type MachineAccessLossSubscription = (
+    listener: (input: Readonly<{ accountId: string; machineId: string }>) => void,
+) => () => void;
+
+/** Subscribe before `confirmSessionScopedMachineAccess`; release on disconnect. */
+export function watchSessionScopedMachineAccess(params: Readonly<{
+    socket: Pick<Socket, 'data' | 'connected'>;
+    accountId: string;
+    onMachineAccessLoss: MachineAccessLossSubscription;
+}>): () => void {
+    const binding = readSessionScopedSocketBinding(params.socket);
+    const machineId = binding?.proof === "machine-access-key" ? binding.machineId : null;
+    if (!params.socket.connected || !machineId) return () => {};
+    return params.onMachineAccessLoss(input => {
+        if (input.accountId === params.accountId && input.machineId === machineId) {
+            withdrawnSessionScopedMachineAccess.add(params.socket);
+        }
     });
+}
+
+/**
+ * One access read after the watch is registered closes the connect window: a withdrawal that
+ * committed between the handshake admission read and the subscription is observed here.
+ */
+export async function confirmSessionScopedMachineAccess(params: Readonly<{
+    socket: Pick<Socket, 'data'>;
+    accountId: string;
+}>): Promise<void> {
+    const binding = readSessionScopedSocketBinding(params.socket);
+    if (binding?.proof !== "machine-access-key" || !binding.machineId) return;
+    if (!await hasCurrentSessionScopedMachineAccessInTx({
+        tx: db, accountId: params.accountId, sessionId: binding.sessionId, machineId: binding.machineId,
+    })) withdrawnSessionScopedMachineAccess.add(params.socket);
+}
+
+/**
+ * Cluster backstop for the access-loss push: another node's withdrawal reaches this node as an
+ * at-most-once Redis Pub/Sub `serverSideEmit`. When this node's adapter subscriber is ready again
+ * (`onSocketClusterAdapterResubscribed`), re-read the access once for each local Session-scoped
+ * socket that is still admitted, and withdraw any that lost it. Nothing runs on the RPC path.
+ */
+export async function reconfirmSessionScopedMachineAccess(sockets: Iterable<Pick<Socket, 'data'>>): Promise<void> {
+    for (const socket of [...sockets]) {
+        if (withdrawnSessionScopedMachineAccess.has(socket)) continue;
+        const accountId = (socket.data as { userId?: unknown } | undefined)?.userId;
+        if (typeof accountId !== "string") continue;
+        try {
+            await confirmSessionScopedMachineAccess({ socket, accountId });
+        } catch (error) {
+            warn({ module: "session-scoped-binding", event: "access_reconfirm_failed", error },
+                "Session-scoped Machine access re-check after Redis resubscription failed; the access stays admitted");
+        }
+    }
 }
 
 export async function canRegisterSessionScopedRpcMethod(params: Readonly<{
@@ -361,6 +510,18 @@ export function canTargetSessionFromSocket(params: Readonly<{
     return scopedSessionIds.every((scopedSessionId) => scopedSessionId === sessionId);
 }
 
+/**
+ * Whether a socket may read a Session's Machine access key (`access-key-get`).
+ *
+ * Unlike RPC admission (`canUseSessionScopedRpcMethodWithMachineAccessKey`), which holds the connect-time
+ * fact and reads no access per call, a Machine-bound Session-scoped socket re-reads its Machine access
+ * here. This is deliberate: the request releases key material, it is one request (not a publisher
+ * event), and its handler opens a read for the key anyway, so the live read costs one row on a path
+ * that already reads. It also closes the one window the held fact leaves open, an access loss whose
+ * cross-node push this node missed (until `reconfirmSessionScopedMachineAccess`), at the point where
+ * a stale admission would hand out a secret. A withdrawal commits before it is pushed, so this read
+ * refuses whenever the held fact would; the two differ only in that this one also sees a missed push.
+ */
 export async function canReadAccessKeyFromSessionScopedSocket(params: Readonly<{
     socket: Socket;
     connection: ClientConnection;
@@ -394,41 +555,13 @@ export async function canReadAccessKeyFromSessionScopedSocket(params: Readonly<{
     });
 }
 
-export async function canPublishFromSessionScopedSocket(params: Readonly<{
+/** The connect-admitted Machine-bound publisher of exactly this Session. */
+export function isMachineBoundPublisherSocketForSession(params: Readonly<{
     socket: Socket;
     connection: ClientConnection;
     sessionId: string;
-    requireMachineBinding?: boolean;
-}>): Promise<boolean> {
-    if (params.connection.connectionType !== "session-scoped") {
-        return false;
-    }
-    if (!canTargetSessionFromSocket(params)) {
-        return false;
-    }
-
+}>): boolean {
+    if (params.connection.connectionType !== "session-scoped" || !canTargetSessionFromSocket(params)) return false;
     const binding = readSessionScopedSocketBinding(params.socket);
-    if (!binding) {
-        return false;
-    }
-    if (params.requireMachineBinding === true) {
-        if (binding.proof !== "machine-access-key") {
-            return false;
-        }
-        const machineId = binding.machineId;
-        if (!machineId) {
-            return false;
-        }
-
-        const available = await hasCurrentSessionScopedMachineAccessInTx({
-            tx: db,
-            accountId: params.connection.userId,
-            machineId,
-            sessionId: binding.sessionId,
-        });
-        if (!available) {
-            return false;
-        }
-    }
-    return true;
+    return binding?.proof === "machine-access-key" && binding.machineId !== null;
 }

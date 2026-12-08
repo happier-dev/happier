@@ -1,5 +1,6 @@
+import type { CapabilitiesInvokeResponse } from '../../capabilities/index.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { defineProtocolJsonValue } from '../../plugins/actions/protocolComposableSchema.js';
 
 /**
@@ -127,3 +128,34 @@ export const SystemTaskResultSchema = lazyZodSchema(() => z.discriminatedUnion('
   SystemTaskFailureResultSchema,
 ]));
 export type SystemTaskResult = z.infer<typeof SystemTaskResultSchema>;
+
+export const REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1 = 'cli.update.v1';
+
+type RemoteCliUpdateCapabilityReply = Readonly<
+  { supported: true; response: CapabilitiesInvokeResponse } | { supported: false; reason: 'not-supported' | 'error' }
+>;
+
+/** Wait for the updater's own admission. The Machine publishes activation or rollback separately. */
+export async function runRemoteCliUpdateTask(
+  invoke: (request: { id: 'tool.systemTasks'; method: 'start' | 'wait'; params: Record<string, unknown> }) => Promise<RemoteCliUpdateCapabilityReply>,
+): Promise<
+  | Readonly<{ kind: 'started' }>
+  | Readonly<{ kind: 'failed'; code?: string; message: string }>
+  | Readonly<{ kind: 'unknown' }>
+> {
+  const started = await invoke({ id: 'tool.systemTasks', method: 'start',
+    params: { spec: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, kind: REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1, params: {} } } });
+  if (!started.supported) return started.reason === 'error'
+    ? { kind: 'unknown' } : { kind: 'failed', message: 'Remote CLI update is unavailable' };
+  if (!started.response.ok) return { kind: 'failed', code: started.response.error.code, message: started.response.error.message };
+  const taskId = (started.response.result as { taskId?: unknown } | null)?.taskId;
+  if (typeof taskId !== 'string' || !taskId) return { kind: 'unknown' };
+
+  const waited = await invoke({ id: 'tool.systemTasks', method: 'wait', params: { taskId } });
+  if (!waited.supported) return { kind: 'unknown' };
+  if (!waited.response.ok) return waited.response.error.code === 'unsupported-method'
+    ? { kind: 'unknown' } : { kind: 'failed', code: waited.response.error.code, message: waited.response.error.message };
+  const result = SystemTaskResultSchema.safeParse(waited.response.result);
+  if (!result.success || result.data.taskId !== taskId) return { kind: 'unknown' };
+  return result.data.ok ? { kind: 'started' } : { kind: 'failed', code: result.data.error.code, message: result.data.error.message };
+}

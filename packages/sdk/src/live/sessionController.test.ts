@@ -4,18 +4,23 @@ import { Server, type Socket } from 'socket.io';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
   parseAccountStoredContentCompatibilityHttpHeadersV1, parseAccountStoredContentCompatibilitySocketAuthV1,
   RPC_METHODS, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0, wrapApiTokenEncryptionAccessV1,
   SessionSharedMetadataV1Schema, type SessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { ActionIdSchema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, getActionSpec } from '@happier-dev/protocol/actions';
 import { SessionMessageV1Schema } from '@happier-dev/protocol';
+import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { connect } from '../index.js';
 import type { HappierSessionController } from './types.js';
 import { rawRecordSchema, type AgentState } from '@happier-dev/session-core';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createSessionContentEncryption } from './openSessionDataKey.js';
+import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 
 const TOKEN_ID = '123e4567-e89b-42d3-a456-426614174000';
 const TOKEN = `hap_v1_${TOKEN_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
@@ -26,6 +31,12 @@ function row(seq: number, text: string, updatedAt = seq) {
   const content = { t: 'plain' as const, v: rawRecordSchema.parse({ role: 'user', content: { type: 'text', text } }) };
   return { ...SessionMessageV1Schema.parse({ id: `row-${seq}`, seq, localId: null, sidechainId: null, messageRole: 'user',
     createdAt: seq, updatedAt, content }), content };
+}
+
+function streamRecord(text: string, tick: number) {
+  return rawRecordSchema.parse({ role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
+    meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'segment', segmentState: 'streaming',
+      startedAtMs: 1_000, updatedAtMs: 1_000 + tick } } });
 }
 
 // Rendered IDs belong to session-core; pending permissions also materialize
@@ -39,9 +50,11 @@ function durableIds(controller: HappierSessionController) {
   return durableRows(controller).map((message) => message.realID);
 }
 
-async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false) {
+async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
+  initial?: Readonly<{ metadata: unknown; agentState: AgentState }>, pq: 'reissued' | 'predecessor' | null = null,
+  protectedSuite: 'self' | 'other' = 'self') {
   let rows = [row(1, 'first')];
-  let state: AgentState = { requests: { permission: { tool: 'Bash', arguments: { command: 'echo hi' }, createdAt: 1 } } };
+  let state: AgentState = initial?.agentState ?? { requests: { permission: { tool: 'Bash', arguments: { command: 'echo hi' }, createdAt: 1 } } };
   let stateVersion = 1;
   let revision = 0;
   let unrelatedChangePage = false;
@@ -49,6 +62,8 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let rejectRpc = false;
   let offline = false;
   let active = true;
+  let archivedAt: number | null = null;
+  let questionTurnCancelled = false;
   let inactiveEmptyReads = 0;
   let storedFailure: 'corrupt' | 'mode_mismatch' | null = null;
   let openedFailure = false;
@@ -60,6 +75,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let sharedMetadataVersion = 1;
   const heldHistory: (() => void)[] = [];
   const rpc: unknown[] = [];
+  const openedRpc: unknown[] = [];
   const actions: Readonly<{ actionId: string; input: Record<string, unknown> }>[] = [];
   const followReads: { cursor: number; leaseId: string | null; ids: string[]; nextCursor: string; at: number }[] = [];
   const sessions: Socket[] = [];
@@ -71,12 +87,27 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   const context = { serverIdentityId: 'srv_live', accountId: 'account-1', tokenId: TOKEN_ID,
     contentPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(accountSeed), 'base64') };
   const wrappingSecret = new Uint8Array(32).fill(7);
-  const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey: deriveBoxSecretKeyFromSeed(accountSeed),
-    randomBytes: (length) => new Uint8Array(length).fill(3) });
+  const contentRoot = new Uint8Array(32).fill(44);
+  const xWingRecipient = pq ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot)) : null;
+  const accountXWingPublicKey = pq === 'reissued' && xWingRecipient ? encodeBase64(xWingRecipient.publicKey, 'base64url') : undefined;
+  const wrapperInput = { wrappingSecret, contentPrivateKey: deriveBoxSecretKeyFromSeed(accountSeed),
+    randomBytes: (length: number) => new Uint8Array(length).fill(3) };
+  const encryptionAccess = accountXWingPublicKey
+    ? await wrapApiTokenEncryptionAccessV2({ ...wrapperInput, context: { ...context, accountXWingPublicKey }, contentRoot })
+    : wrapApiTokenEncryptionAccessV1({ ...wrapperInput, context });
   const credential = formatAccountApiTokenCredentialV1({ bearer: TOKEN, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
-    serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey });
-  let dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
-    recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes: (length) => new Uint8Array(length).fill(4) }), 'base64');
+    serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
+    ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) });
+  const randomBytes = (length: number) => new Uint8Array(length).fill(4);
+  const sealViewerEnvelope = async () => {
+    if (!xWingRecipient) return sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
+      recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes });
+    if (protectedSuite === 'self') return sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      suite: 'self', contentRoot, purpose: 'session', randomBytes });
+    return sealEncryptedDataKeyEnvelopeV1({ dataKey, suite: 'other', purpose: 'session',
+      recipientPublicKey: xWingRecipient.publicKey, kem: await loadXWingDraft11(), randomBytes });
+  };
+  let dataEncryptionKey = encodeBase64(await sealViewerEnvelope(), 'base64');
   const storedState = async (value: unknown) => contentCredential
     ? encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey), 'base64') : JSON.stringify(value);
   const wireRow = async (entry: ReturnType<typeof row>) => {
@@ -95,11 +126,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         || compatibility.declaration.protocolVersion < CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION)) {
         response.statusCode = 426; response.end(JSON.stringify({ error: 'client-update-required' })); return;
       }
-      response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode, active,
+      response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode, active, archivedAt,
+        latestTurnId: 'other-turn', latestTurnStatus: 'in_progress',
         seq: rows.at(-1)?.seq ?? 0, createdAt: 1, updatedAt: 1, activeAt: 1,
         dataEncryptionKey: encryptionMode === 'e2ee' ? dataEncryptionKey : null,
         metadata: sharedMetadata ? encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, dataKey), 'base64')
-          : await storedState({ path: '/work', host: 'test' }), metadataVersion: sharedMetadataVersion,
+          : await storedState(initial?.metadata ?? { path: '/work', host: 'test' }), metadataVersion: sharedMetadataVersion,
         ...(sharedMetadata ? { metadataLayoutVersion: 1, share: { accessLevel: 'edit', canApprovePermissions: true } } : {}),
         agentState: sharedMetadata ? null : await storedState(state), agentStateVersion: stateVersion,
         effectiveAccess: { v: 1, level: sharedMetadata ? 'edit' : 'owner',
@@ -108,6 +140,11 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
           manageAccess: !sharedMetadata, managePermissionDelegation: !sharedMetadata, managePublicLink: !sharedMetadata, archiveSession: !sharedMetadata,
           renameSession: !sharedMetadata, assignResponsibility: !sharedMetadata, stopSession: !sharedMetadata, deleteSession: !sharedMetadata,
         } } } }));
+    } else if (url.pathname === '/v1/sessions/session-1/turns') {
+      response.end(JSON.stringify({ v: 1, sessionId: 'session-1', updatedAt: 3, turns: [
+        { turnId: 'archived-turn', status: questionTurnCancelled ? 'cancelled' : 'waiting', startedAt: 1, updatedAt: 3 },
+        { turnId: 'other-turn', status: 'in_progress', startedAt: 2, updatedAt: 3 },
+      ] }));
     } else if (url.pathname.endsWith('/encryption-access')) {
       response.end(JSON.stringify({ v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess }));
     } else if (url.pathname === '/v2/cursor') {
@@ -172,7 +209,8 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
       } else if (actionId === 'transcript.unfollow') {
         result = { ok: true, released: true };
       } else if (actionId === 'session.status.get') {
-        result = { session: { active } };
+        result = { session: projectSessionSummaryV1({ row: { id: 'session-1', active, createdAt: 1, updatedAt: 1, activeAt: 1 },
+          metadata: null, encryption: null }) };
       }
       response.end(JSON.stringify(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId,
         ...(body.requestId ? { requestId: body.requestId } : {}), execution: { ok: true, result } })));
@@ -194,6 +232,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
       const content: SocketRpcContent = contentCredential
         ? { mode: 'e2ee', cipher: createSessionContentEncryption(dataKey) } : { mode: 'plain' };
       const request = await socketRpcCodec.decodeRequestParams(content, value.params, value.method);
+      openedRpc.push(request.params);
       ack(rejectRpc ? { ok: false, error: 'permission_denied', errorCode: 'PERMISSION_DENIED' }
         : { ok: true, result: await socketRpcCodec.encodeResponse(content, { ok: true }, request.callId) });
     });
@@ -207,15 +246,30 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     for (const wake of waitingActions) wake();
     io.emit('update', { id: 'update', seq: 1, createdAt: 1, body });
   };
-  return { client, sessions, rpc, actions, requests, followReads, update,
+  return { client, sessions, rpc, openedRpc, actions, requests, followReads, update,
+    setArchivedAt(value: number | null) {
+      archivedAt = value;
+      if (value !== null) questionTurnCancelled = true;
+      revision++; changeHint = {};
+      update({ t: 'update-session', id: 'session-1', archivedAt });
+    },
+    setPermissionTurn(turnId: string) {
+      state = { ...state, requests: { ...state.requests, permission: { ...state.requests!.permission!, turnId } } };
+      stateVersion++;
+    },
     setSharedMetadata(value: SessionSharedMetadataV1) {
       sharedMetadata = SessionSharedMetadataV1Schema.parse(value); sharedMetadataVersion++; revision++; changeHint = {};
       update({ t: 'update-session', id: 'session-1', metadata: { value: 'opaque-ciphertext', version: sharedMetadataVersion } });
     },
     requireCurrentCompatibility() { requireCompatibility = true; },
+    async persistStream(text: string, tick: number) {
+      const entry = { ...row(1, '', 1_000 + tick), localId: 'segment', messageRole: 'agent' as const, createdAt: 1_000,
+        content: { t: 'plain' as const, v: streamRecord(text, tick) } };
+      rows[0] = entry; revision++;
+      update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: await wireRow(entry) });
+    },
     async stream(text: string, tick: number, baseLength?: number) {
-      const payload = { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
-        meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'segment', segmentState: 'streaming', startedAtMs: 1_000, updatedAtMs: 1_000 + tick } } };
+      const payload = streamRecord(text, tick);
       io.emit('ephemeral', { type: baseLength === undefined ? 'transcript-stream-segment' : 'transcript-stream-segment-delta', sessionId: 'session-1',
         message: { localId: 'segment', createdAt: 1_000, updatedAt: 1_000 + tick, tick,
           ...(baseLength === undefined ? {} : { baseLength }),
@@ -234,6 +288,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     releaseHistory() { holdHistory = false; for (const send of heldHistory.splice(0)) send(); },
     append(text: string) { const entry = row(rows.length + 1, text); rows.push(entry); revision++; void wireRow(entry).then((message) => update({ t: 'new-message', delivery: 'full' as const, sid: 'session-1', message })); },
     revise(text: string) { rows[0] = row(1, text, 100); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
+    reviseLive(text: string, updatedAt: number) { rows[0] = row(1, text, updatedAt); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1, updatedMessageUpdatedAt: updatedAt }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseAfterUnrelatedAccountPage(text: string) { rows[0] = row(1, text, 100); unrelatedChangePage = true; revision = 201; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; },
     removeFirst() { rows = rows.slice(1); cursorGone = true; },
     rejectPermission() { rejectRpc = true; },
@@ -249,6 +304,114 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
 }
 
 describe('SDK live Session over real HTTP and Socket.IO', () => {
+  it('does not re-read question Turns for unrelated lifecycle pushes or supplied cancellation truth', async () => {
+    const server = await fixture('plain', false, { metadata: { path: '/work', host: 'test' },
+      agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action',
+        arguments: {}, createdAt: 1, turnId: 'archived-turn' } } } });
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => controller.getSnapshot().pendingRequests.map(request => request.id)).toEqual(['question']);
+    const turnReads = () => server.requests.filter(path => path === '/v1/sessions/session-1/turns').length;
+    const initialReads = turnReads();
+    server.setActive(false);
+    await expect.poll(() => controller.getSnapshot().actions.send).toBe(false);
+    // Observe the real HTTP boundary after the socket consumer has handled the push.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(turnReads()).toBe(initialReads);
+    server.update({ t: 'update-session', id: 'session-1', latestTurnId: 'other-turn', latestTurnStatus: 'completed' });
+    server.setActive(true);
+    await expect.poll(() => controller.getSnapshot().actions.send).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(turnReads()).toBe(initialReads);
+    server.update({ t: 'update-session', id: 'session-1', latestTurnId: 'archived-turn', latestTurnStatus: 'cancelled' });
+    await expect.poll(() => controller.getSnapshot().pendingRequests).toEqual([]);
+    expect(turnReads()).toBe(initialReads);
+  });
+
+  it.each([
+    ['plain', 'socket'], ['e2ee', 'socket'], ['plain', 'action'], ['e2ee', 'action'],
+  ] as const)('keeps archived Turn questions closed after Unarchive (%s/%s)', async (mode, transport) => {
+    const question = { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 };
+    const server = await fixture(mode, mode === 'e2ee' && transport === 'socket', {
+      metadata: { path: '/work', host: 'test' },
+      agentState: { requests: { question: { ...question, turnId: 'archived-turn' }, lasting: question } },
+    });
+    server.setActive(false);
+    const controller = await server.client.sessions.get('session-1').live({ transport });
+    await expect.poll(() => controller.getSnapshot().pendingRequests.map(request => request.id).sort())
+      .toEqual(['lasting', 'question']);
+    server.setArchivedAt(123);
+    await expect.poll(() => controller.getSnapshot().pendingRequests).toEqual([]);
+    server.setArchivedAt(null);
+    await expect.poll(() => controller.getSnapshot().pendingRequests.map(request => request.id)).toEqual(['lasting']);
+  });
+
+  it.each(['claude', 'codex'])('uses the selected %s declaration when reconciling equivalent pending requests', async (agentId) => {
+    const coverage = resolveAgentStateRequestCoverageOptions({ agentId: 'claude' });
+    const request = { tool: 'Shell', arguments: { command: 'pwd' }, createdAt: 10_500,
+      source: coverage?.equivalentSources?.[0] };
+    const server = await fixture('plain', false, {
+      metadata: { path: '/work', host: 'test', flavor: agentId },
+      agentState: { requests: { pending: request }, completedRequests: { pending: {
+        ...request, createdAt: 1_000, completedAt: 10_000, status: 'canceled',
+        reason: coverage?.equivalentCompletedReasons?.[0],
+      } } },
+    });
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().history.loading).toBe(false);
+    expect(controller.getSnapshot().pendingRequests.map(request => request.id)).toEqual(agentId === 'claude' ? [] : ['pending']);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('rejoins a gapped live chain from a durable revision and consumes buffered deltas (%s)', async (mode) => {
+    const server = await fixture(mode, mode === 'e2ee');
+    await server.persistStream('Hello', 1);
+    const controller = await server.client.sessions.get('session-1').live();
+    const hasText = (text: string) => Object.values(controller.getSnapshot().transcript.messagesById)
+      .some((message) => 'text' in message && message.text === text);
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+    await server.stream('Hello', 1);
+    await expect.poll(() => hasText('Hello')).toBe(true);
+    // Tick 2 (" world") was dropped; later ticks wait for its durable prefix.
+    await server.stream('!', 3, 11);
+    await server.stream(' Again', 4, 12);
+    await server.persistStream('Hello world', 2);
+    await expect.poll(() => Object.values(controller.getSnapshot().transcript.messagesById)
+      .some((message) => 'text' in message && message.text.startsWith('Hello world'))).toBe(true);
+    const messageReads = server.requests.filter((path) => path.includes('/messages')).length;
+    await server.stream(' live', 5, 18);
+    await expect.poll(() => hasText('Hello world! Again live')).toBe(true);
+    expect(server.requests.filter((path) => path.includes('/messages'))).toHaveLength(messageReads);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('joins live deltas from durable history without an opening snapshot (%s)', async (mode) => {
+    const server = await fixture(mode, mode === 'e2ee');
+    await server.persistStream('Hello', 1);
+    const controller = await server.client.sessions.get('session-1').live();
+    const hasText = (text: string) => Object.values(controller.getSnapshot().transcript.messagesById)
+      .some((message) => 'text' in message && message.text === text);
+    await expect.poll(() => hasText('Hello')).toBe(true);
+    await server.stream(' world', 2, 5);
+    await expect.poll(() => hasText('Hello world')).toBe(true);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('binds an omitted permission turn from the projected request without replacing explicit custody (%s)', async (mode) => {
+    const server = await fixture(mode);
+    server.setPermissionTurn('request-turn');
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().pendingRequests.find((request) => request.id === 'permission')?.turnId)
+      .toBe('request-turn');
+    const responseAtBoundary = () => mode === 'plain' ? server.openedRpc.at(-1)
+      : server.actions.filter((action) => action.actionId === 'session.permission.respond').at(-1)?.input;
+
+    await controller.respondToPermission({ id: 'permission', approved: true });
+    expect(responseAtBoundary()).toMatchObject({ turnId: 'request-turn' });
+    await controller.respondToPermission({ id: 'permission', approved: false, turnId: 'explicit-older-turn' });
+    expect(responseAtBoundary()).toMatchObject({ turnId: 'explicit-older-turn' });
+    await controller.respondToPermission({ id: 'unknown-request', approved: false });
+    expect(responseAtBoundary()).not.toHaveProperty('turnId');
+    await controller.close();
+  });
+
   it('recovers from a failed pushed Action read even when the viewer socket stays connected', async () => {
     const server = await fixture('e2ee');
     const controller = await server.client.sessions.get('session-1').live();
@@ -464,6 +627,32 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await controller.close();
   });
 
+  it('opens a SELF Session with a reissued Account credential and reports reissue to a predecessor', async () => {
+    const predecessor = await fixture('e2ee', true, undefined, 'predecessor');
+    await expect(predecessor.client.sessions.get('session-1').live())
+      .rejects.toMatchObject({ code: 'api_token_content_reissue_required' });
+    expect(predecessor.requests.some(path => path.includes('transcript.follow'))).toBe(false);
+
+    const sinceReissue = await fixture('e2ee', true, undefined, 'reissued');
+    const controller = await sinceReissue.client.sessions.get('session-1').live();
+    await expect.poll(() => Object.values(controller.getSnapshot().transcript.messagesById)
+      .some(message => 'text' in message && message.text === 'first')).toBe(true);
+    await controller.close();
+  });
+
+  it('opens an OTHER Session with a reissued Account credential and reports reissue to a predecessor', async () => {
+    const reissued = await fixture('e2ee', true, undefined, 'reissued', 'other');
+    const controller = await reissued.client.sessions.get('session-1').live();
+    await expect.poll(() => Object.values(controller.getSnapshot().transcript.messagesById)
+      .some(message => 'text' in message && message.text === 'first')).toBe(true);
+    await controller.close();
+
+    const predecessor = await fixture('e2ee', true, undefined, 'predecessor', 'other');
+    await expect(predecessor.client.sessions.get('session-1').live())
+      .rejects.toMatchObject({ code: 'api_token_content_reissue_required' });
+    expect(predecessor.requests.some(path => path.includes('transcript.follow'))).toBe(false);
+  });
+
   it('fails closed on unavailable socket content instead of falling back to Action reads', async () => {
     const bearer = await fixture('e2ee');
     await expect(bearer.client.sessions.get('session-1').live({ transport: 'socket' })).rejects.toMatchObject({ code: 'session_content_locked' });
@@ -638,6 +827,22 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await server.client.close();
     expect(controller.getSnapshot().connection).toBe('closed');
     await expect(controller.send('late')).rejects.toMatchObject({ name: 'HappierClientClosedError' });
+  }, 20_000);
+
+  it('does not re-read a revision it already applied live when the change feed names it on reconnect', async () => {
+    const server = await fixture();
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    server.reviseLive('revised live', 100);
+    await expect.poll(() => durableRows(controller).some((message) => 'text' in message && message.text === 'revised live')).toBe(true);
+    const start = server.requests.length;
+    const reconnectedSessions = server.sessions.length;
+    server.sessions.at(-1)!.conn.close();
+    await expect.poll(() => server.sessions.length, { timeout: 10_000 }).toBeGreaterThan(reconnectedSessions);
+    await expect.poll(() => server.requests.slice(start).some((path) => path.startsWith('/v2/changes'))).toBe(true);
+    await expect.poll(() => controller.getSnapshot().connection, { timeout: 10_000 }).toBe('online');
+    const repairReads = () => server.requests.slice(start).filter((path) => path.startsWith('/v1/sessions/session-1/messages') && path.includes('afterSeq=0'));
+    expect(repairReads(), JSON.stringify(server.requests.slice(start))).toEqual([]);
   }, 20_000);
 
   it('repairs a disconnected revision beyond an empty Session-filtered Account changes page', async () => {

@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
 import {
     ConnectedServiceAuthGroupIdSchema,
@@ -17,6 +17,8 @@ import {
 } from './connectedServiceBindings.js';
 import { ConnectedServiceCredentialKindSchema } from './connectedServiceCredentialKind.js';
 import { ProviderAccountSubscriptionV1Schema } from './accountSubscription.js';
+import { ProviderAccountUsageStateV1Schema } from './providerAccountUsageState.js';
+export { ProviderAccountUsageStateV1Schema, type ProviderAccountUsageStateV1 } from './providerAccountUsageState.js';
 import { ProviderAccountUsageDiagnosticV1Schema } from './providerAccountUsageDiagnostic.js';
 import {
     ConnectedServiceLimitCategoryV1Schema,
@@ -270,7 +272,7 @@ export const ConnectedServiceCredentialRecordV1Schema = lazyZodSchema(() => z.di
 export type ConnectedServiceCredentialRecordV1 = z.infer<typeof ConnectedServiceCredentialRecordV1Schema>;
 
 export const SealedConnectedServiceCredentialV1Schema = lazyZodSchema(() => z.object({
-    format: ConnectedServiceCredentialFormatSchema,
+    format: z.union([ConnectedServiceCredentialFormatSchema, z.literal('account_scoped_v2')]),
     ciphertext: z.string().check(z.minLength(1)),
 }));
 
@@ -544,6 +546,8 @@ export const ConnectedServiceQuotaSnapshotV1Schema = lazyZodSchema(() => z.objec
     subscription: z.optional(ProviderAccountSubscriptionV1Schema),
     meters: z.array(ConnectedServiceQuotaMeterV1Schema),
     diagnostics: z.optional(z.array(ProviderAccountUsageDiagnosticV1Schema)),
+    /** Canonical PAU lifecycle; `not_loaded` means no Session has supplied a usage sample yet. */
+    state: z.optional(ProviderAccountUsageStateV1Schema),
 }));
 
 export type ConnectedServiceQuotaSnapshotV1 = z.infer<typeof ConnectedServiceQuotaSnapshotV1Schema>;
@@ -583,6 +587,8 @@ export const ConnectedServiceAuthGroupPolicyV1Schema = lazyZodSchema(() => z.str
         v: z._default(z.literal(1), 1),
         strategy: z._default(ConnectedServiceAuthGroupStrategyV1Schema, 'expiry_first'),
         autoSwitch: z._default(z.boolean(), false),
+        // Absence lets Happier manage recovery; true opts this pool into Claude native waiting.
+        claudeCodeAutoContinueAtUsageLimit: z.optional(z.boolean()),
         // Absence remains false, preserving predecessor persisted policies.
         autoUseQuotaResetsWhenExhausted: z.optional(z.boolean()),
         // Absence remains false. V4 projects this field only when the server feature is enabled.
@@ -602,8 +608,6 @@ export const ConnectedServiceAuthGroupPolicyV1Schema = lazyZodSchema(() => z.str
         cooldownMs: z._default(z.number().check(z.int(), z.minimum(0)), 30_000),
         honorProviderResetsAt: z._default(z.boolean(), true),
         autoRestorePrimaryWhenReset: z._default(z.boolean(), false),
-        maxSwitchesPerTurn: z._default(z.number().check(z.int(), z.minimum(0)), 1),
-        maxSwitchesPerSessionHour: z._default(z.number().check(z.int(), z.minimum(0)), 3),
         softSwitchRemainingPercent: z._default(z.number().check(z.minimum(0), z.maximum(100)), 15),
         probeIfSnapshotOlderThanMs: z._default(z.number().check(z.int(), z.minimum(1)), 300_000),
         preTurnProbeMode: z._default(z.enum(['never', 'when_stale', 'always_for_group']), 'when_stale'),
@@ -620,6 +624,7 @@ export const ConnectedServiceAuthGroupPolicyPatchV1Schema = lazyZodSchema(() => 
         v: z.optional(z.literal(1)),
         strategy: z.optional(ConnectedServiceAuthGroupStrategyV1Schema),
         autoSwitch: z.optional(z.boolean()),
+        claudeCodeAutoContinueAtUsageLimit: z.optional(z.boolean()),
         autoUseQuotaResetsWhenExhausted: z.optional(z.boolean()),
         autoDisablePlanInvalidAccounts: z.optional(z.boolean()),
         quotaLimitSelection: z.optional(ConnectedServiceQuotaLimitSelectionV1Schema),
@@ -632,8 +637,6 @@ export const ConnectedServiceAuthGroupPolicyPatchV1Schema = lazyZodSchema(() => 
         cooldownMs: z.optional(z.number().check(z.int(), z.minimum(0))),
         honorProviderResetsAt: z.optional(z.boolean()),
         autoRestorePrimaryWhenReset: z.optional(z.boolean()),
-        maxSwitchesPerTurn: z.optional(z.number().check(z.int(), z.minimum(0))),
-        maxSwitchesPerSessionHour: z.optional(z.number().check(z.int(), z.minimum(0))),
         softSwitchRemainingPercent: z.optional(z.number().check(z.minimum(0), z.maximum(100))),
         probeIfSnapshotOlderThanMs: z.optional(z.number().check(z.int(), z.minimum(1))),
         preTurnProbeMode: z.optional(z.enum(['never', 'when_stale', 'always_for_group'])),
@@ -643,6 +646,40 @@ export const ConnectedServiceAuthGroupPolicyPatchV1Schema = lazyZodSchema(() => 
     }));
 
 export type ConnectedServiceAuthGroupPolicyPatchV1 = z.infer<typeof ConnectedServiceAuthGroupPolicyPatchV1Schema>;
+
+/** Current pool policy. V1 remains frozen for predecessor records and DTOs. */
+export const ConnectedServiceAuthGroupPolicyV2Schema = lazyZodSchema(() => z.extend(
+    z.omit(ConnectedServiceAuthGroupPolicyV1Schema, { v: true, claudeCodeAutoContinueAtUsageLimit: true }),
+    { v: z._default(z.literal(2), 2), nativeUsageLimitContinuation: z.optional(z.boolean()) },
+));
+
+export type ConnectedServiceAuthGroupPolicyV2 = z.infer<typeof ConnectedServiceAuthGroupPolicyV2Schema>;
+
+export const ConnectedServiceAuthGroupPolicyPatchV2Schema = lazyZodSchema(() => z.extend(
+    z.omit(ConnectedServiceAuthGroupPolicyPatchV1Schema, { v: true, claudeCodeAutoContinueAtUsageLimit: true }),
+    { v: z.optional(z.literal(2)), nativeUsageLimitContinuation: z.optional(z.boolean()) },
+));
+
+export type ConnectedServiceAuthGroupPolicyPatchV2 = z.infer<typeof ConnectedServiceAuthGroupPolicyPatchV2Schema>;
+
+// The current clone avoids recursively selecting this custom stored projection.
+// Only stored ingress drops retired fields; current mutation schemas stay strict.
+const ConnectedServiceAuthGroupPolicyStoredSchema = lazyZodSchema(() => z.pipe(z.union([
+    createStoredReadSchema(z.strictObject({ ...ConnectedServiceAuthGroupPolicyV2Schema.shape, v: z.literal(2) })),
+    createStoredReadSchema(ConnectedServiceAuthGroupPolicyV1Schema),
+]), z.transform((policy): ConnectedServiceAuthGroupPolicyV2 => {
+    if (policy.v === 2) return policy;
+    const { v: _version, claudeCodeAutoContinueAtUsageLimit, ...current } = policy;
+    return { ...current, v: 2, ...(claudeCodeAutoContinueAtUsageLimit === undefined
+        ? {} : { nativeUsageLimitContinuation: claudeCodeAutoContinueAtUsageLimit }) };
+})));
+
+defineStoredReadProjection(ConnectedServiceAuthGroupPolicyV2Schema, () => ConnectedServiceAuthGroupPolicyStoredSchema);
+
+/** Normalize stored V1 or V2 once, preserving absent, false and true preferences. */
+export function parseConnectedServiceAuthGroupPolicy(value: unknown): ConnectedServiceAuthGroupPolicyV2 {
+    return ConnectedServiceAuthGroupPolicyStoredSchema.parse(value);
+}
 
 export const ConnectedServiceAuthGroupMemberStateV1Schema = lazyZodSchema(() => z._default(z.looseObject({
         cooldownUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
@@ -656,6 +693,7 @@ export const ConnectedServiceAuthGroupMemberStateV1Schema = lazyZodSchema(() => 
         autoDisabledReason: z.optional(z.nullable(z.enum(['model_not_entitled']))),
         validationBlockedUntilMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
         lastFailureKind: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+        lastFailureProviderLimitId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
         lastFailureCode: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
         lastObservedPlanType: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
         lastObservedAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
@@ -705,7 +743,8 @@ export const ConnectedServiceAuthGroupV1Schema = lazyZodSchema(() => z.strictObj
         serviceId: ConnectedServiceIdSchema,
         groupId: ConnectedServiceAuthGroupIdSchema,
         displayName: z.nullable(z.string().check(z.trim(), z.minLength(1))),
-        policy: ConnectedServiceAuthGroupPolicyV1Schema,
+        // Stored snapshots can retain retired policy fields; mutation inputs stay strict.
+        policy: createStoredReadSchema(ConnectedServiceAuthGroupPolicyV1Schema),
         activeProfileId: z.nullable(ConnectedServiceProfileIdSchema),
         generation: z.number().check(z.int(), z.nonnegative()),
         runtimeStateRevision: ConnectedServiceAuthGroupRuntimeStateRevisionV1Schema,

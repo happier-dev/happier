@@ -1,14 +1,22 @@
-import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { getSettingsDeclarationCatalogV1, readSettingsCatalogDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationCatalog';
+import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
+import { createSettingsCatalogSearch, readSettingsCatalogLabel, readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
+import { SETTINGS_DISCOVERY_ENGLISH, SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES } from '@happier-dev/protocol/actions/settings/settingsDiscoveryEnglish.generated';
+import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, type ActionPolicySetResult } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { readActionAudiencePolicy, applyActionPolicyMutation } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, readPortableDomainSettingBindingV1,
+import { executeApprovalProfileArtifactChangeV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { executeSessionApprovalConsentPolicyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { refreshActiveApprovalProfileCatalog, publishApprovalProfileArtifactChange } from '@/settings/profiles/hydrateProfileCatalog';
+import { readPortableDomainSettingBindingV1,
   parseBuiltInAccountSettingValueV1, readBuiltInAccountSettingValueV1, buildBuiltInAccountSettingMutationV1,
-  hasBuiltInAccountSettingBindingV1, resolveBuiltInAccountSettingResetValueV1,
+  acceptsSettingsFallbackKeyV1, hasBuiltInAccountSettingBindingV1, readSettingsDeclarationChoicesV1, resolveBuiltInAccountSettingResetValueV1,
+  settingsDeclarationRequiresClientV1,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
-import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema,
-  type SettingsDeclarationDescriptorV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { executeHomeSettingDeclaration, readHomeSettingsDeclarationOwner } from '@happier-dev/protocol/actions/settings/homeSettingsDeclarationAction';
 import { executeTeamSettingDeclaration } from '@happier-dev/protocol/actions/settings/teamSettingsDeclarationAction';
 import { executeSessionAutoFollowSetting } from '@happier-dev/protocol/actions/settings/sessionAutoFollowSettingsAction';
@@ -19,11 +27,12 @@ import { readPortableCatalogAccountSettingBindingV1, PORTABLE_SETTING_VALUE_UNAV
   type PortableVoiceSettingsBindingContextV1 } from '@happier-dev/protocol/actions/settings/catalogAccountSettingBindings';
 
 import type { StoredCredentials } from '@/persistence';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { readAccountSettingsV2Raw, updateAccountSettingsV2Once, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import type { executeCliSettingMutationReversal } from './settingMutationReversal';
-import type { createCliSettingsCatalogServices, createCliVoiceSettingsBindingContext } from './settingsCatalogServices';
+import type { createCliSettingsCatalogServices } from './settingsCatalogServices';
 import { createVoiceSettingsPersistenceOwner } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -35,10 +44,12 @@ import { MachineTerminalHostSettingKeySchema, MachineTerminalHostSettingChangeSc
   readMachineTerminalHostSetting, buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
   readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
+import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actions/settings/machinePreferenceSettingBindings';
 
 const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 class RejectedSettingMutation extends Error {
-  constructor(readonly errorCode: 'invalid_setting_value' | 'credential_scope_retired' | 'setting_value_unavailable' = 'invalid_setting_value') {
+  constructor(readonly errorCode: 'invalid_setting_value' | 'credential_scope_retired' | 'setting_value_unavailable'
+    | 'settings_too_large' | 'account_settings_invalid' = 'invalid_setting_value') {
     super(errorCode);
   }
 }
@@ -60,25 +71,55 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   serverId?: string;
   serverHttpBaseUrl?: string;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
+  savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   voiceBindingContext?: PortableVoiceSettingsBindingContextV1;
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
 }>): NonNullable<ActionExecutorDeps['settingsDeclarationAction']> {
   const readMachineAgentProjection = params.readMachineAgentProjection;
+  const readRefreshedSettings = async (credentials: StoredCredentials, signal?: AbortSignal) => {
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    return bootstrapAccountSettingsContext({
+      credentials, signal, mode: 'blocking', refresh: 'force',
+      ...(params.savedSecretOperationContext ? { publication: 'invocation' } : {}),
+    });
+  };
   const execute: NonNullable<ActionExecutorDeps['settingsDeclarationAction']> = async ({ actionId, input, context, executeOwnerAction }) => {
     context.signal?.throwIfAborted();
     if (isActionPolicyActionId(actionId)) {
       if (lacksCurrentAccountMaterial(context, params.credentials)) return refuse('requester_account_material_unavailable');
       if (!params.credentials) return refuse('not_authenticated');
       if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+      // A Session's own rows live in its consent record; the server admits only the owning Account's writes.
+      const policyRequest = ActionPolicyInputSchemas[actionId].parse(input);
+      if ('session' in policyRequest || 'sessionConsentsMove' in policyRequest) {
+        return await executeSessionApprovalConsentPolicyV1(createCredentialedAccountArtifactStore(params.credentials),
+          actionId, policyRequest, context.signal) ?? refuse('invalid_parameters');
+      }
       if (actionId === 'actions.policy.get') {
         const requested = ActionPolicyInputSchemas[actionId].parse(input);
-        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-        const current = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force', signal: context.signal });
+        if ('session' in requested) return refuse('invalid_parameters');
+        if ('profiles' in requested) return { profiles: await refreshActiveApprovalProfileCatalog({ credentials: params.credentials,
+          operationContext: params.savedSecretOperationContext, signal: context.signal }) };
+        const current = await readRefreshedSettings(params.credentials, context.signal);
         if (current.source === 'none' || !current.rawSettings) return refuse('account_settings_content_unavailable');
-        return readActionAudiencePolicy(accountSettingsParse(current.rawSettings).actionsSettingsV1, requested.actionId, requested.audience);
+        const settings = accountSettingsParse(current.rawSettings).actionsSettingsV1;
+        return readActionAudiencePolicy(settings, requested.actionId, requested.audience,
+          'scope' in requested ? requested.scope : undefined);
       }
       const requested = actionId === 'actions.policy.set' ? ActionPolicyInputSchemas[actionId].parse(input)
         : { ...ActionPolicyInputSchemas[actionId].parse(input), mode: 'default' as const };
+      if ('session' in requested || 'sessionConsentsMove' in requested) return refuse('invalid_parameters');
+      let profileResult: ActionPolicySetResult | undefined;
+      if ('profileChange' in requested && requested.profileChange.kind !== 'machine_default') {
+        const changed = await executeApprovalProfileArtifactChangeV1(createCredentialedAccountArtifactStore(params.credentials),
+          requested.profileChange, context.signal);
+        if (!changed.ok) return changed;
+        await publishApprovalProfileArtifactChange({ credentials: params.credentials, operationContext: params.savedSecretOperationContext,
+          id: changed.result.profileChange.id, profile: changed.profile });
+        if (requested.profileChange.kind !== 'delete') return changed.result;
+        // The Artifact receipt is authoritative; the existing Account CAS clears deliberate Machine defaults.
+        profileResult = changed.result;
+      }
       let applied: ActionPolicySetResult | undefined;
       try {
         const { updateAccountSettingsV2WithRetry } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
@@ -88,47 +129,58 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
             if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw new RejectedSettingMutation('credential_scope_retired');
             const mutation = applyActionPolicyMutation(normalizeActionsSettingsV1(raw.actionsSettingsV1), requested);
             applied = mutation.result;
-            return AccountSettingMutationV1Schema.parse({ operations: [{ op: 'set', key: 'actionsSettingsV1', value: mutation.settings }] });
+            const admitted = AccountSettingMutationV1Schema.safeParse({ operations: [{ op: 'set', key: 'actionsSettingsV1', value: mutation.settings }] });
+            if (!admitted.success) {
+              const value = ACCOUNT_SETTING_DEFINITIONS.actionsSettingsV1.parseMutationValue(mutation.settings);
+              throw new RejectedSettingMutation(!value.success && value.reason === 'tooLarge'
+                ? 'settings_too_large' : 'account_settings_invalid');
+            }
+            return admitted.data;
           },
         });
+        if (result.status === 'invalid' && result.reason === 'tooLarge') return refuse('settings_too_large');
         if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return refuse(`account_settings_${result.status}`);
-        return applied ?? refuse('account_settings_content_unavailable');
+        return profileResult ?? applied ?? refuse('account_settings_content_unavailable');
       } catch (error) {
         if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
         throw error;
       }
     }
+    const voiceBindingContext = params.voiceBindingContext
+      ?? (await import('./settingsCatalogServices')).createCliVoiceSettingsBindingContext();
+    const declarations = getSettingsDeclarationCatalogV1(voiceBindingContext.registry);
     if (actionId === 'settings.list') {
-      const requested = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
-      const items: SettingsDeclarationDescriptorV1[] = BUILT_IN_SETTINGS_DECLARATIONS_V1
-        .filter(item => !requested.pageId || item.pageId === requested.pageId).map(item => {
-          const sensitive = item.sensitive || item.storage?.access === 'sensitive';
-          const unsupportedHost = item.storage?.kind === 'atmospherePictureLibrary';
-          const readable = Boolean(item.storage) && !sensitive && !unsupportedHost;
-          return { anchor: item.anchor, pageId: item.pageId, title: item.title,
-            ...(item.description ? { description: item.description } : {}), sensitive, readable,
-            writable: readable && item.storage?.access === 'read_write'
-              && !(context.surface === 'agent' && item.surfaces?.agent === false || context.surface === 'mcp' && item.surfaces?.mcp === false),
-            ...(item.storage?.scope === 'account' || item.storage?.scope === 'local' ? { storageScope: item.storage.scope } : {}),
-            ...(item.targetKinds.length ? { targetKinds: [...item.targetKinds], targetRequired: item.storage?.scope === 'team' || item.storage?.scope === 'project' } : {}),
-            ...(item.storage?.allowedValues ? { allowedValues: [...item.storage.allowedValues] } : {}),
-            ...(unsupportedHost ? { unavailableReason: 'unsupported_host' as const } : sensitive ? { unavailableReason: 'sensitive' as const } : !item.storage ? { unavailableReason: 'not_bound' as const }
-              : item.storage.access === 'read_only' ? { unavailableReason: 'read_only' as const } : {}),
-            ...(item.operation ? { operation: { actionId: 'settings.invoke' as const,
-              requiresHumanInteraction: item.operation.requiresHumanInteraction,
-              ...(item.operation.kind === 'invoke' ? { requiresApproval: item.operation.requiresApproval !== false } : {}) } } : {}),
-          };
+      const { query, ...requested } = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
+      const candidates = declarations.filter(item => !requested.pageId || item.pageId === requested.pageId);
+      const resolveLabel = (key: string) => SETTINGS_DISCOVERY_ENGLISH[key] ?? SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES[key];
+      const matches = query ? new Set(createSettingsCatalogSearch(candidates.map(item => ({
+        anchor: item.anchor,
+        ...readSettingsCatalogSearchText(item, resolveLabel),
+      })))(query).map(({ item }) => item.anchor)) : undefined;
+      const items = candidates.filter(item => !matches || matches.has(item.anchor)).map(item => {
+        const { title, subtitle: description } = readSettingsCatalogLabel(item, resolveLabel);
+        const unsupportedHost = item.storage?.prerequisite === 'ui_platform';
+        const sensitive = item.sensitive || item.storage?.access === 'sensitive';
+        return projectSettingsDeclarationDescriptorV1({
+          ...item, title, description,
+          allowedValues: readSettingsDeclarationChoicesV1(item),
+          readUnavailable: unsupportedHost ? 'unsupported_host'
+            : !sensitive && settingsDeclarationRequiresClientV1('settings.get', item) ? 'client_unavailable' : undefined,
+          writeUnavailable: item.storage?.access === 'read_write' && settingsDeclarationRequiresClientV1('settings.set', item)
+            ? 'client_unavailable' : undefined,
         });
-      return { items };
+      });
+      return projectSettingsDeclarationDiscoveryV1(items, requested);
     }
     const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
-    const declaration = readBuiltInSettingDeclarationV1(parsed.anchor);
+    const declaration = readSettingsCatalogDeclarationV1(declarations, parsed.anchor);
     if (!declaration) return refuse('setting_not_found');
     // A UI draft is the answering client's captured controller, never an Account preference.
     if ('target' in parsed && parsed.target?.kind === 'public_profile_draft') {
       return declaration.targetKinds.includes('public_profile_draft') ? clientActionUnavailable(actionId) : refuse('setting_target_mismatch');
     }
-    const keyedOwner = parsed.anchor === 'machines.terminal.host' ? {
+    const machinePreference = readMachinePreferenceSettingBinding(parsed.anchor);
+    const keyedOwner = machinePreference ?? (parsed.anchor === 'machines.terminal.host' ? {
       key: MachineTerminalHostSettingKeySchema, value: MachineTerminalHostSettingChangeSchema,
       read: readMachineTerminalHostSetting,
       mutate: (settings: AccountSettings, key: string, value: unknown) => buildMachineTerminalHostSettingMutation(
@@ -136,18 +188,18 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     } : parsed.anchor === 'machines.connection.direct' ? machineDirectConnectionStorage : parsed.anchor === 'notifications.machineOffline' ? {
       key: MachineOfflineAlertSettingKeySchema, value: MachineOfflineAlertSettingChangeSchema,
       read: readMachineOfflineAlertSetting, mutate: buildMachineOfflineAlertSettingMutation,
-    } : null;
+    } : null);
     if (keyedOwner) {
       if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
-      if ((parsed.anchor === 'notifications.machineOffline' || parsed.anchor === 'machines.connection.direct') && 'target' in parsed && parsed.target) return refuse('setting_target_mismatch');
+      if ((machinePreference || parsed.anchor === 'notifications.machineOffline' || parsed.anchor === 'machines.connection.direct')
+        && 'target' in parsed && parsed.target) return refuse('setting_target_mismatch');
       const key = keyedOwner.key.safeParse('key' in parsed ? parsed.key : undefined);
       if (!key.success) return refuse('setting_key_required');
       if (lacksCurrentAccountMaterial(context, params.credentials)) return refuse('requester_account_material_unavailable');
       if (!params.credentials) return refuse('not_authenticated');
       if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
       if (actionId === 'settings.get') {
-        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-        const current = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force', signal: context.signal });
+        const current = await readRefreshedSettings(params.credentials, context.signal);
         if (current.source === 'none' || !current.rawSettings) return refuse('account_settings_content_unavailable');
         return { anchor: parsed.anchor, value: keyedOwner.read(accountSettingsParse(current.rawSettings), key.data) };
       }
@@ -173,16 +225,18 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         throw error;
       }
     }
-    // Device preference keys belong to the answering App's declared owner, including on recovery.
-    if (declaration.storage?.scope === 'local') return clientActionUnavailable(actionId);
-    if ('key' in parsed && parsed.key !== undefined) return refuse('setting_key_unsupported');
-    if (actionId === 'settings.invoke'
-      || declaration.storage?.scope === 'project' || declaration.storage?.prerequisite === 'ui_picture_catalog'
-      || declaration.storage?.prerequisite === 'ui_account_encryption_requirement') return clientActionUnavailable(actionId);
+    if ('key' in parsed && parsed.key !== undefined
+      && declaration.storage?.scope !== 'local'
+      && !acceptsSettingsFallbackKeyV1(actionId, declaration)) return refuse('setting_key_unsupported');
+    if (actionId === 'settings.invoke') return clientActionUnavailable(actionId);
     const storage = declaration.storage;
+    // Platform-specific Account preferences retain their typed native refusal below.
+    if (settingsDeclarationRequiresClientV1(actionId, declaration)
+      && (storage?.prerequisite !== 'ui_platform' || storage.scope === 'local')) return clientActionUnavailable(actionId);
     if (!storage) return refuse('setting_not_bound');
     const target = 'target' in parsed ? parsed.target : undefined;
-    if (target && (!declaration.targetKinds.includes(target.kind) || target.serverId !== (params.serverId ?? context.serverId))) {
+    if (target && (!declaration.targetKinds.includes(target.kind)
+      || !await isServerProfileHomeIdentity(params.serverId ?? context.serverId ?? '', target.serverId))) {
       return { ...refuse('setting_target_mismatch'), details: { targetKinds: [...declaration.targetKinds] } };
     }
     if (storage.scope === 'team' && !target) return { ...refuse('setting_target_required'), details: { targetKinds: [...declaration.targetKinds] } };
@@ -190,11 +244,11 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     if ((actionId === 'settings.set' || actionId === 'settings.reset') && storage.access === 'read_only') return refuse('setting_read_only');
     if (storage.prerequisite === 'ui_platform') return { ...refuse('setting_value_unavailable'), details: { prerequisite: storage.prerequisite } };
     const resetValue = actionId === 'settings.reset'
-      ? resolveBuiltInAccountSettingResetValueV1(declaration)
+      ? resolveBuiltInAccountSettingResetValueV1(declaration, 'key' in parsed ? parsed.key : undefined)
       : undefined;
     if (resetValue && !resetValue.success) return refuse('setting_reset_unsupported');
     const resetRequest = actionId === 'settings.reset' ? SettingsDeclarationActionInputSchemasV1[actionId].parse(input) : undefined;
-    const { expected: resetExpected, ...resetInput } = resetRequest ?? {};
+    const { expected: resetExpected, key: _resetKey, ...resetInput } = resetRequest ?? {};
     const requested = actionId === 'settings.set' ? SettingsDeclarationActionInputSchemasV1[actionId].parse(input)
       : actionId === 'settings.reset' && resetValue?.success ? SettingsDeclarationActionInputSchemasV1['settings.set'].parse({
         ...resetInput, value: resetValue.value,
@@ -240,9 +294,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const portableBinding = readPortableAccountSettingBindingV1(declaration);
     const preparedBinding = portableBinding && 'prepare' in portableBinding ? portableBinding : undefined;
     const scalarCatalogBinding = readPortableCatalogAccountSettingBindingV1<AccountSettings>(declaration);
-    const [{ bootstrapAccountSettingsContext }, { readAccountSettingsV2Raw }, { createCliVoiceSettingsBindingContext }] = await Promise.all([import("@/settings/accountSettings/bootstrapAccountSettingsContext"), import("@/settings/accountSettings/updateAccountSettingsV2WithRetry"), import("./settingsCatalogServices")]);
+    const { readAccountSettingsV2Raw } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
     const voiceContext = !ordinaryBinding && !scalarCatalogBinding
-      ? params.voiceBindingContext ?? createCliVoiceSettingsBindingContext() : undefined;
+      ? voiceBindingContext : undefined;
     const voicePersistence = voiceContext ? createVoiceSettingsPersistenceOwner({ voiceOwner: voiceContext.owner }) : undefined;
     const catalogBinding = scalarCatalogBinding ?? (voiceContext
       ? readPortableCatalogAccountSettingBindingV1<AccountSettings>(declaration, voiceContext) : null);
@@ -259,11 +313,12 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     if (requested) {
       const value = catalogBinding ? catalogBinding.parse(requested.value) : parseBuiltInAccountSettingValueV1(declaration, requested.value);
       if (!value.success) return refuse('invalid_setting_value');
-      const [{ bootstrapAccountSettingsContext }, { createCliSettingsCatalogServices }] = await Promise.all([import("@/settings/accountSettings/bootstrapAccountSettingsContext"), import("./settingsCatalogServices")]);
-      const initial = catalogBinding?.prepare || preparedBinding ? await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', signal: context.signal }) : undefined;
+      const { createCliSettingsCatalogServices } = await import('./settingsCatalogServices');
+      const initial = catalogBinding?.prepare || preparedBinding ? await readRefreshedSettings(credentials, context.signal) : undefined;
       if (initial && (initial.source === 'none' || !initial.rawSettings)) return refuse('account_settings_content_unavailable');
       const catalogServices = createCliSettingsCatalogServices({ credentials, signal: context.signal, serverId: params.serverId,
         expectedAccountId: readAccountIdFromToken(credentials.token) ?? undefined, voiceOwner: voiceContext?.owner,
+        savedSecretOperationContext: params.savedSecretOperationContext,
         ...(readMachineAgentProjection ? { readMachineAgentProjection: (machineId, signal) =>
           readMachineAgentProjection(machineId, { ...context, ...(signal ? { signal } : {}) }) } : {}),
       });
@@ -295,17 +350,22 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         const settings = projectAccount(raw);
         const delta = preparedAccount?.status === 'prepared' ? preparedAccount.mutate(settings)
           : catalogBinding ? preparedCatalogMutation ? preparedCatalogMutation(settings)
-          : catalogBinding.mutate(settings, value.value) : buildBuiltInAccountSettingMutationV1(declaration, settings, value.value);
+          : catalogBinding.mutate(settings, value.value) : buildBuiltInAccountSettingMutationV1(declaration, raw, value.value);
         if (!delta) throw new RejectedSettingMutation('setting_value_unavailable');
         const [{ getActiveAccountSettingsSnapshot }, { resolveAccountSettingsScopeKey }, { readProviderSettingsForCli }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey"), import("@/providers/settings/read")]);
         const snapshot = getActiveAccountSettingsSnapshot();
         const providerSettings = voicePersistence && snapshot?.scopeKey === resolveAccountSettingsScopeKey(credentials)
           && snapshot.providerConnectionsCatalog?.status === 'ready' ? readProviderSettingsForCli(snapshot).settings : null;
         const persisted = voicePersistence && Object.hasOwn(delta, 'voice')
-          ? voicePersistence.normalizeVoiceSettingsServerDelta(voicePersistence.normalizeVoiceSettingsLocalDelta(delta, settings), raw, providerSettings) : delta;
-        return AccountSettingMutationV1Schema.parse({ operations: Object.entries(persisted).map(([key, value]) =>
-          resetExpected !== undefined && storage.key === key && !storage.path?.length
-            ? { op: 'reset', key } : { op: 'set', key, value }) });
+          ? voicePersistence.projectVoiceSettingsServerDelta(voicePersistence.normalizeVoiceSettingsLocalDelta(delta, settings), raw, providerSettings)
+          : { delta, removedPersistedKeys: [] };
+        const operations = [
+          ...Object.entries(persisted.delta).map(([key, value]) =>
+            resetExpected !== undefined && storage.key === key && !storage.path?.length
+              ? { op: 'reset', key } : { op: 'set', key, value }),
+          ...persisted.removedPersistedKeys.map(key => ({ op: 'reset', key })),
+        ];
+        return operations.length ? AccountSettingMutationV1Schema.parse({ operations }) : null;
       };
       try {
         if (requested.reversal || resetExpected !== undefined) {
@@ -333,7 +393,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     }
     const versioned = 'includeVersion' in parsed && parsed.includeVersion;
     const current = versioned ? await readAccountSettingsV2Raw({ credentials, signal: context.signal })
-      : await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', signal: context.signal });
+      : await readRefreshedSettings(credentials, context.signal);
     context.signal?.throwIfAborted();
     if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
     if (!isCatalogCurrent()) return refuse('setting_value_unavailable');

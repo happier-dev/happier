@@ -8,10 +8,10 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentsListActionOutputV1Schema, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonPluginInvocationLogReadRequestV1Schema, DaemonPluginInvocationLogReadResponseV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
-import type { InvalidateSync } from '@/utils/sessions/sync';
 
 vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
@@ -138,10 +138,7 @@ async function publishAvailability(
         }),
     });
     const { sync } = await import('@/sync/sync');
-    // Drive the incumbent Sync reader; a second hydrator can race its bootstrap census.
-    const queue = Reflect.get(sync, 'pluginAvailabilitySync') as Pick<InvalidateSync, 'invalidate' | 'awaitQueue'>;
-    queue.invalidate();
-    await queue.awaitQueue();
+    await sync.refreshPluginAccountAvailability();
 }
 
 function machineFor(origin: typeof ORIGIN_A | typeof ORIGIN_B) {
@@ -221,6 +218,7 @@ vi.mock('../model/usePluginSettingsScreenState', () => ({
         installedPluginById: fixture.installedPluginById,
         installedPlugins: [...fixture.installedPluginById.values()],
         isPluginActionInFlight: () => false,
+        pluginActionApproval: { approvalId: null, approvalPending: false, serverId: null, approvalSummary: null },
         isDaemonSettingsTargetCurrent: () => true,
         administrationTargetSelection: { ...administrationTargetSelection, candidates },
         pluginProjectionById: {},
@@ -266,6 +264,48 @@ describe('PluginDetailScreen execution-origin ownership', () => {
         for (const deliver of logDeliveries.splice(0)) deliver(availableLogResponse());
         await standardCleanup();
         await account.reset();
+    });
+
+    it('shows the no-runnable-machine message once and reports logs as unavailable', async () => {
+        await account.publishMachines(account.serverId, []);
+        const { PluginDetailScreen } = await import('./PluginDetailScreen');
+        const screen = await renderScreen(<PluginDetailScreen pluginId="acme.plugin" />);
+        expect(screen.findByTestId('settings.plugins.detail.executionOrigin.current')?.props.title)
+            .toBe('settingsPlugins.surfaces.runOnNoneAvailable');
+        expect(screen.findByTestId('settings.plugins.detail.acme.plugin.invocationLogs.target')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.detail.acme.plugin.invocationLogs.targetStatus')?.props.title)
+            .toBe('settingsPlugins.invocationLogs.unavailableTitle');
+        expect(logRequests).toHaveLength(0);
+    });
+
+    it('reads one page when the logs enter the viewport and none while they are offscreen', async () => {
+        const { PluginDetailScreen } = await import('./PluginDetailScreen');
+        let top = 0;
+        const listeners = new Set<() => void>();
+        const tracker: PluginUiScrollActivityTracker = {
+            onScroll: () => {}, onLayout: () => {}, onContentSizeChange: () => {},
+            subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            getWindow: () => ({ top, bottom: top + 500 }),
+            measureSpan: async () => ({ top: 1500, height: 100 }),
+            invalidateLayout: () => {},
+            getLayoutRevision: () => 0,
+        };
+        const screen = await renderScreen(
+            <PluginUiScrollActivityProvider tracker={tracker}><PluginDetailScreen pluginId="acme.plugin" /></PluginUiScrollActivityProvider>,
+        );
+        const prefix = 'settings.plugins.detail.acme.plugin.invocationLogs';
+        await act(flushAsync);
+        expect(screen.findByTestId(`${prefix}.target`)?.props.title).toBe('machine-a');
+        expect(logRequests).toHaveLength(0);
+
+        await act(async () => {
+            top = 1300;
+            for (const notify of [...listeners]) notify();
+            await flushAsync();
+        });
+        expect(logRequests).toHaveLength(1);
+        expect(logRequests[0]).toMatchObject({ machineId: 'machine-a' });
+        expect(screen.findByTestId(`${prefix}.empty`)).not.toBeNull();
     });
 
     it('wires Follow through the real machine RPC with one parked cursor and one line delivery', async () => {

@@ -7,6 +7,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionClientInteractionApi } from './sessionClientInteractionApi';
 import { createSessionClientMaterializationRuntime } from '../lifecycle/createSessionClientMaterializationRuntime';
+import { createSessionClientRecoveryRuntime } from '../lifecycle/createSessionClientRecoveryRuntime';
 import { encodeBase64, encrypt } from '../../../encryption';
 import { runPermissionModePromptLoop, type PermissionModePromptLoopTurnOperations } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -16,10 +17,26 @@ import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import type { UserMessage } from '@/api/types';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { resolveAutonomousExchangeAfterTurnsV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import type { SessionMessageContent } from '@/api/types';
+import { PassThrough } from 'node:stream';
+import { readFile } from 'node:fs/promises';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol';
+import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcRequest } from '@/api/rpc/types';
+import { createSessionRpcAuthorization } from '../sessionRpcAuthorization';
+import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
+import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
+import { createFilesystemEffectChannel, initializeFilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import type { SessionAttachmentNativeRuntime } from '@/rpc/handlers/fileSystem/sessionAttachmentIntake';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 const axiosGetMock = vi.hoisted(() => vi.fn());
 const axiosPostMock = vi.hoisted(() => vi.fn());
@@ -119,16 +136,15 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       onMetadataUpdated: vi.fn(),
       offMetadataUpdated: vi.fn(),
       getAgentStateVersion: () => 0,
+      getPendingClaimForegroundState: () => 'ready',
       getPendingWakeSeq: () => 0,
       getProviderInputBacklog: () => [],
       setProviderInputConsumer: vi.fn(),
       getProviderInputConsumerAttachedAtMs: () => null,
       setProviderInputConsumerAttachedAtMs: vi.fn(),
       wakePendingMaterialization: vi.fn(),
-      clearUserSocketDisconnectTimer: vi.fn(),
       kickUserSocketConnect: vi.fn(),
       catchUpSessionMessages: vi.fn(async () => {}),
-      scheduleNextStartupMessageCatchUpRetry: vi.fn(),
       getLastObservedMessageSeq: () => 0,
       getStartupMessageCatchUpExplicitAfterSeq: () => null,
       getStartedByDaemonProcess: () => true,
@@ -136,15 +152,11 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       getMetadataStartedFromDaemon: () => null,
       getStartupMessageCatchUpStarted: () => false,
       setStartupMessageCatchUpStarted: vi.fn(),
-      setStartupMessageCatchUpRetryIndex: vi.fn(),
-      setStartupMessageCatchUpInitialAfterSeq: vi.fn(),
       enqueueSessionUserMessage: vi.fn(),
       syncSessionSnapshotFromServer: vi.fn(),
       reconcileTurnStatusBeforePendingMaterialization: vi.fn(async () => true),
       maybeScheduleUserSocketDisconnect: vi.fn(),
       handleSessionScopedUpdate: vi.fn(),
-      clearStartupMessageCatchUpRetryTimer: vi.fn(),
-      clearCommittedLocalIdCleanupTimers: vi.fn(),
       clearPendingMaterializedState: vi.fn(),
       getPendingQueueMaterializedLocalIdsSize: () => 0,
       markPendingQueueMaterializedLocalId: vi.fn(),
@@ -162,6 +174,162 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       ...overrides,
     });
   }
+
+  it.each(['owner', 'member'] as const)('uploads and resolves a native %s attachment through the authenticated Session socket', async actor => {
+    const installation = await readOrCreateInstallationIdentity();
+    await withTempDir('session-socket-attachment-', async directory => {
+      const socket = createSocketStub();
+      const accountId = actor === 'owner' ? 'machine-owner' : 'member-b';
+      const requester = { sessionId: 's1', homeServerIdentityId: 'home', identity: {
+        kind: 'isolated' as const, separationRequired: actor === 'member', requester: {
+          serverId: 'home-profile', accountId, machineId: 'machine', installationId: installation.installationId,
+        },
+      } };
+      let runtime: SessionAttachmentNativeRuntime | null = {
+        requester, workingDirectory: directory,
+        async prepareFilesystemEffect(configuration) {
+          // Only the OS worker pipe is substituted; native transfer admission,
+          // encrypted chunks, filesystem writes and handle issuance stay real.
+          const input = new PassThrough();
+          const output = new PassThrough();
+          const running = runFilesystemEffectInternal(input, output);
+          const channel = createFilesystemEffectChannel({ input, output, dispose: async () => { await running; } });
+          await initializeFilesystemEffectChannel(channel, configuration);
+          return channel;
+        },
+      };
+      let registration: ReturnType<typeof registerSessionHandlers>;
+      const authorize = createSessionRpcAuthorization({ sessionId: 's1', localMachineId: 'machine',
+        serverUrl: 'https://attachment-home.test', isClosed: () => false,
+        readHomeServerIdentityId: () => 'home',
+        readSessionAttachmentRequester: method => registration.readSessionAttachmentRequester(method) });
+      const rpc = new RpcHandlerManager({ scopePrefix: 's1', scopeKind: 'session', localMachineId: 'machine',
+        encryptionMode: 'plain', authorizeRequest: authorize, logger: () => {} });
+      registration = registerSessionHandlers(rpc, directory, {
+        sessionId: 's1', readSessionAttachmentNativeRuntime: () => runtime,
+      });
+      const api = createApi({ getSocket: () => socket as never, getRpcHandlerManager: () => rpc });
+      api.installSessionSocketEventHandlers(socket as never);
+      const invoke = (method: string, params: unknown, admitted = true) => new Promise<unknown>(resolve => {
+        const request: RpcRequest = { method: `s1:${method}`, params, callerAuthority: 'present_user',
+          ...(admitted ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'machine-owner',
+            machineId: 'machine', installationId: installation.installationId, role: 'use', encryptionMode: 'plain' } } : {}) };
+        socket.trigger(SOCKET_RPC_EVENTS.REQUEST, request, resolve);
+      });
+      try {
+        const bytes = Buffer.from('member attachment');
+        const request = { t: 'session_attachment_upload_v1', sessionId: 's1', messageLocalId: 'message',
+          fileName: 'notes.txt', sizeBytes: bytes.length, uploadLocation: 'workspace',
+          workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false };
+        const init = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, request);
+        expect(init).toMatchObject({ success: true });
+        if (!init || typeof init !== 'object' || !('uploadId' in init) || typeof init.uploadId !== 'string'
+          || !('recipientPublicKeyBase64' in init) || typeof init.recipientPublicKeyBase64 !== 'string') throw new Error('Upload unavailable');
+        const chunk = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
+          payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
+        expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, ...chunk }))
+          .toMatchObject({ success: true });
+        const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId });
+        expect(finalized).toMatchObject({ success: true });
+        const handle = SessionAttachmentHandleV1Schema.parse(finalized && typeof finalized === 'object'
+          && 'attachmentHandle' in finalized ? finalized.attachmentHandle : null);
+        const issued = registration.resolveSessionAttachment(handle);
+        expect(issued).toBeTruthy();
+        expect(await readFile(issued!.filePath)).toEqual(bytes);
+        // A withdrawn member receives no new Home admission. Custody alone
+        // must not grant the next upload, even while its native worker survives.
+        expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, request, false))
+          .toMatchObject({ errorCode: 'agent_isolation_unavailable', effectAttempted: false });
+        runtime = null;
+        expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, request))
+          .toMatchObject({ errorCode: 'agent_isolation_unavailable', effectAttempted: false });
+        expect(axiosPostMock).not.toHaveBeenCalled();
+        expect(axiosGetMock).not.toHaveBeenCalled();
+      } finally { await registration.dispose(); }
+    });
+  });
+
+  it('projects editing-socket liveness into the Pending wake and retires it on disconnect without reads', async () => {
+    const socket = createSocketStub();
+    let currentSocket = socket;
+    const waiters = new Set<() => void>();
+    let wakeSequence = 0;
+    const api = createApi({
+      getSocket: () => currentSocket as never,
+      getPendingWakeSeq: () => wakeSequence,
+      onMetadataUpdated: handler => { waiters.add(handler); },
+      offMetadataUpdated: handler => { waiters.delete(handler); },
+      onPendingMessageEditHoldIdsChanged: () => {
+        wakeSequence++;
+        for (const handler of [...waiters]) handler();
+      },
+    });
+    api.installSessionSocketEventHandlers(socket as never);
+    expect(api.getPendingMessageEditHoldIds()).toBeNull();
+    socket.trigger('connect');
+    expect(socket.emit).toHaveBeenCalledWith('session-human-presence:visible-replace', {
+      v: 1, sessionIds: ['s1'], pendingMessageEdits: [],
+    }, expect.any(Function));
+    const snapshot = (ids: string[]) => ({ v: 1, sessionId: 's1', observedAt: 1, viewers: [], pendingMessageEditHoldIds: ids });
+    socket.trigger('session-human-presence:snapshot', { ...snapshot(['other-session']), sessionId: 's2' });
+    socket.trigger('session-human-presence:snapshot', { ...snapshot(['malformed']), viewers: 'invalid' });
+    expect(api.getPendingMessageEditHoldIds()).toBeNull();
+    socket.trigger('session-human-presence:snapshot', snapshot(['editing']));
+    expect(api.getPendingMessageEditHoldIds()).toEqual(['editing']);
+    const live = api.getPendingMessageEditHoldIds();
+    socket.trigger('session-human-presence:snapshot', snapshot(['editing']));
+    expect(api.getPendingMessageEditHoldIds()).toBe(live);
+    expect(wakeSequence).toBe(1);
+    const waiting = api.waitForMetadataUpdate();
+    socket.trigger('session-human-presence:snapshot', snapshot([]));
+    await expect(waiting).resolves.toBe(true);
+    expect(api.getPendingMessageEditHoldIds()).toEqual([]);
+    expect(wakeSequence).toBe(2);
+    socket.trigger('disconnect');
+    expect(api.getPendingMessageEditHoldIds()).toBeNull();
+    currentSocket = createSocketStub();
+    api.installSessionSocketEventHandlers(currentSocket as never);
+    socket.trigger('session-human-presence:snapshot', snapshot(['retired-device']));
+    expect(api.getPendingMessageEditHoldIds()).toBeNull();
+    currentSocket.trigger('session-human-presence:snapshot', snapshot([]));
+    expect(api.getPendingMessageEditHoldIds()).toEqual([]);
+    expect(axiosGetMock).not.toHaveBeenCalled();
+    expect(axiosPostMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['INVALID_REQUEST', 'UNSUPPORTED_VERSION', 'UNAVAILABLE'] as const)(
+    'settles refused edit observation only when the server establishes unsupported input (%s)', (errorCode) => {
+      const socket = createSocketStub();
+      const api = createApi({ getSocket: () => socket as never });
+      api.installSessionSocketEventHandlers(socket as never);
+      socket.trigger('connect');
+      const acknowledge = socket.emit.mock.calls.at(-1)?.[2];
+      if (typeof acknowledge !== 'function') throw new Error('Presence declaration did not expose its acknowledgement');
+      acknowledge({ v: 1, ok: false, errorCode });
+      expect(api.getPendingMessageEditHoldIds()).toEqual(errorCode === 'UNAVAILABLE' ? null : []);
+    },
+  );
+
+  it.each(['empty', 'transport', 'internal', 'forbidden'] as const)('preserves released Pending %s outcome at the public consumer', async (outcome) => {
+    const socket = createSocketStub();
+    const contract = { mode: 'released_server_v0_2_1' as const, runtimeActivity: 'legacy' as const,
+      pendingInput: 'released_server_v0_2_1' as const, publisherAuthority: 'indeterminate' as const,
+      sessionConnectionEpoch: 1, socket: socket as never };
+    const supervisor = { getState: () => ({ phase: 'online' }), reportProbeResult: vi.fn() };
+    const api = createApi({ getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => supervisor as never,
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+    });
+    if (outcome === 'transport') socketAckMock.mockRejectedValueOnce(new Error('socket disconnected'));
+    else socketAckMock.mockResolvedValueOnce(outcome === 'empty' ? { ok: true, didMaterialize: false }
+      : { ok: false, error: outcome });
+    const result = api.materializeNextPendingMessageSafely();
+    if (outcome === 'forbidden') await expect(result).rejects.toMatchObject({ code: 'forbidden', response: { status: 403 } });
+    else await expect(result).resolves.toEqual({ type: outcome === 'empty' ? 'no_pending' : 'retryable_transport' });
+    expect(socketAckMock).toHaveBeenCalledTimes(1);
+    expect(axiosGetMock).not.toHaveBeenCalled();
+  });
 
   it('reports planned server restart events to the connection supervisor', () => {
     const socket = createSocketStub();
@@ -224,6 +392,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         },
       } : { ok: true, didMaterialize: false };
     });
+    if (didMaterialize) socketAckMock.mockResolvedValueOnce({ v: 1,
+      result: { status: 'accepted', localId: 'projection-less-claim' } });
     const api = createApi({
       getSocket: () => socket as never,
       getSessionConnectionSupervisor: () => supervisor,
@@ -415,7 +585,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(axiosPostMock).not.toHaveBeenCalled();
   });
 
-  it('requests one bounded frozen-claim rejoin after a current socket acknowledgement becomes ambiguous', async () => {
+  it('rejoins an ambiguous frozen claim at the canonical connection retry delay', async () => {
     const socket = createSocketStub();
     const contractResult = {
       mode: 'session_sync_v2_pending_input_v1' as const,
@@ -440,7 +610,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
 
     await expect(api.materializeNextPendingMessageSafely()).resolves.toEqual({
       type: 'retryable_transport',
-      retryAfterMs: 250,
+      retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs,
     });
     expect(infoFileSpy).toHaveBeenCalledWith(
       '[pendingQueue] materialize request failed',
@@ -455,6 +625,57 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     );
     expect(infoFileSpy).toHaveBeenCalledTimes(1);
     expect(axiosPostMock).not.toHaveBeenCalled();
+  });
+
+  it('classifies a pending row it cannot open as undecryptable once, warns, and stops retrying until the key changes', async () => {
+    const socket = createSocketStub();
+    const contractResult = {
+      mode: 'session_sync_v2_pending_input_v1' as const,
+      runtimeActivity: 'v2' as const,
+      pendingInput: 'v1' as const,
+      publisherAuthority: 'v1' as const,
+      sessionConnectionEpoch: 1,
+      socket,
+    };
+    const claim = {
+      ok: true, didMaterialize: true, localId: 'sealed-local', didWrite: false, pendingCount: 1, pendingVersion: 2,
+      message: {
+        id: null, seq: null, localId: 'sealed-local', messageRole: 'user',
+        // Sealed with another key: deterministic failure under this Session's key.
+        content: { t: 'encrypted', c: encodeBase64(encrypt(new Uint8Array(32).fill(7), 'legacy', { role: 'user' })) },
+        inputAdmissionReceipt: null, createdAt: 1_000, updatedAt: 1_000, providerAction: 'send',
+        deliveryState: { mode: 'provider', unresolved: true },
+      },
+    };
+    socketAckMock.mockResolvedValue(claim);
+    axiosPostMock.mockResolvedValue({ data: { ok: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 3 } });
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    let crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } };
+    const deliver = vi.fn(() => true);
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contractResult,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => crypto,
+      getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    } as any);
+
+    const results = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) results.push(await api.materializeNextPendingMessageSafely());
+    expect(results.filter(result => result.type === 'retryable_transport')).toHaveLength(0);
+    const undecryptableWarnings = () => warnSpy.mock.calls.filter(([message]) => message === '[pendingQueue] pending input is undecryptable with the Session key');
+    expect(undecryptableWarnings()).toHaveLength(1);
+    expect(undecryptableWarnings()[0]?.[1]).toEqual({ sessionId: 's1', localId: 'sealed-local', mode: 'e2ee' });
+    expect(deliver).not.toHaveBeenCalled();
+    // Surfaced through the existing blocked-delivery presentation, once: the queue moves past it.
+    expect(axiosPostMock.mock.calls.map(([url, body]) => [String(url).replace(/^.*\/v2\//, '/v2/'), body]))
+      .toEqual([['/v2/sessions/s1/pending/sealed-local/delivery/block', { reason: 'invalid_prompt_text' }]]);
+
+    // A different Session key is the only fact that can open the same row.
+    crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32).fill(1), encryptionVariant: 'legacy' as const } };
+    await api.materializeNextPendingMessageSafely();
+    expect(undecryptableWarnings()).toHaveLength(2);
   });
 
   it('identifies the server-claim subphase before awaiting an unsettled materialization transport', async () => {
@@ -692,6 +913,36 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(handleSessionScopedUpdate).not.toHaveBeenCalled();
   });
 
+  it('carries held custody localIds on the claim and hands their delivery statuses from the claim reply to the custody owner', async () => {
+    const socket = createSocketStub();
+    socketAckMock.mockResolvedValueOnce({
+      ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 7,
+      custodyDeliveryStatuses: [
+        { localId: 'held-blocked', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } },
+        { localId: 'held-archived', deliveryStatus: { status: 'discarded', reason: 'dismissed_uncertain' } },
+      ],
+    });
+    const applyPendingCustodyDeliveryStatuses = vi.fn(async () => {});
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) } as never),
+      getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 }),
+      readPendingCustodyLocalIdsForClaim: () => ['held-blocked', 'held-archived', 'held-absent'],
+      applyPendingCustodyDeliveryStatuses,
+    });
+
+    await api.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+
+    expect(socketAckMock).toHaveBeenCalledWith('pending-materialize-next', expect.objectContaining({
+      sid: 's1', custodyLocalIds: ['held-blocked', 'held-archived', 'held-absent'],
+    }));
+    expect(axiosGetMock).not.toHaveBeenCalled();
+    expect(applyPendingCustodyDeliveryStatuses).toHaveBeenCalledWith(['held-blocked', 'held-archived', 'held-absent'], [
+      { localId: 'held-blocked', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } },
+      { localId: 'held-archived', deliveryStatus: { status: 'discarded', reason: 'dismissed_uncertain' } },
+    ]);
+  });
+
   it('ignores the retired local Activity veto and asks the server Pending owner', async () => {
     const socket = createSocketStub();
     socketAckMock.mockResolvedValueOnce({
@@ -799,7 +1050,9 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     const content = envelope === 'plain'
       ? { t: 'plain', v: payload }
       : { t: 'encrypted', c: envelope === 'corrupt' ? 'invalid' : encodeBase64(encrypt(new Uint8Array(32), 'legacy', payload)) };
-    socketAckMock.mockResolvedValue({
+    socketAckMock.mockImplementation(async (event: string) => event === 'session-pending-admission-settlement-v1'
+      ? { v: 1, result: { status: 'accepted', localId: 'pending-local' } }
+      : {
       ok: true, didMaterialize: true, didWrite: false, localId: 'pending-local',
       pendingCount: 1, pendingVersion: 2,
       message: {
@@ -820,13 +1073,16 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       markPendingQueueMaterializedLocalId: (localId) => { custody.add(localId); },
     });
 
+    axiosPostMock.mockResolvedValue({ data: { ok: true } });
     const result = await api.materializeNextPendingMessageSafely();
     if (accepted) {
       expect(result).toMatchObject({ type: 'materialized', localId: 'pending-local' });
       expect(delivered).toEqual([{ ...payload, localId: 'pending-local', createdAt: 1_000 }]);
       expect(custody.has('pending-local')).toBe(true);
     } else {
-      expect(result).toEqual({ type: 'retryable_transport', retryAfterMs: 250 });
+      // Opening is deterministic under one key: no timed retry; the row is surfaced as blocked.
+      expect(result).toEqual({ type: 'no_pending' });
+      expect(axiosPostMock).toHaveBeenCalledTimes(1);
       expect(delivered).toEqual([]);
       expect(projected).toEqual([]);
       expect(custody.size).toBe(0);
@@ -850,7 +1106,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       expect(delivered).toEqual([{ ...payload, localId: 'pending-local', createdAt: 1_000 }]);
       expect(custody.has('pending-local')).toBe(true);
     }
-    expect(axiosPostMock).not.toHaveBeenCalled();
+    expect(axiosPostMock).toHaveBeenCalledTimes(accepted ? 0 : 1);
   });
 
   it.each(['wait', 'human-origin', 'legacy-prompt'] as const)('settles collaborator provenance and protected authority before projection or provider delivery (%s)', async kind => {
@@ -1014,6 +1270,30 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(markPendingQueueMaterializedLocalId).toHaveBeenCalledWith('protected-local');
   });
 
+  it.each(['plain', 'e2ee'] as const)('rejects malformed protected authority in a %s Pending original instead of treating it as legacy', async mode => {
+    const socket = createSocketStub();
+    const payload = { role: 'user', content: { type: 'text', text: 'Retained protected original' }, meta: { happierInputAuthorityV1: null } };
+    const content = mode === 'plain' ? { t: 'plain', v: payload } as const
+      : { t: 'encrypted', c: encodeBase64(encrypt(new Uint8Array(32), 'legacy', payload)) } as const;
+    socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, localId: 'invalid-authority', didWrite: false,
+      pendingCount: 1, pendingVersion: 2, message: { id: null, seq: null, localId: 'invalid-authority', messageRole: 'user',
+        content, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' },
+        createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } },
+    }).mockResolvedValueOnce({ v: 1, result: { status: 'rejected', code: 'session_input_invalid' } });
+    const deliver = vi.fn(() => true);
+    const api = createApi({ getSocket: () => socket as never,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      ...(mode === 'plain' ? { getStoredContentCryptoContext: () => ({ mode: 'plain' as const, ctx: null }) } : {}),
+      getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+    await api.materializeNextPendingMessageSafely();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(socketAckMock).toHaveBeenNthCalledWith(2, 'session-pending-admission-settlement-v1', expect.objectContaining({
+      decision: { kind: 'reject', code: 'session_input_invalid' },
+    }));
+  });
+
   it('keeps a restored custody-only Discussion original out of native delivery without manufacturing permission', async () => {
     const socket = createSocketStub();
     const discussionAddressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 3, participantSessionId: 's1' };
@@ -1113,10 +1393,57 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       expect.objectContaining({ decision: expect.objectContaining({ kind: 'reject', code: 'session_input_muted' }) }));
   });
 
+  it('opens a protected encrypted row once during final readmission', async () => {
+    const socket = createSocketStub();
+    const localId = 'owned-action-input';
+    const ctx = { encryptionKey: new Uint8Array(32).fill(9), encryptionVariant: 'dataKey' as const };
+    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const };
+    const request = { v: 1 as const, producer: 'sessionAction' as const, caller: { kind: 'host' as const },
+      replyIntent: { mode: 'wait' as const }, permission: {} };
+    const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    const content = { t: 'encrypted' as const, c: encryptSessionPayload({ ctx, payload: {
+      role: 'user', content: { type: 'text', text: 'Send through the owned Action' },
+      meta: withSessionInputAuthority({}, authority),
+    } }) };
+    axiosGetMock.mockResolvedValueOnce({ status: 200, data: { message: {
+      id: 'owned-action-message', seq: 9, localId, messageRole: 'user', createdAt: 1000, updatedAt: 1000,
+      inputAdmissionReceipt, content,
+    } } });
+    socketAckMock.mockResolvedValueOnce({ v: 1, result: { status: 'alreadyAccepted', localId } });
+    const api = createApi({ getSocket: () => socket as never, getStoredContentCryptoContext: () => ({ mode: 'e2ee', ctx }) });
+    const open = vi.spyOn(sessionEncryption, 'openSessionMessageContent');
+    try {
+      await expect(api.reconcileSessionInputForProviderDispatch({ localId, signal: new AbortController().signal }))
+        .resolves.toBe('admitted');
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.objectContaining({
+        localId, decision: expect.objectContaining({ kind: 'admit', finalContent: content }),
+      }));
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('preserves local cancellation during the retained input lookup', async () => {
+    const abort = new AbortController();
+    const cancellation = new DOMException('Input cancelled', 'AbortError');
+    axiosGetMock.mockImplementation(async () => {
+      abort.abort(cancellation);
+      throw new AxiosError('request cancelled', 'ERR_CANCELED');
+    });
+    const socket = createSocketStub();
+    const api = createApi({ getSocket: () => socket as never });
+    await expect(api.reconcileSessionInputForProviderDispatch({ localId: 'retained-input', signal: abort.signal }))
+      .rejects.toBe(cancellation);
+  });
+
   it.each((['valid', 'revoked', 'muted', 'held', 'unavailable', 'changed-cutoff', 'missing-service',
-    'invalid-receipt', 'invalid-authority', 'settlement-unknown', 'permission-broadened', 'permission-narrowed'] as const)
+    'invalid-receipt', 'invalid-authority', 'settlement-unknown', 'permission-broadened', 'permission-narrowed',
+    'admitted-mute-changed', 'admitted-check-in-unavailable', 'unadmitted-check-in-unavailable', 'transport-abort'] as const)
     .flatMap(state => (['normal', 'steer'] as const).flatMap(delivery =>
-      (state === 'valid' ? ['plain', 'e2ee'] as const : ['plain'] as const).map(mode => ({ state, delivery, mode }))))) (
+      (state === 'valid' || state === 'permission-narrowed' || state === 'admitted-mute-changed'
+        || state === 'admitted-check-in-unavailable' || state === 'unadmitted-check-in-unavailable'
+        ? ['plain', 'e2ee'] as const : ['plain'] as const).map(mode => ({ state, delivery, mode }))))) (
     'rechecks the original queued Discussion input after checkpoint preparation ($state, $delivery, $mode)', async ({ state, delivery, mode }) => {
       const discussionAddressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 3, participantSessionId: 's1' };
       const localId = 'original-discussion-input';
@@ -1128,6 +1455,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Answer the original question' }, meta: {
           happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
           happierInputRequestV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' }, discussionAddressing,
+            ...(state === 'admitted-check-in-unavailable' || state === 'unadmitted-check-in-unavailable'
+              ? { sourceSession: { sourceSessionId: 'sender', sourceTurnId: 'turn', via: 'action' as const } } : {}),
             ...(delivery === 'steer' ? { actionRequestAttributionV1: { requestRef: 'origin-input', requester: null,
               persona: { serverId: 'home', sessionId: 's1' }, origin: { kind: 'discussion',
                 discussion: originatingDiscussion, messageId: 'origin-message' } } } : {}),
@@ -1142,8 +1471,10 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         inputAdmissionReceipt: requestedOriginal.inputAdmissionReceipt });
       // This is the actual target materialization producer: committed input has
       // immutable authority and deliberately no caller request metadata.
-      const settledPayload = { ...requestedOriginal.content.v, meta: withSessionInputAuthority(requestedOriginal.content.v.meta, authority) };
-      expect(settledPayload.meta).not.toHaveProperty('happierInputRequestV1');
+      const settledMeta: Record<string, unknown> = state === 'unadmitted-check-in-unavailable'
+        ? requestedOriginal.content.v.meta : withSessionInputAuthority(requestedOriginal.content.v.meta, authority);
+      const settledPayload = { ...requestedOriginal.content.v, meta: settledMeta };
+      if (state !== 'unadmitted-check-in-unavailable') expect(settledPayload.meta).not.toHaveProperty('happierInputRequestV1');
       if (state === 'invalid-authority') settledPayload.meta.happierInputAuthorityV1 = { ...authority,
         permission: { admittedPermissionCeiling: 'invalid' } };
       const ctx = { encryptionKey: new Uint8Array(32).fill(9), encryptionVariant: 'dataKey' as const };
@@ -1152,10 +1483,12 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         : { t: 'plain', v: settledPayload },
         inputAdmissionReceipt: state === 'invalid-receipt' ? { ...requestedOriginal.inputAdmissionReceipt,
           discussionAddressing: { ...discussionAddressing, throughSeq: 4 } } : requestedOriginal.inputAdmissionReceipt };
+      const transportAbort = new AxiosError('connection aborted', 'ECONNABORTED');
       axiosGetMock.mockImplementation(async (url: string) => {
+        if (state === 'transport-abort' && url.includes('/messages/by-local-id/')) throw transportAbort;
         if (!checkpointFinished) readBeforePreparationFinished = true;
         if (url.includes('/messages/by-local-id/')) return { status: state === 'unavailable' ? 503 : 200, data: { message: original } };
-        if (url.includes('/delivery-mutes')) return { status: 200, data: { scopes: state === 'muted'
+        if (url.includes('/delivery-mutes')) return { status: 200, data: { scopes: state === 'muted' || state === 'admitted-mute-changed'
           ? [{ kind: 'source', source: { kind: 'discussion', discussionId: 'discussion' } }] : [] } };
         throw new Error(`Unexpected transport URL: ${url}`);
       });
@@ -1169,9 +1502,10 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       const api = createApi({ getSocket: () => socket as never,
         getStoredContentCryptoContext: () => mode === 'e2ee' ? { mode, ctx } : { mode, ctx: null },
         getMetadata: () => createTestMetadata({ permissionMode: state === 'permission-narrowed' ? 'read-only' : 'default' }),
-        // Human-origin watch inputs have no sourceSession. The current Account
-        // preference must still reach the server's persisted watch admission.
+        // Only a new admission needs the current preference. Retained input
+        // already carries its immutable authority and admission receipt.
         readCurrentAutonomousCheckIn: async origin => {
+          if (state === 'admitted-check-in-unavailable' || state === 'unadmitted-check-in-unavailable') return null;
           const configuredDiscussion = delivery === 'steer' ? originatingDiscussion
             : { serverId: 'home', discussionId: discussionAddressing.discussionId };
           return { afterTurns: resolveAutonomousExchangeAfterTurnsV1(5,
@@ -1243,13 +1577,13 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       } else {
         queue.push({ text: 'Answer the original question', localId, discussionAddressing: queuedAddressing }, { permissionMode: 'default' });
       }
-      if (state === 'revoked') queue.pushIsolate({ text: 'UNRELATED_ORDINARY_INPUT', localId: 'ordinary-after-removal' }, { permissionMode: 'default' });
+      if (state === 'revoked' || state === 'transport-abort') queue.pushIsolate({ text: 'UNRELATED_ORDINARY_INPUT', localId: 'ordinary-after-removal' }, { permissionMode: 'default' });
       await runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined,
         session, messageQueue: queue, permissionHandler: { setPermissionMode() {}, reset() {} }, runtime,
         createOverrideSynchronizer: () => ({ syncFromMetadata() {}, flushPendingAfterStart: async () => {} }),
         messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit, getAbortSignal: () => new AbortController().signal,
         keepAlive() {}, setThinking() {}, sendReady() {
-          shouldExit = state !== 'revoked' || nativeSend.mock.calls.some(([text]) => text.includes('UNRELATED_ORDINARY_INPUT'));
+          shouldExit = (state !== 'revoked' && state !== 'transport-abort') || nativeSend.mock.calls.some(([text]) => text.includes('UNRELATED_ORDINARY_INPUT'));
         }, currentPermissionModeUpdatedAt: 0,
         setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
         onPromptFailure,
@@ -1257,9 +1591,22 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       });
       expect(checkpointFinished).toBe(true);
       expect(readBeforePreparationFinished).toBe(false);
+      if (state === 'transport-abort') {
+        expect(onPromptFailure).toHaveBeenCalledWith(expect.objectContaining({
+          code: 'session_input_admission_unavailable', retryable: true, cause: transportAbort,
+        }), expect.anything());
+        expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+          localId, kind: 'rejected_before_effect', retryable: true, retireLocalCustodyAfterDurableBlock: true,
+        }));
+        expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('UNRELATED_ORDINARY_INPUT'), expect.anything());
+        expect(queue.size()).toBe(0);
+      }
       expect(nativeSteer).not.toHaveBeenCalled();
-      const admitted = state === 'valid' || state === 'permission-broadened';
-      expect(nativeSend).toHaveBeenCalledTimes(admitted || state === 'revoked' ? 1 : 0);
+      // The original's immutable authority already admitted this bounded input.
+      // A later policy change applies to the next natural request.
+      const admitted = state === 'valid' || state === 'permission-broadened' || state === 'permission-narrowed'
+        || state === 'admitted-mute-changed' || state === 'admitted-check-in-unavailable';
+      expect(nativeSend).toHaveBeenCalledTimes(admitted || state === 'revoked' || state === 'transport-abort' ? 1 : 0);
       if (state === 'revoked') {
         expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('UNRELATED_ORDINARY_INPUT'), expect.anything());
         expect(nativeSend.mock.calls.some(([text]) => text.includes('Answer the original question'))).toBe(false);
@@ -1267,27 +1614,29 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         expect(onPromptFailure).not.toHaveBeenCalled();
         expect(observeProviderInputSettlement).not.toHaveBeenCalled();
       } else if (!admitted) {
-        const retryable = state === 'held' || state === 'unavailable' || state === 'missing-service' || state === 'settlement-unknown';
+        const retryable = state === 'held' || state === 'unavailable' || state === 'missing-service' || state === 'settlement-unknown'
+          || state === 'unadmitted-check-in-unavailable' || state === 'transport-abort';
         expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'rejected_before_effect', localId, retryable,
-          reason: retryable ? 'provider_unavailable_before_acceptance' : 'provider_rejected_before_acceptance',
+          // Admission owns this code; the shared runtime classifier owns the
+          // surrounding host/provider failure taxonomy.
+          diagnostic: expect.objectContaining({ code: state === 'held' ? 'session_input_held'
+            : retryable ? 'session_input_admission_unavailable' : 'session_input_rejected' }),
         }));
         expect(confirmUserMessageLocallyConsumed).not.toHaveBeenCalled();
       }
       if (state === 'missing-service') expect(axiosGetMock).not.toHaveBeenCalled();
       else expect(axiosGetMock).toHaveBeenCalledWith(expect.stringContaining(`/messages/by-local-id/${localId}`), expect.any(Object));
+      if (admitted) expect(axiosGetMock.mock.calls.some(([url]) => String(url).includes('/delivery-mutes'))).toBe(false);
       if (admitted || state === 'revoked' || state === 'muted' || state === 'held' || state === 'settlement-unknown') {
         expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
           expect.objectContaining({ sessionId: 's1', localId,
             decision: expect.objectContaining({ validation: { reply: { mode: 'return', discussion: discussionAddressing,
-              ...(request.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.actionRequestAttributionV1 } : {}) },
-              ...(state === 'muted' ? {} : { autonomousCheckIn: { afterTurns: 10 } }) } }) }));
-        if (state !== 'muted') expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
+              ...(request.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.actionRequestAttributionV1 } : {}),
+              ...(request.sourceSession ? { sourceSession: request.sourceSession } : {}) },
+              ...(request.sourceSession ? { sourceSession: request.sourceSession } : {}) } }) }));
+        expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
           expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit', finalContent: original.content }) }));
-      } else if (state === 'permission-narrowed') {
-        expect(socketAckMock).toHaveBeenCalledWith('session-pending-admission-settlement-v1', expect.objectContaining({
-          decision: expect.objectContaining({ kind: 'reject', code: 'session_input_permission_ceiling_rejected' }),
-        }));
       } else expect(socketAckMock).not.toHaveBeenCalled();
     });
 
@@ -1518,7 +1867,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(socketAckMock).toHaveBeenNthCalledWith(2, 'session-pending-admission-settlement-v1', expect.objectContaining({
       decision: expect.objectContaining({
         kind: 'admit',
-        validation: { reply: { mode: 'wait' } },
+        validation: { reply: { mode: 'wait', workflow: request.workflow } },
         finalContent: expect.objectContaining({
           t: 'plain',
           v: expect.objectContaining({
@@ -1780,31 +2129,45 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(calls).toEqual(['consumer-attached', 'pending-wake']);
   });
 
-  it('schedules the bounded startup transcript retries after initial catch-up succeeds', async () => {
+  it('catches up once when input attaches and schedules no timed rereads after success', async () => {
+    vi.useFakeTimers();
     let startupStarted = false;
-    const catchUpSessionMessages = vi.fn(async () => {});
-    const scheduleNextStartupMessageCatchUpRetry = vi.fn();
+    axiosGetMock.mockResolvedValue({ status: 200, data: { messages: [] } });
+    const recovery = createSessionClientRecoveryRuntime({
+      mode: 'plain', ctx: null, token: 'token-1', sessionId: 's1',
+      getClosed: () => false,
+      getSessionConnectionSupervisor: () => null,
+      getLastObservedMessageSeq: () => 0,
+      handleUpdate: () => {},
+      syncSessionSnapshotFromServer: async () => true,
+      applyPendingQueueState: () => {},
+    });
     const api = createApi({
-      catchUpSessionMessages,
-      scheduleNextStartupMessageCatchUpRetry,
+      catchUpSessionMessages: request => recovery.catchUpSessionMessages(request),
       getStartupMessageCatchUpStarted: () => startupStarted,
       setStartupMessageCatchUpStarted: (value) => {
         startupStarted = value;
       },
     });
+    try {
+      api.onUserMessage(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      api.onUserMessage(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      // Exercise any scheduled reread without treating unrelated log-file
+      // flushes or completed transport deadlines as Session recovery work.
+      await vi.runOnlyPendingTimersAsync();
 
-    api.onUserMessage(vi.fn());
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(catchUpSessionMessages).toHaveBeenCalledTimes(1);
-    expect(scheduleNextStartupMessageCatchUpRetry).toHaveBeenCalledTimes(1);
+      expect(axiosGetMock.mock.calls.map(([url]) => new URL(String(url)).pathname))
+        .toEqual(['/v1/sessions/s1/messages']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('marks startup catch-up as explicit when the attach payload provides an afterSeq cursor', async () => {
     let startupStarted = false;
     const catchUpSessionMessages = vi.fn(async () => {});
-    const setStartupMessageCatchUpInitialAfterSeq = vi.fn();
     const api = createApi({
       catchUpSessionMessages,
       getLastObservedMessageSeq: () => 99,
@@ -1813,12 +2176,10 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       setStartupMessageCatchUpStarted: (value) => {
         startupStarted = value;
       },
-      setStartupMessageCatchUpInitialAfterSeq,
     });
 
     api.onUserMessage(vi.fn());
 
-    expect(setStartupMessageCatchUpInitialAfterSeq).toHaveBeenCalledWith(36);
     expect(catchUpSessionMessages).toHaveBeenCalledWith({
       afterSeq: 36,
     });

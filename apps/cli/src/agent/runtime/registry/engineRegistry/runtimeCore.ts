@@ -1,4 +1,5 @@
 import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type {
     ResolvedAgentRuntimeContribution,
@@ -27,6 +28,7 @@ import {
     composeNativeAgentSessionRuntimeContext,
     createNativeAgentRuntimeSessionPlan,
     createNativeAgentSessionHostServices,
+    createNativeAgentUsageAccountingWitnessResolver,
     resolveNativeAgentSessionNativeHomeService,
     resolveAgentSessionMcpLaunchConfigs,
     readConfiguredExternalSessionProviderOps,
@@ -47,7 +49,7 @@ import {
     type NativeAgentRuntimeLeaseIdentity,
     type NativeAgentSessionContextLeaseFactory,
 } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
-import { selectExecutionRunSessionAdapter } from '@/agent/runtime/bridges/executionRun/retainedInteractionEligibility';
+import { decideExecutionRunRolePolicy } from '@/agent/runtime/bridges/executionRun/rolePolicy';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { resolveAgentSessionRealtimeVoiceAuthority } from '@/agent/runtime/session/realtime/resolveAgentSessionRealtimeVoiceAuthority';
@@ -70,6 +72,7 @@ import type {
 import { transformAgentRequestThroughPluginHooks } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { createPluginInvocationPresentation } from '@/plugins/runtime/invocation/services/interactions';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
+import { readRunnerDaemonMemberTranscriptFilesystem } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { resolveExecutionRunPermissionInteractionMode } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -79,11 +82,13 @@ import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/role
 import { createHostTerminalTranscriptFollowService } from '@/agent/runtime/session/terminal/transcriptFollow';
 import { HostTerminalTranscriptFollowAdmissionError } from '@/agent/runtime/session/terminal/contract';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
+import { shareSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { logger } from '@/ui/logger';
-import { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
+import type { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
 import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/executionRun/hostRuntime/cleanup';
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
+import { readAgentRuntimeMaxInputUnicodeCharacters } from '@/capabilities/probes/agentRuntimeInputCapacity';
 
 export function resolveSessionOwnedRunToolPolicy(params: Readonly<{
     options: Pick<CreateCliExecutionRunBackendParams, 'permissionMode' | 'workspaceWrites' | 'start' | 'causalPermissionAuthority'>;
@@ -123,9 +128,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
     happyHomeDir?: string;
     nativeAgentRuntime?: AgentRuntime | null;
     startupRuntimeDescriptorV1?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['runtimeDescriptorV1'];
-    createNativeAgentRuntime?: (params: Readonly<{
-        signal: AbortSignal;
-    }>) => Promise<AgentRuntime>;
+    createNativeAgentRuntime?: import('./types').RunnerAgentSessionRuntimeSource['createRuntime'];
     prepareNativeAgentRuntimeSource?: (params: Readonly<{
         sessionId: string;
         signal: AbortSignal;
@@ -142,6 +145,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
     >;
     managedProviderRunServices?: import('./types').RunnerAgentSessionRuntimeSource['managedProviderRunServices'];
     createNativeAgentInvocationServices?: CreateAgentInvocationServices;
+    nativeAgentScmCommandRunner?: import('@/scm/runtime').ScmCommandRunner;
+    nativeAgentScmCheckpointPhaseRunner?: import('@/scm/checkpoints/repositoryCheckpointPhaseWire').RepositoryCheckpointPhaseRunner;
     authorizeNativeAgentNewTurn?: NonNullable<
         import('./types').RunnerAgentSessionRuntimeSource[
             'authorizeNewTurn'
@@ -189,6 +194,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
     >;
     resolveNativeAgentAcpHostLaunch?: PublicAcpHostLaunchResolver;
     nativeAgentAcpRuntimeDefinition?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['runtimeDefinition'];
+    nativeAgentSessionConfigurationDefaults?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['configurationDefaults'];
 }>): Promise<CliEngineAdapter | null> {
     const selectedOwnerKind = params.runtimeOwner.selected?.kind ?? null;
     if (!selectedOwnerKind) {
@@ -244,6 +250,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 }
                                 : { runtime: nativeAgentRuntime! }),
                             identity: nativeIdentity,
+                            scmCommandRunner: params.nativeAgentScmCommandRunner ?? runtimeRegistry?.scmCommandRunner,
+                            ...(params.nativeAgentScmCheckpointPhaseRunner
+                                ? { scmCheckpointPhaseRunner: params.nativeAgentScmCheckpointPhaseRunner } : {}),
                             pluginMcpRuntimeRegistry: runtimeRegistry ?? undefined,
                             ...(runtimeRegistry?.resolveServerFeaturesSnapshot
                                 ? {
@@ -300,6 +309,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             ...(params.nativeAgentAcpRuntimeDefinition
                                 ? { acpRuntimeDefinition: params.nativeAgentAcpRuntimeDefinition }
                                 : {}),
+                            ...(params.nativeAgentSessionConfigurationDefaults
+                                ? { acpSessionConfigurationDefaults: params.nativeAgentSessionConfigurationDefaults }
+                                : {}),
                             executionSurfaces: params.executionSurfaces,
                             terminalHostOwner: params.nativeAgentTerminalHostOwner,
                             externalSessionHostOperations:
@@ -349,6 +361,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 },
                                 ...(hostRuntimeParams.currentTerminalMetadata
                                     ? { currentTerminalMetadata: hostRuntimeParams.currentTerminalMetadata }
+                                    : {}),
+                                ...(params.agent.id === 'claude' && hostRuntimeParams.memberTranscriptFilesystem
+                                    ? { memberTranscriptFilesystem: hostRuntimeParams.memberTranscriptFilesystem }
                                     : {}),
                                 sessionId,
                                 directory,
@@ -541,33 +556,50 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             occurrenceId: nativeIdentity.occurrenceId,
                             isCurrent: nativeIdentity.isCurrent,
                         });
+                        options.onToolNormalizationSource?.({
+                            protocol: 'native',
+                            agent: { pluginId: runtimeLease.pluginId, localId: runtimeLease.localAgentId },
+                        });
                         const baseCreateRunInvocationServices = runtimeRegistry?.createAgentInvocationServices
                             ? runtimeRegistry.createAgentInvocationServices.bind(runtimeRegistry)
                             : params.createNativeAgentInvocationServices;
                         const projectInvocations = new Set<ReturnType<typeof createRunnerAgentProjectLaunchInvocation>>();
                         const createRunInvocationServices: CreateAgentInvocationServices | undefined = baseCreateRunInvocationServices
                             ? async input => {
-                                const captured = options.projectLaunchContext;
+                                const project = options.projectLaunchContext;
+                                const captured = project?.forRunLifetime?.(input.signal) ?? project;
                                 const projectSetupOperation = options.resolveProjectSetupOperation?.() ?? captured?.operation ?? options.projectSetupOperation;
-                                const operationInput = projectSetupOperation ? { ...input, projectSetupOperation } : input;
-                                if (!captured) return await baseCreateRunInvocationServices(operationInput);
+                                const runInput = options.readApprovalProfileSelection
+                                    ? { ...input, readApprovalProfileSelection: options.readApprovalProfileSelection } : input;
+                                const operationInput = projectSetupOperation ? { ...runInput, projectSetupOperation } : runInput;
+                                const workflowInput = options.workflowActionContext
+                                    ? { ...operationInput, workflowActionContext: options.workflowActionContext } : operationInput;
+                                if (!captured) return await baseCreateRunInvocationServices(workflowInput);
+                                const { createRunnerAgentProjectLaunchInvocation } = await import('@/daemon/agentRuntime/runnerAgentProjectLaunch');
+                                const nativeOperation = await captured.prepareNativeOperation?.(input.cwd, input.signal, input.correlationId);
                                 const invocation = createRunnerAgentProjectLaunchInvocation({ ...captured, cwd: input.cwd, signal: input.signal,
                                     ...(projectSetupOperation ? { operation: projectSetupOperation } : {}),
                                     ...(host ? { sessionId: host.session.sessionId } : {}),
                                     isCurrent: async () => input.isOccurrenceCurrent() && await captured.isCurrent() });
                                 projectInvocations.add(invocation);
-                                try { return await baseCreateRunInvocationServices({ ...operationInput, prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch }); }
+                                try { return await baseCreateRunInvocationServices({ ...workflowInput,
+                                    ...(captured.ingress ? { approvalContext: buildActionExecutorContextForRpc({
+                                        ...captured.ingress, signal: input.signal,
+                                    }) } : {}),
+                                    ...(nativeOperation ? { nativeOperation } : {}), prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch }); }
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
                             : undefined;
                         const retainProjectLaunch = (runtime: ExecutionRunHostRuntime) => withExecutionRunHostRuntimeCleanup(runtime, async () => {
                             await Promise.all([...projectInvocations].map(invocation => invocation.disposeProjectAgentLaunch()));
                             projectInvocations.clear();
+                            await options.projectLaunchContext?.disposeNativeOperation?.();
                         });
                         const invocationIdentity = engineEntry ?? nativeIdentity;
-                        const openCapabilities = readAgentExecutionRunCapabilities(
+                        const executionRunCapabilities = readAgentExecutionRunCapabilities(
                             params.agent.richDefinition?.definition,
-                        )?.open;
+                        );
+                        const openCapabilities = executionRunCapabilities?.open;
                         const runId = options.runId?.trim();
                         const parentToolPolicy = host?.session.getMetadataSnapshot();
                         if (parentToolPolicy?.unlistedTools === 'deny') {
@@ -608,15 +640,28 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             : undefined;
                         const effectiveSessionCapabilities = params.nativeAgentSessionCapabilities
                             ?? readAgentSessionCapabilities(params.agent.richDefinition?.definition);
-                        if (options.workspaceWrites === 'deny' && effectiveSessionCapabilities?.workspaceWrites !== 'deny') {
-                            throw createExecutionRunCodedError('role_policy_unenforceable', 'Agent cannot enforce the role workspace-write policy');
-                        }
                         const sessionOpenCapabilities = effectiveSessionCapabilities?.open;
                         const detachedSessionPrimary = options.scope === 'detached'
                             && nativeAgentRuntime.sessions !== undefined;
                         const executionRunContextV1 = detachedSessionPrimary
                             ? nativeAgentRuntime.sessions?.executionRunContextV1
                             : undefined;
+                        const rolePolicy = decideExecutionRunRolePolicy({
+                                executionRunCapabilities,
+                                workspaceWrites: options.workspaceWrites,
+                                scope: options.scope,
+                                hasParentSessionCustody: host !== undefined && host !== null,
+                                agentExposesSessionRuntime: Boolean(nativeAgentRuntime.sessions),
+                                agentExposesDetachedConversation: typeof executionRunContextV1?.openConversation === 'function',
+                                sessionCapabilities: effectiveSessionCapabilities ?? null,
+                                intent: options.start?.intent ?? null,
+                                runClass: options.start?.runClass ?? null,
+                                retentionPolicy: options.start?.retentionPolicy ?? null,
+                            });
+                        const adapterSelection = rolePolicy.surface;
+                        if (rolePolicy.status === 'refused') {
+                            throw createExecutionRunCodedError('role_policy_unenforceable', 'Agent cannot enforce the role workspace-write policy');
+                        }
                         if (
                             detachedSessionPrimary
                             && (
@@ -629,16 +674,6 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 `Agent runtime '${nativeIdentity.agentId}' does not support detached execution-run context v1`,
                             );
                         }
-                        const adapterSelection = selectExecutionRunSessionAdapter({
-                                scope: options.scope,
-                                hasParentSessionCustody: host !== undefined && host !== null,
-                                agentExposesSessionRuntime: Boolean(nativeAgentRuntime.sessions),
-                                agentExposesDetachedConversation: typeof executionRunContextV1?.openConversation === 'function',
-                                sessionCapabilities: effectiveSessionCapabilities ?? null,
-                                intent: options.start?.intent ?? null,
-                                runClass: options.start?.runClass ?? null,
-                                retentionPolicy: options.start?.retentionPolicy ?? null,
-                            });
                         const transformNativeAgentRequest = async (
                             payload: Readonly<Record<string, unknown>>,
                             transformOptions: Readonly<{ signal: AbortSignal }>,
@@ -667,12 +702,13 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 handler: host.permissionHandler,
                                 toolPolicy: resolveSessionOwnedRunToolPolicy({ options, parentMetadata: parentToolPolicy, agentId: nativeIdentity.agentId }),
                                 mcpToolPolicy: { permissionMode: options.permissionMode, readContext: () => readRunMcpToolContext?.() ?? null },
-                                readInteractionMode: () => {
+                                readInteractionMode: (requestKind) => {
                                     const { intent, runClass, ioMode, retentionPolicy } = options.start ?? {};
                                     if (!intent || !runClass || !ioMode || !retentionPolicy) {
                                         return 'interaction_unavailable';
                                     }
                                     return resolveExecutionRunPermissionInteractionMode({
+                                        requestKind,
                                         intent,
                                         runClass,
                                         ioMode,
@@ -692,15 +728,21 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             : null;
                         const executionPermissionHandler = runPermissionScope?.handler ?? host?.permissionHandler;
                         const createSessionContext: NativeAgentSessionContextLeaseFactory | null = host
-                            ? async ({ services: fallbackServices, signal: runtimeSignal, readActiveTurnAdmissionWitness, readSessionRuntime, actionRequestAttributionV1 }) => {
+                            ? async ({ services: fallbackServices, signal: runtimeSignal, onInteractionUnavailable, readActiveTurnAdmissionWitness, readSessionRuntime, actionRequestAttributionV1 }) => {
                                     const sourceLifetime = new AbortController();
                                     const signal = AbortSignal.any([runtimeSignal, sourceLifetime.signal]);
+                                    // Retained Runs omit Account settings; acquire the current
+                                    // snapshot once with their native Session context.
+                                    const accountSettings = options.accountSettings
+                                        ?? (await options.resolveAccountSettingsSnapshot?.({ signal }))?.settings;
+                                    signal.throwIfAborted();
                                     const sessionId = host.session.sessionId;
                                     const contributionId = runtimeLease.localAgentId;
                                     // A Session-owned Run writes into its own sidechain. The bridge's
                                     // target re-reads controller custody per write and refuses there,
                                     // so no path silently reaches the parent's main transcript.
                                     const runTranscriptSession = runScope?.projectRunTranscriptSession() ?? null;
+                                    if (runTranscriptSession) shareSessionCommittedTranscriptLocalIds(runTranscriptSession, host.session);
                                     const externalSessionHostOperations = params.externalSessionHostOperations?.bindSession(sessionId) ?? null;
                                     const providerOps = readConfiguredExternalSessionProviderOps(params.executionSurfaces.externalSession);
                                     const loadBaseline = host.session.fetchCommittedTranscriptLocalIdBaseline;
@@ -723,13 +765,20 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             }),
                                             publish: createExternalSessionTerminalFollowProjector({
                                                 sessionId, agentId: nativeIdentity.agentId,
+                                                materializeTranscriptMedia: async request => {
+                                                    if (!providerOps?.materializeTranscriptMedia) {
+                                                        throw new Error('external_session_transcript_media_unavailable');
+                                                    }
+                                                    await providerOps.materializeTranscriptMedia(request);
+                                                },
                                                 observeSourceTranscript: async (input) => {
                                                     const session = readSessionRuntime();
                                                     if (!session?.observeSourceTranscript) throw new Error('external_session_terminal_source_observation_unavailable');
                                                     await session.observeSourceTranscript(input);
                                                 },
-                                                projectRuntimeEvent: (event, admission) => projectRuntimeTranscriptEvent({
+                                                projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
                                                     session: runTranscriptSession, provider: nativeIdentity.agentId, event,
+                                                    ...(sourceReplayLocalId === undefined ? {} : { sourceReplayLocalId }),
                                                     ...(admission ? { admission } : {}),
                                                 }),
                                             }),
@@ -749,9 +798,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             session: host.session,
                                             machineId: host.machineId,
                                             resolveAccountSettingsSnapshot: options.resolveAccountSettingsSnapshot,
-                                            ...(options.accountSettings !== undefined
-                                                ? { accountSettings: options.accountSettings }
-                                                : {}),
+                                            accountSettings,
                                             permissionHandler: executionPermissionHandler ?? host.permissionHandler,
                                             readResolvedMcpServers: () => runToolBinding?.resolvedMcpServers ?? [],
                                             resolveMcpToolNaming: async (request, options) => runToolBinding?.resolveMcpToolNaming
@@ -775,7 +822,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             ? await host.composeRunToolBinding({
                                                 mcpPermissionHandler: executionPermissionHandler,
                                                 runId: runScope.runId,
+                                                ...(runScope.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
                                                 agentId: params.agent.id,
+                                                agentCatalogEntry: params.agent.catalogEntry,
                                                 workDepth: runScope.workDepth,
                                                 cwd: options.cwd,
                                                 signal,
@@ -790,11 +839,10 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             })
                                             : null;
                                         readRunMcpToolContext = runToolBinding?.getMcpToolContext;
-                                        if (runToolBinding?.mcpServers) {
-                                            runToolBinding = { ...runToolBinding, mcpServers: await resolveAgentSessionMcpLaunchConfigs(
-                                                runToolBinding.mcpServers, options.start ?? {}, signal,
-                                            ) };
-                                        }
+                                        const runMcpServers = runToolBinding?.mcpServers
+                                            ? await resolveAgentSessionMcpLaunchConfigs(runToolBinding.mcpServers, options.start ?? {}, signal,
+                                                runToolBinding.resolveMcpToolNaming)
+                                            : undefined;
                                         if (runToolBinding) {
                                             runScope?.publishSupportedSessionReadActions(
                                                 runToolBinding.supportedSessionReadActions,
@@ -814,6 +862,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         const sourceCustody = nativeIdentity.sourceCustody;
                                         const nativeSessionServiceParams = {
                                             permissionHandler: executionPermissionHandler,
+                                            ...(onInteractionUnavailable ? { onUnavailable: onInteractionUnavailable } : {}),
                                             pluginId: nativeIdentity.pluginId,
                                             contributionId,
                                             runtimeId: `agent-session-projection:${options.runId ?? sessionId}`,
@@ -858,6 +907,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         const nativeLaunch = issueAgentNativeLaunchQualifierForHost(invocationServices.exec);
                                         const sessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
                                             owners: sessionOwners,
+                                            ...(runScope?.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
+                                            get agentEnvironment() { return runToolBinding?.agentEnvironment; },
                                             agentId: nativeIdentity.agentId,
                                             sessionId,
                                             directory: options.cwd,
@@ -868,12 +919,12 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             session: runTranscriptSession ?? host.session,
                                             followSource: async (request) => {
                                                 signal.throwIfAborted();
-                                                if (!sourceFollow) throw new HostTerminalTranscriptFollowAdmissionError('plugin_external_follow_unavailable', 'bind');
+                                                if (!sourceFollow) throw new HostTerminalTranscriptFollowAdmissionError('plugin_external_follow_unavailable', 'bind', false);
                                                 const result = await sourceFollow.bindProviderSession({
                                                     agentId: nativeIdentity.agentId, providerSessionId: request.providerSessionId,
-                                                    replay: request.replay, signal,
+                                                    replay: request.replay, runtimeOwnsLiveToolEvents: request.runtimeOwnsLiveToolEvents, signal,
                                                 });
-                                                if (result.status === 'unavailable') throw new HostTerminalTranscriptFollowAdmissionError(result.code, 'bind');
+                                                if (result.status === 'unavailable') throw new HostTerminalTranscriptFollowAdmissionError(result.code, 'bind', result.retryable);
                                                 let active = true;
                                                 void result.binding.failure.then(error => {
                                                     if (!active) return;
@@ -885,7 +936,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             readToolExecutionCapability: () => (
                                                 nativeAgentRuntime.toolExecution?.capability ?? null
                                             ),
-                                            accountSettings: options.accountSettings ?? {},
+                                            accountSettings,
                                             readCodingPromptBehavior: () => host.readCodingPromptBehavior?.() ?? null,
                                             sessionMachineId: host.machineId,
                                             ...(sessionOwners.terminalHost
@@ -900,11 +951,15 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             isOccurrenceCurrent: nativeIdentity.isCurrent,
                                         });
                                         const protocols = createPublicAcpRuntimeProtocols({
+                                            onSessionOpening: () => options.onToolNormalizationSource?.({
+                                                protocol: 'acp', agent: { pluginId: runtimeLease.pluginId, localId: contributionId },
+                                            }),
                                             pluginId: nativeIdentity.pluginId,
                                             agentId: nativeIdentity.agentId,
                                             signal,
                                             isCurrent: nativeIdentity.isCurrent,
                                             services: invocationServices,
+                                            resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(operationServices),
                                             nativeLaunch,
                                             interactions: currentSession.interactions,
                                             models: publications.services.models,
@@ -915,6 +970,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 : {}),
                                             ...(params.nativeAgentAcpRuntimeDefinition
                                                 ? { runtimeDefinition: params.nativeAgentAcpRuntimeDefinition }
+                                                : {}),
+                                            ...(params.nativeAgentSessionConfigurationDefaults
+                                                ? { configurationDefaults: params.nativeAgentSessionConfigurationDefaults }
                                                 : {}),
                                         });
                                         const context = composeNativeAgentSessionRuntimeContext({
@@ -938,16 +996,23 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         return Object.freeze({
                                             context,
                                             publications,
+                                            get agentEnvironment() { return runToolBinding?.agentEnvironment; },
+                                            get sessionMcpContext() { return runToolBinding?.sessionMcpContext; },
                                             ...(host.session.publishUsageObservation ? {
                                                 usagePublisher: Object.freeze({
                                                     provider: nativeIdentity.agentId,
+                                                    resolveAccountingWitness: createNativeAgentUsageAccountingWitnessResolver({
+                                                        token: credentials?.token, agent: params.agent.identity, machineId: host.machineId,
+                                                        readServerId: () => host.session.getServerBinding?.().serverId,
+                                                        signal, isCurrent: nativeIdentity.isCurrent,
+                                                    }),
                                                     publish: (input: Parameters<NonNullable<
                                                         typeof host.session.publishUsageObservation
                                                     >>[0]) => host.session.publishUsageObservation!(input),
                                                 }),
                                             } : {}),
-                                            ...(runToolBinding?.mcpServers
-                                                ? { mcpServers: runToolBinding.mcpServers }
+                                            ...(runMcpServers
+                                                ? { mcpServers: runMcpServers }
                                                 : {}),
                                             ...(runToolBinding?.mcpToolPolicy ? { mcpToolPolicy: runToolBinding.mcpToolPolicy } : {}),
                                             ...(runToolBinding?.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: runToolBinding.mcpServersStrictMode } : {}),
@@ -961,18 +1026,22 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             async dispose() {
                                                 // Only this Run's binding; the parent Session bridge and
                                                 // sibling Run bindings keep their own leases.
-                                                disposeRunToolBinding?.();
-                                                publications?.dispose();
                                                 try {
-                                                    try { await disposeSourceFollow(); }
-                                                    finally { await sessionOwners.dispose(); }
+                                                    await disposeRunToolBinding?.();
                                                 } finally {
-                                                    await runPermissionScope?.dispose('Execution run disposed');
+                                                    publications?.dispose();
+                                                    try {
+                                                        try { await disposeSourceFollow(); }
+                                                        finally { await sessionOwners.dispose(); }
+                                                    } finally {
+                                                        await runPermissionScope?.dispose('Execution run disposed');
+                                                    }
                                                 }
                                             },
                                         });
                                     } catch (error) {
-                                        runToolBinding?.dispose();
+                                        try { await runToolBinding?.dispose(); }
+                                        catch { /* Preserve the context acquisition failure after cleanup was attempted. */ }
                                         publications?.dispose();
                                         try {
                                             try { await disposeSourceFollow(); }
@@ -989,11 +1058,14 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 async abortPendingPermissionRequests(reason: string) {
                                     await runPermissionScope.dispose(reason);
                                 },
+                                onTurnTerminal: runPermissionScope.settleTurnPermissions,
                             });
                         }
                         const detachedContextLeaseFactory = hasDetachedInteractionIdentity
                             ? createNativeAgentExecutionRunContextLeaseFactory({
                                 lease: runtimeLease,
+                                backendTarget: options.backendTarget,
+                                onToolNormalizationSource: options.onToolNormalizationSource,
                                 runId: options.runId!,
                                 controllerOccurrenceId: options.controllerOccurrenceId!,
                                 callId: options.callId!,
@@ -1033,6 +1105,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                     ? {
                                         createInvocationServices: async ({
                                             currentSession,
+                                            actionTarget,
                                             signal,
                                             readActiveTurnAdmissionWitness,
                                             actionRequestAttributionV1,
@@ -1043,6 +1116,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             occurrenceId: invocationIdentity.occurrenceId,
                                             correlationId: options.runId!,
                                             processOwner: { kind: 'run', runId: options.runId! },
+                                            actionTarget,
                                             cwd: options.cwd,
                                             ...(options.isolation?.env
                                                 ? { environment: options.isolation.env }
@@ -1070,6 +1144,12 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                     : 'Voice Agent Session interaction requires declared Session capabilities',
                             );
                         }
+                        const readMaxInputUnicodeCharacters = () => readAgentRuntimeMaxInputUnicodeCharacters({
+                            agentId: params.agent.id,
+                            catalogEntry: params.agent.catalogEntry ?? null,
+                            accountSettings: options.accountSettings,
+                            runtimeDescriptorV1: options.runtimeDescriptorV1 ?? params.startupRuntimeDescriptorV1,
+                        });
                         if (adapterSelection === 'retained_agent_session') {
                             if (!effectiveCreateSessionContext) {
                                 throw new Error(
@@ -1082,6 +1162,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 );
                             }
                             return retainProjectLaunch(createNativeAgentSessionInteractionHostRuntime({
+                                readMaxInputUnicodeCharacters,
                                 runtime: nativeAgentRuntime,
                                 lease: runtimeLease,
                                 options,
@@ -1093,6 +1174,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                         }
                         if (nativeAgentRuntime.sessions && options.scope === 'session_owned') {
                             return retainProjectLaunch(createNativeAgentSessionExecutionRunHostRuntime({
+                                readMaxInputUnicodeCharacters,
                                 runtime: nativeAgentRuntime,
                                 lease: runtimeLease,
                                 options,
@@ -1102,7 +1184,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 createSessionContext: effectiveCreateSessionContext!,
                             }));
                         }
-                        return retainProjectLaunch(createNativeAgentExecutionRunHostRuntime({
+                        const executionRunRuntime = createNativeAgentExecutionRunHostRuntime({
+                            readMaxInputUnicodeCharacters,
                             runtime: nativeAgentRuntime,
                             ...(executionRunContextV1 ? { executionRunContextV1 } : {}),
                             ...(adapterSelection === 'retained_agent_conversation' ? { retainedConversation: true } : {}),
@@ -1114,6 +1197,10 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             ...(detachedContextLeaseFactory
                                 ? { createExecutionRunContext: detachedContextLeaseFactory }
                                 : {}),
+                            ...(effectiveCreateSessionContext ? { createSessionContext: effectiveCreateSessionContext } : {}),
+                            ...(effectiveCreateSessionContext?.abortPendingPermissionRequests
+                                ? { abortPendingPermissionRequests: effectiveCreateSessionContext.abortPendingPermissionRequests }
+                                : {}),
                             ...(detachedContextLeaseFactory?.respondToPermissionRequest
                                 ? { respondToPermissionRequest: detachedContextLeaseFactory.respondToPermissionRequest }
                                 : {}),
@@ -1123,7 +1210,20 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             ...(detachedContextLeaseFactory?.resolveStructuredInputForDispatch
                                 ? { resolveStructuredInputForDispatch: detachedContextLeaseFactory.resolveStructuredInputForDispatch }
                                 : {}),
-                        }));
+                        });
+                        return retainProjectLaunch(adapterSelection === 'retained_agent_conversation'
+                            ? Object.freeze({
+                                ...executionRunRuntime,
+                                interaction: Object.freeze({
+                                    kind: 'retained_agent_session.v1' as const,
+                                    capabilities: {
+                                        // Selection proved newTurn; this adapter has no steer/followUp delivery.
+                                        ...effectiveSessionCapabilities!,
+                                        delivery: ['newTurn'] satisfies AgentSessionCapabilities['delivery'],
+                                    },
+                                }),
+                            })
+                            : executionRunRuntime);
                     },
                 });
                 return { runtimeCore };

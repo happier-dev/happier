@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { SessionManagerV1Schema, SessionManagedSessionsV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionEffectiveAccessV1Schema } from '../access/sessionEffectiveAccessV1.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
@@ -7,7 +7,9 @@ import { SESSION_PERMISSION_MODES } from '../metadata/sessionPermissionModes.js'
 import { TurnIdSchema } from '../idsV1.js';
 import { PendingActivationAuthorizationV1Schema } from '../pending/pendingActivationAuthorizationV1.js';
 import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from './runtimeIssueV1.js';
-import { SessionRuntimeActivityStateSchema, refineRuntimeActivityProjectionFields } from '../runtime/activity/sessionRuntimeActivity.js';
+import { SessionRuntimeScheduledWakeSchema, SessionRuntimeActivityStateSchema, refineRuntimeActivityProjectionFields } from '../runtime/activity/sessionRuntimeActivity.js';
+import { SessionBotV1Schema, readSessionBotV1 } from '../identity/sessionBotV1.js';
+import { SessionBotFaceV1Schema, readSessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
 
 export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
   id: z.string().check(z.minLength(1)),
@@ -22,6 +24,8 @@ export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
   pendingBlockedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   tag: z.optional(z.string()),
   title: z.optional(z.string().check(z.minLength(1))),
+  bot: z.optional(SessionBotV1Schema),
+  botFace: z.optional(SessionBotFaceV1Schema),
   path: z.optional(z.string()),
   host: z.optional(z.string()),
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -45,6 +49,7 @@ export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
   latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
   runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
+  runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),
   runtimeActivityActiveCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   runtimeActivityObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   runtimeActivityRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -53,9 +58,18 @@ export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
 }).check(z.superRefine(refineRuntimeActivityProjectionFields)));
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;
 
+/** Recipient-safe identity shared by full and privacy-filtered Session summaries. */
+export function projectSessionSummaryIdentityV1(
+  metadata: Readonly<{ bot?: unknown; botFace?: unknown }> | null | undefined,
+): Pick<SessionSummary, 'bot' | 'botFace'> {
+  const bot = readSessionBotV1(metadata?.bot);
+  const botFace = readSessionBotFaceV1(metadata?.botFace);
+  return { ...(bot ? { bot } : {}), ...(botFace ? { botFace } : {}) };
+}
+
 type SessionSummarySourceFieldsV1 = 'archivedAt' | 'pendingCount' | 'pendingBlockedCount' | 'effectiveAccess' | 'share'
     | 'encryptionMode' | 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'lastRuntimeIssue'
-    | 'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'
+    | 'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityScheduledWake' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'
     | 'pendingActivationAuthorization' | 'manager' | 'managedSessions';
 type SessionSummarySourceV1 = Pick<SessionSummary, 'id' | 'createdAt' | 'updatedAt' | 'active' | 'activeAt'> & {
   readonly [Key in SessionSummarySourceFieldsV1]?: SessionSummary[Key] | null;
@@ -90,6 +104,7 @@ export function projectSessionSummaryV1(input: Readonly<{
     ...(typeof row.pendingCount === 'number' ? { pendingCount: row.pendingCount } : {}),
     ...(typeof row.pendingBlockedCount === 'number' ? { pendingBlockedCount: row.pendingBlockedCount } : {}),
     ...(tag ? { tag } : {}), ...(title ? { title } : {}), ...(path ? { path } : {}), ...(host ? { host } : {}),
+    ...projectSessionSummaryIdentityV1(metadata),
     ...(machineId ? { machineId } : {}), ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.systemPurpose !== undefined ? { isSystem: true, systemPurpose: input.systemPurpose } : {}),
     ...(row.effectiveAccess != null ? { effectiveAccess: row.effectiveAccess } : {}),
@@ -100,6 +115,7 @@ export function projectSessionSummaryV1(input: Readonly<{
     ...(nullableTimestamp(row.latestTurnStatusObservedAt) ? { latestTurnStatusObservedAt: row.latestTurnStatusObservedAt } : {}),
     ...(row.lastRuntimeIssue != null ? { lastRuntimeIssue: row.lastRuntimeIssue } : {}),
     ...(row.runtimeActivityState != null ? { runtimeActivityState: row.runtimeActivityState } : {}),
+    ...(row.runtimeActivityScheduledWake != null ? { runtimeActivityScheduledWake: row.runtimeActivityScheduledWake } : {}),
     ...(timestamp(row.runtimeActivityActiveCount) ? { runtimeActivityActiveCount: row.runtimeActivityActiveCount } : {}),
     ...(nullableTimestamp(row.runtimeActivityObservedAt) ? { runtimeActivityObservedAt: row.runtimeActivityObservedAt } : {}),
     ...(timestamp(row.runtimeActivityRevision) ? { runtimeActivityRevision: row.runtimeActivityRevision } : {}),

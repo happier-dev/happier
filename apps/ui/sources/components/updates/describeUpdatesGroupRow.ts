@@ -1,4 +1,6 @@
 import { t } from '@/text';
+import { partitionMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
+import { isStoreUpdateActionable } from '@/components/store/updates/storeUpdatesModel';
 import { planUpdateAll } from '@/updates/items/buildUpdatesSummary';
 import { isNewerVersion, type UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
@@ -93,15 +95,20 @@ export function describeUpdatesGroupRow(
     }
 
     const plan = planUpdateAll(group.items);
-    if (plan.total > 0) {
+    // Store items on this Machine wait too; each opens its owner's review, so they count here but Update all never runs them.
+    const storeWaiting = group.storeItems?.filter(isStoreUpdateActionable).length ?? 0;
+    if (plan.total > 0 || storeWaiting > 0) {
         const waiting = group.items.filter((item) => plan.appItemId === item.id || plan.machines.some((machine) => machine.itemIds.includes(item.id)));
         const required = waiting.some((item) => item.state === 'required');
-        if (waiting.length === 1) {
+        if (waiting.length === 0) {
+            return { title, status: t('updates.summary.available', { count: storeWaiting }), tone: 'info', action: null };
+        }
+        if (waiting.length === 1 && storeWaiting === 0) {
             return { title, status: withSessionNote(namedItemStatus(waiting[0]!), waiting), tone: required ? 'attention' : 'info', action: runnableAction(waiting[0]!) };
         }
         return {
             title,
-            status: withSessionNote(t('updates.summary.available', { count: waiting.length }), waiting),
+            status: withSessionNote(t('updates.summary.available', { count: waiting.length + storeWaiting }), waiting),
             tone: required ? 'attention' : 'info',
             action: { kind: 'group', label: t('updates.action.update') },
         };
@@ -113,8 +120,10 @@ export function describeUpdatesGroupRow(
     if (group.items.some((item) => item.state === 'checking')) {
         return { title, status: t('updates.row.checking'), tone: 'pending', action: null };
     }
-    if (group.items.some((item) => item.state === 'unknown')) {
-        return { title, status: t('updates.settingsSubtitle.unknown'), tone: 'neutral', action: null };
+    const unknown = group.items.filter((item) => item.state === 'unknown');
+    if (unknown.length > 0) {
+        const item = unknown.length === 1 ? unknown[0] : null;
+        return { title, status: item?.cachedRelease ? namedItemStatus(item) : t('updates.settingsSubtitle.unknown'), tone: 'neutral', action: null };
     }
     if (group.items.some((item) => item.state === 'unchecked')) {
         return { title, status: t('updates.summary.notCheckedYet'), tone: 'neutral', action: null };
@@ -124,8 +133,11 @@ export function describeUpdatesGroupRow(
 
 /** Nothing to do on this machine now: no update to run or install, nothing failed or in flight. */
 function isQuietMachineGroup(group: UpdatesGroup): boolean {
+    if (group.storeItems?.some(isStoreUpdateActionable)) return false;
     return group.items.every((item) => {
         if (item.state === 'running' || item.state === 'failed' || item.state === 'ready' || item.state === 'checking') return false;
+        if ((item.state === 'unknown' || item.state === 'unchecked')
+            && (item.action.kind === 'manual' || item.subject.kind === 'happier-cli')) return false;
         if ((item.state === 'available' || item.state === 'required') && !item.skipped) {
             // An update Happier runs, or a newer version the person installs themselves, is something to do.
             if (item.action.kind === 'run') return false;
@@ -148,10 +160,13 @@ export function partitionUpdatesPageGroups(groups: readonly UpdatesGroup[]): Rea
 }> {
     const sections: UpdatesGroup[] = [];
     const quiet: UpdatesGroup[] = [];
-    const offline: UpdatesGroup[] = [];
+    const fleet = partitionMachineFleetPresence(groups, group => group.kind === 'machine' ? group.fleetPresence : null);
+    const offline = fleet.offline;
+    const offlineGroups = new Set(offline);
+    const onlineGroups = new Set(fleet.online);
     for (const group of groups) {
-        if (group.kind === 'machine' && group.online === false) offline.push(group);
-        else if (group.kind === 'machine' && group.online === true && isQuietMachineGroup(group)) quiet.push(group);
+        if (offlineGroups.has(group)) continue;
+        else if (onlineGroups.has(group) && isQuietMachineGroup(group)) quiet.push(group);
         else sections.push(group);
     }
     return { sections, quiet, offline };
@@ -160,13 +175,13 @@ export function partitionUpdatesPageGroups(groups: readonly UpdatesGroup[]): Rea
 /**
  * Within one machine's section: tools whose newer version could not be checked, with nothing the
  * person can do about it, share one cause. Two or more of them fold into one row that opens to the
- * list; anything actionable (retry, a manual command) and a single unchecked tool stay rows.
+ * list; the Happier CLI, anything actionable (retry, a manual command) and a single unchecked tool stay rows.
  */
 export function partitionUncheckedItems(items: readonly UpdateItem[]): Readonly<{
     rows: readonly UpdateItem[];
     unchecked: readonly UpdateItem[];
 }> {
-    const unchecked = items.filter((item) => item.state === 'unknown' && item.action.kind === 'none');
+    const unchecked = items.filter((item) => item.subject.kind !== 'happier-cli' && item.state === 'unknown' && item.action.kind === 'none');
     if (unchecked.length < 2) return { rows: items, unchecked: [] };
     return { rows: items.filter((item) => !unchecked.includes(item)), unchecked };
 }

@@ -39,6 +39,6 @@ export function sealProfileTransferContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }

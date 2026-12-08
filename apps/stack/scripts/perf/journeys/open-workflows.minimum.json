@@ -1,0 +1,106 @@
+{
+  "basis": "Cold signed-in desktop Workflows library with one first page of definitions and no runs, followed by selecting Runs. The library definitions, Automation links and selected Runs window each have one application read.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "destination-document",
+      "consumer": "Desktop browser",
+      "reason": "feature",
+      "why": "Load the application entry document for the direct navigation.",
+      "http": [
+        {"endpoint": "GET /workflows", "count": 1, "bytes": 16384}
+      ]
+    },
+    {
+      "id": "resolve-home",
+      "consumer": "Home selection at document boot",
+      "reason": "correctness",
+      "why": "Resolve the deployment descriptor that binds the document to its Home.",
+      "http": [
+        {"endpoint": "GET /.well-known/happier-ui-deployment", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "home-capabilities",
+      "consumer": "App shell and destination access decisions",
+      "reason": "security",
+      "why": "Resolve public bootstrap capabilities and the signed-in Account policy once.",
+      "http": [
+        {"endpoint": "GET /v1/features", "count": 1, "bytes": 20480},
+        {"endpoint": "GET /v1/features/authenticated", "count": 1, "bytes": 20480}
+      ]
+    },
+    {
+      "id": "restore-account-preferences",
+      "consumer": "App shell and destination presentation",
+      "reason": "feature",
+      "why": "Read the signed-in Account preferences used to render the destination.",
+      "http": [
+        {"endpoint": "GET /v2/account/settings", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "open-change-stream",
+      "consumer": "Mounted destination and Inbox badge",
+      "reason": "correctness",
+      "why": "Establish the updates transport and seed its reconnect cursor. Reserve one polling handshake for the browser transport.",
+      "http": [
+        {"endpoint": "GET /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "POST /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "GET /v2/cursor", "count": 1, "bytes": 1024}
+      ]
+    },
+    {
+      "id": "workflow-definitions",
+      "consumer": "Workflows library",
+      "reason": "feature",
+      "why": "Read one admitted kind-scoped first page of Workflow definition headers.",
+      "http": [
+        {"endpoint": "GET /v1/artifacts", "count": 1, "bytes": 8192}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/artifacts", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/artifacts", "verb": "SELECT", "table": "Artifact", "count": 1}
+      ]
+    },
+    {
+      "id": "workflow-automation-links",
+      "consumer": "Workflows library trigger and schedule state",
+      "reason": "feature",
+      "why": "Read the Workflow Automation projection to show the associated triggers and schedules.",
+      "http": [
+        {"endpoint": "POST /v3/automations/query", "count": 1, "bytes": 4096}
+      ],
+      "sql": [
+        {"endpoint": "POST /v3/automations/query", "verb": "SELECT", "table": "Automation", "count": 1}
+      ]
+    },
+    {
+      "id": "selected-runs",
+      "consumer": "Workflows Runs collection",
+      "reason": "feature",
+      "why": "Read the selected first Runs page in one Account-scoped projection.",
+      "http": [
+        {"endpoint": "POST /v3/automations/runs/workflow-storage", "count": 1, "bytes": 8192}
+      ],
+      "sql": [
+        {"endpoint": "POST /v3/automations/runs/workflow-storage", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "POST /v3/automations/runs/workflow-storage", "verb": "SELECT", "table": "AutomationRun", "count": 1}
+      ]
+    },
+    {
+      "id": "discussion-attention",
+      "consumer": "App rail Inbox badge",
+      "reason": "feature",
+      "why": "Read one bounded Discussion attention projection. A quiet fixture needs the viewer decision, key availability check and unread or proposal frontier.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/attention", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "WITH", "table": "Discussion", "count": 1}
+      ]
+    }
+  ]
+}

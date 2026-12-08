@@ -1,10 +1,12 @@
+import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { EntityDragScopeV1Schema } from '../plugins/ui/entityDragDrop.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { SetSessionPinRequestSchema, SetSessionPinResponseSchema } from '../sessions/organization/mutations.js';
 import { SESSION_ORGANIZATION_MAX_ID_LENGTH } from '../sessions/organization/constants.js';
 import { SESSION_ORGANIZATION_PIN_HTTP_PATH_V1 } from '../sessions/organization/pins.js';
+import { SessionAppearanceColorSchema } from '../sessions/organization/appearances.js';
 
 const id = z.string().check(z.trim(), z.minLength(1));
 /** Stable semantic anchors, never a drag snapshot or a replacement order array. */
@@ -35,7 +37,19 @@ export const SessionOrganizationPinSetInputSchema = lazyZodSchema(() => (<T exte
 })));
 export type SessionOrganizationPinSetInput = z.infer<typeof SessionOrganizationPinSetInputSchema>;
 
-export const SESSION_ORGANIZATION_MOVE_ACTION_SPECS = [{
+export const SessionOrganizationAppearanceSetInputSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: id, color: z.nullable(SessionAppearanceColorSchema), serverId: z.optional(id),
+}));
+export const ProjectOrganizationColorSetInputSchema = lazyZodSchema(() => z.strictObject({
+  workspaceKey: id, color: z.nullable(SessionAppearanceColorSchema), serverId: z.optional(id),
+}));
+export type SessionOrganizationAppearanceActionInput =
+  | z.infer<typeof SessionOrganizationAppearanceSetInputSchema>
+  | z.infer<typeof ProjectOrganizationColorSetInputSchema>;
+export const SessionOrganizationAppearanceSetOutputSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('applied') }));
+
+function createSessionOrganizationMoveActionSpecs() {
+  return [{
   id: 'session.organization.move', approval: {result: 'required'}, title: 'Move Session organization item',
   cli: { commands: [{ path: ['session', 'organization', 'move'], visibility: 'canonical' }] },
   description: 'Move a Session, folder or workspace through the mounted Session list organization owner. Current membership, Home, Account and ordering policy are revalidated before writing. Session reporting relationships use session.manager.set.',
@@ -79,4 +93,33 @@ export const SESSION_ORGANIZATION_MOVE_ACTION_SPECS = [{
     { path: 'pinned', title: 'Pinned', widget: 'boolean', required: true },
     { path: 'surface', title: 'Pin surface', widget: 'select', options: [{ value: 'list', label: 'Session list' }, { value: 'rail', label: 'Bot rail' }] },
   ] },
+}, {
+  id: 'session.organization.appearance.set', approval: { result: 'required' }, title: 'Set personal Session color',
+  originalExecution: { accountRoot: 'allowed', terminalRoot: 'allowed' },
+  description: 'Save a personal Session color on the selected Home and Account, or reset it with null to reveal its Project-group color. Uses the existing encrypted organization appearance owner.',
+  safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'client',
+  placements: [], bindings: { mcpToolName: 'session_organization_appearance_set' },
+  surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+  inputSchema: SessionOrganizationAppearanceSetInputSchema, outputSchema: SessionOrganizationAppearanceSetOutputSchema,
+  cli: { commands: [{ path: ['session', 'organization', 'appearance', 'set'], visibility: 'canonical' }] },
+  inputHints: { fields: [
+    { path: 'sessionId', title: 'Session', widget: 'text', required: true },
+    { path: 'color', title: 'Named accent or custom hex color, or null to reset', widget: 'json', required: true },
+  ] },
+}, {
+  id: 'projects.organization.color.set', approval: { result: 'required' }, title: 'Set personal Project-group color',
+  originalExecution: { accountRoot: 'allowed', terminalRoot: 'allowed' },
+  description: 'Save or reset the personal Work Project-group color using its exact workspaceKey. A null color resets it; the private label and all other display fields are preserved by the organization owner.',
+  safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'client',
+  placements: [], bindings: { mcpToolName: 'projects_organization_color_set' },
+  surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+  inputSchema: ProjectOrganizationColorSetInputSchema, outputSchema: SessionOrganizationAppearanceSetOutputSchema,
+  cli: { commands: [{ path: ['projects', 'organization', 'color', 'set'], visibility: 'canonical' }] },
+  inputHints: { fields: [
+    { path: 'workspaceKey', title: 'Project-group workspace key', widget: 'text', required: true },
+    { path: 'color', title: 'Named accent or custom hex color, or null to reset', widget: 'json', required: true },
+  ] },
 }] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const SESSION_ORGANIZATION_MOVE_ACTION_SPECS: ReturnType<typeof createSessionOrganizationMoveActionSpecs> = lazyActionSpecArray(createSessionOrganizationMoveActionSpecs);

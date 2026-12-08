@@ -1,7 +1,17 @@
-import { getActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { CurrentUiContextCommandInvokeInputSchema, getActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import type { VoiceAgentHandle } from '@/voice/agent/types';
+import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { actionInputIssueFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
   PluginUiJsonValueV1Schema,
   type PluginUiJsonValueV1,
@@ -10,6 +20,10 @@ import {
 import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
+import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import {
   listPendingSessionRequests,
@@ -19,13 +33,19 @@ import {
   resolveSessionListLookupSessionServerScopeFromState,
 } from '@/sync/domains/session/listing/sessionListLookupState';
 import {
-  createDefaultActionExecutor,
-} from '@/sync/ops/actions/defaultActionExecutor';
+  createFrontDoorActionExecute,
+  requireActionSuccess,
+} from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { resolveAskUserQuestionDecisionAnswers } from '@/voice/requests/resolveAskUserQuestionDecisionAnswers';
-import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
+import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
+import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { resolveVoiceActionSessionReference } from './actionImpl/resolveVoiceActionSessionReference';
 import { acquireAdmittedSessionReferenceCorpusOptions } from './actionImpl/admittedSessionReferenceCorpus';
 import type { VoiceCurrentUiToolPort } from './currentUiContextToolPort';
@@ -34,7 +54,14 @@ import {
   isCurrentUiContextVoiceAction,
   isVoiceActionAvailableInState,
 } from './resolveDisabledVoiceActionIds';
-import { jsonError, jsonOk, serializeVoiceActionExecuteResult } from './voiceActionResult';
+import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
+import { announceVoiceApprovalTap, executeSpokenAction, type SpokenActionTurnOrigin } from './executeSpokenAction';
+import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
+import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
+import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
+import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+import { classifyVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 
@@ -53,6 +80,8 @@ export type VoiceToolInvocationContext = Readonly<{
   callId?: string;
   /** Host-captured Home scope; never accepted from tool arguments. */
   serverId?: string | null;
+  /** Origin captured by the host turn runner; never accepted from tool arguments. */
+  turnOrigin?: SpokenActionTurnOrigin;
 }>;
 
 export type VoiceToolHandler = (parameters: unknown, context?: VoiceToolInvocationContext) => Promise<string>;
@@ -70,7 +99,24 @@ function asPlainObject(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-type CurrentUiCommandInvocationInput = Readonly<{ commandId: string }>;
+function resolveBoundMemoryProject(state: ReturnType<typeof storage.getState>, address: SessionAddress) {
+  const session = resolveVoiceContextSessionFromState(address, state);
+  if (!session) return null;
+  const rows = readCurrentProjectAccountRows(state);
+  const census = admitProjectWorkspaceCensusForSubject({
+    subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
+    rowServerId: address.serverId, censusServerId: rows?.scope.serverId, viewerAccountId: rows?.scope.accountId,
+    workspaceRefs: readProjectAccountWorkspaceRefs(state), sessionProjectKeyResolver: rows?.sessionProjectKeyResolver,
+  });
+  const metadata = census.workspaceRefs && readVoiceSessionOwnerMetadataFromState(state, address);
+  if (!metadata) return null;
+  const lookup = { ...metadata, machineId: resolveSessionMachineId(metadata) };
+  const project = census.sessionProjectKeyResolver
+    ? census.sessionProjectKeyResolver(lookup, address.serverId)
+    : resolveSessionProjectKeyV1(lookup, address.serverId, census.workspaceRefs, workspaceRefResolutionContextV1());
+  return project.kind === 'resolved' ? project.projectKey : null;
+}
+
 type VoiceActionInvocationInput = Readonly<{
   action: ReturnType<typeof PluginContributionIdentityV1Schema.parse>;
   input?: PluginUiJsonValueV1;
@@ -82,12 +128,6 @@ type VoiceActionInvocationInput = Readonly<{
  * validated value through the canonical field schemas instead of giving the
  * Voice effect bridge an unchecked local cast.
  */
-function readCurrentUiCommandInvocationInput(value: unknown): CurrentUiCommandInvocationInput | null {
-  const record = asPlainObject(value);
-  const commandId = record?.commandId;
-  return typeof commandId === 'string' && commandId.length > 0 ? { commandId } : null;
-}
-
 function readVoiceActionInvocationInput(value: unknown): VoiceActionInvocationInput | null {
   const record = asPlainObject(value);
   if (!record) return null;
@@ -187,15 +227,32 @@ export function createVoiceToolHandlers(
      */
     resolveSessionId: (explicitSessionId?: string | null) => string | null | Promise<string | null>;
     currentSessionAddress?: SessionAddress | null;
+    /** Read the working binding at call time when the handler outlives a target selection. */
+    resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
+    /** Host-owned conversation identity; Session metadata owns its carrier role. */
+    voiceSessionBinding?: VoiceSessionBinding | null;
     /** Admitted conversation Home when global Voice has no coding Session. */
     currentServerId?: string | null;
+    /** Start-admitted execution context; explicit tool operands still take precedence. */
+    currentExecutionTarget?: SessionExecutionTargetV1 | null;
     currentUiContext?: VoiceCurrentUiToolPort;
+    /** Reads the existing handle after first-turn Run initialization; never starts a Run. */
+    readVoiceAgentHandle?: () => VoiceAgentHandle | undefined;
+    /** Undefined uses Local's host-owned tool-result playback. */
+    playHostText?: VoiceHostTextPlayback;
+    /** Present a setup refusal through the connected attempt's existing recovery owner. */
+    onSetupRequired?: (error: VoiceMachineError) => void;
   }>,
 ): Readonly<Record<string, VoiceToolHandler>> {
+  const conversationAddress = deps.voiceSessionBinding?.conversationSessionAddress;
+  const carrierAddress = conversationAddress && isVoiceConversationSystemSessionMetadata(
+    readVoiceSessionOwnerMetadataFromState(storage.getState(), conversationAddress),
+  ) ? conversationAddress : null;
   const resolveSessionIdOrError = async (
     explicitSessionId?: string | null,
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> => {
-    const sessionId = await deps.resolveSessionId(explicitSessionId);
+    const sessionId = explicitSessionId || !deps.resolveCurrentSessionAddress
+      ? await deps.resolveSessionId(explicitSessionId) : (await deps.resolveCurrentSessionAddress())?.sessionId;
     if (!sessionId) return { ok: false, error: 'error (no active session)' };
     return { ok: true, sessionId };
   };
@@ -245,7 +302,7 @@ export function createVoiceToolHandlers(
     resolvedSessionId: string,
     kind: AgentRequestKind,
     explicitRequestId: unknown,
-    opts?: Readonly<{ explicitSessionIdProvided?: boolean; allowCrossSessionFallback?: boolean }>,
+    opts?: Readonly<{ explicitSessionIdProvided?: boolean }>,
   ): Promise<
     | { ok: true; sessionId: string; requestId: string }
     | { ok: false; errorCode: string; payload?: Record<string, unknown> }
@@ -259,26 +316,15 @@ export function createVoiceToolHandlers(
 
     if (selected.errorCode === 'no_permission_request') {
       const ensureVisible = (sync as any).ensureSessionVisibleForMessageRoute;
-      if (typeof ensureVisible === 'function') {
-        await Promise.resolve(ensureVisible(resolvedSessionId)).catch(() => {});
-      }
       const refreshSessionMessages = (sync as any).refreshSessionMessages;
-      if (typeof refreshSessionMessages === 'function') {
-        await Promise.resolve(refreshSessionMessages(resolvedSessionId)).catch(() => {});
-      }
-      const hydratedSessions = (storage.getState() as any)?.sessions ?? {};
-      const hydratedResolvedSession = hydratedSessions?.[resolvedSessionId] ?? null;
-      const hydratedSelected = selectPendingRequestId(resolvedSessionId, hydratedResolvedSession, kind, explicitRequestId);
-      if (hydratedSelected.ok) {
-        return { ok: true, sessionId: resolvedSessionId, requestId: hydratedSelected.requestId };
-      }
-      if (hydratedSelected.errorCode !== 'no_permission_request') {
-        return hydratedSelected;
-      }
-
-      if (typeof ensureVisible === 'function') {
-        await Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {});
-      }
+      await Promise.all([
+        typeof ensureVisible === 'function'
+          ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {})
+          : undefined,
+        typeof refreshSessionMessages === 'function'
+          ? Promise.resolve(refreshSessionMessages(resolvedSessionId)).catch(() => {})
+          : undefined,
+      ]);
       const refreshedSessions = (storage.getState() as any)?.sessions ?? {};
       const refreshedResolvedSession = refreshedSessions?.[resolvedSessionId] ?? null;
       const refreshedSelected = selectPendingRequestId(resolvedSessionId, refreshedResolvedSession, kind, explicitRequestId);
@@ -299,34 +345,29 @@ export function createVoiceToolHandlers(
       return selected;
     }
 
-    if (opts?.allowCrossSessionFallback === false) {
-      return {
-        ok: false,
-        errorCode: 'request_not_in_current_session',
-        payload: { sessionIds: Array.from(new Set(matches.map((entry) => entry.sessionId))) },
-      };
-    }
-
-    const uniqueSessionIds = Array.from(new Set(matches.map((entry) => entry.sessionId)));
-    if (uniqueSessionIds.length !== 1) {
-      return {
-        ok: false,
-        errorCode: kind === 'user_action' ? 'multiple_user_action_requests' : 'multiple_permission_requests',
-        payload: { sessionIds: uniqueSessionIds, requestIds: matches.map((entry) => entry.requestId) },
-      };
-    }
-
-    const fallbackSessionId = uniqueSessionIds[0]!;
-    const fallbackSession = sessions?.[fallbackSessionId] ?? null;
-    const fallbackSelected = selectPendingRequestId(fallbackSessionId, fallbackSession, kind, explicitRequestId);
-    if (!fallbackSelected.ok) {
-      return fallbackSelected;
-    }
-
-    return { ok: true, sessionId: fallbackSessionId, requestId: fallbackSelected.requestId };
+    return {
+      ok: false,
+      errorCode: 'request_not_in_current_session',
+      payload: { sessionIds: Array.from(new Set(matches.map((entry) => entry.sessionId))) },
+    };
   };
 
-  const executor = createDefaultActionExecutor({
+  const actionExecuteOptions = {
+    admittedVoiceBinding: {
+      sessionAddress: deps.resolveCurrentSessionAddress ?? deps.currentSessionAddress ?? null,
+      ...(deps.readVoiceAgentHandle ? {
+        readInvocation: () => deps.readVoiceAgentHandle?.()?.actionInvocation,
+      } : {}),
+    },
+    ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
+      announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
+    admitSessionMessageTarget: ({ serverId, sessionId }) => {
+      return areSessionAddressesEqual(
+        carrierAddress,
+        normalizeSessionAddress(serverId, sessionId),
+      ) ? { ok: false, errorCode: 'voice_conversation_target_forbidden',
+        error: 'This Voice conversation cannot receive coding requests. Choose a coding Session.' } : null;
+    },
     resolveSessionReference: async ({ sessionId, sessionTitle, context, signal }) => {
       const currentState = storage.getState();
       const exactAddress = normalizeSessionAddress(context.serverId, sessionId);
@@ -346,34 +387,47 @@ export function createVoiceToolHandlers(
     },
     resolveServerIdForSessionId: (sessionId: string) => resolvePreferredServerIdForSessionId(sessionId) ?? null,
     resolveServerNameForSessionId: (sessionId: string) => resolveSessionListLookupSessionServerScopeFromState(storage.getState(), sessionId)?.serverName ?? null,
-    listContributedActionDefinitions: () => (
-      deps.currentUiContext?.listCurrentContributedActionDefinitions?.() ?? []
+    listContributedActionDefinitions: selection => (
+      readInvocationUiContext()?.listCurrentContributedActionDefinitions?.(undefined, selection) ?? []
     ),
     readContributedActionSchemas: async (id, signal) => (
-      await deps.currentUiContext?.readCurrentContributedActionSchemas?.(id, signal) ?? null
+      await readInvocationUiContext()?.readCurrentContributedActionSchemas?.(id, signal) ?? null
     ),
-    isActionEnabled: (actionId) => isVoiceActionAvailableInState(storage.getState(), actionId),
-  });
+    uiCurrentContextAction: async request => {
+      const port = readInvocationUiContext();
+      return executeCurrentUiContextAction(request, { execute: actionExecute, context: request.context }, port);
+    },
+    // Runtime/privacy only: the executor owns effective profiled Actions settings.
+    isActionEnabled: actionId => isVoiceActionAvailableInState(storage.getState(), actionId),
+    readSessionMemoryEnabled: context => {
+      const target = normalizeSessionAddress(context.serverId, context.defaultSessionId);
+      return target ? readSessionMemoryEnabledV1(readVoiceSessionOwnerMetadataFromState(storage.getState(), target)) : undefined;
+    },
+  } satisfies NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
+  const actionExecute = createFrontDoorActionExecute(undefined, actionExecuteOptions);
 
   const execute = async (
     toolName: string,
     parameters: unknown,
     ctx?: VoiceToolInvocationContext,
     canonicalResult = false,
+    invocationExecute = actionExecute,
   ): Promise<string> => {
     const actionId = VOICE_TOOL_ACTION_ID_BY_TOOL_NAME[toolName];
     if (!actionId) return jsonError('unsupported_action', `unsupported_action:${toolName}`);
     const input = asPlainObject(parameters ?? {});
+    const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
+      : deps.currentSessionAddress ?? null;
     const humanReturn = actionId === 'session.message.send' && input?.reply === 'return';
-    const boundAddress = humanReturn
-      ? normalizeSessionAddress(deps.currentSessionAddress?.serverId, deps.currentSessionAddress?.sessionId)
-      : null;
+    const boundAddress = humanReturn ? currentAddress : null;
     if (humanReturn) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       // Tool arguments cannot select their own human source or supply authority.
       // The existing person approval owns admission of this captured operand.
       if (Object.prototype.hasOwnProperty.call(input, 'returnToSessionId')) {
-        return jsonError('invalid_parameters', 'invalid_parameters');
+        return serializeVoiceActionExecuteResult(actionId, actionInputIssueFailure({
+          code: 'custom', path: ['returnToSessionId'],
+        }));
       }
       if (!boundAddress) return jsonError('session_not_selected', 'session_not_selected');
       if (ctx?.serverId && !areServerProfileIdentifiersEquivalent(ctx.serverId, boundAddress.serverId)) {
@@ -385,31 +439,86 @@ export function createVoiceToolHandlers(
     const hasNaturalSessionReference = Boolean(
       normalizeId(input?.sessionId) || normalizeId(input?.sessionTitle),
     );
-    const serverId = boundAddress?.serverId ?? ctx?.serverId ?? (
-      !hasNaturalSessionReference ? deps.currentSessionAddress?.serverId ?? deps.currentServerId : null
+    const capturedTargetServerId = normalizeId(input?.sessionId)
+      && normalizeId(input?.sessionId) === normalizeId(currentAddress?.sessionId)
+      ? currentAddress?.serverId
+      : null;
+    const defaultTarget = input && input.sessionId === undefined && !hasNaturalSessionReference
+      && getActionSpec(actionId).sessionTarget?.field === 'sessionId' ? currentAddress : null;
+    const memoryQuery = actionId === 'memory.search' ? asPlainObject(input?.query) : null;
+    const useBoundMemoryProject = memoryQuery !== null && memoryQuery.scope === undefined;
+    const serverId = boundAddress?.serverId ?? defaultTarget?.serverId
+      ?? (useBoundMemoryProject ? currentAddress?.serverId : null)
+      ?? ctx?.serverId ?? capturedTargetServerId ?? (
+      !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
     ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null);
-    const actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
-      : useAwareness ? { ...input, view: 'awareness' } : parameters;
+    let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
+      : useAwareness ? { ...input, view: 'awareness' }
+        : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
+    if (useBoundMemoryProject) {
+      const projectRef = currentAddress
+        && (!ctx?.serverId || areServerProfileIdentifiersEquivalent(ctx.serverId, currentAddress.serverId))
+        ? resolveBoundMemoryProject(storage.getState(), currentAddress) : null;
+      if (!projectRef) {
+        return serializeVoiceActionExecuteResult(actionId, {
+          ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+        }, { canonicalResult });
+      }
+      actionInput = { ...input, query: { ...memoryQuery, scope: { type: 'project', projectRef } } };
+    }
     if (useAwareness && actionInput && typeof actionInput === 'object') {
       Reflect.deleteProperty(actionInput, 'includeLastMessagePreview');
     }
-    let res: Awaited<ReturnType<typeof executor.execute>>;
+    if (actionId === SETTINGS_LIST_ACTION_ID_V1 && input) {
+      const budget = voiceToolDiscoveryResultByteBudget(ctx?.callId);
+      actionInput = { ...input, maxBytes: input.maxBytes === undefined ? budget
+        : typeof input.maxBytes === 'number' ? Math.min(input.maxBytes, budget) : input.maxBytes };
+    }
+    if (actionId === 'agents.backends.list' && input && input.machineId === undefined
+      && deps.currentExecutionTarget && serverId
+      && areServerProfileIdentifiersEquivalent(serverId, deps.currentExecutionTarget.serverId)) {
+      actionInput = { ...input, machineId: deps.currentExecutionTarget.machineId };
+    }
+    let spawnAgentTarget: AgentExecutionTargetV1 | undefined;
+    let spawnSelection: Parameters<typeof readVoiceSpawnAlternative>[0] | undefined;
+    if (actionId === 'session.spawn_new') {
+      const bound = await bindVoiceSessionSpawnInput(actionInput);
+      if (!bound.ok) {
+        return serializeVoiceActionExecuteResult(actionId, bound, { canonicalResult });
+      }
+      actionInput = bound.input;
+      spawnAgentTarget = bound.input.agentTarget;
+      spawnSelection = bound.input;
+    }
+    let res: Awaited<ReturnType<typeof actionExecute>>;
     try {
-      res = await executor.execute(actionId, actionInput, {
+      res = await executeSpokenAction(invocationExecute, actionId, actionInput, {
         surface: 'voice',
-        defaultSessionId: boundAddress?.sessionId ?? await deps.resolveSessionId(null),
+        ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
+          spawnAgentTarget = selection.agentTarget;
+          spawnSelection = selection;
+        } } : {}),
+        ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
+          ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
+        defaultSessionId: currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null)),
         ...(serverId ? { serverId } : {}),
         ...(resolveVoiceActionRequestId(ctx)
           ? { actionRequestId: resolveVoiceActionRequestId(ctx)! }
           : {}),
         ...(ctx?.signal ? { signal: ctx.signal } : {}),
-      });
+      }, ctx?.turnOrigin, deps.playHostText);
     } catch (error) {
       // An aborted invocation that throws supplied no completed disposition.
       // Present its cancellation as a tool result; unrelated failures still
       // propagate to their owner.
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       throw error;
+    }
+    if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
+      const error = classifyVoiceMachineError(Object.assign(new Error(res.errorCode), { code: res.errorCode }));
+      if (!ctx?.signal?.aborted) deps.onSetupRequired?.(error);
+      res = { ...res, errorCode: error.kind,
+        details: { reason: error.reason, recoveryAction: error.recoveryAction } };
     }
     // Preserve the canonical effect disposition after dispatch. Reads remain
     // delivery-cancellable; effects may already have committed or be pending.
@@ -419,7 +528,35 @@ export function createVoiceToolHandlers(
     )) {
       return jsonError('tool_cancelled', 'tool_cancelled');
     }
-    if (canonicalResult) return serializeVoiceActionExecuteResult(actionId, res, { canonicalResult: true });
+    let spawnObservedSession: VoiceSpawnObservedSession | undefined;
+    if (actionId === 'session.spawn_new' && res.ok) {
+      // The Action owner already validated its settlement. Only its success
+      // supplies a child address; pending/approval never opens the source Session.
+      const spawned = res.result as SessionSpawnNewActionResultV1;
+      if (spawned.type === 'success') {
+        const address = { sessionId: spawned.sessionId, serverId: spawned.executionTarget.serverId };
+        // The input receipt describes admission. Attach the latest turn's state
+        // when Sync has already published it for this newly created Session.
+        if (spawned.disposition === 'created' && spawned.initialInput.status === 'accepted') {
+          const session = resolveVoiceContextSessionFromState(address, storage.getState());
+          if (session?.latestTurnStatus) {
+            const issue = session.latestTurnStatus === 'failed' ? session.lastRuntimeIssue : null;
+            spawnObservedSession = { id: address.sessionId, latestTurnStatus: session.latestTurnStatus,
+              ...(issue ? { lastRuntimeIssue: { code: issue.code } } : {}) };
+          }
+        }
+        // Presentation is best effort after creation: a navigation failure must
+        // not turn a committed create into a retryable failure.
+        fireAndForget(actionExecute('session.open', address, {
+          surface: 'voice', defaultSessionId: address.sessionId, serverId: address.serverId,
+        }).then(requireActionSuccess), { tag: 'VoiceTools.openCreatedSession' });
+      }
+    }
+    const spawnFailure = actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(res) : null;
+    const alternativeAgent = spawnFailure?.code === 'spawn_failed' && spawnSelection
+      ? await readVoiceSpawnAlternative(spawnSelection, actionExecute, ctx?.signal) : undefined;
+    const resultOptions = { canonicalResult, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
+    if (canonicalResult) return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
     if (res.ok && actionId === 'session.list') {
       const awareness = parseSessionAwarenessListResultV1(res.result);
       if (awareness) {
@@ -432,29 +569,25 @@ export function createVoiceToolHandlers(
         });
       }
     }
-    return serializeVoiceActionExecuteResult(actionId, res);
+    return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
   };
 
   const answerUserActionRequest = async (
     parameters: unknown,
     context?: VoiceToolInvocationContext,
   ): Promise<string> => {
-    const rawParameters = asPlainObject(parameters ?? {});
     const spec = getActionSpec('session.user_action.answer');
     const parsed = spec.inputSchema.safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
 
     const data = asPlainObject(parsed.data);
     if (!data) return jsonError('invalid_parameters', 'invalid_parameters');
-    const allowCrossSessionFallback = rawParameters?.currentSessionOnly === true ? false : true;
-
     const sessionIdParam = typeof data.sessionId === 'string' ? data.sessionId : null;
     const explicitSessionIdProvided = Boolean(normalizeId(sessionIdParam));
     const resolved = await resolveSessionIdOrError(sessionIdParam);
     if (!resolved.ok) return jsonError('session_not_selected', resolved.error);
     const selected = await resolvePendingRequestSession(resolved.sessionId, 'user_action', data.requestId, {
       explicitSessionIdProvided,
-      allowCrossSessionFallback,
     });
     if (!selected.ok) {
       return jsonError(selected.errorCode, selected.errorCode, { sessionId: resolved.sessionId, ...(selected.payload ?? {}) });
@@ -500,7 +633,8 @@ export function createVoiceToolHandlers(
     }
 
     const targetServerId = resolvePreferredServerIdForSessionId(sessionId);
-    const res = await executor.execute(
+    const res = await executeSpokenAction(
+      actionExecute,
       'session.user_action.answer',
       {
         sessionId,
@@ -513,18 +647,36 @@ export function createVoiceToolHandlers(
       },
       {
         surface: 'voice',
+        ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
+          ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
         serverId: targetServerId,
-        defaultSessionId: await deps.resolveSessionId(null),
+        defaultSessionId: sessionId,
         ...(resolveVoiceActionRequestId(context)
           ? { actionRequestId: resolveVoiceActionRequestId(context)! }
           : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
       },
+      context?.turnOrigin,
+      deps.playHostText,
     );
     return serializeVoiceActionExecuteResult('session.user_action.answer', res, {
       failurePayload: { sessionId, requestId },
       executedPayload: { status: 'done', sessionId, requestId },
     });
+  };
+
+  const readInvocationUiContext = (context?: VoiceToolInvocationContext): VoiceCurrentUiToolPort | undefined => {
+    if (!deps.readVoiceAgentHandle) return deps.currentUiContext;
+    const handle = deps.readVoiceAgentHandle();
+    const invocation = handle?.actionInvocation;
+    if (!handle || !invocation) return undefined;
+    const actionContext = { surface: invocation.surface, authority: invocation.authority,
+      actionCaller: invocation.caller, serverId: handle.accountLifetime.scope.serverId,
+      expectedAccountId: handle.accountLifetime.scope.accountId,
+      ...(resolveVoiceActionRequestId(context) ? { actionRequestId: resolveVoiceActionRequestId(context)! } : {}),
+      ...(context?.signal ? { signal: context.signal } : {}),
+    };
+    return readCurrentUiContextActionReader(actionContext, { execute: actionExecute, context: actionContext }) ?? undefined;
   };
 
   const readCurrentUiContext = async (
@@ -534,10 +686,13 @@ export function createVoiceToolHandlers(
     const parsed = getActionSpec(CURRENT_UI_CONTEXT_READ_ACTION_ID).inputSchema.safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
     if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    if (!deps.currentUiContext || !isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)) {
+    const currentUiContext = readInvocationUiContext(context);
+    if (!currentUiContext || !isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)) {
       return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
     }
-    const snapshot = deps.currentUiContext.readCurrentUiContext();
+    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_READ_TOOL_NAME, parameters, context, true)) as ActionExecuteResult;
+    if (admitted.ok !== true) return JSON.stringify(admitted);
+    const snapshot = admitted.result;
     if (!snapshot) return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
     if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
     // The provider owns this descriptor-only DTO. In particular, do not
@@ -549,12 +704,11 @@ export function createVoiceToolHandlers(
     parameters: unknown,
     context?: VoiceToolInvocationContext,
   ): Promise<string> => {
-    const parsed = getActionSpec(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID).inputSchema.safeParse(parameters ?? {});
+    const parsed = CurrentUiContextCommandInvokeInputSchema.safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
-    const commandInput = readCurrentUiCommandInvocationInput(parsed.data);
-    if (!commandInput) return jsonError('invalid_parameters', 'invalid_parameters');
+    const commandInput = parsed.data;
     if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    const currentUiContext = deps.currentUiContext;
+    const currentUiContext = readInvocationUiContext(context);
     if (
       !currentUiContext
       || typeof currentUiContext.invokeCurrentUiCommand !== 'function'
@@ -562,40 +716,57 @@ export function createVoiceToolHandlers(
     ) {
       return jsonError('current_ui_command_unavailable', 'current_ui_command_unavailable');
     }
-    const outcome = await currentUiContext.invokeCurrentUiCommand({
-      commandId: commandInput.commandId,
-      ...(context?.signal ? { signal: context.signal } : {}),
+    // Retain this invocation's spoken origin and working Session through nested
+    // contributed Actions while the canonical executor admits the command itself.
+    const commandExecute = createFrontDoorActionExecute(undefined, {
+      ...actionExecuteOptions,
+      uiCurrentContextAction: request => executeCurrentUiContextAction(request, undefined, {
+        ...currentUiContext,
+        invokeCurrentUiCommand: command => currentUiContext.invokeCurrentUiCommand!({
+          ...command,
+          spokenActionRequest: { actionRequestId: resolveVoiceActionRequestId(context) ?? undefined,
+            turnOrigin: context?.turnOrigin, playHostText: deps.playHostText,
+            resolveCurrentSessionAddress: deps.resolveCurrentSessionAddress ?? (async () => deps.currentSessionAddress ?? null) },
+        }),
+      }),
     });
-    // The UI bridge intentionally returns only its canonical settlement. Do
-    // not echo the opaque id, private semantic command, command input, or
-    // host diagnostics across the provider boundary.
-    return outcome.ok
-      ? jsonOk(outcome.result === undefined ? undefined : { result: outcome.result })
-      : jsonError(outcome.code, outcome.code);
+    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_COMMAND_INVOKE_TOOL_NAME, commandInput, context, true, commandExecute)) as ActionExecuteResult;
+    return admitted.ok === true
+      ? jsonOk({ result: asPlainObject(admitted.result)?.value })
+      : JSON.stringify(admitted);
   };
 
   const invokeAction = async (
     parameters: unknown,
     context?: VoiceToolInvocationContext,
+    canonicalResult = false,
   ): Promise<string> => {
+    const refuse = (code: string) => canonicalResult
+      ? serializeVoiceActionExecuteResult(ACTION_INVOKE_ACTION_ID, { ok: false, errorCode: code, error: code }, { canonicalResult })
+      : jsonError(code, code);
     const parsed = getActionSpec(ACTION_INVOKE_ACTION_ID).inputSchema.safeParse(parameters ?? {});
-    if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
+    if (!parsed.success) return refuse('invalid_parameters');
     const actionInput = readVoiceActionInvocationInput(parsed.data);
-    if (!actionInput) return jsonError('invalid_parameters', 'invalid_parameters');
-    if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    const currentUiContext = deps.currentUiContext;
+    if (!actionInput) return refuse('invalid_parameters');
+    if (context?.signal?.aborted) return refuse('tool_cancelled');
+    const currentUiContext = readInvocationUiContext(context);
     if (
       !currentUiContext
       || typeof currentUiContext.invokeAction !== 'function'
       || !isVoiceActionAvailableInState(storage.getState(), ACTION_INVOKE_ACTION_ID)
     ) {
-      return jsonError('action_unavailable', 'action_unavailable');
+      return refuse('action_unavailable');
     }
     const outcome = await currentUiContext.invokeAction({
       action: actionInput.action,
+      spokenActionRequest: { actionRequestId: resolveVoiceActionRequestId(context) ?? undefined,
+        turnOrigin: context?.turnOrigin, playHostText: deps.playHostText,
+        resolveCurrentSessionAddress: deps.resolveCurrentSessionAddress ?? (async () => deps.currentSessionAddress ?? null) },
       ...(actionInput.input === undefined ? {} : { input: actionInput.input }),
       ...(context?.signal ? { signal: context.signal } : {}),
     });
+    if (canonicalResult) return serializeVoiceActionExecuteResult(ACTION_INVOKE_ACTION_ID,
+      projectCurrentUiContextActionOutcome(outcome), { canonicalResult });
     // The shared dispatcher owns identity, policy, confirmation, target and
     // settlement. Voice projects only its bounded result, never a target
     // binding, raw Action input, or plugin/host diagnostic.
@@ -617,23 +788,21 @@ export function createVoiceToolHandlers(
 
   if (
     CURRENT_UI_CONTEXT_READ_TOOL_NAME
-    && deps.currentUiContext
+    && (deps.currentUiContext || deps.readVoiceAgentHandle)
     && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)
   ) {
     handlers[CURRENT_UI_CONTEXT_READ_TOOL_NAME] = readCurrentUiContext;
   }
   if (
     CURRENT_UI_CONTEXT_COMMAND_INVOKE_TOOL_NAME
-    && deps.currentUiContext
-    && typeof deps.currentUiContext.invokeCurrentUiCommand === 'function'
+    && (deps.readVoiceAgentHandle || typeof deps.currentUiContext?.invokeCurrentUiCommand === 'function')
     && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID)
   ) {
     handlers[CURRENT_UI_CONTEXT_COMMAND_INVOKE_TOOL_NAME] = invokeCurrentUiCommand;
   }
   if (
     ACTION_INVOKE_TOOL_NAME
-    && deps.currentUiContext
-    && typeof deps.currentUiContext.invokeAction === 'function'
+    && (deps.readVoiceAgentHandle || typeof deps.currentUiContext?.invokeAction === 'function')
     && isVoiceActionAvailableInState(storage.getState(), ACTION_INVOKE_ACTION_ID)
   ) {
     handlers[ACTION_INVOKE_TOOL_NAME] = invokeAction;
@@ -649,15 +818,13 @@ export function createVoiceToolHandlers(
     if (!handler || !isVoiceActionAvailableInState(storage.getState(), target.spec.id as ActionId)) {
       return JSON.stringify({ ok: false, errorCode: 'action_unavailable', error: 'action_unavailable' });
     }
-    // Reuse the same executor and Voice overrides, including durable Ask
-    // approval and tap-only human decisions. This tool supplies no authority.
+    if (target.spec.id === ACTION_INVOKE_ACTION_ID) return invokeAction(target.input, context, true);
+    // Reuse the same executor and host-captured turn origin for Voice overrides.
     const isOverride = target.toolName === 'answerUserActionRequest'
       || isCurrentUiContextVoiceAction(target.spec.id as ActionId);
-    const result: unknown = JSON.parse(isOverride
-      ? await handler(target.input, context)
-      : await execute(target.toolName, target.input, context, true));
+    if (!isOverride) return execute(target.toolName, target.input, context, true);
+    const result: unknown = JSON.parse(await handler(target.input, context));
     const failure = asPlainObject(result);
-    if (!isOverride && failure?.ok === true) return JSON.stringify(result);
     return JSON.stringify(failure?.ok === false
       ? { ok: false, errorCode: failure.errorCode, error: failure.errorCode, details: result }
       : { ok: true, result });

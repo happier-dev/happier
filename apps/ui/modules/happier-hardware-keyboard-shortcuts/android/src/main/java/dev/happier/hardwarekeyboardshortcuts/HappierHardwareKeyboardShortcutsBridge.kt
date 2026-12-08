@@ -23,6 +23,13 @@ object HappierHardwareKeyboardShortcutsBridge {
     enabled = nextEnabled
   }
 
+  fun releaseFocusForward(source: View?): Boolean {
+    // A React host can wrap the focused native control. Traverse from that control,
+    // and ignore a delayed release once focus has already left the source host.
+    val focused = source?.findFocus() ?: return false
+    return focused.focusSearch(View.FOCUS_FORWARD)?.requestFocus() ?: false
+  }
+
   fun dispatchKeyEvent(event: KeyEvent, focusedView: View?): Boolean {
     if (!enabled || event.action != KeyEvent.ACTION_DOWN) return false
     if (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return false

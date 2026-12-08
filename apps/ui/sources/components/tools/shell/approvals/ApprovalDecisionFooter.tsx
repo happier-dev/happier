@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -13,6 +14,8 @@ export const ApprovalDecisionFooter = React.memo(function ApprovalDecisionFooter
     disabled?: boolean;
     decisionDisabled?: boolean;
     approveDisabled?: boolean;
+    /** This viewer cannot give the answer at all (a shared check only its Account holder allows): only the other one shows. */
+    approveHidden?: boolean;
     approveLabel?: string;
     /** The refusal's own word (a request type's label); defaults to the bar's "Deny". */
     rejectLabel?: string;
@@ -34,9 +37,9 @@ export const ApprovalDecisionFooter = React.memo(function ApprovalDecisionFooter
     const primaryAnswerRef = usePendingPromptPrimaryFocus(props.requestId ?? null, !approveDisabled && !props.disabledReason);
 
     if (props.onDismiss) {
-        // The bar's secondary pill (Reject's own weight) keeps the lone action on the card's text column; its plain
-        // text form insets the word from that column.
-        return <ApprovalDecisionBar size="small"
+        // A settled failure is one compact row; Dismiss is its quiet trailing word, the plain form a list row's Deny
+        // takes (UI refinements, 2026-11-23).
+        return <ApprovalDecisionBar size="small" quiet
             reject={{ label: t('approvals.dismiss'), testID: `${testIDPrefix}-dismiss`, onPress: props.onDismiss }} />;
     }
 
@@ -55,7 +58,7 @@ export const ApprovalDecisionFooter = React.memo(function ApprovalDecisionFooter
 
     return (
         <ApprovalDecisionBar size="small" disabled={disabled} irreversible={props.irreversible}
-            approve={{ label: props.approveLabel, testID: `${testIDPrefix}-approve`, controlRef: primaryAnswerRef,
+            approve={props.approveHidden ? undefined : { label: props.approveLabel, testID: `${testIDPrefix}-approve`, controlRef: primaryAnswerRef,
                 accessibilityHint: props.approveAccessibilityHint, disabled: approveDisabled,
                 busy: props.isDeciding, onPress: props.onApprove }}
             reject={{ label: props.rejectLabel, testID: `${testIDPrefix}-reject`, onPress: props.onReject }} />
@@ -68,7 +71,7 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
+        backgroundColor: glassContentFill(theme.colors.surface.base, theme.colors, { nested: true }),
         padding: theme.space.s12,
         gap: theme.space.s6,
     },

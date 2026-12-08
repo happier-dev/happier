@@ -11,7 +11,7 @@ beforeAll(loadSyncSingletonForTests);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { importWorkflowDocumentViaAction } = await import('./workflowInterchange');
+const { importWorkflowDocumentViaAction, exportWorkflowDocumentViaAction } = await import('./workflowInterchange');
 let serverId: string;
 let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
@@ -38,5 +38,60 @@ describe('Workflow document Action draft projection', () => {
     expect(rejected).toMatchObject({ ok: false, code: 'invalid_json' });
     expect(rejected.draft).toBe(currentDraft);
     expect(home.artifacts(serverId).list()).toEqual([]);
+  });
+
+  it('names each envelope failure with its own copy and keeps current work by identity', async () => {
+    const currentDraft = createWorkflowEditorDraft({ draftId: 'current', name: 'Open work', blocks: [] });
+    const definition = { version: 1, inputs: [], defaults: {}, blocks: [] };
+    const results = await Promise.all([
+      '{ "kind": "happier.workflow", ',
+      JSON.stringify({ kind: 'happier.workflow', version: 2, definition }),
+      JSON.stringify({ kind: 'other.tool.pipeline', version: 1, definition }),
+    ].map(source => importWorkflowDocumentViaAction({ source, currentDraft, draftId: 'imported' })));
+    expect(results.map(result => result.ok ? null : [result.code, result.messageKey])).toEqual([
+      ['invalid_json', 'workflows.interchange.importFailedInvalidJson'],
+      ['unsupported_version', 'workflows.interchange.importFailedUnsupportedVersion'],
+      ['invalid_document', 'workflows.interchange.importFailedInvalidDocument'],
+    ]);
+    for (const result of results) expect(result.draft).toBe(currentDraft);
+  });
+
+  it('offers a repair draft only for a normalized definition with canonical issues', async () => {
+    const currentDraft = createWorkflowEditorDraft({ draftId: 'current', name: 'Open work', blocks: [] });
+    const wait = (id: string, extra: Record<string, unknown> = {}) => ({ kind: 'wait', id,
+      document: { text: 'Continue', references: [], attachments: [] }, ...extra });
+    const document = (blocks: readonly unknown[]) => JSON.stringify({ kind: 'happier.workflow', version: 1,
+      definition: { version: 1, inputs: [], defaults: {}, blocks } });
+    const dangling = await importWorkflowDocumentViaAction({ currentDraft, draftId: 'repair',
+      source: document([wait('first'), wait('first')]) });
+    expect(dangling).toMatchObject({ ok: false, code: 'invalid_definition', messageKey: null });
+    if (dangling.ok) throw new Error('Expected invalid definition');
+    expect(dangling.issues.length).toBeGreaterThan(0);
+    expect(dangling.draft).toBe(currentDraft);
+    expect(dangling.repairDraft?.draftId).toBe('repair');
+    const structural = await importWorkflowDocumentViaAction({ currentDraft, draftId: 'repair',
+      source: document([wait('first', { unsupported: true })]) });
+    expect(structural).toMatchObject({ ok: false, code: 'invalid_definition' });
+    if (structural.ok) throw new Error('Expected invalid definition');
+    expect(structural.issues.map(issue => issue.code)).toContain('unknown_field');
+    expect(structural.repairDraft).toBeUndefined();
+    expect(structural.draft).toBe(currentDraft);
+  });
+
+  it('pastes a YAML or a JSON document losslessly through the one document codec (Plan D UD3)', async () => {
+    const currentDraft = createWorkflowEditorDraft({ draftId: 'current', name: 'Open work', blocks: [] });
+    const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'wait',
+      document: { text: 'Continue: "quoted" and # not a comment', references: [], attachments: [] } }] };
+    const exported = await exportWorkflowDocumentViaAction({ definition: definition as never, format: 'yaml' });
+    expect(exported.yaml).toEqual(expect.stringContaining('happier.workflow'));
+    const fromYaml = await importWorkflowDocumentViaAction({ source: exported.yaml!, currentDraft, draftId: 'yaml' });
+    const fromJson = await importWorkflowDocumentViaAction({ source: `\n  ${exported.json}`, currentDraft, draftId: 'json' });
+    expect(fromYaml).toMatchObject({ ok: true, definition });
+    expect(fromJson).toMatchObject({ ok: true, definition });
+    expect(fromYaml.ok && fromJson.ok && fromYaml.definition).toEqual(fromJson.ok ? fromJson.definition : null);
+
+    const broken = await importWorkflowDocumentViaAction({ source: 'kind: happier.workflow\n  version: : 1', currentDraft, draftId: 'broken' });
+    expect(broken).toMatchObject({ ok: false, code: 'invalid_yaml', messageKey: 'workflows.interchange.importFailedInvalidYaml' });
+    expect(broken.draft).toBe(currentDraft);
   });
 });

@@ -5,26 +5,37 @@ import {
     describe,
     expect,
     it,
+    vi,
 } from "vitest";
 import {
     QualifiedConnectedAccountGroupMemberDeleteV4Schema,
     QualifiedConnectedAccountGroupRefSchema,
+    QualifiedConnectedAccountListResponseV4Schema,
     QualifiedConnectedAccountConfigurationTargetV4Schema,
+    QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
     QualifiedConnectedAccountRefSchema,
     QualifiedConnectedAccountServiceRefSchema,
     QualifiedConnectedServiceUsageSourceV4Schema,
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
+    isOwnedQualifiedConnectedAccountGroupMemberV4,
     type QualifiedConnectedAccountGroupV4,
 } from "@happier-dev/protocol";
 import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
+import { ProviderAccountUsageRecordWriteV1Schema } from '@happier-dev/protocol/connect/accountUsage';
 import { readProviderAccountUsageHistory } from '../providerAccountUsage/recordStorage';
+import { UpsertProviderAccountUsageRecordSchema } from '../providerAccountUsage/schemas';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
+import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 
 import { db } from "@/storage/db";
-import { prismaRuntime } from "@/storage/prisma";
+import { onDbClientQuery, prismaRuntime } from "@/storage/prisma";
+import * as prismaClientConstruction from "@/storage/prismaClientConstruction";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import {
     createLightSqliteHarness,
+    createAccountTokenForTests,
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
 import {
@@ -40,6 +51,9 @@ import {
 import {
     registerQualifiedConnectedAccountCredentialRoutesV4,
 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
+import { mutateQualifiedConnectedServiceCredential } from './credentialRepository';
+import { inReadSnapshot } from '@/storage/inTx';
+import { buildAccountConnectedServicesProjection } from '../../account/connectedServicesProjection';
 
 const service = {
     pluginId: "example.connected-accounts",
@@ -57,6 +71,24 @@ const source = {
     ref,
     bindingKind: "account",
 } as const;
+
+function createPoolActionExecutor(host: ConnectedServiceConfigurationActionHostV1) {
+    // Server tests keep their fixture inside rootDir. Only the HTTP boundary
+    // is admitted; every unrelated host port fails loudly.
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected pool Action host boundary'); };
+    return createActionExecutor({
+        executionRunStart: unexpected, executionRunList: unexpected, executionRunGet: unexpected,
+        detachedExecutionRunSend: unexpected, executionRunStop: unexpected, executionRunAction: unexpected,
+        executionRunWait: unexpected, sessionOpen: unexpected, sessionFork: unexpected, sessionRollback: unexpected,
+        sessionSpawnNew: unexpected, pathsListRecent: unexpected, machinesList: unexpected, serversList: unexpected,
+        reviewEnginesList: unexpected, agentsBackendsList: unexpected, agentsModelsList: unexpected,
+        sessionSendMessage: unexpected, sessionModeSet: unexpected, sessionModesList: unexpected,
+        sessionList: unexpected, sessionActivityGet: unexpected, sessionRecentMessagesGet: unexpected,
+        resetGlobalVoiceAgent: unexpected, daemonMemorySearch: unexpected, daemonMemoryGetWindow: unexpected,
+        daemonMemoryEnsureUpToDate: unexpected,
+        connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+    });
+}
 
 describe("qualified Connected Account V4 route family (integration)", () => {
     let harness: LightSqliteHarness;
@@ -87,6 +119,11 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(disabled.json().groups[0].policy).not.toHaveProperty("quotaLimitSelection");
             expect(disabled.json().groups[0].policy.strategy).toBe("expiry_first");
             const disabledGroup = disabled.json().groups[0];
+            const disabledProfile = await inReadSnapshot(tx => buildAccountConnectedServicesProjection({
+                tx, accountId: account.id, includeGroups: true, env: process.env,
+            }));
+            expect(disabledProfile.connectedAccountGroupsV4).toMatchObject([disabledGroup]);
+            expect(disabledProfile.connectedAccountGroupsV4[0]?.policy).toEqual(disabledGroup.policy);
             const rejectedOptIn = await app.inject({ method: "PATCH", url: "/v4/connect/qualified/group", headers, payload: {
                 service, groupId: "quota-reset",
                 expectedGeneration: disabledGroup.generation,
@@ -115,9 +152,19 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(restored.json().groups[0].policy.autoUseQuotaResetsWhenExhausted).toBe(true);
             expect(restored.json().groups[0].policy.quotaLimitSelection).toEqual({ mode: "selected", providerLimitIds: ["weekly"] });
             expect(restored.json().groups[0].policy.cooldownMs).toBe(45_000);
+            const restoredProfile = await inReadSnapshot(tx => buildAccountConnectedServicesProjection({
+                tx, accountId: account.id, includeGroups: true, env: process.env,
+            }));
+            expect(restoredProfile.connectedAccountGroupsV4).toMatchObject(restored.json().groups);
+            expect(restoredProfile.connectedAccountGroupsV4[0]?.policy).toEqual(restored.json().groups[0].policy);
             process.env.HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED = "0";
             const fallbackDisabled = await app.inject({ method: "GET", url, headers });
             expect(fallbackDisabled.json().groups[0].policy).not.toHaveProperty("autoDisablePlanInvalidAccounts");
+            const fallbackDisabledProfile = await inReadSnapshot(tx => buildAccountConnectedServicesProjection({
+                tx, accountId: account.id, includeGroups: true, env: process.env,
+            }));
+            expect(fallbackDisabledProfile.connectedAccountGroupsV4).toMatchObject(fallbackDisabled.json().groups);
+            expect(fallbackDisabledProfile.connectedAccountGroupsV4[0]?.policy).toEqual(fallbackDisabled.json().groups[0].policy);
             const rejectedAutoDisable = await app.inject({ method: "PATCH", url: "/v4/connect/qualified/group", headers, payload: {
                 service, groupId: "quota-reset",
                 expectedGeneration: fallbackDisabled.json().groups[0].generation,
@@ -128,7 +175,21 @@ describe("qualified Connected Account V4 route family (integration)", () => {
         });
     });
 
+    let capturedSql: string[] | undefined;
+    const createGeneratedClient = prismaClientConstruction.createGeneratedPrismaClient;
+    let restoreClientObservation: (() => void) | undefined;
+
     beforeAll(async () => {
+        // Observe both the real SQLite writer and the lazily opened read snapshot.
+        const observeClient = vi.spyOn(prismaClientConstruction, 'createGeneratedPrismaClient')
+            .mockImplementation(async (provider, databaseUrl, options) => {
+                const connected = await createGeneratedClient(provider, databaseUrl, {
+                    ...options, log: [{ emit: 'event', level: 'query' }],
+                });
+                onDbClientQuery(connected.client, ({ query }) => capturedSql?.push(query.replace(/["`]/g, '')));
+                return connected;
+            });
+        restoreClientObservation = () => observeClient.mockRestore();
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-qualified-connected-account-v4-routes-",
             initAuth: true,
@@ -137,7 +198,11 @@ describe("qualified Connected Account V4 route family (integration)", () => {
     }, 120_000);
 
     afterAll(async () => {
-        await harness.close();
+        try {
+            await harness?.close();
+        } finally {
+            restoreClientObservation?.();
+        }
     });
 
     afterEach(async () => {
@@ -150,6 +215,74 @@ describe("qualified Connected Account V4 route family (integration)", () => {
         await db.connectedServiceAuthGroup.deleteMany().catch(() => {});
         await db.serviceAccountToken.deleteMany().catch(() => {});
         await db.account.deleteMany().catch(() => {});
+    });
+
+    it('settles the owner Team selection with its configuration and refuses a guest credential read', async () => {
+        const custodian = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const requester = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const scopeSelection = { selectedScopeId: 'team_second', scopes: [
+            { id: 'team_first', label: 'First team' }, { id: 'team_second', label: 'Second team' },
+        ] };
+        const written = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id, ref,
+            authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'encrypted', c: 'disposable-custodian-envelope' },
+            metadata: { displayName: 'Custodian fixture', scopes: ['read'], scopeSelection } });
+        if (written.status !== 'written') throw new Error('Test Account was not created');
+        const ownerBearer = await createAccountTokenForTests(custodian.id, { kind: 'account', authority: 'present_user' });
+        const otherBearer = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
+        const guestBearer = await createAccountTokenForTests(requester.id, { kind: 'terminal', authority: 'account_automation' });
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const list = async (bearer: string) => {
+                const response = await app.inject({ method: 'GET', url: '/v4/connect/qualified/accounts',
+                    headers: { authorization: `Bearer ${bearer}` },
+                    query: { service: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, service) },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return QualifiedConnectedAccountListResponseV4Schema.parse(response.json()).accounts;
+            };
+            expect(await list(ownerBearer)).toMatchObject([{ ref, scopes: ['read'], scopeSelection }]);
+            expect(await list(otherBearer)).toEqual([]);
+            const target = { kind: 'account', ref } as const;
+            const configurationContent = { t: 'encrypted', c: 'disposable-switched-envelope' } as const;
+            const patch = {
+                target, replacementContentEnvelope: configurationContent,
+                expectedCredentialRevision: written.credentialRevision,
+                expectedConfigurationRevision: written.configurationRevision,
+                scopeChange: { selectedScopeId: 'team_first', organizationId: 'team_first', displayName: 'First team' },
+            };
+            const replace = (bearer: string, payload: typeof patch) => app.inject({
+                method: 'PATCH', url: '/v4/connect/qualified/configuration',
+                headers: { authorization: `Bearer ${bearer}` }, payload,
+            });
+            expect((await replace(otherBearer, patch)).statusCode).toBe(404);
+            expect((await replace(ownerBearer, { ...patch, expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' })).statusCode).toBe(409);
+            expect(await list(ownerBearer)).toMatchObject([{ scopeSelection }]);
+            const changed = await replace(ownerBearer, patch);
+            expect(changed.statusCode, changed.body).toBe(200);
+            const receipt = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(changed.json());
+            expect(receipt.credentialRevision).toBe(written.credentialRevision);
+            expect(receipt.configurationRevision).not.toBe(written.configurationRevision);
+            expect(await list(ownerBearer)).toMatchObject([{
+                ref, scopes: ['read'], credentialRevision: receipt.credentialRevision, configurationRevision: receipt.configurationRevision,
+                scopeSelection: { ...scopeSelection, selectedScopeId: 'team_first' },
+                providerIdentity: { organizationId: 'team_first' }, displayName: 'First team',
+            }]);
+            const configuration = await app.inject({
+                method: 'GET', url: '/v4/connect/qualified/configuration',
+                headers: { authorization: `Bearer ${ownerBearer}` },
+                query: { target: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountConfigurationTargetV4Schema, target) },
+            });
+            expect(configuration.statusCode, configuration.body).toBe(200);
+            expect(configuration.json()).toMatchObject({ configurationContent, configurationRevision: receipt.configurationRevision });
+            const response = await app.inject({ method: 'GET', url: '/v4/connect/qualified/credential?ref=' + encodeURIComponent(
+                encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref)),
+                headers: { authorization: `Bearer ${guestBearer}` } });
+            expect(response.statusCode, response.body).toBe(404);
+            expect(response.json()).toEqual({ error: 'connect_credential_not_found' });
+            expect(response.body).not.toContain('disposable-custodian-envelope');
+            expect(response.body).not.toContain('Custodian fixture');
+        }, { authentication: 'real' });
+        expect(await db.serviceAccountToken.count({ where: { accountId: custodian.id } })).toBe(1);
     });
 
     it('admits mode-protected page projections only for complete accepted coverage and preserves exact history', async () => {
@@ -171,7 +304,23 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 } });
                 expect(result.statusCode, result.body).toBe(200);
             };
-            await write(first);
+            const countReads = (sql: readonly string[], table: string, column?: string) =>
+                sql.filter(query => /^\s*SELECT\b/i.test(query)
+                    && (query.includes(`FROM main.${table}`) || query.includes(`FROM ${table}`))
+                    && (!column || query.includes(column))).length;
+            const writeSql: string[] = [];
+            const parseWrite = vi.spyOn(UpsertProviderAccountUsageRecordSchema, 'parse');
+            const parseCanonicalWrite = vi.spyOn(ProviderAccountUsageRecordWriteV1Schema, 'parse');
+            let writeParses: number;
+            try {
+                capturedSql = writeSql;
+                await write(first);
+                writeParses = parseWrite.mock.calls.length + parseCanonicalWrite.mock.calls.length;
+            } finally {
+                capturedSql = undefined;
+                parseWrite.mockRestore();
+                parseCanonicalWrite.mockRestore();
+            }
             // Credentials remain physically untouched on idle observations.
             // Account encryption admission uses a no-op settingsVersion fence
             // (3c8b82b6e1); forbid publication writes without rejecting that lock.
@@ -218,16 +367,22 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             const written = await put();
             expect(written.statusCode, written.body).toBe(200);
             expect(written.json()).toEqual({ success: true });
-            const documentUrl = route + '/document?recordId=' + encodeURIComponent(first.recordId);
-            const heldDocument = await app.inject({ method: 'GET', url: documentUrl, headers });
+            const documentUrl = route + '?query=' + encodeURIComponent(JSON.stringify({ recordId: first.recordId, projection: demand }));
+            const projectionSql: string[] = [];
+            const heldDocument = await (async () => {
+                try {
+                    capturedSql = projectionSql;
+                    return await app.inject({ method: 'GET', url: documentUrl, headers });
+                } finally { capturedSql = undefined; }
+            })();
             expect(heldDocument.statusCode, heldDocument.body).toBe(200);
             expect(heldDocument.json().projection).toEqual(projection);
-            expect(written.headers.etag).toBe(heldDocument.headers.etag);
+            expect(written.headers.etag).toBeDefined();
+            expect(written.headers.etag).not.toBe(heldDocument.headers.etag); // PUT acknowledges a protected prefix, GET includes coverage.
             for (let index = 0; index < 5; index++) {
                 const moving = { ...demand, range: { ...range, endAtMs: range.endAtMs + index } };
-                const head = await app.inject({ method: 'HEAD', url: route + '?query=' + encodeURIComponent(JSON.stringify({
-                    recordId: first.recordId, projection: moving })), headers });
-                expect(head.statusCode).toBe(200);
+                const head = await read(moving, { ...headers, 'if-none-match': String(heldDocument.headers.etag) });
+                expect(head.statusCode).toBe(304);
                 expect(head.body).toBe('');
                 expect(head.headers['x-happier-usage-projection-complete']).toBe('true');
                 expect(head.headers['access-control-expose-headers']).toContain('x-happier-usage-projection-complete');
@@ -267,11 +422,15 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 .toEqual({ projection: null, complete: false });
             await db.$executeRawUnsafe('DROP TRIGGER usage_idle_credential_write');
             await db.$executeRawUnsafe('DROP TRIGGER usage_idle_account_write');
+            // The new clock publishes the global history hint and its exact-record companion.
             await write({ ...first, planLabel: 'new plan', fetchedAtMs: first.fetchedAtMs + 2000, observedAtMs: first.observedAtMs + 2000 });
-            expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq).toBe(beforeIdle.seq + 1);
+            expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq).toBe(beforeIdle.seq + 2);
             expect((await read(widerDemand)).json()).toEqual({ projection, complete: false });
             expect((await read()).json()).toEqual({ projection, complete: true });
-            const incompleteHead = await app.inject({ method: 'HEAD', url: route + '?query=' + encodeURIComponent(JSON.stringify({ recordId: first.recordId, projection: widerDemand })), headers });
+            const incompleteHead = await read(widerDemand, { ...headers, 'if-none-match': String(revision) });
+            expect(incompleteHead.statusCode).toBe(200);
+            expect(incompleteHead.headers.etag).not.toBe(revision);
+            expect(incompleteHead.json()).toEqual({ projection, complete: false });
             expect(incompleteHead.headers['x-happier-usage-projection-complete']).toBe('false');
             const tailRead = await app.inject({ method: 'GET', url: documentUrl, headers });
             const tailRevision = tailRead.headers.etag;
@@ -289,7 +448,8 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             const changed = await app.inject({ method: 'GET', url: documentUrl, headers: { ...headers, 'if-none-match': String(tailRevision) } });
             expect(changed.statusCode, changed.body).toBe(200);
             expect(changed.json().projection.observationCount).toBe(2);
-            expect(otherTab.headers.etag).toBe(changed.headers.etag);
+            expect(otherTab.headers.etag).toBeDefined();
+            expect(otherTab.headers.etag).not.toBe(changed.headers.etag);
             // A narrower valid submission can reuse an already-stored wider
             // document. It must not bind that winner's ETag to its smaller body.
             const retainedWider = await put();
@@ -315,6 +475,14 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect((await read()).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url: documentUrl,
                 headers: { ...headers, 'if-none-match': String(changed.headers.etag) } })).statusCode).toBe(404);
+            const counts = {
+                credentialReads: countReads(writeSql, 'ServiceAccountToken'),
+                recordReads: countReads(writeSql, 'ProviderAccountUsageRecord', 'snapshot'),
+                writeParses,
+                projectionRecordReads: countReads(projectionSql, 'ProviderAccountUsageRecord', 'snapshot'),
+            };
+            console.info('QUOTA_V4_SQL', JSON.stringify(counts));
+            expect(counts).toEqual({ credentialReads: 1, recordReads: 1, writeParses: 1, projectionRecordReads: 1 });
         });
     });
 
@@ -840,7 +1008,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             for (const runtimeState of [
                 { memberStates: [] },
                 { state: { lastSwitchAt: 1, status: "ready" }, memberStates: [] },
-                { memberStates: group.members.map(member => ({ connectedAccountId: member.connectedAccountId, state: member.state })) },
+                { memberStates: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => ({ connectedAccountId: member.connectedAccountId, state: member.state })) },
             ]) {
                 const equal = await app.inject({ method: "PATCH", url: "/v4/connect/qualified/group/runtime-state", headers,
                     payload: { service, groupId: groupRef.groupId, expectedGeneration: group.generation,
@@ -861,6 +1029,146 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json().group.state.lastSwitchReason).toBe("manual");
             expect(repeated.json().group.state.lastSwitchAt).toBe(selectedAt);
+        });
+    });
+
+    it('reads selected pool details through the Account Action and keeps another Account outside that pool', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none',
+        });
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } });
+        const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } });
+        let headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v4/connect/qualified/groups', headers,
+                payload: { service, group: { groupId: 'selected-detail', policy: { strategy: 'manual' } } } });
+            expect(created.statusCode, created.body).toBe(200);
+            let group = QualifiedConnectedAccountGroupResponseV4Schema.parse(created.json()).group;
+            for (const [index, connectedAccountId] of ['first', 'second'].entries()) {
+                const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                    ref: { service, accountId: connectedAccountId }, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                    content: { t: 'plain', v: { token: 'selected-detail-fixture' } }, metadata: { scopes: [] },
+                } });
+                expect(credential.statusCode, credential.body).toBe(200);
+                const member = await app.inject({ method: 'POST', url: '/v4/connect/qualified/group/members', headers, payload: {
+                    group: group.ref, connectedAccountId, priority: (index + 1) * 100, enabled: index !== 0,
+                    expectedGeneration: group.generation, expectedIncarnation: group.incarnation,
+                } });
+                expect(member.statusCode, member.body).toBe(200);
+                group = QualifiedConnectedAccountGroupResponseV4Schema.parse(member.json()).group;
+            }
+            const selected = await app.inject({ method: 'POST', url: '/v4/connect/qualified/group/active-account', headers, payload: {
+                group: group.ref, connectedAccountId: 'second', expectedGeneration: group.generation,
+                expectedIncarnation: group.incarnation, expectedRuntimeStateRevision: group.runtimeStateRevision,
+            } });
+            expect(selected.statusCode, selected.body).toBe(200);
+            group = QualifiedConnectedAccountGroupResponseV4Schema.parse(selected.json()).group;
+            const host: ConnectedServiceConfigurationActionHostV1 = {
+                assertCurrent() {},
+                async request(request) {
+                    expect(request.method).toBe('GET');
+                    const reply = await app.inject({ method: request.method, url: request.path, headers });
+                    if (reply.statusCode !== 200) throw Object.assign(new Error('pool_read_refused'), { code: reply.json().error });
+                    return reply.json();
+                },
+                async mutatePurposeBindings() { throw new Error('read_must_not_write'); },
+                async resolveAgent() { throw new Error('read_must_not_probe'); },
+                async resetQuota() { throw new Error('read_must_not_refresh'); },
+            };
+            const executor = createPoolActionExecutor(host);
+            const read = () => executor.execute('connectedServices.pools.get', { group: group.ref },
+                { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } });
+            expect(await read()).toEqual({ ok: true, result: { group } });
+            expect(group.members.map(member => [isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? member.connectedAccountId : null, member.enabled])).toEqual([['first', false], ['second', true]]);
+            expect(group.policy.strategy).toBe('manual');
+            expect(group.activeConnectedAccountId).toBe('second');
+            headers = { 'x-test-user-id': other.id };
+            expect(await read()).toMatchObject({ ok: false, errorCode: 'connect_group_not_found' });
+        });
+    });
+
+    it('keeps a failed pre-write pool read definite and reorders through the real owner on explicit retry', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none',
+        });
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } });
+        const headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v4/connect/qualified/groups', headers,
+                payload: { service, group: { groupId: 'move-up' } } });
+            expect(created.statusCode, created.body).toBe(200);
+            let group = QualifiedConnectedAccountGroupResponseV4Schema.parse(created.json()).group;
+            for (const [index, connectedAccountId] of ['first', 'second'].entries()) {
+                const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                    ref: { service, accountId: connectedAccountId }, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                    content: { t: 'plain', v: { token: 'pool-reorder-fixture' } }, metadata: { scopes: [] },
+                } });
+                expect(credential.statusCode, credential.body).toBe(200);
+                const member = await app.inject({ method: 'POST', url: '/v4/connect/qualified/group/members', headers, payload: {
+                    group: group.ref, connectedAccountId, priority: (index + 1) * 100, enabled: index !== 0,
+                    expectedGeneration: group.generation, expectedIncarnation: group.incarnation,
+                } });
+                expect(member.statusCode, member.body).toBe(200);
+                group = QualifiedConnectedAccountGroupResponseV4Schema.parse(member.json()).group;
+            }
+            const groupUrl = '/v4/connect/qualified/group?group=' + encodeURIComponent(
+                encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, group.ref),
+            );
+            const readGroup = async () => {
+                const reply = await app.inject({ method: 'GET', url: groupUrl, headers });
+                expect(reply.statusCode, reply.body).toBe(200);
+                return QualifiedConnectedAccountGroupResponseV4Schema.parse(reply.json()).group;
+            };
+            let readUnavailable = true;
+            let writeRequests = 0;
+            let actionReads = 0;
+            // Only HTTP is substituted: the captured browser failure occurs before its first GET.
+            // Admitted requests use real routes, schemas, CAS transactions and isolated SQLite storage.
+            const host: ConnectedServiceConfigurationActionHostV1 = {
+                assertCurrent() {},
+                async request(request) {
+                    if (request.method === 'GET') {
+                        actionReads += 1;
+                        if (readUnavailable) throw new TypeError('Failed to fetch');
+                    } else writeRequests += 1;
+                    const reply = await app.inject({ method: request.method, url: request.path, headers,
+                        ...(request.body === undefined ? {} : { payload: JSON.stringify(request.body),
+                            headers: { ...headers, 'content-type': 'application/json' } }),
+                    });
+                    if (reply.statusCode !== 200) {
+                        throw Object.assign(new Error('Qualified pool request refused'), { code: reply.json().error });
+                    }
+                    return reply.json();
+                },
+                async mutatePurposeBindings() { throw new Error('reorder_must_not_change_defaults'); },
+                async resolveAgent() { throw new Error('reorder_must_not_probe'); },
+                async resetQuota() { throw new Error('reorder_must_not_refresh_quota'); },
+            };
+            const executor = createPoolActionExecutor(host);
+            const moveUp = () => executor.execute('connectedServices.pools.reorder', { group: group.ref,
+                move: { accountId: 'second', position: { anchorId: 'first', placement: 'before' } },
+            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+            const failed = await moveUp();
+            expect(writeRequests).toBe(0);
+            expect(actionReads).toBe(1); // No implicit retry or polling after a failed read.
+            expect(await readGroup()).toEqual(group);
+            expect(await readGroup()).toEqual(group);
+            expect(failed).toMatchObject({ ok: false, errorCode: 'connect_group_read_failed' });
+
+            readUnavailable = false;
+            expect(await moveUp()).toEqual({ ok: true, result: { applied: true } });
+            const settled = await readGroup();
+            expect(writeRequests).toBe(2);
+            expect(actionReads).toBe(2);
+            expect(settled.generation).toBe(group.generation + 2);
+            expect(settled.runtimeStateRevision).toBe(group.runtimeStateRevision);
+            expect(settled.members.map(member => [isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? member.connectedAccountId : null, member.priority, member.enabled]))
+                .toEqual([['second', 100, true], ['first', 200, false]]);
+            expect(await readGroup()).toEqual(settled);
         });
     });
 
@@ -1397,7 +1705,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 expect(updatedMember.statusCode).toBe(200);
                 group = updatedMember.json().group;
                 expect(group.members.find((member) =>
-                    member.connectedAccountId === ref.accountId,
+                    isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === ref.accountId,
                 )?.state).toEqual({});
                 const reactivatedMember = await app.inject({
                     method: "POST",
@@ -1810,14 +2118,23 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                     data: { bindingKind: "account" },
                 });
 
-                const readQuota = await app.inject({
-                    method: "GET",
-                    url:
-                        "/v4/connect/qualified/quotas?ref="
-                        + encodeURIComponent(encodedRef),
-                    headers,
-                });
-                expect(readQuota.statusCode).toBe(200);
+                const quotaSql: string[] = [];
+                const readQuota = await (async () => {
+                    try {
+                        capturedSql = quotaSql;
+                        return await app.inject({
+                            method: "GET",
+                            url: "/v4/connect/qualified/quotas?ref=" + encodeURIComponent(encodedRef),
+                            headers,
+                        });
+                    } finally {
+                        capturedSql = undefined;
+                    }
+                })();
+                expect(readQuota.statusCode, readQuota.body).toBe(200);
+                const sourceReads = quotaSql.filter(query => /^\s*SELECT\b/i.test(query)
+                    && /\bFROM (?:main\.)?ConnectedServiceUsageSource\b/i.test(query));
+                expect(sourceReads, "The addressed quota should read its admitted Usage source once").toHaveLength(1);
                 expect(readQuota.json()).toMatchObject({
                     ref,
                     content: {
@@ -1848,6 +2165,29 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                     payload: { recordId: snapshot.recordId },
                 });
                 expect(refreshedUsageRecord.statusCode).toBe(200);
+
+                const usageRecordRequest = {
+                    method: "GET" as const,
+                    url: "/v4/connect/qualified/provider-account-usage/record?recordId=" + encodeURIComponent(snapshot.recordId),
+                    headers,
+                };
+                expect((await app.inject(usageRecordRequest)).statusCode).toBe(200);
+                const sourceCredential = await db.serviceAccountToken.findFirstOrThrow({
+                    where: { accountId: account.id, connectedAccountId: ref.accountId },
+                    select: { id: true, metadata: true },
+                });
+                try {
+                    await db.$executeRaw`UPDATE ServiceAccountToken SET metadata = ${"{"}
+                        WHERE id = ${sourceCredential.id} AND accountId = ${account.id}`;
+                    const unreadableRecord = await app.inject(usageRecordRequest);
+                    expect(unreadableRecord.statusCode).toBe(404);
+                    expect(unreadableRecord.json()).toEqual({ error: "provider_account_usage_not_found" });
+                } finally {
+                    await db.serviceAccountToken.update({
+                        where: { id: sourceCredential.id },
+                        data: { metadata: sourceCredential.metadata ?? prismaRuntime.DbNull },
+                    });
+                }
 
                 const deletedQuota = await app.inject({
                     method: "DELETE",

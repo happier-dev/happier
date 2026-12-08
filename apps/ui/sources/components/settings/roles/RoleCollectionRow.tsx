@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { List } from '@happier-dev/plugin-ui/components';
 
-import { Item } from '@/components/ui/lists/Item';
-import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
+import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
 /**
@@ -23,18 +22,18 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
     presentation: 'rail' | 'page';
     mark: React.ReactNode;
     facts: string;
-    selected?: boolean;
+    children?: React.ReactNode;
     onPress: () => void;
   }>,
 ) {
   const { entry, presentation } = props;
   const dimmed = !entry.role.enabled;
   return (
-    <Item
+    <List.Item
+      rowRole="catalogRow"
       testID={props.testID}
-      title={entry.role.name}
-      titleStyle={dimmed ? collectionListStyles.dimmedTitle : undefined}
-      titleAccessory={
+      title={roleDisplayName(entry.role)}
+      accessory={
         entry.override ? (
           <Text testID={`${props.testID}.edited`} style={styles.edited}>
             {t('roles.settings.edited')}
@@ -43,19 +42,15 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
       }
       subtitle={props.facts}
       icon={
-        <HappierCollectionListMark dimmed={dimmed}>
+        <HappierCollectionListMark rowRole="catalogRow" dimmed={dimmed}>
           {props.mark}
         </HappierCollectionListMark>
       }
       onPress={props.onPress}
-      {...(presentation === 'rail'
-        ? {
-            selected: props.selected === true,
-            density: 'compact' as const,
-            showChevron: false,
-            pressableStyle: collectionListStyles.row,
-          }
-        : {})}
+      density={presentation === 'rail' ? 'compact' : undefined}
+      showChevron={presentation === 'page'}
+      expanded={props.children != null}
+      expandedContent={props.children ?? undefined}
     />
   );
 });

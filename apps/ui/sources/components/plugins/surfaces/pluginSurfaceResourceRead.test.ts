@@ -1,20 +1,33 @@
+import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginUiMachineServiceLogsReadReferenceV1Schema } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import {
     type PluginUiResourceSubscriptionEventV1,
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
+import { createDeferred } from '@/dev/testkit';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 
 import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
-import type { MachinePluginUiResourceReadResult } from '@/sync/ops/machineContributionRegistryProjection';
+import type { MachinePluginUiResourceReadResult, machinePluginUiResourceRead } from '@/sync/ops/machineContributionRegistryProjection';
 
 import {
     createPluginContextualResourceReadClient,
     type PluginSurfaceResourceReadTransport,
 } from './pluginSurfaceResourceRead';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { createPluginContextualResourceWatchClient, type PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
+
+const rpc = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    return createServerScopedMachineRpcBoundaryMock(rpc.request);
+});
+afterEach(() => { rpc.request.mockReset(); });
 
 const surfaceContext: PluginUiSurfaceContextV1 = {
     pluginId: 'acme.preview',
@@ -46,14 +59,19 @@ const DIGEST: Extract<PluginUiResourceSubscriptionEventV1, { kind: 'invalidated'
  * machine RPC — a genuine process boundary — is substituted, and it answers with
  * the exact `DaemonPluginUiResourceReadResponse` shape the daemon parses.
  */
-function createMountedHostApi(read: PluginSurfaceResourceReadTransport) {
+function createMountedHostApi(read?: PluginSurfaceResourceReadTransport, lifetime?: Readonly<{
+    isCurrent: () => boolean;
+    signal: AbortSignal;
+}>) {
     const host = createPluginSurfaceActionHostApi({
         surfaceContext,
+        resourceInvalidation: { deliver: () => {} },
+        ...(lifetime ? { isCurrent: lifetime.isCurrent, resourceLifetimeSignal: lifetime.signal } : {}),
         resource: {
             machineId: 'machine-1',
             serverId: null,
             expectedCallerOccurrenceId: 'occurrence-7',
-            read,
+            ...(read ? { read } : {}),
         },
     });
     return {
@@ -61,7 +79,6 @@ function createMountedHostApi(read: PluginSurfaceResourceReadTransport) {
         adapter: createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surfaceContext,
-            requestIdPrefix: 'rn-resource',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
         }),
@@ -69,6 +86,136 @@ function createMountedHostApi(read: PluginSurfaceResourceReadTransport) {
 }
 
 describe('mounted plugin surface resource snapshot read (§3.6)', () => {
+    it.each([true, false])('carries closed Resource failure metadata through the mounted host (request supplied: %s)', async (withRequestId) => {
+        const failureCause = { phase: 'telemetry.capture', errorClass: 'TypeError',
+            errorCode: 'permission_denied', httpStatus: 403 } satisfies ActionFailureCauseV1;
+        const store = createPluginUiResourceStore({ client: {
+            readResource: async () => { throw new PluginError({ code: 'permission_denied', message: 'Capture refused',
+                retryable: false, failureCause, effectAttempted: false,
+                details: { ...(withRequestId ? { requestId: 'capture-request' } : {}), privateDetail: 'not public' } }); },
+        } });
+        const host = createPluginSurfaceActionHostApi({ surfaceContext, resource: {
+            machineId: null, expectedCallerOccurrenceId: 'occurrence-7', store,
+        } });
+        let transportRequestId: string | undefined;
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: canonicalSurface,
+            requestSurface: surfaceContext, handleRequest: (request, options) => {
+                transportRequestId = request.requestId;
+                return host.handleRequest(request, options);
+            }, installedMethods: host.installedMethods });
+        try {
+            const error = await adapter.api.readResource('review-summary').catch((failure: unknown) => failure);
+            expect(error).toBeInstanceOf(PluginError);
+            expect((error as PluginError).data).toEqual({ name: 'PluginError', code: 'permission_denied',
+                message: 'Capture refused', retryable: false, failureCause,
+                details: { effectAttempted: false, requestId: withRequestId ? 'capture-request' : transportRequestId },
+            });
+            expect(transportRequestId).toBeTypeOf('string');
+            expect(transportRequestId).not.toBe('capture-request');
+            expect(store.getEntry({ pluginId: 'acme.preview', localId: 'review-summary' }).getSnapshot().error?.requestId)
+                .toBe(withRequestId ? 'capture-request' : undefined);
+        } finally { adapter.dispose(); store.dispose(); }
+    });
+
+    it('finishes an admitted read after authority withdrawal and rejects the next admission', async () => {
+        let current = true;
+        const lifetime = new AbortController();
+        let release!: () => void;
+        let transportSignal: AbortSignal | undefined;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const { adapter } = createMountedHostApi(async (_machine, options) => {
+            transportSignal = options.signal;
+            await pending;
+            return { supported: true, result: { ok: true, resource: options.resource, kind: 'config',
+                contentType: 'application/json', digest: DIGEST, bytesBase64: 'e30=' } };
+        }, { isCurrent: () => current, signal: lifetime.signal });
+        try {
+            const read = adapter.api.readResource('review-summary');
+            await vi.waitFor(() => expect(transportSignal).toBeDefined());
+            current = false;
+            release();
+            await expect(read).resolves.toMatchObject({ digest: DIGEST });
+            await expect(adapter.api.readResource('review-summary')).rejects.toMatchObject({ code: 'stale_surface' });
+        } finally { adapter.dispose(); lifetime.abort(); }
+    });
+
+    it.each(['caller', 'mount'] as const)('drops an admitted read after %s cancellation', async (cancel) => {
+        const lifetime = new AbortController();
+        const caller = new AbortController();
+        let release!: () => void;
+        let transportSignal: AbortSignal | undefined;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const { adapter } = createMountedHostApi(async (_machine, options) => {
+            transportSignal = options.signal;
+            await pending;
+            return { supported: true, result: { ok: true, resource: options.resource, kind: 'config',
+                contentType: 'application/json', digest: DIGEST, bytesBase64: 'e30=' } };
+        }, { isCurrent: () => true, signal: lifetime.signal });
+        try {
+            const read = adapter.api.readResource('review-summary', { signal: caller.signal });
+            const rejected = expect(read).rejects.toMatchObject({ code: 'unavailable',
+                diagnostics: [{ code: cancel === 'caller' ? 'aborted' : 'plugin_resource_aborted', severity: 'error' }] });
+            await vi.waitFor(() => expect(transportSignal).toBeDefined());
+            (cancel === 'caller' ? caller : lifetime).abort();
+            expect(transportSignal!.aborted).toBe(true);
+            release();
+            await rejected;
+        } finally { adapter.dispose(); lifetime.abort(); }
+    });
+
+    it('uses the canonical host identity for equivalent closed log references in reads and watches', async () => {
+        const resource = PluginUiMachineServiceLogsReadReferenceV1Schema.parse({
+            hostRead: 'machines.services.logs',
+            input: { serviceId: 'worker', machineId: 'machine', serverId: 'home' },
+            expectedGeneration: 'generation',
+            sourceRevision: 'source',
+        });
+        const equivalent = { ...resource, input: { serverId: 'home', machineId: 'machine', serviceId: 'worker' } };
+        const admittedReferences: unknown[] = [];
+        const readTransport: typeof machinePluginUiResourceRead = async (_machine, options) => {
+            admittedReferences.push(options.resource);
+            return { supported: true, result: { ok: true, resource, contentType: 'application/json', digest: DIGEST,
+                bytesBase64: Buffer.from(JSON.stringify({ kind: 'unavailable', reason: 'unsupported' })).toString('base64') } };
+        };
+        const binding = { machineId: 'machine', serverId: 'home', accountId: 'original-account',
+            hostResource: resource, read: readTransport };
+        const read = createPluginContextualResourceReadClient({ resource: binding });
+        await expect(read.readResource(equivalent)).resolves.toMatchObject({ digest: DIGEST });
+
+        // Native log watches stream through the original Account's Action.
+        // Model the continuation boundary while keeping the real watch owner.
+        const follow = vi.fn<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>(async (_machine, options) => {
+            admittedReferences.push(options.resource);
+            options.onOpen(DIGEST);
+            return createDeferred<never>(options.signal).promise.catch(() => ({ supported: false, reason: 'aborted' } as const));
+        });
+        const watch = createPluginContextualResourceWatchClient({
+            resource: binding, subscriptionIdPrefix: 'host-key', transport: { follow },
+        });
+        const listener = vi.fn();
+        const subscription = await watch.watchResource(equivalent, listener);
+        try {
+            expect(follow).toHaveBeenCalledWith('machine', expect.objectContaining({
+                serverId: 'home', accountId: 'original-account',
+            }));
+            const [, continuation] = follow.mock.calls[0]!;
+            expect(subscription.admittedDigest).toBe(DIGEST);
+            const event = { version: 1, subscriptionId: continuation.subscriptionId,
+                kind: 'invalidated', digest: `sha256:${'b'.repeat(64)}` } as const;
+            continuation.onEvent(event);
+            expect(listener).toHaveBeenCalledWith(event);
+
+            const changed = { ...equivalent, sourceRevision: 'different-source' };
+            await expect(read.readResource(changed)).rejects.toMatchObject({ code: 'plugin_resource_request_invalid' });
+            await expect(watch.watchResource(changed, listener)).rejects.toMatchObject({ code: 'plugin_resource_request_invalid' });
+            expect(admittedReferences).toEqual([resource, resource]);
+            subscription.dispose();
+            expect(continuation.signal.aborted).toBe(true);
+        } finally {
+            subscription.dispose();
+        }
+    });
+
     it('combines mount and caller cancellation when AbortSignal.any is unavailable', () => {
         const lifetime = new AbortController();
         const caller = new AbortController();
@@ -175,28 +322,30 @@ describe('mounted plugin surface resource snapshot read (§3.6)', () => {
         });
     });
 
-    it('maps one transient transport result consistently for contextual and mounted reads', async () => {
+    it('preserves a real timeout producer through contextual and mounted Resource read/watch errors', async () => {
+        // Only the RPC boundary refuses. Real request parsing, transport-code
+        // classification, read/watch owners and the physical SDK facade run.
+        rpc.request.mockRejectedValue(Object.assign(new Error('RPC timed out'), { code: 'MACHINE_RPC_TIMEOUT' }));
         const contextual = createPluginContextualResourceReadClient({
             pluginId: 'acme.preview',
             resource: {
                 machineId: 'machine-1',
                 serverId: null,
                 expectedCallerOccurrenceId: 'occurrence-7',
-                read: async () => ({ supported: false, reason: 'error' }),
             },
         });
-        const { adapter } = createMountedHostApi(async () => ({
-            supported: false,
-            reason: 'error',
-        }));
+        const { adapter } = createMountedHostApi();
+        const watch = createPluginContextualResourceWatchClient({ pluginId: 'acme.preview',
+            resource: { machineId: 'machine-1', serverId: null, expectedCallerOccurrenceId: 'occurrence-7' },
+            subscriptionIdPrefix: 'resource-reason' });
+        const failure = { code: 'plugin_resource_transport_timeout', retryable: true,
+            details: { layer: 'transport', phase: 'invocation' } };
 
-        await expect(contextual.readResource('review-summary')).rejects.toMatchObject({
-            code: 'plugin_resource_transport_error',
-        });
-        await expect(adapter.api.readResource('review-summary')).rejects.toMatchObject({
-            code: 'unavailable',
-            diagnostics: [{ code: 'plugin_resource_transport_error', severity: 'error' }],
-        });
+        await expect.soft(contextual.readResource('review-summary')).rejects.toMatchObject(failure);
+        await expect.soft(adapter.api.readResource('review-summary')).rejects.toMatchObject(failure);
+        await expect.soft(watch.watchResource('review-summary', () => {})).rejects.toMatchObject(failure);
+        await expect.soft(adapter.api.watchResource('review-summary', () => {})).rejects.toMatchObject(failure);
+        adapter.dispose();
     });
 
     it('rejects a cross-plugin reference and admits the owning plugin (positive control)', async () => {
@@ -231,4 +380,57 @@ describe('mounted plugin surface resource snapshot read (§3.6)', () => {
         });
         expect(host.installedMethods).not.toContain('readResource');
     });
+});
+
+
+it('binds selected Resource reads to the mounted surface without replacing host authority', async () => {
+    const seen: unknown[] = [];
+    let defaultReads = 0;
+    const store = createPluginUiResourceStore({ pluginId: 'acme.preview', client: { async readResource() {
+        defaultReads++;
+        return { contentType: 'application/json', digest: DIGEST, bytes: new TextEncoder().encode('{}') };
+    } } });
+    const host = createPluginSurfaceActionHostApi({ surfaceContext,
+        resourceInvalidation: { deliver: () => {} },
+        resource: { machineId: 'machine-1', expectedCallerOccurrenceId: 'occurrence-7', store,
+            context: { kind: 'surface', mountInstanceKey: 'rail-mount', launchInput: { scope: 'rail' },
+                target: { kind: 'session', sessionId: 'session-1' } },
+            read: async (_machine, options) => {
+                seen.push(options);
+                return { supported: true, result: { ok: true, resource: options.resource, kind: 'config',
+                    contentType: 'application/json', digest: DIGEST, bytesBase64: 'e30=' } };
+            } },
+    });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: canonicalSurface,
+        requestSurface: surfaceContext, handleRequest: host.handleRequest, installedMethods: host.installedMethods });
+    try {
+        for (const selected of ['first', 'second']) {
+            const input = { operation: 'describe', target: { selected } };
+            await adapter.api.readResource('connection', { input });
+            expect(seen.at(-1)).toMatchObject({ expectedCallerOccurrenceId: 'occurrence-7',
+                callerPluginId: 'acme.preview', context: { kind: 'surface', mountInstanceKey: 'rail-mount',
+                    target: { kind: 'session', sessionId: 'session-1' }, launchInput: input } });
+        }
+        expect(defaultReads).toBe(0);
+    } finally { adapter.dispose(); store.dispose(); }
+});
+
+it.each([
+    ['runtime', 'pages'],
+    ['build', undefined],
+] as const)('sets delivery for deployments.logs (%s) contextual reads to %s', (kind, expectedDelivery) => {
+    const client = createPluginContextualResourceReadClient({
+        resource: {
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            hostResource: {
+                hostRead: 'deployments.logs',
+                sourceRevision: 'rev-1',
+                input: kind === 'build'
+                    ? { serverId: 'server-1', machineId: 'machine-1', installationId: 'inst-1', environmentId: 'env-1', deploymentId: 'dep-1', targetLinkId: 'target-1', kind: 'build', ref: 'build', tail: true }
+                    : { serverId: 'server-1', machineId: 'machine-1', installationId: 'inst-1', environmentId: 'env-1', deploymentId: 'dep-1', targetLinkId: 'target-1', kind: 'runtime' },
+            },
+        },
+    });
+    expect(client.delivery).toBe(expectedDelivery);
 });

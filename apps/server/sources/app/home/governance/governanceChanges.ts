@@ -1,7 +1,11 @@
-import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFencesInTx, type AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import {
+    buildHomeGovernanceChangeHintV1,
+    HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    type HomeGovernanceChangeFacetV1,
+} from "@happier-dev/protocol/changes";
 
 export async function readHomeGovernanceChangeAccountIdsInTx(
     tx: Tx,
@@ -43,13 +47,6 @@ export async function acquireHomeGovernanceAdmissionInTx(
 }
 
 /**
- * The stable coalescing identity for Home-governance invalidation. New clients
- * branch on this entity ID and refresh the exact Home's governance snapshot;
- * older clients keep their existing broad `account` refresh and still advance
- * their cursor safely, so no new `ChangeKind`, hint schema, or socket room is
- * introduced.
- */
-/**
  * Wakes every Account that can currently see Home Administration after a
  * governance mutation.
  *
@@ -69,7 +66,8 @@ export async function acquireHomeGovernanceAdmissionInTx(
  */
 export async function publishHomeGovernanceChangedInTx(
     tx: Tx,
-    options?: Readonly<{
+    options: Readonly<{
+        facet: HomeGovernanceChangeFacetV1;
         excludeAccountIds?: readonly string[];
         audience?: "administrators" | "all_active_accounts";
     }>,
@@ -82,8 +80,8 @@ export async function publishHomeGovernanceChangedInTx(
     await acquireAccountChangePublicationLocksInTx(tx, capturedAccountIds, { includeSingleAccount: true });
     const viewers = await readHomeGovernanceChangeAccountIdsInTx(tx, { ...options, accountIds: capturedAccountIds });
 
-    return (await markAccountsChanged(tx, {
-        accountIds: viewers,
-        entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-    })).length;
+    return (await markAccountProjectionChanges(tx, "account",
+        new Map([[HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, viewers]]),
+        buildHomeGovernanceChangeHintV1(options.facet),
+    )).length;
 }

@@ -1,9 +1,9 @@
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildSessionListHomeObservations } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import * as React from 'react';
 
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import {
     getActiveServerSnapshot,
     getServerProfilesGeneration,
@@ -11,54 +11,180 @@ import {
     subscribeActiveServer,
     subscribeServerProfiles,
     resolveServerProfileScopeId,
+    type ActiveServerSnapshot,
+    type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { createActivityAttentionStoreSourceSelector } from './createActivityAttentionStoreSourceSelector';
-import { useActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
+import { createActivityAttentionStoreSourceSelector, readActivityAttentionStoreSource } from './createActivityAttentionStoreSourceSelector';
+import { useActivityPersonalSessionMembership, type ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
+import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { StorageState } from '@/sync/store/types';
 
-function useActivityAttentionStoreSource(includeSessionMessages: boolean): ActivityAttentionSource {
-    const personalMembership = useActivityPersonalSessionMembership();
+/** The store source, re-published only when one of the store values it carries moved. */
+function createIdentityStoreSourceSelector(includeSessionMessages: boolean, includeFollowRuleFacts: boolean) {
+    let previous: ReturnType<typeof readActivityAttentionStoreSource> | undefined;
+    return (state: StorageState) => {
+        const next = readActivityAttentionStoreSource(state, includeSessionMessages, includeFollowRuleFacts);
+        if (previous && (Object.keys(next) as (keyof typeof next)[]).every(key => Object.is(previous![key], next[key]))) return previous;
+        previous = next;
+        return next;
+    };
+}
+
+/** The Activity summary source for one personal membership and active Home, as a store selector. */
+export function createActivityAttentionSourceSelector(params: Readonly<{
+    personalMembership: ActivityPersonalSessionMembership;
+    activeServer: ActiveServerSnapshot;
+    includeSessionMessages: boolean;
+    detailAddresses?: readonly SessionAddress[];
+    /**
+     * `signature` (default) publishes a new source only when a fact Activity reads changed; it signs
+     * the Sessions a publication names (every row only for a structural or gap publication), but its
+     * consumer then re-projects the whole source. `identity` publishes whenever a store collection it
+     * reads moved, for a reader that follows the changed-id publication itself and so never re-reads
+     * unchanged rows.
+     */
+    changeDetection?: 'signature' | 'identity';
+}>): (state: StorageState) => ActivityAttentionSource {
+    const { personalMembership, activeServer } = params;
     const includeFollowRuleFacts = Object.values(personalMembership.followRulesByServerId ?? {}).some(snapshot =>
         snapshot.status === 'ready' && snapshot.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled));
-    const storeSourceSelector = React.useMemo(
-        () => createActivityAttentionStoreSourceSelector(
+    const storeSourceSelector = params.changeDetection === 'identity'
+        ? createIdentityStoreSourceSelector(params.includeSessionMessages, includeFollowRuleFacts)
+        : createActivityAttentionStoreSourceSelector(
             personalMembership.membershipByServerId,
-            { includeSessionMessages, includeFollowRuleFacts },
-        ),
-        [includeSessionMessages, includeFollowRuleFacts, personalMembership.membershipByServerId],
-    );
-    const activeServer = React.useSyncExternalStore(
+            { includeSessionMessages: params.includeSessionMessages, detailAddresses: params.detailAddresses, includeFollowRuleFacts,
+                ruleMembershipByServerId: personalMembership.ruleSessionMembershipByServerId },
+        );
+    let previousSource: ReturnType<typeof storeSourceSelector> | undefined;
+    let selected: ActivityAttentionSource | undefined;
+    return (state: StorageState) => {
+        const storeSource = storeSourceSelector(state);
+        if (previousSource === storeSource && selected) return selected;
+        // Membership is fixed for this selector's lifetime. Session arrivals cannot change Home currentness.
+        const homeObservations = selected && previousSource?.concurrentSessionListCacheByServerId === storeSource.concurrentSessionListCacheByServerId
+            ? selected.sessionListHomeObservationByServerId
+            : buildSessionListHomeObservations({
+                concurrentSessionListCacheByServerId: storeSource.concurrentSessionListCacheByServerId,
+                queryStatesByServerId: personalMembership.statesByServerId,
+            });
+        previousSource = storeSource;
+        selected = {
+            ...storeSource,
+            activeServer,
+            activeServerId: activeServer.serverId,
+            personalSessionListMembershipByServerId: personalMembership.membershipByServerId,
+            ruleSessionMembershipByServerId: personalMembership.ruleSessionMembershipByServerId,
+            personalSessionListQueryStatesByServerId: personalMembership.statesByServerId,
+            personalSessionListCoverageComplete: personalMembership.coverageComplete,
+            personalFollowRulesByServerId: personalMembership.followRulesByServerId,
+            receiverRuleEvaluationByServerId: personalMembership.receiverRuleEvaluationByServerId,
+            accountDeliveryMutesByServerId: personalMembership.accountDeliveryMutesByServerId,
+            sessionListHomeObservationByServerId: homeObservations,
+        };
+        return selected;
+    };
+}
+
+/** The active Home snapshot every Activity source is read against. */
+export function useActivityActiveServer(): ActiveServerSnapshot {
+    return React.useSyncExternalStore(
         React.useCallback((listener) => {
             return subscribeActiveServer(() => listener());
         }, []),
         getActiveServerSnapshot,
         getActiveServerSnapshot,
     );
-    const storeSource = storage(storeSourceSelector);
-    return React.useMemo(() => ({
-        ...storeSource,
-        activeServer,
-        activeServerId: activeServer.serverId,
-        personalSessionListMembershipByServerId: personalMembership.membershipByServerId,
-        personalSessionListQueryStatesByServerId: personalMembership.statesByServerId,
-        personalSessionListCoverageComplete: personalMembership.coverageComplete,
-        personalFollowRulesByServerId: personalMembership.followRulesByServerId,
-        accountDeliveryMutesByServerId: personalMembership.accountDeliveryMutesByServerId,
-        sessionListHomeObservationByServerId: buildSessionListHomeObservations({
-            concurrentSessionListCacheByServerId: storeSource.concurrentSessionListCacheByServerId,
-            queryStatesByServerId: personalMembership.statesByServerId,
-        }),
-    }), [activeServer, personalMembership, storeSource]);
 }
+
+/** Select at the subscription owner, before a changed source can render closed chrome. */
+export function useActivityAttentionStoreSelector(
+    includeSessionMessages: boolean,
+    detailAddresses?: readonly SessionAddress[],
+    changeDetection?: Parameters<typeof createActivityAttentionSourceSelector>[0]['changeDetection'],
+): (state: StorageState) => ActivityAttentionSource {
+    const personalMembership = useActivityPersonalSessionMembership();
+    const activeServer = useActivityActiveServer();
+    return React.useMemo(
+        () => createActivityAttentionSourceSelector({ personalMembership, activeServer, includeSessionMessages, detailAddresses, changeDetection }),
+        [activeServer, changeDetection, detailAddresses, includeSessionMessages, personalMembership],
+    );
+}
+
+/**
+ * The exact-Home scopes the address-admission owner needs for rule-query candidacy. Chrome that
+ * projects a count or a pending list does not present Team labels or observe Session audiences,
+ * so it needs these scopes and not the full audience context.
+ */
+export function useActivityRuleAudienceScopes(): ReadonlyMap<string, ServerAccountScope> {
+    const personalMembership = useActivityPersonalSessionMembership();
+    const homeIds = React.useMemo(() => Object.keys(personalMembership.ruleSessionMembershipByServerId ?? {}),
+        [personalMembership.ruleSessionMembershipByServerId]);
+    const bindings = useServerCredentialAccountScopeBindings(homeIds);
+    return React.useMemo(() => new Map([...bindings].map(([home, binding]) => [home, binding.scope])), [bindings]);
+}
+
+export type MountedActivityAttentionSource = ActivityAttentionSource & Required<Pick<ActivityAttentionSource, 'audienceScopes'>>;
 
 /** Summary surfaces never subscribe to or scan detailed transcript messages. */
-export function useActivityAttentionSummarySource(): ActivityAttentionSource {
-    return useActivityAttentionStoreSource(false);
+export function useActivityAttentionSummarySource(): MountedActivityAttentionSource {
+    return useActivityAttentionSourceContext(false);
 }
 
-export function useActivityAttentionSource(): ActivityAttentionSource {
-    const summarySource = useActivityAttentionStoreSource(true);
+export function useActivityAttentionSource(options?: Readonly<{
+    includeSessionMessages?: boolean;
+    detailAddresses?: readonly SessionAddress[];
+    changeDetection?: Parameters<typeof createActivityAttentionSourceSelector>[0]['changeDetection'];
+}>): MountedActivityAttentionSource {
+    return useActivityAttentionSourceContext(options?.includeSessionMessages !== false, options?.detailAddresses, options?.changeDetection);
+}
+
+function useActivityAttentionSourceContext(includeSessionMessages: boolean, detailAddresses?: readonly SessionAddress[],
+    changeDetection?: Parameters<typeof createActivityAttentionSourceSelector>[0]['changeDetection']): MountedActivityAttentionSource {
+    const subscriptionScope = React.useMemo(() => includeSessionMessages && detailAddresses
+        ? { sessionMessages: detailAddresses.map(address => address.sessionId) }
+        : undefined, [includeSessionMessages, detailAddresses]);
+    const summarySource = useStorage(useActivityAttentionStoreSelector(includeSessionMessages, detailAddresses, changeDetection), subscriptionScope);
+    const audienceAddresses = React.useMemo(() => collectActivityAudienceAddresses(summarySource), [
+        summarySource.ordinarySessionListMembershipByServerId,
+        summarySource.personalSessionListMembershipByServerId,
+        summarySource.ruleSessionMembershipByServerId,
+        summarySource.sessionsById,
+    ]);
+    const detail = useActivitySourceDetail(audienceAddresses);
+    return React.useMemo(() => ({ ...summarySource, ...detail }), [detail, summarySource]);
+}
+
+/** What a full Activity source adds to the store source: Session audience presentation and Home profiles. */
+export type ActivitySourceDetail = Readonly<Required<Pick<ActivityAttentionSource,
+    'audienceScopes' | 'audiencePresentationsBySessionKey'>> & {
+    serverProfilesById: Readonly<Record<string, ServerProfile>>;
+}>;
+
+/** Every Session address whose audience a full Activity source presents. */
+export function collectActivityAudienceAddresses(source: Pick<ActivityAttentionSource, 'sessionsById'
+    | 'ordinarySessionListMembershipByServerId' | 'personalSessionListMembershipByServerId' | 'ruleSessionMembershipByServerId'>,
+): SessionAddress[] {
+    const fromMembership = (membership: Readonly<Record<string, readonly string[] | undefined>> | undefined) =>
+        Object.entries(membership ?? {}).flatMap(([serverId, ids]) => (ids ?? []).flatMap((id) => {
+            const address = normalizeSessionAddress(serverId, id);
+            return address ? [address] : [];
+        }));
+    return [
+        ...Object.values(source.sessionsById).flatMap((session) => {
+            const address = normalizeSessionAddress(session.serverId, session.id);
+            return address ? [address] : [];
+        }),
+        ...fromMembership(source.ordinarySessionListMembershipByServerId),
+        ...fromMembership(source.personalSessionListMembershipByServerId),
+        ...fromMembership(source.ruleSessionMembershipByServerId),
+    ];
+}
+
+/** The audience and Home-profile detail for `audienceAddresses`, kept while neither moved. */
+export function useActivitySourceDetail(audienceAddresses: readonly SessionAddress[]): ActivitySourceDetail {
     const serverProfilesGeneration = React.useSyncExternalStore(
         subscribeServerProfiles,
         getServerProfilesGeneration,
@@ -71,32 +197,41 @@ export function useActivityAttentionSource(): ActivityAttentionSource {
         ]);
         return Object.fromEntries(profileEntries);
     }, [serverProfilesGeneration]);
-
-    const audienceAddresses = React.useMemo(() => [
-        ...Object.values(summarySource.sessionsById).flatMap((session) => {
-            const address = normalizeSessionAddress(session.serverId, session.id);
-            return address ? [address] : [];
-        }),
-        ...Object.entries(summarySource.ordinarySessionListMembershipByServerId ?? {})
-        .flatMap(([serverId, ids]) => (ids ?? []).flatMap((id) => {
-            const address = normalizeSessionAddress(serverId, id);
-            return address ? [address] : [];
-        })),
-        ...Object.entries(summarySource.personalSessionListMembershipByServerId ?? {})
-        .flatMap(([serverId, ids]) => (ids ?? []).flatMap((id) => {
-            const address = normalizeSessionAddress(serverId, id);
-            return address ? [address] : [];
-        })),
-    ], [
-        summarySource.ordinarySessionListMembershipByServerId,
-        summarySource.personalSessionListMembershipByServerId,
-        summarySource.sessionsById,
-    ]);
     const audience = useSessionAudienceContext(audienceAddresses);
     return React.useMemo(() => ({
-        ...summarySource,
         audienceScopes: audience.scopes,
-        audienceLabelsVersion: audience.labelsVersion,
+        audiencePresentationsBySessionKey: audience.presentationsBySessionKey,
         serverProfilesById,
-    }), [audience.labelsVersion, audience.scopes, serverProfilesById, summarySource]);
+    }), [audience.presentationsBySessionKey, audience.scopes, serverProfilesById]);
+}
+
+/** The audience addresses of the store's Sessions and memberships, re-read only when one of them moved. */
+function createActivityAudienceAddressesKeySelector(membership: ActivityPersonalSessionMembership) {
+    let previous: Pick<StorageState, 'sessions' | 'ordinarySessionListMembershipByServerId'> | undefined;
+    let key = '[]';
+    return (state: StorageState): string => {
+        if (previous?.sessions === state.sessions
+            && previous.ordinarySessionListMembershipByServerId === state.ordinarySessionListMembershipByServerId) return key;
+        previous = { sessions: state.sessions, ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId };
+        key = JSON.stringify(collectActivityAudienceAddresses({
+            sessionsById: state.sessions,
+            ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
+            personalSessionListMembershipByServerId: membership.membershipByServerId,
+            ruleSessionMembershipByServerId: membership.ruleSessionMembershipByServerId,
+        }));
+        return key;
+    };
+}
+
+/**
+ * The full source's detail for the store's Session census, for a reader that does not subscribe to the
+ * source itself: it renders when the audience address set, an audience or a Home profile moves, never
+ * for a Session row write or a transcript delta.
+ */
+export function useActivityStoreSourceDetail(): ActivitySourceDetail {
+    const membership = useActivityPersonalSessionMembership();
+    const selectAudienceAddressesKey = React.useMemo(() => createActivityAudienceAddressesKeySelector(membership), [membership]);
+    const audienceAddressesKey = useStorage(selectAudienceAddressesKey);
+    const audienceAddresses = React.useMemo(() => JSON.parse(audienceAddressesKey) as SessionAddress[], [audienceAddressesKey]);
+    return useActivitySourceDetail(audienceAddresses);
 }

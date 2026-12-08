@@ -35,11 +35,11 @@ export async function resolveDesiredShimTargets(params: Readonly<{
         processEnv: params.processEnv,
     });
 
-    if (!shouldPersistDefaultManagedReleaseChannel(params.componentId)) {
+    const channel = params.channel ?? params.releaseRing ?? 'stable';
+    if (!shouldPersistDefaultManagedReleaseChannel(params.componentId, channel)) {
         return paths.shimPaths.map((shimPath) => ({ shimPath, binaryPath: paths.binaryPath }));
     }
 
-    const channel = params.channel ?? params.releaseRing ?? 'stable';
     const defaultReleaseChannel =
         params.defaultReleaseChannelOverride
         ?? await readDefaultManagedReleaseChannel({ processEnv: params.processEnv });

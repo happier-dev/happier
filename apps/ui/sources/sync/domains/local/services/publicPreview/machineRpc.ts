@@ -14,12 +14,12 @@ import {
 } from '@happier-dev/protocol/rpc';
 import {
     isRpcMethodNotFoundError,
-    readRpcErrorCode,
 } from '@happier-dev/protocol/rpcErrors';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { readLocalServiceRpcFailure } from '../rpcFailure';
 
 import {
     isPublicPreviewCopyUrlResponseForRequest,
@@ -34,51 +34,50 @@ import {
     type LocalServicePublicPreviewRevokeClientResult,
     type LocalServicePublicPreviewStatusClientInput,
     type LocalServicePublicPreviewStatusClientResult,
-    type LocalServicePublicPreviewFailureReason,
 } from './api';
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function readRpcFailureReason(value: unknown): LocalServicePublicPreviewFailureReason | null {
-    if (isRpcMethodNotFoundResult(value)) {
-        return 'unavailable';
+function readRpcFailure(value: unknown): Extract<LocalServicePublicPreviewStatusClientResult, { ok: false }> | null {
+    const failure = readLocalServiceRpcFailure(value);
+    if (isRpcMethodNotFoundResult(value) || isRpcMethodNotFoundError(value)) {
+        return { ok: false, reason: 'unavailable', ...failure };
     }
+    if (failure) return { ok: false,
+        reason: failure.reasonCode === 'public_preview_disabled' ? 'feature_disabled' : 'request_failed', ...failure };
     if (!isRecord(value)) {
         return null;
     }
-    if (value.errorCode === 'public_preview_disabled') return 'feature_disabled';
-    return typeof value.error === 'string' || typeof value.errorCode === 'string' ? 'request_failed' : null;
+    return typeof value.error === 'string' || typeof value.errorCode === 'string' ? { ok: false, reason: 'request_failed' } : null;
 }
 
 function failureFromError(error: unknown): Extract<LocalServicePublicPreviewStatusClientResult, { ok: false }> {
-    if (readRpcErrorCode(error) === 'public_preview_disabled') return { ok: false, reason: 'feature_disabled' };
-    if (isRpcMethodNotFoundError(error)) {
-        return { ok: false, reason: 'unavailable' };
-    }
-    return { ok: false, reason: 'request_failed' };
+    return readRpcFailure(error) ?? { ok: false, reason: 'request_failed' };
 }
 
 /** One feature-admission and failure-envelope boundary for every public-preview operation. */
 async function callPublicPreviewRpc(
-    input: Pick<LocalServicePublicPreviewStatusClientInput, 'serverId' | 'signal'>,
+    input: Pick<LocalServicePublicPreviewStatusClientInput, 'serverId' | 'accountId' | 'signal'>,
     method: string,
     payload: Readonly<{ machineId: string }>,
+    route: 'home' | 'temporary' | 'either' = 'either',
 ): Promise<Readonly<{ ok: true; raw: unknown }> | Extract<LocalServicePublicPreviewStatusClientResult, { ok: false }>> {
     if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
     const features = await getServerFeaturesSnapshot({ serverId: input.serverId ?? undefined, signal: input.signal });
     if (features.status !== 'ready') return { ok: false, reason: 'unavailable' };
-    const enabled = readServerEnabledBit(features.features, 'localServices.publicPreview') === true;
+    const enabled = (route !== 'temporary' && readServerEnabledBit(features.features, 'localServices.publicPreview') === true)
+        || (route !== 'home' && readServerEnabledBit(features.features, 'localServices.temporaryPreview') === true);
     if (!enabled) {
         return { ok: false, reason: 'feature_disabled' };
     }
     if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
     const raw = await machineRpcWithServerScope<unknown, typeof payload>({
         machineId: payload.machineId, serverId: input.serverId, method, payload, signal: input.signal,
+        accountId: input.accountId,
     });
-    const reason = readRpcFailureReason(raw);
-    return reason ? { ok: false, reason } : { ok: true, raw };
+    return readRpcFailure(raw) ?? { ok: true, raw };
 }
 
 export async function fetchLocalServicePublicPreviewStatusViaMachineRpc(
@@ -108,7 +107,8 @@ export async function createLocalServicePublicPreviewExposureViaMachineRpc(
     }
     try {
         const payload = DaemonLocalServicePublicPreviewCreateRequestV1Schema.parse(input.request);
-        const result = await callPublicPreviewRpc(input, RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE, payload);
+        const result = await callPublicPreviewRpc(input, RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE, payload,
+            payload.temporaryProvider ? 'temporary' : 'home');
         if (!result.ok) return result;
         const parsed = DaemonLocalServicePublicPreviewCreateResponseV1Schema.safeParse(result.raw);
         return parsed.success && isPublicPreviewCreateResponseForRequest(parsed.data, payload)

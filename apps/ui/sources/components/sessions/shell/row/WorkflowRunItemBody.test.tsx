@@ -1,22 +1,32 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    WorkflowRunRecipientCensusResponseV1Schema, WorkflowProgressEnvelopeV1Schema,
-    materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { WorkflowProgressEnvelopeV1Schema} from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+    materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { HappierStatusDot } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { formatOnceScheduleStateLabel } from '@/components/workflows/triggers/triggerSchedule';
 
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 
 const http = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(http);
@@ -25,11 +35,22 @@ const { workflowRunRowFromSummary, workflowRunStoreKey } = await import('@/sync/
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { SessionWritesHereSection } = await import('@/components/workflows/triggers/SessionWritesHereSection');
-const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+const { useScheduledWorkflowRows } = await import('@/components/workflows/triggers/ScheduledWorkflowSection');
+const { resetWorkflowLibraryReadsForTests, useWorkflowRunWindow } = await import('@/components/workflows/library/workflowLibraryReads');
 const { WorkViewportContext } = await import('@/components/sessions/work/WorkItemRow');
 const { WorkflowRunItemBody } = await import('./WorkflowRunItemBody');
 const { SessionTriggerHistoryScope } = await import('@/components/workflows/triggers/SessionTriggerHistoryScope');
 const { WorkflowTriggerRunHistory } = await import('@/components/workflows/triggers/WorkflowTriggerRunHistory');
+const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
+const { useAccountWorkflowEditor } = await import('@/components/workflows/triggers/AccountTriggersSection');
+const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
+
+function SessionWritesHereTestHost(props: Readonly<{ sessionId: string; serverId: string }>) {
+    const scheduled = useScheduledWorkflowRows(props.sessionId);
+    const read = useWorkflowRunWindow(`destination:${props.sessionId}`);
+    return <SessionWritesHereSection {...props} scheduled={scheduled} read={read} />;
+}
 const route = '/v3/automations/runs/workflow-storage';
 const resultText = 'Kept the useful fact.\nArchived its predecessor.';
 let previous = storage.getState();
@@ -41,6 +62,10 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+// The portal is the native/DOM boundary; the trigger form and History action stay real.
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal,
+        { maxHeight: 640, maxWidth: 280, placement: 'bottom' }));
 
 afterEach(async () => {
     clearMachineRequestReachabilityForTest();
@@ -54,7 +79,7 @@ afterEach(async () => {
     publishAppliedActiveServerSnapshot(previousSnapshot);
 });
 
-async function initializeRun() {
+async function initializeRun(triggerId?: string) {
     singleton = await loadSyncSingletonForTests();
     previous = storage.getState();
     previousSnapshot = getActiveServerSnapshot();
@@ -64,7 +89,10 @@ async function initializeRun() {
     storage.getState().activateProfileScope({ serverId: id, accountId: 'account-1' });
     storage.setState({ settings: { ...storage.getState().settings, experiments: true, featureToggles: { automations: true } } });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    const summary = createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'succeeded', revision: 3, origin: { kind: 'direct' } });
+    const cause = triggerId ? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+        occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } }) : null;
+    const summary = createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'succeeded', revision: 3,
+        origin: cause ? { kind: 'automation', automationId: 'auto-1', cause } : { kind: 'direct' } });
     storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary, null)]);
     const definition = createWorkflowDefinitionFixture({
         defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
@@ -76,9 +104,12 @@ async function initializeRun() {
     });
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
-        context: { source: { kind: 'inline' }, inputs: {}, machineId: summary.machineId, executionTarget: { kind: 'session' },
+        context: { source: cause ? { kind: 'automation', automationId: 'auto-1', definitionId: 'saved-workflow',
+                revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'account-1' } } : { kind: 'inline' },
+            inputs: {}, machineId: summary.machineId, executionTarget: { kind: 'session' },
             workspaceTarget: { project: { machineId: summary.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
-            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+            ...(cause ? { actionCaller: { kind: 'automationRun' as const, runId: summary.id, automationId: 'auto-1', cause } }
+                : { origin: { kind: 'direct' as const } }), authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -91,16 +122,20 @@ async function initializeRun() {
         finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: resultText },
             producerInvocation: { recordId: 'chosen-output' } } }));
     const stored = { run: summary, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope };
-    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void> } = {}) => {
+    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean } = {}) => {
         const run = options.summary ?? summary;
         http.answer(id, route, { select: (input) => {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Missing Workflow operation');
             if (input.operation === 'get') return options.refuse
                 ? { status: 503, body: { error: 'content_unavailable' } }
-                : { body: stored, respondAfter: options.respondAfter };
+                : { body: options.noResult ? { ...stored, resultEnvelope: null } : stored, respondAfter: options.respondAfter };
             if (input.operation === 'run-key.census') return { body: keyCensus };
             if (input.operation === 'invocations.list') return { body: { invocations: [], parentRevision: run.revision } };
             if (input.operation === 'list') {
+                if (triggerId && (!('request' in input) || input.request === null || typeof input.request !== 'object'
+                    || !('triggerId' in input.request) || input.request.triggerId !== triggerId)) {
+                    return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
+                }
                 const index = createWorkflowInvocationIndexFixture({ id: 'habit-root', runId: run.id, contentRevision: '8' });
                 const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
                     invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0', logicalInvocationRecordId: index.id,
@@ -120,36 +155,228 @@ async function initializeRun() {
 }
 
 describe('opened habit History result', () => {
-    it('does not call pending Stop offline after its Home withdraws Machine presence', async () => {
+    it.each(['machine_offline', 'machine_presence_at_due_unavailable'] as const)('retains a missed one-time occurrence and its reason in schedule History (%s)', async errorCode => {
+        const { serve, home } = await initializeRun('timer');
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'timer', triggerRevision: 1,
+            triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } });
+        const summary = createWorkflowRunSummaryFixture({ id: 'habit-run', revision: 4, state: 'missed', errorCode,
+            workflowCustodyState: 'settled', origin: { kind: 'automation', automationId: 'auto-1', cause } });
+        serve({ summary });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary, null)]);
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'auto-1', revision: 1, enabled: true, health: 'available',
+            triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', nextRunAt: null, remainingOccurrences: 0,
+                createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, schedule: { kind: 'once', scheduledAt: 1 } }] });
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="missed-once" set={set}
+            draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}} status="ready" onRetry={() => {}}
+            stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={[]} />);
+        await chooseDropdownMenuItem(screen, 'missed-once-trigger:saved:timer-more', 'history');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-row:habit-run')).not.toBeNull());
+        expect(screen.findHostByTestId('session-work-trigger-history:auto-1-once')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(formatOnceScheduleStateLabel('missed'));
+        // The reason is kept once, under History's "Missed on …" heading, not as a second "missed" sentence (R12 M12).
+        expect(screen.getTextContent()).toContain(errorCode === 'machine_offline'
+            ? 'workflows.triggers.once.missedCauseOffline' : 'workflows.triggers.once.missedCauseUnavailable');
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.once.missedOffline');
+        expect(screen.getTextContent()).not.toContain('workflows.finalOutput.none');
+        await screen.pressByTestIdAsync('workflow-run-row:habit-run');
+        expect(routerPush).toHaveBeenCalledWith(`/workflows/runs/habit-run?target=occurrence&automationId=auto-1&serverId=${encodeURIComponent(home.id)}`);
+    });
+    it('opens a saved workflow schedule History on demand with its frozen editor attribution', async () => {
+        await initializeRun('timer');
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'auto-1', revision: 1, enabled: true, health: 'available',
+            // The current definition changed since this occurrence; History must read the accepted source.
+            sourceSavedBy: { kind: 'agent', accountId: 'account-1' },
+            triggers: ['timer', 'sibling-timer'].map(id => ({ id, revision: 1, enabled: true, kind: 'schedule', nextRunAt: null,
+                createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+                schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } })) });
+        const before = http.requests.length;
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="saved-workflow" set={set}
+            draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}} status="ready" onRetry={() => {}}
+            stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={[]} />);
+        await flushHookEffects();
+        expect(http.requests.slice(before).filter(request => request.path === route)).toHaveLength(0);
+        expect(screen.findHostByTestId('workflow-run-row:habit-run')).toBeNull();
+        // The saved trigger's menu offers History without reading it until selection.
+        await chooseDropdownMenuItem(screen, 'saved-workflow-trigger:saved:timer-more', 'history');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-row:habit-run')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.run.editedByYou');
+        // Attribution takes its own line, so a long progress or result line never clips it.
+        expect(screen.findHostByTestId('workflow-run-row:habit-run:edited-by')).not.toBeNull();
+        const reads = http.requests.slice(before).filter(request => request.path === route && request.input !== null
+            && typeof request.input === 'object' && 'operation' in request.input && request.input.operation === 'list');
+        expect(reads.length).toBeGreaterThan(0);
+        for (const request of reads) expect(request.input).toMatchObject({ request: { triggerId: 'timer' } });
+        const beforeSibling = http.requests.length;
+        await chooseDropdownMenuItem(screen, 'saved-workflow-trigger:saved:sibling-timer-more', 'history');
+        await waitForHomeGovernance(() => expect(http.requests.slice(beforeSibling).some(request => request.path === route)).toBe(true));
+        await flushHookEffects();
+        const siblingReads = http.requests.slice(beforeSibling).filter(request => request.path === route
+            && request.input !== null && typeof request.input === 'object' && 'operation' in request.input
+            && request.input.operation === 'list');
+        expect(siblingReads.length).toBeGreaterThan(0);
+        for (const request of siblingReads) expect(request.input).toMatchObject({ request: { triggerId: 'sibling-timer' } });
+        expect(screen.findHostByTestId('workflow-run-row:habit-run')).toBeNull();
+        await chooseDropdownMenuItem(screen, 'saved-workflow-trigger:saved:timer-more', 'history');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-row:habit-run')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.run.editedByYou');
+    });
+    it('opens an inline Account workflow occurrence from its settings History action', async () => {
+        await initializeRun('timer');
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'auto-1', revision: 1, enabled: true, health: 'available',
+            target: { kind: 'inline', definition: createWorkflowDefinitionFixture() },
+            triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', nextRunAt: null,
+                createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+                schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }] });
+        const read = { sets: [set], status: 'ready' as const, retry: () => {}, acknowledge: () => {} };
+        function InlineAccountWorkflow() {
+            const anchorRef = React.useRef<View>(null);
+            const editor = useAccountWorkflowEditor({ read });
+            return <>
+                <View ref={anchorRef}><ToolbarButton testID="inline-workflow-settings" label="Open settings"
+                    onPress={() => { void editor.open({ automationId: set.automationId, triggerId: set.triggers[0]!.id }, anchorRef); }} /></View>
+                {editor.popover}
+            </>;
+        }
+        const overlayContent = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 280, height: 640 }) };
+        const historyRowTestId = 'session-work-trigger-history-row:habit-run';
+        // The inline renderer has no layout engine. Give the real overlay tracker a measurable scroller and row.
+        const screen = await renderScreen(<InlineAccountWorkflow />, { createNodeMock: element => {
+            if (element.props.testID === historyRowTestId) {
+                return { getBoundingClientRect: () => ({ left: 0, top: 120, width: 280, height: 56 }) };
+            }
+            if (element.props.scrollEventThrottle === 32) return { getInnerViewRef: () => overlayContent };
+            return null;
+        } });
+        const before = http.requests.length;
+        await screen.pressByTestIdAsync('inline-workflow-settings');
+        expect(screen.findHostByTestId('workflows-column-trigger-popover-history')).not.toBeNull();
+        expect(http.requests.slice(before).filter(request => request.path === route)).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-history');
+        expect(screen.findHostByTestId('session-work-trigger-history:auto-1')).not.toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(historyRowTestId)).not.toBeNull());
+        await act(async () => {
+            const row = screen.findHostByTestId(historyRowTestId)!;
+            invokeTestInstanceHandler(row, 'onLayout', { nativeEvent: { layout: { x: 0, y: 120, width: 280, height: 56 } } });
+        });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-row:habit-run')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.run.editedByYou');
+    });
+    it.each(['list', 'work'] as const)('mounts the held request outside navigation in its %s row without loading a closed body', async (presentation) => {
+        const { home } = await initializeRun();
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id: 'habit-run', revision: 4, state: 'waiting_for_review', invocationAttentionRequired: true,
+            heldStep: { invocationId: 'review-step', label: 'Review changes' },
+        }))]);
+        const before = http.requests.length;
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} presentation={presentation} />);
+        const trigger = screen.findHostByTestId('workflow-run-request-peek:habit-run');
+        expect(trigger).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-request-peek:habit-run:peek')).toBeNull();
+        for (let node = trigger?.parent; node; node = node.parent) {
+            if (typeof node.type !== 'string') continue;
+            expect(node.props.testID).not.toBe('workflow-run-row:habit-run');
+        }
+        expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail).toBeUndefined();
+        expect(http.requests.slice(before).filter(request => request.path === route)).toHaveLength(0);
+    });
+    it.each([
+        { name: 'running offline', state: 'running', offline: true, dot: false, spinning: false },
+        { name: 'live running', state: 'running', offline: false, dot: false, spinning: true },
+        { name: 'acknowledged failure', state: 'failed', offline: false, dot: false, spinning: false },
+        { name: 'review hold', state: 'waiting_for_review', offline: false, dot: true, spinning: false },
+        { name: 'stopped with pending cleanup', state: 'cancelled', offline: false, dot: false, spinning: false },
+    ] as const)('draws the calm row mark for $name (ruling 2026-11-01)', async ({ state, offline, dot, spinning }) => {
+        const { home } = await initializeRun();
+        const machine = createMachineFixture({ id: 'machine-1', active: !offline,
+            activeAt: offline ? Date.now() - 120_000 : Date.now() });
+        storage.setState({ machines: { [machine.id]: machine } });
+        publishMachineActivityForTest([machine]);
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id: 'habit-run', revision: 4, state, failureUnseen: false,
+            attentionRequired: state === 'waiting_for_review', invocationAttentionRequired: state === 'waiting_for_review',
+            workflowCustodyState: state === 'cancelled' ? 'pending' : 'settled',
+        }))]);
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} />);
+        const spinner = screen.findHostByTestId('session-row-attention-indicator-spinner-workflow-run-habit-run');
+        expect(Boolean(spinner)).toBe(spinning);
+        const id = 'session-row-attention-indicator-dot-workflow-run-habit-run';
+        expect(Boolean(screen.findHostByTestId(id))).toBe(dot);
+        // A row mark is a plain dot: the state's shape lives in the word, never a glyph on the row.
+        expect(screen.findAllByType(HappierStatusDot).find(node => node.props.testID === id)?.props.glyph).toBeUndefined();
+    });
+    it('keeps a stopped Run terminal after its Home withdraws Machine presence and observes it offline', async () => {
         const { home } = await initializeRun();
         const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() });
         storage.setState({ machines: { [machine.id]: machine } });
+        publishMachineActivityForTest([machine]);
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
             id: 'habit-run', revision: 4, state: 'cancelled', workflowCustodyState: 'pending', attentionRequired: true,
         }))]);
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} presentation="work" />);
         await act(async () => withdrawMachinePresenceForScope({ serverId: home.id, accountId: 'account-1' }));
         expect(screen.getTextContent()).not.toContain('workflows.run.stopWhenMachineReconnects');
+        expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
         await act(async () => {
-            storage.setState({ machines: { [machine.id]: { ...machine, active: false, activeAt: Date.now() - 120_000 } } });
-            captureMachinePresenceObservation({ serverId: home.id, accountId: 'account-1' })([machine.id]);
+            const offlineMachine = { ...machine, active: false, activeAt: Date.now() - 120_000 };
+            storage.setState({ machines: { [machine.id]: offlineMachine } });
+            publishMachineActivityForTest([offlineMachine]);
         });
-        expect(screen.getTextContent()).toContain('workflows.run.stopWhenMachineReconnects');
+        expect(screen.getTextContent()).not.toContain('workflows.run.stopWhenMachineReconnects');
+        expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
+        expect(screen.findHostByTestId('session-row-attention-indicator-spinner-workflow-run-habit-run')).toBeNull();
     });
-    it('uses offline Stop presentation until the exact Machine reconnects', async () => {
+    it('keeps a stopped Run terminal with pending cleanup while its Machine reconnects', async () => {
         const { home } = await initializeRun();
         const machine = createMachineFixture({ id: 'machine-1', active: false, activeAt: Date.now() - 120_000,
             metadata: { ...createMachineFixture().metadata!, displayName: 'Build box' } });
         storage.setState({ machines: { [machine.id]: machine } });
+        publishMachineActivityForTest([machine]);
         const stopping = createWorkflowRunSummaryFixture({ id: 'habit-run', revision: 4,
             state: 'cancelled', workflowCustodyState: 'pending', attentionRequired: true });
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(stopping)]);
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} presentation="work" />);
-        expect(screen.getTextContent()).toContain('workflows.run.stopWhenMachineReconnects');
-        expect(screen.getTextContent()).not.toContain('workflows.run.stopping');
-        await act(async () => storage.setState({ machines: { [machine.id]: { ...machine, active: true, activeAt: Date.now() } } }));
-        expect(screen.getTextContent()).toContain('workflows.run.stopping');
         expect(screen.getTextContent()).not.toContain('workflows.run.stopWhenMachineReconnects');
+        expect(screen.getTextContent()).not.toContain('workflows.run.stopping');
+        expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
+        await act(async () => {
+            const reconnectedMachine = { ...machine, active: true, activeAt: Date.now() };
+            storage.setState({ machines: { [machine.id]: reconnectedMachine } });
+            publishMachineActivityForTest([reconnectedMachine]);
+        });
+        expect(screen.getTextContent()).not.toContain('workflows.run.stopping');
+        expect(screen.getTextContent()).not.toContain('workflows.run.stopWhenMachineReconnects');
+        expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
+        expect(screen.findHostByTestId('session-row-attention-indicator-spinner-workflow-run-habit-run')).toBeNull();
+        expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.summary?.workflowCustodyState).toBe('pending');
+    });
+    it.each(['list', 'work'] as const)('does not re-render its %s row for a Machine heartbeat that keeps presence', async (presentation) => {
+        const { home } = await initializeRun();
+        const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Build box' } });
+        storage.setState({ machines: { [machine.id]: machine } });
+        publishMachineActivityForTest([machine]);
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id: 'habit-run', revision: 4, state: 'running' }))]);
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="row" onRender={() => { commits += 1; }}>
+            <WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} presentation={presentation} />
+        </React.Profiler>);
+        await flushHookEffects();
+        const settled = commits;
+        // A live Machine republishes its record on every heartbeat (activeAt, updatedAt, daemon state).
+        for (let beat = 1; beat <= 3; beat += 1) {
+            await act(async () => {
+                const heartbeatMachine = { ...machine, activeAt: (machine.activeAt ?? 0) + beat * 1000,
+                    updatedAt: (machine.updatedAt ?? 0) + beat };
+                storage.setState({ machines: { [machine.id]: heartbeatMachine } });
+                publishMachineActivityForTest([heartbeatMachine]);
+            });
+        }
+        expect(commits - settled).toBe(0);
+        await act(async () => storage.setState({ machines: { [machine.id]: { ...machine,
+            metadata: { ...machine.metadata!, displayName: 'Release box' } } } }));
+        expect(commits - settled).toBe(1);
+        expect(screen).toBeTruthy();
     });
     it.each(['work', 'list'] as const)('retains the Run source Home when opening its %s row', async (presentation) => {
         const { home } = await initializeRun();
@@ -157,14 +384,17 @@ describe('opened habit History result', () => {
         await screen.pressByTestIdAsync('workflow-run-row:habit-run');
         expect(routerPush).toHaveBeenCalledWith(`/workflows/runs/habit-run?serverId=${encodeURIComponent(home.id)}`);
     });
-    it('shows pending physical Stop custody and then the settled outcome despite retained attention membership', async () => {
+    it('keeps the stopped headline while physical cleanup is pending and after it settles', async () => {
         const { home } = await initializeRun();
         const stopping = createWorkflowRunSummaryFixture({ id: 'habit-run', revision: 4,
             state: 'cancelled', workflowCustodyState: 'pending', attentionRequired: true });
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(stopping)]);
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} presentation="work" />);
-        expect(screen.getTextContent()).toContain('workflows.run.stopping');
-        expect(screen.getTextContent()).not.toContain('workflows.runState.cancelled');
+        // FIN-RUN-CONTROLS: terminal lifecycle owns the headline independently of cleanup custody.
+        expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
+        expect(screen.getTextContent()).not.toContain('workflows.run.stopping');
+        expect(screen.findHostByTestId('session-row-attention-indicator-spinner-workflow-run-habit-run')).toBeNull();
+        expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.summary?.workflowCustodyState).toBe('pending');
         await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...stopping,
             revision: 5, workflowCustodyState: 'settled' })]));
         expect(screen.getTextContent()).toContain('workflows.runState.cancelled');
@@ -208,6 +438,14 @@ describe('opened habit History result', () => {
         expect(screen.findHostByTestId('workflow-run-row:habit-run')?.props.accessibilityLabel)
             .not.toContain('workflows.invocationState.failed');
     });
+    it('announces a trigger origin once in its History row', async () => {
+        const { home } = await initializeRun();
+        const summary = createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'running', revision: 4, startedBy: 'trigger' });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary, null)]);
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} inTriggerHistory />);
+        const label = String(screen.findHostByTestId('workflow-run-row:habit-run')?.props.accessibilityLabel);
+        expect(label.split(t('workflows.list.startedByTrigger'))).toHaveLength(2);
+    });
     it('lists a Run once when an open trigger History already shows it', async () => {
         const { home } = await initializeRun();
         const viewport = { observe: (_target: unknown, onChange: (visible: boolean) => void) => {
@@ -216,8 +454,8 @@ describe('opened habit History result', () => {
         } };
         const mount = (scoped: boolean) => {
             const lists = <>
-                <WorkflowTriggerRunHistory automationId="auto-1" />
-                <SessionWritesHereSection sessionId="first-session" serverId={home.id} />
+                <WorkflowTriggerRunHistory automationId="auto-1" triggerId="timer" />
+                <SessionWritesHereTestHost sessionId="first-session" serverId={home.id} />
             </>;
             return renderScreen(<WorkViewportContext.Provider value={viewport}>
                 {scoped ? <SessionTriggerHistoryScope>{lists}</SessionTriggerHistoryScope> : lists}
@@ -229,6 +467,26 @@ describe('opened habit History result', () => {
         const scoped = await mount(true);
         await flushHookEffects({ cycles: 40 });
         expect(scoped.findAllHostsByTestId('workflow-run-row:habit-run')).toHaveLength(1);
+    });
+    // QA-LAYOUT H1: a phone's History row clipped its name and progress beside a short age.
+    it('wraps a narrow trigger History row\'s name rather than clipping it beside its age', async () => {
+        const { home } = await initializeRun('timer');
+        const titleLinesAt = async (node: React.ReactElement) => {
+            const screen = await renderScreen(node);
+            await flushHookEffects({ cycles: 40 });
+            const sheet = screen.findHostByTestId('workflow-run-sheet:habit-run');
+            const status = screen.findHostByTestId('workflow-run-row:habit-run:status');
+            const rowLayout = sheet?.findAll(host => typeof host.type === 'string' && typeof host.props.onLayout === 'function'
+                && host !== status && !status?.findAll(inner => inner === host).length).at(0);
+            if (rowLayout) await act(async () => {
+                invokeTestInstanceHandler(rowLayout, 'onLayout', { nativeEvent: { layout: { width: 320, height: 56 } } });
+            });
+            const title = sheet?.findAll(host => typeof host.type === 'string' && 'numberOfLines' in host.props).at(0);
+            return title?.props.numberOfLines ?? 1;
+        };
+        expect(await titleLinesAt(<WorkflowTriggerRunHistory automationId="auto-1" triggerId="timer" />)).toBeGreaterThan(1);
+        // A column's Run row (outside a page section) keeps the one-line row a Session row has.
+        expect(await titleLinesAt(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} />)).toBe(1);
     });
     it('keeps each destination writer beside aggregate progress with the Run status alone', async () => {
         const { home, serve } = await initializeRun();
@@ -252,10 +510,10 @@ describe('opened habit History result', () => {
             return () => {};
         } };
         const first = await renderScreen(<WorkViewportContext.Provider value={viewport}>
-            <SessionWritesHereSection sessionId="first-session" serverId={home.id} />
+            <SessionWritesHereTestHost sessionId="first-session" serverId={home.id} />
         </WorkViewportContext.Provider>);
         const second = await renderScreen(<WorkViewportContext.Provider value={viewport}>
-            <SessionWritesHereSection sessionId="second-session" serverId={home.id} />
+            <SessionWritesHereTestHost sessionId="second-session" serverId={home.id} />
         </WorkViewportContext.Provider>);
         expect(first.getTextContent()).toContain('Check');
         expect(first.getTextContent()).not.toContain('workflows.invocationState.completed');
@@ -310,8 +568,10 @@ describe('opened habit History result', () => {
         expect(http.requestsFor(route)).toEqual([]);
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
-        await flushHookEffects({ cycles: 40 });
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
+        // The real Action executor loads asynchronously; await its observable result.
+        await waitForHomeGovernance(() => {
+            expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
+        });
         expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail)
             .toMatchObject({ result: detail.result, finalOutputInvocationId: 'chosen-output' });
         expect(http.requestsFor(route).filter(request => request.input && typeof request.input === 'object'
@@ -319,21 +579,37 @@ describe('opened habit History result', () => {
             .toEqual([{ operation: 'get', runId: 'habit-run' }]);
     });
 
+    it('keeps the Run status line when the Run has no final output, never the editor\'s "no final output selected"', async () => {
+        const { home, serve } = await initializeRun();
+        serve({ noResult: true });
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
+            {...{ includeResult: true }} />);
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail).toBeDefined();
+        });
+        await flushHookEffects({ cycles: 10 });
+        expect(screen.getTextContent()).not.toContain('workflows.finalOutput.none');
+        expect(screen.getTextContent()).not.toContain('common.loading');
+    });
+
     it.each([true, false])('refuses an unavailable exact result and keeps the summary and retry reachable (press event: %s)', async (withPressEvent) => {
         const { home, serve } = await initializeRun();
         serve({ refuse: true });
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('workflows.contentUnavailable');
+        await waitForHomeGovernance(() => {
+            expect(JSON.stringify(screen.tree.toJSON())).toContain('workflows.contentUnavailable');
+        });
         expect(storage.getState().workflowRunsById[workflowRunStoreKey('habit-run')]?.detail).toBeUndefined();
         serve();
         const stopPropagation = vi.fn();
         await act(async () => {
             invokeTestInstanceHandler(screen.findHostByTestId('workflow-run-result:habit-run:retry'), 'onPress', withPressEvent ? { stopPropagation } : undefined);
         });
-        await flushHookEffects({ cycles: 40 });
         expect(stopPropagation).toHaveBeenCalledTimes(withPressEvent ? 1 : 0);
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
+        await waitForHomeGovernance(() => {
+            expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
+        });
     });
 
     it('discards an exact-result response after the Account changes', async () => {
@@ -342,7 +618,9 @@ describe('opened habit History result', () => {
         serve({ respondAfter: pending.promise });
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
-        expect(http.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'get', runId: 'habit-run' }]);
+        await waitForHomeGovernance(() => {
+            expect(http.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'get', runId: 'habit-run' }]);
+        });
         await act(async () => {
             storage.setState({ profileScope: { serverId: home.id, accountId: 'other-account' }, workflowRunsById: {} });
             pending.resolve();

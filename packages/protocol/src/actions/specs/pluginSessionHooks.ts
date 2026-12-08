@@ -1,14 +1,22 @@
-import { PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS, PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS, PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS } from './pluginSessionHookInputHints.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from '../actionIds.js';
+import { PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS, PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS,
+  PLUGIN_SESSION_HOOK_INSTALL_PROPOSAL_INPUT_FIELDS, PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS } from './pluginSessionHookInputHints.js';
 import { requirePluginBindingCaller } from './pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from './definition.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT, PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS, PluginSessionHookInstallActionInputV1Schema, PluginSessionHookInstallInputV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookInstallationMutationActionInputV1Schema, PluginSessionHookInstallationMutationInputV1Schema, PluginSessionHookStatusActionInputV1Schema, PluginSessionHookStatusInputV1Schema, PluginSessionHookStatusResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '../../sessions/external/hookManagementV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginSessionHookInstallProposalInputV1Schema } from '../../sessions/external/hookManagementV1.js';
+import { redactObservationInputPaths } from './observationRedaction.js';
 
-
+const installProposal = {
+  inputSchema: PluginSessionHookInstallProposalInputV1Schema,
+  inputHints: { fields: PLUGIN_SESSION_HOOK_INSTALL_PROPOSAL_INPUT_FIELDS },
+};
 export const PluginSessionHookAgentPluginInputSchema = lazyZodSchema(() => z.strictObject({
   localId: asProtocolZod(PluginContributionLocalIdSchema),
 }));
@@ -75,7 +83,8 @@ export const PluginSessionHookRpcSurfaceBinding = {
   encodeOutput: (value: unknown) => value,
 } as const;
 
-export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
+function createPluginSessionHookManagementActionSpecsV1() {
+  return [
   {
     id: 'plugins.sessionHooks.status.get', executionPlacement: 'machine', cli: { commands: [] }, approval: {result: 'required'},
     title: 'Get Agent session-hook status inventory',
@@ -106,7 +115,7 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     inputHints: { fields: PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS },
   },
   {
-    id: 'plugins.sessionHooks.install', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    id: PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     cli: { commands: [{ path: ['plugins', 'session-hooks', 'install'], visibility: 'canonical' }] },
     confirmVerb: { key: 'common.install', fallback: 'Install' },
     approvalPolicy: { uiConfirmation: 'policy' },
@@ -116,6 +125,8 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_PLUGIN_SESSION_HOOKS_INSTALL },
     surfaceBindings: {
+      agent: installProposal,
+      mcp: installProposal,
       rpc: {
         inputSchema: PluginSessionHookInstallInputV1Schema,
         decodeInput: (value: unknown) => value,
@@ -130,12 +141,14 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     surfaces: {
       ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
+      agent: true,
+      mcp: true,
+      api: false,
       cli: true,
       rpc: true,
     },
     sideEffectClass: 'write',
+    projectObservationInput: redactObservationInputPaths('installPreview'),
     outputSchema: PluginSessionHookInstallResponseV1Schema,
     inputSchema: PluginSessionHookInstallActionInputV1Schema,
     inputHints: { fields: PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS },
@@ -164,8 +177,9 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     surfaces: {
       ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
+      agent: true,
+      mcp: true,
+      api: false,
       cli: true,
       rpc: true,
     },
@@ -198,8 +212,9 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     surfaces: {
       ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
+      agent: true,
+      mcp: true,
+      api: false,
       cli: true,
       rpc: true,
     },
@@ -233,8 +248,9 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     surfaces: {
       ui: true,
       voice: false,
-      agent: false,
-      mcp: false,
+      agent: true,
+      mcp: true,
+      api: false,
       cli: true,
       rpc: true,
     },
@@ -244,3 +260,6 @@ export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 = [
     inputHints: { fields: PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1: ReturnType<typeof createPluginSessionHookManagementActionSpecsV1> = lazyActionSpecArray(createPluginSessionHookManagementActionSpecsV1);

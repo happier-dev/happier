@@ -1,17 +1,29 @@
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
-import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { readAntigravityQuota } from './quota.js';
-import { readAgyNativeCredential } from './nativeCredentials.js';
+import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parseConnectedAccountTokenEndpointFailure, type ConnectedAccountAuthenticationContext, type ConnectedAccountAuthenticationModeRuntime, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { readAgyNativeCredential } from './nativeCredentials.js';
+import { decodeAgyNativeCliCredential, encodeAgyNativeCliCredential } from './nativeTokenFile.js';
+import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../agent/install/cliRuntime.js';
+import { discoverAntigravityProject } from './projectDiscovery.js';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+export const ANTIGRAVITY_CREDENTIAL_ENV_KEY = 'GOOGLE_ANTIGRAVITY_CREDENTIAL';
 
 type CredentialReader = Parameters<ConnectedAccountRuntime['status']>[0]['credentials'];
 type CredentialStore = ConnectedAccountAuthenticationContext['attemptCredentials'];
 type Tokens = Readonly<{ accessToken: string; refreshToken: string; expiresAtMs: number | null; scopes: readonly string[]; providerAccountId: string; providerEmail: string }>;
 const profile = ANTIGRAVITY_OAUTH_PROFILE;
-const tokenFileId = 'antigravity-acp/acp_token.json';
-const settingsFileId = 'antigravity-acp/settings.json';
 
 function usesOauthCredentials(modeId: string) { return modeId === 'oauth-personal' || modeId === 'native-import'; }
-function diagnostic(code: string, message: string) { return { code, severity: 'error' as const, message }; }
+function diagnostic(code: string, message: string,
+  failure?: ReturnType<typeof parseConnectedAccountTokenEndpointFailure>, httpStatus?: number) {
+  return { code, severity: 'error' as const, message,
+    ...(failure === undefined ? {} : { details: {
+      credentialRefreshFailureKind: failure.kind,
+      ...(failure.providerErrorCode === undefined ? {} : { providerErrorCode: failure.providerErrorCode }),
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    } }),
+  };
+}
 function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
 function parseBody(body: Uint8Array): Record<string, unknown> | null {
   try { const value: unknown = JSON.parse(new TextDecoder().decode(body)); return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null; } catch { return null; }
@@ -39,11 +51,10 @@ async function writeTokens(store: CredentialStore, tokens: Tokens, options?: Rea
   await writeOptional(store, 'expiresAtMs', tokens.expiresAtMs === null ? '' : String(tokens.expiresAtMs), options);
 }
 function connected(tokens: Tokens, attempt: ConnectedAccountAuthenticationContext['attempt']) {
-  // The host matches this verified ID against the captured reconnect account.
+  // The host matches this verified upstream identity against the admitted grant.
   // Reject missing proof here before either acquisition mode stages a replacement grant.
   if (attempt.kind === 'reconnect' && !tokens.providerAccountId) return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_reconnect_identity_unavailable', 'A verified Antigravity account ID is required to reconnect this account.') };
-  return { status: 'connected' as const, displayName: tokens.providerEmail || 'Google Antigravity', scopes: tokens.scopes,
-    ...(tokens.providerAccountId ? { accountId: tokens.providerAccountId } : {}),
+  return { status: 'connected' as const, credentialKind: 'oauth' as const, displayName: tokens.providerEmail || 'Google Antigravity', scopes: tokens.scopes,
     ...((tokens.providerAccountId || tokens.providerEmail) ? { providerIdentity: {
       ...(tokens.providerAccountId ? { accountId: tokens.providerAccountId } : {}), ...(tokens.providerEmail ? { email: tokens.providerEmail } : {}),
     } } : {}),
@@ -62,8 +73,13 @@ async function exchange(body: Readonly<Record<string, string>>, context: Pick<Co
     if (signal.aborted) throw error;
     return { status: 'outcomeUnknown', diagnostic: diagnostic('antigravity_oauth_outcome_unknown', 'Google did not return a conclusive Antigravity OAuth result.') };
   }
-  if (response.status >= 400 && response.status < 500 && response.status !== 429) return { status: 'rejected', diagnostic: diagnostic('antigravity_oauth_rejected', 'Google rejected the Antigravity OAuth request.') };
-  if (response.status < 200 || response.status >= 300) return { status: 'outcomeUnknown', diagnostic: diagnostic('antigravity_oauth_outcome_unknown', 'Google did not return a conclusive Antigravity OAuth result.') };
+  if (response.status < 200 || response.status >= 300) {
+    const failure = parseConnectedAccountTokenEndpointFailure(response);
+    if (response.status >= 400 && response.status < 500 && response.status !== 429) return {
+      status: 'rejected', diagnostic: diagnostic('antigravity_oauth_rejected', 'Google rejected the Antigravity OAuth request.', failure, response.status),
+    };
+    return { status: 'outcomeUnknown', diagnostic: diagnostic('antigravity_oauth_outcome_unknown', 'Google did not return a conclusive Antigravity OAuth result.', failure, response.status) };
+  }
   const result = parseBody(response.body);
   const accessToken = text(result?.access_token);
   const refreshToken = text(result?.refresh_token) || fallback?.refreshToken || '';
@@ -87,17 +103,17 @@ async function identity(accessToken: string, context: Pick<ConnectedAccountAuthe
       if (providerAccountId || providerEmail) return { status: 'success' as const, providerAccountId, providerEmail };
     }
   } catch (error) { if (signal.aborted) throw error; }
-  context.services.logger.warn('Google Antigravity account identity is unavailable.', { code: 'antigravity_identity_unavailable' });
+  context.services.logger?.warn('Google Antigravity account identity is unavailable.', { code: 'antigravity_identity_unavailable' });
   return { status: 'success' as const, ...missing };
 }
 
-async function importNativeCredentials(source: unknown, context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>) {
+async function importNativeCredentials(readNativeCredential: typeof readAgyNativeCredential, source: unknown, context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>) {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
   if (source !== 'acp' && source !== 'cli' && source !== 'cli-file') return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_native_source_unsupported', 'Choose a supported Antigravity native login source.') };
   let native: Awaited<ReturnType<typeof readAgyNativeCredential>>;
   try {
-    native = await readAgyNativeCredential(source, message => context.services.logger.warn(message, { code: 'antigravity_native_storage_fallback' }), signal);
+    native = await readNativeCredential(source, message => context.services.logger?.warn(message, { code: 'antigravity_native_storage_fallback' }), signal);
   } catch (error) {
     if (signal.aborted) throw error;
     return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_native_credentials_unavailable', 'The selected Antigravity native login is unavailable.') };
@@ -117,10 +133,10 @@ async function importNativeCredentials(source: unknown, context: ConnectedAccoun
     response = await context.services.http.request({ url: `https://oauth2.googleapis.com/tokeninfo?${new URLSearchParams({ access_token: accessToken })}`, method: 'GET', redirect: 'error' }, { signal });
   } catch (error) {
     if (signal.aborted) throw error;
-    return { status: 'outcomeUnknown' as const, diagnostic: diagnostic('antigravity_native_validation_unavailable', 'Google did not return a conclusive Antigravity login validation.') };
+    return { status: 'unavailable' as const, diagnostic: diagnostic('antigravity_native_validation_unavailable', 'Google did not return a conclusive Antigravity login validation.') };
   }
-  if (response.status >= 400 && response.status < 500 && response.status !== 429) return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_native_reauthorization_required', 'Sign in to Antigravity again before importing this login.') };
-  if (response.status < 200 || response.status >= 300) return { status: 'outcomeUnknown' as const, diagnostic: diagnostic('antigravity_native_validation_unavailable', 'Google did not return a conclusive Antigravity login validation.') };
+  if (response.status >= 400 && response.status < 500 && response.status !== 403 && response.status !== 429) return { status: 'rejected' as const, diagnostic: diagnostic('antigravity_native_reauthorization_required', 'Sign in to Antigravity again before importing this login.') };
+  if (response.status < 200 || response.status >= 300) return { status: 'unavailable' as const, diagnostic: diagnostic('antigravity_native_validation_unavailable', 'Google did not return a conclusive Antigravity login validation.') };
   const facts = parseBody(response.body);
   const grantedScopes = parseScopes(facts?.scope);
   const expiresIn = typeof facts?.expires_in === 'string' || typeof facts?.expires_in === 'number' ? Number(facts.expires_in) : NaN;
@@ -136,7 +152,12 @@ async function importNativeCredentials(source: unknown, context: ConnectedAccoun
   return outcome;
 }
 
-export const antigravityConnectedAccountRuntime: ConnectedAccountRuntime = {
+export function createAntigravityConnectedAccountRuntime(readNativeCredential?: typeof readAgyNativeCredential): ConnectedAccountRuntime {
+  const nativeImportMode: Extract<ConnectedAccountAuthenticationModeRuntime, { kind: 'manual' }> | undefined = readNativeCredential ? {
+    kind: 'manual',
+    async complete(input, context, options) { return await importNativeCredentials(readNativeCredential, input.fields.source, context, options); },
+  } : undefined;
+  return {
   authentication: { modes: { 'oauth-personal': {
     kind: 'oauthAuthorizationCode',
     async begin(input) {
@@ -152,14 +173,14 @@ export const antigravityConnectedAccountRuntime: ConnectedAccountRuntime = {
       const tokens = { ...result.tokens, providerAccountId: account.providerAccountId, providerEmail: account.providerEmail };
       const outcome = connected(tokens, context.attempt);
       if (outcome.status !== 'connected') return outcome;
+      const project = await discoverAntigravityProject(tokens.accessToken, context, options?.signal ?? context.signal);
+      if (project.status !== 'success') return project;
       await writeTokens(context.attemptCredentials, tokens, options);
+      await context.attemptCredentials.set('projectId', project.projectId, options);
       return outcome;
     },
     async cancel() {},
-  }, 'native-import': {
-    kind: 'manual',
-    async complete(input, context, options) { return await importNativeCredentials(input.fields.source, context, options); },
-  } } },
+  }, ...(nativeImportMode ? { 'native-import': nativeImportMode } : {}) } },
   async refresh(context, options) {
     const refreshToken = await read(context.credentials, 'refreshToken', options);
     if (!refreshToken) return { status: 'reconnectRequired', diagnostic: diagnostic('antigravity_refresh_token_unavailable', 'Reconnect the Antigravity account to restore its refresh token.') };
@@ -167,40 +188,70 @@ export const antigravityConnectedAccountRuntime: ConnectedAccountRuntime = {
       refreshToken, accessToken: await read(context.credentials, 'accessToken', options), expiresAtMs: null, scopes: await scopes(context.credentials, options),
       providerAccountId: await read(context.credentials, 'providerAccountId', options), providerEmail: await read(context.credentials, 'providerEmail', options),
     }, options);
-    if (result.status === 'rejected') return { status: 'reconnectRequired', diagnostic: result.diagnostic };
+    if (result.status === 'rejected') return {
+      status: result.diagnostic.details?.credentialRefreshFailureKind === 'invalid_grant' ? 'reconnectRequired' : 'outcomeUnknown',
+      diagnostic: result.diagnostic,
+    };
     if (result.status !== 'success') return result;
     await writeTokens(context.stagedCredentials, result.tokens, options);
     await writeOptional(context.stagedCredentials, 'projectId', await read(context.credentials, 'projectId', options), options);
-    return { status: 'connected', displayName: result.tokens.providerEmail || 'Google Antigravity', scopes: result.tokens.scopes };
+    return { status: 'connected', credentialKind: 'oauth', displayName: result.tokens.providerEmail || 'Google Antigravity', scopes: result.tokens.scopes,
+      ...(result.tokens.expiresAtMs === null ? {} : { expiresAt: result.tokens.expiresAtMs }),
+    };
   },
   async revoke() { return { status: 'remoteUnsupported' }; },
   async status(context, options) {
     if (!usesOauthCredentials(context.configuration.target.modeId) || !await read(context.credentials, 'accessToken', options)) return { status: 'unavailable', diagnostic: diagnostic('antigravity_credentials_unavailable', 'Reconnect the Antigravity account to restore its OAuth credentials.') };
     const expiry = Number(await read(context.credentials, 'expiresAtMs', options));
-    const facts = { displayName: await read(context.credentials, 'providerEmail', options) || 'Google Antigravity', scopes: await scopes(context.credentials, options) };
+    const facts = { credentialKind: 'oauth' as const, displayName: await read(context.credentials, 'providerEmail', options) || 'Google Antigravity', scopes: await scopes(context.credentials, options),
+      ...(Number.isFinite(expiry) && expiry > 0 ? { expiresAt: expiry } : {}),
+    };
     if (Number.isFinite(expiry) && expiry > 0 && expiry <= Date.now()) return { status: 'expired', ...facts, diagnostic: diagnostic('antigravity_access_token_expired', 'The Antigravity access token has expired.') };
     return { status: 'connected', ...facts };
   },
-  quota: readAntigravityQuota,
   async materialize(request, context, options) {
     if (!usesOauthCredentials(context.configuration.target.modeId)) throw new Error('Antigravity personal OAuth materialization requires its selected authentication mode.');
+    if (request.kind === 'httpHeaders') {
+      if (request.headerNames.some(name => name !== 'authorization')) throw new Error('Antigravity personal OAuth cannot materialize an unrelated header.');
+      const accessToken = await read(context.credentials, 'accessToken', options);
+      if (!accessToken) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable', message: 'Antigravity OAuth credentials are unavailable.' });
+      const projectId = await read(context.credentials, 'projectId', options);
+      const expiry = Number(await read(context.credentials, 'expiresAtMs', options));
+      const headers: Record<string, string> = request.headerNames.includes('authorization') ? { authorization: `Bearer ${accessToken}` } : {};
+      const facts: Record<string, string> = projectId ? { projectId } : {};
+      return { kind: 'httpHeaders', headers, facts, ...(Number.isSafeInteger(expiry) && expiry > 0 ? { expiresAt: expiry } : {}) };
+    }
     if (request.kind === 'environment') {
-      if (request.keys.some((key) => key !== 'AGY_ACP_FORCE_FILE_STORAGE')) throw new Error('Antigravity personal OAuth cannot materialize an unrelated environment key.');
-      const env: Record<string, string> = request.keys.includes('AGY_ACP_FORCE_FILE_STORAGE') ? { AGY_ACP_FORCE_FILE_STORAGE: '1' } : {};
+      if (request.keys.some((key) => key !== ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV && key !== ANTIGRAVITY_CREDENTIAL_ENV_KEY)) throw new Error('Antigravity personal OAuth cannot materialize an unrelated environment key.');
+      const env: Record<string, string> = request.keys.includes(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV) ? { [ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV]: '1' } : {};
+      if (request.keys.includes(ANTIGRAVITY_CREDENTIAL_ENV_KEY)) {
+        const access = await read(context.credentials, 'accessToken', options), projectId = await read(context.credentials, 'projectId', options);
+        if (!access || !projectId) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable', message: 'Antigravity access and project credentials are unavailable; reconnect the account.' });
+        const expiry = Number(await read(context.credentials, 'expiresAtMs', options));
+        env[ANTIGRAVITY_CREDENTIAL_ENV_KEY] = JSON.stringify({ access, projectId, ...(Number.isSafeInteger(expiry) && expiry > 0 ? { expires: expiry } : {}) });
+      }
       return { kind: 'environment', env };
     }
     if (request.kind !== 'files') throw new Error('Antigravity personal OAuth requires native file materialization.');
     const files: Record<string, Uint8Array> = {};
-    if (request.fileIds.includes(tokenFileId)) {
+    if (request.fileIds.includes(ANTIGRAVITY_NATIVE_TOKEN_FILE)) {
       const accessToken = await read(context.credentials, 'accessToken', options), refreshToken = await read(context.credentials, 'refreshToken', options);
-      if (!accessToken || !refreshToken) throw new Error('Antigravity OAuth credentials are unavailable.');
-      const expiry = Number(await read(context.credentials, 'expiresAtMs', options)), projectId = await read(context.credentials, 'projectId', options);
-      files[tokenFileId] = new TextEncoder().encode(JSON.stringify({ token: accessToken, refresh_token: refreshToken, client_id: profile.clientId, client_secret: profile.clientSecret,
-        token_uri: profile.tokenUrl, scopes: await scopes(context.credentials, options), ...(projectId ? { project_id: projectId } : {}),
-        ...(Number.isFinite(expiry) && expiry > 0 ? { expiry: new Date(expiry).toISOString() } : {}),
-      }));
+      if (!accessToken || !refreshToken) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable', message: 'Antigravity OAuth credentials are unavailable.' });
+      const expiry = Number(await read(context.credentials, 'expiresAtMs', options));
+      const expiresAt = Number.isFinite(expiry) && expiry > 0 ? expiry : null;
+      // Native agy refreshes this file in place. Keep its newer access token for the
+      // same grant instead of rewinding the profile to the stored one.
+      const existingBytes = options?.existingFiles?.[ANTIGRAVITY_NATIVE_TOKEN_FILE];
+      const existing = decodeAgyNativeCliCredential(existingBytes);
+      files[ANTIGRAVITY_NATIVE_TOKEN_FILE] = existingBytes && existing?.refreshToken === refreshToken && existing.accessToken
+        && existing.expiresAt !== null && (expiresAt === null || existing.expiresAt > expiresAt)
+        ? existingBytes
+        : encodeAgyNativeCliCredential({ accessToken, refreshToken, expiresAt,
+          email: await read(context.credentials, 'providerEmail', options) || null, nowMs: Date.now() });
     }
-    if (request.fileIds.includes(settingsFileId)) files[settingsFileId] = new TextEncoder().encode(JSON.stringify({ auth: { type: 'oauth-personal' } }));
     return { kind: 'files', files };
   },
-};
+  };
+}
+
+export const antigravityConnectedAccountRuntime = createAntigravityConnectedAccountRuntime();

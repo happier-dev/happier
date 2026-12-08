@@ -1,6 +1,7 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AutomationRefreshOptions } from '@/sync/engine/automations/syncAutomations';
 import {
+    AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID,
     classifyChangeForCheckpoint,
     changeRequiresSavedSecretCatalogRefresh,
     getChangeSessionDraftHint,
@@ -11,9 +12,11 @@ import {
     type PlannedChangeActions,
 } from './changesPlanner';
 import { runTasksWithLimit } from './runTasksWithLimit';
+import { materializeProjectAccountRowPage } from './projectAccountRowPage';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { canonicalSessionDraftAddressV2, type SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
+import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { log } from '@/log';
 
 export type TodoSocketUpdate = Readonly<{
     key: string;
@@ -51,15 +54,15 @@ export async function applyPlannedChangeActions(params: {
     isSessionMessagesDeferred?: (sessionId: string) => boolean;
     concurrencyLimit?: number;
     shouldContinue?: () => boolean;
+    hasAppliedMachineDaemonStatePush?: (machineId: string, cursor: number) => boolean;
     invalidate: {
         settings?: () => Promise<void>;
         profile?: () => Promise<void>;
-        machines?: () => Promise<void>;
+        machines?: (machineIds?: readonly string[]) => Promise<void>;
         machinePools?: () => Promise<void>;
         /** Refresh exactly the Artifact rows named by this durable Account-change page. */
         artifacts?: (artifactIds: readonly string[]) => Promise<void>;
         friends?: () => Promise<void>;
-        friendRequests?: () => Promise<void>;
         feed?: () => Promise<void>;
         automations?: (options?: AutomationRefreshOptions) => Promise<void>;
         sessions?: (context: SessionListInvalidationContext) => Promise<void>;
@@ -72,7 +75,7 @@ export async function applyPlannedChangeActions(params: {
         savedSecretResources?: () => Promise<void>;
     };
     /** One batched read for the page's Runs; a read per Run multiplies Account traffic by the Run count. */
-    refreshWorkflowRuns?: (runIds: readonly string[]) => Promise<void>;
+    refreshWorkflowRuns?: (runIds: readonly string[]) => Promise<boolean | void>;
     refreshSessionOrganization?: (plan: Exclude<PlannedChangeActions['sessionOrganization'], { mode: 'none' }>) => Promise<void>;
     applyAuthoritativeSessionOrganizationDeletions?: (
         plan: Exclude<PlannedChangeActions['sessionOrganization'], { mode: 'none' }>,
@@ -84,6 +87,7 @@ export async function applyPlannedChangeActions(params: {
      */
     publishAccountChanges?: (changes: readonly ApiChangeEntry[], options?: Readonly<{
         workflowRunsMaterialized?: true;
+        workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
         savedSecretResourcesRefreshStarted?: true;
     }>) => void;
     invalidateMessagesForSession: (sessionId: string) => Promise<void>;
@@ -92,9 +96,10 @@ export async function applyPlannedChangeActions(params: {
     applyTodoSocketUpdates: (changes: TodoSocketUpdate[]) => Promise<void>;
     kvBulkGet: (credentials: AuthCredentials, keys: string[]) => Promise<{ values: TodoSocketUpdate[] }>;
     convergePendingForSession?: (sessionId: string) => Promise<void>;
-    materializeSessionDraft?: (address: SessionDraftAddressV2) => Promise<void>;
+    materializeSessionDraft?: (address: SessionDraftAddressV2, revision: number) => Promise<void>;
     materializeAuthoringMemory?: (key: string) => Promise<void>;
-    materializeProjectAccountRow?: (physicalKey: string) => Promise<void>;
+    /** Exact row materialization supplies checkpoint proof for each applied key. */
+    materializeProjectAccountRows?: (keys: readonly string[]) => Promise<ReadonlySet<string>>;
 }): Promise<PlannedChangesApplyResult> {
     const { planned } = params;
     const retiredResult = (): PlannedChangesApplyResult => ({
@@ -130,7 +135,12 @@ export async function applyPlannedChangeActions(params: {
     const workflowRunEntities = new Set(planned.workflowRunIdsToRefresh.map(runId => `workflow-run:${runId}`));
     const isWorkflowRunChange = (change: ApiChangeEntry) => change.kind === 'account' && workflowRunEntities.has(change.entityId);
     const workflowRunChanges = planned.changes.filter(isWorkflowRunChange);
-    const earlyChanges = workflowRunChanges.length === 0 ? planned.changes : planned.changes.filter(change => !isWorkflowRunChange(change));
+    const projectAccountRowKeys = new Set(planned.projectAccountRowKeys);
+    const isProjectRowChange = (change: ApiChangeEntry) => change.kind === 'account' && projectAccountRowKeys.has(change.entityId);
+    const projectRowChanges = planned.changes.filter(isProjectRowChange);
+    const earlyChanges = workflowRunChanges.length || projectRowChanges.length
+        ? planned.changes.filter(change => !isWorkflowRunChange(change) && !isProjectRowChange(change))
+        : planned.changes;
     if (earlyChanges.length > 0) {
         if (savedSecretResourcesRefresh) params.publishAccountChanges?.(earlyChanges, { savedSecretResourcesRefreshStarted: true });
         else params.publishAccountChanges?.(earlyChanges);
@@ -151,10 +161,24 @@ export async function applyPlannedChangeActions(params: {
         tasks.push(async () => {
             try {
                 if (!params.refreshWorkflowRuns) throw new Error('workflow_run_refresh_unavailable');
-                await params.refreshWorkflowRuns(runIds);
+                const materialized = await params.refreshWorkflowRuns(runIds);
                 for (const runId of runIds) completedWorkflowRunIds.add(runId);
                 if (params.shouldContinue?.() !== false && workflowRunChanges.length > 0) {
-                    params.publishAccountChanges?.(workflowRunChanges, { workflowRunsMaterialized: true });
+                    const impacts = new Map<string, WorkflowRunChangeHintV1>();
+                    const afterCursor = planned.afterCursor;
+                    if (afterCursor !== undefined) for (const change of workflowRunChanges) {
+                        const impact = readWorkflowRunChangeHintV1(change.hint);
+                        // A replaced row may have affected either projection. Narrow
+                        // only when the existing Account checkpoint covered that write.
+                        if (impact && (impact.previousCursor === null
+                            || (impact.previousCursor < change.cursor && impact.previousCursor <= afterCursor))) {
+                            impacts.set(change.entityId, impact);
+                        }
+                    }
+                    params.publishAccountChanges?.(workflowRunChanges, {
+                        ...(materialized !== false ? { workflowRunsMaterialized: true as const } : {}),
+                        ...(impacts.size > 0 ? { workflowRunChanges: impacts } : {}),
+                    });
                 }
             } catch {
                 for (const runId of runIds) failedWorkflowRunIds.add(runId);
@@ -170,7 +194,7 @@ export async function applyPlannedChangeActions(params: {
     const completedSessionDraftAddresses = new Set<string>();
     const failedSessionDraftAddresses = new Set<string>();
     const completedAuthoringMemoryKeys = new Set<string>();
-    const completedProjectAccountRowKeys = new Set<string>();
+    let completedProjectAccountRowKeys: ReadonlySet<string> = new Set();
     const listHydrationSessionIds = Array.from(new Set(
         planned.sessionIdsToCatchUp
             .map((sessionId) => String(sessionId ?? '').trim())
@@ -203,7 +227,27 @@ export async function applyPlannedChangeActions(params: {
 
     if (planned.invalidate.settings) tasks.push(() => params.invalidate.settings?.() ?? Promise.resolve());
     if (planned.invalidate.profile) tasks.push(() => params.invalidate.profile?.() ?? Promise.resolve());
-    if (planned.invalidate.machines) tasks.push(() => params.invalidate.machines?.() ?? Promise.resolve());
+    if (planned.invalidate.machines) {
+        const machineIds = new Set<string>();
+        let previousCursor = planned.afterCursor;
+        let contiguous = previousCursor !== undefined;
+        let hasNamedMachineChange = false;
+        for (const change of planned.changes) {
+            // The feed coalesces by entity. A gap can hide an earlier Machine
+            // mutation that the latest daemon-state push did not carry.
+            contiguous = contiguous && previousCursor !== undefined && change.cursor === previousCursor + 1;
+            previousCursor = change.cursor;
+            if (!isMachineProjectionChangeKindV1(change.kind) || !change.entityId) continue;
+            hasNamedMachineChange = true;
+            if (!(contiguous && change.kind === 'machine'
+                && params.hasAppliedMachineDaemonStatePush?.(change.entityId, change.cursor))) {
+                machineIds.add(change.entityId);
+            }
+        }
+        if (!hasNamedMachineChange || machineIds.size > 0) {
+            tasks.push(() => params.invalidate.machines?.(hasNamedMachineChange ? [...machineIds] : undefined) ?? Promise.resolve());
+        }
+    }
     if (planned.invalidate.machinePools) {
         tasks.push(async () => {
             try {
@@ -226,7 +270,6 @@ export async function applyPlannedChangeActions(params: {
     }
     if (planned.invalidate.friends) {
         tasks.push(() => params.invalidate.friends?.() ?? Promise.resolve());
-        tasks.push(() => params.invalidate.friendRequests?.() ?? Promise.resolve());
     }
     if (planned.invalidate.feed) tasks.push(() => params.invalidate.feed?.() ?? Promise.resolve());
     if (planned.invalidate.automations) {
@@ -234,8 +277,12 @@ export async function applyPlannedChangeActions(params: {
         // The canonical status writer names this sentinel and never writes Runs.
         // Unknown, mixed and ordinary Automation ids retain the full recovery read.
         const summariesOnly = automationChanges.length > 0
-            && automationChanges.every(change => change.entityId === 'automation-source-status');
-        tasks.push(() => params.invalidate.automations?.(summariesOnly ? { summariesOnly: true } : undefined) ?? Promise.resolve());
+            && automationChanges.every(change => change.entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID);
+        const maxCursor = automationChanges.reduce((max, change) => Math.max(max, change.cursor), 0);
+        const options: AutomationRefreshOptions | undefined = summariesOnly || maxCursor > 0
+            ? { ...(summariesOnly ? { summariesOnly: true as const } : {}), ...(maxCursor > 0 ? { maxCursor } : {}) }
+            : undefined;
+        tasks.push(() => params.invalidate.automations?.(options) ?? Promise.resolve());
     }
     if (planned.invalidate.pets) {
         tasks.push(async () => {
@@ -383,7 +430,7 @@ export async function applyPlannedChangeActions(params: {
         });
     }
 
-    for (const address of planned.sessionDraftAddresses ?? []) {
+    for (const { address, revision } of planned.sessionDrafts ?? []) {
         tasks.push(async () => {
             const key = canonicalSessionDraftAddressV2(address);
             try {
@@ -391,10 +438,11 @@ export async function applyPlannedChangeActions(params: {
                     failedSessionDraftAddresses.add(key);
                     return;
                 }
-                await params.materializeSessionDraft(address);
+                await params.materializeSessionDraft(address, revision);
                 completedSessionDraftAddresses.add(key);
-            } catch {
+            } catch (error) {
                 failedSessionDraftAddresses.add(key);
+                log.log(`[sync-changes] Session draft materialization failed; the durable cursor stops here reason=${errorName(error)}`);
             }
         });
     }
@@ -405,21 +453,22 @@ export async function applyPlannedChangeActions(params: {
                 if (!params.materializeAuthoringMemory) return;
                 await params.materializeAuthoringMemory(key);
                 completedAuthoringMemoryKeys.add(key);
-            } catch {
+            } catch (error) {
                 // This row remains unmaterialized and the durable cursor stops below.
+                log.log(`[sync-changes] Durable authoring memory materialization failed; the durable cursor stops here reason=${errorName(error)}`);
             }
         });
     }
 
-    for (const key of planned.projectAccountRowKeys ?? []) {
+    if (projectRowChanges.length > 0) {
         tasks.push(async () => {
-            try {
-                if (!params.materializeProjectAccountRow) return;
-                await params.materializeProjectAccountRow(key);
-                completedProjectAccountRowKeys.add(key);
-            } catch {
-                // The existing checkpoint remains below this unmaterialized row.
-            }
+            completedProjectAccountRowKeys = await materializeProjectAccountRowPage(
+                [...projectAccountRowKeys], params.materializeProjectAccountRows,
+            );
+            // Follow previews read the Project projection from the store.
+            // Publish only the rows this pass applied, after they are visible.
+            if (params.shouldContinue?.() === false || completedProjectAccountRowKeys.size === 0) return;
+            params.publishAccountChanges?.(projectRowChanges.filter(change => completedProjectAccountRowKeys.has(change.entityId)));
         });
     }
 
@@ -702,4 +751,9 @@ export async function applyPlannedChangeActions(params: {
         processedChanges,
         blockedChanges: 0,
     };
+}
+
+/** Names the failure class only; row keys and content stay out of the log. */
+function errorName(error: unknown): string {
+    return error instanceof Error ? error.name : typeof error;
 }

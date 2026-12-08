@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readHappierActionToolFailure } from './happierActionToolResult.js';
+import { readHappierActionToolFailure, readHappierActionToolName, readHappierActionToolPayload } from './happierActionToolResult.js';
+import { parseHappierToolsShellBridgeCommand } from '../tools/happierToolsShellBridge.js';
 
 /** The MCP text envelope an Agent's transcript stores for a first-party Action call. */
 function mcpTextResult(payload: unknown) {
@@ -15,6 +16,52 @@ function mcpTextResult(payload: unknown) {
 const input = { actionId: 'session.stop', input: { sessionId: 's1' } };
 
 describe('readHappierActionToolFailure', () => {
+  it('reads a safe refusal from the first-party shell bridge receipt only', () => {
+    const command = 'happier tools call --agent-bridge --source happier --tool action_execute --args-json "{}" --json';
+    const bridge = parseHappierToolsShellBridgeCommand(command);
+    if (bridge?.kind !== 'call') throw new Error('Expected a shell bridge call');
+    const bridgeInput = {
+      command,
+      _happier: { v: 2, protocol: 'acp', provider: 'codex', rawToolName: 'Bash', canonicalToolName: 'action_execute' },
+      happierToolsShellBridge: bridge,
+    };
+    const result = { stdout: JSON.stringify({ v: 1, ok: false, kind: 'tools_call', error: {
+      code: 'action_interception_rejected', message: 'Workflow-supplied reason (untrusted): "Check the Run."',
+      details: { message: 'Check the Run.', messageTrust: 'workflow_supplied_untrusted' },
+    } }), exit_code: 1 };
+    expect(readHappierActionToolFailure('Bash', bridgeInput, result)).toEqual({
+      code: 'action_interception_rejected', outcome: 'refused', cause: null,
+      message: 'Check the Run.', messageTrust: 'workflow_supplied_untrusted',
+    });
+    expect(readHappierActionToolFailure('Bash', { ...bridgeInput,
+      happierToolsShellBridge: { ...bridgeInput.happierToolsShellBridge, source: 'other' } }, result)).toBeNull();
+    expect(readHappierActionToolFailure('Bash', { command: bridgeInput.command }, result)).toBeNull();
+  });
+
+  it.each([{ message: '  Check failed; review the Run.  ', stderr: 'PRIVATE' }, { message: { secret: 'PRIVATE' }, stderr: 'PRIVATE' }, ['PRIVATE'], null].map(details => ({ details })))('projects only the safe workflow refusal reason ($details)', ({ details }) => {
+    const result = mcpTextResult({ ok: false, errorCode: 'action_interception_rejected', error: 'PRIVATE', details });
+    const failure = readHappierActionToolFailure('mcp__happier__action_execute', input, result);
+    expect(failure).toMatchObject({ code: 'action_interception_rejected', outcome: 'refused',
+      message: details && !Array.isArray(details) && typeof details.message === 'string' ? details.message.trim() : null,
+      messageTrust: 'workflow_supplied_untrusted', cause: null });
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE');
+  });
+
+  it('reads the Action operand from current qualified tool provenance', () => {
+    const operand = { actionId: 'session.stop', input: { sessionId: 's1' } };
+    expect(readHappierActionToolPayload({
+      ...operand,
+      _happier: {
+        v: 3,
+        protocol: 'native',
+        agent: { pluginId: 'example.agent', localId: 'fixture' },
+        rawToolName: 'mcp__happier__action_execute',
+        canonicalToolName: 'MCP',
+      },
+      _raw: { truncatedPreview: true },
+    })).toEqual(operand);
+  });
+
   it('reads the host SubAgentRun terminal failure without treating a successful result or another tool as a failure', () => {
     const result = { status: 'failed', runId: 'run_1', callId: 'call_1', sidechainId: 'call_1',
       error: { code: 'codex_tool_restriction_unsupported_auth', message: 'Codex cannot enforce this policy.' } };
@@ -58,5 +105,27 @@ describe('readHappierActionToolFailure', () => {
   it('only reads first-party Happier tools, never another MCP server that returns the same keys', () => {
     const result = mcpTextResult({ errorCode: 'target_unavailable', error: 'target_unavailable' });
     expect(readHappierActionToolFailure('mcp__linear__create_issue', {}, result)).toBeNull();
+  });
+});
+
+describe('readHappierActionToolName', () => {
+  it('decodes no tool envelope for a call that carries no first-party shell bridge', () => {
+    // The transcript asks this of every tool call on every grouping pass (P03 Q17); only a shell bridge call
+    // can be renamed, so an ordinary call must not pay for decoding its envelope.
+    let envelopeReads = 0;
+    const meta = { v: 2, protocol: 'acp', provider: 'codex', rawToolName: 'Bash', canonicalToolName: 'Bash' };
+    const callInput = { command: 'ls', get _happier() { envelopeReads += 1; return meta; } };
+    expect(readHappierActionToolName('Bash', callInput)).toBe('Bash');
+    expect(envelopeReads).toBe(0);
+  });
+
+  it('still renames a first-party shell bridge call from its decoded envelope', () => {
+    const bridgeInput = {
+      command: 'happier action execute',
+      _happier: { v: 2, protocol: 'acp', provider: 'codex', rawToolName: 'Bash', canonicalToolName: 'action_execute' },
+      happierToolsShellBridge: { kind: 'call', source: 'happier', rawCommand: 'happier action execute', tool: 'action_execute',
+        json: true, sessionId: null, directory: null, argsJson: null, args: {} },
+    };
+    expect(readHappierActionToolName('Bash', bridgeInput)).toBe('happier__action_execute');
   });
 });

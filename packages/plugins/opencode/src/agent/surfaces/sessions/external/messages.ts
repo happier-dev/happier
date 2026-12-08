@@ -181,6 +181,102 @@ export function projectOpenCodeExternalSessionMessage(
     : { disposition: 'known_non_transcript', items: [] };
 }
 
+export type OpenCodeExternalSessionContentSearchItem = Readonly<{
+  id: string;
+  text: string;
+}>;
+
+export type OpenCodeExternalSessionContentSearchProjection =
+  | Readonly<{
+      disposition: 'mapped';
+      items: readonly OpenCodeExternalSessionContentSearchItem[];
+    }>
+  | Readonly<{
+      disposition: 'known_non_transcript' | 'unsupported';
+      items: readonly [];
+    }>;
+
+/**
+ * Lightweight content-search projection: preserves exact semantic item counts,
+ * IDs, searchable text, and `unsupported` classification while skipping full
+ * raw-record schema validation on ignored tool parts.
+ */
+export function projectOpenCodeExternalSessionMessageForContentSearch(
+  message: unknown,
+  providerSessionId: string,
+): OpenCodeExternalSessionContentSearchProjection {
+  const record = asRecord(message);
+  const messageProjection = classifyOpenCodeMessageForProjection(message);
+  if (
+    messageProjection.kind === 'compaction_internal'
+    || messageProjection.kind === 'ignored_internal'
+  ) {
+    return { disposition: 'known_non_transcript', items: [] };
+  }
+  if (
+    messageProjection.kind !== 'user_transcript'
+    && messageProjection.kind !== 'assistant_transcript'
+  ) {
+    return { disposition: 'unsupported', items: [] };
+  }
+
+  const items: OpenCodeExternalSessionContentSearchItem[] = [];
+  const textItem = mapOpenCodeMessageToTranscriptItem(message, providerSessionId);
+  if (textItem) {
+    const content = asRecord(textItem.raw.content);
+    const data = content?.type === 'acp' ? asRecord(content.data) : null;
+    const text = content?.type === 'text' && typeof content.text === 'string'
+      ? content.text
+      : data?.type === 'message' && typeof data.message === 'string'
+        ? data.message
+        : '';
+    items.push({ id: textItem.id, text });
+  }
+
+  const parts = Array.isArray(record?.parts) ? record.parts : [];
+  for (const part of parts) {
+    const partType = readPartType(part);
+    if (partType === 'tool') {
+      if (messageProjection.kind !== 'assistant_transcript' || !messageProjection.messageId) {
+        return { disposition: 'unsupported', items: [] };
+      }
+      const toolPart = readOpenCodeToolPart(part);
+      if (!toolPart) return { disposition: 'unsupported', items: [] };
+      items.push({
+        id: buildSemanticItemId({
+          providerSessionId,
+          messageId: messageProjection.messageId,
+          callId: toolPart.callID,
+          kind: 'tool-call',
+        }),
+        text: '',
+      });
+      if (isTerminalOpenCodeToolPartStatus(toolPart.state.status)) {
+        items.push({
+          id: buildSemanticItemId({
+            providerSessionId,
+            messageId: messageProjection.messageId,
+            callId: toolPart.callID,
+            kind: 'tool-result',
+          }),
+          text: '',
+        });
+      }
+      continue;
+    }
+    if (partType === 'reasoning' || partType === 'text' || partType === 'step') continue;
+    const partRecord = asRecord(part);
+    if (partRecord && (partRecord.synthetic === true || partRecord.ignored === true || partRecord.internal === true)) {
+      continue;
+    }
+    return { disposition: 'unsupported', items: [] };
+  }
+
+  return items.length > 0
+    ? { disposition: 'mapped', items }
+    : { disposition: 'known_non_transcript', items: [] };
+}
+
 export function mapOpenCodeMessageToExternalSessionItems(
   message: unknown,
   providerSessionId: string,

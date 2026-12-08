@@ -7,13 +7,15 @@ import {
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 
-import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { readSafeVoiceRuntimeFailureCode, recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { resolveVoicePcmCaptureAudioSession } from '@/voice/runtime/nativePcmAudioSession';
 import type { MicSession } from '@/voice/runtime/mic/MicSession';
 
 export type DaemonSpeechPcmCaptureOptions = Readonly<{
   micSession: MicSession;
   capturePurpose?: 'dictation' | 'conversation';
+  sampleRate?: number;
   onAudioStarted: () => void;
   onChunk: (pcm16Bytes: Uint8Array) => Promise<void>;
   onError?: (error: ReturnType<typeof createVoiceMachineError>) => void;
@@ -33,7 +35,6 @@ const FRAME_MS = 20;
 const DEFAULT_MAX_QUEUED_CHUNKS = 8;
 const TARGET_SAMPLE_RATE = VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz;
 const TARGET_CHANNELS = VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.channelCount;
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 function normalizePositiveInteger(value: number | null | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -43,7 +44,8 @@ function normalizePositiveInteger(value: number | null | undefined, fallback: nu
 function decodePcm16Base64(value: unknown): Uint8Array | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
-  if (normalized.length === 0 || normalized.length % 4 !== 0 || !BASE64_PATTERN.test(normalized)) return null;
+  // Native capture produces base64; its decoder owns alphabet handling.
+  if (normalized.length === 0 || normalized.length % 4 !== 0) return null;
   const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0;
   const byteLength = normalized.length / 4 * 3 - padding;
   if (byteLength <= 0 || byteLength % 2 !== 0) return null;
@@ -51,16 +53,14 @@ function decodePcm16Base64(value: unknown): Uint8Array | null {
   return decoded.byteLength === byteLength && decoded.byteLength % 2 === 0 ? decoded : null;
 }
 
-function isCanonicalFrame(event: AudioStreamFrameEvent): boolean {
-  return event.sampleRate === TARGET_SAMPLE_RATE && event.channels === TARGET_CHANNELS;
-}
-
 export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOptions): DaemonSpeechPcmCapture {
+  const sampleRate = options.sampleRate ?? TARGET_SAMPLE_RATE;
   const maxQueuedChunks = normalizePositiveInteger(options.maxQueuedChunks, DEFAULT_MAX_QUEUED_CHUNKS);
   let active = false;
   let audioStarted = false;
   let capture: VoicePcmCapture | null = null;
   let lease: VoicePcmCaptureLease | null = null;
+  let pendingLease: Promise<VoicePcmCaptureLease> | null = null;
   let stopPromise: Promise<void> | null = null;
   let finishPromise: Promise<void> | null = null;
   let unlinkAbort = (): void => {};
@@ -75,9 +75,10 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
       active = false;
       unlinkAbort();
       unlinkAbort = (): void => {};
-      const currentLease = lease;
-      lease = null;
-      await currentLease?.release().catch(() => {});
+      const currentLease = lease ?? await pendingLease?.catch(() => null);
+      if (currentLease) await currentLease.release();
+      else await capture?.releaseUnusedCapture();
+      if (lease === currentLease) lease = null;
     })().finally(() => {
       stopPromise = null;
     });
@@ -91,24 +92,31 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
     finishPromise = (async () => {
       try {
         await currentLease.finish();
+        if (lease === currentLease) lease = null;
       } finally {
         active = false;
         unlinkAbort();
         unlinkAbort = (): void => {};
-        if (lease === currentLease) lease = null;
       }
     })().finally(() => { finishPromise = null; });
     return finishPromise;
   };
 
+  const reportStopFailure = (error: unknown): void => {
+    const failure = classifyVoiceMachineError(error, { kind: 'provider_error' });
+    recordVoiceRuntimeFailure('daemon_streaming_stt', 'provider_error', failure.kind,
+      readSafeVoiceRuntimeFailureCode(error) ?? failure.kind);
+    options.onError?.(failure);
+  };
+
   const failAndStop = (reason: string): void => {
     if (!active) return;
     reportError(reason);
-    void stop();
+    void stop().catch(reportStopFailure);
   };
 
   const handleFrame = async (event: AudioStreamFrameEvent): Promise<void> => {
-    if (!active || !isCanonicalFrame(event)) return;
+    if (!active || event.sampleRate !== sampleRate || event.channels !== TARGET_CHANNELS) return;
     const pcm16Bytes = decodePcm16Base64(event.pcm16leBase64);
     if (!pcm16Bytes) return;
     if (!audioStarted) {
@@ -126,7 +134,7 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
       return;
     }
     if (options.signal) {
-      const abort = (): void => { void stop(); };
+      const abort = (): void => { void stop().catch(reportStopFailure); };
       options.signal.addEventListener('abort', abort, { once: true });
       unlinkAbort = () => options.signal?.removeEventListener('abort', abort);
     }
@@ -138,9 +146,9 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
         return;
       }
       active = true;
-      lease = await capture.acquire({
+      const acquiring = capture.acquire({
         ownerId: 'daemon-streaming-stt',
-        format: { sampleRate: TARGET_SAMPLE_RATE, channels: TARGET_CHANNELS, frameMs: FRAME_MS },
+        format: { sampleRate, channels: TARGET_CHANNELS, frameMs: FRAME_MS },
         audioSession: resolveVoicePcmCaptureAudioSession(options.capturePurpose ?? 'dictation'),
         maxQueuedFrames: maxQueuedChunks,
         shouldDeliver: () => active && !options.micSession.isMuted(),
@@ -148,6 +156,12 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
         onDroppedFrames: () => failAndStop('daemon_streaming_stt_pcm_backpressure'),
         onError: () => failAndStop('daemon_streaming_stt_pcm_chunk_failed'),
       });
+      pendingLease = acquiring;
+      try {
+        lease = await acquiring;
+      } finally {
+        if (pendingLease === acquiring) pendingLease = null;
+      }
       if (options.signal?.aborted) await stop();
     } catch {
       active = false;

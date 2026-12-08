@@ -1,10 +1,50 @@
+import { SelectionBarVerbStrip } from '@/components/ui/selection/SelectionBarVerbStrip';
+import { useCollectionShownFieldKeys } from '@/components/ui/lists/collection/useCollectionColumnPreferences';
+import type { HappierCodeEditorRequest } from '@happier-dev/plugin-ui/presentation';
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
+import { PluginModalCardFooterSlotContext } from './pluginModalCardFooterSlot';
+import { PluginFlowSheet } from './PluginFlowSheet';
+import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
+import type { PluginSurfaceActionControls } from './pluginSurfaceActionControls';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
+import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
+import { PluginInlineActionControl } from './MountedPluginActionControls';
+import { createPluginUiActionBindingPresentation } from '@happier-dev/plugin-ui/advanced';
+import {
+    PluginUiMarkdown, PluginUiPrivateDiffViewer, PluginUiPrivateChangedFilesReview, PluginUiPrivateMarkdownEditor, MarkdownEditModeToggle, CodeBlockView, ProseDiffViewer, QRCode,
+    PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, PluginVoiceCompactTranscript,
+    PluginDictationButton, VoiceMarkArt, VoiceStatusCell, SceneArt, SessionBotFace,
+    ExecutableParticipantPickerPresentation,
+} from './pluginUiPrivateContent';
+import { PierreScrollRootVirtualizerProvider } from '@/components/ui/code/diff/pierre/PierreScrollRootVirtualizerProvider';
+import type { PluginMarkdownWorkspace } from './PluginUiMarkdown';
+import { usePluginVoiceAttempt, usePluginVoiceReadAloudPhase } from './PluginVoicePresence';
+import { useCollectionRowNeedsYouHostFacts } from '@/components/ui/lists/collection/CollectionRowNeedsYouHighlight';
+import { createCollectionSpacesStripHost, PluginEntityFlatReorderList } from '@/components/ui/lists/collection/collectionSpacesStripHost';
 import * as React from 'react';
-import { PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, usePluginVoiceAttempt } from './PluginVoicePresence';
-import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTransportProps } from '@happier-dev/plugin-ui';
-import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
+import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
+import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
+import { useSetting } from '@/sync/store/settingsReadHooks';
+import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { createDatabaseActivityController } from '@/hooks/databases/activityController';
+import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
+import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings, useDeploymentWorkbenchViewerAccess } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
+import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
+import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
+import { SelectionCheckGlyph, type SelectionCheckSize, type SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
+import { HeaderLogo } from '@/components/ui/navigation/HeaderLogo';
+import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTransportProps, VoiceCompactTranscriptProps } from '@happier-dev/plugin-ui';
+import { PaneHeaderScrollScope, PaneHeaderShade, usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
 import { COMPANION_WEB_POINTER_BINDING } from '@/components/companion/interaction/useCompanionPointerDragSession';
 import { NativeFloatingFrame } from '@/components/companion/interaction/NativeFloatingFrame';
-import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol';
+import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
     PluginUiInstanceKeyV1,
     PluginUiJsonValueV1,
@@ -20,12 +60,15 @@ import {
     type ViewStyle,
 } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
 import {
     normalizeHappierCodeLanguage,
     resolveHappierDiffViewerRequest,
     type HappierDiffViewerRequest,
+    resolveHappierChangedFilesReviewRequest,
+    type HappierChangedFilesReviewRequest,
+    resolveHappierMarkdownEditorRequest,
+    type HappierMarkdownEditorRequest,
     type HappierImageSize,
     type HappierMarkdownRenderInput,
     type HappierMaterialRole,
@@ -33,23 +76,15 @@ import {
     type HappierSurfaceProps,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { PluginUiMarkdown, type PluginMarkdownWorkspace } from './PluginUiMarkdown';
-import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
-import { QRCode } from '@/components/qr/QRCode';
-import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
-import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
-import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
-import { resolveInlineDiffVirtualizedMaxHeight } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedMaxHeight';
-import { resolveInlineDiffVirtualizedViewportStyle } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedViewportStyle';
-import { useInlineDiffVirtualizationThresholds } from '@/components/ui/code/diff/useInlineDiffVirtualizationThresholds';
 import { Icon } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
+import { CORE_COLLECTION_ADD_MENU_HOST } from '@/components/ui/lists/collection/CollectionAddMenu';
+import { t } from '@/text';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
-import { SceneArt } from '@/components/ui/surfaces/SceneArt';
-import { VoiceStatusCell } from '@/components/voice/presence/VoiceStatusCell';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import { SetupBlockGrid } from '@/components/ui/setupBlocks/SetupBlockGrid';
-import { PluginDictationButton } from './PluginDictationButton';
 import type { DictationButtonProps, StatusCellProps, VoiceMarkArtProps, SetupBlockTileProps, SetupBlockGridProps } from '@happier-dev/plugin-ui';
 import { STORED_IMAGE_HOST } from '@/components/ui/media/StoredImagePicture';
 import type {
@@ -62,7 +97,13 @@ import { CORE_CAPSULE_HOST } from '@/components/ui/status/capsuleHost';
 import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem';
 import { reanimatedCollectionMotion } from '@/components/ui/motion/reanimatedCollectionMotion';
 import { Popover } from '@/components/ui/popover/Popover';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
+import { withShortcut } from '@/keyboard/withShortcut';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
+import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from '@/components/ui/selection/selectionBarPresentation';
+import { renderSelectionBarMaterialSurface } from '@/components/ui/selection/selectionBarMaterialSurface';
+import { HostedSelectionActionBarFrame } from '@/components/ui/selection/SelectionActionBarPinnedFrame';
+import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS } from '@/components/ui/popover/modalAwareFloatingPopoverPortalOptions';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import { Text } from '@/components/ui/text/Text';
@@ -70,23 +111,44 @@ import {
     resolvePluginUiIconName,
     type PluginUiIconDirection,
 } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
-import { InstalledPluginBrandMark } from '@/components/plugins/shared/InstalledPluginBrandMark';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import type { HappierUiPalette } from '@happier-dev/plugin-ui/environment';
 import type { PluginUiSessionPartPresentation, PluginUiWidgetAreaPresentation } from '@happier-dev/plugin-ui/advanced';
 import type { FindSurfaceRegistrationHost } from '@happier-dev/plugin-ui/advanced';
 import { createPluginUiPrivateFocusPresentation } from './pluginUiPrivateFocusPresentation';
 import type { DragSourceProps, DropTargetProps, ItemProps, NavigationListDestination } from '@happier-dev/plugin-ui';
-import type { HappierPageChrome, HappierStateSize, HappierLiveStreamProps } from '@happier-dev/plugin-ui/presentation';
+import type { HappierDisclosureCaretDensity, HappierPageChrome, HappierStateSize, HappierLiveStreamProps } from '@happier-dev/plugin-ui/presentation';
 import type { DetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import type { usePaneHeaderSlotBinding } from '@/components/appShell/panes/paneHeaderSlot';
 import { readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { useSetting } from '@/sync/store/settingsReadHooks';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { resolveAppLocalDateTimePicker } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
-import { ExecutableParticipantPickerPresentation } from '@/components/sessions/authoring/ExecutableParticipantPickerPresentation';
-import type { ExecutableParticipantPickerProps } from '@happier-dev/plugin-ui/components';
+import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
+import { HorizontalScrollEdgeMask } from '@/components/ui/scroll/HorizontalScrollEdgeMask';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import type { BotFaceProps, PageAsideColumnsProps, PagePinnedBarProps, KeyboardStickyFooterProps } from '@happier-dev/plugin-ui/components';
+import type { ExecutableParticipantPickerProps, SavedSecretChoiceListProps, SecretValueControlsProps, SecretValueTextProps } from '@happier-dev/plugin-ui/components';
+import type { ConnectedAccountPurposeTargetChooserProps } from '@happier-dev/plugin-ui/components';
+import { SecretValueControls, SecretValueText } from '@/components/ui/copy/SecretValueDisclosure';
+import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { Button as PluginButton } from '@happier-dev/plugin-ui';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { projectAccountDeclaredPluginSettingsGroups } from '@/sync/domains/plugins/settings/accountDeclaredPluginSettings';
+import { resolveScopedPluginSettingsTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
+import {
+    projectScopedPluginSettingsField,
+    readScopedPluginSettingsDeclaredFieldValue,
+    useScopedPluginSettingsProjection,
+} from '@/sync/domains/plugins/settings/scopedPluginSettingsProjection';
+import {
+    resolveScopedPluginSettingsServerIdentity,
+    scopedPluginSettingsAdapter,
+} from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import type { PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import {
     useInstalledPluginBrandPresentation,
@@ -94,8 +156,58 @@ import {
     type InstalledPluginBrandPresentationInput,
 } from '@/components/plugins/shared/installedPluginBrandPresentation';
 
+// Item comments and Run reports load their Discussion and transcript owners only where a plugin draws one.
+const LazyItemDiscussionThread = retryableLazy(async () => ({
+    default: (await import('@/components/discussions/ItemDiscussionThread')).ItemDiscussionThread,
+}));
+const LazyRunReportCard = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/work/RunReportCard')).RunReportCard,
+}));
+
+const LazyWorkflowSubjectRuns = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/run/WorkflowSubjectRunsHost')).WorkflowSubjectRunsHost,
+}));
+
+// A database workbench's backup and write-setup reviews load where a Deployment page draws one.
+const LazyDeploymentWorkbenchProductionBackup = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchProductionBackup,
+}));
+const LazyDeploymentWorkbenchWriteSetup = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchWriteSetup,
+}));
+const LazyDeploymentInsights = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentInsights')).DeploymentInsights,
+}));
+
+// The finding host mounts PluginSurfaceHost, which supplies this presentation host.
+const LazyReviewFindingPluginContent = retryableLazy(async () => ({
+    default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
+}));
+
+// Heavy workflow/trigger, picker, and service-start presenters stay off cold-boot entry until rendered.
+const LazySubjectTriggersSection = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/triggers/SubjectTriggersSection')).SubjectTriggersSection,
+}));
+const LazyPluginAutomationSubjectPicker = retryableLazy(async () => ({
+    default: (await import('./PluginAutomationSubjectPicker')).PluginAutomationSubjectPicker,
+}));
+const LazyPluginConnectedAccountPurposeTargetChooser = retryableLazy(async () => ({
+    default: (await import('./PluginConnectedAccountPurposeTargetChooser')).PluginConnectedAccountPurposeTargetChooser,
+}));
+const LazyReviewRunnerPickerPresentation = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/runs/launcher/ReviewRunnerPickerPresentation')).ReviewRunnerPickerPresentation,
+}));
+const LazyWorktreeServiceStart = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/localServices/WorktreeServiceStart')).WorktreeServiceStart,
+}));
+const LazyCodeEditor = retryableLazy(async () => ({
+    default: (await import('@/components/ui/code/editor/CodeEditor')).CodeEditor,
+}));
+
+type PluginPageLentMenu = import('./pluginPageHeaderActions').PluginPageLentMenu;
+
 type PluginUiPrivatePageChrome = HappierPageChrome & Readonly<{
-    renderNavigationActions?: (actions: React.ReactNode) => React.ReactNode;
+    renderNavigationActions?: (actions: React.ReactNode, placement?: 'navigation' | 'page', more?: PluginPageLentMenu) => React.ReactNode;
 }>;
 
 const MATCHING_PLUGIN_POPOVER_PORTAL_OPTIONS = Object.freeze({
@@ -167,6 +279,8 @@ export type PluginUiPrivateTargetedSurfacePresentation = Readonly<{
     input: PluginUiJsonValueV1;
     instanceKey?: PluginUiInstanceKeyV1;
     fallback?: React.ReactNode;
+    /** The placement the child is mounted into; its host's loading and failure states take that size. */
+    size?: 'line';
 }>;
 
 type PluginUiPrivateBrandPresentationInput = Omit<InstalledPluginBrandPresentationInput, 'installedPackage'>;
@@ -179,9 +293,26 @@ export type PluginDestinationRowInput = NavigationListDestination & Readonly<{
     }>): React.ReactNode;
 }>;
 
+/** A plugin row that needs the person reads the same highlight facts as a core row. */
+const PLUGIN_UI_COLLECTION_ROW_NEEDS_YOU = { useFacts: useCollectionRowNeedsYouHostFacts };
+
+export type PluginUiAutomationPresentationScope = Readonly<{
+    accountLifetime: ServerAccountScopeLifetime | null;
+    target: PluginSurfaceTarget;
+    context?: WorkflowActionCallerContext;
+    isCurrent(): boolean;
+}>;
+
 export type PluginUiPrivatePresentationHostOptions = Readonly<{
+    readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+    /** Borrow the physical mount's identity; an empty selection cannot capture the focused Account. */
+    automations?: PluginUiAutomationPresentationScope;
+    typography?: ReturnType<typeof readPluginUiHostTypography>;
+    actionControls?: PluginSurfaceActionControls;
+    runPress?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['runPress'];
     /** Canonical mounted plugin identity, supplied by the physical host. */
     pluginId?: string;
+    openableSqliteTarget?: HostDatabaseWorkbench['openableSqliteTarget'];
     /** Workspace image bytes stay bound to the physical mount's already admitted target. */
     markdownWorkspace?: PluginMarkdownWorkspace;
     renderDragSource?: (input: DragSourceProps) => React.ReactNode;
@@ -189,6 +320,7 @@ export type PluginUiPrivatePresentationHostOptions = Readonly<{
     renderLiveStream?: NonNullable<PluginUiPrivatePresentationHost['renderLiveStream']>;
     /** Same-realm bridge to the incumbent Media stage, supplied by the mounted host. */
     mediaStage?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['mediaStage'];
+    renderPassiveDocument?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['renderPassiveDocument'];
     renderDestinationRow?: (input: PluginDestinationRowInput) => React.ReactNode;
     /** Exact mounted direction for logical icon tokens. */
     direction?: PluginUiIconDirection;
@@ -224,7 +356,9 @@ export type PluginUiPrivatePresentationHostOptions = Readonly<{
     /** The navigation chrome the mount sits in (title shown, back control, content column). */
     pageChrome?: PluginUiPrivatePageChrome;
     /** The container's state size (`SurfaceStateSizeProvider`): a plugin's unsized states take it. */
-    stateSize?: HappierStateSize;
+    stateSize?: HappierStateSize | 'line';
+    /** The container's state actions (`SurfaceStateSizeProvider`): `quiet` in a widget card. */
+    stateActions?: 'quiet';
     /** The page's app details pane, when the mount sits in a page that has one (`DetailsPaneSlotHost`). */
     detailsPane?: DetailsPaneSlotBinding;
     /** The pane header of the tab the mount fills (the session sidebar, a phone surface), when it has one. */
@@ -244,29 +378,21 @@ type PluginUiPrivateTargetBrandMarkInput = Readonly<{
 
 function renderPluginUiPrivateBrandMark(input: Readonly<{
     brand: InstalledPluginBrandPresentation;
-    pluginId?: string;
     size?: HappierImageSize;
     pixelSize?: number;
     showName: boolean;
     externallyLabelled: boolean;
     testID?: string;
 }>): React.ReactElement {
-    const mark = (
-        <InstalledPluginBrandMark
+    return (
+        <HappierBrandMark
             brand={input.brand}
-            pluginId={input.pluginId}
             size={input.size}
             pixelSize={input.pixelSize}
-            externallyLabelled={input.showName || input.externallyLabelled}
-            testID={input.showName && input.testID ? `${input.testID}-mark` : input.testID}
+            showName={input.showName}
+            externallyLabelled={input.externallyLabelled}
+            testID={input.testID}
         />
-    );
-    if (!input.showName) return mark;
-    return (
-        <View testID={input.testID} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            {mark}
-            <Text>{input.brand.displayName}</Text>
-        </View>
     );
 }
 
@@ -280,7 +406,6 @@ function ResolvedPluginUiPrivateTargetBrandMark(props: PluginUiPrivateTargetBran
     });
     return renderPluginUiPrivateBrandMark({
         brand: resolved ?? { displayName: props.target.displayName },
-        pluginId: props.target.installedPackage.id,
         size: props.size,
         pixelSize: props.pixelSize,
         showName: props.showName,
@@ -300,7 +425,6 @@ function PluginUiPrivateTargetBrandMark(props: PluginUiPrivateTargetBrandMarkInp
     }
     return renderPluginUiPrivateBrandMark({
         brand: { displayName: props.target?.displayName ?? props.fallbackBrandDisplayName },
-        pluginId: props.target?.installedPackage.id,
         size: props.size,
         pixelSize: props.pixelSize,
         showName: props.showName,
@@ -309,41 +433,6 @@ function PluginUiPrivateTargetBrandMark(props: PluginUiPrivateTargetBrandMarkInp
     });
 }
 
-/**
- * Thin plugin-surface adapter over the incumbent app DiffViewer. It deliberately
- * owns no parser, cache, or review state: current user settings and the existing
- * inline virtualization policy remain the only decisions.
- */
-function PluginUiPrivateDiffViewer(props: Extract<HappierDiffViewerRequest, { unifiedDiff: string }>): React.ReactElement {
-    const configuredWrapLines = useSetting('wrapLinesInDiffs');
-    const configuredLineNumbers = useSetting('showLineNumbers');
-    const thresholds = useInlineDiffVirtualizationThresholds();
-    const { height: windowHeight } = usePresentationWindowDimensions();
-    const virtualized = resolveInlineDiffVirtualization({
-        unifiedDiff: props.unifiedDiff,
-        oldText: null,
-        newText: null,
-        lineThreshold: thresholds.lineThreshold,
-        byteThreshold: thresholds.byteThreshold,
-    });
-
-    return (
-        <View style={virtualized
-            ? resolveInlineDiffVirtualizedViewportStyle(resolveInlineDiffVirtualizedMaxHeight(windowHeight))
-            : undefined}
-        >
-            <DiffViewer
-                mode="unified"
-                unifiedDiff={props.unifiedDiff}
-                filePath={props.filePath}
-                wrapLines={configuredWrapLines !== false}
-                showLineNumbers={configuredLineNumbers !== false}
-                virtualized={virtualized}
-                testID={props.testID}
-            />
-        </View>
-    );
-}
 
 /**
  * Thin plugin-surface adapter over the incumbent app QR renderer. Encoding,
@@ -365,10 +454,135 @@ function PluginUiPrivateQRCode(props: Readonly<{ data: string; size: number; tes
     );
 }
 
+const SAVED_SECRET_ADD_INLINE: ViewStyle = { alignSelf: 'flex-start' };
+
+/** A plugin's saved-secret choice reads the signed-in Account's catalog, as Happier's own picker does. */
+function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps): React.ReactElement {
+    const scope = useAccountSettingsScope();
+    if (input.onConnect) {
+        const onConnect = input.onConnect;
+        // Adding a key is a step inside a form, not the form's lead action: one ordinary inline secondary button.
+        return <View style={SAVED_SECRET_ADD_INLINE}><PluginButton testID={`${input.testIDPrefix}-open`} variant="secondary"
+            title={t('connectedServicesSetup.keyTitle')}
+            onPress={() => {
+                void presentConnectSheet({ scope, intent: 'link', service: { kind: 'key', keyKind: 'other' },
+                    current: input.selectedRef ?? undefined }).then(result => {
+                    if (result.kind !== 'dismissed') onConnect(result.secretRef);
+                });
+            }} /></View>;
+    }
+    return <SavedSecretReferenceChoice scope={scope} selectedRef={input.selectedRef} onSelect={input.onSelect}
+        testIDPrefix={input.testIDPrefix} connectionStringLabel={input.connectionStringLabel} />;
+}
+
+/**
+ * A details pane's "Open as page". Where no pane fits beside the page (a phone, panes off) the detail is already shown
+ * as the page, behind Back, so there is nothing to open.
+ */
+function DetailsPaneOpenAsPageIconButton(input: import('@happier-dev/plugin-ui/components').DetailsPaneOpenAsPageButtonProps) {
+    const besidePage = useDetailsPaneAvailable();
+    if (!besidePage) return null;
+    const label = input.accessibilityLabel ?? t('settingsPlugins.surfaces.openAsPage');
+    return <IconButton testID={input.testID} iconName="arrow-square-out"
+        accessibilityLabel={label} tooltip={label} variant="plain"
+        disabled={input.disabled} onPress={input.onPress} />;
+}
+
+// The workbench keeps its resources for the mounted page. Rebuilding icon or
+// navigation presentation must preserve these direction-independent services.
+const sameActivityMachineReachability = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
+    left.reachability === right.reachability;
+function useWorkbenchActivityRefreshInterval(
+    pluginId: string,
+    accountLifetime: ServerAccountScopeLifetime | null,
+    presented: boolean,
+): number | null {
+    const reader = usePluginAccountAvailabilityReader(accountLifetime?.scope ?? null, pluginId, { enabled: presented });
+    const admission = presented ? reader?.readCurrentSettingsDeclaration({ pluginId }) : undefined;
+    const declaration = admission?.kind === 'available' ? admission.declaration : null;
+    const field = React.useMemo(() => projectAccountDeclaredPluginSettingsGroups({ pluginId, declaration })
+        .flatMap(group => group.fields)
+        .find(candidate => candidate.key === 'activityRefreshIntervalMs'), [pluginId, declaration]);
+    const fields = React.useMemo(() => field ? [projectScopedPluginSettingsField(field)] : [], [field]);
+    const serverId = accountLifetime?.scope.serverId;
+    const target = React.useMemo(() => resolveScopedPluginSettingsTarget({
+        scope: { kind: 'account' }, serverIdentityId: resolveScopedPluginSettingsServerIdentity(serverId),
+    }), [serverId]);
+    const { state } = useScopedPluginSettingsProjection({
+        pluginId,
+        scope: { kind: 'account' },
+        target,
+        accountLifetime,
+        fields,
+        perActiveServerIdentityId: null,
+        enabled: presented,
+        adapter: scopedPluginSettingsAdapter,
+    });
+    if (!presented || !field) return 0;
+    if (!state.settled) return null;
+    if (!state.ready) return 0;
+    const value = readScopedPluginSettingsDeclaredFieldValue({ field, values: state.values, serverIdentityId: null });
+    return typeof value === 'number' ? value : 0;
+}
+
+const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
+    useWorktreeTargetChanges: useWorktreeDatabaseTargetChanges,
+    renderWorktreeServiceStart: target => <React.Suspense fallback={null}><LazyWorktreeServiceStart target={target} /></React.Suspense>,
+    useActivityMachineOffline: function useActivityMachineOffline(serverId, machineId) {
+        return useMachinePresenceSummary(serverId, machineId, undefined, sameActivityMachineReachability).reachability === 'unreachable';
+    },
+    activityResource: createDatabaseActivityController,
+    lastLook: createDatabaseStatsLastLook,
+});
+
 function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDirection) {
     return Object.freeze({
+    useScmFileViewed,
+    useScmIncludeCoAuthoredBy: function useScmIncludeCoAuthoredBy() {
+        return useSetting('scmIncludeCoAuthoredBy') === true;
+    },
+    usePeopleDirectory: usePluginUiPeopleDirectory,
+    databaseWorkbench: DATABASE_WORKBENCH_HOST,
+    renderCodeEditor({ editorRef, ...props }: HappierCodeEditorRequest) {
+        return <React.Suspense fallback={null}><LazyCodeEditor {...props} ref={editorRef} /></React.Suspense>;
+    },
+    useShareGrantRowPresentation,
+    shareSheet: SHARE_SHEET_HOST,
+    taskShareSheet: {
+        open({ taskRef, title, anchor }) {
+            showTaskShareSheet({ ...taskRef, title,
+                anchor: resolvePressTriggerAnchor({ currentTarget: anchor?.current }),
+            });
+        },
+    } satisfies HostTaskShareSheet,
+    collectionAddMenu: CORE_COLLECTION_ADD_MENU_HOST,
+    collectionColumns: { useShownFieldKeys: useCollectionShownFieldKeys },
+    renderPassiveControlTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPassiveControlTooltip']>>[0]) {
+        return (
+            <DeferredAnchoredTooltip hovered={input.hovered} focused={input.focused}
+                anchorRef={input.anchorRef as React.RefObject<View | null>}
+                label={withShortcut(input.label, input.shortcut)}
+                activationKey={input.activationKey}
+            />
+        );
+    },
     renderExecutableParticipantPicker(input: ExecutableParticipantPickerProps) {
         return <ExecutableParticipantPickerPresentation {...input} />;
+    },
+    renderReviewRunnerPicker(input: import('@happier-dev/plugin-ui/components').ReviewRunnerPickerProps) {
+        return <React.Suspense fallback={null}><LazyReviewRunnerPickerPresentation {...input} /></React.Suspense>;
+    },
+    renderConnectedAccountPurposeTargetChooser(input: ConnectedAccountPurposeTargetChooserProps) {
+        return <React.Suspense fallback={null}><LazyPluginConnectedAccountPurposeTargetChooser {...input} /></React.Suspense>;
+    },
+    renderSecretValueText({ unavailableLabel: _unavailable, ...input }: SecretValueTextProps) {
+        return <SecretValueText {...input} />;
+    },
+    renderSecretValueControls({ unavailableLabel: _unavailable, ...input }: SecretValueControlsProps) {
+        return <SecretValueControls {...input} />;
+    },
+    renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
+        return <PluginUiPrivateSavedSecretChoice {...input} />;
     },
     renderVoiceMarkArt(input: Omit<VoiceMarkArtProps, 'fallback'>) {
         // Only explicit art props: no live energy acquisition or attempt data.
@@ -376,9 +590,11 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     renderVoicePresence: (input: VoicePresenceProps) => <PluginVoicePresence {...input} />,
     useVoiceAttempt: usePluginVoiceAttempt,
+    useVoiceReadAloudPhase: usePluginVoiceReadAloudPhase,
     renderVoiceMark: (input: VoiceMarkProps) => <PluginVoiceMark {...input} />,
     renderVoiceStatusLine: (input: VoiceStatusLineProps) => <PluginVoiceStatusLine {...input} />,
     renderVoiceTransport: (input: VoiceTransportProps) => <PluginVoiceTransport {...input} />,
+    renderVoiceCompactTranscript: (input: VoiceCompactTranscriptProps) => <PluginVoiceCompactTranscript {...input} />,
     renderScene(input: HappierSceneRenderRequest) {
         return <SceneArt {...input} />;
     },
@@ -396,23 +612,54 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
         return <PluginDictationButton {...input} />;
     },
     storedImageHost: STORED_IMAGE_HOST,
-    renderKeyboardStickyFooter(input: Readonly<{ openedOffset: number; children: React.ReactNode }>) {
-        return <KeyboardStickyFooter offset={input.openedOffset}>{input.children}</KeyboardStickyFooter>;
+    renderKeyboardStickyFooter(input: KeyboardStickyFooterProps) {
+        return <KeyboardStickyFooter {...input} style={input.style as StyleProp<ViewStyle>} />;
+    },
+    renderBotFace({ seed, face, ...input }: Omit<BotFaceProps, 'fallback'>) {
+        return <SessionBotFace facts={{ seed, face: face ?? null }} {...input} />;
+    },
+    renderPlanChecklistCard(input: Omit<import('@happier-dev/plugin-ui/components').PlanChecklistCardProps, 'fallback'>) {
+        return <PlanChecklistCard {...input} style={input.style as StyleProp<ViewStyle>} />;
+    },
+    renderPageAsideColumns(input: Omit<PageAsideColumnsProps, 'fallback'>) {
+        return <PageAsideColumns {...input} />;
+    },
+    renderPagePinnedBar(input: Omit<PagePinnedBarProps, 'fallback'>) {
+        return <PagePinnedBar {...input} style={input.style as StyleProp<ViewStyle>} />;
+    },
+    renderHorizontalScrollEdgeMask(input: import('@happier-dev/plugin-ui/components').HorizontalScrollEdgeMaskProps) {
+        return <HorizontalScrollEdgeMask {...input} />;
+    },
+    useModalCardPhoneSheet() {
+        return useIsBottomSheet();
+    },
+    renderFlowSheet(input: import('@happier-dev/plugin-ui/components').FlowSheetProps) {
+        return <PluginFlowSheet {...input} />;
+    },
+    useModalCardFooterSlot() {
+        return React.useContext(PluginModalCardFooterSlotContext);
     },
     // The web picker reaches this host through shared collection controls while
     // its module is still loading. Resolve its binding when a host is consumed.
     get localDateTimePicker() { return resolveAppLocalDateTimePicker(); },
     renderMaterialSurface: renderThemeMaterialSurface,
+    selectionBarHost: {
+        VerbStrip: SelectionBarVerbStrip, OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint,
+        useClaimsPhoneBottom: useClaimPhoneBottomForPageBar, BarFrame: HostedSelectionActionBarFrame },
+    // A plugin's selection bar floats on core's own bar material: one surface, not a second edgeless one.
+    renderSelectionBarMaterialSurface,
     renderMarkdown(input: HappierMarkdownRenderInput) {
         // Plugin Markdown sits inside interface chrome (a detail step, a page section): the document scale.
         return <PluginUiMarkdown input={input} />;
     },
-    renderCodeBlock(input: Readonly<{ code: string; language?: string; selectable: boolean; testID?: string }>) {
+    renderCodeBlock(input: Readonly<{ code: string; language?: string; markedLines?: readonly number[]; selectable: boolean; wrap?: boolean; testID?: string }>) {
         return (
             <CodeBlockView
                 code={input.code}
+                markedLines={input.markedLines}
                 language={normalizeHappierCodeLanguage(input.language) ?? null}
                 selectable={input.selectable}
+                wrap={input.wrap}
                 showCopyButton={false}
                 scrollTestID={input.testID}
             />
@@ -426,24 +673,21 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
                 prose={{ oldLabel: request.beforeLabel, newLabel: request.afterLabel }} />
             : <PluginUiPrivateDiffViewer {...request} />;
     },
-    renderPopover(input: Readonly<{
-        open: boolean;
-        anchorRef: React.RefObject<unknown>;
-        followScrollRef?: React.RefObject<unknown>;
-        focusReturnRef?: React.RefObject<unknown>;
-        initialFocusRef?: React.RefObject<unknown>;
-        placement?: 'auto' | 'top' | 'bottom' | 'left' | 'right';
-        presentation?: 'popover' | 'menu' | 'dropdown' | 'context';
-        width?: 'anchor' | 'content';
-        autoFocusOnOpen?: boolean;
-        sheet?: Readonly<{ title: string; footer?: React.ReactNode }>;
-        onRequestClose(): void;
-        content(controls: Readonly<{
-            requestClose(reason: 'selection' | 'escape'): void;
-            maxHeight: number;
-            presentation?: 'sheet';
-        }>): React.ReactNode;
-    }>) {
+    renderCollectionScrollRoot({ getScrollNode, children }: Readonly<{ getScrollNode(): unknown; children: React.ReactNode }>) {
+        // A List's own scroller is the one its disclosed diffs window against (QB-81).
+        return <PierreScrollRootVirtualizerProvider getScrollRoot={getScrollNode} unframed>{children}</PierreScrollRootVirtualizerProvider>;
+    },
+    renderChangedFilesReview(input: HappierChangedFilesReviewRequest) {
+        return <PluginUiPrivateChangedFilesReview {...resolveHappierChangedFilesReviewRequest(input)} />;
+    },
+    renderMarkdownEditor(input: HappierMarkdownEditorRequest) {
+        return <PluginUiPrivateMarkdownEditor {...resolveHappierMarkdownEditorRequest(input)} />;
+    },
+    renderMarkdownEditorModeToggle(input: Parameters<NonNullable<PluginUiPresentationHost['renderMarkdownEditorModeToggle']>>[0]) {
+        return <MarkdownEditModeToggle control={input.control} testID={input.testID} />;
+    },
+    renderPopover(input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) {
+        if (input.menu) return <PluginUiMenuPresentation input={{ ...input, menu: input.menu }} />;
         const presentation = resolvePluginUiPopoverPresentation(input);
         return (
             <Popover
@@ -465,6 +709,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
                     phonePresentation: 'sheet' as const,
                     accessibilityLabel: input.sheet.title,
                     sheetFooter: input.sheet.footer,
+                    // Content that leads with its own title (a condition editor) draws no band over it.
+                    ...(input.sheet.header === 'none' ? { sheetHeader: 'none' as const } : {}),
                 })}
             >
                 {(render) => input.content({
@@ -492,6 +738,18 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
             />
         );
     },
+    /** The disclosure caret of core's own rows: the app's caret icon on the shared turn, at the asked density. */
+    renderDisclosureCaret(input: Readonly<{ expanded: boolean; density?: HappierDisclosureCaretDensity }>) {
+        return <DisclosureCaret expanded={input.expanded} density={input.density ?? 'row'} />;
+    },
+    /** The checkbox mark of core's own list and tree rows, so a plugin checkbox is the same mark. */
+    renderCheckboxMark(input: Readonly<{ state: SelectionCheckState; size: SelectionCheckSize }>) {
+        return <SelectionCheckGlyph state={input.state} size={input.size} />;
+    },
+    /** Happier's own mark (the app's logo, light and dark), for content Happier holds itself, such as a personal task. */
+    renderHostMark(input: Readonly<{ pixelSize: number; testID?: string }>) {
+        return <View testID={input.testID}><HeaderLogo size={input.pixelSize} inset={0} /></View>;
+    },
     renderQRCode(input: Readonly<{ data: string; size: number; testID?: string }>) {
         return <PluginUiPrivateQRCode data={input.data} size={input.size} testID={input.testID} />;
     },
@@ -507,12 +765,23 @@ const PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS = createPluginUiPrivatePresentati
 /** A plugin surface's primary scroll area reports to the containing pane header's shade, when there is one. */
 const PLUGIN_UI_PANE_HEADER_SCROLL = Object.freeze({
     useReporter: (): ((distancePx: number) => void) | null => usePaneHeaderScrollSink()?.reportTopDistance ?? null,
+    /** A plugin's fixed band (a tab strip over its panels) pairs with the scrollers beneath it, as a pane header does. */
+    renderBandScope: (input: Readonly<{ passThrough: boolean; children: React.ReactNode }>): React.ReactNode => (
+        <PaneHeaderScrollScope passThrough={input.passThrough}>{input.children}</PaneHeaderScrollScope>
+    ),
+    renderBandShade: (): React.ReactNode => <PaneHeaderShade />,
 });
 
 export type PluginUiPrivatePresentationHost = Readonly<
     typeof PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS & {
+        readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+        renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
+        renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
+        renderActionForm?: PluginUiPresentationHost['renderActionForm'];
+        renderActionToggle?: PluginUiPresentationHost['renderActionToggle'];
+        runPress?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['runPress'];
         createScrollActivityTracker(scrollRef: React.RefObject<unknown>, horizontal: boolean): PluginUiScrollActivityTracker;
-        paneHeaderScroll: Readonly<{ useReporter(): ((distancePx: number) => void) | null }>;
+        paneHeaderScroll: typeof PLUGIN_UI_PANE_HEADER_SCROLL;
         /** The host's real type-role styles for same-realm plugin text. */
         typography: ReturnType<typeof readPluginUiHostTypography>;
         /** The host's configuration-page colour roles, when the mount supplies its theme. */
@@ -520,7 +789,8 @@ export type PluginUiPrivatePresentationHost = Readonly<
         panelSizing?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['panelSizing'];
         find?: FindSurfaceRegistrationHost;
         pageChrome?: PluginUiPrivatePageChrome;
-        stateSize?: HappierStateSize;
+        stateSize?: HappierStateSize | 'line';
+        stateActions?: 'quiet';
         detailsPane?: DetailsPaneSlotBinding;
         paneHeader?: NonNullable<ReturnType<typeof usePaneHeaderSlotBinding>>;
         renderDestinationRow?: (input: PluginDestinationRowInput) => React.ReactNode;
@@ -528,6 +798,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         renderDropTarget?: (input: DropTargetProps) => React.ReactNode;
         renderLiveStream?: (input: HappierLiveStreamProps) => React.ReactNode;
         mediaStage?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['mediaStage'];
+        renderPassiveDocument?: import('@happier-dev/plugin-ui/advanced').PluginUiPresentationHost['renderPassiveDocument'];
         /** The Collection transition and peek motion, from the app's motion tokens. */
         collectionMotion: typeof reanimatedCollectionMotion;
         disclosureMotion: HappierDisclosureMotionDriver;
@@ -676,11 +947,83 @@ export function createPluginUiPrivatePresentationHost(
         find: options?.find,
     });
     const pluginId = options?.pluginId;
+    const automations = options?.automations;
+    const markdownWorkspace = options?.markdownWorkspace;
+    const openableSqliteTarget = options?.openableSqliteTarget;
     return Object.freeze({
         ...presentationRenderers,
-        ...(options?.markdownWorkspace ? { renderMarkdown(input: HappierMarkdownRenderInput) {
-            return <PluginUiMarkdown input={input} workspace={options.markdownWorkspace} />;
-        } } : {}),
+        ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
+        ...(automations ? {
+            renderDeploymentInsights: input => <React.Suspense fallback={null}>
+                <LazyDeploymentInsights {...input} lifetime={automations.isCurrent() ? automations.accountLifetime : null} />
+            </React.Suspense>,
+            databaseWorkbench: {
+                ...DATABASE_WORKBENCH_HOST,
+                ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
+                ...(pluginId ? {
+                    useActivityRefreshIntervalMs: function useActivityRefreshIntervalMs(presented: boolean) {
+                        return useWorkbenchActivityRefreshInterval(pluginId, automations.accountLifetime, presented);
+                    },
+                } : {}),
+                renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
+                useEnvironmentViewerAccess: function useEnvironmentViewerAccess(target) {
+                    return useDeploymentWorkbenchViewerAccess(target, automations);
+                },
+                renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
+                renderProductionBackup: target => <React.Suspense fallback={null}>
+                    <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />
+                </React.Suspense>,
+                renderWriteSetup: input => <React.Suspense fallback={null}>
+                    <LazyDeploymentWorkbenchWriteSetup {...input} scope={automations} />
+                </React.Suspense>,
+            } satisfies HostDatabaseWorkbench,
+            renderAutomationsSection(input: import('@happier-dev/plugin-ui/components').AutomationsSectionProps) {
+                const target = automations.context?.externalActionTarget;
+                return <React.Suspense fallback={null}>
+                    <LazySubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
+                        accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />
+                </React.Suspense>;
+            },
+            renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime) return null;
+                return <React.Suspense fallback={null}>
+                    <LazyWorkflowSubjectRuns {...input} accountLifetime={lifetime} />
+                </React.Suspense>;
+            },
+            renderAutomationSubjectPicker(input: import('@happier-dev/plugin-ui/components').AutomationSubjectPickerProps) {
+                return <React.Suspense fallback={null}>
+                    <LazyPluginAutomationSubjectPicker {...input} {...automations} />
+                </React.Suspense>;
+            },
+            renderWorkerUpdateCard(input: import('@happier-dev/plugin-ui/components').WorkerUpdateCardProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime) return input.fallback ?? null;
+                return <React.Suspense fallback={input.fallback ?? null}>
+                    <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} />
+                </React.Suspense>;
+            },
+            renderAnchoredDiscussionThread(input: Parameters<NonNullable<PluginUiPresentationHost['renderAnchoredDiscussionThread']>>[0]) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime) return null;
+                return <React.Suspense fallback={null}>
+                    <LazyItemDiscussionThread serverId={lifetime.scope.serverId} {...input} />
+                </React.Suspense>;
+            },
+        } : {}),
+        renderDetailsPaneOpenAsPageButton(input: import('@happier-dev/plugin-ui/components').DetailsPaneOpenAsPageButtonProps) {
+            return <DetailsPaneOpenAsPageIconButton {...input} />;
+        },
+        ...(markdownWorkspace ? {
+            renderMarkdown(input: HappierMarkdownRenderInput) {
+                return <PluginUiMarkdown input={input} workspace={markdownWorkspace} />;
+            },
+            renderReviewFindingExtensions(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewFindingExtensions']>>[0]) {
+                return <React.Suspense fallback={null}>
+                    <LazyReviewFindingPluginContent {...input} serverId={markdownWorkspace.serverId} />
+                </React.Suspense>;
+            },
+        } : {}),
         ...(pluginId === undefined ? {} : { panelSizing: {
             useWidth(resizeKey: string) {
                 return useCollectionRailWidth(`plugin:${JSON.stringify([pluginId, resizeKey])}`);
@@ -688,15 +1031,31 @@ export function createPluginUiPrivatePresentationHost(
         } }),
         createScrollActivityTracker: createScrollViewNearViewportTracker,
         paneHeaderScroll: PLUGIN_UI_PANE_HEADER_SCROLL,
+        collectionRowNeedsYou: PLUGIN_UI_COLLECTION_ROW_NEEDS_YOU,
+        collectionSpacesStrip: createCollectionSpacesStripHost(pluginId),
+        ...(pluginId === undefined ? {} : { renderEntityFlatReorderList(input: Parameters<NonNullable<PluginUiPresentationHost['renderEntityFlatReorderList']>>[0]) {
+            return <PluginEntityFlatReorderList pluginId={pluginId} input={input} />;
+        } }),
         ...(options?.renderDragSource === undefined ? {} : { renderDragSource: options.renderDragSource }),
         ...(options?.renderDropTarget === undefined ? {} : { renderDropTarget: options.renderDropTarget }),
         ...(options?.renderLiveStream ? { renderLiveStream: options.renderLiveStream } : {}),
         ...(options?.mediaStage ? { mediaStage: options.mediaStage } : {}),
-        typography: readPluginUiHostTypography(),
+        ...(options?.renderPassiveDocument ? { renderPassiveDocument: options.renderPassiveDocument } : {}),
+        ...(options?.runPress ? { runPress: options.runPress } : {}),
+        ...(options?.actionControls ? {
+            ...createPluginUiActionBindingPresentation(options.actionControls.commit),
+            renderActionControl: ({ control, presentation, reviewedInput }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
+                <PluginInlineActionControl controls={options.actionControls!} control={control} presentation={presentation} reviewedInput={reviewedInput} />,
+            renderPopover: (input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) => input.menu
+                ? <PluginUiMenuPresentation input={{ ...input, menu: input.menu }} controls={options.actionControls} />
+                : PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS.renderPopover(input),
+        } : {}),
+        typography: options?.typography ?? readPluginUiHostTypography(),
         ...(options?.palette === undefined ? {} : { palette: options.palette }),
         ...(options?.resolveMaterialColor === undefined ? {} : { resolveMaterialColor: options.resolveMaterialColor }),
         ...(options?.pageChrome === undefined ? {} : { pageChrome: options.pageChrome }),
         ...(options?.stateSize === undefined ? {} : { stateSize: options.stateSize }),
+        ...(options?.stateActions === undefined ? {} : { stateActions: options.stateActions }),
         ...(options?.detailsPane === undefined ? {} : { detailsPane: options.detailsPane }),
         ...(options?.paneHeader === undefined ? {} : { paneHeader: options.paneHeader }),
         ...(options?.renderDestinationRow === undefined ? {} : { renderDestinationRow: options.renderDestinationRow }),

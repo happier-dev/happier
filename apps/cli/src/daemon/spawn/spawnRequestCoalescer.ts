@@ -4,11 +4,12 @@ import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 
 import { readCanonicalSpawnRuntimeSelection } from '@/rpc/handlers/spawnRuntimeSelection';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
+import { stableJsonStringify, toStableJsonValue, type StableJson } from '@/utils/stableJsonIdentity';
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -17,32 +18,6 @@ function sha256Hex(value: string): string {
 function normalizeNonEmptyString(raw: unknown): string | null {
   const s = String(raw ?? '').trim();
   return s.length > 0 ? s : null;
-}
-
-type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-
-function toStableJson(value: unknown, seen: WeakSet<object>): Json {
-  if (value === null) return null;
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'boolean') return value;
-  if (Array.isArray(value)) return value.map((v) => toStableJson(v, seen));
-  if (typeof value !== 'object') return null;
-
-  const obj = value as Record<string, unknown>;
-  if (seen.has(obj)) return null;
-  seen.add(obj);
-  const out: Record<string, Json> = {};
-  for (const key of Object.keys(obj).sort()) {
-    const v = obj[key];
-    if (v === undefined) continue;
-    out[key] = toStableJson(v, seen);
-  }
-  return out;
-}
-
-function stableJsonStringify(value: unknown): string {
-  return JSON.stringify(toStableJson(value, new WeakSet()), null, 0);
 }
 
 function hashRecordValues(record: Record<string, string> | undefined): Record<string, string> | null {
@@ -56,7 +31,7 @@ function hashRecordValues(record: Record<string, string> | undefined): Record<st
   return out;
 }
 
-function normalizeCapabilitySelectionForFingerprint(value: SpawnSessionOptions['capabilitySelection']): Json {
+function normalizeCapabilitySelectionForFingerprint(value: SpawnSessionOptions['capabilitySelection']): StableJson {
   if (value === undefined) return null;
   const parsed = SessionCapabilitySelectionV1Schema.safeParse(value);
   if (!parsed.success) return null;
@@ -66,6 +41,7 @@ function normalizeCapabilitySelectionForFingerprint(value: SpawnSessionOptions['
     ...(mcp ? { mcp: {
       v: mcp.v,
       managedServersEnabled: mcp.managedServersEnabled,
+      happierToolsEnabled: mcp.happierToolsEnabled ?? true,
       forceIncludeServerIds: [...mcp.forceIncludeServerIds].sort(),
       forceExcludeServerIds: [...mcp.forceExcludeServerIds].sort(),
     } } : {}),
@@ -78,20 +54,20 @@ function normalizeCapabilitySelectionForFingerprint(value: SpawnSessionOptions['
   };
 }
 
-function normalizeModelSelectionForFingerprint(value: SpawnSessionOptions['modelSelection']): Json {
+function normalizeModelSelectionForFingerprint(value: SpawnSessionOptions['modelSelection']): StableJson {
   if (value === undefined) return null;
-  const parsed = SessionModelSelectionV1Schema.safeParse(value);
+  const parsed = SessionModelSelectionSchema.safeParse(value);
   if (!parsed.success) return null;
 
   return {
     v: parsed.data.v,
-    ref: toStableJson(parsed.data.ref, new WeakSet()),
+    ref: toStableJsonValue(parsed.data.ref),
   };
 }
 
 function normalizeSessionConfigOptionOverridesForFingerprint(
   value: SpawnSessionOptions['sessionConfigOptionOverrides'],
-): Json {
+): StableJson {
   if (value === undefined) return null;
   const parsed = AcpConfigOptionOverridesV1Schema.safeParse(value);
   if (!parsed.success) return null;
@@ -108,13 +84,13 @@ function normalizeSessionConfigOptionOverridesForFingerprint(
 
 function normalizeRuntimeDescriptorForFingerprint(
   value: SpawnSessionOptions['runtimeDescriptorV1'],
-): Json {
+): StableJson {
   const parsed = readRuntimeDescriptorV1(value);
   if (!parsed) return null;
-  return toStableJson(parsed, new WeakSet());
+  return toStableJsonValue(parsed);
 }
 
-function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
+function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): StableJson {
   const runtimeSelection = readCanonicalSpawnRuntimeSelection(options);
   const transcriptStorage = normalizeNonEmptyString(options.transcriptStorage) === 'direct' ? 'direct' : null;
   const initialTranscriptAfterSeq = typeof options.initialTranscriptAfterSeq === 'number'
@@ -129,20 +105,24 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
     directoryKind: options.directoryKind ?? 'path',
     agentTarget: options.agentTarget === undefined
       ? null
-      : toStableJson(options.agentTarget, new WeakSet()),
+      : toStableJsonValue(options.agentTarget),
     backendTarget: options.backendTarget === undefined
       ? null
-      : toStableJson(options.backendTarget, new WeakSet()),
+      : toStableJsonValue(options.backendTarget),
     runtimeDescriptor: normalizeRuntimeDescriptorForFingerprint(runtimeSelection.runtimeDescriptorV1),
     approvedNewDirectoryCreation: options.approvedNewDirectoryCreation === true,
     profileId: options.profileId !== undefined ? String(options.profileId ?? '') : null,
-    terminal: toStableJson(options.terminal ?? null, new WeakSet()),
+    terminal: toStableJsonValue(options.terminal ?? null),
     windowsRemoteSessionLaunchMode: normalizeNonEmptyString(options.windowsRemoteSessionLaunchMode),
     windowsRemoteSessionConsole: normalizeNonEmptyString(options.windowsRemoteSessionConsole),
     windowsTerminalWindowName: normalizeNonEmptyString(options.windowsTerminalWindowName),
     permissionMode: normalizeNonEmptyString(options.permissionMode),
+    nativeSandbox: options.nativeSandbox ?? null,
     agentModeId: normalizeNonEmptyString(options.agentModeId),
     modelSelection: normalizeModelSelectionForFingerprint(options.modelSelection),
+    teamCredentialBindingsHash: options.teamCredentialBindings === undefined
+      ? null
+      : sha256Hex(stableJsonStringify(options.teamCredentialBindings)),
     // The Agent's own opaque session id: two requests that differ only in its
     // whitespace name different sessions and must not share one spawn.
     resume: readNonBlankOpaqueIdentifier(options.resume),
@@ -153,11 +133,13 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
     manager: options.manager ?? null,
     identity: options.identity ?? null,
     memoryEnabled: options.memoryEnabled ?? null,
+    approvalProfileId: options.approvalProfileId ?? null,
+    approvalProfileTeamOrGroupDerived: options.approvalProfileTeamOrGroupDerived ?? false,
     authoringOriginHash: options.authoringOrigin === undefined ? null : sha256Hex(stableJsonStringify(options.authoringOrigin)),
     initialSessionRolesHash: options.initialSessionRolesV1 === undefined
       ? null
       : sha256Hex(stableJsonStringify(options.initialSessionRolesV1)),
-    creationOrigin: options.existingSessionId ? null : toStableJson(pickSessionCreateOriginFields(options), new WeakSet()),
+    creationOrigin: options.existingSessionId ? null : toStableJsonValue(pickSessionCreateOriginFields(options)),
     pendingFirstInputHash: options.pendingFirstInput === undefined
       ? null
       : sha256Hex(stableJsonStringify(options.pendingFirstInput)),
@@ -172,13 +154,13 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
       : sha256Hex(stableJsonStringify(options.connectedServices)),
     connectedServiceMaterializationIdentity: options.connectedServiceMaterializationIdentityV1 === undefined
       ? null
-      : toStableJson(options.connectedServiceMaterializationIdentityV1, new WeakSet()),
+      : toStableJsonValue(options.connectedServiceMaterializationIdentityV1),
     providerBindingMetadata: options.providerBindingMetadataV1 === undefined
       ? null
-      : toStableJson(options.providerBindingMetadataV1, new WeakSet()),
+      : toStableJsonValue(options.providerBindingMetadataV1),
     providerBindingSecurityChangeConfirmation: options.providerBindingSecurityChangeConfirmationV1 === undefined
       ? null
-      : toStableJson(options.providerBindingSecurityChangeConfirmationV1, new WeakSet()),
+      : toStableJsonValue(options.providerBindingSecurityChangeConfirmationV1),
     capabilitySelection: normalizeCapabilitySelectionForFingerprint(options.capabilitySelection),
     sessionConfigOptionOverrides: normalizeSessionConfigOptionOverridesForFingerprint(
       options.sessionConfigOptionOverrides,
@@ -226,63 +208,61 @@ export function computeDaemonSpawnRequestKey(options: SpawnSessionOptions): Daem
   return { kind: 'new', key: `new:${sha256Hex(stableJsonStringify(buildSpawnSemanticFingerprint(options)))}` };
 }
 
-function isSpawnWebhookTimeoutResult(result: SpawnSessionResult): boolean {
-  return result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
+// Caller cancellation ends speculative host work only. The accepted spawn
+// still settles through the existing durable Session creation owner.
+function createFreshSpawnCallerDemand(firstSignal?: AbortSignal) {
+  const demand = new AbortController();
+  const callers = new Set<() => void>();
+  const addCaller = (signal?: AbortSignal) => {
+    if (demand.signal.aborted || signal?.aborted) return;
+    const disconnect = () => signal?.removeEventListener('abort', cancel);
+    const cancel = () => {
+      disconnect();
+      callers.delete(disconnect);
+      if (callers.size === 0) demand.abort();
+    };
+    callers.add(disconnect);
+    signal?.addEventListener('abort', cancel, { once: true });
+  };
+  addCaller(firstSignal);
+  if (callers.size === 0) demand.abort();
+  return {
+    signal: demand.signal,
+    addCaller,
+    dispose() {
+      for (const disconnect of callers) disconnect();
+      callers.clear();
+    },
+  };
 }
 
-export function createSpawnRequestCoalescer(params: Readonly<{
-  recentSuccessTtlMs: number;
-  pendingTimeoutTtlMs?: number;
-  nowMs?: () => number;
-}>) {
+export type SessionLaunchActivity = Pick<ReturnType<typeof createSpawnRequestCoalescer>,
+  'hasInFlightRequests' | 'subscribeChanges'>;
+
+export function createSpawnRequestCoalescer() {
   const inFlightByKey = new Map<string, {
     promise: Promise<SpawnSessionResult>;
     isAdmissionCurrent?: () => boolean;
+    freshCallerDemand?: ReturnType<typeof createFreshSpawnCallerDemand>;
   }>();
   const changeListeners = new Set<() => void>();
   const notifyChanged = () => { for (const listener of changeListeners) listener(); };
+  let requesterSettlements = 0;
   const inFlightKeyByAuthorizationKey = new Map<string, string>();
   const serializationTailByKey = new Map<string, Promise<SpawnSessionResult>>();
-  const recentSuccessByKey = new Map<string, { result: SpawnSessionResult; atMs: number }>();
-  const pendingTimeoutByKey = new Map<string, { result: SpawnSessionResult; atMs: number }>();
-  const nowMs = params.nowMs ?? (() => Date.now());
-  const ttlMs = Math.max(0, Math.floor(Number(params.recentSuccessTtlMs)));
-  const pendingTimeoutTtlMs = Math.max(0, Math.floor(Number(params.pendingTimeoutTtlMs ?? 0)));
-
-  const tryGetRecent = (
-    map: Map<string, { result: SpawnSessionResult; atMs: number }>,
-    key: DaemonSpawnRequestKey,
-    ttl: number,
-  ): SpawnSessionResult | null => {
-    if (key.kind === 'existing' && !key.authorizationKey) return null;
-    if (ttl <= 0) return null;
-    const cached = map.get(key.key);
-    if (!cached) return null;
-    const age = nowMs() - cached.atMs;
-    if (!Number.isFinite(age) || age < 0 || age > ttl) {
-      map.delete(key.key);
-      return null;
-    }
-    return cached.result;
-  };
-
-  const recordRecentSuccess = (key: DaemonSpawnRequestKey, result: SpawnSessionResult) => {
-    if (key.kind === 'existing' && !key.authorizationKey) return;
-    if (ttlMs <= 0) return;
-    if (result.type !== 'success') return;
-    if (key.kind === 'new' && !normalizeNonEmptyString(result.sessionId)) return;
-    recentSuccessByKey.set(key.key, { result, atMs: nowMs() });
-    pendingTimeoutByKey.delete(key.key);
-  };
-
-  const recordPendingTimeout = (key: DaemonSpawnRequestKey, result: SpawnSessionResult) => {
-    if (key.kind !== 'new') return;
-    if (pendingTimeoutTtlMs <= 0) return;
-    if (!isSpawnWebhookTimeoutResult(result)) return;
-    pendingTimeoutByKey.set(key.key, { result, atMs: nowMs() });
-  };
 
   return {
+    hasInFlightRequests: () => inFlightByKey.size > 0 || requesterSettlements > 0,
+    async runWithRequesterSettlement<T>(work: () => Promise<T>): Promise<T> {
+      requesterSettlements += 1;
+      try {
+        notifyChanged();
+        return await work();
+      } finally {
+        requesterSettlements -= 1;
+        notifyChanged();
+      }
+    },
     readInFlightRequests: () => [...inFlightByKey.values()].map(request => request.promise),
     subscribeChanges(listener: () => void) {
       changeListeners.add(listener);
@@ -290,19 +270,17 @@ export function createSpawnRequestCoalescer(params: Readonly<{
     },
     run: async (
       key: DaemonSpawnRequestKey,
-      work: () => Promise<SpawnSessionResult>,
+      work: (freshCallerDemand?: AbortSignal) => Promise<SpawnSessionResult>,
       isAdmissionCurrent?: () => boolean,
+      callerSignal?: AbortSignal,
     ): Promise<SpawnSessionResult> => {
-      const recentSuccess = tryGetRecent(recentSuccessByKey, key, ttlMs);
-      if (recentSuccess) return recentSuccess;
-
-      const pendingTimeout = tryGetRecent(pendingTimeoutByKey, key, pendingTimeoutTtlMs);
-      if (pendingTimeout) return pendingTimeout;
-
       const existing = inFlightByKey.get(key.key);
       // A fresh Resume must wait for retired work through the existing Session
       // lane, then run with its own admission instead of inheriting a refusal.
-      if (existing && (existing.isAdmissionCurrent?.() ?? true)) return await existing.promise;
+      if (existing && (existing.isAdmissionCurrent?.() ?? true)) {
+        existing.freshCallerDemand?.addCaller(callerSignal);
+        return await existing.promise;
+      }
 
       if (key.kind === 'existing' && key.authorizationKey) {
         const activeKey = inFlightKeyByAuthorizationKey.get(key.authorizationKey);
@@ -318,6 +296,7 @@ export function createSpawnRequestCoalescer(params: Readonly<{
       const previousInSerializationLane = key.kind === 'existing'
         ? serializationTailByKey.get(key.serializationKey)
         : undefined;
+      const freshCallerDemand = key.kind === 'new' ? createFreshSpawnCallerDemand(callerSignal) : undefined;
       let promise!: Promise<SpawnSessionResult>;
       promise = (async () => {
         try {
@@ -328,11 +307,9 @@ export function createSpawnRequestCoalescer(params: Readonly<{
               // A failed predecessor must not poison subsequent exact requests.
             }
           }
-          const result = await work();
-          recordRecentSuccess(key, result);
-          recordPendingTimeout(key, result);
-          return result;
+          return await work(freshCallerDemand?.signal);
         } finally {
+          freshCallerDemand?.dispose();
           const ownsInFlightKey = inFlightByKey.get(key.key)?.promise === promise;
           if (ownsInFlightKey) {
             inFlightByKey.delete(key.key);
@@ -354,7 +331,7 @@ export function createSpawnRequestCoalescer(params: Readonly<{
           }
         }
       })();
-      inFlightByKey.set(key.key, { promise, isAdmissionCurrent });
+      inFlightByKey.set(key.key, { promise, isAdmissionCurrent, freshCallerDemand });
       notifyChanged();
       if (key.kind === 'existing') {
         serializationTailByKey.set(key.serializationKey, promise);

@@ -26,7 +26,248 @@ composable parser as `AgentExecutionTargetV1Schema`. Plugin `readSession`
 returns its admitted metadata target separately from catalog presentation;
 an unknown or unavailable target stays absent.
 
+Review engines that drive another Agent declare `runnerAgents` on their Agent
+contribution in 0.3 development source. Each entry names an exact Agent target
+and the Provider protocols that engine can drive. The Review inventory projects
+that declaration, with `runnerSelection: 'perMember'` for panel engines. The
+launcher uses the runner's existing model and account picker, including Team,
+Provider, Connected Account and explicit Machine-login routes. Each engine
+reviewer carries its `runnerAgentTarget`, `modelSelection` and `connectedServices`
+in the ordinary mixed roster; repeated panel members retain independent choices.
+The Execution Run host carries the admitted runner through start and resume to
+the engine's SDK open request. Its existing Provider and Connected Account owners
+prepare credentials and native home for that runner, while the runtime target
+and Run identity remain the review engine.
+The engine's execution-run capability describes the workspace-write policy its
+native invocation actually enforces. A selected runner's direct Agent capability
+does not replace that execution-surface guarantee.
+
+Native Review runtimes read per-invocation options through
+`readReviewEngineOptionsV1` from `@happier-dev/plugin-sdk/reviews` in 0.3
+development source. Profile admission uses the same Review input owner. The
+selected reviewer's `options` take precedence; retained engine maps use that
+reviewer's exact engine id. Direct Runs without a single engine reviewer retain
+their explicit engine-map key, and the existing legacy decoder handles pre-roster
+`engineIds` inputs.
+
+For unnamed Voice Session creation in 0.3 development source, the inventory's
+`defaultTargetKey` comes from the shared backend preference owner using the
+selected Machine and Account's Agent readiness. The inventory Action acquires
+that readiness through the existing Machine inventory owner, including a cold
+Home call without a mounted Agent picker; the owner reuses its scoped projection
+and probe caches. A ready Agent takes precedence over an unavailable automatic
+default. Explicit Agent choices remain unchanged. If readiness is supplied but
+no Agent is ready, the shared selector returns no automatic default and the
+inventory omits `defaultTargetKey`; creation does not attempt an unavailable
+remembered Agent. An inventory listing without a Machine also omits that key:
+it cannot establish execution readiness. Preference-only selection without
+Machine readiness still retains the remembered choice for display and repair.
+
+Voice backend listing uses the Start-admitted Machine and Home when tool
+arguments omit the Machine. Realtime and Local consume the same admitted
+attempt snapshot and shared handlers; later execution preferences do not move
+that context. An explicit Machine still takes precedence. Scoped listings
+return their exact `executionTarget` and each row's inventory-owned `readiness`,
+alongside the ready `defaultTargetKey` when available. Unnamed-Agent creation
+omits `agentTarget` so the host binds this default; the Voice Provider's name
+does not select a coding Agent.
+
 ---
+
+## Local Voice Agent functions (0.3 development)
+
+Voice keeps one fixed Agent selection. Switching targets clears its explicit
+model and Connected Account choices. Start and carrier creation project
+older saved bindings against the destination Agent's declared services before
+execution. The persisted settings shape stays the same.
+
+Legacy Voice Chat imports use the shared resolved Agent catalog for selection.
+The existing Provider model picker admission decides whether both imported
+models can be used with that exact Agent target. Voice preserves the selected
+catalog identity and never substitutes a particular Agent for the import.
+The shared settings Action owner imports the released Chat configuration through
+`settings.invoke` on `voiceConversations.agent`. Public Agent selection through
+`settings.set` also prepares the import and completes selection through that owner;
+Saved Secret promotion retains its own approval admission.
+
+Local Voice uses the same Happier Action catalog and admitted Session tool surface
+as coding Agents. OpenCode (server and ACP), Claude, Pi, Muse and configured ACP
+reach Actions through their existing MCP, native-extension or shell tool delivery.
+Action discovery and execution preserve the Run's active-turn permission authority
+and return canonical results; Voice does not need a separate ACP bridge.
+
+An Agent may additionally declare `capabilities.sessions.functionTools: true` for
+native host-function delivery on fresh Session creation. Codex uses that transport
+to queue Actions for the connected Voice UI. The descriptor selects transport,
+never Voice eligibility. Cold retained Sessions use the shared Action surface.
+The runtime's `functionToolsDelivered` acknowledgment verifies delivery only when
+native functions were requested.
+
+Voice invocation authority belongs to the Account Action front door. Local Voice
+Start captures that existing invocation once through the signed requester path;
+the Run's tool binding and native UI transport consume the same admission.
+Shared MCP calls retain the Voice surface, including mounted-client Actions,
+without granting authority from the `voice_agent` intent. Ordinary Session MCP
+calls retain Agent automation authority.
+
+Voice follow-ups default to the app's bound coding Session. Shared MCP keeps
+an omitted Session target open for the app to resolve. Choosing the
+Session creation Action starts a separate Session. Voice passes a spoken model
+name for that Session to the spawn Action, which resolves it against the
+selected Agent and Machine before creation. If the name has no clear match,
+Voice reads back the available choices and submits the exact selection after
+the person chooses. Creation and input acceptance are receipts. The reply or
+Session status supplies the work outcome and any typed failure cause. Voice preference
+requests use `settings.list` with a title query and then `settings.get` or
+`settings.set` with the returned anchor.
+
+## Kimi background continuations (0.3 development)
+
+Kimi's session-directory owner resolves indexed `sessions/<workspace>/<session>`
+locations against the current native home. Journal attachment and external history
+share that resolution, so an index written through a removed launch-home alias
+still reaches retained state. The actual journal must remain inside current
+session storage; a missing directory still reports the typed continuity cause.
+
+Kimi's custom runtime leaf composes the shared ACP runtime with the host's
+existing file-follow service through an exact journal-path grant scoped to the
+active ACP source lifetime. ACP remains the execution, filesystem, and
+permission transport; the plugin decodes the same session's versioned wire
+journal to supply task-origin continuations omitted by Kimi 2.4.1's ACP stream.
+Journal protocol 1.5 is supported. Unknown protocols, replacement, truncation,
+and read errors fail the session; historical records are skipped on load.
+
+The shared ACP and [host turn owners](runtime-core.md) correlate exact task
+descendants to admitted parent tool calls. A continuation retains its original
+permission context for host-mediated effects. Kimi applies its native approval
+mode session-wide. New, loaded, and forked sessions verify native `default`
+(manual approval) before applying the admitted Happier permission selection.
+The plugin declares the mapping once for catalog and runtime use. Safe YOLO
+selects advertised `yolo` and YOLO selects advertised `auto`, with manual
+approval as the fallback. Native approval requests in either delegated mode
+remain explicit.
+
+For Kimi Code 2.9.0 and newer, the shared ACP runtime exposes **Build** and
+**Plan** when the initialized session advertises Plan. The workflow picker and
+permission control share the native transport and admit distinct inputs. The
+shared interaction owner binds each plan review choice to its live request and
+gives Kimi its exact option ID. Kimi's acknowledgement on exit consumes the
+applied Plan override. The composer applies the current admitted Build approval
+mode before the next prompt. Cancellation closes and reloads the native session
+to stop pending tasks as well as active continuations. A detached idle shell
+creates no second activity owner.
+
+## Structured questions (0.3 development)
+
+The canonical transient question declaration carries optional `minSelections`
+and `maxSelections` for multiple-choice questions and `allowNote` for a separate
+comment. Selection bounds count selected options only. Custom text and notes do
+not satisfy a selection minimum or consume its maximum.
+
+Session question responses keep their existing per-question `answers` arrays.
+Optional `answerDetails` preserves `freeText` and `note` separately under the same
+question ids through the public Action, Session RPC, SDK, and native interaction
+result. Existing clients can continue sending the original answer arrays.
+
+The shared ACP native permission policy keeps the `question` interaction
+available in read-only and planning Runs. Asking the person does not permit
+workspace changes: native edit, write and shell permissions remain denied.
+
+## Session compaction capabilities and preferences (0.3 development)
+
+The Agent definition owns `capabilities.sessions.compaction`: `events: true`,
+optional `manual: true`, and optional `idle` support. Protocol's
+`AgentSessionCompactionCapability` is the shared descriptor; bundled manifests,
+Agents projections and the public runtime SDK consume that declaration. There
+is no separate SupportLevel grammar or bundled manifest capability literal.
+An opened runtime's published capability takes precedence over the catalog;
+omitted or null compaction in that publication means unsupported. Before open,
+the plugin's existing terminal-presentation selection can supply the selected
+mode's descriptor without the host interpreting its opaque runtime descriptor.
+
+The shared Session-controls owner projects manual compact availability as
+`supported`, `unsupported` with the existing `unsupported` reason, or `unknown`
+when capability evidence is absent. Session status, the plugin UI Session reader
+and composer suggestions consume this result. A published events-only descriptor
+does not enable manual compact; native compact execution retains its own refusal.
+
+In 0.3 development, the opt-in `codingPromptBehaviorV1.sessionCompactionNudge`
+preference defaults off. The shared base prompt reads the published Session
+metadata's manual capability and, when the compact tool is available through
+native delivery, adds a short reminder using its delivered name. Shell-bridge
+delivery omits the reminder. Manual support does not imply support for optional
+instructions; native implementations retain their typed refusal.
+
+The base prompt's "Plan steps" block follows the Agent's declared work-state
+sources (its own todo/task list, otherwise the Happier checklist tool). The
+Account preference `codingPromptBehaviorV1.planStepsGuidance` (default on)
+omits that block entirely. `codingPromptBehaviorV1.visualSuggestions` (default
+on) controls only the "when to show a visual" paragraph of the visual guidance;
+the authoring mechanics stay in every native and shell-bridge delivery so an
+explicit request still works. `codingPromptBehaviorV1.sessionStatusGuidance`
+and `codingPromptBehaviorV1.decisionRequests` (both default on) omit the
+"Session status" and "Ask for a decision" blocks respectively; both blocks keep
+the Happier-tools gate, and turning status off leaves "Plan steps" to
+`planStepsGuidance`. None of these four preferences has a Launch Profile
+override.
+
+Before a Session opens, the UI reads the configured runtime through the plugin's
+`sessionExtras` behavior declaration and the shared registry resolver. A declaration
+can omit `outputKey` when it selects a runtime without adding a spawn option;
+`booleanValues` maps boolean preferences to runtime kinds and `defaultValue`
+handles an absent preference. Claude maps `claudeUnifiedTerminalEnabled` to
+`unifiedTerminal` or `agentSdk` here, so native mode omits the host cache-window row.
+
+The host owns three deliberate per-Agent Account preferences through
+`agentPreferenceStorage`: `sessionIdleCompactionEnabledByTargetKey`,
+`sessionIdleCompactionMinContextTokensByTargetKey`, and
+`sessionIdleCompactionCacheWindowOverrideMsByTargetKey`. The same
+`resolveIdleCompactionPreference` resolves descriptor defaults and explicit
+values for UI and CLI. The CLI captures the resolved preference once when a
+Session starts and reuses it across native reopen. Preference changes apply to
+the next Session. Observed context size, cache clocks and scheduling state never
+belong in these maps.
+
+Native-mode launch receives only enabled and a declared, honored minimum;
+cache-window overrides apply to host scheduling. Host mode uses the default
+minimum only when no explicit minimum is stored. Clearing a target restores its
+descriptor default; **Automatic** clears only that target's cache window. The
+maximum window is the platform's single-timer maximum, 2,147,483,647 ms; invalid
+values are rejected rather than silently clamped. See the existing
+[settings Actions](actions.md#idle-compaction-preferences-03-development) and
+[runtime owner](runtime-core.md#idle-compaction-unreleased-03).
+
+This describes unreleased 0.3 development behavior, not loaded-runtime or release
+certification. Nondeclaring Agents and finite Execution Runs have no idle
+Session preference or scheduler.
+
+## Settings home (0.3 development)
+
+`AgentSettingsIndex` renders the existing `AgentCollectionList` as a home beside
+the rail or a page on narrow layouts. The root no longer redirects to a
+last-visited or first Agent. The rail's All entry returns to that root;
+explicit Agent routes retain their current details, setup, authentication and
+model owners.
+
+`useAgentAdministrationCatalog` remains the definition and exact administration
+target authority. `useAgentCollection` joins that catalog with the selected
+Machine's inventory; an Account definition does not prove an installed or
+authenticated binary. The home reuses this collection rather than probing each
+card. Beside the home, only the rail exposes the mounted filter/query Action
+owner; the home withdraws its registration's presentation demand so one Action
+cannot ambiguously select between two visible copies. See
+[Settings column filters](actions.md#settings-column-filters-03-development).
+
+The home’s Models section projects Provider rows from the same admitted
+`projectProviderDeclarationDetail(...).worksWith` facts used by Provider Add.
+It considers the home’s enabled Agent targets and exact selected-Machine
+declarations, or bundled Account declarations when no Machine is selected.
+An unanswered Machine projection supplies no compatibility evidence. Each row
+retains the supporting Agent/model and experimental compatibility result; a
+positive fit does not certify every model or an installed, authenticated Agent.
+Opening a row uses the existing Provider authoring route. This projection adds
+no connection read, model probe or catalog refresh; final Models composition
+and loaded-runtime acceptance remain part of the 0.3 development UI work.
 
 ## Key concepts (shared language)
 
@@ -37,7 +278,7 @@ an unknown or unavailable target stays absent.
   - A **bundled first-party** Agent keeps its unqualified released identifier (`claude`, `codex`, `ohMyPi`, …); those ids already travel in persisted Sessions, CLI subcommands and wire targets, and the bundled set is generated and collision-free.
   - An **installed** Agent is routed by its qualified key `"<pluginId>/<localId>"`, so its catalog entry, engine resolution, runtime lease, CLI subcommand and execution target are all plugin-scoped. Two plugins declaring `assistant` therefore both project and activate; neither displaces the other.
   - Consumers that need the author's local id read `contribution.identity.localId`. Never re-derive a local id from a routing id.
-  - The inverse direction has one owner too: a consumer holding a durable identity resolves the routing id through the registry index `agentRoutingIdentity.ts#indexAgentRoutingIdsByContributionIdentity` / `#readAgentRoutingIdForContributionIdentity` (External Sessions durable records use `apps/cli/src/api/session/external/linking/qualifiedLinkIdentityRegistry.ts#resolveCurrentExternalSessionAgentRoutingId`). Never compare a routing id against a bare `localId`: that comparison only ever matches bundled Agents and silently rejects every installed one.
+  - The inverse direction has one owner too: `packages/agents/src/agentRoutingIdentity.ts` owns `indexAgentRoutingIdsByContributionIdentity`, `readAgentRoutingIdForContributionIdentity`, and `resolveAgentRoutingId`; the CLI registry re-exports them. The resolver accepts either an existing routing id or an exact qualified contribution address and returns the routing id assigned by the supplied current catalog. In 0.3 development, the Session picker and daemon continuation owner share it: qualified picker identities can address bundled runtimes without stripping installed identities or conflating plugins with the same local id. External Sessions durable records use `apps/cli/src/api/session/external/linking/qualifiedLinkIdentityRegistry.ts#resolveCurrentExternalSessionAgentRoutingId`. Never compare a routing id against a bare `localId`: that comparison only ever matches bundled Agents and silently rejects every installed one.
   - In 0.3 development, selectable Agent targets use `agent:<pluginId>/<localId>`. `packages/protocol/src/backends/targets/backendTargetRefV2.ts#buildBackendTargetKeyV2` owns key formatting for both durable targets and routing refs; Custom ACP selections append `:definition:<encoded definitionId>` so two definitions of the same contribution remain distinct. Predecessor configured keys are read at the compatibility boundary. The CLI Action inventory emits contribution identity, and Action options and UI engine readers share that key owner. Enumerating or parsing an option does not resolve a runtime routing id: dispatch carries the structured Agent target to the host catalog, and the existing Agent-start admission policy still applies.
 - **CLI executable**: the Agent's manifest `cli.executable.binaryName` and declared alternatives feed the canonical CLI resolver used by detection and launch. `detectKey` is a legacy bundled-Agent projection, not a separate executable-resolution authority.
   - Source of truth: the admitted Agent contribution's `cli.executable`, projected by `agentCliMetadata.ts` into the CLI runtime descriptor.
@@ -49,6 +290,25 @@ an unknown or unavailable target stays absent.
   - Convention (CLI): `cli.<agentId>`, `tool.<name>`, `dep.<name>`.
 - **Checklists**: higher-level groupings of capabilities that the app can render as guided setup steps.
   - Convention: `new-session`, `machine-details`, `resume.<agentId>`.
+
+In 0.3 development, an Agent may declare `sessionModeDescriptor` on its public
+contribution. The daemon carries that declaration into the resolved client
+catalog. Permission intent normalization consumes the resolved descriptor;
+`plan` retains its behavior selection only for declared `agent-modes`, while an
+absent descriptor or other semantics normalize it to `read-only`. Planning
+retains the read-only privilege ceiling. Native permission labels remain owned
+by the Agent's declared native mapping rather than a host Agent-name group.
+A descriptor may supply `agentModeIds` to identify the native modes that carry
+Agent behavior. The shared resolver returns an empty Agent mode for other
+native IDs when the list is supplied. Antigravity declares `plan`; its approval
+levels continue through its permission mapping. A descriptor without the list
+keeps its native mode IDs.
+
+The optional `planModeId` identifies an exact native Session mode for the
+Happier Action ceiling. Session MCP uses that classification alongside the
+existing effective permission. A Read-only permission still applies its own
+ceiling when the Agent is in Plan. The catalog leaves unclassified mode IDs
+to the existing permission policy.
 
 In 0.3 development, an Agent's manifest `providerRequirements` also supports
 Account-only Provider model browsing. The existing bundled-plugin generator
@@ -63,11 +323,183 @@ runtime confirmation; Account-only rows do not prove that the Agent can run on
 any machine. See [Providers](providers.md#provider-connections) for the Account
 catalog writer and declaration-only model projection.
 
+### Muse Agent (0.3 development)
+
+The Muse plugin owns the `muse` Agent, its vendor installer, native MSP adapter
+and model catalog. A selected Session launches `muse serve` through the admitted
+Machine's Exec service. The SDK JSON-RPC client owns stdio transport; the plugin
+checks the MSP envelope version once and treats the native fingerprint as
+diagnostic information. Native login/home materialization belongs to the
+Connected Account owner and is shared by model discovery and Session launch.
+
+Muse is an executable Agent; the Muse account's model-source and gateway uses
+remain separate contributions. Its demanded native model catalog preserves all
+returned IDs, including contributor variants and their native descriptions.
+An explicit unavailable default returns a typed model-selection failure rather
+than choosing another account or rewriting the model. Install/update uses the
+ordinary vendor recipe, with explicit consent and canonical executable resolution.
+Ordinary native launches disable
+auto-update. On isolated Machines, finite native-history callbacks use the
+existing requester-native-operation owner to select the member identity and
+workspace and retire its operation resources. Independent reads retain that identity's native
+home; they do not borrow an active Session's launch.
+Native resume identity remains the existing runtime descriptor's provider Session
+ID. Reachability uses the declared native inspection hook, separately from
+file-copy authority. Forks retain the source workspace; a managed child allocation
+requiring relocation is unsupported. Message forks require an actual completed
+native turn checkpoint in the existing transcript anchor; imported messages without
+one return the existing typed invalid-request result. No host turn IDs or cuts are
+reconstructed from history text.
+
+In 0.3 development, `resolveManagedSessionDefaults` independently resolves the
+native Agent sandbox selection. An Agent declaring native sandbox support defaults
+that sandbox off on a Machine whose opened metadata has the O-MACH-owned
+`isolationV1` fact, read through `readMachineIsolationV1`. The Machine's Isolation
+policy may enable it with `isolationPolicyV1.agentNativeSandboxEnabled`; an absent
+setting means off. An explicit sandbox choice wins. Enabling it requires both
+the Agent's declared native sandbox capability and the selected sandbox type's
+`sessionPlacement.supportsAgentNativeSandbox` declaration. For a retained enrolled
+guest, the controller records that support in `isolationV1` at enrollment using
+the qualified provisioner and its retained launch choices. Fresh Sessions and
+detached Runs use the same capability decision. An incapable type
+returns `unavailable` with `not_available_in_sandbox_type`, displayed before
+launch. Hosts without the isolation fact retain their native defaults. The resolved
+sandbox choice preserves permission intent; plugins translate it to their native
+sandbox/profile, and the existing launch and Session permission presentation
+reports it. Codex's canonical permission mapping pairs sandbox-off read-only turns
+with `untrusted` approvals, including causal ceilings imposed by a source Session,
+workflow or channel sender. Native command and write requests reach Happier's
+existing approval owner. Writable turns retain their mode. A retained native resume
+profile remains authoritative when no replacement configuration is selected.
+
+Muse's permission mapping is shared by Session and finite Run startup, resume,
+fork and runtime configuration. Default uses `:ask-me` with `promptUnmatched`;
+safe-yolo keeps that sandbox with `onRequest`; yolo uses `:unrestricted` with
+`allowAll`. Read-only, normalized plan and explicit workspace-write denial use
+`:read-only` with `promptUnmatched`. An explicit resume selection replaces the
+retained profile; omission preserves native authority. Fork profile selections
+use the existing native release/resume construction before exposing the child.
+Running Sessions can change approval mode within their admitted profile, including
+during a turn for subsequent actions. Profile changes return the existing
+unsupported configuration result and apply to the next Session; they never
+silently restart a running Session.
+
+Muse advertises native MCP delivery. The existing host resolver supplies selected
+server descriptors; the adapter requires the native `sessionMcp` grant before
+opening the configured conversation. For a fork with selected MCP servers, the
+adapter waits for the child's native release outcome, then resumes that same
+child with the selected configuration. A failed release returns a typed
+client-start cause. Native approval choices retain their native IDs. A
+catalog-persistent MCP choice uses the shared choice builder and applies the
+catalog follow-up after the native grant succeeds; the adapter sends the
+captured native grant ID to Muse.
+
+For a completed turn with observed calls to configured MCP bindings, Muse
+publishes partial Usage evidence with per-server call counts. The observed MSP
+frames do not identify the tool inventory delivered to the model, so complete
+coverage and schema byte counts remain unavailable.
+
+These are unreleased development-source integrations, not stable-release or
+authenticated native-platform certification claims.
+
+### Additional Provider bindings (0.3 development)
+
+Gemini CLI, Kilo, Droid and Copilot CLI contribute Provider
+adapters through the same Agent registration and Protocol compatibility owner
+as Claude Code, Codex and OpenCode. These are development-source integrations,
+not claims about stable release availability or authenticated native CLI QA.
+The Agent's declared wire protocols and credential transports determine which
+connections it can use; a gateway's brand alone does not establish compatibility.
+
+Kilo maps the selected model to its native qualified Provider/model id and maps native facts
+back through the existing model projection hooks. Gemini and Copilot consume
+process-only environment overlays. Provider changes use restart semantics.
+Droid's ACP startup requires Factory authentication. Its Agent declaration
+omits standalone Provider support, so the shared compatibility owner
+reports `agent_external_providers_unsupported`.
+
+DeepSec review Runs also consume this binding through the existing Execution
+Run launch owner, rather than becoming general coding Sessions. Its development
+adapter accepts credentialed OpenAI Responses through the Codex harness only;
+the endpoint must end in `/v1`, with no query or fragment. Arbitrary public
+headers, unauthenticated routes and other wire protocols are refused. The
+selected key stays in the child environment; native private Codex configuration
+contains an environment-key reference. Explicit conflicting harness choices
+fail with `deepsec_provider_harness_mismatch`. Unbound gateway runs retain their
+existing launch path.
+
+Gemini selects API-key auth in the copied User settings only. Its native
+System/defaults/workspace auth facts must preserve that selection, otherwise
+the launch returns a typed refusal. Bound no-tools launches do not displace
+native System policy. Gemini uses the native ACP `session/set_model` method,
+not an assumed model config-option method.
+
+Agent Provider adapter registration remains tied to the admitted plugin
+occurrence and generation. Plugin-owned wrappers use the existing host ACP
+composer when native configuration requires process-only launch arguments;
+they do not create another Session lifecycle owner. Native configuration
+substitution syntax in catalog data is escaped or refused where it would expand
+an environment variable or file; only the adapter authors credential references.
+
+Pi and Oh My Pi accept credentialed OpenAI Responses bindings in 0.3 development.
+Pi's MCP extension bounds flattened provider tool names to the published
+[OpenAI function-name limit of 64 characters](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
+also observed on Muse Spark. Oversized names receive a readable prefix and a
+stable SHA-256 suffix. MCP calls retain the original server tool name; the Pi
+RPC reader restores canonical names for approvals, transcripts and usage.
+Their plugin adapters register the selected model in a private native home,
+forward the admitted endpoint and public headers, and keep credentials in child
+environment values referenced by native configuration. Native model owners
+supply defaults for metadata the Provider did not declare. Oh My Pi retains its
+native ACP launch and model acknowledgement path; changing the Provider binding
+uses Session restart semantics. Its native string configuration cannot preserve
+an empty public-header value, so materialization refuses that input; nonempty
+values remain literal, including command and environment substitution syntax.
+Native candidate catalogs remain unverified
+until the canonical account catalog owner observes the selected account.
+
+Custom ACP definitions do not inherit another Agent's Provider adapter merely
+because their command launches that executable. Qwen's native Provider catalog
+can override process endpoint choices, while replacing its System settings file would discard managed policy;
+its native custom Provider support therefore does not yet supply a safe generic
+binding. Kimi's current multi-Session ACP server requires native OAuth
+before opening a Session. CodeBuddy's native managed product configuration can
+override routing and also carries security policy, so it cannot simply be
+cleared to force a binding. Cursor editor BYOK does not establish CLI support.
+These paths retain native configuration rather than advertising a generic
+Provider binding. See [Providers](providers.md#protocol-and-capability-matchmaking).
+
+Cloudflare's development Responses contribution uses Codex's existing custom
+header materializer and native OpenAI model spelling. Its isolated Codex
+0.162.1/Linux check covers native model listing, streamed tool continuation and
+explicit reasoning effort without an OpenAI key. Vendor/model capability stays
+experimental until independently established. OpenCode's Responses driver
+requires an upstream Authorization key; its Agent declaration and materializer
+refuse gateway-only custom-header authentication through the shared matcher.
+Chat retains its arbitrary validated secret-header support. OpenCode
+1.19.0/Linux also completed isolated account Chat streaming, a real Read and
+tool-result continuation with the exact `openai/gpt-4.1` wire id, account bearer
+token, gateway-id and three public policies. This is native feasibility for
+that configuration; vendor/model capabilities and other Agents stay unverified.
+Copilot's current binding has no
+Responses protocol or custom policy-header support; FX and Gemini retain their
+own existing restrictions. See [Cloudflare Provider contracts](providers.md#cloudflare-ai-gateway-03-development).
+
 ### Session skills (0.3 development)
 
 The lazy Agent declaration projects `capabilities.skills`; the host's single
 runner resolver selects native session-directory delivery or the existing
 Action-backed index. A documented mechanism alone does not enable injection.
+The shared Session prompt producer includes full Happier built-in guides inline
+only for explicit Session skill selections, for both delivery kinds. Inherited
+skills keep descriptions; both native and index delivery advertise the existing
+`skills_read` tool to load matching skills on demand. This session-bound read
+returns the admitted body directly without a shell read of `SKILL.md` or a read
+approval; Codex's existing first-party tool auto-approval includes it. Agents can
+also use explicitly selected guidance directly. It consumes the same skill plan: Off, excluded,
+masked and unavailable guides are omitted. Native files remain available; Account
+and plugin skills retain their existing delivery. This does not change shell
+approval policy.
 Pi's probed `--skill` path supports session-directory delivery but not native
 disables or live reload. Gemini 0.64.0's no-login discovery supports its private
 home: session items join `.agents/skills`, existing native children remain linked,
@@ -200,8 +632,21 @@ target reader maps the 0.2 `{ kind: 'configuredAcpBackend', backendId }` selecti
 to this contribution and the same definition id; new requests and writes use the
 strict current target.
 
+The current configured selection owner also supplies the qualified contribution
+key, runtime descriptor, runtime authority and Session flavor. Machine inventory
+and install jobs retain that key with the definition id, within the admitted
+Account's existing namespace. CLI dispatch resolves the declared routing id
+separately; a local `custom-acp` routing or retained descriptor does not become
+the current published instance identity.
+
 Configured definitions can declare `runtime.permissionModeMapping`, using the
 same strict permission-intent mapping schema as authored ACP contributions.
+Each value may be a native mode id, `null`, or an ordered nonempty list of
+native mode ids. Lists choose the first candidate advertised in the opened
+Session's `availableModes`; an absent advertisement or no matching candidate
+refuses configuration before prompting. The order is the declaration's
+preference, independent of the Agent's advertised order. A native mode override
+continues to take precedence until cleared.
 The Account launch owner projects it through
 `configuredAcpRuntimeConfiguration` into the existing ACP definition; catalog
 edits and transfers preserve it. `runtime.stderrRules` remains optional and
@@ -211,6 +656,11 @@ a concrete native mapping for its resolved intent and refuses before prompting
 when that mapping is absent or null; a default native mode or capability hint
 does not establish permission semantics. This is a 0.3 development-source
 extension of the existing Account catalog, not another policy or runtime owner.
+Candidate lists require the matching development host; older strict readers
+reject this new authority-bearing shape rather than ignoring it. The Manifest V2
+declaration and SDK runtime API 1 remain closed under the unpublished
+[SDK direct-cut contract](compatibility.md#sdk-protocol-evolution); this adds no
+released client update floor or rollback adapter.
 
 Custom ACP currently declares no Connected Account purposes. In 0.3 development,
 Connected Account discovery and launch options therefore return no compatible
@@ -223,6 +673,11 @@ own native authentication configuration. It does not inherit the OpenCode
 Agent contribution's Connected Account purposes or Provider-binding adapter.
 Use the OpenCode Agent target when selecting its supported Connected Accounts.
 
+In 0.3 development, requester launches that cannot inherit the custodian's native
+Account state use the shared native-home materializer with an isolated `HOME`.
+The Custom ACP contribution declares no native configuration, state or credential
+files to import into that home.
+
 In 0.3 development, configured definitions carry a typed `launch` (`command`,
 `npm`, `archive`, or `uv`); the stored reader folds predecessor `command`/`args`
 into a command launch. `resolveAcpLaunch` is the single CLI launch owner.
@@ -232,6 +687,11 @@ Agent CLI installer and its declared package bin, while archive definitions use
 the descriptor-taking runtime installables adapter. Session launch installs a
 missing managed definition on first use, then resolves it again before spawning.
 Probes resolve installed launches without installing a missing definition.
+The development command editor's **On your machines** check invokes
+`agents.acp.backends.upsert` with `dryRun: true`. It checks the unsaved command
+through the existing machine capability probe and writes no definition or
+install. Each row distinguishes found, missing, offline and unknown; an explicit
+check retries the probes, and editing the draft invalidates the displayed result.
 Pinned uv definitions use host-managed uv with managed Python and tool directories
 inside the definition's version root; a system uv or Python is not required.
 Managed launches use Account + definition id + version roots. Pin changes acquire
@@ -258,6 +718,32 @@ catalog can retain the container for administration, but selection, allow-list,
 review and Voice inventories use concrete targets. Target schemas and key
 formatting remain strict and require the definition id.
 
+In unreleased 0.3 source, review eligibility is projected by the CLI's
+`buildReviewEngineInventoryItems` owner for executable Session and Run Agents,
+including configured ACP targets. Native JSON support is not an admission
+requirement for a generic review: the shared ReviewProfile prompt, parser and
+repair turn remain the output contract. Native schema delivery is an optional
+transport improvement. Review starts consume the selected profile's inventory
+retention policy; ephemeral engines do not acquire follow-up support merely
+because they were launched through `review.start`.
+
+The demanded `review.engines.list` result consumes the existing Machine Agent
+readiness owner for setup and unavailable reasons. Setup-required reviewers stay
+in the roster; Account-disabled filtering remains a separate explicit choice.
+A capability snapshot alone does not establish the Machine's authentication
+readiness. Clients consume the projected readiness rather than probe again.
+The inventory offers narration when the selected launch model has structured
+output support in its native or Provider catalog. A selectable engine whose
+model lacks that evidence still supports findings.
+
+Captured review scope belongs to `reviews/scope/resolve.ts`, which consumes
+the retained comparison metadata or admitted PR revision range before ambient
+workspace state. All adapters consume that resolved scope. Finding
+`scopeAttribution` belongs to the shared strict-output normalizer, not the
+engine or a UI reader: it uses positive captured before/after location evidence
+and keeps incomplete, conflicting and unlocated findings unknown. Review
+history and a Seen before link do not establish pre-existence.
+
 In 0.3 development, `backendTargetRefV2.ts#readBackendTargetKeyV2` is the
 presentation reader for retained or derived targets. It returns the canonical
 key or `null` for an unresolved target, without selecting a replacement Agent;
@@ -267,6 +753,27 @@ validation. The Protocol Account-settings parser normalizes target-keyed maps
 before validating their values, so an invalid stored target does not discard
 valid neighboring preferences. Explicit canonical entries take precedence over
 predecessor aliases.
+
+Voice settings use the same catalog target projection as Voice execution for
+model preflight, preserving the configured definition instead of reconstructing
+a target from the presentation id. The public Voice Agent setting resolves
+catalog keys through the Protocol target reader before capturing the selection
+tuple. An unresolved presentation target stays unavailable in settings and the
+Session composer; it never becomes a substitute executable Agent.
+
+In 0.3 development, Voice Settings and readiness Actions read the canonical
+Agent inventory rather than overlaying a failed Voice attempt. A typed Agent
+sign-in refusal refreshes that inventory for the admitted Account and Machine,
+recomputing native and Account-pool readiness together. A different selection
+does not inherit the refusal.
+
+In 0.3 development, the Voice picker and public Settings Actions share bundled
+choices from `listSelectableBundledAgentExecutionTargets`. Saving a bundled
+preference does not require a reachable execution machine or a ready configured
+ACP catalog. Installed choices use the answering client's selected-machine
+catalog; configured ACP choices also require the Account's ready ACP catalog.
+The existing headless Settings Action path still serves bundled choices.
+Saving a preference does not establish execution readiness.
 
 The definition id survives picker selection and draft persistence/reopening,
 then the daemon admits the installed contribution and the exact catalog row.
@@ -401,6 +908,11 @@ there is no broad Agent-runtime contribution object or parallel catalog path.
 Bundled and installed Agents therefore enter through the same manifest and
 registration contracts.
 
+A Session host warms its runner modules during a hold. When a reader names the
+Agent, the catalog uses the current admitted registry or loads the Agent's bundled
+plugin and its referenced manifests. Readers that list Agents acquire the full
+catalog.
+
 In 0.3 development source, `catalog.acpRegistryIds` declares the ACP Registry
 identities corresponding to an Agent. The same catalog projection carries these
 discovery facts into the daemon's Agent projection and the generated cold UI
@@ -490,6 +1002,13 @@ rows. The CLI usage publisher returns a sent, skipped, or failed result and logs
 sanitized warnings for transport failures, including a disconnected legacy transport.
 It does not retain a retry outbox.
 
+Pi reports each completed assistant response against its active Happier turn.
+The live observation uses Pi's persisted message entry ID, which the native
+usage importer also uses. A turn that makes several model calls can therefore
+carry several usage observations. Session stats keep their cumulative scope
+and supply context and any history that the runtime did not witness, including
+usage before a resume.
+
 Claude's foreground assistant usage carries the explicit request turn from
 its SDK or unified terminal operation through the native runtime event and
 Session usage publisher. Historical replay, unbound sidechains and whole-Session
@@ -535,6 +1054,10 @@ then layers selected Connected Account materialization on top. The cold-probe sa
 removes unrelated ambient credentials; only explicitly selected profile/account material is added
 back before the Agent contribution runs. Model, mode, config-option, and passive-setup probes all
 consume that same environment and include the selected profile identity in their cache scope.
+In 0.3 development source, the sanitizer takes executable overrides, native-home keys and
+declared control keys from the selected Agent contribution. It preserves common operating-system
+keys without scanning the Agent catalog or admitting ambient authentication declarations. The
+shared passive-setup result is `AgentPassiveRealtimeSetupResultV1`; its wire shape is unchanged.
 In development source, every discovery method validates supplied Connected Account bindings;
 malformed input returns `connected-service-preflight-failed` before credential resolution.
 The app's shared capability invocation keeps CLI preflight replies under the daemon's native
@@ -556,21 +1079,47 @@ In development source, native execution-run structured-output admission uses tha
 with the Run's Connected Account selection and Saved Secret overlay. A retained
 Run probes under its requester Account and plugin occurrence, rather than the
 daemon's foreground credentials. The host-private offered-model request carries
-those selections. A failed or unreadable catalog returns `model_catalog_unavailable`,
-and typed snapshot or transport failures retain their cause; these failures are
-not reported as `model_structured_output_unsupported`. A successful observation
-still requires supported structured output for the selected model. Failed refreshes
-can retain usable last-good capability evidence, as the picker does.
+those selections. Its offered-model reader returns the published descriptor,
+including a last-good descriptor after a failed refresh even when structured-output
+support is unknown. Voice reads the same descriptor's published context window;
+an absent window does not acquire a default. An unreadable catalog, or a failed
+refresh with no selected-model fact, returns `model_catalog_unavailable`.
+Typed snapshot or transport failures retain their cause. Only the separate
+structured-output admission gate requires supported structured output for intents
+that require native schema delivery, returning `model_structured_output_unsupported`
+for unknown or unsupported capability. Generic Review instead retains its shared
+prompt/parser/repair fallback; unknown native support does not exclude a reviewer.
+Reading a model fact does not make that admission decision.
 A launch profile used only for prompt composition does not
 become an independent environment selection for this probe.
 
 In development source, an Agent's optional `preflightSessionControls.prepareLaunchEnvironment`
 reuses its native account preparation after the host admits the exact selected-account operation.
-It receives only that operation's Connected Accounts service and sanitized launch environment;
+It receives that operation's Connected Accounts service, sanitized launch environment
+and selected model ID when the caller has one;
 ordinary catalog callbacks continue to receive environment presence facts. The host removes
 prepared assets before retiring account materialization. Its complete prepared environment also
-retains explicit key removals; the daemon cannot reintroduce a removed native home. OpenCode uses the same qualified-account
-preparer for this path and Session launch, so pre-start discovery sees its native account config.
+retains explicit key removals; the daemon cannot reintroduce a removed native home.
+Preparation may append native command arguments containing public configuration or
+environment references, and may return the runtime's model catalog confidence.
+All command-backed catalog paths consume those prepared arguments; unverified
+account models remain withheld before static or fallback catalogs are considered. OpenCode,
+Pi and Oh My Pi use the same qualified-account preparer for this path and Session launch, so
+pre-start discovery sees the selected account's native configuration and request-auth assets.
+Oh My Pi declares its native credential environment destinations from its Connected Account
+purposes. Catalog probes and daemon launch prerequisites consume the same qualified launch
+materializer before running `omp models --json`; neither path performs separate account
+preparation or model discovery. Native AuthStorage inventories remain static candidate diagnostics;
+they do not establish selected-account model entitlement. Direct Session and execution-run opens use that same account
+preparation. A fresh native Oh My Pi launch with a selected Connected Account requires an
+explicit model or an admitted Provider model. Without one, preparation refuses before credential
+materialization or ACP startup with `agent_startup_model_reconciliation_failed` and the startup
+failure reason `model_selection_required`. Resume preserves the native model, and preflight
+listing remains available without a launch model. Sessions retain authority-change observation;
+finite runs release observation after native admission and retain their admitted credentials
+until explicit disposal.
+An unavailable catalog preserves an Agent's declared freeform selection capability, allowing
+an explicit model choice without treating discovery failure as proof that selection is unsupported.
 Explicit CLI model probes, including configured ACP definitions, run on the selected Machine.
 
 OpenCode server-mode model discovery reads the managed native server's provider inventory through
@@ -579,12 +1128,45 @@ a second discovery source. Runtime-id and equivalent concrete Agent-target probe
 observation; selected accounts, profiles, runtime variants and configured definitions retain their
 separate scopes. OpenCode ACP discovery uses the host's native Session-controls snapshot instead.
 
+In 0.3 development source, OpenCode's qualified account descriptors own its
+purpose, service, credential kind and native delivery facts. Its manifest,
+supported-service projection, request-auth origins and native credential
+suppression derive from those same descriptors. Adding account support changes
+that declaration and its native serializer together; it does not add a second
+eligibility list in model discovery or launch.
+
 In development source, a declared stdio ACP preflight command also supplies model, mode and
 config-option discovery through the same host process and authentication owner. These reads
 use the initial `session/new` snapshot immediately; command discovery alone waits for the
-matching `available_commands_update`. Model and mode choices fall back to config options when
-legacy arrays are empty or malformed, using the existing ACP control normalizers. Explicit Agent-owned
-control callbacks override this shared ACP behavior.
+matching `available_commands_update`. Model choices fall back to config options only when the native
+model snapshot is absent or invalid; an explicitly empty native model catalog is authoritative.
+Mode choices retain their config-option fallback for empty or malformed legacy arrays, using the
+existing ACP control normalizers. Explicit Agent-owned control callbacks override this shared ACP behavior.
+The same config-option owner resolves the model selector for preflight and running Sessions:
+an explicitly declared `modelConfigOptionId` is authoritative; without one, a dedicated model
+id/name takes precedence and a category fallback is usable only when unambiguous. Categories
+(`mode`, `model`, `model_config`, `thought_level`) are optional presentation hints, not required
+correctness inputs. Other `category: 'model'` options remain ordinary adjacent controls. For example,
+a Provider selector scopes the available models without becoming a model choice itself.
+The full advertised catalog keeps its array order, native ids, labels, descriptions, categories and
+groups. Controls for the observed current model project into that model's existing `modelOptions`;
+session-wide selectors remain independently discoverable in the config catalog.
+Native model ids are nonblank opaque strings: in development source, the model Action, Session
+selection references and transition coordinator preserve their exact bytes, including surrounding
+spaces. Provider-connection model ids retain their separate Provider validation rules.
+The catalog's optional `modelConfigOptionId` carries the producer-resolved selector identity through
+runtime events, Session metadata and preflight. An absent identity remains unresolved; clients do
+not infer it from category, names or a literal `model` id.
+Draft discovery carries optional `configOptionOverrides` through the existing preflight request and
+cache scope. The host applies standalone controls in native advertised order to its temporary
+`session/new`, consumes each successful setter's complete snapshot before the next control, then
+derives the model catalog again. The canonical model selector and model-scoped controls are excluded
+from this standalone pass. A failed setter returns the last accepted config/model observations with
+`refreshError` and the native `refreshErrorMessage`, preserving actionable guidance instead of
+presenting a static fallback as an applied choice.
+An accepted model snapshot, including an empty catalog, remains authoritative if a later setter
+fails; the existing same-scope cache cannot resurrect earlier choices. Its existing observation
+timestamp records that accepted snapshot, not a separate freshness or ordering guarantee.
 An Agent choosing ACP at runtime can use the optional host
 `probeDeclaredAcpSessionControls` method to consume that same normalized snapshot. Codex uses
 this path for ACP and its native `model/list` reader for App Server; a host without the optional
@@ -647,6 +1229,15 @@ response contract has only optional metadata in the
 the current protocol prefers
 [session configuration options](https://agentclientprotocol.com/protocol/v1/session-config-options).
 
+In development source, ACP Agents declare model catalog provenance with
+`models.catalogConfidence`. The shared catalog membership owner withholds
+unverified rows and model configuration choices while retaining native
+active-model state and controls for acknowledged model changes. Grok declares
+`account_unverified` for selected Connected Accounts because its native ACP
+catalog can contain bundled fallback rows without exposing whether account
+discovery succeeded. Its separate model-list preflight uses the normal native
+`models` command for selected accounts, as it does for native login.
+
 In the current development source, daemon model, mode and config probes demand the exact Agent
 registration from the authoritative plugin runtime and retain its lease for the operation.
 `withAgentPreflightCatalog` serves both capability RPCs and in-process Action inventories. The
@@ -658,12 +1249,31 @@ result. Standalone CLI probing without an authoritative runtime retains its decl
 behavior. Capability ingress normalizes current V2 and predecessor V1 backend targets through the
 canonical target normalizer before resolving probe context.
 
+In development source, native Claude model preflight resolves one endpoint and credential target
+from the Agent's ordered declaration. Explicit auth environment values precede the user settings
+`apiKeyHelper`; setup OAuth and the saved native login follow it. The plugin interprets effective
+settings sources through the canonical Claude settings reader. Only an enabled user settings helper
+runs during preflight, since project and managed helpers require separate workspace authority.
+Malformed JSON, a non-object user settings root, or a non-string helper setting is skipped, matching Claude's noninteractive settings behavior.
+The host executes an eligible helper as a shell command on the execution machine in the selected workspace directory. A configured helper failure shows the built-in catalog and an unavailable refresh without selecting another account.
+The host retains the containing request's cancellation and deadline through helper execution and HTTP
+body completion. Gateway prefixes and declared auth headers share the existing observation and cache
+owner. A file-backed Claude Cloud gateway sign-in takes precedence over a saved Claude.ai sign-in.
+Discovery uses the gateway's saved origin and requires its recorded TLS certificate pin in addition
+to standard verification. An expired credential, missing or changed pin, or conflicting explicit origin
+makes discovery unavailable. A saved Claude.ai sign-in is eligible only for the default endpoint.
+An explicitly selected Connected Account uses its existing authenticated observation path.
+
 Native model discovery in the app shares `sync/ops/modelDiscovery.ts` between the existing preflight
 hook and voice catalog requests. The same hook serves new-session details and the current session's
 deferred model picker, including inactive sessions. Opening the detail demands discovery; refreshing
 uses the existing machine capability RPC and does not resume the conversation. The native results
 remain integrated with the session picker's existing Provider groups and exact model-selection
 action. Display and native selection admission consume the same resolved catalog context.
+When the Machine returns a typed model-probe cause, the picker exposes it in Technical details.
+An unavailable Codex executable and an invalid app-server model-list response carry distinct
+diagnostics. A classified Codex model-list authentication refusal carries `agent_signed_out`
+for the probed Machine. A valid empty model list is still a successful observation.
 
 In the current development source, a custom native Session publishes its live model and mode
 facts through `context.session.services.models.bind(source)` and
@@ -783,6 +1393,27 @@ session-start event. Both use Pi's registry refresh and cache; explicit refresh 
 and only configured providers are selected. Current-model and thinking-value updates preserve the
 catalog observation time rather than reporting new membership.
 
+Pi's native registry supplies model candidates, not proof of ChatGPT account entitlement.
+Preflight labels these candidates as static diagnostics; runtime snapshots declare
+`catalogConfidence: 'account_unverified'` for the shared host membership owner to withhold.
+Current-model facts and explicit model commands remain separate from that membership.
+A new Session or finite Run with a Connected ChatGPT account therefore requires a concrete
+model choice and returns the existing `agent_startup_model_reconciliation_failed` refusal for an automatic default,
+with the closed `failureCause.failureReason: model_selection_required` and no automatic retry.
+The runner diagnostic, durable Session issue and launch Action retain that reason;
+choose a model through the existing model selector before retrying. Retained
+Sessions can resume their native model, and an explicit choice still uses Pi's model-selection
+path; the provider remains authoritative for whether that account accepts the chosen model.
+
+The additional Pi native account purposes (Kimi Code key, xAI key, Meta Model API
+key, Gemini key/Vertex service account and GitHub Copilot) use the same preparation
+for preflight, Sessions and finite Runs. Fresh launches require an explicit model
+qualified by one of the selected native providers; the same typed refusal covers
+an automatic default or a model from another provider. Vertex selects
+`google-vertex`; Gemini API keys select `google`. Resume reachability and
+next-prompt model changes retain their existing Pi owners. Muse subscription and
+Antigravity native routes remain undeclared pending their separate transport proof.
+
 Older Pi APIs without a completion receipt expose their structured local choices as a static/error
 fallback. That fallback cannot replace a previous successful dynamic observation. Offline, failed,
 or malformed discovery retains the last good list. Pi 0.84.4 can incorrectly report a successful
@@ -820,6 +1451,19 @@ identity. The existing ACP permission path cancels these requests before policy
 or execution; a launch-time tool policy is not a complete name inventory.
 Uniquely recoverable names still reach the live host policy owner, and built-in
 Happier binding names remain governed by the Action owner.
+For a recognized Happier Action, Session and detached Run permission handlers
+carry that owner's permission-mode decision into the exact offered native
+one-call choice. This does not grant shell access or bypass the Action's own
+authorization and confirmation; ambiguous or unavailable offered choices remain
+pending.
+
+In 0.3 development, Session and detached Run Happier tool execution also
+consumes the host Action permission decision. An effective Read-only or Plan
+permission refuses writes, external effects, and dangerous Actions before
+execution with `permission_exceeds_ceiling`, including calls delivered without
+a native permission offer. Read Actions remain available under their usual
+policy. Plan permission allows the existing mode and goal controls for the
+calling Agent's own Session under each Action's usual policy.
 
 In 0.3 development source, OpenCode's server runtime requires the Happier MCP
 bridge only when the Session or Run open request supplies it. Detached Runs may
@@ -834,6 +1478,14 @@ native tools extension for Sessions and detached Runs, including MCP-only launch
 without the built-in Happier bridge. The host's shared MCP resolver selects and
 materializes the servers; Pi writes the open-request record to its private 0600
 config and registers `mcp__<server>__<tool>` tools over retained stdio connections.
+For restricted permission intents, the extension consumes the canonical native-tool
+selection after MCP discovery, including the selected MCP and Happier bridge tools.
+It reapplies that selection at native turn start; Pi's static CLI allowlist would
+exclude the tools discovered later. The provider-request hook witnesses the actual
+serialized MCP tool names. Successful turns combine that inventory with native
+call identities to publish complete binding usage, including delivered tools that
+were unused. Missing or changing inventory remains partial; schema bytes remain
+unknown, as in Claude's native witness.
 Off tools are omitted at launch. Before each exposed MCP call, the extension's
 confirmation carries the native call id over the existing RPC dialog route.
 The host correlates it with the preceding tool-start event and requests approval
@@ -880,6 +1532,19 @@ arguments, credential environment keys or JSON credential paths, and whether a
 status command is noninteractive. These fields never select an Agent parser or
 transfer process, environment, filesystem, or credential custody to plugin code.
 
+For a separated Machine member in 0.3 development, launch preparation at
+`agentCliBinding.ts` resolves the Agent through the canonical member policy:
+endpoint path overrides and inherited `PATH` are ignored, while a member's
+declared user install or the managed install is accepted. The selected
+executable and JavaScript runtime, where required, are then qualified for the
+member's native UID and retained for launch. An owner-private binary or
+configuration cannot substitute for it. If no runnable install is available,
+launch returns `agent_cli_not_runnable`, names the Agent and asks the Machine
+owner to install it. The RunAs shim executes the prepared launch without
+selecting a different Agent binary or falling back to the daemon identity.
+Machine inventory describes its own probe identity; an owner-visible installed
+binary alone does not prove member readiness.
+
 In 0.3 development source, `cli.commandPolicy` also carries the closed
 `daemonAutostartDefault: 'preferLocalTui'` declaration. The same manifest
 projector supplies the command descriptor consumed by CLI dispatch for bundled
@@ -888,10 +1553,14 @@ an unset daemon-autostart preference stays disabled in a TTY, while an explicit
 preference, a daemon-started invocation, or malformed start-origin arguments keep
 their existing admission behavior.
 
-In the development daemon inventory, `installed` means the Agent's own resolved
-CLI executed successfully; a version string alone or an installed server dependency
-does not establish that fact. Required setup dependencies come from the selected
+In the development daemon inventory, `installed` records an admitted native
+runtime or a runnable CLI established by the launch resolver. Optional version
+metadata cannot revoke that executable fact, and an installed server dependency
+alone does not establish it. Required setup dependencies come from the selected
 runtime transport, not the list of executables a plugin is permitted to invoke.
+An admitted custom Session or execution-Run factory without a declared Session
+CLI is installed without a CLI probe; its launch owner still acquires the
+dependencies required for the selected execution.
 Inventory cache scope includes the manifest-declared executable lookup environment,
 including vendor bin roots and alternative-binary fallback controls, independently of
 whether the request also probes sign-in status.
@@ -912,9 +1581,78 @@ binding uses its own credential transport rather than requiring native CLI login
 
 #### Claude plugin runtime contracts (development)
 
+In 0.3 development, the Claude unified terminal keeps an accepted Happier turn
+open when Claude stops its foreground turn with detached tasks it launched still
+outstanding. The ordered native notification for one of those tasks links its
+follow-up to the same Happier turn. That turn settles on its final reply once the
+owned tasks have been accounted for, or on cancellation, failure or process exit.
+Session input results still use the accepted turn and its committed final reply.
+
+Claude resolves the config directory from explicit Session launch values and
+the Session host's inherited selectors. The native launch and Session runtime
+descriptor use that same selection. An explicit unset of `CLAUDE_CONFIG_DIR`
+keeps the vendor key absent.
+
+For an isolated Claude Session, Happier publishes the native resume ID and transcript
+path together after Claude's owned stdio submit hook and a matching new row in that
+file. The Session runtime captures the baseline before acknowledging the hook.
+The native filesystem process reads the one granted file as the member, inside the
+member's native home. A turn without a persisted row leaves the identity provisional.
+
+Claude session retention is owned by the Claude plugin's Account settings declaration,
+settings contribution and runtime account-settings hook. The generic daemon controller
+reads the existing scoped Account settings service, inventories native and materialized
+profile/group homes through their existing owners, and publishes hook results in machine
+state. Startup, reconnect, Account changes and completed materialization refresh the same
+controller; requester-bound materialization consumes the requester’s scoped settings service.
+The nullable policy leaves existing files unmanaged until explicitly selected. Applying a
+policy changes only user-level `cleanupPeriodDays` through the existing physical-file
+settings guard, preserving unrelated values and reporting malformed/unwritable files.
+Reports identify configured file values and their daemon source; they are not proof of
+running-process, project or organization policy. Local managed declarations are warnings,
+and offline reports remain last confirmed facts.
+
+An isolated Agent-member home receives the host-captured Account choice immediately
+before the member launches its provider, through the existing plugin editor. The private
+launch frame carries only that Agent's declared nonsecret callback settings. The member
+admits the selected bundled plugin from its executing CLI, checks plugin/Agent identity and
+plugin/CLI versions, and activates only that plugin. Missing or mismatched bundled code,
+and external callbacks without this same-build authority, produce a sanitized warning and
+skip this optional application without borrowing ambient Account settings. Persisted member
+settings survive transient credential cleanup; stopping management leaves them in place,
+and provider default removes only the retention key. The daemon's live report covers its
+host-owned native/profile homes, not an unobserved member launch or member-home success.
+
+Claude launch settings share one merger for raw `--settings`, required permissions and the
+shared-transcript-store retention safeguard. A separate configuration home sharing native
+`projects` cannot launch with a shorter period than an explicit native user-level value.
+The same physical settings authority retains deliberate launch overrides; isolated stores
+have no cross-home maximum. Native-home provenance follows the generic materialized
+environment contract, including direct terminal launches, rather than a Claude branch in
+host dispatch. Retention does not change Happier transcript storage or restore deleted files.
+
+Explicit Claude effort selections in 0.3 development remain explicit native launch
+arguments even when they equal the model catalog default, including exact admitted
+Provider options. An absent selection still inherits native settings. Launch and
+live controls share the plugin's effort resolver. Unified terminal convergence
+requires native effort evidence; model changes and disabling Ultracode carry the
+selected regular effort, and applying regular effort restores an enabled Ultracode
+selection in the same ordered controller update. Accepted deferred effort selections
+remain desired launch settings for subsequent controls, without becoming native evidence.
+
 The Claude plugin owns the native JSON-stream Agent SDK protocol integration with
 the Claude Code CLI. It does not depend on the `@anthropic-ai/claude-agent-sdk`
 npm package; the SDK changelog below documents the upstream message contract.
+
+In 0.3 development source, SDK lifecycle observations use the native stream's
+`initialize` / `hook_callback` protocol. Ordinary SDK queries do not create a
+command-hook forwarder, loopback hook server, or hook-secret files. Before an
+observation reaches the Claude adapter, the public Session hook service's
+`observeSessionHook` method passes it through the same host-owned transcript-path
+grant rule used by authenticated command hooks. Resume therefore retains its
+native transcript evidence. Confined SDK permission hooks and unified terminal
+command hooks keep their existing handlers; native callback cancellation retires
+the corresponding in-process observation without sending a late response.
 
 In 0.3 development, native SDK Sessions and detached runs request Claude Code's
 `--include-partial-messages` output on the existing JSON stream. The SDK codec
@@ -939,6 +1677,19 @@ user explicitly selects YOLO/bypass. Default, Auto and Plan do not add the nativ
 warning for that flag even without starting in bypass mode. A later mode change
 that the running native mode cycle cannot reach remains unapplied and requires
 a restart; it never silently widens the launch mode.
+
+In 0.3 development source, the SDK's shared foreground/control/compaction launch
+builder pre-enables live bypass switching only where Claude Code permits it.
+Local POSIX uid 0 launches without an existing `IS_SANDBOX=1` or `CLAUDE_CODE_BUBBLEWRAP=1`
+in the effective launch environment omit the capability flag. The selected permission
+mode is preserved, including native refusal for explicit bypass under unsandboxed
+root. In 0.3 development source, the managed-target acquisition owner supplies
+`IS_SANDBOX=1` for isolated targets whose resource records prove Happier created
+them (`resource.origin: 'created'`). The existing target launch environment carries
+that assertion to the Agent, allowing root launches in default and bypass modes
+in those sandboxes. Personal Machines, adopted SSH hosts and targets without creation
+provenance receive no assertion. This decision does not add a Claude launcher UID
+check; terminal launch policy above is unchanged.
 
 Native startup questions retain their occurrence until an applied answer is
 acknowledged and settled in the Session. Advancing from workspace trust to the
@@ -973,9 +1724,17 @@ journey; launch-environment assertions alone do not prove that evidence.
 In development source, the existing native effective-model evidence feed also
 projects observed effort onto admitted model controls. The SDK pairs captured
 launch effort with the first actual main-assistant model from that same query;
-initialization alone supplies no model or effort proof. An interrupted query
-retains its unpublished launch effort when reused. Statusline and verified
-terminal-control results report native effective truth.
+initialization and historical replay supply no model or effort proof. An interrupted
+query retains its unpublished launch effort when reused. Statusline and verified
+terminal-control results report native effective truth. An effort-only observation
+refines the last observed model; it cannot promote a launch selection. A model change
+without new effort evidence clears effort associated with the previous model. The
+terminal convergence path reads this same observed-model owner, including verified
+model-only controls and main-assistant evidence. For Claude SDK and terminal
+Sessions, the Session host records model changes from provider observations in the
+transcript. The first observation establishes the current model. A request
+acknowledgement or catalog refresh does not create a transcript entry. Failure to
+publish a transcript entry does not roll back the runtime observation.
 Pending configuration, deferred controls, and unverified delivery do not supply
 an observed effort. Context-only evidence and model catalog enrichment retain
 the last observation without advancing catalog freshness. When no effort has
@@ -1055,6 +1814,11 @@ permission engine when the HTTP hook expires or disconnects. The
 [runtime cancellation owner](runtime-core.md) keeps finite transport deadlines
 and exact request retirement separate.
 
+In unreleased 0.3, the Claude SDK bridge carries provider-required answers into
+the existing Session and Run permission owners. Those prompts offer one approval
+for the current tool call. Existing causal and workspace refusals still apply,
+and the selected answer returns through the existing native callback.
+
 ### 4) App agents catalog: `apps/ui/sources/agents/catalog/catalog.ts`
 
 This is the app’s single public surface for screens:
@@ -1075,6 +1839,18 @@ through the existing Account/Machine-scoped projection and uses one shared neutr
 when no valid hue is declared. Usage Agent series consume this owner; magnitude
 ramps remain presentation-owned. Hue accompanies the Agent's mark and name and
 never establishes Agent identity or routing.
+
+In 0.3 development source, `contributes.agents[].ui.behavior.accountingSourcePresentation`
+declares accounting source rows as `{ sourceId, title }`. The title uses the existing
+localized string shape: a string or `{ key, fallback, params? }`. Bundled Agents
+author the same rows in their UI descriptor. The existing behavior projection
+feeds Usage's source labels and source-to-Agent filter identity, including an
+installed Agent's qualified identity. Historical accounting IDs stay unchanged;
+different sources from one Agent can keep distinct titles.
+
+Analytics reads these already-published declarations without discovering native
+sources. The opened native-source inventory supplies its exact accounting IDs
+through `UsageSourceV1.accountingSources`; it does not own the presentation map.
 
 In 0.3 development source, full bundled-plugin generation publishes Agent ids,
 contribution identities, shared definitions, and UI cores from the current authored
@@ -1200,6 +1976,25 @@ does not weaken strict native resume: an established id whose native state is un
 fails closed without silently starting fresh or consuming its queued prompt. Loaded-runtime
 release validation is separate from these development-source contracts.
 
+Claude SDK lifecycle hooks acknowledge native acceptance independently of ordered
+transcript baseline acquisition. The resume-identity owner records prompt acceptance
+before acknowledgement and retains promotion work for takeover and disposal; the
+source-binding owner retains its acquisition. A pending external source must not
+hold `UserPromptSubmit` or a repeated `SessionStart` open in the native process.
+
+Compressed rollout continuation (development source) recognises `.jsonl` and
+`.jsonl.zst` through the Codex plugin's canonical filename/search owner. Session
+imports preserve physical bytes and exact thread mapping, and discovery prefers
+a plain sibling. SQLite retains Codex's logical `.jsonl` path while its compressed
+sibling exists; an existing stale path is repaired through the same exact-row
+compare-and-set. Host-owned file custody and plugin-owned provider identity stay
+at their existing boundaries.
+
+[Codex 0.166.0 owns compressed reads and append-time materialisation](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/rollout/src/compression.rs).
+Happier does not decode rollouts during reachability checks. Raw-byte transcript
+paging, diagnostics and prefix-based handoff still require plain JSONL; this
+continuation correction does not add a separate compressed reader for them.
+
 ### Where the id lives, for an Agent with no flat vendor key
 
 The flat `<vendor>SessionId` keys are **generated for bundled Agents only**. A contributed Agent
@@ -1313,6 +2108,25 @@ probe requests and their inventory projection. A missing, failed or invalid Agen
 appears in the optional `unavailable` list with its Agent id and reason; valid
 results remain in `items`. Invalid whole-response envelopes still fail the inventory.
 The app consumes this projection once through `machineAgentCapabilityObservation`.
+The daemon capability service uses the same admitted contribution registry as
+the Machine roster. It does not re-read Home enablement to decide which Agent
+probes exist; standalone CLI discovery resolves its own registry when no daemon
+runtime is admitted. Physical CLI installation follows the launch resolver,
+including host and managed sources. Version metadata failure cannot turn a
+resolved runnable CLI into a missing installation; install-job verification
+retains its own execution checks.
+If the selected probe is unregistered (`unknown-capability`), Session readiness
+leaves executable validation to the ordinary native launch resolver rather than
+interpreting missing inventory as a missing CLI.
+For requester-bound native inventory in 0.3 development, the parent leases its
+daemon-applied runtime only to project Session factory facts, then releases it
+before the existing private filesystem effect pipe executes requester work.
+An unavailable runtime produces an empty fact set without per-Agent retries.
+CLI, dependency and sign-in probes
+run as the requester. The capability service splits parent-only facts from
+requester effects once and merges their results; a declaration alone does not
+establish native factory readiness. The pipe carries no Account credentials.
+
 Configured registry definitions use the same owner through `tool.acpAgentInventory`.
 Its request carries only the requester's closed definition id, title and typed
 launch projection, without environment, secrets or origin. The daemon returns
@@ -1324,9 +2138,32 @@ are explicit unavailable results: retained named rows become stale, while a
 successful ready-empty catalog withdraws them through the existing cache owner.
 
 Only the affected Agent becomes unknown and stale, retaining any last-known facts
-for display; a successful probe clears that reason. Session admission continues to
-require the canonical fresh ready state. Latest-version lookup failure alone yields
+for display; a successful probe clears that reason. New Session uses the shared
+Agent start-block classifier: unknown, failed or stale inventory permits a launch
+attempt; only positively known unavailability blocks Start. The daemon remains
+responsible for launch admission and its typed failures. Latest-version lookup failure alone yields
 `latestVersion: null` and does not invalidate installation or readiness facts.
+
+In the development app, failed whole-inventory reads also retain their classified
+failure on the Account-qualified snapshot, even before any Agent row is known.
+The existing capability transport and projection owners supply the code; inventory
+does not infer a native sign-in refusal from an RPC completion or Machine presence.
+Retained rows carry that failure into the shared unavailable status rather than
+discarding it as an unclassified unknown. Private transport messages are not copied.
+An explicit refresh uses the same roster and detection owners, and a successful
+observation clears the failure without changing credential or launch admission.
+
+The development app persists only compact last-known display inputs per
+Home/Account/Machine: Agent identity and title, installation/managed state,
+versions and update hints, native sign-in display state, platform fit, and keys
+of missing dependencies. Installer details and complete dependency/probe objects
+are not stored. Saved rows remain offline/stale and cannot authorize a Session
+or enable Agent actions; a fresh inventory read restores live detail. The reader
+accepts the earlier full-item snapshots and projects them without writing during
+read; the next ordinary write replaces them with the compact shape. Persistence
+is optional: a quota or storage-write failure returns not-persisted and does not
+discard live inventory or interrupt New Session. It does not clear other saved
+state or introduce an eviction policy.
 
 In development source, New Session's selected-Agent read omits
 `includeLatestVersion` but retains native sign-in detection. Full Agent-picker
@@ -1350,9 +2187,17 @@ validate their selected command.
 
 The optional inventory `signIn.required` fact can be false only after that
 CLI-less factory is proved current and no native or connected authentication is
-declared. Its status remains `unknown`, not fabricated `signedIn`. Missing or true
-facts retain the existing sign-in requirement. Explicit connected credentials,
-selected Profiles and Provider purposes keep their independent admission checks.
+declared. Its status remains `unknown`, not fabricated `signedIn`.
+`resolveMachineAgentExecutionStateV1` owns the shared native-login prerequisite:
+when `required` is absent, `loginSupport: 'unsupported'` needs no native sign-in.
+An installed Agent with supported platform/fit and installed dependencies can
+therefore be ready while its native sign-in status remains unknown or signed out.
+An explicit `required: true` keeps sign-in required. Omitting both requirement and
+login-support facts also retains that requirement. UI and CLI readers delegate
+this native decision to the same resolver.
+Explicit connected credentials, selected Profiles and Provider purposes keep their
+independent admission checks; an unread selection or refused Provider route stays
+unknown. A `cant_run` fit stays unsupported regardless of authentication.
 These are 0.3 development-source contracts, not loaded-runtime certification.
 
 Its concrete availability refusals carry typed reasons through
@@ -1364,14 +2209,23 @@ Inventory and daemon-scoped system-tool capability caches use the existing
 machine contribution-registry currentness revision. Unrelated workspace-sync or
 local-service publications do not move these readers to empty cache namespaces.
 A failed projection read retains available descriptors and last-good facts for
-display, but marks inventory error/stale; retained facts do not authorize launch.
+display, but marks inventory error/stale. In 0.3 development, New Session uses
+`resolveAgentSessionStartBlock` for its inventory eligibility decision: missing,
+checking, unknown and stale observations leave Start enabled. Only positively
+known Agent unavailability blocks it. The picker and compatible Profiles use the
+same decision, with sign-in checked against the launch's selected credential.
+An attempted launch still passes through daemon admission and reports its typed
+failure; an unanswered inventory check neither certifies readiness nor refuses it.
 Projection RPCs retain the shared connection/setup budget without imposing an
 operation deadline on daemon projection work.
 
 Machine and Agent rows describe the Account's default authentication for a new
-Session. `useMachineAgentAuthentication` reads the admitted purpose-default catalog
-through the same Protocol default-binding reader as the composer and feeds those
-bindings into `machineAgentModel#projectMachineAgentForCredential`. An empty admitted
+Session. `machineAgentAuthentication#projectMachineAgentAuthentication` projects the
+admitted purpose-default catalog through the same Protocol default-binding reader
+as the composer and feeds those bindings into `machineAgentModel#projectMachineAgentForCredential`.
+Mounted inventory hooks and finite `refreshMachineAgents` reads share that projection;
+finite reads acquire missing defaults through the existing catalog loader with the
+exact Machine's source admission. An empty admitted
 catalog uses native authentication; an unread catalog remains unknown. A healthy
 Connected Account satisfies sign-in only when that account, or a pool with that
 active account, is selected by the default. Other healthy accounts remain available
@@ -1401,6 +2255,13 @@ visible but non-executable, and an answering identity divergence blocks only tha
 service. Partial reads refresh answered identities and their conflict facts while
 retaining unanswered services for display. Strict Machine descriptor validation
 is unchanged; an unsupported or malformed Machine cannot admit its own entries.
+In 0.3 development, AppShell publishes ready retained-offline descriptors from
+its projection targets as display-only supplies. Sleeping Machines therefore
+keep service names, usage capability and Plans rows without authorizing
+execution or turning sleep alone into a registry failure. A current Machine's
+explicit removal and Account retirement still withdraw the declaration; a cold
+unknown service retains the ordinary fallback name. Plans reads this registry
+directly rather than retaining its own history of names.
 Machine-scoped readiness uses only the selected
 Machine's published descriptors, deduplicated by the same projection owner. An
 unanswered or internally conflicted Machine remains unknown; it cannot borrow
@@ -1425,6 +2286,11 @@ purpose-default catalog remains Native; availability alone does not select a def
 
 ### Agent CLI install and update jobs (0.3 development)
 
+Capability detection for managed dependencies uses one daemon runtime lease per
+admitted detection group. A capability description resolves optional passive
+realtime setup methods from their Agent adapters. Direct invocation resolves
+support for the selected Agent, and unrelated detects leave those adapters cold.
+
 Current development Machine metadata publishes `agentInventory`: the installed
 Agent IDs and the observation time of the published install facts. Equal probes
 do not republish metadata; the Machine publisher still retains their newer
@@ -1435,7 +2301,11 @@ demanded capability reads reuse `detectCliSnapshotOnDaemonPath`; no homepage pro
 or second detector is involved. The shared strict Machine publication schema
 excludes executable paths, dependencies and authentication facts from this
 projection. A failed individual probe retains that Agent's last-known positive
-install fact; a successful negative observation removes it. These are install
+install fact. An unavailable daemon-applied runtime is an unknown observation,
+not a negative native-Agent install fact; successful physical CLI probes remain
+independent of that runtime read. A failed full census also retains omitted
+last-known members instead of treating its partial catalog as exhaustive.
+Successful negative observations and complete-catalog removals remain visible. These are install
 observations, not launch readiness or skill support. Passive reach readers use
 the published facts on a fresh device and offline. Older retained metadata without the optional projection
 can still use its device cache; malformed optional stored facts read as absent.
@@ -1453,6 +2323,32 @@ Agent software acquisition has one owner:
 that installer and the existing update owner, rather than implementing another installer.
 It resolves the Agent's `runtimeSpec` from the contribution registry, so declared install
 paths apply to installed plugin Agents as well as bundled Agents.
+
+In current 0.3 development, Agent install/update/cancel admission accepts Machine
+Use. The job owner consumes the signed requester Account and role and follows
+the Machine Agent placement policy. On separate-user Machines, every requester,
+including the custodian, requires an existing Linux isolated member binding and
+runs the whole installer through the same native-user launcher as Sessions.
+Custodian jobs retain the daemon environment when Agent placement is not a member.
+Agent inventory follows that same placement rather than administrator file-browsing
+placement, so the install offer describes the runtime that requester can launch.
+Member jobs use that member's home and explicit install environment, without
+daemon credentials or private configuration. Job identity, reads, lists and
+cancellation are scoped to the requester, including built-in Agents. Missing
+member isolation and unsupported platforms return `member_install_unavailable`.
+An open job presenter follows the daemon's event cursor over the existing
+Machine RPC continuation. Opening a presenter or recovering its connection
+reads the cursor once, then the daemon sends each changed step, progress
+sample or log line. Closing the last presenter releases that observation while
+the daemon continues the install. The finite status Action still reads the
+same journal.
+Member executable discovery runs as the same native user with the canonical
+`sourcePolicy: 'member'`, retaining explicitly shared managed tools as a read-only
+fallback. Its own vendor or managed installation takes priority. Retained launch
+grants consume that selection without rechecking private member files as the daemon.
+Inventory and admitted jobs carry their install execution scope so UI surfaces
+consume the owner's eligibility. Agent uninstall, Machine capabilities,
+Computer use provider installation, Docker removal and setup remain Manage-only.
 
 An Agent's `cli.install.managed` GitHub recipe may declare `releaseTag` to pin
 its supported native release. In current 0.3 development source, managed acquisition
@@ -1477,6 +2373,45 @@ bytes where the source supplies them; an unknown total stays `null`. Antigravity
 managed ACP server are steps of the same job. Vendor-recipe execution requires explicit
 consent, enforced by the canonical install/update path.
 
+Ordinary Session creation checks the chosen Agent after Machine wake and setup,
+before Session birth and Agent prerequisite hooks. Managed create-and-start reaches
+that same owner through its independently admitted guest Session continuation.
+Daemon prerequisite hooks resolve an Agent's declared CLI system-tool id through
+the same catalog runtime and managed executable selection as final launch. A
+tool id such as `ohmypi-cli` therefore uses the installed `ohMyPi` runtime even
+when `omp` is absent from PATH; local and plugin-qualified tool ids share this
+lookup. The daemon must reload to consume this development source correction.
+A runnable installed CLI launches with Use access on its installed version.
+Its readiness inventory uses the ordinary launch resolver and executable
+prerequisites without running optional version, login-status or latest-release
+probes. Normal inventory still supplies that metadata; required install
+verification still executes the installed CLI. Matching development CLI/daemon
+readiness senders and signed receivers must reload together for this request.
+An inventory read failure retains its typed Action cause, such as target
+currentness or unavailable inventory; it does not establish that the CLI needs
+setup. Reviewed Session children decode the public Session input through the
+ordinary Action admission projection before binding their exact operands.
+A missing CLI invokes the ordinary `machines.agents.install` Action, retaining
+its Manage admission and review, then observes the existing job's terminal
+result. An optional update is skipped during launch: readiness invokes neither
+its acquisition nor its status Action before starting the installed version.
+When no runnable installed version
+exists, a requester without Manage receives typed Machine setup recovery;
+creation never borrows the controller's authority. A deferred, busy or failed
+optional update preserves launch and carries a typed pending/failed notice through
+Session success and the managed operation's existing domain reference. The app
+shows a passive notice with its Action Request ID (a skipped update is pending)
+and retains existing job progress/failure presentation without
+treating optional update status as execution readiness. The Create screen collects
+vendor-recipe consent before dispatch when installation is required; a skipped
+optional update requires no consent prompt. Required acquisition failure keeps the
+selected Agent and actual guest identity in the existing setup recovery.
+
+The update notice is an unreleased 0.3 success-result field. Its optional Request
+ID is presentation metadata; it supplies no authority. Matching development
+Protocol, CLI/daemon, SDK and UI strict readers must reload together. The inspected
+0.2 frontier has no affected Session creation notice contract.
+
 V2 managed dependencies can declare a `githubReleaseBinary` source through that
 same projection. Release asset targets and archive layout are data consumed by
 the existing installables owner; Codex ACP also declares its explicit launch
@@ -1486,17 +2421,49 @@ command and release-selection helpers are confined to the daemon-realm
 `@happier-dev/plugin-sdk/managed-services/native` entry point, shared by the plugin
 and host instead of imported from a bundled plugin package.
 
-Codex's configured native-home policy lives in
-`packages/protocol/src/agents/codex/nativeHomePolicy.ts`. Its state-sharing
-declaration and standalone pet discovery consume the same policy. The SDK's
+In 0.3 development source, Codex's configured native-home facts live with its
+Agent plugin in `packages/plugins/codex/src/agent/nativeHome.ts`. Its state-sharing
+declaration supplies the existing data-only Protocol projection at
+`packages/protocol/src/agents/codex/nativeHomePolicy.ts`; standalone pet discovery
+and retained SDK imports consume that projection. The SDK's
 `fs/nativeHome.ts` owns shared configured-path resolution and physical custody
 for connected-service profile/group enumeration. Custody stops at the home:
 intentional shared-state symlinks inside it remain supported. This does not add a
 second native-home catalog or require a daemon merely to discover local pets.
 
-Codex Browse in 0.3 development source selects rows through the existing host
-candidate index, then refreshes their native names through the optional selected-page
-hydration operation. One managed native proxy process carries a WebSocket connection
+In 0.3 development, the daemon invokes the Codex Agent's
+`sanitizeRetainedMaterializedHome` callback for stopped per-Session native homes
+it retains. The callback removes the curated marketplace checkout at
+`.tmp/plugins` and preserves native Session data and installed plugins. Codex
+can restore the curated catalog on the next online launch. Marketplace entries
+can be absent on Resume while the marketplace is unreachable.
+
+Pet package discovery in 0.3 development returns the Protocol-owned redacted
+discovery DTO: presentation metadata, package manifest, source kind and opaque
+`sourceKey`/preview handle. Absolute Codex-home, package and spritesheet paths stay
+with the daemon's discovery/cache and managed-import owners. The UI stores the
+redacted metadata with its existing server/Machine target, and uses `sourceKey`
+for import and preview requests. Local imports return the same redacted source
+identity; they do not publish the managed destination path. The manifest's
+package-relative spritesheet name remains part of the package format.
+
+External Sessions Browse in 0.3 development source pages each Agent source in
+newest-activity-first order from a cheap per-row fact: one stat pass over the
+native store (rollout or transcript mtime) or the provider's own recency column.
+The source reads titles, working directories and thread classification only for
+the rows a page shows, through the shared plugin SDK helper
+`pageExternalSessionCandidatesByActivity`, and continues with an opaque
+activity-position cursor that resumes strictly after the last row shown. A row
+whose activity moves above that position appears on the next first page. There
+is no whole-corpus candidate index, crawl or preparation phase. The daemon keeps
+only each shown or searched row's opaque `candidateIndexState` checkpoint
+(`row-state.json` per Agent/source under the active server directory), so
+reopening Browse re-reads no unchanged head; the Agent validates every
+checkpoint against its own source facts. A cursor minted by the retired index
+answers with the existing typed `cursorReset`.
+
+Codex Browse then refreshes the selected page's native names through the optional
+selected-page hydration operation. One managed native proxy process carries a WebSocket connection
 to the already-running server's control socket and reads lean `thread/read` metadata
 for that page. The host protocol client owns binary framing before public output
 redaction. It does not start a server, list the whole native corpus or retain a
@@ -1522,8 +2489,14 @@ observation use that same root. Project-directory escapes and transcript-file
 symlinks remain refused; a completed turn cannot settle Activity when ordered
 source admission fails.
 
-Claude's metadata reader keeps title interpretation in the plugin and resumes
-from the host's persisted candidate-index checkpoints. Concurrent reads share
+Claude's metadata reader keeps title and native working-directory interpretation
+in the plugin and resumes from the host's persisted per-row checkpoints.
+The same scan publishes candidate `cwd` for browse linking and supplies the
+project-qualified source privately for the batched linked/imported lookup. The
+host validates that the source refines the admitted source and omits the private
+field from Browse responses. Unchanged checkpoints need no additional transcript
+read. Older title-only checkpoints are re-derived
+once to establish working-directory knowledge. Concurrent reads share
 only in-flight JSONL pages for the same path, file identity and byte offset;
 each invocation applies its own prompt interpretation and title precedence.
 Page entries disappear when the read settles, including failures. Root listing,
@@ -1541,6 +2514,19 @@ also used by target-state handoff and bundle import. Transcript-location metadat
 remains resolved. These development-source rules do not recover the original
 authentication environment of older links.
 
+For isolated-member handoff, bundle import receives the destination Session's
+declared native home from the CLI host. The Agent uses that same home at
+launch. See [Provider resume admission](providers.md) for how the Session home
+is selected.
+
+Existing linked Sessions with an empty path can recover their agent and machine
+roots from a valid `sessionWorkspaceLocationV1` mapping for the same Machine.
+The shared Protocol resolver owns this recovery; machine targeting preserves
+owner-metadata and Home scope, and the CLI workspace owner supplies the machine
+root to fork. Nonempty unrelated roots and invalid or foreign mappings retain
+their existing behavior. This development-source correction leaves native fork
+availability under the Agent's existing capability contract.
+
 The process singleton admits one active built-in job per Agent target; configured
 jobs additionally distinguish the admitted Account and pinned version. Another
 start for the same target/version returns its job id. Configured definitions resolve
@@ -1549,11 +2535,17 @@ succeed only after that same resolver reports a ready launch. Archive success
 also carries the checksum fact.
 Machine RPCs use `daemon.agents.install.start/read/cancel/list`:
 
+In 0.3 development, install admission accepts a catalog routing id or a qualified
+`pluginId/localId` identity. The registry resolves both to the same Agent before
+job creation, so both spellings share one active job and managed installation.
+
 - `start({agentId, definitionId?, expectedDefinitionVersion?, intent: 'install' | 'update' | 'uninstall', consent: {vendorRecipe: boolean}, force?})`
   returns `{ok: true, jobId}`. `force` requests reinstall rather than skip-if-installed.
-- `read({jobId, cursor})` returns `{ok: true, steps, progress, events, nextCursor, done, outcome}`. Events are
+- `read({jobId, cursor, waitForTerminal?})` returns `{ok: true, steps, progress, events, nextCursor, done, outcome}`. Events are
   `step`, `progress`, or `log`; the cursor advances through that job's event stream.
   The step/progress snapshots also serve Action status callers without replaying events.
+  `waitForTerminal: true` waits on that job's completion promise, without polling or
+  a separate phase deadline; omission retains immediate snapshot reads.
 - `cancel({jobId})` requests cancellation and waits for the running operation to settle.
 - `list({})` returns active jobs and the latest completed attempt for each target.
 
@@ -1602,9 +2594,23 @@ The development CLI's install, update, setup, remove, status and cancel commands
 dispatch compiled Action leaves. An explicit `--machine` selects the target;
 otherwise machine mutations use the captured Account's local Machine identity.
 Read-only local `--dry-run` planning remains separate from starting a job.
-CLI requests follow the configured Action approval policy, and vendor-recipe
-consent does not waive that policy. Terminal observation uses the same status
+The install Action normalizes vendor-recipe consent before building approval:
+approving installation also approves running the vendor installer when required.
+UI buttons and agent Actions consume that same operand. CLI `--yes` and
+`--allow-vendor-recipe` remain explicit pre-consent; CLI requests still follow
+the configured Action approval policy. Direct low-level installer calls retain
+their explicit consent requirement. Terminal observation uses the same status
 and cancellation Actions rather than a second local install-job client.
+
+In development source, Machine Setup presets declare catalog Agents with
+`{ kind: 'agent', agentId }`. The target Plan lowers each distinct Agent to a
+`machines.agents.install` child in the existing combined Run, using the same
+catalog and vendor-recipe approval operand as a direct install. These finite
+children set `waitForTerminal: true`: the admitted START call waits on its local
+job owner and returns a typed catalog failure or cancellation when the job
+settles. The containing Run therefore observes installation failure rather than
+success at job creation. Cancellation signals the existing job owner; this adds
+no separate installer, job store, or recovery service.
 
 Jobs and their recent history live in daemon memory. Closing an app surface or disconnecting
 its caller does not own the running operation. The module-scope app store in
@@ -1613,13 +2619,25 @@ reads per Agent/definition target, using the inventory's canonical tuple key. St
 retain the exact `definitionId`; list hydration and cancellation keep separate definitions'
 jobs isolated. Each definition-qualified start reaches daemon admission, which owns joining
 under the captured Account/definition/version; a newly changed pin cannot join an older
-pending start in the client. The store discovers jobs with `list` when reconnecting or reloading. A daemon restart loses
+pending start in the client. A refused or unsupported status read retains the actual job
+outcome and exposes an observation failure through the existing Retry control; completion
+waiters receive that typed read failure. Transport loss retains progress and resumes cursor
+reads. Explicit Retry or discovery can resume a refused read after repair.
+While a surface or completion waiter observes an active job, each tick uses the job's
+small Account-scoped RPC read without re-executing a status Action. Hidden or unmounted
+surfaces release their subscription; periodic reads stop after settlement or the last observer closes.
+The store discovers jobs with `list` when reconnecting or reloading. A daemon restart loses
 job state; re-detect installed software to recover rather than treating the missing job as
 proof of success or failure. Cancellation stops the active operation and cleans its partial
 staging; software installed by a completed step and vendor-script side effects may remain.
 If process cleanup cannot be verified, cancellation reports failure and the daemon refuses
 another install for that Agent. Stop the installer process manually before restarting the daemon.
-Completion invalidates CLI detection snapshots so inventory can re-detect current software.
+Completion invalidates CLI detection snapshots. Successful install, update and uninstall
+jobs also advance the owning Machine's existing daemon projection revision. Mounted
+inventory readers consume that push and re-detect current software; unrelated Machines
+retain their rows and do not re-probe. The job store does not start a separate client
+inventory readback. A restarted daemon's identity already renews the same inventory
+demand, independently of its lost in-memory job history.
 
 #### Update source and verification
 
@@ -1638,7 +2656,16 @@ detect of every `cli.<agentId>` capability (wrapped by
 native install with a declared updater) and `updateCommand` (the copyable command, or null).
 With `includeLatestVersion: true` it also adds `latestVersion` (null = unknown), read from the
 managed GitHub release or npm `latest` over HTTP and cached for the installables update-check
-interval; failures are not cached and `bypassCache: true` refetches.
+interval. In current 0.3 development source, GitHub release reads share the daemon's
+`apps/cli/src/capabilities/cliUpdate/githubReleaseLookup.ts` owner across Agent facts,
+installable dependency probes, installers and relay checks. Reopening or refreshing
+Machine agents reuses release facts within that interval; it does not spend another
+GitHub request. An exhausted REST budget blocks further release requests across
+repositories until GitHub's reset header permits them. Other failures are not cached.
+For npm facts, `bypassCache: true` still refetches. Relay doctor repair retains its
+explicit fresh-check behavior, subject to the same GitHub reset. Reads start only on
+demand, without a new timer; managed-runtime launch checks keep their existing policy
+and persisted cooldown.
 
 The job's `intent: 'update'` targets the executable detect reported:
 managed → managed reinstall; native → the vendor updater, which needs
@@ -1661,6 +2688,50 @@ environment; on-demand sign-in status and machine inventory use the same native
 probe owner. A startup manifest-only entry is not executable auth authority,
 and inventory does not retain an auth hook across runtime generations.
 
+Shared-Machine sign-in status uses the existing Machine RPC admission policy:
+Use may read `daemon.agents.signIn.status`, while sign-in preparation retains its
+existing custodian-only policy. The public `machines.agents.signIn.status` and
+`machines.agents.list` Actions bind to that status RPC and capability detection,
+respectively, so Action target admission consumes the same Machine policy.
+Status and inventory read phases spend that admitted Action's signed root.
+Machine-targeted `review.engines.list` uses the same roster and capability-detection
+read phases under its own exact Machine and installation admission, so Review
+inventory retains the Machine's executable prerequisites.
+The daemon projects the response before transport
+encryption. Use receives `signedIn`, `signedOut` (needs sign-in), or `unknown`,
+plus `signInScope` identifying `machineOwner`, `member`, or `sharedAgent` execution;
+it receives no `accountLabel` or other Account identity. Owner and Manage retain
+the full existing response. Native member/shared-user probes use the existing
+requester native-operation launcher with empty selected material and no borrowed
+owner environment. A missing member binding or unavailable native probe reports
+unknown without falling back to the owner or provisioning from a status read.
+The native `daemon.agents.signIn.prepare` reply carries the same optional
+`signInScope`, from the same daemon producer as status. For the Machine owner,
+Prepare reads the Home access audience once and reports a personal scope when
+the owner is alone or isolation keeps all other work in separate OS users.
+An unavailable or inconclusive audience keeps the shared scope. Status continues
+to report placement without an audience read, so its row can still show a shared
+label when Prepare starts without a confirmation. The one start sequence
+(`startMachineAgentSignIn`) hands that prepared scope to the app's present person
+before any terminal launches: a `machineOwner` or `sharedAgent` login is confirmed
+first, and a decline stops with `approval_canceled`. Every other surface reaches
+that sequence only through the Action's existing approval policy, which asks by
+default for this `danger` Action unless the person waived it.
+The same identity-free projection applies to `cli.*` capability detection
+(including `machines.agents.list`), both its `signIn` and `authStatus` facts,
+Azure CLI dependency detection, daemon-service task results, and the auth facts
+in bug-report doctor snapshots. Azure dependency results retain install and login
+state while omitting the native account name and tenant ID.
+Use task completion data and diagnostics keep only fixed technical fields;
+new fields do not become disclosures automatically. Use diagnostics omit the
+doctor's current and known Account identities, other-server inventories,
+free-form doctor sections, local paths, stack context and collected log artifacts.
+Log sources are reported disabled for Use; direct bug-report and daemon log-tail
+reads return a visible omission rather than log bytes. Credential redaction does
+not remove ordinary Account labels, emails or IDs from arbitrary log text. These
+projections consume the admitted role without another permission evaluation;
+owner/Manage output and native execution placement stay unchanged.
+
 Inventory passes its existing login-status probe budget to the native command
 boundary. On-demand sign-in uses the same budget policy; an omitted command
 timeout does not introduce a shorter cutoff. A valid Claude `loggedIn: false`
@@ -1675,6 +2746,9 @@ an old request cannot close a replacement process. They use the same authenticat
 machine transport and Action admission as Start. In the app, Actions and presenters
 share `agents/machineAgents/signIn/useAgentSignIn.ts`'s Account-scoped custody.
 Closing a presenter does not transfer process ownership to its terminal renderer.
+An app Start refusal before terminal acquisition settles as a failed sign-in with
+its typed cause. Check again retries Start in that case; an acquired terminal
+continues to use the existing status check and exact-terminal cancellation.
 This is current development behavior, not a released availability claim.
 
 ### Checklist id conventions
@@ -1683,6 +2757,35 @@ Checklist ids are treated as stable API between daemon and app:
 - `new-session`
 - `machine-details`
 - `resume.<agentId>`
+
+### Member-runnable Agent startup failures (0.3 development)
+
+When the selected Agent cannot run as the separated member, startup refuses with
+`agent_cli_not_runnable`. The Session issue and launch result name the selected
+Agent from the installed catalog and tell the member to install its
+Happier-managed runtime. This refusal is nonretryable; repeating the same creation
+request observes its settled result without another launch or nonce poll.
+Executable paths and native error text remain private.
+
+### ACP startup failures (0.3 development)
+
+The generic ACP owner passes the selected MCP servers directly to the Agent.
+It does not probe them before starting. If a definite startup rejection names
+exactly one passed MCP server that failed to start, it retries `session/new` or
+`session/load` once without that server. Other servers remain selected. A
+successful retry writes the existing capability notice to the Session transcript,
+including the server name and sanitized reason. An unnamed rejection or failed
+retry surfaces the provider's sanitized message. Ambiguous transport loss and
+timeouts never cause an automatic repeat of session creation or loading.
+Initialization and authentication also stop on JSON-RPC invalid-request,
+missing-method and invalid-parameter rejections; genuinely transient failures
+retain their existing retry policy.
+
+Initial model selection uses the Agent's observed catalog after configuration
+that scopes it has applied. A selection absent from an advertised catalog leaves
+the Agent's default; an unavailable live selection is rejected before its model
+setter is sent. Agent-native model ids remain opaque: for example, FX can itself
+advertise models also offered by Codex. This is development-source behavior.
 
 ### ACP resume (no runtime probes)
 
@@ -1752,11 +2855,59 @@ content blocks; it does not by itself prove that an Agent accepts concurrent ste
 advertise steer only when that Agent has a real capability contract rather than merely because the
 shared composer can encode a prompt.
 
+In 0.3 development, standard `session_info_update` titles seed the existing
+`display.title` summary owner only when no title is present. The host skips
+echoed Happier title instructions. A user rename always keeps precedence,
+including when later native timestamps are newer. Session info
+is observed outside active prompts too; `updatedAt` does not become host liveness.
+
+The single ACP tool accumulator retains the optional standard `name` across
+partial updates and uses it before legacy kind/title/id inference. The connection
+registration preserves raw updates after SDK 1.2.1's always-on notification
+validation: its default second parse otherwise drops initial `tool_call.name`.
+The real connection regression also pins malformed-frame rejection. Remove that
+boundary adapter when the SDK decoder retains the standard field; it is not an
+Agent-specific transport or a second accumulator. A custom
+Agent's `AgentAcpRuntimeDefinition.sessionUpdates.project` is a thin native
+metadata codec: explicit MCP server/tool identity and internal provenance enter
+that same accumulator; diagnostics use the host's existing informational Session
+event publisher. The codec does not settle turns or own retries. fx recovery
+active/paused/recovered/failed/cleared observations retain attempt, delay and
+required-action detail through that diagnostic path. Operational assistant text
+is not filtered. The client currently does not advertise `session.notices`.
+
+Prompt-result usage aliases are normalized only by
+`apps/cli/src/usage/usageObservation.ts`. fx's prompt-usage projection supplies
+`totalTokens = inputTokens + outputTokens` when both operands were measured and
+no explicit total was supplied, since cache write/read and reasoning are details
+of those totals. Missing measurements remain unknown. The generic host recognizes only ACP v1 stop
+reasons. A plugin may translate an equivalent native value through
+`sessionUpdates.projectStopReason`; fx owns its temporary upstream aliases.
+Any remaining unknown value ends through the existing unknown-cause terminal
+carrier with its raw value retained in diagnostics, without classifying the
+outcome as success or failure or waiting for an idle timeout.
+Capability diagnostic snapshots retain `mcpCapabilities.acp`; this does not by
+itself establish an MCP-over-ACP execution transport.
+
 A declarative ACP definition may also name a model config option, map Happier permission intents to
 provider modes, and pass or drop Happier MCP descriptors. The host applies that data through the same
 session composer used by normal Sessions and Session-adapted execution runs. A `null` permission
 mapping deliberately performs no mode request, preserving the Agent's own configured default; this
 policy remains plugin-owned data rather than an Agent-id branch in the host.
+
+In development source, the public ACP runtime publishes the complete catalog through the strict
+observational `config-options` runtime event, and the host projects it into the existing
+`sessionConfigOptionsV1` Session metadata. This event has no turn identity and grants no mutation
+authority. Initial new/load snapshots, successful setter response snapshots and config notifications
+all use the same config owner. A returned full snapshot replaces the previous catalog, including
+dependent model choices and controls; clients do not wait for a notification an Agent may never
+send. A failed setter preserves the last observed catalog. Select values such as native `"true"`
+and `"false"` remain strings, and unknown option ids and presentation text retain their exact bytes.
+This describes unreleased 0.3 source, not a promise that an older SDK binary accepts the new event.
+Failed or unsupported config intents settle once: the intent owner clears only the matching
+candidate across the current and retained aliases, preserves newer edits and the accepted catalog,
+and commits the native failure reason through the existing visible transcript. Deferred outcomes
+and `requires_interactive_control` remain pending for their existing continuation path.
 
 In current development, an ACP definition's `usageLimitDiagnostic` declares the provider's exact
 assistant diagnostic. The public ACP host turns that diagnostic into a typed failed-turn issue even
@@ -1767,18 +2918,53 @@ that attributed classification through the existing daemon recovery reporter. Re
 persistence and native-account failures do not initiate connected-account recovery. The daemon
 remains the recovery owner; explicit auth-refresh requests share its existing report path.
 The same declaration enables the host's existing backoff recovery control with its shared defaults;
-providers do not declare environment-variable names for that host policy. Antigravity's diagnostic
-is pinned to ACP server 1.3.0. An optional `auth.setupFailure` declaration matches the provider's
+providers do not declare environment-variable names for that host policy. An optional
+`auth.setupFailure` declaration matches the provider's
 numeric request code and exact error-data reason before the ACP peer strips arbitrary provider data.
 The canonical request failure log retains only the numeric code and `authenticationSetupFailure: true`
-for that match; generic missing authentication remains distinct. Antigravity declares the pinned
-onboarding failure match. This describes development behavior, not released availability.
+for that match; generic missing authentication remains distinct.
 
-In development, Antigravity declares `connectedAccountLaunch.environmentUnsetUses` for
-`AGY_ACP_CCPA_BASE_URL` and `AGY_ACP_CCPA_PROJECT`, bound to its `model_upstream` purpose.
-The shared selected-purpose projection supplies the existing launch environment-removal channel,
-so connected authentication excludes inherited endpoint/project overrides. Native launches retain
-those customizations; unrelated Google and tool environment values remain available.
+Antigravity runs one runtime in 0.3 development: Google's `agy acp`. The plugin's
+`resolveAntigravityLaunch` (`packages/plugins/antigravity/src/agent/runtime/factory.ts`) is the
+single launch decision for create, resume and finite Runs. Machine sign-in strips
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` through the launch environment's unset list and passes a
+user-set `GEMINI_HOME` as `--gemini-dir`, because agy ignores that variable. A selected Connected
+Account (Google OAuth or a Gemini API key) runs `agy acp --gemini-dir <materialized home>
+--app-data-dir antigravity-cli` with the variable set to `1`; the auth selector, which the host
+calls after `initialize` and before any Session exists, refuses such a launch when the
+negotiated `agentInfo.version` is older than 1.5.18 or unknown. Without the variable an empty
+profile silently uses the machine keyring login, and a Windows refresh moves the profile token
+into Credential Manager. API-key launches authenticate explicitly with `gemini-api-key` and
+need a private home (`nativeHome.purposes`), because agy records the method in the profile and a
+later OAuth launch of that profile then fails authentication. The materializer writes only the
+native token file `antigravity-cli/antigravity-oauth-token` through the codec shared with
+native-login import, keeping a newer native refresh of the same grant. Shared state links
+`antigravity-cli/{conversations,brain,annotations}`; `antigravity-cli/settings.json` (trusted
+workspaces) is copied. Its output-diagnostic codec marks agy 1.5.18's rendered invalid-API-key
+executor error as a failed turn. Usage-limit, `TOS_VIOLATION` and `VALIDATION_REQUIRED`
+classification await captured native samples.
+
+Native agy advertises family models in its `model` config option and effort in
+`thought_level`. The definition declares `modelConfigOptionId: 'model'`, so the host projects
+family models with the effort option. Its `resolveModelUpdate` maps a saved effort-suffixed id
+from agy's flat list (for example `gemini-4-neon-medium`) to the advertised family plus a
+`configOptions` effort; the host admits that id as the family and applies each config option
+through `session/set_config_option`.
+
+Conversations written by the retired 1.3.0 server (`antigravity-acp/conversations/<id>.db`,
+`.meta`, `brain/<id>`) remain readable. Before a native resume, the factory copies one that is
+absent from the launch profile's native store from the launch profile's or the machine
+profile's legacy store, without overwriting or removing anything; agy then loads it under the
+same id. The legacy directories stay declared state entries so resume reachability and
+cross-home import still see them.
+
+The native Session's provider-turn source interprets live ACP tool and usage updates.
+It delegates tool projection and turn publication to the shared ACP host. Running tools
+keep their original card, and the host requires a one-time approval when resumed work
+has no identifiable prompt authority. Versions before 1.5.15 can detach timed commands.
+The source reads the peer's negotiated version and keeps ordinary commands blocking on
+newer or unidentified peers. Finite Runs keep their single-turn contract. These behaviors
+are in development.
 
 `createPublicAcpSession` is the single configuration owner for create, resume,
 fork and live updates. It resolves the merged native-mode override before the
@@ -1831,6 +3017,21 @@ that an installed Agent's endpoint is reachable or implements the negotiated ACP
 
 ## External Sessions auxiliary
 
+In 0.3 development, Muse Tool calls omit a source creation timestamp: native
+`recordedAt` dates the current Item revision, and completed Items can re-emit
+the same call across history windows. Tool results retain their revision time.
+The shared source Item schema preserves this absence through native page,
+read-after and secure refresh. UI normalization places untimed rows beside
+their ordered neighbours (the first known time for leading untimed rows, or
+the display epoch for a wholly untimed page); it does not persist a synthetic
+source time. Attention observes only Items with a known source timestamp.
+Terminal follow uses host emission time for runtime events when source creation
+time is unknown, retaining the absence on the native source Item.
+The historical writer still requires identical content and source timestamps
+for repeated stable identities. Import recovery retains the server
+`publicationErrorCode` in owner progress and displays that closed code beside
+the recovery explanation; native content and server error text stay private.
+
 External Sessions is an optional Agent auxiliary registered through the same manifest Agent identity and plugin generation as the primary runtime. The canonical public SDK owner is `@happier-dev/plugin-sdk/sessions/external`.
 
 An ordinary author places `externalSessions: contribution` on the matching
@@ -1880,18 +3081,17 @@ session id through the same ACP `session/load` path. This declaration does not e
 link identity, transcript paging or following, live takeover, terminal attachment, writer safety, or
 identity equivalence with an interactive CLI session.
 
-The same host-synthesized owner also carries the one destructive control that deliberately stays
-outside the plugin contribution: deleting an Agent-owned session record. The contribution family
-owns discovery, linking, and transcripts, never Agent session lifecycle, so a plugin cannot supply
-or reach this control. The host advertises it on a candidate listing only when the connection that
-served that listing negotiated ACP `session/delete`
-(`ExternalSessionsCandidatesListResponse.capabilities.deleteCandidate`), an absent capability is
-never inverted into an offer, and the `sessions.external.candidate.delete` Action re-checks
-negotiation on its own connection before acting. The opaque candidate id crosses unchanged, the
-Happier Session store is untouched, and nothing is removed from the listing until the Agent commits
-the deletion. Gating is generic: it follows the negotiated capability and the resume-only source
-declaration, never an Agent id. This is current source-tree behavior proven by owner tests; no live
-Agent round trip has exercised it on a released build.
+The External Sessions occurrence owns candidate deletion in 0.3 development. For ACP, Browse
+advertises `ExternalSessionsCandidatesListResponse.capabilities.deleteCandidate` only when the
+connection that served the listing negotiated `session/delete`. The Action negotiates on its own
+connection. A database-backed Source can instead contribute `localHistory.remove`. Its occurrence
+offers deletion when it can bind the managed Session endpoint and runs the Action through that same
+lifecycle. OpenCode uses its native status and parent information to refuse deletion while the
+session or one of its descendants is active, or while their activity cannot be verified.
+
+The opaque candidate ID crosses unchanged. The Happier Session store remains intact, and Browse
+keeps the row until the Agent confirms removal. An absent capability keeps the delete control
+hidden. Owner tests exercise both paths; live Browse replay is tracked separately.
 
 Each of those six callbacks receives the host's bounded invocation controls
 (`signal`, `deadlineAtMs`, and `maxSerializedBytes`) plus the existing
@@ -1969,6 +3169,11 @@ In current 0.3 development source, Codex External Sessions paging and follow sha
 one transcript-source selection in the plugin. Legacy rollout storage remains the
 first choice; missing or paginated rollout storage uses read-only native
 `thread/items/list` pagination through the invocation's existing `exec` service.
+Native history reads launch a scoped app-server through the existing Codex runtime
+owner, using the admitted home and resolved executable, and dispose it after the
+read. They do not require an external Agent's live control socket and never resume
+the thread or start a turn. Native startup may initialize or migrate its store;
+read-only history requests are not a guarantee of filesystem-read-only startup.
 Listing previews never become transcript rows. An empty native head alongside a
 paginated rollout is unavailable: Codex can recreate an empty SQL projection
 without its original history. Unavailable history, unsupported
@@ -1980,7 +3185,8 @@ not ambient user SQLite storage. This adds no SDK service or host-side Codex pol
 
 Native `webSearch`, `imageView`, and `sleep` items project as `WebSearch`,
 `view_image`, and `sleep` tool rows through the Codex app-server projector shared
-by live Sessions, native children, and External Sessions history. Web searches
+by live Sessions, native children, and External Sessions history. Compaction
+markers, like reasoning lifecycle items, do not create conversation rows. Web searches
 publish on completion, when their query is known, and preserve structured results.
 The separate rollout projection still omits `web_search_call` response items.
 
@@ -2023,7 +3229,15 @@ These rows describe registered source capabilities, not a promise that the Agent
 | Pi | Supported | `reconcile_only`; no live follow | Supported for persisted takeover; linked takeover remains unavailable because writer safety is `unsupported` | Not registered |
 | Antigravity CLI | Supported | `watch_file_changes` over CLI print transcripts | Not registered | Not registered |
 
-Auggie exposes no External Sessions registration in the current release and is intentionally reported unsupported until a stable vendor history/page/read-after contract exists. Cursor and Copilot also expose no External Sessions registration in the current source tree; do not present them as supported until their feasibility decisions and consumed implementations land. Absence of an auxiliary registration fails closed and must not be replaced by Agent-id branches or inferred from generic resume/ACP capability.
+Auggie, Cursor, and Copilot also register External Sessions source operations in
+0.3 development. Their readers use local Auggie session JSON, Cursor CLI and App
+conversation stores, and Copilot CLI session events, respectively. Their source
+descriptors declare file watches. Each reader handles native format support for
+the selected source. See [Cursor native conversation stores](plugin-platform.md#cursor-native-conversation-stores-03-development)
+for the separate CLI and App formats.
+
+The host requires an auxiliary registration to offer External Sessions for an
+Agent. Its generic resume and ACP capabilities are independent.
 
 ---
 
@@ -2037,6 +3251,28 @@ Prefer:
 - `AgentId === cliSubcommand === detectKey`
 
 If you need variants, use `flavorAliases` (and keep canonical ids stable).
+
+In 0.3 development, `apps/cli/src/agent/catalog/contributionContracts.test.ts`
+checks every registered bundled Agent's authored contribution and activation.
+Declare `connectedAccounts: []` when accounts are unsupported. Each supported
+purpose declares the credential kinds its account producer actually emits;
+an unknown stored kind remains admissible, while a known disallowed kind is
+excluded by the shared matcher. Account-backed Session Agents declare their
+native ACP model source or a preflight model source, and a resume reachability
+hook when they support resume. In 0.3 development, Grok uses its native `models`
+command for both selected Connected Accounts and native login. Absence of a
+separate entitlement signal does not suppress that model list; the upstream
+runtime still decides whether a selected model can execute. A hook that
+cannot attest reachability returns its typed unsupported result explicitly.
+The package install spelling must resolve through the shared Agent identity
+owner to the same catalog id.
+
+The family composition tests exercise catalog selection, prepared launch,
+reply and native resume through process/network boundary fixtures. Their model
+path must yield an account-usable native default or `model_selection_required`;
+catalog membership alone does not establish account entitlement. Catalog and
+launch use the same account preparation owner rather than checking unprepared
+credentials in a daemon prerequisite.
 
 ### Step 1 — author the shared Agent definition in its plugin
 
@@ -2177,6 +3413,56 @@ If you’re running this repo via happy-stacks, prefer:
 
 ---
 
+## Connected-account quota recovery (0.3 development)
+
+The host Session lifecycle reports classified accepted turn failures, including
+provider-started Codex goal turns. A missing credential identity stays unknown:
+daemon intake authorizes recovery against the tracked pool without assigning a
+limiter to its current member. Sessions without a Connected Account binding
+retain Session-owned native-login recovery. See
+[usage-limit recovery](cli-architecture.md#usage-limit-recovery-03-development)
+for wait ownership and reset checks.
+
+Account Usage surfaces offer a reset when the Connected Account's quota
+runtime publishes a recovery credit. The reset Action sends the exact
+qualified service key and profile to the selected Machine's quota coordinator.
+The Action also accepts existing bundled service IDs. Both names for a
+bundled account resolve to the same debit key.
+
+Claude subscription pools declare in-turn application through the plugin runtime
+auth adapter. The catalog projects that declaration into `supported_in_turn`,
+which the shared predictive policy consumes for both soft-threshold switching
+and healthy-sibling generation application. The host rewrites the shared Claude
+home and verifies its selected profile, generation, credential revision and native
+auth before accepting application. Claude re-reads those credentials between
+requests, so the current request finishes on the old account and the next request
+uses the selected account (maintainer live evidence, 2026-07-08).
+
+Codex retains its in-turn runtime-application and exact adoption proof. Other
+Agents retain their declared restart or turn-boundary behavior; predictive
+switching cannot fall back to a restart. The pool threshold measures percentage
+remaining on its most constrained tracked allowance, including any configured
+usage-limit selection, rather than percentage used.
+
+The quota coordinator records suppressed group reads, switch evaluation and
+switch requests through its existing diagnostics. Default-on daemon file logging
+retains these reasons and proactive switch results without credential payloads.
+Fresh authoritative V4 quota observations hydrate canonical profile and group
+usage sources through the response's validated provider-account identity; they
+do not require a legacy quota lease or another provider request.
+
+The same quota coordinator registers a `not_loaded` Home usage source for newly
+connected and already-saved Accounts whose runtime supports quotas. Registration
+does not acquire provider usage; it makes the existing manual Refresh addressable
+before the first sample. The established runtime admits the selected authentication
+mode and its configuration. A missing configuration sidecar does not disqualify a
+mode that declares no configuration.
+For a service that supplies no provider Account ID, usage belongs to the exact
+qualified connected Account. Its provisional subject includes the service and Account
+address; Home admits that source for writes, reads and Refresh without claiming
+provider-global or organization identity. Proven provider subjects keep their existing
+ownership checks.
+
 ## Node-safe imports (tests)
 
 Some tests import the app agents catalog in a Node environment. Avoid importing native/icon modules from code that executes during those imports.
@@ -2193,3 +3479,22 @@ Patterns we use:
 - Don’t do side-effect self-registration (“import this file and it registers itself”). It makes ordering brittle and behavior hard to audit.
 - Don’t hardcode Agent-specific logic in generic screens; add a typed hook in the Agent plugin's `uiBehavior.ts` instead.
 - Don’t import native assets from code that must run in Node tests (keep assets in `registry/registryUi.ts` and lazy-load).
+
+## Code placement (moved from root AGENTS.md)
+
+Root `AGENTS.md` "Agent and Provider architecture" points here.
+
+- Agent contributions live in `packages/plugins/<agentId>/src/agent/**` and project through `apps/cli/src/agent/catalog/**`. Agent UI contributions live in `packages/plugins/<agentId>/src/ui/**` and project through `apps/ui/sources/agents/catalog/**` and `registry/**`.
+- Do not recreate the retired `apps/cli/src/backends/**` or `apps/ui/sources/agents/providers/**` host trees.
+- Protocol-owned Agent policy/defaults belong in `packages/protocol/src/agents/<agentId>/**`.
+- Provider contributions live in `packages/plugins/<providerId>/src/provider/**` and project through `contributes.providers`.
+- Provider definitions, connections, grants, selections, catalogs, and migrations belong in `packages/protocol/src/providers/**`.
+- Provider-agnostic CLI resolution/probing/materialization belongs in `apps/cli/src/providers/**`; Provider UI composition belongs in `apps/ui/sources/providers/**`.
+- Internal packages may use `src/providers/<providerId>` only when “provider” is that package’s genuine bounded-domain term, not an alias for executable Agents.
+
+## Agent and Provider architecture
+
+Agents are executable coding backends such as Claude Code and Codex. Providers are model sources such as OpenRouter, DeepSeek, Ollama, and LM Studio. Do not use one term for the other. Read `docs/providers.md` when changing these domains.
+
+- Generic host code must not branch on Agent or Provider ids when a typed contribution, catalog hook, registry result, or Agent provider-binding adapter can own the variation.
+Project starters are registry items (`kind: starter`) and use the same source and Store discovery path as other registry kinds. Their repository metadata is resolved at project creation time by SCM; starter catalog entries do not decide a commit independently.

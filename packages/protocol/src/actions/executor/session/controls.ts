@@ -1,25 +1,50 @@
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
-import { resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
-import { completeActionResult } from '../resultProjection.js';
+import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
+import { completeActionResult, isDeferredApprovalResult, normalizeActionExecutorThrownError } from '../resultProjection.js';
 import { normalizeId, readNullableString } from '../inputReading.js';
 import { readNonBlankOpaqueIdentifier } from '../../../strings/opaqueIdentifier.js';
-import type { PublicActionInputById } from '../../actionSpecs.js';
+import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import { createPermissionPolicyResult, assertAgentPermission } from '../callerContext.js';
 import { SESSION_PERMISSION_MODES } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { isPermissionModeGrantedV1 } from '../../../auth/apiTokenGrant.js';
-import { resolveSessionAttentionStandingRequest, SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
+import { resolveSessionAttentionStandingRequest, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
-import { SessionModelSetInputSchema } from '../../actionSpecs.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondRpcParamsV1Schema } from '../../../sessions/permissions/respondRpcParamsV1.js';
-import { StructuredQuestionAnswersV1Schema } from '../../../tools/structuredQuestionAnswersV1.js';
-import { SessionNeedsYouRaiseInputV1Schema } from '../../../sessions/permissions/questionV1.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { normalizeResolvedOptions } from '../../../inputs/inputOptions.js';
 import { resolveRequestedSessionModeId } from '../../sessionModeIds.js';
-import type { SessionConnectedServiceAuthSwitchRpcParams } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
+import {
+  SessionConnectedServiceAuthSwitchReceiptSchema,
+} from '../../../connect/sessionConnectedServiceAuthSwitch.js';
 import type { ActionExecutorContext } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorDeps } from '../types.js';
+import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
+import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
+import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '../../../sessions/permissions/nativeChoicesV1.js';
+
+export function readOfferedPermissionFollowUp(offer: NativePermissionChoicesV1 | undefined, answer: NativePermissionChoiceAnswerV1 | undefined) {
+  return offer?.requirementId === answer?.requirementId ? offer?.choices.find(choice => choice.id === answer?.choiceId)?.followUp : undefined;
+}
+
+/** Every native response transport shares the same ordinary Action completion and retry operand. */
+export async function completeOfferedPermissionChoice(
+  answered: ActionExecuteResult,
+  followUp: NativePermissionChoicesV1['choices'][number]['followUp'],
+  execute: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
+  if (!answered.ok || !followUp) return answered;
+  const id = ActionIdSchema.safeParse(followUp.actionId);
+  let saved: ActionExecuteResult;
+  try { saved = id.success ? await execute(id.data, followUp.input)
+    : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }; }
+  catch (error) { saved = { ok: false, ...normalizeActionExecutorThrownError(error) }; }
+  if (!saved.ok) return { ...saved, details: { ...readRecord(saved.details), answered: true, followUp } };
+  if (isDeferredApprovalResult(saved)) return { ok: false, errorCode: 'approval_request_created', error: 'approval_request_created',
+    details: { ...readRecord(saved.result), answered: true, followUp } };
+  return answered;
+}
 
 function readPermissionResponseDecision(raw: unknown) {
   const parsed = SessionPermissionRespondActionDecisionV1Schema.safeParse(raw);
@@ -43,9 +68,20 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
           }
           const serverId = 'serverId' in data && typeof data.serverId === 'string'
             ? data.serverId : resolveServerIdForSession(deps, ctx, sessionId);
-          const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId,
-            ...resolveSessionStateFieldActionWrite(actionId, parsed.data), ...(serverId ? { serverId } : {}) });
+          const write = resolveSessionStateFieldActionWrite(actionId, parsed.data as AdmittedActionInputById[typeof actionId],
+            ctx.invocationServices?.templateInstructionsSessionId === sessionId);
+          const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId, ...write, ...(serverId ? { serverId } : {}) });
           return completeActionResult(res);
+        }
+
+        if (actionId === 'session.compact') {
+          const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
+          if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
+          if (!deps.sessionCompact) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.compact' };
+          const serverId = resolveServerIdForSession(deps, ctx, sessionId);
+          return completeActionResult(await deps.sessionCompact({ sessionId, context: ctx,
+            ...(typeof data.instructions === 'string' ? { instructions: data.instructions } : {}),
+            ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
         }
 
         if (actionId === 'session.turn.cancel') {
@@ -55,22 +91,24 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          return completeActionResult(await deps.sessionTurnCancel({ sessionId, context: ctx,
-            ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
+          const acknowledgement = await deps.sessionTurnCancel({ sessionId, context: ctx,
+            ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          // The Session abort RPC acknowledges delivery with no response body.
+          return completeActionResult(acknowledgement ?? { requested: true });
         }
 
         if (actionId === 'session.runtime.refresh') {
           if (!deps.sessionRuntimeRefresh) {
             return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }
-          const input = parsed.data as PublicActionInputById['session.runtime.refresh'];
+          const input = parsed.data as AdmittedActionInputById['session.runtime.refresh'];
           const serverId = input.serverId ?? resolveServerIdForSession(deps, ctx, input.sessionId);
           return completeActionResult(await deps.sessionRuntimeRefresh({ ...input, context: ctx,
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
         }
 
         if (actionId === 'session.stop') {
-          const input = parsed.data as PublicActionInputById['session.stop'];
+          const input = parsed.data as AdmittedActionInputById['session.stop'];
           if (input.serverId && ctx.serverId && !isSameHome(input.serverId, ctx.serverId, ctx)) {
             return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
           }
@@ -149,7 +187,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             sessionId,
             context: ctx,
             permissionMode: effectiveMode,
-            ...(data.applyTiming === 'immediate' ? { applyTiming: data.applyTiming } : {}),
+            ...(data.applyTiming === 'immediate' || data.applyTiming === 'next_prompt' ? { applyTiming: data.applyTiming } : {}),
             ...(callerConstraints ? { callerInputConstraints: {
               models: callerConstraints.models, permissionModes: callerConstraints.permissionModes,
             } } : {}),
@@ -159,9 +197,9 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
         }
 
         if (actionId === 'session.attention.set') {
-          const parsedInput = SessionAttentionSetInputV1Schema.safeParse(data);
-          const request = parsedInput.success ? resolveSessionAttentionStandingRequest(parsedInput.data) : null;
-          const sessionId = parsedInput.success ? normalizeId(parsedInput.data.sessionId) : null;
+          const input = parsed.data as AdmittedActionInputById['session.attention.set'];
+          const request = resolveSessionAttentionStandingRequest(input);
+          const sessionId = normalizeId(input.sessionId);
           if (!request || !sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionAttentionSet) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.attention.set' };
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
@@ -184,15 +222,15 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
         }
 
         if (actionId === 'session.model.set') {
-          const input = SessionModelSetInputSchema.parse(data);
+          const input = parsed.data as AdmittedActionInputById['session.model.set'];
           const sessionId = normalizeId(input.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionModelSet) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.model.set' };
           }
-          const teamCredentialModel = input.teamCredentialModel;
-          const modelId = teamCredentialModel === undefined ? readNonBlankOpaqueIdentifier(input.modelId) : null;
-          if (teamCredentialModel === undefined && !modelId) {
+          const { modelSelection, teamCredentialModel } = input;
+          const modelId = readNonBlankOpaqueIdentifier(input.modelId);
+          if (!modelSelection && !teamCredentialModel && !modelId) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
           const providerConnectionId = input.providerConnectionId === null
@@ -213,6 +251,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
               permissionModes: ctx.externalActionCredential.grant.permissionModes,
             } } : {}),
             ...(modelId ? { modelId } : {}),
+            ...(modelSelection !== undefined ? { modelSelection } : {}),
             ...(teamCredentialModel !== undefined ? { teamCredentialModel } : {}),
             ...(input.teamVisibilityGrantConsent !== undefined ? { teamVisibilityGrantConsent: input.teamVisibilityGrantConsent } : {}),
             ...(input.providerConnectionId !== undefined ? { providerConnectionId } : {}),
@@ -225,6 +264,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
 
 export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'actionId' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
   isSameHome: (targetServerId: unknown, currentServerId: string | null | undefined, ctx: ActionExecutorContext) => boolean;
+  executeFollowUp: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, parsed, ctx, deps, data, isSameHome } = inv;
 
@@ -236,23 +276,33 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const decision = readPermissionResponseDecision(data.decision);
-          if (!decision) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          if (!decision && !data.nativeChoice) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          const nativeChoice = data.nativeChoice === undefined ? undefined : NativePermissionChoiceAnswerV1Schema.parse(data.nativeChoice);
+          // Capture the producer's effect before the native answer retires its pending occurrence.
+          // The native ingress remains the sole offered-answer authority.
+          const status = nativeChoice && deps.sessionStatusGet ? readRecord(await deps.sessionStatusGet({ sessionId,
+            context: ctx, ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) })) : null;
+          const pending = status ? SessionStatusResultSchema.shape.pendingRequests.parse(status.pendingRequests) : undefined;
+          const occurrence = pending?.find(request => request.requestId === data.requestId
+            && (data.turnId === undefined || data.turnId === null || request.turnId === data.turnId));
+          const followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices, nativeChoice);
           const res = await deps.sessionPermissionRespond({
             sessionId,
             context: ctx,
-            decision,
+            ...(decision ? { decision } : {}),
+            ...(nativeChoice === undefined ? {} : { nativeChoice }),
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             turnId: hasOwn(data, 'turnId') ? readNullableString(data.turnId) : null,
-            ...(data.mode === undefined ? {} : { mode: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.mode.parse(data.mode) }),
+            ...(data.mode === undefined ? {} : { mode: SessionPermissionRespondPayloadV1Schema.shape.mode.parse(data.mode) }),
             ...(typeof data.reason === 'string' ? { reason: data.reason } : {}),
-            ...(data.answers === undefined ? {} : { answers: StructuredQuestionAnswersV1Schema.parse(data.answers) }),
             ...(Array.isArray(data.allowedTools) ? { allowedTools: data.allowedTools } : {}),
             ...(hasOwn(data, 'updatedPermissions') ? { updatedPermissions: data.updatedPermissions } : {}),
-            ...(hasOwn(data, 'execPolicyAmendment') ? { execPolicyAmendment: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.execPolicyAmendment.parse(data.execPolicyAmendment) } : {}),
+            ...(hasOwn(data, 'execPolicyAmendment') ? { execPolicyAmendment: SessionPermissionRespondPayloadV1Schema.shape.execPolicyAmendment.parse(data.execPolicyAmendment) } : {}),
             ...(serverId ? { serverId } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          return completeActionResult(res);
+          return completeOfferedPermissionChoice(completeActionResult(res), followUp,
+            (id, input) => inv.executeFollowUp(id, input, ctx));
         }
 
         if (actionId === 'session.needs_you.raise') {
@@ -261,7 +311,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           if (!deps.sessionNeedsYouRaise) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.needs_you.raise' };
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           return completeActionResult(await deps.sessionNeedsYouRaise({ sessionId,
-            input: SessionNeedsYouRaiseInputV1Schema.parse(parsed.data), context: ctx,
+            input: parsed.data as AdmittedActionInputById['session.needs_you.raise'], context: ctx,
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) }));
         }
 
@@ -276,10 +326,14 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             sessionId,
             context: ctx,
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
+            ...(typeof data.turnId === 'string' ? { turnId: data.turnId } : {}),
+            ...(typeof data.requestCreatedAt === 'number' ? { requestCreatedAt: data.requestCreatedAt } : {}),
             answers: Array.isArray(data.answers) ? data.answers.map((entry) => {
               const answer = readRecord(entry);
               return {
                 question: String(answer.question ?? ''),
+                ...(typeof answer.freeText === 'string' ? { freeText: answer.freeText } : {}),
+                ...(typeof answer.note === 'string' ? { note: answer.note } : {}),
                 values: Array.isArray(answer.values)
                   ? answer.values.map((value) => String(value))
                   : typeof answer.answer === 'string'
@@ -291,8 +345,6 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             ...(readUserActionDecision(data.decision) ? { decision: readUserActionDecision(data.decision) } : {}),
             ...(typeof data.reason === 'string' ? { reason: data.reason } : {}),
             ...(hasOwn(data, 'updatedPermissions') ? { updatedPermissions: data.updatedPermissions } : {}),
-            ...(Array.isArray(data.allowedTools) ? { allowedTools: data.allowedTools } : {}),
-            ...(hasOwn(data, 'execPolicyAmendment') ? { execPolicyAmendment: data.execPolicyAmendment } : {}),
             ...(serverId ? { serverId } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
@@ -311,6 +363,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
         }
 
         if (actionId === 'session.mode.set') {
+          if (!deps.sessionModesList || !deps.sessionModeSet) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const modeIdRaw = normalizeId(data.modeId);
@@ -325,29 +378,51 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           return completeActionResult(res);
         }
 
-        if (actionId === 'session.config_option.set') {
+        if (actionId === SESSION_CONFIG_OPTION_SET_ACTION_ID_V1) {
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           if (!deps.sessionConfigOptionSet) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.config_option.set' };
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }
-          const res = await deps.sessionConfigOptionSet({
-            sessionId,
+          const target = await resolveSessionControlTarget(deps, ctx, sessionId);
+          if (!target.ok) return target;
+          const { ok: _resolved, ...address } = target;
+          const result = await deps.sessionConfigOptionSet({
+            ...address,
             configId: String(data.configId),
-            valueId: String(data.valueId),
-          });
-          return completeActionResult(res);
+            valueId: data.valueId === null ? null : String(data.valueId),
+          }, ctx);
+          const refusal = readActionFailureEnvelope(result);
+          if (refusal) return refusal;
+          const receipt = SessionConfigOptionWriteReceiptSchema.safeParse(result);
+          return receipt.success ? { ok: true, result: receipt.data }
+            : { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
         }
 
-        if (actionId === 'session.connected_services_auth.set') {
+        if (actionId === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1) {
           if (!deps.sessionConnectedServicesAuthSet) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.connected_services_auth.set' };
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }
-          const input = parsed.data as SessionConnectedServiceAuthSwitchRpcParams & Readonly<{
-            machineId: string;
-            serverId?: string | null;
-          }>;
-          return completeActionResult(await deps.sessionConnectedServicesAuthSet(input));
+          const { sessionId, routing: { selectedServiceId: _selectedServiceId, ...routing }, ...input } = parsed.data as AdmittedActionInputById[typeof actionId];
+          if (typeof sessionId !== 'string') return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
+          const expectedMachineId = ctx.expectedSessionMachineId
+            ?? (deps.sessionStatusGet ? readRecord(readRecord(await deps.sessionStatusGet({
+              sessionId, serverId: ctx.expectedSessionAddress?.serverId ?? ctx.serverId,
+              context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
+            })).session).machineId : undefined);
+          if (typeof expectedMachineId === 'string' && expectedMachineId.trim() && input.machineId !== expectedMachineId) {
+            return { ok: false, errorCode: 'session_address_mismatch', error: 'session_address_mismatch' };
+          }
+          const response = await deps.sessionConnectedServicesAuthSet({ sessionId, ...input, ...routing }, ctx);
+          // Action failures carry an error message. Receipt refusals carry per-service diagnostics.
+          const refusal = typeof readRecord(response).error === 'string' ? readActionFailureEnvelope(response) : null;
+          if (refusal) return refusal;
+          const receipt = SessionConnectedServiceAuthSwitchReceiptSchema.safeParse(response);
+          if (!receipt.success) return { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
+          const result = receipt.data;
+          return result.ok
+            ? { ok: true, result }
+            : { ok: false, errorCode: result.errorCode, error: result.errorCode, details: result };
         }
 
         if (actionId === 'session.target.primary.set') {

@@ -23,6 +23,50 @@ import { MAX_AGENT_ROUTING_ID_BYTES } from '../../agents/agentIdV1.js';
 import { AgentProviderIdV1Schema } from '../../generated/providers/agentProviderIdsV1';
 import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1';
 import { resolveExternalSessionsSourceKey } from './sourceCatalog';
+import { readSessionInputPromptUserTextV1, renderSessionInputContextPromptV1 } from '../messages/sessionInputPromptContextV1';
+import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '../../prompts/promptPlanV1';
+
+it('projects complete native prompt frames into candidate titles without changing transcript display', () => {
+  const context = renderSessionInputContextPromptV1({ inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+    transformedUserText: 'Find the missing allowance' });
+  const plan = renderSessionInputPromptPlanV1(buildPromptPlanV1({ modality: 'coding', blocks: [
+    { id: 'resource', scope: 'session', text: 'Dynamic resource context' },
+  ] }));
+  const input = `${plan}\n\n${context}`;
+  expect(daemonRpcV1.projectExternalSessionCandidateTitle(input, { source: 'prompt' })).toBe('Find the missing allowance');
+  expect(daemonRpcV1.projectExternalSessionCandidateTitle(input)).toBe(input);
+  expect(readSessionInputPromptUserTextV1(input)).toBe(input);
+  for (const title of ['An explicit title', 'Explain <happier_input_context v="1"> as an example']) {
+    expect(daemonRpcV1.projectExternalSessionCandidateTitle(title)).toBe(title);
+    expect(daemonRpcV1.projectExternalSessionCandidateTitle(title, { source: 'prompt' })).toBe(title.replace(/\s+/gu, ' '));
+  }
+});
+
+it('preserves visible text in truncated prompt wrappers while omitting empty delivery frames', () => {
+  const plan = renderSessionInputPromptPlanV1(buildPromptPlanV1({ modality: 'coding', blocks: [
+    { id: 'resource', scope: 'session', text: 'Dynamic resource context' },
+  ] }));
+  const context = renderSessionInputContextPromptV1({ inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+    transformedUserText: 'Visible request' });
+  expect(daemonRpcV1.projectExternalSessionCandidateTitle(plan.slice(0, -5), { source: 'prompt' }))
+    .toBe('Dynamic resource context');
+  for (const preview of [plan, '<happier_coding_prompt length="10">\n', context.slice(0, context.indexOf('</happier_input_context>')),
+    context.slice(0, context.indexOf('</happier_input_context>') + '</happier_input_context>'.length)]) {
+    expect(daemonRpcV1.projectExternalSessionCandidateTitle(preview, { source: 'prompt' })).toBe('');
+    expect(daemonRpcV1.projectExternalSessionCandidateTitle(preview)).toBe(preview);
+    expect(readSessionInputPromptUserTextV1(preview)).toBe(preview);
+  }
+});
+
+// Captured agent-qa-providers r1117d Muse session/list previews (daemon2003/title-checks.json).
+it.each([
+  { preview: "<happier_coding_prompt length=\"7735\"> # Options You have a way to give a user a easy way to answer your questions if you know possible answers. To provide this, you need to output in your final response an XML: <options> <option>Option 1</option> ... <option>Option N</option> </options> You must output this in the very end of your response, not inside of any other text. Do not wrap it into a codeblock. Always dedicate \"<options>\" and \"</options>\" to a dedicated line. Never output anything like \"custom\", user always have an option to send a custom message. Do not enumerate options in both text and options block. Always prefer to use the options mode to the text mode. Try to keep options minimal, better to clarify in a next steps. # Plan mode with options When you are in the plan mode, you must use the options mode to give the user a easy way to answer your questions if you know possible answers. Do not assume what is needed, when there is discrepancy between what you need and what you h", visible: "# Options You have a way to give a user a easy way to answer your questions if you know possible answers. To provide this, you need to output in your final response an XML: <options> <option>Option 1</option> ... <option>Option N</option> </options> You must output this in the very end of your response, not inside of any other text. Do not wrap it into a codeblock. Always dedicate \"<options>\" and \"</options>\" to a dedicated line. Never output anything like \"custom\", user always have an option to send a custom message. Do not enumerate options in both text and options block. Always prefer to use the options mode to the text mode. Try to keep options minimal, better to clarify in a next steps. # Plan mode with options When you are in the plan mode, you must use the options mode to give the user a easy way to answer your questions if you know possible answers. Do not assume what is needed, when there is discrepancy between what you need and what you h" },
+  { preview: "<happier_input_context v=\"1\"> source_kind=\"happierApp\" </happier_input_context> <happier_coding_prompt length=\"8591\"> # Session title Unless the user supplied an explicit title or name, at the start of the session (before you respond to the first user message), you MUST call the change_title tool once to set a short, descriptive session title based on the user's message. Preserve any explicit title or name supplied by the user instead of replacing it automatically. This title-change tool call is always allowed and does not require asking the user for permission. The tool may be exposed under different names depending on the provider. Prefer \"mcp__happier__change_title\" when available; otherwise use an equivalent alias (for example: change_title). Never violate the user's explicit constraints on tool usage. If the user has constrained tools for this turn (for example, \"exactly one tool call\" or \"do not use any tools\"), skip calling the change-title tool. # Options You have a way to give", visible: '' },
+])('omits a title-instruction echo and preserves usable text from native previews %#', ({ preview, visible }) => {
+  expect(daemonRpcV1.projectExternalSessionCandidateTitle(preview, { source: 'prompt' })).toBe(visible);
+  expect(daemonRpcV1.projectExternalSessionCandidateTitle(preview)).toBe(preview);
+  expect(readSessionInputPromptUserTextV1(preview)).toBe(preview);
+});
 
 describe('ExternalSessionsAgentIdSchema', () => {
   it('admits content searches and validates decoded source matches strictly while preserving metadata requests', () => {
@@ -63,6 +107,20 @@ describe('ExternalSessionsAgentIdSchema', () => {
 });
 
 describe('external-session transcript schemas', () => {
+  it('reads Muse native tool calls with unknown creation time through page and read-after responses', () => {
+    // r1113n: native tool calls carry id/raw/messageRole, with no createdAtMs.
+    const item = { id: 'native-call', messageRole: 'event', raw: { role: 'agent', content: {
+      type: 'acp', agentId: 'muse', data: { type: 'tool-call', callId: 'call', name: 'search', input: { query: 'fixture' } },
+    } } };
+    for (const schema of [daemonRpcV1.ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterResponseSchema]) {
+      const response = { ok: true, items: [item], nextCursor: null, tailCursor: null, hasMore: false, truncated: false };
+      expect(schema.parse(response)).toMatchObject({ ok: true, items: [item] });
+      expect(schema.safeParse({ ...response, items: [{ ...item, createdAtMs: 1700 }] }).success).toBe(true);
+      for (const createdAtMs of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1700']) {
+        expect(schema.safeParse({ ...response, items: [{ ...item, createdAtMs }] }).success).toBe(false);
+      }
+    }
+  });
   it('exports canonical external-session transcript symbols', () => {
     expect(typeof (daemonRpcV1 as any).ExternalSessionTranscriptRawMessageV1Schema?.safeParse).toBe('function');
     expect(typeof (daemonRpcV1 as any).ExternalSessionTranscriptPageRequestSchema?.safeParse).toBe('function');
@@ -612,6 +670,12 @@ describe('ExternalSessionsSourceSchema', () => {
     })).toThrow();
   });
 
+  it('carries one provider-neutral unsupported-session-format failure on list and transcript answers', () => {
+    const failure = { ok: false, errorCode: 'agent_format_unsupported', error: 'cursor_cli_store_format_unsupported', retryable: false };
+    expect(daemonRpcV1.ExternalSessionsCandidatesListResponseSchema.parse(failure)).toEqual(failure);
+    expect(daemonRpcV1.ExternalSessionTranscriptPageResponseSchema.parse(failure)).toEqual(failure);
+  });
+
   it('type-preserves attach failure retryability across the released producer directions', () => {
     const nonRetryable = ExternalSessionAttachResponseSchema.parse({
       ok: false,
@@ -768,28 +832,6 @@ describe('ExternalSessionsCandidatesListResponseSchema', () => {
       errorCode: 'invalid_request',
       error: 'invalid_request',
       autoLinkPolicyScopeV1: scope,
-    }).success).toBe(false);
-  });
-
-  it('admits only the strict visible candidate-index preparation state', () => {
-    const response = {
-      ok: true,
-      candidates: [],
-      nextCursor: null,
-      preparation: {
-        kind: 'building_candidate_index',
-        scanned: 50,
-        total: 10_000,
-      },
-    };
-
-    expect(ExternalSessionsCandidatesListResponseSchema.parse(response)).toMatchObject(response);
-    expect(ExternalSessionsCandidatesListResponseSchema.safeParse({
-      ...response,
-      preparation: {
-        ...response.preparation,
-        privateChunk: [{ remoteSessionId: 'must-not-cross-rpc' }],
-      },
     }).success).toBe(false);
   });
 

@@ -6,8 +6,6 @@ import { createStepPrinter, fail } from '@happier-dev/cli-common/output';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { hasFlag } from '@/cli/commands/shared/argvFlags';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { describeAgentCliInstallMode, runAgentCliInstallStep } from '@/packagedRuntime/managedTools/agentCliInstallStep';
 import type {
   invokeAgentCliInstall as invokeProviderCliInstallDefault,
 } from '@/packagedRuntime/managedTools/invokeAgentCliInstall';
@@ -64,7 +62,8 @@ export async function runInstallCliCommand(
     const subcommand = context.args[1] ?? 'help';
     const needsRegistry = subcommand === 'help' || subcommand === '--help' || subcommand === '-h' || subcommand === 'provider';
     const mergedRegistry = needsRegistry
-      ? await resolveMergedContributionRegistry({ happyHomeDir: resolvePluginStorePaths().happyHomeDir })
+      ? await (await import('@/plugins/projection/registry/createResolvedContributionRegistry'))
+          .resolveMergedContributionRegistry({ happyHomeDir: resolvePluginStorePaths().happyHomeDir })
       : null;
     const installableProviderRows = mergedRegistry ? readInstallableProviderRows(mergedRegistry) : [];
     if (subcommand === 'doctor') {
@@ -109,6 +108,7 @@ export async function runInstallCliCommand(
         return;
       }
 
+      const { describeAgentCliInstallMode, runAgentCliInstallStep } = await import('@/packagedRuntime/managedTools/agentCliInstallStep');
       // A dry run installs nothing, so it prints its plan instead of an install step.
       const steps = createStepPrinter({ enabled: !flags.dryRun });
       const result = await runAgentCliInstallStep(steps, providerRow.title, () => deps.invokeAgentCliInstall({

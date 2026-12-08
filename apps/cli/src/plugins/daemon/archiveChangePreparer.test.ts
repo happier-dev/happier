@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { computePluginUiArtifactFileSetSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestNpmTarball } from '@/plugins/distribution/testkit/npmTarball';
+import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { decideUserPluginChange, describeUserPluginChangeFailure } from '@/plugins/daemon/changeClient';
+import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import type { PluginGenerationCustodyRetirementRemoteDependencies } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readPluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
@@ -22,6 +26,7 @@ import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProvid
 
 import { createDaemonArchivePluginChangePreparer } from './archiveChangePreparer';
 import { createDaemonPluginChangeService } from './changeService';
+import { prepareInstallationOnly } from './installationPreparation.testkit';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
 import { inspectPluginSource } from '@/plugins/store/install/source';
 
@@ -84,7 +89,7 @@ async function createArchiveFixture(params?: Readonly<{
         id: 'acme.archive-candidate',
         version: params?.manifestVersion ?? packageVersion,
         displayName: 'Acme archive candidate',
-        engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+        engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
         entrypoints: { daemon: './dist/daemon.mjs' },
         hostAccess: {
           required: [],
@@ -320,20 +325,20 @@ async function startArchiveServer(bytes: Buffer | (() => Buffer), expectedPath?:
 }
 
 describe('createDaemonArchivePluginChangePreparer', () => {
-  it('returns the typed attributed Settings refusal from archive staging without publishing', async () => {
+  it('isolates invalid Settings during archive admission and still requires installation review', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-settings-home-'));
     roots.push(happyHomeDir);
     const fixture = await createArchiveFixture({ contributes: { settings: [{
       id: 'preferences', title: 'Preferences', scope: 'daemon', target: { kind: 'plugin' },
       fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: 'private-settings-value' }],
     }] } });
-    const service = createDaemonPluginChangeService({ prepare: createDaemonArchivePluginChangePreparer({
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
       happyHomeDir, runtimeLifecycle: { prepare: async () => { throw new Error('Invalid candidate must not publish'); } },
-    }) });
+    })) });
     try {
       const result = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
-      expect(result).toMatchObject({ kind: 'failed', code: 'PLUGIN_SETTINGS_DEFAULT_INVALID',
-        message: expect.stringContaining("Plugin 'acme.archive-candidate' Settings 'preferences' field 'enabled'") });
+      expect(result).toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation',
+        review: { pluginId: 'acme.archive-candidate', contributions: [] } });
       expect(JSON.stringify(result)).not.toContain('private-settings-value');
       expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins).toEqual({});
     } finally { await service.shutdown(); }
@@ -344,12 +349,12 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     const origin = await startArchiveServer(Buffer.from('unused'), '/available');
     const locator = `http://127.0.0.1:${origin.port}/missing.tgz?token=private-secret&opaqueGrant=opaque-secret`;
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
-      }),
+      })),
     });
     const result = await service.requestPluginChange({ kind: 'installArchive', locator });
     expect(result).toMatchObject({ kind: 'failed', code: 'plugin_change_preparation_failed' });
@@ -474,13 +479,13 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       readRunnerRetainedGenerationIds,
     };
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
         generationCustodyRetirement,
-      }),
+      })),
     });
 
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -510,7 +515,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     await initialLease.release();
     const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
     const service = createDaemonPluginChangeService({
-      prepare,
+      prepare: prepareInstallationOnly(prepare),
       createPendingChangeId: () => 'pending-archive-scm',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -528,7 +533,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
           { family: 'scmBackends', count: 1 },
         ],
         uiArtifacts: { status: 'none', contributionIds: [] },
-        compatibility: { happier: '^0.2.0', runtimeApiVersion: 1 },
+        compatibility: { happier: '^0.3.0', runtimeApiVersion: 1 },
         updatePolicy: 'allowed',
       },
     });
@@ -623,7 +628,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     await initialLease.release();
     const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
     const service = createDaemonPluginChangeService({
-      prepare,
+      prepare: prepareInstallationOnly(prepare),
       createPendingChangeId: () => 'pending-archive-speech',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -687,10 +692,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     });
     await initialLease.release();
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle,
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-runtime',
     });
     const priorCommit = await readPluginRegistryCommitRecord(resolvePluginStorePaths({ happyHomeDir }));
@@ -726,10 +731,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     const adopt = vi.fn(async () => undefined);
     const prepareRuntime = vi.fn(async () => ({ abort: async () => undefined, adopt }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-candidate',
     });
 
@@ -845,12 +850,12 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createArchiveFixture();
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
         },
-      }),
+      })),
     });
 
     const begun = await service.requestPluginChange({
@@ -877,10 +882,10 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     const fixture = await createArchiveFixture();
     const prepareRuntime = vi.fn(async () => ({ abort: async () => undefined, adopt: async () => undefined }));
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: { prepare: prepareRuntime },
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-tamper',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -904,6 +909,72 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     expect(await preparedGenerationRoots(happyHomeDir)).toHaveLength(1);
   });
 
+  it('preserves the missing-generation filesystem cause when approving an archive', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-change-home-'));
+    roots.push(happyHomeDir);
+    const fixture = await createArchiveFixture();
+    const service = createDaemonPluginChangeService({
+      prepare: createDaemonArchivePluginChangePreparer({
+        happyHomeDir,
+        runtimeLifecycle: { prepare: async () => { throw new Error('A missing generation cannot activate'); } },
+      }),
+    });
+    const review = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
+    if (review.kind !== 'reviewRequired') throw new Error('Expected archive installation review');
+    const [generation] = await preparedGenerationRoots(happyHomeDir);
+    await rm(join(generation!, 'plugin-generation.v1.json'));
+
+    const result = await service.decidePluginChange({
+      pendingChangeId: review.pendingChangeId,
+      decision: 'installAndTrust',
+    });
+    expect(result.kind).toBe('failed');
+    if (result.kind !== 'failed') throw new Error('Expected archive installation failure');
+    expect(describeUserPluginChangeFailure(result)).toMatchObject({
+      code: 'plugin_install_failed',
+      failureCause: { phase: 'plugins.change.apply', errorCode: 'ENOENT' },
+    });
+    expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins).toEqual({});
+  });
+
+  it('returns a rejected packaged runtime identity to the person approving an archive', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-change-home-'));
+    roots.push(happyHomeDir);
+    const fixture = await createArchiveFixture();
+    const unboundRuntime = join(fixture.root, 'package-dist');
+    await mkdir(unboundRuntime);
+    const entrypoint = join(unboundRuntime, 'index.mjs');
+    await writeFile(entrypoint, 'export {};');
+    const service = createDaemonPluginChangeService({
+      prepare: createDaemonArchivePluginChangePreparer({
+        happyHomeDir,
+        runtimeLifecycle: {
+          prepare: async () => {
+            resolveAuthoritativePackagedRuntimeCustody({
+              moduleUrl: pathToFileURL(entrypoint).href,
+              argv: [process.execPath, entrypoint],
+              processEnv: { HAPPIER_HOME_DIR: happyHomeDir },
+            });
+            return { abort: async () => undefined, adopt: async () => undefined };
+          },
+        },
+      }),
+    });
+    const review = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
+    if (review.kind !== 'reviewRequired') throw new Error('Expected archive installation review');
+
+    const result = await service.decidePluginChange({
+      pendingChangeId: review.pendingChangeId,
+      decision: 'installAndTrust',
+    });
+    if (result.kind !== 'failed') throw new Error('Expected archive installation failure');
+    expect(describeUserPluginChangeFailure(result)).toMatchObject({
+      code: 'FIRST_PARTY_VERSION_ROOT_OUTSIDE_LAYOUT',
+      failureCause: { phase: 'plugins.change.apply', errorCode: 'FIRST_PARTY_VERSION_ROOT_OUTSIDE_LAYOUT' },
+    });
+    expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins).toEqual({});
+  });
+
   it('rejects when the same installed plugin changes after archive review', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-change-home-'));
     roots.push(happyHomeDir);
@@ -912,7 +983,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
     };
     const prepare = createDaemonArchivePluginChangePreparer({ happyHomeDir, runtimeLifecycle });
-    const service = createDaemonPluginChangeService({ prepare });
+    const service = createDaemonPluginChangeService({ prepare: prepareInstallationOnly(prepare) });
     const initial = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
     if (initial.kind !== 'reviewRequired') throw new Error('Expected initial archive review');
     await service.decidePluginChange({
@@ -944,7 +1015,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
     roots.push(happyHomeDir);
     const fixture = await createArchiveFixture({ optionalSessions: true });
     const service = createDaemonPluginChangeService({
-      prepare: createDaemonArchivePluginChangePreparer({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
         happyHomeDir,
         runtimeLifecycle: {
           prepare: async () => ({
@@ -955,7 +1026,7 @@ describe('createDaemonArchivePluginChangePreparer', () => {
         // The decision carries no timestamp, so a persisted selection time can
         // only have come from this daemon-owned clock.
         nowMs: () => 13,
-      }),
+      })),
       createPendingChangeId: () => 'pending-archive-adoption',
     });
     const begun = await service.requestPluginChange({ kind: 'installArchive', locator: fixture.archivePath });
@@ -973,6 +1044,24 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       kind: 'outcomeUnknown',
       pluginId: 'acme.archive-candidate',
       expectedCandidate: expect.any(String),
+    });
+    await expect(executePluginDevLoopAction({
+      actionId: 'plugins.install',
+      input: { path: fixture.archivePath, kind: 'archive' },
+      happyHomeDir,
+    }, {
+      approvedInstallReview: begun,
+      installEffectAdmitted: true,
+      decideUserPluginChange: (input) => decideUserPluginChange(input, {
+        ensureDaemon: async () => undefined,
+        readStatus: service.statusPluginChange,
+        decideChange: (decision, options) => service.decidePluginChange(decision, options?.signal),
+      }),
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'outcome_unknown',
+      failureCause: { phase: 'plugins.change.adoption' },
+      change: { kind: 'outcomeUnknown', pluginId: 'acme.archive-candidate', expectedCandidate: expect.any(String) },
     });
     expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins['acme.archive-candidate'])
       .toMatchObject({

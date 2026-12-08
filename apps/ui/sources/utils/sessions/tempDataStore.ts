@@ -2,19 +2,29 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type {
-    AcpConfigOptionOverridesV1,
-    AgentExecutionTargetV1,
-    BackendTargetRefV2,
-    RuntimeDescriptorV1,
-    SessionCapabilitySelectionV1,
-    SessionModelSelectionV1,
-    SessionSpawnSourceContextV1,
+    AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type {
+    AgentExecutionTargetV1} from '@happier-dev/protocol/agents/executionTargetV1';
+import type {
+    BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type {
+    RuntimeDescriptorV1} from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import type {
+    SessionCapabilitySelectionV1} from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import type {
+    SessionModelSelection} from '@happier-dev/protocol/providers/selection/v2';
+import type {
+    SessionSpawnSourceContextV1} from '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1';
+import type {
     SessionAuthoringExecutionTargetV2,
-    TemporaryComputerActivationRefV1,
-    SessionOrganizationPlacementV1,
-    SessionInitialAccessDraftV1,
+    TemporaryComputerActivationRefV1} from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
+import type {
+    SessionOrganizationPlacementV1} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type {
+    SessionInitialAccessDraftV1} from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import type {
     SessionInitialTriggerV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
@@ -37,6 +47,8 @@ export interface NewSessionData {
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
     memoryEnabled?: boolean;
+    isolationOverride?: 'directly';
+    sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
     promptStack?: SessionPromptStackV1;
     instructionsDraft?: SessionInstructionsAuthoringDraft | null;
     prompt?: string;
@@ -48,20 +60,25 @@ export interface NewSessionData {
     executionTarget?: SessionAuthoringExecutionTargetV2 | null;
     /** Reviewed local intent returned by the ordinary Machine picker; never an allocation. */
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
+    /** One-shot picker continuation, never persisted with the authoring draft. */
+    managedMachineUseOptions?: import('@/components/sessions/new/components/machineSelection/managedMachineSelection').ManagedMachineUseOptions;
     temporaryComputerActivationRef?: TemporaryComputerActivationRefV1 | null;
     organizationPlacement?: SessionOrganizationPlacementV1;
     access?: SessionInitialAccessDraftV1 | null;
     initialTriggers?: SessionInitialTriggerV1[];
     primaryTeamId?: string | null;
+    projectContext?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsContextSelectionV1 | null;
     replacePersistedDraftSelections?: boolean;
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     agentType?: AgentId;
     agentTarget?: AgentExecutionTargetV1 | null;
     backendTarget?: BackendTargetRefV2;
     selectedProfileId?: string | null;
+    approvalProfileId?: string | null;
+    multiProviderPoolId?: import('@happier-dev/protocol/sessions/authoring/index').SessionAuthoringValueV1['multiProviderPoolId'];
     transcriptStorage?: 'persisted' | 'direct';
     permissionMode?: PermissionMode;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     /** Read-only compatibility input. New temp-data writers use `modelSelection`. */
     modelMode?: ModelMode;
     acpSessionModeId?: string | null;
@@ -97,30 +114,12 @@ export interface NewSessionData {
 // In-memory store for temporary data
 const tempDataMap = new Map<string, TempDataEntry>();
 
-// Cleanup entries older than 5 minutes
-const CLEANUP_INTERVAL = 5 * 60 * 1000; // 5 minutes
+// Entries older than this are abandoned navigation data: expired on read and pruned at the next
+// store, so pending data arms no timer.
 const MAX_AGE = 10 * 60 * 1000; // 10 minutes
 
-let cleanupTimer: ReturnType<typeof setInterval> | null = null;
-
-function stopCleanupWhenEmpty(): void {
-    if (tempDataMap.size === 0 && cleanupTimer !== null) {
-        clearInterval(cleanupTimer);
-        cleanupTimer = null;
-    }
-}
-
-function startCleanup(): void {
-    if (cleanupTimer !== null) return;
-    cleanupTimer = setInterval(() => {
-        const now = Date.now();
-        for (const [key, entry] of tempDataMap.entries()) {
-            if (now - entry.timestamp > MAX_AGE) {
-                tempDataMap.delete(key);
-            }
-        }
-        stopCleanupWhenEmpty();
-    }, CLEANUP_INTERVAL);
+function isExpired(entry: TempDataEntry, now: number): boolean {
+    return now - entry.timestamp > MAX_AGE;
 }
 
 /**
@@ -128,11 +127,12 @@ function startCleanup(): void {
  */
 export function storeTempData(data: any): string {
     const key = randomUUID();
+    const now = Date.now();
+    for (const [staleKey, entry] of tempDataMap) if (isExpired(entry, now)) tempDataMap.delete(staleKey);
     tempDataMap.set(key, {
         data,
-        timestamp: Date.now()
+        timestamp: now
     });
-    startCleanup();
     return key;
 }
 
@@ -142,12 +142,9 @@ export function storeTempData(data: any): string {
  */
 export function getTempData<T = any>(key: string): T | null {
     const entry = tempDataMap.get(key);
-    if (entry) {
-        tempDataMap.delete(key); // Remove after retrieval
-        stopCleanupWhenEmpty();
-        return entry.data as T;
-    }
-    return null;
+    if (!entry) return null;
+    tempDataMap.delete(key); // Remove after retrieval
+    return isExpired(entry, Date.now()) ? null : entry.data as T;
 }
 
 /**
@@ -155,7 +152,10 @@ export function getTempData<T = any>(key: string): T | null {
  */
 export function peekTempData<T = any>(key: string): T | null {
     const entry = tempDataMap.get(key);
-    return entry ? entry.data as T : null;
+    if (!entry) return null;
+    if (!isExpired(entry, Date.now())) return entry.data as T;
+    tempDataMap.delete(key);
+    return null;
 }
 
 /**
@@ -163,5 +163,4 @@ export function peekTempData<T = any>(key: string): T | null {
  */
 export function clearTempData(): void {
     tempDataMap.clear();
-    stopCleanupWhenEmpty();
 }

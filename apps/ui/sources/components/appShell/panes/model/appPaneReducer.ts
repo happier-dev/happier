@@ -1,4 +1,5 @@
 import type { DetailsOpenerRegion } from '@/components/ui/panels/paneBreakpoints';
+import { readResourcePaneScopeId } from '../paneScopeIdentity';
 import type {
     DetailsTab,
     DetailsTabOpenMode,
@@ -9,6 +10,7 @@ import type {
 } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
     applyCloseDetails,
+    applyDetailsTabPresentation,
     applyCloseDetailsOverlay,
     applyCloseDetailsGroup,
     applyCloseDetailsTab,
@@ -32,13 +34,18 @@ import type {
     PluginUiInstanceKeyV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { arePaneStateJsonValuesEqual } from './paneStateStructuralEquality';
-import { readSessionTerminalWorkspace, reduceSessionTerminalWorkspace, type SessionTerminalWorkspaceCommand } from '@/components/sessions/terminal/sessionTerminalWorkspace';
+import { reconcilePersistedTerminalWorkspace } from './paneScopePersistence';
+import { placeDetailsInSideColumn } from './detailsPanePlacement';
+import { buildDetailsWorkspaceStateView } from '../details/workspace/detailsWorkspaceSelectors';
+import { getVisibleSessionTerminalWorkspacePane, selectSessionTerminalWorkspaceHost, isSessionTerminalWorkspacePane, readSessionTerminalWorkspace, reduceSessionTerminalWorkspace, type SessionTerminalWorkspaceCommand } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import { resolveTerminalDetailsInstanceId } from '@/components/terminal/terminalDetailsTabModel';
+import { closeTerminalDetailsTabs, moveTerminalMemberToDetails, moveTerminalWorkspaceToPage, moveTerminalWorkspaceToPane } from './terminalPaneDocking';
 import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
 import { fileChangesScopeOfComparison } from '@/components/workspaces/files/file/changes/fileChangesScope';
 import { buildWorkspaceFileViewPatch } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import {
     areSelectedPaneDestinationsEqual,
+    findSelectedPaneSlot,
     createBuiltinPaneDestination,
     type SelectedPaneDestinationV1,
 } from './selectedPaneDestination';
@@ -49,11 +56,16 @@ export type { SelectedPaneDestinationV1 } from './selectedPaneDestination';
 export type PaneId = 'right' | 'details' | 'bottom';
 
 export type PaneScopeState = Readonly<{
+    /** Device-local choice survives closing the Simulator tab; capture work does not. */
+    simulatorPreviewSelectedId?: string;
     mainHidden: boolean;
+    /** A detail page selected in the main column; absent/null keeps the route's primary page. */
+    mainTabId?: string | null;
     right: {
         isOpen: boolean;
         activeTabId: string | null;
         selectedDestination: SelectedPaneDestinationV1 | null;
+        presentation?: Readonly<{ windowId: string }>;
         tabState: Readonly<Record<string, unknown>>;
     };
     details: PaneDetailsState;
@@ -61,6 +73,7 @@ export type PaneScopeState = Readonly<{
         isOpen: boolean;
         activeTabId: string | null;
         selectedDestination: SelectedPaneDestinationV1 | null;
+        presentation?: Readonly<{ windowId: string }>;
         tabState: Readonly<Record<string, unknown>>;
     };
 }>;
@@ -71,6 +84,8 @@ export type InitialRightPaneState = Readonly<Pick<PaneScopeState['right'], 'isOp
 
 export type AppPaneState = Readonly<{
     activeScopeId: string | null;
+    /** The focused route's Terminal page, never a persisted pane preference. */
+    activeTerminalPageScopeId?: string | null;
     scopes: Readonly<Record<string, PaneScopeState>>;
     scopeLru: ReadonlyArray<string>;
     limits: {
@@ -79,11 +94,16 @@ export type AppPaneState = Readonly<{
 }>;
 
 export type AppPaneAction =
+    | { type: 'setSimulatorPreviewSelection'; scopeId: string; simulatorId: string }
+    | { type: 'setSelectedPanePresentation'; scopeId: string; tabKey: string; presentation: Readonly<{ windowId: string }> | null }
     | { type: 'mergePersistedScopes'; scopes: Readonly<Record<string, PaneScopeState>> }
+    | { type: 'restoreScope'; scopeId: string; scope: PaneScopeState; selectedPaneTabKey?: string }
     | { type: 'activateScope'; scopeId: string; initialRight?: InitialRightPaneState }
+    | { type: 'setTerminalPageActive'; scopeId: string; active: boolean }
     /** The page that owned the active scope left the screen: no page's panes are active until one is. */
     | { type: 'releaseScope'; scopeId: string }
     | { type: 'setMainHidden'; scopeId: string; hidden: boolean }
+    | { type: 'setMainTab'; scopeId: string; tabId: string | null }
     /** An open that reaches Details through the route (the shared file opener) names its region first. */
     | { type: 'recordDetailsOpener'; scopeId: string; origin: DetailsOpenerRegion }
     | { type: 'openRight'; scopeId: string; tabId?: string }
@@ -96,12 +116,14 @@ export type AppPaneAction =
     | { type: 'setBottomTab'; scopeId: string; tabId: string }
     | { type: 'selectBottomDestination'; scopeId: string; destination: SelectedPaneDestinationV1 }
     | { type: 'setBottomTabState'; scopeId: string; tabId: string; nextState: unknown }
+    | { type: 'hideTerminalWorkspace'; scopeId: string }
     | { type: 'terminalWorkspace'; scopeId: string; command: SessionTerminalWorkspaceCommand }
     | {
         type: 'openDetailsTab';
         scopeId: string;
         tab: DetailsTab;
         openAs: DetailsTabOpenMode;
+        start?: boolean;
         /** The region the open came from; Details opening its own tabs keeps the recorded opener. */
         origin?: DetailsOpenerRegion | 'details' | null;
     }
@@ -112,11 +134,14 @@ export type AppPaneAction =
         tab: DetailsTab;
         openAs?: DetailsTabOpenMode;
         restoreSourceOnRehydrate?: boolean;
+        openIfMissing?: boolean;
     }>
     | { type: 'setDetailsTabState'; scopeId: string; tabKey: string; nextState: unknown; persist?: boolean }
+    | { type: 'setDetailsTabPresentation'; scopeId: string; tabKey: string; presentation: DetailsTabState['presentation'] | null }
     | { type: 'patchDetailsTabState'; scopeId: string; tabKey: string; patch: Readonly<Record<string, unknown>>; persist?: boolean }
     | { type: 'pinDetailsTab'; scopeId: string; tabKey: string; persist?: boolean }
     | { type: 'unpinDetailsTab'; scopeId: string; tabKey: string }
+    | { type: 'revealDetailsWorkspace'; scopeId: string; defaultTab: DetailsTab }
     | { type: 'closeDetails'; scopeId: string }
     | Readonly<{
         type: 'openDetailsOverlay';
@@ -147,6 +172,7 @@ export function createAppPaneState(options: Readonly<{
     const persistedScopes = options.persistedScopes ?? {};
     return evictScopesIfNeeded({
         activeScopeId: null,
+        activeTerminalPageScopeId: null,
         scopes: persistedScopes,
         scopeLru: Object.keys(persistedScopes),
         limits: { maxScopesInMemory: options.maxScopesInMemory },
@@ -172,6 +198,8 @@ function createEmptyScopeState(initialRight?: InitialRightPaneState): PaneScopeS
 function isEmptyScopeState(scope: PaneScopeState): boolean {
     return (
         scope.mainHidden === false
+        && scope.simulatorPreviewSelectedId === undefined
+        && scope.mainTabId == null
         && scope.right.isOpen === false
         && scope.right.activeTabId == null
         && scope.right.selectedDestination == null
@@ -210,14 +238,18 @@ function getOwnPaneTabStateEntry(
 function arePaneScopeStatesEqual(left: PaneScopeState, right: PaneScopeState): boolean {
     return (
         left.mainHidden === right.mainHidden
+        && left.simulatorPreviewSelectedId === right.simulatorPreviewSelectedId
+        && (left.mainTabId ?? null) === (right.mainTabId ?? null)
         && left.right.isOpen === right.right.isOpen
         && left.right.activeTabId === right.right.activeTabId
         && areSelectedPaneDestinationsEqual(left.right.selectedDestination, right.right.selectedDestination)
+        && left.right.presentation?.windowId === right.right.presentation?.windowId
         && areTabStateRecordsEqual(left.right.tabState, right.right.tabState)
         && arePaneDetailsStatesEqual(left.details, right.details)
         && left.bottom.isOpen === right.bottom.isOpen
         && left.bottom.activeTabId === right.bottom.activeTabId
         && areSelectedPaneDestinationsEqual(left.bottom.selectedDestination, right.bottom.selectedDestination)
+        && left.bottom.presentation?.windowId === right.bottom.presentation?.windowId
         && areTabStateRecordsEqual(left.bottom.tabState, right.bottom.tabState)
     );
 }
@@ -231,7 +263,14 @@ function evictScopesIfNeeded(state: AppPaneState): AppPaneState {
     const max = state.limits.maxScopesInMemory;
     if (Object.keys(state.scopes).length <= max) return state;
 
-    const keep = new Set(state.scopeLru.slice(0, max));
+    // Retained terminals are the user's Shell inventory, not disposable pane preferences.
+    const keep = new Set(Object.entries(state.scopes).filter(([, scope]) => {
+        const terminal = scope.bottom.tabState.terminal;
+        return terminal !== undefined && readSessionTerminalWorkspace(terminal).tabs.some(tab => tab.terminals.length > 0);
+    }).map(([scopeId]) => scopeId));
+    const ordinaryScopes = state.scopeLru.filter(scopeId => !keep.has(scopeId));
+    for (const scopeId of ordinaryScopes.slice(0, max)) keep.add(scopeId);
+    if (keep.size === Object.keys(state.scopes).length) return state;
     const nextScopes: Record<string, PaneScopeState> = {};
     for (const [scopeId, scopeState] of Object.entries(state.scopes)) {
         if (keep.has(scopeId)) nextScopes[scopeId] = scopeState;
@@ -277,6 +316,23 @@ function unfoldSideColumn(details: PaneDetailsState): PaneDetailsState {
 
 export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPaneState {
     switch (action.type) {
+        case 'setSelectedPanePresentation': {
+            const prev = state.scopes[action.scopeId];
+            if (!prev) return state;
+            const slot = findSelectedPaneSlot(prev, action.tabKey);
+            if (!slot || slot.presentation?.windowId === action.presentation?.windowId) return state;
+            return upsertScope(state, action.scopeId, () => {
+                if (slot.slot === 'detailsOverlay') {
+                    const overlay = prev.details.overlay;
+                    if (!overlay) return prev;
+                    const { presentation: _old, ...retained } = overlay;
+                    return { ...prev, details: { ...prev.details, overlay: action.presentation
+                        ? { ...retained, presentation: action.presentation } : retained } };
+                }
+                const { presentation: _old, ...retained } = prev[slot.slot];
+                return { ...prev, [slot.slot]: action.presentation ? { ...retained, presentation: action.presentation } : retained };
+            });
+        }
         case 'mergePersistedScopes': {
             const incomingScopes = action.scopes;
             if (Object.keys(incomingScopes).length === 0) return state;
@@ -287,9 +343,17 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
 
             for (const [scopeId, persistedScope] of Object.entries(incomingScopes)) {
                 const existingScope = state.scopes[scopeId];
-                if (existingScope && !isEmptyScopeState(existingScope)) continue;
-                if (existingScope && arePaneScopeStatesEqual(existingScope, persistedScope)) continue;
-                nextScopes[scopeId] = persistedScope;
+                if (existingScope && !isEmptyScopeState(existingScope)) {
+                    const reconciled = reconcilePersistedTerminalWorkspace(existingScope, persistedScope.bottom.tabState.terminal);
+                    if (reconciled !== existingScope) {
+                        nextScopes[scopeId] = reconciled;
+                        changed = true;
+                    }
+                    continue;
+                }
+                const restored = state.activeTerminalPageScopeId === scopeId ? moveTerminalWorkspaceToPage(persistedScope) : persistedScope;
+                if (existingScope && arePaneScopeStatesEqual(existingScope, restored)) continue;
+                nextScopes[scopeId] = restored;
                 if (!nextLru.includes(scopeId)) {
                     nextLru.push(scopeId);
                 }
@@ -303,14 +367,32 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                 scopeLru: nextLru,
             });
         }
+        case 'restoreScope':
+            return upsertScope(state, action.scopeId, () => placeDetailsInSideColumn(reconcilePersistedTerminalWorkspace(action.scope,
+                state.scopes[action.scopeId]?.bottom.tabState.terminal)));
         case 'activateScope': {
+            const adoptApp = action.scopeId !== 'app' && readResourcePaneScopeId(action.scopeId) === 'app'
+                && !state.scopes[action.scopeId] && state.scopes.app;
+            let scopes = state.scopes;
+            if (adoptApp) {
+                const adoptedScopes = { ...state.scopes, [action.scopeId]: adoptApp };
+                delete adoptedScopes.app;
+                scopes = adoptedScopes;
+            }
             const next = {
                 ...state,
                 activeScopeId: action.scopeId,
-                scopeLru: touchScopeLru(state.scopeLru, action.scopeId),
-                scopes: state.scopes[action.scopeId] ? state.scopes : { ...state.scopes, [action.scopeId]: createEmptyScopeState(action.initialRight) },
+                scopeLru: touchScopeLru(adoptApp ? state.scopeLru.filter(id => id !== 'app') : state.scopeLru, action.scopeId),
+                scopes: scopes[action.scopeId] ? scopes : { ...scopes, [action.scopeId]: createEmptyScopeState(action.initialRight) },
             };
             return evictScopesIfNeeded(next);
+        }
+        case 'setTerminalPageActive': {
+            if (!action.active) return state.activeTerminalPageScopeId === action.scopeId
+                ? { ...state, activeTerminalPageScopeId: null } : state;
+            if (state.activeTerminalPageScopeId === action.scopeId) return state;
+            const updated = upsertScope(state, action.scopeId, moveTerminalWorkspaceToPage);
+            return { ...updated, activeTerminalPageScopeId: action.scopeId };
         }
         case 'releaseScope': {
             if (state.activeScopeId !== action.scopeId) return state;
@@ -322,6 +404,9 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
         case 'setMainHidden':
             return upsertScope(state, action.scopeId, (scope) => scope.mainHidden === action.hidden
                 ? scope : { ...scope, mainHidden: action.hidden });
+        case 'setMainTab':
+            return upsertScope(state, action.scopeId, scope => (scope.mainTabId ?? null) === action.tabId
+                ? scope : { ...scope, mainTabId: action.tabId });
         case 'recordDetailsOpener': {
             const prev = state.scopes[action.scopeId];
             if (!prev || prev.details.openedFrom === action.origin) return state;
@@ -333,8 +418,10 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             const nextDestination = action.tabId === undefined
                 ? prev.right.selectedDestination
                 : createBuiltinPaneDestination(action.tabId);
+            const docked = moveTerminalWorkspaceToPane(prev, nextDestination, 'right');
             if (
-                prev.right.isOpen === true
+                docked === prev
+                && prev.right.isOpen === true
                 && prev.right.activeTabId === nextTabId
                 && areSelectedPaneDestinationsEqual(prev.right.selectedDestination, nextDestination)
                 && prev.details.openedFrom !== 'main'
@@ -342,8 +429,8 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                 return state;
             }
             return upsertScope(state, action.scopeId, () => ({
-                ...prev,
-                details: unfoldSideColumn(prev.details),
+                ...docked,
+                details: unfoldSideColumn(docked.details),
                 right: {
                     ...prev.right,
                     isOpen: true,
@@ -365,14 +452,16 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
         case 'setRightTab': {
             const prev = state.scopes[action.scopeId] ?? createEmptyScopeState();
             const nextDestination = createBuiltinPaneDestination(action.tabId);
+            const docked = prev.right.isOpen ? moveTerminalWorkspaceToPane(prev, nextDestination, 'right') : prev;
             if (
-                prev.right.activeTabId === action.tabId
+                docked === prev
+                && prev.right.activeTabId === action.tabId
                 && areSelectedPaneDestinationsEqual(prev.right.selectedDestination, nextDestination)
             ) {
                 return state;
             }
             return upsertScope(state, action.scopeId, () => ({
-                ...prev,
+                ...docked,
                 right: {
                     ...prev.right,
                     activeTabId: action.tabId,
@@ -385,8 +474,10 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             const nextActiveTabId = action.destination.kind === 'builtin'
                 ? action.destination.id
                 : prev.right.activeTabId;
+            const docked = moveTerminalWorkspaceToPane(prev, action.destination, 'right');
             if (
-                prev.right.isOpen === true
+                docked === prev
+                && prev.right.isOpen === true
                 && prev.right.activeTabId === nextActiveTabId
                 && areSelectedPaneDestinationsEqual(prev.right.selectedDestination, action.destination)
                 && prev.details.openedFrom !== 'main'
@@ -394,8 +485,8 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                 return state;
             }
             return upsertScope(state, action.scopeId, () => ({
-                ...prev,
-                details: unfoldSideColumn(prev.details),
+                ...docked,
+                details: unfoldSideColumn(docked.details),
                 right: {
                     ...prev.right,
                     isOpen: true,
@@ -426,15 +517,17 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             const nextDestination = action.tabId === undefined
                 ? prev.bottom.selectedDestination
                 : createBuiltinPaneDestination(action.tabId);
+            const docked = moveTerminalWorkspaceToPane(prev, nextDestination, 'bottom');
             if (
-                prev.bottom.isOpen === true
+                docked === prev
+                && prev.bottom.isOpen === true
                 && prev.bottom.activeTabId === nextTabId
                 && areSelectedPaneDestinationsEqual(prev.bottom.selectedDestination, nextDestination)
             ) {
                 return state;
             }
             return upsertScope(state, action.scopeId, () => ({
-                ...prev,
+                ...docked,
                 bottom: {
                     ...prev.bottom,
                     isOpen: true,
@@ -456,14 +549,16 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
         case 'setBottomTab': {
             const prev = state.scopes[action.scopeId] ?? createEmptyScopeState();
             const nextDestination = createBuiltinPaneDestination(action.tabId);
+            const docked = prev.bottom.isOpen ? moveTerminalWorkspaceToPane(prev, nextDestination, 'bottom') : prev;
             if (
-                prev.bottom.activeTabId === action.tabId
+                docked === prev
+                && prev.bottom.activeTabId === action.tabId
                 && areSelectedPaneDestinationsEqual(prev.bottom.selectedDestination, nextDestination)
             ) {
                 return state;
             }
             return upsertScope(state, action.scopeId, () => ({
-                ...prev,
+                ...docked,
                 bottom: {
                     ...prev.bottom,
                     activeTabId: action.tabId,
@@ -476,15 +571,17 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             const nextActiveTabId = action.destination.kind === 'builtin'
                 ? action.destination.id
                 : prev.bottom.activeTabId;
+            const docked = moveTerminalWorkspaceToPane(prev, action.destination, 'bottom');
             if (
-                prev.bottom.isOpen === true
+                docked === prev
+                && prev.bottom.isOpen === true
                 && prev.bottom.activeTabId === nextActiveTabId
                 && areSelectedPaneDestinationsEqual(prev.bottom.selectedDestination, action.destination)
             ) {
                 return state;
             }
             return upsertScope(state, action.scopeId, () => ({
-                ...prev,
+                ...docked,
                 bottom: {
                     ...prev.bottom,
                     isOpen: true,
@@ -492,6 +589,11 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                     selectedDestination: action.destination,
                 },
             }));
+        }
+        case 'hideTerminalWorkspace': {
+            const scope = state.scopes[action.scopeId];
+            const pane = scope ? getVisibleSessionTerminalWorkspacePane(scope) : null;
+            return pane ? appPaneReduce(state, { type: pane === 'right' ? 'closeRight' : 'closeBottom', scopeId: action.scopeId }) : state;
         }
         case 'terminalWorkspace': {
             const prev = state.scopes[action.scopeId] ?? createEmptyScopeState();
@@ -502,27 +604,30 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                 ? workspace.tabs.some((tab) => tab.terminals.some((terminal) => terminal.id === command.terminalId))
                 : next !== workspace && (command.type === 'open' || command.type === 'split' || command.type === 'detach');
             const terminalDestination = createBuiltinPaneDestination('terminal');
-            if (next === workspace && (!reveal || (prev.bottom.isOpen && areSelectedPaneDestinationsEqual(prev.bottom.selectedDestination, terminalDestination)))) return state;
-            const terminalSelected = prev.bottom.selectedDestination?.kind === 'builtin'
-                ? prev.bottom.selectedDestination.id === 'terminal'
-                : prev.bottom.selectedDestination == null && prev.bottom.activeTabId === 'terminal';
+            const visibleHost = selectSessionTerminalWorkspaceHost(state, action.scopeId);
+            if (next === workspace && (!reveal || visibleHost === 'page' || visibleHost === 'right' || visibleHost === 'bottom'
+                || visibleHost === 'details' && state.activeTerminalPageScopeId === action.scopeId)) return state;
             const retainedIds = new Set(next.tabs.flatMap((tab) => tab.terminals.map((terminal) => terminal.id)));
             const removedIds = new Set(workspace.tabs.flatMap((tab) => tab.terminals.map((terminal) => terminal.id)).filter((id) => !retainedIds.has(id)));
-            let details = prev.details;
-            if (removedIds.size) for (const tab of Object.values(details.tabsByKey)) {
-                const instanceId = resolveTerminalDetailsInstanceId({ resource: tab.resource, tabKey: tab.key });
-                if (instanceId && removedIds.has(instanceId)) details = applyCloseDetailsTab(details, tab.key);
-            }
-            return upsertScope(state, action.scopeId, () => ({
+            const details = removedIds.size ? closeTerminalDetailsTabs(prev.details, removedIds) : prev.details;
+            const updated: PaneScopeState = {
                 ...prev,
                 details,
                 bottom: {
                     ...prev.bottom,
-                    isOpen: next.tabs.length === 0 && terminalSelected ? false : reveal ? true : prev.bottom.isOpen,
-                    activeTabId: reveal ? 'terminal' : prev.bottom.activeTabId,
-                    selectedDestination: reveal ? terminalDestination : prev.bottom.selectedDestination,
+                    isOpen: next.tabs.length === 0 && isSessionTerminalWorkspacePane(prev.bottom) ? false : prev.bottom.isOpen,
                     tabState: { ...prev.bottom.tabState, terminal: next },
                 },
+            };
+            if (!reveal) return upsertScope(state, action.scopeId, () => updated);
+            const host = selectSessionTerminalWorkspaceHost({ ...state, scopes: { ...state.scopes, [action.scopeId]: updated } }, action.scopeId);
+            if (host === 'page' || host === 'details' && state.activeTerminalPageScopeId === action.scopeId) {
+                return upsertScope(state, action.scopeId, () => command.type === 'focus' ? updated : moveTerminalWorkspaceToPage(updated));
+            }
+            const pane = host === 'right' ? 'right' : 'bottom';
+            const docked = moveTerminalWorkspaceToPane(updated, terminalDestination, pane);
+            return upsertScope(state, action.scopeId, () => ({ ...docked,
+                [pane]: { ...docked[pane], isOpen: true, activeTabId: 'terminal', selectedDestination: terminalDestination },
             }));
         }
         case 'setBottomTabState': {
@@ -562,7 +667,9 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                     && prev.right.selectedDestination?.kind === 'builtin'
                     && prev.right.selectedDestination.id === SESSION_BOARD_DESTINATION.id
                     ? { ...prev.right, isOpen: false } : prev.right;
-                return details === prev.details && right === prev.right ? prev : { ...prev, details, right };
+                const next = placeDetailsInSideColumn(details === prev.details && right === prev.right ? prev : { ...prev, details, right }, action.start);
+                const terminalId = resolveTerminalDetailsInstanceId({ resource: action.tab.resource, tabKey: action.tab.key });
+                return terminalId ? moveTerminalMemberToDetails(next, terminalId) : next;
             });
         case 'replaceDetailsTab':
             return updateScopeDetails(state, action.scopeId, (details) => (
@@ -571,12 +678,18 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                     tab: action.tab,
                     openAs: action.openAs,
                     restoreSourceOnRehydrate: action.restoreSourceOnRehydrate,
+                    openIfMissing: action.openIfMissing,
                 })
             ));
+        case 'setSimulatorPreviewSelection':
+            return upsertScope(state, action.scopeId, scope => scope.simulatorPreviewSelectedId === action.simulatorId
+                ? scope : { ...scope, simulatorPreviewSelectedId: action.simulatorId });
         case 'setDetailsTabState':
             return updateScopeDetails(state, action.scopeId, (details) => (
                 applySetDetailsTabState(details, action.tabKey, action.nextState)
             ));
+        case 'setDetailsTabPresentation':
+            return updateScopeDetails(state, action.scopeId, details => applyDetailsTabPresentation(details, action.tabKey, action.presentation));
         case 'patchDetailsTabState':
             return updateScopeDetails(state, action.scopeId, (details) => {
                 const current = getOwnPaneTabStateEntry(details.tabState, action.tabKey);
@@ -591,6 +704,16 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
             return updateScopeDetails(state, action.scopeId, (details) => (
                 applyUnpinDetailsTab(details, action.tabKey)
             ));
+        case 'revealDetailsWorkspace':
+            return upsertScope(state, action.scopeId, scope => {
+                const workspace = buildDetailsWorkspaceStateView(scope.details);
+                if (workspace.activeTabKey && scope.details.isOpen) return scope;
+                const retainedKey = workspace.activeTabKey ?? workspace.groups.find(group => group.activeTabKey)?.activeTabKey;
+                const details = retainedKey
+                    ? { ...(workspace.activeTabKey ? scope.details : applySetActiveDetailsTab(scope.details, retainedKey)), isOpen: true }
+                    : applyOpenDetailsTab(scope.details, { tab: action.defaultTab, openAs: 'pinned' });
+                return placeDetailsInSideColumn({ ...scope, details });
+            });
         case 'closeDetails':
             return updateScopeDetails(state, action.scopeId, applyCloseDetails);
         case 'openDetailsOverlay':
@@ -611,9 +734,10 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
                 applyCloseDetailsTab(details, action.tabKey)
             ));
         case 'setActiveDetailsTab':
-            return updateScopeDetails(state, action.scopeId, (details) => (
-                applySetActiveDetailsTab(details, action.tabKey)
-            ));
+            return upsertScope(state, action.scopeId, scope => {
+                const details = applySetActiveDetailsTab(scope.details, action.tabKey);
+                return placeDetailsInSideColumn(details === scope.details ? scope : { ...scope, details });
+            });
         case 'splitDetailsGroup':
             return updateScopeDetails(state, action.scopeId, (details) => (
                 applySplitDetailsGroup(details, {

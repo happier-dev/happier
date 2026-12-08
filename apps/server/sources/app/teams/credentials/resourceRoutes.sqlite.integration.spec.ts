@@ -1,5 +1,11 @@
+import { plainPrivateLabel, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { RouteOptions } from "fastify";
+import { TeamCredentialSourceCandidateListOutputV1Schema } from "@happier-dev/protocol/teams";
+import tweetnacl from 'tweetnacl';
+import type { FastifyInstance, RouteOptions } from "fastify";
 import { ClusterAdapter, MessageType, type ClusterMessage } from "socket.io-adapter";
 import { io as connect } from "socket.io-client";
 
@@ -10,8 +16,10 @@ import {
     encodeSessionTeamCredentialSlotKeyV1,
     TeamCredentialResourceErrorV1Schema,
     TeamCredentialResourceSummaryV1Schema,
+    teamCredentialExternalApiKeyLabelPrivateLabelBindingV1,
 } from "@happier-dev/protocol/teams";
 import {
+    MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
     decodePeerTcpTunnelBinaryFrameV2,
     encodePeerTcpTunnelBinaryFrameV2,
     encodePasswordCredentialFieldV1,
@@ -21,11 +29,15 @@ import {
     type PeerTcpTunnelRelayEnvelope,
     API_TOKEN_FULL_GRANT_V1,
     ApiTokenGrantV1Schema,
+    PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
 } from "@happier-dev/protocol";
 import type { ProviderConnectionId } from "@happier-dev/protocol/providers/ids";
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from "@happier-dev/protocol/teams/credentials/resourceV1";
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema,
+    TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema } from "@happier-dev/protocol/teams/credentials/resourceV1";
 
 import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountIdentityDigest, createQualifiedConnectedAccountServiceDigest } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
+import { createConnectedServiceCredentialRevision } from "@/app/api/routes/connect/credentials/credentialRevision";
+import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { isRestrictedAuthTokenDeniedForRoute } from "@/app/api/utils/apiTokenRouteAdmission";
 import { getMachineSocketRoom, getSocketRooms, getUserMachinesSocketRoom } from "@/app/api/socketRooms";
@@ -41,8 +53,18 @@ import { projectTeamCredentialResourceSummaryInTx, readTeamCredentialCatalogInTx
 import { resolveTeamCredentialSourceMemberCurrentnessInTx } from "./resourceSourceResolver";
 import { inTx } from "@/storage/inTx";
 import { recordConnectedServiceAccountProfileChange } from "@/app/api/routes/connect/connectedServicesAccountProfileChange";
-import { TEAM_CHANGE_ENTITY_ID } from "../teamChanges";
+import { TEAM_CHANGE_ENTITY_ID, publishTeamChangedInTx } from "../teamChanges";
+import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
+import { ChangesResponseSchema } from "@happier-dev/protocol/changes";
 import { recordTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
+import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION } from './sessionBinding.testkit';
+import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativeDeliveryInTx,
+    completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
+    readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from './sessionBinding';
+import { readSessionTeamCredentialNativeSelectionInTx } from './nativeDeliveryRead';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { createTeamCredentialResourceTestBrokerDispatcher } from "@/app/api/routes/providers/externalProviderBrokerDispatcher";
 
 describe("Team credential resource routes (SQLite integration)", () => {
@@ -55,8 +77,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "team-credential-resource-routes-",
             initAuth: false,
+            initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_TEAMS__ENABLED: "1",
+                HAPPIER_SERVER_IDENTITY_ID: `srv_${'a'.repeat(32)}`,
                 HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -77,12 +101,105 @@ describe("Team credential resource routes (SQLite integration)", () => {
             }
         });
         registerTeamCredentialResourceRoutes(app);
+        changesRoutes(app);
         await app.ready();
     }, 180_000);
 
     afterAll(async () => {
         if (app) await app.close();
         if (harness) await harness.close();
+    });
+
+    it("narrows the recipient HTTP catalog to one resource without bypassing entitlement", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Exact HTTP catalog" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: recipient.id, role: "member" },
+        ] });
+        const resources = await Promise.all(["First", "Selected"].map(displayName => db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName, sourceBindingJson: "{}",
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", allMembersDeliveryMode: "brokered",
+        } })));
+        const input = { teamId: team.id, resourceId: resources[1]!.id };
+        const read = (payload = input) => post("/v1/teams/credential-resources/entitled/list", recipient.id, payload);
+        const result = await read();
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json().resources.map((row: { id: string }) => row.id)).toEqual([resources[1]!.id]);
+        expect(result.json().nextCursor).toBeNull();
+        for (const url of ["/v1/teams/credential-resources/entitled/list", TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1]) {
+            const payload = url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1
+                ? { teamIds: [team.id] } : input;
+            const custodian = await post(url, owner.id, payload);
+            expect(custodian.statusCode, custodian.body).toBe(200);
+            expect(custodian.json().resources).toEqual([]);
+            const member = await post(url, recipient.id, payload);
+            expect(member.statusCode, member.body).toBe(200);
+            expect(member.json().resources.map((row: { id: string }) => row.id)).toEqual(
+                url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 ? resources.map(row => row.id).sort() : [resources[1]!.id]);
+        }
+        const foreign = await db.teamCredentialResource.create({ data: {
+            id: `zz-foreign-${team.id}`, teamId: team.id, custodianAccountId: recipient.id,
+            displayName: "Member source", sourceBindingJson: "{}", disclosureCeiling: "brokered_only",
+            sessionUsePolicy: "personal_allowed", allMembersDeliveryMode: "brokered",
+        } });
+        for (const url of ["/v1/teams/credential-resources/entitled/list", TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1]) {
+            const payload = url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1
+                ? { teamIds: [team.id], limit: 1 } : { teamId: team.id, limit: 1 };
+            const page = await post(url, owner.id, payload);
+            expect(page.statusCode, page.body).toBe(200);
+            expect(page.json().resources.map((row: { id: string }) => row.id)).toEqual([foreign.id]);
+            expect(page.json().nextCursor).toBeNull();
+        }
+        await db.teamCredentialResource.update({ where: { id: resources[1]!.id }, data: { allMembersDeliveryMode: null } });
+        const withdrawn = await read();
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        expect(withdrawn.json().resources).toEqual([]);
+        const otherTeam = await db.team.create({ data: { name: "Unrelated" } });
+        const hidden = await read({ ...input, teamId: otherTeam.id });
+        expect(hidden.statusCode).toBe(404);
+        await db.teamMembership.create({ data: { teamId: otherTeam.id, accountId: recipient.id, role: 'member' } });
+        const wrongTeam = await read({ teamId: otherTeam.id, resourceId: resources[0]!.id });
+        expect(wrongTeam.statusCode, wrongTeam.body).toBe(200);
+        expect(wrongTeam.json().resources).toEqual([]);
+    });
+
+    it('selects only the authenticated custodian direct sources and observes authority changes', async () => {
+        const owner = await createAccount();
+        const foreign = await createAccount();
+        const team = await db.team.create({ data: { name: 'Custodian selection' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: foreign.id, role: 'member' },
+        ] });
+        const source = { v: 1, kind: 'provider_connection', connectionId: 'pc_source',
+            connectionSecurityFingerprint: 'connection-security:v1:test', credentialSlotId: 'apiKey' };
+        const base = { teamId: team.id, displayName: 'Direct source', sourceBindingJson: JSON.stringify(source),
+            disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'direct' };
+        const owned = await db.teamCredentialResource.create({ data: { ...base, custodianAccountId: owner.id } });
+        await db.teamCredentialResource.createMany({ data: [
+            { ...base, custodianAccountId: foreign.id },
+            { ...base, custodianAccountId: owner.id, enabled: false },
+            { ...base, custodianAccountId: owner.id, disclosureCeiling: 'brokered_only' },
+        ] });
+        const read = () => post('/v1/teams/credential-resources/list', owner.id, { scope: 'custodian', filter: 'direct' });
+        const selected = await read();
+        expect(selected.statusCode, selected.body).toBe(200);
+        expect(selected.json().resources.map((row: { id: string }) => row.id)).toEqual([owned.id]);
+        const lean = await post('/v1/teams/credential-resources/list', owner.id,
+            { scope: 'custodian', filter: 'direct', projection: 'sources' });
+        expect(lean.statusCode, lean.body).toBe(200);
+        expect(lean.json()).toMatchObject({ resources: [], directSources: [{ id: owned.id, teamId: team.id, source }] });
+        const forged = await post('/v1/teams/credential-resources/list', owner.id,
+            { scope: 'custodian', filter: 'direct', custodianAccountId: foreign.id });
+        expect(forged.statusCode).toBe(400);
+        await db.teamCredentialResource.update({ where: { id: owned.id }, data: { custodianAccountId: foreign.id } });
+        expect((await read()).json().resources).toEqual([]);
+        await db.teamCredentialResource.update({ where: { id: owned.id }, data: { custodianAccountId: owner.id, revision: { increment: 1 } } });
+        expect((await read()).json().resources).toContainEqual(expect.objectContaining({ id: owned.id, revision: owned.revision + 1 }));
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: owner.id } }, data: { status: 'suspended' } });
+        expect((await read()).json().resources).toEqual([]);
     });
 
     async function post(url: string, actorAccountId: string, payload: unknown, authenticationEvidence?: unknown) {
@@ -98,6 +215,94 @@ describe("Team credential resource routes (SQLite integration)", () => {
             payload,
         });
     }
+
+    it('refuses an installed native private read with no accepted binding without falling back to direct material', async () => {
+        const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const keys = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
+            metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), active: true } });
+        const body = { purpose: 'vendor_native_binding' as const, homeId: 'home', teamId: 'team', resourceId: 'resource',
+            sessionId: 'session', managedId: 'managed', bindingKey: 'not-accepted', expectedResourceRevision: 1,
+            expectedSourceRevision: 'source', expectedProviderTicket: 'ticket', machineId: machine.id,
+            installationId: machine.installationId! };
+        const proof = signMachineInstallationProof({ payload: { version: 1, machineId: body.machineId,
+            installationId: body.installationId, accountId: actor.id,
+            nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(body) } },
+            privateKey: keys.secretKey });
+        const response = await post('/v2/teams/team/credential-resources/resource/direct-material', actor.id, { ...body, proof });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ status: 'unavailable', reason: 'binding_unavailable' });
+        expect(response.body).not.toContain('placeholder');
+    });
+
+    it('discloses only a confirmed native placeholder to the accepted current installed Session guest', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: f.guest.id }, data: { active: true,
+            metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            installationPublicKey: new Uint8Array(keys.publicKey) } });
+        await db.session.update({ where: { id: f.session.id }, data: { active: true } });
+        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.creator.id,
+            machineId: f.guest.id, sessionId: f.session.id, data: 'opaque-native-key' }))).resolves.toMatchObject({ ok: true });
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, { sessionId: f.session.id,
+            accountId: f.creator.id, intents: [f.intent], authentication: TEST_AUTHENTICATION }))).resolves.toEqual({ ok: true });
+        const pending = await inTx(tx => readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: f.session.id }));
+        if (!pending.ok) throw new Error(pending.code);
+        const facet = pending.binding.safeFacet;
+        const body = { purpose: 'vendor_native_binding' as const, homeId: f.homeId, teamId: f.team.id, resourceId: f.credential.id,
+            sessionId: f.session.id, managedId: f.row.id, bindingKey: facet.bindingKey,
+            expectedResourceRevision: f.credential.revision, expectedSourceRevision: facet.sourceRevision,
+            expectedProviderTicket: facet.providerTicket, machineId: f.guest.id, installationId: f.guest.installationId! };
+        const sign = (value: typeof body, privateKey = keys.secretKey) => ({ ...value, proof: signMachineInstallationProof({
+            payload: { version: 1, machineId: value.machineId, installationId: value.installationId, accountId: f.creator.id,
+                nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(value) } }, privateKey }) });
+        const path = `/v2/teams/${f.team.id}/credential-resources/${f.credential.id}/direct-material`;
+        const read = (value = sign(body), actor = f.creator.id) => post(path, actor, value);
+        expect((await read()).json()).toEqual({ status: 'prepared', binding: facet });
+        await expect(inTx(tx => stampSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId: f.session.id,
+            accountId: f.creator.id, response: f.sourceResponse, authentication: TEST_AUTHENTICATION }))).resolves.toMatchObject({ ok: true });
+        expect((await read()).json()).toEqual({ status: 'prepared', binding: facet });
+        const complete = async (outcome: 'confirmed' | 'unknown', onSubmitted?: () => Promise<void>) => {
+            const mutation = { sessionId: f.session.id, accountId: f.creator.id, bindingKey: facet.bindingKey,
+                requestId: crypto.randomUUID(), expectedResourceRevision: f.credential.revision,
+                expectedSourceRevision: facet.sourceRevision, expectedProviderTicket: facet.providerTicket,
+                operation: 'install' as const, authentication: TEST_AUTHENTICATION };
+            const submitted = await inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, mutation));
+            if (!submitted.ok) return submitted;
+            const cohort = await inTx(tx => readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
+                accountId: mutation.accountId, request: { ...mutation, managedId: pending.binding.managedId },
+                authentication: mutation.authentication,
+            }));
+            if (!cohort.ok) throw new Error('Expected qualified submitted native cohort');
+            const completion = { ...mutation, outcome, appliedPolicy: {
+                ownedBindingKeys: cohort.ownedBindings.map(row => row.safeFacet.bindingKey),
+                desiredBindingKeys: cohort.desiredBindings.map(row => row.safeFacet.bindingKey),
+            } };
+            await onSubmitted?.();
+            return inTx(tx => completeSessionTeamCredentialNativeDeliveryInTx(tx, completion));
+        };
+        await expect(complete('confirmed', async () => {
+            expect((await read()).json()).toEqual({ status: 'unavailable', reason: 'installation_unknown' });
+        })).resolves.toMatchObject({ ok: true });
+        const ready = await read();
+        expect(ready.statusCode, ready.body).toBe(200);
+        expect(ready.json()).toMatchObject({ status: 'ready', binding: facet, placeholder: expect.any(String),
+            model: { selection: { deliveryMode: 'vendor-native', modelId: f.intent.resourceId ? f.intent.providerModelSelection?.modelId : '' } } });
+        expect(ready.body).not.toContain('authorizationTicket');
+        expect(ready.body).not.toContain('selectedSecretBindingId');
+        const foreignSession = await db.session.create({ data: { accountId: f.creator.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        for (const value of [sign({ ...body, sessionId: foreignSession.id }), sign({ ...body, machineId: f.controller.id }),
+            { ...sign(body), bindingKey: 'tampered-binding' }]) {
+            expect((await read(value)).json()).toEqual({ status: 'unavailable', reason: 'binding_unavailable' });
+        }
+        expect((await read(sign(body), f.stranger.id)).json()).toEqual({ status: 'unavailable', reason: 'binding_unavailable' });
+        await expect(complete('unknown')).resolves.toMatchObject({ ok: true });
+        expect((await read()).json()).toEqual({ status: 'unavailable', reason: 'installation_unknown' });
+        await db.machine.update({ where: { id: f.guest.id }, data: { installationId: crypto.randomUUID() } });
+        expect((await read()).json()).toEqual({ status: 'unavailable', reason: 'binding_unavailable' });
+    });
 
     async function get(url: string, actorAccountId: string, authenticationEvidence?: unknown) {
         return await app.inject({
@@ -115,6 +320,214 @@ describe("Team credential resource routes (SQLite integration)", () => {
     async function createAccount() {
         return await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
     }
+
+    it('refuses only direct sharing when the source reports unavailable access-only expiry', async () => {
+        const owner = await createAccount();
+        const team = await db.team.create({ data: { name: 'Access-only source' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const account = { service: { pluginId: 'test.connected-account', localId: 'subscription' }, accountId: 'imported' };
+        const message = "This imported Muse login doesn't report when it expires. Reconnect it with Meta sign-in to share it natively.";
+        const directExportFailure = { code: 'access_only_expiry_unavailable' as const, message };
+        const directExportContract = 'happier.team-credential-access-only-connected-account-direct.v1' as const;
+        const created = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: account, authenticationModeId: 'import', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: 'synthetic-credential' } }, metadata: { kind: 'oauth', scopes: [] },
+            directExportContract, contributionContractVersion: 'test-contribution',
+        });
+        if (created.status !== 'written') throw new Error(`unexpected credential create: ${created.status}`);
+        expect(await mutateQualifiedConnectedServiceCredentialHealth({ accountId: owner.id, ref: account,
+            expectedCredentialRevision: created.credentialRevision, expectedConfigurationRevision: created.configurationRevision,
+            health: { v: 1, status: 'connected', reconnectRequired: false },
+            exportProjection: { directExportContract, contributionContractVersion: 'test-contribution', directExportFailure },
+        })).toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const source = { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id };
+        const resourceId = `access-only-${owner.id}`;
+        const draft = { teamId: team.id, resourceId, displayName: plainPrivateLabel('Imported source'), source,
+            deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] }, sessionUsePolicy: 'personal_allowed',
+            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
+            groupGrants: [], memberGrants: [], usageLimits: [] };
+        const { result: candidates, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('Team', () =>
+            post('/v1/teams/credential-resources/sources/list', owner.id, { teamId: team.id }));
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        expect(candidates.statusCode, candidates.body).toBe(200);
+        expect(candidates.json()).toMatchObject({ candidates: [{ directExportSupport: 'supported', directExportFailure }] });
+        const refused = await post('/v1/teams/credential-resources/create', owner.id, draft);
+        expect(refused.statusCode, refused.body).toBe(400);
+        expect(refused.json()).toEqual({ error: directExportFailure.code, message });
+        const brokered = await post('/v1/teams/credential-resources/create', owner.id,
+            { ...draft, deliveryPolicy: { preferredAllowedModes: ['brokered'] } });
+        expect(brokered.statusCode, brokered.body).toBe(200);
+        const resource = await post('/v1/teams/credential-resources/get', owner.id, { resourceId });
+        expect(resource.statusCode, resource.body).toBe(200);
+        expect(resource.json()).toMatchObject({ directExportSupport: 'supported', directExportFailure });
+        const shared = await post('/v1/teams/credential-resources/source-resources/list', owner.id,
+            { source: { v: 1, kind: 'connected_account', target: { kind: 'account', account } } });
+        expect(shared.statusCode, shared.body).toBe(200);
+        expect(shared.json()).toMatchObject({ resources: [{ id: resourceId, directExportFailure }] });
+        const widened = await post('/v1/teams/credential-resources/update', owner.id, { resourceId,
+            expectedRevision: resource.json().revision, deliveryPolicy: draft.deliveryPolicy });
+        expect(widened.statusCode, widened.body).toBe(400);
+        expect(widened.json()).toEqual({ error: directExportFailure.code, message });
+    });
+
+    it('lets only the sharer withdraw quota visibility while its broker is unavailable', async () => {
+        const [owner, manager, recipient] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const team = await db.team.create({ data: { name: 'Shared quota visibility' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: manager.id, role: 'admin' },
+            { teamId: team.id, accountId: recipient.id, role: 'member' },
+        ] });
+        const service = { pluginId: 'test.connected-account', localId: 'shared-quota' };
+        const account = { service, accountId: 'custodian-credential' };
+        expect(await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: account, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: 'synthetic-credential' } }, metadata: { kind: 'oauth', scopes: [] },
+        })).toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName: storedPlainPrivateLabel('Shared quota'),
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account',
+                target: { kind: 'account', account }, credentialIncarnation: credential.id }),
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
+        } });
+        const get = () => post('/v1/teams/credential-resources/get', owner.id, { resourceId: resource.id });
+        const before = await get();
+        expect(before.statusCode, before.body).toBe(200);
+        expect(before.json()).toMatchObject({ quotaVisible: true, revision: resource.revision });
+        const patch = { resourceId: resource.id, expectedRevision: resource.revision, quotaVisible: false };
+        for (const actor of [manager, recipient]) {
+            const refused = await post('/v1/teams/credential-resources/update', actor.id, patch);
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: 'resource_forbidden' });
+        }
+        const disabled = await post('/v1/teams/credential-resources/update', owner.id, patch);
+        expect(disabled.statusCode, disabled.body).toBe(200);
+        expect(disabled.json()).toEqual({ resourceId: resource.id, revision: resource.revision });
+        expect((await get()).json()).toMatchObject({ quotaVisible: false, revision: resource.revision });
+    });
+
+    it.each(['oauth', 'token'] as const)('refuses direct Team sharing for a Vercel Gateway purpose using %s', async (authenticationModeId) => {
+        const owner = await createAccount();
+        const outsider = await createAccount();
+        const team = await db.team.create({ data: { name: 'Brokered model purpose' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: outsider.id, role: 'member' },
+        ] });
+        const service = { pluginId: 'happier.machine.vercel', localId: 'vercel-account' };
+        const account = { service, accountId: 'granted-team' };
+        const created = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: account, authenticationModeId, expectedCredentialRevision: null,
+            ...(authenticationModeId === 'token' ? {
+                content: { t: 'plain', v: { token: 'synthetic-credential' } } as const,
+                metadata: { kind: 'token' } as const,
+                directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+                contributionContractVersion: 'test-contribution',
+            } : {
+                content: { t: 'plain', v: { accessToken: 'synthetic-credential' } } as const,
+                metadata: { kind: 'oauth' as const, scopes: [] },
+            }),
+        });
+        expect(created).toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const source = {
+            v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id,
+        };
+        const qualified = { ...source, providerPurpose: {
+            consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' },
+            purpose: 'model-inference',
+        } };
+        const resourceId = `brokered-purpose-${owner.id}`;
+        const draft = { teamId: team.id, resourceId, displayName: plainPrivateLabel('Gateway models'), source: qualified,
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
+            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: ['brokered'],
+            groupGrants: [], memberGrants: [], usageLimits: [] };
+        for (const preferredAllowedModes of [['direct'], ['brokered', 'direct']]) {
+            const refused = await post('/v1/teams/credential-resources/create', owner.id, {
+                ...draft, resourceId: `${resourceId}-${preferredAllowedModes.join('-')}`, deliveryPolicy: { preferredAllowedModes },
+            });
+            expect.soft(refused.statusCode, refused.body).toBe(400);
+            expect.soft(refused.json()).toEqual({ error: 'disclosure_not_allowed' });
+        }
+        const foreign = await post('/v1/teams/credential-resources/create', outsider.id, draft);
+        expect.soft(foreign.json(), foreign.body).toEqual({ error: 'source_replaced_or_missing' });
+
+        const brokered = await post('/v1/teams/credential-resources/create', owner.id, draft);
+        expect(brokered.statusCode, brokered.body).toBe(200);
+        const resource = await post('/v1/teams/credential-resources/get', owner.id, { resourceId });
+        expect(resource.json()).toMatchObject({ source: qualified, directExportSupport: 'unsupported' });
+        const revision = resource.json().revision;
+        const directAudience = await post('/v1/teams/credential-resources/audience/set', owner.id, {
+            resourceId, expectedRevision: revision, allMembersAllowedRoutes: ['direct'], groupGrants: [], memberGrants: [],
+        });
+        expect(directAudience.json()).toEqual({ error: 'disclosure_not_allowed' });
+        const directUpdate = await post('/v1/teams/credential-resources/update', owner.id, {
+            resourceId, expectedRevision: revision, deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
+        });
+        expect(directUpdate.json()).toEqual({ error: 'disclosure_not_allowed' });
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1({
+            kind: 'connected_account', service, connectedAccountId: account.accountId,
+        });
+        const resolveMember = (deliveryMode: 'brokered' | 'direct') => inTx(tx => resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
+            custodianAccountId: owner.id, source: qualified, sourceMemberKey, deliveryMode,
+        }));
+        await expect(resolveMember('direct')).resolves.toEqual({ status: 'unavailable', reason: 'unsupported_direct_source' });
+        await expect(resolveMember('brokered')).resolves.toMatchObject({ status: 'current' });
+
+        const replacement = await post('/v1/teams/credential-resources/update', owner.id, {
+            resourceId, expectedRevision: revision, replacement: { custodian: { source,
+                deliveryPolicy: draft.deliveryPolicy, brokerPlacement: draft.brokerPlacement } },
+        });
+        expect(replacement.statusCode, replacement.body).toBe(200);
+        expect(replacement.json()).toEqual({ resourceId, revision: revision + 1 });
+        const stale = await post('/v1/teams/credential-resources/update', owner.id, {
+            resourceId, expectedRevision: revision, replacement: { custodian: { source: qualified,
+                deliveryPolicy: draft.deliveryPolicy, brokerPlacement: draft.brokerPlacement } },
+        });
+        expect(stale.json()).toEqual({ error: 'resource_changed' });
+        const retained = await post('/v1/teams/credential-resources/get', owner.id, { resourceId });
+        expect(retained.json()).toMatchObject({ source, directExportSupport: authenticationModeId === 'token' ? 'supported' : 'unsupported' });
+    });
+
+    it('refuses native Gateway sign-in before forwarding any native source request', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'gateway-team' };
+        const purpose = { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' },
+            purpose: 'model-inference' };
+        await expect(mutateQualifiedConnectedServiceCredential({ accountId: f.custodian.id, ref: account,
+            authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: 'synthetic-credential' } }, metadata: { kind: 'oauth', scopes: [] },
+        })).resolves.toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: f.custodian.id } });
+        const resourceId = `native-signin-${f.custodian.id}`;
+        const created = await post('/v1/teams/credential-resources/create', f.custodian.id, {
+            teamId: f.team.id, resourceId, displayName: plainPrivateLabel('Gateway sign-in'),
+            source: { v: 1, kind: 'connected_account', target: { kind: 'account', account },
+                credentialIncarnation: credential.id, providerPurpose: purpose },
+            deliveryPolicy: { preferredAllowedModes: ['vendor-native'] }, sessionUsePolicy: 'personal_allowed',
+            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
+            groupGrants: [], memberGrants: [{ teamMembershipId: f.membership.id, allowedRoutes: ['vendor-native'] }], usageLimits: [],
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const priorForward = app.forwardRpcForUser;
+        const forward = vi.fn<typeof priorForward>(async () => ({ ok: false, error: 'offline' }));
+        app.forwardRpcForUser = forward;
+        try {
+            const catalog = await post('/v1/teams/credential-resources/entitled/list', f.creator.id, {
+                teamId: f.team.id, resourceId, executionMachineId: f.guest.id,
+                application: { ...f.application, implementationIdentity: purpose.consumer, endpointTemplateId: 'vercel-codex' },
+            });
+            expect(catalog.statusCode, catalog.body).toBe(200);
+            expect(catalog.json().resources).toMatchObject([{ id: resourceId, allowedRoutes: ['vendor-native'],
+                providerModels: [], deliveryUnavailableReason: 'provider_credential_transport_unavailable',
+                recoveryAction: 'choose_another_resource' }]);
+            expect(forward).not.toHaveBeenCalled();
+        } finally {
+            app.forwardRpcForUser = priorForward;
+        }
+    });
 
     it("discovers an Account's admitted Teams in one request while retaining per-Team refusals", async () => {
         const actor = await createAccount();
@@ -145,7 +558,25 @@ describe("Team credential resource routes (SQLite integration)", () => {
         }
     });
 
-    it("tests a newly saved revision-zero resource through signed relay admission", async () => {
+    it.each([
+        { name: 'success', status: '200 OK', applicationCode: null,
+            expected: { result: 'available', readiness: { kind: 'available' } } },
+        { name: 'typed source refusal', status: '403 Forbidden', applicationCode: 'source_invalid',
+            expected: { result: 'needs_attention', code: 'source_invalid', readiness: { kind: 'source_unavailable' },
+                failureDetail: { code: 'source_invalid', stage: 'application_response', httpStatus: 403 } } },
+        { name: 'unavailable source refusal', status: '403 Forbidden', applicationCode: 'source_unavailable',
+            expected: { result: 'needs_attention', code: 'source_unavailable', readiness: { kind: 'source_unavailable' },
+                failureDetail: { code: 'source_unavailable', stage: 'application_response', httpStatus: 403 } } },
+        { name: 'typed broker refusal', status: '503 Service Unavailable', applicationCode: 'broker_unavailable',
+            expected: { result: 'needs_attention', code: 'broker_unavailable', readiness: { kind: 'broker_unavailable' },
+                failureDetail: { code: 'broker_unavailable', stage: 'application_response', httpStatus: 503 } } },
+        { name: 'unclassified upstream refusal', status: '401 Unauthorized', applicationCode: null,
+            expected: { result: 'needs_attention', code: 'upstream_unavailable', readiness: { kind: 'source_unavailable' },
+                failureDetail: { stage: 'application_response', httpStatus: 401 } } },
+        { name: 'malformed application response', status: 'invalid', applicationCode: null,
+            expected: { result: 'needs_attention', code: 'upstream_unavailable', readiness: { kind: 'source_unavailable' },
+                failureDetail: { stage: 'response_headers' } } },
+    ] as const)("preserves signed brokered Test correlation and $name for a revision-zero resource", async ({ status, applicationCode, expected }) => {
         const custodian = await createAccount();
         const team = await db.team.create({ data: { name: "Initial resource Test" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
@@ -231,7 +662,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
                         sender: { kind: "machine", machineId: broker.id },
                         recipient: { kind: "user", socketId: relaySocketId },
                     });
-                    const payload = new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    const errorHeader = applicationCode ? `${PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER}: ${applicationCode}\r\n` : '';
+                    const payload = new TextEncoder().encode(`HTTP/1.1 ${status}\r\n${errorHeader}Content-Length: 2\r\n\r\nok`);
                     const header = { version: 2 as const, tunnelId: decoded.header.tunnelId,
                         substreamId: decoded.header.substreamId, direction: "daemon_to_client" as const };
                     reply(encodePeerTcpTunnelBinaryFrameV2({ header: { ...header, kind: "data",
@@ -248,13 +680,308 @@ describe("Team credential resource routes (SQLite integration)", () => {
             });
             expect(tested.statusCode, tested.body).toBe(200);
             expect(tested.json(), JSON.stringify(diagnostics.mock.calls))
-                .toMatchObject({ result: "available", readiness: { kind: "available" } });
+                .toMatchObject({ ...expected, requestId: "initial-resource-test" });
             expect(admitted).toBe(true);
         } finally {
             app.machineDaemonPresence = previousPresence;
             app.forwardRpcForUser = previousRpc;
             app.forwardTeamCredentialBrokerResourceTest = previousDispatch;
         }
+    });
+
+    it("uses live broker presence for generic and exact recipient catalogs without probing an offline broker", async () => {
+        const owner = await createAccount();
+        await db.account.update({ where: { id: owner.id }, data: { name: "Rina Okafor" } });
+        const recipient = await createAccount();
+        const team = await db.team.create({ data: { name: "Broker presence catalog" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
+        const account = { service: { pluginId: "happier.agent.codex", localId: "openai-codex" }, accountId: "presence-account" };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: owner.id, servicePluginId: account.service.pluginId, serviceLocalId: account.service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(account.service),
+            connectedAccountId: account.accountId, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account),
+            authenticationModeId: "api-key", token: Buffer.from("constructed-test-credential"),
+            metadata: { v: 4, storage: 'stored_envelope_v1', credentialRevision: createConnectedServiceCredentialRevision(), values: {} },
+        } });
+        const broker = await db.machine.create({ data: {
+            id: `presence-broker-${owner.id}`, accountId: owner.id, metadata: "{}", kind: "persistent", active: true,
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName: "Team account",
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", brokerMachineId: broker.id,
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_account", target: { kind: "account", account },
+                credentialIncarnation: credential.id }),
+            memberGrants: { create: { teamMembershipId: member.id, deliveryMode: "brokered" } },
+        } });
+        const admitted = await inTx(tx => readTeamCredentialCatalogInTx(tx, {
+            teamId: team.id, actorAccountId: recipient.id, authentication: { authenticationAuthority: "present_user" },
+        }));
+        expect(admitted).toMatchObject({ ok: true, page: { resources: [{ id: resource.id, readiness: { kind: "available" } }] } });
+        const previousPresence = app.machineDaemonPresence;
+        const previousRpc = app.forwardRpcForUser;
+        let connected = false;
+        let rpcCount = 0;
+        const rooms: unknown[] = [];
+        // Socket.IO and daemon RPC are network boundaries; all admission and storage stay real.
+        app.machineDaemonPresence = { in: (room: string | string[]) => {
+            rooms.push(room);
+            return { fetchSockets: async () => connected ? [{
+                data: { clientType: "machine-scoped", userId: owner.id, machineId: broker.id },
+            }] : [] };
+        } };
+        app.forwardRpcForUser = async () => { rpcCount += 1; return { ok: false, error: "offline" }; };
+        const application = {
+            agentTargetKey: "agent:happier.agent.codex/codex",
+            implementationIdentity: { pluginId: "happier.provider.openai", localId: "openai" },
+            endpointTemplateId: "responses", protocol: "openai-responses",
+        } as const;
+        try {
+            for (const url of ["/v1/teams/credential-resources/entitled/list", TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1]) {
+                for (const exact of [false, true]) {
+                    const response = await post(url, recipient.id, {
+                        ...(url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 ? { teamIds: [team.id] } : { teamId: team.id }),
+                        ...(exact ? { application } : {}),
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const entry = TeamCredentialResourceCatalogEntryV1Schema.parse(response.json().resources[0]);
+                    expect(entry).toMatchObject({ sourceOwnerDisplayName: "Rina Okafor" });
+                    for (const privateValue of [owner.id, broker.id, credential.id]) {
+                        expect(response.body).not.toContain(privateValue);
+                    }
+                    expect(response.json().resources).toContainEqual(expect.objectContaining({
+                        id: resource.id, readiness: { kind: "broker_unavailable" }, recoveryAction: "source_owner_action",
+                        connectedServiceSelections: [{ source: "team_resource", resourceId: resource.id, deliveryMode: "brokered" }],
+                    }));
+                }
+            }
+            expect(rpcCount).toBe(0);
+            expect(rooms).toHaveLength(4);
+            expect(rooms.every(room => room === getMachineSocketRoom(owner.id, broker.id))).toBe(true);
+            rooms.length = 0;
+            const unrelated = await db.team.create({ data: { name: "Unrelated private resource Team" } });
+            const excluded = await db.teamCredentialResource.create({ data: {
+                teamId: unrelated.id, custodianAccountId: owner.id, displayName: "Hidden resource",
+                sourceBindingJson: "{}", allMembersDeliveryMode: "brokered",
+                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            } });
+            const unselected = await db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: owner.id, displayName: "Other resource",
+                sourceBindingJson: "{}", allMembersDeliveryMode: "brokered",
+                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            } });
+            const batched = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
+                teamIds: [], resourceIds: [resource.id, excluded.id, "unknown-resource"],
+                applications: [application, { ...application, endpointTemplateId: "alternate" }],
+            });
+            expect(batched.statusCode, batched.body).toBe(200);
+            const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(batched.json());
+            expect(page.resources.map(entry => entry.id)).toEqual([resource.id]);
+            expect(page.failures).toEqual([]);
+            expect(page.applicationPages?.map(result => result.resources.map(entry => entry.id)))
+                .toEqual([[resource.id], [resource.id]]);
+            expect(batched.body).not.toContain(unrelated.id);
+            expect(batched.body).not.toContain(unselected.id);
+            expect(rooms).toEqual([getMachineSocketRoom(owner.id, broker.id)]);
+            expect(rpcCount).toBe(0);
+
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                disclosureCeiling: "direct_allowed", allMembersDeliveryMode: "both",
+            } });
+            rooms.length = 0;
+            const lean = await post("/v1/teams/credential-resources/list", owner.id, {
+                scope: "custodian", filter: "direct", projection: "sources",
+            });
+            expect(lean.statusCode, lean.body).toBe(200);
+            expect(lean.json()).toMatchObject({
+                resources: [], directSources: [{ id: resource.id, teamId: team.id,
+                    source: { kind: "connected_account", credentialIncarnation: credential.id } }],
+            });
+            expect(rooms).toEqual([]);
+            expect(rpcCount).toBe(0);
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
+                disclosureCeiling: "brokered_only", allMembersDeliveryMode: null,
+            } });
+            const administration = await post("/v1/teams/credential-resources/get", owner.id, { resourceId: resource.id });
+            expect(administration.statusCode, administration.body).toBe(200);
+            expect(administration.json()).toMatchObject({ sourceOwnerDisplayName: "Rina Okafor" });
+            connected = true;
+            const recovered = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id });
+            expect(recovered.json().resources).toContainEqual(expect.objectContaining({
+                id: resource.id, readiness: { kind: "available" },
+                connectedServiceSelections: [{ source: "team_resource", resourceId: resource.id, deliveryMode: "brokered" }],
+            }));
+            expect((await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).revision).toBe(resource.revision);
+            app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => { throw new Error("constructed presence failure"); } }) };
+            const unknown = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id });
+            expect(unknown.json().resources).toContainEqual(expect.objectContaining({
+                id: resource.id, readiness: { kind: "broker_unavailable", reason: "projection_unavailable" }, recoveryAction: "retry",
+            }));
+            await db.serviceAccountToken.delete({ where: { id: credential.id } });
+            const missingSource = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id });
+            expect(missingSource.json().resources).toContainEqual(expect.objectContaining({
+                id: resource.id, readiness: { kind: "source_unavailable" }, recoveryAction: "source_owner_action",
+            }));
+        } finally {
+            app.machineDaemonPresence = previousPresence;
+            app.forwardRpcForUser = previousRpc;
+        }
+    });
+
+    it("projects the same connected credential readiness to administrators and recipients", async () => {
+        const owner = await createAccount();
+        const team = await db.team.create({ data: { name: "Boat credential readiness" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const recipient = await createAccount();
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
+        const service = { pluginId: "happier.machine.boat", localId: "boat-account" };
+        const account = { service, accountId: "boat-account" };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: owner.id, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            connectedAccountId: account.accountId, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account),
+            authenticationModeId: "token", token: Buffer.from("constructed-test-credential"),
+            metadata: { v: 4, storage: "stored_envelope_v1", credentialRevision: createConnectedServiceCredentialRevision(), values: {} },
+        } });
+        const broker = await db.machine.create({ data: {
+            id: `boat-broker-${owner.id}`, accountId: owner.id, metadata: "{}", kind: "persistent", active: true,
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const source = { v: 1, kind: "connected_account", target: { kind: "account", account }, credentialIncarnation: credential.id };
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName: "Boat share",
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", brokerMachineId: broker.id,
+            sourceBindingJson: JSON.stringify(source),
+            memberGrants: { create: { teamMembershipId: member.id, deliveryMode: "brokered" } },
+        } });
+        const previousPresence = app.machineDaemonPresence;
+        const previousRpc = app.forwardRpcForUser;
+        app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [{
+            data: { clientType: "machine-scoped", userId: owner.id, machineId: broker.id },
+        }] }) };
+        let sourceAvailable = false;
+        app.forwardRpcForUser = async ({ params }: Parameters<FastifyInstance["forwardRpcForUser"]>[0]) => {
+            const isSourceCredential = typeof params === "object" && params !== null
+                && "scope" in params && params.scope === "source_credential";
+            return { ok: true, result: isSourceCredential && sourceAvailable
+                ? { status: "eligible" }
+                : { status: "unavailable", reason: "source_unavailable" } };
+        };
+        try {
+            for (const kind of ["source_unavailable", "available"] as const) {
+                sourceAvailable = kind === "available";
+                const recoveryAction = sourceAvailable ? null : "source_owner_action";
+                const expected = { id: resource.id, readiness: { kind }, recoveryAction };
+                const point = await post("/v1/teams/credential-resources/get", owner.id, { resourceId: resource.id });
+                expect(point.statusCode, point.body).toBe(200);
+                expect(point.json()).toMatchObject(expected);
+                const catalog = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id, resourceId: resource.id });
+                expect(catalog.statusCode, catalog.body).toBe(200);
+                expect(catalog.json().resources).toContainEqual(expect.objectContaining(expected));
+                expect(catalog.body).not.toContain(credential.id);
+            }
+        } finally {
+            app.machineDaemonPresence = previousPresence;
+            app.forwardRpcForUser = previousRpc;
+        }
+    });
+
+    it.each(["connected_account", "connected_pool"] as const)("preserves reconnect-required source health in generic and exact %s catalogs", async kind => {
+        const owner = await createAccount();
+        const recipient = await createAccount();
+        const team = await db.team.create({ data: { name: "Source health catalog" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } });
+        const service = { pluginId: "happier.agent.codex", localId: "openai-codex" };
+        const account = { service, accountId: "reauth-source" };
+        const metadata = { v: 4, storage: "stored_envelope_v1", credentialRevision: createConnectedServiceCredentialRevision(), values: {} };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: owner.id, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            connectedAccountId: account.accountId, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account),
+            authenticationModeId: "api-key", token: Buffer.from("constructed-test-credential"),
+            metadata: { ...metadata, health: { v: 1, status: "needs_reauth", reconnectRequired: true } },
+        } });
+        const groupId = "source-health-pool";
+        const pool = await db.connectedServiceAuthGroup.create({ data: {
+            accountId: owner.id, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+            groupId, displayName: "Source health pool", policyJson: "{}", activeConnectedAccountId: account.accountId,
+        } });
+        await db.connectedServiceAuthGroupMember.create({ data: {
+            groupDbId: pool.id, accountId: owner.id, credentialId: credential.id,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account), priority: 0, enabled: true,
+        } });
+        if (kind === 'connected_pool') {
+            const backupAccount = { service, accountId: 'healthy-alternative' };
+            const backup = await db.serviceAccountToken.create({ data: { accountId: owner.id,
+                servicePluginId: service.pluginId, serviceLocalId: service.localId,
+                qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service), connectedAccountId: backupAccount.accountId,
+                qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(backupAccount),
+                authenticationModeId: 'api-key', token: Buffer.from('constructed-backup-token'), metadata } });
+            await db.connectedServiceAuthGroupMember.create({ data: { groupDbId: pool.id, accountId: owner.id, credentialId: backup.id,
+                qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+                qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(backupAccount), priority: 1, enabled: true } });
+        }
+        const broker = await db.machine.create({ data: {
+            id: `source-health-broker-${owner.id}`, accountId: owner.id, metadata: "{}", kind: "persistent", active: true,
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
+        } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName: "Reconnect source", disclosureCeiling: "brokered_only",
+            sessionUsePolicy: "personal_allowed", brokerMachineId: broker.id,
+            sourceBindingJson: JSON.stringify(kind === "connected_account"
+                ? { v: 1, kind, target: { kind: "account", account }, credentialIncarnation: credential.id }
+                : { v: 1, kind, target: { kind: "group", service, groupId }, poolIncarnation: pool.id }),
+            memberGrants: { create: { teamMembershipId: member.id, deliveryMode: "brokered" } },
+        } });
+        const previousPresence = app.machineDaemonPresence;
+        const previousRpc = app.forwardRpcForUser;
+        let rpcCount = 0;
+        app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [] }) };
+        app.forwardRpcForUser = async () => { rpcCount += 1; return { ok: false, error: "offline" }; };
+        const application = { agentTargetKey: "agent:happier.agent.codex/codex",
+            implementationIdentity: { pluginId: "happier.provider.openai", localId: "openai" },
+            endpointTemplateId: "responses", protocol: "openai-responses" } as const;
+        try {
+            for (const url of ["/v1/teams/credential-resources/entitled/list", TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1]) {
+                for (const exact of [false, true]) {
+                    const response = await post(url, recipient.id, {
+                        ...(url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 ? { teamIds: [team.id] } : { teamId: team.id }),
+                        ...(exact ? { application } : {}),
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json().resources).toContainEqual(expect.objectContaining({ id: resource.id,
+                        readiness: { kind: "source_unavailable", reason: "connected_service_credential_reconnect_required" },
+                        recoveryAction: "source_owner_action" }));
+                }
+            }
+            expect(rpcCount).toBe(0);
+            const tested = await post("/v1/teams/credential-resources/test", owner.id, { teamId: team.id, resourceId: resource.id });
+            expect(tested.statusCode, tested.body).toBe(200);
+            expect(tested.json()).toMatchObject({ result: "needs_attention", code: "connected_service_credential_reconnect_required", requestId: expect.any(String),
+                readiness: { kind: "source_unavailable", reason: "connected_service_credential_reconnect_required" } });
+            const support = await post('/v1/teams/credential-resources/request-policy-support/get', owner.id, { scope: 'resource', resourceId: resource.id });
+            expect(support.statusCode, support.body).toBe(200);
+            expect(support.json()).toEqual({ status: 'unavailable', reason: 'connected_service_credential_reconnect_required' });
+            const administration = await post('/v1/teams/credential-resources/get', owner.id, { resourceId: resource.id });
+            expect(administration.statusCode, administration.body).toBe(200);
+            expect(administration.json()).toMatchObject({ readiness: { kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' },
+                recoveryAction: 'source_owner_action' });
+            await db.serviceAccountToken.update({ where: { id: credential.id }, data: { metadata } });
+            const recovered = await inTx(tx => readTeamCredentialCatalogInTx(tx, {
+                teamId: team.id, actorAccountId: recipient.id, authentication: { authenticationAuthority: "present_user" },
+            }));
+            expect(recovered).toMatchObject({ ok: true, page: { resources: [{ id: resource.id, readiness: { kind: "available" } }] } });
+            expect((await db.connectedServiceAuthGroup.findUniqueOrThrow({ where: { id: pool.id } })).activeConnectedAccountId).toBe(account.accountId);
+        } finally { app.machineDaemonPresence = previousPresence; app.forwardRpcForUser = previousRpc; }
     });
 
     it("keeps valid catalog siblings when one resource source binding is malformed", async () => {
@@ -365,8 +1092,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
     });
 
     it("authorizes only the assigned external key through the authenticated route without accepting caller proof", async () => {
-        const manager = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
-        const member = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "e2ee" } });
+        const manager = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const member = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
         const team = await db.team.create({ data: { name: "External route qualification", authenticationPolicy: {
             v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
         } } });
@@ -380,8 +1107,11 @@ describe("Team credential resource routes (SQLite integration)", () => {
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
         } });
         const evidence = [{ kind: "home_method", methodId: "key_challenge" }];
+        const keyId = crypto.randomUUID();
+        const label = await prepareE2eePrivateLabelForAccount(manager.id,
+            teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(keyId), "Member's tool", { teamIds: [team.id] });
         const created = await post("/v1/teams/credential-resources/external-keys/create", manager.id, {
-            resourceId: resource.id, teamMembershipId: membership.id, label: "Member's tool", expiresAt: null,
+            resourceId: resource.id, teamMembershipId: membership.id, keyId, label, expiresAt: null,
         }, evidence);
         expect({ status: created.statusCode, error: created.json().error }).toEqual({ status: 200, error: undefined });
         const payload = { resourceId: resource.id, keyId: created.json().key.keyId };
@@ -421,9 +1151,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
             headers: { "x-test-user-id": accountId },
             payload: { sourceMemberKey, expectedResourceRevision: resource.revision, expectedPublishedSourceVersion },
         });
+        // A non-member cannot tell this resource from a missing one.
         const refused = await withdraw(outsider.id, "version-2");
-        expect(refused.statusCode, refused.body).toBe(400);
-        expect(refused.json()).toEqual({ error: "source_owner_required" });
+        expect(refused.statusCode, refused.body).toBe(404);
+        expect(refused.json()).toEqual({ error: "resource_not_found" });
         const stale = await withdraw(owner.id, "version-1");
         expect(stale.statusCode, stale.body).toBe(400);
         expect(stale.json()).toEqual({ error: "source_replaced_or_missing" });
@@ -476,7 +1207,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(connectedAccount),
             authenticationModeId: "api-key",
             token: Buffer.from("request-policy-private-credential"),
-            metadata: { credentialRevision: "csr_request_policy_account" },
+            metadata: { v: 4, storage: 'stored_envelope_v1', credentialRevision: createConnectedServiceCredentialRevision(), values: {} },
         } });
         const connectedGroupId = "request-policy-pool";
         const connectedGroup = await db.connectedServiceAuthGroup.create({ data: {
@@ -563,9 +1294,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
 
         const createDraft = {
             teamId: team.id,
-            displayName: "Created with policy",
+            displayName: plainPrivateLabel("Created with policy"),
             source: providerSource,
-            disclosureCeiling: "brokered_only" as const,
+            deliveryPolicy: { preferredAllowedModes: ["brokered" as const] },
             sessionUsePolicy: "personal_allowed" as const,
             brokerPlacement: { kind: "machine" as const, machineId: broker.id },
             requestPolicy: {
@@ -573,7 +1304,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 allowedModelIds: ["missing-model"],
                 reasoningEffort: null,
             },
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             groupGrants: [],
             memberGrants: [],
             usageLimits: [],
@@ -736,14 +1467,14 @@ describe("Team credential resource routes (SQLite integration)", () => {
 
         const replacement = {
             enabled: true,
-            displayName: "Updated policy",
+            displayName: plainPrivateLabel("Updated policy"),
             sessionUsePolicy: "personal_allowed" as const,
             requestPolicy: {
                 allowedProtocolKinds: ["openai_responses" as const],
                 allowedModelIds: ["missing-model"],
                 reasoningEffort: null,
             },
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             groupGrants: [],
             memberGrants: [],
             usageLimitDelta: { upserts: [], deleteIds: [] },
@@ -777,7 +1508,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(supported.json()).toEqual({ resourceId: managedResource.id, revision: 1 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: managedResource.id } })).resolves.toMatchObject({
             revision: 1,
-            displayName: "Updated policy",
+            displayName: storedPlainPrivateLabel("Updated policy"),
         });
 
         const aliasUpdate = await post(
@@ -832,7 +1563,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                     },
                     custodian: {
                         source: connectedAccountSource,
-                        disclosureCeiling: "brokered_only",
+                        deliveryPolicy: { preferredAllowedModes: ["brokered"] },
                         brokerPlacement: { kind: "machine", machineId: broker.id },
                     },
                 },
@@ -858,7 +1589,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                     },
                     custodian: {
                         source: connectedAccountSource,
-                        disclosureCeiling: "brokered_only",
+                        deliveryPolicy: { preferredAllowedModes: ["brokered"] },
                         brokerPlacement: { kind: "machine", machineId: broker.id },
                     },
                 },
@@ -894,6 +1625,98 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(denied.statusCode, denied.body).toBe(403);
         expect(denied.json()).toEqual({ error: "resource_forbidden" });
         expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it.each(['resource', 'source_draft'] as const)('admits %s request-policy Pool placement through the canonical enabled and ownership decision', async (scope) => {
+        const owner = await createAccount();
+        const outsider = await createAccount();
+        const team = await db.team.create({ data: {
+            name: 'Request-policy Pool admission', memberships: { create: { accountId: owner.id, role: 'owner' } },
+        } });
+        const broker = await db.machine.create({ data: {
+            id: `policy-pool-admission-${owner.id}`, accountId: owner.id, metadata: '{}', kind: 'persistent',
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const pool = await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, name: 'Policy brokers',
+            members: { create: { machineId: broker.id, priorityTier: 0, enabled: true } },
+        } });
+        const foreignPool = await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: outsider.id, name: 'Another custodian’s brokers',
+        } });
+        const source = {
+            v: 1, kind: 'provider_connection', connectionId: 'pool-admission-source',
+            connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey',
+        } as const;
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: owner.id, displayName: 'Pool policy source',
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+            sourceBindingJson: JSON.stringify(source), brokerPoolId: pool.id,
+        } });
+        const previousPools = process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED;
+        const previousPresence = app.machineDaemonPresence;
+        const previousRpc = app.forwardRpcForUser;
+        let online = true;
+        // Presence discovery and daemon RPC are network boundaries; placement, feature and source owners remain real.
+        const presence = vi.fn(async () => online
+            ? [{ data: { clientType: 'machine-scoped', userId: owner.id, machineId: broker.id } }]
+            : []);
+        const rpc = vi.fn(async () => ({ ok: true as const, result: {
+            status: 'success', models: [{
+                descriptor: { id: 'gpt-5', name: 'GPT-5' },
+                application: {
+                    agentTargetKey: 'agent:happier.agent.codex/codex',
+                    implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+                    endpointTemplateId: 'responses', protocol: 'openai-responses',
+                },
+                sourceRevision: 'pool-admission-source-revision', protocolKind: 'openai_responses',
+                model: { canonicalId: 'gpt-5', aliases: [] }, reasoningEffort: { supported: false },
+            }],
+        } }));
+        const support = (poolId = pool.id) => post('/v1/teams/credential-resources/request-policy-support/get', owner.id,
+            scope === 'resource'
+                ? { scope, resourceId: resource.id }
+                : { scope, teamId: team.id, source, brokerPlacement: { kind: 'machine_pool', poolId } });
+        try {
+            process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = 'true';
+            app.machineDaemonPresence = { in: () => ({ fetchSockets: presence }) };
+            app.forwardRpcForUser = rpc;
+            expect((await support()).json()).toMatchObject({ status: 'available', models: [{ descriptor: { id: 'gpt-5' } }] });
+
+            online = false;
+            presence.mockClear();
+            rpc.mockClear();
+            expect((await support()).json()).toEqual({ status: 'unavailable', reason: 'broker_unavailable' });
+            expect(presence).toHaveBeenCalledOnce();
+            expect(rpc).not.toHaveBeenCalled();
+
+            online = true;
+            process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = 'false';
+            presence.mockClear();
+            expect((await support()).json()).toEqual({ status: 'unavailable', reason: 'broker_unavailable' });
+            expect(presence).not.toHaveBeenCalled();
+            expect(rpc).not.toHaveBeenCalled();
+
+            process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = 'true';
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { brokerPoolId: foreignPool.id } });
+            expect((await support(foreignPool.id)).json()).toEqual({ status: 'unavailable', reason: 'broker_unavailable' });
+            expect(presence).not.toHaveBeenCalled();
+            expect(rpc).not.toHaveBeenCalled();
+            if (scope === 'resource') {
+                await db.teamCredentialResource.update({ where: { id: resource.id }, data: { brokerMachineId: broker.id } });
+                const corrupt = await support();
+                expect(corrupt.statusCode, corrupt.body).toBe(400);
+                expect(corrupt.json()).toEqual({ error: 'resource_corrupt' });
+                expect(presence).not.toHaveBeenCalled();
+                expect(rpc).not.toHaveBeenCalled();
+            }
+        } finally {
+            if (previousPools === undefined) delete process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED;
+            else process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = previousPools;
+            app.machineDaemonPresence = previousPresence;
+            app.forwardRpcForUser = previousRpc;
+        }
     });
 
     it("requires consensus before reporting a Pool-wide request-policy broker refusal", async () => {
@@ -1033,9 +1856,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
             }));
             const requestPolicy = { allowedProtocolKinds: ["openai_responses"], allowedModelIds: ["gpt-5"], reasoningEffort: null };
             const draft = {
-                teamId: team.id, source, brokerPlacement: placement, displayName: "Partial census policy",
-                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", requestPolicy,
-                allMembersDeliveryMode: null, groupGrants: [], memberGrants: [], usageLimits: [],
+                teamId: team.id, source, brokerPlacement: placement, displayName: plainPrivateLabel("Partial census policy"),
+                deliveryPolicy: { preferredAllowedModes: ["brokered"] }, sessionUsePolicy: "personal_allowed", requestPolicy,
+                allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], usageLimits: [],
             };
             const rejectedId = `unsupported-partial-policy-${owner.id}`;
             const rejected = await post("/v1/teams/credential-resources/create", owner.id, {
@@ -1049,8 +1872,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect(created.statusCode, created.body).toBe(200);
             const updatedPolicy = { ...requestPolicy, allowedModelIds: null };
             const replacement = {
-                enabled: true, displayName: "Updated partial policy", sessionUsePolicy: "personal_allowed",
-                requestPolicy: updatedPolicy, allMembersDeliveryMode: null, groupGrants: [], memberGrants: [],
+                enabled: true, displayName: plainPrivateLabel("Updated partial policy"), sessionUsePolicy: "personal_allowed",
+                requestPolicy: updatedPolicy, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
                 usageLimitDelta: { upserts: [], deleteIds: [] },
             };
             const updated = await post("/v1/teams/credential-resources/update", owner.id, {
@@ -1164,6 +1987,96 @@ describe("Team credential resource routes (SQLite integration)", () => {
             brokerPlacement: null,
         })]);
         expect(managed.body).not.toContain("source-owner-list");
+    });
+
+    it("lets a non-manager custodian replace only its source while preserving hidden manager fields", async () => {
+        const custodian = await createAccount();
+        const manager = await createAccount();
+        const team = await db.team.create({ data: { name: "Custodian source repair" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "member" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Builders") } });
+        const broker = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: custodian.id, metadata: "{}", kind: "persistent",
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const service = { pluginId: "source-repair.accounts", localId: "primary" };
+        const account = { service, accountId: "healthy-account" };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: custodian.id, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            connectedAccountId: account.accountId, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account),
+            authenticationModeId: "api-key", token: new Uint8Array([1]),
+            metadata: { v: 4, storage: 'stored_envelope_v1', credentialRevision: createConnectedServiceCredentialRevision(), values: {} },
+        } });
+        const source = { v: 1, kind: "connected_account", target: { kind: "account", account }, credentialIncarnation: credential.id } as const;
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: custodian.id, displayName: "Offered source", enabled: false,
+            disclosureCeiling: "direct_allowed", sessionUsePolicy: "team_visibility_required",
+            requestPolicyJson: '{ "allowedProtocolKinds": ["openai_responses"], "allowedModelIds": ["model-a"], "reasoningEffort": null }',
+            allMembersDeliveryMode: "brokered", brokerMachineId: broker.id,
+            sourceBindingJson: JSON.stringify({ ...source, credentialIncarnation: "replaced-incarnation" }),
+        } });
+        const groupGrant = await db.teamCredentialGroupGrant.create({ data: { resourceId: resource.id, teamGroupId: group.id, deliveryMode: "brokered" } });
+        const memberGrant = await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: "brokered" } });
+        const limit = await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: resource.id, subjectKind: "resource", subjectId: "", period: "month", metric: "inference_requests", maximum: "23",
+        } });
+        const read = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: resource.id });
+        expect(read.statusCode, read.body).toBe(200);
+        const summary = TeamCredentialResourceSummaryV1Schema.parse(read.json());
+        expect(summary).toMatchObject({ sessionUsePolicy: "personal_allowed", requestPolicy: null,
+            allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], capabilities: { managePolicy: false, manageAudience: false, manageLimits: false } });
+        const custodianBlock = { source, deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] }, brokerPlacement: { kind: "machine", machineId: broker.id } } as const;
+        // Reproduces the old editor's full replacement from a masked summary.
+        const masked = await post("/v1/teams/credential-resources/update", custodian.id, {
+            resourceId: resource.id, expectedRevision: 0, replacement: {
+                enabled: summary.enabled, displayName: plainPrivateLabel("Offered source"), sessionUsePolicy: summary.sessionUsePolicy,
+                requestPolicy: summary.requestPolicy, allMembersAllowedRoutes: summary.allMembersAllowedRoutes,
+                groupGrants: summary.groupGrants, memberGrants: summary.memberGrants,
+                usageLimitDelta: { upserts: [], deleteIds: [] }, custodian: custodianBlock,
+            },
+        });
+        expect(masked.statusCode, masked.body).toBe(403);
+        expect(masked.json()).toMatchObject({ error: "resource_forbidden" });
+        const repaired = await post("/v1/teams/credential-resources/update", custodian.id, {
+            resourceId: resource.id, expectedRevision: 0, replacement: { custodian: custodianBlock },
+        });
+        expect(repaired.statusCode, repaired.body).toBe(200);
+        expect(repaired.json()).toEqual({ resourceId: resource.id, revision: 1 });
+        for (const managerEdit of [
+            { enabled: true }, { displayName: plainPrivateLabel("Unauthorized rename") }, { sessionUsePolicy: "personal_allowed" },
+            { requestPolicy: null }, { allMembersAllowedRoutes: null }, { groupGrants: [] }, { memberGrants: [] },
+            { usageLimitDelta: { upserts: [], deleteIds: [limit.id] } },
+        ]) {
+            const refused = await post("/v1/teams/credential-resources/update", custodian.id, {
+                resourceId: resource.id, expectedRevision: 1, replacement: { custodian: custodianBlock, ...managerEdit },
+            });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: "resource_forbidden" });
+        }
+        expect(await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).toMatchObject({
+            enabled: resource.enabled, displayName: resource.displayName, sessionUsePolicy: resource.sessionUsePolicy,
+            requestPolicyJson: resource.requestPolicyJson, allMembersDeliveryMode: JSON.stringify(["brokered"]),
+            sourceBindingJson: JSON.stringify(source), revision: 1,
+        });
+        expect(await db.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id } })).toEqual([groupGrant]);
+        expect(await db.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id } })).toEqual([memberGrant]);
+        expect(await db.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id } })).toEqual([limit]);
+        const stale = await post("/v1/teams/credential-resources/update", custodian.id, {
+            resourceId: resource.id, expectedRevision: 0, replacement: { custodian: custodianBlock },
+        });
+        expect(stale.statusCode, stale.body).toBe(409);
+        expect(stale.json()).toMatchObject({ error: "resource_changed" });
+        const managed = await post("/v1/teams/credential-resources/update", manager.id, {
+            resourceId: resource.id, expectedRevision: 1, replacement: {
+                enabled: true, displayName: plainPrivateLabel("Manager policy"), sessionUsePolicy: "team_context_required", requestPolicy: null,
+                allMembersAllowedRoutes: ["brokered"], groupGrants: [], memberGrants: [], usageLimitDelta: { upserts: [], deleteIds: [] },
+            },
+        });
+        expect(managed.statusCode, managed.body).toBe(200);
+        expect(managed.json()).toEqual({ resourceId: resource.id, revision: 2 });
     });
 
     it("uses a query-bound stable keyset for equal names and non-sort updates", async () => {
@@ -1377,7 +2290,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account),
             authenticationModeId: "api-key",
             token: Buffer.from("attention-source-material"),
-            metadata: { credentialRevision: "csr_attention_source_revision" },
+            metadata: { v: 4, storage: 'stored_envelope_v1', credentialRevision: createConnectedServiceCredentialRevision(), values: {} },
         } });
         const source = {
             v: 1 as const,
@@ -1701,7 +2614,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 manageAudience: false,
                 managePolicy: false,
                 manageLimits: false,
-                updateBrokerPlacement: true,
+                updateBrokerPlacement: false,
                 narrowDisclosure: true,
                 refreshDirectMaterial: false,
                 disable: true,
@@ -1737,7 +2650,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             {
                 resourceId: "route-source-admin-provider",
                 expectedRevision: providerRevision,
-                disclosureCeiling: "brokered_only",
+                deliveryPolicy: { preferredAllowedModes: ["brokered"] },
             },
         );
         expect(narrowed.statusCode, narrowed.body).toBe(200);
@@ -1755,7 +2668,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             {
                 resourceId: "route-source-admin-provider",
                 expectedRevision: providerRevision + 1,
-                allMembersDeliveryMode: null,
+                allMembersAllowedRoutes: null,
                 groupGrants: [],
                 memberGrants: [],
             },
@@ -1801,11 +2714,15 @@ describe("Team credential resource routes (SQLite integration)", () => {
             operationProtocolCapabilitiesRevision: null,
         });
         const ephemeral = await createMachine("ephemeral", { kind: "ephemeral_session_runner" });
+        const pool = await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Exact broker Pool"),
+            members: { create: [{ machineId: online.id, priorityTier: 0, enabled: true }] },
+        } });
         const fingerprint = `connection-security:v1:${"c".repeat(43)}`;
         const source = {
             v: 1 as const,
             kind: "provider_connection" as const,
-            connectionId: "exact-readiness-connection" as ProviderConnectionId,
+            connectionId: "pc_exact-readiness-connection" as ProviderConnectionId,
             connectionSecurityFingerprint: fingerprint,
             credentialSlotId: "apiKey",
         };
@@ -1856,7 +2773,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             runtime: { health: "available" as const, modelCount: 1, checkedAt: 1 },
         };
         let describedConnections = [providerConnection];
-        let brokerRefusal: "application_unavailable" | "model_unavailable" | null = null;
+        let brokerRefusal: "application_unavailable" | "model_unavailable" | "source_unavailable" | null = null;
         app.forwardRpcForUser = vi.fn(async (input: Readonly<{ method: string }>) => {
             if (input.method.endsWith("daemon.providers.connections.describe")) {
                 return { ok: true as const, result: {
@@ -1923,6 +2840,22 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(managerList.body).not.toContain(source.connectionId);
         expect(managerList.body).not.toContain(source.connectionSecurityFingerprint);
 
+        const listSources = () => post("/v1/teams/credential-resources/sources/list", custodian.id, { teamId: team.id });
+        const sources = await listSources();
+        expect(sources.statusCode, sources.body).toBe(200);
+        expect(TeamCredentialSourceCandidateListOutputV1Schema.parse(sources.json())).toMatchObject({
+            supportedKinds: expect.arrayContaining(["provider_connection"]),
+            candidates: [],
+            brokerPresentation: {
+                eligiblePools: [{ poolId: pool.id, availability: "not_verified", reason: "source_eligibility_not_checked", availableMachineCount: null }],
+                eligibleTargets: expect.arrayContaining([
+                    { machineId: online.id, displayName: null, availability: "available" },
+                    { machineId: offline.id, displayName: null, availability: "offline" },
+                    { machineId: updateRequired.id, displayName: null, availability: "update_required" },
+                ]),
+            },
+        });
+
         const got = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: resource.id });
         expect(got.statusCode, got.body).toBe(200);
         expect(got.json()).toMatchObject({
@@ -1933,11 +2866,25 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const observedPresence = app.machineDaemonPresence;
         app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => { throw new Error("presence unavailable"); } }) };
         try {
+            const unknownSources = await listSources();
+            expect(unknownSources.statusCode, unknownSources.body).toBe(200);
+            expect(TeamCredentialSourceCandidateListOutputV1Schema.parse(unknownSources.json())).toMatchObject({
+                brokerPresentation: {
+                    eligibleTargets: expect.arrayContaining([
+                        { machineId: online.id, displayName: null, availability: "not_verified", reason: "broker_presence_unknown" },
+                        { machineId: offline.id, displayName: null, availability: "not_verified", reason: "broker_presence_unknown" },
+                        { machineId: updateRequired.id, displayName: null, availability: "update_required" },
+                    ]),
+                },
+            });
             const unknown = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: resource.id });
             expect(unknown.statusCode, unknown.body).toBe(200);
             expect(unknown.json()).toMatchObject({
                 readiness: { kind: "broker_unavailable", reason: "projection_unavailable" },
-                brokerPresentation: { selectedTarget: { machineId: online.id, availability: "not_verified" } },
+                brokerPresentation: {
+                    selectedTarget: { machineId: online.id, availability: "not_verified", reason: "broker_presence_unknown" },
+                    eligiblePools: [{ poolId: pool.id, availability: "not_verified", reason: "broker_presence_unknown", availableMachineCount: null }],
+                },
             });
         } finally {
             app.machineDaemonPresence = observedPresence;
@@ -1946,7 +2893,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const changed = await post("/v1/teams/credential-resources/update", custodian.id, {
             resourceId: resource.id,
             expectedRevision: resource.revision,
-            displayName: "Exact Provider updated",
+            displayName: plainPrivateLabel("Exact Provider updated"),
         });
         expect(changed.statusCode, changed.body).toBe(200);
         // A display-name edit carries no authority: the revision every durable
@@ -1956,10 +2903,44 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const changedDetail = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: resource.id });
         expect(changedDetail.statusCode, changedDetail.body).toBe(200);
         expect(changedDetail.json()).toMatchObject({
-            displayName: "Exact Provider updated",
+            displayName: { content: { t: "plain", v: "Exact Provider updated" }, recipientEnvelope: null },
             readiness: { kind: "available" },
             brokerPresentation: { selectedTarget: { machineId: online.id, availability: "available" } },
         });
+
+        // Sharing from an online Providers Machine does not itself set Team broker placement.
+        // Its current connection can still have no usable model in a broker application.
+        brokerRefusal = "source_unavailable";
+        const freshId = crypto.randomUUID();
+        const fresh = await post("/v1/teams/credential-resources/create", custodian.id, {
+            resourceId: freshId,
+            teamId: team.id,
+            displayName: plainPrivateLabel("Main gateway"),
+            source,
+            deliveryPolicy: { preferredAllowedModes: ["brokered"] },
+            sessionUsePolicy: "personal_allowed",
+            brokerPlacement: null,
+            requestPolicy: null,
+            allMembersAllowedRoutes: null,
+            groupGrants: [],
+            memberGrants: [],
+            usageLimits: [],
+        });
+        expect(fresh.statusCode, fresh.body).toBe(200);
+        const freshProjection = {
+            source,
+            sourcePresentation: projected.sourcePresentation,
+            brokerPlacement: null,
+            readiness: { kind: "broker_unavailable" },
+            recoveryAction: "select_broker",
+            brokerPresentation: {
+                eligibleTargets: expect.arrayContaining([{ machineId: online.id, availability: "available", displayName: null }]),
+            },
+        };
+        expect(fresh.json()).toMatchObject(freshProjection);
+        const freshEdit = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: freshId });
+        expect(freshEdit.statusCode, freshEdit.body).toBe(200);
+        expect(freshEdit.json()).toMatchObject(freshProjection);
 
         for (const reason of ["application_unavailable", "model_unavailable"] as const) {
             brokerRefusal = reason;
@@ -2336,6 +3317,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         });
         expect(response.json().resources.find((resource: { id: string }) => resource.id === brokerlessResource.id)).toMatchObject({
             readiness: { kind: "source_unavailable" },
+            recoveryAction: "source_owner_action",
             mayBroker: true,
             providerModels: [],
         });
@@ -2345,10 +3327,6 @@ describe("Team credential resource routes (SQLite integration)", () => {
             mayReceiveDirect: true,
             providerModels: expect.arrayContaining([
                 expect.objectContaining({
-                    selection: expect.objectContaining({ deliveryMode: "brokered", modelId: "gpt-5" }),
-                    availability: "available",
-                }),
-                expect.objectContaining({
                     selection: expect.objectContaining({ deliveryMode: "direct", modelId: "gpt-5" }),
                     availability: "available",
                     direct: { sourceMemberKey, sourceVersion },
@@ -2356,7 +3334,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             ]),
         });
         expect(response.json().resources.find((resource: { id: string }) => resource.id === combinedResource.id).providerModels)
-            .toHaveLength(2);
+            .toHaveLength(1);
         // The source daemon needs these fields to prepare recipient-private
         // material, but the recipient catalog is only a selection surface.
         expect(response.body).not.toContain('"normalizedUrl"');
@@ -2377,7 +3355,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             && input !== null
             && "method" in input
             && input.method === `${broker.id}:daemon.providers.model.projection`
-        ))).toHaveLength(1);
+        ))).toHaveLength(0);
         expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
             userId: custodian.id,
             method: `${sourceProjectionMachineId}:daemon.providers.model.projection`,
@@ -2386,22 +3364,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 includeDirectMaterialization: true,
             }),
         }));
-        expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
-            userId: custodian.id,
-            method: `${broker.id}:daemon.providers.model.projection`,
-            params: expect.objectContaining({ machineId: broker.id }),
-        }));
 
         for (const [result, reason] of [
             [{ status: "success", agentTargetKey: application.agentTargetKey, groups: [] }, "catalog_empty"],
             [{}, "response_invalid"],
             [{ status: "error", error: { v: 1, code: "provider_endpoint_unavailable", retryable: true, action: "retry" } }, "projection_unavailable"],
+            [{ status: "error", error: { v: 1, code: "connected_service_credential_reconnect_required", retryable: false, action: "review_connection" } }, "connected_service_credential_reconnect_required"],
         ] as const) {
             app.forwardRpcForUser = vi.fn(async () => ({ ok: true as const, result }));
             const failed = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id, application });
             expect(failed.statusCode, failed.body).toBe(200);
             expect(failed.json().resources.find((resource: { id: string }) => resource.id === combinedResource.id)).toMatchObject({
-                readiness: { kind: "broker_unavailable", reason },
+                readiness: { kind: reason === "connected_service_credential_reconnect_required" ? "source_unavailable" : "broker_unavailable", reason },
                 mayBroker: true,
                 mayReceiveDirect: true,
                 providerModels: [],
@@ -2424,6 +3398,20 @@ describe("Team credential resource routes (SQLite integration)", () => {
             mayBroker: true,
         });
         expect(rejected.body).not.toContain("private source details");
+
+        const exactBrokerModel = {
+            teamId: team.id, resourceId: combinedResource.id, application, brokerModelId: 'gpt-5',
+        };
+        await db.teamCredentialResource.update({ where: { id: combinedResource.id }, data: {
+            revision: { increment: 1 },
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['another-model'], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        const refused = await post('/v1/teams/credential-resources/entitled/list', recipient.id, exactBrokerModel);
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toEqual({ error: 'model_not_allowed' });
+        await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: combinedResource.id } });
+        const withdrawn = await post('/v1/teams/credential-resources/entitled/list', recipient.id, exactBrokerModel);
+        expect(withdrawn.json()).not.toEqual({ error: 'model_not_allowed' });
     });
 
     it("does not read source-custodian presence before resource Test authorization", async () => {
@@ -2739,12 +3727,12 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 },
                 eligiblePools: expect.arrayContaining([{
                     poolId: pool.id,
-                    displayName: "Catalog Pool",
+                    displayName: { kind: "available", label: expect.objectContaining({ content: { t: "plain", v: "Catalog Pool" } }) },
                     availability: "available",
                     availableMachineCount: 1,
                 }, {
                     poolId: unavailablePool.id,
-                    displayName: "Unavailable Pool",
+                    displayName: { kind: "available", label: expect.objectContaining({ content: { t: "plain", v: "Unavailable Pool" } }) },
                     availability: "unavailable",
                     availableMachineCount: 0,
                 }]),
@@ -2841,6 +3829,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         ))).toBe(true);
         expect(catalog.json().resources).toHaveLength(12);
         expect(catalog.json().resources.every((entry: { providerModels: unknown[] }) => entry.providerModels.length === 1)).toBe(true);
+        console.info('POOL_ONLY_CATALOG_CENSUS', JSON.stringify({ pools: 12, unrelatedDaemons: 1000,
+            censuses: presenceRequests.length, transportedIdentities }));
         expect.soft(presenceRequests).toHaveLength(1);
         expect.soft(presenceRequests[0]?.slice().sort()).toEqual([machineA, machineB].map(machine => getMachineSocketRoom(custodian.id, machine.id)).sort());
         expect.soft(transportedIdentities).toBe(2);
@@ -2912,6 +3902,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(mixedCatalog.statusCode, mixedCatalog.body).toBe(200);
         expect(mixedCatalog.json().resources.find((entry: { id: string }) => entry.id === otherResource.id).providerModels).toHaveLength(1);
         expect(forwardRpcForUser.mock.calls.some(([input]) => input.method.startsWith('unrelated-catalog-daemon-'))).toBe(true);
+        console.info('MIXED_CATALOG_CENSUS', JSON.stringify({ censuses: presenceRequests.length, transportedIdentities }));
         expect.soft(presenceRequests).toHaveLength(2);
         expect.soft(presenceRequests).toEqual(expect.arrayContaining([
             [getUserMachinesSocketRoom(custodian.id)], [getMachineSocketRoom(otherCustodian.id, otherMachine.id)],
@@ -2921,7 +3912,16 @@ describe("Team credential resource routes (SQLite integration)", () => {
             teamIds: [team.id], application,
         });
         expect(discoveredCatalog.statusCode, discoveredCatalog.body).toBe(200);
-        expect(discoveredCatalog.json()).toEqual({ ...mixedCatalog.json(), failures: [] });
+        const scopedPage = TeamCredentialResourceEntitledPageV1Schema.parse(mixedCatalog.json());
+        const crossTeamPage = TeamCredentialResourceDiscoveryPageV1Schema.parse(discoveredCatalog.json());
+        expect(scopedPage.resources.map(entry => entry.sharedWithTeamScope)).toEqual(
+            scopedPage.resources.map(() => "team"),
+        );
+        expect(crossTeamPage).toEqual({
+            ...scopedPage,
+            resources: scopedPage.resources.map(({ sharedWithTeamScope, ...entry }) => entry),
+            failures: [],
+        });
         await db.teamCredentialResource.delete({ where: { id: directResource.id } });
         await db.machinePoolMember.updateMany({ where: { poolId: { in: [pool.id, ...additionalPoolIds, otherPool.id] } }, data: { enabled: false } });
         presenceRequests.length = 0;
@@ -3010,7 +4010,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         );
         expect(qualifiedUpsert.statusCode, qualifiedUpsert.body).toBe(200);
         expect(await db.teamCredentialUsageLimit.count({ where: { resourceId: resource.id } })).toBe(1);
-        expect((await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).revision).toBe(1);
+        // A limit is not an authority fact; it keeps the authority revision.
+        expect((await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).revision).toBe(0);
 
         const broker = await db.machine.create({ data: {
             id: `restricted-resource-test-${custodian.id}`,
@@ -3178,12 +4179,11 @@ describe("Team credential resource routes (SQLite integration)", () => {
             custodian.id,
             { teamId: team.id, resourceId: resource.id },
         );
-        expect(departedSourceOwnerTest.statusCode, departedSourceOwnerTest.body).toBe(200);
-        expect(dispatch).toHaveBeenCalledTimes(2);
-        expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
-            actorAccountId: custodian.id,
-            verifiedCredentialEvidence: undefined,
-        }));
+        // Testing is current custodian consent; a departed source owner sees
+        // the same opaque refusal as an unrelated Account.
+        expect({ status: departedSourceOwnerTest.statusCode, body: departedSourceOwnerTest.json() })
+            .toEqual({ status: 404, body: { error: "not_found_or_not_visible" } });
+        expect(dispatch).toHaveBeenCalledTimes(1);
         const unrelated = await createAccount();
         const unrelatedTest = await post(
             "/v1/teams/credential-resources/test",
@@ -3191,7 +4191,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             { teamId: team.id, resourceId: resource.id },
         );
         expect(unrelatedTest.statusCode, unrelatedTest.body).toBe(404);
-        expect(dispatch).toHaveBeenCalledTimes(2);
+        expect(dispatch).toHaveBeenCalledTimes(1);
     });
 
     it("qualifies every restricted-Team resource administration route before reads or effects", async () => {
@@ -3321,19 +4321,19 @@ describe("Team credential resource routes (SQLite integration)", () => {
             ["/v1/teams/credential-resources/create", {
                 teamId: team.id,
                 resourceId: "denied-create",
-                displayName: "Denied create",
+                displayName: plainPrivateLabel("Denied create"),
                 source,
-                disclosureCeiling: "brokered_only",
+                deliveryPolicy: { preferredAllowedModes: ["brokered"] },
                 sessionUsePolicy: "personal_allowed",
                 brokerPlacement: { kind: "machine", machineId: privateBrokerMachineId },
                 requestPolicy: null,
-                allMembersDeliveryMode: null,
+                allMembersAllowedRoutes: null,
                 groupGrants: [],
                 memberGrants: [],
                 usageLimits: [],
             }],
-            ["/v1/teams/credential-resources/audience/set", { resourceId: resource.id, expectedRevision: resource.revision, allMembersDeliveryMode: null, groupGrants: [], memberGrants: [] }],
-            ["/v1/teams/credential-resources/update", { resourceId: resource.id, expectedRevision: resource.revision, displayName: "Denied update" }],
+            ["/v1/teams/credential-resources/audience/set", { resourceId: resource.id, expectedRevision: resource.revision, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [] }],
+            ["/v1/teams/credential-resources/update", { resourceId: resource.id, expectedRevision: resource.revision, displayName: plainPrivateLabel("Denied update") }],
             ["/v1/teams/credential-resources/delete", { resourceId: resource.id, expectedRevision: resource.revision }],
         ] as const;
         for (const [url, payload] of deniedOperations) {
@@ -3352,7 +4352,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const deniedExternalKeyCreate = await post(
             "/v1/teams/credential-resources/external-keys/create",
             manager.id,
-            { resourceId: resource.id, teamMembershipId: recipientMembership.id, label: "Denied key", expiresAt: null },
+            { resourceId: resource.id, teamMembershipId: recipientMembership.id, keyId: crypto.randomUUID(), label: plainPrivateLabel("Denied key"), expiresAt: null },
         );
         expect({ status: deniedExternalKeyCreate.statusCode, body: deniedExternalKeyCreate.json() }).toEqual({
             status: 403,
@@ -3447,8 +4447,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
             });
             expect({ status: response.statusCode, body: response.json() }).toEqual({
                 status: 503,
-                body: { error: "feature_disabled" },
+                body: { error: "feature_disabled", externalApiUnavailableReason: "home_not_public_https" },
             });
+            expect(TeamCredentialResourceErrorV1Schema.safeParse(response.json()).success).toBe(true);
         } finally {
             harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" });
         }
@@ -3482,7 +4483,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             data: { teamId: team.id, accountId: groupRecipient.id, role: "member" },
         });
         const directGroup = await db.teamGroup.create({ data: {
-            teamId: team.id, name: "Direct group", nameKey: "direct-group",
+            teamId: team.id, name: storedPlainPrivateLabel("Direct group"),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id,
@@ -3516,6 +4517,14 @@ describe("Team credential resource routes (SQLite integration)", () => {
             operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
         } });
+        // The daemon RPC is a network boundary; make source eligibility explicit
+        // so this privacy test also runs independently of earlier test transports.
+        app.forwardRpcForUser = async () => ({ ok: true, result: { status: "eligible" } });
+        // This positive catalog/recipient-privacy case uses a genuinely present
+        // broker. Persisted Machine content alone no longer proves readiness.
+        app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [{
+            data: { clientType: "machine-scoped", userId: custodian.id, machineId: privateBrokerMachineId },
+        }] }) };
         const resource = await db.teamCredentialResource.create({ data: {
             id: "catalog-current-resource",
             teamId: team.id,
@@ -3562,11 +4571,11 @@ describe("Team credential resource routes (SQLite integration)", () => {
             brokerPlacement: null,
             brokerPresentation: { selectedTarget: null, eligibleTargets: [] },
             sourcePresentation: { kind: "connected_service", service },
-            groupGrants: [{ teamGroupId: directGroup.id, deliveryMode: "direct" }],
+            groupGrants: [{ teamGroupId: directGroup.id, allowedRoutes: ["direct"] }],
             memberGrants: expect.arrayContaining([
-                { teamMembershipId: custodianMembership.id, deliveryMode: "direct" },
-                { teamMembershipId: recipientMembership.id, deliveryMode: "direct" },
-                { teamMembershipId: exactGuestMembership.id, deliveryMode: "direct" },
+                { teamMembershipId: custodianMembership.id, allowedRoutes: ["direct"] },
+                { teamMembershipId: recipientMembership.id, allowedRoutes: ["direct"] },
+                { teamMembershipId: exactGuestMembership.id, allowedRoutes: ["direct"] },
             ]),
         });
         expect(managerPage.body).not.toContain(groupId);
@@ -3593,10 +4602,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         });
         const custodianCatalog = await post("/v1/teams/credential-resources/entitled/list", custodian.id, { teamId: team.id });
         expect(custodianCatalog.statusCode, custodianCatalog.body).toBe(200);
-        expect(custodianCatalog.json().resources).toContainEqual(expect.objectContaining({
-            id: resource.id,
-            readiness: { kind: "available" },
-        }));
+        // Own sources remain on the administration path, not the recipient catalog.
+        expect(custodianCatalog.json().resources).not.toContainEqual(expect.objectContaining({ id: resource.id }));
 
         const disclosedAccount = { service, accountId: "direct-member" };
         const credential = await db.serviceAccountToken.create({ data: {
@@ -3731,9 +4738,11 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect(projectedBrokeredResource.connectedServiceSelections).toHaveLength(1);
         }
         expect(recipientPage.json().resources).toContainEqual({
+            sourceOwnerDisplayName: null,
             id: resource.id,
             teamId: team.id,
-            displayName: "Current shared source",
+            sharedWithTeamScope: "team",
+            displayName: projectTeamCredentialResourceDisplayNameForRecipient({ serialized: resource.displayName, recipientAccountId: recipient.id }),
             resourceRevision: resource.revision,
             readiness: { kind: "available" },
             recoveryAction: null,
@@ -3741,6 +4750,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             mayReceiveDirect: true,
             directMaterialState: "current",
             sessionUsePolicy: "personal_allowed",
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
+            allowedRoutes: ["direct"],
             usageCapabilities: {
                 costUsd: "unavailable",
                 inferenceRequests: "unavailable",
@@ -3778,18 +4789,25 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(custodianPageWithMaterial.statusCode, custodianPageWithMaterial.body).toBe(200);
         expect(custodianPageWithMaterial.body).not.toContain("source-secret-material-must-not-leak");
         expect(custodianPageWithMaterial.body).not.toContain("recipient-secret-material-must-not-leak");
-        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id }));
-        await expect(db.accountChange.findFirst({
-            where: { accountId: recipient.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
-        })).resolves.not.toBeNull();
+        const beforeSourceChange = await db.account.findUniqueOrThrow({
+            where: { id: recipient.id }, select: { seq: true },
+        });
+        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id, service }));
+        const sourceChanges = await db.accountChange.findMany({
+            where: { accountId: recipient.id, kind: "account", cursor: { gt: beforeSourceChange.seq } },
+            select: { entityId: true },
+        });
+        expect(sourceChanges).toEqual([{ entityId: "connected-services-source" }]);
 
 
         const groupRecipientCatalog = await post("/v1/teams/credential-resources/entitled/list", groupRecipient.id, { teamId: team.id });
         expect(groupRecipientCatalog.statusCode, groupRecipientCatalog.body).toBe(200);
         expect(groupRecipientCatalog.json().resources).toContainEqual({
+            sourceOwnerDisplayName: null,
             id: resource.id,
             teamId: team.id,
-            displayName: "Current shared source",
+            sharedWithTeamScope: "group",
+            displayName: projectTeamCredentialResourceDisplayNameForRecipient({ serialized: resource.displayName, recipientAccountId: groupRecipient.id }),
             resourceRevision: resource.revision,
             readiness: { kind: "available" },
             recoveryAction: null,
@@ -3802,6 +4820,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             // unpublished resource below).
             directMaterialState: "preparing",
             sessionUsePolicy: "personal_allowed",
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
+            allowedRoutes: ["direct"],
             usageCapabilities: {
                 costUsd: "unavailable",
                 inferenceRequests: "unavailable",
@@ -3821,7 +4841,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             teamId: team.id,
             resourceId: resource.id,
             recipientAccountId: groupRecipient.id,
-            subjectDisplayName: resource.displayName,
+            subjectDisplayName: plainPrivateLabel("Current shared source"),
         }));
         const previouslyDeliveredCatalog = await post(
             "/v1/teams/credential-resources/entitled/list",
@@ -3948,10 +4968,15 @@ describe("Team credential resource routes (SQLite integration)", () => {
         await db.accountChange.deleteMany({
             where: { accountId: custodian.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
         });
-        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id }));
-        await expect(db.accountChange.findFirst({
-            where: { accountId: custodian.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
-        })).resolves.not.toBeNull();
+        const beforeDepartedSourceChange = await db.account.findUniqueOrThrow({
+            where: { id: custodian.id }, select: { seq: true },
+        });
+        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id, service }));
+        const departedSourceChanges = await db.accountChange.findMany({
+            where: { accountId: custodian.id, kind: "account", cursor: { gt: beforeDepartedSourceChange.seq } },
+            select: { entityId: true },
+        });
+        expect(departedSourceChanges).toEqual([{ entityId: `connected-service-source:${service.pluginId}/${service.localId}` }]);
         const departedCustodianPage = await post(
             "/v1/teams/credential-resources/list",
             custodian.id,
@@ -3973,7 +4998,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 manageAudience: false,
                 managePolicy: false,
                 manageLimits: false,
-                updateBrokerPlacement: true,
+                updateBrokerPlacement: false,
                 narrowDisclosure: true,
                 refreshDirectMaterial: false,
                 disable: true,
@@ -4054,7 +5079,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const unavailableMutation = await post("/v1/teams/credential-resources/update", manager.id, {
             resourceId: resource.id,
             expectedRevision: resource.revision,
-            displayName: "Must remain unchanged while policy is unavailable",
+            displayName: plainPrivateLabel("Must remain unchanged while policy is unavailable"),
         }, evidence);
         expect({ status: unavailableMutation.statusCode, body: unavailableMutation.json() }).toEqual({
             status: 503,
@@ -4079,7 +5104,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const deniedUpdate = await post("/v1/teams/credential-resources/update", manager.id, {
             resourceId: resource.id,
             expectedRevision: resource.revision,
-            displayName: "Must not change",
+            displayName: plainPrivateLabel("Must not change"),
         });
         expect({ status: deniedUpdate.statusCode, body: deniedUpdate.json() }).toEqual({
             status: 403,
@@ -4125,10 +5150,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
 
     // Child 06 L10D-R13 and row invariants (:94, :372): preparation is a
     // missing/stale census and an upsert of the same logical tuple is
-    // idempotent. A re-upload of an unchanged tuple must not wake the Team:
-    // that wake re-hydrates the source daemon's catalog, whose snapshot starts
-    // the next reconciliation, so publishing it made the cycle renew itself.
-    it("reports current direct tuples to preparation and publishes a Team change only for a logical tuple change", async () => {
+    // idempotent. Delivery changes refresh material readers without asking
+    // the source custodian to census its already-known mutation again.
+    it("publishes changed direct material to its readers without creating source-authority census demand", async () => {
         const custodian = await createAccount();
         const recipient = await createAccount();
         const team = await db.team.create({ data: { name: "Direct publication" } });
@@ -4229,8 +5253,15 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 }] },
             });
         };
-        const teamWake = () => db.accountChange.findFirst({
-            where: { accountId: recipient.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
+        const materialWakes = () => db.accountChange.findMany({
+            where: { accountId: { in: [custodian.id, recipient.id] }, kind: "account", entityId: "team-credential-material" },
+            select: { accountId: true },
+        });
+        const authorityWakeCount = () => db.accountChange.count({
+            where: { accountId: custodian.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
+        });
+        const clearWakes = () => db.accountChange.deleteMany({
+            where: { accountId: { in: [custodian.id, recipient.id] } },
         });
 
         expect((await preparation()).recipients).toEqual([expect.objectContaining({
@@ -4238,11 +5269,12 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expectedStoredSourceVersion: null,
             storedTupleCurrent: false,
         })]);
-        await db.accountChange.deleteMany({ where: { entityId: TEAM_CHANGE_ENTITY_ID } });
+        await clearWakes();
         const first = await upload("first-token", null);
         expect(first.statusCode, first.body).toBe(200);
         expect(first.json().results).toEqual([expect.objectContaining({ status: "stored", sourceVersion })]);
-        await expect(teamWake()).resolves.not.toBeNull();
+        await expect(authorityWakeCount()).resolves.toBe(0);
+        expect((await materialWakes()).map(row => row.accountId).sort()).toEqual([custodian.id, recipient.id].sort());
         const storedAfterFirst = await db.teamCredentialRecipientMaterial.findFirstOrThrow({
             where: { resourceId: resource.id, recipientAccountId: recipient.id },
         });
@@ -4252,14 +5284,37 @@ describe("Team credential resource routes (SQLite integration)", () => {
             storedTupleCurrent: true,
         })]);
 
-        await db.accountChange.deleteMany({ where: { entityId: TEAM_CHANGE_ENTITY_ID } });
+        await clearWakes();
         const repeated = await upload("repeated-token", sourceVersion);
         expect(repeated.statusCode, repeated.body).toBe(200);
         expect(repeated.json().results).toEqual([expect.objectContaining({ status: "stored", sourceVersion })]);
-        await expect(teamWake()).resolves.toBeNull();
+        await expect(materialWakes()).resolves.toEqual([]);
+        await expect(authorityWakeCount()).resolves.toBe(0);
         const storedAfterRepeat = await db.teamCredentialRecipientMaterial.findFirstOrThrow({
             where: { resourceId: resource.id, recipientAccountId: recipient.id },
         });
         expect(Buffer.from(storedAfterRepeat.storedMaterial).equals(Buffer.from(storedAfterFirst.storedMaterial))).toBe(true);
+        const withdraw = () => app.inject({
+            method: "DELETE", url: directMaterialPath, headers: { "x-test-user-id": custodian.id },
+            payload: { sourceMemberKey, expectedResourceRevision: resource.revision, expectedPublishedSourceVersion: sourceVersion },
+        });
+        const withdrawn = await withdraw();
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        await expect(authorityWakeCount()).resolves.toBe(0);
+        expect((await materialWakes()).map(row => row.accountId).sort()).toEqual([custodian.id, recipient.id].sort());
+        await expect(db.teamCredentialRecipientMaterial.count({ where: { resourceId: resource.id } })).resolves.toBe(0);
+        expect((await preparation()).recipients).toEqual([expect.objectContaining({ storedTupleCurrent: false })]);
+        await clearWakes();
+        expect((await withdraw()).statusCode).toBe(200);
+        await expect(materialWakes()).resolves.toEqual([]);
+        await expect(authorityWakeCount()).resolves.toBe(0);
+        // A subsequent delivery must not replace a pending authority fact.
+        await inTx(tx => publishTeamChangedInTx(tx, { teamId: team.id }));
+        expect((await upload("restored-token", null)).statusCode).toBe(200);
+        const feed = await get('/v2/changes?after=0', recipient.id);
+        expect(feed.statusCode, feed.body).toBe(200);
+        const page = ChangesResponseSchema.parse(feed.json());
+        expect(page.changes.map(change => change.entityId).sort()).toEqual(["team-credential-material", TEAM_CHANGE_ENTITY_ID].sort());
+        expect(page.nextCursor).toBe((await db.account.findUniqueOrThrow({ where: { id: recipient.id } })).seq);
     });
 });

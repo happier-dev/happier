@@ -1,3 +1,4 @@
+import { createBuiltinRelayAccessSelection as relaySelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -10,19 +11,22 @@ vi.mock('@/modal', async () => {
 });
 import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskBridgeListenerSet } from '@/components/systemTasks/types';
-import { ApprovalRequestSchema, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol';
+import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { sessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createClientActionReverseDispatcher } from '../../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-const bridge = vi.hoisted(() => ({ specs: [] as SystemTaskSpec[], taskIds: [] as string[], sequence: 0, cancelled: [] as string[], desktopCalls: [] as string[], startError: undefined as unknown, responses: [] as { taskId: string; answer: unknown }[], listeners: new Map<string, SystemTaskBridgeListenerSet>(), statusRunner: null as ReturnType<typeof import('@happier-dev/cli-common/systemTasks').createSystemTasksRunner> | null }));
+const bridge = vi.hoisted(() => ({ specs: [] as SystemTaskSpec[], taskIds: [] as string[], sequence: 0, cancelled: [] as string[], desktopCalls: [] as string[], startError: undefined as unknown, responses: [] as { taskId: string; answer: unknown }[], listeners: new Map<string, SystemTaskBridgeListenerSet>(), extraRunnerKinds: new Set<string>(), statusRunner: null as ReturnType<typeof import('@happier-dev/cli-common/systemTasks').createSystemTasksRunner> | null }));
 // Native task transport is the external boundary; admission, Action policy,
 // material resolution, task construction and runner remain real.
 vi.mock('@/components/systemTasks/createNativeSshBridge', () => ({ createNativeSshBridge: () => ({
@@ -30,14 +34,15 @@ vi.mock('@/components/systemTasks/createNativeSshBridge', () => ({ createNativeS
         const taskId = `relay-${++bridge.sequence}`;
         bridge.specs.push(spec); bridge.taskIds.push(taskId);
         if (bridge.startError) throw bridge.startError;
-        if (bridge.statusRunner && spec.kind === 'relay.access.status.v1') {
+        if (bridge.statusRunner && (spec.kind === 'relay.access.status.v1' || bridge.extraRunnerKinds.has(spec.kind))) {
             await bridge.statusRunner.start({ taskId, kind: spec.kind, params: spec.params ?? {} });
         }
         return taskId;
     },
     subscribe: async (id: string, listeners: SystemTaskBridgeListenerSet) => {
         bridge.listeners.set(id, listeners);
-        if (bridge.statusRunner && bridge.specs[bridge.taskIds.indexOf(id)]?.kind === 'relay.access.status.v1') {
+        const kind = bridge.specs[bridge.taskIds.indexOf(id)]?.kind;
+        if (bridge.statusRunner && kind && (kind === 'relay.access.status.v1' || bridge.extraRunnerKinds.has(kind))) {
             const result = await bridge.statusRunner.wait({ taskId: id });
             const snapshot = await bridge.statusRunner.poll({ taskId: id, cursor: 0 });
             snapshot.events.forEach(event => listeners.onEvent(event));
@@ -47,6 +52,8 @@ vi.mock('@/components/systemTasks/createNativeSshBridge', () => ({ createNativeS
     },
     cancel: async (id: string) => { bridge.cancelled.push(id); }, respond: async (taskId: string, answer: unknown) => { bridge.responses.push({ taskId, answer }); },
 }) }));
+const cloudflareCredentialRefs = [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount' as const,
+    account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-reference' } } }];
 const account = createProviderSettingsAccountHarness();
 const home = account.home;
 installDisconnectedServerSocketBoundary();
@@ -79,9 +86,12 @@ const [{ getActiveServerSnapshot }, { setActiveServerId },
     import('@/sync/runtime/orchestration/appliedActiveServerRuntime'), import('@/sync/domains/settings/settings'),
     import('@/components/systemTasks/systemTasksRuntime'), import('./useRelayAccessControl'),
 ]);
+let restoreNativeConfirmation: (() => void) | undefined;
 
 afterEach(async () => {
     await standardCleanup();
+    restoreNativeConfirmation?.();
+    restoreNativeConfirmation = undefined;
     const [{ resetRemoteHostCatalogEngineForTests }, { resetRemoteHostCatalogSnapshotsForTests }] = await Promise.all([
         import('@/sync/engine/settings/remoteHostCatalogEngine'), import('@/sync/store/settings/remoteHostCatalogSnapshot'),
     ]);
@@ -97,10 +107,31 @@ afterEach(async () => {
     bridge.desktopCalls.length = 0;
     bridge.startError = undefined;
     bridge.statusRunner = null;
+    bridge.extraRunnerKinds.clear();
     bridge.responses.length = 0;
     bridge.listeners.clear();
     vi.unstubAllGlobals();
 });
+
+function holdNativeConfirmation() {
+    const choice = createDeferred<boolean>();
+    let visible: readonly [string, string | undefined] | undefined;
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementationOnce(async (title, message) => {
+        visible = [title, message];
+        return await choice.promise;
+    });
+    restoreNativeConfirmation = () => {
+        choice.resolve(false);
+        confirm.mockRestore();
+    };
+    return {
+        shown: () => waitForHomeGovernance(() => {
+            if (!visible) throw new Error('Expected the Action native confirmation');
+            return visible.join(' ');
+        }),
+        answer: choice.resolve,
+    };
+}
 
 async function openRelay(actionsSettingsV1: unknown, identity?: Readonly<{ accountId: string; serverIdentityId: string }>, local = false) {
     const accountId = identity?.accountId ?? 'account';
@@ -131,12 +162,24 @@ it('signed-in local Reach and Runtime controls obey disabled Actions before nati
     const runtime = await renderHook(() => useLocalRelayRuntimeControl({ runner: getSystemTasksRunner(),
         actionScope: { serverId, accountId: 'account' } }));
     await act(async () => {
-        expect(await relay.getCurrent().configure({ providerId: 'lan', config: { providerId: 'lan', url: 'https://relay.test' } })).toBeNull();
+        expect(await relay.getCurrent().configure({ config: relaySelection('lan', { url: 'https://relay.test' }) })).toBeNull();
         expect(await relay.getCurrent().disable()).toBeNull();
         await runtime.getCurrent().startRelay();
     });
     expect(bridge.specs).toEqual([]);
     expect(runtime.getCurrent().lastErrorMessage).toBeTruthy();
+});
+
+it.each(['remote', 'local'] as const)('shows the %s Relay Action policy refusal without starting a native task', async target => {
+    const { t } = await import('@/text');
+    const local = target === 'local';
+    const actionId = local ? 'relay.access.status' : 'remote_hosts.relay.access.status';
+    const { relay } = await openRelay({ v: 1, actions: { [actionId]: { enabled: false } } }, undefined, local);
+    try {
+        await act(async () => { expect(await relay.getCurrent().refreshStatus()).toBeNull(); });
+        expect(relay.getCurrent().lastErrorMessage).toBe(t('actionConfirmations.turnedOffUnnamedMessage'));
+        expect(bridge.specs).toEqual([]);
+    } finally { await relay.unmount(); }
 });
 
 it('signed-in device Runtime without a Personal Home receipt obeys active Account policy', async () => {
@@ -150,7 +193,7 @@ it('signed-in device Runtime without a Personal Home receipt obeys active Accoun
     await waitForHomeGovernance(() => expect(reach.getCurrent().actionServerId).toBe(serverId));
     await act(async () => { await runtime.getCurrent().startRelay(); });
     await act(async () => {
-        expect(await reach.getCurrent().configure({ providerId: 'lan', config: { providerId: 'lan', url: 'https://relay.test' } })).toBeNull();
+        expect(await reach.getCurrent().configure({ config: relaySelection('lan', { url: 'https://relay.test' }) })).toBeNull();
     });
     expect(bridge.specs).toEqual([]);
     expect(runtime.getCurrent().lastErrorMessage).toBeTruthy();
@@ -165,165 +208,87 @@ it('signed-out device Runtime draft still starts at the native owner', async () 
     expect(bridge.specs.some(spec => spec.kind === 'relay.runtime.start.v1')).toBe(true);
 });
 
-it('signed-in Runtime admission keeps configured approval pending then adopts the existing runner task exactly once', async () => {
+it('signed-in Runtime waits for native confirmation and adopts the existing runner task exactly once', async () => {
     const { serverId } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.access.status': { enabled: false },
         'relay.runtime.start': { approvalRequiredSurfaces: ['ui'] } } });
     const { useLocalRelayRuntimeControl } = await import('../localControl/useLocalRelayRuntimeControl');
     const runtime = await renderHook(() => useLocalRelayRuntimeControl({ runner: getSystemTasksRunner(),
         actionScope: { serverId, accountId: 'account' } }));
     await waitForHomeGovernance(() => expect(bridge.specs.some(spec => spec.kind === 'relay.runtime.status.v1')).toBe(true));
+    const confirmation = holdNativeConfirmation();
     let pending!: Promise<void>;
     await act(async () => { pending = runtime.getCurrent().startRelay(); });
-    await waitForHomeGovernance(() => expect(runtime.getCurrent().approval.approvalPending).toBe(true));
+    await confirmation.shown();
     expect(runtime.getCurrent().isBusy).toBe(true);
     expect(bridge.specs.filter(spec => spec.kind === 'relay.runtime.start.v1')).toEqual([]);
-    const artifactId = runtime.getCurrent().approval.approvalId!;
-    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    expect(home.artifacts(serverId).list()).toEqual([]);
     await act(async () => {
-        expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-            { surface: 'ui', serverId, expectedAccountId: 'account' })).toMatchObject({ ok: true });
+        confirmation.answer(true);
+        await pending;
     });
-    // Deliver the Artifact projection in a separate React flush; its mounted
-    // continuation settles the original pending operation, not the decision.
-    await waitForHomeGovernance(() => expect(runtime.getCurrent().approval.approvalPending).toBe(false));
-    await act(async () => { await pending; });
     expect(bridge.specs.filter(spec => spec.kind === 'relay.runtime.start.v1')).toHaveLength(1);
     const taskId = bridge.taskIds[bridge.specs.findIndex(spec => spec.kind === 'relay.runtime.start.v1')]!;
     expect(runtime.getCurrent().activeTaskSnapshot).toMatchObject({ taskId, status: 'running', result: null });
-    await act(async () => {
-        await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-            { surface: 'ui', serverId, expectedAccountId: 'account' });
-    });
-    expect(bridge.specs.filter(spec => spec.kind === 'relay.runtime.start.v1')).toHaveLength(1);
-    // A read joins this runner directly, without a second task lifecycle or task-id registry.
     const statusId = bridge.taskIds[bridge.specs.findIndex(spec => spec.kind === 'relay.runtime.status.v1')]!;
     expect(getSystemTasksRunner().getTaskSpec?.(statusId)).toMatchObject({ kind: 'relay.runtime.status.v1' });
 });
 
-it('opening the first Inbox approval retains the live Relay author and its native configuration exactly once', async () => {
+it('holds local Relay Save until native confirmation and sends private configuration only to the runner', async () => {
     const { serverId } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.access.status': { enabled: false },
         'relay.access.configure': { approvalRequiredSurfaces: ['ui'] } } });
-    storage.setState({ isDataReady: true });
-    const [{ WorkspaceProvider }, { DestinationInstanceHost }, { resolveCompactAppDestinations, hrefForDestinationRef },
-        { RelayAccessControlSection }, { createRelayAccessStatusTaskKind, createSystemTasksRunner }, { getRelayAccessProvider },
-        { createDefaultActionExecutor }] = await Promise.all([
-        import('@/components/appShell/workspace/WorkspaceProvider'),
-        import('@/components/appShell/workspace/DestinationInstanceHost'),
-        import('@/components/appShell/destinations/compactAppDestinationCatalog'),
-        import('./RelayAccessControlSection'), import('@happier-dev/cli-common/systemTasks'),
-        import('@happier-dev/cli-common/relayAccess'), import('@/sync/ops/actions/defaultActionExecutor'),
-    ]);
+    const [{ RelayAccessControlSection }, { createRelayAccessStatusTaskKind, createSystemTasksRunner }, { getRelayAccessProvider }] =
+        await Promise.all([import('./RelayAccessControlSection'), import('@happier-dev/cli-common/systemTasks'),
+            import('@happier-dev/cli-common/relayAccess')]);
     bridge.statusRunner = createSystemTasksRunner({ kinds: {
         'relay.access.status.v1': createRelayAccessStatusTaskKind({ readConfig: async () => null,
             getProvider: getRelayAccessProvider, createExecutionContext: () => ({ env: { NODE_ENV: 'test' }, upstreamUrl: null }) }),
     } });
-    const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
-        externalSessions: false, inbox: true, workflows: false, friends: false,
-    } });
-    let mounts = 0;
-    let retirements = 0;
-    function RelayAuthor() {
-        React.useEffect(() => { mounts += 1; return () => { retirements += 1; }; }, []);
-        return <RelayAccessControlSection runner={getSystemTasksRunner()} actionScope={{ serverId, accountId: 'account' }} />;
-    }
-    // The real provider/adapter/router and destination host own retention. This
-    // minimal outlet only substitutes Expo's native scene-loading boundary.
-    const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
-        {navigation => <>
-            {React.createElement('RelayWorkspaceState', { navigation })}
-            {Object.values(navigation.state.tabs).map(tab => {
-                const focused = Object.values(navigation.state.groups).some(group => group.activeTabId === tab.id);
-                return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target}
-                    pathname={hrefForDestinationRef(catalog, tab.target)?.split('?')[0] ?? '/'} focused={focused} visible={focused}
-                    navigation={navigation.navigationForTab(tab.id)}>
-                    {tab.target.kind === 'inbox' ? React.createElement('RelayApprovalReview', { artifactId: tab.target.params.id }) : <RelayAuthor />}
-                </DestinationInstanceHost>;
-            })}
-        </>}
-    </WorkspaceProvider>);
-    await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.server.relayAccess.choice:cloudflareNamed')
+    const screen = await renderScreen(<RelayAccessControlSection runner={getSystemTasksRunner()}
+        actionScope={{ serverId, accountId: 'account' }} />);
+    await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.server.relayAccess.choice:lan')
         .some(node => node.props.disabled === false)).toBe(true));
-    await screen.pressByTestIdAsync('settings.server.relayAccess.choice:cloudflareNamed');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('settings.server.relayAccess.cloudflareToken')).not.toBeNull());
-    await act(async () => {
-        screen.changeTextByTestId('settings.server.relayAccess.cloudflareHostname', 'relay.fixture.test');
-        screen.changeTextByTestId('settings.server.relayAccess.cloudflareToken', 'fixture-only-relay-material');
-    });
-    await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.server.relayAccess.save').some(node => node.props.disabled === false)).toBe(true));
-    // Save's live continuation intentionally waits for the human decision.
-    // Fire the actual control without awaiting that decision in this test turn.
+    await screen.pressByTestIdAsync('settings.server.relayAccess.choice:lan');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('settings.server.relayAccess.lanUrl')).not.toBeNull());
+    expect(screen.findAllByTestId('settings.server.relayAccess.save').every(node => node.props.disabled === true)).toBe(true);
+    const url = 'https://user:fixture-only-relay-material@relay.fixture.test/relay';
+    await act(async () => { screen.changeTextByTestId('settings.server.relayAccess.lanUrl', url); });
+    await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.server.relayAccess.save')
+        .some(node => node.props.disabled === false)).toBe(true));
+    const confirmation = holdNativeConfirmation();
     await act(async () => { screen.pressByTestId('settings.server.relayAccess.save'); });
-    const created = await waitForHomeGovernance(() => {
-        const row = home.artifacts(serverId).list().find(row => {
-            const body = home.artifacts(serverId).readPlainBody(row.id);
-            return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
-        });
-        expect(row).toBeDefined();
-        return row!;
+    expect(await confirmation.shown()).not.toContain('fixture-only-relay-material');
+    expect(home.artifacts(serverId).list()).toEqual([]);
+    expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1')).toEqual([]);
+    await act(async () => { confirmation.answer(true); });
+    await waitForHomeGovernance(() => {
+        expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1')).toMatchObject([
+            { params: { config: relaySelection('lan', { url }) } },
+        ]);
     });
-    const request = ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(created.id) ?? 'null'));
-    expect(request).toMatchObject({ actionId: 'relay.access.configure', status: 'open', approval: { flow: 'blocking' } });
-    expect(JSON.stringify(request).includes('fixture-only-relay-material')).toBe(false);
-    const { getSharedBlockingApprovalCoordinator } = await import('@happier-dev/protocol/actions/blockingApprovalCoordinator');
-    await waitForHomeGovernance(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(created.id)).toBe(1));
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.findByTestId('home-reach-relay-approval')).not.toBeNull();
-    expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1').length).toBe(0);
-    const notice = screen.findAllByTestId('home-reach-relay-approval').find(node => typeof node.props.onOpenApproval === 'function');
-    const reviewButton = notice?.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function').at(-1);
-    await pressTestInstanceAsync(reviewButton, 'pending approval Review button');
-    await waitForHomeGovernance(() => expect(screen.root.findAllByType('RelayApprovalReview').length).toBe(1));
-    expect(mounts).toBe(1);
-    expect(retirements).toBe(0);
-    const artifactId = screen.root.findByType('RelayApprovalReview').props.artifactId as string;
-    expect(artifactId).toBeTruthy();
-    await act(async () => {
-        expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-            { surface: 'ui', serverId, expectedAccountId: 'account' })).toMatchObject({ ok: true });
-    });
-    await waitForHomeGovernance(() => expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1').length).toBe(1));
-    const native = bridge.specs.find(spec => spec.kind === 'relay.access.configure.v1')!;
-    const config = native.params?.config;
-    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected native relay config');
-    expect(config.hostname).toBe('relay.fixture.test');
-    expect(config.token === 'fixture-only-relay-material').toBe(true);
-    await act(async () => {
-        await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-            { surface: 'ui', serverId, expectedAccountId: 'account' });
-    });
-    expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1').length).toBe(1);
-    expect(retirements).toBe(0);
 });
 
-it.each(['reject', 'retire'] as const)('blocking native Relay input remains private and unissued when its human continuation is %s', async decision => {
+it.each(['reject', 'retire'] as const)('keeps native Relay input private and unissued when native confirmation is %s', async decision => {
     const { relay, serverId } = await openRelay({ v: 1, actions: {
         'relay.access.status': { enabled: false },
         'relay.access.configure': { approvalRequiredSurfaces: ['ui'] },
     } }, undefined, true);
     await waitForHomeGovernance(() => expect(relay.getCurrent().actionServerId).toBe(serverId));
+    const confirmation = holdNativeConfirmation();
     let pending!: Promise<string | null>;
     await act(async () => {
-        pending = relay.getCurrent().configure({ providerId: 'cloudflareNamed', config: {
-            providerId: 'cloudflareNamed', hostname: 'relay.fixture.test', token: 'fixture-only-blocking-material',
-        } });
+        pending = relay.getCurrent().configure({ config: relaySelection('lan', {
+            url: 'https://user:fixture-only-blocking-material@relay.fixture.test/relay',
+        }) });
     });
-    await waitForHomeGovernance(() => expect(relay.getCurrent().approval.approvalPending).toBe(true));
-    const artifactId = relay.getCurrent().approval.approvalId!;
-    const body = home.artifacts(serverId).readPlainBody(artifactId)!;
-    expect(body.includes('fixture-only-blocking-material')).toBe(false);
-    const { getSharedBlockingApprovalCoordinator } = await import('@happier-dev/protocol/actions/blockingApprovalCoordinator');
-    await waitForHomeGovernance(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(1));
+    expect(await confirmation.shown()).not.toContain('fixture-only-blocking-material');
+    expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1')).toEqual([]);
+    if (decision === 'retire') await act(async () => { await home.switchAccount(serverId, 'replacement-account'); });
     await act(async () => {
-        if (decision === 'retire') await home.switchAccount(serverId, 'replacement-account');
-        else {
-            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-            expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' },
-                { surface: 'ui', serverId, expectedAccountId: 'account' })).toMatchObject({ ok: true });
-        }
+        confirmation.answer(decision === 'retire');
+        await expect(pending).resolves.toBeNull();
     });
-    await expect(pending).resolves.toBeNull();
-    expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1').length).toBe(0);
-    expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(0);
+    expect(bridge.specs.filter(spec => spec.kind === 'relay.access.configure.v1')).toEqual([]);
+    expect(home.artifacts(serverId).list()).toEqual([]);
 });
 
 it('native task cancellation is scoped to the admitted Account and requests cancellation without claiming termination', async () => {
@@ -396,7 +361,7 @@ it('signed-in native file choices, reveal, opening and uninstall obey the same d
 it('policy denial prevents both actual relay Save and Disable from issuing a bridge task', async () => {
     const { relay } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.configure': { enabled: false } } });
     await act(async () => {
-        expect(await relay.getCurrent().configure({ providerId: 'lan', config: { providerId: 'lan', url: 'https://relay.test' } })).toBeNull();
+        expect(await relay.getCurrent().configure({ config: relaySelection('lan', { url: 'https://relay.test' }) })).toBeNull();
         expect(await relay.getCurrent().disable()).toBeNull();
     });
     expect(bridge.specs.filter(spec => spec.kind !== 'relay.access.status.v1')).toEqual([]);
@@ -436,7 +401,7 @@ it('native task progress logs retain their root fallback only after a native pat
     expect(opened).toEqual(['/fixture/.happier/logs', '/fixture/.happier']);
 });
 
-it('rejecting native task log approval does not create a root-fallback approval or native effect', async () => {
+it('declining the native log confirmation issues neither the log open nor its root fallback', async () => {
     const { serverId } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.access.status': { enabled: false },
         'relay.runtime.open_path': { approvalRequiredSurfaces: ['ui'] } } });
     installDesktopCommandBoundary(async (command: string) => {
@@ -447,20 +412,16 @@ it('rejecting native task log approval does not create a root-fallback approval 
     const screen = await renderScreen(<SystemTaskProgressCard snapshot={{ taskId: 'local-runtime-task', status: 'running',
         currentStepId: null, latestMessage: null, awaitingInput: false, cancelRequested: false, events: [], result: null }} />);
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('system-task-progress-open-logs').some(node => node.props.disabled === false)).toBe(true));
+    const confirmation = holdNativeConfirmation();
     let pending!: Promise<void>;
     await act(async () => { pending = pressProgressLogs(screen); });
-    await waitForHomeGovernance(() => expect(screen.findByTestId('system-task-logs-approval')).not.toBeNull());
-    expect(home.artifacts(serverId).list().length).toBe(1);
-    const artifactId = home.artifacts(serverId).list()[0].id;
-    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    await confirmation.shown();
     await act(async () => {
-        expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' },
-            { surface: 'ui', serverId, expectedAccountId: 'account' })).toMatchObject({ ok: true });
+        confirmation.answer(false);
+        await pending;
     });
-    await waitForHomeGovernance(() => expect(screen.findByTestId('system-task-logs-approval')).toBeNull());
-    await act(async () => { await pending; });
-    expect(home.artifacts(serverId).list().length).toBe(1);
-    expect(bridge.desktopCalls.length).toBe(0);
+    expect(home.artifacts(serverId).list()).toEqual([]);
+    expect(bridge.desktopCalls).toEqual([]);
 });
 
 it('signed-out native task log outcome unknown does not issue a second root open', async () => {
@@ -539,7 +500,7 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(controller.current?.stepId).toBe('host_relay_remote');
     await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-remote-ssh-remote-host-picker')).not.toBeNull());
-    await act(async () => { screen.findByType(DropdownMenu).props.onSelect(host.id); });
+    await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'onboarding-wizard-remote-ssh-remote-host-picker')!.props.onSelect(host.id); });
     expect(controller.current?.primaryDisabled).toBe(false);
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(controller.current?.primaryDisabled).toBe(false);
@@ -563,7 +524,8 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await act(async () => { screen.changeTextByTestId('onboarding-wizard-relay-access-prereqs-url', 'https://published-relay.test'); });
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(bridge.specs.filter(spec => spec.kind.startsWith('relay.access.'))).toEqual([]);
-    expect(screen.getTextContent()).toContain('action_disabled');
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).toContain(t('actionConfirmations.turnedOffUnnamedMessage'));
     expect(home.artifacts(serverId).list()).toEqual([]);
 });
 
@@ -571,10 +533,10 @@ it('an unpersisted signed-out onboarding draft retains the native Relay access r
     const serverId = await home.addHome({ name: 'Signed-out Home', serverUrl: 'https://draft-relay.test', accountId: null });
     storage.setState({ profileScope: null, settingsScope: null, settings: settingsParse({}) });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
-    const [{ RemoteSshChecklistStep }, { RelayAccessLanUrlStep }, { createRootLayoutFeaturesResponse },
+    const [{ RemoteSshChecklistStep }, { RelayAccessConfigFieldsStep }, { createRootLayoutFeaturesResponse },
         { primeServerFeaturesSnapshot }] = await Promise.all([
         import('@/components/onboarding/checklists/remoteSsh/RemoteSshChecklistStep'),
-        import('@/components/onboarding/steps/relayAccess/RelayAccessLanUrlStep'),
+        import('@/components/onboarding/steps/relayAccess/RelayAccessConfigFieldsStep'),
         import('@/dev/testkit/fixtures/featureFixtures'), import('@/sync/api/capabilities/serverFeaturesClient'),
     ]);
     const features = createRootLayoutFeaturesResponse({ features: { remoteHosts: {
@@ -601,7 +563,8 @@ it('an unpersisted signed-out onboarding draft retains the native Relay access r
     // Signed-out device credentials remain absent; no Account authority is fabricated.
     const completed = callbacks.completion;
     if (!completed) throw new Error('Draft completion was not published');
-    await act(async () => { screen.update(<RelayAccessLanUrlStep testID="draft-access" upstreamUrl="https://draft-relay.test"
+    const definition = (await import('@/components/onboarding/steps/relayAccess/relayAccessConfigStepCatalog')).relayAccessConfigStepCatalog.lan;
+    await act(async () => { screen.update(<RelayAccessConfigFieldsStep definition={definition} testID="draft-access" upstreamUrl="https://draft-relay.test"
         target={completed.relayAccessTarget ?? undefined} remoteHost={completed.relayAccessRemoteHost}
         runWithTarget={completed.runWithRelayAccessTarget} onWizardPrimaryChange={next => { callbacks.primary = next; }} />); });
     await waitForHomeGovernance(() => expect(bridge.specs.some(spec => spec.kind === 'relay.access.status.v1')).toBe(true));
@@ -609,12 +572,12 @@ it('an unpersisted signed-out onboarding draft retains the native Relay access r
     await waitForHomeGovernance(() => expect(bridge.listeners.has(bridge.taskIds[statusIndex])).toBe(true));
     const statusTaskId = bridge.taskIds[statusIndex];
     await act(async () => { bridge.listeners.get(statusTaskId)?.onResult({ protocolVersion: 1, taskId: statusTaskId, ok: true,
-        data: { configured: false, providerId: null, status: { state: 'disabled', shareUrl: null, details: null } } }); });
+        data: { configured: false, providerId: null, selection: null, status: { state: 'disabled', shareUrl: null, details: null } } }); });
     await act(async () => { screen.changeTextByTestId('draft-access-url', 'https://draft-published.test'); });
     expect(callbacks.primary?.disabled).toBe(false);
     await act(async () => { await callbacks.primary?.onPress(); });
     expect(bridge.specs.find(spec => spec.kind === 'relay.access.configure.v1')).toMatchObject({ params: {
-        target: { kind: 'ssh', ssh: { target: 'dev@draft.example' } }, config: { providerId: 'lan', url: 'https://draft-published.test' },
+        target: { kind: 'ssh', ssh: { target: 'dev@draft.example' } }, config: relaySelection('lan', { url: 'https://draft-published.test' }),
     } });
     expect(home.artifacts(serverId).list()).toEqual([]);
 });
@@ -712,7 +675,7 @@ it('a non-UI remote relay configure Action observes its admitted native task to 
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const pending = createDefaultActionExecutor().execute('remote_hosts.relay.configure', {
         hostId: host.id, expectedRevision: 4,
-        operation: { kind: 'configure', config: { providerId: 'lan', url: 'https://relay.test' } },
+        operation: { kind: 'configure', config: relaySelection('lan', { url: 'https://relay.test' }) },
     }, { surface: 'mcp', serverId, expectedAccountId: 'account' });
     await waitForHomeGovernance(() => expect(bridge.specs.some(spec => spec.kind === 'relay.access.configure.v1')).toBe(true));
     const taskId = bridge.taskIds[bridge.specs.findIndex(spec => spec.kind === 'relay.access.configure.v1')];
@@ -729,23 +692,32 @@ it('an agent remote relay task retains human SSH trust and passphrase decisions 
     const [{ createDefaultActionExecutor }, { Modal }] = await Promise.all([
         import('@/sync/ops/actions/defaultActionExecutor'), import('@/modal'),
     ]);
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        const onResolve = config.props?.onResolve;
+        if (config.chrome?.testID === 'ssh-host-key-modal' && typeof onResolve === 'function') {
+            queueMicrotask(() => onResolve(true));
+        }
+        return 'ssh-host-key';
+    });
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false);
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue('human-key-passphrase');
     const pending = createDefaultActionExecutor().execute('remote_hosts.relay.configure', {
         hostId: host.id, expectedRevision: 4,
-        operation: { kind: 'configure', config: { providerId: 'lan', url: 'https://relay.test' } },
+        operation: { kind: 'configure', config: relaySelection('lan', { url: 'https://relay.test' }) },
     }, { surface: 'mcp', serverId, expectedAccountId: 'account' });
     await waitForHomeGovernance(() => expect(bridge.specs.some(spec => spec.kind === 'relay.access.configure.v1')).toBe(true));
     const taskId = bridge.taskIds[bridge.specs.findIndex(spec => spec.kind === 'relay.access.configure.v1')];
     await waitForHomeGovernance(() => expect(bridge.listeners.has(taskId)).toBe(true));
     try {
         bridge.listeners.get(taskId)?.onEvent({ protocolVersion: 1, taskId, type: 'prompt', tsMs: 1, data: {
-            kind: 'ssh.trustHost', host: 'private.example', fingerprint: 'SHA256:native-host-key',
+            kind: 'ssh.trustHost', host: 'private.example', keyType: 'ssh-ed25519', fingerprint: 'SHA256:native-host-key',
         } });
         expect(getSystemTasksRunner().getSnapshot(taskId)).toMatchObject({ status: 'running', awaitingInput: true });
         expect(getSystemTasksRunner().listPromptContinuations?.().map(task => task.taskId)).toContain(taskId);
         await waitForHomeGovernance(() => expect(bridge.responses).toContainEqual({ taskId, answer: { trusted: true } }));
-        expect(confirm.mock.calls[0]?.[1]).toContain('SHA256:native-host-key');
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            request: expect.objectContaining({ host: 'private.example', fingerprint: 'SHA256:native-host-key' }),
+        }) }));
         bridge.listeners.get(taskId)?.onEvent({ protocolVersion: 1, taskId, type: 'prompt', tsMs: 2, data: {
             kind: 'ssh.privateKeyPassphrase', host: 'private.example',
         } });
@@ -755,7 +727,7 @@ it('an agent remote relay task retains human SSH trust and passphrase decisions 
         const terminal = { protocolVersion: 1 as const, taskId, ok: false as const, error: { code: 'configure_failed', message: 'Native relay stopped' } };
         bridge.listeners.get(taskId)?.onResult(terminal);
         expect(await pending).toEqual({ ok: true, result: { status: 'completed', taskId, result: terminal } });
-        confirm.mockRestore(); prompt.mockRestore();
+        show.mockRestore(); confirm.mockRestore(); prompt.mockRestore();
     }
 });
 
@@ -770,7 +742,7 @@ it('a terminal relay status Action observation consumes the real credential-free
     // native task producer, UI runner and Action result validation all remain real.
     bridge.statusRunner = createSystemTasksRunner({ kinds: {
         'relay.access.status.v1': createRelayAccessStatusTaskKind({
-            readConfig: async () => ({ providerId: 'lan', url: 'https://user:password@relay.example.test:8443/relay?route=office#status' }),
+            readConfig: async () => (relaySelection('lan', { url: 'https://user:password@relay.example.test:8443/relay?token=relay-query-secret#relay-fragment-secret' })),
             getProvider: getRelayAccessProvider,
             createExecutionContext: () => ({ env: { NODE_ENV: 'test' }, upstreamUrl: null }),
         }),
@@ -780,15 +752,74 @@ it('a terminal relay status Action observation consumes the real credential-free
     const taskId = bridge.taskIds.at(-1)!;
     const terminal = await bridge.statusRunner.wait({ taskId });
     expect(terminal).toEqual({ protocolVersion: 1, taskId, ok: true, data: {
-        configured: true, providerId: 'lan', status: {
-            state: 'enabled', shareUrl: 'https://relay.example.test:8443/relay?route=office#status', details: null,
+        configured: true, providerId: 'lan',
+        selection: relaySelection('lan', { url: 'https://relay.example.test:8443/relay' }), status: {
+            state: 'enabled', shareUrl: 'https://relay.example.test:8443/relay', details: null,
         },
     } });
     expect(outcome).toEqual({ ok: true, result: { status: 'completed', taskId, result: terminal } });
     expect(JSON.stringify(outcome)).not.toContain('user:password');
+    expect(JSON.stringify(outcome)).not.toContain('relay-query-secret');
+    expect(JSON.stringify(outcome)).not.toContain('relay-fragment-secret');
 });
 
-it('an agent open-path Action without its originating Machine retains approval and cannot reach the OS transport', async () => {
+it('preserves native operator refusal in a terminal Action and presents its localized remedy without re-polling', async () => {
+    const { relay, serverId } = await openRelay({ v: 1, approvalWaivedSurfaces: { 'relay.access.disable': ['mcp'] } });
+    await waitForHomeGovernance(() => expect(bridge.listeners.size).toBeGreaterThan(0));
+    const [{ createDefaultActionExecutor }, { createRelayAccessStatusTaskKind, createRelayAccessDisableTaskKind, createSystemTasksRunner },
+        { getRelayAccessProvider }, { TailscaleCommandError }, { t }] = await Promise.all([
+        import('@/sync/ops/actions/defaultActionExecutor'), import('@happier-dev/cli-common/systemTasks'),
+        import('@happier-dev/cli-common/relayAccess'), import('@happier-dev/cli-common/tailscale'), import('@/text'),
+    ]);
+    let nativeCommands = 0;
+    let persistedConfig: unknown = relaySelection('tailscaleServe');
+    const createExecutionContext = () => ({ env: {}, upstreamUrl: null,
+        resolveCommandOnPath: () => '/fixture/tailscale',
+        runCommand: async ({ command, args }: import('@happier-dev/cli-common/relayAccess').RelayAccessCommandRequest) => {
+            nativeCommands += 1;
+            throw new TailscaleCommandError('Native command refused', { command, args, exitCode: 1, stdout: '',
+                stderr: "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket\n/private/operator/path token=private-token" });
+        },
+    });
+    // Only native process execution and config storage are substituted. The
+    // command classifier, provider, task runner, Action and UI presenter are real.
+    bridge.statusRunner = createSystemTasksRunner({ kinds: {
+        'relay.access.status.v1': createRelayAccessStatusTaskKind({
+            readConfig: async () => (relaySelection('tailscaleServe')),
+            getProvider: getRelayAccessProvider,
+            createExecutionContext,
+        }),
+        'relay.access.disable.v1': createRelayAccessDisableTaskKind({
+            readConfig: async () => (relaySelection('tailscaleServe')),
+            writeConfig: async ({ config }) => { persistedConfig = config; },
+            getProvider: getRelayAccessProvider,
+            createExecutionContext,
+        }),
+    } });
+    const outcome = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
+        'relay.access.status', {}, { surface: 'mcp', serverId, expectedAccountId: 'account' });
+    expect(outcome).toMatchObject({ ok: true, result: { status: 'completed', result: { ok: true, data: {
+        status: { state: 'error', details: { code: 'tailscale_operator_authorization_refused', retryable: false } },
+    } } } });
+    expect(JSON.stringify(outcome)).not.toContain('/private/operator/path');
+    expect(JSON.stringify(outcome)).not.toContain('private-token');
+    await act(async () => { await relay.getCurrent().refreshStatus(); });
+    await waitForHomeGovernance(() => expect(relay.getCurrent().lastErrorMessage)
+        .toBe(t('settings.relayAccess.tailscaleOperatorAuthorizationRefused')));
+    expect(nativeCommands).toBe(2);
+    bridge.extraRunnerKinds.add('relay.access.disable.v1');
+    const disabled = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
+        'relay.access.disable', {}, { surface: 'mcp', serverId, expectedAccountId: 'account' });
+    expect(disabled).toMatchObject({ ok: true, result: { status: 'completed', result: { ok: false,
+        error: { code: 'tailscale_operator_authorization_refused' },
+    } } });
+    expect(persistedConfig).toEqual(relaySelection('tailscaleServe'));
+    expect(JSON.stringify(disabled)).not.toContain('/private/operator/path');
+    expect(JSON.stringify(disabled)).not.toContain('private-token');
+    expect(nativeCommands).toBe(3);
+});
+
+it('an agent client open-path Action without an originating Machine opens the exact path only after approval', async () => {
     const { serverId } = await openRelay({ v: 1 });
     // OS command invocation is the genuine desktop boundary. Account admission,
     // approval creation/decision and Action policy remain the canonical owners.
@@ -808,14 +839,20 @@ it('an agent open-path Action without its originating Machine retains approval a
         expect(invoke).not.toHaveBeenCalled();
         const approval = findApproval()!;
         const request = ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(approval.id) ?? 'null'));
-        expect(request).toMatchObject({ actionId: 'relay.runtime.open_path', status: 'open' });
+        expect(request).toMatchObject({ actionId: 'relay.runtime.open_path',
+            actionArgs: { path: '/home/user/.happier/downloaded-app' }, status: 'open' });
         expect(request.v === 2 && request.executionOriginV1.machineId).toBeUndefined();
         const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
         const decision = await renderHook(() => useApprovalDecisionHandler({ id: approval.id, header: null }, request, '', serverId));
-        await act(async () => { expect(await decision.getCurrent()('approve')).toBe(false); });
+        let accepted = false;
+        await act(async () => { accepted = await decision.getCurrent()('approve'); });
+        expect(accepted).toBe(true);
+        expect(invoke.mock.calls).toEqual([['system_tasks_open_log_path', { path: '/home/user/.happier/downloaded-app' }]]);
         const retained = ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(approval.id) ?? 'null'));
-        expect(retained.status).toBe('open');
-        expect(invoke).not.toHaveBeenCalled();
+        expect(retained).toMatchObject({ status: 'executed', execution: { ok: true,
+            result: { status: 'completed' } } });
+        await pending;
+        expect(invoke.mock.calls).toEqual([['system_tasks_open_log_path', { path: '/home/user/.happier/downloaded-app' }]]);
     } finally {
         observer.abort();
         await pending;
@@ -826,7 +863,7 @@ it('an agent open-path Action without its originating Machine retains approval a
 it('the admitted daemon replay reaches the bound client and native OS without creating another approval', async () => {
     const { serverId } = await openRelay({ v: 1 }, { accountId: 'source-account', serverIdentityId: 'srv_client-source' });
     const invoke = vi.fn(async () => undefined);
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    installDesktopCommandBoundary(invoke);
     const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'source-account', isCurrent: () => true });
     // The genuine connected-client RPC transport is the only replaced boundary.
@@ -840,7 +877,7 @@ it('the admitted daemon replay reaches the bound client and native OS without cr
     };
     const wires: unknown[] = [];
     // A Session-originated client Action is delivered to the App viewing that Session.
-    const sessionMethod = sessionUiActionClientRpcMethod('bob-session');
+    const sessionMethod = sessionUiActionClientRpcMethod();
     const dispatch = createClientActionReverseDispatcher(() => ({
         hasConnectedClientRpcHandler: method => method === sessionMethod,
         callConnectedClientRpc: async (method, payload, options) => {
@@ -855,6 +892,7 @@ it('the admitted daemon replay reaches the bound client and native OS without cr
         expect(result).toEqual({ ok: true, result: { status: 'completed' } });
         expect(wires).toHaveLength(1);
         expect(UiActionDispatchRequestV1Schema.parse(wires[0]).context).toEqual(admitted);
+        expect(home.requestsFor('/v2/sessions/read-batch')).toEqual([]);
         expect(invoke).toHaveBeenCalledWith('system_tasks_open_log_path', { path: '/home/user/.happier/logs/runtime.log' });
         expect(home.artifacts(serverId).list()).toEqual([]);
     } finally {
@@ -868,12 +906,12 @@ it('waived Save and Disable share the Action task owner and captured host/Home, 
     const focusedId = await home.addHome({ name: 'Staged Home', serverUrl: 'https://staged-relay-action.test', accountId: 'other', active: false });
     await act(async () => { await setActiveServerId(focusedId, { scope: 'device' }); });
     await act(async () => {
-        expect(await relay.getCurrent().configure({ providerId: 'lan', config: { providerId: 'lan', url: 'https://relay.test' } })).not.toBeNull();
+        expect(await relay.getCurrent().configure({ config: relaySelection('lan', { url: 'https://relay.test' }) })).not.toBeNull();
         expect(await relay.getCurrent().disable()).not.toBeNull();
     });
     expect(bridge.specs.find(spec => spec.kind === 'relay.access.configure.v1')).toMatchObject({ params: {
         upstreamUrl: issued.serverUrl, target: { kind: 'ssh', ssh: { target: host.ssh.target } },
-        config: { providerId: 'lan', url: 'https://relay.test' },
+        config: relaySelection('lan', { url: 'https://relay.test' }),
     } });
     expect(bridge.specs.find(spec => spec.kind === 'relay.access.disable.v1')).toMatchObject({ params: {
         target: { kind: 'ssh', ssh: { target: host.ssh.target } },
@@ -882,62 +920,32 @@ it('waived Save and Disable share the Action task owner and captured host/Home, 
     expect(home.requestsFor('/v1/account/entity-rows/remote-hosts').length).toBeGreaterThan(0);
 });
 
-it.each(['configure', 'configureLan', 'configureLanCredentials', 'disable'] as const)('Account Ask first renders the safe %s intent and holds it until the live Inbox approval decision', async operation => {
+it.each(['configure', 'configureLan', 'configureLanCredentials', 'disable'] as const)('Account Ask holds the safe %s intent until native confirmation', async operation => {
     const { relay, serverId, host, issued } = await openRelay({ v: 1, actions: {
         'remote_hosts.relay.configure': { approvalRequiredSurfaces: ['ui'] },
     } });
     const operationKind = operation === 'disable' ? 'disable' : 'configure';
-    const config = operation === 'configureLan' || operation === 'configureLanCredentials'
-        ? { providerId: 'lan' as const, url: operation === 'configureLanCredentials'
+    const configId = operation === 'configureLan' || operation === 'configureLanCredentials' ? 'lan' : 'cloudflareNamed';
+    const config = configId === 'lan'
+        ? relaySelection('lan', { url: operation === 'configureLanCredentials'
             ? 'https://lan-user:lan-password@relay.example.test/relay?token=lan-query-secret#lan-fragment-secret'
-            : 'http://localhost:3000' }
-        : { providerId: 'cloudflareNamed' as const, hostname: 'relay.example.test', token: 'live-relay-token' };
+            : 'http://localhost:3000' })
+        : relaySelection('cloudflareNamed', { hostname: 'relay.example.test' }, cloudflareCredentialRefs);
+    const confirmation = holdNativeConfirmation();
     let pending!: Promise<string | null>;
     await act(async () => {
         pending = operationKind === 'configure'
-            ? relay.getCurrent().configure({ providerId: config.providerId, config })
+            ? relay.getCurrent().configure({ config })
             : relay.getCurrent().disable();
     });
-    const approval = await waitForHomeGovernance(() => {
-        const row = home.artifacts(serverId).list().find(row => {
-            const body = home.artifacts(serverId).readPlainBody(row.id);
-            return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
-        });
-        expect(row).toBeDefined();
-        return row!;
-    });
-    const request = ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(approval.id) ?? 'null'));
-    expect(request).toMatchObject({ status: 'open', actionId: 'remote_hosts.relay.configure',
-        approval: { flow: 'blocking', result: 'required' } });
-    const { describeApprovalActionFields } = await import('@happier-dev/protocol/actions');
-    const { ActionApprovalFieldsCard } = await import('@/components/approvals/ActionApprovalFieldsCard');
-    const presentation = describeApprovalActionFields(request);
-    const details = await renderScreen(<ActionApprovalFieldsCard presentation={presentation} serverId={serverId} />);
-    const text = details.getTextContent();
-    expect(text).toContain(host.id);
-    expect(request.actionArgs).toMatchObject({ operation: { kind: operationKind } });
-    expect(text).toContain(operationKind === 'configure' ? 'Configure relay' : 'Disable relay');
-    expect(presentation.unrepresentable).toBeNull();
-    if (operationKind === 'configure') {
-        expect(request.actionArgs).toMatchObject({ operation: { config: { providerId: config.providerId } } });
-        expect(text).toContain(config.providerId === 'lan' ? 'LAN' : 'Cloudflare named tunnel');
-        expect(text).toContain(operation === 'configureLanCredentials' ? 'https://relay.example.test/relay'
-            : 'url' in config ? config.url : config.hostname);
-    } else {
-        expect(text).not.toContain('cloudflareNamed');
-        expect(text).not.toContain('relay.example.test');
-    }
-    expect(text).not.toContain('live-relay-token');
-    expect(JSON.stringify(request)).not.toContain('live-relay-token');
+    const visible = await confirmation.shown();
     for (const secret of ['lan-user', 'lan-password', 'lan-query-secret', 'lan-fragment-secret']) {
-        expect(text).not.toContain(secret);
-        expect(JSON.stringify(request)).not.toContain(secret);
+        expect(visible).not.toContain(secret);
     }
+    expect(home.artifacts(serverId).list()).toEqual([]);
     expect(bridge.specs.filter(spec => spec.kind !== 'relay.access.status.v1')).toEqual([]);
-    const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
-    const decision = await renderHook(() => useApprovalDecisionHandler({ id: approval.id, header: null }, request, '', serverId));
     await act(async () => {
-        expect(await decision.getCurrent()('approve')).toBe(true);
+        confirmation.answer(true);
         expect(await pending).not.toBeNull();
     });
     const mutation = bridge.specs.find(spec => spec.kind === `relay.access.${operationKind}.v1`);

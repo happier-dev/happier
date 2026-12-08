@@ -2,11 +2,20 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
+import { markPendingStateChangedRecipients } from '@/app/session/pending/markPendingStateChangedRecipients';
+import { updateSessionMetadata } from '@/app/session/sessionWriteService';
+import { SESSION_ROW_ONLY_HINT_KEYS } from '@happier-dev/protocol/sessions/board/changeHint';
+import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { markSessionProjectionRecipientsChanged } from "./markSessionProjectionRecipientsChanged";
 import { eventRouter } from "@/app/events/eventRouter";
-import { PrismaClient } from "../../../../generated/sqlite-client";
 import { sourceKeyForSessionFollowSourceV1 } from "@/app/session/follow/sessionFollowSourceIdentity";
+import { mutateSessionBoard } from '@/app/session/board/service';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 
 describe("markSessionProjectionRecipientsChanged publication privacy (SQLite integration)", () => {
     let harness: LightSqliteHarness;
@@ -15,10 +24,13 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-session-change-publication-privacy-",
             initAuth: false,
+            env: { HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' },
         });
+        await expect(initializeSessionSystemRecordsProtocolV1Activation(db)).resolves.toBe(true);
     }, 120_000);
 
     afterAll(async () => {
+        resetSessionSystemRecordsProtocolV1ActivationForTests();
         await harness.close();
     });
 
@@ -26,19 +38,105 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
         eventRouter.clearIo();
         await harness.resetDbTables([
             () => db.sessionFollowEdge.deleteMany(),
-            () => db.sessionShare.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: 'account' } }),
             () => db.accountChange.deleteMany(),
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
+    it('publishes only Session-row hint keys the changes planner recognizes for Pending', async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await inTx(tx => markPendingStateChangedRecipients({
+            tx, sessionId: session.id, pendingVersion: 3, pendingCount: 2, pendingBlockedCount: 1,
+            meaningfulActivityAt: new Date(1_700_000_000_123),
+            activationTarget: { accountId: account.id, requestId: 'activation-one' },
+        }));
+        const { hint } = await db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id } },
+            select: { hint: true },
+        });
+        expect(hint).toMatchObject({ pendingVersion: 3, pendingCount: 2, pendingBlockedCount: 1,
+            meaningfulActivityAt: 1_700_000_000_123, pendingActivationRequestId: 'activation-one' });
+        expect(Object.keys(hint ?? {}).filter(key => !SESSION_ROW_ONLY_HINT_KEYS.has(key))).toEqual([]);
+    });
+
+    it('retains the exact Pending work cursor through a later Session projection write', async () => {
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const read = () => db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id } },
+            select: { hint: true, cursor: true },
+        });
+        await inTx(tx => markPendingStateChangedRecipients({
+            tx, sessionId: session.id, pendingVersion: 3, pendingCount: 2,
+            activationTarget: { accountId: owner.id, requestId: 'activation-one' },
+        }));
+        const activation = await read();
+        await inTx(tx => markAccountChanged(tx, {
+            accountId: owner.id, kind: 'session', entityId: session.id,
+            hint: { metadataVersion: 4 },
+        }));
+        const coalesced = await read();
+        expect(coalesced.cursor).toBeGreaterThan(activation.cursor);
+        expect(coalesced.hint).toMatchObject({
+            metadataVersion: 4,
+            pendingActivationHint: { requestId: 'activation-one', pendingVersion: 3, afterCursor: activation.cursor },
+        });
+    });
+
+    it.each(['pending', 'metadata'] as const)('keeps a receiver Follow wake independent of unrelated Session changes and cursor acknowledgement (%s)', async kind => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const receiver = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const source = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.sessionFollowEdge.create({ data: { sourceSessionId: source.id, destinationSessionId: receiver.id,
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }), policyJson: '{"preset":"important"}' } });
+        const receiverChange = `session-follow-receiver:${receiver.id}`;
+        const reads = (after: number) => db.accountChange.findMany({ where: { accountId: account.id,
+            kind: 'account', entityId: receiverChange, cursor: { gt: after } } });
+        for (let i = 0; i < 10; i++) {
+            if (kind === 'pending') await inTx(tx => markPendingStateChangedRecipients({
+                tx, sessionId: source.id, pendingVersion: i, pendingCount: 0,
+            }));
+            else expect(await updateSessionMetadata({ actorUserId: account.id, sessionId: source.id,
+                authentication: createPresentUserSessionAccessAuthentication(), expectedVersion: i,
+                metadataCiphertext: JSON.stringify({ name: `Metadata ${i}` }),
+            })).toMatchObject({ ok: true });
+        }
+        expect(await reads(0)).toHaveLength(0);
+        const wake = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            await inTx(async tx => {
+                await tx.session.update({ where: { id: source.id }, data: { seq: 1 } });
+                await markSessionProjectionRecipientsChanged({ tx, sessionId: source.id, hint: { lastMessageSeq: 1 } });
+            });
+            // Adding a known Follow key must not broaden the existing receiver
+            // records invalidation into an Account-wide unknown-domain wake.
+            expect(wake.mock.calls.map(([input]) => input.payload.body)).toContainEqual(expect.objectContaining({
+                t: 'account-change', sessionSystemRecords: [{ sessionId: receiver.id }],
+            }));
+        } finally { wake.mockRestore(); }
+        // A later generic Session write must not overwrite the pending Follow wake.
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: receiver.id,
+            hint: { pendingVersion: 11 } }));
+        const changes = await reads(0);
+        expect(changes).toHaveLength(1);
+        expect(readSessionFollowReceiverChangeV1(changes[0]!)).toBe(receiver.id);
+        expect(await reads(changes[0]!.cursor)).toHaveLength(0);
+        await expect(inTx(async tx => {
+            await invalidateSessionRelationProjectionsInTx(tx, [receiver.id]);
+            throw new Error('follow-rollback');
+        })).rejects.toThrow('follow-rollback');
+        expect(await reads(changes[0]!.cursor)).toHaveLength(0);
+    });
+
     it("keeps relation fanout set-oriented while preserving hints, complete audiences and committed wakes", async () => {
         // Trace real SQL from the disposable harness database. Rebind only the
         // transaction transport; all production owners and database operations run.
-        const tracedClient = new PrismaClient({ log: [{ level: "query", emit: "event" }] });
+        const tracedClient = await createDbMaintenanceClient("sqlite", undefined, { log: [{ level: "query", emit: "event" }] });
         const statements: string[] = [];
-        tracedClient.$on("query", event => statements.push(event.query));
+        onDbClientQuery(tracedClient, event => statements.push(event.query));
         const originalTransaction = db.$transaction;
         // Provider-generated clients implement the same transaction boundary.
         db.$transaction = new Proxy(originalTransaction, {
@@ -71,9 +169,9 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
                     data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}" },
                 })));
                 const lead = destinations[0];
-                await db.sessionShare.createMany({ data: [source, ...destinations].flatMap(session => accounts.slice(1).map(account => ({
-                    sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: account.id, accessLevel: "view",
-                }))) });
+                await db.sessionGrant.createMany({ data: ([source, ...destinations].flatMap(session => accounts.slice(1).map(account => ({
+                    sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "view",
+                })))).map(data => ({ ...data, principalKind: 'account' as const })) });
                 await db.sessionFollowEdge.create({ data: { sourceSessionId: source.id, destinationSessionId: lead.id,
                     sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
                     policyJson: JSON.stringify({ preset: 'important' }),
@@ -99,7 +197,10 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
                     expect(wake.mock.calls).toEqual([]);
                     return result;
                 });
-                const trace = [...statements];
+                // SQLite's shared Account admission owner currently fences each
+                // recipient separately. Count the Follow/publication work here,
+                // not that provider-wide admission policy (Postgres is set-based).
+                const trace = statements.filter(query => !query.startsWith('UPDATE "Account" SET "settingsVersion" = "settingsVersion"'));
                 await settleBroadcasts();
                 expect(cursors.map(cursor => cursor.accountId)).toEqual([owner.id]);
                 const changes = await db.accountChange.findMany({ where: { sessionId: { in: [source.id, ...destinations.map(destination => destination.id)] } },
@@ -123,7 +224,7 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
                 const beforeRollback = await db.account.findMany({ where: { id: { in: accounts.map(account => account.id) } },
                     orderBy: { id: "asc" }, select: { id: true, seq: true } });
                 for (const account of beforeRollback) {
-                    expect(account.seq).toBe(destinationCount + (account.id === owner.id ? 1 : 0));
+                    expect(account.seq).toBe(2 * destinationCount + (account.id === owner.id ? 1 : 0));
                     const accountCursors = changes.filter(change => change.accountId === account.id).map(change => change.cursor);
                     expect(new Set(accountCursors).size).toBe(accountCursors.length);
                     expect(wake.mock.calls.some(([input]) => input.userId === account.id
@@ -148,7 +249,6 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
             const large = await traceFanout(8, 4);
             // Source publication still uses its hint-sensitive writer. Relation
             // audience/destination growth must not add database round trips.
-            console.info("relation fanout SQL trace", { small: small.length, large: large.length });
             expect(large.length).toBeLessThanOrEqual(small.length);
         } finally {
             broadcast.mockRestore();
@@ -191,11 +291,11 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
             },
             select: { id: true },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: collaborator.id,
+                createdByAccountId: owner.id,
+                accountId: collaborator.id,
                 accessLevel: "view",
             },
         });
@@ -228,13 +328,13 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
         ]);
         expect(changes.some((change) => change.accountId === collaborator.id)).toBe(false);
 
-        await inTx(tx => markSessionProjectionRecipientsChanged({ tx, sessionId: session.id,
-            hint: { v: 1, sessionSurfaces: true } }));
-        expect(await db.accountChange.findFirst({ where: { sessionId: session.id, accountId: collaborator.id }, select: { hint: true } }))
-            .toEqual({ hint: { v: 1, sessionSurfaces: true } });
-        await inTx(tx => markSessionProjectionRecipientsChanged({ tx, sessionId: session.id,
-            hint: { v: 1, sessionSurfaces: true, title: "private title" } }));
-        expect(await db.accountChange.findFirst({ where: { sessionId: session.id, accountId: collaborator.id }, select: { hint: true } }))
-            .toEqual({ hint: { v: 1, sessionSurfaces: true } });
+        const result = await mutateSessionBoard({ actorUserId: owner.id, sessionId: session.id,
+            authentication: createPresentUserSessionAccessAuthentication(), mutation: { operation: 'update_layout', expectedLayoutRevision: null,
+                layoutContent: { t: 'plain', v: { v: 1, tabs: [] } } } });
+        expect(result).toMatchObject({ ok: true, result: { outcome: 'created' } });
+        const stored = await db.sessionSystemRecord.findFirstOrThrow({ where: { sessionId: session.id } });
+        expect(await db.accountChange.findFirst({ where: { kind: 'account', entityId: `session-record:${stored.id}`, accountId: collaborator.id }, select: { hint: true } }))
+            .toEqual({ hint: { v: 1, sessionRecords: { sessionId: session.id,
+                address: { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' } } } });
     });
 });

@@ -1,7 +1,15 @@
 import type { Readable, Writable } from 'node:stream';
+import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { createWriteStream, type WriteStream } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { dirname, join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
+import { getHolderReplayRange, setHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+
+export function isClosedNodeStreamWriteError(error: unknown): boolean {
+    if (!(error instanceof Error) || !('code' in error)) return false;
+    return error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED';
+}
 
 /**
  * Convert Node.js streams to Web Streams for ACP SDK.
@@ -11,17 +19,11 @@ export function nodeToWebStreams(
     stdout: Readable,
 ): { writable: WritableStream<Uint8Array>; readable: ReadableStream<Uint8Array> } {
     const isBenignWriteError = (error: unknown): boolean => {
-        const e = error as { code?: unknown; message?: unknown };
-        const code = typeof e?.code === 'string' ? e.code : '';
+        const e = error as { message?: unknown };
         const message = typeof e?.message === 'string' ? e.message : '';
-        // Normal shutdown / race conditions can surface as EPIPE or destroyed stream writes.
-        return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || /stream was destroyed/i.test(message);
+        return isClosedNodeStreamWriteError(error) || /stream was destroyed/i.test(message);
     };
 
-    const isTruthyEnv = (value: string | undefined): boolean => {
-        const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-        return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
-    };
 
     const safeCloseCapture = (stream: WriteStream | undefined): void => {
         try {
@@ -32,9 +34,9 @@ export function nodeToWebStreams(
     };
 
     const capture = (() => {
-        if (!isTruthyEnv(process.env.HAPPIER_ACP_CAPTURE_IO)) return null;
-        const traceFile = (process.env.HAPPIER_STACK_TOOL_TRACE_FILE ?? '').toString().trim();
-        const baseDir = traceFile ? dirname(traceFile) : process.cwd();
+        if (!parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
+        const traceFile = (sessionProcessEnvironment().HAPPIER_STACK_TOOL_TRACE_FILE ?? '').toString().trim();
+        const baseDir = traceFile ? dirname(resolve(sessionWorkingDirectory(), traceFile)) : sessionWorkingDirectory();
         const withCaptureErrorHandler = (stream: WriteStream, streamLabel: 'stdin' | 'stdout'): WriteStream => {
             stream.on('error', (error) => {
                 logger.debug(`[nodeToWebStreams] Ignoring ACP ${streamLabel} capture stream error`, error);
@@ -221,7 +223,9 @@ export function nodeToWebStreams(
                     // ignore capture failures
                 }
                 if (closed) return;
-                controller.enqueue(new Uint8Array(chunk));
+                const bytes = new Uint8Array(chunk);
+                const replay = getHolderReplayRange(chunk);
+                controller.enqueue(replay ? setHolderReplayRange(bytes, replay) : bytes);
             };
 
             const onEnd = () => {

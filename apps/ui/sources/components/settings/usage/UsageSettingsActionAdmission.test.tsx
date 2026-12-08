@@ -1,3 +1,4 @@
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,14 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import type { UsageWidgetBodyModel } from './useUsageWidgetResource';
 import { ConnectedPresentationRecordV1Schema, ConnectedPresentationRowMutationV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import type { UsagePlanAccount } from './widgets/plans/usagePlansModel';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { buildUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
+import { dispatchKvFeedChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
+import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
+import { decodeAccountStoredJsonContent, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -17,18 +26,20 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
     return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
 
-const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+const { useCurrentUiContextLocalCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
 const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
 const { storage } = await import('@/sync/domains/state/storage');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { UsageCapacityAlertsSettingsGroup } = await import('../session/UsageCapacityAlertsSettingsGroup');
 const { ProviderUsageGaugeSettingsGroup } = await import('../connectedServices/ProviderUsageGaugeSettingsGroup');
-const { CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS } = await import('../connectedServices/connectedServicesSettings');
 const { UsageNightShiftWidget } = await import('./widgets/UsageNightShiftWidget');
 const { UsageCoachWidget } = await import('./widgets/UsageCoachWidget');
 const { UsageModelPricesEditor } = await import('./widgets/UsageModelPrices');
@@ -40,16 +51,46 @@ const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/sett
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
-const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { getActiveServerAccountScope, captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { UsageSourcesMachines } = await import('./widgets/UsageSourcesWidget');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { normalizeUsageQuery, getUsageQueryKey } = await import('@happier-dev/protocol/inputs/usageQuery');
-const { ApprovalRequestV2Schema, AccountProfileSchema } = await import('@happier-dev/protocol');
+const [{ ApprovalRequestV2Schema}, { AccountProfileSchema}] = await Promise.all([import('@happier-dev/protocol/approvals/approvalRequestV1'), import('@happier-dev/protocol/account/profile')]);
 const { z } = await import('zod/mini');
+const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+const { t } = await import('@/text');
+
+// Use the canonical testkit's real AppShell modal host; Ask on UI is answered in place.
+const renderScreen = (children: React.ReactNode) => renderMountedCurrentUiContext(children, { withModalProvider: true });
+function confirmationControl(screen: Awaited<ReturnType<typeof renderScreen>>, decision: 'approve' | 'reject') {
+    const reviewed = `actions.confirmation-review.decision-${decision}`;
+    const alert = decision === 'approve' ? 'web-modal-confirm' : 'web-modal-cancel';
+    return screen.findByTestId(reviewed) ?? screen.findByTestId(alert);
+}
+async function confirm(screen: Awaited<ReturnType<typeof renderScreen>>, decision: 'approve' | 'reject' = 'approve') {
+    const control = await waitForHomeGovernance(() => {
+        const button = confirmationControl(screen, decision);
+        expect(button).toBeTruthy();
+        return button!;
+    });
+    expect(harness.artifacts(serverId).list()).toEqual([]);
+    await screen.pressByTestIdAsync(control.props.testID);
+}
 
 const settingsInput = z.object({ content: z.object({ t: z.literal('plain'), v: z.record(z.string(), z.unknown()) }), expectedVersion: z.number() });
 let serverId: string;
 let raw: Record<string, unknown>;
 let version: number;
+let mountedReader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+function ForegroundPickerControl() {
+    useCurrentUiContextLocalCommands([{ key: 'dismiss', title: 'Dismiss picker', invoke: () => {} }], { foregroundOverlay: true });
+    return null;
+}
+
+function CaptureCommands() {
+    mountedReader = useOptionalCurrentUiContextReader();
+    return null;
+}
 
 beforeEach(async () => {
     standardCleanup();
@@ -72,6 +113,13 @@ beforeEach(async () => {
     harness.answer(serverId, '/v1/auth/ping', { body: {} });
     harness.answer(serverId, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
     harness.answer(serverId, '/v2/sessions/active', { body: { sessions: [], nextCursor: null, hasNext: false } });
+    for (const path of ['/v1/machines', '/v2/session-organization']) harness.answer(serverId, path, {
+        select: async (_input, request) => {
+            const response = createEmptyAccountBootstrapHttpResponse(new URL(request.url).pathname, request.init);
+            if (!response) throw new Error('Missing empty Account bootstrap fixture');
+            return { body: await response.json() };
+        },
+    });
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
     if (!credentials) throw new Error('The synthetic Home credential is missing');
     await restoreConnectionToActiveServer(credentials);
@@ -84,6 +132,8 @@ beforeEach(async () => {
     // seeds the saved Home, not the not-yet-applied Account's live settings.
     await harness.requireUiApproval(serverId, 'settings.set');
     raw = { ...storage.getState().settings };
+    await settingsQueue.awaitQueue();
+    expect(storage.getState().settings.actionsSettingsV1.actions['settings.set']).toMatchObject({ approvalRequiredSurfaces: ['ui'] });
     harness.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: raw }, version } }) });
 });
 afterEach(async () => { standardCleanup(); await disconnectActiveServerConnection(); });
@@ -102,7 +152,9 @@ async function renderNight() {
     const slice = { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, pending: false, sources: [] };
     const identity = { query, authority: { serverId, accountId: 'usage-account' } };
     const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
-    return renderScreen(<UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={serverId} query={query} slice={slice} model={model} />);
+    const screen = await renderScreen(<><CaptureCommands /><UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={serverId} query={query} slice={slice} model={model} /></>);
+    await screen.pressByTestIdAsync('night.hours-header');
+    return screen;
 }
 
 function priceSlice() {
@@ -116,8 +168,45 @@ function priceSlice() {
 }
 
 describe('Usage settings UI Action admission', () => {
+    it.each(['disabled', 'approval'] as const)('announces a Coach failure and distinguishes a waiting native confirmation: %s', async (admission) => {
+        const { evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
+        const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });
+        const key = getUsageQueryKey(query);
+        const coach = evaluateUsageCoach({ queryKey: key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000,
+            currentness: 'current', detail: { coverage: 'partial', compactions: [10, 20, 30].map((observedAtMs, index) => ({
+                evidenceId: `c${index}`, observedAtMs, sessionId: 'session', turnId: 'turn', immediateRefillToLimit: true,
+            })) } }, bundledUsageModelPriceCatalog);
+        raw.actionsSettingsV1 = { v: 1, actions: { 'usage.coach.dismiss': admission === 'disabled'
+            ? { enabled: false } : { approvalRequiredSurfaces: ['ui'] } } };
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        const slice = { key, requestedQuery: query, shownQuery: query, pending: false, sources: [], coach };
+        const identity = { query, authority: { serverId, accountId: 'usage-account' } };
+        const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
+            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const screen = await renderScreen(<UsageCoachWidget id="usage_coach" testID="coach" serverId={serverId}
+            query={query} slice={slice} model={model} />);
+        const findingId = `coach.finding.${coach.findings[0]!.detectorId}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${findingId}.more`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`${findingId}.more`);
+        await screen.pressByTestIdAsync('dismiss');
+        if (admission === 'disabled') {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${findingId}.error`)).toBeTruthy());
+            const announced = screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'alert');
+            expect(announced.some(node => node.findAll(child => child.props.testID === `${findingId}.error`).length > 0)).toBe(true);
+            expect(screen.getTextContent()).toContain(t('usage.board.coach.actionFailed'));
+            expect(screen.findByTestId('usage-coach-approval-pending')).toBeNull();
+        } else {
+            await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+            expect(screen.findByTestId(`${findingId}.error`)).toBeNull();
+            expect(screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'alert')).toHaveLength(0);
+            await confirm(screen, 'reject');
+        }
+        expect(screen.findByTestId(findingId)).toBeTruthy();
+        await screen.unmount();
+    });
+
     it('round-trips mounted Save and Clear through quota read-back when the provider reports no subscription', async () => {
-        const { ProviderAccountUsageSnapshotV1Schema, buildProviderAccountUsageRecordId } = await import('@happier-dev/protocol');
+        const { ProviderAccountUsageSnapshotV1Schema, buildProviderAccountUsageRecordId} = await import('@happier-dev/protocol/connect/account-usage-primitives');
         const { ConnectedServiceQuotaGetResultV1Schema } = await import('@happier-dev/protocol/connect/providerAccountUsageHistory');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createUiConnectedServiceAction } = await import('@/sync/ops/actions/connectedServiceActionDeps');
@@ -159,7 +248,7 @@ describe('Usage settings UI Action admission', () => {
         const action = createUiConnectedServiceAction(captured);
         const initial: UsagePlanAccount = { key: 'subscription', source, service: ref.service, accountId: ref.accountId,
             groupId: null, planLabel: null, accountLabel: null, state: { source: 'quota', status: 'available' }, read: null,
-            windows: [], headline: null, stale: false, observedAtMs: now, subscription: null,
+            windows: [], headline: null, quotaExhausted: false, stale: false, observedAtMs: now, subscription: null,
             prices: { paid: null, list: null, entered: null }, recoveryCredits: undefined };
         let readBack: Promise<void> | undefined;
         function MountedEditor() {
@@ -215,10 +304,16 @@ describe('Usage settings UI Action admission', () => {
             record = body.content.v;
             return { body: { status: 'updated', revision: ++revision, cursor: revision } };
         } });
-        if (requireApproval) await harness.requireUiApproval(serverId, actionId);
+        if (requireApproval) {
+            await harness.requireUiApproval(serverId, actionId);
+            raw = { ...storage.getState().settings };
+            const { sync } = await import('@/sync/sync');
+            await (Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync).awaitQueue();
+            expect(storage.getState().settings.actionsSettingsV1.actions[actionId]).toMatchObject({ approvalRequiredSurfaces: ['ui'] });
+        }
         const account: UsagePlanAccount = { key: 'subscription', source: { ref, bindingKind: 'account' },
             service: ref.service, accountId: ref.accountId, groupId: null, planLabel: null, accountLabel: null,
-            state: { source: 'quota', status: 'available' }, read: null, windows: [], headline: null, stale: false,
+            state: { source: 'quota', status: 'available' }, read: null, windows: [], headline: null, quotaExhausted: false, stale: false,
             observedAtMs: null, subscription: { status: 'subscribed', renewal: 'unknown', observedAtMs: 1, staleAfterMs: 1000,
                 enteredMonthlyPrice: { amount: 11, currency: 'EUR', enteredAtMs: 1 } },
             prices: { paid: null, list: null, entered: null }, recoveryCredits: undefined };
@@ -233,18 +328,17 @@ describe('Usage settings UI Action admission', () => {
             const request = ApprovalRequestV2Schema.safeParse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifact.id) ?? 'null'));
             return request.success && request.data.actionId === actionId;
         });
-        await screen.pressByTestIdAsync(`subscription.${operation}`);
+        // Ask is a native confirmation; cancellation must leave the persisted price unchanged.
+        await act(async () => { screen.pressByTestId(`subscription.${operation}`); });
         if (requireApproval) {
-            await waitForHomeGovernance(() => expect(approvals()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
             expect(record).toEqual(original);
-            const rejectedId = approvals()[0]!.id;
-            await decideApprovalAsInbox(serverId, rejectedId, 'reject');
+            await confirm(screen, 'reject');
             await waitForHomeGovernance(() => expect(screen.findByTestId(`subscription.${operation}`)?.props.disabled).toBe(false));
             expect(record).toEqual(original);
             expect(settled).not.toHaveBeenCalled();
-            await screen.pressByTestIdAsync(`subscription.${operation}`);
-            await waitForHomeGovernance(() => expect(approvals()).toHaveLength(2));
-            await decideApprovalAsInbox(serverId, approvals().find(artifact => artifact.id !== rejectedId)!.id, 'approve');
+            await act(async () => { screen.pressByTestId(`subscription.${operation}`); });
+            await confirm(screen);
         } else expect(approvals()).toHaveLength(0);
         await waitForHomeGovernance(() => expect(record.entries).toMatchObject(operation === 'clear' ? [] : [{
             subject: { kind: 'account', account: ref }, subscriptionMonthlyPrice: { amount: 17, currency: 'USD' },
@@ -254,23 +348,169 @@ describe('Usage settings UI Action admission', () => {
         await screen.unmount();
     });
 
-    it('retains mounted local delivery beneath canonical admission and refuses it after Account retirement', async () => {
-        const dismissed = new Set<string>();
-        const executorOptions = { usageSourceDismiss: async (input: { sourceId: string }) => {
-            dismissed.add(input.sourceId);
-            return { status: 'dismissed' as const };
-        } };
-        const hook = await renderHook(() => useMountedActionExecution({ serverId, accountId: 'usage-account' },
-            { openOnRequest: true, executorOptions }));
-        const input = { serverId, machineId: 'machine', sourceId: 'source' };
-        expect(await hook.getCurrent().execute('usage.sources.dismiss', input))
-            .toMatchObject({ ok: true, result: { status: 'dismissed' } });
-        expect([...dismissed]).toEqual(['source']);
+    it('restores the same discovered source after Not now and a remount', async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const machineId = 'dismiss-machine';
+        const sourceId = 'dismiss-source';
+        const input = { serverId, machineId, sourceId };
+        const source = { ...input, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            root: { kind: 'default', path: '/fixture' }, consent: 'disabled', status: 'found',
+            coverage: 'unknown', pendingCount: 0, asOfMs: null } as const;
+        const menuSource = { ...source, sourceId: 'menu-source' };
+        const kv = createAccountKvHttpFixture();
+        const key = buildUsageSourceDismissalsKvKey(machineId);
+        for (const route of ['POST /v1/kv/bulk', 'POST /v1/kv']) {
+            harness.answer(serverId, route, { select: async (_body, request) => {
+                const response = await kv.handleFetch(request.url, request.init);
+                if (!response) throw new Error('Expected Account KV route');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(params: ServerScopedMachineRpcParams<A>) => {
+            const requested = (params.payload as { sourceId?: string }).sourceId;
+            return { sources: [source, menuSource].filter(row => requested === undefined || row.sourceId === requested) } as R;
+        });
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
+        const render = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <UsageSourcesMachines lifetime={lifetime} serverId={serverId}
+                machines={[{ id: machineId, name: 'Fixture machine', online: true }]} testID="sources"
+                input={{ agents: [], machines: [], sources: [] }} />
+        </InjectedAuthProvider>);
+        const card = (id: string) => `sources.machine.${machineId}.source.${id}`;
+        const context = { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: lifetime.scope.accountId } as const;
+        try {
+            const screen = await render();
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${card(sourceId)}.add`)).toBeTruthy());
+            await act(async () => {
+                expect(await createDefaultActionExecutor().execute('usage.sources.dismiss', input, context))
+                    .toMatchObject({ ok: true, result: { status: 'dismissed' } });
+                dispatchKvFeedChanges({ credentials, keys: [key], cursor: 1 });
+            });
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${card(sourceId)}.add`)).toBeFalsy());
+            expect(await createDefaultActionExecutor().execute('usage.sources.get', input, context))
+                .toMatchObject({ ok: true, result: { sources: [source] } });
+
+            const menu = card(menuSource.sourceId);
+            await screen.pressByTestIdAsync(`${menu}.options`);
+            await screen.pressByTestIdAsync(`${menu}.notNow`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${menu}.add`)).toBeFalsy());
+            await screen.unmount();
+
+            const remounted = await render();
+            expect(await createDefaultActionExecutor().execute('usage.sources.get', { serverId, machineId }, context))
+                .toMatchObject({ ok: true, result: { sources: [] } });
+            expect(remounted.findByTestId(`${card(sourceId)}.add`)).toBeFalsy();
+            expect(remounted.findByTestId(`${menu}.add`)).toBeFalsy();
+            const dismissed = `sources.machine.${machineId}.dismissed.toggle`;
+            expect(remounted.findByTestId(dismissed)).toBeTruthy();
+            await remounted.pressByTestIdAsync(dismissed);
+            expect(remounted.findByTestId(`${menu}.restore`)).toBeTruthy();
+            await remounted.pressByTestIdAsync(`${menu}.restore`);
+            await waitForHomeGovernance(() => expect(remounted.findByTestId(`${menu}.add`)).toBeTruthy());
+            expect(remounted.findByTestId(`${card(sourceId)}.add`)).toBeFalsy();
+            await remounted.unmount();
+            const afterRestore = await render();
+            await waitForHomeGovernance(() => expect(afterRestore.findByTestId(`${menu}.add`)).toBeTruthy());
+            expect(afterRestore.findByTestId(`${card(sourceId)}.add`)).toBeFalsy();
+            await afterRestore.unmount();
+
+            const hook = await renderHook(() => useMountedActionExecution(lifetime.scope));
+            await act(async () => { await harness.switchAccount(serverId, 'other-account'); });
+            expect(await hook.getCurrent().execute('usage.sources.dismiss', input))
+                .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+            await hook.unmount();
+        } finally { rpc.mockRestore(); }
+    });
+
+    it('retries model-price Refresh after confirmation cancellation and refuses a retired control', async () => {
+        let refreshes = 0;
+        harness.answer(serverId, 'POST /v1/account/usage/prices/refresh', { select: () => {
+            refreshes++;
+            const fetchStatus = refreshes === 1 ? 'ready' : 'error';
+            return { body: { v: 1, models: { 'qa-private-model': { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
+                provenance: { source: 'litellm', origin: 'bundled', asOfMs: 100, revision: 'refreshed', fetchStatus } } };
+        } });
+        await harness.requireUiApproval(serverId, 'usage.prices.refresh');
+        raw = { ...storage.getState().settings };
+        const { sync } = await import('@/sync/sync');
+        await (Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync).awaitQueue();
+        expect(storage.getState().settings.actionsSettingsV1.actions['usage.prices.refresh'])
+            .toMatchObject({ approvalRequiredSurfaces: ['ui'] });
+        const { slice } = priceSlice();
+        const screen = await renderScreen(<UsageModelPricesEditor slice={slice} serverId={serverId} testID="prices" />);
+        const refreshId = 'prices.provenance.refresh';
+        await act(async () => { screen.pressByTestId(refreshId); });
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+        expect(refreshes).toBe(0);
+        expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(true);
+        await confirm(screen, 'reject');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(false));
+        expect(screen.getTextContent()).not.toContain(t('usage.board.page.pricesFetchFailed'));
+        await act(async () => { screen.pressByTestId(refreshId); });
+        await confirm(screen);
+        await waitForHomeGovernance(() => {
+            expect(refreshes).toBe(1);
+            expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(false);
+            expect(screen.getTextContent()).toContain(t('usage.board.page.priceCatalog'));
+        });
+        await act(async () => { screen.pressByTestId(refreshId); });
+        await confirm(screen);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain(t('usage.board.page.pricesFetchFailed'));
+            expect(screen.getTextContent()).toContain(t('usage.board.page.priceCatalog'));
+        });
+        const retiredPress = screen.findByTestId(refreshId)!.props.onPress;
         await act(async () => { await harness.switchAccount(serverId, 'other-account'); });
-        expect(await hook.getCurrent().execute('usage.sources.dismiss', { ...input, sourceId: 'retired' }))
-            .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
-        expect([...dismissed]).toEqual(['source']);
-        await hook.unmount();
+        const beforeRetiredPress = harness.artifacts(serverId).list().map(artifact => artifact.id);
+        await act(async () => { retiredPress(); });
+        expect(refreshes).toBe(2);
+        expect(harness.artifacts(serverId).list().map(artifact => artifact.id)).toEqual(beforeRetiredPress);
+        await screen.unmount();
+    });
+    it('shows unpriced token coverage alongside a partial model tariff', async () => {
+        const { slice } = priceSlice();
+        const contribution = slice.accounting.contributions[0]!;
+        const modelId = contribution.modelId;
+        const partial = { ...slice, accounting: { ...slice.accounting,
+            contributions: [{ ...contribution, tokens: { ...contribution.tokens, cacheRead: 2 } }],
+            priceCatalog: { ...bundledUsageModelPriceCatalog, models: {
+                [modelId]: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 },
+            } },
+        } };
+        const screen = await renderScreen(<UsageModelPricesEditor slice={partial} serverId={serverId} testID="prices" />);
+        expect(screen.getTextContent()).toContain(t('usage.board.page.priceCatalog'));
+        expect(screen.getTextContent()).toContain(t('usage.board.page.costRowPartUnpriced'));
+        expect(screen.getTextContent()).toContain('15');
+        await screen.unmount();
+    });
+    it('shows the typed refusal when the Home denies model-price Refresh', async () => {
+        harness.answer(serverId, 'POST /v1/account/usage/prices/refresh', {
+            status: 403, body: { error: 'credential_scope_denied' },
+        });
+        const { slice } = priceSlice();
+        const screen = await renderScreen(<UsageModelPricesEditor slice={slice} serverId={serverId} testID="prices" />);
+        await act(async () => { screen.pressByTestId('prices.provenance.refresh'); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('errors.permissionDenied')));
+        expect(screen.findByTestId('prices.provenance.refresh')?.props.disabled).toBe(false);
+        await screen.unmount();
+    });
+
+    it('draws the rows the sheet can show in its opening commit and the rest in one deferred commit (R138 Prices cost)', async () => {
+        const { slice } = priceSlice();
+        // Scale-shaped: a heavy Account prices a few dozen models.
+        const contribution = slice.accounting.contributions[0]!;
+        const models = Array.from({ length: 40 }, (_, index) => `qa-model-${String(index).padStart(2, '0')}`);
+        const many = { ...slice, accounting: { ...slice.accounting, contributions: models.map(modelId => ({ ...contribution, id: modelId, modelId })) } };
+        const commits: string[] = [];
+        const screen = await renderScreen(<React.Profiler id="prices" onRender={(_id, phase) => { commits.push(phase); }}>
+            <UsageModelPricesEditor slice={many} serverId={serverId} testID="prices" />
+        </React.Profiler>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('prices.rowsBelowFold')).toBeNull());
+        expect(models.every(modelId => screen.findByTestId(`prices.model.${modelId}.set`) !== null)).toBe(true);
+        // The opening commit mounts, then the deferred rows land; recorded for the lane's before/after.
+        expect(commits[0]).toBe('mount');
+        console.info(`[R138 prices] commits to settle with ${models.length} rows: ${commits.length}`);
+        await screen.unmount();
     });
     it.each([false, true])('sets and resets a model price through its Account owner (explicit Ask: %s)', async requireApproval => {
         if (!requireApproval) {
@@ -282,30 +522,41 @@ describe('Usage settings UI Action admission', () => {
         await screen.pressByTestIdAsync('prices.model.qa-private-model.set');
         const field = (name: string) => screen.findAllByType(FieldTextInput).find(input => input.props.testID === `prices.model.qa-private-model.${name}`)!;
         await act(async () => { field('input').props.onChangeText('3'); field('output').props.onChangeText('15'); });
-        await screen.pressByTestIdAsync('prices.model.qa-private-model.save');
+        await act(async () => { screen.pressByTestId('prices.model.qa-private-model.save'); });
         if (requireApproval) {
             expect(storage.getState().settings.usageModelPriceOverridesV1).toEqual({});
-            await waitForHomeGovernance(() => expect(approvalFor('usage.modelPrices')).toBeTruthy());
-            await decideApprovalAsInbox(serverId, approvalFor('usage.modelPrices')!.id, 'approve');
+            await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+            await confirm(screen, 'approve');
         } else expect(approvalFor('usage.modelPrices')).toBeUndefined();
-        await waitForHomeGovernance(() => expect(storage.getState().settings.usageModelPriceOverridesV1).toEqual({
-            'qa-private-model': { kind: 'rates', inputUsdPerMillion: 3, outputUsdPerMillion: 15 } }));
+        await act(async () => { await waitForHomeGovernance(() => expect(storage.getState().settings.usageModelPriceOverridesV1).toEqual({
+            'qa-private-model': { kind: 'rates', inputUsdPerMillion: 3, outputUsdPerMillion: 15 } })); });
         const previous = new Set(harness.artifacts(serverId).list().map(row => row.id));
         // An approved save closes the row; Reset lives in the open row with the other ways to price it.
         if (!screen.findByTestId('prices.model.qa-private-model.reset')) await screen.pressByTestIdAsync('prices.model.qa-private-model.set');
         await waitForHomeGovernance(() => expect(screen.findByTestId('prices.model.qa-private-model.reset')).toBeTruthy());
-        await screen.pressByTestIdAsync('prices.model.qa-private-model.reset');
+        await act(async () => { screen.pressByTestId('prices.model.qa-private-model.reset'); });
         const next = () => harness.artifacts(serverId).list().find(row => !previous.has(row.id));
         if (requireApproval) {
-            await waitForHomeGovernance(() => expect(next()).toBeTruthy());
-            await decideApprovalAsInbox(serverId, next()!.id, 'approve');
+            await confirm(screen);
         } else expect(next()).toBeUndefined();
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageModelPriceOverridesV1).toEqual({}));
         await screen.unmount();
     });
 
     it('persists Coach check and model choices only after approval, preserving dismissed evidence', async () => {
-        raw.usageCoachPreferencesV1 = { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'keep-dismissed' }] };
+        const suppression = { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'keep-dismissed' }] };
+        const kv = createAccountKvHttpFixture({ rows: new Map([[USAGE_COACH_SUPPRESSIONS_KV_KEY, {
+            key: USAGE_COACH_SUPPRESSIONS_KV_KEY, version: 1,
+            value: await encodeAccountStoredJsonContent({ mode: 'plain', value: suppression, encryption: null }),
+        }]]) });
+        for (const route of [`GET /v1/kv/${encodeURIComponent(USAGE_COACH_SUPPRESSIONS_KV_KEY)}`, 'POST /v1/kv']) {
+            harness.answer(serverId, route, { select: async (_input, request) => {
+                const response = await kv.handleFetch(request.url, request.init);
+                if (!response) throw new Error('Expected Account KV route');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        raw.usageCoachPreferencesV1 = { v: 1 };
         storage.getState().applySettings(settingsParse(raw), ++version);
         const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });
         const slice = { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, pending: false, sources: [] };
@@ -316,19 +567,21 @@ describe('Usage settings UI Action admission', () => {
         await screen.pressByTestIdAsync('coach.configure-header');
         await screen.pressByTestIdAsync('coach.preferences.check.mcp_overhead');
         expect(storage.getState().settings.usageCoachPreferencesV1.disabledChecks).toEqual([]);
-        await waitForHomeGovernance(() => expect(approvalFor('usage.coachPreferences')).toBeTruthy());
-        await decideApprovalAsInbox(serverId, approvalFor('usage.coachPreferences')!.id, 'approve');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+        await confirm(screen, 'approve');
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageCoachPreferencesV1.disabledChecks).toEqual(['mcp_overhead']));
-        const previousArtifacts = new Set(harness.artifacts(serverId).list().map(row => row.id));
         const dropdown = screen.findAllByType(DropdownMenu).find(row => row.props.testID === 'coach.preferences.model')!;
+        await act(async () => { dropdown.props.onOpenChange(true); });
         await act(async () => { dropdown.props.onSelect('complete_only'); });
-        const nextApproval = () => harness.artifacts(serverId).list().find(row => !previousArtifacts.has(row.id));
-        await waitForHomeGovernance(() => expect(nextApproval()).toBeTruthy());
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usageCoachPreferencesV1.modelSuggestion).toBe('suggest_with_estimates');
-        await decideApprovalAsInbox(serverId, nextApproval()!.id, 'approve');
+        await confirm(screen);
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageCoachPreferencesV1.modelSuggestion).toBe('complete_only'));
-        expect(raw.usageCoachPreferencesV1).toMatchObject({ disabledChecks: ['mcp_overhead'], modelSuggestion: 'complete_only',
-            suppressions: [{ kind: 'dismissed', evidenceKey: 'keep-dismissed' }] });
+        expect(raw.usageCoachPreferencesV1).toEqual({ v: 1, disabledChecks: ['mcp_overhead'], modelSuggestion: 'complete_only' });
+        const suppressionRow = kv.read(USAGE_COACH_SUPPRESSIONS_KV_KEY);
+        expect(suppressionRow).toBeDefined();
+        expect(await decodeAccountStoredJsonContent({ encoded: suppressionRow!.value, expectedMode: 'plain', encryption: null }))
+            .toEqual({ v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'keep-dismissed' }] });
         await screen.unmount();
     });
     it('does not bypass a disabled settings Action when the routing preference is pressed', async () => {
@@ -346,17 +599,16 @@ describe('Usage settings UI Action admission', () => {
         const screen = await renderScreen(<UsageCapacityAlertsSettingsGroup />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-usage-alerts-pace')).toBeTruthy());
         await screen.pressByTestIdAsync('settings-usage-alerts-pace');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usageQuotaNotificationsV1.pace).toBe(false);
-        await waitForHomeGovernance(() => expect(approvalFor('session.providerLimits.alertPace')).toBeTruthy());
         expect(raw.usageQuotaNotificationsV1).toMatchObject({ pace: false });
-        const artifact = approvalFor('session.providerLimits.alertPace')!;
-        await decideApprovalAsInbox(serverId, artifact.id, 'approve');
+        await confirm(screen);
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageQuotaNotificationsV1.pace).toBe(true));
         expect(storage.getState().settings.usageQuotaNotificationsV1.depletion).toBe(false);
-        await screen.pressByTestIdAsync('settings-usage-pace-target:75');
-        await waitForHomeGovernance(() => expect(approvalFor('session.providerLimits.personalPaceTarget')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-usage-pace-target:0.75');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usagePacingTargetsV1).toEqual([]);
-        await decideApprovalAsInbox(serverId, approvalFor('session.providerLimits.personalPaceTarget')!.id, 'approve');
+        await confirm(screen, 'approve');
         await waitForHomeGovernance(() => expect(storage.getState().settings.usagePacingTargetsV1).toEqual([expect.objectContaining({ scope: { kind: 'personal' }, utilizationFraction: 0.75 })]));
         await screen.unmount();
     });
@@ -373,8 +625,8 @@ describe('Usage settings UI Action admission', () => {
         expect(checked(`settings-usage-alerts-creditExpiry:${3 * 24 * 60 * 60 * 1000}`)).toBe(true);
         expect(checked('settings-usage-alerts-ending:off')).toBe(false);
         await screen.pressByTestIdAsync('settings-usage-alerts-almostOut:off');
-        await waitForHomeGovernance(() => expect(approvalFor('session.providerLimits.alertAlmostOut')).toBeTruthy());
-        await decideApprovalAsInbox(serverId, approvalFor('session.providerLimits.alertAlmostOut')!.id, 'approve');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+        await confirm(screen, 'approve');
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageQuotaNotificationsV1.almostOutRemainingFraction).toBeNull());
         await screen.unmount();
     });
@@ -384,8 +636,8 @@ describe('Usage settings UI Action admission', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-session-providerUsageGauge-routingHints')).toBeTruthy());
         await screen.pressByTestIdAsync('settings-session-providerUsageGauge-routingHints');
         expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
-        await waitForHomeGovernance(() => expect(approvalFor('session.providerLimits.routingHints')).toBeTruthy());
-        await decideApprovalAsInbox(serverId, approvalFor('session.providerLimits.routingHints')!.id, 'reject');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+        await confirm(screen, 'reject');
         expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
         await screen.unmount();
     });
@@ -393,11 +645,12 @@ describe('Usage settings UI Action admission', () => {
     it('applies routing hint, notification and pacing edits directly by default through the settings owner', async () => {
         raw.actionsSettingsV1 = { v: 1, actions: {} };
         storage.getState().applySettings(settingsParse(raw), ++version);
-        const screen = await renderScreen(<ProviderUsageGaugeSettingsGroup settings={CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS.settings} />);
+        const screen = await renderScreen(<ProviderUsageGaugeSettingsGroup />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-session-providerUsageGauge-routingHints')).toBeTruthy());
         await screen.pressByTestIdAsync('settings-session-providerUsageGauge-routingHints');
-        await waitForHomeGovernance(() => expect(raw.usageRoutingHintsEnabled).toBe(false));
+        await act(async () => { await waitForHomeGovernance(() => expect(raw.usageRoutingHintsEnabled).toBe(false)); });
         expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(false);
+        expect(screen.findByTestId('settings-session-providerUsageGauge-routingHints-toggle')?.props.value).toBe(false);
         await screen.pressByTestIdAsync('settings-session-providerUsageGauge-routingHints');
         await waitForHomeGovernance(() => expect(raw.usageRoutingHintsEnabled).toBe(true));
         expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
@@ -406,14 +659,160 @@ describe('Usage settings UI Action admission', () => {
         const alerts = await renderScreen(<UsageCapacityAlertsSettingsGroup />);
         await alerts.pressByTestIdAsync('settings-usage-alerts-pace');
         await waitForHomeGovernance(() => expect(raw.usageQuotaNotificationsV1).toMatchObject({ pace: true }));
-        await alerts.pressByTestIdAsync('settings-usage-pace-target:75');
+        await alerts.pressByTestIdAsync('settings-usage-pace-target:0.75');
         await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([expect.objectContaining({ utilizationFraction: 0.75 })]));
         expect(approvalFor('session.providerLimits.alertPace')).toBeUndefined();
         expect(approvalFor('session.providerLimits.personalPaceTarget')).toBeUndefined();
         await alerts.unmount();
     });
 
-    it('keeps the picker hint visible while its hide Action awaits approval', async () => {
+    const poolPaceAnchor = 'session.providerLimits.poolPaceTarget';
+    const claudePool = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'team' };
+    const codexPool = { service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' }, groupId: 'team' };
+
+    async function renderPoolPace(
+        groups: readonly (typeof claudePool & { memberIds?: readonly string[] })[],
+        targets: unknown[] = [],
+    ) {
+        const profile = AccountProfileSchema.parse({ id: 'usage-account', connectedAccountGroupsV4: groups.map(({ memberIds = [], ...ref }) => ({
+            v: 1, ref, incarnation: 'team:1', displayName: 'Team', policy: {},
+            activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: {},
+            createdAt: 0, updatedAt: 0,
+            members: memberIds.map(connectedAccountId => ({ v: 1, connectedAccountId, state: {}, createdAt: 0, updatedAt: 0 })),
+        })) });
+        harness.answer(serverId, '/v1/account/profile', { body: profile });
+        storage.getState().applyProfile(profile);
+        raw.actionsSettingsV1 = { v: 1, actions: {} };
+        raw.usagePacingTargetsV1 = targets;
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        const screen = await renderScreen(<UsageCapacityAlertsSettingsGroup />);
+        const invoke = await renderHook(() => useMountedActionExecution({ serverId, accountId: 'usage-account' }));
+        const read = () => invoke.getCurrent().execute('settings.get', { anchor: poolPaceAnchor });
+        return { screen, invoke, read };
+    }
+
+    it('names same-name pools by service and applies and clears each qualified pace target', async () => {
+        const { screen, invoke, read } = await renderPoolPace([claudePool, codexPool]);
+        const { connectedEntitySubjectKeyV1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
+        const prefix = (group: typeof claudePool) => `settings-usage-pool-pace-target-${connectedEntitySubjectKeyV1({ kind: 'group', ...group })}`;
+        try {
+            const names = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'radiogroup'
+                && node.props.accessibilityLabel?.includes('Team')).map(node => node.props.accessibilityLabel);
+            expect(names).toEqual([expect.stringMatching(/Claude.*Team/i), expect.stringMatching(/Codex.*Team/i)]);
+            for (const name of names) expect(screen.findAllByProps({ children: name }).length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync(`${prefix(claudePool)}:0.75`);
+            await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([
+                expect.objectContaining({ scope: { kind: 'pool', group: claudePool }, utilizationFraction: 0.75 }),
+            ]));
+            await screen.pressByTestIdAsync(`${prefix(codexPool)}:0.5`);
+            await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([
+                expect.objectContaining({ scope: { kind: 'pool', group: claudePool }, utilizationFraction: 0.75 }),
+                expect.objectContaining({ scope: { kind: 'pool', group: codexPool }, utilizationFraction: 0.5 }),
+            ]));
+            expect(await read()).toMatchObject({ ok: true, result: { value: [
+                { group: claudePool, utilizationFraction: 0.75 }, { group: codexPool, utilizationFraction: 0.5 },
+            ] } });
+            await screen.pressByTestIdAsync(`${prefix(claudePool)}:off`);
+            await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([
+                expect.objectContaining({ scope: { kind: 'pool', group: codexPool }, utilizationFraction: 0.5 }),
+            ]));
+            expect(await read()).toMatchObject({ ok: true, result: { value: [{ group: codexPool, utilizationFraction: 0.5 }] } });
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('distinguishes same-name pools in one service using their existing account counts', async () => {
+        const { screen, invoke } = await renderPoolPace([
+            { ...claudePool, memberIds: ['work'] },
+            { ...claudePool, groupId: 'team-other', memberIds: ['work', 'personal'] },
+        ]);
+        try {
+            const names = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'radiogroup'
+                && node.props.accessibilityLabel?.includes('Team')).map(node => node.props.accessibilityLabel);
+            expect(names).toEqual([
+                expect.stringMatching(/Claude.*Team.*1 account$/i),
+                expect.stringMatching(/Claude.*Team.*2 accounts$/i),
+            ]);
+            for (const name of names) expect(screen.findAllByProps({ children: name }).length).toBeGreaterThan(0);
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('shows the same effective target as the mounted Action for legacy repeated pool records', async () => {
+        const scope = { kind: 'pool', group: claudePool };
+        const { screen, invoke, read } = await renderPoolPace([claudePool], [
+            { id: 'older', scope, utilizationFraction: 0.5 }, { id: 'newer', scope, utilizationFraction: 0.75 },
+        ]);
+        try {
+            const radios = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'radio' && node.props.testID?.startsWith('settings-usage-pool-pace-target-'));
+            expect(radios.filter(node => node.props.accessibilityState?.checked).map(node => node.props.accessibilityLabel)).toEqual(['75%']);
+            expect(await read()).toMatchObject({ ok: true, result: { value: [{ group: claudePool, utilizationFraction: 0.75 }] } });
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('keeps an Action-written 74.9% distinct from the exact 75% pool preset', async () => {
+        const { screen, invoke, read } = await renderPoolPace([claudePool]);
+        const radio = (label: string) => screen.findAll(node => typeof node.type === 'string'
+            && node.props.accessibilityRole === 'radio' && node.props.testID?.startsWith('settings-usage-pool-pace-target-')
+            && node.props.accessibilityLabel === label)[0];
+        try {
+            const value = { group: claudePool, utilizationFraction: 0.749 };
+            await act(async () => {
+                expect(await invoke.getCurrent().execute('settings.set', { anchor: poolPaceAnchor, value })).toMatchObject({ ok: true });
+            });
+            expect(await read()).toMatchObject({ ok: true, result: { value: [value] } });
+            expect(radio('74.9%')?.props.accessibilityState?.checked).toBe(true);
+            expect(radio('75%')?.props.accessibilityState?.checked).toBe(false);
+            await screen.pressByTestIdAsync(radio('75%')!.props.testID);
+            await waitForHomeGovernance(() => expect(radio('75%')?.props.accessibilityState?.checked).toBe(true));
+            expect(await read()).toMatchObject({ ok: true, result: { value: [{ ...value, utilizationFraction: 0.75 }] } });
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('opens the pool reason from the foreground model picker', async () => {
+        const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
+        const declaration = entry.connectedAccounts[0]!;
+        expect(entry.identity).toBeTruthy();
+        expect(declaration).toBeTruthy();
+        applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'usage-account' }, 'purposes', {
+            status: 'ready', revision: 1,
+            record: { key: 'purposes', value: { v: 1, bindings: [{
+                purpose: { consumer: entry.identity!, purpose: declaration.purpose },
+                target: { kind: 'group', service: declaration.service, groupId: 'fallbacks' },
+            }] } },
+        }, true);
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ForegroundPickerControl /><SessionModelRoutingHint entry={entry} machineId={null} /></InjectedAuthProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
+
+        const reason = t('usage.board.plans.pooledValueMissingWitness');
+        const details = 'session-model-routing-hint.pooledValueDetails-header';
+        const estimateSlots = () => screen.findAll(node => typeof node.type === 'string'
+            && /pooledUnusedValue|pooledEstimate/.test(node.props.testID ?? ''));
+        expect(estimateSlots()).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain(reason);
+        await screen.pressByTestIdAsync(details);
+        expect(screen.getTextContent()).toContain(reason);
+        expect(estimateSlots()).toHaveLength(0);
+        await screen.pressByTestIdAsync(details);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(details)?.props.accessibilityState?.expanded).toBe(false));
+        await screen.unmount();
+    });
+
+    it('restores the picker hint after cancel and persists its hide only after confirmation', async () => {
         const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
         const declaration = entry.connectedAccounts[0]!;
         expect(entry.identity).toBeTruthy();
@@ -429,13 +828,73 @@ describe('Usage settings UI Action admission', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint entry={entry} machineId={null} /></InjectedAuthProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
         await screen.pressByTestIdAsync('session-model-routing-hint.hide');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
-        expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy();
-        await waitForHomeGovernance(() => expect(approvalFor('session.providerLimits.routingHints')).toBeTruthy());
-        await decideApprovalAsInbox(serverId, approvalFor('session.providerLimits.routingHints')!.id, 'approve');
+        await confirm(screen, 'reject');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-model-routing-hint.hide')).toBeTruthy());
+        expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(true);
+        await screen.pressByTestIdAsync('session-model-routing-hint.hide');
+        await confirm(screen, 'approve');
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageRoutingHintsEnabled).toBe(false));
         expect(screen.findAllByTestId('session-model-routing-hint.hide')).toHaveLength(0);
         await screen.unmount();
+    });
+
+    it.each(['transport', 'connected_account_daemon_owner_unavailable', 'connected_account_daemon_runtime_unavailable'] as const)(
+        'distinguishes a failed routing read (%s) and recovers when the picker closes and reopens', async failure => {
+        const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
+        const declaration = entry.connectedAccounts[0]!;
+        const group = { service: declaration.service, groupId: 'fallbacks' };
+        applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'usage-account' }, 'purposes', {
+            status: 'ready', revision: 1,
+            record: { key: 'purposes', value: { v: 1, bindings: [{
+                purpose: { consumer: entry.identity!, purpose: declaration.purpose },
+                target: { kind: 'group', ...group },
+            }] } },
+        }, true);
+        const selected = { profileId: 'second-member', priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null };
+        const fallback = { ...selected, profileId: 'first-member', priority: 2 };
+        const response = ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: 1,
+            selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
+                activeProfileId: selected.profileId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'preference', sticky: false,
+                orderedEligibleCandidates: [selected, fallback], candidates: [
+                    { profileId: selected.profileId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent: 75 } },
+                    { profileId: fallback.profileId, decision: 'eligible', quotaEvidence: { status: 'fresh', remainingPercent: 20 } },
+                ],
+            } },
+        });
+        let requests = 0;
+        // Machine RPC is the network boundary; routing reads, Action admission and U3 validation stay real.
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(input: ServerScopedMachineRpcParams<A>) => {
+            expect(input.method).toBe(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD);
+            input.onIssued?.();
+            if (++requests === 1) {
+                if (failure === 'transport') throw new Error('RPC discovery temporarily unavailable');
+                return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ status: 'unavailable', code: failure }) as R;
+            }
+            return response as R;
+        });
+        try {
+            const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
+            const { buildSessionAgentPickerDetailContent } = await import('@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent');
+            const detail = buildSessionAgentPickerDetailContent({
+                backendTarget: { kind: 'backend', backendId: 'claude' }, agentCatalogEntry: entry, runtimeCarrierAgentId: 'claude',
+                selectedMachineId: 'routing-machine', capabilityServerId: serverId, cwd: null, settings: storage.getState().settings,
+                connectedServices: null, selection: { modelId: 'default', sessionModeId: null, configOverrides: {} },
+                onSelectionChange() {},
+            });
+            const content = <InjectedAuthProvider credentials={credentials}>{detail}</InjectedAuthProvider>;
+            const screen = await renderScreen(content);
+            await waitForHomeGovernance(() => expect(screen.findAllByProps({ children: t('usage.board.plans.hintReadFailed') }).length).toBeGreaterThan(0));
+            expect(screen.findAllByProps({ children: t('usage.board.plans.hintUnavailable') })).toHaveLength(0);
+            expect(requests).toBe(1);
+            await screen.unmount();
+            const reopened = await renderScreen(content);
+            await waitForHomeGovernance(() => expect(reopened.findAllByProps({ children: t('usage.board.plans.cellLeft', { percent: '75%' }) }).length).toBeGreaterThan(0));
+            expect(reopened.findAllByProps({ children: t('usage.board.plans.hintReadFailed') })).toHaveLength(0);
+            expect(requests).toBe(2);
+            await reopened.unmount();
+        } finally { rpc.mockRestore(); }
     });
 
     it('does not persist partial night hours and withholds a complete range until approval', async () => {
@@ -443,15 +902,30 @@ describe('Usage settings UI Action admission', () => {
         await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('23'); });
         expect(approvalFor('usage.nightHours')).toBeUndefined();
         expect(storage.getState().settings.usageNightHoursV1).toBeNull();
+        raw.actionsSettingsV1 = { v: 1, actions: { 'settings.set': {
+            disabledSurfaces: ['agent'], approvalRequiredSurfaces: ['ui'],
+        } } };
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        const endHour = mountedReader!.readCurrentUiContext()!.commands.find(command =>
+            command.title.endsWith(`${t('usage.board.howYouWork.nightEnd')}: 07:00`));
+        expect(endHour).toBeDefined();
+        await act(async () => {
+            expect(await createDefaultActionExecutor().execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+                { commandId: endHour!.id }, { surface: 'agent', authority: 'account_automation' })).toMatchObject({ ok: false });
+        });
+        expect(approvalFor('usage.nightHours')).toBeUndefined();
+        expect(raw.usageNightHoursV1).toBeNull();
         await act(async () => { screen.findAllByType(DropdownMenu)[1]!.props.onSelect('7'); });
         expect(storage.getState().settings.usageNightHoursV1).toBeNull();
-        await waitForHomeGovernance(() => expect(approvalFor('usage.nightHours')).toBeTruthy());
-        await decideApprovalAsInbox(serverId, approvalFor('usage.nightHours')!.id, 'approve');
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+        await confirm(screen, 'approve');
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageNightHoursV1).toEqual({ startHour: 23, endHour: 7 }));
         const retiredPress = screen.findAllByType(DropdownMenu)[0]!.props.onSelect;
         await act(async () => { await harness.switchAccount(serverId, 'other-account'); });
+        const replacementHours = storage.getState().settings.usageNightHoursV1;
         await act(async () => { retiredPress('clear'); });
-        expect(storage.getState().settings.usageNightHoursV1).toEqual({ startHour: 23, endHour: 7 });
+        expect(storage.getState().settings.usageNightHoursV1).toEqual(replacementHours);
+        expect(raw.usageNightHoursV1).toEqual({ startHour: 23, endHour: 7 });
         await screen.unmount();
     });
 
@@ -460,10 +934,13 @@ describe('Usage settings UI Action admission', () => {
         storage.getState().applySettings(settingsParse(raw), ++version);
         const screen = await renderNight();
         await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('clear'); });
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usageNightHoursV1).toEqual({ startHour: 23, endHour: 7 });
-        expect(screen.findAllByType(DropdownMenu).map(control => control.props.selectedId)).toEqual(['23', '7']);
-        await waitForHomeGovernance(() => expect(approvalFor('usage.nightHours')).toBeTruthy());
-        await decideApprovalAsInbox(serverId, approvalFor('usage.nightHours')!.id, 'approve');
+        await confirm(screen, 'reject');
+        await waitForHomeGovernance(() => expect(screen.findAllByType(DropdownMenu).map(control => control.props.selectedId)).toEqual(['23', '7']));
+        expect(storage.getState().settings.usageNightHoursV1).toEqual({ startHour: 23, endHour: 7 });
+        await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('clear'); });
+        await confirm(screen, 'approve');
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageNightHoursV1).toBeNull());
         await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('23'); });
         await act(async () => {

@@ -3,7 +3,7 @@ import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFail
 
 import { withUiPromptLibraryArtifactStore } from './promptLibraryArtifactStore';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ArtifactFolderCreateActionInputV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionSchemasV1';
 
 function readPromptDocActionOutput(result: ActionExecuteResult): unknown {
@@ -12,7 +12,7 @@ function readPromptDocActionOutput(result: ActionExecuteResult): unknown {
       const details = ArtifactOrganizationMutationFailureDetailsV1Schema.safeParse(result.details);
       if (details.success) throw new ArtifactOrganizationMutationFailureV1(details.data);
     }
-    throw Object.assign(new Error(result.error), { code: result.errorCode, result });
+    throw createActionExecuteFailureError(result);
   }
   return result.result;
 }
@@ -69,7 +69,14 @@ export async function updatePromptDoc(
 export async function duplicatePromptDoc(artifactId: string, options?: Readonly<{
   serverId?: string | null; expectedAccountId?: string; signal?: AbortSignal; executeAction?: MountedAuthoringActionExecute;
 }>): Promise<string> {
-  return await withUiPromptLibraryArtifactStore(async (store, account) => {
+  const { executeBeforeDefaultActionCapture } = await import('@/sync/ops/actions/defaultActionExecutor');
+  return executeBeforeDefaultActionCapture('prompt_doc.create', {}, {
+    surface: 'ui', serverId: options?.serverId ?? undefined, expectedAccountId: options?.expectedAccountId,
+    signal: options?.signal,
+  }, result => {
+    readPromptDocActionOutput(result);
+    throw new Error('prompt_doc_duplicate_receipt_unavailable');
+  }, () => withUiPromptLibraryArtifactStore(async (store, account) => {
     const existing = await store.read(artifactId, { signal: options?.signal });
     if (existing?.header?.kind !== 'prompt_doc.v2')
       throw new Error('prompt_doc_invalid_kind');
@@ -100,5 +107,5 @@ export async function duplicatePromptDoc(artifactId: string, options?: Readonly<
         });
       }),
     });
-  }, options);
+  }, options));
 }

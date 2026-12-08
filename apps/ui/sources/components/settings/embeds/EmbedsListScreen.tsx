@@ -1,5 +1,9 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
+import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { RefreshControl } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -8,7 +12,6 @@ import { resolveApiTokenListPresentation, resolveApiTokenOperationErrorMessageKe
 import { useApiTokenSettingsScopeController } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
 import { useApiTokenSettingsClock } from '@/components/settings/apiTokens/useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from '@/components/settings/apiTokens/useApiTokenSettingsControllerState';
-import { EmbedLivePreview } from './EmbedLivePreview';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -36,6 +39,7 @@ export const EmbedsListScreen = React.memo(function EmbedsListScreen() {
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
     const embeds = React.useMemo(() => state.tokens.filter(isEmbedToken), [state.tokens]);
+    const selection = useApiTokenListSelection(embeds);
     const presentation = resolveApiTokenListPresentation({ ...state, tokens: embeds });
     const names = useEmbedSummaryNames();
     const nowMs = useApiTokenSettingsClock(embeds, useHostActivelyViewed());
@@ -45,11 +49,13 @@ export const EmbedsListScreen = React.memo(function EmbedsListScreen() {
         if (result !== true) fireAndForget(result, { tag });
     }, [router]);
     const openNew = React.useCallback(() => push(EMBEDS_NEW_PATH, 'EmbedsListScreen.new'), [push]);
-    const openEmbed = React.useCallback((token: AccountApiTokenSummaryV1) => push(embedDetailPath(token.tokenId), 'EmbedsListScreen.open'), [push]);
+    usePublishPageCreateAction({ label: t('settingsEmbeds.newEmbed'), testID: 'settings-embeds-new', onPress: openNew });
+    const openEmbed = React.useCallback((token: ApiTokenSettingsToken) => push(embedDetailPath(token.tokenId), 'EmbedsListScreen.open'), [push]);
     const empty = presentation === 'empty' || presentation === 'emptyWithRetry';
     const stale = presentation === 'listWithRetry' || presentation === 'emptyWithRetry';
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <ItemList
             refreshControl={(
                 <RefreshControl
@@ -61,7 +67,7 @@ export const EmbedsListScreen = React.memo(function EmbedsListScreen() {
         >
             <SettingsPageHeader
                 description={t('settingsEmbeds.purpose')}
-                primaryAction={empty ? undefined : { title: t('settingsEmbeds.newEmbed'), icon: 'plus', testID: 'settings-embeds-new', onPress: openNew }}
+                primaryAction={empty ? undefined : { title: t('settingsEmbeds.newEmbed'), icon: 'plus', testID: 'settings-embeds-new', shortcutCommandId: 'session.new', onPress: openNew }}
             />
             {stale ? (
                 // Under the header, in the page column, without a sheet of its own.
@@ -93,20 +99,22 @@ export const EmbedsListScreen = React.memo(function EmbedsListScreen() {
                 <EmptyState
                     testID="settings-embeds-empty"
                     layout="page"
-                    variant="add"
-                    icon={<EmbedLivePreview presentation="illustration" style={null} ui={{ attachments: false }} newChat={false} />}
+                    scene="handoff"
                     title={t('settingsEmbeds.emptyTitle')}
                     subtitle={t('settingsEmbeds.emptyBody')}
-                    primaryAction={{ label: t('settingsEmbeds.newEmbed'), onPress: openNew, testID: 'settings-embeds-empty-new' }}
+                    primaryAction={{ label: t('settingsEmbeds.newEmbed'), onPress: openNew, testID: 'settings-embeds-empty-new', shortcutCommandId: 'session.new' }}
                 />
             ) : null}
             {embeds.length > 0 ? (
                 <ItemGroup title={t('settingsEmbeds.yourEmbeds')}>
                     {embeds.map((token) => (
-                        <EmbedRow key={token.tokenId} token={token} names={names} nowMs={nowMs} variant="page" onPress={openEmbed} />
+                        <EmbedRow key={token.tokenId} token={token} multiSelection={selection} names={names} nowMs={nowMs} variant="page" onPress={openEmbed} />
                     ))}
                 </ItemGroup>
             ) : null}
+            <SelectionActionBarReserve store={selection} />
         </ItemList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={embeds} testID="settings-embeds-selection" />
+        </CollectionRowSelectionScope>
     );
 });

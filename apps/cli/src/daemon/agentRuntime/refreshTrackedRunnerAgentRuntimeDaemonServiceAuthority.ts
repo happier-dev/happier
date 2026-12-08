@@ -20,11 +20,11 @@ import {
   resolveSessionRunnerEntrypointIdentityFromProcessCommand,
 } from '@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import type { TrackedSession } from '@/daemon/types';
+import { logger } from '@/ui/logger';
 import { resolveTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import {
-  readSessionMarkerForPid,
-  updateSessionMarkerRunnerAgentSourceCustody,
-  updateSessionMarkerRunnerManagedDependencyRetention,
+  readSessionMarker,
+  updateSessionMarkerRunnerAgentCustody,
   updateSessionMarkerRunnerManagedProviderAuthority,
 } from '@/daemon/sessionRegistry';
 import {
@@ -234,10 +234,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       retention: RunnerManagedDependencyRetentionV1;
       release(): void;
     }>>;
-    persistRunnerManagedDependencyRetention?:
-      typeof updateSessionMarkerRunnerManagedDependencyRetention;
-    persistRunnerAgentSourceCustody?:
-      typeof updateSessionMarkerRunnerAgentSourceCustody;
+    persistRunnerAgentCustody?: typeof updateSessionMarkerRunnerAgentCustody;
     attachRunnerRetainedPluginGenerations?:
       typeof attachExactRunnerRetainedPluginGenerations;
     readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
@@ -263,6 +260,11 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
   document: AgentRuntimeDaemonServiceAuthorityDocumentV2;
 }>> {
   const sessionId = input.sessionId.trim();
+  const reportAuthorityPhase = (phase: string): void => {
+    logger.debug('[DAEMON RUN] Canonical Session authority phase', {
+      sessionId, pid: input.tracked.sessionRunnerPid ?? input.tracked.pid, phase,
+    });
+  };
   const authorityPath =
     input.tracked.agentRuntimeDaemonServiceAuthorityFilePath;
   if (!sessionId || !authorityPath) {
@@ -278,6 +280,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       'Runner Agent daemon-service authority session identity changed',
     );
   }
+  reportAuthorityPhase('runner_identity.begin');
   const runner = await resolveTrackedRunnerIdentity({
     tracked: input.tracked,
     ...(input.readProcessIdentityByPidFn
@@ -287,6 +290,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
         }
       : {}),
   });
+  reportAuthorityPhase('runner_identity.end');
   const paths = resolvePluginStorePaths({
     happyHomeDir: input.happyHomeDir,
   });
@@ -316,7 +320,9 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
   const trackedManagedProviderCleanupAuthority =
     input.tracked.runnerManagedDependencyRetentionV1
       ?.adoptedManagedProviderAuthority;
-  const persistedMarker = await readSessionMarkerForPid(runner.pid);
+  reportAuthorityPhase('marker_read.begin');
+  const persistedMarker = await readSessionMarker(input.tracked.trackingKey);
+  reportAuthorityPhase('marker_read.end');
   const persistedMarkerIsExact = Boolean(
     persistedMarker
     && persistedMarker.happySessionId === sessionId
@@ -366,6 +372,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       );
     }
   }
+  reportAuthorityPhase('existing_authority.begin');
   const reusableAuthority = await readReusableExistingAuthority({
     happyHomeDir: input.happyHomeDir,
     publicReleaseRing: input.publicReleaseRing,
@@ -375,6 +382,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
     readPluginHardRevocationRevision,
     readPluginImmutableGenerationIntegrityCurrentness,
   });
+  reportAuthorityPhase('existing_authority.end');
   if (reusableAuthority?.status === 'hardRevoked') {
     throw new Error(
       'Reattached Runner Agent daemon-service authority is hard-revoked',
@@ -403,6 +411,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       'Reattached Runner Agent daemon-service authority is unavailable',
     );
   }
+  reportAuthorityPhase('retained_agent.begin');
   const selectedRetainedAgent = reusable?.retainedAgent ?? await (async () => {
     const agentId = resolveTrackedRunnerAgentId({
       tracked: input.tracked,
@@ -416,6 +425,8 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       agentId,
     });
   })();
+  reportAuthorityPhase('retained_agent.end');
+  reportAuthorityPhase('attestation.begin');
   const retainedAgent = await attestFreshRunnerAgentBinding({
     binding: selectedRetainedAgent,
     paths,
@@ -424,6 +435,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       ? { moduleUrl: input.bundledAttestationModuleUrl }
       : {}),
   });
+  reportAuthorityPhase('attestation.end');
   const retainedAgentCurrentnessProof =
     resolveRetainedAgentCurrentnessProof(retainedAgent);
   if (
@@ -445,10 +457,12 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
     ?? await readPluginHardRevocationRevision(
       retainedAgent.pluginId,
     );
+  reportAuthorityPhase('retention_reservation.begin');
   const managedDependencyReservation =
     reusable
       ? null
       : await input.reserveManagedDependencyRetention?.(retainedAgent);
+  reportAuthorityPhase('retention_reservation.end');
   const runnerManagedDependencyRetentionV1 =
     withRunnerManagedProviderAuthorityRetention(
       reusable
@@ -461,6 +475,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       adoptedManagedProviderAuthority ?? null,
   );
   try {
+    reportAuthorityPhase('custody_attachment.begin');
     const custodyPersisted = await (
       input.attachRunnerRetainedPluginGenerations
       ?? attachExactRunnerRetainedPluginGenerations
@@ -481,50 +496,28 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
             .adoptedManagedProviderAuthority.sourceCustody.immutableGenerationId]
           : []),
       ],
-      attach: async () => {
-        if (
-          !await (
-            input.persistRunnerAgentSourceCustody
-            ?? updateSessionMarkerRunnerAgentSourceCustody
-          )({
-            pid: runner.pid,
-            sessionId,
-            processCommandHash: runner.processCommandHash,
-            processStartTimeMs: runner.processStartTimeMs,
-            sourceCustody: retainedAgent.sourceCustody,
-          })
-        ) {
-          throw new Error(
-            'Runner Agent source custody retention attachment is unavailable',
-          );
-        }
-        if (
-          !await (
-            input.persistRunnerManagedDependencyRetention
-            ?? updateSessionMarkerRunnerManagedDependencyRetention
-          )({
-            pid: runner.pid,
-            sessionId,
-            processCommandHash: runner.processCommandHash,
-            processStartTimeMs: runner.processStartTimeMs,
-            retention: runnerManagedDependencyRetentionV1,
-          })
-        ) {
-          throw new Error(
-            'Runner Agent managed-dependency retention attachment is unavailable',
-          );
-        }
-        return true;
-      },
+      attach: async () => await (
+        input.persistRunnerAgentCustody ?? updateSessionMarkerRunnerAgentCustody
+      )({
+        pid: runner.pid,
+        trackingKey: input.tracked.trackingKey,
+        sessionId,
+        processCommandHash: runner.processCommandHash,
+        processStartTimeMs: runner.processStartTimeMs,
+        sourceCustody: retainedAgent.sourceCustody,
+        retention: runnerManagedDependencyRetentionV1,
+      }),
     });
     if (!custodyPersisted) {
       throw new Error(
         'Runner Agent generation custody attachment is unavailable',
       );
     }
+    reportAuthorityPhase('custody_attachment.end');
   } finally {
     managedDependencyReservation?.release();
   }
+  reportAuthorityPhase('authority_publication.begin');
   const published =
     await publishAgentRuntimeDaemonServiceAuthority({
       happyHomeDir: input.happyHomeDir,
@@ -537,6 +530,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
       readPluginHardRevocationRevision,
       httpPort: input.httpPort,
     });
+  reportAuthorityPhase('authority_publication.end');
   input.tracked.agentRuntimeDaemonServiceCapabilityHash =
     published.capabilityDigest;
   input.tracked.runnerAgentSourceCustodyV1 = retainedAgent.sourceCustody;
@@ -547,6 +541,7 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
         ?? trackedManagedProviderCleanupAuthority
         ?? null,
     );
+  reportAuthorityPhase('published_currentness.begin');
   const retainedAgentCurrent =
     (
       retainedAgent.sourceCustody.kind !== 'managed'
@@ -581,11 +576,13 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
         === published.capabilityDigest
     ) {
       delete input.tracked.agentRuntimeDaemonServiceCapabilityHash;
+      delete input.tracked.agentRuntimeDaemonServiceNativeRealtimeAdmission;
       clearTrackedRunnerAgentDaemonServiceAdmission(input.tracked);
     }
     if (adoptedManagedProviderAuthority && !retainedProviderCurrent) {
       await updateSessionMarkerRunnerManagedProviderAuthority({
         pid: runner.pid,
+        trackingKey: input.tracked.trackingKey,
         sessionId,
         processCommandHash: runner.processCommandHash,
         processStartTimeMs: runner.processStartTimeMs,
@@ -609,5 +606,6 @@ export async function refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority(
     );
   }
   delete input.tracked.runnerAgentBootstrapIdentity;
+  reportAuthorityPhase('published_currentness.end');
   return published;
 }

@@ -1,3 +1,4 @@
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -29,7 +30,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const nextKey = randomBytes(32);
         const content = { host: "old-host", displayName: "User edit", finitePolicyV1: { accepting: false, runAtMost: 2 } };
         const daemonState = { status: "running", pid: 42 };
-        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes });
+        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes });
         const encode = (value: unknown, key: Uint8Array) => Buffer.from(encryptWithDataKey(value, key)).toString("base64");
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, metadata: encode(content, oldKey), metadataVersion: 2,
@@ -47,8 +48,9 @@ describe("Machine content key transition (real route and SQLite)", () => {
             expect(committed.statusCode).toBe(200);
             expect(committed.json()).toMatchObject({ kind: "committed", machine: { ...next, metadataVersion: 3, daemonStateVersion: 4 } });
             const stored = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
-            expect(decryptWithDataKey(Buffer.from(stored.metadata, "base64"), nextKey)).toEqual(content);
-            expect(decryptWithDataKey(Buffer.from(stored.daemonState!, "base64"), nextKey)).toEqual(daemonState);
+            const decoded = decodeMachineStoredContent(stored);
+            expect(decryptWithDataKey(Buffer.from(decoded.metadata, "base64"), nextKey)).toEqual(content);
+            expect(decryptWithDataKey(Buffer.from(decoded.daemonState!, "base64"), nextKey)).toEqual(daemonState);
             expect(published.mock.calls.map(([event]) => event.payload.body).filter((body) => body.t === "update-machine")).toEqual([
                 expect.objectContaining({ machineId: machine.id, dataEncryptionKey: next.dataEncryptionKey,
                     keyBasis: { dataEncryptionKey: next.dataEncryptionKey, metadataVersion: 3, daemonStateVersion: 4 },
@@ -233,7 +235,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null,
         } });
         const expected = { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 };
-        const next = { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes })).toString("base64"), metadata: machine.metadata, daemonState: null };
+        const next = { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes })).toString("base64"), metadata: machine.metadata, daemonState: null };
         const malformedEnvelope = Buffer.from(next.dataEncryptionKey, "base64");
         malformedEnvelope[0] = 255;
         await withAuthenticatedTestApp(machinesRoutes, async (app) => {

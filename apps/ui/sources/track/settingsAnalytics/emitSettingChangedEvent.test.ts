@@ -2,7 +2,7 @@ import { LlmTaskRunnerConfigV1Schema } from '@happier-dev/protocol/llm/tasks/llm
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 const mocks = vi.hoisted(() => ({
     tracking: {
@@ -18,7 +18,7 @@ vi.mock('@/track', () => ({
 }));
 
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
-import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { localSettingsDefaults, localSettingsParse } from '@/sync/domains/settings/localSettings';
 import {
     readLocalConversationVoiceSettings,
     voiceSettingsParse,
@@ -294,32 +294,18 @@ describe('emitAccountSettingChangedEvents', () => {
         expect(mocks.tracking.flush).not.toHaveBeenCalled();
     });
 
-    it('captures derived compact-view analytics with the correct boolean value kind', () => {
+    it('emits and flushes nothing when analyticsOptOut is true', () => {
         emitAccountSettingChangedEvents({
-            previousSettings: {
-                ...settingsDefaults,
-                sessionListDensity: 'detailed',
-            },
-            nextSettings: {
-                ...settingsDefaults,
-                sessionListDensity: 'cozy',
-            },
+            previousSettings: { ...settingsDefaults, analyticsOptOut: false },
+            nextSettings: { ...settingsDefaults, analyticsOptOut: true },
             source: 'ui',
         });
 
-        expect(mocks.tracking.capture).toHaveBeenCalledWith(
-            'setting_changed',
-            expect.objectContaining({
-                setting_key: 'compact_session_view',
-                scope: 'derived',
-                identity_scope: 'person',
-                source: 'ui',
-                value_kind: 'boolean',
-                prev_value: false,
-                next_value: true,
-            }),
-        );
+        expect(mocks.tracking.capture).not.toHaveBeenCalled();
+        expect(mocks.tracking.identify).not.toHaveBeenCalled();
+        expect(mocks.tracking.flush).not.toHaveBeenCalled();
     });
+
 });
 
 describe('emitLocalSettingChangedEvents', () => {
@@ -330,42 +316,37 @@ describe('emitLocalSettingChangedEvents', () => {
         mocks.tracking.flush.mockResolvedValue(undefined);
     });
 
-    it('captures bucketed pane size and acknowledged CLI count changes through canonical local analytics serializers', () => {
+    it('captures bucketed preferences without publishing retained device history', () => {
         emitLocalSettingChangedEvents({
-            previousSettings: { ...localSettingsDefaults, sidebarWidthPx: 420 },
-            nextSettings: {
+            previousSettings: { ...localSettingsDefaults, petsCompanionSizeScale: 1 },
+            nextSettings: localSettingsParse({
                 ...localSettingsDefaults,
-                sidebarWidthPx: 220,
+                petsCompanionSizeScale: 1.5,
                 acknowledgedCliVersions: {
                     'machine-a': '1.2.3',
                     'machine-b': '2.0.0',
                 },
-            },
+            }),
             source: 'ui',
         });
 
         expect(mocks.tracking.capture).toHaveBeenCalledWith(
             'setting_changed',
             expect.objectContaining({
-                setting_key: 'sidebarWidthPx',
+                setting_key: 'petsCompanionSizeScale',
                 scope: 'local_setting',
                 identity_scope: 'device_user',
                 source: 'ui',
                 value_kind: 'bucket',
-                prev_value: 'medium',
-                next_value: 'small',
+                prev_value: 'default',
+                next_value: 'xlarge',
             }),
         );
 
-        expect(mocks.tracking.capture).toHaveBeenCalledWith(
+        expect(mocks.tracking.capture).not.toHaveBeenCalledWith(
             'setting_changed',
             expect.objectContaining({
                 setting_key: 'acknowledgedCliVersions',
-                scope: 'local_setting',
-                identity_scope: 'device_user',
-                source: 'ui',
-                prev_value: 0,
-                next_value: 2,
             }),
         );
         expect(mocks.tracking.flush).toHaveBeenCalledTimes(1);

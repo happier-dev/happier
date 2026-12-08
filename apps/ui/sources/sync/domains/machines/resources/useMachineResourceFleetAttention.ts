@@ -1,38 +1,30 @@
 import * as React from 'react';
-import { shallow } from 'zustand/shallow';
-import type { MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import type { MachineResourceAttentionV1, MachineResourceAutomaticActionV1, MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { collectMachineAttention } from '@/components/machines/attention/collectMachineAttention';
+import { useMachinePresenceSnapshot, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
+import { createMachineAttentionGroupReader } from '@/components/machines/attention/machineAttentionGroupReader';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineResourceKey } from './machineRpc';
+
+const inventorySelection = { fromInventory: (machine: Machine): Machine => machine };
 
 export type MachineResourceFleetAttention = Readonly<{
     accountScope: ServerAccountScope | null;
     needsYou: readonly MachineResourceKey[];
     look: readonly Readonly<{ machineKey: string; reasonKey: string }>[];
+    /** Machines whose published managed services are failing, as their rows show them (TH MB-2). */
+    failingServices: readonly string[];
     /** Positive sampler evidence: absence from look alone may instead mean offline or unknown. */
     reportingMachineKeys: readonly string[];
-    lastAutomaticActionAt: number | null;
+    lastAutomaticAction: Readonly<{ machineKey: MachineResourceKey; action: MachineResourceAutomaticActionV1 }> | null;
     headline: Readonly<{ machineKey: MachineResourceKey; reason: MachineResourceReasonV1 }> | null;
 }>;
-
-function sameFleetAttention(previous: MachineResourceFleetAttention, next: MachineResourceFleetAttention): boolean {
-    return shallow(previous.accountScope, next.accountScope)
-        && previous.lastAutomaticActionAt === next.lastAutomaticActionAt
-        && shallow(previous.reportingMachineKeys, next.reportingMachineKeys)
-        && previous.needsYou.length === next.needsYou.length
-        && previous.needsYou.every((key, index) => shallow(key, next.needsYou[index]))
-        && previous.look.length === next.look.length
-        && previous.look.every((entry, index) => shallow(entry, next.look[index]))
-        && shallow(previous.headline?.machineKey, next.headline?.machineKey)
-        // Admitted Reason V1 fields are primitives; preserve the typed projection.
-        && shallow(previous.headline?.reason, next.headline?.reason);
-}
 
 export function useMachineResourceFleetAttention(): MachineResourceFleetAttention {
     const { serverId } = useActiveServerSnapshot();
@@ -40,29 +32,48 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
     const scope = selectActiveServerAccountScopeForServer(activeAccountScope, serverId);
     const readMachines = React.useCallback(() => {
         const state = storage.getState();
-        return resolveServerScopedMachines({ serverId, activeServerId: serverId, activeMachines: Object.values(state.machines),
+        return resolveServerScopedMachines({ serverId, activeServerId: serverId, get activeMachines() { return Object.values(state.machines); },
             machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId }) ?? [];
     }, [serverId]);
-    const readSnapshot = React.useCallback((nowMs: number) => {
-        const machines = [...readMachines()].sort((left, right) => left.id.localeCompare(right.id));
-        const attention = collectMachineAttention([{ serverId, accountScope: scope, serverName: '', status: 'idle', machines }], nowMs);
+    const readDemandedInputs = React.useMemo(() => {
+        const read = createMachineAttentionGroupReader({ serverId, accountScope: scope });
+        return (nowMs: number, changed: ReadonlySet<Machine> | undefined, _previous: unknown, replacement?: PresenceInventoryReplacement<Machine>) =>
+            [read(nowMs, changed, readMachines, replacement)] as const;
+    }, [readMachines, scope, serverId]);
+    const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>, inputs?: ReturnType<typeof readDemandedInputs>) => {
         const needsYou: MachineResourceKey[] = [];
         const look: { machineKey: string; reasonKey: string }[] = [];
-        let lastAutomaticActionAt: number | null = null;
+        const failingServices: string[] = [];
+        const reportingMachineKeys: string[] = [];
+        let lastAutomaticAction: MachineResourceFleetAttention['lastAutomaticAction'] = null;
         let headline: MachineResourceFleetAttention['headline'] = null;
-        for (const entry of attention.entries) {
+        let headlineAttention: MachineResourceAttentionV1 | undefined;
+        for (const { report } of inputs?.[0].rows.values() ?? []) {
+            if (!report) continue;
+            const { entry, reporting } = report;
+            if (reporting) reportingMachineKeys.push(entry.key);
+            if ((entry.failingServices ?? 0) > 0) failingServices.push(entry.key);
+            const needsAttention = entry.attention.level === 'needs_you';
+            const action = entry.lastAutomaticAction;
+            if (!needsAttention && entry.attention.reasons.length === 0 && !action) continue;
             const machineKey = { serverId: entry.serverId, machineId: entry.machineId };
-            if (entry.attention.level === 'needs_you') needsYou.push(machineKey);
+            if (needsAttention) needsYou.push(machineKey);
             for (const reason of entry.attention.reasons) {
                 if (reason.level === 'look') look.push({ machineKey: entry.key, reasonKey: reason.key });
-                if (!headline || (headline.reason.level === 'look' && reason.level === 'needs_you')) headline = { machineKey, reason };
+                if (!headline || (headline.reason.level === 'look' && reason.level === 'needs_you')) {
+                    headline = { machineKey, reason };
+                    headlineAttention = entry.attention;
+                }
             }
-            if (entry.lastAutomaticAction) lastAutomaticActionAt = Math.max(lastAutomaticActionAt ?? 0, entry.lastAutomaticAction.at);
+            if (action && (!lastAutomaticAction || action.at > lastAutomaticAction.action.at)) {
+                lastAutomaticAction = { machineKey, action };
+            }
         }
-        return { accountScope: scope, needsYou, look, reportingMachineKeys: attention.reportingMachineKeys, lastAutomaticActionAt, headline };
-    }, [readMachines, serverId, scope]);
+        if (headline && headlineAttention) headline = { ...headline, reason: selectHeadlineReason(headlineAttention) ?? headline.reason };
+        return { accountScope: scope, needsYou, look, failingServices, reportingMachineKeys, lastAutomaticAction, headline };
+    }, [scope]);
     // Share presence's source-cached snapshot and expiry subscription. React's
     // consistency reads must not sample a new wall time before that source wakes.
     const targets = React.useMemo(() => [{ serverId }], [serverId]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, sameFleetAttention);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs, undefined, inventorySelection);
 }

@@ -1,5 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { carryActionFailureDiagnostic, readActionOutputDiagnostic, withActionFailureCauseDiagnostic, withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
@@ -8,19 +10,25 @@ import {
   FilesystemPreparedImportSchema, FilesystemPreparedExportSchema,
   type FilesystemUploadOutput, type FilesystemDownloadOutput, type FilesystemTransferCancelOutput, type FilesystemCopyOutput,
 } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { authorizeFilesystemPathWithinRoot } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { authorizeFilesystemPathWithinRoot, resolveFilesystemTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { filesystemPathComparisonKey, isFilesystemPathAbsolute, type FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { DirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { prepareWorkspaceFileExport, prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { createPreparedFilesystemEntryCopyDestination } from './preparedFilesystemEntryCopyDestination';
-import type { PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
+import { readFilesystemTransferErrorCode, type PreparedFilesystemReadFile, type PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import type { createFilesystemEffectTransferAdapter } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { logger } from '@/ui/logger';
 
 type TransferActionId = 'daemon.filesystem.upload' | 'daemon.filesystem.download' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.copy';
 type TransferActionOutput = FilesystemUploadOutput | FilesystemDownloadOutput | FilesystemTransferCancelOutput | FilesystemCopyOutput;
 
 export function projectPreparedFilesystemActionResult(result: TransferActionOutput): ActionExecuteResult {
-  return result.success ? { ok: true, result } : { ok: false, errorCode: result.errorCode ?? 'filesystem_transfer_failed', error: result.error };
+  if (result.success) return { ok: true, result };
+  const failureCause = readActionOutputDiagnostic(result)?.failureCause;
+  return carryActionFailureDiagnostic({ ok: false, errorCode: result.errorCode ?? 'filesystem_transfer_failed', error: result.error,
+    ...(failureCause ? { failureCause } : {}) }, result);
 }
 
 export function createPreparedFilesystemTransferActionExecutor(params: Readonly<{
@@ -35,14 +43,18 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
     const additionalAllowedDirs = kind === 'read' ? params.getAdditionalAllowedReadDirs?.() : params.getAdditionalAllowedWriteDirs?.();
     const admitted = authorizeFilesystemPathWithinRoot({ targetPath: path, rootPath,
       defaultDirectory: params.workingDirectory, accessPolicy: params.accessPolicy, additionalAllowedDirs });
-    if (!admitted.valid) throw new Error(admitted.error);
+    if (!admitted.valid) throw Object.assign(new Error(admitted.error), { code: admitted.errorCode });
     return { rootPath: admitted.rootPath, path: admitted.resolvedPath };
   };
   return async (args: Readonly<{ actionId: TransferActionId; input: unknown; context: ActionExecutorContext;
+    /** Host-private finite custody, independently of the retained root principal. */
+    requesterAccountId?: string;
+    admittedReadFile?: PreparedFilesystemReadFile;
+    nativeFilesystem?: ReturnType<typeof createFilesystemEffectTransferAdapter>;
     assertCurrentAuthority?: () => Promise<void> }>): Promise<TransferActionOutput> => {
     const failure = (error: string, errorCode: string): TransferActionOutput => args.actionId === 'daemon.filesystem.transfer.cancel'
       ? { success: false, error, errorCode } : transferFailure({ error, errorCode });
-    const requesterAccountId = args.context.externalActionCredential?.accountId ?? args.context.runtimeAccountId;
+    const requesterAccountId = args.requesterAccountId ?? args.context.externalActionCredential?.accountId ?? args.context.runtimeAccountId;
     if (!requesterAccountId) return failure('Filesystem requester admission is unavailable', 'FILESYSTEM_REQUESTER_REQUIRED');
     let onAbort: (() => void) | undefined;
     try {
@@ -64,10 +76,24 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
       if (!acceptance) return { success: false, status: 'failed', error: 'Filesystem transfer operation owner is unavailable', errorCode: 'FILESYSTEM_OPERATION_OWNER_REQUIRED' };
       if (args.actionId === 'daemon.filesystem.upload' || args.actionId === 'daemon.filesystem.copy') {
         const copy = args.actionId === 'daemon.filesystem.copy' ? FilesystemPreparedCopyInputSchema.parse(args.input) : null;
-        if (copy && (copy.destination.serverId !== args.context.serverId
-          || args.context.externalActionTarget?.kind !== 'machine'
-          || copy.destination.machineId !== args.context.externalActionTarget.machineId)) {
-          return failure('Prepared copy destination does not match the admitted target', 'target_unavailable');
+        const admittedTarget = args.context.externalActionTarget;
+        if (copy && (!args.context.serverId || !await isServerProfileHomeIdentity(args.context.serverId, copy.destination.serverId)
+          || admittedTarget?.kind !== 'machine' || copy.destination.machineId !== admittedTarget.machineId)) {
+          const reason = 'prepared_copy_destination_binding_mismatch';
+          logger.debugLocalFile('[filesystem-copy] Prepared destination does not match the admitted target', {
+            reason,
+            requestId: args.context.actionRequestId,
+            admittedServerProfileId: args.context.serverId,
+            destinationServerId: copy.destination.serverId,
+            admittedMachineId: admittedTarget?.kind === 'machine' ? admittedTarget.machineId : undefined,
+            destinationMachineId: copy.destination.machineId,
+          });
+          const phase = 'daemon.filesystem.copy.destination';
+          return withActionFailureCauseDiagnostic(
+            failure('Prepared copy destination does not match the admitted target', 'target_unavailable'),
+            { failureCause: { phase, errorClass: 'Error', errorCode: 'target_unavailable', nativeErrorReason: reason, httpStatus: null } },
+            phase,
+          );
         }
         if (copy && !isFilesystemPathAbsolute(copy.source.rootPath)) return failure('Prepared copy source root must be absolute', 'invalid_input');
         const input = copy ? { rootPath: copy.destination.rootPath, path: copy.destination.path, overwrite: copy.overwrite,
@@ -78,6 +104,7 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
           return failure('The admitted filesystem root cannot be replaced', 'FILESYSTEM_ROOT_PROTECTED');
         }
         const scope = { rootPath: target.rootPath, requesterAccountId, sourceId: input.source.sourceId,
+          ...(args.nativeFilesystem ? { nativeImport: args.nativeFilesystem.importSession } : {}),
           assertCurrentAuthority: async () => {
             args.context.signal?.throwIfAborted();
             await args.assertCurrentAuthority?.();
@@ -88,12 +115,16 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
           const entryTree = copy.source.entryTree;
           if (entryTree.expectation.kind === 'missing') return failure('Filesystem copy source is missing', 'source_missing');
           if (entryTree.expectation.kind === 'directory' && !copy.recursive) return failure('Directory copies require recursive=true', 'recursive_required');
-          const custody = createHappierTempDir({ purpose: 'filesystem-copy-destination' });
+          const nativeEntry = await args.nativeFilesystem?.prepareEntryDestination({ operationId: entryTree.operationId,
+            rootPath: target.rootPath, path: target.path, overwrite: copy.overwrite, recursive: copy.recursive,
+            expectation: entryTree.expectation });
+          const custody = nativeEntry?.stageId ?? createHappierTempDir({ purpose: 'filesystem-copy-destination' });
+          const importScope = nativeEntry ? { ...scope, nativeImport: nativeEntry.importSession } : scope;
           const imports: Array<{ transferId: string; prepared: Awaited<ReturnType<DirectTransferServerLifecycle['prepareImportSession']>>;
             settlement: ReturnType<DirectTransferServerLifecycle['waitForImportTransferSettlement']> }> = [];
           let retainCustody = false;
           const cancelAll = async () => {
-            await Promise.all(imports.map(record => params.lifecycle.abortImportSession({ uploadId: record.prepared.uploadId }, scope)));
+            await Promise.all(imports.map(record => params.lifecycle.abortImportSession({ uploadId: record.prepared.uploadId }, importScope)));
           };
           try {
             const descriptors = [{ transferId: entryTree.operationId, sizeBytes: copy.source.sizeBytes, manifestHash: `sha256:${copy.source.sha256}` }, ...entryTree.blobs];
@@ -101,9 +132,9 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
             for (const descriptor of descriptors) {
               const prepared = await params.lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: custody,
                 path: join(custody, `payload-${imports.length}`), sizeBytes: descriptor.sizeBytes,
-                sha256: descriptor.manifestHash.slice('sha256:'.length), overwrite: false }, scope, custody);
+                sha256: descriptor.manifestHash.slice('sha256:'.length), overwrite: false }, importScope, custody);
               imports.push({ transferId: descriptor.transferId, prepared,
-                settlement: params.lifecycle.waitForImportTransferSettlement(prepared.uploadId, scope) });
+                settlement: params.lifecycle.waitForImportTransferSettlement(prepared.uploadId, importScope) });
             }
             onAbort = () => { void cancelAll().catch(() => undefined); };
             args.context.signal?.addEventListener('abort', onAbort, { once: true });
@@ -121,8 +152,9 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
               return { error: error instanceof Error ? error.message : 'Copy import failed', errorCode: code };
             });
             if (results) { retainCustody = results.errorCode === 'indeterminate'; await cancelAll(); return transferFailure(results); }
-            await mkdir(join(custody, 'recovery'));
-            const outcome = await createPreparedFilesystemEntryCopyDestination(params)({ operationId: entryTree.operationId,
+            if (!nativeEntry) await mkdir(join(custody, 'recovery'));
+            const outcome = nativeEntry ? await nativeEntry.apply(imports.map(record => ({ transferId: record.transferId,
+              uploadId: record.prepared.uploadId }))) : await createPreparedFilesystemEntryCopyDestination(params)({ operationId: entryTree.operationId,
               rootPath: target.rootPath, path: target.path, requesterAccountId, overwrite: copy.overwrite, recursive: copy.recursive,
               expectation: entryTree.expectation, stagingDirectory: join(custody, 'stage'), recoveryDirectory: join(custody, 'recovery'),
               requestPayload: async request => {
@@ -135,7 +167,8 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
             if (outcome.status === 'restored') return failure('Filesystem copy failed and the destination was restored', 'filesystem_copy_restored');
             return { success: true, status: 'completed', sourceId: copy.source.sourceId, path: target.path, expectation: entryTree.expectation };
           } finally {
-            if (!retainCustody) { await cancelAll().catch(() => undefined); await removeHappierTempDirAsync(custody); }
+            if (nativeEntry) { await cancelAll().catch(() => undefined); await nativeEntry.dispose(retainCustody); }
+            else if (!retainCustody) { await cancelAll().catch(() => undefined); await removeHappierTempDirAsync(custody); }
           }
         }
         const prepared = await params.lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: target.rootPath,
@@ -155,14 +188,46 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
           path: result.finalized.path, sizeBytes: result.finalized.sizeBytes, sha256: result.sha256 };
       }
       const input = FilesystemDownloadInputSchema.parse(args.input);
-      const target = admittedPath(input.rootPath, input.path, 'read');
-      const scope: PreparedFilesystemTransferScope = { rootPath: target.rootPath, requesterAccountId, destinationId: input.destination.destinationId };
+      const grantedReadFile = args.admittedReadFile;
+      if (grantedReadFile && args.nativeFilesystem) {
+        // An acquired descriptor commits exact already-open bytes. The native
+        // child cannot adopt that descriptor through a path-only JSON request.
+        // Keep this case unavailable until the existing material frame carries
+        // those acquired bytes; ordinary native flat/tree paths remain usable.
+        await grantedReadFile.handle.close();
+        return failure('Native custody for the acquired file is unavailable', 'filesystem_transfer_custody_required');
+      }
+      if (grantedReadFile && input.format !== 'entry_tree') return failure(
+        'The acquired source requires its admitted entry transfer', 'filesystem_transfer_custody_required');
+      const target = grantedReadFile ? (() => {
+        const root = admittedPath(input.rootPath, input.rootPath, 'read').rootPath;
+        const requested = resolveFilesystemTargetPath({ targetPath: input.path, defaultDirectory: root });
+        if (!requested.valid || filesystemPathComparisonKey(root) !== filesystemPathComparisonKey(grantedReadFile.rootPath)
+          || filesystemPathComparisonKey(requested.resolvedPath) !== filesystemPathComparisonKey(grantedReadFile.path)) {
+          throw Object.assign(new Error('The acquired source does not match the requested transfer'), {
+            errorCode: 'filesystem_transfer_custody_required',
+          });
+        }
+        return { rootPath: root, path: grantedReadFile.path };
+      })() : admittedPath(input.rootPath, input.path, 'read');
+      const scope = { rootPath: target.rootPath, requesterAccountId, destinationId: input.destination.destinationId,
+        assertCurrentAuthority: async () => {
+          args.context.signal?.throwIfAborted();
+          await args.assertCurrentAuthority?.();
+          args.context.signal?.throwIfAborted();
+          admittedPath(input.rootPath, grantedReadFile ? input.rootPath : input.path, 'read');
+        } } satisfies PreparedFilesystemTransferScope;
+      await scope.assertCurrentAuthority?.();
+      const nativeExport = args.nativeFilesystem?.openEntryExport;
       const exported = input.format ? await prepareWorkspaceEntryExport({ lifecycle: params.lifecycle, accessPolicy: params.accessPolicy,
         additionalAllowedReadDirs: params.getAdditionalAllowedReadDirs?.(),
         rootPath: target.rootPath, path: target.path, operationId: acceptance.operationId, filesystemScope: scope,
-        assertCurrentAuthority: async () => { args.context.signal?.throwIfAborted(); admittedPath(input.rootPath, input.path, 'read'); } }) : null;
+        assertCurrentAuthority: scope.assertCurrentAuthority, admittedReadFile: args.admittedReadFile,
+        ...(nativeExport ? { nativeExport: () => nativeExport({ rootPath: target.rootPath,
+          path: target.path, operationId: acceptance.operationId }) } : {}) }) : null;
       const prepared = exported?.prepared ?? await prepareWorkspaceFileExport({ lifecycle: params.lifecycle, accessPolicy: params.accessPolicy,
-        request: { workingDirectory: target.rootPath, path: target.path, asZip: input.asZip, confinedToWorkingDirectory: true }, filesystemScope: scope });
+        request: { workingDirectory: target.rootPath, path: target.path, asZip: input.asZip, confinedToWorkingDirectory: true }, filesystemScope: scope,
+        ...(args.nativeFilesystem ? { nativeDownload: args.nativeFilesystem.openDownload } : {}) });
       const settlement = params.lifecycle.waitForFilesystemExportSettlement(prepared.transferId, scope);
       onAbort = () => params.lifecycle.clearPublishedTransfer(prepared.transferId, scope);
       args.context.signal?.addEventListener('abort', onAbort, { once: true });
@@ -175,9 +240,10 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
       return { success: true, status: 'completed', transferId: prepared.transferId, destinationId: input.destination.destinationId,
         name: prepared.name, sizeBytes: result.sizeBytes, sha256: result.manifestHash.slice('sha256:'.length) };
     } catch (error) {
-      const errorCode = error && typeof error === 'object' && 'errorCode' in error && typeof error.errorCode === 'string' ? error.errorCode
-        : error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'filesystem_transfer_failed';
-      return failure(error instanceof Error ? error.message : 'Filesystem transfer failed', errorCode);
+      const errorCode = readFilesystemTransferErrorCode(error, 'filesystem_transfer_failed');
+      const normalized = normalizeActionExecutorThrownError(error, args.actionId);
+      return withActionFailureDiagnostic(withActionFailureCauseDiagnostic(failure(normalized.error, errorCode), normalized, args.actionId),
+        { phase: args.actionId, causeKind: 'native_failure', error });
     } finally {
       if (onAbort) args.context.signal?.removeEventListener('abort', onAbort);
     }
@@ -185,6 +251,6 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
 }
 
 function transferFailure(result: Readonly<{ error: string; errorCode?: string }>): Extract<FilesystemUploadOutput, { success: false }> {
-  return { success: false, status: result.errorCode === 'cancelled' ? 'cancelled' : result.errorCode === 'indeterminate' ? 'unknown' : 'failed',
-    error: result.error, ...(result.errorCode ? { errorCode: result.errorCode } : {}) };
+  return carryActionFailureDiagnostic({ success: false, status: result.errorCode === 'cancelled' ? 'cancelled' : result.errorCode === 'indeterminate' ? 'unknown' : 'failed',
+    error: result.error, ...(result.errorCode ? { errorCode: result.errorCode } : {}) }, result);
 }

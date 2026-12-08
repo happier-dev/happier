@@ -1,40 +1,22 @@
 import type { WorkspaceSyncRelationshipV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
-import type { WorkspaceRefV1 } from './workspaceRefV1.js';
-import { normalizeWorkspaceRootPathV1, resolveWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from './workspaceRefResolutionV1.js';
+import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type WorkspaceRefV1 } from './workspaceRefV1.js';
+import { createWorkspaceRefResolverV1, resolveWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from './workspaceRefResolutionV1.js';
 import { isManagedDevcontainerChildProjectionCurrentV1,
   type DevcontainerChildProjectionV1 } from '../machines/managed/devcontainerV1.js';
 import type { ManagedMachineV1 } from '../machines/managed/managedMachineV1.js';
 import { RpcError } from '../rpc/errors.js';
 
-/** Current reads of the existing managed row and ordinary Machine projection, never stored mapping state. */
+/** Native mapping from its current owner row or Home's authenticated relationship admission. */
 export type WorkspaceSyncChildMachineFacts = Readonly<{
   serverId: string;
   machineId: string;
   installationId: string;
   projection: DevcontainerChildProjectionV1;
-  managedMachine: ManagedMachineV1;
   controller: Readonly<{ machineId: string; installationId: string; available: boolean }>;
-}>;
+}> & (Readonly<{ managedMachine: ManagedMachineV1; admittedRelationshipId?: never }>
+  | Readonly<{ managedMachine?: undefined; admittedRelationshipId: string }>);
 
 export type WorkspaceSyncChildMachineProjection = Pick<WorkspaceSyncChildMachineFacts, 'serverId' | 'machineId' | 'projection'>;
-
-/** Scope acquisition before validating aliases. A disconnected retired child is
- * not authority for this component; a candidate alias is still validated below. */
-export function selectWorkspaceSyncEndpointAliases(input: Readonly<{
-  workspaceRefs: readonly WorkspaceRefV1[];
-  physicalWorkspaceRefIds: ReadonlySet<string>;
-  childMachines: readonly WorkspaceSyncChildMachineProjection[];
-  context?: WorkspaceRefResolutionContextV1;
-}>): readonly WorkspaceRefV1[] {
-  const physical = input.workspaceRefs.filter(ref => input.physicalWorkspaceRefIds.has(ref.id));
-  return input.workspaceRefs.filter(ref => input.physicalWorkspaceRefIds.has(ref.id)
-    || input.childMachines.some(fact => {
-      if (fact.serverId !== ref.serverId || fact.machineId !== ref.machineId || fact.projection.observation.storage.kind !== 'bind') return false;
-      const parent = resolveWorkspaceRefV1(physical, { serverId: ref.serverId,
-        machineId: fact.projection.relation.parentMachineId, rootPath: fact.projection.observation.storage.hostPath }, input.context);
-      return parent.kind === 'resolved' || parent.kind === 'ambiguous';
-    }));
-}
 
 type WorkspaceSyncEndpointContext = Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
@@ -44,9 +26,20 @@ type WorkspaceSyncEndpointContext = Readonly<{
   purpose?: 'physical_sync' | 'admitted_mapping';
 }>;
 type WorkspaceSyncEndpointUnavailable = Readonly<{ ok: false; code: 'workspace_sync_child_unavailable' }>;
-type WorkspaceSyncNamespace = Pick<WorkspaceRefV1, 'serverId' | 'machineId' | 'rootPath' | 'projectKey'>;
+export type WorkspaceSyncNamespace = Pick<MachineWorkspaceRefV1, 'serverId' | 'machineId' | 'rootPath' | 'projectKey'>
+  | Pick<ManagedWorkspaceRefV2, 'v' | 'kind' | 'managedId' | 'controller' | 'machineId' | 'serverId' | 'rootPath' | 'projectKey'>;
 
-/** One current retained bind decision, shared by transport addressing and physical-ref resolution. */
+export function isManagedWorkspaceSyncNamespaceV2(namespace: WorkspaceSyncNamespace): namespace is Extract<WorkspaceSyncNamespace, { kind: 'managed' }> {
+  return isManagedWorkspaceRefV2(namespace);
+}
+
+/** The installed daemon that executes effects; a native guest never becomes a Machine. */
+export function resolveWorkspaceSyncExecutionMachineIdV1(namespace: Pick<MachineWorkspaceRefV1, 'machineId'>
+  | Pick<ManagedWorkspaceRefV2, 'kind' | 'controller'>): string {
+  return isManagedWorkspaceRefV2(namespace) ? namespace.controller.machineId : namespace.machineId;
+}
+
+/** Current retained child identity, shared by transport and endpoint resolution. */
 function readCurrentWorkspaceSyncChild(input: Readonly<{
   namespace: WorkspaceSyncNamespace;
   workspace?: WorkspaceRefV1;
@@ -55,21 +48,14 @@ function readCurrentWorkspaceSyncChild(input: Readonly<{
 }>): Readonly<{ ok: true; fact?: WorkspaceSyncChildMachineFacts }> | WorkspaceSyncEndpointUnavailable {
   const workspace = input.namespace;
   const unavailable = { ok: false as const, code: 'workspace_sync_child_unavailable' as const };
+  if (isManagedWorkspaceSyncNamespaceV2(workspace)) return { ok: true };
   const facts = input.childMachines?.filter(fact => fact.serverId === workspace.serverId && fact.machineId === workspace.machineId) ?? [];
   if (facts.length === 0) return { ok: true };
   if (facts.length !== 1) return unavailable;
   const fact = facts[0]!;
-  const { observation } = fact.projection;
   const row = fact.managedMachine;
-  const normalizeRoot = input.context?.normalizeRootPath ?? ((path: string) => normalizeWorkspaceRootPathV1(path));
-  const actualRoot = normalizeRoot(workspace.rootPath, input.workspace);
-  const nativeRoot = normalizeRoot(observation.workspaceFolder);
-  if (!fact.installationId || !isManagedDevcontainerChildProjectionCurrentV1({ homeId: workspace.serverId,
-      machineId: workspace.machineId, managedMachine: row, projection: fact.projection })
-    || !actualRoot || !nativeRoot || !(input.context?.rootsEqual
-      ? input.context.rootsEqual(actualRoot, nativeRoot) : actualRoot === nativeRoot)) return unavailable;
-  if (observation.storage.kind === 'bind' && (fact.controller.machineId !== row.controller.machineId
-    || fact.controller.installationId !== row.controller.installationId)) return unavailable;
+  if (!fact.installationId || (row ? !isManagedDevcontainerChildProjectionCurrentV1({ homeId: workspace.serverId,
+      machineId: workspace.machineId, managedMachine: row, projection: fact.projection }) : !fact.admittedRelationshipId)) return unavailable;
   return { ok: true, fact };
 }
 
@@ -78,16 +64,18 @@ export function resolveWorkspaceSyncTransportAddress(input: Readonly<{
   namespace: WorkspaceSyncNamespace;
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
   context?: WorkspaceRefResolutionContextV1;
-}>): Readonly<{ ok: true; address: Readonly<{ machineId: string; installationId?: string }> }> | WorkspaceSyncEndpointUnavailable {
+}>): Readonly<{ ok: true; address: Readonly<{ machineId: string; installationId?: string; managedId?: string }> }> | WorkspaceSyncEndpointUnavailable {
+  if (isManagedWorkspaceSyncNamespaceV2(input.namespace)) return { ok: true, address: {
+    ...input.namespace.controller, managedId: input.namespace.managedId,
+  } };
   const current = readCurrentWorkspaceSyncChild(input);
   if (!current.ok) return current;
   const fact = current.fact;
-  return { ok: true, address: fact?.projection.observation.storage.kind === 'bind'
-    ? { machineId: fact.controller.machineId, installationId: fact.controller.installationId }
-    : { machineId: input.namespace.machineId, ...(fact ? { installationId: fact.installationId } : {}) } };
+  return { ok: true, address: { machineId: input.namespace.machineId,
+    ...(fact ? { installationId: fact.installationId } : {}) } };
 }
 
-/** Copy/flush custody follows native bind storage; every execution consumer keeps workspace itself. */
+/** Copy/flush custody stays on the workspace Machine. */
 export function resolveWorkspaceSyncEndpoint(input: WorkspaceSyncEndpointContext & Readonly<{ workspace: WorkspaceRefV1 }>):
   Readonly<{ ok: true; workspace: WorkspaceRefV1; endpoint: WorkspaceRefV1 }> | WorkspaceSyncEndpointUnavailable;
 /** Admitted native namespaces need no logical row in the physical writer's Account graph. */
@@ -100,20 +88,19 @@ export function resolveWorkspaceSyncEndpoint(input: WorkspaceSyncEndpointContext
   const workspace = 'workspace' in input ? input.workspace : input.namespace;
   const unavailable = { ok: false as const, code: 'workspace_sync_child_unavailable' as const };
   const unchanged = 'workspace' in input ? { ok: true as const, workspace: input.workspace, endpoint: input.workspace } : unavailable;
+  if (isManagedWorkspaceSyncNamespaceV2(workspace)) {
+    if ('workspace' in input) return unchanged;
+    const { projectKey: _projectKey, ...locator } = workspace;
+    const native = resolveWorkspaceRefV1(input.workspaceRefs, locator, input.context);
+    return native.kind === 'resolved' ? { ok: true, endpoint: native.ref } : unavailable;
+  }
   const current = readCurrentWorkspaceSyncChild({ namespace: workspace, childMachines: input.childMachines, context: input.context,
     ...('workspace' in input ? { workspace: input.workspace } : {}) });
   if (!current.ok) return current;
-  const fact = current.fact;
-  if (!fact) return unchanged;
-  const { observation } = fact.projection;
-  const row = fact.managedMachine;
-  if (observation.storage.kind === 'child') return unchanged;
-  if (input.purpose !== 'admitted_mapping' && !fact.controller.available) return unavailable;
-  const parent = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: workspace.serverId,
-    machineId: row.controller.machineId, rootPath: observation.storage.hostPath }, input.context);
-  if (parent.kind !== 'resolved' || ('workspace' in input && parent.ref.id === input.workspace.id)
-    || (parent.ref.projectKey && workspace.projectKey && parent.ref.projectKey !== workspace.projectKey)) return unavailable;
-  return { ok: true, ...('workspace' in input ? { workspace: input.workspace } : {}), endpoint: parent.ref };
+  if ('workspace' in input) return unchanged;
+  const { projectKey: _projectKey, ...locator } = workspace;
+  const native = resolveWorkspaceRefV1(input.workspaceRefs, locator, input.context);
+  return native.kind === 'resolved' ? { ok: true, endpoint: native.ref } : unavailable;
 }
 
 export type WorkspaceSyncEndpointRole = 'alpha' | 'beta';
@@ -219,16 +206,19 @@ function componentRelationships(
     }
   }
   const visited = new Set<string>();
+  const visitedRefs = new Set<string>();
   const components: WorkspaceSyncRelationshipV1[][] = [];
   for (const relationship of relationships) {
     if (visited.has(relationship.relationshipId)) continue;
     const component: WorkspaceSyncRelationshipV1[] = [];
     const pending = [relationship];
     visited.add(relationship.relationshipId);
-    while (pending.length > 0) {
-      const current = pending.shift()!;
+    for (let index = 0; index < pending.length; index += 1) {
+      const current = pending[index]!;
       component.push(current);
       for (const refId of [current.alphaWorkspaceRefId, current.betaWorkspaceRefId]) {
+        if (visitedRefs.has(refId)) continue;
+        visitedRefs.add(refId);
         for (const adjacent of byRef.get(refId) ?? []) {
           if (visited.has(adjacent.relationshipId)) continue;
           visited.add(adjacent.relationshipId);
@@ -252,26 +242,27 @@ export function resolveWorkspaceSyncReadControllerV1(input: Readonly<{
   context?: WorkspaceRefResolutionContextV1;
 }>): string {
   const fail = (code: string): never => { throw Object.assign(new RpcError(code, code), { code }); };
-  const hasRef = (id: string) => resolveWorkspaceRefV1(input.workspaceRefs,
-    { id, serverId: input.serverId }, input.context).kind === 'resolved';
+  const resolveMany = input.workspaceRefId ? createWorkspaceRefResolverV1(input.workspaceRefs, input.context) : undefined;
+  const resolveRef = (id: string) => {
+    const target = { id, serverId: input.serverId };
+    return resolveMany?.(target) ?? resolveWorkspaceRefV1(input.workspaceRefs, target, input.context);
+  };
+  const hasRef = (id: string) => resolveRef(id).kind === 'resolved';
   let resolvedController: string | undefined;
   if (input.workspaceRefId) {
     const memberId = input.workspaceRefId;
-    const member = resolveWorkspaceRefV1(input.workspaceRefs, { id: memberId, serverId: input.serverId }, input.context);
+    const member = resolveRef(memberId);
     if (member.kind !== 'resolved') return fail('workspace_ref_not_ready');
-    const topology = deriveWorkspaceSyncTopology(input);
+    const topology = deriveWorkspaceSyncTopology(input, resolveMany);
     const matching = topology.sets.filter(set => set.relationships.some(relationship =>
       relationship.alphaWorkspaceRefId === memberId || relationship.betaWorkspaceRefId === memberId));
     if (matching.length > 1 || topology.issues.some(issue => issue.workspaceRefIds.includes(memberId))) {
       return fail('workspace_sync_topology_invalid');
     }
     const set = matching[0];
-    if (set?.relationships.some(relationship => !hasRef(relationship.alphaWorkspaceRefId) || !hasRef(relationship.betaWorkspaceRefId))) {
-      return fail('workspace_ref_not_ready');
-    }
     // An enrolled checkout with no links still has a valid empty list. Its
     // Machine answers membership; it does not create a relationship or route.
-    resolvedController = set?.controllerMachineId ?? member.ref.machineId;
+    resolvedController = set?.controllerMachineId ?? resolveWorkspaceSyncExecutionMachineIdV1(member.ref);
   }
   if (input.relationshipId) {
     const relationship = input.relationships.find(entry => entry.relationshipId === input.relationshipId);
@@ -292,14 +283,16 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
   context?: WorkspaceRefResolutionContextV1;
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
-}>): WorkspaceSyncTopology {
+}>, resolveRef?: ReturnType<typeof createWorkspaceRefResolverV1<WorkspaceRefV1>>): WorkspaceSyncTopology {
+  if (input.relationships.length === 0) return { sets: [], issues: [] };
+  const lookup = resolveRef ?? createWorkspaceRefResolverV1(input.workspaceRefs, input.context);
   const refs = new Map<string, WorkspaceRefV1>();
   const unresolvedRefs = new Map<string, 'missing' | 'ambiguous' | 'invalid'>();
   const endpointIds = new Set(input.relationships.flatMap((relationship) => [
     relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId,
   ]));
   for (const id of endpointIds) {
-    const resolution = resolveWorkspaceRefV1(input.workspaceRefs, { id, serverId: input.serverId }, input.context);
+    const resolution = lookup({ id, serverId: input.serverId });
     if (resolution.kind === 'resolved') refs.set(id, resolution.ref);
     else unresolvedRefs.set(id, resolution.kind);
   }
@@ -347,8 +340,8 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
       const roles = resolveWorkspaceSyncRelationshipEndpointRoles({
         mode: relationship.mode,
         controllerMachineId: relationship.controllerMachineId,
-        alphaMachineId: alpha!.machineId,
-        betaMachineId: beta!.machineId,
+        alphaMachineId: resolveWorkspaceSyncExecutionMachineIdV1(alpha!),
+        betaMachineId: resolveWorkspaceSyncExecutionMachineIdV1(beta!),
       });
       return { relationship, roles };
     });

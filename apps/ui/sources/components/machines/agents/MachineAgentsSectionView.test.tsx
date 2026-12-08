@@ -35,6 +35,19 @@ describe('machine agent inventory recovery', () => {
         expect(changed).toHaveBeenCalledWith(secondKey, false);
     });
 
+    it.each([[false, undefined, false], [false, 'machine', false], [false, 'member', true], [true, undefined, true]] as const)(
+      'offers install by requester scope and preserves Manage (%s, %s)', async (canManage, executionScope, allowed) => {
+        const base = definitions[0]!;
+        const agent = { ...base, state: 'notInstalled' as const,
+            install: executionScope ? { ...base.install, executionScope } : base.install };
+        const screen = await renderSettingsView(<MachineAgentsSectionView testID="machine-agents"
+            agents={[agent]} status="ready" lastCheckedAt={1} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null}
+            expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}}
+            canManage={canManage} />);
+        expect(screen.findByTestId(`machine-agents.${buildMachineAgentInventoryKey(agent)}.action.install`) !== null).toBe(allowed);
+    });
+
     it('keeps the chosen first-agent definition after the inventory order changes', async () => {
         const props = { testID: 'first-agent', machineName: 'Workstation', phone: false, agents: definitions,
             renderMark: () => null, renderForm: (agent: typeof definitions[number]) => <Text testID="chosen-definition">{agent.definitionId}</Text>,
@@ -47,6 +60,46 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
         await screen.update(<FirstAgentSetupBlock {...props} agents={[...definitions].reverse()} />);
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
+    });
+
+    // Lab M2: an open row's head carries no action; its form has Show terminal and Cancel.
+    it('leaves the open sign-in terminal to the form while the row is open, and offers it on the closed row', async () => {
+        const codex = projectMachineAgent({ agentId: 'codex', title: 'Codex', checking: false, stale: false, connectedServices: [], job: null,
+            facts: MachineAgentInventoryItemSchema.parse({ agentId: 'codex', title: 'Codex',
+                installed: true, version: '1.0', latestVersion: '1.0', update: { supported: false, command: null },
+                signIn: { status: 'signedOut', required: true, loginSupport: 'login_terminal' }, platform: { supported: true },
+                install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] }) });
+        const key = buildMachineAgentInventoryKey(codex);
+        const waiting = { phase: 'waiting' as const, terminalKey: 'terminal', authUrl: null, startedAtMs: 1, failure: null };
+        for (const [open, offered] of [[false, true], [true, false]] as const) {
+            const screen = await renderSettingsView(<MachineAgentsSectionView testID="machine-agents"
+                agents={[codex]} status="ready" lastCheckedAt={1} machineName="Workstation"
+                renderMark={() => null} sessionFor={() => waiting} renderForm={() => <Text>Setup</Text>}
+                expandedAgentIds={new Set(open ? [key] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} />);
+            expect(screen.findByTestId(`machine-agents.${key}.action.showTerminal`) !== null).toBe(offered);
+        }
+    });
+
+    it('says once that the machine is offline: its agent rows keep only what they last reported', async () => {
+        const { t } = await import('@/text');
+        const offline = ['signedIn', 'signedOut'].map((status, index) => projectMachineAgent({
+            agentId: `agent-${index}`, title: `Agent ${index}`, checking: false, stale: true, staleReason: 'offline',
+            connectedServices: [], job: null,
+            facts: MachineAgentInventoryItemSchema.parse({ agentId: `agent-${index}`, title: `Agent ${index}`,
+                installed: true, version: '1.0', latestVersion: '1.0', update: { supported: false, command: null },
+                signIn: { status, required: true, loginSupport: 'login_terminal' }, platform: { supported: true },
+                install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] }),
+        }));
+        const screen = await renderSettingsView(<MachineAgentsSectionView testID="machine-agents"
+            agents={offline} status="offline" lastCheckedAt={1} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null}
+            expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t('machineAgents.offlineNote', { machine: 'Workstation' }));
+        expect(text).not.toContain(t('machineAgents.offlineSignedIn'));
+        expect(text).not.toContain(t('machineAgents.offlineSignedOut'));
+        expect(text).toContain(t('machineAgents.lastSeenSignedIn'));
+        expect(text).toContain(t('machineAgents.lastSeenSignedOut'));
     });
 
     it('hosts the section under a page that already says Agents without repeating the title', async () => {
@@ -101,17 +154,20 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findByTestId('machine-agents.checkAgain')).toBeNull();
     });
 
-    it('shows the offline line with one Check again for a cold inventory that never observed absence', async () => {
+    it('says a cold offline inventory is unavailable, with its one Check again, instead of a stale line over nothing', async () => {
         const retry = vi.fn();
         const screen = await renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
             agents={[]} status="offline" lastCheckedAt={null} machineName="Workstation"
             renderMark={() => null} sessionFor={() => null} renderForm={() => null}
             expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={retry} /></ListPresentationProvider>);
-        expect(screen.findByTestId('machine-agents.offline')).not.toBeNull();
+        // Nothing was ever reported, so no "this is what it last reported" line sits over an empty body (live, UI-ACCEPT-1107).
+        const offline = screen.tree.findAll(node => node.props.testID === 'machine-agents.offline' && node.props.kind !== undefined)[0];
+        expect(offline?.props.kind).toBe('unavailable');
         expect(screen.findByTestId('machine-agents.empty')).toBeNull();
         expect(screen.findByTestId('machine-agents.loading')).toBeNull();
-        // An offline inventory is recoverable from the section: the one Check again, not a Machine-wide retry.
-        await screen.pressByTestIdAsync('machine-agents.checkAgain');
+        // An offline inventory is recoverable from the section: the one Check again, on the line that says it.
+        expect(screen.findByTestId('machine-agents.checkAgain')).toBeNull();
+        offline?.props.action.onPress();
         expect(retry).toHaveBeenCalledOnce();
     });
 
@@ -133,5 +189,33 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findByTestId('machine-agents.empty')).toBeNull();
         expect(screen.findByTestId('machine-agents.checkAgain')).not.toBeNull();
         expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([held]);
+    });
+
+    it('never says no agent is installed while an agent just installed here stays in the add list (R88)', async () => {
+        const justInstalled = { ...definitions[0]!, installed: true, state: 'needsSignIn' as const, version: '0.162.1',
+            job: { jobId: 'j', intent: 'install' as const, startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded' as const, version: '0.162.1' } } };
+        const screen = await renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
+            agents={[justInstalled, definitions[1]!]} status="ready" lastCheckedAt={1} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null}
+            expandedAgentIds={new Set([buildMachineAgentInventoryKey(justInstalled)])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
+        expect(screen.findByTestId('machine-agents.empty')).toBeNull();
+        // The row keeps the place its setup form opened in.
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([justInstalled, definitions[1]]);
+    });
+    it('keeps what could be added behind the section head action once an agent is installed, and finds agents by name', async () => {
+        const installed = { ...definitions[0]!, installed: true, state: 'ready' as const, version: '1.0.0' };
+        const view = (query?: string) => <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
+            agents={[installed, definitions[1]!]} status="ready" lastCheckedAt={1} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null} canManage
+            expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}}
+            {...(query === undefined ? {} : { query })} /></ListPresentationProvider>;
+        const screen = await renderSettingsView(view());
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([installed]);
+        await screen.pressByTestIdAsync('machine-agents.add');
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([installed, definitions[1]]);
+        await screen.update(view('SEC'));
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([definitions[1]]);
+        await screen.update(view('nothing'));
+        expect(screen.findAllByType(MachineAgentRow)).toEqual([]);
     });
 });

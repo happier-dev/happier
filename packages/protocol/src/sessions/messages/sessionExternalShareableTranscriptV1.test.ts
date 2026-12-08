@@ -12,6 +12,7 @@ import {
   ExternalShareableTranscriptSnapshotV1Schema,
   filterExternalShareableOriginForCallerV1,
   isExternalShareableTranscriptWirePayloadWithinLimitV1,
+  projectOpenedExternalShareableTranscriptPageV1,
 } from './sessionExternalShareableTranscriptV1.js';
 
 function userItem(seq: number) {
@@ -73,6 +74,26 @@ function referencedUserRow(index: number) {
 }
 
 describe('ExternalShareableTranscriptPageV1Schema', () => {
+  it.each([false, true, undefined])('projects exact caller-owned no-reply evidence when toolsRan is %s', async toolsRan => {
+    const row = referencedUserRow(1);
+    const authority = {
+      v: 1, producer: 'pluginSession', caller: { kind: 'plugin', pluginId: 'com.example.channel', contributionLocalId: 'channel' },
+      sourceAuthority: { mediatorPluginId: 'com.example.channel', sourceRef: 'thread-7', sourceRevisionOrEpoch: '8', remoteApprovalMaxScope: 'off' },
+      permission: { requestedPermissionCeiling: 'read-only', admittedPermissionCeiling: 'read-only' },
+    };
+    const input = { sessionId: 'session-1', cursorSeq: 0, limit: 20, upstreamHasMore: false, publicationBlocked: false,
+      rows: [{ ...row, content: { ...row.content.v, meta: { happierInputAuthorityV1: authority } } }],
+      turns: [snapshotTurn(1, { transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 1, userMessageSeqs: [1],
+        finalAssistantMessageSeq: null, toolsRan } })],
+    };
+    const own = await projectOpenedExternalShareableTranscriptPageV1({ ...input, callerPluginId: 'com.example.channel' });
+    expect(own.items[0]).toMatchObject({ kind: 'userText', localId: 'local-1' });
+    if (toolsRan === undefined) expect(own.items[0]).not.toHaveProperty('completedWithoutReply');
+    else expect(own.items[0]).toHaveProperty('completedWithoutReply', { turnId: 'turn-1', toolsRan });
+    const other = await projectOpenedExternalShareableTranscriptPageV1({ ...input, callerPluginId: 'other.plugin' });
+    expect(other.items[0]).not.toHaveProperty('completedWithoutReply');
+  });
+
   it('derives only a coarse actor from the server-local admission receipt', () => {
     expect(deriveExternalShareableActorFromAdmissionReceiptV1({
       v: 1,

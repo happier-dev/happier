@@ -1,10 +1,12 @@
 {
-  "machineLima.presentation.kind": "VM",
-  "machineLima.presentation.description": "Una VM Linux lleugera per a codi, scripts i servidors de desenvolupament.",
+  "machineLima.presentation.customSize": "Mida personalitzada",
+  "machineLima.presentation.kind": "màquina",
+  "machineLima.presentation.description": "Una màquina Linux lleugera per a codi, scripts i servidors de desenvolupament.",
   "machineLima.presentation.ready": "Instal·lat",
   "machineLima.presentation.unavailable": "No instal·lat",
   "machineLima.presentation.lima_2_required": "Cal Lima 2",
   "machineLima.presentation.qemu_unavailable": "QEMU no disponible",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU no disponible",
-  "machineLima.presentation.vz_driver_unavailable": "Virtualització no disponible"
+  "machineLima.presentation.vz_driver_unavailable": "Virtualització no disponible",
+  "machineLima.presentation.agent_session_memory_too_small": "Memòria insuficient per a una sessió d’agent. Tria com a mínim {minimumGiB} GiB. Recomanem {recommendedGiB} GiB."
 }

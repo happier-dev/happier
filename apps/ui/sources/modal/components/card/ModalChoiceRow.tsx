@@ -8,8 +8,8 @@ import { Text } from '@/components/ui/text/Text';
 export type ModalChoice = Readonly<{
     text: string;
     testID?: string;
-    /** `cancel` reads quieter (regular weight); `destructive` takes the danger ink. */
-    role?: 'default' | 'cancel' | 'destructive';
+    /** `cancel` reads quieter (regular weight); `quiet` is a disclosure (regular weight, secondary ink); `destructive` takes the danger ink. */
+    role?: 'default' | 'cancel' | 'destructive' | 'quiet';
     onPress: () => void;
     /** A choice that must read input before the dialog's own dismissal can race it (a prompt's confirm). */
     onPressIn?: () => void;
@@ -18,17 +18,31 @@ export type ModalChoice = Readonly<{
 /**
  * The alert idiom's choices: full-bleed text rows under a hairline, two side by side, three or more
  * stacked in the caller's order (DESIGN-9 N33). The one owner for the web alert and prompt cards.
+ * A pair whose label wraps beside the other ("Sign out everywhere" on a phone) stacks the way the
+ * system alert does: the decision on top, Cancel last, each on one line. Once stacked it stays
+ * stacked for the dialog's life, so the measurement cannot flip it back and forth.
  * Each choice is the shared pressable (focus ring, press lifecycle) drawn at the row's own height;
  * under a finger its hit area reaches the touch target above and below a side-by-side pair, and the
  * stacked rows, which tile their column, stay on their drawn boxes.
  */
 export function ModalChoiceRow(props: Readonly<{ choices: readonly ModalChoice[] }>) {
     const { theme } = useUnistyles();
-    const column = props.choices.length > 2;
+    const pair = props.choices.length === 2;
+    const [pairWrapped, setPairWrapped] = React.useState(false);
+    const labelHeights = React.useRef<number[]>([]);
+    const column = props.choices.length > 2 || pairWrapped;
+    // Side by side, a label taller than its neighbour has wrapped: one line is the shorter one's height.
+    const measureLabel = (index: number, height: number) => {
+        if (!pair || pairWrapped) return;
+        labelHeights.current[index] = height;
+        const [first, second] = labelHeights.current;
+        if (first && second && Math.max(first, second) > Math.min(first, second) * 1.5) setPairWrapped(true);
+    };
+    const ordered = pairWrapped ? [...props.choices].reverse() : props.choices;
     return (
         <View style={[styles.container, column ? styles.column : styles.row]}>
-            {props.choices.map((choice, index) => (
-                <React.Fragment key={index}>
+            {ordered.map((choice, index) => (
+                <React.Fragment key={props.choices.indexOf(choice)}>
                     {index > 0 ? <View style={column ? styles.separatorHorizontal : styles.separatorVertical} /> : null}
                     <HappierPressable
                         testID={choice.testID}
@@ -45,8 +59,10 @@ export function ModalChoiceRow(props: Readonly<{ choices: readonly ModalChoice[]
                     >
                         <Text
                             variant="label"
-                            emphasis={choice.role === 'cancel' ? 'regular' : 'semiBold'}
-                            style={[styles.text, choice.role === 'destructive' ? styles.destructiveText : null]}
+                            onLayout={pair && !pairWrapped ? (event) => measureLabel(index, event.nativeEvent.layout.height) : undefined}
+                            emphasis={choice.role === 'cancel' || choice.role === 'quiet' ? 'regular' : 'semiBold'}
+                            style={[styles.text, choice.role === 'destructive' ? styles.destructiveText
+                                : choice.role === 'quiet' ? styles.quietText : null]}
                         >
                             {choice.text}
                         </Text>
@@ -92,7 +108,10 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         paddingHorizontal: theme.space.s2,
     },
+    quietText: {
+        color: theme.colors.text.secondary,
+    },
     destructiveText: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
     },
 }));

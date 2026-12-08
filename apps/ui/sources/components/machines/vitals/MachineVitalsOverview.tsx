@@ -15,23 +15,29 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { MACHINE_OFFLINE_HELP_COMMANDS, MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
+import { splitHappierBannerPoint } from '@happier-dev/plugin-ui/presentation';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachineVitalsOverview } from '@/sync/domains/machines/resources/useMachineVitalsOverview';
-import { useMachineVitalsAttribution } from '@/sync/domains/machines/resources/useMachineVitalsAttribution';
+import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachineProcesses';
+import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
+import { useMachineMonitoringMode } from '@/sync/domains/machines/resources/useMachineMonitoringMode';
 import { MachineUsingTheMost } from './MachineUsingTheMost';
+import type { MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import { CpuTile } from './CpuTile';
 import { DiskTile } from './DiskTile';
 import { MachineAlertsRow } from './MachineAlertsRow';
 import { MachineMoreFrom } from './MachineMoreFrom';
+import { MachineMonitoringOffCard } from './MachineMonitoringCard';
 import {
   useMachineVitalsTimeline,
   resolveMachineCpuCapacityCores,
@@ -53,7 +59,7 @@ const ARRIVAL_FADE_MS = 160;
 
 /**
  * Plan 20's vitals body on a machine's Overview (VU-6, lab `rv` O / OE / OX / OS): the freshness chip and
- * history range, the four vitals in one sheet, what else the machine reports, and its Alerts row. Live
+ * history range, the four vitals in one sheet, what else the machine reports, and its Alerts line in the sheet's foot. Live
  * only while shown (the hook's demand); every state keeps the same boxes, so nothing moves when the first
  * sample lands, when it goes stale, or when the machine leaves.
  */
@@ -63,8 +69,6 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     machine: Machine;
     machineName: string;
     online: boolean | null;
-    /** The page draws the freshness chip and range at the end of its tab bar; the body leaves them out. */
-    rangeInBar?: boolean;
     /** Opens the Processes tab (VU-7's rows and links); without it "Using the most" is left out. */
     onOpenProcesses?: () => void;
     /**
@@ -74,9 +78,11 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     offlineRetry?: Readonly<{ onPress: () => void; loading: boolean }>;
     /** The page already says why it is offline (a created machine that is stopped); no second banner. */
     offlineExplained?: boolean;
+    nativePresenceWord?: string | null;
+    runtimePresence?: MachineRuntimePresence;
   }>,
 ) {
-  const { machine } = props;
+  const machine = useServerScopedMachine(props.serverId, props.machine.id) ?? props.machine;
   const language = usePreferredLanguage();
   const daemonState: unknown = machine.daemonState;
   const published = React.useMemo(
@@ -84,16 +90,19 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     [daemonState],
   );
   const [range] = useMachineVitalsRange();
+  // Off is the person's choice, not a failure: nothing here demands a read while it holds.
+  const monitoring = useMachineMonitoringMode({ serverId: props.serverId, machineId: machine.id });
   const overview = useMachineVitalsOverview({
     serverId: props.serverId,
     machineId: machine.id,
     daemonStateVersion: machine.daemonStateVersion ?? null,
     range,
-    enabled: props.online === true,
+    enabled: props.online === true && monitoring !== 'off',
   });
   const view = selectMachineVitalsOverviewView({
     online: props.online,
     published,
+    monitoring,
     state: overview,
   });
   // Only an Overview that opened on reserved boxes cross-fades its first sample in.
@@ -105,35 +114,47 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   const axisLive = view.kind === 'ready' && view.freshness === 'live';
   const axis = React.useMemo(() => resolveVitalsAxis(range, timeline, axisLive), [axisLive, range, timeline, language]);
   const { retry } = overview;
-  // What Happier uses — processes (plan 30) and what it keeps on each volume (plan 40) — through the one
-  // attribution owner, only while this Overview shows a reading.
-  const attribution = useMachineVitalsAttribution({ machineId: machine.id, serverId: props.serverId, online: props.online,
-    enabled: props.online === true && view.kind === 'ready', sample: view.kind === 'ready' ? view.sample : null });
-  const storageSummary = attribution.storage.summary;
-  const happierBytesByVolume = React.useMemo(() => storageSummary
-    ? new Map(storageSummary.volumes.map((entry) => [entry.volume.volumeId, entry.happierBytes])) : null, [storageSummary]);
-
-  // Offline is said once, in a quiet banner above what the machine last reported (lab `rv` OS 3); with nothing
-  // reported this session the banner says that too, and no body follows.
+  // The Overview's one offline banner (lab b6, INTENT "Offline"): it names the machine, then the way back on it (the
+  // daemon status check, then an update) and Try again. What it last reported follows in last-known ink; with nothing
+  // reported this session no body follows.
   const offlineBanner = props.online === false && !props.offlineExplained ? (
-    <AttentionBanner
+    <MachineOfflineNotice
       testID="machine-vitals-offline"
-      tone="neutral"
-      title={t('machineVitals.states.offlineTitle', { machine: props.machineName })}
-      description={view.kind === 'offline_empty'
-        ? t('machineVitals.states.offlineNeverReported')
-        : t('machineVitals.states.offlineLastReported', { machine: props.machineName })}
-      action={props.offlineRetry ? {
-        label: t('machineVitals.states.tryAgain'),
-        testID: 'machine-vitals-offline-retry',
-        onPress: props.offlineRetry.onPress,
-        loading: props.offlineRetry.loading,
-        disabled: props.offlineRetry.loading,
-      } : null}
+      iconName="warning"
+      // The header already says the state and what it blocks; the banner names the machine once and holds the way back.
+      title={t(props.runtimePresence?.unreachableFromHome ? 'machineDetailPage.unreachableBannerTitle' : 'machineDetailPage.offlineBannerTitle',
+        { machine: props.machineName })}
+      description={splitHappierBannerPoint(t('machineDetailPage.offlineBannerHelp', { machine: props.machineName }),
+        MACHINE_OFFLINE_HELP_COMMANDS)}
+      retry={props.offlineRetry ? { ...props.offlineRetry, testID: 'machine-vitals-offline-retry' } : null}
     />
   ) : null;
   if (props.online === null && view.kind !== 'ready') return <SurfaceStateCard kind="unavailable" title={t('common.unknown')} />;
   if (view.kind === 'offline_empty') return offlineBanner;
+  // Monitoring itself is set in Settings (machine-surfaces-1204 b5); the vitals keep the Alerts line in their sheet's foot (b1).
+  const alertsFoot = <MachineAlertsRow serverId={props.serverId} machineId={machine.id} machineName={props.machineName} />;
+  if (view.kind === 'monitoring_off') {
+    // What it read before stays, as of its time (the range bar's chip says when); nothing reads, so no range.
+    return (
+      <>
+        <MachineMonitoringOffCard serverId={props.serverId} machineId={machine.id} machineName={props.machineName}
+          held={view.sample !== null} />
+        {view.sample ? (
+          <ItemGroup header="none" surface="none">
+            <MachineVitalsRangeBar freshness={resolveVitalsFreshnessChip(view, retry)} showRange={false} />
+          </ItemGroup>
+        ) : null}
+        {view.sample ? (
+          <VitalsSheet testID="machine-vitals-sheet" foot={alertsFoot}>
+            <CpuTile sample={view.sample} host={published?.host ?? null} timeline={timeline} axis={axis} freshness="stale" live={false} />
+            <MemoryTile sample={view.sample} attention={attention} timeline={timeline} nowMs={Date.now()} axis={axis} freshness="stale" live={false} />
+            <DiskTile sample={view.sample} attention={attention} happierBytesByVolume={null} />
+            <NetworkTile sample={view.sample} today={null} timeline={timeline} axis={axis} freshness="stale" live={false} />
+          </VitalsSheet>
+        ) : <ItemGroup>{alertsFoot}</ItemGroup>}
+      </>
+    );
+  }
   if (
     view.kind === 'older_happier' ||
     view.kind === 'unavailable'
@@ -153,16 +174,16 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   return (
     <>
       {offlineBanner}
-      {props.rangeInBar ? null : (
-        <ItemGroup header="none" surface="none">
-          <MachineVitalsRangeBar freshness={freshness} showRange={view.kind === 'ready'} />
-        </ItemGroup>
-      )}
+      {/* One section: its title, then the freshness and range as the action of the charts they scope, so the range
+          never stands apart from them (owner bar 11-16). */}
+      <ItemGroup surface="none" title={t('machineVitals.sectionTitle')} testID="machine-vitals-section"
+        action={<MachineVitalsRangeBar freshness={freshness} showRange={view.kind === 'ready'} />} />
       {view.kind === 'loading' ? (
         <VitalsLoadingSheet />
       ) : (
         <ArrivalFade enabled={startedLoading}>
-          <VitalsSheet testID="machine-vitals-sheet">
+          {/* Asleep or offline, these are what it last reported: last-known ink, not its present (lab m-life W 1). */}
+          <VitalsSheet testID="machine-vitals-sheet" held={view.freshness === 'offline'} foot={alertsFoot}>
             <CpuTile
               sample={view.sample}
               host={published?.host ?? null}
@@ -180,7 +201,13 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
               freshness={view.freshness}
               live={range === '1h'}
             />
-            <DiskTile sample={view.sample} attention={attention} happierBytesByVolume={happierBytesByVolume} />
+            <MachineOverviewDiskTile
+              serverId={props.serverId}
+              machineId={machine.id}
+              online={props.online}
+              sample={view.sample}
+              attention={attention}
+            />
             <NetworkTile
               sample={view.sample}
               today={overview.history?.today ?? null}
@@ -193,13 +220,13 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
         </ArrivalFade>
       )}
       {view.kind === 'ready' && props.onOpenProcesses ? (
-        <MachineUsingTheMost
+        <MachineOverviewProcesses
+          online={props.online}
           serverId={props.serverId}
           machineId={machine.id}
           machineName={props.machineName}
-          processes={attribution.processes.answer}
-          processesStatus={attribution.processes.status}
           offline={props.online === false}
+          nativePresenceWord={props.nativePresenceWord}
           sample={view.sample}
           cpuCapacityCores={published?.host ? resolveMachineCpuCapacityCores(published.host) : null}
           onOpenProcesses={props.onOpenProcesses}
@@ -212,13 +239,42 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
           attention={attention}
         />
       ) : null}
-      <MachineAlertsRow
-        serverId={props.serverId}
-        machineId={machine.id}
-        machineName={props.machineName}
-      />
     </>
   );
+});
+
+/** Storage publications belong to the disk tile, not its CPU, memory and network siblings. */
+const MachineOverviewDiskTile = React.memo(function MachineOverviewDiskTile(props: Omit<React.ComponentProps<typeof DiskTile>, 'happierBytesByVolume'> & Readonly<{
+  serverId: string;
+  machineId: string;
+  online: boolean | null;
+}>) {
+  const storage = useMachineStorageSummary({
+    serverId: props.serverId,
+    machineId: props.machineId,
+    online: props.online,
+    enabled: props.online === true,
+  });
+  const summary = storage.summary;
+  const happierBytesByVolume = React.useMemo(() => summary
+    ? new Map(summary.volumes.map(entry => [entry.volume.volumeId, entry.happierBytes])) : null, [summary]);
+  return <DiskTile sample={props.sample} attention={props.attention} happierBytesByVolume={happierBytesByVolume} />;
+});
+
+/** Observe the existing owners projection where it is displayed; a process tick never redraws the vitals body. */
+const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus'> & Readonly<{
+  online: boolean | null;
+}>) {
+  const { online, ...presentation } = props;
+  const processes = useMachineProcesses({
+    serverId: props.serverId,
+    machineId: props.machineId,
+    scope: 'happier',
+    view: 'owners',
+    online,
+    enabled: online === true,
+  });
+  return <MachineUsingTheMost {...presentation} processes={processes.answer} processesStatus={processes.status} />;
 });
 
 /** The first sample cross-fades in over its reserved boxes; a retained Overview draws at once. */
@@ -289,6 +345,7 @@ function MachineVitalsStateCard(
 ) {
   const router = useRouter();
   const door = useMachinesDoor();
+  const writeClipboard = useClipboardWrite(props.serverId);
   const { view, machineName } = props;
   const openDoctor = React.useCallback(() => {
     router.push(
@@ -333,7 +390,7 @@ function MachineVitalsStateCard(
                   }),
                   testID: 'machine-vitals-ask-owner',
                   onPress: () =>
-                    setClipboardStringSafe(
+                    writeClipboard(
                       t('machineVitals.states.askOwnerMessage', {
                         machine: machineName,
                       }),

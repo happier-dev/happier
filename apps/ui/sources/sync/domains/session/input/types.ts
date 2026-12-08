@@ -1,4 +1,6 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { PermissionModeOverrideForSpawn } from '@/sync/domains/permissions/permissionModeOverride';
 import type {
     BusySteerSendPolicy,
@@ -9,15 +11,24 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { CurrentSessionRunnerProcessIdentity } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import type { ResumeSessionOptions, PendingInputRuntimeEnsureResult } from '@/sync/ops/sessions';
+import type { SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type {
-    PendingRequestedActionV1,
-    ParticipantRecipientV1,
-    ProviderBoundModelRef,
-    SessionPermissionMode,
-    SessionInactiveResumePolicy,
-    SessionInputAdmissionRejectionCodeV1,
+    PendingRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type {
+    ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import type {
+    ProviderBoundModelRef} from '@happier-dev/protocol/providers/selection/v1';
+import type {
+    SessionPermissionMode} from '@happier-dev/protocol/sessions/metadata/permission-modes';
+import type {
+    SessionInactiveResumePolicy} from '@happier-dev/protocol/account/settings/accountSettings';
+import type {
+    SessionInputAdmissionRejectionCodeV1} from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import type {
     SpawnSessionErrorDetail,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/spawnSession';
 
 export const SESSION_INPUT_TARGET_UPDATE_REQUIRED_ERROR_CODE =
     'session_input_target_update_required' satisfies SessionInputAdmissionRejectionCodeV1;
@@ -43,10 +54,14 @@ export type SubmitWakeState =
     | 'already_active'
     | 'failed';
 
+type SessionMessageWakeFailureReceipt = Extract<SessionMessageSendResultV1, { code: 'resume_failed' }>;
+
 export type SubmitSessionUserMessageResult = Readonly<{
     type: SubmitResultType;
     persistence: SubmitPersistence;
     providerAcceptancePending?: boolean;
+    /** Home accepted the exact input and separately reported a wake refusal. */
+    wakeFailureReceipt?: SessionMessageWakeFailureReceipt;
     wake: Readonly<{
         attempted: boolean;
         state: SubmitWakeState;
@@ -54,7 +69,12 @@ export type SubmitSessionUserMessageResult = Readonly<{
     }>;
     errorCode?: string;
     errorMessage?: string;
+    failureCause?: ActionFailureCauseV1;
+    requestId?: string;
+    details?: unknown;
     errorDetail?: SpawnSessionErrorDetail;
+    /** A send could not resume a stopped Session: the row stays queued behind the hold. */
+    stopHoldResumeFailed?: true;
     localId?: string;
 }>;
 
@@ -89,7 +109,8 @@ export type SessionMessageCallerSurface =
  * Trusted in-process admission selector. This never crosses Action/plugin JSON
  * or a server wire shape; the canonical Message record builder consumes it.
  */
-export type SessionMessageHostAdmissionOrigin = 'voice' | 'file_review_note';
+export type SessionMessageHostAdmissionOrigin = 'voice' | 'file_review_note'
+    | Readonly<{ kind: 'action'; admission: ReturnType<typeof import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').buildTrustedHostSessionInputAdmissionV1> }>;
 
 export type SubmitSessionUserMessageOptions = Readonly<{
     sessionId: string;
@@ -115,6 +136,8 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     serverId?: string | null;
     /** Exact route credential lifetime; authoritative for every asynchronous admission effect. */
     accountLifetime?: ServerAccountScopeLifetime;
+    /** Original in-process Action custody; never persisted with pending input. */
+    actionContext?: ActionExecutorContext;
     requestRemoteControlAfterPendingEnqueue?: boolean;
     onOutboundHandoff?: (handoff: SubmitSessionOutboundHandoff) => void;
     callerSurface?: SessionMessageCallerSurface | null;
@@ -146,20 +169,24 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     steerWithoutConfig?: boolean;
 }>;
 
+type SessionMessageSubmitReceipt = Extract<SessionMessageSendResultV1, { status: 'accepted' | 'alreadyAccepted' | 'replied' | 'held' }>
+    | SessionMessageWakeFailureReceipt;
+
 export type PendingMessageSubmitResult = Readonly<{
     localId?: string;
     accepted?: boolean;
     /** The exact row was durably cancelled while its enqueue operation was in flight. */
     cancelled?: true;
     terminal?: true;
-}> | void;
+    pendingActivationAuthorization?: PendingActivationAuthorizationV1;
+}> & (Readonly<{ status?: undefined }> | SessionMessageSubmitReceipt) | void;
 
 export type DirectMessageSubmitResult = Readonly<{
     localId?: string;
     seq?: number;
     persistence?: Extract<SubmitPersistence, 'pending' | 'transcript_committed' | 'provider_direct'>;
     providerAcceptancePending?: boolean;
-}> | void;
+}> & (Readonly<{ status?: undefined }> | SessionMessageSubmitReceipt) | void;
 
 export type DirectMessageLocalPendingProjection = Readonly<{
     localId: string;
@@ -168,6 +195,15 @@ export type DirectMessageLocalPendingProjection = Readonly<{
 export type DirectMessageBypassReason = SessionMessageDirectBypassReason;
 
 export interface SessionSubmitPort {
+    blockPendingDelivery(
+        sessionId: string,
+        localId: string,
+        reason: PendingDeliveryBlockedReason,
+        options?: Readonly<{
+            serverId?: string | null;
+            accountLifetime?: ServerAccountScopeLifetime;
+        }>,
+    ): Promise<void>;
     enqueuePendingMessage(
         sessionId: string,
         text: string,
@@ -182,6 +218,8 @@ export interface SessionSubmitPort {
             onLocalPendingProjectionCreated?: (event: DirectMessageLocalPendingProjection) => void;
             requestedAction: PendingRequestedActionV1;
             resumeWhenAvailable?: true;
+            /** Activation intent for the Action transport if it holds input in Home while offline. */
+            offlineResumeWhenAvailable?: true;
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly SessionPermissionMode[] | null;
         }>,
@@ -240,7 +278,6 @@ export interface SessionSubmitPort {
             accountLifetime?: ServerAccountScopeLifetime;
         }>,
     ): Promise<void>;
-    canWakeMachineId?(machineId: string): boolean;
     /**
      * Source-owned routing fact for the current active server. Host admission
      * uses it only to prevent an incompatible remote target from taking the

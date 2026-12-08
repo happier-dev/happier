@@ -24,7 +24,7 @@ afterEach(() => {
   standardCleanup();
 });
 
-async function renderRefSelect(compact: boolean) {
+async function renderRefSelect(compact: boolean, needsBranch = false) {
   const { ProjectRefSelect } = await import('./ProjectRefSelect');
   const { DropdownMenu } =
     await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -35,8 +35,9 @@ async function renderRefSelect(compact: boolean) {
       <ProjectRefSelect
         testID="ref"
         title="Branch"
-        value="release/0.4"
-        defaultLabel="v0.3 (default)"
+        value={needsBranch ? null : 'release/0.4'}
+        defaultLabel={needsBranch ? 'Choose a branch' : 'v0.3 (default)'}
+        defaultIsPrompt={needsBranch}
         compact={compact}
         onChange={() => {}}
       />
@@ -55,10 +56,30 @@ async function renderRefSelect(compact: boolean) {
   return { screen, hasFieldBox, menu };
 }
 
+const { ProjectRefSelect } = await import('./ProjectRefSelect');
+const { HappierFieldBoxChevron, HappierFieldBoxTrigger } = await import('@happier-dev/plugin-ui/presentation');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { lightTheme } = await import('@/theme');
+
 describe('ProjectRefSelect', () => {
+  it('gives the flow picker a themed chevron and the shared focus ring when open', async () => {
+    const { act } = await import('@/dev/testkit');
+    const screen = await renderScreen(<ProjectRefSelect testID="flow-ref" title="Branch" value={null}
+      defaultLabel="main" presentation="flow" onChange={() => {}} />);
+    expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toBe(lightTheme.colors.text.secondary);
+    await act(async () => screen.findAllByType(DropdownMenu)[0]!.props.onOpenChange(true));
+    expect(screen.findAllByType(HappierFieldBoxTrigger)[0]!.props.colors.focusRing).toBe(lightTheme.colors.border.focus);
+    await screen.unmount();
+  });
+
   it('is a bordered field select on a computer', async () => {
     const { hasFieldBox } = await renderRefSelect(false);
     expect(hasFieldBox()).toBe(true);
+  });
+
+  it.each([false, true])('keeps the unselected branch prompt on its trigger (compact=%s)', async (compact) => {
+    const { screen } = await renderRefSelect(compact, true);
+    expect(screen.getTextContent()).toContain('Choose a branch');
   });
 
   it('is a value row on a phone: the label and the chosen ref, as the same menu\'s trigger', async () => {

@@ -1,11 +1,25 @@
-import { deriveHomeQrRendezvousVerifierV2, parseHomeQrPairingStatusV2, verifyHomeQrRequesterProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { deriveHomeQrRendezvousVerifierV2, parseHomeQrPairingStatusV2, verifyHomeQrRequesterProofV2, type HomeQrConsumeIntent } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { FeaturesResponse, HomeConnectionDescriptorV1, HomeQrInviteV2, HomeQrPairingStatusV2 } from '@happier-dev/protocol';
 
 import { ENROLLMENT_POLL_IDLE_DELAY_MS, enrollmentPollingBackoffMs } from './enrollmentPollingBackoff.js';
+import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
 const DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS = 5_000;
+
+function timeoutSignal(timeoutMs: number): AbortSignal {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
+function handleCleanupFailure(error: unknown): Readonly<{ ok: false }> {
+  if (error instanceof CredentialRequestRedirectError) throw error;
+  return { ok: false };
+}
 
 export type DirectHomeQrPairingStatus = HomeQrPairingStatusV2;
 
@@ -14,8 +28,8 @@ export type DirectHomeQrCancellationResult =
   | Readonly<{ ok: false }>;
 
 export class DirectHomeQrCompletionError extends Error {
-  constructor(readonly classification: 'invalid' | 'retryable' | 'failed') {
-    super(`Direct Home QR completion ${classification}`);
+  constructor(readonly classification: 'invalid' | 'retryable' | 'failed', options?: ErrorOptions) {
+    super(`Direct Home QR completion ${classification}`, options);
     this.name = 'DirectHomeQrCompletionError';
   }
 }
@@ -35,7 +49,7 @@ export type DirectHomeQrLifecycleAdapters = Readonly<{
     | Readonly<{ ok: true; status: unknown }>
     | Readonly<{ ok: false; reason: 'not_found' | 'invalid' | 'transient'; status: number }>
   >;
-  consume(input: Readonly<{ pairId: string; intent: 'cancel' | 'reject'; signal: AbortSignal; timeoutMs: number }>): Promise<DirectHomeQrCancellationResult>;
+  consume(input: Readonly<{ pairId: string; intent: HomeQrConsumeIntent; signal: AbortSignal; timeoutMs: number }>): Promise<DirectHomeQrCancellationResult>;
   complete(input: Readonly<{
     context: Readonly<{
       direction: HomeQrInviteV2['direction'];
@@ -69,10 +83,13 @@ export type DirectHomeQrCompletionRun = Readonly<{
   cancel(): Promise<DirectHomeQrCancellationResult>;
 }>;
 
-export type DirectHomeQrCompletionOutcome =
+type DirectHomeQrGeneratedOutcome =
   | Readonly<{ kind: 'completed'; requestedDeviceLabel: string | null }>
   | Readonly<{ kind: 'cancelled' | 'expired' | 'invalid_request' }>
   | Readonly<{ kind: 'failed'; status: number }>;
+
+export type DirectHomeQrCompletionOutcome = DirectHomeQrGeneratedOutcome
+  | Readonly<{ kind: 'already_completed'; requestedDeviceLabel: string | null }>;
 
 export type DirectHomeQrStartResult =
   | Readonly<{ kind: 'update_required' }>
@@ -83,7 +100,7 @@ export type DirectHomeQrStartResult =
       invite: HomeQrInviteV2;
       link: string;
       qrAvailable: boolean;
-      completion: Promise<DirectHomeQrCompletionOutcome>;
+      completion: Promise<DirectHomeQrGeneratedOutcome>;
       cancel(): Promise<DirectHomeQrCancellationResult>;
     }>;
 
@@ -133,22 +150,26 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
       secretHash,
       signal: input.signal ?? new AbortController().signal,
     });
-  } catch {
+  } catch (error) {
     await input.adapters.close().catch(() => undefined);
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return input.signal?.aborted
       ? { kind: 'cancelled' }
       : { kind: 'failed', status: 0, reason: 'start_failed' };
   }
   if (input.signal?.aborted) {
-    if (started.ok) {
-      await input.adapters.consume({
-        pairId: started.pairId,
-        intent: 'cancel',
-        signal: AbortSignal.timeout(DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS),
-        timeoutMs: DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS,
-      }).catch(() => ({ ok: false }));
+    try {
+      if (started.ok) {
+        await input.adapters.consume({
+          pairId: started.pairId,
+          intent: 'cancel',
+          signal: timeoutSignal(DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS),
+          timeoutMs: DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS,
+        }).catch(handleCleanupFailure);
+      }
+    } finally {
+      await input.adapters.close().catch(() => undefined);
     }
-    await input.adapters.close().catch(() => undefined);
     return { kind: 'cancelled' };
   }
   if (!started.ok) {
@@ -159,8 +180,11 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
   const expiresAtMs = Date.parse(started.expiresAt);
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= issuedAtMs) {
     const timeoutMs = Math.min(DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS, Math.max(1, expiresAtMs - input.adapters.now()));
-    await input.adapters.consume({ pairId: started.pairId, intent: 'cancel', signal: AbortSignal.timeout(timeoutMs), timeoutMs }).catch(() => ({ ok: false }));
-    await input.adapters.close().catch(() => undefined);
+    try {
+      await input.adapters.consume({ pairId: started.pairId, intent: 'cancel', signal: timeoutSignal(timeoutMs), timeoutMs }).catch(handleCleanupFailure);
+    } finally {
+      await input.adapters.close().catch(() => undefined);
+    }
     return { kind: 'failed', status: 502, reason: 'start_failed' };
   }
 
@@ -177,8 +201,11 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
   const rendered = input.adapters.buildRenderableInvite(invite);
   if (!rendered.ok && rendered.reason === 'invalid_invite') {
     const timeoutMs = Math.min(DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS, Math.max(1, expiresAtMs - input.adapters.now()));
-    await input.adapters.consume({ pairId: started.pairId, intent: 'cancel', signal: AbortSignal.timeout(timeoutMs), timeoutMs }).catch(() => ({ ok: false }));
-    await input.adapters.close().catch(() => undefined);
+    try {
+      await input.adapters.consume({ pairId: started.pairId, intent: 'cancel', signal: timeoutSignal(timeoutMs), timeoutMs }).catch(handleCleanupFailure);
+    } finally {
+      await input.adapters.close().catch(() => undefined);
+    }
     return { kind: 'failed', status: 422, reason: 'invalid_invite' };
   }
 
@@ -198,7 +225,11 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
     invite,
     link: rendered.link,
     qrAvailable: rendered.ok,
-    completion: run.completion,
+    // This device generated the invitation, so a completion already recorded
+    // on its row is the successful end of its pairing session.
+    completion: run.completion.then((outcome) => outcome.kind === 'already_completed'
+      ? { kind: 'completed', requestedDeviceLabel: outcome.requestedDeviceLabel }
+      : outcome),
     cancel: run.cancel,
   };
 }
@@ -209,8 +240,7 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
  * Home, and settle on exactly one outcome. It owns cancellation (a `cancel`
  * consume, or adopting a completion that already won) and closes the adapters.
  *
- * `expectedRequesterPublicKey` pins the requester when the approver scanned the
- * requester's own QR (`requester_displays`); a mismatched proof is rejected.
+ * The scanned requester key or commitment pins requester-displayed QR approval.
  */
 export function runDirectHomeQrCompletion(input: Readonly<{
   direction: HomeQrInviteV2['direction'];
@@ -219,15 +249,16 @@ export function runDirectHomeQrCompletion(input: Readonly<{
   qrSecret: Uint8Array;
   issuedAtMs: number;
   expiresAtMs: number;
+  expectedRequesterKeyCommitment?: Uint8Array;
   expectedRequesterPublicKey?: Uint8Array;
   adapters: DirectHomeQrCompletionAdapters;
   signal?: AbortSignal;
 }>): DirectHomeQrCompletionRun {
   const { adapters, pairId, qrSecret, issuedAtMs, expiresAtMs } = input;
   const cleanupTimeoutMs = () => Math.min(DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS, Math.max(1, expiresAtMs - adapters.now()));
-  const reject = async (): Promise<void> => {
+  const reject = async (intent: Exclude<HomeQrConsumeIntent, 'cancel'> = 'reject'): Promise<void> => {
     const timeoutMs = cleanupTimeoutMs();
-    await adapters.consume({ pairId, intent: 'reject', signal: AbortSignal.timeout(timeoutMs), timeoutMs }).catch(() => ({ ok: false }));
+    await adapters.consume({ pairId, intent, signal: timeoutSignal(timeoutMs), timeoutMs }).catch(handleCleanupFailure);
   };
 
   let controller = new AbortController();
@@ -246,9 +277,9 @@ export function runDirectHomeQrCompletion(input: Readonly<{
       const outcome = await adapters.consume({
         pairId,
         intent: 'cancel',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: timeoutSignal(timeoutMs),
         timeoutMs,
-      }).catch(() => ({ ok: false as const }));
+      }).catch(handleCleanupFailure);
       if (outcome.ok && outcome.outcome === 'cancelled') {
         cancelled = true;
       } else if (outcome.ok && outcome.outcome === 'completion_won' && controller === interruptedController) {
@@ -258,10 +289,11 @@ export function runDirectHomeQrCompletion(input: Readonly<{
     })();
     return cancelStarted;
   };
-  const onExternalAbort = () => { void cancel(); };
+  const onExternalAbort = () => { void cancel().catch(() => undefined); };
   input.signal?.addEventListener('abort', onExternalAbort, { once: true });
   const completion = (async (): Promise<DirectHomeQrCompletionOutcome> => {
     let transientFailures = 0;
+    let completionMayHaveWon = false;
     try {
       if (input.signal?.aborted) await cancel();
       while (!cancelled) {
@@ -273,7 +305,8 @@ export function runDirectHomeQrCompletion(input: Readonly<{
             signal: controller.signal,
             timeoutMs: Math.max(1, expiresAtMs - adapters.now()),
           });
-        } catch {
+        } catch (error) {
+          if (error instanceof CredentialRequestRedirectError) throw error;
           result = { ok: false, reason: 'transient', status: 0 };
         }
         const pendingCancellation = cancellationRequested ? readPendingCancellation() : null;
@@ -319,14 +352,15 @@ export function runDirectHomeQrCompletion(input: Readonly<{
               issuedAtMs,
               nowMs: adapters.now(),
               status: parsedStatus,
-              ...(input.expectedRequesterPublicKey ? { expectedRequesterPublicKey: input.expectedRequesterPublicKey } : {}),
+              expectedRequesterKeyCommitment: input.expectedRequesterKeyCommitment,
+              expectedRequesterPublicKey: input.expectedRequesterPublicKey,
             });
             if (!requesterPublicKey) {
               await reject();
               return { kind: 'invalid_request' };
             }
             try {
-              await adapters.complete({
+              const settled = await adapters.complete({
                 context: {
                   direction: input.direction,
                   pairId,
@@ -339,23 +373,30 @@ export function runDirectHomeQrCompletion(input: Readonly<{
                 requestedDeviceLabel: parsedStatus.requestedDeviceLabel,
                 signal: controller.signal,
               });
-              return cancelled
-                ? { kind: 'cancelled' }
-                : { kind: 'completed', requestedDeviceLabel: parsedStatus.requestedDeviceLabel };
+              if (cancelled) return { kind: 'cancelled' };
+              return {
+                kind: completionMayHaveWon ? 'completed' : settled,
+                requestedDeviceLabel: parsedStatus.requestedDeviceLabel,
+              };
             } catch (error) {
+              if (error instanceof CredentialRequestRedirectError) throw error;
               const pendingCancellation = cancellationRequested ? readPendingCancellation() : null;
               if (pendingCancellation) {
                 const cancellation = await pendingCancellation;
                 if (cancellation.ok && cancellation.outcome === 'cancelled') return { kind: 'cancelled' };
                 if (!cancellation.ok) return { kind: 'failed', status: 0 };
+                completionMayHaveWon = true;
                 transientFailures += 1;
                 continue;
               }
               if (cancelled) return { kind: 'cancelled' };
               if (error instanceof DirectHomeQrCompletionError && error.classification === 'retryable') {
+                // An answer lost after this device submitted may have committed here.
+                completionMayHaveWon = true;
                 transientFailures += 1;
               } else if (error instanceof DirectHomeQrCompletionError && error.classification === 'invalid') {
-                await reject();
+                await reject(error.cause instanceof PairingContentRelinkRequiredError ? PAIRING_CONTENT_RELINK_REQUIRED : 'reject');
+                if (error.cause !== undefined) throw error.cause;
                 return { kind: 'invalid_request' };
               } else {
                 return { kind: 'failed', status: 500 };

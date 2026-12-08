@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useAuthoringMemoryField, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useStorage } from '@/sync/domains/state/storage';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -17,9 +18,11 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
     demand?: Readonly<{ workspaceRefs: boolean }>) {
     const readWorkspaces = demand?.workspaceRefs !== false;
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
-    const activeRecent = useAuthoringMemoryField('recentMachinePaths');
-    const activeProjects = useAuthoringMemoryField('workflowProjectTargetsByDefinitionId');
-    const activeWorkspaceRefs = useWorkspaceRefs();
+    const useActiveMemory = accountLifetime === undefined;
+    useAccountInventoryDemand(['authoringMemory'], useActiveMemory);
+    const activeRecent = useStorage(state => useActiveMemory ? state.authoringMemory.recentMachinePaths : authoringMemoryDefaults.recentMachinePaths);
+    const activeProjects = useStorage(state => useActiveMemory ? state.authoringMemory.workflowProjectTargetsByDefinitionId : authoringMemoryDefaults.workflowProjectTargetsByDefinitionId);
+    const activeWorkspaceRefs = useStorage(state => useActiveMemory && readWorkspaces ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACES);
     const applyActive = useApplyAuthoringMemoryDelta();
     const [state, setState] = React.useState(() => ({ lifetime: accountLifetime, memory: authoringMemoryDefaults }));
     const [owner, setOwner] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime;
@@ -53,14 +56,17 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
         })().catch(() => { /* A failed memory read never borrows the focused Account's placement. */ });
         return () => { disposed = true; controller.abort(); retirement.dispose(); account?.dispose(); };
     }, [accountLifetime, readWorkspaces]);
-    const apply = React.useCallback(async (delta: AuthoringMemoryDelta) => {
+    const remember = React.useCallback(async (delta: AuthoringMemoryDelta): Promise<void> => {
         if (accountLifetime === undefined) return applyActive(delta);
-        if (!accountLifetime?.isCurrent() || owner?.lifetime !== accountLifetime) throw new Error('authoring_memory_unavailable');
+        // An unavailable addressed owner cannot borrow the focused Account's writer.
+        if (!accountLifetime?.isCurrent() || owner?.lifetime !== accountLifetime) {
+            throw new Error('Workflow authoring memory is unavailable for this Account');
+        }
         await owner.memory.applyDelta(delta);
     }, [accountLifetime, applyActive, owner]);
     const memory = state.lifetime === accountLifetime ? state.memory : authoringMemoryDefaults;
     return accountLifetime === undefined
-        ? { recentMachinePaths: activeRecent, workflowProjectTargetsByDefinitionId: activeProjects, workspaceRefs: readWorkspaces ? activeWorkspaceRefs : EMPTY_WORKSPACES, apply }
+        ? { recentMachinePaths: activeRecent, workflowProjectTargetsByDefinitionId: activeProjects, workspaceRefs: readWorkspaces ? activeWorkspaceRefs : EMPTY_WORKSPACES, remember }
         : { recentMachinePaths: memory.recentMachinePaths, workflowProjectTargetsByDefinitionId: memory.workflowProjectTargetsByDefinitionId,
-            workspaceRefs: readWorkspaces && workspaces?.lifetime === accountLifetime ? workspaces.refs : EMPTY_WORKSPACES, apply };
+            workspaceRefs: readWorkspaces && workspaces?.lifetime === accountLifetime ? workspaces.refs : EMPTY_WORKSPACES, remember };
 }

@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 const id = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
@@ -8,6 +8,7 @@ export const ExecutionRunMachineActivityV1Schema = lazyZodSchema(() => z.strictO
   machineId: id,
   installationId: id,
   runId: id,
+  executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ExecutionRunMachineActivityV1 = z.infer<typeof ExecutionRunMachineActivityV1Schema>;
 

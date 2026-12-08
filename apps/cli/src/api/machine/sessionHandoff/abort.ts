@@ -7,12 +7,11 @@ import {
   type SessionHandoffPrepareTargetJobRecordInput,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
-import { buildSessionHandoffAgentBundleTransferId, buildSessionHandoffWorkspaceSeedTransferId } from '../../../session/handoff/agentBundle/transferPublication';
+import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
 import { createManagedSessionDirectories } from '../../../session/creation/managedSessionDirectories';
 import { tryAcquireSessionHandoffPrepareTargetJobLease, releaseSessionHandoffPrepareTargetJobLease } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobLease';
 import { configuration } from '@/configuration';
 
-import type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
 
 type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
 type SessionHandoffSourceExportStore = ReturnType<typeof createSessionHandoffSourceExportStore>;
@@ -21,7 +20,7 @@ export type RegisterSessionHandoffAbortRpcHandlerInput = Readonly<{
   activeServerDir?: string;
   prepareJobStore: SessionHandoffPrepareTargetJobStore;
   sourceExportStore: SessionHandoffSourceExportStore;
-  directPeerTransfer: SessionHandoffDirectPeerTransferHandle | undefined;
+  clearHandoffExport?: (transferId: string) => void;
   stopSessionForHandoff?: (sessionId: string, options?: Readonly<{ expectedSpawnNonce: string }>) => Promise<'stopped' | 'already_inactive' | 'failed'>;
   readPersistedPrepareJob: (params: Readonly<{
     handoffId: string;
@@ -45,7 +44,6 @@ export type RegisterSessionHandoffAbortRpcHandlerInput = Readonly<{
     sourceStopState: 'stopped' | 'already_inactive';
   }>) => SessionHandoffStatus;
   buildSourceExportOnlyPrepareJobId: (handoffId: string) => string;
-  invalidateDirectPeerRouteCacheForHandoffMachines: (machineIds: readonly (string | undefined)[]) => void;
   invalidRequest: () => Readonly<{
     ok: false;
     errorCode: 'invalid_request';
@@ -58,12 +56,11 @@ export function createSessionHandoffAbortActionHandler(
   const {
     prepareJobStore,
     sourceExportStore,
-    directPeerTransfer,
+    clearHandoffExport,
     readPersistedPrepareJob,
     buildPrepareJobRecord,
     buildStartPendingStatus,
     buildSourceExportOnlyPrepareJobId,
-    invalidateDirectPeerRouteCacheForHandoffMachines,
     invalidRequest,
   } = params;
 
@@ -161,7 +158,7 @@ export function createSessionHandoffAbortActionHandler(
               operationId: targetRequest.operationId, sessionId: targetRequest.sessionId,
             });
           } finally {
-            await releaseSessionHandoffPrepareTargetJobLease({ activeServerDir, jobId: persistedJob.jobId, ownerId });
+            await releaseSessionHandoffPrepareTargetJobLease({ activeServerDir, jobId: persistedJob.jobId, ownerId, leaseId: lease.lease.leaseId });
           }
         }
       }
@@ -189,14 +186,7 @@ export function createSessionHandoffAbortActionHandler(
       }));
       status.jobId = jobId;
     }
-    invalidateDirectPeerRouteCacheForHandoffMachines([
-      persistedJob?.prepareTargetRequest?.sourceMachineId,
-      persistedJob?.prepareTargetRequest?.targetMachineId,
-      persistedSourceExport?.sourceMachineId,
-      persistedSourceExport?.targetMachineId,
-    ]);
-    directPeerTransfer?.clearPublishedTransfer(buildSessionHandoffAgentBundleTransferId(parsed.data.handoffId));
-    directPeerTransfer?.clearPublishedTransfer(buildSessionHandoffWorkspaceSeedTransferId(parsed.data.handoffId));
+    clearHandoffExport?.(buildSessionHandoffAgentBundleTransferId(parsed.data.handoffId));
     await sourceExportStore.releaseTransferFiles(parsed.data.handoffId, {
       preserveRequesterSessionCustody: persistedJob?.schemaVersion === 2 && persistedJob.recordKind === 'prepared_target'
         && persistedJob.resume.status === 'preexisting_unowned',

@@ -1,4 +1,5 @@
-import type { WorkflowOperationErrorCodeV1, WorkflowRunPrivateMetadataV1 } from '@happier-dev/protocol';
+import type { WorkflowOperationErrorCodeV1, WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunPrivateMetadataV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunDisplayMetadataV1 } from '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1';
 import { describeWorkflowOperationProblem } from './workflowProblemPresentation';
 
@@ -25,19 +26,31 @@ export type WorkflowRunDisplayName =
 export function resolveWorkflowRunDisplayName(
     metadata: WorkflowRunPrivateMetadataV1 | null | undefined,
     acceptedContext?: Parameters<typeof readWorkflowRunDisplayMetadataV1>[0],
+    /** The opened source Workflow's title, for a Run whose own content is not admitted yet (a queued Run). */
+    sourceWorkflowTitle?: string | null,
 ): WorkflowRunDisplayName {
     if (metadata?.kind === 'available') return { kind: 'name', value: metadata.value.title };
     if (metadata?.kind === 'unavailable') return { kind: 'unavailable', reason: metadata.reason };
     const displayMetadata = acceptedContext ? readWorkflowRunDisplayMetadataV1(acceptedContext) : null;
-    return displayMetadata ? { kind: 'name', value: displayMetadata.title } : { kind: 'unknown' };
+    if (displayMetadata) return { kind: 'name', value: displayMetadata.title };
+    return sourceWorkflowTitle ? { kind: 'name', value: sourceWorkflowTitle } : { kind: 'unknown' };
 }
 
-/** The one localized label for each resolved name. */
-export function formatWorkflowRunDisplayName(name: WorkflowRunDisplayName): string {
+/** Failed list rows lead with the Run name while exact detail can still show its typed read problem. */
+export function formatWorkflowRunDisplayName(name: WorkflowRunDisplayName, listState?: WorkflowRunStateV1): string {
+    if (listState === 'failed' && name.kind === 'unavailable') return t('workflows.run.untitled');
     switch (name.kind) {
         case 'name': return name.value;
         case 'unavailable': return name.reason === 'content_unavailable'
             ? t('workflows.contentUnavailable') : describeWorkflowOperationProblem(name.reason).title;
         case 'unknown': return t('workflows.run.untitled');
     }
+}
+
+export function presentWorkflowRunTitle(
+    name: WorkflowRunDisplayName,
+    facts: Readonly<{ pending: boolean; state?: WorkflowRunStateV1 }>,
+): Readonly<{ kind: 'pending' | 'name' | 'fallback'; title: string }> {
+    if (name.kind === 'unknown' && facts.pending) return { kind: 'pending', title: t('common.loading') };
+    return { kind: name.kind === 'name' ? 'name' : 'fallback', title: formatWorkflowRunDisplayName(name, facts.state) };
 }

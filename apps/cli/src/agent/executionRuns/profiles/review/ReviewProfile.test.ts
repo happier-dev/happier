@@ -1,6 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 import type { ExecutionRunStartRequest } from '@happier-dev/protocol';
 import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
@@ -8,7 +10,15 @@ import { resolveScmPullRequestReviewScope, ScmComparisonSchema, ScmDiffSummaryGe
 import { describe, expect, it, vi } from 'vitest';
 
 import { ReviewProfile } from './ReviewProfile';
+import { createExecutionRunSidechainStreamText } from '@/agent/runtime/bridges/executionRun/sidechainStreamText';
+import { prepareReviewWalkthroughTurn } from './reviewWalkthroughTurn';
 import { scmDiffSummaryResultStore } from '../../tasks/scmDiffSummary/results/resultStore';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { captureScmComparison, deleteCapturedScmComparison, hostScmComparisonShelf, runWithScmComparisonShelf } from '@/scm/comparisons/captureScmComparison';
+import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createGitBackend } from '../../../../../../../packages/plugins/scm-git/src/backend';
+import { runWithRealGitScmRuntime } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 
 /**
  * The daemon-applied plugin runtime registry is a different process, and this
@@ -31,7 +41,163 @@ vi.mock('@/scm/scmBackendCatalog', () => ({
 }));
 
 describe('ReviewProfile', () => {
+  it.each(['explicit', 'upstream', 'default'] as const)('reviews committed branch evidence with %s base instead of the checkout or index', async baseSelection =>
+    runWithScmAccountScope('review-committed-branch', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-committed-branch-' });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+      let comparisonId: string | undefined;
+      try {
+        await writeFile(join(fixture.rootPath, 'selected.ts'), 'selectedBranchIssue();\n');
+        git('add', 'selected.ts'); git('commit', '-m', 'Selected branch');
+        const head = git('rev-parse', 'HEAD');
+        git('update-ref', 'refs/heads/review-head', head);
+        await writeFile(join(fixture.rootPath, 'ambient.ts'), 'unrelatedCheckoutIssue();\n');
+        git('add', 'ambient.ts'); git('commit', '-m', 'Unrelated checkout');
+        await writeFile(join(fixture.rootPath, fixture.trackedPath), 'stagedIssue();\n');
+        git('add', fixture.trackedPath);
+        git('remote', 'add', 'origin', fixture.rootPath);
+        git('update-ref', 'refs/remotes/origin/review-base', fixture.headCommit);
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/review-base');
+        if (baseSelection === 'upstream') {
+          const branch = git('symbolic-ref', '--short', 'HEAD');
+          git('config', `branch.${branch}.remote`, 'origin');
+          git('config', `branch.${branch}.merge`, 'refs/heads/review-base');
+        }
+        const before = { head: git('rev-parse', 'HEAD'), status: git('status', '--porcelain'), index: git('write-tree') };
+        const registry = createScmBackendRegistry([createGitBackend()]);
+        const patch = await ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath,
+          ...(baseSelection === 'default' ? { sessionId: 'attached-review-session' } : {}),
+          resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }), request: {
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review.',
+            permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+            intentInput: { changeType: 'committed', headRef: 'review-head',
+              base: baseSelection === 'explicit' ? { kind: 'commit', baseCommit: fixture.headCommit } : { kind: 'none' } },
+          } });
+        expect(patch?.intentInput).toMatchObject({ comparison: { source: { kind: 'branch', head: 'review-head' } },
+          scmReviewScope: { status: 'supported', selectedPaths: ['selected.ts'] } });
+        const captured = ScmComparisonSchema.parse((patch?.intentInput as Record<string, unknown>).comparison);
+        comparisonId = captured.id;
+        expect(captured.endpoints).toEqual({ before: fixture.headCommit, after: head });
+        expect(captured.inventory.files.map(file => file.path)).toEqual(['selected.ts']);
+        expect(patch?.intentInput).toMatchObject({ scmReviewScope: { status: 'supported', selectedPaths: ['selected.ts'] } });
+        const prompt = ReviewProfile.buildPrompt({ sessionId: null, runId: 'branch', callId: 'branch', sidechainId: 'branch',
+          intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          startedAtMs: 1, instructions: 'Review.', intentInput: patch?.intentInput });
+        expect(prompt).toContain('selectedBranchIssue();');
+        expect(prompt).not.toContain('unrelatedCheckoutIssue();');
+        expect(prompt).not.toContain('stagedIssue();');
+        expect({ head: git('rev-parse', 'HEAD'), status: git('status', '--porcelain'), index: git('write-tree') }).toEqual(before);
+      } finally {
+        if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    })));
+
+  it('retains native questions and assumptions whose absent optional finding references are null', () => {
+    const completed = ReviewProfile.onBoundedComplete({ start: { sessionId: null, runId: 'native', callId: 'native',
+      sidechainId: 'native', intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Review', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+      ioMode: 'request_response', startedAtMs: 1 }, finishedAtMs: 2, rawText: JSON.stringify({
+      reviewOutcome: 'complete', summary: 'Review', overviewMarkdown: 'Review', findings: [],
+      questions: [{ id: 'question', text: 'Which invariant applies?', status: 'open', findingIds: null }],
+      assumptions: [{ id: 'assumption', text: 'The external contract is current.', findingIds: null }],
+    }) });
+    expect(completed.structuredMeta?.payload).toMatchObject({
+      questions: [{ id: 'question' }], assumptions: [{ id: 'assumption' }],
+    });
+  });
+  it.each(['selectedPaths', 'selectedFiles'])('refuses unsupported repository %s before preparing an engine Run', async key =>
+    runWithScmAccountScope(`review-conflicting-${key}`, async () => {
+      await expect(ReviewProfile.prepareStartParams!({ cwd: '/repo', request: {
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review.',
+        permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+        intentInput: { scope: 'repository', [key]: ['src/auth.ts'] },
+      } })).rejects.toMatchObject({ code: 'scm_status_unavailable' });
+    }));
+
+  it('prepares scope from the retained selected comparison even after checkout HEAD moves', async () => runWithScmAccountScope('review-captured-scope', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-captured-scope-' });
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    let comparisonId: string | undefined;
+    try {
+      await writeFile(join(fixture.rootPath, 'selected.ts'), 'selectedIssue();\n');
+      await writeFile(join(fixture.rootPath, 'other-selected.ts'), 'otherIssue();\n');
+      git('add', 'selected.ts', 'other-selected.ts'); git('commit', '-m', 'Selected head');
+      const head = git('rev-parse', 'HEAD');
+      const captured = await captureScmComparison({ cwd: fixture.rootPath,
+        source: { kind: 'revisionRange', baseOid: fixture.headCommit, headOid: head } });
+      comparisonId = captured.comparison.id;
+      expect(captured.comparison.inventory.state).toBe('complete');
+      await writeFile(join(fixture.rootPath, 'unrelated.ts'), 'ambientIssue();\n');
+      git('add', 'unrelated.ts'); git('commit', '-m', 'Unrelated later head');
+      const patch = await ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath, request: {
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review',
+        permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+        intentInput: { comparisonId, engineIds: ['claude'], instructions: 'Review', changeType: 'uncommitted', base: { kind: 'none' },
+          selectedPaths: ['selected.ts'], comparison: { forged: true }, scmReviewScope: { forged: true } },
+      } });
+      expect(patch?.intentInput).toMatchObject({ comparison: { ...captured.comparison,
+        inventory: { ...captured.comparison.inventory, files: captured.comparison.inventory.files.filter(file => file.path === 'selected.ts') } },
+        scmReviewScope: { status: 'supported', selectedPaths: ['selected.ts'],
+          baseRef: { source: 'explicit', ref: fixture.headCommit }, comparison: { endpoints: { after: head } } } });
+      const prompt = ReviewProfile.buildPrompt({ sessionId: null, runId: 'captured', callId: 'captured', sidechainId: 'captured',
+        intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        startedAtMs: 1, instructions: 'Review the selected file.', intentInput: patch?.intentInput });
+      expect(prompt).toContain('selectedIssue();');
+      expect(prompt).not.toContain('otherIssue();');
+      expect(prompt).not.toContain('ambientIssue();');
+      expect(prompt).not.toContain('infer the repository');
+      expect(prompt).not.toContain('current uncommitted');
+      const contradictory = ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath, request: {
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review the repository.',
+        permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+        intentInput: { scope: 'repository', comparisonId },
+      } });
+      await expect(contradictory).rejects.toMatchObject({ code: 'scm_status_unavailable' });
+    } finally {
+      if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+      await rm(fixture.rootPath, { recursive: true, force: true });
+    }
+  }));
+  it('retains the saved-result refusal when preparing a walkthrough from published findings', async () =>
+    runWithScmAccountScope('review-walkthrough-missing', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-walkthrough-missing-' });
+      let comparisonId: string | undefined;
+      try {
+        const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' },
+          registry: createScmBackendRegistry([createGitBackend()]) });
+        comparisonId = captured.comparison.id;
+        const start: ExecutionRunProfileStartParams = { sessionId: null, runId: 'review', callId: 'review-call',
+          sidechainId: 'review-call', intent: 'review', backendId: 'claude',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Explain the review.',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', startedAtMs: 1,
+          intentInput: { cwd: fixture.rootPath, resultId: '00000000-0000-0000-0000-000000000001' } };
+        const refusal = await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath,
+          resultId: '00000000-0000-0000-0000-000000000001' });
+        expect(refusal).toMatchObject({ success: false, errorCode: 'result_not_found' });
+        if (refusal.success) throw new Error('Expected the saved result to be unavailable');
+        await expect(prepareReviewWalkthroughTurn({ start, comparisonId, findingsContext: 'Published findings',
+          provenance: { reviewedRuns: [], narrationMode: 'continued_review', comparisonFreshness: 'unchanged' } }))
+          .rejects.toMatchObject({ errorCode: refusal.errorCode, error: refusal.error });
+      } finally {
+        if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    })));
+  it('does not demand native budget for findings-only review', async () => {
+    return runWithScmAccountScope('account', async () => {
+    let budgetDemands = 0;
+    expect(await ReviewProfile.finalizeStartParams?.({ cwd: '/repo', request: {
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review the changes',
+      permissionMode: 'read_only', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming',
+    }, resolveMaxInputUnicodeCharacters: async () => { budgetDemands++; return 1; } })).toBeUndefined();
+    expect(budgetDemands).toBe(0);
+    });
+  });
   it('presents only occurrence aliases to the reviewer before continuing into narration', () => {
+    return runWithScmAccountScope('account', () => {
     const comparison = ScmComparisonSchema.parse({ id: 'review-comparison', source: { kind: 'workingTree' },
       repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [{
         path: 'code.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
@@ -53,15 +219,45 @@ describe('ReviewProfile', () => {
     const retainedContext = ReviewProfile.buildInitialInputContext?.({ start });
     expect(retainedContext).toBe(ReviewProfile.buildPrompt({ ...start, instructions: '' }));
     expect(retainedContext).toContain('"findings"');
+    });
   });
   it.each(['', 'Findings are published.\n'])('does not stream unfinished walkthrough JSON after %j', (prefix) => {
+    return runWithScmAccountScope('account', () => {
     for (const output of ['{', '{"walk', '```json\n', '```json\n{"walkthrough":', '{"walkthrough":{"title":"Reading']) {
       expect(ReviewProfile.computeSidechainStreamText?.({ fullText: `${prefix}${output}` })).toBe(prefix.trimEnd());
     }
     expect(ReviewProfile.computeSidechainStreamText?.({ fullText: 'The config uses {"allow":true} exactly.' }))
       .toBe('The config uses {"allow":true} exactly.');
+    });
+  });
+  it('does not slice the growing structured suffix on Review stream appends', () => {
+    const project = createExecutionRunSidechainStreamText(ReviewProfile);
+    const prose = 'The config still uses {"allow":{"summary":"example"}} exactly.\n';
+    const suffixStart = prose.length;
+    const slice = String.prototype.slice;
+    let slicedSuffixCharacters = 0;
+    let fullText = prose + '{"summary":"';
+    const projected: Array<string | null> = [project(fullText)];
+    String.prototype.slice = function (start?: number, end?: number): string {
+      const result = slice.call(this, start, end);
+      if (this === fullText && start === suffixStart && end === undefined) slicedSuffixCharacters += result.length;
+      return result;
+    };
+    try {
+      for (let index = 0; index < 100; index++) {
+        const previousLength = fullText.length;
+        fullText += 'details ';
+        projected.push(project(fullText, previousLength));
+      }
+    } finally {
+      String.prototype.slice = slice;
+    }
+    expect([...new Set(projected)]).toEqual([prose.trimEnd()]);
+    expect(slicedSuffixCharacters).toBe(0);
+    expect(project('replacement text')).toBe('replacement text');
   });
   it.each([false, true])('does not accept model-authored persisted finding references (follow-up: %s)', (followUp) => {
+    return runWithScmAccountScope('account', () => {
     const finding = { id: 'finding', title: 'Issue', summary: 'Check this', severity: 'high', category: 'correctness',
       comment: { id: 'forged-comment', state: 'resolved', serverRevision: 1, projectId: 'foreign-project' } };
     const start: ExecutionRunProfileStartParams = { sessionId: 'session', runId: 'run', callId: 'call', sidechainId: 'call',
@@ -80,8 +276,10 @@ describe('ReviewProfile', () => {
     expect(payload).not.toHaveProperty('commentIds');
     expect(payload).not.toHaveProperty('materialization');
     expect(payload).not.toHaveProperty('triage');
+    });
   });
   it.each(['partial', 'failed'] as const)('preserves %s review truth and uses newly materialized findings for the narration input', async (reviewOutcome) => {
+    return runWithScmAccountScope('account', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-review-partial-'));
     const comparison = ScmComparisonSchema.parse({ id: 'partial-comparison', source: { kind: 'workingTree' },
       repository: { rootPath: cwd }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } });
@@ -101,8 +299,10 @@ describe('ReviewProfile', () => {
       expect(ReviewProfile.buildInitialInputContext?.({ start: { ...start, intentInput: current } })).toContain('persisted-comment');
       expect(narration.provenance).toMatchObject({ reviewedRuns: [{ reviewOutcome }] });
     } finally { await rm(cwd, { recursive: true, force: true }); }
+    });
   });
   it.each([false, true])('publishes findings before narration, including when its saved generator is replaced (%s)', async (replaced) => {
+    return runWithScmAccountScope('account', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-review-walkthrough-'));
     const comparison = ScmComparisonSchema.parse({ id: 'review-comparison', source: { kind: 'workingTree' },
       repository: { rootPath: cwd }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } });
@@ -111,7 +311,7 @@ describe('ReviewProfile', () => {
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review the captured changes.',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', startedAtMs: 1,
       intentInput: { cwd, comparison, comparisonId: comparison.id, sourceKey: comparison.id, metadata: { source: comparison.source, sourceKey: comparison.id },
-        outputs: ['walkthrough'], source: comparison.source } };
+        outputs: ['walkthrough'], source: comparison.source, reviewRound: { reviewId: 'review-with-walkthrough', roundOrdinal: 1 } } };
     try {
       const started = await ReviewProfile.onStarted?.({ start, rawText: '', finishedAtMs: 1 });
       const pending = ScmDiffSummaryGenerateOutputSchema.parse(started?.toolResultOutput);
@@ -128,7 +328,9 @@ describe('ReviewProfile', () => {
       if (replaced) {
         expect(first?.structuredMeta?.payload).toMatchObject({ summary: 'No findings in this captured comparison.', findings: [] });
         expect(first?.nextInput).toBeUndefined();
-        expect(first?.toolResultMeta).toMatchObject({ reviewNarration: { phase: 'failed', errorCode: 'review_narration_failed' } });
+        expect(first?.toolResultMeta).toMatchObject({ reviewNarration: { phase: 'failed', errorCode: 'action_failed',
+          error: 'The saved review generator was replaced',
+          failureCause: { phase: 'review.narration.prepare', errorClass: 'Error' } } });
         expect(await scmDiffSummaryResultStore.read(scope)).toMatchObject({ success: true,
           result: { output: { runId: 'replacement-narrator', outputs: { walkthrough: { state: 'pending' } } } } });
         return;
@@ -146,13 +348,15 @@ describe('ReviewProfile', () => {
         producer: { kind: 'review', runId: start.runId, modelId: 'selected-review-model', narrationMode: 'continued_review' } });
       expect(output.resultId).toBeTruthy();
       expect(ReviewProfile.listAvailableActionIds?.({ start: writingStart, structuredMeta: second?.structuredMeta })).toEqual(
-        expect.arrayContaining(['review.triage', 'review.walkthrough', 'review.explain_findings']));
+        expect.arrayContaining(['review.triage', 'review.walkthrough', 'review.explain_findings', 'review.new_round']));
       const saved = await scmDiffSummaryResultStore.read({ cwd, sessionId: start.sessionId!, resultId: output.resultId! });
       expect(saved.success && saved.result.output).toEqual(output);
     } finally { await rm(cwd, { recursive: true, force: true }); }
+    });
   });
 
   it('keeps published review findings and a failed narration state when the walkthrough turn fails', async () => {
+    return runWithScmAccountScope('account', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-review-narration-failed-'));
     const comparison = ScmComparisonSchema.parse({ id: 'review-failure-comparison', source: { kind: 'workingTree' },
       repository: { rootPath: cwd }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } });
@@ -170,8 +374,37 @@ describe('ReviewProfile', () => {
       expect(ScmDiffSummaryGenerateOutputSchema.parse(second?.toolResultOutput).outputs?.walkthrough?.state).toBe('failed');
       expect(first?.structuredMeta?.payload).toMatchObject({ summary: 'Retained findings' });
     } finally { await rm(cwd, { recursive: true, force: true }); }
+    });
+  });
+  it('keeps findings and settles saved narration when its lazy runtime budget is exhausted', async () => {
+    return runWithScmAccountScope('account', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'happier-review-budget-'));
+    const comparison = ScmComparisonSchema.parse({ id: 'review-budget-comparison', source: { kind: 'workingTree' },
+      repository: { rootPath: cwd }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } });
+    const start: ExecutionRunProfileStartParams = { sessionId: 'review-session', runId: `review-${cwd}`, callId: 'review-call',
+      sidechainId: 'review-call', intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', startedAtMs: 1,
+      intentInput: { cwd, comparison, metadata: { source: comparison.source, sourceKey: comparison.id }, outputs: ['walkthrough'] } };
+    try {
+      const finalized = await ReviewProfile.finalizeStartParams!({ cwd, request: start,
+        resolveMaxInputUnicodeCharacters: async () => 0 });
+      const prepared = { ...start, ...finalized };
+      const started = await ReviewProfile.onStarted!({ start: prepared, rawText: '', finishedAtMs: 1 });
+      const pending = ScmDiffSummaryGenerateOutputSchema.parse(started?.toolResultOutput);
+      const first = await ReviewProfile.onTurnComplete!({ start: { ...prepared,
+        intentInput: { ...prepared.intentInput as Record<string, unknown>, resultId: pending.resultId } },
+        turnId: 'findings-turn', rawText: JSON.stringify({ summary: 'Retained findings', findings: [], overviewMarkdown: 'Reviewed.' }), finishedAtMs: 2 });
+      expect(first?.structuredMeta).toMatchObject({ kind: 'review_findings.v2', payload: { summary: 'Retained findings' } });
+      expect(first?.nextInput).toBeUndefined();
+      expect(await scmDiffSummaryResultStore.read({ cwd, sessionId: start.sessionId!, resultId: pending.resultId! }))
+        .toMatchObject({ success: true, result: { output: { comparison, outputs: { walkthrough: {
+          state: 'failed', reason: expect.stringContaining('capacity'), reasonCode: 'provider_input_too_large',
+        } } } } });
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+    });
   });
   it('adds unsupported host-resolved SCM scope for non-repository review starts', async () => {
+    return runWithScmAccountScope('account', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-review-non-repo-'));
     const request = {
       intent: 'review',
@@ -208,9 +441,11 @@ describe('ReviewProfile', () => {
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
+    });
   });
 
   it('preserves SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY while re-deriving scmReviewScope', async () => {
+    return runWithScmAccountScope('account', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-review-pr-scope-'));
     const scmPullRequestReviewScope = {
       kind: 'scm_pull_request_review_scope.v1',
@@ -255,28 +490,32 @@ describe('ReviewProfile', () => {
       }
       const intentInput = patch.intentInput as Record<string, unknown>;
 
-      // The design depends on exactly this asymmetry: the worktree scope is
-      // re-derived from the run's own directory, and every sibling key — the
-      // selected pull request among them — survives untouched. A
-      // prepareStartParams that builds a fresh object instead of spreading
-      // drops the pull request silently and the review simply stops being
-      // about it.
+      // The selected source remains the authority for pinned PR endpoints.
+      // U7 consumes those facts without ambient checkout inference.
       expect(intentInput.scmPullRequestReviewScope).toEqual(scmPullRequestReviewScope);
       expect(intentInput.scmReviewScope).toMatchObject({
         kind: 'review_scm_scope.v1',
-        status: 'unsupported',
+        status: 'supported',
+        revisionRange: { kind: 'revisionRange', baseOid: scmPullRequestReviewScope.observed.baseSha,
+          headOid: scmPullRequestReviewScope.observed.headSha },
       });
       expect(intentInput.engineIds).toEqual(['coderabbit']);
       expect(resolveScmPullRequestReviewScope(intentInput)).toEqual({
         status: 'scope_present',
         scope: scmPullRequestReviewScope,
       });
+      const contradictory = ReviewProfile.prepareStartParams!({ cwd, request: {
+        ...request, intentInput: { ...request.intentInput, scope: 'repository' },
+      } });
+      await expect(contradictory).rejects.toMatchObject({ code: 'scm_status_unavailable' });
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
+    });
   });
 
   it('parses trailing JSON when model output includes preamble text', () => {
+    return runWithScmAccountScope('account', () => {
     const start = {
       sessionId: 'sess_1',
       runId: 'run_1',
@@ -312,9 +551,11 @@ describe('ReviewProfile', () => {
     expect(res.structuredMeta?.kind).toBe('review_findings.v2');
     expect((res.structuredMeta as any).payload?.summary).toBe('Ok');
     expect((res.structuredMeta as any).payload?.overviewMarkdown).toContain('Overview');
+    });
   });
 
   it('validates and retains bounded proposed comments in structured output', () => {
+    return runWithScmAccountScope('account', () => {
     const start = {
       sessionId: 'sess_1', runId: 'run_1', callId: 'call_1', sidechainId: 'call_1',
       intent: 'review', backendId: 'coderabbit',
@@ -339,15 +580,19 @@ describe('ReviewProfile', () => {
     expect((res.structuredMeta?.payload as any).proposedComments).toEqual([
       expect.objectContaining({ findingId: 'finding-1', body: 'Validate the redirect.' }),
     ]);
+    });
   });
 
   it('leaves every review action to the runtime, so no action rewrites the review result', () => {
+    return runWithScmAccountScope('account', () => {
     // A finding's decision lives in its ReviewComment and host comments are materialized by the
     // host bridge; the profile has no reducer that could write a second copy into the result.
     expect(ReviewProfile.applyAction).toBeUndefined();
+    });
   });
 
   it('fails deterministically when model output is not strict JSON', () => {
+    return runWithScmAccountScope('account', () => {
     const start = {
       sessionId: 'sess_1',
       runId: 'run_1',
@@ -372,9 +617,11 @@ describe('ReviewProfile', () => {
 
     expect(res.status).toBe('failed');
     expect((res.toolResultOutput as any)?.error?.code).toBe('invalid_output');
+    });
   });
 
   it('treats provider-specific plain text as invalid generic review output', () => {
+    return runWithScmAccountScope('account', () => {
     const start = {
       sessionId: 'sess_1',
       runId: 'run_1',
@@ -411,9 +658,11 @@ describe('ReviewProfile', () => {
 
     expect(res.status).toBe('failed');
     expect((res.toolResultOutput as any)?.error?.code).toBe('invalid_output');
+    });
   });
 
-  it('exposes review.follow_up alongside review.triage for review findings payloads', () => {
+  it.each([false, true])('exposes native New round only when the review has an admitted round (bound: %s)', (bound) => {
+    return runWithScmAccountScope('account', () => {
     const actionIds = ReviewProfile.listAvailableActionIds?.({
       start: {
         sessionId: 'sess_1',
@@ -429,6 +678,7 @@ describe('ReviewProfile', () => {
         runClass: 'bounded',
         ioMode: 'streaming',
         startedAtMs: 1,
+        ...(bound ? { intentInput: { reviewRound: { reviewId: 'review-1', roundOrdinal: 1 } } } : {}),
       },
       structuredMeta: {
         kind: 'review_findings.v2',
@@ -449,10 +699,12 @@ describe('ReviewProfile', () => {
       },
     });
 
-    expect(actionIds).toEqual(['review.triage', 'review.follow_up']);
+    expect(actionIds).toEqual(['review.triage', 'review.follow_up', ...(bound ? ['review.new_round'] : [])]);
+    });
   });
 
   it('hides review.follow_up for ephemeral review findings payloads', () => {
+    return runWithScmAccountScope('account', () => {
     const actionIds = ReviewProfile.listAvailableActionIds?.({
       start: {
         sessionId: 'sess_1',
@@ -489,9 +741,11 @@ describe('ReviewProfile', () => {
     });
 
     expect(actionIds).toEqual(['review.triage']);
+    });
   });
 
   it('builds a review-specific repair prompt and normalizes review sidechain text', () => {
+    return runWithScmAccountScope('account', () => {
     expect(ReviewProfile.emitFinalSidechainMessageWhenStreamed).toBe(true);
     const prompt = ReviewProfile.buildInvalidOutputRepairPrompt?.({
       rawText: 'not json',
@@ -519,5 +773,30 @@ describe('ReviewProfile', () => {
     expect(
       ReviewProfile.computeSidechainStreamText?.({ fullText: 'Review prose\n{"summary":"Ok","findings":[]}' }),
     ).toBe('Review prose');
+    });
   });
 });
+
+
+it('prepares a review walkthrough with one captured-comparison storage read', async () => runWithScmAccountScope('review-prepare-cost', async () => {
+  const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-prepare-cost-' });
+  let comparisonId: string | undefined;
+  try {
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
+    comparisonId = captured.comparison.id;
+    let reads = 0;
+    const patch = await runWithScmComparisonShelf({ ...hostScmComparisonShelf,
+      withStored: async (scope, consume) => { reads += 1; return await hostScmComparisonShelf.withStored(scope, consume); },
+    }, () => ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath, request: {
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review',
+      permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+      intentInput: { comparisonId, outputs: ['walkthrough'] },
+    } }));
+    expect(patch?.intentInput).toMatchObject({ comparisonId, comparison: captured.comparison,
+      outputs: ['walkthrough'], resultId: expect.any(String) });
+    expect(reads).toBe(1);
+  } finally {
+    if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+    await rm(fixture.rootPath, { recursive: true, force: true });
+  }
+}));

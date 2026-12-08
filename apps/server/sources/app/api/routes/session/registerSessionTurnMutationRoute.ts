@@ -1,83 +1,16 @@
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { SessionTurnMutationReceiptV1Schema, SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { z } from "zod/mini";
-
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
-import { readCurrentSessionAccessForOperation } from "@/app/session/access/sessionAccess";
-import {
-    isExternalShareableSessionTurnVisible,
-    isSessionTranscriptShareable,
-    loadSessionTranscriptPublication,
-    resolveSessionTranscriptNonOwnerRecencyMs,
-} from "@/app/session/sessionTranscriptPublicationPolicy";
-import {
-    parseStoredSessionTurns,
-    type SessionTurnStoredRow,
-} from "@/app/session/turns/parseSessionTurnState";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
-import { publishSessionTurnMutationUpdate } from "@/app/session/turns/publishSessionTurnMutationUpdate";
-import { inReadSnapshot } from "@/storage/inTx";
+import { publishSessionTurnMutationAfterCommit } from "@/app/session/turns/publishSessionTurnMutationUpdate";
 import { type Fastify } from "../../types";
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
+import { readSessionTurns } from './readSessionTurns';
+export { readSessionTurns } from './readSessionTurns';
 
-
-/** Shared single/batch read; admission, publication and storage policy stay at this owner. */
-export async function readSessionTurns(input: Readonly<{ userId: string; sessionId: string; authentication: SessionAccessAuthentication }>): Promise<
-    | { status: 200; body: z.infer<typeof SessionTurnsProjectionV1Schema> }
-    | { status: 404; body: { error: 'Session not found' } }
-> {
-    const { userId, sessionId, authentication } = input;
-    const { session, rows, publication, currentlyAccessible } = await inReadSnapshot(async (tx) => {
-        const currentParticipantWhere = { AND: [{ id: sessionId }, await buildSessionAccessWhere({ tx, accountId: userId, capability: 'readTranscript', mode: 'effective_access_v1', authentication })] };
-        const rows = await tx.sessionTurn.findMany({
-            where: {
-                sessionId,
-                session: currentParticipantWhere,
-            },
-            orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
-        }) as SessionTurnStoredRow[];
-        const session = await tx.session.findFirst({
-            where: currentParticipantWhere,
-            select: {
-                latestTurnId: true,
-                updatedAt: true,
-            },
-        });
-        const publication = await loadSessionTranscriptPublication(tx, sessionId);
-        return {
-            session,
-            rows,
-            publication,
-            currentlyAccessible: session !== null,
-        };
-    });
-    if (!session || !currentlyAccessible || (await readCurrentSessionAccessForOperation({
-        accountId: userId, sessionId, authentication, capability: "readTranscript",
-    })).status !== "allowed") {
-        return { status: 404, body: { error: "Session not found" } };
-    }
-
-    const visibleRows = rows.filter((row) =>
-        isExternalShareableSessionTurnVisible({ row, publication }));
-    const turns = parseStoredSessionTurns(visibleRows);
-    const visibleTurnIds = new Set(turns.map((turn) => turn.turnId));
-    const updatedAt = isSessionTranscriptShareable(publication)
-        ? resolveSessionTranscriptNonOwnerRecencyMs(publication, session.updatedAt)
-        : 0;
-
-    return { status: 200, body: {
-        v: 1 as const,
-        sessionId,
-        ...(session.latestTurnId && visibleTurnIds.has(session.latestTurnId)
-            ? { latestTurnId: session.latestTurnId }
-            : {}),
-        updatedAt,
-        turns,
-    } };
-}
 export function registerSessionTurnMutationRoute(app: Fastify) {
     app.post("/v1/sessions/:sessionId/turns/mutations", {
         preHandler: app.authenticate,
@@ -95,13 +28,24 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
                 400: z.object({
                     error: z.literal("Invalid parameters"),
                     code: z.optional(z.string()),
+                    reason: z.optional(SessionTeamCredentialBindingRejectionV1Schema),
                 }),
                 403: z.union([
                     z.object({ error: z.literal("Forbidden") }),
                     z.object({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                 ]),
                 404: z.object({ error: z.literal("Session not found") }),
+                429: z.object({
+                    error: z.literal("concurrent_interactive_runs_limit"),
+                    code: z.literal("concurrent_interactive_runs_limit"),
+                    limit: z.optional(z.int()),
+                    current: z.optional(z.int()),
+                }),
                 500: z.object({ error: z.literal("Failed to update session") }),
+                503: z.object({
+                    error: z.literal("plan_config_unavailable"),
+                    code: z.literal("plan_config_unavailable"),
+                }),
             },
         },
     }, async (request, reply) => {
@@ -112,17 +56,31 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
             return reply.code(400).send({ error: "Invalid parameters" });
         }
 
+        const applyStartedAt = Date.now();
         const result = await applySessionTurnMutation({
             actorUserId: userId,
             mutation: parsed.data,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
+        const committedAt = Date.now();
 
         if (!result.ok) {
             if (result.error === "invalid-params") {
+                if (result.code === "concurrent_interactive_runs_limit") {
+                    return reply.code(429).send({
+                        error: result.code,
+                        code: result.code,
+                        ...(result.limit !== undefined ? { limit: result.limit } : {}),
+                        ...(result.current !== undefined ? { current: result.current } : {}),
+                    });
+                }
+                if (result.code === "plan_config_unavailable") {
+                    return reply.code(503).send({ error: result.code, code: result.code });
+                }
                 return reply.code(400).send({
                     error: "Invalid parameters",
                     ...(result.code ? { code: result.code } : {}),
+                    ...(result.reason ? { reason: result.reason } : {}),
                 });
             }
             if (result.error === "forbidden") return reply.code(403).send({ error: "Forbidden" });
@@ -130,18 +88,19 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
             return reply.code(500).send({ error: "Failed to update session" });
         }
 
-        await publishSessionTurnMutationUpdate({
-            sessionId,
-            actorUserId: userId,
-            result,
+        // Acknowledge on commit, like the socket path; the fan-out follows in the Session's commit order.
+        const published = publishSessionTurnMutationAfterCommit({
+            sessionId, actorUserId: userId, result,
+            action: parsed.data.action, applyStartedAtMs: applyStartedAt, committedAtMs: committedAt,
         });
-
-        return reply.send({
+        reply.send({
             success: true as const,
             applied: result.didApply,
             ...(result.reason ? { reason: result.reason } : {}),
             receipt: result.receipt,
         });
+        await published;
+        return reply;
     });
 
     app.get("/v1/sessions/:sessionId/turns", {
@@ -153,14 +112,16 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
         },
         schema: {
             params: z.object({ sessionId: z.string() }),
-            querystring: z.strictObject({}),
+            querystring: z.strictObject({ recentCommittedTurns: z.optional(z.coerce.number().check(z.int(), z.minimum(1))) }),
             response: {
                 200: SessionTurnsProjectionV1Schema,
                 404: z.object({ error: z.literal("Session not found") }),
             },
         },
     }, async (request, reply) => {
-        const result = await readSessionTurns({ userId: request.userId, sessionId: request.params.sessionId, authentication: readSessionAccessAuthenticationFromRequest(request) });
+        const result = await readSessionTurns({ userId: request.userId, sessionId: request.params.sessionId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            recentCommittedTurns: request.query.recentCommittedTurns });
         return reply.code(result.status).send(result.body);
     });
 }

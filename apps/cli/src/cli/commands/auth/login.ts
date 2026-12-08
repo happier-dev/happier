@@ -1,13 +1,16 @@
 import os from 'node:os';
 
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
-import { clearCredentials, clearMachineId, readStoredCredentials } from '@/persistence';
-import { authAndSetupMachineIfNeeded } from '@/ui/auth';
+import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
+import { clearCredentials, readStoredCredentials } from '@/persistence';
+import { clearMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { createOutputBuilder, definitionList, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 
 import { showAuthHelp } from './help';
 import { resolveAuthMethodFlag } from './methodFlag';
@@ -36,7 +39,18 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
 
   const callerIntent = args.includes('--no-daemon-start') ? 'setup-managed' : 'standalone';
   const requireAccountMaterial = args.includes('--recover-account-material');
+  const options = argvBeforeOptionTerminator(args);
   const forceAuth = args.includes('--force') || args.includes('-f');
+  const keepMachineId = options.includes('--keep-machine-id');
+  if (keepMachineId && (!options.includes('--force') && !options.includes('-f')
+    || hasFlagValue(options, '--email') || hasFlagValue(options, '--key') || requireAccountMaterial)) {
+    console.error(errorFrame('Invalid --keep-machine-id', ['Use --force --keep-machine-id with browser or mobile pairing.']));
+    process.exit(1);
+  }
+  const rePair = keepMachineId ? await resolveMachineSignInRePairTarget().catch(error => {
+    console.error(errorFrame('Sign-in failed', [projectSafeAuthError(error).message]));
+    process.exit(1);
+  }) : undefined;
   const noOpen = args.includes('--no-open') || args.includes('--no-browser') || args.includes('--no-browser-open');
   const printConfigureLinks = args.includes('--print-configure-links');
   const waitTimeoutSeconds = readWaitTimeoutSecondsFlag(args);
@@ -62,17 +76,18 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   if (forceAuth) {
-    const replacementCredentials = await readStoredCredentials();
+    // An obsolete stored bearer is exactly what this login replaces.
+    const replacementCredentials = rePair ? null : await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     const replacementAccountId = replacementCredentials ? readAccountIdFromToken(replacementCredentials.token) : null;
     const out = createOutputBuilder();
     out.line(warn('Force authentication requested.'));
     out.blank();
     out.section('This will:', (section) => {
       section.bullets([
-        'Clear existing credentials',
-        'Clear machine ID',
+        ...(rePair ? ['Keep the existing Machine ID and replace its sign-in after Home confirms re-pairing']
+          : ['Clear existing credentials', 'Clear machine ID']),
         'Stop daemon if running',
-        'Re-authenticate and register machine',
+        rePair ? 'Pair again from the same Account' : 'Re-authenticate and register machine',
       ]);
     });
     console.log(out.render());
@@ -86,11 +101,13 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       logger.debug('Daemon was not running or failed to stop:', projectSafeAuthError(error));
     }
 
-    await clearCredentials();
-    console.log(ok('Cleared credentials'));
+    if (!rePair) {
+      await clearCredentials();
+      console.log(ok('Cleared credentials'));
 
-    await clearMachineId({ preserveReplacementCandidate: true, replacementReason: 'reauth', replacementAccountId });
-    console.log(ok('Cleared machine ID'));
+      await clearMachineId({ preserveReplacementCandidate: true, replacementReason: 'reauth', replacementAccountId });
+      console.log(ok('Cleared machine ID'));
+    }
 
     console.log('');
   }
@@ -152,6 +169,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),
+      ...(rePair ? { rePair } : {}),
       ...(signal ? { signal } : {}),
     });
     const out = createOutputBuilder();

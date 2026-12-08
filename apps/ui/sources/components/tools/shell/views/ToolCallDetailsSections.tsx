@@ -14,7 +14,7 @@ import {
 } from '@/components/approvals/ActionApprovalFieldsCard';
 import {
   describeActionResultFields,
-  describeApprovalActionFields,
+  describeApprovalRequestFields,
 } from '@/components/approvals/approvalFieldValues';
 import {
   readHappierActionCallId,
@@ -27,6 +27,7 @@ import {
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -35,6 +36,8 @@ import { CodeView } from '@/components/ui/media/CodeView';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { BotTemplatePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
+import { useCopyToolApproval } from '../approvals/CopyToolApproval';
 
 function isEmptyValue(value: unknown): boolean {
   if (value === null || value === undefined) return true;
@@ -85,22 +88,50 @@ function renderValueRows(value: unknown, testID: string): React.ReactNode {
   );
 }
 
+type ToolCallDetailsSectionsProps = Readonly<{
+  tool: ToolCall;
+  serverId?: string | null;
+  sessionId?: string | null;
+  declinedApproval?: DeclinedApprovalDisposition | null;
+}>;
+
+export const ToolCallDetailsSections = React.memo(function ToolCallDetailsSections(props: ToolCallDetailsSectionsProps) {
+  const copyApproval = useCopyToolApproval();
+  return copyApproval
+    ? <CopyApprovalDetails approval={copyApproval} serverId={props.serverId ?? null} declinedApproval={props.declinedApproval ?? null} />
+    : <GenericToolCallDetailsSections {...props} />;
+});
+
+function CopyApprovalDetails({ approval, serverId, declinedApproval }: Readonly<{
+  approval: NonNullable<ReturnType<typeof useCopyToolApproval>>;
+  serverId: string | null;
+  declinedApproval: DeclinedApprovalDisposition | null;
+}>) {
+  const router = useDestinationRouter();
+  const { artifactId, botHref, content, failure, status } = approval;
+  return <>
+    <ItemGroup title={t('tools.structuredResult.result')} testID="tool-details-result">
+      {botHref ? <Item testID="tool-details-copy-bot" title={t('runs.openSession')} onPress={() => router.push(botHref)} /> : null}
+      {failure ? <Item testID="tool-details-failure-reason" title={failure.headline} subtitle={failure.reason ?? undefined}
+        subtitleLines={0} mode="info" showChevron={false} /> : null}
+      {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
+      <ApprovalRequestRow artifactId={artifactId} serverId={serverId} declinedApproval={declinedApproval}
+        showRequestTitle={status !== null && status !== 'open'} />
+    </ItemGroup>
+    {content ? <BotTemplatePreview content={content} /> : null}
+  </>;
+}
+
 /**
  * The structured body of the tool-details page for a call without a richer renderer of its own (an MCP or
  * Happier Action call, an unknown tool): what it was asked to do, then what came back — or, for a typed
  * refusal or failure, the reason in words with its code one disclosure away. The raw transport envelope
  * never leads; it stays in the page's Debug disclosure.
  */
-export const ToolCallDetailsSections = React.memo(
-  function ToolCallDetailsSections(
-    props: Readonly<{
-      tool: ToolCall;
-      serverId?: string | null;
-      sessionId?: string | null;
-      declinedApproval?: DeclinedApprovalDisposition | null;
-    }>,
-  ) {
+const GenericToolCallDetailsSections = React.memo(
+  function GenericToolCallDetailsSections(props: ToolCallDetailsSectionsProps) {
     const { tool } = props;
+    const expiredOutput = tool.toolOutputAvailability?.status === 'expired' ? tool.toolOutputAvailability : null;
     const actionId = readHappierActionCallId(tool.name, tool.input);
     const args = React.useMemo(
       () =>
@@ -113,16 +144,23 @@ export const ToolCallDetailsSections = React.memo(
           : readHappierActionToolPayload(tool.input),
       [actionId, props.sessionId, tool.input, tool.name],
     );
+    const outcome = React.useMemo(() => resolveToolCallOutcome(tool), [tool]);
     const actionFields = React.useMemo(
       () =>
         actionId
-          ? describeApprovalActionFields({ actionId, actionArgs: args })
+          ? describeApprovalRequestFields({ actionId, actionArgs: args,
+              ...(outcome.kind === 'failure' ? { status: 'failed' as const }
+                : tool.state === 'completed' ? { status: 'executed' as const } : {}) })
           : null,
-      [actionId, args],
+      [actionId, args, outcome.kind, tool.state],
     );
     // Keep the returned approval reference navigable; its current decision comes from the header's matched disposition.
-    const outcome = React.useMemo(() => resolveToolCallOutcome(tool), [tool]);
     const failure = outcome.kind === 'failure' ? outcome.failure : null;
+    // A settled call has nothing left to approve or deny: a field the review can't represent drops its
+    // approval advice, and input with nothing representable reads as it was sent.
+    const historyFields = React.useMemo(() => actionFields?.unrepresentable && (failure || tool.state === 'completed' || tool.state === 'error')
+      ? { ...actionFields, rows: actionFields.rows.filter(row => row.kind !== 'unrepresentable') } : actionFields,
+    [actionFields, failure, tool.state]);
     const failureMessage = failure?.message ?? null;
     const approvalRequest = actionId && outcome.kind === 'approval_requested' ? outcome : null;
     const pending = outcome.kind === 'pending' ? outcome : null;
@@ -153,9 +191,9 @@ export const ToolCallDetailsSections = React.memo(
 
     return (
       <>
-        {actionFields && actionFields.rows.length > 0 ? (
+        {historyFields && historyFields.rows.length > 0 ? (
           <ActionApprovalFieldsCard
-            presentation={actionFields}
+            presentation={historyFields}
             anatomy="page"
             serverId={props.serverId ?? null}
             exactSessionReads
@@ -166,7 +204,15 @@ export const ToolCallDetailsSections = React.memo(
           </ItemGroup>
         ) : null}
 
-        {failure ? (
+        {expiredOutput ? (
+          <ItemGroup title={t('tools.structuredResult.result')} testID="tool-details-result-expired">
+            <Item
+              title={t('tools.fullView.outputExpired', { days: expiredOutput.days })}
+              mode="info"
+              showChevron={false}
+            />
+          </ItemGroup>
+        ) : failure ? (
           <ItemGroup
             title={t('tools.structuredResult.result')}
             testID="tool-details-failure"
@@ -199,7 +245,7 @@ export const ToolCallDetailsSections = React.memo(
               ]}
             />
           </ItemGroup>
-        ) : tool.state === 'error' && tool.result != null ? (
+        ) : outcome.kind === 'status' && outcome.indicator === 'error' && tool.result != null && !formatToolPermissionDecisionLabel(tool.permission) ? (
           <ItemGroup
             title={t('tools.fullView.error')}
             testID="tool-details-error"
@@ -278,15 +324,22 @@ export const ToolCallDetailsSections = React.memo(
 
 /** The approval an Action asked for, opening that request where its decision lives. */
 function ApprovalRequestRow(
-  props: Readonly<{ artifactId: string; serverId: string | null; declinedApproval: DeclinedApprovalDisposition | null }>,
+  props: Readonly<{
+    artifactId: string;
+    serverId: string | null;
+    declinedApproval: DeclinedApprovalDisposition | null;
+    showRequestTitle?: boolean;
+  }>,
 ) {
   const router = useDestinationRouter();
-  const { artifactId, serverId, declinedApproval } = props;
+  const { artifactId, serverId, declinedApproval, showRequestTitle } = props;
+  const title = showRequestTitle ? t('detailPages.approval.requestTitle')
+    : declinedApproval ? formatApprovalStatusLabel(declinedApproval) : t('toolView.approvalRequested.title');
   return (
     <Item
       testID="tool-details-approval-request"
-      title={declinedApproval ? t(`approvals.status.${declinedApproval}`) : t('toolView.approvalRequested.title')}
-      subtitle={declinedApproval ? undefined : t('toolView.approvalRequested.description')}
+      title={title}
+      subtitle={showRequestTitle || declinedApproval ? undefined : t('toolView.approvalRequested.description')}
       subtitleLines={0}
       onPress={
         serverId

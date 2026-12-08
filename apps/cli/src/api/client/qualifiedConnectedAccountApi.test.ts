@@ -1,8 +1,9 @@
-import axios from "axios";
+import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "@/api/clientCompatibility/cliClientCompatibility";
+import { runTracedExternalActionStage } from "@/daemon/externalActions/externalActionPhase";
 
 import {
     acquireQualifiedConnectedAccountRefreshLeaseV4,
@@ -30,14 +31,6 @@ import {
     writeQualifiedProviderAccountUsageV4,
 } from "./qualifiedConnectedAccountApi";
 
-vi.mock("axios", () => ({
-    default: {
-        get: vi.fn(),
-        patch: vi.fn(),
-        post: vi.fn(),
-        delete: vi.fn(),
-    },
-}));
 vi.mock("./serverHttpBaseUrl", () => ({
     resolveServerHttpBaseUrl: () => "https://server.example",
 }));
@@ -50,36 +43,102 @@ const service = {
     localId: "service/with/path",
 } as const;
 
-/**
- * Answers like the real Axios boundary: a status the caller's `validateStatus`
- * does not accept is raised as an error instead of returned. Without this the
- * endpoint could stop accepting 409 and every assertion below would still pass
- * while production went back to discarding the conflict body.
- */
-function mockAxiosPostOnce(response: Readonly<{ status: number; data: unknown }>): void {
-    vi.mocked(axios.post).mockImplementationOnce(async (
-        _url: unknown,
-        _body: unknown,
-        config?: { validateStatus?: ((status: number) => boolean) | null },
-    ) => {
-        if (config?.validateStatus && !config.validateStatus(response.status)) {
-            const error = new Error(`Request failed with status code ${response.status}`) as Error & {
-                response: typeof response;
-                status: number;
-            };
-            error.name = "AxiosError";
-            error.response = response;
-            error.status = response.status;
-            throw error;
-        }
-        return response;
-    });
+type HttpReply = Readonly<{ status: number; data: unknown }>;
+type ReadRequest = [url: string, config: InternalAxiosRequestConfig];
+type WriteRequest = [url: string, body: unknown, config: InternalAxiosRequestConfig];
+
+const getResponse = vi.fn<(...request: ReadRequest) => Promise<HttpReply>>();
+const deleteResponse = vi.fn<(...request: ReadRequest) => Promise<HttpReply>>();
+const postResponse = vi.fn<(...request: WriteRequest) => Promise<HttpReply>>();
+const patchResponse = vi.fn<(...request: WriteRequest) => Promise<HttpReply>>();
+
+function replyToMutationOnce(response: HttpReply, method: "post" | "patch" = "post"): void {
+    const handler = method === "post" ? postResponse : patchResponse;
+    handler.mockResolvedValueOnce(response);
 }
 
 describe("qualified Connected Account V4 API", () => {
+    it.each(['quota', 'refresh', 'source', 'record'] as const)('preserves ownership refusal for %s reads', async (operation) => {
+        const response = { status: 409, data: { error: 'ownership_unproven' } };
+        if (operation === 'refresh') {
+            replyToMutationOnce(response);
+        } else {
+            getResponse.mockResolvedValueOnce(response);
+        }
+        const ref = { service, accountId: 'work' };
+        const result = operation === 'quota'
+            ? readQualifiedConnectedAccountQuotaV4({ token: 'fixture', ref })
+            : operation === 'refresh'
+                ? requestQualifiedConnectedAccountQuotaRefreshV4({ token: 'fixture', ref })
+                : operation === 'source'
+                    ? resolveQualifiedProviderAccountUsageSourceV4({ token: 'fixture', source: { ref, bindingKind: 'account' } })
+                    : readQualifiedProviderAccountUsageRecordV4({ token: 'fixture', recordId: buildProviderAccountUsageRecordId({
+                        providerId: 'codex', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account',
+                    }) });
+        await expect(result).rejects.toMatchObject({ status: 409, code: 'ownership_unproven' });
+    });
+
+    it('requests only exact qualified account summaries and skips an empty demand', async () => {
+        const accounts = [{ service, accountId: 'work' }, {
+            service: { ...service, localId: 'second' }, accountId: 'work',
+        }];
+        const signal = new AbortController().signal;
+        getResponse.mockResolvedValue({ status: 200, data: { accounts: [] } });
+        await expect(listQualifiedConnectedAccountsV4({ token: 'fixture', accounts, signal }))
+            .resolves.toEqual({ accounts: [] });
+        expect(getResponse).toHaveBeenCalledTimes(1);
+        const [url, config] = getResponse.mock.calls[0] ?? [];
+        const query = new URL(String(url)).searchParams;
+        expect([...query.keys()]).toEqual(['accounts']);
+        expect(JSON.parse(query.get('accounts') ?? 'null')).toEqual(accounts);
+        expect(config?.signal).toBe(signal);
+        await expect(listQualifiedConnectedAccountsV4({ token: 'fixture', accounts: [] }))
+            .resolves.toEqual({ accounts: [] });
+        expect(getResponse).toHaveBeenCalledTimes(1);
+    });
+
+    it('attributes qualified-list reads through the existing request-purpose header', async () => {
+        getResponse.mockResolvedValue({ status: 200, data: { service, accounts: [] } });
+        await listQualifiedConnectedAccountsV4({ token: 'fixture', service });
+        expect(getResponse.mock.calls[0]?.[1]?.headers).toMatchObject({
+            'X-Happier-Request-Purpose': 'connected-accounts:qualification',
+        });
+    });
+
+    it('attributes credential, configuration and quota reads without adding or skipping requests', async () => {
+        getResponse.mockResolvedValue({ status: 404, data: {} })
+            .mockResolvedValueOnce({ status: 404, data: { error: 'connect_credential_not_found' } });
+        const ref = { service, accountId: 'work' };
+        await readQualifiedConnectedAccountCredentialV4({ token: 'fixture', ref,
+            requestPurpose: 'connected-accounts:purpose-binding' });
+        await readQualifiedConnectedAccountConfigurationV4({ token: 'fixture', target: { kind: 'account', ref },
+            requestPurpose: 'connected-accounts:persistence' });
+        await readQualifiedConnectedAccountQuotaV4({ token: 'fixture', ref,
+            requestPurpose: 'connected-accounts:quota-qualification' });
+        expect(getResponse.mock.calls.map(([, config]) => config?.headers?.['X-Happier-Request-Purpose']))
+            .toEqual(['connected-accounts:purpose-binding', 'connected-accounts:persistence', 'connected-accounts:quota-qualification']);
+    });
+
+    it('retains request-scoped usage authorization while attributing all usage reads', async () => {
+        const { readQualifiedProviderAccountUsageHistoryV4 } = await import('./qualifiedConnectedAccountApi');
+        getResponse.mockResolvedValue({ status: 404, data: {} });
+        const recordId = buildProviderAccountUsageRecordId({ providerId: 'codex', accountSubjectId: 'account',
+            subjectKind: 'account', quotaScope: 'account' });
+        const transport = { token: 'fixture', requestPurpose: 'connected-accounts:quota-qualification' as const,
+            authorizeRequest: () => ({ Authorization: 'Bearer request-scoped-fixture', 'X-Existing-Authority': 'fixture' }) };
+        await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: { ref: { service, accountId: 'work' }, bindingKind: 'account' } });
+        await readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId });
+        await readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, history: { range: { startAtMs: 0, endAtMs: 1 }, pageSize: 1 } } });
+        expect(getResponse).toHaveBeenCalledTimes(3);
+        for (const [, config] of getResponse.mock.calls) expect(config?.headers).toMatchObject({
+            Authorization: 'Bearer request-scoped-fixture', 'X-Existing-Authority': 'fixture',
+            'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification',
+        });
+    });
+
     it.each(['accounts', 'groups', 'group', 'credential', 'configuration'] as const)(
         'classifies malformed %s responses without retaining their payload', async kind => {
-            vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { private: 'secret-payload' } });
+            getResponse.mockResolvedValue({ status: 200, data: { private: 'secret-payload' } });
             const ref = { service, accountId: 'work' };
             const request = kind === 'accounts' ? listQualifiedConnectedAccountsV4({ token: 'fixture', service })
                 : kind === 'groups' ? listQualifiedConnectedAccountGroupsV4({ token: 'fixture', service })
@@ -88,11 +147,76 @@ describe("qualified Connected Account V4 API", () => {
                 : readQualifiedConnectedAccountConfigurationV4({ token: 'fixture', target: { kind: 'account', ref } });
             await expect(request).rejects.toMatchObject({ code: 'connected_account_v4_contract_violation' });
         });
+    let originalAdapter: typeof axios.defaults.adapter;
     beforeEach(() => {
-        vi.mocked(axios.get).mockReset();
-        vi.mocked(axios.patch).mockReset();
-        vi.mocked(axios.post).mockReset();
-        vi.mocked(axios.delete).mockReset();
+        getResponse.mockReset();
+        patchResponse.mockReset();
+        postResponse.mockReset();
+        deleteResponse.mockReset();
+        originalAdapter = axios.defaults.adapter;
+        // This boundary can model aborted requests and a lost write acknowledgement.
+        // Axios still prepares the actual HTTP request and applies credential scope.
+        axios.defaults.adapter = async config => {
+            const url = axios.getUri(config);
+            if (new URL(url).origin !== "https://server.example") {
+                throw new Error("Unexpected HTTP origin");
+            }
+            const method = config.method?.toLowerCase();
+            let fixture: HttpReply | undefined;
+            if (method === "get" || method === "delete") {
+                const handler = method === "get" ? getResponse : deleteResponse;
+                fixture = await handler(url, config);
+            } else if (method === "post" || method === "patch") {
+                const handler = method === "post" ? postResponse : patchResponse;
+                const body: unknown = typeof config.data === "string" ? JSON.parse(config.data) : config.data;
+                fixture = await handler(url, body, config);
+            }
+            if (!fixture) throw new Error("Missing HTTP response fixture for " + method + " " + url);
+            const response = { ...fixture, config, headers: {}, statusText: "" };
+            if (config.validateStatus && !config.validateStatus(response.status)) {
+                throw new AxiosError(
+                    "Request failed with status code " + response.status,
+                    response.status >= 500 ? AxiosError.ERR_BAD_RESPONSE : AxiosError.ERR_BAD_REQUEST,
+                    config,
+                    undefined,
+                    response,
+                );
+            }
+            return response;
+        };
+    });
+    afterEach(() => {
+        axios.defaults.adapter = originalAdapter;
+    });
+
+    it('cancels provider usage HTTP without starting acknowledgement reconciliation', async () => {
+        const { ProviderAccountUsageSnapshotV1Schema } = await import('@happier-dev/protocol/connect/account-usage-primitives');
+        const recordKey = { providerId: 'codex', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+        const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+            providerId: 'codex', accountSubject: { kind: 'providerSubject', id: 'account' }, observedAtMs: 1000, fetchedAtMs: 1000,
+            staleAfterMs: 300_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_empty', meters: [] });
+        const controller = new AbortController();
+        const cancelled = new Error('quota loop stopped');
+        let release: () => void = () => {};
+        let requestAborted = false;
+        postResponse.mockImplementationOnce(async (_url, _body, config) => {
+            await new Promise<void>((resolve, reject) => {
+                release = resolve;
+                config?.signal?.addEventListener?.('abort', () => { requestAborted = true; reject(cancelled); }, { once: true });
+            });
+            return { status: 200, data: { success: true, source: { status: 'linked' } } };
+        });
+        const pending = writeQualifiedProviderAccountUsageV4({ token: 'fixture', signal: controller.signal, write: {
+            source: { ref: { service, accountId: 'work' }, bindingKind: 'account' },
+            expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', expectedConfigurationRevision: null,
+            recordId: snapshot.recordId, recordKey, status: 'ok', payloadMode: 'plain_json_v1', snapshot,
+        } }).catch(error => error);
+        controller.abort(cancelled);
+        try {
+            expect(requestAborted).toBe(true);
+            expect(await pending).toBe(cancelled);
+            expect(getResponse).not.toHaveBeenCalled();
+        } finally { release(); await pending; }
     });
 
     it.each(['plain', 'e2ee'] as const)('reconciles a lost usage write acknowledgement in %s mode without resending', async (accountMode) => {
@@ -110,16 +234,19 @@ describe("qualified Connected Account V4 API", () => {
             ...(accountMode === 'plain' ? { payloadMode: 'plain_json_v1', snapshot }
                 : { payloadMode: 'sealed_account_scoped_v1', sealedPayload: sealed }) };
         const timeout = Object.assign(new Error('timeout'), { code: 'ECONNABORTED' });
-        vi.mocked(axios.post).mockRejectedValue(timeout);
-        vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { sources: [source],
+        postResponse.mockRejectedValue(timeout);
+        getResponse.mockResolvedValue({ status: 200, data: { sources: [source],
             content: accountMode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext },
             metadata: { status: 'ok', fetchedAt: 1000, staleAfterMs: 300_000 } } });
         await expect(writeQualifiedProviderAccountUsageV4({ token: 'token', write, ...(accountMode === 'e2ee' ? { material } : {}) }))
             .resolves.toMatchObject({ success: true, source: { status: 'linked' } });
-        expect(axios.post).toHaveBeenCalledTimes(1);
-        expect(axios.get).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(axios.post).mock.calls[0]?.[1]).not.toHaveProperty('material');
-        vi.mocked(axios.get).mockRejectedValue(new Error('reconciliation read unavailable'));
+        expect(postResponse).toHaveBeenCalledTimes(1);
+        expect(getResponse).toHaveBeenCalledTimes(1);
+        expect(getResponse.mock.calls[0]?.[1]?.headers).toMatchObject({
+            'X-Happier-Request-Purpose': 'connected-accounts:usage-persistence',
+        });
+        expect(postResponse.mock.calls[0]?.[1]).not.toHaveProperty('material');
+        getResponse.mockRejectedValue(new Error('reconciliation read unavailable'));
         await expect(writeQualifiedProviderAccountUsageV4({ token: 'token', write, ...(accountMode === 'e2ee' ? { material } : {}) }))
             .rejects.toBe(timeout);
     });
@@ -137,17 +264,17 @@ describe("qualified Connected Account V4 API", () => {
         const conflict = failure === 'conflict'
             ? { response: { status: 503, data: { error: 'database_transaction_conflict_exhausted' } } }
             : Object.assign(new Error('timeout'), { code: 'ECONNABORTED' });
-        vi.mocked(axios.post).mockRejectedValue(conflict);
+        postResponse.mockRejectedValue(conflict);
         for (const record of [
             { content: { t: 'plain', v: { ...snapshot, planLabel: 'different' } }, sources: [source] },
             { content: { t: 'plain', v: snapshot }, sources: [{ ...source, ref: { ...source.ref, accountId: 'other' } }] },
         ]) {
-            vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { ...record,
+            getResponse.mockResolvedValue({ status: 200, data: { ...record,
                 metadata: { fetchedAt: 1000, staleAfterMs: 300_000, status: 'ok' } } });
             await expect(writeQualifiedProviderAccountUsageV4({ token: 'token', write })).rejects.toBe(conflict);
         }
-        expect(axios.post).toHaveBeenCalledTimes(2);
-        expect(axios.get).toHaveBeenCalledTimes(2);
+        expect(postResponse).toHaveBeenCalledTimes(2);
+        expect(getResponse).toHaveBeenCalledTimes(2);
     });
 
     it("preserves retained native review facts and serializes exact removal dispositions", async () => {
@@ -156,9 +283,8 @@ describe("qualified Connected Account V4 API", () => {
             allocation: 'may-exist', recovery: { reference: 'native-paid-id', reason: 'manual_recovery' },
             cleanup: { disposition: 'unavailable', reason: 'credential_missing' } };
         // Axios rejects 409 unless the actual HTTP owner opts in to parsing it.
-        vi.mocked(axios.delete).mockImplementationOnce(async (_url, config) => {
-            if (!config?.validateStatus?.(409)) throw new Error('Request failed with status code 409');
-            return { status: 409, data: { error: 'managed_resources_review_required', resources: [resource] } };
+        deleteResponse.mockResolvedValueOnce({
+            status: 409, data: { error: 'managed_resources_review_required', resources: [resource] },
         });
         const dispositions = [{ managedId: 'retained-id', expectedIntentRevision: 3, responsibility: 'manual', expectedAllocation: 'may-exist',
             expectedRecovery: { reference: 'native-paid-id', reason: 'manual_recovery' } }];
@@ -166,13 +292,13 @@ describe("qualified Connected Account V4 API", () => {
             ref: { service, accountId: 'work' }, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
             cleanupGroupReferences: true, reviewOnly: true, managedResourceDispositions: dispositions,
         } })).rejects.toMatchObject({ code: 'managed_resources_review_required', resources: [resource] });
-        const url = new URL(String(vi.mocked(axios.delete).mock.calls[0]?.[0]));
+        const url = new URL(String(deleteResponse.mock.calls[0]?.[0]));
         expect(url.searchParams.get('reviewOnly')).toBe('true');
         expect(JSON.parse(url.searchParams.get('managedResourceDispositions') ?? 'null')).toEqual(dispositions);
     });
 
     it("uses the shared structured-query codec and validates the response", async () => {
-        vi.mocked(axios.get).mockResolvedValue({
+        getResponse.mockResolvedValue({
             status: 200,
             data: { service, accounts: [] },
         });
@@ -182,7 +308,7 @@ describe("qualified Connected Account V4 API", () => {
             service,
         })).resolves.toEqual({ service, accounts: [] });
 
-        const [url] = vi.mocked(axios.get).mock.calls[0] ?? [];
+        const [url] = getResponse.mock.calls[0] ?? [];
         expect(url).toContain(
             "/v4/connect/qualified/accounts?service=%7B",
         );
@@ -191,8 +317,42 @@ describe("qualified Connected Account V4 API", () => {
         expect(parsed.searchParams.getAll("service")).toHaveLength(1);
     });
 
+    it.each([
+        { status: 401, data: { error: 'invalid_token', authorizationRefusal: 'machine_identity' },
+            expected: { code: 'action_forbidden', failureCause: { phase: 'home.authorization.machine_identity', httpStatus: 401 } } },
+        { status: 403, data: { error: 'forbidden' }, expected: { code: 'action_forbidden' } },
+    ])('carries signed inventory refusal for HTTP $status', async ({ status, data, expected }) => {
+        getResponse.mockRejectedValueOnce(Object.assign(new Error('HTTP refused'), {
+            response: { status, data }, config: { headers: { authorization: 'private-proof' } },
+        }));
+        await expect(listQualifiedConnectedAccountsV4({
+            service, authorizeRequest: () => ({ 'x-happier-action-execution-authorization': 'fixture-proof' }),
+        })).rejects.toMatchObject({ ...expected, response: { status } });
+    });
+
+    it("labels an Action's qualified inventory reads with its trace root only inside that Action", async () => {
+        const traceSetting = process.env.HAPPIER_WEB_LATENCY_TRACE;
+        const requestId = '00000000-0000-4000-8000-000000000001';
+        getResponse.mockResolvedValue({ status: 200, data: { service, accounts: [] } });
+        process.env.HAPPIER_WEB_LATENCY_TRACE = '1';
+        try {
+            const read = () => listQualifiedConnectedAccountsV4({ token: 'token', service });
+            await runTracedExternalActionStage('action.invoke', `rpc_${requestId}`, 'dispatch', read);
+            await runTracedExternalActionStage('action.invoke', 'PRIVATE_SENTINEL', 'dispatch', read);
+            await read();
+            expect(getResponse.mock.calls.map(([, config]) => config.headers['X-Happier-Request-Purpose'])).toEqual([
+                `connected-accounts:action-root:${requestId}`,
+                'connected-accounts:qualification',
+                'connected-accounts:qualification',
+            ]);
+        } finally {
+            if (traceSetting === undefined) delete process.env.HAPPIER_WEB_LATENCY_TRACE;
+            else process.env.HAPPIER_WEB_LATENCY_TRACE = traceSetting;
+        }
+    });
+
     it("uses exact structured group list/read queries", async () => {
-        vi.mocked(axios.get)
+        getResponse
             .mockResolvedValueOnce({
                 status: 200,
                 data: { groups: [] },
@@ -212,10 +372,10 @@ describe("qualified Connected Account V4 API", () => {
         })).resolves.toBeNull();
 
         const listUrl = new URL(String(
-            vi.mocked(axios.get).mock.calls[0]?.[0],
+            getResponse.mock.calls[0]?.[0],
         ));
         const readUrl = new URL(String(
-            vi.mocked(axios.get).mock.calls[1]?.[0],
+            getResponse.mock.calls[1]?.[0],
         ));
         expect(listUrl.pathname).toBe(
             "/v4/connect/qualified/groups",
@@ -231,7 +391,7 @@ describe("qualified Connected Account V4 API", () => {
     });
 
     it("rejects a group read projection for a different qualified identity", async () => {
-        vi.mocked(axios.get).mockResolvedValueOnce({
+        getResponse.mockResolvedValueOnce({
             status: 200,
             data: {
                 group: {
@@ -274,7 +434,7 @@ describe("qualified Connected Account V4 API", () => {
         } as const;
         const recordId = buildProviderAccountUsageRecordId(recordKey);
         const source = { ref, bindingKind: "account" } as const;
-        vi.mocked(axios.get)
+        getResponse
             .mockResolvedValueOnce({
                 status: 200,
                 data: {
@@ -318,7 +478,7 @@ describe("qualified Connected Account V4 API", () => {
                     sources: [source],
                 },
             });
-        vi.mocked(axios.post).mockResolvedValueOnce({
+        postResponse.mockResolvedValueOnce({
             status: 200,
             data: { success: true },
         });
@@ -334,7 +494,7 @@ describe("qualified Connected Account V4 API", () => {
             content: { t: "plain" },
             sources: [source],
         });
-        vi.mocked(axios.get).mockResolvedValueOnce({
+        getResponse.mockResolvedValueOnce({
             status: 409,
             data: {
                 error:
@@ -353,10 +513,10 @@ describe("qualified Connected Account V4 API", () => {
         })).resolves.toEqual({ success: true });
 
         const sourceUrl = new URL(String(
-            vi.mocked(axios.get).mock.calls[0]?.[0],
+            getResponse.mock.calls[0]?.[0],
         ));
         const readUrl = new URL(String(
-            vi.mocked(axios.get).mock.calls[1]?.[0],
+            getResponse.mock.calls[1]?.[0],
         ));
         expect(sourceUrl.pathname).toBe(
             "/v4/connect/qualified/provider-account-usage/sources/resolve",
@@ -366,10 +526,10 @@ describe("qualified Connected Account V4 API", () => {
             "/v4/connect/qualified/provider-account-usage/record",
         );
         expect(readUrl.searchParams.get("recordId")).toBe(recordId);
-        expect(String(vi.mocked(axios.post).mock.calls[0]?.[0])).toContain(
+        expect(String(postResponse.mock.calls[0]?.[0])).toContain(
             "/v4/connect/qualified/provider-account-usage/record/refresh",
         );
-        expect(vi.mocked(axios.post).mock.calls[0]?.[1]).toEqual({ recordId });
+        expect(postResponse.mock.calls[0]?.[1]).toEqual({ recordId });
     });
 
     it("sets the active qualified group account with runtime-state CAS", async () => {
@@ -387,7 +547,7 @@ describe("qualified Connected Account V4 API", () => {
             updatedAt: 200,
             members: [],
         };
-        vi.mocked(axios.post).mockResolvedValue({
+        postResponse.mockResolvedValue({
             status: 200,
             data: { group },
         });
@@ -410,7 +570,7 @@ describe("qualified Connected Account V4 API", () => {
             },
         })).resolves.toMatchObject(group);
 
-        expect(vi.mocked(axios.post)).toHaveBeenCalledWith(
+        expect(postResponse).toHaveBeenCalledWith(
             "https://server.example/v4/connect/qualified/group/active-account",
             {
                 group: group.ref,
@@ -463,7 +623,7 @@ describe("qualified Connected Account V4 API", () => {
                 }],
             },
         };
-        vi.mocked(axios.patch)
+        patchResponse
             .mockResolvedValueOnce({
                 status: 200,
                 data: { group },
@@ -493,10 +653,10 @@ describe("qualified Connected Account V4 API", () => {
                 "connected_service_auth_group_runtime_state_revision_conflict",
         } satisfies Partial<QualifiedConnectedAccountGroupConflictError>);
 
-        expect(vi.mocked(axios.patch).mock.calls[0]?.[0]).toBe(
+        expect(patchResponse.mock.calls[0]?.[0]).toBe(
             "https://server.example/v4/connect/qualified/group/runtime-state",
         );
-        expect(vi.mocked(axios.patch).mock.calls[0]?.[1]).toEqual(patch);
+        expect(patchResponse.mock.calls[0]?.[1]).toEqual(patch);
     });
 
     it("preserves the server's closed credential-conflict discriminator at the HTTP boundary", async () => {
@@ -510,11 +670,13 @@ describe("qualified Connected Account V4 API", () => {
             content: { t: "plain" as const, v: { token: "opaque" } },
             metadata: { scopes: [] },
         };
-        for (const error of [
-            "connect_reconnect_provider_identity_mismatch",
-            "connect_authentication_mode_mismatch",
+        for (const body of [
+            { error: "connect_reconnect_provider_identity_mismatch" },
+            { error: "connect_authentication_mode_mismatch" },
+            { error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch',
+                credentialRevision: null, configurationRevision: null },
         ] as const) {
-            mockAxiosPostOnce({ status: 409, data: { error } });
+            replyToMutationOnce({ status: 409, data: body });
             await expect(mutateQualifiedConnectedAccountCredentialV4({
                 token: "token",
                 mutation,
@@ -525,11 +687,12 @@ describe("qualified Connected Account V4 API", () => {
                 // keep the Axios-like shape so an unmapped cause still lands on
                 // the shared 409 path instead of escaping as an unknown error.
                 response: { status: 409 },
-                code: error,
+                code: body.error,
+                ...('reason' in body ? { reason: body.reason } : {}),
             } satisfies Partial<QualifiedConnectedAccountCredentialConflictError>);
         }
 
-        mockAxiosPostOnce({ status: 409, data: { error: "not-a-known-code" } });
+        replyToMutationOnce({ status: 409, data: { error: "not-a-known-code" } });
         await expect(mutateQualifiedConnectedAccountCredentialV4({
             token: "token",
             mutation,
@@ -538,6 +701,25 @@ describe("qualified Connected Account V4 API", () => {
             status: 409,
             code: "connected_account_credential_conflict_response_invalid",
         });
+    });
+
+    it.each([
+        { body: { error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch',
+            credentialRevision: null, configurationRevision: null },
+          diagnostic: 'connect_credential_mutation_superseded:credential_revision_mismatch' },
+        { body: { error: 'connect_credential_unsupported_format' }, diagnostic: 'connect_credential_unsupported_format' },
+        { body: { error: 'private-secret', reason: 'private-account', token: 'private-token' },
+          diagnostic: 'connected_account_credential_conflict_response_invalid' },
+    ])('preserves only the closed health HTTP409 cause: $diagnostic', async ({ body, diagnostic }) => {
+        replyToMutationOnce({ status: 409, data: body }, "patch");
+        const error = await mutateQualifiedConnectedAccountCredentialHealthV4({
+            token: 'fixture-token', patch: { ref: { service, accountId: 'fixture-account' },
+                expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', expectedConfigurationRevision: null,
+                health: { v: 1, status: 'connected', reconnectRequired: false } },
+        }).catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(QualifiedConnectedAccountCredentialConflictError);
+        expect(error).toMatchObject({ diagnosticCode: diagnostic, message: diagnostic });
+        expect(JSON.stringify(error)).not.toMatch(/private-secret|private-account|private-token|fixture-token|fixture-account/);
     });
 
     it("reads exact credential and configuration snapshots and applies configuration CAS", async () => {
@@ -563,10 +745,10 @@ describe("qualified Connected Account V4 API", () => {
                 v: { region: "eu" },
             },
         };
-        vi.mocked(axios.get)
+        getResponse
             .mockResolvedValueOnce({ status: 200, data: credential })
             .mockResolvedValueOnce({ status: 200, data: configuration });
-        vi.mocked(axios.patch).mockResolvedValue({
+        patchResponse.mockResolvedValue({
             status: 200,
             data: {
                 success: true,
@@ -618,16 +800,16 @@ describe("qualified Connected Account V4 API", () => {
             configurationRevision: "next-configuration-revision",
         });
 
-        expect(vi.mocked(axios.get).mock.calls[0]?.[0]).toContain(
+        expect(getResponse.mock.calls[0]?.[0]).toContain(
             "/v4/connect/qualified/credential?ref=%7B",
         );
-        expect(vi.mocked(axios.get).mock.calls[1]?.[0]).toContain(
+        expect(getResponse.mock.calls[1]?.[0]).toContain(
             "/v4/connect/qualified/configuration?target=%7B",
         );
-        expect(vi.mocked(axios.patch).mock.calls[0]?.[0]).toContain(
+        expect(patchResponse.mock.calls[0]?.[0]).toContain(
             "/v4/connect/qualified/configuration",
         );
-        expect(vi.mocked(axios.patch).mock.calls[1]?.[0]).toContain(
+        expect(patchResponse.mock.calls[1]?.[0]).toContain(
             "/v4/connect/qualified/credential/health",
         );
     });
@@ -641,7 +823,7 @@ describe("qualified Connected Account V4 API", () => {
             subjectKind: "account" as const,
             quotaScope: "account" as const,
         };
-        vi.mocked(axios.post)
+        postResponse
             .mockResolvedValueOnce({
                 status: 200,
                 data: {
@@ -659,7 +841,7 @@ describe("qualified Connected Account V4 API", () => {
                 status: 200,
                 data: { success: true },
             });
-        vi.mocked(axios.delete)
+        deleteResponse
             .mockResolvedValueOnce({
                 status: 200,
                 data: { success: true },
@@ -668,7 +850,7 @@ describe("qualified Connected Account V4 API", () => {
                 status: 200,
                 data: { success: true },
             });
-        vi.mocked(axios.get).mockResolvedValueOnce({
+        getResponse.mockResolvedValueOnce({
             status: 200,
             data: {
                 ref,
@@ -733,22 +915,22 @@ describe("qualified Connected Account V4 API", () => {
             },
         })).resolves.toEqual({ success: true });
 
-        expect(String(vi.mocked(axios.post).mock.calls[0]?.[0])).toContain(
+        expect(String(postResponse.mock.calls[0]?.[0])).toContain(
             "/credential/refresh-lease",
         );
-        expect(String(vi.mocked(axios.delete).mock.calls[0]?.[0])).toContain(
+        expect(String(deleteResponse.mock.calls[0]?.[0])).toContain(
             "cleanupGroupReferences=false",
         );
-        for (const [, config] of vi.mocked(axios.delete).mock.calls) {
-            expect(config?.headers).toEqual({
+        for (const [, config] of deleteResponse.mock.calls) {
+            expect(config.headers).toMatchObject({
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 Authorization: "Bearer token",
             });
         }
-        expect(String(vi.mocked(axios.get).mock.calls[0]?.[0])).toContain(
+        expect(String(getResponse.mock.calls[0]?.[0])).toContain(
             "/v4/connect/qualified/quotas?ref=%7B",
         );
-        expect(String(vi.mocked(axios.post).mock.calls[2]?.[0])).toContain(
+        expect(String(postResponse.mock.calls[2]?.[0])).toContain(
             "/v4/connect/qualified/provider-account-usage",
         );
     });
@@ -759,7 +941,7 @@ describe("qualified Connected Account V4 API", () => {
             error: "provider_account_usage_storage_mode_mismatch",
         };
 
-        vi.mocked(axios.get).mockResolvedValueOnce({
+        getResponse.mockResolvedValueOnce({
             status: 409,
             data: conflict,
         });
@@ -770,7 +952,7 @@ describe("qualified Connected Account V4 API", () => {
             QualifiedProviderAccountUsageReadConflictError,
         );
 
-        vi.mocked(axios.delete).mockResolvedValueOnce({
+        deleteResponse.mockResolvedValueOnce({
             status: 409,
             data: conflict,
         });
@@ -781,7 +963,7 @@ describe("qualified Connected Account V4 API", () => {
             QualifiedProviderAccountUsageReadConflictError,
         );
 
-        vi.mocked(axios.post).mockResolvedValueOnce({
+        postResponse.mockResolvedValueOnce({
             status: 409,
             data: conflict,
         });
@@ -792,7 +974,7 @@ describe("qualified Connected Account V4 API", () => {
             QualifiedProviderAccountUsageReadConflictError,
         );
 
-        vi.mocked(axios.post).mockResolvedValueOnce({
+        postResponse.mockResolvedValueOnce({
             status: 409,
             data: conflict,
         });

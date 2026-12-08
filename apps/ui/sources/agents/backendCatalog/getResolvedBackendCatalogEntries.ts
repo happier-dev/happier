@@ -1,4 +1,4 @@
-import { readBackendTargetRefV2, type BackendTargetRefV2, type BackendTargetRefV2Input, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2, type BackendTargetRefV2Input, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { AcpCatalogRecordV1, AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
@@ -16,10 +16,10 @@ import type {
     MergedBackendProjectionEntry,
     MergedProviderProjectionEntry,
 } from './mergedProjectionTypes';
-import { t } from '@/text';
 import { resolveCliAuthBackgroundCheckSafe } from './resolveCliAuthBackgroundCheckSafe';
 import { resolveAgentExecutionTargetForBackendTarget } from './resolveAgentExecutionTargetForBackendTarget';
 import {
+    readAgentOwnedBackendProjection,
     resolveAgentCatalogProjection,
     resolveConfiguredAcpAgentCatalogProjection,
     resolveAgentCatalogBackingId,
@@ -58,6 +58,7 @@ function isResolvedEntryEnabled(
     backendEnabledByTargetKey: Readonly<Record<string, boolean>> | null | undefined,
     entry: ResolvedBackendCatalogEntry,
 ): boolean {
+    if (entry.agentCatalogEntry.enabled === false) return false;
     return readBackendTargetEnabled({
         backendEnabledByTargetKey,
         canonicalTargetKey: entry.backendTargetKey,
@@ -146,7 +147,7 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     // installed Agents come from their own catalog projections and remain
     // usable while that independent row is loading or unavailable.
     const catalog = {
-        backends: params.acpCatalogSnapshot?.status === 'ready'
+        backends: params.acpCatalogSnapshot?.status === 'ready' || params.acpCatalogSnapshot?.status === 'partial'
             ? params.acpCatalogSnapshot.record.definitions
             : params.retainedAcpCatalogRecord?.definitions ?? [],
     };
@@ -164,8 +165,8 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     // is this machine's open Agent catalog and is the only place a standalone
     // installed Session Agent appears: the V2 projection carries no parallel
     // backend registry, and `enabledAgentIds` is the closed bundled seed which
-    // can never name one. A bundled id stays owned by that seed so its
-    // selection policy is applied exactly once.
+    // can never name one. A bundled id stays in that seed's path, which consumes
+    // the catalog's admitted enablement alongside the person's backend preference.
     for (const projectedAgentId of Object.keys(params.mergedProviderProjectionById ?? {})) {
         const agentId = String(projectedAgentId ?? '').trim();
         if (!agentId || isBundledAgentId(agentId)) continue;
@@ -251,7 +252,7 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     });
 }
 
-export function resolveCatalogAgentIdForBackendTarget(target: BackendTargetRefV2): AgentId | null {
+export function resolveCatalogAgentIdForBackendTarget(target: PersistedBackendTargetRefV2): AgentId | null {
     return target.kind === 'backend' && isBundledAgentId(target.backendId) ? target.backendId : null;
 }
 
@@ -269,8 +270,9 @@ export function resolveBackendTargetOperationalAgentId(params: Readonly<{
         ? params.selectedEntry.agentId.trim()
         : '';
     if (projectedAgentId) return projectedAgentId;
-    if (params.backendTarget.kind === 'agent') {
-        const identity = params.backendTarget.identity;
+    const agentTarget = resolveAgentExecutionTargetForBackendTarget({ backendTarget: params.backendTarget });
+    if (agentTarget) {
+        const identity = agentTarget.identity;
         const exactProjectedAgentId = Object.entries(params.mergedProviderProjectionById ?? {})
             .find(([, projection]) => (
                 projection.identity?.pluginId === identity.pluginId
@@ -287,6 +289,7 @@ export function resolveOperationalBackendTargetForAgentSelection(params: Readonl
     selectedEntry?: Pick<ResolvedBackendCatalogEntry, 'agentId'> | null;
     mergedProviderProjectionById?: Readonly<Record<string, MergedProviderProjectionEntry>> | null;
 }>): BackendTargetRefV2 | null {
+    if (!readBackendTargetKeyV2(params.backendTarget)) return null;
     if (params.backendTarget.kind === 'backend') return params.backendTarget;
     if (params.backendTarget.definitionId) return readBackendTargetRefV2(params.backendTarget);
     const agentId = resolveBackendTargetOperationalAgentId(params);
@@ -354,7 +357,9 @@ function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInput
         return null;
     }
     const isBuiltInAgent = isBundledAgentId(agentId);
-    const agentBackendProjection = readMergedBackendProjection(agentId, params);
+    const agentBackendProjection = isBuiltInAgent
+        ? readAgentOwnedBackendProjection(agentId, agentId, params.mergedBackendProjectionById)
+        : readMergedBackendProjection(agentId, params);
     const backingAgentId = agentBackendProjection?.agentId ?? agentId;
     const agentProviderProjection = readMergedProviderProjection(backingAgentId, params);
     const core = getAgentCore(agentId);
@@ -369,7 +374,7 @@ function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInput
     };
     const agentTarget = resolveAgentExecutionTargetForBackendTarget({
         backendTarget: backendCarrierTarget,
-        daemonMergedProjectionInputs: {
+        daemonMergedProjectionInputs: isBuiltInAgent ? null : {
             mergedProviderProjectionById: params.mergedProviderProjectionById ?? {},
             mergedBackendProjectionById: params.mergedBackendProjectionById ?? {},
         },
@@ -378,9 +383,10 @@ function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInput
     const canonicalTarget: PersistedBackendTargetRefV2 = agentTarget;
     const usesPluginAgentSettingsBackend = settingsBackendId !== null;
     const backendTargetKey = formatBackendTargetKeyV2(canonicalTarget);
-    const backendProjection = settingsBackendId
-        ? readMergedBackendProjection(settingsBackendId, params) ?? agentBackendProjection
-        : agentBackendProjection;
+    const settingsBackendProjection = settingsBackendId
+        ? readAgentOwnedBackendProjection(backingAgentId, settingsBackendId, params.mergedBackendProjectionById)
+        : null;
+    const backendProjection = settingsBackendProjection ?? agentBackendProjection;
     const resolvedAgentId = backendProjection?.agentId ?? backingAgentId;
     const providerProjection = readMergedProviderProjection(resolvedAgentId, params);
     const compatibilityBackendTargets = usesPluginAgentSettingsBackend
@@ -400,7 +406,7 @@ function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInput
 
     if (isBuiltInAgent) {
         const agentCatalogEntry = resolveTargetAgentCatalogEntry(resolvedAgentId, params);
-        const bundledTitle = core ? t(core.displayNameKey) : agentCatalogEntry.title;
+        const bundledTitle = agentCatalogEntry.title;
         return {
             agentCatalogEntry,
             backendTarget: canonicalTarget,

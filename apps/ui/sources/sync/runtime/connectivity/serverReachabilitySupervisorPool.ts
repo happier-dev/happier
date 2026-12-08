@@ -9,21 +9,33 @@ import {
     type ReadinessProbeResult,
     type TransportDisconnectEvent,
 } from '@happier-dev/connection-supervisor';
+import { requireOptionalNativeModule } from 'expo-modules-core';
+import { AppState, Platform } from 'react-native';
 
 import { probeAuthenticatedServerAuthPingEndpoint } from '@/sync/api/capabilities/probeAuthenticatedServerAuthPingEndpoint';
+import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { doesHomeUrlRequireSelectedTransport } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { retireNativeRuntimeFetchConnections, runtimeFetch } from '@/utils/system/runtimeFetch';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { createNotAuthenticatedError } from './authErrors';
 import { recordFailedHomeReach } from './homeReachFailures';
+import { isBrowserOffline } from './transientConnectivityErrors';
 import { readServerReachabilityBackgroundRetryMs } from './serverReachabilityTuning';
 
 export class ServerReachabilityWaitTimeoutError extends Error {
     constructor() {
         super('Timed out waiting for server reachability');
         this.name = 'ServerReachabilityWaitTimeoutError';
+    }
+}
+
+export class ServerReachabilityOfflineError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'ServerReachabilityOfflineError';
     }
 }
 
@@ -104,6 +116,7 @@ async function probeServerReadiness(params: Readonly<{
     endpoint: string;
     token: string | null;
     homeCarrier?: HomeCarrier | null;
+    signal?: AbortSignal;
 }>): Promise<ReadinessProbeResult> {
     const endpoint = params.endpoint.replace(/\/+$/, '');
     const homeCarrier = params.homeCarrier ?? null;
@@ -126,6 +139,7 @@ async function probeServerReadiness(params: Readonly<{
                 {
                     method: 'GET',
                     headers: { Accept: 'application/json' },
+                    signal: params.signal,
                 },
             );
             if (healthResponse.status === 429) {
@@ -156,6 +170,7 @@ async function probeServerReadiness(params: Readonly<{
     return await probeAuthenticatedServerAuthPingEndpoint({
         endpoint,
         token: params.token,
+        signal: params.signal,
         ...(homeCarrier ? { homeCarrier } : {}),
     });
 }
@@ -167,12 +182,19 @@ type ReachabilitySupervisorEntry = {
     runtimeOrigin: string | null;
     /** Semantic carrier for a Home with no reachable URL origin (browser Iroh). */
     homeCarrier: HomeCarrier | null;
+    /** A start supplied an explicit transport (origin or carrier), as the carrier policy selected it. */
+    transportSelected: boolean;
     token: string | null;
     state: ManagedConnectionState;
     supervisor: ManagedConnectionSupervisor;
     subscribers: Set<(state: ManagedConnectionState) => void>;
     invalidateInFlight: Promise<void> | null;
     lastInvalidateAt: number;
+    /**
+     * Cancels this Home's unanswered readiness probes. Probes have no deadline (a slow
+     * Home stays pending until it answers); a recovery signal replaces them instead.
+     */
+    probeLifetime: AbortController;
     ownerCount: number;
     pendingStartCount: number;
     stopInFlight: Promise<void> | null;
@@ -181,7 +203,11 @@ type ReachabilitySupervisorEntry = {
 
 const entriesByScopeKey = new Map<string, ReachabilitySupervisorEntry>();
 
-let didInstallOnlineListener = false;
+type NativeNetworkPath = {
+    addListener(event: 'defaultPathChanged', listener: () => void): { remove(): void };
+};
+
+let removeNetworkRecoveryListener: (() => void) | undefined;
 
 const VITEST_RUNTIME_CLEANUPS_KEY = Symbol.for('happier.vitest.runtimeCleanups');
 
@@ -194,14 +220,23 @@ function registerRuntimeCleanupForTests(id: string, cleanup: () => Promise<void>
     globalWithRegistry[VITEST_RUNTIME_CLEANUPS_KEY]?.set(id, cleanup);
 }
 
-function ensureOnlineListenerInstalled(): void {
-    if (didInstallOnlineListener) return;
-    const w = (globalThis as unknown as { window?: unknown }).window;
-    if (!w || typeof (w as any).addEventListener !== 'function') return;
-    didInstallOnlineListener = true;
-    (w as any).addEventListener('online', () => {
-        void invalidateAllServerReachabilitySupervisors();
-    });
+function ensureNetworkRecoveryListenerInstalled(): void {
+    if (removeNetworkRecoveryListener) return;
+    if (Platform.OS === 'android' || Platform.OS === 'ios') {
+        const path = requireOptionalNativeModule<NativeNetworkPath>('HappierNetworkPath');
+        const subscription = path?.addListener('defaultPathChanged', () => {
+            if (!networkAllowed || AppState.currentState !== 'active') return;
+            retireNativeRuntimeFetchConnections();
+            void invalidateAllServerReachabilitySupervisors();
+        });
+        if (subscription) removeNetworkRecoveryListener = () => subscription.remove();
+        return;
+    }
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const target = window;
+    const online = () => { void invalidateAllServerReachabilitySupervisors(); };
+    target.addEventListener('online', online);
+    removeNetworkRecoveryListener = () => target.removeEventListener?.('online', online);
 }
 
 function resolveReachabilityScope(serverUrlRaw: string, token: string | null): Readonly<{
@@ -220,7 +255,7 @@ function resolveReachabilityScope(serverUrlRaw: string, token: string | null): R
 
 function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): ReachabilitySupervisorEntry {
     const { serverUrl, scopeKey } = resolveReachabilityScope(serverUrlRaw, token);
-    ensureOnlineListenerInstalled();
+    ensureNetworkRecoveryListenerInstalled();
     const existing = entriesByScopeKey.get(scopeKey);
     if (existing) return existing;
 
@@ -230,6 +265,7 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): Re
         serverUrl,
         runtimeOrigin: null,
         homeCarrier: null,
+        transportSelected: false,
         token,
         state: {
             phase: 'idle',
@@ -248,6 +284,7 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): Re
             endpoint: entry.runtimeOrigin ?? entry.serverUrl,
             token: entry.token,
             homeCarrier: entry.homeCarrier,
+            signal: entry.probeLifetime.signal,
         }),
         onStateChange: (state) => {
             entry.state = state;
@@ -259,6 +296,7 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): Re
         subscribers,
         invalidateInFlight: null,
         lastInvalidateAt: Number.NEGATIVE_INFINITY,
+        probeLifetime: new AbortController(),
         ownerCount: 0,
         pendingStartCount: 0,
         stopInFlight: null,
@@ -267,6 +305,21 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): Re
 
     entriesByScopeKey.set(scopeKey, entry);
     return entry;
+}
+
+/**
+ * The Account bearer goes only to an address the carrier policy selected. A token-bearing
+ * entry for a descriptor-backed Home (focused or not) that no start has given a transport
+ * would probe the canonical URL, so it stays unstarted; the start that supplies the selected
+ * transport (the active Home's publication, a scoped-transport lease) runs the probe.
+ */
+function awaitsSelectedTransport(entry: ReachabilitySupervisorEntry): boolean {
+    return !!entry.token && !entry.transportSelected && doesHomeUrlRequireSelectedTransport(entry.serverUrl);
+}
+
+async function startEntrySupervisor(entry: ReachabilitySupervisorEntry): Promise<void> {
+    if (awaitsSelectedTransport(entry)) return;
+    await entry.supervisor.start();
 }
 
 function entryHasConsumers(entry: ReachabilitySupervisorEntry): boolean {
@@ -284,7 +337,7 @@ async function stopEntryIfUnused(entry: ReachabilitySupervisorEntry): Promise<vo
         await entry.supervisor.stop();
         if (entriesByScopeKey.get(entry.scopeKey) !== entry) return;
         if (entryHasConsumers(entry)) {
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
             return;
         }
         entriesByScopeKey.delete(entry.scopeKey);
@@ -316,6 +369,7 @@ function waitForState(params: Readonly<{
     signal?: AbortSignal;
     timeoutMs?: number;
     onState?: (state: ManagedConnectionState) => void;
+    stopOnOffline?: boolean;
 }>): Promise<void> {
     return new Promise<void>((resolve, reject) => {
         let started = false;
@@ -348,7 +402,21 @@ function waitForState(params: Readonly<{
             // A previously online transport cannot admit a request while its
             // replacement is still starting. Cancellation stays independent
             // of that shared startup, including a pending initial probe.
-            if (!started || !params.predicate(state)) return;
+            if (!started) return;
+            if (state.failure) {
+                const error = state.failure.code === 'credential_request_redirect_refused'
+                    ? new CredentialRequestRedirectError(state.failure.status ?? 0)
+                    : Object.assign(new Error(state.lastErrorMessage ?? 'Server request refused'), state.failure);
+                cleanup();
+                reject(error);
+                return;
+            }
+            if (params.stopOnOffline && state.phase === 'offline') {
+                cleanup();
+                reject(new ServerReachabilityOfflineError(state.lastErrorMessage ?? 'Server unreachable'));
+                return;
+            }
+            if (!params.predicate(state)) return;
             cleanup();
             resolve();
         };
@@ -461,6 +529,7 @@ export async function waitForServerReachable(params: Readonly<{
     signal?: AbortSignal;
     timeoutMs?: number;
     acceptAuthFailed?: boolean;
+    stopOnOffline?: boolean;
     /** Verified transport origin; admission remains keyed by the stable Home and bearer. */
     runtimeOrigin?: string;
     /** Semantic carrier for Homes whose canonical URL has no reachable ingress. */
@@ -479,12 +548,13 @@ export async function waitForServerReachable(params: Readonly<{
         startup,
         signal: params.signal,
         timeoutMs: params.timeoutMs,
+        stopOnOffline: params.stopOnOffline,
         predicate: (state) => state.phase === 'online' || (params.acceptAuthFailed === true && state.phase === 'auth_failed'),
         onState: (state) => {
             // Foreground reach diagnostics follow an actual canonical outage,
             // never the duration of a caller's wait or intentional shutdown.
             if (!homeIdentityId || params.signal?.aborted || !networkAllowed
-                || (typeof navigator !== 'undefined' && navigator.onLine === false)
+                || isBrowserOffline()
                 || state.phase !== 'offline'
                 || entry.recordedFailuresForOfflineEpisode.has(homeIdentityId)) return;
             entry.recordedFailuresForOfflineEpisode.add(homeIdentityId);
@@ -505,9 +575,57 @@ export async function waitForServerReachable(params: Readonly<{
     }
 }
 
+async function recheckOnlineEntry(entry: ReachabilitySupervisorEntry): Promise<void> {
+    // Readiness belongs to the Home, not to one caller's byte transport. Prove a
+    // newly selected route before publishing an outage to every socket owner.
+    const scope = entry.supervisor.captureProbeReportScope?.();
+    if (!scope) return;
+    const { runtimeOrigin, homeCarrier, token, probeLifetime } = entry;
+    const probe = await probeServerReadiness({
+        endpoint: runtimeOrigin ?? entry.serverUrl,
+        token,
+        homeCarrier,
+        signal: probeLifetime.signal,
+    });
+    // A cancelled recheck is no evidence about the Home; its replacement answers.
+    if (probeLifetime.signal.aborted || !networkAllowed || entry.supervisor.captureProbeReportScope?.().generation !== scope.generation
+        || entry.runtimeOrigin !== runtimeOrigin || entry.token !== token
+        || (entry.homeCarrier?.endpointId ?? null) !== (homeCarrier?.endpointId ?? null)) return;
+    if (probe.status !== 'ready') {
+        entry.supervisor.reportProbeResult?.(probe, scope);
+        // Reporting awaits the old transport's cleanup inside the supervisor.
+        // Admission must observe its failure state, not the previous online one.
+        await waitForState({ entry, startup: Promise.resolve(), predicate: state => state.phase !== 'online' });
+    } else {
+        // Socket owners reconcile their own selected transport. An unchanged,
+        // healthy socket keeps its connection and the supervisor's real backoff.
+        entry.subscribers.forEach((listener) => listener(entry.state));
+    }
+}
+
+/**
+ * Replace this Home's unanswered probes. Stop first, so the supervisor ignores
+ * its cancelled probe instead of reading it as an outage; a healthy online
+ * entry only loses its pending recheck, never its socket.
+ */
+async function supersedeUnansweredProbes(entry: ReachabilitySupervisorEntry): Promise<void> {
+    const superseded = entry.probeLifetime;
+    entry.probeLifetime = new AbortController();
+    const previous = entry.invalidateInFlight;
+    if (entry.state.phase === 'connecting' || entry.state.phase === 'offline') await entry.supervisor.stop();
+    superseded.abort();
+    if (previous) await previous.catch(() => {});
+}
+
 export async function invalidateServerReachabilitySupervisor(params: Readonly<{
     serverUrl: string;
     token: string | null;
+    /**
+     * A recovery signal (Retry, app foreground, network back) replaces an outstanding
+     * probe; failure evidence joins it. Without this, a probe the Home never
+     * answered holds every later Retry.
+     */
+    supersede?: boolean;
 }>): Promise<void> {
     const entry = getOrCreateEntry(params.serverUrl, params.token);
     const tokenChanged = entry.token !== params.token;
@@ -517,15 +635,20 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
         return;
     }
 
-    if (entry.invalidateInFlight) {
-        await entry.invalidateInFlight;
-        return;
-    }
-
     const now = Date.now();
-    // Coalesce simultaneous foreground and transport-failure revalidation.
-    if (now - entry.lastInvalidateAt < 250) {
-        return;
+    // Only an outstanding probe is replaced. A healthy online entry keeps the
+    // join/coalescing below, so a recovery signal never becomes a probe loop.
+    if (params.supersede && (entry.invalidateInFlight || entry.state.phase !== 'online')) {
+        await supersedeUnansweredProbes(entry);
+    } else {
+        if (entry.invalidateInFlight) {
+            await entry.invalidateInFlight;
+            return;
+        }
+        // Coalesce simultaneous transport-failure revalidation.
+        if (now - entry.lastInvalidateAt < 250) {
+            return;
+        }
     }
     entry.lastInvalidateAt = now;
 
@@ -534,37 +657,23 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
             // A request to recheck reachability is not an outage verdict. Stopping
             // the synthetic supervisor here disconnects healthy request sockets
             // before the probe can answer, including leased RPCs on foreground return.
-            const scope = entry.supervisor.captureProbeReportScope?.();
-            if (!scope) return;
-            const probe = await probeServerReadiness({
-                endpoint: entry.runtimeOrigin ?? entry.serverUrl,
-                token: entry.token,
-                homeCarrier: entry.homeCarrier,
-            });
-            if (!networkAllowed || entry.supervisor.captureProbeReportScope?.().generation !== scope.generation) return;
-            if (probe.status !== 'ready') {
-                entry.supervisor.reportProbeResult?.(probe, scope);
-            } else {
-                // A disconnected socket still needs the fresh online observation
-                // to dial again; healthy sockets keep their existing transport.
-                entry.subscribers.forEach((listener) => listener(entry.state));
-            }
+            await recheckOnlineEntry(entry);
             return;
         }
         if (entry.state.phase === 'connecting' || entry.state.phase === 'offline') {
             // Explicit invalidation is used after out-of-band evidence such as a Socket.IO transport drop.
             // Force a fresh probe even if the synthetic reachability transport still thinks it is online.
             await entry.supervisor.stop();
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
             return;
         }
         if (entry.state.phase === 'idle' || entry.state.phase === 'shutting_down') {
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
             return;
         }
         if (entry.state.phase === 'auth_failed' && tokenChanged) {
             await entry.supervisor.stop();
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
             return;
         }
     })();
@@ -579,15 +688,16 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
     }
 }
 
+/** Recovery signals replace unanswered probes. */
 export async function invalidateAllServerReachabilitySupervisors(): Promise<void> {
     await Promise.allSettled(Array.from(entriesByScopeKey.values()).map((entry) =>
-        invalidateServerReachabilitySupervisor({ serverUrl: entry.serverUrl, token: entry.token }),
+        invalidateServerReachabilitySupervisor({ serverUrl: entry.serverUrl, token: entry.token, supersede: true }),
     ));
 }
 
 export function reportServerUnreachable(serverUrl: string, error: unknown, token?: string | null): void {
     // A caller's deadline or cancellation is not evidence about the Home.
-    if (error instanceof ServerReachabilityWaitTimeoutError || (error instanceof Error && error.name === 'AbortError')) return;
+    if (error instanceof CredentialRequestRedirectError || error instanceof ServerReachabilityWaitTimeoutError || (error instanceof Error && error.name === 'AbortError')) return;
     const entry = findEntryForRead(serverUrl, token);
     if (!entry) return;
     if (entry.state.phase !== 'online' && entry.state.phase !== 'connecting') {
@@ -623,6 +733,14 @@ export function reportServerReachabilityProbeResult(
 ): void {
     const entry = findEntryForRead(serverUrl, token);
     if (!entry || !scope) return;
+    if (probe.status === 'server_unreachable') {
+        // An operation's network failure is evidence to recheck this Home,
+        // just like a socket failure, not a verdict about every HTTP route.
+        // Keep the captured-operation fence before using the shared probe.
+        if (entry.supervisor.captureProbeReportScope?.().generation !== scope.generation) return;
+        reportServerUnreachable(entry.serverUrl, new Error(probe.errorMessage ?? 'Network request failed'), entry.token);
+        return;
+    }
     entry.supervisor.reportProbeResult?.(probe, scope);
 }
 
@@ -698,21 +816,24 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
         entry.token = params.token;
         entry.runtimeOrigin = runtimeOrigin;
         entry.homeCarrier = homeCarrier;
+        if ('runtimeOrigin' in params || 'homeCarrier' in params) entry.transportSelected = true;
 
         if (!networkAllowed) {
             return;
         }
 
         if (entry.state.phase === 'idle' || entry.state.phase === 'shutting_down') {
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
+        } else if (transportChanged && entry.state.phase === 'online') {
+            await recheckOnlineEntry(entry);
         } else if (transportChanged || (entry.state.phase === 'auth_failed' && tokenChanged)) {
             await entry.supervisor.stop();
             throwIfAborted(params.signal);
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
         } else if (entry.state.phase === 'connecting') {
             // A start publishes connecting before its readiness probe, so a concurrent owner
             // joins that in-flight start; during a retry probe start() returns at once.
-            await entry.supervisor.start();
+            await startEntrySupervisor(entry);
         }
     })();
     try {
@@ -770,6 +891,8 @@ export async function stopServerReachabilitySupervisor(serverUrl: string, token?
 }
 
 export async function resetServerReachabilitySupervisors(): Promise<void> {
+    removeNetworkRecoveryListener?.();
+    removeNetworkRecoveryListener = undefined;
     await stopServerReachabilitySupervisors();
     entriesByScopeKey.clear();
 }

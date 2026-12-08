@@ -5,9 +5,12 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
+import type { ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
 
 import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
+import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
+import { reviewDetailProjection } from './reviewDetailProjection.js';
 export { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
 import type {
   PluginUiResourceEntry,
@@ -16,14 +19,26 @@ import type {
   PluginUiResourceSnapshot,
   PluginUiResourceProjection,
   PluginUiResourceProjectionSnapshot,
+  PluginUiResourceRefreshOptions,
 } from './resourceStore.js';
 import {
   pluginUiResourceReferenceKey,
 } from './resourceStore.js';
 
 export type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+export { usePublishCurrentUiContext } from './currentUiContext.public.js';
+export { readAlwaysOnOffer, type AlwaysOnOfferV1 } from './alwaysOnOffer.public.js';
+export { useScmFileViewed, useScmFileViewedFile, useScmFileViewedStatus } from './scmFileViewed.public.js';
+export function useScmIncludeCoAuthoredBy(): boolean {
+  return useOptionalPluginUiPresentationHost()?.useScmIncludeCoAuthoredBy?.() === true;
+}
+export { useHostTaskShareSheet, type HostTaskShareRef, type HostTaskShareSheet } from './taskShareSheet.public.js';
+export { useHostPeopleDirectory, type HostPeopleDirectory, type HostPeopleDirectoryRequest, type HostPerson } from './peopleDirectory.public.js';
 export { useFindSurfaceRegistration, type FindSurfaceRegistration } from './find.public.js';
 export { useWidgetAreaPort, type PluginUiWidgetAreaPortV1 } from './widgetArea.public.js';
+export { useHostDatabaseWorkbench, type HostDatabaseWorkbench, type HostDatabaseActivityResource, type HostDatabaseLastLook, type WorktreeServiceDatabaseTarget } from './databaseWorkbench.public.js';
+export { useHostDeploymentInsights, type DeploymentInsightsPresentation } from './deploymentInsights.public.js';
+export { useProjectRepositoryCatalogChanges } from './projectRepositoryCatalog.public.js';
 
 export {
   usePluginHostApi,
@@ -73,6 +88,7 @@ export type {
 } from '../composer/index.js';
 export type {
   PluginUiResourceError,
+  PluginUiResourceRefreshOptions,
   PluginUiResourceReference,
   PluginUiResourceSnapshot,
   PluginUiResourceProjection,
@@ -80,6 +96,9 @@ export type {
 } from './resourceStore.js';
 export {
   useExecutePluginAction,
+  isPluginActionConfirmationDeclined,
+  projectPluginActionRejectionV1,
+  projectPluginActionControlExecutionV1,
   type PluginActionExecution,
   type PluginActionExecutionController,
   type PluginActionInput,
@@ -93,11 +112,12 @@ export {
  *
  * `resource` is the current independent-dimension snapshot. `refresh` re-reads
  * through the same canonical authority without clearing an admitted value,
- * and settles when that owner's refresh completes.
+ * and settles when that owner's refresh completes. Explicit recovery supersedes
+ * an unresolved read by default; pass `{ supersede: false }` to queue instead.
  */
 export type PluginUiResourceResult = Readonly<{
   resource: PluginUiResourceSnapshot;
-  refresh: () => Promise<void>;
+  refresh: (options?: PluginUiResourceRefreshOptions) => Promise<void>;
 }>;
 
 export type PluginUiResourceOptions = Readonly<{ enabled?: boolean }>;
@@ -118,14 +138,14 @@ function usePluginResourceBinding(
     () => resourceStore.getEntry(resource),
     [resourceStore, resourceKey],
   );
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: PluginUiResourceRefreshOptions) => {
     if (!enabled || !active || readiness.pending || readiness.ready === false) return;
-    await entry.refresh();
+    await entry.refresh({ ...options, supersede: options?.supersede ?? true });
   }, [entry, enabled, active, readiness.pending, readiness.ready]);
   return { entry, enabled, active, readiness, refresh };
 }
 
-function usePluginResourceReadinessPresentation<T>({ pending, ready }: PluginUiHostReadiness) {
+function usePluginResourceReadinessPresentation<T>({ pending, ready, cause }: PluginUiHostReadiness) {
   return useMemo(() => {
     let previous: PluginUiResourceProjectionSnapshot<T> | undefined;
     let presented: PluginUiResourceProjectionSnapshot<T> | undefined;
@@ -141,7 +161,14 @@ function usePluginResourceReadinessPresentation<T>({ pending, ready }: PluginUiH
           ...state,
           pending: 'idle',
           freshness: state.value === undefined ? 'unknown' : 'stale',
-          error: Object.freeze({ code: 'unavailable', message: 'Resource execution is unavailable' }),
+          // Preserve the host's method-unavailability classification even when
+          // readiness prevents dispatch, so consumers can use their Account read.
+          error: Object.freeze({
+            code: 'unavailable',
+            ...(cause === undefined ? {} : { readinessCause: cause }),
+            message: 'Resource execution is unavailable',
+            diagnostics: Object.freeze(['host_api_method_unavailable:readResource']),
+          }),
         });
       } else {
         presented = state;
@@ -149,7 +176,7 @@ function usePluginResourceReadinessPresentation<T>({ pending, ready }: PluginUiH
       previous = state;
       return presented;
     };
-  }, [pending, ready]);
+  }, [pending, ready, cause]);
 }
 
 function usePluginResourceResult(
@@ -173,7 +200,7 @@ export type PluginUiResourceProjectionResult<T> = Readonly<{
   value: T;
   /** Reads the same admitted projection synchronously, without acquiring or subscribing again. */
   getSnapshot(): T;
-  refresh(): Promise<void>;
+  refresh(options?: PluginUiResourceRefreshOptions): Promise<void>;
 }>;
 
 /**
@@ -198,7 +225,24 @@ export function useLivePluginResourceProjection<T, Selected>(
     [selected, enabled, active, readiness.pending, readiness.ready, readiness.revision],
   );
   const value = useSyncExternalStore(subscribe, selected.getSnapshot, selected.getSnapshot);
-  return useMemo(() => ({ value, getSnapshot: () => value, refresh }), [value, selected, refresh]);
+  return useMemo(() => ({ value, getSnapshot: selected.getSnapshot, refresh }), [value, selected, refresh]);
+}
+
+/** Publication evidence of the admitted round, available only while its Review Resource is fresh. */
+export function useHappierReviewPublicationEvidence(
+  reviewId: string | undefined,
+  roundOrdinal: number | undefined,
+): Readonly<{ quality?: ReviewPrRoundQualityV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }> {
+  const detail = useLivePluginResourceProjection(
+    { hostRead: 'review.get', input: { reviewId: reviewId ?? '' } },
+    reviewDetailProjection,
+    snapshot => snapshot.freshness === 'fresh' ? snapshot.value : undefined,
+    { enabled: reviewId !== undefined && roundOrdinal !== undefined },
+  ).value;
+  return {
+    quality: detail?.roundQuality?.roundOrdinal === roundOrdinal ? detail?.roundQuality : undefined,
+    walkthrough: detail?.roundWalkthrough?.roundOrdinal === roundOrdinal ? detail?.roundWalkthrough?.stops : undefined,
+  };
 }
 
 /** Read/refresh the current Resource snapshot without opening a watch. */

@@ -1,48 +1,34 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   ManagedProviderRuntime } from '@happier-dev/plugin-sdk/providers';
 import type {
   ManagedServiceHandle,
+  ManagedServiceResponse,
   ManagedServiceSpec,
 } from '@happier-dev/plugin-sdk/managed-services';
 
-import { PLUGIN_MANIFEST } from '../manifest.js';
+import { CLIPROXYAPI_ENDPOINTS } from './endpoints.js';
 import {
   CLIPROXYAPI_MANAGED_ENV,
-  CLIPROXYAPI_MANAGED_HEALTH_IDENTITY,
-  CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED,
+  CLIPROXYAPI_MANAGED_CLIENT_ACCESS,
   CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES,
   CLIPROXYAPI_MANAGED_SERVICE,
 } from './managedContract.js';
+import { CLIPROXYAPI_MANAGED_HEALTH_IDENTITY, CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED } from './managedProjection.js';
 import {
+  CLIPROXYAPI_PLUGIN_ID,
   CLIPROXYAPI_PROVIDER_CONTRIBUTION,
   CLIPROXYAPI_PROVIDER_LOCAL_ID,
 } from './contribution.js';
 
-const MANAGED_HEALTH_IDENTITY_KEYS = Object.freeze([
-  'v',
-  'contractVersion',
-  'sdkVersion',
-  'wrapperBuildVersion',
-  'protocols',
-  'purposes',
-  'modelListEnabled',
-  'sourceClass',
-]);
-const MANAGED_HEALTH_PURPOSE_KEYS = Object.freeze(['consumer', 'purpose']);
-const MANAGED_HEALTH_CONSUMER_KEYS = Object.freeze(['pluginId', 'localId']);
-
-type ManagedPurposeFamily = typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number];
-
 type ManagedPurposeSnapshot = Readonly<{
   protocols: readonly string[];
-  endpointTemplateIds: readonly string[];
   healthPurposes: readonly Readonly<{
     consumer: Readonly<{ pluginId: string; localId: string }>;
     purpose: string;
   }>[];
   serializedPurposeConfiguration: string;
   modelListEnabled: boolean;
-  sourceClass: 'connected_account' | 'provider_connection';
 }>;
 
 function identityMismatch(): Error {
@@ -56,17 +42,8 @@ function throwIfAborted(signal: AbortSignal): void {
     : new Error('CLIProxyAPI managed wrapper identity request was aborted');
 }
 
-function exactRecord(
-  value: unknown,
-  keys: readonly string[],
-): Readonly<Record<string, unknown>> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const actualKeys = Object.keys(value);
-  if (
-    actualKeys.length !== keys.length
-    || keys.some((key) => !Object.hasOwn(value, key))
-  ) return null;
-  return value as Readonly<Record<string, unknown>>;
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function matchesProtocols(
@@ -74,10 +51,7 @@ function matchesProtocols(
   expectedProtocols: readonly string[],
 ): boolean {
   return Array.isArray(value)
-    && value.length === expectedProtocols.length
-    && expectedProtocols.every((protocol, index) => (
-      value[index] === protocol
-    ));
+    && expectedProtocols.every(protocol => value.includes(protocol));
 }
 
 function matchesPurposes(
@@ -85,38 +59,27 @@ function matchesPurposes(
   expectedPurposes: ManagedPurposeSnapshot['healthPurposes'],
 ): boolean {
   return Array.isArray(value)
-    && value.length === expectedPurposes.length
-    && expectedPurposes.every((expected, index) => {
-      const purpose = exactRecord(value[index], MANAGED_HEALTH_PURPOSE_KEYS);
-      const consumer = purpose
-        ? exactRecord(purpose.consumer, MANAGED_HEALTH_CONSUMER_KEYS)
-        : null;
-      return purpose?.purpose === expected.purpose
-        && consumer?.pluginId === expected.consumer.pluginId
-        && consumer.localId === expected.consumer.localId;
-    });
+    && expectedPurposes.every(expected => value.some(purpose => isRecord(purpose)
+      && purpose.purpose === expected.purpose
+      && isRecord(purpose.consumer)
+      && purpose.consumer.pluginId === expected.consumer.pluginId
+      && purpose.consumer.localId === expected.consumer.localId));
 }
 
 function matchesManagedHealthIdentity(
   value: unknown,
   purposeSnapshot: ManagedPurposeSnapshot,
 ): boolean {
-  const identity = exactRecord(value, MANAGED_HEALTH_IDENTITY_KEYS);
-  if (!identity) return false;
-  const wrapperBuildVersion = identity.wrapperBuildVersion;
+  if (!isRecord(value)) return false;
+  const identity = value;
   return identity.v === CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.v
     && identity.contractVersion
       === CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.contractVersion
     && identity.sdkVersion === CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.sdkVersion
-    && typeof wrapperBuildVersion === 'string'
-    && wrapperBuildVersion.length > 0
-    && wrapperBuildVersion === wrapperBuildVersion.trim()
-    && new TextEncoder().encode(wrapperBuildVersion).byteLength
-      <= CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.wrapperBuildVersionMaxBytes
     && matchesProtocols(identity.protocols, purposeSnapshot.protocols)
     && matchesPurposes(identity.purposes, purposeSnapshot.healthPurposes)
     && identity.modelListEnabled === purposeSnapshot.modelListEnabled
-    && identity.sourceClass === purposeSnapshot.sourceClass;
+    && identity.sourceClass === 'connected_account';
 }
 
 function readContentType(
@@ -132,7 +95,7 @@ function readContentType(
 }
 
 async function cancelBody(
-  body: ReadableStream<Uint8Array> | null,
+  body: ManagedServiceResponse['body'],
 ): Promise<void> {
   if (!body) return;
   try {
@@ -142,8 +105,8 @@ async function cancelBody(
   }
 }
 
-async function readBoundedBody(
-  body: ReadableStream<Uint8Array>,
+async function readHealthBody(
+  body: NonNullable<ManagedServiceResponse['body']>,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
   const reader = body.getReader();
@@ -161,17 +124,6 @@ async function readBoundedBody(
       if (chunk.done) break;
       if (!(chunk.value instanceof Uint8Array)) throw identityMismatch();
       totalBytes += chunk.value.byteLength;
-      if (
-        totalBytes
-        > CLIPROXYAPI_MANAGED_HEALTH_IDENTITY.responseMaxBytes
-      ) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The bounded-body failure remains authoritative.
-        }
-        throw identityMismatch();
-      }
       chunks.push(chunk.value);
     }
   } finally {
@@ -212,7 +164,7 @@ async function assertManagedHealthIdentity(
     await cancelBody(response.body);
     throw identityMismatch();
   }
-  const bytes = await readBoundedBody(response.body, signal);
+  const bytes = await readHealthBody(response.body, signal);
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -224,85 +176,47 @@ async function assertManagedHealthIdentity(
 }
 
 async function resolveManagedPurposeSnapshot(
-  request: Parameters<ManagedProviderRuntime['start']>[0],
   context: Parameters<ManagedProviderRuntime['start']>[1],
+  wireProjection: boolean,
 ): Promise<ManagedPurposeSnapshot> {
   throwIfAborted(context.signal);
-  const families: ManagedPurposeFamily[] = [];
-  for (const family of CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES) {
-    const binding = await context.connectedAccounts.getBinding(
-      family.purpose,
-      { signal: context.signal },
-    );
-    throwIfAborted(context.signal);
-    if (binding !== null) families.push(family);
-  }
-  if (families.length === 0) {
-    if (request.reason !== 'explicitStartLocal' || request.endpointTemplateIds.length !== 1) {
-      throw new Error('CLIProxyAPI managed runtime requires an exact upstream source');
-    }
-    const endpointTemplateId = request.endpointTemplateIds[0]!;
-    const protocol = endpointTemplateId === 'cliproxyapi-openai-responses'
-      ? 'openai-responses'
-      : endpointTemplateId === 'cliproxyapi-openai-chat'
-        ? 'openai-chat'
-        : endpointTemplateId === 'cliproxyapi-anthropic'
-          ? 'anthropic'
-          : null;
-    if (!protocol) throw new Error('CLIProxyAPI managed runtime has no requested endpoint');
-    return Object.freeze({
-      protocols: Object.freeze([protocol]),
-      endpointTemplateIds: Object.freeze([endpointTemplateId]),
-      healthPurposes: Object.freeze([]),
-      modelListEnabled: false,
-      sourceClass: 'provider_connection' as const,
-      serializedPurposeConfiguration: JSON.stringify({
-        v: 3,
-        modelListEnabled: false,
-        purposes: [],
-        providerConnection: {
-          protocol,
-          downstreamBasePath: protocol === 'anthropic' ? '/' : '/v1',
-        },
-      }),
-    });
+  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES;
+  const bindings = await Promise.all(families.map(
+    family => context.connectedAccounts.getBinding(family.purpose, { signal: context.signal }),
+  ));
+  throwIfAborted(context.signal);
+  if (!bindings.some(binding => binding !== null)) {
+    throw new Error('CLIProxyAPI managed runtime requires an exact upstream source');
   }
   // Physical configuration declares supported translation families. The host's
   // per-consumer capability registry, rather than this union, grants access.
-  const boundFamilies = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES;
-  const protocols = Object.freeze([...new Set(boundFamilies.flatMap((family) => [
+  const protocols = Object.freeze([...new Set(families.flatMap((family) => [
     ...family.protocols,
   ]))]);
-  const endpointTemplateIds = Object.freeze(
-    CLIPROXYAPI_PROVIDER_CONTRIBUTION.endpointTemplates
-      .filter((endpoint) => protocols.includes(endpoint.protocol))
-      .map((endpoint) => endpoint.id),
-  );
-  const healthPurposes = Object.freeze(boundFamilies.map((family) => Object.freeze({
+  const healthPurposes = Object.freeze(families.map((family) => Object.freeze({
     consumer: Object.freeze({
-      pluginId: PLUGIN_MANIFEST.id,
+      pluginId: CLIPROXYAPI_PLUGIN_ID,
       localId: CLIPROXYAPI_PROVIDER_LOCAL_ID,
     }),
     purpose: family.purpose,
   })));
   return Object.freeze({
     protocols,
-    endpointTemplateIds,
     healthPurposes,
     modelListEnabled: CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED,
-    sourceClass: 'connected_account' as const,
     serializedPurposeConfiguration: JSON.stringify({
       v: 3,
       modelListEnabled: CLIPROXYAPI_MANAGED_MODEL_LIST_ENABLED,
-      purposes: boundFamilies.map((family) => ({
+      ...(wireProjection ? { wireProjection: true } : {}),
+      purposes: families.map((family) => ({
         id: family.authEntry.id,
         provider: family.authEntry.provider,
         consumer: {
-          pluginId: PLUGIN_MANIFEST.id,
+          pluginId: CLIPROXYAPI_PLUGIN_ID,
           localId: CLIPROXYAPI_PROVIDER_LOCAL_ID,
         },
         purpose: family.purpose,
-        allowedHttpsOrigin: family.requestAuth.materialization.origin,
+        allowedHttpsOrigins: family.origins,
         protocols: family.protocols,
       })),
     }),
@@ -314,20 +228,11 @@ function publicManagedServiceSpec(
 ): ManagedServiceSpec {
   return Object.freeze({
     id: CLIPROXYAPI_MANAGED_SERVICE.id,
-    ...(purposeSnapshot.sourceClass === 'connected_account'
-      ? {
-          requestAuth: Object.freeze({
-            kind: 'connectedAccountConsumerAccessPath' as const,
-            injectEnvironmentKey: CLIPROXYAPI_MANAGED_ENV.consumerAccessPath,
-          }),
-        }
-      : {}),
-    clientAccess: Object.freeze({
-      kind: 'hostBearer' as const,
-      injectEnvironmentKey: CLIPROXYAPI_MANAGED_ENV.downstreamBearer,
-      headerName: 'authorization',
-      scheme: 'Bearer' as const,
+    requestAuth: Object.freeze({
+      kind: 'connectedAccountConsumerAccessPath' as const,
+      injectEnvironmentKey: CLIPROXYAPI_MANAGED_ENV.consumerAccessPath,
     }),
+    clientAccess: CLIPROXYAPI_MANAGED_CLIENT_ACCESS,
     mode: Object.freeze({
       kind: 'spawn' as const,
       launch: Object.freeze({
@@ -375,15 +280,22 @@ const CATALOG_PROBE_ENDPOINT_TEMPLATE_IDS: ReadonlySet<string> = new Set(
 );
 
 const start: ManagedProviderRuntime['start'] = async (request, context) => {
-  const purposeSnapshot = await resolveManagedPurposeSnapshot(request, context);
+  const diagnosticConnectionId = process.env.HAPPIER_CLIPROXYAPI_WIRE_PROJECTION_CONNECTION_ID;
+  const wireProjection = Boolean(diagnosticConnectionId)
+    && request.reason !== 'explicitStartLocal'
+    && request.connectionId === diagnosticConnectionId;
+  const purposeSnapshot = await resolveManagedPurposeSnapshot(context, wireProjection);
   const admitsCatalogProbeEndpoints = request.reason === 'catalogProbe';
-  const endpointTemplateIds = Object.freeze(request.endpointTemplateIds.filter(
-    (endpointTemplateId) => purposeSnapshot.endpointTemplateIds.includes(
-      endpointTemplateId,
-    ) || (admitsCatalogProbeEndpoints
-      && CATALOG_PROBE_ENDPOINT_TEMPLATE_IDS.has(endpointTemplateId)),
-  ));
-  if (endpointTemplateIds.length === 0) {
+  const endpoints = request.endpointTemplateIds.flatMap((endpointTemplateId) => {
+    const endpoint = CLIPROXYAPI_ENDPOINTS.find((endpoint) => endpoint.id === endpointTemplateId);
+    if (!endpoint) return [];
+    if (purposeSnapshot.protocols.includes(endpoint.protocol)
+      || (admitsCatalogProbeEndpoints && CATALOG_PROBE_ENDPOINT_TEMPLATE_IDS.has(endpoint.id))) {
+      return [endpoint];
+    }
+    return [];
+  });
+  if (endpoints.length === 0) {
     throw new Error(
       'CLIProxyAPI managed runtime has no requested endpoint backed by a bound purpose',
     );
@@ -393,9 +305,13 @@ const start: ManagedProviderRuntime['start'] = async (request, context) => {
     { signal: context.signal },
   );
   try {
-    const snapshot = await service.waitUntilHealthy({ signal: context.signal });
-    if (snapshot.state !== 'healthy') {
-      throw new Error('CLIProxyAPI managed service did not become healthy');
+    // A joined physical service already has its readiness witness. Validate
+    // its identity with one live health request, as on a cold start.
+    if (service.snapshot().state !== 'healthy') {
+      const snapshot = await service.waitUntilHealthy({ signal: context.signal });
+      if (snapshot.state !== 'healthy') {
+        throw new Error('CLIProxyAPI managed service did not become healthy');
+      }
     }
     await assertManagedHealthIdentity(service, context.signal, purposeSnapshot);
     if (service.snapshot().state !== 'healthy') {
@@ -405,22 +321,22 @@ const start: ManagedProviderRuntime['start'] = async (request, context) => {
     try {
       await service.dispose();
     } catch (cleanupError) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         [error, cleanupError],
         'CLIProxyAPI managed service readiness and cleanup failed',
-      );
+      ), { failureCause: projectActionFailureCauseV1(error, 'providers.cliproxyapi.readiness') });
     }
     throw error;
   }
 
   return Object.freeze({
     service,
-    endpoints: Object.freeze(endpointTemplateIds.map((endpointTemplateId) => (
+    endpoints: Object.freeze(endpoints.map(({ id, basePath }) => (
       Object.freeze({
-        endpointTemplateId,
+        endpointTemplateId: id,
         endpoint: Object.freeze({
           kind: 'servicePath' as const,
-          path: endpointTemplateId === 'cliproxyapi-anthropic' ? '/' : '/v1',
+          path: basePath,
         }),
       })
     ))),

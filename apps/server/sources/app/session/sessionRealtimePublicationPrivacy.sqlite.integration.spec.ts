@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { readSessionUsageAccountingChangedV1 } from "@happier-dev/protocol/changes";
 import type { Socket } from "socket.io";
 
 import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
@@ -10,6 +11,7 @@ import {
     type ApplySessionTurnMutationResult,
 } from "@/app/session/sessionWriteService";
 import { publishSessionTurnMutationUpdate } from "@/app/session/turns/publishSessionTurnMutationUpdate";
+import { loadSessionTranscriptPublicationRecipientProjection } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/readState";
 import { inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
@@ -55,7 +57,7 @@ describe("session realtime publication privacy (SQLite integration)", () => {
     afterEach(async () => {
         eventRouter.clearIo();
         await harness.resetDbTables([
-            () => db.sessionShare.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: 'account' } }),
             () => db.accountChange.deleteMany(),
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
@@ -83,11 +85,11 @@ describe("session realtime publication privacy (SQLite integration)", () => {
                 active: true,
             },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: collaborator.id,
+                createdByAccountId: owner.id,
+                accountId: collaborator.id,
                 accessLevel: "edit",
             },
         });
@@ -198,11 +200,11 @@ describe("session realtime publication privacy (SQLite integration)", () => {
             },
             select: { id: true },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: collaborator.id,
+                createdByAccountId: owner.id,
+                accountId: collaborator.id,
                 accessLevel: "view",
             },
         });
@@ -241,6 +243,8 @@ describe("session realtime publication privacy (SQLite integration)", () => {
                 rollbackEligibleTurnStarts: [2, 7],
                 recipientCursors,
                 badgeAttentionChanged: false,
+                // The applied mutation's own update returns this row; the fixture reads the committed one.
+                recipientProjection: await loadSessionTranscriptPublicationRecipientProjection(session.id),
             };
             await publishSessionTurnMutationUpdate({
                 sessionId: session.id,
@@ -268,6 +272,9 @@ describe("session realtime publication privacy (SQLite integration)", () => {
             ]);
 
             updates.length = 0;
+            const accountsBeforeReady = await db.account.findMany({
+                where: { id: { in: [owner.id, collaborator.id] } }, select: { id: true, seq: true },
+            });
             await publishSessionReadyProjectionUpdate({
                 sessionId: session.id,
                 readyProjection: {
@@ -275,6 +282,14 @@ describe("session realtime publication privacy (SQLite integration)", () => {
                     latestReadyEventAt: 90_000,
                 },
             });
+            const readyChanges = await db.accountChange.findMany({
+                where: { kind: "session", entityId: session.id },
+                select: { accountId: true, kind: true, cursor: true, hint: true },
+            });
+            expect(readyChanges.map(change => change.accountId)).toEqual([owner.id]);
+            expect(readyChanges.map(change => readSessionUsageAccountingChangedV1(change,
+                accountsBeforeReady.find(account => account.id === change.accountId)!.seq)))
+                .toEqual([false]);
             expect(updates).toEqual([
                 expect.objectContaining({
                     userId: owner.id,

@@ -1,9 +1,6 @@
-import {
-  findCompiledActionCliCommand,
-  listCompiledActionCliCommands,
-  type CompiledActionCliCommand,
-} from '@/cli/actions/compiledCommands';
-import { buildActionCliHelpModel, renderActionCliHelpModel } from '@/cli/actions/commandHelp';
+import type { CompiledActionCliCommand } from '@/cli/actions/compileSingleCommand';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
+import { buildActionCliHelpModel, renderActionCliHelpModel } from '@/cli/actions/singleCommandHelp';
 import { actionCliEnvelopeKind } from '@/cli/actions/commandPresentation';
 import { type ActionCliExecutionDeps, runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { ACTION_CLI_HELP_FLAGS, ACTION_CLI_JSON_OUTPUT_FLAG } from '@/cli/actions/parseCommandInput';
@@ -15,8 +12,8 @@ const TEAM_LOGO_SET_PATH = ['teams', 'logo', 'set'] as const;
 const IMAGE_FILE_FLAG = '--image-file';
 const IMAGE_JSON_FLAG = '--image-json';
 
-function requireTeamLogoSetCommand(): CompiledActionCliCommand {
-    const command = findCompiledActionCliCommand(TEAM_LOGO_SET_PATH, listCompiledActionCliCommands());
+async function requireTeamLogoSetCommand(): Promise<CompiledActionCliCommand> {
+    const command = await resolveAdmittedActionCliCommand(TEAM_LOGO_SET_PATH);
     if (!command || command.path.join(' ') !== TEAM_LOGO_SET_PATH.join(' ')) {
         throw new Error(`Missing canonical Action command: ${TEAM_LOGO_SET_PATH.join(' ')}`);
     }
@@ -28,8 +25,8 @@ function requireTeamLogoSetCommand(): CompiledActionCliCommand {
  * beside the canonical `--image-json` row. The compiler still owns every other
  * row, so a flag this command does not accept cannot appear here.
  */
-function renderTeamLogoSetHelp(): string {
-    const model = buildActionCliHelpModel(requireTeamLogoSetCommand());
+async function renderTeamLogoSetHelp(): Promise<string> {
+    const model = buildActionCliHelpModel(await requireTeamLogoSetCommand());
     const options = [...model.options];
     const imageRow = options.findIndex((row) => row.label.includes(`${IMAGE_JSON_FLAG} <json>`));
     options.splice(imageRow >= 0 ? imageRow + 1 : options.length, 0, {
@@ -96,7 +93,7 @@ export async function tryHandleTeamLogoFileCliCommand(params: Readonly<{
     // answers its own help request; everything on the page still comes from the
     // compiled command.
     if (helpRequested) {
-        const help = renderTeamLogoSetHelp();
+        const help = await renderTeamLogoSetHelp();
         if (jsonOutput) {
             await printJsonEnvelope({ ok: true, kind: actionCliEnvelopeKind(TEAM_LOGO_SET_PATH), data: { help } });
         } else {
@@ -116,7 +113,7 @@ export async function tryHandleTeamLogoFileCliCommand(params: Readonly<{
 
     const image = await readTeamLogoSourceFromFile(filePath, params.deps ?? {});
     await runCompiledActionCliCommand({
-        command: requireTeamLogoSetCommand(),
+        command: await requireTeamLogoSetCommand(),
         argv: [...TEAM_LOGO_SET_PATH, IMAGE_JSON_FLAG, JSON.stringify(image), ...forwarded],
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.actionExecutionDeps ? { deps: params.actionExecutionDeps } : {}),

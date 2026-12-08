@@ -17,6 +17,10 @@ import type { PermissionModePickerStyles } from './permissionModePickerStyles';
 import type { AgentInputExtraActionChip, AgentInputPopoverAnchor } from '../agentInputContracts';
 import type { AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
 import type { SelectionListStep } from '@/components/ui/selectionList';
+import { DROPDOWN_MENU_MAX_WIDTH_PX } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { AgentInputActionMenuSubmenuContext } from '../selection/agentInputActionMenuSubmenu';
+import { useAgentInputActionMenuSubmenu } from './useAgentInputActionMenuSubmenu';
+import type { AgentInputActionMenuAction } from '../actionMenuActions';
 
 type SimpleOption = Readonly<{
     id: string;
@@ -39,17 +43,17 @@ type SharedContentPopoverLike = Readonly<{
     edgeFades?: AgentInputContentPopoverConfig['edgeFades'];
     edgeIndicators?: AgentInputContentPopoverConfig['edgeIndicators'];
     initialVisibility?: AgentInputContentPopoverConfig['initialVisibility'];
-    phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
 }>;
 
 type AgentInputContentPopoverEntry = Readonly<{
     key: string;
     open: boolean;
     anchorRef: React.RefObject<View | null>;
+    /** Opened from a + menu row: rendered as that row's submenu. */
+    submenu?: boolean;
     boundaryRef?: React.RefObject<View | null> | null;
     content: AgentInputContentPopoverConfig['renderContent'];
     header?: AgentInputContentPopoverConfig['header'];
-    phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
     onRequestClose: () => void;
     maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'];
     maxWidthCap?: AgentInputContentPopoverConfig['maxWidthCap'];
@@ -60,17 +64,27 @@ type AgentInputContentPopoverEntry = Readonly<{
     initialVisibility?: AgentInputContentPopoverConfig['initialVisibility'];
 }>;
 
+type AgentInputMenuAnchorRefs = Readonly<{
+    actionMenu: React.RefObject<View | null>;
+    actionMenuRow: React.RefObject<View | null>;
+}>;
+
+/** The one place a composer picker's anchor kind becomes the view it hangs from. */
 function resolvePopoverAnchorRef(
     anchor: AgentInputPopoverAnchor,
-    chipAnchorRef: React.RefObject<View | null>,
-    actionMenuAnchorRef: React.RefObject<View | null>,
+    chipAnchorRef: React.RefObject<View | null> | undefined,
+    menuAnchors: AgentInputMenuAnchorRefs,
 ): React.RefObject<View | null> {
-    return anchor === 'chip' ? chipAnchorRef : actionMenuAnchorRef;
+    if (anchor === 'actionMenuRow') return menuAnchors.actionMenuRow;
+    return anchor === 'chip' && chipAnchorRef ? chipAnchorRef : menuAnchors.actionMenu;
 }
 
-function renderContentPopover(entry: AgentInputContentPopoverEntry): React.ReactNode {
+/** Places a picker: a + menu row's picker goes inside that menu (returning null here), any other stays. */
+type PlaceAgentInputPicker = (anchor: AgentInputPopoverAnchor, node: React.ReactNode) => React.ReactNode;
+
+function renderContentPopover(entry: AgentInputContentPopoverEntry, place: PlaceAgentInputPicker): React.ReactNode {
     if (!entry.open) return null;
-    return (
+    return place(entry.submenu ? 'actionMenuRow' : 'chip',
         <AgentInputContentPopover
             key={entry.key}
             open={entry.open}
@@ -78,7 +92,6 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry): React.React
             boundaryRef={entry.boundaryRef}
             content={entry.content}
             header={entry.header}
-            phonePresentation={entry.phonePresentation}
             onRequestClose={entry.onRequestClose}
             maxHeightCap={entry.maxHeightCap}
             maxWidthCap={entry.maxWidthCap}
@@ -87,7 +100,7 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry): React.React
             edgeFades={entry.edgeFades}
             edgeIndicators={entry.edgeIndicators}
             initialVisibility={entry.initialVisibility}
-        />
+        />,
     );
 }
 
@@ -103,7 +116,6 @@ function resolveSharedContentPopoverOptions(
     | 'edgeFades'
     | 'edgeIndicators'
     | 'initialVisibility'
-    | 'phonePresentation'
 > {
     return {
         boundaryRef: popover.boundaryRef as React.RefObject<View | null> | null | undefined,
@@ -114,7 +126,6 @@ function resolveSharedContentPopoverOptions(
         edgeFades: popover.edgeFades,
         edgeIndicators: popover.edgeIndicators,
         initialVisibility: popover.initialVisibility,
-        phonePresentation: popover.phonePresentation,
     };
 }
 
@@ -123,12 +134,14 @@ export function AgentInputOverlayLayer(props: Readonly<{
     screenWidth: number;
 
     showPermissionPopover: boolean;
+    permissionPopoverAnchor: AgentInputPopoverAnchor;
     permissionChipAnchorRef: React.RefObject<View | null>;
     onPermissionPopoverRequestClose: () => void;
     onPermissionSelect: (mode: PermissionMode) => void;
     agentId: string;
     permissionModeOptions: readonly PermissionModePickerOption[];
-    effectivePermissionMode: PermissionMode;
+    /** Null: the targets differ and nothing is chosen yet, so no row is selected. */
+    effectivePermissionMode: PermissionMode | null;
     effectivePermissionLabel: string;
     effectivePermissionPolicy: EffectivePermissionModeDescription;
     // FR4-16: typed style contract forwarded to `PermissionModePicker`.
@@ -143,8 +156,15 @@ export function AgentInputOverlayLayer(props: Readonly<{
     showActionMenu: boolean;
     hasActionMenuPopoverSections: boolean;
     actionMenuAnchorRef: React.RefObject<View | null>;
+    /** The + menu row a picker opened from it hangs from (`actionMenuRow`). */
+    actionMenuRowAnchorRef: React.RefObject<View | null>;
+    /** A picker opened from a + menu row is open beside the menu. */
+    actionMenuSubmenuOpen: boolean;
+    /** Close the picker open beside the + menu and keep the menu open. */
+    onActionMenuSubmenuReturn: () => void;
     onActionMenuRequestClose: () => void;
-    actionMenuActions: React.ComponentProps<typeof AgentInputActionMenuPopoverContent>['actionMenuActions'];
+    actionMenuActions: ReadonlyArray<AgentInputActionMenuAction>;
+    onCustomizeComposer?: () => void;
     maxWidthCap: number;
 
     showAgentPicker: boolean;
@@ -163,13 +183,15 @@ export function AgentInputOverlayLayer(props: Readonly<{
     shouldRenderSessionModeChip: boolean;
     sessionModePickerAnchor: AgentInputPopoverAnchor;
     sessionModeChipAnchorRef: React.RefObject<View | null>;
-    sessionModePickerOptions: ReadonlyArray<SimpleOption>;
+    sessionModePickerOptions: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string }>>;
     sessionModeSelectedOptionId?: string | null;
     onSessionModeSelect?: (selectedId: string) => void;
     onSessionModeRequestClose: () => void;
 
     activeExtraCollapsedPopoverChip: AgentInputExtraActionChip | null;
     activeExtraCollapsedPopoverAnchor: AgentInputPopoverAnchor;
+    /** A request from outside the composer (the Goal row in the Work tab) hangs the popover from its own view. */
+    activeExtraCollapsedPopoverExternalAnchorRef?: React.RefObject<View | null> | null;
     extraChipAnchorRefsByKey: Readonly<Record<string, React.RefObject<View | null>>>;
     onActiveExtraCollapsedPopoverChipClose: () => void;
 
@@ -203,11 +225,34 @@ export function AgentInputOverlayLayer(props: Readonly<{
     envVarsPopover?: SharedContentPopoverLike;
     onEnvVarsPopoverRequestClose: () => void;
 }>): React.ReactNode {
+    const menuAnchors: AgentInputMenuAnchorRefs = { actionMenu: props.actionMenuAnchorRef, actionMenuRow: props.actionMenuRowAnchorRef };
+    const actionMenuSubmenu = useAgentInputActionMenuSubmenu({
+        actions: props.actionMenuActions,
+        menuOpen: props.showActionMenu,
+        submenuOpen: props.actionMenuSubmenuOpen,
+        rowAnchorRef: props.actionMenuRowAnchorRef,
+        returnToMenu: props.onActionMenuSubmenuReturn,
+    });
+    const submenu = actionMenuSubmenu.submenu;
+    // A picker a + menu row opened is that row's submenu, rendered inside the menu: the shared Popover then
+    // hangs it beside its row, or pushes it inside the menu on a phone. The menu's content reads
+    // this list when it renders, after every picker below has been placed.
+    const rowPickers: React.ReactNode[] = [];
+    const place: PlaceAgentInputPicker = (anchor, node) => {
+        if (anchor !== 'actionMenuRow' || node === null || node === undefined) return node;
+        rowPickers.push(
+            <AgentInputActionMenuSubmenuContext.Provider key={`row-picker-${rowPickers.length}`} value={submenu}>
+                {node}
+            </AgentInputActionMenuSubmenuContext.Provider>,
+        );
+        return null;
+    };
     const sharedContentPopovers: AgentInputContentPopoverEntry[] = [
         {
             key: 'permission',
             open: props.showPermissionPopover,
-            anchorRef: props.permissionChipAnchorRef,
+            anchorRef: resolvePopoverAnchorRef(props.permissionPopoverAnchor, props.permissionChipAnchorRef, menuAnchors),
+            submenu: props.permissionPopoverAnchor === 'actionMenuRow',
             content: (
                 <PermissionModePicker
                     title={getPermissionModeTitleForAgentType(props.agentId)}
@@ -227,12 +272,24 @@ export function AgentInputOverlayLayer(props: Readonly<{
             key: 'actionMenu',
             open: props.showActionMenu && props.hasActionMenuPopoverSections,
             anchorRef: props.actionMenuAnchorRef,
-            content: (
-                <AgentInputActionMenuPopoverContent actionMenuActions={props.actionMenuActions} />
-            ),
+            // A menu that pushes its row pickers (a phone panel or sheet) opens them by press only, as the shared
+            // dropdown does. With hover intent, the menu hidden under a pushed picker read the mouse as leaving and
+            // closed it (PATTERNS-1110; the sheet-only gate was lost when phone menus became panels).
+            content: ({ presentation, pushesSubmenus }) => {
+                const pushes = pushesSubmenus === true || presentation === 'sheet';
+                return <AgentInputActionMenuPopoverContent
+                    actionMenuActions={pushes ? actionMenuSubmenu.pressActions : actionMenuSubmenu.actions}
+                    onCustomizeComposer={props.onCustomizeComposer}
+                    onPointerLeave={pushes ? undefined : actionMenuSubmenu.onMenuPointerLeave}
+                >
+                    {rowPickers}
+                </AgentInputActionMenuPopoverContent>;
+            },
             onRequestClose: props.onActionMenuRequestClose,
-            maxHeightCap: 400,
-            maxWidthCap: props.maxWidthCap,
+            // Tall enough for the lab's whole menu (add actions, every control placed In +, Customize) without scrolling.
+            maxHeightCap: 560,
+            // The + menu is a menu (lab C2plus), never as wide as the composer it opens from.
+            maxWidthCap: Math.min(DROPDOWN_MENU_MAX_WIDTH_PX, props.maxWidthCap),
             scrollEnabled: true,
             keyboardShouldPersistTaps: 'always',
             edgeFades: { top: true, bottom: true, size: 28 },
@@ -248,12 +305,11 @@ export function AgentInputOverlayLayer(props: Readonly<{
         sharedContentPopovers.push({
             key: `collapsedExtra:${props.activeExtraCollapsedPopoverChip.key}`,
             open: true,
-            anchorRef: props.activeExtraCollapsedPopoverAnchor === 'chip'
-                ? (props.extraChipAnchorRefsByKey[props.activeExtraCollapsedPopoverChip.key] ?? props.actionMenuAnchorRef)
-                : props.actionMenuAnchorRef,
+            anchorRef: props.activeExtraCollapsedPopoverExternalAnchorRef ?? resolvePopoverAnchorRef(props.activeExtraCollapsedPopoverAnchor,
+                props.extraChipAnchorRefsByKey[props.activeExtraCollapsedPopoverChip.key], menuAnchors),
+            submenu: props.activeExtraCollapsedPopoverAnchor === 'actionMenuRow',
             content: props.activeExtraCollapsedPopoverChip.collapsedContentPopover.renderContent,
             header: props.activeExtraCollapsedPopoverChip.collapsedContentPopover.header,
-            phonePresentation: props.activeExtraCollapsedPopoverChip.collapsedContentPopover.phonePresentation,
             onRequestClose: props.onActiveExtraCollapsedPopoverChipClose,
             boundaryRef: props.activeExtraCollapsedPopoverChip.collapsedContentPopover.boundaryRef as React.RefObject<View | null> | null | undefined,
             maxHeightCap: props.activeExtraCollapsedPopoverChip.collapsedContentPopover.maxHeightCap,
@@ -270,7 +326,8 @@ export function AgentInputOverlayLayer(props: Readonly<{
         sharedContentPopovers.push({
             key: 'machine',
             open: props.showMachinePopover,
-            anchorRef: resolvePopoverAnchorRef(props.machinePopoverAnchor, props.machineChipAnchorRef, props.actionMenuAnchorRef),
+            anchorRef: resolvePopoverAnchorRef(props.machinePopoverAnchor, props.machineChipAnchorRef, menuAnchors),
+            submenu: props.machinePopoverAnchor === 'actionMenuRow',
             content: props.machinePopover.renderContent,
             onRequestClose: props.onMachinePopoverRequestClose,
             ...resolveSharedContentPopoverOptions(props.machinePopover),
@@ -281,7 +338,8 @@ export function AgentInputOverlayLayer(props: Readonly<{
         sharedContentPopovers.push({
             key: 'profile',
             open: props.showProfilePopover,
-            anchorRef: resolvePopoverAnchorRef(props.profilePopoverAnchor, props.profileChipAnchorRef, props.actionMenuAnchorRef),
+            anchorRef: resolvePopoverAnchorRef(props.profilePopoverAnchor, props.profileChipAnchorRef, menuAnchors),
+            submenu: props.profilePopoverAnchor === 'actionMenuRow',
             content: props.profilePopover.renderContent,
             onRequestClose: props.onProfilePopoverRequestClose,
             ...resolveSharedContentPopoverOptions(props.profilePopover),
@@ -292,7 +350,8 @@ export function AgentInputOverlayLayer(props: Readonly<{
         sharedContentPopovers.push({
             key: 'path',
             open: props.showPathPopover,
-            anchorRef: resolvePopoverAnchorRef(props.pathPopoverAnchor, props.pathChipAnchorRef, props.actionMenuAnchorRef),
+            anchorRef: resolvePopoverAnchorRef(props.pathPopoverAnchor, props.pathChipAnchorRef, menuAnchors),
+            submenu: props.pathPopoverAnchor === 'actionMenuRow',
             content: props.pathPopover.renderContent,
             onRequestClose: props.onPathPopoverRequestClose,
             ...resolveSharedContentPopoverOptions(props.pathPopover),
@@ -303,7 +362,8 @@ export function AgentInputOverlayLayer(props: Readonly<{
         sharedContentPopovers.push({
             key: 'resume',
             open: props.showResumePopover,
-            anchorRef: resolvePopoverAnchorRef(props.resumePopoverAnchor, props.resumeChipAnchorRef, props.actionMenuAnchorRef),
+            anchorRef: resolvePopoverAnchorRef(props.resumePopoverAnchor, props.resumeChipAnchorRef, menuAnchors),
+            submenu: props.resumePopoverAnchor === 'actionMenuRow',
             content: props.resumePopover.renderContent,
             onRequestClose: props.onResumePopoverRequestClose,
             ...resolveSharedContentPopoverOptions(props.resumePopover),
@@ -314,7 +374,8 @@ export function AgentInputOverlayLayer(props: Readonly<{
         sharedContentPopovers.push({
             key: 'envVars',
             open: props.showEnvVarsPopover,
-            anchorRef: resolvePopoverAnchorRef(props.envVarsPopoverAnchor, props.envVarsChipAnchorRef, props.actionMenuAnchorRef),
+            anchorRef: resolvePopoverAnchorRef(props.envVarsPopoverAnchor, props.envVarsChipAnchorRef, menuAnchors),
+            submenu: props.envVarsPopoverAnchor === 'actionMenuRow',
             content: props.envVarsPopover.renderContent,
             onRequestClose: props.onEnvVarsPopoverRequestClose,
             ...resolveSharedContentPopoverOptions(props.envVarsPopover),
@@ -323,12 +384,14 @@ export function AgentInputOverlayLayer(props: Readonly<{
 
     return (
         <>
-            {sharedContentPopovers.map(renderContentPopover)}
+            {sharedContentPopovers.map((entry) => (
+                <React.Fragment key={entry.key}>{renderContentPopover(entry, place)}</React.Fragment>
+            ))}
 
-            {props.showAgentPicker && props.hasAgentPickerOptions ? (
+            {props.showAgentPicker && props.hasAgentPickerOptions ? place(props.agentPickerAnchor,
                 <AgentInputChipPickerPopover
                     open={props.showAgentPicker}
-                    anchorRef={props.agentPickerAnchor === 'chip' ? props.agentChipAnchorRef : props.actionMenuAnchorRef}
+                    anchorRef={resolvePopoverAnchorRef(props.agentPickerAnchor, props.agentChipAnchorRef, menuAnchors)}
                     title={props.agentPickerTitle}
                     options={props.agentPickerOptions}
                     selectedOptionId={props.effectiveAgentPickerSelectedOptionId}
@@ -345,7 +408,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                     // The lab's engine popover height (MP3); like every chip picker it hangs from its
                     // chip on the roomier side (owner 2026-10-12).
                     maxHeightCap={640}
-                />
+                />,
             ) : null}
 
             {props.showSessionModePicker && props.shouldRenderSessionModeChip ? (() => {
@@ -356,18 +419,19 @@ export function AgentInputOverlayLayer(props: Readonly<{
                         {
                             kind: 'static',
                             id: 'session-mode',
+                            // Each mode says what it does: the one-line consequence beside its name.
                             options: props.sessionModePickerOptions.map((option) => ({
                                 id: option.id,
                                 label: option.label,
-                                subtitle: option.description,
+                                subtitle: option.subtitle,
                             })),
                         },
                     ],
                 };
-                return (
+                return place(props.sessionModePickerAnchor,
                     <AgentInputSelectionListPopover
                         open={props.showSessionModePicker}
-                        anchorRef={props.sessionModePickerAnchor === 'chip' ? props.sessionModeChipAnchorRef : props.actionMenuAnchorRef}
+                        anchorRef={resolvePopoverAnchorRef(props.sessionModePickerAnchor, props.sessionModeChipAnchorRef, menuAnchors)}
                         rootStep={sessionModeRootStep}
                         selectedOptionId={props.sessionModeSelectedOptionId ?? null}
                         onSelect={(selectedId) => {
@@ -375,7 +439,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                         }}
                         onRequestClose={props.onSessionModeRequestClose}
                         maxHeightCap={360}
-                    />
+                    />,
                 );
             })() : null}
 
@@ -383,23 +447,22 @@ export function AgentInputOverlayLayer(props: Readonly<{
                 const chip = props.activeExtraCollapsedPopoverChip;
                 const renderCollapsedPopover = chip.renderCollapsedPopover;
                 if (!renderCollapsedPopover) return null;
-                const anchorRef = props.activeExtraCollapsedPopoverAnchor === 'chip'
-                    ? (props.extraChipAnchorRefsByKey[chip.key] ?? props.actionMenuAnchorRef)
-                    : props.actionMenuAnchorRef;
-                return renderCollapsedPopover({
+                const anchorRef = props.activeExtraCollapsedPopoverExternalAnchorRef ?? resolvePopoverAnchorRef(props.activeExtraCollapsedPopoverAnchor,
+                    props.extraChipAnchorRefsByKey[chip.key], menuAnchors);
+                return place(props.activeExtraCollapsedPopoverAnchor, renderCollapsedPopover({
                     anchorRef,
                     onRequestClose: props.onActiveExtraCollapsedPopoverChipClose,
-                });
+                }));
             })() : null}
 
             {!props.activeExtraCollapsedPopoverChip?.renderCollapsedPopover
                 && props.activeExtraCollapsedPopoverChip?.collapsedOptionsPopover ? (() => {
                 const popover = props.activeExtraCollapsedPopoverChip.collapsedOptionsPopover;
-                const anchorRef = props.activeExtraCollapsedPopoverAnchor === 'chip'
-                    ? (props.extraChipAnchorRefsByKey[props.activeExtraCollapsedPopoverChip.key] ?? props.actionMenuAnchorRef)
-                    : props.actionMenuAnchorRef;
+                const anchorRef = props.activeExtraCollapsedPopoverExternalAnchorRef ?? resolvePopoverAnchorRef(props.activeExtraCollapsedPopoverAnchor,
+                    props.extraChipAnchorRefsByKey[props.activeExtraCollapsedPopoverChip.key], menuAnchors);
 
                 if (popover.presentation === 'list') {
+                    const rootStep = popover.buildRootStep?.() ?? popover.rootStep;
                     // R5's discriminated union enforces `rootStep` is present
                     // when `presentation === 'list'`, but R16d (Fix 4) adds a
                     // dev-only runtime guard so dynamic plugins / generic
@@ -407,7 +470,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                     // crash the routing site by passing a structurally invalid
                     // descriptor. Returning null defensively (no UI) is better
                     // than rendering an empty/broken popover.
-                    if (!popover.rootStep) {
+                    if (!rootStep) {
                         if (typeof __DEV__ !== 'undefined' && __DEV__) {
                             // eslint-disable-next-line no-console
                             console.warn(
@@ -433,11 +496,11 @@ export function AgentInputOverlayLayer(props: Readonly<{
                     // Calling `deferAgentInputPopoverClose(...)` here as well
                     // would schedule a duplicate close on top of the
                     // wrapper's own deferred close.
-                    return (
+                    return place(props.activeExtraCollapsedPopoverAnchor,
                         <AgentInputSelectionListPopover
                             open
                             anchorRef={anchorRef}
-                            rootStep={popover.rootStep}
+                            rootStep={rootStep}
                             selectedOptionId={popover.selectedOptionId ?? null}
                             {...(popover.selection ? { selection: popover.selection } : {})}
                             onSelect={() => {
@@ -451,7 +514,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                             maxHeightCap={popover.maxHeightCap}
                             maxWidthCap={popover.maxWidthCap}
                             heightBehavior={popover.heightBehavior}
-                        />
+                        />,
                     );
                 }
 
@@ -467,7 +530,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                     return null;
                 }
 
-                return (
+                return place(props.activeExtraCollapsedPopoverAnchor,
                     <AgentInputChipPickerPopover
                         open
                         anchorRef={anchorRef}
@@ -490,7 +553,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                         onRequestClose={props.onActiveExtraCollapsedPopoverChipClose}
                         maxHeightCap={popover.maxHeightCap ?? 420}
                         maxWidthCap={popover.maxWidthCap ?? 360}
-                    />
+                    />,
                 );
             })() : null}
 

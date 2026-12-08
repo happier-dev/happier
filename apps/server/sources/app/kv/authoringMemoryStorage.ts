@@ -10,7 +10,7 @@ import {
 import {
     listReservedAccountScopedKvRowsInTx,
     mutateReservedAccountScopedKvRowInTx,
-    readReservedAccountScopedKvRowInTx,
+    readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain,
     type ReservedAccountScopedKvRowFailure,
@@ -64,7 +64,7 @@ export async function markAuthoringMemoryChangedInTx(
 }
 
 export async function readAuthoringMemoryInTx(tx: Tx, input: Readonly<{ accountId: string; key: string }>): Promise<ReservedAccountScopedKvRowReadResult<AuthoringMemoryContentV1>> {
-    return await readReservedAccountScopedKvRowInTx(tx, {
+    return await readReservedAccountScopedKvRowInSnapshot(tx, {
         accountId: input.accountId, physicalKey: buildAuthoringMemoryPhysicalKey(input.key), domain: domainForKey(input.key),
     });
 }
@@ -106,7 +106,7 @@ export async function mutateAuthoringMemoryInTx(tx: Tx, input: Readonly<{
 }
 
 export async function readAuthoringMemory(input: Readonly<{ accountId: string; key: string }>): Promise<ReservedAccountScopedKvRowReadResult<AuthoringMemoryContentV1>> {
-    return await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, input));
+    return await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, input), { singleStatementRead: true });
 }
 export async function listAuthoringMemory(input: Readonly<{ accountId: string }>): ReturnType<typeof listAuthoringMemoryInTx> {
     return await inReadSnapshot(tx => listAuthoringMemoryInTx(tx, input));

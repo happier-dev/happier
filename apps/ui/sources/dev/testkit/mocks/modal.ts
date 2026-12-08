@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { IModal, ModalType } from '@/modal';
+import { ModalContentIdProvider, useModalContentId } from '@/modal/context/ModalContentIdContext';
+import type { CustomModalChromeConfig } from '@/modal/types';
 import { vi } from 'vitest';
 
 export type ModalModuleMockOptions = Readonly<{
@@ -23,6 +25,7 @@ export type ModalModuleMockOptions = Readonly<{
 
 export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
     const confirmResult = options.confirmResult ?? false;
+    const confirm = vi.fn<IModal['confirm']>(options.spies?.confirm ?? (async () => confirmResult));
     // IModal's generic config is the boundary's own component/props contract.
     type CustomModalConfig = Parameters<IModal['show']>[0];
     let modals: ReadonlyArray<Readonly<{ id: string; config: CustomModalConfig }>> = [];
@@ -32,9 +35,18 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
     const publish = () => { for (const listener of listeners) listener(); };
     const showImplementation = options.spies?.show ?? ((config: Parameters<IModal['show']>[0]) => {
         const candidate = config as Readonly<{
-            chrome?: Readonly<{ testID?: string }>;
-            props?: Readonly<{ onConfirm?(): void; onCancel?(): void }>;
+            chrome?: Readonly<{ testID?: string; title?: string; subtitle?: string }>;
+            props?: Readonly<{ onConfirm?(): void; onCancel?(): void; onAnswer?(confirmed: boolean): void }>;
         }>;
+        // Screen tests answer at the host boundary through their existing person-choice
+        // controller. Rendered reviews retain their real controls and settle themselves.
+        if (!options.renderCustomModals && candidate.chrome?.testID === 'actions.confirmation-review.modal') {
+            queueMicrotask(() => {
+                void modal.confirm(candidate.chrome?.title ?? '', candidate.chrome?.subtitle ?? '').then(
+                    accepted => candidate.props?.onAnswer?.(accepted),
+                );
+            });
+        }
         if (candidate.chrome?.testID === 'app-shell-transient-interaction-dialog' && options.settleTransientConfirmations !== false) {
             queueMicrotask(() => {
                 if (confirmResult) candidate.props?.onConfirm?.();
@@ -70,7 +82,6 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
         alertImplementation?.(...args);
     });
     const promptImplementation = options.spies?.prompt ?? (async () => null);
-    const confirmImplementation = options.spies?.confirm ?? (async () => confirmResult);
     const spies = {
         show: vi.fn<IModal['show']>(showImplementation),
         hide: vi.fn<IModal['hide']>(hideImplementation),
@@ -79,7 +90,17 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
         alert: alertImplementation ? vi.fn<IModal['alert']>(alertImplementation) : vi.fn<IModal['alert']>(),
         alertAsync: vi.fn<IModal['alertAsync']>(alertAsyncImplementation),
         prompt: vi.fn<IModal['prompt']>(promptImplementation),
-        confirm: vi.fn<IModal['confirm']>(confirmImplementation),
+        confirm,
+    };
+    const modal = {
+        show: spies.show,
+        hide: spies.hide,
+        update: spies.update,
+        hideAll: spies.hideAll,
+        alert: spies.alert,
+        alertAsync: spies.alertAsync,
+        prompt: spies.prompt,
+        confirm: spies.confirm,
     };
     const context = {
         state: { modals: [] },
@@ -88,6 +109,18 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
         hideAllModals: spies.hideAll,
         updateCustomModalProps: spies.update,
     };
+
+    function CustomContent({ id, config }: Readonly<{ id: string; config: CustomModalConfig }>) {
+        const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
+        const onClose = React.useCallback(() => spies.hide(id), [id]);
+        // Match CustomModal: publishing chrome updates its frame without re-entering the content that published it.
+        const content = React.useMemo(() =>
+            React.createElement(config.component, { ...config.props, onClose, setChrome }),
+        [config.component, config.props, onClose]);
+        return React.createElement(ModalContentIdProvider, { id, children: React.createElement(React.Fragment, null,
+            content,
+            chrome && 'footer' in chrome ? chrome.footer : null) });
+    }
 
     function CustomContentProvider({ active, children }: { active?: boolean; children?: React.ReactNode }) {
         const snapshot = React.useSyncExternalStore(
@@ -98,11 +131,7 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
         return React.createElement(VisibleModalKindContext.Provider, {
             value: active === false || snapshot.length === 0 ? null : 'custom',
         }, React.createElement('ModalProvider', { active }, children ?? null,
-            snapshot.map(({ id, config }) => React.createElement(config.component, {
-                ...config.props,
-                key: id,
-                onClose: () => spies.hide(id),
-            }))));
+            snapshot.map(({ id, config }) => React.createElement(CustomContent, { id, config, key: id }))));
     }
 
     function ModalProvider({ active, children }: { active?: boolean; children?: React.ReactNode }) {
@@ -114,18 +143,10 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
     return {
         spies,
         module: {
-            Modal: {
-                show: spies.show,
-                hide: spies.hide,
-                update: spies.update,
-                hideAll: spies.hideAll,
-                alert: spies.alert,
-                alertAsync: spies.alertAsync,
-                prompt: spies.prompt,
-                confirm: spies.confirm,
-            },
+            Modal: modal,
             ModalProvider,
             useVisibleModalKind: () => React.useContext(VisibleModalKindContext),
+            useModalContentId,
             useOptionalModal: () => ({
                 isKeyboardLiftSuppressedByModal: options.isKeyboardLiftSuppressedByModal ?? false,
                 state: { modals: [] },

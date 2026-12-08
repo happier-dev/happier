@@ -3,9 +3,141 @@ import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.
 
 import { getActionSpec } from './actionSpecs.js';
 import { serializeActionSpec } from './actionCatalog.js';
-import { readActionCompletionRunObservationV1 } from './actionCompletion.js';
+import { reviewStartExecutionRunCompletion } from './specs/executionRunCompletion.js';
+import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
+import { withExecutionRunStartFailureDetails } from '../execution/runs/responseSchemas.js';
+import { readActionCompletionRunObservationV1, prepareActionCompletionV1,
+  freezeActionCompletionContractV1, resumeActionCompletionV1 } from './actionCompletion.js';
 
 describe('Action completion contract', () => {
+  it('retains a refused reviewer launch through the strict Review terminal output', () => {
+    const refusal = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_engine_unavailable',
+      error: 'Reconnect the reviewer account.', requestId: 'launch-request',
+      failureCause: { phase: 'review.launch', errorClass: 'HttpStatusError', errorCode: 'account_disconnected', httpStatus: 403 },
+      details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'), effectAttempted: false });
+    const value = reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId: null,
+      results: [{ key: 'reviewer-1', ...refusal }] }, []);
+    const { ok: _ok, ...failure } = refusal;
+    expect(reviewStartExecutionRunCompletion.terminalOutputSchema.parse(value))
+      .toMatchObject({ perEngineOutcome: [{ key: 'reviewer-1', outcome: 'launch_failed', ...failure }] });
+  });
+  it('retains a refused narration launch through the strict Review terminal output', () => {
+    const refusal = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_narrator_unavailable',
+      error: 'Reconnect the narrator account.', requestId: 'narration-request',
+      failureCause: { phase: 'review.narration', errorClass: 'HttpStatusError', errorCode: 'account_disconnected', httpStatus: 403 },
+      details: { reason: 'account_disconnected' }, effectAttempted: false });
+    const value = reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId: null,
+      results: [], narration: { state: 'failed', ...refusal } }, []);
+    const { ok: _ok, ...failure } = refusal;
+    expect(reviewStartExecutionRunCompletion.terminalOutputSchema.parse(value))
+      .toMatchObject({ narration: { outcome: 'launch_failed', ...failure } });
+  });
+  it('retains the admitted Review binding after a clean direct reviewer completes', () => {
+    const declaration = reviewStartExecutionRunCompletion;
+    const reviewRound = { reviewId: 'review-existing', roundOrdinal: 2 };
+    const value = declaration.terminal({ intent: 'review', sessionId: 'source', reviewRound,
+      results: [{ key: 'reviewer-1', ok: true, result: { runId: 'run-clean' } }] },
+    [{ key: 'reviewer-1', runId: 'run-clean', outcome: { kind: 'completed', result: {}, commentIds: [],
+      materialization: { kind: 'complete' } } }]);
+    expect(declaration.terminalOutputSchema.parse(value)).toMatchObject({ reviewRound, commentIds: [] });
+  });
+  it('preserves native partial review coverage independently of complete comment publication', () => {
+    const outcome = readActionCompletionRunObservationV1({ run: { status: 'succeeded' }, latestToolResult: {
+      reviewOutcome: 'partial', commentIds: [], materialization: { kind: 'complete' },
+    } });
+    expect(outcome).toMatchObject({ kind: 'completed', reviewOutcome: 'partial', materialization: { kind: 'complete' } });
+    expect(reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId: 'source',
+      results: [{ key: 'reviewer', ok: true, result: { runId: 'partial' } }] }, [{ key: 'reviewer', runId: 'partial', outcome }]))
+      .toMatchObject({ perEngineOutcome: [{ outcome: 'completed', reviewOutcome: 'partial' }] });
+  });
+  it.each([undefined, { kind: 'review_walkthrough', comparisonId: 'c' }] as const)('CC5 carries runtime issue through terminal Action values (%s)', (observation) => {
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, failureCause: { phase: 'client_start', failureReason: 'usage_limit', retryable: false } } as const;
+    const outcome = readActionCompletionRunObservationV1({ run: { status: 'failed', error: { code: 'execution_run_failed', runtimeIssueV1 } } }, observation);
+    expect(outcome).toMatchObject({ kind: 'failed', runtimeIssueV1 });
+    const declaration = reviewStartExecutionRunCompletion;
+    const value = declaration.terminal({ intent: 'review', sessionId: null, results: [{ key: 'engine', ok: true, result: { runId: 'r' } }] }, [{ key: 'engine', runId: 'r', outcome }]);
+    expect(declaration.terminalOutputSchema.parse(value)).toMatchObject({ perEngineOutcome: [{ runtimeIssueV1 }] });
+  });
+  it('preserves the source failure cause separately from failed Action details', () => {
+    const failureCause = { phase: 'workflow.run.wait', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const details = { reason: 'connection_lost' };
+    expect(prepareActionCompletionV1(undefined, { ok: false, errorCode: 'storage_unavailable',
+      error: 'unavailable', details, failureCause })).toEqual({ kind: 'failed', errorCode: 'storage_unavailable',
+      error: 'unavailable', value: details, failureCause });
+  });
+  it('preserves typed launch failure error, details, and failureCause when zero execution runs launch', () => {
+    const failureCause = { phase: 'review.launch', errorClass: 'HttpStatusError', errorCode: 'account_disconnected', httpStatus: 403 } as const;
+    const details = withExecutionRunStartFailureDetails({ reason: 'account_disconnected' }, 'noRunCreated');
+    const prepared = prepareActionCompletionV1(reviewStartExecutionRunCompletion, {
+      ok: true,
+      result: {
+        intent: 'review',
+        sessionId: null,
+        results: [{
+          key: 'reviewer-1',
+          ok: false,
+          errorCode: 'review_engine_unavailable',
+          error: 'Reconnect the reviewer account.',
+          requestId: 'launch-request-1',
+          failureCause,
+          details,
+          effectAttempted: false,
+        }],
+      },
+    });
+    expect(prepared).toEqual({
+      kind: 'failed',
+      errorCode: 'review_engine_unavailable',
+      error: 'Reconnect the reviewer account.',
+      value: details,
+      failureCause,
+      noRunsLaunched: true,
+    });
+  });
+  it('waits for the qualified pending deployment operation and accepts only its completed Environment receipt', async () => {
+    const actionId = 'deployments.deploy';
+    const declaration = getActionSpec(actionId).completion;
+    if (!declaration) throw new Error('Deployment completion is unavailable');
+    const pending = { ok: true, environmentId: 'environment', revision: 3, kind: 'pending', actionOperationId: 'operation' };
+    const address = { serverId: 'home', machineId: 'accepted-host', operationId: pending.actionOperationId };
+    const accepted = { ...pending, operation: address };
+    const prepare = (result: unknown) => prepareActionCompletionV1(declaration, { ok: true, result }, { serverId: 'home' });
+    const prepared = prepare(accepted);
+    expect(prepared.kind).toBe('awaiting');
+    if (prepared.kind !== 'awaiting') throw new Error('Pending deployment must await its accepted operation');
+    expect(prepared.state.awaitedOperations).toEqual([{ key: 'deployment', ...address }]);
+    expect(prepare(pending).kind).toBe('outcome_uncertain');
+    expect(prepare({ ...accepted, operation: { ...address, operationId: 'different-operation' } }).kind).toBe('outcome_uncertain');
+    const receipt = { ok: true, environmentId: pending.environmentId, revision: 4,
+      deploymentId: 'receipt', deploymentRevision: 2, state: 'succeeded' };
+    expect(prepare(receipt)).toEqual({ kind: 'completed', value: receipt });
+    for (const state of ['queued', 'running', 'waitingApproval']) {
+      expect(prepare({ ...receipt, state }).kind).toBe('outcome_uncertain');
+    }
+    const operation = { version: 1, operationId: address.operationId, revision: 3, actionId,
+      state: 'succeeded', scope: { accountId: 'requester', machineId: address.machineId }, title: 'Deploy',
+      createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported', result: receipt };
+    const resume = (observed: unknown, state = prepared.state) => resumeActionCompletionV1({ actionId,
+      completion: freezeActionCompletionContractV1(declaration), state,
+      resolveDeclaration: id => id === actionId ? declaration : undefined,
+      observeOperation: async () => observed });
+    expect(await resume(operation)).toEqual({ kind: 'completed', value: receipt });
+    for (const other of [
+      { ...operation, operationId: 'other' },
+      { ...operation, result: { ...receipt, environmentId: 'other' } },
+      { ...operation, result: accepted },
+      { ...operation, result: { ...receipt, state: 'running' } },
+    ]) expect((await resume(other)).kind).toBe('outcome_uncertain');
+    expect((await resume(operation, { ...prepared.state, awaitedOperations: [{ key: 'deployment', ...address, serverId: 'other-home' }] })).kind)
+      .toBe('outcome_uncertain');
+    const { result: _result, ...withoutResult } = operation;
+    expect((await resume({ ...withoutResult, state: 'failed', error: {
+      errorCode: 'permission_denied', error: 'Permission denied' } }))).toMatchObject({
+      kind: 'failed', errorCode: 'permission_denied',
+    });
+    expect((await resume({ ...withoutResult, state: 'cancelled' })).kind).toBe('cancelled');
+  });
+
   it('observes settled walkthrough output independently of a healthy retained process', () => {
     const output = {
       success: true, sourceKey: 'comparison-1', summaryMarkdown: undefined,
@@ -45,7 +177,7 @@ describe('Action completion contract', () => {
       .toMatchObject({ kind: 'outcome_uncertain', code: 'execution_run_result_unavailable' });
   });
   it('links one narrator operation without treating it as an additional reviewer', () => {
-    const launched = getActionSpec('review.start').completion!.launched({ intent: 'review', sessionId: 's1', results: [
+    const launched = reviewStartExecutionRunCompletion.launched({ intent: 'review', sessionId: 's1', results: [
       { key: 'codex', ok: true, result: { runId: 'review-1' } },
     ], narration: { runId: 'narrator-1', comparisonId: 'comparison-1', state: 'collecting', mode: 'seeded_narrator' } });
     expect(launched.runs).toEqual([{ key: 'codex', runId: 'review-1' }, { key: 'narrator', runId: 'narrator-1',
@@ -65,10 +197,34 @@ describe('Action completion contract', () => {
     expect(readActionCompletionRunObservationV1({ run: { status: 'succeeded' }, latestToolResult: undefined }))
       .toMatchObject({ kind: 'outcome_uncertain' });
   });
-  it.each(['review.start', 'subagents.plan.start'] as const)('declares execution-run completion for %s', (actionId) => {
+  it('declares native execution-run completion for subagents.plan.start', () => {
+    const actionId = 'subagents.plan.start';
     const spec = getActionSpec(actionId);
     expect(spec).toMatchObject({ completion: { awaits: 'execution_runs' } });
     expect(serializeActionSpec(spec)).not.toHaveProperty('completion');
+  });
+
+  it('awaits the admitted delegate and returns its output with launch failures', async () => {
+    const actionId = 'subagents.delegate.start';
+    const completion = getActionSpec(actionId).completion;
+    expect(completion?.awaits).toBe('execution_runs');
+    if (!completion) throw new Error('Delegate completion is unavailable');
+    const result = { intent: 'delegate', sessionId: 'lead', results: [
+      { key: 'worker', ok: true, result: { runId: 'run-1' } },
+      { key: 'unavailable', ok: false, errorCode: 'execution_run_failed',
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } },
+    ] };
+    const prepared = prepareActionCompletionV1(completion, { ok: true, result });
+    if (prepared.kind !== 'awaiting') throw new Error('Delegate must await its admitted Run');
+    expect(prepared.state.awaitedRuns).toEqual([{ key: 'worker', runId: 'run-1' }]);
+    const value = { summary: 'Changed and checked the file' };
+    expect(await resumeActionCompletionV1({ actionId, completion: freezeActionCompletionContractV1(completion),
+      state: prepared.state, resolveDeclaration: () => completion,
+      observeRun: async () => ({ kind: 'completed', result: value }),
+    })).toMatchObject({ kind: 'completed', value: {
+      delegates: [{ key: 'worker', runId: 'run-1', value }],
+      perEngineOutcome: [{ key: 'worker', outcome: 'completed' }, { key: 'unavailable', outcome: 'launch_failed' }],
+    } });
   });
 
   it('starts explicit detached plans in the supplied workspace, without manufacturing a session', async () => {
@@ -155,4 +311,98 @@ describe('Action completion contract', () => {
     }, { surface: 'cli' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(starts).toBe(0);
   });
+});
+
+it('carries native reviewer questions through terminal receipts without another execution read', () => {
+  const questionSummary = { runRef: { runId: 'run', callId: 'call', backendId: 'claude' },
+    questions: [{ id: 'q', text: 'Boundary?', status: 'open' as const }], assumptions: [{ id: 'a', text: 'Single writer' }] };
+  const outcome = readActionCompletionRunObservationV1({ run: { status: 'succeeded' }, latestToolResult: {
+    ...questionSummary, questions: questionSummary.questions.map(question => ({ ...question, future: 'retained-extra' })),
+    summary: 'Review', overviewMarkdown: 'Review', findings: [], generatedAtMs: 1,
+    materialization: { kind: 'complete' }, commentIds: [],
+  } });
+  const terminal = reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId: null,
+    results: [{ key: 'first', ok: true, result: { runId: 'run' } }] }, [{ key: 'first', runId: 'run', outcome }]);
+  expect(terminal).toMatchObject({ perEngineOutcome: [{ questionSummary }] });
+});
+
+it('freezes cached Action completion contracts so callers cannot poison shared WeakMap entries', () => {
+  const first = freezeActionCompletionContractV1(reviewStartExecutionRunCompletion);
+  const second = freezeActionCompletionContractV1(reviewStartExecutionRunCompletion);
+  expect(second).toBe(first);
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(Object.isFrozen(first.terminalOutputSchema)).toBe(true);
+  expect(() => {
+    (first as unknown as Record<string, unknown>).awaits = 'poisoned';
+  }).toThrow(TypeError);
+  expect(() => {
+    (first.terminalOutputSchema as unknown as Record<string, unknown>).type = 'poisoned';
+  }).toThrow(TypeError);
+  expect(freezeActionCompletionContractV1(reviewStartExecutionRunCompletion).awaits).toBe(reviewStartExecutionRunCompletion.awaits);
+});
+
+it('marks pre-effect action_operations failures as noRunsLaunched while failing closed on ambiguous or unknown outcomes', () => {
+  const deployCompletion = getActionSpec('deployments.deploy').completion;
+  const projectScriptCompletion = getActionSpec('projects.script.run').completion;
+  const reviewCompletion = getActionSpec('review.start').completion;
+  expect(deployCompletion?.awaits).toBe('action_operations');
+  expect(projectScriptCompletion?.awaits).toBe('action_operations');
+  expect(reviewCompletion?.awaits).toBe('workflow_runs');
+
+  const details = {
+    kind: 'deploymentImageResolutionFailure',
+    service: 'web',
+    reference: 'postgres:17',
+    reason: 'deployment_image_rate_limited',
+  } as const;
+  const failureCause = {
+    phase: 'deployment.native.image.registry.deployment_image_rate_limited',
+    errorClass: 'Error',
+    errorCode: 'deployment_image_rate_limited',
+    httpStatus: null,
+  } as const;
+
+  const preparedDeploy = prepareActionCompletionV1(deployCompletion, {
+    ok: false,
+    errorCode: 'native_failed',
+    error: 'The registry rate limit prevented resolving image postgres:17 for service web.',
+    effectAttempted: false,
+    details,
+    failureCause,
+  });
+  expect(preparedDeploy).toEqual({
+    kind: 'failed',
+    errorCode: 'native_failed',
+    error: 'The registry rate limit prevented resolving image postgres:17 for service web.',
+    value: details,
+    failureCause,
+    noRunsLaunched: true,
+  });
+
+  const preparedProject = prepareActionCompletionV1(projectScriptCompletion, {
+    ok: false,
+    errorCode: 'machine_admission_required',
+    error: 'machine_admission_required',
+    effectAttempted: false,
+  });
+  expect(preparedProject).toMatchObject({
+    kind: 'failed',
+    errorCode: 'machine_admission_required',
+    noRunsLaunched: true,
+  });
+
+  for (const completion of [deployCompletion, projectScriptCompletion, reviewCompletion]) {
+    for (const ambiguous of [
+      { ok: false as const, errorCode: 'native_failed', error: 'missing effect proof' },
+      { ok: false as const, errorCode: 'native_failed', error: 'effect started', effectAttempted: true },
+      { ok: false as const, errorCode: 'action_failed', error: 'action_failed', effectAttempted: false },
+      { ok: false as const, errorCode: 'outcome_unknown', error: 'outcome_unknown', effectAttempted: false },
+      { ok: false as const, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown', effectAttempted: false },
+      { ok: false as const, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown', effectAttempted: false },
+    ]) {
+      const prepared = prepareActionCompletionV1(completion, ambiguous);
+      expect(prepared.kind).toBe('failed');
+      expect('noRunsLaunched' in prepared).toBe(false);
+    }
+  }
 });

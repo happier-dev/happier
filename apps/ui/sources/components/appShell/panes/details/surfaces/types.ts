@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { DetailsOpenerRegion } from '@/components/ui/panels/paneBreakpoints';
 
 import type {
     PluginUiDestinationReferenceV1,
@@ -67,16 +68,17 @@ export type DetailsSurfaceDescriptorV1 = Readonly<{
 }>;
 
 export type DetailsSurfaceHostCallbacksV1 = Readonly<{
-    openTab?: (tab: DetailsTab, options?: Readonly<{ intent?: 'default' | 'pinned' | 'preview' }>) => void;
+    openTab?: (tab: DetailsTab, options?: Readonly<{ intent?: 'default' | 'pinned' | 'preview'; origin?: DetailsOpenerRegion }>) => void;
     /**
      * The canonical Details workspace overlay owner. A plugin destination is
      * qualified before this callback is reached; input/currentness stay in the
-     * mount-local navigation handoff rather than the workspace state.
+     * mount-local navigation handoff rather than the workspace state. Returns
+     * true only when the owner accepted this exact overlay selection.
      */
     openOverlay?: (input: Readonly<{
         destination: PluginUiDestinationReferenceV1;
         instanceKey?: PluginUiInstanceKeyV1;
-    }>) => void;
+    }>) => boolean | Promise<boolean>;
     closeTab?: (tabKey: string) => void;
     pinTab?: (tabKey: string) => void;
     unpinTab?: (tabKey: string) => void;

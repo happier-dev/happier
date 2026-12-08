@@ -26,6 +26,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     router: async () => ({
         useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
@@ -36,6 +37,8 @@ installSettingsViewCommonModuleMocks({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
+// Import the real screen at collection, after the boundaries: a cold import inside a test body can outlast it.
+const { HomeAdministrationActivityScreen } = await import('./HomeAdministrationActivityScreen');
 
 const GOVERNANCE_PATH = '/v1/home/governance/get';
 const AUDIT_PATH = '/v1/home/audit/list';
@@ -55,7 +58,6 @@ async function addHome(): Promise<string> {
 }
 
 async function renderActivity(serverId: string) {
-    const { HomeAdministrationActivityScreen } = await import('./HomeAdministrationActivityScreen');
     const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
     resetHomeGovernanceEngineForTests();
     return renderScreen(<HomeAdministrationActivityScreen serverId={serverId} />);
@@ -236,6 +238,84 @@ describe('HomeAdministrationActivityScreen', () => {
         expect(ids).toContain('home-activity-row:evt-new');
         expect(ids).not.toContain('home-activity-show-older');
         expect(harness.requestsFor(AUDIT_PATH).map((request) => request.input)).toEqual([{}, { cursor: 'cur-2' }]);
+    });
+
+    it.each([
+        { status: 403, code: 'home_governance_forbidden', message: 'homeGovernance.forbiddenBody' },
+        { status: 400, code: 'invalid_home_input', message: 'homeGovernance.invalidRead' },
+    ])('shows $code on the Activity read without Retry', async ({ status, code, message }) => {
+        const home = await addHome();
+        harness.answer(home, AUDIT_PATH, { status, body: { error: code } });
+        const screen = await renderActivity(home);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(message));
+        expect(screen.findByTestId('home-activity-retry')).toBeNull();
+    });
+
+    it('offers Refresh after an expired Activity page and sends a fresh read without its cursor', async () => {
+        const home = await addHome();
+        const first = homeAdministrationEventFixture({ id: 'evt-new', action: 'home.owner.claim', summary: {} });
+        harness.answer(home, AUDIT_PATH, { body: { items: [first], nextCursor: 'cur-2' } });
+        const screen = await renderActivity(home);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-activity-show-older')).not.toBeNull());
+        harness.answer(home, AUDIT_PATH, { status: 400, body: { error: 'invalid_home_cursor' } });
+        await screen.pressByTestIdAsync('home-activity-show-older');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.peopleCursorExpired'));
+        expect(screen.findByTestId('home-activity-retry')).toBeNull();
+        expect(screen.findByTestId('home-activity-row:evt-new')).not.toBeNull();
+        harness.answer(home, AUDIT_PATH, { body: { items: [], nextCursor: null } });
+        await screen.pressByTestIdAsync('home-activity-reload');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-activity-empty')).not.toBeNull());
+        expect(harness.requestsFor(AUDIT_PATH).map(({ input }) => input)).toEqual([{}, { cursor: 'cur-2' }, {}]);
+    });
+
+    it('keeps loaded events visible while reopening Activity rereads the Home', async () => {
+        const home = await addHome();
+        const event = homeAdministrationEventFixture({ id: 'evt-retained', action: 'home.owner.claim', summary: {} });
+        harness.answer(home, AUDIT_PATH, { body: { items: [event], nextCursor: null } });
+        const screen = await renderActivity(home);
+        await waitForHomeGovernance(() => {
+            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-activity-row:evt-retained');
+        });
+        await act(async () => screen.tree.unmount());
+
+        let releaseRefusal!: () => void;
+        const respondAfter = new Promise<void>(resolve => { releaseRefusal = resolve; });
+        harness.answer(home, AUDIT_PATH, { status: 403, respondAfter });
+        const reopened = await renderScreen(<HomeAdministrationActivityScreen serverId={home} />);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(AUDIT_PATH)).toHaveLength(2);
+        });
+        const ids = collectRenderedTestIds(reopened.tree.toJSON());
+        expect(ids).toContain('home-activity-row:evt-retained');
+        expect(ids).not.toContain('home-activity-loading');
+        await act(async () => { releaseRefusal(); });
+        await waitForHomeGovernance(() => {
+            const afterRefusal = collectRenderedTestIds(reopened.tree.toJSON());
+            expect(afterRefusal).not.toContain('home-activity-row:evt-retained');
+            expect(afterRefusal).toContain('home-activity');
+        });
+    });
+
+    it('opens a person Activity without borrowing the Home-wide observation', async () => {
+        const home = await addHome();
+        const event = homeAdministrationEventFixture({ id: 'evt-all', action: 'home.owner.claim', summary: {} });
+        harness.answer(home, AUDIT_PATH, { body: { items: [event], nextCursor: null } });
+        const allActivity = await renderActivity(home);
+        await waitForHomeGovernance(() => {
+            expect(collectRenderedTestIds(allActivity.tree.toJSON())).toContain('home-activity-row:evt-all');
+        });
+        await act(async () => allActivity.tree.unmount());
+
+        harness.answer(home, AUDIT_PATH, {
+            body: { items: [], nextCursor: null }, respondAfter: new Promise<void>(() => {}),
+        });
+        const personActivity = await renderScreen(<HomeAdministrationActivityScreen serverId={home} targetId="account-other" />);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(AUDIT_PATH).at(-1)?.input).toEqual({ targetId: 'account-other' });
+        });
+        const ids = collectRenderedTestIds(personActivity.tree.toJSON());
+        expect(ids).toContain('home-activity-loading');
+        expect(ids).not.toContain('home-activity-row:evt-all');
     });
 
     it('shows the empty state when the Home has recorded nothing yet', async () => {

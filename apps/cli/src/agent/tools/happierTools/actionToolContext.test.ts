@@ -24,6 +24,8 @@ describe('session-bound Action tool context', () => {
         action: { serverId: 'server', title: 'Fix', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, files: [], hasCommand: false } } }],
       ['workspace.files.search', { query: 'example' }],
       ['workspace.files.replace.preview', { query: 'example', replacement: 'next' }],
+      ['machines.vitals.get', {}], ['machines.vitals.history.get', { range: '1h' }],
+      ['machines.guard.get', {}], ['machines.storage.summary.get', {}], ['machines.storage.suggestions.list', {}],
       ['machines.processes.list', {}], ['machines.processes.check', { refs: ['process'] }],
       ['machines.processes.stop', { targets: [{ ref: 'process', expect: { level: 'proven' } }] }],
       ['machines.processes.kill', { targets: [{ ref: 'process', expect: { level: 'proven' } }], tree: true }],
@@ -101,7 +103,7 @@ describe('session-bound Action tool context', () => {
       const workspace = { id: 'accepted', serverId: 'home', machineId: 'machine_1', rootPath: process.cwd(), createdAtMs: 1 };
       const declaration = { workspaceRefId: workspace.id, selection: { kind: 'manifest' as const, name: 'web' } };
       let stopped = false;
-      const handle = await owner.superviseProject({ workspace, declaration, cwd: workspace.rootPath,
+      const handle = await owner.superviseProject({ kind: 'workspace', workspace, declaration, cwd: workspace.rootPath,
         serviceId: 'web', specIdentity: 'web', isCurrent: () => true,
         requester: { serverId: 'home', accountId: 'starter', machineId: 'machine_1', installationId: 'installation' },
         processSpec: { mode: { kind: 'native',
@@ -114,7 +116,7 @@ describe('session-bound Action tool context', () => {
       try {
       const serviceTarget = { kind: 'managed_service' as const, machineId: 'machine_1', managedServiceId: handle.instanceId,
         workspaceId: workspace.id, cwd: workspace.rootPath, declaration };
-      const resource = LocalServicePreviewResourceV1Schema.parse({ previewId: 'actual-preview', machineId: 'machine_1', serviceTarget,
+      const resource = LocalServicePreviewResourceV1Schema.parse({ previewId: handle.instanceId, machineId: 'machine_1', serviceTarget,
         owner: { kind: 'user', id: 'starter' }, target: { scheme: 'http', host: '127.0.0.1', port: 5173 },
         initialPath: { pathname: '/', search: '' }, display: { title: 'Web', addressLabel: 'localhost:5173' }, originMode: 'host' });
       const registry = createLocalServicePreviewRegistry();

@@ -1,18 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     FeaturesResponseSchema,
+    type FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
     PeerLoopbackEndpointCandidateV1Schema,
-    PEER_MEDIATION_RECEIPTS,
-    type FeaturesResponse,
-    type PeerLoopbackEndpointCandidateV1,
+    type PeerLoopbackEndpointCandidateV1} from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
+import {
+    PEER_MEDIATION_RECEIPTS} from '@happier-dev/protocol/machines/peer/mediation/receipts';
+import {
     type PeerMachineRpcDirectRequestV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
-import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
-import { publishLocalDaemonStatus } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const getReadyServerFeaturesSpy = vi.hoisted(() => vi.fn());
 const TOKEN_A = 'header.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
@@ -27,6 +30,8 @@ const storageSnapshot = vi.hoisted(() => ({
     } as Record<string, unknown>,
 }));
 const storageGetStateSpy = vi.hoisted(() => vi.fn());
+let getSystemTasksRunner: typeof import('@/components/systemTasks/systemTasksRuntime')['getSystemTasksRunner'];
+let publishLocalDaemonStatus: typeof import('@/components/settings/machines/localControl/localDaemonSharedState')['publishLocalDaemonStatus'];
 
 vi.mock('@/sync/api/capabilities/getReadyServerFeatures', () => ({
     getReadyServerFeatures: (...args: unknown[]) => getReadyServerFeaturesSpy(...args),
@@ -49,7 +54,8 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     } });
 });
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
+vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
     getActiveServerSnapshot: (...args: unknown[]) => getActiveServerSnapshotSpy(...args),
 }));
 vi.mock('@/sync/runtime/orchestration/connectionManager', () => ({
@@ -96,7 +102,7 @@ function createDirectRequest(): PeerMachineRpcDirectRequestV2 {
             payload: {
                 v: 2, grantId: 'grant_1', accountId: 'account-1', machineId: 'machine_1',
                 flowKind: 'machine_rpc', routeKind: 'loopback_direct',
-                scope: { kind: 'machine_rpc', rpcScopeId: 'scope_1', allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxCalls: 1, maxIdleMs: 30_000 },
+                scope: { kind: 'machine_rpc', rpcScopeId: 'scope_1', allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxIdleMs: 30_000 },
                 iat: 1_000, exp: 301_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint_1',
                 proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'),
             },
@@ -123,43 +129,56 @@ async function importProductionRoute() {
     return await import('./productionRoute').catch((error: unknown) => ({ importError: error }));
 }
 
+function resetRouteBoundary() {
+    clearMachineRequestReachabilityForTest();
+    getReadyServerFeaturesSpy.mockReset();
+    getCredentialsForServerUrlSpy.mockReset();
+    storageGetStateSpy.mockReset();
+    getActiveServerSnapshotSpy.mockReset();
+    captureAuthoritySpy.mockReset();
+    vi.unstubAllGlobals();
+    // Desktop host is the OS boundary; status publication and locality logic stay real.
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    // Keep the desktop identity real while replacing its native HTTP boundary.
+    setRuntimeFetch((input, init) => fetch(input, init));
+    storageSnapshot.state = { machines: {}, machineListByServerId: {} };
+    getActiveServerSnapshotSpy.mockReturnValue({
+        serverId: 'server-a',
+        serverUrl: 'https://server-a.example.test',
+        generation: 1,
+    });
+    getReadyServerFeaturesSpy.mockResolvedValue(createFeaturePayload());
+    getCredentialsForServerUrlSpy.mockResolvedValue({
+        token: TOKEN_A,
+        secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64'),
+    });
+    captureAuthoritySpy.mockImplementation(async ({ scope, activeRequest }) => {
+        const current = await getCredentialsForServerUrlSpy();
+        const payload = JSON.parse(Buffer.from(String(current.token).split('.')[1]!, 'base64url').toString('utf8')) as { sub?: string };
+        if (payload.sub !== scope.accountId) throw new Error('Account scope changed');
+        return { scope, request: activeRequest, release: async () => {} };
+    });
+    storageGetStateSpy.mockImplementation(() => ({
+        settingsScope: { serverId: 'server-a', accountId: 'account-1' },
+        settings: { peerMediationPreferencesV1: { v: 1, flows: {}, byMachineId: {} } },
+        ...storageSnapshot.state,
+    }));
+}
+
+// Runtime initialization reads its Home immediately; install this fixture before loading it.
+resetRouteBoundary();
+({ getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime'));
+({ publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState'));
+
 describe('production peer mediation machine RPC route adapter', () => {
+    afterEach(() => resetRuntimeFetch());
+
     beforeEach(() => {
-        clearMachineRequestReachabilityForTest();
-        getReadyServerFeaturesSpy.mockReset();
-        getCredentialsForServerUrlSpy.mockReset();
-        storageGetStateSpy.mockReset();
-        getActiveServerSnapshotSpy.mockReset();
-        captureAuthoritySpy.mockReset();
-        vi.unstubAllGlobals();
-        // Desktop host is the OS boundary; status publication and locality logic stay real.
-        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+        resetRouteBoundary();
         publishLocalDaemonStatus(getSystemTasksRunner(), {
             machineId: 'machine_1', daemonAccountId: 'account-1',
             daemonServerUrl: 'https://server-a.example.test',
         });
-        storageSnapshot.state = { machines: {}, machineListByServerId: {} };
-        getActiveServerSnapshotSpy.mockReturnValue({
-            serverId: 'server-a',
-            serverUrl: 'https://server-a.example.test',
-            generation: 1,
-        });
-        getReadyServerFeaturesSpy.mockResolvedValue(createFeaturePayload());
-        getCredentialsForServerUrlSpy.mockResolvedValue({
-            token: TOKEN_A,
-            secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64'),
-        });
-        captureAuthoritySpy.mockImplementation(async ({ scope, activeRequest }) => {
-            const current = await getCredentialsForServerUrlSpy();
-            const payload = JSON.parse(Buffer.from(String(current.token).split('.')[1]!, 'base64url').toString('utf8')) as { sub?: string };
-            if (payload.sub !== scope.accountId) throw new Error('Account scope changed');
-            return { scope, request: activeRequest, release: async () => {} };
-        });
-        storageGetStateSpy.mockImplementation(() => ({
-            settingsScope: { serverId: 'server-a', accountId: 'account-1' },
-            settings: { peerMediationPreferencesV1: { v: 1, flows: {}, byMachineId: {} } },
-            ...storageSnapshot.state,
-        }));
     });
 
     it.each([null, { machineId: 'other-machine', daemonAccountId: 'account-1', daemonServerUrl: 'https://server-a.example.test' },
@@ -204,12 +223,176 @@ describe('production peer mediation machine RPC route adapter', () => {
         const result = await module.resolveProductionMachineRpcDirectRoute({
             serverId: 'server-a',
             accountId: 'account-other',
-            machineId: 'machine-1',
+            machineId: 'machine_1',
             method: RPC_METHODS.DAEMON_MEMORY_STATUS,
         });
 
         expect(result).toMatchObject({ kind: 'fallback', reasonCode: 'grant_missing' });
         expect(storageGetStateSpy).not.toHaveBeenCalled();
+    });
+
+    it('short-circuits non-local RPCs synchronously with 0 TokenStorage and 0 getReadyServerFeatures calls', async () => {
+        const module = await importProductionRoute();
+        if ('importError' in module) throw module.importError;
+
+        const remoteResult = await module.resolveProductionMachineRpcDirectRoute({
+            serverId: 'server-a',
+            accountId: 'account-1',
+            machineId: 'machine-remote',
+            method: RPC_METHODS.DAEMON_MEMORY_STATUS,
+        });
+        expect(remoteResult).toMatchObject({ kind: 'fallback', reasonCode: 'loopback_locality_unproven' });
+        expect(getCredentialsForServerUrlSpy).not.toHaveBeenCalled();
+        expect(getReadyServerFeaturesSpy).not.toHaveBeenCalled();
+        expect(storageGetStateSpy).not.toHaveBeenCalled();
+
+        // Simulate unproven local daemon status (mobile/browser or stopped local daemon)
+        publishLocalDaemonStatus(getSystemTasksRunner(), null);
+        const unprovenResult = await module.resolveProductionMachineRpcDirectRoute({
+            serverId: 'server-a',
+            accountId: 'account-1',
+            machineId: 'machine_1',
+            method: RPC_METHODS.DAEMON_MEMORY_STATUS,
+        });
+        expect(unprovenResult).toMatchObject({ kind: 'fallback', reasonCode: 'loopback_locality_unproven' });
+        expect(getCredentialsForServerUrlSpy).not.toHaveBeenCalled();
+        expect(getReadyServerFeaturesSpy).not.toHaveBeenCalled();
+        expect(storageGetStateSpy).not.toHaveBeenCalled();
+    });
+
+    it('skips OPTIONS probe only on warm read-only local calls and preserves OPTIONS on cold and mutating calls', async () => {
+        const { isReadOnlyMachineRpcMethod } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const readOnlyMethod = RPC_METHODS.DAEMON_MEMORY_STATUS;
+        const mutatingMethod = RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE;
+        expect(isReadOnlyMachineRpcMethod(readOnlyMethod)).toBe(true);
+        expect(isReadOnlyMachineRpcMethod(mutatingMethod)).toBe(false);
+
+        const now = Date.now();
+        const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+        storageSnapshot.state = { machines: { machine_1: { id: 'machine_1', daemonState: { peerMediation: { loopback: {
+            endpoint: { v: 1, routeKind: 'loopback_direct', url: 'http://127.0.0.1:46011',
+                endpointFingerprint: 'endpoint_1', expiresAt: now + 600_000 },
+        } } } } }, machineListByServerId: {} };
+
+        let optionsCount = 0;
+        let mintCount = 0;
+        const fetchSpy = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+            if (init?.method === 'OPTIONS') {
+                optionsCount += 1;
+                return new Response(null, { status: 204 });
+            }
+            mintCount += 1;
+            const body = JSON.parse(String(init?.body)) as { ephemeralPublicKeyBase64Url: string; scope: { allowedMethods: string[] } };
+            const grant = createDirectRequest().grant;
+            return responseJson({ ok: true, grant: { ...grant, payload: { ...grant.payload,
+                grantId: `grant-${mintCount}`, iat: Date.now(), exp: Date.now() + 60_000,
+                scope: { ...grant.payload.scope, allowedMethods: body.scope.allowedMethods },
+                ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url } } });
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const route = await import('./productionRoute');
+        const { clearMachineRpcDirectRouteGrants } = await import('./routeGrant');
+        clearMachineRpcDirectRouteGrants();
+        try {
+            // Cold read-only call -> OPTIONS runs once + grant minted
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: readOnlyMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(1);
+            expect(mintCount).toBe(1);
+
+            // Warm read-only call -> OPTIONS skipped, warm grant reused
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: readOnlyMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(1);
+            expect(mintCount).toBe(1);
+
+            // Cold mutating call -> OPTIONS runs + grant minted
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: mutatingMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(2);
+            expect(mintCount).toBe(2);
+
+            // Warm mutating call -> OPTIONS MUST STILL RUN even with a warm grant
+            await expect(route.resolveProductionMachineRpcDirectRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: mutatingMethod,
+            })).resolves.toMatchObject({ kind: 'selected' });
+            expect(optionsCount).toBe(3);
+            expect(mintCount).toBe(2);
+        } finally {
+            clearMachineRpcDirectRouteGrants();
+            dateNowSpy.mockRestore();
+        }
+    });
+
+    it('evicts warm read-only grant and falls back to Home when local daemon dies after skipping OPTIONS', async () => {
+        const now = Date.now();
+        const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+        storageSnapshot.state = { machines: { machine_1: { id: 'machine_1', daemonState: { peerMediation: { loopback: {
+            endpoint: { v: 1, routeKind: 'loopback_direct', url: 'http://127.0.0.1:46011',
+                endpointFingerprint: 'endpoint_1', expiresAt: now + 600_000 },
+        } } } } }, machineListByServerId: {} };
+
+        let daemonAlive = true;
+        let mintCount = 0;
+        const fetchSpy = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+            if (String(url).endsWith('/route-grants')) {
+                mintCount += 1;
+                const body = JSON.parse(String(init?.body)) as { ephemeralPublicKeyBase64Url: string };
+                const grant = createDirectRequest().grant;
+                return responseJson({ ok: true, grant: { ...grant, payload: { ...grant.payload,
+                    grantId: `grant-${mintCount}`, iat: Date.now(), exp: Date.now() + 60_000,
+                    ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url } } });
+            }
+            if (!daemonAlive) {
+                throw new TypeError('Failed to fetch');
+            }
+            const request = JSON.parse(String(init?.body)) as PeerMachineRpcDirectRequestV2;
+            return responseJson({ v: 2, ok: true, receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
+                requestId: request.requestId, method: request.method, routeKind: 'loopback_direct', result: { from: 'loopback' } });
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const route = await import('./productionRoute');
+        const { machineRpcWithPeerMediationRoute } = await import('./client');
+        const { clearMachineRpcDirectRouteGrants } = await import('./routeGrant');
+        clearMachineRpcDirectRouteGrants();
+        try {
+            const serverFallback = vi.fn(async () => ({ from: 'Home' }));
+            // Call 1 (cold): succeeds over direct loopback and warms the grant.
+            await expect(machineRpcWithPeerMediationRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, payload: {},
+                resolveDirectRoute: route.resolveProductionMachineRpcDirectRoute,
+                postDirect: route.postProductionMachineRpcDirect, serverFallback,
+            })).resolves.toEqual({ from: 'loopback' });
+            expect(mintCount).toBe(1);
+
+            // Local daemon crashes/restarts; Call 2 (warm read-only) skips OPTIONS, POST throws TypeError.
+            daemonAlive = false;
+            await expect(machineRpcWithPeerMediationRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, payload: {},
+                resolveDirectRoute: route.resolveProductionMachineRpcDirectRoute,
+                postDirect: route.postProductionMachineRpcDirect, serverFallback,
+            })).resolves.toEqual({ from: 'Home' });
+            expect(serverFallback).toHaveBeenCalledTimes(1);
+
+            // Warm grant was evicted: after reachability clears and daemon comes back, Call 3 must re-mint.
+            clearMachineRequestReachabilityForTest();
+            daemonAlive = true;
+            await expect(machineRpcWithPeerMediationRoute({
+                serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, payload: {},
+                resolveDirectRoute: route.resolveProductionMachineRpcDirectRoute,
+                postDirect: route.postProductionMachineRpcDirect, serverFallback,
+            })).resolves.toEqual({ from: 'loopback' });
+            expect(mintCount).toBe(2);
+        } finally {
+            clearMachineRpcDirectRouteGrants();
+            dateNowSpy.mockRestore();
+        }
     });
 
     it.each([
@@ -274,7 +457,7 @@ describe('production peer mediation machine RPC route adapter', () => {
                         routeKind: 'loopback_direct',
                         scope: {
                             kind: 'machine_rpc', rpcScopeId: `machine_1:${RPC_METHODS.DAEMON_MEMORY_STATUS}`,
-                            allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxCalls: 2, maxIdleMs: 30_000,
+                            allowedMethods: [RPC_METHODS.DAEMON_MEMORY_STATUS], maxIdleMs: 30_000,
                         },
                         iat: 1_000,
                         exp: 301_000,
@@ -307,6 +490,66 @@ describe('production peer mediation machine RPC route adapter', () => {
         expect(mintBody).toMatchObject({ v: 2, kind: 'ephemeral_ed25519' });
     });
 
+
+    it('keeps the native workspace single-use carrier outside ordinary RPC admission', async () => {
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+        const module = await importProductionRoute();
+        if ('importError' in module) throw module.importError;
+        await expect(module.resolveProductionMachineRpcDirectRoute({
+            serverId: 'server-a', machineId: 'machine_1', method: 'workspace.sync',
+        })).resolves.toMatchObject({ kind: 'fallback', reasonCode: 'method_unclassified' });
+        expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('reuses one signed admission for concurrent and subsequent ordinary calls until expiry or disconnect', async () => {
+        const now = Date.now();
+        vi.spyOn(Date, 'now').mockReturnValue(now);
+        storageSnapshot.state = { machines: { machine_1: { id: 'machine_1', daemonState: { peerMediation: { loopback: {
+            endpoint: { v: 1, routeKind: 'loopback_direct', url: 'http://127.0.0.1:46011',
+                endpointFingerprint: 'endpoint_1', expiresAt: now + 600_000 },
+        } } } } }, machineListByServerId: {} };
+        let mints = 0;
+        let admissionAvailable = true;
+        const fetchSpy = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+            if (init?.method === 'OPTIONS') return new Response(null, { status: 204 });
+            mints += 1;
+            if (!admissionAvailable) return responseJson({ ok: false, reasonCode: 'access_denied' });
+            const body = JSON.parse(String(init?.body)) as { ephemeralPublicKeyBase64Url: string };
+            const grant = createDirectRequest().grant;
+            return responseJson({ ok: true, grant: { ...grant, payload: { ...grant.payload,
+                grantId: `grant-${mints}`, iat: Date.now(), exp: Date.now() + 60_000, callerAuthority: 'present_user',
+                ephemeralPublicKeyBase64Url: body.ephemeralPublicKeyBase64Url } } });
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+        const route = await import('./productionRoute');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const resolve = () => route.resolveProductionMachineRpcDirectRoute({
+            serverId: 'server-a', machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS,
+        });
+        try {
+            const initial = await Promise.all(Array.from({ length: 8 }, resolve));
+            expect(initial.every(result => result.kind === 'selected')).toBe(true);
+            expect(mints).toBe(1);
+            expect(await resolve()).toMatchObject({ kind: 'selected', grant: { payload: { grantId: 'grant-1' } } });
+            expect(mints).toBe(1);
+            vi.mocked(Date.now).mockReturnValue(now + 60_000);
+            expect(await resolve()).toMatchObject({ kind: 'selected', grant: { payload: { grantId: 'grant-2' } } });
+            expect(mints).toBe(2);
+            apiSocket.disconnect();
+            expect(await resolve()).toMatchObject({ kind: 'selected', grant: { payload: { grantId: 'grant-3' } } });
+            expect(mints).toBe(3);
+            getCredentialsForServerUrlSpy.mockResolvedValue({ token: DATA_KEY_TOKEN, secret: Buffer.alloc(32, 7).toString('base64') });
+            expect(await resolve()).toMatchObject({ kind: 'selected', grant: { payload: { grantId: 'grant-4' } } });
+            expect(mints).toBe(4);
+            admissionAvailable = false;
+            expect(await resolve()).toMatchObject({ kind: 'selected', grant: { payload: { grantId: 'grant-4' } } });
+            expect(mints).toBe(4);
+            apiSocket.disconnect();
+            expect(await resolve()).toMatchObject({ kind: 'fallback', reasonCode: 'access_denied' });
+            expect(mints).toBe(5);
+        } finally { apiSocket.disconnect(); vi.mocked(Date.now).mockRestore(); }
+    });
 
     it('rejects an expired advertisement before minting a grant, even with fresh Machine presence', async () => {
         storageSnapshot.state = {
@@ -452,14 +695,16 @@ describe('production peer mediation machine RPC route adapter', () => {
 
     it('forwards the caller abort signal to the direct loopback request', async () => {
         const controller = new AbortController();
-        controller.abort();
+        const entered = createDeferred<void>();
         let capturedSignal: AbortSignal | undefined;
         const fetchSpy = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
             capturedSignal = init?.signal ?? undefined;
-            if (init?.signal?.aborted) {
-                return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-            }
-            return Promise.resolve(responseJson({ v: 1, ok: true }));
+            entered.resolve();
+            return new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                }, { once: true });
+            });
         });
         vi.stubGlobal('fetch', fetchSpy);
 
@@ -467,11 +712,14 @@ describe('production peer mediation machine RPC route adapter', () => {
         expect(module).toHaveProperty('postProductionMachineRpcDirect');
         if ('importError' in module) throw module.importError;
 
-        const result = await module.postProductionMachineRpcDirect({
+        const request = module.postProductionMachineRpcDirect({
             url: 'http://127.0.0.1:46021/peer-mediation/v1/machine-rpc',
             request: createDirectRequest(),
             signal: controller.signal,
         }).catch((error: unknown) => error);
+        await entered.promise;
+        controller.abort();
+        const result = await request;
 
         // The caller signal must reach the actual request transport.
         expect(capturedSignal?.aborted).toBe(true);
@@ -485,13 +733,10 @@ describe('production peer mediation machine RPC route adapter', () => {
             rpcErrorCode: 'MACHINE_RPC_INVALID_RESPONSE', schemaIssues: [{ code: 'invalid_type', path: [] }] },
         { status: 200, contentType: 'application/json', body: JSON.stringify({
             v: 2, ok: true, receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
-            requestId: 'request_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS, routeKind: 'loopback_direct',
-            result: { secret: 'private-body' }, commandReceipt: {
-                v: 1, issuer: 'daemon', issuedAtMs: 2000, requestHash: `sha256:${'a'.repeat(64)}`,
-                replayKey: 'request_1', resultHash: 'private-body',
-            },
+            requestId: 7, method: RPC_METHODS.DAEMON_MEMORY_STATUS, routeKind: 'loopback_direct',
+            result: { secret: 'private-body' },
         }), bodyWasJson: true, rpcErrorCode: 'MACHINE_RPC_INVALID_RESPONSE',
-            schemaIssues: [{ code: 'invalid_format', path: ['commandReceipt', 'resultHash'] }] },
+            schemaIssues: [{ code: 'invalid_type', path: ['requestId'] }] },
         { status: 502, contentType: 'text/html', body: '<html>Bad Gateway: private-body</html>',
             bodyWasJson: false, rpcErrorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, schemaIssues: [] },
         { status: 504, contentType: 'application/json', body: '{"error":"private-body"}',

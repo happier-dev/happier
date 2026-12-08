@@ -13,14 +13,14 @@ import {
 import {
   type HostingProviderPullRequestsCapability,
   type ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
-import {
-    readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices,
-    type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices,
-} from '@happier-dev/plugin-sdk/scm/hosting';
+import { type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
+
+import { projectScmBackendFailure, type BackendRuntimeHandlers } from '@happier-dev/plugin-sdk/scm/backend';
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
-import { defaultPrStatusCache, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
+import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
 import { createValidatedPullRequestFollowupAction } from './pullRequestFollowupAction.js';
@@ -30,9 +30,16 @@ import {
     resolvePullRequestBaseBranch,
 } from './pullRequestStatusProjection.js';
 
-type PullRequestReadRegistry = Pick<ResolvedScmHostingProviderRegistry, 'getPullRequests' | 'buildCompareUrl' | 'detectRemote'>;
+type PullRequestReadRegistry = Pick<ResolvedScmHostingProviderRegistry, 'getPullRequests' | 'buildCompareUrl' | 'detectRemote'>
+    & Partial<Pick<ResolvedScmHostingProviderRegistry, 'getRepositoryPublishing'>>;
+
+type PullRequestListStates = NonNullable<NonNullable<BackendRuntimeHandlers['hosting']>['pullRequestListStates']>;
 
 export type GitPullRequestReadOperations = Readonly<{
+    listStates(input: Readonly<{
+        context: ScmBackendContext;
+        request: Parameters<PullRequestListStates>[0]['request'];
+    }>): ReturnType<PullRequestListStates>;
     list(input: Readonly<{
         context: ScmBackendContext;
         request: ScmPullRequestListRequest;
@@ -166,17 +173,24 @@ export function createGitPullRequestReadOperations(
         request: ScmPullRequestListRequest;
     }>): Promise<ScmPullRequestListResponse> {
         const { context, request } = input;
-        const resolved = await readProviderContext({
-            context,
-            providerId: request.providerId,
-        });
+        const resolved = await readProviderContext({ context, providerId: request.providerId });
+        return listWithProviderContext({ context, request, resolved });
+    }
+
+    async function listWithProviderContext(input: Readonly<{
+        context: ScmBackendContext;
+        request: ScmPullRequestListRequest;
+        resolved: Awaited<ReturnType<typeof readProviderContext>>;
+    }>): Promise<ScmPullRequestListResponse> {
+        const { context, request, resolved } = input;
         if ('error' in resolved) return resolved.error;
 
         const headBranch = resolveHeadBranch(resolved.snapshot, request.head);
         if (!headBranch) {
             return errorResponse('Cannot list pull requests without a head branch', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
         }
-        const baseBranch = request.base ?? resolvePullRequestBaseBranch(resolved.snapshot);
+        // A branch hint can target any base; filter only when the caller chose one.
+        const baseBranch = request.base ?? null;
         const authProfileKey = resolved.adapter ? readAuthProfileKey(resolved.adapter, resolved.provider) : undefined;
         const key = buildCacheKey({
             context,
@@ -194,6 +208,7 @@ export function createGitPullRequestReadOperations(
         if (!resolved.adapter) {
             return errorResponse('SCM hosting provider does not support pull request listing', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
         }
+        const projectionScope = readPrStatusProjectionScope();
         try {
             const pullRequests = await resolved.adapter.listPullRequests({
                 provider: resolved.provider,
@@ -202,6 +217,20 @@ export function createGitPullRequestReadOperations(
                 ...(request.state ? { state: request.state } : {}),
                 runtimeServices: readRuntimeServices(),
             });
+            let defaultBranch = cache.getRepositoryDefaultBranch(key, projectionScope);
+            const repositoryAdapter = resolved.registry.getRepositoryPublishing?.(resolved.provider.id);
+            const repository = resolved.provider.nameWithOwner;
+            const separator = repository?.lastIndexOf('/') ?? -1;
+            if (!resolved.snapshot.repo.defaultBranch && repositoryAdapter && repository && separator > 0) {
+                // Optional repository metadata shares the demanded branch observation, not snapshot refreshes.
+                const metadata = await repositoryAdapter.getRepository({
+                    provider: resolved.provider,
+                    owner: repository.slice(0, separator),
+                    repositoryName: repository.slice(separator + 1),
+                    runtimeServices: readRuntimeServices(),
+                }).catch(() => null);
+                defaultBranch = metadata?.defaultBranch?.trim() || null;
+            }
             const currentAuthProfileKey = readAuthProfileKey(resolved.adapter, resolved.provider);
             const writeKey = currentAuthProfileKey === authProfileKey
                 ? key
@@ -215,7 +244,11 @@ export function createGitPullRequestReadOperations(
                     authProfileKey: currentAuthProfileKey,
                 });
             if (currentAuthProfileKey) {
-                cache.setSuccess({ key: writeKey, pullRequests });
+                cache.setSuccess({ key: writeKey, pullRequests, ...(defaultBranch ? { defaultBranch } : {}) });
+            } else if (projectionScope === 'localOwner') {
+                // The host authenticated this observation without a reusable credential identity.
+                cache.setSuccess({ key: { ...writeKey, localOwnerObservation: true }, pullRequests,
+                    ...(defaultBranch ? { defaultBranch } : {}) });
             }
             return { success: true, pullRequests: [...pullRequests] };
         } catch (error) {
@@ -232,9 +265,9 @@ export function createGitPullRequestReadOperations(
                     state: request.state,
                     authProfileKey: currentAuthProfileKey,
                 });
-            if (currentAuthProfileKey) {
+            if (currentAuthProfileKey || projectionScope === 'localOwner') {
                 cache.setError({
-                    key: writeKey,
+                    key: currentAuthProfileKey ? writeKey : { ...writeKey, localOwnerObservation: true },
                     error: classified.message,
                     errorCode: classified.code,
                     errorKind: classified.cacheKind,
@@ -246,6 +279,19 @@ export function createGitPullRequestReadOperations(
 
     return Object.freeze({
         list,
+        async listStates({ context, request }) {
+            const resolved = await readProviderContext({ context });
+            return {
+                results: await Promise.all(request.states.map(async state => {
+                    try {
+                        const response = await listWithProviderContext({ context, request: { state }, resolved });
+                        return response.success ? { ok: true, response } : { ok: false, error: response };
+                    } catch (error) {
+                        return { ok: false, error: projectScmBackendFailure(error) };
+                    }
+                })),
+            };
+        },
         async get({ context, request }) {
             const resolved = await readProviderContext({ context });
             if ('error' in resolved) return resolved.error;
@@ -300,5 +346,6 @@ export function createGitPullRequestReadOperations(
 const gitPullRequestReadOperations = createGitPullRequestReadOperations();
 
 export const gitPullRequestList = gitPullRequestReadOperations.list;
+export const gitPullRequestListStates = gitPullRequestReadOperations.listStates;
 export const gitPullRequestGet = gitPullRequestReadOperations.get;
 export const gitPullRequestOpenCompose = gitPullRequestReadOperations.openCompose;

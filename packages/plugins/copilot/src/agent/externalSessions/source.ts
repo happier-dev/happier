@@ -1,9 +1,34 @@
-import { basename, dirname, join } from 'node:path';
-import { realpath, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
-import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
+
+const DISCOVERY_CONCURRENCY = 16;
+
+export type CopilotDiscoveredSession = Readonly<{
+  file: string;
+  physicalFile: string;
+  remoteSessionId: string;
+  size: number;
+  mtimeMs: number;
+  birthtimeMs: number;
+}>;
+
+async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index]!);
+    }
+  }));
+  return results;
+}
 
 export async function resolveCopilotSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv) {
   if (source.kind !== 'copilotHome') throw new Error('source_invalid');
@@ -14,8 +39,52 @@ export async function resolveCopilotSource(source: AgentExternalSessionSource, e
 }
 
 export async function discoverCopilotSessions(root: string, signal: AbortSignal) {
-  const inventory = await discoverAgentAccountingJsonlSource([root], signal);
-  return { ...inventory, files: inventory.files.filter(path => basename(path) === 'events.jsonl' && dirname(dirname(path)) === root) };
+  signal.throwIfAborted();
+  const physicalRoot = await realpath(root).catch((error: unknown) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!physicalRoot) return { files: [] as readonly string[], entries: [] as readonly CopilotDiscoveredSession[], topologyDirectories: [root] as readonly string[], available: false };
+  const rootInfo = await stat(physicalRoot).catch((error: unknown) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!rootInfo) return { files: [] as readonly string[], entries: [] as readonly CopilotDiscoveredSession[], topologyDirectories: [root] as readonly string[], available: false };
+  if (!rootInfo.isDirectory()) return { files: [] as readonly string[], entries: [] as readonly CopilotDiscoveredSession[], topologyDirectories: [root] as readonly string[], available: true };
+
+  signal.throwIfAborted();
+  const dirents = await readdir(physicalRoot, { withFileTypes: true });
+  signal.throwIfAborted();
+  const childDirs = dirents.filter(entry => entry.isDirectory());
+  const topologyDirectories = [root, ...childDirs.map(entry => join(root, entry.name))].sort();
+
+  const discovered = await mapWithConcurrency(childDirs, DISCOVERY_CONCURRENCY, async entry => {
+    signal.throwIfAborted();
+    const physicalFile = join(physicalRoot, entry.name, 'events.jsonl');
+    const info = await lstat(physicalFile).catch((error: unknown) => {
+      if (error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+      throw error;
+    });
+    if (!info || !info.isFile() || info.isSymbolicLink()) return null;
+    if (!isCanonicalAbsolutePathInsideRoot(physicalRoot, physicalFile)) return null;
+    return {
+      file: join(root, entry.name, 'events.jsonl'),
+      physicalFile,
+      remoteSessionId: entry.name,
+      size: Number(info.size),
+      mtimeMs: info.mtimeMs,
+      birthtimeMs: info.birthtimeMs,
+    } satisfies CopilotDiscoveredSession;
+  });
+
+  const entries = discovered.filter((entry): entry is CopilotDiscoveredSession => entry !== null)
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  return {
+    available: true,
+    files: entries.map(entry => entry.file),
+    entries,
+    topologyDirectories,
+  };
 }
 
 export async function resolveCopilotSessionFile(root: string, remoteSessionId: string) {

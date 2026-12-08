@@ -1,14 +1,15 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams';
 
 import type { TeamsDirectorySnapshot } from '@/sync/store/teams/teamsSnapshots';
 import { resolveTeamsSettingsAdmission } from '@/sync/domains/teams/teamsSettingsAdmission';
 import { renderScreen } from '@/dev/testkit';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { t } from '@/text';
 
-import { resolveTeamsDirectoryViewState, teamsUnavailableHomeReason, teamsUnavailableHomeStateKind } from './teamsDirectoryViewState';
+import { resolveTeamsDirectoryViewState, teamsUnavailableHomeReason, teamsUnavailableHomeSettingsAction, teamsUnavailableHomeStateKind } from './teamsDirectoryViewState';
 
 function team(id: string, name: string, overrides?: Partial<TeamSummaryV1>): TeamSummaryV1 {
     return {
@@ -144,6 +145,27 @@ describe('resolveTeamsDirectoryViewState', () => {
         expect(state.unavailableHomes).toEqual([{ serverId: 'alpha', homeName: 'Alpha', reason: 'turned_off', retryable: false }]);
         expect(teamsUnavailableHomeReason(state.unavailableHomes[0]!)).toContain('Settings → Actions');
         expect(teamsUnavailableHomeStateKind(state.unavailableHomes[0]!)).toBe('unavailable');
+    });
+
+    it('says a released 0.2 sign-in is the cause, with no retry that cannot help', () => {
+        const refusal = { error: 'team_forbidden', details: { reason: 'legacy_home_credential' } };
+        const state = resolveTeamsDirectoryViewState({
+            homes: [{ serverId: 'alpha', state: 'capable' }],
+            homeNamesByServerId: HOME_NAMES,
+            snapshotsByServerId: { alpha: snapshot('alpha', null, { status: 'error',
+                error: { kind: 'forbidden', retryable: false, code: 'team_forbidden', details: refusal } }) },
+        });
+        expect(state.unavailableHomes).toEqual([{ serverId: 'alpha', homeName: 'Alpha', reason: 'sign_in_outdated', retryable: false }]);
+        expect(teamsUnavailableHomeReason(state.unavailableHomes[0]!)).toBe(t('teams.errors.signInOutdated'));
+        expect(teamsUnavailableHomeStateKind(state.unavailableHomes[0]!)).toBe('unavailable');
+        // The same code without that cause stays a role refusal.
+        const denied = resolveTeamsDirectoryViewState({
+            homes: [{ serverId: 'alpha', state: 'capable' }],
+            homeNamesByServerId: HOME_NAMES,
+            snapshotsByServerId: { alpha: snapshot('alpha', null, { status: 'error',
+                error: { kind: 'forbidden', retryable: false, code: 'team_forbidden' } }) },
+        });
+        expect(denied.unavailableHomes[0]!.reason).toBe('denied');
     });
 
     it('presents a failed HTTP feature probe as a load error while keeping Teams unadmitted', () => {
@@ -383,4 +405,16 @@ describe('resolveTeamsDirectoryViewState', () => {
         expect(state.partial).toBe(true);
     });
 
+});
+
+describe('teamsUnavailableHomeSettingsAction', () => {
+    it('leads a released 0.2 sign-in to the Home\'s own sign-out, where its consequence is said, never signing out on press', () => {
+        const open = vi.fn();
+        const action = teamsUnavailableHomeSettingsAction({ reason: 'sign_in_outdated', serverId: 'srv_a' }, open);
+        expect(action?.label).toBe(t('teams.errors.signInAgainAction'));
+        action?.onPress();
+        expect(open).toHaveBeenCalledWith('/settings/account');
+        teamsUnavailableHomeSettingsAction({ reason: 'turned_off', serverId: 'srv_a' }, open)?.onPress();
+        expect(open).toHaveBeenLastCalledWith('/settings/actions');
+    });
 });

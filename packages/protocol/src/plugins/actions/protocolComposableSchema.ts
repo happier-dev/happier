@@ -16,15 +16,21 @@ import {
 } from '../contributions/jsonSchemaValues.js';
 import {
   PluginJsonSchemaV2Schema,
+  normalizedPluginJsonSchemas,
   type PluginJsonSchemaV2,
 } from '../contributions/jsonSchema.js';
 import {
   cloneStrictPluginJsonValue,
   measurePluginJsonUtf8Bytes,
   measureSerializedValidatedStrictPluginJsonUtf8Bytes,
+  ComposedStrictJsonRecord,
 } from '../contributions/strictJsonValue.js';
 import type { JsonValue as StrictRuntimeJsonValue } from '../../json/strictJsonValue.js';
-import { forEachJsonSchemaChild } from '../../actions/actionInputJsonSchema.js';
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
+import { getResolvedLazyDefinitionValue } from '../../lazyZodSchema.js';
+import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';
 
 export {
   containsEquivalentPluginJsonValue,
@@ -46,12 +52,14 @@ const ACCEPTED_PLUGIN_JSON_SCHEMA_DIALECTS = new Set([
 ]);
 
 /**
- * Protocol's two JSON Schema keyword extensions. They are declared here because
+ * Protocol's JSON Schema keyword extensions. They are declared here because
  * this module builds the projections that carry them; the AJV compiler imports
  * the same constants rather than re-spelling the keyword names.
  */
 export const HAPPIER_MAX_UTF8_BYTES_KEYWORD = 'x-happier-max-utf8-bytes' as const;
 export const HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD = 'x-happier-max-serialized-utf8-bytes' as const;
+export const HAPPIER_LENGTH_MULTIPLE_OF_KEYWORD = 'x-happier-length-multiple-of' as const;
+export const HAPPIER_VALUE_CONSTRAINTS_KEYWORD = 'x-happier-value-constraints' as const;
 
 /**
  * The callable validation contract exposed by Protocol. AJV remains an
@@ -71,51 +79,56 @@ function assertUniqueStrings(values: readonly string[], label: string): void {
 function assertSchemaSemantics(schema: Readonly<Record<string, unknown>>): void {
   if (Array.isArray(schema.enum) && schema.enum.length === 0) throw invalidSchema('enum must contain at least one value');
   if (Array.isArray(schema.required)) assertUniqueStrings(schema.required as readonly string[], 'required');
-  if (schema.not && typeof schema.not === 'object' && !Array.isArray(schema.not)) {
-    assertSchemaSemantics(schema.not as Readonly<Record<string, unknown>>);
-  }
   for (const keyword of ['anyOf', 'oneOf', 'allOf'] as const) {
     const variants = schema[keyword];
-    if (!Array.isArray(variants)) continue;
-    if (variants.length === 0) throw invalidSchema(`${keyword} must contain at least one schema`);
-    for (const variant of variants) assertSchemaSemantics(variant as Readonly<Record<string, unknown>>);
+    if (Array.isArray(variants) && variants.length === 0) throw invalidSchema(`${keyword} must contain at least one schema`);
   }
-  if (schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items)) {
-    assertSchemaSemantics(schema.items as Readonly<Record<string, unknown>>);
-  }
-  if (schema.additionalProperties && typeof schema.additionalProperties === 'object'
-    && !Array.isArray(schema.additionalProperties)) {
-    assertSchemaSemantics(schema.additionalProperties as Readonly<Record<string, unknown>>);
-  }
-  if (schema.propertyNames && typeof schema.propertyNames === 'object' && !Array.isArray(schema.propertyNames)) {
-    assertSchemaSemantics(schema.propertyNames as Readonly<Record<string, unknown>>);
-  }
-  // Visit the finite schema document, never expand references: recursive
-  // references remain JSON strings for the single AJV compiler to resolve.
-  for (const keyword of ['properties', 'definitions', '$defs'] as const) {
-    const children = schema[keyword];
-    if (children && typeof children === 'object' && !Array.isArray(children)) {
-      for (const child of Object.values(children)) {
-        assertSchemaSemantics(child as Readonly<Record<string, unknown>>);
-      }
+  // Visit the finite schema document, never expand references. The shared
+  // walker includes tuple positions and typed additional items.
+  forEachJsonSchemaChild(schema, child => {
+    if (child && typeof child === 'object' && !Array.isArray(child)) {
+      assertSchemaSemantics(child as Readonly<Record<string, unknown>>);
     }
-  }
+  });
 }
-
-// Retain snapshots only for their input's lifetime. Mutable declarations still
-// pass admission on every read; unchanged bytes keep one immutable identity for
-// the compiler, and edits replace that identity rather than reusing stale code.
-const normalizedPluginJsonSchemas = new WeakMap<object, PluginJsonSchemaV2>();
 
 /** @internal Only this owner's admitted/constructed immutable documents are reusable. */
-export function isNormalizedPluginJsonSchema(schema: unknown): schema is PluginJsonSchemaV2 {
-  return schema !== null && typeof schema === 'object'
-    && normalizedPluginJsonSchemas.get(schema) === schema;
+export { isNormalizedPluginJsonSchema } from '../contributions/jsonSchema.js';
+
+/**
+ * Caller graphs proven immutable at admission: every node frozen and every
+ * member a data property. Such a graph cannot change after the walk that
+ * admitted it, so its identity keeps the admitted schema (an admitted
+ * manifest declaration is dispatched through a new invocation each time).
+ */
+const immutableAdmittedSchemas = new WeakSet<object>();
+
+function isDeepFrozenDataGraph(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return true;
+  if (!Object.isFrozen(value)) return false;
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor) || !isDeepFrozenDataGraph(descriptor.value)) return false;
+  }
+  return true;
 }
 
+/**
+ * Admitted documents by the SHA-256 of their strict JSON text. A freshly decoded copy of a schema
+ * this process already admitted (every wire parse of an Action output or manifest carries new
+ * objects) is the same document: it reuses that admission and its compiler identity instead of
+ * re-validating. The text itself is not kept as the key (a daemon held 7 MiB of schema texts).
+ * Ceiling: one entry per distinct schema text, i.e. the declared contribution and output schemas.
+ * A producer minting a new schema text per read would grow this map without bound.
+ */
+const admittedSchemaDocumentsByTextDigest = new Map<string, PluginJsonSchemaV2>();
+
+// Mutable declarations still pass strict admission on every read; unchanged bytes keep
+// one immutable compiler identity, and edits replace it instead of reusing stale code.
 export function normalizePluginJsonSchema(schema: object): PluginJsonSchemaV2 {
   const previous = normalizedPluginJsonSchemas.get(schema);
   if (previous === schema) return previous;
+  if (previous && immutableAdmittedSchemas.has(schema)) return previous;
   let normalized = cloneProtocolSchemaDocument(schema);
   // Only this strict-JSON owner's immutable graph can reuse established schema
   // validity. Object.freeze or a copied caller object does not establish it.
@@ -127,21 +140,30 @@ export function normalizePluginJsonSchema(schema: object): PluginJsonSchemaV2 {
     }
     normalized = Object.freeze({ ...cloned, $schema: CANONICAL_PLUGIN_JSON_SCHEMA_DIALECT });
   }
-  const parsed = PluginJsonSchemaV2Schema.safeParse(normalized);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const basePath = issue && issue.path.length > 0 ? `schema.${issue.path.join('.')}` : 'schema';
-    const path = issue?.code === 'unrecognized_keys' && issue.keys[0]
-      ? `${basePath}.${issue.keys[0]}`
-      : basePath;
-    throw invalidSchema(`${path}: ${issue?.message ?? 'outside the public plugin schema vocabulary'}`);
+  // The strict clone above is exact JSON, so its text identifies the document.
+  const digest = bytesToHex(sha256(utf8ToBytes(JSON.stringify(normalized))));
+  let jsonSchema = admittedSchemaDocumentsByTextDigest.get(digest);
+  if (!jsonSchema) {
+    const parsed = PluginJsonSchemaV2Schema.safeParse(normalized);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const basePath = issue && issue.path.length > 0 ? `schema.${issue.path.join('.')}` : 'schema';
+      const path = issue?.code === 'unrecognized_keys' && issue.keys[0]
+        ? `${basePath}.${issue.keys[0]}`
+        : basePath;
+      throw invalidSchema(`${path}: ${issue?.message ?? 'outside the public plugin schema vocabulary'}`);
+    }
+    // `cloneStrictPluginJsonValue` is the sole strict, recursively immutable
+    // JSON owner. Zod only verifies this established value; returning its
+    // parser output would create a second mutable projection.
+    assertSchemaSemantics(normalized as Readonly<Record<string, unknown>>);
+    jsonSchema = previous && pluginJsonValuesEqual(previous, normalized) ? previous : normalized as PluginJsonSchemaV2;
+    admittedSchemaDocumentsByTextDigest.set(digest, jsonSchema);
   }
-  // `cloneStrictPluginJsonValue` is the sole strict, recursively immutable
-  // JSON owner. Zod only verifies this established value; returning its
-  // parser output would create a second mutable projection.
-  assertSchemaSemantics(normalized as Readonly<Record<string, unknown>>);
-  if (previous && pluginJsonValuesEqual(previous, normalized)) return previous;
-  const jsonSchema = normalized as PluginJsonSchemaV2;
+  // Object.freeze alone (a frozen root, or accessors) proves nothing; a fully
+  // frozen data graph that just passed admission cannot drift from it.
+  if (isDeepFrozenDataGraph(schema)) immutableAdmittedSchemas.add(schema);
+  if (jsonSchema === previous) return previous;
   normalizedPluginJsonSchemas.set(schema, jsonSchema);
   normalizedPluginJsonSchemas.set(jsonSchema, jsonSchema);
   return jsonSchema;
@@ -174,6 +196,7 @@ export type ProtocolValidationIssue = Readonly<{
 }>;
 
 export class ProtocolValidationError extends Error {
+  readonly code = 'protocol_validation_failed';
   readonly issues: readonly ProtocolValidationIssue[];
 
   constructor(issues: readonly ProtocolValidationIssue[]) {
@@ -203,10 +226,12 @@ type PreparedStoredProjection = Readonly<{
 
 function createTypedProtocolStoredReader<TOutput>(schema: Readonly<{
   safeParse(value: unknown): ProtocolSchemaSafeParseResult<TOutput>;
-}>, project: (value: unknown) => ReturnType<PreparedStoredProjection['safeParse']>): ProtocolStoredReadSchema<TOutput> {
+}>, project: (value: unknown) => ReturnType<PreparedStoredProjection['safeParse']> | null): ProtocolStoredReadSchema<TOutput> {
   const safeParse = (value: unknown): ProtocolSchemaSafeParseResult<TOutput> => {
     if (value === undefined) return schema.safeParse(value);
     const projected = project(value);
+    // `null`: no stored fields to drop, so the incumbent parser reads the value once.
+    if (projected === null) return schema.safeParse(value);
     if (!projected.success) return createProtocolFailure(projected.error.issues.map(issue =>
       createProtocolValidationIssue(issue.code, issue.message, issue.path)));
     // Only the incumbent typed parser owns domain constraints/normalization.
@@ -241,14 +266,7 @@ export function projectProtocolStoredReadJsonSchema(jsonSchema: object): Readonl
       needsProjection = true;
       raw.additionalProperties = true;
     }
-    for (const key of ['properties', 'definitions', '$defs']) {
-      if (isProtocolRecord(raw[key])) Object.values(raw[key]).forEach(openObjects);
-    }
-    for (const key of ['anyOf', 'oneOf', 'allOf']) {
-      if (Array.isArray(raw[key])) raw[key].forEach(openObjects);
-    }
-    openObjects(raw.items);
-    openObjects(raw.additionalProperties);
+    forEachJsonSchemaChild(raw, openObjects);
   };
   openObjects(document);
   return { document, needsProjection };
@@ -259,24 +277,44 @@ export function createProtocolStoredReadSchema<TOutput>(schema: Readonly<{
   jsonSchema: object;
   safeParse(value: unknown): ProtocolSchemaSafeParseResult<TOutput>;
 }>): ProtocolStoredReadSchema<TOutput> {
-  const storedParser = protocolStoredParsers.get(schema);
-  if (storedParser) return createTypedProtocolStoredReader(schema, storedParser);
+  const lifetime = readProtocolSchemaLifetime(schema);
+  const existing = lifetime?.storedReader;
+  if (existing) return existing as ProtocolStoredReadSchema<TOutput>;
+  if (lifetime?.supportsStoredRead) {
+    // The stored purpose runs this schema's own typed parser: every child is read
+    // through its stored reader (already input-valid output) and only unknown
+    // keys are dropped. Re-parsing that output as input re-walked each subtree
+    // once per ancestor without adding a constraint.
+    const parseStored = lifetime.parseStored.bind(lifetime) as (value: unknown) => ProtocolSchemaSafeParseResult<TOutput>;
+    const reader: ProtocolStoredReadSchema<TOutput> = Object.freeze({
+      safeParse: parseStored,
+      parse(value: unknown): TOutput {
+        const parsed = parseStored(value);
+        if (!parsed.success) throw parsed.error;
+        return parsed.data;
+      },
+    });
+    lifetime.storedReader = reader;
+    return reader;
+  }
   let projection: CanonicalComposableSchema | undefined;
   let needsProjection: boolean | undefined;
-  return createTypedProtocolStoredReader(schema, value => {
-    if (needsProjection === false) return schema.safeParse(value);
+  const reader = createTypedProtocolStoredReader(schema, value => {
+    if (needsProjection === false) return null;
     if (!projection) {
       const projected = projectProtocolStoredReadJsonSchema(schema.jsonSchema);
       needsProjection = projected.needsProjection;
       // Atomic owners may normalize before checking their exported bounds.
       // With no object fields to drop, only their incumbent parser is needed.
-      if (!needsProjection) return schema.safeParse(value);
+      if (!needsProjection) return null;
       const prepared = rehydrateCanonicalProtocolComposableSchema(projected.document);
       if (!prepared) return createProtocolSingleFailure('invalid_schema', 'Stored Protocol projection is not a canonical composable schema');
       projection = prepared;
     }
     return projection.safeParse(value);
   });
+  if (lifetime) lifetime.storedReader = reader;
+  return reader;
 }
 
 /** The one validator-neutral composition surface available to SDK authors. */
@@ -300,13 +338,11 @@ export type ProtocolStringOptions = Readonly<{
   minLength?: number;
   maxLength?: number;
   pattern?: string;
+  format?: 'byte';
 }>;
 
-export type ProtocolUtf8StringOptions = Readonly<{
+export type ProtocolUtf8StringOptions = ProtocolStringOptions & Readonly<{
   maxUtf8Bytes: number;
-  minLength?: number;
-  maxLength?: number;
-  pattern?: string;
 }>;
 
 export type ProtocolNumberOptions = Readonly<{
@@ -410,7 +446,16 @@ type ProtocolNormalizedParser<TOutput> = (
 ) => ProtocolSchemaSafeParseResult<TOutput>;
 
 type ProtocolParsePurpose = 'input' | 'stored';
-const protocolStoredParsers = new WeakMap<object, (value: unknown) => ProtocolSchemaSafeParseResult<unknown>>();
+const protocolSchemaLifetimes = new WeakMap<object, ProtocolSchemaLifetime<unknown>>();
+
+function readProtocolSchemaLifetime(schema: object): ProtocolSchemaLifetime<unknown> | undefined {
+  return protocolSchemaLifetimes.get(getResolvedLazyDefinitionValue(schema));
+}
+
+/** @internal Immutable parser identities captured by this owner need no author-graph copy. */
+export function isOwnedProtocolComposableSchema(value: unknown): value is ProtocolComposableSchema<unknown, unknown> {
+  return value !== null && typeof value === 'object' && readProtocolSchemaLifetime(value) !== undefined;
+}
 
 // Immutable parser-constructor proofs, not admission inferred from a JSON
 // projection: custom/cross-copy parsers can normalize beyond their projection.
@@ -419,27 +464,91 @@ const unionMemberRejections = new WeakMap<object, (input: unknown) => boolean>()
 
 /** Internal construction seam for canonical owners projecting an incumbent parser. */
 export function createProtocolComposableSchema<TInput, TOutput>(
-  projection: object,
+  projection: object | (() => object),
   parseNormalized: ProtocolNormalizedParser<TOutput>,
   allowsUndefined = false,
+  parseStoredNormalized?: ProtocolNormalizedParser<TOutput>,
 ): ProtocolComposableSchema<TInput, TOutput> {
-  // Custom owners supply arbitrary documents; retain full ingress admission.
-  return createProtocolComposableSchemaForPurpose(normalizePluginJsonSchema(projection), parseNormalized, allowsUndefined, false);
+  // Caller documents retain immediate admission. Internal incumbent-parser
+  // adapters can supply a factory: JSON projection is independent of parsing.
+  return createProtocolComposableSchemaForPurpose(
+    typeof projection === 'function'
+      ? () => normalizePluginJsonSchema(projection())
+      : normalizePluginJsonSchema(projection),
+    parseStoredNormalized
+      ? (value, purpose) => (purpose === 'stored' ? parseStoredNormalized : parseNormalized)(value)
+      : parseNormalized,
+    allowsUndefined, parseStoredNormalized !== undefined,
+  );
 }
 
 function createProtocolComposableSchemaForPurpose<TInput, TOutput>(
-  projection: PluginJsonSchemaV2,
+  projection: PluginJsonSchemaV2 | (() => PluginJsonSchemaV2),
   parseNormalized: (value: ProtocolJsonValue, purpose: ProtocolParsePurpose) => ProtocolSchemaSafeParseResult<TOutput>,
   allowsUndefined = false,
   supportsStoredRead = true,
 ): ProtocolComposableSchema<TInput, TOutput> {
-  // The dialect belongs to the root; composing an incumbent parser must not
-  // embed its root annotation in a nullable member.
-  const { $schema: _dialect, ...fragment } = projection;
-  const normalizedProjection = snapshotConstructedProtocolSchema(fragment);
-  const jsonSchema = canonicalProtocolJsonSchema(normalizedProjection);
-  const parseForPurpose = (value: unknown, purpose: ProtocolParsePurpose): ProtocolSchemaSafeParseResult<TOutput> => {
-    if (value === undefined && allowsUndefined) {
+  const schema = Object.freeze(Object.defineProperties({}, protocolSchemaDescriptors)) as ProtocolComposableSchema<TInput, TOutput>;
+  protocolSchemaLifetimes.set(schema, new ProtocolSchemaLifetime(projection, parseNormalized, allowsUndefined, supportsStoredRead));
+  return schema;
+}
+
+// Shared accessors preserve the five own members and extracted-method API.
+// Bind only consumed methods, rather than allocating every operation per member.
+const protocolSchemaDescriptors: PropertyDescriptorMap = {
+  jsonSchema: { enumerable: true, get(this: object) { return readProtocolSchemaLifetime(this)!.readJsonSchema(); } },
+  parse: { enumerable: true, get(this: object) {
+    const state = readProtocolSchemaLifetime(this)!;
+    return state.parseMethod ??= state.parse.bind(state);
+  } },
+  safeParse: { enumerable: true, get(this: object) {
+    const state = readProtocolSchemaLifetime(this)!;
+    return state.safeParseMethod ??= state.safeParse.bind(state);
+  } },
+  optional: { enumerable: true, get(this: object) {
+    const state = readProtocolSchemaLifetime(this)!;
+    return state.optionalMethod ??= state.optional.bind(state);
+  } },
+  nullable: { enumerable: true, get(this: object) {
+    const state = readProtocolSchemaLifetime(this)!;
+    return state.nullableMethod ??= state.nullable.bind(state);
+  } },
+};
+
+class ProtocolSchemaLifetime<TOutput> {
+  private normalizedProjection: PluginJsonSchemaV2 | undefined;
+  private jsonSchema: PluginJsonSchemaV2 | undefined;
+  parseMethod?: (value: unknown) => TOutput;
+  safeParseMethod?: (value: unknown) => ProtocolSchemaSafeParseResult<TOutput>;
+  optionalMethod?: () => ProtocolComposableSchema<unknown, TOutput | undefined>;
+  nullableMethod?: () => ProtocolComposableSchema<unknown, TOutput | null>;
+  storedReader?: ProtocolStoredReadSchema<TOutput>;
+
+  constructor(
+    private projection: PluginJsonSchemaV2 | (() => PluginJsonSchemaV2) | undefined,
+    private readonly parseNormalized: (value: ProtocolJsonValue, purpose: ProtocolParsePurpose) => ProtocolSchemaSafeParseResult<TOutput>,
+    readonly allowsUndefined: boolean,
+    readonly supportsStoredRead: boolean,
+  ) {}
+
+  readProjection(): PluginJsonSchemaV2 {
+    if (this.normalizedProjection === undefined) {
+      const projection = this.projection!;
+      const { $schema: _dialect, ...fragment } = typeof projection === 'function' ? projection() : projection;
+      this.normalizedProjection = snapshotConstructedProtocolSchema(fragment);
+      // The admitted immutable document now owns this lifetime. Retire the
+      // author/composer graph, keeping its stable document identity for AJV.
+      this.projection = undefined;
+    }
+    return this.normalizedProjection;
+  }
+
+  readJsonSchema(): PluginJsonSchemaV2 {
+    return this.jsonSchema ??= canonicalProtocolJsonSchema(this.readProjection());
+  }
+
+  parseForPurpose(value: unknown, purpose: ProtocolParsePurpose): ProtocolSchemaSafeParseResult<TOutput> {
+    if (value === undefined && this.allowsUndefined) {
       return Object.freeze({ success: true, data: undefined as TOutput });
     }
 
@@ -452,12 +561,13 @@ function createProtocolComposableSchemaForPurpose<TInput, TOutput>(
 
     let parsed: ProtocolSchemaSafeParseResult<TOutput>;
     try {
+      const parseNormalized = this.parseNormalized;
       parsed = parseNormalized(normalizedInput, purpose);
     } catch {
       return createProtocolSingleFailure('validator_error', 'Protocol validation did not produce a usable result');
     }
     if (!parsed.success) return parsed;
-    if (parsed.data === undefined && allowsUndefined) {
+    if (parsed.data === undefined && this.allowsUndefined) {
       return Object.freeze({ success: true, data: undefined as TOutput });
     }
 
@@ -470,38 +580,36 @@ function createProtocolComposableSchemaForPurpose<TInput, TOutput>(
       return createProtocolSingleFailure('invalid_output', 'Protocol normalization did not produce strict JSON data');
     }
     return Object.freeze({ success: true, data: normalizedOutput });
-  };
+  }
 
-  const safeParse = (value: unknown) => parseForPurpose(value, 'input');
-  const schema = Object.freeze({
-    jsonSchema,
-    parse(value: unknown): TOutput {
-      const result = safeParse(value);
-      if (result.success) return result.data;
-      throw result.error;
-    },
-    safeParse,
-    optional(): ProtocolComposableSchema<TInput | undefined, TOutput | undefined> {
-      return createProtocolComposableSchemaForPurpose<TInput | undefined, TOutput | undefined>(
-        normalizedProjection,
-        parseNormalized,
-        true,
-        supportsStoredRead,
-      );
-    },
-    nullable(): ProtocolComposableSchema<TInput | null, TOutput | null> {
-      return createProtocolComposableSchemaForPurpose<TInput | null, TOutput | null>(
-        { anyOf: [embedProtocolJsonSchema(normalizedProjection, ['anyOf', 0]), { type: 'null' }] },
-        (value, purpose) => value === null
-          ? Object.freeze({ success: true, data: null as TOutput | null })
-          : parseNormalized(value, purpose) as ProtocolSchemaSafeParseResult<TOutput | null>,
-        allowsUndefined,
-        supportsStoredRead,
-      );
-    },
-  });
-  if (supportsStoredRead) protocolStoredParsers.set(schema, value => parseForPurpose(value, 'stored'));
-  return schema;
+  safeParse(value: unknown): ProtocolSchemaSafeParseResult<TOutput> {
+    return this.parseForPurpose(value, 'input');
+  }
+
+  parseStored(value: unknown): ProtocolSchemaSafeParseResult<TOutput> {
+    return this.parseForPurpose(value, 'stored');
+  }
+
+  parse(value: unknown): TOutput {
+    const result = this.safeParse(value);
+    if (result.success) return result.data;
+    throw result.error;
+  }
+
+  optional(): ProtocolComposableSchema<unknown, TOutput | undefined> {
+    return createProtocolComposableSchemaForPurpose(this.readProjection.bind(this), this.parseNormalized, true, this.supportsStoredRead);
+  }
+
+  nullable(): ProtocolComposableSchema<unknown, TOutput | null> {
+    const parseNormalized = this.parseNormalized;
+    return createProtocolComposableSchemaForPurpose(
+      () => ({ anyOf: [embedAdmittedProtocolProjection(this.readProjection(), ['anyOf', 0]), { type: 'null' }] }),
+      (value, purpose) => value === null
+        ? Object.freeze({ success: true, data: null as TOutput | null })
+        : parseNormalized(value, purpose) as ProtocolSchemaSafeParseResult<TOutput | null>,
+      this.allowsUndefined, this.supportsStoredRead,
+    );
+  }
 }
 
 /**
@@ -517,12 +625,12 @@ function createProtocolComposableSchemaForPurpose<TInput, TOutput>(
 export function isProtocolComposableSchema<TInput, TOutput = TInput>(
   value: unknown,
 ): value is ProtocolComposableSchema<TInput, TOutput> {
-  return isProtocolRecord(value)
+  return isOwnedProtocolComposableSchema(value) || (isProtocolRecord(value)
     && isProtocolRecord(value.jsonSchema)
     && typeof value.parse === 'function'
     && typeof value.safeParse === 'function'
     && typeof value.optional === 'function'
-    && typeof value.nullable === 'function';
+    && typeof value.nullable === 'function');
 }
 
 function requireProtocolComposableSchema<TInput, TOutput>(
@@ -549,12 +657,25 @@ export function embedProtocolJsonSchema(projection: PluginJsonSchemaV2, path: re
   return embedded;
 }
 
+/**
+ * Places an admitted child document inside a composed parent. Admitted nodes
+ * are frozen strict snapshots, so a child without document-local pointers is
+ * shared by identity and the parent's snapshot admits it without a copy; only
+ * a child holding a `$ref` is copied to relocate its pointers.
+ */
+function embedAdmittedProtocolProjection(projection: PluginJsonSchemaV2, path: readonly (string | number)[]): PluginJsonSchemaV2 {
+  return jsonSchemaContainsReference(projection) ? embedProtocolJsonSchema(projection, path) : projection;
+}
+
 function protocolComposableProjection(schema: ProtocolComposableSchema<unknown, unknown>, path: readonly (string | number)[]): PluginJsonSchemaV2 {
   const { $schema: _dialect, ...projection } = normalizePluginJsonSchema(schema.jsonSchema);
-  return embedProtocolJsonSchema(projection, path);
+  return embedAdmittedProtocolProjection(projection, path);
 }
 
 function protocolSchemaAllowsUndefined(schema: ProtocolComposableSchema<unknown, unknown>): boolean {
+  const known = readProtocolSchemaLifetime(schema);
+  if (known) return known.allowsUndefined;
+  // Foreign/custom structural schemas still decide their own optional boundary.
   try {
     return schema.safeParse(undefined).success;
   } catch {
@@ -605,6 +726,7 @@ function protocolStringProjection(options: ProtocolStringOptions): PluginJsonSch
   if (options.minLength !== undefined) projection.minLength = options.minLength;
   if (options.maxLength !== undefined) projection.maxLength = options.maxLength;
   if (options.pattern !== undefined) projection.pattern = options.pattern;
+  if (options.format !== undefined) projection.format = options.format;
   return projection;
 }
 
@@ -618,7 +740,8 @@ function readProtocolStringConstraint(options: ProtocolStringOptions): (value: s
     }
   }
   return (value: string): boolean => {
-    const length = codePointLength(value);
+    if (options.format === 'byte' && readPaddedBase64DecodedLength(value) === null) return false;
+    const length = options.format === 'byte' ? value.length : codePointLength(value);
     return !((options.minLength !== undefined && length < options.minLength)
       || (options.maxLength !== undefined && length > options.maxLength)
       || (pattern !== undefined && !pattern.test(value)));
@@ -628,10 +751,13 @@ function readProtocolStringConstraint(options: ProtocolStringOptions): (value: s
 export function defineProtocolLiteral<const TValue extends string | number | boolean | null>(
   value: TValue,
 ): ProtocolComposableSchema<TValue, TValue> {
+  if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) {
+    throw new TypeError('Protocol literals must be JSON primitives');
+  }
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new TypeError('Protocol literal numbers must be finite');
   }
-  const schema = createProtocolComposableSchema<TValue, TValue>(
+  const schema = createProtocolComposableSchemaForPurpose<TValue, TValue>(
     { const: value },
     (input) => pluginJsonValuesEqual(input, value)
       ? { success: true, data: value }
@@ -652,13 +778,15 @@ export function defineProtocolString(
   if (options.pattern !== undefined && typeof options.pattern !== 'string') {
     throw new TypeError('Protocol string pattern must be a string');
   }
+  if (options.format !== undefined && options.format !== 'byte') throw new TypeError('Unsupported protocol string format');
   const normalized = Object.freeze({
     ...(minLength === undefined ? {} : { minLength }),
     ...(maxLength === undefined ? {} : { maxLength }),
     ...(options.pattern === undefined ? {} : { pattern: options.pattern }),
+    ...(options.format === undefined ? {} : { format: options.format }),
   });
   const matches = readProtocolStringConstraint(normalized);
-  return createProtocolComposableSchema<string, string>(
+  return createProtocolComposableSchemaForPurpose<string, string>(
     protocolStringProjection(normalized),
     (input) => typeof input === 'string' && matches(input)
       ? { success: true, data: input }
@@ -678,15 +806,17 @@ export function defineProtocolUtf8String(
   if (options.pattern !== undefined && typeof options.pattern !== 'string') {
     throw new TypeError('Protocol UTF-8 string pattern must be a string');
   }
+  if (options.format !== undefined && options.format !== 'byte') throw new TypeError('Unsupported protocol UTF-8 string format');
   const normalized = Object.freeze({
     ...(minLength === undefined ? {} : { minLength }),
     ...(maxLength === undefined ? {} : { maxLength }),
     ...(options.pattern === undefined ? {} : { pattern: options.pattern }),
+    ...(options.format === undefined ? {} : { format: options.format }),
   });
   const matches = readProtocolStringConstraint(normalized);
   const projection = protocolStringProjection(normalized);
   projection[HAPPIER_MAX_UTF8_BYTES_KEYWORD] = maxUtf8Bytes;
-  return createProtocolComposableSchema<string, string>(projection, (input) => {
+  return createProtocolComposableSchemaForPurpose<string, string>(projection, (input) => {
     if (typeof input !== 'string' || !matches(input)) {
       return createProtocolSingleFailure('invalid_string', 'Value does not satisfy the protocol string constraint');
     }
@@ -728,7 +858,7 @@ export function defineProtocolNumber(
     if (minimum !== undefined) projection.minimum = minimum;
     if (maximum !== undefined) projection.maximum = maximum;
   }
-  return createProtocolComposableSchema<number, number>(projection, (input) => (
+  return createProtocolComposableSchemaForPurpose<number, number>(projection, (input) => (
     typeof input === 'number'
       && Number.isFinite(input)
       && (minimum === undefined || input >= minimum)
@@ -824,13 +954,11 @@ export function defineProtocolObject<
   const policy = options.policy;
   const children: Record<string, ProtocolComposableSchema<unknown, unknown>> = {};
   const storedChildren: Record<string, ProtocolStoredReadSchema<unknown>> = {};
-  const properties: Record<string, PluginJsonSchemaV2> = {};
   const required: string[] = [];
   for (const [key, child] of Object.entries(shape)) {
     const schema = requireProtocolComposableSchema<unknown, unknown>(child, `Protocol object field '${key}'`);
     children[key] = schema;
     storedChildren[key] = createProtocolStoredReadSchema(schema);
-    properties[key] = protocolComposableProjection(schema, ['properties', key]);
     if (!protocolSchemaAllowsUndefined(schema)) required.push(key);
   }
 
@@ -838,29 +966,17 @@ export function defineProtocolObject<
   if (additional !== undefined && policy !== 'additive-open/preserve') {
     throw new TypeError('Typed additionalProperties requires additive-open/preserve');
   }
-  const projection: PluginJsonSchemaV2 = {
+  const additionalSchema = additional === undefined ? undefined
+    : requireProtocolComposableSchema<unknown, unknown>(additional, 'Protocol object additionalProperties schema');
+  const projection = (): PluginJsonSchemaV2 => ({
     type: 'object',
-    properties,
+    properties: Object.fromEntries(Object.entries(children).map(([key, schema]) =>
+      [key, protocolComposableProjection(schema, ['properties', key])])),
     ...(required.length === 0 ? {} : { required }),
-  };
-  let additionalSchema: ProtocolComposableSchema<unknown, unknown> | undefined;
-  if (policy === 'closed') {
-    projection.additionalProperties = false;
-  } else if (policy === 'additive-open/drop') {
-    projection.additionalProperties = true;
-  } else if (additional === undefined) {
-    // `true` is the canonical JSON Schema spelling for accepting then
-    // dropping unknown keys. Preserve needs a distinct emitted spelling so an
-    // exact-generation manifest can reconstruct the Protocol parser without
-    // consulting a target module.
-    projection.additionalProperties = {};
-  } else {
-    additionalSchema = requireProtocolComposableSchema<unknown, unknown>(
-      additional,
-      'Protocol object additionalProperties schema',
-    );
-    projection.additionalProperties = protocolComposableProjection(additionalSchema, ['additionalProperties']);
-  }
+    // Preserve uses a distinct spelling so cold rehydration retains its policy.
+    additionalProperties: policy === 'closed' ? false : policy === 'additive-open/drop' ? true
+      : additionalSchema === undefined ? {} : protocolComposableProjection(additionalSchema, ['additionalProperties']),
+  });
   const storedAdditional = additionalSchema === undefined ? undefined : createProtocolStoredReadSchema(additionalSchema);
   const schema = createProtocolComposableSchemaForPurpose<
     ProtocolObjectInput<TShape, TOptions>,
@@ -870,12 +986,12 @@ export function defineProtocolObject<
       return createProtocolSingleFailure('invalid_object', 'Value must be a protocol object');
     }
     const values = input as Record<string, ProtocolJsonValue>;
-    const output: Record<string, unknown> = Object.create(null);
+    const output = new ComposedStrictJsonRecord();
     for (const [key, child] of Object.entries(children)) {
       const present = Object.hasOwn(values, key);
       const parsed = (purpose === 'stored' ? storedChildren[key] : child).safeParse(values[key]);
       if (!parsed.success) return prefixProtocolFailure(parsed, key);
-      if (present) output[key] = parsed.data;
+      if (present) output.set(key, parsed.data);
     }
     for (const key of Object.keys(values)) {
       if (Object.hasOwn(children, key)) continue;
@@ -888,12 +1004,12 @@ export function defineProtocolObject<
       if (additionalSchema !== undefined) {
         const parsed = (purpose === 'stored' && storedAdditional !== undefined ? storedAdditional : additionalSchema).safeParse(value);
         if (!parsed.success) return prefixProtocolFailure(parsed, key);
-        output[key] = parsed.data;
+        output.set(key, parsed.data);
       } else {
-        output[key] = value;
+        output.set(key, value);
       }
     }
-    return { success: true, data: output as ProtocolObjectOutput<TShape, TOptions> };
+    return { success: true, data: output.finish() as ProtocolObjectOutput<TShape, TOptions> };
   });
   const requiredRejections = required.flatMap(key => {
     const reject = unionMemberRejections.get(children[key]);
@@ -946,7 +1062,7 @@ export function defineProtocolArray<
   return createProtocolComposableSchemaForPurpose<
     readonly ProtocolSchemaInput<TSchema>[],
     readonly ProtocolSchemaOutput<TSchema>[]
-  >(protocolArrayProjection(protocolComposableProjection(item, ['items']), normalized), (input, purpose) => {
+  >(() => protocolArrayProjection(protocolComposableProjection(item, ['items']), normalized), (input, purpose) => {
     if (!Array.isArray(input)
       || (normalized.minItems !== undefined && input.length < normalized.minItems)
       || (normalized.maxItems !== undefined && input.length > normalized.maxItems)) {
@@ -980,7 +1096,7 @@ export function defineProtocolUniqueArray<
   return createProtocolComposableSchemaForPurpose<
     readonly ProtocolSchemaInput<TSchema>[],
     readonly ProtocolSchemaOutput<TSchema>[]
-  >(protocolArrayProjection(protocolComposableProjection(item, ['items']), normalized, true), (input, purpose) => {
+  >(() => protocolArrayProjection(protocolComposableProjection(item, ['items']), normalized, true), (input, purpose) => {
     if (!Array.isArray(input)
       || (normalized.minItems !== undefined && input.length < normalized.minItems)
       || (normalized.maxItems !== undefined && input.length > normalized.maxItems)) {
@@ -1027,10 +1143,10 @@ export function defineProtocolUnion<
   return createProtocolComposableSchemaForPurpose<
     ProtocolSchemaInput<TMembers[number]>,
     ProtocolSchemaOutput<TMembers[number]>
-  >({
+  >(() => ({
     anyOf: schemas.map(({ schema }, index) => protocolComposableProjection(schema, ['anyOf', index])),
     ...(maximum === undefined ? {} : { [HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD]: maximum }),
-  }, (input, purpose) => {
+  }), (input, purpose) => {
     // The bound belongs to the admitted input, before a member may normalize
     // or drop fields. Cold validation measures that same wire value.
     if (maximum !== undefined
@@ -1054,7 +1170,7 @@ export function defineProtocolJsonValue<TValue extends ProtocolJsonValue = Proto
   const maximum = options.maxSerializedUtf8Bytes === undefined
     ? undefined
     : assertPositiveSafeInteger(options.maxSerializedUtf8Bytes, 'JSON value maxSerializedUtf8Bytes');
-  return createProtocolComposableSchema<TValue, TValue>(
+  return createProtocolComposableSchemaForPurpose<TValue, TValue>(
     maximum === undefined ? {} : { [HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD]: maximum },
     (input) => {
       try {
@@ -1098,7 +1214,7 @@ export function defineProtocolCanonicalJsonValue<TValue extends ProtocolJsonValu
     options.maxSerializedUtf8Bytes,
     'JSON value maxSerializedUtf8Bytes',
   );
-  return createProtocolComposableSchema<TValue, TValue>(
+  return createProtocolComposableSchemaForPurpose<TValue, TValue>(
     { [HAPPIER_MAX_SERIALIZED_UTF8_BYTES_KEYWORD]: maximum },
     (input) => {
       try {
@@ -1191,12 +1307,15 @@ function readCanonicalComposableSchemaProjection(
         'minLength',
         'maxLength',
         'pattern',
+        'format',
         HAPPIER_MAX_UTF8_BYTES_KEYWORD,
       ])) return null;
+      if (value.format !== undefined && value.format !== 'byte') return null;
       const options = Object.freeze({
         ...(typeof value.minLength === 'number' ? { minLength: value.minLength } : {}),
         ...(typeof value.maxLength === 'number' ? { maxLength: value.maxLength } : {}),
         ...(typeof value.pattern === 'string' ? { pattern: value.pattern } : {}),
+        ...(value.format === 'byte' ? { format: value.format } : {}),
       });
       const maxUtf8Bytes = value[HAPPIER_MAX_UTF8_BYTES_KEYWORD];
       return maxUtf8Bytes === undefined
@@ -1308,16 +1427,16 @@ function readCanonicalComposableSchemaProjection(
   return null;
 }
 
-const rehydratedCanonicalSchemas = new WeakMap<object, CanonicalComposableSchema | null>();
+// One entry per normalized canonical document: its retained parser, its refusal (null), or
+// VALIDATED when a validity check admitted it without keeping the parser (the first real read
+// builds and keeps it).
+const VALIDATED = Symbol('validatedCanonicalComposableSchema');
+const rehydratedCanonicalSchemas = new WeakMap<object, CanonicalComposableSchema | null | typeof VALIDATED>();
 
-/**
- * Rehydrates only the exact JSON Schema grammar emitted by this module's
- * composable-schema constructors. It is deliberately not a general JSON
- * Schema compiler: unsupported or hand-authored shapes return `null`.
- */
-export function rehydrateCanonicalProtocolComposableSchema(
+function readCanonicalComposableSchema(
   schema: object,
-): CanonicalComposableSchema | null {
+  retainParser: boolean,
+): Readonly<{ normalized: PluginJsonSchemaV2; parser: CanonicalComposableSchema | typeof VALIDATED }> | null {
   let normalized: PluginJsonSchemaV2;
   try {
     normalized = normalizePluginJsonSchema(schema);
@@ -1328,13 +1447,38 @@ export function rehydrateCanonicalProtocolComposableSchema(
   // canonical, recursively immutable snapshot owns a reusable parser tree;
   // changed declarations receive a new identity and retired ones stay weak.
   const cached = rehydratedCanonicalSchemas.get(normalized);
-  if (cached !== undefined) return cached;
+  if (cached === null) return null;
+  if (cached !== undefined && (cached !== VALIDATED || !retainParser)) return { normalized, parser: cached };
   if (normalized.$schema !== CANONICAL_PLUGIN_JSON_SCHEMA_DIALECT) return null;
   const { $schema: _dialect, ...projection } = normalized;
   const rehydrated = readCanonicalComposableSchemaProjection(projection);
-  const result = rehydrated && pluginJsonValuesEqual(rehydrated.jsonSchema, normalized)
-    ? rehydrated
-    : null;
-  rehydratedCanonicalSchemas.set(normalized, result);
-  return result;
+  if (!rehydrated || !pluginJsonValuesEqual(rehydrated.jsonSchema, normalized)) {
+    rehydratedCanonicalSchemas.set(normalized, null);
+    return null;
+  }
+  const parser = retainParser ? rehydrated : VALIDATED;
+  rehydratedCanonicalSchemas.set(normalized, parser);
+  return { normalized, parser };
+}
+
+/**
+ * Rehydrates only the exact JSON Schema grammar emitted by this module's
+ * composable-schema constructors. It is deliberately not a general JSON
+ * Schema compiler: unsupported or hand-authored shapes return `null`.
+ */
+export function rehydrateCanonicalProtocolComposableSchema(
+  schema: object,
+): CanonicalComposableSchema | null {
+  const read = readCanonicalComposableSchema(schema, true);
+  return read && read.parser !== VALIDATED ? read.parser : null;
+}
+
+/**
+ * Decides exactly what `rehydrateCanonicalProtocolComposableSchema` would, without keeping the
+ * parser: returns the immutable normalized document to rehydrate on the first real read, or
+ * null for a schema that is not this DSL's exact projection. For declarations whose parsers
+ * most processes never run (targeted contribution point semantics).
+ */
+export function admitCanonicalProtocolComposableSchema(schema: object): PluginJsonSchemaV2 | null {
+  return readCanonicalComposableSchema(schema, false)?.normalized ?? null;
 }

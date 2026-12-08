@@ -10,6 +10,7 @@ import { createDaemonSessionMutationCustody } from '../connectedServices/usageLi
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { startDaemonSessionControlRuntime } from '../startup/startDaemonSessionControlRuntime';
 import type { TrackedSession } from '../types';
+import type { TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 /** Real startup composition for tests consuming the Session/FSM-owned auth port. */
 export async function createRequesterSessionControlRuntimeFixture(input: Readonly<{
@@ -22,20 +23,22 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
   credentials: StoredCredentials;
   connectedServicesMaterializationBaseDir: string;
   registry: ConnectedServiceRuntimeRegistry;
-  trackedSessions: Map<number, TrackedSession>;
+  trackedSessions: TrackedSessionMap;
   getRequester(): RequesterSessionRuntimeContext | null;
   resolveRequesterSessionRuntimeContext?: Parameters<typeof startDaemonSessionControlRuntime>[0]['resolveRequesterSessionRuntimeContext'];
+  releaseRequesterSessionRuntimeContext?: Parameters<typeof startDaemonSessionControlRuntime>[0]['releaseRequesterSessionRuntimeContext'];
   resolveQualifiedConnectedAccountV4Support: NonNullable<Parameters<typeof startDaemonSessionControlRuntime>[0]['resolveQualifiedConnectedAccountV4Support']>;
   getApiMachineForSessions?: Parameters<typeof startDaemonSessionControlRuntime>[0]['getApiMachineForSessions'];
-  pidToAwaiter?: Parameters<typeof startDaemonSessionControlRuntime>[0]['pidToAwaiter'];
+  spawnAwaiterByKey?: Parameters<typeof startDaemonSessionControlRuntime>[0]['spawnAwaiterByKey'];
   beforeStartup?: () => Promise<void>;
   processEnv?: NodeJS.ProcessEnv;
   startup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'resolveSessionSpawnDirectTargetTransport' | 'resolveCurrentMachineExecutionOriginContext'>
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
       'deviceLocalSecretStorage' | 'onHappySessionWebhook' | 'createRequesterSessionRuntimeContext'
-      | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
-      | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'resolveServerFeaturesSnapshot'>>;
+      | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onDevicesRoleStopped' | 'machineRoles' | 'onBrowserStoragePurgeOwnerReady' | 'onLocalServicesRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
+      | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'resolveServerFeaturesSnapshot'
+      | 'readLiveWorkInventory' | 'managedProviderOperationAuthority'>>;
 }>) {
   const previousConfiguration = {
     happyHomeDir: configuration.happyHomeDir,
@@ -78,7 +81,16 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
     const api = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => ApiClient.create(input.credentials));
     runtime = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => startDaemonSessionControlRuntime({
       ...input.startup,
-      machineId: input.machineId,
+      // Mirror startDaemon's real runtime producer so requester Actions reach
+      // the same native runtime composition as the installed daemon.
+      runtimeActionExecute: input.startup?.runtimeActionExecute ?? api.createBrowserRuntimeActionExecutor({
+        observeExecution: request => {
+          const machine = input.getApiMachineForSessions?.();
+          return machine ? machine.observeActionExecution(request)
+            : Promise.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+        },
+      }),
+      get machineId() { return input.machineId; },
       credentials: input.credentials,
       api,
       externalActionAccountId: input.custodianAccountId,
@@ -87,13 +99,13 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       daemonSessionMutationCustody: mutationCustody,
       connectedServicesMaterializationBaseDir: input.connectedServicesMaterializationBaseDir,
       connectedServiceRuntimeRegistry: input.registry,
-      pidToTrackedSession: input.trackedSessions,
-      pidToAwaiter: input.pidToAwaiter ?? new Map(),
-      pidToSpawnResultResolver: new Map(),
-      pidToSpawnWebhookTimeout: new Map(),
-      spawnResourceCleanupByPid: new Map(),
-      sessionAttachCleanupByPid: new Map(),
-      connectedServicesRestartRequestedPids: new Set(),
+      trackedSessionsByKey: input.trackedSessions,
+      spawnAwaiterByKey: input.spawnAwaiterByKey ?? new Map(),
+      spawnResultResolverByKey: new Map(),
+      spawnWebhookTimeoutByKey: new Map(),
+      spawnResourceCleanupByKey: new Map(),
+      sessionAttachCleanupByKey: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
       getApiMachineForSessions: input.getApiMachineForSessions ?? (() => null),
       getConnectedServiceRefreshCoordinator: () => input.getRequester()?.connectedServiceRefreshCoordinator ?? null,
       getConnectedServiceQuotasCoordinator: () => input.getRequester()?.connectedServiceQuotasCoordinator ?? null,
@@ -102,7 +114,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
         return requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null;
       }),
       // getRequester lends the caller's context; its enclosing fixture owns teardown.
-      releaseRequesterSessionRuntimeContext: async () => {},
+      releaseRequesterSessionRuntimeContext: input.releaseRequesterSessionRuntimeContext ?? (async () => {}),
       resolveQualifiedConnectedAccountV4Support: input.resolveQualifiedConnectedAccountV4Support,
       // Physical launch and whole-daemon shutdown are OS/lifetime boundaries.
       beforeShutdown: async () => {},

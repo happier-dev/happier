@@ -1,55 +1,49 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type {
     ReviewCommentBulkTransitionResponseV1,
     ReviewCommentEditResponseV1,
-    ReviewCommentListResponseV1,
     ReviewCommentRedactResponseV1,
     ReviewCommentReplyResponseV1,
+    ReviewCommentTransitionResponseV1} from '@happier-dev/protocol/reviews/comments/actions';
+import type {
     ReviewCommentStateV1,
-    ReviewCommentTransitionResponseV1,
     ReviewCommentV1,
     ReviewCommentScopeV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { t, usePreferredLanguage } from '@/text';
-import { sync } from '@/sync/sync';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { useReviewCommentsWindow } from '@/components/sessions/reviews/findings/useReviewRunComments';
+import type { ReviewRunCommentsTarget } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { randomUUID } from '@/platform/randomUUID';
-import type {
-    PluginPermissionGrant,
-    PluginPermissionPendingGrantRequest,
-} from '@/sync/domains/plugins/permissions/types';
-import {
-    REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY,
-    pluginPermissionGrantScopeLabel,
-} from '@/sync/domains/plugins/permissions/types';
-import type { PluginPermissionGrantActions } from '@/sync/domains/plugins/permissions/actions';
 import { createReviewCommentsActions } from '@/sync/domains/reviews/comments/actions';
-import type { ReviewCommentUiActionExecutor } from '@/sync/domains/reviews/comments/api';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     recordReviewCommentWrites,
-    subscribeReviewCommentWrites,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
-import { selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
+import { isReviewCommentHistoryItem, selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
 import {
     applyReviewCommentList,
     createEmptyReviewCommentsState,
-    upsertReviewComment,
 } from '@/sync/domains/reviews/comments/store';
 
-import { ReviewCommentDirectWriteGrantSheet } from './ReviewCommentDirectWriteGrantSheet';
 import { ReviewCommentsHeaderButton } from './ReviewCommentsHeaderButton';
 import { ReviewCommentsHistoryView } from './ReviewCommentsHistoryView';
+import type { ReviewCommentCardActions } from './ReviewCommentCard';
 import { resolveReviewCommentBodyPromptDefault, resolveReviewCommentSnapshot } from './content';
 import { resolveReviewCommentFileOpen } from './reviewCommentFileTarget';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
@@ -59,7 +53,6 @@ import {
     type ReviewCommentBulkTransitionResult,
 } from './ReviewCommentsPanel';
 import {
-    buildReviewCommentDirectWriteGrantLabels,
     buildReviewCommentLabels,
     buildReviewCommentsHeaderLabels,
 } from './sessionSurfaceLabels';
@@ -69,11 +62,6 @@ const ACTIVE_REVIEW_COMMENT_STATES: readonly ReviewCommentStateV1[] = [
     'open',
     'delegated',
     'pending_review',
-];
-
-const HISTORY_REVIEW_COMMENT_STATES: readonly ReviewCommentStateV1[] = [
-    'resolved',
-    'dismissed',
 ];
 
 const REVIEW_COMMENT_UI_MUTATION_PREFIX = 'review-comment-ui';
@@ -86,16 +74,7 @@ export type ReviewCommentsSessionSurfaceProps = Readonly<{
     workspaceId?: string;
     runId?: string;
     sessionId?: string;
-    execute: ReviewCommentUiActionExecutor;
-    directWriteGrants?: readonly PluginPermissionGrant[];
-    pendingDirectWriteGrantRequests?: readonly PluginPermissionPendingGrantRequest[];
-    permissionGrantActions?: Pick<PluginPermissionGrantActions, 'grant' | 'dismissRequest' | 'revoke'>;
-    onGrantDirectWrite?: (input: Readonly<{ requestId: string }>) => void;
-    onCancelDirectWriteGrant?: (input: Readonly<{ requestId: string }>) => void;
-    onRevokeDirectWrite?: (input: Readonly<{ grantId: string }>) => void;
-    permissionGrantStatus?: 'idle' | 'loading' | 'refreshing' | 'ready' | 'error';
-    permissionGrantError?: string | null;
-    onRefreshPermissionGrants?: () => void;
+    execute: (actionId: ActionId, input: unknown, options?: UiActionOperation) => Promise<unknown>;
     defaultPanelOpen?: boolean;
     /**
      * `external`: the host draws the disclosure itself (`ReviewCommentsHeaderButton compact` in its bar)
@@ -116,19 +95,13 @@ function trimPromptValue(value: string | null): string | null {
     return trimmed.length > 0 ? trimmed : null;
 }
 
-function isReviewCommentHistoryItem(comment: ReviewCommentV1): boolean {
-    return HISTORY_REVIEW_COMMENT_STATES.includes(comment.state)
-        || comment.flags.redacted === true
-        || Boolean(comment.tombstone);
-}
-
-function isReviewCommentActiveItem(comment: ReviewCommentV1): boolean {
-    return !isReviewCommentHistoryItem(comment);
-}
-
 export function ReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceProps) {
-    // A Home/Account switch retires the entire prior view, including pending reads and mutations.
-    return <ScopedReviewCommentsSessionSurface key={props.scope ? serverAccountScopeKeySuffix(props.scope) : 'unscoped'} {...props} />;
+    if (props.header === 'external' && props.open !== true) return null;
+    // Retire reads, continuation and rows together when the addressed comment scope changes.
+    const key = JSON.stringify([props.scope ? serverAccountScopeKeySuffix(props.scope) : null,
+        props.projectId, props.workspace?.machineId, props.workspace?.path,
+        props.workspaceId, props.sessionId, props.runId]);
+    return <ScopedReviewCommentsSessionSurface key={key} {...props} />;
 }
 
 function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceProps) {
@@ -146,122 +119,67 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
     const language = usePreferredLanguage();
     const labels = React.useMemo(() => buildReviewCommentLabels(), [language]);
     const headerLabels = React.useMemo(() => buildReviewCommentsHeaderLabels(), [language]);
-    const directWriteGrantLabels = React.useMemo(() => buildReviewCommentDirectWriteGrantLabels(), [language]);
     const actions = React.useMemo(() => createReviewCommentsActions({ execute: props.execute }), [props.execute]);
-    const [commentsState, setCommentsState] = React.useState(createEmptyReviewCommentsState);
     const [ownPanelOpen, setPanelOpen] = React.useState(props.defaultPanelOpen !== false);
     const externalHeader = props.header === 'external';
     const panelOpen = externalHeader ? props.open === true : ownPanelOpen;
     const [showHistory, setShowHistory] = React.useState(false);
-    const [loadFailed, setLoadFailed] = React.useState(false);
     // The last action that failed: on the card it was taken on (null for a bulk action), with its retry.
-    const [mutationFailure, setMutationFailure] = React.useState<Readonly<{ commentId: string | null; retry: () => void }> | null>(null);
+    const [mutationFailure, setMutationFailure] = React.useState<Readonly<{ commentId: string | null; failure: ActionExecuteFailure | null; retry: () => void }> | null>(null);
     // Comments are read when the panel opens; until then the count is unknown, never "0".
-    const [loaded, setLoaded] = React.useState(false);
     const [bulkTransitionResult, setBulkTransitionResult] = React.useState<ReviewCommentBulkTransitionResult | null>(null);
     const [selectedActiveStates, setSelectedActiveStates] = React.useState<readonly ReviewCommentStateV1[]>(
         ACTIVE_REVIEW_COMMENT_STATES,
     );
+    const workspaceMachineId = props.workspace?.machineId;
+    const workspacePath = props.workspace?.path;
 
-    const loadComments = React.useCallback(async () => {
-        if (!props.projectId && !props.workspace && !props.workspaceId && !props.sessionId && !props.runId) return;
-        setLoadFailed(false);
+    const serverId = props.scope?.serverId;
+    const accountId = props.scope?.accountId;
+    const target = React.useMemo<ReviewRunCommentsTarget | null>(() => {
+        if (!serverId || !accountId) return null;
+        const scope = { serverId, accountId };
+        const run = props.runId ? { runId: props.runId } : {};
+        if (props.sessionId) return { scope, sessionId: props.sessionId, ...run };
+        if (workspaceMachineId && workspacePath) return { scope, workspace: { machineId: workspaceMachineId, path: workspacePath }, ...run };
+        if (props.projectId) return { scope, projectId: props.projectId, ...(props.workspaceId ? { workspaceId: props.workspaceId } : {}), ...run };
+        return props.workspaceId ? { scope, workspaceId: props.workspaceId, ...run } : null;
+    }, [serverId, accountId, props.runId, props.sessionId, workspaceMachineId, workspacePath, props.projectId, props.workspaceId]);
+    const comments = useReviewCommentsWindow({ target, enabled: panelOpen, execute: props.execute });
+    const commentsState = React.useMemo(() => applyReviewCommentList(createEmptyReviewCommentsState(), {
+        items: [...comments.comments], cursor: comments.cursor,
+    }), [comments.comments, comments.cursor]);
+    const loaded = comments.status === 'loaded' || comments.comments.length > 0;
+    const loading = comments.status === 'loading' || comments.loadingMore;
+    const loadFailed = !target || comments.status === 'failed' || comments.loadMoreFailed
+        ? { cursor: comments.loadMoreFailed ? comments.cursor ?? undefined : undefined } : null;
+    const loadComments = React.useCallback(async (cursor?: string) => {
         try {
-            const response = await actions.list({
-                ...(props.sessionId ? { sessionId: props.sessionId }
-                    : props.workspace ? { workspace: props.workspace }
-                    : { projectId: props.projectId, workspaceId: props.workspaceId }),
-                runId: props.runId,
-                includeHistory: true,
-                limit: 100,
-            }) as ReviewCommentListResponseV1;
-            setCommentsState((state) => applyReviewCommentList(state, response));
-            setLoaded(true);
+            await (cursor ? comments.loadMore() : comments.refresh());
             setBulkTransitionResult(null);
-        } catch {
-            setLoadFailed(true);
-        }
-    }, [actions, props.projectId, props.runId, props.sessionId, props.workspace, props.workspaceId]);
+        } catch { /* The shared owner retains rows and the failed page for explicit Retry. */ }
+    }, [comments.loadMore, comments.refresh]);
 
-    React.useEffect(() => {
-        if (!panelOpen) return;
-        void loadComments();
-    }, [loadComments, panelOpen]);
-
-    const activeComments = selectReviewComments(commentsState, { states: ACTIVE_REVIEW_COMMENT_STATES })
-        .filter(isReviewCommentActiveItem);
+    const allComments = React.useMemo(() => selectReviewComments(commentsState), [commentsState]);
+    const activeComments = React.useMemo(() => allComments.filter(comment => !isReviewCommentHistoryItem(comment)), [allComments]);
     const activeCount = activeComments.length;
+    const unresolvedCount = loaded && !commentsState.cursor ? activeCount : null;
     const onUnresolvedCountChange = props.onUnresolvedCountChange;
-    React.useEffect(() => { onUnresolvedCountChange?.(loaded ? activeCount : null); }, [activeCount, loaded, onUnresolvedCountChange]);
-    const filteredActiveComments = selectedActiveStates.length === 0
-        ? []
-        : selectReviewComments(commentsState, { states: selectedActiveStates }).filter(isReviewCommentActiveItem);
-    const historyComments = selectReviewComments(commentsState).filter(isReviewCommentHistoryItem);
+    React.useEffect(() => { onUnresolvedCountChange?.(unresolvedCount); }, [unresolvedCount, onUnresolvedCountChange]);
+    const filteredActiveComments = React.useMemo(() => activeComments.filter(comment => selectedActiveStates.includes(comment.state)),
+        [activeComments, selectedActiveStates]);
     // One empty sentence per cause: nothing yet, nothing closed yet, or the filters hide what there is.
-    const activeLabels = activeCount > 0 && filteredActiveComments.length === 0
-        ? { ...labels, empty: t('files.reviewComments.durable.filteredEmpty') } : labels;
-    const historyLabels = activeCount > 0 ? { ...labels, empty: t('files.reviewComments.durable.historyEmpty') } : labels;
-    const panelComments = showHistory
-        ? historyComments
-        : filteredActiveComments;
-    const directWriteGrants = (props.directWriteGrants ?? []).filter(
-        (grant) => grant.capability === REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY,
-    );
-    const pendingDirectWriteGrantRequests = (props.pendingDirectWriteGrantRequests ?? []).filter(
-        (request) => request.capability === REVIEW_COMMENTS_DIRECT_WRITE_PERMISSION_CAPABILITY,
-    );
-
-    const describeGrantAuthority = React.useCallback((grant: PluginPermissionGrant): string => (
-        grant.authoritySource.kind === 'bundled'
-            ? 'bundled'
-            : `machine:${grant.authoritySource.machineId} | installation:${grant.authoritySource.installationId}`
-    ), []);
-
+    const activeLabels = React.useMemo(() => activeCount > 0 && filteredActiveComments.length === 0
+        ? { ...labels, empty: t('files.reviewComments.durable.filteredEmpty') } : labels, [activeCount, filteredActiveComments.length, labels]);
+    const historyLabels = React.useMemo(() => activeCount > 0
+        ? { ...labels, empty: t('files.reviewComments.durable.historyEmpty') } : labels, [activeCount, labels]);
     const togglePanel = React.useCallback(() => {
         setPanelOpen((open) => !open);
     }, []);
 
-    const grantDirectWrite = React.useCallback(async (requestId: string) => {
-        const input = { requestId };
-        if (props.onGrantDirectWrite) {
-            await props.onGrantDirectWrite(input);
-            return;
-        }
-        await props.permissionGrantActions?.grant(input);
-    }, [props.onGrantDirectWrite, props.permissionGrantActions]);
-
-    const cancelDirectWrite = React.useCallback(async (requestId: string) => {
-        const input = { requestId };
-        if (props.onCancelDirectWriteGrant) {
-            await props.onCancelDirectWriteGrant(input);
-            return;
-        }
-        await props.permissionGrantActions?.dismissRequest(input);
-    }, [props.onCancelDirectWriteGrant, props.permissionGrantActions]);
-
-    const revokeDirectWrite = React.useCallback(async (grantId: string) => {
-        const input = { grantId };
-        if (props.onRevokeDirectWrite) {
-            await props.onRevokeDirectWrite(input);
-            return;
-        }
-        await props.permissionGrantActions?.revoke(input);
-    }, [props.onRevokeDirectWrite, props.permissionGrantActions]);
-
-    const upsertUpdatedComments = React.useCallback((comments: readonly ReviewCommentV1[]) => {
-        if (comments.length === 0) return;
-        setCommentsState((state) => comments.reduce(upsertReviewComment, state));
-        if (props.scope) recordReviewCommentWrites(comments, props.scope);
+    const upsertUpdatedComments = React.useCallback((updated: readonly ReviewCommentV1[]) => {
+        if (props.scope) recordReviewCommentWrites(updated, props.scope);
     }, [props.scope]);
-
-    // A comment shown here can be written elsewhere too (a review result's decision): follow the
-    // newer revision of a comment this panel already holds instead of showing it stale until a reload.
-    React.useEffect(() => props.scope ? subscribeReviewCommentWrites(props.scope, (comments) => {
-        setCommentsState((state) => comments.reduce((next, comment) => {
-            const held = next.byId[comment.id];
-            return held && held.serverRevision < comment.serverRevision ? upsertReviewComment(next, comment) : next;
-        }, state));
-    }) : undefined, [props.scope]);
 
     const toggleActiveStateFilter = React.useCallback((state: ReviewCommentStateV1) => {
         setSelectedActiveStates((current) => current.includes(state)
@@ -282,6 +200,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         if (!nextBody) return;
         const response = await actions.edit({
             commentId: comment.id,
+            reviewId: comment.reviewId,
             projectId: comment.projectId,
             workspace: comment.workspace,
             nextBody,
@@ -298,6 +217,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
     }>) => {
         const response = await actions.transition({
             commentId: input.comment.id,
+            reviewId: input.comment.reviewId,
             projectId: input.comment.projectId,
             workspace: input.comment.workspace,
             toState: input.toState,
@@ -311,13 +231,23 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
 
     const delegateComment = React.useCallback(async (original: ReviewCommentV1) => {
         if (!props.sessionId) return;
+        const operation = { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') };
+        if (original.finding && (original.reviewId || original.runId)) {
+            if (!await comments.decide(original.id, 'accept')) throw new Error(t('runPage.review.couldNotSaveChoice'));
+            await props.execute('review.apply', original.reviewId
+                ? { sessionId: props.sessionId, reviewId: original.reviewId }
+                : { sessionId: props.sessionId, reviews: [{ runId: original.runId!, findings: [{ ...original.finding,
+                    comment: { id: original.id, state: original.state, serverRevision: original.serverRevision,
+                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] }, operation);
+            return;
+        }
         const body = resolveReviewCommentBodyPromptDefault(original.body);
         if (body === undefined) throw new Error('review_comment_body_unavailable');
         {
             let comment = original;
             const transition = async (toState: ReviewCommentStateV1) => {
                 const response = await actions.transition({
-                    commentId: comment.id, projectId: comment.projectId, workspace: comment.workspace,
+                    commentId: comment.id, reviewId: comment.reviewId, projectId: comment.projectId, workspace: comment.workspace,
                     toState, expectedState: comment.state, expectedServerRevision: comment.serverRevision,
                     reason: t('files.reviewComments.durable.transitionReason'),
                     clientMutationId: createReviewCommentClientMutationId('delegate'),
@@ -336,15 +266,14 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                 ...(snapshot ? { snapshot } : {}),
                 engineId: comment.engineId, flags: comment.flags, comment,
             }])}`;
-            await sync.submitMessage(props.sessionId, text, t('files.reviewComments.durable.headerTitle'), undefined, {
-                callerSurface: 'review_comments_delegate',
-            });
+            await props.execute('session.message.send', { sessionId: props.sessionId, message: text }, operation);
         }
-    }, [actions, props.sessionId, upsertUpdatedComments]);
+    }, [actions, comments.decide, props.execute, props.sessionId, upsertUpdatedComments]);
 
     const redactComment = React.useCallback(async (comment: ReviewCommentV1) => {
         const response = await actions.redact({
             commentId: comment.id,
+            reviewId: comment.reviewId,
             projectId: comment.projectId,
             workspace: comment.workspace,
             expectedServerRevision: comment.serverRevision,
@@ -368,6 +297,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         if (!body) return;
         const response = await actions.reply({
             parentCommentId: input.parentCommentId,
+            reviewId: parent.reviewId,
             projectId: parent.projectId,
             workspace: parent.workspace,
             expectedParentServerRevision: parent.serverRevision,
@@ -382,7 +312,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         for (const id of input.commentIds) {
             const comment = commentsState.byId[id];
             if (!comment) continue;
-            const key = JSON.stringify([comment.projectId, comment.workspace, comment.state]);
+            const key = JSON.stringify([comment.reviewId, comment.projectId, comment.workspace, comment.state]);
             const group = groups.get(key) ?? [];
             group.push(comment);
             groups.set(key, group);
@@ -393,7 +323,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             const first = group[0];
             if (!first) continue;
             const response = await actions.bulkTransition({
-                projectId: first.projectId, workspace: first.workspace,
+                reviewId: first.reviewId, projectId: first.projectId, workspace: first.workspace,
                 commentIds: group.map((comment) => comment.id),
                 expectedState: first.state,
                 expectedServerRevisions: Object.fromEntries(group.map((comment) => [comment.id, comment.serverRevision])),
@@ -410,36 +340,66 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
 
     const commentsById = React.useRef(commentsState.byId);
     commentsById.current = commentsState.byId;
-    const runMutation = async (operation: () => Promise<void>, commentId: string | null = null) => {
+    const runMutation = React.useCallback(async function runMutation(operation: () => Promise<void>, commentId: string | null = null) {
         setMutationFailure(null);
         try {
             await operation();
-        } catch {
-            setMutationFailure({ commentId, retry: () => void runMutation(operation, commentId) });
+        } catch (error) {
+            const failure = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+            setMutationFailure({ commentId, failure, retry: () => void runMutation(operation, commentId) });
         }
-    };
+    }, []);
     /** A card's action runs on the comment as currently held, so a retry after a refresh uses its new revision. */
-    const runCommentMutation = (comment: ReviewCommentV1, operation: (current: ReviewCommentV1) => Promise<void>) => runMutation(
+    const runCommentMutation = React.useCallback((comment: ReviewCommentV1, operation: (current: ReviewCommentV1) => Promise<void>) => runMutation(
         () => operation(commentsById.current[comment.id] ?? comment),
         comment.id,
-    );
+    ), [runMutation]);
     const failureTestID = `${props.testID ?? 'review-comments'}-mutation-error`;
-    const renderMutationFailure = () => mutationFailure ? (
+    const failurePresentation = React.useMemo(() => mutationFailure?.failure
+        ? presentActionExecutionFailure(mutationFailure.failure, t('errors.operationFailed')) : null, [mutationFailure, language]);
+    const renderMutationFailure = React.useCallback(() => mutationFailure ? (
         <View testID={failureTestID} accessibilityRole="alert">
             <SurfaceStateCard
                 size="line"
                 kind="error"
                 title={mutationFailure.commentId ? t('files.reviewComments.durable.actionFailed') : t('errors.operationFailed')}
+                reason={failurePresentation?.reason}
+                diagnosticCode={mutationFailure.failure?.errorCode}
+                diagnosticDetail={failurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
+                    .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
                 action={{ label: t('common.retry'), onPress: mutationFailure.retry, testID: `${failureTestID}-retry` }}
                 secondaryAction={{ label: t('files.reviewComments.durable.refresh'), onPress: () => { setMutationFailure(null); void loadComments(); },
                     testID: `${failureTestID}-refresh` }}
             />
         </View>
-    ) : null;
-    const renderCardNotice = (comment: ReviewCommentV1) => mutationFailure?.commentId === comment.id ? renderMutationFailure() : null;
+    ) : null, [mutationFailure, failureTestID, failurePresentation, loadComments, language]);
+    const renderCardNotice = React.useCallback((comment: ReviewCommentV1) => mutationFailure?.commentId === comment.id ? renderMutationFailure() : null,
+        [mutationFailure?.commentId, renderMutationFailure]);
+    const historyCardActions = React.useMemo<ReviewCommentCardActions>(() => ({
+        onOpenFile, canOpenFile,
+        pendingDecision: (comment) => comments.pending[comment.id],
+        onDecide: (comment, decision) => runCommentMutation(comment, async current => {
+            if (!await comments.decide(current.id, decision)) throw new Error(t('runPage.review.couldNotSaveChoice'));
+        }),
+        onTransition: (input) => runCommentMutation(input.comment, (comment) => transitionComment({ ...input, comment })),
+        renderNotice: renderCardNotice,
+    }), [onOpenFile, canOpenFile, comments.pending, comments.decide, runCommentMutation, transitionComment, renderCardNotice, language]);
+    const activeCardActions = React.useMemo<ReviewCommentCardActions>(() => ({
+        ...historyCardActions,
+        onEdit: (comment) => runCommentMutation(comment, editComment),
+        onRedact: (comment) => runCommentMutation(comment, redactComment),
+        ...(props.sessionId ? { onDelegate: (comment: ReviewCommentV1) => runCommentMutation(comment, delegateComment) } : {}),
+    }), [historyCardActions, runCommentMutation, editComment, redactComment, props.sessionId, delegateComment]);
+    const onReply = React.useCallback((input: Readonly<{ parentCommentId: string }>) => runMutation(() => replyToComment(input), input.parentCommentId),
+        [runMutation, replyToComment]);
+    const onBulkTransition = React.useCallback((input: ReviewCommentBulkTransitionInput) => runMutation(() => bulkTransition(input)), [runMutation, bulkTransition]);
+    const listFooter = React.useMemo(() => commentsState.cursor ? <TextLinkButton
+        testID={`${props.testID ?? 'review-comments'}-load-more`}
+        label={t('common.more')}
+        disabled={loading}
+        onPress={() => loadComments(commentsState.cursor ?? undefined)}
+    /> : null, [commentsState.cursor, props.testID, loading, loadComments, language]);
 
-    // A host that draws the disclosure in its own bar shows nothing here until the panel is opened.
-    if (externalHeader && !panelOpen) return null;
     return (
         <View
             testID={props.testID}
@@ -450,7 +410,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         >
             {externalHeader ? null : <ReviewCommentsHeaderButton
                 labels={headerLabels}
-                unresolvedCount={loaded ? activeCount : null}
+                unresolvedCount={unresolvedCount}
                 expanded={panelOpen}
                 onPress={togglePanel}
                 testID={`${props.testID ?? 'review-comments'}-header`}
@@ -482,7 +442,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                     </View>
                     {loadFailed ? (
                         <SurfaceStateCard size="line" kind="error" title={t('files.reviewComments.durable.loadFailed')}
-                            action={{ label: t('common.retry'), onPress: () => void loadComments() }} />
+                            action={{ label: t('common.retry'), onPress: () => void loadComments(loadFailed.cursor) }} />
                     ) : null}
                     {/* A card's failure sits with that card; only a bulk action's failure belongs to the whole list. */}
                     {mutationFailure && mutationFailure.commentId === null ? renderMutationFailure() : null}
@@ -490,124 +450,36 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                     {!loaded && !loadFailed ? (
                         <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
                     ) : null}
+                    {loaded && commentsState.cursor && !showHistory && selectedActiveStates.length !== ACTIVE_REVIEW_COMMENT_STATES.length
+                        ? <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('reviewWalkthrough.collection.filteredWithinLoaded')}</Text>
+                        : null}
                     {!loaded ? null : showHistory ? (
-                        <ScrollView style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
                             <ReviewCommentsHistoryView
-                                comments={panelComments}
+                                comments={allComments}
+                                listFooter={listFooter}
                                 labels={historyLabels}
-                                cardActions={{
-                                    onOpenFile, canOpenFile,
-                                    onTransition: (input) => runCommentMutation(input.comment, (comment) => transitionComment({ ...input, comment })),
-                                    renderNotice: renderCardNotice,
-                                }}
+                                serverId={props.scope?.serverId}
+                                cardActions={historyCardActions}
                                 testID={`${props.testID ?? 'review-comments'}-history`}
                             />
-                        </ScrollView>
                     ) : (
                         <ReviewCommentsPanel
-                            comments={panelComments}
+                            comments={filteredActiveComments}
+                            listFooter={listFooter}
                             labels={activeLabels}
                             selectedStates={selectedActiveStates}
                             stateOptions={ACTIVE_REVIEW_COMMENT_STATES}
                             onToggleState={toggleActiveStateFilter}
-                            cardActions={{
-                                onOpenFile, canOpenFile,
-                                onEdit: (comment) => runCommentMutation(comment, editComment),
-                                onTransition: (input) => runCommentMutation(input.comment, (comment) => transitionComment({ ...input, comment })),
-                                onRedact: (comment) => runCommentMutation(comment, redactComment),
-                                ...(props.sessionId ? { onDelegate: (comment: ReviewCommentV1) => runCommentMutation(comment, delegateComment) } : {}),
-                                renderNotice: renderCardNotice,
-                            }}
-                            onReply={(input) => runMutation(() => replyToComment(input), input.parentCommentId)}
-                            onBulkTransition={(input) => runMutation(() => bulkTransition(input))}
+                            serverId={props.scope?.serverId}
+                            cardActions={activeCardActions}
+                            onReply={onReply}
+                            onBulkTransition={onBulkTransition}
                             bulkTransitionResult={bulkTransitionResult}
                             testID={`${props.testID ?? 'review-comments'}-panel`}
                         />
                     )}
-                    {directWriteGrants.map((grant) => (
-                        <View
-                            key={grant.id}
-                            testID={`${props.testID ?? 'review-comments'}-direct-write-grant-${grant.id}`}
-                            style={{ gap: theme.space.s4, paddingVertical: theme.space.s6 }}
-                        >
-                            <Text style={{ color: theme.colors.text.primary }}>
-                                {grant.pluginId}
-                            </Text>
-                            <Text style={{ color: theme.colors.text.secondary }}>
-                                {grant.capability}
-                            </Text>
-                            <Text
-                                testID={`${props.testID ?? 'review-comments'}-direct-write-grant-${grant.id}-scope`}
-                                style={{ color: theme.colors.text.secondary }}
-                                selectable
-                            >
-                                {pluginPermissionGrantScopeLabel(grant.targetScope)}
-                            </Text>
-                            <Text
-                                testID={`${props.testID ?? 'review-comments'}-direct-write-grant-${grant.id}-actor`}
-                                style={{ color: theme.colors.text.secondary }}
-                                selectable
-                            >
-                                {grant.grantedByUserId}
-                            </Text>
-                            <Text
-                                testID={`${props.testID ?? 'review-comments'}-direct-write-grant-${grant.id}-authority`}
-                                style={{ color: theme.colors.text.secondary }}
-                                selectable
-                            >
-                                {describeGrantAuthority(grant)}
-                            </Text>
-                            <Text
-                                testID={`${props.testID ?? 'review-comments'}-direct-write-grant-${grant.id}-created`}
-                                style={{ color: theme.colors.text.secondary }}
-                                selectable
-                            >
-                                {new Date(grant.grantedAt).toISOString()}
-                            </Text>
-                            <HappierPressable
-                                accessibilityRole="button"
-                                onPress={() => void revokeDirectWrite(grant.id)}
-                                testID={`${props.testID ?? 'review-comments'}-direct-write-grant-${grant.id}-revoke`}
-                                style={{ justifyContent: 'center' }}
-                            >
-                                <Text style={{ color: theme.colors.state.danger.foreground }}>
-                                    {t('files.reviewComments.durable.directWriteGrant.revoke')}
-                                </Text>
-                            </HappierPressable>
-                        </View>
-                    ))}
                 </View>
             ) : null}
-            {props.permissionGrantStatus === 'error' && props.permissionGrantError ? (
-                <View
-                    testID={`${props.testID ?? 'review-comments'}-permission-grants-error`}
-                    accessibilityRole="alert"
-                    accessibilityLiveRegion="polite"
-                    style={{ gap: theme.space.s4 }}
-                >
-                    <Text selectable>{props.permissionGrantError}</Text>
-                    {props.onRefreshPermissionGrants ? (
-                        <HappierPressable
-                            testID={`${props.testID ?? 'review-comments'}-permission-grants-refresh`}
-                            accessibilityRole="button"
-                            onPress={props.onRefreshPermissionGrants}
-                            style={{ justifyContent: 'center' }}
-                        >
-                            <Text>{t('common.retry')}</Text>
-                        </HappierPressable>
-                    ) : null}
-                </View>
-            ) : null}
-            {pendingDirectWriteGrantRequests.map((pendingRequest) => (
-                <ReviewCommentDirectWriteGrantSheet
-                    key={pendingRequest.id}
-                    pendingRequest={pendingRequest}
-                    labels={directWriteGrantLabels}
-                    onGrant={() => void grantDirectWrite(pendingRequest.id)}
-                    onCancel={() => void cancelDirectWrite(pendingRequest.id)}
-                    testID={`${props.testID ?? 'review-comments'}-direct-write-request-${pendingRequest.id}`}
-                />
-            ))}
         </View>
     );
 }
@@ -619,5 +491,4 @@ const styles = StyleSheet.create((theme) => ({
     panel: { flexShrink: 1, minHeight: 0, gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingTop: theme.space.s8, paddingBottom: theme.space.s12 },
     bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
     tabs: { flexShrink: 1, minWidth: 0 },
-    list: { flexShrink: 1, minHeight: 0 },
 }));

@@ -70,9 +70,6 @@ import type {
   PluginAccountAvailabilitySnapshot,
 } from '../../../../apps/ui/sources/sync/domains/plugins/availability/reader';
 import type { PluginUiActionProjection } from '../../../../apps/ui/sources/sync/domains/plugins/ui/projection';
-import {
-  isAccountVoiceCredentialRecipientApprovalRequired,
-} from '../../../../apps/ui/sources/voice/credentials/accountVoiceCredential';
 import { BundledSpeechDaemonClient } from '../../../../apps/ui/sources/voice/credentials/bundledSpeechClient';
 import { createDefaultVoiceProviderRegistry } from '../../../../apps/ui/sources/voice/registry/defaultRegistry';
 import { getExternalVoiceProviderRegistration } from '../../../../apps/ui/sources/voice/registry/externalVoiceProviderRegistrations';
@@ -1006,7 +1003,6 @@ describePackedCandidate('candidate-bound packed public-authoring Voice lifecycle
               contribution: FIXTURE_PROVIDER_CONTRIBUTION,
               credentialSlotId: 'api_key',
               credentialSource: { kind: 'savedSecret' },
-              approvedRecipientContractDigest: recipientContractDigest,
               credentialBindings: { account: { api_key: 'packed-voice-mediated-secret' } },
             },
             {
@@ -1381,7 +1377,7 @@ describePackedCandidate('candidate-bound packed public-authoring Voice lifecycle
         publishMachineContributionRegistryProjectionInvalidation({
           machineId: MACHINE_ID,
           serverId: SERVER_ID,
-        });
+        }, 'authority');
       });
       await flushHookEffects({ cycles: 10 });
       await waitForReact(() => {
@@ -1412,12 +1408,6 @@ describePackedCandidate('candidate-bound packed public-authoring Voice lifecycle
       const replacementMediated = getExternalVoiceProviderRegistration(FIXTURE_PROVIDER_ID);
       expect(replacementMediated?.descriptor?.accountCredentialSlot?.recipientContractDigest)
         .toBe(recipientContractDigest);
-      expect(isAccountVoiceCredentialRecipientApprovalRequired({
-        settings: composedBoundary.settings!,
-        contribution: FIXTURE_PROVIDER_CONTRIBUTION,
-        credentialSlotId: 'api_key',
-        requiredRecipientContractDigest: recipientContractDigest,
-      })).toBe(false);
 
       const replacementRawInspection = await authorizationService.inspect({
         contribution: FIXTURE_RAW_PROVIDER_CONTRIBUTION,
@@ -1500,7 +1490,7 @@ describePackedCandidate('candidate-bound packed public-authoring Voice lifecycle
       await publishAvailability();
       invalidateDaemonContributionRegistryProjectionCache();
       await act(async () => {
-        publishMachineContributionRegistryProjectionInvalidation({ machineId: MACHINE_ID, serverId: SERVER_ID });
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: MACHINE_ID, serverId: SERVER_ID }, 'authority');
       });
       await flushHookEffects({ cycles: 8 });
       await waitForReact(() => {
@@ -1536,7 +1526,7 @@ describePackedCandidate('candidate-bound packed public-authoring Voice lifecycle
       await publishAvailability();
       invalidateDaemonContributionRegistryProjectionCache();
       await act(async () => {
-        publishMachineContributionRegistryProjectionInvalidation({ machineId: MACHINE_ID, serverId: SERVER_ID });
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: MACHINE_ID, serverId: SERVER_ID }, 'authority');
       });
       await flushHookEffects({ cycles: 8 });
       await waitForReact(() => {
@@ -1617,7 +1607,7 @@ describePackedCandidate('candidate-bound packed public-authoring Voice lifecycle
       await publishAvailability();
       invalidateDaemonContributionRegistryProjectionCache();
       await act(async () => {
-        publishMachineContributionRegistryProjectionInvalidation({ machineId: MACHINE_ID, serverId: SERVER_ID });
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: MACHINE_ID, serverId: SERVER_ID }, 'authority');
       });
       await flushHookEffects({ cycles: 8 });
       await waitForReact(() => {

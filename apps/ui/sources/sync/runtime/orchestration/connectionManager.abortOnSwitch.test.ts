@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import tweetnacl from 'tweetnacl';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -74,6 +76,8 @@ describe('switchConnectionToActiveServer', () => {
         for (const unsubscribe of subscriptions) unsubscribe();
         subscriptions.clear();
         await connection.disconnectActiveServerConnection();
+        const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        await resetServerReachabilitySupervisors();
         await homes.reset();
         browser?.restore();
         browser = undefined;
@@ -97,6 +101,29 @@ describe('switchConnectionToActiveServer', () => {
         await selectHome(home);
         await connection.restoreConnectionToActiveServer(home.credentials);
     }
+
+    it('settles without Account authority or Home requests before Home setup and after removing a signed-out Home', async () => {
+        await seedPersistedHomeProfilesForTests({ profiles: [], activeServerId: '' });
+        expect(runtime.getActiveServerSnapshot()).toMatchObject({ serverId: '', serverUrl: '' });
+        expect(await connection.switchConnectionToActiveServer()).toBeNull();
+        expect(scope.getActiveServerAccountScope()).toBeNull();
+        expect(homes.requests).toHaveLength(0);
+
+        const signedOut = await addHome('signed-out-first-run', null);
+        await selectHome(signedOut);
+        expect(await connection.switchConnectionToActiveServer()).toBeNull();
+        expect(connection.getAppliedActiveServerId()).toBe(signedOut.serverId);
+        expect(scope.getActiveServerAccountScope()).toBeNull();
+        expect(homes.requests).toHaveLength(0);
+
+        const { removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        await removeServerProfile(signedOut.serverId);
+        expect(runtime.getActiveServerSnapshot()).toMatchObject({ serverId: '', serverUrl: '' });
+        expect(await connection.switchConnectionToActiveServer()).toBeNull();
+        expect(connection.getAppliedActiveServerId()).toBe('');
+        expect(scope.getActiveServerAccountScope()).toBeNull();
+        expect(homes.requests).toHaveLength(0);
+    });
 
     async function holdDeviceRead(matches: (key: string) => boolean) {
         const deviceStorage = await import('@/auth/storage/deviceLocalStorage');
@@ -142,6 +169,145 @@ describe('switchConnectionToActiveServer', () => {
         ]);
     });
 
+    async function addHomeWithFailedAdmission(name: string) {
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const serverUrl = `https://${name}.example.test`;
+        const accountId = `account-${name}`;
+        const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(new Uint8Array(32).fill(7)) };
+        const serverId = await homes.addHome({ name, serverUrl, accountId, credentials, active: false });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { dispatchThenFail: true });
+        homes.answer(serverId, '/v1/auth/ping', { dispatchThenFail: true });
+        return { serverId, serverUrl, accountId, credentials };
+    }
+
+    it('keeps failed cold-restore recovery credentials with their own Home after a switch', async () => {
+        const homeA = await addHomeWithFailedAdmission('cold-restore-original');
+        const homeB = await addHomeWithFailedAdmission('cold-restore-selected');
+        const readStarted = createDeferred<void>();
+        const finishRead = createDeferred<void>();
+        releases.add(() => finishRead.resolve());
+        homes.answer(homeA.serverId, '/v1/account/encryption/currentness', {
+            select: async () => {
+                readStarted.resolve();
+                await finishRead.promise;
+                return { dispatchThenFail: true };
+            },
+        });
+
+        await selectHome(homeA);
+        const restore = connection.restoreConnectionToActiveServer(homeA.credentials);
+        await readStarted.promise;
+        await selectHome(homeB);
+        const apply = connection.switchConnectionToActiveServer();
+        finishRead.resolve();
+        await Promise.all([expect(restore).rejects.toThrow(), expect(apply).rejects.toThrow('Failed to fetch')]);
+
+        // B's own failed apply still starts recovery with B's credentials.
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/auth/ping')).toContainEqual(
+            expect.objectContaining({ serverUrl: homeB.serverUrl, token: homeB.credentials.token }),
+        ));
+        expect(homes.requests.filter(request => request.serverUrl === homeB.serverUrl
+            && request.token === homeA.credentials.token)).toEqual([]);
+    });
+
+    it('retires the original restore even when the same Home and credential are selected again', async () => {
+        const homeA = await addHomeWithFailedAdmission('cold-generation-original');
+        const homeB = await addHomeWithFailedAdmission('cold-generation-intervening');
+        const readStarted = createDeferred<void>();
+        const finishRead = createDeferred<void>();
+        releases.add(() => finishRead.resolve());
+        homes.answer(homeA.serverId, '/v1/account/encryption/currentness', {
+            select: async () => {
+                readStarted.resolve();
+                await finishRead.promise;
+                return { dispatchThenFail: true };
+            },
+        });
+
+        const original = await selectHome(homeA);
+        const restore = connection.restoreConnectionToActiveServer(homeA.credentials);
+        await readStarted.promise;
+        await selectHome(homeB);
+        const fresh = await selectHome(homeA);
+        expect(fresh.generation).not.toBe(original.generation);
+        finishRead.resolve();
+        await expect(restore).rejects.toThrow();
+        await flushHookEffects();
+        const { invalidateAllServerReachabilitySupervisors, peekServerReachabilityState } = await import(
+            '@/sync/runtime/connectivity/serverReachabilitySupervisorPool'
+        );
+        await invalidateAllServerReachabilitySupervisors();
+
+        expect(homes.requestsFor('/v1/auth/ping')).toEqual([]);
+        expect(peekServerReachabilityState(homeA.serverUrl, homeA.credentials.token)).toBeNull();
+
+        const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+        expect(readHomeAdmission(fresh)).toBeNull();
+        const freshReadStarted = createDeferred<void>();
+        const releaseFreshRead = createDeferred<void>();
+        releases.add(() => releaseFreshRead.resolve());
+        homes.answer(homeA.serverId, '/v1/account/encryption/currentness', {
+            select: async () => {
+                freshReadStarted.resolve();
+                await releaseFreshRead.promise;
+                return { dispatchThenFail: true };
+            },
+        });
+        const freshRestore = connection.switchConnectionToActiveServer();
+        const freshRejected = expect(freshRestore).rejects.toThrow('Failed to fetch');
+        await freshReadStarted.promise;
+        expect(readHomeAdmission(fresh)?.verdict.kind).toBe('connecting');
+        expect(homes.requestsFor('/v1/auth/ping')).toEqual([]);
+        releaseFreshRead.resolve();
+        await freshRejected;
+        expect(readHomeAdmission(fresh)?.verdict).toEqual({
+            kind: 'offline', code: 'server_unreachable', retryable: true,
+        });
+    });
+
+    it('starts recovery once for the same Home when cold restore fails without a switch', async () => {
+        const home = await addHomeWithFailedAdmission('cold-restore-current');
+
+        await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/auth/ping')).toEqual([
+            expect.objectContaining({ serverUrl: home.serverUrl, token: home.credentials.token }),
+        ]));
+    });
+
+    it('sends no recovery bearer after a fail-closed carrier and leaves the visible Retry to re-admit once', async () => {
+        const home = await addHome('failed-apply-signal');
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: 'srv_failed_apply',
+                canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: home.serverUrl }] } });
+        await selectHome(home);
+        let carrierProbes = 0;
+        homes.answer(home.serverId, '/v1/features', { select: () => {
+            carrierProbes += 1;
+            return { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: {
+                serverIdentityId: 'srv_wrong_home',
+            } } }) };
+        } });
+        await expect(connection.switchConnectionToActiveServer()).rejects.toThrow('identity-mismatch');
+
+        // The carrier policy selected no address, so recovery signals reach no
+        // authenticated probe and admit nothing on their own.
+        const reachability = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        await reachability.invalidateAllServerReachabilitySupervisors();
+        await flushHookEffects();
+        expect(homes.requestsFor('/v1/auth/ping')).toEqual([]);
+        expect(carrierProbes).toBe(1);
+
+        await expect(connection.retryActiveServerConnection()).rejects.toThrow('identity-mismatch');
+        await reachability.invalidateAllServerReachabilitySupervisors();
+        await flushHookEffects();
+        expect(carrierProbes).toBe(2);
+        expect(homes.requestsFor('/v1/auth/ping')).toEqual([]);
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+    });
+
     it('aborts in-flight server fetches before switching sync server', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');
@@ -174,7 +340,8 @@ describe('switchConnectionToActiveServer', () => {
     it('applies latest server generation after a switch happens during an in-flight switch', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');
-        await restoreHome(homeA);
+        const originalHome = await addHome('original');
+        await restoreHome(originalHome);
         await selectHome(homeA);
         const gate = await holdDeviceRead(key => key.startsWith('device-local-settings-secret-key:v1:'));
         const first = connection.switchConnectionToActiveServer();
@@ -216,16 +383,17 @@ describe('switchConnectionToActiveServer', () => {
         }));
     });
 
-    it('publishes a same-Home applied event when its connection generation changes', async () => {
+    it('keeps the bootstrapped connection when explicitly selecting the same Home again', async () => {
         const home = await addHome('a');
         await restoreHome(home);
-        const originalGeneration = connection.getAppliedActiveServerSnapshot().generation;
-        const applied: Array<{ serverId: string; generation: number }> = [];
-        subscriptions.add(connection.subscribeAppliedActiveServer((serverId, generation) => applied.push({ serverId, generation })));
+        const original = connection.getAppliedActiveServerSnapshot();
+        const availability: boolean[] = [];
+        subscriptions.add(connection.subscribeAppliedActiveServerRuntimeAvailability(available => availability.push(available)));
         const latest = await selectHome(home);
-        expect(latest.generation).toBeGreaterThan(originalGeneration);
         await connection.switchConnectionToActiveServer();
-        expect(applied).toEqual([{ serverId: home.serverId, generation: latest.generation }]);
+        expect(availability).toEqual([]);
+        expect(connection.getAppliedActiveServerSnapshot()).toEqual(original);
+        expect(latest.generation).toBe(original.generation);
     });
 
     it('republishes the same Home when its singleton transport becomes available again', async () => {
@@ -307,7 +475,8 @@ describe('switchConnectionToActiveServer', () => {
     it('publishes only the focused Home whose full Sync application has completed', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');
-        await restoreHome(homeA);
+        const originalHome = await addHome('original');
+        await restoreHome(originalHome);
         const retained = connection.getAppliedActiveServerSnapshot();
         await selectHome(homeA);
         const gate = await holdDeviceRead(key => key.startsWith('device-local-settings-secret-key:v1:'));

@@ -20,9 +20,10 @@ import {
   readdir,
   rename,
   rm,
+  type FileHandle,
 } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import {
   createWindowsProtectedAclBoundary,
@@ -116,6 +117,7 @@ function validateStats(params: Readonly<{
   platform: NodeJS.Platform;
   expectedUid?: number;
   verifyPermissions?: boolean;
+  allowDirectoryTraversal?: boolean;
 }>): void {
   if (params.stats.isSymbolicLink()) {
     throw new Error('Protected local state must not be a symbolic link');
@@ -129,7 +131,8 @@ function validateStats(params: Readonly<{
     }
     if (
       params.verifyPermissions !== false
-      && (Number(params.stats.mode) & FORBIDDEN_POSIX_BITS) !== 0
+      && (Number(params.stats.mode) & (params.kind === 'directory' && params.allowDirectoryTraversal
+        ? FORBIDDEN_POSIX_BITS & ~0o010 : FORBIDDEN_POSIX_BITS)) !== 0
     ) {
       throw new Error('Protected local state has unsafe group/world permissions');
     }
@@ -143,6 +146,16 @@ async function fsyncDirectory(path: string, platform: NodeJS.Platform): Promise<
     await handle.sync();
   } finally {
     await handle.close();
+  }
+}
+
+async function syncVerifiedPublicationDirectory(path: string, platform: NodeJS.Platform): Promise<void> {
+  try {
+    await fsyncDirectory(dirname(path), platform);
+  } catch {
+    process.emitWarning('Could not sync the parent of verified protected local state', {
+      code: 'HAPPIER_PROTECTED_LOCAL_STATE_SYNC_FAILED',
+    });
   }
 }
 
@@ -160,6 +173,7 @@ async function assertProtectedPath(
   path: string,
   kind: ProtectedLocalStateKind,
   options: ProtectedLocalStateOptions,
+  allowDirectoryTraversal = false,
 ): Promise<Awaited<ReturnType<typeof lstat>>> {
   const platform = resolvePlatform(options);
   const stats = await lstat(path);
@@ -168,6 +182,7 @@ async function assertProtectedPath(
     kind,
     platform,
     expectedUid: platform === 'win32' ? undefined : resolveExpectedUid(options),
+    allowDirectoryTraversal,
   });
   if (platform === 'win32') {
     await resolveWindowsAclBoundary(options).verify({ path, kind });
@@ -239,12 +254,15 @@ async function applyProtection(
   path: string,
   kind: ProtectedLocalStateKind,
   options: ProtectedLocalStateOptions,
+  preserveTraversal = false,
 ): Promise<void> {
   if (resolvePlatform(options) === 'win32') {
     await resolveWindowsAclBoundary(options).applyAndVerify({ path, kind });
     return;
   }
-  await chmod(path, kind === 'directory' ? 0o700 : 0o600);
+  await chmod(path, kind === 'directory'
+    ? preserveTraversal ? privateDirectoryModePreservingTraversal(await lstat(path), options) : 0o700
+    : 0o600);
 }
 
 function applyProtectionSync(
@@ -303,18 +321,34 @@ export async function ensureProtectedLocalStateDirectory(
   path: string,
   options: ProtectedLocalStateOptions & Readonly<{ createIfMissing?: boolean }> = {},
 ): Promise<void> {
+  await ensureProtectedDirectory(path, options, false);
+}
+
+/** Files remain private when their custodian-owned parent permits only traversal. */
+export async function ensureProtectedLocalStateFileParentDirectory(
+  path: string,
+  options: ProtectedLocalStateOptions & Readonly<{ createIfMissing?: boolean }> = {},
+): Promise<void> {
+  await ensureProtectedDirectory(path, options, true);
+}
+
+async function ensureProtectedDirectory(
+  path: string,
+  options: ProtectedLocalStateOptions & Readonly<{ createIfMissing?: boolean }>,
+  preserveTraversal: boolean,
+): Promise<void> {
   const existed = await pathExists(path);
   if (!existed) {
     if (options.createIfMissing === false) {
       throw Object.assign(new Error('Protected local state directory does not exist'), { code: 'ENOENT' });
     }
     await mkdir(path, { recursive: true, mode: 0o700 });
-    await applyProtection(path, 'directory', options);
+    await applyProtection(path, 'directory', options, preserveTraversal);
   } else if (resolveAuthority(options) === 'owned') {
     await assertProtectedIdentity(path, 'directory', options);
-    await applyProtection(path, 'directory', options);
+    await applyProtection(path, 'directory', options, preserveTraversal);
   }
-  await assertProtectedPath(path, 'directory', options);
+  await assertProtectedPath(path, 'directory', options, preserveTraversal);
   if (!existed) {
     await fsyncDirectory(dirname(path), resolvePlatform(options));
   }
@@ -335,6 +369,28 @@ export function ensureProtectedLocalStateDirectorySync(
   }
   assertProtectedPathSync(path, 'directory', options);
   if (!existed) fsyncDirectorySync(dirname(path), resolvePlatform(options));
+}
+
+function privateDirectoryModePreservingTraversal(stats: Stats, options: ProtectedLocalStateOptions = {}): number {
+  validateStats({ stats, kind: 'directory', platform: resolvePlatform(options),
+    expectedUid: resolveExpectedUid(options), verifyPermissions: false });
+  // A reviewed named-user execute ACL uses the group execute mask. Keep that
+  // mask without granting traversal or retaining read/list/write access.
+  return 0o700 | (stats.mode & 0o010);
+}
+
+/** Private containers may retain the native owner's execute-only ACL grants. */
+export async function ensurePrivateDirectoryPreservingTraversal(path: string): Promise<void> {
+  await ensureProtectedLocalStateFileParentDirectory(path, { authority: 'owned' });
+}
+
+export function ensurePrivateDirectoryPreservingTraversalSync(path: string): void {
+  if (process.platform === 'win32') {
+    ensureProtectedLocalStateDirectorySync(path, { authority: 'owned' });
+    return;
+  }
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  chmodSync(path, privateDirectoryModePreservingTraversal(lstatSync(path)));
 }
 
 /** Re-applies and verifies protection for an owner-managed file when it exists. */
@@ -362,20 +418,22 @@ export async function createProtectedLocalStateDirectory(
       await chmod(path, 0o700);
     }
     await assertProtectedPath(path, 'directory', options);
-    await fsyncDirectory(dirname(path), resolvePlatform(options));
-    return path;
   } catch (error) {
     await rm(path, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
+  await syncVerifiedPublicationDirectory(path, resolvePlatform(options));
+  return path;
 }
 
 export async function createProtectedLocalStateFileExclusive(
   path: string,
   contents: string | Uint8Array,
-  options: ProtectedLocalStateOptions = {},
+  options: ProtectedLocalStateOptions & Readonly<{ durability?: 'cache' }> = {},
 ): Promise<void> {
-  await ensureProtectedLocalStateDirectory(dirname(path), options);
+  // Cache journals admit their private directory before appending.
+  await ensureProtectedLocalStateFileParentDirectory(dirname(path),
+    options.durability === 'cache' ? { ...options, createIfMissing: false } : options);
   const platform = resolvePlatform(options);
   const flags = platform === 'win32'
     ? 'wx'
@@ -395,21 +453,20 @@ export async function createProtectedLocalStateFileExclusive(
       await resolveWindowsAclBoundary(options).applyAndVerify({ path, kind: 'file' });
     }
     await handle.writeFile(contents);
-    await handle.sync();
+    if (options.durability !== 'cache') await handle.sync();
   } catch (error) {
     await handle.close().catch(() => {});
     await rm(path, { force: true }).catch(() => {});
     throw error;
   }
-  await handle.close();
-
   try {
+    await handle.close();
     await assertProtectedPath(path, 'file', options);
-    await fsyncDirectory(dirname(path), platform);
   } catch (error) {
     await rm(path, { force: true }).catch(() => {});
     throw error;
   }
+  if (options.durability !== 'cache') await syncVerifiedPublicationDirectory(path, platform);
 }
 
 /**
@@ -418,7 +475,9 @@ export async function createProtectedLocalStateFileExclusive(
  * A protected file inside a group- or world-writable directory may already have
  * been replaced, so the directory's shape is part of what makes the bytes
  * trustworthy. On POSIX that is the parent's owner UID and the absence of any
- * group/world bit. Windows has no mode to read: the parent's protected DACL is
+ * group/world read or write bit. An execute-only named-user ACL mask is safe
+ * for a private file; directory listing still requires the strict directory
+ * contract. Windows has no mode to read: the parent's protected DACL is
  * applied and verified where the directory is created
  * (`ensureProtectedLocalStateDirectory`), and the read verifies the file's own
  * DACL. Refusing a symbolic link at either the file or its immediate parent,
@@ -436,6 +495,7 @@ function assertProtectedFileReadIdentity(params: Readonly<{
     kind: 'directory',
     platform: params.platform,
     expectedUid: params.expectedUid,
+    allowDirectoryTraversal: true,
   });
   validateStats({
     stats: params.fileStats,
@@ -458,10 +518,20 @@ function assertUnchangedOpenIdentity(before: Stats, opened: Stats): void {
   }
 }
 
-export async function readProtectedLocalStateFile(
+/** Retains the protection owner's verified file object for bounded reads or append-only output. */
+export async function openProtectedLocalStateFile(
   path: string,
+  mode: 'r' | 'a',
   options: ProtectedLocalStateOptions = {},
-): Promise<string> {
+): Promise<FileHandle> {
+  return (await openProtectedLocalStateFileWithStats(path, mode, options)).handle;
+}
+
+export async function openProtectedLocalStateFileWithStats(
+  path: string,
+  mode: 'r' | 'a' | 'a+',
+  options: ProtectedLocalStateOptions = {},
+): Promise<{ handle: FileHandle; stats: Stats }> {
   const platform = resolvePlatform(options);
   const expectedUid = platform === 'win32' ? undefined : resolveExpectedUid(options);
   const resolvedPath = resolve(path);
@@ -474,16 +544,25 @@ export async function readProtectedLocalStateFile(
   if (platform === 'win32') {
     await resolveWindowsAclBoundary(options).verify({ path: resolvedPath, kind: 'file' });
   }
-  const flags = platform === 'win32' ? 'r' : constants.O_RDONLY | constants.O_NOFOLLOW;
+  const accessFlags = mode === 'r' ? constants.O_RDONLY
+    : constants.O_APPEND | (mode === 'a+' ? constants.O_RDWR : constants.O_WRONLY);
+  const flags = platform === 'win32' ? (mode === 'a+' ? accessFlags : mode) : accessFlags | constants.O_NOFOLLOW;
   const handle = await open(resolvedPath, flags);
   try {
     const opened = await handle.stat();
     validateStats({ stats: opened, kind: 'file', platform, expectedUid });
     assertUnchangedOpenIdentity(fileStats, opened);
-    return await handle.readFile('utf8');
-  } finally {
-    await handle.close();
-  }
+    return { handle, stats: opened };
+  } catch (error) { await handle.close(); throw error; }
+}
+
+export async function readProtectedLocalStateFile(
+  path: string,
+  options: ProtectedLocalStateOptions = {},
+): Promise<string> {
+  const handle = await openProtectedLocalStateFile(path, 'r', options);
+  try { return await handle.readFile('utf8'); }
+  finally { await handle.close(); }
 }
 
 /**
@@ -542,7 +621,7 @@ export async function writeProtectedLocalStateFileAtomic(
   contents: string | Uint8Array,
   options: ProtectedLocalStateOptions = {},
 ): Promise<void> {
-  await ensureProtectedLocalStateDirectory(dirname(path), options);
+  await ensureProtectedLocalStateFileParentDirectory(dirname(path), options);
   if (await pathExists(path)) {
     // `owned` replaces the file wholesale, so it only has to be the thing this
     // process may act on. Requiring the protected shape here would wedge an
@@ -555,13 +634,12 @@ export async function writeProtectedLocalStateFileAtomic(
     }
   }
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await createProtectedLocalStateFileExclusive(temporaryPath, contents, options);
   let published = false;
   try {
-    await createProtectedLocalStateFileExclusive(temporaryPath, contents, options);
     await rename(temporaryPath, path);
     published = true;
     await assertProtectedPath(path, 'file', options);
-    await fsyncDirectory(dirname(path), resolvePlatform(options));
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => {});
     if (published) {
@@ -569,6 +647,7 @@ export async function writeProtectedLocalStateFileAtomic(
     }
     throw error;
   }
+  await syncVerifiedPublicationDirectory(path, resolvePlatform(options));
 }
 
 /**
@@ -583,7 +662,7 @@ export async function publishProtectedLocalStateFileIfAbsent(
   contents: string | Uint8Array,
   options: ProtectedLocalStateOptions = {},
 ): Promise<boolean> {
-  await ensureProtectedLocalStateDirectory(dirname(path), options);
+  await ensureProtectedLocalStateFileParentDirectory(dirname(path), options);
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await createProtectedLocalStateFileExclusive(temporaryPath, contents, options);
   try {
@@ -593,8 +672,13 @@ export async function publishProtectedLocalStateFileIfAbsent(
       if (isErrno(error, 'EEXIST')) return false;
       throw error;
     }
-    await assertProtectedPath(path, 'file', options);
-    await fsyncDirectory(dirname(path), resolvePlatform(options));
+    try {
+      await assertProtectedPath(path, 'file', options);
+    } catch (error) {
+      await rm(path, { force: true }).catch(() => {});
+      throw error;
+    }
+    await syncVerifiedPublicationDirectory(path, resolvePlatform(options));
     return true;
   } finally {
     await rm(temporaryPath, { force: true }).catch(() => {});
@@ -608,6 +692,19 @@ export async function removeProtectedLocalStateFile(
   await assertProtectedPath(path, 'file', options);
   await rm(path);
   await fsyncDirectory(dirname(path), resolvePlatform(options));
+}
+
+/** The caller must own the canonical file's lifecycle exclusively. */
+export async function removeProtectedLocalStateAtomicScratchSiblings(path: string): Promise<void> {
+  const directory = dirname(path);
+  const prefix = `${basename(path)}.`;
+  // Matches the suffix both atomic publishers create using process.pid and randomUUID().
+  const scratchSuffix = /^[1-9]\d*\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
+  await assertProtectedPath(directory, 'directory', {});
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.startsWith(prefix) || !scratchSuffix.test(entry.name.slice(prefix.length))) continue;
+    await removeProtectedLocalStateFile(join(directory, entry.name));
+  }
 }
 
 export async function listProtectedLocalStateDirectory(

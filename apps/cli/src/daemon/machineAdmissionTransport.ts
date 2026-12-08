@@ -1,5 +1,7 @@
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { RequesterConfidentialActionInputsExecutor } from './surfaces/confidentialSecretFill';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 /** A local process has no authority to substitute Account admission for this socket. */
 export class MachineAdmissionTransportUnavailableError extends Error {
@@ -11,16 +13,19 @@ export class MachineAdmissionTransportUnavailableError extends Error {
   }
 }
 
-let currentTransport: Readonly<{
+type DaemonMachineAdmissionBinding = Readonly<{
   serverId: string;
   transport: CliActionMachineAdmissionTransport;
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
   confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
-}> | null = null;
+  confidentialActionInputs?: RequesterConfidentialActionInputsExecutor;
+  resolveSessionSecretRequestTarget?: ActionExecutorDeps['resolveSessionSecretRequestTarget'];
+}>;
+let currentTransport: DaemonMachineAdmissionBinding | null = null;
 
 /** The daemon installs its current Machine socket once for process-local Action ingress. */
 export function installDaemonMachineAdmissionTransport(
-  binding: Readonly<{ serverId: string; transport: CliActionMachineAdmissionTransport; clientActionExecute?: ActionExecutorDeps['clientActionExecute']; confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'] }>,
+  binding: DaemonMachineAdmissionBinding,
 ): () => void {
   if (currentTransport) throw new Error('daemon_machine_admission_transport_already_installed');
   currentTransport = binding;
@@ -39,4 +44,14 @@ export function getDaemonClientActionExecutor(serverId: string): ActionExecutorD
 
 export function getDaemonConfidentialSecretFillExecutor(serverId: string): ActionExecutorDeps['confidentialSecretFill'] {
   return currentTransport?.serverId === serverId ? currentTransport.confidentialSecretFill : undefined;
+}
+
+export function getDaemonConfidentialActionInputsExecutor(serverId: string,
+  operationContext?: SavedSecretOperationContextV1): ActionExecutorDeps['confidentialActionInputs'] {
+  const execute = currentTransport?.serverId === serverId ? currentTransport.confidentialActionInputs : undefined;
+  return execute ? args => execute(args, operationContext) : undefined;
+}
+
+export function getDaemonSessionSecretRequestTargetResolver(serverId: string): ActionExecutorDeps['resolveSessionSecretRequestTarget'] {
+  return currentTransport?.serverId === serverId ? currentTransport.resolveSessionSecretRequestTarget : undefined;
 }

@@ -5,7 +5,7 @@ import url from 'node:url';
 import { resolveUiPostinstallTasks } from './resolveUiPostinstallTasks.mjs';
 import { buildPasswordKdfWorker } from './password/buildPasswordKdfWorker.mjs';
 import { buildCryptoWorker } from './crypto/buildCryptoWorker.mjs';
-import { buildAtmosphereRenderers } from './atmosphere/buildAtmosphereRenderers.mjs';
+import { buildAtmosphereRenderers, buildNativeGlyphTypeface } from './atmosphere/buildAtmosphereRenderers.mjs';
 import { runCommandBestEffort, runCommandOrExit } from './postinstall/runCommand.mjs';
 import { verifyNativePatchCompilation } from './postinstall/verifyNativePatchCompilation.mjs';
 import { findUiInstalledPackageDirs } from './postinstall/installedPackageDirs.mjs';
@@ -17,6 +17,10 @@ import {
     formatVendoredReanimatedPatchFailure,
     verifyVendoredReanimatedPatchMarkers,
 } from './postinstall/verifyVendoredReanimatedPatchMarkers.mjs';
+import {
+    formatVendoredUnistylesPatchFailure,
+    verifyVendoredUnistylesPatchMarkers,
+} from './postinstall/verifyVendoredUnistylesPatchMarkers.mjs';
 import {
     findReactNativeEnrichedMarkdownPackageDirs,
     formatReactNativeEnrichedMarkdownWebStreamingPatchFailure,
@@ -43,6 +47,7 @@ if (wants('vendor-password-kdf-worker')) {
 if (wants('vendor-crypto-worker')) await buildCryptoWorker();
 if (wants('prepare-atmosphere-renderers')) {
     await buildAtmosphereRenderers({ web: wants('vendor-password-kdf-worker') });
+    await buildNativeGlyphTypeface();
 }
 
 // pnpm installs the patches before lifecycle scripts. Prepare the owned WASM
@@ -153,6 +158,25 @@ if (wants('verify-vendored-legend-patch')) {
     }
 }
 
+// The Unistyles web style-release hunks are a performance fix: losing them breaks no behaviour test
+// and only makes warm Session switches slower. Verify the installed files like the guards above.
+if (wants('verify-vendored-unistyles-patch')) {
+    const failureReports = [];
+    for (const packageDir of installedPackageDirs('react-native-unistyles')) {
+        const result = verifyVendoredUnistylesPatchMarkers({ packageDir });
+        // Every installed copy must carry the markers. Allow-list the safe outcomes so a future
+        // status fails closed, as the Legend guard does.
+        if (result.status !== 'ok' && result.status !== 'skipped') {
+            failureReports.push(`${packageDir}\n${formatVendoredUnistylesPatchFailure(result)}`);
+        }
+    }
+
+    if (failureReports.length > 0) {
+        console.error(`\n${failureReports.join('\n\n')}\n`);
+        process.exit(1);
+    }
+}
+
 function prepareEnrichedMarkdownOutputs() {
     if (wants('install-react-native-enriched-markdown-web-wasm')) {
         const packageDirs = findReactNativeEnrichedMarkdownPackageDirs({ expoAppDir });
@@ -170,10 +194,19 @@ function prepareEnrichedMarkdownOutputs() {
         for (const packageDir of packageDirs) {
             const sourceTargetPath = path.resolve(packageDir, 'src', 'web', 'wasm', 'md4c.js');
             const builtTargetPath = path.resolve(packageDir, 'lib', 'module', 'web', 'wasm', 'md4c.js');
-            fs.mkdirSync(path.dirname(sourceTargetPath), { recursive: true });
-            fs.mkdirSync(path.dirname(builtTargetPath), { recursive: true });
-            fs.copyFileSync(vendoredWasmModulePath, sourceTargetPath);
-            fs.copyFileSync(vendoredWasmModulePath, builtTargetPath);
+            for (const target of [sourceTargetPath, builtTargetPath]) {
+                const directory = path.dirname(target);
+                fs.mkdirSync(directory, { recursive: true });
+                // Rename over the installed entry so a pnpm hardlink cannot mutate the store.
+                const staging = fs.mkdtempSync(path.join(directory, '.happier-wasm-'));
+                try {
+                    const stagedModule = path.join(staging, path.basename(target));
+                    fs.copyFileSync(vendoredWasmModulePath, stagedModule);
+                    fs.renameSync(stagedModule, target);
+                } finally {
+                    fs.rmSync(staging, { recursive: true, force: true });
+                }
+            }
         }
     }
 

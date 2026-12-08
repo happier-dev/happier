@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -22,7 +22,7 @@ import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecr
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog } from './configured/resolveBackend';
-import { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
+
 
 /** The existing Account custody supplies admission; the row is the sole ACP persistence owner. */
 export function createCliAcpCatalogStore(input: Readonly<{
@@ -76,10 +76,9 @@ export function createCliAcpCatalogStore(input: Readonly<{
   };
   /** No activation, source read or write: complete censuses consume this exact absent/tombstone distinction. */
   const readRow = async () => AcpCatalogRowReadResponseV1Schema.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1));
-  const readSourceSnapshot = async () => {
-    const storage = await readStorageContext();
+  const readSourceSnapshot = async (mode: 'plain' | 'e2ee') => {
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => storage.mode,
+      resolveAccountEncryptionMode: async () => mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await admitCurrent();
@@ -87,14 +86,14 @@ export function createCliAcpCatalogStore(input: Readonly<{
     if (!incumbent) throw new AcpCatalogUnavailableError('scope-retired');
     const next = { ...incumbent, source: 'network' as const, rawSettings: source.raw,
       settings: accountSettingsParse(source.raw), settingsVersion: source.version, loadedAtMs: Date.now() };
-    await runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
+    await (async () => {
       await admitCurrent();
       if (operation) {
         if (!await operation.replaceAccountSettings(next)) throw new AcpCatalogUnavailableError('scope-retired');
       } else commitActiveAccountSettingsSnapshot(next);
-    });
+    })();
     if (snapshot()?.settingsVersion !== source.version) throw new AcpCatalogUnavailableError('source-stale');
-    capturedSource = { ...source, mode: storage.mode };
+    capturedSource = { ...source, mode };
     return source;
   };
   const prepareCatalog = async (): Promise<AcpCatalogSnapshotV1> => {
@@ -103,10 +102,11 @@ export function createCliAcpCatalogStore(input: Readonly<{
     let catalog: AcpCatalogSnapshotV1;
     if (row.status === 'present') {
       const opened = openAcpCatalogContentV1({ ...storage, content: row.content });
-      catalog = opened.status === 'opened' ? { status: 'ready', record: opened.record, revision: row.revision } : opened;
+      catalog = opened.status === 'opened' ? { status: 'ready', record: opened.record, revision: row.revision }
+        : { ...opened, revision: row.revision };
     } else if (row.status === 'deleted') catalog = { status: 'ready', revision: row.revision, record: { v: 1, definitions: [] } };
     else if (row.status === 'absent') {
-      const source = await readSourceSnapshot();
+      const source = await readSourceSnapshot(storage.mode);
       const fresh = readFreshAcpCatalogSourceV1(source.raw);
       if (fresh.status === 'ready') catalog = { status: 'ready', record: fresh.record, revision: 'absent', source: 'fresh',
         sourceSettingsVersion: source.version };
@@ -122,13 +122,13 @@ export function createCliAcpCatalogStore(input: Readonly<{
           sourceSettingsVersion: source.version } : transferred.status === 'not-required' ? fresh : transferred;
       }
     } else catalog = { status: 'unavailable', reason: row.status };
-    const admitted = await readStorageContext();
+    const admitted = await readStorageContext('identity');
     return admitted.mode === storage.mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
   };
   const readCatalog = async (): Promise<AcpCatalogSnapshotV1> => {
-    // Destination/source reads share one observation; private source publication
-    // above and the caller's catalog publication retain fresh admission.
-    const catalog = await runWithRequesterSessionCurrentnessCheckpoint(prepareCatalog, { readOnly: true });
+    // Catalog and retained source reads share the admitted Account mode. The
+    // writer checks fresh authority before sealing against the captured source.
+    const catalog = await (prepareCatalog)();
     await admitCurrent();
     return catalog;
   };
@@ -158,7 +158,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
       ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion: value.sourceSettingsVersion, source: value.source } : {}) });
     const result = AcpCatalogRowMutationResponseV1Schema.safeParse(await request(ACP_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('ACP mutation outcome is unknown'), { code: 'outcome_unknown' });
-    if (result.data.status === 'updated') {
+    if (result.data.status === 'updated' && settingsCleanup) {
       // The central history owner reopens current destination rows before removing
       // retained history. Maintenance cannot undo an acknowledged catalog write.
       let cleanup: AcpCatalogCleanupV1 = { status: 'cleanup-pending', reason: 'history-incomplete' };
@@ -173,11 +173,11 @@ export function createCliAcpCatalogStore(input: Readonly<{
     }
     return result.data;
   };
-  const publish = async (catalog: AcpCatalogSnapshotV1) => runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
-    if (operation) return await operation.commitAcpCatalog({ catalog });
+  const publish = async (catalog: AcpCatalogSnapshotV1) => (async () => {
+    if (operation) return (await operation.commitAcpCatalog({ catalog })) !== null;
     return commitActiveAcpCatalog({ scopeKey, lifetimeToken, catalog });
-  });
-  return { assertCurrent, admitCurrent, readStorageContext, readRow, readSourceSnapshot, readCatalog, writeRecord, publish,
+  })();
+  return { assertCurrent, admitCurrent, readStorageContext, readRow, readCatalog, writeRecord, publish,
     updateCatalog: async (mutate: (current: unknown) => unknown, expectation?: Readonly<{
       expectedRevision?: number | 'absent'; sourceSettingsVersion?: number;
     }>) => {

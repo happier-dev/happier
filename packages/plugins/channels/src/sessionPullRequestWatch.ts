@@ -1,22 +1,23 @@
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import { SessionIdSchema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { SessionPullRequestWatchInputV1Schema, SessionPullRequestWatchReadResultV1Schema,
     SessionPullRequestWatchListResultV1Schema, resolveSessionPullRequestLinksV1,
     type ConversationBindingV1, type SessionPullRequestWatchReadResultV1, type SessionPullRequestWatchResultV1,
 } from '@happier-dev/channels-protocol/v1';
-import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
-import { readConversationBindingUpdateRow, readConversationConnectionUpdateRow,
+import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
+import { isChannelStateJsonRecord, readConversationBindingUpdateRow, readConversationConnectionUpdateRow,
     updateConversationBindingPolicyInAccountCollection, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import { readSessionPullRequestBindingRows } from './sessionPullRequestBindings.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS, continueSessionPullRequestFixProgress, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy,
-    resolveSessionPullRequestWatchDefaults, type SessionPullRequestWatchDefaults } from './sessionPullRequestWatchPolicy.js';
-import { readSessionPullRequestLatestUpdateForBinding, type SessionPullRequestLatestUpdateV1 } from './sessionPullRequestLatestUpdate.js';
+import { SESSION_PULL_REQUEST_WATCH_SETTINGS, continueSessionPullRequestFixProgress, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
+import { readSessionPullRequestLatestUpdateForBinding } from './sessionPullRequestLatestUpdate.js';
 import { observeConversationSessionCollections } from './sessionCollectionObservation.js';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import { deliverSessionPullRequestConfiguredFix } from './sessionPullRequestWatchConfiguredFix.js';
+import { readSessionPullRequestProvider } from './providerContributions.js';
+import type { SessionPullRequestProvider } from './sessionPullRequestProvider.js';
 
 /** The authored declaration and its portable entry select one exact activation target. */
 export const SESSION_PULL_REQUEST_WATCH_ACCOUNT_EXECUTION_V1 = { target: 'account', account: {
@@ -24,13 +25,13 @@ export const SESSION_PULL_REQUEST_WATCH_ACCOUNT_EXECUTION_V1 = { target: 'accoun
 } } as const;
 
 export type SessionPullRequestWatchContext = PluginAccountStorageConsumerContext & Readonly<{
-    services: Pick<PluginAccountActionContext['services'], 'actions' | 'settings'>;
+    services: Pick<PluginAccountActionContext['services'], 'actions' | 'settings' | 'targetedContributions'>;
     signal: AbortSignal; invokedAtMs: number;
 }>;
 
-export async function readSessionPullRequestWatchDefaults(context: SessionPullRequestWatchContext): Promise<SessionPullRequestWatchDefaults> {
-    const snapshot = await context.services.settings.forScope({ kind: 'account' }).snapshot({ signal: context.signal });
-    return resolveSessionPullRequestWatchDefaults(snapshot.values);
+export function readSessionPullRequestFixAttemptLimit(context: SessionPullRequestWatchContext): Promise<number | null> {
+    return context.services.settings.forScope({ kind: 'account' })
+        .get<number>(SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit, { signal: context.signal });
 }
 
 async function resolveSessionAddress(sessionId: string, context: SessionPullRequestWatchContext): Promise<ActionSessionAddressV1 | null> {
@@ -46,91 +47,144 @@ function bindingSession(binding: ConversationBindingV1): string | undefined {
 }
 /** One assembler for exact Session reads, the paged Inbox index and the shared Resource. */
 export function assembleSessionPullRequestWatchMetadata(input: Readonly<{
-    sessionId: string; rows: readonly ChannelStateRow[]; defaults: SessionPullRequestWatchDefaults;
+    sessionId: string;
+    admitted: ReadonlyArray<Awaited<ReturnType<typeof readSessionPullRequestBindingRows>>[number]>;
+    fixAttemptLimit: number | null; provider: SessionPullRequestProvider;
     watchingMachines?: ReadonlyMap<string, { serverId: string; machineId: string; label: string }>;
-    latestUpdates?: ReadonlyMap<string, SessionPullRequestLatestUpdateV1 | null>;
     connectionReasons?: ReadonlyMap<string, 'credentials' | 'paused'>;
 }>): Extract<SessionPullRequestWatchReadResultV1, { kind: 'ready' }> {
     const bindings: Array<Extract<SessionPullRequestWatchReadResultV1, { kind: 'ready' }>['bindings'][number]> = [];
-    for (const row of input.rows) {
-        const { binding } = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
-        if (bindingSession(binding) !== input.sessionId || binding.deletionState !== 'none') continue;
-        const link = resolveSessionPullRequestLinksV1([binding]).find(group => group.sessionId === input.sessionId)?.pullRequestLinks[0];
+    for (const { row, binding } of input.admitted) {
+        const link = resolveSessionPullRequestLinksV1([binding], input.provider).find(group => group.sessionId === input.sessionId)?.pullRequestLinks[0];
         if (!link) continue;
         const policy = readSessionPullRequestWatchPolicy(binding);
         const progress = binding.target.kind === 'session' ? binding.target.pullRequestWatch?.progress : undefined;
         const terminal = link.state === 'merged' || link.state === 'closed';
         const reason = terminal ? 'terminal' as const : policy.mode !== 'off' && !binding.enabled ? 'paused' as const
-            : input.connectionReasons?.get(binding.connectionId) ?? ((policy.mode === 'address' || policy.mode === 'autoFix') && isSessionPullRequestFixSequenceExhausted(progress, input.defaults.fixAttemptLimit)
+            : input.connectionReasons?.get(binding.connectionId) ?? ((policy.mode === 'address' || policy.mode === 'autoFix') && isSessionPullRequestFixSequenceExhausted(progress, input.fixAttemptLimit)
                 ? 'exhausted' as const : null);
         bindings.push({ bindingId: binding.id, revision: row.revision, link,
-            watch: { policy, reason, fixAttemptLimit: input.defaults.fixAttemptLimit,
+            watch: { policy, reason, fixAttemptLimit: input.fixAttemptLimit,
                 roundsStarted: progress?.roundsStarted ?? 0, watchingMachine: input.watchingMachines?.get(binding.connectionId) ?? null, ...(progress ? { progress } : {}) },
-            latestUpdate: input.latestUpdates?.get(binding.id) ?? null });
+            latestUpdate: null });
     }
     return { kind: 'ready', sessionId: input.sessionId, bindings };
 }
 
-async function readResolvedSessionMetadata(sessionId: string, context: SessionPullRequestWatchContext,
-    defaults?: SessionPullRequestWatchDefaults) {
-    const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-    const [rows, currentDefaults] = await Promise.all([
-        readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal }).then(rows => rows.map(value => value.row)),
-        defaults ?? readSessionPullRequestWatchDefaults(context),
-    ]);
-    const connectionIds = new Set(rows.flatMap(row => typeof row.value[CHANNEL_STATE_FIELD.connectionId] === 'string'
-        ? [row.value[CHANNEL_STATE_FIELD.connectionId] as string] : []));
+async function readSessionPullRequestWatchFacts(
+    collection: Pick<PluginAccountCollectionForDefinition<typeof CHANNEL_STATE_COLLECTION>, 'get'>,
+    connectionIds: ReadonlySet<string>, context: SessionPullRequestWatchContext,
+) {
     const watchingMachines = new Map<string, { serverId: string; machineId: string; label: string }>();
     const connectionReasons = new Map<string, 'credentials' | 'paused'>();
-    await Promise.all([...connectionIds].map(async connectionId => {
-        const row = await collection.get(connectionId, { signal: context.signal });
-        if (!row) return;
-        const connection = readConversationConnectionUpdateRow({ row, connectionId });
-        if (connection.lifecycle.deletionState !== 'none') return;
-        const readiness = connection.lifecycle.providerReadiness?.code;
-        if (readiness === 'providerCredentialInvalid' || readiness === 'providerPermissionMissing') connectionReasons.set(connectionId, 'credentials');
-        else if (!connection.lifecycle.enabled || readiness !== undefined) connectionReasons.set(connectionId, 'paused');
-        watchingMachines.set(connectionId, { serverId: connection.transportOrigin.serverIdentityId,
-            machineId: connection.transportOrigin.machineId, label: connection.transportOrigin.machineId });
-    }));
-    const metadata = assembleSessionPullRequestWatchMetadata({ sessionId, rows, defaults: currentDefaults, watchingMachines, connectionReasons });
-    const latestUpdates = new Map(await Promise.all(metadata.bindings.map(async binding => [binding.bindingId,
-        await readSessionPullRequestLatestUpdateForBinding({ sessionId, bindingId: binding.bindingId }, context),
-    ] as const)));
-    return assembleSessionPullRequestWatchMetadata({ sessionId, rows, defaults: currentDefaults, watchingMachines, latestUpdates, connectionReasons });
+    const [{ contribution }] = await Promise.all([
+        readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }),
+        ...[...connectionIds].map(async connectionId => {
+            const row = await collection.get(connectionId, { signal: context.signal });
+            if (!row) return;
+            const connection = readConversationConnectionUpdateRow({ row, connectionId });
+            if (connection.lifecycle.deletionState !== 'none') return;
+            const readiness = connection.lifecycle.providerReadiness?.code;
+            if (readiness === 'providerCredentialInvalid' || readiness === 'providerPermissionMissing') connectionReasons.set(connectionId, 'credentials');
+            else if (!connection.lifecycle.enabled || readiness !== undefined || connection.lifecycle.pollFailure !== null) connectionReasons.set(connectionId, 'paused');
+            watchingMachines.set(connectionId, { serverId: connection.transportOrigin.serverIdentityId,
+                machineId: connection.transportOrigin.machineId, label: connection.transportOrigin.machineId });
+        }),
+    ]);
+    const provider = contribution.descriptor.pullRequests!;
+    return { provider, watchingMachines, connectionReasons };
+}
+
+async function assembleSessionPullRequestWatchWithLatestUpdates(
+    input: Parameters<typeof assembleSessionPullRequestWatchMetadata>[0], context: SessionPullRequestWatchContext,
+) {
+    const metadata = assembleSessionPullRequestWatchMetadata(input);
+    const bindings = await Promise.all(metadata.bindings.map(async binding => ({
+        ...binding,
+        latestUpdate: await readSessionPullRequestLatestUpdateForBinding({ sessionId: input.sessionId, bindingId: binding.bindingId }, context),
+    })));
+    return { ...metadata, bindings };
 }
 export async function readSessionPullRequestWatchForSession(sessionId: string, context: SessionPullRequestWatchContext,
-    defaults?: SessionPullRequestWatchDefaults): Promise<SessionPullRequestWatchReadResultV1> {
+    fixAttemptLimit?: number | null): Promise<SessionPullRequestWatchReadResultV1> {
     if (!await resolveSessionAddress(sessionId, context)) return { kind: 'unavailable', sessionId, reason: 'sessionUnavailable' };
-    return readResolvedSessionMetadata(sessionId, context, defaults);
+    const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+    const rows = await readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal });
+    if (rows.length === 0) return { kind: 'ready', sessionId, bindings: [] };
+    const [facts, currentLimit] = await Promise.all([
+        readSessionPullRequestWatchFacts(collection, new Set(rows.map(({ binding }) => binding.connectionId)), context),
+        fixAttemptLimit === undefined ? readSessionPullRequestFixAttemptLimit(context) : fixAttemptLimit,
+    ]);
+    return assembleSessionPullRequestWatchWithLatestUpdates({ sessionId, admitted: rows, fixAttemptLimit: currentLimit, ...facts }, context);
 }
 
 export async function manageSessionPullRequestWatchForInvocation(input: JsonValue, context: SessionPullRequestWatchContext): Promise<SessionPullRequestWatchResultV1> {
     const request = SessionPullRequestWatchInputV1Schema.parse(input);
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
     if (request.kind === 'list') {
-        const page = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1, prefix: [CHANNEL_STATE_RECORD_KIND.binding, true],
-            order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(request.cursor ? { cursor: request.cursor } : {}) }, { signal: context.signal });
-        const ids = new Set(page.rows.flatMap(row => {
-            const { binding } = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
-            const id = bindingSession(binding);
-            return id && binding.deletionState === 'none' && resolveSessionPullRequestLinksV1([binding]).length ? [id] : [];
-        }));
-        const defaults = await readSessionPullRequestWatchDefaults(context);
-        const pageIds = new Set(page.rows.map(row => row.rowId));
-        const sessions = await Promise.all([...ids].map(async sessionId => {
-            const first = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
-                prefix: [CHANNEL_STATE_RECORD_KIND.binding, true, sessionId], order: 'asc', limit: 1 }, { signal: context.signal });
-            // A Session group is emitted only on the physical page containing
-            // its first indexed PR binding, before reading its complete body group.
-            if (!first.rows[0] || !pageIds.has(first.rows[0].rowId)) return undefined;
+        const page = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
+            prefix: [CHANNEL_STATE_RECORD_KIND.binding, true], order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+            ...(request.cursor ? { cursor: request.cursor } : {}) }, { signal: context.signal });
+        const groupedRows = new Map<string, Array<Readonly<{ row: ChannelStateRow; binding: ConversationBindingV1 }>>>();
+        const pageIds = new Set<string>();
+        let firstPageSessionId: string | undefined;
+        let lastPageSessionId: string | undefined;
+        for (const row of page.rows) {
+            pageIds.add(row.rowId);
+            if (!isChannelStateJsonRecord(row.value)
+                || row.value['record-kind'] !== CHANNEL_STATE_RECORD_KIND.binding
+                || row.value['pr-binding'] !== true) {
+                throw new PluginError({ code: 'channels_binding_update_row_invalid', message: 'The retained binding selector returned an invalid row.' });
+            }
+            const channelRow: ChannelStateRow = { rowId: row.rowId, revision: row.revision, value: row.value };
+            const { binding } = readConversationBindingUpdateRow({ row: channelRow, bindingId: row.rowId });
+            const sessionId = bindingSession(binding);
+            if (sessionId !== undefined) {
+                if (firstPageSessionId === undefined) firstPageSessionId = sessionId;
+                lastPageSessionId = sessionId;
+            }
+            const pullRequest = binding.target.kind === 'session' ? binding.target.pullRequestLink
+                : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
+            if (sessionId !== undefined && pullRequest !== undefined && binding.deletionState === 'none') {
+                const list = groupedRows.get(sessionId);
+                if (list) list.push({ row: channelRow, binding });
+                else groupedRows.set(sessionId, [{ row: channelRow, binding }]);
+            }
+        }
+        const selected = await Promise.all([...groupedRows.keys()].map(async sessionId => {
+            // The index orders by (recordKind, prBinding, sessionId, bindingId):
+            // only the first Session on a cursored page can have an earlier indexed binding.
+            if (request.cursor !== undefined && sessionId === firstPageSessionId) {
+                const first = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
+                    prefix: [CHANNEL_STATE_RECORD_KIND.binding, true, sessionId], order: 'asc', limit: 1 }, { signal: context.signal });
+                if (!first.rows[0] || !pageIds.has(first.rows[0].rowId)) return undefined;
+            }
             const address = await resolveSessionAddress(sessionId, context);
             if (!address) return null;
-            const metadata = await readResolvedSessionMetadata(sessionId, context, defaults);
-            return metadata.bindings.length > 0 ? { session: address, bindings: metadata.bindings } : undefined;
+            // Only the last Session on a non-terminal page can spill onto a later page;
+            // all other Sessions already have their complete binding group on page.rows.
+            const rows = page.nextCursor !== undefined && sessionId === lastPageSessionId
+                ? await readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal })
+                : groupedRows.get(sessionId) ?? [];
+            return rows.length > 0 ? { address, rows } : undefined;
         }));
-        if (sessions.some(session => session === null)) return { kind: 'unavailable', reason: 'sessionUnavailable' };
-        return SessionPullRequestWatchListResultV1Schema.parse({ kind: 'ready', sessions: sessions.filter(session => session != null), nextCursor: page.nextCursor ?? null });
+        if (selected.some(session => session === null)) return { kind: 'unavailable', reason: 'sessionUnavailable' };
+        const admitted = selected.filter(session => session != null);
+        const nextCursor = page.nextCursor ?? null;
+        if (admitted.length === 0) return { kind: 'ready', sessions: [], nextCursor };
+        const connectionIds = new Set(admitted.flatMap(({ rows }) => rows.map(({ binding }) => binding.connectionId)));
+        const [facts, fixAttemptLimit] = await Promise.all([
+            readSessionPullRequestWatchFacts(collection, connectionIds, context),
+            readSessionPullRequestFixAttemptLimit(context),
+        ]);
+        const sessions = await Promise.all(admitted.map(async ({ address, rows }) => {
+            const { bindings } = await assembleSessionPullRequestWatchWithLatestUpdates({
+                sessionId: address.sessionId, admitted: rows, fixAttemptLimit, ...facts,
+            }, context);
+            return { session: address, bindings };
+        }));
+        return SessionPullRequestWatchListResultV1Schema.parse({ kind: 'ready',
+            sessions: sessions.filter(({ bindings }) => bindings.length > 0), nextCursor });
     }
     const sessionId = SessionIdSchema.parse(request.sessionId);
     if (request.kind === 'get') return SessionPullRequestWatchReadResultV1Schema.parse(await readSessionPullRequestWatchForSession(sessionId, context));
@@ -148,7 +202,7 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
         if (terminal || !binding.enabled || (policy.mode !== 'address' && policy.mode !== 'autoFix')) {
             throw new PluginError({ code: 'channels_pr_watch_not_fixing', message: 'Only an active fixing watch can continue.' });
         }
-        const { fixAttemptLimit } = await readSessionPullRequestWatchDefaults(context);
+        const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(context);
         const previous = binding.target.pullRequestWatch?.progress ?? { roundsStarted: 0, continuationRounds: 0 };
         const progress = continueSessionPullRequestFixProgress(previous, { fixAttemptLimit });
         if (progress === previous) throw new PluginError({ code: 'channels_pr_watch_not_exhausted', message: 'The current fixing allowance is not exhausted.' });
@@ -165,13 +219,16 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
     return { kind: 'updated', bindingId: binding.id, revision: result.revision };
 }
 
-export function observeSessionPullRequestWatchAction(input: JsonValue, invalidate: () => void, context: SessionPullRequestWatchContext) {
+export async function observeSessionPullRequestWatchAction(input: JsonValue, invalidate: () => void, context: SessionPullRequestWatchContext) {
     const request = SessionPullRequestWatchInputV1Schema.parse(input);
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
     if (request.kind !== 'get' && request.kind !== 'list') throw new PluginError({ code: 'channels_pr_watch_read_required', message: 'Only PR watch reads can be observed.' });
-    const bindings = request.kind === 'get' ? observeConversationSessionCollections(invalidate, {
+    const watchSettings = () => context.services.settings.forScope({ kind: 'account' }).watch(invalidate, {
+        keys: [SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit],
+    });
+    const bindings = request.kind === 'get' ? await observeConversationSessionCollections(invalidate, {
         accountStorage: requireChannelsAccountStorage(context), sessionId: SessionIdSchema.parse(request.sessionId),
-        signal: context.signal, scope: 'pullRequestWatch',
+        signal: context.signal, scope: 'pullRequestWatch', watchPullRequestSettings: watchSettings,
     }) : collection.watch({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
         prefix: [CHANNEL_STATE_RECORD_KIND.binding, true], order: 'asc' }, invalidate);
     const updates = collection.watch(request.kind === 'get'
@@ -180,10 +237,8 @@ export function observeSessionPullRequestWatchAction(input: JsonValue, invalidat
         : { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation], order: 'asc' }, invalidate);
     const connections = request.kind === 'list' ? collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
         prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc' }, invalidate) : undefined;
-    const settings = context.services.settings.forScope({ kind: 'account' }).watch(change => {
-        if (change.changedIds.includes(SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit)) invalidate();
-    });
-    const dispose = () => { bindings.dispose(); updates.dispose(); connections?.dispose(); settings.dispose(); context.signal.removeEventListener('abort', dispose); };
+    const settings = request.kind === 'list' ? watchSettings() : undefined;
+    const dispose = () => { bindings.dispose(); updates.dispose(); connections?.dispose(); settings?.dispose(); context.signal.removeEventListener('abort', dispose); };
     context.signal.addEventListener('abort', dispose, { once: true });
     if (context.signal.aborted) dispose();
     return { dispose };

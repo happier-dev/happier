@@ -17,7 +17,7 @@ test('buildStackFixtureEnv preserves the runner-owned canonical home while strip
     stripStackEnv: true,
   });
 
-  assert.equal(env.HAPPIER_STACK_TEST_ISOLATED_ROOT, undefined);
+  assert.equal(env.HAPPIER_STACK_TEST_ISOLATED_ROOT, '/tmp/happier-stack-unit-abc');
   assert.equal(env.HAPPIER_STACK_CANONICAL_HOME_DIR, '/tmp/happier-stack-unit-abc/canonical-home');
   assert.equal(env.HAPPIER_STACK_STORAGE_DIR, '/tmp/fixture/stacks');
   assert.equal(env.HAPPIER_STACK_STACK, 'fixture');

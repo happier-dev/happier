@@ -19,10 +19,7 @@ export type ProviderEndpointSafetyErrorCode =
   | 'fragment_forbidden'
   | 'secret_in_url'
   | 'control_character'
-  | 'url_too_long'
   | 'host_too_long'
-  | 'path_too_long'
-  | 'query_too_long'
   | 'query_forbidden'
   | 'odd_ip_encoding'
   | 'dns_resolution_required'
@@ -165,9 +162,6 @@ export function normalizeProviderOriginRelativePathSyntax(
   rawPath: string,
   options: Readonly<{ allowQuery?: boolean }> = {},
 ): string {
-  if (rawPath.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxUrlChars) {
-    fail('url_too_long', 'Provider endpoint path and query are too long.');
-  }
   if (rawPath.trim() !== rawPath || CONTROL_CHARACTER_PATTERN.test(rawPath)) {
     fail('control_character', 'Provider endpoint path contains whitespace or control characters.');
   }
@@ -196,12 +190,6 @@ export function normalizeProviderOriginRelativePathSyntax(
   if (parsed.hash) fail('fragment_forbidden', 'Provider executable paths must not contain fragments.');
   if (options.allowQuery !== true && parsed.search.length > 0) {
     fail('query_forbidden', 'Provider executable path queries are not allowed in this context.');
-  }
-  if (parsed.pathname.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxPathChars) {
-    fail('path_too_long', 'Provider endpoint path is too long.');
-  }
-  if (parsed.search.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxQueryChars) {
-    fail('query_too_long', 'Provider endpoint query is too long.');
   }
   validateAndDecodeProviderPathname(parsed.pathname);
   validateProviderRawSearchSyntax(parsed.search, 'executable path');
@@ -237,9 +225,6 @@ export function normalizeProviderEndpointUrlSyntax(
   rawUrl: string,
   options: Readonly<{ allowQuery?: boolean }> = {},
 ): NormalizedProviderEndpointUrlSyntax {
-  if (rawUrl.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxUrlChars) {
-    fail('url_too_long', 'Provider endpoint URL is too long.');
-  }
   if (rawUrl.trim() !== rawUrl || CONTROL_CHARACTER_PATTERN.test(rawUrl)) {
     fail('control_character', 'Provider endpoint URL contains whitespace or control characters.');
   }
@@ -271,12 +256,6 @@ export function normalizeProviderEndpointUrlSyntax(
   const literalAddress = parseProviderIpAddress(hostname);
   if (!literalAddress && hostname.split('.').some((label) => label.length === 0 || label.length > 63)) {
     fail('host_too_long', 'Provider endpoint hostname contains an invalid label.');
-  }
-  if (parsed.pathname.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxPathChars) {
-    fail('path_too_long', 'Provider endpoint path is too long.');
-  }
-  if (parsed.search.length > PROVIDER_ENDPOINT_SAFETY_LIMITS.maxQueryChars) {
-    fail('query_too_long', 'Provider endpoint query is too long.');
   }
   validateAndDecodeProviderPathname(parsed.pathname);
   if (literalAddress?.version === 4) {
@@ -351,10 +330,22 @@ export function assessProviderEndpoint(
   options: Readonly<{
     resolvedAddresses?: readonly string[];
     privateNetworkConfirmed?: boolean;
+    /** Configuration admission does not dial: the Agent may resolve through a proxy. */
+    purpose?: 'configuration' | 'network';
+    /** Existing Machine consent can classify a configured hostname without DNS; never used for dialing. */
+    configurationScope?: 'machine';
   }> = {},
 ): AssessedProviderEndpoint {
   const syntax = normalizeProviderEndpointUrlSyntax(rawUrl);
-  const { locality, resolvedAddresses, nonPublicAddresses } = assessEndpointHostLocality({
+  const { locality, resolvedAddresses, nonPublicAddresses } = options.purpose === 'configuration'
+    && syntax.literalAddress === null && options.resolvedAddresses === undefined
+    ? {
+      locality: classifyProviderHostnameSyntax(syntax.hostname) === 'loopback' ? 'loopback' as const
+        : options.configurationScope === 'machine' ? 'private' as const : 'public' as const,
+      resolvedAddresses: [],
+      nonPublicAddresses: [],
+    }
+    : assessEndpointHostLocality({
     hostname: syntax.hostname,
     literalAddress: syntax.literalAddress,
     ...(options.resolvedAddresses ? { resolvedAddresses: options.resolvedAddresses } : {}),
@@ -377,6 +368,13 @@ export function assessProviderEndpoint(
     resolvedAddresses,
     nonPublicAddresses,
   };
+}
+
+/** Configuration identity follows URL syntax; actual transport locality remains DNS-assessed. */
+export function classifyProviderEndpointSyntaxScope(rawUrl: string): 'account' | 'machine' {
+  const syntax = normalizeProviderEndpointUrlSyntax(rawUrl);
+  return syntax.literalAddress ? syntax.literalAddress.locality === 'public' ? 'account' : 'machine'
+    : classifyProviderHostnameSyntax(syntax.hostname) === 'loopback' ? 'machine' : 'account';
 }
 
 export function buildProviderEndpointSetFingerprintInput(

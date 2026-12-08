@@ -14,9 +14,9 @@ describe('Usage route filter owner', () => {
         expect(normalizeStrictJsonValue(context)).toMatchObject({ period: [{ startMs: 1000 }] });
     });
     it('labels followed period slots by their admitted value rather than the toolbar preset', () => {
-        expect(describeUsageWidgetSlotValue('period', { relative: '30days' }, '7days')).toBe(t('usage.last30Days'));
+        expect(describeUsageWidgetSlotValue('period', { relative: '30days' })).toBe(t('usage.last30Days'));
         const absolute = { startMs: 1000, endMs: 2000 };
-        expect(describeUsageWidgetSlotValue('period', absolute, '7days')).toBe(formatUsageCalendarPeriod(absolute));
+        expect(describeUsageWidgetSlotValue('period', absolute)).toBe(formatUsageCalendarPeriod(absolute));
     });
     it('retains the exact query calendar and supported clauses through a scoped Session detail route', () => {
         const route = resolveUsagePageInitialFilters({ metric: 'cost', scope: JSON.stringify({ period: { startMs: 1000, endMs: 2000 }, costBasis: 'reported', session: 's1' }),
@@ -64,6 +64,26 @@ describe('Usage route filter owner', () => {
         expect(next.metric).toBe('cost');
     });
 
+    it('opens a Session route that carries no period over the whole Session, and keeps a narrowed route period (review F-02)', () => {
+        const nowMs = Date.parse('2026-10-09T12:00:00Z');
+        const plain = resolveUsageWidgetPageInitialQuery({ sessionId: 's1', nowMs, timeZoneOffsetMinutes: 120,
+            initialFilters: resolveUsagePageInitialFilters({ id: 's1' }) });
+        expect(plain.period).toEqual({ relative: 'all' });
+        const narrowed = resolveUsageWidgetPageInitialQuery({ sessionId: 's1', nowMs, timeZoneOffsetMinutes: 120,
+            initialFilters: resolveUsagePageInitialFilters({ id: 's1', period: '30days', scope: JSON.stringify({ agents: ['codex'] }) }) });
+        expect(narrowed.period).toEqual({ relative: '30days' });
+        expect(narrowed.granularity).toBe('day');
+        const account = resolveUsageWidgetPageInitialQuery({ nowMs, timeZoneOffsetMinutes: 120, initialFilters: resolveUsagePageInitialFilters({}) });
+        expect(account.period).toEqual({ relative: '7days' });
+    });
+
+    it('reads a Session over its whole life unless its route narrowed the period (USAGE-ACCEPT 1118 #17)', () => {
+        const query = resolveUsageWidgetPageInitialQuery({ sessionId: 'admitted-session', nowMs: Date.parse('2026-10-09T12:00:00Z'), timeZoneOffsetMinutes: 120 });
+        expect(query.period).toEqual({ relative: 'all' });
+        const account = resolveUsageWidgetPageInitialQuery({ nowMs: Date.parse('2026-10-09T12:00:00Z'), timeZoneOffsetMinutes: 120 });
+        expect(account.period).toEqual({ relative: '7days' });
+    });
+
     it('offers every unfiltered scope as a value while presentation stays widget owned', () => {
         const query = resolveUsageWidgetPageInitialQuery({ nowMs: Date.parse('2026-10-09T12:00:00Z'), timeZoneOffsetMinutes: 120 });
         expect(query.period).toEqual({ relative: '7days' });
@@ -71,7 +91,8 @@ describe('Usage route filter owner', () => {
             projects: [[]], sources: [[]], session: [null], costBasis: ['auto'] });
         const today = resolveUsageWidgetPeriod('today', Date.parse('2026-10-09T00:30:00Z'), 120);
         expect(today).toEqual({ period: { relative: 'today' }, granularity: 'hour' });
-        expect(resolveUsageWidgetPeriod('year', Date.parse('2026-10-09T12:00:00Z'), 120).granularity).toBe('month');
+        expect(resolveUsageWidgetPeriod('year', Date.parse('2026-10-09T12:00:00Z'), 120).granularity).toBe('week');
+        expect(resolveUsageWidgetPeriod('all', Date.parse('2026-10-09T12:00:00Z'), 120).granularity).toBe('week');
     });
 
     it('requests the real series, rhythm, insights and model timeline facts consumed by the widget inventory', () => {

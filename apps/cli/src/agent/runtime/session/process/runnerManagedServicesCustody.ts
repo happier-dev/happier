@@ -1,4 +1,7 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { randomUUID } from 'node:crypto';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -31,6 +34,7 @@ import { isMachinePluginSourceCustody } from '@/plugins/runtime/sourceAuthority'
 import type {
     ManagedProviderEndpointAccessProjection,
 } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import {
     normalizeManagedServiceSpec,
     type NormalizedManagedServiceSpec,
@@ -244,7 +248,7 @@ export type RunnerManagedServicesCustodyResultV1 =
     | Readonly<{
         v: 1;
         kind: 'stop';
-        result: Readonly<{ status: 'stopped' | 'detached' }>;
+        result: Awaited<ReturnType<ManagedServiceHandle['stop']>>;
         snapshot: ManagedServiceSnapshot;
     }>
     | Readonly<{
@@ -347,7 +351,7 @@ export type RunnerManagedServicesCustodyOwnerV1 =
     }>;
 
 export const RUNNER_MANAGED_SERVICES_CUSTODY_RPC_METHOD =
-    'managedServices.custody.v1';
+    SESSION_RPC_METHODS.SESSION_MANAGED_SERVICES_CUSTODY_V1;
 
 const BoundedProcessStringSchema = lazyZodSchema(() => z.string().check(z.maxLength(65_536), z.refine((value) => !value.includes('\0'))));
 const BoundedStringRecordSchema = lazyZodSchema(() => z.record(
@@ -369,7 +373,7 @@ const EndpointPathSchema = lazyZodSchema(() => z.strictObject({
     endpointTemplateId: CustodyIdentityPartSchema,
     servicePath: z.string().check(z.minLength(1), z.maxLength(16_384), z.refine((value) => value.startsWith('/'))),
 }));
-const CanonicalBase64Schema = lazyZodSchema(() => z.string().check(z.regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u), z.refine((value) => Buffer.from(value, 'base64').toString('base64') === value, 'Expected canonical padded Base64')));
+const CanonicalBase64Schema = lazyZodSchema(() => z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) !== null, 'Expected canonical padded Base64')));
 const CustodyBytesSchema = lazyZodSchema(() => z.strictObject({
     t: z.literal('bytes'),
     base64: CanonicalBase64Schema,
@@ -417,7 +421,7 @@ const MaterializationInjectionSchema = lazyZodSchema(() => z.discriminatedUnion(
     z.strictObject({
         kind: z.literal('environment'),
         targetEnvironmentKeysByMaterializedKey:
-            BoundedStringRecordSchema,
+            z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1))),
     }),
     z.strictObject({
         kind: z.literal('httpHeaders'),
@@ -430,11 +434,11 @@ const MaterializationInjectionSchema = lazyZodSchema(() => z.discriminatedUnion(
     z.strictObject({
         kind: z.literal('files'),
         pathsByFileId: z.record(
-            z.string().check(z.minLength(1), z.maxLength(256)),
+            z.string().check(z.minLength(1)),
             z.strictObject({
-                environmentKey: z.string().check(z.minLength(1), z.maxLength(256)),
+                environmentKey: z.string().check(z.minLength(1)),
             }),
-        ).check(z.refine((value) => Object.keys(value).length <= 128)),
+        ),
     }),
 ]));
 const CredentialBindingSchema = lazyZodSchema(() => z.strictObject({
@@ -681,8 +685,9 @@ export const RunnerManagedServicesCustodyResultV1Schema:
         z.strictObject({
             v: z.literal(1),
             kind: z.literal('stop'),
+            // Every status the exact handle's stop can report, unchanged.
             result: z.strictObject({
-                status: z.enum(['stopped', 'detached']),
+                status: z.enum(['stopped', 'detached', 'accepted', 'unsupported', 'termination_incomplete']),
             }),
             snapshot: ManagedServiceSnapshotSchema,
         }),
@@ -772,8 +777,8 @@ type CustodyObservation = {
 };
 
 
-function fail(code: ManagedServiceErrorCode, message: string): never {
-    throw new PluginError({ code, message });
+function fail(code: ManagedServiceErrorCode, message: string, failureCause?: ActionFailureCauseV1): never {
+    throw new PluginError({ code, message, ...(failureCause ? { failureCause } : {}) });
 }
 
 function runnerManagedServiceCleanupAggregate(
@@ -3017,6 +3022,7 @@ export function createRunnerManagedServicesClient(input: Readonly<{
                     route,
                     pathAndQuery: request.pathAndQuery,
                     headers: request.headers ?? {},
+                    ...(request.interactive === true ? { interactive: true } : {}),
                     ...(request.method !== undefined
                         ? { method: request.method }
                         : {}),
@@ -3125,6 +3131,7 @@ export function createRunnerManagedServicesClient(input: Readonly<{
                         request.signal?.aborted
                             ? 'Managed service request was aborted'
                             : 'Runner managed-service request is unavailable',
+                        opened.status === 'unavailable' ? opened.failureCause : undefined,
                     );
                 }
                 const headers = Object.fromEntries(
@@ -3176,6 +3183,7 @@ export function createRunnerManagedServicesClient(input: Readonly<{
                                     'plugin_managed_service_unavailable',
                                 message:
                                     'Runner managed-service response became unavailable',
+                                ...(next.failureCause ? { failureCause: next.failureCause } : {}),
                             });
                         } catch (error) {
                             await cancelRemote();
@@ -3420,6 +3428,7 @@ export function createRunnerManagedServicesClient(input: Readonly<{
     };
     return Object.freeze({
         services: Object.freeze({
+            observeWorkload: createUnavailableManagedServices().observeWorkload,
             dependencies: input.dependencies,
             supervise,
         }),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deriveMachineVitalsAttentionV1, composeMachineResourceAttentionV1 } from './machineVitalsAttentionV1.js';
 import type { MachineVitalsSampleV1 } from './machineVitalsSampleV1.js';
+import { MachineResourceReasonV1Schema, projectMachineResourceSummaryV1 } from '../resources/machineResourceSummaryV1.js';
 
 const sample = (sampledAt: number, patch: Partial<MachineVitalsSampleV1> = {}): MachineVitalsSampleV1 => ({
     v: 1, sampledAt, intervalMs: 60_000,
@@ -16,6 +17,41 @@ const derive = (recent: MachineVitalsSampleV1[], previous: ReturnType<typeof der
     deriveMachineVitalsAttentionV1({ recent, previous, nearlyFull });
 
 describe('canonical vitals attention', () => {
+    it.each([
+        ['nearly full', Math.round(7.99 * 1024 ** 3), 8 * 1024 ** 3, 'swap', 'calm', 'elevated'],
+        ['at 90%', 900, 1000, 'swap', 'calm', 'elevated'],
+        ['below 90%', 899, 1000, 'swap', 'calm', 'calm'],
+        ['disabled', 0, 0, 'swap', 'calm', 'calm'],
+        ['Windows commit', 950, 1000, 'page_file', 'calm', 'calm'],
+        ['critical kernel pressure', 1000, 1000, 'swap', 'critical', 'critical'],
+    ] as const)('projects the effective pressure with %s swap', (_case, usedBytes, totalBytes, kind, native, expected) => {
+        const current = sample(0, { memory: memory(native, { swap: { kind, totalBytes, usedBytes, swapping: false } }) });
+        const reasons = derive([current]);
+        expect(reasons).toEqual(expected === 'calm' ? [] : [
+            expect.objectContaining({ kind: 'memory_pressure', pressure: expected, swapUsedBytes: usedBytes, swapTotalBytes: totalBytes }),
+        ]);
+        const summary = projectMachineResourceSummaryV1({
+            state: 'reporting', sample: current, attention: composeMachineResourceAttentionV1([reasons]),
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+        });
+        expect(summary?.memory.pressure).toBe(expected);
+    });
+
+    it('carries the current sample swap amounts through the published reason and omits unavailable swap facts', () => {
+        const entry = derive([sample(0, { memory: memory('critical', {
+            swap: { kind: 'swap', usedBytes: 2600, totalBytes: 4000, swapping: true },
+        }) })]);
+        expect(entry[0]).toMatchObject({ swapUsedBytes: 2600, swapTotalBytes: 4000, swapping: true });
+        expect(MachineResourceReasonV1Schema.parse(entry[0])).toEqual(entry[0]);
+        const updated = derive([sample(1000, { memory: memory('critical', {
+            swap: { kind: 'page_file', usedBytes: 0, totalBytes: 8000, swapping: false },
+        }) })], entry);
+        expect(updated[0]).toMatchObject({ swapUsedBytes: 0, swapTotalBytes: 8000, swapping: false, since: 0 });
+        const absent = derive([sample(2000, { memory: memory('critical') })], updated);
+        expect(absent[0]).not.toHaveProperty('swapUsedBytes');
+        expect(absent[0]).not.toHaveProperty('swapTotalBytes');
+        expect(MachineResourceReasonV1Schema.parse(absent[0])).toEqual(absent[0]);
+    });
     it('enters on critical pressure, preserves since while changing level, and requires a full observed calm minute to exit', () => {
         const entry = derive([sample(0, { memory: memory('critical') })]);
         expect(entry).toEqual([expect.objectContaining({ key: 'memory', pressure: 'critical', level: 'needs_you', since: 0 })]);
@@ -31,6 +67,13 @@ describe('canonical vitals attention', () => {
         const observedNegative = memory('calm', { pressure: { level: 'not_reported', source: 'none' }, lowMemorySignal: false });
         expect(derive([sample(60_000, { memory: observedNegative }), sample(120_000, { memory: observedNegative })], held)).toEqual([]);
     });
+    it('counts a viewer arriving at the fast cadence as recovery coverage across the slower reading before it', () => {
+        const entry = derive([sample(0, { memory: memory('critical') })]);
+        // A slow reading at one minute, then a viewer's first readings at 2 s spacing.
+        const recent = [sample(60_000), sample(118_000, { intervalMs: 2_000 }), sample(120_000, { intervalMs: 2_000 })];
+        expect(derive(recent, entry)).toEqual([]);
+    });
+
     it('uses the policy disk threshold even with alerts off, ignores purgeable space, and treats inode exhaustion as full', () => {
         const disk: MachineVitalsSampleV1['disk'] = { reported: true, volumes: [{ id: 'data', label: 'Data', mount: '/data', totalBytes: 1000,
             availableBytes: 150, availableIncludingPurgeableBytes: 900 }] };

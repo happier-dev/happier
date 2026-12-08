@@ -2,7 +2,7 @@ import type {
     DaemonLocalServicePublicPreviewCreateResponseV1,
     LocalServicePublicExposureV1,
     LocalServicePublicPreviewSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/local/services/public/v1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -89,19 +89,87 @@ describe('local service public-preview machine RPC client', () => {
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
+    it('uses the existing status and mutation routes with a temporary-only Home', async () => {
+        const serverId = 'temporary_home';
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { localServices: { enabled: true, preview: { enabled: true }, inventory: { enabled: true },
+                publicPreview: { enabled: false }, temporaryPreview: { enabled: true, quickTunnel: { enabled: true } } } },
+        }) } });
+        const binding = { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1' };
+        const nativeExposure = { ...exposure, mode: 'public', rateLimitProfileId: undefined, publicUrl: 'https://temporary.example.test',
+            temporaryRoute: { provider: 'cloudflareQuick', audience: 'public', testOnly: true } } satisfies LocalServicePublicExposureV1;
+        const nativeSnapshot = { ...snapshot, policy: { ...snapshot.policy, enabled: false }, exposures: [nativeExposure] };
+        machineRpcWithServerScopeMock
+            .mockResolvedValueOnce({ protocolVersion: 1, snapshot: nativeSnapshot })
+            .mockResolvedValueOnce({ protocolVersion: 1, exposure: nativeExposure, snapshot: nativeSnapshot })
+            .mockResolvedValueOnce({ protocolVersion: 1, ...binding, exposureId: nativeExposure.exposureId, publicUrl: nativeExposure.publicUrl });
+        const client = await import('./machineRpc');
+        const request = { ...binding, ttlMs: 600_000, confirmation: { acknowledged: true } } as const;
+        await expect(client.fetchLocalServicePublicPreviewStatusViaMachineRpc({ serverId, request: binding })).resolves.toMatchObject({ ok: true });
+        await expect(client.createLocalServicePublicPreviewExposureViaMachineRpc({ serverId, request: { ...request, mode: 'secret_link' } }))
+            .resolves.toEqual({ ok: false, reason: 'feature_disabled' });
+        await expect(client.createLocalServicePublicPreviewExposureViaMachineRpc({ serverId,
+            request: { ...request, mode: 'public', temporaryProvider: 'cloudflareQuick' } })).resolves.toMatchObject({ ok: true });
+        await expect(client.copyLocalServicePublicPreviewUrlViaMachineRpc({ serverId,
+            request: { ...binding, exposureId: nativeExposure.exposureId } })).resolves.toMatchObject({ ok: true });
+        expect(machineRpcWithServerScopeMock.mock.calls.map(([call]) => call.method)).toEqual([
+            RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS,
+            RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE,
+            RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_COPY_URL,
+        ]);
+    });
+
     it.each(['throw', 'result'] as const)('preserves a server-policy refusal after a stale enabled observation (%s)', async carrier => {
         if (carrier === 'throw') machineRpcWithServerScopeMock.mockRejectedValue({ rpcErrorCode: 'public_preview_disabled' });
         else machineRpcWithServerScopeMock.mockResolvedValue({ errorCode: 'public_preview_disabled', error: 'public_preview_disabled' });
         for (const operation of await publicOperations()) {
-            await expect(operation()).resolves.toEqual({ ok: false, reason: 'feature_disabled' });
+            await expect(operation()).resolves.toMatchObject({ ok: false, reason: 'feature_disabled', reasonCode: 'public_preview_disabled',
+                failure: { errorCode: 'public_preview_disabled' } });
         }
     });
 
-    it.each([{ error: 'HTTP request failed' }, { error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN },
-        { error: 'session_not_authorized', errorCode: 'session_not_authorized' }])('recognizes refusal envelopes before success parsing: %j', async refusal => {
+    it.each(['throw', 'result'] as const)('preserves the typed people-audience refusal (%s)', async carrier => {
+        if (carrier === 'throw') machineRpcWithServerScopeMock.mockRejectedValue({ rpcErrorCode: 'audience_not_eligible' });
+        else machineRpcWithServerScopeMock.mockResolvedValue({ errorCode: 'audience_not_eligible', error: 'audience_not_eligible' });
+        for (const operation of await publicOperations()) {
+            await expect(operation()).resolves.toMatchObject({ ok: false, reason: 'request_failed', reasonCode: 'audience_not_eligible',
+                failure: { errorCode: 'audience_not_eligible' } });
+        }
+    });
+
+    it.each(['throw', 'result'] as const)('keeps the transport owner cause when the daemon is unavailable (%s)', async carrier => {
+        const failureCause = { phase: 'rpc.discovery', errorClass: 'RpcError',
+            errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null };
+        if (carrier === 'throw') machineRpcWithServerScopeMock.mockRejectedValue({
+            rpcErrorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, message: 'private request details', failureCause,
+        });
+        else machineRpcWithServerScopeMock.mockResolvedValue({
+            errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, error: 'private request details', failureCause,
+        });
+        for (const operation of await publicOperations()) {
+            await expect(operation()).resolves.toEqual({ ok: false, reason: 'request_failed',
+                reasonCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE,
+                failure: { ok: false, error: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, failureCause } });
+        }
+    });
+
+    it.each([
+        { refusal: { error: 'HTTP request failed', failureCause: { phase: 'rpc.handler' } },
+            metadata: { reasonCode: 'action_failed', failureCause: { phase: 'rpc.handler',
+                errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null } } },
+        { refusal: { error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN },
+            metadata: { reasonCode: RPC_ERROR_CODES.FORBIDDEN } },
+        // The daemon's refusal of a Machine guest, as its RPC manager sends it.
+        { refusal: { error: 'requester_credentials_unavailable', errorCode: 'custodian_only',
+            failureCause: { phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'custodian_only', httpStatus: null } },
+            metadata: { reasonCode: 'custodian_only', failureCause: { phase: 'rpc.handler',
+                errorClass: 'RpcError', errorCode: 'custodian_only', httpStatus: null } } },
+        ])('recognizes refusal envelopes before success parsing: %j', async ({ refusal, metadata }) => {
         machineRpcWithServerScopeMock.mockResolvedValue(refusal);
         for (const operation of await publicOperations()) {
-            await expect(operation()).resolves.toEqual({ ok: false, reason: 'request_failed' });
+            const { reasonCode, failureCause } = metadata;
+            await expect(operation()).resolves.toEqual({ ok: false, reason: 'request_failed', reasonCode,
+                failure: { ok: false, error: reasonCode, errorCode: reasonCode, ...(failureCause ? { failureCause } : {}) } });
         }
     });
 
@@ -110,9 +178,9 @@ describe('local service public-preview machine RPC client', () => {
         const input = { serverId: 'server_1', request: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1' } };
         if (carrier === 'throw') machineRpcWithServerScopeMock.mockRejectedValueOnce({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         else machineRpcWithServerScopeMock.mockResolvedValueOnce({ errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: 'Method not found' });
-        expect(await fetchLocalServicePublicPreviewStatusViaMachineRpc(input)).toEqual({ ok: false, reason: 'request_failed' });
+        expect(await fetchLocalServicePublicPreviewStatusViaMachineRpc(input)).toMatchObject({ ok: false, reason: 'request_failed', reasonCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         machineRpcWithServerScopeMock.mockRejectedValueOnce({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
-        expect(await fetchLocalServicePublicPreviewStatusViaMachineRpc(input)).toEqual({ ok: false, reason: 'unavailable' });
+        expect(await fetchLocalServicePublicPreviewStatusViaMachineRpc(input)).toMatchObject({ ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
     });
 
     it('fetches public preview status through daemon machine RPC', async () => {
@@ -246,7 +314,7 @@ describe('local service public-preview machine RPC client', () => {
         await expect(fetchLocalServicePublicPreviewStatusViaMachineRpc({
             serverId: 'server_1',
             request: { machineId: 'machine_1' },
-        })).resolves.toEqual({ ok: false, reason: 'unavailable' });
+        })).resolves.toMatchObject({ ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
         await expect(createLocalServicePublicPreviewExposureViaMachineRpc({
             request: {
                 machineId: 'machine_1',

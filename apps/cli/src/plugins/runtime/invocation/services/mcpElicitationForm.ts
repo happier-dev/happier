@@ -339,9 +339,32 @@ export function mcpElicitationFormQuestions(
         : questions as [InteractionTransientAuthorQuestionV1, ...InteractionTransientAuthorQuestionV1[]];
 }
 
+// Kimi uses short field titles and concatenates the original questions in its form message.
+// Verify the exact match so multiline prompts keep their boundaries.
+function readOriginalAcpQuestionPrompts(
+    input: unknown,
+    properties: McpElicitationFormSchema['properties'],
+    message: string,
+): ReadonlyMap<string, string> | null {
+    if (!input || typeof input !== 'object' || !('questions' in input) || !Array.isArray(input.questions)) return null;
+    const sourceQuestions: readonly unknown[] = input.questions;
+    if (sourceQuestions.length !== Object.keys(properties).length) return null;
+
+    const prompts = new Map<string, string>();
+    for (const [index, rawQuestion] of sourceQuestions.entries()) {
+        const id = `q${index}`;
+        if (!Object.hasOwn(properties, id) || !rawQuestion || typeof rawQuestion !== 'object' || !('question' in rawQuestion)) return null;
+        const prompt = rawQuestion.question;
+        if (typeof prompt !== 'string' || !prompt.trim()) return null;
+        prompts.set(id, prompt);
+    }
+    return [...prompts.values()].join('\n') === message ? prompts : null;
+}
+
 export function mcpElicitationFormRequest(
     schema: McpElicitationFormSchema,
     message: string,
+    acpToolCallInput?: unknown,
 ): Extract<InteractionTransientAuthorRequestV1, { kind: 'questions' | 'confirmation' }> {
     const questions = mcpElicitationFormQuestions(schema);
     const context = message.trim();
@@ -350,6 +373,25 @@ export function mcpElicitationFormRequest(
             kind: 'confirmation',
             title: 'Confirmation',
             message: clampToMaxCodePoints(context || 'Confirmation', MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1),
+        };
+    }
+    const originalPrompts = readOriginalAcpQuestionPrompts(acpToolCallInput, schema.properties, message);
+    if (originalPrompts) {
+        return {
+            kind: 'questions',
+            questions: questions.map((question) => {
+                const originalPrompt = originalPrompts.get(question.id)?.trim();
+                if (!originalPrompt) return question;
+                const property = schema.properties[question.id] as Readonly<Record<string, unknown>>;
+                const description = propertyPrompt(property);
+                return {
+                    ...question,
+                    prompt: clampToMaxCodePoints(originalPrompt, MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1),
+                    ...(description && description !== originalPrompt
+                        ? { description: clampToMaxCodePoints(description, MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1) }
+                        : {}),
+                };
+            }),
         };
     }
     if (!context || questions.some((question) => question.prompt.includes(context))) {

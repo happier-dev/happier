@@ -1,3 +1,7 @@
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { PreflightSessionControlsProbeParams } from './preflightSessionControlsProbeAdapterTypes';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import type { AgentProbeMode, AgentSessionModesProbeObservation } from '@happier-dev/protocol/capabilities';
@@ -15,6 +19,7 @@ import { buildAgentProbeCacheKey } from './buildAgentProbeCacheKey';
 import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
 import { resolveAgentProbeVariant } from './resolveAgentProbeVariant';
 import { probeConfiguredAcpBackend } from './probeConfiguredAcpBackend';
+import { startAcpProbeSession } from './startAcpProbeSession';
 import { resolveProviderOwnedPreflightControlsProbeDecision } from './providerOwnedPreflightControlsProbePolicy';
 import { resolvePreflightSessionControlsProbeAdapter } from './resolvePreflightSessionControlsProbeAdapter';
 import { runPreflightSessionControlsProbe } from './runPreflightSessionControlsProbe';
@@ -37,23 +42,23 @@ const agentModesProbeCache = new AsyncTtlCache<ProbedAgentModesResult>({
   successTtlMs: PROBE_MODES_SUCCESS_TTL_MS,
   errorTtlMs: PROBE_MODES_FAILURE_TTL_MS,
 });
-const ProbeNonEmptyStringSchema = z.string().check(z.trim(), z.minLength(1));
-const ProbeDescriptionSchema = z.string();
-const ProbeModeInputSchema = z.object({
+const ProbeNonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+const ProbeDescriptionSchema = lazyZodSchema(() => z.string());
+const ProbeModeInputSchema = lazyZodSchema(() => z.object({
   id: ProbeNonEmptyStringSchema,
   name: ProbeNonEmptyStringSchema,
   description: z.optional(ProbeDescriptionSchema),
-});
-const ProbeModeConfigCandidateSchema = z.object({
+}));
+const ProbeModeConfigCandidateSchema = lazyZodSchema(() => z.object({
   id: z.optional(z.string()),
   name: z.optional(z.string()),
   options: z.optional(z.array(z.unknown())),
-});
-const ProbeModeChoiceInputSchema = z.object({
+}));
+const ProbeModeChoiceInputSchema = lazyZodSchema(() => z.object({
   value: ProbeNonEmptyStringSchema,
   name: ProbeNonEmptyStringSchema,
   description: z.optional(ProbeDescriptionSchema),
-});
+}));
 
 function buildStatic(agentId: CatalogAgentLookupId): ProbedAgentModesResult {
   return { agentId, availableModes: [], source: 'static' };
@@ -67,9 +72,10 @@ function shouldFailClosedForMissingCli(params: {
   agentId: CatalogAgentLookupId;
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
+  env: NodeJS.ProcessEnv;
 }): boolean {
   if (params.backendTarget?.kind === 'configuredAcpBackend') return false;
-  return resolveAgentCliLaunchSpec(params.agentId) === null;
+  return resolveAgentCliLaunchSpec(params.agentId, { processEnv: params.env ?? sessionProcessEnvironment() }) === null;
 }
 
 function resolveAgentSessionModesKindForLookupId(agentId: CatalogAgentLookupId) {
@@ -155,14 +161,7 @@ export async function probeModesFromAcpBackend(params: {
 }): Promise<ReadonlyArray<ProbedAgentMode> | null> {
   const backend = params.backend;
 
-  const timeoutMs = Math.max(250, params.timeoutMs);
-  let timerId: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timerId = setTimeout(() => reject(new Error(`ACP startSession timeout after ${timeoutMs}ms`)), timeoutMs);
-  });
-  await Promise.race([backend.startSession(), timeoutPromise]).finally(() => {
-    if (timerId !== null) clearTimeout(timerId);
-  });
+  await startAcpProbeSession(params);
 
   return normalizeAcpModesSnapshot(
     backend.getSessionModeState?.()?.availableModes,
@@ -172,6 +171,7 @@ export async function probeModesFromAcpBackend(params: {
 
 export async function probeAgentModesBestEffort(params: {
   agentId: CatalogAgentLookupId;
+  registrySnapshot?: Parameters<typeof withPreflightSessionControlsProbeEnvironment>[0]['registrySnapshot'];
   catalogEntry?: AgentCatalogEntry | null;
   runtimeCacheKey?: string;
   signal?: AbortSignal;
@@ -185,15 +185,21 @@ export async function probeAgentModesBestEffort(params: {
   accountSettings?: Readonly<Record<string, unknown>> | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  secretSources?: Parameters<typeof probeConfiguredAcpBackend>[0]['secretSources'];
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
+  acquireEnvironment?: PreflightSessionControlsProbeParams['acquireEnvironment'];
+  commandArgsSuffix?: readonly string[];
+  modelId?: string;
   connectedServiceSelectionCacheKey?: string | null;
   profileCacheKey?: string | null;
 }): Promise<ProbedAgentModesResult> {
   const nowMs = Date.now();
-  const cwd = typeof params.cwd === 'string' && params.cwd.trim().length > 0 ? params.cwd.trim() : process.cwd();
+  const env = params.env ?? sessionProcessEnvironment();
+  const cwd = typeof params.cwd === 'string' && params.cwd.trim().length > 0 ? params.cwd.trim() : sessionWorkingDirectory();
   const probeVariant = await resolveAgentProbeVariant({
     agentId: params.agentId,
     catalogEntry: params.catalogEntry,
@@ -205,7 +211,7 @@ export async function probeAgentModesBestEffort(params: {
     accountSettings: params.accountSettings,
     acpCatalogSnapshot: params.acpCatalogSnapshot,
     pluginSettings: params.pluginSettings,
-    env: params.env,
+    env,
   });
   const cacheKey = buildAgentProbeCacheKey({
     agentId: params.agentId,
@@ -214,6 +220,7 @@ export async function probeAgentModesBestEffort(params: {
     variant: probeVariant,
     connectedServiceSelection: params.connectedServiceSelectionCacheKey,
     profile: params.profileCacheKey,
+    modelId: params.modelId,
   });
 
   const cached = agentModesProbeCache.get(cacheKey);
@@ -225,10 +232,10 @@ export async function probeAgentModesBestEffort(params: {
     if (cached2?.kind === 'success' && agentModesProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = buildStatic(params.agentId);
-    const preflightAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry);
+    const preflightAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry).catch(() => null);
     // A declared preflight hook resolves and checks its own executable; its
     // transport may differ from the Agent's interactive CLI.
-    if (!preflightAdapter?.probeModesRaw && shouldFailClosedForMissingCli(params)) {
+    if (!preflightAdapter?.probeModesRaw && shouldFailClosedForMissingCli({ ...params, env })) {
       const unavailable = buildUnavailable(params.agentId);
       agentModesProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_MODES_FAILURE_TTL_MS });
       return unavailable;
@@ -239,14 +246,17 @@ export async function probeAgentModesBestEffort(params: {
     if (preflightAdapter?.probeModesRaw) {
       const probePreflightModesOnce = async (): Promise<ProbedAgentMode[] | null> => {
         const modesRaw = await withPreflightSessionControlsProbeEnvironment({
+          registrySnapshot: params.registrySnapshot ?? readCurrentContributionRegistry(),
+          catalogEntry: params.catalogEntry,
           agentId: params.agentId,
-          processEnv: params.env ?? process.env,
-          materializedEnv: params.materializedEnv,
-        }, async ({ env }) => await preflightAdapter.probeModesRaw!({
+          processEnv: env,
+          materializedEnv: params.materializedEnv, acquireEnvironment: params.acquireEnvironment,
+        }, async ({ env, acquireEnvironment }) => await preflightAdapter.probeModesRaw!({
           backendTarget: params.backendTarget,
           ...(params.signal ? { signal: params.signal } : {}),
           ...(params.deadlineSignal ? { deadlineSignal: params.deadlineSignal } : {}),
           ...(params.cleanupScope ? { cleanupScope: params.cleanupScope } : {}),
+          commandArgsSuffix: params.commandArgsSuffix,
           runtimeDescriptorV1: params.runtimeDescriptorV1,
           runtimeKindOverride: params.runtimeKindOverride,
           probeKind: 'modes',
@@ -255,6 +265,7 @@ export async function probeAgentModesBestEffort(params: {
           accountSettings: params.accountSettings ?? null,
           pluginSettings: params.pluginSettings,
           env,
+          acquireEnvironment,
         })).catch(() => null);
         return normalizeDynamicModes(modesRaw);
       };
@@ -286,7 +297,9 @@ export async function probeAgentModesBestEffort(params: {
         credentials: params.credentials,
         acpCatalogSnapshot: params.acpCatalogSnapshot,
         savedSecretOperationContext: params.savedSecretOperationContext,
-        processEnv: params.env,
+        machineAdmission: params.machineAdmission,
+        secretSources: params.secretSources,
+        processEnv: env, acquireEnvironment: params.acquireEnvironment,
         signal: params.signal,
         cleanupScope: params.cleanupScope,
         onBackend: async (backend) => await probeModesFromAcpBackend({ backend, timeoutMs }).catch(() => null),

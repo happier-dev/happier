@@ -1,0 +1,6 @@
+{
+    "name": "happier-network-path",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Default network path events for native Home reachability."
+}

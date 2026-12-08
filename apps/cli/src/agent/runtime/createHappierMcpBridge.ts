@@ -1,96 +1,87 @@
-import type { HappyMcpSessionClient } from '@/mcp/startHappyServer'
-import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand'
+import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1'
+import type { HappyMcpSessionClient, HappyMcpServerStartupPhase } from '@/mcp/startHappyServer'
+import { resolveAgentSessionHolderExecutablePath } from '@/subprocess/supervision/sessionHolder'
+import { readSessionTargetPlacement, resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay'
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope'
 import type { McpServerConfig } from '@/agent'
 import type { StoredCredentials } from '@/persistence'
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider'
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller'
+import { SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpUnavailableError, supportsSessionMcpLocalTransport, type SessionMcpLocalContext, type SessionMcpLocalTransportOptions } from '@/mcp/runtime/sessionMcpLocalTransport'
+import { SESSION_MCP_BEARER_ENV, SESSION_MCP_REGISTRATION_ENV, sessionMcpRegistrationId } from '@/mcp/runtime/sessionMcpLocalContext'
+import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge'
+import type { startHappyServer } from '@/mcp/startHappyServer'
 import type {
   AccountSettings,
   ActionId,
   ActionExecutorDeps,
-  ActionsSettingsV1,
   SessionRunPromptReadActionIdV1,
 } from '@happier-dev/protocol'
 
-function isTruthyEnvFlag(raw: string | undefined): boolean {
-  const normalized = (raw ?? '').trim().toLowerCase()
-  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'y'
-}
-
-function serializeActionSettingsForEnv(
-  accountSettings: AccountSettings | null | undefined,
-  scopedActionSettings?: ActionsSettingsV1,
-): string | null {
-  const actionSettings = scopedActionSettings
-    ?? (accountSettings?.actionsSettingsV1 as ActionsSettingsV1 | undefined)
-  if (actionSettings) {
-    try {
-      return JSON.stringify(actionSettings)
-    } catch {
-      return null
-    }
-  }
-
-  const actionSettingsEnv = process.env.HAPPIER_ACTIONS_SETTINGS_V1
-  return typeof actionSettingsEnv === 'string' && actionSettingsEnv.length > 0 ? actionSettingsEnv : null
-}
-
-function withActionSettingsEnv(
-  config: McpServerConfig,
-  accountSettings?: AccountSettings | null,
-  scopedActionSettings?: ActionsSettingsV1,
+/**
+ * Every Session MCP registration has a private context (socket or Windows loopback + bearer). Agents
+ * launch the native relay mode of the shipped holder, which pipes MCP stdio to the Session's
+ * endpoint; this host serves every tool in-process (no per-Session bridge process). The relay
+ * reads its context file path and registration bearer; it starts no tools and reads no settings.
+ */
+export function resolveHappierMcpServerConfig(
+  server: Readonly<{ localContext?: SessionMcpLocalContext; contextFilePath?: string }>,
+  managedHappierBinaryPath?: string,
 ): McpServerConfig {
-  const actionSettings = serializeActionSettingsForEnv(accountSettings, scopedActionSettings)
-  if (typeof actionSettings !== 'string' || actionSettings.length === 0) {
-    return config
+  if (!server.localContext) throw new SessionMcpUnavailableError()
+  // An isolated Agent's context file is placed by its launch materialization (`resolveRunnerMcpServers`).
+  // The relay's bearer selects its registration when a Session and its Runs share a Unix socket;
+  // Windows loopback also requires it. It rides only this MCP client config (never the context file or the Agent env).
+  // In a placed Session the relay uses the context of the holder it runs under in the target, which
+  // admits by that holder's own Agent-tree proof; this Machine's bearer never crosses.
+  const contextFilePath = resolveSessionAgentMcpContextFile(server.contextFilePath)
+  const placed = readSessionTargetPlacement(sessionProcessEnvironment()) !== null
+  const relayEnvironment: Readonly<Record<string, string>> = placed ? {
+    [SESSION_MCP_REGISTRATION_ENV]: sessionMcpRegistrationId(server.localContext),
+  } : {
+    ...(contextFilePath ? { [SESSION_MCP_CONTEXT_FILE_ENV]: contextFilePath } : {}),
+    [SESSION_MCP_BEARER_ENV]: server.localContext.bearerToken,
   }
-
-  return {
-    ...config,
-    env: {
-      ...(config.env ?? {}),
-      HAPPIER_ACTIONS_SETTINGS_V1: actionSettings,
-    },
-  }
+  return { command: resolveAgentSessionHolderExecutablePath(managedHappierBinaryPath), args: ['mcp-relay'],
+    ...(relayEnvironment ? { env: relayEnvironment } : {}) }
 }
 
-async function resolveHappierMcpServerConfig(
-  url: string,
-  _commandMode: 'direct-script' | 'current-process',
-  accountSettings?: AccountSettings | null,
-  scopedActionSettings?: ActionsSettingsV1,
-): Promise<McpServerConfig> {
-  const config = await resolveNodeBackedMcpServerCommand({
-    distEntrypointSegments: ['mcp', 'bridges', 'happierMcpStdioBridge.mjs'],
-    sourceEntrypointSegments: ['mcp', 'bridges', 'happierMcpStdioBridge.ts'],
-    args: ['--url', url],
-    preferSourceEntrypoint: isTruthyEnvFlag(process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT),
-  })
-  return withActionSettingsEnv(config, accountSettings, scopedActionSettings)
+type HappierMcpBridgeOptions = {
+  localTransport?: SessionMcpLocalTransportOptions
+  managedNativeMcp?: boolean
+  managedNativeOnly?: boolean
+  managedHappierBinaryPath?: string
+  sessionMetadata?: unknown
+  sessionToolsBridge?: SessionMcpCustomToolsBridge
+  commandMode?: 'direct-script' | 'current-process'
+  mcpToolCallIdMetaKey?: string
+  sessionCredentials?: StoredCredentials | null
+  credentials?: StoredCredentials | null
+  isCredentialCurrent?: () => boolean | Promise<boolean>
+  authorityScope?: 'account' | 'session'
+  sessionList?: ActionExecutorDeps['sessionList']
+  accountSettings?: AccountSettings | null
+  getAccountSettings?: (() => AccountSettings | null) | null
+  actionsSettingsProvider?: RuntimeActionSettingsProvider
+  requiredDirectActionIds?: readonly ActionId[]
+  pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
+  onStartupPhase?: (phase: 'module_load' | HappyMcpServerStartupPhase, startedAt: number) => void
 }
+
+type ManagedRelayRegistration = Awaited<ReturnType<typeof startHappyServer>>['registerManagedRelay'];
 
 export async function createHappierMcpBridge(
   session: HappyMcpSessionClient,
-  opts: {
-    commandMode?: 'direct-script' | 'current-process'
-    mcpToolCallIdMetaKey?: string
-    sessionCredentials?: StoredCredentials | null
-    credentials?: StoredCredentials | null
-    isCredentialCurrent?: () => boolean | Promise<boolean>
-    authorityScope?: 'account' | 'session'
-    sessionList?: ActionExecutorDeps['sessionList']
-    accountSettings?: AccountSettings | null
-    getAccountSettings?: (() => AccountSettings | null) | null
-    actionsSettingsProvider?: RuntimeActionSettingsProvider
-    requiredDirectActionIds?: readonly ActionId[]
-    pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
-  } = {},
+  opts: HappierMcpBridgeOptions = {},
 ): Promise<{
   happierMcpServer: {
     url: string
+    localContext?: SessionMcpLocalContext
+    contextFilePath?: string
     supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[]
     readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>
-    stop: () => void
+    registerManagedRelay?: ManagedRelayRegistration
+    stop: () => Promise<void>
   }
   mcpServers: Record<string, McpServerConfig>
 }> {
@@ -99,31 +90,35 @@ export async function createHappierMcpBridge(
 
 export async function createHappierMcpBridgeWithOptions(
   session: HappyMcpSessionClient,
-  opts: {
-    commandMode?: 'direct-script' | 'current-process'
-    mcpToolCallIdMetaKey?: string
-    sessionCredentials?: StoredCredentials | null
-    credentials?: StoredCredentials | null
-    isCredentialCurrent?: () => boolean | Promise<boolean>
-    authorityScope?: 'account' | 'session'
-    sessionList?: ActionExecutorDeps['sessionList']
-    accountSettings?: AccountSettings | null
-    getAccountSettings?: (() => AccountSettings | null) | null
-    actionsSettingsProvider?: RuntimeActionSettingsProvider
-    requiredDirectActionIds?: readonly ActionId[]
-    pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease
-  } = {},
+  opts: HappierMcpBridgeOptions = {},
 ): Promise<{
   happierMcpServer: {
     url: string
+    localContext?: SessionMcpLocalContext
+    contextFilePath?: string
     supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[]
     readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>
-    stop: () => void
+    registerManagedRelay?: ManagedRelayRegistration
+    stop: () => Promise<void>
   }
   mcpServers: Record<string, McpServerConfig>
 }> {
-  const { startHappyServer } = await import('@/mcp/startHappyServer')
+  const happierToolsEnabled = !opts.managedNativeOnly && isSessionHappierToolsEnabled(opts.sessionMetadata ?? session.getMetadataSnapshot?.())
+  if (!happierToolsEnabled && !opts.localTransport && !opts.managedNativeMcp) {
+    return { happierMcpServer: { url: '', supportedSessionReadActions: [],
+      readToolNames: async () => [], stop: async () => {} }, mcpServers: {} }
+  }
+  const moduleLoadStartedAt = performance.now()
+  const { startHappyServer } = await import('@/mcp/startHappyServer').finally(() => {
+    opts.onStartupPhase?.('module_load', moduleLoadStartedAt)
+  })
   const happierMcpServer = await startHappyServer(session, {
+    happierToolsEnabled,
+    managedNativeOnly: opts.managedNativeMcp && !happierToolsEnabled && !opts.localTransport,
+    onStartupPhase: opts.onStartupPhase,
+    ...(opts.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
+    ...(opts.localTransport ? { localTransport: opts.localTransport }
+      : supportsSessionMcpLocalTransport() && process.getuid ? { localTransport: { agentUid: process.getuid() } } : {}),
     mcpToolCallIdMetaKey: opts.mcpToolCallIdMetaKey,
     sessionCredentials: opts.sessionCredentials ?? opts.credentials ?? null,
     credentials: opts.credentials ?? null,
@@ -142,15 +137,12 @@ export async function createHappierMcpBridgeWithOptions(
       ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
       : {}),
   })
-  const commandMode = opts.commandMode ?? 'direct-script'
-  const scopedActionSettings = opts.actionsSettingsProvider?.getActionsSettings()
-  const mcpServers: Record<string, McpServerConfig> = {
-    happier: await resolveHappierMcpServerConfig(
-      happierMcpServer.url,
-      commandMode,
-      opts.accountSettings ?? null,
-      scopedActionSettings,
-    ),
+  let mcpServers: Record<string, McpServerConfig>
+  try {
+    mcpServers = happierToolsEnabled ? { happier: resolveHappierMcpServerConfig(happierMcpServer, opts.managedHappierBinaryPath) } : {}
+  } catch (error) {
+    await happierMcpServer.stop()
+    throw error
   }
 
   return {

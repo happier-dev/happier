@@ -1,7 +1,9 @@
 export const CLAUDE_HOOK_SUPPORTED_VERSION_FIXTURE = '2.1.217' as const;
 export const CLAUDE_HOOK_UNSUPPORTED_VERSION_FIXTURES = Object.freeze([
+    '1.0.37',
     '2.1.216',
-    '2.1.218',
+    '2.1.217-rc.1 (Claude Code)',
+    'unknown 9.0.0',
     'unknown',
 ]);
 

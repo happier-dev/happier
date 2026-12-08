@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { bundledUsageModelPriceCatalog, parseLiteLlmModelPriceCatalog, resolveUsageModelPrice, UsageModelPriceOverridesV1Schema } from './usageModelPriceCatalog.js';
+import { bundledUsageModelPriceCatalog, BUNDLED_USAGE_MODEL_PRICE_REVISION, canonicalUsageModelPriceId, parseLiteLlmModelPriceCatalog, resolveUsageModelPrice, UsageModelPriceOverridesV1Schema } from './usageModelPriceCatalog.js';
 import { estimateUsageModelCost, repriceUsageAnalyticsResponse } from './usageCost.js';
 import { UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
+import { UsageModelPriceCatalogSchema } from './usageModelPriceSchemas.js';
+import { LITELLM_BUNDLED_SNAPSHOT } from './usageModelPriceSnapshot.js';
 
 describe('canonical model price catalog', () => {
+  it('publishes the vendored revision without loading catalog data in projection consumers', () => {
+    expect(BUNDLED_USAGE_MODEL_PRICE_REVISION).toBe(bundledUsageModelPriceCatalog.provenance.revision);
+  });
+  it('publishes the vendored snapshot as a valid catalog without re-parsing it on every load', () => {
+    expect(UsageModelPriceCatalogSchema.parse(LITELLM_BUNDLED_SNAPSHOT)).toEqual(LITELLM_BUNDLED_SNAPSHOT);
+    expect(bundledUsageModelPriceCatalog.models).toBe(LITELLM_BUNDLED_SNAPSHOT.models);
+  });
+  it('treats synthetic transcript sentinels as no model while preserving exact real model ids', () => {
+    expect(canonicalUsageModelPriceId(' <synthetic> ')).toBeNull();
+    expect(canonicalUsageModelPriceId('third-party/MODEL-snapshot')).toBe('third-party/MODEL-snapshot');
+    const rates = { kind: 'rates' as const, inputUsdPerMillion: 0, outputUsdPerMillion: 0 };
+    expect(resolveUsageModelPrice('<synthetic>', bundledUsageModelPriceCatalog, { '<synthetic>': rates })).toBeNull();
+    expect(resolveUsageModelPrice('custom', bundledUsageModelPriceCatalog,
+      { custom: { kind: 'map', modelId: '<synthetic>' } })).toBeNull();
+    expect(resolveUsageModelPrice('custom', bundledUsageModelPriceCatalog, { custom: rates })?.rates).toEqual(rates);
+  });
+
   it('retains exact vendor and extended-context tariffs before legacy fallback aliases', () => {
     const base = { inputUsdPerMillion: 3, outputUsdPerMillion: 15, provider: 'anthropic' };
     const extended = { ...base, inputUsdPerMillion: 6 };
@@ -47,24 +66,28 @@ describe('canonical model price catalog', () => {
       'gpt-5.4': rates };
     expect([alias, dated].map(id => estimateUsageModelCost(id, tokens, bundledUsageModelPriceCatalog, mapped)?.total))
       .toEqual([20, 20]);
-    expect(resolveUsageModelPrice('claude-haiku-4-5-20990101')).toBeNull();
-    expect(resolveUsageModelPrice('vertex_ai/claude-haiku-4-5')?.modelId).toBe('vertex_ai/claude-haiku-4-5');
+    expect(resolveUsageModelPrice('claude-haiku-4-5-20990101', bundledUsageModelPriceCatalog)).toBeNull();
+    expect(resolveUsageModelPrice('vertex_ai/claude-haiku-4-5', bundledUsageModelPriceCatalog)?.modelId).toBe('vertex_ai/claude-haiku-4-5');
   });
 
   it('projects standard text-token rates from the heterogeneous public file without inventing cache prices', () => {
     const catalog = parseLiteLlmModelPriceCatalog({ sample_spec: {}, model: { mode: 'chat', input_cost_per_token: 0.000002,
       output_cost_per_token: 0.00001, cache_read_input_token_cost: 0.0000002, input_cost_per_token_above_200k_tokens: 9 },
-      image: { mode: 'image_generation', input_cost_per_token: 1, output_cost_per_token: 2 } }, bundledUsageModelPriceCatalog.provenance);
+      image: { mode: 'image_generation', input_cost_per_token: 1, output_cost_per_token: 2 },
+      malformed: { mode: 'chat', input_cost_per_token: -1, output_cost_per_token: 1 },
+      ' ': { mode: 'chat', input_cost_per_token: 1, output_cost_per_token: 1 },
+    }, bundledUsageModelPriceCatalog.provenance);
     expect(Object.keys(catalog.models)).toEqual(['model']);
     expect(catalog.models.model).toMatchObject({ inputUsdPerMillion: 2, outputUsdPerMillion: 10 });
     expect(catalog.models.model?.cacheReadUsdPerMillion).toBeCloseTo(0.2);
+    expect(resolveUsageModelPrice('malformed', catalog)).toBeNull();
     const tokens = { total: 1_000_000, input: 0, output: 0, cacheRead: 0, cacheWrite: 1_000_000, reasoning: 0 };
     expect(estimateUsageModelCost('model', tokens, catalog)).toBeNull();
     expect(() => parseLiteLlmModelPriceCatalog({ model: { mode: 'chat', input_cost_per_token: -1, output_cost_per_token: 1 } }, catalog.provenance)).toThrow();
   });
 
   it('keeps unknown models unpriced and applies explicit mappings and overrides without fuzzy matching', () => {
-    expect(resolveUsageModelPrice('future-gpt-5.4')).toBeNull();
+    expect(resolveUsageModelPrice('future-gpt-5.4', bundledUsageModelPriceCatalog)).toBeNull();
     const overrides = UsageModelPriceOverridesV1Schema.parse({ custom: { kind: 'map', modelId: 'gpt-5.4' },
       'gpt-5.4': { kind: 'rates', inputUsdPerMillion: 7, outputUsdPerMillion: 11, cacheReadUsdPerMillion: 0 } });
     expect(resolveUsageModelPrice('custom', bundledUsageModelPriceCatalog, overrides)).toMatchObject({ source: 'mapping', modelId: 'gpt-5.4',

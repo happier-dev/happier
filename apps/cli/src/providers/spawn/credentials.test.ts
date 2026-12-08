@@ -1,3 +1,4 @@
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -12,6 +13,7 @@ import {
   resolveProviderCredentialPlaintext,
   resolveProviderCredentialReference,
 } from './credentials';
+import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 
 const key = new Uint8Array(32).fill(7);
 const encryptedValue = encryptSecretStringV1('secret-value', key, (length) => new Uint8Array(length).fill(3));
@@ -62,15 +64,58 @@ const accountSettings = {
 };
 
 describe('provider spawn credential resolution', () => {
+  it('consumes the operation materializer without rebuilding captured secret material', () => {
+    const resource = { ...sharedSecretResource, displayName: 'Vault provider key', relationship: 'owner' as const, capabilities: { use: true }, storedContent: sealSavedSecretResourceStoredContentV1({
+      resourceId: sharedSecretResource.resourceId, mode: 'plain', content: { v: 2, name: 'Vault provider key', kind: 'apiKey',
+        source: { kind: 'external', contribution: { pluginId: 'acme.vault', localId: 'main' }, account: 'account', reference: 'op://vault/item/field' } },
+    }) };
+    const materializer = createSavedSecretMaterializerV1({ resourceCatalogState: undefined, accountSettings: {}, settingsSecretsReadKeys: [], resources: [resource],
+      externalAcquisitions: new Map([[sharedSecretRef, { status: 'ready', value: 'shared-provider-value' }]]) });
+    const inspected = materializer.inspect(sharedSecretRef);
+    if (inspected.status !== 'ready') throw new Error('Expected admitted secret');
+    expect(resolveProviderCredentialPlaintext({
+      reference: { kind: 'apiKey', secretId: sharedSecretRef, secretRecordFingerprint: inspected.fingerprint },
+      accountSettings: {}, settingsSecretsReadKeys: [], savedSecretMaterializer: materializer,
+      connectionId: 'pc_gateway', machineId: 'machine-a',
+    })).toMatchObject({ ok: true, credential: { kind: 'apiKey', value: 'shared-provider-value' } });
+  });
+  it('requires every selected companion binding and refuses rotation or withdrawal of either secret', () => {
+    const base = { providerSettings: settings(), accountSettings,
+      connectionId: 'pc_gateway', machineId: 'machine-a', credentialSlotId: 'apiKey', required: true,
+      additionalCredentials: [{ slotId: 'upstreamKey' }] };
+    expect(resolveProviderCredentialReference(withSavedSecretMaterializer(base))).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    const pairedAccountSettings = { secrets: accountSettings.secrets.map(secret => secret.id === 'secret-account'
+      ? { ...secret, encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('upstream-secret-value', key, length => new Uint8Array(length).fill(5)) } }
+      : secret) };
+    const withCompanion = { ...base, accountSettings: pairedAccountSettings, providerSettings: { ...settings(), secretBindingsByConnectionId: {
+      pc_gateway: { account: { apiKey: 'secret-account', upstreamKey: 'secret-account' },
+        byMachineId: { 'machine-a': { apiKey: 'secret-machine' } } },
+    } } };
+    const reference = resolveProviderCredentialReference(withSavedSecretMaterializer(withCompanion));
+    expect(reference).toMatchObject({ ok: true, reference: { additionalCredentials: [{ slotId: 'upstreamKey', secretId: 'secret-account' }] } });
+    if (!reference.ok) throw new Error('Expected both admitted references');
+    const materialize = (current: unknown, isCurrent = () => true) => resolveProviderCredentialPlaintext(withSavedSecretMaterializer({
+      reference: reference.reference, accountSettings: current, settingsSecretsReadKeys: [key],
+      connectionId: 'pc_gateway', machineId: 'machine-a', isCurrent,
+    }));
+    expect(materialize(pairedAccountSettings)).toMatchObject({ ok: true, credential: {
+      value: 'secret-value', additionalCredentials: [{ slotId: 'upstreamKey', value: 'upstream-secret-value' }],
+    } });
+    expect(materialize({ secrets: accountSettings.secrets.filter(secret => secret.id !== 'secret-account') }))
+      .toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+    expect(materialize(accountSettings)).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+    expect(materialize(accountSettings, () => false)).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+  });
+
   it('selects the machine binding before account binding and fingerprints ciphertext without decrypting', () => {
-    const result = resolveProviderCredentialReference({
+    const result = resolveProviderCredentialReference(withSavedSecretMaterializer({
       providerSettings: settings(),
       accountSettings,
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
       credentialSlotId: 'apiKey',
       required: true,
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: true,
@@ -83,27 +128,27 @@ describe('provider spawn credential resolution', () => {
   });
 
   it('returns explicit no-auth for an optional unbound credential', () => {
-    expect(resolveProviderCredentialReference({
+    expect(resolveProviderCredentialReference(withSavedSecretMaterializer({
       providerSettings: { ...settings(), secretBindingsByConnectionId: {} },
       accountSettings,
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
       credentialSlotId: 'apiKey',
       required: false,
-    })).toEqual({ ok: true, reference: { kind: 'none' } });
+    }))).toEqual({ ok: true, reference: { kind: 'none' } });
   });
 
   it('fails before decryption when a required binding or persisted ciphertext is missing', () => {
-    expect(resolveProviderCredentialReference({
+    expect(resolveProviderCredentialReference(withSavedSecretMaterializer({
       providerSettings: { ...settings(), secretBindingsByConnectionId: {} },
       accountSettings,
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
       credentialSlotId: 'apiKey',
       required: true,
-    })).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    }))).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
 
-    expect(resolveProviderCredentialReference({
+    expect(resolveProviderCredentialReference(withSavedSecretMaterializer({
       providerSettings: settings(),
       accountSettings: {
         secrets: [{ id: 'secret-machine', encryptedValue: { _isSecretValue: true, value: 'plaintext-only' } }],
@@ -112,36 +157,36 @@ describe('provider spawn credential resolution', () => {
       machineId: 'machine-a',
       credentialSlotId: 'apiKey',
       required: true,
-    })).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    }))).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
   });
 
   it('decrypts only the exact previously fingerprinted record and rejects rotation races', () => {
-    const referenceResult = resolveProviderCredentialReference({
+    const referenceResult = resolveProviderCredentialReference(withSavedSecretMaterializer({
       providerSettings: settings(), accountSettings, connectionId: 'pc_gateway', machineId: 'machine-a',
       credentialSlotId: 'apiKey', required: true,
-    });
+    }));
     if (!referenceResult.ok) throw new Error('Expected reference');
 
-    expect(resolveProviderCredentialPlaintext({
+    expect(resolveProviderCredentialPlaintext(withSavedSecretMaterializer({
       reference: referenceResult.reference,
       accountSettings,
       settingsSecretsReadKeys: [key],
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
-    })).toEqual({ ok: true, credential: { kind: 'apiKey', value: 'secret-value' } });
+    }))).toEqual({ ok: true, credential: { kind: 'apiKey', value: 'secret-value' } });
 
-    expect(resolveProviderCredentialPlaintext({ reference: referenceResult.reference, accountSettings,
+    expect(resolveProviderCredentialPlaintext(withSavedSecretMaterializer({ reference: referenceResult.reference, accountSettings,
       settingsSecretsReadKeys: [key], connectionId: 'pc_gateway', machineId: 'machine-a', isCurrent: () => false,
-    })).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+    }))).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
 
     const rotated = encryptSecretStringV1('rotated', key, (length) => new Uint8Array(length).fill(4));
-    expect(resolveProviderCredentialPlaintext({
+    expect(resolveProviderCredentialPlaintext(withSavedSecretMaterializer({
       reference: referenceResult.reference,
       accountSettings: { secrets: [{ id: 'secret-machine', encryptedValue: { _isSecretValue: true, encryptedValue: rotated } }] },
       settingsSecretsReadKeys: [key],
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
-    })).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+    }))).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
   });
 
   it('captures and materializes a shared Saved Secret through the canonical catalog', () => {
@@ -151,7 +196,7 @@ describe('provider spawn credential resolution', () => {
         pc_gateway: { account: { apiKey: sharedSecretRef }, byMachineId: {} },
       },
     };
-    const referenceResult = resolveProviderCredentialReference({
+    const referenceResult = resolveProviderCredentialReference(withSavedSecretMaterializer({
       providerSettings,
       accountSettings: { secrets: [] },
       savedSecretResources: [sharedSecretResource],
@@ -159,29 +204,29 @@ describe('provider spawn credential resolution', () => {
       machineId: 'machine-a',
       credentialSlotId: 'apiKey',
       required: true,
-    });
+    }));
     expect(referenceResult).toMatchObject({
       ok: true,
       reference: { kind: 'apiKey', secretId: sharedSecretRef },
     });
     if (!referenceResult.ok) throw new Error('Expected shared Saved Secret reference');
 
-    expect(resolveProviderCredentialPlaintext({
+    expect(resolveProviderCredentialPlaintext(withSavedSecretMaterializer({
       reference: referenceResult.reference,
       accountSettings: { secrets: [] },
       savedSecretResources: [sharedSecretResource],
       settingsSecretsReadKeys: [],
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
-    })).toEqual({ ok: true, credential: { kind: 'apiKey', value: 'shared-provider-value' } });
+    }))).toEqual({ ok: true, credential: { kind: 'apiKey', value: 'shared-provider-value' } });
 
-    expect(resolveProviderCredentialPlaintext({
+    expect(resolveProviderCredentialPlaintext(withSavedSecretMaterializer({
       reference: referenceResult.reference,
       accountSettings: { secrets: [] },
       savedSecretResources: [{ ...sharedSecretResource, revision: 2 }],
       settingsSecretsReadKeys: [],
       connectionId: 'pc_gateway',
       machineId: 'machine-a',
-    })).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+    }))).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
   });
 });

@@ -1,17 +1,27 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
+import { ProjectsListOutputV1Schema } from '../../projects/projectListProjectionV1.js';
 import { ProjectContextUpdateInputV1Schema, ProjectContextUpdateOutputV1Schema } from '../../projects/projectContextV1.js';
 import { ProjectVisibilitySetInputV1Schema, ProjectVisibilitySetOutputV1Schema } from '../../projects/projectVisibilityV1.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../../projects/projectOrganizationV1.js';
+import { ProjectSetupSetInputV1Schema, ProjectSetupSetOutputV1Schema } from '../../projects/projectSetupSetV1.js';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../../projects/projectSetupV1.js';
+import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as SETUP_CHILD } from '../projectActionIdsV1.js';
 import { ProjectWorkspaceUpdateInputV1Schema, ProjectWorkspaceUpdateOutputV1Schema, ProjectWorkspaceForgetInputV1Schema, ProjectWorkspaceForgetOutputV1Schema } from '../../projects/projectWorkspaceActionsV1.js';
-import { z } from 'zod/mini';
+import { ProjectServicesPinInputV1Schema, ProjectServicesPinOutputV1Schema } from '../../projects/projectServicesActionsV1.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
+import { actionInputServerId } from './definition.js';
+import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '../actionIds.js';
+import { ProjectSessionDefaultsGetInputV1Schema, ProjectSessionDefaultsGetOutputV1Schema } from '../../projects/loadManagedSessionDefaultsContextV1.js';
+import type { HostReviewedChildrenPlanV1 } from '../executor/types.js';
 
 
 export const PathsListRecentInputSchema = lazyZodSchema(() => z.looseObject({
   machineId: z.optional(z.string().check(z.minLength(1))),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(50))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1))),
 }));
 
 /**
@@ -29,11 +39,64 @@ export const ProjectsListInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(z.string().check(z.minLength(1))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
   includeHidden: z.optional(z.boolean()),
+  /** Also list folders only a Session brought, not yet added by the person ("From your sessions"). */
+  includeUnlisted: z.optional(z.boolean()),
 }));
 
-export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
+function createProjectContextActionSpecs() {
+  return Object.freeze([
   {
-    id: 'paths.list_recent', approval: {result: 'required'},
+    id: PROJECT_SETUP_SET_ACTION_ID_V1, approval: { result: 'required' }, title: 'Change Project setup',
+    hostReviewedChildren: (input: unknown): HostReviewedChildrenPlanV1['children'] => {
+      const { intent, workspace } = ProjectSetupSetInputV1Schema.parse(input);
+      return [
+        { action: SETUP_CHILD.artifactRead, role: SETUP_CHILD.artifactRead },
+        ...(intent.kind === 'accept' ? [{ action: SETUP_CHILD.sourceRead, role: SETUP_CHILD.sourceRead,
+          scopeInput: { sourceId: intent.sourceId } }] : []),
+        { action: SETUP_CHILD.inspect, role: SETUP_CHILD.inspect, scopeInput: {
+          workspace, read: { kind: 'editor', target: 'repository' },
+        } },
+        { action: SETUP_CHILD.artifactCreate, role: SETUP_CHILD.artifactCreate,
+          scopeInput: { header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1 } } },
+      ];
+    },
+    description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.',
+    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    automationPrimarySubject: { kind: 'project', field: 'projectRef' },
+    approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectSetupSetInputV1Schema.parse(input).projectRef }] }) },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'projects_setup_set', voiceClientToolName: 'projects_setup_set' },
+    cli: { commands: [{ path: ['projects', 'setup', 'set'], visibility: 'canonical' }] },
+    inputSchema: lazyZodSchema(() => ProjectSetupSetInputV1Schema), outputSchema: lazyZodSchema(() => ProjectSetupSetOutputV1Schema),
+    invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSetupSetInputV1Schema), input => input.projectRef.serverId),
+    inputHints: { fields: [
+      { path: 'projectRef', title: 'Qualified Project', widget: 'json', required: true },
+      { path: 'workspace', title: 'Accepted checkout', widget: 'json', required: true },
+      { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
+      { path: 'intent', title: 'Shared selection or personal edit', widget: 'json', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Read Project Session defaults',
+    description: 'Read the selected Project private defaults, its admitted linked Source defaults and the effective Team or Home context.',
+    sideEffectClass: 'read', safety: 'safe', executionPlacement: 'account', placements: [],
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'projects_session_defaults_get', voiceClientToolName: 'projects_session_defaults_get' },
+    cli: { commands: [{ path: ['projects', 'session-defaults', 'get'], visibility: 'canonical' }] },
+    inputSchema: lazyZodSchema(() => ProjectSessionDefaultsGetInputV1Schema),
+    invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSessionDefaultsGetInputV1Schema),
+      input => input.projectRef?.serverId ?? input.sourceRef!.serverId),
+    outputSchema: lazyZodSchema(() => ProjectSessionDefaultsGetOutputV1Schema),
+    inputHints: { fields: [
+      { path: 'projectRef', title: 'Selected Project', widget: 'json' },
+      { path: 'sourceRef', title: 'Linked Source', widget: 'json' },
+      { path: 'primaryTeamId', title: 'Primary Team', widget: 'text' },
+      { path: 'sharedTeamIds', title: 'Shared Teams', widget: 'json' },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'paths.list_recent', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List recent paths',
     sideEffectClass: 'read',
     description: 'List recent workspace directory handles (optionally filtered to a machine).',
@@ -63,6 +126,8 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'projects.context.update', approval: {result: 'required'},
+    automationPrimarySubject: { kind: 'project', field: 'target' },
+    approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectContextUpdateInputV1Schema.parse(input).target }] }) },
     title: 'Update Project context',
     description: 'Attach, detach, reorder or adjust one personal Project context entry at the reviewed organization row revision.',
     sideEffectClass: 'write',
@@ -70,11 +135,12 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     executionPlacement: 'account',
     placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    bindings: { mcpToolName: 'projects_context_update' },
+    bindings: { mcpToolName: 'projects_context_update', voiceClientToolName: 'projects_context_update' },
     cli: { commands: [{ path: ['projects', 'context', 'update'], visibility: 'canonical' }] },
     // Project owners and the catalog share an import cycle.
     // Publish deferred carriers, not values captured during that import cycle.
     inputSchema: lazyZodSchema(() => ProjectContextUpdateInputV1Schema),
+    invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectContextUpdateInputV1Schema), input => input.target.serverId),
     outputSchema: lazyZodSchema(() => ProjectContextUpdateOutputV1Schema),
     inputHints: { fields: [
       { path: 'target', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
@@ -83,8 +149,10 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'projects.organization.update', approval: {result: 'required'}, title: 'Update Project label',
-    description: 'Set or reset the private Project label at the reviewed organization row revision. A null label restores its baseline title; checkout labels and other organization fields are preserved.',
+    id: 'projects.organization.update', approval: {result: 'required'}, title: 'Update Project organization',
+    automationPrimarySubject: { kind: 'project', field: 'projectRef' },
+    approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectOrganizationUpdateInputV1Schema.parse(input).projectRef }] }) },
+    description: 'Set or reset the private Project label, a Saved Secret reference binding, or the personal Session defaults. Defaults use their own reviewed revision and are edited separately from metadata. A null value resets the selected field. Secret values are never accepted.',
     sideEffectClass: 'write', safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_organization_update', voiceClientToolName: 'projects_organization_update' },
@@ -94,11 +162,15 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     inputHints: { fields: [
       { path: 'projectRef', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
-      { path: 'label', title: 'Project label (null to reset)', widget: 'text', required: true },
+      { path: 'label', title: 'Project label (null to reset)', widget: 'text' },
+      { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
+      { path: 'sessionDefaults', title: 'Personal Session defaults and their expected revision (null defaults to clear)', widget: 'json' },
     ] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'projects.visibility.set', approval: {result: 'required'}, title: 'Hide or show a Project',
+    automationPrimarySubject: { kind: 'project', field: 'target' },
+    approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectVisibilitySetInputV1Schema.parse(input).target }] }) },
     description: 'Change visibility for one Home-qualified private Project at the observed organization row revision. Sessions and files remain unchanged.',
     sideEffectClass: 'write', safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -113,8 +185,8 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'projects.workspace.update', approval: {result: 'required'}, title: 'Update workspace label or pin',
-    description: 'Update only label and personal pin metadata for an accepted Home-qualified workspace. Checkout roots, files and Sessions remain unchanged.',
+    id: 'projects.workspace.update', approval: {result: 'required'}, title: 'Update workspace label, pin or Project',
+    description: 'Update the label, personal pin, or Project grouping of an accepted Home-qualified workspace. projectKey groups it with that Project; "self" separates it into its own Project. Checkout roots, files and Sessions remain unchanged.',
     sideEffectClass: 'write', safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_workspace_update', voiceClientToolName: 'projects_workspace_update' },
@@ -125,6 +197,21 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
       { path: 'workspaceId', title: 'Workspace id', prompt: 'Which workspace?', widget: 'text', required: true },
       { path: 'label', title: 'Label', widget: 'text' },
       { path: 'pinned', title: 'Pinned', widget: 'boolean' },
+      { path: 'projectKey', title: 'Group with Project (key), or "self" to separate', widget: 'text' },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'projects.services.pin', approval: {result: 'required'}, title: 'Pin or unpin a service',
+    description: 'Pin an Environment to the top of the person\'s Services column on a Home, or unpin it. Personal and private to the Account; the Environment, its deploys and other people\'s pins are unchanged. Returns the Home\'s pinned Environment ids, newest first.',
+    sideEffectClass: 'write', safety: 'safe', executionPlacement: 'account', placements: [],
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'projects_services_pin', voiceClientToolName: 'projects_services_pin' },
+    cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'services', 'pin'], visibility: 'canonical' }] },
+    inputSchema: ProjectServicesPinInputV1Schema, outputSchema: ProjectServicesPinOutputV1Schema,
+    inputHints: { fields: [
+      { path: 'serverId', title: 'Home id', widget: 'text', required: true },
+      { path: 'environmentId', title: 'Environment id', prompt: 'Which service?', widget: 'text', required: true },
+      { path: 'pinned', title: 'Pinned', widget: 'boolean', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -147,7 +234,7 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     title: 'List projects',
     sideEffectClass: 'read',
     description:
-      'List the account\'s persisted projects with each one\'s resolved hosting provider and worktrees.',
+      'List the projects the person added, with each one\'s resolved hosting provider and worktrees. Folders only a Session brought are listed with includeUnlisted (listed: false); add one with projects.visibility.set hidden:false.',
     safety: 'safe',
     executionPlacement: 'account',
     placements: [],
@@ -166,14 +253,16 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
         { path: 'machineId', title: 'Machine id', widget: 'text' },
         { path: 'limit', title: 'Limit', widget: 'text' },
         { path: 'includeHidden', title: 'Include hidden projects', widget: 'boolean' },
+        { path: 'includeUnlisted', title: 'Include folders from your sessions', widget: 'boolean' },
       ],
     },
-    outputSchema: StrictJsonValueSchema,
+    outputSchema: ProjectsListOutputV1Schema,
     inputSchema: ProjectsListInputSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'list'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'projects.open', approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: ['ui'] },
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
     title: 'Open a project',
     description: 'Prepare the selected checkout on the exact Machine and return its browse address without starting an Agent. Setup requires separate approval; client focus is optional and requires a mounted client.',
@@ -186,6 +275,16 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     cli: { commands: [{ path: ['projects', 'open'], visibility: 'canonical' }], acceptsServerId: true, requiresServerId: true },
     inputSchema: OpenProjectInputV1Schema,
     outputSchema: OpenProjectResultV1Schema,
+    approvalPresentation: { summary: (input: unknown) => {
+      const parsed = OpenProjectInputV1Schema.safeParse(input);
+      if (!parsed.success) return null;
+      const { source, machineId, materialization: choice } = parsed.data;
+      if (source.kind === 'source' && source.checkoutPath !== undefined) {
+        return `Attach ${source.selector.repository.nameWithOwner} at ${source.checkoutPath} on Machine ${machineId}. Project setup requires separate approval.`;
+      }
+      if (choice.kind !== 'clone') return null;
+      return `Clone on Machine ${parsed.data.machineId}. Destination folder: ${choice.destinationParentPath}; checkout: ${choice.destinationDirectoryName}. Project setup requires separate approval.`;
+    } },
     inputHints: {
       title: 'Open a project',
       fields: [
@@ -200,4 +299,7 @@ export const PROJECT_CONTEXT_ACTION_SPECS = Object.freeze([
     examples: { voice: { argsExample: '{"serverId":"{{serverId}}","machineId":"{{machineId}}","source":{"kind":"folder","path":"/workspace/project"},"materialization":{"kind":"attach"}}' } },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const PROJECT_CONTEXT_ACTION_SPECS: ReturnType<typeof createProjectContextActionSpecs> = lazyActionSpecArray(createProjectContextActionSpecs);
 

@@ -1,6 +1,6 @@
 import { listSessionAddressesForSessionIdFromLocalState, type SessionAddressLookupQueryState, type SessionAddressLookupState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { listServerProfiles, resolveServerProfileScopeId, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 type SessionRouteServerScopeParams = Readonly<Record<string, unknown>>;
 
@@ -83,6 +83,11 @@ export function buildScopedSessionRouteHref(params: BuildScopedSessionRouteHrefP
 
     const query = searchParams.toString();
     return query.length > 0 ? `${pathname}?${query}` : pathname;
+}
+
+/** The saved Homes as a Session route's Home decision reads them. */
+export function listSessionRouteHomeServerIds(): string[] {
+    return listServerProfiles().map(resolveServerProfileScopeId);
 }
 
 export function createSessionRouteServerScope(

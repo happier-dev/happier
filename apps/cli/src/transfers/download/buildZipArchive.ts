@@ -38,9 +38,9 @@ export async function buildZipArchive(input: Readonly<{
   const rootStats = await stat(input.sourcePath);
   const rootName = basename(input.sourcePath);
 
-  const addFile = async (filePath: string, entryPath: string): Promise<void> => {
-    const fileStats = await stat(filePath);
-    totalBytes += fileStats.size;
+  const addFile = async (filePath: string, entryPath: string, knownSizeBytes?: number): Promise<void> => {
+    const fileSize = knownSizeBytes ?? (await stat(filePath)).size;
+    totalBytes += fileSize;
     if (totalBytes > input.maxTotalBytes) {
       throw new Error('Zip exceeds total input size limit');
     }
@@ -61,9 +61,16 @@ export async function buildZipArchive(input: Readonly<{
         continue;
       }
 
+      // Skip symlinks and recurse into directories directly from Dirent when available (avoids redundant lstat).
+      if (entry.isSymbolicLink()) continue;
+
       const fullPath = join(dirPath, name);
       const relPath = relPrefix ? join(relPrefix, name) : name;
-      const entryPath = toZipEntryPath([rootName, relPath]);
+
+      if (entry.isDirectory()) {
+        await walkDir(fullPath, relPath);
+        continue;
+      }
 
       const linkStats = await lstat(fullPath);
       if (linkStats.isSymbolicLink()) continue;
@@ -73,13 +80,14 @@ export async function buildZipArchive(input: Readonly<{
         continue;
       }
       if (linkStats.isFile()) {
-        await addFile(fullPath, entryPath);
+        const entryPath = toZipEntryPath([rootName, relPath]);
+        await addFile(fullPath, entryPath, linkStats.size);
       }
     }
   };
 
   if (rootStats.isFile()) {
-    await addFile(input.sourcePath, toZipEntryPath([rootName]));
+    await addFile(input.sourcePath, toZipEntryPath([rootName]), rootStats.size);
   } else if (rootStats.isDirectory()) {
     await walkDir(input.sourcePath, '');
   } else {

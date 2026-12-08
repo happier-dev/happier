@@ -1,45 +1,94 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildUniversalPluginUiArtifacts } from '../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
-import { generateBundledPluginUiArtifacts, resolveBundledPluginUiArtifactsRetainedRoots,
+import { generateBundledPluginUiArtifacts, readBundledPluginUiArtifactsRetainedInventory,
   resolveBundledPluginUiArtifactsOutputPath, collectBundledPluginUiArtifactSources } from './generateBundledPluginUiArtifacts.mjs';
 import { createBundledPluginPublicationFailure } from '../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
-import { packageNameOfSpecifier, readWorkspacePackages, resolveWorkspaceSource } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { readSourcePluginUiBuildInputs } from '../../stack/scripts/utils/fs/workspaceBuildInputs.mjs';
+import { readWorkspacePackages, SOURCE_CONDITION } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { sourcePluginUiBuildOptions, SOURCE_PLUGIN_UI_IMPORT_CONDITIONS } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
+import { readSourcePluginUiBuildInputs, readSourcePluginUiBuildInputRecord, readSourcePluginUiInstalledIdentity,
+  readSourcePluginUiInstalledImports } from '../../stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 import { readBuildInputIdentity } from '../../../scripts/workspaces/buildInputConvergence.mjs';
-import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
+import { digestBuildInputRecordManifest, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../../stack/scripts/utils/fs/json.mjs';
-import { resolveDependencyRefreshMarkerPath } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
+
+/** Everything shared by all plugins that can change a compiled Plugin UI: the
+ * compiler's sources, the installed packages they import (by content), and the
+ * esbuild version. Lockfile, install marker and host manifests are not inputs:
+ * an unrelated dependency edit must not recompile every plugin. */
+export async function readSourcePluginUiCompilerIdentity({ compilerRepo = fileURLToPath(new URL('../../../', import.meta.url)), retainedCompilerInputs } = {}) {
+  const compilerPackages = await readWorkspacePackages(compilerRepo);
+  const compilerPackageInputs = new Map();
+  const compilerFiles = await readSourcePluginUiBuildInputs({ repoDir: compilerRepo, compiler: true,
+    packages: compilerPackages, packageInputs: compilerPackageInputs, retainedInputs: retainedCompilerInputs });
+  const installedImports = await readSourcePluginUiInstalledImports({ compiler: true, packageInputs: compilerPackageInputs });
+  const compilerInputs = await readSourcePluginUiBuildInputRecord({ repoDir: compilerRepo, files: compilerFiles,
+    installedImports, packages: compilerPackages, packageInputs: compilerPackageInputs });
+  const compilerIdentity = await readBuildInputIdentity({ sourceDir: compilerRepo, files: compilerFiles });
+  // Read the installed manifest, not require's module cache: long-lived
+  // preparation processes outlive a dependency refresh.
+  const esbuildVersion = JSON.parse(await readFile(createRequire(join(compilerRepo, 'packages/plugin-sdk/package.json'))
+    .resolve('esbuild/package.json'), 'utf8')).version;
+  return { compilerInputs, identity: [compilerIdentity, esbuildVersion,
+    readSourcePluginUiInstalledIdentity({ repoDir: compilerRepo, installedImports })] };
+}
+
+/**
+ * Validates a bundled build record's manifest once, here, with the runtime's canonical validator,
+ * and returns the digest the runtime compares before skipping its own validation
+ * (`readGeneratedPluginCompiledAccountResourceIdsSync`). An invalid manifest gets no digest, so the
+ * runtime keeps validating it.
+ */
+export async function attestBuildInputRecordManifest(manifest) {
+  const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+  return PluginManifestV2Schema.safeParse(manifest).success ? digestBuildInputRecordManifest(manifest) : undefined;
+}
 
 /** Reuse the universal UI artifact compiler and inventory owner without publishing
  * package dist or compiler projections. Callers publish a consumer-owned inventory
  * beside retained input roots, never the shared source-tree projection. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions = [], artifactOutputDirs = {}, artifactStoreDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
   const artifactRoots = {};
   const pluginManifests = {};
+  const outputDirs = { ...artifactOutputDirs };
   const compilationFailures = [];
-  const retainedRoots = resolveBundledPluginUiArtifactsRetainedRoots(retainedInventoryPath);
-  const producerRoots = resolveBundledPluginUiArtifactsRetainedRoots(resolveBundledPluginUiArtifactsOutputPath(repoRoot));
-  const compilerRepo = fileURLToPath(new URL('../../../', import.meta.url));
-  const compilerFiles = await readSourcePluginUiBuildInputs({ repoDir: compilerRepo, compiler: true });
-  const compilerIdentity = await readBuildInputIdentity({ sourceDir: compilerRepo, files: compilerFiles });
-  const esbuildVersion = createRequire(join(compilerRepo, 'packages/plugin-sdk/package.json'))('esbuild/package.json').version;
-  const dependencyInputs = await readJsonIfExists(resolveDependencyRefreshMarkerPath(compilerRepo));
+  const retainedInventory = readBundledPluginUiArtifactsRetainedInventory(retainedInventoryPath);
+  const producerInventory = readBundledPluginUiArtifactsRetainedInventory(resolveBundledPluginUiArtifactsOutputPath(repoRoot));
+  const retainedRoots = retainedInventory.roots;
+  const producerRoots = producerInventory.roots;
+  const retainedRecords = new Map();
+  for (const root of new Set([...retainedRoots.values(), ...producerRoots.values(), ...Object.values(artifactOutputDirs),
+    ...plugins.map(({ directory }) => join(repoRoot, 'packages/plugins', directory, 'dist/happier-plugin-ui'))])) {
+    retainedRecords.set(root, await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD)));
+  }
+  const retainedCompilerInputs = [...retainedRecords.values()].find(record => record?.compilerInputs)?.compilerInputs;
+  const { compilerInputs, identity: compilerIdentity } = await readSourcePluginUiCompilerIdentity({ retainedCompilerInputs });
   const packages = await readWorkspacePackages(repoRoot);
+  const buildOptions = await sourcePluginUiBuildOptions({ repoRoot, packages, resolveSourceImport,
+    sourceImportConditions: conditions });
   const successfulInputs = new Map();
-  // The successful compiler-input record travels with the retained graph. Its
-  // manifest is needed when evaluating the next declaration itself fails;
+  // The inventory retains the admitted declaration even when compiler-reuse
+  // metadata is absent. Prefer its original manifest when that metadata exists;
   // the inventory producer still revalidates the complete candidate below.
   const retainedInputs = new Map();
-  for (const root of new Set([...producerRoots.values(), ...retainedRoots.values()])) {
-    const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
-    if (record?.version === 2 && record.packageName && record.manifest?.id) {
-      retainedInputs.set(record.packageName, { root, manifest: record.manifest });
+  for (const inventory of [producerInventory, retainedInventory]) {
+    for (const declaration of inventory.declarations.values()) {
+      const root = inventory.roots.get(declaration.pluginId);
+      if (root && declaration.packageName && declaration.normalizedManifest?.id) {
+        retainedInputs.set(declaration.packageName, { root, manifest: declaration.normalizedManifest });
+      }
+    }
+    for (const root of new Set(inventory.roots.values())) {
+      const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
+      if (record?.version === 2 && record.packageName && record.manifest?.id) {
+        retainedInputs.set(record.packageName, { root, manifest: record.manifest });
+      }
     }
   }
   await mkdir(outputDir, { recursive: true });
+  const packageInputs = new Map();
   for (const { directory, manifest: suppliedManifest, loadManifest, uiArtifacts = true } of plugins) {
     let manifest;
     let candidates = [];
@@ -49,13 +98,23 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
     try {
       manifest = loadManifest ? await loadManifest() : suppliedManifest;
       pluginManifests[directory] = manifest;
-      if (!uiArtifacts) continue;
-      const manifestPath = join(outputDir, `${directory}.json`);
-      await writeFile(manifestPath, JSON.stringify(manifest));
+      if (!uiArtifacts) {
+        if (!artifactStoreDir) outputDirs[directory] ??= artifactOutputDir;
+        continue;
+      }
       candidates = [...new Set([artifactOutputDir, retainedRoots.get(manifest.id),
         producerRoots.get(manifest.id), join(projectRoot, 'dist/happier-plugin-ui')].filter(Boolean))];
-      const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages });
-      const options = [manifest, compilerIdentity, esbuildVersion, dependencyInputs, sourceImportConditions, 'happier-source', process.version, process.platform, process.arch];
+      // The compiler record includes the graph/resolver policy. Rediscover
+      // per-plugin membership when that policy changes rather than carrying
+      // an older, broader graph into every later source preparation.
+      const retainedInputs = candidates.map(root => retainedRecords.get(root))
+        .find(record => record?.compilerInputs?.identity === compilerInputs.identity)?.sourceInputs;
+      const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages, packageInputs,
+        resolveSourceImport: buildOptions.resolveSourceImport, retainedInputs, inputOptions: conditions });
+      const installedImports = await readSourcePluginUiInstalledImports({ pluginDirectory: directory, packageInputs });
+      const sourceInputs = await readSourcePluginUiBuildInputRecord({ repoDir: repoRoot, files, installedImports,
+        packages, packageInputs, inputOptions: conditions });
+      const options = [manifest, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
       const inputFingerprint = await readBuildInputIdentity({ sourceDir: repoRoot, files, options });
       for (const root of candidates) {
         const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
@@ -66,13 +125,15 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         break;
       }
       if (artifactRoots[directory]) {
-        successfulInputs.set(directory, { options, inputFingerprint, reusedRoot: artifactRoots[directory] });
+        successfulInputs.set(directory, { options, inputFingerprint, sourceInputs, reusedRoot: artifactRoots[directory] });
         continue;
       }
+      const manifestPath = join(outputDir, `${directory}.json`);
+      await writeJsonAtomic(manifestPath, manifest);
       const { artifactsRoot } = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath,
-        { outputDir: artifactOutputDir, exportConditions: ['happier-source'], resolveSourceImport });
+        { ...buildOptions, outputDir: artifactOutputDir });
       artifactRoots[directory] = artifactsRoot;
-      successfulInputs.set(directory, { options, inputFingerprint });
+      successfulInputs.set(directory, { options, inputFingerprint, sourceInputs });
     } catch (error) {
       const retained = retainedInputs.get(packageName);
       if (retained) {
@@ -89,33 +150,44 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       // selects only a candidate whose manifest and complete graph validate.
       artifactRoots[directory] = candidates;
       // Finite runtime construction collects these roots even when UI is
-      // unavailable. Absence of a manifest keeps artifact admission closed.
+      // unavailable, including the consumer-owned root it named for this
+      // plugin. Absence of a manifest keeps artifact admission closed.
       await mkdir(artifactOutputDir, { recursive: true });
+      if (artifactOutputDirs[directory]) await mkdir(artifactOutputDirs[directory], { recursive: true });
     }
   }
   const result = await generateBundledPluginUiArtifacts({
-    repoRoot, outputPath, artifactRoots, artifactOutputDirs, artifactStoreDir,
+    repoRoot, outputPath, artifactRoots, artifactOutputDirs: outputDirs, artifactStoreDir,
     pluginManifests, compilationFailures, publicationMode: 'source',
   });
+  const publicationPackageInputs = new Map();
   for (const [directory, input] of successfulInputs) {
     if (result.pluginFailures.some((failure) => failure.packageName === `@happier-dev/plugins-${directory}`)) continue;
-    // An interactive source edit during compilation does not make the served
-    // graph unusable, but it cannot certify unchanged-input reuse next time.
-    const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages });
-    if (await readBuildInputIdentity({ sourceDir: repoRoot, files, options: input.options }) !== input.inputFingerprint) continue;
     const root = result.artifactRoots[directory] ?? artifactOutputDirs[directory] ?? artifactRoots[directory];
     // Borrowed producer roots stay read-only. Consumer-owned graphs can retain
     // their admitted manifest even when identical bytes were reused.
     if (input.reusedRoot && resolve(root) === input.reusedRoot && !artifactStoreDir && !artifactOutputDirs[directory]) continue;
+    // The runtime always needs the adopted graph's declaration. An edit during
+    // compilation only prevents this publication from certifying input reuse.
+    const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages,
+      packageInputs: publicationPackageInputs, resolveSourceImport: buildOptions.resolveSourceImport,
+      retainedInputs: input.sourceInputs, inputOptions: conditions });
+    const reusable = await readBuildInputIdentity({ sourceDir: repoRoot, files, options: input.options }) === input.inputFingerprint;
     const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
-    if (record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName) continue;
-    await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), { version: 2, fingerprint: input.inputFingerprint,
-      packageName: `@happier-dev/plugins-${directory}`, manifest: pluginManifests[directory] });
+    const manifestDigest = await attestBuildInputRecordManifest(pluginManifests[directory]);
+    if (reusable && record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName
+      && record.sourceInputs?.identity === input.sourceInputs.identity && record.compilerInputs?.identity === compilerInputs.identity
+      && record.manifestDigest === manifestDigest) continue;
+    await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), { version: 2,
+      packageName: `@happier-dev/plugins-${directory}`, manifest: pluginManifests[directory], ...(manifestDigest ? { manifestDigest } : {}),
+      ...(reusable ? { fingerprint: input.inputFingerprint, sourceInputs: input.sourceInputs, compilerInputs } : {}) });
   }
   for (const diagnostic of result.diagnostics) {
     const unavailable = result.pluginFailures.some((failure) => failure.pluginId === diagnostic.pluginId);
-    console.error(`[plugin:${diagnostic.pluginId}] ${diagnostic.code}: ${diagnostic.message} (${unavailable ? 'UI unavailable' : 'serving last-green UI'})`);
+    console.error(`[plugin:${diagnostic.pluginId}] ${diagnostic.code}: ${diagnostic.message} (${unavailable ? 'UI unavailable' : 'serving last-green UI; stale'})`);
   }
+  const reused = [...successfulInputs.values()].filter(input => input.reusedRoot).length;
+  console.error(`[source-ui] phase=plugin-ui-input-reuse visited=${plugins.length} compiled=${successfulInputs.size - reused} reused=${reused} failed=${compilationFailures.length}`);
   return result;
 }
 
@@ -125,10 +197,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   const options = JSON.parse(input);
-  const packages = await readWorkspacePackages(options.repoRoot);
-  const sourceImportConditions = ['react-native', 'browser'];
-  await prepareSourcePluginUiArtifacts({...options,sourceImportConditions,resolveSourceImport(specifier) {
-    return packages.has(packageNameOfSpecifier(specifier))
-      ? resolveWorkspaceSource(packages,specifier,{conditions:sourceImportConditions}) : undefined;
-  }});
+  await prepareSourcePluginUiArtifacts(options);
 }

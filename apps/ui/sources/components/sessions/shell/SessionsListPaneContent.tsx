@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { LeavingFoot } from '@/components/sessions/keepOrLetGo/LeavingFoot';
+import { LeavingSessionsProvider } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
+import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -9,12 +12,22 @@ import {
 import { ExternalSessionsEmptyState } from '@/components/sessions/shell/ExternalSessionsEmptyState';
 import { HiddenInactiveSessionsEmptyState } from '@/components/sessions/shell/HiddenInactiveSessionsEmptyState';
 import { SessionsListViewWithFilterController } from '@/components/sessions/shell/SessionsList';
+import {
+    SessionListAttentionInteractionContext,
+    useSessionListAttentionInteractionHeld,
+    useSessionListAttentionInteractionOwner,
+} from './useSessionListAttentionInteraction';
 import { SessionsListEmptyState } from '@/components/sessions/shell/SessionsListEmptyState';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
-import { useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { resolveSessionsListEmptyStateKind } from './resolveSessionsListEmptyStateKind';
-import { SessionListSkeletonRows } from './SessionListSkeletonRows';
+import { SessionListSidebarSkeletonRows } from './SessionListSkeletonRows';
+import { PhoneTabNavRowLine, usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { markLaunchDestinationBodyMounted, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { HomeHub } from '@/components/hub/HomeHub';
 import {
     normalizeSessionListSurfaceOwnership,
     type SessionListSurfaceOwnership,
@@ -27,19 +40,24 @@ import {
     type RetainedSessionListPaneState,
     updateRetainedSessionListPaneSurfaceRoutePathname,
 } from './sessionListPaneRetention';
-import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import {
     useSessionListViewFilterController,
     type SessionListViewFilterController,
 } from './search/useSessionListViewFilterController';
 
 type SessionsListPaneContentProps = Readonly<{
-    storageKind: SessionListStorageFilter;
     fallbackGuidanceVariant: SessionGettingStartedGuidanceVariant;
     pathname?: string;
     surfaceRoutePathname?: string;
     sessionListSurfaceDataActive?: boolean;
+    holdSpaceQuery?: boolean;
+    waitForInitialSpaces?: boolean;
     surfaceOwnership?: Partial<SessionListSurfaceOwnership>;
+    /**
+     * The column's own rows (pinned boards, its destinations). The list draws them under its title, which leads the
+     * column on the shell's title row; an empty list, with no title drawn, leads with them.
+     */
+    leading?: React.ReactNode;
 }>;
 
 const stylesheet = StyleSheet.create(() => ({
@@ -68,16 +86,18 @@ const EMPTY_SESSIONS_LIST_PANE_STATE: VisibleSessionListPaneState = {
     },
     visibleSessionListIndex: null,
     hasHiddenInactiveSessions: false,
-    folderFocus: null,
+
     folderFeatureEnabledServerIds: [],
     showLoading: true,
     showEmptyState: false,
 };
 
 type SessionsListPaneContentViewProps = SessionsListPaneContentProps & Readonly<{
+    storageKind: SessionListStorageFilter;
     sessionListPaneState: VisibleSessionListPaneState;
     surfaceOwnership: SessionListSurfaceOwnership;
     filterController: SessionListViewFilterController;
+    waitingForSpaces: boolean;
 }>;
 
 function getRetainablePaneStateSnapshot(
@@ -91,54 +111,38 @@ function getRetainablePaneStateSnapshot(
     return retainedPaneState;
 }
 
-function getRetainablePaneState(
-    retainedPaneState: RetainedSessionListPaneState | null,
-    props: Pick<RetainedSessionListPaneState, 'storageKind' | 'pathname' | 'sourceScopeKey'>,
-): VisibleSessionListPaneState {
-    return getRetainablePaneStateSnapshot(retainedPaneState, props)?.paneState ?? EMPTY_SESSIONS_LIST_PANE_STATE;
-}
-
-function ActiveSessionsListPaneStateSubscriber(props: SessionsListPaneContentProps & Readonly<{
-    retainedPathname?: string | null;
-    retainedVisibleSessionListIndex?: VisibleSessionListPaneState['visibleSessionListIndex'];
-    surfaceOwnership: SessionListSurfaceOwnership;
-    filterController: SessionListViewFilterController;
-    onPaneState: (paneState: VisibleSessionListPaneState) => void;
-}>) {
-    const sessionListPaneState = useVisibleSessionListPaneState(props.storageKind, {
-        pathname: props.pathname,
-        retainedPathname: props.retainedPathname,
-        retainedVisibleSessionListIndex: props.retainedVisibleSessionListIndex,
-        sessionListSurfaceDataActive: true,
-        queryHomes: props.filterController.pagingHomes,
-        emptyQuerySelectionComplete: props.filterController.emptyQuerySelectionComplete,
-        workFilter: props.filterController.filters,
-    });
-
-    const onPaneState = props.onPaneState;
-    React.useEffect(() => {
-        onPaneState(sessionListPaneState);
-    }, [onPaneState, sessionListPaneState]);
-
-    return (
-        <SessionsListPaneContentView
-            {...props}
-            sessionListPaneState={sessionListPaneState}
-        />
-    );
+/**
+ * While the list is loading or empty its header is not drawn, but the phone tab shell's line it carries
+ * (the Home line and the shell glyphs) stays where that header puts it.
+ */
+function PhoneTabNavRowWithoutList() {
+    return <PhoneTabNavRowLine testID="session-list-phone-nav-row" />;
 }
 
 function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'>) {
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel();
+    const phoneTabShell = usePhoneTabNavRow() !== null;
+    const presented = useLayoutPresentationActive();
+    const showsHome = phoneTabShell && props.storageKind !== 'direct' && gettingStarted.kind === 'connect_machine';
+    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented && !showsHome);
     const styles = stylesheet;
+
+    // One first run on every device (owner 2026-11-04): with no machine yet the phone's Sessions tab is the
+    // same Home the desktop main pane shows, with its Get set up first step; Home draws the tab shell's line.
+    if (showsHome) {
+        return <View style={styles.emptyStateContainer}><HomeHub /></View>;
+    }
 
     if (props.storageKind === 'persisted' && props.sessionListPaneState.hasHiddenInactiveSessions) {
         return (
-            <View style={styles.emptyStateContainer}>
-                <View style={styles.emptyStateContentContainer}>
-                    <HiddenInactiveSessionsEmptyState />
+            <>
+                <PhoneTabNavRowWithoutList />
+                <View style={styles.emptyStateContainer}>
+                    <View style={styles.emptyStateContentContainer}>
+                        <HiddenInactiveSessionsEmptyState />
+                    </View>
                 </View>
-            </View>
+            </>
         );
     }
 
@@ -156,11 +160,14 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
             : <SessionGettingStartedGuidance variant={props.fallbackGuidanceVariant} />;
 
     return (
-        <View style={styles.emptyStateContainer}>
-            <View style={styles.emptyStateContentContainer}>
-                {content}
+        <>
+            <PhoneTabNavRowWithoutList />
+            <View style={styles.emptyStateContainer}>
+                <View style={styles.emptyStateContentContainer}>
+                    {content}
+                </View>
             </View>
-        </View>
+        </>
     );
 }
 
@@ -172,24 +179,57 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
  */
 const SessionsListPaneContentView = React.memo(function SessionsListPaneContentView(props: SessionsListPaneContentViewProps) {
     const styles = stylesheet;
+    const phoneTabShell = usePhoneTabNavRow() !== null;
+    const presented = useLayoutPresentationActive();
+    const presentsPhoneSessions = phoneTabShell && presented;
 
-    if (props.sessionListPaneState.showLoading) {
+    if (props.sessionListPaneState.showLoading || props.waitingForSpaces) {
+        // The column's own rows arrive with the list, under its title, rather than standing here and then moving.
         return (
+            <>
+            <PhoneTabNavRowWithoutList />
             <View style={styles.loadingContainerWrapper}>
-                <HomeReachabilityGate variant="line">
-                    <SessionListSkeletonRows />
+                <HomeReachabilityGate variant="line" onUnavailable={presentsPhoneSessions ? markLaunchDestinationBodyMounted : undefined}>
+                    <SessionListSidebarSkeletonRows />
                 </HomeReachabilityGate>
             </View>
+            </>
+        );
+    }
+
+    if (props.sessionListPaneState.showEmptyState && props.fallbackGuidanceVariant === 'sidebar') {
+        // A desktop column keeps its title row (My work, its controls) and its own rows when it has no sessions yet:
+        // the first-run state is the list's body, under them (owner 1208 #08).
+        return (
+            <SessionsListViewWithFilterController
+                storageKind={props.storageKind}
+                corpusStorage="active"
+                filterController={props.filterController}
+                paneState={props.sessionListPaneState}
+                pathname={props.pathname}
+                surfaceOwnership={props.surfaceOwnership}
+                leading={props.leading}
+                emptyBody={(
+                    <SessionsListPaneEmptyState
+                        fallbackGuidanceVariant={props.fallbackGuidanceVariant}
+                        sessionListPaneState={props.sessionListPaneState}
+                        storageKind={props.storageKind}
+                    />
+                )}
+            />
         );
     }
 
     if (props.sessionListPaneState.showEmptyState) {
         return (
-            <SessionsListPaneEmptyState
-                fallbackGuidanceVariant={props.fallbackGuidanceVariant}
-                sessionListPaneState={props.sessionListPaneState}
-                storageKind={props.storageKind}
-            />
+            <>
+                {props.leading ?? null}
+                <SessionsListPaneEmptyState
+                    fallbackGuidanceVariant={props.fallbackGuidanceVariant}
+                    sessionListPaneState={props.sessionListPaneState}
+                    storageKind={props.storageKind}
+                />
+            </>
         );
     }
 
@@ -201,13 +241,15 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
             paneState={props.sessionListPaneState}
             pathname={props.pathname}
             surfaceOwnership={props.surfaceOwnership}
+            leading={props.leading}
         />
     );
 });
 
 export const SessionsListPaneContent = React.memo((props: SessionsListPaneContentProps) => {
-    const filterController = useSessionListViewFilterController('active');
-    const storageKind = filterController.sourceAvailable ? filterController.filters.source : 'persisted';
+    const attentionInteraction = useSessionListAttentionInteractionOwner();
+    const filterController = useSessionListViewFilterController('active', undefined, undefined, { holdSpaceQuery: props.holdSpaceQuery });
+    const storageKind = filterController.sourceAvailable ? filterController.displayFilters.source : 'persisted';
     const surfaceOwnership = normalizeSessionListSurfaceOwnership(props.surfaceOwnership);
     const sessionListSurfaceDataActive = props.sessionListSurfaceDataActive ?? surfaceOwnership.dataActive;
     const sourceScopeKey = filterController.retentionScopeKey;
@@ -228,9 +270,10 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
             paneState,
             queryMembershipActive: true,
             referenceCorpusActive: surfaceOwnership.interactive && sessionListSurfaceDataActive,
+            surfaceOwnership,
             selectedServerIds: filterController.queryHomes.map((home) => home.serverId),
         }) ?? retainedPaneStateRef.current;
-    }, [filterController.queryHomes, props.pathname, props.surfaceRoutePathname, sessionListSurfaceDataActive, sourceScopeKey, storageKind, surfaceOwnership.interactive]);
+    }, [filterController.queryHomes, props.pathname, props.surfaceRoutePathname, sessionListSurfaceDataActive, sourceScopeKey, storageKind, surfaceOwnership]);
 
     React.useEffect(() => {
         setRetainedSessionListPaneQueryMembershipActive(retentionIdentity, sessionListSurfaceDataActive);
@@ -257,37 +300,43 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
         ) ?? retained;
     }, [props.surfaceRoutePathname, retentionIdentity, sessionListSurfaceDataActive]);
 
-    const retainedPaneState = sessionListSurfaceDataActive
-        ? getRetainablePaneStateSnapshot(
-            readRetainedSessionListPaneState(retentionIdentity) ?? retainedPaneStateRef.current,
-            retentionIdentity,
-        )
-        : null;
+    const retainedPaneState = getRetainablePaneStateSnapshot(
+        readRetainedSessionListPaneState(retentionIdentity) ?? retainedPaneStateRef.current,
+        retentionIdentity,
+    );
+    const attentionInteractionHeld = useSessionListAttentionInteractionHeld(attentionInteraction);
+    // Keep the query mounted while the pane is covered, with its demand off and its visible rows retained.
+    const sessionListPaneState = useSessionListPaneProjection(storageKind, filterController, {
+        pathname: props.pathname,
+        retainedPathname: retainedPaneState?.surfaceRoutePathname ?? null,
+        retainedVisibleSessionListIndex: retainedPaneState?.paneState.visibleSessionListIndex ?? null,
+        retainedEmptyState: retainedPaneState?.paneState.showEmptyState,
+        sessionListSurfaceDataActive,
+        attentionInteractionHeld: surfaceOwnership.interactive && attentionInteractionHeld,
+    });
+    React.useLayoutEffect(() => {
+        if (sessionListSurfaceDataActive) handlePaneState(sessionListPaneState);
+    }, [handlePaneState, sessionListPaneState, sessionListSurfaceDataActive]);
 
-    if (sessionListSurfaceDataActive) {
-        return (
-            <ActiveSessionsListPaneStateSubscriber
+    // Keep the column in its loading layout until the saved Spaces header can be composed.
+    const waitingForSpaces = props.waitForInitialSpaces === true && !filterController.spacesReady;
+
+    // Only the Happier (cloud) source has sessions that leave; the read runs while the pane is data-active.
+    return (
+        <LeavingSessionsProvider enabled={storageKind === 'persisted' && sessionListSurfaceDataActive}>
+        <SessionListAttentionInteractionContext.Provider value={attentionInteraction}>
+            <SessionsListPaneContentView
                 {...props}
                 storageKind={storageKind}
-                retainedPathname={retainedPaneState?.surfaceRoutePathname ?? null}
-                retainedVisibleSessionListIndex={retainedPaneState?.paneState.visibleSessionListIndex ?? null}
+                sessionListPaneState={sessionListSurfaceDataActive
+                    ? sessionListPaneState : retainedPaneState?.paneState ?? EMPTY_SESSIONS_LIST_PANE_STATE}
                 surfaceOwnership={surfaceOwnership}
                 filterController={filterController}
-                onPaneState={handlePaneState}
+                waitingForSpaces={waitingForSpaces}
             />
-        );
-    }
-
-    return (
-        <SessionsListPaneContentView
-            {...props}
-            storageKind={storageKind}
-            sessionListPaneState={getRetainablePaneState(
-                readRetainedSessionListPaneState(retentionIdentity) ?? retainedPaneStateRef.current,
-                retentionIdentity,
-            )}
-            surfaceOwnership={surfaceOwnership}
-            filterController={filterController}
-        />
+        </SessionListAttentionInteractionContext.Provider>
+        {sessionListSurfaceDataActive && !sessionListPaneState.showLoading && !waitingForSpaces
+            && <LeavingFoot />}
+        </LeavingSessionsProvider>
     );
 });

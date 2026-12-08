@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
-import { useAutomations } from '@/sync/domains/state/storage';
+import { useAutomations, useAutomationDefinitionsById } from '@/sync/domains/state/storage';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 
@@ -47,6 +47,35 @@ function buildCountingAutomations(count: number): Readonly<{
 }
 
 describe('useAutomations', () => {
+    it('does not revisit requested definition ids for another catalog row, and follows a requested update and removal', async () => {
+        const previousState = storage.getState();
+        const { automations } = buildCountingAutomations(2);
+        let idReads = 0;
+        const ids = ['automation-0'];
+        Object.defineProperty(ids, '0', { get: () => { idReads++; return 'automation-0'; } });
+        try {
+            storage.setState({ automations });
+            const rendered = await renderHook(() => useAutomationDefinitionsById(ids));
+            expect(rendered.getCurrent()['automation-0']).toBe(automations['automation-0']);
+            const selected = rendered.getCurrent();
+            idReads = 0;
+            await act(async () => storage.setState({ automations: { ...automations,
+                'automation-1': { ...automations['automation-1']!, name: 'Unrelated update' },
+            } }));
+            expect(rendered.getCurrent()).toBe(selected);
+            expect(idReads).toBe(0);
+            const updated = { ...automations['automation-0']!, name: 'Requested update' };
+            await act(async () => storage.setState(state => ({ automations: { ...state.automations, [updated.id]: updated } })));
+            expect(rendered.getCurrent()['automation-0']).toBe(updated);
+            expect(idReads).toBeGreaterThan(0);
+            await act(async () => storage.setState({ automations: {} }));
+            expect(rendered.getCurrent()).toEqual({});
+            await rendered.unmount();
+        } finally {
+            await act(async () => storage.setState(previousState, true));
+        }
+    });
+
     it('does not re-derive the ordered Automation list for an unrelated store mutation', async () => {
         const previousState = storage.getState();
         try {

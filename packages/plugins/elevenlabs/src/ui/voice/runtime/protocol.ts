@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1Schema } from '@happier-dev/plugin-sdk/errors';
 import {
   VoiceRealtimeJsonValueSchema,
   VoiceRealtimeToolCallV1Schema,
@@ -137,11 +138,23 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
     },
     decodeControl: (event) => {
       const record = readObject(event);
+      if (record.type === 'elevenlabs.send_error' || record.type === 'elevenlabs.session_error') {
+        const cause = ActionFailureCauseV1Schema.safeParse(record.failureCause);
+        return [{ type: 'provider_error', terminal: true,
+          ...(cause.success ? { failureCause: cause.data } : {}),
+          code: record.toolResult === true
+            ? 'voice_tool_result_delivery_unrecoverable'
+            : record.code === 'voice_provider_agent_unavailable'
+              ? 'voice_provider_agent_unavailable' : 'voice_service_unavailable',
+        }];
+      }
       if (record.type === 'elevenlabs.client_tool_call') {
         const call = VoiceRealtimeToolCallV1Schema.parse(record.call);
-        return [{ type: 'tool_calls', responseId: call.responseId, calls: [call] }];
+        // tool_call_id groups this call, but is not an independent response ID.
+        return [{ type: 'tool_calls', calls: [call] }];
       }
-      const transcript = input.eventMapper.map(event);
+      const userTranscript = record.type === 'elevenlabs.user_transcript';
+      const transcript = input.eventMapper.map(userTranscript ? record.message : event);
       const outputEvent = record.type === 'elevenlabs.mode'
         ? record.mode === 'speaking'
           ? { type: 'assistant_output_started' as const }
@@ -150,6 +163,8 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
             : null
         : null;
       return [
+        ...(userTranscript && transcript?.text.trim()
+          ? [{ type: 'input_transcript_finished' as const }] : []),
         ...(outputEvent ? [outputEvent] : []),
         ...(transcript ? [{ type: 'transcript' as const, event: transcript }] : []),
       ];

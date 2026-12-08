@@ -11,6 +11,7 @@ import {
     defineProtocolUniqueArray,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginWebhookEndpointBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 import {
     CONVERSATION_OUTBOUND_TEXT_UNITS_V1,
@@ -33,13 +34,6 @@ import { ConversationProviderFailureV1ProtocolSchema } from '../diagnostics.js';
 
 const ConversationPluginContributionRefV1ProtocolSchema = PluginContributionIdentityV1Schema;
 const conversationPluginContributionRefV1 = ConversationPluginContributionRefV1ProtocolSchema;
-
-/** @internal One configurable freshness range, also used by connection writes. */
-export const ConversationMaximumObservationAgeV1ProtocolSchema = defineProtocolNumber({
-    integer: true,
-    minimum: 0,
-    maximum: Number.MAX_SAFE_INTEGER,
-});
 
 const conversationTransportKindV1 = defineProtocolUnion([
     defineProtocolLiteral(CONVERSATION_TRANSPORT_KINDS_V1[0]),
@@ -88,7 +82,6 @@ export const ConversationProviderSetupGuidanceV1ProtocolSchema = defineProtocolO
 export const ConversationConnectionOverlapSafetyV1ProtocolSchema = defineProtocolUnion([
     defineProtocolLiteral('safe'),
     defineProtocolLiteral('providerExclusive'),
-    defineProtocolLiteral('destructive'),
 ]);
 
 /** @internal Replay guarantee the provider's transport can offer after a gap. */
@@ -119,7 +112,7 @@ export const ConversationOutboundTextLimitV1ProtocolSchema = defineProtocolObjec
 /** A declared provider-native ceiling; omission in setup means no text ceiling. */
 export const ConversationOutboundTextLimitV1Schema = ConversationOutboundTextLimitV1ProtocolSchema;
 export type ConversationOutboundTextLimitV1 = ReturnType<typeof ConversationOutboundTextLimitV1Schema.parse>;
-export const ConversationOutboundTextLimitV1JsonSchema: PluginJsonSchema = ConversationOutboundTextLimitV1Schema.jsonSchema;
+export const ConversationOutboundTextLimitV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationOutboundTextLimitV1Schema.jsonSchema)();
 
 /** @internal Relative-only input for the contributed setup result. */
 export const ConversationProviderSetupResultV1ProtocolSchema = defineProtocolObject({
@@ -134,11 +127,11 @@ export const ConversationProviderSetupResultV1ProtocolSchema = defineProtocolObj
     overlapSafety: ConversationConnectionOverlapSafetyV1ProtocolSchema,
     replayContinuity: ConversationConnectionReplayContinuityV1ProtocolSchema,
     outboundTextLimit: ConversationOutboundTextLimitV1ProtocolSchema.optional(),
-    recommendedMaximumObservationAgeMs: ConversationMaximumObservationAgeV1ProtocolSchema.optional(),
     sharedEndpointInputModes: ConversationSharedEndpointInputModesV1ProtocolSchema.optional(),
     setupGuidance: ConversationProviderSetupGuidanceV1ProtocolSchema.optional(),
     pairingDeepLinkTemplate: pairingDeepLinkTemplateV1.optional(),
     webhookContributionRef: conversationPluginContributionRefV1.optional(),
+    webhookEndpointBinding: PluginWebhookEndpointBindingV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 
 /** Provider-authenticated setup facts; no endpoint setup object is a Channels value. */
@@ -147,7 +140,7 @@ export type ConversationProviderSetupResultV1 = ReturnType<
     typeof ConversationProviderSetupResultV1Schema.parse
 >;
 export const ConversationProviderSetupResultV1JsonSchema: PluginJsonSchema =
-    ConversationProviderSetupResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderSetupResultV1Schema.jsonSchema)();
 
 /**
  * A provider's safe setup observation that asks the present user to resolve a
@@ -167,7 +160,7 @@ export type ConversationProviderSetupRemediationV1 = ReturnType<
     typeof ConversationProviderSetupRemediationV1Schema.parse
 >;
 export const ConversationProviderSetupRemediationV1JsonSchema: PluginJsonSchema =
-    ConversationProviderSetupRemediationV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderSetupRemediationV1Schema.jsonSchema)();
 
 const conversationProviderSetupRemediatedV1 = defineProtocolObject({
     kind: defineProtocolLiteral('remediated'),
@@ -196,7 +189,20 @@ export type ConversationProviderSetupRemediationResultV1 = ReturnType<
     typeof ConversationProviderSetupRemediationResultV1Schema.parse
 >;
 export const ConversationProviderSetupRemediationResultV1JsonSchema: PluginJsonSchema =
-    ConversationProviderSetupRemediationResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderSetupRemediationResultV1Schema.jsonSchema)();
+
+export const ConversationProviderWebhookRegistrationInputV1Schema = defineProtocolObject({
+    credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema,
+    providerConnectionKey: ConversationProviderConnectionKeyV1ProtocolSchema,
+    publicUrl: defineProtocolString({ minLength: 1 }),
+    secretToken: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+
+export const ConversationProviderWebhookRegistrationResultV1Schema = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('registered') }, { policy: 'closed' }),
+    conversationProviderSetupRemediationOutcomeUnknownV1,
+    ConversationProviderFailureV1ProtocolSchema,
+]);
 
 /** @internal Relative-only input for every valid setup role outcome. */
 export const ConversationProviderSetupOutcomeV1ProtocolSchema = defineProtocolUnion([
@@ -209,4 +215,4 @@ export type ConversationProviderSetupOutcomeV1 = ReturnType<
     typeof ConversationProviderSetupOutcomeV1Schema.parse
 >;
 export const ConversationProviderSetupOutcomeV1JsonSchema: PluginJsonSchema =
-    ConversationProviderSetupOutcomeV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderSetupOutcomeV1Schema.jsonSchema)();

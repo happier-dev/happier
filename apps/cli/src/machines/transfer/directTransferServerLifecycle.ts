@@ -1,5 +1,6 @@
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import type { PreparedTransferRpcRequestV1, PreparedTransferRpcResponseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import { bindTransferEnvelope, selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
 
 import {
   buildDirectPeerTransferEndpointPath,
@@ -9,31 +10,26 @@ import {
   filterDirectTransferEndpointCandidatesForAdvertisement,
   requestDirectPeerTransferToFile,
   startDirectPeerTransferServer,
-  type DirectPeerOnDemandTransferScope,
+  type PublishDirectPeerTransferInput,
   type PublishedDirectPeerTransfer,
   type PreparedFilesystemExportSettlement,
 } from './directPeerTransport';
 import type { DirectTransferImportOpenRequest, PreparedImportTransferSettlement } from './directTransferImportSession';
 import type { PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
 import type { TransferPayloadFileResult } from './transferPayloadFileSink';
-import type { TransferPayloadSource } from './transferPayloadSource';
 import { resolveDirectPeerTransferBindHost } from './transferRuntimeConfig';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { ComposerMediaStageUploadTargetDeps } from '@/transfers/targets/resolveComposerMediaStageUploadTarget';
 import type { TransferUploadInitAttachmentDeps } from '@/transfers/targets/resolveTransferUploadInitTarget';
 import type { LiveWorkProducerV1, LiveWorkInventoryV1, LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
+import { startFirstBytesLocalCapabilityProxy, type FirstBytesLocalCapabilityProxy } from '@/daemon/peer/mediation/loopback/firstBytesLocalCapability';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
+
+type TransferCarrierActor = Omit<FiniteCarrierAdmission, 'grantId'>;
 
 export type DirectTransferListenerClass =
   | 'loopback_http'
   | 'tailscale_serve_https';
-
-type DirectTransferPublishInput = Readonly<{
-  transferId: string;
-  payload?: Buffer;
-  payloadSource?: TransferPayloadSource;
-  onDemandScope?: DirectPeerOnDemandTransferScope;
-  filesystemScope?: PreparedFilesystemTransferScope;
-}>;
 
 export type DirectTransferServerLifecycleState = Readonly<{
   status: 'stopped' | 'starting' | 'running';
@@ -46,10 +42,13 @@ export type DirectTransferServerLifecycle = Readonly<{
   activity: LiveWorkProducerV1;
   /** Starts/reuses the canonical loopback listener and returns its actual bound port. */
   ensureListening: () => Promise<number>;
-  requestPreparedTransfer: (input: PreparedTransferRpcRequestV1) => Promise<PreparedTransferRpcResponseV1>;
-  publishTransfer: (input: DirectTransferPublishInput) => PublishedDirectPeerTransfer;
-  publishTransferWhenReady: (input: DirectTransferPublishInput) => Promise<PublishedDirectPeerTransfer>;
-  prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope, privateStagingDirectory?: string) => Promise<Readonly<{
+  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal, actor?: TransferCarrierActor,
+    readHandoffActor?: () => Promise<TransferCarrierActor | undefined>) =>
+    Promise<Readonly<{ port: number; localCapability?: string }>>;
+  requestPreparedTransfer: (input: PreparedTransferRpcRequestV1, admission?: FiniteCarrierAdmission) => Promise<PreparedTransferRpcResponseV1>;
+  publishTransfer: (input: PublishDirectPeerTransferInput) => PublishedDirectPeerTransfer;
+  publishTransferWhenReady: (input: PublishDirectPeerTransferInput) => Promise<PublishedDirectPeerTransfer>;
+  prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope, privateStagingDirectory?: string, finite?: boolean) => Promise<Readonly<{
     uploadId: string;
     destDisplayPath: string;
     expectedSizeBytes: number;
@@ -89,11 +88,6 @@ type StartDirectPeerTransferServer = (
   & Partial<Pick<RunningDirectPeerTransferServer, 'cleanupExpiredImportSessions' | 'getNextImportSessionExpiryAt' | 'activity' | 'releasePublishedTransferHandles'>>
 >;
 type DirectPeerTransferRegistry = ReturnType<typeof createDirectPeerTransferRegistry>;
-type CreateDirectPeerTransferRegistry = (
-  params: Parameters<typeof createDirectPeerTransferRegistry>[0],
-) =>
-  Omit<DirectPeerTransferRegistry, 'cleanupExpiredPublishedTransfers' | 'getNextPublishedTransferExpiryAt' | 'activity' | 'retainPayloadFileRequest'>
-  & Partial<Pick<DirectPeerTransferRegistry, 'cleanupExpiredPublishedTransfers' | 'getNextPublishedTransferExpiryAt' | 'activity' | 'retainPayloadFileRequest'>>;
 type RequestDirectPeerTransferToFile = typeof requestDirectPeerTransferToFile;
 
 function stripTrailingSlashes(value: string): string {
@@ -166,7 +160,6 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
   advertisedHosts?: readonly string[];
   idleStopMs?: number;
   now?: () => number;
-  createRegistry?: CreateDirectPeerTransferRegistry;
   startServer?: StartDirectPeerTransferServer;
   requestPayloadFile?: RequestDirectPeerTransferToFile;
   onStateChange?: (state: DirectTransferServerLifecycleState) => void | Promise<void>;
@@ -175,7 +168,6 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
 }>): DirectTransferServerLifecycle {
   const now = params.now ?? Date.now;
   const idleStopMs = Math.max(0, Math.floor(params.idleStopMs ?? 30_000));
-  const createRegistry = params.createRegistry ?? createDirectPeerTransferRegistry;
   const startServer = params.startServer ?? startDirectPeerTransferServer;
   const requestPayloadFile = params.requestPayloadFile ?? requestDirectPeerTransferToFile;
   const bindHost = resolveDirectPeerTransferBindHost(params.bindHost);
@@ -194,7 +186,6 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
 
   let server: Awaited<ReturnType<StartDirectPeerTransferServer>> | null = null;
   let startPromise: Promise<Awaited<ReturnType<StartDirectPeerTransferServer>>> | null = null;
-  let registry!: ReturnType<CreateDirectPeerTransferRegistry>;
   let lifecycleTimer: ReturnType<typeof setTimeout> | null = null;
   let idleDeadlineAt: number | null = null;
   let shouldStopWhenStarted = false;
@@ -349,11 +340,17 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
     lifecycleTimer.unref?.();
   };
 
-  registry = createRegistry({
-    advertisedPort: params.bindPort,
+  const carrierConnections = new Map<number, Readonly<{ grantId: string; envelope: TransferEnvelope }>>();
+  const carrierProxies = new Map<FirstBytesLocalCapabilityProxy, string | undefined>();
+  const registry: DirectPeerTransferRegistry = createDirectPeerTransferRegistry({
+    // The same registry survives lazy listener restarts; port zero is only a bind request.
+    get advertisedPort() { return server?.port ?? params.bindPort; },
     now,
     beforeDisposePayloadSource: async transferToken => { await server?.releasePublishedTransferHandles?.(transferToken); },
     onPublishedTransfersChanged: () => {
+      for (const [proxy, grantId] of carrierProxies) {
+        if (grantId !== undefined && registry.readCarrierPublicationEnvelopeFormat(grantId) === undefined) void proxy.close();
+      }
       scheduleLifecycleTimer();
       void emitState(server ? 'running' : startPromise ? 'starting' : 'stopped');
     },
@@ -375,8 +372,12 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         admissionDrain: params.admissionDrain,
         ...(params.attachmentUpload ? { attachmentUpload: params.attachmentUpload } : {}),
         readPublishedTransfer: (input) => registry?.readPublishedTransfer(input) ?? null,
+        readFiniteCarrierGrantId: socket => socket.remoteAddress === '127.0.0.1' && socket.remotePort !== undefined
+          ? carrierConnections.get(socket.remotePort)?.grantId : undefined,
+        readTransferEnvelope: socket => socket.remoteAddress === '127.0.0.1' && socket.remotePort !== undefined
+          ? carrierConnections.get(socket.remotePort)?.envelope : undefined,
         completeFilesystemExport: (input) => registry.completeFilesystemExport(input),
-        ...(typeof params.bindPort === 'number' && params.bindPort > 0
+        ...(typeof params.bindPort === 'number' && params.bindPort >= 0
           ? { bindPort: params.bindPort }
           : {}),
         bindHost,
@@ -394,12 +395,6 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         return started;
       }
       server = started;
-      if (!registry) {
-        registry = createRegistry({
-          advertisedPort: started.port,
-          now,
-        });
-      }
       await emitState('running');
       scheduleLifecycleTimer();
       if (shouldStopWhenStarted && !registry.hasPublishedTransfers()) {
@@ -442,19 +437,48 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
   });
   return {
     activity,
-    requestPreparedTransfer: async (input) => {
+    requestPreparedTransfer: async (input, admission) => {
       if (terminalStopped) throw new Error('Direct transfer server lifecycle is stopped');
       clearLifecycleTimer();
       idleDeadlineAt = null;
       const started = await ensureServerStarted();
       try {
         if (terminalStopped) throw new Error('Direct transfer server lifecycle is stopped');
-        return await started.requestPreparedTransfer(input);
+        return await started.requestPreparedTransfer(input, admission);
       } finally {
         scheduleLifecycleTimer();
       }
     },
     ensureListening: async () => (await ensureServerStarted()).port,
+    resolveFiniteTransferApplicationTarget: async (grantId, signal, actor, readHandoffActor) => {
+      const { port } = await ensureServerStarted();
+      signal.throwIfAborted();
+      const publicationFormat = registry.readCarrierPublicationEnvelopeFormat(grantId);
+      if (!actor && publicationFormat === undefined) return { port };
+      const format = publicationFormat ?? selectTransferEnvelopeFormat({ protectedWrite: false, preferFinite: true });
+      const scopedActor = format === 'finite_manifest_v1' ? actor ?? await readHandoffActor?.() : undefined;
+      const envelope = bindTransferEnvelope(format, scopedActor && { ...scopedActor, grantId });
+      if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
+      const connection = { grantId, envelope };
+      let sourcePort: number | undefined;
+      const proxy = await startFirstBytesLocalCapabilityProxy({
+        targetPort: port, abortSignalUntilClaimed: signal,
+        onTargetConnected: ({ localPort }) => {
+          sourcePort = localPort;
+          carrierConnections.set(localPort, connection);
+        },
+      });
+      if (terminalStopped || (publicationFormat !== undefined && registry.readCarrierPublicationEnvelopeFormat(grantId) !== publicationFormat)) {
+        await proxy.close();
+        return { port };
+      }
+      carrierProxies.set(proxy, publicationFormat !== undefined ? grantId : undefined);
+      void proxy.closed.then(() => {
+        carrierProxies.delete(proxy);
+        if (sourcePort !== undefined && carrierConnections.get(sourcePort) === connection) carrierConnections.delete(sourcePort);
+      });
+      return { port: proxy.port, localCapability: proxy.localCapability };
+    },
     publishTransfer(input) {
       if (terminalStopped) {
         throw new Error('Direct transfer server lifecycle is stopped');
@@ -469,7 +493,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       void emitState('running');
       return {
         ...published,
-        endpointCandidates: resolveAdvertisedEndpointCandidates({
+        endpointCandidates: input.finiteCarrierGrantId !== undefined ? published.endpointCandidates : resolveAdvertisedEndpointCandidates({
           listenerClasses,
           endpointCandidates: published.endpointCandidates,
           canonicalPathname: buildDirectPeerTransferEndpointPath(published.transferId),
@@ -494,7 +518,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       void emitState('running');
       return {
         ...published,
-        endpointCandidates: resolveAdvertisedEndpointCandidates({
+        endpointCandidates: input.finiteCarrierGrantId !== undefined ? published.endpointCandidates : resolveAdvertisedEndpointCandidates({
           listenerClasses,
           endpointCandidates: published.endpointCandidates,
           canonicalPathname: buildDirectPeerTransferEndpointPath(published.transferId),
@@ -504,7 +528,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         }),
       };
     },
-    prepareImportSession: async (input, filesystemScope, privateStagingDirectory) => {
+    prepareImportSession: async (input, filesystemScope, privateStagingDirectory, finite) => {
       if (terminalStopped) {
         throw new Error('Direct transfer server lifecycle is stopped');
       }
@@ -514,9 +538,9 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       if (terminalStopped) {
         throw new Error('Direct transfer server lifecycle is stopped');
       }
-      const prepared = await started.openTrustedImportSession(input, filesystemScope, privateStagingDirectory);
+      const prepared = await started.openTrustedImportSession(input, filesystemScope, privateStagingDirectory, finite);
       if (!prepared.success) {
-        throw new Error(prepared.error);
+        throw Object.assign(new Error(prepared.error), { errorCode: prepared.errorCode });
       }
       void emitState('running');
       scheduleLifecycleTimer();
@@ -580,6 +604,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
 
       const running = (async () => {
         const registryDisposal = registry.dispose();
+        await Promise.all([...carrierProxies.keys()].map(async proxy => await proxy.close()));
         const serversToStop = new Set<Awaited<ReturnType<StartDirectPeerTransferServer>>>();
         const currentServer = server;
         if (currentServer) {

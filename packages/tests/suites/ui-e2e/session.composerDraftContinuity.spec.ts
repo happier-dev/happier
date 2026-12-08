@@ -13,6 +13,11 @@ import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticate
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 
+import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
+
+let rowServerId: string;
+
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
 const IDENTITY_HEADERS = {
@@ -355,6 +360,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
         await postPlainUserMessage({ baseUrl: server.baseUrl, token, sessionId: sessionA.id, text: 'newer session A user prompt' });
         await postPlainUserMessage({ baseUrl: server.baseUrl, token, sessionId: sessionB.id, text: 'session B user prompt must stay isolated' });
 
+        rowServerId = await resolveCanonicalServerIdForUi(proxy.baseUrl);
         ui = await startUiWeb({
             testDir: suiteDir,
             env: {
@@ -472,7 +478,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
         await fillAndFlushDraft(page, composer, submitted);
 
         await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
-        await expect(page.getByTestId(`session-list-draft-indicator:${sessionA.id}`)).toBeVisible({ timeout: 60_000 });
+        await expect(page.getByTestId(`session-list-draft-indicator:${sessionListOccurrenceId(rowServerId, sessionA.id)}`)).toBeVisible({ timeout: 60_000 });
 
         const reopened = await openSession({ page, uiBaseUrl, session: sessionA });
         await expect(reopened).toHaveValue(submitted);
@@ -482,18 +488,31 @@ test.describe('ui e2e: session composer draft continuity', () => {
         let releaseResponse!: () => void;
         const mayRespond = new Promise<void>((resolve) => { releaseResponse = resolve; });
         let didIntercept = false;
-        await page.route(`**/v2/sessions/${sessionA.id}/messages`, async (route) => {
+        const sendPath = `/v2/sessions/${sessionA.id}/messages`;
+        await page.route(`**${sendPath}`, async (route) => {
             didIntercept = true;
             const response = await route.fetch();
             await mayRespond;
             await route.fulfill({ response });
         });
         await send.click();
+        await expect(reopened).toBeFocused();
         await expect.poll(() => didIntercept, { timeout: 30_000 }).toBe(true);
         await reopened.fill(newer);
+        await reopened.press('Tab');
+        await expect(reopened).not.toBeFocused();
+        const focusedElsewhere = await page.locator(':focus').elementHandle();
+        if (!focusedElsewhere) throw new Error('Expected another control to receive focus');
+        const sendResponse = page.waitForResponse((response) => (
+            new URL(response.url()).pathname === sendPath
+                && response.request().method() === 'POST'
+        ));
         releaseResponse();
+        expect((await sendResponse).ok()).toBe(true);
+        await expect(send).toBeEnabled({ timeout: 60_000 });
         await expect(reopened).toHaveValue(newer, { timeout: 60_000 });
-        await page.unroute(`**/v2/sessions/${sessionA.id}/messages`);
+        expect(await focusedElsewhere.evaluate((element) => document.activeElement === element)).toBe(true);
+        await page.unroute(`**${sendPath}`);
     });
 
     test('converges an existing-session clear across two contexts without lifecycle resurrection', async ({ page, browser }) => {

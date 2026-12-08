@@ -34,6 +34,16 @@ const tasksDeclaration = {
 } as const;
 
 describe('hosted-web Collection UI-query bridge contract', () => {
+  it.each([
+    { sharedWithTeamId: 'selected-team', cursor: 'next-page', limit: 2 },
+    { sharedWithTeamId: 'selected-team', query: { index: 'by-id', prefix: ['first'], order: 'asc', limit: 2 } },
+  ])('admits a shared Collection page for the selected Team through the hosted bridge (%j)', (page) => {
+    const request = requireSchema('PluginHostedWebAccountDataBridgeRequestV1Schema');
+    expect(request.safeParse({ kind: 'request', operation: {
+      kind: 'data', operation: 'collection.sharing.sharedWithMe', definition: tasksDeclaration,
+      arguments: [page],
+    } }).success).toBe(true);
+  });
   it('uses the Account Data bridge operation kind', () => {
     expect(Collections.PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1)
       .toBe('accountData');
@@ -79,6 +89,13 @@ describe('hosted-web Collection UI-query bridge contract', () => {
 
   it('admits only same-surface logical Account-data operations and outer-sequence cancellation', () => {
     const request = requireSchema('PluginHostedWebAccountDataBridgeRequestV1Schema');
+    const setQuery = { kind: 'request', operation: { kind: 'data', operation: 'collection.query',
+      definition: tasksDeclaration, arguments: [{ index: 'by-id', prefixes: [['first'], ['second']], order: 'asc' }],
+    } };
+    expect(request.safeParse(setQuery).success).toBe(true);
+    expect(request.safeParse({ ...setQuery, operation: { ...setQuery.operation,
+      arguments: [{ ...setQuery.operation.arguments[0], prefix: ['competing'] }],
+    } }).success).toBe(false);
 
     expect(request.safeParse({
       kind: 'request',
@@ -263,9 +280,14 @@ describe('hosted-web Collection UI-query bridge contract', () => {
       kind: 'change',
       queryId: 'query-1',
     }).success).toBe(true);
-    // AccountChange reaches the direct pager as `onInvalidated(): void`.
-    // The hosted bridge therefore forwards only the opaque query correlation;
-    // rows remain exclusively in authenticated query responses after reread.
+    const accountDataChange = { kind: 'internalTasks', accountId: 'viewer',
+      tasks: [{ ownerAccountId: 'owner', taskId: 'task-1' }] };
+    expect(change.safeParse({ kind: 'change', queryId: 'watch-1', accountDataChange }).success).toBe(true);
+    expect(change.safeParse({ kind: 'change', queryId: 'watch-1', accountDataChange: {
+      ...accountDataChange, tasks: [{ ...accountDataChange.tasks[0], title: 'must-not-cross' }],
+    } }).success).toBe(false);
+    // Precise Account Task notifications carry addresses only. Content remains
+    // exclusively in authenticated read responses.
     for (const forbidden of ['snapshot', 'rows', 'accountId', 'contractDigest', 'revision']) {
       expect(change.safeParse({
         kind: 'change',

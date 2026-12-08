@@ -1,4 +1,4 @@
-import type { DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { ExecutableParticipantPickerOption } from '@/components/sessions/authoring/executableParticipantPicker';
 import type { SessionAccessCandidateRowModel } from '@/components/sessions/access/sessionAccessEditorTypes';
@@ -20,12 +20,16 @@ export type DiscussionInviteCandidate =
         kind: 'session'; key: string;
         selection: Extract<ExecutableParticipantSelectionV1, { kind: 'session' }>;
         label: string | null;
+        /** Recipient-safe identity from the ordinary Session inventory; never another participant kind. */
+        bot: boolean;
         /** Whether the existing Session title owner can read this exact Home's title. */
         titleReadable: boolean;
         /** Agent and Machine/workspace identity from the shared Session display owner. */
         contextLabel?: string | null;
         /** The Agent that byline names, so the row leads with its own mark. */
         agentId?: string | null;
+        /** The Machine it runs on, so a new session of the same Agent can be offered there. */
+        machineId?: string | null;
         /** The list owner's public recency remains available when private identity is locked. */
         lastActivityAt?: number | null;
         /** Invitation is not a claim that this Session is currently able to answer. */
@@ -46,17 +50,20 @@ export type DiscussionInviteCandidate =
 export type DiscussionInviteCandidatesInput = Readonly<{
     scope: ServerAccountScope;
     people: readonly SessionAccessCandidateRowModel[];
-    sessions: readonly Readonly<{ address: SessionAddress; label: string | null; titleReadable: boolean; contextLabel?: string | null; agentId?: string | null; lastActivityAt?: number | null;
+    sessions: readonly Readonly<{ address: SessionAddress; label: string | null; titleReadable: boolean; bot?: boolean; contextLabel?: string | null; agentId?: string | null; machineId?: string | null; lastActivityAt?: number | null;
         access: Pick<SessionEffectiveAccessV1, 'capabilities'> | null;
         readiness?: SessionReadinessV1 | null; repair?: SessionReadinessRepairV1 | null }>[];
     modelOptions: readonly ExecutableParticipantPickerOption[];
-    roster?: DiscussionParticipantsListResponseV1 | null;
+    roster?: DiscussionParticipantRoster | null;
 }>;
 
 type WithoutKey<T> = T extends unknown ? Omit<T, 'key'> : never;
 
 /** A projection of existing inventories; never an access or execution admission decision. */
-export function buildDiscussionInviteCandidates(input: DiscussionInviteCandidatesInput): readonly DiscussionInviteCandidate[] {
+export function buildDiscussionInviteCandidates(
+    input: DiscussionInviteCandidatesInput,
+    previous: readonly DiscussionInviteCandidate[] = [],
+): readonly DiscussionInviteCandidate[] {
     const candidates: WithoutKey<DiscussionInviteCandidate>[] = [];
     for (const row of input.people) {
         if (row.principal.ref.kind !== 'account') continue;
@@ -65,8 +72,8 @@ export function buildDiscussionInviteCandidates(input: DiscussionInviteCandidate
     }
     for (const row of input.sessions) {
         candidates.push({ kind: 'session',
-            selection: { kind: 'session', session: row.address }, label: row.label, titleReadable: row.titleReadable,
-            contextLabel: row.contextLabel ?? null, agentId: row.agentId ?? null,
+            selection: { kind: 'session', session: row.address }, label: row.label, titleReadable: row.titleReadable, bot: row.bot === true,
+            contextLabel: row.contextLabel ?? null, agentId: row.agentId ?? null, machineId: row.machineId ?? null,
             lastActivityAt: row.lastActivityAt ?? null,
             availability: { kind: 'existing_session' }, readiness: row.readiness ?? null, repair: row.repair ?? null });
     }
@@ -76,8 +83,34 @@ export function buildDiscussionInviteCandidates(input: DiscussionInviteCandidate
         candidates.push({ kind: 'model', selection, label: option.label, availability: option.readiness,
             readiness: option.readiness, repair: option.repair });
     }
-    return projectDiscussionInviteCandidatesV1({ scope: input.scope, roster: input.roster, candidates,
+    const projected = projectDiscussionInviteCandidatesV1({ scope: input.scope, roster: input.roster, candidates,
         sessionAccess: new Map(input.sessions.filter(row => areServerProfileIdentifiersEquivalent(row.address.serverId, input.scope.serverId))
             .map(row => [row.address.sessionId, row.access])),
         isSameHome: serverId => areServerProfileIdentifiersEquivalent(serverId, input.scope.serverId) });
+    // Identity belongs to this projection, keyed by the canonical exclusion owner,
+    // rather than to a picker consumer or the source inventory's current order.
+    const previousByKey = new Map(previous.map(candidate => [candidate.key, candidate]));
+    const next = projected.map(candidate => {
+        const before = previousByKey.get(candidate.key);
+        return before && sameCandidate(before, candidate) ? before : candidate;
+    });
+    return next.length === previous.length && next.every((candidate, index) => candidate === previous[index]) ? previous : next;
+}
+
+function sameCandidate(before: DiscussionInviteCandidate, next: DiscussionInviteCandidate): boolean {
+    if (before.kind === 'account' && next.kind === 'account') {
+        return before.principal === next.principal && before.availability === next.availability;
+    }
+    if (before.kind === 'model' && next.kind === 'model') {
+        return before.selection === next.selection && before.label === next.label
+            && before.readiness === next.readiness && before.repair === next.repair;
+    }
+    return before.kind === 'session' && next.kind === 'session'
+        && before.selection.session.serverId === next.selection.session.serverId
+        && before.selection.session.sessionId === next.selection.session.sessionId
+        && before.label === next.label && before.titleReadable === next.titleReadable
+        && before.bot === next.bot
+        && before.contextLabel === next.contextLabel && before.agentId === next.agentId
+        && before.machineId === next.machineId && before.lastActivityAt === next.lastActivityAt
+        && before.readiness === next.readiness && before.repair === next.repair;
 }

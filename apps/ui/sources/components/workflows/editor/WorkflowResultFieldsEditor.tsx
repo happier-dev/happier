@@ -30,7 +30,6 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
   ExpandableItem,
-  ExpandableItemCaret,
 } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
@@ -51,7 +50,7 @@ import {
   formatWorkflowResultFieldType,
   WORKFLOW_RESULT_FIELD_TYPE_LABEL_KEY,
   workflowResultFieldText as rf,
-} from './WorkflowStepDataEditor';
+} from '../presentation/workflowValuePresentation';
 
 /**
  * Result → Named fields (04 §6.1, lab `editor-S5`): authors a step's or Wait's
@@ -296,8 +295,6 @@ function FieldRow(
           subtitleLines={1}
           {...(consumers === undefined ? {} : { detail: consumers })}
           accessibilityLabel={`${field.name}, ${summary}${consumers === undefined ? '' : `, ${consumers}`}`}
-          showChevron={false}
-          leftElement={<ExpandableItemCaret expanded={expanded} />}
         />
       )}
     >

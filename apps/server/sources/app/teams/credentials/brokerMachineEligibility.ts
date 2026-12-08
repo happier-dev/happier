@@ -1,16 +1,19 @@
 import { MachineKindFromLegacyProjectionSchema, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import { readMachineIrohEndpointAuthorityV1, supportsMachineOperationProtocolCapabilityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, supportsMachineProviderBrokerProtocolVersion, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 interface TeamCredentialBrokerMachineTarget {
     readonly custodianAccountId: string;
     readonly brokerMachineId: string | null;
+    readonly requiredProtocolVersion?: 1 | 2 | 3 | 4;
+    readonly prefetchedMachine?: (TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>) | null;
 }
 
-type TeamCredentialBrokerMachineProjection = Readonly<{
+export type TeamCredentialBrokerMachineProjection = Readonly<{
     kind: string;
     revokedAt: Date | null;
     replacedByMachineId: string | null;
@@ -20,11 +23,12 @@ type TeamCredentialBrokerMachineProjection = Readonly<{
 
 export function classifyTeamCredentialBrokerMachineEligibility(
     machine: TeamCredentialBrokerMachineProjection | null,
+    requiredProtocolVersion: 1 | 2 | 3 | 4 = 1,
 ): "eligible" | "ineligible" | "update_required" {
     if (machine === null || classifyMachineAvailabilityState(machine) !== "available") return "ineligible";
     const kind = MachineKindFromLegacyProjectionSchema.safeParse(machine.kind);
     if (!kind.success || !isPersistentMachine({ kind: kind.data })) return "ineligible";
-    if (!supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, "providerBrokerIngress")) {
+    if (!supportsMachineProviderBrokerProtocolVersion(machine.operationProtocolCapabilities, requiredProtocolVersion)) {
         return "update_required";
     }
     if (!Number.isInteger(machine.operationProtocolCapabilitiesRevision)
@@ -48,6 +52,41 @@ export type TeamCredentialBrokerMachineRefusal =
     }>
     | Readonly<{ ok: false; error: "update_required" }>;
 
+const ELIGIBLE_BROKER_MACHINE_SELECT = {
+    id: true,
+    accountId: true,
+    kind: true,
+    revokedAt: true,
+    replacedByMachineId: true,
+    operationProtocolCapabilities: true,
+    operationProtocolCapabilitiesRevision: true,
+} as const;
+
+/** Batch-loads distinct broker Machines for catalog readiness in one set query per chunk. */
+export async function readBrokerMachinesForReadinessInTx(
+    tx: Tx,
+    targets: readonly Readonly<{ custodianAccountId: string; brokerMachineId: string }>[],
+): Promise<Map<string, TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>>> {
+    const result = new Map<string, TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>>();
+    const distinct = [...new Map(targets.map(target => [
+        `${target.custodianAccountId}\u0000${target.brokerMachineId}`,
+        target,
+    ])).values()];
+    if (distinct.length === 0) return result;
+    for (const chunk of portableQueryChunks({ values: distinct, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const rows = await tx.machine.findMany({
+            where: {
+                OR: chunk.map(target => ({ id: target.brokerMachineId, accountId: target.custodianAccountId })),
+            },
+            select: ELIGIBLE_BROKER_MACHINE_SELECT,
+        });
+        for (const row of rows) {
+            result.set(`${row.accountId}\u0000${row.id}`, row);
+        }
+    }
+    return result;
+}
+
 /** Current admitted Machine facts for consumers that also need its endpoint. */
 export async function readEligibleBrokerMachineInTx(
     tx: Tx,
@@ -57,19 +96,21 @@ export async function readEligibleBrokerMachineInTx(
     machine: TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>;
 }> | TeamCredentialBrokerMachineRefusal> {
     if (!target.brokerMachineId) return { ok: false, error: "broker_unavailable", refusalReason: "broker_machine_missing" };
-    const machine = await tx.machine.findFirst({
-        where: { id: target.brokerMachineId, accountId: target.custodianAccountId },
-        select: {
-            id: true,
-            kind: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-        },
-    });
+    const machine = target.prefetchedMachine !== undefined
+        ? target.prefetchedMachine
+        : await tx.machine.findFirst({
+            where: { id: target.brokerMachineId, accountId: target.custodianAccountId },
+            select: {
+                id: true,
+                kind: true,
+                revokedAt: true,
+                replacedByMachineId: true,
+                operationProtocolCapabilities: true,
+                operationProtocolCapabilitiesRevision: true,
+            },
+        });
     if (machine === null) return { ok: false, error: "broker_unavailable", refusalReason: "broker_machine_missing" };
-    const eligibility = classifyTeamCredentialBrokerMachineEligibility(machine);
+    const eligibility = classifyTeamCredentialBrokerMachineEligibility(machine, target.requiredProtocolVersion);
     if (eligibility === "ineligible") {
         return { ok: false, error: "broker_unavailable", refusalReason: "broker_ineligible" };
     }

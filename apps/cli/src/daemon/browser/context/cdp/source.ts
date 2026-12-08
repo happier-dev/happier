@@ -1,10 +1,11 @@
-import { resolveAnnotationCropClip } from '@happier-dev/protocol/browser/context/annotationCropGeometry';
-import { browserContextSensitiveFieldsExpression } from '@happier-dev/protocol/browser/context/privacy';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RenderStyleObservationResultV1Schema, RenderStyleObservationV1Schema, type RenderStyleObservationV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import { collectFixedRenderStyles } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
 
-import type { BrowserContextCaptureScope, BrowserContextSource, BrowserContextSourceTargetRef } from '../capture';
+import type { BrowserContextCaptureScope, BrowserContextSource, BrowserContextSourceSelectedElementResult, BrowserContextSourceTargetRef } from '../capture';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
-import type { BrowserContextRegionRect } from '../capture';
 import type { SidecarSummaryContextKind } from '../../sidecar/context/capture';
+import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserFocusedCredentialTargetV1 } from '@happier-dev/protocol/browser/context/v1';
 import type {
     BrowserContextCdpPageHandle,
@@ -12,10 +13,8 @@ import type {
     BrowserContextCdpViewResolver,
 } from './transport';
 import type { BrowserContextScreenshotMediaWriter } from './screenshotMedia';
+import { readSnapshotMasking, snapshotTextMasker } from './snapshotMasking';
 import {
-    SNAPSHOT_MAX_AX_NODES,
-    SNAPSHOT_MAX_INTERACTIVE_ELEMENTS,
-    SNAPSHOT_MAX_VISIBLE_TEXT_CHARS,
     interactiveElementsExpression,
     parseAxNodes,
     parseInteractiveElements,
@@ -41,11 +40,7 @@ export type CdpBrowserContextSourceInput = Readonly<{
     prepareObservation?: (view: BrowserContextSourceTargetRef) => Promise<void>;
     screenshotMediaWriter: BrowserContextScreenshotMediaWriter;
     summarizeDiagnostics?: BrowserContextDiagnosticsSummarizer;
-    /** Cap for DOM text summaries before the protocol cap; keeps captures bounded. */
-    maxSummaryChars?: number;
 }>;
-
-const DEFAULT_MAX_SUMMARY_CHARS = 4_096;
 
 const ADAPTER_UNAVAILABLE = {
     ok: false as const,
@@ -86,6 +81,44 @@ function evaluateValue(result: unknown): unknown {
     return evalResult ? evalResult.value : undefined;
 }
 
+export async function captureCdpViewportPng(
+    transport: BrowserContextCdpTransport,
+    handle: BrowserContextCdpPageHandle,
+    scope?: BrowserContextCaptureScope,
+): Promise<string | undefined> {
+    const captured = await transport.dispatchPageCommand({
+        ...handle, ...scope, method: 'Page.captureScreenshot',
+        params: { format: 'png', captureBeyondViewport: false },
+    });
+    return stringField(captured, 'data');
+}
+
+/** Fixed projection for an inert Design document. Input is data, never a selector or source. */
+export async function observeCdpDesignStyles(
+    transport: BrowserContextCdpTransport,
+    handle: BrowserContextCdpPageHandle,
+    request: RenderStyleObservationV1,
+    scope?: BrowserContextCaptureScope,
+) {
+    const operation = RenderStyleObservationV1Schema.parse(request);
+    const response = await transport.dispatchPageCommand({
+        ...handle, ...scope, method: 'Runtime.evaluate', params: {
+            expression: `(() => {
+                const root = document.querySelector('[data-sc-finite-host]')?.shadowRoot ?? document;
+                return (${collectFixedRenderStyles.toString()})(document, root, root.querySelector('[data-sc-frame]'),
+                    ${JSON.stringify(operation)}, location.pathname);
+            })()`,
+            returnByValue: true,
+        },
+    });
+    return RenderStyleObservationResultV1Schema.parse(evaluateValue(response));
+}
+
+function readSettled<T>(result: PromiseSettledResult<T>): T {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+}
+
 function collapseWhitespace(value: string): string {
     return value.replace(/\s+/gu, ' ').trim();
 }
@@ -114,83 +147,6 @@ function readBoxModelRect(model: unknown): Readonly<{ x: number; y: number; widt
     return { x: x0, y: y0, width, height };
 }
 
-function finiteNumber(value: unknown, fallback: number): number {
-    return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function publicRect(rect: BrowserContextRegionRect): Readonly<{ x: number; y: number; width: number; height: number }> {
-    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-}
-
-type PageViewportMetrics = Readonly<{
-    scrollX: number;
-    scrollY: number;
-    devicePixelRatio: number;
-}>;
-
-const PAGE_VIEWPORT_METRICS_EXPRESSION = `(() => ({
-  scrollX: Number.isFinite(window.scrollX) ? window.scrollX : (Number.isFinite(window.pageXOffset) ? window.pageXOffset : 0),
-  scrollY: Number.isFinite(window.scrollY) ? window.scrollY : (Number.isFinite(window.pageYOffset) ? window.pageYOffset : 0),
-  devicePixelRatio: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
-}))()`;
-
-function parsePageViewportMetrics(value: unknown): PageViewportMetrics {
-    const r = record(value);
-    return {
-        scrollX: finiteNumber(r?.scrollX, 0),
-        scrollY: finiteNumber(r?.scrollY, 0),
-        devicePixelRatio: finiteNumber(r?.devicePixelRatio, 1) > 0 ? finiteNumber(r?.devicePixelRatio, 1) : 1,
-    };
-}
-
-function resolveCdpScreenshotClip(rect: BrowserContextRegionRect): Readonly<{
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    scale: number;
-}> | null;
-function resolveCdpScreenshotClip(
-    rect: BrowserContextRegionRect,
-    pageMetrics: PageViewportMetrics | null | undefined,
-): Readonly<{
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    scale: number;
-}> | null;
-function resolveCdpScreenshotClip(
-    rect: BrowserContextRegionRect,
-    pageMetrics?: PageViewportMetrics | null,
-): Readonly<{
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    scale: number;
-}> | null {
-    if (!(rect.width > 0) || !(rect.height > 0)) return null;
-    const coordinateSpace = rect.coordinateSpace ?? 'viewport';
-    const resolved = resolveAnnotationCropClip({
-        targets: [publicRect(rect)],
-        viewport: {
-            scrollX: coordinateSpace === 'page' ? 0 : finiteNumber(rect.scrollX, pageMetrics?.scrollX ?? 0),
-            scrollY: coordinateSpace === 'page' ? 0 : finiteNumber(rect.scrollY, pageMetrics?.scrollY ?? 0),
-            devicePixelRatio: finiteNumber(rect.devicePixelRatio, pageMetrics?.devicePixelRatio ?? 1),
-            surface: rect.surface ?? {
-                width: Number.MAX_SAFE_INTEGER,
-                height: Number.MAX_SAFE_INTEGER,
-            },
-        },
-    });
-    if (resolved.status !== 'clip') return null;
-    return {
-        ...resolved.cssPageRect,
-        scale: resolved.scale,
-    };
-}
-
 function readAccessibleName(describe: unknown): string | undefined {
     const node = record(record(describe)?.node);
     const attributes = node?.attributes;
@@ -204,24 +160,33 @@ function readAccessibleName(describe: unknown): string | undefined {
     return undefined;
 }
 
-// Reads the daemon-injected picker selection. The picker writes a CSS selector path to a frozen
-// global; this expression returns it as a string (or undefined when nothing is selected). The
-// selector path is structural metadata only — it never carries field values.
+// Legacy selected-element capture reads a page-owned selector slot. Current pickers return
+// their selection directly, so an absent slot must settle as an actionable refusal.
 const SELECTED_ELEMENT_SELECTOR_EXPRESSION =
     "(() => { const s = window.__happierBrowserContextSelectedSelector; return typeof s === 'string' ? s : undefined; })()";
+
+function selectedElementFailure(
+    errorCode: 'browser_context_element_not_selected' | 'browser_context_selected_element_detached' | 'browser_context_capture_failed',
+    disabledReason: string,
+    phase: string,
+    error?: unknown,
+): Extract<BrowserContextSourceSelectedElementResult, { ok: false }> {
+    return { ...CAPTURE_FAILED, disabledReason, failure: {
+        errorCode,
+        failureCause: projectActionFailureCauseV1(error ?? { code: errorCode }, phase),
+        retryable: error !== undefined,
+    } };
+}
 
 // Reads the page favicon href from the document head. Metadata only.
 const FAVICON_EXPRESSION =
     "(() => { const l = document.querySelector(\"link[rel~='icon']\"); return l && l.href ? l.href : undefined; })()";
 
-// Reads visible body text. capture.ts treats the summary as `summaryOnly` redaction; we additionally
-// collapse whitespace and cap length so an unbounded DOM dump can never be surfaced.
+// Reads visible body text. Full snapshots preserve it; summary capture applies its summary budget.
 const DOM_TEXT_EXPRESSION =
     "(() => { const b = document.body; return b && b.innerText ? b.innerText : ''; })()";
 
 export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInput): BrowserContextSource {
-    const maxSummaryChars = Math.max(1, Math.trunc(input.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS));
-
     function resolve(view: Readonly<{ browserSessionId: string; viewId: string }>): BrowserContextCdpPageHandle | null {
         return input.resolveView({ browserSessionId: view.browserSessionId, viewId: view.viewId });
     }
@@ -250,8 +215,10 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
         }, scope);
     }
 
-    async function readPageViewportMetrics(handle: BrowserContextCdpPageHandle): Promise<PageViewportMetrics> {
-        return parsePageViewportMetrics(evaluateValue(await evaluate(handle, PAGE_VIEWPORT_METRICS_EXPRESSION)));
+    async function readMasking(handle: BrowserContextCdpPageHandle, scope: BrowserContextCaptureScope) {
+        return readSnapshotMasking(await dispatch(handle, 'DOMSnapshot.captureSnapshot', {
+            computedStyles: ['-webkit-text-security'],
+        }, scope));
     }
 
     const source: BrowserContextSource = {
@@ -259,11 +226,8 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             const handle = resolve(view);
             if (!handle) return ADAPTER_UNAVAILABLE;
             try {
-                // A boolean presence probe never reads field values or page contents.
-                const present = evaluateValue(await evaluate(handle,
-                    browserContextSensitiveFieldsExpression, view));
-                if (typeof present !== 'boolean') return CAPTURE_FAILED;
-                return { ok: true, privacyState: present ? 'sensitiveFieldsPresent' : null };
+                const masking = await readMasking(handle, view);
+                return { ok: true, privacyState: masking.hasSensitiveFields ? 'sensitiveFieldsPresent' : null };
             } catch {
                 return CAPTURE_FAILED;
             }
@@ -273,13 +237,18 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             if (!handle) return ADAPTER_UNAVAILABLE;
 
             try {
-                const history = await dispatch(handle, 'Page.getNavigationHistory');
-                const entry = readCurrentHistoryEntry(history);
+                // Drain every started read before releasing the admitted observation, even on failure.
+                const [history, favicon] = await Promise.allSettled([
+                    dispatch(handle, 'Page.getNavigationHistory'),
+                    evaluate(handle, FAVICON_EXPRESSION),
+                ]);
+                const entry = readCurrentHistoryEntry(readSettled(history));
                 const url = stringField(entry, 'url');
                 const title = stringField(entry, 'title');
-                const faviconUrl = evaluateString(await evaluate(handle, FAVICON_EXPRESSION));
+                const faviconUrl = evaluateString(readSettled(favicon));
                 return {
                     ok: true,
+                    ...(handle.profileId ? { profileId: handle.profileId } : {}),
                     ...(url ? { url } : {}),
                     ...(title ? { title } : {}),
                     ...(faviconUrl ? { faviconUrl } : {}),
@@ -296,12 +265,31 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             if (!handle) return ADAPTER_UNAVAILABLE;
 
             let pngBase64: string | undefined;
+            let viewport: Readonly<{ width: number; height: number }> | undefined;
+            let designStyles: BrowserScreenshotDesignStylesV1 | undefined;
             try {
-                const captured = await dispatch(handle, 'Page.captureScreenshot', {
-                    format: 'png',
-                    captureBeyondViewport: false,
-                });
-                pngBase64 = stringField(captured, 'data');
+                pngBase64 = await captureCdpViewportPng(input.transport, handle);
+                // inner dimensions include scrollbars; CDP clientWidth/clientHeight exclude them.
+                const dimensions = record(evaluateValue(await evaluate(handle,
+                    '({ width: window.innerWidth, height: window.innerHeight })')));
+                if (typeof dimensions?.width === 'number' && Number.isFinite(dimensions.width) && dimensions.width > 0
+                    && typeof dimensions.height === 'number' && Number.isFinite(dimensions.height) && dimensions.height > 0) {
+                    viewport = { width: dimensions.width, height: dimensions.height };
+                }
+                if (view.includeDesignStyles) {
+                    const styles = BrowserScreenshotDesignStylesV1Schema.safeParse(evaluateValue(await evaluate(handle, `(() => {
+                        const body = document.body && getComputedStyle(document.body);
+                        const button = document.querySelector('button, [role="button"]');
+                        const action = button && getComputedStyle(button);
+                        return {
+                            foreground: body?.color, background: body?.backgroundColor,
+                            'font-family': body?.fontFamily, 'font-size': body?.fontSize, 'font-weight': body?.fontWeight,
+                            'line-height': body?.lineHeight, 'spacing-page': body?.paddingTop,
+                            'radius-button': action?.borderTopLeftRadius, 'color-button': action?.backgroundColor,
+                        };
+                    })()`, view).catch(() => undefined)));
+                    if (styles.success) designStyles = styles.data;
+                }
             } catch {
                 return CAPTURE_FAILED;
             }
@@ -321,10 +309,12 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     ...(written.disabledReason ? { disabledReason: written.disabledReason } : {}),
                 };
             }
-            return { ok: true, media: written.media };
+            return { ok: true, ...(handle.profileId ? { profileId: handle.profileId } : {}), media: written.media,
+                ...(viewport ? { viewport } : {}), ...(designStyles ? { designStyles } : {}) };
         },
 
         async captureSummary(view) {
+            const handle = resolve(view);
             if (view.kind === 'browserNetworkSummary' || view.kind === 'browserConsoleSummary') {
                 if (!input.summarizeDiagnostics) return ADAPTER_UNAVAILABLE;
                 const summary = input.summarizeDiagnostics({
@@ -334,202 +324,109 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     kind: view.kind,
                 });
                 if (!summary) return ADAPTER_UNAVAILABLE;
-                return { ok: true, summary: summary.summary, ...(summary.truncated ? { truncated: true } : {}) };
+                return { ok: true, ...(handle?.profileId ? { profileId: handle.profileId } : {}), summary: summary.summary, ...(summary.truncated ? { truncated: true } : {}) };
             }
-
-            const handle = resolve(view);
             if (!handle) return ADAPTER_UNAVAILABLE;
 
             try {
                 const evaluated = evaluateString(await evaluate(handle, DOM_TEXT_EXPRESSION)) ?? '';
-                const collapsed = collapseWhitespace(evaluated);
-                const truncated = collapsed.length > maxSummaryChars;
-                const summary = truncated ? `${collapsed.slice(0, maxSummaryChars)}...` : collapsed;
-                return { ok: true, summary, ...(truncated ? { truncated: true } : {}) };
+                const summary = collapseWhitespace(evaluated);
+                return { ok: true, ...(handle.profileId ? { profileId: handle.profileId } : {}), summary };
             } catch {
                 return CAPTURE_FAILED;
             }
-        },
-
-        async captureRegion(view) {
-            const handle = resolve(view);
-            if (!handle) return ADAPTER_UNAVAILABLE;
-
-            const rect = view.rect;
-            let clip: ReturnType<typeof resolveCdpScreenshotClip>;
-            try {
-                const coordinateSpace = rect.coordinateSpace ?? 'viewport';
-                const needsLiveMetrics = coordinateSpace === 'viewport'
-                    && (rect.scrollX === undefined || rect.scrollY === undefined || rect.devicePixelRatio === undefined);
-                clip = resolveCdpScreenshotClip(rect, needsLiveMetrics ? await readPageViewportMetrics(handle) : null);
-            } catch {
-                return CAPTURE_FAILED;
-            }
-            if (!clip) return CAPTURE_FAILED;
-
-            let pngBase64: string | undefined;
-            try {
-                const captured = await dispatch(handle, 'Page.captureScreenshot', {
-                    format: 'png',
-                    captureBeyondViewport: false,
-                    clip,
-                });
-                pngBase64 = stringField(captured, 'data');
-            } catch {
-                return CAPTURE_FAILED;
-            }
-            if (!pngBase64) return CAPTURE_FAILED;
-
-            if (input.resolveInputControl?.(view)?.isObservationHeld()) return CAPTURE_FAILED;
-            const written = await input.screenshotMediaWriter.write({
-                browserSessionId: view.browserSessionId,
-                viewId: view.viewId,
-                navigationGeneration: view.navigationGeneration,
-                pngBase64,
-            });
-            if (!written.ok) {
-                return {
-                    ok: false,
-                    reason: 'capture_failed',
-                    ...(written.disabledReason ? { disabledReason: written.disabledReason } : {}),
-                };
-            }
-            return { ok: true, media: written.media, rect: publicRect(rect) };
-        },
-
-        async captureElement(view) {
-            const handle = resolve(view);
-            if (!handle) return ADAPTER_UNAVAILABLE;
-
-            let rect: Readonly<{ x: number; y: number; width: number; height: number }> | null = null;
-            try {
-                const document = await dispatch(handle, 'DOM.getDocument', { depth: 0 });
-                const rootNodeId = record(record(document)?.root)?.nodeId;
-                if (typeof rootNodeId !== 'number') return CAPTURE_FAILED;
-
-                const queried = await dispatch(handle, 'DOM.querySelector', {
-                    nodeId: rootNodeId,
-                    selector: view.selector,
-                });
-                const nodeId = record(queried)?.nodeId;
-                if (typeof nodeId !== 'number' || nodeId === 0) return CAPTURE_FAILED;
-
-                const boxModel = await dispatch(handle, 'DOM.getBoxModel', { nodeId });
-                rect = readBoxModelRect(boxModel);
-            } catch {
-                return CAPTURE_FAILED;
-            }
-            if (!rect || !(rect.width > 0) || !(rect.height > 0)) return CAPTURE_FAILED;
-            const clip = resolveCdpScreenshotClip({ ...rect, coordinateSpace: 'page' });
-            if (!clip) return CAPTURE_FAILED;
-
-            let pngBase64: string | undefined;
-            try {
-                const captured = await dispatch(handle, 'Page.captureScreenshot', {
-                    format: 'png',
-                    captureBeyondViewport: false,
-                    clip,
-                });
-                pngBase64 = stringField(captured, 'data');
-            } catch {
-                return CAPTURE_FAILED;
-            }
-            if (!pngBase64) return CAPTURE_FAILED;
-
-            if (input.resolveInputControl?.(view)?.isObservationHeld()) return CAPTURE_FAILED;
-            const written = await input.screenshotMediaWriter.write({
-                browserSessionId: view.browserSessionId,
-                viewId: view.viewId,
-                navigationGeneration: view.navigationGeneration,
-                pngBase64,
-            });
-            if (!written.ok) {
-                return {
-                    ok: false,
-                    reason: 'capture_failed',
-                    ...(written.disabledReason ? { disabledReason: written.disabledReason } : {}),
-                };
-            }
-            return { ok: true, media: written.media, rect };
         },
 
         async captureSelectedElement(view) {
             const handle = resolve(view);
             if (!handle) return ADAPTER_UNAVAILABLE;
 
+            let phase = 'browser.context.selected_element.selection';
             try {
-                const selectorPath = evaluateString(await evaluate(handle, SELECTED_ELEMENT_SELECTOR_EXPRESSION));
-                if (!selectorPath) return CAPTURE_FAILED;
+                const selection = record(await evaluate(handle, SELECTED_ELEMENT_SELECTOR_EXPRESSION));
+                const selectedValue = record(selection?.result);
+                if (selection?.exceptionDetails || (selectedValue?.type !== 'string' && selectedValue?.type !== 'undefined')) {
+                    return selectedElementFailure('browser_context_capture_failed',
+                        'The browser could not read the selected element.', phase);
+                }
+                const selectorPath = evaluateString(selection);
+                if (!selectorPath) return selectedElementFailure('browser_context_element_not_selected',
+                    'No selected element was supplied. Pick an element and pass its pickerResult to capture its context.', phase);
 
+                phase = 'browser.context.selected_element.document';
                 const document = await dispatch(handle, 'DOM.getDocument', { depth: 0 });
                 const rootNodeId = record(record(document)?.root)?.nodeId;
-                if (typeof rootNodeId !== 'number') return CAPTURE_FAILED;
+                if (typeof rootNodeId !== 'number') return selectedElementFailure('browser_context_capture_failed',
+                    'The browser did not return a document for element capture.', phase);
 
+                phase = 'browser.context.selected_element.resolve';
                 const queried = await dispatch(handle, 'DOM.querySelector', {
                     nodeId: rootNodeId,
                     selector: selectorPath,
                 });
                 const nodeId = record(queried)?.nodeId;
-                if (typeof nodeId !== 'number' || nodeId === 0) return CAPTURE_FAILED;
+                if (typeof nodeId !== 'number' || nodeId === 0) return selectedElementFailure('browser_context_selected_element_detached',
+                    'The selected browser element is no longer available. Pick it again.', phase);
 
-                const boxModel = await dispatch(handle, 'DOM.getBoxModel', { nodeId });
-                const rect = readBoxModelRect(boxModel);
+                phase = 'browser.context.selected_element.geometry';
+                const [boxModel, described] = await Promise.allSettled([
+                    dispatch(handle, 'DOM.getBoxModel', { nodeId }),
+                    dispatch(handle, 'DOM.describeNode', { nodeId }),
+                ]);
+                const rect = readBoxModelRect(readSettled(boxModel));
 
-                const described = await dispatch(handle, 'DOM.describeNode', { nodeId });
-                const accessibleName = readAccessibleName(described);
+                phase = 'browser.context.selected_element.describe';
+                const accessibleName = readAccessibleName(readSettled(described));
 
                 return {
                     ok: true,
+                    ...(handle.profileId ? { profileId: handle.profileId } : {}),
                     selectorPath,
                     ...(rect ? { rect } : {}),
                     ...(accessibleName ? { accessibleName } : {}),
                 };
-            } catch {
-                return CAPTURE_FAILED;
+            } catch (error) {
+                return selectedElementFailure('browser_context_capture_failed',
+                    'The browser could not capture the selected element. Try capturing it again.', phase, error);
             }
         },
 
-        async captureSnapshot(view, options) {
+        async captureSnapshot(view) {
             const handle = resolve(view);
             if (!handle) return ADAPTER_UNAVAILABLE;
 
             try {
-                if (options?.focusedCredentialTargetOnly) {
-                    const focusedCredentialTarget = await input.readFocusedCredentialTarget?.(view);
-                    return focusedCredentialTarget
-                        ? { ok: true, visibleText: '', axNodes: [], interactiveElements: [], focusedCredentialTarget }
-                        : CAPTURE_FAILED;
-                }
+                const masking = await readMasking(handle, view);
+                const mask = snapshotTextMasker(masking);
+                const [history, credentialTarget, text, controls, tree] = await Promise.allSettled([
+                    dispatch(handle, 'Page.getNavigationHistory', undefined, view),
+                    input.readFocusedCredentialTarget?.(view),
+                    evaluate(handle, DOM_TEXT_EXPRESSION, view),
+                    evaluate(handle, interactiveElementsExpression(), view),
+                    (async () => {
+                        await dispatch(handle, 'Accessibility.enable', undefined, view);
+                        return dispatch(handle, 'Accessibility.getFullAXTree', undefined, view);
+                    })(),
+                ]);
                 // URL/title from navigation history (metadata).
-                const entry = readCurrentHistoryEntry(await dispatch(handle, 'Page.getNavigationHistory', undefined, view));
-                const url = stringField(entry, 'url');
+                const entry = readCurrentHistoryEntry(readSettled(history));
+                const url = redactSidecarContextUrl(stringField(entry, 'url'));
                 const title = stringField(entry, 'title');
-                const focusedCredentialTarget = await input.readFocusedCredentialTarget?.(view);
+                const focusedCredentialTarget = readSettled(credentialTarget);
 
-                // Visible text (whitespace-collapsed + capped — never an unbounded DOM dump).
-                const rawText = evaluateString(await evaluate(handle, DOM_TEXT_EXPRESSION, view)) ?? '';
-                const collapsedText = collapseWhitespace(rawText);
-                const visibleTextTruncated = collapsedText.length > SNAPSHOT_MAX_VISIBLE_TEXT_CHARS;
-                const visibleText = visibleTextTruncated
-                    ? collapsedText.slice(0, SNAPSHOT_MAX_VISIBLE_TEXT_CHARS)
-                    : collapsedText;
+                // Preserve the full page text after whitespace normalization.
+                const rawText = evaluateString(readSettled(text)) ?? '';
+                const visibleText = collapseWhitespace(mask(rawText));
 
-                // Interactive elements with synthesized selectors + layout rects (bounded).
+                // Interactive elements with complete synthesized selectors + layout rects.
                 const interactive = parseInteractiveElements(
-                    evaluateValue(await evaluate(handle, interactiveElementsExpression(SNAPSHOT_MAX_INTERACTIVE_ELEMENTS), view)),
-                    SNAPSHOT_MAX_INTERACTIVE_ELEMENTS,
+                    evaluateValue(readSettled(controls)),
                 );
 
-                // AX owns current text values. One DOM metadata read classifies all fields;
-                // never read a field's value from HTML attributes or issue a request per field.
-                await dispatch(handle, 'Accessibility.enable', undefined, view);
+                // AX owns current values; the privacy census owns field classification.
                 const ax = parseAxNodes(
-                    await dispatch(handle, 'Accessibility.getFullAXTree', undefined, view),
-                    SNAPSHOT_MAX_AX_NODES,
-                    await dispatch(handle, 'DOM.getDocument', { depth: -1, pierce: true }, view).catch((error: unknown) => {
-                        if (view.signal?.aborted) throw error;
-                        return null;
-                    }),
+                    readSettled(tree),
+                    masking,
                 );
 
                 // Console summary from the redacted diagnostics ring (never a live DOM query).
@@ -540,39 +437,48 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     kind: 'browserConsoleSummary',
                 }) ?? null;
 
-                // Screenshot reference (best-effort: a failed pixel capture still yields a snapshot).
-                let media;
+                // Keep raw pixels in memory until the late privacy census settles. A page
+                // with masked fields has a useful structural snapshot but no pixel artifact.
+                let pngBase64: string | undefined;
                 try {
-                    const captured = await dispatch(handle, 'Page.captureScreenshot', {
+                    const captured = masking.hasSensitiveFields ? null : await dispatch(handle, 'Page.captureScreenshot', {
                         format: 'png',
                         captureBeyondViewport: false,
                     }, view);
-                    const pngBase64 = stringField(captured, 'data');
-                    if (pngBase64 && !input.resolveInputControl?.(view)?.isObservationHeld()) {
-                        const written = await input.screenshotMediaWriter.write({
-                            browserSessionId: view.browserSessionId,
-                            viewId: view.viewId,
-                            navigationGeneration: view.navigationGeneration,
-                            pngBase64,
-                        });
-                        if (written.ok) media = written.media;
-                    }
+                    pngBase64 = stringField(captured, 'data');
                 } catch {
                     // Screenshot is best-effort; the structural snapshot still resolves without it.
                 }
 
+                const after = await readMasking(handle, view);
+                if (masking.hasSensitiveFields !== after.hasSensitiveFields
+                    || masking.values.length !== after.values.length
+                    || masking.values.some((value, index) => value !== after.values[index])) return CAPTURE_FAILED;
+                let media;
+                if (pngBase64 && !input.resolveInputControl?.(view)?.isObservationHeld()) {
+                    const written = await input.screenshotMediaWriter.write({
+                        browserSessionId: view.browserSessionId, viewId: view.viewId,
+                        navigationGeneration: view.navigationGeneration, pngBase64,
+                    });
+                    if (written.ok) media = written.media;
+                }
+                // A selector containing a secret cannot be redacted into different executable
+                // code. Omit that control and report incompleteness instead.
+                const elements = interactive.elements.filter(element => mask(element.selector) === element.selector)
+                    .map(element => ({ ...element, ...(element.name ? { name: mask(element.name) } : {}) }));
+
                 return {
                     ok: true,
-                    ...(url ? { url } : {}),
-                    ...(title ? { title } : {}),
+                    ...(url ? { url: mask(url) } : {}),
+                    ...(title ? { title: mask(title) } : {}),
                     visibleText,
                     ...(focusedCredentialTarget ? { focusedCredentialTarget } : {}),
-                    ...(visibleTextTruncated ? { visibleTextTruncated: true } : {}),
-                    axNodes: ax.nodes,
+                    axNodes: ax.nodes.map(node => ({ ...node, ...(node.name ? { name: mask(node.name) } : {}),
+                        ...(node.value !== undefined ? { value: mask(node.value) } : {}) })),
                     ...(ax.truncated ? { axNodesTruncated: true } : {}),
-                    interactiveElements: interactive.elements,
-                    ...(interactive.truncated ? { interactiveElementsTruncated: true } : {}),
-                    ...(consoleSummary ? { consoleSummary: consoleSummary.summary } : {}),
+                    interactiveElements: elements,
+                    ...(interactive.truncated || elements.length !== interactive.elements.length ? { interactiveElementsTruncated: true } : {}),
+                    ...(consoleSummary ? { consoleSummary: mask(consoleSummary.summary) } : {}),
                     ...(consoleSummary?.truncated ? { consoleTruncated: true } : {}),
                     ...(media ? { media } : {}),
                 };
@@ -592,8 +498,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
         captureScreenshot: view => observe(view, () => source.captureScreenshot(view)),
         captureSummary: view => observe(view, () => source.captureSummary(view)),
         captureSelectedElement: view => observe(view, () => source.captureSelectedElement(view)),
-        captureSnapshot: (view, options) => observe(view, () => source.captureSnapshot!(view, options)),
-        captureRegion: view => observe(view, () => source.captureRegion!(view)),
-        captureElement: view => observe(view, () => source.captureElement!(view)),
+        captureSnapshot: view => observe(view, () => source.captureSnapshot!(view)),
     };
 }
+import { BrowserScreenshotDesignStylesV1Schema, type BrowserScreenshotDesignStylesV1 } from '@happier-dev/protocol/browser/context/v1';

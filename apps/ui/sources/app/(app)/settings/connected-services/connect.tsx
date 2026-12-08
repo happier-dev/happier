@@ -1,5 +1,5 @@
-import { ConnectedServiceSetupPage } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupPage';
+import { ConnectedServiceConnectRoute } from '@/components/settings/connectedServices/setup/ConnectedServiceConnectRoute';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
-export const WorkspaceRouteBody = ConnectedServiceSetupPage;
-export default function RouteEntry() { return <WorkspaceRouteEntry Body={WorkspaceRouteBody} />; }
+export { ConnectedServiceConnectRoute as WorkspaceRouteBody };
+export default function RouteEntry() { return <WorkspaceRouteEntry Body={ConnectedServiceConnectRoute} />; }

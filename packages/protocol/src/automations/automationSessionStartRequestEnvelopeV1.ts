@@ -1,8 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -59,7 +59,7 @@ export const AUTOMATION_SESSION_START_REQUEST_MAX_RAW_UTF8_BYTES_V1 =
   + INITIAL_INPUT_TEXT_JSON_STRING_MAX_UTF8_BYTES_V1;
 
 export const AUTOMATION_SESSION_START_REQUEST_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES_V1 =
-  getAccountScopedBlobCiphertextBase64LengthV1(
+  getAccountScopedBlobCiphertextLengthV2(
     AUTOMATION_SESSION_START_REQUEST_MAX_RAW_UTF8_BYTES_V1,
   );
 
@@ -192,6 +192,7 @@ export function sealAutomationSessionStartRequestEnvelopeV1(params: Readonly<{
   return AutomationSessionStartRequestEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: AUTOMATION_SESSION_START_REQUEST_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: input,

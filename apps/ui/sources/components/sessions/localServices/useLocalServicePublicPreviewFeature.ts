@@ -1,4 +1,7 @@
 import { useMemo } from 'react';
+import type { FeatureState } from '@happier-dev/protocol/features/decision';
+
+import { resolveFeatureAvailabilityArm, type FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
@@ -14,11 +17,17 @@ function normalizeServerId(value: string | null | undefined): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
+function featureScope(serverId: string | null) {
+    return serverId ? { scopeKind: 'spawn' as const, serverId } : { scopeKind: 'runtime' as const };
+}
+
 export type LocalServiceCapabilityDisabledReasons = Readonly<{
     /** `capabilities.localServices.preview.disabledReasons` */
     preview: readonly string[];
     /** `capabilities.localServices.publicPreview.disabledReasons` */
     publicPreview: readonly string[];
+    /** Decisions from the same Home snapshot as the reasons. */
+    sharing?: Readonly<{ home: boolean; temporary: boolean }>;
 }>;
 
 const NO_DISABLED_REASONS: LocalServiceCapabilityDisabledReasons = {
@@ -48,7 +57,15 @@ export function useLocalServicePresentationFeatures(
     serverId: string | null | undefined,
     options?: Readonly<{ enabled?: boolean }>,
 ): Readonly<{
-    publicPreviewFeatureEnabled: boolean;
+    /**
+     * Whether this Home offers Local services at all (the `localServices` decision, classified by the
+     * canonical arm owner). Only `available` lets a surface scan or watch; every other arm is drawn as
+     * the turned-off, unsupported or unknown state instead of an empty list.
+     */
+    localServicesArm: FeatureAvailabilityArm;
+    publicPreviewStatusEnabled: boolean;
+    /** The decided state, or null while this Home's features are not yet known. */
+    publicPreviewFeatureState: FeatureState | null;
     publicPreviewCapabilityDisabledReasons: LocalServiceCapabilityDisabledReasons;
 }> {
     const normalizedServerId = normalizeServerId(serverId);
@@ -59,30 +76,46 @@ export function useLocalServicePresentationFeatures(
         enabled: enabled && Boolean(normalizedServerId),
     });
     useServerFeaturesRuntimeSnapshot({ enabled: enabled && !normalizedServerId });
-    const snapshot = enabled ? getCachedServerFeaturesSnapshot(normalizedServerId
+    const cachedSnapshot = getCachedServerFeaturesSnapshot(normalizedServerId
         ? { serverId: normalizedServerId }
-        : undefined) ?? LOADING_SNAPSHOT : LOADING_SNAPSHOT;
+        : undefined) ?? LOADING_SNAPSHOT;
+    const snapshot = enabled ? cachedSnapshot : LOADING_SNAPSHOT;
+    // A hidden retained pane keeps the last-known availability from the cache (no load of its own), so it
+    // never swaps its list for a loading state while hidden and loses its scroll and open row.
+    const localServicesArm = useMemo(() => resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
+        featureId: 'localServices', settings, snapshot: cachedSnapshot, scope: featureScope(normalizedServerId),
+    })), [cachedSnapshot, normalizedServerId, settings]);
 
     return useMemo(() => {
         if (!enabled) return {
-            publicPreviewFeatureEnabled: false,
+            localServicesArm,
+            publicPreviewStatusEnabled: false,
+            publicPreviewFeatureState: null,
             publicPreviewCapabilityDisabledReasons: NO_DISABLED_REASONS,
         };
         const decision = resolveRuntimeFeatureDecisionFromSnapshot({
             featureId: 'localServices.publicPreview',
             settings,
             snapshot,
-            scope: normalizedServerId
-                ? { scopeKind: 'spawn', serverId: normalizedServerId }
-                : { scopeKind: 'runtime' },
+            scope: featureScope(normalizedServerId),
         });
+        const temporary = resolveRuntimeFeatureDecisionFromSnapshot({
+            featureId: 'localServices.temporaryPreview',
+            settings,
+            snapshot,
+            scope: featureScope(normalizedServerId),
+        })?.state === 'enabled';
+        const home = decision?.state === 'enabled';
         const localServices = snapshot.status === 'ready' ? snapshot.features.capabilities.localServices : null;
         return {
-            publicPreviewFeatureEnabled: decision?.state === 'enabled',
-            publicPreviewCapabilityDisabledReasons: localServices ? {
-                preview: localServices.preview.disabledReasons,
-                publicPreview: localServices.publicPreview.disabledReasons,
-            } : NO_DISABLED_REASONS,
+            localServicesArm,
+            publicPreviewStatusEnabled: home || temporary,
+            publicPreviewFeatureState: decision?.state ?? null,
+            publicPreviewCapabilityDisabledReasons: {
+                preview: localServices?.preview.disabledReasons ?? NO_DISABLED_REASONS.preview,
+                publicPreview: localServices?.publicPreview.disabledReasons ?? NO_DISABLED_REASONS.publicPreview,
+                sharing: { home, temporary },
+            },
         };
-    }, [enabled, normalizedServerId, settings, snapshot]);
+    }, [enabled, localServicesArm, normalizedServerId, settings, snapshot]);
 }

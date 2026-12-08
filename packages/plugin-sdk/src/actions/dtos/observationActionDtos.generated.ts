@@ -2,87 +2,22 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
+import type { ActionDtoShape_c437381d10502263, ActionDtoShape_d39cf9e70c8d120c } from './pluginActionDtoShapes.generated.js';
 
 export type ObservationActionInputById = {
-    readonly wait: {
-        target: {
-            kind: 'execution_run';
-            serverId: string;
-            machineId: string;
-            runId: string;
-            sessionId?: string | undefined;
-        } | {
-            kind: 'action_operation';
-            serverId: string;
-            machineId: string;
-            operationId: string;
-        } | {
-            kind: 'session';
-            serverId: string;
-            sessionId: string;
-        } | {
-            kind: 'workflow_run';
-            serverId: string;
-            runId: string;
-        } | {
-            kind: 'plugin_source';
-            serverId: string;
-            pluginId: string;
-            sourceId: string;
-        };
-        condition: {
-            kind: 'terminal' | 'needs_attention' | 'terminal_or_needs_attention' | 'idle' | 'ready';
-        } | {
-            kind: 'turn_terminal';
-            turnId: string;
-        } | {
-            kind: 'plugin';
-            actionLocalId: string;
-            condition: string;
-        };
-        timeout?: {
+    readonly "wait": {
+        target: ActionDtoShape_c437381d10502263;
+        condition: ActionDtoShape_d39cf9e70c8d120c;
+        timeout?: undefined | {
             durationMs: number;
-        } | undefined;
+        };
     };
 };
 export type ObservationActionResultById = {
-    readonly wait: {
-        target: {
-            kind: 'execution_run';
-            serverId: string;
-            machineId: string;
-            runId: string;
-            sessionId?: string | undefined;
-        } | {
-            kind: 'action_operation';
-            serverId: string;
-            machineId: string;
-            operationId: string;
-        } | {
-            kind: 'session';
-            serverId: string;
-            sessionId: string;
-        } | {
-            kind: 'workflow_run';
-            serverId: string;
-            runId: string;
-        } | {
-            kind: 'plugin_source';
-            serverId: string;
-            pluginId: string;
-            sourceId: string;
-        };
-        condition: {
-            kind: 'terminal' | 'needs_attention' | 'terminal_or_needs_attention' | 'idle' | 'ready';
-        } | {
-            kind: 'turn_terminal';
-            turnId: string;
-        } | {
-            kind: 'plugin';
-            actionLocalId: string;
-            condition: string;
-        };
-        disposition: 'matched' | 'observation_timeout' | 'cancelled' | 'target_unavailable' | 'permission_denied' | 'unsupported_condition' | 'disconnected' | 'outcome_uncertain';
+    readonly "wait": {
+        target: ActionDtoShape_c437381d10502263;
+        condition: ActionDtoShape_d39cf9e70c8d120c;
+        disposition: 'cancelled' | 'disconnected' | 'matched' | 'observation_timeout' | 'outcome_uncertain' | 'permission_denied' | 'target_unavailable' | 'unsupported_condition';
         snapshot?: JsonValue | undefined;
     };
 };

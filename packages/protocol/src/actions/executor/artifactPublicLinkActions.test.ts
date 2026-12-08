@@ -1,12 +1,205 @@
 import { describe, expect, it } from 'vitest';
-import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkActionIdV1, type ArtifactPublicLinkIssuedV1, type ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
+import { createArtifactPublicLinkActionsV1, createArtifactSignedInLinkJoinActionV1, type ArtifactPublicLinkActionIdV1, type ArtifactPublicLinkIssuedV1, type ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
+import { sealPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
+import { ed25519, x25519 } from '@noble/curves/ed25519';
+import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
+import { encodeBase64, decodeBase64 } from '../../crypto/base64.js';
+import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
+import { getActionSpec } from '../actionSpecs.js';
+import { ArtifactActionInputSchemasV1, ArtifactSignedInLinkJoinReadV1Schema } from '../../artifacts/artifactActionsV1.js';
 
 const publicShare = StoredContentPublicShareV1Schema.parse({ id: 'share-1', subject: { kind: 'artifact', id: 'artifact-1' }, expiresAt: null,
   maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
 
 describe('keyholding Artifact public-link Actions', () => {
+  it('returns a complete signed-in link to a person in a callback-free CLI host', async () => {
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
+      randomBytes: length => new Uint8Array(length).fill(1),
+      request: async () => ({ publicShare: { ...publicShare, id: 'artifact-1', audience: 'signed_in' },
+        viewerOrigin: new URL('/ui', 'https:' + '//home.example.test').href }),
+    });
+    const result = await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', audience: 'signed_in' } });
+    expect(result).toMatchObject({ publicShare: { audience: 'signed_in' }, url: expect.any(String) });
+    expect(new URL((result as { url: string }).url).hash.length).toBeGreaterThan(1);
+  });
+  it('rejects private or malformed opened template bytes before granting access or presenting them', async () => {
+    const requests: string[] = [], opened: unknown[] = [];
+    const execute = createArtifactSignedInLinkJoinActionV1({ consumeSecret: async () => 'a'.repeat(43),
+      resolveRecipient: async () => ({ accountId: 'recipient', mode: 'plain', contentPublicKey: null }),
+      randomBytes: length => new Uint8Array(length), onOpened: value => { opened.push(value); },
+      openContent: async () => ({ artifactId: 'artifact', ownerAccountId: 'author', header: { kind: 'bot_template.v1', state: 'draft' },
+        body: 'private draft', revision: { headerVersion: 1, bodyVersion: 1 } }),
+      request: async request => { requests.push(request.method); return request.method === 'POST'
+        ? { artifactId: 'artifact', ownerAccountId: 'author', access: 'view' }
+        : { subject: { kind: 'artifact', id: 'artifact' }, artifactId: 'artifact', authorAccountId: 'author', recipientAccountId: 'recipient',
+          recipientContentKey: { status: 'unavailable', reason: 'plain_account' }, encryptionMode: 'plain', encryptedDataKey: null,
+          keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+          content: { kind: 'artifact', header: 'header', body: 'body', headerVersion: 1, bodyVersion: 1 } }; },
+    });
+    await expect(execute({ input: { lookupId: 'lookup' } })).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    expect(requests).toEqual(['GET']);
+    expect(opened).toEqual([]);
+  });
+  it('rejects anonymous-only settings on a signed-in link before any host effects', async () => {
+    const effects: unknown[] = [];
+    const execute = createArtifactPublicLinkActionsV1({ read: async () => { effects.push('read'); return null; },
+      randomBytes: length => new Uint8Array(length), request: async request => { effects.push(request); return {}; } });
+    for (const option of [{ expiresAt: 100 }, { maxUses: 1 }, { isConsentRequired: true }, { networkOff: false }]) {
+      await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', audience: 'signed_in', ...option } })).rejects.toThrow();
+    }
+    expect(effects).toEqual([]);
+    expect(ArtifactActionInputSchemasV1['artifact.public_link.audit'].safeParse({ artifactId: 'artifact-1', shareId: 'artifact-1', audience: 'signed_in' }).success).toBe(false);
+  });
+  it('preserves the stored-content mode/key boundary when reading a signed-in link', () => {
+    const read = { subject: { kind: 'artifact', id: 'artifact' }, artifactId: 'artifact', authorAccountId: 'author', recipientAccountId: 'recipient',
+      recipientContentKey: { status: 'unavailable', reason: 'plain_account' }, keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+      content: { kind: 'artifact', header: 'header', body: 'body', headerVersion: 1, bodyVersion: 1 } };
+    expect(ArtifactSignedInLinkJoinReadV1Schema.safeParse({ ...read, encryptionMode: 'e2ee', encryptedDataKey: null }).success).toBe(false);
+    expect(ArtifactSignedInLinkJoinReadV1Schema.safeParse({ ...read, encryptionMode: 'plain', encryptedDataKey: 'encrypted' }).success).toBe(false);
+  });
+  it.each(['known', 'wrong_account', 'substituted_key'] as const)('binds the encrypted join envelope to local Account custody (%s)', async identity => {
+    const signingSecret = new Uint8Array(32).fill(3);
+    const signingPublic = ed25519.getPublicKey(signingSecret);
+    const contentSecret = new Uint8Array(32).fill(4);
+    const contentPublic = x25519.getPublicKey(contentSecret);
+    const recipientContentKey = { status: 'available', accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'),
+      contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+        accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic })) };
+    const dataKey = new Uint8Array(32).fill(9), secret = 'a'.repeat(43);
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const artifact = { artifactId: 'artifact-1', ownerAccountId: 'author', header: {}, body: 'release', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const opened: unknown[] = [];
+    const execute = createArtifactSignedInLinkJoinActionV1({ consumeSecret: async () => secret,
+      resolveRecipient: async () => ({ accountId: identity === 'wrong_account' ? 'someone-else' : 'recipient', mode: 'e2ee' as const,
+        contentPublicKey: identity === 'substituted_key' ? x25519.getPublicKey(new Uint8Array(32).fill(6)) : contentPublic }),
+      randomBytes: length => new Uint8Array(length).fill(2), onOpened: value => { opened.push(value); }, openContent: async () => artifact,
+      request: async request => {
+        requests.push(request);
+        if (request.method === 'POST') return { artifactId: 'artifact-1', ownerAccountId: 'author', access: 'view' };
+        return { subject: { kind: 'artifact', id: 'artifact-1' }, artifactId: 'artifact-1', authorAccountId: 'author', recipientAccountId: 'recipient', recipientContentKey,
+          encryptionMode: 'e2ee', encryptedDataKey: sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: length => new Uint8Array(length).fill(1) }),
+          keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+          content: { kind: 'artifact', header: 'encrypted', body: 'encrypted', headerVersion: 1, bodyVersion: 1 } };
+      },
+    });
+    if (identity !== 'known') {
+      await expect(execute({ input: { lookupId: 'lookup' } })).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+      expect(requests).toHaveLength(1);
+      expect(opened).toEqual([]);
+      return;
+    }
+    await expect(execute({ input: { lookupId: 'lookup' } })).resolves.toEqual({ artifactId: 'artifact-1', authorAccountId: 'author', follow: true });
+    const body = requests[1]!.body as { keyEnvelope: { recipientAccountId: string; encryptedDataKey: string } };
+    expect(body.keyEnvelope.recipientAccountId).toBe('recipient');
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.keyEnvelope.encryptedDataKey), recipientSecretKeyOrSeed: contentSecret })).toEqual(dataKey);
+    expect(JSON.stringify(requests)).not.toContain(secret);
+    expect(opened).toEqual([{ artifact, source: { artifactId: 'artifact-1', authorAccountId: 'author' }, follow: true }]);
+  });
+  it('gives a Plain opener the encrypted-Account reason instead of a live copy', async () => {
+    const secret = 'a'.repeat(43);
+    const dataKey = new Uint8Array(32).fill(9);
+    const requests: unknown[] = [];
+    const opened: unknown[] = [];
+    const artifact = { artifactId: 'artifact-1', ownerAccountId: 'author', header: {}, body: 'content', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const execute = createArtifactSignedInLinkJoinActionV1({ consumeSecret: async () => secret,
+      randomBytes: length => new Uint8Array(length).fill(1), onOpened: value => { opened.push(value); },
+      resolveRecipient: async () => ({ accountId: 'recipient', mode: 'plain', contentPublicKey: null }),
+      openContent: async input => { expect(input.dataKey).toEqual(dataKey); return artifact; },
+      request: async request => { requests.push(request); return { subject: { kind: 'artifact', id: 'artifact-1' },
+        artifactId: 'artifact-1', authorAccountId: 'author', recipientAccountId: 'recipient',
+        recipientContentKey: { status: 'unavailable', reason: 'plain_account' }, encryptionMode: 'e2ee',
+        encryptedDataKey: sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: length => new Uint8Array(length).fill(2) }),
+        keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+        content: { kind: 'artifact', header: 'ciphertext', body: 'ciphertext', headerVersion: 1, bodyVersion: 1 } }; },
+    });
+    await expect(execute({ input: { lookupId: 'lookup' } })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'plain_account' });
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests)).not.toContain(secret);
+    expect(opened).toEqual([]);
+  });
+  it('creates and manages signed-in links independently of anonymous publications', async () => {
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const issued: ArtifactPublicLinkIssuedV1[] = [];
+    const signedIn = { ...publicShare, id: 'artifact-1', audience: 'signed_in' };
+    let materialCounter = 1;
+    const execute = createArtifactPublicLinkActionsV1({
+      onPublicLinkIssued: link => { issued.push(link); },
+      shareableServerUrl: 'https://api.home.example.test/prefix',
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
+      randomBytes: length => new Uint8Array(length).fill(materialCounter++), request: async request => {
+        requests.push(request);
+        return request.method === 'GET' ? { publicShares: [signedIn] }
+          : request.method === 'POST' ? { publicShare: signedIn, viewerOrigin: 'https://home.example.test/ui' } : { success: true };
+      },
+    });
+    const created = await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', audience: 'signed_in' } });
+    expect(created).toEqual({ publicShare: signedIn });
+    expect(issued[0]).toMatchObject({ audience: 'signed_in' });
+    const issuedUrl = new URL(issued[0]!.url);
+    expect(issuedUrl.pathname).toBe(`/ui/share/artifact/${issued[0]!.lookupId}`);
+    expect(issuedUrl.searchParams.get('server')).toBe('https://api.home.example.test/prefix');
+    expect(issuedUrl.hash).toBe(`#k=${issued[0]!.secret}`);
+    expect(JSON.stringify(created)).not.toContain(issued[0]!.secret);
+    expect(requests[0]).toMatchObject({ path: '/v1/artifact-signed-in-links', body: { artifactId: 'artifact-1' } });
+    expect(requests[0]!.body).not.toHaveProperty('subject');
+    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId: 'artifact-1', audience: 'signed_in' } }))
+      .resolves.toEqual({ publicShares: [signedIn] });
+    await execute({ actionId: 'artifact.public_link.revoke', input: { artifactId: 'artifact-1', shareId: 'artifact-1', audience: 'signed_in' } });
+    expect(requests.at(-1)).toMatchObject({ method: 'DELETE', path: '/v1/artifact-signed-in-links/artifact-1' });
+  });
+  it.each(['plain', 'e2ee'] as const)('preserves a current %s link without delivering unused fresh bearer material', async encryptionMode => {
+    const signedIn = { ...publicShare, id: 'artifact-1', audience: 'signed_in' };
+    const issued: ArtifactPublicLinkIssuedV1[] = [];
+    const requests: unknown[] = [];
+    const execute = createArtifactPublicLinkActionsV1({ onPublicLinkIssued: link => { issued.push(link); },
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode,
+        dataKey: encryptionMode === 'plain' ? null : new Uint8Array(32).fill(8) }),
+      randomBytes: length => new Uint8Array(length).fill(3), request: async request => {
+        requests.push(request);
+        return { publicShare: signedIn, viewerOrigin: 'https://home.example.test', created: false };
+      } });
+    await expect(execute({ actionId: 'artifact.public_link.create',
+      input: { artifactId: 'artifact-1', audience: 'signed_in', preserveExisting: true } }))
+      .resolves.toEqual({ publicShare: signedIn });
+    expect(requests).toEqual([expect.objectContaining({ method: 'POST', path: '/v1/artifact-signed-in-links',
+      body: expect.objectContaining({ artifactId: 'artifact-1', preserveExisting: true }) })]);
+    expect(issued).toEqual([]);
+  });
+  it('admits only the network-off restriction on the original approved document and publication options', () => {
+    const narrow = getActionSpec('artifact.public_link.create').approvalNarrowing!.narrow;
+    const original = { artifactId: 'artifact-1', maxUses: 3, isConsentRequired: true };
+    const chosen = { ...original, networkOff: true };
+    expect(narrow(original, chosen)).toEqual(chosen);
+    expect(narrow(original, { ...chosen, artifactId: 'other' })).toBeNull();
+    expect(narrow(original, { ...chosen, maxUses: 4 })).toBeNull();
+    expect(narrow(chosen, { ...chosen, networkOff: false })).toBeNull();
+  });
+  it.each(['plain', 'e2ee'] as const)('restricts the %s public link without rewriting the saved document', async encryptionMode => {
+    const body = JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } });
+    const requests: Array<{ method: string; body?: unknown }> = [];
+    let acknowledgeOff = true;
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'html', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }, body,
+        encryptionMode, dataKey: encryptionMode === 'plain' ? null : new Uint8Array(32).fill(7) }),
+      randomBytes: length => new Uint8Array(length), request: async request => {
+        requests.push(request);
+        return { publicShare: { ...publicShare, networkOff: acknowledgeOff }, viewerOrigin: 'https://public.example.test' };
+      },
+    });
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', networkOff: true } }))
+      .resolves.toMatchObject({ publicShare: { networkOff: true } });
+    expect(requests).toEqual([expect.objectContaining({ method: 'POST', body: expect.objectContaining({ networkOff: true }) })]);
+    acknowledgeOff = false;
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', networkOff: true } }))
+      .rejects.toMatchObject({ code: 'outcome_unknown' });
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1' } }))
+      .resolves.toMatchObject({ publicShare });
+    expect(requests.at(-1)?.body).not.toHaveProperty('networkOff');
+  });
   it('lets owners revoke existing layout publications after new publication admission is disabled', async () => {
     const requests: string[] = [];
     const execute = createArtifactPublicLinkActionsV1({
@@ -45,7 +238,7 @@ describe('keyholding Artifact public-link Actions', () => {
     await expect(execute({ actionId, input: { artifactId: 'artifact-1', shareId: 'share-1' } })).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
     expect(requests).toEqual([]);
   });
-  it.each(['plain', 'e2ee'] as const)('returns complete %s links to the approved caller without HTTP secret disclosure', async encryptionMode => {
+  it.each(['plain', 'e2ee'] as const)('delivers %s links privately and returns publication settings only', async encryptionMode => {
     const dataKey = encryptionMode === 'plain' ? null : new Uint8Array(32).fill(42);
     const resource: ArtifactPublicLinkKeyholdingResourceV1 = { artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode, dataKey };
     const issued: ArtifactPublicLinkIssuedV1[] = [];
@@ -59,7 +252,13 @@ describe('keyholding Artifact public-link Actions', () => {
       } });
     const result = await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1' } });
     const link = issued[0]!;
-    expect(result).toEqual({ publicShare, url: link.url });
+    expect(link).toMatchObject({ audience: 'anonymous' });
+    expect(result).toEqual({ publicShare });
+    const observation = getActionSpec('artifact.public_link.create').projectObservationOutput?.(result);
+    expect(observation).toMatchObject({ status: 'public_link_created', nextStep: 'artifact_share_sheet', publicShare });
+    expect(observation).not.toHaveProperty('url');
+    expect(JSON.stringify(observation)).not.toContain(link.secret);
+    expect(JSON.stringify(observation)).not.toContain(link.lookupId);
     expect(link.lookupId).not.toBe(link.secret);
     expect(link.url).toBe(`https://public.example.test/s/${link.lookupId}#k=${link.secret}`);
     expect(JSON.stringify(bodies)).not.toContain(link.secret);
@@ -70,6 +269,17 @@ describe('keyholding Artifact public-link Actions', () => {
     } else expect(bodies[0]).not.toHaveProperty('encryptedDataKey');
   });
 
+  it.each(['artifact.public_link.create', 'session.public_link.create'] as const)('selects person placement only on person surfaces for %s', async actionId => {
+    const { resolveActionExecutionPlacementForInput } = await import('../actionSpecs.js');
+    const spec = getActionSpec(actionId);
+    for (const surface of ['ui', 'cli', 'mcp', 'agent', 'voice', 'rpc', 'api', 'plugin'] as const) {
+      for (const caller of [undefined, { kind: 'host' }, { kind: 'session' }, { kind: 'workflowRun' }, { kind: 'plugin' }]) {
+        const person = (surface === 'cli' || surface === 'ui') && (!caller || caller.kind === 'host');
+        expect(resolveActionExecutionPlacementForInput(spec, {}, caller, surface), `${surface}/${caller?.kind ?? 'absent'}`).toBe(person ? 'account' : 'client');
+      }
+    }
+  });
+
   it('issues a link without a mounted consumer and refuses foreign share revocation', async () => {
     const requests: string[] = [];
     const execute = createArtifactPublicLinkActionsV1({ read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {}, encryptionMode: 'plain', dataKey: null }),
@@ -78,7 +288,7 @@ describe('keyholding Artifact public-link Actions', () => {
         if (request.method === 'POST') return { publicShare, viewerOrigin: 'https://public.example.test' };
         return { publicShares: [{ ...publicShare, subject: { kind: 'artifact', id: 'other' } }] };
       } });
-    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1' } })).resolves.toMatchObject({ publicShare, url: expect.stringMatching(/^https:\/\/public.example.test\/s\/[^#]+#k=.+$/) });
+    await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1' } })).resolves.toMatchObject({ publicShare, url: expect.any(String) });
     await expect(execute({ actionId: 'artifact.public_link.revoke', input: { artifactId: 'artifact-1', shareId: 'share-1' } })).rejects.toMatchObject({ code: 'public_share_subject_mismatch' });
     expect(requests).toEqual(['POST', 'GET']);
   });

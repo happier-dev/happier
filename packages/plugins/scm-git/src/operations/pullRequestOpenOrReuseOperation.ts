@@ -10,10 +10,8 @@ import {
 import {
   type HostingProviderPullRequestsCapability,
   type ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
-import {
-    readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices,
-    type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices,
-} from '@happier-dev/plugin-sdk/scm/hosting';
+import { type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
@@ -342,6 +340,7 @@ export function createGitPullRequestOpenOrReuseOperation(
                     provider: resolvedProvider,
                     base: resolvedBaseBranch,
                     head: resolvedHeadBranch,
+                    ...(requestedHeadRepositoryNameWithOwner ? { headRepositoryNameWithOwner: requestedHeadRepositoryNameWithOwner } : {}),
                     state: 'open',
                     runtimeServices: readRuntimeServices(),
                 });

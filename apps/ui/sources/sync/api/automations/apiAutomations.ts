@@ -1,5 +1,10 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
+    type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
+import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
+import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
     AutomationAssignmentUpdateRequestSchema,
     AutomationV3ClearRunHistoryResponseSchema,
@@ -7,12 +12,13 @@ import {
     AutomationDefinitionDetailSchema,
     AutomationDefinitionListResponseSchema,
     AutomationDefinitionListRequestSchema,
+    AutomationDefinitionDetailsRequestSchema,
+    AutomationDefinitionDetailsResponseSchema,
     AutomationDefinitionCreateRequestSchema,
     AutomationDefinitionPatchRequestSchema,
     AutomationDefinitionReconcileRequestSchema,
     AutomationV3RunDetailSchema,
     AutomationV3RunMutationResponseSchema,
-    AutomationV3RunReplyHandoffRedeliverRequestSchema,
     AutomationV3SettingsSchema,
     AutomationV3SettingsUpdateRequestSchema,
     type AutomationV3ClearRunHistoryResponse,
@@ -20,6 +26,7 @@ import {
     type AutomationDefinitionDetail,
     type AutomationDefinitionListRequest,
     type AutomationDefinitionListResponse,
+    type AutomationDefinitionDetailsResponse,
     type AutomationDefinitionCreateRequest,
     type AutomationDefinitionPatchRequest,
     type AutomationDefinitionReconcileRequest,
@@ -49,6 +56,14 @@ export type AutomationAssignmentInput = Readonly<{
     priority?: number;
 }>;
 
+/** Read-only evaluation at the saved schedule's server owner. */
+export async function previewAutomationSchedule(credentials: AuthCredentials, proposedSchedule: unknown, context: AutomationRequestContext, signal?: AbortSignal) {
+    return AutomationSchedulePreviewResultSchema.parse(await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify({ proposedSchedule }), signal,
+    }, { includeAuth: false }, context, context.request, credentials));
+}
+
 function requestAutomation(
     credentials: AuthCredentials,
     context: AutomationRequestContext | undefined,
@@ -65,8 +80,15 @@ function requestAutomation(
 
 /** Once sent, a missing or invalid write acknowledgement cannot prove rollback. */
 async function readAutomationMutationReceipt<T>(response: Promise<Response>, parse: (raw: unknown) => T): Promise<T> {
+    const received = await response.catch((cause: unknown) => {
+        throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
+    });
+    if (received.status === 503) {
+        const rollback = readHomeDomainConfirmedRollbackV1(received.status, await received.clone().json().catch(() => null));
+        if (rollback) throw Object.assign(new Error(rollback.code), rollback);
+    }
     try {
-        return parse(await readAutomationJsonOrThrow(await response));
+        return parse(await readAutomationJsonOrThrow(received));
     } catch (cause) {
         if (cause instanceof AutomationApiError && cause.status !== undefined && cause.status < 500) throw cause;
         throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
@@ -89,13 +111,36 @@ export async function listAutomationDefinitions(
     if (query.workflowDefinitionId !== undefined) search.set('workflowDefinitionId', query.workflowDefinitionId);
     if (query.scopeSessionId !== undefined) search.set('scopeSessionId', query.scopeSessionId);
     if (query.scope !== undefined) search.set('scope', query.scope);
-    const selectedPage = query.workflowDefinitionIds !== undefined || query.managedTarget !== undefined
+    const selectedPage = query.automationIds !== undefined || query.healthCheckSources !== undefined || query.subject !== undefined || query.actionId !== undefined || query.workflowDefinitionIds !== undefined || query.workflowSummaries === true || query.managedTarget !== undefined
         || query.managedTargetUnindexed !== undefined;
     const raw = await readAutomationApiJson(selectedPage ? '/v3/automations/query' : `/v3/automations?${search.toString()}`, {
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: selectedPage }),
         ...(selectedPage ? { method: 'POST', body: JSON.stringify(query) } : {}),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return AutomationDefinitionListResponseSchema.parse(raw);
+}
+
+/** One demanded private definition page, with the same selection and cursor owner as summaries. */
+export async function readAutomationTriggerEventDeclarations(credentials: AuthCredentials,
+    input: AutomationTriggerEventDeclarationsRequest, context?: AutomationRequestContext) {
+    const raw = await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(AutomationTriggerEventDeclarationsRequestSchema.parse(input)),
+    }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
+    return AutomationTriggerEventDeclarationsResponseSchema.parse(raw);
+}
+
+export async function listAutomationDefinitionDetails(
+    credentials: AuthCredentials,
+    params: Readonly<Partial<AutomationDefinitionListRequest>> = {},
+    context?: AutomationRequestContext,
+): Promise<AutomationDefinitionDetailsResponse> {
+    const query = AutomationDefinitionDetailsRequestSchema.parse({ ...params, details: true });
+    const raw = await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(query),
+    }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
+    return AutomationDefinitionDetailsResponseSchema.parse(raw);
 }
 
 /** Account-scoped settings are read through their strict owner, never inferred from definitions or runs. */
@@ -274,60 +319,18 @@ export async function clearAutomationRunHistory(
 }
 
 /** Cancellation remains one Run mutation; callers receive the refreshed bounded Run projection. */
-export async function cancelAutomationRun(
+export async function mutateAutomationOccurrence(
     credentials: AuthCredentials,
-    runId: string,
+    actionId: AutomationOccurrenceActionId,
+    input: AutomationOccurrenceInput,
     context?: AutomationRequestContext,
 ): Promise<AutomationV3RunListItem> {
-    const response = await requestAutomation(credentials, context, `/v3/automations/runs/${encodeURIComponent(runId)}/cancel`, {
+    const { path, body } = automationOccurrenceRequest(actionId, input);
+    const response = await requestAutomation(credentials, context, path, {
         method: 'POST',
-        headers: getAutomationAuthHeaders(credentials),
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: body !== undefined }),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    const raw = await readAutomationJsonOrThrow(response);
-    return AutomationV3RunMutationResponseSchema.parse(raw).run;
-}
-
-/** Requeues the existing frozen reply handoff; the server preserves its custody identity. */
-export async function retryAutomationReplyHandoff(
-    credentials: AuthCredentials,
-    runId: string,
-    context?: AutomationRequestContext,
-): Promise<AutomationV3RunListItem> {
-    const response = await requestAutomation(
-        credentials, context,
-        `/v3/automations/runs/${encodeURIComponent(runId)}/retry-reply-handoff`,
-        {
-            method: 'POST',
-            headers: getAutomationAuthHeaders(credentials),
-        },
-    );
-    const raw = await readAutomationJsonOrThrow(response);
-    return AutomationV3RunMutationResponseSchema.parse(raw).run;
-}
-
-/**
- * Authorizes one further delivery of an accepted result. The exact revision the
- * user acted on travels with the request: the server mints the Run's next
- * distinct delivery identity only for that revision, so a repeated press or a
- * lost response cannot turn one decision into two messages.
- */
-export async function deliverAutomationResultAgain(
-    credentials: AuthCredentials,
-    input: Readonly<{ runId: string; expectedRevision: number }>,
-    context?: AutomationRequestContext,
-): Promise<AutomationV3RunListItem> {
-    const body = AutomationV3RunReplyHandoffRedeliverRequestSchema.parse({
-        expectedRevision: input.expectedRevision,
-    });
-    const response = await requestAutomation(
-        credentials, context,
-        `/v3/automations/runs/${encodeURIComponent(input.runId)}/deliver-result-again`,
-        {
-            method: 'POST',
-            headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
-            body: JSON.stringify(body),
-        },
-    );
     const raw = await readAutomationJsonOrThrow(response);
     return AutomationV3RunMutationResponseSchema.parse(raw).run;
 }

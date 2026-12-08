@@ -16,6 +16,17 @@ import {
 } from './openableContent.js';
 
 describe('openable workspace content contract', () => {
+  it('accepts a browser-only Artifact viewer without offering it as a workspace file viewer', () => {
+    const viewer = { id: 'preview', artifactKinds: ['example.preview.v1'], browserEntry: './src/preview.ts' };
+    expect(PluginOpenableContentViewerContributionV1Schema.parse(viewer)).toEqual(viewer);
+    expect(matchOpenableContentViewerV1(PluginOpenableContentViewerContributionV1Schema.parse(viewer), { contentClass: 'text' })).toBeNull();
+    for (const invalid of [
+      { ...viewer, browserEntry: '../preview.ts' },
+      { ...viewer, browserEntry: 'https://other.example/preview.js' },
+      { ...viewer, artifactKinds: ['example.preview.v1', 'example.preview.v1'] },
+      { id: viewer.id, artifactKinds: viewer.artifactKinds },
+    ]) expect(PluginOpenableContentViewerContributionV1Schema.safeParse(invalid).success).toBe(false);
+  });
   it('uses an opaque workspace-file handle rather than a plugin path or raw filename', () => {
     expect(OpenableContentRefV1Schema.parse({ kind: 'workspaceFile', handle: 'm_ABC-123' }))
       .toEqual({ kind: 'workspaceFile', handle: 'm_ABC-123' });
@@ -97,6 +108,34 @@ describe('openable workspace content contract', () => {
     }).success).toBe(false);
   });
 
+  it('accepts a default only for explicitly declared extensions', () => {
+    const selector = { contentClasses: ['binary'] as const, defaultForExtensions: true as const };
+    expect(normalizeOpenableContentViewerSelectorV1({ ...selector, extensions: ['.SQLITE'] }))
+      .toMatchObject({ defaultForExtensions: true, extensions: ['.sqlite'] });
+    expect(() => normalizeOpenableContentViewerSelectorV1(selector)).toThrow();
+    expect(() => normalizeOpenableContentViewerSelectorV1({ ...selector, extensions: [] })).toThrow();
+  });
+
+  it('matches a repository manifest using its host-relative path', () => {
+    const declaration = {
+      id: 'design-work', destination: 'design-work-view', contentClasses: ['text'],
+      extensions: ['.JSON'], defaultForExtensions: true,
+      relativePathPattern: '.happier/designs/*/work.json',
+    };
+    const viewer = PluginOpenableContentViewerContributionV1Schema.parse(declaration);
+    const metadata = { contentClass: 'text' as const, extension: '.json' };
+    expect(matchOpenableContentViewerV1(viewer, { ...metadata, relativePath: '.happier/designs/hero/work.json' }))
+      .toEqual({ specificity: 4, selector: 'relativePath' });
+    expect(matchOpenableContentViewerV1(viewer, metadata)).toBeNull();
+    for (const relativePath of ['work.json', 'nested/.happier/designs/hero/work.json',
+      '.happier/designs/../work.json', '.happier/designs/hero/nested/work.json', '.happier/designs/hero/other.json']) {
+      expect(matchOpenableContentViewerV1(viewer, { ...metadata, relativePath })).toBeNull();
+    }
+    for (const relativePathPattern of ['../*/work.json', '.happier/designs/**/work.json', '.happier/designs/*/work*.json']) {
+      expect(PluginOpenableContentViewerContributionV1Schema.safeParse({ ...declaration, relativePathPattern }).success).toBe(false);
+    }
+  });
+
   it('normalizes selectors and uses semantic specificity plus identity, not installation order', () => {
     const markdown = PluginOpenableContentViewerContributionV1Schema.parse({
       id: 'markdown',
@@ -121,9 +160,7 @@ describe('openable workspace content contract', () => {
       { identity: { pluginId: 'acme.docs', localId: 'markdown' }, match: exact! },
       { identity: { pluginId: 'acme.docs', localId: 'text' }, match: wildcard! },
     )).toBeLessThan(0);
-    expect(markdown.mimeTypes).toEqual(['text/markdown']);
-    expect(markdown.extensions).toEqual(['.md']);
-    expect(markdown.destination).toBe('markdown-view');
+    expect(markdown).toMatchObject({ mimeTypes: ['text/markdown'], extensions: ['.md'], destination: 'markdown-view' });
     expect(normalizeOpenableContentViewerSelectorV1({
       contentClasses: ['text'],
       mimeTypes: [' TEXT/Markdown '],
@@ -139,7 +176,7 @@ describe('openable workspace content contract', () => {
     })).toThrow(/duplicate/i);
   });
 
-  it('requires every viewer to name its direct V2 UI view destination', () => {
+  it('requires every workspace file viewer to name its direct V2 UI view destination', () => {
     expect(PluginOpenableContentViewerContributionV1Schema.parse({
       id: 'source',
       destination: 'source-view',

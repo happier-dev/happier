@@ -1,9 +1,23 @@
+import * as React from 'react';
+import { t } from '@/text';
+import { readFileSync } from 'node:fs';
+import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveKeyboardCommands } from '@/keyboard/commands';
+import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import * as desktopHost from '@/utils/platform/desktopHost';
+import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
+import { collectKeyboardPaletteParity } from '../../../../../../scripts/testing/lib/uiActionParity';
+import { renderScreen } from '@/dev/testkit';
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { storage as machineStorage } from '@/sync/domains/state/storageStore';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
 import { describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import {
   PluginProjectedActionV2Schema,
   type PluginProjectedActionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { VoiceConversationActionResultSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 
 import type { Command } from './types';
@@ -17,9 +31,48 @@ import {
   type PluginContributedActionCurrentSnapshot,
 } from '@/components/plugins/actions/pluginContributedActionController';
 import { buildCommandPaletteCommands } from './buildCommandPaletteCommands';
+import { executeCommandPaletteAction, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
+import { buildCommandPaletteSelectionListSections } from './buildCommandPaletteSelectionListSections';
+import { filterSelectionListSections } from '@/components/ui/selectionList/filterSelectionListSections';
+import { readSessionComposerModelFavorites, registerSessionComposerPresentationTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { readActiveFileViewActionOwner, registerFileViewActionOwner, type FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
 const createSessionActionDraftSpy = vi.fn();
+
+it('keeps catalog Actions and default keyboard commands discoverable in the real palette', () => {
+    const host = vi.spyOn(desktopHost, 'desktopHostKind').mockReturnValue('tauri');
+    const commands = buildCommandPaletteCommands({
+        sessionsById: {}, isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
+        projectScripts: { open: () => {}, runLast: () => {} },
+        sessionModelPicker: { open: () => {} },
+        themeCommands: async () => [],
+        paneControls: { readColumn: () => ({ present: true, available: true, visible: true }),
+            toggleArrangement: () => {}, focusRegion: () => {} },
+        fileViewControls: { readActive: () => ({ blame: false, blameAvailable: true }), toggleBlame: () => {} },
+        petControls: { surface: 'appShell', wake: () => {}, tuck: () => {}, resetPosition: () => {}, refreshCodexPets: () => {} },
+        focusedMessageActions: Object.values(TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS).map(commandId => ({ commandId, run: () => {} })),
+        features: { executionRunsEnabled: true, voiceEnabled: true, workflowsEnabled: true, petsCompanionEnabled: true },
+        keyboardCommands: { isAvailable: () => true, execute: () => true },
+        compactAppDestinations: resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: true, inbox: true, discussions: true, search: true, workflows: true, friends: true, bots: true, botsRoster: true,
+        } }),
+        onActivateCompactAppDestination: () => {},
+        // Distinct labels let the check observe aliases (e.g. new-session -> session.new)
+        // through the builder's actual shortcut association, rather than a copied alias map.
+        shortcutLabels: Object.fromEntries(resolveKeyboardCommands().map(command => [command.id, command.id])),
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openNewWindow: () => {},
+            openNewWorkflow: () => {}, openWorkflowAgentAuthoring: () => {}, openTextInFiles: () => {},
+            openReplaceInFiles: () => {}, openFiles: () => {}, openSymbols: () => {}, openHomePairingModal: () => {}, openAskHappier: () => {} },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    host.mockRestore();
+    const violations = collectKeyboardPaletteParity(listActionSpecs(), resolveKeyboardCommands(), [
+        ...commands, ...commands.flatMap(command => command.shortcut ? [{ id: command.shortcut }] : []),
+    ]);
+    if (process.env.KBD_REACH_RECORD) console.log('KBD_PALETTE_VIOLATIONS ' + JSON.stringify(violations));
+    const baseline: { palette: typeof violations } = JSON.parse(readFileSync(new URL('../../../../../../scripts/testing/lib/uiKeyboardReachabilityBaseline.json', import.meta.url), 'utf8'));
+    expect(violations.filter(finding => !baseline.palette.some(known => known.code === finding.code && known.operation === finding.operation))).toEqual([]);
+});
 const pluginActionModalAlert = vi.hoisted(() => vi.fn());
 let mockedState: any = null;
 vi.mock('@/modal', () => ({
@@ -54,6 +107,71 @@ function commandTitles(cmds: readonly Command[]): string[] {
   return cmds.map((c) => c.title);
 }
 
+it('lists mounted keyboard commands with their personal binding and invokes their live owner', async () => {
+    const selected: string[] = [];
+    const commands = buildCommandPaletteCommands({
+        sessionsById: {}, isDev: false, activeSessionId: 'session-a',
+        features: { executionRunsEnabled: false, voiceEnabled: false },
+        shortcutLabels: { 'session.panel.files.open': 'Ctrl+Shift+F', 'shortcutsHelp.open': '?', 'sideChat.switcher.open': 'Ctrl+Shift+Y' },
+        keyboardCommands: { isAvailable: id => id === 'session.panel.files.open' || id === 'sessionList.source.toggle'
+            || id === 'shortcutsHelp.open' || id === 'sideChat.switcher.open',
+            execute: id => { selected.push(id); return true; } },
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    const files = commands.find(command => command.id === 'session.panel.files.open');
+    expect(files?.shortcut).toBe('Ctrl+Shift+F');
+    await files!.action();
+    await commands.find(command => command.id === 'sessionList.source.toggle')!.action();
+    const help = commands.find(command => command.id === 'shortcutsHelp.open');
+    expect(help?.shortcut).toBe('?');
+    await help!.action();
+    const sideChat = commands.find(command => command.id === 'sideChat.switcher.open');
+    expect(sideChat).toMatchObject({ title: t('sideChat.openSwitcher'), shortcut: 'Ctrl+Shift+Y' });
+    await sideChat!.action();
+    expect(selected).toEqual(['session.panel.files.open', 'sessionList.source.toggle', 'shortcutsHelp.open', 'sideChat.switcher.open']);
+    expect(commands.some(command => command.id === 'session.panel.git.open')).toBe(false);
+});
+
+it('discovers contextual registry commands on open and removes them after their owner unmounts', async () => {
+    const selected: string[] = [];
+    let mounted = true;
+    const build = () => buildCommandPaletteCommands({
+        sessionsById: {}, isDev: false, activeSessionId: null,
+        features: { executionRunsEnabled: false, voiceEnabled: false },
+        shortcutLabels: { 'code.rename': 'F2' },
+        keyboardCommands: { isAvailable: id => mounted && (id === 'code.rename' || id === 'code.checkProjectProblems'),
+            execute: id => { selected.push(id); return true; } },
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    const commands = build();
+    const rename = commands.find(command => command.id === 'code.rename');
+    expect(rename).toMatchObject({ title: t('files.pane.menu.renameSymbol'), shortcut: 'F2' });
+    expect(rename?.category).toBeTruthy();
+    await rename!.action();
+    await commands.find(command => command.id === 'code.checkProjectProblems')!.action();
+    expect(selected).toEqual(['code.rename', 'code.checkProjectProblems']);
+    mounted = false;
+    expect(build().some(command => command.id === 'code.rename' || command.id === 'code.checkProjectProblems')).toBe(false);
+});
+
+it('offers New Window only when the mounted desktop window owner supplies it', async () => {
+    const openNewWindow = vi.fn();
+    const build = (available: boolean) => buildCommandPaletteCommands({
+        sessionsById: {}, isDev: false, activeSessionId: null,
+        features: { executionRunsEnabled: false, voiceEnabled: false },
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {},
+            ...(available ? { openNewWindow } : {}) },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    expect(build(false).find(command => command.id === 'desktop.new-window')).toBeUndefined();
+    const command = build(true).find(command => command.id === 'desktop.new-window');
+    expect(command).toBeDefined();
+    await command!.action();
+    expect(openNewWindow).toHaveBeenCalledOnce();
+});
+
 it('exposes mounted column controls with the host label and routes them through the existing column Action', async () => {
     const execute = vi.fn(async () => ({ ok: true }));
     const toggleArrangement = vi.fn();
@@ -61,7 +179,8 @@ it('exposes mounted column controls with the host label and routes them through 
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: null,
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
         actions: { execute }, alert: () => {},
         paneControls: { readColumn: column => column === 'main' ? { present: true, available: true, visible: mainVisible, label: 'Hide project' }
             : { present: true, available: column === 'navigation', visible: column === 'navigation' }, toggleArrangement },
@@ -86,7 +205,8 @@ it('offers Show/Hide blame only for the one active File page that supports it', 
     const build = () => buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: null,
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
         fileViewControls: { readActive: readActiveFileViewActionOwner, toggleBlame },
     }).find(command => command.id === 'file.blame.toggle');
@@ -130,7 +250,8 @@ it('does not advertise unavailable host destinations as invokable UI commands wh
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: null,
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
         compactAppDestinations: destinations, onActivateCompactAppDestination: () => {},
         actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
     });
@@ -147,7 +268,8 @@ it('keeps Ask Happier manual commands and captures the selected release without 
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: null,
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        nav: { push: () => {}, openNewSession, navigateToSession: () => {}, openAskHappier },
+        nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession, navigateToSession: () => {}, openAskHappier },
         askHappierRelease: release,
         actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
     });
@@ -175,7 +297,8 @@ it('exposes focused file sources through the command catalog used by UI Actions'
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: null,
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openTextInFiles, openFiles, openSymbols },
+        nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openTextInFiles, openFiles, openSymbols },
         actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
     });
     const command = commands.find((entry) => entry.id === 'search.textInFiles');
@@ -275,6 +398,9 @@ function pluginActionSnapshot(input: Readonly<{
   generation?: number;
   sessionId?: string;
 }>): PluginContributedActionCurrentSnapshot {
+  // The palette host represents a Machine this Account can manage; admission reads that published role.
+  machineStorage.getState().applyMachines([createHydratedPlainMachineFixture({ id: MACHINE_ID, accountId: 'account-command-palette' })],
+    false, { sourceServerId: SERVER_ID });
   const generation = input.generation ?? 7;
   const actionsById = new Map(input.actions.map((action) => [action.id, action] as const));
   return {
@@ -305,7 +431,8 @@ function buildCommandsWithPluginActions(input: Readonly<{
     isDev: false,
     activeSessionId: input.scope === 'session' ? 'session-command-palette' : null,
     features: { executionRunsEnabled: false, voiceEnabled: false },
-    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
     actions: { execute: async () => ({ ok: true, result: {} }) },
     alert: async () => {},
     pluginActionPresentation: {
@@ -322,7 +449,8 @@ describe('buildCommandPaletteCommands', () => {
     const input: Parameters<typeof buildCommandPaletteCommands>[0] = {
       sessionsById: {}, isDev: false, activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },
-      nav: { push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow, openWorkflowAgentAuthoring },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow, openWorkflowAgentAuthoring },
       actions: { execute: vi.fn() }, alert: vi.fn(),
     };
     const commands = buildCommandPaletteCommands(input);
@@ -344,7 +472,8 @@ describe('buildCommandPaletteCommands', () => {
     const commands = buildCommandPaletteCommands({
       sessionsById: {}, isDev: false, activeSessionId: 'session-walk', activeSessionServerId: 'server-walk',
       features: { executionRunsEnabled: true, voiceEnabled: false },
-      nav: { push, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute }, alert: async () => {},
     });
     const session = commands.find((command) => command.id === 'walkthrough:session');
@@ -371,7 +500,8 @@ describe('buildCommandPaletteCommands', () => {
     const commands = buildCommandPaletteCommands({
       sessionsById: {}, isDev: false, activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push, openNewSession: () => {}, navigateToSession: () => {}, openHomePairingModal },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push, openNewSession: () => {}, navigateToSession: () => {}, openHomePairingModal },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
     });
@@ -382,6 +512,23 @@ describe('buildCommandPaletteCommands', () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it('offers the checkout Script picker and rerun through their shared entry', async () => {
+    mockedState = { settings: {} };
+    const invoked: string[] = [];
+    const commands = buildCommandPaletteCommands({
+      sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      projectScripts: { open: () => { invoked.push('project.script.pick'); },
+        runLast: () => { invoked.push('project.script.runLast'); } },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
+    });
+    expect(commands.find(command => command.id === 'project.script.pick')).toBeDefined();
+    await commands.find(command => command.id === 'project.script.pick')?.action();
+    await commands.find(command => command.id === 'project.script.runLast')?.action();
+    expect(invoked).toEqual(['project.script.pick', 'project.script.runLast']);
+  });
+
   it('marks a small intentional launch set for empty Search', () => {
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
     const commands = buildCommandPaletteCommands({
@@ -389,7 +536,8 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
       compactAppDestinations: SUGGESTED_BUILTIN_DESTINATIONS,
@@ -400,6 +548,87 @@ describe('buildCommandPaletteCommands', () => {
       .toEqual(['new-session', 'app-destination:sessions', 'app-destination:settings']);
   });
 
+  it('offers Choose a model only while the Session composer offers its picker, and opens that picker', async () => {
+    mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
+    const open = vi.fn();
+    const commands = buildCommandPaletteCommands({
+      sessionsById: { 'session-1': { id: 'session-1', serverId: 'server-a', metadata: {} } },
+      isDev: false,
+      activeSessionId: 'session-1',
+      activeSessionServerId: 'server-a',
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      sessionModelPicker: { open },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) },
+      alert: async () => {},
+    });
+    const choose = commands.find((command) => command.id === 'session.model.choose');
+    expect(choose?.emptyQuerySuggested).toBe(true);
+    expect(choose?.shortcut).toBeUndefined();
+    await choose?.action();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('names each favourite model the Session composer offers as a command and switches through that composer', async () => {
+    mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
+    const address = { serverId: 'server-a', sessionId: 'session-1' } as const;
+    const applyOpus = vi.fn(async () => true);
+    const applySonnet = vi.fn(async () => true);
+    const refusal = { ok: false, errorCode: 'policy_disabled', error: 'policy_disabled:session.model.set' } as const;
+    const invokeSonnet = vi.fn(async () => refusal);
+    const unregister = registerSessionComposerPresentationTarget(address, {
+      readRevision: () => 0,
+      replace: () => 0,
+      readModelFavorites: () => [
+        { key: 'opus', label: 'Opus 5.5', reasoningEffort: 'high', sourceLabel: null, current: true, apply: applyOpus },
+        { key: 'sonnet', label: 'Sonnet 5.5', reasoningEffort: 'medium', sourceLabel: 'OpenRouter — Work', current: false, requiresRestart: true, apply: applySonnet, invokeAction: invokeSonnet },
+      ],
+    });
+    try {
+      const commands = buildCommandPaletteCommands({
+        sessionsById: { 'session-1': { id: 'session-1', serverId: 'server-a', metadata: {} } },
+        isDev: false,
+        activeSessionId: 'session-1',
+        activeSessionServerId: 'server-a',
+        features: { executionRunsEnabled: false, voiceEnabled: false },
+        sessionModelFavorites: readSessionComposerModelFavorites(address),
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        actions: { execute: async () => ({ ok: true, result: {} }) },
+        alert: async () => {},
+      });
+      const favorites = commands.filter((command) => command.id.startsWith('session.model.favorite:'));
+      // Typed-search results only (lab: favourites by name), each governed by the model Action agents use.
+      expect(favorites.map(({ title, subtitle, actionSpecId, emptyQuerySuggested }) => ({ title, subtitle, actionSpecId, emptyQuerySuggested })))
+        .toEqual([
+          { title: 'Use favorite model Opus 5.5', subtitle: 'High · current', actionSpecId: 'session.model.set', emptyQuerySuggested: undefined },
+          { title: 'Use favorite model Sonnet 5.5', subtitle: 'Medium · via OpenRouter — Work · Restart required', actionSpecId: 'session.model.set', emptyQuerySuggested: undefined },
+        ]);
+      await favorites[1]?.action();
+      expect(applySonnet).toHaveBeenCalledTimes(1);
+      expect(applyOpus).not.toHaveBeenCalled();
+      const releaseCatalog = registerCommandPaletteActionCatalog(() => commands);
+      try {
+        const context = { surface: 'agent' as const, executeOrdinaryChildAction: vi.fn() };
+        await expect(executeCommandPaletteAction({ actionId: 'ui.command_palette.list', input: {}, context }))
+          .resolves.toMatchObject({ ok: true, result: { commands: expect.arrayContaining([
+            expect.objectContaining({ id: 'session.model.favorite:sonnet', title: 'Use favorite model Sonnet 5.5',
+              subtitle: 'Medium · via OpenRouter — Work · Restart required' }),
+          ]) } });
+        await expect(executeCommandPaletteAction({
+          actionId: 'ui.command_palette.invoke', input: { commandId: 'session.model.favorite:sonnet' }, context,
+        })).resolves.toEqual(refusal);
+        expect(invokeSonnet).toHaveBeenCalledExactlyOnceWith(context);
+        expect(applySonnet).toHaveBeenCalledTimes(1);
+      } finally {
+        releaseCatalog();
+      }
+    } finally {
+      unregister();
+    }
+    // Without a mounted composer for that Session there is nothing to offer.
+    expect(readSessionComposerModelFavorites(address)).toEqual([]);
+  });
+
   it('names a recent Session the way the list does: its folder when nothing else names it', () => {
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
     const commands = buildCommandPaletteCommands({
@@ -407,7 +636,8 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
     });
@@ -424,7 +654,8 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
     });
@@ -444,6 +675,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: vi.fn(),
         openNewSession,
         navigateToSession: () => {},
@@ -455,6 +687,33 @@ describe('buildCommandPaletteCommands', () => {
     await commands.find((command) => command.id === 'new-session')?.action();
 
     expect(openNewSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('names and executes the focused page create action, then returns to the session fallback', async () => {
+    const create = vi.fn();
+    const fallback = vi.fn();
+    mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
+    function Page() {
+      usePublishPageCreateAction({ label: 'New workflow', testID: 'workflow', onPress: create });
+      return null;
+    }
+    const build = () => buildCommandPaletteCommands({
+      sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: vi.fn(), openNewSession: fallback, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
+    }).find(command => command.id === 'new-session')!;
+    const screen = await renderScreen(React.createElement(Page));
+    try {
+      expect(build().title).toBe('New workflow');
+      await build().action();
+      expect(create).toHaveBeenCalledOnce();
+      expect(fallback).not.toHaveBeenCalled();
+      await screen.update(null);
+      expect(build().title).not.toBe('New workflow');
+      await build().action();
+      expect(fallback).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
 
   it('omits hidden system sessions before selecting recent session commands', () => {
@@ -481,7 +740,8 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
     });
@@ -510,7 +770,8 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
     } as never);
@@ -690,6 +951,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: (path: string) => pushes.push(path),
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -734,7 +996,8 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async () => ({ ok: true, result: {} }) },
       alert: async () => {},
       compactAppDestinations: [{
@@ -775,6 +1038,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionServerId: 'home-b',
       features: { executionRunsEnabled: true, voiceEnabled: true },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: (path) => pushes.push(path),
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -790,7 +1054,7 @@ describe('buildCommandPaletteCommands', () => {
 
     expect(commandTitles(cmds)).toEqual(
       expect.arrayContaining([
-        'Start review run',
+        'Start a review',
         'Start plan run',
         'Start delegation run',
         'Open session runs',
@@ -808,7 +1072,7 @@ describe('buildCommandPaletteCommands', () => {
     await openRuns!.action();
     expect(pushes).toContain('/session/session-1/runs?serverId=home-b');
 
-    const startReview = cmds.find((c) => c.title === 'Start review run');
+    const startReview = cmds.find((c) => c.title === 'Start a review');
     expect(startReview).toBeTruthy();
     await startReview!.action();
     expect(createSessionActionDraftSpy).toHaveBeenCalled();
@@ -821,7 +1085,8 @@ describe('buildCommandPaletteCommands', () => {
     const commands = buildCommandPaletteCommands({
       sessionsById: {}, isDev: false, activeSessionId: 'navigated-session', activeSessionServerId: 'home-b',
       features: { executionRunsEnabled: false, voiceEnabled: true },
-      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async (actionId, input) => {
         calls.push({ actionId, input });
         return { ok: true, result: VoiceConversationActionResultSchema.parse({ status: 'completed', voice: {
@@ -850,21 +1115,40 @@ describe('buildCommandPaletteCommands', () => {
   });
 
   it('discovers Voice executable settings at their declared anchored controls', async () => {
+    const { loadSettingsPagePresentation } = await import('@/components/settings/catalog/loadSettingsPagePresentation');
+    await loadSettingsPagePresentation();
     const pushes: string[] = [];
     mockedState = { settings: {} };
     const commands = buildCommandPaletteCommands({
       sessionsById: {}, isDev: false, activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: true },
-      nav: { push: path => pushes.push(path), openNewSession: () => {}, navigateToSession: () => {} },
+      nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: path => pushes.push(path), openNewSession: () => {}, navigateToSession: () => {} },
       actions: { execute: async () => ({ ok: true }) }, alert: () => {},
     });
     const install = commands.find(command => command.id === 'setting-operation:voiceAdvanced.installSpeechModel');
     expect(install).toBeDefined();
     await install?.action();
     expect(pushes[0]).toContain('voiceAdvanced.installSpeechModel');
+
+    for (const anchors of [
+      ['voiceDictation.sttPrepareModel', 'voiceConversations.sttPrepareModel'],
+      ['voiceDictation.readiness', 'voiceConversations.readiness'],
+      ['voiceDictation.sttRemoveModel', 'voiceConversations.sttRemoveModel'],
+      ['voiceDictation.sttUpdateModel', 'voiceConversations.sttUpdateModel', 'voiceConversations.ttsUpdateModel'],
+      ['voiceConversations.ttsPreview', 'voiceConversations.ttsCatalog'],
+    ]) {
+      const rows = commands.filter(command => anchors.some(anchor => command.id === `setting-operation:${anchor}`));
+      expect(rows).toHaveLength(anchors.length);
+      expect(new Set(rows.map(command => command.title)).size).toBe(anchors.length);
+      for (const row of rows) {
+        await row.action();
+        expect(pushes.at(-1)).toContain(row.id.slice('setting-operation:'.length));
+      }
+    }
   });
 
-  it('shows an alert when a session-scoped ActionSpec command is used without an active session', async () => {
+  it('opens Review authoring globally while keeping plan runs Session-scoped', async () => {
     const alerts: Array<{ title: string; message: string }> = [];
     const pushes: string[] = [];
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: buildSettingsWithExecutionRunsEnabled() };
@@ -875,6 +1159,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: null,
       features: { executionRunsEnabled: true, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: (path) => pushes.push(path),
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -885,13 +1170,45 @@ describe('buildCommandPaletteCommands', () => {
       },
     });
 
-    const startReview = cmds.find((c) => c.title === 'Start review run');
+    const startReview = cmds.find((c) => c.title === 'Start a review');
     expect(startReview).toBeTruthy();
+    const matching = filterSelectionListSections(buildCommandPaletteSelectionListSections(cmds), 'Start a review');
+    expect(matching.flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []))
+      .toContain('command:action:review.start');
 
+    createSessionActionDraftSpy.mockClear();
     await startReview!.action();
+    expect(alerts).toEqual([]);
+    expect(createSessionActionDraftSpy).toHaveBeenCalledWith(
+      { serverId: 'server-a', accountId: 'account-a' },
+      { serverId: 'server-a', sessionId: null },
+      expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({ target: { kind: 'detached' } }) }),
+    );
+    await cmds.find(command => command.id === 'action:subagents.plan.start')!.action();
     expect(alerts.length).toBe(1);
     expect(alerts[0]!.title).toContain('Session required');
     expect(pushes).toEqual([]);
+  });
+
+  it('lists catalog Actions by title only, never by the description written for agents', () => {
+    mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: buildSettingsWithExecutionRunsEnabled() };
+    const cmds = buildCommandPaletteCommands({
+      sessionsById: {},
+      isDev: false,
+      activeSessionId: null,
+      features: { executionRunsEnabled: true, voiceEnabled: false },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) },
+      alert: async () => {},
+    });
+
+    const fork = cmds.find(command => command.id === 'action:session.fork');
+    expect(fork?.title).toBe('Fork session');
+    expect(fork?.subtitle).toBeUndefined();
+    const optionIds = (query: string) => filterSelectionListSections(buildCommandPaletteSelectionListSections(cmds), query)
+      .flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []);
+    expect(optionIds('Fork session')).toContain('command:action:session.fork');
+    expect(optionIds('Native or Replay')).not.toContain('command:action:session.fork');
   });
 
   it('keeps review engine selection explicit and does not inject coderabbit-specific config into review.start drafts', async () => {
@@ -906,6 +1223,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: 'session-1',
       features: { executionRunsEnabled: true, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -914,7 +1232,7 @@ describe('buildCommandPaletteCommands', () => {
       alert: async () => {},
     });
 
-    const startReview = cmds.find((c) => c.title === 'Start review run');
+    const startReview = cmds.find((c) => c.title === 'Start a review');
     expect(startReview).toBeTruthy();
 
     await startReview!.action();
@@ -928,7 +1246,7 @@ describe('buildCommandPaletteCommands', () => {
     const created = call[2] as any;
     expect(created?.actionId).toBe('review.start');
     expect(created?.input?.engineIds).toBeUndefined();
-    expect(created?.input?.engines).toBeUndefined();
+    expect(created?.input?.engines ?? {}).not.toHaveProperty('coderabbit');
   });
 
   it('uses execution-run permission defaults for execution-run drafts', async () => {
@@ -943,6 +1261,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: 'session-1',
       features: { executionRunsEnabled: true, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -952,7 +1271,7 @@ describe('buildCommandPaletteCommands', () => {
     });
 
     const expectations: Array<Readonly<{ title: string; actionId: string; permissionMode: string }>> = [
-      { title: 'Start review run', actionId: 'review.start', permissionMode: 'read_only' },
+      { title: 'Start a review', actionId: 'review.start', permissionMode: 'read_only' },
       { title: 'Start plan run', actionId: 'subagents.plan.start', permissionMode: 'read_only' },
       { title: 'Start delegation run', actionId: 'subagents.delegate.start', permissionMode: 'workspace_write' },
     ];
@@ -1003,6 +1322,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: 'session-1',
       features: { executionRunsEnabled: true, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1040,6 +1360,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: 'session-1',
       features: { executionRunsEnabled: true, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1048,7 +1369,7 @@ describe('buildCommandPaletteCommands', () => {
       alert: async () => {},
     });
 
-    expect(commandTitles(cmds)).not.toEqual(expect.arrayContaining(['Start review run']));
+    expect(commandTitles(cmds)).not.toEqual(expect.arrayContaining(['Start a review']));
   });
 
   it('does not include the retired standalone memory-search command', async () => {
@@ -1060,6 +1381,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1083,6 +1405,7 @@ describe('buildCommandPaletteCommands', () => {
         'session.new': 'Cmd+P',
       },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1109,6 +1432,7 @@ describe('buildCommandPaletteCommands', () => {
       activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: (path) => pushes.push(path),
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1149,6 +1473,7 @@ describe('buildCommandPaletteCommands', () => {
         refreshCodexPets,
       },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: (path: string) => pushes.push(path),
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1198,6 +1523,7 @@ describe('buildCommandPaletteCommands', () => {
         refreshCodexPets: vi.fn(),
       },
       nav: {
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: () => {},
         openNewSession: () => {},
         navigateToSession: () => {},
@@ -1212,4 +1538,15 @@ describe('buildCommandPaletteCommands', () => {
     expect(cmds.some((command) => command.id === 'pet-reset-position')).toBe(false);
     expect(cmds.some((command) => command.id === 'pet-refresh-codex')).toBe(false);
   });
+});
+
+it('drops the target line under the section that already names that target, and keeps it among other rows', async () => {
+  const { t } = await import('@/text');
+  const onTarget = t('commandPalette.onTarget', { target: 'Review notes' });
+  const cmds: Command[] = [{ id: 'rename', title: 'Rename session', subtitle: onTarget, contextCategory: 'Review notes',
+    category: 'Sessions', action: () => {} }];
+  const subtitles = (sections: ReturnType<typeof buildCommandPaletteSelectionListSections>) =>
+    sections.flatMap(section => section.kind === 'static' ? section.options.map(option => option.subtitle) : []);
+  expect(subtitles(buildCommandPaletteSelectionListSections(cmds))).toEqual([undefined]);
+  expect(subtitles(buildCommandPaletteSelectionListSections(cmds, undefined, 'rename'))).toEqual([onTarget]);
 });

@@ -1,17 +1,31 @@
+import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
+import { recordAccountSignInLastSeen } from "@/app/auth/accountSignIns";
+import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
+import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
 import { onShutdown } from "@/utils/process/shutdown";
+import { isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress';
 import { registerUiFocusSocketEvent } from '@/app/api/socket/registerUiFocusSocketEvent';
-import { registerSessionConsumptionSocketEvent } from '@/app/api/socket/sessionConsumption';
+import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
 import { registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
 import { Fastify } from "./types";
-import { buildMachineActivityEphemeral, buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
-import { CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT } from "@/app/events/socketRoomEmitter";
+import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
+import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT } from "@/app/events/socketRoomEmitter";
+import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
+import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
+import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
+import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
+import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
+    registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { Server, Socket } from "socket.io";
+import { readSessionUpdateInterestFromSocketAuth } from '@happier-dev/protocol/sessions';
 import { log, warn } from "@/utils/logging/log";
 import { auth } from "@/app/auth/auth";
+import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
 import { admitApiTokenSessionOperation, isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
 import { isApiTokenRequestOriginAllowed } from "./utils/isApiTokenRequestOriginAllowed";
+import { readHomeConfigEnv, readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import {
     recordSocketAuthHandshake,
     recordSocketAuthHandshakeStageDuration,
@@ -27,6 +41,7 @@ import {
     websocketEventsCounter,
 } from "../monitoring/metrics/index";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
+import { readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { usageHandler } from "./socket/usageHandler";
 import { rpcHandler } from "./socket/rpcHandler";
 import { pingHandler } from "./socket/pingHandler";
@@ -34,11 +49,13 @@ import { sessionUpdateHandler } from "./socket/sessionUpdateHandler";
 import { registerReleasedUiV021SessionEndSocketEvent } from "@/app/session/compatibility/registerReleasedUiV021SessionEndSocketEvent";
 import { createSessionHumanPresenceService } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { registerSessionHumanPresenceSocketHandlers, releaseSessionHumanPresenceHoldAfterFinalCurrentness } from "@/app/session/humanPresence/registerSessionHumanPresenceSocketHandlers";
-import { machineUpdateHandler } from "./socket/machineUpdateHandler";
+import { machineUpdateHandler, observeMachineAliveFromSocket } from "./socket/machineUpdateHandler";
+import { withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
+import { recordMachineDisconnect, schedulePresenceDeadline } from '@/app/presence/timeout';
+import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDeadlineNotification';
 import { machineTransferHandler } from "./socket/machineTransferHandler";
 import { machineLiveStreamRelayHandler } from "./socket/machineLiveStreamRelayHandler";
 import { externalSessionStatusDemandHandler } from "./socket/externalSessionStatusDemandHandler";
-import { transferRelayV2Handler } from "./socket/transferRelayV2Handler";
 import { registerPeerTcpTunnelRelaySocketHandler } from "./socket/peer/mediation/tunnel/registerRelay";
 import { createPeerTcpTunnelRelayBridge } from "./socket/peer/mediation/tunnel/relayBridge";
 import { createPeerTcpTunnelRelayCoordinator } from "./socket/peer/mediation/tunnel/relayCoordinator";
@@ -54,20 +71,22 @@ import {
 import { artifactUpdateHandler } from "./socket/artifactUpdateHandler";
 import { accessKeyHandler } from "./socket/accessKeyHandler";
 import { createServerRpcForwarder } from "./socket/serverRpcForwarder";
+import { createManagedPluginWebhookDispatcher } from "./socket/managedPluginWebhookDispatcher";
 import { createAutomationReplyHandoffDaemonDispatcher } from "./socket/automationReplyHandoffDispatcher";
 import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublisherFromServer } from "./socket/externalActionDispatcher";
 import {
     createSessionServerStartAutomationIngress,
     createSessionServerStartDaemonDispatcher,
 } from "./socket/sessionServerStartDispatcher";
-import { resolveVerifiedMachineSocketInstallationId } from "./socket/machineSocketInstallationProof";
-import { installSessionPublisherCredentialCurrentness } from "./socket/socketCredentialCurrentness";
+import { resolveMachineSocketInstallationIdentity } from "./socket/machineSocketInstallationProof";
 import { rejectSocket, resolveSocketAuthUnavailableError } from "./socket/socketAuthError";
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import {
     getAccountRevocationSocketRoom,
+    getAccountChangeRowsSocketRoom,
     getApiTokenRevocationSocketRoom,
-    getAccountTerminalSocketRoom,
+    getSignInRevocationSocketRoom,
+    getLegacySignInRevocationSocketRoom,
     getMachineInstallationSocketRoom,
     getProtectedSocketRooms,
     type SocketClientType,
@@ -77,6 +96,8 @@ import {
     closeRedisSocketClusterClient,
     createRedisSocketClusterRelayAdmissionClient,
     getRedisSocketClusterAdapterClient,
+    onSocketClusterAdapterPublishLost,
+    onSocketClusterAdapterResubscribed,
 } from "@/storage/redis/redis";
 import { randomUUID } from "node:crypto";
 import { forwardRpcCall } from './socket/rpc/forwardRpcCall';
@@ -85,13 +106,15 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { readSharedQaSchemaMismatchDiagnostic } from '@/storage/prismaErrors';
 import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readMachineLiveStreamFeatureEnv, readMachineTransferFeatureEnv, readMachineTunnelFeatureEnv, readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { readSessionScopedSocketBinding, resolveSessionScopedSocketBinding } from "./socket/sessionScopedBinding";
+import { isMachineScopedSocketAdmissionCurrent, reconfirmMachineScopedSocketAdmissions } from './socket/machinePublication';
+import { confirmSessionScopedMachineAccess, readSessionScopedSocketBinding, reconfirmSessionScopedMachineAccess,
+    resolveSessionScopedSocketBinding, resolveSocketResourceIdentity, watchSessionScopedMachineAccess } from "./socket/sessionScopedBinding";
 import {
     resolveRestrictedSocketAdmission,
     type RestrictedSocketAdmission,
 } from "./socket/restrictedSocketAdmission";
 import { createMachineSocketOwnershipRegistry } from "./socket/machineSocketOwnershipRegistry";
-import { createPeerMediationViewerSocketOwnershipVerifier } from "./socket/viewerSocketOwnership";
+import { createPeerMediationViewerSocketOwnershipVerifier, createPeerMediationViewerSessionAuthenticationReader } from "./socket/viewerSocketOwnership";
 import { activityCache } from "@/app/presence/sessionCache";
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_MAX_BATCH_ITEMS_V1, resolveExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
@@ -113,6 +136,9 @@ import {
 import { resolveSocketMaxHttpBufferSizeFromEnv } from './socket/transportBudget';
 import { destroyUnclaimedHttpUpgrades } from './utils/httpUpgradeOwnership';
 import { registerEngineHeartbeatDiagnostics } from './socket/engineHeartbeatDiagnostics';
+import { registerClientDisconnectCleanup } from './socket/clientDisconnect';
+import { dispatchSocketPacket } from './socket/dispatchSocketPacket';
+import { trackRuntimeSocketHandlers } from '@/app/monitoring/metrics/runtimeMetrics';
 export { DEFAULT_SOCKET_MAX_HTTP_BUFFER_SIZE, resolveSocketMaxHttpBufferSizeFromEnv } from './socket/transportBudget';
 // Socket.IO adds its event name, acknowledgement id, and packet framing around the
 // serialized command. Keep that reserve beside the one live transport ceiling.
@@ -223,8 +249,10 @@ function classifySocketHandshakeException(error: unknown): SocketAuthHandshakeEx
 
 const SOCKET_IO_PATH = '/v1/updates';
 
-export function startSocket(app: Fastify) {
-    const sessionPublisherPresence = createSessionPublisherPresence();
+export function startSocket(app: Fastify): () => Promise<void> {
+    const sessionPublisherPresence = createSessionPublisherPresence({
+        poolTransport: () => ({ io, forwardRpcForUser: app.forwardRpcForUser }),
+    });
     const socketAdapterConfig = readSocketAdapterRuntimeConfigFromEnv(process.env, "memory");
     const socketAdapter = socketAdapterConfig.adapter;
     const shouldEnableRedisAdapter = socketAdapterConfig.redisStreamsEnabled;
@@ -280,8 +308,8 @@ export function startSocket(app: Fastify) {
             adapter: createAdapter(getRedisSocketClusterAdapterClient(), socketAdapterConfig.redisStreamsOptions),
         } : {}),
         transports: ['websocket', 'polling'],
-        pingTimeout: 45000,
-        pingInterval: 15000,
+        pingTimeout: SOCKET_PING_TIMEOUT_MS,
+        pingInterval: SOCKET_PING_INTERVAL_MS,
         path: SOCKET_IO_PATH,
         // Upgrades that Socket.IO does not own belong to the local service data planes, which can
         // take longer than its fixed one-second cleanup to answer; unclaimed ones are closed below.
@@ -293,6 +321,8 @@ export function startSocket(app: Fastify) {
         serveClient: false // Don't serve the client files
     });
 
+    const pendingMachineDisconnects = new Set<Promise<void>>();
+    registerClientDisconnectCleanup(io);
     registerEngineHeartbeatDiagnostics(io, process.env, diagnostic => {
         // Opt-in only; emit at warn so the flag works under the default warn log level.
         warn({ module: 'socket-heartbeat-diagnostic', ...diagnostic }, 'Engine.IO heartbeat diagnostic');
@@ -310,6 +340,7 @@ export function startSocket(app: Fastify) {
     const humanPresence = createSessionHumanPresenceService({
         io,
         clusterAccessChangePublicationEnabled: shouldEnableRedisAdapter,
+        onSessionAccessChanged: sessionId => retireSessionConsumptionAfterAccessChange(io.sockets.sockets.values(), sessionId),
     });
     if (typeof app.addHook === "function") {
         app.addHook("onClose", async () => { humanPresence.close(); });
@@ -354,24 +385,48 @@ export function startSocket(app: Fastify) {
         io,
         sessionPublisherPresence,
     });
+    app.forwardManagedPluginWebhookToMachine = createManagedPluginWebhookDispatcher({ io });
     app.forwardSessionServerStartToMachine =
         createSessionServerStartDaemonDispatcher({ io });
     const sessionServerStartAutomationIngress = createSessionServerStartAutomationIngress({
         forward: app.forwardSessionServerStartToMachine,
     });
     const verifyPeerMediationViewerSocketOwnership = createPeerMediationViewerSocketOwnershipVerifier(io);
+    const readViewerSessionAuthentication = createPeerMediationViewerSessionAuthenticationReader(io);
     app.verifyPeerMediationViewerSocketOwnership = verifyPeerMediationViewerSocketOwnership;
     eventRouter.setIo(io, {
         forwardRpc: (request) => forwardRpcCall({ io, ...request }),
-        broadcastSessionDelivery: delivery => {
+        broadcastServerSideEvent: (event, payload) => {
             if (shouldEnableRedisAdapter) {
-                io.serverSideEmit(CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, delivery);
+                io.serverSideEmit(event, payload);
             }
         },
     });
     io.on(CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, (delivery: unknown) => {
         void eventRouter.receiveCredentialQualifiedSessionDelivery(io.local, delivery);
     });
+    io.on(ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, (delivery: unknown) => {
+        void eventRouter.receiveAccountChangeRowsDelivery(io.local, delivery);
+    });
+    const releasePresenceDeadlineNotifications = registerPresenceDeadlineNotifications(io, schedulePresenceDeadline);
+    const releaseMachineAccessLoss = registerMachineAccessLossHandler(io, input => eventRouter.receiveMachineAccessLoss(input));
+    const releaseSignInPolicyChange = registerSignInPolicyChangeHandler(io, () => eventRouter.receiveSignInPolicyChange());
+    const releaseSignInPolicyEviction = registerSignInPolicyEviction({ sockets: () => io.of('/').sockets.values(),
+        onSignInPolicyChange: listener => eventRouter.onSignInPolicyChange(listener) });
+    const releaseAccountSignInRevokedNotice = registerAccountSignInRevokedHandler(io, accountId => eventRouter.receiveAccountSignInRevoked(accountId));
+    const releaseAccountSignInRevocation = registerAccountSignInRevocation(listener => eventRouter.onAccountSignInRevoked(listener));
+    // Access-loss and sign-in policy pushes between nodes are at-most-once Pub/Sub; re-check this
+    // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
+    const releaseClusterPushReconcile = shouldEnableRedisAdapter
+        ? registerClusterPushReconcile({ io, redis: { onSocketClusterAdapterResubscribed, onSocketClusterAdapterPublishLost }, reconcile: () => {
+            humanPresence.reconcileArtifactRooms();
+            void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
+            void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
+            void evictSignInIneligibleSockets(io.of('/').sockets.values()).catch(error => {
+                log({ module: 'auth-sign-in-policy', error }, 'Sign-in policy socket re-check after a possibly lost cluster push failed');
+            });
+        } })
+        : () => {};
     const tunnelRelayBridge = createPeerTcpTunnelRelayBridge(io);
     const peerMediationObservabilityStore = createPeerMediationObservabilityStore();
     const peerMediationObservabilityEmitter = createPeerMediationObservabilityEmitter(peerMediationObservabilityStore);
@@ -510,6 +565,11 @@ export function startSocket(app: Fastify) {
                 observeHandshakeStage("error");
                 return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
             }
+            // Ordinary HTTP registration binds the issued App credential before it opens a live stream.
+            if (verified.terminalCredential?.pendingDeploymentAppEnrollment) {
+                observeHandshakeStage('error');
+                return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
+            }
             ephemeralRunnerAdmission = verified.authTokenKind === "ephemeral_session_runner" || verified.authTokenKind === "api_token"
                 ? resolveRestrictedSocketAdmission({
                     principal: verified.ephemeralSessionRunnerPrincipal,
@@ -526,7 +586,7 @@ export function startSocket(app: Fastify) {
             if (ephemeralRunnerAdmission?.kind === "api-token-session-viewer") {
                 const principal = ephemeralRunnerAdmission.principal;
                 const origin = socket.handshake.headers.origin;
-                if (origin !== undefined && !isApiTokenRequestOriginAllowed(principal.grant, origin)) {
+                if (origin !== undefined && !await isApiTokenRequestOriginAllowed(principal.grant, origin, () => readHomeConfigEnv())) {
                     return rejectHandshake({ statusCode: 403, error: "origin_denied" });
                 }
                 const admitted = await admitApiTokenSessionOperation({ principal,
@@ -541,9 +601,11 @@ export function startSocket(app: Fastify) {
             observeHandshakeStage("ok");
 
             setHandshakeStage("login-eligibility");
+            // A sign-in policy change during this admission re-decides the socket on connection.
+            socket.data.signInPolicyGeneration = readSignInPolicyGeneration();
             const eligibility = await enforceLoginEligibility({
                 accountId: verified.userId,
-                env: process.env,
+                readEnv: readHomeLoginEligibilityEnv,
                 verifiedCredential: verified,
             });
             if (!eligibility.ok) {
@@ -605,12 +667,17 @@ export function startSocket(app: Fastify) {
                     observeHandshakeStage("error");
                     return rejectHandshake({ statusCode: 403, error: "invalid-machine" });
                 }
-                verifiedMachineInstallationId = resolveVerifiedMachineSocketInstallationId({
+                const installationIdentity = resolveMachineSocketInstallationIdentity({
                     accountId: verified.userId,
                     machineId: machine.id,
                     machine,
                     socketAuth: socket.handshake.auth,
                 });
+                if (installationIdentity.kind === 'displaced') {
+                    observeHandshakeStage("error");
+                    return rejectHandshake({ statusCode: 410, error: 'machine_revoked' });
+                }
+                verifiedMachineInstallationId = installationIdentity.kind === 'verified' ? installationIdentity.installationId : null;
                 if (
                     ephemeralRunnerAdmission?.kind === "machine-runtime"
                     && verifiedMachineInstallationId !== ephemeralRunnerAdmission.principal.installationId
@@ -640,14 +707,20 @@ export function startSocket(app: Fastify) {
                     });
                 }
                 machineOwnershipClaimed = true;
+                // Retained capabilities describe the prior daemon, including a
+                // newer binary on this exact installation. Withdraw connection facts
+                // before connect can expose this new RPC owner to callers.
+                if (!await withdrawMachineConnectionCapabilitiesForSocketClaim({
+                    accountId: verified.userId, machineId: machine.id, installationId: machine.installationId,
+                    isCurrent: () => machineOwnershipRegistry.isOwner({
+                        accountId: verified.userId, machineId: machine.id, socketId: socket.id,
+                    }),
+                })) {
+                    observeHandshakeStage('error');
+                    await releaseMachineOwnershipIfClaimed();
+                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
+                }
                 observeHandshakeStage("ok");
-
-                activityCache.seedMachineValidity({
-                    machineId: machine.id,
-                    userId: verified.userId,
-                    active: machine.active,
-                    lastActiveAt: machine.lastActiveAt,
-                });
             }
 
             if (clientType === 'session-scoped' && sessionId) {
@@ -667,27 +740,35 @@ export function startSocket(app: Fastify) {
                     sessionId: binding.binding.sessionId,
                     userId: verified.userId,
                     active: binding.cacheWarmState.session.active,
-                    lastActiveAt: binding.cacheWarmState.session.lastActiveAt,
                 });
-                if (binding.cacheWarmState.machine && binding.binding.machineId) {
-                    activityCache.seedMachineValidity({
-                        machineId: binding.binding.machineId,
-                        userId: verified.userId,
-                        active: binding.cacheWarmState.machine.active,
-                        lastActiveAt: binding.cacheWarmState.machine.lastActiveAt,
-                    });
-                }
                 socket.data.sessionScopedBinding = binding.binding;
             }
 
             socket.data.userId = verified.userId;
+            socket.data.tokenEpoch = verified.tokenEpoch;
             socket.data.authTokenKind = verified.authTokenKind;
+            socket.data.signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
+            socket.data.signedCredential = {
+                accountId: verified.userId,
+                tokenEpoch: verified.tokenEpoch,
+                signInId: verified.signIn?.id,
+                legacySignIn: verified.legacySignIn,
+                ...(verified.terminalCredential ? { terminal: { extras: verified.extras } } : {}),
+            };
+            socket.data.signIn = verified.signIn;
+            socket.data.authTokenLegacy = verified.legacy;
             socket.data.authAuthority = narrowCredentialAuthority(verified.authority, socket.handshake.auth.authorityCeiling);
             socket.data.authTokenAuthenticationEvidence = verified.authenticationEvidence;
             socket.data.clientType = clientType;
             socket.data.clientPurpose = clientPurpose;
-            socket.data.sessionId = sessionId;
-            socket.data.machineId = machineId;
+            // Optional app presentation, retained only for this authenticated live socket.
+            socket.data.rpcDeviceLabel = clientType === 'user-scoped' && clientPurpose === 'sync'
+                && !ephemeralRunnerAdmission
+                ? sanitizeDeviceLabel(socket.handshake.auth.deviceLabel) : null;
+            // A Session-scoped socket carries the ids its handshake admitted, the same ones its rooms use.
+            const resourceIdentity = resolveSocketResourceIdentity({ ...socket.data, sessionId, machineId });
+            socket.data.sessionId = resourceIdentity.sessionId;
+            socket.data.machineId = resourceIdentity.machineId;
             if (ephemeralRunnerAdmission) {
                 socket.data.ephemeralRunnerAdmission = ephemeralRunnerAdmission;
             }
@@ -699,7 +780,7 @@ export function startSocket(app: Fastify) {
             // handshake. The client can emit its first replacement as soon as
             // it receives `connect`; registering later in the async connection
             // callback races that packet and can silently lose the declaration.
-            if (clientType === "user-scoped") {
+            if (clientType === "user-scoped" || clientType === "session-scoped") {
                 registerSessionHumanPresenceSocketHandlers({
                     presence: humanPresence,
                     socket,
@@ -744,31 +825,28 @@ export function startSocket(app: Fastify) {
     });
 
     io.on("connection", async (socket) => {
+        void recheckSocketAdmittedUnderOlderSignInPolicy(socket).catch(error => {
+            log({ module: 'auth-sign-in-policy', error }, 'Sign-in policy re-check of a socket admitted under an older policy failed');
+        });
         const connectedAtMs = Date.now();
-        const remoteAddress = socket.handshake.address;
-        const remotePort =
-            typeof (socket.conn as unknown as { remotePort?: unknown } | undefined)?.remotePort === 'number'
-                ? (socket.conn as unknown as { remotePort: number }).remotePort
-                : undefined;
         const userAgent =
             typeof socket.handshake.headers['user-agent'] === 'string'
                 ? socket.handshake.headers['user-agent']
                 : undefined;
         const transport = (socket.conn as unknown as { transport?: { name?: string } } | undefined)?.transport?.name;
-        const remoteLabel = `${remoteAddress ?? 'unknown'}${typeof remotePort === 'number' ? `:${remotePort}` : ''}`;
         const userAgentLabel = userAgent ? userAgent.slice(0, 160) : 'unknown';
 
         log(
-            { module: 'websocket', socketId: socket.id, remoteAddress, userAgent, transport },
-            `New connection attempt from socket: ${socket.id} (remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
+            { module: 'websocket', socketId: socket.id, userAgent, transport },
+            `New connection attempt from socket: ${socket.id} (transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
         );
         const userId = socket.data.userId;
         const clientType = normalizeSocketHandshakeClientType(socket.data.clientType);
         const clientPurpose = socket.data.clientPurpose;
-        const sessionId =
-            socket.data.sessionScopedBinding?.sessionId
-            ?? socket.data.sessionId;
-        const machineId = socket.data.machineId;
+        const { sessionId, machineId } = resolveSocketResourceIdentity(socket.data);
+        const isMachineSocketCurrent = async (): Promise<boolean> => socket.connected
+            && typeof machineId === 'string'
+            && (await machineOwnershipRegistry.readOwner({ accountId: userId, machineId }))?.socketId === socket.id;
         const token = socket.handshake.auth.token as string;
         let connectConvergenceFinished = false;
         let connectReady = false;
@@ -777,13 +855,13 @@ export function startSocket(app: Fastify) {
         // Socket.IO exposes `connect` before this async callback finishes. Hold
         // packets in its native dispatch middleware until currentness, rooms,
         // and all handlers are ready; otherwise the first RPC can be lost.
-        socket.use((_packet, next) => {
+        socket.use((packet, next) => {
             if (connectReady && socket.connected) {
-                next();
+                dispatchSocketPacket(socket, packet, next);
                 return;
             }
             void packetAdmission.then((admitted) => {
-                if (admitted && socket.connected) next();
+                if (admitted && socket.connected) dispatchSocketPacket(socket, packet, next);
             });
         });
 
@@ -818,6 +896,7 @@ export function startSocket(app: Fastify) {
             return;
         }
 
+        trackRuntimeSocketHandlers(socket);
         if (clientType === 'user-scoped') {
             registerUiFocusSocketEvent(socket, packetAdmission);
             registerSessionConsumptionSocketEvent(socket, packetAdmission);
@@ -847,6 +926,20 @@ export function startSocket(app: Fastify) {
         if (clientType === 'machine-scoped' && machineId && typeof socket.data.verifiedMachineInstallationId === 'string') {
             protectedRooms.push(getMachineInstallationSocketRoom(userId, machineId, socket.data.verifiedMachineInstallationId));
         }
+        // Pushed change rows are authorized for this socket's credential through the feed owner. Only an
+        // unrestricted Account credential (a daemon's Machine socket, a session host's Account socket)
+        // reads the whole Account feed; restricted admissions keep the wake.
+        const accountChangeRowsDemand = (clientType === 'machine-scoped' || clientType === 'user-scoped') && !handshakeEphemeralRunnerAdmission
+            && readAccountStoredContentCompatibilityForSocket(socket).supportsPluginDataProtocol
+            ? readAccountChangeRowsDemandV1(socket.handshake.auth) : null;
+        if (accountChangeRowsDemand) {
+            socket.data.accountChangeRows = { kinds: accountChangeRowsDemand.kinds };
+            // Narrowed Session delivery is safe only when this socket can receive its own Account wake.
+            if (clientType === 'user-scoped') {
+                socket.data.sessionUpdateInterest = readSessionUpdateInterestFromSocketAuth(socket.handshake.auth);
+            }
+            protectedRooms.push(getAccountChangeRowsSocketRoom(userId));
+        }
 
         log(
             {
@@ -857,11 +950,10 @@ export function startSocket(app: Fastify) {
                 clientPurpose: clientPurpose || 'unknown',
                 sessionId: sessionId || 'none',
                 machineId: machineId || 'none',
-                remoteAddress,
                 userAgent,
                 transport,
             },
-            `Token verified: ${userId}, clientType: ${clientType}, purpose: ${clientPurpose || 'unknown'}, sessionId: ${sessionId || 'none'}, machineId: ${machineId || 'none'}, socketId: ${socket.id} (remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
+            `Token verified: ${userId}, clientType: ${clientType}, purpose: ${clientPurpose || 'unknown'}, sessionId: ${sessionId || 'none'}, machineId: ${machineId || 'none'}, socketId: ${socket.id} (transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
         );
 
         const releasePostConnectMachineOwnership = async (): Promise<void> => {
@@ -873,69 +965,79 @@ export function startSocket(app: Fastify) {
             });
         };
 
+        // Session-scoped Machine access is admitted at the handshake and withdrawn by the access
+        // owner's push; subscribe before the post-join confirmation read below.
+        const releaseSessionScopedMachineAccessWatch = watchSessionScopedMachineAccess({
+            socket, accountId: userId, onMachineAccessLoss: listener => eventRouter.onMachineAccessLoss(listener),
+        });
+        socket.once("disconnect", releaseSessionScopedMachineAccessWatch);
         const rejectPostConnectAdmission = async (): Promise<void> => {
+            socket.off("disconnect", releaseSessionScopedMachineAccessWatch);
+            releaseSessionScopedMachineAccessWatch();
             await releasePostConnectMachineOwnership().catch(() => {});
             finalizeConnectConvergence("disconnect_before_ready");
             socket.disconnect(true);
         };
-
         try {
             await socket.join(getAccountRevocationSocketRoom(userId));
-            // Join before the existing final currentness read, closing the
-            // policy-change window without admitting protected fanout early.
-            if (socket.data.authTokenKind === "terminal") await socket.join(getAccountTerminalSocketRoom(userId));
+            if (socket.data.signInId) {
+                await socket.join(getSignInRevocationSocketRoom(userId, socket.data.signInId));
+            }
+            if (socket.data.signedCredential?.legacySignIn) {
+                await socket.join(getLegacySignInRevocationSocketRoom(userId));
+            }
             if (handshakeEphemeralRunnerAdmission?.kind === "api-token-session-viewer") {
                 const principal = handshakeEphemeralRunnerAdmission.principal;
                 await socket.join([getApiTokenRevocationSocketRoom(principal.credentialId),
                     ...(principal.parentTokenId ? [getApiTokenRevocationSocketRoom(principal.parentTokenId)] : [])]);
             }
-            const currentVerified = await auth.verifyTokenForRoute(token);
-            const currentEphemeralRunnerAdmission = currentVerified?.authTokenKind === "ephemeral_session_runner" || currentVerified?.authTokenKind === "api_token"
-                ? resolveRestrictedSocketAdmission({
-                    principal: currentVerified.ephemeralSessionRunnerPrincipal,
-                    apiTokenPrincipal: currentVerified.apiTokenPrincipal,
-                    clientType,
-                    ...(sessionId ? { sessionId } : {}),
-                    ...(machineId ? { machineId } : {}),
-                })
-                : null;
-            if (
-                !socket.connected
-                || !currentVerified
-                || (isRestrictedAuthTokenKind(currentVerified.authTokenKind) && !currentEphemeralRunnerAdmission)
-                || currentVerified.userId !== userId
-            ) {
-                await rejectPostConnectAdmission();
-                return;
-            }
-            socket.data.authTokenKind = currentVerified.authTokenKind;
-            socket.data.authAuthority = narrowCredentialAuthority(currentVerified.authority, socket.handshake.auth.authorityCeiling);
-            socket.data.authTokenAuthenticationEvidence = currentVerified.authenticationEvidence;
-            if (currentEphemeralRunnerAdmission?.kind === "api-token-session-viewer") {
-                const principal = currentEphemeralRunnerAdmission.principal;
+            // Bearer verification belongs to the handshake. After joining the
+            // eviction rooms, close the connect-time publication gap using the
+            // existing credential row owners, without verifying the bearer again.
+            const admission = handshakeEphemeralRunnerAdmission;
+            if (admission?.kind === 'api-token-session-viewer') {
+                const principal = await auth.verifyCurrentApiTokenPrincipal(admission.principal);
+                if (!socket.connected || !principal) {
+                    await rejectPostConnectAdmission(); return;
+                }
                 const origin = socket.handshake.headers.origin;
                 const admitted = await admitApiTokenSessionOperation({ principal,
-                    sessionId: currentEphemeralRunnerAdmission.sessionId, actionId: "session.transcript.get",
-                    capability: "readTranscript", targetMachineId: await resolveCurrentSessionMachine({
-                        accountId: userId, sessionId: currentEphemeralRunnerAdmission.sessionId,
+                    sessionId: admission.sessionId, actionId: 'session.transcript.get',
+                    capability: 'readTranscript', targetMachineId: await resolveCurrentSessionMachine({
+                        accountId: userId, sessionId: admission.sessionId,
                     }),
                 });
-                if (!admitted.ok || (origin !== undefined && !isApiTokenRequestOriginAllowed(principal.grant, origin))) {
+                if (!admitted.ok || (origin !== undefined && !await isApiTokenRequestOriginAllowed(principal.grant, origin, () => readHomeConfigEnv()))) {
                     await rejectPostConnectAdmission(); return;
                 }
                 socket.data.apiTokenPrincipal = principal;
-                socket.data.ephemeralRunnerAdmission = currentEphemeralRunnerAdmission;
+                socket.data.ephemeralRunnerAdmission = { ...admission, principal };
+            } else if (!socket.connected || !await auth.isSignedCredentialCurrent(db, socket.data.signedCredential)) {
+                await rejectPostConnectAdmission(); return;
+            }
+            if (admission && admission.kind !== 'api-token-session-viewer'
+                && !await verifyCurrentMaterializedRunnerPrincipal(admission.principal)) {
+                await rejectPostConnectAdmission(); return;
             }
             await socket.join(protectedRooms);
-            if (!socket.connected) {
+            await confirmSessionScopedMachineAccess({ socket, accountId: userId });
+            // Handlers rely on push disconnects to the Machine room just joined; one read closes the join window.
+            if (!socket.connected || !await isMachineScopedSocketAdmissionCurrent(socket, userId)) {
                 await rejectPostConnectAdmission();
                 return;
             }
-            // The final socket-currentness check succeeded: release the presence
+            // Connect admission and protected-room setup succeeded: release the presence
             // hold so an early replacement declaration is admitted through the
             // ordinary path. Until this point it could not acknowledge, authorize,
             // join a presence room, or emit a snapshot.
             releaseSessionHumanPresenceHoldAfterFinalCurrentness(socket);
+            if (socket.data.signIn) {
+                void recordAccountSignInLastSeen({
+                    accountId: userId,
+                    signIn: socket.data.signIn,
+                    label: socket.data.rpcDeviceLabel,
+                }).catch(() => log({ module: "auth", level: "warn" }, "Device last-seen update failed"));
+            }
         } catch (error) {
             await rejectPostConnectAdmission();
             const schemaMismatch = readSharedQaSchemaMismatchDiagnostic(error);
@@ -989,6 +1091,11 @@ export function startSocket(app: Fastify) {
             };
         }
         eventRouter.addConnection(userId, connection);
+        // Register for committed changes before reading the initial snapshot.
+        // The observation's Account sequence discards an older in-flight snapshot.
+        if (connection.connectionType === 'user-scoped' && clientPurpose === 'sync' && !ephemeralRunnerAdmission) {
+            void publishAccountEncryptionCurrentnessToSocket(userId, socket);
+        }
         trackWebSocketConnection({
             socketId: socket.id,
             userId,
@@ -1006,11 +1113,19 @@ export function startSocket(app: Fastify) {
             }
 
             if (connection.connectionType === 'machine-scoped') {
-                void machineOwnershipRegistry.releaseOwner({
+                const publisher = {
                     accountId: userId,
                     machineId: connection.machineId,
                     socketId: socket.id,
+                };
+                // A retiring predecessor must not mark its replacement offline.
+                // Release after the presence write, before notification work.
+                const releasePublisher = () => machineOwnershipRegistry.releaseOwner(publisher);
+                const disconnect = recordMachineDisconnect(publisher, () => machineOwnershipRegistry.isOwner(publisher), releasePublisher).catch(error => {
+                    log({ module: 'machine-presence', error }, 'Failed to publish Machine disconnect');
                 });
+                pendingMachineDisconnects.add(disconnect);
+                void disconnect.finally(() => pendingMachineDisconnects.delete(disconnect));
             }
 
             // Cleanup connections
@@ -1065,23 +1180,13 @@ export function startSocket(app: Fastify) {
                     machineId: machineId || 'none',
                     reason,
                     durationMs,
-                    ...(isFastDisconnect ? { remoteAddress, userAgent, transport } : null),
+                    ...(isFastDisconnect ? { userAgent, transport } : null),
                 },
                 isFastDisconnect
-                    ? `User disconnected: ${userId} (reason=${String(reason)}, durationMs=${durationMs}, socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`
+                    ? `User disconnected: ${userId} (reason=${String(reason)}, durationMs=${durationMs}, socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`
                     : `User disconnected: ${userId} (reason=${String(reason)}, durationMs=${durationMs}, socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose})`,
             );
 
-            // Broadcast daemon offline status. A temporary Runner Machine stays out
-            // of this Account-wide inventory fanout; its Session owns its presence.
-            if (connection.connectionType === 'machine-scoped' && ephemeralRunnerAdmission?.kind !== "machine-runtime") {
-                const machineActivity = buildMachineActivityEphemeral(connection.machineId, false, Date.now());
-                eventRouter.emitEphemeral({
-                    userId,
-                    payload: machineActivity,
-                    recipientFilter: { type: 'user-scoped-only' }
-                });
-            }
         });
 
         if (transport === "polling") {
@@ -1102,23 +1207,11 @@ export function startSocket(app: Fastify) {
         // only after currentness, room membership, and handler setup complete.
         rpcHandler(userId, socket, {
             io,
+            forwardExternalActionToMachine: app.forwardExternalActionToMachine,
             sessionPublisherPresence,
             ephemeralRunnerAdmission,
         });
 
-        // Broadcast daemon online status
-        if (connection.connectionType === 'machine-scoped' && ephemeralRunnerAdmission?.kind !== "machine-runtime") {
-            // Broadcast daemon online
-            const machineActivity = {
-                ...buildMachineActivityEphemeral(machineId!, true, Date.now()),
-                reconnected: true as const,
-            };
-            eventRouter.emitEphemeral({
-                userId,
-                payload: machineActivity,
-                recipientFilter: { type: 'user-scoped-only' }
-                });
-        }
 
         // Handlers
         if (ephemeralRunnerAdmission?.kind !== "machine-runtime" && ephemeralRunnerAdmission?.kind !== "api-token-session-viewer") {
@@ -1126,7 +1219,7 @@ export function startSocket(app: Fastify) {
                 userId,
                 socket,
                 connection,
-                ephemeralRunnerAdmission?.kind === "session-runtime",
+                ephemeralRunnerAdmission?.kind === "session-runtime" ? ephemeralRunnerAdmission.principal : null,
             );
         }
         const sessionBinding = connection.connectionType === "session-scoped"
@@ -1139,10 +1232,7 @@ export function startSocket(app: Fastify) {
                 connection,
             });
         }
-        if (ephemeralRunnerAdmission?.kind !== "machine-runtime") {
-            if (!ephemeralRunnerAdmission && sessionBinding?.proof === "machine-access-key") {
-                installSessionPublisherCredentialCurrentness(userId, socket);
-            }
+        if (connection.connectionType !== "machine-scoped") {
             sessionUpdateHandler(
                 userId,
                 socket,
@@ -1173,38 +1263,38 @@ export function startSocket(app: Fastify) {
         if (!ephemeralRunnerAdmission) {
             machineUpdateHandler(userId, socket, {
                 operationSocketBatchLimits: externalSessionOperationSocketBatchLimits,
+                isMachineSocketCurrent,
                 sessionPublisherPresence,
                 resolveCurrentSessionMachine,
                 sessionServerStartIngress: sessionServerStartAutomationIngress,
             });
             externalSessionStatusDemandHandler(userId, socket, { io });
-            machineTransferHandler(userId, socket, {
-                io,
-                serverRoutedTransferEnabled,
-                serverRoutedTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
-                serverRoutedTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
-            });
-            machineLiveStreamRelayHandler(userId, socket, {
-                io,
-                readMachineAdmission: (machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }),
-                socketMaxHttpBufferSize,
-                resolveAccountEncryptionMode: async () => {
-                    const account = await db.account.findUnique({ where: { id: userId }, select: { encryptionMode: true } });
-                    return account?.encryptionMode === 'plain' || account?.encryptionMode === 'e2ee'
-                        ? account.encryptionMode : null;
-                },
-                serverRoutedLiveStreamEnabled,
-                relayCaps: machineLiveStreamFeatureEnv.serverRoutedCaps,
-                relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
-                verifyViewerSocketOwnership: verifyPeerMediationViewerSocketOwnership,
-                observability: peerMediationObservabilityEmitter,
-            });
-            transferRelayV2Handler(userId, socket, {
-                io,
-                serverRelayTransferEnabled: serverRoutedTransferEnabled,
-                serverRelayTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
-                serverRelayTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
-            });
+            if (connection.connectionType === "machine-scoped") {
+                machineTransferHandler(userId, socket, {
+                    io,
+                    serverRoutedTransferEnabled,
+                    serverRoutedTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
+                    serverRoutedTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
+                });
+            }
+            if (connection.connectionType !== "session-scoped") {
+                machineLiveStreamRelayHandler(userId, socket, {
+                    io,
+                    readMachineAdmission: (machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }),
+                    socketMaxHttpBufferSize,
+                    resolveAccountEncryptionMode: async () => {
+                        const account = await db.account.findUnique({ where: { id: userId }, select: { encryptionMode: true } });
+                        return account?.encryptionMode === 'plain' || account?.encryptionMode === 'e2ee'
+                            ? account.encryptionMode : null;
+                    },
+                    serverRoutedLiveStreamEnabled,
+                    relayCaps: machineLiveStreamFeatureEnv.serverRoutedCaps,
+                    relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
+                    verifyViewerSocketOwnership: verifyPeerMediationViewerSocketOwnership,
+                    readViewerSessionAuthentication,
+                    observability: peerMediationObservabilityEmitter,
+                });
+            }
             registerPeerMediationObservabilitySocketRoutes(socket, {
                 store: peerMediationObservabilityStore,
                 principal: resolvePeerMediationObservabilityPrincipal({
@@ -1227,9 +1317,26 @@ export function startSocket(app: Fastify) {
             });
         }
 
+        // A connect becomes an observation only after final currentness and all
+        // handlers are installed. Disconnect does not invent a new last-seen;
+        // the observation's existing deadline remains its owner.
+        if (connection.connectionType === 'machine-scoped' && !ephemeralRunnerAdmission) {
+            try {
+                await observeMachineAliveFromSocket({ userId, socket, timestamp: Date.now(),
+                    machineId: connection.machineId, continuingBeat: false, isCurrent: isMachineSocketCurrent });
+            } catch (error) {
+                log({ module: 'presence', error }, 'Connect observation failed');
+            }
+        }
+
         // Ready
         connectReady = true;
         finalizeConnectConvergence("ready");
+        if (ephemeralRunnerAdmission?.kind === 'api-token-session-viewer') {
+            // Rooms are joined and currentness is proved: Self can now close the
+            // gap between initial credential admission and pushed configuration.
+            socket.emit('ephemeral', { type: 'api-token-embed-config-changed' });
+        }
         log(
             {
                 module: 'websocket',
@@ -1239,15 +1346,21 @@ export function startSocket(app: Fastify) {
                 clientPurpose: metadata.clientPurpose,
                 sessionId: sessionId || 'none',
                 machineId: machineId || 'none',
-                remoteAddress,
                 userAgent,
                 transport,
             },
-            `User connected: ${userId} (socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
+            `User connected: ${userId} (socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
         );
     });
 
-    onShutdown('api:socket', async () => {
+    const close = async () => {
+        releasePresenceDeadlineNotifications();
+        releaseMachineAccessLoss();
+        releaseSignInPolicyChange();
+        releaseSignInPolicyEviction();
+        releaseAccountSignInRevokedNotice();
+        releaseAccountSignInRevocation();
+        releaseClusterPushReconcile();
         try {
             emitSocketPlannedRestart(io, plannedRestartRetryAfterMs);
         } catch (error) {
@@ -1258,9 +1371,17 @@ export function startSocket(app: Fastify) {
         }
         humanPresence.close();
         await io.close();
+        // Socket closure starts asynchronous presence writes. Finish them
+        // before the later database shutdown disconnects their transaction.
+        await Promise.all(pendingMachineDisconnects);
         await tunnelRelayCoordinator.close();
         if (shouldEnableRedisAdapter) {
             closeRedisSocketClusterClient();
         }
-    });
+    };
+    const releaseShutdown = onShutdown('api:socket', close);
+    return async () => {
+        releaseShutdown();
+        await close();
+    };
 }

@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationPublishDraftRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowInvocationLifecycleV1, WorkflowInvocationRetryInputV1, WorkflowResumeInputV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -7,6 +7,7 @@ import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAc
 
 import { WorkflowActionError } from './workflowActionError';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 /**
  * The exact Run **detail** reader and control caller.
@@ -49,8 +50,20 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
     }
 
     return {
-        getRun: (runId: string, signal?: AbortSignal) =>
-            call('workflow.run.get', { runId }, (value) => WorkflowRunGetResultV1Schema.parse(value), signal),
+        getRun: (
+            runId: string,
+            signal?: AbortSignal,
+            options?: Readonly<{ includeUsage?: boolean }>,
+            context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+        ) =>
+            call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options }),
+                (value) => dependencies.execute === undefined
+                    ? value as WorkflowRunGetResultV1
+                    : WorkflowRunGetResultV1Schema.parse(value),
+                signal, context),
+        markFailureSeen: (input: Readonly<{ runId: string; revision: number; failedAt: string }>, signal?: AbortSignal) =>
+            call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
+                value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),
 
         /**
          * One page of a Run's invocations. `lifecycles` asks the server's
@@ -62,7 +75,11 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             runId: string;
             cursor?: string;
             limit?: number;
+            invocationId?: string;
+            knownContentRevisions?: Readonly<Record<string, string>>;
+            knownProgressRevisions?: Readonly<Record<string, string>>;
             parentRecordId?: string;
+            memberOrdinal?: string;
             lifecycles?: readonly WorkflowInvocationLifecycleV1[];
             includeContent?: boolean;
         }>, signal?: AbortSignal) =>
@@ -72,11 +89,20 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                     runId: input.runId,
                     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
                     ...(input.limit === undefined ? {} : { limit: input.limit }),
+                    ...(input.invocationId === undefined ? {} : { invocationId: input.invocationId }),
+                    ...(input.knownContentRevisions === undefined ? {} : { knownContentRevisions: input.knownContentRevisions }),
+                    ...(input.knownProgressRevisions === undefined ? {} : { knownProgressRevisions: input.knownProgressRevisions }),
                     ...(input.parentRecordId === undefined ? {} : { parentRecordId: input.parentRecordId }),
+                    ...(input.memberOrdinal === undefined ? {} : { memberOrdinal: input.memberOrdinal }),
                     ...(input.lifecycles === undefined ? {} : { lifecycles: [...input.lifecycles] }),
                     ...(input.includeContent === undefined ? {} : { includeContent: input.includeContent }),
                 }),
-                (value) => WorkflowInvocationListResultV1Schema.parse(value),
+                // Default front-door dispatch already validated the storage
+                // response through WorkflowInvocationListResultV1Schema at the
+                // protocol trust boundary; parse again only for injected executors.
+                (value) => dependencies.execute === undefined
+                    ? value as WorkflowInvocationListResultV1
+                    : WorkflowInvocationListResultV1Schema.parse(value),
                 signal,
             ),
 
@@ -85,8 +111,16 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
          * The server authorizes and validates the outer envelope; opening it is
          * the authorized client's own Account-content step, never the server's.
          */
-        getInvocation: (input: Readonly<{ runId: string; invocationId: string }>, signal?: AbortSignal) =>
-            call('workflow.run.invocations.get', input, (value) => WorkflowInvocationGetResultV1Schema.parse(value), signal),
+        getInvocation: (
+            input: Readonly<{ runId: string; invocationId: string }>,
+            signal?: AbortSignal,
+            context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+        ) =>
+            call('workflow.run.invocations.get', input,
+                (value) => dependencies.execute === undefined
+                    ? value as WorkflowInvocationGetResultV1
+                    : WorkflowInvocationGetResultV1Schema.parse(value),
+                signal, context),
 
         pauseRun: (input: Readonly<{ runId: string; expectedRevision: number }>, signal?: AbortSignal) =>
             call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),

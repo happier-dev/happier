@@ -1,0 +1,168 @@
+import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
+
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
+import { inTx, type Tx } from '@/storage/inTx';
+
+import type { PolarDisputeWebhook, PolarOrder, PolarRefund } from './polarClient';
+import type { RevenueCatWebhookEvent } from './revenueCatClient';
+
+function verifiedOrderAmount(order: PolarOrder): number | null {
+    if (!order.paid || !['paid', 'partially_refunded', 'refunded'].includes(order.status)) return null;
+    if (!Number.isSafeInteger(order.net_amount) || (order.net_amount ?? -1) < 0) return null;
+    return order.net_amount!;
+}
+
+function verifiedCurrency(value: string | undefined): string | null {
+    return value && /^[a-z]{3}$/i.test(value) ? value.toLowerCase() : null;
+}
+
+function verifiedDate(value: string): Date | null {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function verifiedMillis(value: number | undefined): Date | null {
+    if (value === undefined || !Number.isSafeInteger(value)) return null;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function featureKey(order: PolarOrder): string | null {
+    const kind = order.product?.metadata?.happier_kind;
+    return typeof kind === 'string' ? kind : null;
+}
+
+/** Record only provider-identified paid orders; replay never creates another movement. */
+export async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder, env: NodeJS.ProcessEnv, accountId: string | null): Promise<boolean> {
+    if (!isServerFeatureEnabledForRequest('plans', env)) return false;
+    const grossCents = verifiedOrderAmount(order);
+    const currency = verifiedCurrency(order.currency);
+    const occurredAt = verifiedDate(order.created_at);
+    if (grossCents === null || !currency || !occurredAt) return false;
+    if (accountId && (order.metadata?.reference_id !== accountId || order.customer?.external_id !== accountId)) return false;
+    const id = `polar:order:${order.id}`;
+    await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+        id, accountId, provider: 'polar', kind: 'order', externalId: order.id,
+        grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
+        currency, featureKey: featureKey(order), occurredAt,
+    }, update: {} });
+    return true;
+}
+
+/** A signed refund event carries the distinct movement identity and financial date. */
+export async function recordVerifiedPolarRefund(order: PolarOrder, refund: PolarRefund,
+    eventType: 'refund.created' | 'refund.updated', env: NodeJS.ProcessEnv): Promise<void> {
+    if (!isServerFeatureEnabledForRequest('plans', env) || refund.status !== 'succeeded' || refund.order_id !== order.id) return;
+    const currency = verifiedCurrency(refund.currency);
+    const occurredAt = verifiedDate(eventType === 'refund.updated'
+        ? refund.modified_at ?? refund.created_at : refund.created_at);
+    if (!currency || !occurredAt || !Number.isSafeInteger(refund.amount) || refund.amount <= 0) return;
+    const candidateId = order.metadata?.reference_id;
+    const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
+        && order.customer?.external_id === candidateId ? candidateId : null;
+    await inTx(async tx => {
+        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
+        if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
+        const id = `polar:refund:${refund.id}`;
+        const grossCents = -refund.amount;
+        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+            id, accountId: presentAccountId, provider: 'polar', kind: 'refund', externalId: refund.id,
+            relatedEntryId: `polar:order:${order.id}`, disputeId: refund.dispute?.id ?? null,
+            grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
+            currency, featureKey: featureKey(order), occurredAt,
+        }, update: {} });
+        if (refund.dispute?.id) {
+            // A linked provider refund is the movement; a dispute loss must not debit it again.
+            await tx.billingRevenueEntry.updateMany({ where: { provider: 'polar', disputeId: refund.dispute.id,
+                kind: 'dispute' }, data: { grossCents: 0, netCents: 0 } });
+        }
+    });
+}
+
+/** Record only financially settled dispute transitions, suppressing a linked refund's duplicate debit. */
+export async function recordVerifiedPolarDispute(
+    order: PolarOrder, dispute: PolarDisputeWebhook, env: NodeJS.ProcessEnv,
+): Promise<void> {
+    if (!isServerFeatureEnabledForRequest('plans', env) || dispute.order_id !== order.id
+        || (dispute.status !== 'lost' && dispute.status !== 'won')) return;
+    const currency = verifiedCurrency(dispute.currency);
+    const occurredAt = dispute.modified_at && verifiedDate(dispute.modified_at);
+    if (!currency || !occurredAt || !Number.isSafeInteger(dispute.amount) || (dispute.amount ?? 0) <= 0) return;
+    const candidateId = order.metadata?.reference_id;
+    const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
+        && order.customer?.external_id === candidateId ? candidateId : null;
+    await inTx(async tx => {
+        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
+        if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
+        if (await tx.billingRevenueEntry.count({ where: { provider: 'polar', kind: 'refund', disputeId: dispute.id } })) return;
+        const lost = await tx.billingRevenueEntry.findUnique({ where: { id: `polar:dispute:${dispute.id}:lost` }, select: { grossCents: true } });
+        if (dispute.status === 'won' && (!lost || lost.grossCents === 0)) return;
+        const id = `polar:dispute:${dispute.id}:${dispute.status}`;
+        const grossCents = dispute.status === 'lost' ? -dispute.amount! : -lost!.grossCents;
+        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+            id, accountId: presentAccountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
+            relatedEntryId: `polar:order:${order.id}`, disputeId: dispute.id,
+            grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
+            currency, featureKey: featureKey(order), occurredAt,
+        }, update: {} });
+    });
+}
+
+/** Purchase sync obtains exact order IDs from Polar, including separate orders on one subscription. */
+export async function recordVerifiedPolarOrdersInTx(
+    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv,
+): Promise<void> {
+    if (!isServerFeatureEnabledForRequest('plans', env)) return;
+    for (const order of orders) await recordVerifiedPolarOrderInTx(tx, order, env, accountId);
+}
+
+/** Team orders are provider-verified and count in operator totals without a personal Account link. */
+export async function recordVerifiedPolarTeamOrders(teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv): Promise<void> {
+    if (!isServerFeatureEnabledForRequest('plans', env)) return;
+    await inTx(async tx => {
+        for (const order of orders) {
+            if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
+            await recordVerifiedPolarOrderInTx(tx, order, env, null);
+        }
+    });
+}
+
+/** RevenueCat's authenticated event ID distinguishes charged renewals sharing a transaction ID. */
+export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv): Promise<void> {
+    if (!isServerFeatureEnabledForRequest('plans', env) || event.environment === 'SANDBOX' || event.store === 'TEST_STORE') return;
+    const id = event.id && `revenuecat:event:${event.id}`;
+    const currency = verifiedCurrency(event.currency ?? undefined);
+    const price = event.price_in_purchased_currency;
+    if (!id || !event.transaction_id || !currency || typeof price !== 'number' || !Number.isFinite(price)
+        || !Number.isSafeInteger(Math.round(price * 100))) return;
+    const isPurchase = event.type === 'INITIAL_PURCHASE' || event.type === 'RENEWAL' || event.type === 'NON_RENEWING_PURCHASE';
+    const isRefund = event.type === 'CANCELLATION' && event.cancel_reason === 'CUSTOMER_SUPPORT';
+    const isReversal = event.type === 'REFUND_REVERSED';
+    if (!isPurchase && !isRefund && !isReversal) return;
+    const purchaseTime = verifiedMillis(event.purchased_at_ms);
+    const eventTime = verifiedMillis(event.event_timestamp_ms);
+    const occurredAt = isPurchase ? purchaseTime : eventTime;
+    const absoluteCents = Math.abs(Math.round(price * 100));
+    if (!occurredAt || absoluteCents === 0) return;
+    const candidateId = event.app_user_id;
+    const accountId = candidateId && isAccountIdForStorageKey(candidateId) ? candidateId : null;
+    await inTx(async tx => {
+        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
+        let relatedEntryId: string | null = null;
+        if (!isPurchase) {
+            const purchases = await tx.billingRevenueEntry.findMany({ where: {
+                provider: 'revenuecat', kind: 'purchase', providerTransactionId: event.transaction_id,
+                ...(purchaseTime ? { occurredAt: purchaseTime } : {}),
+            }, select: { id: true } });
+            if (purchases.length === 1) relatedEntryId = purchases[0]!.id;
+        }
+        const grossCents = isRefund ? -absoluteCents : absoluteCents;
+        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+            id, accountId: presentAccountId, provider: 'revenuecat',
+            kind: isPurchase ? 'purchase' : isRefund ? 'refund' : 'refund_reversed', externalId: event.id!,
+            providerTransactionId: event.transaction_id, relatedEntryId,
+            grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
+            currency, featureKey: event.product_id ?? null, occurredAt,
+        }, update: {} });
+    });
+}

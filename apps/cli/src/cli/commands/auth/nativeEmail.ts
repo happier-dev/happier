@@ -5,14 +5,18 @@ import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 
-import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1, NativeAuthEmailAcceptedResponseV1Schema, NativeEmailVerifyRequestV1Schema, NativePasswordResetRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1, NativeAuthEmailAcceptedResponseV1Schema, NativeEmailVerifyRequestV1Schema, NativePasswordResetRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, PlainPasswordResetSubmitResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, ACCOUNT_EMAIL_CHANGE_PATH_V1, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, AccountEmailChangeCompleteRequestV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeV2SigningInput } from '@happier-dev/protocol/auth/keyChallenge';
+import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
+import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
 
@@ -21,15 +25,19 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { hasStoredSessionCredentialProvenance, readStoredCredentials, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
   openNativeEmailPasswordEnvelope,
+  openRotatedNativeEmailPasswordEnvelope,
   passwordEnvelopeKdfsEqual,
   prepareNativeEmailPasswordCredential,
 } from '@/auth/nativeEmailPasswordCrypto';
 import { assertCommandArguments, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
@@ -47,14 +55,18 @@ class NativeEmailCommandError extends Error {
       present_user_required:
         'Use the selected Home\u2019s stored interactive login. API tokens cannot change email or passwords.',
       invalid_arguments: NATIVE_EMAIL_USAGE,
-      authentication_failed: 'Sign-in failed. Check the email and password, then try again.',
+      authentication_failed: 'Sign-in failed. Check your sign-in details and the selected Home, then try again.',
+      'home-address-mismatch': 'The sign-in challenge names a different Home address. Select the canonical Home with --server-url and use --local-server-url for a local endpoint.',
+      'home-identity-mismatch': 'The sign-in challenge belongs to a different Home identity. Check the selected Home before trying again.',
       cancelled: 'The email operation was cancelled before any change began.',
       'account-disabled': 'This Account is disabled. Contact a Home administrator.',
       'method_not_available': 'Email/password is not available for this operation on the selected Home.',
       'invalid-token': 'This link is invalid, expired, or already used. Request a new one.',
       'not-eligible': 'This operation is no longer eligible. Return to the selected Home and try again.',
+      terms_acceptance_required: 'Read https://docs.happier.dev/legal/terms and retry with --accept-terms. Happier Cloud provides tools, not managed IT. Liability is capped at the greater of US$100 or the fees you paid in the prior 12 months, subject to the stated legal exceptions.',
       password_hash_overloaded: 'The Home is temporarily unable to process passwords. Try again shortly.',
       challenge_unavailable: 'The Home could not issue the required key challenge. Try again.',
+      history_unavailable: 'This Home could not verify the Account recovery history. Retry with your current recovery key.',
       invalid_reset: 'This password reset link is invalid, expired, or already used. Request a new one.',
       verification_invalid: 'This email verification link is invalid, expired, or already used. Request a new one.',
     };
@@ -167,13 +179,58 @@ async function postNative(params: Readonly<{
   body: unknown;
   serverApiUrl: string;
   signal?: AbortSignal;
+  token?: string;
 }>): Promise<{ status: number; data: unknown }> {
   const response = await axios.post<unknown>(`${params.serverApiUrl}${params.path}`, params.body, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(params.token ? { Authorization: `Bearer ${params.token}` } : {}) },
     ...(params.signal ? { signal: params.signal } : {}),
     validateStatus: () => true,
   });
   return { status: response.status, data: response.data };
+}
+
+async function recoverNativeOriginalContentKey(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  accountId: string;
+  token: string;
+  secret: Uint8Array;
+  locator: Uint8Array;
+  signal?: AbortSignal;
+}>): Promise<Uint8Array> {
+  const { captured, accountId, token, secret, locator, signal } = input;
+  const contentRoot = deriveAccountContentRootV2(secret);
+  const xWingSeed = deriveAccountXWingSeedV1(contentRoot);
+  try {
+    const recipient = await createXWingDraft11Recipient(xWingSeed);
+    recipient.secretKey.fill(0);
+    const history = await readCliAccountRecoveryContentHistory({
+      homeId: captured.serverIdentityId, accountId, locator, contentRoot,
+      read: async (path, body) => {
+        const response = await postNative({ path, body, serverApiUrl: captured.serverApiUrl, token, signal });
+        if (response.status !== 200) throw new NativeEmailCommandError('history_unavailable');
+        return response.data;
+      },
+    });
+    if (!history) throw new NativeEmailCommandError('history_unavailable');
+    if (history.accountXWingPublicKey !== encodeBase64(recipient.publicKey, 'base64url')) {
+      history.legacyContentKey.fill(0);
+      throw new NativeEmailCommandError('history_unavailable');
+    }
+    return history.legacyContentKey;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof NativeEmailCommandError) throw error;
+    throw new NativeEmailCommandError('history_unavailable');
+  } finally {
+    xWingSeed.fill(0);
+    contentRoot.fill(0);
+  }
+}
+
+class InvalidNativeAccountProof extends NativeEmailCommandError {
+  constructor() {
+    super('authentication_failed');
+  }
 }
 
 async function redeemNativePasswordChallenge(input: Readonly<{
@@ -181,40 +238,64 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   expectedAccountId?: string;
   requireExistingAccount?: true;
   challenge: import('@happier-dev/protocol').KeyChallengeV2IssueResponse;
+  proofSuite?: 'ml-dsa-65';
   secret: Uint8Array;
+  locator?: Uint8Array;
   signal?: AbortSignal;
 }>): Promise<string> {
   const expectedOrigin = canonicalizeKeyChallengeV2AudienceOrigin(input.captured.serverUrl);
-  if (
-    !expectedOrigin
-    || input.challenge.audience.origin !== expectedOrigin
-    || input.challenge.audience.serverIdentityId !== input.captured.serverIdentityId
-  ) {
-    throw new NativeEmailCommandError('authentication_failed');
+  if (input.challenge.audience.serverIdentityId !== input.captured.serverIdentityId) {
+    throw new NativeEmailCommandError('home-identity-mismatch');
   }
-  const keyPair = tweetnacl.sign.keyPair.fromSeed(input.secret);
-  const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(input.secret);
-  const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey;
-  contentPrivateKey.fill(0);
-  const contentPublicKeySig = signAccountContentKeyBindingV1({
-    accountSigningSecretKey: keyPair.secretKey,
-    contentPublicKey,
-  });
-  const signingInput = createKeyChallengeV2SigningInput({
+  if (!expectedOrigin || input.challenge.audience.origin !== expectedOrigin) {
+    throw new NativeEmailCommandError('home-address-mismatch');
+  }
+  const keyPair = input.locator ? null : tweetnacl.sign.keyPair.fromSeed(input.secret);
+  const locator = input.locator ?? keyPair!.publicKey;
+  const proofSuite = input.locator ? 'ml-dsa-65' : input.proofSuite ?? 'ed25519';
+  const challenge = {
     ...input.challenge,
     ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
-    ...(input.requireExistingAccount ? { requireExistingAccount: true } : {}),
-  });
-  const request = KeyChallengeV2AuthRequestSchema.parse({
-    credentialKind: 'terminal',
-    challengeId: input.challenge.challengeId,
-    publicKey: encodeBase64(keyPair.publicKey),
-    signature: encodeBase64(tweetnacl.sign.detached(signingInput, keyPair.secretKey)),
-    contentPublicKey: encodeBase64(contentPublicKey),
-    contentPublicKeySig: encodeBase64(contentPublicKeySig),
-    ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
-    ...(input.requireExistingAccount ? { requireExistingAccount: true } : {}),
-  });
+    ...(input.locator || input.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
+  };
+  const request = await (async () => {
+    try {
+      const signingInput = createKeyChallengeProofSigningInputV3({
+        proofSuite, purpose: 'account', credentialKind: 'terminal', locator, challenge,
+      });
+      const signature = proofSuite === 'ml-dsa-65'
+        ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(
+            signingInput, input.secret, randomBytes)
+        : tweetnacl.sign.detached(signingInput, keyPair!.secretKey);
+      let legacyBinding: Readonly<{ contentPublicKey: string; contentPublicKeySig: string }> | undefined;
+      if (keyPair) {
+        const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(input.secret);
+        try {
+          const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey;
+          legacyBinding = {
+            contentPublicKey: encodeBase64(contentPublicKey),
+            contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
+              accountSigningSecretKey: keyPair.secretKey, contentPublicKey,
+            })),
+          };
+        } finally {
+          contentPrivateKey.fill(0);
+        }
+      }
+      return KeyChallengeV2AuthRequestSchema.parse({
+        credentialKind: 'terminal',
+        challengeId: input.challenge.challengeId,
+        publicKey: encodeBase64(locator),
+        signature: encodeBase64(signature),
+        proofSuite,
+        ...legacyBinding,
+        ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
+        ...(challenge.requireExistingAccount ? { requireExistingAccount: true } : {}),
+      });
+    } finally {
+      keyPair?.secretKey.fill(0);
+    }
+  })();
   const response = await postNative({
     path: '/v1/auth',
     body: request,
@@ -222,6 +303,10 @@ async function redeemNativePasswordChallenge(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (response.status < 200 || response.status >= 300) {
+    if (response.status === 401 && response.data && typeof response.data === 'object'
+      && 'error' in response.data && response.data.error === 'Invalid signature') {
+      throw new InvalidNativeAccountProof();
+    }
     throwNativeResponseFailure(response.data);
   }
   // /v1/auth includes `success: true`; the native-email finalizer's response
@@ -229,9 +314,11 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(NativeEmailPasswordLoginResponseV1Schema).parse(response.data).token;
 }
 
-/** Verified existing-Account sign-in shared by explicit recovery and retained-secret repair. */
+/** Bind an explicit recovery sign-in to the current Home without provisioning an Account. */
 export async function authenticateExistingAccountWithLegacySecret(input: Readonly<{
   secret: Uint8Array;
+  expectedAccountId?: string;
+  locator?: Uint8Array;
   serverApiUrl: string;
   serverIdentityId: string;
   signal?: AbortSignal;
@@ -244,22 +331,31 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
     normalizedEmail: '',
     invitationToken: null,
   };
-  const issued = await postNative({
-    path: '/v1/auth/challenge',
-    body: {},
-    serverApiUrl: input.serverApiUrl,
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
-  if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
-  const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
-  assertStillCaptured(captured);
-  const token = await redeemNativePasswordChallenge({
-    captured,
-    challenge,
-    secret: input.secret,
-    requireExistingAccount: true,
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+  const redeem = async (proofSuite?: 'ml-dsa-65') => {
+    input.signal?.throwIfAborted();
+    assertStillCaptured(captured);
+    const issued = await postNative({
+      path: '/v1/auth/challenge',
+      body: {},
+      serverApiUrl: input.serverApiUrl,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
+    const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
+    assertStillCaptured(captured);
+    return await redeemNativePasswordChallenge({
+      captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
+      ...(proofSuite ? { proofSuite } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+  };
+  let token: string;
+  try {
+    token = await redeem('ml-dsa-65');
+  } catch (error) {
+    if (input.locator || input.expectedAccountId || !(error instanceof InvalidNativeAccountProof)) throw error;
+    token = await redeem();
+  }
   assertStillCaptured(captured);
   return token;
 }
@@ -339,6 +435,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         ...(signal ? { signal } : {}),
       });
       let secret: Uint8Array | undefined;
+      let legacyContentKey: Uint8Array | undefined;
       try {
         const unlockRequest = NativeEmailPasswordUnlockRequestV1Schema.parse({
           v: 1,
@@ -358,17 +455,30 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         if (!passwordEnvelopeKdfsEqual(routing.kdf, unlocked.envelope.kdf)) {
           throw new NativeEmailCommandError('authentication_failed');
         }
-        secret = openNativeEmailPasswordEnvelope(unlocked.envelope, keys.wrapKey);
+        const { envelope } = unlocked;
+        if (envelope.v === 2 && (envelope.homeId !== captured.serverIdentityId
+          || envelope.accountId !== unlocked.expectedAccountId || unlocked.proofSuite !== 'ml-dsa-65')) {
+          throw new NativeEmailCommandError('authentication_failed');
+        }
+        const recoveryLocator = envelope.v === 2
+          ? decodePasswordCredentialFieldV1(envelope.accountSigningPublicKey) : undefined;
+        secret = envelope.v === 2 ? await openRotatedNativeEmailPasswordEnvelope(envelope, keys.wrapKey)
+          : openNativeEmailPasswordEnvelope(envelope, keys.wrapKey);
         keys.wrapKey.fill(0);
         const token = await redeemNativePasswordChallenge({
           captured,
           expectedAccountId: unlocked.expectedAccountId,
           challenge: unlocked.challenge,
+          ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
           secret,
+          locator: recoveryLocator,
           ...(signal ? { signal } : {}),
         });
+        if (recoveryLocator) legacyContentKey = await recoverNativeOriginalContentKey({
+          captured, accountId: unlocked.expectedAccountId, token, secret, locator: recoveryLocator, signal,
+        });
         assertStillCaptured(captured);
-        const credentials = { token, encryption: { type: 'legacy' as const, secret } };
+        const credentials = { token, encryption: { type: 'legacy' as const, secret, recoveryLocator, legacyContentKey } };
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
           credentials,
@@ -377,7 +487,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         });
         signal?.throwIfAborted();
         assertStillCaptured(captured);
-        await writeCredentialsLegacy({ token, secret });
+        await writeCredentialsLegacy({ token, secret, recoveryLocator, legacyContentKey });
         const data = {
           accountId: unlocked.expectedAccountId,
           serverId: captured.serverId,
@@ -393,10 +503,12 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
       } finally {
         keys.authKey.fill(0);
         keys.wrapKey.fill(0);
+        legacyContentKey?.fill(0);
         secret?.fill(0);
       }
     }
     if (routing.kind !== 'plain_password') throw new NativeEmailCommandError('unsupported');
+    await admitPlainPasswordSignIn(captured.serverId);
     const loginRequest = NativeEmailPasswordLoginRequestV1Schema.parse({ v: 1, email: emailFlag, password, credentialKind: 'terminal' });
     const login = await postNative({
       path: NATIVE_AUTH_EMAIL_LOGIN_PATH_V1,
@@ -445,6 +557,27 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
   }
 }
 
+/**
+ * The Home's prelogin answer chooses the flow, so a Home claiming `plain_password`
+ * is a Home-reported plain mode. Prelogin names no Account, so this computer
+ * cannot tell whether its stored keys belong to the Account signing in; while
+ * this Home's stored credential pins active keys, it refuses before the raw
+ * password leaves the process. A computer without active keys is unaffected.
+ */
+async function admitPlainPasswordSignIn(serverId: string): Promise<void> {
+  const stored = await readStoredCredentialCustodyForServerId(serverId);
+  if (!stored) return;
+  try {
+    await admitCliReportedAccountMode('plain', stored);
+  } catch (error) {
+    if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
+    throw new NativeEmailCommandError(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
+      'The Home asks for an unencrypted password sign-in, but this computer holds active encryption keys for an Account on this Home. '
+      + 'Your password was not sent. If you switched this Account to unencrypted on another device, run `happier auth keep-encryption-keys` first; '
+      + 'to sign in to a different Account, run `happier auth logout` first.');
+  }
+}
+
 async function handleNativeProvision(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_email_provision';
   const jsonRequested = wantsJson(args);
@@ -454,9 +587,9 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     signal?.throwIfAborted();
     assertCommandArguments(args, {
       usage:
-        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--json]',
+        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--accept-terms] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json'],
+      booleanFlags: ['--json', '--accept-terms'],
       valueFlags: ['--email', '--mode', '--password', '--verification-token', '--invitation-token'],
       maxPositionals: 0,
     });
@@ -466,6 +599,8 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (mode !== 'plain' && mode !== 'e2ee') throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     const verificationToken = readFlagValue(args, '--verification-token');
     const captured = await captureNativeAttempt(args, emailFlag);
+    const cloudTermsAcceptance = isHappierCloudServerUrl(captured.serverUrl) && args.includes('--accept-terms')
+      ? { version: HAPPIER_CLOUD_TERMS_VERSION } : undefined;
     const suppliedPassword = readRawFlagValue(args, '--password');
     if (!verificationToken && suppliedPassword === null) {
       // Bounded authority: a verification proof authorizes exactly one bounded
@@ -495,6 +630,9 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       }
       return;
     }
+    if (isHappierCloudServerUrl(captured.serverUrl) && !cloudTermsAcceptance) {
+      throw new NativeEmailCommandError('terms_acceptance_required');
+    }
     const password = await readSecretFlagOrPrompt(args, '--password', 'Choose a password: ', wantsJson(args));
     // Strict must-create provision: the shared Account-insert owner never
     // reuses a pre-existing Account, public key, or identity. Email-bound
@@ -517,6 +655,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
         email: emailFlag,
         admission,
         account: { mode: 'plain', password },
+        ...(cloudTermsAcceptance ? { termsAcceptance: cloudTermsAcceptance } : {}),
       });
     } else {
       recoverySecret = new Uint8Array(randomBytes(32));
@@ -525,9 +664,11 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
         secret: recoverySecret,
         ...(signal ? { signal } : {}),
       });
+      const continuation = createNativeEmailProvisionContinuationV1({ email: emailFlag, admission });
+      if (!continuation) throw new NativeEmailCommandError('authentication_failed');
       const issued = await postNative({
         path: '/v1/auth/challenge',
-        body: {},
+        body: { continuation },
         serverApiUrl: captured.serverApiUrl,
         ...(signal ? { signal } : {}),
       });
@@ -554,15 +695,24 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
             envelope: prepared.envelope,
             proof: {
               challengeId: challenge.challengeId,
+              proofSuite: 'ed25519',
               publicKey: encodeBase64(signingKeyPair.publicKey),
               signature: encodeBase64(tweetnacl.sign.detached(
-                createKeyChallengeV2SigningInput(challenge),
+                createKeyChallengeProofSigningInputV3({
+                  challenge,
+                  proofSuite: 'ed25519',
+                  purpose: continuation.kind,
+                  credentialKind: 'terminal',
+                  locator: signingKeyPair.publicKey,
+                  continuation: continuation.digest,
+                }),
                 signingKeyPair.secretKey,
               )),
               contentPublicKey: prepared.contentPublicKey,
               contentPublicKeySig: prepared.contentPublicKeySig,
             },
           },
+          ...(cloudTermsAcceptance ? { termsAcceptance: cloudTermsAcceptance } : {}),
         });
       } finally {
         signingKeyPair.secretKey.fill(0);
@@ -842,6 +992,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         Buffer.from(parsed.bytes).toString('base64url'),
         Buffer.from(parsed.bytes).toString('hex'),
       ]));
+      let legacyContentKey: Uint8Array | undefined;
       try {
         signal?.throwIfAborted();
         const serverApiUrl = resolveServerHttpBaseUrl();
@@ -862,14 +1013,36 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           invitationToken: null,
         };
         phase = 'challenge_redemption';
-        const token = await authenticateExistingAccountWithLegacySecret({
-          secret: parsed.bytes,
-          serverApiUrl,
-          serverIdentityId,
-          ...(signal ? { signal } : {}),
-        });
+        let token: string;
+        try {
+          token = await authenticateExistingAccountWithLegacySecret({
+            secret: parsed.bytes,
+            locator: parsed.locator,
+            serverApiUrl,
+            serverIdentityId,
+            ...(signal ? { signal } : {}),
+          });
+        } catch (error) {
+          if (!parsed.locator || !(error instanceof InvalidNativeAccountProof)) throw error;
+          if (jsonRequested) {
+            await printJsonEnvelope({ ok: true, kind, data: { ok: false, reason: 'requires_enrolled_account' } }, { exitCode: 1 });
+          } else {
+            console.error('Use the current recovery key for an enrolled Account on the selected Home.');
+            process.exitCode = 1;
+          }
+          return;
+        }
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
-        const credentials = { token, encryption: { type: 'legacy' as const, secret: parsed.bytes } };
+        const accountId = readAccountIdFromToken(token);
+        if (parsed.locator) {
+          if (!accountId) throw new NativeEmailCommandError('authentication_failed');
+          legacyContentKey = await recoverNativeOriginalContentKey({
+            captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
+          });
+        }
+        assertStillCaptured(captured);
+        const credentials = { token, encryption: { type: 'legacy' as const, secret: parsed.bytes,
+          recoveryLocator: parsed.locator, legacyContentKey } };
         phase = 'machine_registration';
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
@@ -880,13 +1053,13 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
-        await writeCredentialsLegacy({ token, secret: parsed.bytes });
-        const accountId = readAccountIdFromToken(token);
+        await writeCredentialsLegacy({ token, secret: parsed.bytes, recoveryLocator: parsed.locator, legacyContentKey });
         const data = { accountId, serverId, machineId: registration.machineId };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
         else console.log('Recovery-key authentication successful.');
         return;
       } finally {
+        legacyContentKey?.fill(0);
         parsed.bytes.fill(0);
       }
     }

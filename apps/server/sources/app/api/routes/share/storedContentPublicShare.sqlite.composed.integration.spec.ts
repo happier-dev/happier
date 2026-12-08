@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ARTIFACT_HTML_BUNDLE_MIME_V1, encodePlainArtifactStoredContent, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1, StoredContentPublicShareCreateResponseV1Schema } from "@happier-dev/protocol";
@@ -23,17 +23,78 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecords/sessionSystemRecordAddressKeys';
 import { encodeSessionSystemRecordRevision } from '@/app/session/systemRecords/sessionSystemRecordRevision';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol';
+import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
+import { resolveToolRowPresentation, normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
+import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
+import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 describe("stored-content public share owner (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-stored-public-share-", initEncrypt: true, initFiles: true, env: {
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.org",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: "1",
         } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it.each(['plain', 'e2ee'] as const)('reopens the updated Design preview on the same %s public link while refusing live DesignWork', async mode => {
+        const owner = await db.account.create({ data: { ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}), encryptionMode: mode } });
+        const key = new Uint8Array(32).fill(21);
+        const secret = 'A'.repeat(43);
+        const contentKey = mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : Uint8Array.of(31);
+        const bytes = async (value: unknown) => mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
+            : new Uint8Array(await sealSessionDataKeyBundleV0(value, key));
+        async function create(kind: string) {
+            const artifactId = crypto.randomUUID();
+            const header = { kind, title: 'Design' };
+            expect(await createArtifact({ artifactId, actorUserId: owner.id, kind: tryDeriveArtifactStoredKindV1(header),
+                header: await bytes(header), body: await bytes({ body: 'Original snapshot' }), dataEncryptionKey: contentKey,
+            })).toMatchObject({ ok: true });
+            return artifactId;
+        }
+        const live = await create('design_work.v1');
+        const preview = await create('design_preview.v1');
+        const unindexedPreview = mode === 'plain' ? await create('design_preview.v1') : undefined;
+        if (unindexedPreview) await db.artifact.update({ where: { id: unindexedPreview }, data: { kind: null } });
+        await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
+            const encryptedDataKey = mode === 'e2ee' ? sealPublicShareDataKeyV1({ dataKey: key, secret,
+                randomBytes: length => new Uint8Array(length).fill(4) }) : undefined;
+            const publish = (id: string, lookupId: string) => app.inject({ method: 'POST', url: '/v1/public-shares',
+                headers: { 'x-test-user-id': owner.id },
+                payload: { subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1', encryptedDataKey } });
+            const lookupId = crypto.randomUUID();
+            const share = await publish(preview, lookupId);
+            expect(share.statusCode, share.body).toBe(200);
+            const location = { origin: share.json().viewerOrigin, pathname: `/s/${lookupId}`, hash: `#k=${secret}` };
+            const fetch: typeof globalThis.fetch = async (url, init) => {
+                expect(init).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer' });
+                expect(String(url)).not.toContain(secret);
+                const request = new URL(String(url));
+                const response = await app.inject({ method: 'GET', url: request.pathname + request.search, headers: { host: request.host } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().encryptedDataKey).toBe(encryptedDataKey ?? null);
+                expect(response.body).not.toContain('sourceWorkRef');
+                return new Response(response.body, { status: response.statusCode });
+            };
+            expect(await loadPublicShareViewerContent({ location, fetch })).toMatchObject({ status: 'ready', text: 'Original snapshot' });
+            expect(await updateArtifact({ artifactId: preview, actorUserId: owner.id,
+                body: { bytes: await bytes({ body: 'Latest snapshot' }), expectedVersion: 1 },
+            })).toMatchObject({ ok: true, didWrite: true, body: { version: 2 } });
+            const denied = await publish(live, crypto.randomUUID());
+            expect(denied.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+            if (unindexedPreview) {
+                const deniedUnindexed = await publish(unindexedPreview, crypto.randomUUID());
+                expect(deniedUnindexed.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+            }
+            const updated = await loadPublicShareViewerContent({ location, fetch });
+            expect(updated).toMatchObject({ status: 'ready', text: 'Latest snapshot' });
+            expect(updated.status === 'ready' && updated.artifact?.header).toEqual({ kind: 'design_preview.v1', title: 'Design' });
+            expect(await db.publicSessionShare.count({ where: { artifactId: preview } })).toBe(1);
+        });
+    });
 
     describe('main-origin delivery with live Home configuration', () => {
         let previousDomain: string | undefined;
@@ -53,7 +114,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             else process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH = previousOptIn;
         });
 
-        it('prefers isolation and keeps private Artifact previews isolated while opt-in is enabled', async () => {
+        it('prefers isolation for public grants without a private Artifact shell while opt-in is enabled', async () => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1,
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'html', title: 'Public HTML' })),
@@ -61,11 +122,11 @@ describe("stored-content public share owner (real SQLite)", () => {
             await db.homeSettings.update({ where: { id: 'home' }, data: { values: { HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: true } } });
             await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
                 const ownerHeaders = { 'x-test-user-id': owner.id };
-                expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: ownerHeaders })).json()).toEqual({ error: 'artifact_html_isolation_unavailable' });
+                expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: ownerHeaders })).statusCode).toBe(404);
                 expect((await app.inject({ method: 'GET', url: `/a/${artifact.id}`, headers: { host: 'home.example.test' } })).statusCode).toBe(404);
                 process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = 'preview.example.test';
                 const lookupId = crypto.randomUUID();
-                const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders,
+                const created = await app.inject({ method: 'POST', url: '/v1/public-grants', headers: ownerHeaders,
                     payload: { subject: { kind: 'artifact', id: artifact.id }, lookupId, keyDerivation: 'fragment_v1' } });
                 expect(created.statusCode, created.body).toBe(200);
                 const host = new URL(created.json().viewerOrigin).host;
@@ -116,7 +177,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 });
                 publicShareRoutes(app);
             }, async app => {
-                const request = { method: 'POST' as const, url: '/v1/public-shares', headers: { 'x-test-user-id': owner.id },
+                const request = { method: 'POST' as const, url: '/v1/public-grants', headers: { 'x-test-user-id': owner.id },
                     payload: { subject: { kind: 'artifact', id: artifact.id }, lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1' } };
                 const capturedOff = await app.inject(request);
                 expect(capturedOff.statusCode, capturedOff.body).toBe(503);
@@ -143,7 +204,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const lookupId = crypto.randomUUID();
             try {
                 await withAuthenticatedTestApp(publicShareRoutes, async app => {
-                    const request = { method: 'POST' as const, url: '/v1/public-shares', headers: { 'x-test-user-id': owner.id },
+                    const request = { method: 'POST' as const, url: '/v1/public-grants', headers: { 'x-test-user-id': owner.id },
                         payload: { subject: { kind: 'artifact', id: artifact.id }, lookupId, keyDerivation: 'fragment_v1' } };
                     const blocked = await app.inject(request);
                     expect(blocked.statusCode, blocked.body).toBe(503);
@@ -164,9 +225,11 @@ describe("stored-content public share owner (real SQLite)", () => {
                     const headers = { host: 'home.example.test' };
                     const first = await app.inject({ method: 'GET', url: `/s/${lookupId}`, headers });
                     expect(first.statusCode, first.body).toBe(200);
-                    expect((await app.inject({ method: 'GET', url: `/s/${lookupId}`, headers })).statusCode).toBe(429);
-                    expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers })).statusCode).toBe(429);
-                    expect((await db.publicSessionShare.findUniqueOrThrow({ where: { artifactId: artifact.id } })).useCount).toBe(0);
+                    expect((await app.inject({ method: 'GET', url: `/s/${lookupId}`, headers })).statusCode).toBe(200);
+                    const content = await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content`, headers });
+                    expect(content.statusCode).toBe(200);
+                    expect((await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content`, headers })).statusCode).toBe(429);
+                    expect((await db.publicSessionShare.findUniqueOrThrow({ where: { artifactId: artifact.id } })).useCount).toBe(1);
                 });
             } finally {
                 if (previousUrl === undefined) delete process.env.HAPPIER_PUBLIC_SERVER_URL;
@@ -202,7 +265,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const payload = { lookupId, keyDerivation: 'fragment_v1', isConsentRequired: true, maxUses: 2,
                 ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }) } : {}),
                 ...(route === 'session' ? {} : { subject: { kind: route === 'artifact' ? 'artifact' : 'session', id: subject.id } }) };
-            const url = route === 'session' ? `/v1/sessions/${subject.id}/public-share` : '/v1/public-shares';
+            const url = route === 'session' ? `/v1/sessions/${subject.id}/public-share` : '/v1/public-grants';
             const subjectWhere = route === 'artifact' ? { artifactId: subject.id } : { sessionId: subject.id };
             await withAuthenticatedTestApp(publicShareRoutes, async app => {
                 const ownerHeaders = { 'x-test-user-id': owner.id };
@@ -217,7 +280,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect(created.json().viewerOrigin).toBe('https://home.example.test');
                 const shareId = created.json().publicShare.id;
                 const headers = { host: 'home.example.test' };
-                const contentUrl = `/v1/public-shares/${lookupId}/content`;
+                const contentUrl = `/v1/public-grants/${lookupId}/content`;
                 for (const viewerUrl of [`/s/${lookupId}`, `/s/${lookupId}/viewer.js`]) {
                     const navigation = await app.inject({ method: 'GET', url: viewerUrl, headers: { ...headers, cookie: 'account=secret' } });
                     expect(navigation.statusCode, navigation.body).toBe(200);
@@ -242,11 +305,89 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect((await app.inject({ method: 'GET', url: contentUrl + '?consent=true', headers })).statusCode).toBe(200);
                 expect((await app.inject({ method: 'GET', url: contentUrl + '?consent=true', headers })).statusCode).toBe(404);
                 expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: shareId } })).useCount).toBe(2);
-                const deletionUrl = route === 'session' ? url : `/v1/public-shares/${shareId}`;
+                const deletionUrl = route === 'session' ? url : `/v1/public-grants/${shareId}`;
                 expect((await app.inject({ method: 'DELETE', url: deletionUrl, headers: ownerHeaders })).statusCode).toBe(200);
                 expect((await app.inject({ method: 'GET', url: contentUrl + '?consent=true', headers })).statusCode).toBe(404);
                 expect((await app.inject({ method: 'GET', url: `/s/${lookupId}/viewer.js`, headers: { ...headers, cookie: 'account=secret' } })).statusCode).toBe(200);
             });
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('opens a published %s transcript with current display metadata after consent', async mode => {
+        const owner = await db.account.create({ data: { ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}), encryptionMode: mode } });
+        const key = new Uint8Array(32).fill(17);
+        const secret = 'A'.repeat(43);
+        const seal = async (value: unknown) => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+        const sharedMetadata = { v: 1 as const, summary: { text: 'Shared transcript', updatedAt: 0 } };
+        const display = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: mode,
+            display: projectSessionDisplayV1({ sharedMetadata }).shared, encryptPayload: seal });
+        if (!display.ok) throw new Error('Canonical shared display producer failed');
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: mode,
+            metadata: mode === 'plain' ? JSON.stringify(sharedMetadata) : await seal(sharedMetadata), metadataLayoutVersion: 1,
+            ownerMetadata: mode === 'plain' ? JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} }))
+                : JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }),
+            displayProjectionV1: JSON.stringify({ v: 1, metadataLayoutVersion: 1, sourceMetadataVersion: 0, shared: display.envelope }),
+        } });
+        // Stored output envelopes follow the runtime transcript projector; permission facts
+        // remain on the result, and unknown presentation records use the normalizer's policy.
+        const records = [
+            { role: 'user', content: { type: 'text', text: 'Inspect the working folder' } },
+            { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: 'call',
+                message: { role: 'assistant', content: [{ type: 'tool_use', id: 'exec', name: 'Bash', input: { command: 'pwd' } }] } } } },
+            { role: 'agent', content: { type: 'output', data: { type: 'user', uuid: 'result',
+                message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'exec', content: 'Permission denied',
+                    is_error: false, permissions: { date: 2, result: 'denied' } }] } } } },
+            { role: 'agent', content: { type: 'codex', data: { type: 'tool-call', callId: 'codex-exec', name: 'Bash', input: { command: 'pwd' } } } },
+            { role: 'agent', content: { type: 'codex', data: { type: 'tool-result', callId: 'codex-exec',
+                output: { type: 'commandExecution', status: 'declined', exitCode: null } } } },
+            { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: 'issue',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'The command was declined.' }] } } },
+                meta: { source: 'runtime', runtimeIssueCode: 'agent_failed', runtimeIssueSource: 'agent_session_error', runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', code: 'agent_failed', source: 'agent_session_error', occurredAt: 2,
+                    failureCause: { phase: 'turn', failureReason: 'permission_denied' },
+                } } },
+            { role: 'agent', content: { type: 'future-presentation-record', data: {} } },
+        ];
+        for (const [index, raw] of records.entries()) await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: index + 1,
+            content: mode === 'plain' ? { t: 'plain', v: raw } : { t: 'encrypted', c: await seal(raw) },
+        } });
+        const lookupId = crypto.randomUUID();
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/public-grants', headers: { 'x-test-user-id': owner.id }, payload: {
+                subject: { kind: 'session', id: session.id }, lookupId, keyDerivation: 'fragment_v1', isConsentRequired: true,
+                ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }) } : {}),
+            } });
+            expect(created.statusCode).toBe(200);
+            const origin = created.json().viewerOrigin;
+            const location = { origin, pathname: `/s/${lookupId}`, hash: `#k=${secret}` };
+            let requests = 0;
+            const fetch: typeof globalThis.fetch = async input => {
+                requests += 1;
+                const response = await app.inject({ method: 'GET', url: new URL(String(input)).pathname + new URL(String(input)).search,
+                    headers: { host: new URL(origin).host } });
+                return new Response(response.body, { status: response.statusCode });
+            };
+            expect(await loadPublicShareViewerContent({ location, fetch })).toEqual({ status: 'consent_required' });
+            const opened = await loadPublicShareViewerContent({ location, fetch, consent: true });
+            expect(opened.status).toBe('ready');
+            if (opened.status !== 'ready') return;
+            expect(opened.messages).toHaveLength(records.length);
+            expect(opened.text).toContain('Run pwd');
+            expect(opened.text).toContain('Inspect the working folder');
+            const transcript = readPublishedSessionTranscript(opened.messages ?? []).messages;
+            const tools = transcript.flatMap(message => message.kind === 'tool-call'
+                ? [resolveToolRowPresentation(normalizeToolCallForRendering(message.tool))] : []);
+            expect(tools).toMatchObject([{ title: 'Run pwd', statusKind: 'permission_blocked' }, { title: 'Run pwd', statusKind: 'permission_blocked' }]);
+            expect(transcript.find(message => message.kind === 'agent-text' && message.text === 'The command was declined.')?.meta?.runtimeIssueV1)
+                .toMatchObject({ failureCause: { phase: 'turn', failureReason: 'permission_denied' } });
+            expect(requests).toBe(2); // One page per attempt, with no per-tool or display read.
+            if (mode === 'e2ee') {
+                await db.sessionMessage.updateMany({ where: { sessionId: session.id, seq: 1 },
+                    data: { content: { t: 'encrypted', c: privacyKit.encodeBase64(new Uint8Array([1])) } } });
+                expect(await loadPublicShareViewerContent({ location, fetch, consent: true })).toEqual({ status: 'invalid_content' });
+                expect(requests).toBe(3); // Corruption settles without retrying or fetching other resources.
+            }
         });
     });
 
@@ -280,7 +421,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             ownerMetadata: JSON.stringify({ t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' }) } });
         const lookupId = crypto.randomUUID();
         const payload = { lookupId, keyDerivation: 'fragment_v1', ...(route === 'stored-content' ? { subject: { kind: 'session', id: session.id } } : {}) };
-        const url = route === 'session' ? `/v1/sessions/${session.id}/public-share` : '/v1/public-shares';
+        const url = route === 'session' ? `/v1/sessions/${session.id}/public-share` : '/v1/public-grants';
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
             const previous = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
             delete process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
@@ -307,7 +448,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{"v":1}', metadataLayoutVersion: 1,
             ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} })) } });
         const lookupId = crypto.randomUUID();
-        const url = route === 'session' ? `/v1/sessions/${session.id}/public-share` : '/v1/public-shares';
+        const url = route === 'session' ? `/v1/sessions/${session.id}/public-share` : '/v1/public-grants';
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
             const created = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': owner.id }, payload: {
                 lookupId, keyDerivation: 'fragment_v1', networkOff: true,
@@ -315,7 +456,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             } });
             expect(created.statusCode, created.body).toBe(200);
             expect(created.json().publicShare.networkOff).toBe(true);
-            const read = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`,
+            const read = await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content`,
                 headers: { host: new URL(created.json().viewerOrigin).host } });
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json().networkOff).toBe(true);
@@ -356,17 +497,17 @@ describe("stored-content public share owner (real SQLite)", () => {
             process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH = 'true';
         }
         try { await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': owner.id }, payload: {
+            const created = await app.inject({ method: 'POST', url: '/v1/public-grants', headers: { 'x-test-user-id': owner.id }, payload: {
                 subject: { kind: 'session', id: session.id }, lookupId, keyDerivation: 'fragment_v1', networkOff: true, isConsentRequired: true, maxUses: 1,
                 ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }) } : {}),
             } });
             expect(created.statusCode, created.body).toBe(200);
             const headers = { host: new URL(created.json().viewerOrigin).host };
-            const page = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content?consent=true`, headers });
+            const page = await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content?consent=true`, headers });
             expect(page.statusCode, page.body).toBe(200);
             expect(page.json().content.messages.map((message: { id: string }) => message.id)).toEqual([admitted.id]);
             const grantHeaders = { ...headers, 'x-public-share-messages-access-token': page.json().messagesAccessToken };
-            const url = `/v1/public-shares/${lookupId}/visual/${admitted.id}`;
+            const url = `/v1/public-grants/${lookupId}/visual/${admitted.id}`;
             expect((await app.inject({ method: 'GET', url: url + '?consent=true', headers: { ...grantHeaders, host: 'attacker.example.test' } })).statusCode).toBe(404);
             for (const credentials of [{ cookie: 'account=secret' }, { authorization: 'Bearer secret' }]) {
                 expect((await app.inject({ method: 'GET', url: url + '?consent=true', headers: { ...grantHeaders, ...credentials } })).statusCode).toBe(403);
@@ -377,7 +518,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(visual.statusCode, visual.body).toBe(200);
             expect(visual.json()).toMatchObject({ messageId: admitted.id, networkOff: true, record: { id: recordId, content: recordData.content } });
             for (const denied of [unpublished.id, sidechain.id, 'arbitrary-item-id']) {
-                expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/visual/${denied}?consent=true`, headers: grantHeaders })).statusCode).toBe(404);
+                expect((await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/visual/${denied}?consent=true`, headers: grantHeaders })).statusCode).toBe(404);
             }
             expect((await db.publicSessionShare.findUniqueOrThrow({ where: { sessionId: session.id } })).useCount).toBe(1);
             expect(await db.publicShareAccessLog.count({ where: { publicShareId: created.json().publicShare.id } })).toBe(1);
@@ -443,7 +584,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const response = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': owner.id },
+            const response = await app.inject({ method: 'POST', url: '/v1/public-grants', headers: { 'x-test-user-id': owner.id },
                 payload: { subject: { kind: 'artifact', id: artifact.id }, lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1' } });
             expect(response.statusCode, response.body).toBe(400);
             expect(response.json()).toEqual({ error: 'artifact_kind_not_shareable' });
@@ -451,7 +592,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it('returns a private per-Artifact shell URL through ordinary access without creating a share', async () => {
+    it('keeps private HTML under ordinary Artifact access without a private shell or a public share', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -459,19 +600,16 @@ describe("stored-content public share owner (real SQLite)", () => {
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '<h1>Private bytes</h1>' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: { 'x-test-user-id': owner.id } });
-            expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ url: `${resolveStoredContentPublicShareOrigin(artifact.id)}/a/${artifact.id}` });
-            expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: { 'x-test-user-id': owner.id } })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: { 'x-test-user-id': owner.id } })).statusCode).toBe(404);
             expect(await db.publicSessionShare.count({ where: { artifactId: artifact.id } })).toBe(0);
-            const host = new URL(response.json().url).host;
-            expect((await app.inject({ method: 'GET', url: `/a/${artifact.id}`, headers: { host } })).statusCode).toBe(200);
-            expect((await app.inject({ method: 'GET', url: `/a/${artifact.id}`, headers: { host: 'home.example.test' } })).statusCode).toBe(404);
-            expect((await app.inject({ method: 'GET', url: `/a/${artifact.id}`, headers: { host, cookie: 'account=secret' } })).statusCode).toBe(404);
-            const previous = process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
-            delete process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN;
-            try { expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/html-preview`, headers: { 'x-test-user-id': owner.id } })).json()).toEqual({ error: 'artifact_html_isolation_unavailable' }); }
-            finally { process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = previous; }
+            const origin = resolveStoredContentPublicShareOrigin(artifact.id);
+            if (!origin) throw new Error('Missing test origin');
+            const host = new URL(origin).host;
+            for (const url of [`/a/${artifact.id}`, `/a/${artifact.id}/viewer.js`]) {
+                expect((await app.inject({ method: 'GET', url, headers: { host } })).statusCode).toBe(404);
+            }
         });
     });
 
@@ -493,16 +631,16 @@ describe("stored-content public share owner (real SQLite)", () => {
             } });
             expect(created.statusCode, created.body).toBe(200);
             const lookupId = crypto.randomUUID();
-            const shared = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,
+            const shared = await app.inject({ method: 'POST', url: '/v1/public-grants', headers,
                 payload: { subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1' } });
             expect(shared.statusCode, shared.body).toBe(200);
             const readHeaders = { host: new URL(shared.json().viewerOrigin).host };
-            const read = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: readHeaders });
+            const read = await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content`, headers: readHeaders });
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json().content.blob).toEqual({ blobId, content: { t: 'plain', v: bytes.toString('base64') } });
-            expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: { ...readHeaders, cookie: 'account=secret' } })).statusCode).toBe(403);
-            await app.inject({ method: 'DELETE', url: `/v1/public-shares/${shared.json().publicShare.id}`, headers });
-            expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: readHeaders })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content`, headers: { ...readHeaders, cookie: 'account=secret' } })).statusCode).toBe(403);
+            await app.inject({ method: 'DELETE', url: `/v1/public-grants/${shared.json().publicShare.id}`, headers });
+            expect((await app.inject({ method: 'GET', url: `/v1/public-grants/${lookupId}/content`, headers: readHeaders })).statusCode).toBe(404);
         });
     });
 
@@ -526,7 +664,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 } });
                 expect(created.statusCode, created.body).toBe(200);
                 const lookupId = crypto.randomUUID();
-                const share = await app.inject({ method: 'POST', url: '/v1/public-shares', headers, payload: {
+                const share = await app.inject({ method: 'POST', url: '/v1/public-grants', headers, payload: {
                     subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1', isConsentRequired: true,
                     ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }) } : {}),
                 } });
@@ -544,7 +682,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect(await loadPublicShareViewerContent({ location, fetch, consent: true })).toMatchObject({ status: 'ready', binary: { bytes, mime } });
                 expect(await db.publicShareAccessLog.count({ where: { publicShareId: share.json().publicShare.id } })).toBe(1);
                 expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/blobs/${blobId}`, headers: { 'x-test-user-id': stranger.id } })).statusCode).toBe(404);
-                await app.inject({ method: 'DELETE', url: `/v1/public-shares/${share.json().publicShare.id}`, headers });
+                await app.inject({ method: 'DELETE', url: `/v1/public-grants/${share.json().publicShare.id}`, headers });
                 expect(await loadPublicShareViewerContent({ location, fetch, consent: true })).toEqual({ status: 'unavailable' });
             }
         });
@@ -570,7 +708,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id };
             const lookupId = crypto.randomUUID();
-            const share = await app.inject({ method: 'POST', url: '/v1/public-shares', headers, payload: {
+            const share = await app.inject({ method: 'POST', url: '/v1/public-grants', headers, payload: {
                 subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1', isConsentRequired: true,
                 ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }) } : {}),
             } });
@@ -586,7 +724,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(await loadPublicShareViewerContent({ location, fetch })).toEqual({ status: 'consent_required' });
             expect(await loadPublicShareViewerContent({ location, fetch, consent: true })).toMatchObject({ status: 'ready', widgetDefinition: definition });
             expect(await db.publicShareAccessLog.count({ where: { publicShareId: share.json().publicShare.id } })).toBe(1);
-            await app.inject({ method: 'DELETE', url: `/v1/public-shares/${share.json().publicShare.id}`, headers });
+            await app.inject({ method: 'DELETE', url: `/v1/public-grants/${share.json().publicShare.id}`, headers });
             expect(await loadPublicShareViewerContent({ location, fetch, consent: true })).toEqual({ status: 'unavailable' });
         });
     });
@@ -601,22 +739,22 @@ describe("stored-content public share owner (real SQLite)", () => {
         const lookupId = crypto.randomUUID();
         const headers = { "x-test-user-id": owner.id };
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const create = await app.inject({ method: "POST", url: "/v1/public-shares", headers,
+            const create = await app.inject({ method: "POST", url: "/v1/public-grants", headers,
                 payload: { subject: { kind: "artifact", id: artifact.id }, lookupId, keyDerivation: "fragment_v1", maxUses: 1, isConsentRequired: true } });
             expect(create.statusCode, create.body).toBe(200);
             const share = create.json().publicShare;
             expect(share.subject).toEqual({ kind: "artifact", id: artifact.id });
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares?subjectKind=artifact&subjectId=${artifact.id}`, headers: { "x-test-user-id": stranger.id } })).statusCode).toBe(403);
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants?subjectKind=artifact&subjectId=${artifact.id}`, headers: { "x-test-user-id": stranger.id } })).statusCode).toBe(403);
             const origin = create.json().viewerOrigin;
             expect(origin).toBe(resolveStoredContentPublicShareOrigin(artifact.id));
             const readHeaders = { host: new URL(origin).host };
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers: readHeaders })).json()).toMatchObject({ requiresConsent: true });
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content?consent=true`, headers: readHeaders })).json()).toMatchObject({ encryptionMode: "plain", encryptedDataKey: null, content: { kind: "artifact", body: encodePlainArtifactStoredContent({ body: "Public text" }) } });
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content?consent=true`, headers: readHeaders })).statusCode).toBe(404);
-            const logs = await app.inject({ method: "GET", url: `/v1/public-shares/${share.id}/access-log`, headers });
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: readHeaders })).json()).toMatchObject({ requiresConsent: true });
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content?consent=true`, headers: readHeaders })).json()).toMatchObject({ encryptionMode: "plain", encryptedDataKey: null, content: { kind: "artifact", body: encodePlainArtifactStoredContent({ body: "Public text" }) } });
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content?consent=true`, headers: readHeaders })).statusCode).toBe(404);
+            const logs = await app.inject({ method: "GET", url: `/v1/public-grants/${share.id}/access-log`, headers });
             expect(logs.json().accessLog).toHaveLength(1);
-            expect((await app.inject({ method: "DELETE", url: `/v1/public-shares/${share.id}`, headers })).statusCode).toBe(200);
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content?consent=true`, headers: readHeaders })).statusCode).toBe(404);
+            expect((await app.inject({ method: "DELETE", url: `/v1/public-grants/${share.id}`, headers })).statusCode).toBe(200);
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content?consent=true`, headers: readHeaders })).statusCode).toBe(404);
         });
     });
 
@@ -629,7 +767,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         await db.accountPluginRelease.create({ data: { accountId: owner.id, pluginId: "com.test.public", version: "1.0.0", archiveDigestSha256: "0".repeat(64), normalizedManifest: {}, collectionContracts: {}, uiSlots: [], packageAssetArtifactId: artifact.id } });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
             expect((await app.inject({ method: "GET", url: `/v1/public-share/${token}`, headers: buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) })).statusCode).toBe(200);
-            const response = await app.inject({ method: "POST", url: "/v1/public-shares", headers: { "x-test-user-id": owner.id }, payload: { subject: { kind: "artifact", id: artifact.id }, lookupId: crypto.randomUUID(), keyDerivation: "fragment_v1" } });
+            const response = await app.inject({ method: "POST", url: "/v1/public-grants", headers: { "x-test-user-id": owner.id }, payload: { subject: { kind: "artifact", id: artifact.id }, lookupId: crypto.randomUUID(), keyDerivation: "fragment_v1" } });
             expect(response.statusCode).toBe(403);
         });
     });
@@ -641,7 +779,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
             const lookupId = crypto.randomUUID();
             const headers = { "x-test-user-id": owner.id };
-            const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers, payload: { subject: { kind: "artifact", id: artifact.id }, lookupId, keyDerivation: "fragment_v1" } });
+            const created = await app.inject({ method: "POST", url: "/v1/public-grants", headers, payload: { subject: { kind: "artifact", id: artifact.id }, lookupId, keyDerivation: "fragment_v1" } });
             expect(created.statusCode, created.body).toBe(200);
             const host = new URL(created.json().viewerOrigin).host;
             for (const url of [`/s/${lookupId}`, `/s/${lookupId}/viewer.js`]) {
@@ -649,32 +787,33 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect((await app.inject({ method: 'GET', url, headers: { host, authorization: 'Bearer secret' } })).statusCode).toBe(404);
             }
             expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers: { host: "home.example.test" } })).statusCode).toBe(404);
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers: { host: "home.example.test" } })).statusCode).toBe(404);
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: { host: "home.example.test" } })).statusCode).toBe(404);
             const shell = await app.inject({ method: "GET", url: `/s/${lookupId}`, headers: { host } });
             expect(shell.statusCode, shell.body).toBe(200);
             expect(shell.headers["content-security-policy"]).toContain("connect-src 'self'");
             expect(shell.headers["set-cookie"]).toBeUndefined();
             expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers: { host } })).headers["content-type"]).toContain("application/javascript");
             await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
-            const mismatched = await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers: { host } });
+            const mismatched = await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: { host } });
             expect(mismatched.statusCode, mismatched.body).toBe(404);
             expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: created.json().publicShare.id } })).useCount).toBe(0);
             expect(await db.publicShareAccessLog.count({ where: { publicShareId: created.json().publicShare.id } })).toBe(0);
             await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "plain" } });
             await db.artifact.update({ where: { id: artifact.id }, data: { deletedAt: new Date() } });
-            expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers: { host } })).statusCode).toBe(404);
-            expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers: { host } })).statusCode).toBe(404);
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: { host } })).statusCode).toBe(404);
+            expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers: { host } })).statusCode).toBe(200);
             expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers: { host } })).statusCode).toBe(200);
-            expect((await app.inject({ method: "POST", url: "/v1/public-shares", headers,
+            expect((await app.inject({ method: "POST", url: "/v1/public-grants", headers,
                 payload: { subject: { kind: "artifact", id: artifact.id }, lookupId: crypto.randomUUID(), keyDerivation: "fragment_v1" } })).statusCode).toBe(403);
             expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: created.json().publicShare.id } })).useCount).toBe(0);
             await db.artifact.update({ where: { id: artifact.id }, data: { deletedAt: null } });
-            await app.inject({ method: "DELETE", url: `/v1/public-shares/${created.json().publicShare.id}`, headers });
+            await app.inject({ method: "DELETE", url: `/v1/public-grants/${created.json().publicShare.id}`, headers });
             const revoked = await app.inject({ method: "GET", url: `/s/${lookupId}`, headers: { host } });
-            expect(revoked.statusCode).toBe(404);
+            expect(revoked.statusCode).toBe(200);
             expect(revoked.body).toBe(shell.body);
             expect(revoked.headers["content-type"]).toContain("text/html");
             expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers: { host } })).statusCode).toBe(200);
+            expect((await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: { host } })).statusCode).toBe(404);
         });
     });
 
@@ -698,7 +837,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             await db.$executeRawUnsafe('UPDATE "SessionMessage" SET "content"=? WHERE "sessionId"=? AND "seq"=2', JSON.stringify({ ciphertext: privacyKit.encodeBase64(sealed) }), subject.id);
         }
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers, payload: { subject: { kind, id: subject.id }, lookupId, encryptedDataKey, keyDerivation: "fragment_v1", maxUses: 1 } });
+            const created = await app.inject({ method: "POST", url: "/v1/public-grants", headers, payload: { subject: { kind, id: subject.id }, lookupId, encryptedDataKey, keyDerivation: "fragment_v1", maxUses: 1 } });
             expect(created.statusCode, created.body).toBe(200);
             const stored = await db.publicSessionShare.findUniqueOrThrow({ where: { id: created.json().publicShare.id } });
             expect(Buffer.from(stored.tokenHash).toString("hex")).toBe(createHash("sha256").update(lookupId).digest("hex"));
@@ -707,7 +846,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(openPublicShareDataKeyV1({ encryptedDataKey: envelope, secret: lookupId })).toBeNull();
             expect(openPublicShareDataKeyV1({ encryptedDataKey: envelope, secret: Buffer.from(stored.tokenHash).toString("hex") })).toBeNull();
             const readHeaders = { host: new URL(created.json().viewerOrigin).host };
-            const read = await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content?limit=1`, headers: readHeaders });
+            const read = await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content?limit=1`, headers: readHeaders });
             expect(read.statusCode, read.body).toBe(200);
             const value = read.json();
             const openedKey = openPublicShareDataKeyV1({ encryptedDataKey: value.encryptedDataKey, secret });
@@ -717,7 +856,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await app.inject({ method: "GET", url: `/v1/public-share/${lookupId}`, headers })).statusCode).toBe(404);
             if (kind === "session") {
                 expect(value.content.hasMore).toBe(true);
-                const url = `/v1/public-shares/${lookupId}/content?beforeSeq=${value.content.nextBeforeSeq}&limit=1`;
+                const url = `/v1/public-grants/${lookupId}/content?beforeSeq=${value.content.nextBeforeSeq}&limit=1`;
                 expect((await app.inject({ method: "GET", url, headers: readHeaders })).statusCode).toBe(404);
                 const page = await app.inject({ method: "GET", url, headers: { ...readHeaders, "x-public-share-messages-access-token": value.messagesAccessToken } });
                 expect(page.statusCode, page.body).toBe(200);
@@ -728,25 +867,61 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
-    it("enforces the configured shared public visitor rate limit", async () => {
+    it("enforces the configured shared public visitor rate limit and recovers the same published Session", async () => {
         const previous = { ...process.env };
+        const windowMs = 60_000;
         process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER = "fixed_window";
         process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS = "1";
-        process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS = "60000";
+        process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS = String(windowMs);
         try {
             const owner = await db.account.create({ data: { encryptionMode: "plain" } });
-            const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id, headerVersion: 1, bodyVersion: 1,
-                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Limited" })), body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Text" })), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1,
+                metadata: '{"v":1}', ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} })),
+                seq: 2, currentStorageState: 'snapshot_complete', materializationPublicationId: crypto.randomUUID(),
+                materializedThroughSourceAt: 1n, publishedThroughServerSeq: 1,
+            } });
+            await db.sessionMessage.createMany({ data: [
+                { sessionId: session.id, seq: 1, content: { t: 'plain', v: { text: 'Published' } } },
+                { sessionId: session.id, seq: 2, content: { t: 'plain', v: { text: 'Unpublished' } } },
+            ] });
             await withAuthenticatedTestApp(publicShareRoutes, async app => {
                 const lookupId = crypto.randomUUID();
-                const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers: { "x-test-user-id": owner.id }, payload: { subject: { kind: "artifact", id: artifact.id }, lookupId, keyDerivation: "fragment_v1" } });
+                const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers: { "x-test-user-id": owner.id },
+                    payload: { subject: { kind: "session", id: session.id }, lookupId, keyDerivation: "fragment_v1" } });
                 expect(created.statusCode, created.body).toBe(200);
-                const headers = { host: new URL(created.json().viewerOrigin).host };
-                expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers })).statusCode).toBe(200);
-                expect((await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers })).statusCode).toBe(429);
-                expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers })).statusCode).toBe(429);
-                expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers })).statusCode).toBe(200);
-                expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: created.json().publicShare.id } })).useCount).toBe(1);
+                const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+                const headers = { host: new URL(viewerOrigin).host };
+                const url = `/v1/public-shares/${lookupId}/content`;
+                const read = () => app.inject({ method: 'GET', url, headers });
+                const published = { subject: { kind: 'session', id: session.id }, content: { messages: [{ seq: 1,
+                    content: { t: 'plain', v: { text: 'Published' } } }] } };
+                const now = Date.now();
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+                try {
+                    const wrongOrigin = await app.inject({ method: 'GET', url, headers: { host: 'home.example.test' } });
+                    expect(wrongOrigin.statusCode).toBe(404);
+                    expect(wrongOrigin.json()).toEqual({ error: 'public_share_unavailable' });
+                    const first = await read();
+                    expect(first.statusCode, first.body).toBe(200);
+                    expect(first.json()).toMatchObject(published);
+                    expect(first.json().content.messages).toHaveLength(1);
+                    const limited = await read();
+                    expect(limited.statusCode, limited.body).toBe(429);
+                    expect(limited.json()).toEqual({ error: 'public_share_unavailable' });
+                    expect((await app.inject({ method: "GET", url: `/s/${lookupId}`, headers })).statusCode).toBe(200);
+                    expect((await app.inject({ method: "GET", url: `/s/${lookupId}/viewer.js`, headers })).statusCode).toBe(200);
+                    expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } })).useCount).toBe(1);
+
+                    clock.mockReturnValue(now + windowMs);
+                    const recovered = await read();
+                    expect(recovered.statusCode, recovered.body).toBe(200);
+                    expect(recovered.json()).toMatchObject(published);
+                    expect(recovered.json().content.messages).toHaveLength(1);
+                    expect((await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } })).useCount).toBe(2);
+                } finally {
+                    clock.mockRestore();
+                }
             });
         } finally {
             for (const name of ["HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER", "HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS", "HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS"]) {
@@ -825,7 +1000,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const lookupId = crypto.randomUUID();
         const share = await db.publicSessionShare.create({ data: { sessionId: session.id, createdByUserId: owner.id, tokenHash: createHash("sha256").update(lookupId).digest(), keyDerivation: "fragment_v1", maxUses: 1 } });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const pending = await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers: { host: new URL(resolveStoredContentPublicShareOrigin(share.id)!).host } });
+            const pending = await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: { host: new URL(resolveStoredContentPublicShareOrigin(share.id)!).host } });
             expect(pending.statusCode, pending.body).toBe(409);
             expect(pending.json()).toMatchObject({ code: "metadata_privacy_upgrade_required" });
             expect(pending.body).not.toContain("/modern/owner/private");
@@ -845,7 +1020,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const unshared = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: JSON.stringify(metadata) } });
         const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
         const direct = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: JSON.stringify(metadata), archivedAt: new Date() } });
-        await db.sessionShare.create({ data: { sessionId: direct.id, sharedByUserId: owner.id, sharedWithUserId: stranger.id } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: direct.id, createdByAccountId: owner.id, accountId: stranger.id } });
         const headers = { "x-test-user-id": owner.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); registerSessionListingRoutes(app); registerSessionPatchRoute(app); }, async app => {
             const response = await app.inject({ method: "GET", url: `/v1/public-share/${token}`, headers });
@@ -898,9 +1073,9 @@ describe("stored-content public share owner (real SQLite)", () => {
         const encryptedDataKey = sealPublicShareDataKeyV1({ dataKey: key, secret: "local-fragment-secret", randomBytes: size => new Uint8Array(size).fill(5) });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
             const headers = { "x-test-user-id": owner.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
-            const created = await app.inject({ method: "POST", url: "/v1/public-shares", headers, payload: { subject: { kind: "session", id: session.id }, lookupId, encryptedDataKey, keyDerivation: "fragment_v1" } });
+            const created = await app.inject({ method: "POST", url: "/v1/public-grants", headers, payload: { subject: { kind: "session", id: session.id }, lookupId, encryptedDataKey, keyDerivation: "fragment_v1" } });
             expect(created.statusCode, created.body).toBe(200);
-            const response = await app.inject({ method: "GET", url: `/v1/public-shares/${lookupId}/content`, headers: { host: new URL(created.json().viewerOrigin).host } });
+            const response = await app.inject({ method: "GET", url: `/v1/public-grants/${lookupId}/content`, headers: { host: new URL(created.json().viewerOrigin).host } });
             expect(response.statusCode, response.body).toBe(404);
             expect(response.body).not.toContain("Retained inconsistent plaintext");
             const shareId = created.json().publicShare.id;

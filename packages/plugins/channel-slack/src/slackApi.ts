@@ -1,9 +1,11 @@
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { parseRetryAfterHeader } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ConversationDeliveryResultV1, ConversationProviderFailureV1 } from '@happier-dev/channels-protocol/v1';
 import type { SlackMessagePayload } from './slackDelivery.js';
 
-export type SlackCredentials = Readonly<{ botToken: string; appToken: string }>;
+export type SlackCredentials = Readonly<{ botToken: string; appToken?: string }>;
 export type SlackIdentity = Readonly<{ teamId: string; appId: string; botUserId: string; botId: string; label: string }>;
 export type SlackChannel = Readonly<{ id: string; isIm: boolean; isMpim: boolean; isPrivate: boolean; name?: string; isArchived: boolean }>;
 export type SlackApiFailure = ConversationProviderFailureV1;
@@ -12,10 +14,11 @@ type JsonRecord = Readonly<Record<string, unknown>>;
 type SlackResponse = Readonly<{
   status: number; headers: Readonly<Record<string, string>>; body: unknown;
 }>;
+type SlackMessageUpdate = Readonly<{ channel: string; ts: string; text: string; as_user?: true }>;
 
 const INVALID_CONFIGURATION: SlackApiFailure = Object.freeze({ kind: 'notReady', reason: 'invalidConfiguration' });
 const CREDENTIAL_ERRORS = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive', 'not_allowed_token_type']);
-const PERMISSION_ERRORS = new Set(['missing_scope', 'no_permission', 'not_in_channel', 'access_denied', 'restricted_action', 'ekm_access_denied', 'team_access_not_granted']);
+const PERMISSION_ERRORS = new Set(['missing_scope', 'no_permission', 'not_in_channel', 'access_denied', 'restricted_action', 'ekm_access_denied', 'team_access_not_granted', 'cant_update_message']);
 const UNCERTAIN_ERRORS = new Set(['internal_error', 'fatal_error', 'service_unavailable']);
 
 function record(value: unknown): value is JsonRecord {
@@ -70,12 +73,14 @@ function failure(response: SlackResponse | null): SlackApiFailure {
   return INVALID_CONFIGURATION;
 }
 
-export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; http: Pick<HttpService, 'request'> }>) {
+export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; http: Pick<HttpService, 'request'>;
+  logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'> }>) {
   async function request(
     method: string, parameters: Readonly<Record<string, unknown>>, options?: RequestOptions,
   ): Promise<SlackResponse | null> {
     if (options?.signal?.aborted) return null;
-    const post = method === 'auth.test' || method === 'apps.connections.open' || method === 'chat.postMessage';
+    const post = method === 'auth.test' || method === 'apps.connections.open' || method === 'chat.postMessage' || method === 'chat.update'
+      || method === 'files.getUploadURLExternal' || method === 'files.completeUploadExternal';
     const url = new URL(`https://slack.com/api/${method}`);
     if (!post) for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, String(value));
     try {
@@ -92,9 +97,12 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       let body: unknown = null;
       try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); } catch { /* Invalid provider response. */ }
       return { status: response.status, headers: response.headers, body };
-    } catch {
-      // Transport exceptions can contain request URLs or tokens. Never project
-      // them into diagnostics, and never replay a send on response loss.
+    } catch (error) {
+      // Keep the cause without request URLs, tokens or response bytes. A lost
+      // response still cannot prove that a send had no effect.
+      input.logger?.warn('[Slack] request failed', {
+        failureCause: projectActionFailureCauseV1(error, 'slack.request', { allowUnknownErrorCode: false }),
+      });
       return null;
     }
   }
@@ -107,7 +115,64 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       : { ok: false as const, failure: failure(response) };
   }
 
+  async function writeMessage(
+    method: 'chat.postMessage' | 'chat.update', payload: SlackMessagePayload | SlackMessageUpdate, options?: RequestOptions,
+  ): Promise<ConversationDeliveryResultV1> {
+    if (options?.signal?.aborted) return { kind: 'notDelivered', retry: 'safe' };
+    const response = await request(method, payload, options);
+    if (!response) return { kind: 'outcomeUnknown' };
+    const body = response.body;
+    const error = record(body) ? body.error : undefined;
+    if (response.status === 429 || error === 'ratelimited') {
+      const delay = retryAfterMs(response.headers);
+      return delay === undefined ? { kind: 'notDelivered', retry: 'safe' }
+        : { kind: 'notDelivered', retry: 'after', retryAfterMs: delay };
+    }
+    if (response.status >= 500 || response.status === 0 || (typeof error === 'string' && UNCERTAIN_ERRORS.has(error))) {
+      return { kind: 'outcomeUnknown' };
+    }
+    if (record(body) && body.ok === false) {
+      if (error === 'is_archived') return { kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind' };
+      return failure(response);
+    }
+    if (response.status < 200 || response.status >= 300 || !record(body) || body.ok !== true || body.channel !== payload.channel || !messageTs(body.ts)
+      || ('ts' in payload && body.ts !== payload.ts)) {
+      return { kind: 'outcomeUnknown' };
+    }
+    const metadata = record(body.response_metadata) ? body.response_metadata : {};
+    const truncated = body.warning === 'message_truncated'
+      || (Array.isArray(metadata.warnings) && metadata.warnings.includes('message_truncated'));
+    return { kind: truncated ? 'outcomeUnknown' : 'delivered', providerMessageIds: [body.ts] };
+  }
+
   return {
+    async uploadFilesV2(upload: Readonly<{ channelId: string; text: string;
+      files: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]; threadTs?: string }>,
+    options?: RequestOptions): Promise<ConversationDeliveryResultV1> {
+      if (!slackId(upload.channelId) || upload.files.length === 0 || (upload.threadTs !== undefined && !messageTs(upload.threadTs))) {
+        return { kind: 'notDelivered', retry: 'never' };
+      }
+      const files: { id: string; title: string }[] = [];
+      for (const file of upload.files) {
+        if (!file.filename || !file.mime) return { kind: 'notDelivered', retry: 'never' };
+        const prepared = await read('files.getUploadURLExternal', { filename: file.filename, length: file.bytes.byteLength }, options);
+        if (!prepared.ok) return prepared.failure;
+        const url = slackUrl(prepared.body.upload_url, 'https:');
+        const id = text(prepared.body.file_id);
+        if (!url || !id || !slackId(id)) return { kind: 'outcomeUnknown' };
+        try {
+          const uploaded = await input.http.request({ url: url.href, method: 'POST', redirect: 'error',
+            headers: { 'content-type': file.mime }, body: file.bytes }, options);
+          if (uploaded.status < 200 || uploaded.status >= 300) return { kind: 'outcomeUnknown' };
+        } catch { return { kind: 'outcomeUnknown' }; }
+        files.push({ id, title: file.filename });
+      }
+      const completed = await request('files.completeUploadExternal', { files, channel_id: upload.channelId,
+        initial_comment: upload.text, ...(upload.threadTs === undefined ? {} : { thread_ts: upload.threadTs }) }, options);
+      return completed && completed.status >= 200 && completed.status < 300 && record(completed.body) && completed.body.ok === true
+        ? { kind: 'delivered', providerMessageIds: [] }
+        : { kind: 'outcomeUnknown' };
+    },
     async getIdentity(options?: RequestOptions): Promise<SlackIdentity | SlackApiFailure> {
       const auth = await read('auth.test', {}, options);
       if (!auth.ok) return auth.failure;
@@ -122,6 +187,7 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       return { teamId, appId: bot.app_id, botUserId, botId, label: text(bot.name) ?? text(auth.body.user) ?? botUserId };
     },
     async openConnection(options?: RequestOptions): Promise<{ url: string } | SlackApiFailure> {
+      if (!input.credentials.appToken) return { kind: 'notReady', reason: 'credentialInvalid' };
       const result = await read('apps.connections.open', {}, options);
       if (!result.ok) return result.failure;
       const url = slackUrl(result.body.url, 'wss:');
@@ -166,31 +232,32 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       return { id, teamId: user.team_id, isBot: user.is_bot || user.is_app_user === true, deleted: user.deleted,
         label: text(profile.display_name) ?? text(profile.real_name) ?? text(user.real_name) ?? text(user.name) ?? id };
     },
+    async downloadFile(id: string, options?: RequestOptions): Promise<Readonly<{ kind: 'downloaded'; bytes: Uint8Array }> | SlackApiFailure> {
+      if (!slackId(id)) return INVALID_CONFIGURATION;
+      const result = await read('files.info', { file: id }, options);
+      options?.signal?.throwIfAborted();
+      if (!result.ok) return result.failure;
+      const file = result.body.file;
+      if (!record(file) || file.id !== id) return INVALID_CONFIGURATION;
+      const url = slackUrl(file.url_private_download ?? file.url_private, 'https:');
+      if (!url) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Slack file has no downloadable private URL.' };
+      try {
+        const response = await input.http.request({ url: url.href, method: 'GET', redirect: 'error',
+          headers: { Authorization: `Bearer ${input.credentials.botToken}` } }, options);
+        options?.signal?.throwIfAborted();
+        if (response.status < 200 || response.status >= 300) return failure({ ...response, body: null });
+        return { kind: 'downloaded', bytes: response.body };
+      } catch {
+        options?.signal?.throwIfAborted();
+        return { kind: 'notReady', reason: 'network' };
+      }
+    },
     async postMessage(payload: SlackMessagePayload, options?: RequestOptions): Promise<ConversationDeliveryResultV1> {
-      if (options?.signal?.aborted) return { kind: 'notDelivered', retry: 'safe' };
-      const response = await request('chat.postMessage', payload, options);
-      if (!response) return { kind: 'outcomeUnknown' };
-      const body = response.body;
-      const error = record(body) ? body.error : undefined;
-      if (response.status === 429 || error === 'ratelimited') {
-        const delay = retryAfterMs(response.headers);
-        return delay === undefined ? { kind: 'notDelivered', retry: 'safe' }
-          : { kind: 'notDelivered', retry: 'after', retryAfterMs: delay };
-      }
-      if (response.status >= 500 || response.status === 0 || (typeof error === 'string' && UNCERTAIN_ERRORS.has(error))) {
-        return { kind: 'outcomeUnknown' };
-      }
-      if (record(body) && body.ok === false) {
-        if (error === 'is_archived') return { kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind' };
-        return failure(response);
-      }
-      if (response.status < 200 || response.status >= 300 || !record(body) || body.ok !== true || body.channel !== payload.channel || !messageTs(body.ts)) {
-        return { kind: 'outcomeUnknown' };
-      }
-      const metadata = record(body.response_metadata) ? body.response_metadata : {};
-      const truncated = body.warning === 'message_truncated'
-        || (Array.isArray(metadata.warnings) && metadata.warnings.includes('message_truncated'));
-      return { kind: truncated ? 'outcomeUnknown' : 'delivered', providerMessageIds: [body.ts] };
+      return writeMessage('chat.postMessage', payload, options);
+    },
+    async updateMessage(payload: SlackMessageUpdate, options?: RequestOptions): Promise<ConversationDeliveryResultV1> {
+      if (!messageTs(payload.ts)) return { kind: 'notDelivered', retry: 'never' };
+      return writeMessage('chat.update', payload, options);
     },
   };
 }

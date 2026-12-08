@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Pressable } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -15,8 +14,10 @@ import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { t } from '@/text';
+import { presentSessionGoalLabelV1 } from '@/utils/sessions/sessionUtils';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT_MENU_ICON_SIZE_PX } from './agentInputChipIconMetrics';
+import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
 const PRIMER_GOAL_ICON_PATHS = [
     'M20.172 6.75h-1.861l-4.566 4.564a1.874 1.874 0 1 1-1.06-1.06l4.565-4.565V3.828a.94.94 0 0 1 .275-.664l1.73-1.73a.249.249 0 0 1 .25-.063c.089.026.155.1.173.191l.46 2.301 2.3.46c.09.018.164.084.19.173a.25.25 0 0 1-.062.249l-1.731 1.73a.937.937 0 0 1-.663.275Z',
@@ -51,12 +52,13 @@ export function createGoalActionChip(params: Readonly<{
     // `currentObjective` + `editableGoal` props (not the full work-state snapshot), so frequent
     // task/workflow progress updates do not churn the chip's accessible identity.
     const accessibilityLabel = hasGoal
-        ? t('session.workState.badge.goal', { title: objective })
+        ? presentSessionGoalLabelV1(objective)
         : t('session.workState.goal.set');
 
     return {
         key: SESSION_GOAL_CHIP_KEY,
         controlId: 'goal',
+        placement: { id: 'goal', title: t('session.workState.goal.title'), icon: 'target', defaultPlacement: 'overflow', pending: hasGoal },
         labelPolicy: 'auto-hide',
         collapsedContentPopover: {
             title: t('session.workState.goal.title'),
@@ -78,7 +80,7 @@ export function createGoalActionChip(params: Readonly<{
             ),
         },
         render: ({ chipStyle, iconColor, chipAnchorRef, toggleCollapsedPopover }) => (
-            <Pressable
+            <AgentInputRailChip
                 ref={chipAnchorRef}
                 testID="agent-input-goal-chip"
                 accessibilityRole="button"
@@ -88,11 +90,10 @@ export function createGoalActionChip(params: Readonly<{
                     hapticsLight();
                     toggleCollapsedPopover?.(SESSION_GOAL_CHIP_KEY);
                 }}
-                hitSlop={{ top: 8, bottom: 10, left: 4, right: 4 }}
-                style={(state) => chipStyle(state.pressed)}
+                style={chipStyle}
             >
                 {normalizeNodeForView(<Icon name="target" color={iconColor} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
-            </Pressable>
+            </AgentInputRailChip>
         ),
     };
 }

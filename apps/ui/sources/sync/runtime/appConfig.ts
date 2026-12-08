@@ -3,6 +3,7 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
+import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 
 export interface AppConfig {
     variant?: string;
@@ -10,6 +11,8 @@ export interface AppConfig {
     cliNpmDistTag?: string;
     postHogKey?: string;
     postHogHost?: string;
+    happierAnalyticsUrl?: string;
+    happierAnalyticsKey?: string;
     revenueCatAppleKey?: string;
     revenueCatGoogleKey?: string;
     revenueCatStripeKey?: string;
@@ -111,14 +114,25 @@ export function loadAppConfig(): AppConfig {
         if (__DEV__) console.log('[loadAppConfig] Override revenueCatStripeKey from EXPO_PUBLIC_REVENUE_CAT_STRIPE');
         config.revenueCatStripeKey = process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE;
     }
-    const posthogKeyFromEnv = process.env.EXPO_PUBLIC_POSTHOG_KEY || process.env.EXPO_PUBLIC_POSTHOG_API_KEY;
-    if (posthogKeyFromEnv && config.postHogKey !== posthogKeyFromEnv) {
-        if (__DEV__) console.log('[loadAppConfig] Override postHogKey from EXPO_PUBLIC_POSTHOG_KEY/EXPO_PUBLIC_POSTHOG_API_KEY');
-        config.postHogKey = posthogKeyFromEnv;
+    // The generic web image is configured at container start, so its operator's PostHog key wins over
+    // the build-time one. The build-time key is the one app.config.js resolved for this build identity:
+    // the shared EXPO_PUBLIC_POSTHOG_KEY is not read here, because a dev or preview bundle inlines it
+    // too and would send to the production project.
+    const posthogKeyFromRuntimeConfig = readWebRuntimeConfigString('posthogKey');
+    if (posthogKeyFromRuntimeConfig && config.postHogKey !== posthogKeyFromRuntimeConfig) {
+        if (__DEV__) console.log('[loadAppConfig] Override postHogKey from the web runtime config');
+        config.postHogKey = posthogKeyFromRuntimeConfig;
     }
-    if (process.env.EXPO_PUBLIC_POSTHOG_HOST && config.postHogHost !== process.env.EXPO_PUBLIC_POSTHOG_HOST) {
-        if (__DEV__) console.log('[loadAppConfig] Override postHogHost from EXPO_PUBLIC_POSTHOG_HOST');
-        config.postHogHost = process.env.EXPO_PUBLIC_POSTHOG_HOST;
+    const posthogHostFromEnv = readWebRuntimeConfigString('posthogHost') || process.env.EXPO_PUBLIC_POSTHOG_HOST;
+    if (posthogHostFromEnv && config.postHogHost !== posthogHostFromEnv) {
+        if (__DEV__) console.log('[loadAppConfig] Override postHogHost from the web runtime config or EXPO_PUBLIC_POSTHOG_HOST');
+        config.postHogHost = posthogHostFromEnv;
+    }
+    const happierAnalyticsUrl = process.env.EXPO_PUBLIC_HAPPIER_ANALYTICS_URL?.trim();
+    const happierAnalyticsKey = process.env.EXPO_PUBLIC_HAPPIER_ANALYTICS_KEY?.trim();
+    if (happierAnalyticsUrl && happierAnalyticsKey) {
+        config.happierAnalyticsUrl = happierAnalyticsUrl;
+        config.happierAnalyticsKey = happierAnalyticsKey;
     }
     const configuredServerUrl = readConfiguredServerUrlEnv();
     if (configuredServerUrl && config.serverUrl !== configuredServerUrl) {

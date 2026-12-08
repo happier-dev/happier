@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { symbols, type DestinationStream } from 'pino';
 import { Server } from 'socket.io';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import {
@@ -14,6 +17,10 @@ import {
     type ExternalActionRequestEnvelopeV1,
 } from "@happier-dev/protocol/actions";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { auth } from "@/app/auth/auth";
+import { db } from "@/storage/db";
+import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { logger } from '@/utils/logging/log';
 import { TransactionAcquisitionUnavailableError, TransactionConflictExhaustedError } from '@/storage/inTx';
 
@@ -79,6 +86,38 @@ function dispatchedResponse(value: unknown) {
 
 describe("createExternalActionDaemonDispatcher", () => {
     afterEach(() => vi.restoreAllMocks());
+
+    it('returns a known daemon authorization refusal with its cause before an Action settlement', async () => {
+        const cause = { phase: 'session.rpc.authorization.closed', errorClass: 'Error',
+            errorCode: 'RPC_FORBIDDEN', httpStatus: null } as const;
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: { error: 'private-refusal-prose',
+                errorCode: 'RPC_FORBIDDEN', failureCause: cause } }),
+        });
+        await expect(dispatch({ actionId: 'browser.diagnostics.snapshot', principal,
+            envelope: { v: 2, requestId: 'request-known-refusal',
+                target: { kind: 'machine', machineId: 'machine-1' },
+                payload: { t: 'encrypted', c: 'private-envelope' } },
+        })).resolves.toEqual({ kind: 'placement_error', code: 'credential_scope_denied',
+            credentialScopeDiagnostic: { admissionStage: 'daemon_rpc', errorCode: 'RPC_FORBIDDEN', failureCause: cause } });
+    });
+
+    it('does not copy unvalidated daemon refusal details into the credential scope response', async () => {
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: { error: 'private-refusal-prose',
+                errorCode: 'RPC_FORBIDDEN', failureCause: { phase: 'private prose', errorCode: 'private-input' } } }),
+        });
+        const result = await dispatch({ actionId: 'browser.diagnostics.snapshot', principal,
+            envelope: { v: 2, requestId: 'request-redacted-refusal',
+                target: { kind: 'machine', machineId: 'machine-1' },
+                payload: { t: 'encrypted', c: 'private-envelope' } },
+        });
+        expect(result).toEqual({ kind: 'placement_error', code: 'credential_scope_denied',
+            credentialScopeDiagnostic: { admissionStage: 'daemon_rpc', errorCode: 'RPC_FORBIDDEN' } });
+        expect(JSON.stringify(result)).not.toContain('private-');
+    });
 
     function capturePhaseRecords() {
         const records: Record<string, unknown>[] = [];
@@ -204,50 +243,36 @@ describe("createExternalActionDaemonDispatcher", () => {
         expect(JSON.stringify(witnesses)).not.toContain('private-');
     });
 
-    it.each([
-        ['database_connection_unavailable', new TransactionAcquisitionUnavailableError(new Error('private-guard-db'))],
-        ['database_transaction_conflict_exhausted', new TransactionConflictExhaustedError(new Error('private-guard-db'))],
-    ] as const)('preserves %s from the exact-target currentness guard', async (code, error) => {
+    it('logs the Action and recognized relay code without transport prose', async () => {
         const records = capturePhaseRecords();
-        let resolution = 0;
-        const exactTarget = {
-            id: 'machine-socket',
-            data: {
-                clientType: 'machine-scoped',
-                machineId: 'machine-1',
-                verifiedMachineInstallationId: 'installation-1',
-            },
-            timeout: vi.fn(() => ({ emitWithAck: vi.fn() })),
-        };
-        const forwardRpc: ExternalActionForwardRpcCall = async (params) => {
-            const candidates = await params.targetGuard?.filterTargets([exactTarget] as never) ?? [];
-            return candidates.length === 0
-                ? { ok: false, error: 'private-guard-transport' }
-                : { ok: true, result: {} };
-        };
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: false, errorCode: 'RPC_FORBIDDEN', error: 'private-transport-marker' }),
+        });
+        await dispatch({ actionId: 'session.spawn_new', principal,
+            envelope: { v: 1, requestId: 'request-relay-code',
+                target: { kind: 'machine', machineId: 'machine-1' }, input: {} } });
+        const witnesses = records.filter(record => record.msg === '[external-action-phase]');
+        expect(witnesses).toMatchObject([{ actionId: 'session.spawn_new', relayCode: 'RPC_FORBIDDEN',
+            refusalBranch: 'daemon_forward_not_ok' }]);
+        expect(JSON.stringify(witnesses)).not.toContain('private-transport-marker');
+    });
+
+    it('preserves a correlated target admission refusal phase from the daemon', async () => {
+        const refusal = { kind: 'invalid_request' as const, errorCode: 'target_not_local' as const,
+            requestId: 'request-target-admission', phase: 'target_installation' as const };
         const dispatch = createExternalActionDaemonDispatcher({
             io: {} as never,
-            resolveMachine: async () => {
-                resolution += 1;
-                if (resolution === 1) return 'available';
-                throw error;
-            },
-            forwardRpc,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: refusal }),
         });
-
-        await expect(dispatch({
-            actionId: 'session.spawn_new',
-            principal,
-            envelope: { v: 1, requestId: `request-guard-${code}`,
-                target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
-        })).resolves.toEqual({ kind: 'placement_error', code });
-        const witnesses = records.filter((record) => record.msg === '[external-action-phase]');
-        expect(witnesses).toMatchObject([{
-            phase: 'target_currentness',
-            requestId: `request-guard-${code}`,
-            refusalBranch: 'phase_exception',
-        }]);
-        expect(JSON.stringify(witnesses)).not.toContain('private-');
+        const request = { actionId: 'browser.diagnostics.snapshot', principal,
+            envelope: { v: 2 as const, requestId: refusal.requestId,
+                target: { kind: 'machine' as const, machineId: 'machine-1' },
+                payload: { t: 'encrypted' as const, c: 'private-envelope-marker' } } };
+        await expect(dispatch(request)).resolves.toEqual(refusal);
+        await expect(dispatch({ ...request, envelope: { ...request.envelope, requestId: 'different-request' } }))
+            .resolves.toEqual({ kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } });
     });
 
     it('witnesses only a correlated daemon encrypted-envelope rejection without exposing its envelope', async () => {
@@ -271,7 +296,7 @@ describe("createExternalActionDaemonDispatcher", () => {
         expect(JSON.stringify(witnesses)).not.toContain('private-');
         records.length = 0;
         await expect(dispatch({ ...request, envelope: { ...request.envelope, requestId: 'different-request' } }))
-            .resolves.toEqual({ kind: 'submitted_unknown' });
+            .resolves.toEqual({ kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } });
         expect(records.filter((record) => record.msg === '[external-action-phase]')).toEqual([]);
 
         // A diagnostic destination failure must not replace the daemon's public refusal.
@@ -309,12 +334,13 @@ describe("createExternalActionDaemonDispatcher", () => {
             kind: "placement_error",
             code: "encrypted_action_unsupported",
         });
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'action.spec.get',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
-        });
+        }));
         expect(forwardRpc).not.toHaveBeenCalled();
     });
 
@@ -327,7 +353,7 @@ describe("createExternalActionDaemonDispatcher", () => {
         await expect(dispatch({ actionId: 'action.spec.get', principal,
             envelope: { v: 2, requestId: 'request-1', target: { kind: 'machine', machineId: 'machine-1' },
                 payload: { t: 'encrypted', c: 'AAAA' } },
-        })).resolves.toEqual({ kind: 'submitted_unknown' });
+        })).resolves.toEqual({ kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } });
     });
     it("forwards the opaque envelope with server-stamped provenance and exact machine placement", async () => {
         const envelope: ExternalActionRequestEnvelopeV1 = {
@@ -380,12 +406,13 @@ describe("createExternalActionDaemonDispatcher", () => {
                 },
             }),
         }));
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'session.spawn_new',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
-        });
+        }));
     });
 
     it("rejects targeted Session input before relay when the exact Machine lacks targeted admission", async () => {
@@ -421,13 +448,14 @@ describe("createExternalActionDaemonDispatcher", () => {
             kind: "placement_error",
             code: "session_input_target_update_required",
         });
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'session.message.send',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
             requiredSessionInputAdmissionProtocolVersion: 2,
-        });
+        }));
         expect(forwardRpc).not.toHaveBeenCalled();
     });
 
@@ -460,13 +488,14 @@ describe("createExternalActionDaemonDispatcher", () => {
             kind: "placement_error",
             code: "session_input_target_update_required",
         });
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'session.message.send',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
             requiredSessionInputAdmissionProtocolVersion: 2,
-        });
+        }));
         expect(forwardRpc).not.toHaveBeenCalled();
     });
 
@@ -501,46 +530,78 @@ describe("createExternalActionDaemonDispatcher", () => {
             errorCode: "invalid_action",
             requestId: envelope.requestId,
         });
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'session.message.send',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
             requiredSessionInputAdmissionProtocolVersion: 2,
-        });
+        }));
         expect(forwardRpc).toHaveBeenCalledTimes(1);
     });
 
     it("retains plaintext V1 main-send compatibility without requiring targeted admission", async () => {
-        const envelope: ExternalActionRequestEnvelopeV1 = {
-            v: 1,
-            requestId: "request-v1-main-send",
-            target: { kind: "machine", machineId: "machine-1" },
-            input: { sessionId: "session-1", message: "Continue" },
-        };
-        const resolveMachine = vi.fn(async () => "available" as const);
-        const forwardRpc = vi.fn(async () => ({
-            ok: true as const,
-            result: relayResponse("session.message.send", envelope),
-        }));
-        const dispatch = createExternalActionDaemonDispatcher({
-            io: {} as never,
-            forwardRpc: forwardRpc as never,
-            resolveMachine,
+        const harness = await createLightSqliteHarness({
+            tempDirPrefix: "external-action-v1-send-",
+            initAuth: true,
+            initEncrypt: true,
         });
+        try {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(),
+                accountId: account.id,
+                installationId: randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: "v1-send", platform: "linux" }),
+                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")),
+                active: true,
+                lastActiveAt: new Date(),
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            } });
+            const session = await db.session.create({ data: {
+                accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
+            } });
+            await db.accessKey.create({ data: {
+                accountId: account.id, machineId: machine.id, sessionId: session.id, data: "opaque-key",
+            } });
+            const credential = await auth.createApiToken({
+                accountId: account.id,
+                tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "V1 main-send"),
+                grant: API_TOKEN_FULL_GRANT_V1,
+            });
+            const authenticated = await auth.verifyPat(credential.token);
+            if (!authenticated.ok) throw new Error("Fixture credential could not be verified");
 
-        await expect(dispatch({
-            actionId: "session.message.send",
-            envelope,
-            principal,
-        })).resolves.toEqual(dispatchedResponse(response("session.message.send", envelope)));
-        expect(resolveMachine).toHaveBeenCalledWith({
-            actionId: 'session.message.send',
-            accountId: "account-1",
-            machineId: "machine-1",
-            requiredExternalActionExecutionAuthorization: true,
-        });
-        expect(forwardRpc).toHaveBeenCalledTimes(1);
+            const envelope: ExternalActionRequestEnvelopeV1 = {
+                v: 1,
+                requestId: "request-v1-main-send",
+                target: { kind: "machine", machineId: machine.id },
+                input: { sessionId: session.id, message: "Continue" },
+            };
+            const forwardRpc = vi.fn<ExternalActionForwardRpcCall>(async () => ({
+                ok: true,
+                result: relayResponse("session.message.send", envelope),
+            }));
+            const dispatch = createProductionExternalActionDaemonDispatcher({ io: {} as never, forwardRpc });
+
+            await expect(dispatch({
+                actionId: "session.message.send",
+                envelope,
+                principal: {
+                    accountId: authenticated.accountId,
+                    principalId: authenticated.principalId,
+                    credentialId: authenticated.credentialId,
+                    grant: authenticated.grant,
+                    authority: authenticated.authority,
+                },
+            })).resolves.toEqual(dispatchedResponse(response("session.message.send", envelope)));
+            expect(forwardRpc).toHaveBeenCalledTimes(1);
+        } finally {
+            await harness.close();
+        }
     });
 
     it("does not require Session input admission v2 for another opaque V2 Action", async () => {
@@ -574,12 +635,13 @@ describe("createExternalActionDaemonDispatcher", () => {
             errorCode: "invalid_action",
             requestId: envelope.requestId,
         });
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'action.spec.get',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
-        });
+        }));
         expect(forwardRpc).toHaveBeenCalledTimes(1);
     });
 
@@ -614,13 +676,14 @@ describe("createExternalActionDaemonDispatcher", () => {
             errorCode: "invalid_action",
             requestId: envelope.requestId,
         });
-        expect(resolveMachine).toHaveBeenCalledWith({
+        expect(resolveMachine).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'session.message.send',
             accountId: "account-1",
+            callerAuthority: principal.authority,
             machineId: "machine-1",
             requiredExternalActionExecutionAuthorization: true,
             requiredSessionInputAdmissionProtocolVersion: 2,
-        });
+        }));
         expect(forwardRpc).toHaveBeenCalledTimes(1);
     });
 
@@ -678,7 +741,7 @@ describe("createExternalActionDaemonDispatcher", () => {
             actionId: "session.message.send",
             envelope,
             principal,
-        })).resolves.toEqual({ kind: "submitted_unknown" });
+        })).resolves.toEqual({ kind: "submitted_unknown", cause: { reason: 'daemon_response_invalid' } });
     });
 
     it("preserves the daemon's canonical prepared Action failure through the relay", async () => {
@@ -791,36 +854,6 @@ describe("createExternalActionDaemonDispatcher", () => {
             principal,
         })).resolves.toEqual({ kind: "placement_error", code: "target_not_local" });
         expect(forwardRpc).not.toHaveBeenCalled();
-    });
-
-    it("filters an unproved claimed machine daemon before an external Action envelope can be submitted", async () => {
-        const envelope: ExternalActionRequestEnvelopeV1 = {
-            v: 1,
-            target: { kind: "machine", machineId: "machine-1" },
-            input: { opaque: "must-not-reach-an-unproved-socket" },
-        };
-        const unprovedTarget = {
-            id: "claimed-machine-socket",
-            data: { clientType: "machine-scoped", machineId: "machine-1" },
-            timeout: vi.fn(() => ({ emitWithAck: vi.fn() })),
-        };
-        const forwardRpc: ExternalActionForwardRpcCall = async (params) => {
-            const candidates = await params.targetGuard?.filterTargets([unprovedTarget] as never) ?? [];
-            return candidates.length === 0
-                ? { ok: false, error: "RPC method unavailable" }
-                : { ok: true, result: relayResponse("session.message.send", envelope) };
-        };
-        const dispatch = createExternalActionDaemonDispatcher({
-            io: {} as never,
-            forwardRpc,
-            resolveMachine: async () => "available",
-        });
-
-        await expect(dispatch({
-            actionId: "session.message.send",
-            envelope,
-            principal,
-        })).resolves.toEqual({ kind: "placement_error", code: "target_unavailable" });
     });
 
     it("uses the canonical Session-owner resolver to relay action.invoke without opening nested plugin input", async () => {
@@ -978,55 +1011,6 @@ describe("createExternalActionDaemonDispatcher", () => {
         }));
     });
 
-    it("retains an acknowledged Action response when target currentness changes after submission", async () => {
-        const envelope: ExternalActionRequestEnvelopeV1 = {
-            v: 1,
-            target: { kind: "machine", machineId: "machine-1" },
-            input: {},
-        };
-        let targetCurrent = true;
-        const target = {
-            id: "machine-socket",
-            data: {
-                userId: "account-1",
-                clientType: "machine-scoped",
-                machineId: "machine-1",
-                verifiedMachineInstallationId: "installation-1",
-            },
-            timeout: vi.fn(() => ({ emitWithAck: vi.fn() })),
-        };
-        const forwardRpc: ExternalActionForwardRpcCall = async (params) => {
-            const targetGuard = params.targetGuard;
-            if (!targetGuard) throw new Error("Expected exact-target guard");
-            const guarded = await targetGuard.runOperation({
-                target,
-                readLatestTarget: async () => target,
-                operation: async () => {
-                    targetCurrent = false;
-                    return relayResponse("session.spawn_new", envelope);
-                },
-            });
-            return guarded.status === "current"
-                ? { ok: true, result: guarded.value }
-                : { ok: false, error: "target unavailable" };
-        };
-        const resolveMachine = vi.fn(async () => (
-            targetCurrent ? "available" as const : "unavailable" as const
-        ));
-        const dispatch = createExternalActionDaemonDispatcher({
-            io: {} as never,
-            forwardRpc,
-            resolveMachine,
-        });
-
-        await expect(dispatch({
-            actionId: "session.spawn_new",
-            envelope,
-            principal,
-        })).resolves.toEqual(dispatchedResponse(response("session.spawn_new", envelope)));
-        expect(resolveMachine).toHaveBeenCalled();
-    });
-
     it("forwards request cancellation only after the exact target socket is selected", async () => {
         const records = capturePhaseRecords();
         const controller = new AbortController();
@@ -1076,6 +1060,29 @@ describe("createExternalActionDaemonDispatcher", () => {
         }]);
     });
 
+    it('leaves a submitted Session birth running when the HTTP request closes', async () => {
+        const connection = new AbortController();
+        const emit = vi.fn();
+        const dispatch = createExternalActionDaemonDispatcher({
+            io: { to: () => ({ emit }) } as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async ({ cancellation, onSubmittedUnknown }) => {
+                cancellation?.onTargetSelected({ id: 'machine-socket' } as never);
+                connection.abort();
+                onSubmittedUnknown?.();
+                return { ok: false, error: 'HTTP caller disconnected' };
+            },
+        });
+
+        await expect(dispatch({ actionId: 'session.spawn_new', principal,
+            envelope: { v: 1, requestId: 'birth-caller-disconnected',
+                target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
+        }, { signal: connection.signal })).resolves.toEqual({
+            kind: 'submitted_unknown', cause: { reason: 'daemon_acknowledgement_lost' },
+        });
+        expect(emit).not.toHaveBeenCalled();
+    });
+
     it("preserves the daemon's authenticated V2 cancellation outcome after submission", async () => {
         const controller = new AbortController();
         const binding = {
@@ -1086,7 +1093,7 @@ describe("createExternalActionDaemonDispatcher", () => {
             requestId: "protected-cancellation",
             target: { kind: "machine" as const, machineId: "machine-1" },
         };
-        const envelope = sealExternalActionRequestV2({
+        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding,
             input: { actionId: "session.message.send" },
             material: protectedMaterial,
@@ -1162,7 +1169,7 @@ describe("createExternalActionDaemonDispatcher", () => {
             actionId: "action.spec.get",
             envelope,
             principal,
-        })).resolves.toEqual({ kind: "submitted_unknown" });
+        })).resolves.toEqual({ kind: "submitted_unknown", cause: { reason: 'daemon_acknowledgement_lost' } });
         expect(forwardRpc).toHaveBeenCalledWith(expect.objectContaining({
             onSubmittedUnknown: expect.any(Function),
         }));
@@ -1187,5 +1194,47 @@ describe("createExternalActionDaemonDispatcher", () => {
             requestId: 'request-target-required',
             refusalBranch: 'target_required',
         }]);
+    });
+
+    it("strips server-internal Link-grant admission fields so machineAdmission satisfies strict SocketRpcMachineAdmissionContextV1Schema", async () => {
+        const { SocketRpcMachineAdmissionContextV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const envelope: ExternalActionRequestEnvelopeV1 = {
+            v: 1,
+            requestId: "link-guest-strict-admission",
+            target: { kind: "machine", machineId: "owner-host" },
+            input: { action: { pluginId: "happier.database", localId: "statement/run" }, input: {} },
+        };
+        let forwardedMachineAdmission: unknown;
+        const forwardRpc = vi.fn(async (params: Readonly<{ machineAdmission?: unknown }>) => {
+            forwardedMachineAdmission = params.machineAdmission;
+            return { ok: true as const, result: relayResponse("action.invoke", envelope) };
+        });
+        const dispatch = createExternalActionDaemonDispatcher({
+            io: {} as never,
+            forwardRpc: forwardRpc as never,
+            resolveMachine: async () => "available",
+        });
+
+        const outcome = await dispatch({
+            actionId: "action.invoke",
+            envelope,
+            principal,
+            admittedMachine: {
+                actorAccountId: principal.accountId,
+                custodianAccountId: "owner-account",
+                machineId: "owner-host",
+                installationId: "inst-owner",
+                role: "use",
+                encryptionMode: "plain",
+                selectedInstallationPublicKey: new Uint8Array(32).fill(7),
+                deploymentReadCarrierLinkGrant: true,
+            } as never,
+        });
+        expect(outcome.kind).toBe("response");
+
+        const parsed = SocketRpcMachineAdmissionContextV1Schema.safeParse(forwardedMachineAdmission);
+        expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.error.issues)).toBe(true);
+        expect(forwardedMachineAdmission).not.toHaveProperty("selectedInstallationPublicKey");
+        expect(forwardedMachineAdmission).not.toHaveProperty("deploymentReadCarrierLinkGrant");
     });
 });

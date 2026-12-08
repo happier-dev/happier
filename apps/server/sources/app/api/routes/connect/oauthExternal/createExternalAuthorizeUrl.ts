@@ -1,16 +1,20 @@
 import { randomBytes } from "node:crypto";
+import type { SupporterDiscordRecordBinding, SupporterGitHubAttempt } from "@/app/supporter/supporterLinkBindings";
 import { auth } from "@/app/auth/auth";
 import { isOAuthStateUnavailableError } from "@/app/auth/oauthStateErrors";
 import { generatePkceVerifier, pkceChallengeS256 } from "@/app/oauth/pkce";
+import { oauthStateAttemptKey } from "../connectRoutes.oauthStateAttempt";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
 import type { ProviderReference } from "@/app/auth/providers/providerReference";
 import type { GitHubAppManagementAuthenticationV1 } from "@/app/integrations/github/githubManagedApp";
 import { db } from "@/storage/db";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { resolveOauthStateAttemptTtlMsFromEnv } from "./oauthExternalConfig";
+import { buildRedirectUrl, resolveOauthStateAttemptTtlMsFromEnv } from "./oauthExternalConfig";
 import type { TeamOAuthAdmissionSeed } from "./teamAdmissionStartBinding";
 import { resolveOAuthSecurityBinding } from "./oauthSecurityBinding";
 import { AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR } from "./oauthExternalErrors";
+
+type OAuthAuthorizeProvider = Pick<OAuthFlowProvider, "resolveScope" | "resolveAuthorizeUrl" | "callbackProviderId" | "connectionBinding">;
 
 type ExternalAuthorizeFlowParams =
     | Readonly<{
@@ -32,6 +36,7 @@ type ExternalAuthorizeFlowParams =
           admission?: TeamOAuthAdmissionSeed;
           attemptExpiresAt?: Date;
           webAppOAuthReturnUrl?: string | null;
+          desktopCallbackScheme?: string;
       }>
     | Readonly<{
           flow: "connect";
@@ -54,6 +59,24 @@ type ExternalAuthorizeFlowParams =
       }>
     | Readonly<{
           flow: "connect";
+          purpose: "supporter_github";
+          providerId: "github";
+          provider: OAuthFlowProvider;
+          env: NodeJS.ProcessEnv;
+          supporterGitHub: SupporterGitHubAttempt;
+          webAppOAuthReturnUrl?: never;
+      }>
+    | Readonly<{
+          flow: "connect";
+          purpose: "supporter_discord";
+          providerId: "discord";
+          provider: OAuthAuthorizeProvider;
+          env: NodeJS.ProcessEnv;
+          supporterDiscord: SupporterDiscordRecordBinding | null;
+          webAppOAuthReturnUrl?: never;
+      }>
+    | Readonly<{
+          flow: "connect";
           purpose: "github_app_installation_verification";
           providerId: string;
           provider: OAuthFlowProvider;
@@ -68,6 +91,7 @@ type ExternalAuthorizeFlowParams =
               networkPolicyFingerprint: string;
               githubInstallationId: string;
               githubOrganizationId: string;
+              sharedWebhookRouteId?: string;
               authentication?: GitHubAppManagementAuthenticationV1;
           }>;
           webAppOAuthReturnUrl?: string | null;
@@ -115,13 +139,17 @@ export async function createExternalAuthorizeAttempt(
     let sid = "";
     for (let i = 0; i < 3; i++) {
         sid = randomKeyNaked(24);
+        const desktopScheme = params.flow === "auth" ? params.desktopCallbackScheme : undefined;
+        const webAppOAuthReturnUrl = desktopScheme
+            ? buildRedirectUrl(`${desktopScheme}://oauth/${encodeURIComponent(params.providerId)}`, { desktopAttemptId: sid })
+            : params.webAppOAuthReturnUrl;
         const admission = teamAdmissionSeed?.kind === "team_jit_identity"
             ? { ...teamAdmissionSeed, authAttemptId: sid }
             : teamAdmissionSeed;
         try {
             await db.repeatKey.create({
                 data: {
-                    key: `oauth_state_${sid}`,
+                    key: oauthStateAttemptKey(sid),
                     value: JSON.stringify({
                         provider: params.providerId,
                         ...(params.provider.callbackProviderId
@@ -132,6 +160,10 @@ export async function createExternalAuthorizeAttempt(
                                 purpose: params.purpose,
                                 githubAppInstallationVerification: params.githubAppInstallationVerification,
                             }
+                            : params.purpose === "supporter_github"
+                            ? { purpose: params.purpose, supporterGitHub: params.supporterGitHub }
+                            : params.purpose === "supporter_discord"
+                            ? { purpose: params.purpose, supporterDiscord: params.supporterDiscord }
                             : {
                                 securityBinding: {
                                     provider: params.reference,
@@ -170,7 +202,7 @@ export async function createExternalAuthorizeAttempt(
                             && params.connectFinalization
                             ? { connectFinalization: params.connectFinalization }
                             : {}),
-                        ...(params.webAppOAuthReturnUrl ? { webAppOAuthReturnUrl: params.webAppOAuthReturnUrl } : {}),
+                        ...(webAppOAuthReturnUrl ? { webAppOAuthReturnUrl } : {}),
                     }),
                     expiresAt: attemptExpiresAt,
                 },
@@ -181,7 +213,7 @@ export async function createExternalAuthorizeAttempt(
         }
     }
     if (!sid) return null;
-    const repeatKeyId = `oauth_state_${sid}`;
+    const repeatKeyId = oauthStateAttemptKey(sid);
 
     let state: string;
     try {
@@ -206,10 +238,12 @@ export async function createExternalAuthorizeAttempt(
                   flow: "connect",
                   provider: params.provider.callbackProviderId ?? params.providerId,
                   sid,
-                  userId: params.userId,
-                  ...(params.purpose === "github_app_installation_verification"
+                  ...(params.purpose === "supporter_github" || params.purpose === "supporter_discord"
                       ? { purpose: params.purpose }
-                      : {}),
+                      : {
+                          userId: params.userId,
+                          ...(params.purpose === "github_app_installation_verification" ? { purpose: params.purpose } : {}),
+                      }),
               });
     } catch (error) {
         if (isOAuthStateUnavailableError(error)) {

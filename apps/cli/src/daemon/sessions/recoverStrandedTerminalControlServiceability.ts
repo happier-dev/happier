@@ -1,3 +1,4 @@
+import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 import type { TerminalHostAdapter } from '@happier-dev/agents';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -10,6 +11,9 @@ import { buildTerminalHostProbeHandleFromMetadata } from '@/terminal/runtime/ter
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 import { verifySessionMetadataMutationCurrentness, type SessionMetadataMutationCurrentness } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { TerminalControlServiceabilityRetirementTarget } from './retireTerminalControlServiceability';
+import { isUnrecordedPlainRunner, readRetiredPlainRunnerObservation } from './plainRunnerRetirement';
+import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
+import { configuration } from '@/configuration';
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -26,12 +30,14 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   expectedAttachmentId?: string;
   /** Explicit Stop request evidence; observational recovery leaves lifecycle unchanged. */
   stoppedAt?: number;
+  lifecycleStateReason?: SessionLifecycleStateReason;
   loadTerminalHostAdapters: () => Promise<Readonly<Partial<Record<TerminalHostAdapter['kind'], TerminalHostAdapter>>>>;
   fetchSession?: typeof fetchSessionByIdCompat;
   resolveAccountEncryptionMode?: (token: string) => Promise<'plain' | 'e2ee'>;
   retireExactTerminalControlServiceability: (input: Readonly<{
     sessionId: string;
     stoppedAt?: number;
+    lifecycleStateReason?: SessionLifecycleStateReason;
   }> & TerminalControlServiceabilityRetirementTarget) => Promise<'retired' | 'superseded'>;
 }>): Promise<StopSessionResult | null> {
   const currentMachineId = params.currentMachineId.trim();
@@ -44,7 +50,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
     ?? (async (token: string) => (await fetchAccountEncryptionCurrentness({ token,
       ...(headers ? { authorizationHeaders: headers } : {}) })).mode);
   const [rawSession, accountEncryptionMode] = await Promise.all([
-    fetchSession({ token: params.credentials.token, sessionId: params.sessionId,
+    fetchSession({ reason: 'session-control', token: params.credentials.token, sessionId: params.sessionId,
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) }),
     resolveAccountEncryptionMode(params.credentials.token),
   ]);
@@ -62,18 +68,37 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   if (metadata.terminal === undefined || (parsedTerminal.success && parsedTerminal.data.mode === 'plain')) {
     if (params.expectedAttachmentId) return incompleteStopSession('attachment_mismatch');
     const pid = metadata.hostPid;
+    let target: TerminalControlServiceabilityRetirementTarget;
     if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
-      return incompleteStopSession('missing_topology_proof');
+      const expectedPlainRetirement = readRetiredPlainRunnerObservation(metadata);
+      // The server's active bit can outlive the runner. Explicit Stop settles
+      // these records through the same writer, without requiring a newer exit projection.
+      if (expectedPlainRetirement === null && !isUnrecordedPlainRunner(metadata)) return incompleteStopSession('missing_topology_proof');
+      if (params.stoppedAt === undefined) {
+        const attachment = await readTerminalHostAttachmentState({
+          happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
+        });
+        return attachment.status === 'absent' ? { status: 'stopped' } : incompleteStopSession('missing_topology_proof');
+      }
+      target = { terminalMode: 'plain', expectedPlainRetirement };
+    } else {
+      // Only the owning machine can prove this runner absent. The RPC server captures
+      // publisher authority before Stop and fences the inactive transition after this proof.
+      if (!isPidProvablyAbsent(pid)) {
+        // A session host outlives each hosted Session, so its retained hostPid stays live.
+        // `stopped` is published only after this Session's own end (Stop retirement or
+        // clean runner exit); an inactive stopped Session has nothing left to stop.
+        return rawSession.active === false && metadata.lifecycleState === 'stopped'
+          ? { status: 'stopped' }
+          : incompleteStopSession('tracked_runner_absent');
+      }
+      target = { terminalMode: 'plain', expectedRunner: { pid,
+        ...(typeof metadata.hostProcessStartTimeMs === 'number' ? { startTimeMs: metadata.hostProcessStartTimeMs } : {}) } };
     }
-    // Only the owning machine can prove this runner absent. The RPC server captures
-    // publisher authority before Stop and fences the inactive transition after this proof.
-    if (!isPidProvablyAbsent(pid)) return incompleteStopSession('tracked_runner_absent');
     if (params.stoppedAt === undefined) return { status: 'stopped' };
     try {
       const retirement = await params.retireExactTerminalControlServiceability({
-        sessionId: params.sessionId, terminalMode: 'plain', stoppedAt: params.stoppedAt,
-        expectedRunner: { pid, ...(typeof metadata.hostProcessStartTimeMs === 'number'
-          ? { startTimeMs: metadata.hostProcessStartTimeMs } : {}) },
+        sessionId: params.sessionId, stoppedAt: params.stoppedAt, lifecycleStateReason: params.lifecycleStateReason, ...target,
       });
       return retirement === 'retired' ? { status: 'stopped' } : incompleteStopSession('attachment_mismatch');
     } catch {
@@ -112,7 +137,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
       sessionId: params.sessionId,
       attachmentId,
       terminalMode: terminal.mode,
-      ...(params.stoppedAt === undefined ? {} : { stoppedAt: params.stoppedAt }),
+      ...(params.stoppedAt === undefined ? {} : { stoppedAt: params.stoppedAt, lifecycleStateReason: params.lifecycleStateReason }),
     });
     return retirement === 'retired'
       ? { status: 'stopped' }

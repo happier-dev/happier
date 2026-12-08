@@ -1,42 +1,73 @@
+import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
+import {
+  buildExecutionRunProfileCatalog, readRuntimeExecutionRunProfileContributions,
+} from '@/agent/executionRuns/profiles/intentRegistry';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
-import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
-import { RunnerExecutionRunSnapshotV1Schema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { RunnerExecutionRunSnapshotV1Schema, type RunnerExecutionRunSnapshotV1, type ExecutionRunNativeRequesterIdentity } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { loadScmCommitMessageContext } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
 import { captureScmComparisonCommitTarget } from '@/scm/comparisons/captureScmComparison';
-import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { type ProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
-import type { ExecutionRunProviderLaunchRequest, PreparedExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import type { BackgroundTaskStreamingEndpoint } from '@/providers/broker/backgroundTaskRequest';
+import type { ExecutionRunProviderLaunchRequest } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createRunnerExecutionRunProviderLaunchServices, projectRunnerExecutionRunProviderLaunch,
-  type RunnerExecutionRunProviderPreparation } from './runnerExecutionRunProviderLaunch';
+  type RunnerExecutionRunProviderPreparation, type RunnerPreparedExecutionRunProviderLaunch } from './runnerExecutionRunProviderLaunch';
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readExecutionRunFactoryBinding } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
+import { readExecutionRunErrorCode, readExecutionRunProviderRefusal } from '@/agent/runtime/bridges/executionRun/errors';
 
 type Context = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1];
 type Request = Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[0];
 type Held = Readonly<{ context: Context;
-  snapshot: Awaited<ReturnType<typeof acquireExecutionRunRuntimeSnapshot>>;
+  snapshot: Readonly<{
+    runtimeRegistry: PluginRuntimeRegistryLease['registry'];
+    runtimeRegistryLease: PluginRuntimeRegistryLease;
+  }>;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
+  nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
-    request?: ExecutionRunProviderLaunchRequest; preparation?: Promise<PreparedExecutionRunProviderLaunch> };
+    request?: ExecutionRunProviderLaunchRequest;
+    preparation?: Promise<RunnerPreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
 }>;
 
 /** Custody of the canonical producer's leases, never a second Run or catalog registry. */
-export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: string; controller?: PluginReloadController;
+export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?: PluginReloadController;
   resolveProviderPreparation?(request: ExecutionRunProviderLaunchRequest, context: Context): Promise<RunnerExecutionRunProviderPreparation | null>;
   withNativeModelAccount?<T>(context: Context, read: (account: Pick<Parameters<typeof readNativeExecutionRunOfferedModel>[0],
     'accountSettings' | 'promptCredentials' | 'preflightDependencies'>) => Promise<T>): Promise<T>;
 }>) {
   const held = new Map<string, Held>();
+  const profileProjections = new WeakMap<PluginRuntimeRegistryLease['registry'], Readonly<{
+    contributions: ReturnType<typeof readRuntimeExecutionRunProfileContributions>;
+    profiles: RunnerExecutionRunSnapshotV1['profiles'];
+  }>>();
+  const readProfiles = (registry: PluginRuntimeRegistryLease['registry']) => {
+    // Source custody can be withdrawn before the published registry changes.
+    // Recheck it per acquisition and reuse only the admitted declarations.
+    const contributions = readRuntimeExecutionRunProfileContributions(registry);
+    const cached = profileProjections.get(registry);
+    if (cached && isDeepStrictEqual(cached.contributions, contributions)) return cached.profiles;
+    const catalog = buildExecutionRunProfileCatalog(contributions);
+    const profiles = [...catalog.profileDescriptorsById.values()].flatMap(profile =>
+      profile.pluginId && profile.sourceCustody
+        ? [{ pluginId: profile.pluginId, sourceCustody: profile.sourceCustody, definition: profile.definition }]
+        : []);
+    profileProjections.set(registry, { contributions, profiles });
+    return profiles;
+  };
   const unavailable = () => { throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
     message: 'Execution Run executable snapshot is unavailable' }); };
   const read = (snapshotId: string, context: Pick<Context, 'sessionId' | 'runner' | 'retainedAgent'>) => {
@@ -51,7 +82,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
     value.provider.retired = true;
     await value.provider.preparation?.catch(() => undefined);
     await value.provider.resources.release();
-    await value.snapshot.release();
+    await value.snapshot.runtimeRegistryLease.release();
     held.delete(snapshotId);
   };
   return Object.freeze({
@@ -61,29 +92,36 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
       if (operation.kind === 'execution_run.snapshot.acquire_v1') {
         if (!context.trackedSession || !await context.isCurrent()) return unavailable();
         context.signal?.throwIfAborted();
-        const snapshot = await acquireExecutionRunRuntimeSnapshot({ sessionId: context.sessionId,
-          machineId: input.machineId }, input.controller);
+        const runtimeRegistryLease = await acquireAuthoritativePluginRuntimeRegistryLease({ controller: input.controller });
+        const snapshot = { runtimeRegistry: runtimeRegistryLease.registry, runtimeRegistryLease };
         try {
           const backendId = operation.backendTarget?.backendId ?? null;
           const descriptor = backendId ? await resolveRunnerAgentSessionDescriptorForLease({
             target: operation.backendTarget!, lease: snapshot.runtimeRegistryLease }) : null;
           const registration = descriptor ? snapshot.runtimeRegistry.agentRuntimesByAgentId.get(descriptor.agentId) : null;
-          const binding = registration?.hasPrimaryRuntime ? registration.sessionRunnerFactoryBinding : undefined;
+          const binding = readExecutionRunFactoryBinding(registration);
           if (operation.backendTarget && (!descriptor || !binding || !registration?.isCurrent())) return unavailable();
+          const runnerTarget = operation.runnerAgentTarget
+            ? resolveExecutionRunRuntimeBackendTarget(operation.runnerAgentTarget, snapshot.runtimeRegistry.contributes) : null;
+          const runnerDescriptor = runnerTarget ? await resolveRunnerAgentSessionDescriptorForLease({
+            target: readBackendTargetRefV2(runnerTarget), lease: snapshot.runtimeRegistryLease }) : null;
+          const runnerRegistration = runnerDescriptor ? snapshot.runtimeRegistry.agentRuntimesByAgentId.get(runnerDescriptor.agentId) : null;
+          const runnerBinding = readExecutionRunFactoryBinding(runnerRegistration);
+          if (operation.runnerAgentTarget && (!runnerDescriptor || !runnerBinding || !runnerRegistration?.isCurrent())) return unavailable();
           const projection = RunnerExecutionRunSnapshotV1Schema.parse({ kind: 'execution_run.snapshot', snapshotId: randomUUID(),
             ...(descriptor && binding ? { agent: { descriptor, binding } } : {}),
-            profiles: [...snapshot.profileCatalog.profileDescriptorsById.values()].flatMap(profile =>
-              profile.pluginId && profile.sourceCustody ? [{ pluginId: profile.pluginId,
-                sourceCustody: profile.sourceCustody, definition: profile.definition }] : []),
+            ...(runnerDescriptor && runnerBinding ? { runnerAgent: { backendTarget: readBackendTargetRefV2(runnerTarget!), descriptor: runnerDescriptor, binding: runnerBinding } } : {}),
+            profiles: readProfiles(snapshot.runtimeRegistry),
           });
           context.signal?.throwIfAborted();
           if (!await context.isCurrent()) return unavailable();
           held.set(projection.snapshotId, { context, snapshot, projection,
             ...(operation.backendTarget ? { backendTarget: operation.backendTarget } : {}),
+            nativeRequester: operation.nativeRequester,
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
         } catch (error) {
-          await snapshot.release();
+          await runtimeRegistryLease.release();
           throw error;
         }
       }
@@ -95,12 +133,14 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
       if (operation.kind === 'execution_run.native_offered_model.read_v1') {
         const snapshotId = request.context.executionRunSnapshotId;
         const retained = snapshotId ? read(snapshotId, context) : null;
-        const agent = retained?.projection.agent;
-        if (!retained?.backendTarget || !agent || !input.withNativeModelAccount || !context.trackedSession
-          || !areExecutionRunBackendTargetsEqual(retained.backendTarget, operation.backendTarget)) return unavailable();
+        const selected = retained?.projection.runnerAgent;
+        const agent = selected && areExecutionRunBackendTargetsEqual(selected.backendTarget, operation.backendTarget)
+          ? selected : retained?.backendTarget && areExecutionRunBackendTargetsEqual(retained.backendTarget, operation.backendTarget)
+            ? retained.projection.agent : undefined;
+        if (!retained?.backendTarget || !agent || !input.withNativeModelAccount || !context.trackedSession) return unavailable();
         const registration = retained.snapshot.runtimeRegistry.agentRuntimesByAgentId.get(agent.descriptor.agentId);
         const isCurrent = async () => read(snapshotId!, context) === retained && await context.isCurrent()
-          && isDeepStrictEqual(agent.binding, registration?.sessionRunnerFactoryBinding) && registration?.isCurrent();
+          && isDeepStrictEqual(agent.binding, readExecutionRunFactoryBinding(registration)) && registration?.isCurrent();
         if (!await isCurrent()) return unavailable();
         const catalogEntry = await retained.snapshot.runtimeRegistry.acquireAgentCatalogEntry?.(agent.descriptor.agentId);
         if (!catalogEntry || !await isCurrent()) return unavailable();
@@ -116,6 +156,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
         return { ok: true as const, result: { kind: 'execution_run.native_offered_model' as const, model: model ?? null } };
       }
       if (operation.kind === 'execution_run.provider.admit_v1' || operation.kind === 'execution_run.provider.prepare_v1'
+        || operation.kind === 'execution_run.provider.generate_background_task_v1'
         || operation.kind === 'execution_run.provider.revalidate_v1' || operation.kind === 'execution_run.provider.release_v1') {
         const snapshotId = request.context.executionRunSnapshotId;
         const retained = snapshotId ? read(snapshotId, context) : null;
@@ -129,12 +170,33 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
           return { ok: true as const, result: { kind: 'execution_run.provider.released' as const } };
         }
         if (provider.retired) return unavailable();
+        if (operation.kind === 'execution_run.provider.admit_v1') {
+          // Older surviving Session runners send this preflight. Acknowledge
+          // the active snapshot; only prepare_v1 authorizes the actual launch.
+          return { ok: true as const, result: { kind: 'execution_run.provider.admitted' as const, ok: true as const } };
+        }
         if (operation.kind === 'execution_run.provider.revalidate_v1') {
           if (!provider.preparation) return unavailable();
           const prepared = await provider.preparation;
           const result = await prepared.revalidateBeforeCommit(context.signal);
           if (read(snapshotId!, context) !== retained || !await context.isCurrent()) return unavailable();
           return { ok: true as const, result: { kind: 'execution_run.provider.revalidated' as const, result } };
+        }
+        if (operation.kind === 'execution_run.provider.generate_background_task_v1') {
+          if (!provider.request?.backgroundTaskDirect || !provider.preparation) return unavailable();
+          const prepared = await provider.preparation;
+          let result: { ok: true; text: string } | { ok: false; code: string; providerError?: ProviderErrorV1 };
+          try {
+            result = prepared.generateBackgroundTaskText
+              ? { ok: true, text: await prepared.generateBackgroundTaskText(operation.prompt, context.signal ?? new AbortController().signal) }
+              : { ok: false, code: 'provider_endpoint_unavailable' };
+          } catch (error) {
+            context.signal?.throwIfAborted();
+            const providerError = readExecutionRunProviderRefusal(error);
+            result = { ok: false, code: readExecutionRunErrorCode(error) ?? 'provider_endpoint_unavailable',
+              ...(providerError ? { providerError } : {}) };
+          }
+          return { ok: true as const, result: { kind: 'execution_run.provider.background_task_result' as const, result } };
         }
         if (!input.resolveProviderPreparation || !retained.backendTarget) return unavailable();
         const { kind: _kind, ...providerRequest } = operation;
@@ -144,19 +206,23 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
           resolvePreparation: async value => {
             const preparation = await input.resolveProviderPreparation!(value, context);
             if (!preparation) return null;
-            return { ...preparation, signal: context.signal, isCurrent: async () => !provider.retired && read(snapshotId!, context) === retained
-              && await context.isCurrent() && await preparation.isCurrent() };
+            return { ...preparation, signal: context.signal, readCurrentnessRefusal: async () => {
+              if (provider.retired) return 'run_snapshot_retired';
+              if (read(snapshotId!, context) !== retained) return 'run_snapshot_replaced';
+              return await preparation.readCurrentnessRefusal();
+            } };
           },
         });
         try {
-          if (operation.kind === 'execution_run.provider.admit_v1') {
-            await services.admitInheritedSelection(providerRequest);
-            context.signal?.throwIfAborted();
-            return { ok: true as const, result: { kind: 'execution_run.provider.admitted' as const, ok: true as const } };
-          }
           if (provider.request && !isDeepStrictEqual(provider.request, providerRequest)) return unavailable();
           provider.request ??= providerRequest;
-          provider.preparation ??= services.prepareLaunch(providerRequest);
+          provider.preparation ??= services.prepareLaunch(providerRequest).then(async ready => {
+            const open = ready.generateBackgroundTaskText?.openStreamingEndpoint;
+            if (providerRequest.backgroundTaskDirect !== 'voice_auto' || !open) return ready;
+            const { endpoint, cleanup } = await open(context.signal ?? new AbortController().signal);
+            provider.resources.register(cleanup);
+            return { ...ready, voiceStreamingEndpoint: endpoint };
+          });
           const prepared = await provider.preparation;
           context.signal?.throwIfAborted();
           if (provider.retired || read(snapshotId!, context) !== retained || !await context.isCurrent()) {
@@ -164,13 +230,16 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ machineId: s
             return unavailable();
           }
           return { ok: true as const, result: { kind: 'execution_run.provider.prepared' as const,
-            ...projectRunnerExecutionRunProviderLaunch(prepared) } };
+            ...(prepared.voiceStreamingEndpoint
+              ? { ok: true as const, voiceStreamingEndpoint: prepared.voiceStreamingEndpoint, environmentOverlay: [], additionalRedactionValues: [] }
+              : providerRequest.backgroundTaskDirect && prepared.generateBackgroundTaskText
+              ? { ok: true as const, backgroundTaskGeneration: true as const, environmentOverlay: [], additionalRedactionValues: [] }
+              : projectRunnerExecutionRunProviderLaunch(prepared)) } };
         } catch (error) {
           const details = error && typeof error === 'object' && 'details' in error ? error.details : null;
-          const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details ? details.providerError : null);
+          const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details ? details.providerError : error);
           if (!parsed.success) throw error;
-          return { ok: true as const, result: { kind: operation.kind === 'execution_run.provider.admit_v1'
-            ? 'execution_run.provider.admitted' as const : 'execution_run.provider.prepared' as const,
+          return { ok: true as const, result: { kind: 'execution_run.provider.prepared' as const,
             ok: false as const, providerError: parsed.data,
             childChoiceRequired: Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'execution_run_child_choice_required') } };
         }

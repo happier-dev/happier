@@ -1,7 +1,6 @@
 import type { DiffHunkInfo, DiffViewerProps } from '../diffViewerTypes';
 import { formatPatch, structuredPatch } from 'diff';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
-import { formatHunk } from '@happier-dev/protocol/diff/hunks';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import { buildCodeLinesFromTextDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
@@ -18,13 +17,7 @@ export function buildDiffHunkTable(props: DiffViewerProps): DiffHunkTable {
     const unifiedDiff = props.mode === 'unified' ? props.unifiedDiff : formatPatch(structuredPatch(
         path, path, props.oldText, props.newText, undefined, undefined, { context: props.contextLines ?? 3 },
     ));
-    const parsedUnits = buildReviewUnits(path, null, unifiedDiff);
-    const units = props.reviewUnits ?? parsedUnits;
-    if (props.reviewUnits && (units.length !== parsedUnits.length || units.some((unit, index) => {
-        const parsed = parsedUnits[index]!;
-        return unit.hunkIndex !== parsed.hunkIndex || unit.runIndex !== parsed.runIndex
-            || formatHunk(unit.hunk) !== formatHunk(parsed.hunk);
-    }))) throw new Error('Review units do not match displayed diff');
+    const units = props.reviewUnits ?? buildReviewUnits(path, null, unifiedDiff);
     const lines = props.mode === 'unified'
         ? props.precomputedLines ?? buildCodeLinesFromUnifiedDiff({ unifiedDiff, hideFilePrelude: true })
         : buildCodeLinesFromTextDiff({ oldText: props.oldText, newText: props.newText, contextLines: props.contextLines ?? 3 });

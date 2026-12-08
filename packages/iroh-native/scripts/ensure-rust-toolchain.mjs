@@ -33,6 +33,8 @@ export const IROH_RUST_TARGETS = Object.freeze({
   ios: Object.freeze(['aarch64-apple-ios', 'aarch64-apple-ios-sim', 'x86_64-apple-ios']),
   android: Object.freeze(['aarch64-linux-android', 'x86_64-linux-android']),
   browser: Object.freeze(['wasm32-unknown-unknown']),
+  // Session execution-target holders (build-node-addon.mjs SESSION_TARGET_HOLDER_RUST_TARGETS), built on every native host.
+  'session-targets': Object.freeze(['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl']),
 });
 
 const PACKAGE_ROOT = new URL('../', import.meta.url);
@@ -82,6 +84,15 @@ export function resolveRustCargoBinDir(env = process.env) {
   return join(env.CARGO_HOME || join(env.HOME || env.USERPROFILE || homedir(), '.cargo'), 'bin');
 }
 
+function isRustToolchainReady({ rustup, channel, targets, env }) {
+  if (spawnSync(rustup, ['run', channel, 'rustc', '--version'], { env, stdio: 'ignore' }).status !== 0) return false;
+  if (targets.length === 0) return true;
+  const listed = spawnSync(rustup, ['target', 'list', '--toolchain', channel, '--installed'], { env, encoding: 'utf8' });
+  if (listed.status !== 0) return false;
+  const installed = new Set(String(listed.stdout).split(/\r?\n/u).map(line => line.trim()));
+  return targets.every(target => installed.has(target));
+}
+
 export function prepareRustToolchain({ platform, channel, env = process.env }) {
   const cargoBin = resolveRustCargoBinDir(env);
   const rustup = spawnSync('rustup', ['--version'], { env, stdio: 'ignore' }).status === 0
@@ -95,17 +106,19 @@ export function prepareRustToolchain({ platform, channel, env = process.env }) {
   });
 
   if (plan.status === 'skipped') {
-    process.stdout.write(`[iroh-native] Rust toolchain setup skipped: ${plan.reason}\n`);
+    process.stderr.write(`[iroh-native] Rust toolchain setup skipped: ${plan.reason}\n`);
     return;
   }
 
-  if (platform === 'host' && hasRustup
-    && spawnSync(rustup, ['run', channel, 'rustc', '--version'], { env, stdio: 'ignore' }).status === 0) {
-    process.stdout.write(`[iroh-native] Rust ${channel} ready for native host\n`);
+  // A provisioned compiler with every requested target is reused offline:
+  // `toolchain install` re-syncs the channel manifest over the network even
+  // when nothing is missing, which fails a host without outbound access.
+  if (hasRustup && isRustToolchainReady({ rustup, channel, targets: plan.targets, env })) {
+    process.stderr.write(`[iroh-native] Rust ${channel} ready for ${platform}\n`);
     return;
   }
 
-  process.stdout.write(
+  process.stderr.write(
     `[iroh-native] preparing Rust ${channel} for ${platform}: ${plan.targets.join(', ')}\n`,
   );
   for (const { command, args } of plan.commands) {
@@ -114,13 +127,13 @@ export function prepareRustToolchain({ platform, channel, env = process.env }) {
     const executable = command === 'rustup'
       ? rustup
       : command;
-    const result = spawnSync(executable, args, { env, stdio: 'inherit' });
+    const result = spawnSync(executable, args, { env, stdio: ['inherit', 2, 'inherit'] });
     if (result.status !== 0) {
       throw new Error(`${command} ${args.join(' ')} failed with status ${result.status ?? result.error}`);
     }
   }
   if (platform === 'host') {
-    const compiler = spawnSync(rustup, ['run', channel, 'rustc', '--version'], { env, stdio: 'inherit' });
+    const compiler = spawnSync(rustup, ['run', channel, 'rustc', '--version'], { env, stdio: ['inherit', 2, 'inherit'] });
     if (compiler.status !== 0) throw new Error(`Rust ${channel} is unavailable after preparation`);
   }
 }

@@ -12,12 +12,11 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { localSettingsParse } from '@/sync/domains/settings/localSettings';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS } from '@/sync/engine/pending/pendingSettings';
 import {
     resetSessionSettingsEntryState,
-    sessionSettingsEntryState,
 } from './sessionSettingsEntryTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,7 +43,10 @@ async function renderSettingsView(element: React.ReactElement, options?: Paramet
         storage.setState({ localSettings: localSettingsParse({ sessionsRightPaneDefaultOpen: false, uiMultiPanePanelsEnabled: true }) });
     }
     const credentials = account.credentials;
-    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
+    const { ModalProvider } = await import('@/modal');
+    const wrapper = ({ children }: React.PropsWithChildren) => (
+        <InjectedAuthProvider credentials={credentials}><ModalProvider>{children}</ModalProvider></InjectedAuthProvider>
+    );
     return renderBaseSettingsView(element, { ...options, wrapper });
 }
 
@@ -52,37 +54,23 @@ async function expectPersistedSettings(delta: Partial<Settings>) {
     await vi.waitFor(() => expect(storage.getState().settings).toMatchObject(delta));
     await vi.waitFor(() => expect(account?.persistedSettings, JSON.stringify(account?.settingsWrites.map(write => {
         const record = write as { expectedVersion?: number; content?: { t?: string; v?: Record<string, unknown> } };
-        return { expectedVersion: record.expectedVersion, ordering: record.content?.v?.sessionListOrderingModeV1,
-            folderSort: record.content?.v?.sessionListFolderSortModeV1 };
+        return { expectedVersion: record.expectedVersion, layout: record.content?.v?.sessionListLayoutV1,
+            attention: record.content?.v?.sessionListAttentionPlacementV1 };
     }))).toMatchObject(delta));
 }
 
-/** Advance the real quiet-flush clock, not the assertion deadline or the Settings owner. */
-async function selectDebouncedChoice(onSelect: (id: string) => void, id: string) {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-        await act(async () => {
-            onSelect(id);
-            await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS);
-        });
-    } finally {
-        vi.useRealTimers();
-    }
-}
-
-let translationPrefix = 'en';
-let sessionListOrderingModeSetting: 'custom' | 'created' | 'updated' = 'custom';
-let sessionListFolderSortModeSetting: 'foldersFirst' | 'mixed' = 'foldersFirst';
+const translation = vi.hoisted(() => ({ prefix: 'en' }));
 
 await vi.hoisted(async () => {
     const { installSessionSettingsEntryModuleMocks } = await import('./sessionSettingsEntryTestHelpers');
     installSessionSettingsEntryModuleMocks({
+        modalModule: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
         textModule: async () => {
             const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
             return createTextModuleMock({
-                translate: (key: string) => `${translationPrefix}:${key}`,
-                translateLoose: (key: string) => `${translationPrefix}:${key}`,
-                getPreferredLanguage: () => translationPrefix,
+                translate: (key: string) => `${translation.prefix}:${key}`,
+                translateLoose: (key: string) => `${translation.prefix}:${key}`,
+                getPreferredLanguage: () => translation.prefix,
             });
         },
     });
@@ -91,24 +79,13 @@ await vi.hoisted(async () => {
 /** The Account settings this screen reads, with the setter each test observes; `undefined` when not fixed here. */
 function readSessionSettingFixture(key: string): unknown {
     if (key === 'sessionTagsEnabled') return true;
-    if (key === 'sessionListDensity') return 'narrow';
     if (key === 'sessionListIdentityDisplay') return 'agentLogo';
     if (key === 'sessionHeaderIdentityDisplay') return 'avatar';
     if (key === 'sessionListActiveColorModeV1') return 'activityAndAttention';
-    if (key === 'sessionListAttentionPromotionModeV1') return 'global';
-    if (key === 'sessionListWorkingPlacementModeV1') return 'off';
-    if (key === 'sessionListSeparateBackgroundWorkV1') return false;
-    if (key === 'sessionListOrderingModeV1') return sessionListOrderingModeSetting;
-    if (key === 'sessionListFolderSortModeV1') return sessionListFolderSortModeSetting;
-    if (key === 'sessionFolderViewModeV1') return 'tree';
-    if (key === 'workspacePathDisplayModeV1') return 'name';
+    if (key === 'sessionListAttentionPlacementV1') return 'both';
+    if (key === 'sessionListLayoutV1') return 'projects';
     if (key === 'workspaceFaviconsEnabled') return true;
-    if (key === 'workspaceMachineSubtitlesEnabled') return true;
-    if (key === 'sessionListNarrowWorkingIndicatorStyle') return 'spinner';
     if (key === 'hideInactiveSessions') return false;
-    if (key === 'sessionListSectionModeV1') return 'activity';
-    if (key === 'sessionListActiveGroupingV1') return 'project';
-    if (key === 'sessionListInactiveGroupingV1') return 'date';
     if (key === 'agentInputActionBarLayout') return 'auto';
     if (key === 'agentInputChipDensity') return 'auto';
     if (key === 'alwaysShowContextSize') return false;
@@ -137,12 +114,71 @@ afterEach(async () => {
     account = undefined;
     storage.setState(initialStorage, true);
     resetSessionSettingsEntryState();
-    translationPrefix = 'en';
-    sessionListOrderingModeSetting = 'custom';
-    sessionListFolderSortModeSetting = 'foldersFirst';
+    translation.prefix = 'en';
+    commitPreferredLanguage('en');
 });
 
-describe('Session settings session list density', () => {
+describe('Session list settings', () => {
+    it('previews without a write, discards a canceled draft, and applies one combined layout edit', async () => {
+        const { default: SessionSettingsScreen } = await import('../../../../app/(app)/settings/session');
+        const { SessionRowLayoutPreview } = await import('@/components/sessions/shell/row/SessionRowLayoutPreview');
+        const { SessionListIdentity } = await import('@/components/sessions/shell/SessionListIdentity');
+        const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+        const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
+        const { SessionRowLayoutEditor } = await import('@/components/sessions/shell/row/SessionRowLayoutEditor');
+        const screen = await renderSettingsView(<SessionSettingsScreen />);
+        const open = () => act(async () => {
+            await screen.findAllByType(Item).find(node => node.props.title === 'en:sessionRowLayout.title')!.props.onPress();
+        });
+        const presets = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'session-row-layout-preset')!;
+        const choosePreset = (preset: string) => act(async () => { presets().props.onChange(preset); });
+        const preview = () => screen.findAllByType(SessionRowLayoutPreview).find(node => node.props.layout.preset === presets().props.value)?.props.layout;
+        const choose = (title: string, value: string) => act(async () => {
+            screen.findAllByType(SegmentedChoiceItem).find(node => node.props.title === title)!.props.onChange(value);
+        });
+        // Custom's lanes draw each slot as a chip; choosing a line moves the slot there.
+        const place = (title: string, lane: string) => act(async () => {
+            screen.findAllByType(SelectionListFilterChip).find(node => node.props.filter.label === title)!.props.filter.onChange(lane);
+        });
+        // The card's close control: it leaves without saving, as Cancel did.
+        const close = () => act(async () => { screen.findAllByType(SessionRowLayoutEditor)[0]!.props.onClose(); });
+        const press = (title: string) => act(async () => {
+            screen.findAllByType(RoundButton).find(node => node.props.title === title)!.props.onPress();
+        });
+        await open();
+        expect(preview()).toEqual({ preset: 'calm' });
+        const previewMarks = () => screen.findAllByType(SessionListIdentity)
+            .filter(node => node.props.testID === 'session-row-layout-preview-mark');
+        expect(previewMarks().length).toBeGreaterThan(0);
+        await choosePreset('detailed');
+        expect(preview()?.preset).toBe('detailed');
+        expect(account?.settingsWrites).toHaveLength(0);
+        await close();
+        await open();
+        expect(preview()).toEqual({ preset: 'calm' });
+
+        await choosePreset('custom');
+        await place('en:settingsSession.sessionList.tagsTitle', 'middle');
+        await choose('en:settingsSession.sessionList.leadingMarkTitle', 'none');
+        const words = screen.findAllByType(Item).find(node => node.props.title === 'en:settingsSession.sessionList.statusWordsTitle');
+        await act(async () => words?.props.rightElement.props.onValueChange(true));
+        expect(screen.findAllByType(SessionRowLayoutPreview)[0]?.props).toMatchObject({ mark: 'none', words: true });
+        expect(previewMarks()).toHaveLength(0);
+        expect(screen.findByTestId('session-row-layout-preview-status-word')).not.toBeNull();
+        const rowLayout = preview();
+        expect(rowLayout).toMatchObject({ preset: 'custom', custom: { middle: expect.arrayContaining(['tags']) } });
+        expect(account?.settingsWrites).toHaveLength(0);
+        await press('en:common.done');
+        await expectPersistedSettings({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout } },
+            sessionListIdentityDisplay: 'none', sessionListStatusWords: true, sessionTagsEnabled: true });
+        expect(account?.settingsWrites).toHaveLength(1);
+        await open();
+        await press('en:common.done');
+        expect(account?.settingsWrites).toHaveLength(1);
+    });
+
     it('persists all background-work attention choices through the declared setting', async () => {
         const mod = await import('../../../../app/(app)/settings/session');
         const screen = await renderSettingsView(React.createElement(mod.default));
@@ -158,166 +194,31 @@ describe('Session settings session list density', () => {
         }
     });
 
-    it('defaults to the narrow density option and updates only the canonical density setting', async () => {
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const dropdowns = screen.findAllByType(DropdownMenu);
-        const densityTiles = screen.findByProps({ testID: 'settings-session-sessionListDensity' }).props.rightElement;
-        const headerIdentityDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionHeaderIdentityDisplay-trigger');
-        const orderingDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListOrderingMode-trigger');
-        const folderDisplayDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionFolderViewMode-trigger');
-        const folderSortDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListFolderSortMode-trigger');
-        expect(densityTiles.props.variant).toBe('visual');
-        expect(headerIdentityDropdown).toBeTruthy();
-        expect(densityTiles.props.value).toBe('narrow');
-        expect(orderingDropdown).toBeTruthy();
-        expect(orderingDropdown?.props?.selectedId).toBe('ordering:custom');
-        expect(folderDisplayDropdown).toBeTruthy();
-        expect(folderDisplayDropdown?.props?.selectedId).toBe('folderDisplay:tree');
-        expect(folderSortDropdown).toBeTruthy();
-        expect(folderSortDropdown?.props?.selectedId).toBe('folderSort:foldersFirst');
-
-        expect(densityTiles.props.options.map((option: any) => option.id)).toEqual(['detailed', 'cozy', 'narrow']);
-        expect(orderingDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['ordering:custom', 'ordering:updated', 'ordering:created']);
-        expect(folderDisplayDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['folderDisplay:off', 'folderDisplay:tree']);
-        expect(folderSortDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['folderSort:foldersFirst', 'folderSort:mixed']);
-
-        await act(async () => {
-            densityTiles.props.onChange('cozy');
-        });
-
-        await expectPersistedSettings({ sessionListDensity: 'cozy' });
-
-        await act(async () => {
-            headerIdentityDropdown!.props.onSelect('agentLogo');
-        });
-        await expectPersistedSettings({ sessionHeaderIdentityDisplay: 'agentLogo' });
-
-        await selectDebouncedChoice(
-            screen.findAllByType(DropdownMenu).find(node =>
-                node.props.itemTrigger?.itemProps?.testID === 'settings-session-sessionListFolderSortMode-trigger')!
-                .props.onSelect, 'folderSort:mixed');
-
-        await expectPersistedSettings({ sessionListFolderSortModeV1: 'mixed' });
-
-        // Mixed folders are an available choice only under custom ordering.
-        await selectDebouncedChoice(orderingDropdown!.props.onSelect, 'ordering:updated');
-        await expectPersistedSettings({ sessionListOrderingModeV1: 'updated' });
-
-        // Folder sorting is unavailable once folder display is off.
-        await selectDebouncedChoice(folderDisplayDropdown!.props.onSelect, 'folderDisplay:off');
-        await expectPersistedSettings({ sessionFolderViewModeV1: 'off' });
-    });
-
-    it('refreshes the density, ordering, and grouping dropdown labels when the language changes and the screen rerenders', async () => {
-        translationPrefix = 'en';
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const readDropdowns = () => {
-            const dropdowns = screen.findAllByType(DropdownMenu);
-            return {
-                density: screen.findByProps({ testID: 'settings-session-sessionListDensity' }).props.rightElement,
-                ordering: dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListOrderingMode-trigger'),
-                folderSort: dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListFolderSortMode-trigger'),
-                grouping: dropdowns.find((node: any) => String(node.props?.itemTrigger?.title).endsWith('settingsFeatures.sessionListActiveGrouping')),
-            };
-        };
-
-        expect(readDropdowns().density?.props?.options?.map((option: { title: string }) => option.title)).toEqual([
-            'en:settingsAppearance.sessionListDensity.detailed',
-            'en:settingsAppearance.sessionListDensity.cozy',
-            'en:settingsAppearance.sessionListDensity.narrow',
-        ]);
-        expect(readDropdowns().ordering?.props?.items?.map((item: { title: string }) => item.title)).toEqual([
-            'en:settingsSession.sessionList.orderingOptions.custom',
-            'en:settingsSession.sessionList.orderingOptions.updated',
-            'en:settingsSession.sessionList.orderingOptions.created',
-        ]);
-        expect(readDropdowns().folderSort?.props?.items?.map((item: { title: string }) => item.title)).toEqual([
-            'en:settingsSession.sessionList.folderSortModeFoldersFirstTitle',
-            'en:settingsSession.sessionList.folderSortModeMixedTitle',
-        ]);
-        expect(readDropdowns().grouping?.props?.items?.map((item: { title: string }) => item.title)).toEqual([
-            'en:settingsFeatures.sessionListGrouping.projectTitle',
-            'en:settingsFeatures.sessionListGrouping.dateTitle',
-        ]);
-        const preview = await renderSettingsView(readDropdowns().density);
-        expect(preview.getTextContent()).toContain('en:settingsSessionPages.preview.userMessage');
-
-        translationPrefix = 'fr';
-        const { sync } = await import('@/sync/sync');
-        await act(async () => {
-            sync.applySettings({ preferredLanguage: 'fr' }, { expectedSettingsScope: account!.scope });
-        });
-        await expectPersistedSettings({ preferredLanguage: 'fr' });
-        await act(async () => {
-            await preview.update(readDropdowns().density);
-        });
-        expect(preview.getTextContent()).toContain('fr:settingsSessionPages.preview.userMessage');
-        expect(preview.getTextContent()).not.toContain('en:settingsSessionPages.preview.userMessage');
-
-        expect(readDropdowns().density?.props?.options?.map((option: { title: string }) => option.title)).toEqual([
-            'fr:settingsAppearance.sessionListDensity.detailed',
-            'fr:settingsAppearance.sessionListDensity.cozy',
-            'fr:settingsAppearance.sessionListDensity.narrow',
-        ]);
-        expect(readDropdowns().ordering?.props?.items?.map((item: { title: string }) => item.title)).toEqual([
-            'fr:settingsSession.sessionList.orderingOptions.custom',
-            'fr:settingsSession.sessionList.orderingOptions.updated',
-            'fr:settingsSession.sessionList.orderingOptions.created',
-        ]);
-        expect(readDropdowns().folderSort?.props?.items?.map((item: { title: string }) => item.title)).toEqual([
-            'fr:settingsSession.sessionList.folderSortModeFoldersFirstTitle',
-            'fr:settingsSession.sessionList.folderSortModeMixedTitle',
-        ]);
-        expect(readDropdowns().grouping?.props?.items?.map((item: { title: string }) => item.title)).toEqual([
-            'fr:settingsFeatures.sessionListGrouping.projectTitle',
-            'fr:settingsFeatures.sessionListGrouping.dateTitle',
-        ]);
-    });
-
-    it('shows folders-first as the effective folder sort mode while mixed is dormant in date ordering mode', async () => {
-        sessionListOrderingModeSetting = 'updated';
-        sessionListFolderSortModeSetting = 'mixed';
-
+    it('has no retired folder-sort control and does not rewrite organization on mount', async () => {
         const mod = await import('../../../../app/(app)/settings/session');
         const SessionSettingsScreen = mod.default;
 
         const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
         const dropdowns = screen.findAllByType(DropdownMenu);
         const folderSortDropdown = dropdowns.find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListFolderSortMode-trigger');
-        expect(folderSortDropdown?.props?.selectedId).toBe('folderSort:foldersFirst');
-
-        const mixedItem = folderSortDropdown?.props?.items?.find((item: any) => item.id === 'folderSort:mixed');
-        expect(mixedItem?.disabled).toBe(true);
-        expect(mixedItem?.subtitle).toBe('en:settingsSession.sessionList.folderSortModeMixedDisabledInDateModeSubtitle');
-
-        await act(async () => {
-            folderSortDropdown!.props.onSelect('folderSort:mixed');
-        });
+        expect(folderSortDropdown).toBeUndefined();
         expect(account?.settingsWrites).toEqual([]);
     });
 
-    it('exposes workspace name and favicon controls in the session list settings', async () => {
+    it('retains favicons without retired animation, indicator, path or machine-subtitle controls', async () => {
         const mod = await import('../../../../app/(app)/settings/session');
         const SessionSettingsScreen = mod.default;
 
         const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
         const dropdowns = screen.findAllByType(DropdownMenu);
+        expect(screen.findAllByType(Item).some(node =>
+            node.props.testID === 'settings-session-workingStatusAnimatedText-item')).toBe(false);
+        expect(dropdowns.find(node => node.props.itemTrigger?.itemProps?.testID ===
+            'settings-session-workingIndicator-trigger')).toBeUndefined();
+        expect(account?.settingsWrites).toEqual([]);
         const workspaceNameDropdown = dropdowns.find((node: any) =>
             node.props?.itemTrigger?.itemProps?.testID === 'settings-session-workspacePathDisplay-trigger');
-        expect(workspaceNameDropdown).toBeTruthy();
-        expect(workspaceNameDropdown?.props?.selectedId).toBe('name');
-        expect(workspaceNameDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['name', 'path']);
-
-        await act(async () => {
-            workspaceNameDropdown!.props.onSelect('path');
-        });
-        await expectPersistedSettings({ workspacePathDisplayModeV1: 'path' });
+        expect(workspaceNameDropdown).toBeUndefined();
 
         const faviconItem = screen.findAllByType(Item).find((node: any) =>
             node.props?.title === 'en:settingsSession.sessionList.workspaceFaviconsTitle');
@@ -327,45 +228,7 @@ describe('Session settings session list density', () => {
         });
         await expectPersistedSettings({ workspaceFaviconsEnabled: false });
 
-        const machineSubtitleItem = screen.findAllByType(Item).find((node: any) =>
-            node.props?.title === 'en:settingsSession.sessionList.workspaceMachineSubtitlesTitle');
-        expect(machineSubtitleItem).toBeTruthy();
-        await act(async () => {
-            machineSubtitleItem!.props.onPress();
-        });
-        await expectPersistedSettings({ workspaceMachineSubtitlesEnabled: false });
 
-        const workingIndicatorDropdown = dropdowns.find((node: any) =>
-            node.props?.itemTrigger?.itemProps?.testID === 'settings-session-workingIndicator-trigger');
-        expect(workingIndicatorDropdown).toBeTruthy();
-        expect(workingIndicatorDropdown?.props?.selectedId).toBe('spinner');
-        expect(workingIndicatorDropdown?.props?.itemTrigger?.title).toBe('en:settingsSession.sessionList.workingIndicatorTitle');
-
-        await act(async () => {
-            workingIndicatorDropdown!.props.onSelect('pulse');
-        });
-        await expectPersistedSettings({ sessionListNarrowWorkingIndicatorStyle: 'pulse' });
-    });
-
-    it('exposes the session list identity display selector near density', async () => {
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const dropdowns = screen.findAllByType(DropdownMenu);
-        const identityDropdown = dropdowns.find((node: any) =>
-            node.props?.itemTrigger?.itemProps?.testID === 'settings-session-sessionListIdentityDisplay-trigger');
-        expect(identityDropdown).toBeTruthy();
-        expect(identityDropdown?.props?.selectedId).toBe('agentLogo');
-        expect(identityDropdown?.props?.itemTrigger?.title).toBe('en:settingsSession.sessionList.identityDisplayTitle');
-        expect(identityDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['avatar', 'agentLogo', 'none']);
-        expect(identityDropdown?.props?.items?.[1]?.title).toBe('en:settingsSession.sessionList.identityDisplayAgentLogoTitle');
-
-        await act(async () => {
-            identityDropdown!.props.onSelect('agentLogo');
-        });
-
-        await expectPersistedSettings({ sessionListIdentityDisplay: 'agentLogo' });
     });
 
     it('exposes the session list active color mode selector', async () => {
@@ -388,44 +251,23 @@ describe('Session settings session list density', () => {
         await expectPersistedSettings({ sessionListActiveColorModeV1: 'attentionOnly' });
     });
 
-    it('exposes the session list attention promotion selector', async () => {
+    it('chooses where Needs you and Working sit with one set of visual tiles', async () => {
+        const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
         const mod = await import('../../../../app/(app)/settings/session');
         const SessionSettingsScreen = mod.default;
 
         const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const dropdowns = screen.findAllByType(DropdownMenu);
-        const attentionPromotionDropdown = dropdowns.find((node: any) =>
-            node.props?.itemTrigger?.itemProps?.testID === 'settings-session-attentionPromotionMode-trigger');
-        expect(attentionPromotionDropdown).toBeTruthy();
-        expect(attentionPromotionDropdown?.props?.selectedId).toBe('attention:global');
-        expect(attentionPromotionDropdown?.props?.itemTrigger?.title).toBe('en:settingsSession.sessionList.attentionPromotionModeTitle');
-        expect(attentionPromotionDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['attention:off', 'attention:global', 'attention:withinGroups']);
+        expect(screen.findAllByType(DropdownMenu).some((node: any) => /attentionPromotionMode|workingPlacementMode/
+            .test(String(node.props?.itemTrigger?.itemProps?.testID)))).toBe(false);
+        const placement = screen.findAllByType(SelectionTiles).find((node: any) =>
+            node.props.testIdPrefix === 'settings-session-attentionPromotionMode');
+        expect(placement?.props.variant).toBe('visual');
+        expect(placement?.props.value).toBe('attention:both');
+        expect(placement?.props.options.map((option: any) => option.id)).toEqual(['attention:both', 'attention:top', 'attention:inPlace']);
 
-        await act(async () => {
-            attentionPromotionDropdown!.props.onSelect('attention:withinGroups');
-        });
+        await act(async () => { placement!.props.onChange('attention:inPlace'); });
 
-        await expectPersistedSettings({ sessionListAttentionPromotionModeV1: 'withinGroups' });
-    });
-
-    it('exposes the session list working placement selector', async () => {
-        const mod = await import('../../../../app/(app)/settings/session');
-        const SessionSettingsScreen = mod.default;
-
-        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
-        const dropdowns = screen.findAllByType(DropdownMenu);
-        const workingPlacementDropdown = dropdowns.find((node: any) =>
-            node.props?.itemTrigger?.itemProps?.testID === 'settings-session-workingPlacementMode-trigger');
-        expect(workingPlacementDropdown).toBeTruthy();
-        expect(workingPlacementDropdown?.props?.selectedId).toBe('working:off');
-        expect(workingPlacementDropdown?.props?.itemTrigger?.title).toBe('en:settingsSession.sessionList.workingPlacementModeTitle');
-        expect(workingPlacementDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['working:off', 'working:global', 'working:withinGroups']);
-
-        await act(async () => {
-            workingPlacementDropdown!.props.onSelect('working:global');
-        });
-
-        await expectPersistedSettings({ sessionListWorkingPlacementModeV1: 'global' });
+        await expectPersistedSettings({ sessionListAttentionPlacementV1: 'inPlace' });
     });
 
     it('offers all layout previews as visible choices and applies the canonical atomic settings delta', async () => {
@@ -441,18 +283,18 @@ describe('Session settings session list density', () => {
         const activeInactive = picker.findByTestId('settings-session-sessionListLayout:layout:active_inactive');
         expect(projects?.props.accessibilityRole).toBe('radio');
         expect(recent?.props.accessibilityRole).toBe('radio');
-        expect(activeInactive?.props['aria-checked']).toBe(true);
+        expect(activeInactive).toBeNull();
+        expect(projects?.props['aria-checked']).toBe(true);
         expect(recent?.props['aria-checked']).toBe(false);
 
         await picker.pressByTestIdAsync('settings-session-sessionListLayout:layout:recent_activity');
 
         await expectPersistedSettings({
-            sessionListSectionModeV1: 'single',
-            sessionListActiveGroupingV1: 'date',
+            sessionListLayoutV1: 'recent_activity',
         });
         expect(account?.settingsWrites).toHaveLength(1);
         expect(account?.settingsWrites[0]).toMatchObject({ expectedVersion: 1, content: { t: 'plain', v: {
-            sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'date',
+            sessionListLayoutV1: 'recent_activity',
         } } });
     });
 });

@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachinePoolViewV1 } from '@happier-dev/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
-import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
@@ -12,6 +14,10 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { checkCollectionFilterValue, readCollectionFilterProperty, removeCollectionFilterCondition } from '@/dev/testkit/harness/collectionFilterDriver';
+
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 installDisconnectedServerSocketBoundary();
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
@@ -32,6 +38,8 @@ const HOME = 'srv_popover_demand';
 // The signed-in Account the Home's machines are reached through: reachability is unknown without it.
 const SCOPE = { serverId: HOME, accountId: 'account-a' };
 const routerPush = vi.hoisted(() => vi.fn());
+const addPathDemand = vi.hoisted(() => vi.fn(() => [{ id: 'thisComputer', runs: 'task' }, { id: 'anotherComputer', runs: 'command' }]));
+const activityBoundary = vi.hoisted(() => ({ real: false }));
 const state = vi.hoisted(() => ({
     groups: [] as ActiveSelectionMachineGroup[],
     managed: {} as Record<string, readonly ManagedMachineV1[]>,
@@ -44,14 +52,18 @@ const state = vi.hoisted(() => ({
 // collection model, the Activity classifier and the working-count projection stay real.
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { push: routerPush } }).module;
+    return createExpoRouterMock({ router: { push: routerPush, navigate: routerPush } }).module;
 });
-vi.mock('@/text', async () => {
+vi.mock('@/text', async (importOriginal) => {
+    const real = await importOriginal<typeof import('@/text')>();
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) => params && 'count' in params ? `${key}:${params.count}`
-        : params && 'team' in params ? `${key}:${params.team}` : key });
+    return createTextModuleMock({ translate: (key, params) => {
+        // The real catalog's contract: a parameterized entry called without its params throws in production.
+        if (!params && typeof real.getTranslationValue(key) === 'function') (real.t as (key: string) => string)(key);
+        return params && 'count' in params ? `${key}:${params.count}${'total' in params ? `/${params.total}` : ''}`
+            : params && 'team' in params ? `${key}:${params.team}` : key;
+    } });
 });
-vi.mock('@/components/ui/lists/Item', () => ({ Item: (props: Record<string, unknown>) => React.createElement('Item', props) }));
 vi.mock('@/components/settings/machines/machinesSettingsViewModel', () => ({
     useMachinesSettingsViewModel: () => ({
         activeServerId: HOME, isLoadingMachines: false, showMachinesGroupedByServer: false,
@@ -65,12 +77,14 @@ vi.mock('@/sync/engine/machines/useMachinePoolProjections', () => ({
     })),
 }));
 vi.mock('@/components/machines/add/useMachineAddPaths', () => ({
-    useMachineAddPaths: () => [{ id: 'thisComputer', runs: 'task' }, { id: 'anotherComputer', runs: 'command' }],
+    useMachineAddPaths: addPathDemand,
     useThisComputerMachineId: () => 'mine',
 }));
-vi.mock('@/activity/source/useActivityAttentionSource', () => ({
-    useActivityAttentionSummarySource: () => state.source,
-}));
+vi.mock('@/activity/source/useActivityAttentionSource', async (importOriginal) => {
+    const real = await importOriginal<typeof import('@/activity/source/useActivityAttentionSource')>();
+    return { ...real, useActivityAttentionSummarySource: () => activityBoundary.real
+        ? real.useActivityAttentionSummarySource() : state.source };
+});
 vi.mock('@/auth/context/AuthContext', () => ({ useAuth: () => ({ refreshFromActiveServer: async () => {} }) }));
 
 function machine(id: string, overrides: Partial<Machine> = {}): Machine {
@@ -117,9 +131,18 @@ const fleet = () => [
         role: 'use', resourceMode: 'plain', accessState: 'ready' } as Machine['access'] }),
 ];
 
-async function renderPopover() {
+async function renderPopover(options?: Parameters<typeof renderScreen>[1], onCommit?: () => void) {
+    // The inventory fixture feeds both its group projection and the canonical
+    // Machine owner. Attention reads current rows there, not retained mock rows.
+    for (const group of state.groups) {
+        if (group.accountScope) await publishMachineInventoryForTest(group.accountScope, group.machines);
+        // The view-model boundary retains these original rows separately from
+        // storage's hydrated projections, so admit their same live arrival too.
+        publishMachineActivityForTest(group.machines);
+    }
     const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
-    return renderScreen(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+    const content = <SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />;
+    return renderScreen(onCommit ? <React.Profiler id="machines-popover" onRender={onCommit}>{content}</React.Profiler> : content, options);
 }
 
 it.each([false, true])('keeps needs-you machines in the open popover demand and releases on background/close (mixed=%s)', async mixed => {
@@ -133,10 +156,12 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
     state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
     state.source = source([]); state.managed = {}; state.pools = [];
     storage.setState({ machineListByServerId: { [HOME]: machines }, machineListStatusByServerId: { [HOME]: 'idle' } });
-    const watches: AbortSignal[] = [];
-    resourceRpc.mockImplementation(async ({ method, signal }: { method: string; signal?: AbortSignal }) => {
-        if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
-            if (signal) watches.push(signal);
+    // A live demand opens the machine's pushed Vitals stream (its source admission), or the legacy watch where a
+    // daemon has no stream; either one is held while the popover is open and released on background or close.
+    const live: Array<Readonly<{ machineId: string; signal: AbortSignal }>> = [];
+    resourceRpc.mockImplementation(async ({ method, signal, machineId }: { method: string; signal?: AbortSignal; machineId: string }) => {
+        if (method === RPC_METHODS.DAEMON_VITALS_WATCH || method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+            if (signal) live.push({ machineId, signal });
             return new Promise(() => {});
         }
         return { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
@@ -145,21 +170,28 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
             series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] } };
     });
     try {
-        const screen = await renderPopover();
+        // The native/DOM geometry boundary places these two meters inside the physical scroller.
+        const rect = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 100 }) };
+        const screen = await renderPopover({ createNodeMock: () => ({ ...rect, getInnerViewRef: () => rect }) });
         await act(async () => { await vi.waitFor(() => {
             const reads = resourceRpc.mock.calls.map(([input]) => input).filter(input => input.method === RPC_METHODS.MACHINES_VITALS_GET);
             expect(reads.map(input => input.machineId).sort()).toEqual(machines.map(row => row.id).sort());
-            expect(watches).toHaveLength(machines.length);
+            expect([...new Set(live.map(entry => entry.machineId))].sort()).toEqual(machines.map(row => row.id).sort());
         }); });
         await act(async () => appVisibility.emit('background'));
-        expect(watches.every(signal => signal.aborted)).toBe(true);
+        expect(live.every(entry => entry.signal.aborted)).toBe(true);
         await act(async () => appVisibility.emit('active'));
         await screen.unmount();
-        expect(watches.every(signal => signal.aborted)).toBe(true);
+        expect(live.every(entry => entry.signal.aborted)).toBe(true);
     } finally {
         machineResourceStore.reset(); resourceRpc.mockReset(); await connection.dispose();
     }
 });
+
+/** The field a test types into: the component instance under that test id that takes text. */
+function typing(screen: Awaited<ReturnType<typeof renderPopover>>, testID: string): (text: string) => void {
+    return screen.findAll(node => node.props?.testID === testID && typeof node.props?.onChangeText === 'function')[0]!.props.onChangeText;
+}
 
 async function labels(screen: Awaited<ReturnType<typeof renderPopover>>) {
     const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
@@ -167,12 +199,83 @@ async function labels(screen: Awaited<ReturnType<typeof renderPopover>>) {
 }
 
 describe('SidebarMachinesPopoverContent', () => {
-    beforeEach(() => {
+    let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
+    beforeEach(async () => {
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://popover-content.test', serverIdentityId: HOME });
         routerPush.mockClear();
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: fleet() }];
         state.managed = { [HOME]: [pending] };
         state.pools = [pool];
         state.source = source([workingOn('s1', 'mine'), workingOn('s2', 'mine'), workingOn('s3', 'shared')]);
+    });
+    afterEach(async () => {
+        standardCleanup();
+        machineResourceStore.reset(); resourceRpc.mockReset();
+        await connection.dispose();
+    });
+
+    it('projects fleet presence once per body render, including activity arrivals', async () => {
+        const collection = await import('@/components/settings/machines/collection/useMachineCollection');
+        const body = vi.spyOn(collection, 'useMachineCollection');
+        const projection = vi.spyOn(collection, 'useMachineCollectionPresenceRows');
+        try {
+            state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+                machines: Array.from({ length: 40 }, (_, index) => machine(`presence-${index}`)) }];
+            state.managed = {}; state.pools = []; state.source = source([]);
+            await renderPopover();
+            expect(body.mock.calls.length).toBeGreaterThan(0);
+            expect(projection).toHaveBeenCalledTimes(body.mock.calls.length);
+            body.mockClear(); projection.mockClear();
+            await act(async () => publishMachineActivityForTest([state.groups[0]!.machines[0]!], { active: false, activeAt: 1 }));
+            expect(body.mock.calls.length).toBeGreaterThan(0);
+            expect(projection).toHaveBeenCalledTimes(body.mock.calls.length);
+        } finally { body.mockRestore(); projection.mockRestore(); }
+    });
+
+    it('builds zero condition facts per plain-search keystroke for online and offline candidates', async () => {
+        const adapter = await import('@/components/settings/machines/collection/machineColumnAdapter');
+        const facts = vi.spyOn(adapter, 'machineColumnFacts');
+        try {
+            state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+                machines: Array.from({ length: 40 }, (_, index) => machine(`search-${index}`, index < 30 ? {} : { active: false, activeAt: 1 })) }];
+            state.managed = {}; state.pools = []; state.source = source([]);
+            const screen = await renderPopover();
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            facts.mockClear();
+            for (const query of ['s', 'se', 'search-3']) {
+                await act(async () => typing(screen, 'sidebar-machines-search-header')(query));
+                expect(facts).toHaveBeenCalledTimes(0);
+            }
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.search-3`)).toBeTruthy();
+            expect(screen.findByTestId('sidebar-machines-search-offline')).toBeTruthy();
+            await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+            expect(facts.mock.calls.length).toBeGreaterThan(0);
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.search-3`)).toBeNull();
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.search-30`)).toBeTruthy();
+        } finally { facts.mockRestore(); }
+    });
+
+    it('does zero retained-query title matches while the offline fold is collapsed', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+            machines: Array.from({ length: 40 }, (_, index) => machine(`fold-${index}`, { active: false, activeAt: 1 + index })) }];
+        state.managed = {}; state.pools = []; state.source = source([]);
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+        await act(async () => typing(screen, 'sidebar-machines-offline.search')('fold-3'));
+        const lowercase = vi.spyOn(String.prototype, 'toLocaleLowerCase');
+        const titleMatches = () => lowercase.mock.contexts.filter(value => String(value).startsWith('fold-') && String(value) !== 'fold-3').length;
+        try {
+            await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+            expect(titleMatches()).toBe(0);
+            lowercase.mockClear();
+            await act(async () => publishMachineActivityForTest([state.groups[0]!.machines[0]!], { active: false, activeAt: 100 }));
+            expect(titleMatches()).toBe(0);
+            await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+            expect(titleMatches()).toBeGreaterThan(0);
+            expect(screen.findByTestId('sidebar-machines-offline.search')?.props.value).toBe('fold-3');
+            expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:fold-39`)).toBeTruthy();
+            expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:fold-0`)).toBeNull();
+        } finally { lowercase.mockRestore(); }
     });
 
     it('lists the machine collection groups the list column shows, then pools', async () => {
@@ -188,24 +291,237 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId(`settings.machinePools.row.${HOME}.${pool.pool.id}`)).toBeTruthy();
     });
 
-    it("says what each machine is doing from the Activity classifier's per-machine count", async () => {
+    it('filters held machines by kind and status through the shared menu without offering unsupported facts', async () => {
         const screen = await renderPopover();
-        // The work word sits on the name's line (the row's title meta), never in the detail slot that centres
-        // against the strip beneath the name.
-        const meta = (id: string) => (screen.findByTestId(`sidebar-machines-row.${HOME}.${id}`)?.props.titleMeta as React.ReactElement<{ children: unknown }> | undefined)?.props.children;
-        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)?.props.titleAccessory).toBeTruthy();
-        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)?.props.detail).toBeUndefined();
-        expect(meta('mine')).toBe('machineDetailPage.work.working:2');
-        expect(meta('shared')).toBe('machineDetailPage.work.working:1');
-        // Offline says why, never "No work": one quiet line under the name, where an online row has its strip
-        // (MPG-18), so a long presence sentence never wraps the name's line.
-        const edge = screen.findByTestId(`sidebar-machines-row.${HOME}.edge`)?.props;
-        expect(edge?.titleMeta).toBeUndefined();
-        expect((edge?.subtitle as React.ReactElement<{ children: unknown }> | undefined)?.props.children)
-            .toEqual(expect.stringMatching(/./));
-        expect((edge?.subtitle as React.ReactElement<{ children: unknown }> | undefined)?.props.children)
-            .not.toBe('machineDetailPage.work.none');
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        const trigger = 'sidebar-machines-filter-open';
+        expect(readCollectionFilterProperty(screen.root, trigger, 'kind')).toBeDefined();
+        expect(readCollectionFilterProperty(screen.root, trigger, 'status')).toBeDefined();
+        expect(readCollectionFilterProperty(screen.root, trigger, 'home')).toBeUndefined();
+        expect(readCollectionFilterProperty(screen.root, trigger, 'pool')).toBeUndefined();
+        await checkCollectionFilterValue(screen.root, trigger, 'kind', 'machine');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.${pending.id}`)).toBeNull();
+        await checkCollectionFilterValue(screen.root, trigger, 'status', 'offline');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.edge`)).toBeTruthy();
+        await removeCollectionFilterCondition(screen.root, trigger, 'status');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
+    });
+
+    it('opens search and its status filter while a machine is offline', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('mine'), machine('away', { active: false, activeAt: 1 }),
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        expect(screen.findByTestId('sidebar-machines-search-header')).toBeTruthy();
+        await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.away`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
+    });
+
+    it('keeps offline and zero-metric roster marks quiet while their row shells still measure', async () => {
+        const { MachineResourceLiveDemand } = await import('@/sync/domains/machines/resources/useMachineResourceLiveDemand');
+        const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
+        const machines = [
+            machine('meter-online'), machine('meter-offline', { active: false, activeAt: 1 }),
+        ];
+        state.groups = [{ ...state.groups[0]!, machines }];
+        state.managed = {}; state.pools = [];
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: [] }));
+        let shellProbes = 0;
+        let contentHeight = 640;
+        const marks = new Map<object, ReturnType<typeof vi.fn>>();
+        const content = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: contentHeight }) };
+        const screen = await renderPopover({ createNodeMock: element => {
+            const testID = element.props.testID;
+            if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content };
+            if (typeof testID === 'string' && testID.startsWith('sidebar-machines-row-window.')) {
+                return { getBoundingClientRect: () => { shellProbes++; return { left: 0, top: 0, width: 360, height: 60 }; } };
+            }
+            if (element.props.collapsable !== false) return null;
+            const probe = vi.fn(() => ({ left: 0, top: 16, width: 24, height: 24 }));
+            const node = { getBoundingClientRect: probe };
+            marks.set(node, probe);
+            return node;
+        } });
+        try {
+            const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
+            const layout = () => act(async () => {
+                list.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 300 } } });
+                list.props.onContentSizeChange?.(360, ++contentHeight);
+            });
+            await layout();
+            const row = (id: string) => screen.root.findAll(node => node.props?.testID === `sidebar-machines-row.${HOME}.${id}`)[0]!;
+            const anchor = () => row('meter-online').findByType(MachineResourceLiveDemand);
+            const markNode = anchor().props.viewportRef.current;
+            const measure = marks.get(markNode)!;
+            expect(measure).toBeDefined();
+            expect(shellProbes).toBeGreaterThan(0);
+            expect(measure).not.toHaveBeenCalled();
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
+            expect(anchor().props.viewportRef.current).toBe(markNode);
+            expect(measure).toHaveBeenCalled();
+
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+            const offline = row('meter-offline').findByType(MachineResourceLiveDemand);
+            const offlineProbe = marks.get(offline.props.viewportRef.current)!;
+            expect(offlineProbe).toBeDefined();
+            const before = shellProbes;
+            await layout();
+            expect(shellProbes).toBeGreaterThan(before);
+            expect(offlineProbe).not.toHaveBeenCalled();
+        } finally { await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics })); }
+    });
+
+    it('does no Session classification while search shows only an offline Machine', async () => {
+        const activity = await import('@/activity/source/buildActivityOverviewFromSource');
+        const walk = activity.forEachActivitySummaryCandidate;
+        let visits = 0;
+        const projection = vi.spyOn(activity, 'forEachActivitySummaryCandidate').mockImplementation((params, visit) =>
+            walk(params, candidate => { visits++; visit(candidate); }));
+        const machines = Array.from({ length: 400 }, (_, index) => machine(index === 0 ? 'mine' : `worker-${index}`));
+        machines[1] = machine('away', { active: false, activeAt: 1 });
+        state.groups = [{ ...state.groups[0]!, machines }];
+        state.managed = {}; state.pools = [];
+        const sessions = Array.from({ length: 2_000 }, (_, index) => workingOn(`working-${index}`, machines[index % 400]!.id));
+        const publish = (next: readonly Session[]) => storage.getState().applyServerScopedSessionListRows(
+            HOME, next.map(session => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'append' });
+        activityBoundary.real = true;
+        try {
+            await act(async () => {
+                storage.setState({ isDataReady: true });
+                publish(sessions);
+            });
+            const screen = await renderPopover();
+            expect(visits).toBeGreaterThanOrEqual(2_000);
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.away`)).toBeTruthy();
+            visits = 0;
+            await act(async () => publish([{ ...sessions[0]!, seq: 3, thinking: false }]));
+            const offlineVisits = visits;
+            await removeCollectionFilterCondition(screen.root, 'sidebar-machines-filter-open', 'status');
+            await act(async () => typing(screen, 'sidebar-machines-search-header')('mine'));
+            const onlineId = `sidebar-machines-row.${HOME}.mine`;
+            expect(screen.getTextContent()).toContain('machineDetailPage.work.working:4');
+            expect(screen.findByTestId(onlineId)?.props.accessibilityLabel).toContain('machineDetailPage.work.working:4');
+            expect(offlineVisits).toBe(0);
+        } finally {
+            activityBoundary.real = false;
+            projection.mockRestore();
+        }
+    });
+
+    it('keeps the recovery row accessible after the last active creation moves to Archive', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [] }];
+        state.pools = [];
+        state.source = source([]);
+        const screen = await renderPopover();
+        const row = `sidebar-machines-row-window.managed:${HOME}:${pending.id}`;
+        expect(screen.findByTestId(row)).toBeTruthy();
+        const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+        state.managed = { [HOME]: [{ ...pending, allocation: 'confirmed-absent', desired: 'delete', archivedAt: 1 }] };
+        await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        expect(screen.findByTestId(row)).toBeTruthy();
+        expect(await labels(screen)).toContain('managedCleanup.archiveTitle');
+    });
+
+    it("says what each machine is doing from the Activity classifier's per-machine count, and folds offline machines", async () => {
+        const screen = await renderPopover();
+        const { Item } = await import('@/components/ui/lists/Item');
+        const row = (id: string) => screen.findAllByType(Item).find(node => node.props.testID === `sidebar-machines-row.${HOME}.${id}`);
+        // The second line says what the machine is (This computer) and what it is doing (round 3).
+        const line = (id: string) => (row(id)?.props.subtitle as React.ReactElement<{ children: unknown }> | undefined)?.props.children;
+        expect(line('mine')).toBe('settingsMachines.thisComputerTitle · machineDetailPage.work.working:2');
+        expect(line('shared')).toBe('machineDetailPage.work.working:1');
+        // An offline machine is not a row: it is counted in the one fold pinned under the list.
+        expect(row('edge')).toBeUndefined();
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')).toBeTruthy();
         expect(screen.findByTestId('sidebar-machines-working')?.props.children).toBe('machineDetailPage.work.working:3');
+    });
+
+    it('opens the offline fold as a short window with type-to-find, the rest left to All machines', async () => {
+        const offline = Array.from({ length: 9 }, (_, index) => machine(`away-${index}`, { active: false, activeAt: 1_000 + index }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [machine('mine'), ...offline] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        const toggle = screen.findByTestId('sidebar-machines-offline.toggle')!;
+        expect(toggle.props.accessibilityLabel).toContain('allMachines.offlineCount:9');
+        expect(screen.findByTestId('sidebar-machines-offline.window')).toBeNull();
+        await act(async () => { toggle.props.onPress(); });
+        // One instance per row (the pressable's host nodes repeat its test id).
+        const rows = () => [...new Map(screen.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.startsWith('sidebar-machines-offline.row.')
+            && typeof node.props?.onPress === 'function').map(node => [node.props.testID as string, node] as const)).values()];
+        // Never every offline machine at rest: the newest few, then where the rest are.
+        expect(rows()).toHaveLength(7);
+        expect(rows()[0]!.props.testID).toBe(`sidebar-machines-offline.row.machine:${HOME}:away-8`);
+        expect(screen.findByTestId('sidebar-machines-offline.all')).toBeTruthy();
+        await act(async () => { typing(screen, 'sidebar-machines-offline.search')('away-3'); });
+        expect(rows().map(node => node.props.testID)).toEqual([`sidebar-machines-offline.row.machine:${HOME}:away-3`]);
+        await act(async () => { rows()[0]!.props.onPress(); });
+        await vi.waitFor(() => expect(routerPush).toHaveBeenLastCalledWith(`/machines/away-3?serverId=${HOME}`));
+    });
+
+    it('searches the online machines in place of the head, and points to the offline ones that match', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('nl2'), machine('nl3'), machine('mac3'), machine('nl-old', { active: false, activeAt: 1 }),
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        expect(screen.findByTestId('sidebar-machines-search-header')).toBeTruthy();
+        expect(screen.findByTestId('sidebar-machines-presence')).toBeNull();
+        await act(async () => { typing(screen, 'sidebar-machines-search-header')('nl'); });
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.nl2`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.nl3`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mac3`)).toBeNull();
+        // The offline match opens the fold with the same words.
+        await act(async () => { screen.findByTestId('sidebar-machines-search-offline')!.props.onPress(); });
+        expect(screen.findByTestId('sidebar-machines-search-header')).toBeNull();
+        expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:nl-old`)).toBeTruthy();
+    });
+
+    it('counts each searched section against its own machines, not the whole fleet', async () => {
+        const shared = (id: string) => machine(id, { isShared: true, access: { custodian: { accountId: 'alice', displayName: 'Alice' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' } as Machine['access'] });
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('nl2'), machine('nl3'), machine('mac3'), shared('nl-shared'),
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        await act(async () => { typing(screen, 'sidebar-machines-search-header')('nl'); });
+        const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
+        const counts = screen.findAllByType(CollectionListGroupLabel).map(node => node.props.count);
+        expect(counts.sort()).toEqual(['allMachines.matchCount:1/1', 'allMachines.matchCount:2/3']);
+    });
+
+    it('names the columns only while a listed machine is online to show them', async () => {
+        const { MachineSummaryColumnCaptions } = await import('@/components/machines/summary/MachineSummaryStrip');
+        resourceRpc.mockImplementation(() => new Promise(() => {}));
+        try {
+            const online = await renderPopover();
+            expect(online.findAllByType(MachineSummaryColumnCaptions).length).toBeGreaterThan(0);
+            await online.unmount();
+            // Every machine away: no group is listed, so no column promises CPU, Memory or Disk.
+            state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+                machine('edge', { active: false, activeAt: 1 }), machine('old', { active: false, activeAt: 2 }),
+            ] }];
+            state.managed = {};
+            const offline = await renderPopover();
+            expect(offline.findByTestId('sidebar-machines-offline.toggle')).toBeTruthy();
+            expect(offline.findAllByType(MachineSummaryColumnCaptions)).toHaveLength(0);
+        } finally {
+            machineResourceStore.reset(); resourceRpc.mockReset();
+        }
     });
 
     it('opens a machine and All machines through the rail door', async () => {
@@ -217,20 +533,364 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(routerPush).toHaveBeenLastCalledWith('/machines');
     });
 
-    it('titles the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
+    it('shows a pending retained-summary refresh again when search closes', async () => {
+        const screen = await renderPopover();
+        const key = { ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' as const };
+        const snapshot = { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+            cpu: { reported: true, busyPct: 20 }, memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20,
+                pressure: { level: 'calm', source: 'psi' } }, disk: { reported: true, volumes: [] },
+            network: { reported: true, rxBps: 12, txBps: 3 } }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        resourceRpc.mockResolvedValue(snapshot);
+        await act(async () => machineResourceStore.read(key));
+        const pending = createDeferred<typeof snapshot>();
+        resourceRpc.mockReturnValueOnce(pending.promise);
+        let refresh: Promise<void> | undefined;
+        const spinner = () => screen.findByTestId('sidebar-machines-refreshing');
+        try {
+            await act(async () => { refresh = machineResourceStore.read(key); });
+            expect(spinner()).not.toBeNull();
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            expect(spinner()).toBeNull();
+            await screen.pressByTestIdAsync('sidebar-machines-search-close');
+            expect(spinner()).not.toBeNull();
+            await act(async () => { pending.resolve(snapshot); await refresh; });
+            expect(spinner()).toBeNull();
+        } finally {
+            pending.resolve(snapshot);
+            await refresh;
+        }
+    });
+
+    function attentionFleet() {
+        return Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
+            ...(index === 2 ? { presenceProtocolVersion: 1 as const } : {}),
+            daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+                attention: index < 40 ? { level: 'needs_you', reasons: [{ kind: 'memory_pressure', key: 'memory',
+                    level: 'needs_you', metric: 'memory', pressure: 'critical', swapping: true, since: index + 1 }] }
+                    : { level: 'calm', reasons: [] } } },
+        }));
+    }
+
+    it('holds the accessible fleet title across search edits on a 400-Machine roster', async () => {
+        const attention = await import('@/sync/domains/machines/resources/useMachineAttention');
+        const readAttention = attention.useMachineAttention;
+        let projection: ReturnType<typeof readAttention> | undefined;
+        const project = vi.spyOn(attention, 'useMachineAttention').mockImplementation(groups => {
+            projection = readAttention(groups);
+            return projection;
+        });
+        const sentences = await import('@/components/machines/summary/machineResourceSentences');
+        const fleetTitle = vi.spyOn(sentences, 'describeFleetTitle');
+        const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+        const reachable = vi.spyOn(reachability, 'isMachineReachable');
+        const machines = attentionFleet();
+        const stringify = JSON.stringify;
+        let encodedTargets = 0;
+        let encodedIds = 0;
+        const encode = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args: unknown[]) => {
+            if (Array.isArray(value) && value.length === 1 && Array.isArray(value[0]?.machineIds) && 'accountScope' in value[0]) {
+                encodedTargets++;
+                encodedIds += value[0].machineIds.length;
+            }
+            return Reflect.apply(stringify, JSON, [value, ...args]);
+        });
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.source = source([]);
+        try {
+            const screen = await renderPopover();
+            const readTitle = () => screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content'
+                && typeof node.props?.accessibilityLabel === 'string')[0]?.props.accessibilityLabel;
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            reachable.mockClear();
+            await act(async () => storage.getState().applyMachineActivityUpdates(
+                [{ id: 'worker-399', active: true, activeAt: Date.now() + 1 }],
+                { sourceServerId: HOME, sourceAccountId: SCOPE.accountId }));
+            const visits = reachable.mock.calls.map(([, row]) => row?.id);
+            expect({ visits: visits.length, machineIds: [...new Set(visits)].slice(0, 3) })
+                .toEqual({ visits: 1, machineIds: ['worker-399'] });
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            const publishPresence = (active: boolean, activeAt: number) => storage.getState().applyMachineActivityUpdates(
+                [{ id: 'worker-2', active, activeAt }], { sourceServerId: HOME, sourceAccountId: SCOPE.accountId });
+            await act(async () => publishPresence(false, Date.now() + 2));
+            expect(readTitle()).toBe('machineAttention.fleet.count:39');
+            expect(screen.findByTestId(`sidebar-machines-needs-you.${HOME}.worker-2.header`)).toBeNull();
+            await act(async () => publishPresence(true, Date.now() + 3));
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            const attentionHeader = () => screen.findByTestId(`sidebar-machines-needs-you.${HOME}.worker-2.header`);
+            const uniqueName = attentionHeader()?.props.accessibilityLabel;
+            expect(uniqueName).toContain('worker-2');
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            fleetTitle.mockClear();
+            expect(encodedIds).toBeGreaterThanOrEqual(400);
+            encodedTargets = 0;
+            encodedIds = 0;
+            for (const query of ['w', 'wo', 'worker-399']) await act(async () => typing(screen, 'sidebar-machines-search-header')(query));
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            expect(fleetTitle).toHaveBeenCalledTimes(0);
+            expect({ encodedTargets, encodedIds }).toEqual({ encodedTargets: 0, encodedIds: 0 });
+
+            const scope = { sourceServerId: HOME, sourceAccountId: SCOPE.accountId };
+            const original = storage.getState().machineRecordsByServerId[HOME]!['worker-0']!;
+            const initialProjection = projection!;
+            reachable.mockClear();
+            const metadata = { ...original, metadataVersion: original.metadataVersion + 1,
+                metadata: { ...original.metadata!, happyCliVersion: 'unrelated-worker-version' } };
+            await act(async () => storage.getState().applyMachines([metadata], false, scope));
+            const metadataVisits = reachable.mock.calls.map(([, row]) => row?.id);
+            expect(projection).toBe(initialProjection);
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+
+            const changed = { ...metadata, daemonStateVersion: metadata.daemonStateVersion + 1, daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
+            reachable.mockClear();
+            await act(async () => storage.getState().applyMachines([changed], false, scope));
+            const reasonVisits = reachable.mock.calls.map(([, row]) => row?.id);
+            const replaced = projection!.entries.filter((entry, index) => entry !== initialProjection.entries[index]).map(entry => entry.machineId);
+            expect(readTitle()).toBe('machineAttention.fleet.count:39');
+            expect(encodedTargets).toBe(0);
+            expect({ metadataVisits: metadataVisits.length, reasonVisits: reasonVisits.length, replaced })
+                .toEqual({ metadataVisits: 1, reasonVisits: 1, replaced: ['worker-0'] });
+            expect(new Set([...metadataVisits, ...reasonVisits])).toEqual(new Set(['worker-0']));
+
+            const joined = machine('worker-399-new', { daemonState: machines[399]!.daemonState,
+                metadata: { ...machines[2]!.metadata!, displayName: 'worker-2' } });
+            const next = [changed, ...machines.slice(2, 399), joined];
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399`)).not.toBeNull();
+            await act(async () => {
+                await publishMachineInventoryForTest(SCOPE, next);
+                publishMachineActivityForTest(next);
+            });
+            state.groups = [{ ...state.groups[0]!, machines: next }];
+            const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+            await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+            expect(readTitle()).toBe('machineAttention.fleet.count:38');
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399`)).toBeNull();
+            await act(async () => typing(screen, 'sidebar-machines-search-header')('worker-2'));
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399-new`)).not.toBeNull();
+            await screen.pressByTestIdAsync('sidebar-machines-search-close');
+            expect(attentionHeader()?.props.accessibilityLabel).toContain('worker-2');
+            expect(attentionHeader()?.props.accessibilityLabel).not.toBe(uniqueName);
+        } finally {
+            encode.mockRestore();
+            fleetTitle.mockRestore();
+            reachable.mockRestore();
+            project.mockRestore();
+        }
+    });
+
+    it('selects one latest guard action across 400 entries and skips guard selection during search', async () => {
+        const attention = await import('@/sync/domains/machines/resources/useMachineAttention');
+        const read = attention.useMachineAttention;
+        const wrapped = new WeakMap<ReturnType<typeof read>['entries'], ReturnType<typeof read>['entries']>();
+        let visits = 0;
+        const instrument = vi.spyOn(attention, 'useMachineAttention').mockImplementation(groups => {
+            const result = read(groups);
+            let entries = wrapped.get(result.entries);
+            if (!entries) {
+                entries = [...result.entries];
+                // Count direct traversals of the held roster; all selection and presentation stay real.
+                Object.defineProperty(entries, Symbol.iterator, { value: function* () {
+                    for (const entry of result.entries) {
+                        visits++;
+                        yield entry;
+                    }
+                } });
+                wrapped.set(result.entries, entries);
+            }
+            return { ...result, entries };
+        });
+        const at = Date.now();
+        const machines = Array.from({ length: 400 }, (_, index) => machine(`guard-${index}`, {
+            daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] },
+                ...(index > 397 ? { lastAutomaticAction: { at: at + index, kind: 'stopped_session',
+                    entryId: `guard-action-${index}`, undoable: true, facts: { rule: 'idle_sessions' } } } : {}) } },
+        }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.source = source([]);
+        try {
+            const screen = await renderPopover();
+            const undoId = `sidebar-machines-guard.${HOME}.guard-399.undo`;
+            expect(screen.findByTestId(undoId)).not.toBeNull();
+            expect(visits).toBe(400);
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            expect(screen.findByTestId(undoId)).toBeNull();
+            visits = 0;
+            const latestMachine = machines[399]!;
+            await act(async () => publishMachineInventoryForTest(SCOPE, [...machines.slice(0, -1), { ...latestMachine, daemonStateVersion: 2,
+                daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } }]));
+            expect(visits).toBe(0);
+            await screen.pressByTestIdAsync('sidebar-machines-search-close');
+            expect(screen.findByTestId(`sidebar-machines-guard.${HOME}.guard-398.undo`)).not.toBeNull();
+        } finally { instrument.mockRestore(); }
+    });
+
+    it('names the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
             attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
                 nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] } };
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
             machines: [machine('mine', { daemonState: { resources } as never }), machine('other')] }];
         const screen = await renderPopover();
-        expect(screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content' && typeof node.props?.title === 'string')[0]?.props.title)
+        // The head has no title (round 3); the sentence stays the popover's accessible name.
+        expect(screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content' && typeof node.props?.accessibilityLabel === 'string')[0]?.props.accessibilityLabel)
             .toContain('machineAttention.phrases.memoryCritical');
         expect(screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine`)).toBeTruthy();
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.other`)).toBeTruthy();
         await act(async () => { screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine.action`)!.props.onPress(); });
         expect(routerPush).toHaveBeenLastCalledWith(`/machines/mine?serverId=${HOME}&tab=processes&sort=memory`);
+        await act(async () => { screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine.open`)!.props.onPress(); });
+        expect(routerPush).toHaveBeenLastCalledWith(`/machines/mine?serverId=${HOME}`);
+    });
+
+    it('reads meters only for the open Needs you row: a folded row wakes on no summary publication until it opens', async () => {
+        const resources = (cores: number) => ({ v: 1, vitals: { state: 'reporting' }, host: { logicalCores: cores, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
+            attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
+                nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] } });
+        const urgent = ['first', 'second', 'third', 'fourth'].map(id => machine(id, { daemonState: { resources: resources(8) } as never }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: urgent }];
+        state.managed = {}; state.pools = []; state.source = source([]);
+        let commits = 0;
+        const screen = await renderPopover(undefined, () => { commits += 1; });
+        await act(async () => {});
+        const readings = () => screen.findAll(node => typeof node.props?.testID === 'string'
+            && /^sidebar-machines-needs-you\..*\.readings$/.test(node.props.testID)).map(node => node.props.testID as string);
+        const opened = new Set(readings());
+        expect(opened.size).toBe(1);
+        const folded = urgent.map(row => row.id).filter(id => !opened.has(`sidebar-machines-needs-you.${HOME}.${id}.readings`));
+        expect(folded).toHaveLength(3);
+        // Another surface reading a folded machine's summary publishes it; no folded row observes meters, so nothing wakes.
+        resourceRpc.mockImplementation(async () => ({ state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+            cpu: { reported: false, reason: 'unavailable' }, memory: { reported: false, reason: 'unavailable' },
+            disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] } }));
+        const summaryKey = (id: string) => ({ serverId: HOME, expectedAccountId: SCOPE.accountId, machineId: id, view: 'summary' as const });
+        await act(async () => { await Promise.all(folded.map(id => machineResourceStore.read(summaryKey(id)))); });
+        expect(folded.map(id => machineResourceStore.getState(summaryKey(id)).status)).toEqual(['ready', 'ready', 'ready']);
+        const before = commits;
+        act(() => { for (const id of folded) machineResourceStore.setPublishedHost(summaryKey(id), { logicalCores: 32, memoryTotalBytes: 2 ** 35, bootedAt: 2 }); });
+        expect(folded.every(id => machineResourceStore.getState(summaryKey(id)).host?.logicalCores === 32)).toBe(true);
+        expect(commits - before).toBe(0);
+        // Opening a folded row draws its readings, with its Actions; folding it again puts the meters away.
+        const header = `sidebar-machines-needs-you.${HOME}.${folded[0]}.header`;
+        await act(async () => { screen.findAll(node => node.props?.testID === header && typeof node.props?.onPress === 'function')[0]!.props.onPress(); });
+        expect(readings()).toContain(`sidebar-machines-needs-you.${HOME}.${folded[0]}.readings`);
+        expect(screen.findByTestId(`sidebar-machines-needs-you.${HOME}.${folded[0]}.open`)).toBeTruthy();
+        await act(async () => { screen.findAll(node => node.props?.testID === header && typeof node.props?.onPress === 'function')[0]!.props.onPress(); });
+        expect(readings()).not.toContain(`sidebar-machines-needs-you.${HOME}.${folded[0]}.readings`);
+        expect(new Set(readings())).toEqual(opened);
+    });
+
+    it('windows 40 attention rows inside a 400-Machine roster and restores disclosure after scrolling', async () => {
+        const machines = attentionFleet();
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.source = source([]);
+        const contentHeight = 400 * 64;
+        const viewportHeight = 400;
+        let originReads = 0;
+        let shellReads = 0;
+        let offset = 0;
+        let height = contentHeight;
+        const content = { getBoundingClientRect: () => {
+            originReads++;
+            return { left: 0, top: -offset, width: 360, height };
+        } };
+        const screen = await renderPopover({ createNodeMock: (element: { props?: { testID?: unknown } }) => {
+            const testID = element.props?.testID;
+            if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content, scrollTo() {} };
+            if (typeof testID !== 'string' || (!testID.startsWith('sidebar-machines-needs-you-window.')
+                && !testID.startsWith('sidebar-machines-row-window.'))) return null;
+            const index = Number(/worker-(\d+)$/.exec(testID)?.[1]);
+            return { getBoundingClientRect: () => {
+                shellReads++;
+                const top = index === 0 ? 32 : 32 + 160 + (index - 1) * 64 + (index > 1 ? height - contentHeight : 0);
+                return { left: 0, top: top - offset, width: 360, height: index === 0 ? 160 : 64 };
+            } };
+        } });
+        const attachReads = { origin: originReads, shells: shellReads };
+        originReads = 0; shellReads = 0;
+        const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
+        await act(async () => {
+            list.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: viewportHeight } } });
+            list.props.onContentSizeChange?.(360, contentHeight);
+        });
+        const layoutReads = { origin: originReads, shells: shellReads };
+        const built = () => [...new Set(screen.findAll(node => typeof node.props?.testID === 'string'
+            && node.props.testID.startsWith(`sidebar-machines-needs-you.${HOME}.worker-`) && node.props.testID.endsWith('.header')
+            && typeof node.props?.onPress === 'function').map(node => node.props.testID as string))];
+        const scroll = (y: number) => act(async () => {
+            offset = y;
+            list.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y },
+                contentSize: { width: 360, height }, layoutMeasurement: { width: 360, height: viewportHeight } } });
+        });
+        const id = (index: number) => `sidebar-machines-needs-you.${HOME}.worker-${index}`;
+        expect(screen.getTextContent()).toContain('40');
+        const initial = built();
+        expect(initial).toHaveLength(12);
+        expect(initial.slice(0, 3)).toEqual([`${id(0)}.header`, `${id(1)}.header`, `${id(2)}.header`]);
+        expect(screen.findByTestId(`${id(0)}.readings`)).not.toBeNull();
+        const second = screen.findAll(node => node.props?.testID === `${id(1)}.header` && typeof node.props?.onPress === 'function')[0]!;
+        await act(async () => { second.props.onPress(); });
+        expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
+        originReads = 0; shellReads = 0;
+        await act(async () => { height += 80; list.props.onContentSizeChange?.(360, height); });
+        const expansionReads = { origin: originReads, shells: shellReads };
+        await scroll(2_000);
+        expect(built()).toContain(`${id(39)}.header`);
+        expect(built()).not.toContain(`${id(1)}.header`);
+        expect(screen.findByTestId(`${id(1)}.readings`)).toBeNull();
+        await scroll(0);
+        expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('40');
+        await screen.pressByTestIdAsync(`${id(1)}.open`);
+        expect(routerPush).toHaveBeenLastCalledWith(`/machines/worker-1?serverId=${HOME}`);
+        expect({ attachReads, layoutReads, expansionReads }).toEqual({
+            attachReads: { origin: 1, shells: 402 },
+            layoutReads: { origin: 1, shells: 402 },
+            expansionReads: { origin: 1, shells: 402 },
+        });
+    });
+
+    it('builds only the rows near its scrolled list for a census-sized fleet, and builds later rows as it scrolls', async () => {
+        const census = Array.from({ length: 120 }, (_, index) => machine(`census-${index}`));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: census }];
+        state.managed = {};
+        state.pools = [];
+        // The DOM geometry boundary: each row's shell stands 60px under the one before it, in creation (list) order.
+        let placed = 0;
+        const content = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: 120 * 60 }) };
+        const screen = await renderPopover({ createNodeMock: (element: { props?: { testID?: unknown } }) => {
+            const testID = typeof element.props?.testID === 'string' ? element.props.testID : '';
+            if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content, scrollTo() {} };
+            if (testID.startsWith('sidebar-machines-row-window.')) {
+                const top = 60 * placed++;
+                return { getBoundingClientRect: () => ({ left: 0, top, width: 360, height: 60 }) };
+            }
+            return null;
+        } });
+        const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
+        await act(async () => { list.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 400 } } }); });
+        await act(async () => { list.props.onContentSizeChange?.(360, 120 * 60); });
+        await act(async () => {});
+        const built = () => new Set(screen.findAll(node => typeof node.props?.testID === 'string'
+            && node.props.testID.startsWith(`sidebar-machines-row.${HOME}.census-`) && typeof node.props?.onPress === 'function')
+            .map(node => node.props.testID as string));
+        // A data-sized roster never mounts every row: what is built is bounded by the list's viewport.
+        const top = built();
+        expect(top.size).toBeGreaterThan(0);
+        expect(top.size).toBeLessThan(census.length / 3);
+        // Scrolled far down, the rows there are built and the ones it left are put away (their height holds their place).
+        await act(async () => { list.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 3000 },
+            contentSize: { width: 360, height: 120 * 60 }, layoutMeasurement: { width: 360, height: 400 } } }); });
+        await act(async () => {});
+        const scrolled = built();
+        expect(scrolled.size).toBeGreaterThan(0);
+        expect(scrolled.size).toBeLessThan(census.length / 3);
+        expect([...scrolled].some(id => !top.has(id))).toBe(true);
+        expect([...top].some(id => !scrolled.has(id))).toBe(true);
     });
 
     it('has no All machines link with exactly one machine', async () => {
@@ -239,6 +899,22 @@ describe('SidebarMachinesPopoverContent', () => {
         const screen = await renderPopover();
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
         expect(screen.findByTestId('sidebar-machines-all')).toBeNull();
+    });
+
+    it('does not request Add paths for a populated popover or for a later inventory change', async () => {
+        const machines = Array.from({ length: 100 }, (_, index) => machine(`fleet-${index}`));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.managed = {};
+        addPathDemand.mockClear();
+        const screen = await renderPopover();
+        expect(screen.findByTestId('sidebar-machines-add-machine')).not.toBeNull();
+        expect(screen.findByTestId('sidebar-machines-add-pool')).not.toBeNull();
+        const renamed = { ...machines[0]!, metadata: { ...machines[0]!.metadata!, displayName: 'Renamed' } };
+        state.groups = [{ ...state.groups[0]!, machines: [renamed, ...machines.slice(1)] }];
+        await publishMachineInventoryForTest(SCOPE, state.groups[0]!.machines);
+        const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+        await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        expect(addPathDemand).toHaveBeenCalledTimes(0);
     });
 
     it('invites adding this computer when there is no machine', async () => {
@@ -261,4 +937,68 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId('sidebar-machines-signed-out.acme')).toBeTruthy();
         expect(screen.findByTestId('sidebar-machines-sign-in.acme')).toBeTruthy();
     });
+});
+
+it('issues zero full-fleet presence reads on open or reopen and still reflects pushed presence transitions', async () => {
+    const previousState = storage.getState();
+    const now = Date.now();
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://popover-presence-cost.test', accountId: 'owner-a' }],
+        route: request => {
+            if (request.path !== '/v1/machines/read-batch') return undefined;
+            const accountId = request.accountId ?? 'owner-a';
+            return createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({
+                id,
+                accountId,
+                machine: createMachineFixture({ id, active: false, activeAt: now, presenceProtocolVersion: 1 }),
+            }));
+        },
+    });
+    const home = homes.homes.a!;
+    const accountScope = { serverId: home.id, accountId: 'owner-a' };
+    const census = Array.from({ length: 128 }, (_, index) => machine(`fleet-${index}`, {
+        active: index < 4,
+        activeAt: index < 4 ? now : now - (index + 1) * 60_000,
+        presenceProtocolVersion: 1,
+    }));
+    await publishMachineInventoryForTest(accountScope, census);
+    const storedFleet = storage.getState().machineListByServerId[home.id] ?? [];
+    state.groups = [{ serverId: home.id, serverName: 'Home A', accountScope, status: 'idle', machines: storedFleet }];
+    state.managed = {};
+    state.pools = [];
+    state.source = source([]);
+    const readBatches = () => homes.requests.filter(request => request.path === '/v1/machines/read-batch');
+    const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+    let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    try {
+        // First open: must consume the pushed presence slice without re-reading the fleet.
+        screen = await renderScreen(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+        expect(readBatches()).toHaveLength(0);
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')?.props.accessibilityLabel).toContain('allMachines.offlineCount:124');
+
+        // Real-change control: a pushed offline transition updates the open popover with zero reads.
+        await act(async () => {
+            storage.getState().applyMachineActivityUpdates(
+                [{ id: 'fleet-0', active: false, activeAt: now + 5_000 }],
+                { sourceServerId: home.id, sourceAccountId: 'owner-a' },
+            );
+        });
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')?.props.accessibilityLabel).toContain('allMachines.offlineCount:125');
+        expect(readBatches()).toHaveLength(0);
+
+        // Close and reopen: still zero fleet presence reads and retains the pushed offline transition.
+        await screen.unmount();
+        screen = await renderScreen(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+        expect(readBatches()).toHaveLength(0);
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')?.props.accessibilityLabel).toContain('allMachines.offlineCount:125');
+    } finally {
+        await screen?.unmount();
+        standardCleanup();
+        machineResourceStore.reset();
+        resourceRpc.mockReset();
+        await homes.dispose();
+        storage.setState(previousState);
+    }
 });

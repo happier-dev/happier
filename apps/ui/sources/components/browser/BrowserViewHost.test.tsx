@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
@@ -10,18 +10,24 @@ import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync
 
 import { BrowserViewHost } from './BrowserViewHost';
 import type { BrowserDiagnosticsEngineBridgeConfig } from './frame/types';
-import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { applyLocalServicePreviewSnapshot, createLocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 
 const previewHttp = vi.hoisted(() => ({ fetch: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
     token: 'header.eyJzdWIiOiJ2aWV3ZXItYWNjb3VudCJ9.signature' }));
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: Parameters<typeof previewHttp.fetch>) => previewHttp.fetch(...args) }));
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
-    return createTokenStorageModuleMock({ importOriginal, tokenStorage: {
-        getCredentialsForServerUrl: async () => ({ token: previewHttp.token }),
-    } });
+    return createTokenStorageModuleMock({ importOriginal });
 });
+
+const homes = createHomeGovernanceHarness();
+async function addPreviewHome(options: Readonly<{ serverUrl: string }>) {
+    const id = await homes.addHome({ name: 'Preview Home', serverUrl: options.serverUrl,
+        serverIdentityId: `browser-view:${new URL(options.serverUrl).hostname}`,
+        accountId: 'viewer-account', currentAccount: true, credentials: { token: previewHttp.token } });
+    return { id };
+}
 
 const simulatorTargetProps: Array<Readonly<Record<string, unknown>>> = [];
 const desktopWebViewTargetProps: Array<Readonly<Record<string, unknown>>> = [];
@@ -314,7 +320,7 @@ function createReachableCollectorFrame(origin: string) {
             this.dataTransfer = options.dataTransfer;
         }
     }
-    const documentBoundary = {
+    const documentBoundary = Object.assign(new EventTarget(), {
         title: 'Same-origin preview', readyState: 'complete', documentElement: { nodeType: 1 },
         querySelectorAll: (selector: string) => selector === '#source' ? [input] : selector === '#destination' ? [destination] : [],
         createElement: () => ({ textContent: '', remove() {} }),
@@ -324,7 +330,7 @@ function createReachableCollectorFrame(origin: string) {
                 { getEntriesByType: () => [] }, Event, BrowserActionEvent, BrowserActionEvent, BrowserDataTransfer, File,
             );
         } },
-    };
+    });
     const frame = Object.assign(new EventTarget(), {
         document: documentBoundary, location: { href: `${origin}/`, origin },
         localStorage: { length: 0 }, sessionStorage: { length: 0 },
@@ -335,13 +341,88 @@ function createReachableCollectorFrame(origin: string) {
 }
 
 describe('BrowserViewHost', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        await homes.reset();
         simulatorTargetProps.length = 0;
         desktopWebViewTargetProps.length = 0;
+        previewHttp.fetch.mockReset();
+        previewHttp.token = createAccountTokenForTests('viewer-account', { currentAccount: true });
+        setRuntimeFetch(async (input, init) => {
+            const url = input instanceof Request ? input.url : String(input);
+            return new URL(url).pathname.startsWith('/v1/local-services/preview/')
+                ? await previewHttp.fetch(url, init) : await homes.request(input, init);
+        });
+    });
+
+    afterEach(async () => { await homes.reset(); });
+
+    it('ends a mounted preview when its authoritative snapshot removes it without another access request', async () => {
+        const home = await addPreviewHome({ serverUrl: 'http://localhost:3030' });
+        const view = createLocalPreviewView();
+        const resource = { previewId: 'preview_1', sessionId: 'session_1', machineId: 'machine_1',
+            owner: { kind: 'session' as const, id: 'session_1' },
+            target: { scheme: 'http' as const, host: '127.0.0.1', port: 5173 },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Preview', addressLabel: 'localhost:5173' }, originMode: 'host' as const };
+        const before = applyLocalServicePreviewSnapshot(createLocalServicePreviewState(), {
+            generatedAt: 1, refreshState: 'idle', diagnostics: [], previews: [{ previewId: resource.previewId,
+                resource, accessUrl: view.currentUrl, expiresAt: null, diagnostics: [] }],
+        });
+        previewHttp.fetch.mockImplementation(async () => Response.json({ v: 1, kind: 'server_preview',
+            previewId: resource.previewId, machineId: resource.machineId,
+            accessUrl: view.currentUrl, expiresAt: 2_000_000_000_000 }));
+        const onViewLifecycle = vi.fn();
+        const render = (state: typeof before | null) => <BrowserViewHost view={view} localServicePreviewState={state}
+            localServicePreviewServerId={home.id} onViewLifecycle={onViewLifecycle} testID="revoked-preview" />;
+        const screen = await renderScreen(render(before));
+        await flushHookEffects({ cycles: 40 });
+        expect(screen.findAllByType('iframe')).toHaveLength(1);
+        const requests = previewHttp.fetch.mock.calls.length;
+        await act(async () => screen.update(render(null)));
+        await flushHookEffects();
+        expect(screen.findAllByType('iframe')).toHaveLength(1);
+        expect(onViewLifecycle).not.toHaveBeenCalledWith(expect.anything(), { kind: 'loadFailed', errorCode: 'preview_ended' });
+        const removed = applyLocalServicePreviewSnapshot(before, {
+            generatedAt: 2, refreshState: 'idle', diagnostics: [], previews: [],
+        });
+        await act(async () => screen.update(render(removed)));
+        await flushHookEffects({ cycles: 40 });
+        expect(screen.findAllByType('iframe')).toHaveLength(0);
+        expect(screen.findHostByTestId('revoked-preview-unavailable-diagnostic-preview_ended')).not.toBeNull();
+        expect(onViewLifecycle).toHaveBeenCalledWith({ browserSessionId: view.browserSessionId, viewId: view.viewId },
+            { kind: 'loadFailed', errorCode: 'preview_ended' });
+        expect(previewHttp.fetch.mock.calls).toHaveLength(requests);
+        await screen.unmount();
+    });
+
+    it('shows Can\u2019t reach with Retry for a preview that failed in transport, even while its access URL remains', async () => {
+        const home = await addPreviewHome({ serverUrl: 'http://localhost:3030' });
+        const base = createLocalPreviewView();
+        const view = { ...base, loadingState: 'failed' as const, lastError: 'preview_transport_unavailable' };
+        const resource = { previewId: 'preview_1', sessionId: 'session_1', machineId: 'machine_1',
+            owner: { kind: 'session' as const, id: 'session_1' },
+            target: { scheme: 'http' as const, host: '127.0.0.1', port: 5173 },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Lumen web', addressLabel: 'localhost:5173' }, originMode: 'host' as const };
+        const state = applyLocalServicePreviewSnapshot(createLocalServicePreviewState(), {
+            generatedAt: 1, refreshState: 'idle', diagnostics: [], previews: [{ previewId: resource.previewId,
+                resource, accessUrl: base.currentUrl, expiresAt: null, diagnostics: [] }],
+        });
+        previewHttp.fetch.mockImplementation(async () => Response.json({ v: 1, kind: 'server_preview',
+            previewId: resource.previewId, machineId: resource.machineId,
+            accessUrl: base.currentUrl, expiresAt: 2_000_000_000_000 }));
+        const onTryAgain = vi.fn();
+        const screen = await renderScreen(<BrowserViewHost view={view} localServicePreviewState={state}
+            localServicePreviewServerId={home.id} recovery={{ onTryAgain, onClose: vi.fn() }} testID="unreachable-preview" />);
+        try {
+            await flushHookEffects({ cycles: 40 });
+            expect(screen.findAllByType('iframe')).toHaveLength(0);
+            expect(screen.findHostByTestId('unreachable-preview-unavailable-diagnostic-preview_transport_unavailable')).not.toBeNull();
+            await screen.pressByTestIdAsync('unreachable-preview-try-again');
+            expect(onTryAgain).toHaveBeenCalledTimes(1);
+        } finally { await screen.unmount(); }
     });
 
     it('admits a sessionless web frame through the actual viewer Home credential without a native descriptor', async () => {
-        const home = await upsertServerProfile({ serverUrl: 'https://viewer-home.example.test' });
+        const home = await addPreviewHome({ serverUrl: 'https://viewer-home.example.test' });
         const view = { ...createLocalPreviewView(), target: { ...createLocalPreviewView().target, sessionId: undefined },
             currentUrl: 'https://preview.example.test/?previewToken=custodian', securityOrigin: 'https://preview.example.test' };
         const resource = { previewId: 'preview_1', machineId: 'machine_1', owner: { kind: 'user' as const, id: 'starter' },
@@ -367,7 +448,7 @@ describe('BrowserViewHost', () => {
     });
 
     it('resolves a registered target-only web preview at the Home without manufacturing a daemon snapshot', async () => {
-        const home = await upsertServerProfile({ serverUrl: 'https://target-only-home.example.test' });
+        const home = await addPreviewHome({ serverUrl: 'https://target-only-home.example.test' });
         const view: BrowserControlViewState = { ...createLocalPreviewView(), target: {
             kind: 'localServicePreview', targetId: 'preview_1', machineId: 'machine_1', display: { title: 'Web' } },
             currentUrl: null, securityOrigin: null };
@@ -390,12 +471,13 @@ describe('BrowserViewHost', () => {
         { status: 403, error: 'preview_access_denied', reasonCode: 'preview_ended' },
         { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_transport_unavailable' },
     ])('reports the preview admission refusal rather than an unavailable desktop engine ($status)', async ({ status, error, reasonCode }) => {
-        const home = await upsertServerProfile({ serverUrl: 'https://refused-preview-home.example.test' });
+        const home = await addPreviewHome({ serverUrl: 'https://refused-preview-home.example.test' });
         const view = { ...createLocalPreviewView(), currentUrl: null, securityOrigin: null };
+        const onViewLifecycle = vi.fn();
         previewHttp.fetch.mockImplementation(async (url) => url.endsWith('/v1/local-services/preview/preview_1/access')
             ? Response.json({ error }, { status }) : Response.json({ ok: true }));
         const screen = await renderScreen(<BrowserViewHost view={view} localServicePreviewServerId={home.id}
-            testID="refused-preview" />);
+            onViewLifecycle={onViewLifecycle} testID="refused-preview" />);
         try {
             await flushHookEffects({ cycles: 40 });
             const desktopDiagnostic = screen.findHostByTestId('refused-preview-unavailable-diagnostic-desktop_engine_unavailable');
@@ -403,6 +485,67 @@ describe('BrowserViewHost', () => {
                 `obsolete desktop diagnostic present: ${Boolean(desktopDiagnostic)}`).not.toBeNull();
             expect(desktopDiagnostic).toBeNull();
             expect(screen.findAllByType('iframe')).toHaveLength(0);
+            expect(onViewLifecycle).toHaveBeenCalledTimes(1);
+            expect(onViewLifecycle).toHaveBeenCalledWith({ browserSessionId: view.browserSessionId, viewId: view.viewId },
+                { kind: 'loadFailed', errorCode: reasonCode });
+            await act(async () => screen.update(<BrowserViewHost view={{ ...view, title: 'Updated preview title' }}
+                localServicePreviewServerId={home.id} onViewLifecycle={onViewLifecycle} testID="refused-preview" />));
+            await flushHookEffects();
+            // A settled admission outcome is one lifecycle fact, independent of presentation renders.
+            expect(onViewLifecycle).toHaveBeenCalledTimes(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it('reacquires refused preview access after a real reload command and preserves its last location', async () => {
+        const { createBrowserViewState, openBrowserTarget } = await import('@/sync/domains/browser/store');
+        const { applyBrowserControlEvent, browserViewLifecycleEvent, dispatchBrowserControlCommand } = await import('@/sync/domains/browser/control');
+        type BrowserControlState = import('@/sync/domains/browser/control').BrowserControlState;
+        type BrowserViewLifecycleSignal = import('@/sync/domains/browser/control').BrowserViewLifecycleSignal;
+        type BrowserViewLifecycleTarget = import('@/sync/domains/browser/control').BrowserViewLifecycleTarget;
+        const home = await addPreviewHome({ serverUrl: 'https://retry-preview-home.example.test' });
+        const initialView = createLocalPreviewView();
+        const initial = openBrowserTarget(createBrowserViewState(), initialView.target, {
+            browserSessionId: initialView.browserSessionId, viewId: initialView.viewId, platform: 'web', currentUrl: '/last-page?query=1#section',
+        });
+        let accessRequests = 0;
+        previewHttp.fetch.mockImplementation(async (url) => {
+            if (!url.endsWith('/v1/local-services/preview/preview_1/access')) return Response.json({ ok: true });
+            accessRequests += 1;
+            return accessRequests === 1
+                ? Response.json({ error: 'preview_transport_unavailable' }, { status: 503 })
+                : Response.json({ v: 1, kind: 'server_preview', previewId: 'preview_1', machineId: 'machine_1',
+                    accessUrl: 'https://preview.example.test/?previewToken=fresh-viewer', expiresAt: 2_000_000_000_000 });
+        });
+        let current: BrowserControlState = initial;
+        let reload: (() => void) | undefined;
+        function Preview() {
+            const [state, setState] = React.useState<BrowserControlState>(initial);
+            const [navigationEffect, setNavigationEffect] = React.useState<React.ComponentProps<typeof BrowserViewHost>['navigationEffect']>();
+            current = state;
+            const onViewLifecycle = React.useCallback((target: BrowserViewLifecycleTarget, signal: BrowserViewLifecycleSignal) => {
+                const event = browserViewLifecycleEvent(target, signal);
+                if (event) setState(previous => applyBrowserControlEvent(previous, event));
+            }, []);
+            reload = () => {
+                const result = dispatchBrowserControlCommand(state, { kind: 'reload', commandId: 'retry-preview:reload',
+                    browserSessionId: initialView.browserSessionId, viewId: initialView.viewId });
+                setState(result.state);
+                setNavigationEffect(result.effects.find(effect => effect.kind === 'clientLocalNavigation'));
+            };
+            return <BrowserViewHost view={state.viewsById[initialView.viewId] ?? null} localServicePreviewServerId={home.id}
+                onViewLifecycle={onViewLifecycle} navigationEffect={navigationEffect} testID="retry-preview" />;
+        }
+        const screen = await renderScreen(<Preview />);
+        try {
+            await flushHookEffects({ cycles: 40 });
+            expect(current.viewsById[initialView.viewId]).toMatchObject({ loadingState: 'failed', lastError: 'preview_transport_unavailable' });
+            expect(accessRequests).toBe(1);
+            await act(async () => reload?.());
+            await flushHookEffects({ cycles: 40 });
+            expect(accessRequests).toBe(2);
+            expect(new URL(screen.findByType('iframe').props.src).pathname).toBe('/last-page');
+            await act(async () => screen.findByType('iframe').props.onLoad());
+            expect(current.viewsById[initialView.viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
         } finally { await screen.unmount(); }
     });
 
@@ -467,7 +610,13 @@ describe('BrowserViewHost', () => {
      * the way that works — never a generic "unavailable" or "Page failed to load".
      */
     it('says where a private preview runs when this device has no way to open it', async () => {
+        const home = await addPreviewHome({ serverUrl: 'https://private-preview-home.example.test' });
+        previewHttp.fetch.mockImplementation(async (url) => url.endsWith('/v1/local-services/preview/preview_1/access')
+            // The server's typed refusal (registerRoutes: no isolated preview origin on this Home).
+            ? Response.json({ error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, { status: 503 })
+            : Response.json({ ok: true }));
         const view = { ...createLocalPreviewView(), currentUrl: null, securityOrigin: null };
+        const onViewLifecycle = vi.fn();
         const {
             applyLocalServicePreviewSnapshot,
             createLocalServicePreviewState,
@@ -504,12 +653,20 @@ describe('BrowserViewHost', () => {
         });
 
         const screen = await renderScreen(
-            <BrowserViewHost view={view} localServicePreviewState={registeredWithoutAccess} testID="browser-view" />,
+            <BrowserViewHost view={view} localServicePreviewState={registeredWithoutAccess}
+                localServicePreviewServerId={home.id} onViewLifecycle={onViewLifecycle} testID="browser-view" />,
         );
 
+        await flushHookEffects({ cycles: 40 });
         expect(screen.findByTestId('browser-view-frame')).toBeNull();
-        expect(screen.findByTestId('browser-view-elsewhere')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('browser-view-elsewhere')).not.toBeNull());
         expect(screen.getTextContent()).toContain('browserShell.unavailable.previewElsewhere');
+        // The view settles as "no private route on this Home", never as "Can't reach this preview",
+        // which would replace this card once the shell reduces the failure.
+        await vi.waitFor(() => expect(onViewLifecycle).toHaveBeenCalledWith(expect.anything(),
+            { kind: 'loadFailed', errorCode: 'preview_private_route_unavailable' }));
+        expect(onViewLifecycle).not.toHaveBeenCalledWith(expect.anything(),
+            { kind: 'loadFailed', errorCode: 'preview_transport_unavailable' });
     });
 
     it('does not claim a preview runs elsewhere before its registration is known', async () => {

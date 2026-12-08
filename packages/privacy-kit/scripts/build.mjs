@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -72,10 +72,6 @@ function runBuild() {
 
   mkdirSync(outputDir, { recursive: true });
   const physicalOutputDir = realpathSync.native(outputDir);
-  const sourceFromOutput = relative(physicalOutputDir, sourceDir);
-  if (isAbsolute(sourceFromOutput)) {
-    throw new Error('privacy-kit staged output must be on the same filesystem volume as its source');
-  }
 
   const stageManifest = {
     ...packageJson,
@@ -87,12 +83,14 @@ function runBuild() {
   const stageManifestPath = join(physicalOutputDir, 'package.json');
   const pkgrollCliPath = require.resolve('pkgroll/dist/cli.mjs');
   const dependencyNodeModules = dirname(dirname(require.resolve('typescript/package.json')));
-  const srcdist = `${sourceFromOutput.replaceAll('\\', '/') || '.'}:.`;
   const args = [
     pkgrollCliPath,
     '--packagejson=false',
-    '--srcdist',
-    srcdist,
+    // Pkgroll splits --srcdist at the colon, which would split a Windows drive letter.
+    '--src',
+    sourceDir,
+    '--dist',
+    '.',
     '--tsconfig',
     join(packageRoot, 'tsconfig.json'),
   ];

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PublicProfileUsageBody } from '../../account/PublicProfileUsage.js';
 import type { PublicProfileSnapshotV1 } from '@happier-dev/plugin-sdk';
 import * as components from '../../../components/index.public.js';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
@@ -21,6 +22,77 @@ const base: PublicProfileSnapshotV1 = {
 };
 
 describe('public Usage chart producer', () => {
+  it('preserves admitted token-floor provenance and removes it with token consent', () => {
+    const supplied: PublicProfileSnapshotV1 = { ...base, facts: { tokens: 1150, tokensFromParts: true,
+      footprint: { status: 'insufficient_basis', reason: 'no_applicable_versioned_method' },
+      agentMix: [{ agentId: 'codex', share: 1, tokens: 1150, tokensFromParts: true, coverage: base.coverage }],
+      sourceSplit: [{ execution: 'happier', share: 1, tokens: 1150, tokensFromParts: true }] } };
+    const models = (tokens: boolean) => components.projectPublicUsageChartModels(projectPublicProfileSnapshot(supplied, {
+      ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields,
+        tokens, footprint: true, agentMix: true, sourceSplit: true },
+    }));
+    expect(models(true)).toMatchObject({ tokensFromParts: true, summary: { tokens: 1150 },
+      footprint: { accountedTokens: 1150, tokensFromParts: true },
+      agentMix: [{ tokens: 1150, tokensFromParts: true }], sourceShares: [{ tokens: 1150, tokensFromParts: true }] });
+    const hidden = models(false);
+    expect(hidden).not.toHaveProperty('tokensFromParts');
+    expect(hidden.summary).not.toHaveProperty('tokens');
+    expect(hidden.footprint).toEqual({});
+    for (const row of [...hidden.agentMix ?? [], ...hidden.sourceShares ?? []]) {
+      expect(row).not.toHaveProperty('tokens');
+      expect(row).not.toHaveProperty('tokensFromParts');
+    }
+  });
+  it.each([false, true])('renders exact public River values (cold page: %s)', async (cold) => {
+    const fixture = await createPluginUiTestkit({ identity: { instanceId: 'river', mountNonce: 'river' },
+      surface: defineUiSurface(() => <PublicProfileUsageBody
+        presentation={{ kind: 'usage', widgetId: 'usage_flow', inputs: {} }}
+        models={{ ...components.projectPublicUsageChartModels(base), river: { width: 'share', weeks: [
+          { start: 'First', end: 'Last', partial: false, total: null, shares: null },
+          { start: 'Empty', end: 'End', partial: false, total: 0, shares: [] },
+          { start: 'Reported', end: 'End', partial: false, total: 1, shares: [{ agentId: 'codex', share: 1 }] },
+        ] } }} records={null} width={720} testID="public-river"
+        host={{ cold, paint: { accent: '#007aff', paper: '#fff', dark: false },
+          agent: id => ({ id, name: 'Codex', color: '#2a78d6' }),
+          labels: { chartLabel: () => 'Flow', unavailable: 'Unavailable', river: {
+            week: String, partialWeek: String, inline: (name, share) => name + ' ' + share, caption: 'River', unknownAgent: 'Unknown',
+            values: { show: 'Values', hide: 'Hide', weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent: String },
+          } } }} />),
+      surfaceContext: createSurfaceContextFixture({ locale: 'en-GB' }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async () => null } });
+    try {
+      const river = document.querySelector('[data-testid="public-river"]')!;
+      expect(river.textContent).toContain('Reported');
+      expect(river.textContent).not.toContain('Unavailable');
+      // A reported endpoint can have a band and exact Values without room for an inline name.
+      expect(river.querySelector('svg')?.textContent).not.toContain('Codex');
+      if (cold) {
+        const disclosure = river.querySelector('details');
+        expect(disclosure).not.toBeNull();
+        expect(disclosure?.open).toBe(false);
+        disclosure?.querySelector('summary')?.click();
+        expect(disclosure?.open).toBe(true);
+      } else {
+        act(() => river.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+      }
+      const table = river.querySelector('[role="table"]')!;
+      expect(table.textContent).toContain('Codex');
+      expect(table.textContent).toContain('100%');
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps shared unavailable summary figures distinct from witnessed zero and hidden figures', () => {
+    const projected = projectPublicProfileSnapshot({ ...base, facts: { tokens: 0, activeDays: 3, peakParallel: 99 },
+      fieldCoverage: { tokens: base.coverage, activeDays: base.coverage, agentTime: base.coverage,
+        mergedPrs: { status: 'unavailable', method: 'unknown' }, currentStreak: base.coverage,
+        bestStreak: base.coverage, peakParallel: base.coverage } }, {
+      ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields,
+        tokens: true, activeDays: true, agentTime: true, mergedPrs: true, currentStreak: true, bestStreak: true, peakParallel: false },
+    });
+    expect(components.projectPublicUsageChartModels(projected).summary).toEqual({ tokens: 0, activeDays: 3,
+      agentTimeMs: null, mergedPrs: null, currentStreakDays: null, bestStreakDays: null });
+    expect(projected.fieldCoverage).not.toHaveProperty('peakParallel');
+  });
   it('produces period-sized planet calendars, clipped ordinal weeks and independently disclosed moons', () => {
     const models = components.projectPublicUsageChartModels({ ...base, facts: {
       calendar: [{ date: '2026-09-01', level: 4 }, { date: '2026-09-02', level: 0 }], currentStreakDays: 0,
@@ -115,6 +187,49 @@ describe('public Usage chart producer', () => {
       expect(values).not.toContain('tokens');
     } finally { await fixture.dispose(); }
   });
+  it('keeps an anonymous full-year calendar keyboard-accessible through one target in its narrow chart viewport', async () => {
+    const start = Date.UTC(2025, 11, 8);
+    const snapshot = projectPublicProfileSnapshot({ ...base,
+      period: { startMs: start, endMs: start + 364 * 86_400_000, timeZoneOffsetMinutes: 0 },
+      facts: { calendar: Array.from({ length: 364 }, (_, index) => ({
+        date: new Date(start + index * 86_400_000).toISOString().slice(0, 10), level: 2,
+      })) },
+    }, { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, calendar: true } });
+    const fixture = await createPluginUiTestkit({ identity: { instanceId: 'calendar', mountNonce: 'calendar' },
+      surface: defineUiSurface(() => <PublicProfileUsageBody
+        presentation={{ kind: 'usage', widgetId: 'usage_rhythm', inputs: { style: 'heatmap' } }}
+        models={components.projectPublicUsageChartModels(snapshot)} records={null} width={320} testID="public-year"
+        host={{ paint: { accent: '#007aff', paper: '#fff', dark: false },
+          agent: id => ({ id, name: id, color: '#007aff' }),
+          labels: { chartLabel: () => 'Activity', unavailable: 'Unavailable',
+            original: { metrics: { tokens: 'Tokens', activeDays: 'Days', agentTimeMs: 'Time', mergedPrs: 'Merges',
+                currentStreakDays: 'Current streak', bestStreakDays: 'Best streak', peakParallel: 'Peak parallel' },
+              formatMetric: (_kind, value) => String(value), activityLevel: 'Activity level', level: String, date: String,
+              weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], clock: String, showValues: 'Values', hideValues: 'Hide',
+              agentMix: 'Agents', sourceSplit: 'Sources', source: String, percent: String,
+              coverage: { title: 'Coverage', columns: ['Source', 'Status'], status: String, method: String },
+              footprint: { title: 'Footprint', reason: 'Reason', accounted: 'Accounted', tokensUnit: 'Tokens',
+                proxy: 'Proxy', proxyDetail: 'Details', methodTitle: 'Method', methodBody: 'Method details' },
+              period: 'Year' } } }} />),
+      surfaceContext: createSurfaceContextFixture({ locale: 'en-GB' }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async () => null } });
+    try {
+      const calendar = document.querySelector<HTMLElement>('[data-testid="public-year.calendar"]')!;
+      const plot = calendar.querySelector<HTMLElement>('[data-testid="public-year.calendar.plot"]')!;
+      const target = plot.querySelector<HTMLElement>('[role="button"]')!;
+      const viewports = [...calendar.querySelectorAll('div')].filter(node => getComputedStyle(node).overflowX === 'auto' || getComputedStyle(node).overflowX === 'scroll');
+      expect(viewports.some(viewport => viewport.contains(plot))).toBe(true);
+      expect(plot.querySelectorAll('[role="button"]')).toHaveLength(1);
+      act(() => target.focus());
+      act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+      expect(document.activeElement).toBe(target);
+      expect(target.getAttribute('data-testid')).toBe('public-year.calendar-cell-2026-11-30');
+      act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
+      expect(document.activeElement).toBe(target);
+      expect(target.getAttribute('data-testid')).toBe('public-year.calendar-cell-2025-12-08');
+    } finally { await fixture.dispose(); }
+  });
+
   it('uses only shared ordinal facts, and does not reconstruct hidden streak or width denominators', () => {
     const models = components.projectPublicUsageChartModels({ ...base, facts: {
       currentStreakDays: 3, calendar: [{ date: '2026-09-01', level: 4 }, { date: '2026-09-02', level: null }, { date: '2026-09-03', level: 0 }],
@@ -180,12 +295,13 @@ describe('public Usage chart producer', () => {
   });
 
   it('formats public Personal records from the independently shared scalars, without private record positions', () => {
-    const records = components.projectPublicUsageRecords({ ...base, facts: { activeDays: 2, currentStreakDays: 1,
+    const records = components.projectPublicUsageRecords({ ...base, facts: { activeDays: 2, currentStreakDays: 1, mergedPrs: 3,
       sessionDurations: [{ agentId: 'codex', durationMs: 20 }, { agentId: 'claude', durationMs: 60 }] } },
     (kind, value) => ({ title: kind, detail: 'Within the shared period', value: String(value) }));
     expect(records).toEqual([
       { id: 'activeDays', title: 'activeDays', detail: 'Within the shared period', value: '2' },
       { id: 'currentStreakDays', title: 'currentStreakDays', detail: 'Within the shared period', value: '1' },
+      { id: 'mergedPrs', title: 'mergedPrs', detail: 'Within the shared period', value: '3' },
       { id: 'longestTurnMs', title: 'longestTurnMs', detail: 'Within the shared period', value: '60' },
     ]);
   });

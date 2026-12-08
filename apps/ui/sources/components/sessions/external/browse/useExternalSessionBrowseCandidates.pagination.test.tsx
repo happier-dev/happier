@@ -5,6 +5,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { serveExternalSessionBrowseHome } from '@/dev/testkit/harness/externalSessionBrowseHome';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+    ExternalSessionCandidateV1Schema,
+    ExternalSessionsCandidatesListRequestSchema,
+} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -15,6 +19,8 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 const network = await installSessionOpsNetworkBoundary();
 // Transform the real owner outside a candidate operation's timeout.
 await import('./useExternalSessionBrowseCandidates');
+// Home restoration loads the real sync runtime; collect it outside each hook's operation budget.
+await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 function requestIdFor(payload: unknown): string {
     const request = network.socketBoundaries.flatMap(item => item.socket.emitWithAck.mock.calls)
         .map(([event, raw]) => event === SOCKET_RPC_EVENTS.CALL && raw !== null && typeof raw === 'object'
@@ -57,23 +63,6 @@ function page(
     return { ok: true, candidates, nextCursor } as const;
 }
 
-function preparationPage(
-    scanned: number,
-    total?: number,
-    candidates: readonly CandidateFixture[] = [],
-) {
-    return {
-        ok: true,
-        candidates,
-        nextCursor: null,
-        preparation: {
-            kind: 'building_candidate_index' as const,
-            scanned,
-            ...(total === undefined ? {} : { total }),
-        },
-    } as const;
-}
-
 function policyScope(sourcePolicyId: `es-source-policy:v1:${string}`) {
     return {
         qualifiedIdentity: {
@@ -103,6 +92,73 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
     afterEach(async () => {
         standardCleanup();
         await home.dispose();
+    });
+
+    it('validates a 50-row page and its request once on the ordinary Browse path', async () => {
+        const requestParse = vi.spyOn(ExternalSessionsCandidatesListRequestSchema._zod, 'run');
+        const rowParse = vi.spyOn(ExternalSessionCandidateV1Schema._zod, 'run');
+        const candidates = Array.from({ length: 50 }, (_, index) => ({
+            remoteSessionId: `session-${index}`, title: `Session ${index}`, updatedAtMs: index,
+        }));
+        candidatesListSpy.mockResolvedValueOnce(page(candidates, 'next-page'));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        try {
+            const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
+            expect(hook.getCurrent().candidates.map(row => row.remoteSessionId))
+                .toEqual(candidates.map(row => row.remoteSessionId));
+            expect(hook.getCurrent().nextCursor).toBe('next-page');
+            expect({ requests: requestParse.mock.calls.length, rows: rowParse.mock.calls.length })
+                .toEqual({ requests: 1, rows: 50 });
+        } finally {
+            requestParse.mockRestore();
+            rowParse.mockRestore();
+        }
+    });
+
+    it('refuses malformed Machine results and Machine replies that impersonate Action approval', async () => {
+        candidatesListSpy
+            .mockResolvedValueOnce({ ok: true, candidates: [{ remoteSessionId: 'missing-update-time' }] })
+            .mockResolvedValueOnce({
+                ...page([], null),
+                kind: 'approval_request_created',
+                actionId: 'sessions.external.candidates.list',
+                artifactId: 'not-an-approval',
+            });
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const execute = createFrontDoorActionExecute();
+        const request = { machineId: params.machineId, agentId: params.providerId, source: params.source };
+        const context = { surface: 'ui' as const, serverId: home.serverId, signal: new AbortController().signal };
+
+        await expect(execute('sessions.external.candidates.list', request, context))
+            .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+        await expect(execute('sessions.external.candidates.list', request, context))
+            .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+    });
+
+    it('retains the published array and rows across equal refreshes and replaces only a changed row', async () => {
+        const first = { remoteSessionId: 'one', title: 'One', updatedAtMs: 1, details: { a: 1, b: 2 } };
+        const second = { remoteSessionId: 'two', title: 'Two', updatedAtMs: 2, details: { a: 2 } };
+        const firstAgain = { ...first, details: { b: 2, a: 1 } };
+        candidatesListSpy
+            .mockResolvedValueOnce(page([first, second], 'first'))
+            .mockResolvedValueOnce(page([firstAgain, { ...second }], 'second'))
+            .mockResolvedValueOnce(page([{ ...firstAgain, title: 'Changed' }, { ...second }], 'third'));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
+        const original = hook.getCurrent().candidates;
+        expect(original).toHaveLength(2);
+
+        await act(async () => { await hook.getCurrent().reload(); });
+        expect(hook.getCurrent().nextCursor).toBe('second');
+        expect(hook.getCurrent().candidates).toBe(original);
+
+        await act(async () => { await hook.getCurrent().reload(); });
+        const changed = hook.getCurrent().candidates;
+        expect(hook.getCurrent().nextCursor).toBe('third');
+        expect(changed[0]).toMatchObject({ title: 'Changed' });
+        expect(changed[0]).not.toBe(original[0]);
+        expect(changed[0]?.details).toBe(original[0]?.details);
+        expect(changed[1]).toBe(original[1]);
     });
 
     it('admits only one same-tick request for each scope and cursor', async () => {
@@ -514,7 +570,6 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
     // the Claude index was still building, then kept them when the Claude listing failed. Rows belong
     // to the listing (machine, Home, Agent, source) that served them.
     it.each([
-        ['a still-building index', () => preparationPage(0)],
         ['a failed listing', () => ({ ok: false, errorCode: 'agent_unavailable' }) as const],
     ] as const)('never shows the previous Agent\'s rows under the new Agent while it answers with %s', async (_answer, claudeAnswer) => {
         const claudeNext = createDeferred<ReturnType<typeof page>>();
@@ -592,7 +647,6 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
             loadingMore: false,
             searchAugmenting: false,
             searchIncomplete: false,
-            preparation: null,
             autoLinkPolicyScope: null,
             error: null,
         });
@@ -706,372 +760,7 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
         ]);
     });
 
-    it('continues bounded cold-index root requests while exposing preparation progress', async () => {
-        const completedPage = createDeferred<ReturnType<typeof page>>();
-        candidatesListSpy
-            .mockResolvedValueOnce(preparationPage(50, 100))
-            .mockResolvedValueOnce(preparationPage(100, 100))
-            .mockImplementationOnce(() => completedPage.promise);
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(3);
-        expect(candidatesListSpy.mock.calls.map(([request]) => request)).toEqual([
-            expect.not.objectContaining({ cursor: expect.anything() }),
-            expect.not.objectContaining({ cursor: expect.anything() }),
-            expect.not.objectContaining({ cursor: expect.anything() }),
-        ]);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [],
-            loading: true,
-            preparation: {
-                kind: 'building_candidate_index',
-                scanned: 100,
-                total: 100,
-            },
-        });
-
-        completedPage.resolve(page([
-            { remoteSessionId: 'ready', title: 'Ready', updatedAtMs: 3 },
-        ], 'cursor-1'));
-        await flushHookEffects();
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'ready' })],
-            loading: false,
-            preparation: null,
-            nextCursor: 'cursor-1',
-        });
-    });
-
-    it('stops a cold-index continuation that makes no preparation progress', async () => {
-        candidatesListSpy
-            .mockResolvedValueOnce(preparationPage(50, 100))
-            .mockResolvedValueOnce(preparationPage(50, 100))
-            .mockResolvedValueOnce(page([
-                { remoteSessionId: 'must-not-publish', updatedAtMs: 4 },
-            ], null));
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [],
-            loading: false,
-            preparation: null,
-            error: 'externalSessions.browseAgentFailed',
-        });
-    });
-
-    it.each(['transport', 'agent'] as const)('retains 50 preparing Titles rows after a later %s failure', async failure => {
-        const servedRows = Array.from({ length: 50 }, (_, index) => ({
-            remoteSessionId: `native-${index}`, title: `Native title ${index}`, updatedAtMs: index + 1,
-            cwd: '/synthetic/project', messageCount: 2,
-        }));
-        candidatesListSpy.mockResolvedValueOnce(preparationPage(50, 661, servedRows));
-        if (failure === 'transport') candidatesListSpy.mockRejectedValueOnce(new Error('transport failed'));
-        else candidatesListSpy.mockResolvedValueOnce({ ok: false, errorCode: 'agent_timeout', retryable: true });
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: servedRows, candidatesAuthoritative: true, loading: false,
-            preparation: null, preparationStopped: true, error: expect.any(String),
-        });
-    });
-
-    it('renders the candidates a preparing index has already served', async () => {
-        /**
-         * A preparing index serves stored identity rows, never hydrated ones, so a
-         * partial row carries no title until the completed generation supplies it.
-         */
-        const servedRows: readonly CandidateFixture[] = [
-            { remoteSessionId: 'partial-one', updatedAtMs: 2 },
-            { remoteSessionId: 'partial-two', updatedAtMs: 1 },
-        ];
-        const nextChunk = createDeferred<ReturnType<typeof preparationPage>>();
-        const completedPage = createDeferred<ReturnType<typeof page>>();
-        candidatesListSpy
-            .mockResolvedValueOnce(preparationPage(50, 100, servedRows))
-            .mockImplementationOnce(() => nextChunk.promise)
-            .mockImplementationOnce(() => completedPage.promise);
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [
-                expect.objectContaining({ remoteSessionId: 'partial-one', title: undefined }),
-                expect.objectContaining({ remoteSessionId: 'partial-two' }),
-            ],
-            loading: true,
-            error: null,
-            preparation: { kind: 'building_candidate_index', scanned: 50, total: 100 },
-        });
-
-        const servedCandidates = hook.getCurrent().candidates;
-        nextChunk.resolve(preparationPage(120, 200, servedRows.map((row) => ({ ...row }))));
-        await flushHookEffects();
-
-        expect(hook.getCurrent().preparation).toMatchObject({ scanned: 120, total: 200 });
-        expect(hook.getCurrent().candidates).toBe(servedCandidates);
-
-        completedPage.resolve(page([
-            { remoteSessionId: 'complete-one', title: 'Complete one', updatedAtMs: 3 },
-        ], null));
-        await flushHookEffects();
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'complete-one' })],
-            loading: false,
-            preparation: null,
-        });
-    });
-
-    it('stops a stalled cold index while keeping the candidates it already served actionable and marked incomplete', async () => {
-        const servedRows: readonly CandidateFixture[] = [
-            { remoteSessionId: 'served', updatedAtMs: 4 },
-        ];
-        candidatesListSpy
-            .mockResolvedValueOnce(preparationPage(50, 100, servedRows))
-            .mockResolvedValueOnce(preparationPage(50, 100, servedRows))
-            .mockResolvedValueOnce(page([
-                { remoteSessionId: 'must-not-publish', updatedAtMs: 9 },
-            ], null));
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'served' })],
-            candidatesAuthoritative: true,
-            preparationStopped: true,
-            loading: false,
-            preparation: null,
-            nextCursor: null,
-            error: null,
-        });
-    });
-
-    it.each([false, true])('finishes an advancing cold index beyond 250 preparation rounds (served rows: %s)', async (hasServedRows) => {
-        const servedRows: readonly CandidateFixture[] = hasServedRows
-            ? [{ remoteSessionId: 'served', updatedAtMs: 4 }]
-            : [];
-        for (let round = 1; round <= 251; round += 1) {
-            candidatesListSpy.mockResolvedValueOnce(preparationPage(round * 10, 2_510, servedRows));
-        }
-        candidatesListSpy.mockResolvedValueOnce(page([
-            { remoteSessionId: 'completed', title: 'Completed index', updatedAtMs: 5 },
-        ], 'completed-cursor'));
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'completed' })],
-            candidatesAuthoritative: true,
-            preparationStopped: false,
-            loading: false,
-            preparation: null,
-            nextCursor: 'completed-cursor',
-            error: null,
-        });
-    });
-
-    it('clears the authority of rows a superseded generation served when preparation restarts', async () => {
-        const servedRows: readonly CandidateFixture[] = [
-            { remoteSessionId: 'superseded', updatedAtMs: 4 },
-        ];
-        const restartedChunk = createDeferred<ReturnType<typeof preparationPage>>();
-        candidatesListSpy
-            .mockResolvedValue(page([
-                { remoteSessionId: 'restarted', updatedAtMs: 6 },
-            ], null))
-            .mockResolvedValueOnce(preparationPage(50, 100, servedRows))
-            .mockResolvedValueOnce(preparationPage(10, 100))
-            .mockImplementationOnce(() => restartedChunk.promise);
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(3);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'superseded' })],
-            candidatesAuthoritative: false,
-            preparationStopped: false,
-            loading: true,
-            preparation: { kind: 'building_candidate_index', scanned: 10, total: 100 },
-            error: null,
-        });
-
-        restartedChunk.resolve(preparationPage(40, 100, [
-            { remoteSessionId: 'restarted', updatedAtMs: 6 },
-        ]));
-        await flushHookEffects();
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'restarted' })],
-            candidatesAuthoritative: true,
-        });
-    });
-
-    it('fails a restarted index that then stalls instead of presenting superseded rows as its result', async () => {
-        const servedRows: readonly CandidateFixture[] = [
-            { remoteSessionId: 'superseded', updatedAtMs: 4 },
-        ];
-        candidatesListSpy
-            .mockResolvedValueOnce(preparationPage(50, 100, servedRows))
-            .mockResolvedValueOnce(preparationPage(10, 100))
-            .mockResolvedValueOnce(preparationPage(10, 100))
-            .mockResolvedValueOnce(page([
-                { remoteSessionId: 'must-not-publish', updatedAtMs: 9 },
-            ], null));
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(3);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [],
-            candidatesAuthoritative: false,
-            preparationStopped: false,
-            loading: false,
-            preparation: null,
-            error: 'externalSessions.browseAgentFailed',
-        });
-    });
-
-    it('aborts and fences cold-index continuation when the hook unmounts', async () => {
-        const nextChunk = createDeferred<ReturnType<typeof preparationPage>>();
-        const observedRequests: string[] = [];
-        candidatesListSpy
-            .mockImplementationOnce((_request, opts: Readonly<{ requestId: string }>) => {
-                observedRequests.push(opts.requestId);
-                return Promise.resolve(preparationPage(50, 100));
-            })
-            .mockImplementationOnce((_request, opts: Readonly<{ requestId: string }>) => {
-                observedRequests.push(opts.requestId);
-                return nextChunk.promise;
-            });
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-        expect(observedRequests).toHaveLength(2);
-        expect(observedRequests.every(request => !wasCancelled(request))).toBe(true);
-
-        await hook.unmount();
-
-        // The acknowledged first page is settled; only its pending continuation
-        // receives a request-correlated cancellation on the native transport.
-        expect(wasCancelled(observedRequests[0]!)).toBe(false);
-        expect(wasCancelled(observedRequests[1]!)).toBe(true);
-        nextChunk.resolve(preparationPage(100, 100));
-        await flushHookEffects();
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-    });
-
-    it('cancels cold-index continuation while retaining served current-generation candidates as stopped and allows retry', async () => {
-        const nextChunk = createDeferred<ReturnType<typeof preparationPage>>();
-        const observedRequests: string[] = [];
-        candidatesListSpy
-            .mockImplementationOnce((_request, opts: Readonly<{ requestId: string }>) => {
-                observedRequests.push(opts.requestId);
-                return Promise.resolve(preparationPage(50, 100, [{
-                    remoteSessionId: 'served-before-cancel',
-                    title: 'Served before cancel',
-                    updatedAtMs: 3,
-                }]));
-            })
-            .mockImplementationOnce((_request, opts: Readonly<{ requestId: string }>) => {
-                observedRequests.push(opts.requestId);
-                return nextChunk.promise;
-            })
-            .mockResolvedValueOnce(page([
-                { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 4 },
-            ], null));
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'served-before-cancel' })],
-            candidatesAuthoritative: true,
-            loading: true,
-            preparation: {
-                kind: 'building_candidate_index',
-                scanned: 50,
-                total: 100,
-            },
-        });
-
-        await act(async () => {
-            hook.getCurrent().cancelPreparation();
-        });
-
-        expect(observedRequests).toHaveLength(2);
-        expect(wasCancelled(observedRequests[0]!)).toBe(false);
-        expect(wasCancelled(observedRequests[1]!)).toBe(true);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'served-before-cancel' })],
-            candidatesAuthoritative: true,
-            preparationStopped: true,
-            loading: false,
-            preparation: null,
-            error: 'externalSessions.browseIndexingCancelled',
-            cancelled: true,
-        });
-
-        nextChunk.resolve(preparationPage(100, 100));
-        await flushHookEffects();
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-        expect(hook.getCurrent().candidates).toEqual([
-            expect.objectContaining({ remoteSessionId: 'served-before-cancel' }),
-        ]);
-
-        await act(async () => {
-            await hook.getCurrent().reload();
-        });
-        expect(candidatesListSpy).toHaveBeenCalledTimes(3);
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'recovered' })],
-            error: null,
-            cancelled: false,
-        });
-    });
-
-    it('shows a cold-index failure, then retries from the bounded root request', async () => {
-        candidatesListSpy
-            .mockResolvedValueOnce(preparationPage(50))
-            .mockResolvedValueOnce({
-                ok: false,
-                errorCode: 'internal_error',
-                error: 'Index build failed',
-            })
-            .mockResolvedValueOnce(page([
-                { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 4 },
-            ], null));
-        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
-        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
-
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [],
-            error: 'externalSessions.browseAgentFailed',
-            loading: false,
-            preparation: null,
-        });
-
-        await act(async () => {
-            await hook.getCurrent().reload();
-        });
-
-        expect(candidatesListSpy).toHaveBeenCalledTimes(3);
-        expect(candidatesListSpy).toHaveBeenLastCalledWith(
-            expect.not.objectContaining({ cursor: expect.anything() }),
-            expect.objectContaining({ requestId: expect.any(String) }),
-        );
-        expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'recovered' })],
-            error: null,
-            preparation: null,
-        });
-    });
-
-    it('returns a warm root page after one request', async () => {
+    it('serves a Browse root page in one request', async () => {
         candidatesListSpy.mockResolvedValueOnce(page([
             { remoteSessionId: 'warm', title: 'Warm', updatedAtMs: 5 },
         ], null));
@@ -1082,7 +771,6 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
         expect(hook.getCurrent()).toMatchObject({
             candidates: [expect.objectContaining({ remoteSessionId: 'warm' })],
             loading: false,
-            preparation: null,
         });
     });
 
@@ -1192,32 +880,63 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
         });
     });
 
-    it('keeps the rows a full-search index already served when its continuation fails', async () => {
+    it('rebuilds the listing when a full-search continuation expires', async () => {
+        const preview = { remoteSessionId: 'preview', title: 'Preview', updatedAtMs: 1 };
+        const recovered = { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 2 };
         candidatesListSpy
-            .mockResolvedValueOnce({
-                ...page([{ remoteSessionId: 'fast-hit', title: 'Fast hit', updatedAtMs: 5 }], null),
-                searchIncomplete: true,
-            })
-            .mockResolvedValueOnce(preparationPage(40, 100, [
-                { remoteSessionId: 'served-by-full-search', updatedAtMs: 4 },
-            ]))
-            .mockRejectedValueOnce(new Error('full search continuation failed'));
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], 'full-cursor'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], null), cursorReset: true })
+            .mockResolvedValueOnce(page([recovered], null));
         const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
         const hook = await renderHook(() => useExternalSessionBrowseCandidates({
             ...params,
-            searchTerm: 'deep result',
+            searchTerm: 'target',
         }));
 
-        expect(candidatesListSpy).toHaveBeenCalledTimes(3);
         expect(hook.getCurrent()).toMatchObject({
-            candidates: [expect.objectContaining({ remoteSessionId: 'served-by-full-search' })],
-            candidatesAuthoritative: true,
-            preparationStopped: true,
-            preparation: null,
-            loading: false,
+            candidates: [expect.objectContaining(recovered)],
+            error: null,
+            searchIncomplete: false,
             searchAugmenting: false,
         });
-        expect(hook.getCurrent().error).not.toBeNull();
+        expect(candidatesListSpy).toHaveBeenCalledTimes(4);
+        expect(candidatesListSpy.mock.calls[3]?.[0]).not.toHaveProperty('cursor');
+    });
+
+    it('keeps the preview and allows a fresh Retry when the rebuilt search also expires', async () => {
+        const preview = { remoteSessionId: 'preview', title: 'Preview', updatedAtMs: 1 };
+        const recovered = { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 2 };
+        candidatesListSpy
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor-1'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], 'full-cursor-1'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], null), cursorReset: true })
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor-2'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], 'full-cursor-2'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], null), cursorReset: true })
+            .mockResolvedValueOnce(page([recovered], null));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        const hook = await renderHook(() => useExternalSessionBrowseCandidates({
+            ...params,
+            searchTerm: 'target',
+        }));
+
+        expect(candidatesListSpy).toHaveBeenCalledTimes(6);
+        expect(hook.getCurrent()).toMatchObject({
+            candidates: [expect.objectContaining(preview)],
+            error: expect.any(String),
+            nextCursor: null,
+            searchIncomplete: true,
+            searchAugmenting: false,
+        });
+        await act(async () => { await hook.getCurrent().reload(); });
+        expect(candidatesListSpy).toHaveBeenCalledTimes(7);
+        expect(candidatesListSpy.mock.calls[6]?.[0]).not.toHaveProperty('cursor');
+        expect(hook.getCurrent()).toMatchObject({
+            candidates: [expect.objectContaining(recovered)],
+            error: null,
+            searchIncomplete: false,
+        });
     });
 
     it.each([false, true])('exhausts more than twenty empty full-search pages (terminal match: %s)', async (hasMatch) => {

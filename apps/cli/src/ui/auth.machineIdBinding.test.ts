@@ -1,14 +1,16 @@
+import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reloadConfiguration } from '@/configuration';
-import { ensureMachineIdForCredentials, ensureMachineIdInSettings } from './auth';
+import { ensureMachineIdForCredentials } from './auth';
 import { readStoredCredentials } from '@/persistence';
 import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
-describe('ensureMachineIdInSettings', () => {
+describe('ensureLocalMachineId', () => {
   const previousHomeDir = process.env.HAPPIER_HOME_DIR;
   const previousActiveServerId = process.env.HAPPIER_ACTIVE_SERVER_ID;
 
@@ -54,11 +56,12 @@ describe('ensureMachineIdInSettings', () => {
       );
 
       reloadConfiguration();
-      const result = await ensureMachineIdInSettings();
+      const result = await ensureLocalMachineId();
       expect(result.machineId).toBe('machine-existing');
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdByServerId.cloud).toBe('machine-existing');
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.machineId).toBe('machine-existing');
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
     }
@@ -98,12 +101,13 @@ describe('ensureMachineIdInSettings', () => {
       );
 
       reloadConfiguration();
-      const result = await ensureMachineIdInSettings();
+      const result = await ensureLocalMachineId();
       expect(result.machineId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u);
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdByServerId.cloud).toBe(result.machineId);
-      expect((await ensureMachineIdInSettings()).machineId).toBe(result.machineId);
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.machineId).toBe(result.machineId);
+      expect((await ensureLocalMachineId()).machineId).toBe(result.machineId);
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
     }
@@ -143,18 +147,19 @@ describe('ensureMachineIdInSettings', () => {
       );
 
       reloadConfiguration();
-      const result = await ensureMachineIdInSettings({ forceNew: true });
+      const result = await ensureLocalMachineId({ forceNew: true });
       expect(result.machineId).not.toBe('machine-acct-a');
       expect(result.machineId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u);
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdByServerId.cloud).toBe(result.machineId);
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.machineId).toBe(result.machineId);
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
     }
   });
 
-  it('keeps direct requester Session startup on its admitted Machine without changing custodian settings', async () => {
+  it.each([false, true])('keeps requester Session startup on its admitted Machine without changing custodian settings (hosted=%s)', async (hosted) => {
     const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-requester-machine-binding-'));
     const scope = createEnvKeyScope(['HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_SESSION_REQUESTER_SESSION_ID']);
     process.env.HAPPIER_HOME_DIR = homeDir;
@@ -177,15 +182,17 @@ describe('ensureMachineIdInSettings', () => {
       credentials: { token: `${header}.${payload}.signature`, encryption: null },
     });
     try {
-      scope.patch({ HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: custody.path,
-        HAPPIER_SESSION_REQUESTER_SESSION_ID: 'requester-session' });
-      const credentials = await readStoredCredentials();
+      const environment = { HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: custody.path,
+        HAPPIER_SESSION_REQUESTER_SESSION_ID: 'requester-session' };
+      if (!hosted) scope.patch(environment);
+      const run = <T>(callback: () => T): T => hosted ? runInHostedSessionScope({ environment }, callback) : callback();
+      const credentials = await run(readStoredCredentials);
       expect(credentials).not.toBeNull();
       if (!credentials) throw Error('requester custody fixture unavailable');
       const before = readFileSync(settingsPath, 'utf8');
-      expect(await ensureMachineIdForCredentials(credentials)).toEqual({ machineId: 'custodian-machine' });
-      expect(await ensureMachineIdForCredentials(credentials, { forceNew: true })).toEqual({ machineId: 'custodian-machine' });
-      await expect(ensureMachineIdForCredentials({ ...credentials })).rejects.toThrow('requester_session_credentials_unavailable');
+      expect(await run(() => ensureMachineIdForCredentials(credentials))).toEqual({ machineId: 'custodian-machine' });
+      expect(await run(() => ensureMachineIdForCredentials(credentials, { forceNew: true }))).toEqual({ machineId: 'custodian-machine' });
+      await expect(run(() => ensureMachineIdForCredentials({ ...credentials }))).rejects.toThrow('requester_session_credentials_unavailable');
       expect(readFileSync(settingsPath, 'utf8')).toBe(before);
     } finally {
       scope.restore();

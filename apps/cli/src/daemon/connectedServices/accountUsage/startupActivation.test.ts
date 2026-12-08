@@ -5,38 +5,37 @@ import { createProviderAccountUsageStore } from './store';
 import { activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration } from './startupActivation';
 
 describe('provider-account usage startup activation', () => {
-  it('constructs and starts quota policy only after readiness and hydration', async () => {
+  it('starts quota policy only after readiness and hydration', async () => {
     const order: string[] = [];
-    const coordinator = { scheduleCurrentSourceRefresh: vi.fn(() => order.push('schedule')) };
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const coordinator = {
+      listStatusReadAccounts: vi.fn(async () => { order.push('list'); return [{ service, accountId: 'work' }]; }),
+    };
     const result = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
-      quotaFetchers: [{ serviceId: 'openai-codex' }, { serviceId: 'openai-codex' }],
       awaitReadiness: async () => { order.push('ready'); },
-      hydrate: async ({ serviceIds }) => {
-        order.push(`hydrate:${serviceIds.join(',')}`);
-        return { refreshSources: [] };
+      hydrate: async ({ accounts }) => {
+        order.push(`hydrate:${accounts.map(account => account.accountId).join(',')}`);
+        return {};
       },
       createCoordinator: () => { order.push('create'); return coordinator; },
       startLoop: () => { order.push('loop'); return { stop: vi.fn() }; },
       onActivationError: vi.fn(),
     });
     expect(result.status).toBe('active');
-    expect(order).toEqual(['ready', 'hydrate:openai-codex', 'create', 'schedule', 'loop']);
+    expect(order).toEqual(['create', 'ready', 'list', 'hydrate:work', 'loop']);
   });
 
-  it('fails closed without constructing quota policy when hydration fails', async () => {
-    const createCoordinator = vi.fn(() => ({ scheduleCurrentSourceRefresh: vi.fn() }));
+  it('keeps automatic quota work disabled when hydration fails', async () => {
     const startLoop = vi.fn();
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
-      quotaFetchers: [{ serviceId: 'openai-codex' }],
       awaitReadiness: async () => {},
       hydrate: async () => { throw new Error('hydration failed'); },
-      createCoordinator,
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
       startLoop,
       onActivationError: vi.fn(),
     })).resolves.toMatchObject({ status: 'quota_policy_disabled' });
-    expect(createCoordinator).not.toHaveBeenCalled();
     expect(startLoop).not.toHaveBeenCalled();
   });
 
@@ -44,12 +43,11 @@ describe('provider-account usage startup activation', () => {
     const hydrate = vi.fn()
       .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('source changed'))
       .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('inventory changed'))
-      .mockResolvedValue({ refreshSources: [] });
-    const createCoordinator = vi.fn(() => ({ scheduleCurrentSourceRefresh: vi.fn() }));
+      .mockResolvedValue({});
+    const createCoordinator = vi.fn(() => ({ listStatusReadAccounts: async () => [] }));
 
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
-      quotaFetchers: [{ serviceId: 'openai-codex' }],
       awaitReadiness: async () => {},
       hydrate,
       createCoordinator,
@@ -65,21 +63,18 @@ describe('provider-account usage startup activation', () => {
     const error = new ConnectedServiceCurrentSourceHydrationConflictError('source keeps changing');
     let current = true;
     const hydrate = async () => { current = false; throw error; };
-    const createCoordinator = vi.fn(() => ({ scheduleCurrentSourceRefresh: vi.fn() }));
     const onActivationError = vi.fn();
 
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
       isCurrent: () => current,
-      quotaFetchers: [{ serviceId: 'openai-codex' }],
       awaitReadiness: async () => {},
       hydrate,
-      createCoordinator,
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
       startLoop: () => ({ stop: vi.fn() }),
       onActivationError,
     })).resolves.toMatchObject({ status: 'quota_policy_disabled', error: { code: 'daemon_shutting_down' } });
 
-    expect(createCoordinator).not.toHaveBeenCalled();
     expect(onActivationError).toHaveBeenCalledWith(expect.objectContaining({ code: 'daemon_shutting_down' }));
   });
 
@@ -88,10 +83,9 @@ describe('provider-account usage startup activation', () => {
     let inventories = 0;
     const result = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
-      quotaFetchers: [{ serviceId: 'openai-codex' }],
       awaitReadiness: async () => {},
-      hydrate: async ({ serviceIds }) => (await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-        serviceIds, credentials: { token: 'token', encryption: null }, store: createProviderAccountUsageStore(), nowMs: 1_000,
+      hydrate: async ({ accounts }) => (await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
+        accounts, credentials: { token: 'token', encryption: null }, store: createProviderAccountUsageStore(), nowMs: 1_000,
         api: {
           getAccountEncryptionMode: async () => 'plain',
           listAccounts: async () => ({ service, accounts: ++inventories <= 12 && inventories % 2 === 1 ? [{
@@ -105,7 +99,7 @@ describe('provider-account usage startup activation', () => {
           readProviderAccountUsageRecord: async () => null,
         },
       })).hydration,
-      createCoordinator: () => ({ scheduleCurrentSourceRefresh: () => {} }),
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [{ service, accountId: 'work' }] }),
       startLoop: () => ({ stop: () => {} }),
       onActivationError: () => {},
     });
@@ -118,13 +112,14 @@ describe('provider-account usage startup activation', () => {
 
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
-      quotaFetchers: [{ serviceId: 'openai-codex' }],
       awaitReadiness: async () => {},
       hydrate,
-      createCoordinator: () => ({ scheduleCurrentSourceRefresh: vi.fn() }),
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
       startLoop: vi.fn(),
       onActivationError: vi.fn(),
-    })).resolves.toEqual({ status: 'quota_policy_disabled', error });
+    })).resolves.toEqual({
+      status: 'quota_policy_disabled', error, automationStatus: { status: 'unavailable', reason: 'usage_hydration_failed' },
+    });
 
     expect(hydrate).toHaveBeenCalledTimes(1);
   });

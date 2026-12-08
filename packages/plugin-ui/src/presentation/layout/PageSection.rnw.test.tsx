@@ -52,6 +52,27 @@ function mount(children: ReactNode) {
 }
 
 describe('HappierPageSheet groups, row inset and row dividers', () => {
+  it.each([false, true])('retains a mounted row when the last peer group disappears and returns (rowDividers=%s)', async (rowDividers) => {
+    const sheet = (grouped: boolean) => (
+      <HappierPageSheet surface="none" colors={COLORS} rowDividers={rowDividers}>
+        {grouped ? <HappierPageSheetGroup key="starts"><Row id="starts" /></HappierPageSheetGroup> : null}
+        <DraftRow key="destination" id="destination" />
+      </HappierPageSheet>
+    );
+    const view = mount(sheet(true));
+    const draft = () => view.container.querySelector<HTMLElement>('[data-testid="destination"]')!;
+    const original = draft();
+    act(() => original.click());
+    expect(original.textContent).toBe('1');
+    await view.render(<View testID="root">{sheet(false)}</View>);
+    expect(draft().textContent).toBe('1');
+    expect(draft() === original).toBe(true);
+    await view.render(<View testID="root">{sheet(true)}</View>);
+    expect(draft().textContent).toBe('1');
+    expect(draft() === original).toBe(true);
+    view.unmount();
+  });
+
   it.each([false, true])('retains a mounted row draft when a conditional status line appears (rowDividers=%s)', async (rowDividers) => {
     const sheet = (pending: boolean) => (
       <HappierPageSheet surface="none" colors={COLORS} rowDividers={rowDividers}>
@@ -232,7 +253,6 @@ describe('HappierPageSectionHeader action placement', () => {
     <HappierPageSectionHeader
       testID="section-header"
       title="Directory"
-      description="Directory sources keep Team membership and Groups aligned with an external organization."
       action={action}
       actionLayout="inline"
       insetPx={0}
@@ -243,7 +263,7 @@ describe('HappierPageSectionHeader action placement', () => {
     // A directory's "+ Add source" is offered once the sources have loaded, so the header mounts
     // without it. React Native Web decides whether to observe a view's size only at mount, so a
     // header that attached its layout handler with the action would never learn its width and
-    // would keep the action beside a wrapped description on a phone.
+    // would keep a late action beside the title even when they do not fit.
     const observed = new Set<Element>();
     class RecordingResizeObserver {
       observe(node: Element) { observed.add(node); }

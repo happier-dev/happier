@@ -1,3 +1,5 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { StoredContentPublicShareCreateRequestV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
@@ -59,11 +61,11 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             const header = request.headers[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER];
             if (!validatePublicShareMessagesAccessToken({ secret: requirePublicShareAccessGrantSecret(), token: typeof header === 'string' ? header : undefined,
                 publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString('hex') })) return { type: 'missing' as const };
-            const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: { encryptionMode: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT } });
+            const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({ encryptionMode: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }) }).then(decodeSessionStoredContent);
             if (!session || !isSessionTranscriptShareable(session) || (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee')) return { type: 'missing' as const };
             const message = await tx.sessionMessage.findFirst({ where: buildShareableSessionMessagePublicationWhere({
                 where: { sessionId: share.sessionId, id: request.params.messageId, sidechainId: null }, publication: session,
-            }), select: { id: true, content: true, surfaceItemReference: true } });
+            }), select: { contentBytes: true, id: true, content: true, surfaceItemReference: true } }).then(row => decodeStoredSessionMessage(row));
             const reference = readSessionTranscriptSurfaceItemReferencesV1(message?.surfaceItemReference)?.[request.query.referenceIndex ?? 0];
             if (!message || !reference || !publicShareMessagesMatchSessionMode([message], session.encryptionMode)) return { type: 'missing' as const };
             if (session.encryptionMode === 'e2ee' ? tryParseEncryptedDataKeyV0Bytes(share.encryptedDataKey).type === 'error' : share.encryptedDataKey !== null) return { type: 'missing' as const };
@@ -165,10 +167,10 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 content = { kind: "artifact" as const, header: Buffer.from(opened.header).toString("base64"), body: Buffer.from(opened.body).toString("base64"), headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
                 if (artifact.currentBlobId) artifactBlob = { actorAccountId: artifact.accountId, artifactId: artifact.id, blobId: artifact.currentBlobId };
             } else if (share.sessionId && !share.artifactId) {
-                const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: {
+                const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
                     displayProjectionV1: true,
                     encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-                } });
+                }) }).then(decodeSessionStoredContent);
                 if (!session || !isSessionTranscriptShareable(session) || (session.encryptionMode !== "plain" && session.encryptionMode !== "e2ee")) return { type: "missing" as const };
                 encryptionMode = session.encryptionMode;
                 let metadata;
@@ -180,7 +182,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     if (!pageGrant) return { type: "missing" as const };
                 }
                 messagesAccessToken = createPublicShareMessagesAccessToken({ secret: requirePublicShareAccessGrantSecret(), publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
-                const rows = await tx.sessionMessage.findMany({ where: buildShareableSessionMessagePublicationWhere({ where: { sessionId: share.sessionId, sidechainId: null, ...(request.query.beforeSeq ? { seq: { lt: request.query.beforeSeq } } : {}) }, publication: session }), orderBy: { seq: "desc" }, take: request.query.limit + 1 });
+                const rows = await tx.sessionMessage.findMany({ where: buildShareableSessionMessagePublicationWhere({ where: { sessionId: share.sessionId, sidechainId: null, ...(request.query.beforeSeq ? { seq: { lt: request.query.beforeSeq } } : {}) }, publication: session }), orderBy: { seq: "desc" }, take: request.query.limit + 1 }).then(row => decodeStoredSessionMessages(row));
                 const hasMore = rows.length > request.query.limit;
                 if (!publicShareMessagesMatchSessionMode(rows.slice(0, request.query.limit), encryptionMode)) return { type: "missing" as const };
                 const messages = rows.slice(0, request.query.limit).map(row => {
@@ -189,7 +191,12 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                         ...(reference.success ? { surfaceItemReference: reference.data } : {}),
                         ...(parseSessionMessageRole(row.messageRole) ? { messageRole: parseSessionMessageRole(row.messageRole)! } : {}), createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime() };
                 });
-                content = { kind: "session" as const, ...metadata, messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null };
+                // Public transcript readers consume this closed wire projection, not
+                // the Session-list display or owner-only metadata projection.
+                content = { kind: "session" as const, metadata: metadata.metadata,
+                    metadataVersion: metadata.metadataVersion, metadataLayoutVersion: metadata.metadataLayoutVersion,
+                    agentState: metadata.agentState, agentStateVersion: metadata.agentStateVersion,
+                    messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null };
             } else return { type: "missing" as const };
             if (encryptionMode === "e2ee" ? tryParseEncryptedDataKeyV0Bytes(share.encryptedDataKey).type === "error" : share.encryptedDataKey !== null) return { type: "missing" as const };
             if (!pageGrant) {

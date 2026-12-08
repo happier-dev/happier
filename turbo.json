@@ -3,15 +3,17 @@
   "ui": "stream",
   "concurrency": "75%",
   "globalPassThroughEnv": [
+    "HAPPIER_BUILD_DEPENDENCY_CUSTODY",
     "HAPPIER_DEV_TARGET_EXECUTION",
     "HAPPIER_HSTACK_EXECUTION",
     "HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN",
     "HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT",
     "HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE",
+    "HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT",
+    "HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB",
     "HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD",
     "HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES",
-    "HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED",
-    "HAPPIER_BUILD_DEPENDENCY_CUSTODY"
+    "HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED"
   ],
   "tasks": {
     "prepare:finite": {
@@ -69,7 +71,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/scripts/workspaces/**",
-        "$TURBO_ROOT$/packages/{privacy-kit,protocol,peer-mediation,transfers,voice-modelpacks,agents,cli-common,release-runtime,channels-protocol,support,connection-supervisor,session-core,triage-protocol,triage-sources,plugin-sdk}/dist/**/*.d.ts",
+        "$TURBO_ROOT$/packages/{privacy-kit,protocol,peer-mediation,transfers,model-packs,agents,cli-common,release-runtime,channels-protocol,support,connection-supervisor,session-core,triage-protocol,triage-sources,plugin-sdk}/dist/**/*.d.ts",
         "$TURBO_ROOT$/packages/{privacy-kit,cli-common}/*.{d.ts,d.mts,d.cts}",
         "$TURBO_ROOT$/packages/{audio-stream-native,sherpa-native,ssh-native,terminal-native}/src/**/*.ts"
       ],

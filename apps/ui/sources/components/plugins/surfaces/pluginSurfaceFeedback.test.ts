@@ -1,6 +1,9 @@
 import {
     type PluginUiSurfaceContextV1,
+    type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -13,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const modalHarness = vi.hoisted(() => {
     let config: {
-        props: { onConfirm(): void; onCancel(): void };
+        props: { description?: string; confirmLabel?: string; destructive?: boolean; onConfirm(): void; onCancel(): void };
         onRequestClose(): void;
         onHostUnmount(): void;
         chrome?: { title?: string; testID?: string };
@@ -59,19 +62,22 @@ const {
     retirePresentationNotice,
 } = await import('@/components/sessions/presentation/presentationNotices');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
-const { createPluginActionCurrentIntentHandler } = await import('./pluginSurfaceFeedback');
+const { createPluginActionCurrentIntentHandler, preparePluginActionConfirmation } = await import('./pluginSurfaceFeedback');
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
-const { PluginProjectedActionV2Schema, normalizeActionsSettingsV1 } = await import('@happier-dev/protocol');
+const [{ PluginActionContributionV2Schema}, { PluginJsonValueV2Schema}, { PluginProjectedActionV2Schema}, { normalizeActionsSettingsV1}] = await Promise.all([import('@happier-dev/protocol/plugins/actions/v2'), import('@happier-dev/protocol/plugins/contributions/jsonSchema'), import('@happier-dev/protocol/daemon/contributionRegistryProjection'), import('@happier-dev/protocol/actions/actionSettings')]);
+const { PLUGIN_MANIFEST: githubManifest } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+const { GithubPullRequestMergeInputV1Schema } = await import('../../../../../../packages/plugins/scm-github/src/triage/mutations/contracts');
+const { mapGithubRun } = await import('../../../../../../packages/plugins/scm-github/src/actions/mapping');
+const { ForgeCiActionInputSchemasV1 } = await import('@happier-dev/triage-protocol/ci/v1');
+const { ForgeReleaseDraftPublishInputV1Schema } = await import('@happier-dev/triage-protocol/releases/v1');
+const { createForgeReleaseV1Fixture } = await import('@happier-dev/triage-protocol/releases/testing/v1');
+const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { createDirectTriageActionsTransport } = await import('../../../../../../packages/plugins/triage/src/ui/actions/actionsCommand');
 const { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/actionsCatalogProtocol');
 const { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
 const { createTestkitAccountKv } = await import('../../../../../../packages/plugins/triage/src/settings/testkit/accountKv.test-support');
-const { createDirectTriageUnlinkTransport } = await import('../../../../../../packages/plugins/triage/src/sessions/cockpit/unlinkLinkedEntry');
 const { TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/entrySessionProtocol');
-const { createTestkitCorpusCollections } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
-const { testkitEntryRef } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
-const { linkEntryToSession } = await import('../../../../../../packages/plugins/triage/src/sessions/entrySessionLinks');
 
 const surfaceContext: PluginUiSurfaceContextV1 = {
     pluginId: 'acme.preview',
@@ -101,12 +107,14 @@ const canonicalSurface = createPluginSurfaceContextFixture({
  * only `@/modal`, the platform dialog boundary, is substituted, and it answers
  * with a real user decision.
  */
-function createMountedSurface(isCurrent?: () => boolean, dangerLevel: 'safe' | 'writesLocal' = 'writesLocal', actionLocalId = 'update', lifetimeSignal?: AbortSignal) {
+function createMountedSurface(isCurrent?: () => boolean, dangerLevel: PluginProjectedActionV2['dangerLevel'] = 'writesLocal', actionLocalId = 'update', lifetimeSignal?: AbortSignal,
+    review?: Pick<PluginProjectedActionV2, 'confirmation' | 'inputHints'>) {
     const action = PluginProjectedActionV2Schema.parse({
         pluginId: surfaceContext.pluginId, id: actionLocalId, occurrenceId: 'occurrence-1', title: 'Update preview',
         dangerLevel, scopes: ['global'], surfaces: ['ui'],
         ...(dangerLevel === 'safe' ? {} : { confirmation: { title: 'Update preview?', body: 'This changes local state.' } }),
         available: true, execution: { target: 'daemon' },
+        ...review,
     });
     const host = createPluginSurfaceActionHostApi({
         surfaceContext,
@@ -123,11 +131,10 @@ function createMountedSurface(isCurrent?: () => boolean, dangerLevel: 'safe' | '
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
         surface: canonicalSurface,
         requestSurface: surfaceContext,
-        requestIdPrefix: 'rn-feedback',
         handleRequest: host.handleRequest,
         installedMethods: host.installedMethods,
     });
-    return { host, adapter };
+    return { host, adapter, action };
 }
 
 /**
@@ -163,26 +170,22 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         const lifetime = new AbortController();
         const firstOperation = new AbortController();
         const { host, adapter } = createMountedSurface(undefined, 'safe', localId, lifetime.signal);
-        const account = createTestkitCorpusCollections();
-        const transport = createDirectTriageUnlinkTransport(account.collections, adapter.api);
         try {
             storage.setState(state => ({ ...state, settings: { ...state.settings,
                 actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
                     actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },
                 }),
             } }));
-            const target = { sessionId: 'session-1', entryRef: testkitEntryRef() };
-            const linked = await linkEntryToSession({ collections: account.collections, ...target,
-                display: { locator: { v: 1, displayPath: 'test#42' }, scopeLabel: 'test' }, nowMs: 1 });
-            if (linked.status !== 'linked') throw new Error('Could not seed the real link owner');
-            const declined = transport.unlink(target, { signal: firstOperation.signal });
+            // This suite owns the real mounted question lifecycle. The registered
+            // Unlink Action suite owns relation mutation; the retired direct
+            // corpus-writing UI transport must not be resurrected here.
+            const declined = adapter.api.admitAction(localId, undefined, { signal: firstOperation.signal });
             await openedDialog();
             const oldDialog = modalHarness.readConfig();
             oldDialog.props.onCancel();
-            await expect(declined).resolves.toBeNull();
-            expect(await account.collections.sessionLinks.get(linked.linkTag)).not.toBeNull();
+            await expect(declined).resolves.toBe(false);
 
-            const retry = transport.unlink(target);
+            const retry = adapter.api.admitAction(localId);
             let settled = false;
             void retry.then(() => { settled = true; }, () => { settled = true; });
             await openedDialog(oldDialog);
@@ -193,11 +196,9 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             firstOperation.abort();
             await new Promise(resolve => { setTimeout(resolve, 0); });
             expect(settled).toBe(false);
-            expect(await account.collections.sessionLinks.get(linked.linkTag)).not.toBeNull();
             expect(lifetime.signal.aborted).toBe(false);
             modalHarness.readConfig().props.onConfirm();
-            await expect(retry).resolves.toEqual({ v: 1, status: 'unlinked' });
-            expect(await account.collections.sessionLinks.get(linked.linkTag)).toBeNull();
+            await expect(retry).resolves.toBe(true);
         } finally {
             adapter.dispose();
             host.dispose?.();
@@ -266,7 +267,8 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             }
         },
     );
-    it.each(['off_after_question', 'abort', 'retire'] as const)('keeps the Account writer inert after %s', async (mode) => {
+    // Coordination 2026-11-10 10:44: consent consumes the admitted policy once.
+    it.each(['off_after_question', 'abort', 'retire'] as const)('settles the admitted Account writer after %s', async (mode) => {
         const storage = getStorage();
         const previous = storage.getState();
         const localId = TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1;
@@ -282,7 +284,9 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             const before = await transport.read();
             const writing = transport.administer({ v: 1, kind: 'delete', actionId: before.actions[0]!.actionId, expectedRevision: before.revision }, { signal: controller.signal });
             // Observe rejection immediately as well, so an abort cannot become an unhandled promise.
-            const rejected = expect(writing).rejects.toMatchObject({ code: mode === 'off_after_question' ? 'denied' : mode === 'retire' ? 'stale_surface' : 'unavailable' });
+            const settled = mode === 'off_after_question'
+                ? expect(writing).resolves.toMatchObject({ status: 'applied' })
+                : expect(writing).rejects.toMatchObject({ code: mode === 'retire' ? 'stale_surface' : 'unavailable' });
             await openedDialog();
             if (mode === 'abort') controller.abort();
             else if (mode === 'retire') host.dispose?.();
@@ -292,8 +296,8 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
                 }) } }));
                 modalHarness.readConfig().props.onConfirm();
             }
-            await rejected;
-            expect(account.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1)).toBeUndefined();
+            await settled;
+            expect(account.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) !== undefined).toBe(mode === 'off_after_question');
         } finally {
             adapter.dispose();
             host.dispose?.();
@@ -428,6 +432,118 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         adapter.dispose();
     });
 
+    it.each(['safe', 'writesLocal'] as const)('names an own-UI plugin confirmation by its Action (%s)', async (dangerLevel) => {
+        const action = PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'publish', occurrenceId: 'occurrence-1',
+            title: 'Publish preview', dangerLevel, scopes: ['global'], surfaces: ['ui'],
+            execution: { target: 'daemon' }, available: true,
+            ...(dangerLevel === 'safe' ? {} : { confirmation: { title: 'Publish this preview?' } }),
+        });
+        const confirmation = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input: {} });
+        expect(confirmation?.confirmLabel).toBe('Publish preview');
+        expect(confirmation?.destructive).toBe(false);
+    });
+
+    it('does not repeat a title-only confirmation in its body above the reviewed fields', async () => {
+        const action = PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'connect', occurrenceId: 'occurrence-1',
+            title: 'Connect database', dangerLevel: 'writesLocal', scopes: ['global'], surfaces: ['ui'],
+            execution: { target: 'daemon' }, available: true,
+            confirmation: { title: 'Connect this database?', inputFields: [{ path: 'label', title: 'Connection name' }] },
+        });
+        const confirmation = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input: { label: 'Billing reports' } });
+        expect(confirmation?.title).toBe('Connect this database?');
+        expect(confirmation?.message).toBe('Connection name: Billing reports');
+    });
+
+    it('marks a destructive or irreversible Action confirmation destructive', async () => {
+        const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'clear', occurrenceId: 'occurrence-1', title: 'Clear preview',
+            scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, available: true,
+            confirmation: { title: 'Delete the preview?' }, dangerLevel: 'writesLocal', ...extra,
+        });
+        for (const action of [parse({ dangerLevel: 'destructive' }), parse({ irreversible: true })]) {
+            expect((await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input: {} }))?.destructive).toBe(true);
+        }
+        const requestCurrentIntent = createPluginActionCurrentIntentHandler({
+            requester: { pluginId: 'acme.preview', contributionId: 'clear', occurrenceId: 'occurrence-1', invocationId: 'surface-1' },
+            isCurrent: () => true,
+        });
+        const pending = requestCurrentIntent({ action: parse({ dangerLevel: 'destructive' }), input: {}, fingerprint: 'clear-1', surface: 'ui', invocationSurface: 'ui' });
+        await openedDialog();
+        expect(modalHarness.readConfig().props.destructive).toBe(true);
+        modalHarness.readConfig().props.onConfirm();
+        await expect(pending).resolves.toMatchObject({ status: 'approved' });
+    });
+
+    it('shows the bound Session even when the supplied presentation names a different Session', async () => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
+        const { TRIAGE_DEFAULT_ACTIONS_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
+        const { testkitEntryRef } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+        const { createTriageEntrySessionStartController } = await import('../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController');
+        const declaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1);
+        if (!declaration?.confirmation) throw new Error('Expected the Triage Send confirmation');
+        const action = PluginProjectedActionV2Schema.parse({
+            id: declaration.id, title: declaration.title, dangerLevel: declaration.dangerLevel, surfaces: declaration.surfaces,
+            execution: declaration.execution, confirmation: declaration.confirmation,
+            pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'triage-account', scopes: ['global'], available: true,
+        });
+        const session = { serverId: 'home-a', sessionId: 'raw-session-id' };
+        const owner = createTriageEntrySessionStartController({ readSession: async () => ({
+            ...session, title: 'Release checks', hasExplicitStopHold: true,
+            lifecycle: 'inactive', runtime: 'unknown', operational: 'idle',
+            workStatus: { state: 'idle', bucket: 'idle', tone: 'muted' },
+        }) } as unknown as Parameters<typeof createTriageEntrySessionStartController>[0]);
+        try {
+            const entryRef = testkitEntryRef();
+            const prepared = await owner.getSnapshot().prepareAction({
+                action: { ...TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!, label: 'Repair the regression' },
+                destinationChoice: 'existingSession', entryRef, display: { scopeLabel: 'example/repository', locator: { v: 1 } },
+                sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
+                presentation: { label: 'Example issue' },
+            }, { signal: new AbortController().signal }, session);
+            if (!prepared?.input) throw new Error('Expected an exact review input');
+            const requestCurrentIntent = createPluginActionCurrentIntentHandler({
+                requester: { pluginId: PLUGIN_MANIFEST.id, contributionId: action.id, occurrenceId: action.occurrenceId, invocationId: 'surface-1' },
+                isCurrent: () => true,
+            });
+            const input = TriageRunConfiguredActionInputV1Schema.parse(prepared.input);
+            if (!input.sendPresentation) throw new Error('Expected a Send presentation');
+            const pending = requestCurrentIntent({ action, input: {
+                ...input, sendPresentation: { ...input.sendPresentation, sessionTitle: 'Different Session' },
+            }, fingerprint: 'send-1', surface: 'ui', invocationSurface: 'ui' });
+            await openedDialog();
+            const { props, chrome } = modalHarness.readConfig();
+            expect(chrome?.title).toBe('Send to this Session?');
+            expect(props.confirmLabel).toBe('Send');
+            expect(props.description).toContain('no new Session starts.');
+            expect(props.description).toContain('Action: Fix');
+            expect(props.description).not.toContain('Configured action:');
+            expect(props.description).toContain(session.sessionId);
+            expect(props.description).not.toContain('Different Session');
+            expect(props.description).toContain('Session status: Stopped by a person');
+            props.onConfirm();
+            await expect(pending).resolves.toMatchObject({ status: 'approved' });
+        } finally { owner.dispose(); }
+    });
+
+    it('retains the unavailable presentation settlement and its interaction request', async () => {
+        const requestCurrentIntent = createPluginActionCurrentIntentHandler({
+            requester: { pluginId: 'acme.preview', contributionId: 'publish', occurrenceId: 'occurrence-1', invocationId: 'surface-1' },
+            isCurrent: () => true,
+        });
+        const action = PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'publish', occurrenceId: 'occurrence-1', title: 'Publish',
+            scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+        });
+        const pending = requestCurrentIntent({ action, input: {}, fingerprint: 'publish-1', surface: 'ui', invocationSurface: 'ui' });
+        await openedDialog();
+        modalHarness.readConfig().onHostUnmount();
+        await expect(pending).resolves.toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable',
+            data: { details: { currentIntentPresentation: { status: 'unavailable', requestId: expect.any(String) } } } });
+    });
+
     it('presents an Action confirmation through the plugin\'s admitted translation bundle', async () => {
         // The declaration carries `{ key, fallback }`. Reading `.fallback`
         // pinned every admitted plugin to its authored English wording, which
@@ -450,6 +566,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
                                 'acme.publish.title': 'Publish this preview?',
                                 'acme.publish.body': 'It becomes visible to your team.',
                                 'acme.publish.verb': 'Publish',
+                                'acme.publish.previous': 'Previous preview',
                             },
                         },
                     },
@@ -472,9 +589,11 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
                 confirmation: {
                     title: { key: 'acme.publish.title', fallback: 'Publish?' },
                     body: { key: 'acme.publish.body', fallback: 'Are you sure?' },
+                    inputFields: [{ path: 'previous', title: { key: 'acme.publish.previous', fallback: 'Previous' } }],
                 },
             } as never,
             fingerprint: 'publish-1',
+            input: { previous: null },
             surface: 'ui',
             invocationSurface: 'ui',
         });
@@ -482,10 +601,257 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
 
         expect(modalHarness.readConfig().chrome?.title).toBe('Publish this preview?');
         expect(modalHarness.show.mock.calls[0]?.[0]).toMatchObject({
-            props: { description: 'It becomes visible to your team.', confirmLabel: 'Publish' },
+            props: { description: 'It becomes visible to your team.\n\nPrevious preview: null', confirmLabel: 'Publish' },
         });
         modalHarness.readConfig().props.onConfirm();
         await expect(pending).resolves.toMatchObject({ status: 'approved' });
+    });
+
+    it('discloses the Stop notice in Triage’s existing Send dialog only when preparation supplies it', async () => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const declaration = PLUGIN_MANIFEST.contributes?.actions?.find(action => action.id === 'sessions/run-configured-v1');
+        if (!declaration?.confirmation) throw new Error('Expected the Triage Send confirmation');
+        const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'send', undefined, {
+            confirmation: PluginProjectedActionV2Schema.shape.confirmation.parse(declaration.confirmation),
+        });
+        try {
+            const pending = adapter.api.admitAction('send', { recipientStopNotice: 'Stopped by a person' });
+            await openedDialog();
+            const dialog = modalHarness.readConfig();
+            expect(dialog.props.description?.split('\n')).toContain('Session status: Stopped by a person');
+            dialog.props.onConfirm();
+            await expect(pending).resolves.toBe(true);
+
+            const ordinary = adapter.api.admitAction('send', {});
+            await openedDialog(dialog);
+            expect(modalHarness.readConfig().props.description).not.toContain('Stopped by a person');
+            modalHarness.readConfig().props.onCancel();
+            await expect(ordinary).resolves.toBe(false);
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('shows exact reviewed input labels and omits absent and confidential operands', async () => {
+        const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'merge', undefined, {
+            inputHints: { fields: [{ path: 'privateToken', title: 'Token', widget: 'secret' }] },
+            confirmation: { title: 'Merge?', body: 'This cannot be undone.', inputFields: [
+                { path: 'skippedRequirements.[].label', title: { key: 'merge.skipping', fallback: 'Skipping' } },
+                { path: 'privateToken', title: 'Token' },
+            ] },
+        });
+        try {
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [input, description] of [
+                [{ skippedRequirements: [{ id: 'ci', label: 'CI / Linux' }, { id: 'review', label: 'Required review' }], privateToken: 'never-disclose' },
+                    'This cannot be undone.\n\nSkipping: CI / Linux, Required review'],
+                [{}, 'This cannot be undone.'],
+            ] satisfies ReadonlyArray<readonly [PluginUiJsonValueV1, string]>) {
+                const pending = adapter.api.admitAction('merge', input);
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                expect(modalHarness.show.mock.calls.at(-1)?.[0]).toMatchObject({ props: { description } });
+                modalHarness.readConfig().props.onConfirm();
+                await expect(pending).resolves.toBe(true);
+            }
+            expect(modalHarness.show).toHaveBeenCalledTimes(2);
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('discloses the same explicit null and array in mounted and retained reviews', async () => {
+        const { host, adapter, action } = createMountedSurface(undefined, 'writesLocal', 'update', undefined, {
+            confirmation: { title: 'Update?', body: 'Review the preview changes.', inputFields: [
+                { path: 'previous', title: 'Previous preview' },
+                { path: 'targets', title: 'Targets' },
+            ] },
+        });
+        try {
+            const input = { previous: null, targets: ['Linux, macOS', 'Windows'] };
+            const retained = describeApprovalRequestFields({
+                kind: 'plugin_target_action', input, inputFields: action.confirmation?.inputFields, secretInputPaths: [],
+            });
+            const retainedRows = retained.rows.flatMap(row =>
+                row.kind === 'value' && !row.technical ? [`${row.title}: ${row.value}`] : []);
+            expect(retainedRows).toEqual(['Previous preview: null', 'Targets: ["Linux, macOS","Windows"]']);
+
+            const pending = adapter.api.admitAction('update', input);
+            await openedDialog();
+            const mountedRows = modalHarness.readConfig().props.description?.split('\n\n')[1]?.split('\n');
+            modalHarness.readConfig().props.onConfirm();
+            await expect(pending).resolves.toBe(true);
+            expect(mountedRows).toEqual(retainedRows);
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('presents the declared GitHub merge targets and exact skipped requirements for each invocation', async () => {
+        const declaration = PluginActionContributionV2Schema.parse(githubManifest.contributes.actions?.find(
+            action => action.id === 'github/pull-request/merge',
+        ));
+        // Consume the real declaration rather than reproducing its presentation
+        // fields in the fixture. Only the mounted test plugin identity differs.
+        const { host, adapter } = createMountedSurface(undefined, declaration.dangerLevel, declaration.id, undefined, {
+            confirmation: declaration.confirmation,
+        });
+        const base = {
+            v: 1,
+            instance: createTriageSourceV1Fixture().configuredInstance,
+            localRef: { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' },
+            routingToken: 'example/project', headRevision: 'a'.repeat(40), mergeMethod: 'squash',
+        };
+        const first = GithubPullRequestMergeInputV1Schema.parse({ ...base, intent: 'withoutWaiting', skippedRequirements: [
+            { kind: 'check', id: 'ci-linux', label: 'CI / Linux' },
+            { kind: 'review', id: 'review', label: 'Required review' },
+        ] });
+        const second = GithubPullRequestMergeInputV1Schema.parse({ ...base, routingToken: 'example/other',
+            localRef: { ...base.localRef, entryId: '2048' }, headRevision: 'b'.repeat(40), mergeMethod: 'rebase',
+            intent: 'withoutWaiting', skippedRequirements: [{ kind: 'check', id: 'ci-windows', label: 'CI / Windows' }],
+        });
+        const normal = GithubPullRequestMergeInputV1Schema.parse(base);
+        try {
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [input, accepted, included, excluded] of [
+                [first, false, ['example/project', '1284', 'a'.repeat(40), 'squash', 'CI / Linux', 'Required review'], ['CI / Windows']],
+                [second, true, ['example/other', '2048', 'b'.repeat(40), 'rebase', 'CI / Windows'], ['CI / Linux', 'Required review']],
+                [normal, false, ['example/project', '1284', 'a'.repeat(40), 'squash'], ['CI / Linux', 'CI / Windows', 'Required review']],
+            ] as const) {
+                const pending = adapter.api.admitAction(declaration.id, PluginJsonValueV2Schema.parse(input));
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                const description = previous.props.description;
+                if (accepted) previous.props.onConfirm();
+                else previous.props.onCancel();
+                await expect(pending).resolves.toBe(accepted);
+                for (const value of included) expect(description).toContain(value);
+                for (const value of excluded) expect(description).not.toContain(value);
+            }
+            expect(modalHarness.show).toHaveBeenCalledTimes(3);
+            expect(modalHarness.confirm).not.toHaveBeenCalled();
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('presents the declared GitHub fork contributor, commit and exact run in one confirmation per invocation', async () => {
+        const declaration = PluginActionContributionV2Schema.parse(githubManifest.contributes.actions?.find(
+            action => action.id === 'github/actions/fork-run-approve',
+        ));
+        const { host, adapter } = createMountedSurface(undefined, declaration.dangerLevel, declaration.id, undefined, {
+            confirmation: declaration.confirmation,
+        });
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/project' } as const;
+        const reviewed = [
+            { id: 1284, attempt: 2, contributor: 'alice', source: 'alice/project', sha: 'a'.repeat(40) },
+            { id: 2048, attempt: 3, contributor: 'bob', source: 'bob/project', sha: 'b'.repeat(40) },
+        ].map(facts => {
+            const run = mapGithubRun({ id: facts.id, run_attempt: facts.attempt, head_sha: facts.sha,
+                repository: { full_name: repository.repository }, head_repository: { full_name: facts.source },
+                actor: { login: facts.contributor }, event: 'pull_request', status: 'action_required', conclusion: null,
+            }, repository);
+            if (!run.headSha || !run.forkApproval?.contributor || !run.forkApproval.sourceRepository) {
+                throw new Error('The native run did not establish reviewed fork facts');
+            }
+            return ForgeCiActionInputSchemasV1.approveForkRun.parse({ repository: run.ref.repository, runId: run.ref.runId,
+                attempt: run.currentAttempt?.attemptId, headSha: run.headSha, contributor: run.forkApproval.contributor,
+                sourceRepository: run.forkApproval.sourceRepository });
+        });
+        const execute = vi.fn();
+        try {
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [index, input] of reviewed.entries()) {
+                const accepted = index === 1;
+                const pending = adapter.api.admitAction(declaration.id, PluginJsonValueV2Schema.parse(input));
+                const guarded = pending.then(confirmed => { if (confirmed) execute(input); return confirmed; });
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                const description = previous.props.description;
+                if (accepted) previous.props.onConfirm();
+                else previous.props.onCancel();
+                await expect(guarded).resolves.toBe(accepted);
+                expect(execute).toHaveBeenCalledTimes(accepted ? 1 : 0);
+                for (const value of [repository.repository, input.runId, input.headSha, input.contributor, input.sourceRepository.repository]) {
+                    expect(description).toContain(value);
+                }
+                const other = reviewed[index === 0 ? 1 : 0]!;
+                for (const value of [other.runId, other.headSha, other.contributor, other.sourceRepository.repository]) {
+                    expect(description).not.toContain(value);
+                }
+                expect(modalHarness.show).toHaveBeenCalledTimes(index + 1);
+            }
+            expect(execute).toHaveBeenCalledWith(reviewed[1]);
+            expect(modalHarness.confirm).not.toHaveBeenCalled();
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('presents each exact reviewed release in one host dialog and cancellation prevents publication', async () => {
+        const declaration = PluginActionContributionV2Schema.parse(githubManifest.contributes.actions?.find(
+            action => action.id === 'github/releases/draft-publish',
+        ));
+        const { host, adapter } = createMountedSurface(undefined, declaration.dangerLevel, declaration.id, undefined, {
+            confirmation: declaration.confirmation,
+        });
+        const inputs = [
+            { id: '71', repo: 'acme/private', tag: 'v71', target: 'release/71', title: 'Private release', notes: 'First reviewed notes',
+                prerelease: false, latest: 'false', visibility: 'private' as const, immutable: true, asset: '701', name: 'first.zip', size: 12345 },
+            { id: '82', repo: 'acme/public', tag: 'v82', target: 'release/82', title: 'Public preview', notes: 'Second reviewed notes',
+                prerelease: true, latest: 'legacy', visibility: 'public' as const, immutable: undefined, asset: '802', name: 'second.tgz', size: 67890 },
+        ].map(facts => {
+            const reviewed = createForgeReleaseV1Fixture({
+                repository: { kind: 'github', deployment: 'https://github.com', repository: facts.repo },
+                releaseId: facts.id, tagName: facts.tag, targetCommitish: facts.target, name: facts.title, body: facts.notes,
+                prerelease: facts.prerelease, repositoryVisibility: facts.visibility,
+                ...(facts.immutable === undefined ? {} : { immutable: facts.immutable }),
+                assets: { rows: [{ assetId: facts.asset, name: facts.name, label: null, contentType: 'application/octet-stream',
+                    size: facts.size, state: 'uploaded' }], omittedRowCount: 0, projectionTruncated: false, continuation: null, incomplete: null },
+            });
+            return ForgeReleaseDraftPublishInputV1Schema.parse({ repository: reviewed.repository, repositoryId: reviewed.repositoryId,
+                releaseId: reviewed.releaseId, reviewed, makeLatest: facts.latest });
+        });
+        const execute = vi.fn();
+        try {
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [index, input] of inputs.entries()) {
+                const accepted = index === 1;
+                const pending = adapter.api.admitAction(declaration.id, PluginJsonValueV2Schema.parse(input));
+                const guarded = pending.then(confirmed => { if (confirmed) execute(input); return confirmed; });
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                const description = previous.props.description;
+                expect(execute).not.toHaveBeenCalled();
+                if (accepted) previous.props.onConfirm();
+                else previous.props.onCancel();
+                await expect(guarded).resolves.toBe(accepted);
+                expect(execute).toHaveBeenCalledTimes(accepted ? 1 : 0);
+                for (const value of [input.reviewed.repository.deployment, input.reviewed.repository.repository, input.releaseId,
+                    input.reviewed.tagName, input.reviewed.targetCommitish, input.reviewed.name!, input.reviewed.body!,
+                    `Prerelease: ${input.reviewed.prerelease}`, `Latest choice: ${input.makeLatest}`,
+                    `Repository visibility: ${input.reviewed.repositoryVisibility}`, input.reviewed.assets.rows[0]!.assetId,
+                    input.reviewed.assets.rows[0]!.name, String(input.reviewed.assets.rows[0]!.size)]) {
+                    expect(description).toContain(value);
+                }
+                if (input.reviewed.immutable === undefined) expect(description).not.toContain('Immutable policy:');
+                else expect(description).toContain('Immutable policy: true');
+                const other = inputs[index === 0 ? 1 : 0]!;
+                for (const value of [other.reviewed.repository.repository, other.reviewed.tagName, other.reviewed.body!,
+                    other.reviewed.assets.rows[0]!.name]) expect(description).not.toContain(value);
+                expect(modalHarness.show).toHaveBeenCalledTimes(index + 1);
+            }
+            expect(execute).toHaveBeenCalledWith(inputs[1]);
+            expect(modalHarness.confirm).not.toHaveBeenCalled();
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
     });
 
     it('a declined confirmation prevents the effect', async () => {

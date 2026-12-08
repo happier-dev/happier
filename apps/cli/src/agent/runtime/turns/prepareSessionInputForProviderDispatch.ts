@@ -1,20 +1,25 @@
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
+import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import type { ComposerAttachmentValueV1, ComposerAttachmentResolveRequestV1, ComposerAttachmentResolveResultV1, PluginContributionIdentityV1, ProviderBoundModelRef } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { UsagePromptCompositionSchema, type UsagePromptComposition, type UsagePromptCompositionComponent } from '@happier-dev/protocol/usage/coach/usagePromptComposition';
 import { createPromptCompositionScope, type PromptCompositionScope } from '@/agent/prompting/promptComposition';
 import { logger } from '@/ui/logger';
+import { projectNativeAgentSessionHostServiceError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { renderRunFollowNotice } from '@/agent/runtime/session/follow/sessionFollowNotice';
 import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
+import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import type { SessionClientInteractionApi } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { DiscussionAttachmentPreparationError, type DiscussionAttachmentDispatchInput,
   type DiscussionAttachmentDispatchResult } from '@/discussions/materializeDiscussionInputAttachments';
 import {
   resolveStructuredInputProviderDispatchContext,
-  ResolvedMentionContextTooLargeError,
   StructuredInputComposerReferenceUnavailableError,
   StructuredInputSessionMediaProjectionError,
   StructuredInputMentionResolutionError,
@@ -59,6 +64,7 @@ export function projectSessionComposerAttachmentDispatchInput(
 
 export type SessionInputDispatchServices = Readonly<{
   sessionId?: string;
+  uploadWorkspace?: string;
   reconcileSessionInputForProviderDispatch?: SessionClientInteractionApi['reconcileSessionInputForProviderDispatch'];
   materializeDiscussionAttachmentsForDispatch?: (input: DiscussionAttachmentDispatchInput) => Promise<DiscussionAttachmentDispatchResult>;
   catalogs?: StructuredInputCatalogReaders;
@@ -71,6 +77,19 @@ export type SessionInputDispatchServices = Readonly<{
   modelRequest?: Readonly<{ scope: PromptCompositionScope; startupInstructions: string; toolSelection?: unknown;
     selection?: ProviderBoundModelRef; readSelection?: () => ProviderBoundModelRef }>;
 }>;
+
+function readComposerPreparationCause(error: unknown): RunnerDaemonPluginServicesPreparationCauseV1 | undefined {
+  const details = isPluginError(error) ? error.details : undefined;
+  const retained = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
+    details && typeof details === 'object' && 'cause' in details ? details.cause
+      : error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'preparationCause')?.value : undefined,
+  );
+  if (retained.success) return retained.data;
+  const projected = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse({
+    code: projectActionFailureCauseV1(error).errorCode, stage: 'dispatch',
+  });
+  return projected.success ? projected.data : undefined;
+}
 
 /** Resolve one message's current reference context once for budgeting and final dispatch. */
 export async function resolveSessionInputForProviderDispatch(input: Readonly<{
@@ -106,11 +125,22 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
   return await resolveStructuredInputProviderDispatchContext({
     structuredInput,
     attachments,
+    uploadWorkspace: services?.uploadWorkspace,
     sessionMedia: input.prompt.sessionMedia,
     catalogs: services?.catalogs,
     signal: input.signal,
     ...(services?.resolveComposerReference ? { composerReferences: {
-      resolve: services.resolveComposerReference,
+      resolve: async request => {
+        try {
+          return await services.resolveComposerReference!(request);
+        } catch (cause) {
+          const error = projectNativeAgentSessionHostServiceError(cause);
+          if (isAbortLikeError(error) || error instanceof StructuredInputComposerReferenceUnavailableError) throw error;
+          throw new StructuredInputComposerReferenceUnavailableError(
+            isPluginError(error) ? error.retryable : true, readComposerPreparationCause(error),
+          );
+        }
+      },
       signal: input.signal,
     } } : {}),
     ...(attachmentResolver && sessionId && input.localId ? { composerAttachments: {
@@ -120,17 +150,56 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
       resolve: async (request: Parameters<StructuredInputComposerAttachmentResolver['resolve']>[0]) => {
         try {
           return await attachmentResolver(projectSessionComposerAttachmentDispatchInput(request, sessionId));
-        } catch (error) {
+        } catch (cause) {
+          const error = projectNativeAgentSessionHostServiceError(cause);
           if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;
+          const pluginError = isPluginError(error);
           throw new StructuredInputComposerAttachmentResolutionError(
             'composer_attachment_resolution_failed',
-            true,
+            pluginError ? error.retryable : true,
             'Composer attachment resolver failed before provider dispatch',
+            readComposerPreparationCause(error),
           );
         }
       },
     } } : {}),
   });
+}
+
+export type SessionInputProviderPromptInput = Readonly<{
+  prompt: PermissionModeQueuedPrompt;
+  transformedUserText: string;
+  providerNativeCommand: boolean;
+  resolvedContext: StructuredInputProviderDispatchContext;
+}>;
+
+/** The actual required frame, shared by replay fitting and final provider dispatch. */
+export function renderSessionInputProviderPrompt(input: SessionInputProviderPromptInput,
+  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates'> & {
+    runFollowDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
+  } = {}): string {
+  const context = input.resolvedContext;
+  const rendered = renderSessionInputContextPromptV1({
+    ...(input.prompt.inputContextBlock ? { provenanceBlock: input.prompt.inputContextBlock } : {}),
+    inputProvenance: input.prompt.inputProvenance,
+    returnedAnswer: input.prompt.returnedAnswer,
+    ...context.promptContext,
+    ...optionalContext,
+    returnedAnswers: [...input.prompt.returnedAnswerContext ?? [],
+      ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,
+        text: projectSessionInputReferencesV1({ text: input.transformedUserText, references: context.promptContext.references }).text }] : [])],
+    transformedUserText: input.prompt.returnedAnswer ? '' : input.transformedUserText,
+    ...(input.providerNativeCommand ? { userTextPlacement: 'beforeContext' as const }
+      : input.prompt.discussionAddressing ? { userTextPlacement: 'alreadyRendered' as const } : {}),
+  });
+  const runFollowNotices = (optionalContext.runFollowDeliveries ?? []).map(({ delivery }) => renderRunFollowNotice(delivery)).filter(Boolean);
+  // Keep primary slash/native command grammar untouched in queue custody.
+  // Informational review facts join only the final actual provider input.
+  const reviewNoteText = input.providerNativeCommand ? ''
+    : (input.prompt.fileReviewNoteContext ?? []).map(({ note }) =>
+      `<happier_review_note>${JSON.stringify({ text: formatFileReviewNoteV1(note, 'agent') })
+        .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')}</happier_review_note>`).join('\n\n');
+  return [[rendered, reviewNoteText].filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
 }
 
 /** The shared final host preparation boundary for normal input and in-flight steer. */
@@ -149,29 +218,17 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   const compositionScope = createPromptCompositionScope();
   let finalPrompt = '';
   const context = input.resolvedContext ?? await resolveSessionInputForProviderDispatch(input);
-  const renderPrompt = (optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates'> & {
-    runFollowDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
-  } = {}) => {
-    const rendered = renderSessionInputContextPromptV1({
-      provenanceBlock: input.prompt.inputContextBlock ?? '',
-      ...context.promptContext,
-      ...optionalContext,
-      returnedAnswers: [...input.prompt.returnedAnswerContext ?? [],
-        ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,
-          text: projectSessionInputReferencesV1({ text: input.transformedUserText, references: context.promptContext.references }).text }] : [])],
-      transformedUserText: input.prompt.returnedAnswer ? '' : input.transformedUserText,
-      ...(input.providerNativeCommand ? { userTextPlacement: 'beforeContext' as const } : {}),
-    });
-    const runFollowNotices = (optionalContext.runFollowDeliveries ?? []).map(({ delivery }) => renderRunFollowNotice(delivery)).filter(Boolean);
-    // Keep primary slash/native command grammar untouched in queue custody.
-    // Informational review facts join only the final actual provider input.
-    const reviewNoteText = input.providerNativeCommand ? ''
-      : (input.prompt.fileReviewNoteContext ?? []).map(note => note.text).join('\n\n');
-    finalPrompt = [rendered, reviewNoteText].filter(Boolean).join('\n\n');
-    finalPrompt = [finalPrompt, ...runFollowNotices].filter(Boolean).join('\n');
+  const renderBasePrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {}) =>
+    renderSessionInputProviderPrompt({ ...input, resolvedContext: context }, optionalContext);
+  const requiredPrompt = renderBasePrompt();
+  finalPrompt = requiredPrompt;
+  const renderPrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {},
+    prepareLiveWork?: (readUsedOptionalUtf8Bytes: () => number) => string | undefined) => {
+    const rendered = renderBasePrompt(optionalContext);
+    const liveWork = prepareLiveWork?.(() => Buffer.byteLength(rendered, 'utf8') - Buffer.byteLength(requiredPrompt, 'utf8'));
+    finalPrompt = liveWork ? `${rendered}\n\n${liveWork}` : rendered;
     return finalPrompt;
   };
-  const requiredPrompt = renderPrompt();
   const readComposition = (observation: Readonly<{
     deliveryKind: UsagePromptComposition['deliveryKind']; observedAtMs: number; turnId: string | null;
   }>): UsagePromptComposition | null => {
@@ -213,8 +270,8 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
           status = await reconcile({ localId, ...(input.prompt.discussionAddressing
             ? { discussionAddressing: input.prompt.discussionAddressing } : {}), signal: input.signal });
         } catch (error) {
-          if (isAbortLikeError(error)) throw error;
-          throw new SessionInputDispatchAdmissionError('outcomeUnknown');
+          if (error instanceof SessionInputDispatchAdmissionError || isAbortLikeError(error)) throw error;
+          throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: error });
         }
         if (status === 'withdrawn') return false;
         if (status !== 'admitted') throw new SessionInputDispatchAdmissionError(status);
@@ -232,17 +289,7 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   };
 }
 
-class SessionInputDispatchAdmissionError extends Error {
-  readonly code: string;
-  readonly retryable: boolean;
-  constructor(status: 'rejected' | 'held' | 'outcomeUnknown') {
-    super('Session input is not currently admitted for provider dispatch');
-    this.code = status === 'rejected' ? 'session_input_rejected' : status === 'held' ? 'session_input_held' : 'session_input_admission_unavailable';
-    this.retryable = status !== 'rejected';
-  }
-}
-
-export function readStructuredInputPreparationFailure(error: unknown): Readonly<{ code: string; message: string; retryable: boolean }> | null {
+export function readStructuredInputPreparationFailure(error: unknown): Readonly<{ code: string; message: string; retryable: boolean; preparationCause?: RunnerDaemonPluginServicesPreparationCauseV1 }> | null {
   if (error instanceof DiscussionAttachmentPreparationError) return { code: error.code, message: error.message, retryable: error.retryable };
   if (error instanceof SessionInputDispatchAdmissionError) return { code: error.code, message: error.message, retryable: error.retryable };
   if (error instanceof StructuredInputComposerAttachmentResolutionError) {
@@ -250,13 +297,15 @@ export function readStructuredInputPreparationFailure(error: unknown): Readonly<
       code: error.code,
       message: error.message,
       retryable: error.retryable,
+      ...(error.preparationCause ? { preparationCause: error.preparationCause } : {}),
     };
   }
   if (error instanceof StructuredInputComposerReferenceUnavailableError) {
     return {
       code: error.code,
       message: error.message,
-      retryable: true,
+      retryable: error.retryable,
+      ...(error.preparationCause ? { preparationCause: error.preparationCause } : {}),
     };
   }
   if (error instanceof StructuredInputSessionMediaProjectionError) {
@@ -266,10 +315,7 @@ export function readStructuredInputPreparationFailure(error: unknown): Readonly<
       retryable: false,
     };
   }
-  if (
-    error instanceof StructuredInputMentionResolutionError
-    || error instanceof ResolvedMentionContextTooLargeError
-  ) {
+  if (error instanceof StructuredInputMentionResolutionError) {
     return {
       code: error.code,
       message: error.message,

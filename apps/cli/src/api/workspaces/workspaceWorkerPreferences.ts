@@ -1,12 +1,13 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import axios from '@/api/client/credentialAxios';
-import type { AccountScopedCryptoMaterial, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { getRandomBytes } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
-import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 /** Finite Account/Home-bound row operation, using the incumbent credential lifetime and HTTP carrier. */
@@ -14,6 +15,8 @@ export async function createAccountServerWorkspaceWorkerPreferenceClient(input: 
   token: string; credentials?: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
   context: ActionExecutorContext; actionId: string; isCredentialCurrent?: () => boolean | Promise<boolean>;
   operationContext?: SavedSecretOperationContextV1;
+  /** Descriptive reads may borrow an already-observed Account encryption mode instead of burning a second RTT. */
+  encryptionModeUsage?: 'identity' | 'fresh-authority';
   onRequestIssued?: () => void;
   resolveRequestHeaders(params: Readonly<{context: ActionExecutorContext; effectActionId: string; method: string; path: string; body?: unknown}>): Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>): Promise<ReturnType<typeof createWorkspaceExecutionConfigClientV1> | null> {
@@ -45,17 +48,16 @@ export async function createAccountServerWorkspaceWorkerPreferenceClient(input: 
   if (!await isCurrent()) return null;
   let mode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>>;
   try { mode = await readAccountEncryptionModeOnce({
+    credentials: { token: input.token },
+    ...(input.encryptionModeUsage ? { usage: input.encryptionModeUsage } : {}),
     scope: { token: input.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal },
     request: () => request('/v1/account/encryption'),
   }); }
   catch { return null; }
   if (mode.kind !== 'resolved' || !await isCurrent()) return null;
-  let material: AccountScopedCryptoMaterial | null = null;
-  if (mode.mode === 'e2ee' && input.credentials?.token === input.token && hasUsableAccountSettingsEncryptionMaterial(input.credentials)) {
-    material = input.credentials.encryption.type === 'legacy'
-      ? {type: 'legacy', secret: input.credentials.encryption.secret}
-      : {type: 'dataKey', machineKey: input.credentials.encryption.machineKey};
-  }
+  const material = mode.mode === 'e2ee' && input.credentials?.token === input.token && hasUsableAccountSettingsEncryptionMaterial(input.credentials)
+    ? resolveCliAccountScopedPredecessorMaterial(input.credentials)
+    : null;
   const rowRequest = async (path: string, body: unknown) => {
     const response = await request(path, body);
     if (response.status < 200 || (response.status >= 300 && response.status !== 409)) throw new Error(`workspace_execution_config_http_${response.status}`);

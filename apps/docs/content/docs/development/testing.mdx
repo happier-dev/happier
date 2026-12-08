@@ -163,7 +163,7 @@ Notes:
 - Set the target server URL (host): `HAPPIER_E2E_SERVER_URL=http://127.0.0.1:<port>`.
   - Android emulator runs automatically map `127.0.0.1`/`localhost` to `10.0.2.2` for device-visible networking.
 - If the server/Metro run on your host machine, enable `adb reverse` so Android can reach them: `HAPPIER_E2E_ANDROID_ADB_REVERSE=1`.
-- Artifacts are written under `packages/tests/.project/logs/e2e/mobile-maestro/`.
+- The mobile test lane writes artifacts to its run directory.
 - Override Maestro binary (if needed): `HAPPIER_E2E_MAESTRO_BIN=/path/to/maestro`.
 
 ### 4e) Real workspace sync
@@ -231,7 +231,7 @@ Notes:
 - `test:tooling:self` runs the repo-root build/QA tooling contracts under `scripts/workspaces/**` and `scripts/qa/**`. They live outside every workspace, so no package lane can reach them; without this script they exist but never execute.
 - `test:wiring` fails on invalid feature tags, obvious lane naming mistakes, and root-script/workflow/docs parity drift.
 - `test:policy` enforces only the low-noise rules that are safe today. Use `pnpm run test:policy -- --report-only` to include advisory findings during an audit.
-- `test:inventory` and `test:migration:inventory` are optional developer reports. They print lane/package-local coverage and write governance inventory artifacts under `.project/testing/reports/governance/`.
+- `test:inventory` and `test:migration:inventory` are optional developer reports. They print lane/package-local coverage and write governance inventory artifacts to the local governance report directory.
 - In the 0.3 development workflow, inventory reports and `test:migration:governance` run only when requested by a developer. Routine CI keeps the wiring and policy checks; historical migration closure and advisory reports do not gate typechecking.
 - UI tests use Node's default heap allocation unless the job supplies `NODE_OPTIONS` or `HAPPIER_UI_TEST_MAX_OLD_SPACE_SIZE_MB`. An existing `--max-old-space-size` in `NODE_OPTIONS` takes precedence over the UI override. Large diagnostic runs can request an explicit allocation without deriving one from the host's total RAM.
 - The current rollout is:
@@ -396,10 +396,7 @@ HAPPIER_TEST_REAL_CLAUDE=1 HAPPIER_TEST_REAL_CLAUDE_FULL=1 pnpm --filter @happie
 
 ## Artifacts
 
-Core E2E / Providers / Stress write per-test logs under:
-- `.project/logs/e2e/...`
-
-CI uploads this directory as an artifact on failure.
+Core E2E, Providers and Stress write per-test logs. CI uploads those logs as artifacts on failure.
 
 ## GitHub Actions (what runs where)
 

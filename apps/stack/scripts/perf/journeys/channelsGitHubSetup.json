@@ -1,0 +1,20 @@
+{
+  "id": "channelsGitHubSetup",
+  "intent": "Open GitHub setup from Connected Services and verify that the Home offers GitHub App installation with visible installation and repository inputs. The GitHub registration and event receipt are covered by the vendor release arm.",
+  "prepare": [
+    { "op": "open", "path": "/settings/connected-services?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"connected-services-rail:connect\"]"] },
+    { "op": "browser", "args": ["eval", "globalThis.__happierPerfGitHubSetupDocumentStart = performance.timeOrigin; true"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["click", "[data-testid=\"connected-services-rail:connect\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"connected-services-add:account:happier.scm.forge.github/github-account\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"connected-services-add:account:happier.scm.forge.github/github-account\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"connected-service-setup:method:github-app-installation\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"connected-service-setup:method:github-app-installation\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"connected-account-manual:installationId\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"connected-account-manual:repositoryId\"]"] },
+    { "op": "browser", "args": ["eval", "if (globalThis.__happierPerfGitHubSetupDocumentStart !== performance.timeOrigin) throw new Error('Document changed during GitHub setup admission'); true"] }
+  ]
+}

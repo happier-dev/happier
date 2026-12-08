@@ -5,7 +5,7 @@ import { getMDXComponents } from '@/mdx-components';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
 import { LLMCopyButton, ViewOptions } from '@/components/ai/page-actions';
-import { githubEditUrl } from '@/lib/site-links';
+import { githubEditUrl, resolveWebsiteLink } from '@/lib/site-links';
 import { SITE_NAME } from '@/lib/site';
 
 export default async function Page(props: PageProps<'/[[...slug]]'>) {
@@ -14,6 +14,7 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
   if (!page) notFound();
 
   const MDX = page.data.body;
+  const RelativeLink = createRelativeLink(source, page);
 
   return (
     <DocsPage toc={page.data.toc} full={page.data.full}>
@@ -27,7 +28,9 @@ export default async function Page(props: PageProps<'/[[...slug]]'>) {
         <MDX
           components={getMDXComponents({
             // this allows you to link to other pages with relative file paths
-            a: createRelativeLink(source, page),
+            a: ({ href, ...props }) => (
+              <RelativeLink {...props} href={href === undefined ? href : resolveWebsiteLink(href)} />
+            ),
           })}
         />
       </DocsBody>

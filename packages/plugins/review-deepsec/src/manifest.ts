@@ -6,6 +6,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { createDeepSecExecutionRunFactory } from './agent/reviews/execution.js';
 import { createDeepSecReviewExecutionProfile } from './agent/reviews/profile.js';
 import { DEEPSEC_SYSTEM_TOOL_ID } from './agent/reviews/systemTool.js';
+import { DEEPSEC_PROVIDER_ENV_KEYS } from './agent/providerBinding.js';
 
 const createDeepSecRuntime: AgentRuntimeFactory = () => Object.freeze({
   executionRuns: createDeepSecExecutionRunFactory(),
@@ -16,8 +17,7 @@ export const DEEPSEC_PLUGIN = definePlugin({
   version: '0.0.0',
   displayName: 'DeepSec review engine',
   description: 'Runs DeepSec as a review and security-review execution engine.',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'deepsec-workspace',
@@ -38,7 +38,7 @@ export const DEEPSEC_PLUGIN = definePlugin({
       reason: 'Launch the user-installed DeepSec CLI for an admitted review run.',
       scope: {
         executables: [{ kind: 'systemTool', id: DEEPSEC_SYSTEM_TOOL_ID }],
-        envKeys: ['AI_GATEWAY_API_KEY'],
+        envKeys: [...DEEPSEC_PROVIDER_ENV_KEYS],
       },
     }],
     optional: [],
@@ -47,6 +47,11 @@ export const DEEPSEC_PLUGIN = definePlugin({
     deepsec: {
       declaration: {
         title: 'DeepSec',
+        runnerAgents: [
+          { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, providerProtocols: ['openai-responses'] },
+          { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, providerProtocols: ['anthropic'] },
+        ],
+        runnerSelection: 'single',
         runtime: { kind: 'custom' },
         cli: {
           executable: {
@@ -55,9 +60,9 @@ export const DEEPSEC_PLUGIN = definePlugin({
             sourcePreference: 'system-first',
           },
           install: {
-            managed: null,
+            managed: { kind: 'managed_package', packageName: 'deepsec', binaryName: 'deepsec' },
             manual: { kind: 'command' },
-            guideUrl: null,
+            guideUrl: 'https://github.com/vercel-labs/deepsec',
             docsUrl: null,
           },
           auth: {
@@ -67,8 +72,10 @@ export const DEEPSEC_PLUGIN = definePlugin({
             loginLaunches: [],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'executionRuns',
         catalog: {
+          agentCliSystemTool: { toolId: DEEPSEC_SYSTEM_TOOL_ID },
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, { skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' }, executionRuns: { open: ['create'], checkpoint: false, stop: true } }),

@@ -6,6 +6,8 @@ import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import * as cache from '@/sync/domains/models/dynamicModelProbeCache';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
+import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { readAgentModelChoiceTarget } from '@/components/settings/pickers/projectAgentModelChoices';
 
 const { capabilityRpc } = vi.hoisted(() => ({ capabilityRpc: vi.fn() }));
 
@@ -19,6 +21,36 @@ beforeEach(async () => {
 });
 afterEach(standardCleanup);
 afterAll(() => preflight.dispose());
+
+it('observes installed Agent models under the catalog key rather than its runtime compatibility carrier', async () => {
+    capabilityRpc.mockReset();
+    const [entry] = getResolvedBackendCatalogEntries({ enabledAgentIds: [], mergedProviderProjectionById: {
+        'sample-agent': { agentId: 'sample-agent', identity: { pluginId: 'example.agent', localId: 'sample' }, title: 'Sample' },
+    } });
+    if (!entry) throw new Error('Expected the installed Agent catalog entry');
+    const retained = { availableModels: [{ id: 'installed-model', name: 'Installed model' }], supportsFreeform: false };
+    const changed = { availableModels: [{ id: 'changed-model', name: 'Changed model' }], supportsFreeform: false };
+    const changedTargetKey = 'agent:example.agent/changed';
+    for (const [targetKey, models] of [[entry.backendTargetKey, retained], [changedTargetKey, changed]] as const) {
+        const key = buildDynamicModelProbeCacheKey({ machineId: 'installed-machine', targetKey,
+            providerConnectionId: null, serverId: preflight.serverId, cwd: '/repo' })!;
+        cache.writeDynamicModelProbeCacheSuccess(key, models);
+    }
+    const hook = await renderHook(({ targetKey }: { targetKey: string }) => {
+        const params = { backendTarget: readAgentModelChoiceTarget(entry), backendTargetKey: targetKey,
+            runtimeCarrierAgentId: entry.agentId, selectedMachineId: 'installed-machine',
+            capabilityServerId: preflight.serverId, cwd: '/repo', enabled: false };
+        return useNewSessionPreflightModelsState(params);
+    }, { initialProps: { targetKey: entry.backendTargetKey } });
+    try {
+        expect(hook.getCurrent().preflightModels).toBe(retained);
+        expect(hook.getCurrent().preflightModelsTargetKey).toBe(entry.backendTargetKey);
+        await hook.rerender({ targetKey: changedTargetKey });
+        expect(hook.getCurrent().preflightModels).toBe(changed);
+        expect(hook.getCurrent().preflightModelsTargetKey).toBe(changedTargetKey);
+        expect(capabilityRpc).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+});
 
 it('returns retained models on the first render without waiting for an effect or opening demand', async () => {
     capabilityRpc.mockReset();
@@ -38,6 +70,44 @@ it('returns retained models on the first render without waiting for an effect or
     try {
         expect(renders[0]).toBe(retained);
         expect(capabilityRpc).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+});
+
+it('uses fresh configured-default evidence for its exact folder and preserves rows from a daemon without that evidence', async () => {
+    const catalog = { source: 'dynamic', observedAt: Date.now(), availableModels: [{ id: 'advertised', name: 'Advertised' }], supportsFreeform: false };
+    capabilityRpc.mockReset().mockResolvedValue({ ok: true, result: catalog });
+    capabilityRpc.mockResolvedValueOnce({ ok: true, result: { ...catalog,
+        configuredDefaultModel: { cwd: '/repo', modelId: 'configured-model' },
+    } });
+    const hook = await renderHook(({ cwd, include, enabled = true }: { cwd: string; include: boolean; enabled?: boolean }) => useNewSessionPreflightModelsState({
+        backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'warning-machine',
+        capabilityServerId: preflight.serverId, cwd, includeConfiguredDefaultModel: include, enabled,
+    }), { initialProps: { cwd: '/repo', include: true } });
+    try {
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(hook.getCurrent().unavailableConfiguredDefaultModel).toEqual({ cwd: '/repo', modelId: 'configured-model' });
+        });
+        await hook.rerender({ cwd: '/repo', include: true, enabled: false });
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toEqual({ cwd: '/repo', modelId: 'configured-model' });
+        expect(capabilityRpc).toHaveBeenCalledTimes(1);
+        await hook.rerender({ cwd: '/repo', include: false, enabled: false });
+        await flushHookEffects();
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+        expect(capabilityRpc).toHaveBeenCalledTimes(1);
+        await hook.rerender({ cwd: '/repo', include: true });
+        const key = buildDynamicModelProbeCacheKey({ machineId: 'warning-machine', targetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }), providerConnectionId: null, serverId: preflight.serverId, cwd: '/repo' })!;
+        await act(async () => cache.writeDynamicModelProbeCacheSuccess(key, {
+            ...catalog, source: 'dynamic', availableModels: [{ id: 'configured-model', name: 'Now advertised' }],
+        }, catalog.observedAt + 1));
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+        await hook.rerender({ cwd: '/another-repo', include: true });
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(hook.getCurrent().preflightModels?.availableModels).toEqual(catalog.availableModels);
+        });
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
     } finally { await hook.unmount(); }
 });
 
@@ -134,7 +204,12 @@ it('retains another model picker but releases an abandoned occurrence before rem
     await remounted.unmount();
 });
 
-it.each([false, true])('does not retry an unknown model outcome on the clock or remount (retained: %s)', async (retainGood) => {
+it.each([
+  [false, { reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' }],
+  [true, { reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' }],
+  [false, { reason: 'error', errorCode: 'agent_isolation_unavailable', retryable: false }],
+  [true, { reason: 'error', errorCode: 'agent_isolation_unavailable', retryable: false }],
+] as const)('does not retry an unknown or nonretryable model outcome on the clock or remount (retained: %s, failure: %j)', async (retainGood, failure) => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     capabilityRpc.mockReset();
@@ -144,21 +219,38 @@ it.each([false, true])('does not retry an unknown model outcome on the clock or 
     if (retainGood) cache.writeDynamicModelProbeCacheSuccess(key, {
         availableModels: [{ id: 'retained', name: 'Retained' }], supportsFreeform: false,
     }, 900_000);
-    cache.writeDynamicModelProbeCacheError(key, 1_000_000, undefined, {
-        reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown',
-    });
+    cache.writeDynamicModelProbeCacheError(key, 1_000_000, undefined, failure);
     const render = () => renderHook(() => useNewSessionPreflightModelsState({
         backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'unknown-model-machine',
         capabilityServerId: preflight.serverId, cwd: '/repo',
     }));
     const first = await render();
-    expect(first.getCurrent().probe).toMatchObject({ phase: 'idle', reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' });
+    expect(first.getCurrent().probe).toMatchObject({ phase: 'idle', ...failure });
     await act(async () => { await vi.advanceTimersByTimeAsync(cache.DYNAMIC_MODEL_PROBE_SUCCESS_TTL_MS + 1); });
     await first.unmount();
     const remounted = await render();
-    expect(remounted.getCurrent().probe.reason).toBe('outcomeUnknown');
+    expect(remounted.getCurrent().probe).toMatchObject(failure);
     expect(capabilityRpc).not.toHaveBeenCalled();
     expect(remounted.getCurrent().preflightModels?.availableModels.map(model => model.id) ?? []).toEqual(retainGood ? ['retained'] : []);
     await remounted.unmount();
     vi.useRealTimers();
+});
+
+it('does not probe a Team selection and resumes native discovery after returning to native', async () => {
+    capabilityRpc.mockReset().mockResolvedValue({ ok: true, result: {
+        source: 'dynamic', availableModels: [{ id: 'native-model', name: 'Native model' }], supportsFreeform: false,
+    } });
+    const selected = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
+        expectedResourceRevision: 1, deliveryMode: 'brokered' as const,
+        agentTargetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }), modelId: 'muse-spark-1.3-contributor' };
+    const hook = await renderHook(({ team }: { team: boolean }) => useNewSessionPreflightModelsState({
+        backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'native-return-machine',
+        capabilityServerId: preflight.serverId, cwd: '/repo', selectedTeamCredentialModel: team ? selected : null,
+    }), { initialProps: { team: true } });
+    expect(hook.getCurrent().usesNativeCatalog).toBe(false);
+    expect(hook.getCurrent().modelOptions).toEqual([]);
+    expect(capabilityRpc).not.toHaveBeenCalled();
+    await hook.rerender({ team: false });
+    await waitForHomeGovernance(() => expect(hook.getCurrent().modelOptions.some(option => option.value === 'native-model')).toBe(true));
+    expect(capabilityRpc).toHaveBeenCalledTimes(1);
 });

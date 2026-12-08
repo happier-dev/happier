@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { FeatureDecision, FeatureId } from '@happier-dev/protocol';
+import type { FeatureDecision} from '@happier-dev/protocol/features/decision';
+import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import type {
     HomeSettingEntryV1,
     HomeSettingIgnoredReasonV1,
@@ -13,13 +14,14 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { readHomeSettingsInvalidFailure, setHomeSettings } from '@/sync/ops/home/homeGovernanceOperations';
 import { t } from '@/text';
@@ -37,9 +39,11 @@ import {
     homeFeatureTitle,
 } from './homeFeatureLabels';
 import {
+    HOME_COMMON_FEATURE_IDS,
     HOME_OTHER_FEATURE_FAMILY,
     homeFeatureDependentsTurningOff,
     homeFeaturePendingRestartValue,
+    homeFeatureRowState,
     isHomeFeatureShownOn,
     isHomeFeatureToggleable,
     selectHomeFeatureRows,
@@ -47,7 +51,7 @@ import {
     type HomeFeatureSwitchRow,
 } from './homeFeatureRows';
 import { HOME_FEATURE_SETTINGS } from './homeFeatureSettings';
-import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
+import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGovernanceLabels';
 import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from './homeSettingDraft';
 import { HomeSettingFieldRow, type HomeSettingStage } from './HomeSettingFieldRow';
 
@@ -78,7 +82,7 @@ function ignoredReasonLabel(reason: HomeSettingIgnoredReasonV1): string {
  * start whose saved value is not running yet says what it will be after the restart, because the
  * Home's decision still describes the running value.
  */
-function stateLine(row: HomeFeatureSwitchRow, staged: boolean | undefined): string | null {
+function stateLine(row: Parameters<typeof isHomeFeatureShownOn>[0], staged: boolean | undefined): string | null {
     const restart = row.entry?.apply === 'restart' && !row.entry.fixed;
     if (staged !== undefined && staged !== isHomeFeatureShownOn(row)) {
         // A staged change speaks for itself; a switch read only at start says when it lands.
@@ -157,19 +161,19 @@ const FeatureDependentsNotice = React.memo(function FeatureDependentsNotice(prop
  * words with no control; a feature waiting on another names it and opens that row. Flipping the
  * switch stages the value; turning a parent off names the enabled features that follow it.
  */
-const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Readonly<{
-    row: HomeFeatureSwitchRow;
+const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: HomeFeatureSwitchRow & Readonly<{
     staged: boolean | undefined;
-    decisionsById: ReadonlyMap<FeatureId, FeatureDecision>;
+    decisionsById: ReadonlyMap<FeatureId, FeatureDecision> | null;
     readOnly: boolean;
     disabled: boolean;
     onStage: StageValue;
     onOpenFeature: (featureId: FeatureId) => void;
     showDivider?: boolean;
 }>) {
-    const { row, staged, decisionsById, onStage, onOpenFeature } = props;
-    const title = homeFeatureTitle(row.featureId);
-    const description = homeFeatureDescription(row.featureId);
+    const { featureId, entry, decision, staged, decisionsById, onStage, onOpenFeature } = props;
+    const row = { entry, state: homeFeatureRowState(entry, decision) };
+    const title = homeFeatureTitle(featureId);
+    const description = homeFeatureDescription(featureId);
     const line = stateLine(row, staged);
     const restart = row.entry?.apply === 'restart' && !row.entry.fixed;
     const ignoredReason = row.entry?.applied?.ignoredReason;
@@ -179,7 +183,7 @@ const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Readonly<{
         line,
         ignoredReason ? t('homeGovernance.features.ignoredAtLastStart', { reason: ignoredReasonLabel(ignoredReason) }) : null,
     ].filter(Boolean).join('\n');
-    const testID = `${FEATURE_ROW_TESTID}:${row.featureId}`;
+    const testID = `${FEATURE_ROW_TESTID}:${featureId}`;
     const current = isHomeFeatureShownOn(row);
     const on = staged ?? current;
     const entryKey = row.entry?.key ?? null;
@@ -192,8 +196,8 @@ const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Readonly<{
         if (dependencyId) onOpenFeature(dependencyId);
     }, [dependencyId, onOpenFeature]);
     const dependents = React.useMemo(
-        () => (current && staged === false ? homeFeatureDependentsTurningOff(row.featureId, decisionsById) : NO_DEPENDENTS),
-        [current, decisionsById, row.featureId, staged],
+        () => (current && decisionsById ? homeFeatureDependentsTurningOff(featureId, decisionsById) : NO_DEPENDENTS),
+        [current, decisionsById, featureId],
     );
     const showNotice = dependents.length > 0;
 
@@ -233,7 +237,7 @@ const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Readonly<{
             )}
         />
     );
-    const setting = featureSetting(row.featureId);
+    const setting = featureSetting(featureId);
     const anchored = setting ? <SettingAnchor setting={setting} showDivider={showNotice || props.showDivider}>{item}</SettingAnchor> : item;
     if (!showNotice) return anchored;
     return (
@@ -241,7 +245,7 @@ const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Readonly<{
             {anchored}
             <FeatureDependentsNotice
                 testID={`${testID}.dependents`}
-                featureId={row.featureId}
+                featureId={featureId}
                 dependents={dependents}
                 afterRestart={restart}
                 showDivider={props.showDivider}
@@ -325,8 +329,6 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
                     {...state.headerProps}
                     title={title}
                     subtitle={count === 1 ? t('homeGovernance.features.familyCount_one') : t('homeGovernance.features.familyCount_other', { count })}
-                    rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-                    showChevron={false}
                 />
             )}
         >
@@ -335,9 +337,8 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
                     {family.switches.map((row) => (
                         <FeatureSwitchRow
                             key={row.featureId}
-                            row={row}
-                            staged={stagedSwitch(draft, row)}
-                            decisionsById={props.decisionsById}
+                            {...row}
+                            {...featureSwitchDraft(draft, row, props.decisionsById)}
                             readOnly={props.readOnly}
                             disabled={props.disabled}
                             onStage={props.onStage}
@@ -361,9 +362,31 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
     );
 });
 
-function stagedSwitch(draft: HomeSettingDraft, row: HomeFeatureSwitchRow): boolean | undefined {
-    const staged = row.entry ? draft[row.entry.key] : undefined;
-    return staged?.kind === 'value' && typeof staged.value === 'boolean' ? staged.value : undefined;
+function featureSwitchDraft(
+    draft: HomeSettingDraft,
+    row: HomeFeatureSwitchRow,
+    decisionsById: ReadonlyMap<FeatureId, FeatureDecision>,
+) {
+    const change = row.entry ? draft[row.entry.key] : undefined;
+    const staged = change?.kind === 'value' && typeof change.value === 'boolean' ? change.value : undefined;
+    return { staged, decisionsById: staged === false ? decisionsById : null };
+}
+
+/**
+ * The Common section while the Home and its settings are read: its title, and one row per Common feature in the
+ * rows' final box, so the section stands where it lands. What follows it (Advanced, the device link) arrives below.
+ */
+function FeaturesLoading() {
+    return (
+        <ItemGroup title={t('homeGovernance.features.common')}>
+            <ItemLoadStateRows
+                testID="home-features-loading"
+                state={LOADING}
+                rows={HOME_COMMON_FEATURE_IDS.length}
+                accessibilityLabel={t('homeGovernance.features.title')}
+            />
+        </ItemGroup>
+    );
 }
 
 const EMPTY_DRAFT: HomeSettingDraft = Object.freeze({});
@@ -447,7 +470,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
                 home.reload();
                 return;
             }
-            const invalid = readHomeSettingsInvalidFailure(outcome.failure);
+            const invalid = homeSettingsFieldFailure(outcome.failure);
             if (invalid) {
                 setInvalidKeys(new Set([invalid.key]));
                 return;
@@ -459,12 +482,22 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
         }
     }, [context, home, settings, write]);
 
-    const openFeature = React.useCallback((featureId: FeatureId) => {
+    const openFeature = useEventCallback((featureId: FeatureId) => {
         const family = rows?.familyByFeature.get(featureId);
         if (family) setOpenRequests((current) => ({ ...current, [family]: (current[family] ?? 0) + 1 }));
         const setting = featureSetting(featureId);
         if (setting) router.setParams({ [SETTING_ANCHOR_QUERY_PARAM]: setting.anchor });
-    }, [router, rows]);
+    });
+
+    // Known from the Home's answer, so it stands above the Common section before the settings arrive.
+    const readOnlyNote = readOnly ? (
+        <AttentionBanner
+            testID="home-features-admin-read-only"
+            tone="neutral"
+            title={t('homeGovernance.features.adminTitle')}
+            description={t('homeGovernance.features.adminBody')}
+        />
+    ) : null;
 
     if (!canView) {
         return (
@@ -482,36 +515,28 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
                     kind="error"
                     title={t('homeGovernance.features.loadFailed')}
                     reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
-                    action={{ testID: 'home-features-retry', label: t('homeGovernance.retry'), onPress: home.reload }}
+                    action={home.failure.retryable ? { testID: 'home-features-retry', label: t('homeGovernance.retry'), onPress: home.reload } : undefined}
                 />
             );
         }
-        // The Common rows are reserved in their final shape, so nothing moves when they land.
         return (
-            <ItemGroup>
-                <ItemLoadStateRows testID="home-features-loading" state={LOADING} rows={6} accessibilityLabel={t('homeGovernance.features.title')} />
-            </ItemGroup>
+            <>
+                {readOnlyNote}
+                <FeaturesLoading />
+            </>
         );
     }
 
     return (
         <>
-            {readOnly ? (
-                <AttentionBanner
-                    testID="home-features-admin-read-only"
-                    tone="neutral"
-                    title={t('homeGovernance.features.adminTitle')}
-                    description={t('homeGovernance.features.adminBody')}
-                />
-            ) : null}
+            {readOnlyNote}
 
             <ItemGroup title={t('homeGovernance.features.common')}>
                 {rows.common.map((row) => (
                     <FeatureSwitchRow
                         key={row.featureId}
-                        row={row}
-                        staged={stagedSwitch(draft, row)}
-                        decisionsById={rows.decisionsById}
+                        {...row}
+                        {...featureSwitchDraft(draft, row, rows.decisionsById)}
                         readOnly={readOnly}
                         disabled={disabled}
                         onStage={stage}
@@ -593,6 +618,7 @@ export const HomeAdministrationFeaturesScreen = React.memo(function HomeAdminist
             serverId={props.serverId}
             title={t('homeGovernance.features.title')}
             description={t('homeGovernance.pages.features')}
+            renderLoading={FeaturesLoading}
         >
             {(context) => <FeaturesPage context={context} />}
         </HomeAdministrationSection>

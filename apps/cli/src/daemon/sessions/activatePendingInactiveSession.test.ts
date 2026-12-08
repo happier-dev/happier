@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,12 @@ import {
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { encodeBase64, encrypt, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId, removeStoredCredentialsForServerId,
+  writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 
 import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
@@ -19,6 +26,7 @@ import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler
 import { createMinuteHistoryStore } from '../vitals/history/minuteHistoryStore';
 import { createMachineResourceSummary } from '../resources/machineResourceSummary';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 type ResumeOptions = Parameters<Parameters<typeof activatePendingInactiveSession>[0]['spawnSessionForInternalResume']>[0];
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
@@ -29,6 +37,10 @@ vi.mock('@/api/session/pendingQueueV2Transport', () => ({
 }));
 vi.mock('@/api/session/pendingActivationTransport', () => ({
   reportPendingSessionActivationFailure: vi.fn(async () => ({ didFail: true })),
+}));
+vi.mock('@/daemon/identity/store', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/identity/store')>(),
+  readInstallationIdentityIfExistsSync: vi.fn(),
 }));
 vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   fetchAccountEncryptionCurrentness: vi.fn(async () => ({ mode: 'plain' })),
@@ -79,15 +91,175 @@ function createSession(active: boolean) {
 }
 
 describe('activatePendingInactiveSession', () => {
-  it('retains a retryable transport spawn refusal as waiting without copying its private message', async () => {
+  it.each(['recovery', 'paired'] as const)('uses the current installed native %s credential only for the admitted own Session SELF target', async (kind) => {
+    const accountId = 'owner';
+    const token = `test.${Buffer.from(JSON.stringify({ sub: accountId,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    const ownServerId = `q19-native-${randomUUID()}`;
+    let startupCredentials: StoredCredentials = { ...credentials, token };
+    let nativeCredentials = startupCredentials;
+    try {
+      if (kind === 'paired') {
+        const machineKey = new Uint8Array(32).fill(17);
+        await writeStoredCredentialsForServerId(ownServerId, { token, encryption: { type: 'dataKey',
+          machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } });
+        const predecessor = await readStoredCredentialsForServerId(ownServerId);
+        if (!predecessor) throw new Error('Expected installed predecessor credentials');
+        startupCredentials = predecessor;
+        expect(await commitMachineContentRootToCredentials(ownServerId, predecessor, new Uint8Array(32).fill(13))).toBe(true);
+        const upgraded = await readStoredCredentialsForServerId(ownServerId);
+        if (!upgraded) throw new Error('Expected durable Q10 credentials');
+        nativeCredentials = upgraded;
+      }
+      if (!nativeCredentials.encryption) throw new Error('Expected installed encryption material');
+      const key = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials: nativeCredentials, mode: 'e2ee' });
+      if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
+      const session = createSession(false);
+      const target = { homeId: 'home', accountId, sessionId: session.id, machineId: session.machineId, installationId: 'original' };
+      const installation = { version: 1 as const, installationId: 'replacement', createdAt: 1, publicKey: 'fixture', privateKey: 'fixture' };
+      vi.mocked(readInstallationIdentityIfExistsSync).mockReturnValue(installation);
+      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({ mode: 'e2ee' });
+      vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+      vi.mocked(fetchSessionByIdCompat).mockResolvedValue({
+        ...session,
+        encryptionMode: 'e2ee',
+        metadataLayoutVersion: 1,
+        metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', { v: 1, agentPresentation: { agentId: 'codex' } })),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          material: nativeCredentials.encryption.type === 'dataKey'
+            ? { type: 'dataKey', machineKey: nativeCredentials.encryption.machineKey }
+            : nativeCredentials.encryption,
+          ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1,
+            workspace: { machineId: session.machineId, path: '/repo', flavor: 'codex' },
+            nativeSession: { codexSessionId: 'vendor-1', runtimeDescriptorV1: { v: 1, agentId: 'codex',
+              agent: { backendMode: 'appServer', providerSessionId: 'vendor-1' } } },
+          }),
+          randomBytes: length => new Uint8Array(length).fill(9),
+        }),
+        dataEncryptionKey: key.dataEncryptionKey,
+        pendingActivationAuthorization: { ...session.pendingActivationAuthorization, admittedTarget: target },
+      });
+      const spawnSessionForInternalResume = vi.fn(async () => ({ type: 'success' as const, sessionId: session.id }));
+      const input = {
+        credentials: startupCredentials,
+        ownServerId,
+        machineId: session.machineId,
+        sessionId: session.id,
+        requestId: session.pendingActivationAuthorization.requestId,
+        pendingVersion: session.pendingVersion,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId: target.machineId }),
+        spawnSessionForInternalResume,
+      };
+      // Account reconnect discovers the Session without trusting a target on the hint.
+      await expect(activatePendingInactiveSession(input)).resolves.toEqual({ status: 'not-needed', reason: 'authorization-stale' });
+      expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+      expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
+      vi.mocked(readInstallationIdentityIfExistsSync).mockReturnValue({ ...installation, installationId: target.installationId });
+      if (kind === 'paired') {
+        const retired = { ...startupCredentials, token: token.replace('.signature', '.retired') };
+        await expect(activatePendingInactiveSession({ ...input, credentials: retired, expectedTarget: target }))
+          .resolves.toEqual({ status: 'not-needed', reason: 'snapshot-stale' });
+        expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+      }
+      await expect(activatePendingInactiveSession({ ...input, expectedTarget: target })).resolves.toEqual({ status: 'activated' });
+      expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: session.id }),
+        { requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt });
+    } finally {
+      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({ mode: 'plain' });
+      vi.mocked(readInstallationIdentityIfExistsSync).mockReset();
+      if (kind === 'paired') await removeStoredCredentialsForServerId(ownServerId);
+    }
+  });
+
+  it('keeps admitted managed wake input pending until the guest settles startup isolation', async () => {
+    const session = createSession(false);
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...session, pendingActivationAuthorization: {
+      ...session.pendingActivationAuthorization, managedWakeTargetV1: {
+        homeId: 'home', managedId: 'guest', enrolledMachineId: 'machine-1', expectedIntentRevision: 1,
+        origin: { kind: 'session-input', session: { homeId: 'home', sessionId: session.id },
+          pendingRequestId: session.pendingActivationAuthorization.requestId, requestedAt: 10 },
+        reason: 'admitted-work',
+      },
+    } });
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const startup = Promise.withResolvers<boolean>();
+    let ready = false;
+    const spawnSessionForInternalResume = vi.fn(async (): Promise<SpawnSessionResult> => ready
+      ? { type: 'success', sessionId: session.id }
+      : { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: 'Isolation startup has yet to settle' });
+    const input = { credentials: tokenOnlyCredentials, machineId: 'machine-1', sessionId: session.id,
+      requestId: session.pendingActivationAuthorization.requestId, pendingVersion: 9,
+      waitForStartupAgentIsolation: () => startup.promise, spawnSessionForInternalResume };
+    const activation = activatePendingInactiveSession(input);
+    // The next turn gives the Home round trips and a premature spawn time to finish.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
+    ready = true;
+    startup.resolve(true);
+    await expect(activation).resolves.toEqual({ status: 'activated' });
+    expect(spawnSessionForInternalResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the same closed requester refusal to pending settlement and activation attention', async () => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const rejected = vi.fn(async (_event: PendingInactiveSessionActivationRejected) => {});
+    const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+      runtimeReason: 'runner_authority_unavailable' };
+    const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
+      sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9, onActivationRejected: rejected,
+      spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: 'Requester Session custody is unavailable', runtimeFailureReason: 'runner_authority_unavailable',
+        errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable', message: 'Requester Session custody is unavailable' } }) });
+    expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
+    expect(reportPendingSessionActivationFailure).toHaveBeenCalledWith(expect.objectContaining({ failureDetails }));
+    expect(rejected).toHaveBeenCalledWith({ sessionId: 'session-1', reason: 'spawn-rejected', failureDetails });
+  });
+
+  it('settles an unavailable connected account pool with a closed cause and no private profile data', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
     vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
     const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
       sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9,
       spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: 'private provider message', errorDetail: { kind: 'launch_error', code: 'no_eligible_member',
+          message: 'private provider message', connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex',
+            excluded: [{ profileId: 'private-profile', reason: 'auth_invalid' }] } } }) });
+    const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'no_eligible_member' };
+    expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
+    expect(reportPendingSessionActivationFailure).toHaveBeenCalledWith({ token: 'token-only', sessionId: 'session-1',
+      requestId: 'pending-after-ui-death', requestedAt: 10, failureCode: 'runtime_start_failed', failureDetails });
+  });
+  it('settles a refused connected account with its closed cause so the Session can lead to signing in again', async () => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
+      sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9,
+      spawnSessionForInternalResume: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: 'private provider message', errorDetail: { kind: 'connected_service_ux_diagnostic', uxDiagnostic: {
+          code: 'connected_service_credential_reconnect_required', failurePhase: 'materialization', source: 'spawn_resume',
+          serviceId: 'happier.agent.claude/claude-subscription', agentId: 'claude', profileId: 'private-profile', retryable: false,
+          suggestedActions: ['reconnect_profile', 'open_connected_accounts'] } } }) });
+    const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+      runtimeReason: 'connected_service_credential_reconnect_required' };
+    expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
+  it('retains a retryable transport spawn refusal as waiting without copying its private message', async () => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    let spawnAttempts = 0;
+    const result = await activatePendingInactiveSession({ credentials: tokenOnlyCredentials, machineId: 'machine-1',
+      sessionId: 'session-1', requestId: 'pending-after-ui-death', pendingVersion: 9,
+      retryAfterEndpointPublication: Promise.resolve(true),
+      spawnSessionForInternalResume: async () => { spawnAttempts++; return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         runtimeFailureReason: 'transport_unavailable',
-        errorMessage: 'secret credential and transcript' }) });
+        errorMessage: 'secret credential and transcript' }; } });
     expect(result).toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
+    expect(spawnAttempts).toBe(1);
     expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain('secret');
   });
@@ -128,13 +300,13 @@ describe('activatePendingInactiveSession', () => {
         executionAuthorization: { provenance: 'user_request', requestId: 'pending-after-ui-death', requestedAt: 10 } });
       const { createGuardSessionRestoration } = await import('../guard/sessionRestoration');
       const restoration = createGuardSessionRestoration({ activity, nowMs: () => now });
-      await restoration.onSessionRunnerStarted({ pid: 42, happySessionId: 'session-1', startedBy: 'daemon',
+      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon',
         requesterWorkAttributionV1: { ...attribution, accountId: 'other' } });
       expect((await activity.read('guard-stop'))?.undoneAt).toBeUndefined();
       now++;
-      await restoration.onSessionRunnerStarted({ pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution });
+      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution });
       expect((await activity.read('guard-stop'))?.undoneAt).toBe(now);
-      await restoration.onSessionRunnerStarted({ pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution });
+      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution });
       expect((await activity.list({ range: 'today' })).entries.filter(row => row.kind === 'start_failed')).toHaveLength(1);
     } finally { summary.stop(); await sampler.stop(); await rm(directory, { recursive: true, force: true }); }
   });
@@ -428,6 +600,23 @@ describe('activatePendingInactiveSession', () => {
       spawnSessionForInternalResume,
     })).resolves.toEqual({ status: 'not-needed', reason: 'pending-resolved' });
     expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+  });
+
+  it('settles nothing when the hosting runtime already claimed the exact Pending input', async () => {
+    const spawnSessionForInternalResume = vi.fn();
+    vi.mocked(fetchAccountEncryptionCurrentness).mockClear();
+    vi.mocked(reportPendingSessionActivationFailure).mockClear();
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockReset();
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('claimed');
+    await expect(activatePendingInactiveSession({ credentials, machineId: 'machine-1', sessionId: 'session-1',
+      requestId: 'pending-after-ui-death', pendingVersion: 9, spawnSessionForInternalResume,
+    })).resolves.toEqual({ status: 'not-needed', reason: 'pending-resolved' });
+    expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
+    expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+    // A claimed row needs no further reads: no encryption read, no final eligibility read.
+    expect(readPendingQueueV2ActivationEligibilityFromServer).toHaveBeenCalledOnce();
+    expect(fetchAccountEncryptionCurrentness).not.toHaveBeenCalled();
   });
 
   it('rejects Pending activation for an externally linked session instead of spawning it', async () => {

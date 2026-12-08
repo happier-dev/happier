@@ -1,20 +1,38 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactKindWriteBatchInputV1Schema,
-    ArtifactKindWriteBatchResponseV1Schema, type ArtifactCoarseKindV1, ArtifactKindCoverageV1Schema, decodeArtifactKindV1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+    ArtifactKindWriteBatchResponseV1Schema, type ArtifactCoarseKindV1, ArtifactKindCoverageV1Schema, decodeArtifactKindV1,
+    deriveArtifactStoredKindV1, doesArtifactIndexedKindMatchV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema,
+    ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantMutationResponseV1Schema,
     ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema,
     type ArtifactAccessGrantRowV1, type ArtifactAccessLevelV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { Buffer } from 'buffer';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import type { ArtifactsDomain } from '@/sync/store/domains/artifacts';
+
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { CoordinationMessageRefV1Schema, type CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { ChangesResponseSchema, CurrentCursorResponseSchema, CursorGoneErrorSchema, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, ApprovalArtifactQueryHintsV1Schema,
+import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, isApprovalArtifactSubjectIndexedKindV1, ApprovalArtifactQueryHintsV1Schema,
     type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+
+/** Replace a test's admitted snapshot through the real writers, including all derived selection facts. */
+export function seedAdmittedArtifactRows(artifacts: readonly DecryptedArtifact[], store: Readonly<{
+    getState(): Pick<ArtifactsDomain, 'artifacts' | 'deleteArtifact' | 'applyArtifacts'>;
+}>): void {
+    const state = store.getState();
+    for (const id of Object.keys(state.artifacts)) state.deleteArtifact(id);
+    state.applyArtifacts([...artifacts]);
+}
 
 type StoredArtifactFixture = Artifact & Partial<ApprovalArtifactQueryHintsV1>;
 
@@ -50,6 +68,8 @@ export type ArtifactStoreBoundary = Readonly<{
     replaceStoredRow(artifact: Artifact): void;
     /** A committed Account grant, seeded outside this client's HTTP mutations. */
     seedAccountGrant(artifactId: string, accountId: string, accessLevel: ArtifactAccessLevelV1): void;
+    /** Semantic grants actually persisted by this Home boundary. */
+    readGrants(artifactId: string): readonly ArtifactAccessGrantRowV1[];
     /** Every stored row, in creation order. */
     list(): Artifact[];
     /**
@@ -131,6 +151,21 @@ export function createArtifactReadBatchHttpResponse(body: unknown, readItem: (ar
     }) }));
 }
 
+/** Deliver this persistence boundary's committed body through the real Socket consumer. */
+export function createArtifactBodyUpdateFixture(artifact: Artifact, accountSequence: number): ApiUpdateContainer {
+    if (typeof artifact.body !== 'string' || artifact.bodyVersion === undefined) {
+        throw new Error('A body update requires a committed Artifact body and revision');
+    }
+    return UpdateContainerSchema.parse({
+        id: `artifact-body-${artifact.id}-${artifact.bodyVersion}`, seq: accountSequence, createdAt: artifact.updatedAt,
+        body: { t: 'update-artifact', artifactId: artifact.id,
+            body: { value: artifact.body, version: artifact.bodyVersion },
+            ...(artifact.provenance === undefined ? {} : { provenance: artifact.provenance }),
+            ...(artifact.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey }),
+        },
+    });
+}
+
 function isVersion(value: unknown): value is number {
     return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
@@ -166,7 +201,8 @@ export function createArtifactListHttpResponse(url: URL, inventory: readonly Sto
     const approvalStates = url.searchParams.has('approvalStates') ? JSON.parse(url.searchParams.get('approvalStates')!) as string[] : undefined;
     const approvalSessionIds = url.searchParams.has('approvalSessionIds') ? JSON.parse(url.searchParams.get('approvalSessionIds')!) as string[] : undefined;
     const approvalSelected = approvalStates !== undefined || approvalSessionIds !== undefined;
-    const approvalKind = (row: Artifact) => isApprovalArtifactKindV1(row.kindHint);
+    const approvalKind = (row: Artifact) => isApprovalArtifactKindV1(row.kindHint)
+        || typeof row.kindHint === 'string' && isApprovalArtifactSubjectIndexedKindV1(row.kindHint);
     const approvalUnknown = (row: StoredArtifactFixture) => !Object.hasOwn(row, 'kindHint') || approvalKind(row) && row.approvalState == null;
     const browserListed = url.searchParams.get('browserListed');
     if ((unclassified !== null && unclassified !== 'true' && unclassified !== 'coarse' && unclassified !== 'approval')
@@ -178,7 +214,7 @@ export function createArtifactListHttpResponse(url: URL, inventory: readonly Sto
     const ownerAccountId = url.searchParams.get('ownerAccountId');
     const scopedInventory = inventory.filter(row => ownerAccountId === null || row.ownerAccountId === ownerAccountId);
     const selected = scopedInventory.filter(row => unclassified === 'approval' ? approvalUnknown(row) : unclassified !== null ? unknownKind(row)
-        : kinds !== undefined ? typeof row.kindHint === 'string' && kinds.includes(row.kindHint)
+        : kinds !== undefined ? kinds.some(kind => typeof row.kindHint === 'string' && doesArtifactIndexedKindMatchV1(kind, row.kindHint))
             : browserListed !== null ? getArtifactKindPolicyV1(row.kindHint).browserListed : kind === null || row.kind === kind)
         .filter(row => unclassified !== null || !approvalSelected || (!approvalKind(row) ? approvalSessionIds === undefined
             : row.approvalState != null && (!approvalStates || approvalStates.includes(row.approvalState))
@@ -190,12 +226,15 @@ export function createArtifactListHttpResponse(url: URL, inventory: readonly Sto
         const { body: _body, ...header } = row;
         return projectArtifactBoundaryReadRow(header);
     });
-    const unclassifiedCount = scopedInventory.filter(row => approvalSelected || unclassified === 'approval' ? approvalUnknown(row) : !Object.hasOwn(row, 'kindHint')).length;
+    const indexedSubjects = kinds?.every(kind => deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
+        || approvalStates !== undefined && isApprovalArtifactSubjectIndexedKindV1(kind));
+    const unclassifiedCount = indexedSubjects ? 0 : scopedInventory.filter(row =>
+        approvalSelected || unclassified === 'approval' ? approvalUnknown(row) : !Object.hasOwn(row, 'kindHint')).length;
     const coverage = ArtifactKindCoverageV1Schema.parse(unclassifiedCount === 0
         ? { status: 'complete', unclassifiedCount: 0 }
         : { status: 'partial', unclassifiedCount, reason: 'unclassified_legacy_rows' });
     return json(kind === null && kinds === undefined && unclassified === null && browserListed === null && !approvalSelected ? items
-        : { items, hasUnclassified: scopedInventory.some(unknownKind),
+        : { items, hasUnclassified: !indexedSubjects && scopedInventory.some(unknownKind),
             ...(kinds !== undefined || unclassified !== null || browserListed !== null || approvalSelected ? { coverage } : {}) });
 }
 
@@ -206,12 +245,18 @@ export function createArtifactStoreBoundary(params: Readonly<{
     admitMemoryDecisionSource?: (source: CoordinationMessageRefV1) => boolean;
 }>): ArtifactStoreBoundary {
     const rows = new Map<string, StoredArtifactFixture>();
-    const accountGrants = new Map<string, Map<string, ArtifactAccessGrantRowV1>>();
+    const grants = new Map<string, Map<string, ArtifactAccessGrantRowV1>>();
+    /** Mirrors the server's sticky mark: Artifacts whose content an Account besides the owner wrote. */
+    const writtenByOthers = new Set<string>();
+    const principalKey = (principal: ArtifactAccessGrantRowV1['principal']) => JSON.stringify(principal.kind === 'account'
+        ? ['account', principal.accountId] : ['team', principal.teamId]);
+    const directAccountRecipients = (artifactId: string) => [...(grants.get(artifactId)?.values() ?? [])]
+        .flatMap(grant => grant.principal.kind === 'account' ? [grant.principal.accountId] : []);
     // Mirror Account.seq and the Home's coalesced (Account, kind, entityId) ledger.
     // Keep publication at this boundary so HTTP writes and externally seeded
     // commits are equally visible to the real warm-inventory reader.
     const accountChanges = new Map<string, { cursor: number; entries: Map<string, ChangeEntry> }>();
-    const publish = (row: Artifact, accountIds = [row.ownerAccountId, ...(accountGrants.get(row.id)?.keys() ?? [])]) => {
+    const publish = (row: Artifact, accountIds = [row.ownerAccountId, ...directAccountRecipients(row.id)]) => {
         for (const accountId of new Set(accountIds)) {
             const ledger = accountChanges.get(accountId) ?? { cursor: 0, entries: new Map<string, ChangeEntry>() };
             ledger.entries.set(row.id, { cursor: ++ledger.cursor, kind: 'artifact', entityId: row.id,
@@ -241,7 +286,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
     };
 
     const accessFor = (row: Artifact, accountId: string): Artifact['access'] | null =>
-        row.ownerAccountId === accountId ? 'owner' : accountGrants.get(row.id)?.get(accountId)?.accessLevel ?? null;
+        row.ownerAccountId === accountId ? 'owner' : grants.get(row.id)?.get(principalKey({ kind: 'account', accountId }))?.accessLevel ?? null;
     const readableRow = (row: Artifact, accountId: string): Artifact | null => {
         const access = accessFor(row, accountId);
         // Grant seeding publishes no recipient key envelope. As on the Home,
@@ -263,7 +308,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
             callerProvenanceDataEncryptionKey: plain ? null : row.provenanceDataEncryptionKey ?? null,
             // No Account content-key binding is published in this boundary.
             // Local key possession is not server recipient readiness.
-            recipients: [row.ownerAccountId, ...(accountGrants.get(row.id)?.keys() ?? [])].sort().map(recipientAccountId => ({ recipientAccountId,
+            recipients: [row.ownerAccountId, ...directAccountRecipients(row.id)].sort().map(recipientAccountId => ({ recipientAccountId,
                 contentKey: { status: 'unavailable', reason: plain ? 'plain_account' : 'encryption_setup_required' },
                 contentPublicKeyFingerprint: null, encryptedDataKey: null,
                 encryptedProvenanceDataKey: null, recipientContentPublicKeyFingerprint: null })),
@@ -279,7 +324,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
         // Re-creating an id the Account already holds returns the stored row
         // unchanged, as the Home's idempotent create does.
         const existing = rows.get(id);
-        if (existing) return existing.ownerAccountId === ownerAccountId ? json(existing)
+        if (existing) return existing.ownerAccountId === ownerAccountId ? json({ ...projectArtifactBoundaryReadRow(existing), created: false })
             : json({ error: 'Artifact with this ID already exists for another account' }, 409);
         const now = Date.now();
         const row: Artifact = {
@@ -292,9 +337,10 @@ export function createArtifactStoreBoundary(params: Readonly<{
         };
         rows.set(id, row);
         publish(row);
-        return json(projectArtifactBoundaryReadRow(row));
+        return json({ ...projectArtifactBoundaryReadRow(row), created: true });
     };
 
+    const acceptedUpdates = new Map<string, Record<string, unknown>>();
     const update = async (callerAccountId: string, artifactId: string, input: Record<string, unknown> | null): Promise<Response> => {
         const { header, expectedHeaderVersion, body, expectedBodyVersion, provenance, provenanceDataEncryptionKey } = input ?? {};
         const headerChange = typeof header === 'string' && isVersion(expectedHeaderVersion)
@@ -313,6 +359,11 @@ export function createArtifactStoreBoundary(params: Readonly<{
         await hook?.();
         const current = rows.get(artifactId);
         if (!current || !writableRow(current, callerAccountId)) return json({ error: 'Artifact not found' }, 404);
+        if (input?.updateOperationId && sameStrictJsonValue(acceptedUpdates.get(artifactId), input)) {
+            return json({ success: true,
+                ...(headerChange ? { headerVersion: current.headerVersion } : {}),
+                ...(bodyChange ? { bodyVersion: current.bodyVersion } : {}) });
+        }
         if ((headerChange && headerChange.expected !== current.headerVersion) || (kindOnly && expectedHeaderVersion !== current.headerVersion)
             || (bodyChange && bodyChange.expected !== current.bodyVersion)) {
             return json({
@@ -329,8 +380,9 @@ export function createArtifactStoreBoundary(params: Readonly<{
         const next: Artifact = {
             ...current,
             ...(headerChange ? { header: headerChange.bytes, headerVersion: headerChange.expected + 1 } : {}),
-            ...(bodyChange ? { body: bodyChange.bytes, bodyVersion: bodyChange.expected + 1 } : {}),
-            ...(typeof provenance === 'string' || provenance === null ? { provenance } : {}),
+            ...(bodyChange ? { body: bodyChange.bytes, bodyVersion: bodyChange.expected + 1,
+                provenance: typeof provenance === 'string' ? provenance : null } : {}),
+            ...(!bodyChange && (typeof provenance === 'string' || provenance === null) ? { provenance } : {}),
             ...(typeof provenanceDataEncryptionKey === 'string' || provenanceDataEncryptionKey === null ? { provenanceDataEncryptionKey } : {}),
             ...classification,
             ...(headerChange ? approvalProjection(headerChange.bytes, input) : {}),
@@ -338,7 +390,10 @@ export function createArtifactStoreBoundary(params: Readonly<{
             updatedAt: kindOnly ? current.updatedAt : Math.max(Date.now(), current.updatedAt + 1),
         };
         if (classification && !Object.hasOwn(classification, 'kindHint')) delete next.kindHint;
+        if ((headerChange || bodyChange) && callerAccountId !== current.ownerAccountId) writtenByOthers.add(artifactId);
         rows.set(artifactId, next);
+        if (input?.updateOperationId) acceptedUpdates.set(artifactId, structuredClone(input));
+        else acceptedUpdates.delete(artifactId);
         publish(next);
         return json({
             success: true,
@@ -411,7 +466,9 @@ export function createArtifactStoreBoundary(params: Readonly<{
                     const readable = readableRow(row, callerAccountId);
                     return readable ? [readable] : [];
                 });
-                return Promise.resolve(createArtifactListHttpResponse(url, inventory));
+                return Promise.resolve(createArtifactListHttpResponse(url,
+                    url.searchParams.get('audience') === 'received'
+                        ? inventory.filter(row => row.ownerAccountId !== callerAccountId) : inventory));
             }
             if (path === ARTIFACTS_PATH) {
                 if (method !== 'POST') return null;
@@ -450,9 +507,34 @@ export function createArtifactStoreBoundary(params: Readonly<{
             if (grantsTarget && method === 'GET') {
                 const row = rows.get(decodeURIComponent(grantsTarget[1]!));
                 const access = row ? accessFor(row, callerAccountId) : null;
+                const selected = [...(grants.get(row?.id ?? '')?.values() ?? [])];
+                // The Home answers a requested audience with whoever no grant reaches yet (exact principal grants here).
+                const audienceQuery = url.searchParams.get('requestedAudience');
+                const requested: readonly PrincipalRefV1[] | null = audienceQuery === null ? null : JSON.parse(audienceQuery);
+                const missingAudience = requested?.filter(principal => !(principal.kind === 'account' && principal.accountId === row?.ownerAccountId)
+                    && !selected.some(grant => principalKey(grant.principal) === principalKey(principal)));
                 return Promise.resolve(row && access ? json(ArtifactAccessGrantsListResponseV1Schema.parse({
-                    artifactId: row.id, ownerAccountId: row.ownerAccountId, access, grants: [...(accountGrants.get(row.id)?.values() ?? [])],
+                    artifactId: row.id, ownerAccountId: row.ownerAccountId, access, grants: selected,
+                    writtenByOthers: writtenByOthers.has(row.id),
+                    ...(missingAudience ? { missingAudience } : {}),
                 })) : json({ error: 'artifact_not_found' }, 404));
+            }
+            if (grantsTarget && method === 'PUT') {
+                const row = rows.get(decodeURIComponent(grantsTarget[1]!));
+                if (!row || row.ownerAccountId !== callerAccountId) return Promise.resolve(json({ error: 'artifact_access_forbidden' }, 403));
+                const input = ArtifactAccessGrantSetInputV1Schema.safeParse(parseBody(init));
+                if (!input.success || input.data.artifactId !== row.id) return Promise.resolve(json({ error: 'Invalid parameters' }, 400));
+                const selected = grants.get(row.id) ?? new Map<string, ArtifactAccessGrantRowV1>();
+                const key = principalKey(input.data.principal);
+                const previous = selected.get(key);
+                const changed = previous?.accessLevel !== input.data.accessLevel;
+                selected.set(key, { principal: input.data.principal, accessLevel: input.data.accessLevel,
+                    createdByAccountId: previous?.createdByAccountId ?? callerAccountId, createdAt: previous?.createdAt ?? Date.now(),
+                    display: { name: null, username: null } });
+                grants.set(row.id, selected);
+                if (changed) publish(row);
+                return Promise.resolve(json(ArtifactAccessGrantMutationResponseV1Schema.parse({ artifactId: row.id,
+                    ownerAccountId: row.ownerAccountId, access: 'owner', grants: [...selected.values()], changed })));
             }
             if (method === 'DELETE') {
                 const target = /^\/v1\/artifacts\/([^/]+)(?:\/revision\/(\d+)\/(\d+))?$/.exec(url.pathname);
@@ -467,7 +549,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 }
                 rows.delete(artifactId);
                 publish(row);
-                accountGrants.delete(artifactId);
+                grants.delete(artifactId);
                 return Promise.resolve(json({ success: true }));
             }
             const artifactId = decodeURIComponent(url.pathname.slice(ARTIFACTS_PATH.length + 1));
@@ -488,17 +570,22 @@ export function createArtifactStoreBoundary(params: Readonly<{
         replaceStoredRow(artifact: Artifact): void {
             const row = { ...artifact, ...(artifact.kind === undefined ? kindProjection(artifact.header, undefined) : {}) };
             rows.set(artifact.id, row);
+            acceptedUpdates.delete(artifact.id);
             publish(row);
         },
         seedAccountGrant(artifactId: string, accountId: string, accessLevel: ArtifactAccessLevelV1): void {
             const row = rows.get(artifactId);
             if (!row || row.ownerAccountId === accountId) throw new Error('An Account grant needs an existing Artifact and a non-owner recipient');
-            const grants = accountGrants.get(artifactId) ?? new Map<string, ArtifactAccessGrantRowV1>();
-            grants.set(accountId, { principal: { kind: 'account', accountId }, accessLevel,
-                createdByAccountId: row.ownerAccountId, createdAt: grants.get(accountId)?.createdAt ?? Date.now(),
+            const selected = grants.get(artifactId) ?? new Map<string, ArtifactAccessGrantRowV1>();
+            const key = principalKey({ kind: 'account', accountId });
+            selected.set(key, { principal: { kind: 'account', accountId }, accessLevel,
+                createdByAccountId: row.ownerAccountId, createdAt: selected.get(key)?.createdAt ?? Date.now(),
                 display: { name: null, username: null } });
-            accountGrants.set(artifactId, grants);
+            grants.set(artifactId, selected);
             publish(row, [accountId]);
+        },
+        readGrants(artifactId: string): readonly ArtifactAccessGrantRowV1[] {
+            return [...(grants.get(artifactId)?.values() ?? [])];
         },
         list(): Artifact[] {
             return [...rows.values()].map((row) => ({ ...row }));
@@ -520,7 +607,8 @@ export function createArtifactStoreBoundary(params: Readonly<{
         clear(): void {
             for (const row of rows.values()) publish(row);
             rows.clear();
-            accountGrants.clear();
+            acceptedUpdates.clear();
+            grants.clear();
             pendingBeforeUpdate = null;
             pendingAfterCreate = null;
         },

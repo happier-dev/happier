@@ -1,35 +1,96 @@
+import type { ApprovalActionReference, WorkflowTriggerApprovalLabels } from '../actionApprovalPresentation.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ApprovalInputCustodySchema } from '../../approvals/approvalInputCustody.js';
 import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 import { ActionSessionTargetDeclarationV1Schema } from '../sessionTargetV1.js';
+import { ActionAutomationPrimarySubjectV1Schema } from '../actionDefinitionV1.js';
 import { ActionPromptingSchema } from '../metadata.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import type { ApprovalNarrowing } from '../../approvals/approvalNarrowing.js';
 import type { ActionCompletionDeclaration } from '../actionCompletion.js';
+import { AutomationSubjectKindV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { ActionOperationDeclarationV1Schema, ActionOperationReentryPolicyV1Schema } from '../operations/v1.js';
 import { ActionCliProjectionSchema, readActionSchemaTopLevelFieldNames } from '../actionCliProjection.js';
 import { ActionExecutionPlacementSchema, ActionInputHintsSchema, ActionRequiredAuthoritySchema, ActionPermissionChangingSchema, ActionSurfaceSchema, ActionToolExposureSchema, type ActionExecutionPlacement, type ActionRequiredAuthority, type ActionSurfaces } from '../metadata.js';
-import type { ActionCaller } from '../executor/types.js';
+import { ApprovalReviewInputHintsSchema } from '../../inputs/inputFields.js';
+import type { ActionCaller, ActionExecutorContext, ActionMachineRuntimeDemandV1, HostReviewedChildrenPlanV1 } from '../executor/types.js';
+import { HostReviewedChildDeclarationV1Schema } from '../executor/hostReviewedChildrenV1.js';
+import type { DeploymentPreparationScopeDeclarationV1 } from './deploymentPreparationScope.js';
+import type { DeploymentReadScopeV1 } from './deploymentReadScope.js';
 import type { ExternalActionTargetV1 } from '../externalActionApi.js';
 import { ActionSafetySchema } from '../safety.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '../actionUiPlacements.js';
-import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
-import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { ActionApprovalSchema, ActionApprovalPolicySchema, resolveActionApprovalFlow } from '../actionApprovalMetadata.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ActionContextualDefaultsSchema } from '../contextualDefaults.js';
+import { SessionSurfaceItemV1Schema, type SessionSurfaceItemDestinationV1 } from '../../sessions/board/item.js';
+import { readSessionVisualCapabilitiesV1 } from '../../sessions/board/visualPolicy.js';
+import type { UiSurfaceNetworkPolicyV1 } from '../../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
+import type { TeamCredentialApprovalSource, TeamCredentialSourceSelection } from './teamCredentialApproval.js';
+import type { TeamSetupBatchInputV1 } from '../../teams/setupBatchV1.js';
+import type { TeamMemberApprovalPresentation } from './teamMemberApproval.js';
+import type { HomeLayoutApprovalEffect } from './homeHub.js';
+import type { PortableSettingDeclarationV1 } from '../settings/settingsDeclarations.js';
 
+export type SessionVisualCopyApprovalSummaryInput = Readonly<{
+  source: string;
+  destination: SessionSurfaceItemDestinationV1;
+  network: UiSurfaceNetworkPolicyV1 | null;
+}>;
+
+/** The domain declares its admitted operands alongside its existing approval scope. */
+export type ActionApprovalScopeProjectionV1 = (
+  input: unknown,
+  context: Readonly<{ serverId?: string | null }>,
+) => Readonly<{ scope?: 'machine' | 'environment'; subjects: readonly AutomationSubjectV1[] }>;
+
+export type GovernanceApprovalSummary =
+  | Readonly<{ kind: 'teamArchive' | 'nativeCredentialDelivery' | 'machinePresetPrepare' }>
+  | Readonly<{ kind: 'teamPolicy'; signIn: 'inherit' | 'inheritMayExpand' | null; clearTeamDefaults: boolean; clearGroupDefaults: boolean }>
+  | Readonly<{ kind: 'teamSetup'; setup: TeamSetupBatchInputV1 }>
+  | Readonly<{ kind: 'homeLayout'; effect: HomeLayoutApprovalEffect }>;
+
+/** Keep the legacy summary recognizable to a pending card that already carries it. */
+export function formatGovernanceApprovalSummary(context: ApprovalPresentationContext | undefined,
+  summary: GovernanceApprovalSummary, legacy: () => string | null): string | null {
+  return context?.formatGovernanceSummary?.(summary, legacy) ?? legacy();
+}
 
 /** What a presenting app knows that an approval summary may use; every field is optional. */
 export type ApprovalPresentationContext = Readonly<{
+  /** The host's existing choice-label owner; never changes the reviewed input. */
+  formatFieldChoice?: (key: string, value: unknown) => string | null;
+  /** Resolve the localized copy authored for a plugin confirmation. */
+  resolvePluginConfirmationText?: (text: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2['title']) => string;
+  /** Visible field hints and choice labels from an admitted target Action declaration. */
+  targetActionFieldPresentation?: Readonly<{
+    fields: readonly import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2[];
+    formatValue: (path: string, value: unknown) => string | null;
+  }>;
+  /** The presenting host's catalog supplies declaration labels and units, never mutation policy. */
+  readSettingDeclaration?: (anchor: string) => PortableSettingDeclarationV1 | null;
+  /** Public labels captured for the exact Team admission operands. */
+  teamMemberPresentation?: TeamMemberApprovalPresentation;
+  /** Recipient-safe source names captured before admission, never selected adapter facts. */
+  teamCredentialSources?: readonly TeamCredentialApprovalSource[];
   /** The target Machine's readable form of a path (home-relative). */
   formatPath?: (path: string) => string;
   /** Names captured from the admitted widget/catalog owners; presentation only, never routing. */
   widgetPresentation?: Readonly<{ widgetName?: string; pageName?: string; areaName?: string }>;
   /** The presenting client's canonical quantity formatter; never changes executable input. */
   formatDataBytes?: (bytes: number, options: Readonly<{ kind: 'memory' | 'storage' }>) => string;
+  /** A localized view of the admitted Workflow trigger. */
+  workflowTriggerLabels?: WorkflowTriggerApprovalLabels;
   /** Available RAM from the resource-summary owner, scoped to the reviewed Machine. */
   machineMemory?: Readonly<{ machineId: string; availableBytes: number | null; totalBytes: number | null }>;
+  /** Channels' readable destination for this exact reply; display only, never executable routing. */
+  discussionReplyDestination?: Readonly<{ discussionId: string; messageId: string;
+    connectionName: string | null; conversationName: string | null }>;
+  /** Localized pending governance copy selected from the admitted operands. */
+  formatGovernanceSummary?: (summary: GovernanceApprovalSummary, legacy: () => string | null) => string;
+  /** Localized presentation of the copy's already materialized source policy. */
+  formatSessionVisualCopySummary?: (input: SessionVisualCopyApprovalSummaryInput) => string;
 }>;
 
 export const ZodSchemaLike = lazyZodSchema(() => z.custom<z.ZodMiniType>((value) => {
@@ -62,7 +123,9 @@ export const ActionSurfaceBindingTransformSchema = lazyZodSchema(() => z.custom<
 ));
 
 export const ActionSpecSurfaceBindingsSchema = lazyZodSchema(() => z.strictObject({
-  mcp: z.optional(z.strictObject({ inputSchema: ZodSchemaLike })),
+  voice: z.optional(z.strictObject({ inputSchema: ZodSchemaLike, inputHints: z.optional(ActionInputHintsSchema) })),
+  agent: z.optional(z.strictObject({ inputSchema: ZodSchemaLike, inputHints: z.optional(ActionInputHintsSchema) })),
+  mcp: z.optional(z.strictObject({ inputSchema: ZodSchemaLike, inputHints: z.optional(ActionInputHintsSchema) })),
   api: z.optional(z.strictObject({
     inputSchema: ZodSchemaLike,
     bindInput: z.optional(ActionSurfaceBindingTransformSchema),
@@ -84,11 +147,6 @@ export const ActionSpecSurfaceBindingsSchema = lazyZodSchema(() => z.strictObjec
 }));
 export type ActionSpecSurfaceBindings = z.infer<typeof ActionSpecSurfaceBindingsSchema>;
 
-export const ActionPluginCallerAdministrativeSelectorSchema = lazyZodSchema(() => z.strictObject({
-  pluginId: asProtocolZod(PluginIdSchema),
-  contributionLocalId: asProtocolZod(PluginContributionLocalIdSchema),
-}));
-
 /**
  * A host Action's explicit authority contract when it is callable by a
  * plugin. `caller` requires a current host-stamped plugin caller at the
@@ -96,32 +154,33 @@ export const ActionPluginCallerAdministrativeSelectorSchema = lazyZodSchema(() =
  * plugin materialization. Further identity projection occurs only where an
  * incumbent domain owner has caller-dependent authorization — for example the
  * Account-scoped Automation owner, which fences its own reads by Account and
- * current materialization rather than by which plugin is asking — and it never
- * grants authority over another plugin. `self_or_inspector_admin` is reserved
- * for the one plugin-targeted host Action and makes its exceptional Inspector
- * administration visible at the Action declaration owner.
+ * current materialization rather than by which plugin is asking. Plugins are
+ * trusted, so no policy names or compares plugin identities.
  */
 export const ActionPluginCallerPolicySchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('caller'),
   }),
-  z.strictObject({
-    kind: z.literal('self_or_inspector_admin'),
-    targetPluginIdField: z.literal('pluginId'),
-    administrativeCallers: z.array(ActionPluginCallerAdministrativeSelectorSchema).check(z.minLength(1)),
-  }),
 ]));
 export type ActionPluginCallerPolicy = z.infer<typeof ActionPluginCallerPolicySchema>;
 
 /** What a person approving a Session visual will see appear, and where. */
-export function describeSessionVisualApprovalSummary(input: unknown): string | null {
+export function describeSessionVisualApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const value = input as Record<string, unknown>;
   const item = value.item && typeof value.item === 'object' ? value.item as Record<string, unknown> : null;
   const title = typeof item?.title === 'string' && item.title.trim() ? `“${item.title.trim()}”` : 'a visual';
   const where = value.destination === 'board' ? 'on the Board'
     : value.destination === 'both' ? 'in the conversation and on the Board' : 'in the conversation';
-  if (value.copySource !== undefined && value.copySource !== null) return `Copy a visual into this Session, ${where}.`;
+  if (value.copySource !== undefined && value.copySource !== null) {
+    const parsedItem = SessionSurfaceItemV1Schema.safeParse(value.item);
+    const network = parsedItem.success ? readSessionVisualCapabilitiesV1(parsedItem.data) : null;
+    const disclosure = network?.network === 'origins' ? ` The copy keeps network access to ${network.networkOrigins.join(', ')}.`
+      : network?.network === 'open' ? ' The copy keeps network access to any website.' : '';
+    const source = `Copy a visual into this Session, ${where}.${disclosure}`;
+    return context?.formatSessionVisualCopySummary?.({ source, network,
+      destination: value.destination === 'board' || value.destination === 'both' ? value.destination : 'transcript' }) ?? source;
+  }
   return `${typeof value.expectedItemRevision === 'string' ? 'Update' : 'Show'} ${title} ${where}.`;
 }
 
@@ -133,8 +192,42 @@ export const ActionServerTransportSchema = lazyZodSchema(() => z.strictObject({
   path: z.string().check(z.startsWith('/'), z.refine((path) => !path.startsWith('//'), {
     message: 'Action transport must be a relative Home path',
   })),
+  /** Host-prepared content may have a distinct closed HTTP grammar. Never serialized. */
+  inputSchema: z.optional(ZodSchemaLike),
 }));
 export type ActionServerTransport = z.infer<typeof ActionServerTransportSchema>;
+
+/** A declaration projects its own qualified Home; unrelated nested references are not routes. */
+export function actionInputServerId<TSchema extends z.ZodMiniType>(schema: TSchema, project: (input: z.output<TSchema>) => string | undefined): (input: unknown) => string | undefined {
+  return (input: unknown): string | undefined => {
+    const parsed = z.safeParse(schema, input);
+    return parsed.success ? project(parsed.data) : undefined;
+  };
+}
+
+const ExecutionRunCompletionDeclarationSchema = lazyZodSchema(() => z.strictObject({
+  awaits: z.literal('execution_runs'),
+  terminalOutputSchema: ZodSchemaLike,
+  launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'execution_runs' }>['launched']>(
+    (value) => typeof value === 'function',
+  ),
+  terminal: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'execution_runs' }>['terminal']>(
+    (value) => typeof value === 'function',
+  ),
+}));
+
+/** Private technical paths may depend on one discriminant in the complete review input. */
+const ApprovalTechnicalInputPathSchema = lazyZodSchema(() => z.union([
+  z.string().check(z.minLength(1)),
+  z.readonly(z.object({
+    path: z.string().check(z.minLength(1)),
+    when: z.readonly(z.object({
+      path: z.string().check(z.minLength(1)),
+      equals: z.string(),
+    })),
+  })),
+]));
+export type ApprovalTechnicalInputPath = z.infer<typeof ApprovalTechnicalInputPathSchema>;
 
 export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   id: ActionIdSchema,
@@ -145,16 +238,37 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   irreversible: z.optional(z.literal(true)),
   permissionChanging: z.optional(ActionPermissionChangingSchema),
   permissionChangingForInput: z.optional(z.custom<(input: unknown) => boolean>((value) => typeof value === 'function')),
+  /** Native operand metadata; null explicitly omits a creating Action's primary subject. */
+  automationPrimarySubject: z.optional(z.nullable(ActionAutomationPrimarySubjectV1Schema)),
   /**
    * The host admits this operand's scope before confirmation. Environment scopes may
    * inherit a current preview-template preference without changing child authority.
    */
-  approvalScope: z.optional(z.enum(['machine', 'environment'])),
+  approvalScope: z.optional(z.union([
+    z.enum(['machine', 'environment']),
+    z.strictObject({
+      /** Potential kinds; actual identities still come from the admitted domain. */
+      subjectKinds: z.readonly(z.array(AutomationSubjectKindV1Schema)),
+      project: z.optional(z.custom<ActionApprovalScopeProjectionV1>((value) => typeof value === 'function')),
+      /** Reuse the original effect's target projection, including contextual detached Runs. */
+      machineRuntimeDemand: z.optional(z.literal(true)),
+    }),
+  ])),
   description: z.optional(z.string().check(z.minLength(1))),
   safety: ActionSafetySchema,
   safetyForInput: z.optional(z.custom<(input: unknown) => z.infer<typeof ActionSafetySchema> | undefined>((value) => typeof value === 'function')),
   approval: ActionApprovalSchema,
   approvalPolicy: z.optional(ActionApprovalPolicySchema),
+  /** Host-local child roles reviewed with this operation; never catalog or caller authority. */
+  hostReviewedChildren: z.optional(z.union([
+    z.readonly(z.array(HostReviewedChildDeclarationV1Schema)),
+    z.custom<(input: unknown) => HostReviewedChildrenPlanV1['children']>((value) => typeof value === 'function'),
+  ])),
+  /** Installed child effects consumed under this Action's admission; resource routes retain access decisions. */
+  executionChildEffects: z.optional(z.readonly(z.array(ActionIdSchema))),
+  /** Local admitted-job declaration; never serialized as caller authority. */
+  deploymentPreparationScope: z.optional(z.custom<DeploymentPreparationScopeDeclarationV1>((value) => typeof value === 'function')),
+  deploymentReadScope: z.optional(z.custom<DeploymentReadScopeV1>()),
   // UI placements where the action can appear when the relevant surface is enabled.
   placements: z._default(z.array(ActionUiPlacementSchema), []),
   // Optional stable slash command token for UI slash-command placement.
@@ -178,22 +292,18 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   surfaceBindings: z.optional(ActionSpecSurfaceBindingsSchema),
   sessionTarget: z.optional(ActionSessionTargetDeclarationV1Schema),
   outputSchema: z.optional(ZodSchemaLike),
+  /** Explicit domain refusal branches; other negative observations remain successful data. */
+  outputFailures: z.optional(z.readonly(z.array(z.discriminatedUnion('discriminant', [
+    z.strictObject({ discriminant: z.literal('ok'), value: z.literal(false), codeField: z.enum(['code', 'reason', 'errorCode']) }),
+    z.strictObject({ discriminant: z.literal('status'), value: z.literal('error'), codeField: z.literal('errorCode') }),
+  ])))),
   /** The deciding person's reduced operands; never an approval policy. */
   approvalNarrowing: z.optional(z.strictObject({
     narrow: z.custom<ApprovalNarrowing['narrow']>((value) => typeof value === 'function'),
   })),
   /** Host-private launch/terminal projection. Only its schema and awaits marker are frozen. */
   completion: z.optional(z.discriminatedUnion('awaits', [
-    z.strictObject({
-      awaits: z.literal('execution_runs'),
-      terminalOutputSchema: ZodSchemaLike,
-      launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'execution_runs' }>['launched']>(
-        (value) => typeof value === 'function',
-      ),
-      terminal: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'execution_runs' }>['terminal']>(
-        (value) => typeof value === 'function',
-      ),
-    }),
+    ExecutionRunCompletionDeclarationSchema,
     z.strictObject({
       awaits: z.literal('action_operations'),
       immediateResultSchema: z.optional(ZodSchemaLike),
@@ -205,6 +315,18 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
         (value) => typeof value === 'function',
       ),
     }),
+    z.strictObject({
+      awaits: z.literal('workflow_runs'),
+      immediateResultSchema: z.optional(ZodSchemaLike),
+      executionRuns: z.optional(ExecutionRunCompletionDeclarationSchema),
+      terminalOutputSchema: ZodSchemaLike,
+      launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'workflow_runs' }>['launched']>(
+        (value) => typeof value === 'function',
+      ),
+      terminal: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'workflow_runs' }>['terminal']>(
+        (value) => typeof value === 'function',
+      ),
+    }),
   ])),
   /** Host-private input projection for observers; secrets must never enter Action history. */
   projectObservationInput: z.optional(z.custom<(value: unknown) => unknown>(
@@ -212,23 +334,35 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   )),
   /** Domain-owned, value-free human description of the exact effect under review. */
   approvalPresentation: z.optional(z.strictObject({
+    /** Selected Team resources whose public names the existing admission preview discloses. */
+    teamCredentialSources: z.optional(z.custom<(input: unknown) => TeamCredentialSourceSelection>((value) => typeof value === 'function')),
     /**
      * The presenting app may pass what only it knows (a Machine's home, to read paths `~/work/app`); without it the
-     * summary still reads, so every surface (agent, CLI, MCP) gets the same contract.
+     * summary still reads, so every surface (agent, CLI, MCP) gets the same contract. Optional: a review that only
+     * declares its hints or technical paths (a Saved Secret binding) reads through the Action's stored summary.
      */
-    summary: z.custom<(input: unknown, context?: ApprovalPresentationContext) => string | null>((value) => typeof value === 'function'),
+    summary: z.optional(z.custom<(input: unknown, context?: ApprovalPresentationContext) => string | null>((value) => typeof value === 'function')),
     /**
      * Input paths that identify or correlate the request (command, view and session ids, fixed discriminators,
      * client plumbing) rather than say what it does. Approval reads them under Technical details; a path
-     * `field.member` marks that direct member of a structured value.
+     * `field.member` also marks a nested member. A conditioned path reads its discriminant
+     * from the complete review input; other variants retain their ordinary reading.
      */
-    technicalInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
+    /** A supplied null on these paths explicitly clears the field; omitted values do not. In-process review metadata only. */
+    clearInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    /** Maps keyed by Home settings registry keys. The viewing Account supplies labels; a supplied null explicitly clears that entry. */
+    homeSettingMapInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    /** Input paths whose literal people compare character by character (a host key fingerprint): clients set it in the code face. */
+    codeInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Private approval review can disclose operands that must stay out of shared Action observations. */
     projectInput: z.optional(z.custom<(input: unknown, context?: ApprovalPresentationContext) => unknown>((value) => typeof value === 'function')),
     /** Admits private review/history operands when they intentionally differ from executable input. */
     inputSchema: z.optional(ZodSchemaLike),
-    /** Private review field labels may differ from the executable authoring form. */
-    inputHints: z.optional(ActionInputHintsSchema),
+    /** Domain-declared reference identity; undefined delegates to the shared value reading. */
+    referenceForField: z.optional(z.custom<(path: string, value: unknown, input: unknown, parent?: unknown) => ApprovalActionReference | undefined>((value) => typeof value === 'function')),
+    /** Private review field labels may declare strict descendants under a declared JSON parent. */
+    inputHints: z.optional(ApprovalReviewInputHintsSchema),
     /** Private history may retain this declared review after replay; live-only custody still wins. */
     retainInputOnSettlement: z.optional(z.literal(true)),
   })),
@@ -237,14 +371,17 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     (value) => typeof value === 'function',
   )),
   /**
-   * Host-private custody rule for one-shot results that must never become
-   * durable Approval Artifact result state. A present-user UI invocation keeps
-   * the existing blocking waiter alive and receives the result directly; if
-   * that live invocation is lost, the result is intentionally unrecoverable.
+   * Projected receipts retain the Action's observation result for replay.
+   * Live-only receipts also use that projection, but replay cannot stand in
+   * for the result delivered to the original invocation.
    */
-  approvalResultCustody: z.optional(z.literal('live_only')),
+  approvalResultCustody: z.optional(z.enum(['live_only', 'projected'])),
   /** Successful self-retirement permits only a live, value-free receipt when this Account can no longer settle history. */
   accountAuthorityRetirementStatuses: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))).check(z.minLength(1)))),
+  /** Derives a declared retirement status from an already validated domain result. */
+  projectAccountAuthorityRetirementStatus: z.optional(z.custom<(result: unknown) => string | undefined>(
+    (value) => typeof value === 'function',
+  )),
   /**
    * The input-side sibling of `approvalResultCustody`. Host-private custody rule
    * for secret-bearing input — credentials, verification bearers, reauthentication
@@ -254,7 +391,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
    * replay that no longer has the live invocation fails closed instead of
    * recovering the secret from durable approval state.
    */
-  approvalInputCustody: z.optional(z.literal('live_only')),
+  approvalInputCustody: z.optional(ApprovalInputCustodySchema),
   /** Domain-owned disclosure of this exact operation to its Session participants. */
   projectSessionConfirmation: z.optional(z.custom<(
     input: unknown,
@@ -288,15 +425,42 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   requiredAuthority: z.optional(ActionRequiredAuthoritySchema),
   /** Host-owned routing placement; public callers never supply this in Action input. */
   executionPlacement: z.optional(ActionExecutionPlacementSchema),
+  /** Mounted Session effects follow its presenting renderer; navigation remains client-owned. Never serialized. */
+  clientPresenter: z.optional(z.literal('session')),
+  /** This effect requires an exact answering socket selected by the requester. */
+  requireClientId: z.optional(z.literal(true)),
   /** Host-only selector for an admitted input whose owner varies; never serialized as caller authority. */
-  executionPlacementForInput: z.optional(z.custom<(input: unknown) => ActionExecutionPlacement>((value) => typeof value === 'function')),
+  executionPlacementForInput: z.optional(z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined, surface: keyof ActionSurfaces) => ActionExecutionPlacement>((value) => typeof value === 'function')),
+  /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
+  machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => ActionMachineRuntimeDemandV1 | null>(
+    (value) => typeof value === 'function')),
+  /** Requester content read by this input; transport and replay share this host-private declaration. Never serialized. */
+  requesterAccountContentDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => boolean>(
+    (value) => typeof value === 'function')),
+  /** Host-private Home projection; domain schemas admit its operands before Account capture. Never serialized. */
+  invocationServerIdForInput: z.optional(z.custom<(input: unknown) => string | undefined>((value) => typeof value === 'function')),
   /** Placements producible by this input selector; ingress cannot open encrypted operands. */
   executionPlacements: z.optional(z.readonly(z.array(ActionExecutionPlacementSchema).check(z.minLength(1)))),
   /** Host ingress exceptions belong to the declaration, never consumer-maintained ID groups. */
   originalExecution: z.optional(z.strictObject({
     accountRoot: z.optional(z.enum(['allowed', 'separate'])),
     terminalRoot: z.optional(z.enum(['allowed', 'host'])),
-    nativePurpose: z.optional(z.enum(['quota_read', 'session_board_write', 'pending_reset_start'])),
+    /** Foreign Machine transport carries only invocation codec material; omission retains requester credentials. Never serialized. */
+    requesterCredentials: z.optional(z.literal('none')),
+    /** The admitted requester transport needs its persisted Account encryption mode. Never serialized. */
+    accountEncryptionCurrentness: z.optional(z.literal(true)),
+    nativePurpose: z.optional(z.enum(['quota_read', 'session_board_write', 'pending_reset_start', 'machine_npm_profile_acquisition'])),
+    /** Origin hosts that delegate admission to the receiving daemon. Never serialized. */
+    daemonIngressSurfaces: z.optional(z.readonly(z.array(z.enum(['cli', 'ui'])))),
+    /** The native source stays on the owner's installed Machine without a live Session publisher. */
+    sessionReceiver: z.optional(z.literal('linked_source_machine')),
+    /**
+     * The signed Action is its requester's own Session, Project or server work on the receiving Machine.
+     * Home admits it with Use (owner ruling 2026-11-23 ~15:10Z) instead of its private raw route's policy;
+     * the receiving daemon's placement owner and the Action's domain owner still decide isolation and
+     * whose Session or server it is. Never serialized.
+     */
+    machineAdmission: z.optional(z.literal('requester_own_work')),
   })),
   /** Explicit host-stamped caller authority for a Plugin Action. */
   pluginCallerPolicy: z.optional(ActionPluginCallerPolicySchema),
@@ -336,13 +500,13 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
         path: ['approvalResultCustody'],
       });
     }
-    if (!value.projectObservationOutput) {
-      ctx.addIssue({
-        code: "custom",
-        message: 'live-only approval custody requires a safe observation projection',
-        path: ['projectObservationOutput'],
-      });
-    }
+  }
+  if (value.approvalResultCustody && !value.projectObservationOutput) {
+    ctx.addIssue({
+      code: "custom",
+      message: 'approval result custody requires a safe observation projection',
+      path: ['projectObservationOutput'],
+    });
   }
   if (value.approvalInputCustody === 'live_only') {
     if (resolveActionApprovalFlow(value.approval) !== 'blocking') {
@@ -484,26 +648,13 @@ export type ActionSpec = z.infer<typeof ActionSpecSchema> & Readonly<{
 /**
  * Evaluates the declaration-owned policy against host-stamped caller
  * provenance. Action input never manufactures, widens, or narrows caller
- * authority: it is read only to name the plugin the call *targets*, and the
- * target is then compared against the stamped caller.
+ * authority.
  */
 export function isPluginActionCallerPolicySatisfied(
   policy: ActionPluginCallerPolicy | undefined,
-  input: unknown,
   caller: ActionCaller | undefined,
 ): boolean {
-  if (!policy || caller?.kind !== 'plugin') return false;
-  if (policy.kind === 'caller') return true;
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
-
-  const targetPluginId = (input as Readonly<Record<string, unknown>>)[policy.targetPluginIdField];
-  if (typeof targetPluginId !== 'string') return false;
-  if (targetPluginId === caller.pluginId) return true;
-
-  return policy.administrativeCallers.some((administrator) => (
-    administrator.pluginId === caller.pluginId
-    && administrator.contributionLocalId === caller.contributionLocalId
-  ));
+  return policy?.kind === 'caller' && caller?.kind === 'plugin';
 }
 
 export type ParsedActionSpec = z.infer<typeof ActionSpecSchema>;
@@ -511,11 +662,18 @@ export type ActionSpecWithoutApproval = Readonly<{
   id: ParsedActionSpec['id'];
   approval: ParsedActionSpec['approval'];
   approvalPolicy?: ParsedActionSpec['approvalPolicy'];
+  hostReviewedChildren?: ParsedActionSpec['hostReviewedChildren'];
+  executionChildEffects?: ParsedActionSpec['executionChildEffects'];
+  deploymentPreparationScope?: ParsedActionSpec['deploymentPreparationScope'];
+  deploymentReadScope?: ParsedActionSpec['deploymentReadScope'];
+  machineRuntimeDemandForInput?: ParsedActionSpec['machineRuntimeDemandForInput'];
+  requesterAccountContentDemandForInput?: ParsedActionSpec['requesterAccountContentDemandForInput'];
   title: ParsedActionSpec['title'];
   confirmVerb?: ParsedActionSpec['confirmVerb'];
   irreversible?: ParsedActionSpec['irreversible'];
   permissionChanging?: ParsedActionSpec['permissionChanging'];
   permissionChangingForInput?: ParsedActionSpec['permissionChangingForInput'];
+  automationPrimarySubject?: ParsedActionSpec['automationPrimarySubject'];
   approvalScope?: ParsedActionSpec['approvalScope'];
   description?: ParsedActionSpec['description'];
   safety: ParsedActionSpec['safety'];
@@ -525,12 +683,14 @@ export type ActionSpecWithoutApproval = Readonly<{
   bindings?: ParsedActionSpec['bindings'];
   surfaceBindings?: ParsedActionSpec['surfaceBindings'];
   outputSchema?: ParsedActionSpec['outputSchema'];
+  outputFailures?: ParsedActionSpec['outputFailures'];
   completion?: ParsedActionSpec['completion'];
   projectObservationInput?: ParsedActionSpec['projectObservationInput'];
   approvalPresentation?: ParsedActionSpec['approvalPresentation'];
   projectObservationOutput?: ParsedActionSpec['projectObservationOutput'];
   approvalResultCustody?: ParsedActionSpec['approvalResultCustody'];
   accountAuthorityRetirementStatuses?: ParsedActionSpec['accountAuthorityRetirementStatuses'];
+  projectAccountAuthorityRetirementStatus?: ParsedActionSpec['projectAccountAuthorityRetirementStatus'];
   approvalInputCustody?: ParsedActionSpec['approvalInputCustody'];
   approvalNarrowing?: ParsedActionSpec['approvalNarrowing'];
   projectSessionConfirmation?: ParsedActionSpec['projectSessionConfirmation'];
@@ -546,7 +706,10 @@ export type ActionSpecWithoutApproval = Readonly<{
   operationReentry?: ParsedActionSpec['operationReentry'];
   requiredAuthority?: ParsedActionSpec['requiredAuthority'];
   executionPlacement?: ParsedActionSpec['executionPlacement'];
+  clientPresenter?: ParsedActionSpec['clientPresenter'];
+  requireClientId?: ParsedActionSpec['requireClientId'];
   executionPlacementForInput?: ParsedActionSpec['executionPlacementForInput'];
+  invocationServerIdForInput?: ParsedActionSpec['invocationServerIdForInput'];
   executionPlacements?: ParsedActionSpec['executionPlacements'];
   originalExecution?: ParsedActionSpec['originalExecution'];
   pluginCallerPolicy?: ParsedActionSpec['pluginCallerPolicy'];
@@ -570,10 +733,21 @@ export type ActionSpecDefinition = Omit<ActionSpecWithoutApproval, 'surfaces'> &
   surfaces: PreNormalizedActionSurfaces;
 }>;
 export type PreNormalizedActionSpec = ActionSpecDefinition;
-export type NormalizedActionSpec = ActionSpecWithoutApproval;
+export type NormalizedActionSpec = ActionSpecWithoutApproval & Readonly<{
+  requiredAuthority: ActionRequiredAuthority;
+  executionPlacement: ActionExecutionPlacement;
+}>;
 
 export type ActionSpecProjectionKey = 'id' | 'approval' | 'inputSchema' | 'outputSchema' | 'surfaceBindings' | 'requiredAuthority';
 export type ActionSpecProjectionMetadata = Omit<PreNormalizedActionSpec, ActionSpecProjectionKey>;
+
+type ActionSpecProjection<TSpec> = TSpec extends unknown
+  ? ActionSpecProjectionMetadata & {
+    readonly [Key in keyof TSpec as Key extends ActionSpecProjectionKey ? Key : never]: TSpec[Key];
+  } & (TSpec extends Readonly<{ surfaces: Readonly<{ api: false }> }> ? Readonly<{
+    surfaces: PreNormalizedActionSurfaces & Readonly<{ api: false }>;
+  }> : unknown)
+  : never;
 
 /**
  * Keeps each registry row's literal id and concrete Zod schema types intact.
@@ -585,12 +759,7 @@ export type ActionSpecProjectionMetadata = Omit<PreNormalizedActionSpec, ActionS
 export function defineActionSpecs<const TSpecs extends readonly unknown[]>(
   specs: TSpecs,
 ): {
-  readonly [Index in keyof TSpecs]: ActionSpecProjectionMetadata & {
-    readonly [Key in keyof TSpecs[Index] as Key extends ActionSpecProjectionKey ? Key : never]: TSpecs[Index][Key];
-  } & (TSpecs[Index] extends Readonly<{ surfaces: Readonly<{ api: false }> }> ? Readonly<{
-    // API exclusions affect public type membership; other surface metadata may stay broad.
-    surfaces: PreNormalizedActionSurfaces & Readonly<{ api: false }>;
-  }> : unknown);
+  readonly [Index in keyof TSpecs]: ActionSpecProjection<TSpecs[Index]>;
 };
 export function defineActionSpecs(
   specs: readonly PreNormalizedActionSpec[],

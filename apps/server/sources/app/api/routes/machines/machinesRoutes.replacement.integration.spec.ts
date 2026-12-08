@@ -1,25 +1,39 @@
 import { inTx } from "@/storage/inTx";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
+import { io as ioClient } from "socket.io-client";
+import { startSocket } from "@/app/api/socket";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof,
     computeContentPublicKeyFingerprint, serializeAutomationStoredWorkflowDefinitionRecipeV2,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
+import { auth } from "@/app/auth/auth";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { randomUUID } from "node:crypto";
 import { eventRouter } from "@/app/events/eventRouter";
-import { activityCache } from "@/app/presence/sessionCache";
+import { applyVerifiedMachineRegistrationReplacement } from "@/app/machines/applyVerifiedMachineRegistrationReplacement";
 import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { createSocketRoomDiscoveryHarness } from '../../testkit/socketHarness';
+import { getMachineSocketRoom, getSignInRevocationSocketRoom } from '@/app/api/socketRooms';
 import { machinesRoutes } from "./machinesRoutes";
+import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.testkit';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 describe("machinesRoutes machine replacement", () => {
     let harness: LightSqliteHarness;
     let accountId: string;
     let installation: ReturnType<typeof tweetnacl.sign.keyPair>;
     let fingerprint: string;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-route-replacement-", initAuth: false }); }, 120_000);
+    const connectedMachines = new Set<string>();
+    const homeId = `srv_${'a'.repeat(32)}`;
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-route-replacement-", initAuth: true,
+        initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } }); }, 120_000);
     beforeEach(async () => {
+        connectedMachines.clear();
         harness.resetEnv();
         const binding = createSignedAccountContentBinding();
         accountId = (await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } })).id;
@@ -30,14 +44,13 @@ describe("machinesRoutes machine replacement", () => {
     });
     afterEach(async () => {
         eventRouter.clearIo();
-        activityCache.invalidateMachine("m1"); activityCache.invalidateMachine("m2");
-        await db.accessKey.deleteMany(); await db.automationAssignment.deleteMany(); await db.automation.deleteMany();
+        await db.managedMachine.deleteMany(); await db.accessKey.deleteMany(); await db.automationAssignment.deleteMany(); await db.automation.deleteMany();
         await db.session.deleteMany(); await db.machine.deleteMany(); await db.accountChange.deleteMany(); await db.account.deleteMany();
     });
     afterAll(async () => { if (harness) await harness.close(); });
 
-    function proposal(replacesMachineId?: string, key = installation) {
-        const payload = { version: 1 as const, installationId: "install-1", machineId: "m2", accountId,
+    function proposal(replacesMachineId?: string, key = installation, installationId = "install-1") {
+        const payload = { version: 1 as const, installationId, machineId: "m2", accountId,
             contentPublicKeyFingerprint: fingerprint, ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {}) };
         return { id: "m2", metadata: "new-meta", dataEncryptionKey: null, installationId: payload.installationId,
             installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
@@ -46,7 +59,12 @@ describe("machinesRoutes machine replacement", () => {
     }
     async function invoke(payload: unknown, options: { method?: "POST" | "DELETE"; path?: string; legacy?: boolean } = {}) {
         let result!: { statusCode: number; body: string; json: () => unknown };
-        await withAuthenticatedTestApp(machinesRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            app.decorate('machineDaemonPresence', createSocketRoomDiscoveryHarness(async room => [...connectedMachines]
+                .filter(machineId => room === getMachineSocketRoom(accountId, machineId))
+                .map(machineId => ({ data: { userId: accountId, clientType: 'machine-scoped', machineId } }))));
+            machinesRoutes(app);
+        }, async app => {
             const response = await app.inject({ method: options.method ?? "POST", url: options.path ?? "/v1/machines", headers: {
                 "x-test-user-id": accountId,
                 ...(options.legacy ? {} : buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)),
@@ -55,7 +73,7 @@ describe("machinesRoutes machine replacement", () => {
         });
         return result;
     }
-    async function readyReplacement(plain = false) {
+    async function readyReplacement(plain = false, connected = true) {
         if (plain) {
             await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
             await db.machine.update({ where: { id: "m1" }, data: { metadata: encodePlainMachineStoredContent({ host: "old" }),
@@ -64,7 +82,185 @@ describe("machinesRoutes machine replacement", () => {
         await db.machine.create({ data: { id: "m2", accountId, metadata: plain ? encodePlainMachineStoredContent({ host: "new" }) : "new-meta",
             dataEncryptionKey: plain ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") : null,
             contentPublicKeyFingerprint: plain ? null : fingerprint, active: true, lastActiveAt: new Date() } });
+        if (connected) connectedMachines.add('m2');
     }
+
+    async function signedCredential(kind: "account" | "terminal", extras?: Record<string, unknown>) {
+        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId, kind }));
+        return auth.createToken(accountId, extras, {
+            signIn: { existing: signInId }, kind, authority: kind === "terminal" ? "account_automation" : "present_user",
+        });
+    }
+
+    it("carries the registering terminal credential across automatic replacement and signs it out on removal", async () => {
+        const terminal = await signedCredential("terminal", { session: randomUUID() });
+        const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
+        expect(signInId).toBeDefined();
+        const person = await signedCredential("account");
+        const disconnected: string[] = [];
+        eventRouter.setIo({ to: rooms => ({
+            emit: () => undefined,
+            disconnectSockets: () => disconnected.push(...(Array.isArray(rooms) ? rooms : [rooms])),
+        }) });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            const rejoin = await request("POST", "/v1/machines", terminal, { id: "m1", metadata: "opaque" });
+            expect(rejoin.statusCode).toBe(200);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } }))
+                .toEqual({ signInId });
+            const sibling = await request("POST", "/v1/machines", terminal, proposal());
+            expect(sibling.statusCode).toBe(409);
+            expect(await db.machine.findUnique({ where: { id: "m2" } })).toBeNull();
+            const replacement = await request("POST", "/v1/machines", terminal, proposal("m1"));
+            expect(replacement.statusCode).toBe(200);
+            expect(replacement.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: { status: "applied" } });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" }, select: { signInId: true } }))
+                .toEqual({ signInId });
+            expect(disconnected).toEqual([getMachineSocketRoom(accountId, "m1")]);
+            expect((await request("GET", "/v1/machines", terminal)).statusCode).toBe(200);
+            expect((await request("POST", "/v1/machines/m2/revoke", person)).statusCode).toBe(200);
+            expect(disconnected).toContain(getSignInRevocationSocketRoom(accountId, signInId!));
+            expect((await request("GET", "/v1/machines", terminal)).statusCode).toBe(401);
+            const refused = await request("POST", "/v1/machines", person, proposal());
+            expect(refused.statusCode).toBe(410);
+            expect(refused.json()).toEqual({ error: "machine_revoked" });
+        }, { authentication: "real" });
+    });
+
+    it("keeps the incumbent terminal credential bound through ordinary registration with another credential", async () => {
+        const incumbent = await signedCredential("terminal", { session: randomUUID() });
+        const other = await signedCredential("terminal", { session: randomUUID() });
+        const person = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", incumbent, proposal())).statusCode).toBe(200);
+            expect((await request("POST", "/v1/machines", other, { id: "m2", metadata: "opaque" })).statusCode).toBe(200);
+            expect((await request("POST", "/v1/machines", other, proposal())).statusCode).toBe(200);
+            expect((await request("POST", "/v1/machines/m2/revoke", person)).statusCode).toBe(200);
+            expect.soft((await request("GET", "/v1/machines", incumbent)).statusCode).toBe(401);
+            expect((await request("GET", "/v1/machines", other)).statusCode).toBe(200);
+        }, { authentication: "real" });
+    });
+
+    function sameMachineProposal(rePairSignInId?: string, key = installation) {
+        const payload = {
+            version: 1 as const, machineId: "m1", installationId: "install-1", accountId,
+            contentPublicKeyFingerprint: fingerprint, ...(rePairSignInId ? { rePairSignInId } : {}),
+        };
+        return { id: "m1", metadata: "opaque", installationId: payload.installationId,
+            installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
+            installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
+            ...(rePairSignInId ? { rePairSignIn: true } : {}),
+        };
+    }
+
+    const createPairedCredential = (signIn: "new" | { none: "readiness" }) =>
+        signIn === "new"
+            ? signedCredential("terminal", { session: randomUUID() })
+            : auth.createToken(accountId, { session: randomUUID() }, { signIn, kind: "terminal", authority: "account_automation" });
+
+    it("retires the incumbent credential and socket on explicit same-Machine re-pair, then Remove retires the new credential", async () => {
+        const incumbent = await createPairedCredential("new");
+        const fresh = await createPairedCredential("new");
+        const third = await signedCredential("account");
+        const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+        if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
+
+        await withAuthenticatedTestApp(app => { startSocket(app); machinesRoutes(app); }, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", incumbent, sameMachineProposal())).statusCode).toBe(200);
+            const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+            const socket = ioClient(origin, { path: "/v1/updates", transports: ["websocket"], reconnection: false,
+                autoConnect: false, auth: { token: incumbent, clientType: "user-scoped" } });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    socket.once("connect", resolve);
+                    socket.once("connect_error", reject);
+                    socket.connect();
+                });
+                await socket.timeout(5000).emitWithAck("ping");
+                const incumbentSignInId = (await auth.verifyToken(incumbent))?.signIn?.id;
+                expect(incumbentSignInId).toBeTruthy();
+                const ordinary = await request("POST", "/v1/machines", fresh, sameMachineProposal());
+                expect(ordinary.statusCode).toBe(200);
+                expect(await db.machine.findUnique({ where: { id: "m1" }, select: { signInId: true } }))
+                    .toEqual({ signInId: incumbentSignInId });
+
+                const unsignedIntent = await request("POST", "/v1/machines", fresh, { ...sameMachineProposal(), rePairSignIn: true });
+                const wrongCredential = await request("POST", "/v1/machines", third, sameMachineProposal(freshSignInId));
+                const wrongInstallation = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId, tweetnacl.sign.keyPair()));
+                expect.soft(unsignedIntent.statusCode).toBe(400);
+                expect.soft(wrongCredential.statusCode).toBe(400);
+                expect.soft(wrongInstallation.statusCode).toBe(409);
+                expect.soft(socket.connected).toBe(true);
+
+                const disconnected = new Promise<void>(resolve => { socket.once("disconnect", () => resolve()); });
+                const repaired = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+                expect(repaired.statusCode, repaired.body).toBe(200);
+                expect(repaired.json()).toMatchObject({ machine: { id: "m1" }, machineSignInRePair: true });
+                await disconnected;
+                const reconnectRefused = new Promise<void>((resolve, reject) => {
+                    socket.once("connect_error", () => resolve());
+                    socket.once("connect", () => reject(new Error("Retired credential reconnected")));
+                });
+                socket.connect();
+                await reconnectRefused;
+                expect((await request("GET", "/v1/machines", incumbent)).statusCode).toBe(401);
+                expect((await request("GET", "/v1/machines", fresh)).statusCode).toBe(200);
+                expect((await request("POST", "/v1/machines/m1/revoke", third)).statusCode).toBe(200);
+                expect((await request("GET", "/v1/machines", fresh)).statusCode).toBe(401);
+                expect((await request("GET", "/v1/machines", third)).statusCode).toBe(200);
+            } finally {
+                socket.disconnect();
+            }
+        }, { authentication: "real" });
+    });
+
+    it("leaves a legacy incumbent bound when it has no sign-in row to retire", async () => {
+        const legacy = await createPairedCredential({ none: "readiness" });
+        const fresh = await createPairedCredential("new");
+        const third = await signedCredential("account");
+        const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+        if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", legacy, sameMachineProposal())).statusCode).toBe(200);
+            const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } });
+            expect(before.signInId).toBeTruthy();
+            const refused = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "invalid-params", reason: "machine_sign_in_re_pair_unavailable" });
+            expect(await db.machine.findUnique({ where: { id: "m1" }, select: { signInId: true } })).toEqual(before);
+            expect((await request("GET", "/v1/machines", legacy)).statusCode).toBe(200);
+            expect((await request("POST", "/v1/machines/m1/revoke", third)).statusCode).toBe(200);
+            expect((await request("GET", "/v1/machines", legacy)).statusCode).toBe(401);
+            expect((await request("GET", "/v1/machines", fresh)).statusCode).toBe(200);
+        }, { authentication: "real" });
+    });
+
+    it("preserves sign-out when an admitted registration replaces a Machine already removed", async () => {
+        const session = randomUUID();
+        await readyReplacement(false, false);
+        await db.machine.update({ where: { id: "m1" }, data: { revokedAt: new Date(), signInId: session } });
+
+        const replaced = await inTx(tx => applyVerifiedMachineRegistrationReplacement({
+            tx, accountId, replacesMachineId: "m1", replacementMachineId: "m2",
+            signInId: session, reason: "credentials_moved",
+        }));
+        expect(replaced).toMatchObject({ status: "applied" });
+        expect(await db.machine.findUniqueOrThrow({ where: { signInId: session }, select: { id: true } }))
+            .toEqual({ id: "m1" });
+    });
 
     it("creates machines with installation identity and replacement fields serialized", async () => {
         const response = await invoke(proposal());
@@ -97,33 +293,144 @@ describe("machinesRoutes machine replacement", () => {
         // Socket.IO is the external transport boundary; actual replacement, cache and Automation owners run.
         eventRouter.setIo({ to: rooms => ({ emit: () => undefined,
             disconnectSockets: () => disconnected.push(...(Array.isArray(rooms) ? rooms : [rooms])) }) });
-        activityCache.seedMachineValidity({ machineId: "m1", userId: accountId, active: true, lastActiveAt: new Date() });
-        expect(await activityCache.isMachineValid("m1", accountId)).toBe(true);
         const response = await invoke(proposal("m1"));
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ machineReplacement: { status: "applied", replacesMachineId: "m1" } });
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toMatchObject({ active: false, replacedByMachineId: "m2",
             replacementReason: "reauth", replacementSource: "automatic", replacementActorUserId: null });
-        expect(await activityCache.isMachineValid("m1", accountId)).toBe(false);
         expect(disconnected).toEqual(expect.arrayContaining([`machine:m1:${accountId}`, `session:${session.id}:machine:m1:${accountId}`]));
         expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).toEqual(automation);
         expect(await db.automationAssignment.findUniqueOrThrow({ where: { id: assignment.id } })).toEqual(assignment);
         expect(await db.accessKey.count({ where: { accountId, machineId: "m1", sessionId: session.id } })).toBe(1);
     });
 
-    it("rejects existing machine registration when the installation id matches but the installation public key differs", async () => {
-        const machine = await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", installationId: "install-1",
-            installationPublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: fingerprint } });
-        const response = await invoke(proposal("m1", tweetnacl.sign.keyPair()));
-        expect(response.statusCode).toBe(400);
-        expect(response.json()).toEqual({ error: "invalid-params", reason: "installation_public_key_mismatch" });
-        expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toEqual(machine);
-        expect((await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).replacedByMachineId).toBeNull();
-        expect(await db.accountChange.count({ where: { accountId } })).toBe(0);
+    it("reports the skipped automatic replacement reason while preserving successful registration", async () => {
+        const response = await invoke(proposal("missing-old"));
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: {
+            status: "skipped", replacesMachineId: "missing-old", reason: "old_machine_not_found",
+        } });
+        expect(await db.machine.findUnique({ where: { id: "m2" } })).not.toBeNull();
     });
 
-    it("exposes manual replacement and undo routes", async () => {
+    it.each([
+        { installationId: "install-1", changeKey: true },
+        { installationId: "fresh-installation", changeKey: true },
+        { installationId: "fresh-installation", changeKey: false },
+    ])("rebinds a same-Account machine: $installationId, changeKey=$changeKey", async ({ installationId, changeKey }) => {
+        const machine = await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", installationId: "install-1",
+            installationPublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: fingerprint } });
+        const disconnected: string[] = [];
+        // Socket.IO is the transport boundary; registration and after-commit effects remain real.
+        eventRouter.setIo({ to: rooms => ({ emit: () => undefined,
+            disconnectSockets: () => disconnected.push(...(Array.isArray(rooms) ? rooms : [rooms])) }) });
+        const key = changeKey ? tweetnacl.sign.keyPair() : installation;
+        const response = await invoke(proposal(undefined, key, installationId));
+        expect(response.statusCode, response.body).toBe(200);
+        const rebound = await db.machine.findUniqueOrThrow({ where: { id: "m2" } });
+        expect(rebound).toMatchObject({ installationId, installationPublicKey: key.publicKey });
+        expect(rebound.metadata).toBe(machine.metadata);
+        expect(rebound.dataEncryptionKey).toEqual(machine.dataEncryptionKey);
+        expect(disconnected).toEqual([getMachineSocketRoom(accountId, "m2")]);
+        expect(response.json()).toMatchObject({ machine: { id: "m2", installationId } });
+        disconnected.length = 0;
+        expect((await invoke(proposal(undefined, key, installationId))).statusCode).toBe(200);
+        expect(disconnected).toEqual([]);
+    });
+
+    it("keeps a stale encrypted content fingerprint refusal typed without rebinding", async () => {
+        const staleFingerprint = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", installationId: "install-1",
+            installationPublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: staleFingerprint } });
+        const response = await invoke(proposal(undefined, tweetnacl.sign.keyPair(), "fresh-installation"));
+        expect(response.statusCode).toBe(400);
+        expect(response.json()).toEqual({ error: "invalid-params", reason: "content_public_key_fingerprint_mismatch" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toMatchObject({
+            installationId: "install-1", contentPublicKeyFingerprint: staleFingerprint,
+        });
+    });
+
+    it("rejects an invalid rebind proof without changing the incumbent", async () => {
+        const incumbent = await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent",
+            installationId: "install-1", installationPublicKey: new Uint8Array(installation.publicKey),
+            contentPublicKeyFingerprint: fingerprint } });
+        const response = await invoke({ ...proposal(undefined, tweetnacl.sign.keyPair()), installationId: "unsigned-installation" });
+        expect(response.statusCode).toBe(400);
+        expect(response.json()).toEqual({ error: "invalid-params", reason: "installation_proof_invalid" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toEqual(incumbent);
+    });
+
+    it("preserves the different-Account refusal for a valid signed registration", async () => {
+        const other = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const incumbent = await db.machine.create({ data: { id: "m2", accountId: other.id, metadata: "other-account" } });
+        const response = await invoke(proposal(undefined, tweetnacl.sign.keyPair(), "fresh-installation"));
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toMatchObject({ error: "machine_id_conflict" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toEqual(incumbent);
+    });
+
+    it.each(["e2ee", "plain"] as const)("keeps managed Stop and Delete controllable after %s controller rebind", async mode => {
+        const controller = { machineId: "m2", installationId: "install-1" };
+        await db.machine.create({ data: { id: controller.machineId, accountId, metadata: "incumbent", active: true,
+            installationId: controller.installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            contentPublicKeyFingerprint: fingerprint, pluginMaterializationRevision: 1n } });
+        if (mode === "plain") {
+            await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
+            await db.machine.updateMany({ where: { accountId }, data: { metadata: encodePlainMachineStoredContent({ host: "controller" }),
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"), contentPublicKeyFingerprint: null } });
+        }
+        const manifest = await seedBundledManagedAvailability(accountId, homeId, controller, ["machine-lima.json"]);
+        const choices = { store: "/tmp/rebind", image: "fixture:ubuntu", arch: "x86_64" as const,
+            vmType: "qemu" as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
+        const launch = { name: "Retained VM", provider: { pluginId: manifest.id, localId: "lima" }, schemaVersion: 1, choices };
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: accountId,
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: "create", admittedInput: {}, launch, allocation: "bound", creationState: "active",
+            resource: { contributionRef: launch.provider, schemaVersion: 1, value: { ...choices, instance: "happier-rebind", memoryBytes: choices.memoryGiB * 2 ** 30, diskBytes: choices.diskGiB * 2 ** 30 } },
+            retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false } });
+        const key = tweetnacl.sign.keyPair();
+        const input = proposal(undefined, key, "fresh-installation");
+        const response = await invoke(mode === "plain" ? { ...input,
+            metadata: encodePlainMachineStoredContent({ host: "replacement" }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : input);
+        expect(response.statusCode, response.body).toBe(200);
+        for (const [index, intent] of ["stop", "delete"].entries()) {
+            const result = await admitManagedControl({ actorAccountId: accountId, custodianAccountId: accountId,
+                input: intent === "stop" ? { action: "machines.managed.power.set", requestId: "stop", input: {
+                    homeId, managedId: row.id, when: "now", intent: "stop", expectedRevision: index } }
+                    : { action: "machines.managed.delete", requestId: "delete", input: {
+                        homeId, managedId: row.id, when: "now", intent: "delete", expectedRevision: index, reviewedDependencies: true } } });
+            expect(result.machine.controller).toEqual({ machineId: "m2", installationId: "fresh-installation" });
+            expect(result.machine.desired).toBe(intent);
+        }
+    });
+
+    it("moves this Account's preset controller pins with a rebound controller", async () => {
+        await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", active: true,
+            installationId: "install-1", installationPublicKey: new Uint8Array(installation.publicKey),
+            contentPublicKeyFingerprint: fingerprint } });
+        const preset = (name: string, controllerMachineId: string) => db.managedMachinePreset.create({ data: {
+            homeId: "home", custodianAccountId: accountId, name, controllerMachineId, controllerInstallationId: "install-1" } });
+        const [pinned, elsewhere] = [await preset("pinned", "m2"), await preset("elsewhere", "m1")];
+        const input = proposal(undefined, tweetnacl.sign.keyPair(), "fresh-installation");
+        const collectionChange = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId, kind: 'account', entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        } } });
+        expect(await collectionChange()).toBeNull();
+        const response = await invoke(input);
+        expect(response.statusCode, response.body).toBe(200);
+        expect((await db.managedMachinePreset.findUniqueOrThrow({ where: { id: pinned.id } })).controllerInstallationId).toBe("fresh-installation");
+        expect((await db.managedMachinePreset.findUniqueOrThrow({ where: { id: elsewhere.id } })).controllerInstallationId).toBe("install-1");
+        const published = await collectionChange();
+        expect(published).toMatchObject({ kind: 'account', entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+            cursor: expect.any(Number) });
+        const repeated = await invoke(input);
+        expect(repeated.statusCode, repeated.body).toBe(200);
+        expect(await collectionChange()).toEqual(published);
+    });
+
+    it.each([true, false])("applies and undoes connected replacement despite durable active=%s", async active => {
         await readyReplacement();
+        await db.machine.update({ where: { id: "m2" }, data: { active } });
         const response = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path: "/v1/machines/m1/replacement" });
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ machine: { active: false, replacedByMachineId: "m2", replacementSource: "manual", replacementActorUserId: accountId } });
@@ -131,6 +438,14 @@ describe("machinesRoutes machine replacement", () => {
         expect(undo.statusCode, undo.body).toBe(200);
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toMatchObject({ replacedByMachineId: null,
             replacedAt: null, replacementReason: null, replacementSource: null, replacementActorUserId: null });
+    });
+
+    it("refuses manual replacement when recent durable activity has no connected daemon", async () => {
+        await readyReplacement(false, false);
+        const response = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path: "/v1/machines/m1/replacement" });
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "machine_not_ready", reason: "replacement_machine_not_connected" });
+        expect((await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).replacedByMachineId).toBeNull();
     });
 
     it("does not apply manual replacement for a marked Machine when the caller is legacy", async () => {

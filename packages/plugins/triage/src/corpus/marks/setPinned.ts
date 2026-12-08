@@ -1,11 +1,14 @@
+import type { TriageTaskOriginReviewV1 } from '../../actions/taskReviewProtocol.js';
 import { isPluginError, PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { TriageEntryRefV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageAdmittedReviewV1, TriageEntryRefV1, TriageReviewSkipV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageReviewSkipRulesV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { CorpusCollectionsV1 } from '../collections/bindCorpusCollections.js';
 import { putCorpusRowOnce } from '../collections/putRowOnce.js';
 import { fromCorpusStoredRow } from '../collections/rowCodec.js';
 import type {
     CorpusFixPullRequestsV1,
+    CorpusTaskOriginErrorV1,
     CorpusUserMarkDisplayV1,
     CorpusUserMarkRowV1,
 } from '../collections/rows.js';
@@ -99,6 +102,24 @@ async function rewriteLiveMark(
     return result.status === 'updated';
 }
 
+async function deleteLiveMark(collections: MarkCollections, markTag: string, revision: number, signal?: AbortSignal): Promise<boolean> {
+    try {
+        await collections.userMarks.delete(markTag, { expectedRevision: revision, ...(signal ? { signal } : {}) });
+        return true;
+    } catch (error) {
+        // Only the store's revision refusal is a conflict; connectivity and
+        // cancellation retain their actual failure for the caller.
+        if (isPluginError(error) && error.code === COLLECTION_CONFLICT_CODE) return false;
+        throw error;
+    }
+}
+
+/** An unpinned mark stays live only while it carries one of the user's or a Review's relationships. */
+function carriesRelationship(row: Pick<CorpusUserMarkRowV1, 'fixPullRequests' | 'originError' | 'originReview' | 'admittedReview' | 'reviewSkip'>): boolean {
+    return row.fixPullRequests !== undefined || row.originError !== undefined
+        || row.originReview !== undefined || row.admittedReview !== undefined || row.reviewSkip !== undefined;
+}
+
 function withoutFixPullRequests(row: CorpusUserMarkRowV1): CorpusUserMarkRowV1 {
     const { fixPullRequests: _dropped, ...rest } = row;
     return rest;
@@ -116,9 +137,8 @@ export async function setPinned(input: CorpusSetPinnedInputV1): Promise<CorpusSe
         // An already-absent mark is an idempotent success.
         if (!existing) return { status: 'unpinned', markTag };
         if (existing.value.pinned === false) return { status: 'unpinned', markTag };
-        // The row also carries the reader's fix-PR choice. Unpin removes the
-        // pin, never that choice, so the row stays live as `pinned: false`.
-        if (existing.value.fixPullRequests !== undefined) {
+        // Unpin removes the pin, preserving either relationship on this row.
+        if (carriesRelationship(existing.value)) {
             return await rewriteLiveMark(
                 collections,
                 existing.revision,
@@ -128,35 +148,16 @@ export async function setPinned(input: CorpusSetPinnedInputV1): Promise<CorpusSe
                 ? { status: 'unpinned', markTag }
                 : { status: 'conflict', markTag };
         }
-        try {
-            await collections.userMarks.delete(markTag, {
-                expectedRevision: existing.revision,
-                ...(input.signal ? { signal: input.signal } : {}),
-            });
-        } catch (error) {
-            // `conflict` means exactly one thing — the store refused this delete
-            // because another writer moved the mark's revision. Every other
-            // refusal, and an abort or an unreachable store, surfaces as itself:
-            // folding them all into `conflict` tells the reader their pin changed
-            // somewhere else and to retry, when the write is in fact refused for
-            // a reason retrying cannot resolve. The mounted control already reads
-            // a rejection as "your account could not be reached" and says so.
-            if (isPluginError(error) && error.code === COLLECTION_CONFLICT_CODE) {
-                return { status: 'conflict', markTag };
-            }
-            throw error;
-        }
-        return { status: 'unpinned', markTag };
+        return await deleteLiveMark(collections, markTag, existing.revision, input.signal)
+            ? { status: 'unpinned', markTag } : { status: 'conflict', markTag };
     }
 
     const existing = await readLiveMark(collections, markTag, options);
     // A live mark is idempotent: a repeat Pin never reorders the pinned section
     // and never overwrites the user's own mark with a later pass's rendering.
     if (existing?.value.pinned === true) return { status: 'pinned', markTag };
-    // A live unpinned mark that holds a fix-PR choice is pinned in place, keeping
-    // the choice. A live unpinned mark WITHOUT one is not a state this writer
-    // produces, so it stays a conflict rather than being overwritten.
-    if (existing?.value.fixPullRequests !== undefined) {
+    // Pin a relationship-only mark in place, preserving the user's choices.
+    if (existing && carriesRelationship(existing.value)) {
         return await rewriteLiveMark(
             collections,
             existing.revision,
@@ -198,6 +199,49 @@ export type CorpusSetFixPullRequestResultV1 =
     | Readonly<{ status: 'unlinked' }>
     /** Another writer moved the mark first; the caller re-reads rather than forcing. */
     | Readonly<{ status: 'conflict' }>;
+
+export async function readTaskOriginError(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
+}>): Promise<CorpusTaskOriginErrorV1 | null> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    return (await readLiveMark(input.collections, markTag, options))?.value.originError ?? null;
+}
+
+/** The same mark writer preserves pin and fix-PR intent when changing an origin. */
+export async function setTaskOriginError(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; displayAtMark: CorpusUserMarkDisplayV1;
+    originError: CorpusTaskOriginErrorV1 | null; nowMs: number; signal?: AbortSignal;
+}>): Promise<CorpusSetFixPullRequestResultV1> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const existing = await readLiveMark(input.collections, markTag, options);
+    const status = input.originError === null ? 'unlinked' : 'linked';
+    if (existing) {
+        const current = existing.value.originError;
+        if (input.originError === null && current === undefined) return { status };
+        if (input.originError !== null && current !== undefined
+            && sameTriageEntryReference(current.entryRef, input.originError.entryRef)
+            && current.display.title === input.originError.display.title
+            && current.display.scopeLabel === input.originError.display.scopeLabel) return { status };
+        const { originError: _removed, ...retained } = existing.value;
+        if (input.originError === null && !retained.pinned && !carriesRelationship(retained)) {
+            return await deleteLiveMark(input.collections, markTag, existing.revision, input.signal)
+                ? { status } : { status: 'conflict' };
+        }
+        const next = input.originError === null ? retained : { ...retained, originError: input.originError };
+        return await rewriteLiveMark(input.collections, existing.revision, next, input.signal)
+            ? { status } : { status: 'conflict' };
+    }
+    if (input.originError === null) return { status };
+    const written = await putCorpusRowOnce<CorpusUserMarkRowV1>({
+        collection: input.collections.userMarks, rowId: markTag,
+        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef: input.entryRef,
+            displayAtMark: input.displayAtMark, originError: input.originError },
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    return written.status === 'written' ? { status } : { status: 'conflict' };
+}
 
 /**
  * Link or unlink one fix pull request for the marked entry.
@@ -271,4 +315,123 @@ export async function setFixPullRequest(input: Readonly<{
         ...(input.signal ? { signal: input.signal } : {}),
     });
     return written.status === 'written' ? settled : { status: 'conflict' };
+}
+
+/** Read only references; opening a Review still uses its own access authority. */
+export async function readTaskOriginReview(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
+}>): Promise<TriageTaskOriginReviewV1 | null> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    return (await readLiveMark(input.collections, markTag, options))?.value.originReview ?? null;
+}
+
+/** Shares the mark writer so pin, origin-error and fix-PR intent always survive. */
+export async function setTaskOriginReview(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; displayAtMark: CorpusUserMarkDisplayV1;
+    originReview: TriageTaskOriginReviewV1 | null; nowMs: number; signal?: AbortSignal;
+}>): Promise<CorpusSetFixPullRequestResultV1> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const existing = await readLiveMark(input.collections, markTag, options);
+    const status = input.originReview === null ? 'unlinked' : 'linked';
+    if (existing) {
+        const current = existing.value.originReview;
+        if (input.originReview === null && current === undefined) return { status };
+        if (input.originReview !== null && current !== undefined && current.reviewId === input.originReview.reviewId
+            && current.findingIds.length === input.originReview.findingIds.length
+            && current.findingIds.every((id, index) => id === input.originReview?.findingIds[index])) return { status };
+        const { originReview: _removed, ...retained } = existing.value;
+        if (input.originReview === null && !retained.pinned && !carriesRelationship(retained)) {
+            return await deleteLiveMark(input.collections, markTag, existing.revision, input.signal)
+                ? { status } : { status: 'conflict' };
+        }
+        return await rewriteLiveMark(input.collections, existing.revision,
+            input.originReview === null ? retained : { ...retained, originReview: input.originReview }, input.signal)
+            ? { status } : { status: 'conflict' };
+    }
+    if (input.originReview === null) return { status };
+    const written = await putCorpusRowOnce<CorpusUserMarkRowV1>({
+        collection: input.collections.userMarks, rowId: markTag,
+        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef: input.entryRef,
+            displayAtMark: input.displayAtMark, originReview: input.originReview },
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    return written.status === 'written' ? { status } : { status: 'conflict' };
+}
+
+/** The exact Review and round the entry's latest PR review start admitted, if one ever did. */
+export async function readAdmittedReview(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
+}>): Promise<TriageAdmittedReviewV1 | null> {
+    return (await readReviewOutcome(input)).admittedReview ?? null;
+}
+
+/** The entry's latest admitted Review and, when a later Prepare skipped one, that skip; one mark read. */
+export async function readReviewOutcome(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; signal?: AbortSignal;
+}>): Promise<Readonly<{ admittedReview?: TriageAdmittedReviewV1; reviewSkip?: TriageReviewSkipV1 }>> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const value = (await readLiveMark(input.collections, markTag, options))?.value;
+    return {
+        ...(value?.admittedReview === undefined ? {} : { admittedReview: value.admittedReview }),
+        ...(value?.reviewSkip === undefined ? {} : { reviewSkip: {
+            ...value.reviewSkip, rules: projectTriageReviewSkipRulesV1(value.reviewSkip.rules),
+        } }),
+    };
+}
+
+/** Records Prepare's typed skip on the entry's mark; the latest skip replaces an earlier one. */
+export async function setReviewSkip(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; displayAtMark: CorpusUserMarkDisplayV1;
+    reviewSkip: TriageReviewSkipV1; nowMs: number; signal?: AbortSignal;
+}>): Promise<CorpusSetFixPullRequestResultV1> {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const existing = await readLiveMark(input.collections, markTag, options);
+    if (existing) {
+        return await rewriteLiveMark(input.collections, existing.revision,
+            { ...existing.value, reviewSkip: input.reviewSkip }, input.signal)
+            ? { status: 'linked' } : { status: 'conflict' };
+    }
+    const written = await putCorpusRowOnce<CorpusUserMarkRowV1>({
+        collection: input.collections.userMarks, rowId: markTag,
+        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef: input.entryRef,
+            displayAtMark: input.displayAtMark, reviewSkip: input.reviewSkip },
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    return written.status === 'written' ? { status: 'linked' } : { status: 'conflict' };
+}
+
+/** Records the receipt's Review and round on the entry's mark; the latest admission replaces the earlier one. */
+export async function setAdmittedReview(input: Readonly<{
+    collections: MarkCollections; entryRef: TriageEntryRefV1; displayAtMark: CorpusUserMarkDisplayV1;
+    admittedReview: TriageAdmittedReviewV1; nowMs: number; signal?: AbortSignal;
+}>): Promise<CorpusSetFixPullRequestResultV1> {
+    if (input.admittedReview.reviewId.length === 0) {
+        throw new PluginError({ code: 'triage_admitted_review_id_invalid', message: 'The admitted Review ID is empty.' });
+    }
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const markTag = await deriveUserMarkTag(input.collections.userMarks, input.entryRef, options);
+    const existing = await readLiveMark(input.collections, markTag, options);
+    if (existing) {
+        const current = existing.value.admittedReview;
+        if (current?.reviewId === input.admittedReview.reviewId && current.roundOrdinal === input.admittedReview.roundOrdinal
+            && existing.value.reviewSkip === undefined) {
+            return { status: 'linked' };
+        }
+        // An admitted Review supersedes any earlier skip of this entry.
+        const { reviewSkip: _supersededSkip, ...retained } = existing.value;
+        return await rewriteLiveMark(input.collections, existing.revision,
+            { ...retained, admittedReview: input.admittedReview }, input.signal)
+            ? { status: 'linked' } : { status: 'conflict' };
+    }
+    const written = await putCorpusRowOnce<CorpusUserMarkRowV1>({
+        collection: input.collections.userMarks, rowId: markTag,
+        row: { markTag, pinned: false, markedAtMs: input.nowMs, entryRef: input.entryRef,
+            displayAtMark: input.displayAtMark, admittedReview: input.admittedReview },
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    return written.status === 'written' ? { status: 'linked' } : { status: 'conflict' };
 }

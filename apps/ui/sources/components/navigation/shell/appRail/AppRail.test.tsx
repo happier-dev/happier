@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +19,9 @@ import { INBOX_ARTIFACT_KINDS } from '@/sync/domains/artifacts/inboxArtifacts';
 import { t } from '@/text';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
-import { AppRailSurface } from './AppRail';
+import { AppRail, AppRailSurface } from './AppRail';
+import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
+import { AppShellPeekProvider } from './AppShellPeek';
 import { AppRailAccount } from './AppRailAccount';
 import { buildAppRailEntries, buildAppRailPlacementItems } from './appRailModel';
 
@@ -27,8 +30,9 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Portal measurement is a platform boundary; DropdownMenu and all placement decisions stay real.
-vi.mock('@/components/ui/popover', () => ({ Popover: (props: { children: (layout: { maxHeight: number; maxWidth: number }) => React.ReactNode }) =>
-    <>{props.children({ maxHeight: 600, maxWidth: 400 })}</> }));
+vi.mock('@/components/ui/popover', async (importOriginal) => ({ ...await importOriginal<typeof import('@/components/ui/popover')>(),
+    Popover: (props: { children: (layout: { maxHeight: number; maxWidth: number }) => React.ReactNode }) =>
+        <>{props.children({ maxHeight: 600, maxWidth: 400 })}</> }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const initialStorageState = getStorage().getState();
@@ -45,12 +49,17 @@ function entries() {
         target: { kind: 'app' },
         visible: true,
         id: `plugin:acme.${id}:${id}`, pluginId: `acme.${id}`, descriptorId: id, localId: id,
-        label: id, icon: 'note', order: 10, disabledReason: null,
+        label: id, icon: 'note', order: 10, disabledReason: null, requestedPlacement: { kind: 'rail' },
         placement: {} as PluginPage['placement'], routePath: `/plugins/acme.${id}/${id}`,
     }));
     return buildAppRailEntries(resolveCompactAppDestinations({
-        builtins: { externalSessions: true, inbox: true, workflows: true, friends: true }, pages,
+        builtins: { externalSessions: true, search: true, inbox: true, workflows: true, friends: true, bots: true }, pages,
     }));
+}
+
+/** Every destination and footer control pinned: a fresh rail starts with only the work essentials. */
+function pinAll(all: ReturnType<typeof entries>) {
+    return { orderedIds: [], placements: Object.fromEntries(buildAppRailPlacementItems(all, true).map(item => [item.id, 'pinned' as const])) };
 }
 
 const layout = (height: number): LayoutChangeEvent => ({
@@ -58,7 +67,7 @@ const layout = (height: number): LayoutChangeEvent => ({
 } as LayoutChangeEvent);
 
 describe('AppRail measured room', () => {
-    // Rail slots are 40 px tall around a 36 px button: a finger's hit area takes half the 4 px gap above and below
+    // Rail slots are 40 px tall around a 32 px button: a finger's hit area takes half the 8 px gap above and below
     // (and the rail's free width beside it), so two stacked buttons' hit areas meet without overlapping.
     it('splits the gap between stacked rail buttons instead of reaching into the next one', async () => {
         const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
@@ -66,9 +75,10 @@ describe('AppRail measured room', () => {
                 renderFooter={item => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>
         </HappierUiPlatformProvider>);
         const reach = readHitFrameReach(screen.findByTestId('app-rail:search')!);
-        expect(reach?.top).toBe(2);
-        expect(reach?.bottom).toBe(2);
-        expect(reach?.left).toBe(4);
+        expect(reach?.top).toBe(4);
+        expect(reach?.bottom).toBe(4);
+        // Beside it, only as far as the 44 px touch target needs.
+        expect(reach?.left).toBe(6);
     });
 
     it('keeps the existing Inbox dot while its real summary is unknown and removes it only for known empty membership', async () => {
@@ -105,8 +115,9 @@ describe('AppRail measured room', () => {
     });
 
     it('explains unavailable built-in destinations through the shared accessible button', async () => {
-        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={entries()} activeId={null} onOpen={() => {}}
-            renderFooter={item => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
+        const all = entries();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={all} activeId={null} onOpen={() => {}}
+            preferences={pinAll(all)} renderFooter={item => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
         const bots = screen.findHostByTestId('app-rail:bots');
         expect(bots?.props['aria-disabled']).toBe(true);
         const descriptionId = bots?.props['aria-describedby'];
@@ -155,7 +166,7 @@ describe('AppRail measured room', () => {
     it('shows every destination in the reported tall rail even if the old plugin area was collapsed', async () => {
         const all = entries();
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={all} activeId={null} onOpen={() => {}}
-            renderFooter={(item) => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
+            preferences={pinAll(all)} renderFooter={(item) => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
         await act(async () => {
             // Layout is the OS boundary. The screenshot's rail has room for all eleven destinations.
             screen.findByTestId('app-rail')?.props.onLayout?.(layout(810));
@@ -163,6 +174,28 @@ describe('AppRail measured room', () => {
         });
         expect(all.plugins.every((entry) => screen.findByTestId(`app-rail:${entry.id}`) !== null)).toBe(true);
         expect(screen.findByTestId('app-rail-more.trigger')).toBeNull();
+    });
+
+    it('separates the same icons into Work, Together, Library and plugin bands (owner Q8)', async () => {
+        const all = entries();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={all} activeId={null} onOpen={() => {}}
+            preferences={pinAll(all)} renderFooter={(item) => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
+        await act(async () => screen.findByTestId('app-rail')?.props.onLayout?.(layout(1200)));
+        const entryIds = new Set([...all.app, ...all.plugins].map(entry => entry.id));
+        const order: string[] = [];
+        const walk = (node: unknown) => {
+            if (!node || typeof node !== 'object') return;
+            const json = node as { props?: { testID?: unknown }; children?: unknown[] | null };
+            // Test-renderer instances: every element in render order, host and composite alike.
+            const testID = json.props?.testID;
+            if (testID === 'app-rail-band-separator') order.push('|');
+            else if (typeof testID === 'string' && testID.startsWith('app-rail:') && entryIds.has(testID.slice('app-rail:'.length))
+                && order.at(-1) !== testID.slice('app-rail:'.length)) order.push(testID.slice('app-rail:'.length));
+            for (const child of json.children ?? []) walk(child);
+        };
+        walk(screen.findByTestId('app-rail-destinations'));
+        expect(order.join(' ')).toBe(['sessions search inbox projects workflows', 'friends bots', 'boards artifacts',
+            'plugins plugin:acme.channels:channels plugin:acme.inspector:inspector plugin:acme.triage:triage'].join(' | '));
     });
 
     it('moves app destinations into More as well when the whole rail is too short', async () => {
@@ -200,9 +233,12 @@ describe('AppRail measured room', () => {
         expect(customize).toHaveBeenCalledOnce();
     });
 
-    it('opens the canonical Usage popover by row press and keyboard from More', async () => {
+    it.each([
+        ['app-rail-usage', '/settings/usage', 'settings.usage'],
+        ['app-rail-machines', '/machines', 'settings.machines'],
+    ])('navigates from the pinned %s icon and its More row', async (id, href, label) => {
         getStorage().setState({ settings: settingsDefaults });
-        // Configure only the endpoint boundary. Both the feature decision and Usage's popup/data owners stay real.
+        // A quota-enabled Home exercises the Usage trigger that used to open a popover.
         await stubServerFeaturesFetch({ connectedServicesQuotasEnabled: true });
         await getServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId, force: true });
         const feature = await renderHook(() => useFeatureDecision('connectedServices.quotas'), {
@@ -210,19 +246,62 @@ describe('AppRail measured room', () => {
         });
         expect(feature.getCurrent()).toMatchObject({ state: 'enabled' });
         await feature.unmount();
+        const renderRail = (placement: 'pinned' | 'overflow') => {
+            getStorage().getState().applyLocalSettings({
+                navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', {
+                    orderedIds: [],
+                    placements: { 'app-rail-usage': 'hidden', 'app-rail-machines': 'hidden',
+                        'app-rail-account': 'hidden', [id]: placement },
+                }),
+            }, { source: 'ui' });
+            return renderScreen(
+                <InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+                    <AppRail />
+                </InboxSummaryProvider></InjectedAuthProvider>,
+            );
+        };
+        const router = useRouter();
+        vi.mocked(router.navigate).mockClear();
+        const pinned = await renderRail('pinned');
+        expect(pinned.findHostByTestId(id)?.props).toMatchObject({ role: 'link', accessibilityLabel: label });
+        await pinned.pressByTestIdAsync(id);
+        expect(router.navigate).toHaveBeenCalledWith(href);
+        expect(pinned.findByTestId(`${id}-popover`)).toBeNull();
+        await pinned.unmount();
+
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={entries()} activeId={null}
-            onOpen={() => {}} preferences={{ orderedIds: [], placements: {
-                'app-rail-usage': 'overflow', 'app-rail-machines': 'hidden', 'app-rail-account': 'hidden',
-            } }} /></InboxSummaryProvider></InjectedAuthProvider>);
-        await screen.pressByTestIdAsync('app-rail-more.trigger');
+        vi.mocked(router.navigate).mockClear();
+        const overflow = await renderRail('overflow');
+        await overflow.pressByTestIdAsync('app-rail-more.trigger');
         await flushHookEffects({ cycles: 1, advanceTimersMs: 0 });
-        expect(screen.findByTestId('app-rail-usage-popover')).toBeNull();
-        await screen.pressByTestIdAsync('app-rail-more:app-rail-usage');
-        expect(screen.findByTestId('app-rail-usage-popover')).not.toBeNull();
-        await act(async () => screen.findByTestId('app-rail-more:app-rail-usage:scroll-frame')?.props.onKeyDown({ nativeEvent: { key: 'Enter' } }));
-        expect(screen.findByTestId('app-rail-usage-popover')).toBeNull();
-        await act(async () => screen.findByTestId('app-rail-more:app-rail-usage:scroll-frame')?.props.onKeyDown({ nativeEvent: { key: 'Enter' } }));
-        expect(screen.findByTestId('app-rail-usage-popover')).not.toBeNull();
+        await overflow.pressByTestIdAsync(`app-rail-more:${id}`);
+        expect(router.navigate).toHaveBeenCalledWith(href);
+        expect(overflow.findByTestId(`${id}-popover`)).toBeNull();
+        expect(overflow.findByTestId(`app-rail-more:${id}`)).toBeNull();
+    });
+});
+
+describe('AppRail open destination moves (P03-TAB-SWITCH)', () => {
+    it('keeps both destination buttons mounted when the open destination moves, so focus and the press survive', async () => {
+        let move: (id: string) => void = () => {};
+        function Rail() {
+            const [active, setActive] = React.useState('workflows');
+            move = setActive;
+            // The peek owner follows the open destination, as the shell's does: the open icon stops peeking.
+            return <AppShellPeekProvider enabled currentId={active} columnShown>
+                <AppRailSurface entries={entries()} activeId={active} onOpen={() => {}} renderFooter={item => <View testID={item.id} />} />
+            </AppShellPeekProvider>;
+        }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><Rail /></InboxSummaryProvider></InjectedAuthProvider>);
+        try {
+            const before = { projects: screen.findHostByTestId('app-rail:projects'), workflows: screen.findHostByTestId('app-rail:workflows') };
+            expect(before.projects?.props['aria-pressed']).toBe(false);
+            await act(async () => { move('projects'); });
+            const after = { projects: screen.findHostByTestId('app-rail:projects'), workflows: screen.findHostByTestId('app-rail:workflows') };
+            expect({ pressed: after.projects?.props['aria-pressed'],
+                sameProjects: after.projects?.instance === before.projects?.instance,
+                sameWorkflows: after.workflows?.instance === before.workflows?.instance })
+                .toEqual({ pressed: true, sameProjects: true, sameWorkflows: true });
+        } finally { await screen.unmount(); }
     });
 });

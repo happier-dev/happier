@@ -14,9 +14,14 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { encodeBase64 } from '@/encryption/base64';
 import { McpServerCatalogRowMutationV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import nacl from 'tweetnacl';
+import { PluginProjectionV2Schema, buildDeferredDaemonProjectionSections,
+    DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { parseMcpServerImportV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
@@ -87,24 +92,30 @@ async function prepareToolFactsHome(includeMachine = true, installedAgentIds = O
     onCatalogRead?: () => void, maintenanceReady?: Promise<void>, catalogState?: Readonly<{
         revision?: () => number; catalog?: () => McpServerCatalogV1; mode?: () => 'plain' | 'e2ee';
         row?: () => unknown; settings?: () => Readonly<Record<string, unknown>>;
+        respond?: (target: URL, init?: RequestInit) => Promise<Response | undefined>;
     }>) {
     const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
         homeServerIdentityId: 'srv_mcp_tool_facts', canonicalServerUrl: 'https://mcp-tool-facts.test', revision: 1,
         endpoints: [{ kind: 'https', url: 'https://mcp-tool-facts.test' }] } });
     await setActiveServerId(home.id);
-    const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'tool-owner' })), 'base64url')}.signature`;
+    const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'tool-owner', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature`;
     const write = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: home.id }, { token });
     if (!write) throw new Error('Test Home credentials unavailable');
     credentialWrites.push(write);
     const machines = includeMachine ? [createMachineFixture({ id: 'facts-machine', activeAt: Date.now(),
+        access: { custodian: { accountId: 'tool-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: Date.now(), installedAgentIds } } })] : [];
+    // These rows arrive from a live Machine response, rather than a warm hydration.
+    for (const machine of machines) publishMachineActivity(machine, machine, []);
     getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [home.id]: machines }, machineListStatusByServerId: { [home.id]: 'idle' } });
     if (includeMachine) expect(resolveUiAccountActionFallbackMachineId({ serverId: home.id, accountId: 'tool-owner' })).toBe('facts-machine');
-    setRuntimeFetch(async url => {
+    setRuntimeFetch(async (url, init) => {
         const target = new URL(String(url));
         if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
         expect(target.origin).toBe(home.serverUrl);
+        const extra = await catalogState?.respond?.(target, init);
+        if (extra) return extra;
         if (target.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         if (target.pathname === '/v1/account/encryption') return Response.json({ mode: catalogState?.mode?.() ?? 'plain', updatedAt: 0 });
         if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
@@ -127,7 +138,10 @@ async function prepareToolFactsHome(includeMachine = true, installedAgentIds = O
 }
 
 describe('UI MCP per-Agent tool facts', () => {
-    it('retains the client refusal across a configuration-only grant echo', async () => {
+    it.each([
+        { code: 'client_refused', view: { state: 'client_refused' } },
+        { code: 'mcp_oauth_discovery_failed', view: { state: 'did_not_finish', diagnosticCode: 'mcp_oauth_discovery_failed' } },
+    ])('retains $code across a configuration-only grant echo', async ({ code, view }) => {
         const server = { id: 'server', name: 'server', transport: 'http' as const,
             remote: { url: 'https://mcp.fixture.test/mcp', headers: {}, auth: { kind: 'oauth' as const } },
             env: {}, createdAt: 1, updatedAt: 1 };
@@ -153,7 +167,7 @@ describe('UI MCP per-Agent tool facts', () => {
         let providerPending = false;
         const service = MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1;
         const mode = { id: 'oauth', kind: 'oauthAuthorizationCode' as const,
-            callbackUrl: 'https://app.happier.dev/oauth/mcp/callback', pkce: 'required' as const,
+            callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', pkce: 'required' as const,
             outcomeReconciliation: 'none' as const };
         const custody = { occurrenceId: 'host-occurrence', sourceCustody: { kind: 'host' as const } };
         // The daemon RPC is the external producer. Keep the mounted Action,
@@ -197,10 +211,10 @@ describe('UI MCP per-Agent tool facts', () => {
             await act(async () => { publishGrant(); });
             await act(async () => {
                 provider.resolve(ConnectedAccountAttemptResponseSchema.parse({ status: 'rejected', attemptId: 'attempt-remove',
-                    code: 'client_refused', diagnostic: { code: 'client_refused', severity: 'error' } }));
+                    code, diagnostic: { code, severity: 'error' } }));
                 await removing;
             });
-            expect(hook.getCurrent().view?.state).toBe('client_refused');
+            expect(hook.getCurrent().view).toEqual(view);
         } finally {
             provider.resolve({ status: 'cancelled', attemptId: 'attempt-remove' });
             await removing;
@@ -212,6 +226,7 @@ describe('UI MCP per-Agent tool facts', () => {
     it.each([false, true])('reads plugin declarations from the MCP Administration target (explicit=%s)', async explicit => {
         const home = await prepareToolFactsHome();
         const selected = createMachineFixture({ id: 'mcp-machine', active: true, activeAt: Date.now() });
+        publishMachineActivity(selected, selected, []);
         const state = getStorage().getState();
         const machines = [...Object.values(state.machines), selected];
         getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
@@ -239,11 +254,55 @@ describe('UI MCP per-Agent tool facts', () => {
         } finally { account.dispose(); }
     });
 
+    it('hydrates only the MCP declarations and Agent facts its Actions read from a sectioned projection', async () => {
+        const home = await prepareToolFactsHome();
+        const projection = PluginProjectionV2Schema.parse({ ...toolFactsProjection,
+            familiesById: { ...toolFactsProjection.familiesById, mcp: { family: 'mcp', entriesById: {
+                'server:acme.mcp-facts/fixture': { id: 'server:acme.mcp-facts/fixture', pluginId: 'acme.mcp-facts',
+                    localId: 'fixture', contributionKind: 'server', title: 'Fixture tools', kind: 'dynamic' },
+            } } } });
+        // The daemon's own section producer answers the manifest and every section page.
+        const deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projection, projectionDigest: 'a'.repeat(64) }));
+        const sectionByIndexDigest = new Map(Object.entries(deferred.manifest.sections).map(([section, digest]) => [digest, section]));
+        const sectionsRead = new Set<string>();
+        projectionRpc.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error(`Unexpected daemon RPC ${request.method}`);
+            }
+            const read = (request.payload as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>).sectionRead;
+            if (!read) return deferred.manifest;
+            for (const digest of [read.digest, ...read.includeDigests ?? []]) {
+                const section = sectionByIndexDigest.get(digest);
+                if (section) sectionsRead.add(section);
+            }
+            return deferred.read(read.digest, read.offset, read.includeDigests);
+        });
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');
+        const account = await captureLazyActionAccountContext(home.id);
+        const context = { serverId: home.id, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        try {
+            const execute = createUiMcpServerActionExecuteV1(account);
+            expect(await execute({ actionId: 'mcp.servers.list', input: {}, context })).toMatchObject({ ok: true, result: {
+                catalog: { servers: [expect.anything(), { source: { kind: 'plugin', pluginId: 'acme.mcp-facts' } }], pluginItemsStatus: 'ready' } } });
+            expect(await execute({ actionId: 'mcp.servers.tools.list', input: { serverId: 'server' }, context })).toMatchObject({ ok: true,
+                result: { perAgent: { status: 'ready', machineId: 'facts-machine' } } });
+            expect([...sectionsRead].sort()).toEqual(['agentsById', 'base', 'familiesById.mcp', 'installedPackagesById']);
+        } finally { account.dispose(); }
+    });
+
     it.each([false, true])('keeps sign-in on the MCP target used by Test (explicit=%s)', async explicit => {
+        const { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const home = await prepareToolFactsHome(true, [], undefined, undefined, { catalog: () => ({ v: 1, bindings: [],
             servers: [{ id: 'server', name: 'server', transport: 'http', remote: { url: 'https://mcp.fixture.test/mcp',
-                headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }] }) });
-        const selected = createMachineFixture({ id: 'mcp-machine', active: true, activeAt: explicit ? 1 : Date.now() });
+                headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }] }),
+            // Home answers this Account's own Machine rows; own Machines keep the direct Machine RPC.
+            respond: async (target, init) => target.pathname === '/v1/machines/read-batch'
+                ? createMachineReadBatchResponseFixture(init?.body, id => createPlainMachineRowFixture({ id, accountId: 'tool-owner' }))
+                : undefined });
+        const selected = createMachineFixture({ id: 'mcp-machine', active: true, activeAt: explicit ? 1 : Date.now(),
+            access: { custodian: { accountId: 'tool-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
         const state = getStorage().getState();
         const machines = [...Object.values(state.machines), selected];
         getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
@@ -270,6 +329,55 @@ describe('UI MCP per-Agent tool facts', () => {
             expect(await execute({ actionId: 'mcp.servers.signIn.start', input: { serverId: 'server' }, context }))
                 .toMatchObject({ ok: false, errorCode: 'mcp_sign_in_not_supported' });
             expect(projectionRpc.mock.calls.map(([request]) => request.machineId)).toEqual([selected.id, selected.id]);
+        } finally { account.dispose(); }
+    });
+
+    it.each(['admitted', 'refused'] as const)('tests a guest\'s own server on another person\'s Machine through Home custody (%s)', async outcome => {
+        const guestMachineId = 'owner-machine';
+        const { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const row = { ...createPlainMachineRowFixture({ id: guestMachineId, accountId: 'machine-owner',
+            machine: createMachineFixture({ id: guestMachineId, activeAt: Date.now(), access: {
+                custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }) }),
+            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
+        const homeActions: string[] = [];
+        const testResult = { ok: true, toolCount: 1, toolNamesSample: ['guest_marker'], durationMs: 1 };
+        const refusal = { ok: false, errorCode: 'agent_isolation_unavailable', error: 'agent_isolation_unavailable', effectAttempted: false,
+            failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: 'agent_isolation_unavailable', httpStatus: null } };
+        const home = await prepareToolFactsHome(true, [], undefined, undefined, { respond: async (target, init) => {
+            if (target.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
+                id => id === guestMachineId ? row : null);
+            if (target.pathname === '/v1/actions/mcp.servers.test/execution-authorization') {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                homeActions.push('mint');
+                return Response.json({ v: 1, token: 'home-mcp-test-proof', binding: {
+                    serverIdentityId: home.serverIdentityId, accountId: 'tool-owner', authentication: { kind: 'account', tokenEpoch: 0 },
+                    actionId: 'mcp.servers.test', requestId: request.envelope.requestId, target: { kind: 'machine', machineId: guestMachineId },
+                    machineId: guestMachineId, installationId: row.installationId, custodianAccountId: 'machine-owner',
+                    accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } });
+            }
+            if (target.pathname === '/v1/actions/mcp.servers.test') {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                homeActions.push('execute');
+                return Response.json({ v: 1, actionId: 'mcp.servers.test', requestId: request.envelope.requestId,
+                    execution: outcome === 'admitted' ? { ok: true, result: testResult } : refusal });
+            }
+            return undefined;
+        } });
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');
+        const account = await captureLazyActionAccountContext(home.id);
+        // The raw daemon RPC carries no requester Account material; a foreign Machine must never receive it.
+        projectionRpc.mockImplementation(async () => { throw Object.assign(new Error('Forbidden'), { rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN }); });
+        try {
+            const result = await createUiMcpServerActionExecuteV1(account)({ actionId: 'mcp.servers.test',
+                input: { t: 'byId', serverId: 'server', machineId: guestMachineId, directory: '/' },
+                context: { serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    actionRequestId: 'guest-mcp-test' } });
+            expect(result).toEqual(outcome === 'admitted' ? { ok: true, result: testResult }
+                : { ok: false, errorCode: 'agent_isolation_unavailable', error: 'agent_isolation_unavailable',
+                    effectAttempted: false, failureCause: refusal.failureCause });
+            expect(homeActions).toEqual(['mint', 'execute']);
+            expect(projectionRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MCP_SERVERS_TEST)).toEqual([]);
         } finally { account.dispose(); }
     });
 
@@ -312,6 +420,124 @@ describe('UI MCP per-Agent tool facts', () => {
             expect(await execute(request)).toMatchObject({ ok: false, errorCode: 'no_machine_online' });
             expect(projectionRpc).not.toHaveBeenCalled();
         } finally { account.dispose(); }
+    });
+
+    it.each(['saved', 'observed'] as const)('uses the %s second MCP Machine for diagnostics, not the first online presentation row', async selection => {
+        const { rememberMachineAdministrationTargetObservation, clearMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+        const server = { id: 'server', name: 'server', transport: 'http' as const,
+            remote: { url: 'https://mcp.fixture.test/mcp', headers: {}, auth: { kind: 'oauth' as const } },
+            env: {}, createdAt: 1, updatedAt: 1 };
+        const home = await prepareToolFactsHome(true, [], undefined, undefined,
+            { catalog: () => ({ v: 1, bindings: [], servers: [server] }) });
+        const selected = createMachineFixture({ id: 'selected-second', active: true, activeAt: Date.now() });
+        publishMachineActivity(selected, selected, []);
+        const machines = [...Object.values(getStorage().getState().machines), selected];
+        const scope = { serverId: home.serverIdentityId!, accountId: 'tool-owner' };
+        const grant = QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service: MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1, accountId: server.id }, status: 'connected',
+            kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true,
+            configurationRevision: 'configuration-1', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_1234567890123456789012', scopes: ['read'],
+        });
+        getStorage().setState({ settingsScope: scope, profileScope: scope,
+            profile: { ...getStorage().getState().profile, connectedAccountsV4: [grant] },
+            machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+            machineListByServerId: { [home.id]: machines }, settings: { ...getStorage().getState().settings,
+                machineAdministrationTargetsLocalV1: selection === 'saved' ? { 'mcpServers.settings': {
+                    serverIdentityId: home.serverIdentityId!, machineId: selected.id,
+                } } : {} } });
+        rememberMachineAdministrationTargetObservation(scope, 'mcpServers.settings', {
+            serverIdentityId: home.serverIdentityId!, machineId: selection === 'observed' ? selected.id : machines[0]!.id,
+        });
+        const observed: Array<{ operation: string; machineId: string }> = [];
+        projectionRpc.mockImplementation(async request => {
+            const command = request.payload.command;
+            observed.push({ operation: command.operation, machineId: request.machineId });
+            if (request.machineId !== selected.id) throw Object.assign(new Error('Wrong Machine cannot read this grant'), { code: 'RPC_FORBIDDEN' });
+            if (command.operation === 'readConfiguration') return ConnectedAccountDaemonControlResponseSchema.parse({
+                status: 'configuration', target: { kind: 'account', account: grant.ref, modeId: 'oauth' },
+                mode: { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback',
+                    pkce: 'required', outcomeReconciliation: 'none' },
+                configuration: { status: 'ready', revision: grant.configurationRevision,
+                    values: { serverId: server.id, resource: server.remote.url }, configuredSecretFieldIds: [], missingFieldIds: [] },
+                occurrenceId: 'host-selected', sourceCustody: { kind: 'host' },
+            });
+            throw new Error(`Unexpected daemon command: ${command.operation}`);
+        });
+        const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const disposeLoader = await installRealActionExecutorModuleLoader();
+        const { useMcpServerSignIn } = await import('@/components/settings/mcpServers/signIn/useMcpServerSignIn');
+        const hook = await renderHook(() => useMcpServerSignIn(server,
+            machines.map(machine => ({ machineId: machine.id, name: machine.id, online: true })), { scope }));
+        try {
+            await vi.waitFor(() => expect(observed.length).toBeGreaterThan(0));
+            expect(observed).toEqual([{ operation: 'readConfiguration', machineId: selected.id }]);
+            await vi.waitFor(() => expect(hook.getCurrent().view?.state).toBe('connected'));
+            await act(async () => {
+                const revoked = { ...selected, revokedAt: Date.now() };
+                const current = [machines[0]!, revoked];
+                getStorage().setState({ machines: Object.fromEntries(current.map(m => [m.id, m])),
+                    machineListByServerId: { [home.id]: current } });
+            });
+            // A refused exact target is settled, not an endless loading state
+            // or an invitation to read/revoke on the other online Machine.
+            expect(hook.getCurrent().view?.state).toBe('did_not_finish');
+            await act(async () => { expect(await hook.getCurrent().signOut()).toBe(false); });
+            expect(observed).toEqual([{ operation: 'readConfiguration', machineId: selected.id }]);
+        } finally {
+            await hook.unmount(); disposeLoader();
+            clearMachineAdministrationTargetObservation(scope, 'mcpServers.settings');
+        }
+    });
+
+    it('retries sign-in on the saved MCP Machine after a failed request without rerouting', async () => {
+        const server = { id: 'server', name: 'server', transport: 'http' as const, remote: { url: 'https://mcp.fixture.test/mcp',
+            headers: {}, auth: { kind: 'oauth' as const } }, env: {}, createdAt: 1, updatedAt: 1 };
+        const home = await prepareToolFactsHome(true, [], undefined, undefined, { catalog: () => ({ v: 1, bindings: [], servers: [server] }) });
+        const selected = createMachineFixture({ id: 'mcp-machine', active: true, activeAt: Date.now() });
+        const state = getStorage().getState();
+        const machines = [...Object.values(state.machines), selected];
+        getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+            machineListByServerId: { [home.id]: machines }, settings: { ...state.settings,
+                machineAdministrationTargetsLocalV1: { 'mcpServers.settings': {
+                    serverIdentityId: home.serverIdentityId!, machineId: selected.id,
+                } } } });
+        const { recordMachineRequestFailed, clearMachineRequestReachabilityForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');
+        const account = await captureLazyActionAccountContext(home.id);
+        recordMachineRequestFailed({ ...account.accountLifetime.scope, machineId: selected.id });
+        // The actual RPC may still refuse; the person's Retry must receive that
+        // response rather than synthesizing an offline verdict from the last try.
+        projectionRpc.mockResolvedValue({ status: 'unavailable', code: 'connected_account_service_unavailable' });
+        try {
+            const execute = createUiMcpServerActionExecuteV1(account);
+            expect(await execute({ actionId: 'mcp.servers.signIn.start', input: { serverId: 'server' },
+                context: { serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }))
+                .toMatchObject({ ok: false, errorCode: 'mcp_sign_in_not_supported' });
+            expect(projectionRpc.mock.calls.map(([request]) => request.machineId)).toEqual([selected.id]);
+
+            const scope = account.accountLifetime.scope;
+            getStorage().setState({ settingsScope: scope, profileScope: scope,
+                profile: { ...getStorage().getState().profile, connectedAccountsV4: [] },
+                machines: { 'facts-machine': machines[0]! }, machineListByServerId: { [home.id]: [machines[0]!] } });
+            const { useMcpServerSignIn } = await import('@/components/settings/mcpServers/signIn/useMcpServerSignIn');
+            const hook = await renderHook((online: boolean) => useMcpServerSignIn(server,
+                [{ machineId: selected.id, name: 'MCP Machine', online }], { scope }), { initialProps: false });
+            await act(async () => { await hook.getCurrent().start(); });
+            expect(hook.getCurrent().view).toEqual({ state: 'no_machine_online' });
+            expect(projectionRpc).toHaveBeenCalledTimes(1);
+            getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+                machineListByServerId: { [home.id]: machines } });
+            await hook.rerender(true);
+            // A past no-machine refusal cannot disable Retry after presence recovers.
+            // Keep its diagnostic while allowing the person to try again; never auto-start OAuth.
+            expect(hook.getCurrent().view).toEqual({ state: 'did_not_finish', diagnosticCode: 'no_machine_online' });
+            expect(projectionRpc).toHaveBeenCalledTimes(1);
+            await act(async () => { await hook.getCurrent().start(); });
+            expect(hook.getCurrent().view).toEqual({ state: 'did_not_finish', diagnosticCode: 'mcp_sign_in_not_supported' });
+            expect(projectionRpc.mock.calls.map(([request]) => request.machineId)).toEqual([selected.id, selected.id]);
+        } finally { clearMachineRequestReachabilityForScope(account.accountLifetime.scope); account.dispose(); }
     });
 
     it.each(['active', 'inactive'] as const)('lists valid neighbors from real %s partial authority while refusing tools', async authority => {

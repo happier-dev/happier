@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
   QualifiedConnectedAccountRefSchema,
@@ -14,13 +14,11 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
  * The selected pull-request review scope, and the top-level `review.start`
  * input key it travels under.
  *
- * The incumbent `scmReviewScope` describes a local worktree and is re-derived
- * from the run's own directory on every start. A review of one selected pull
- * request is a different fact: it names the exact connected account the source
- * was authorized as, the canonical pull request, and the one base/head pair
- * that was actually observed. The two are not alternatives and are never
- * merged — an implementation that packed this into `scmReviewScope` would have
- * its value silently overwritten by the profile's re-derivation.
+ * The host projects adapter-facing `scmReviewScope` from the admitted captured
+ * comparison or this observation. This selected-PR source authority remains a
+ * separate fact: the connected account (or native service), canonical pull
+ * request, and base/head pair actually observed. Projection never reconstructs
+ * this authority from a local checkout or an adapter's range selection.
  */
 export const SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY = 'scmPullRequestReviewScope';
 
@@ -54,15 +52,17 @@ export type ScmPullRequestReviewObservationV1 = z.infer<typeof ScmPullRequestRev
  * It carries no Triage or source entry identity, no provider bag, no local
  * workspace path, no engine id, no finding and no mutable review state.
  */
-const scmPullRequestReviewScopeFieldsV1 = {
-  kind: z.literal('scm_pull_request_review_scope.v1'),
-  pullRequest: ScmPullRequestReferenceSchema,
-  observed: ScmPullRequestReviewObservationV1Schema,
-};
-export const ScmPullRequestReviewScopeV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...scmPullRequestReviewScopeFieldsV1, account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
-  z.strictObject({ ...scmPullRequestReviewScopeFieldsV1, nativeService: asProtocolZod(PluginContributionIdentityV1Schema) }),
-]));
+export const ScmPullRequestReviewScopeV1Schema = lazyZodSchema(() => {
+  const scmPullRequestReviewScopeFieldsV1 = {
+    kind: z.literal('scm_pull_request_review_scope.v1'),
+    pullRequest: ScmPullRequestReferenceSchema,
+    observed: ScmPullRequestReviewObservationV1Schema,
+  };
+  return z.union([
+    z.strictObject({ ...scmPullRequestReviewScopeFieldsV1, account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+    z.strictObject({ ...scmPullRequestReviewScopeFieldsV1, nativeService: asProtocolZod(PluginContributionIdentityV1Schema) }),
+  ]);
+});
 export type ScmPullRequestReviewScopeV1 = z.infer<typeof ScmPullRequestReviewScopeV1Schema>;
 
 /**

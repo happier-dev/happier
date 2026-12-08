@@ -2,10 +2,10 @@ import * as React from 'react';
 
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { t } from '@/text';
 
-import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
+import { useConnectedServicesAgents } from '../model/useConnectedServicesAgents';
 import {
     buildAgentDefaultChoices,
     type AgentDefaultChoice,
@@ -26,12 +26,12 @@ export function useAgentDefaultChoices(target: QualifiedConnectedAccountPurposeB
     disabledReason: string | undefined;
     execution: ReturnType<typeof useMountedActionExecution>;
 }> {
-    const { agentEntries, agentsKnown, appShellProjection } = useConnectedServicesIndex({ agents: 'cached' });
-    const { catalog, legacySettings, mutateDefaults, execution } = useConnectedAccountPurposeDefaults();
+    const { agentEntries, agentsKnown, appShellProjection } = useConnectedServicesAgents({ agents: 'cached' });
+    const { catalog, mutateDefaults, execution } = useConnectedAccountPurposeDefaults();
     const agents = agentsKnown ? agentEntries : NO_AGENTS;
     const choices = React.useMemo(
-        () => catalog.value ? buildAgentDefaultChoices({ agents, settings: legacySettings, purposeBindings: catalog.value, target }) : NO_CHOICES,
-        [agents, catalog.value, legacySettings, target],
+        () => catalog.value ? buildAgentDefaultChoices({ agents, purposeBindings: catalog.value, target }) : NO_CHOICES,
+        [agents, catalog.value, target],
     );
     const setDefault = React.useCallback(async (agentId: string, makeDefault: boolean) => {
         if (!agentsKnown) throw new Error('agent_catalog_unavailable');

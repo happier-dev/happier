@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
@@ -8,41 +8,32 @@ import {
   type ModelOverrideV1,
 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '../ids.js';
-import { PROVIDER_SETTINGS_LIMITS_V1 } from '../settings/limits.js';
+import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
+import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
+import { ProviderBoundModelRefSchema, SessionModelSelectionV1Schema, SessionModelSelectionSchema, type ProviderBoundModelRef, type SessionModelSelectionV1, type SessionModelSelection } from './schemas.js';
 
-const NativeModelRefSchema = lazyZodSchema(() => z.strictObject({
-  agentTargetKey: ProviderAgentTargetKeySchema,
-  providerConnectionId: z.null(),
-  modelId: ProviderModelIdSchema,
-}));
-const ConnectionModelRefSchema = lazyZodSchema(() => z.strictObject({
-  agentTargetKey: ProviderAgentTargetKeySchema,
-  providerConnectionId: ProviderConnectionIdSchema,
-  modelId: ProviderModelIdSchema,
-}));
-export const ProviderBoundModelRefSchema = lazyZodSchema(() => z.union([NativeModelRefSchema, ConnectionModelRefSchema]));
-export type ProviderBoundModelRef = z.infer<typeof ProviderBoundModelRefSchema>;
-
-export const SessionModelSelectionV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  ref: ProviderBoundModelRefSchema,
-  updatedAt: z.number().check(z.nonnegative()),
-}));
-export type SessionModelSelectionV1 = z.infer<typeof SessionModelSelectionV1Schema>;
+export { ProviderBoundModelRefSchema, SessionModelSelectionV1Schema, type ProviderBoundModelRef, type SessionModelSelectionV1 } from './schemas.js';
 
 /** Intent is a preference, not proof that its connection is currently reachable. */
 export const ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema = lazyZodSchema(() => z.record(
   ProviderAgentTargetKeySchema, SessionModelSelectionV1Schema,
 ).check(z.superRefine((defaults, context) => {
-  if (Object.keys(defaults).length > PROVIDER_SETTINGS_LIMITS_V1.defaultsByAgentTargetKey) {
-    context.addIssue({ code: 'custom', message: 'Too many per-agent defaults' });
-  }
   for (const [key, selection] of Object.entries(defaults)) {
     if (selection.ref.agentTargetKey !== key) context.addIssue({ code: 'custom', path: [key], message: 'Default selection Agent target must match its key' });
   }
 })));
 export type ProviderDefaultModelSelectionsByAgentTargetKeyV1 = z.infer<typeof ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema>;
 export const ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema = createStoredReadSchema(ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema);
+
+/**
+ * The Account's default model for one Agent target ("default model per agent"
+ * in Settings). Null leaves the Agent's own default in charge. Every place that
+ * starts an Agent without an explicit model reads it here.
+ */
+export function readAgentDefaultModelSelectionV1(storedDefaults: unknown, backendTarget: BackendTargetRefV2Input): SessionModelSelectionV1 | null {
+  const defaults = ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema.parse(storedDefaults ?? {});
+  return defaults[resolveBackendTargetKeyV2(backendTarget)] ?? null;
+}
 
 export const ProviderDefaultModelSelectionMutationV1Schema = lazyZodSchema(() => z.strictObject({
   agentTargetKey: ProviderAgentTargetKeySchema,
@@ -83,12 +74,13 @@ export type SessionActiveModelSelectionV1 = z.infer<
 export const SESSION_APPLIED_MODEL_V1_METADATA_KEY = 'sessionAppliedModelV1';
 
 /**
- * Last model attached to an exact provider-accepted new-turn input.
+ * Retained applied-model history from predecessor Session metadata.
  *
- * `provider` + `modelId` are the Remote Dev predecessor projection. Dev adds the
- * structured selection so provider-connection identity is not lost. Remote Dev
- * readers ignore the additive field and Dev readers accept predecessor records
- * without it.
+ * Current runtimes publish observed models through sessionModelsV1 and its exact
+ * active-selection fact. Readers retain this carrier for older Session data;
+ * prompt acceptance does not establish model-application proof.
+ * `provider` + `modelId` are the predecessor projection. The optional structured
+ * selection preserves provider-connection identity when it is present.
  */
 export const SessionAppliedModelV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -109,8 +101,13 @@ export type SessionAppliedModelV1 = z.infer<typeof SessionAppliedModelV1Schema>;
 
 export const SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY = 'modelSelectionV1';
 
-export const SessionMessageModelSelectionV1Schema = lazyZodSchema(() => SessionModelSelectionV1Schema.check(z.superRefine((selection, ctx) => {
-    if (selection.ref.providerConnectionId === null && selection.ref.modelId === 'default') {
+function readNativeSessionMessageModelId(selection: SessionModelSelection): string | undefined {
+  const ref = selection.ref;
+  return ('source' in ref ? ref.source === 'native' : ref.providerConnectionId === null) ? ref.modelId : undefined;
+}
+
+export const SessionMessageModelSelectionV1Schema = lazyZodSchema(() => SessionModelSelectionSchema.check(z.superRefine((selection, ctx) => {
+    if (readNativeSessionMessageModelId(selection) === 'default') {
       ctx.addIssue({
         code: 'custom',
         path: ['ref', 'modelId'],
@@ -122,7 +119,7 @@ export const SessionMessageModelSelectionV1Schema = lazyZodSchema(() => SessionM
 export type SessionMessageModelSelectionV1ReadResult =
   | Readonly<{ status: 'absent' }>
   | Readonly<{ status: 'invalid' }>
-  | Readonly<{ status: 'valid'; selection: SessionModelSelectionV1 }>;
+  | Readonly<{ status: 'valid'; selection: SessionModelSelection }>;
 
 /**
  * Reads the additive, structured per-message selection seam. The discriminated
@@ -147,10 +144,10 @@ export function readSessionMessageModelSelectionV1(
 
 export function withSessionMessageModelSelectionV1(
   meta: Readonly<Record<string, unknown>> | null | undefined,
-  selection: SessionModelSelectionV1,
-): Record<string, unknown> & { modelSelectionV1: SessionModelSelectionV1 } {
+  selection: SessionModelSelection,
+): Record<string, unknown> & { modelSelectionV1: SessionModelSelection } {
   const parsed = SessionMessageModelSelectionV1Schema.parse(selection);
-  const next: Record<string, unknown> & { modelSelectionV1: SessionModelSelectionV1 } = {
+  const next: Record<string, unknown> & { modelSelectionV1: SessionModelSelection } = {
     ...(meta ?? {}),
     [SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY]: parsed,
   };
@@ -165,16 +162,14 @@ export function withSessionMessageModelSelectionV1(
 
 /**
  * Projects a structured per-message selection onto the released providerless
- * message seam. Old readers receive native models only; provider-bound choices
+ * message seam. Old readers receive native models only; Provider and Team choices
  * and the legacy `default` reset token are omitted so they degrade closed.
  */
 export function projectSessionMessageModelSelectionToLegacyModelV1(
-  value: SessionModelSelectionV1,
+  value: SessionModelSelection,
 ): string | undefined {
-  const selection = SessionModelSelectionV1Schema.parse(value);
-  return selection.ref.providerConnectionId === null && selection.ref.modelId !== 'default'
-    ? selection.ref.modelId
-    : undefined;
+  const modelId = readNativeSessionMessageModelId(SessionModelSelectionSchema.parse(value));
+  return modelId === 'default' ? undefined : modelId;
 }
 
 export const SessionModelSelectionIntentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -221,8 +216,8 @@ export function isNativeAutomaticModelSelectionInputV1(input: Readonly<{
   modelId?: string | null;
 }>): boolean {
   if (input.providerConnectionId != null) return false;
-  const modelId = input.modelId?.trim() ?? '';
-  return modelId.length === 0 || modelId === 'default';
+  const modelId = readNonBlankOpaqueIdentifier(input.modelId);
+  return modelId === null || modelId === 'default';
 }
 
 /**
@@ -239,7 +234,7 @@ export function resolveSessionModelSelectionInputRefV1(input: Readonly<{
   const providerConnectionId = input.providerConnectionId == null
     ? null
     : ProviderConnectionIdSchema.parse(input.providerConnectionId);
-  const normalizedModelId = input.modelId.trim();
+  const normalizedModelId = providerConnectionId === null ? input.modelId : input.modelId.trim();
   if (
     isNativeAutomaticModelSelectionInputV1({ providerConnectionId, modelId: normalizedModelId })
     || !normalizedModelId
@@ -269,16 +264,16 @@ type NormalizedLegacyModelSelectionIntentV1 = Readonly<{
 function readUsableLegacyModelOverrideV1(value: unknown): ModelOverrideV1 | null {
   const legacy = ModelOverrideV1Schema.safeParse(value);
   if (!legacy.success || legacy.data.updatedAt < 0) return null;
-  const modelId = legacy.data.modelId?.trim() ?? null;
+  const modelId = legacy.data.modelId ?? null;
   if (modelId === null || modelId === 'default') return legacy.data;
   if (!modelId) return null;
-  return ProviderModelIdSchema.safeParse(modelId).success ? legacy.data : null;
+  return NonBlankOpaqueIdentifierSchema.safeParse(modelId).success ? legacy.data : null;
 }
 
 function normalizeUsableLegacyModelOverrideV1(
   legacy: ModelOverrideV1,
 ): NormalizedLegacyModelSelectionIntentV1 {
-  const modelId = legacy.modelId?.trim() ?? null;
+  const modelId = legacy.modelId ?? null;
   return {
     updatedAt: legacy.updatedAt,
     modelId: modelId === null || modelId === 'default' ? null : modelId,
@@ -438,7 +433,6 @@ export type ModelVisibilityRefV1 = z.infer<typeof ModelVisibilityRefV1Schema>;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const SESSION_MODEL_SELECTION_V1_TRANSPORT_PREFIX = 'sms1:';
-const SESSION_MODEL_SELECTION_V1_TRANSPORT_MAX_LENGTH = 4096;
 
 /**
  * Canonical non-secret transport for carrying a complete model selection through
@@ -455,7 +449,6 @@ export function serializeSessionModelSelectionV1(selection: SessionModelSelectio
 export function deserializeSessionModelSelectionV1(value: string): SessionModelSelectionV1 {
   if (
     !value.startsWith(SESSION_MODEL_SELECTION_V1_TRANSPORT_PREFIX)
-    || value.length > SESSION_MODEL_SELECTION_V1_TRANSPORT_MAX_LENGTH
   ) {
     throw new Error('Invalid session model selection transport');
   }

@@ -1,9 +1,11 @@
 import * as React from 'react';
 import type {
-    MachineLiveStreamControlSidebandV1,
-    SimulatorOrientationV1,
+    MachineLiveStreamControlSidebandV1} from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type {
+    SimulatorOrientationV1} from '@happier-dev/protocol/devices/simulator/inputV1';
+import type {
     SimulatorSidebandKindV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/devices/simulator/sidebandV1';
 import { isBackedSimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 
 import {
@@ -13,9 +15,11 @@ import {
 } from './control';
 import type { SimulatorPreviewApi } from './api';
 import { selectSimulatorPreviewViewModel } from './selectors';
-import type { SimulatorPreviewSelectionHookInput, SimulatorPreviewViewModel } from './types';
+import type { SimulatorDeviceOperationResultV1, SimulatorDeviceOperationV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
+import type { SimulatorDeviceOperationRequest, SimulatorPreviewSelectionHookInput, SimulatorPreviewViewModel } from './types';
 
 export type SimulatorPreviewActions = Readonly<{
+    refreshDevices?: () => Promise<void>;
     selectDevice: (simulatorId: string) => void;
     openStream: () => Promise<void>;
     closeStream: () => Promise<void>;
@@ -25,16 +29,19 @@ export type SimulatorPreviewActions = Readonly<{
     sendControl: (control: MachineLiveStreamControlSidebandV1) => Promise<void>;
     requestSideband: (kind: SimulatorSidebandKindV1) => Promise<void>;
     requestKeyframe: () => Promise<void>;
-    requestSnapshot: () => Promise<void>;
     lowerQuality: () => Promise<void>;
     setFps: () => Promise<void>;
     setScale: () => Promise<void>;
     rotateLeft: () => Promise<void>;
-    pressHome: () => Promise<void>;
-    pressBack: () => Promise<void>;
-    pressRecent: () => Promise<void>;
-    pressVolumeUp: () => Promise<void>;
-    pressVolumeDown: () => Promise<void>;
+    /**
+     * Run a device operation (boot, power off, screenshot, hardware button, app, link, setting,
+     * accessibility) on one device through its canonical Action. Resolves null without sending when
+     * that device does not advertise the operation; otherwise the Action's typed result.
+     */
+    runDeviceOperation: (
+        simulatorId: string,
+        request: SimulatorDeviceOperationRequest,
+    ) => Promise<SimulatorDeviceOperationResultV1 | null>;
 }>;
 
 export type UseSimulatorPreviewResult = Readonly<{
@@ -74,7 +81,7 @@ function canSendAction(viewModel: SimulatorPreviewViewModel, action: SimulatorPr
     if (!simulatorPreviewControlActionRequiresLease(action)) return viewModel.controls.canWatch;
     return resourceAllowsInput(viewModel)
         && viewModel.controls.canControl
-        && viewModel.controls.supportedInputKinds.includes(action.kind);
+        && viewModel.controls.supportedInputKinds.some(kind => kind === action.kind);
 }
 
 function buildActionControl(viewModel: SimulatorPreviewViewModel, action: SimulatorPreviewControlAction): MachineLiveStreamControlSidebandV1 | null {
@@ -104,6 +111,7 @@ async function sendBuiltControl(input: Readonly<{
 
 export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & Readonly<{
     api?: Partial<SimulatorPreviewApi>;
+    renewLeaseInBackground?: SimulatorPreviewApi['renewLease'];
     renewLeaseThresholdMs?: number;
 }>): UseSimulatorPreviewResult {
     // Resolve the clock function once into a ref so the view-model memo + lease effect can read
@@ -123,6 +131,8 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
 
     const viewModel = React.useMemo(() => selectSimulatorPreviewViewModel({
         resources: input.resources,
+        attachedResource: input.attachedResource,
+        snapshotState: input.snapshotState,
         selectedSimulatorId: localSelectedSimulatorId,
         viewerId: input.viewerId,
         previewStatesBySimulatorId: input.previewStatesBySimulatorId,
@@ -131,6 +141,10 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
         nowMs: nowMsRef.current(),
     }), [
         input.resources,
+        input.attachedResource,
+        input.snapshotState?.resources,
+        input.snapshotState?.refreshState,
+        input.snapshotState?.snapshotFailure,
         localSelectedSimulatorId,
         input.viewerId,
         input.previewStatesBySimulatorId,
@@ -139,31 +153,33 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
     ]);
 
     const sourceAndStream = resolveSourceAndStream(viewModel);
+    const { simulatorId, sourceId, streamId } = sourceAndStream ?? {};
+    const { viewerId } = viewModel;
+    const { leaseId, expiresAtMs } = viewModel.lease;
+    const leaseIsAttached = viewModel.lease.state === 'held-by-me'
+        && viewModel.stream.phase !== 'stopped' && viewModel.stream.phase !== 'error';
+    const renewLease = input.renewLeaseInBackground ?? input.api?.renewLease;
+    const thresholdMs = input.renewLeaseThresholdMs ?? 15_000;
     const renewKeyRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        const thresholdMs = input.renewLeaseThresholdMs ?? 15_000;
-        if (
-            viewModel.lease.state !== 'held-by-me'
-            || !viewModel.lease.leaseId
-            || typeof viewModel.lease.expiresAtMs !== 'number'
-            || !sourceAndStream
-            || !input.api?.renewLease
-        ) {
+        if (!leaseIsAttached || !leaseId || expiresAtMs === undefined || !simulatorId || !sourceId || !streamId || !renewLease) return;
+        const renewKey = `${leaseId}:${expiresAtMs}`;
+        if (renewKeyRef.current === renewKey) return;
+        const renew = () => {
+            renewKeyRef.current = renewKey;
+            void renewLease({ simulatorId, sourceId, streamId, leaseId, viewerId });
+        };
+        const delay = expiresAtMs - nowMsRef.current() - thresholdMs;
+        if (delay <= 0) {
+            renew();
             return;
         }
-        const nowMs = nowMsRef.current();
-        if (viewModel.lease.expiresAtMs - nowMs > thresholdMs) return;
-        const renewKey = `${viewModel.lease.leaseId}:${viewModel.lease.expiresAtMs}`;
-        if (renewKeyRef.current === renewKey) return;
-        renewKeyRef.current = renewKey;
-        void input.api.renewLease({
-            ...sourceAndStream,
-            leaseId: viewModel.lease.leaseId,
-            viewerId: viewModel.viewerId,
-        });
-    }, [input.api, input.renewLeaseThresholdMs, sourceAndStream, viewModel]);
+        const timer = setTimeout(renew, delay);
+        return () => clearTimeout(timer);
+    }, [expiresAtMs, leaseId, leaseIsAttached, renewLease, simulatorId, sourceId, streamId, thresholdMs, viewerId]);
 
     const actions = React.useMemo<SimulatorPreviewActions>(() => ({
+        refreshDevices: input.api?.listDevices,
         selectDevice: (simulatorId) => {
             setLocalSelectedSimulatorId(simulatorId);
         },
@@ -211,11 +227,6 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
             if (control.kind !== 'request_keyframe') return;
             await input.api?.requestKeyframe?.({ ...sourceAndStream, control });
         },
-        requestSnapshot: async () => {
-            if (!viewModel.controls.canRequestSnapshot) return;
-            if (!sourceAndStream) return;
-            await input.api?.requestSnapshot?.(sourceAndStream);
-        },
         lowerQuality: async () => {
             if (!viewModel.controls.canSetQuality) return;
             const control = buildActionControl(viewModel, { kind: 'set_quality', maxFramesPerSecond: 15, maxWidth: 720 });
@@ -242,22 +253,16 @@ export function useSimulatorPreview(input: SimulatorPreviewSelectionHookInput & 
                 action: { kind: 'orientation', orientation: 'landscapeLeft' satisfies SimulatorOrientationV1 },
             });
         },
-        pressHome: async () => {
-            await sendBuiltControl({ api: input.api, viewModel, action: { kind: 'hardware_button', button: 'home' } });
+        runDeviceOperation: async (simulatorId, request) => {
+            const device = viewModel.resource?.simulatorId === simulatorId ? viewModel.resource
+                : input.resources.find((resource) => resource.simulatorId === simulatorId);
+            if (!device?.supportedDeviceOperations?.includes(request.operation)) return null;
+            const execute = input.api?.executeDeviceOperation;
+            if (!execute) return null;
+            // The request's own fields plus the device's identity are exactly one canonical operation.
+            return execute({ ...request, platform: device.platform, deviceId: device.deviceId } as SimulatorDeviceOperationV1);
         },
-        pressBack: async () => {
-            await sendBuiltControl({ api: input.api, viewModel, action: { kind: 'hardware_button', button: 'back' } });
-        },
-        pressRecent: async () => {
-            await sendBuiltControl({ api: input.api, viewModel, action: { kind: 'hardware_button', button: 'recents' } });
-        },
-        pressVolumeUp: async () => {
-            await sendBuiltControl({ api: input.api, viewModel, action: { kind: 'hardware_button', button: 'volumeup' } });
-        },
-        pressVolumeDown: async () => {
-            await sendBuiltControl({ api: input.api, viewModel, action: { kind: 'hardware_button', button: 'volumedown' } });
-        },
-    }), [input.api, sourceAndStream, viewModel]);
+    }), [input.api, input.resources, sourceAndStream, viewModel]);
 
     return { viewModel, actions };
 }

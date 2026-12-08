@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 import { COMPARISON_ROWS, RC_SCOPE_LIMIT, RC_SECTION, RC_STRENGTHS } from './comparison';
 import { FAQ_ITEMS } from './faq';
 import { PRIMARY_FEATURES } from './features';
-import { PROVIDERS } from './providers';
 import { USAGE_LIMITS_SCOPE, USAGE_LIMITS_SWITCHING } from './usageLimits';
 import { en } from '../i18n/messages/en';
 import { LOCALES } from '../i18n/locales';
@@ -15,6 +14,7 @@ import { messagesFor } from '../i18n/messages/registry';
 import { siteDataFor } from '../i18n/siteData';
 import { HERO } from './pageProse';
 import { ROUTES } from '../routes';
+import { NAMED_AGENTS } from '../r11/agentRoster';
 
 /**
  * Copy guards.
@@ -281,16 +281,8 @@ describe('the FAQ does not regrow the claims it was corrected for', () => {
     });
 });
 
-describe('agent count claims match the shipped provider set', () => {
-    // The hero names four agents and puts the rest in an aside: "OpenCode, Pi
-    // & 9 more". 4 + 9 = 13. This is the only assertion of that arithmetic
-    // anywhere, so adding a provider to providers.tsx must fail here and force
-    // the hero to be re-counted rather than quietly becoming wrong.
-    it('ships exactly thirteen provider marks', () => {
-        expect(PROVIDERS).toHaveLength(13);
-    });
-
-    it('names four real providers in the hero headline', () => {
+describe('agent count claims match the coding agent roster', () => {
+    it('names four coding agents in the hero headline', () => {
         const named = `${HERO.headlineLineOne}, ${HERO.headlineLineTwo}`
             .split(',')
             .map((part) => part.trim())
@@ -299,8 +291,8 @@ describe('agent count claims match the shipped provider set', () => {
         expect(named).toHaveLength(4);
         for (const name of named) {
             expect(
-                PROVIDERS.some((p) => p.name === name),
-                `hero names "${name}", which is not a shipped provider`,
+                NAMED_AGENTS.some((agent) => agent.name === name),
+                `hero names "${name}", which is missing from the coding agent roster`,
             ).toBe(true);
         }
     });
@@ -309,7 +301,7 @@ describe('agent count claims match the shipped provider set', () => {
     // which is how zh-Hans came to assert a different number from the English
     // in the one translated string on the site that carries one — and pass.
     // Splitting on the CJK enumeration comma 、 matters for the same reason.
-    it.each(LOCALES)('adds up in %s: named agents and the aside reach the provider count', (locale) => {
+    it.each(LOCALES)('adds up in %s: named agents and the aside reach the roster count', (locale) => {
         // siteDataFor, not messagesFor: the hero moved to src/data/pageProse.ts
         // so that the overlay reaches it. Reading the old catalogue here would
         // check English nine times and report nine passes.
@@ -325,7 +317,7 @@ describe('agent count claims match the shipped provider set', () => {
         const claimed = Number(aside![0]);
         const total = hero.headlineLineTwoAsideCounts === 'total' ? claimed : named + claimed;
 
-        expect(total, `hero in ${locale} claims ${total} providers`).toBe(PROVIDERS.length);
+        expect(total, `hero in ${locale} claims ${total} agents`).toBe(NAMED_AGENTS.length);
     });
 });
 

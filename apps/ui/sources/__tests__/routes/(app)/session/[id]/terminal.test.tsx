@@ -62,13 +62,13 @@ const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-1',
     scopeId: ({ sessionId, serverId }) => createSessionPaneScopeId(sessionId, serverId),
     features: () => createRootLayoutFeaturesResponse({ features: {
-        terminal: { embeddedPty: { enabled: terminalFeatureEnabled } },
+        terminal: { embeddedPty: { enabled: terminalFeatureEnabled }, transport: { byteStream: { enabled: terminalFeatureEnabled } } },
     } }),
     request: async (url, init) => {
         const address = new URL(String(url));
         if ((init?.method ?? 'GET') !== 'GET' || address.pathname !== '/v2/sessions/session-1') return null;
         sessionReads.push(address.origin);
-        const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol');
+        const { SessionCurrentProjectionRecordV1Schema} = await import('@happier-dev/protocol/sessions/listing/response');
         const session = createSessionFixture({ id: 'session-1', serverId: runtime.serverId });
         if (!session.access) throw new Error('Expected owner access fixture');
         return Response.json({ session: SessionCurrentProjectionRecordV1Schema.parse({
@@ -126,7 +126,7 @@ describe('/session/[id]/terminal', () => {
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { resolveCompactAppDestinations, hrefForDestinationRef } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
         const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
-        const { writeScopedWorkspaceLayout, readScopedWorkspaceLayout, workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
+        const { serializeWorkspaceLayout, parseWorkspaceLayout, workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
         const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
         const { useRegisterSessionPaneDriver } = await import('@/components/sessions/panes/useRegisterSessionPaneDriver');
         const { useSessionPaneUrlSync } = await import('@/components/sessions/panes/url/useSessionPaneUrlSync');
@@ -148,7 +148,7 @@ describe('/session/[id]/terminal', () => {
             axis: 'row', placement: 'after', availableSizePx: 1440, minimumFirstSizePx: 320, minimumSecondSizePx: 320,
             tab: { id: 'other-pane', target: { kind: 'projects', params: {} }, pinned: false, preview: false } });
         const key = workspaceLayoutScopeKey({ ...scope, windowId: 'c22-original-profile' });
-        state = readScopedWorkspaceLayout(JSON.parse(JSON.stringify(writeScopedWorkspaceLayout({}, key, state))), key)!;
+        state = parseWorkspaceLayout(JSON.parse(JSON.stringify({ [key]: serializeWorkspaceLayout(state) }))[key])!;
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: true, workflows: false, friends: false }, pages: [] });
         const adapter = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog, getScope: () => scope,
             dispatch: action => { state = reduceWorkspaceState(state, action); }, transport: { commit: () => {} },
@@ -163,7 +163,7 @@ describe('/session/[id]/terminal', () => {
         let context!: ReturnType<typeof useAppPaneContext>;
         let selectedScope = '';
         function RegisteredSession() {
-            selectedScope = useRegisterSessionPaneDriver('session-1', runtime.serverIdentityId, undefined, {
+            selectedScope = useRegisterSessionPaneDriver('session-1', runtime.serverIdentityId, {
                 serverId: runtime.serverIdentityId, machineId: null, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
                 pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, platform: 'web', accountLifetime: null,
             });
@@ -214,20 +214,16 @@ describe('/session/[id]/terminal', () => {
         expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'terminal' });
     });
 
-    it('renders the actual phone cockpit against the hydrated Home', async () => {
+    // Owner 2026-11-17: the phone cockpit's tabs are peer views of the Session route. An old `/terminal` link
+    // (deep link, saved tab) lands on that surface there, so this leaf never builds a second cockpit.
+    it('redirects an old phone cockpit link to its surface on the Session route without building a cockpit', async () => {
         storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
         const { SessionCockpitShell } = await import('@/components/workspaceCockpit/session/SessionCockpitShell');
         const { SessionRightPanel } = await import('@/components/sessions/panes/SessionRightPanel');
         const { screen } = await renderRouteScreen();
-        expect(screen.findByType(SessionCockpitShell).props).toMatchObject({
-            sessionId: 'session-1', routeServerId: runtime.serverId,
-            scopeId: createSessionPaneScopeId('session-1', runtime.serverId), surface: 'terminal', safeAreaPadding: false,
-            routeHydrationState: { kind: 'available', sessionId: 'session-1', serverId: runtime.serverId },
-        });
-        const root = screen.findHostByTestId('session-cockpit-route-screen');
-        if (!root) throw new Error('Expected cockpit route');
-        expect(getStyleValue(root, 'paddingTop')).toBe(0);
-        expect(getStyleValue(root, 'paddingBottom')).toBe(29);
+        expect(routerReplaceSpy).toHaveBeenCalledWith(`/session/session-1?mobileSurface=terminal&serverId=${encodeURIComponent(runtime.serverId)}`);
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(screen.findAllByType(SessionCockpitShell)).toHaveLength(0);
         expect(screen.findAllByType(SessionRightPanel)).toHaveLength(0);
     });
 

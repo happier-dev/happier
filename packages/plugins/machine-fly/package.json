@@ -2,6 +2,7 @@
   "name": "@happier-dev/plugins-machine-fly",
   "version": "0.0.0",
   "private": true,
+  "happier": {"hostedMachineProvisioners":{"fly":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"json","configuration":["organizationSlug"]}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -15,12 +16,16 @@
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
+    },
+    "./happier-plugin-ui/account-runtime": {
+      "happier-source": "./src/manifest.ts",
+      "default": "./dist/manifest.js"
     }
   },
   "files": [
     "dist",
     "assets",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json"
   ],
   "scripts": {

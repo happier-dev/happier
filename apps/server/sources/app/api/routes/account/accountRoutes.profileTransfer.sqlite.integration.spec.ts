@@ -235,7 +235,7 @@ describe('Account Profile transfer (SQLite)', () => {
             // The secret is usable but the Artifact has no grant. The whole import stays absent.
             expect((await post()).json()).toEqual({ status: 'invalid-reference' });
             expect(await db.userKVStore.count({ where: { accountId: account.id } })).toBe(0);
-            await db.artifactAccountGrant.create({ data: { artifactId: artifact.id, accountId: account.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id, accountId: account.id, accessLevel: 'view', createdByAccountId: owner.id } });
             await db.artifact.update({ where: { id: artifact.id }, data: { bodyVersion: 5 } });
             expect((await post()).json()).toEqual({ status: 'invalid-reference' });
             expect(await db.userKVStore.count({ where: { accountId: account.id } })).toBe(0);
@@ -380,7 +380,7 @@ describe('Account Profile transfer (SQLite)', () => {
         const keys = tweetnacl.box.keyPair();
         const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', settingsVersion: 5,
-            settings: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: { profiles: [] }, randomBytes: tweetnacl.randomBytes }),
+            settings: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: { profiles: [] }, randomBytes: tweetnacl.randomBytes }),
             ...createSignedAccountContentBinding(keys.publicKey) } });
         const app = createAuthenticatedTestApp() as Fastify;
         accountRoutes(app);
@@ -483,7 +483,7 @@ describe('Account Profile transfer (SQLite)', () => {
             const unsigned: AccountEncryptionMigrateUnsignedRequest = {
                 toMode: 'e2ee', expectedAccountVersion: captured.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
                 expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: captured.settingsVersion,
-                settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: source, randomBytes: tweetnacl.randomBytes }) },
+                settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: source, randomBytes: tweetnacl.randomBytes }) },
                 keyProof: { v: 1, publicKey: privacyKit.encodeBase64(signing.publicKey), ...binding },
                 connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' }, machines: { action: 'assert_empty' },
                 todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },

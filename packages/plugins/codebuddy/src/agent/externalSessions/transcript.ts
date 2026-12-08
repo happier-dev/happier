@@ -1,10 +1,146 @@
 import { createHash } from 'node:crypto';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import type { ExternalSessionContentSearchControl, JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsReadAfterTranscriptResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, isRecord } from './source.js';
+
+const BOUNDARY_WITNESS_BYTES = 8192;
+const METADATA_HEAD_BYTES = 64 * 1024;
+const METADATA_TAIL_BYTES = 256 * 1024;
+const RAW_SCAN_CHUNK_BYTES = 256 * 1024;
+const COOPERATIVE_REPLAY_STEP_BYTES = 128 * 1024;
+const MARKER_RESEND_FORK = Buffer.from('resend-fork-notice', 'utf8');
+const MARKER_CONTENT_FILTER = Buffer.from('contentFilterNotice', 'utf8');
+const MARKER_OVERLAP_BYTES = Math.max(MARKER_RESEND_FORK.length, MARKER_CONTENT_FILTER.length);
+
+async function readHandleRange(handle: FileHandle, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buffer = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    signal.throwIfAborted();
+    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  signal.throwIfAborted();
+  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
+}
+
+async function computeBoundaryWitness(handle: FileHandle, size: number, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256');
+  hash.update(String(size)).update('\0');
+  if (size > 0) {
+    if (size <= BOUNDARY_WITNESS_BYTES * 2) {
+      hash.update(await readHandleRange(handle, 0, size, signal));
+    } else {
+      hash.update(await readHandleRange(handle, 0, BOUNDARY_WITNESS_BYTES, signal));
+      hash.update('\0');
+      hash.update(await readHandleRange(handle, size - BOUNDARY_WITNESS_BYTES, BOUNDARY_WITNESS_BYTES, signal));
+    }
+  }
+  return hash.digest('base64url');
+}
+
+function hashBoundaryBuffers(size: number, head: Buffer, tail?: Buffer): string {
+  const hash = createHash('sha256');
+  hash.update(String(size)).update('\0');
+  if (size > 0) {
+    hash.update(head);
+    if (tail !== undefined) hash.update('\0').update(tail);
+  }
+  return hash.digest('base64url');
+}
+
+async function scanRawBranchMarkers(file: string, size: number, signal: AbortSignal, sharedHandle?: FileHandle): Promise<Readonly<{ hasBranchMarker: boolean; digest?: string }>> {
+  if (size === 0) return { hasBranchMarker: false, digest: hashBoundaryBuffers(0, Buffer.alloc(0)) };
+  const handle = sharedHandle ?? await open(file, 'r');
+  try {
+    const chunkBuf = Buffer.allocUnsafe(RAW_SCAN_CHUNK_BYTES);
+    let overlap = Buffer.alloc(0);
+    let offset = 0;
+    const captureFull = size <= BOUNDARY_WITNESS_BYTES * 2;
+    const headChunks: Buffer[] = [];
+    let headCaptured = 0;
+    const headTarget = captureFull ? size : BOUNDARY_WITNESS_BYTES;
+    const tailStart = captureFull ? size : size - BOUNDARY_WITNESS_BYTES;
+    const tailChunks: Buffer[] = [];
+    while (offset < size) {
+      signal.throwIfAborted();
+      const toRead = Math.min(RAW_SCAN_CHUNK_BYTES, size - offset);
+      const { bytesRead } = await handle.read(chunkBuf, 0, toRead, offset);
+      if (bytesRead === 0) break;
+      const slice = chunkBuf.subarray(0, bytesRead);
+      const window = overlap.length > 0 ? Buffer.concat([overlap, slice]) : slice;
+      if (window.indexOf(MARKER_RESEND_FORK) !== -1 || window.indexOf(MARKER_CONTENT_FILTER) !== -1) {
+        return { hasBranchMarker: true };
+      }
+      if (headCaptured < headTarget) {
+        const take = Math.min(bytesRead, headTarget - headCaptured);
+        headChunks.push(Buffer.from(slice.subarray(0, take)));
+        headCaptured += take;
+      }
+      if (!captureFull && offset + bytesRead > tailStart) {
+        const localStart = Math.max(0, tailStart - offset);
+        tailChunks.push(Buffer.from(slice.subarray(localStart)));
+      }
+      overlap = bytesRead >= MARKER_OVERLAP_BYTES
+        ? Buffer.from(slice.subarray(bytesRead - MARKER_OVERLAP_BYTES))
+        : Buffer.from(window.subarray(Math.max(0, window.length - MARKER_OVERLAP_BYTES)));
+      offset += bytesRead;
+    }
+    const head = headChunks.length === 1 ? headChunks[0]! : Buffer.concat(headChunks);
+    const tail = captureFull ? undefined : (tailChunks.length === 1 ? tailChunks[0]! : Buffer.concat(tailChunks));
+    return { hasBranchMarker: false, digest: hashBoundaryBuffers(size, head, tail) };
+  } finally {
+    if (!sharedHandle) await handle.close();
+  }
+}
+
+function extractMetadataFromChunk(buffer: Buffer, skipFirstLine: boolean, skipLastLine: boolean, out: { title?: string; cwd?: string }): void {
+  const startIdx = skipFirstLine ? (() => { const nl = buffer.indexOf(0x0a); return nl === -1 ? buffer.length : nl + 1; })() : 0;
+  const endIdx = skipLastLine ? (() => { const nl = buffer.lastIndexOf(0x0a); return nl === -1 ? startIdx : nl; })() : buffer.length;
+  if (endIdx <= startIdx) return;
+  const lines = buffer.subarray(startIdx, endIdx).toString('utf8').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (out.title !== undefined && out.cwd !== undefined) return;
+    const raw = lines[i]!.trim();
+    if (!raw) continue;
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { continue; }
+    if (!isRecord(value)) continue;
+    if (out.cwd === undefined && typeof value.cwd === 'string') out.cwd = value.cwd;
+    if (out.title === undefined && value.type === 'summary' && typeof value.summary === 'string') out.title = value.summary;
+    if (out.title === undefined && value.type === 'ai-title' && typeof value.aiTitle === 'string') out.title = value.aiTitle;
+  }
+}
+
+export async function readCodeBuddyMetadata(file: string, signal: AbortSignal, fileSize?: number): Promise<Readonly<{ title?: string; cwd?: string }>> {
+  signal.throwIfAborted();
+  const size = fileSize ?? Number((await stat(file)).size);
+  if (size <= 0) return {};
+  const handle = await open(file, 'r');
+  try {
+    const out: { title?: string; cwd?: string } = {};
+    if (size <= METADATA_HEAD_BYTES + METADATA_TAIL_BYTES) {
+      const full = await readHandleRange(handle, 0, size, signal);
+      extractMetadataFromChunk(full, false, false, out);
+      return out;
+    }
+    const tailStart = size - METADATA_TAIL_BYTES;
+    const tail = await readHandleRange(handle, tailStart, METADATA_TAIL_BYTES, signal);
+    extractMetadataFromChunk(tail, true, false, out);
+    if (out.title === undefined || out.cwd === undefined) {
+      const head = await readHandleRange(handle, 0, METADATA_HEAD_BYTES, signal);
+      extractMetadataFromChunk(head, false, true, out);
+    }
+    return out;
+  } finally {
+    await handle.close();
+  }
+}
 
 // Pinned native CUSTOM_INPUT_ITEM_TYPES, plus its session-meta storage fact.
 const facts = new Set(['custom-title', 'ai-title', 'file-history-snapshot', 'summary', 'topic', 'goal-result', 'goal-progress', 'turn-metrics', 'resend-fork-notice', 'acp-terminal-state', 'request-recovery', 'model-usage', 'credit-usage', 'session-meta']);
@@ -13,7 +149,8 @@ type Stamp = { file: string; identity: string; revision: string; size: number; d
 type Cursor = { v: 2; mode: 'page' | 'tail'; stamp: Stamp; offset: number; expected: string | null; branch: boolean; tip: string | null; pending: boolean };
 type ReplayPreparation = { stamp: Stamp; offset: number; hasParent: boolean; hasResend: boolean; hasFilter: boolean; tip: string | null; pending?: string | null };
 export type CodeBuddyTranscriptPreparation = { cursor?: string };
-export type CodeBuddyTranscriptPage = { items: AgentExternalSessionTranscriptItem[]; nextCursor: string | null; tailCursor: string; partial: boolean; title?: string; cwd?: string };
+export type CodeBuddyTranscriptPage = { items: AgentExternalSessionTranscriptItem[]; nextCursor: string | null; tailCursor: string; partial: boolean;
+  sourceDiagnostics?: readonly JsonlSourceDiagnostic[]; title?: string; cwd?: string };
 export function encodeCursor(value: Cursor): string { return Buffer.from(JSON.stringify(value)).toString('base64url'); }
 function decodeCursor(value: string): Cursor {
   let parsed: unknown;
@@ -27,49 +164,40 @@ function decodeCursor(value: string): Cursor {
     || (parsed.tip !== null && typeof parsed.tip !== 'string') || typeof parsed.pending !== 'boolean') throw new CodeBuddySourceError('invalid_request', 'Invalid CodeBuddy cursor.');
   return { v: 2, mode: parsed.mode, stamp: { file: parsed.stamp.file, identity: parsed.stamp.identity, revision: parsed.stamp.revision, size: parsed.stamp.size, digest: parsed.stamp.digest, replay: { branch: parsed.stamp.replay.branch, tip: parsed.stamp.replay.tip } }, offset: parsed.offset, expected: parsed.expected, branch: parsed.branch, tip: parsed.tip, pending: parsed.pending };
 }
-async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxBytes: number): Promise<boolean> {
+async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxBytes: number,
+  onDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void,
+  options?: { sharedHandle?: FileHandle; computeDigest?: boolean; cooperativeCap?: boolean }): Promise<boolean> {
   const start = state.offset;
   const { stamp } = state;
-  const chunks: Buffer[] = [];
-  const page = await readJsonlFileForwardLines({ filePath: stamp.file, offsetBytes: start, maxBytes,
-    maxOversizeLineBytes: Math.max(1, stamp.size), maxItems: Number.MAX_SAFE_INTEGER,
-    fileSystem: {
-      stat: async () => ({ size: stamp.size, mtimeMs: 0 }),
-      read: async (_file, position, length) => {
-        signal.throwIfAborted(); const handle = await open(stamp.file, 'r');
-        try {
-          const buffer = Buffer.alloc(length); const result = await handle.read(buffer, 0, length, position);
-          const bytes = buffer.subarray(0, result.bytesRead); chunks.push(bytes); return bytes;
-        }
-        finally { await handle.close(); }
+  const handle = options?.sharedHandle ?? await open(stamp.file, 'r');
+  try {
+    const stepBytes = options?.cooperativeCap ? Math.min(maxBytes, COOPERATIVE_REPLAY_STEP_BYTES) : maxBytes;
+    const page = await readJsonlFileForwardLines({ filePath: stamp.file, offsetBytes: start, maxBytes: stepBytes,
+      maxOversizeLineBytes: Math.max(1, stamp.size), maxItems: Number.MAX_SAFE_INTEGER,
+      fileSystem: {
+        stat: async () => ({ size: stamp.size, mtimeMs: 0 }),
+        read: async (_file, position, length) => readHandleRange(handle, position, length, signal),
       },
-    },
-    onLine: line => {
-      signal.throwIfAborted(); const value = line.value; if (!isRecord(value)) return;
-      state.hasParent ||= typeof value.parentId === 'string';
-      state.hasFilter ||= isRecord(value.providerData) && Boolean(value.providerData.contentFilterNotice);
-      if (value.type === 'resend-fork-notice') { state.hasResend = true; state.pending = typeof value.parentId === 'string' ? value.parentId : null; }
-      else if (!facts.has(String(value.type))) { delete state.pending; if (typeof value.id === 'string') state.tip = value.id; }
-    },
-  });
-  if (page.nextOffsetBytes <= start && start < stamp.size) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy replay made no progress.');
-  // Chain exact physical JSONL records, independently of the scan-page size.
-  // Each continuation can use its own current byte allowance. Only the digest
-  // and replay scalars travel in the cursor; no bodies or Hash object survive.
-  const bytes = Buffer.concat(chunks).subarray(0, page.nextOffsetBytes - start);
-  let recordStart = 0;
-  const commitDigest = (end: number) => {
-    stamp.digest = createHash('sha256').update(stamp.digest).update('\0').update(bytes.subarray(recordStart, end)).digest('base64url');
-    recordStart = end;
-  };
-  for (let index = 0; index < bytes.length; index++) {
-    if (bytes[index] === 10) commitDigest(index + 1);
+      ...(onDiagnostic ? { onDiagnostic } : {}),
+      onLine: line => {
+        signal.throwIfAborted(); const value = line.value; if (!isRecord(value)) return;
+        state.hasParent ||= typeof value.parentId === 'string';
+        state.hasFilter ||= isRecord(value.providerData) && Boolean(value.providerData.contentFilterNotice);
+        if (value.type === 'resend-fork-notice') { state.hasResend = true; state.pending = typeof value.parentId === 'string' ? value.parentId : null; }
+        else if (!facts.has(String(value.type))) { delete state.pending; if (typeof value.id === 'string') state.tip = value.id; }
+      },
+    });
+    if (page.nextOffsetBytes <= start && start < stamp.size) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy replay made no progress.');
+    state.offset = page.nextOffsetBytes;
+    if (options?.computeDigest !== false) {
+      stamp.digest = await computeBoundaryWitness(handle, state.offset, signal);
+    }
+    stamp.replay = { branch: state.pending !== undefined || state.hasParent && (state.hasResend || state.hasFilter),
+      tip: state.pending === undefined ? state.tip : state.pending };
+    return page.reachedEnd;
+  } finally {
+    if (!options?.sharedHandle) await handle.close();
   }
-  if (recordStart < bytes.length) commitDigest(bytes.length);
-  state.offset = page.nextOffsetBytes;
-  stamp.replay = { branch: state.pending !== undefined || state.hasParent && (state.hasResend || state.hasFilter),
-    tip: state.pending === undefined ? state.tip : state.pending };
-  return page.reachedEnd;
 }
 function decodePreparation(cursor: string): ReplayPreparation {
   let parsed: unknown;
@@ -86,16 +214,21 @@ function encodePreparation(state: ReplayPreparation): string {
   return Buffer.from(JSON.stringify({ ...replay, page: encodeCursor({ v: 2, mode: 'page', stamp, offset,
     expected: null, branch: false, tip: null, pending: false }) })).toString('base64url');
 }
-async function verifyPrefix(stamp: Stamp, size: number, signal: AbortSignal, maxBytes: number): Promise<void> {
-  const verification: ReplayPreparation = { stamp: { ...stamp, size, digest: '' }, offset: 0,
-    hasParent: false, hasResend: false, hasFilter: false, tip: null };
-  while (verification.offset < size) await replayStep(verification, signal, maxBytes);
-  if (verification.stamp.digest !== stamp.digest) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy transcript was rewritten.');
+async function verifyPrefix(stamp: Stamp, size: number, signal: AbortSignal, sharedHandle?: FileHandle): Promise<void> {
+  const handle = sharedHandle ?? await open(stamp.file, 'r');
+  try {
+    const digest = await computeBoundaryWitness(handle, size, signal);
+    if (digest !== stamp.digest) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy transcript was rewritten.');
+  } finally {
+    if (!sharedHandle) await handle.close();
+  }
 }
 async function stampFile(file: string, signal: AbortSignal, options: {
   prior?: Stamp; preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl; maxBytes: number;
+  onDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void;
+  sharedHandle?: () => Promise<FileHandle>;
 }): Promise<Stamp> {
-  const { prior, preparation, control, maxBytes } = options;
+  const { prior, preparation, control, maxBytes, sharedHandle } = options;
   signal.throwIfAborted();
   const info = await stat(file, { bigint: true }).catch((error: unknown) => {
     if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
@@ -106,34 +239,52 @@ async function stampFile(file: string, signal: AbortSignal, options: {
   const revision = `${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   if (prior && (prior.file !== file || prior.identity !== identity || info.size < BigInt(prior.size))) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy transcript was rewritten.');
   // The cursor carries this observation, not a second process-wide cache.
-  // Unchanged native files need only stat; changed stats still prove the exact
-  // captured prefix so growth cannot conceal a rewrite of earlier messages.
+  // Unchanged native files need only stat; changed stats still prove the
+  // bounded boundary witness so growth cannot conceal a rewrite of earlier messages.
   if (prior?.revision === revision) return prior;
-  if (prior) await verifyPrefix(prior, prior.size, signal, maxBytes);
+  if (prior) await verifyPrefix(prior, prior.size, signal, sharedHandle ? await sharedHandle() : undefined);
   const size = prior?.size ?? Number(info.size);
   if (prior) return { ...prior, revision };
   // Native default replay retains ordinary disconnected history. Only an
   // explicit resend/content-filter record selects a parent-chain projection.
-  // Discover that decision and the exact prefix digest in one shared-scanner
-  // pass, retaining scalar metadata rather than the transcript's bodies.
+  // When neither marker exists in raw bytes (common non-branched session),
+  // skip full forward JSON.parse replay completely.
+  if (!preparation?.cursor && !options.onDiagnostic) {
+    const raw = await scanRawBranchMarkers(file, size, signal, sharedHandle && size > 0 ? await sharedHandle() : undefined);
+    if (!raw.hasBranchMarker && raw.digest !== undefined) {
+      return { file, identity, revision, size, digest: raw.digest, replay: { branch: false, tip: null } };
+    }
+  }
   const state: ReplayPreparation = preparation?.cursor ? decodePreparation(preparation.cursor)
     : { stamp: { file, identity, revision, size, digest: '', replay: { branch: false, tip: null } },
       offset: 0, hasParent: false, hasResend: false, hasFilter: false, tip: null };
   if (state.stamp.file !== file || state.stamp.identity !== identity || info.size < BigInt(state.stamp.size))
     throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy transcript changed during replay.');
   if (state.stamp.revision !== revision) {
-    await verifyPrefix(state.stamp, state.offset, signal, maxBytes);
+    await verifyPrefix(state.stamp, state.offset, signal, sharedHandle && !control ? await sharedHandle() : undefined);
     state.stamp.revision = revision;
   }
-  const step = async () => {
-    if (state.offset >= state.stamp.size) return true;
-    const complete = await replayStep(state, signal, maxBytes);
-    if (preparation) preparation.cursor = encodePreparation(state);
-    return complete;
-  };
-  if (control) await control.prepare(step);
-  else while (!await step()) { /* Drain through the same native replay owner. */ }
-  return state.stamp;
+  if (control) {
+    const step = async () => {
+      if (state.offset >= state.stamp.size) return true;
+      const complete = await replayStep(state, signal, maxBytes, options.onDiagnostic, { cooperativeCap: true });
+      if (preparation) preparation.cursor = encodePreparation(state);
+      return complete;
+    };
+    await control.prepare(step);
+    return state.stamp;
+  }
+  const handle = sharedHandle ? await sharedHandle() : await open(file, 'r');
+  try {
+    while (state.offset < state.stamp.size) {
+      const complete = await replayStep(state, signal, maxBytes, options.onDiagnostic, { sharedHandle: handle, computeDigest: false });
+      if (complete) break;
+    }
+    state.stamp.digest = await computeBoundaryWitness(handle, state.stamp.size, signal);
+    return state.stamp;
+  } finally {
+    if (!sharedHandle) await handle.close();
+  }
 }
 function textContent(value: unknown): { text: string; partial: boolean } {
   if (typeof value === 'string') return { text: value, partial: false };
@@ -174,72 +325,269 @@ function project(value: unknown, position: number): { items: AgentExternalSessio
 
 /** A bounded backward walk over the native active parent chain. No body cache. */
 export async function pageCodeBuddyTranscript(params: { file: string; cursor?: string; maxItems: number; maxSerializedBytes: number; signal: AbortSignal;
-  preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl }): Promise<CodeBuddyTranscriptPage> {
+  preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl;
+  onReplayDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void }): Promise<CodeBuddyTranscriptPage> {
   const previous = params.cursor ? decodeCursor(params.cursor) : null;
   if (previous && previous.mode !== 'page') throw new CodeBuddySourceError('invalid_request', 'Expected a CodeBuddy page cursor.');
-  const stamp = await stampFile(params.file, params.signal, { prior: previous?.stamp, preparation: params.preparation,
-    control: params.control, maxBytes: params.maxSerializedBytes });
-  let offset = previous?.offset ?? stamp.size;
-  let expected = previous ? previous.expected : stamp.replay.tip;
-  const branch = previous?.branch ?? stamp.replay.branch;
-  let tip = previous?.tip ?? null;
-  let partial = false;
-  let title: string | undefined;
-  let cwd: string | undefined;
-  const newest: AgentExternalSessionTranscriptItem[] = [];
-  let bytes = 0;
-  const page = await readJsonlFileBackwardPage({ filePath: params.file, endOffsetBytes: offset, maxBytes: params.maxSerializedBytes, maxOversizeLineBytes: params.maxSerializedBytes, maxItems: Number.MAX_SAFE_INTEGER, includeMalformedRecords: true });
-  if (offset === stamp.size && page.tailOffsetBytes !== null && page.tailOffsetBytes < offset) partial = true;
-  partial ||= (page.diagnostics?.length ?? 0) > 0;
-  if (offset > 0 && page.nextEndOffsetBytes >= offset) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
-  let exhaustedBatch = true;
-  for (const line of [...page.items].reverse()) {
+  let openHandle: FileHandle | undefined;
+  const getSharedHandle = async (): Promise<FileHandle> => {
     params.signal.throwIfAborted();
-    if (newest.length >= params.maxItems || bytes >= params.maxSerializedBytes) { exhaustedBatch = false; break; }
-    const value = line.value;
-    if (isRecord(value)) {
-      if (typeof value.cwd === 'string') cwd ??= value.cwd;
-      if (value.type === 'summary' && typeof value.summary === 'string') title ??= value.summary;
-      if (value.type === 'ai-title' && typeof value.aiTitle === 'string') title ??= value.aiTitle;
-      if (chainTypes.has(String(value.type))) {
-        if (branch && (expected === null || value.id !== expected)) { offset = line.startOffsetBytes; continue; }
+    openHandle ??= await open(params.file, 'r');
+    return openHandle;
+  };
+  try {
+    const stamp = await stampFile(params.file, params.signal, { prior: previous?.stamp, preparation: params.preparation,
+      control: params.control, maxBytes: params.maxSerializedBytes, onDiagnostic: params.onReplayDiagnostic, sharedHandle: getSharedHandle });
+    let offset = previous?.offset ?? stamp.size;
+    let expected = previous ? previous.expected : stamp.replay.tip;
+    const branch = previous?.branch ?? stamp.replay.branch;
+    let tip = previous?.tip ?? null;
+    let partial = false;
+    let title: string | undefined;
+    let cwd: string | undefined;
+    const newest: AgentExternalSessionTranscriptItem[] = [];
+    let bytes = 0;
+    const sourceDiagnostics: JsonlSourceDiagnostic[] = [];
+    const batchMaxBytes = !branch && params.maxItems < Number.MAX_SAFE_INTEGER
+      ? Math.min(params.maxSerializedBytes, Math.max(64 * 1024, params.maxItems * 2048))
+      : params.maxSerializedBytes;
+    const backwardFs = {
+      stat: async () => ({ size: stamp.size, mtimeMs: 0 }),
+      read: async (_file: string, position: number, length: number) => readHandleRange(await getSharedHandle(), position, length, params.signal),
+    };
+    const maxBatches = batchMaxBytes < params.maxSerializedBytes ? Math.ceil(params.maxSerializedBytes / batchMaxBytes) : 1;
+    let batches = 0;
+    while (offset > 0 && newest.length < params.maxItems && bytes < params.maxSerializedBytes && batches < maxBatches) {
+      batches += 1;
+      const page = await readJsonlFileBackwardPage({
+        filePath: params.file,
+        endOffsetBytes: offset,
+        maxBytes: batchMaxBytes,
+        maxOversizeLineBytes: params.maxSerializedBytes,
+        maxItems: Number.MAX_SAFE_INTEGER,
+        includeMalformedRecords: true,
+        fileSystem: backwardFs,
+      });
+      if (page.diagnostics?.length) sourceDiagnostics.push(...page.diagnostics);
+      if (offset === stamp.size && page.tailOffsetBytes !== null && page.tailOffsetBytes < offset) partial = true;
+      if (offset > 0 && page.nextEndOffsetBytes >= offset) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
+      let exhaustedBatch = true;
+      for (const line of [...page.items].reverse()) {
+        params.signal.throwIfAborted();
+        if (newest.length >= params.maxItems || bytes >= params.maxSerializedBytes) { exhaustedBatch = false; break; }
+        const value = line.value;
+        if (isRecord(value)) {
+          if (typeof value.cwd === 'string') cwd ??= value.cwd;
+          if (value.type === 'summary' && typeof value.summary === 'string') title ??= value.summary;
+          if (value.type === 'ai-title' && typeof value.aiTitle === 'string') title ??= value.aiTitle;
+          if (chainTypes.has(String(value.type))) {
+            if (branch && (expected === null || value.id !== expected)) { offset = line.startOffsetBytes; continue; }
+          }
+        }
+        const projection = project(value, line.startOffsetBytes);
+        const itemBytes = Buffer.byteLength(JSON.stringify(projection.items));
+        if (newest.length > 0 && (newest.length + projection.items.length > params.maxItems || bytes + itemBytes > params.maxSerializedBytes)) { exhaustedBatch = false; break; }
+        if (itemBytes > params.maxSerializedBytes) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
+        newest.push(...projection.items.reverse()); bytes += itemBytes; partial ||= projection.partial;
+        tip ??= projection.items.at(-1)?.id ?? null;
+        if (branch && isRecord(value) && chainTypes.has(String(value.type)) && typeof value.id === 'string') {
+          expected = typeof value.parentId === 'string' ? value.parentId : typeof value.logicalParentId === 'string' ? value.logicalParentId : null;
+        }
+        offset = line.startOffsetBytes;
       }
+      if (exhaustedBatch) offset = page.nextEndOffsetBytes;
+      else break;
+      if (page.reachedStart) break;
     }
-    const projection = project(value, line.startOffsetBytes);
-    const itemBytes = Buffer.byteLength(JSON.stringify(projection.items));
-    if (newest.length > 0 && (newest.length + projection.items.length > params.maxItems || bytes + itemBytes > params.maxSerializedBytes)) { exhaustedBatch = false; break; }
-    if (itemBytes > params.maxSerializedBytes) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
-    newest.push(...projection.items.reverse()); bytes += itemBytes; partial ||= projection.partial;
-    tip ??= projection.items.at(-1)?.id ?? null;
-    if (branch && isRecord(value) && chainTypes.has(String(value.type)) && typeof value.id === 'string') {
-      expected = typeof value.parentId === 'string' ? value.parentId : typeof value.logicalParentId === 'string' ? value.logicalParentId : null;
-    }
-    offset = line.startOffsetBytes;
+    if (offset === 0 && branch && expected !== null && sourceDiagnostics.length === 0) partial = true;
+    await stampFile(params.file, params.signal, { prior: stamp, maxBytes: params.maxSerializedBytes, sharedHandle: getSharedHandle });
+    const state: Cursor = { v: 2, mode: 'page', stamp, offset, expected, branch, tip, pending: false };
+    const tailCursor = encodeCursor({ ...state, mode: 'tail', offset: stamp.size, expected: null });
+    return { items: newest.reverse(), nextCursor: offset > 0 ? encodeCursor(state) : null, tailCursor, partial,
+      ...(sourceDiagnostics.length > 0 ? { sourceDiagnostics } : {}), ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
+  } finally {
+    if (openHandle) await openHandle.close();
   }
-  if (exhaustedBatch) offset = page.nextEndOffsetBytes;
-  if (offset === 0 && branch && expected !== null) partial = true;
-  await stampFile(params.file, params.signal, { prior: stamp, maxBytes: params.maxSerializedBytes });
-  const state: Cursor = { v: 2, mode: 'page', stamp, offset, expected, branch, tip, pending: false };
-  const tailCursor = encodeCursor({ ...state, mode: 'tail', offset: stamp.size, expected: null });
-  return { items: newest.reverse(), nextCursor: offset > 0 ? encodeCursor(state) : null, tailCursor, partial, ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
 }
 
 export async function readAfterCodeBuddyTranscript(params: { file: string; cursor: string; maxItems: number; maxSerializedBytes: number; signal: AbortSignal }): Promise<AgentExternalSessionsReadAfterTranscriptResult> {
+  params.signal.throwIfAborted();
   const previous = decodeCursor(params.cursor);
   if (previous.mode !== 'tail') throw new CodeBuddySourceError('invalid_request', 'Expected a CodeBuddy tail cursor.');
-  try { await stampFile(params.file, params.signal, { prior: previous.stamp, maxBytes: params.maxSerializedBytes }); } catch (error) {
-    if (error instanceof CodeBuddySourceError) return { outcome: error.code === 'source_unavailable' ? 'source_unavailable' : 'source_replaced' } as const;
+  const info = await stat(params.file, { bigint: true }).catch((error: unknown) => {
+    if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
     throw error;
+  });
+  if (!info?.isFile()) return { outcome: 'source_unavailable' } as const;
+  const identity = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+  const currentSize = Number(info.size);
+  const revision = `${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  if (previous.stamp.file !== params.file || previous.stamp.identity !== identity || currentSize < previous.stamp.size) {
+    return { outcome: 'source_replaced' } as const;
   }
-  const info = await stat(params.file);
-  if (info.size === previous.stamp.size && !previous.pending) return { outcome: 'already_current' } as const;
+  if (currentSize === previous.stamp.size && previous.stamp.revision === revision && !previous.pending) {
+    return { outcome: 'already_current' } as const;
+  }
+
+  let needsFullReplay = previous.branch || (previous.pending && currentSize === previous.stamp.size);
+  const handle = await open(params.file, 'r');
+  try {
+    if (previous.stamp.revision !== revision) {
+      const priorDigest = await computeBoundaryWitness(handle, previous.stamp.size, params.signal);
+      if (priorDigest !== previous.stamp.digest) return { outcome: 'source_replaced' } as const;
+    }
+    if (currentSize === previous.stamp.size && !previous.pending) {
+      return { outcome: 'already_current' } as const;
+    }
+
+    if (!needsFullReplay && currentSize > previous.stamp.size) {
+      const items: AgentExternalSessionTranscriptItem[] = [];
+      let bytes = 0;
+      let partial = false;
+      let firstSourceDiagnostic: JsonlSourceDiagnostic | undefined;
+      let malformedRecordCount = 0;
+      const malformedPositions: number[] = [];
+      let scanOffset = previous.stamp.size;
+      let consumedOffset = previous.stamp.size;
+      let stoppedEarly = false;
+      let sawTornTail = false;
+
+      const onDiagnostic = (diagnostic: JsonlSourceDiagnostic) => {
+        const position = diagnostic.positions[0];
+        if (position === undefined || position < previous.stamp.size) return;
+        firstSourceDiagnostic ??= diagnostic;
+        malformedRecordCount += diagnostic.count;
+        if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) malformedPositions.push(position);
+      };
+
+      const fs = {
+        stat: async () => ({ size: currentSize, mtimeMs: 0 }),
+        read: async (_file: string, position: number, length: number) => readHandleRange(handle, position, length, params.signal),
+      };
+
+      while (scanOffset < currentSize && !stoppedEarly && !needsFullReplay) {
+        params.signal.throwIfAborted();
+        const chunkPage = await readJsonlFileForwardLines({
+          filePath: params.file,
+          offsetBytes: scanOffset,
+          maxBytes: params.maxSerializedBytes,
+          maxOversizeLineBytes: params.maxSerializedBytes,
+          maxItems: Number.MAX_SAFE_INTEGER,
+          fileSystem: fs,
+          onDiagnostic,
+        });
+        for (const line of chunkPage.items) {
+          params.signal.throwIfAborted();
+          const isUnterminated = line.endOffsetBytes === currentSize;
+          if (isUnterminated && line.value === null && line.rawLine !== 'null') {
+            partial = true;
+            sawTornTail = true;
+            stoppedEarly = true;
+            break;
+          }
+          const value = line.value;
+          if (isRecord(value) && (value.type === 'resend-fork-notice'
+            || (isRecord(value.providerData) && Boolean(value.providerData.contentFilterNotice)))) {
+            needsFullReplay = true;
+            break;
+          }
+          const lineNextOffset = isUnterminated ? currentSize : line.endOffsetBytes + 1;
+          const projection = project(value, line.startOffsetBytes);
+          let lineBytes = 0;
+          for (const item of projection.items) lineBytes += Buffer.byteLength(JSON.stringify(item));
+          if (projection.items.length > 0 && (items.length + projection.items.length > params.maxItems
+            || (items.length > 0 && bytes + lineBytes > params.maxSerializedBytes))) {
+            if (items.length === 0) {
+              if (lineBytes > params.maxSerializedBytes) {
+                throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
+              }
+              needsFullReplay = true;
+              break;
+            }
+            stoppedEarly = true;
+            break;
+          }
+          if (lineBytes > params.maxSerializedBytes) {
+            throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
+          }
+          for (const item of projection.items) items.push(item);
+          bytes += lineBytes;
+          partial ||= projection.partial;
+          consumedOffset = lineNextOffset;
+        }
+        if (needsFullReplay || stoppedEarly) break;
+        if (chunkPage.nextOffsetBytes <= scanOffset) break;
+        consumedOffset = chunkPage.nextOffsetBytes;
+        scanOffset = chunkPage.nextOffsetBytes;
+        if (chunkPage.reachedEnd) break;
+      }
+
+      if (!needsFullReplay) {
+        const nextOffset = stoppedEarly ? consumedOffset : currentSize;
+        const nextDigest = await computeBoundaryWitness(handle, nextOffset, params.signal);
+        const afterInfo = await stat(params.file, { bigint: true }).catch((error: unknown) => {
+          if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+          throw error;
+        });
+        if (!afterInfo?.isFile()) return { outcome: 'source_unavailable' } as const;
+        if (`${afterInfo.dev}:${afterInfo.ino}:${afterInfo.birthtimeNs}` !== identity || Number(afterInfo.size) < currentSize) {
+          return { outcome: 'source_replaced' } as const;
+        }
+        const hasMore = stoppedEarly && !sawTornTail && nextOffset < currentSize;
+        const nextCursor: Cursor = {
+          v: 2,
+          mode: 'tail',
+          stamp: {
+            file: params.file,
+            identity,
+            revision,
+            size: nextOffset,
+            digest: nextDigest,
+            replay: previous.stamp.replay,
+          },
+          offset: nextOffset,
+          expected: null,
+          branch: false,
+          tip: items.at(-1)?.id ?? previous.tip,
+          pending: hasMore,
+        };
+        const sourceDiagnostic = firstSourceDiagnostic && {
+          ...firstSourceDiagnostic, count: malformedRecordCount, positions: malformedPositions,
+        };
+        return {
+          outcome: 'advanced',
+          items,
+          nextCursor: encodeCursor(nextCursor),
+          boundary: String(nextOffset),
+          hasMore,
+          ...(sourceDiagnostic || partial ? { diagnostics: [
+            ...(sourceDiagnostic ? [sourceDiagnostic] : []),
+            ...(partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : []),
+          ] } : {}),
+        } as const;
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+
   const appended: AgentExternalSessionTranscriptItem[] = [];
+  let firstSourceDiagnostic: JsonlSourceDiagnostic | undefined;
+  let malformedRecordCount = 0;
+  const malformedPositions: number[] = [];
   let partial = false;
   let cursor: string | undefined;
   let tailCursor = '';
   let found = previous.tip === null;
+  const onReplayDiagnostic = (diagnostic: JsonlSourceDiagnostic) => {
+    const position = diagnostic.positions[0];
+    if (position === undefined || position < previous.stamp.size) return;
+    firstSourceDiagnostic ??= diagnostic;
+    malformedRecordCount += diagnostic.count;
+    if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) malformedPositions.push(position);
+  };
   do {
-    const page = await pageCodeBuddyTranscript({ ...params, cursor });
+    const page = await pageCodeBuddyTranscript({ ...params, cursor, onReplayDiagnostic });
     partial ||= page.partial;
     tailCursor ||= page.tailCursor;
     const index = page.items.findIndex(item => item.id === previous.tip);
@@ -259,6 +607,12 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
   const next = decodeCursor(tailCursor);
   next.tip = items.at(-1)?.id ?? previous.tip;
   next.pending = items.length < appended.length;
+  const sourceDiagnostic = firstSourceDiagnostic && {
+    ...firstSourceDiagnostic, count: malformedRecordCount, positions: malformedPositions,
+  };
   return { outcome: 'advanced', items, nextCursor: encodeCursor(next), boundary: String(next.stamp.size), hasMore: next.pending,
-    ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] } : {}) } as const;
+    ...(sourceDiagnostic || partial ? { diagnostics: [
+      ...(sourceDiagnostic ? [sourceDiagnostic] : []),
+      ...(partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : []),
+    ] } : {}) } as const;
 }

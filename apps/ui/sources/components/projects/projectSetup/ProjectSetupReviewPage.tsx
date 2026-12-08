@@ -67,6 +67,10 @@ export function ProjectSetupReviewPage(
     review: ReturnType<typeof useProjectSetupReviewDecision>;
     onBack: () => void;
     onViewFile: (() => void) | null;
+    viewFileContextKey?: string;
+    /** Each effect line's layer when the project's setup has more than the repository file (lab L6 reviewp). */
+    layerOf?: ((path: readonly string[]) => string | null) | null;
+    sharedSetupName?: string | null;
   }>,
 ) {
   const { review, onBack } = props;
@@ -89,11 +93,15 @@ export function ProjectSetupReviewPage(
               manifest={props.manifest}
               machineName={review.machine.machineName}
               sharedRunAs={review.machine.sharedRunAs}
+              sharedTrustDetail={review.machine.sharedTrustDetail}
               reviewedEffect={review.reviewedEffect}
+              layerOf={props.layerOf ?? null}
+              sharedSetupName={props.sharedSetupName ?? null}
               framed
               scope={scope}
               onScopeChange={review.setScope}
-              onViewFile={() => props.onViewFile?.()}
+              onViewFile={props.onViewFile}
+              viewFileContextKey={props.viewFileContextKey}
             />
           </View>
         </ItemGroup>

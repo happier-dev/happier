@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -9,7 +10,6 @@ import { CommandPaletteProvider } from './CommandPaletteProvider';
 
 const applySettingsMock = vi.hoisted(() => vi.fn());
 const applyLocalSettingsMock = vi.hoisted(() => vi.fn());
-const resetDesktopActivityOverlayPositionMock = vi.hoisted(() => vi.fn(async () => {}));
 const captured = vi.hoisted(() => ({
     petControls: null as PetCommandControls | null,
     shortcutLabelHandlers: null as KeyboardShortcutHandlers | null,
@@ -32,35 +32,15 @@ vi.mock('@/auth/context/AuthContext', () => ({
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    const { createStorageModuleStub, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     const settings: Settings = {
         ...settingsDefaults,
-        commandPaletteEnabled: true,
-        keyboardShortcutsV2Enabled: true,
         keyboardSingleKeyShortcutsEnabled: false,
         keyboardShortcutOverridesV1: {},
         keyboardShortcutDisabledCommandIdsV1: [],
     };
-    const readSnapshot = () => ({ sessions: {}, settings });
-    const storage = Object.assign(
-        ((selector?: (state: ReturnType<typeof readSnapshot>) => unknown) => {
-            const snapshot = readSnapshot();
-            return typeof selector === 'function' ? selector(snapshot) : snapshot;
-        }),
-        {
-            getState: readSnapshot,
-            getInitialState: readSnapshot,
-            setState: () => undefined,
-            subscribe: () => () => undefined,
-            destroy: () => undefined,
-        },
-    );
-    return createStorageModuleStub({ storage });
+    return createStorageModuleStub({ storage: createStorageStoreMock({ settings }) });
 });
-
-vi.mock('zustand/react/shallow', () => ({
-    useShallow: <T,>(selector: T) => selector,
-}));
 
 vi.mock('@/hooks/session/useNavigateToSession', () => ({
     useNavigateToSession: () => vi.fn(),
@@ -86,20 +66,14 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     isDesktopHost: () => true,
 }));
 
-vi.mock('@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge', () => ({
-    resetDesktopActivityOverlayPosition: resetDesktopActivityOverlayPositionMock,
-}));
-
 vi.mock('@/components/settings/pets/petSettingsCommandEvents', () => ({
     requestCodexPetRefresh: vi.fn(),
 }));
 
-vi.mock('@/modal', () => ({
-    Modal: {
-        alertAsync: vi.fn(async () => {}),
-        show: vi.fn(),
-    },
-}));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 
 vi.mock('@/keyboard', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/keyboard')>();
@@ -143,12 +117,14 @@ vi.mock('./buildCommandPaletteCommands', async (importOriginal) => {
     };
 });
 
+// Runner transformation is not a user operation; the owner graph test covers cold imports.
+await import('@/components/appShell/search/UniversalSearchModal');
+
 describe('CommandPaletteProvider pet commands', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         applySettingsMock.mockClear();
         applyLocalSettingsMock.mockClear();
-        resetDesktopActivityOverlayPositionMock.mockClear();
         captured.petControls = null;
         captured.shortcutLabelHandlers = null;
         captured.keyboardHandlers = null;
@@ -160,7 +136,7 @@ describe('CommandPaletteProvider pet commands', () => {
 
     it('wakes and tucks the Dev activity overlay companion through the pet-specific overlay override', async () => {
         await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
-        captured.keyboardHandlers?.['commandPalette.open']?.();
+        await act(async () => { await captured.keyboardHandlers?.['commandPalette.open']?.(); });
 
         captured.petControls?.wake();
         captured.petControls?.tuck();

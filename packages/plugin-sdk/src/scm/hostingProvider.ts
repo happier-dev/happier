@@ -11,29 +11,10 @@ import type {
 } from './projections.js';
 import type { PluginJsonValueV2 } from '../identity.js';
 import type { ConnectedAccountRef } from '../connectedAccounts.js';
+import type { ScmHostingOperationActionsV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 
-export type ScmHostingProviderKind =
-    | 'github'
-    | 'gitlab'
-    | 'bitbucket'
-    | 'azure-devops'
-    | 'custom'
-    | 'unknown';
-
-export type ScmHostingProviderRef = {
-    [key: string]: unknown;
-    id: string;
-    kind: ScmHostingProviderKind;
-    displayName: string;
-    baseUrl: string;
-    nameWithOwner?: string;
-    repositoryWebUrl?: string;
-    remoteName?: string;
-    urlSafety: {
-        [key: string]: unknown;
-        allowedSchemes: string[];
-    };
-};
+export type { ScmHostingProviderKind, ScmHostingProviderRef } from '../protocol/hostingRepositoryIdentity.js';
+import type { ScmHostingProviderKind, ScmHostingProviderRef } from '../protocol/hostingRepositoryIdentity.js';
 
 export type HostingProviderContribution = {
     id: string;
@@ -42,6 +23,23 @@ export type HostingProviderContribution = {
     kind: string;
     capabilities: ('detect' | 'clone' | 'fetch' | 'status' | 'diff' | 'commit' | 'push' | 'pullRequest')[];
     authService?: string | Readonly<{ pluginId: string; localId: string }>;
+    /**
+     * Safe, read-only Account Action accepting `{ repository, ref }`. It returns
+     * `{ kind: 'value', value: { repository, branch, headSha } }` for that exact
+     * ref, or `{ kind: 'unavailable', failure: { code, ... } }`. The host uses
+     * the requester's Account executor and verifies repository/ref provenance.
+     */
+    resolveRefAction?: string;
+    /**
+     * Safe, read-only Account Action accepting `{ repository }` and returning
+     * `{ repository, ci, security }`, with each fact carrying `status` and `reason`.
+     * A fact may offer an existing native `setupSurface` contribution identity.
+     * The provider owns current source presence; the host invokes it through the
+     * requester's Account executor and verifies the exact repository echo.
+     */
+    projectReadinessAction?: string;
+    /** Finite remote provider methods implemented by declared Account Actions. */
+    operationActions?: ScmHostingOperationActionsV1;
     metadata?: Record<string, PluginJsonValueV2>;
 };
 
@@ -254,6 +252,8 @@ export type HostingProviderPullRequestListInput = Readonly<{
     provider: ScmHostingProviderRef;
     base?: string;
     head: string;
+    /** Repository of the head branch when it differs from the selected provider repository. */
+    headRepositoryNameWithOwner?: string;
     state?: ScmPullRequestState;
 }>;
 
@@ -322,6 +322,7 @@ export type HostingProviderRepositoryGetInput = Readonly<{
 }>;
 
 export type HostingProviderRepositoryDescribeCloneTargetsInput = Readonly<{
+    revision?: 'latest-stable';
     runtimeServices?: HostingProviderRuntimeServices;
     signal?: AbortSignal;
     provider: ScmHostingProviderRef;
@@ -369,6 +370,12 @@ export type HostingProviderRepositoryPublishingCapability = Readonly<{
 }>;
 
 export type HostingProviderRepositoryCloneCapability = Readonly<{
+    /** Private Git HTTP material shared by clone and target push, never an Account Action result or durable input. */
+    resolveCloneAuthentication?: (input: Readonly<{
+        provider: ScmHostingProviderRef;
+        runtimeServices?: HostingProviderRuntimeServices;
+    }>) => Promise<Readonly<{ kind: 'available'; authorizationHeader: string }>
+        | Readonly<{ kind: 'missing' }>>;
     describeCloneTargets: (
         input: HostingProviderRepositoryDescribeCloneTargetsInput
     ) => Promise<ScmRepositoryCloneTargetDescription>;

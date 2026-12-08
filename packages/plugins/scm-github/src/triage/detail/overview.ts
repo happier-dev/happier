@@ -1,4 +1,5 @@
 import { readGithubAbsoluteWebUrl } from '../locator.js';
+import type { GithubTriageReviewRevisionV1 } from '../types.js';
 
 import type { GithubOverviewResultV1 } from './contracts.js';
 
@@ -30,6 +31,25 @@ function readCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+/** One native endpoint projection for exact observations and mounted PR detail reads. */
+export function readGithubPullRequestReviewRevision(
+  raw: Readonly<Record<string, unknown>>,
+  headRevision: string | null,
+): GithubTriageReviewRevisionV1 | null {
+  const base = isRecord(raw.base) ? raw.base : null;
+  const head = isRecord(raw.head) ? raw.head : null;
+  const baseSha = base === null ? null : readTrimmed(base.sha);
+  const headSha = head === null ? null : readTrimmed(head.sha);
+  return headSha === headRevision ? projectGithubPullRequestReviewRevision(baseSha, headSha) : null;
+}
+
+/** REST detail and the scan's existing Checks batch report the same revision tuple. */
+export function projectGithubPullRequestReviewRevision(base: unknown, head: unknown): GithubTriageReviewRevisionV1 | null {
+  const baseSha = readTrimmed(base);
+  const headSha = readTrimmed(head);
+  return baseSha === null || headSha === null ? null : Object.freeze({ baseSha, headSha, nativeRevision: headSha });
+}
+
 /** Reads the provider's ordered name/login collection only when it supplied one. */
 export function readGithubNamedMembers(
   value: unknown,
@@ -56,6 +76,22 @@ export function readGithubNamedMembers(
   }));
 }
 
+/** One projection of the native operands shared by facts and the detail editor. */
+export function readGithubEntryMetadataFields(raw: Readonly<Record<string, unknown>>):
+  Pick<GithubIssueOverviewV1, 'milestoneNumber' | 'issueType' | 'locked' | 'lockReason'> {
+  const milestone = raw.milestone === null ? null : isRecord(raw.milestone)
+    && typeof raw.milestone.number === 'number' && Number.isSafeInteger(raw.milestone.number) && raw.milestone.number >= 1
+    ? raw.milestone.number : undefined;
+  const issueType = raw.type === null ? null : isRecord(raw.type) && typeof raw.type.name === 'string' ? raw.type.name : undefined;
+  const lockReason = raw.active_lock_reason === null || typeof raw.active_lock_reason === 'string' ? raw.active_lock_reason : undefined;
+  return {
+    ...(milestone === undefined ? {} : { milestoneNumber: milestone }),
+    ...(issueType === undefined ? {} : { issueType }),
+    ...(typeof raw.locked === 'boolean' ? { locked: raw.locked } : {}),
+    ...(lockReason === undefined ? {} : { lockReason }),
+  };
+}
+
 function projectCommon(raw: Readonly<Record<string, unknown>>) {
   const title = typeof raw.title === 'string' ? raw.title : null;
   const state = readTrimmed(raw.state);
@@ -77,6 +113,7 @@ function projectCommon(raw: Readonly<Record<string, unknown>>) {
       : undefined;
 
   return Object.freeze({
+    ...readGithubEntryMetadataFields(raw),
     ...(title === null ? {} : { title }),
     ...(state === null ? {} : { state }),
     ...(author === null ? {} : { author }),
@@ -111,6 +148,7 @@ export function projectGithubPullRequestOverview(
   const headBranch = head === null ? null : readTrimmed(head.ref);
   const baseBranch = base === null ? null : readTrimmed(base.ref);
   const headRevision = head === null ? null : readTrimmed(head.sha);
+  const revision = readGithubPullRequestReviewRevision(raw, headRevision);
   const requestedReviewers = readRequestedReviewers(raw);
   const additions = readCount(raw.additions);
   const deletions = readCount(raw.deletions);
@@ -133,6 +171,7 @@ export function projectGithubPullRequestOverview(
     ...(baseBranch === null ? {} : { baseBranch }),
     ...(requestedReviewers === null ? {} : { requestedReviewers }),
     ...(headRevision === null ? {} : { headRevision }),
+    ...(revision === null ? {} : { baseRevision: revision.baseSha }),
     ...(additions === null ? {} : { additions }),
     ...(deletions === null ? {} : { deletions }),
     ...(changedFiles === null ? {} : { changedFiles }),

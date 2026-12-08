@@ -1,4 +1,7 @@
-import type { BrowserAdapterCapabilitiesV1, BrowserCommandV1, BrowserEventV1, BrowserViewTargetV1 } from '@happier-dev/protocol';
+import type { BrowserAdapterCapabilitiesV1} from '@happier-dev/protocol/browser/adapters/v1';
+import type { BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
+import type { BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
+import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildBrowserAdapterCapabilities } from '../adapters/capabilities';
@@ -96,6 +99,93 @@ function openTwoLocalPreviewEvents(): readonly BrowserEventV1[] {
 }
 
 describe('browser control reducer', () => {
+    it('hydrates authoritative adapter facts without resetting retained navigation or controller state', async () => {
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('./reducer');
+        const opened = openLocalPreviewEvents().find(event => event.kind === 'viewOpened');
+        if (!opened || opened.kind !== 'viewOpened') throw new Error('Expected opening fixture');
+        let state = openTwoLocalPreviewEvents().reduce(applyBrowserControlEvent, createBrowserControlState());
+        const streamedTarget = { kind: 'streamedBrowser', targetId: 'source', streamId: 'source',
+            daemonView: { browserSessionId: opened.browserSessionId, viewId: opened.viewId } } satisfies BrowserViewTargetV1;
+        state = { ...state, viewsById: { ...state.viewsById, view_1: { ...state.viewsById.view_1!, target: streamedTarget,
+            adapterKind: 'streamedBrowserSurface', engineKind: 'streamedSurface' } } };
+        state = applyBrowserControlEvent(state, { kind: 'navigationStateChanged', eventId: 'nav', occurredAt: 2_000,
+            browserSessionId: opened.browserSessionId, viewId: opened.viewId, navigationGeneration: 4,
+            currentUrl: 'https://current.test/', title: 'Current page', loadingState: 'ready', canGoBack: true, canGoForward: false });
+        state = applyBrowserControlEvent(state, { kind: 'controllerChanged', eventId: 'controller', occurredAt: 2_001,
+            browserSessionId: opened.browserSessionId, viewId: opened.viewId,
+            state: { browserSessionId: opened.browserSessionId, viewId: opened.viewId, controller: 'human', controlEpoch: 3 } });
+        const before = state.viewsById.view_1;
+        const authoritative = { ...opened, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', target: streamedTarget,
+            adapterCapabilities: { ...localPreviewCapabilities, adapterKind: 'chromiumSidecar', diagnosticsFidelityByFamily: { console: 'cdp' } } } satisfies BrowserEventV1;
+        const hydrated = applyBrowserControlEvent(state, authoritative);
+        expect(hydrated.viewsById.view_1).toMatchObject({ adapterKind: 'chromiumSidecar', target: streamedTarget,
+            currentUrl: before?.currentUrl, title: before?.title, navigationGeneration: 4, canGoBack: true,
+            adapterCapabilities: authoritative.adapterCapabilities });
+        expect(hydrated.viewsById.view_2).toBe(state.viewsById.view_2);
+        expect(hydrated.viewsById.view_1?.automationController).toBe(before?.automationController);
+        expect(applyBrowserControlEvent(hydrated, structuredClone(authoritative))).toBe(hydrated);
+        // The sidecar emits its semantic URL, while discovery supplies the renderer's source.
+        const rebound = applyBrowserControlEvent(hydrated, { ...authoritative, target: externalTarget });
+        expect(rebound.viewsById.view_1?.target).toEqual(streamedTarget);
+        expect(rebound.viewsById.view_1?.automationController).toBe(before?.automationController);
+        const reopened = applyBrowserControlEvent(hydrated, { ...authoritative,
+            target: { ...streamedTarget, targetId: 'another-source', streamId: 'another-source' } });
+        expect(reopened.viewsById.view_1).toMatchObject({ canGoBack: false, navigationGeneration: 0 });
+        expect(reopened.viewsById.view_1?.automationController).toBeUndefined();
+    });
+
+    it('preserves a real preview adapter refusal and clears it after the view recovers', async () => {
+        const { proxyLocalServicePreviewHttpRequest } = await import('@happier-dev/peer-mediation/localServices/preview/httpAdapter');
+        const { resolveBrowserPreviewRefusal } = await import('../adapters/targets/localPreview');
+        const { browserViewLifecycleEvent } = await import('./lifecycle');
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('./reducer');
+        let status = 0;
+        const chunks: Uint8Array[] = [];
+        const result = await proxyLocalServicePreviewHttpRequest({
+            preview: { previewId: 'preview_1', machineId: 'machine_1', owner: { kind: 'user', id: 'owner' },
+                target: { scheme: 'http', host: 'localhost', port: 5173 }, initialPath: { pathname: '/', search: '' },
+                display: { title: 'Reading desk', addressLabel: 'localhost:5173' }, originMode: 'host' },
+            request: { method: 'GET', path: '/', search: '', headers: {} },
+            // The signed transport admission is the system boundary; the adapter and outcome remain real.
+            openTunnel: async () => { throw Object.assign(new Error('destination_port_not_allowed'), { reasonCode: 'destination_port_not_allowed' }); },
+            response: { writeHead(code) { status = code; }, write(chunk) { chunks.push(chunk); }, end() {}, destroy(error) { throw error; } },
+        });
+        expect(result).toEqual({ ok: false, reasonCode: 'destination_port_not_allowed' });
+        expect(status).toBe(403);
+        const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        expect(body).toEqual({ error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 });
+        const refusal = resolveBrowserPreviewRefusal(status, body);
+        expect(refusal).toEqual({ reasonCode: 'destination_port_not_allowed', port: 5173 });
+        if (!refusal) throw Error('Missing typed policy refusal');
+        const event = browserViewLifecycleEvent({ browserSessionId: 'browser_session_1', viewId: 'view_1' }, {
+            kind: 'loadFailed', errorCode: refusal.reasonCode,
+        });
+        if (!event) throw Error('Missing failure outcome');
+        const state = applyBrowserControlEvent(openLocalPreviewEvents().reduce(applyBrowserControlEvent, createBrowserControlState()), event);
+        expect(state.viewsById.view_1).toMatchObject({ loadingState: 'failed', lastError: 'destination_port_not_allowed' });
+        const recovered = browserViewLifecycleEvent({ browserSessionId: 'browser_session_1', viewId: 'view_1' }, { kind: 'loadFinished' });
+        if (!recovered) throw Error('Missing recovery outcome');
+        expect(applyBrowserControlEvent(state, recovered).viewsById.view_1).toMatchObject({ loadingState: 'ready', lastError: null });
+    });
+
+    it('reconciles one navigation fact delivered through command results and live metadata without republishing it', async () => {
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('./reducer');
+        let state = openTwoLocalPreviewEvents().reduce(applyBrowserControlEvent, createBrowserControlState());
+        const event = { kind: 'navigationStateChanged', eventId: 'navigation', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            occurredAt: 10, currentUrl: 'https://changed.test/', title: 'Changed', navigationGeneration: 1,
+            loadingState: 'ready', canGoBack: true, canGoForward: false } satisfies BrowserEventV1;
+        state = applyBrowserControlEvent(state, event);
+        const changed = state;
+        for (let delivery = 0; delivery < 3; delivery += 1) {
+            state = applyBrowserControlEvent(state, structuredClone(event));
+        }
+        expect(state).toBe(changed);
+        const next = applyBrowserControlEvent(state, { ...event, eventId: 'next', title: 'New title' });
+        expect(next.viewsById.view_1?.title).toBe('New title');
+        expect(next.viewsById.view_1).not.toBe(state.viewsById.view_1);
+        expect(next.viewsById.view_2).toBe(state.viewsById.view_2);
+    });
+
     it('uses authoritative generations without double-counting redirects or regressing stale events', async () => {
         const { applyBrowserControlEvent, createBrowserControlState } = await import('./reducer');
         let state = openLocalPreviewEvents().reduce(applyBrowserControlEvent, createBrowserControlState());
@@ -121,6 +211,9 @@ describe('browser control reducer', () => {
         state = applyBrowserControlEvent(state, { kind: 'navigationFinished', eventId: 'next', browserSessionId: 'browser_session_1', viewId: 'view_1',
             occurredAt: 11, currentUrl: 'https://preview.happier.test/other?previewToken=fresh' });
         expect(state.viewsById.view_1).toMatchObject({ currentUrl: 'https://preview.happier.test/other', navigationGeneration: 1 });
+        state = applyBrowserControlEvent(state, { kind: 'navigationFailed', eventId: 'failed', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            occurredAt: 12, failedUrl: 'https://preview.happier.test/missing?previewToken=failed-admission', errorCode: 'webview_load_failed' });
+        expect(state.viewsById.view_1).toMatchObject({ currentUrl: 'https://preview.happier.test/missing', pendingUrl: null, loadingState: 'failed' });
     });
     it('settles an ended relay preview so its chrome no longer offers the page\'s history or address', async () => {
         const { applyBrowserControlEvent, createBrowserControlState } = await import('./reducer');

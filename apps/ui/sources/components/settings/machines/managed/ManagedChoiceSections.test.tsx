@@ -22,6 +22,7 @@ installSettingsViewCommonModuleMocks({
     );
   },
 });
+const { ManagedSizeTable } = await import('./ManagedChoiceSections');
 afterEach(() => standardCleanup());
 
 const sizes = [
@@ -46,6 +47,42 @@ const sizes = [
 ];
 
 describe('managed size comparison', () => {
+  it.each([390, 960])('says the memory advice once for the table while keeping every low size selectable at %ipx', async width => {
+    const warning = 'Low memory for Happier and an agent';
+    const onChange = vi.fn();
+    const screen = await renderScreen(<ManagedSizeTable sizes={sizes.map(size => ({ ...size, warning }))}
+      value={null} onChange={onChange} testID="sizes" />);
+    await act(async () => {
+      invokeTestInstanceHandler(screen.findByTestId('sizes:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } },
+      });
+    });
+    expect(screen.getTextContent().split(warning).length - 1).toBe(1);
+    const radio = screen.tree.findAll(node => node.props.accessibilityRole === 'radio'
+      && typeof node.props.onPress === 'function' && node.props.testID === 'sizes:small')[0];
+    expect(radio?.props.accessibilityLabel).toContain(warning);
+    expect(radio?.props.disabled).not.toBe(true);
+    await screen.pressByTestIdAsync('sizes:small');
+    expect(onChange).toHaveBeenCalledWith('small');
+    await screen.unmount();
+  });
+  it.each([390, 590, 960])('keeps CPU and RAM facts readable in a %ipx configurator', async width => {
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ManagedSizeTable sizes={sizes.map(size => ({ ...size, hourly: '€0.01',
+      unavailableReason: 'Not available with your other choices', selectable: true }))}
+      value="small" onChange={vi.fn()} testID="sizes" />);
+    await act(async () => {
+      invokeTestInstanceHandler(screen.findByTestId('sizes:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } },
+      });
+    });
+    const text = screen.getTextContent();
+    expect(text).toContain('8 GB');
+    expect(text).toContain('16 GB');
+    expect(text).toContain(t('managedMachines.receipt.cores', { count: 4 }));
+    expect(text).toContain(t('managedMachines.receipt.cores', { count: 6 }));
+    await screen.unmount();
+  });
   it('discloses an unknown rate beside a known native rate in the comparison table', async () => {
     const { ManagedSizeTable } = await import('./ManagedChoiceSections');
     const { t } = await import('@/text');
@@ -69,6 +106,26 @@ describe('managed size comparison', () => {
     });
     expect(screen.getTextContent()).toContain('€0.01');
     expect(screen.getTextContent()).toContain(t('common.unknown'));
+    await screen.unmount();
+  });
+  it('keeps the per-hour and per-month comparison columns beside the specifications in the desktop configurator (lab m-config/A)', async () => {
+    const { t } = await import('@/text');
+    // The solo configurator's form column at 1440 is about 575px beside its receipt.
+    const priced = [
+      { id: 'cx22', name: 'cx22', cpu: '2', memory: '4 GiB', disk: '40 GiB', spec: 'cx22', hourly: '€0.0060', monthly: '€3.79' },
+      { id: 'cx52', name: 'cx52', cpu: '16', memory: '32 GiB', disk: '320 GiB', spec: 'cx52', hourly: '€0.0577', monthly: '€36.39' },
+    ];
+    const screen = await renderScreen(<ManagedSizeTable sizes={priced} value="cx22" onChange={vi.fn()} testID="sizes" />);
+    await act(async () => {
+      invokeTestInstanceHandler(screen.findByTestId('sizes:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 575, height: 600 } },
+      });
+    });
+    const text = screen.getTextContent();
+    expect(text).toContain(t('managedMachines.config.columns.perHour'));
+    expect(text).toContain(t('managedMachines.config.columns.perMonth'));
+    expect(text).toContain('€36.39');
+    expect(text).toContain('320 GiB');
     await screen.unmount();
   });
   it('keeps what the chosen local size leaves this computer beneath the table instead of dropping it', async () => {
@@ -201,40 +258,4 @@ describe('managed location choice', () => {
     await screen.unmount();
   });
 
-  it('draws the regions as one sheet of radio cells rather than separate cards (lab m-config location grid)', async () => {
-    const { ManagedLocationGroup } = await import('./ManagedChoiceSections');
-    const screen = await renderScreen(
-      <ManagedLocationGroup
-        title="Location"
-        value="fsn1"
-        onChange={vi.fn()}
-        testID="locations"
-        locations={[
-          {
-            id: 'fsn1',
-            city: 'Falkenstein',
-            country: 'Germany',
-            countryCode: 'DE',
-          },
-          {
-            id: 'hel1',
-            city: 'Helsinki',
-            country: 'Finland',
-            countryCode: 'FI',
-          },
-        ]}
-      />,
-    );
-    const tiles = screen.tree.findAll(
-      (node) =>
-        node.props.testIdPrefix === 'locations' &&
-        Array.isArray(node.props.options),
-    );
-    expect(tiles[0]?.props.surface).toBe('sheet');
-    const group = screen.tree.findAll(
-      (node) => node.props.title === 'Location' && 'surface' in node.props,
-    );
-    expect(group.every((node) => node.props.surface !== 'none')).toBe(true);
-    await screen.unmount();
-  });
 });

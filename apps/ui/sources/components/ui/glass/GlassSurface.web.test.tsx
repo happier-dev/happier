@@ -1,9 +1,10 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import Color from 'color';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
-import { glassContrastRatio, renderGlassOver } from '@/dev/testkit/glassBackdrop';
+import { glassContrastRatio, renderGlassOver, resolveBrowserMaterialPaint } from '@/dev/testkit/glassBackdrop';
 
 const browser = await vi.hoisted(async () => {
     const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
@@ -94,6 +95,170 @@ function useAutoPreset() {
 }
 
 describe('web glass material', () => {
+    it('gives the shared main-area plane the Sessions reading coat exactly once', async () => {
+        const { AppShellMaterialPlane } = await import('@/components/navigation/shell/appShellMaterialPlane');
+        const { atmosphereStageStore } = await import('@/components/atmosphere/atmosphereStage');
+        const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const pictureShown = atmosphereStageStore.get().pictureShown;
+        act(() => atmosphereStageStore.setPictureShown(true));
+        try {
+            for (const dark of [false, true]) {
+                themeMode.dark = dark;
+                for (const settings of [
+                    { glassSurfaceMaterials: glassPresetMaterials('everywhere') },
+                    { glassSurfaceMaterials: glassPresetMaterials('solid') },
+                    { glassSurfaceMaterials: { ...glassPresetMaterials('clear'), content: { blur: 'light' as const, opacity: 0.23 } } },
+                ]) {
+                    const screen = await renderScreen(<GlassMaterialSettingsProvider value={settings}>
+                        <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'wallpaper' }}>
+                            <GlassSurface testID="sessions-reference" plane surfaceGroup="content" atmosphereCoat="reading" solidColor="#112233">{null}</GlassSurface>
+                            <AppShellMaterialPlane testID="main-area" group="content" color="#112233" translucentColor="transparent" style={{ flex: 1 }}>
+                                <AppShellMaterialPlane testID="nested-page" group="content" color="#112233" translucentColor="transparent" style={{ flex: 1 }}>
+                                    <DraftInput />
+                                </AppShellMaterialPlane>
+                            </AppShellMaterialPlane>
+                        </GlassRuntimeEnvironmentProvider>
+                    </GlassMaterialSettingsProvider>);
+                    try {
+                        const paints = (id: string) => screen.findHostByTestId(id)!.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true');
+                        const painted = (id: string) => resolveBrowserMaterialPaint(
+                            flattenTestStyle(paints(id)[0]!.props.style)!.backgroundColor as string,
+                            flattenTestStyle(screen.findHostByTestId(id)!.props.style) as Record<string, string>,
+                        );
+                        const main = paints('main-area');
+                        expect(painted('main-area')).toBe(painted('sessions-reference'));
+                        expect(hasBackdrop(main[0]!)).toBe(hasBackdrop(paints('sessions-reference')[0]!));
+                        expect(painted('nested-page')).toBe('#00000000');
+                        expect(main.filter(hasBackdrop)).toHaveLength(hasBackdrop(main[0]!) ? 1 : 0);
+                    } finally { await screen.unmount(); }
+                }
+            }
+        } finally { act(() => atmosphereStageStore.setPictureShown(pictureShown)); }
+    });
+
+    it('repaints held presets through CSS without rendering memoized descendant material readers', async () => {
+        const { useHappierMaterialColorResolver } = await import('@happier-dev/plugin-ui/presentation');
+        const { GlassMaterialRuntime } = await import('./GlassMaterialRuntime');
+        const { holdSettingWrite } = await import('@/sync/store/settingsPreview');
+        const { APPEARANCE_GLASS_SETTINGS } = await import('@/components/settings/appearance/appearanceSettings');
+        act(() => storage.setState({ settingsScope: { serverId: 'material-cost', accountId: 'material-reader' },
+            settings: { ...previousState.settings, ...resolvePreset(previousState.settings, 'solid') } }));
+        let renders = 0;
+        const Reader = React.memo(function MaterialReader() {
+            renders++;
+            const resolve = useHappierMaterialColorResolver();
+            return React.createElement('MaterialPaint', { color: resolve('#112233', 'rgba(235,230,225,0.1)') });
+        });
+        const screen = await renderScreen(<GlassMaterialRuntime><GlassSurface surfaceGroup="floating" finishRole={null}><Reader /></GlassSurface></GlassMaterialRuntime>);
+        const paint = screen.findByType('MaterialPaint').props.color;
+        renders = 0;
+        let release = () => {};
+        try {
+            await act(async () => { release = holdSettingWrite(APPEARANCE_GLASS_SETTINGS.settings.glassPreset, 'everywhere'); });
+            expect(document.documentElement.style.getPropertyValue('--happier-glass-floating-nested-opacity')).toBe('0%');
+            expect(renders).toBe(0);
+            expect(screen.findByType('MaterialPaint').props.color).toBe(paint);
+            await act(async () => release());
+            expect(document.documentElement.style.getPropertyValue('--happier-glass-floating-nested-opacity')).toBe('100%');
+            expect(renders).toBe(0);
+        } finally { await act(async () => release()); }
+    });
+
+    it('binds opaque web paint to the live material while preserving authored alpha and the clear content plane', async () => {
+        const { useHappierMaterialColorResolver } = await import('@happier-dev/plugin-ui/presentation');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
+        const { applyGlassDocumentPresentation } = await import('./glassDocumentPresentation');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const opaque = 'var(--fx33-opaque)', alpha = 'var(--fx33-alpha)';
+        document.documentElement.style.setProperty('--fx33-opaque', '#112233');
+        document.documentElement.style.setProperty('--fx33-alpha', 'rgba(17,34,51,0.25)');
+        function Reader() {
+            const resolve = useHappierMaterialColorResolver();
+            return React.createElement('MaterialPaint', { opaque: resolve(opaque, 'rgba(235,230,225,0.1)'),
+                alpha: resolve(alpha, 'rgba(235,230,225,0.1)'), plane: resolve(alpha, 'transparent'),
+                opaqueRgba: resolve('rgba(17,34,51,1)', 'rgba(235,230,225,0.1)') });
+        }
+        const child = <GlassSurface testID="material-plane" plane surfaceGroup="content" finishRole={null}><Reader /></GlassSurface>;
+        const screen = await renderScreen(child);
+        try {
+            for (const atmosphereBehind of ['none', 'wallpaper'] as const) {
+                for (const preset of ['solid', 'everywhere'] as const) {
+                    const settings = { glassSurfaceMaterials: glassPresetMaterials(preset) };
+                    const environment = { atmosphereBehind, desktopWindow: true, nativeWindowMaterialLive: true };
+                    const stop = applyGlassDocumentPresentation(document, settings, environment);
+                    try {
+                        await screen.update(<GlassMaterialSettingsProvider value={settings}><GlassRuntimeEnvironmentProvider value={environment}>{child}</GlassRuntimeEnvironmentProvider></GlassMaterialSettingsProvider>);
+                        const paint = screen.findByType('MaterialPaint').props;
+                        const variables = flattenTestStyle(screen.findHostByTestId('material-plane')?.props.style) as Record<string, string>;
+                        const painted = (color: string) => resolveBrowserMaterialPaint(color, variables);
+                        expect(painted(paint.opaque)).toBe(Color(preset === 'solid' ? '#112233' : 'rgba(235,230,225,0.1)').hexa());
+                        expect(paint.alpha).toBe(alpha);
+                        expect(painted(paint.alpha)).toBe('#11223340');
+                        expect(painted(paint.opaqueRgba)).toBe(painted(paint.opaque));
+                        expect(painted(paint.plane)).toBe(atmosphereBehind === 'wallpaper' ? '#00000000' : '#11223340');
+                    } finally { stop(); }
+                }
+            }
+        } finally {
+            document.documentElement.style.removeProperty('--fx33-opaque');
+            document.documentElement.style.removeProperty('--fx33-alpha');
+        }
+    });
+
+    it('retains an opened layer when the containing coat disappears without another glass plane', async () => {
+        const { HappierSurface } = await import('@happier-dev/plugin-ui/presentation');
+        const { renderThemeMaterialSurface, GlassOpenedLayer } = await import('./GlassSurface');
+        const scene = (coated: boolean) => <HappierSurface materialRole={coated ? 'card' : undefined} renderMaterialSurface={renderThemeMaterialSurface}>
+            <GlassOpenedLayer><DraftInput /></GlassOpenedLayer>
+        </HappierSurface>;
+        const screen = await renderScreen(scene(true));
+        const input = screen.findHostByTestId('draft');
+        await act(async () => { screen.changeTextByTestId('draft', 'keep the opened draft'); });
+        for (const coated of [false, true]) {
+            await screen.update(scene(coated));
+            const current = screen.findHostByTestId('draft');
+            expect(current?.props.value).toBe('keep the opened draft');
+            expect(current).toBe(input);
+        }
+    });
+
+    it('keeps widget state and controls when its card coat is hidden, inheriting the parent plane', async () => {
+        const { HappierWidgetFrame, useContainingHappierMaterialRole } = await import('@happier-dev/plugin-ui/presentation');
+        const { renderThemeMaterialSurface, useContainingGlassSurfaceGroup } = await import('./GlassSurface');
+        function Body() {
+            const role = useContainingHappierMaterialRole();
+            const group = useContainingGlassSurfaceGroup();
+            return <><DraftInput />{React.createElement('PlaneProbe', { role, group })}</>;
+        }
+        const scene = (frameStyle: 'card' | 'plain') => <GlassSurface surfaceGroup="floating" finishRole={null}>
+            <HappierWidgetFrame testID="widget" frameStyle={frameStyle} placement="board" title="Vitals"
+                renderMaterialSurface={renderThemeMaterialSurface} accessory={<DraftInput />}>
+                <Body />
+            </HappierWidgetFrame>
+        </GlassSurface>;
+        const screen = await renderScreen(scene('card'));
+        const [options, body] = screen.findAllByType('DraftInput');
+        act(() => { body!.props.onChangeText('edited'); options!.props.onChangeText('menu open'); });
+        for (const frameStyle of ['plain', 'card'] as const) {
+            await act(async () => screen.update(scene(frameStyle)));
+            expect(screen.findAllByType('DraftInput')).toEqual([options, body]);
+            expect(body!.props.value).toBe('edited');
+            expect(options!.props.value).toBe('menu open');
+            const role = frameStyle === 'plain' ? 'floating' : 'card';
+            expect(screen.findByType('PlaneProbe').props).toMatchObject({ role, group: role });
+            if (frameStyle === 'plain') {
+                const widget = screen.findHostByTestId('widget')!;
+                expect(widget.findAll(hasBackdrop)).toHaveLength(0);
+                const paint = widget.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true');
+                expect(paint).toHaveLength(1);
+                expect(flattenTestStyle(paint[0]!.props.style)?.backgroundColor).toBe('transparent');
+            }
+        }
+    });
+
     it('inherits a custom tint-only Elements coat without painting it again on a nested card', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -112,13 +277,14 @@ describe('web glass material', () => {
         expect(coats).toHaveLength(1);
         expect(screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string')).toHaveLength(1);
     });
-    it('gives Elements their own backing-dependent coat and no second blur or finish inside another card', async () => {
+    it('gives Elements their own opaque coat over a picture, with no blur and no second coat or finish inside another card', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
         const scene = (atmosphereBehind: 'wallpaper' | 'none') => <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
             <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind }}>
-                <GlassSurface surfaceGroup="content" finishRole={null}>
+                {/* The shell's content plane clears over the picture; Elements own their coat inside it. */}
+                <GlassSurface plane surfaceGroup="content" finishRole={null}>
                     <GlassSurface testID="card" surfaceGroup="card" nested finishRole="card" solidColor="#221c1c">
                         <GlassSurface testID="inner-card" surfaceGroup="card" nested finishRole="card"><DraftInput /></GlassSurface>
                     </GlassSurface>
@@ -126,9 +292,9 @@ describe('web glass material', () => {
             </GlassRuntimeEnvironmentProvider>
         </GlassMaterialSettingsProvider>;
         const screen = await renderScreen(scene('wallpaper'));
-        expect(screen.findAll(hasBackdrop)).toHaveLength(1);
-        const cardPaint = screen.findAll(hasBackdrop)[0]!;
-        expect(flattenTestStyle(cardPaint.props.style).backgroundColor).toContain('color-mix(in srgb,');
+        // In-flow Elements are the content layer: their coat, never a per-element blur (owner 2026-11-26).
+        expect(screen.findAll(hasBackdrop)).toHaveLength(0);
+        expect(screen.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style)?.backgroundColor === '#221c1c')).toHaveLength(1);
         expect(screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string')).toHaveLength(1);
         await act(async () => { screen.changeTextByTestId('draft', 'keep the web card draft'); });
         await screen.update(scene('none'));
@@ -136,7 +302,145 @@ describe('web glass material', () => {
         expect(screen.findHostByTestId('draft')?.props.value).toBe('keep the web card draft');
         expect(screen.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style)?.backgroundColor === '#221c1c')).toHaveLength(1);
     });
-    it('backs sidebar Elements with the sidebar plane: solid unless that plane is glass over a wallpaper', async () => {
+    // Owner 2026-11-20: the signed-out column's Elements stand on the welcome planet drawn inside the shell, not behind
+    // the window; they take their own group values there. Owner 2026-11-26: as the content layer they paint their coat
+    // without a blur, so the planet's dots and a dark button beside them never bleed into their edges.
+    it('coats Elements over an atmosphere scoped to a subtree with their own group values, unblurred, and keeps them solid under Reduce Transparency', async () => {
+        const { GlassRuntimeEnvironmentProvider, GlassAtmosphereScope } = await import('./glassRuntimeEnvironment');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const card = <GlassSurface testID="card" surfaceGroup="card" nested finishRole={null} solidColor="#fafafa">{null}</GlassSurface>;
+        const scene = (scoped: boolean, reduceTransparency = false) => <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
+            <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'none', reduceTransparency }}>
+                {scoped ? <GlassAtmosphereScope behind="band">{card}</GlassAtmosphereScope> : card}
+            </GlassRuntimeEnvironmentProvider>
+        </GlassMaterialSettingsProvider>;
+        const screen = await renderScreen(scene(true));
+        expect(screen.findAll(hasBackdrop)).toHaveLength(0);
+        const root = flattenTestStyle(screen.findHostByTestId('card')!.props.style) as Record<string, unknown>;
+        expect(Number.parseFloat(String(root['--happier-glass-card-opacity']))).toBeLessThan(100);
+        expect(screen.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style)?.backgroundColor === '#fafafa')).toHaveLength(1);
+        await screen.update(scene(false));
+        expect(screen.findAll(hasBackdrop)).toHaveLength(0);
+        await screen.update(scene(true, true));
+        expect(screen.findAll(hasBackdrop)).toHaveLength(0);
+        expect(screen.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style)?.backgroundColor === '#fafafa')).toHaveLength(1);
+    });
+    // Owner 2026-11-16 (desktop app, light): the frosted composer showed ink ramps along its edges, while menus,
+    // whose frosted layer is shaped by a clip, stayed clean. Every frosted layer takes that clip.
+    it('shapes a frosted composer\'s material by its own rounded clip, as floating glass is shaped', async () => {
+        const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
+            <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'wallpaper' }}>
+                <GlassSurface plane surfaceGroup="content" finishRole={null}>
+                    <GlassSurface testID="composer" surfaceGroup="card" nested finishRole="composer" style={{ borderRadius: 14, borderWidth: 1 }}>{null}</GlassSurface>
+                </GlassSurface>
+            </GlassRuntimeEnvironmentProvider>
+        </GlassMaterialSettingsProvider>);
+        const frosted = screen.findAll(hasBackdrop);
+        expect(frosted).toHaveLength(1);
+        // The layer fills the padding box, so its clip follows the inner radius; nothing reaches past an in-flow surface.
+        const style = flattenTestStyle(frosted[0]!.props.style) as Record<string, unknown>;
+        expect(String(style.clipPath)).toBe('inset(0px 0px 0px 0px round 13px 13px 13px 13px)');
+        expect([style.left ?? 0, style.top ?? 0, style.right ?? 0, style.bottom ?? 0]).toEqual([0, 0, 0, 0]);
+    });
+    // Owner 2026-11-26 (desktop app): small in-page controls beside a dark button took that button's colour at their
+    // edges, because their frost sampled it. In-flow Elements are the content layer (Apple HIG: glass belongs to the
+    // floating controls layer, never glass on glass): they paint their coat without a backdrop blur, opaque, so over
+    // the plain page they show exactly the paint their frost landed on. Floating glass keeps its blur and only its
+    // software-compositor reach; nothing reaches past every edge.
+    it('paints in-flow Elements without a backdrop blur and keeps floating glass frosted, reaching only its right and bottom', async () => {
+        const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const { glassElementsCoatColor } = await import('./glassSurfacePaint');
+        const { lightTheme, darkTheme } = await import('@/theme');
+        for (const dark of [false, true]) for (const atmosphereBehind of ['none', 'wallpaper'] as const) {
+            themeMode.dark = dark;
+            const theme = dark ? darkTheme : lightTheme;
+            const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
+                <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind }}>
+                    <GlassSurface plane surfaceGroup="content" finishRole={null}>
+                        <GlassSurface testID="card" surfaceGroup="card" nested finishRole="card" solidColor={theme.colors.surface.sectionTint} style={{ borderRadius: 14, borderWidth: 1 }}>{null}</GlassSurface>
+                        <GlassSurface testID="control" surfaceGroup="card" controlEdge style={{ borderRadius: 22 }}>{null}</GlassSurface>
+                    </GlassSurface>
+                    <GlassSurface testID="popover" surfaceGroup="floating" style={{ borderRadius: 12 }}>{null}</GlassSurface>
+                </GlassRuntimeEnvironmentProvider>
+            </GlassMaterialSettingsProvider>);
+            try {
+                const root = (id: string) => screen.findAll(node => typeof node.type === 'string' && node.props.testID === id)[0]!;
+                const paintOf = (id: string) => root(id).findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')[0]!;
+                const layer = (id: string) => (flattenTestStyle(paintOf(id).props.style) ?? {}) as Record<string, unknown>;
+                for (const id of ['card', 'control']) {
+                    expect(hasBackdrop(paintOf(id))).toBe(false);
+                    const style = layer(id);
+                    expect([style.left, style.top, style.right, style.bottom, style.clipPath].filter(value => value !== undefined && value !== 0)).toEqual([]);
+                    expect(style.pointerEvents).toBe('none');
+                }
+                // The card shows the paint its frost landed on over the plain page: its sheet tint over the page. Over the
+                // picture that paint is opaque, so the dots behind it never show through.
+                const card = Color(resolveBrowserMaterialPaint(layer('card').backgroundColor as string, flattenTestStyle(root('card').props.style) as Record<string, string>));
+                if (atmosphereBehind === 'wallpaper') expect(card.alpha()).toBe(1);
+                const seen = Color(theme.colors.surface.base).mix(card.alpha(1), card.alpha()).rgb().array();
+                const ground = Color(glassElementsCoatColor(theme.colors.surface.sectionTint, theme.colors.surface.base)).rgb().array();
+                seen.forEach((value, channel) => expect(Math.abs(value - ground[channel]!)).toBeLessThanOrEqual(1));
+                // Floating glass keeps its frost, reaching past its right and bottom edges only, clipped back to its box.
+                const popover = layer('popover');
+                expect(hasBackdrop(paintOf('popover'))).toBe(true);
+                expect([popover.left ?? 0, popover.top ?? 0]).toEqual([0, 0]);
+                expect(-Number(popover.right)).toBeGreaterThanOrEqual(96);
+                expect(popover.bottom).toBe(popover.right);
+                expect(popover.clipPath).toBe(`inset(0px ${-Number(popover.right)}px ${-Number(popover.bottom)}px 0px round 12px 12px 12px 12px)`);
+            } finally { await screen.unmount(); }
+        }
+    });
+    it('frosts Auto reading surfaces over a shown background and retains drafts through opaque overrides', async () => {
+        const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const { darkTheme, lightTheme } = await import('@/theme');
+        type Environment = import('./glassMaterial').GlassMaterialEnvironment;
+        const scene = (environment: Environment, preset: 'auto' | 'solid' = 'auto') =>
+            <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials(preset) }}>
+                <GlassRuntimeEnvironmentProvider value={environment}>
+                    <GlassSurface plane surfaceGroup="content" atmosphereCoat="reading" finishRole={null}>
+                        <DraftInput />
+                    </GlassSurface>
+                </GlassRuntimeEnvironmentProvider>
+            </GlassMaterialSettingsProvider>;
+        const screen = await renderScreen(scene({ atmosphereBehind: 'wallpaper' }));
+        const draft = screen.findHostByTestId('draft');
+        await act(async () => { screen.changeTextByTestId('draft', 'keep the reading draft'); });
+        for (const dark of [false, true]) {
+            themeMode.dark = dark;
+            const theme = dark ? darkTheme : lightTheme;
+            for (const atmosphereBehind of ['band', 'wallpaper'] as const) {
+                const environment = { atmosphereBehind };
+                for (const state of [
+                    { environment, preset: 'auto', opacity: dark ? 0.66 : 0.56 },
+                    { environment, preset: 'solid', opacity: 1 },
+                    { environment: { ...environment, reduceTransparency: true }, preset: 'auto', opacity: 1 },
+                    { environment, preset: 'auto', opacity: dark ? 0.66 : 0.56 },
+                ] as const) {
+                    await screen.update(scene(state.environment, state.preset));
+                    const paint = screen.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true');
+                    expect(paint).toHaveLength(1);
+                    const style = flattenTestStyle(paint[0]!.props.style);
+                    expect(style?.backgroundColor).toBe(
+                        'color-mix(in srgb, ' + theme.colors.surface.base + ' ' + state.opacity * 100 + '%, transparent)',
+                    );
+                    expect(screen.findAll(hasBackdrop)).toHaveLength(state.opacity < 1 ? 1 : 0);
+                    expect(screen.findHostByTestId('draft')).toBe(draft);
+                    expect(draft?.props.value).toBe('keep the reading draft');
+                    expect(backdropAncestors(draft!)).toHaveLength(0);
+                }
+            }
+        }
+    });
+
+    it('never blurs sidebar or page Elements, whatever backs them, and keeps their drafts across backings', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
@@ -153,18 +457,16 @@ describe('web glass material', () => {
         const cardBackdrops = (screen: Awaited<ReturnType<typeof renderScreen>>) => ['sidebar-group', 'home-card']
             .flatMap(testID => screen.findHostByTestId(testID)!.findAll(hasBackdrop));
         const screen = await renderScreen(scene('band'));
-        // The Home card has the band behind it; the sidebar group sits on the sidebar plane, which the band never reaches.
-        expect(cardBackdrops(screen)).toHaveLength(1);
+        // The Home card has the band behind it, the sidebar group the sidebar plane: neither blurs (owner 2026-11-26).
+        expect(cardBackdrops(screen)).toHaveLength(0);
         expect(screen.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style)?.backgroundColor === '#ffffff')).toHaveLength(1);
         await act(async () => { screen.changeTextByTestId('draft', 'keep the sidebar draft'); });
         await screen.update(scene('wallpaper'));
-        expect(cardBackdrops(screen)).toHaveLength(2);
+        expect(cardBackdrops(screen)).toHaveLength(0);
         expect(screen.findHostByTestId('draft')?.props.value).toBe('keep the sidebar draft');
-        // Auto: a shown wallpaper is backing for the browser sidebar too (owner ruling 2026-10-23), so it backs both groups.
         await screen.update(scene('wallpaper', 'auto'));
-        expect(cardBackdrops(screen)).toHaveLength(2);
+        expect(cardBackdrops(screen)).toHaveLength(0);
         expect(screen.findHostByTestId('draft')?.props.value).toBe('keep the sidebar draft');
-        // Solid keeps the sidebar and its Elements opaque, so the wallpaper backs nothing in it.
         await screen.update(scene('wallpaper', 'solid'));
         expect(cardBackdrops(screen)).toHaveLength(0);
         expect(screen.findHostByTestId('draft')?.props.value).toBe('keep the sidebar draft');
@@ -188,7 +490,8 @@ describe('web glass material', () => {
         // A card on the page keeps its card fill.
         expect(paints).toContain(darkTheme.colors.edge.cardFill);
     });
-    it('resolves backed Elements and floating glass over the plain page to their solid paint, and compresses a bright picture', async () => {
+    // The composer is the one Element that still frosts (it floats over its transcript): it carries the Elements solve.
+    it('keeps the composer fixed point and dark floating page coat, and compresses a bright picture', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials, resolveGlassSurfaceMaterial } = await import('./glassMaterial');
@@ -204,7 +507,7 @@ describe('web glass material', () => {
                 const settings = { glassSurfaceMaterials: glassPresetMaterials('auto'), glassTintIntensity: 50 };
                 const screen = await renderScreen(<GlassMaterialSettingsProvider value={settings}>
                     <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind }}>
-                        <GlassSurface surfaceGroup={group} finishRole={null} solidColor={solid}><DraftInput /></GlassSurface>
+                        <GlassSurface surfaceGroup={group} finishRole={group === 'card' ? 'composer' : null} solidColor={solid}><DraftInput /></GlassSurface>
                     </GlassRuntimeEnvironmentProvider>
                 </GlassMaterialSettingsProvider>);
                 const style = flattenTestStyle(screen.findAll(hasBackdrop)[0]!.props.style) as Record<string, string>;
@@ -218,7 +521,9 @@ describe('web glass material', () => {
                     : Number(paintedPercent) / 100;
                 const rgb = (value: string) => Color(value).rgb().array().slice(0, 3) as unknown as [number, number, number];
                 const over = (backdrop: [number, number, number]) => renderGlassOver({ filter: style.backdropFilter!, coat: rgb(coat!), opacity, backdrop });
-                over(rgb(theme.colors.surface.base)).forEach((value, channel) => expect(Math.abs(value - rgb(solid)[channel]!)).toBeLessThanOrEqual(1));
+                // Owner 2026-12-03: dark floating glass uses the page coat instead of the fixed-point lift.
+                if (theme.dark && group === 'floating') expect(rgb(coat!)).toEqual(rgb(theme.colors.surface.base));
+                else over(rgb(theme.colors.surface.base)).forEach((value, channel) => expect(Math.abs(value - rgb(solid)[channel]!)).toBeLessThanOrEqual(1));
                 if (theme.dark && atmosphereBehind === 'band') {
                     // The balloons' bright sky stays legible under white ink, with its warm hue kept.
                     const sky = over([193, 146, 143]);
@@ -243,7 +548,7 @@ describe('web glass material', () => {
         ] as const) {
             const screen = await renderScreen(<GlassMaterialSettingsProvider value={settings}>
                 <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind }}>
-                    <GlassSurface testID="glass" surfaceGroup={group} finishRole={null}><DraftInput /></GlassSurface>
+                    <GlassSurface testID="glass" surfaceGroup={group} finishRole={group === 'card' ? 'composer' : null}><DraftInput /></GlassSurface>
                 </GlassRuntimeEnvironmentProvider>
             </GlassMaterialSettingsProvider>);
             const override = secondaryOverride(screen.findHostByTestId('glass'));
@@ -352,13 +657,19 @@ describe('web glass material', () => {
         const { darkTheme, lightTheme } = await import('@/theme');
         const rgb = (value: string) => Color(value).rgb().array().slice(0, 3) as unknown as [number, number, number];
         const toneOf = (backdrop: [number, number, number]) => { const l = Color.rgb(backdrop).luminosity(); return { dark: l, light: l, focus: l }; };
+        const { resolveGlassReadingCoatOpacity } = await import('./glassMaterial');
+        const throughReadingCoat = (theme: typeof darkTheme | typeof lightTheme, picture: readonly number[]) => {
+            const coat = resolveGlassReadingCoatOpacity({ glassSurfaceMaterials: glassPresetMaterials('auto') }, { atmosphereBehind: 'wallpaper' }, theme.dark);
+            const page = rgb(theme.colors.surface.base);
+            return picture.map((value, channel) => page[channel]! * coat + value * (1 - coat));
+        };
         // Ship by Moonlight under the light theme; the bright band of Dune grass under the dark theme.
         for (const [theme, backdrop] of [[lightTheme, [22, 28, 44]], [darkTheme, [200, 145, 153]]] as const) {
             themeMode.dark = theme.dark;
             const paintOver = async (settings: Record<string, unknown>, tone: ReturnType<typeof toneOf> | undefined, group: 'card' | 'floating') => {
                 const screen = await renderScreen(<GlassMaterialSettingsProvider value={settings}>
                     <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'wallpaper', atmosphereTone: tone }}>
-                        <GlassSurface surfaceGroup={group} finishRole={null} solidColor={group === 'card' ? theme.colors.edge.cardFill : theme.colors.edge.floatingFill}><DraftInput /></GlassSurface>
+                        <GlassSurface surfaceGroup={group} finishRole={group === 'card' ? 'composer' : null} solidColor={group === 'card' ? theme.colors.edge.cardFill : theme.colors.edge.floatingFill}><DraftInput /></GlassSurface>
                     </GlassRuntimeEnvironmentProvider>
                 </GlassMaterialSettingsProvider>);
                 const style = flattenTestStyle(screen.findAll(hasBackdrop)[0]!.props.style) as Record<string, string>;
@@ -377,14 +688,17 @@ describe('web glass material', () => {
             for (const group of ['card', 'floating'] as const) {
                 // The default look: Auto at the default tint.
                 const style = await paintOver({ glassSurfaceMaterials: glassPresetMaterials('auto') }, toneOf([...backdrop]), group);
-                const glass = glassOf(style, backdrop, group);
+                // A card stands on the page's reading coat, so its glass sees the picture through it; floating surfaces see it bare.
+                const glass = glassOf(style, group === 'card' ? throughReadingCoat(theme, backdrop) : backdrop, group);
                 const ink = rgb(theme.colors.text.primary);
                 const faint = ink.map((value, channel) => value * GLASS_BACKED_FAINT_INK_SHARE + glass[channel]! * (1 - GLASS_BACKED_FAINT_INK_SHARE)) as [number, number, number];
                 expect(glassContrastRatio(ink, glass)).toBeGreaterThanOrEqual(4.5);
                 expect(glassContrastRatio(faint, glass)).toBeGreaterThanOrEqual(3);
                 // Over the plain page the same glass still lands on its solid paint.
                 const solid = group === 'card' ? theme.colors.edge.cardFill : theme.colors.edge.floatingFill;
-                glassOf(style, rgb(theme.colors.surface.base), group).forEach((value, channel) => expect(Math.abs(value - Color(solid).rgb().array()[channel]!)).toBeLessThanOrEqual(2));
+                if (!theme.dark || group !== 'floating') {
+                    glassOf(style, rgb(theme.colors.surface.base), group).forEach((value, channel) => expect(Math.abs(value - Color(solid).rgb().array()[channel]!)).toBeLessThanOrEqual(2));
+                }
             }
             // A person's own glass applies exactly as set: the measured picture changes nothing.
             const custom = { glassSurfaceMaterials: Object.fromEntries(GLASS_SURFACE_GROUPS.map(group => [group, { blur: 'regular', opacity: 0.1 }])) };
@@ -403,7 +717,7 @@ describe('web glass material', () => {
         const l = Color.rgb(backdrop).luminosity();
         const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
             <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'wallpaper', atmosphereTone: { dark: l, light: l, focus: l } }}>
-                <GlassSurface surfaceGroup="card" finishRole={null} solidColor={darkTheme.colors.edge.cardFill}><DraftInput /></GlassSurface>
+                <GlassSurface surfaceGroup="card" finishRole="composer" solidColor={darkTheme.colors.edge.cardFill}><DraftInput /></GlassSurface>
             </GlassRuntimeEnvironmentProvider>
         </GlassMaterialSettingsProvider>);
         const style = flattenTestStyle(screen.findAll(hasBackdrop)[0]!.props.style) as Record<string, string>;
@@ -413,7 +727,12 @@ describe('web glass material', () => {
         const opacity = painted === undefined
             ? resolveGlassSurfaceMaterial({ glassSurfaceMaterials: glassPresetMaterials('auto') }, 'card', { atmosphereBehind: 'wallpaper' }).material.opacity
             : Number(painted) / 100;
-        const glass = renderGlassOver({ filter: style.backdropFilter!, coat, opacity, backdrop });
+        // The card stands on the page's reading coat: its glass sees the picture through it.
+        const { resolveGlassReadingCoatOpacity } = await import('./glassMaterial');
+        const readingCoat = resolveGlassReadingCoatOpacity({ glassSurfaceMaterials: glassPresetMaterials('auto') }, { atmosphereBehind: 'wallpaper' }, true);
+        const page = rgb(darkTheme.colors.surface.base);
+        const seen = backdrop.map((value, channel) => page[channel]! * readingCoat + value * (1 - readingCoat)) as [number, number, number];
+        const glass = renderGlassOver({ filter: style.backdropFilter!, coat, opacity, backdrop: seen });
         // The control's fill on glass is the material's translucent inner fill.
         const fill = Color(darkTheme.colors.surface.selected);
         const control = glass.map((value, channel) => fill.rgb().array()[channel]! * fill.alpha() + value * (1 - fill.alpha())) as [number, number, number];
@@ -487,7 +806,9 @@ describe('web glass material', () => {
             standardCleanup();
         }
     });
-    it('gives panels (dialogs and anchored panels) the page at a heavy coat at Subtle, landing on the floating paint over a plain page, while menus keep their hair of tint', async () => {
+    // Owner 2026-12-06 amends 12-03 for panels only: a dark flow sheet or dialog lands on its floating paint over the plain
+    // page (deploy-flow-final: 41 on a 22 page), while menus and popovers keep the page coat.
+    it('lands dark core and plugin panels on the floating paint at Subtle while menus keep the page at their hair of tint', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
         const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
@@ -506,11 +827,10 @@ describe('web glass material', () => {
             return { filter: style.backdropFilter!, coat: mix ? rgb(mix[1]!) : null, opacity: mix ? Number(mix[2]) / 100 : null };
         };
         const page = rgb(darkTheme.colors.surface.base);
-        // A dialog declares the panel role on the material; an anchored panel declares it on the floating overlay.
+        // A dialog declares the panel role on the material. Anchored popovers are glass like menus (owner, 2026-11-11).
         for (const panel of [
             await paint(<GlassSurface surfaceGroup="floating" floatingRole="panel"><DraftInput /></GlassSurface>),
-            await paint(<FloatingOverlay role="panel" scrollEnabled={false}><DraftInput /></FloatingOverlay>),
-            // A plugin's anchored panel reaches the same owner through the public material request.
+            // A plugin's panel reaches the same owner through the public material request.
             await paint(<HappierSurface materialRole="floating" floatingRole="panel" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
         ]) {
             expect(panel.opacity).toBeGreaterThanOrEqual(0.5);
@@ -522,7 +842,76 @@ describe('web glass material', () => {
             await paint(<GlassSurface surfaceGroup="floating"><DraftInput /></GlassSurface>),
             await paint(<FloatingOverlay scrollEnabled={false}><DraftInput /></FloatingOverlay>),
             await paint(<HappierSurface materialRole="floating" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
-        ]) expect(menu.opacity === null || menu.opacity <= 0.07).toBe(true);
+        ]) {
+            expect(menu.opacity === null || menu.opacity <= 0.07).toBe(true);
+            if (menu.coat) expect(menu.coat).toEqual(page);
+        }
+    });
+    it('keeps a light sheet hairline at least as distinct on a glass dialog as on its page, with the same dark sheet paint', async () => {
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const { renderThemeMaterialSurface } = await import('./GlassSurface');
+        const { HappierPageSheet } = await import('@happier-dev/plugin-ui/presentation');
+        const { projectPluginUiHostPalette } = await import('@/components/plugins/surfaces/pluginUiThemeProjection');
+        const { lightTheme, darkTheme } = await import('@/theme');
+        const settings = { glassSurfaceMaterials: glassPresetMaterials('auto') };
+        const paintOver = (paint: string, backdrop: readonly [number, number, number], filter = '') => {
+            const color = Color(resolveBrowserMaterialPaint(paint));
+            return renderGlassOver({ filter, coat: [color.red(), color.green(), color.blue()], opacity: color.alpha(), backdrop });
+        };
+
+        for (const theme of [darkTheme, lightTheme]) {
+            themeMode.dark = theme.dark;
+            const colors = projectPluginUiHostPalette(theme);
+            const drawSheet = (id: string) => <HappierPageSheet testID={id} colors={colors} renderMaterialSurface={renderThemeMaterialSurface}>
+                <DraftInput />
+            </HappierPageSheet>;
+            const screen = await renderScreen(<GlassMaterialSettingsProvider value={settings}>
+                {drawSheet('page-sheet')}
+                <GlassSurface testID="glass-dialog" surfaceGroup="floating" floatingRole="panel">
+                    {drawSheet('dialog-sheet')}
+                </GlassSurface>
+                <GlassSurface surfaceGroup="floating" floatingRole="panel" enabled={false}>
+                    {drawSheet('solid-dialog-sheet')}
+                </GlassSurface>
+            </GlassMaterialSettingsProvider>);
+            try {
+                const readSheet = (id: string) => {
+                    const root = screen.findHostByTestId(id)!;
+                    const edge = flattenTestStyle(root.props.style);
+                    const backing = root.findAll((node) => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true');
+                    expect(backing).toHaveLength(1);
+                    const material = flattenTestStyle(backing[0]!.props.style);
+                    expect(Number(edge.borderWidth)).toBeGreaterThan(0);
+                    return { border: String(edge.borderColor), lip: String(edge.borderBottomColor), fill: String(material.backgroundColor) };
+                };
+                const page = readSheet('page-sheet');
+                const sheet = readSheet('dialog-sheet');
+                expect(readSheet('solid-dialog-sheet')).toEqual(page);
+
+                if (theme.dark) {
+                    expect(sheet).toEqual(page);
+                    continue;
+                }
+
+                const dialog = screen.findHostByTestId('glass-dialog')!;
+                const glassPaint = flattenTestStyle(dialog.findAll(hasBackdrop)[0]!.props.style);
+                expect(glassPaint.backdropFilter).toBeTruthy();
+                // The captured dialog sits over dimmed white page chrome. The two paints layer like
+                // the browser: the hairline on the dialog coat, the coat on the blurred page.
+                const plainPage = Color(theme.colors.surface.base);
+                const pageGround = [plainPage.red(), plainPage.green(), plainPage.blue()] as const;
+                const dialogGround = paintOver(String(glassPaint.backgroundColor), [224, 224, 224], String(glassPaint.backdropFilter));
+                expect(glassContrastRatio(paintOver(sheet.border, dialogGround), dialogGround))
+                    .toBeGreaterThanOrEqual(glassContrastRatio(paintOver(page.border, pageGround), pageGround));
+                expect(glassContrastRatio(paintOver(sheet.lip, dialogGround), dialogGround))
+                    .toBeGreaterThanOrEqual(glassContrastRatio(paintOver(page.lip, pageGround), pageGround));
+                expect(glassContrastRatio(paintOver(sheet.fill, dialogGround), dialogGround))
+                    .toBeGreaterThan(glassContrastRatio(paintOver(page.fill, pageGround), pageGround));
+            } finally {
+                await screen.unmount();
+            }
+        }
     });
     it('gives a menu opened over a live picture the panel coat (the glass owner decides it for every floating surface there), so its ink stays legible over arbitrary pixels', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -607,14 +996,14 @@ describe('web glass material', () => {
         for (const group of ['card', 'floating'] as const) {
             const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
                 <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'band' }}>
-                    <GlassSurface surfaceGroup={group} finishRole={null} solidColor="var(--colors-edge-card-fill)"><DraftInput /></GlassSurface>
+                    <GlassSurface surfaceGroup={group} finishRole={group === 'card' ? 'composer' : null} solidColor="var(--colors-edge-card-fill)"><DraftInput /></GlassSurface>
                 </GlassRuntimeEnvironmentProvider>
             </GlassMaterialSettingsProvider>);
             expect(screen.findAll(hasBackdrop)).toHaveLength(1);
             standardCleanup();
         }
     });
-    it('coats a page sheet over a backdrop with the page it stands for, not its whisper of tint', async () => {
+    it('paints a page sheet over a backdrop as the page it stands for, not its whisper of tint', async () => {
         themeMode.dark = true;
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -626,18 +1015,57 @@ describe('web glass material', () => {
             </GlassRuntimeEnvironmentProvider>
         </GlassMaterialSettingsProvider>;
         const screen = await renderScreen(scene('wallpaper'));
-        const paint = flattenTestStyle(screen.findAll(hasBackdrop)[0]!.props.style).backgroundColor as string;
-        // The sheet stands for its tint over the dark page (#1B1919): over that page the glass resolves to it.
-        const coat = /color-mix\(in srgb, (rgba?\([^)]*\)|#[0-9a-f]+) /i.exec(paint)?.[1];
-        const over = renderGlassOver({ filter: flattenTestStyle(screen.findAll(hasBackdrop)[0]!.props.style).backdropFilter as string,
-            coat: Color(coat!).rgb().array().slice(0, 3) as unknown as [number, number, number], opacity: glassPresetMaterials('auto').card.opacity, backdrop: [27, 25, 25] });
-        over.forEach((value, channel) => expect(Math.abs(value - [30, 28, 28][channel]!)).toBeLessThanOrEqual(1));
+        expect(screen.findAll(hasBackdrop)).toHaveLength(0);
+        const layer = screen.findHostByTestId('page-sheet')!.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')[0]!;
+        const paint = flattenTestStyle(layer.props.style).backgroundColor as string;
+        // The sheet stands for its tint over the dark page (#1B1919), and paints exactly that, opaque, over the picture.
+        const painted = Color(paint);
+        expect(painted.alpha()).toBe(1);
+        painted.rgb().array().forEach((value, channel) => expect(Math.abs(value - [30, 28, 28][channel]!)).toBeLessThanOrEqual(1));
         expect(paint).not.toContain(sectionTint);
         await act(async () => { screen.changeTextByTestId('draft', 'keep the sheet draft'); });
         await screen.update(scene('none'));
         expect(screen.findAll(hasBackdrop)).toHaveLength(0);
         expect(screen.findAll(node => typeof node.type === 'string' && flattenTestStyle(node.props.style)?.backgroundColor === sectionTint)).toHaveLength(1);
         expect(screen.findHostByTestId('draft')?.props.value).toBe('keep the sheet draft');
+    });
+    it('keeps white labels readable when the browser skips a near-black floating backdrop filter', async () => {
+        const { lightTheme } = await import('@/theme');
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials, readGlassTintedMaterials, resolveGlassBackdropMap } = await import('./glassMaterial');
+        const { resolveGlassPresentationVariables } = await import('./glassDocumentPresentation');
+        const settings = { glassSurfaceMaterials: glassPresetMaterials('auto') };
+        const page = lightTheme.colors.surface.base;
+        const ink = lightTheme.colors.text.primary;
+        const rgb = (color: ReturnType<typeof Color>): [number, number, number] => [color.red(), color.green(), color.blue()];
+        const white: [number, number, number] = [255, 255, 255];
+        const black: [number, number, number] = [0, 0, 0];
+        for (const solid of ['#000000', '#090909']) {
+            const screen = await renderScreen(<GlassMaterialSettingsProvider value={settings}>
+                <GlassSurface surfaceGroup="floating" solidColor={solid} finishRole={null}><DraftInput /></GlassSurface>
+            </GlassMaterialSettingsProvider>);
+            const [layer] = screen.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true');
+            const background = flattenTestStyle(layer!.props.style)?.backgroundColor;
+            const paint = Color(resolveBrowserMaterialPaint(String(background), resolveGlassPresentationVariables(settings, {})));
+            const unfiltered = renderGlassOver({ filter: '', coat: rgb(paint), opacity: paint.alpha(), backdrop: white });
+            expect(glassContrastRatio(white, unfiltered)).toBeGreaterThanOrEqual(4.5);
+
+            const map = resolveGlassBackdropMap(settings, 'floating', false, {}, { page, solid, ink })!;
+            const opacity = map.opacity ?? readGlassTintedMaterials(settings).floating.opacity;
+            if (solid === '#000000') {
+                expect({ tone: map.tone, coat: map.coat, opacity }).toMatchInlineSnapshot(`
+                  {
+                    "coat": "rgb(0, 0, 0)",
+                    "opacity": 0.85,
+                    "tone": "brightness(0) saturate(1.05)",
+                  }
+                `);
+            }
+            const filtered = renderGlassOver({ filter: map.tone, coat: rgb(Color(map.coat!)), opacity, backdrop: white });
+            expect(unfiltered.map(Math.round)).toEqual(filtered.map(Math.round));
+            expect(renderGlassOver({ filter: map.tone, coat: rgb(Color(map.coat!)), opacity, backdrop: black })).toEqual(filtered);
+            standardCleanup();
+        }
     });
     it('tones the floating backdrop for legible defaults while custom and solid keep their authored material', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -709,13 +1137,11 @@ describe('web glass material', () => {
     });
     it('flattens toolbar, floating and circular primary finish through their canonical focus state without removing their authored fill', async () => {
         const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
-        const { FAB } = await import('@/components/ui/buttons/FAB');
         const { PrimaryCircleIconButton } = await import('@/components/ui/buttons/PrimaryCircleIconButton');
         const { lightTheme } = await import('@/theme');
         const finishInk = lightTheme.colors.edge.primaryFinishGradient!.colors[0];
         const fixtures = [
             <ToolbarButton label="Continue" tone="primary" onPress={() => {}} accessibilityLabel="focus action" />,
-            <FAB onPress={() => {}} accessibilityLabel="focus action" />,
             <PrimaryCircleIconButton active onPress={() => {}} accessibilityLabel="focus action"><React.Fragment /></PrimaryCircleIconButton>,
         ];
         for (const fixture of fixtures) {
@@ -731,13 +1157,12 @@ describe('web glass material', () => {
             document.dispatchEvent(new browser.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
             await act(async () => { target.props.onFocus?.({ target: browserTarget, nativeEvent: {} }); });
             expect(finishPaints()).toHaveLength(0);
-            if (fixture.type === FAB || fixture.type === PrimaryCircleIconButton) expect(paints()).toHaveLength(1);
+            if (fixture.type === PrimaryCircleIconButton) expect(paints()).toHaveLength(1);
             await screen.unmount();
         }
     });
     it('keeps declared-void toolbar, floating and circle callbacks actionable when JavaScript returns an unresolved promise', async () => {
         const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
-        const { FAB } = await import('@/components/ui/buttons/FAB');
         const { PrimaryCircleIconButton } = await import('@/components/ui/buttons/PrimaryCircleIconButton');
         const { lightTheme } = await import('@/theme');
         const finishInk = lightTheme.colors.edge.primaryFinishGradient!.colors[0];
@@ -746,7 +1171,6 @@ describe('web glass material', () => {
         const callback = vi.fn(() => pending);
         const fixtures = [
             <ToolbarButton label="Continue" tone="primary" onPress={callback} accessibilityLabel="void action" />,
-            <FAB onPress={callback} accessibilityLabel="void action" />,
             <PrimaryCircleIconButton active onPress={callback} accessibilityLabel="void action"><React.Fragment /></PrimaryCircleIconButton>,
         ];
         try {
@@ -785,7 +1209,8 @@ describe('web glass material', () => {
         for (const paint of paints) expect(String(flattenTestStyle(paint.props.style)?.backgroundColor)).toMatch(/--happier-glass-floating-background-color|^color-mix\(/);
         expect(screen.findHostByTestId('dock')?.findAll(node => node.props.children === 'Cancel')).not.toHaveLength(0);
     });
-    it('keeps the independent selection rail on its authored inverse fill with one floating finish', async () => {
+    // The selection bar floats on glass like the tab bar and menus (owner 2026-11-29, lab D3); only its primary verb is inverted.
+    it('paints the independent selection rail on the floating glass with one floating finish', async () => {
         const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -793,35 +1218,14 @@ describe('web glass material', () => {
         const { lightTheme } = await import('@/theme');
         const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ desktopWindow: true, nativeWindowMaterialLive: true }}>
             <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('everywhere') }}>
-                <SelectionActionBar visible label="2 selected" actions={[]} dismiss={{ label: 'Clear selection', onPress: () => {} }} />
+                <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessions} visible label="2 selected" actions={[]} dismiss={{ label: 'Clear selection', onPress: () => {} }} />
             </GlassMaterialSettingsProvider>
         </GlassRuntimeEnvironmentProvider>);
         const paints = screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string');
         expect(paints).toHaveLength(1);
         const background = String(flattenTestStyle(paints[0]!.props.style)?.backgroundColor);
-        expect(background).toContain('color-mix(in srgb,');
-        expect(background).toContain(lightTheme.colors.button.primary.background);
-    });
-    it('gives the browser marking tray one floating coat and retains an edited comment through material tier changes', async () => {
-        const { AnnotationEditorOverlay } = await import('@/components/browser/annotation/AnnotationEditorOverlay');
-        function Editor() {
-            const [comment, setComment] = React.useState('');
-            return <AnnotationEditorOverlay testID="anno" captureCapability={{ available: true, fidelity: 'nativeCallback' }} markCount={0} marks={[]} comment={comment} onCommentChange={setComment}
-                onSelectElement={() => {}} onAddRegion={() => {}} onAddStroke={() => {}} onRemoveMark={() => {}} onAttach={() => {}} onCancel={() => {}} />;
-        }
-        const screen = await renderScreen(<Editor />);
-        const toolbar = () => screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'toolbar')[0]!;
-        const paints = () => toolbar().findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string');
-        // Attach/Cancel own their button roles; only the direct tray plane is floating.
-        expect(toolbar().children.filter(child => typeof child === 'object' && typeof flattenTestStyle(child.props.style)?.backgroundImage === 'string')).toHaveLength(1);
-        await act(async () => { screen.changeTextByTestId('anno-comment', 'keep the comment'); });
-        const field = screen.findHostByTestId('anno-comment');
-        for (const preset of ['solid', 'auto'] as const) {
-            act(() => storage.setState({ settings: { ...storage.getState().settings, ...resolvePreset(storage.getState().settings, preset) } }));
-            expect(screen.findHostByTestId('anno-comment')).toBe(field);
-            expect(screen.findHostByTestId('anno-comment')?.props.value).toBe('keep the comment');
-            expect(paints().length).toBeGreaterThanOrEqual(1);
-        }
+        expect(background).toMatch(/--happier-glass-floating-background-color|^color-mix\(/);
+        expect(Color(resolveBrowserMaterialPaint(background)).hexa()).not.toBe(Color(lightTheme.colors.button.primary.background).hexa());
     });
     it('paints a surface opened over a translucent dialog (a field\'s choices) on its own floating paint, even when it asks to be nested', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -849,6 +1253,44 @@ describe('web glass material', () => {
             expect(hasBackdrop(paint)).toBe(false);
         }
     });
+    it('frosts a floating surface to its edges where a software compositor stops the backdrop short of them', async () => {
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        // Software-composited Chrome (QA browsers, machines without a GPU) frosts ~96 device px short of the right and
+        // bottom edges above 1x device scale (FIN 11-13: list rows read through a popover at 200 % text).
+        const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('everywhere') }}>
+            <GlassSurface testID="popover" surfaceGroup="floating" style={{ borderRadius: 12 }}>{null}</GlassSurface>
+            <GlassSurface testID="card" surfaceGroup="card" style={{ borderRadius: 12 }}>{null}</GlassSurface>
+        </GlassMaterialSettingsProvider>);
+        const layer = (id: string) => flattenTestStyle(screen.findAll(node => typeof node.type === 'string' && node.props.testID === id)[0]!
+            .findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')[0]!.props.style) ?? {};
+        const popover = layer('popover');
+        const reachRight = -Number(popover.right);
+        const reachBottom = -Number(popover.bottom);
+        expect(reachRight).toBeGreaterThanOrEqual(96);
+        expect(reachBottom).toBeGreaterThanOrEqual(96);
+        // The extension is clipped back to the surface's own rounded box, so nothing frosts outside it.
+        expect(String((popover as Record<string, unknown>).clipPath)).toBe(`inset(0px ${reachRight}px ${reachBottom}px 0px round 12px 12px 12px 12px)`);
+        // An in-flow card is not frosted, so it reaches nowhere.
+        expect(Number(layer('card').right ?? 0)).toBe(0);
+    });
+
+    it('keeps a clipping floating surface from scrolling its frost reach into view (round 10: dialog header cut off on focus)', async () => {
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('everywhere') }}>
+            <GlassSurface testID="dialog" surfaceGroup="floating" style={{ borderRadius: 12, overflow: 'hidden' }}>{null}</GlassSurface>
+            <GlassSurface testID="card" surfaceGroup="card" style={{ borderRadius: 12, overflow: 'hidden' }}>{null}</GlassSurface>
+        </GlassMaterialSettingsProvider>);
+        // The frost layer reaches past the box; a hidden overflow would let focus scroll the surface by that reach.
+        // The reach sits inside its own clip, so the surface keeps its overflow and has nothing extra to scroll.
+        const root = (id: string) => screen.findAll(node => typeof node.type === 'string' && node.props.testID === id)[0]!;
+        for (const id of ['dialog', 'card']) expect(flattenTestStyle(root(id).props.style)?.overflow).toBe('hidden');
+        const layer = root('dialog').findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')[0]!;
+        const holder = root('dialog').findAll(node => typeof node.type === 'string' && node.children.includes(layer))[0]!;
+        expect(flattenTestStyle(holder.props.style)?.overflow).toBe('clip');
+    });
+
     it('lets secondary action ink sit on the containing translucent material instead of an opaque slab', async () => {
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
@@ -862,8 +1304,15 @@ describe('web glass material', () => {
         const pill = screen.findAll(node => String(node.type) === 'Animated.View')[0]!;
         const fill = flattenTestStyle(pill.props.style)?.backgroundColor;
         if (typeof fill !== 'string') throw new Error('Expected a resolved material color');
-        expect(Color(fill).alpha()).toBeGreaterThan(0);
-        expect(Color(fill).alpha()).toBeLessThan(1);
+        const variables: Record<string, string> = {};
+        for (let ancestor: ReactTestInstance | null = pill; ancestor; ancestor = ancestor.parent) {
+            for (const [key, value] of Object.entries(flattenTestStyle(ancestor.props.style) ?? {})) {
+                if (key.startsWith('--') && typeof value === 'string' && variables[key] === undefined) variables[key] = value;
+            }
+        }
+        const painted = Color(resolveBrowserMaterialPaint(fill, variables));
+        expect(painted.alpha()).toBeGreaterThan(0);
+        expect(painted.alpha()).toBeLessThan(1);
         expect(flattenTestStyle(pill.props.style)?.backgroundImage).toContain('rgba');
     });
     it('keeps an actionable core card to one coat and drops its finish while focused or flat even under a shared theme', async () => {
@@ -958,7 +1407,7 @@ describe('web glass material', () => {
             .filter(node => { for (let parent = node.parent; parent; parent = parent.parent) if (parent.props?.testID === testID) return true; return false; });
         useAutoPreset();
         const shipped = await renderScreen(
-            <FloatingOverlay role="panel" scrollEnabled={false}>
+            <FloatingOverlay scrollEnabled={false}>
                 <GlassSurface testID="inner" surfaceGroup="floating"><DraftInput /></GlassSurface>
             </FloatingOverlay>,
         );

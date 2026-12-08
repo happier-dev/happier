@@ -1,6 +1,14 @@
-import * as zMini from 'zod/mini';
+import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
+import * as zMini from '../zodRuntimePolicy.js';
+import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
+import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
+import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
+import { PluginSubjectProjectionV1Schema } from '../plugins/actions/v2.js';
+import { AutomationSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
+import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
 import {
@@ -69,6 +77,7 @@ import {
   type PluginWebhookEndpointIdV1,
 } from '../plugins/webhooks/endpointV1.js';
 import {
+  PluginWebhookConversationOriginV1Schema,
   PluginWebhookInvocationReferenceV1Schema,
 } from '../plugins/webhooks/deliveryV1.js';
 
@@ -107,6 +116,7 @@ import {
   AutomationEventSourceInstanceIdV1Schema,
 } from './automationEventJsonBoundsV1.js';
 import { AutomationOccurredAtV1Schema } from './automationOccurredAtV1.js';
+import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
   AutomationStoredContentEnvelopeV1Schema,
@@ -132,6 +142,7 @@ import {
   AutomationConversationScopedTriggerRefV1Schema,
   AutomationNonnegativeSafeIntegerV1Schema as NONNEGATIVE_SAFE_INTEGER_SCHEMA,
   AutomationResultDeliveryActionRefV1Schema,
+  AutomationResultDeliveryBlockedCodeV1Schema,
   AutomationResultDeliveryInputV1JsonSchema,
   AutomationResultDeliveryInputV1Schema,
   AutomationResultDeliveryResultV1JsonSchema,
@@ -191,6 +202,7 @@ export {
   AutomationEventSourcesListResultV1Schema,
   AutomationEventSourcesListTransportV1Schema,
   isAutomationEventSourcesListPageProgressingV1,
+  normalizeAutomationEventSourcesListSourceInstanceIdsV1,
   AutomationEventSourceStatusCodeV1Schema,
   AutomationEventSourceStatusReportResultV1Schema,
   AutomationEventSourceStatusReportV1Schema,
@@ -239,7 +251,6 @@ export {
   AutomationAccountCurrentnessWitnessV1Schema,
   projectAutomationAccountCurrentnessWitnessV1,
   sameAutomationAccountContentIdentityV1,
-  sameAutomationAccountCurrentnessWitnessV1,
 } from './automationAccountCurrentnessV1.js';
 export type { AutomationAccountCurrentnessWitnessV1 } from './automationAccountCurrentnessV1.js';
 
@@ -312,7 +323,6 @@ export type {
 
 export const MAX_AUTOMATION_PROVIDER_CHECKPOINT_UTF8_BYTES = 64 * 1024;
 export const MAX_AUTOMATION_OBSERVATIONS_PER_POLL = 100;
-export const MAX_NON_TERMINAL_EVENT_CONVERSATION_RUNS_PER_ACCOUNT = 10_000;
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -576,10 +586,11 @@ function compileAutomationEventFilterScalarLeafV1(
   }
 }
 
-function resolveAutomationEventFilterScalarLeafV1(
+/** Static declared properties shared by Event filters and selected Workflow JSON operands. */
+export function resolveAutomationEventPayloadSchemaPathV1(
   payloadSchema: PluginJsonSchemaV2,
   pointer: AutomationJsonPointerV1,
-): AutomationEventFilterScalarLeafResolutionV1 {
+): readonly (readonly PluginJsonSchemaV2[])[] {
   let candidates: readonly AutomationEventFilterSchemaIntersectionV1[] = [
     [payloadSchema],
   ];
@@ -588,9 +599,25 @@ function resolveAutomationEventFilterScalarLeafV1(
     candidates = candidates.flatMap((candidate) => (
       resolveAutomationEventFilterSchemaSegmentV1(candidate, segment)
     ));
-    if (candidates.length === 0) return { kind: 'notDeclared' };
+    if (candidates.length === 0) return [];
   }
-  const validators = candidates.flatMap((candidate) => {
+  return candidates;
+}
+
+export function resolveAutomationEventFilterScalarLeafV1(
+  payloadSchema: PluginJsonSchemaV2,
+  pointer: AutomationJsonPointerV1,
+  operand: 'field' | 'arrayItem' = 'field',
+): AutomationEventFilterScalarLeafResolutionV1 {
+  const candidates = resolveAutomationEventPayloadSchemaPathV1(payloadSchema, pointer);
+  if (candidates.length === 0) return { kind: 'notDeclared' };
+  const leaves = operand === 'field' ? candidates : candidates.flatMap((candidate) => {
+    if (!candidate.some(schema => schema.type === 'array')
+      || candidate.some(schema => (schema.type !== undefined && schema.type !== 'array') || Array.isArray(schema.items))) return [];
+    const items = candidate.flatMap(schema => schema.items && !Array.isArray(schema.items) ? [schema.items] : []);
+    return expandAutomationEventFilterSchemaIntersectionV1(items);
+  });
+  const validators = leaves.flatMap((candidate) => {
     const validator = compileAutomationEventFilterScalarLeafV1(candidate);
     return validator ? [validator] : [];
   });
@@ -601,8 +628,8 @@ function resolveAutomationEventFilterScalarLeafV1(
 
 /**
  * The schema-owned Event-filter authoring contract. It accepts only declared
- * scalar leaves of the exact current Event payload schema and requires every
- * operand to satisfy that leaf's JSON Schema without coercion.
+ * scalar fields or array members of the exact current Event payload schema.
+ * Every operand must satisfy the relevant JSON Schema without coercion.
  */
 export function validateAutomationEventFilterAgainstPayloadSchemaV1(params: Readonly<{
   filter: AutomationEventFilterV1 | null;
@@ -624,7 +651,8 @@ export function validateAutomationEventFilterAgainstPayloadSchemaV1(params: Read
     return { kind: 'invalid', issue: { code: 'filter_invalid' } };
   }
   for (const [clauseIndex, clause] of parsedFilter.data.all.entries()) {
-    const leaf = resolveAutomationEventFilterScalarLeafV1(payloadSchema, clause.field);
+    const leaf = resolveAutomationEventFilterScalarLeafV1(payloadSchema, clause.field,
+      clause.op === 'contains' ? 'arrayItem' : 'field');
     if (leaf.kind === 'notDeclared') {
       return {
         kind: 'invalid',
@@ -637,7 +665,7 @@ export function validateAutomationEventFilterAgainstPayloadSchemaV1(params: Read
         issue: { code: 'field_not_scalar', clauseIndex, field: clause.field },
       };
     }
-    const values = clause.op === 'eq' ? [clause.value] : clause.values;
+    const values = clause.op === 'in' ? clause.values : [clause.value];
     for (const [valueIndex, value] of values.entries()) {
       if (!leaf.validators.some((validator) => isValidPluginJsonSchemaValue(validator, value))) {
         return {
@@ -658,6 +686,9 @@ export function validateAutomationEventFilterAgainstPayloadSchemaV1(params: Read
  */
 export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  /** Current observation-only labels; omitted by retained 0.2 Event payloads. */
+  automationDisplay: zMini.optional(AutomationDefinitionDisplayV1Schema),
+  subject: zMini.optional(AutomationSubjectV1Schema),
   sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
   webhookRoutingSourceInstanceId: zMini.optional(AutomationEventSourceInstanceIdV1Schema),
   sourceConfig: asProtocolZod(AutomationEventSourceConfigV1Schema),
@@ -674,9 +705,8 @@ function resolveJsonPointer(value: PluginJsonValueV2, pointer: AutomationJsonPoi
   for (const encodedSegment of pointer.slice(1).split('/')) {
     const segment = encodedSegment.replace(/~1/g, '/').replace(/~0/g, '~');
     if (Array.isArray(current)) {
-      if (!/^(?:0|[1-9][0-9]*)$/u.test(segment)) return undefined;
-      const index = Number(segment);
-      if (!Number.isSafeInteger(index) || index >= current.length) return undefined;
+      const index = readAutomationJsonPointerArrayIndexV1(segment);
+      if (index === undefined || index >= current.length) return undefined;
       current = current[index];
       continue;
     }
@@ -694,6 +724,30 @@ function sameAutomationJsonScalar(left: unknown, right: AutomationJsonScalarV1):
   return typeof left === 'number' && typeof right === 'number' && Number.isFinite(left) && left === right;
 }
 
+/** Compare decimal coefficients and exponents without rounding or allocating exponent-sized scales. */
+function compareAutomationEventDecimals(left: string, right: string): number {
+  const parts = (value: string) => {
+    const [coefficient, exponent = '0'] = value.replace(/^[+-]/u, '').split(/[eE]/u);
+    const [integer = '', fraction = ''] = coefficient!.split('.');
+    const digits = (integer + fraction).replace(/^0+/u, '');
+    return { negative: value.startsWith('-') && digits.length > 0, digits,
+      magnitude: BigInt(exponent) + BigInt(digits.length) - BigInt(fraction.length) };
+  };
+  const a = parts(left);
+  const b = parts(right);
+  if (!a.digits || !b.digits) {
+    if (!a.digits && !b.digits) return 0;
+    return !a.digits ? b.negative ? 1 : -1 : a.negative ? -1 : 1;
+  }
+  if (a.negative !== b.negative) return a.negative ? -1 : 1;
+  const direction = a.negative ? -1 : 1;
+  if (a.magnitude !== b.magnitude) return (a.magnitude < b.magnitude ? -1 : 1) * direction;
+  const length = Math.max(a.digits.length, b.digits.length);
+  const aDigits = a.digits.padEnd(length, '0');
+  const bDigits = b.digits.padEnd(length, '0');
+  return (aDigits === bDigits ? 0 : aDigits < bDigits ? -1 : 1) * direction;
+}
+
 /** A total, coercion-free runtime evaluator; authoring validates schema leaf types separately. */
 export function evaluateAutomationEventFilterV1(
   filter: AutomationEventFilterV1 | null,
@@ -706,7 +760,22 @@ export function evaluateAutomationEventFilterV1(
   return parsedFilter.data.all.every((clause) => {
     const candidate = resolveJsonPointer(parsedPayload.data, clause.field);
     if (clause.op === 'eq') return sameAutomationJsonScalar(candidate, clause.value);
-    return clause.values.some((value) => sameAutomationJsonScalar(candidate, value));
+    if (clause.op === 'in') return clause.values.some((value) => sameAutomationJsonScalar(candidate, value));
+    if (clause.op === 'contains') return Array.isArray(candidate)
+      && candidate.some((value) => sameAutomationJsonScalar(value, clause.value));
+    let comparison: number;
+    if (typeof candidate === 'number' && typeof clause.value === 'number') {
+      comparison = candidate === clause.value ? 0 : candidate < clause.value ? -1 : 1;
+    } else if (typeof candidate === 'string' && typeof clause.value === 'string'
+      && AUTOMATION_EVENT_DECIMAL_V1_PATTERN.test(candidate)) {
+      comparison = compareAutomationEventDecimals(candidate, clause.value);
+    } else return false;
+    switch (clause.op) {
+      case 'gt': return comparison > 0;
+      case 'gte': return comparison >= 0;
+      case 'lt': return comparison < 0;
+      case 'lte': return comparison <= 0;
+    }
   });
 }
 
@@ -777,6 +846,8 @@ export function isSameAutomationEventDeclarationReleaseV1(
  * exact materialization; it is not a public Action result or SDK surface.
  */
 export const AutomationEventStoredDefinitionProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
+  observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
   triggerRevision: AutomationTriggerRevisionSchema,
@@ -785,7 +856,12 @@ export const AutomationEventStoredDefinitionProjectionV1Schema = lazyZodSchema((
   sourceContractVersion: POSITIVE_SAFE_INTEGER_SCHEMA,
   observationTransport: AutomationEventSourceObservationTransportV1Schema,
   storedDefinitionEnvelope: AutomationStoredContentEnvelopeV1Schema,
+  /** For the private host opening a sealed definition originally saved as polling. */
+  managedRepositoryHook: z.optional(z.literal(true)),
   payloadSchema: PluginJsonSchemaV2Schema,
+  subjectServerId: z.optional(MachineTargetV1Schema.shape.serverId),
+  subjectProjections: z.optional(z.array(PluginSubjectProjectionV1Schema)),
+  subjectKinds: z.optional(z.array(PluginSubjectKindContributionV1Schema)),
 }));
 export type AutomationEventStoredDefinitionProjectionV1 = z.infer<
   typeof AutomationEventStoredDefinitionProjectionV1Schema
@@ -885,6 +961,7 @@ export const AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema = lazyZodSc
   triggerEvidenceEnvelope: AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema,
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
   outcome: AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema,
+  workflowSubject: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
 }));
 export type AutomationEventAdmitEncryptedDefinitionEvidenceV1 = z.infer<
   typeof AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema
@@ -1056,7 +1133,7 @@ export type AutomationConversationAdmitReplyHandoffV1 = z.infer<
   typeof AutomationConversationAdmitReplyHandoffV1Schema
 >;
 
-export const AutomationRunReplyHandoffStateV1Schema = AutomationReplyHandoffStateV1Schema;
+export const AutomationRunReplyHandoffStateV1Schema = lazyZodSchema(() => AutomationReplyHandoffStateV1Schema);
 export type AutomationRunReplyHandoffStateV1 = AutomationReplyHandoffStateV1;
 
 /**
@@ -1205,12 +1282,22 @@ export type AutomationReplyHandoffDispatchRequestV1 = z.infer<
   typeof AutomationReplyHandoffDispatchRequestV1Schema
 >;
 
-/**
- * The only settlement detail the ciphertext-blind server can act on. Action
- * custody ids, suppression reasons, block codes, and provider detail never
- * leave the target daemon: Channels owns that custody record, and the server
- * settles the frozen handoff from this typed projection alone.
- */
+/** An existing Run history event, emitted only when the handoff becomes blocked. */
+export const AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE = 'reply_handoff_blocked';
+
+export const AutomationReplyHandoffBlockedCodeV1Schema = lazyZodSchema(() => z.union([
+  AutomationResultDeliveryBlockedCodeV1Schema,
+  z.enum([
+    'invalidRequest', 'targetMismatch', 'actionUnavailable', 'actionExecutionFailed', 'contractInvalid',
+    'immutableHandoffInvalid', 'targetUnavailable', 'retryExhausted',
+    'history_not_readable', 'encryption_setup_required', 'waiting_for_keys',
+    'materialUnavailable', 'payloadInvalid', 'contentInvalid', 'modeMismatch',
+    'bindingMismatch', 'legacyUnsupported',
+  ]),
+]));
+export type AutomationReplyHandoffBlockedCodeV1 = z.infer<typeof AutomationReplyHandoffBlockedCodeV1Schema>;
+
+/** Content-free settlement, including the bounded code for a definite refusal. */
 export const AutomationReplyHandoffSettlementV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('accepted') }),
   z.strictObject({ kind: z.literal('suppressed') }),
@@ -1220,7 +1307,11 @@ export const AutomationReplyHandoffSettlementV1Schema = lazyZodSchema(() => z.di
     kind: z.literal('retry'),
     retryAfterMs: NONNEGATIVE_SAFE_INTEGER_SCHEMA.check(zMini.maximum(MAX_AUTOMATION_SOURCE_RETRY_AFTER_MS)),
   }),
-  z.strictObject({ kind: z.literal('blocked') }),
+  z.strictObject({
+    kind: z.literal('blocked'),
+    // Earlier development daemons send only the settlement kind.
+    code: z.optional(AutomationReplyHandoffBlockedCodeV1Schema),
+  }),
 ]));
 export type AutomationReplyHandoffSettlementV1 = z.infer<
   typeof AutomationReplyHandoffSettlementV1Schema
@@ -1243,6 +1334,7 @@ export const AutomationReplyHandoffDispatchResultV1Schema = lazyZodSchema(() => 
       'cancelled',
       'contractInvalid',
     ]),
+    retryable: z.optional(z.boolean()),
   }),
 ]));
 export type AutomationReplyHandoffDispatchResultV1 = z.infer<
@@ -1345,6 +1437,8 @@ export const AutomationConversationAdmitPlainHttpRequestV1Schema = lazyZodSchema
   caller: AutomationConversationActionHttpCallerV1Schema,
   input: AutomationConversationAdmitInputV1Schema,
   replyHandoff: z.optional(AutomationConversationAdmitReplyHandoffV1Schema),
+  webhookInvocationReference: z.optional(PluginWebhookInvocationReferenceV1Schema),
+  durableWebhook: z.optional(asProtocolZod(PluginWebhookConversationOriginV1Schema)),
 }).check(z.superRefine((request, context) => {
   // Any plugin may admit a Conversation and receive its own reply. The frozen
   // delivery target must stay inside the admitting plugin: naming another
@@ -1400,6 +1494,8 @@ export type AutomationConversationAdmitPlainHttpRequestV1 = z.infer<
 export const AutomationConversationAdmitEncryptedHttpRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   caller: AutomationConversationActionHttpCallerV1Schema,
+  webhookInvocationReference: z.optional(PluginWebhookInvocationReferenceV1Schema),
+  durableWebhook: z.optional(asProtocolZod(PluginWebhookConversationOriginV1Schema)),
   hostEvidence: AutomationConversationAdmitEncryptedHostEvidenceV1Schema,
 }).check(z.superRefine((request, context) => {
   const handoff = request.hostEvidence.replyHandoff;
@@ -1421,11 +1517,11 @@ export const AutomationConversationAdmitHttpRequestV1Schema = lazyZodSchema(() =
 ]));
 
 export const AutomationConversationActionHttpRequestSchemasV1 = Object.freeze({
-  'automation.conversation.targets.list': z.strictObject({
+  'automation.conversation.targets.list': lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     caller: AutomationConversationActionHttpCallerV1Schema,
     input: AutomationConversationTargetsListInputV1Schema,
-  }),
+  })),
   'automation.conversation.target.verify': z.strictObject({
     v: z.literal(1),
     caller: AutomationConversationActionHttpCallerV1Schema,
@@ -1470,6 +1566,9 @@ export const AutomationEventActionHttpCallerV1Schema = lazyZodSchema(() => z.str
   pluginId: asProtocolZod(PluginIdSchema),
   contributionLocalId: zMini.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   materialization: PluginMachineMaterializationRefV1Schema,
+  // Existing Home admission carried only by the installed finite host. The
+  // signed publisher body binds it; public plugin Action input cannot set it.
+  requesterOperation: z.optional(PluginInstallationPublisherRequesterOperationV1Schema),
   // The host derives this from the admitted process-local plugin occurrence;
   // plugin Action input never supplies caller provenance.
   occurrenceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
@@ -1489,13 +1588,19 @@ export type AutomationEventActionHttpCallerV1 = z.infer<typeof AutomationEventAc
  * Private server-to-host definition projection. This deliberately reuses the
  * Event host caller frame while remaining outside the public Action family.
  */
+/** Private response negotiation for the structural digest in encrypted Event admission. */
+export const AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 = 'x-happier-event-workflow-subject-index-v1';
+
 export const AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 =
   '/v1/automations/events/stored-definitions/read';
 
 export const AutomationEventStoredDefinitionsReadHttpRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   caller: AutomationEventActionHttpCallerV1Schema,
-  input: AutomationEventSourcesListInputV1Schema,
+  input: AutomationEventSourcesListInputV1Schema.check(z.refine(
+    (input) => input.definition === undefined,
+    'Exact definition selection is local to the adopted host catalog',
+  )),
   // Host-only custody context for a currently claimed generic Webhook
   // invocation. This stays outside the plugin Action input and lets the
   // stored-definition owner reject a retargeted or expired delivery before it
@@ -1539,17 +1644,17 @@ export type AutomationEventAdmitHttpRequestV1 = z.infer<
 >;
 
 export const AutomationEventActionHttpRequestSchemasV1 = Object.freeze({
-  'automation.event.sources.list': z.strictObject({
+  'automation.event.sources.list': lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     caller: AutomationEventActionHttpCallerV1Schema,
     input: AutomationEventSourcesListInputV1Schema,
-  }),
+  })),
   'automation.event.admit': AutomationEventAdmitHttpRequestV1Schema,
-  'automation.event.source.status.report': z.strictObject({
+  'automation.event.source.status.report': lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     caller: AutomationEventActionHttpCallerV1Schema,
     input: AutomationEventSourceStatusReportV1Schema,
-  }),
+  })),
 } as const satisfies Readonly<Record<AutomationEventActionIdV1, z.ZodMiniType>>);
 
 /**

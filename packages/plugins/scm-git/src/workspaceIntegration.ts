@@ -41,7 +41,7 @@ import {
 } from './workspace/workspaceCheckoutRealization.js';
 import type { ScmWorkspaceIntegrationWorkspaceCheckoutCreationResult } from './workspace/workspaceCheckoutCreation.js';
 
-import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
+import { inspectGitCheckoutIdentity, inspectGitMainWorktreePath } from './checkoutIdentity.js';
 import {
     createGitWorkspaceCheckoutAtDefaultPath,
     materializeGitWorkspaceCheckoutAtPath,
@@ -49,7 +49,7 @@ import {
     readGitRevision,
 } from './operations/materializeGitWorkspaceCheckout.js';
 import { reconcileGitWorkspaceCheckout } from './operations/reconcileWorkspaceCheckout.js';
-import { resolveGitWorkspaceTransferEntries } from './operations/resolveGitWorkspaceTransferEntries.js';
+import { resolveGitWorkspaceTransferEntries, resolveGitWorkspaceTransferSelection } from './operations/resolveGitWorkspaceTransferEntries.js';
 import { resolveGitWorkspaceTransferMetadata } from './workspaceTransferMetadata.js';
 import {
     materializePortableGitWorkspaceBundle,
@@ -81,6 +81,8 @@ export async function inspectGitWorkspaceLocation(input: Readonly<{
 
     const identity = await inspectGitCheckoutIdentity({ cwd: input.context.cwd });
     const committedRevision = await readGitRevision({ cwd: input.context.cwd });
+    const parentRootPath = identity && identity.gitDirPath !== identity.commonDirPath
+        ? await inspectGitMainWorktreePath({ cwd: input.context.cwd, currentWorktreePath: identity.worktreePath }) : null;
 
     return {
         rootPath: input.context.detection.rootPath,
@@ -90,6 +92,7 @@ export async function inspectGitWorkspaceLocation(input: Readonly<{
             kind: 'git_worktree',
             path: identity?.registeredWorktreePath ?? identity?.worktreePath,
             ...(identity?.commonDirPath ? { repositoryIdentityPath: identity.commonDirPath } : {}),
+            ...(parentRootPath && parentRootPath !== identity?.worktreePath ? { parentRootPath } : {}),
         }],
     };
 }
@@ -294,7 +297,7 @@ export async function resolveGitWorkspaceTransferSource(
         });
     }
     return createScmWorkspaceIntegrationWorkspaceTransferResult({
-        entries: await resolveGitWorkspaceTransferEntries(input),
+        ...await resolveGitWorkspaceTransferSelection(input),
         metadata: await resolveGitWorkspaceTransferMetadata(input),
     });
 }
@@ -343,12 +346,13 @@ export async function assertPortableGitWorkspaceEntries(
         return;
     }
 
-    throw new Error('Workspace transfer contains non-portable git worktree admin state; portable git metadata import was refused');
+    throw Object.assign(new Error('Workspace transfer contains non-portable git worktree admin state; portable git metadata import was refused'), { code: 'git_selection_unavailable' });
 }
 
 export function isGitAdministrativeWorkspacePath(input: Readonly<{
     relativePath: string;
 }>): boolean {
-    const normalizedRelativePath = normalizeRelativePath(input.relativePath);
+    // Exports can cross from case-sensitive worktrees to case-insensitive hosts.
+    const normalizedRelativePath = normalizeRelativePath(input.relativePath).toLowerCase();
     return normalizedRelativePath === '.git' || normalizedRelativePath.startsWith('.git/');
 }

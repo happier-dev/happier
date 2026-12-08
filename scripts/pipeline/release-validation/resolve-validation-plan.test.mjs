@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { resolveReleaseValidationPlan } from './resolve-validation-plan.mjs';
+import * as validation from './resolve-validation-plan.mjs';
 
 test('validation plan keeps fast evidence and selects heavy suites only from changed seams', () => {
   assert.deepEqual(resolveReleaseValidationPlan({
@@ -63,4 +64,46 @@ test('validation plan rejects unknown and intrinsically fast suite waivers', () 
   };
   assert.throws(() => resolveReleaseValidationPlan({ ...common, waiveSuiteIds: ['unknown'] }), /Unknown release validation suite/);
   assert.throws(() => resolveReleaseValidationPlan({ ...common, waiveSuiteIds: ['artifact-verify'] }), /cannot be waived/);
+});
+
+test('matching admitted source Binary Smoke replaces only the general source-built suite', () => {
+  const input = { profileId: 'integrated', hasCliCandidate: true, hasServerCandidate: true,
+    hasPublishedRelayPredecessor: false, risks: { cliUpgrade: false, sessionContinuity: false, relayUpgrade: false } };
+  assert.equal(resolveReleaseValidationPlan(input).run_binary_smoke, 'true');
+  const reused = resolveReleaseValidationPlan({ ...input, sourceBinarySmokeValidated: true });
+  assert.equal(reused.run_binary_smoke, 'false');
+  assert.equal(reused.run_artifact_verify, 'true');
+});
+
+test('one suite union preserves each product verdict when a sibling artifact or suite fails', () => {
+  assert.equal(typeof validation.resolveReleaseValidationProductResults, 'function');
+  const input = {
+    plan: { profileId: 'integrated', hasPublishedRelayPredecessor: true,
+      risks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true } },
+    candidateResults: { cli: 'true', stack: 'true', server: 'true', runner: 'true', ui_web: 'true' },
+    suiteResults: { run_binary_smoke: true, run_cli_update_continuity: false,
+      run_session_continuity: true, run_release_assets_docker: true },
+  };
+  assert.deepEqual(validation.resolveReleaseValidationProductResults(input),
+    { cli: false, stack: true, server: true, runner: true, ui_web: true });
+  input.suiteResults.run_cli_update_continuity = true;
+  input.candidateResults.server = 'false';
+  assert.deepEqual(validation.resolveReleaseValidationProductResults(input),
+    { cli: true, stack: true, server: false, runner: true, ui_web: true });
+  delete input.suiteResults.run_binary_smoke;
+  assert.equal(validation.resolveReleaseValidationProductResults(input).cli, false, 'missing selected evidence fails closed');
+});
+
+test('admitted immutable proof reuses only the exact product version and leaves new products to verification', () => {
+  const resolved = validation.resolveReleaseVerificationReuse({
+    versions: { cli: '0.3.0-preview.73', server: '0.3.0-preview.74', stack: '', runner: '', ui_web: '' },
+    admittedVersions: { cli: '0.3.0-preview.73', server: '0.3.0-preview.70' },
+  });
+  assert.deepEqual(resolved, { cli: true, server: false, stack: false, runner: false, ui_web: false });
+  const products = validation.resolveReleaseValidationProductResults({
+    plan: { profileId: 'integrated', hasPublishedRelayPredecessor: true,
+      risks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true } },
+    candidateResults: { cli: 'false', server: 'true' }, suiteResults: {}, reusedProducts: resolved,
+  });
+  assert.deepEqual(products, { cli: true, server: false });
 });

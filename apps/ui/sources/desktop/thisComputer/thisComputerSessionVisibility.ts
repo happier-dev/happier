@@ -87,9 +87,17 @@ export function sessionVisibilityCoversManagedServices(view: AppHomeView): boole
  * otherwise the app Home's sessions, but only when they are all the running managed services there
  * are (A13-01). `null` = the app cannot know, so it asks.
  */
-export function readSessionsAStopWouldEnd(view: AppHomeView): number | null {
+export function readManagedServiceQuitImpact(view: AppHomeView): Readonly<{
+    noManagedServicesRunning: boolean;
+    visibleSessionCount: number | null;
+}> {
     const status = view.status;
-    if (status?.serviceRows && status.serviceRowsComplete !== false && status.runningManagedServiceCount === 0) return 0;
+    if (status?.serviceRows && status.serviceRowsComplete !== false && status.runningManagedServiceCount === 0) {
+        return { noManagedServicesRunning: true, visibleSessionCount: 0 };
+    }
     const count = readAppHomeSessionCount(view);
-    return count !== null && sessionVisibilityCoversManagedServices(view) ? count : null;
+    return {
+        noManagedServicesRunning: false,
+        visibleSessionCount: count !== null && sessionVisibilityCoversManagedServices(view) ? count : null,
+    };
 }

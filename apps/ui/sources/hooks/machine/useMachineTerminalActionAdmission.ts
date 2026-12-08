@@ -1,7 +1,9 @@
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, type DaemonTerminalEnsureRequest, type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, type DaemonTerminalEnsureRequest, type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createActionApprovalContinuation, awaitActionApprovalResult } from '@/components/approvals/actionApprovalContinuation';
@@ -10,6 +12,10 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { dispatchSessionTerminalWorkspaceCommand, readSessionTerminalWorkspaceForScope, setSessionTerminalPendingActionApproval } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
 import { readSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
@@ -24,11 +30,13 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 /** The mounted controller consumes the original Action result, never replays an approved open. */
 export type MachineTerminalAdmissionResult = Extract<DaemonTerminalEnsureResponse, { ok: true }>
     | Readonly<{ ok: false; errorCode: string; error: string; cancelled?: true }>;
-export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey: string; workspace?: WorkspaceAddressV1;
+export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey: string; workspace?: WorkspaceAddressV2;
     serverId?: string | null; machineId?: string | null; scopeId?: string; memberId?: string }>) {
     const router = useRouter();
-    const workspace = React.useMemo(() => input.workspace, [input.workspace?.serverId, input.workspace?.machineId,
-        input.workspace?.workspaceId, input.workspace?.rootPath]);
+    const managed = input.workspace && isManagedWorkspaceRefV2(input.workspace) ? input.workspace : undefined;
+    const machineId = input.workspace ? resolveWorkspaceSyncExecutionMachineIdV1(input.workspace) : input.machineId;
+    const workspace = React.useMemo(() => input.workspace, [input.workspace?.serverId, machineId,
+        input.workspace?.workspaceId, input.workspace?.rootPath, managed?.managedId, managed?.controller.installationId]);
     const lifetime = React.useMemo(() => workspace ? captureActiveServerAccountScopeLifetime() : null,
         [input.terminalKey, workspace]);
     const serverId = React.useMemo(() => workspace?.serverId ?? input.serverId ?? getActiveServerSnapshot().serverId,
@@ -38,14 +46,13 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         const captured = accountContext.current;
         accountContext.current = null;
         if (!captured) return;
-        const machineId = workspace?.machineId ?? input.machineId;
         // The existing in-flight creation owner, not the mounted view, keeps
         // credential retirement observed until issued receipt custody settles.
         if (machineId) void awaitPendingMachineTerminalCreation(machineId, input.terminalKey, {
             serverId: captured.serverId, accountId: captured.accountId,
         }).then(() => captured.dispose(), () => captured.dispose());
         else captured.dispose();
-    }, [input.terminalKey, input.machineId, serverId, workspace]);
+    }, [input.terminalKey, machineId, serverId, workspace]);
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const approval = useActionApprovalContinuation({ scopeKey: input.terminalKey,
         serverId, onExecuted: () => {} });
@@ -79,13 +86,13 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
             || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, workspace.serverId))) {
             return { ok: false, errorCode: 'terminal_access_denied', error: 'terminal_access_denied' };
         }
-        const fail = (code: string): MachineTerminalAdmissionResult => {
-            const cancelled = code === 'approval_canceled' || code === 'approval_rejected';
+        const fail = (code: string, failure?: Readonly<{ error: string }>): MachineTerminalAdmissionResult => {
+            const cancelled = isActionApprovalDeclinedErrorCode(code);
             // Declining a restart does not mean its existing PTY was never opened.
             if (cancelled && !restart && input.scopeId && input.memberId && accountContext.current?.accountLifetime.isCurrent()) {
                 dispatchSessionTerminalWorkspaceCommand(input.scopeId, { type: 'openCancelled', terminalId: input.memberId, cancelled: true });
             }
-            return { ok: false, errorCode: code, error: code, ...(cancelled ? { cancelled: true as const } : {}) };
+            return { ok: false, errorCode: code, error: failure?.error ?? code, ...(cancelled ? { cancelled: true as const } : {}) };
         };
         await capture(signal);
         const capturedAuthority = accountContext.current!;
@@ -93,7 +100,6 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         if (context?.runtimeAccountId && context.runtimeAccountId !== capturedAuthority.accountId) return fail('terminal_access_denied');
         if (context?.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, capturedAuthority.serverId)) return fail('terminal_access_denied');
         if (!capturedAuthority.accountLifetime.isCurrent()) return fail('terminal_access_denied');
-        const machineId = workspace?.machineId ?? input.machineId;
         if (!machineId) return fail('terminal_missing_machine_target');
         // Starting a process gives this destination durable member/approval
         // custody. A later preview must not replace its pane and terminal key.
@@ -137,7 +143,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     expectedAccountId: capturedAuthority.accountId, signal,
                 });
                 if (!capturedAuthority.accountLifetime.isCurrent() || signal.aborted) return fail('terminal_access_denied');
-                if (!census.ok) return fail(census.errorCode ?? census.error);
+                if (!census.ok) return fail(census.errorCode ?? census.error, census);
                 // Released own-Session daemons may lack census support. They
                 // retain the approved create path; a new Project requires its
                 // admitted requester/Workspace-aware backend.
@@ -146,7 +152,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                 } else {
                     const listed = DaemonTerminalListResponseV1Schema.safeParse(census.result);
                     if (!listed.success) return fail('terminal_invalid_response');
-                    if (!listed.data.ok) return fail(listed.data.errorCode);
+                    if (!listed.data.ok) return fail(listed.data.errorCode, listed.data);
                     const cwd = request.cwd ?? project?.workspace.rootPath;
                     const existing = listed.data.terminals.find(terminal => terminal.terminalKey === memberKey
                         && (cwd === undefined || terminal.cwd === cwd)
@@ -199,9 +205,9 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                                 ? await readExistingTerminal() ?? fail('terminal_not_found') : value;
                             callbacks.onApprovalSucceeded(result);
                         },
-                        onFailed: code => { settleAssociation(retained.artifactId); callbacks.onApprovalFailed(code); } });
+                        onFailed: (code, failure) => { settleAssociation(retained.artifactId); callbacks.onApprovalFailed(code, failure); } });
                     if (original.status === 'executed') await continuation.onExecuted(artifact);
-                    else if (original.status === 'canceled' || original.status === 'failed' || original.status === 'rejected') continuation.onTerminal?.(original.status, artifact);
+                    else if (original.status === 'canceled' || original.status === 'failed' || original.status === 'outcome_unknown' || original.status === 'rejected') continuation.onTerminal?.(original.status, artifact);
                     else approval.requestApproval(continuation);
                     return { approvalPending: true as const };
                 }
@@ -214,7 +220,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                 const result = await execute(actionId, payload, { ...originContext,
                     bypassApprovals: false, serverId: capturedAuthority.serverId, expectedAccountId: capturedAuthority.accountId,
                     actionRequestId: requestId, signal: executionSignal });
-                if (!result.ok) return fail(result.errorCode ?? result.error);
+                if (!result.ok) return fail(result.errorCode ?? result.error, result);
                 const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
                 if (!pending.success) {
                     const parsed = DaemonTerminalEnsureResponseSchema.safeParse(result.result);
@@ -238,7 +244,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                             ...originContext, bypassApprovals: false,
                             serverId: capturedAuthority.serverId, expectedAccountId: capturedAuthority.accountId,
                         });
-                        if (!canceled.ok) return fail(canceled.errorCode ?? 'outcome_unknown');
+                        if (!canceled.ok) return fail(canceled.errorCode ?? 'outcome_unknown', canceled);
                         const receipt = canceled.result;
                         return fail(receipt && typeof receipt === 'object' && 'status' in receipt && receipt.status === 'canceled'
                             ? 'approval_canceled' : 'terminal_approval_cancellation_pending');
@@ -252,12 +258,38 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     actionId, scope: capturedAuthority.accountLifetime.scope, signal, expectedInput: payload, expectedRequestId: requestId,
                     expectedExecutionOrigin: original.executionOriginV1,
                     onSucceeded: value => { settleAssociation(pending.data.artifactId); callbacks.onApprovalSucceeded(value); },
-                    onFailed: code => { settleAssociation(pending.data.artifactId); callbacks.onApprovalFailed(code); } }));
+                    onFailed: (code, failure) => { settleAssociation(pending.data.artifactId); callbacks.onApprovalFailed(code, failure); } }));
                 return { approvalPending: true as const };
             }, { serverId: capturedAuthority.serverId, accountId: capturedAuthority.accountId }),
         });
-    }, [approval.requestApproval, capture, execute, workspace, lifetime, input.machineId, input.scopeId, input.memberId, readMember, router]);
-    return { admit, capture, approvalId: approval.approvalId, approvalPending: approval.approvalPending, approvalServerId: serverId,
+    }, [approval.requestApproval, capture, execute, workspace, lifetime, machineId, input.scopeId, input.memberId, readMember, router]);
+    const close = React.useCallback(async (terminalId: string, scope: ServerAccountScope): Promise<boolean> => {
+        if (!machineId) return false;
+        const { serverId, accountId } = scope;
+        const result = await execute('machines.terminal.close', { serverId, machineId, terminalId }, {
+            surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId,
+        });
+        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+            Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
+            return false;
+        }
+        const parsed = result.ok ? DaemonTerminalCloseResponseSchema.safeParse(result.result) : null;
+        if (parsed?.success && parsed.data.ok) return true;
+        const failure = !result.ok ? result : parsed?.success && !parsed.data.ok ? parsed.data
+            : { errorCode: 'terminal_invalid_response', error: 'terminal_invalid_response' };
+        if (isActionApprovalDeclinedErrorCode(failure.errorCode)) return false;
+        alertActionFailure({
+            reason: presentActionExecutionFailure(failure).reason,
+            code: failure.errorCode,
+            ...(!result.ok ? {
+                requestId: result.requestId, failureCause: result.failureCause,
+                context: { ...readSafeFailureDetails(result.details),
+                    ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
+            } : {}),
+        });
+        return false;
+    }, [execute, machineId]);
+    return { admit, close, capture, workspace, approvalId: approval.approvalId, approvalPending: approval.approvalPending, approvalServerId: serverId,
         get openCancelled() { return readMember()?.openCancelled === true; },
         get lifetime() { return lifetime ?? accountContext.current?.accountLifetime ?? null; } };
 }

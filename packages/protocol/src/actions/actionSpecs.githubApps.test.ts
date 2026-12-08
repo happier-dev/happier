@@ -5,6 +5,7 @@ import { getActionSpec } from './actionSpecs.js';
 
 const expected = [
   ['identity.githubApps.list', 'POST', '/v1/identity/github-apps/list', 'safe'],
+  ['identity.githubApps.cloneSources.list', 'POST', '/v1/identity/github-apps/clone-sources/list', 'safe'],
   ['identity.githubApps.create', 'POST', '/v1/identity/github-apps/create', 'danger'],
   ['identity.githubApps.manifestSetup.start', 'POST', '/v1/identity/github-apps/manifest-setup/start', 'danger'],
   ['identity.githubApps.update', 'POST', '/v1/identity/github-apps/update', 'danger'],

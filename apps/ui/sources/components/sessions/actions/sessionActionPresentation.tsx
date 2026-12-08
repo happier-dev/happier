@@ -6,6 +6,7 @@ import { t } from '@/text';
 
 import {
     SESSION_ACTION_ARCHIVE_ID,
+    SESSION_ACTION_COORDINATOR_BOARD_ID,
     SESSION_ACTION_COORDINATOR_EDIT_ID,
     SESSION_ACTION_COORDINATOR_ANSWERS_ID,
     SESSION_ACTION_COORDINATOR_MAKE_ID,
@@ -43,7 +44,8 @@ function isArchiveMutationPending(actionId: SessionActionId, archivePending: boo
 }
 
 const MENU_SUBTITLE_ACTION_IDS: ReadonlySet<SessionActionId> = new Set([SESSION_ACTION_MAKE_BOT_ID, SESSION_ACTION_MAKE_REGULAR_ID,
-    SESSION_ACTION_COORDINATOR_EDIT_ID, SESSION_ACTION_COORDINATOR_ANSWERS_ID, SESSION_ACTION_COORDINATOR_STOP_ID]);
+    SESSION_ACTION_COORDINATOR_BOARD_ID, SESSION_ACTION_COORDINATOR_EDIT_ID, SESSION_ACTION_COORDINATOR_ANSWERS_ID,
+    SESSION_ACTION_COORDINATOR_STOP_ID]);
 
 export function createSessionActionDropdownItem(params: Readonly<{
     actionId: SessionActionId;
@@ -63,7 +65,7 @@ export function createSessionActionDropdownItem(params: Readonly<{
         // Menus stay one line per row except where the row's consequence is the point of the choice.
         ...(metadata.subtitleKey && MENU_SUBTITLE_ACTION_IDS.has(params.actionId) ? { subtitle: t(metadata.subtitleKey) } : {}),
         icon: <Icon name={metadata.icon} size={params.iconSize ?? 16} color={params.iconColor} />,
-        ...(metadata.destructive ? { destructive: true } : {}),
+        ...(metadata.irreversible ? { destructive: true } : {}),
     };
     if (params.target && (params.actionId === SESSION_ACTION_COORDINATOR_MAKE_ID || params.actionId === SESSION_ACTION_COORDINATOR_STOP_ID)) {
         const controls = resolveSessionCoordinatorMenuControls(params.target);

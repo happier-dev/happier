@@ -1,4 +1,9 @@
 import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
+import {
+  CLAUDE_SESSION_RETENTION_SETTING_ID,
+  claudeSessionRetentionSettingJsonSchema,
+  type ClaudeSessionRetentionPolicyV1,
+} from '@happier-dev/protocol/agents/claude/session-retention';
 
 import {
   CLAUDE_SETTING_SOURCES_V2,
@@ -42,6 +47,7 @@ const BOOLEAN_ANALYTICS = {
   privacy: 'safe',
   identityScope: 'person',
 } as const;
+export const CLAUDE_CODE_MODE_SETTING_KEY = 'claudeCodeModeEnabled';
 
 const ENUM_ANALYTICS = {
   trackCurrentState: true,
@@ -98,6 +104,17 @@ function option(
 
 const CLAUDE_AGENT_SETTINGS_FIELDS = [
   {
+    id: CLAUDE_SESSION_RETENTION_SETTING_ID,
+    title: fieldTitle(CLAUDE_SESSION_RETENTION_SETTING_ID, 'Local session retention'),
+    description: fieldDescription(
+      CLAUDE_SESSION_RETENTION_SETTING_ID,
+      'Set how long Claude keeps local session transcripts on your machines.',
+    ),
+    schema: claudeSessionRetentionSettingJsonSchema(),
+    default: null,
+    presentation: { control: 'json', hidden: true },
+  },
+  {
     id: 'claudeDynamicModelProbeEnabled',
     title: fieldTitle('claudeDynamicModelProbeEnabled', 'Discover models dynamically'),
     description: fieldDescription(
@@ -130,6 +147,19 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     ),
     schema: { type: 'boolean', description: 'Enable Claude unified terminal runtime' },
     default: false,
+    analytics: BOOLEAN_ANALYTICS,
+    presentation: { control: 'switch' },
+  },
+  {
+    id: CLAUDE_CODE_MODE_SETTING_KEY,
+    title: fieldTitle(CLAUDE_CODE_MODE_SETTING_KEY, 'Code Mode'),
+    description: fieldDescription(
+      CLAUDE_CODE_MODE_SETTING_KEY,
+      "Claude writes one script that calls several tools, and you see each call inside it. Works in the unified terminal with Claude's own model services; a session keeps the mode it started with.",
+    ),
+    schema: { type: 'boolean', description: 'Enable Claude native Code Mode' },
+    default: false,
+    availability: { when: { fact: 'host.feature', operator: 'enabled', value: 'sessions.codeMode' } },
     analytics: BOOLEAN_ANALYTICS,
     presentation: { control: 'switch' },
   },
@@ -560,6 +590,7 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
         },
         fields: [
           'claudeUnifiedTerminalEnabled',
+          CLAUDE_CODE_MODE_SETTING_KEY,
           'claudeUnifiedTerminalHost',
           'claudeUnifiedTerminalResumeChoice',
           'claudeUnifiedTerminalQuestionResponseLocation',
@@ -571,12 +602,13 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
   },
 } satisfies PluginSettingsContribution;
 
-type ClaudeSettingsDefaults = {
+type ClaudeSettingsDefaults = Record<typeof CLAUDE_SESSION_RETENTION_SETTING_ID, ClaudeSessionRetentionPolicyV1 | null> & {
   claudeDynamicModelProbeEnabled: boolean;
   claudeRemoteAgentSdkEnabled: boolean;
   claudeCodeExperimentalAgentTeamsEnabled: boolean;
   claudeCodeIncludeInNativeHistory: boolean;
   claudeUnifiedTerminalEnabled: boolean;
+  claudeCodeModeEnabled: boolean;
   claudeUnifiedTerminalHost: ClaudeUnifiedTerminalHost;
   claudeUnifiedTerminalResumeChoice: ClaudeUnifiedTerminalResumeChoice;
   claudeUnifiedTerminalQuestionResponseLocation: ClaudeUnifiedTerminalResponseLocation;

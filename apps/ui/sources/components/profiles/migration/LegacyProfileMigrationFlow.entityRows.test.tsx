@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIBackendProfileSchema, buildBackendTargetKeyV2, createProviderErrorV1 } from '@happier-dev/protocol';
+import { AIBackendProfileSchema} from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { DaemonProviderProfileMigrationPreviewResponseV1Schema,
     DaemonProviderProfileMigrationPreviewRequestV1Schema,
@@ -37,7 +39,6 @@ import ProfileEditScreen from '@/app/(app)/new/pick/profile-edit';
 import { LaunchProfileEditForm } from '@/components/profiles/edit/LaunchProfileEditForm';
 import { ProfileDetailScreen } from '@/components/settings/profiles/ProfileDetailScreen';
 import { Alert } from 'react-native';
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 const routeBoundary = vi.hoisted(() => ({ params: {} as ExpoRouterParams, reset: () => {} }));
 
@@ -80,7 +81,7 @@ const { useProviderSettingsTarget } = await import('@/providers/hooks/targetMach
 const [{ getStorage }, { settingsParse }, { profileDefaults }, { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 },
     { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime }, { getActiveServerSnapshot },
     { getServerProfileById, resolveServerProfileScopeIdForIdentifier }, { disconnectActiveServerConnection }, { getSyncSingleton },
-    { applyProfileCatalogSnapshot, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests },
+    { getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests },
     { refreshProfileCatalog, resetProfileCatalogEngineForTests }, { serverScopedRpcSocketPool }, { resetRuntimeFetch }, { t }, { newProfileRoute }] = await Promise.all([
     import('@/sync/domains/state/storageStore'), import('@/sync/domains/settings/settings'), import('@/sync/domains/profiles/profile'),
     import('@/sync/domains/machines/administration/selectionPreferences'), import('@/sync/domains/scope/activeServerAccountScope'),
@@ -178,14 +179,19 @@ describe('Legacy Profile guided source preparation', () => {
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: rawSettings }, version: settingsVersion });
             if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
             if (path === '/v1/artifacts') return createArtifactListHttpResponse(requested, []);
-            if (path === '/v1/account/saved-secrets/resources/materials') return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({
+            if (path === '/v1/account/saved-secrets/resources/materials' || path === '/v1/account/saved-secrets/resources') {
+                const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({
                 resources: ['auth-private', 'extra-private'].map(resourceId => ({ resourceId, encryptionMode: 'plain',
                     entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
                         name: resourceId, kind: 'apiKey', revision: 3, materialStatus: 'ready',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                     storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'apiKey', value: 'private-boundary-material' } },
                     recipientEnvelope: null })),
-            }));
+                });
+                return Response.json(path.endsWith('/materials') ? materials : {
+                    resources: materials.resources.map(resource => resource.entry),
+                });
+            }
             if (path === AUTHORING_MEMORY_ROUTE_V1) return Response.json({ rows: [] });
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
             if (path === '/v1/machines') return Response.json(machineRows);
@@ -223,9 +229,9 @@ describe('Legacy Profile guided source preparation', () => {
         getSyncSingleton().applySettings({ machineAdministrationTargetsLocalV1: {
             [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers]: { serverIdentityId, machineId: selectedMachineId },
         } }, { expectedSettingsScope: homeScope, source: 'ui' });
-        applyProfileCatalogSnapshot(homeScope, { status: 'ready', source: 'legacy', authority: 'inactive',
-            records: [], control: null, controlRevision: 'absent', referenceGuardRevision: 'absent', diagnostics: [] },
-        true, new Map(), { legacyProfiles: [profile] });
+        // Finish the initial canonical read before a case changes its HTTP source.
+        // Publishing a fixture snapshot leaves the actual loader's bootstrap in flight.
+        await refreshProfileCatalog(homeScope);
         rpc.mockImplementation(async call => {
             if (call.method.endsWith(`:${RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW}`)) {
                 return DaemonProviderProfileMigrationPreviewResponseV1Schema.parse({ status: 'success', sourceProfileId: profile.id,
@@ -274,15 +280,17 @@ describe('Legacy Profile guided source preparation', () => {
             .toEqual({ serverId: homeScope.serverId, machineId: selectedMachineId });
     }
 
-    async function seedDestinationLegacy(input: Readonly<{ holdPublication: boolean; machineLogin?: boolean }>) {
+    async function seedDestinationLegacy(input: Readonly<{ holdPublication: boolean; machineLogin?: boolean; builtin?: boolean }>) {
         // An acknowledged destination row, never authority fabricated by a
         // preparation ACK. Private-copy and guided-confirmation callers consume it.
-        const legacy = AIBackendProfileSchema.parse(input.machineLogin ? { id: profile.id, name: profile.name,
+        const builtin = input.builtin ? (await import('@/sync/domains/profiles/profileUtils')).getBuiltInProfile('azure-openai') : null;
+        if (input.builtin && !builtin) throw new Error('Expected canonical Azure builtin');
+        const legacy = AIBackendProfileSchema.parse(builtin ?? (input.machineLogin ? { id: profile.id, name: profile.name,
             authMode: 'machineLogin', requiresMachineLoginTargetKey: machineLoginTargetKey,
             compatibilityByTargetKey: { [machineLoginTargetKey]: true }, createdAt: 1, updatedAt: 1,
             environmentVariables: [{ name: 'DEPLOY_REGION', value: 'west' }], envVarRequirements: [],
-        } : { ...profile, environmentVariables: profile.environmentVariables.filter(entry => entry.isSecret !== true) });
-        const record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id,
+        } : { ...profile, environmentVariables: profile.environmentVariables.filter(entry => entry.isSecret !== true) }));
+        const record = ProfileRecordV1Schema.parse({ v: 1, id: legacy.id,
             definition: { kind: 'legacy', profile: legacy }, enabled: false,
             promptStack: [{ id: 'private-prompt', ref: { kind: 'doc', artifactId: 'private-prompt-document' },
                 enabled: true, placement: 'system_append' }],
@@ -307,7 +315,7 @@ describe('Legacy Profile guided source preparation', () => {
             records: [{ revision: 7, record: { definition: { kind: 'legacy' } } }] });
         rpc.mockImplementation(async call => {
             if (call.method.endsWith(`:${RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW}`)) {
-                return DaemonProviderProfileMigrationPreviewResponseV1Schema.parse({ status: 'success', sourceProfileId: profile.id,
+                return DaemonProviderProfileMigrationPreviewResponseV1Schema.parse({ status: 'success', sourceProfileId: record.id,
                     sourceFingerprint: `legacy-profile-migration-source:v1:${'a'.repeat(43)}` });
             }
             if (call.method.endsWith(`:${RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM}`)) {
@@ -318,13 +326,15 @@ describe('Legacy Profile guided source preparation', () => {
                         confirmed = true;
                         settingsVersion = 14;
                         const converted = ProfileRecordV1Schema.parse({ ...record,
-                            definition: { kind: 'inline', profile: { v: 2, id: profile.id, name: 'Confirmed converted Profile',
+                            definition: { kind: 'inline', profile: { v: 2, id: record.id, name: 'Confirmed converted Profile',
+                                preferredModelSelection: { v: 1, ref: { agentTargetKey: machineLoginTargetKey,
+                                    providerConnectionId: request.reviewedMapping.connection.id, modelId: 'reviewed-model' }, updatedAt: 14 },
                                 extraEnvironmentVariables: [], createdAt: 1, updatedAt: 14 } },
                             secretBindings: { TOKEN: record.secretBindings.TOKEN, MASKED: record.secretBindings.MASKED } });
                         rows = [{ id: record.id, revision: 8, content: { t: 'plain', v: converted } }];
                         referenceGuardRevision = 4;
                         resolve(DaemonProviderProfileMigrationConfirmResponseV1Schema.parse({ status: 'success',
-                            sourceProfileId: profile.id, connectionId: request.reviewedMapping.connection.id, settingsVersion }));
+                            sourceProfileId: record.id, connectionId: request.reviewedMapping.connection.id, settingsVersion }));
                     };
                 });
             }
@@ -341,14 +351,16 @@ describe('Legacy Profile guided source preparation', () => {
         await target.unmount();
         const { LegacyProfileMigrationFlow } = await import('./LegacyProfileMigrationFlow');
         const { Item } = await import('@/components/ui/lists/Item');
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
         const screen = await renderScreen(<LegacyProfileMigrationFlow profile={profile} secretBindings={{}} onClose={vi.fn()} />);
         expect(rpc).not.toHaveBeenCalled();
         catalogReads.mockClear();
-        const machinePicker = screen.findAllByType(DropdownMenu).find(row =>
-            row.props.items?.some((item: DropdownMenuItem) => item.id === selectedMachineId));
+        const findMachinePicker = () => screen.findAllByType(SessionMachineField).find(row =>
+            row.props.machines?.some((machine: Readonly<{ id: string }>) => machine.id === selectedMachineId));
+        await vi.waitFor(() => expect(findMachinePicker()).toBeDefined());
+        const machinePicker = findMachinePicker();
         expect(machinePicker).toBeDefined();
-        await act(async () => { machinePicker!.props.onSelect(selectedMachineId); });
+        await act(async () => { machinePicker!.props.onSelectMachine(machinePicker!.props.machines!.find((machine: Readonly<{ id: string }>) => machine.id === selectedMachineId)!); });
         const preview = screen.findAllByType(Item).find(item => item.props.title === t('settingsProviders.migration.preview'));
         expect(preview).toBeDefined();
         expect(preview?.props.disabled).not.toBe(true);
@@ -462,16 +474,29 @@ describe('Legacy Profile guided source preparation', () => {
         expect(rawSettings).toEqual(migrationPreferences);
     });
 
-    it('opens an API-source copy only after guided confirmation publishes the canonical migrated row', async () => {
-        const record = await seedDestinationLegacy({ holdPublication: true });
-        const [{ LegacyProfileMigrationFlow }, { Item }, { DropdownMenu }] = await Promise.all([
+    it.each(['settings-copy', 'settings-builtin', 'picker-copy', 'picker-builtin'] as const)('opens %s only after guided confirmation publishes the canonical migrated row', async entry => {
+        const builtin = entry === 'settings-builtin' || entry === 'picker-builtin';
+        const record = await seedDestinationLegacy({ holdPublication: true, builtin });
+        const [{ LegacyProfileMigrationFlow }, { Item }, { SessionMachineField }] = await Promise.all([
             import('./LegacyProfileMigrationFlow'), import('@/components/ui/lists/Item'),
-            import('@/components/ui/forms/dropdown/DropdownMenu'),
+            import('@/components/sessions/new/placement/SessionPlacementChips'),
         ]);
-        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: record.id }} />);
+        const { HeaderHeightContext } = await import('@react-navigation/elements');
+        routeBoundary.params = entry === 'picker-builtin' ? { profileId: record.id }
+            : entry === 'picker-copy' ? { cloneFromProfileId: record.id } : {};
+        routeBoundary.reset();
+        const wrapper = ({ children }: React.PropsWithChildren) => <HeaderHeightContext.Provider value={0}>{children}</HeaderHeightContext.Provider>;
+        const screen = await renderScreen(entry === 'settings-builtin' ? <ProfileDetailScreen target={{ kind: 'profile', profileId: record.id }} />
+            : entry === 'settings-copy' ? <ProfileDetailScreen target={{ kind: 'draft', cloneFrom: record.id }} />
+                : <ProfileEditScreen />, { wrapper });
         expect(screen.findAllByType(LegacyProfileMigrationFlow)).toHaveLength(1);
-        const picker = screen.findAllByType(DropdownMenu).find(row => row.props.items?.some((item: DropdownMenuItem) => item.id === selectedMachineId));
-        await act(async () => { picker!.props.onSelect(selectedMachineId); });
+        const findPicker = () => screen.findAllByType(SessionMachineField).find(row => row.props.machines?.some((machine: Readonly<{ id: string }>) => machine.id === selectedMachineId));
+        await vi.waitFor(() => expect(findPicker()).toBeDefined());
+        const picker = findPicker();
+        await act(async () => { picker!.props.onSelectMachine(picker!.props.machines!.find((machine: Readonly<{ id: string }>) => machine.id === selectedMachineId)!); });
+        if (builtin) {
+            await act(async () => { screen.changeTextByTestId('profile-migration-base-url', 'https://gateway.example.test'); });
+        }
         await pressTestInstanceAsync(screen.findAllByType(Item).find(row => row.props.title === t('settingsProviders.migration.preview')));
         await vi.waitFor(() => expect(screen.findAllByType(Item).some(row => row.props.title === t('settingsProviders.migration.confirm'))).toBe(true));
         await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.title === t('settingsProviders.migration.confirm'))?.props.disabled).toBe(false));
@@ -493,13 +518,31 @@ describe('Legacy Profile guided source preparation', () => {
         await vi.waitFor(() => expect(screen.findAllByType(LaunchProfileEditForm)).toHaveLength(1));
         const copy = screen.findAllByType(LaunchProfileEditForm)[0];
         expect(copy.props.profile.id).not.toBe(record.id);
-        expect(copy.props).toMatchObject({ profile: { v: 2, enabled: record.enabled, promptStack: record.promptStack },
+        expect(copy.props).toMatchObject({ profile: { v: 2, enabled: record.enabled, promptStack: record.promptStack,
+            preferredModelSelection: { ref: { providerConnectionId: DaemonProviderProfileMigrationConfirmRequestV1Schema.parse(confirmation?.payload)
+                .reviewedMapping.connection.id, modelId: 'reviewed-model' } } },
             draftSecretBindings: { TOKEN: record.secretBindings.TOKEN, MASKED: null } });
         expect(getProfileCatalogSnapshot(homeScope)?.catalog).toMatchObject({ status: 'ready', source: 'destination',
             records: [{ revision: 8, record: { definition: { kind: 'inline' } } }] });
         expect(profileRecordWrites).not.toHaveBeenCalled();
         expect(transferWrites).not.toHaveBeenCalled();
         expect(resourceWrites).toEqual([]);
+        if (entry === 'picker-builtin') {
+            const posted: ProfileRowMutationV1[] = [];
+            profileRecordWrites.mockImplementation(async (_url, init) => {
+                posted.push(ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body))));
+                return Response.json({ status: 'updated', revision: 0, cursor: 27, referenceGuardRevision: 5 });
+            });
+            await act(async () => { screen.changeTextByTestId('profile-slim-name', 'My Azure copy'); });
+            await screen.pressByTestIdAsync('profile-edit-save');
+            await vi.waitFor(() => expect(posted).toHaveLength(1));
+            expect(posted[0]).toMatchObject({ id: copy.props.profile.id, operation: 'create', expectedRevision: 'absent',
+                content: { t: 'plain', v: { id: copy.props.profile.id, definition: { kind: 'inline', profile: {
+                    v: 2, name: 'My Azure copy', preferredModelSelection: copy.props.profile.preferredModelSelection,
+                } }, promptStack: record.promptStack, enabled: record.enabled,
+                secretBindings: { TOKEN: record.secretBindings.TOKEN, MASKED: null } } } });
+            expect(getProfileCatalogSnapshot(homeScope)?.data?.find(row => row.record.id === record.id)?.record.definition.kind).toBe('inline');
+        }
         await screen.unmount();
     });
 
@@ -578,12 +621,15 @@ describe('Legacy Profile guided source preparation', () => {
         }
     });
 
-    it('refuses a dirty same-ID picker save after its captured row revision becomes stale', async () => {
+    it.each(['inline', 'legacy'] as const)('refuses a dirty same-ID %s picker save after its captured row revision becomes stale', async kind => {
         const original = ProfileRecordV1Schema.parse({ v: 1, id: 'stale-picker-profile',
-            definition: { kind: 'inline', profile: { v: 2, id: 'stale-picker-profile', name: 'Captured original Profile',
-                extraEnvironmentVariables: [], createdAt: 1, updatedAt: 1 } },
+            definition: kind === 'inline'
+                ? { kind, profile: { v: 2, id: 'stale-picker-profile', name: 'Captured original Profile',
+                    extraEnvironmentVariables: [], createdAt: 1, updatedAt: 1 } }
+                : { kind, profile: { id: 'stale-picker-profile', name: 'Captured original Profile',
+                    environmentVariables: [], compatibilityByTargetKey: { [machineLoginTargetKey]: true }, createdAt: 1, updatedAt: 1 } },
             enabled: false, promptStack: [], secretBindings: { MASKED: null } });
-        if (original.definition.kind !== 'inline') throw new Error('Stale picker fixture requires an inline V2 row');
+        const nameField = kind === 'inline' ? 'profile-slim-name' : 'profile-legacy-name';
         let durable: ProfileRowV1 = { id: original.id, revision: 7, content: { t: 'plain', v: original } };
         rawSettings = {};
         referenceGuardRevision = 3;
@@ -620,18 +666,21 @@ describe('Legacy Profile guided source preparation', () => {
         // The canonical Node/native fixture presents alerts through this OS
         // boundary. Keep Modal and the save/refusal logic beneath it real.
         expect(Platform.OS).not.toBe('web');
-        const nativeAlert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const nativeAlert = vi.mocked(Alert.alert);
+        nativeAlert.mockClear();
         try {
-            expect(screen.findAllByType(LaunchProfileEditForm)[0].props.profile.profileRecordRevision).toBe(7);
-            await act(async () => { screen.changeTextByTestId('profile-slim-name', 'My dirty original-baseline edit'); });
+            expect(screen.findAllByType(LaunchProfileEditForm)[0].props.profile).toMatchObject({ profileRecordRevision: 7 });
+            await act(async () => { screen.changeTextByTestId(nameField, 'My dirty original-baseline edit'); });
+            const originalDefinition = original.definition;
+            if (originalDefinition.kind === 'artifact') throw new Error('Expected a stored profile definition');
             const competing = ProfileRecordV1Schema.parse({ ...original,
-                definition: { kind: 'inline', profile: { ...original.definition.profile, name: 'Competing server edit', updatedAt: 2 } } });
+                definition: { ...originalDefinition, profile: { ...originalDefinition.profile, name: 'Competing server edit', updatedAt: 2 } } });
             durable = { id: original.id, revision: 8, content: { t: 'plain', v: competing } };
             referenceGuardRevision = 4;
             await act(async () => { await refreshProfileCatalog(homeScope); });
             expect(getProfileCatalogSnapshot(homeScope)?.catalog).toMatchObject({ status: 'ready', source: 'destination',
                 records: [{ revision: 8, record: competing }] });
-            expect(screen.findByTestId('profile-slim-name')?.props.value).toBe('My dirty original-baseline edit');
+            expect(screen.findByTestId(nameField)?.props.value).toBe('My dirty original-baseline edit');
             await screen.pressByTestIdAsync('profile-edit-save');
             // A parser or caller failure is not a stale-editor refusal. Require
             // the actual save path's revision conflict to reach the user.
@@ -643,7 +692,7 @@ describe('Legacy Profile guided source preparation', () => {
             // must still use the original baseline, never authorize via row8.
             expect(posted.every(mutation => mutation.expectedRevision === 7)).toBe(true);
             expect(durable).toEqual({ id: original.id, revision: 8, content: { t: 'plain', v: competing } });
-            expect(screen.findByTestId('profile-slim-name')?.props.value).toBe('My dirty original-baseline edit');
+            expect(screen.findByTestId(nameField)?.props.value).toBe('My dirty original-baseline edit');
             // Native Stack's real options still expose the enabled dirty Save
             // control; conflict must not clear the mounted draft's dirty state.
             expect(screen.findAllByType(Stack.Screen)[0].props.options.headerRight().props.disabled).toBe(false);

@@ -1,12 +1,16 @@
-import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
 import type { Socket } from 'node:net';
 
-import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import {
+    execFileWithDeadline,
+    resolveProcessCustodySupportExecutable as resolveSharedProcessCustodySupportExecutable,
+    resolveProcessCustodyTargetExecutable as resolveSharedProcessCustodyTargetExecutable,
+} from '@happier-dev/cli-common/process';
+export { PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME } from '@happier-dev/cli-common/process';
 
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { parseProcessOwnerTag, PROCESS_OWNER_ENV_KEY, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
@@ -48,27 +52,10 @@ import { configuration } from '@/configuration';
  * authority, and result projection remain in the workspace-sync owner.
  */
 
-export const PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME = 'happier-process-custody';
-
 /** Windows job-custody identity: `winjob:<jobName>`. */
 const WINDOWS_JOB_IDENTITY_PREFIX = 'winjob:';
 /** Darwin native subsecond identity: `darwin-proc:<pid>:<sec>:<usec>`. */
 const DARWIN_NATIVE_IDENTITY_PREFIX = 'darwin-proc:';
-
-function stagedCustodyExecutableName(platform: NodeJS.Platform): string {
-    return platform === 'win32'
-        ? `${PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME}.exe`
-        : PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME;
-}
-
-/** The one staged location owner for the runtime support binary. */
-function resolveStagedCustodyBinaryPath(platform: NodeJS.Platform, executableName: string): string | null {
-    const stagedPath = resolveCliRuntimeAssetPath('tools', 'unpacked', executableName);
-    if (existsSync(stagedPath)) return stagedPath;
-    const sourceCheckoutPath = resolveCliRuntimeAssetPath('apps', 'cli', 'tools', 'unpacked', executableName);
-    if (existsSync(sourceCheckoutPath)) return sourceCheckoutPath;
-    return null;
-}
 
 /**
  * Resolve the staged native support helper for a purpose-specific command.
@@ -78,8 +65,12 @@ function resolveStagedCustodyBinaryPath(platform: NodeJS.Platform, executableNam
 export function resolveProcessCustodySupportExecutable(
     platform: NodeJS.Platform = process.platform,
 ): string | null {
-    if (platform !== 'linux' && platform !== 'darwin' && platform !== 'win32') return null;
-    return resolveStagedCustodyBinaryPath(platform, stagedCustodyExecutableName(platform));
+    return resolveSharedProcessCustodySupportExecutable(platform, resolveCliRuntimeAssetPath);
+}
+
+/** Static Linux targets or the matching controller's published Darwin helper. */
+export function resolveProcessCustodyTargetExecutable(arch: 'x64' | 'arm64', platform: 'linux' | 'darwin' = 'linux'): string | null {
+    return resolveSharedProcessCustodyTargetExecutable(arch, platform, resolveCliRuntimeAssetPath);
 }
 
 export type ProcessCustodySpawnSpec = Readonly<{
@@ -142,7 +133,7 @@ export type ParsedProcessCustodyStartIdentity =
 export type ProcessCustodyExecFile = typeof execFileWithDeadline;
 
 export type ProcessCustodySamplingInput = Readonly<{
-    command: 'vitals-sample' | 'process-census';
+    command: 'vitals-sample' | 'process-census' | 'platform-facts';
     sampledAt: number;
     args?: readonly string[];
     signal?: AbortSignal;
@@ -152,15 +143,15 @@ export type ProcessCustodySamplingResult =
     | { state: 'unavailable'; reason: 'helper_missing' | 'helper_failing' };
 export type ProcessCustodySamplingExecFile = (command: string, args: readonly string[], options: Parameters<typeof execFileWithDeadline>[2]) => Promise<Readonly<{ stdout: string | Buffer; stdoutTruncated?: boolean }>>;
 
-/** Both native samplers use this invocation owner and its minute-boundary recovery rule. */
+/** Native sampling shares invocation; only periodic vitals retain minute-boundary failure pacing. */
 export function createProcessCustodySamplingInvoker(options: Readonly<{
     execFile?: ProcessCustodySamplingExecFile;
     resolveExecutable?: () => string | null;
 }> = {}): (input: ProcessCustodySamplingInput) => Promise<ProcessCustodySamplingResult> {
-    const nextAttempt = new Map<ProcessCustodySamplingInput['command'], number>();
+    let nextVitalsAttempt = 0;
     const run = options.execFile ?? execFileWithDeadline;
     return async (input) => {
-        if (input.sampledAt < (nextAttempt.get(input.command) ?? 0)) return { state: 'unavailable', reason: 'helper_failing' };
+        if (input.command === 'vitals-sample' && input.sampledAt < nextVitalsAttempt) return { state: 'unavailable', reason: 'helper_failing' };
         const executable = (options.resolveExecutable ?? resolveProcessCustodySupportExecutable)();
         if (!executable) return { state: 'unavailable', reason: 'helper_missing' };
         try {
@@ -170,10 +161,18 @@ export function createProcessCustodySamplingInvoker(options: Readonly<{
                 ...(input.command === 'process-census' ? { maxBuffer: Infinity } : {}),
             });
             if (result.stdoutTruncated) throw new Error('Native sampling output was truncated');
-            nextAttempt.delete(input.command);
+            if (input.command === 'vitals-sample') nextVitalsAttempt = 0;
             return { state: 'ready', stdout: String(result.stdout) };
-        } catch {
-            nextAttempt.set(input.command, (Math.floor(input.sampledAt / 60_000) + 1) * 60_000);
+        } catch (error) {
+            if (input.command === 'vitals-sample') nextVitalsAttempt = (Math.floor(input.sampledAt / 60_000) + 1) * 60_000;
+            const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+            // Keep native execution codes only, never exception text, paths, argv or stderr.
+            const errorCode = (typeof code === 'number' && Number.isSafeInteger(code))
+                || (typeof code === 'string' && Object.hasOwn(constants.errno, code)) ? code : undefined;
+            const { logger } = await import('@/ui/logger');
+            logger.infoFile('[process-custody] Native sampling failed', {
+                command: input.command, ...(errorCode !== undefined ? { errorCode } : {}),
+            });
             return { state: 'unavailable', reason: 'helper_failing' };
         }
     };
@@ -280,6 +279,16 @@ export function createProcessCustodyHandshakePath(): string {
     return join(tmpdir(), `.happier-svc09-custody-${randomUUID()}.json`);
 }
 
+/** One hosted Session child tree uses the existing unique Windows Job launch. */
+export function prepareWindowsProcessLaunchCustody(): ProcessCustodySpawnSpec | null {
+    const executablePath = resolveProcessCustodyRuntimeExecutable('win32');
+    return executablePath ? {
+        executablePath,
+        jobName: createWindowsJobCustodyName(randomUUID()),
+        handshakePath: createProcessCustodyHandshakePath(),
+    } : null;
+}
+
 /** Best-effort removal of an unread handshake marker; never throws. */
 export async function removeProcessCustodyHandshakeFile(handshakePath: string): Promise<void> {
     await rm(handshakePath, { force: true }).catch(() => undefined);
@@ -295,7 +304,7 @@ export function resolveProcessCustodyRuntimeExecutable(
     platform: NodeJS.Platform = process.platform,
 ): string | null {
     if (platform !== 'win32' && platform !== 'darwin') return null;
-    return resolveStagedCustodyBinaryPath(platform, stagedCustodyExecutableName(platform));
+    return resolveProcessCustodySupportExecutable(platform);
 }
 
 export function formatWindowsJobCustodyStartIdentity(jobName: string): string {
@@ -590,6 +599,7 @@ export type ProcessCustodyPeerIdentityChild = {
     readonly stdout: NodeJS.ReadableStream | null;
     on(event: 'error', listener: (error: Error) => void): unknown;
     on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+    on(event: 'exit', listener: () => void): unknown;
     kill(signal?: NodeJS.Signals | number): boolean;
 };
 
@@ -641,13 +651,15 @@ function spawnProcessCustodyPeerIdentityChild(input: Readonly<{
 export async function observeLocalIpcPeerIdentity(input: Readonly<{
     socket: Socket;
     executablePath: string;
+    /** Windows clients verify the connected pipe server before writing. */
+    peer?: 'server';
     timeoutMs?: number;
     spawn?: ProcessCustodyPeerIdentitySpawn;
 }>): Promise<ProcessCustodyPeerIdentity | null> {
     const spawnChild = input.spawn ?? spawnProcessCustodyPeerIdentityChild;
     if (input.socket.destroyed) return null;
     const restoreFlowing = input.socket.readableFlowing === true;
-    const args = ['peer-identity'] as const;
+    const args = input.peer === 'server' ? ['peer-identity', '--server'] as const : ['peer-identity'] as const;
     const stdio = ['ignore', 'pipe', 'pipe', input.socket] as const;
     let child: ProcessCustodyPeerIdentityChild;
     try {
@@ -660,6 +672,7 @@ export async function observeLocalIpcPeerIdentity(input: Readonly<{
         const chunks: Buffer[] = [];
         let totalBytes = 0;
         let killed = false;
+        let exited = false;
         const finish = (result: ProcessCustodyPeerIdentity | null) => {
             if (settled) return;
             settled = true;
@@ -672,9 +685,16 @@ export async function observeLocalIpcPeerIdentity(input: Readonly<{
             resolve(result);
         };
         const timer = setTimeout(() => {
-            killed = true;
-            child.kill('SIGKILL');
-            finish(null);
+            // The deadline bounds the helper, not this process: when the event loop was blocked
+            // past it (a long synchronous module load), this timer runs before the helper's
+            // already-delivered exit. Read that pending I/O first; an exited helper settles on
+            // its close (code and output still decide), a running one is killed.
+            setImmediate(() => {
+                if (settled || exited) return;
+                killed = true;
+                child.kill('SIGKILL');
+                finish(null);
+            });
         }, Math.max(1, input.timeoutMs ?? PEER_IDENTITY_TIMEOUT_MS));
         timer.unref();
         child.stdout?.on('data', (chunk: Buffer | string) => {
@@ -687,6 +707,7 @@ export async function observeLocalIpcPeerIdentity(input: Readonly<{
             }
             chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
         });
+        child.on('exit', () => { exited = true; });
         child.on('error', () => finish(null));
         child.on('close', (code, signal) => {
             if (killed) return;

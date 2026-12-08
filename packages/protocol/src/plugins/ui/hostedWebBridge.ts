@@ -1,113 +1,49 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import * as zMini from 'zod/mini';
-import { z } from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
+import { z } from '../../zodRuntimePolicy.js';
 import {
   FrameBridgeEnvelopeBaseV1Schema,
   FrameBridgeHostToFrameEnvelopeBaseV1Schema,
   FrameBridgeResponseEnvelopeBaseV1Schema,
   FrameBridgeResponseKindV1Schema,
-  isExactBridgeOriginV1,
 } from '../../frameBridge/frameBridgeEnvelopeV1.js';
+import {
+  isExactPluginHostedWebBridgeOriginV1,
+  PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1,
+  readPluginHostedWebBridgeFrameOriginV1,
+  resolvePluginHostedWebNativeArtifactFrameOriginV1,
+  type PluginHostedWebNativeArtifactFramePlatformV1,
+} from './hostedWebBridgeOrigin.js';
+export {
+  isExactPluginHostedWebBridgeOriginV1,
+  PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1,
+  readPluginHostedWebBridgeFrameOriginV1,
+  resolvePluginHostedWebNativeArtifactFrameOriginV1,
+  type PluginHostedWebNativeArtifactFramePlatformV1,
+};
 
 import {
   PluginHostedWebBridgeMessageKindV1Schema,
 } from '../contributions/ui/hostedWeb.js';
 import {
-  PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
   PluginHostedWebAccountDataBridgeChangeV1Schema,
 } from '../data/hostedWebAccountDataBridgeV1.js';
+import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '../data/hostedWebAccountDataBridgeKindV1.js';
+import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from './mountedRenderBridgeKindV1.js';
+import { HostedMountedRenderHostMessageV1Schema } from './mountedRenderV1.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import {
   PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
   PluginUiHostApiWireEnvelopeV1Schema,
   PluginUiHostApiWireIdentityV1Schema,
 } from './hostApiWire.js';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from './hostApiDefinition.js';
-import { PluginUiLaunchInputV1Schema, PluginUiSubPathV1Schema } from './hostApiRequests.js';
-import { ComposerRefV1Schema } from './composer.js';
+import { PLUGIN_UI_HOST_API_BASE_VERSION_V1 } from './hostApiDefinition.js';
+import { PluginUiLaunchInputV1Schema, PluginUiSubPathV1Schema } from './semanticCommands.js';
+import { ComposerRefV1Schema } from './composerRef.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 
 const BridgeIdSchema = z.string().check(z.trim(), z.minLength(1));
 const ComposerRefV1ZodSchema = asProtocolZod(ComposerRefV1Schema);
-const HOSTED_WEB_NATIVE_ARTIFACT_PARTITION_PATTERN = /^hpa_[a-f0-9]{64}$/u;
-const HOSTED_WEB_ANDROID_ARTIFACT_FRAME_HOST_SUFFIX = '.plugins.happier.dev';
-
-/**
- * iOS serves verified Artifact bytes through a token-qualified `WKURLSchemeHandler`.
- * This is intentionally the only non-HTTP frame address the bridge admits.
- */
-export const PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1 = 'happier-hosted-artifact';
-
-/**
- * Native Artifact frames have three renderer adapters. Android's WebView asset
- * loader requires an HTTPS origin; iOS's `WKURLSchemeHandler` and the factual
- * macOS direct-Wry desktop adapter have no HTTP server and therefore use
- * Protocol's explicitly admitted token scheme. This does not claim a desktop
- * implementation on Windows or Linux.
- */
-export type PluginHostedWebNativeArtifactFramePlatformV1 = 'ios' | 'android' | 'desktop';
-
-/**
- * The one bridge-origin derivation for registered native Artifact frames.
- * Consumers receive only a verified opaque partition id and must not derive a
- * URL from an Artifact path, cache locator, bytes, or an author-provided URL.
- */
-export function resolvePluginHostedWebNativeArtifactFrameOriginV1(input: Readonly<{
-  platform: PluginHostedWebNativeArtifactFramePlatformV1;
-  storagePartitionId: string;
-}>): string | null {
-  if (!HOSTED_WEB_NATIVE_ARTIFACT_PARTITION_PATTERN.test(input.storagePartitionId)) {
-    return null;
-  }
-  const origin = input.platform === 'android'
-    ? `https://${input.storagePartitionId}${HOSTED_WEB_ANDROID_ARTIFACT_FRAME_HOST_SUFFIX}`
-    : `${PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1}://${input.storagePartitionId}`;
-  return isExactPluginHostedWebBridgeOriginV1(origin) ? origin : null;
-}
-
-function isExactNativeArtifactBridgeOrigin(value: string, parsed: URL): boolean {
-  return parsed.protocol === `${PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1}:`
-    && HOSTED_WEB_NATIVE_ARTIFACT_PARTITION_PATTERN.test(parsed.hostname)
-    && parsed.username === ''
-    && parsed.password === ''
-    && parsed.port === ''
-    && parsed.pathname === ''
-    && parsed.search === ''
-    && parsed.hash === ''
-    && parsed.href === value;
-}
-
-/** The protocol owner for an exact hosted frame bridge address. */
-export function isExactPluginHostedWebBridgeOriginV1(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return isExactBridgeOriginV1(value)
-      || isExactNativeArtifactBridgeOrigin(value, parsed);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Normalize a concrete frame URL to the bridge address the bootstrap must echo.
- * HTTP(S) retains WHATWG's origin; the native token scheme has a null WHATWG
- * origin, so Protocol derives its one explicit canonical form here.
- */
-export function readPluginHostedWebBridgeFrameOriginV1(url: URL): string | null {
-  if (url.origin !== 'null' && isExactPluginHostedWebBridgeOriginV1(url.origin)) {
-    return url.origin;
-  }
-  if (
-    url.protocol === `${PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1}:`
-    && HOSTED_WEB_NATIVE_ARTIFACT_PARTITION_PATTERN.test(url.hostname)
-    && url.username === ''
-    && url.password === ''
-    && url.port === ''
-  ) {
-    return `${PLUGIN_HOSTED_WEB_NATIVE_ARTIFACT_URL_SCHEME_V1}://${url.hostname}`;
-  }
-  return null;
-}
 
 const BridgeOriginSchema = z.union([z.literal('null'), z.string().check(z.trim(), z.url(), z.refine(isExactPluginHostedWebBridgeOriginV1, {
   message: 'Hosted-web bridge origins must be exact absolute origins.',
@@ -164,6 +100,7 @@ export const PLUGIN_HOSTED_WEB_BRIDGE_HOST_MESSAGE_KINDS_V1 = Object.freeze([
   'hostApi',
   'bootstrap',
   PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
+  PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1,
 ] as const);
 export const PluginHostedWebBridgeHostMessageKindV1Schema = z.enum(
   PLUGIN_HOSTED_WEB_BRIDGE_HOST_MESSAGE_KINDS_V1,
@@ -208,14 +145,24 @@ export const PluginHostedWebBridgeHostApiMessageEnvelopeV1Schema =
  * are intentionally absent.
  */
 export const PluginHostedWebBridgeBootstrapPayloadV1Schema = z.strictObject({
-  apiVersion: z.literal(PLUGIN_UI_HOST_API_VERSION_V1),
+  apiVersion: z.literal(PLUGIN_UI_HOST_API_BASE_VERSION_V1),
   wireVersion: z.literal(PLUGIN_UI_HOST_API_WIRE_VERSION_V1),
   identity: PluginUiHostApiWireIdentityV1Schema,
   /** Installed source metadata for SDK authoring, never wire authority. */
   authorPlugin: z.optional(z.strictObject({ id: BridgeIdSchema, version: BridgeIdSchema })),
   subPath: zMini.optional(PluginUiSubPathV1Schema),
   launchInput: zMini.optional(PluginUiLaunchInputV1Schema),
+  /** One staged explicit open for this physical mount; restored pages omit it. */
+  launch: zMini.optional(z.strictObject({
+    kind: z.literal('explicit'),
+    input: zMini.optional(PluginUiLaunchInputV1Schema),
+  })),
   composerRef: zMini.optional(ComposerRefV1ZodSchema),
+  capabilities: z.optional(z.strictObject({
+    accountData: z.boolean(),
+    mountedRender: z.optional(z.literal(true)),
+  })),
+  initialContext: zMini.optional(PluginUiJsonValueV1Schema),
 });
 export type PluginHostedWebBridgeBootstrapPayloadV1 =
   z.infer<typeof PluginHostedWebBridgeBootstrapPayloadV1Schema>;
@@ -242,10 +189,17 @@ export const PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema =
 export type PluginHostedWebBridgeAccountDataMessageEnvelopeV1 =
   z.infer<typeof PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema>;
 
+const PluginHostedWebBridgeMountedRenderEnvelopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ ...FrameBridgeHostToFrameEnvelopeBaseV1Schema.shape,
+    kind: z.literal(PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1),
+    payload: HostedMountedRenderHostMessageV1Schema,
+  }));
+
 export const PluginHostedWebBridgeHostMessageEnvelopeV1Schema = z.union([
   PluginHostedWebBridgeHostApiMessageEnvelopeV1Schema,
   PluginHostedWebBridgeBootstrapEnvelopeV1Schema,
   PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema,
+  PluginHostedWebBridgeMountedRenderEnvelopeV1Schema,
 ]);
 export type PluginHostedWebBridgeHostMessageEnvelopeV1 =
   z.infer<typeof PluginHostedWebBridgeHostMessageEnvelopeV1Schema>;

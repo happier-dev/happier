@@ -1,16 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import type { CheckpointCodeRollbackRequest, CheckpointCodeRollbackResult, ToolNormalizationProtocol, TurnChangeSet } from '@happier-dev/protocol';
+import type { CheckpointCodeRollbackRequest, CheckpointCodeRollbackResult, ToolNormalizationSourceV3, TurnChangeSet } from '@happier-dev/protocol';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { publishRuntimeTurnChangeSet, RuntimeTranscriptRequiredAdmissionError, type RuntimeTurnChangeSetPublication } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import type { PromptLoopCheckpointLifecycle } from '@/agent/runtime/runPermissionModePromptLoop';
-import type { ScmBackendContext } from '@/scm/types';
+import { runWithScmCommandRunner, ScmExecUnavailableError, type ScmCommandRunner } from '@/scm/runtime';
 import { buildRepositoryCheckpointRefs, projectRepositoryCheckpointTurnChangeSet } from '@/scm/checkpoints';
 import { createGitCheckpointRollbackDependencies, gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/checkpoints/gitCheckpointAdapter';
+import {
+    runRepositoryCheckpointPhaseHere,
+    type RepositoryCheckpointPhaseRequest,
+    type RepositoryCheckpointPhaseResult,
+    type RepositoryCheckpointPhaseRunner,
+} from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { executeCheckpointCodeRollback } from '@/scm/checkpoints/rollback';
 import { retainRepositoryCheckpointInitialEvidence, retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
 import type {
+    GitCheckpointBackendContext,
     RepositoryCheckpointAttributionScope,
     RepositoryCheckpointDiffBaseRefSource,
     RepositoryCheckpointDiffResult,
@@ -24,8 +31,10 @@ import type { WorktreeAttributionInterval, WorktreeAttributionRegistry } from '.
 
 type ActiveCheckpointBinding = Readonly<{
     scopeId: string;
-    context?: ScmBackendContext;
+    context?: GitCheckpointBackendContext;
     repoRoot?: string;
+    /** The message-start commit this lifecycle captured; the turn-start alias and the diff base reuse it. */
+    messageStartCommitSha?: string;
     refs: RepositoryCheckpointRefs;
     receipts: readonly RepositoryCheckpointReceipt[];
     unavailableReason?: RepositoryCheckpointTurnProjectionUnavailableReason;
@@ -35,7 +44,6 @@ type ActiveCheckpointBinding = Readonly<{
     finalSequence?: number;
     turnId?: string;
     publication?: RuntimeTurnChangeSetPublication;
-    startAlias?: Promise<void>;
 }>;
 
 type RepositoryCheckpointPromptLifecycle = PromptLoopCheckpointLifecycle & Readonly<{
@@ -52,11 +60,8 @@ function buildScopeId(params: Readonly<{
 async function resolveGitCheckpointContext(input: Readonly<{
     runtimeDirectory: string;
     sessionId: string;
+    scmCommandRunner?: ScmCommandRunner;
 }>): Promise<ActiveCheckpointBinding> {
-    const context = await resolveGitCheckpointBackendContext({
-        cwd: input.runtimeDirectory,
-        workingDirectory: input.runtimeDirectory,
-    });
     const unavailableBinding = (reason: RepositoryCheckpointTurnProjectionUnavailableReason, message: string): ActiveCheckpointBinding => ({
         scopeId: buildScopeId({
             sessionId: input.sessionId,
@@ -72,6 +77,14 @@ async function resolveGitCheckpointContext(input: Readonly<{
         unavailableReason: reason,
         unavailableError: message,
     });
+    let context: GitCheckpointBackendContext | null;
+    try {
+        context = await resolveGitCheckpointBackendContext({ cwd: input.runtimeDirectory,
+            workingDirectory: input.runtimeDirectory, scmCommandRunner: input.scmCommandRunner });
+    } catch (error) {
+        if (error instanceof ScmExecUnavailableError) return unavailableBinding(error.code, error.message);
+        throw error;
+    }
     if (!context) {
         return unavailableBinding('not_repo', 'Repository checkpoint capture is unavailable outside a source-control repository.');
     }
@@ -106,6 +119,7 @@ function appendReceipts(
 export function createRepositoryCheckpointCodeRollback(params: Readonly<{
     session: Pick<ApiSessionClient, 'sessionId'>;
     runtimeDirectory: string;
+    scmCommandRunner?: ScmCommandRunner;
 }>): (request: CheckpointCodeRollbackRequest) => Promise<CheckpointCodeRollbackResult> {
     return async (request) => {
         if (request.sessionId !== params.session.sessionId) {
@@ -117,6 +131,7 @@ export function createRepositoryCheckpointCodeRollback(params: Readonly<{
         const binding = await resolveGitCheckpointContext({
             runtimeDirectory: params.runtimeDirectory,
             sessionId: params.session.sessionId,
+            scmCommandRunner: params.scmCommandRunner,
         });
         if (!binding.context) {
             return {
@@ -156,13 +171,51 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
     session: ApiSessionClient;
     runtimeDirectory: string;
     provider: ACPProvider;
-    protocol: ToolNormalizationProtocol;
+    source: ToolNormalizationSourceV3;
     attributionRegistry?: WorktreeAttributionRegistry;
     sessionIsNew?: boolean;
+    scmCommandRunner?: ScmCommandRunner;
+    /** Runs a whole capture (and turn-end diff) as one operation where Git runs; absent, the phase runs here. */
+    scmCheckpointPhaseRunner?: RepositoryCheckpointPhaseRunner;
 }>): RepositoryCheckpointPromptLifecycle {
     const initialSessionId = params.session.sessionId;
     const bindingsByMessageId = new Map<string, ActiveCheckpointBinding>();
     const attributionRegistry = params.attributionRegistry ?? defaultWorktreeAttributionRegistry;
+    // One foreground turn is admitted at a time. Terminal publication joins its
+    // capture and turn-start alias, including a reply that finishes before capture.
+    let checkpointPreparation: Promise<void> = Promise.resolve();
+    // Repository discovery is one exec round trip through the Machine's exec service. Prepare it while the
+    // Session is idle (at start and when each turn ends) so a send waits only for the baseline capture.
+    let sessionEnded = false;
+    let preparedContext: Promise<ActiveCheckpointBinding> | null = null;
+    const resolveContext = () => resolveGitCheckpointContext({
+        runtimeDirectory: params.runtimeDirectory,
+        sessionId: params.session.sessionId,
+        scmCommandRunner: params.scmCommandRunner,
+    });
+    const prepareContext = () => {
+        if (sessionEnded) return;
+        const prepared = resolveContext();
+        prepared.catch(() => undefined);
+        preparedContext = prepared;
+    };
+    const takePreparedContext = async (): Promise<ActiveCheckpointBinding> => {
+        const prepared = preparedContext;
+        preparedContext = null;
+        const context = prepared ? await prepared.catch(() => null) : null;
+        // A failed discovery or an exec service that was not yet open is not a discovery result.
+        return context && context.unavailableReason !== 'scm_exec_unavailable' ? context : await resolveContext();
+    };
+    prepareContext();
+
+    const runCheckpointPhase = (context: GitCheckpointBackendContext, request: Omit<RepositoryCheckpointPhaseRequest, 'repository'>): Promise<RepositoryCheckpointPhaseResult> => {
+        const phase: RepositoryCheckpointPhaseRequest = { ...request, repository: { cwd: context.cwd, projectKey: context.projectKey,
+            rootPath: context.detection.rootPath ?? context.cwd,
+            ...(context.checkpointGitPaths ? { checkpointGitPaths: context.checkpointGitPaths } : {}) } };
+        return params.scmCheckpointPhaseRunner
+            ? params.scmCheckpointPhaseRunner(phase)
+            : runRepositoryCheckpointPhaseHere(phase, { scmCommandRunner: params.scmCommandRunner });
+    };
 
     function endAttributionInterval(binding: ActiveCheckpointBinding): void {
         if (binding.attributionInterval) {
@@ -170,9 +223,9 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         }
     }
 
-    function resolveAttributionScope(binding: ActiveCheckpointBinding): RepositoryCheckpointAttributionScope {
+    function resolveAttributionScope(binding: ActiveCheckpointBinding, asOfMs?: number): RepositoryCheckpointAttributionScope {
         return binding.attributionInterval
-            ? attributionRegistry.resolveAttributionScope(binding.attributionInterval)
+            ? attributionRegistry.resolveAttributionScope(binding.attributionInterval, asOfMs)
             : 'unknown';
     }
 
@@ -205,9 +258,12 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             startRef: input.startRef,
             finalRef: input.finalRef,
         });
-        if (input.binding.repoRoot) {
+        const repoRoot = input.binding.repoRoot;
+        if (repoRoot) {
             try {
-                await retainRepositoryCheckpointTurnEvidence({ cwd: input.binding.repoRoot, scopeId: input.binding.scopeId, turnChangeSet });
+                await runWithScmCommandRunner(params.scmCommandRunner, () => retainRepositoryCheckpointTurnEvidence({
+                    cwd: repoRoot, scopeId: input.binding.scopeId, turnChangeSet,
+                    evidenceRoot: input.binding.context?.checkpointGitPaths?.checkpointEvidence }));
             } catch (error) {
                 logger.debug('Repository turn checkpoint retention unavailable (non-fatal)', error);
             }
@@ -215,7 +271,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         await publishRuntimeTurnChangeSet({
             session: params.session,
             provider: params.provider,
-            protocol: params.protocol,
+            source: params.source,
             ...input.binding.publication,
             eventKind: input.binding.publication?.eventKind ?? 'turn-final',
             turnChangeSet,
@@ -224,91 +280,98 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
 
     const lifecycle: RepositoryCheckpointPromptLifecycle = {
         async publishTurnChangeSet(publication) {
+            await checkpointPreparation;
             for (const [messageId, binding] of bindingsByMessageId) {
                 if (binding.turnId !== publication.turnChangeSet.turnId) continue;
                 bindingsByMessageId.set(messageId, { ...binding, publication });
                 // Keep the combined durable write inside the original native terminal
                 // projection: a refused transcript write must still fail that turn.
-                await binding.startAlias;
                 await lifecycle.onTurnFinal?.({ messageId, turnId: publication.turnChangeSet.turnId,
                     status: publication.turnChangeSet.status, sequence: publication.turnChangeSet.seqRange.endSeqInclusive });
                 return;
             }
             // Native turns without a dispatched prompt have no checkpoint binding to join.
-            await publishRuntimeTurnChangeSet({ ...publication, session: params.session, provider: params.provider, protocol: params.protocol });
+            await publishRuntimeTurnChangeSet({ ...publication, session: params.session, provider: params.provider, source: params.source });
         },
-        async onBeforePromptDispatch({ messageId }) {
-            const context = await resolveGitCheckpointContext({
-                runtimeDirectory: params.runtimeDirectory,
-                sessionId: params.session.sessionId,
-            });
-            const refs = buildRepositoryCheckpointRefs({
-                scopeId: context.scopeId,
-                messageId,
-            });
-            let binding: ActiveCheckpointBinding = { ...context, refs };
-            if (context.repoRoot) {
-                binding = {
-                    ...binding,
-                    attributionInterval: attributionRegistry.begin({
-                        repoRoot: context.repoRoot,
-                        intervalId: `${params.session.sessionId}:${messageId}`,
-                    }),
-                };
-            }
-            bindingsByMessageId.set(messageId, binding);
-            const messageStart = refs.messageStart;
-            if (!messageStart || !binding.context) return;
-            const captured = await gitCheckpointAdapter.capture({
-                context: binding.context,
-                checkpointRef: messageStart,
-            });
-            try {
-                await retainRepositoryCheckpointInitialEvidence({ cwd: binding.repoRoot ?? params.runtimeDirectory,
-                    scopeId: binding.scopeId, checkpointRef: messageStart, captured,
-                    sessionIsNew: params.sessionIsNew === true && params.session.sessionId === initialSessionId,
-                    readEarliestPromptLocalId: () => params.session.fetchEarliestCommittedUserMessageLocalId() });
-            } catch (error) {
-                logger.debug('Repository initial checkpoint retention unavailable (non-fatal)', error);
-            }
-            if (!captured.success) {
-                bindingsByMessageId.set(messageId, {
-                    ...binding,
-                    receipts: appendReceipts(binding.receipts, captured.receipts),
-                    unavailableReason: captured.reason,
-                    unavailableError: captured.error,
+        onBeforePromptDispatch({ messageId }) {
+            const capture = (async () => {
+                const context = await takePreparedContext();
+                const refs = buildRepositoryCheckpointRefs({
+                    scopeId: context.scopeId,
+                    messageId,
                 });
-                logger.debug('Repository message-start checkpoint unavailable (non-fatal)', captured);
-                return;
-            }
-            bindingsByMessageId.set(messageId, {
-                ...binding,
-                receipts: appendReceipts(binding.receipts, captured.receipts),
-            });
-        },
-        async onTurnStarted({ messageId, turnId, sequence }) {
-            const binding = bindingsByMessageId.get(messageId);
-            if (!binding) return;
-            const refs = buildRepositoryCheckpointRefs({
-                scopeId: binding.scopeId,
-                messageId,
-                turnId,
-            });
-            let nextBinding: ActiveCheckpointBinding = { ...binding, refs, turnId, startSequence: sequence };
-            bindingsByMessageId.set(messageId, nextBinding);
-            if (binding.unavailableReason || !binding.context) return;
-            if (!refs.messageStart || !refs.turnStart) {
-                bindingsByMessageId.set(messageId, {
-                    ...nextBinding,
-                    unavailableReason: 'missing_source',
-                    unavailableError: 'Checkpoint alias source ref is unavailable.',
-                });
-                return;
-            }
-            const alias = gitCheckpointAdapter.alias({ context: binding.context, sourceRef: refs.messageStart, targetRef: refs.turnStart });
-            const startAlias = (async () => {
+                let binding: ActiveCheckpointBinding = { ...context, refs };
+                if (context.repoRoot) {
+                    binding = {
+                        ...binding,
+                        attributionInterval: attributionRegistry.begin({
+                            repoRoot: context.repoRoot,
+                            intervalId: `${params.session.sessionId}:${messageId}`,
+                        }),
+                    };
+                }
+                bindingsByMessageId.set(messageId, binding);
+                const messageStart = refs.messageStart;
+                if (!messageStart || !binding.context) return;
+                const { captured } = await runCheckpointPhase(binding.context, { checkpointRef: messageStart });
+                if (!captured.success) {
+                    bindingsByMessageId.set(messageId, {
+                        ...binding,
+                        receipts: appendReceipts(binding.receipts, captured.receipts),
+                        unavailableReason: captured.reason,
+                        unavailableError: captured.error,
+                    });
+                    logger.debug('Repository message-start checkpoint unavailable (non-fatal)', captured);
+                } else {
+                    bindingsByMessageId.set(messageId, {
+                        ...binding,
+                        messageStartCommitSha: captured.commitSha,
+                        receipts: appendReceipts(binding.receipts, captured.receipts),
+                    });
+                }
+                return { binding, messageStart, captured,
+                    sessionIsNew: params.sessionIsNew === true && params.session.sessionId === initialSessionId };
+            })();
+            // Only immutable capture guards native writes. Initial evidence retention
+            // joins the existing lifecycle tail, so Home I/O cannot delay input collection.
+            checkpointPreparation = capture.then(async (result) => {
+                if (!result) return;
                 try {
-                    const aliased = await alias;
+                    await runWithScmCommandRunner(params.scmCommandRunner, () => retainRepositoryCheckpointInitialEvidence({
+                        cwd: result.binding.repoRoot ?? params.runtimeDirectory, scopeId: result.binding.scopeId,
+                        checkpointRef: result.messageStart, captured: result.captured, sessionIsNew: result.sessionIsNew,
+                        evidenceRoot: result.binding.context?.checkpointGitPaths?.checkpointEvidence,
+                        readEarliestPromptLocalId: () => params.session.fetchEarliestCommittedUserMessageLocalId(),
+                    }));
+                } catch (error) {
+                    logger.debug('Repository initial checkpoint retention unavailable (non-fatal)', error);
+                }
+            }).catch(() => undefined);
+            return capture.then(() => undefined);
+        },
+        onTurnStarted({ messageId, turnId, sequence }) {
+            const started = checkpointPreparation.then(async () => {
+                const binding = bindingsByMessageId.get(messageId);
+                if (!binding) return;
+                const refs = buildRepositoryCheckpointRefs({
+                    scopeId: binding.scopeId,
+                    messageId,
+                    turnId,
+                });
+                const nextBinding: ActiveCheckpointBinding = { ...binding, refs, turnId, startSequence: sequence };
+                bindingsByMessageId.set(messageId, nextBinding);
+                if (binding.unavailableReason || !binding.context) return;
+                if (!refs.messageStart || !refs.turnStart) {
+                    bindingsByMessageId.set(messageId, {
+                        ...nextBinding,
+                        unavailableReason: 'missing_source',
+                        unavailableError: 'Checkpoint alias source ref is unavailable.',
+                    });
+                    return;
+                }
+                try {
+                    const aliased = await gitCheckpointAdapter.alias({ context: binding.context, sourceRef: refs.messageStart, targetRef: refs.turnStart,
+                        ...(binding.messageStartCommitSha ? { sourceCommitSha: binding.messageStartCommitSha } : {}) });
                     const current = bindingsByMessageId.get(messageId);
                     if (!current) return;
                     bindingsByMessageId.set(messageId, { ...current,
@@ -322,26 +385,26 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                         unavailableError: 'Repository turn-start checkpoint alias failed.' });
                     logger.debug('Repository turn-start checkpoint alias failed (non-fatal)', error);
                 }
-            })();
-            nextBinding = { ...nextBinding, startAlias };
-            bindingsByMessageId.set(messageId, nextBinding);
-            await startAlias;
+            });
+            checkpointPreparation = started.catch(() => undefined);
+            return started;
         },
         async onTurnFinal({ messageId, turnId, status, sequence }) {
             const activeBinding = bindingsByMessageId.get(messageId);
             bindingsByMessageId.delete(messageId);
-            if (!activeBinding) return;
+            if (!activeBinding) { prepareContext(); return; }
             const binding: ActiveCheckpointBinding = { ...activeBinding, finalSequence: sequence };
             let capturedAttributionScope: RepositoryCheckpointAttributionScope | null = null;
             /**
              * Close the capture interval exactly once, at the boundary where no further checkpoint
              * content can be captured: a peer that begins during the final capture still affects the
              * captured bytes, while a peer that begins during the asynchronous diff/publication does
-             * not. The snapshot is a local value, so later idempotent cleanup cannot erase it.
+             * not. The snapshot is a local value, so later idempotent cleanup cannot erase it. When the
+             * capture and diff run as one operation elsewhere, `capturedAtMs` marks that boundary.
              */
-            const snapshotAttributionScope = (activeBinding: ActiveCheckpointBinding): RepositoryCheckpointAttributionScope => {
+            const snapshotAttributionScope = (activeBinding: ActiveCheckpointBinding, capturedAtMs?: number): RepositoryCheckpointAttributionScope => {
                 if (capturedAttributionScope === null) {
-                    capturedAttributionScope = resolveAttributionScope(activeBinding);
+                    capturedAttributionScope = resolveAttributionScope(activeBinding, capturedAtMs);
                     endAttributionInterval(activeBinding);
                 }
                 return capturedAttributionScope;
@@ -360,6 +423,13 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                         ? 'message_start'
                         : 'unavailable';
             try {
+                // With no tool activity the repository diff can only describe other
+                // writers. Keep the captured baseline for rewind, without a recap.
+                if (binding.publication?.hasToolActivity === false) {
+                    await publishRuntimeTurnChangeSet({ ...binding.publication,
+                        session: params.session, provider: params.provider, source: params.source });
+                    return;
+                }
                 if (binding.unavailableReason || !binding.context) {
                     await emitProjectedDiff({
                         binding,
@@ -378,11 +448,12 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                     return;
                 }
                 if (!refs.turnFinal) return;
-                const finalized = await gitCheckpointAdapter.capture({
-                    context: binding.context,
-                    checkpointRef: refs.turnFinal,
-                });
-                const attributionScope = snapshotAttributionScope(binding);
+                // One phase: the final capture and, with a base, its diff (known commits, no ref re-reads).
+                const phase = await runCheckpointPhase(binding.context, { checkpointRef: refs.turnFinal,
+                    ...(baseRef && baseRefSource !== 'unavailable' ? { diff: { baseRef, baseRefSource,
+                        ...(binding.messageStartCommitSha ? { baseCommitSha: binding.messageStartCommitSha } : {}) } } : {}) });
+                const finalized = phase.captured;
+                const attributionScope = snapshotAttributionScope(binding, phase.capturedAtMs);
                 const receiptsAfterFinal = appendReceipts(binding.receipts, finalized.receipts);
                 if (!finalized.success) {
                     await emitProjectedDiff({
@@ -418,13 +489,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                     });
                     return;
                 }
-                const diff = await gitCheckpointAdapter.diff({
-                    context: binding.context,
-                    baseRef,
-                    finalRef: refs.turnFinal,
-                    baseRefSource,
-                    attributionScope,
-                });
+                const diff = phase.diff;
+                if (!diff) throw new Error('Repository checkpoint phase returned no diff');
                 const checkpointDiff: RepositoryCheckpointDiffResult = diff.success
                     ? {
                         ...diff,
@@ -456,14 +522,24 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                         attributionScope: snapshotAttributionScope(binding), receipts: binding.receipts }) });
             } finally {
                 endAttributionInterval(binding);
+                prepareContext();
             }
         },
         onTurnAbortedBeforeStart({ messageId }) {
             const binding = bindingsByMessageId.get(messageId);
             bindingsByMessageId.delete(messageId);
             if (binding) endAttributionInterval(binding);
+            prepareContext();
         },
-        onSessionEnd() {
+        async onSessionEnd() {
+            sessionEnded = true;
+            const pendingDiscovery = preparedContext;
+            preparedContext = null;
+            try {
+                await checkpointPreparation;
+            } finally {
+                await pendingDiscovery?.catch(() => undefined);
+            }
             for (const binding of bindingsByMessageId.values()) {
                 endAttributionInterval(binding);
             }

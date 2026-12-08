@@ -15,13 +15,20 @@ function createAddressAdmission(source: ActivityAttentionSource) {
         if (state && isSessionListQueryHomeCoverageComplete({ state, requestedQueryKey: state.requestedQueryKey })) authoritative.add(serverId);
     }
     const ruleSource = { personalFollowRulesByServerId: source.personalFollowRulesByServerId };
+    const rule = new Map(Object.entries(source.ruleSessionMembershipByServerId ?? {}).flatMap(([serverId, ids]) => {
+        const snapshot = readActivityPersonalRuleSnapshot(ruleSource, serverId);
+        const scope = source.audienceScopes?.get(serverId);
+        if (snapshot?.status !== 'ready' || scope && snapshot.accountId !== scope.accountId
+            || !snapshot.rules.some(candidate => candidate.receiver.kind === 'account' && candidate.definition.enabled)) return [];
+        return [[serverId, new Set(ids)] as const];
+    }));
     const ordinaryAdmitted = (address: SessionAddress) => {
         if (!authoritative.has(address.serverId) || personal.get(address.serverId)?.has(address.sessionId)) return true;
         const rules = readActivityPersonalRuleSnapshot(ruleSource, address.serverId);
         return rules?.status === 'ready' && (rules.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled)
             || Object.values(rules.defaultPreferences ?? {}).some(Boolean));
     };
-    return { personal, ordinaryAdmitted };
+    return { personal, rule, ordinaryAdmitted };
 }
 
 function voiceAddress(source: ActivityAttentionSource, sessionId: string) {
@@ -43,6 +50,10 @@ function collectAddresses(source: ActivityAttentionSource, includeWarmSourceWhen
             if (address && admission.ordinaryAdmitted(address)) add(address);
         }
         for (const [serverId, ids] of admission.personal) for (const id of ids) {
+            const address = normalizeSessionAddress(serverId, id);
+            if (address) add(address);
+        }
+        for (const [serverId, ids] of admission.rule) for (const id of ids) {
             const address = normalizeSessionAddress(serverId, id);
             if (address) add(address);
         }
@@ -70,10 +81,11 @@ export function createActivitySourceSessionAddressProjection(source: ActivityAtt
     return {
         all: () => [...addressesInOrder.values()],
         /** Delta metadata is produced by the membership writer, never inferred from a cached row. */
-        update(next: ActivityAttentionSource, delta: SessionListRenderableDelta) {
-            const ids = new Set([...delta.changedSessionIds, ...delta.removedSessionIds]);
+        update(next: ActivityAttentionSource, delta: SessionListRenderableDelta | undefined, changedMessageIds: readonly string[] = []) {
+            const ids = new Set([...(delta?.changedSessionIds ?? []), ...(delta?.removedSessionIds ?? []),
+                ...(delta?.hydratedSessionIds ?? []), ...changedMessageIds]);
             const affectedHomes = new Map<string, Set<string>>();
-            for (const change of delta.ordinaryMembershipChanges ?? []) {
+            for (const change of delta?.ordinaryMembershipChanges ?? []) {
                 const membership = ordinary.get(change.serverId) ?? new Set<string>();
                 ordinary.set(change.serverId, membership);
                 for (const id of change.removedSessionIds) membership.delete(id);
@@ -94,7 +106,8 @@ export function createActivitySourceSessionAddressProjection(source: ActivityAtt
                 for (const serverId of homes) {
                     const address = normalizeSessionAddress(serverId, id);
                     if (!address) continue;
-                    const candidate = admission.personal.get(serverId)?.has(id) || voice?.serverId === serverId
+                    const candidate = admission.personal.get(serverId)?.has(id) || admission.rule.get(serverId)?.has(id)
+                        || voice?.serverId === serverId
                         || ordinary.get(serverId)?.has(id) && next.sessionListRowsByServerId[serverId]?.[id] && admission.ordinaryAdmitted(address);
                     if (candidate) { add(address); changed.push(address); }
                     else if (before?.has(serverId)) {
@@ -112,4 +125,104 @@ export function createActivitySourceSessionAddressProjection(source: ActivityAtt
 
 export function collectActivitySourceSessionAddresses(source: ActivityAttentionSource, includeWarmSourceWhenNotReady: boolean): readonly SessionAddress[] {
     return collectAddresses(source, includeWarmSourceWhenNotReady, createAddressAdmission(source));
+}
+
+/** Row collections the store's changed-id publication describes. */
+const ACTIVITY_SOURCE_ROW_FIELDS: ReadonlySet<keyof ActivityAttentionSource> = new Set<keyof ActivityAttentionSource>([
+    'sessionsById', 'sessionListRowsByServerId', 'ordinarySessionListMembershipByServerId', 'sessionListIndexByServerId',
+    // Rebuilt from the concurrent cache and query states, which are compared as policy.
+    'sessionListHomeObservationByServerId',
+]);
+
+function isSameActivitySourcePolicy(previous: ActivityAttentionSource, next: ActivityAttentionSource): boolean {
+    const keys = new Set([...Object.keys(previous), ...Object.keys(next)]) as Set<keyof ActivityAttentionSource>;
+    for (const key of keys) {
+        if (!ACTIVITY_SOURCE_ROW_FIELDS.has(key) && key !== 'sessionMessagesById' && !Object.is(previous[key], next[key])) return false;
+    }
+    return true;
+}
+
+type ActivitySourceAddressDeltaState = Readonly<{ sessionListRenderableDelta?: SessionListRenderableDelta }>;
+
+/**
+ * One Activity projection kept per Session address. A store publication whose policy is unchanged and
+ * whose changed-id revision is the next one re-classifies only the changed addresses through the same
+ * address owner. Transcripts are immutable per-Session snapshots and use that same address index.
+ * Anything else (a policy change, a revision gap, a row change without a revision step)
+ * rebuilds from complete discovery. `classify` decides an exact address subset and returns an entry
+ * for every admitted address; an address it leaves out is no longer a candidate.
+ */
+export function createActivitySourceAddressTable<T>(params: Readonly<{
+    includeWarmSourceWhenNotReady: boolean;
+    classify: (source: ActivityAttentionSource, addresses: readonly SessionAddress[]) => ReadonlyMap<string, T>;
+    /** An equal re-classification keeps the previous entry, so consumers keep its identity. */
+    isSame?: (previous: T, next: T) => boolean;
+    /** Every entry that is added, replaced or removed. */
+    onChange?: (key: string, previous: T | undefined, next: T | undefined) => void;
+}>) {
+    let previousSource: ActivityAttentionSource | null = null;
+    let previousRevision: number | null = null;
+    let projection: ReturnType<typeof createActivitySourceSessionAddressProjection> | null = null;
+    const entries = new Map<string, T>();
+    let moved = false;
+    const set = (key: string, next: T | undefined) => {
+        const previous = entries.get(key);
+        if (previous === next || (previous !== undefined && next !== undefined && params.isSame?.(previous, next))) return;
+        moved = true;
+        if (next === undefined) entries.delete(key);
+        else entries.set(key, next);
+        params.onChange?.(key, previous, next);
+    };
+    return {
+        entries: (): ReadonlyMap<string, T> => entries,
+        /** The source owner found nothing Activity reads in this publication: the table is current at its revision. */
+        observeUnchangedSource(state: ActivitySourceAddressDeltaState): void {
+            if (previousSource) previousRevision = state.sessionListRenderableDelta?.revision ?? null;
+        },
+        /** Returns whether any entry changed. */
+        update(source: ActivityAttentionSource, state: ActivitySourceAddressDeltaState): boolean {
+            const delta = state.sessionListRenderableDelta;
+            const revision = delta?.revision ?? null;
+            if (previousSource === source) {
+                // The source owner found nothing Activity reads in these rows: the table is current at this revision.
+                previousRevision = revision;
+                return false;
+            }
+            const previous = previousSource;
+            const rowsUnchanged = previous !== null && [...ACTIVITY_SOURCE_ROW_FIELDS]
+                .every(key => Object.is(previous[key], source[key]));
+            const rowRevisionAdvanced = delta !== undefined && previousRevision !== null && revision === previousRevision + 1;
+            const incremental = previousSource !== null && projection !== null
+                && isSameActivitySourcePolicy(previousSource, source)
+                && (rowRevisionAdvanced && (delta.ordinaryMembershipChanges !== undefined
+                    || previousSource.ordinarySessionListMembershipByServerId === source.ordinarySessionListMembershipByServerId)
+                    || rowsUnchanged && revision === previousRevision);
+            const changedMessageIds: string[] = [];
+            if (incremental && previousSource?.sessionMessagesById !== source.sessionMessagesById) {
+                // A pointer scan is linear in loaded transcripts; only changed entries are classified.
+                const before = previousSource?.sessionMessagesById;
+                const after = source.sessionMessagesById;
+                for (const id of new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])) {
+                    if (before?.[id] !== after?.[id]) changedMessageIds.push(id);
+                }
+            }
+            previousSource = source;
+            previousRevision = revision;
+            moved = false;
+            if (incremental && projection) {
+                const changed = projection.update(source, rowRevisionAdvanced ? delta : undefined, changedMessageIds);
+                const classified = params.classify(source, changed.addresses);
+                for (const address of [...changed.addresses, ...changed.removed]) {
+                    const key = sessionAddressKey(address);
+                    set(key, classified.get(key));
+                }
+                return moved;
+            }
+            projection = createActivitySourceSessionAddressProjection(source, params.includeWarmSourceWhenNotReady);
+            const classified = params.classify(source, projection.all());
+            for (const key of [...entries.keys()]) if (!classified.has(key)) set(key, undefined);
+            for (const [key, value] of classified) set(key, value);
+            return moved;
+        },
+    };
 }

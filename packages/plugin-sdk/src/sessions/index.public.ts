@@ -1,4 +1,36 @@
+export { SessionListActionResultV1Schema } from './awareness.js';
+export {
+    SESSION_MEDIA_IMAGE_MIME_TYPES_V1,
+    SessionImageReadReferenceV1Schema,
+} from './mediaReferences.js';
+export type { SessionImageReadReferenceV1 } from './mediaReferences.js';
+export { PluginSessionInputIdempotencyKeyV1Schema } from './inputHandoff.js';
+
 export type { AgentPermissionIntentV1 } from '../services/sessions.js';
+export { runSessionInputHandoffV1, runSessionInputDestinationV1, sendSessionInputHandoffV1, composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, resolveSessionInputHandoffSelectionV1,
+    SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema,
+    SessionInputHandoffSessionChoiceV1Schema, SessionInputHandoffDeliveryChoiceV1Schema,
+    SessionInputHandoffSendResultV1Schema, SessionInputHandoffCompositionResultV1Schema } from './inputHandoff.js';
+export type { SessionInputHandoffSessionChoiceV1, SessionInputHandoffSendResultV1,
+    SessionInputHandoffCompositionResultV1, SessionInputHandoffInputV1, SessionInputHandoffResultV1,
+    SessionInputHandoffNewDestinationV1, SessionInputHandoffContentV1, SessionInputHandoffEffectV1,
+    SessionInputHandoffDepsV1, SessionInputHandoffExecutionV1, SessionInputDestinationResultV1 } from './inputHandoff.js';
+export { openSessionInputAuthoringV1, openSessionInputDestinationV1, completeSessionInputLifecycleV1,
+    projectSessionInputLifecycleFailureV1, spawnSessionInputDestinationV1, projectSessionInputSpawnFailureV1 } from './inputLifecycle.js';
+export type { SessionInputAuthoringHostV1, SessionInputAuthoringResultV1, SessionInputOpenInvokerV1,
+    SessionInputLifecycleFailureV1, SessionInputLifecycleDeliveryV1, SessionInputLifecycleResultV1,
+    SessionInputSpawnInvokerV1 } from './inputLifecycle.js';
+export { deliverSessionInputV1, composeSessionInputV1 } from './inputDelivery.js';
+export type { SessionInputDeliveryPlanV1, SessionInputDeliveryFailureV1, SessionInputDeliveryOutcomeV1, SessionInputCompositionPlanV1 } from './inputDelivery.js';
+export { SessionTargetV1Schema, ActionSessionAddressV1Schema } from './sessionTargets.js';
+export type { SessionTargetV1, SessionTargetSelectorV1, ActionSessionTargetDeclarationV1, ActionSessionAddressV1 } from './sessionTargets.js';
+export type { ActionResolvedSessionTargetsV1 } from './sessionTargets.js';
+export { SessionMessageSendResultV1ProtocolSchema } from './messageSendResult.js';
+/** Named dependency of the canonical Session send result, for downstream declaration emit. */
+export type { SessionMessageSendFailureCauseV1 } from './messageSendResult.js';
+export { PluginSessionInputAttachmentsV1ProtocolSchema } from './inputAuthoring.js';
+export { SessionAcceptedWorkspaceV1Schema, SessionStatusActionResultV1Schema } from './status.js';
+export type { SessionAcceptedWorkspaceV1, SessionStatusActionResultV1 } from './status.js';
 export { AgentPermissionIntentV1Schema } from '../services/sessions.js';
 export { CHANGE_TITLE_TOOL_NAME_ALIASES } from '../services/sessions.js';
 export type { CurrentSessionHandle } from '../services/sessions.js';
@@ -19,6 +51,7 @@ export type { SessionSpawnNewInputV2 } from '../services/sessions.js';
 export { SessionSpawnNewInputV2Schema } from '../services/sessions.js';
 export type { SessionServerStartSpawnDraftV1 } from '../services/sessions.js';
 export { SessionServerStartSpawnDraftV1Schema } from '../services/sessions.js';
+export { projectSessionSpawnNewActionInputV2 } from '../services/sessions.js';
 export type { SessionSchema } from '../services/sessions.js';
 export type { SessionAuthService } from '../services/sessions.js';
 export type { SessionEvent } from '../services/sessions.js';
@@ -31,6 +64,7 @@ export type { SessionMcpElicitDecision } from '../services/sessions.js';
 export type { SessionMcpElicitRequest } from '../services/sessions.js';
 export type { SessionMcpElicitResult } from '../services/sessions.js';
 export type { SessionMcpService } from '../services/sessions.js';
+export type { SessionMediaPublishToolResultRequest } from '../services/sessions.js';
 export type { SessionMediaPublishGeneratedRequest } from '../services/sessions.js';
 export type { SessionMediaService } from '../services/sessions.js';
 export type { SessionMediaSourceRoot } from '../services/sessions.js';
@@ -40,6 +74,7 @@ export { SessionMessageProvenanceV1Schema } from '../services/sessions.js';
 export type { SessionMessageRole } from '../services/sessions.js';
 export type { SessionPage } from '../services/sessions.js';
 export type { SessionPermissionDecision } from '../services/sessions.js';
+export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '../services/sessions.js';
 export type { SessionPermissionDecisionRequest } from '../services/sessions.js';
 export type { SessionPermissionDecisionResult } from '../services/sessions.js';
 export type { SessionPermissionFollowUpPromptDelivery } from '../services/sessions.js';
@@ -103,7 +138,15 @@ export { readSlashCommandNames } from '../services/sessions.js';
 export { readStructuredInputMentionSourcesV1 } from '../services/sessions.js';
 export { resolveSessionMutationRetryDelayMs } from './sessionMutationBackoff.js';
 export { resolveTranscriptBodySessionMessageRole } from '../services/sessions.js';
+export { readTranscriptPeerSenderV1 } from '../services/sessions.js';
 export { sanitizeHappierStructuredInputV1 } from '../services/sessions.js';
 
-export type { AgentRequestQuestionSummary, StructuredQuestionAnswersV1 } from '../services/sessions.js';
-export { summarizeAgentRequestQuestions, StructuredQuestionAnswersV1Schema } from '../services/sessions.js';
+export type { AgentRequestQuestionSummary, StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '../services/sessions.js';
+export { summarizeAgentRequestQuestions, StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../services/sessions.js';
+export { SessionInputForgeEvidenceV1Schema, renderSessionInputContextPromptV1, readSessionInputForgeEvidenceV1 } from './forgeEvidence.js';
+export type { SessionInputForgeEvidenceV1 } from './forgeEvidence.js';
+export { SessionInputForgeEvidenceAttachmentValueV1Schema, readSessionInputForgeEvidenceAttachmentV1,
+    buildSessionInputForgeEvidenceAttachmentValueV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 } from './forgeEvidence.js';
+
+export { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema, readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, readSessionRuntimeIssueCode, RunnerDaemonPluginServicesPreparationCauseV1Schema, readSessionRuntimeFailureCause, readSessionPreparationFailureCode, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '../services/sessions.js';
+export type { AgentStartupFailureDetails } from '../services/sessions.js';

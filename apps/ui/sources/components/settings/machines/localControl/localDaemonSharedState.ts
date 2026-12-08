@@ -1,9 +1,12 @@
-import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol';
+import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 
 import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
-import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
+import {
+    buildLocalDaemonServiceSystemTaskSpec,
+    type LocalDaemonServiceScope,
+} from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { t } from '@/text';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -27,6 +30,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
  */
 export type LocalDaemonSharedState<TStatus> = Readonly<{
     status: TStatus | null;
+    serviceStart: Readonly<{ taskId: string; scope: ServerAccountScope }> | null;
     setup: Readonly<{
         taskId: string | null;
         rereading: boolean;
@@ -43,9 +47,16 @@ export type LocalDaemonSharedState<TStatus> = Readonly<{
     }>;
 }>;
 
+type InFlightLocalDaemonStatusRead = {
+    readonly taskIdPromise: Promise<string>;
+    readonly resultPromise: Promise<SystemTaskResult>;
+    waiters: number;
+};
+
 type Store<TStatus> = {
     state: LocalDaemonSharedState<TStatus>;
     listeners: Set<() => void>;
+    inFlightStatusReads: Map<string, InFlightLocalDaemonStatusRead>;
 };
 
 const storesByRunner = new WeakMap<SystemTaskRunner, Store<unknown>>();
@@ -54,12 +65,63 @@ function resolveStore<TStatus>(runner: SystemTaskRunner): Store<TStatus> {
     const existing = storesByRunner.get(runner);
     if (existing) return existing as Store<TStatus>;
     const created: Store<unknown> = {
-        state: { status: null, setup: { taskId: null, rereading: false, errorMessage: null, scope: null },
+        state: { status: null, serviceStart: null, setup: { taskId: null, rereading: false, errorMessage: null, scope: null },
             cliUpdate: { taskId: null, starting: false, errorMessage: null, rereading: false } },
         listeners: new Set(),
+        inFlightStatusReads: new Map(),
     };
     storesByRunner.set(runner, created);
     return created as Store<TStatus>;
+}
+
+/**
+ * Coalesces concurrent `daemon.service.status.v1` reads per `(runner, scope)` so multiple
+ * simultaneous UI mounts share one OS-service + HTTP control probe instead of launching duplicates.
+ */
+export function startCoalescedLocalDaemonStatusRead(
+    runner: SystemTaskRunner,
+    scope?: LocalDaemonServiceScope,
+): Readonly<{
+    taskIdPromise: Promise<string>;
+    resultPromise: Promise<SystemTaskResult>;
+    release: (aborted?: boolean) => Promise<void>;
+}> {
+    const store = resolveStore(runner);
+    const spec = buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1', scope);
+    const key = JSON.stringify(spec.params ?? null);
+    let entry = store.inFlightStatusReads.get(key);
+    if (!entry) {
+        const taskIdPromise = runner.start(spec);
+        const resultPromise = taskIdPromise.then((taskId) => waitForSystemTaskResult(runner, taskId));
+        const created: InFlightLocalDaemonStatusRead = { taskIdPromise, resultPromise, waiters: 0 };
+        store.inFlightStatusReads.set(key, created);
+        const cleanup = () => {
+            if (store.inFlightStatusReads.get(key) === created) {
+                store.inFlightStatusReads.delete(key);
+            }
+        };
+        void resultPromise.then(cleanup, cleanup);
+        entry = created;
+    }
+    entry.waiters += 1;
+    let released = false;
+    const currentEntry = entry;
+    return {
+        taskIdPromise: currentEntry.taskIdPromise,
+        resultPromise: currentEntry.resultPromise,
+        release: async (aborted = false) => {
+            if (released) return;
+            released = true;
+            currentEntry.waiters = Math.max(0, currentEntry.waiters - 1);
+            if (aborted && currentEntry.waiters === 0) {
+                if (store.inFlightStatusReads.get(key) === currentEntry) {
+                    store.inFlightStatusReads.delete(key);
+                }
+                const taskId = await currentEntry.taskIdPromise.catch(() => null);
+                if (taskId) await runner.cancel(taskId).catch(() => {});
+            }
+        },
+    };
 }
 
 function update<TStatus>(runner: SystemTaskRunner, next: (state: LocalDaemonSharedState<TStatus>) => LocalDaemonSharedState<TStatus>): void {
@@ -84,6 +146,11 @@ export function readLocalDaemonSharedState<TStatus>(runner: SystemTaskRunner): L
 
 export function publishLocalDaemonStatus<TStatus>(runner: SystemTaskRunner, status: TStatus): void {
     update<TStatus>(runner, (state) => (state.status === status ? state : { ...state, status }));
+}
+
+/** The admitted native Action publishes its task for progress/cancel observers. */
+export function publishLocalDaemonServiceStartTask(runner: SystemTaskRunner, taskId: string, scope: ServerAccountScope): void {
+    update(runner, state => state.serviceStart?.taskId === taskId ? state : { ...state, serviceStart: { taskId, scope } });
 }
 
 /** Observe the runner's admitted setup; its outcome and scoped readback outlive Settings. */
@@ -181,6 +248,26 @@ function isRunInFlight(runner: SystemTaskRunner, cliUpdate: LocalDaemonSharedSta
 
 export function isLocalCliUpdateRunning(runner: SystemTaskRunner): boolean {
     return isRunInFlight(runner, readLocalDaemonSharedState(runner).cliUpdate);
+}
+
+/**
+ * Cancels the running service start of this Home's Account, or the one managed-CLI update, that the
+ * Settings progress shows. Another Home's start is never a candidate. Returns the canceled task id.
+ */
+export async function cancelLocalDaemonServiceProgress(runner: SystemTaskRunner, scope: ServerAccountScope,
+    taskId?: string): Promise<string | null> {
+    const state = readLocalDaemonSharedState(runner);
+    const running = (id: string | null | undefined) => {
+        const snapshot = id ? runner.getSnapshot(id) : null;
+        return snapshot != null && snapshot.result == null;
+    };
+    const start = state.serviceStart && state.serviceStart.scope.accountId === scope.accountId
+        && areServerProfileIdentifiersEquivalent(state.serviceStart.scope.serverId, scope.serverId) ? state.serviceStart.taskId : null;
+    const candidates = [start, state.cliUpdate.taskId].filter((id): id is string => running(id));
+    const target = taskId === undefined ? candidates[0] : candidates.find(id => id === taskId);
+    if (!target) return null;
+    await runner.cancel(target);
+    return target;
 }
 
 /**

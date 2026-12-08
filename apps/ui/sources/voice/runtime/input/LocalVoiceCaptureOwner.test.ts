@@ -7,9 +7,11 @@ import { Platform } from 'react-native';
 import type {
     HappierAudioStreamNativeModule,
 } from '../../../../../../packages/audio-stream-native/src/HappierAudioStreamNative.types';
-import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT, FeaturesResponseSchema,
-    MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol';
-import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT} from '@happier-dev/protocol/daemon/voiceInference';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
+    MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { createPlainMachineReadHttpResponseFixture, createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { DaemonVoiceInferenceSttStreamStartRequestSchema, DaemonVoiceInferenceSttStreamChunkRequestSchema,
     DaemonVoiceInferenceSttStreamStartResponseSchema, DaemonVoiceInferenceSttStreamChunkResponseSchema,
     DaemonVoiceInferenceSttStreamFinishResponseSchema, DaemonVoiceInferenceSttStreamCancelResponseSchema,
@@ -19,7 +21,7 @@ import type { TurnEndpointSignal } from './TurnEndpointController';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import { createDeferred } from '@/dev/testkit';
 import { createMemFs } from '@/voice/modelPacks/installerTestFs';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import type { SherpaNativeModule } from '@happier-dev/sherpa-native';
 
 // The installed OS module has one identity for the process. The package's
@@ -82,6 +84,7 @@ const nativeAudio = { ...nativeSystem, capture, coordinator };
 const { createLocalVoiceCaptureOwner: createActualLocalVoiceCaptureOwner } = await import('./LocalVoiceCaptureOwner');
 const { resolveNativeSileroVadBridge } = await import('./NativeSileroVadBridge');
 const { createNativeVadController } = await import('./NativeVadController');
+type VoiceCaptureAdmissionBinding = import('./VoiceCaptureAdmissionBinding').VoiceCaptureAdmissionBinding;
 const { createVoiceCaptureAdmissionBinding } = await import('./VoiceCaptureAdmissionBinding');
 const { createVoiceCaptureAdmissionController } = await import('./VoiceCaptureAdmissionController');
 const { classifyVoiceMachineError } = await import('../machine/voiceMachineError');
@@ -184,7 +187,6 @@ async function installDaemonCaptureBoundary() {
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
-    const { createMachineFixture } = await import('@/dev/testkit');
     const { voiceSettingsParse, readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
     const { VoiceLocalSttSchema } = await import('@/sync/domains/settings/voiceLocalSttSettings');
     const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
@@ -201,8 +203,9 @@ async function installDaemonCaptureBoundary() {
     const account = await createPlainArtifactHomeFixture(serverUrl, { serverFeatures: features,
         handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init),
     });
-    const machine = createMachineFixture({ id: 'capture-machine', activeAt: Date.now() });
-    storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [account.home.id]: [machine] } });
+    const machine = createHydratedPlainMachineFixture({ id: 'capture-machine', accountId: 'artifact-account',
+        machine: { activeAt: Date.now() } });
+    storage.getState().applyMachines([machine], true, { sourceServerId: account.home.id });
     const voice = voiceSettingsParse({ providerId: 'local_conversation',
         executionMachine: { mode: 'fixed', machineId: machine.id } });
     const configuredVoice = writeLocalConversationVoiceSettings(voice, {
@@ -351,6 +354,20 @@ describe('createLocalVoiceCaptureOwner', () => {
             vi.unstubAllGlobals();
         }
     });
+    it('exposes only the live browser capture track label after acquisition and retires it on stop', async () => {
+        const browser = installBrowserCaptureBoundary();
+        Object.defineProperty(browser.micTrack, 'label', { value: 'MacBook Pro Microphone' });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {} });
+
+        expect(owner.getInputDeviceLabel?.('try')).toBeUndefined();
+        await owner.startCapture({ sessionId: 'try', provider: 'device', handsFree: false });
+        expect(owner.getInputDeviceLabel('try')).toBe('MacBook Pro Microphone');
+        expect(owner.getInputDeviceLabel?.('other')).toBeUndefined();
+
+        await owner.stopSession('try');
+        expect(owner.getInputDeviceLabel?.('try')).toBeUndefined();
+    });
+
     const previousWindow = (globalThis as { window?: object }).window;
     const previousDocument = (globalThis as { document?: object }).document;
 
@@ -534,9 +551,14 @@ describe('createLocalVoiceCaptureOwner', () => {
             provider: 'recorded_audio',
             sessionId: 'recording-stop-error-session',
         });
+        await owner.setMuted({ sessionId: 'recording-stop-error-session', muted: true });
+        expect(recorder.record).toHaveBeenCalledOnce();
         await expect(owner.stopSession('recording-stop-error-session')).resolves.toBeUndefined();
 
-        expect(recorder.stop).toHaveBeenCalledOnce();
+        // Failed physical retirement must not resume the muted recorder while
+        // End resets the call's preference for a later explicit input.
+        expect(recorder.record).toHaveBeenCalledOnce();
+        expect(recorder.stop).toHaveBeenCalled();
         expect(nativeAudio.coordinator.getSnapshot().leaseCount).toBe(0);
     });
 
@@ -583,6 +605,25 @@ describe('createLocalVoiceCaptureOwner', () => {
         }
     });
 
+    it.each([
+        ['HE BEGAN A CONFUSED COMPLAINT AGAINST THE WIZARD.', 'He began a confused complaint against the wizard.'],
+        ['Open README.md for API', 'Open README.md for API'],
+    ])('normalizes device partials and submitted turns: %s', async (transcript, expected) => {
+        const partials: string[] = [];
+        const owner = createLocalVoiceCaptureOwner({
+            getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {},
+            onPartialTranscript: partial => partials.push(partial.transcript),
+        });
+        await owner.startCapture({ handsFree: true, capturePurpose: 'conversation', provider: 'device', sessionId: 'casing-session' });
+        emitRecognition('result', { isFinal: false, results: [{ transcript }] });
+        expect(partials).toEqual([expected]);
+        emitRecognition('result', { isFinal: true, results: [{ transcript }] });
+        await expect(owner.stopEndpointDrivenCapture({
+            adaptiveConfig: { ignoredPhrases: [] }, provider: 'device', sessionId: 'casing-session',
+        })).resolves.toMatchObject({ kind: 'submit_turn', transcript: expected });
+        await owner.stopSession();
+    });
+
     it('keeps hands-free session ownership in the runtime capture owner instead of the provider controllers', async () => {
         const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {} });
         await owner.startCapture({ handsFree: true, provider: 'device', sessionId: ' session-1 ' });
@@ -620,7 +661,9 @@ describe('createLocalVoiceCaptureOwner', () => {
         await owner.startCapture({ handsFree: true, provider: 'local_neural', sessionId: 'session-2' });
         await owner.stopCapture({ provider: 'local_neural', sessionId: 'session-2' });
         await owner.startCapture({ handsFree: false, provider: 'recorded_audio', sessionId: 'session-3' });
+        expect(owner.isCaptureActive('session-3')).toBe(true);
         await owner.stopSession();
+        expect(owner.isCaptureActive('session-3')).toBe(false);
         expect(owner.isHandsFreeCaptureSession({ provider: 'device', sessionId: 'session-1' })).toBe(false);
         expect(owner.isHandsFreeCaptureSession({ provider: 'local_neural', sessionId: 'session-2' })).toBe(false);
         expect(recording.recorder.stop).toHaveBeenCalledOnce();
@@ -641,6 +684,84 @@ describe('createLocalVoiceCaptureOwner', () => {
         expect(network.requests.some(request => request.method === 'daemon.voiceInference.stt.stream.chunk')).toBe(true);
         await owner.stopSession();
         expect(nativeAudio.capture.getSnapshot().subscriberCount).toBe(0);
+    });
+
+    it('shares one daemon admission across call utterances and keeps cancellation local to each turn', async () => {
+        const { boundary, getSettings } = await installDaemonCaptureBoundary();
+        const onCaptureError = vi.fn();
+        const owner = createLocalVoiceCaptureOwner({ getSettings, onCaptureStarted() {}, onCaptureError });
+        const call = new AbortController();
+        const startTurn = () => owner.startCapture({
+            handsFree: true, provider: 'local_neural', localNeuralExecution: 'daemon',
+            sessionId: 'call-session', callSignal: call.signal,
+        });
+        const stopTurn = () => owner.stopCapture({ provider: 'local_neural', sessionId: 'call-session' });
+        const startRequests = () => network.requests.filter(request => request.method === 'daemon.voiceInference.stt.stream.start');
+        try {
+            boundary.finalText = 'first utterance';
+            await startTurn(); nativeAudio.emit(); await nativeAudio.capture.waitForDrain();
+            await expect(stopTurn()).resolves.toMatchObject({ text: 'first utterance' });
+            await startTurn();
+            // Muting before any PCM cancels this utterance without ending the call.
+            await owner.setMuted({ sessionId: 'call-session', muted: true });
+            await stopTurn();
+            await owner.setMuted({ sessionId: 'call-session', muted: false });
+            // Native assistant readout releases the microphone within the same call.
+            await owner.stopSession('call-session');
+            boundary.finalText = 'next utterance';
+            await startTurn(); nativeAudio.emit(); await nativeAudio.capture.waitForDrain();
+            await expect(stopTurn()).resolves.toMatchObject({ text: 'next utterance' });
+            const requestIds = startRequests().map(request => DaemonVoiceInferenceSttStreamStartRequestSchema.parse(request.payload).requestId);
+            expect(requestIds).toHaveLength(3);
+            expect(new Set(requestIds).size).toBe(1);
+            expect(boundary.cancel).toHaveBeenCalledOnce();
+            expect(onCaptureError).not.toHaveBeenCalled();
+            call.abort();
+            const nextCall = new AbortController();
+            try {
+                await owner.startCapture({ handsFree: false, provider: 'local_neural', localNeuralExecution: 'daemon',
+                    sessionId: 'next-call', callSignal: nextCall.signal });
+                expect(DaemonVoiceInferenceSttStreamStartRequestSchema.parse(startRequests()[3]?.payload).requestId).not.toBe(requestIds[0]);
+                nextCall.abort();
+                await owner.stopCapture({ provider: 'local_neural', sessionId: 'next-call' });
+                expect(boundary.cancel).toHaveBeenCalledTimes(2);
+            } finally { nextCall.abort(); }
+        } finally { call.abort(); await owner.stopSession(); }
+        expect(nativeAudio.capture.getSnapshot().subscriberCount).toBe(0);
+    });
+
+    it('rearms the same call after readout abandons an unresponsive old stop', async () => {
+        const { boundary, getSettings } = await installDaemonCaptureBoundary();
+        let releaseCancel!: () => void;
+        // The daemon has accepted cancellation; its RPC response is held by the network.
+        boundary.cancel.mockImplementationOnce(() => new Promise<void>(resolve => { releaseCancel = resolve; }));
+        const onCaptureStarted = vi.fn();
+        const owner = createLocalVoiceCaptureOwner({ getSettings, onCaptureStarted, onCaptureError() {} });
+        const call = new AbortController();
+        const startTurn = () => owner.startCapture({ handsFree: true, provider: 'local_neural',
+            localNeuralExecution: 'daemon', sessionId: 'readout-call', callSignal: call.signal });
+        let rearm: Promise<void> | undefined;
+        try {
+            await startTurn();
+            vi.useFakeTimers();
+            const readout = owner.stopSession('readout-call');
+            await vi.advanceTimersByTimeAsync(1_000); // Existing terminal abandonment boundary.
+            await readout;
+            rearm = startTurn();
+            await vi.advanceTimersByTimeAsync(0);
+            // The preceding remote cancellation response is still held. A new
+            // physical input must not join the logical stop End abandoned.
+            await vi.waitFor(() => expect(onCaptureStarted).toHaveBeenCalledTimes(2));
+            await rearm;
+            const requestIds = network.requests.filter(request => request.method === 'daemon.voiceInference.stt.stream.start')
+                .map(request => DaemonVoiceInferenceSttStreamStartRequestSchema.parse(request.payload).requestId);
+            expect(new Set(requestIds).size).toBe(1);
+        } finally {
+            call.abort(); releaseCancel?.();
+            vi.useRealTimers();
+            await rearm;
+            await owner.stopSession();
+        }
     });
 
     it('retains a private daemon finish cause through endpoint capture failure', async () => {
@@ -759,8 +880,7 @@ describe('createLocalVoiceCaptureOwner', () => {
             // Refresh its OS/network observation after advancing the clock.
             const { storage } = await import('@/sync/domains/state/storage');
             const onlineMachine = { ...machine, activeAt: Date.now() };
-            storage.setState(state => ({ machines: { ...state.machines, [machine.id]: onlineMachine },
-                machineListByServerId: { ...state.machineListByServerId, [account.home.id]: [onlineMachine] } }));
+            storage.getState().applyMachines([onlineMachine], true, { sourceServerId: account.home.id });
             boundary.finalText = 'after unmute';
             await owner.setMuted({ sessionId: 'buffered-input', muted: false });
             nativeAudio.emit();
@@ -812,6 +932,46 @@ describe('createLocalVoiceCaptureOwner', () => {
         expect(owner.resolveEndpointSignalAction({ currentSessionId: 'control-session', currentStatus: 'recording',
             handsFreeEnabled: true, inFlight: false, provider: 'local_neural', signal: endpointSignal,
         })).toEqual({ kind: 'stop_capture', provider: 'local_neural', sessionId: 'control-session' });
+        await owner.stopSession();
+    });
+
+    it('keeps daemon endpoint admission after the runtime ignores speech during a preceding turn', async () => {
+        const { boundary, getSettings } = await installDaemonCaptureBoundary();
+        const rejected = createDeferred<void>();
+        const accepted = createDeferred<void>();
+        let inFlight = true;
+        const submitted: string[] = [];
+        let owner!: ReturnType<typeof createLocalVoiceCaptureOwner>;
+        const onEndpointSignal = vi.fn((signal: TurnEndpointSignal) => {
+            const decision = owner.resolveEndpointSignalAction({
+                currentSessionId: 'control-session', currentStatus: 'recording',
+                handsFreeEnabled: true, inFlight, provider: 'local_neural', signal,
+            });
+            if (decision.kind !== 'stop_capture') {
+                rejected.resolve();
+                return false;
+            }
+            submitted.push(signal.transcript);
+            accepted.resolve();
+            return true;
+        });
+        owner = createLocalVoiceCaptureOwner({ getSettings, onCaptureStarted() {}, onCaptureError() {}, onEndpointSignal });
+        await owner.startCapture({ handsFree: true, localNeuralExecution: 'daemon', provider: 'local_neural', sessionId: 'control-session' });
+        boundary.events = [{ type: 'endpoint', seq: 0, transcript: 'while settling', reason: 'vad' }];
+        nativeAudio.emit();
+        await rejected.promise;
+        expect(submitted).toEqual([]);
+        inFlight = false;
+        boundary.finalText = 'please brief me';
+        boundary.events = [{ type: 'endpoint', seq: 1, transcript: boundary.finalText, reason: 'vad' }];
+        nativeAudio.emit();
+        await accepted.promise;
+        nativeAudio.emit();
+        await expect(owner.stopCapture({ provider: 'local_neural', sessionId: 'control-session' }))
+            .resolves.toMatchObject({ text: 'please brief me' });
+        expect(submitted).toEqual(['please brief me']);
+        expect(onEndpointSignal).toHaveBeenCalledTimes(2);
+        expect(boundary.start).toHaveBeenCalledOnce();
         await owner.stopSession();
     });
 
@@ -939,7 +1099,7 @@ describe('createLocalVoiceCaptureOwner', () => {
             const teardownEntered = createDeferred<void>();
             browser.audioContext.close.mockImplementation(() => { teardownEntered.resolve(); return teardownSettled.promise; });
             const admission = createVoiceCaptureAdmissionController();
-            let captureOwner!: ReturnType<typeof createVoiceCaptureAdmissionBinding>;
+            let captureOwner!: VoiceCaptureAdmissionBinding;
             const rawCaptureOwner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {},
                 onCaptureError: error => captureOwner.releaseAdmission(error.controlSessionId),
             });
@@ -973,7 +1133,7 @@ describe('createLocalVoiceCaptureOwner', () => {
         browser.audioContext.close.mockImplementation(() => { micCleanupEntered.resolve(); return micCleanup.promise; });
         const admission = createVoiceCaptureAdmissionController();
         const onCaptureError = vi.fn();
-        let captureOwner!: ReturnType<typeof createVoiceCaptureAdmissionBinding>;
+        let captureOwner!: VoiceCaptureAdmissionBinding;
         const rawCaptureOwner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {},
             onCaptureError: error => { onCaptureError(error); captureOwner.releaseAdmission(error.controlSessionId); failureReported.resolve(); },
         });
@@ -1494,6 +1654,54 @@ describe('createLocalVoiceCaptureOwner', () => {
         expect(pcm.coordinator.getSnapshot().leaseCount).toBe(0);
     });
 
+    it.each(['same-session', 'retargeted'] as const)('joins pending native VAD microphone startup before %s Read aloud retirement', async (target) => {
+        vi.useFakeTimers();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const pcm = createSharedNativePcmHarness({ nativeStart: async () => {
+            entered.resolve(); await release.promise; return { streamId: 'native-stream' };
+        } });
+        const cancelVadDetector = vi.fn(async () => {});
+        const bridge = await resolveNativeSileroVadBridge({
+            createVadDetector: vi.fn(async () => {}),
+            pushVadAudioFrame: vi.fn(async () => ({ speechStarted: false, speechEnded: false })),
+            cancelVadDetector,
+        }, { frameSource: pcm.capture });
+        const nativeVadController = createNativeVadController({ bridge, onEndpointSignal() {} });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => neuralSettings,
+            onCaptureStarted() {}, onCaptureError() {},
+        }, { nativeVadController, terminalAbandonmentMs: 25 });
+        const starting = owner.startCapture({ handsFree: true, localNeuralExecution: 'device',
+            provider: 'local_neural', sessionId: 'pending-vad-readout' });
+        await entered.promise;
+        if (target === 'retargeted') {
+            const ended = owner.stopSession('pending-vad-readout');
+            await vi.advanceTimersByTimeAsync(25);
+            await ended;
+        }
+        let retired = false;
+        const retirement = owner.stopSession(target === 'retargeted' ? 'fresh-readout' : 'pending-vad-readout', { mode: 'read_aloud' })
+            .then(() => { retired = true; });
+        try {
+            // The ordinary End bound cannot certify physical input retirement.
+            await vi.advanceTimersByTimeAsync(25);
+            expect(retired).toBe(false);
+            release.resolve();
+            await Promise.all([starting, retirement]);
+            expect(retired).toBe(true);
+            expect(pcm.capture.getSnapshot()).toMatchObject({ streamId: null, subscriberCount: 0 });
+            expect(pcm.coordinator.getSnapshot().leaseCount).toBe(0);
+            expect(cancelVadDetector).toHaveBeenCalledOnce();
+            expect(sdk.sherpaCreate).not.toHaveBeenCalled();
+        } finally {
+            release.resolve();
+            await vi.advanceTimersByTimeAsync(25);
+            await Promise.allSettled([starting, retirement]);
+            vi.useRealTimers();
+            await owner.stopSession();
+        }
+    });
+
     it('settles End while native VAD startup is pending and disposes the late detector and PCM lease', async () => {
         vi.useFakeTimers();
         const nativeStartEntered = createDeferred<void>();
@@ -1641,6 +1849,151 @@ describe('createLocalVoiceCaptureOwner', () => {
             firstStart.resolve();
             await start;
             await captureOwner.stopSession();
+        }
+    });
+
+    it('leaves a fresh microphone outside an older Read aloud retirement', async () => {
+        const { createNativeMicSession } = await import('../mic/NativeMicSession');
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const recording = createRecordingBoundary('file:///fresh-after-readout.wav');
+        const mic = createNativeMicSession({ ensurePermission: async () => {}, teardown: async () => {
+            entered.resolve(); await release.promise;
+        } });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {} }, {
+            createLiveMicSession: () => mic, createRecordingMicSession: () => recording.session,
+        });
+        await owner.startCapture({ sessionId: 'old-input', provider: 'device', handsFree: false });
+        const retiring = owner.stopSession('old-input', { mode: 'read_aloud' });
+        try {
+            await entered.promise;
+            await owner.startCapture({ sessionId: 'fresh-input', provider: 'recorded_audio', handsFree: false });
+            release.resolve();
+            await retiring;
+            expect(recording.recorder.stop).not.toHaveBeenCalled();
+            await expect(owner.stopCapture({ sessionId: 'fresh-input', provider: 'recorded_audio' }))
+                .resolves.toEqual({ provider: 'recorded_audio', uri: 'file:///fresh-after-readout.wav' });
+        } finally { release.resolve(); await retiring; await owner.stopSession(); }
+    });
+
+    it('keeps strict Read aloud retirement pending until device capture ends and refuses an unconfirmed stop', async () => {
+        const failure = new Error('native_recognizer_stop_failed');
+        sdk.recognitionStop.mockImplementation(() => { throw failure; });
+        sdk.recognitionAbort.mockImplementation(() => { throw failure; });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {} },
+            { terminalAbandonmentMs: 25 });
+        await owner.startCapture({ sessionId: 'device-retirement', provider: 'device', handsFree: false });
+        emitRecognition('result', { isFinal: false, results: [{ transcript: 'discard this partial' }] });
+        vi.useFakeTimers();
+        let outcome = 'pending';
+        const retirement = owner.stopSession('device-retirement', { mode: 'read_aloud' }).then(
+            () => { outcome = 'retired'; },
+            error => { outcome = 'failed'; throw error; },
+        );
+        const rejected = retirement.then(() => null, (error: unknown) => error);
+        try {
+            await vi.advanceTimersByTimeAsync(25);
+            expect(outcome).toBe('pending');
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await rejected).toMatchObject({ message: 'device_stt_stop_unconfirmed' });
+            let retried = false;
+            const retry = owner.stopSession('device-retirement', { mode: 'read_aloud' }).then(() => { retried = true; });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(retried).toBe(false);
+            emitRecognition('end');
+            await retry;
+            expect(retried).toBe(true);
+        } finally {
+            sdk.recognitionStop.mockImplementation(() => emitRecognition('end'));
+            sdk.recognitionAbort.mockImplementation(() => emitRecognition('end'));
+            emitRecognition('end');
+            await vi.advanceTimersByTimeAsync(5_000);
+            await rejected.catch(() => {});
+            vi.useRealTimers();
+            await owner.stopSession();
+        }
+    });
+
+    it('refuses strict Read aloud retirement after native PCM stop fails and retries the same capture', async () => {
+        const stop = vi.mocked(nativeAudio.nativeModule.stop);
+        const originalStop = stop.getMockImplementation();
+        if (!originalStop) throw new Error('Native PCM stop boundary missing');
+        const failure = new Error('native_pcm_stop_failed');
+        let refused = true;
+        const attempts: string[] = [];
+        stop.mockImplementation(async args => {
+            attempts.push(args.streamId);
+            if (refused) throw failure;
+            await originalStop(args);
+        });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => neuralSettings, onCaptureStarted() {}, onCaptureError() {} });
+        try {
+            await owner.startCapture({ sessionId: 'pcm-retirement', provider: 'local_neural', handsFree: false });
+            await expect(owner.stopSession('pcm-retirement', { mode: 'read_aloud' })).rejects.toThrow('native_pcm_stop_failed');
+            refused = false;
+            await expect(owner.stopSession('pcm-retirement', { mode: 'read_aloud' })).resolves.toBeUndefined();
+            expect(new Set(attempts).size).toBe(1);
+            expect(attempts.length).toBeGreaterThan(1);
+            expect(nativeAudio.capture.getSnapshot().subscriberCount).toBe(0);
+        } finally {
+            refused = false;
+            await owner.stopSession('pcm-retirement', { mode: 'read_aloud' });
+            stop.mockImplementation(originalStop);
+        }
+    });
+
+    it('joins both unretired native starts for Read aloud after bounded End admits a fresh recording', async () => {
+        (Platform as { OS: string }).OS = 'ios';
+        const firstStart = createDeferred<{ recordingId: string }>();
+        const secondStart = createDeferred<{ recordingId: string }>();
+        const firstEntered = createDeferred<void>();
+        const secondEntered = createDeferred<void>();
+        const nativeStart = vi.fn()
+            .mockImplementationOnce(() => { firstEntered.resolve(); return firstStart.promise; })
+            .mockImplementationOnce(() => { secondEntered.resolve(); return secondStart.promise; });
+        const nativeStop = vi.fn(async ({ recordingId }: { recordingId: string }) => ({ uri: `file:///tmp/${recordingId}.m4a` }));
+        const nativeModule = { ...nativeAudio.nativeModule,
+            startFileRecording: nativeStart,
+            setFileRecordingMuted: async () => {},
+            stopFileRecording: nativeStop,
+        };
+        const owner = createLocalVoiceCaptureOwner({
+            getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {},
+        }, { terminalAbandonmentMs: 25, createRecordingMicSession: () => {
+            const session = createExpoAudioRecordingMicSession({
+                createNativeFileRecording: () => createVoiceFileRecording(nativeModule),
+            });
+            recordingSessions.push(session);
+            return session;
+        } });
+        const first = owner.startCapture({ handsFree: false, provider: 'recorded_audio', sessionId: 'first' });
+        await firstEntered.promise;
+        vi.useFakeTimers();
+        let second: Promise<void> | undefined;
+        let retiring: Promise<void> | undefined;
+        try {
+            const ended = owner.stopSession('first');
+            await vi.advanceTimersByTimeAsync(25);
+            await ended;
+            second = owner.startCapture({ handsFree: false, provider: 'recorded_audio', sessionId: 'second' });
+            await secondEntered.promise;
+            let retired = false;
+            retiring = owner.stopSession('second', { mode: 'read_aloud' }).then(() => { retired = true; });
+            await vi.advanceTimersByTimeAsync(25);
+            expect(retired).toBe(false);
+            secondStart.resolve({ recordingId: 'second' });
+            await second;
+            await vi.advanceTimersByTimeAsync(0);
+            expect(retired).toBe(false);
+            firstStart.resolve({ recordingId: 'first' });
+            await Promise.all([first, retiring]);
+            expect(nativeStop.mock.calls.map(([args]) => args.recordingId).sort()).toEqual(['first', 'second']);
+            expect(owner.isCaptureActive('second')).toBe(false);
+        } finally {
+            firstStart.resolve({ recordingId: 'first' });
+            secondStart.resolve({ recordingId: 'second' });
+            await Promise.all([first, second, retiring]);
+            vi.useRealTimers();
         }
     });
 

@@ -15,8 +15,8 @@ import {
     triageEntryMatchesSearch,
     type TriageEntrySearchTextV1,
 } from '../projection/entrySearch.js';
-import type { TriageSourceHealthV1 } from '../projection/sourceHealth.js';
-import { findTriageAttachedEntry, type TriageAttachedEntryV1 } from './attachedEntries.js';
+import type { TriageListSourceFailureV1 } from '../ui/shell/windowState.js';
+import type { TriageAttachedEntryV1 } from './attachedEntries.js';
 import { deriveTriageComposerEntryAttachmentKey } from './attachmentValue.js';
 import { buildTriageEntryAttachmentPresentation } from './mutationPlan.js';
 
@@ -69,10 +69,10 @@ export type TriagePickerCorpusRowV1 = Readonly<{
 }>;
 
 /*
- * Which connections could not be read is `projection/sourceHealth.ts`'s
- * `TriageSourceHealthV1`, used here verbatim. The picker names them; it does
- * not decide them, because the shell names the same connections beside the list
- * and two joins would be two answers to one question.
+ * Which connections could not be read is the shell's own
+ * `readTriageListSourceFailuresV1`, used here verbatim. The picker names them; it
+ * does not decide them, because the shell names the same connections beside the
+ * list and two joins would be two answers to one question.
  */
 
 /**
@@ -93,14 +93,14 @@ export type TriagePickerCorpusFactsV1 = Readonly<{
     coverage: 'complete' | 'progressive';
     freshness: TriagePickerFreshnessV1;
     refreshRunning: boolean;
-    health: readonly TriageSourceHealthV1[];
+    health: readonly TriageListSourceFailureV1[];
     /**
      * The refresh coordinator's own refusal, when a read cannot start yet.
      *
      * It arrives as a decided fact for the same reason freshness does: a local
      * derivation here would be a second pacing owner, and the narrower one this
-     * module used to compute knew only about rate limits — so an aggregate
-     * transient backoff left Refresh enabled and silent.
+     * module used to compute knew only about rate-limit failures. Other failure
+     * classes can also carry an authoritative source retry deadline.
      */
     refreshBlocked: TriageRefreshPacingBlockV1 | null;
     nowMs: number;
@@ -118,7 +118,7 @@ export type TriagePickerRowMutationV1 =
     | Readonly<{ kind: 'unavailable'; reason: 'noObservingInstance' }>;
 
 export type TriagePickerRowViewDetailsV1 =
-    | Readonly<{ kind: 'open'; sourceInstance: TriageSourceInstanceRefV1 }>
+    | Readonly<{ kind: 'open'; sourceInstance: TriageSourceInstanceRefV1; webUrl?: string }>
     | Readonly<{ kind: 'unavailable'; reason: 'noObservingInstance' }>;
 
 export type TriagePickerRowV1 = Readonly<{
@@ -164,7 +164,7 @@ export type TriagePickerRefreshV1 =
 export type TriagePickerViewV1 = Readonly<{
     rows: readonly TriagePickerRowV1[];
     state: TriagePickerStateV1;
-    health: readonly TriageSourceHealthV1[];
+    health: readonly TriageListSourceFailureV1[];
     refresh: TriagePickerRefreshV1;
     coverage: 'complete' | 'progressive';
 }>;
@@ -193,7 +193,7 @@ function resolveRefresh(
     }
     if (facts.refreshRunning) return { kind: 'running' };
 
-    // A provider deadline or an aggregate backoff is still running. Refresh stays
+    // A provider deadline is still running. Refresh stays
     // disabled until it passes, and it is stated immediately rather than after a
     // press that does nothing. Which deadline, and whether any connection is
     // still readable, are the coordinator's answers — read, never recomputed.
@@ -258,17 +258,24 @@ export function buildTriagePickerView(input: Readonly<{
     // way, and locale-dependent folding made them disagree per device.
     const terms = parseTriageSearchQuery(input.query);
 
+    const attachedByKey = new Map<string, TriageAttachedEntryV1>();
+    for (const entry of attached) {
+        const key = entry.key;
+        if (!attachedByKey.has(key)) attachedByKey.set(key, entry);
+    }
+
     const rows = facts.rows
         // Filtered, never re-ranked: the declared corpus order is the product's
         // one ordering decision.
         .filter((row) => triageEntryMatchesSearch(row.search, terms))
         .map((row): TriagePickerRowV1 => {
-            const attachedRecord = findTriageAttachedEntry(attached, row.entryRef);
+            const id = deriveTriageComposerEntryAttachmentKey(row.entryRef);
+            const attachedRecord = attachedByKey.get(id) ?? null;
             const sourceInstance: TriageSourceInstanceRefV1 | null = row.instance.kind === 'selected'
                 ? { source: row.entryRef.source, sourceInstanceId: row.instance.sourceInstanceId }
                 : null;
             return {
-                id: deriveTriageComposerEntryAttachmentKey(row.entryRef),
+                id,
                 entryRef: row.entryRef,
                 title: row.title,
                 scopeLabel: row.scopeLabel,
@@ -292,7 +299,7 @@ export function buildTriagePickerView(input: Readonly<{
                         },
                 viewDetails: sourceInstance === null
                     ? { kind: 'unavailable', reason: 'noObservingInstance' }
-                    : { kind: 'open', sourceInstance },
+                    : { kind: 'open', sourceInstance, ...(row.locator?.webUrl === undefined ? {} : { webUrl: row.locator.webUrl }) },
             };
         });
 

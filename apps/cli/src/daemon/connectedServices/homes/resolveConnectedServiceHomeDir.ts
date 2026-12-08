@@ -10,13 +10,33 @@ import { normalizeMaterializationKeyForPath } from '../materialize/normalizeMate
 
 type JoinPath = (...paths: string[]) => string;
 
-const CONNECTED_SERVICE_GROUPS_HOME_SEGMENT = '__groups';
+export const CONNECTED_SERVICE_GROUPS_HOME_SEGMENT = '__groups';
+
+
+export function resolveConnectedServiceHomesDir(activeServerDir: string, pathJoin: JoinPath = join): string {
+  return pathJoin(activeServerDir, 'daemon', 'connected-services', 'homes');
+}
 
 function serviceHomeSegment(serviceId: ConnectedAccountServiceKey): string {
   const qualified = parseQualifiedPluginContributionKey(serviceId);
   if (!qualified) return ConnectedServiceIdSchema.parse(serviceId);
   return readBuiltInLegacyConnectedServiceIdForQualifiedService(qualified)
     ?? `qualified-${normalizeMaterializationKeyForPath(serviceId)}`;
+}
+
+export function resolveConnectedServiceAccountHomesDir(params: Readonly<{
+  activeServerDir: string;
+  serviceId: ConnectedAccountServiceKey;
+  profileId: string;
+  pathJoin?: JoinPath;
+}>): string {
+  const pathJoin = params.pathJoin ?? join;
+  return pathJoin(
+    resolveConnectedServiceHomesDir(params.activeServerDir, pathJoin),
+    serviceHomeSegment(params.serviceId),
+    ConnectedServiceProfileIdSchema.safeParse(params.profileId).success
+      ? params.profileId : normalizeMaterializationKeyForPath(params.profileId),
+  );
 }
 
 export function resolveConnectedServiceHomeDir(params: Readonly<{
@@ -29,13 +49,7 @@ export function resolveConnectedServiceHomeDir(params: Readonly<{
 }>): string {
   const pathJoin = params.pathJoin ?? join;
   const base = pathJoin(
-    params.activeServerDir,
-    'daemon',
-    'connected-services',
-    'homes',
-    serviceHomeSegment(params.serviceId),
-    ConnectedServiceProfileIdSchema.safeParse(params.profileId).success
-      ? params.profileId : normalizeMaterializationKeyForPath(params.profileId),
+    resolveConnectedServiceAccountHomesDir(params),
     params.agentId,
   );
   const providerScopedKey = typeof params.providerScopedKey === 'string' ? params.providerScopedKey.trim() : '';
@@ -53,10 +67,7 @@ export function resolveConnectedServiceGroupHomeDir(params: Readonly<{
 }>): string {
   const pathJoin = params.pathJoin ?? join;
   const base = pathJoin(
-    params.activeServerDir,
-    'daemon',
-    'connected-services',
-    'homes',
+    resolveConnectedServiceHomesDir(params.activeServerDir, pathJoin),
     serviceHomeSegment(params.serviceId),
     CONNECTED_SERVICE_GROUPS_HOME_SEGMENT,
     ConnectedServiceAuthGroupIdSchema.safeParse(params.groupId).success

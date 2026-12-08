@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { readSessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol';
 
 vi.mock('@/scm/rpc/dispatch', () => ({
@@ -14,8 +15,25 @@ vi.mock('@/scm/workspace', () => ({
 }));
 
 import { prepareSessionCreationTarget } from './prepareSessionCreationTarget';
+import { createManagedSessionDirectories } from './managedSessionDirectories';
 
 describe('prepareSessionCreationTarget', () => {
+  it('predicts the admitted requester workspace allocation that native spawn will materialize', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-requester-preparation-'));
+    const workspaceRoot = join(activeServerDir, 'member-workspace');
+    try {
+      const sessionCreationTag = SessionCreationTagV1Schema.parse(`create:v1:${'b'.repeat(43)}`);
+      const request = { directory: { kind: 'managed' as const }, sessionCreationTag };
+      const nativeAllocation = createManagedSessionDirectories({ activeServerDir,
+        payloadPlacement: { root: workspaceRoot, agentUid: 1001 } }).prepareForCreation({ sessionCreationTag });
+      const target = await prepareSessionCreationTarget({ request, activeServerDir, managedWorkspaceRoot: workspaceRoot });
+      expect(target).toEqual({ ok: true, directory: join(workspaceRoot, nativeAllocation.allocationId),
+        directoryKind: 'managed', directoryCreationRequired: false, checkout: null });
+      expect(target).toMatchObject({ directory: nativeAllocation.directory });
+      await expect(access(workspaceRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(join(activeServerDir, 'session-directories'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
   it('prepares a managed target deterministically without materializing its private directory', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-managed-preparation-'));
     try {
@@ -79,6 +97,7 @@ describe('prepareSessionCreationTarget', () => {
   it('records SCM-owned checkout output as the immutable final directory', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: '/repo/.dev/worktree/feature-session',
       branchName: 'feature-session',
     }));
@@ -120,6 +139,7 @@ describe('prepareSessionCreationTarget', () => {
   it('rebases a nested source directory into the worktree and retains the known-created receipt', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: '/repo/.dev/worktree/feature-session',
       branchName: 'feature-session',
       sourceRootPath: '/repo',
@@ -157,6 +177,7 @@ describe('prepareSessionCreationTarget', () => {
   it('rebases Windows source subpaths case-insensitively and contains sibling-prefix mismatches', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: 'C:\\Repo\\.dev\\worktree\\feature-session',
       branchName: 'feature-session',
       sourceRootPath: 'c:\\repo',
@@ -184,6 +205,7 @@ describe('prepareSessionCreationTarget', () => {
 
     createCheckout.mockResolvedValueOnce({
       success: true as const,
+      reused: false,
       worktreePath: 'C:\\Repo\\.dev\\worktree\\feature-session',
       branchName: 'feature-session',
       sourceRootPath: 'C:\\Repo',
@@ -205,6 +227,7 @@ describe('prepareSessionCreationTarget', () => {
   it('replays the same SCM request and final path for a same-key preparation retry', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
+      reused: false,
       worktreePath: '/repo/.dev/worktree/stable',
       branchName: 'stable',
     }));
@@ -249,6 +272,21 @@ describe('prepareSessionCreationTarget', () => {
         branchName: '',
         errorCode: 'FEATURE_UNSUPPORTED',
       }),
-    })).resolves.toEqual({ ok: false, code: 'checkout_unavailable' });
+    })).rejects.toMatchObject({ rpcErrorCode: 'checkout_unavailable',
+      failureCause: { errorCode: 'FEATURE_UNSUPPORTED' } });
   });
+});
+
+
+it('carries checkout failures through the existing RPC refusal into the spawn result', async () => {
+  const error = await prepareSessionCreationTarget({
+    request: { directory: { kind: 'path', path: '/repo' },
+      checkoutCreationDraft: { kind: 'git_worktree', displayName: 'feature-session', baseRef: 'main', branchMode: 'new' } },
+    platform: 'linux',
+    createCheckout: async () => { throw Object.assign(new Error('private checkout output'), { code: 'EACCES' }); },
+  }).catch((error: unknown) => error);
+  expect(readSessionCreationTargetPreparationResultV1(error)).toMatchObject({ ok: false, result: {
+    type: 'error', failureCause: { phase: 'session.target_preparation', errorCode: 'EACCES', errorClass: 'Error' },
+  } });
+  expect(JSON.stringify(error)).not.toContain('private');
 });

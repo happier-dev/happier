@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DaemonProviderConnectionMutationResponseV1Schema,
+  DaemonProviderConnectionViewV1Schema,
   DaemonProviderConnectionsDescribeResponseV1Schema,
   DaemonProviderProfileMigrationPreviewResponseV1Schema,
   DaemonProviderProfileMigrationConfirmResponseV1Schema,
@@ -27,6 +28,7 @@ function harness(providersEnabled: boolean | (() => boolean) = true) {
     registerHandler(method: string, handler: (raw: unknown, context?: RpcHandlerContext) => Promise<unknown>) { handlers.set(method, handler); },
   } as never;
   const services = {
+    refreshUsage: vi.fn(async () => ({ status: 'success' as const, sources: [{ sourceId: 'credits', status: 'not_configured' as const }] })),
     // The new operation remains the real source owner, not a test-local translator.
     prepareProfileMigrationSource: createLegacyProfileMigrationRpcServices({ credentials: { token: 'boundary-token', encryption: null } }).prepareProfileMigrationSource,
     probe: vi.fn<(
@@ -111,6 +113,53 @@ function harness(providersEnabled: boolean | (() => boolean) = true) {
 }
 
 describe('machine provider RPC registration', () => {
+  it('rejects a selected Account usage request for another Machine before dispatch', async () => {
+    const { handlers, services } = harness();
+    const refresh = handlers.get(RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH)!;
+    const connectedAccountSource = {
+      purpose: { consumer: { pluginId: 'test.provider', localId: 'gateway' }, purpose: 'models' },
+      account: { service: { pluginId: 'test.machine', localId: 'identity' }, accountId: 'chosen' },
+      endpointTemplateId: 'chat', usageSourceId: 'credits',
+    };
+    await expect(refresh({ machineId: 'other-machine', connectedAccountSource })).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_not_enabled_on_machine' },
+    });
+    expect(services.refreshUsage).not.toHaveBeenCalled();
+  });
+
+  it.each(['provider_endpoint_unauthorized', 'provider_endpoint_unreachable'] as const)('retains a saved API-key connection with the canonical %s outcome', async code => {
+    const h = harness();
+    const connection = DaemonProviderConnectionViewV1Schema.parse({
+      connectionId: 'pc_key', contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Key source', providerName: 'DeepSeek', icon: null,
+      role: 'named', displayNameMode: 'custom', sourceStatus: 'available', scope: 'account',
+      grants: { accountEnabled: true, enabledMachineIds: [] }, probeCapability: 'catalog', manualModelPolicy: 'allowed',
+      credential: { required: true, accountBound: true, boundMachineIds: [] }, endpoints: [], compatibility: [],
+      authorized: true, authorizationError: null, revision: 0,
+      runtime: { health: 'not_checked', modelCount: null, checkedAt: null },
+    });
+    const error = createProviderErrorV1(code, { connectionId: connection.connectionId, machineId: 'machine-a' });
+    h.services.mutateConnection.mockResolvedValue({ status: 'success', action: 'createContribution', connection, created: true });
+    h.services.probe.mockResolvedValue({ status: 'error', error });
+    await expect(h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE)!({ action: 'createContribution',
+      machineId: 'machine-a', connectionId: 'pc_key', contributionKey: connection.contributionKey,
+      displayName: null, savedSecretId: 'ss_key', enable: true,
+      authoringReview: { candidateId: null, fingerprint: 'authoring-review:v1:test', revision: 0 },
+    })).resolves.toMatchObject({ status: 'success', created: true, connection: { connectionId: 'pc_key', authorizationError: error } });
+    expect(h.services.probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes usage through its strict machine identity boundary and preserves source refusals', async () => {
+    const h = harness();
+    const handler = h.handlers.get('daemon.providers.usage.refresh');
+    expect(handler).toBeDefined();
+    const request = { connectionId: 'pc_1', machineId: 'machine-a' };
+    await expect(handler!(request)).resolves.toEqual({ status: 'success', sources: [{ sourceId: 'credits', status: 'not_configured' }] });
+    await expect(handler!({ ...request, machineId: 'other-machine' }))
+      .resolves.toMatchObject({ status: 'error', error: { code: 'provider_not_enabled_on_machine' } });
+    await expect(handler!({ ...request, credentialSlotId: 'billing' })).rejects.toThrow();
+    await expect(harness(false).handlers.get('daemon.providers.usage.refresh')!(request))
+      .resolves.toMatchObject({ status: 'error', error: { code: 'provider_feature_disabled' } });
+  });
   it('dispatches source-only request-policy support discovery to its exact Machine service', async () => {
     const h = harness();
     const request = {
@@ -191,7 +240,7 @@ describe('machine provider RPC registration', () => {
         }],
         catalog: { source: 'manual', manualModelPolicy: 'allowed' },
       },
-      savedSecretId: null, actionNonce: 'draft-action-0001',
+      savedSecretId: null,
     })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_feature_disabled' } });
     const reviewedMapping = {
       connection: {
@@ -359,7 +408,6 @@ describe('machine provider RPC registration', () => {
         },
       },
       savedSecretId: null,
-      actionNonce: 'draft-action-0001',
     } as const;
     await expect(h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROBE)!(request))
       .resolves.toMatchObject({ status: 'success' });
@@ -463,7 +511,6 @@ describe('machine provider RPC registration', () => {
         },
       },
       savedSecretId: null,
-      actionNonce: 'draft-action-0002',
     };
     const handler = h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROBE)!;
     const firstController = new AbortController();

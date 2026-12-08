@@ -1,4 +1,6 @@
 import type { View } from 'react-native';
+import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
+import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { NewSessionTemporaryComputerLaunch } from '../components/NewSessionLaunchSurface';
 
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
@@ -12,13 +14,13 @@ import type {
 } from '@/components/sessions/new/components/NewSessionWizard';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import type { SessionInstructionsAuthoringResult } from '@/sync/ops/promptLibrary/sessionInstructions';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
-import type { ManagedMachineArchiveChoiceAvailability } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 
 export type NewSessionInstructionsCreationModel = Readonly<{
     titleStore: ComposerTextStore;
@@ -39,23 +41,36 @@ export type NewSessionInstructionsCreationModel = Readonly<{
 export type NewSessionBotCreationModel = Readonly<{
     nameStore: ComposerTextStore;
     onSessionNameChange: (value: string) => void;
-    /** The draft's Instructions line, shown under the Bot's name (lab `b-new`). */
-    instructions?: React.ReactNode;
+    /** The face the Bot will be born with (its seed is concrete); the header previews it. */
+    face?: SessionBotFaceV1 | null;
+    /** Keeps a face choice with the draft (no server write); absent where the draft cannot be written. */
+    onFaceChange?: (face: SessionBotFaceV1 | null) => void;
 }>;
 
 /** Non-visual managed configurator transaction; CUI owns its accessory/picker presentation. */
 export type NewSessionManagedMachineDraftModel = Readonly<{
     selection: ManagedMachineSelectionDraft | null;
     acquisition: ManagedMachineAcquisitionDraft | null;
-    select: (draft: ManagedMachineSelectionDraft, serverId?: string) => void;
+    onAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
+    /** The existing scope-choice presentation uses this source's actual lifecycle boundary. */
+    creationScope?: 'session' | 'task';
+    select: (draft: ManagedMachineSelectionDraft, serverId?: string, options?: import('../components/machineSelection/managedMachineSelection').ManagedMachineUseOptions) => void;
     progress: ManagedMachineCreationProgress;
+    /** The retained resource row while no operation reports for it (its stages, or Setup interrupted). */
+    retainedMachine?: Readonly<{ machine: ManagedMachineV1 }>;
     retryInstallation: () => void;
+    /** Sends the draft again after a failure no same-resource retry covers (nothing was created, or it was refused). */
+    retryCreation?: () => void;
     retrySetup?: () => void;
     continueWithoutSetup?: () => void;
-    deleteMachine?: () => void;
+    /** Running: stop the work. */
     cancel?: () => void;
-    updateArchiveEffect?: (effect: ManagedMachineSelectionDraft['archiveEffect']) => void;
-    archiveChoiceAvailability?: ManagedMachineArchiveChoiceAvailability | null;
+    /** A failed or interrupted creation's Cancel: removes what it allocated (reviewed Delete), keeps the draft's text. */
+    cancelFailedCreation?: () => void;
+    /** Opens the composer's machine picker. */
+    changeMachine?: () => void;
+    /** Reopens a one-off's step two with the reviewed values kept, its archive choice named for `creationScope`. */
+    editSettings?: (creationScope?: 'session' | 'task') => void;
 }>;
 
 export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<{
@@ -64,32 +79,60 @@ export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<
 }>;
 
 export type NewSessionScreenModel =
+    Readonly<{
+        managedDefaults?: Readonly<{
+            context: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
+            agentTarget: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['agentTarget'];
+            approvalProfileId: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['approvalProfileId'];
+            projectRead: ReturnType<typeof import('@/hooks/projects/useProjectSessionDefaults').useProjectSessionDefaults>;
+            unavailableDefaults?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsGetOutputV1['unavailableDefaults'];
+        }>;
+        /** Editable local draft context; presentation is supplied by the creation host. */
+        spaceMembership?: SessionSpaceMembershipTargetV1 | null;
+        setSpaceMembership?: (next: SessionSpaceMembershipTargetV1 | null) => void;
+        sessionIsolation?: Readonly<{
+            snapshot: import('@happier-dev/protocol/machines/machineIsolationPolicyV1').MachineIsolationGetResultV1;
+            /** The chosen Machine, for the outcome line (`SessionIsolationOutcomeLine`). */
+            serverId: string | null;
+            machineName: string | null;
+            /** The chosen Machine answered as offline (not merely unknown): the outcome line says the draft waits. */
+            offline?: boolean;
+            managedPresence?: import('@/utils/sessions/machinePresenceLine').MachineManagedPresence | null;
+            /** Proposed stored Machine policy choice; receiver authorization and readiness remain unresolved. */
+            proposedOutcome?: ReturnType<typeof import('@/hooks/machine/useMachineIsolationPolicy').useMachineIsolationProposedOutcome>;
+            sharedMachine?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['sharedMachine'];
+            worktree?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['worktree'];
+            /** Actual accepted Session operation; presentation derives its stages from the existing progress owner. */
+            progress?: ManagedMachineCreationProgress;
+            override: 'directly' | undefined;
+            onOverrideChange?: (value: 'directly' | undefined) => void;
+            projectFilesOverride?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+            projectFilesOutcome?: import('@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement').NewSessionProjectFilesOutcome;
+            onProjectFilesChange?: (value: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1 | undefined) => void;
+            /** An explicit cloud preset chosen in the Machine picker: the outcome line names it instead of the Machine. */
+            placementPreset?: Readonly<{ presetId: string }> | null;
+            /** Remote workspace checkout placement (Coder or SSH): the outcome line names the workspace or copy mode. */
+            remoteWorkspace?: import('@/components/sessions/new/placement/remoteWorkspacePlacementPresentation').RemoteWorkspaceOutcomeProps | null;
+        }>;
+    }> & (
     | Readonly<{
         variant: 'simple';
+        requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
         popoverBoundaryRef: React.RefObject<View>;
-        launchOverlay: React.ReactNode | null;
         temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
         managedMachineDraft?: NewSessionManagedMachineDraftModel;
         botCreation?: NewSessionBotCreationModel;
         instructionsCreation?: NewSessionInstructionsCreationModel;
-        launchOnRequestClose: () => void;
-        overlayPresentation?: 'card' | 'screen';
-        overlayFocusReturnRef?: React.RefObject<View | null>;
-        overlayAccessibilityLabel?: string;
         simpleProps: NewSessionSimpleScreenProps;
     }>
     | Readonly<{
         variant: 'wizard';
+        requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
         popoverBoundaryRef: React.RefObject<View>;
-        launchOverlay: React.ReactNode | null;
         temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
         managedMachineDraft?: NewSessionManagedMachineDraftModel;
         botCreation?: NewSessionBotCreationModel;
         instructionsCreation?: NewSessionInstructionsCreationModel;
-        launchOnRequestClose: () => void;
-        overlayPresentation?: 'card' | 'screen';
-        overlayFocusReturnRef?: React.RefObject<View | null>;
-        overlayAccessibilityLabel?: string;
         wizardProps: Readonly<{
             layout: NewSessionWizardLayoutProps;
             sectionPresentation?: NewSessionWizardProps['sectionPresentation'];
@@ -99,4 +142,4 @@ export type NewSessionScreenModel =
             machine: NewSessionWizardMachineProps;
             footer: NewSessionWizardFooterProps;
         }>;
-    }>;
+    }>);

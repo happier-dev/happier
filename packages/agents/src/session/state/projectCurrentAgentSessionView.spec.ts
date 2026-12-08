@@ -1,4 +1,4 @@
-import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { buildHappierReplayPromptFromDialog } from '../../sessions/replay/happierReplayPrompt.js';
@@ -34,6 +34,21 @@ const CLAUDE_NATIVE_VIEW = {
 } as const;
 
 describe('projectCurrentAgentSessionView — one native resume identity', () => {
+  it('publishes the target Agent in both owner and shared metadata after a cutover', () => {
+    const next = projectCurrentAgentSessionView({
+      path: '/work',
+      host: 'machine',
+      flavor: 'muse',
+      agentPresentation: { agentId: 'muse' },
+    }, { agentId: 'pi', agentScopedCurrentState: 'clear' });
+
+    const owner = createSessionOwnerMetadataV1({ metadata: next });
+    expect(owner.ok).toBe(true);
+    if (!owner.ok) throw new Error('Expected target owner metadata');
+    expect(owner.ownerMetadata.workspace?.flavor).toBe('pi');
+    expect(projectSessionSharedMetadataV1({ metadata: next }).agentPresentation?.agentId).toBe('pi');
+  });
+
   it('emits only the target Agent key and drops the source Agent key and log path', () => {
     const next = projectCurrentAgentSessionView(CLAUDE_NATIVE_VIEW, {
       agentId: 'codex',
@@ -137,6 +152,7 @@ describe('projectCurrentAgentSessionView — state disposition (§8)', () => {
 
     // Agent-scoped current projections.
     sessionWorkStateV1: SOURCE_WORK_STATE,
+    sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' },
     sessionWorkflowActivityHeadlineV1: { v: 1 },
     sessionAgentActivityHeadlineV1: { v: 1 },
     slashCommands: ['/compact'],
@@ -144,7 +160,13 @@ describe('projectCurrentAgentSessionView — state disposition (§8)', () => {
     tools: ['Bash'],
     agentRuntimeCapabilitiesV1: { v: 1 },
     agentRuntimeFacetsV1: { v: 1 },
-    mcpSelectionV1: { v: 1 },
+    mcpSelectionV1: {
+      v: 1,
+      managedServersEnabled: false,
+      happierToolsEnabled: false,
+      forceIncludeServerIds: ['selected-server'],
+      forceExcludeServerIds: ['excluded-server'],
+    },
     mcpSelectionRestartRequiredV1: { v: 1 },
     externalAgentObservationV1: { v: 1 },
     sessionUsageLimitRecoveryV1: { v: 1 },
@@ -192,10 +214,13 @@ describe('projectCurrentAgentSessionView — state disposition (§8)', () => {
     'replaySeedV1',
     'readStateV1',
     'tag',
+    // Deliberate Session capability intent survives an Agent change.
+    'mcpSelectionV1',
   ] as const;
 
   const CLEARED_KEYS = [
     'sessionWorkStateV1',
+    'sessionTurnProgressV1',
     'sessionWorkflowActivityHeadlineV1',
     'sessionAgentActivityHeadlineV1',
     'slashCommands',
@@ -203,7 +228,6 @@ describe('projectCurrentAgentSessionView — state disposition (§8)', () => {
     'tools',
     'agentRuntimeCapabilitiesV1',
     'agentRuntimeFacetsV1',
-    'mcpSelectionV1',
     'mcpSelectionRestartRequiredV1',
     'externalAgentObservationV1',
     'sessionUsageLimitRecoveryV1',

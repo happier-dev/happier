@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import { readCollectiveSessionGrantIdsForAccountInTx } from "./sessionAccessMembershipImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
     resolveStructuralSessionAccessForSessionsInTx,
@@ -38,21 +39,12 @@ export interface SessionAccessAccountStatusEffects {
  * candidate actually had access.
  */
 async function resolveAccountStatusAffectedSessionIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
-    const sessions = await tx.session.findMany({
-        where: {
-            OR: [
-                { accountId },
-                { shares: { some: { sharedWithUserId: accountId } } },
-                { teamGrants: { some: { team: { memberships: { some: { accountId } } } } } },
-                { groupGrants: { some: { teamGroup: { memberships: { some: {
-                    teamMembership: { accountId },
-                } } } } } },
-            ],
-        },
-        select: { id: true },
-        orderBy: { id: "asc" },
-    });
-    return sessions.map(session => session.id);
+    const [owned, shares, collective] = await Promise.all([
+        tx.session.findMany({ where: { accountId }, select: { id: true } }),
+        tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId: accountId }, select: { sessionId: true } }),
+        readCollectiveSessionGrantIdsForAccountInTx(tx, accountId),
+    ]);
+    return [...new Set([...owned.map(session => session.id), ...shares.map(share => share.sessionId), ...collective])].sort();
 }
 
 /** Lock the status transition's Session audience before actor/target Account fences. */

@@ -1,10 +1,12 @@
 import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, mergeWorkflowNotificationConditionV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, type WorkflowNotificationConditionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowRunPrivateMetadataV1, WorkflowRunGetResultV1, WorkflowInvocationGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowRunPrivateMetadataV1, WorkflowRunGetResultV1, WorkflowInvocationGetResultV1, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { z } from 'zod';
 
 import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 
 import type { StoreGet, StoreSet } from './_shared';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -13,14 +15,20 @@ export function workflowRunStoreKey(id: string, scope: ServerAccountScope | null
     return scope ? serverAccountScopedResourceKey(scope, id) : id;
 }
 
-/** Session relation membership is query evidence, independent of the retained Run bodies. */
-export function sessionWorkflowRunWindowId(scope: ServerAccountScope, sessionId: string, relation: 'origin' | 'destination'): `session:${string}` {
-    return `session:${serverAccountScopedResourceKey(scope, sessionId, relation)}`;
+/** A query's membership and opaque cursor belong to the same Home/Account as its Run bodies. */
+export function workflowRunListWindowStoreKey(id: WorkflowRunListWindowId, scope: ServerAccountScope): `account:${string}` {
+    return `account:${serverAccountScopedResourceKey(scope, id)}`;
+}
+export type WorkflowRunListWindowStoreId = WorkflowRunListWindowId | `account:${string}`;
+
+/** Complete contextual relations include finished Runs, unlike the active destination chip. */
+export function sessionWorkflowRunListFilterId(sessionId: string, relation: 'origin' | 'destination'): `session-origin:${string}` | `session-destination:${string}` {
+    return relation === 'origin' ? `session-origin:${sessionId}` : `session-destination:${sessionId}`;
 }
 
-/** Discussion membership uses the same retained query windows as Session relations. */
-export function discussionWorkflowRunWindowId(scope: ServerAccountScope, discussionId: string): `discussion:${string}` {
-    return `discussion:${serverAccountScopedResourceKey(scope, discussionId, 'origin')}`;
+/** The storage owner's complete Discussion provenance relation, including finished Runs. */
+export function discussionWorkflowRunListFilterId(discussionId: string): `discussion-origin:${string}` {
+    return `discussion-origin:${discussionId}`;
 }
 
 /**
@@ -62,6 +70,13 @@ export type WorkflowRunRow = Readonly<{
 
 export type WorkflowRunsById = Record<string, WorkflowRunRow>;
 
+export type WorkflowReviewDraft = Readonly<{ text: string; contentRevision: string; editedAt?: number; rawTextValues?: Readonly<Record<string, string>>; note?: string }>;
+export type WorkflowReviewReading = Readonly<{ value: JsonValue | undefined; revision: string }>;
+export type WorkflowInvocationReviewBuffers = Readonly<{
+    drafts: Map<string, WorkflowReviewDraft>;
+    readings: Map<string, WorkflowReviewReading>;
+}>;
+
 /**
  * The one Account-scoped map of workflow Run bodies. Every transport that reads
  * Runs normalizes into it and keeps only its own ordered `runId` window beside
@@ -69,7 +84,10 @@ export type WorkflowRunsById = Record<string, WorkflowRunRow>;
  */
 export type WorkflowRunsDomain = {
     workflowRunsById: WorkflowRunsById;
-    workflowRunListWindows: Partial<Record<WorkflowRunListWindowId | `session:${string}` | `discussion:${string}`, WorkflowRunListWindow>>;
+    /** Unsaved review values live with their Account/Run, across Discuss and Back. */
+    workflowRunReviewBuffers: Map<string, WorkflowInvocationReviewBuffers>;
+    getWorkflowRunReviewBuffers: (runId: string, scope?: ServerAccountScope | null) => WorkflowInvocationReviewBuffers;
+    workflowRunListWindows: Partial<Record<WorkflowRunListWindowStoreId, WorkflowRunListWindow>>;
     /** Per Run: the one invocation fact map plus the windows and evidence that reference it. */
     workflowRunInvocationsByRunId: Record<string, WorkflowRunInvocations>;
     /**
@@ -78,10 +96,28 @@ export type WorkflowRunsDomain = {
      * discoverable by identity whether or not a list containing it is loaded.
      */
     upsertWorkflowRuns: (runs: readonly WorkflowRunRow[], scope?: ServerAccountScope | null) => void;
+    applyWorkflowRunFailureSeenReceipt: (
+        scope: ServerAccountScope,
+        request: z.infer<typeof WorkflowRunReadStateSetRequestV1Schema>,
+        receipt: z.infer<typeof WorkflowRunReadStateSetResultV1Schema>,
+    ) => void;
     removeWorkflowRun: (runId: string, scope?: ServerAccountScope | null) => void;
+    /**
+     * Restate one loaded window's membership after a row-level change: the entered rows' bodies
+     * merge into the Run map and the window keeps its cursor and traversed frontier, so a Run
+     * entering or leaving a paged window never re-reads the span the person already loaded.
+     */
+    applyWorkflowRunListMembershipPatch: (input: Readonly<{
+        scope?: ServerAccountScope | null;
+        windowId: WorkflowRunListWindowStoreId;
+        runIds: readonly string[];
+        entered: readonly WorkflowRunRow[];
+        sourceArtifactIdsByRunId: Readonly<Record<string, string>>;
+        activeWaits?: WorkflowRunListWindow['activeWaits'];
+    }>) => void;
     applyWorkflowRunListPage: (input: Readonly<{
         scope?: ServerAccountScope | null;
-        windowId: WorkflowRunListWindowId | `session:${string}` | `discussion:${string}`;
+        windowId: WorkflowRunListWindowStoreId;
         runs: readonly WorkflowRunSummaryV1[];
         projection?: 'membership';
         automationRuns?: readonly AutomationDefinitionRun[];
@@ -92,6 +128,7 @@ export type WorkflowRunsDomain = {
         /** Refresh readers collect their loaded span before replacing it atomically. */
         mode: 'replace' | 'append';
         attentionRunIds?: readonly string[];
+        activeWaits?: WorkflowRunListWindow['activeWaits'];
         lastSuccessfulReadAt?: number;
     }>) => void;
     /**
@@ -109,7 +146,8 @@ export type WorkflowRunsDomain = {
         invocationDetails?: readonly WorkflowInvocationGetResultV1['invocation'][];
         nextCursor: string | null;
         parentRevision: number;
-        mode: WorkflowLoadedSpanMode;
+        /** A completed delta covers history, retaining known records. */
+        mode: WorkflowLoadedSpanMode | 'delta';
     }>) => void;
     /**
      * Merge one exact row without disturbing the currently loaded page. Its
@@ -119,14 +157,21 @@ export type WorkflowRunsDomain = {
     upsertWorkflowRunInvocation: (input: Readonly<{
         scope?: ServerAccountScope | null;
         runId: string;
-        invocation: WorkflowRunInvocationFact;
+        invocation: WorkflowRunInvocationObservation;
+        parentRevision: number;
+    }>) => void;
+    /** Merge exact observations together without opening or moving a traversal. */
+    upsertWorkflowRunInvocations: (input: Readonly<{
+        scope?: ServerAccountScope | null;
+        runId: string;
+        invocations: readonly WorkflowRunInvocationObservation[];
         parentRevision: number;
     }>) => void;
     /** Record the exact first-failure evidence (`null`: the Run has none). */
     setWorkflowRunFirstFailedInvocation: (input: Readonly<{
         scope?: ServerAccountScope | null;
         runId: string;
-        invocation: WorkflowRunInvocationFact | null;
+        invocation: WorkflowRunInvocationObservation | null;
     }>) => void;
 };
 
@@ -143,18 +188,22 @@ export type WorkflowRunsDomain = {
  */
 export type WorkflowLoadedSpanMode = 'replace' | 'append' | 'refresh';
 
-export type WorkflowRunListWindowId = 'all' | 'active' | 'attention' | 'automationAttention' | `automation:${string}` | `destination:${string}` | `under:${string}`;
+export type WorkflowRunListWindowId = import('@/sync/domains/workflows/workflowRunListActions').WorkflowRunListFilterId | 'automationAttention' | 'automationLatest';
 export type WorkflowRunListWindow = Readonly<{
     /** Also binds nextCursor; promotion must restart with a full first page. */
     projection?: 'membership';
     /** Oldest traversed list position, including when membership has never opened a body. */
     frontier?: WorkflowRunListFrontier;
     runIds: readonly string[];
+    /** Source access routing from the list projection, even before a body is opened. */
+    sourceArtifactIdsByRunId?: Readonly<Record<string, string>>;
     nextCursor: string | null;
     loaded: boolean;
     /** Explicitly scoped windows can outlive the consumer that queried them. */
     scope?: ServerAccountScope;
     attentionRunIds?: readonly string[];
+    /** Opened, access-filtered Wait facts from the same authorized page as these Runs. */
+    activeWaits?: readonly import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowInvocationDetailV1[];
     lastSuccessfulReadAt?: number;
 }>;
 
@@ -168,6 +217,11 @@ export type WorkflowRunInvocationFact = WorkflowRunInvocationIndexV1 & Readonly<
     /** This exact private display sidecar was opened, including when no condition has evaluated yet. */
     provenanceLoaded?: true;
     /** The private observation retains its own index token; a newer index cannot arm it. */
+    opened?: Omit<WorkflowInvocationGetResultV1['invocation'], 'parentRevision' | 'recoveryAvailability'>;
+}>;
+
+/** Transport read metadata is admitted alongside content, outside the immutable row fact. */
+export type WorkflowRunInvocationObservation = Omit<WorkflowRunInvocationFact, 'opened'> & Readonly<{
     opened?: WorkflowInvocationGetResultV1['invocation'];
 }>;
 
@@ -180,6 +234,8 @@ export type WorkflowRunInvocationWindow = Readonly<{
     loaded: boolean;
 }>;
 
+type WorkflowInvocationReadMetadata = Pick<WorkflowInvocationGetResultV1['invocation'], 'parentRevision' | 'recoveryAvailability'>;
+
 export type WorkflowRunInvocations = Readonly<{
     /**
      * The one row map (03 §6.2). History pages, attention pages, exact reads and
@@ -187,11 +243,24 @@ export type WorkflowRunInvocations = Readonly<{
      * freshness, so no window can hold a second, diverging copy.
      */
     factsById: Readonly<Record<string, WorkflowRunInvocationFact>>;
+    /** Exact parent token and recovery projection of each admitted private read; absent until opened. */
+    openedReadMetadataById?: Readonly<Record<string, WorkflowInvocationReadMetadata>>;
     history: WorkflowRunInvocationWindow;
     attention: WorkflowRunInvocationWindow;
     /** Exact first-failure evidence; `null` when none is known. */
     firstFailedId: string | null;
 }>;
+
+/** Rebuild the Action shape only for consumers that need private read/control evidence. */
+export function selectWorkflowInvocationOpened(invocations: WorkflowRunInvocations | null | undefined, id: string): WorkflowInvocationGetResultV1['invocation'] | undefined {
+    const opened = invocations?.factsById[id]?.opened;
+    const metadata = invocations?.openedReadMetadataById?.[id];
+    return opened && metadata ? { ...opened, ...metadata } : undefined;
+}
+
+export function selectWorkflowInvocationRecoveryAvailability(invocations: WorkflowRunInvocations | null | undefined, id: string): WorkflowInvocationGetResultV1['invocation']['recoveryAvailability'] {
+    return invocations?.openedReadMetadataById?.[id]?.recoveryAvailability;
+}
 
 const EMPTY_INVOCATION_WINDOW: WorkflowRunInvocationWindow = { invocationIds: [], nextCursor: null, parentRevision: null, loaded: false };
 const EMPTY_RUN_INVOCATIONS: WorkflowRunInvocations = {
@@ -199,21 +268,32 @@ const EMPTY_RUN_INVOCATIONS: WorkflowRunInvocations = {
 };
 const EMPTY_INVOCATION_LIST: readonly WorkflowRunInvocationIndexV1[] = [];
 
-/** Merge facts by row token; an older response never replaces a newer fact. Returns the same map when nothing changed. */
+/** Merge facts by row token; an older response never replaces a newer fact. Preserves content and read-metadata identities when their facts are unchanged. */
 function mergeInvocationFacts(
-    factsById: WorkflowRunInvocations['factsById'],
-    incoming: readonly WorkflowRunInvocationFact[],
-): WorkflowRunInvocations['factsById'] {
+    previous: Pick<WorkflowRunInvocations, 'factsById' | 'openedReadMetadataById'>,
+    incoming: readonly (Omit<WorkflowRunInvocationFact, 'opened'> & Readonly<{
+        opened?: WorkflowRunInvocationFact['opened'] & Partial<WorkflowInvocationReadMetadata>;
+    }>)[],
+): Pick<WorkflowRunInvocations, 'factsById' | 'openedReadMetadataById'> {
+    const { factsById } = previous;
+    let openedReadMetadataById: Record<string, WorkflowInvocationReadMetadata> | null = null;
     let next: Record<string, WorkflowRunInvocationFact> | null = null;
     for (const invocation of incoming) {
         const known = (next ?? factsById)[invocation.id];
         if (known === invocation) continue;
         const older = known && isWorkflowInvocationFactOlder(invocation, known);
+        const incomingOpened = invocation.opened;
+        const incomingParentRevision = incomingOpened?.parentRevision;
+        let content: WorkflowRunInvocationFact = invocation;
+        if (incomingOpened && incomingParentRevision !== undefined) {
+            const { parentRevision: _parentRevision, recoveryAvailability: _recoveryAvailability, ...opened } = incomingOpened;
+            content = { ...invocation, opened };
+        }
         // Numbering is immutable in the accepted definition. A late display-only read can
         // fill it while retaining every newer lifecycle/content token and opened observation.
-        let candidate = older && known ? known : known?.opened && !invocation.opened
-            ? { ...invocation, opened: known.opened }
-            : invocation;
+        let candidate = older && known ? known : known?.opened && !content.opened
+            ? { ...content, opened: known.opened }
+            : content;
         if (known?.stepOrdinal && !candidate.stepOrdinal) candidate = { ...candidate, stepOrdinal: known.stepOrdinal };
         if (!candidate.stepOrdinal && invocation.stepOrdinal) candidate = { ...candidate, stepOrdinal: invocation.stepOrdinal };
         // The source row stays immutable; the root's evaluated conditions are monotone
@@ -221,21 +301,33 @@ function mergeInvocationFacts(
         const notificationCondition = mergeWorkflowNotificationConditionV1(known?.notificationCondition, invocation.notificationCondition);
         if (notificationCondition && candidate.notificationCondition !== notificationCondition) candidate = { ...candidate, notificationCondition };
         if ((known?.provenanceLoaded || invocation.provenanceLoaded) && !candidate.provenanceLoaded) candidate = { ...candidate, provenanceLoaded: true };
-        // A content-only page is not a new recovery decision. Keep the exact
-        // read's projection only while both its row and parent tokens match.
-        if (invocation.opened && known?.opened?.recoveryAvailability !== undefined
-            && invocation.opened.recoveryAvailability === undefined
-            && invocation.opened.index.id === known.opened.index.id
-            && invocation.opened.index.contentRevision === known.opened.index.contentRevision
-            && invocation.opened.parentRevision === known.opened.parentRevision) {
-            candidate = { ...candidate, opened: { ...invocation.opened,
-                recoveryAvailability: known.opened.recoveryAvailability } };
+        // A content-only page is not a new recovery decision. An older parent
+        // read cannot replace newer recovery evidence for the same row token.
+        if (!older && incomingOpened && incomingParentRevision !== undefined) {
+            const previousMetadata = (openedReadMetadataById ?? previous.openedReadMetadataById)?.[invocation.id];
+            const sameRowToken = known?.opened?.index.id === incomingOpened.index.id
+                && known.opened.index.contentRevision === incomingOpened.index.contentRevision;
+            const recoveryAvailability = incomingOpened.recoveryAvailability ?? (
+                sameRowToken && incomingParentRevision === previousMetadata?.parentRevision
+                    ? previousMetadata.recoveryAvailability : undefined);
+            const metadata: WorkflowInvocationReadMetadata = sameRowToken && previousMetadata
+                && incomingParentRevision < previousMetadata.parentRevision
+                ? previousMetadata
+                : { parentRevision: incomingParentRevision,
+                    ...(recoveryAvailability === undefined ? {} : { recoveryAvailability }) };
+            // Content and read projections partition the admitted value; neither
+            // comparison traverses the other's fields.
+            if (!previousMetadata || !sameStrictJsonValue(previousMetadata, metadata)) {
+                openedReadMetadataById ??= { ...previous.openedReadMetadataById };
+                openedReadMetadataById[invocation.id] = metadata;
+            }
         }
         if (known && sameStrictJsonValue(known, candidate)) continue;
         next ??= { ...factsById };
         next[invocation.id] = candidate;
     }
-    return next ?? factsById;
+    return { factsById: next ?? factsById,
+        openedReadMetadataById: openedReadMetadataById ?? previous.openedReadMetadataById };
 }
 
 function appendUniqueInvocationIds(existing: readonly string[], incoming: readonly string[]): readonly string[] {
@@ -285,12 +377,13 @@ function reconcileInvocationObservations(
         observations.push({ ...known, contentRevision: observation.contentRevision, lifecycle: observation.lifecycle });
     }
     if (observations.length === 0) return previous;
-    const factsById = mergeInvocationFacts(previous.factsById, observations);
+    const merged = mergeInvocationFacts(previous, observations);
+    const { factsById } = merged;
     // A row loaded only through attention remains visible after it settles.
     const historyIds = appendUniqueInvocationIds(previous.history.invocationIds, observations.map((row) => row.id));
     const history = historyIds === previous.history.invocationIds ? previous.history : { ...previous.history,
         invocationIds: factsFor(factsById, historyIds).sort(compareInvocationOrder).map((row) => row.id) };
-    return { ...previous, factsById, history, attention: mergeInvocationAttention(previous.attention, factsById, observations) };
+    return { ...previous, ...merged, history, attention: mergeInvocationAttention(previous.attention, factsById, observations) };
 }
 
 function reconcileRunInvocationObservations(
@@ -347,6 +440,20 @@ export function selectWorkflowRunFirstFailedInvocation(
     return invocations.factsById[invocations.firstFailedId] ?? null;
 }
 
+/** Exact member queries can publish facts beyond the loaded history window. */
+export function selectWorkflowRunMemberInvocation(
+    facts: Readonly<Record<string, WorkflowRunInvocationFact>> | null | undefined,
+    parentRecordId: string,
+    memberOrdinal: string,
+): WorkflowRunInvocationFact | null {
+    let newest: WorkflowRunInvocationFact | null = null;
+    for (const fact of Object.values(facts ?? {})) {
+        if (fact.parentRecordId === parentRecordId && fact.memberOrdinal === memberOrdinal
+            && (newest === null || compareInvocationOrder(fact, newest) > 0)) newest = fact;
+    }
+    return newest;
+}
+
 function compareDecimalStrings(left: string, right: string): number {
     // Both are canonical nonnegative decimals, so length orders magnitude and
     // a lexicographic compare orders equal magnitudes. This avoids `BigInt` on
@@ -381,7 +488,7 @@ function retainNewerInvocationFacts(
  * — otherwise a newly reported attempt would read as the newest work when it
  * belongs beside the step it retried.
  */
-function compareInvocationOrder(
+export function compareInvocationOrder(
     left: WorkflowRunInvocationIndexV1,
     right: WorkflowRunInvocationIndexV1,
 ): number {
@@ -566,7 +673,7 @@ export function workflowRunRowFromAutomationRun(run: AutomationDefinitionRun): W
 /**
  * Which of two reads of one projection slot is authoritative.
  *
- * The server increments `revision` on every Run mutation, so a strictly older
+ * The server increments `revision` on operational Run mutations, so a strictly older
  * revision is a delayed page and must not regress the row it lands on. Within
  * one revision the newer `updatedAt` still wins, which is the incumbent
  * last-write rule and keeps a transport that reports progress without a
@@ -594,7 +701,7 @@ function selectCurrentSummaryProjection(
     if (!incoming.summary) return stored;
     if (!stored.summary) return incoming;
     let incomingSummary = incoming.summary;
-    for (const key of ['where', 'startedBy', 'heldStep', 'heldCount', 'stepProgress', 'stepProgressCurrentness'] as const) {
+    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'heldStep', 'heldCount', 'stepProgress', 'stepProgressCurrentness', 'usageSummary'] as const) {
         if (incomingSummary[key] === undefined && stored.summary[key] !== undefined) {
             incomingSummary = { ...incomingSummary, [key]: stored.summary[key] };
         }
@@ -614,17 +721,27 @@ function selectCurrentSummaryProjection(
             summary = { ...summary, origin: { ...summary.origin, discussion } };
         }
     }
-    // Attention is an indexed child-row fact. A demanded server read can
-    // refresh it without moving the parent's control revision or timestamp.
-    // Projections that did not read membership cannot clear known attention.
-    const attentionRequired = parentCurrent ? incoming.summary.attentionRequired ?? stored.summary.attentionRequired : stored.summary.attentionRequired;
-    if (attentionRequired !== undefined && summary.attentionRequired !== attentionRequired) {
-        summary = { ...summary, attentionRequired };
+    // Seen is monotonic for one failure occurrence, independently of operational
+    // revision. A delayed pre-acknowledgement read cannot undo the committed fact.
+    const storedSeen = stored.summary.attentionSeenFailureAt;
+    const incomingSeen = incoming.summary.attentionSeenFailureAt;
+    const sameFailure = incoming.summary.state === 'failed' && stored.summary.state === 'failed'
+        && incoming.summary.finishedAt === stored.summary.finishedAt;
+    const incomingAckNewer = sameFailure && incomingSeen !== null && (storedSeen === null || incomingSeen > storedSeen);
+    const storedAckNewer = sameFailure && storedSeen !== null && (incomingSeen === null || incomingSeen < storedSeen);
+    const failureSource = incomingAckNewer ? incoming.summary
+        : !parentCurrent || storedAckNewer ? stored.summary : incoming.summary;
+    const invocationAttentionRequired = parentCurrent ? incoming.summary.invocationAttentionRequired : stored.summary.invocationAttentionRequired;
+    const attentionRequired = failureSource.failureUnseen || invocationAttentionRequired;
+    if (summary.failureUnseen !== failureSource.failureUnseen || summary.attentionSeenFailureAt !== failureSource.attentionSeenFailureAt
+        || summary.invocationAttentionRequired !== invocationAttentionRequired || summary.attentionRequired !== attentionRequired) {
+        summary = { ...summary, failureUnseen: failureSource.failureUnseen,
+            attentionSeenFailureAt: failureSource.attentionSeenFailureAt, invocationAttentionRequired, attentionRequired };
     }
     // Private list projections are opened by the authorized list host, including
     // progress which can advance without a parent control revision. Omission by
     // a control operation preserves the observation; explicit unreadability clears it.
-    for (const key of ['where', 'startedBy', 'heldStep', 'heldCount'] as const) {
+    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'heldStep', 'heldCount', 'usageSummary'] as const) {
         const value = incomingSummary[key];
         if (parentCurrent && value !== undefined && (summary[key] === undefined || !sameStrictJsonValue(summary[key], value))) {
             summary = { ...summary, [key]: value };
@@ -645,7 +762,7 @@ function selectCurrentSummaryProjection(
         acceptProgress = true;
     }
     const progressSource = acceptProgress ? incoming.summary : stored.summary;
-    for (const key of ['stepProgress', 'stepProgressCurrentness'] as const) {
+    for (const key of ['stepProgress', 'stepProgressCurrentness', 'startWaitReason'] as const) {
         if (!sameStrictJsonValue(summary[key], progressSource[key])) {
             summary = { ...summary, [key]: progressSource[key] };
         }
@@ -705,6 +822,7 @@ export function mergeWorkflowRunBodies(
     scope: ServerAccountScope | null = getActiveServerAccountScope(),
 ): WorkflowRunsById {
     let next: WorkflowRunsById | null = null;
+    const changedKeys: string[] = [];
     for (const row of incoming) {
         const key = workflowRunStoreKey(row.id, scope);
         const stored = (next ?? previous)[key];
@@ -712,8 +830,9 @@ export function mergeWorkflowRunBodies(
         if (current === stored) continue;
         next = next ?? { ...previous };
         next[key] = current;
+        changedKeys.push(key);
     }
-    return next ?? previous;
+    return next ? markChangedStorageKeys(next, previous, changedKeys) : previous;
 }
 
 /**
@@ -732,6 +851,7 @@ export function releaseWorkflowRunBodies(params: Readonly<{
 }>): WorkflowRunsById {
     const { runsById, releasedRunIds, retainedRunIds } = params;
     let next: WorkflowRunsById | null = null;
+    const changedKeys: string[] = [];
     for (const runId of releasedRunIds) {
         if (retainedRunIds.has(runId)) continue;
         const key = workflowRunStoreKey(runId, params.scope);
@@ -743,8 +863,9 @@ export function releaseWorkflowRunBodies(params: Readonly<{
         } else {
             delete next[key];
         }
+        changedKeys.push(key);
     }
-    return next ?? runsById;
+    return next ? markChangedStorageKeys(next, runsById, changedKeys) : runsById;
 }
 
 /**
@@ -784,14 +905,45 @@ export function resolveAutomationRunProjections(
     return rows;
 }
 
+function mergeWorkflowRunWindowMembership(
+    previous: WorkflowRunListWindow,
+    runIds: readonly string[],
+    sourceArtifactIdsByRunId?: Readonly<Record<string, string>>,
+    activeWaits = previous.activeWaits,
+): WorkflowRunListWindow {
+    const kept = new Set(runIds);
+    const keptWaits = activeWaits?.filter(wait => kept.has(wait.index.runId));
+    const sources = Object.fromEntries(Object.entries({ ...previous.sourceArtifactIdsByRunId, ...sourceArtifactIdsByRunId })
+        .filter(([id]) => kept.has(id)));
+    return { ...previous,
+        runIds: sameStrictJsonValue(previous.runIds, runIds) ? previous.runIds : [...runIds],
+        ...(keptWaits === undefined ? {} : { activeWaits: sameStrictJsonValue(previous.activeWaits, keptWaits) ? previous.activeWaits : keptWaits }),
+        ...(previous.sourceArtifactIdsByRunId || Object.keys(sources).length > 0 ? {
+            sourceArtifactIdsByRunId: previous.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sources)
+                ? previous.sourceArtifactIdsByRunId : sources,
+        } : {}) };
+}
+
 export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
     set,
+    get,
 }: {
     set: StoreSet<S>;
     get: StoreGet<S>;
 }): WorkflowRunsDomain {
     return {
         workflowRunsById: {},
+        workflowRunReviewBuffers: new Map(),
+        getWorkflowRunReviewBuffers: (runId, scope = getActiveServerAccountScope()) => {
+            const owner = get().workflowRunReviewBuffers;
+            const key = workflowRunStoreKey(runId, scope);
+            let buffers = owner.get(key);
+            if (!buffers) {
+                buffers = { drafts: new Map(), readings: new Map() };
+                owner.set(key, buffers);
+            }
+            return buffers;
+        },
         workflowRunListWindows: {},
         workflowRunInvocationsByRunId: {},
         upsertWorkflowRuns: (runs, scope = getActiveServerAccountScope()) =>
@@ -802,19 +954,59 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 if (workflowRunsById === state.workflowRunsById && workflowRunInvocationsByRunId === state.workflowRunInvocationsByRunId) return state;
                 return { ...state, workflowRunsById, workflowRunInvocationsByRunId };
             }),
+        applyWorkflowRunFailureSeenReceipt: (scope, request, receipt) =>
+            set(state => {
+                const { runId, attentionSeenFailureAt } = receipt;
+                if (runId !== request.runId || attentionSeenFailureAt !== request.failedAt) return state;
+                const key = workflowRunStoreKey(runId, scope);
+                const row = state.workflowRunsById[key];
+                const summary = row?.summary;
+                // Custody can advance independently of the acknowledged failure.
+                if (!summary || summary.ownerAccountId !== scope.accountId || summary.state !== 'failed'
+                    || summary.finishedAt !== request.failedAt || summary.revision < request.revision) return state;
+                const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, [{ ...row, summary: {
+                    ...summary, attentionSeenFailureAt, failureUnseen: false, attentionRequired: summary.invocationAttentionRequired,
+                } }], scope);
+                const windowId = workflowRunListWindowStoreKey('attention', scope);
+                const window = state.workflowRunListWindows[windowId];
+                if (!summary.invocationAttentionRequired && window?.runIds.includes(runId)) {
+                    const updated = mergeWorkflowRunWindowMembership(window, window.runIds.filter(id => id !== runId));
+                    return { ...state, workflowRunsById, workflowRunListWindows: { ...state.workflowRunListWindows, [windowId]: updated } };
+                }
+                return workflowRunsById === state.workflowRunsById ? state : { ...state, workflowRunsById };
+            }),
+        applyWorkflowRunListMembershipPatch: ({ scope = getActiveServerAccountScope(), windowId, runIds, entered, sourceArtifactIdsByRunId, activeWaits }) =>
+            set((state) => {
+                const previous = state.workflowRunListWindows[windowId];
+                if (!previous) return state;
+                const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, entered, scope);
+                const window = mergeWorkflowRunWindowMembership(previous, runIds, sourceArtifactIdsByRunId, activeWaits);
+                const unchangedWindow = sameStrictJsonValue(previous, window);
+                const workflowRunInvocationsByRunId = reconcileRunInvocationObservations(state.workflowRunInvocationsByRunId,
+                    entered.flatMap((row) => workflowRunsById[workflowRunStoreKey(row.id, scope)] ?? []), scope);
+                if (unchangedWindow && workflowRunsById === state.workflowRunsById && workflowRunInvocationsByRunId === state.workflowRunInvocationsByRunId) return state;
+                return { ...state, workflowRunsById, workflowRunInvocationsByRunId,
+                    workflowRunListWindows: unchangedWindow ? state.workflowRunListWindows : { ...state.workflowRunListWindows, [windowId]: window } };
+            }),
         removeWorkflowRun: (runId, scope = getActiveServerAccountScope()) => set((state) => {
             const key = workflowRunStoreKey(runId, scope);
+            state.workflowRunReviewBuffers.delete(key);
             if (!(key in state.workflowRunsById)) return state;
             const workflowRunsById = { ...state.workflowRunsById };
             delete workflowRunsById[key];
+            markChangedStorageKeys(workflowRunsById, state.workflowRunsById, [key]);
             let workflowRunListWindows = state.workflowRunListWindows;
             for (const [id, window] of Object.entries(state.workflowRunListWindows)) {
                 if (!window?.runIds.includes(runId) || !(window.scope
                     ? areServerAccountScopesEqual(scope, window.scope)
                     : !scope || areServerAccountScopesEqual(scope, getActiveServerAccountScope()))) continue;
                 if (workflowRunListWindows === state.workflowRunListWindows) workflowRunListWindows = { ...workflowRunListWindows };
+                const sourceArtifactIdsByRunId = { ...window.sourceArtifactIdsByRunId };
+                delete sourceArtifactIdsByRunId[runId];
                 workflowRunListWindows[id as keyof typeof workflowRunListWindows] = { ...window,
                     runIds: window.runIds.filter(candidate => candidate !== runId),
+                    ...(window.activeWaits ? { activeWaits: window.activeWaits.filter(wait => wait.index.runId !== runId) } : {}),
+                    ...(window.sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
                     ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => candidate !== runId) } : {}) };
             }
             let workflowRunInvocationsByRunId = state.workflowRunInvocationsByRunId;
@@ -824,7 +1016,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             }
             return { ...state, workflowRunsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),
-        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, lastSuccessfulReadAt }) =>
+        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, lastSuccessfulReadAt }) =>
             set((state) => {
                 const previous = state.workflowRunListWindows[windowId];
                 // Membership proves ids/order only. Never publish unopened summaries
@@ -841,6 +1033,10 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const membership: WorkflowRunListWindow = mode === 'append' && previous
                     ? { runIds: appendUniqueIds(previous.runIds, pageRunIds), nextCursor, loaded: true }
                     : { runIds: pageRunIds, nextCursor, loaded: true };
+                const sourceArtifactIdsByRunId = {
+                    ...(mode === 'append' ? previous?.sourceArtifactIdsByRunId : {}),
+                    ...Object.fromEntries(runs.flatMap(run => run.sourceArtifactId ? [[run.id, run.sourceArtifactId] as const] : [])),
+                };
                 const tailId = membership.runIds.at(-1);
                 const tailSummary = tailId === undefined ? undefined : runs.find(run => run.id === tailId);
                 const tailAutomation = tailId === undefined ? undefined : automationRuns.find(run => run.id === tailId);
@@ -848,11 +1044,20 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const frontier = tailSummary ? { id: tailSummary.id, createdAt: toEpochMilliseconds(tailSummary.createdAt) }
                     : tailAutomation ? { id: tailAutomation.id, createdAt: tailAutomation.createdAt }
                     : tailBody ? workflowRunListFrontier(tailBody) : tailId === previous?.frontier?.id ? previous?.frontier : undefined;
+                let windowWaits = activeWaits;
+                if (activeWaits !== undefined && mode === 'append' && previous?.activeWaits) {
+                    const pageRunIdSet = new Set(pageRunIds);
+                    windowWaits = [...previous.activeWaits.filter(wait => !pageRunIdSet.has(wait.index.runId)), ...activeWaits];
+                }
                 const window: WorkflowRunListWindow = { ...membership,
+                    ...(windowWaits === undefined ? {} : { activeWaits: previous?.activeWaits && sameStrictJsonValue(previous.activeWaits, windowWaits)
+                        ? previous.activeWaits : windowWaits }),
                     runIds: previous && sameStrictJsonValue(previous.runIds, membership.runIds) ? previous.runIds : membership.runIds,
+                    sourceArtifactIdsByRunId: previous?.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sourceArtifactIdsByRunId)
+                        ? previous.sourceArtifactIdsByRunId : sourceArtifactIdsByRunId,
                     ...(projection === undefined ? {} : { projection }),
                     ...(frontier === undefined ? {} : { frontier: previous?.frontier && sameStrictJsonValue(previous.frontier, frontier) ? previous.frontier : frontier }),
-                    ...((windowId.startsWith('session:') || windowId.startsWith('discussion:')) && scope ? { scope } : {}),
+                    ...(windowId.startsWith('account:') && scope ? { scope } : {}),
                     ...(attentionRunIds === undefined ? {} : { attentionRunIds: previous?.attentionRunIds && sameStrictJsonValue(previous.attentionRunIds, attentionRunIds) ? previous.attentionRunIds : attentionRunIds }),
                     ...(lastSuccessfulReadAt === undefined ? {} : { lastSuccessfulReadAt }),
                 };
@@ -873,7 +1078,8 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const key = workflowRunStoreKey(runId, scope);
                 const previous = state.workflowRunInvocationsByRunId[key] ?? EMPTY_RUN_INVOCATIONS;
                 const openedFacts = invocationDetails.map(opened => ({ ...opened.index, opened }));
-                const factsById = mergeInvocationFacts(previous.factsById, [...invocations, ...openedFacts]);
+                const merged = mergeInvocationFacts(previous, [...invocations, ...openedFacts]);
+                const { factsById } = merged;
                 const previousWindow = previous[windowId];
                 const pageIds = invocations.map((entry) => entry.id);
                 const byOrder = (ids: Iterable<string>) => [...ids].flatMap((id) => {
@@ -882,7 +1088,14 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 }).sort(compareInvocationOrder).map((entry) => entry.id);
                 let invocationIds: readonly string[];
                 let cursor = nextCursor;
-                if (mode === 'append') {
+                if (mode === 'delta') {
+                    if (pageIds.length === 0) invocationIds = previousWindow.invocationIds;
+                    else {
+                        const knownIds = new Set(previousWindow.invocationIds);
+                        invocationIds = pageIds.every(id => knownIds.has(id)) ? previousWindow.invocationIds
+                            : byOrder(new Set([...previousWindow.invocationIds, ...pageIds]));
+                    }
+                } else if (mode === 'append') {
                     invocationIds = appendUniqueInvocationIds(previousWindow.invocationIds, pageIds);
                 } else if (mode === 'refresh' && windowId === 'history') {
                     // History rows are append-only for the life of a Run: a
@@ -910,34 +1123,37 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const attention = mergeInvocationAttention(
                     windowId === 'attention' ? nextWindow : previous.attention, factsById, [...invocations, ...openedFacts],
                 );
-                if (factsById === previous.factsById && history === previous.history && attention === previous.attention) return state;
+                if (merged.openedReadMetadataById === previous.openedReadMetadataById && factsById === previous.factsById && history === previous.history && attention === previous.attention) return state;
                 return {
                     ...state,
                     workflowRunInvocationsByRunId: {
                         ...state.workflowRunInvocationsByRunId,
-                        [key]: reconcileInvocationObservations({ ...previous, factsById, history, attention }, state.workflowRunsById[key]?.summary),
+                        [key]: reconcileInvocationObservations({ ...previous, ...merged, history, attention }, state.workflowRunsById[key]?.summary),
                     },
                 };
             }),
-        upsertWorkflowRunInvocation: ({ runId, scope, invocation, parentRevision }) =>
+        upsertWorkflowRunInvocation: ({ invocation, ...input }) =>
+            get().upsertWorkflowRunInvocations({ ...input, invocations: [invocation] }),
+        upsertWorkflowRunInvocations: ({ runId, scope, invocations, parentRevision }) =>
             set((state) => {
                 const key = workflowRunStoreKey(runId, scope);
                 const previous = state.workflowRunInvocationsByRunId[key] ?? EMPTY_RUN_INVOCATIONS;
-                const factsById = mergeInvocationFacts(previous.factsById, [invocation]);
+                const merged = mergeInvocationFacts(previous, invocations);
+                const { factsById } = merged;
                 const candidateHistory: WorkflowRunInvocationWindow = {
                     ...previous.history,
-                    invocationIds: appendUniqueInvocationIds(previous.history.invocationIds, [invocation.id]),
+                    invocationIds: appendUniqueInvocationIds(previous.history.invocationIds, invocations.map(invocation => invocation.id)),
                     parentRevision: Math.max(previous.history.parentRevision ?? 0, parentRevision),
                 };
                 const history = sameStrictJsonValue(previous.history, candidateHistory) ? previous.history : candidateHistory;
-                const candidateAttention = mergeInvocationAttention(previous.attention, factsById, [invocation]);
+                const candidateAttention = mergeInvocationAttention(previous.attention, factsById, invocations);
                 const attention = sameStrictJsonValue(previous.attention, candidateAttention) ? previous.attention : candidateAttention;
-                if (factsById === previous.factsById && history === previous.history && attention === previous.attention) return state;
+                if (merged.openedReadMetadataById === previous.openedReadMetadataById && factsById === previous.factsById && history === previous.history && attention === previous.attention) return state;
                 return {
                     ...state,
                     workflowRunInvocationsByRunId: {
                         ...state.workflowRunInvocationsByRunId,
-                        [key]: reconcileInvocationObservations({ ...previous, factsById, history, attention }, state.workflowRunsById[key]?.summary),
+                        [key]: reconcileInvocationObservations({ ...previous, ...merged, history, attention }, state.workflowRunsById[key]?.summary),
                     },
                 };
             }),
@@ -945,14 +1161,15 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             set((state) => {
                 const key = workflowRunStoreKey(runId, scope);
                 const previous = state.workflowRunInvocationsByRunId[key] ?? EMPTY_RUN_INVOCATIONS;
-                const factsById = invocation === null ? previous.factsById : mergeInvocationFacts(previous.factsById, [invocation]);
+                const merged = invocation === null ? previous : mergeInvocationFacts(previous, [invocation]);
+                const { factsById } = merged;
                 const firstFailedId = invocation?.id ?? null;
-                if (factsById === previous.factsById && firstFailedId === previous.firstFailedId) return state;
+                if (merged.openedReadMetadataById === previous.openedReadMetadataById && factsById === previous.factsById && firstFailedId === previous.firstFailedId) return state;
                 return {
                     ...state,
                     workflowRunInvocationsByRunId: {
                         ...state.workflowRunInvocationsByRunId,
-                        [key]: reconcileInvocationObservations({ ...previous, factsById, firstFailedId }, state.workflowRunsById[key]?.summary),
+                        [key]: reconcileInvocationObservations({ ...previous, ...merged, firstFailedId }, state.workflowRunsById[key]?.summary),
                     },
                 };
             }),

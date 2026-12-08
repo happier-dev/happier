@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 const NonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const UniqueNonEmptyStringsSchema = lazyZodSchema(() => z.array(NonEmptyStringSchema).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')));
@@ -99,7 +99,8 @@ export const PluginAgentCliManagedInstallSchema = lazyZodSchema(() => z.discrimi
     kind: z.literal('managed_package'),
     packageName: NonEmptyStringSchema,
     binaryName: NonEmptyStringSchema,
-    packageBinarySetup: z.optional(z.nullable(z.strictObject({ kind: z.literal('opencode_platform_binary') }))),
+    /** Approve this package's vendor build during managed installation. */
+    allowBuild: z.optional(z.boolean()),
   }),
 ]));
 export type PluginAgentCliManagedInstall = z.infer<typeof PluginAgentCliManagedInstallSchema>;

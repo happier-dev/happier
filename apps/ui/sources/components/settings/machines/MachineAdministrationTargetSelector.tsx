@@ -2,19 +2,32 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
-import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
-import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { NewSessionMachineSelectionContent as NewSessionMachineSelectionContentImpl } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import type { MachineSelectionAvailability } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
+
+const LazyNewSessionMachineSelectionContent = retryableLazy(() =>
+    import('@/components/sessions/new/components/NewSessionMachineSelectionContent').then((module) => ({
+        default: module.NewSessionMachineSelectionContent,
+    })),
+) as unknown as typeof NewSessionMachineSelectionContentImpl;
 import type {
     ServerScopedMachineGroup,
     ServerScopedMachinePresentation,
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { Item } from '@/components/ui/lists/Item';
 import { CONTENT_SIZED_POPOVER_WIDTH } from '@/components/ui/popover/Popover';
+import { Popover } from '@/components/ui/popover';
+import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SelectionListFilterChip, type SelectionListFilter } from '@/components/ui/selectionList';
+import type { HeaderFoldedChooser } from '@/components/ui/layout/NavigationHeaderActions';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveHomeDisplayNameForServerIdentity } from '@/components/settings/server/homeDisplayName';
 import { isAddressOnlyName } from '@/sync/domains/server/serverProfiles';
@@ -27,9 +40,12 @@ import {
     type MachineAdministrationExplicitSelectionPolicy,
     type MachineAdministrationTargetStateV1,
 } from '@/sync/domains/machines/administration/targetSelection';
-import type { MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
+import {
+    useOpenTargetSelectionChoices,
+    type MachineAdministrationTargetSelectionV1,
+} from '@/sync/domains/machines/administration/useTargetSelection';
 import { t } from '@/text';
-import { lockedMachineName, resolveMachineDisplayNames, unnamedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineDisplayName, lockedMachineName, resolveMachineDisplayNames, unnamedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -53,20 +69,28 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
     /**
      * `section`: a titled group. `context`: a compact scope row for screens whose content already
      * provides a heading. `chip`: a compact trigger for a page header's actions slot; the same picker
-     * opens in a popover.
+     * opens in a popover. `value`: a row's compact value. `field`: a flow sheet's bordered field under its label
+     * (the Connect sheet's "Sign in on"): the Machine's mark, name and state, opening the same picker.
      */
-    presentation?: 'section' | 'context' | 'chip';
+    presentation?: 'section' | 'context' | 'chip' | 'value' | 'field';
     /** Stable test-id prefix for the selected state, clear action, and shared picker. */
     testIDPrefix?: string;
     /** Contextual label for the machine scope this selector presents. */
     groupTitle?: string;
+    /**
+     * A chip that chooses where one thing runs rather than scoping its page (the Connect sheet's sign-in) says so
+     * before the Machine's name: "Sign in on · Mac Studio".
+     */
+    chipLabel?: string;
     /** Contextual copy for an unselected machine scope. */
     unselectedTitle?: string;
     /** Domain-owned availability layered over the canonical Machine row. */
     resolveCandidateAvailability?: (candidate: MachineAdministrationCandidateV1) => Readonly<{
         detail: string;
         selectable: boolean;
-    }>;
+        /** Omit from picker choices; a retained selection keeps its reason. */
+        hidden?: boolean;
+    }> | undefined;
     /** Safe domain presentation when opaque Machine ids must not be disclosed. */
     resolveCandidatePresentation?: (candidate: MachineAdministrationCandidateV1) => Readonly<{
         title: string;
@@ -88,6 +112,8 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
      */
     chipOpen?: boolean;
     onChipOpenChange?: (open: boolean) => void;
+    /** Opt in only for choices owned by the mounted page or draft. */
+    currentUiContextDraftCommandScope?: string;
 }>;
 
 function targetStatusDetail(kind: Exclude<MachineAdministrationTargetStateV1['kind'], 'unselected'>): string {
@@ -186,10 +212,12 @@ function presentCurrentTarget(
     const presentation = resolveCandidatePresentation?.(candidate);
     const availability = resolveCandidateAvailability?.(candidate);
     const row = pickerRows.find((entry) => machineAdministrationTargetsEqual(entry.candidate.target, candidate.target));
+    const homeRows = row ? pickerRows.filter((entry) => entry.serverId === row.serverId).map((entry) => entry.machine) : [];
+    // A lone row (a consumer reading only its selected Machine) has no peers to tell it apart, so it is named against
+    // its Home's Machine lists, exactly as the Machine list names it.
     const machineName = row && readMachineAdministrationCandidateName(candidate) !== null && candidate.availability !== 'locked'
-        ? resolveMachineDisplayNames(pickerRows
-            .filter((entry) => entry.serverId === row.serverId)
-            .map((entry) => entry.machine)).get(row.machine.id) : undefined;
+        ? homeRows.length > 1 ? resolveMachineDisplayNames(homeRows).get(row.machine.id) : getMachineDisplayName(row.machine)
+        : undefined;
     return {
         title: presentation?.title
             ?? machineName
@@ -208,11 +236,24 @@ export function presentMachineAdministrationTargetState(state: MachineAdministra
     return presentCurrentTarget(state, undefined, undefined, undefined, undefined, undefined, false);
 }
 
+const NO_PICKER_GROUPS: readonly ServerScopedMachineGroup<MachineAdministrationPickerMachine>[] = [];
+
+/** Whether the chooser has a Machine to offer; asks the domain only until the first one it does not hide. */
+function hasPickerChoices(
+    selection: MachineAdministrationTargetSelectionV1,
+    resolveCandidateAvailability: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'],
+): boolean {
+    return selection.pickerRows.some((row) => resolveCandidateAvailability?.(row.candidate)?.hidden !== true);
+}
+
+/** The chooser's rows; built only while it is open, because each row is per-Machine work across the whole inventory. */
 function buildPickerGroups(
     selection: MachineAdministrationTargetSelectionV1,
+    resolveCandidateAvailability: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'],
 ): readonly ServerScopedMachineGroup<MachineAdministrationPickerMachine>[] {
     const groups = new Map<string, ServerScopedMachineGroup<MachineAdministrationPickerMachine>>();
     for (const row of selection.pickerRows) {
+        if (resolveCandidateAvailability?.(row.candidate)?.hidden === true) continue;
         const machine: MachineAdministrationPickerMachine = {
             ...row.machine,
             serverId: row.serverId,
@@ -269,6 +310,48 @@ function useTargetChange(intent: MachineAdministrationTargetSelectionV1['changeI
     }, [intent]);
 }
 
+function MachineTargetInlinePicker(props: Readonly<{
+    selection: MachineAdministrationTargetSelectionV1;
+    resolveCandidateAvailability: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'];
+    resolveCandidatePresentation: MachineAdministrationTargetSelectorProps['resolveCandidatePresentation'];
+    selectionPolicy: MachineAdministrationTargetSelectorProps['selectionPolicy'];
+    disabled?: boolean;
+    testIDPrefix: string;
+    onSelect: (commit: () => void) => void;
+}>) {
+    const activeSelection = useOpenTargetSelectionChoices(props.selection);
+    const groups = React.useMemo(
+        () => buildPickerGroups(activeSelection, props.resolveCandidateAvailability),
+        [activeSelection, props.resolveCandidateAvailability],
+    );
+    const selectedRow = activeSelection.selectedTarget
+        ? activeSelection.pickerRows.find((row) => machineAdministrationTargetsEqual(
+            row.candidate.target,
+            activeSelection.selectedTarget!,
+        ))
+        : undefined;
+    if (groups.length === 0) return null;
+    return (
+        <ServerScopedMachineSelector
+            groups={groups}
+            selectedMachineId={activeSelection.selectedTarget?.machineId ?? null}
+            selectedServerId={selectedRow?.serverId ?? null}
+            onSelect={(machine) => props.onSelect(() => {
+                activeSelection.selectTarget(machine.target);
+            })}
+            resolveMachineAvailability={(machine) => {
+                const availability = props.resolveCandidateAvailability?.(machine.candidate)
+                    ?? resolvePickerAvailability(machine, props.selectionPolicy);
+                return props.disabled ? { ...availability, selectable: false } : availability;
+            }}
+            resolveMachinePresentation={props.resolveCandidatePresentation
+                ? (machine) => props.resolveCandidatePresentation!(machine.candidate)
+                : undefined}
+            testIdPrefix={`${props.testIDPrefix}.picker`}
+        />
+    );
+}
+
 /**
  * Thin Administration adapter around the incumbent grouped machine picker.
  * The controller remains the sole settings/authority owner; this component
@@ -276,9 +359,17 @@ function useTargetChange(intent: MachineAdministrationTargetSelectionV1['changeI
  */
 export function MachineAdministrationTargetSelector(props: MachineAdministrationTargetSelectorProps) {
     const [pickerOpen, setPickerOpen] = React.useState(false);
+    const changeTarget = useTargetChange(props.selection.changeIntent);
+    // The chip presents itself; nothing below is computed for it.
+    if (props.presentation === 'chip') {
+        return <MachineTargetChip {...props} />;
+    }
+    if (props.presentation === 'value' || props.presentation === 'field') {
+        return <MachineTargetValue {...props} />;
+    }
     const testIDPrefix = props.testIDPrefix ?? 'machine-administration-target';
     const groupTitle = props.groupTitle ?? t('settingsProviders.detail.targetMachine');
-    const compact = props.presentation === 'context' || props.presentation === 'chip';
+    const compact = props.presentation === 'context';
     const current = presentCurrentTarget(
         props.selection.state,
         props.unselectedTitle,
@@ -289,22 +380,11 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
         compact,
         props.selection.pickerRows,
     );
-    const groups = buildPickerGroups(props.selection);
-    const canOpenPicker = groups.length > 0 || (compact && props.selection.selectedTarget !== null);
-    const selectedRow = props.selection.selectedTarget
-        ? props.selection.pickerRows.find((row) => machineAdministrationTargetsEqual(
-            row.candidate.target,
-            props.selection.selectedTarget!,
-        ))
-        : undefined;
+    const canOpenPicker = hasPickerChoices(props.selection, props.resolveCandidateAvailability)
+        || ((compact || Boolean(props.selection.choicesSource)) && props.selection.selectedTarget !== null);
     const accessibilityLabel = [compact ? groupTitle : undefined, current.title, current.subtitle, current.detail]
         .filter((value): value is string => Boolean(value))
         .join(', ');
-    const changeTarget = useTargetChange(props.selection.changeIntent);
-
-    if (props.presentation === 'chip') {
-        return <MachineTargetChip {...props} />;
-    }
 
     return (
         <>
@@ -342,24 +422,18 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
                     />
                 ) : null}
             </ItemGroup>
-            {pickerOpen && groups.length > 0 ? (
-                <ServerScopedMachineSelector
-                    groups={groups}
-                    selectedMachineId={props.selection.selectedTarget?.machineId ?? null}
-                    selectedServerId={selectedRow?.serverId ?? null}
-                    onSelect={(machine) => changeTarget(() => {
-                        props.selection.selectTarget(machine.target);
+            {pickerOpen ? (
+                <MachineTargetInlinePicker
+                    selection={props.selection}
+                    resolveCandidateAvailability={props.resolveCandidateAvailability}
+                    resolveCandidatePresentation={props.resolveCandidatePresentation}
+                    selectionPolicy={props.selectionPolicy}
+                    disabled={props.disabled}
+                    testIDPrefix={testIDPrefix}
+                    onSelect={(commit) => changeTarget(() => {
+                        commit();
                         setPickerOpen(false);
                     })}
-                    resolveMachineAvailability={(machine) => {
-                        const availability = props.resolveCandidateAvailability?.(machine.candidate)
-                            ?? resolvePickerAvailability(machine, props.selectionPolicy);
-                        return props.disabled ? { ...availability, selectable: false } : availability;
-                    }}
-                    resolveMachinePresentation={props.resolveCandidatePresentation
-                        ? (machine) => props.resolveCandidatePresentation!(machine.candidate)
-                        : undefined}
-                    testIdPrefix={`${testIDPrefix}.picker`}
                 />
             ) : null}
         </>
@@ -367,6 +441,13 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
 }
 
 const NO_PINNED_MACHINES: readonly MachineAdministrationPickerMachine[] = [];
+
+/**
+ * Set by a page whose description names its chosen Machine ("The coding agents on Studio Mac."): the header chip
+ * then reads "Machine" and opens the same chooser, so a phone's title line never truncates a name (owner
+ * 2026-11-17, lab phone-system p4-provB). A chip that says where one thing runs (`chipLabel`) keeps its value.
+ */
+export const MachineScopeNamedByPageContext = React.createContext(false);
 
 /**
  * The machine scope as a filter: its current machine (name and presence) and the canonical machine
@@ -378,7 +459,8 @@ export function useMachineAdministrationTargetFilter(
 ): SelectionListFilter {
     const { theme } = useUnistyles();
     const testIDPrefix = props.testIDPrefix ?? 'machine-administration-target';
-    const groupTitle = props.groupTitle ?? t('settingsProviders.detail.targetMachine');
+    const namedByPage = React.useContext(MachineScopeNamedByPageContext) && props.chipLabel === undefined;
+    const groupTitle = namedByPage ? t('sessionsList.filtersMachine') : props.groupTitle ?? t('settingsProviders.detail.targetMachine');
     const current = presentCurrentTarget(
         props.selection.state,
         props.unselectedTitle,
@@ -389,7 +471,6 @@ export function useMachineAdministrationTargetFilter(
         true,
         props.selection.pickerRows,
     );
-    const groups = buildPickerGroups(props.selection);
     const selectedRow = props.selection.selectedTarget
         ? props.selection.pickerRows.find((row) => machineAdministrationTargetsEqual(
             row.candidate.target,
@@ -401,12 +482,14 @@ export function useMachineAdministrationTargetFilter(
         ? props.selection.state.kind
         : undefined;
     const changeTarget = useTargetChange(props.selection.changeIntent);
-    const { selection, resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy } = props;
+    const { selection, resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy, currentUiContextDraftCommandScope } = props;
     const selectedServerId = selectedRow?.serverId ?? null;
-    const canOpen = groups.length > 0 && props.disabled !== true;
+    // Like the compact section, a chip with a stored target stays openable: a consumer reading only that row
+    // still recovers a missing target, and its choices are read once the chooser opens.
+    const canOpen = (hasPickerChoices(selection, resolveCandidateAvailability) || selection.selectedTarget !== null
+        || props.chipOpen === true) && props.disabled !== true;
     const renderPopoverContent = React.useCallback(({ close, maxHeight }: Readonly<{ close: () => void; maxHeight: number }>) => (
         <MachineTargetChipList
-            groups={groups}
             selection={selection}
             selectedServerId={selectedServerId}
             resolveCandidateAvailability={resolveCandidateAvailability}
@@ -414,16 +497,21 @@ export function useMachineAdministrationTargetFilter(
             selectionPolicy={selectionPolicy}
             testIDPrefix={testIDPrefix}
             maxHeight={maxHeight}
-            onSelect={(machine) => changeTarget(() => {
-                selection.selectTarget(machine.target);
+            onRequestClose={close}
+            currentUiContextDraftCommandScope={currentUiContextDraftCommandScope}
+            onSelect={(machine, activeSelection) => changeTarget(() => {
+                activeSelection.selectTarget(machine.target);
                 close();
             })}
         />
-    ), [changeTarget, groups, resolveCandidateAvailability, resolveCandidatePresentation, selectedServerId, selection, selectionPolicy, testIDPrefix]);
+    ), [changeTarget, currentUiContextDraftCommandScope, resolveCandidateAvailability, resolveCandidatePresentation, selectedServerId, selection, selectionPolicy, testIDPrefix]);
     return {
         id: props.filterId ?? 'machine',
-        label: groupTitle,
+        label: props.chipLabel ?? groupTitle,
+        // A chip names the Machine only; the step it scopes says why a Machine can't be used and what to do.
         valueLabel: current.title,
+        ...(props.chipLabel !== undefined ? { showLabel: true } : {}),
+        ...(namedByPage ? { nameOnly: true } : {}),
         icon: <Icon name="desktop" size={14} color={theme.colors.text.secondary} />,
         ...(hasTarget && presence ? { presence } : {}),
         muted: !hasTarget,
@@ -436,6 +524,82 @@ export function useMachineAdministrationTargetFilter(
 }
 
 /**
+ * The row form of the selector (an "Install on" row): the Machine's name as the row's compact value with the
+ * dropdown chevron the other row values use, opening the same chooser as the chip. The name keeps the row's width
+ * instead of a bordered chip's, so it does not truncate at pane width or on a phone.
+ */
+function MachineTargetValue(props: MachineAdministrationTargetSelectorProps) {
+    const { theme } = useUnistyles();
+    const filter = useMachineAdministrationTargetFilter(props);
+    const [open, setOpen] = React.useState(false);
+    const anchorRef = React.useRef<View>(null);
+    const close = React.useCallback(() => setOpen(false), []);
+    const renderContent = filter.renderPopoverContent;
+    const field = props.presentation === 'field';
+    // A field names the chosen Machine's state beside it (lab connect-cli "maya-mbp · Signed in"); a row's value is the name.
+    const state = field && !filter.muted ? presentCurrentTarget(props.selection.state, props.unselectedTitle, props.missingTargetTitle,
+        props.missingTargetSubtitle, props.resolveCandidatePresentation, props.resolveCandidateAvailability, true,
+        props.selection.pickerRows).detail ?? null : null;
+    return (
+        <>
+            <View ref={anchorRef} collapsable={false} style={field ? { alignSelf: 'stretch' } : undefined}>
+                <HappierPressable
+                    testID={filter.testID}
+                    accessibilityRole="button"
+                    accessibilityLabel={[`${filter.label}: ${filter.valueLabel}`, state].filter(Boolean).join(', ')}
+                    expanded={open}
+                    disabled={!renderContent}
+                    onPress={() => setOpen((current) => !current)}
+                    // The field box inside draws the ring.
+                    style={field ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : undefined}
+                >
+                    {(pressState) => field ? renderDropdownItemTriggerRightElement({
+                        leading: filter.icon,
+                        detail: filter.muted ? null : filter.valueLabel ?? null,
+                        placeholder: filter.valueLabel,
+                        secondary: state,
+                        secondaryColor: theme.colors.text.secondary,
+                        secondaryAlign: 'end',
+                        open,
+                        detailColor: theme.colors.text.primary,
+                        chevronColor: theme.colors.text.secondary,
+                        fieldSpan: 'row',
+                        field: resolveFieldBoxColors(theme, pressState.focused ? 'focused' : 'idle'),
+                    }) : renderDropdownItemTriggerRightElement({
+                        detail: filter.valueLabel ?? null,
+                        open,
+                        detailColor: filter.muted ? theme.colors.text.tertiary : theme.colors.text.secondary,
+                        chevronColor: theme.colors.text.secondary,
+                    })}
+                </HappierPressable>
+            </View>
+            {open && renderContent ? (
+                <Popover
+                    open
+                    anchorRef={anchorRef}
+                    boundaryRef={null}
+                    placement="auto-vertical"
+                    phonePresentation="sheet"
+                    sheetHeader="none"
+                    accessibilityLabel={filter.label}
+                    edgePadding={{ horizontal: 12, vertical: 12 }}
+                    portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}
+                    maxWidthCap={CONTENT_SIZED_POPOVER_WIDTH.maxPx}
+                    onRequestClose={close}
+                >
+                    {({ maxHeight, maxWidth }) => (
+                        <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme"
+                            containerStyle={{ width: Math.min(maxWidth, CONTENT_SIZED_POPOVER_WIDTH.maxPx) }}>
+                            {renderContent({ close, maxHeight })}
+                        </FloatingOverlay>
+                    )}
+                </Popover>
+            ) : null}
+        </>
+    );
+}
+
+/**
  * The page-header form of the selector: the machine filter as a chip. It stays mounted in loading,
  * empty and error states because it is the control that recovers them.
  */
@@ -445,12 +609,41 @@ function MachineTargetChip(props: MachineAdministrationTargetSelectorProps) {
 }
 
 /**
+ * Folded into a phone bar's "⋯", the chip reads as one row: the desktop glyph and the chip's own words ("Machine ·
+ * Studio Mac", or "Choose a machine" with none). Choosing the row opens this same chooser's list, under the bar's
+ * control of its existing `chipOpen`, so the selection is the chip's own.
+ */
+MachineAdministrationTargetSelector.happierHeaderFold = (
+    props: MachineAdministrationTargetSelectorProps,
+): HeaderFoldedChooser<MachineAdministrationTargetSelectorProps> | null => {
+    if (props.presentation !== 'chip') return null;
+    const current = presentCurrentTarget(props.selection.state, props.unselectedTitle, props.missingTargetTitle,
+        props.missingTargetSubtitle, props.resolveCandidatePresentation, props.resolveCandidateAvailability, true,
+        props.selection.pickerRows);
+    const hasTarget = props.selection.selectedTarget !== null && !current.gone;
+    const label = props.chipLabel ?? t('sessionsList.filtersMachine');
+    const testID = `${props.testIDPrefix ?? 'machine-administration-target'}.folded`;
+    return {
+        id: testID,
+        testID,
+        icon: 'desktop',
+        title: hasTarget ? `${label} · ${current.title}` : current.title,
+        ...(props.disabled ? { disabled: true } : {}),
+        commandScope: props.currentUiContextDraftCommandScope,
+        onOpen: () => props.onChipOpenChange?.(true),
+        controlledOpen: (open, onOpenChange) => ({
+            chipOpen: open || props.chipOpen === true,
+            onChipOpenChange: (next: boolean) => { onOpenChange(next); props.onChipOpenChange?.(next); },
+        }),
+    };
+};
+
+/**
  * The chip's popover body: the one machine list new session uses, with the launch-only concepts
  * (favorites, recents, CLI glyphs, pools, Temporary computer) left out. Administration keeps its
  * own availability decision and naming, and mounts only while the popover is open.
  */
 function MachineTargetChipList(props: Readonly<{
-    groups: ReturnType<typeof buildPickerGroups>;
     selection: MachineAdministrationTargetSelectionV1;
     selectedServerId: string | null;
     resolveCandidateAvailability: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'];
@@ -458,18 +651,30 @@ function MachineTargetChipList(props: Readonly<{
     selectionPolicy: MachineAdministrationTargetSelectorProps['selectionPolicy'];
     testIDPrefix: string;
     maxHeight: number;
-    onSelect: (machine: MachineAdministrationPickerMachine) => void;
+    onRequestClose: () => void;
+    currentUiContextDraftCommandScope?: string;
+    onSelect: (machine: MachineAdministrationPickerMachine, activeSelection: MachineAdministrationTargetSelectionV1) => void;
 }>) {
     const { resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy } = props;
-    const selectedTarget = props.selection.selectedTarget;
+    const activeSelection = useOpenTargetSelectionChoices(props.selection);
+    const selectedTarget = activeSelection.selectedTarget;
+    const groups = React.useMemo(
+        () => buildPickerGroups(activeSelection, resolveCandidateAvailability),
+        [activeSelection, resolveCandidateAvailability],
+    );
     const selectedMachine = React.useMemo(() => {
         if (!selectedTarget) return null;
-        for (const group of props.groups) {
+        for (const group of groups) {
             const match = group.machines.find((machine) => machineAdministrationTargetsEqual(machine.target, selectedTarget));
             if (match) return match;
         }
         return null;
-    }, [props.groups, selectedTarget]);
+    }, [groups, selectedTarget]);
+    const resolvedSelectedServerId = selectedMachine?.serverId ?? props.selectedServerId;
+    const handleSelect = React.useCallback(
+        (machine: MachineAdministrationPickerMachine) => props.onSelect(machine, activeSelection),
+        [activeSelection, props.onSelect],
+    );
     const resolveMachineAvailability = React.useCallback(
         (machine: MachineAdministrationPickerMachine): MachineSelectionAvailability => (
             resolveCandidateAvailability?.(machine.candidate) ?? resolvePickerAvailability(machine, selectionPolicy)
@@ -484,15 +689,19 @@ function MachineTargetChipList(props: Readonly<{
     // Administration owns admission, including last-known draft choices, and keeps its canonical
     // order instead of applying launch-only presence reprioritization while the list is open.
     return (
-        <View style={MACHINE_CHIP_LIST_STYLE}>
-        <NewSessionMachineSelectionContent<MachineAdministrationPickerMachine>
-            groups={props.groups}
+        <View style={resolveMachineChipListStyle()}>
+        <React.Suspense fallback={null}>
+        <LazyNewSessionMachineSelectionContent<MachineAdministrationPickerMachine>
+            currentUiContextDraftCommandScope={props.currentUiContextDraftCommandScope}
+            currentUiContextForegroundOverlay
+            onRequestClose={props.onRequestClose}
+            groups={groups}
             selectedMachine={selectedMachine}
-            selectedServerId={props.selectedServerId}
+            selectedServerId={resolvedSelectedServerId}
             recentMachines={NO_PINNED_MACHINES}
             favoriteMachines={NO_PINNED_MACHINES}
-            onSelectMachine={props.onSelect}
-            onSelectScopedMachine={props.onSelect}
+            onSelectMachine={handleSelect}
+            onSelectScopedMachine={handleSelect}
             resolveMachineAvailability={resolveMachineAvailability}
             resolveMachinePresentation={resolveMachinePresentation}
             showFavorites={false}
@@ -505,8 +714,15 @@ function MachineTargetChipList(props: Readonly<{
             testID={`${props.testIDPrefix}.picker-list`}
             maxHeight={props.maxHeight}
         />
+        </React.Suspense>
         </View>
     );
 }
 
-const MACHINE_CHIP_LIST_STYLE = { width: CONTENT_SIZED_POPOVER_WIDTH.maxPx, maxWidth: '100%' } as const;
+// Read on first render, not at module load: this module sits in import cycles that reach the popover
+// module, and a top-level read there fails while that module is still initializing.
+let machineChipListStyle: Readonly<{ width: number; maxWidth: '100%' }> | null = null;
+function resolveMachineChipListStyle() {
+    machineChipListStyle ??= { width: CONTENT_SIZED_POPOVER_WIDTH.maxPx, maxWidth: '100%' };
+    return machineChipListStyle;
+}

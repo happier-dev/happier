@@ -2,21 +2,25 @@ import * as React from 'react';
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { getAgentModelConfig } from '@happier-dev/agents';
-import { resolveInitialNewSessionModelMode } from '@/components/sessions/new/hooks/newSessionModelModePolicy';
+import { coerceNewSessionModelMode } from '@/components/sessions/new/hooks/newSessionModelModePolicy';
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import { buildAcpConfigOptionOverridesV1, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { SessionCapabilitySelectionV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { RememberedEngineSelectionV1 } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
+import { resolveSessionModelSelectionForAgentTarget } from '@/components/sessions/authoring/sessionModelSelectionValue';
+import { resolveNewSessionTeamModelRequirement, type NewSessionTeamModelCatalog, type NewSessionTeamModelRequirement } from './useNewSessionTeamCredentialModelState';
 
 type PersistedAuthoringDraftLike = Readonly<{
     agentTarget?: AgentExecutionTargetV1 | null;
     modelId?: string | null;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     acpSessionModeId?: string | null;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null;
     capabilitySelection?: unknown;
@@ -26,7 +30,7 @@ type PersistedAuthoringDraftLike = Readonly<{
 type TempAuthoringDraftLike = Readonly<{
     agentTarget?: AgentExecutionTargetV1 | null;
     modelId?: string | null;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     acpSessionModeId?: string | null;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null;
     capabilitySelection?: unknown;
@@ -53,6 +57,7 @@ function useTargetScopedAuthoringState<Value>(backendTargetKey: string | null, r
         }));
     }, []);
     let value = state.backendTargetKey === backendTargetKey ? state.value : resolvedValue;
+    let authored = state.backendTargetKey === backendTargetKey && state.authored;
     if (source.backendTargetKey !== backendTargetKey || source.signature !== signature) {
         setSource({ backendTargetKey, signature });
         // A picker may author this field before its draft arrives, or stage it
@@ -64,15 +69,17 @@ function useTargetScopedAuthoringState<Value>(backendTargetKey: string | null, r
         if (shouldHydrate
             && (state.backendTargetKey !== backendTargetKey || JSON.stringify(state.value) !== signature)) {
             value = resolvedValue;
+            authored = false;
             setState({ backendTargetKey, value, authored: false });
         }
     }
-    return [value, setAuthoredState] as const;
+    return [value, setAuthoredState, authored] as const;
 }
 
 type TargetScopedEngineSelection = Readonly<{
+    applyModel?: boolean;
     modelMode: ModelMode;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     acpSessionModeId: string | null;
     sessionConfigOptionOverrides: AcpConfigOptionOverridesV1 | null;
 }>;
@@ -103,38 +110,25 @@ function resolveTargetScopedAuthoringDraft<Draft extends TempAuthoringDraftLike 
 
 type ResolvedAuthoringModelState = Readonly<{
     modelMode: ModelMode;
-    modelSelection: SessionModelSelectionV1 | null;
+    modelSelection: SessionModelSelection | null;
 }>;
 
 function readDraftModelSelection(params: Readonly<{
     draft: TempAuthoringDraftLike | PersistedAuthoringDraftLike;
     agentTargetKey: string;
-}>): Readonly<{ present: boolean; selection: SessionModelSelectionV1 | null }> {
+}>): Readonly<{ present: boolean; selection: SessionModelSelection | null }> {
     if (!params.draft) return { present: false, selection: null };
     if (params.draft.modelSelection !== undefined) {
         if (params.draft.modelSelection === null) return { present: true, selection: null };
-        const selection = SessionModelSelectionV1Schema.parse(params.draft.modelSelection);
-        if (!backendTargetKeysMatch(selection.ref.agentTargetKey, params.agentTargetKey)) {
-            throw new Error('Session authoring model selection target mismatch');
-        }
-        return {
-            present: true,
-            // Persisted retired target-key spellings rekey onto the canonical
-            // target so exactly one key spelling flows through authoring state.
-            selection: selection.ref.agentTargetKey === params.agentTargetKey
-                ? selection
-                : SessionModelSelectionV1Schema.parse({
-                    ...selection,
-                    ref: { ...selection.ref, agentTargetKey: params.agentTargetKey },
-                }),
-        };
+        const selection = resolveSessionModelSelectionForAgentTarget(SessionModelSelectionSchema.parse(params.draft.modelSelection), params.agentTargetKey);
+        return { present: selection !== null, selection };
     }
     if (typeof params.draft.modelId !== 'string') return { present: false, selection: null };
     const modelId = params.draft.modelId.trim();
     if (!modelId || modelId === 'default') return { present: true, selection: null };
     return {
         present: true,
-        selection: SessionModelSelectionV1Schema.parse({
+        selection: SessionModelSelectionSchema.parse({
             v: 1,
             updatedAt: 0,
             ref: {
@@ -152,7 +146,7 @@ function resolveAuthoringModelState(params: Readonly<{
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
-    implicitProfileModelSelection?: SessionModelSelectionV1 | null;
+    implicitProfileModelSelection?: SessionModelSelection | null;
 }>): ResolvedAuthoringModelState {
     const core = isBundledAgentId(params.agentType) ? getAgentCore(params.agentType) : null;
     const temp = readDraftModelSelection({
@@ -164,17 +158,16 @@ function resolveAuthoringModelState(params: Readonly<{
         agentTargetKey: params.agentTargetKey,
     });
     const profileSelection = params.implicitProfileModelSelection ?? null;
-    const rememberedSelection = params.rememberedEngineSelection?.modelSelection ?? null;
+    const rememberedSelection = resolveSessionModelSelectionForAgentTarget(params.rememberedEngineSelection?.modelSelection, params.agentTargetKey);
     const candidate = temp.present
         ? temp.selection
         : persisted.present
             ? persisted.selection
             : profileSelection ?? rememberedSelection;
-    if (candidate && !backendTargetKeysMatch(candidate.ref.agentTargetKey, params.agentTargetKey)) {
-        throw new Error('Session authoring model selection target mismatch');
-    }
-    const modelMode = resolveInitialNewSessionModelMode({
-        draftModelMode: candidate?.ref.modelId ?? null,
+    const modelMode = coerceNewSessionModelMode({
+        modelMode: candidate?.ref.modelId ?? null,
+        modelSelection: candidate,
+        preflight: null,
         modelConfig: {
             defaultMode: core?.model?.defaultMode ?? 'default',
             allowedModes: core?.model?.allowedModes ?? [],
@@ -187,7 +180,7 @@ function resolveAuthoringModelState(params: Readonly<{
         modelMode,
         modelSelection: candidate
             && candidate.ref.modelId === modelMode
-            && (modelMode !== 'default' || candidate.ref.providerConnectionId !== null)
+            && (modelMode !== 'default' || (candidate.v === 2 ? candidate.ref.source !== 'native' : candidate.ref.providerConnectionId !== null))
             ? candidate
             : null,
     };
@@ -197,7 +190,7 @@ function resolveAuthoringAcpSessionModeId(params: Readonly<{
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
-    implicitProfileModelSelection?: SessionModelSelectionV1 | null;
+    implicitProfileModelSelection?: SessionModelSelection | null;
 }>): string | null {
     if (typeof params.hydratedTempAuthoringDraft?.acpSessionModeId === 'string') {
         const trimmed = params.hydratedTempAuthoringDraft.acpSessionModeId.trim();
@@ -220,17 +213,32 @@ function resolveAuthoringAcpSessionModeId(params: Readonly<{
 export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     agentType: string;
     backendTargetKey?: string | null;
+    agentTarget?: AgentExecutionTargetV1 | null;
     allowTargetlessDraftEngineSelection?: boolean;
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
-    implicitProfileModelSelection?: SessionModelSelectionV1 | null;
+    implicitProfileModelSelection?: SessionModelSelection | null;
+    managedDefaults?: ManagedSessionDefaultsContext;
+    explicitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
+    teamCredentialCatalog?: NewSessionTeamModelCatalog;
+    teamCredentialAccess?: Parameters<typeof resolveNewSessionTeamModelRequirement>[0]['restoredAccess'];
 }>): Readonly<{
     modelMode: ModelMode;
     setModelMode: React.Dispatch<React.SetStateAction<ModelMode>>;
-    modelSelection: SessionModelSelectionV1 | null;
-    setModelSelection: (selection: SessionModelSelectionV1 | null) => void;
-    setModelSelectionForBackendTarget: (backendTargetKey: string, selection: SessionModelSelectionV1 | null) => void;
+    modelSelection: SessionModelSelection | null;
+    modelSelectionV2: SessionModelSelectionV2 | null;
+    /** A catalog update can hide the choice without changing the admitted launch intent. */
+    modelSelectionForAuthoring: SessionModelSelection | null;
+    modelSelectionForPersistence: SessionModelSelection | null | undefined;
+    modelIsManagedDefault: boolean;
+    teamCredentialModel: TeamCredentialProviderModelSelectionV1 | null;
+    teamCredentialModelIntent: TeamCredentialProviderModelSelectionV1 | null;
+    teamCredentialModelRequirement: NewSessionTeamModelRequirement;
+    setModelSelection: (selection: SessionModelSelection | null) => void;
+    setModelSelectionForBackendTarget: (backendTargetKey: string, selection: SessionModelSelection | null) => void;
+    /** The layer the model came from, for the picker row's provenance. */
+    modelSource: ReturnType<typeof resolveManagedSessionDefaults>['model']['source'];
     acpSessionModeId: string | null;
     setAcpSessionModeId: React.Dispatch<React.SetStateAction<string | null>>;
     sessionConfigOptionOverrides: AcpConfigOptionOverridesV1 | null;
@@ -269,26 +277,84 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
             : null;
         return resolveBackendTargetKeyV2(bundledAgentTarget ?? { kind: 'backend', backendId: params.agentType });
     }, [currentBackendTargetKey, params.agentType]);
+    // A launch profile's model intent names its own Agent target, like a draft does. Once the
+    // person picks another Agent it no longer applies, so it is scoped here with the drafts.
+    const targetScopedImplicitProfileModelSelection = resolveSessionModelSelectionForAgentTarget(
+        params.implicitProfileModelSelection, effectiveModelTargetKey,
+    );
     const resolvedModelState = React.useMemo(() => resolveAuthoringModelState({
         ...params,
         agentTargetKey: effectiveModelTargetKey,
         hydratedTempAuthoringDraft: targetScopedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft: targetScopedPersistedAuthoringDraft,
+        implicitProfileModelSelection: targetScopedImplicitProfileModelSelection,
     }), [
         effectiveModelTargetKey,
         params.agentType,
         params.rememberedEngineSelection?.modelSelection?.ref.modelId,
-        params.rememberedEngineSelection?.modelSelection?.ref.providerConnectionId,
+        params.rememberedEngineSelection?.modelSelection,
         params.rememberedEngineSelection?.modelSelection?.updatedAt,
-        params.implicitProfileModelSelection,
+        targetScopedImplicitProfileModelSelection,
         targetScopedPersistedAuthoringDraft?.modelId,
         targetScopedPersistedAuthoringDraft?.modelSelection,
         targetScopedTempAuthoringDraft?.modelId,
         targetScopedTempAuthoringDraft?.modelSelection,
     ]);
-    const [currentModelState, setModelState] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedModelState);
-    const modelMode = currentModelState.modelMode;
-    const modelSelection = currentModelState.modelSelection;
+    const [currentModelState, setModelState, modelAuthored] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedModelState);
+    const explicitTeam = params.explicitTeamCredentialModel;
+    const explicitTeamSelection: SessionModelSelectionV2 | undefined = explicitTeam
+        && explicitTeam.agentTargetKey === effectiveModelTargetKey
+        && (!modelAuthored || (currentModelState.modelSelection && (currentModelState.modelSelection.v === 2 ? currentModelState.modelSelection.ref.source === 'native' : currentModelState.modelSelection.ref.providerConnectionId === null)
+            && currentModelState.modelMode === explicitTeam.modelId))
+        ? { v: 2, updatedAt: currentModelState.modelSelection?.updatedAt ?? 0, ref: {
+            source: 'team_resource', teamId: explicitTeam.teamId, resourceId: explicitTeam.resourceId,
+            expectedResourceRevision: explicitTeam.expectedResourceRevision, deliveryMode: explicitTeam.deliveryMode,
+            agentTargetKey: effectiveModelTargetKey, modelId: explicitTeam.modelId,
+            ...(explicitTeam.nativeDelivery ? { nativeDelivery: explicitTeam.nativeDelivery } : {}),
+        } } : undefined;
+    const hasExplicitModel = modelAuthored || explicitTeamSelection !== undefined
+        || targetScopedTempAuthoringDraft?.modelSelection !== undefined
+        || typeof targetScopedTempAuthoringDraft?.modelId === 'string'
+        || targetScopedPersistedAuthoringDraft?.modelSelection !== undefined
+        || typeof targetScopedPersistedAuthoringDraft?.modelId === 'string'
+        || targetScopedImplicitProfileModelSelection !== null;
+    const modelSelectionForPersistence = hasExplicitModel
+        ? explicitTeamSelection ?? currentModelState.modelSelection
+        : undefined;
+    // Remembered engine state is a fallback, whereas a draft, profile or picker
+    // is deliberate intent. The shared owner decides that intent against locks.
+    const explicitModel = hasExplicitModel ? explicitTeamSelection ?? currentModelState.modelSelection
+        ?? { v: 1 as const, updatedAt: 0, ref: { agentTargetKey: effectiveModelTargetKey,
+            providerConnectionId: null, modelId: currentModelState.modelMode } } : undefined;
+    const modelDecision = resolveManagedSessionDefaults({ ...params.managedDefaults,
+        agentTargetKey: effectiveModelTargetKey,
+        explicitChoices: { ...(params.agentTarget ? { defaultAgentTarget: params.agentTarget } : {}),
+            ...(explicitModel ? { modelByAgentTargetKey: { [effectiveModelTargetKey]: explicitModel } } : {}) },
+    }).model;
+    const managedModel = modelDecision.value;
+    const modelIsManagedDefault = modelDecision.source !== 'none' && modelDecision.source !== 'explicit';
+    const modelSelectionV2 = managedModel?.v === 2 ? managedModel : null;
+    // The explicit marker lets Automatic compete with defaults while its
+    // authored representation remains null for existing draft/launch readers.
+    const modelSelection = modelDecision.source === 'explicit' && !explicitTeamSelection
+        ? currentModelState.modelSelection
+        : managedModel
+            ? managedModel
+            : currentModelState.modelSelection;
+    const modelMode = managedModel?.ref.modelId ?? currentModelState.modelMode;
+    const teamRef = modelSelectionV2?.ref.source === 'team_resource' ? modelSelectionV2.ref : null;
+    const teamCredentialModel: TeamCredentialProviderModelSelectionV1 | null = teamRef ? {
+        kind: 'team_credential_provider_model', teamId: teamRef.teamId, resourceId: teamRef.resourceId,
+        expectedResourceRevision: teamRef.expectedResourceRevision, deliveryMode: teamRef.deliveryMode,
+        agentTargetKey: teamRef.agentTargetKey, modelId: teamRef.modelId,
+        ...(teamRef.nativeDelivery ? { nativeDelivery: teamRef.nativeDelivery } : {}),
+    } : null;
+    const teamCredentialModelRequirement = resolveNewSessionTeamModelRequirement({
+        selection: teamCredentialModel,
+        catalog: params.teamCredentialCatalog,
+        restoredAccess: !modelIsManagedDefault && !modelAuthored && explicitTeamSelection ? params.teamCredentialAccess : undefined,
+        inheritedAccess: modelIsManagedDefault ? params.teamCredentialAccess : undefined,
+    });
 
     const setModelMode = React.useCallback<React.Dispatch<React.SetStateAction<ModelMode>>>((next) => {
         setModelState((current) => {
@@ -307,7 +373,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
                         ? null
                         : preserveSelection
                             ? currentValue.modelSelection
-                            : SessionModelSelectionV1Schema.parse({
+                            : SessionModelSelectionSchema.parse({
                                 v: 1,
                                 updatedAt: Date.now(),
                                 ref: {
@@ -321,11 +387,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         });
     }, [currentBackendTargetKey, effectiveModelTargetKey, resolvedModelState]);
 
-    const setModelSelection = React.useCallback((selection: SessionModelSelectionV1 | null) => {
-        const parsed = selection === null ? null : SessionModelSelectionV1Schema.parse(selection);
-        if (parsed && !backendTargetKeysMatch(parsed.ref.agentTargetKey, effectiveModelTargetKey)) {
-            throw new Error('Session authoring model selection target mismatch');
-        }
+    const setModelSelection = React.useCallback((selection: SessionModelSelection | null) => {
+        const parsed = resolveSessionModelSelectionForAgentTarget(selection === null ? null : SessionModelSelectionSchema.parse(selection), effectiveModelTargetKey);
         setModelState({
             backendTargetKey: currentBackendTargetKey,
             value: {
@@ -337,16 +400,13 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
 
     const setModelSelectionForBackendTarget = React.useCallback((
         backendTargetKey: string,
-        selection: SessionModelSelectionV1 | null,
+        selection: SessionModelSelection | null,
     ) => {
         const targetKey = backendTargetKey.trim();
         if (!targetKey) {
             throw new Error('Session authoring model selection requires backend target');
         }
-        const parsed = selection === null ? null : SessionModelSelectionV1Schema.parse(selection);
-        if (parsed && !backendTargetKeysMatch(parsed.ref.agentTargetKey, targetKey)) {
-            throw new Error('Session authoring model selection target mismatch');
-        }
+        const parsed = resolveSessionModelSelectionForAgentTarget(selection === null ? null : SessionModelSelectionSchema.parse(selection), targetKey);
         setModelState({
             backendTargetKey: targetKey,
             value: {
@@ -422,29 +482,29 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     ) => {
         const targetKey = backendTargetKey.trim();
         if (!targetKey) return;
-        const nextModelSelection = selection.modelSelection === undefined
-            ? selection.modelMode === 'default'
-                ? null
-                : SessionModelSelectionV1Schema.parse({
-                    v: 1,
-                    updatedAt: Date.now(),
-                    ref: {
-                        agentTargetKey: targetKey,
-                        providerConnectionId: null,
-                        modelId: selection.modelMode,
-                    },
-                })
-            : selection.modelSelection;
-        if (nextModelSelection && !backendTargetKeysMatch(nextModelSelection.ref.agentTargetKey, targetKey)) {
-            throw new Error('Session authoring model selection target mismatch');
+        if (selection.applyModel !== false) {
+            const candidate = selection.modelSelection === undefined
+                ? selection.modelMode === 'default'
+                    ? null
+                    : SessionModelSelectionSchema.parse({
+                        v: 1,
+                        updatedAt: Date.now(),
+                        ref: {
+                            agentTargetKey: targetKey,
+                            providerConnectionId: null,
+                            modelId: selection.modelMode,
+                        },
+                    })
+                : selection.modelSelection;
+            const nextModelSelection = resolveSessionModelSelectionForAgentTarget(candidate, targetKey);
+            setModelState({
+                backendTargetKey: targetKey,
+                value: {
+                    modelMode: nextModelSelection?.ref.modelId ?? (candidate ? 'default' : selection.modelMode),
+                    modelSelection: nextModelSelection,
+                },
+            });
         }
-        setModelState({
-            backendTargetKey: targetKey,
-            value: {
-                modelMode: nextModelSelection?.ref.modelId ?? selection.modelMode,
-                modelSelection: nextModelSelection,
-            },
-        });
         setAcpSessionModeIdState({
             backendTargetKey: targetKey,
             value: selection.acpSessionModeId,
@@ -498,9 +558,17 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     }, [setSessionConfigOptionOverrides]);
 
     return {
-        modelMode,
+        modelMode: teamCredentialModelRequirement.ready ? modelMode : 'default',
         setModelMode,
-        modelSelection,
+        modelSelection: teamCredentialModelRequirement.ready ? modelSelection : null,
+        modelSelectionV2: teamCredentialModelRequirement.ready ? modelSelectionV2 : null,
+        modelSelectionForAuthoring: modelSelection,
+        modelSelectionForPersistence,
+        modelIsManagedDefault,
+        modelSource: modelDecision.source,
+        teamCredentialModel: teamCredentialModelRequirement.ready ? teamCredentialModel : null,
+        teamCredentialModelIntent: teamCredentialModel,
+        teamCredentialModelRequirement,
         setModelSelection,
         setModelSelectionForBackendTarget,
         acpSessionModeId,

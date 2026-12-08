@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
+import { projectSessionOwnerCompatibilityViewV1, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createDeferred } from '@/testkit/async/deferred';
-import { readSessionMarkerForPid, writeSessionMarker } from '../sessionRegistry';
+import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { buildTrackedSessionFromMarker } from '../sessions/trackedSessionFromMarker';
 import {
     readTerminalHostAttachmentInfo,
@@ -19,16 +19,19 @@ import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRun
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionRecordFixture, type SessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { publishReportedTerminalControlServiceability } from './publishReportedTerminalControlServiceability';
 import { startDaemonControlServer } from '../controlServer';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import type { TrackedSession } from '../types';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
 
 const boundary = vi.hoisted(() => ({
     metadata: {} as Record<string, unknown>,
     version: 1,
     sessionId: 'session-reattached-borrowed',
+    tuple: null as Pick<SessionRecordFixture, 'metadataLayoutVersion' | 'metadata' | 'ownerMetadata' | 'agentState' | 'agentStateVersion'> | null,
 }));
 const hookRemoval = vi.hoisted(() => ({ target: '', completion: null as Promise<void> | null }));
 const terminalRemoval = vi.hoisted(() => ({ target: '', beforeUnlink: null as (() => Promise<void>) | null }));
@@ -50,26 +53,51 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
     fetchSessionByIdCompat: vi.fn(async () => ({
         ...createSessionRecordFixture({ id: boundary.sessionId,
-            metadata: JSON.stringify(boundary.metadata), metadataVersion: boundary.version }),
+            metadata: JSON.stringify(boundary.metadata), metadataVersion: boundary.version,
+            ...boundary.tuple }),
         encryptionMode: 'plain',
     })),
     patchSessionMetadata: vi.fn(async ({ expectedVersion, ciphertext }: { expectedVersion: number; ciphertext: string }) => {
+        expect(boundary.tuple).toBeNull();
         expect(expectedVersion).toBe(boundary.version);
         boundary.metadata = JSON.parse(ciphertext) as Record<string, unknown>;
         boundary.version += 1;
         return { success: true, version: boundary.version };
     }),
     patchSessionMetadataEnvelopeTuple: vi.fn(async ({ patch }: Parameters<typeof import('@/session/transport/http/sessionsHttp').patchSessionMetadataEnvelopeTuple>[0]) => {
-        if (patch.mode !== 'owner_migration' || patch.target.ownerMetadata.t !== 'plain') {
-            throw new Error('Expected the canonical plain-owner tuple migration');
+        if (patch.mode === 'owner_migration') {
+            expect(boundary.tuple).toBeNull();
+            expect(patch.source.metadata).toEqual({ version: boundary.version, ciphertext: JSON.stringify(boundary.metadata) });
+            expect(patch.source.agentState).toEqual({ version: 0, ciphertext: null });
+            boundary.tuple = {
+                metadataLayoutVersion: 1, metadata: patch.target.sharedMetadata.ciphertext,
+                ownerMetadata: patch.target.ownerMetadata, agentState: patch.target.agentState.ciphertext,
+                agentStateVersion: 1,
+            };
+        } else if (patch.mode === 'owner') {
+            expect(boundary.tuple).not.toBeNull();
+            expect(patch.sharedMetadata.expectedVersion).toBe(boundary.version);
+            expect(patch.expectedOwnerMetadata).toEqual(boundary.tuple!.ownerMetadata);
+            expect(patch.agentState.expectedVersion).toBe(boundary.tuple!.agentStateVersion);
+            boundary.tuple = {
+                metadataLayoutVersion: 1, metadata: patch.sharedMetadata.ciphertext,
+                ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
+                agentStateVersion: boundary.tuple!.agentStateVersion + 1,
+            };
+        } else {
+            throw new Error('Expected a canonical owner tuple mutation');
         }
-        expect(patch.source.metadata.version).toBe(boundary.version);
+        const ownerMetadata = boundary.tuple.ownerMetadata;
+        if (ownerMetadata?.t !== 'plain') throw new Error('Expected plain owner metadata');
         boundary.metadata = projectSessionOwnerCompatibilityViewV1({
-            sharedMetadata: JSON.parse(patch.target.sharedMetadata.ciphertext),
-            ownerMetadata: patch.target.ownerMetadata.v,
+            sharedMetadata: JSON.parse(boundary.tuple.metadata),
+            ownerMetadata: ownerMetadata.v,
         });
         boundary.version += 1;
-        return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: boundary.version }, agentState: { version: 1 } };
+        return SessionMetadataTuplePatchSuccessV1Schema.parse({
+            success: true, metadataLayoutVersion: 1, sharedMetadata: { version: boundary.version },
+            agentState: { version: boundary.tuple.agentStateVersion },
+        });
     }),
 }));
 vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
@@ -90,17 +118,78 @@ afterEach(() => {
     hookRemoval.completion = null;
     terminalRemoval.target = '';
     terminalRemoval.beforeUnlink = null;
+    boundary.tuple = null;
     reloadConfiguration();
     vi.restoreAllMocks();
 });
 
 describe('startup borrowed-terminal reattachment', () => {
+    it.each([
+        { name: 'empty metadata', metadata: {} },
+        { name: 'null metadata', metadata: null },
+        { name: 'missing Home Session', metadata: undefined },
+    ])('settles held-target relay restoration through target admission without Project files metadata ($name)', async ({ metadata }) => {
+        const fixtureHome = await mkdtemp(join(tmpdir(), 'happier-03-held-relay-'));
+        envScope.patch({ HAPPIER_HOME_DIR: fixtureHome });
+        reloadConfiguration();
+        const attachResponse = createDeferred<void>();
+        let targetReadStarted = false;
+        // Machine transport is bound after the startup composition has settled.
+        vi.mocked(fetchSessionByIdCompat).mockImplementationOnce(async () => {
+            targetReadStarted = true;
+            await attachResponse.promise;
+            return metadata === undefined ? null : { ...createSessionRecordFixture({ id: boundary.sessionId, metadata: JSON.stringify(metadata), metadataVersion: 1 }),
+                encryptionMode: 'plain' };
+        });
+        const pid = 2_147_482_913;
+        const tracked: TrackedSession = {
+            trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: boundary.sessionId,
+            startedBy: 'daemon', reattachedFromDiskMarker: true,
+            spawnOptions: { directory: fixtureHome, managedTargetPlacement: { managedId: 'held-target', workspaceRoot: '/workspace' } },
+            heldAgentsV1: [{ role: 'primary', socketPath: '/target/primary.sock', holderPid: 100, agentPid: 101,
+                relaySocketPath: createSessionHolderSocketPath() }],
+        };
+        // Observe the real target-open refusal at its console boundary. The default
+        // adapter has no admitted provider here; restoration must still reach it.
+        const output = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'relay-owner' })).toString('base64url')}.fixture`;
+        let runtime: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | undefined;
+        try {
+            runtime = await startDaemonSessionControlRuntime({
+                machineId: 'machine-held-relay', serverId: configuration.activeServerId,
+                serverBaseUrl: configuration.apiServerUrl, credentials: { token, encryption: null }, api: {} as never,
+                daemonSessionMutationCustody: { stageTranscriptMessage: async () => { throw new Error('Unexpected recording attachment'); },
+                    stageTranscriptEvent: async () => ({ persisted: true, delivered: false }), stage: async () => {} },
+                connectedServicesMaterializationBaseDir: join(fixtureHome, 'connected-services'),
+                getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+                trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null,
+                spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
+                startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+                beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+            });
+            expect(targetReadStarted).toBe(false);
+            const restoration = runtime.restoreReattachedSessionTargetRelays();
+            attachResponse.resolve();
+            await restoration;
+            await vi.waitFor(() => expect(output.mock.calls.flatMap(args => args.flatMap(argument =>
+                typeof argument === 'object' && argument !== null && 'code' in argument
+                    ? [argument.code] : []))).toContain('admission_unavailable'));
+        } finally {
+            await runtime?.stopControlServer();
+            output.mockRestore();
+            attachResponse.resolve();
+            await rm(fixtureHome, { recursive: true, force: true });
+        }
+    });
+
     it('keeps exact guest Process Stop within physical custody without custodian Home mutation', async () => {
         const fixtureHome = await mkdtemp(join(tmpdir(), 'happier-03-guest-process-stop-'));
         envScope.patch({ HAPPIER_HOME_DIR: fixtureHome });
         reloadConfiguration();
         const pid = 2_147_482_910;
-        const tracked: TrackedSession = { pid, happySessionId: 'guest-process-stop', startedBy: 'daemon', processStartTimeMs: 100 };
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: 'guest-process-stop', startedBy: 'daemon', processStartTimeMs: 100 };
         const stage = vi.fn(async () => {});
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-guest-process-stop', serverId: configuration.activeServerId,
@@ -111,10 +200,10 @@ describe('startup borrowed-terminal reattachment', () => {
                 stageTranscriptEvent: async () => ({ persisted: true, delivered: false }), stage },
             connectedServicesMaterializationBaseDir: join(fixtureHome, 'connected-services'),
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: new Map([[pid, tracked]]), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(),
-            pidToSpawnWebhookTimeout: new Map(), getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
             beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
         });
@@ -142,10 +231,11 @@ describe('startup borrowed-terminal reattachment', () => {
         const hooks = createSessionHooksService({ happyHomeDir: fixtureHome, hasCapability: capability => capability === 'sessionHooks' });
         const endpoint = await hooks.startServer({
             providerId: 'claude', sessionId, lifecycle: { kind: 'session', sessionId },
-            sessionHookSecret: 'retained-provider-secret', permissionHookSecret: 'retained-permission-secret',
         });
         const oldPort = endpoint.port;
         const secretFile = endpoint.sessionHookSecretFile!;
+        // The host owns the secret; the retained one must survive reattachment.
+        const retainedSecret = await readFile(secretFile, 'utf8');
         hookRemoval.target = dirname(dirname(dirname(secretFile)));
         await endpoint.dispose();
         try {
@@ -166,10 +256,10 @@ describe('startup borrowed-terminal reattachment', () => {
                     happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools', terminal };
                 boundary.metadata = metadata;
                 boundary.version = 1;
-                await writeSessionMarker({ pid, happySessionId: sessionId, startedBy: 'terminal', metadata });
-                const marker = await readSessionMarkerForPid(pid);
+                await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId, startedBy: 'terminal', metadata });
+                const marker = await readSessionMarker(legacyPidSessionTrackingKey(pid));
                 expect(marker).not.toBeNull();
-                const trackedSessions = new Map([[pid, buildTrackedSessionFromMarker({ marker: marker!,
+                const trackedSessions = new Map([[legacyPidSessionTrackingKey(pid), buildTrackedSessionFromMarker({ marker: marker!,
                     startedByFallback: 'reattached', reattachedFromDiskMarker: true })]]);
                 const runtime = await startDaemonSessionControlRuntime({
                     machineId: 'machine-retained-hooks', serverId: configuration.activeServerId,
@@ -180,10 +270,10 @@ describe('startup borrowed-terminal reattachment', () => {
                         stageTranscriptEvent: async () => ({ persisted: true, delivered: false }), stage: async () => {} },
                     connectedServicesMaterializationBaseDir: join(fixtureHome, 'connected-services'),
                     getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-                    pidToTrackedSession: trackedSessions, pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(),
-                    pidToSpawnWebhookTimeout: new Map(), getApiMachineForSessions: () => null,
-                    spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-                    connectedServicesRestartRequestedPids: new Set(),
+                    trackedSessionsByKey: trackedSessions, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+                    spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null,
+                    spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                    connectedServicesRestartRequestedSessions: new Set(),
                     loadTerminalHostAdapters: async () => ({ herdr: createHerdrTerminalHostAdapter({
                         binary: '/fixture/herdr', sessionName: 'work', actionTimeoutMs: 1000, startupTimeoutMs: 1000,
                     }) }),
@@ -197,16 +287,16 @@ describe('startup borrowed-terminal reattachment', () => {
                     await expect(routes?.getSnapshot({ projection: 'managed_bindings', scope: 'workspace', workspaceRoot: '/unmounted-project' }))
                         .rejects.toMatchObject({ code: 'project_service_bindings_unavailable' });
                     await runtime.onChildExited(pid, { reason: 'process-exited', code: 1, signal: null });
-                    expect(trackedSessions.has(pid)).toBe(false);
+                    expect(trackedSessions.has(legacyPidSessionTrackingKey(pid))).toBe(false);
                     await hookRemoval.completion;
-                    await expect(readFile(secretFile, 'utf8')).resolves.toBe('retained-provider-secret');
+                    await expect(readFile(secretFile, 'utf8')).resolves.toBe(retainedSecret);
                     const replacement = await hooks.startServer({ providerId: 'claude', sessionId,
-                        lifecycle: { kind: 'session', sessionId }, sessionHookSecret: 'proposed-new-secret' });
+                        lifecycle: { kind: 'session', sessionId } });
                     try {
                         expect(replacement.port).toBe(oldPort);
                         expect(replacement.sessionHookSecretFile).toBe(secretFile);
                         const response = await fetch(`http://127.0.0.1:${replacement.port}/hook/session-start`, {
-                            method: 'POST', headers: { 'Content-Type': 'application/json', 'x-happier-hook-secret': 'retained-provider-secret' },
+                            method: 'POST', headers: { 'Content-Type': 'application/json', 'x-happier-hook-secret': retainedSecret },
                             body: JSON.stringify({ session_id: 'same-native-provider-id' }),
                         });
                         expect(response.status).toBe(200);
@@ -241,16 +331,16 @@ describe('startup borrowed-terminal reattachment', () => {
         };
         boundary.metadata = metadata;
         boundary.version = 1;
-        await writeSessionMarker({ pid, happySessionId: sessionId, startedBy: 'terminal', metadata });
-        const marker = await readSessionMarkerForPid(pid);
+        await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId, startedBy: 'terminal', metadata });
+        const marker = await readSessionMarker(legacyPidSessionTrackingKey(pid));
         expect(marker).not.toBeNull();
-        const trackedSessions = new Map([[pid, buildTrackedSessionFromMarker({
+        const trackedSessions = new Map([[legacyPidSessionTrackingKey(pid), buildTrackedSessionFromMarker({
             marker: marker!, startedByFallback: 'reattached', reattachedFromDiskMarker: true,
         })]]);
         // The canonical reported-attachment producer captures borrowed custody
         // while the exact descriptor still exists. Disk markers alone do not.
         await publishReportedTerminalControlServiceability({
-            tracked: trackedSessions.get(pid)!,
+            tracked: trackedSessions.get(legacyPidSessionTrackingKey(pid))!,
             readTerminalAttachmentInfo: async (id) => await readTerminalHostAttachmentInfo({ happyHomeDir: fixtureHome, sessionId: id }),
             probeSessionRunnerServiceability: async () => { throw new Error('Published serviceability needs no additional probe'); },
             publishSessionRunnerControlServiceability: async () => { throw new Error('Published serviceability needs no additional write'); },
@@ -264,11 +354,11 @@ describe('startup borrowed-terminal reattachment', () => {
             daemonSessionMutationCustody: { stageTranscriptMessage: async () => { throw new Error('Unexpected recording attachment in this fixture'); }, stageTranscriptEvent: async () => ({ persisted: true, delivered: false }), stage: async () => {} },
             connectedServicesMaterializationBaseDir: join(fixtureHome, 'connected-services'),
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-            pidToTrackedSession: trackedSessions, pidToAwaiter: new Map(),
-            pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
+            trackedSessionsByKey: trackedSessions, spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null,
-            spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-            connectedServicesRestartRequestedPids: new Set(),
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
             loadTerminalHostAdapters: async () => ({ tmux: {
                 kind: 'tmux', createOrAttachHost: vi.fn(), injectUserPrompt: vi.fn(), interruptTurn: vi.fn(),
                 evaluateLiveness: async () => ({ paneAlive: true, observedAt: 1 }), dispose,
@@ -313,9 +403,9 @@ describe('startup borrowed-terminal reattachment', () => {
             else expect(boundary.metadata).toMatchObject({ terminal: { controlServiceabilityV1: {
                 attachmentId: attachment.attachmentId, retired: true, state: 'unknown', reason: 'attachment_retired',
             } } });
-            expect(await readSessionMarkerForPid(pid)).toBeNull();
+            expect(await readSessionMarker(legacyPidSessionTrackingKey(pid))).toBeNull();
             expect(await readTerminalHostAttachmentInfo({ happyHomeDir: fixtureHome, sessionId })).toEqual(replacement);
-            expect(trackedSessions.has(pid)).toBe(false);
+            expect(trackedSessions.has(legacyPidSessionTrackingKey(pid))).toBe(false);
             expect(dispose).not.toHaveBeenCalled();
         } finally {
             await runtime.stopControlServer();

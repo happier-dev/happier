@@ -18,6 +18,9 @@ installPopoverCommonModuleMocks({
     },
 });
 
+// Compile the real owner during collection, outside a case's interaction deadline.
+await import('./Popover');
+
 let restorePopoverGlobals: (() => void) | undefined;
 beforeEach(() => {
     restorePopoverGlobals = withPopoverWebGlobals();
@@ -128,9 +131,9 @@ describe('Popover (rect anchor)', () => {
         const narrow = await widths(60);
         expect(narrow.min).toBe(CONTENT_SIZED_POPOVER_WIDTH.minPx);
         expect(narrow.width).toBeUndefined();
-        // A trigger wider than the floor is the minimum, bounded by the content maximum.
+        // A wide trigger raises the content ceiling so the menu never becomes narrower than its field.
         expect((await widths(300)).min).toBe(300);
-        expect((await widths(600)).min).toBe(CONTENT_SIZED_POPOVER_WIDTH.maxPx);
+        expect((await widths(600)).min).toBe(600);
     });
 
     it('opens a leading-edge content-sized popover from its trailing edge when the leading edge has no room', async () => {

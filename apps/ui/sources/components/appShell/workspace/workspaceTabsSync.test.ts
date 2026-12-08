@@ -14,6 +14,35 @@ const singletonCatalog = [{ id: singletonKind, kind: 'plugin', container: 'appPa
 }] satisfies readonly CompactAppDestination[];
 
 describe('workspace KV synchronization', () => {
+    it('reads one local projection per reconciliation while retaining singleton identity and changed pins', async () => {
+        const editor = { ...tab('device-editor'), target: { kind: singletonKind, params: { subPath: 'SECOND' } }, preview: false };
+        const peer = { ...tab('peer-editor'), target: { kind: singletonKind, params: { subPath: 'FIRST' } } };
+        let local = createWorkspaceState(editor);
+        let localReads = 0;
+        const controller = createWorkspaceTabsSync({ transport: {
+            read: async () => ({ value: { v: 1, tabsById: { [peer.id]: peer }, order: [peer.id], pairs: [] }, version: 1 }),
+            compareAndSet: async () => ({ success: true as const, version: 2 }),
+        }, getLocalRecord: () => { localReads++; return projectWorkspaceSharedTabs(local); },
+        normalizeRecord: value => normalizeWorkspaceSingletonTabs(value, singletonCatalog),
+        onRecord: (_value, localValue) => {
+            const retained = local;
+            local = admitWorkspaceSingletonState(reconcileWorkspaceSyncedTabs(local, localValue), singletonCatalog, () => 'blank', retained);
+        } });
+        await controller.refresh();
+        localReads = 0;
+        controller.reconcileLocal();
+        expect(localReads).toBe(1);
+        expect(local.tabs[editor.id].target).toBe(editor.target);
+        expect(local.tabs[peer.id]).toBeUndefined();
+        controller.enqueue([{ type: 'patch', tabId: editor.id, pinned: true }]);
+        localReads = 0;
+        controller.reproject();
+        expect(localReads).toBe(1);
+        expect(local.tabs[editor.id].pinned).toBe(true);
+        expect(local.tabs[editor.id].target).toBe(editor.target);
+        expect(controller.getSnapshot().record?.tabsById[peer.id].pinned).toBe(true);
+        controller.stop();
+    });
     it('maps retained singleton membership, order and split pairs without changing its local destination', async () => {
         const editor = { ...tab('device-editor'), target: { kind: singletonKind, params: { subPath: 'SECOND' } }, preview: false };
         const peer = { ...tab('peer-editor'), target: { kind: singletonKind, params: { subPath: 'FIRST' } } };
@@ -25,7 +54,7 @@ describe('workspace KV synchronization', () => {
         }, getLocalRecord: () => projectWorkspaceSharedTabs(local), normalizeRecord: value => normalizeWorkspaceSingletonTabs(value, singletonCatalog),
         onRecord: (value, localValue) => {
             const retained = local;
-            local = admitWorkspaceSingletonState(reconcileWorkspaceSyncedTabs(local, localValue ?? value, () => 'blank'), singletonCatalog, () => 'blank', retained);
+            local = admitWorkspaceSingletonState(reconcileWorkspaceSyncedTabs(local, localValue ?? value), singletonCatalog, () => 'blank', retained);
         } });
         await controller.refresh();
         expect(local.tabs[editor.id]?.target).toBe(editor.target);
@@ -58,7 +87,7 @@ describe('workspace KV synchronization', () => {
         }, getLocalRecord: () => projectWorkspaceSharedTabs(local), normalizeRecord: value => normalizeWorkspaceSingletonTabs(value, singletonCatalog),
         onRecord: (value, localValue) => {
             const retained = local;
-            local = admitWorkspaceSingletonState(reconcileWorkspaceSyncedTabs(local, localValue ?? value, () => 'blank'), singletonCatalog, () => 'blank', retained);
+            local = admitWorkspaceSingletonState(reconcileWorkspaceSyncedTabs(local, localValue ?? value), singletonCatalog, () => 'blank', retained);
         } });
         await controller.refresh();
         stored = change === 'close' ? emptyWorkspaceTabs() : record(peer.id);
@@ -78,7 +107,7 @@ describe('workspace KV synchronization', () => {
         expect(writes).toEqual([]);
         controller.stop();
     });
-    it('rebases a retired workflow detail onto its matching definition rather than the first workflow tab', async () => {
+    it('closes only the addressed explicit workflow instance after a normalized refresh', async () => {
         const other = { ...tab('other'), target: { kind: 'workflow', params: { id: 'workflow-2' } } };
         const remote = { ...tab('remote'), target: { kind: 'workflow', params: { id: 'workflow-1' } } };
         const duplicate = { ...remote, id: 'duplicate' };
@@ -90,8 +119,9 @@ describe('workspace KV synchronization', () => {
         await controller.refresh();
         controller.enqueue([{ type: 'close', tabId: 'duplicate' }]);
         await controller.flush();
-        expect(stored.order).toEqual(['other']);
+        expect(stored.order).toEqual(['other', 'remote']);
         expect(stored.tabsById.other).toEqual(other);
+        expect(stored.tabsById.remote).toEqual(remote);
         controller.stop();
     });
     it('preserves the original workflow operation when a peer retargets its proposed winner to another definition', async () => {

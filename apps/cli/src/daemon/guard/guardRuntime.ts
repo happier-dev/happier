@@ -7,9 +7,22 @@ import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustained
 import { effectiveMachineMemoryPressureV1 } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
 import type { MachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
+import type { LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
 import { equalProcessStart } from '../processes/ownership/types';
 import type { ActivityLog } from './activityLog';
-import { guardTargetRef, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type IdleSessionCandidate } from './guardPlanner';
+import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, projectGuardLadderV1, type GuardCandidate, type GuardConnectionMinute, type GuardFacts, type GuardLadderPreview, type GuardSessionHostCandidate, type IdleSessionCandidate } from './guardPlanner';
+
+/**
+ * The memory rule acts only under real memory scarcity (owner ruling 2026-11-12, "only under memory pressure";
+ * orchestrator 2026-11-13). A kernel pressure signal alone is not scarcity: Linux PSI counts stall time and
+ * stays nonzero on a busy host with most memory free. Scarcity line: available ≤ 10 % of the Machine's own
+ * total, the default low-memory action line of earlyoom (`-m 10`), the userspace memory guard the Guard
+ * already reports beside itself (`otherMemoryGuards`). Both the kernel signal and this line must hold.
+ */
+export const GUARD_SCARCE_AVAILABLE_PERCENT = 10;
+export function isGuardMemoryScarce(memory: Readonly<{ totalBytes: number; availableBytes: number }>): boolean {
+  return memory.totalBytes > 0 && memory.availableBytes * 100 <= memory.totalBytes * GUARD_SCARCE_AVAILABLE_PERCENT;
+}
 
 export type GuardPolicyWorkPlan = Readonly<{ nextAt?: number; run?: () => Promise<void> }>;
 /** Root composition adapts the incumbent left-behind, terminal and ceiling owners. */
@@ -23,12 +36,13 @@ export type GuardPolicyWork = Readonly<{
 }>;
 
 export type GuardRuntimeInput = Readonly<{
-  vitals: Pick<MachineVitalsSampler, 'latest' | 'state' | 'minutes' | 'subscribe'>;
+  vitals: Pick<MachineVitalsSampler, 'latest' | 'state' | 'minutes' | 'subscribe' | 'isSampling' | 'subscribeSampling'>;
   readPolicy(): MachineGuardPolicyV1;
   subscribePolicy(listener: () => void): () => void;
   /** Incumbent inventory/native ownership invalidations. Enabled only while this rule runs. */
   subscribe(listener: () => void): () => void;
-  readFacts(signal?: AbortSignal): Promise<GuardFacts>;
+  /** `changed` for the planning tick (owners reread only what their pushes changed); fresh when omitted. */
+  readFacts(signal?: AbortSignal, scope?: LiveWorkReadScopeV1): Promise<GuardFacts>;
   policyWork?: GuardPolicyWork;
   stop(candidate: GuardCandidate | IdleSessionCandidate, signal: AbortSignal): Promise<Readonly<{ status: 'stopped' } | { status: 'failed'; reason: string }>>;
   notice(candidate: GuardCandidate | IdleSessionCandidate, state: SessionGuardNoticeStateV1, signal?: AbortSignal): Promise<boolean>;
@@ -43,7 +57,7 @@ export type GuardRuntimeInput = Readonly<{
 }>;
 type Episode = { id: string; since: number; level: 'elevated' | 'critical'; failed: Set<string>; freedBytes: number;
   entries: MachineGuardActivityEntryV1[]; notified: boolean; exhausted: boolean };
-type Verification = { candidate: GuardCandidate; availableBefore: number; goneAt?: number; cooldownMs: number };
+type Verification = { candidate: GuardCandidate | GuardSessionHostCandidate; availableBefore: number; goneAt?: number; cooldownMs: number; sharedSessionRoot: boolean };
 type Warning = { candidate: GuardCandidate | IdleSessionCandidate; anchor: number; stopAt: number; policy: string;
   rule: 'memory_guard' | 'idle_sessions' };
 
@@ -183,16 +197,14 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
         idleBlocked.set(id, { signature: decision.signature, failed: true }); await clearSessionWarning(id);
         return { acted: true };
       }
-      const fireFacts = observeFacts(await input.readFacts(signal));
       const firePolicy = input.readPolicy();
-      const fire = planIdleSessions({ ...fireFacts, policy: firePolicy.idleSessions, now: now(), keepRunningAnchors,
-        blocked: idleBlocked }).items.find(item => sessionId(item.candidate) === id);
-      // Fresh target admission, not an unrelated inventory edge, owns this intent.
-      if (signal.aborted || sessionWarnings.get(id) !== current || !fire || fire.signature !== decision.signature
+      // SessionStop owns fresh exact-runner eligibility after the notice ACK;
+      // re-reading the fleet here repeats that admission for unrelated Sessions.
+      if (signal.aborted || sessionWarnings.get(id) !== current
         || JSON.stringify(firePolicy.idleSessions) !== JSON.stringify(policy.idleSessions)) {
         await clearSessionWarning(id); return { acted: true };
       }
-      const result = await input.stop(fire.candidate, signal).catch((error: unknown) => {
+      const result = await input.stop(candidate, signal).catch((error: unknown) => {
         if (signal.aborted && error === signal.reason) throw error;
         input.onError(error);
         return { status: 'failed' as const, reason: 'native_stop_failed' };
@@ -204,7 +216,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
       } else {
         sessionWarnings.delete(id); if (warning === current) warning = undefined; emit();
         await input.activity.append({ ...idleEntryFor(candidate, 'stopped_session', 'done'),
-          ...(fire.candidate.footprintBytes === undefined ? {} : { freedBytes: fire.candidate.footprintBytes }) });
+          ...(candidate.footprintBytes === undefined ? {} : { freedBytes: candidate.footprintBytes }) });
         await input.onSessionStopRecorded?.(candidate);
       }
       return { acted: true };
@@ -253,12 +265,16 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
         const needsFacts = memoryPolicy.enabled || policy.idleSessions.enabled || verification !== undefined;
         if (needsFacts && !releaseFacts) releaseFacts = input.subscribe(ownerChanged);
         else if (!needsFacts && releaseFacts) { releaseFacts(); releaseFacts = undefined; }
-        if ((memoryPolicy.enabled || verification) && !releaseVitals) releaseVitals = input.vitals.subscribe(({ sample, minute }) => {
-          // Overview's live clock adds no sustain evidence. After a stop, observe
-          // absence on the next sample, then wait for the existing settle budget.
-          if (minute || verification && (verification.goneAt === undefined
-            || sample.sampledAt >= verification.goneAt + verification.cooldownMs)) ownerChanged();
-        });
+        if ((memoryPolicy.enabled || verification) && !releaseVitals) {
+          const releaseSample = input.vitals.subscribe(({ sample, minute }) => {
+            // Overview's live clock adds no sustain evidence. After a stop, observe
+            // absence on the next sample, then wait for the existing settle budget.
+            if (minute || verification && (verification.goneAt === undefined
+              || sample.sampledAt >= verification.goneAt + verification.cooldownMs)) ownerChanged();
+          });
+          const releaseSampling = input.vitals.subscribeSampling(() => { if (verification) ownerChanged(); });
+          releaseVitals = () => { releaseSample(); releaseSampling(); };
+        }
         else if (!memoryPolicy.enabled && !verification && releaseVitals) { releaseVitals(); releaseVitals = undefined; }
         const needsPolicyWork = input.policyWork?.enabled(policy) === true;
         if (needsPolicyWork && !releasePolicyWork) releasePolicyWork = input.policyWork!.subscribe(changed);
@@ -268,7 +284,8 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
         }
         let nextAt: number | undefined;
         try {
-          const currentFacts = needsFacts ? observeFacts(await input.readFacts(signal)) : undefined;
+          // Planning consumes pushed owner facts; every action confirms fresh (SessionStop, fire facts).
+          const currentFacts = needsFacts ? observeFacts(await input.readFacts(signal, 'changed')) : undefined;
           if (signal.aborted) break;
           // Inventory changes wake the loop; current policy and target admission,
           // rather than unrelated owner edges, decide whether this read can act.
@@ -310,28 +327,47 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
               ? sample.memory : null;
             const pressureLevel = memory ? effectiveMachineMemoryPressureV1(memory) : 'not_reported';
             const holds = (level: string) => level === 'critical' || memoryPolicy.actAt === 'elevated' && level === 'elevated';
-            const pressureHigh = memory !== null && holds(pressureLevel);
+            // The kernel signal is sustained over minutes; scarcity is this minute's fact and is re-read at fire.
+            const pressureHigh = memory !== null && holds(pressureLevel) && isGuardMemoryScarce(memory);
             const pressureLow = memory !== null && pressureLevel !== 'not_reported' && !pressureHigh;
             const paused = memoryPolicy.pausedUntil !== null && memoryPolicy.pausedUntil > now();
             if (paused) nextAt = nextAt === undefined ? memoryPolicy.pausedUntil! : Math.min(nextAt, memoryPolicy.pausedUntil!);
             publish(published, plan.ladder);
             if (verification) {
-              const native = facts.ownership.status === 'ok' ? facts.ownership.snapshot.rows.find(row => row.pid === verification!.candidate.root.pid) : undefined;
-              if (facts.ownership.status === 'ok' && (!native || !equalProcessStart(native.start, verification.candidate.root.start))) verification.goneAt ??= now();
+              if (facts.ownership.status === 'ok') {
+                const { candidate, sharedSessionRoot } = verification;
+                const { pid, start } = candidate.root;
+                const session = sharedSessionRoot && candidate.kind === 'session' && candidate.target.kind === 'session'
+                  ? candidate.target.tracked : undefined;
+                const live = session
+                  ? facts.targets.some(target => target.kind === 'session' && target.tracked === session
+                    && target.root.pid === pid && equalProcessStart(target.root.start, start))
+                  : facts.ownership.snapshot.rows.some(row => row.pid === pid && equalProcessStart(row.start, start));
+                if (!live) verification.goneAt ??= now();
+              }
               const deadline = verification.goneAt === undefined ? undefined : verification.goneAt + verification.cooldownMs;
               if (deadline !== undefined && now() < deadline) nextAt = nextAt === undefined ? deadline : Math.min(nextAt, deadline);
-              if (deadline !== undefined && memory && sample && sample.sampledAt >= deadline && sample.sampledAt > verification.goneAt!) {
+              const delta = deadline !== undefined && memory && sample && sample.sampledAt >= deadline && sample.sampledAt > verification.goneAt!
+                ? memory.availableBytes - verification.availableBefore : undefined;
+              const unavailable = deadline !== undefined && now() >= deadline && !input.vitals.isSampling();
+              if (delta !== undefined || unavailable) {
                 const candidate = verification.candidate;
-                const delta = memory.availableBytes - verification.availableBefore;
-                await record({ ...entryFor(candidate, candidate.kind === 'browser' ? 'closed_browser' : candidate.kind === 'service' ? 'stopped_service' : 'stopped_session',
-                  delta > 0 ? 'done' : 'did_not_help'), freedBytes: Math.max(0, delta) });
+                if (candidate.kind !== 'session_host') await record({ ...entryFor(candidate, candidate.kind === 'browser' ? 'closed_browser' : candidate.kind === 'service' ? 'stopped_service' : 'stopped_session',
+                  delta !== undefined && delta <= 0 ? 'did_not_help' : 'done'),
+                  ...(delta === undefined ? { note: 'Memory measurement unavailable' } : { freedBytes: Math.max(0, delta) }) });
                 verification = undefined;
                 if (candidate.kind === 'session') await input.onSessionStopRecorded?.(candidate);
                 publish(undefined);
-                if (pressureLow || !memoryPolicy.enabled) { await notify(false); episode = undefined; publish(undefined); }
+                if (unavailable || pressureLow || !memoryPolicy.enabled) {
+                  // The episode notification carries a measured byte total. The durable
+                  // Activity entry also represents stops that could not be measured.
+                  if (delta !== undefined) await notify(false);
+                  episode = undefined;
+                }
                 changed(); continue;
               }
-              publish({ state: 'verifying', since: episode!.since, step: verification.candidate.step, expectedReturnBytes: verification.candidate.footprintBytes });
+              if (verification.candidate.kind !== 'session_host') publish({ state: 'verifying', since: episode!.since,
+                step: verification.candidate.step, expectedReturnBytes: verification.candidate.footprintBytes });
             } else if (pressureLow || !memoryPolicy.enabled) {
               await clearWarning();
               if (episode?.entries.length) await notify(false);
@@ -348,19 +384,19 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
               if (!episode && sustained.sustained) episode = { id: randomUUID(), since: sustained.since!,
                 level: pressureLevel === 'critical' ? 'critical' : 'elevated',
                 failed: new Set(), freedBytes: 0, entries: [], notified: false, exhausted: false };
+              const candidate = plan.next;
               if (!episode || !sustained.sustained && !episode.exhausted) {
                 await clearWarning();
                 publish(sustained.since === null ? undefined : { state: 'sustaining', since: sustained.since });
-              } else if (episode.exhausted) {
+              } else if (episode.exhausted && (candidate?.kind !== 'session_host' || !sustained.sustained)) {
                 publish({ state: 'out_of_steps', since: episode.since });
-              } else if (!plan.candidate) {
+              } else if (!candidate) {
                 await clearWarning();
                 await record({ v: 1, id: randomUUID(), at: now(), kind: 'out_of_steps', rule: 'memory_guard', outcome: 'done',
                   episodeId: episode.id, attribution: { kind: 'unknown' }, trigger: { level: episode.level, sinceMs: episode.since } });
                 episode.exhausted = true;
                 await notify(true); publish({ state: 'out_of_steps', since: episode.since });
               } else {
-                const candidate = plan.candidate;
                 let mayStop = candidate.kind !== 'session';
                 if (candidate.kind === 'session') {
                   const anchor = anchorFor(candidate);
@@ -388,18 +424,19 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                   nextAt = nextAt === undefined ? warning.stopAt : Math.min(nextAt, warning.stopAt);
                   mayStop = now() >= warning.stopAt;
                 } else if (warning) await clearWarning();
-                publish({ state: 'acting', since: episode.since, step: candidate.step, expectedReturnBytes: candidate.footprintBytes });
+                publish(candidate.kind === 'session_host' ? undefined : { state: 'acting', since: episode.since,
+                  step: candidate.step, expectedReturnBytes: candidate.footprintBytes });
                 if (mayStop && !signal.aborted) {
                   const stoppingWarning = warning;
                   if (candidate.kind === 'session' && !await input.notice(candidate, { kind: 'stopped', at: now(), rule: 'memory_guard', idleMs: now() - candidate.settledAt }, signal)) {
                     await clearWarning(); await fail(candidate, 'stop_marker_unavailable'); changed(); continue;
                   }
-                  // Reads may await Session transport while a browser gains control
-                  // or a service gains a visitor. Re-admit every rung at the owner.
-                  const fireFacts = observeFacts(await input.readFacts(signal));
+                  // SessionStop owns the final exact-runner admission. Browser
+                  // control and service visitors still need their fresh rung facts.
+                  const fireFacts = candidate.kind === 'session' ? undefined : observeFacts(await input.readFacts(signal));
                   const fireGuardPolicy = input.readPolicy();
                   const firePolicy = fireGuardPolicy.memoryGuard;
-                  const fireCandidate = planMemory(fireFacts, firePolicy, now()).candidate;
+                  const fireCandidate = fireFacts ? planMemory(fireFacts, firePolicy, now()).next : candidate;
                   const fireSample = input.vitals.latest();
                   const fireMemory = input.vitals.state().state === 'reporting' && fireSample
                     && fireSample.sampledAt >= Math.floor(now() / 60000) * 60000 && fireSample.memory.reported ? fireSample.memory : null;
@@ -409,25 +446,35 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                       || fireGuardPolicy.idleSessions.warnBeforeMs !== policy.idleSessions.warnBeforeMs
                       || stoppingWarning?.rule === 'idle_sessions'
                         && JSON.stringify(fireGuardPolicy.idleSessions) !== JSON.stringify(policy.idleSessions))
-                    || !fireMemory || !holds(effectiveMachineMemoryPressureV1(fireMemory))
+                    || !fireMemory || !holds(effectiveMachineMemoryPressureV1(fireMemory)) || !isGuardMemoryScarce(fireMemory)
                     || !isSustainedV1({ records: input.vitals.minutes(now() - firePolicy.sustainMs - 60000), now: now(),
                       sustainMs: firePolicy.sustainMs, holds: record => holds(record.lvl) }).sustained
-                    || !fireCandidate || guardTargetRef(fireCandidate) !== guardTargetRef(candidate)
-                    || fireCandidate.settledAt !== candidate.settledAt) { await clearWarning(); changed(); continue; }
+                    || !fireCandidate || fireCandidate.kind !== candidate.kind || guardTargetRef(fireCandidate) !== guardTargetRef(candidate)
+                    || fireCandidate.kind !== 'session_host' && candidate.kind !== 'session_host'
+                      && fireCandidate.settledAt !== candidate.settledAt) { await clearWarning(); changed(); continue; }
                   if (signal.aborted) { await clearWarning(); continue; }
                   if (candidate.kind === 'session') sessionWarnings.delete(sessionId(candidate)!);
                   warning = undefined;
                   emit();
-                  const result = await input.stop(candidate, signal).catch((error: unknown) => {
+                  const result = await (candidate.kind === 'session_host'
+                    ? candidate.stop(signal).then(stopping => stopping ? { status: 'stopped' as const }
+                      : { status: 'failed' as const, reason: 'host_not_retired' })
+                    : input.stop(candidate, signal)).catch((error: unknown) => {
                     input.onError(error);
                     return { status: 'failed' as const, reason: 'native_stop_failed' };
                   });
                   if (result.status === 'failed') {
-                    if (candidate.kind === 'session') await input.notice(candidate, { kind: 'clear' }, signal).catch(input.onError);
-                    await fail(candidate, result.reason); changed(); continue;
+                    if (candidate.kind === 'session_host') episode.failed.add(guardTargetRef(candidate));
+                    else {
+                      if (candidate.kind === 'session') await input.notice(candidate, { kind: 'clear' }, signal).catch(input.onError);
+                      await fail(candidate, result.reason);
+                    }
+                    changed(); continue;
                   }
-                  verification = { candidate, availableBefore: fireMemory.availableBytes, cooldownMs: memoryPolicy.cooldownMs };
-                  publish({ state: 'verifying', since: episode.since, step: candidate.step, expectedReturnBytes: candidate.footprintBytes });
+                  verification = { candidate, availableBefore: fireMemory.availableBytes, cooldownMs: memoryPolicy.cooldownMs,
+                    sharedSessionRoot: candidate.kind === 'session' && isSharedGuardRoot(facts.ownership, candidate.root) };
+                  if (candidate.kind !== 'session_host') publish({ state: 'verifying', since: episode.since,
+                    step: candidate.step, expectedReturnBytes: candidate.footprintBytes });
                   changed(); continue;
                 }
               }

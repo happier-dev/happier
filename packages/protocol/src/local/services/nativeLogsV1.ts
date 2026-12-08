@@ -1,9 +1,11 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineRecipeReferenceV1Schema } from '../../machines/setup/machineRecipeReferenceV1.js';
 
 export const ManagedServiceUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
   'unsupported', 'unavailable', 'admission_unavailable', 'secret_redaction_unavailable', 'denied', 'cancelled',
+  /** The source keeps no history (a live tail only): a one-shot read answers at once; follow streams it. */
+  'follow_only',
 ]));
 export type ManagedServiceUnavailableReasonV1 = z.infer<typeof ManagedServiceUnavailableReasonV1Schema>;
 
@@ -21,8 +23,11 @@ export const MachineServiceLogsReadInputV1Schema = lazyZodSchema(() => z.strictO
 export type MachineServiceLogsReadInputV1 = z.infer<typeof MachineServiceLogsReadInputV1Schema>;
 
 export const ManagedServiceNativeLogPageV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Optional producer identity for this frame; omission or empty identity makes no deduplication claim. */
+  rowId: z.optional(z.string()),
   sourceRevision: z.string().check(z.minLength(1)), text: z.string(),
   nextCursor: z.nullable(ManagedServiceNativeLogCursorV1Schema), truncated: z.boolean(),
+  secretMasking: z.optional(z.literal('incomplete')),
 }));
 export type ManagedServiceNativeLogPageV1 = z.infer<typeof ManagedServiceNativeLogPageV1Schema>;
 

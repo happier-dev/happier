@@ -670,7 +670,6 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
                 voiceMediaApplicationAuthority: expect.objectContaining({
                     applicationKind: 'speech_transcription',
                     applicationAttemptId: 'request-before-frame',
-                    tunnelId: beforeFrameTunnelId,
                 }),
             }));
             expect(speechTerminal.mock.calls[0]?.[0]).not.toHaveProperty('streamId');
@@ -727,7 +726,6 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
                 voiceMediaApplicationAuthority: expect.objectContaining({
                     applicationKind: 'speech_transcription',
                     applicationAttemptId: 'request-socket-loss',
-                    tunnelId: speechTunnelId,
                 }),
             }));
             expect(userDeliveries.length).toBeGreaterThan(0);
@@ -1097,56 +1095,6 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         expect(decoded.ok ? Buffer.from(decoded.payload).toString('utf8') : null).toBe('world');
     });
 
-    it('uses binary raw-payload caps instead of the legacy frame cap for negotiated binary_frame_v2 data', async () => {
-        const mod = await loadRelayModule();
-        expect(mod?.registerPeerTcpTunnelRelayTerminator).toBeTypeOf('function');
-        if (!mod?.registerPeerTcpTunnelRelayTerminator) return;
-
-        const socket = createSocket();
-        const writes: string[] = [];
-        const connection = {
-            write: vi.fn((bytes: Uint8Array) => {
-                writes.push(Buffer.from(bytes).toString('utf8'));
-            }),
-            close: vi.fn(),
-        };
-
-        mod.registerPeerTcpTunnelRelayTerminator({
-            accountId: 'user_1',
-            machineId: 'machine_1',
-            socket,
-            nowMs: () => 2_000,
-            relayAuthorizationTrustRoots,
-            connectTcp: vi.fn(async () => connection),
-            maxFrameBytes: 8,
-            maxBinaryHeaderBytes: 512,
-            maxRawPayloadBytes: 32,
-        });
-
-        const openEnvelope = createOpenEnvelope('tun_binary_raw_cap');
-        expect(openEnvelope.frame.kind).toBe('open');
-        if (openEnvelope.frame.kind !== 'open') throw new Error('expected open frame fixture');
-        await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, {
-            ...openEnvelope,
-            frame: {
-                v: 1,
-                kind: 'open',
-                open: {
-                    ...openEnvelope.frame.open,
-                    selectedEncoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
-                },
-            },
-        });
-        await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createBinarySubstreamEnvelope({
-            tunnelId: 'tun_binary_raw_cap', substreamId: 'request', kind: 'open',
-        }));
-        await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createBinarySubstreamEnvelope({
-            tunnelId: 'tun_binary_raw_cap', substreamId: 'request', kind: 'data', payload: 'twelve-bytes',
-        }));
-
-        expect(writes).toEqual(['twelve-bytes']);
-    });
-
     it('opens separate loopback TCP connections for binary_frame_v2 substreams on one authorized relay tunnel', async () => {
         const mod = await loadRelayModule();
         expect(mod?.registerPeerTcpTunnelRelayTerminator).toBeTypeOf('function');
@@ -1305,7 +1253,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             streamId: string;
             generation: number;
             seq: number;
-            pcm16Bytes: Uint8Array;
+            payloadBytes: Uint8Array;
         }>>();
         const writesByConnection: string[][] = [];
         const connectTcp = vi.fn(async () => {
@@ -1370,21 +1318,16 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             generation: 3,
             seq: 0,
         });
-        expect([...(await appended.promise).pcm16Bytes]).toEqual([0, 0, 1, 0]);
+        expect([...(await appended.promise).payloadBytes]).toEqual([0, 0, 1, 0]);
         expect(voiceBinaryAppendConsumer).toHaveBeenCalledOnce();
+        // The signed relay authority names the attempt; payload privacy is the stream key's job.
         expect(voiceBinaryAppendConsumer).toHaveBeenCalledWith(expect.objectContaining({
-            peerApplicationEncryption: expect.objectContaining({
+            voiceMediaApplicationAuthority: {
                 v: 1,
-                suite: 'aes-256-gcm',
-                flowKind: 'voice_media',
-                routeKind: 'server_relay',
-                accountId: 'user_1',
-                machineId: 'machine_1',
-                tunnelId,
-                authorityDigest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u),
-            }),
-            substreamId: 'daemon.voiceInference.stt.stream-1.3',
-            carrierSequence: 0,
+                applicationKind: 'speech_transcription',
+                applicationAttemptId: 'request_1',
+                applicationAuthorityDigest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u),
+            },
         }));
         expect(connectTcp).not.toHaveBeenCalled();
         expect(writesByConnection).toEqual([]);
@@ -1431,15 +1374,9 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         const terminalInput = voiceBinaryTerminalConsumer.mock.calls[0]?.[0];
         expect(terminalInput).toEqual(expect.objectContaining({
             reasonCode: 'tunnel_closed',
-            peerApplicationEncryption: expect.objectContaining({
-                applicationKind: 'speech_transcription',
-                applicationAttemptId: 'request_1',
-                tunnelId,
-            }),
             voiceMediaApplicationAuthority: expect.objectContaining({
                 applicationKind: 'speech_transcription',
                 applicationAttemptId: 'request_1',
-                tunnelId,
             }),
         }));
         expect(terminalInput).not.toHaveProperty('streamId');
@@ -1511,7 +1448,6 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             voiceMediaApplicationAuthority: expect.objectContaining({
                 applicationKind: 'speech_transcription',
                 applicationAttemptId: 'request_1',
-                tunnelId,
             }),
         }));
 

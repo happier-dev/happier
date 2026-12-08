@@ -23,17 +23,40 @@ export type WelcomeAuthenticationMethod =
         intendedHome: HomeTargetInput | null;
     }>;
 
+/**
+ * `login` is the Login door: "Login — I already use Happier" beside First time here on a first run,
+ * "Login — let's get back to it" leading on a returning device. As a method it names the way this
+ * device signed in last time (`lastUsed`), or the Home's first way in when that is no longer offered.
+ */
 export type WelcomeAction =
-    | Readonly<{ kind: 'authenticate'; request: WelcomeAuthenticationMethod; labelRole: 'new_here' | 'method' }>
-    | Readonly<{ kind: 'scan_or_paste_home' }>
+    | Readonly<{ kind: 'authenticate'; request: WelcomeAuthenticationMethod; labelRole: 'new_here' | 'new_account' | 'method'; emailProvision?: WelcomeAuthenticationMethod }>
+    | Readonly<{ kind: 'authenticate'; request: WelcomeAuthenticationMethod; labelRole: 'login'; lastUsed: boolean }>
+    | Readonly<{ kind: 'scan_or_paste_home'; labelRole: 'login' | 'method' }>
     | Readonly<{ kind: 'choose_home' }>
     | Readonly<{ kind: 'choose_sign_in_service' }>
+    | Readonly<{ kind: 'open_terminal_link' }>
+    | Readonly<{ kind: 'use_service_as_home'; name: string; url: string }>
     | Readonly<{ kind: 'create_personal_home' }>;
 
 export type WelcomeEntryModel = Readonly<{
     heading: 'first_time' | 'returning';
+    chooseHomeDestination: 'direct' | 'picker';
+    homeCorner?: Readonly<{ kind: 'default' } | { kind: 'selected'; address: string }>;
+    homeChangeLocked: boolean;
+    showWaysHeading: boolean;
+    showKeyProvisioningIntro: boolean;
+    hasLoginDoor: boolean;
+    restore: Readonly<{
+        title: 'welcome.welcomeSecondaryButton' | 'welcome.welcomeReturningLoginButton' | 'connect.scanExistingHomeQrTitle' | 'connect.usePairingLinkTitle';
+        subtitle: 'welcome.loginSubtitleKeyFirst' | 'welcome.loginSubtitleLinkFirst' | 'welcome.welcomeSecondarySubtitle' | 'connect.pairingLinkRequired';
+        icon: 'link' | 'qr-code';
+    }>;
     /** Only notices about the effective Home target belong in this entry. */
     showHomeStatus: boolean;
+    /** The first catalog is still loading: the primary door keeps its place until the ways in are known. */
+    primaryDoorPending?: boolean;
+    /** The actions are one Home's ways in as a single list to choose from (context `ways`), not doors and quiet ways. */
+    waysList?: true;
     targetContext?: Readonly<{ label: string }>;
     actions: readonly Readonly<{
         id: string;
@@ -53,6 +76,12 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
         | Readonly<{ kind: 'selected_service'; label: string }>
         | Readonly<{ kind: 'explicit_home' | 'selected_home'; home: HomeTargetInput; label: string }>;
     homeMethods: readonly WelcomeAuthenticationMethod[];
+    /** No Home or service catalog has settled on this welcome yet; `homeMethods` is empty until one does. */
+    catalogFirstLoad?: boolean;
+    /** Decision from the exact Home observation, including the client's pairing policy. */
+    homePairingAvailable?: boolean;
+    /** The host and port of an explicitly selected custom Home. */
+    selectedHomeAddress?: string;
     /**
      * Exact identity the Home methods were observed from. Only an equal service
      * identity may be a same-server (`self`) deployment eligible for dedupe.
@@ -60,13 +89,19 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
     observedHomeServerIdentityId?: string;
     /** An admitted Home catalog observed at the exact selected service endpoint, never a fallback Home. */
     observedHomeAtServiceEndpoint?: Readonly<{ home: HomeTargetInput; label: string }>;
+    /**
+     * `ways`: one Home's ways in as one list (the Add a Home sheet's Sign in): every direct way and a new account, the
+     * way this device used last first on a returning device, the new account first on a first one.
+     */
     context:
-        | Readonly<{ kind: 'home' }>
+        | Readonly<{ kind: 'home' | 'restore' | 'ways' }>
         | Readonly<{ kind: 'team' | 'invitation'; label: string; dominantActionId: string | null }>;
+    terminalWaiting?: boolean;
     allowedNavigation: Readonly<{
         changeHome: boolean;
         selectService: boolean;
         scanOrPasteHome: boolean;
+        openTerminalLink?: boolean;
         createPersonalHome: boolean;
     }>;
     serviceCatalogState:
@@ -80,6 +115,16 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
         }>
         | Readonly<{ kind: 'unavailable' | 'unsupported' | 'methodless'; hintName?: string }>;
     userHistory: 'first_time' | 'returning';
+    placement?: Readonly<{
+        hasHome: boolean;
+        canConnectDirectly: boolean;
+        platform: 'phone' | 'computer';
+        canScanQr: boolean;
+        canShowQr: boolean;
+        serviceHome?: Readonly<{ name: string; url: string }>;
+    }>;
+    /** Catalog method id of this device's last successful sign-in; absent when nothing is recorded. */
+    lastSignInMethodId?: string | null;
 }>;
 
 function targetIdentity(target: HomeTargetInput | null): string {
@@ -91,6 +136,16 @@ function targetIdentity(target: HomeTargetInput | null): string {
 
 function methodAction(request: WelcomeAuthenticationMethod, labelRole: 'new_here' | 'method' = 'method'): WelcomeAction {
     return { kind: 'authenticate', request, labelRole };
+}
+
+/** The external provider a catalog row signs in with, if it is one. */
+function oauthProviderOf(row: WelcomeAuthenticationMethod): string | null {
+    return row.execution.kind === 'oauth' ? row.execution.providerId : null;
+}
+
+function isRecordedMethod(row: WelcomeAuthenticationMethod, methodId: string): boolean {
+    if (row.action.id === 'provision') return false;
+    return row.method.id === methodId || (row.execution.kind === 'oauth' && row.execution.providerId === methodId);
 }
 
 function actionIdentity(action: WelcomeAction): string {
@@ -120,6 +175,10 @@ function executionEquivalent(
  * Home row is always the one retained, so a Home recovery-key action is never
  * collapsed into a token-only Directory action.
  */
+function withoutProvision(rows: readonly WelcomeAuthenticationMethod[]): readonly WelcomeAuthenticationMethod[] {
+    return rows.filter((row) => row.action.id !== 'provision');
+}
+
 function withoutSameServerDuplicates(
     input: ComposeWelcomeEntryModelInput,
 ): readonly WelcomeAuthenticationMethod[] {
@@ -134,6 +193,14 @@ function withoutSameServerDuplicates(
         && home.action.mode === row.action.mode
         && executionEquivalent(home.execution, row.execution)
     )));
+}
+
+/** A door someone walks through stays a card; everything else is a quiet way in beneath the doors. */
+function emphasisOf(action: WelcomeAction, hasAuthentication: boolean): 'secondary' | 'tertiary' {
+    if (action.kind === 'create_personal_home') return 'secondary';
+    if ((action.kind === 'authenticate' || action.kind === 'scan_or_paste_home') && action.labelRole !== 'method') return 'secondary';
+    if (!hasAuthentication && (action.kind === 'choose_home' || action.kind === 'choose_sign_in_service')) return 'secondary';
+    return 'tertiary';
 }
 
 export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): WelcomeEntryModel {
@@ -157,43 +224,152 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     const homeDirect = input.homeMethods.filter((row) => row.action.id !== 'provision');
     const serviceMethods = withoutSameServerDuplicates(input);
     const actions: WelcomeAction[] = [];
-    // Only one card may carry the generic "new here" invitation. A Home that
-    // enables a second provisioning method offers a genuinely different
-    // journey, and two identically labelled cards would be unchoosable.
-    const [primaryProvision, ...remainingProvision] = homeProvision;
-    const primaryServiceProvision = serviceMethods.find((row) => row.action.id === 'provision');
+    const isRestore = input.context.kind === 'restore';
+    const waysList = input.context.kind === 'ways';
+    const firstTime = input.userHistory === 'first_time';
+    const oneTapProvision = firstTime && (input.context.kind === 'home' || isRestore || waysList)
+        ? homeProvision.find((row) => row.execution.kind === 'generated_key')
+        : undefined;
+    const primaryProvision = oneTapProvision ?? homeProvision[0];
+    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision);
+    const newHereService = primaryProvision
+        ? undefined
+        : serviceMethods.find((row) => row.action.id === 'provision');
+    const signInOnService = serviceMethods.filter((row) => row !== newHereService).map((row) => methodAction(row));
+    const createPersonalHome: readonly WelcomeAction[] = input.allowedNavigation.createPersonalHome
+        ? [{ kind: 'create_personal_home' }]
+        : [];
+    const changeHome: readonly WelcomeAction[] = input.allowedNavigation.changeHome ? [{ kind: 'choose_home' }] : [];
+    const chooseService: readonly WelcomeAction[] = input.allowedNavigation.selectService && (input.target.kind === 'none' || input.target.kind === 'selected_service')
+        ? [{ kind: 'choose_sign_in_service' }]
+        : [];
+    const scanOrPaste: readonly WelcomeAction[] = input.allowedNavigation.scanOrPasteHome ? [{ kind: 'scan_or_paste_home', labelRole: 'method' }] : [];
+    const pairingDoor = showHomeStatus && input.allowedNavigation.scanOrPasteHome && input.homePairingAvailable === true;
+    const pairingLogin: WelcomeAction = { kind: 'scan_or_paste_home', labelRole: 'login' };
+    const firstHomeLogin = homeDirect[0];
+    const homeLogin: WelcomeAction | undefined = pairingDoor ? pairingLogin : firstHomeLogin
+        ? { kind: 'authenticate', request: firstHomeLogin, labelRole: 'login', lastUsed: false }
+        : undefined;
+    const quietDirect = (login: WelcomeAction | undefined) => homeDirect
+        .filter((row) => !(login === pairingLogin && row.execution.kind === 'key_entry'))
+        .map((row) => methodAction(row));
+    const newHere = [
+        ...(primaryProvision ? [methodAction(primaryProvision, 'new_here')] : []),
+        ...(newHereService ? [methodAction(newHereService, 'new_here')] : []),
+    ];
 
-    if (input.userHistory === 'first_time') {
-        if (primaryProvision) actions.push(methodAction(primaryProvision, 'new_here'));
-        actions.push(...homeDirect.map((row) => methodAction(row)));
-        actions.push(...remainingProvision.map((row) => methodAction(row)));
+    // Until a first catalog settles, a first-time welcome shows the form it settles into in the common case (the
+    // primary door's place, then "I already use Happier") instead of the dead-end doors for a Home with no ways in.
+    const catalogPending = !isRestore && firstTime && input.context.kind === 'home' && input.placement?.hasHome !== false
+        && input.catalogFirstLoad === true && input.homeMethods.length === 0;
+
+    if (isRestore) {
+        const directWays = homeDirect.filter((row) => row.execution.kind !== 'key_entry');
+        const provider = oauthProviderOf;
+        const ways = [...directWays, ...remainingProvision.filter((row) =>
+            provider(row) !== null && !directWays.some((direct) => provider(direct) === provider(row)))];
+        const github = ways.find((row) => provider(row) === 'github');
+        if (github) actions.push(methodAction(github));
+        const emailLogin = directWays.find((row) => row.execution.kind === 'email_password');
+        const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password');
+        if (emailLogin) actions.push({ kind: 'authenticate', request: emailLogin, labelRole: 'method', ...(emailProvision ? { emailProvision } : {}) });
+        else if (emailProvision && emailProvision !== primaryProvision) actions.push(methodAction(emailProvision));
+        actions.push(...ways.filter((row) => row.execution.kind !== 'email_password' && provider(row) !== 'github').map((row) => methodAction(row)));
+        if (!input.allowedNavigation.openTerminalLink && oneTapProvision && pairingDoor && input.target.kind !== 'none') actions.push(...changeHome);
+        if (input.allowedNavigation.selectService) actions.push({ kind: 'choose_sign_in_service' });
+        if (input.allowedNavigation.openTerminalLink) actions.push({ kind: 'open_terminal_link' });
+        if (primaryProvision) actions.push({ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' });
+    } else if (waysList) {
+        const ways = [...homeDirect, ...remainingProvision.filter((row) => oauthProviderOf(row) !== null
+            && !homeDirect.some((direct) => oauthProviderOf(direct) === oauthProviderOf(row)))];
+        const record = firstTime ? null : input.lastSignInMethodId ?? null;
+        const recorded = record ? ways.find((row) => isRecordedMethod(row, record)) : undefined;
+        const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
+        const others = ways.filter((row) => row !== recorded).map((row): WelcomeAction => (
+            row.execution.kind === 'email_password' && row.action.id !== 'provision' && emailProvision
+                ? { kind: 'authenticate', request: row, labelRole: 'method', emailProvision }
+                : methodAction(row)));
+        const lastUsed: WelcomeAction[] = recorded ? [{ kind: 'authenticate', request: recorded, labelRole: 'login', lastUsed: true }] : [];
+        const newAccount: WelcomeAction[] = primaryProvision
+            ? [{ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' }]
+            : [];
+        actions.push(...(firstTime ? [...newAccount, ...others] : [...lastUsed, ...others, ...newAccount]));
+    } else if (catalogPending) {
+        if (input.allowedNavigation.scanOrPasteHome) actions.push(pairingLogin);
+    } else if (oneTapProvision && homeLogin) {
+        actions.push(methodAction(oneTapProvision, 'new_here'), homeLogin);
+    } else if (firstTime) {
+        // Service-backed and sign-in-only Homes need to show their actual ways in.
+        actions.push(...newHere, ...createPersonalHome);
+        const login = actions.length > 0 ? homeLogin : undefined;
+        if (login) actions.push(login);
+        const signIn = [
+            ...quietDirect(login),
+            ...remainingProvision.map((row) => methodAction(row)),
+            ...signInOnService,
+        ];
+        actions.push(...signIn);
+        // Without anything to sign in to, reaching a Home or a service is the first decision.
+        if (actions.length === createPersonalHome.length) actions.push(...changeHome, ...chooseService, ...scanOrPaste);
+        else actions.push(...(login ? [] : scanOrPaste), ...changeHome, ...chooseService);
     } else {
-        actions.push(...homeDirect.map((row) => methodAction(row)));
-    }
-
-    if (input.userHistory === 'returning' && input.allowedNavigation.scanOrPasteHome) {
-        actions.push({ kind: 'scan_or_paste_home' });
-    }
-    actions.push(...serviceMethods.map((row) => methodAction(row, row === primaryServiceProvision && !primaryProvision ? 'new_here' : 'method')));
-    if (input.userHistory === 'first_time' && input.allowedNavigation.scanOrPasteHome) {
-        actions.push({ kind: 'scan_or_paste_home' });
-    }
-    if (input.allowedNavigation.changeHome) actions.push({ kind: 'choose_home' });
-    if (input.allowedNavigation.selectService && (input.target.kind === 'none' || input.target.kind === 'selected_service')) actions.push({ kind: 'choose_sign_in_service' });
-    if (input.allowedNavigation.createPersonalHome) actions.push({ kind: 'create_personal_home' });
-    if (input.userHistory === 'returning') {
-        if (primaryProvision) actions.push(methodAction(primaryProvision, 'new_here'));
+        // A returning device leads with Login: the way it signed in last time when the Home still offers
+        // it, otherwise the QR or key door, otherwise the Home's own order. Starting fresh follows.
+        const signInRows = [...homeDirect, ...withoutProvision(serviceMethods)];
+        const record = input.lastSignInMethodId ?? null;
+        const recorded = record ? signInRows.find((row) => isRecordedMethod(row, record)) : undefined;
+        const serverFirst = signInRows[0];
+        const login: WelcomeAction | undefined = recorded
+            ? { kind: 'authenticate', request: recorded, labelRole: 'login', lastUsed: true }
+            : record === null && pairingDoor
+                ? pairingLogin
+                : serverFirst
+                    ? { kind: 'authenticate', request: serverFirst, labelRole: 'login', lastUsed: false }
+                    : pairingDoor ? pairingLogin : undefined;
+        if (login) actions.push(login);
+        actions.push(...newHere, ...createPersonalHome);
+        actions.push(...quietDirect(login));
         actions.push(...remainingProvision.map((row) => methodAction(row)));
+        actions.push(...signInOnService);
+        actions.push(...(login === pairingLogin ? [] : scanOrPaste), ...changeHome, ...chooseService);
     }
 
     const unique = actions.filter((action, index) => (
         actions.findIndex((candidate) => actionIdentity(candidate) === actionIdentity(action)) === index
     ));
-    const dominantActionId = input.context.kind === 'home' ? null : input.context.dominantActionId;
+    const dominantActionId = 'dominantActionId' in input.context ? input.context.dominantActionId : null;
+    const { placement } = input;
+    const hasHome = placement?.hasHome ?? false;
+    const chooseHomeDestination = hasHome ? 'picker' : 'direct';
+    const canChooseHome = !placement || hasHome || placement.canConnectDirectly;
+    const showKeyProvisioningIntro = unique.some((action) =>
+        action.kind === 'authenticate' && action.labelRole === 'new_here' && action.request.execution.kind === 'generated_key');
+    const restoreDoorFirst = placement && firstTime
+        && input.context.kind === 'home'
+        && input.target.kind === 'none'
+        && !input.allowedNavigation.createPersonalHome
+        && (!hasHome || pairingDoor && !showKeyProvisioningIntro)
+        && input.allowedNavigation.scanOrPasteHome;
+    if (!canChooseHome) {
+        const chooseHomeIndex = unique.findIndex((action) => action.kind === 'choose_home');
+        if (chooseHomeIndex >= 0) unique.splice(chooseHomeIndex, 1);
+    }
+    if (restoreDoorFirst) {
+        const restoreIndex = unique.findIndex((action) => action.kind === 'scan_or_paste_home');
+        if (restoreIndex >= 0) unique.splice(restoreIndex, 1);
+        unique.unshift(pairingLogin);
+        if (placement.serviceHome) unique.push({ kind: 'use_service_as_home', ...placement.serviceHome });
+    }
     if (dominantActionId) {
         const dominantIndex = unique.findIndex((action) => actionIdentity(action) === dominantActionId);
         if (dominantIndex > 0) unique.unshift(unique.splice(dominantIndex, 1)[0]!);
     }
+    const loginIndex = unique.findIndex((action) =>
+        (action.kind === 'authenticate' || action.kind === 'scan_or_paste_home') && action.labelRole === 'login');
+    const hasLoginDoor = loginIndex >= 0;
+    const terminalLeadsWithLogin = input.terminalWaiting && input.context.kind === 'home' && hasLoginDoor;
+    if (terminalLeadsWithLogin && loginIndex > 0) unique.unshift(unique.splice(loginIndex, 1)[0]!);
+    const preservePrimaryDoor = catalogPending && !terminalLeadsWithLogin;
 
     // `choose_sign_in_service` is already an ordinary action row whenever the
     // navigation allows it. The notice also distinguishes an optional service
@@ -216,17 +392,41 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
             hasUsableHomeMethods: input.homeMethods.length > 0,
         };
 
+    const hasAuthentication = unique.some((action) => action.kind === 'authenticate');
+    const leadWithLink = placement?.platform === 'phone';
+    const qrAvailable = leadWithLink && (placement.canScanQr || placement.canShowQr);
     return {
         heading: input.userHistory,
-        showHomeStatus,
+        chooseHomeDestination,
+        homeCorner: !isRestore && input.allowedNavigation.changeHome
+            ? input.selectedHomeAddress ? { kind: 'selected', address: input.selectedHomeAddress } : { kind: 'default' }
+            : undefined,
+        homeChangeLocked: !isRestore && !input.allowedNavigation.changeHome,
+        showWaysHeading: !isRestore && firstTime && !hasLoginDoor,
+        showKeyProvisioningIntro,
+        hasLoginDoor,
+        restore: !unique.some((action) => action.kind === 'scan_or_paste_home' && action.labelRole === 'login') ? {
+            title: placement?.canScanQr ? 'connect.scanExistingHomeQrTitle' : 'connect.usePairingLinkTitle',
+            subtitle: placement?.canScanQr ? 'welcome.welcomeSecondarySubtitle' : 'connect.pairingLinkRequired',
+            icon: placement?.canScanQr ? 'qr-code' : 'link',
+        } : {
+            title: firstTime ? 'welcome.welcomeSecondaryButton' : 'welcome.welcomeReturningLoginButton',
+            subtitle: !leadWithLink
+                ? 'welcome.loginSubtitleKeyFirst'
+                : qrAvailable ? 'welcome.welcomeSecondarySubtitle' : 'welcome.loginSubtitleLinkFirst',
+            icon: 'qr-code',
+        },
+        showHomeStatus: !isRestore && showHomeStatus,
+        ...(preservePrimaryDoor ? { primaryDoorPending: true } : {}),
+        ...(waysList ? { waysList: true as const } : {}),
         ...(input.target.kind === 'none'
             ? input.serviceCatalogState.kind === 'ready' ? { targetContext: { label: input.serviceCatalogState.name } } : {}
             : { targetContext: { label: input.target.label } }),
         actions: unique.map((action, index) => ({
             id: actionIdentity(action),
-            emphasis: index === 0 ? 'primary' : 'secondary',
+            emphasis: isRestore ? 'tertiary' : index === 0 && !preservePrimaryDoor ? 'primary' : emphasisOf(action, hasAuthentication),
             action,
         })),
-        ...(notice ? { notice } : {}),
+        ...(!isRestore && notice ? { notice } : {}),
     };
 }

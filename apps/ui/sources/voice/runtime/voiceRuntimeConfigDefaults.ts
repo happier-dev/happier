@@ -5,7 +5,6 @@ import {
 } from '@happier-dev/protocol/voice/runtimeConfig';
 
 export const VOICE_RUNTIME_CONFIG_DEFAULTS = {
-    realtimeConversationHandleReadyTimeoutMs: 500,
     realtimeStartAbortGraceMs: 1_000,
     /** Realtime connection and transient-drop reconnect policy. */
     realtime: {
@@ -16,8 +15,7 @@ export const VOICE_RUNTIME_CONFIG_DEFAULTS = {
          * Each transient drop routes through the machine's recoverable-error path
          * (graceful `disconnected` + retry, not a hard `error`) while a backoff
          * timer schedules the next attempt; session/turn state is preserved
-         * across attempts. After `maxRetries` exhausted attempts the failure is
-         * surfaced as non-recoverable (`error`). A non-recoverable drop
+         * across attempts until recovery or cancellation. A non-recoverable drop
          * (auth/quota/permission) skips reconnect entirely.
          */
         reconnect: {
@@ -27,8 +25,6 @@ export const VOICE_RUNTIME_CONFIG_DEFAULTS = {
             maxBackoffMs: 8_000,
             /** Exponential growth factor applied to the backoff each attempt. */
             backoffFactor: 2,
-            /** Reconnect attempts before the drop is surfaced as non-recoverable. */
-            maxRetries: 5,
         },
     },
     /**
@@ -77,7 +73,6 @@ export const VOICE_RUNTIME_CONFIG_DEFAULTS = {
         warmIdleEvictMs: VOICE_RUNTIME_WARM_DEFAULTS.warmIdleEvictMs,
         warmOnVoiceHomeAttach: VOICE_RUNTIME_WARM_DEFAULTS.warmOnVoiceHomeAttach,
         perModelConcurrency: VOICE_RUNTIME_WARM_DEFAULTS.perModelConcurrency,
-        statusPollMs: 750,
         tts: {
             defaultCodec: {
                 codec: VOICE_RUNTIME_TTS_DEFAULTS.defaultCodec.codec,

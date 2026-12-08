@@ -14,42 +14,52 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { CollectionDraftTitleScope } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { openAddHome } from '@/components/homes/add/openAddHome';
+import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useOpenProject } from '../useOpenProject';
 import { ProjectSourceDetail } from './ProjectSourceDetail';
+import { ProjectSourcesBackHeader } from './ProjectSourcesBackHeader';
 import { ProjectSourcesRail, groupProjectSources } from './ProjectSourcesRail';
 import { useProjectSources } from './useProjectSources';
-import { buildProjectSourceOpenRoute, readProjectOpenRouteDraft } from '../activation/projectOpenRoute';
+import { buildProjectSourceOpenRoute, readProjectOpenRouteDraft } from '../activation/projectOpenRoute.mjs';
 import { seedAndOpenProjectDraft } from '../activation/projectOpenDraftSeed';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ProjectAttachedDashboardSelection } from '../detail/projectRouteState';
+import { PROJECT_SOURCES_ROUTE, projectSourceRoute } from './projectSourceNavigation';
+import { useProjectSourceSetupTarget } from './useProjectSourceSetupTarget';
+import { PROJECT_OPEN_SHARED_SETUP_PARAM } from '../projectSetup/sharedSetupRoute';
+import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
+export { PROJECT_SOURCES_ROUTE, projectSourceRoute } from './projectSourceNavigation';
 
 /** Projects › Sources: one Collection list beside the selected Source (lab `p-sources`). */
-export const PROJECT_SOURCES_ROUTE = '/projects/sources';
 const NEW_SOURCE = 'new';
 /** The narrowest detail that keeps the address field beside its label. */
 const SOURCES_DETAIL_MIN_WIDTH_PX = 480;
-
-export function projectSourceRoute(sourceId: string | null): string {
-  return sourceId
-    ? `${PROJECT_SOURCES_ROUTE}?source=${encodeURIComponent(sourceId)}`
-    : PROJECT_SOURCES_ROUTE;
-}
 
 function readParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
   return typeof first === 'string' && first.trim() ? first : null;
 }
 
-export const ProjectSourcesScreen = React.memo(function ProjectSourcesScreen() {
+export const ProjectSourcesScreen = React.memo(function ProjectSourcesScreen(props: Readonly<{ setupLink?: boolean }>) {
+  const params = useLocalSearchParams<{ source?: string | string[]; target?: string | string[] }>();
   const scope = useActiveServerAccountScope();
+  if (props.setupLink) return <ProjectSourceSetupEntry params={params} />;
   if (!scope) {
     return (
       <ItemList testID="projects.sources.signedOut">
@@ -63,8 +73,53 @@ export const ProjectSourcesScreen = React.memo(function ProjectSourcesScreen() {
   return <CollectionDraftTitleScope><ProjectSourcesCollection scope={scope} /></CollectionDraftTitleScope>;
 });
 
+/** Admission/navigation adapter only: existing Source details keep their presentation. */
+function ProjectSourceSetupEntry(props: Readonly<{
+  params: Parameters<typeof useProjectSourceSetupTarget>[0];
+}>) {
+  const router = useRouter();
+  const { selection, target, credentials, returnTo } = useProjectSourceSetupTarget(props.params);
+  const recovery = target.kind === 'resolved' && credentials.resolution.kind === 'signed_out' && returnTo
+    ? buildHomeRecoveryHref({ profileRef: target.serverId, returnTo }) : null;
+  React.useEffect(() => {
+    if (recovery) router.replace(recovery);
+  }, [recovery?.params.recoveryProfile, recovery?.params.recoveryReturnTo, router]);
+  const binding = credentials.binding;
+  if (selection && binding) return <CollectionDraftTitleScope><ProjectSourcesCollection scope={binding.scope} lifetime={binding} selectedSourceId={selection.sourceId} /></CollectionDraftTitleScope>;
+  const resolution = credentials.resolution;
+  // A setup link opened without its Source in reach is one honest signed-out step (lab direction A "/projects/setup"),
+  // the same states the Team link uses for its Home: not on this device, its saved sign-in unreadable, loading, gone.
+  const leave = () => router.replace('/');
+  if (target.kind === 'unknown_home' || (target.kind === 'resolved' && resolution.kind === 'unknown_home')) {
+    return <AuthRouteStepFrame testID="project-source-setup-unknown-home" status onBack={leave}
+      mark={<StepMark iconName="folder" />} title={t('teams.join.unknownHomeTitle')} subtitle={t('projects.sources.setupAddHomeToOpenLink')}
+      primary={{ testID: 'project-source-setup-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}>{null}</AuthRouteStepFrame>;
+  }
+  if (target.kind === 'resolved' && resolution.kind === 'unavailable') {
+    const serverId = target.serverId;
+    return <AuthRouteStepFrame testID="project-source-setup-unreadable" status onBack={leave}
+      mark={<StepMark iconName="device-mobile" />} title={t('homeGovernance.credentialUnreadableTitle')}
+      subtitle={t('homeGovernance.credentialUnreadableBody')}
+      primary={{ testID: 'project-source-setup-retry', label: t('homeGovernance.retry'), onPress: () => retryServerCredentialAccountScope(serverId), iconName: null }}>{null}</AuthRouteStepFrame>;
+  }
+  if (target.kind === 'acquisition_failed') {
+    return <AuthRouteStepFrame testID="project-source-setup-unreachable-home" status onBack={leave}
+      mark={<StepMark iconName="folder" />} title={t('welcome.serverUnavailableTitle')}
+      primary={{ testID: 'project-source-setup-retry-home', label: t('common.retry'), onPress: target.retry, iconName: null }}
+      secondary={{ testID: 'project-source-setup-add-home', label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}>{null}</AuthRouteStepFrame>;
+  }
+  if (target.kind === 'acquiring' || (target.kind === 'resolved' && (resolution.kind === 'resolving' || recovery !== null))) {
+    return <AuthRouteStepFrame testID="projects.sources.setup.target" onBack={leave} mark={<StepMark iconName="folder" />}
+      title={t('projects.sources.setupSharedSourceTitle')}>
+      <SurfaceStateCard size="line" lineLayout="notice" kind="loading" title={t('projects.sources.loading')} />
+    </AuthRouteStepFrame>;
+  }
+  return <AuthRouteStepFrame testID="projects.sources.setup.target" status onBack={leave} mark={<StepMark iconName="folder" />}
+    title={t('projects.sources.unavailable')} subtitle={t('projects.sources.unavailableBody')}>{null}</AuthRouteStepFrame>;
+}
+
 const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
-  props: Readonly<{ scope: ServerAccountScope }>,
+  props: Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime; selectedSourceId?: string }>,
 ) {
   const router = useRouter();
   const navigateToOpen = useNavigateToProjectOpen();
@@ -72,12 +127,26 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
   const { fontScale } = useWindowDimensions();
   const railWidth = useCollectionRailWidth('project-sources');
   const params = useLocalSearchParams<{ source?: string | string[] }>();
-  const requested = readParam(params.source);
+  const requested = props.selectedSourceId ?? readParam(params.source);
   const creating = requested === NEW_SOURCE;
   const selectedId = creating ? null : requested;
-  const { state, controller } = useProjectSources(props.scope);
+  const { state, controller } = useProjectSources(props.scope, { lifetime: props.lifetime, catalog: props.selectedSourceId === undefined });
   const [query, setQuery] = React.useState('');
   const openProject = useOpenProject();
+  const openSource = React.useCallback((source: ProjectSourceV1, attachedDashboard?: ProjectAttachedDashboardSelection,
+    sharedSetup?: true) => {
+    const lifetime = props.lifetime ?? captureActiveServerAccountScopeLifetime();
+    if (!lifetime?.isCurrent() || lifetime.scope.serverId !== props.scope.serverId) return;
+    const route = buildProjectSourceOpenRoute(props.scope.serverId, source);
+    // A setup-only Source has no repository to open: the person picks the checkout it applies to in Open.
+    const selection = route ? readProjectOpenRouteDraft(route.params) : sharedSetup ? { serverId: props.scope.serverId } : null;
+    if (!selection) return;
+    fireAndForget(seedAndOpenProjectDraft({ lifetime, selection, navigate: retained => navigateToOpen({ ...retained,
+      params: { ...retained.params, ...(attachedDashboard ? {
+        dashboardSourceId: attachedDashboard.sourceId, dashboardArtifactId: attachedDashboard.artifactId,
+        ...(attachedDashboard.serverId === undefined ? {} : { dashboardServerId: attachedDashboard.serverId }),
+      } : {}), ...(sharedSetup ? { [PROJECT_OPEN_SHARED_SETUP_PARAM]: source.id } : {}) } }) }), { tag: 'ProjectSources.open' });
+  }, [navigateToOpen, props.scope.serverId, props.lifetime]);
   const teamsDirectory = useTeamsDirectory({
     serverIds: [props.scope.serverId],
   });
@@ -132,6 +201,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
     [props.scope.accountId, state.rows, teamName],
   );
   const retained = state.rows.length > 0;
+  const firstLoad = !state.hasLoaded && (state.status === 'loading' || state.status === 'initial');
   const stale =
     state.status === 'offline' && retained
       ? {
@@ -142,11 +212,17 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
         }
       : null;
   const emptyCatalog =
-    state.status === 'ready' && !retained && !query.trim() && !creating;
+    state.hasLoaded && (state.status === 'ready' || state.status === 'loading') && !retained && !query.trim() && !creating && selectedId === null;
+  // The empty page has no list beside it: on a phone it stands alone, so it carries the page Back like its other states.
+  const emptyStandsAlone = useViewportClass() === 'compact';
+  const leaveEmpty = usePageBackControl('projects.sources.back', () =>
+    safeRouterBack({ router, fallbackHref: '/projects' }),
+  );
 
   if (emptyCatalog) {
     return (
       <ItemList testID="projects.sources.empty">
+        {emptyStandsAlone ? <ProjectSourcesBackHeader testID="projects.sources.header" control={leaveEmpty} /> : null}
         <EmptyState
           layout="page"
           iconName="git-branch"
@@ -167,6 +243,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
     <ProjectSourcesRail
       groups={groups}
       total={state.rows.length}
+      loading={firstLoad}
       query={query}
       onChangeQuery={changeQuery}
       selectedId={selectedId}
@@ -191,22 +268,25 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
       onDiscardCreate={() =>
         navigate(projectSourceRoute(state.rows[0]?.id ?? null), true)
       }
-      onOpen={(source) => {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent() || lifetime.scope.serverId !== props.scope.serverId) return;
-        const selection = readProjectOpenRouteDraft(buildProjectSourceOpenRoute(props.scope.serverId, source).params);
-        if (!selection) return;
-        fireAndForget(seedAndOpenProjectDraft({ lifetime, selection, navigate: navigateToOpen }), { tag: 'ProjectSources.open' });
-      }}
+      onOpen={openSource}
       onOpenCheckout={(workspaceRefId) => {
         fireAndForget(openProject(workspaceRefId, { serverId: props.scope.serverId }), { tag: 'ProjectSources.openCheckout' });
       }}
-      onOpenDashboard={(sourceId, reference, workspaceAddress) => {
+      onOpenDashboard={(source, reference, workspaceAddress) => {
+        const attachedDashboard = { sourceId: source.id, artifactId: reference.artifactId,
+          ...(reference.serverId === undefined ? {} : { serverId: reference.serverId }) };
+        if (!workspaceAddress) { openSource(source, attachedDashboard); return; }
         fireAndForget(openProject(workspaceAddress.workspaceId, { serverId: props.scope.serverId, workspaceAddress,
-          attachedDashboard: { sourceId, artifactId: reference.artifactId,
-            ...(reference.serverId === undefined ? {} : { serverId: reference.serverId }) } }), { tag: 'ProjectSources.openDashboard' });
+          attachedDashboard }), { tag: 'ProjectSources.openDashboard' });
+      }}
+      onUseSetup={(source, workspaceAddress) => {
+        // An existing checkout goes straight to its Scripts review; otherwise Open admits one first.
+        if (!workspaceAddress) { openSource(source, undefined, true); return; }
+        fireAndForget(openProject(workspaceAddress.workspaceId, { serverId: props.scope.serverId, workspaceAddress,
+          sharedSetupSourceId: source.id }), { tag: 'ProjectSources.useSetup' });
       }}
       onDeleted={() => navigate(projectSourceRoute(null), true)}
+      onBack={() => safeRouterBack({ router, fallbackHref: PROJECT_SOURCES_ROUTE })}
     />
   ) : null;
   const scale = Math.max(1, fontScale);
@@ -216,7 +296,6 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
       style={{
         flex: 1,
         minHeight: 0,
-        backgroundColor: theme.colors.surface.base,
       }}
     >
       <HappierListDetailLayout
@@ -254,7 +333,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
         detail={detail}
         detailActive={detailActive}
         idleDetail={
-          state.status === 'loading' || state.status === 'initial' ? (
+          firstLoad ? (
             <ItemList>
               <SurfaceStateCard
                 kind="loading"

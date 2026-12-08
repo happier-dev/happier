@@ -1,20 +1,23 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet } from 'react-native-unistyles';
+import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 
 import type { MachinePageTabBodyProps } from '@/components/machines/page/machinePageTabQuery';
 import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFacts';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY } from '@/sync/domains/machines/guard/machineGuardRpc';
 import { useMachineGuardActivity, useMachineGuardView } from '@/sync/domains/machines/guard/useMachineGuardView';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { describeAsleepAsOf } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 
 import { MachineActivityPage } from './activity/MachineActivityPage';
 import { MachineActivityRow } from './activity/MachineActivityRow';
@@ -82,8 +85,7 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
         return (
             <ItemGroup>
                 <SurfaceStateCard testID="machine-guard-offline-empty" kind="unavailable" size="line"
-                    title={t('machineGuard.states.offlineTitle', { machine: props.machineName })}
-              reason={t('machineGuard.states.offlineReason')} />
+                    title={t('machineGuard.states.offlineReason')} />
             </ItemGroup>
         );
     }
@@ -101,12 +103,12 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
     // whereas this preview and the detail page share the same default history and retained store entry.
     const recent = activity.list?.entries.slice(0, RECENT_ACTIVITY) ?? [];
     const activityLine = activity.list ? { id: 'empty', kind: 'empty' as const, iconName: 'clock' as const, title: t('machineGuard.activity.empty', { machine: props.machineName }) }
-        : activity.offline ? { id: 'offline', kind: 'unavailable' as const, iconName: undefined, title: t('machineGuard.states.offlineTitle', { machine: props.machineName }), reason: t('machineGuard.states.offlineReason') }
+        : activity.offline ? { id: 'offline', kind: 'unavailable' as const, iconName: undefined, title: t('machineGuard.states.offlineReason') }
             : activity.status === 'error' || activity.status === 'not_reported' ? { id: 'error', kind: 'unavailable' as const, iconName: undefined, title: t('machineGuard.activity.error') }
                 : { id: 'loading', kind: 'loading' as const, iconName: undefined, title: t('machineGuard.activity.loading') };
     return (
         <View testID="machine-guard">
-            <ItemGroup surface="none" header="none">
+            <ItemGroup surface="none">
                 <View style={styles.introBlock}>
                     <Text style={styles.intro}>
                         {facts.recipient ? t('machineGuard.states.recipient', { machine: props.machineName }) : t('machineGuard.intro', { machine: props.machineName })}
@@ -114,13 +116,13 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
                     {props.barAccessoryShown ? null : <GuardPhoneFreshness serverId={props.serverId} machineId={props.machineId} />}
                 </View>
             </ItemGroup>
-            {guard.offline ? <OfflineBanner machineName={props.machineName} asOf={facts.lastSeenAt} onRetry={guard.retry} /> : readFailed}
+            {guard.offline ? <OfflineBanner serverId={props.serverId} machineId={props.machineId} onRetry={guard.retry} /> : readFailed}
             <MemoryGuardSection machineName={props.machineName} policy={policy} view={view} editable={editable}
                 failed={policyState.failed} awaiting={awaiting}
                 reading={!view && !guard.offline && guard.status !== 'error'} nowMs={nowMs} save={policyState.save} />
             <IdleSessionsSection machineName={props.machineName} machineId={props.machineId} serverId={props.serverId} rule={policy.idleSessions} idle={view?.idle ?? null}
                 editable={editable} failure={failure} awaiting={awaiting} save={policyState.save} />
-            <IdleTerminalsSection machineId={props.machineId} serverId={props.serverId} rule={policy.idleTerminals} terminals={view?.idleTerminals ?? null}
+            <IdleTerminalsSection machineName={props.machineName} machineId={props.machineId} serverId={props.serverId} rule={policy.idleTerminals} terminals={view?.idleTerminals ?? null}
                 editable={editable} failure={failure} awaiting={awaiting} save={policyState.save} />
             <LeftBehindSection machineName={props.machineName} rule={policy.leftBehind} present={view?.leftBehind ?? null}
                 editable={editable} failure={failure} awaiting={awaiting} save={policyState.save} />
@@ -130,7 +132,7 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
             <ItemGroup title={t('machineGuard.activity.title')}
                 action={recent.length > 0 ? <TextLinkButton testID="machine-guard-all-activity" label={t('machineGuard.activity.all')} onPress={props.onOpenActivity} /> : undefined}>
                 {recent.length > 0 ? recent.map((entry, index) => (
-                    <MachineActivityRow key={entry.id} entry={entry} pendingId={wayBack.pendingId} onWayBack={wayBack.run}
+                    <MachineActivityRow key={entry.id} entry={entry} machineName={props.machineName} pendingId={wayBack.pendingId} onWayBack={wayBack.run}
                         readOnly={activity.offline} showDivider={index < recent.length - 1} />
                 )) : (
                     <SurfaceStateCard testID={`machine-guard-activity-${activityLine.id}`} kind={activityLine.kind} size="line"
@@ -142,38 +144,30 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
     );
 }
 
-/** "studio is offline · These are its guard settings as of …" above what it blocks (G9-2). */
-function OfflineBanner(props: Readonly<{ machineName: string; asOf: number | null; onRetry: () => void }>) {
-    const { theme } = useUnistyles();
+/**
+ * "These are its guard settings as of … · Try again" above what it blocks (G9-2), in the page's one offline notice: the
+ * page header already says the machine is offline.
+ */
+function OfflineBanner(props: Readonly<{ serverId: string; machineId: string; onRetry: () => void }>) {
+    const { lastSeenAt = null, nativeState } = useMachinePresenceSummary(props.serverId, props.machineId);
+    // Asleep is a state, not a failure: the power presenter says what these settings are from, once, and nothing
+    // offers a retry that cannot answer until it wakes (the freshness chip steps aside for it).
+    if (nativeState === 'asleep' && lastSeenAt !== null) {
+        return <MachineOfflineNotice testID="machine-guard-asleep" title={describeAsleepAsOf(lastSeenAt)} />;
+    }
     return (
-        <ItemGroup>
-            <View testID="machine-guard-offline" style={styles.banner}>
-                <Icon name="info" size={16} color={theme.colors.text.secondary} />
-                <View style={styles.bannerBody}>
-                    <Text style={styles.bannerTitle}>{t('machineGuard.states.offlineTitle', { machine: props.machineName })}</Text>
-                    <Text style={styles.bannerText}>
-                        {t('machineGuard.states.offlineBody', { time: props.asOf === null ? t('machineGuard.states.lastKnown') : formatAsOfTime(props.asOf) })}
-                    </Text>
-                    <TextLinkButton label={t('machineGuard.tryAgain')} onPress={props.onRetry} tone="strong" />
-                </View>
-            </View>
-        </ItemGroup>
+        <MachineOfflineNotice testID="machine-guard-offline"
+            title={t('machineGuard.states.offlineBody', { time: lastSeenAt === null ? t('machineGuard.states.lastKnown') : formatAsOfTime(lastSeenAt) })}
+            retry={{ onPress: props.onRetry, testID: 'machine-guard-offline-retry' }} />
     );
 }
 
 /** Loading (G9-4): the sections and rows at their final size; only values and candidates are reserved. */
 function GuardLoading(props: Readonly<{ machineName: string }>) {
-    const { theme } = useUnistyles();
-    const color = theme.colors.surface.skeleton;
     return (
         <View testID="machine-guard-loading" accessibilityLabel={t('machineGuard.states.loading')} accessibilityRole="progressbar">
             <ItemGroup title={t('machineGuard.memory.title')} description={t('machineGuard.memory.description', { machine: props.machineName })}>
-                {Array.from({ length: 4 }, (_, index) => (
-                    <View key={index} style={styles.skeletonRow}>
-                        <HappierSkeletonBlock color={color} width="38%" height={14} />
-                        <HappierSkeletonBlock color={color} width="62%" height={12} />
-                    </View>
-                ))}
+                <ItemLoadStateRows state={{ kind: 'loading' }} rows={4} lines={2} />
             </ItemGroup>
         </View>
     );
@@ -188,31 +182,5 @@ const styles = StyleSheet.create((theme) => ({
         ...happierPageTextMetrics('pageDescription'),
         color: theme.colors.text.secondary,
         maxWidth: 640,
-    },
-    banner: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s12,
-        padding: theme.space.s16,
-    },
-    bannerBody: {
-        flex: 1,
-        gap: theme.space.s4,
-        alignItems: 'flex-start',
-    },
-    bannerTitle: {
-        ...Typography.default('semiBold'),
-        ...happierPageTextMetrics('rowTitle'),
-        color: theme.colors.text.primary,
-    },
-    bannerText: {
-        ...Typography.default(),
-        ...happierPageTextMetrics('rowDescription'),
-        color: theme.colors.text.secondary,
-    },
-    skeletonRow: {
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: 14,
     },
 }));

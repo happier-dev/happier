@@ -31,8 +31,11 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resumeSession } from '@/sync/ops/sessions';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAttentionGroupCard(props: Readonly<{
     session: SessionPresentationRecord;
@@ -45,6 +48,10 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     userActionRequests: readonly PendingPermissionRequest[];
     showDivider?: boolean;
     onBeforeNavigate?: () => void;
+    /** The item open beside the list: its row is drawn selected. */
+    selected?: boolean;
+    /** Beside the Inbox's detail pane the header selects the Session there instead of leaving the Inbox. */
+    onSelect?: () => void;
     /** State, age and menu of the row this card draws; the same ones the session row beside it shows. */
     row?: React.ComponentProps<typeof InboxSessionAttentionHeader>['row'];
 }>) {
@@ -57,7 +64,9 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     React.useEffect(() => () => resumeAbort.current?.abort(), [props.serverId, session.id]);
     // On the Inbox page the card is one of the sheet's rows: it draws the sheet's own full-width hairline.
     const pageSection = useHappierPageSection();
-    const statusOnly = isInboxSessionStatusOnly(session);
+    const isRecordingVisible = useSessionRecordingVisibility();
+    const recordingVisible = isRecordingVisible({ sessionId: session.id, serverId: props.serverId });
+    const statusOnly = !recordingVisible || isInboxSessionStatusOnly(session, props.serverId);
     const ownerMetadata = statusOnly ? null : readSessionOwnerMetadataView(session);
     const machineId = statusOnly ? '' : readDisplayMachineIdForSession({
         // Qualified cards already carry their exact Home metadata. A bare-id store lookup
@@ -81,7 +90,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     }, [props.onBeforeNavigate, props.serverId, session.id, router]);
     const stoppedWithPendingRequests = !statusOnly && transcriptInteraction.permissionDisabledReason === 'inactive'
         && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0);
-    const [resumeFailed, setResumeFailed] = React.useState(false);
+    const [resumeFailureMessage, setResumeFailureMessage] = React.useState<string | null>(null);
     // Returned to `RoundButton`'s `action`, whose shared pending lifecycle marks the
     // control busy and refuses a second press until this settles.
     const resumeStoppedSession = React.useCallback(async () => {
@@ -91,7 +100,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
             openSession();
             return;
         }
-        setResumeFailed(false);
+        setResumeFailureMessage(null);
         resumeAbort.current?.abort();
         const abort = new AbortController();
         resumeAbort.current = abort;
@@ -130,10 +139,16 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 serverId: props.serverId ?? undefined,
                 ...(props.serverId ? { preferRequestedMachineTarget: true, preferScopedMachineRpc: true } : {}),
             });
-            if (result.type === 'error') throw new Error('resume_failed');
+            if (result.type === 'error') {
+                const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
+                if (!abort.signal.aborted) setResumeFailureMessage(resolveActionExecutionErrorMessage(result,
+                    'message' in presentation ? presentation.message : t('session.resumeFailed'), { closedCodesOnly: true }));
+                return;
+            }
             openSession();
-        } catch {
-            if (!abort.signal.aborted) setResumeFailed(true);
+        } catch (error) {
+            if (!abort.signal.aborted) setResumeFailureMessage(resolveActionExecutionErrorMessage(error,
+                t('session.resumeFailed'), { closedCodesOnly: true }));
         }
     }, [openSession, ownerMetadata, props.serverId, session]);
 
@@ -147,8 +162,9 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 connected={props.connected}
                 sessionTitle={readInboxSessionTitle(session, props.serverId)}
                 machineLabel={statusOnly ? null : getMachineDisplayName(machine)}
-                pathLabel={props.contextLine ?? null}
-                onOpenSession={openSession}
+                pathLabel={recordingVisible ? props.contextLine ?? null : null}
+                onOpenSession={props.onSelect ?? openSession}
+                selected={props.selected}
                 row={props.row}
             />
 
@@ -167,7 +183,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                             action={resumeStoppedSession}
                             style={styles.resumeButton}
                         />
-                        {resumeFailed ? <Text testID="inbox.session_attention.resume_error" style={styles.errorText}>{t('session.resumeFailed')}</Text> : null}
+                        {resumeFailureMessage ? <Text testID="inbox.session_attention.resume_error" style={styles.errorText}>{resumeFailureMessage}</Text> : null}
                     </View>
                 ) : null}
                 {(statusOnly || stoppedWithPendingRequests ? [] : props.permissionRequests).map((request) => (

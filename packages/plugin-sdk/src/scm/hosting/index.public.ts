@@ -1,3 +1,4 @@
+// Portable hosting API. Named re-exports only (publication spec rule).
 export type { ForgeHttpErrorContext } from '../hostingProvider.js';
 export type { ForgeHttpErrorMapper } from '../hostingProvider.js';
 export type { ForgeHttpFetcher } from '../hostingProvider.js';
@@ -37,9 +38,9 @@ export type { HostingProviderRuntimeServices } from '../hostingProvider.js';
 export type { HostingProviderRuntimeTokenMaterializationResult } from '../hostingProvider.js';
 export type { HostingProviderUnresolvedRemote } from '../hostingProvider.js';
 export type { ScmHostingProviderKind } from '../hostingProvider.js';
-export { ScmHostingProviderKindSchema } from '../hostingProvider.js';
+export { ScmHostingProviderKindSchema } from '../hostingProviderProjections.js';
 export type { ScmHostingProviderRef } from '../hostingProvider.js';
-export { readCurrentHostingProviderRuntimeServices } from '../hostingProvider.js';
-export { requestForgeJson } from '../hostingProvider.js';
-export { resolveScmHostingProviderFollowupAllowedBaseUrl } from '../hostingProvider.js';
-export { runWithHostingProviderRuntimeServices } from '../hostingProvider.js';
+export { requestScmForgeJson as requestForgeJson } from '../forgeHttp.js';
+export { resolveScmHostingProviderFollowupAllowedBaseUrl } from '../hostingProviderProjections.js';
+export { createHostingProviderOperationActions } from '../hostingOperationActions.js';
+export { readScmHostingBearerToken, readScmHostingBasicCredentials } from '../hostingCredentials.js';

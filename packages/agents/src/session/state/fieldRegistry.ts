@@ -3,8 +3,11 @@ import type { SessionStateFieldId } from '@happier-dev/protocol';
 import type { SessionStateFieldDescriptor } from './_types.js';
 
 export const SESSION_STATE_FIELD_REGISTRY = {
+  'intent.approvalProfileId': { id: 'intent.approvalProfileId', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.memoryEnabled': { id: 'intent.memoryEnabled', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.voicePreference': { id: 'intent.voicePreference', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
+  'intent.templateDraftRef': { id: 'intent.templateDraftRef', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
+  'intent.templateInstance': { id: 'intent.templateInstance', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.context': { id: 'intent.context', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.sessionRoles': {
     id: 'intent.sessionRoles',
@@ -66,14 +69,26 @@ export const SESSION_STATE_FIELD_REGISTRY = {
     conflictPolicy: 'timestampedFieldUpdate',
     deliveryClass: 'durable_best_effort',
   },
+  'display.botFace': {
+    id: 'display.botFace', class: 'display', conflictPolicy: 'timestampedFieldUpdate', deliveryClass: 'durable_best_effort',
+  },
   'display.statusReason': {
     id: 'display.statusReason', class: 'display', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_best_effort',
+  },
+  'display.statusProgress': {
+    id: 'display.statusProgress', class: 'display', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_best_effort',
   },
   'runtime.workState': {
     id: 'runtime.workState',
     class: 'runtime',
     conflictPolicy: 'bindingOwned',
     deliveryClass: 'durable_required',
+  },
+  'runtime.turnProgress': {
+    id: 'runtime.turnProgress',
+    class: 'runtime',
+    conflictPolicy: 'bindingOwned',
+    deliveryClass: 'durable_best_effort',
   },
   'runtime.activity': {
     id: 'runtime.activity',

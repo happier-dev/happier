@@ -1,40 +1,69 @@
-import '../configureZodLocale';
-import { dispatchCli } from '@/cli/dispatch';
-import { readCliProcessArgs, parseCliArgs } from '@/cli/parseArgs';
-import { initToolTraceIfEnabled } from '@/agent/tools/trace/toolTrace';
-import axios from '@/api/client/credentialAxios';
-import { configuration } from '@/configuration';
-import { maybeAutoUpdateNotice } from '@/cli/runtime/update/autoUpdateNotice';
-import { maybeReexecToRuntime } from '@/cli/runtime/update/runtimeReexec';
 import { dirname } from 'node:path';
+import * as tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
-import packageJson from '../../package.json';
+import packageJson from '../../package.json' with { type: 'json' };
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
-import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindowsUtf8CodePage';
-import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
-import { logger } from '@/ui/logger';
+import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironment';
+import { readCliProcessArgs } from '@/cli/processArgs';
+import { maybeReexecToRuntime } from '@/cli/runtime/update/runtimeReexec';
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
+import { applyDaemonAutostartEnvForInvocation } from '@/daemon/daemonAutostartPolicy';
+import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
 import { applyStackSessionPriority } from '@/utils/process/applyStackSessionPriority';
-import { installTerminalAuthorityCeiling } from '@/api/client/terminalAuthorityCeiling';
-import { fail } from '@happier-dev/cli-common/output';
-import { joinCurrentWindowsSessionProcessCustody } from '@/subprocess/supervision/processCustody';
+import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
+
+function isToolTraceEnvEnabled(raw: string | undefined): boolean {
+  const normalized = raw?.trim().toLowerCase();
+  if (!normalized) return false;
+  return normalized !== '0' && normalized !== 'false' && normalized !== 'no' && normalized !== 'off';
+}
+
+function hasTerminalRuntimeFlagArg(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === '--') return false;
+    if (arg.startsWith('--happy-')) return true;
+  }
+  return false;
+}
 
 export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
   try {
-    const custody = await joinCurrentWindowsSessionProcessCustody();
-    if (custody?.state === 'unavailable') logger.debug('[process-custody] session Job join unavailable');
+    // Extend process defaults before dispatch opens HTTPS or WebSocket connections.
+    // The bundled Node supports this API. Older system Node runtimes retain their defaults.
+    if (typeof tls.setDefaultCACertificates === 'function') {
+      tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...tls.getCACertificates('system')]);
+    }
+    if (process.platform === 'win32') {
+      const [{ joinCurrentWindowsSessionProcessCustody }, { ensureWindowsUtf8CodePage }] = await Promise.all([
+        import('@/subprocess/supervision/processCustody'),
+        import('@/utils/platform/windows/ensureWindowsUtf8CodePage'),
+      ]);
+      const custody = await joinCurrentWindowsSessionProcessCustody();
+      if (custody?.state === 'unavailable') {
+        const { logger } = await import('@/ui/logger');
+        logger.debug('[process-custody] session Job join unavailable');
+      }
+      // Best-effort Windows console hardening for Unicode output (workaround for upstream reports of mojibake when
+      // launching via npm-generated wrappers). Opt-out via HAPPIER_WINDOWS_UTF8_CODEPAGE=0.
+      ensureWindowsUtf8CodePage();
+    }
     applyStackSessionPriority();
-    // Best-effort Windows console hardening for Unicode output (workaround for upstream reports of mojibake when
-    // launching via npm-generated wrappers). Opt-out via HAPPIER_WINDOWS_UTF8_CODEPAGE=0.
-    ensureWindowsUtf8CodePage();
     if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) {
       installConsoleWriteErrorGuards();
     }
-    initToolTraceIfEnabled();
-    installAxiosProxySupport({ axios, env: process.env });
-    installTerminalAuthorityCeiling(axios);
+    if (isToolTraceEnvEnabled(process.env.HAPPIER_STACK_TOOL_TRACE)) {
+      const { initToolTraceIfEnabled } = await import('@/agent/tools/trace/toolTrace');
+      initToolTraceIfEnabled();
+    }
     const cliRootDir = dirname(dirname(fileURLToPath(entrypointUrl)));
     const normalizedArgv = readCliProcessArgs();
+    applyRuntimeContextPrefixEnv(normalizedArgv, process.env);
+    const publicReleaseRing = resolveManagedCliReleaseChannelSync({
+      processEnv: process.env,
+      argv: process.argv,
+    }).ringId;
+    const happyHomeDir = resolveCliHappyHomeDir(process.env, publicReleaseRing);
     const updatePackageName = resolveNpmPackageNameOverride({
       envValue: process.env.HAPPIER_CLI_UPDATE_PACKAGE_NAME,
       fallback: packageJson.name,
@@ -42,22 +71,61 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     await maybeReexecToRuntime({
       argv: normalizedArgv,
       cliRootDir,
-      homeDir: configuration.happyHomeDir,
-      publicReleaseRing: configuration.publicReleaseRing,
+      homeDir: happyHomeDir,
+      publicReleaseRing,
       packageName: updatePackageName,
       env: process.env,
     });
+    const isDirectSessionHostCandidate = normalizedArgv.length === 1
+      && normalizedArgv[0] === 'session-host'
+      && !process.stderr.isTTY
+      && !Object.keys(process.env).some(key => {
+        const name = key.toUpperCase();
+        return name === CLI_API_TOKEN_ENV || name === CLI_API_TOKEN_HANDOFF_ENV;
+      });
+    if (isDirectSessionHostCandidate) {
+      const [, { configuration }] = await Promise.all([
+        import('../configureZodLocale'),
+        import('@/configuration'),
+      ]);
+      if (configuration.organizationPolicy.status !== 'invalid') {
+        // The daemon supplies the Home and the host endpoint checks its process birth.
+        // Runner CLI dispatch belongs to the first authorized add, or intent preload.
+        const { handleSessionHostCliCommand } = await import('@/cli/commands/sessionHost');
+        applyDaemonAutostartEnvForInvocation({ args: normalizedArgv, env: process.env });
+        if (process.env.DEBUG) {
+          const { logger } = await import('@/ui/logger');
+          logger.debug('Starting happy CLI with args: ', process.argv);
+        }
+        await handleSessionHostCliCommand({ args: normalizedArgv, rawArgv: process.argv, terminalRuntime: null });
+        return;
+      }
+    }
+    const runtimeContextParsed = parseRuntimeContextPrefixArgs(normalizedArgv);
+    const needsTerminalRuntimeFlagParsing = hasTerminalRuntimeFlagArg(runtimeContextParsed.args);
+    const [, { maybeAutoUpdateNotice }, { dispatchCli }, parseArgsModule] = await Promise.all([
+      import('../configureZodLocale'),
+      import('@/cli/runtime/update/autoUpdateNotice'),
+      import('@/cli/dispatch'),
+      needsTerminalRuntimeFlagParsing ? import('@/cli/parseArgs') : Promise.resolve(null),
+    ]);
     maybeAutoUpdateNotice({
       argv: normalizedArgv,
       isTTY: Boolean(process.stderr.isTTY),
-      homeDir: configuration.happyHomeDir,
+      homeDir: happyHomeDir,
       cliRootDir,
       env: process.env,
-      publicReleaseRing: configuration.publicReleaseRing,
+      publicReleaseRing,
     });
-    const { args, terminalRuntime } = parseCliArgs(normalizedArgv);
+    const { args, terminalRuntime } = parseArgsModule
+      ? parseArgsModule.parseCliArgs(normalizedArgv)
+      : { args: runtimeContextParsed.args, terminalRuntime: null };
     await dispatchCli({ args, terminalRuntime, rawArgv: process.argv });
   } catch (error) {
+    const [{ logger }, { fail }] = await Promise.all([
+      import('@/ui/logger'),
+      import('@happier-dev/cli-common/output'),
+    ]);
     logger.fatal(error);
     console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
     if (process.env.DEBUG) {

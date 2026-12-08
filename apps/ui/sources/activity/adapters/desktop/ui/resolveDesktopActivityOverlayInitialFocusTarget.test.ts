@@ -18,22 +18,20 @@ function createModel(
 ): DesktopActivityOverlayUiModel {
     return {
         visible: true,
-        isExpanded: true,
         generatedAt: 1,
+        faces: { faces: [], overflowCount: 0 },
+        conversation: null,
         collapsed: {
             title: 'Sessions',
             statusText: null,
             defaultTarget: 'open-primary-session',
+            activity: 'needsYou',
             sessionCount: null,
         },
         expanded: {
             title: 'Active sessions',
             rows: [],
             ...expanded,
-        },
-        window: {
-            collapsed: { width: 340, height: 72 },
-            expanded: { width: 420, height: 220 },
         },
     };
 }
@@ -66,13 +64,20 @@ const permissionCard: DesktopActivityOverlayExpandedCard = {
     openActionIdentifier: 'open-session:session-2',
     allowActionIdentifier: 'session.permission.respond',
     denyActionIdentifier: 'session.permission.respond',
+    // Focus consumes the rendered choices supplied by the card producer.
+    actions: [{
+        id: 'deny',
+        label: 'No',
+        actionIdentifier: 'session.permission.respond',
+        data: { requestId: 'request-1', sessionId: 'session-2', serverId: 'server-1', decision: 'denied' },
+        tone: 'danger',
+    }],
 };
 
 describe('resolveDesktopActivityOverlayInitialFocusTarget', () => {
     it('prefers the first actionable card over a later session row', () => {
         const target = resolveDesktopActivityOverlayInitialFocusTarget(
             createModel({ cards: [permissionCard, sessionOverviewCard] }),
-            { quickReplyVisible: true },
         );
 
         expect(target).toEqual({
@@ -104,7 +109,6 @@ describe('resolveDesktopActivityOverlayInitialFocusTarget', () => {
                     },
                 ],
             }),
-            { quickReplyVisible: false },
         );
 
         expect(target).toEqual({
@@ -115,17 +119,20 @@ describe('resolveDesktopActivityOverlayInitialFocusTarget', () => {
         });
     });
 
-    it('falls back to the quick reply input when no card can be acted on', () => {
-        expect(resolveDesktopActivityOverlayInitialFocusTarget(
-            createModel({ cards: [] }),
-            { quickReplyVisible: true },
-        )).toEqual({ kind: 'quick_reply_input' });
-    });
-
     it('falls back to the island surface when there is nothing to act on at all', () => {
         expect(resolveDesktopActivityOverlayInitialFocusTarget(
             createModel({}),
-            { quickReplyVisible: false },
         )).toEqual({ kind: 'surface' });
+    });
+
+    it('focuses the leading conversation when the list renders it ahead of the model cards', () => {
+        const leading = { sessionId: 'bot-1', serverId: 'server-2' };
+
+        expect(resolveDesktopActivityOverlayInitialFocusTarget(
+            createModel({ cards: [sessionOverviewCard] }), leading,
+        )).toMatchObject({ kind: 'session_row', ...leading });
+        expect(resolveDesktopActivityOverlayInitialFocusTarget(
+            createModel({}), leading,
+        )).toMatchObject({ kind: 'session_row', ...leading });
     });
 });

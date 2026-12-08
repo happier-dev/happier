@@ -23,6 +23,22 @@ test('host reader projects real log files in the selected window without certify
   assert.ok(processSnapshot(process.pid).rssBytes > 0);
 });
 
+test('session-host timing and freeze records share the capture window without exposing other CLI log data', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-host-' });
+  await mkdir(fixture.path('agent-qa-perf/cli/logs'), { recursive: true });
+  await writeFile(fixture.path('agent-qa-perf/cli/logs/1970-01-01-00-00-00-pid-101.log'), [
+    '[00:00:01.010] [NativeAgentSession] Turn phase {"time":1010,"phase":"first_assistant_text","sessionId":"a","localId":"send","durationMs":8} [session a]',
+    '[00:00:01.040] [WARN] [Event loop] Freeze detected {"time":1040,"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":360}',
+    '[00:00:01.050] [Other] {"time":1050,"sessionId":"never-save","requestId":"never-save"}',
+    '[00:00:02.000] [NativeAgentSession] Turn phase {"time":2000,"sessionId":"never-save","localId":"later","phase":"send_entered"}',
+  ].join('\n'));
+  const snapshot = await snapshotHost({ stackBaseDir: fixture.path('agent-qa-perf'), stack: 'agent-qa-perf', startMs: 1000, endMs: 1100 });
+  assert.deepEqual(snapshot.logs.records.map(record => [record.module, record.role]), [
+    ['session-turn', 'cli'], ['event-loop-freeze', 'cli'],
+  ]);
+  assert.ok(!JSON.stringify(snapshot).includes('never-save'));
+});
+
 test('server pretty records and local daemon clocks use explicit timestamps, not capture receipt time', () => {
   const records = parseLogRecords('[server] [1970-01-01T00:00:01.000Z] [00:00:01] DEBUG: [web-latency]\n[server] [1970-01-01T00:00:01.000Z]     phase: "db.Account.findMany"\n[server] [1970-01-01T00:00:01.000Z]     requestId: "r"\n[server] [1970-01-01T00:00:01.000Z]     params: "never-save"');
   assert.equal(records[0].phase, 'db.Account.findMany');

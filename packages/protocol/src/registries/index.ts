@@ -1,6 +1,10 @@
 export * from './registrySourcesV1.js';
+export * from '../plugins/contributions/deploymentTemplates.js';
 export * from './registryPluginSourcesV1.js';
+export * from './registryPackageContentV1.js';
 export * from './registryItemsV1.js';
+export * from './registryStarterV1.js';
+export * from './registryAppMappingV1.js';
 export * from './registryListV1.js';
 export * from './registryUpdatesV1.js';
 export * from './registrySourcesMutationV1.js';
@@ -9,5 +13,17 @@ export * from './registryFetchPlanV1.js';
 export * from './registryRpcV1.js';
 export * from './registryActionsV1.js';
 export * from './registryHostV1.js';
+export * from './registryBotTemplateUpdatePointerV1.js';
 export * from './formats/index.js';
 export * from './formats/registryMarketplaceCatalogBindingV1.js';
+export * from './registryBrowserExtensionV1.js';
+export { chromeWebStoreRegistryAdapterV1 } from './formats/chromeWebStore.js';
+
+export * from './registryThemeV1.js';
+export * from './registryPetV1.js';
+export * from './happierCatalogV1.js';
+export * from './communityIndexV1.js';
+export * from './communityIndexReadV1.js';
+export * from './registryAssetPackV1.js';
+export * from './registryWorkflowPublicationV1.js';
+export * from './registryCopyLineageV1.js';

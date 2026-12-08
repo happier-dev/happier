@@ -11,7 +11,7 @@ import { doesVersionMatchReleaseRing } from '../update/index.js';
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import { getFirstPartyComponentCatalogEntry } from './componentCatalog.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, type FirstPartyInstallLayout } from './installLayout.js';
-import { activateVersionedPayload, pruneInstalledVersionsAfterActivation } from './installVersionedPayload.js';
+import { activateVersionedPayload, pruneInstalledVersions } from './installVersionedPayload.js';
 import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   type PreparedFirstPartyComponentPayload,
@@ -59,8 +59,6 @@ export type ManagedCliUpdateParams = FirstPartyAcquisitionOptions & Readonly<{
    * failure on stderr (the updater's log when the daemon started it).
    */
   onRecordFailure?: (error: unknown) => void;
-  /** Something after commit did not complete (pruning old versions); the default reports it on stderr. */
-  onWarning?: (message: string) => void;
   /** Called once the attempt holds its locks, before it downloads anything. */
   onAdmitted?: () => void;
   /** Runs under the install lock right before activation (Windows `self update` stops the payload's processes). */
@@ -392,12 +390,13 @@ async function activateAndProve(input: Readonly<{
 
   await discardActivationStateSnapshot(snapshot);
   // Committed and proven: pruning old versions is best-effort and never turns this into a failure.
-  await pruneInstalledVersionsAfterActivation({
+  await pruneInstalledVersions({
     componentId: COMPONENT_ID,
     channel: params.channel,
     processEnv: params.processEnv,
     currentVersionId: targetVersion,
     previousVersionId: previousVersion,
+    onWarning: params.onWarning,
   }).catch((error: unknown) => {
     (params.onWarning ?? reportWarning)(`Happier CLI ${targetVersion} is installed; an older version could not be removed: ${describeError(error)}`);
   });

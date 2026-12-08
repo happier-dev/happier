@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createVoiceEncodedAudioPlayback } from '@happier-dev/audio-stream-native';
 
 import type {
@@ -86,10 +87,17 @@ export async function playAudioBytesWithStopper(opts: {
         let qaOutputTap = NOOP_QA_OUTPUT_TAP;
         let outputLevelWriter: VoiceRuntimeLevelWriter | null = null;
         let outputLevelTimer: ReturnType<typeof setInterval> | null = null;
+        let unsubscribeOutputMeterPresence: (() => void) | null = null;
 
-        const stopOutputMeter = (close: boolean): void => {
+        const clearOutputMeterTimer = (): void => {
           if (outputLevelTimer !== null) clearInterval(outputLevelTimer);
           outputLevelTimer = null;
+        };
+
+        const stopOutputMeter = (close: boolean): void => {
+          unsubscribeOutputMeterPresence?.();
+          unsubscribeOutputMeterPresence = null;
+          clearOutputMeterTimer();
           if (close) {
             outputLevelWriter?.close();
             outputLevelWriter = null;
@@ -103,17 +111,33 @@ export async function playAudioBytesWithStopper(opts: {
             channel: 'output',
             sourceId: `local-web-audio:${++webPlaybackMeterSequence}`,
           });
-          if (outputLevelTimer !== null) clearInterval(outputLevelTimer);
+          unsubscribeOutputMeterPresence?.();
+          unsubscribeOutputMeterPresence = null;
+          clearOutputMeterTimer();
           const publishCurrentWindow = (): void => {
             const audioBuffer = decodedBuffer;
             if (!audioBuffer || settled || candidatePaused || !source) return;
+            if (!voiceRuntimeLevelStore.hasSubscribers('output')) return;
             const playbackSeconds = Math.max(0, (Number(ctx.currentTime) || 0) - sourceStartedAtSeconds);
             outputLevelWriter?.write(computeAudioBufferWindowRms(audioBuffer, playbackSeconds));
           };
-          publishCurrentWindow();
-          outputLevelTimer = setInterval(() => {
-            publishCurrentWindow();
-          }, 100);
+          const startMeterInterval = (publishImmediately: boolean): void => {
+            if (settled || candidatePaused || !source || outputLevelTimer !== null) return;
+            if (publishImmediately) publishCurrentWindow();
+            outputLevelTimer = setInterval(() => {
+              publishCurrentWindow();
+            }, 100);
+          };
+          unsubscribeOutputMeterPresence = voiceRuntimeLevelStore.subscribeHasSubscribers('output', (hasSubscribers) => {
+            if (hasSubscribers) {
+              startMeterInterval(false);
+            } else {
+              clearOutputMeterTimer();
+            }
+          });
+          if (voiceRuntimeLevelStore.hasSubscribers('output')) {
+            startMeterInterval(true);
+          }
         };
 
         const safeResolve = () => {
@@ -311,9 +335,14 @@ export async function playAudioBytesWithStopper(opts: {
       };
       playbackAudio.onerror = () => {
         if (settled) return;
+        const mediaError = playbackAudio.error;
+        const failureCause = {
+          ...projectActionFailureCauseV1(mediaError, 'voice.playback', { allowUnknownErrorCode: false }),
+          ...(mediaError ? { nativeErrorCode: String(mediaError.code) } : {}),
+        };
         qaOutputTap.markFailed('audio_playback_failed');
         cleanup();
-        safeReject(new Error('audio_playback_failed'));
+        safeReject(Object.assign(new Error('audio_playback_failed'), { failureCause }));
       };
 
       try {

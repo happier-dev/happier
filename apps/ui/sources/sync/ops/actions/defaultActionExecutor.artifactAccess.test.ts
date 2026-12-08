@@ -2,19 +2,26 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    encodePlainArtifactStoredContent,
-    openEncryptedDataKeyEnvelopeV1,
+    encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import {
+    openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
     signAccountContentKeyBindingV1,
-    validateWorkflowDefinition,
-    verifyAccountContentKeyBindingV1,
-    withArtifactExcerptV1,
-    openPublicShareDataKeyV1,
+    verifyAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import {
+    validateWorkflowDefinition} from '@happier-dev/protocol/workflows/workflowValidationV1';
+import {
+    withArtifactExcerptV1} from '@happier-dev/protocol/artifacts/artifactExcerptV1';
+import {
+    openPublicShareDataKeyV1} from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
+import {
     type ArtifactAccessGrantRowV1,
     type ArtifactRecipientKeyEnvelopeCommitInputV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -26,9 +33,26 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
+import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
+import { createUiArtifactAction } from './artifactActionDeps';
+import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { hashArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/home';
 import { buildWidgetDefinitionArtifactHeaderV1, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { Encryption } from '@/sync/encryption/encryption';
+import { fetchArtifactWithBodyFromApi } from '@/sync/engine/artifacts/syncArtifacts';
+import { readReviewAttentionV1, readOneReviewAttentionV1, getReviewV1, scanReviewsV1 } from '../../../../../../packages/plugins/triage/src/reviews/source';
+import { createRegisteredReviewSourceTestkit } from '../../../../../../packages/plugins/triage/src/reviews/attention.testkit';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 // Only HTTP, device credentials and native UI modules are substituted. Account,
 // Artifact, Action, kind-policy and cryptographic owners execute their real logic.
@@ -45,7 +69,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Record<string, unknown>; body: string }>) {
+async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Record<string, unknown>; body: string }>, siblingArtifactIds: readonly string[] = []) {
     const home = await upsertAndActivateServer({ serverUrl: `https://document-sharing-${mode}.test`, scope: 'tab' });
     await upsertAndActivateServer({ serverUrl: `https://focused-sharing-${mode}.test`, scope: 'tab' });
     const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'owner' })), 'base64url')}.signature`;
@@ -55,13 +79,17 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     let stored: Artifact | undefined;
     let access: 'owner' | 'edit' = 'owner';
     let grantStatus = 200;
+    let envelopeFailures = 0;
     let censusCallerEnvelope: string | undefined;
     let makeMutationUnreadable = false;
     let restoreQuota: Readonly<{ error: 'quota_exceeded'; budget: 'document'; limitBytes: number; usedBytes: number }> | null = null;
     const revisions: { bodyVersion: number; body: string; createdAt: number; sizeBytes: number }[] = [];
     let grants: ArtifactAccessGrantRowV1[] = [];
     const requests: string[] = [];
+    const artifactUpdateAuthorities: Array<string | null> = [];
+    const artifactBatches: { artifactIds: string[]; projection?: string }[] = [];
     let publicLinkBody: Record<string, unknown> | undefined;
+    const issuedPublicLinks: ArtifactPublicLinkIssuedV1[] = [];
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: 'document' }, expiresAt: null, maxUses: null,
         useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
     const envelopes: ArtifactRecipientKeyEnvelopeCommitInputV1[] = [];
@@ -92,9 +120,11 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     setRuntimeFetch(async (url, init) => {
         const target = new URL(String(url));
         if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
+        if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
         expect(target.origin).toBe(home.serverUrl);
         expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
         requests.push(`${init?.method ?? 'GET'} ${target.pathname}`);
+        if (target.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
         if (target.pathname === '/v1/public-shares') {
             if (init?.method === 'POST') {
@@ -106,8 +136,9 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             return Response.json({ publicShares: [publicShare] });
         }
         if (target.pathname === '/v1/public-shares/share-1' && init?.method === 'DELETE') return Response.json({ success: true });
-        if (target.pathname === '/v1/artifacts/storage/usage') return Response.json({ usedBytes: 321, limitBytes: null,
-            documentLimitBytes: null, revisionRetentionCount: 10 });
+        if (target.pathname === '/v1/artifacts/storage/usage' && target.searchParams.get('inventory') === 'true')
+            return Response.json({ totalBytes: 345, artifactLimitBytes: null, unmeasuredKinds: ['avatars'],
+                byKind: { artifacts: 321, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 24, pluginCollections: 0 } });
         if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
             const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
             stored = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access, encryptionMode: mode, publicAudience: 'none',
@@ -115,13 +146,15 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             return Response.json(stored);
         }
         if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
-            return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId => !stored || artifactId !== stored.id
+            artifactBatches.push(JSON.parse(String(init.body)));
+            return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId => !stored || artifactId !== stored.id && !siblingArtifactIds.includes(artifactId)
                 ? { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }
-                : { artifactId, ok: true, artifact: { ...stored, ownerAccountId: 'owner', access, encryptionMode: mode },
+                : { artifactId, ok: true, artifact: { ...stored, id: artifactId, ownerAccountId: 'owner', access, encryptionMode: mode },
                     recipientCensus: mode === 'plain' ? null : recipientCensus() });
         }
-        if (stored && target.pathname === '/v1/artifacts/document') {
+        if (stored && (target.pathname === '/v1/artifacts/document' || siblingArtifactIds.some(id => target.pathname === `/v1/artifacts/${id}`))) {
             if (init?.method === 'POST') {
+                artifactUpdateAuthorities.push(new Headers(init.headers).get(AUTHORITY_CEILING_HEADER_V1));
                 const input = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
                 if (input.expectedHeaderVersion !== stored.headerVersion || input.expectedBodyVersion !== stored.bodyVersion)
                     return Response.json({ success: false, error: 'version-mismatch' });
@@ -133,9 +166,13 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
                     headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion! + 1, seq: stored.seq + 1 };
                 return Response.json({ success: true, headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion });
             }
-            return Response.json({ ...stored, ownerAccountId: 'owner', access, encryptionMode: mode });
+            return Response.json({ ...stored, id: target.pathname.slice('/v1/artifacts/'.length), ownerAccountId: 'owner', access, encryptionMode: mode });
         }
         if (stored && target.pathname === '/v1/artifacts/document/revisions') return Response.json({ revisions, retentionCount: 10 });
+        if (stored && target.pathname === '/v1/artifacts/document/revisions/1') {
+            const revision = revisions.find(entry => entry.bodyVersion === 1);
+            return revision ? Response.json(revision) : Response.json({ error: 'revision-not-found' }, { status: 404 });
+        }
         if (stored && target.pathname === '/v1/artifacts/document/revisions/1/restore') {
             if (restoreQuota) return Response.json(restoreQuota, { status: 413 });
             const input = JSON.parse(String(init?.body)) as { header: string; body: string; provenance?: string;
@@ -164,6 +201,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         }
         if (stored && target.pathname === '/v1/artifacts/document/access/recipients') return Response.json(recipientCensus());
         if (target.pathname === '/v1/artifacts/document/access/key-envelopes') {
+            if (envelopeFailures > 0) {
+                envelopeFailures--;
+                return Response.json({ error: 'database_transaction_timeout', statusCode: 503 }, { status: 503 });
+            }
             const input = JSON.parse(String(init?.body)) as ArtifactRecipientKeyEnvelopeCommitInputV1;
             envelopes.push(input);
             return Response.json({ appliedRecipientAccountIds: ['recipient'], skippedRecipientAccountIds: [] });
@@ -180,15 +221,315 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     else await account.workflowArtifacts.create({ artifactId: 'document', header, body });
     const context = { serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-    return { account, context, executor: createDefaultActionExecutor({ presentUserActionConfirmation: async () => true }), requests, envelopes, recipientSecret, fingerprint,
+    return { account, context, executor: createDefaultActionExecutor({ presentUserActionConfirmation: async () => true,
+        onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint, issuedPublicLinks,
         publicLinkBody: () => publicLinkBody,
         stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
         setGrantStatus: (value: number) => { grantStatus = value; }, setCensusCallerEnvelope: (value: string) => { censusCallerEnvelope = value; },
+        failEnvelopePublications: (count: number) => { envelopeFailures = count; },
         setRestoreQuota: () => { restoreQuota = { error: 'quota_exceeded', budget: 'document', limitBytes: 10, usedBytes: 20 }; },
         makeMutationUnreadable: () => { makeMutationUnreadable = true; } };
 }
 
+describe('UI mounted and retained Artifact package custody', () => {
+    it('sends the admitted automation ceiling on a Design Artifact update', async () => {
+        const header = { v: 1, title: 'Private Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+        const f = await fixture('plain', { header, body: 'old' });
+        try {
+            const action = createUiArtifactAction(f.account);
+            expect(await action({ actionId: 'artifact.update', input: {
+                artifactId: 'document', header, body: 'new', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            }, context: { ...f.context, authority: 'account_automation' }, signal: new AbortController().signal }))
+                .toMatchObject({ artifactId: 'document', revision: { headerVersion: 2, bodyVersion: 2 } });
+            expect(f.artifactUpdateAuthorities).toEqual(['account_automation']);
+        } finally { f.account.dispose(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('opens a %s recipient package once and transfers only the selected retained package', async mode => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://packages-${mode}.test`, scope: 'tab' });
+        const artifactId = 'mount-design';
+        const pathname = `/v1/artifacts/${artifactId}`;
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'recipient' })), 'base64url')}.signature`;
+        const recipientSecret = new Uint8Array(32).fill(17);
+        const recipientPublicKey = x25519.getPublicKey(recipientSecret);
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token } : { token,
+            encryption: { publicKey: encodeBase64(recipientPublicKey), machineKey: encodeBase64(recipientSecret) } });
+        getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'recipient' } });
+        const dataKey = new Uint8Array(32).fill(7);
+        const codec = mode === 'e2ee' ? new ArtifactEncryption(dataKey) : null;
+        const dataEncryptionKey = codec ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey,
+            randomBytes: length => new Uint8Array(length).fill(31) })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const header = { v: 1, title: 'Private Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+        const packages = await Promise.all([2, 3].map(async version => {
+            const bytes = Uint8Array.of(version, 28, 255);
+            const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
+            const body = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
+            const storedBody = codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body });
+            return { blobId, bytes, body: storedBody, content: await sealArtifactBinaryContent(bytes, mode, codec) };
+        }));
+        const [selected, head] = packages;
+        const artifact: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
+            publicAudience: 'none', dataEncryptionKey,
+            header: codec ? await codec.encryptHeader(header) : encodePlainArtifactStoredContent(header),
+            body: head.body, bodyVersion: 3, headerVersion: 3, seq: 3, createdAt: 1, updatedAt: 3 };
+        const requests: string[] = [];
+        let grant = true;
+        setRuntimeFetch(async (url, init) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
+            expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+            if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return Response.json(mode === 'plain'
+                ? createPlainAccountEncryptionCurrentnessFixture()
+                : createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: recipientSecret, publicKey: recipientPublicKey }));
+            requests.push(target.pathname);
+            if (target.pathname === '/v1/artifacts/read')
+                return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => {
+                    expect(id).toBe(artifactId);
+                    return { artifactId, ok: true, artifact, recipientCensus: mode === 'plain' ? null : {
+                        artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
+                        dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [],
+                    } };
+                });
+            if (target.pathname === pathname) return Response.json(artifact);
+            if (target.pathname === `${pathname}/revisions/2`) return Response.json({
+                body: selected.body, bodyVersion: 2, createdAt: 2, sizeBytes: decodeBase64(selected.body).length,
+            });
+            if (target.pathname === `${pathname}/revisions/1`) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            for (const candidate of packages) {
+                if (target.pathname === `${pathname}/blobs/${candidate.blobId}`) {
+                    return grant ? Response.json({ blobId: candidate.blobId, content: candidate.content })
+                        : Response.json({ error: 'not_found' }, { status: 404 });
+                }
+            }
+            throw new Error(`Unexpected Artifact package HTTP request: ${target.pathname}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        const pluginId = 'happier.design';
+        const binary = createHostedWebArtifactBinary({ pluginId, accountLifetime: account.accountLifetime });
+        const mount = binary.mount();
+        const execute = scopedHomeActionExecutor(account.accountLifetime.scope, { hostedArtifactBinary: binary });
+        const context = { surface: 'plugin', serverId: home.id, authority: 'present_user',
+            actionCaller: { kind: 'plugin', pluginId, occurrenceId: 'fixture', contributionLocalId: 'editor' } } as const;
+        const get = { actionId: 'artifact.get' as const, input: { artifactId }, context, signal: new AbortController().signal };
+        const read = { kind: 'data' as const, operation: 'artifact.blob.read' as const,
+            arguments: [{ artifactId, revision: { headerVersion: 3, bodyVersion: 3 } }] as [{ artifactId: string; revision: { headerVersion: number; bodyVersion: number } }] };
+        try {
+            const headResult = await execute(get.actionId, get.input, { ...context, signal: get.signal });
+            expect(headResult, JSON.stringify(headResult)).toMatchObject({ ok: true, result: { artifact: { artifactId, access: 'view' } } });
+            account.dispose();
+            expect(decodeBase64(await mount.handle(read))).toEqual(head.bytes);
+            expect(requests).toEqual([mode === 'plain' ? pathname : '/v1/artifacts/read', `${pathname}/blobs/${head.blobId}`]);
+            expect(await execute(get.actionId, { artifactId, revision: read.arguments[0].revision }, context)).toMatchObject({ ok: true });
+            grant = false;
+            await expect(mount.handle(read)).rejects.toThrow();
+            expect(requests.at(-1)).toBe(`${pathname}/blobs/${head.blobId}`);
+            grant = true;
+            requests.length = 0;
+            const retained = { headerVersion: 2, bodyVersion: 2 };
+            const admitted = { headerVersion: 3, bodyVersion: 2 };
+            const retainedRead = { ...read, arguments: [{ artifactId, revision: admitted }] as typeof read.arguments };
+            expect(await execute(get.actionId, { artifactId, revision: retained }, { ...context, signal: get.signal }))
+                .toMatchObject({ ok: true, result: { artifact: { artifactId, revision: admitted, body: { blobId: selected.blobId } } } });
+            expect(decodeBase64(await mount.handle(retainedRead))).toEqual(selected.bytes);
+            await expect(mount.handle(retainedRead)).rejects.toThrow();
+            expect(requests.filter(path => path.includes('/revisions') || path.includes('/blobs'))).toEqual([
+                `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+            ]);
+            expect(await execute(get.actionId, { artifactId, revision: { ...retained, headerVersion: 4 } }, context))
+                .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+            expect(await execute(get.actionId, { artifactId, revision: { ...retained, bodyVersion: 1 } }, context))
+                .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+            requests.length = 0;
+            const revisionAccount = await captureLazyActionAccountContext(home.id);
+            const opened = vi.fn();
+            try {
+                const action = createUiArtifactAction(revisionAccount);
+                expect(await action({ ...get, input: { artifactId, revision: retained },
+                    context: { ...context, artifactBinaryTransfer: { opened } } }))
+                    .toMatchObject({ artifact: { revision: admitted } });
+                expect(opened.mock.calls).toEqual([[artifactId, selected.bytes]]);
+                expect(requests.filter(path => path.includes('/revisions') || path.includes('/blobs'))).toEqual([
+                    `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+                ]);
+            } finally { revisionAccount.dispose(); }
+        } finally {
+            mount.dispose();
+            account.dispose();
+        }
+    });
+});
+
 describe('UI Artifact sharing Action front door', () => {
+    it('opens a granted Review title in the registered recipient source and emits no item for a nongrantee', async () => {
+        const title = 'Sealed title for the requested reviewer';
+        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [{ ordinal: 1, state: 'completed',
+            startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer'], runs: [] }] }));
+        const f = await fixture('e2ee', { header: { kind: 'review.v1', v: 1, reviewId: 'document', title }, body });
+        try {
+            const granted = await f.executor.execute('artifact.access.grants.set', {
+                artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
+            }, f.context);
+            if (!granted.ok) throw new Error(JSON.stringify(granted));
+            expect(granted).toMatchObject({ ok: true, result: { changed: true } });
+            const recipientEnvelope = f.envelopes.at(-1)?.recipientKeyEnvelopes[0];
+            expect(recipientEnvelope).toBeDefined();
+            if (!recipientEnvelope) throw new Error('Expected the committed recipient key envelope');
+            const stored = { ...f.stored(), access: 'view' as const, dataEncryptionKey: recipientEnvelope.encryptedDataKey,
+                provenanceDataEncryptionKey: recipientEnvelope.encryptedProvenanceDataKey ?? null };
+            expect(stored.header).not.toContain(title);
+
+            // Start a distinct recipient Account context: only its retained key pair
+            // and its grant envelope are available to the real Artifact opener.
+            const recipientHome = await upsertAndActivateServer({ serverUrl: 'https://review-recipient.test', scope: 'tab' });
+            const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'recipient' })), 'base64url')}.signature`;
+            vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue({ token, encryption: {
+                publicKey: encodeBase64(x25519.getPublicKey(f.recipientSecret)), machineKey: encodeBase64(f.recipientSecret),
+            } });
+            getStorage().setState({ settingsScope: { serverId: recipientHome.id, accountId: 'recipient' } });
+            const recipientReads: unknown[] = [];
+            setRuntimeFetch(async (url, init) => {
+                const target = new URL(String(url));
+                if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
+                expect(target.origin).toBe(recipientHome.serverUrl);
+                expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+                if (target.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+                if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                    const input: unknown = JSON.parse(String(init.body));
+                    recipientReads.push(input);
+                    return createArtifactReadBatchHttpResponse(input, artifactId => ({ artifactId, ok: true,
+                        artifact: stored, recipientCensus: null }));
+                }
+                throw new Error(`Unexpected recipient request: ${target.pathname}`);
+            });
+            const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => true });
+            const context = { ...f.context, serverId: recipientHome.id };
+            let hasReviewGrant = true;
+            const review = { reviewId: 'document', createdAt: 1, updatedAt: 2, projectSourceId: null, workflowId: null,
+                subjectKind: 'comparison', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
+                startedAt: 1, finishedAt: 2, counts: { total: 2, needsDecision: 2 }, needsYou: {
+                    reviewId: 'document', roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
+                    requestedVerdict: true, pendingDecisions: true, canSubmitVerdict: true } } as const;
+            expect(JSON.stringify(review)).not.toContain(title);
+            // Review permission facts are the host transport boundary. The source,
+            // Action admission, Account binding and Artifact cryptography stay real.
+            const actions = { execute: async (id: Parameters<typeof executor.execute>[0], input: unknown) => {
+                if (id === 'reviews.list') return { items: hasReviewGrant ? [review] : [], cursor: null };
+                const result = await executor.execute(id, input, context);
+                if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+                return result.result;
+            } } as unknown as PluginServices['actions'];
+            const kit = await createRegisteredReviewSourceTestkit(actions);
+            const input = { v: 1, instance: { v: 1, instance: { source: { pluginId: 'happier.triage', localId: 'reviews' },
+                sourceInstanceId: 'f2494c84-85b6-4c0c-a99a-9a36765ed07e' }, binding: { purpose: 'reviews', source: 'accountData' },
+                localInstanceKey: 'reviews', configuration: { v: 1, token: 'happier-reviews-v1' } } };
+            try {
+                await expect(kit.invokeAction('test-read', input)).resolves.toMatchObject({ items: [{
+                    title, reason: 'review_needs_you', resolved: false,
+                    localRef: { kindId: 'review', collisionScope: 'reviews', entryId: 'document' },
+                }] });
+                expect(recipientReads).toEqual([{ artifactIds: ['document'], projection: 'headers' }]);
+                hasReviewGrant = false;
+                await expect(kit.invokeAction('test-read', input)).resolves.toMatchObject({ items: [] });
+                expect(recipientReads).toHaveLength(1);
+            } finally { await kit.dispose(); }
+        } finally { f.account.dispose(); }
+    });
+
+    it.each([{ mode: 'plain', rows: 3 }, { mode: 'e2ee', rows: 1 }] as const)('reads Review attention and source titles from $mode headers ($rows rows), opening a body only on demand', async ({ mode, rows }) => {
+        const ids = Array.from({ length: rows }, (_, index) => index === 0 ? 'document' : `document-${index}`);
+        const f = await fixture(mode, { header: { kind: 'review.v1', v: 1, reviewId: 'document', title: 'Recipient Review' }, body: 'private Review body' }, ids.slice(1));
+        const review = { reviewId: 'document', createdAt: 1, updatedAt: 2, projectSourceId: null, workflowId: null,
+            subjectKind: 'comparison', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
+            startedAt: 1, finishedAt: 2, counts: { total: 1, needsDecision: 1 }, needsYou: {
+                reviewId: 'document', roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
+                requestedVerdict: true, pendingDecisions: true, canSubmitVerdict: true } } as const;
+        // Review host Actions cross the plugin boundary; Artifact Actions execute
+        // their real admission, Account transport and plain/E2EE header codecs.
+        const sourceContext = { signal: new AbortController().signal, services: { actions: { execute: async (id: Parameters<typeof f.executor.execute>[0], input: unknown) => {
+            if (id === 'reviews.list') return { items: ids.map(reviewId => ({ ...review, reviewId, needsYou: { ...review.needsYou, reviewId } })), cursor: null };
+            if (id === 'review.get') return { review, human: { needsYou: review.needsYou } };
+            const result = await f.executor.execute(id, input, f.context);
+            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+            return result.result;
+        } } } } as unknown as Parameters<typeof readReviewAttentionV1>[1];
+        const instance = { v: 1, instance: { source: { pluginId: 'happier.triage', localId: 'reviews' },
+            sourceInstanceId: 'f2494c84-85b6-4c0c-a99a-9a36765ed07e' }, binding: { purpose: 'reviews', source: 'accountData' },
+            localInstanceKey: 'reviews', configuration: { v: 1, token: 'happier-reviews-v1' } } as const;
+        try {
+            f.requests.length = 0; f.artifactBatches.length = 0;
+            expect(await readReviewAttentionV1({ v: 1, instance }, sourceContext)).toMatchObject({ items: ids.map(() => ({ title: 'Recipient Review' })) });
+            expect(f.artifactBatches).toEqual([{ artifactIds: ids, projection: 'headers' }]);
+            expect(await readOneReviewAttentionV1('document', sourceContext)).toMatchObject({ title: 'Recipient Review' });
+            const localRef = { kindId: 'review', collisionScope: 'reviews', entryId: 'document' } as const;
+            expect(await getReviewV1({ v: 1, instance, localRef }, sourceContext)).toMatchObject({ snapshot: { title: 'Recipient Review' } });
+            expect(await scanReviewsV1({ v: 1, instance, page: { kind: 'initial', limit: rows } }, sourceContext))
+                .toMatchObject({ observations: ids.map(() => ({ snapshot: { title: 'Recipient Review' } })) });
+            expect(f.requests.filter(path => path === 'GET /v1/artifacts/document')).toEqual([]);
+            expect(f.artifactBatches.filter(batch => batch.projection !== 'headers')).toEqual([]);
+            expect(f.artifactBatches.length).toBeGreaterThan(0);
+            expect(f.requests.filter(path => path === 'GET /v1/artifacts')).toEqual([]);
+            expect(await f.executor.execute('artifact.get', { artifactId: 'document' }, f.context))
+                .toMatchObject({ ok: true, result: { artifact: { body: 'private Review body' } } });
+            expect(f.requests.some(path => path === 'GET /v1/artifacts/document')
+                || f.artifactBatches.some(batch => batch.projection !== 'headers')).toBe(true);
+        } finally { f.account.dispose(); }
+    });
+
+    it('retries a transient grant-time envelope refusal so the recipient reads without an owner reopen', async () => {
+        const f = await fixture('e2ee');
+        try {
+            f.failEnvelopePublications(1);
+            f.requests.length = 0;
+            await expect(f.executor.execute('artifact.access.grants.set', {
+                artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
+            }, f.context)).resolves.toMatchObject({ ok: true, result: { changed: true } });
+            // Recipient transport exposes only a successfully published envelope. No
+            // grantor read or other operation repairs the grant after it completes.
+            const encryption = await Encryption.createFromContentKeyPair({
+                publicKey: x25519.getPublicKey(f.recipientSecret), machineKey: f.recipientSecret,
+            });
+            const opened = await fetchArtifactWithBodyFromApi({ credentials: { token: 'recipient-token' }, encryption,
+                artifactId: 'document', artifactDataKeys: new Map(), prepareRecipientKeys: false,
+                request: async (path) => {
+                    expect(path).toBe('/v1/artifacts/document');
+                    const envelope = f.envelopes.at(-1)?.recipientKeyEnvelopes[0];
+                    return envelope ? Response.json({ ...f.stored(), access: 'view', dataEncryptionKey: envelope.encryptedDataKey,
+                        provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null })
+                        : Response.json({ error: 'artifact_content_unavailable' }, { status: 409 });
+                } });
+            expect(opened).toMatchObject({ title: 'Shared note', body: 'note', access: 'view' });
+            expect(f.requests.filter(path => path === 'PUT /v1/artifacts/document/access/grants')).toHaveLength(1);
+            expect(f.requests.filter(path => path === 'POST /v1/artifacts/document/access/key-envelopes')).toHaveLength(2);
+        } finally { f.account.dispose(); }
+    });
+    it.each(['plain', 'e2ee'] as const)('reads fresh %s exposure without body acquisition, recipient preparation or publication', async mode => {
+        const f = await fixture(mode);
+        const notifications: string[][] = [];
+        const stop = getStorage().subscribe((next, previous) => {
+            if (next.artifacts !== previous.artifacts) notifications.push(Object.keys(next.artifacts));
+        });
+        try {
+            f.requests.length = 0;
+            const envelopeCount = f.envelopes.length;
+            expect(await f.account.readArtifactExposure('document')).toMatchObject({
+                grants: { access: 'owner', grants: [] }, publicShares: { publicShares: [expect.objectContaining({ id: 'share-1' })] },
+            });
+            expect(f.requests).toEqual(['GET /v1/artifacts/document/access/grants', 'GET /v1/public-shares']);
+            f.setAccess('edit');
+            f.requests.length = 0;
+            expect(await f.account.readArtifactExposure('document')).toMatchObject({ grants: { access: 'edit' }, publicShares: null });
+            expect(f.requests).toEqual(['GET /v1/artifacts/document/access/grants']);
+            f.setGrantStatus(404);
+            await expect(f.account.readArtifactExposure('document')).rejects.toMatchObject({ code: 'artifact_access_unavailable' });
+            f.setGrantStatus(200);
+            f.setAccess('owner');
+            expect(await f.account.readArtifactExposure('document')).toMatchObject({ grants: { access: 'owner' }, publicShares: { publicShares: expect.any(Array) } });
+            expect(f.envelopes).toHaveLength(envelopeCount);
+            expect(notifications).toEqual([]);
+        } finally { stop(); f.account.dispose(); }
+    });
+
     it('projects authored Home size from the captured Account headers without rewriting saved intent', async () => {
         const f = await fixture('plain');
         try {
@@ -234,7 +575,7 @@ describe('UI Artifact sharing Action front door', () => {
             expect(requests).not.toContain('/v1/artifacts');
             mixedInstalledPlacement = true;
             expect(await f.executor.execute('home.hub.layout.get', {}, f.context))
-                .toEqual({ ok: false, errorCode: 'widget_catalog_unavailable', error: 'widget_catalog_unavailable' });
+                .toEqual({ ok: false, errorCode: 'widget_catalog_unavailable', error: 'widget_catalog_unavailable', requestId: expect.any(String) });
         } finally { f.account.dispose(); }
     });
     it.each(['widget-area-layout.v1', 'home-hub-layout.v1'])('refuses public publication of %s before transport', async kind => {
@@ -253,11 +594,14 @@ describe('UI Artifact sharing Action front door', () => {
                 ...f.context, presentUserConfirmation: { actionId: 'artifact.public_link.create' },
             });
             expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { publicShare: { id: 'share-1' } } });
-            const url = (created as { result: { url: string } }).result.url;
+            expect(created).not.toHaveProperty('result.url');
+            expect(f.issuedPublicLinks).toHaveLength(1);
+            const url = f.issuedPublicLinks[0]!.url;
             const parsed = new URL(url);
             const local = { url, lookupId: parsed.pathname.split('/').at(-1)!, secret: new URLSearchParams(parsed.hash.slice(1)).get('k')! };
             expect(local.url).toBe(`https://public.example.test/s/${local.lookupId}#k=${local.secret}`);
             expect(local.secret).toBeTruthy();
+            expect(JSON.stringify(created)).not.toContain(local.secret);
             expect(JSON.stringify(f.publicLinkBody())).not.toContain(local.secret);
             if (mode === 'e2ee') expect(openPublicShareDataKeyV1({ encryptedDataKey: String(f.publicLinkBody()!.encryptedDataKey), secret: local.secret })).toHaveLength(32);
             else expect(f.publicLinkBody()).not.toHaveProperty('encryptedDataKey');
@@ -287,8 +631,9 @@ describe('UI Artifact sharing Action front door', () => {
             const listed = await f.executor.execute('artifact.revisions.list', { artifactId: 'document' }, f.context);
             expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { artifactId: 'document', retentionCount: 10,
                 revisions: [{ bodyVersion: 1, body: originalBody, createdAt: 1 }] } });
-            await expect(f.executor.execute('artifact.storage.usage', {}, f.context)).resolves.toEqual({ ok: true,
-                result: { usedBytes: 321, limitBytes: null, documentLimitBytes: null, revisionRetentionCount: 10 } });
+            await expect(f.executor.execute('storage.inventory.read', {}, f.context)).resolves.toEqual({ ok: true,
+                result: { totalBytes: 345, artifactLimitBytes: null, unmeasuredKinds: ['avatars'],
+                    byKind: { artifacts: 321, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 24, pluginCollections: 0 } } });
             await expect(f.executor.execute('artifact.revisions.restore', { artifactId: 'document', bodyVersion: 1,
                 expectedRevision: nextHeader.revision }, f.context)).resolves.toEqual({ ok: true,
                 result: { artifactId: 'document', revision: { headerVersion: 3, bodyVersion: 3 } } });

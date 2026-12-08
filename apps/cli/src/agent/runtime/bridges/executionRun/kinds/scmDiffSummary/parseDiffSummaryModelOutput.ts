@@ -2,20 +2,57 @@ import { ScmDiffSummaryModelOutputSchema, normalizeScmDiffSummaryModelOutput } f
 import type { ScmDiffSummaryModelOutput } from '@happier-dev/protocol';
 
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
+import { redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 export type DiffSummaryModelOutput = ScmDiffSummaryModelOutput;
 
 export function parseDiffSummaryModelOutput(
   rawText: string,
   context?: Parameters<typeof normalizeScmDiffSummaryModelOutput>[1],
+  targetedWalkthroughBase?: Pick<NonNullable<ScmDiffSummaryModelOutput['walkthrough']>, 'title' | 'intro'>,
 ): DiffSummaryModelOutput | null {
   // The shared Run-output reader tolerates the prose or code fence a model puts around its JSON.
   // The strict protocol schema below remains the contract.
-  const parsed = parseTrailingJsonObject(rawText);
+  let parsed = parseTrailingJsonObject(rawText);
+  // A selected-stop turn owns only its stops. The saved owner supplies the unchanged reading fields
+  // before the same strict schema admits the output; explicit malformed fields still fail.
+  if (targetedWalkthroughBase && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const walkthrough = 'walkthrough' in parsed ? parsed.walkthrough
+      : 'stops' in parsed && Array.isArray(parsed.stops) ? parsed : undefined;
+    if (walkthrough && typeof walkthrough === 'object' && !Array.isArray(walkthrough)) {
+      parsed = { ...('walkthrough' in parsed ? parsed : {}),
+        walkthrough: { title: targetedWalkthroughBase.title, intro: targetedWalkthroughBase.intro, ...walkthrough } };
+    }
+  }
 
   const result = ScmDiffSummaryModelOutputSchema.safeParse(parsed);
   if (!result.success) return null;
   try {
-    return context ? normalizeScmDiffSummaryModelOutput(result.data, context) : result.data;
+    return redactDiffSummaryProse(context ? normalizeScmDiffSummaryModelOutput(result.data, context) : result.data);
   } catch { return null; }
+}
+
+/**
+ * Masks the model's prose after the exact output was validated against the comparison. Stop, group
+ * and change references, caption anchors and finding identities stay exact for their readers.
+ */
+function redactDiffSummaryProse(model: DiffSummaryModelOutput): DiffSummaryModelOutput {
+  const { walkthrough, commitPlan, reviewExplanations } = model;
+  return {
+    ...redactTranscriptSecretsExcept(model, ['walkthrough', 'commitPlan', 'reviewExplanations']),
+    ...(walkthrough ? { walkthrough: {
+      ...redactTranscriptSecretsExcept(walkthrough, ['stops', 'otherChangeRefs']),
+      stops: walkthrough.stops.map(stop => ({
+        ...redactTranscriptSecretsExcept(stop, ['id', 'changeRefs', 'importance', 'captions', 'findingRefs', 'reviewExplanations']),
+        ...(stop.captions ? { captions: stop.captions.map(caption =>
+          redactTranscriptSecretsExcept(caption, ['changeRef', 'side', 'startLine', 'endLine'])) } : {}),
+        ...(stop.reviewExplanations ? { reviewExplanations: stop.reviewExplanations.map(explanation =>
+          redactTranscriptSecretsExcept(explanation, ['findingRefs', 'provenance'])) } : {}),
+      })),
+    } } : {}),
+    ...(commitPlan ? { commitPlan: { ...commitPlan, groups: commitPlan.groups.map(group =>
+      redactTranscriptSecretsExcept(group, ['id', 'changeRefs'])) } } : {}),
+    ...(reviewExplanations ? { reviewExplanations: reviewExplanations.map(explanation =>
+      redactTranscriptSecretsExcept(explanation, ['stopId'])) } : {}),
+  };
 }

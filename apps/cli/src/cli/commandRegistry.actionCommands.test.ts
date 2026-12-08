@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  SHARED_SAVED_SECRET_ACTION_IDS_V1,
   TEAM_CREDENTIAL_ACTION_IDS_V1,
 } from '@happier-dev/protocol';
+import {
+  SHARED_SAVED_SECRET_ACTION_IDS_V1,
+  isSharedSavedSecretHomeActionIdV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 
 import {
   findCommandDispatchDescriptor,
@@ -140,9 +143,11 @@ describe('compiled Action commands in the one command registry', () => {
       lane10ActionIds.has(command.actionId)
     ));
 
+    // Reveal and Finish sharing run in the answering app, not a Home CLI.
+    // Keep the full family above so accidental CLI exposure also fails parity.
     expect(new Set(commands.map((command) => command.actionId))).toEqual(new Set([
       ...TEAM_CREDENTIAL_ACTION_IDS_V1,
-      ...SHARED_SAVED_SECRET_ACTION_IDS_V1,
+      ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
     ]));
     expect(commands.every((command) => command.acceptsServerId && command.requiresServerId)).toBe(true);
     // Home credential operations use the friendly credentials root. Host
@@ -211,6 +216,21 @@ describe('compiled Action commands in the one command registry', () => {
     expect(await resolveCommandCompletionCandidates(['actions', 'search', '--'])).toEqual(
       expect.arrayContaining(['--limit', '--query', '--server-id']),
     );
+  });
+
+  it('leaves the documented GitHub Actions step variant to the Actions command owner', async () => {
+    expect(await resolveAdmittedActionCliCommand([
+      'actions', 'get', 'deployments.deploy', '--github-actions', '--environment', 'env-1', '--server-id', 'home-1',
+    ])).toBeNull();
+    expect(await resolveAdmittedActionCliCommand(['actions', 'get', 'machines.list']))
+      .toMatchObject({ actionId: 'action.spec.get' });
+  });
+
+  it('keeps positional helper-looking values and other discovery subcommands on their compiled owner', async () => {
+    expect(await resolveAdmittedActionCliCommand(['actions', 'get', '--', '--github-actions']))
+      .toMatchObject({ actionId: 'action.spec.get' });
+    expect(await resolveAdmittedActionCliCommand(['actions', 'search', '--github-actions']))
+      .toMatchObject({ actionId: 'action.spec.search' });
   });
 
   it('routes memory document commands through the generated Account Action leaves', async () => {

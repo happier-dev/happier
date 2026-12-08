@@ -1,14 +1,14 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, utimes, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
+import { DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolveDevTargetServicePlans } from './service_placement.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
-import { startRemovedCommandRepositoryRetirement } from './command_replica_retirement.mjs';
+import { startRemovedCommandRepositoryRetirement, withCommandReplicaLifecycle } from './command_replica_retirement.mjs';
 import { renderNativeCommandPolicy } from './remote_commands.mjs';
 import { isYarnWorkspace, readWorkspacePatterns } from '../proc/workspace_package_manifests.mjs';
 import { renderNativeSyncReadinessPolicy, resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
@@ -32,9 +32,9 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
     throw new Error('[dev-targets] --repo must identify an absolute sibling checkout');
   }
   const name = basename(repoRoot);
-  const defaults = ['mac2-linux', 'windows2-linux'].filter(name => normalized.targets.some(target => target.name === name && target.platform === 'posix'));
-  // Automatic commands use workers; explicit sibling service placements
-  // retain their own endpoints in the same canonical synchronization project.
+  const defaults = ['nl3', 'windows2-linux'].filter(name => normalized.targets.some(target => target.name === name && target.platform === 'posix'));
+  // Automatic commands use workers; service placement keeps its host while
+  // every sibling source gets its own directory in that host's mirror parent.
   const requested = commandExecution ?? (defaults.length ? { mode: 'auto', targets: defaults, fallback: 'local' } : { mode: 'local' });
   const commands = requested.mode === 'auto'
     ? { ...requested, targets: requested.targets.filter(target => target !== 'mac-host') }
@@ -54,8 +54,15 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
     .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
       repoDir: posix.join(posix.dirname(target.repoDir), name) }]));
   for (const { target } of services) {
+    const commandTarget = targets.get(target.name);
     targets.set(target.name, { ...target,
-      executorRepoDir: normalized.targets.find(parent => parent.name === target.name)?.repoDir ?? target.repoDir });
+      autoResourceClasses: commandTarget ? commandTarget.autoResourceClasses : target.autoResourceClasses,
+      autoHostMemoryFloorKiB: commandTarget ? commandTarget.autoHostMemoryFloorKiB : target.autoHostMemoryFloorKiB,
+      hostDiskFloorBytes: commandTarget?.hostDiskFloorBytes ?? target.hostDiskFloorBytes,
+      // Linked worktrees share a Git-based Stack identity and can inherit the
+      // parent checkout's service configuration. Never reuse its destination.
+      repoDir: posix.join(posix.dirname(target.repoDir), name),
+      executorRepoDir: commandTarget?.executorRepoDir ?? target.repoDir });
   }
   return parseDevTargetsConfig({
     version: 3, targets: [...targets.values()],
@@ -85,7 +92,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
     assignment('command_mode', policy.mode),
     assignment('include_local', policy.includeLocal === true ? '1' : '0'),
     assignment('fallback_mode', policy.fallback ?? 'local'),
-    assignment('load_ttl_seconds', Math.max(1, Math.ceil((policy.loadProbeTtlMs ?? 15000) / 1000))),
+    assignment('load_ttl_seconds', Math.max(1, Math.ceil((policy.loadProbeTtlMs ?? DEFAULT_LOAD_PROBE_TTL_MS) / 1000))),
     assignment('unavailable_ttl_seconds', Math.max(1, Math.ceil((policy.unavailableProbeTtlMs ?? 120000) / 1000))),
     assignment('execution_provenance_schema_version', EXECUTION_PROVENANCE_SCHEMA_VERSION),
     assignment('execution_provenance_filename', EXECUTION_PROVENANCE_FILENAME),
@@ -104,6 +111,9 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
       assignment(`${prefix}_cli_home`, target.cliHomeDir),
       assignment(`${prefix}_remote_path`, target.remotePath?.join(':') ?? ''),
       assignment(`${prefix}_automatic`, selectedNames.has(target.name) ? '1' : '0'),
+      assignment(`${prefix}_auto_resource_classes`, target.autoResourceClasses?.join(' ') ?? '*'),
+      assignment(`${prefix}_auto_host_memory_floor_kib`, String(target.autoHostMemoryFloorKiB ?? 0)),
+      assignment(`${prefix}_host_disk_floor_bytes`, String(target.hostDiskFloorBytes ?? 0)),
     );
   });
   return `${lines.join('\n')}\n`;
@@ -125,7 +135,32 @@ async function prepareCommandRepositorySource(repository) {
   }
 }
 
-export async function prepareCommandRepository({ configPath, repoRoot, executorRepoRoot, synchronize = true, env = process.env }) {
+export async function prepareCommandRepository(options) {
+  const { configPath, repoRoot, executorRepoRoot, targetName = '', synchronize = true, env = process.env } = options;
+  const repository = resolve(repoRoot);
+  const { directory, path, outputPath, config } = await withCommandReplicaLifecycle({
+    stackDir: dirname(configPath), sourceDirs: [repository], env,
+  }, () => prepareCommandRepositoryProjection(options));
+  // Removed sibling worktrees are retired off this dispatch's path.
+  if (synchronize) startRemovedCommandRepositoryRetirement({ stackDir: dirname(configPath), executorRepoRoot, env });
+  const syncTargets = targetName ? config.targets.filter(target => target.name === targetName && target.platform === 'posix')
+    : resolveDevTargetServicePlans({ targets: config.targets,
+    policy: resolveDevTargetExecutionPolicy(config), requested: { server: true, expo: true, daemon: true },
+  }).targets.map(plan => plan.target);
+  if (targetName && syncTargets.length === 0) throw new Error(`[dev-targets] unknown POSIX execution target: ${targetName}`);
+  let excludedTargets = [];
+  if (synchronize && syncTargets.length > 0) {
+    const targets = syncTargets;
+    const { prepareDevTargetCommandSync } = await import('./sync_service.mjs');
+    ({ excludedTargets } = await prepareDevTargetCommandSync({
+      stackBaseDir: directory, sourceDir: repository, targets, env,
+      executorSourceDir: resolve(executorRepoRoot), executorStackBaseDir: dirname(configPath),
+    }));
+  }
+  return { path, outputPath, config, excludedTargets };
+}
+
+async function prepareCommandRepositoryProjection({ configPath, repoRoot, executorRepoRoot, env = process.env }) {
   const repository = resolve(repoRoot);
   // Source identity must be checked before creating a replica or state directory.
   const manifest = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
@@ -140,14 +175,19 @@ export async function prepareCommandRepository({ configPath, repoRoot, executorR
     if (error.code === 'ENOENT') return null;
     throw error;
   });
+  const saved = previous ? JSON.parse(previous) : null;
+  const commandExecutionExplicit = saved?.commandExecutionExplicit === true;
   const identity = resolveRepoStackIdentity({ repoRoot: repository,
     stacksStorageRoot: resolveStacksStorageRoot(env), createIfMissing: false });
   const runtime = await loadDevTargetsConfig({ path: join(identity.stackBaseDir, 'dev-targets.json'), env, allowMissing: true });
   const config = resolveCommandRepositoryConfig(parentConfig, {
     repoRoot: repository, executorRepoRoot, runtimeConfig: runtime.config,
-    commandExecution: previous ? JSON.parse(previous).commandExecution : undefined,
+    commandExecution: commandExecutionExplicit ? saved.commandExecution : undefined,
   });
-  const contents = `${JSON.stringify(config, null, 2)}\n`;
+  const contents = `${JSON.stringify({
+    ...config,
+    ...(commandExecutionExplicit ? { commandExecutionExplicit: true } : {}),
+  }, null, 2)}\n`;
   if (previous !== contents) {
     await mkdir(directory, { recursive: true });
     const temporary = `${path}.${process.pid}.tmp`;
@@ -155,19 +195,12 @@ export async function prepareCommandRepository({ configPath, repoRoot, executorR
     await rename(temporary, path);
   }
   const outputPath = join(directory, 'dev-target-exec-v1.sh');
+  // Admission activity, rather than config-content changes, owns idle age.
+  const admittedAt = new Date();
+  await utimes(path, admittedAt, admittedAt);
   await writeNativeExecutionProjection({ configPath: path, outputPath, repoRoot: repository, skipUnchanged: true, env });
   await prepareCommandRepositorySource(repository);
-  // Removed sibling worktrees are retired off this dispatch's path.
-  if (synchronize) startRemovedCommandRepositoryRetirement({ stackDir: dirname(configPath), executorRepoRoot, env });
-  const syncTargets = resolveDevTargetServicePlans({ targets: config.targets,
-    policy: resolveDevTargetExecutionPolicy(config), requested: { server: true, expo: true, daemon: true },
-  }).targets.map(plan => plan.target);
-  if (synchronize && syncTargets.length > 0) {
-    const targets = syncTargets;
-    const { prepareDevTargetCommandSync } = await import('./sync_service.mjs');
-    await prepareDevTargetCommandSync({ stackBaseDir: directory, sourceDir: repository, targets, env });
-  }
-  return { path, outputPath, config };
+  return { directory, path, outputPath, config };
 }
 
 export async function writeNativeExecutionProjection({ configPath, outputPath, repoRoot = '', skipUnchanged = false, env = process.env }) {
@@ -188,7 +221,126 @@ export async function writeNativeExecutionProjection({ configPath, outputPath, r
   await rename(temporary, outputPath);
 }
 
+export async function prepareCommandProtocolExports({
+  repository, executorRepository = fileURLToPath(new URL('../../../../../', import.meta.url)),
+  argv = [], env = process.env, signal,
+}) {
+  repository = resolve(repository);
+  executorRepository = resolve(executorRepository);
+  const packageRoot = join(repository, 'packages/protocol');
+  const generator = join(packageRoot, 'scripts/generate-exports.mjs');
+  if (!existsSync(generator)) return;
+  const prepare = async () => {
+    // Export formats belong to the target checkout, including historical worktrees.
+    signal?.throwIfAborted();
+    const { prepareProtocolExports } = await import(pathToFileURL(generator).href);
+    const { resolveWorkspaceBundlePublicationMode } = await import('../../../../../scripts/workspaces/workspaceBundlePublication.mjs');
+    await prepareProtocolExports({ packageRoot, env, signal, publicationMode: resolveWorkspaceBundlePublicationMode({ argv, env }) });
+    signal?.throwIfAborted();
+  };
+  if (repository === executorRepository || !existsSync(join(repository, 'package.json'))) return await prepare();
+
+  const { inspectBorrowedNodeModulesLink, inspectDependencyInputs, inspectDependencyRefresh,
+    withDependencyConsumption, withDependencyRefreshLock, assertDependenciesReady } = await import('../proc/dependency_refresh.mjs');
+  if (isYarnWorkspace(JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')))) {
+    await assertDependenciesReady({ installDir: repository, env, signal });
+    return await prepare();
+  }
+  const readEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+  const readiness = async installDir => {
+    try {
+      return await inspectDependencyRefresh({ installDir, env: readEnv });
+    } catch (error) {
+      if (error.code !== 'HAPPIER_DEPENDENCIES_BORROWED') throw error;
+      return null;
+    }
+  };
+  // Wait out any temporary tool mount before inspecting a checkout's own tree.
+  const current = await withDependencyConsumption({
+    installDir: repository, env: readEnv, signal, stableCheckout: true,
+  }, async () => {
+    const borrowed = await inspectBorrowedNodeModulesLink(repository);
+    if (borrowed) return { lender: dirname(borrowed) };
+    const installed = await readiness(repository);
+    if (!installed || installed.required) return {};
+    await prepare();
+    return { prepared: true };
+  });
+  if (current.prepared) return;
+
+  const lender = current.lender ?? executorRepository;
+  const { mountInstalledNodeModules, withBuildInputDependencies } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
+  const { withTemporaryDependencyModules } = await import('../proc/temporary_dependency_modules.mjs');
+  const withProtocolTools = async (sourceDir, { replace = false } = {}) => {
+    return await withTemporaryDependencyModules({
+      repoDir: repository, scopeDirs: ['', 'packages/protocol'], replace, signal,
+      // Only mounting needs exclusion from the lender's installer. The finite
+      // build uses publication validation below, as other captured builds do.
+      stage: staging => withDependencyConsumption({
+        installDir: sourceDir, env: readEnv, signal, stableCheckout: true,
+      }, async () => {
+        for (const dir of ['', 'packages/protocol']) {
+          await mountInstalledNodeModules({
+            sourceModules: join(sourceDir, dir, 'node_modules'),
+            targetModules: join(staging, dir, 'node_modules'), excludedNames: ['@happier-dev', '.cache'],
+          });
+        }
+      }),
+    }, async () => {
+      await prepare();
+      return true;
+    });
+  };
+  // Replacement belongs to the target checkout, even while its root modules
+  // link to the executor. Never take the lender's writer turn for this build.
+  const mutation = { installDir: repository, env: readEnv, signal, waitForTemporaryView: true, replacesBorrowedView: true, checkoutLock: true };
+  const compatible = async () => {
+    const installed = await readiness(lender);
+    if (!installed || installed.required) return false;
+    const target = await inspectDependencyInputs({ installDir: repository });
+    return installed.installedIdentity === target.installIdentity;
+  };
+  if (await compatible() && await withDependencyRefreshLock(mutation, () => withBuildInputDependencies({
+    sourceDir: lender, env: readEnv, signal,
+  }, async () => {
+    if (!await compatible()) return false;
+    if (current.lender) {
+      if (await inspectBorrowedNodeModulesLink(repository) !== join(lender, 'node_modules')) return false;
+      await prepare();
+      return true;
+    }
+    const installed = await readiness(repository);
+    if (installed && !installed.required) {
+      await prepare();
+      return true;
+    }
+    return await withProtocolTools(lender);
+  }))) return;
+
+  const { withBasisDependencyInstall } = await import('./basis_dependency_install.mjs');
+  const { readWorkspacePackages } = await import('../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
+  return await withDependencyRefreshLock(mutation, async () => {
+    const installed = await readiness(repository);
+    if (installed && !installed.required) return await prepare();
+    const workspaceDirs = [...(await readWorkspacePackages(repository)).values()]
+      .map(workspace => relative(repository, workspace.root)).filter(Boolean);
+    return await withBasisDependencyInstall({ repoDir: repository, workspaceDirs, env, signal },
+      dir => withProtocolTools(dir, { replace: true }));
+  });
+}
+
 async function main() {
+  if (process.argv[2] === '--prepare-protocol-exports') {
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, cancel);
+    try {
+      await prepareCommandProtocolExports({ repository: process.argv[3], argv: process.argv.slice(4), signal: stop.signal });
+    } finally {
+      for (const signal of ['SIGINT', 'SIGTERM']) process.removeListener(signal, cancel);
+    }
+    return;
+  }
   if (process.argv[2] === '--validate-execution-config') {
     const loaded = await loadDevTargetExecutionConfig();
     process.stdout.write(`${loaded.path}\n`);
@@ -199,8 +351,9 @@ async function main() {
     return;
   }
   if (process.argv[2] === '--prepare-command-repository') {
-    const [configPath, executorRepoRoot, repoRoot] = process.argv.slice(3);
-    await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot });
+    const [configPath, executorRepoRoot, repoRoot, targetName = ''] = process.argv.slice(3);
+    const { excludedTargets } = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, targetName });
+    process.stdout.write(`${excludedTargets.join(' ')}\n`);
     return;
   }
   if (process.argv[2] === '--write-command-policy') {

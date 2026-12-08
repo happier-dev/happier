@@ -1,20 +1,26 @@
+import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import {
   redactBugReportSensitiveText,
   trimBugReportTextToMaxBytes,
 } from '@happier-dev/plugin-sdk';
-import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
+import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PI_PROVIDER_ID } from '../../providerBinding.js';
 
 const PI_PROVIDER_TOKEN_PATTERN = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{12,}\b/gu;
 const HAPPIER_BROKER_BRIDGE_RETRYABLE_STATUS_PATTERN =
   /\bhappier_broker_bridge_status_5\d\d\b/iu;
 const SAFE_PROVIDER_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 const SAFE_PROVIDER_IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$/u;
+const PI_RESPONSES_STATUS_PATTERN = new RegExp(
+  String.raw`^\s*(?:OpenAI|${PI_PROVIDER_ID}) API error \(([1-5]\d{2})\):`, 'u',
+);
 
 export type PiProviderFailureDiagnostic = Readonly<{
   classification: 'pi_provider_failure';
   code: string;
   sanitizedPreview: string;
   piRetryable: boolean;
+  failureCause?: ReturnType<typeof projectSessionRuntimeFailureCause>;
 }>;
 
 export type PiProviderFailureLogEvidence = Readonly<{
@@ -132,9 +138,10 @@ function parseProviderError(value: string): Readonly<Record<string, unknown>> | 
 }
 
 function readLeadingHttpStatus(value: string): number | null {
-  const match = /^\s*([1-5]\d{2})\s*:?(?:\s|\{)/u.exec(value);
-  if (!match?.[1]) return null;
-  return Number(match[1]);
+  // Pi 1.x uses the configured provider ID for the HTTP status envelope.
+  const responses = PI_RESPONSES_STATUS_PATTERN.exec(value);
+  const leading = responses ?? /^\s*(?:OAuth refresh failed for [^:\r\n]+:\s*)?([1-5]\d{2})\s*:?(?:\s|\{)/u.exec(value);
+  return leading?.[1] ? Number(leading[1]) : null;
 }
 
 function isRetryablePiProviderFailure(params: Readonly<{
@@ -145,7 +152,6 @@ function isRetryablePiProviderFailure(params: Readonly<{
   const limitEvidence = classifyProviderLimitEvidence(params.evidence);
   return hasProviderTimeoutEvidence(params.code, params.message)
     || hasRetryableHappierBrokerBridgeEvidence(params.code, params.message)
-    || limitEvidence.piRetryable === true
     || (
       limitEvidence.confidence === 'high'
       && (limitEvidence.category === 'capacity' || limitEvidence.category === 'rate_limit')
@@ -170,10 +176,12 @@ function readProviderFailureFields(
   ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
   const parsed = raw ? parseProviderError(raw) : null;
   const parsedError = isRecord(parsed?.error) ? parsed.error : null;
+  const vendorFacts = readProviderErrorDiagnosticFacts(parsed);
   const nestedError = isRecord(record.error) ? record.error : null;
   const nestedData = isRecord(record.data) ? record.data : null;
   return Object.freeze({
     code: [
+      vendorFacts.code,
       parsedError?.code,
       parsed?.code,
       record.code,
@@ -194,8 +202,25 @@ function readProviderFailureFields(
       raw,
     ].map(sanitizeText).find((value): value is string => value !== null) ?? null,
     parsed,
-    httpStatus: raw ? readLeadingHttpStatus(raw) : null,
+    httpStatus: (raw ? readLeadingHttpStatus(raw) : null)
+      ?? vendorFacts.httpStatus ?? null,
   });
+}
+
+function projectDecodedProviderFailureCause(
+  record: Readonly<Record<string, unknown>>,
+  fields: ReturnType<typeof readProviderFailureFields>,
+  phase: 'turn' | 'turn_start',
+  retryable: boolean,
+) {
+  // Project the decoded code/status, never the provider body or prompt echo.
+  const evidence = {
+    ...record,
+    code: fields.code,
+    ...(fields.httpStatus === null ? {} : { status: fields.httpStatus }),
+  };
+  return projectProviderSessionFailureCause(evidence, phase, { ...fields, retryable })
+    ?? projectSessionRuntimeFailureCause(evidence, phase, 'agent.turn');
 }
 
 export function readPiProviderFailureDiagnostic(
@@ -217,15 +242,13 @@ export function readPiProviderFailureDiagnostic(
   const retryEvidence = fields.parsed
     ? { ...record, ...fields.parsed, ...(fields.httpStatus === null ? {} : { status: fields.httpStatus }) }
     : record;
+  const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, evidence: retryEvidence });
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,
     sanitizedPreview,
-    piRetryable: isRetryablePiProviderFailure({
-      code,
-      message: fields.message,
-      evidence: retryEvidence,
-    }),
+    failureCause: projectDecodedProviderFailureCause(record, fields, 'turn', piRetryable),
+    piRetryable,
   });
 }
 
@@ -233,24 +256,25 @@ export function readPiPromptRejectionDiagnostic(
   value: unknown,
 ): PiProviderFailureDiagnostic {
   const raw = value instanceof Error ? value.message : typeof value === 'string' ? value : '';
-  const parsed = parseProviderError(raw);
+  const fields = readProviderFailureFields({ errorMessage: raw }, null);
+  const parsed = fields.parsed;
   const parsedError = isRecord(parsed?.error) ? parsed.error : null;
-  const code = normalizeCode(parsedError?.code)
-    ?? normalizeCode(parsed?.code)
-    ?? 'pi_provider_session_error';
+  const code = fields.code ?? 'pi_provider_session_error';
   const parsedMessage = sanitizeText(parsedError?.message ?? parsed?.message);
   const rawMessage = /^provider session failed$/iu.test(raw.trim()) ? null : sanitizeText(raw);
   const message = parsedMessage ?? rawMessage;
-  const httpStatus = readLeadingHttpStatus(raw);
+  const httpStatus = fields.httpStatus;
   const retryEvidence = parsed
     ? { ...parsed, ...(httpStatus === null ? {} : { status: httpStatus }) }
     : { ...(httpStatus === null ? {} : { status: httpStatus }), message: raw };
+  const piRetryable = isRetryablePiProviderFailure({ code, message, evidence: retryEvidence });
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,
+    failureCause: projectDecodedProviderFailureCause(isRecord(value) ? value : {}, fields, 'turn_start', piRetryable),
     sanitizedPreview: message
       ? `Pi provider rejected the prompt before acceptance: ${message}`
       : 'Pi provider rejected the prompt before acceptance without details',
-    piRetryable: isRetryablePiProviderFailure({ code, message, evidence: retryEvidence }),
+    piRetryable,
   });
 }

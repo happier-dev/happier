@@ -1,12 +1,100 @@
 import { describe, expect, it } from 'vitest';
 import { createWorkflowDiscussionRoundFixture as fixture } from '../../../testkit/workflowDiscussionRound.js';
+import { ReviewCommentListActionRequestV1Schema } from '../../reviews/comments/actions.js';
+import { isWorkflowSessionScopeTargetV1 } from '../../workflows/workflowSessionScopeV1.js';
 import { WorkflowDiscussionRoundProjectResultV1Schema } from '../../workflows/workflowDiscussionRoundV1.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
+import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 
 const runId = '11111111-1111-4111-8111-111111111111';
 const participantCount = process.env.HAPPIER_WORKFLOW_SCALE_MEASUREMENT === '1' ? 500 : 24;
 
 describe('Discussion round projection demand', () => {
+  it.each(['frame', 'descendants'] as const)('preserves a typed storage refusal while reading %s', async stage => {
+    const f = await fixture('projector-in-if');
+    const round = f.rounds[2]!;
+    // The CLI Workflow port normalizes storage exceptions into returned failures.
+    // Keep that real projection between the storage boundary and scope reader.
+    const executor = createActionExecutor({ ...f.deps, workflowAction: async args => {
+      try { return await f.deps.workflowAction(args); }
+      catch (error) { return normalizeWorkflowActionThrownError(error, undefined, false, args.actionId); }
+    } } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('workflow.discussion.round.project',
+      { collections: ['speakers'], preparationBlockId: 'context' }, f.context(round.complete)))
+      .resolves.toMatchObject({ ok: true });
+    f.failStorage(operation => {
+      if (stage === 'frame' ? operation.operation === 'get'
+        : operation.operation === 'invocations.list' && operation.parentRecordIds?.includes(round.collection)) {
+        throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied',
+          response: { status: 403, data: { error: 'run_access_denied' } } });
+      }
+    });
+    await expect(executor.execute('workflow.discussion.round.project',
+      { collections: ['speakers'], preparationBlockId: 'context' }, f.context(round.complete)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied',
+        failureCause: { errorCode: 'run_access_denied', httpStatus: 403,
+          phase: stage === 'frame' ? 'workflow.run.get' : 'workflow.run.invocations.list' } });
+  });
+
+  it('preserves a Session read failure instead of claiming the admitted review scope is missing', async () => {
+    const f = await fixture('projector-in-if', 2, 'review');
+    const executor = createActionExecutor({ ...f.deps,
+      resolveSessionReference: async () => { throw createActionExecuteFailureError({
+        ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }); },
+      reviewCommentAction: async () => { throw new Error('review_must_not_dispatch'); },
+    } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('reviews.comments.list', { sessionId: f.address.sessionId }, f.context(f.rounds[2]!.complete)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable', failureCause: { errorCode: 'target_unavailable' } });
+  });
+
+  it('keeps an untyped Session read exception distinct from a target refusal', async () => {
+    const f = await fixture('projector-in-if', 2, 'review');
+    const executor = createActionExecutor({ ...f.deps,
+      resolveSessionReference: async () => { throw Object.assign(new Error('private failure'), { code: 'vendor_private_code' }); },
+      reviewCommentAction: async () => { throw new Error('review_must_not_dispatch'); },
+    } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('reviews.comments.list', { sessionId: f.address.sessionId }, f.context(f.rounds[2]!.complete)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'action_failed' });
+  });
+
+  it('carries one host-admitted Workflow Session scope through review dispatch and refreshes it for the next Action', async () => {
+    const f = await fixture('projector-in-if', 2, 'review');
+    let sessionReads = 0;
+    const scopes: unknown[] = [];
+    const executor = createActionExecutor({ ...f.deps,
+      resolveSessionReference: async ({ sessionId }: Parameters<NonNullable<ActionExecutorDeps['resolveSessionReference']>>[0]) => {
+        sessionReads += 1;
+        return sessionId ? { kind: 'unique', address: { ...f.address, sessionId } } : { kind: 'none' };
+      },
+      // Model the Home review transport. It enforces the scope projected by the
+      // executor, as covered by the composed Home review-scope test.
+      reviewCommentAction: async ({ input, reviewCommentPrincipal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
+        const { sessionId } = ReviewCommentListActionRequestV1Schema.parse(input);
+        const scope = reviewCommentPrincipal?.workflowScope;
+        if (!isWorkflowSessionScopeTargetV1({ scope, sessionId })) {
+          return { ok: false, errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' };
+        }
+        scopes.push(scope);
+        return { items: [], cursor: null };
+      },
+    } as unknown as ActionExecutorDeps);
+    const context = f.context(f.rounds[2]!.complete);
+    for (let request = 0; request < 2; request += 1) {
+      expect(await executor.execute('reviews.comments.list', { sessionId: f.address.sessionId }, context))
+        .toMatchObject({ ok: true, result: { items: [] } });
+      expect(sessionReads).toBe(request + 1);
+      expect(scopes.at(-1)).toMatchObject({ actionRequestId: context.actionRequestId, sessions: [f.address] });
+    }
+    expect(await executor.execute('reviews.comments.list', { sessionId: 'unrelated-session' }, context))
+      .toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
+    expect(scopes).toHaveLength(2);
+    f.miswire();
+    expect(await executor.execute('reviews.comments.list', { sessionId: f.address.sessionId }, context))
+      .toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
+    expect(scopes).toHaveLength(2);
+  });
   it('keeps an original-parent failed descendant retryable', async () => {
     const f = await fixture('projector-in-if');
     await expect(f.retry(f.rounds[2]!.complete)).resolves.toEqual(expect.any(String));
@@ -269,6 +357,7 @@ describe('Discussion round projection demand', () => {
     const result = await f.executor.execute('workflow.discussion.round.project', { collections: ['speakers'], phase: 'prepare',
       rosterInput: 'participants', previousProjectionBlockId: 'outcomes' }, f.context(f.rounds[2]!.prepare));
     expect(result, JSON.stringify({ result, cost: f.cost })).toMatchObject({ ok: true, result: { hasNext: true, nextParticipants: expect.any(Array), throughSeq: 2 } });
+    console.info('PERF-FIN-RT prepare cost', JSON.stringify(f.cost));
     expect(f.cost.historyPages).toBe(0);
     expect(f.cost.envelopes).toBeLessThan(12);
   });
@@ -281,6 +370,7 @@ describe('Discussion round projection demand', () => {
     if (!result.ok) throw new Error('Projection unavailable');
     const projected = WorkflowDiscussionRoundProjectResultV1Schema.parse(result.result);
     expect(projected.outcomeReferences).toHaveLength(participantCount);
+    console.info('PERF-FIN-RT complete cost', JSON.stringify(f.cost));
     expect(f.cost.historyPages).toBe(0);
     expect(f.cost.envelopes).toBeLessThan(2 * participantCount + 10);
     expect(f.cost.requests).toBeLessThan(20);

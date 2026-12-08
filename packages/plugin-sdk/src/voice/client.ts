@@ -1,4 +1,7 @@
 /** @moduleRealm client */
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
     AgentSessionRealtimeAvailability,
     AgentSessionRealtimeStartInput,
@@ -19,8 +22,6 @@ export type { VoiceGuidanceAvailability } from '@happier-dev/protocol/actions/ac
 export type {
     VoiceConversationCapabilities,
     VoiceConversationProviderRole,
-    VoiceConversationToolCapabilities,
-    VoiceConversationToolEffectCalls,
 } from '@happier-dev/protocol/plugins/contributions/voice';
 import type {
     VoiceRealtimeJsonValue,
@@ -30,10 +31,23 @@ import type {
     VoiceTranscriptLadderMapper,
 } from '@happier-dev/protocol/voice/realtime';
 import { createVoiceTranscriptLadderMapper as canonicalCreateVoiceTranscriptLadderMapper } from '@happier-dev/protocol/voice/realtime/transcriptLadder';
-import { VoiceRealtimeJsonValueSchema as canonicalVoiceRealtimeJsonValueSchema, VoiceRealtimeToolCallV1Schema as canonicalVoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema as canonicalVoiceRealtimeToolResultV1Schema, VoiceTranscriptCanonicalEventV1Schema as canonicalVoiceTranscriptCanonicalEventV1Schema } from '@happier-dev/protocol/voice/realtime/events';
+import { projectVoiceRealtimeToolResultOutput as canonicalProjectVoiceRealtimeToolResultOutput, VoiceRealtimeJsonValueSchema as canonicalVoiceRealtimeJsonValueSchema, VoiceRealtimeToolCallV1Schema as canonicalVoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema as canonicalVoiceRealtimeToolResultV1Schema, VoiceTranscriptCanonicalEventV1Schema as canonicalVoiceTranscriptCanonicalEventV1Schema } from '@happier-dev/protocol/voice/realtime/events';
 import { HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE as canonicalHappierVoiceBindingNonceDynamicVariable, HAPPIER_VOICE_LEASE_ID_DYNAMIC_VARIABLE as canonicalHappierVoiceLeaseIdDynamicVariable } from '@happier-dev/protocol/voice/sessionBinding';
 import type { VoiceCredentialAccess, VoiceSchema } from './contracts.js';
 import { projectProtocolValue } from '../protocol/projectProtocolValue.js';
+import { normalizeVoiceFailureCode as canonicalNormalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
+import {
+    describeVoiceToolJsonArguments as canonicalDescribeVoiceToolJsonArguments,
+    decodeVoiceToolJsonArguments as canonicalDecodeVoiceToolJsonArguments,
+} from '@happier-dev/protocol/voice/realtime/toolArguments';
+
+export const describeVoiceToolJsonArguments: (schema: Readonly<Record<string, unknown>>) => string =
+    /* @__PURE__ */ projectProtocolValue(canonicalDescribeVoiceToolJsonArguments);
+export const decodeVoiceToolJsonArguments: (parameters: unknown) => unknown =
+    /* @__PURE__ */ projectProtocolValue(canonicalDecodeVoiceToolJsonArguments);
+
+export const normalizeVoiceFailureCode: (value: unknown) => string | null =
+    /* @__PURE__ */ projectProtocolValue(canonicalNormalizeVoiceFailureCode);
 
 export const describeActionForVoiceTool: (
     spec: Pick<ActionSpec, 'title' | 'description' | 'inputHints'>,
@@ -84,6 +98,10 @@ export const VoiceRealtimeJsonValueSchema: VoiceSchema<VoiceRealtimeJsonValue> =
 export const VoiceRealtimeToolCallV1Schema: VoiceSchema<VoiceRealtimeToolCall> = canonicalVoiceRealtimeToolCallV1Schema;
 export const VoiceRealtimeToolResultV1Schema: VoiceSchema<VoiceRealtimeToolResult> = canonicalVoiceRealtimeToolResultV1Schema;
 
+/** Project an already-redacted host result into the provider's tool-output JSON. */
+export const projectVoiceRealtimeToolResultOutput: (result: VoiceRealtimeToolResult) => VoiceRealtimeJsonValue =
+    /* @__PURE__ */ projectProtocolValue(canonicalProjectVoiceRealtimeToolResultOutput);
+
 export type {
     VoiceClientAuthArtifact,
 } from '@happier-dev/protocol/voice/providerOperations';
@@ -126,6 +144,19 @@ export type VoiceRealtimeConnectionCloseReason = Readonly<{
     detail?: string;
 }>;
 export type VoiceOutputInterruptionResolution = 'false_alarm' | 'confirmed';
+/** A natural audible drain is distinct from clear, interruption and teardown. */
+export type VoiceOutputDrainResult = 'completed' | 'cancelled';
+/** Capture before requesting host speech, so earlier clear/mute cannot look like a natural drain. */
+export type VoiceOutputPlayback = Readonly<{
+    waitForDrain(signal: AbortSignal): Promise<VoiceOutputDrainResult>;
+}>;
+export type VoiceHostTextPlayback = (input: Readonly<{
+    text: string;
+    signal: AbortSignal;
+}>) => Promise<
+    | Readonly<{ status: 'completed' | 'cancelled' }>
+    | Readonly<{ status: 'unavailable'; code: 'host_text_playback_unavailable' }>
+>;
 /**
  * Host-owned audio-focus policy for one connection's provider-neutral output.
  * `suspended` keeps the connection and attempt alive while making its output
@@ -227,7 +258,9 @@ export type VoiceConnectionMediaHost = Readonly<{
         connection: VoiceRealtimeConnection;
         enqueueOutput(base64Pcm16Le: string): boolean;
         clearOutput(): void;
-        waitForOutputDrain(signal: AbortSignal): Promise<void>;
+        /** Older media hosts return void, which is never proof of completion. */
+        waitForOutputDrain(signal: AbortSignal): Promise<VoiceOutputDrainResult | void>;
+        captureOutputPlayback?(): VoiceOutputPlayback;
     }>;
 }>;
 
@@ -265,7 +298,7 @@ export type VoiceMicrophoneMode = 'host_webrtc' | 'host_pcm' | 'provider_managed
 
 export type VoiceRealtimePreflight =
     | Readonly<{ kind: 'ready' }>
-    | Readonly<{ kind: 'declined'; code: string }>
+    | Readonly<{ kind: 'declined'; code: string; failureCause?: ActionFailureCauseV1 | NonNullable<SessionRuntimeIssueV1['failureCause']> }>
     | Readonly<{ kind: 'aborted' }>;
 
 export type VoiceRealtimePreparation =
@@ -274,26 +307,19 @@ export type VoiceRealtimePreparation =
         session: Readonly<{
             config: VoiceRealtimeJsonValue;
             safeMetadata: VoiceRealtimeJsonValue;
+            /** A direct-media attempt may select a different host capture transport during admission. */
+            microphoneMode?: 'host_webrtc' | 'host_pcm';
             /**
              * The startup config already carries the request's initial context.
              * The host skips its post-connect context update for this carrier;
              * omission retains host delivery. Later context updates are unchanged.
              */
             initialContextDelivery?: 'prepared';
-            /**
-             * Exact-call replay custody for this prepared provider carrier.
-             *
-             * `stable_ids` is valid only when this concrete session can accept
-             * a previously settled result under its original response and call
-             * identifiers after reconnect. Omission is fail-closed and has the
-             * same meaning as `none`.
-             */
-            toolResultReplay?: 'none' | 'stable_ids';
             /** This admitted carrier requires an explicit input commit rather than automatic VAD. */
             inputCommitRequired?: boolean;
         }>;
     }>
-    | Readonly<{ kind: 'declined'; code: string }>
+    | Readonly<{ kind: 'declined'; code: string; failureCause?: ActionFailureCauseV1 | NonNullable<SessionRuntimeIssueV1['failureCause']> }>
     | Readonly<{ kind: 'aborted' }>;
 
 export type VoiceTurnControlAction =
@@ -303,7 +329,6 @@ export type VoiceTurnControlAction =
     | 'commit_input'
     | 'stop_session'
     | 'resume_session'
-    | 'replay_session'
     | 'send_exact_message';
 
 export type VoiceRealtimeCanonicalEvent =
@@ -314,18 +339,36 @@ export type VoiceRealtimeCanonicalEvent =
             | 'rate_limited'
             | 'provider_response_invalid'
             | 'voice_session_expired'
+            | import('@happier-dev/protocol/voice/hostedVoice').HostedVoiceConversationStopCause
             | 'voice_transcription_failed'
+            | 'voice_tool_result_delivery_unrecoverable'
+            | 'voice_service_unavailable'
+            | 'voice_provider_agent_unavailable'
             | 'voice_response_incomplete';
+        /** Content-free provider diagnostic code; never a message or payload. */
+        providerCode?: string;
+        /** Producer-projected content-free cause; never vendor messages or tool output. */
+        failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1;
+        /** End the host attempt and offer recovery, even if the provider socket remains usable. */
         terminal: boolean;
     }>
     | Readonly<{ type: 'input_speech_started' }>
     | Readonly<{ type: 'input_speech_stopped' }>
+    | Readonly<{ type: 'input_audio_committed'; itemId: string }>
+    | Readonly<{
+        type: 'input_transcript_finished';
+        /** Audio-commit correlation, absent when the SDK exposes only a finished microphone turn. */
+        itemId?: string;
+    }>
+    | Readonly<{ type: 'response_created'; responseId: string }>
+    | Readonly<{ type: 'response_finished'; responseId: string }>
     | Readonly<{ type: 'assistant_output_started'; itemId?: string }>
     | Readonly<{ type: 'assistant_output_stopped' }>
     | Readonly<{ type: 'transcript'; event: VoiceTranscriptCanonicalEvent }>
     | Readonly<{
         type: 'tool_calls';
-        responseId: string;
+        /** Independent response identity; omitted when the vendor exposes only call identities. */
+        responseId?: string;
         calls: readonly VoiceRealtimeToolCall[];
     }>;
 
@@ -351,7 +394,7 @@ export type VoiceClientToolDefinition = Readonly<{
      * Effectful Action definitions reject here because a direct callback has no
      * stable response/call identity. Providers deliver those through canonical
      * `tool_calls`, where the host barrier owns authorization, settlement,
-     * cancellation, and replay custody.
+     * cancellation, and deduplication under the actual tool-call id.
      */
     execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue>;
 }>;
@@ -385,6 +428,11 @@ export type VoiceHostedConversationService = Readonly<{
             leaseId: string;
             bindingNonce: string;
             expiresAtMs: number;
+            /** The endpoint selected by hosted admission when the lease uses WebSocket PCM. */
+            endpointUrl?: string;
+            purpose?: HostedVoicePurpose;
+            /** Seconds reserved by hosted admission when reported by the server. */
+            reservedSeconds?: number;
         }>
         | Readonly<{
             allowed: false;
@@ -437,6 +485,12 @@ export type RealtimeVoiceProviderProtocol = Readonly<{
         platform: VoiceRuntimePlatform;
         providerConfig: VoiceRealtimeJsonValue;
         credentials: VoiceCredentialAccess<'prepare'>;
+        /** Resolves a selected custom Provider connection in the current Account. Preparation owns any admitted result. */
+        providerConnections?: Readonly<{
+            resolveBearer(input: Readonly<{ connectionId: string; protocol: string }>): Promise<Readonly<
+                { kind: 'ready'; baseUrl: string; bearer: string } | { kind: 'declined'; code: string }
+            >>;
+        }>;
         /** Host-composed standalone policy. Attached Agent sessions own their native prompt. */
         attemptPolicy?: VoiceRealtimeAttemptPolicy;
         providerConversation: VoiceProviderConversationService | null;
@@ -502,14 +556,18 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
         signal: AbortSignal;
         execution: VoiceProviderExecutionAuthority;
         credentials: VoiceCredentialAccess<'connection'>;
+        /** Notify immediately before provider-owned greeting or host-readback input opens a response. */
+        onSyntheticResponseRequested?: () => void;
     }>): Promise<VoiceRealtimeConnection>;
     encodeToolResults(results: readonly VoiceRealtimeToolResult[]): readonly VoiceRealtimeJsonValue[];
     encodeToolContinuation(responseId: string): VoiceRealtimeJsonValue;
     beforeToolContinuation?(responseId: string, signal: AbortSignal): Promise<void>;
+    /** Verbatim host text; completed means this utterance actually finished playing. */
+    playHostText?: VoiceHostTextPlayback;
     beforeInterrupt?(): Promise<void> | void;
     forgetProviderConversation?(): Promise<void>;
     dispose?(): Promise<void> | void;
-    encodePostCancelControls?(): readonly VoiceRealtimeJsonValue[];
+    encodePostCancelControls?(playback?: Readonly<{ itemId: string; playedMs: number }>): readonly VoiceRealtimeJsonValue[];
     encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
     encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
     /**

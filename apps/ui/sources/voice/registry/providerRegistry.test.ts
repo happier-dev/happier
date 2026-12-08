@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VoiceProviderContributionSchema } from '@happier-dev/protocol';
+import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 
 import {
   createVoiceProviderRegistry,
@@ -77,7 +77,7 @@ describe('voice provider registry', () => {
     const declaration = VoiceProviderContributionSchema.parse({
       id: 'voice', title: 'Fixture voice', kind: 'conversation', roles: ['realtime_conversation'], platforms: ['web'],
       ...(description ? { description } : {}),
-      capabilities: { turn: { cancelResponse: false, bargeIn: false }, tools: { effectCalls: 'none' } },
+      capabilities: { turn: { cancelResponse: false, bargeIn: false },  },
       client: { artifactId: 'voice', exportName: 'activate' },
     });
     const registry = createVoiceProviderRegistry({
@@ -119,7 +119,7 @@ describe('voice provider registry', () => {
     const declaration = VoiceProviderContributionSchema.parse({
       id: 'conversation', title: 'Installed service', kind: 'conversation',
       mark: { kind: 'icon', name: 'waveform' }, roles: ['realtime_conversation'], platforms: ['web'],
-      capabilities: { turn: { cancelResponse: true, bargeIn: true }, tools: { effectCalls: 'none' } },
+      capabilities: { turn: { cancelResponse: true, bargeIn: true },  },
       client: { artifactId: 'voice', exportName: 'activate' },
     });
     expect(projectVoiceProviderDeclarationRegistryBase({ declaration, providerSettings: null }).mark)
@@ -206,6 +206,17 @@ describe('voice provider registry', () => {
     });
   });
 
+  it('requires a Provider connection in OpenAI Custom Realtime only', () => {
+    const openAi = createDefaultVoiceProviderRegistry().get('happier.voice.openai/realtime-openai')!;
+    const defaults = openAi.providerSettings!.defaultConfig;
+    const readiness = (billingMode: 'byo' | 'custom', providerConnectionId: string) =>
+      projectVoiceProviderSettings(openAi, { schemaVersion: 1, config: { ...defaults, billingMode, providerConnectionId } });
+
+    expect(readiness('byo', '').status).toBe('ready');
+    expect(readiness('custom', 'selected-connection').status).toBe('ready');
+    expect(readiness('custom', '').status).toBe('missing_required_setting');
+  });
+
   it('uses a bundled public settings declaration as the current projection owner', () => {
     const registry = createVoiceProviderRegistry({
       bundledContributions: [{
@@ -219,7 +230,7 @@ describe('voice provider registry', () => {
           platforms: ['web'],
           capabilities: {
             turn: { cancelResponse: false, bargeIn: false },
-            tools: { effectCalls: 'none' },
+
           },
           settings: {
             schemaVersion: 2,
@@ -334,6 +345,11 @@ describe('voice provider registry', () => {
       savedSecret: { status: 'missing' as const },
     };
 
+    expect(projectVoiceProviderCredentialReadiness(entry, null, {
+      sourceSelection: readyContext.sourceSelection,
+      savedSecret: { status: 'unknown' },
+    })).toEqual({ status: 'unknown', detailKey: 'voice.readiness.credential_unknown' });
+
     expect(projectVoiceProviderCredentialReadiness(
       entry,
       null,
@@ -383,7 +399,6 @@ describe('voice provider registry', () => {
       source: { kind: 'bundled', pluginId: 'happier.voice.elevenlabs' },
       roles: expect.arrayContaining(['realtime_conversation', 'turn_control']),
       requirementsByMode: {
-        happier: [],
         byo: ['credential'],
       },
     });
@@ -405,13 +420,7 @@ describe('voice provider registry', () => {
         agentId: 'agent_1',
       },
     })).toMatchObject({ status: 'ready', modeId: 'byo' });
-    expect(elevenLabs?.projectSettings?.({
-      schemaVersion: 2,
-      config: {
-        ...elevenLabsDefaults,
-        billingMode: 'happier',
-      },
-    })).toMatchObject({ status: 'ready', modeId: 'happier' });
+    expect(elevenLabs?.presentation?.selectionOptions?.map((option) => option.modeId)).toEqual(['byo']);
     expect(elevenLabs?.projectSettings?.({
       schemaVersion: 2,
       config: {
@@ -499,7 +508,8 @@ describe('voice provider registry', () => {
     const services = registry.list().filter((entry): entry is Exclude<VoiceProviderRegistryEntry, { kind: 'voice.turn-support.v1' }> => entry.kind !== 'voice.turn-support.v1' && entry.source.kind === 'bundled');
     const settings = { providerId: 'happier.voice.openai/realtime-openai', providers: {} };
     const discoveryRows = projectVoiceProviderSelectionRows(settings, registry);
-    expect(discoveryRows).toHaveLength(6);
+    expect(discoveryRows.filter((row) => row.providerId === settings.providerId).map((row) => row.modeId))
+      .toEqual(['byo', 'custom']);
     const token = Object.freeze({});
     try {
       for (const service of services) {
@@ -584,6 +594,24 @@ describe('voice provider registry', () => {
         pluginId: 'happier.voice.elevenlabs',
       });
       expect(registry.list().filter((entry) => entry.providerId === admittedProviderId)).toHaveLength(1);
+    } finally {
+      removeExternalVoiceProviderRegistration(token);
+    }
+  });
+
+  it('keeps an admitted conversation selectable before its executable is demanded', () => {
+    const registry = createDefaultVoiceProviderRegistry();
+    const providerId = 'happier.voice.openai/realtime-openai';
+    const descriptor = registry.get(providerId);
+    if (!descriptor) throw new Error('missing bundled conversation descriptor');
+    const token = Object.freeze({});
+    try {
+      replaceExternalVoiceProviderProjectionAuthority(null, token, new Map([[providerId, 'cold-openai']]),
+        [], [descriptor]);
+      expect(registry.get(providerId)).toBe(descriptor);
+      expect(registry.get('happier.voice.xai/realtime-xai')).toBeNull();
+      expect(registry.list().filter(entry => entry.kind === 'voice.conversation-provider.v1'
+        && entry.source.kind !== 'built_in')).toEqual([descriptor]);
     } finally {
       removeExternalVoiceProviderRegistration(token);
     }

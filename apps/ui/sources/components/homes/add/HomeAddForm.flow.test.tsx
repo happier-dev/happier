@@ -1,0 +1,247 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { renderScreen } from '@/dev/testkit';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { AuthProvider } from '@/auth/context/AuthContext';
+import type { CustomModalChromeConfig } from '@/modal/types';
+
+const { network } = vi.hoisted(() => ({ network: { fetch: vi.fn() } }));
+installTokenStorageWebPlatformMocks();
+vi.mock(
+  'expo-router',
+  async () =>
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+);
+// The Home's HTTP answers are the system boundary; the flow, the connect owner and the sign-in pane are real.
+vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/system/runtimeFetch')>()),
+  runtimeFetch: network.fetch,
+}));
+
+// Collect the real owner graph before the behavior test deadline starts.
+await import('./HomeAddForm');
+
+function answerAsHome(url: string) {
+  const base = createRootLayoutFeaturesResponse();
+  const features = createRootLayoutFeaturesResponse({
+    capabilities: {
+      server: { canonicalServerUrl: url },
+      serverIdentity: { serverIdentityId: 'srv_sheet_home' },
+      auth: {
+        ...base.capabilities.auth,
+        methods: [
+          {
+            id: 'key_challenge',
+            actions: [{ id: 'login', enabled: true, mode: 'keyed' }],
+          },
+        ],
+        keyChallenge: { v2: true },
+      },
+    },
+  });
+  network.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path.endsWith('/health')) return new Response('{}', { status: 200 });
+    if (path.endsWith('/v1/features'))
+      return new Response(JSON.stringify(features), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    return new Response('{}', { status: 404 });
+  });
+}
+
+type Card = Extract<CustomModalChromeConfig, { kind: 'card' }>;
+
+/** The footer primary's label, read from the button that carries the sheet's primary test id. */
+function primaryTitle(screen: Awaited<ReturnType<typeof renderScreen>>): unknown {
+  return screen.findAllByTestId('add-home-sheet.primary').find((node) => typeof node.props.title === 'string')?.props.title;
+}
+
+describe('Add a Home as a flow sheet', () => {
+  afterEach(async () => {
+    network.fetch.mockReset();
+    vi.unstubAllGlobals();
+    (
+      await import('@/sync/domains/server/serverProfiles')
+    ).resetServerProfilesRuntimeForTests();
+  });
+
+  it('asks where the Home lives with the paths as choice rows, the chosen one holding its pane and its primary in the footer', async () => {
+    vi.stubGlobal('location', { protocol: 'https:' });
+    vi.stubGlobal('fetch', network.fetch);
+    answerAsHome('https://sheet-home.example.test');
+    const chromes: Card[] = [];
+    const onClose = vi.fn();
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(
+      <AuthProvider initialCredentials={null}>
+        <ModalChromeHost
+          onChrome={(chrome) => {
+            if (chrome?.kind === 'card') chromes.push(chrome);
+          }}
+        >
+          {(setChrome) => (
+            <HomeAddForm
+              layout="flow"
+              testID="add-home-sheet"
+              setChrome={setChrome}
+              initialPath="direct"
+              initialAddress="https://sheet-home.example.test"
+              onClose={onClose}
+            />
+          )}
+        </ModalChromeHost>
+      </AuthProvider>,
+    );
+
+    // Where: the question head with the flow's dots, no Back, every path a row; the chosen row holds its pane.
+    const where = chromes.at(-1)!;
+    expect(where).toMatchObject({
+      header: 'question',
+      screenKey: 'where',
+      title: 'Where should this Home live?',
+    });
+    expect(where.headerTop).toBeTruthy();
+    expect(where.back).toBeUndefined();
+    expect(screen.findByTestId('add-home-sheet.choice:direct')).not.toBeNull();
+    expect(
+      screen.findByTestId('add-home-sheet.choice:other_service'),
+    ).not.toBeNull();
+    expect(
+      screen.findByTestId('already-use-happier.pane.direct'),
+    ).not.toBeNull();
+    // The pane's Connect is the sheet's one primary, not a button beside the field.
+    expect(screen.findByTestId('already-use-happier.home-connect')).toBeNull();
+
+    await screen.pressByTestIdAsync('add-home-sheet.primary');
+    await vi.waitFor(() =>
+      expect(
+        screen.findByTestId('already-use-happier.pane.home-sign-in'),
+      ).not.toBeNull(),
+    );
+    // Sign in (lab home-signin-1204 layout A): the third dot, the step's question, the Home's ways as choice rows with
+    // the chosen one's form in place, and that form's submit as the sheet's one primary beside Back.
+    await vi.waitFor(() =>
+      expect(screen.findByTestId('restore-manual-secret-input')).not.toBeNull(),
+    );
+    const signIn = chromes.at(-1)!;
+    expect(signIn).toMatchObject({
+      header: 'question',
+      screenKey: 'sign_in',
+      subtitle: 'Use an account you already have there, or make a new one.',
+    });
+    // The Home answered with no name: the question names it as "this Home", never by its raw address.
+    expect(signIn.title).toBe('How will you sign in to this Home?');
+    expect(screen.findByTestId('add-home-sheet.choice:direct')).toBeNull();
+    expect(screen.findByTestId('already-use-happier.another-way')).toBeNull();
+    expect(screen.findAllByTestId('welcome-way-rows').length).toBeGreaterThan(0);
+    expect(screen.findByTestId('restore-manual-submit')).toBeNull();
+    await vi.waitFor(() =>
+      expect(primaryTitle(screen)).toBe('Sign in with key'),
+    );
+    expect(screen.getTextContent()).toContain('Your key stays on this device');
+
+    // While the key signs in (the Home's answer held at the network boundary), Back holds still with the primary.
+    const answering = network.fetch.getMockImplementation()!;
+    network.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes('/v1/auth') ? new Promise<Response>(() => {}) : answering(input, init));
+    await act(async () => {
+      screen.findAllByTestId('restore-manual-secret-input').find((node) => typeof node.props.onChangeText === 'function')!
+        .props.onChangeText('A'.repeat(43));
+    });
+    await act(async () => {
+      void screen.findAllByTestId('add-home-sheet.primary').find((node) => typeof node.props.onPress === 'function')!.props.onPress();
+    });
+    await vi.waitFor(() => expect(chromes.at(-1)?.back?.disabled).toBe(true));
+    network.fetch.mockImplementation(answering);
+    expect(typeof signIn.back?.onPress).toBe('function');
+    await act(async () => {
+      signIn.back!.onPress();
+    });
+    expect(
+      screen.findByTestId('already-use-happier.pane.direct'),
+    ).not.toBeNull();
+    expect(chromes.at(-1)).toMatchObject({ screenKey: 'where' });
+
+    // Cancel is the footer's quiet dismissal.
+    await screen.pressByTestIdAsync('add-home-sheet.cancel');
+    expect(onClose).toHaveBeenCalledOnce();
+    await screen.unmount();
+  });
+
+  async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }>) {
+    const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');
+    const { useAddHomeFlow } = await import('./useAddHomeFlow');
+    const saved = { ...profile, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
+    const chromes: Card[] = [];
+    function Result(props: Readonly<{ setChrome: (chrome: CustomModalChromeConfig | null) => void }>) {
+      const flow = useAddHomeFlow({ serviceStatus: 'not_offered', serviceHostsHome: false, canSetUpServerHome: false });
+      const slots = useAddHomeSheetSlots();
+      return (
+        <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, completion: { kind: 'connected', profile: saved } }}
+          slots={slots} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
+          pane={null} notice={null} setChrome={props.setChrome} onClose={vi.fn()} />
+      );
+    }
+    const screen = await renderScreen(
+      <ModalChromeHost onChrome={(chrome) => { if (chrome?.kind === 'card') chromes.push(chrome); }}>
+        {(setChrome) => <Result setChrome={setChrome} />}
+      </ModalChromeHost>,
+    );
+    return { screen, chrome: chromes.at(-1)! };
+  }
+
+  it('shows the result\'s address as a copyable field in the body, with Show all Homes bordered', async () => {
+    const { screen, chrome } = await renderResult({ id: 'result-home', name: 'vps-ams', serverUrl: 'https://vps-ams.example.test:53443' });
+    expect(chrome).toMatchObject({ screenKey: 'result', title: 'vps-ams is ready' });
+    const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
+    expect(address?.props.value).toContain('vps-ams.example.test');
+    expect(screen.findAllByTestId('add-home.address:copy').length).toBeGreaterThan(0);
+    const showAll = screen.findAllByTestId('add-home.show-all-homes').find((node) => typeof node.props.title === 'string');
+    expect(showAll?.props).toMatchObject({ title: 'Show all Homes', display: 'secondary' });
+    await screen.unmount();
+  });
+
+  it('names an unnamed Home\'s result without its address, which stays only in the field', async () => {
+    const { screen, chrome } = await renderResult({ id: 'unnamed-home', name: '', serverUrl: 'https://unnamed.example.test:53443' });
+    expect(chrome).toMatchObject({ screenKey: 'result', title: 'Your Home is ready', subtitle: 'It’s connected to this device.' });
+    const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
+    expect(address?.props.value).toContain('unnamed.example.test');
+    const open = screen.findAllByTestId('add-home.open-home').find((node) => typeof node.props.title === 'string');
+    expect(open?.props.title).not.toContain('unnamed.example.test');
+    await screen.unmount();
+  });
+
+  it('puts the Service path\'s Check in the footer, not beside its field', async () => {
+    vi.stubGlobal('location', { protocol: 'https:' });
+    vi.stubGlobal('fetch', network.fetch);
+    answerAsHome('https://sheet-home.example.test');
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(
+      <AuthProvider initialCredentials={null}>
+        <ModalChromeHost>
+          {(setChrome) => (
+            <HomeAddForm
+              layout="flow"
+              testID="add-home-sheet"
+              setChrome={setChrome}
+              initialPath="other_service"
+              onClose={vi.fn()}
+            />
+          )}
+        </ModalChromeHost>
+      </AuthProvider>,
+    );
+    expect(
+      screen.findByTestId('already-use-happier.pane.other-service'),
+    ).not.toBeNull();
+    expect(screen.findByTestId('already-use-happier.service-check')).toBeNull();
+    expect(primaryTitle(screen)).toBe('Check');
+    await screen.unmount();
+  });
+});

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { ScmDiffSummaryFailureNotice } from '@/components/sessions/files/comparison/ScmDiffSummaryFailureNotice';
-import { ScmDiffSummaryModelPicker } from '@/components/settings/sourceControl/ScmDiffSummaryModelPicker';
+import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { ScmDiffSummaryStartOptions, scmDiffSummaryPrerequisiteOf, scmDiffSummaryStartOptionsOf, useOpenExplainChangesSetting, useSummaryModelChoice } from '@/components/sessions/files/comparison/ScmDiffSummaryStartOptions';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { t } from '@/text';
@@ -32,7 +32,7 @@ export const ScmCommitsView = React.memo(function ScmCommitsView(props: ScmCommi
     const plan = props.plan;
     const bound = plan.binding;
     const openExplainSetting = useOpenExplainChangesSetting();
-    const modelChoice = useSummaryModelChoice(bound.modelChoices);
+    const modelChoice = useSummaryModelChoice();
     const canStart = plan.supportedComparison && bound.canSend && bound.launch.canLaunchExecutionRuns;
     const addToSaved = plan.addToSaved;
     const start = React.useMemo(() => {
@@ -44,7 +44,7 @@ export const ScmCommitsView = React.memo(function ScmCommitsView(props: ScmCommi
                 options: <ScmDiffSummaryStartOptions {...scmDiffSummaryStartOptionsOf(bound, { testID: 'commit-proposal-start-options',
                     prerequisite: !bound.canControl ? t('walkthroughStart.unavailable') : null, onEnableExplain: openExplainSetting })} /> };
         }
-        const ready = canStart && !bound.startBlocker && bound.modelAvailable;
+        const ready = canStart && !bound.startBlocker;
         return {
             onStart: () => { if (ready) void bound.onStart(['commitPlan']); },
             busy: bound.starting,
@@ -55,14 +55,16 @@ export const ScmCommitsView = React.memo(function ScmCommitsView(props: ScmCommi
         };
     }, [addToSaved, bound, canStart, openExplainSetting, plan.supportedComparison]);
     // The proposal's own Run and saved result: the offer says only that the proposal has an update, never that a commit landed.
-    const { viewModel, machine, cwd } = bound;
+    const { viewModel, machine } = bound;
     const runId = viewModel?.executionRunId ?? null;
-    const notify = machine?.machineId && cwd && runId && viewModel?.comparison && viewModel.resultId
+    const notifySource = runId ? bound.host.sessionId ? { kind: 'execution_run' as const, sessionId: bound.host.sessionId, runId }
+        : machine?.machineId ? { kind: 'execution_run' as const, machineId: machine.machineId, runId } : null : null;
+    const notify = notifySource && viewModel?.comparison && viewModel.resultId
         ? <RunWorkNotifications serverId={bound.serverId}
-            source={{ kind: 'execution_run', machineId: machine.machineId, runId, ...(bound.host.sessionId ? { sessionId: bound.host.sessionId } : {}) }}
-            project={{ machineId: machine.machineId, directory: cwd }}
-            selectedOutput={{ output: 'commitPlan', comparisonId: viewModel.comparison.id, resultId: viewModel.resultId,
-                message: t('sessionWork.notify.commitPlanUpdate') }} /> : null;
+            source={notifySource}
+            selectedOutput={{ output: 'commitPlan', comparisonId: viewModel.comparison.id, resultId: viewModel.resultId }}
+            // The one Notify me row presentation: its own sheet, as on a Session Run.
+            sheet /> : null;
     const onShowInGit = props.onShowInGit;
     const actions = React.useMemo(() => (onShowInGit ? { ...plan.actions, onShowInGit } : plan.actions), [onShowInGit, plan.actions]);
     const failureNotice = plan.phase === 'ready' && bound.generationFailure ? (
@@ -73,8 +75,9 @@ export const ScmCommitsView = React.memo(function ScmCommitsView(props: ScmCommi
     return (
         <View style={{ flex: 1, minHeight: 0 }}>
             {props.renderBar(plan.proposal?.groups.length ?? null)}
-            {modelChoice.choosing ? <ScmDiffSummaryModelPicker value={bound.model} onChange={bound.setModel} modelChoices={bound.modelChoices}
-                machineId={bound.machine?.machineId} serverId={bound.serverId} /> : null}
+            {modelChoice.choosing ? <LlmTaskRunnerPicker task="scm_diff_summary" presentation="chips" engineFieldTitle={null} value={bound.model} onChange={bound.setModel}
+                machineId={bound.machine?.machineId ?? null} serverId={bound.serverId ?? null} sessionAgentTargetKey={bound.sessionAgentTargetKey}
+                testIDPrefix="commit-proposal-model-choice" /> : null}
             <CommitProposalView
                 proposal={plan.proposal}
                 phase={plan.phase}
@@ -88,7 +91,7 @@ export const ScmCommitsView = React.memo(function ScmCommitsView(props: ScmCommi
                 notify={notify}
                 focusGroupId={props.focusGroupId ?? null}
                 busy={plan.busy}
-                error={plan.phase === 'ready' ? plan.error : null}
+                error={plan.phase === 'unavailable' ? bound.restoreFailure?.error ?? null : plan.phase === 'ready' ? plan.error : null}
                 failureNotice={failureNotice}
                 active={props.active}
                 onUndoDiscard={plan.undoDiscard}

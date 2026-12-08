@@ -133,10 +133,10 @@ test('accepts a navigation label supplied by the bundled plugin translation proj
   });
   const translationsRoot = fixture({
     'en.ts': "export const en = { settings: 'Settings', agents: 'Agents' };\n",
-    'bundledPluginTranslations.generated.ts': [
-      'export const BUNDLED_PLUGIN_TRANSLATIONS = {',
-      '  en: { "agentInput.agent.plugin": "Plugin Agent" },',
-      '};',
+    'en.generated.ts': [
+      'export const BUNDLED_PLUGIN_TRANSLATIONS = Object.freeze({',
+      '  "agentInput.agent.plugin": "Plugin Agent",',
+      '});',
     ].join('\n'),
   });
 
@@ -144,7 +144,7 @@ test('accepts a navigation label supplied by the bundled plugin translation proj
     contentRoot: root,
     translationFiles: [
       join(translationsRoot, 'en.ts'),
-      join(translationsRoot, 'bundledPluginTranslations.generated.ts'),
+      join(translationsRoot, 'en.generated.ts'),
     ],
   }), []);
 });
@@ -314,9 +314,13 @@ test('flags an agent that ships in the app with no page', () => {
   assert.deepEqual(problems.map((p) => p.label), ['cursor']);
 });
 
-test('accepts an agent whose page is deliberately named differently', () => {
-  const definitions = join(fixture({ 'defs.ts': '  "auggie": Object.freeze(({\n' }), 'defs.ts');
-  const contentRoot = fixture({ 'agents/augment.mdx': '# Auggie\n' });
+test('accepts agents and review engines whose pages are deliberately named differently', () => {
+  const definitions = join(fixture({ 'defs.ts': '  "auggie": Object.freeze(({\n  "clawpatch": Object.freeze(({\n  "roborev": Object.freeze(({\n' }), 'defs.ts');
+  const contentRoot = fixture({
+    'agents/augment.mdx': '# Auggie\n',
+    'agents/clawpatch.mdx': '# clawpatch\n',
+    'agents/roborev.mdx': '# roborev\n',
+  });
 
   assert.deepEqual(checkAgentPageCoverage({ contentRoot, agentDefinitionsFile: definitions }), []);
 });

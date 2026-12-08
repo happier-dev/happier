@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier: código abierto para Claude Code, Codex y 11 más",
-    "description": "Ejecuta Claude Code, Codex y 11 agentes más desde el teléfono, el navegador o el escritorio. Código abierto, cifrado de extremo a extremo, autoalojable.",
+    "title": "Happier: código abierto para Claude Code, Codex y {agentCount-2} más",
+    "description": "Ejecuta Claude Code, Codex y {agentCount-2} agentes más desde el teléfono, el navegador o el escritorio. Código abierto, cifrado de extremo a extremo, autoalojable.",
     "ogTitle": "Happier — Un cliente para cada agente de programación con IA.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor y 9 más — en una sola app cifrada de extremo a extremo, en todos tus dispositivos y con tus propias suscripciones. Código abierto y autoalojable.",
-    "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot y 7 más."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor y {agentCount-4} más — en una sola app cifrada de extremo a extremo, en todos tus dispositivos y con tus propias suscripciones. Código abierto y autoalojable.",
+    "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Los 13 agentes de programación con IA que ejecuta Happier",
-    "description": "Una app de código abierto para 13 agentes de terminal — Claude Code, Codex, OpenCode, Pi y nueve más — en tus propios ordenadores y con tus cuentas.",
+    "title": "Los {agentCount} agentes de programación con IA que ejecuta Happier",
+    "description": "Una app de código abierto para {agentCount} agentes de terminal — Claude Code, Codex, OpenCode, Pi y {agentCount-4} más — en tus propios ordenadores y con tus cuentas.",
     "ogTitle": "Todos los agentes de programación con IA que ejecuta Happier",
-    "ogDescription": "Trece agentes de programación de línea de comandos y una sola app en tu teléfono, tu navegador y tu escritorio. Cada uno se ejecuta en tu propio ordenador, con tu propia suscripción o clave de API.",
+    "ogDescription": "{agentCount} agentes de programación de línea de comandos y una sola app en tu teléfono, tu navegador y tu escritorio. Cada uno se ejecuta en tu propio ordenador, con tu propia suscripción o clave de API.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor distribuye un agente headless que no necesita la ventana del editor. Happier lo ejecuta en tu ordenador y pone la conversación en tu teléfono.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI en todos tus dispositivos — Happier",
-    "description": "El agente de terminal de código abierto de Google corre en tu propio entorno, incluido tu proyecto de Cloud. Happier lleva la sesión cifrada a tu teléfono.",
-    "ogTitle": "Gemini CLI en todos los dispositivos que usas",
-    "ogDescription": "El agente de terminal de código abierto de Google, ejecutándose contra tu propio proyecto de Google Cloud si así es como trabaja tu organización, y legible desde un teléfono.",
-    "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI desde tu teléfono — Happier",
     "description": "Ejecuta el agente de línea de comandos de Copilot en tu ordenador o servidor de compilación y manéjalo desde donde estés. Cliente libre, no es de GitHub.",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI en tu teléfono, tu portátil y tu navegador",
-    "description": "Una app de código abierto para Kilo CLI y otros 12 agentes de terminal, en tus propios ordenadores y con tus cuentas. Sin asientos y sin funciones de pago.",
+    "description": "Una app de código abierto para Kilo CLI y otros {agentCount-1} agentes de terminal, en tus propios ordenadores y con tus cuentas. Sin asientos y sin funciones de pago.",
     "ogTitle": "Kilo CLI en tu teléfono, tu portátil y tu navegador",
-    "ogDescription": "Una app de código abierto para Kilo y los otros 12 agentes de programación de línea de comandos que puedas tener instalados.",
+    "ogDescription": "Una app de código abierto para Kilo y los otros {agentCount-1} agentes de programación de línea de comandos que puedas tener instalados.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/agents/kiro": {

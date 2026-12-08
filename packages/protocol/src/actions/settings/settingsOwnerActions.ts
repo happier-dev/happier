@@ -1,4 +1,4 @@
-import type { z } from 'zod/mini';
+import type { z } from '../../zodRuntimePolicy.js';
 import type { SettingsDeclarationValueV1Schema } from '../settingsDeclarationActionFamily.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
@@ -7,6 +7,7 @@ import type { TeamAdmissionModeV1 } from '../../teams/index.js';
 export type SettingDomainValueV1 = z.infer<typeof SettingsDeclarationValueV1Schema>;
 export type SettingsOwnerActionExecuteV1 = (request: Readonly<{
     actionId: 'home.settings.get' | 'home.settings.set' | 'follow.preferences.get' | 'follow.preferences.set'
+        | 'collection.space.membership.set'
         | 'teams.get' | 'teams.policy.set' | 'teams.identity.connections.list' | 'teams.identity.connections.settings.update';
     input: unknown;
     context: ActionExecutorContext;

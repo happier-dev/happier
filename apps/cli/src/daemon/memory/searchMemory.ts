@@ -9,6 +9,7 @@ import { openSummaryShardIndexReader } from './summaryShardIndexDb';
 import { openDeepIndexReader } from './deepIndex/deepIndexDb';
 import type { MemoryDocumentSearchScope } from './syncMemoryDocuments';
 import { rerankHitsWithEmbeddings } from './deepIndex/embeddings/rerankHitsWithEmbeddings';
+import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 
 function trimToMaxChars(text: string, maxChars: number): string {
   const max = Number.isFinite(maxChars) ? Math.max(0, Math.trunc(maxChars)) : 0;
@@ -58,10 +59,18 @@ function searchFailure(error: unknown): MemorySearchResultV1 {
     error: error instanceof Error ? error.message : 'Memory search failed' };
 }
 
+/** Borrowed readers belong to the daemon's qualified index occurrence. */
+export type MemorySearchIndexReaders = Readonly<{
+  signal: AbortSignal;
+  summary: () => ReturnType<typeof openSummaryShardIndexReader>;
+  deep: () => ReturnType<typeof openDeepIndexReader>;
+}>;
+
 export function searchTier1Memory(params: Readonly<{
   dbPath: string;
   query: MemorySearchQueryV1;
   projectScope?: MemoryDocumentSearchScope;
+  readers?: MemorySearchIndexReaders;
 }>): MemorySearchResultV1 {
   const project = params.query.scope.type === 'project';
   const admitted = params.projectScope;
@@ -81,7 +90,7 @@ export function searchTier1Memory(params: Readonly<{
   const maxResults = params.query.maxResults ?? 20;
   const minScore = params.query.minScore ?? 0;
 
-  const db = openSummaryShardIndexReader({ dbPath: params.dbPath });
+  const db = params.readers ? params.readers.summary() : openSummaryShardIndexReader({ dbPath: params.dbPath });
   try {
     if (project && admitted && (admitted.state === 'ready' || admitted.state === 'partial')) admitted.assertCurrent();
     const key = pageKey(params.query, { tier: 'hints', poolSize: maxResults });
@@ -112,7 +121,7 @@ export function searchTier1Memory(params: Readonly<{
   } catch (e: unknown) {
     return searchFailure(e);
   } finally {
-    db.close();
+    if (!params.readers) db.close();
   }
 }
 
@@ -131,8 +140,9 @@ export async function searchTier2Memory(params: Readonly<{
   previewChars: number;
   candidateLimit?: number;
   embeddings?: OperationalMemoryEmbeddingsSettings | null;
-  embedQuery?: (queryText: string, signal?: AbortSignal) => Promise<Float32Array>;
+  embedQuery?: (queryText: string, signal?: AbortSignal) => Promise<MemoryQueryEmbedding<Float32Array> | null>;
   signal?: AbortSignal;
+  readers?: MemorySearchIndexReaders;
   resolveDocuments?: (scope: MemorySearchQueryV1['scope'], signal?: AbortSignal) => Promise<MemoryDocumentSearchScope>;
 }>): Promise<MemorySearchResultV1> {
   params.signal?.throwIfAborted();
@@ -148,24 +158,27 @@ export async function searchTier2Memory(params: Readonly<{
   const candidateLimitRaw = params.candidateLimit ?? maxResults;
   const candidateLimit = Math.max(maxResults, Math.max(1, Math.floor(candidateLimitRaw)));
 
-  const db = openDeepIndexReader({ dbPath: params.dbPath });
+  const db = params.readers ? params.readers.deep() : openDeepIndexReader({ dbPath: params.dbPath });
   let summaryDb: ReturnType<typeof openSummaryShardIndexReader> | null = null;
   try {
     // Project admission owns both transcript membership and direct attachments.
     // It precedes candidate windows, reranking, limits and cursors.
-    let projectScope = projectRequested && params.resolveDocuments
-      ? await params.resolveDocuments(params.query.scope, params.signal) : undefined;
+    const documentScope: MemoryDocumentSearchScope = (projectRequested || documentsRequested) && params.resolveDocuments
+      ? await params.resolveDocuments(params.query.scope, params.signal)
+      : { state: 'unavailable' as const, eligibleDocuments: [] };
+    params.signal?.throwIfAborted();
+    const projectScope = projectRequested ? documentScope : undefined;
     if (projectRequested && (!projectScope || (projectScope.state !== 'ready' && projectScope.state !== 'partial')
       || projectScope.eligibleSessionIds === undefined)) {
       return { v: 1, ok: true, hits: [], project: { state: 'unavailable' },
         ...(documentsRequested ? { documents: { state: 'unavailable' } } : {}) };
     }
-    let eligibleSessionIds = projectRequested
+    const eligibleSessionIds = projectRequested
       ? intersectSessionEligibility(projectScope?.eligibleSessionIds ?? [], params.query.eligibleSessionIds)
       : params.query.eligibleSessionIds;
-    let projectMembershipChanged = false;
     summaryDb = params.sessionSummaryDbPath && sessionsRequested
-      ? openSummaryShardIndexReader({ dbPath: params.sessionSummaryDbPath }) : null;
+      ? (params.readers ? params.readers.summary() : openSummaryShardIndexReader({ dbPath: params.sessionSummaryDbPath }))
+      : null;
     const key = pageKey(params.query, { tier: 'deep', poolSize: candidateLimit,
       hintedSessions: summaryDb !== null, externalAgentIds: params.externalAgentIds ? [...params.externalAgentIds].sort() : null, embeddings });
     let cursor = readPageCursor(params.query.cursor, key);
@@ -201,19 +214,15 @@ export async function searchTier2Memory(params: Readonly<{
         finalScore: undefined as number | undefined,
       }));
 
-      let crossedEmbeddingBoundary = false;
       if (embeddings?.enabled === true && typeof params.embedQuery === 'function' && ranked.length > 0) {
-        const provider = String(embeddings.providerKind ?? '').trim();
-        const modelId = String(embeddings.modelId ?? '').trim();
-        if (provider && modelId) {
-          try {
-            params.signal?.throwIfAborted();
-            crossedEmbeddingBoundary = true;
-            const queryEmbedding = await params.embedQuery(params.query.query, params.signal);
-            params.signal?.throwIfAborted();
+        try {
+          params.signal?.throwIfAborted();
+          const queryEmbedding = await params.embedQuery(params.query.query, params.signal);
+          params.signal?.throwIfAborted();
+          if (queryEmbedding) {
             const embeddingMap = db.loadEmbeddings({
-              provider,
-              modelId,
+              provider: queryEmbedding.providerKind,
+              modelId: queryEmbedding.modelId,
               keys: ranked.map((hit) => ({
                 sessionId: hit.sessionId,
                 seqFrom: hit.seqFrom,
@@ -227,7 +236,7 @@ export async function searchTier2Memory(params: Readonly<{
                 baseScore: hit.baseScore,
                 embedding: embeddingMap.get(hit.key) ?? null,
               })),
-              queryEmbedding,
+              queryEmbedding: queryEmbedding.vector,
               weights: {
                 wFts: embeddings.blend.ftsWeight,
                 wEmb: embeddings.blend.embeddingWeight,
@@ -239,31 +248,14 @@ export async function searchTier2Memory(params: Readonly<{
             ranked = ranked
               .map((hit) => ({ ...hit, finalScore: scoreByKey.get(hit.key) ?? hit.baseScore }))
               .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0));
-          } catch {
-            params.signal?.throwIfAborted();
-            // Best-effort: fall back to base rank ordering.
           }
+        } catch {
+          params.signal?.throwIfAborted();
+          // Best-effort: fall back to base rank ordering.
         }
       }
 
-      // Embedding failure may fall back to lexical ranking; failed scope
-      // admission must never fall back to previously authorized snippets.
-      if (crossedEmbeddingBoundary && projectRequested && params.resolveDocuments) {
-        projectScope = await params.resolveDocuments(params.query.scope, params.signal);
-        if ((projectScope.state !== 'ready' && projectScope.state !== 'partial') || !projectScope.eligibleSessionIds) {
-          return { v: 1, ok: true, hits: [], project: { state: 'unavailable' },
-            ...(documentsRequested ? { documents: { state: 'unavailable' } } : {}) };
-        }
-        const currentIds = intersectSessionEligibility(projectScope.eligibleSessionIds, params.query.eligibleSessionIds);
-        const previousIds = new Set(eligibleSessionIds);
-        if (currentIds.length !== previousIds.size || currentIds.some(id => !previousIds.has(id))) projectMembershipChanged = true;
-        eligibleSessionIds = currentIds;
-      }
-
-      // Qualify documents after asynchronous reranking, immediately before disclosure.
-      const documentScope = projectScope ?? (documentsRequested && params.resolveDocuments
-        ? await params.resolveDocuments(params.query.scope, params.signal)
-        : { state: 'unavailable' as const, eligibleDocuments: [] });
+      // Candidate windows and embeddings consume this query's admitted scope.
       params.signal?.throwIfAborted();
       if (documentScope.state === 'ready' || documentScope.state === 'partial') documentScope.assertCurrent();
       const documentHits = documentsRequested && (documentScope.state === 'ready' || documentScope.state === 'partial') ? db.searchDocuments({
@@ -305,7 +297,7 @@ export async function searchTier2Memory(params: Readonly<{
       return {
         v: 1,
         ok: true,
-        ...(projectRequested ? { project: { state: documentScope.state === 'ready' && !externalRequested && !projectMembershipChanged ? 'ready' as const : 'partial' as const } } : {}),
+        ...(projectRequested ? { project: { state: documentScope.state === 'ready' && !externalRequested ? 'ready' as const : 'partial' as const } } : {}),
         ...(documentsRequested ? { documents: { state: documentScope.state } } : {}),
         hits, hasMore: next !== null,
         ...(next ? { nextCursor: encodePageCursor(next) } : {}),
@@ -315,7 +307,6 @@ export async function searchTier2Memory(params: Readonly<{
     params.signal?.throwIfAborted();
     return searchFailure(e);
   } finally {
-    summaryDb?.close();
-    db.close();
+    if (!params.readers) { summaryDb?.close(); db.close(); }
   }
 }

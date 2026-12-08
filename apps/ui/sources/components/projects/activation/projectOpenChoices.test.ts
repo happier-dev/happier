@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { OpenProjectDraftSelectionV1Schema } from '@happier-dev/protocol/projects/openProjectDraftV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildWorkspaceContentPolicy } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { MMKV } from 'react-native-mmkv';
 import { scopedStorageId } from '@/utils/system/storageScope';
@@ -11,6 +13,8 @@ import { resetServerProfilesRuntimeForTests, resolveServerProfileScopeIdForIdent
 import {
   buildProjectOpenDraft,
   buildProjectOpenInput,
+  buildProjectOpenCloneDiscoveryRequest,
+  selectProjectOpenDiscoveredClone,
   projectOpenChoiceStateFromDraft,
   resolveProjectOpenDefaults,
   resolveProjectOpenUseOptions,
@@ -30,7 +34,7 @@ describe('retained whole-repository Source selections', () => {
   });
 });
 
-const source: ProjectSourceV1 = {
+const source = {
   id: 'source-happier',
   revision: 3,
   name: 'happier',
@@ -47,7 +51,7 @@ const source: ProjectSourceV1 = {
     protocol: 'https',
   },
   defaultRef: 'v0.3',
-};
+} satisfies ProjectSourceV1;
 const checkout = (
   id: string,
   machineId: string,
@@ -73,6 +77,86 @@ const base: ProjectOpenChoiceState = {
 };
 
 describe('Project Open choices', () => {
+  it.each([
+    ['/home/me', '~/src/app', '/home/me/src'],
+    ['C:\\Users\\me', '~\\src/app', 'C:\\Users\\me\\src'],
+  ])('expands a clone destination on the chosen Machine (%s)', (home, destination, parent) => {
+    const draft = buildProjectOpenDraft({ ...base, use: 'clone', destination, machineHomeDir: home });
+    const materialization = { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'app' };
+    expect(draft.materialization).toEqual(materialization);
+    expect(draft.editing?.destination).toBe(destination);
+    expect(buildProjectOpenInput(draft, [], home)?.materialization).toEqual(materialization);
+  });
+
+  it('opens an explicitly selected unregistered origin match through Folder attach without inventing a checkout', () => {
+    const request = buildProjectOpenCloneDiscoveryRequest({ folderPath: '/home/me/src', sources: [source] });
+    expect(request).toEqual({ cwd: '/home/me/src', repositories: [
+      { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' },
+    ] });
+    const selected = selectProjectOpenDiscoveredClone(base, { rootPath: '/home/me/src/unfinished',
+      repositoryIdentity: request.repositories[0]! });
+    expect(buildProjectOpenInput(buildProjectOpenDraft(selected), [])).toMatchObject({
+      machineId: 'devbox', source: { kind: 'folder', path: '/home/me/src/unfinished' },
+      materialization: { kind: 'attach' },
+    });
+    expect(selected.checkouts).toEqual([]);
+  });
+  it('leaves a cleared subfolder and ref out of the request, so the attempt can be retained as a draft (TL-A 11-08)', () => {
+    const draft = OpenProjectDraftSelectionV1Schema.parse({ serverId: 'home', machineId: 'devbox',
+      source: { kind: 'repository', selector: source.repository }, subdir: 'no-such-folder', ref: 'gone',
+      materialization: { kind: 'clone', destinationParentPath: '/home/me', destinationDirectoryName: 'checkout' },
+      editing: { destination: '/home/me/checkout', branch: '', subdir: '', ref: '' } });
+    const input = buildProjectOpenInput(draft, []);
+    expect(input).not.toBeNull();
+    expect(input).not.toHaveProperty('subdir');
+    expect(input).not.toHaveProperty('ref');
+    expect(StrictJsonValueSchema.safeParse(input).success).toBe(true);
+  });
+
+  it('offers an unbound checkout by resolved repository identity and retains its exact address for Source attach', () => {
+    const existing: WorkspaceRefV1 = { id: 'folder-picked', serverId: 'home', machineId: 'devbox',
+      rootPath: '/home/me/existing', createdAtMs: 1, projectKey: 'private-project',
+      repositoryIdentity: { kind: 'github', deployment: 'https://github.com/', repository: 'HAPPIER-DEV/HAPPIER' } };
+    const state = { ...base, checkouts: [existing] };
+    const options = resolveProjectOpenUseOptions(state);
+    expect(options.map(option => option.use)).toEqual(['existing', 'worktree', 'clone']);
+    expect(options[0]?.from).toBe(existing);
+    const selected = { ...state, ...resolveProjectOpenDefaults(state) };
+    expect(buildProjectOpenInput(buildProjectOpenDraft(selected), state.checkouts)).toMatchObject({
+      source: { kind: 'source', id: source.id, checkout: { serverId: 'home', machineId: 'devbox',
+        workspaceId: existing.id, rootPath: existing.rootPath } }, materialization: { kind: 'attach' },
+    });
+    expect(existing.source).toBeUndefined();
+    expect(existing.projectKey).toBe('private-project');
+  });
+
+  it('keeps repository candidates Home-qualified, excludes other deployments and repositories, and preserves ambiguity', () => {
+    const identity = { kind: 'github' as const, deployment: 'https://github.com', repository: 'happier-dev/happier' };
+    const candidate = (id: string, patch: Partial<WorkspaceRefV1> = {}): WorkspaceRefV1 => ({
+      id, serverId: 'home', machineId: 'devbox', rootPath: `/${id}`, createdAtMs: 1, repositoryIdentity: identity, ...patch,
+    });
+    const checkouts = [candidate('one'), candidate('two'), candidate('foreign-home', { serverId: 'another-home' }),
+      candidate('foreign-forge', { repositoryIdentity: { ...identity, deployment: 'https://github.example' } }),
+      candidate('other-repository', { repositoryIdentity: { ...identity, repository: 'another/repo' } }),
+      candidate('unknown', { repositoryIdentity: undefined })];
+    const state = { ...base, checkouts };
+    const existing = resolveProjectOpenUseOptions(state)[0]!;
+    expect(existing.candidates.map(ref => ref.id)).toEqual(['one', 'two']);
+    expect(existing.from).toBeNull();
+    expect(resolveProjectOpenDefaults(state)).toEqual({ use: 'existing' });
+  });
+
+  it('offers no repository action or destination for a Source without a repository, even with retained checkouts', () => {
+    const { repository: _repository, ...withoutRepository } = source;
+    const state: ProjectOpenChoiceState = { ...base, subject: { kind: 'source', source: withoutRepository },
+      checkouts: [checkout('here', 'devbox', '/repo'), checkout('elsewhere', 'mac', '/repo')] };
+    expect(resolveProjectOpenUseOptions(state)).toEqual([]);
+    expect(suggestProjectOpenDestination(state)).toBe('');
+    const draft = buildProjectOpenDraft({ ...state, use: 'clone', destination: '/home/me/src/repo' });
+    expect(OpenProjectDraftSelectionV1Schema.safeParse(draft).success).toBe(true);
+    expect(buildProjectOpenInput(draft, state.checkouts)).toBeNull();
+  });
+
   it('retains a direct repository selection through the same canonical clone editor', () => {
     const selection = { serverId: 'home', machineId: 'devbox', source: { kind: 'repository' as const, selector: source.repository },
       materialization: { kind: 'clone' as const, destinationParentPath: '/clones', destinationDirectoryName: 'repo' } };
@@ -108,6 +192,22 @@ describe('Project Open choices', () => {
     expect(buildProjectOpenInput(buildProjectOpenDraft({ ...state, branch: 'other-existing' }), [])).toMatchObject({
       materialization: { targetPath: '/elsewhere', checkout: { displayName: 'other-existing', branchMode: 'existing' } } });
   });
+
+  it('retains the attached workspace when the folder draft is opened and edited', () => {
+    const controller = { machineId: 'devbox', installationId: 'current-installation' };
+    const selection = OpenProjectDraftSelectionV1Schema.parse({
+      serverId: 'home', machineId: controller.machineId, source: { kind: 'folder', path: '/home/guest/repo' },
+      materialization: { kind: 'attach', targetManaged: { managedId: 'guest', controller } },
+    });
+    const restored = projectOpenChoiceStateFromDraft(selection, [], '/home/controller');
+    const edited = buildProjectOpenDraft({ ...restored, subject: { kind: 'folder', path: '/home/guest/other-repo' } });
+    expect(buildProjectOpenInput(edited, [])).toEqual({
+      ...selection, source: { kind: 'folder', path: '/home/guest/other-repo' },
+    });
+    const wrongController = buildProjectOpenDraft({ ...restored, machineId: 'another-machine' });
+    expect(buildProjectOpenInput(wrongController, [])).toBeNull();
+  });
+
   it('allows partial authoring while the full Open owner enforces Home and Workspace match', () => {
     expect(OpenProjectDraftSelectionV1Schema.safeParse({ serverId: 'home', editing: { destination: 'typing' } }).success).toBe(true);
     const selection = { serverId: 'home', machineId: 'devbox', source: { kind: 'workspace' as const,
@@ -210,6 +310,22 @@ describe('Project Open choices', () => {
       .toMatchObject({ use: 'existing', checkoutId: 'only', checkoutAddress: { workspaceId: 'only', machineId: 'devbox' } });
   });
 
+  it.each([null, 'existing', 'worktree', 'copy'] as const)('captures the sole shown checkout in the executable draft (%s)', use => {
+    const only = checkout('only', use === 'copy' ? 'mac' : 'devbox', '/home/me/src/happier');
+    const state: ProjectOpenChoiceState = { ...base, checkouts: [only], use,
+      branch: 'feature', destination: '/home/me/src/happier-copy' };
+    const defaults = resolveProjectOpenDefaults(state);
+    const address = { serverId: only.serverId, machineId: only.machineId, workspaceId: only.id, rootPath: only.rootPath };
+    expect(defaults).toMatchObject({ checkoutId: only.id, checkoutAddress: address });
+    const draft = buildProjectOpenDraft({ ...state, ...defaults });
+    expect(draft.editing?.checkout).toEqual(address);
+    expect(buildProjectOpenInput(draft, state.checkouts)).toMatchObject({ source: { kind: 'source', checkout: address },
+      materialization: { kind: use === 'copy' ? 'sync' : use === 'worktree' ? 'worktree' : 'attach' } });
+    const restored = projectOpenChoiceStateFromDraft(draft, state.checkouts, state.machineHomeDir);
+    expect(resolveProjectOpenDefaults(restored)).toEqual({});
+    expect(buildProjectOpenInput(draft, [])).toBeNull();
+  });
+
   it('reads a clone with no destination yet as no destination, never the root "/"', () => {
     const draft = OpenProjectDraftSelectionV1Schema.parse({ serverId: 'home', machineId: 'devbox',
       materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } });
@@ -231,9 +347,10 @@ describe('Project Open choices', () => {
   it('offers only the exact Workspace subject, never another row sharing its Project or repository', () => {
     const exact = { ...checkout('exact', 'mac', '/Users/me/happier'), projectKey: 'project' };
     const other = { ...checkout('other', 'devbox', '/x'), projectKey: 'project' };
-    expect(resolveProjectOpenUseOptions({ ...base, subject: { kind: 'workspace', workspace: exact },
+    const subject = { kind: 'workspace', workspace: workspaceAddressFromRefV2(exact) } as const;
+    expect(resolveProjectOpenUseOptions({ ...base, subject,
       checkouts: [other, exact] }).map(option => [option.use, option.from?.id])).toEqual([['copy', 'exact']]);
-    expect(resolveProjectOpenUseOptions({ ...base, subject: { kind: 'workspace', workspace: exact },
+    expect(resolveProjectOpenUseOptions({ ...base, subject,
       checkouts: [other] })).toEqual([]);
   });
 
@@ -306,11 +423,12 @@ describe('Project Open choices', () => {
     const first = checkout('duplicate', 'devbox', '/one');
     const chosen = checkout('duplicate', 'devbox', '/two');
     const checkouts = [first, chosen];
-    const draft = buildProjectOpenDraft({ ...base, subject: { kind: 'workspace', workspace: chosen },
+    const subject = { kind: 'workspace', workspace: workspaceAddressFromRefV2(chosen) } as const;
+    const draft = buildProjectOpenDraft({ ...base, subject,
       checkouts, use: 'existing' });
     expect(buildProjectOpenInput(draft, checkouts)?.source).toEqual({ kind: 'workspace', workspaceId: 'duplicate',
       checkout: { serverId: 'home', machineId: 'devbox', workspaceId: 'duplicate', rootPath: '/two' } });
-    expect(projectOpenChoiceStateFromDraft(draft, checkouts, null).subject).toEqual({ kind: 'workspace', workspace: chosen });
+    expect(projectOpenChoiceStateFromDraft(draft, checkouts, null).subject).toEqual(subject);
     expect(buildProjectOpenInput({ ...draft, editing: undefined }, checkouts)).toBeNull();
     expect(buildProjectOpenInput({ ...draft, source: { kind: 'workspace', workspaceId: 'wrong' } }, checkouts)).toBeNull();
     const sourceDraft = { ...draft, source: { kind: 'source' as const, id: source.id,

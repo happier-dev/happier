@@ -1,4 +1,4 @@
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { buildUpdateSessionUpdate, eventRouter } from "@/app/events/eventRouter";
 import type { SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import {
@@ -19,7 +19,7 @@ export type SessionArchiveTransitionPublication = Readonly<{
 export async function publishSessionArchiveTransition(
     publication: SessionArchiveTransitionPublication,
 ): Promise<void> {
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: publication.badgeAttentionChanged,
         sessionId: publication.sessionId,
     });

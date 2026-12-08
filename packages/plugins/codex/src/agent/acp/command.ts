@@ -1,18 +1,22 @@
 import { resolveManagedDependencyCommand } from '@happier-dev/plugin-sdk/managed-services/native';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from '../installables/definition.js';
 import { readCodexMcpServerKeysFromConfigToml } from '../mcp/configServers.js';
+import { codexNativeUpstreamConfigOverrides } from '../providerBinding/runtimeConfig.js';
+import { resolveCodexTerminalPermissionPolicy } from '../runtime/terminal/permissionPolicy.js';
 
 export type CodexAcpSpawnSpec = { command: string; args: string[] };
 
 export type ResolveCodexAcpSpawnOptions = Readonly<{
   permissionMode?: string;
+  workspaceWrites?: 'allow' | 'deny';
+  nativeSandbox?: 'on' | 'off';
   disableUserMcpServers?: boolean;
-  env?: NodeJS.ProcessEnv;
+  env?: Readonly<Record<string, string | undefined>>;
   currentWorkingDirectory?: string;
 }>;
 
 export type ResolveCodexAcpSpawnDeps = Readonly<{
-  resolveExistingManagedBinPath?: (env: NodeJS.ProcessEnv) => string | null;
+  resolveExistingManagedBinPath?: (env: Readonly<Record<string, string | undefined>>) => string | null;
 }>;
 
 function appendConfigOverridesArgs(
@@ -24,7 +28,7 @@ function appendConfigOverridesArgs(
     ? readCodexMcpServerKeysFromConfigToml(env).map((key) => `mcp_servers.${key}.enabled=false`)
     : [];
 
-  const args = [...baseOverrides.flatMap((override) => ['-c', override]), ...spec.args];
+  const args = [...[...baseOverrides, ...codexNativeUpstreamConfigOverrides(env)].flatMap((override) => ['-c', override]), ...spec.args];
   return { command: spec.command, args };
 }
 
@@ -33,19 +37,15 @@ function appendPermissionModeDerivedOverrides(
   opts: ResolveCodexAcpSpawnOptions,
 ): CodexAcpSpawnSpec {
   const mode = opts.permissionMode;
-  if (!mode) return spec;
+  if (!mode && opts.nativeSandbox === undefined && opts.workspaceWrites !== 'deny') return spec;
 
-  const derivedByMode: Readonly<Partial<Record<string, readonly string[]>>> = {
-    yolo: ['approval_policy="never"', 'sandbox_mode="danger-full-access"'],
-    bypassPermissions: ['approval_policy="never"', 'sandbox_mode="danger-full-access"'],
-    'safe-yolo': ['approval_policy="on-request"', 'sandbox_mode="workspace-write"'],
-    'read-only': ['approval_policy="on-request"', 'sandbox_mode="read-only"'],
-    default: ['approval_policy="on-request"', 'sandbox_mode="read-only"'],
-    plan: ['approval_policy="on-request"', 'sandbox_mode="read-only"'],
-  };
-  const derived = derivedByMode[mode] ?? null;
-
-  if (!derived) return spec;
+  const policy = resolveCodexTerminalPermissionPolicy(
+    mode ?? 'default', opts.workspaceWrites, undefined, opts.nativeSandbox,
+  );
+  const derived = [
+    `approval_policy=${JSON.stringify(policy.approvalPolicy)}`,
+    `sandbox_mode=${JSON.stringify(policy.sandbox)}`,
+  ];
   return { command: spec.command, args: [...spec.args, ...derived.flatMap((entry) => ['-c', entry])] };
 }
 

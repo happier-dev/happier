@@ -54,6 +54,30 @@ export function playElementRectFlight(element: HTMLElement, origin: WindowFlight
     return animation;
 }
 
+/** The same FLIP run forwards: the element leaves its place for `target` and stays there until cancelled. */
+export function playElementRectDeparture(element: HTMLElement, target: WindowFlightRect, options: Readonly<{
+    animationId: string;
+    durationMs: number;
+    easingCss: string;
+    /** Fades over the flight's last `fadeMs`, so it lands as it goes (a success moment). */
+    fadeMs?: number;
+}>): Animation | null {
+    cancelElementRectFlight(element, options.animationId);
+    if (!element.isConnected || typeof element.animate !== 'function') return null;
+    const from = captureElementFlightRect(element);
+    if (from.width === 0 || from.height === 0) return null;
+    const to = rectFlipTransform(target, from);
+    const transform = `translate(${to.translateX}px, ${to.translateY}px) scale(${to.scaleX}, ${to.scaleY})`;
+    const fadeStart = options.fadeMs === undefined ? null : 1 - options.fadeMs / options.durationMs;
+    const animation = element.animate([
+        { transform: 'translate(0px, 0px) scale(1, 1)', transformOrigin: 'left top', opacity: 1 },
+        ...(fadeStart === null ? [] : [{ opacity: 1, offset: fadeStart }]),
+        { transform, transformOrigin: 'left top', opacity: fadeStart === null ? 1 : 0 },
+    ], { duration: options.durationMs, easing: options.easingCss, fill: 'forwards' });
+    animation.id = options.animationId;
+    return animation;
+}
+
 /** A rectangle in a container's coordinates. */
 export type FlightRect = Readonly<{ x: number; y: number; w: number; h: number }>;
 
@@ -224,9 +248,16 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
         backdropFrom.value = currentProgress;
         fades.value = reducedMotion || origin === null;
         const complete = closeOptions.onComplete;
-        const done = (finished?: boolean) => {
+        let completed = false;
+        const settle = () => {
+            if (completed) return;
+            completed = true;
+            complete?.();
+        };
+        const done = () => {
             'worklet';
-            if (finished && complete) runOnJS(complete)();
+            // A cancelled departure still retires its host; only opening requires a finished flight.
+            if (complete) runOnJS(settle)();
         };
         if (!reducedMotion && closeOptions.velocityY !== undefined) {
             const distance = to.value.imageRect.y - image.y;

@@ -1,3 +1,4 @@
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
@@ -5,7 +6,7 @@ import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, AccountEncryptionCurrentnessResponse, SessionManagerV1, SessionAwarenessOriginV1 } from '@happier-dev/protocol';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
-import type { AgentState, Metadata } from '@/api/types';
+import type { AgentState, Metadata, OpenedSessionBirth } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import { encodeBase64 } from '@/api/encryption';
 import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
@@ -17,10 +18,12 @@ import {
   tryDecryptSessionMetadata,
   tryDecryptSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
-import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
+import { readSessionMetadataLayoutVersion, tryReadSessionMetadataRecordForLayout } from '@/session/metadata/sessionMetadataLayout';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingExecutionRunIds } from '@/api/session/pendingQueueState';
 import { isSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -29,9 +32,13 @@ import { logger } from '@/ui/logger';
 const EXISTING_SESSION_ATTACH_DETAIL_CONCURRENCY = 4;
 let activeExistingSessionAttachDetailReads = 0;
 const pendingExistingSessionAttachDetailReadSlots: Array<() => void> = [];
+type RawExistingSessionAttachDetail = Awaited<ReturnType<typeof fetchSessionByIdCompat>>;
+const inFlightExistingSessionAttachDetailReads = new Map<string, Promise<RawExistingSessionAttachDetail>>();
 
 export type ExistingSessionAttachContext = Readonly<{
   ok: true;
+  archivedAt?: number | null;
+  workspaceId?: string | null;
   attachPayload: SessionAttachFilePayload;
   metadata: Metadata | null;
   vendorResumeId: string | null;
@@ -55,7 +62,9 @@ export type ExistingSessionAttachContextFailureReason =
 export type ExistingSessionAttachContextFailure = Readonly<{
   ok: false;
   reason: ExistingSessionAttachContextFailureReason;
-  diagnostic?: ReturnType<typeof readUnexpectedActionErrorDiagnosticV1>;
+  diagnostic?: ReturnType<typeof readUnexpectedActionErrorDiagnosticV1> & Readonly<{
+    sessionDetailValidation?: Pick<SessionDetailInvalidResponseError, 'schema' | 'issues'>;
+  }>;
 }>;
 
 function normalizeString(value: unknown): string {
@@ -140,16 +149,20 @@ function tryReadExistingSessionAgentState(params: Readonly<{
               })
             : undefined;
         })();
-    if (value === undefined) return undefined;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-    return value as AgentState;
+    return readAttachAgentState(value);
   } catch {
     return undefined;
   }
 }
 
+function readAttachAgentState(value: unknown): AgentState | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as AgentState : undefined;
+}
+
 function buildAttachSnapshot(params: Readonly<{
   rawSession: Readonly<{
+    projectKey?: string | null;
+    projectKeyNone?: true;
     acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
     manager?: SessionManagerV1;
     origin?: SessionAwarenessOriginV1;
@@ -164,6 +177,7 @@ function buildAttachSnapshot(params: Readonly<{
   }>;
   credentials: StoredCredentials | null;
   metadataRecord: Record<string, unknown> | null;
+  openedBirth?: OpenedSessionBirth;
   ownerMetadata?: SessionOwnerMetadataV1;
   ownerMetadataEnvelope?: SessionOwnerMetadataEnvelopeV1;
 }>): SessionAttachFilePayload['snapshot'] | undefined {
@@ -173,16 +187,20 @@ function buildAttachSnapshot(params: Readonly<{
     return undefined;
   }
 
-  const agentState = tryReadExistingSessionAgentState({
-    rawSession: params.rawSession,
-    credentials: params.credentials,
-  });
+  const agentState = params.openedBirth
+    ? (params.rawSession.agentState ? readAttachAgentState(params.openedBirth.agentState) : null)
+    : tryReadExistingSessionAgentState({
+        rawSession: params.rawSession,
+        credentials: params.credentials,
+      });
   if (agentState === undefined) return undefined;
   const pendingExecutionRunIds = readPendingExecutionRunIds(params.rawSession);
+  const projectKey = readSessionProjectKeyProjection(params.rawSession);
 
   return {
     ...(params.rawSession.acceptedTeamCredentialBinding !== undefined
       ? { acceptedTeamCredentialBinding: params.rawSession.acceptedTeamCredentialBinding } : {}),
+    ...(projectKey !== undefined ? { projectKey } : {}),
     ...(params.rawSession.manager ? { manager: params.rawSession.manager } : {}),
     ...(params.rawSession.origin ? { origin: params.rawSession.origin } : {}),
     metadata: params.metadataRecord as Metadata,
@@ -223,7 +241,7 @@ function resolveExistingSessionBackendTarget(metadataRecord: Record<string, unkn
   };
 }
 
-async function buildExistingSessionAttachContext(params: Readonly<{
+export async function buildExistingSessionAttachContext(params: Readonly<{
   rawSession: Readonly<{
     metadata?: unknown;
     metadataVersion?: unknown;
@@ -233,11 +251,13 @@ async function buildExistingSessionAttachContext(params: Readonly<{
     encryptionMode?: unknown;
     metadataLayoutVersion?: unknown;
     ownerMetadata?: unknown;
+    archivedAt?: number | null;
     seq?: unknown;
     pendingExecutionRunIds?: unknown;
   }>;
   credentials: StoredCredentials | null;
-  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  openedBirth?: OpenedSessionBirth;
 }>): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
   const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
   if (!isSessionEncryptionModeAllowedByEffectiveClientRequirement(mode)) {
@@ -246,10 +266,12 @@ async function buildExistingSessionAttachContext(params: Readonly<{
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(
     params.rawSession.metadataLayoutVersion,
   );
-  const metadataRecord = tryReadExistingSessionMetadataRecord({
-    rawSession: params.rawSession,
-    credentials: params.credentials,
-  });
+  const metadataRecord = params.openedBirth
+    ? tryReadSessionMetadataRecordForLayout(params.openedBirth.metadata, metadataLayoutVersion)
+    : tryReadExistingSessionMetadataRecord({
+        rawSession: params.rawSession,
+        credentials: params.credentials,
+      });
   const parsedOwnerMetadataEnvelope =
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
       ? SessionOwnerMetadataEnvelopeV1Schema.safeParse(
@@ -260,12 +282,13 @@ async function buildExistingSessionAttachContext(params: Readonly<{
     ? parsedOwnerMetadataEnvelope.data
     : null;
   const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-    && params.credentials
-    ? tryDecryptSessionOwnerMetadata({
-      credentials: params.credentials,
-      rawSession: params.rawSession,
-      accountEncryptionMode: params.accountEncryptionCurrentness.mode,
-    })
+    ? (params.openedBirth
+        ? params.openedBirth.ownerMetadata
+        : params.credentials && tryDecryptSessionOwnerMetadata({
+            credentials: params.credentials,
+            rawSession: params.rawSession,
+            accountEncryptionMode: params.accountEncryptionMode,
+          }))
     : null;
   if (
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
@@ -319,6 +342,7 @@ async function buildExistingSessionAttachContext(params: Readonly<{
     rawSession: params.rawSession,
     credentials: params.credentials,
     metadataRecord,
+    ...(params.openedBirth ? { openedBirth: params.openedBirth } : {}),
     ...(ownerMetadata && ownerMetadataEnvelope
       ? { ownerMetadata, ownerMetadataEnvelope }
       : {}),
@@ -326,6 +350,8 @@ async function buildExistingSessionAttachContext(params: Readonly<{
   if (mode === 'plain') {
     return {
       ok: true,
+      ...(params.rawSession.archivedAt !== undefined ? { archivedAt: params.rawSession.archivedAt } : {}),
+      ...(params.rawSession.workspaceId !== undefined ? { workspaceId: params.rawSession.workspaceId } : {}),
       metadata: authorityMetadataRecord as Metadata | null,
       attachPayload: {
         v: 2,
@@ -343,13 +369,16 @@ async function buildExistingSessionAttachContext(params: Readonly<{
     };
   }
 
-  if (!params.credentials?.encryption) return { ok: false, reason: 'missingCredentials' };
+  if (!params.openedBirth && !params.credentials?.encryption) return { ok: false, reason: 'missingCredentials' };
 
-  const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession);
+  const ctx = params.openedBirth?.crypto
+    ?? (params.credentials && resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession));
   if (!ctx || ctx.encryptionKey.length !== 32) return { ok: false, reason: 'invalidEncryptionKey' };
 
   return {
     ok: true,
+    ...(params.rawSession.archivedAt !== undefined ? { archivedAt: params.rawSession.archivedAt } : {}),
+    ...(params.rawSession.workspaceId !== undefined ? { workspaceId: params.rawSession.workspaceId } : {}),
     metadata: authorityMetadataRecord as Metadata | null,
     attachPayload: {
       v: 2,
@@ -373,32 +402,95 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   token: string;
   sessionId: string;
   credentials: StoredCredentials | null;
+  /** Already-fetched exact Session record from the same caller operation; skips a duplicate detail GET. */
+  rawSession?: Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'];
+  /** Already-observed Account encryption mode from the same caller operation; skips a duplicate currentness read. */
+  accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
+  openedBirth?: OpenedSessionBirth;
 }>): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
   const token = normalizeString(_params.token);
   const sessionId = normalizeString(_params.sessionId);
   if (!sessionId) return { ok: false, reason: 'missingSessionId' };
   if (!token) return { ok: false, reason: 'missingToken' };
 
+  // Spawn's session_commit phase is mostly this read; separate the shared slot wait from server time.
+  const startedAt = performance.now();
+  const marks: { slotAcquired?: number; detailRead?: number; currentness?: number } = {};
+  const elapsed = (at: number | undefined) => at === undefined ? null : Math.round(at - startedAt);
   try {
-    const [raw, accountEncryptionCurrentness] = await Promise.all([
-      withExistingSessionAttachDetailReadSlot(
-        () => fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery' }),
-      ),
-      fetchAccountEncryptionCurrentness({ token }),
+    const readDetail = (): Promise<Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'] | null> => {
+      if (_params.rawSession) {
+        marks.slotAcquired = performance.now();
+        marks.detailRead = marks.slotAcquired;
+        return Promise.resolve(_params.rawSession);
+      }
+      const key = JSON.stringify([resolveServerHttpBaseUrl(), token, sessionId]);
+      const existingInFlight = inFlightExistingSessionAttachDetailReads.get(key);
+      if (existingInFlight) {
+        marks.slotAcquired = performance.now();
+        return existingInFlight.finally(() => { marks.detailRead = performance.now(); });
+      }
+      const pending = withExistingSessionAttachDetailReadSlot(async () => {
+        marks.slotAcquired = performance.now();
+        try {
+          return await fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery' });
+        } finally {
+          marks.detailRead = performance.now();
+        }
+      }).finally(() => {
+        if (inFlightExistingSessionAttachDetailReads.get(key) === pending) {
+          inFlightExistingSessionAttachDetailReads.delete(key);
+        }
+      });
+      inFlightExistingSessionAttachDetailReads.set(key, pending);
+      return pending;
+    };
+
+    const readAccountEncryptionMode = (): Promise<AccountEncryptionCurrentnessResponse['mode']> => {
+      if (_params.accountEncryptionMode) {
+        marks.currentness = performance.now();
+        return Promise.resolve(_params.accountEncryptionMode);
+      }
+      return readAccountEncryptionCurrentnessForRead({
+        token,
+        ...(_params.credentials ? { credentials: _params.credentials } : {}),
+      }).then((currentness) => currentness.mode).finally(() => {
+        marks.currentness = performance.now();
+      });
+    };
+
+    const [raw, accountEncryptionMode] = await Promise.all([
+      readDetail(),
+      readAccountEncryptionMode(),
     ]);
     if (!raw) return { ok: false, reason: 'sessionNotFound' };
 
     return await buildExistingSessionAttachContext({
       rawSession: raw,
       credentials: _params.credentials,
-      accountEncryptionCurrentness,
+      accountEncryptionMode,
+      ...(_params.openedBirth ? { openedBirth: _params.openedBirth } : {}),
     });
   } catch (error) {
-    const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+    const diagnostic = {
+      ...readUnexpectedActionErrorDiagnosticV1(error),
+      ...(error instanceof SessionDetailInvalidResponseError
+        ? { sessionDetailValidation: { schema: error.schema, issues: error.issues } }
+        : {}),
+    };
     logger.warn('[DAEMON RUN] Existing Session attach read failed', {
       sessionId,
       ...diagnostic,
     });
     return { ok: false, reason: 'fetchFailed', diagnostic };
+  } finally {
+    logger.debug('[DAEMON RUN] Existing Session attach timing', {
+      sessionId,
+      slotWaitMs: elapsed(marks.slotAcquired),
+      detailReadMs: marks.slotAcquired === undefined || marks.detailRead === undefined
+        ? null : Math.round(marks.detailRead - marks.slotAcquired),
+      currentnessMs: elapsed(marks.currentness),
+      totalMs: elapsed(performance.now()),
+    });
   }
 }

@@ -8,10 +8,14 @@ import {
     V2SessionByIdResponseSchema,
 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
-import { withSqliteReadSnapshot } from "@/storage/prisma";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
+import { auth } from "@/app/auth/auth";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { sessionPendingRoutes } from "./pendingRoutes";
 import { sessionRoutes } from "./sessionRoutes";
 
 describe("Session access HTTP and initial creation (SQLite integration)", () => {
@@ -19,7 +23,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
     beforeAll(async () => {
         vi.stubEnv("HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED", "1");
         harness = await createLightSqliteHarness({
-            tempDirPrefix: "happier-session-access-http-", initAuth: false,
+            tempDirPrefix: "happier-session-access-http-", initAuth: true,
             env: {
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -56,37 +60,14 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         encryptionMode: "plain", dataEncryptionKey: null,
     });
 
-    // Observe the real storage connection used by both inspection snapshots;
-    // delegate calls still execute against the disposable database.
-    async function observeInspectionReads() {
-        const reader = await withSqliteReadSnapshot(async (tx) => tx);
+    function observeInspectionReads() {
         let reads = 0;
-        const restore: (() => void)[] = [];
-        for (const model of Object.keys(reader)) {
-            const delegate: unknown = Reflect.get(reader, model);
-            if (typeof delegate !== "object" || delegate === null) continue;
-            for (const method of ["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy"]) {
-                const operation: unknown = Reflect.get(delegate, method);
-                if (typeof operation !== "function") continue;
-                Object.defineProperty(delegate, method, {
-                    configurable: true,
-                    writable: true,
-                    value: (...args: unknown[]) => {
-                        reads += 1;
-                        return Reflect.apply(operation, delegate, args);
-                    },
-                });
-                restore.push(() => {
-                    // Prisma's lazy delegates expose synthetic descriptors;
-                    // restore the actual function rather than descriptor.value.
-                    Object.defineProperty(delegate, method, { configurable: true, writable: true, value: operation });
-                });
-            }
-        }
-        return {
-            count: () => reads,
-            restore: () => { for (const reset of restore) reset(); },
-        };
+        const restore = observeSqliteRequests({
+            before: ({ action }) => {
+                if (action.startsWith("find") || ["count", "aggregate", "groupBy"].includes(action)) reads += 1;
+            },
+        });
+        return { count: () => reads, restore };
     }
 
     it.each(["allowed", "disabled"] as const)("batches inspection reads for 1/100/500 Account grants under %s external sharing", async (externalSharingPolicy) => {
@@ -100,17 +81,17 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         await db.account.createMany({ data: recipients.slice(1) });
         const measured: { grants: number; reads: number }[] = [];
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
-            const observer = await observeInspectionReads();
+            const observer = observeInspectionReads();
             try {
                 for (const count of [1, 100, 500]) {
                     const session = await db.session.create({ data: {
                         accountId: owner.id, tag: `batch-${count}`, encryptionMode: "plain", metadata: "{}",
                         currentStorageState: "hosted", primaryTeamId: team.id,
                     } });
-                    await db.sessionShare.createMany({ data: recipients.slice(0, count).map((account) => ({
-                        sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: account.id,
+                    await db.sessionGrant.createMany({ data: (recipients.slice(0, count).map((account) => ({
+                        sessionId: session.id, createdByAccountId: owner.id, accountId: account.id,
                         accessLevel: "edit" as const,
-                    })) });
+                    }))).map(data => ({ ...data, principalKind: 'account' })) });
                     const before = observer.count();
                     const response = await app.inject({ method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(owner.id), payload: { sessionId: session.id } });
                     measured.push({ grants: count, reads: observer.count() - before });
@@ -141,19 +122,19 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             archivedAt: index === 1 ? new Date() : null,
         }));
         await db.team.createMany({ data: teams.slice(1) });
-        const groups = teams.map((parent, index) => ({ id: crypto.randomUUID(), teamId: parent.id, name: `Group ${index}`, nameKey: `group-${index}`, archivedAt: index === 2 ? new Date() : null }));
+        const groups = teams.map((parent, index) => ({ id: crypto.randomUUID(), teamId: parent.id, name: storedPlainPrivateLabel(`Group ${index}`), archivedAt: index === 2 ? new Date() : null }));
         await db.teamGroup.createMany({ data: groups });
         const measured: { grants: number; reads: number }[] = [];
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
-            const observer = await observeInspectionReads();
+            const observer = observeInspectionReads();
             try {
                 for (const count of [1, 100, 500]) {
                     const session = await db.session.create({ data: {
                         accountId: owner.id, tag: `collective-batch-${count}`, encryptionMode: "plain", metadata: "{}",
                         currentStorageState: "hosted", primaryTeamId: team.id,
                     } });
-                    await db.sessionTeamGrant.createMany({ data: teams.slice(0, count).map((parent) => ({ sessionId: session.id, teamId: parent.id, accessLevel: "edit" as const, requiredByTeamPolicy: true, effectiveAt: new Date() })) });
-                    await db.sessionGroupGrant.createMany({ data: groups.slice(0, count).map((group) => ({ sessionId: session.id, teamGroupId: group.id, accessLevel: "edit" as const, effectiveAt: new Date() })) });
+                    await db.sessionGrant.createMany({ data: (teams.slice(0, count).map((parent) => ({ sessionId: session.id, teamId: parent.id, accessLevel: "edit" as const, requiredByTeamPolicy: true, effectiveAt: new Date() }))).map(data => ({ ...data, principalKind: 'team' })) });
+                    await db.sessionGrant.createMany({ data: (groups.slice(0, count).map((group) => ({ sessionId: session.id, teamGroupId: group.id, accessLevel: "edit" as const, effectiveAt: new Date() }))).map(data => ({ ...data, principalKind: 'group' })) });
                     const before = observer.count();
                     const response = await app.inject({ method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(owner.id), payload: { sessionId: session.id } });
                     measured.push({ grants: count, reads: observer.count() - before });
@@ -173,6 +154,65 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         console.info("Team/Group grant inspection database reads", measured);
         expect(measured[0]!.reads).toBeGreaterThan(0);
         expect(measured, JSON.stringify(measured)).toEqual(measured.map(({ grants }) => ({ grants, reads: measured[0]!.reads })));
+    });
+
+    it("keeps guest Account and explicit Group grants usable through HTTP create/change/revoke while whole-Team access stays excluded", async () => {
+        const { owner, recipient: guest, team } = await fixture();
+        const membership = await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: guest.id } },
+            data: { role: 'guest', sessionAccessStartsAt: null } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Guests' } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: membership.id, sessionAccessStartsAt: null } });
+        await withAuthenticatedTestApp(app => {
+            sessionRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers: headers(owner.id), payload: {
+                ...body('guest-three-principals'), initialAccess: { grants: [{ subject: { kind: 'team', teamId: team.id },
+                    accessLevel: 'view', canApprovePermissions: false }] },
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const sessionId = created.json().session.id;
+            const detail = () => app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}?accessProjectionVersion=1`, headers: headers(guest.id) });
+            expect((await detail()).statusCode).toBe(404);
+            for (const subject of [{ kind: 'account', accountId: guest.id }, { kind: 'group', teamId: team.id, groupId: group.id }]) {
+                for (const [accessLevel, inputAllowed] of [['view', false], ['edit', true]] as const) {
+                    const changed = await app.inject({ method: 'POST', url: '/v2/sessions/access-grants/set', headers: headers(owner.id),
+                        payload: { sessionId, subject, accessLevel, canApprovePermissions: false } });
+                    expect(changed.statusCode, changed.body).toBe(200);
+                    const response = await detail();
+                    expect(response.statusCode, response.body).toBe(200);
+                    const record = SessionCurrentProjectionRecordV1Schema.parse(V2SessionByIdResponseSchema.parse(response.json()).session);
+                    expect(record.effectiveAccess).toMatchObject({ level: accessLevel,
+                        capabilities: { readTranscript: true, submitAgentInput: inputAllowed } });
+                }
+                if (subject.kind === "group") {
+                    await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+                    const response = await detail();
+                    expect(response.statusCode, response.body).toBe(200);
+                    const record = SessionCurrentProjectionRecordV1Schema.parse(V2SessionByIdResponseSchema.parse(response.json()).session);
+                    expect(record.effectiveAccess).toMatchObject({ level: "view",
+                        capabilities: { readTranscript: true, submitAgentInput: false } });
+                    const send = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`,
+                        headers: headers(guest.id), payload: { localId: crypto.randomUUID(), ciphertext: "test-input" } });
+                    expect(send.statusCode, send.body).toBe(403);
+                    expect(send.json()).toEqual({ error: "team_seat_required" });
+                }
+                const removed = await app.inject({ method: 'POST', url: '/v2/sessions/access-grants/remove', headers: headers(owner.id),
+                    payload: { sessionId, subject } });
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect((await detail()).statusCode).toBe(404);
+            }
+            const teamChanged = await app.inject({ method: 'POST', url: '/v2/sessions/access-grants/set', headers: headers(owner.id),
+                payload: { sessionId, subject: { kind: 'team', teamId: team.id }, accessLevel: 'edit', canApprovePermissions: false } });
+            expect(teamChanged.statusCode, teamChanged.body).toBe(200);
+            expect((await detail()).statusCode).toBe(404);
+            const teamRemoved = await app.inject({ method: 'POST', url: '/v2/sessions/access-grants/remove', headers: headers(owner.id),
+                payload: { sessionId, subject: { kind: 'team', teamId: team.id } } });
+            expect(teamRemoved.statusCode, teamRemoved.body).toBe(200);
+            expect((await detail()).statusCode).toBe(404);
+            expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId } })).toBe(0);
+        });
     });
 
     it("serves serialized owner detail accepted by the current CLI reader schemas", async () => {
@@ -232,8 +272,8 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: "recipient-access", encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted",
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "edit",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "edit",
         } });
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
             const inspect = async () => {
@@ -247,11 +287,11 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             expect(await inspect()).toMatchObject({ visibility: "complete", recipientAccess: {
                 accountId: recipient.id, effectiveAccess: { level: "edit", capabilities: { readTranscript: true, submitAgentInput: true } },
             } });
-            await db.sessionShare.updateMany({ where: { sessionId: session.id }, data: { accessLevel: "view" } });
+            await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id }, data: { accessLevel: "view" } });
             expect(await inspect()).toMatchObject({ recipientAccess: {
                 accountId: recipient.id, effectiveAccess: { level: "view", capabilities: { readTranscript: true, submitAgentInput: false } },
             } });
-            await db.sessionShare.deleteMany({ where: { sessionId: session.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id } });
             expect(await inspect()).toMatchObject({ recipientAccess: { accountId: recipient.id, effectiveAccess: null } });
         });
     });
@@ -261,8 +301,8 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: "recipient-access-private", encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted",
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "edit",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "edit",
         } });
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
             for (const recipientAccountId of [recipient.id, owner.id, "missing-account"]) {
@@ -281,7 +321,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: "recipient-access-team", encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted",
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "edit", effectiveAt: new Date(),
         } });
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
@@ -307,8 +347,8 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             } finally {
                 vi.stubEnv("HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED", "1");
             }
-            await db.sessionShare.create({ data: {
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "view",
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "view",
             } });
             expect(await inspect()).toMatchObject({ recipientAccess: {
                 accountId: recipient.id, effectiveAccess: { level: "view", capabilities: { submitAgentInput: false } },
@@ -351,54 +391,54 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 currentStorageState: "hosted",
             },
         });
-        await db.sessionShare.createMany({
+        await db.sessionGrant.createMany({
             data: [
-                {
+                { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: manager.id,
+                    createdByAccountId: owner.id,
+                    accountId: manager.id,
                     accessLevel: "admin",
                     canApprovePermissions: false,
                 },
-                {
+                { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: recipient.id,
+                    createdByAccountId: owner.id,
+                    accountId: recipient.id,
                     accessLevel: "admin",
                     canApprovePermissions: true,
                 },
-                {
+                { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: editableRecipient.id,
+                    createdByAccountId: owner.id,
+                    accountId: editableRecipient.id,
                     accessLevel: "edit",
                     canApprovePermissions: true,
                 },
-                {
+                { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: viewer.id,
+                    createdByAccountId: owner.id,
+                    accountId: viewer.id,
                     accessLevel: "view",
                     canApprovePermissions: false,
                 },
-                {
+                { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: editor.id,
+                    createdByAccountId: owner.id,
+                    accountId: editor.id,
                     accessLevel: "edit",
                     canApprovePermissions: false,
                 },
-                {
+                { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: administrator.id,
+                    createdByAccountId: owner.id,
+                    accountId: administrator.id,
                     accessLevel: "admin",
                     canApprovePermissions: false,
                 },
             ],
         });
-        await db.sessionTeamGrant.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'team',
                 sessionId: session.id,
                 teamId: team.id,
                 accessLevel: "admin",
@@ -445,11 +485,11 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 reason: "session_access_self_grant_invalid",
             });
 
-            await db.sessionShare.delete({
-                where: {
-                    sessionId_sharedWithUserId: {
+            await db.sessionGrant.delete({
+                where: { principalKind: 'account',
+                    sessionId_accountId: {
                         sessionId: session.id,
-                        sharedWithUserId: manager.id,
+                        accountId: manager.id,
                     },
                 },
             });
@@ -498,13 +538,13 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             metadata: "{}",
             currentStorageState: "hosted",
         } });
-        await db.sessionShare.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: session.id,
-            sharedByUserId: owner.id,
-            sharedWithUserId: recipient.id,
+            createdByAccountId: owner.id,
+            accountId: recipient.id,
             accessLevel: "edit",
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "admin",
@@ -554,6 +594,55 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
     });
 
+    it("names the granting Team for an active member who needs sign-in and hides it from other Accounts", async () => {
+        const { owner, recipient, team } = await fixture();
+        const outsider = await db.account.create({ data: { encryptionMode: "plain", publicKey: `outsider-${crypto.randomUUID()}` } });
+        const primaryTeam = await db.team.create({ data: { name: "Unrelated context" } });
+        const recipientBinding = createSignedAccountContentBinding();
+        await db.account.update({
+            where: { id: recipient.id },
+            data: {
+                encryptionMode: "e2ee",
+                publicKey: recipientBinding.publicKey,
+                contentPublicKey: Buffer.from(recipientBinding.contentPublicKey),
+                contentPublicKeySig: Buffer.from(recipientBinding.contentPublicKeySig),
+            },
+        });
+        await db.team.update({
+            where: { id: team.id },
+            data: { authenticationPolicy: {
+                v: 1,
+                mode: "restricted",
+                accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+            } },
+        });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, primaryTeamId: primaryTeam.id, tag: "grant-inspection-sign-in",
+            encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted",
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "team", sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(),
+        } });
+
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const inspect = (accountId: string, evidence?: string) => app.inject({
+                method: "POST",
+                url: "/v2/sessions/access-grants/list",
+                headers: { ...headers(accountId), ...(evidence ? { "x-test-authentication-evidence": evidence } : {}) },
+                payload: { sessionId: session.id },
+            });
+            const hidden = await inspect(outsider.id);
+            expect(hidden.statusCode).toBe(403);
+            expect(hidden.json()).toEqual({ error: "session_access_forbidden" });
+            const needsSignIn = await inspect(recipient.id);
+            expect(needsSignIn.statusCode).toBe(403);
+            expect(needsSignIn.json()).toEqual({ error: "session_access_authentication_required", signInTeamId: team.id });
+            const signedIn = await inspect(recipient.id, JSON.stringify([{ kind: "home_method", methodId: "key_challenge" }]));
+            expect(signedIn.statusCode, signedIn.body).toBe(200);
+            expect(signedIn.json()).toMatchObject({ visibility: "self", grants: [] });
+        });
+    });
+
     it("returns unavailable when Team-only grant inspection cannot use its accepted authentication method", async () => {
         const { owner, recipient, team } = await fixture();
         await db.team.update({
@@ -571,7 +660,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             metadata: "{}",
             currentStorageState: "hosted",
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "admin",
@@ -602,6 +691,236 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: { ...body("atomic"), initialAccess, primaryTeamId: team.id } });
             expect(created.statusCode, created.body).toBe(200);
             expect(await db.session.findFirst({ where: { accountId: owner.id, tag: "atomic" }, select: { primaryTeamId: true } })).toMatchObject({ primaryTeamId: team.id });
+        });
+    });
+
+    it.each(["non-member", "archived Team", "suspended membership"] as const)(
+        "refuses primary Team creation for %s and rolls back initial access",
+        async (scenario) => {
+            const { recipient, team } = await fixture();
+            const membership = { teamId_accountId: { teamId: team.id, accountId: recipient.id } };
+            await db.team.update({
+                where: { id: team.id },
+                data: {
+                    sessionCreationPolicy: "team_required",
+                    archivedAt: scenario === "archived Team" ? new Date() : null,
+                },
+            });
+            if (scenario === "non-member") {
+                await db.teamMembership.delete({ where: membership });
+            } else if (scenario === "suspended membership") {
+                await db.teamMembership.update({ where: membership, data: { status: "suspended" } });
+            }
+
+            const tag = "refused-primary-team";
+            await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+                const response = await app.inject({
+                    method: "POST", url: "/v1/sessions", headers: headers(recipient.id),
+                    payload: { ...body(tag), primaryTeamId: team.id },
+                });
+                expect.soft(response.statusCode, response.body).toBe(400);
+                expect.soft(response.json()).toEqual({ error: "session_access_subject_ineligible" });
+            });
+            expect.soft(await db.session.findUnique({
+                where: { accountId_tag: { accountId: recipient.id, tag } },
+            })).toBeNull();
+            expect(await db.sessionGrant.count({ where: { principalKind: "team", teamId: team.id } })).toBe(0);
+        },
+    );
+
+    it("accepts primary Team creation for an active member and stores the required Edit grant", async () => {
+        const { recipient, team } = await fixture();
+        await db.team.update({ where: { id: team.id }, data: { sessionCreationPolicy: "team_required" } });
+
+        const tag = "accepted-primary-team";
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const response = await app.inject({
+                method: "POST", url: "/v1/sessions", headers: headers(recipient.id),
+                payload: { ...body(tag), primaryTeamId: team.id },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+        });
+        const session = await db.session.findUniqueOrThrow({
+            where: { accountId_tag: { accountId: recipient.id, tag } },
+            select: { primaryTeamId: true, grants: { where: { principalKind: "team" } } },
+        });
+        expect(session.primaryTeamId).toBe(team.id);
+        expect(session.grants).toHaveLength(1);
+        expect(session.grants[0]).toMatchObject({
+            teamId: team.id, accessLevel: "edit", canApprovePermissions: false, requiredByTeamPolicy: true,
+        });
+    });
+
+    async function restrictedTeamFixture() {
+        const data = await fixture();
+        const binding = createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey);
+        await db.account.update({ where: { id: data.recipient.id }, data: {
+            encryptionMode: "e2ee", publicKey: binding.publicKey,
+            contentPublicKey: Buffer.from(binding.contentPublicKey),
+            contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
+        } });
+        await db.team.update({ where: { id: data.team.id }, data: {
+            sessionCreationPolicy: "team_required",
+            authenticationPolicy: {
+                v: 1, mode: "restricted",
+                accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+            },
+        } });
+        return data;
+    }
+
+    const restrictedBody = (tag: string) => ({
+        ...body(tag),
+        ownerMetadata: { t: "encrypted", c: "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==" },
+    });
+
+    const keyChallengeHeaders = (accountId: string) => ({
+        ...headers(accountId),
+        "x-test-authentication-evidence": JSON.stringify([{ kind: "home_method", methodId: "key_challenge" }]),
+    });
+
+    async function signedHeaders(accountId: string, kind: "account" | "terminal", keyChallenge = false) {
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+            kind,
+            authority: kind === "account" ? "present_user" : "account_automation",
+            ...(keyChallenge ? { authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }] } : {}),
+        });
+        return { authorization: `Bearer ${token}`, "x-happier-account-stored-content-protocol": "2" };
+    }
+
+    it("records statements for an accepted restricted primary Team creation", async () => {
+        const { recipient, team } = await restrictedTeamFixture();
+        const qualified = await signedHeaders(recipient.id, "account", true);
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        const statements: string[] = [];
+        onDbClientQuery(client, ({ query }) => statements.push(query));
+        const originalTransaction = db.$transaction;
+        try {
+            await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+                db.$transaction = client.$transaction.bind(client);
+                for (const mode of ["restricted", "inherit"] as const) {
+                    if (mode === "inherit") await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode } } });
+                    statements.length = 0;
+                    const response = await app.inject({
+                        method: "POST", url: "/v1/sessions", headers: qualified,
+                        payload: { ...restrictedBody(`measure-${mode}-team-create`), primaryTeamId: team.id },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const reads = statements.filter(query => /^SELECT\b/i.test(query)).length;
+                    expect(reads).toBeGreaterThan(0);
+                    console.info("Primary Team creation statements", { mode, total: statements.length, reads });
+                }
+            }, { authentication: "real" });
+        } finally {
+            db.$transaction = originalTransaction;
+            await client.$disconnect();
+        }
+    });
+
+    it.each(["account", "terminal"] as const)("qualifies restricted primary Team creation for a %s credential", async (kind) => {
+        const { recipient, team } = await restrictedTeamFixture();
+        const tag = "restricted-primary-team";
+        const unqualified = await signedHeaders(recipient.id, kind);
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const create = (credential: Record<string, string>, sessionTag = tag) => app.inject({
+                method: "POST", url: "/v1/sessions", headers: credential,
+                payload: { ...restrictedBody(sessionTag), primaryTeamId: team.id },
+            });
+            const rejected = await create(unqualified);
+            expect.soft(rejected.statusCode, rejected.body).toBe(403);
+            expect.soft(rejected.json()).toEqual({ error: "session_access_authentication_required" });
+            expect.soft(await db.session.count({ where: { accountId: recipient.id, tag } })).toBe(0);
+            expect.soft(await db.sessionGrant.count({ where: { principalKind: "team", teamId: team.id } })).toBe(0);
+            if (kind === "terminal") {
+                await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: "inherit" } } });
+            }
+            const accepted = await create(kind === "terminal"
+                ? unqualified
+                : await signedHeaders(recipient.id, kind, true), "qualified-primary-team");
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.session.findUnique({
+                where: { accountId_tag: { accountId: recipient.id, tag: "qualified-primary-team" } },
+                select: { primaryTeamId: true, grants: { select: { teamId: true, requiredByTeamPolicy: true } } },
+            })).toEqual({ primaryTeamId: team.id, grants: [{ teamId: team.id, requiredByTeamPolicy: true }] });
+        }, { authentication: "real" });
+    });
+
+    it("qualifies a new child of an attached Session and rejoins the admitted child with the same tag", async () => {
+        const { recipient, team } = await restrictedTeamFixture();
+        const qualified = await signedHeaders(recipient.id, "account", true);
+        const unqualified = await signedHeaders(recipient.id, "terminal");
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const create = (payload: ReturnType<typeof restrictedBody> & Record<string, unknown>, credential = qualified) => app.inject({
+                method: "POST", url: "/v1/sessions", headers: credential, payload: { ...payload, primaryTeamId: team.id },
+            });
+            const parent = await create(restrictedBody("restricted-parent"));
+            expect(parent.statusCode, parent.body).toBe(200);
+            const parentRow = await db.session.findUniqueOrThrow({
+                where: { accountId_tag: { accountId: recipient.id, tag: "restricted-parent" } },
+            });
+            const child = { ...restrictedBody("restricted-child"), originKind: "session", originSessionId: parentRow.id, workDepth: 1 };
+            const rejected = await create(child, unqualified);
+            expect.soft(rejected.statusCode, rejected.body).toBe(403);
+            expect.soft(rejected.json()).toEqual({ error: "session_access_authentication_required" });
+            const admitted = await create(child);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            const retry = await create(child, unqualified);
+            expect(retry.statusCode, retry.body).toBe(200);
+            const children = await db.session.findMany({
+                where: { accountId: recipient.id, tag: child.tag },
+                select: { primaryTeamId: true, originSessionId: true },
+            });
+            expect(children).toEqual([{ primaryTeamId: team.id, originSessionId: parentRow.id }]);
+        }, { authentication: "real" });
+    });
+
+    it("qualifies the actor when setting a restricted primary Team", async () => {
+        const { recipient, team } = await restrictedTeamFixture();
+        const session = await db.session.create({ data: {
+            accountId: recipient.id, tag: "reattach-restricted-team", encryptionMode: "plain",
+            metadata: "{}", currentStorageState: "hosted",
+        } });
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const setContext = (credential: Record<string, string>) => app.inject({
+                method: "POST", url: "/v2/sessions/access-context/set", headers: credential,
+                payload: { sessionId: session.id, primaryTeamId: team.id },
+            });
+            const rejected = await setContext(headers(recipient.id));
+            expect.soft(rejected.statusCode, rejected.body).toBe(403);
+            expect.soft(rejected.json()).toEqual({ error: "session_access_authentication_required" });
+            expect.soft(await db.session.findUnique({ where: { id: session.id }, select: { primaryTeamId: true } }))
+                .toEqual({ primaryTeamId: null });
+            expect.soft(await db.sessionGrant.count({ where: { sessionId: session.id } })).toBe(0);
+            const accepted = await setContext(keyChallengeHeaders(recipient.id));
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toMatchObject({ primaryTeamId: team.id });
+        });
+    });
+
+    it.each(["initial access", "grant mutation"] as const)("qualifies a new restricted Team grant through %s", async (entry) => {
+        const { recipient, team } = await restrictedTeamFixture();
+        const grant = { subject: { kind: "team", teamId: team.id }, accessLevel: "view", canApprovePermissions: false };
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const session = entry === "grant mutation" ? await db.session.create({ data: {
+                accountId: recipient.id, tag: "share-with-restricted-team", encryptionMode: "plain",
+                metadata: "{}", currentStorageState: "hosted",
+            } }) : null;
+            const share = (credential: Record<string, string>, tag: string) => session
+                ? app.inject({
+                    method: "POST", url: "/v2/sessions/access-grants/set", headers: credential,
+                    payload: { sessionId: session.id, ...grant },
+                })
+                : app.inject({
+                    method: "POST", url: "/v1/sessions", headers: credential,
+                    payload: { ...restrictedBody(tag), initialAccess: { grants: [grant] } },
+                });
+            const rejected = await share(headers(recipient.id), "unqualified-team-share");
+            expect.soft(rejected.statusCode, rejected.body).toBe(403);
+            expect.soft(rejected.json()).toEqual({ error: "session_access_authentication_required" });
+            expect.soft(await db.sessionGrant.count({ where: { principalKind: "team", teamId: team.id } })).toBe(0);
+            const accepted = await share(keyChallengeHeaders(recipient.id), "qualified-team-share");
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.sessionGrant.count({ where: { principalKind: "team", teamId: team.id } })).toBe(1);
         });
     });
 
@@ -676,13 +995,56 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             } });
             expect(created.statusCode, created.body).toBe(200);
             const session = await db.session.findUniqueOrThrow({ where: { accountId_tag: { accountId: owner.id, tag: "atomic-grants" } } });
-            expect(await db.sessionShare.findUnique({ where: { sessionId_sharedWithUserId: { sessionId: session.id, sharedWithUserId: recipient.id } }, select: { accessLevel: true } }))
+            expect(await db.sessionGrant.findUnique({ where: { principalKind: 'account', sessionId_accountId: { sessionId: session.id, accountId: recipient.id } }, select: { accessLevel: true } }))
                 .toEqual({ accessLevel: "view" });
-            expect(await db.sessionTeamGrant.findUnique({ where: { sessionId_teamId: { sessionId: session.id, teamId: team.id } }, select: { accessLevel: true } }))
+            expect(await db.sessionGrant.findUnique({ where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } }, select: { accessLevel: true } }))
                 .toEqual({ accessLevel: "edit" });
             const recipientView = await app.inject({ method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(recipient.id), payload: { sessionId: session.id } });
             expect(recipientView.statusCode, recipientView.body).toBe(200);
             expect(recipientView.json()).toMatchObject({ visibility: "self", effectiveAccess: { level: "edit" } });
+        });
+    });
+
+    it("skips the protected owner tuple on the held grant writer", async () => {
+        const { owner, recipient } = await fixture();
+        const keys = tweetnacl.box.keyPair();
+        const binding = createSignedAccountContentBinding(keys.publicKey);
+        await db.account.update({ where: { id: recipient.id }, data: {
+            encryptionMode: "e2ee", publicKey: binding.publicKey,
+            contentPublicKey: Buffer.from(binding.contentPublicKey),
+            contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
+        } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: "held-grant", encryptionMode: "e2ee",
+            metadata: "{}", currentStorageState: "hosted",
+        } });
+        const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
+            dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey,
+            randomBytes: tweetnacl.randomBytes,
+        });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const reads: string[] = [];
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model === "SessionDataKeyEnvelope" && action === "findUnique") reads.push(JSON.stringify(args));
+            } });
+            try {
+                const prepare = await app.inject({
+                    method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(owner.id),
+                    payload: { sessionId: session.id, recipientAccountId: recipient.id, prepareRecipientEnvelope: true },
+                });
+                expect(prepare.json()).toMatchObject({ error: "recipient_key_unavailable" });
+                const grant = await app.inject({
+                    method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id),
+                    payload: { sessionId: session.id, subject: { kind: "account", accountId: recipient.id },
+                        accessLevel: "view", canApprovePermissions: false,
+                        accountEnvelopeInput: { v: 1, encryptedDataKey: Buffer.from(envelope).toString("base64") } },
+                });
+                expect(grant.statusCode, grant.body).toBe(200);
+                expect(reads.filter(read => read.includes(owner.id))).toHaveLength(0);
+                expect(reads.filter(read => read.includes(recipient.id))).toHaveLength(1);
+            } finally { stop(); }
         });
     });
 
@@ -701,11 +1063,15 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
         const sessionDataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: tweetnacl.box.keyPair().publicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
         });
         const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: recipientKeys.publicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
@@ -765,8 +1131,8 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             const session = await db.session.findUniqueOrThrow({
                 where: { accountId_tag: { accountId: owner.id, tag: "atomic-e2ee-recipient" } },
             });
-            expect(await db.sessionShare.count({
-                where: { sessionId: session.id, sharedWithUserId: recipient.id },
+            expect(await db.sessionGrant.count({
+                where: { principalKind: 'account', sessionId: session.id, accountId: recipient.id },
             })).toBe(1);
             const storedEnvelope = await db.sessionDataKeyEnvelope.findUniqueOrThrow({
                 where: {
@@ -879,7 +1245,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: body("team-by-id") });
             expect(created.statusCode, created.body).toBe(200);
             const session = await db.session.findUniqueOrThrow({ where: { accountId_tag: { accountId: owner.id, tag: "team-by-id" } }, select: { id: true } });
-            await db.sessionTeamGrant.create({ data: {
+            await db.sessionGrant.create({ data: { principalKind: 'team',
                 sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(1),
             } });
             const releasedDetail = await app.inject({ method: "GET", url: `/v2/sessions/${session.id}`, headers: headers(recipient.id) });
@@ -945,13 +1311,13 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         const legacyHeaders = { "x-test-user-id": owner.id };
 
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
-            const v1 = await app.inject({
+            const unpaged = await app.inject({
                 method: "GET",
-                url: "/v1/sessions",
+                url: "/v2/sessions",
                 headers: legacyHeaders,
             });
-            expect(v1.statusCode, v1.body).toBe(200);
-            expect(v1.json().sessions.map((row: { id: string }) => row.id))
+            expect(unpaged.statusCode, unpaged.body).toBe(200);
+            expect(unpaged.json().sessions.map((row: { id: string }) => row.id))
                 .toEqual([newest.id, middle.id, oldest.id]);
 
             const first = await app.inject({
@@ -1016,7 +1382,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             where: { teamId_accountId: { teamId: team.id, accountId: recipient.id } },
         });
         const group = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Reviewers", nameKey: `reviewers-${crypto.randomUUID()}` },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Reviewers") },
         });
         await db.teamGroupMembership.create({
             data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id },
@@ -1030,13 +1396,13 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }),
             currentStorageState: "hosted",
         } });
-        await db.sessionShare.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: session.id,
-            sharedByUserId: owner.id,
-            sharedWithUserId: recipient.id,
+            createdByAccountId: owner.id,
+            accountId: recipient.id,
             accessLevel: "view",
         } });
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: session.id,
             teamGroupId: group.id,
             accessLevel: "edit",
@@ -1074,6 +1440,28 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
     });
 
+    it("refuses a primary Team update by a Session owner outside the Team", async () => {
+        const { recipient, team } = await fixture();
+        await db.teamMembership.delete({
+            where: { teamId_accountId: { teamId: team.id, accountId: recipient.id } },
+        });
+        const session = await db.session.create({ data: {
+            accountId: recipient.id, tag: "refused-context", encryptionMode: "plain",
+            metadata: "{}", currentStorageState: "hosted",
+        } });
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const response = await app.inject({
+                method: "POST", url: "/v2/sessions/access-context/set", headers: headers(recipient.id),
+                payload: { sessionId: session.id, primaryTeamId: team.id },
+            });
+            expect.soft(response.statusCode, response.body).toBe(400);
+            expect.soft(response.json()).toEqual({ error: "session_access_subject_ineligible" });
+        });
+        expect(await db.session.findUniqueOrThrow({
+            where: { id: session.id }, select: { primaryTeamId: true },
+        })).toEqual({ primaryTeamId: null });
+    });
+
     it("changes the explicit Team context through the access route without granting access", async () => {
         const { owner, recipient, team } = await fixture();
         const session = await db.session.create({ data: {
@@ -1085,16 +1473,16 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 payload: { sessionId: session.id, primaryTeamId: team.id },
             });
             expect(first.statusCode, first.body).toBe(200);
-            expect(first.json()).toEqual({ changed: true, primaryTeamId: team.id });
-            expect(await db.session.findUnique({ where: { id: session.id }, select: { primaryTeamId: true, teamGrants: true } }))
-                .toMatchObject({ primaryTeamId: team.id, teamGrants: [] });
+            expect(first.json()).toEqual({ changed: true, primaryTeamId: team.id, teamGrants: [] });
+            expect(await db.session.findUnique({ where: { id: session.id }, select: { primaryTeamId: true, grants: { where: { principalKind: 'team' } } } }))
+                .toMatchObject({ primaryTeamId: team.id, grants: [] });
 
             const again = await app.inject({
                 method: "POST", url: "/v2/sessions/access-context/set", headers: headers(owner.id),
                 payload: { sessionId: session.id, primaryTeamId: team.id },
             });
             expect(again.statusCode, again.body).toBe(200);
-            expect(again.json()).toEqual({ changed: false, primaryTeamId: team.id });
+            expect(again.json()).toEqual({ changed: false, primaryTeamId: team.id, teamGrants: [] });
 
             const denied = await app.inject({
                 method: "POST", url: "/v2/sessions/access-context/set", headers: headers(recipient.id),
@@ -1107,7 +1495,32 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 payload: { sessionId: session.id, primaryTeamId: null },
             });
             expect(cleared.statusCode, cleared.body).toBe(200);
-            expect(cleared.json()).toEqual({ changed: true, primaryTeamId: null });
+            expect(cleared.json()).toEqual({ changed: true, primaryTeamId: null, teamGrants: [] });
+        });
+    });
+
+
+    it("reports the Team Edit grant that remains after clearing a relaxed primary Team", async () => {
+        const { owner, team } = await fixture();
+        await db.team.update({ where: { id: team.id }, data: { sessionCreationPolicy: "team_required" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: "retained-context-grant", encryptionMode: "plain",
+            metadata: "{}", currentStorageState: "hosted",
+        } });
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const setContext = (primaryTeamId: string | null) => app.inject({
+                method: "POST", url: "/v2/sessions/access-context/set", headers: headers(owner.id),
+                payload: { sessionId: session.id, primaryTeamId },
+            });
+            const set = await setContext(team.id);
+            expect(set.statusCode, set.body).toBe(200);
+            const teamGrants = [{ teamId: team.id, name: team.name, accessLevel: "edit" }];
+            expect(set.json()).toEqual({ changed: true, primaryTeamId: team.id, teamGrants });
+
+            await db.team.update({ where: { id: team.id }, data: { sessionCreationPolicy: "team_default" } });
+            const cleared = await setContext(null);
+            expect(cleared.statusCode, cleared.body).toBe(200);
+            expect(cleared.json()).toEqual({ changed: true, primaryTeamId: null, teamGrants });
         });
     });
 
@@ -1119,13 +1532,15 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             accountId: owner.id, tag: "credential-consequences", encryptionMode: "plain", metadata: "{}",
             currentStorageState: "hosted", primaryTeamId: team.id,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "view", canApprovePermissions: false,
             effectiveAt: new Date(),
         } });
         const resourceOf = async (input: { teamId: string; displayName: string; sessionUsePolicy: string }) =>
             await db.teamCredentialResource.create({ data: {
-                teamId: input.teamId, custodianAccountId: owner.id, displayName: input.displayName,
+                teamId: input.teamId, custodianAccountId: owner.id, displayName: JSON.stringify({
+                    content: { t: "plain", v: input.displayName }, recipients: [],
+                }),
                 disclosureCeiling: "brokered_only", sessionUsePolicy: input.sessionUsePolicy,
                 sourceBindingJson: JSON.stringify({ kind: "saved_secret", savedSecretId: "s" }),
             } });
@@ -1150,8 +1565,14 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             expect(projection.visibility).toBe("complete");
             expect(projection.visibility === "complete" ? projection.credentialBindingConsequences : undefined)
                 .toEqual(expect.arrayContaining([
-                    { resourceId: bound.id, teamId: team.id, displayName: "Prod deploy key", policy: "team_visibility_required" },
-                    { resourceId: contextual.id, teamId: team.id, displayName: "Prod registry", policy: "team_context_required" },
+                    {
+                        resourceId: bound.id, teamId: team.id, policy: "team_visibility_required",
+                        displayName: { content: { t: "plain", v: "Prod deploy key" }, recipientEnvelope: null },
+                    },
+                    {
+                        resourceId: contextual.id, teamId: team.id, policy: "team_context_required",
+                        displayName: { content: { t: "plain", v: "Prod registry" }, recipientEnvelope: null },
+                    },
                 ]));
             expect(projection.visibility === "complete" ? projection.credentialBindingConsequences?.length : 0).toBe(2);
             expect(JSON.stringify(projection)).not.toContain(personal.id);
@@ -1203,11 +1624,11 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             expect(response.statusCode, response.body).toBe(403);
             expect(response.json()).toEqual({ error: "session_access_external_sharing_disabled" });
         });
-        await expect(db.sessionShare.findUnique({
-            where: {
-                sessionId_sharedWithUserId: {
+        await expect(db.sessionGrant.findUnique({
+            where: { principalKind: 'account',
+                sessionId_accountId: {
                     sessionId: session.id,
-                    sharedWithUserId: outsider.id,
+                    accountId: outsider.id,
                 },
             },
         })).resolves.toBeNull();
@@ -1229,11 +1650,11 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             metadata: "{}",
             currentStorageState: "hosted",
         } });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: outsider.id,
+                createdByAccountId: owner.id,
+                accountId: outsider.id,
                 accessLevel: "view",
             },
         });
@@ -1267,11 +1688,12 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 payload: { sessionId: session.id, primaryTeamId: team.id },
             });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ changed: true, primaryTeamId: team.id });
+            const teamGrants = [{ teamId: team.id, name: team.name, accessLevel: "edit" }];
+            expect(response.json()).toEqual({ changed: true, primaryTeamId: team.id, teamGrants });
             expect(await db.session.findUnique({ where: { id: session.id }, select: { primaryTeamId: true } }))
                 .toMatchObject({ primaryTeamId: team.id });
-            expect(await db.sessionTeamGrant.findUnique({
-                where: { sessionId_teamId: { sessionId: session.id, teamId: team.id } },
+            expect(await db.sessionGrant.findUnique({
+                where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } },
                 select: { accessLevel: true, canApprovePermissions: true, requiredByTeamPolicy: true },
             })).toMatchObject({ accessLevel: "edit", canApprovePermissions: false, requiredByTeamPolicy: true });
 
@@ -1280,8 +1702,8 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 payload: { sessionId: session.id, primaryTeamId: team.id },
             });
             expect(accepted.statusCode, accepted.body).toBe(200);
-            expect(accepted.json()).toEqual({ changed: false, primaryTeamId: team.id });
-            expect(await db.sessionTeamGrant.findUnique({ where: { sessionId_teamId: { sessionId: session.id, teamId: team.id } }, select: { requiredByTeamPolicy: true } }))
+            expect(accepted.json()).toEqual({ changed: false, primaryTeamId: team.id, teamGrants });
+            expect(await db.sessionGrant.findUnique({ where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } }, select: { requiredByTeamPolicy: true } }))
                 .toMatchObject({ requiredByTeamPolicy: true });
 
             const blocked = await app.inject({

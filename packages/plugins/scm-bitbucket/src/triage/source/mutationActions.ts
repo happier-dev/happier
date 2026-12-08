@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
   createReviewCommentPublicationSettlementRequestV1,
   parseReviewCommentPublicationPlanV1,
@@ -8,13 +8,16 @@ import {
   type ReviewCommentPublicationResultV1,
 } from '@happier-dev/plugin-sdk/reviews';
 import type {
+  TriageGetResultV1,
   TriageSourceEntryLocalRefV1,
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
   createBoundedInvocation,
+  MERGE_MESSAGE_STRIPPING_UNAVAILABLE,
   settleAtMostOnceProviderWrite,
+  stripAgentCoAuthorTrailers,
   type BoundedInvocation,
 } from '@happier-dev/triage-sources/runtime';
 
@@ -35,7 +38,6 @@ import {
   resolveBitbucketComment,
   unresolveBitbucketComment,
   type BitbucketWriteOutcomeV1,
-  type BitbucketMergeTaskStatusOutcomeV1,
 } from '../mutations/pullRequestWrites.js';
 import {
   publishBitbucketReview,
@@ -51,6 +53,7 @@ import {
   BitbucketCommentResolutionInputV1Schema,
   BitbucketDeclineInputV1Schema,
   BitbucketMergeInputV1Schema,
+  bitbucketMergeControlsMessageV1,
   BitbucketReviewPublicationInputV1Schema,
   BitbucketReviewCommentCreateInputV1Schema,
   BitbucketReviewCommentReplyInputV1Schema,
@@ -142,7 +145,7 @@ async function admitMutation(
     localRef: TriageSourceEntryLocalRefV1;
     lastKnownLocator: Parameters<typeof admitBitbucketEntryInvocation>[0]['lastKnownLocator'];
   }>,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<
   | Readonly<{ ok: true; context: MutationContext; dispose(): void }>
   | Readonly<{ ok: false; result: BitbucketMutationResultV1 }>
@@ -210,7 +213,7 @@ function shapeUnsettledWrite(
 /** Publishes one frozen canonical Reviews plan through Bitbucket's ordered write sequence. */
 export async function publishBitbucketPullRequestReviewAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketReviewPublicationResultV1> {
   const parsed = BitbucketReviewPublicationInputV1Schema.safeParse(input);
   if (!parsed.success) {
@@ -314,7 +317,7 @@ async function publishBitbucketSingleReviewComment(
   }>,
   publicationPlan: ReturnType<typeof parseReviewCommentPublicationPlanV1>,
   mode: Readonly<{ kind: 'create' } | { kind: 'reply'; parentCommentId: string }>,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketReviewPublicationResultV1> {
   const admitted = await admitMutation(
     {
@@ -363,7 +366,7 @@ async function publishBitbucketSingleReviewComment(
 /** Publishes one canonical proposal at one exact pinned Bitbucket diff anchor. */
 export async function createBitbucketPullRequestReviewCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketReviewPublicationResultV1> {
   const parsed = BitbucketReviewCommentCreateInputV1Schema.safeParse(input);
   if (!parsed.success) return { kind: 'rejected', reason: 'invalid_input', failure: toTriageSourceFailure(INVALID_INPUT) };
@@ -386,7 +389,7 @@ export async function createBitbucketPullRequestReviewCommentAction(
 /** Publishes one canonical proposal beneath one exact existing Bitbucket comment. */
 export async function replyToBitbucketPullRequestReviewCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketReviewPublicationResultV1> {
   const parsed = BitbucketReviewCommentReplyInputV1Schema.safeParse(input);
   if (!parsed.success) return { kind: 'rejected', reason: 'invalid_input', failure: toTriageSourceFailure(INVALID_INPUT) };
@@ -429,11 +432,20 @@ export async function replyToBitbucketPullRequestReviewCommentAction(
  */
 export async function mergeBitbucketPullRequestAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketMutationResultV1> {
   const parsed = BitbucketMergeInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(toTriageSourceFailure(INVALID_INPUT));
   const request = parsed.data;
+  let message = request.message;
+  if (request.stripAgentCoAuthorTrailers === true) {
+    // The Cloud API offers the override on the write without a faithful native default-text read.
+    if (!bitbucketMergeControlsMessageV1(request.mergeStrategy, message)) {
+      return unavailable(MERGE_MESSAGE_STRIPPING_UNAVAILABLE);
+    }
+    message = stripAgentCoAuthorTrailers(message);
+    if (message.trim() === '') return unavailable(MERGE_MESSAGE_STRIPPING_UNAVAILABLE);
+  }
 
   const admitted = await admitMutation(
     {
@@ -473,64 +485,55 @@ export async function mergeBitbucketPullRequestAction(
     });
   }
 
-  let dispatched: BitbucketWriteOutcomeV1 | null = null;
-  let queuedTask: BitbucketMergeTaskStatusOutcomeV1 | null = null;
-  const write = await settleAtMostOnceProviderWrite({
-    dispatch: async () => {
-      dispatched = await mergeBitbucketPullRequest({
-        client: mutation.client,
-        route: mutation.route,
-        parameters: {
-          closeSourceBranch: request.closeSourceBranch,
-          mergeStrategy: request.mergeStrategy,
-          ...(request.message === undefined ? {} : { message: request.message }),
-        },
-        signal: mutation.signal,
-      });
-      return dispatched;
-    },
+  const write = await settleAtMostOnceProviderWrite<
+    BitbucketWriteOutcomeV1,
+    TriageGetResultV1,
+    Readonly<{ cause: TriageSourceFailureV1; rejected?: true }>
+  >({
+    dispatch: () => mergeBitbucketPullRequest({
+      client: mutation.client,
+      route: mutation.route,
+      parameters: {
+        closeSourceBranch: request.closeSourceBranch,
+        mergeStrategy: request.mergeStrategy,
+        ...(message === undefined ? {} : { message }),
+      },
+      signal: mutation.signal,
+    }),
     mayHaveChanged: (result) => result.kind === 'succeeded'
       || result.kind === 'queued'
       || (result.kind === 'failed' && isBitbucketPossiblyAppliedFailure(result.failure)),
-    confirm: async () => {
-      const queued = dispatched?.kind === 'queued' ? dispatched : null;
-      if (queued !== null) {
-        queuedTask = await readBitbucketMergeTaskStatus({
+    confirm: async (dispatched) => {
+      const queuedTask = dispatched.kind === 'queued'
+        ? await readBitbucketMergeTaskStatus({
           client: mutation.client,
-          statusUrl: queued.statusUrl,
+          statusUrl: dispatched.statusUrl,
           signal: mutation.signal,
-        });
-      }
+        })
+        : null;
       const confirmed = await observeBitbucketEntryWithFacts(mutation);
+      if (queuedTask?.kind === 'rejected') {
+        return { kind: 'uncertain' as const, failure: { rejected: true, cause: toTriageSourceFailure(queuedTask.failure) } };
+      }
       if (confirmed.state === 'MERGED') {
         return { kind: 'applied' as const, observation: confirmed.observation };
       }
       if (confirmed.observation.kind === 'unresolved') {
-        return { kind: 'uncertain' as const, failure: confirmed.observation.failure };
+        return { kind: 'uncertain' as const, failure: { cause: confirmed.observation.failure } };
       }
-      if (queuedTask?.kind === 'failed') {
+      if (dispatched.kind === 'queued' && (confirmed.state === 'OPEN' || queuedTask?.kind === 'failed')) {
+        return { kind: 'uncertain' as const, observation: confirmed.observation };
+      }
+      if (dispatched.kind === 'failed') {
         return {
           kind: 'uncertain' as const,
           observation: confirmed.observation,
-          failure: queuedTask.failure,
+          failure: { cause: toTriageSourceFailure(dispatched.failure) },
         };
       }
-      return dispatched?.kind === 'queued' && confirmed.state === 'OPEN'
-        ? { kind: 'uncertain' as const, observation: confirmed.observation }
-        : { kind: 'unchanged' as const, observation: confirmed.observation };
+      return { kind: 'unchanged' as const, observation: confirmed.observation };
     },
   });
-  // TypeScript does not model assignments made inside the confirmation callback when it
-  // narrows a local after the awaited higher-order call. Keep the exact callback-owned outcome,
-  // but restore its declared union at this boundary before shaping the public result.
-  const queuedTaskOutcome = queuedTask as BitbucketMergeTaskStatusOutcomeV1 | null;
-  if (queuedTaskOutcome?.kind === 'rejected') {
-    return Object.freeze({
-      kind: 'rejected' as const,
-      reason: 'provider-rejected' as const,
-      failure: toTriageSourceFailure(queuedTaskOutcome.failure),
-    });
-  }
   if (write.kind === 'settled') {
     return write.result.kind === 'rejected' || write.result.kind === 'failed'
       ? shapeUnsettledWrite(write.result)
@@ -540,27 +543,22 @@ export async function mergeBitbucketPullRequestAction(
     return Object.freeze({ kind: 'applied' as const, observation: write.observation });
   }
   if (write.kind === 'unchanged') {
-    const dispatchedOutcome = dispatched as BitbucketWriteOutcomeV1 | null;
-    if (
-      dispatchedOutcome?.kind === 'failed'
-      && isBitbucketPossiblyAppliedFailure(dispatchedOutcome.failure)
-    ) {
-      return Object.freeze({
-        kind: 'uncertain' as const,
-        observation: write.observation,
-        failure: toTriageSourceFailure(dispatchedOutcome.failure),
-      });
-    }
     return Object.freeze({ kind: 'unchanged' as const, observation: write.observation });
   }
-  const dispatchedOutcome = dispatched as BitbucketWriteOutcomeV1 | null;
-  if (dispatchedOutcome?.kind === 'queued' && write.observation !== undefined) {
+  if (write.failure?.rejected === true) {
+    return Object.freeze({
+      kind: 'rejected' as const,
+      reason: 'provider-rejected' as const,
+      failure: write.failure.cause,
+    });
+  }
+  if (write.failure === undefined && write.observation !== undefined) {
     return Object.freeze({ kind: 'pending' as const, observation: write.observation });
   }
   return Object.freeze({
     kind: 'uncertain' as const,
     ...(write.observation === undefined ? {} : { observation: write.observation }),
-    ...(write.failure === undefined ? {} : { failure: toTriageSourceFailure(write.failure) }),
+    ...(write.failure === undefined ? {} : { failure: write.failure.cause }),
   });
   } finally {
     admitted.dispose();
@@ -580,7 +578,7 @@ export async function mergeBitbucketPullRequestAction(
  */
 export async function declineBitbucketPullRequestAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketMutationResultV1> {
   const parsed = BitbucketDeclineInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(toTriageSourceFailure(INVALID_INPUT));
@@ -620,19 +618,15 @@ export async function declineBitbucketPullRequestAction(
     });
   }
 
-  let dispatched: BitbucketWriteOutcomeV1 | null = null;
   const write = await settleAtMostOnceProviderWrite({
-    dispatch: async () => {
-      dispatched = await declineBitbucketPullRequest({
-        client: mutation.client,
-        route: mutation.route,
-        signal: mutation.signal,
-      });
-      return dispatched;
-    },
+    dispatch: () => declineBitbucketPullRequest({
+      client: mutation.client,
+      route: mutation.route,
+      signal: mutation.signal,
+    }),
     mayHaveChanged: (result) => result.kind === 'succeeded'
       || (result.kind === 'failed' && isBitbucketPossiblyAppliedFailure(result.failure)),
-    confirm: async () => {
+    confirm: async (dispatched) => {
       const confirmed = await observeBitbucketEntryWithFacts(mutation);
       if (confirmed.state === 'DECLINED') {
         return { kind: 'applied' as const, observation: confirmed.observation };
@@ -640,7 +634,9 @@ export async function declineBitbucketPullRequestAction(
       if (confirmed.observation.kind === 'unresolved') {
         return { kind: 'uncertain' as const, failure: confirmed.observation.failure };
       }
-      return { kind: 'unchanged' as const, observation: confirmed.observation };
+      return dispatched.kind === 'failed'
+        ? { kind: 'uncertain' as const, observation: confirmed.observation, failure: dispatched.failure }
+        : { kind: 'unchanged' as const, observation: confirmed.observation };
     },
   });
   if (write.kind === 'settled') {
@@ -650,17 +646,6 @@ export async function declineBitbucketPullRequestAction(
   }
   if (write.kind === 'applied') return Object.freeze({ kind: 'applied' as const, observation: write.observation });
   if (write.kind === 'unchanged') {
-    const dispatchedOutcome = dispatched as BitbucketWriteOutcomeV1 | null;
-    if (
-      dispatchedOutcome?.kind === 'failed'
-      && isBitbucketPossiblyAppliedFailure(dispatchedOutcome.failure)
-    ) {
-      return Object.freeze({
-        kind: 'uncertain' as const,
-        observation: write.observation,
-        failure: toTriageSourceFailure(dispatchedOutcome.failure),
-      });
-    }
     return Object.freeze({ kind: 'unchanged' as const, observation: write.observation });
   }
   return Object.freeze({
@@ -694,7 +679,7 @@ export async function declineBitbucketPullRequestAction(
  */
 async function runBitbucketCommentResolution(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
   target: 'resolved' | 'unresolved',
 ): Promise<BitbucketCommentResolutionResultV1> {
   const parsed = BitbucketCommentResolutionInputV1Schema.safeParse(input);
@@ -748,27 +733,23 @@ async function runBitbucketCommentResolution(
   // responses this build cannot read the resolution out of. The confirming read below still has to
   // prove the effect.
 
-  let dispatched: BitbucketWriteOutcomeV1 | null = null;
   const write = await settleAtMostOnceProviderWrite({
-    dispatch: async () => {
-      dispatched = target === 'resolved'
-        ? await resolveBitbucketComment({
+    dispatch: () => target === 'resolved'
+      ? resolveBitbucketComment({
         client: mutation.client,
         route: mutation.route,
         commentId: request.commentId,
         signal: mutation.signal,
       })
-        : await unresolveBitbucketComment({
+      : unresolveBitbucketComment({
         client: mutation.client,
         route: mutation.route,
         commentId: request.commentId,
         signal: mutation.signal,
-      });
-      return dispatched;
-    },
+      }),
     mayHaveChanged: (result) => result.kind === 'succeeded'
       || (result.kind === 'failed' && isBitbucketPossiblyAppliedFailure(result.failure)),
-    confirm: async () => {
+    confirm: async (dispatched) => {
       const confirmed = await readBitbucketCommentResolutionState({
         client: mutation.client,
         route: mutation.route,
@@ -779,9 +760,16 @@ async function runBitbucketCommentResolution(
       if (confirmed.resolution === target) {
         return { kind: 'applied' as const, observation: confirmed.resolution };
       }
-      return confirmed.resolution === 'unknown'
-        ? { kind: 'uncertain' as const, observation: confirmed.resolution }
-        : { kind: 'unchanged' as const, observation: confirmed.resolution };
+      if (dispatched.kind === 'succeeded') {
+        return { kind: 'unchanged' as const, observation: confirmed.resolution };
+      }
+      return {
+        kind: 'uncertain' as const,
+        observation: confirmed.resolution,
+        ...(dispatched.kind === 'failed' && confirmed.resolution !== 'unknown'
+          ? { failure: dispatched.failure }
+          : {}),
+      };
     },
   });
   if (write.kind === 'settled') {
@@ -793,28 +781,6 @@ async function runBitbucketCommentResolution(
     return Object.freeze({ kind: 'applied' as const, resolution: write.observation });
   }
   if (write.kind === 'unchanged') {
-    const dispatchedOutcome = dispatched as BitbucketWriteOutcomeV1 | null;
-    if (dispatchedOutcome?.kind === 'succeeded') {
-      return Object.freeze({
-        kind: 'rejected' as const,
-        reason: 'resolution-unconfirmed' as const,
-        resolution: write.observation,
-      });
-    }
-    if (
-      dispatchedOutcome?.kind === 'failed'
-      && isBitbucketPossiblyAppliedFailure(dispatchedOutcome.failure)
-    ) {
-      return Object.freeze({
-        kind: 'uncertain' as const,
-        resolution: write.observation,
-        failure: toTriageSourceFailure(dispatchedOutcome.failure),
-      });
-    }
-    return Object.freeze({ kind: 'unchanged' as const, resolution: write.observation });
-  }
-  const dispatchedOutcome = dispatched as BitbucketWriteOutcomeV1 | null;
-  if (dispatchedOutcome?.kind === 'succeeded' && write.observation !== undefined) {
     return Object.freeze({
       kind: 'rejected' as const,
       reason: 'resolution-unconfirmed' as const,
@@ -838,7 +804,7 @@ function commentUnavailable(failure: TriageSourceFailureV1): BitbucketCommentRes
 /** `bitbucket/pull-request/comment-resolution` — Bitbucket's resolve. */
 export async function resolveBitbucketCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketCommentResolutionResultV1> {
   return runBitbucketCommentResolution(input, context, 'resolved');
 }
@@ -846,7 +812,7 @@ export async function resolveBitbucketCommentAction(
 /** `bitbucket/pull-request/comment-unresolution` — Bitbucket's reopen, on the same path. */
 export async function unresolveBitbucketCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<BitbucketCommentResolutionResultV1> {
   return runBitbucketCommentResolution(input, context, 'unresolved');
 }

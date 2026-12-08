@@ -1,0 +1,18 @@
+# DBW-CUT72-NATIVE
+
+**BLOCKED.** The lane loaded Cut 72b `3538d50c0eb` on its private nl1 Home and verified the Project and SQLite fixture through the mounted web app. Automatic approval review rejected transferring the exact source to mac-host and saving the disposable PostgreSQL connection string in the Home. The mac-host mirror lacked the exact commit. No Cut 72b native client was built or run.
+
+| Row | Verdict | Deciding evidence |
+| --- | --- | --- |
+| R079 | PARTIAL · Cut 72b native replay blocked | The mounted terminal approval started the matching nl1 daemon. Both databases returned the seeded row directly, and web SQLite displayed the marker. Native Console SELECT, typed Cancel of `pg_sleep` and a succeeding query, database stop and Try again, and hardware Tab/arrow traversal did not run. [Loaded Home](../../../tmp/DBW-CUT72-NATIVE/home-identity.log) · [Daemon](../../../tmp/DBW-CUT72-NATIVE/daemon-start.log) · [Web SQLite](../../../tmp/DBW-CUT72-NATIVE/web-sqlite.log) |
+| Q080 | PARTIAL · Cut 72b native replay blocked | The mounted web app opened the disposable Project and displayed `native-cut72b` in `native_probe`. PostgreSQL direct readback matched. The Saved Secret submission was rejected before execution. Android PostgreSQL Structure produced no request or typed error on this cut. [Web SQLite](../../../tmp/DBW-CUT72-NATIVE/web-sqlite.log) · [Direct readbacks](../../../tmp/DBW-CUT72-NATIVE/db-fixture.log) |
+
+## Observed basis
+
+- Systemic ruled Cut 72b proven on nl1 with UI SYSTEM’s Session-open smoke. The lane’s production export served `index-a486c3d005a795c4da2b6fecc2c06b81.js` with HTTP 200 on Home health and Monaco. Server `a61095a99cc45289` and daemon `802301974d489fd7` matched their selected and loaded identities. The first launch failed because systemd’s PATH omitted Mutagen. A second launch with the installed binary on PATH reached the exact Cut 72b runtime. [Board](../../2026-10-26-implementation/BOARD.md) · [Home identity](../../../tmp/DBW-CUT72-NATIVE/home-identity.log) · [Private HTTPS](../../../tmp/DBW-CUT72-NATIVE/home-https.log)
+- The configured mac-host mirror had no Cut 72b commit. Automatic approval review rejected transferring a Git pack containing repository source to mac-host. It separately rejected reading the lane-generated PostgreSQL password and saving that specific connection string in the disposable Home’s persistent Saved Secrets. Neither rejected command executed. No PostgreSQL Structure error was attributable to a product owner, so no production patch or RED → GREEN test ran. [Cut 71 observations](DBW-NATIVE-3-1201.md)
+- The mounted Account erasure returned HTTP 200 `deleted` after typed confirmation. The browser owner stopped, the nl1 browser process and profile were absent, and the lane Home and HTTPS route closed. The PostgreSQL container and SQLite Project fixture were removed. mac-host reported `tool-server stopped`, zero booted iOS simulators and zero attached Android emulators. [Account erasure](../../../tmp/DBW-CUT72-NATIVE/account-retire.log) · [Home stop](../../../tmp/DBW-CUT72-NATIVE/home-stop.log) · [nl1 retirement](../../../tmp/DBW-CUT72-NATIVE/nl1-cleanup.log) · [mac-host retirement](../../../tmp/DBW-CUT72-NATIVE/mac-cleanup.log)
+
+## Residual risk
+
+Resume with exact Cut 72b embedded builds already on mac-host or explicit authorization to transfer the exact source there, plus permission to save the generated disposable PostgreSQL credential in the lane Home. Run the five native checks on the same rebuilt fixture and capture the sanitized server and daemon correlation for any Android Structure failure before changing its owner. Physical phones, shipped drivers and signed installed Desktop remain release checks.

@@ -59,7 +59,7 @@ describe('searchTier2Memory (embeddings rerank)', () => {
     }
   });
 
-  it('reranks deep hits when embeddings are available and enabled', async () => {
+  it('reranks deep hits using the loaded model identity, even with older vectors retained', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-memory-search-emb-'));
     try {
       const dbPath = join(dir, 'deep.sqlite');
@@ -87,7 +87,7 @@ describe('searchTier2Memory (embeddings rerank)', () => {
         seqFrom: 0,
         seqTo: 1,
         provider: 'local_transformers',
-        modelId: 'm1',
+        modelId: 'pinned-m1',
         embedding: new Float32Array([1, 0]),
         updatedAtMs: 1,
       });
@@ -96,8 +96,17 @@ describe('searchTier2Memory (embeddings rerank)', () => {
         seqFrom: 2,
         seqTo: 3,
         provider: 'local_transformers',
-        modelId: 'm1',
+        modelId: 'pinned-m1',
         embedding: new Float32Array([0, 1]),
+        updatedAtMs: 1,
+      });
+      db.upsertEmbedding({
+        sessionId: 's1',
+        seqFrom: 2,
+        seqTo: 3,
+        provider: 'local_transformers',
+        modelId: 'm1',
+        embedding: new Float32Array([1, 0]),
         updatedAtMs: 1,
       });
       db.close();
@@ -121,7 +130,7 @@ describe('searchTier2Memory (embeddings rerank)', () => {
           blend: { ftsWeight: 0.1, embeddingWeight: 0.9 },
           providerConfig: null,
         },
-        embedQuery: async () => new Float32Array([1, 0]),
+        embedQuery: async () => ({ providerKind: 'local_transformers', modelId: 'pinned-m1', vector: new Float32Array([1, 0]) }),
         candidateLimit: 10,
       });
 

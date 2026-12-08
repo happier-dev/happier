@@ -1,17 +1,23 @@
-import { sync } from '@/sync/sync';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { recoverVoiceExecutionMachine } from '@/voice/runtime/execution/recoverVoiceExecutionMachine';
+import { executeVoiceAttemptRecovery } from '@/components/voice/attempt/voiceAttemptRecovery';
 
-/** Retry observes presence through Sync's existing exact-Account Machine read. */
+/** Retry refreshes Home facts and reaches the selected Machine through scoped RPC. */
 export function recoverVoiceSettingsReadiness(
     action: VoiceRoleReadiness['recoveryAction'],
     onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction']) => void,
+    agentRecovery?: Readonly<{ selectedAgent?: VoiceRoleReadiness['selectedAgent']; navigate: (href: unknown) => void | Promise<void> }>,
 ): void {
+    if (action === 'open_provider_settings' && agentRecovery?.selectedAgent?.runtimeTarget) {
+        fireAndForget(executeVoiceAttemptRecovery({ recoveryAction: 'connect_agent', setupIncomplete: false,
+            context: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: agentRecovery.selectedAgent.runtimeTarget,
+                attemptSessionId: null, startSessionId: null, globalStartAuthorized: false }, navigate: agentRecovery.navigate,
+        }), { tag: 'Voice.settings.agentRecovery' });
+        return;
+    }
     if (action === 'retry') {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent()) return;
-        fireAndForget(sync.refreshMachines({ serverId: lifetime.scope.serverId }), { tag: 'Voice.settings.retryMachinePresence' });
+        fireAndForget(recoverVoiceExecutionMachine(), { tag: 'Voice.settings.retryMachinePresence' });
         return;
     }
     onRecoveryAction?.(action);

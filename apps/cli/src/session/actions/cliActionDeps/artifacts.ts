@@ -2,22 +2,27 @@ import type { CliMachineActionCall } from './machineTransport';
 import type { CliActionDepsParams } from './types';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
+import { createWidgetSurfaceArtifactPortV1, readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1, WidgetAreaMutationErrorV1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
+import type { CliWidgetActionDeps } from './widgets';
 import type { ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { assertAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
-import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { createCliArtifactActions } from '../artifactActions';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 export function createCliArtifactsActionDeps(
-  params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'serverHttpBaseUrl' | 'serverId'>,
-  { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore }: Readonly<{
+  params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'serverHttpBaseUrl' | 'serverId'>,
+  { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, mutateRawAccountSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
     homeAccountId: string | null;
-    readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
+    readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
+    mutateRawAccountSettings: Parameters<typeof prepareAccountRoleArtifactDeletionV1>[0]['mutateRawAccountSettings'];
     requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
     ok: true;
   }> | Readonly<{
@@ -26,45 +31,91 @@ export function createCliArtifactsActionDeps(
     error: 'machine_not_found';
   }>>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
-    resolveWorkspacePublishCaller: (context: ActionExecutorContext) => Promise<import("../publishArtifactFromWorkspaceFile").ArtifactWorkspaceCaller | null>;
+    resolveWorkspacePublishCaller: (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string) => Promise<import("../publishArtifactFromWorkspaceFile").ArtifactWorkspaceCaller | null>;
     roleAccountLifetimeToken: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken>;
     roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKeyForToken>;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
+    readWidgetTitles: CliWidgetActionDeps['readWidgetTitles'];
+    widgetAccountScope: NonNullable<ActionExecutorDeps['widgetAccountScope']>;
+    isWidgetScopeCurrent: CliWidgetActionDeps['isWidgetScopeCurrent'];
   }>,
 ): Pick<ActionExecutorDeps, 'artifactAction' | 'artifactAccessAction'> {
   return {
     artifactAction: async (args) => {
-      if (!roleArtifactStore) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const authorization = args.context.externalActionExecutionAuthorization;
+      const expectedHomeServerId = args.context.artifactBinaryTransfer?.expectedHomeServerId;
+      if (expectedHomeServerId !== undefined) {
+        const admittedHome = authorization?.binding.serverIdentityId ?? args.context.serverIdentityId ?? params.serverId;
+        const { resolveAdmittedServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
+        if (!admittedHome || !await resolveAdmittedServerProfileHomeIdentityId(admittedHome, expectedHomeServerId)) {
+          return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+        }
+      }
+      const setupDecision = authorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
+      const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
+      const requesterStore = setupDecision || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+        ? readRequesterDeploymentArtifactStore(authorization) : null;
+      if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
+      if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
+        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+      if (expectedHomeServerId !== undefined && !requesterStore
+        && (authorization || args.context.externalActionCredential
+          || args.context.runtimeAccountId && args.context.runtimeAccountId !== homeAccountId)) {
+        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+      }
+      const store = requesterStore ?? roleArtifactStore;
+      if (!store) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      // The captured content owner also supplies new revision attribution.
+      const context = { ...artifactCallerContext(args.context),
+        ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
       const { createCliArtifactActions } = await import("../artifactActions");
-      const execute = createCliArtifactActions({ store: roleArtifactStore, onPublicLinkIssued: params.onPublicLinkIssued,
+      const execute = createCliArtifactActions({ store, onPublicLinkIssued: params.onPublicLinkIssued,
+        consumeArtifactSignedInLinkSecret: params.consumeArtifactSignedInLinkSecret,
+        onArtifactSignedInLinkOpened: params.onArtifactSignedInLinkOpened,
         authorizationHeaders: (context, effectActionId) => async request => {
           const headers = resolveServerRequestHeaders(context, effectActionId, request);
           if (!headers) throw Object.assign(new Error('execution_not_authorized'), { code: 'execution_not_authorized' });
           return { ...headers };
         },
-        beforeDelete: async ({ artifactId, signal }) => {
+        beforeDelete: async ({ artifactId, expectedRevision, signal }) => {
           signal?.throwIfAborted();
           const assertCurrent = () => {
             if (!isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken })) {
               throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
             }
           };
-          assertCurrent();
           if (!homeAccountId || !readRawRoleSettings) {
             throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
           }
-          const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true });
+          const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true, signal });
           signal?.throwIfAborted();
-          assertCurrent();
-          await assertAccountRoleArtifactDeletionV1({ artifactId, accountId: homeAccountId, rawSettings,
-            readTargetArtifactKind: async () => {
-              const artifact = await roleArtifactStore.read(artifactId, { signal, includeSharedAudience: false });
-              signal?.throwIfAborted();
+          let targetRead: ReturnType<typeof store.read> | undefined;
+          const readTarget = () => targetRead ??= store.read(artifactId, { signal, includeSharedAudience: false });
+          await prepareAccountRoleArtifactDeletionV1({ artifactId, expectedRevision, signal, accountId: homeAccountId, rawSettings,
+            // The Role snapshot lifetime governs predecessor Settings cleanup;
+            // ordinary Artifact reads/deletion use the captured Artifact credentials.
+            mutateRawAccountSettings: mutateRawAccountSettings ? async (mutate, signal) => {
               assertCurrent();
+              await mutateRawAccountSettings(mutate, signal);
+            } : undefined,
+            readTargetArtifactRevision: async () => {
+              const artifact = await readTarget();
+              signal?.throwIfAborted();
+              return artifact?.revision;
+            },
+            readTargetArtifactKind: async () => {
+              const artifact = await readTarget();
+              signal?.throwIfAborted();
               return typeof artifact?.header.kind === 'string' ? artifact.header.kind : undefined;
             } });
         }, resolvePublishCaller: async (context, workspace) => {
-          if (!workspace) return await resolveWorkspacePublishCaller(context);
+          if (!workspace) {
+            const origin = context.approvedActionReplay?.origin;
+            const reviewedWorkspaceSessionId = args.actionId === 'artifact.publish_from_file'
+              && origin?.caller.kind === 'host' && origin.accountId === homeAccountId
+              ? origin.sessionId : undefined;
+            return await resolveWorkspacePublishCaller(context, reviewedWorkspaceSessionId);
+          }
           if (!(await requireLocalPromptActionMachine(workspace.machineId)).ok) return null;
           return { machineId: workspace.machineId, rootPath: workspace.rootPath, directory: workspace.rootPath };
         },
@@ -86,8 +137,8 @@ export function createCliArtifactsActionDeps(
             ...(signal ? { signal } : {}), timeoutMs: null });
         } });
       return params.serverHttpBaseUrl
-        ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => execute({ ...args, context: artifactCallerContext(args.context) }))
-        : execute({ ...args, context: artifactCallerContext(args.context) });
+        ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => execute({ ...args, context }))
+        : execute({ ...args, context });
     },
     artifactAccessAction: async (args) => {
       if (!roleArtifactStore) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -101,6 +152,31 @@ export function createCliArtifactsActionDeps(
       const artifactAccessAction = createArtifactAccessActionsV1({
         read: (artifactId, readOptions) => roleArtifactStore.read(artifactId, { ...readOptions,
           ...(authorizationHeaders ? { authorizationHeaders, includeSharedAudience: false } : {}) }),
+        prepareSharing: async (resource, signal) => {
+          if (resource.header.kind !== WIDGET_SURFACE_ARTIFACT_KIND_V1) return;
+          if (typeof resource.body !== 'string') throw new WidgetAreaMutationErrorV1('invalid_widget_area_record');
+          const layout = readWidgetSurfaceArtifactV1({ artifactId: resource.artifactId, header: resource.header, body: resource.body });
+          if (!layout) throw new WidgetAreaMutationErrorV1('invalid_widget_area_record');
+          const scope = widgetAccountScope();
+          if (!scope || !(scope.isSameServerId?.(layout.surface.serverId) ?? scope.serverId === layout.surface.serverId)) {
+            throw new WidgetAreaMutationErrorV1('widget_area_owner_mismatch');
+          }
+          const isCurrent = () => {
+            const current = widgetAccountScope();
+            return current?.serverId === scope.serverId && current.accountId === scope.accountId
+              && isWidgetScopeCurrent();
+          };
+          const transport = createAcknowledgedAccountArtifactTransport({
+            read: (id, readOptions) => roleArtifactStore.read(id, { ...readOptions, ...options,
+              prepareRecipients: false, includeSharedAudience: false }),
+            create: input => roleArtifactStore.create({ ...input, ...options }),
+            update: input => roleArtifactStore.update({ ...input, ...options }),
+          });
+          await createWidgetSurfaceArtifactPortV1(transport, {
+            surface: { ...layout.surface, artifactId: resource.artifactId }, isCurrent,
+            readTitles: (instances, signal) => readWidgetTitles(instances, signal, authorizationHeaders),
+          }).prepareSharing(signal);
+        },
         transport: {
           list: (input, signal) => roleArtifactStore.accessGrants.list(input, signal, options),
           set: (input, signal) => roleArtifactStore.accessGrants.set(input, signal, options),

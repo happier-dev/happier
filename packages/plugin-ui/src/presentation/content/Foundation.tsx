@@ -14,7 +14,7 @@ import type {
   HappierLayoutChangeEvent,
   HappierStyleProp,
 } from '../portableTypes.js';
-import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
+import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
@@ -25,6 +25,12 @@ import {
   resolveHappierTextStepStyle,
 } from '../layout/pageText.js';
 import { HappierDataHatch } from './Hatch.js';
+import {
+  HappierMetadataCompare,
+  HappierMetadataLeaders,
+  HappierMetadataPrices,
+  type HappierMetadataTotal,
+} from './metadataPresentations.js';
 import { HAPPIER_FRESHNESS_LINE_METRICS } from '../state/InfoState.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
@@ -42,6 +48,14 @@ export type HappierMetadataEntry = Readonly<{
   tone?: HappierTone;
   accessibilityLabel?: string;
   testID?: string;
+  /** `leaders` and `compare`: the fact's glyph before its key. */
+  glyph?: ReactNode;
+  /** `compare`: the value with the change; marked when it differs from `value`. */
+  nextValue?: string;
+  /** `prices`: the price's quiet unit ("/mo"). */
+  unit?: string;
+  /** `prices`: one quiet line under the label. */
+  description?: string;
 }>;
 
 export function HappierHeading(
@@ -125,14 +139,16 @@ export function HappierDivider(
   props: Readonly<{
     color: string;
     accessibilityLabel?: string;
+    /** A drawn hairline (a list row's foot), not a separator between content: hidden from assistive technology. */
+    decorative?: boolean;
     testID?: string;
     style?: HappierStyleProp;
   }>,
 ) {
   return (
     <View
-      role="separator"
-      accessibilityLabel={props.accessibilityLabel}
+      {...(props.decorative ? { 'aria-hidden': true } : { role: 'separator' as const })}
+      accessibilityLabel={props.decorative ? undefined : props.accessibilityLabel}
       testID={props.testID}
       style={[
         { height: 1, alignSelf: 'stretch', backgroundColor: props.color },
@@ -154,6 +170,11 @@ export const HAPPIER_BADGE_METRICS = Object.freeze({
   // With the 14pt caption/pill line this is the lab's 20pt fact (`.l12-pill`).
   verticalPadding: 3,
   gap: 5,
+  /**
+   * `size="compact"`: a badge inside a field value or a tight row (a picker's "New" after a resource name), one micro line
+   * with the least room around it so it sits within the field's line (lab deploy-target-step-1129 dt9 `.m9-badge`).
+   */
+  compact: Object.freeze({ horizontalPadding: 5, verticalPadding: 1 }),
 });
 
 /** The fully rounded badge shape (`shape="capsule"`); a press target wrapping one follows the same radius. */
@@ -177,6 +198,8 @@ export function HappierBadge(
     borderColor?: string;
     /** `rect` (default): the shared status geometry. `capsule`: fully rounded, for a badge that is a control. */
     shape?: 'rect' | 'capsule';
+    /** `regular` (default), or `compact` for a badge inside a field value or a tight row. */
+    size?: 'regular' | 'compact';
     radius?: number;
     horizontalPadding?: number;
     verticalPadding?: number;
@@ -212,9 +235,9 @@ export function HappierBadge(
               ? HAPPIER_BADGE_CAPSULE_RADIUS_PX
               : (props.radius ?? HAPPIER_BADGE_METRICS.radius),
           paddingHorizontal:
-            props.horizontalPadding ?? HAPPIER_BADGE_METRICS.horizontalPadding,
+            props.horizontalPadding ?? (props.size === 'compact' ? HAPPIER_BADGE_METRICS.compact : HAPPIER_BADGE_METRICS).horizontalPadding,
           paddingVertical:
-            props.verticalPadding ?? HAPPIER_BADGE_METRICS.verticalPadding,
+            props.verticalPadding ?? (props.size === 'compact' ? HAPPIER_BADGE_METRICS.compact : HAPPIER_BADGE_METRICS).verticalPadding,
         },
         props.style,
       ]}
@@ -238,6 +261,56 @@ export function HappierMetadata(
     entries: readonly HappierMetadataEntry[];
     theme: HappierUiTheme;
     testID?: string;
+    /**
+     * `plain` (default): label then value, the record's facts. `leaders`: glyph · key · dotted leader · mono value,
+     * reserved for purchase, receipt and plan facts, closed by `total` as the sum row. `compare`: the same leaders run
+     * to two value columns (`columns`, Now | With), values that change marked. `prices`: plain price lines, label left
+     * and price right with a quiet sub-line, a hairline only above `total`.
+     */
+    presentation?: 'plain' | 'leaders' | 'compare' | 'prices';
+    /** `leaders` and `prices`: the closing row (a sum, the total due). */
+    total?: HappierMetadataTotal;
+    /** `compare`: the two value columns' headings. */
+    columns?: readonly [string, string];
+    /** `compare`: what the columns compare (a plan's name), at the start of the heads' own line. */
+    heading?: string;
+  }>,
+) {
+  if (props.presentation === 'leaders') {
+    return <HappierMetadataLeaders entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
+  }
+  if (props.presentation === 'compare' && props.columns) {
+    return (
+      <HappierMetadataCompare
+        entries={props.entries}
+        columns={props.columns}
+        {...(props.heading === undefined ? {} : { heading: props.heading })}
+        theme={props.theme}
+        {...optionalMetadataProps(props)}
+      />
+    );
+  }
+  if (props.presentation === 'prices') {
+    return <HappierMetadataPrices entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
+  }
+  return <HappierPlainMetadata {...props} />;
+}
+
+function optionalMetadataProps(props: Readonly<{ title?: string; testID?: string; total?: HappierMetadataTotal }>) {
+  return {
+    ...(props.title === undefined ? {} : { title: props.title }),
+    ...(props.testID === undefined ? {} : { testID: props.testID }),
+    ...(props.total === undefined ? {} : { total: props.total }),
+  };
+}
+
+function HappierPlainMetadata(
+  props: Readonly<{
+    title?: string;
+    titleContent?: ReactNode;
+    entries: readonly HappierMetadataEntry[];
+    theme: HappierUiTheme;
+    testID?: string;
   }>,
 ) {
   const typography = useOptionalHappierUiTypography();
@@ -249,6 +322,9 @@ export function HappierMetadata(
     ...resolveHappierTextStepStyle({ ...HAPPIER_PAGE_TEXT.rowDescription, weight: 'medium' }, typography),
     textAlign: 'right' as const,
     flexShrink: 1,
+    minWidth: 0,
+    // An unbroken value (an image URL, a path) wraps inside its column instead of running over the label.
+    ...(Platform.OS === 'web' ? { wordBreak: 'break-word' as const } : {}),
   };
   const valueCellStyle = {
     flexDirection: 'row' as const,
@@ -256,6 +332,7 @@ export function HappierMetadata(
     justifyContent: 'flex-end' as const,
     gap: props.theme.spacing.xsmall,
     flexShrink: 1,
+    minWidth: 0,
     // A long label wraps before it squeezes the value into a sliver.
     maxWidth: '65%' as const,
   };
@@ -297,10 +374,7 @@ export function HappierMetadata(
                 selectable
                 style={{
                   ...valueStyle,
-                  color:
-                    props.theme.colors[
-                      HAPPIER_TONE_COLOR_TOKEN[entry.tone ?? 'neutral']
-                    ],
+                  color: resolveHappierToneTextColor(props.theme, entry.tone ?? 'neutral'),
                 }}
               >
                 {entry.valueContent ?? entry.value}
@@ -577,6 +651,9 @@ export function HappierBanner(
   const fullWidthAction =
     narrow && props.compactActionPlacement === 'full-width';
   const actionBelow = narrow || props.actionPlacement === 'below' || (props.points?.length ?? 0) > 0;
+  const titleStyle = resolveHappierPageTextStyle('rowTitle', typography);
+  // More than one line of words: the mark belongs to the title's line, not to the middle of a tall block.
+  const tallBlock = actionBelow || Boolean(props.description || props.descriptionContent);
   const descriptionStyle = {
     ...resolveHappierPageTextStyle('rowDescription', typography),
     color: props.theme.colors.secondaryText,
@@ -616,8 +693,7 @@ export function HappierBanner(
       style={[
         {
           flexDirection: 'row',
-          // Stacked, the mark belongs to the title's line, not to the middle of a tall block.
-          alignItems: actionBelow ? 'flex-start' : 'center',
+          alignItems: tallBlock ? 'flex-start' : 'center',
           borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx,
           paddingVertical: 12,
           paddingLeft: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
@@ -651,6 +727,8 @@ export function HappierBanner(
             width: HAPPIER_PAGE_METRICS.rowLeadingColumnPx,
             alignItems: 'center',
             justifyContent: 'center',
+            // A host whose title line is taller (actions beside the title) sizes its icon to that line.
+            ...(tallBlock ? { minHeight: titleStyle.lineHeight } : null),
           }}
         >
           {props.icon}
@@ -660,7 +738,7 @@ export function HappierBanner(
         {props.titleContent ?? (
           <HappierText
             style={{
-              ...resolveHappierPageTextStyle('rowTitle', typography),
+              ...titleStyle,
               color: props.theme.colors.text,
             }}
           >
@@ -708,7 +786,7 @@ export function HappierBanner(
         ) : null}
       </View>
       {props.action && !actionBelow ? (
-        <View style={{ flexShrink: 0 }}>{props.action}</View>
+        <View style={{ flexShrink: 0, alignSelf: 'center' }}>{props.action}</View>
       ) : null}
       {props.dismiss ? (
         <View

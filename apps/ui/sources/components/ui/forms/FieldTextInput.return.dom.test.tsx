@@ -50,6 +50,71 @@ async function pressReturn(input: HTMLElement): Promise<KeyboardEvent> {
 }
 
 describe('FieldTextInput Return key', () => {
+    it('keeps dropped secret documents masked, and replaces or clears them without exposing the contents', async () => {
+        const secret = '{"project_id":"studio","private_key":"PRIVATE KEY MUST STAY HIDDEN"}';
+        function SecretDocument() {
+            const [value, onChangeText] = React.useState('');
+            return <FieldTextInput testID="field" value={value} onChangeText={onChangeText} accessibilityLabel="JSON"
+                multiline acceptTextFileDrop secretDocument={{ label: 'Service account JSON', detail: 'studio' }} />;
+        }
+        const input = await renderField(<SecretDocument />);
+        const event = new Event('drop', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'dataTransfer', { value: { files: [{ name: 'studio.json', text: async () => secret }] } });
+        await act(async () => { input.dispatchEvent(event); });
+        const filled = container!.querySelector<HTMLInputElement>('[data-testid="field"]')!;
+        expect(filled.tagName).toBe('INPUT');
+        // The metadata can truncate on a phone; the mask must remain readable outside that input.
+        const mask = container!.querySelector<HTMLElement>('[data-testid="field.mask"]');
+        expect(mask?.textContent).toBe('· ••••');
+        expect(mask!.closest('[aria-hidden="true"]')).toBeNull();
+        expect(filled.value).toBe('studio');
+        expect(container!.innerHTML).not.toContain('PRIVATE KEY MUST STAY HIDDEN');
+        await act(async () => { container!.querySelector<HTMLElement>('[data-testid="field.replace"]')!.click(); });
+        const replacement = container!.querySelector<HTMLTextAreaElement>('[data-testid="field"]')!;
+        expect(replacement.tagName).toBe('TEXTAREA');
+        expect(replacement.value).toBe('');
+        expect(document.activeElement).toBe(replacement);
+        await act(async () => { replacement.dispatchEvent(event); });
+        await act(async () => { container!.querySelector<HTMLElement>('[data-testid="field.clear"]')!.click(); });
+        expect(container!.querySelector<HTMLTextAreaElement>('[data-testid="field"]')!.value).toBe('');
+    });
+
+    it.each([undefined, 'Document is invalid'])('explains a dropped-file read failure over an older validation error (%s) and retires it after retry', async error => {
+        const input = await renderField(<FieldTextInput testID="field" value="" onChangeText={() => {}}
+            accessibilityLabel="JSON" multiline acceptTextFileDrop error={error} />);
+        const drop = async (text: () => Promise<string>) => {
+            const event = new Event('drop', { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'dataTransfer', { value: { files: [{ name: 'studio.json', text }] } });
+            await act(async () => { input.dispatchEvent(event); });
+        };
+        await drop(async () => { throw new DOMException('Sensitive path', 'NotReadableError'); });
+        expect(container!.querySelector('[role="alert"]')!.textContent).toBe('connectedServicesSettings.secretDocumentReadFailed');
+        expect(container!.innerHTML).not.toContain('Sensitive path');
+        await drop(async () => '{}');
+        expect(container!.querySelector('[role="alert"]')?.textContent ?? null).toBe(error ?? null);
+    });
+
+    it('replaces the draft with a dropped text file only while editable', async () => {
+        const change = vi.fn();
+        const drop = async (input: HTMLElement) => {
+            const event = new Event('drop', { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'dataTransfer', { value: { files: [{ text: async () => '{"project_id":"studio"}' }] } });
+            await act(async () => { input.dispatchEvent(event); });
+            return event;
+        };
+        const input = await renderField(<FieldTextInput testID="field" value="" onChangeText={change}
+            accessibilityLabel="JSON" placeholder="Paste JSON" multiline acceptTextFileDrop />);
+        const guidance = Array.from(container!.querySelectorAll('div,span'))
+            .find(node => node.childElementCount === 0 && node.textContent === 'Paste JSON')!;
+        expect(guidance.closest('[aria-hidden="true"]')).not.toBeNull();
+        expect((await drop(input)).defaultPrevented).toBe(true);
+        expect(change).toHaveBeenCalledWith('{"project_id":"studio"}');
+        change.mockClear();
+        await act(async () => { root!.render(<FieldTextInput testID="field" value="" onChangeText={change}
+            accessibilityLabel="JSON" multiline acceptTextFileDrop editable={false} />); });
+        await drop(input);
+        expect(change).not.toHaveBeenCalled();
+    });
     it('inserts a newline in a multiline field and keeps focus', async () => {
         const input = await renderField(
             <FieldTextInput testID="field" value="first line" onChangeText={() => {}} accessibilityLabel="Notes" multiline />,

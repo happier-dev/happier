@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
 import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
@@ -41,9 +41,9 @@ describe('syncMemoryHintsForSessionsOnce', () => {
         });
         await sync();
         if (reason === 'recoveredFailure') {
-          expect(committed).toBe(1);
-          expect(summarized).toBe(2);
-          expect(deferred).toEqual([]);
+          expect(committed).toBe(0);
+          expect(summarized).toBe(1);
+          expect(deferred).toEqual([10_000 + 60 * 60 * 1_000]);
           return;
         }
         const deadline = reason === 'rate' ? 8_000 + 60 * 60 * 1_000 : reason === 'backoff' ? 13_000 : 14_000;
@@ -63,6 +63,102 @@ describe('syncMemoryHintsForSessionsOnce', () => {
       } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
     },
   );
+
+  it('reads full-coverage appends after the last applied hint and stops before an unapplied shard', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-hint-checkpoint-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    try {
+      tier1.markHintRunSuccess({ sessionId: 'session', seqTo: 4, nowMs: 1 });
+      let observed = 4;
+      let failCommit = true;
+      let nowMs = 10_000;
+      let generated = 4;
+      const reads: (number | undefined)[] = [];
+      const sync = () => syncMemoryHintsForSessionsOnce({
+        sessionIds: ['session'], tier1, now: () => nowMs,
+        initialCursorSeqBySessionId: new Map([['session', observed]]),
+        settings: { enabled: true, indexMode: 'hints', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' },
+          hints: { enabled: true, updateMode: 'continuous', idleDelayMs: 0, windowSizeMessages: 1, maxShardChars: 12_000,
+            maxSummaryChars: 500, maxKeywords: 5, maxEntities: 5, maxDecisions: 5, maxRunsPerHour: 999,
+            maxShardsPerSession: 250, failureBackoffBaseMs: 4_000, failureBackoffMaxMs: 16_000 } },
+        fetchRecentDecryptedRows: async (_id: string, _signal?: AbortSignal, afterSeq?: number) => {
+          reads.push(afterSeq);
+          return [5, 6].filter(seq => seq <= observed && seq > (afterSeq ?? 0)).map(seq => ({
+            seq, createdAtMs: 9_000, role: 'user' as const, content: { type: 'text', text: `window ${seq}` },
+          }));
+        },
+        runSummarizer: async () => {
+          const seq = ++generated;
+          return JSON.stringify({ shard: { v: 1, seqFrom: seq, seqTo: seq, createdAtFromMs: 9_000,
+            createdAtToMs: 9_000, summary: `window ${seq}`, keywords: [], entities: [], decisions: [] }, synopsis: null });
+        },
+        commitArtifacts: async ({ shardPayload }) => {
+          if (failCommit && shardPayload.seqFrom === 5) throw new Error('Artifact transport failed');
+        },
+      });
+      const checkpoint = () => tier1.getSessionCursors({ sessionId: 'session', nowMs }).lastHintedSeq;
+      await sync();
+      expect.soft(reads).toEqual([]);
+      observed = 6;
+      await sync();
+      expect.soft(reads).toEqual([4]);
+      expect.soft(checkpoint()).toBe(4);
+      failCommit = false;
+      generated = 4;
+      nowMs += 5_000;
+      await sync();
+      expect.soft(reads).toEqual([4, 4]);
+      expect(checkpoint()).toBe(6);
+    } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('stops the pass when the hint Run cannot run, and defers the Session', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-hint-run-refused-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    try {
+      let attempts = 0;
+      const deferred: number[] = [];
+      await syncMemoryHintsForSessionsOnce({
+        sessionIds: ['session'], tier1, now: () => 10_000, onDeferred: atMs => deferred.push(atMs),
+        settings: { enabled: true, indexMode: 'hints' as const, backfillPolicy: 'all_history' as const,
+          hints: { enabled: true, updateMode: 'continuous' as const, idleDelayMs: 0, windowSizeMessages: 1, maxShardChars: 12_000,
+            maxSummaryChars: 500, maxKeywords: 5, maxEntities: 5, maxDecisions: 5, maxRunsPerHour: 999,
+            maxShardsPerSession: 250, failureBackoffBaseMs: 4_000, failureBackoffMaxMs: 16_000 } },
+        fetchRecentDecryptedRows: async () => [1, 2].map(seq => ({ seq, createdAtMs: 9_000, role: 'user' as const,
+          content: { type: 'text' as const, text: `window ${seq}` } })),
+        runSummarizer: async () => { attempts += 1; throw new Error('execution_run_target_unavailable'); },
+        commitArtifacts: async () => { throw new Error('No Run produced an artifact'); },
+      });
+      expect(attempts).toBe(1);
+      expect(deferred).toEqual([14_000]);
+      expect(tier1.getSessionCursors({ sessionId: 'session', nowMs: 10_000 }).lastHintedSeq).toBe(0);
+    } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('backs off the Session and starts no Run when no Agent on the machine is ready for Auto', async () => {
+    const { runMemoryHintsExecutionRun } = await import('./hints/runMemoryHintsExecutionRun');
+    const { runLlmTaskTextPrompt } = await import('@/agent/executionRuns/tasks/textPromptWithRunnerConfig');
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-hint-run-unready-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    try {
+      const executeStart = vi.fn(async () => ({ ok: true as const, result: {} }));
+      const deferred: number[] = [];
+      await syncMemoryHintsForSessionsOnce({
+        sessionIds: ['session'], tier1, now: () => 10_000, onDeferred: atMs => deferred.push(atMs),
+        settings: { enabled: true, indexMode: 'hints' as const, backfillPolicy: 'all_history' as const,
+          hints: { enabled: true, updateMode: 'continuous' as const, idleDelayMs: 0, windowSizeMessages: 1, maxShardChars: 12_000,
+            maxSummaryChars: 500, maxKeywords: 5, maxEntities: 5, maxDecisions: 5, maxRunsPerHour: 999,
+            maxShardsPerSession: 250, failureBackoffBaseMs: 4_000, failureBackoffMaxMs: 16_000 } },
+        fetchRecentDecryptedRows: async () => [{ seq: 1, createdAtMs: 9_000, role: 'user' as const, content: { type: 'text' as const, text: 'window' } }],
+        runSummarizer: (prompt, sessionId, signal) => runMemoryHintsExecutionRun({ sessionId, prompt, choice: { v: 1, mode: 'auto' }, sessionAgentTargetKey: null, signal,
+          runTextPrompt: (request => runLlmTaskTextPrompt({ ...request, executeStart,
+            readCandidates: async () => ({ candidates: [], unavailableAgents: [{ agentTargetKey: 'agent:happier.agent.claude/claude', reason: 'sign_in_required' }] }) })) as typeof runLlmTaskTextPrompt }),
+        commitArtifacts: async () => { throw new Error('No Run produced an artifact'); },
+      });
+      expect(executeStart).not.toHaveBeenCalled();
+      expect(deferred).toEqual([14_000]);
+    } finally { tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
 
   it('rebuilds edited same-sequence summaries and keeps empty projections empty across repeated ticks', async () => {
     const { syncMemoryHintsForSessionsOnce } = await import('./syncMemoryHintsForSessionsOnce');

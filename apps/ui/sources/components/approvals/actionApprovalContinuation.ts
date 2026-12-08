@@ -1,7 +1,9 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import { resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { projectApprovalReviewInput, resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -15,8 +17,9 @@ import { isSessionBoardActionInputCorrespondingV1 } from '@happier-dev/protocol/
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readManagedMachineActionOutputV1 } from '@/sync/api/machines/managedMachineResponse';
 
-export type ActionApprovalTerminalStatus = 'rejected' | 'failed' | 'canceled' | 'invalid';
+export type ActionApprovalTerminalStatus = 'rejected' | 'failed' | 'outcome_unknown' | 'canceled' | 'invalid';
 
 /**
  * Process-local custody for one result-bearing Action approval.
@@ -50,8 +53,9 @@ export type ActionApprovalResultCallbacks<TValue> = Readonly<{
  * Keep a mounted read pending until its existing continuation delivers a result.
  * Domain clients retain their own result envelopes; this owner only joins the
  * immediate and deferred paths and releases local interest on cancellation.
+ * A domain lookup may settle with null when no record exists.
  */
-export function awaitActionApprovalResult<TValue, TResult extends object>(input: Readonly<{
+export function awaitActionApprovalResult<TValue, TResult extends object | null>(input: Readonly<{
     execute: (callbacks: ActionApprovalResultCallbacks<TValue>) => Promise<TResult | Readonly<{ approvalPending: true }>>;
     succeeded: (value: TValue) => TResult;
     failed: (code: string, failure?: ActionExecuteFailure) => TResult;
@@ -66,7 +70,16 @@ export function awaitActionApprovalResult<TValue, TResult extends object>(input:
             input.signal?.removeEventListener('abort', abort);
             resolve(result);
         };
-        const abort = () => finish(input.aborted());
+        const fail = (error: unknown) => {
+            if (settled) return;
+            settled = true;
+            input.signal?.removeEventListener('abort', abort);
+            reject(error);
+        };
+        const abort = () => {
+            try { finish(input.aborted()); }
+            catch (error) { fail(error); }
+        };
         if (input.signal?.aborted) { abort(); return; }
         input.signal?.addEventListener('abort', abort, { once: true });
         void (async () => await input.execute({
@@ -74,13 +87,8 @@ export function awaitActionApprovalResult<TValue, TResult extends object>(input:
             onApprovalSucceeded: (value) => finish(input.succeeded(value)),
             onApprovalFailed: (code, failure) => finish(input.failed(code, failure)),
         }))().then((result) => {
-            if (!('approvalPending' in result)) finish(result);
-        }, (error: unknown) => {
-            if (settled) return;
-            settled = true;
-            input.signal?.removeEventListener('abort', abort);
-            reject(error);
-        });
+            if (result === null || !('approvalPending' in result)) finish(result);
+        }, fail);
     });
 }
 
@@ -96,12 +104,12 @@ export function normalizeActionApprovalRegistration(
 export async function resumeActionExecutionResult(input: Readonly<{
     result: ActionExecuteResult;
     actionId: ActionId;
-    actionInput: unknown;
     scope: ServerAccountScope;
     signal?: AbortSignal;
-    requestId?: string;
+    /** Cancels only this caller's interest; the Artifact retains its own lifecycle. */
+    aborted?: () => ActionExecuteResult;
     onApprovalPending(registration: ActionApprovalContinuation): void;
-}>): Promise<ActionExecuteResult> {
+}> & ({ actionInput: unknown; requestId?: string } | { requestId: string; actionInput?: never })): Promise<ActionExecuteResult> {
     if (!input.result.ok) return input.result;
     const pending = ActionApprovalRequestCreatedResultSchema.safeParse(input.result.result);
     if (!pending.success) return input.result;
@@ -110,7 +118,8 @@ export async function resumeActionExecutionResult(input: Readonly<{
         execute: async callbacks => {
             input.onApprovalPending(createActionApprovalContinuation({
                 artifactId: pending.data.artifactId, actionId: input.actionId,
-                scope: input.scope, expectedInput: input.actionInput,
+                scope: input.scope,
+                ...(Object.prototype.hasOwnProperty.call(input, 'actionInput') ? { expectedInput: input.actionInput } : {}),
                 ...(input.requestId ? { expectedRequestId: input.requestId } : {}),
                 signal: input.signal,
                 onSucceeded: callbacks.onApprovalSucceeded, onFailed: callbacks.onApprovalFailed,
@@ -119,7 +128,7 @@ export async function resumeActionExecutionResult(input: Readonly<{
         },
         succeeded: value => ({ ok: true, result: value }),
         failed: (code, failure) => failure ?? { ok: false, errorCode: code, error: code },
-        aborted: () => ({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }),
+        aborted: input.aborted ?? (() => ({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' })),
     });
 }
 
@@ -177,7 +186,7 @@ export function createActionApprovalContinuationObserver(input: Readonly<{ onExe
             if (disposed || settlement || !approval || (artifact && artifact.id !== approval.artifactId)) return;
             const headerStatus = artifact?.header?.approvalStatus;
             const status = invalidArtifact ? 'invalid' : headerStatus === 'executed' ? 'executed'
-                : headerStatus === 'rejected' || headerStatus === 'failed' || headerStatus === 'canceled' ? headerStatus : null;
+                : headerStatus === 'rejected' || headerStatus === 'failed' || headerStatus === 'outcome_unknown' || headerStatus === 'canceled' ? headerStatus : null;
             if (!status || (approval.continuation && status !== 'invalid' && (!artifact || typeof artifact.body !== 'string'))) return;
             // Claim before invoking callbacks; a callback may synchronously enqueue another Action.
             remove(approval);
@@ -254,30 +263,33 @@ function canonicalApprovalInputIdentity(value: unknown): string | null {
  * declaring `approvalInputCustody: 'live_only'`, and any settled request,
  * durably carries only the projection.
  */
-function canonicalObservedApprovalInput(actionId: ActionId, input: unknown): string | null {
+function readApprovalInputBinding(actionId: ActionId, input: unknown): Readonly<{
+    expectedInputCanonical: string | null;
+    expectedInputDigest?: string;
+}> {
     const spec = getActionSpec(actionId);
     const parsed = spec.inputSchema.safeParse(input);
-    if (!parsed.success) return null;
+    if (!parsed.success) return { expectedInputCanonical: null };
     try {
-        const review = spec.approvalPresentation;
-        // Use the producer's same declared, validated private review when present.
-        const projected = review?.inputSchema && review.projectInput
-            ? review.inputSchema.parse(review.projectInput(parsed.data))
-            : resolveApprovalPresentationInput({ actionId, actionArgs: parsed.data });
+        const projected = projectApprovalReviewInput(spec, parsed.data);
         // Compare the schema-admitted native operand as the Artifact transport records it.
         // Unsupported carriers still refuse; only optional undefined object members disappear.
-        return canonicalApprovalInputIdentity(projectNativeJsonValueForTransport(projected));
+        return {
+            expectedInputCanonical: canonicalApprovalInputIdentity(projectNativeJsonValueForTransport(projected)),
+            expectedInputDigest: computeActionInputApprovalDigestV1(actionId, parsed.data),
+        };
     } catch {
-        return null;
+        return { expectedInputCanonical: null };
     }
 }
 
-function inspectActionApprovalRequest<TActionId extends ActionId>(input: Readonly<{
+function inspectActionApprovalRequest(input: Readonly<{
     artifact: DecryptedArtifact;
     artifactId: string;
-    actionId: TActionId;
+    actionId: ActionId;
     scope: ServerAccountScope;
     expectedInputCanonical?: string | null;
+    expectedInputDigest?: string;
     expectedRequestId?: string;
     expectedExecutionOriginCanonical?: string | null;
 }>): ApprovalRequestInspection {
@@ -286,7 +298,9 @@ function inspectActionApprovalRequest<TActionId extends ActionId>(input: Readonl
     const parsed = approvalArtifactBodyMatchesHeaderV1(input.artifact.header ?? {}, input.artifact.body);
     if (!parsed || parsed.family !== 'built_in' || parsed.request.v !== 2) return { kind: 'invalid_artifact' };
     const request = parsed.request;
+    if (request.actionId !== input.actionId) return { kind: 'binding_mismatch' };
     const origin = request.executionOriginV1;
+    if (origin.actionId !== input.actionId) return { kind: 'binding_mismatch' };
     const binding = origin.externalActionExecutionAuthorization?.binding;
     // An Account UI request can retain its admitted automation ceiling on the
     // daemon. Observing its exact receipt neither grants nor changes authority.
@@ -296,10 +310,12 @@ function inspectActionApprovalRequest<TActionId extends ActionId>(input: Readonl
     // The daemon's device-local profile id is not an app profile id. The stored
     // portable Home identity is already bound to the signed originating root.
     const originHomeId = origin.serverIdentityId ?? origin.serverId;
+    // A directly returned receipt already names the admitted request. Its exact
+    // Artifact, Action, Account and Home identify the execution independently of
+    // renderer input that admission may have normalized.
+    const requestBoundReceipt = input.expectedRequestId !== undefined && input.expectedInputCanonical === undefined;
     if (
-        request.actionId !== input.actionId
-        || request.executionOriginV1.actionId !== input.actionId
-        || (input.expectedExecutionOriginCanonical === undefined && (
+        (input.expectedExecutionOriginCanonical === undefined && !requestBoundReceipt && (
             (origin.authority !== 'present_user' && !signedAccountUiOrigin)
             || request.executionOriginV1.surface !== 'ui'
             || request.requestedSurface !== 'ui'
@@ -322,7 +338,9 @@ function inspectActionApprovalRequest<TActionId extends ActionId>(input: Readonl
             )
         )
     ) return { kind: 'binding_mismatch' };
-    if (input.expectedInputCanonical !== undefined) {
+    const matchesAdmittedInput = request.preview === undefined && input.expectedInputDigest !== undefined
+        && request.requestInputDigest === input.expectedInputDigest;
+    if (input.expectedInputCanonical !== undefined && !matchesAdmittedInput) {
         const projected = resolveApprovalPresentationInput({
             actionId: input.actionId,
             actionArgs: request.actionArgs,
@@ -362,12 +380,12 @@ type CreateActionApprovalContinuationInput<TValue, TActionId extends ActionId> =
      * canonical JSON of its observation projection against the projection the
      * durable record carries, without logging either value. This prevents a
      * same-Action approval for another resource or mutation from satisfying
-     * this continuation. See `canonicalObservedApprovalInput` for the one
+     * this continuation. See `readApprovalInputBinding` for the one
      * operand that projection deliberately drops.
      */
     expectedInput?: unknown;
     onSucceeded: (value: TValue) => void | Promise<void>;
-    onFailed?: (code: string, failure?: ActionExecuteFailure) => void;
+    onFailed: (code: string, failure?: ActionExecuteFailure) => void;
 }>;
 
 /**
@@ -383,15 +401,15 @@ export function createActionApprovalContinuation<TValue, TActionId extends Actio
 export function createActionApprovalContinuation(
     input: CreateActionApprovalContinuationInput<unknown, ActionId>,
 ): ActionApprovalContinuation {
-    const expectedInputCanonical = Object.prototype.hasOwnProperty.call(input, 'expectedInput')
-        ? canonicalObservedApprovalInput(input.actionId, input.expectedInput)
-        : undefined;
+    const binding = Object.prototype.hasOwnProperty.call(input, 'expectedInput')
+        ? readApprovalInputBinding(input.actionId, input.expectedInput)
+        : {};
     const expectedExecutionOriginCanonical = Object.prototype.hasOwnProperty.call(input, 'expectedExecutionOrigin')
         ? canonicalApprovalInputIdentity(input.expectedExecutionOrigin)
         : undefined;
     const inspect = (artifact: DecryptedArtifact) => inspectActionApprovalRequest({
         artifact, artifactId: input.artifactId, actionId: input.actionId, scope: input.scope,
-        ...(expectedInputCanonical !== undefined ? { expectedInputCanonical } : {}),
+        ...binding,
         ...(input.expectedRequestId !== undefined ? { expectedRequestId: input.expectedRequestId } : {}),
         ...(expectedExecutionOriginCanonical !== undefined ? { expectedExecutionOriginCanonical } : {}),
     });
@@ -404,56 +422,73 @@ export function createActionApprovalContinuation(
             const inspection = inspect(artifact);
             if (inspection.kind === 'different_artifact') return 'ignored';
             if (inspection.kind === 'invalid_artifact') {
-                input.onFailed?.('approval_invalid');
+                input.onFailed('approval_invalid');
                 return 'consumed';
             }
             if (inspection.kind === 'binding_mismatch' || inspection.request.status !== 'executed') {
-                input.onFailed?.('approval_binding_mismatch');
+                input.onFailed('approval_binding_mismatch');
                 return 'consumed';
             }
 
-            const failure = readApprovalExecutionFailure(inspection.request);
-            if (failure) {
-                input.onFailed?.(failure.errorCode, failure);
+            const execution = inspection.request.execution;
+            const nativeOptions = input.actionId === 'machines.provisioners.options' && execution?.ok === true
+                ? readManagedMachineActionOutputV1(input.actionId, execution.result) : null;
+            // The shared failure reader also validates successful native outputs.
+            // Translate the development wire shape before that strict admission,
+            // after the original Artifact and invocation binding were verified.
+            const request = nativeOptions?.success && execution ? { ...inspection.request,
+                execution: { ...execution, result: nativeOptions.data } } : inspection.request;
+            const failure = readApprovalExecutionFailure(request);
+            if (failure && failure.errorCode !== 'invalid_action_output') {
+                input.onFailed(failure.errorCode, failure);
                 return 'consumed';
             }
 
             const outputSchema = getActionSpec(input.actionId).outputSchema;
-            const output = outputSchema?.safeParse(inspection.request.execution?.result);
+            const output = failure ? null : nativeOptions ?? outputSchema?.safeParse(execution?.result);
             if (!output?.success) {
-                input.onFailed?.('invalid_action_output');
+                // A durable observation can omit required live fields. Keep
+                // useful typed projections and let Protocol name held results.
+                const recorded = buildActionExecuteResultFromRecordedApprovalExecution(request);
+                if (recorded?.ok === false && recorded.errorCode === 'approval_result_held') {
+                    input.onFailed(recorded.errorCode);
+                } else if (failure) {
+                    input.onFailed(failure.errorCode, failure);
+                } else {
+                    input.onFailed('invalid_action_output');
+                }
                 return 'consumed';
             }
             try {
                 await input.onSucceeded(output.data);
             } catch {
-                input.onFailed?.('operation_failed');
+                input.onFailed('operation_failed');
             }
             return 'consumed';
         },
         onTerminal: (status, artifact) => {
             if (status === 'invalid') {
-                input.onFailed?.('approval_invalid');
+                input.onFailed('approval_invalid');
                 return;
             }
             if (!artifact) {
-                input.onFailed?.(`approval_${status}`);
+                input.onFailed(`approval_${status}`);
                 return;
             }
             const inspection = inspect(artifact);
             if (inspection.kind === 'different_artifact') return;
             if (inspection.kind === 'invalid_artifact') {
-                input.onFailed?.('approval_invalid');
+                input.onFailed('approval_invalid');
                 return;
             }
             if (inspection.kind === 'binding_mismatch' || inspection.request.status !== status) {
-                input.onFailed?.('approval_binding_mismatch');
+                input.onFailed('approval_binding_mismatch');
                 return;
             }
-            const failure = status === 'failed'
+            const failure = status === 'failed' || status === 'outcome_unknown'
                 ? readApprovalExecutionFailure(inspection.request)
                 : null;
-            input.onFailed?.(failure?.errorCode ?? `approval_${status}`, failure ?? undefined);
+            input.onFailed(failure?.errorCode ?? `approval_${status}`, failure ?? undefined);
         },
     });
 }

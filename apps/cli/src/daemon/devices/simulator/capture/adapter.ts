@@ -1,4 +1,4 @@
-import { getMachineLiveStreamPayloadDecodedByteLength } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import { getMachineLiveStreamPayloadDecodedByteLength, negotiateMachineLiveStreamCodecV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import type { MachineLiveStreamCapsV1, MachineLiveStreamCodecIdV1, MachineLiveStreamControlSidebandV1, MachineLiveStreamFrameV1, MachineLiveStreamPayloadKindV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
 
@@ -66,6 +66,7 @@ export type SimulatorCaptureFrameProducerStartInput = Readonly<{
     emitFrame: (frame: SimulatorCaptureProducerFrame) => void;
     fail: (reasonCode: string) => void;
     reportInputFailure: (reasonCode: string) => void;
+    getPayloadByteLimit: (frame: Omit<SimulatorCaptureFramePayload, 'payload'>) => number | undefined;
 }>;
 
 export type SimulatorCaptureFrameProducer = Readonly<{
@@ -116,15 +117,11 @@ function negotiateCodec(input: Readonly<{
             : { ok: false, reasonCode: 'unsupported_codec' };
     }
 
-    if (viewerCodecs) {
-        const commonCodec = input.sourceCodecs.find((codecId) => viewerCodecs.includes(codecId));
-        return commonCodec ? { ok: true, codecId: commonCodec } : { ok: false, reasonCode: 'unsupported_codec' };
-    }
-
-    return {
-        ok: true,
-        codecId: input.sourceCodecs.includes('image.mjpeg') ? 'image.mjpeg' : input.sourceCodecs[0],
-    };
+    const negotiated = negotiateMachineLiveStreamCodecV1({
+        sourceCodecs: input.sourceCodecs,
+        viewerCodecs: viewerCodecs ?? input.sourceCodecs,
+    });
+    return negotiated.ok ? { ok: true, codecId: negotiated.codecId } : { ok: false, reasonCode: 'unsupported_codec' };
 }
 
 function payloadKindForFrame(
@@ -137,10 +134,24 @@ function payloadKindForFrame(
     return null;
 }
 
-function payloadToBase64(payload: SimulatorCaptureFramePayload['payload']): string | null {
-    if (typeof payload === 'string') return payload.length > 0 ? payload : null;
+function payloadToBase64AndSize(
+    payload: SimulatorCaptureFramePayload['payload'],
+): Readonly<{ payloadBase64: string; payloadSizeBytes: number }> | null {
+    if (typeof payload === 'string') {
+        if (payload.length === 0) return null;
+        return {
+            payloadBase64: payload,
+            payloadSizeBytes: getMachineLiveStreamPayloadDecodedByteLength(payload),
+        };
+    }
     if (payload.byteLength <= 0) return null;
-    return Buffer.from(payload).toString('base64');
+    const view = Buffer.isBuffer(payload)
+        ? payload
+        : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+    return {
+        payloadBase64: view.toString('base64'),
+        payloadSizeBytes: payload.byteLength,
+    };
 }
 
 function normalizeProducerFrame(input: Readonly<{
@@ -176,8 +187,8 @@ function normalizeProducerFrame(input: Readonly<{
 
     if (input.frame.codecId !== input.negotiatedCodecId) return { ok: false, reasonCode: 'codec_not_negotiated' };
 
-    const payloadBase64 = payloadToBase64(input.frame.payload);
-    if (!payloadBase64) return { ok: false, reasonCode: 'invalid_frame' };
+    const encoded = payloadToBase64AndSize(input.frame.payload);
+    if (!encoded) return { ok: false, reasonCode: 'invalid_frame' };
 
     const payloadKind = payloadKindForFrame(input.frame, input.negotiatedCodecId);
     if (!payloadKind) return { ok: false, reasonCode: 'invalid_frame' };
@@ -191,8 +202,8 @@ function normalizeProducerFrame(input: Readonly<{
             timestampMs: input.frame.timestampMs ?? input.nowMs(),
             payloadKind,
             payloadEncoding: 'binary_base64',
-            payloadBase64,
-            payloadSizeBytes: getMachineLiveStreamPayloadDecodedByteLength(payloadBase64),
+            payloadBase64: encoded.payloadBase64,
+            payloadSizeBytes: encoded.payloadSizeBytes,
             codecId: input.negotiatedCodecId,
         },
     };
@@ -276,6 +287,12 @@ export function createSimulatorFrameProducerCaptureAdapter(
                     negotiatedCodecId: negotiated.codecId,
                     caps: startInput.caps,
                     startRequest: startInput.startRequest,
+                    getPayloadByteLimit: frame => {
+                        if (!startInput.getFramePayloadByteLimit) return startInput.caps.maxFrameBytes;
+                        const normalized = normalizeProducerFrame({ frame: { ...frame, payload: 'AA==' },
+                            streamId: startInput.streamId, sequence, nowMs: startInput.nowMs, negotiatedCodecId: negotiated.codecId });
+                        return normalized.ok ? startInput.getFramePayloadByteLimit(normalized.frame) : undefined;
+                    },
                     fail: failClosed,
                     reportInputFailure: (reasonCode) => {
                         if (captureClosed) return;

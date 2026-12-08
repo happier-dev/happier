@@ -5,11 +5,11 @@ import type { BrowserRecordingCapabilities } from '@happier-dev/protocol';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import type { TransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 
-import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from './adapters/ffmpegStreamEncoder';
+import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../../recording/ffmpegStreamEncoder';
 import {
   createBrowserRecordingStreamFrameCaptureAdapter,
   type BrowserRecordingStreamFrameEncoderFactory,
-} from './adapters/stream';
+} from '../../recording/stream';
 import {
   createBrowserRecordingNativeViewCaptureAdapter,
   type BrowserRecordingNativeViewCaptureCommand,
@@ -23,18 +23,14 @@ import {
   type BrowserRecordingRoutes,
   type BrowserRecordingStartContext,
 } from './routes';
-import {
-  createBrowserRecordingDaemonService,
-  type BrowserRecordingCaptureAdapter,
-  type BrowserRecordingDaemonService,
-  type BrowserRecordingMediaWriter,
-  type BrowserRecordingInputControlResolver,
-} from './service';
+import { createBrowserRecordingDaemonService } from './service';
+import type { BrowserRecordingSessionV1 } from '@happier-dev/protocol';
+import { buildRecordingId, type BrowserRecordingCaptureAdapter, type BrowserRecordingDaemonService, type BrowserRecordingMediaWriter, type BrowserRecordingInputControlResolver } from '../../recording/service';
 import {
   createBrowserRecordingSessionMediaWriter,
   type BrowserRecordingSessionMediaTarget,
   type BrowserRecordingSessionMediaWriterOptions,
-} from './sessionMediaWriter';
+} from '../../recording/sessionMediaWriter';
 import type { MachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
 
 const STARTUP_DISABLED_RECORDING_CAPABILITIES = {
@@ -44,17 +40,11 @@ const STARTUP_DISABLED_RECORDING_CAPABILITIES = {
   ],
 } satisfies BrowserRecordingCapabilities;
 
-const PERSISTENCE_DISABLED_RECORDING_CAPABILITIES = {
-  ...DEFAULT_BROWSER_RECORDING_CAPABILITIES,
-  disabledReasons: [
-    'Browser recording session-media target policy is not configured for this daemon runtime.',
-  ],
-} satisfies BrowserRecordingCapabilities;
-
 export type BrowserRecordingDaemonRuntime = Readonly<{
   service: BrowserRecordingDaemonService;
   routes: BrowserRecordingRoutes;
-  stop: () => void;
+  attachToComposer: NonNullable<BrowserRecordingMediaWriter['attachToComposer']>;
+  stop: () => Promise<void>;
 }>;
 
 export type BrowserRecordingDaemonRuntimeOptions = Readonly<{
@@ -65,6 +55,7 @@ export type BrowserRecordingDaemonRuntimeOptions = Readonly<{
   mediaWriter?: BrowserRecordingMediaWriter;
   pathAllowanceRegistry?: TransferPathAllowanceRegistry;
   resolveSessionMediaTarget?: BrowserRecordingSessionMediaWriterOptions['resolveSessionMediaTarget'];
+  admitSave?: BrowserRecordingSessionMediaWriterOptions['admitSave'];
   resolveWorkingDirectory?: BrowserRecordingSessionMediaWriterOptions['resolveWorkingDirectory'];
   commitAttachment?: BrowserRecordingSessionMediaWriterOptions['commitAttachment'];
   resolveInputControl?: BrowserRecordingInputControlResolver;
@@ -119,6 +110,7 @@ function createRuntimeMediaWriter(
     workingDirectory: options.workingDirectory,
     pathAllowanceRegistry: options.pathAllowanceRegistry ?? createTransferPathAllowanceRegistry(),
     resolveSessionMediaTarget,
+    admitSave: options.admitSave,
     resolveWorkingDirectory: options.resolveWorkingDirectory,
     commitAttachment: options.commitAttachment,
     resolveInputControl: options.resolveInputControl,
@@ -133,7 +125,7 @@ function createRuntimeCaptureAdapters(
     options.liveStreamCaptureRegistry
     && !captureAdapters.some((adapter) => adapter.captureKind === 'streamFrameCapture')
   ) {
-    captureAdapters.push(createBrowserRecordingStreamFrameCaptureAdapter({
+    captureAdapters.push(createBrowserRecordingStreamFrameCaptureAdapter<BrowserRecordingSessionV1>({
       captureRegistry: options.liveStreamCaptureRegistry,
       encoderFactory: options.streamFrameEncoderFactory
         ?? createFfmpegBrowserRecordingStreamFrameEncoderFactory({
@@ -186,12 +178,6 @@ export function createBrowserRecordingDaemonRuntime(
   const baseRoutes = createBrowserRecordingRoutes({
     service,
     resolveStartContext: async (startInput) => {
-      if (!hasConfiguredDurableMediaTarget && !startInput.mediaTarget) {
-        return {
-          browserRecordingEnabled: false,
-          recordingCapabilities: PERSISTENCE_DISABLED_RECORDING_CAPABILITIES,
-        };
-      }
       return await (
         options.resolveStartContext?.(startInput)
         ?? {
@@ -203,21 +189,27 @@ export function createBrowserRecordingDaemonRuntime(
     now: options.now,
   });
   const routes: BrowserRecordingRoutes = {
-    async startRecording(rawStartInput) {
-      const startInput = DaemonBrowserRecordingStartInputV1Schema.parse(rawStartInput);
-      const result = await baseRoutes.startRecording(startInput);
-      if (result.status === 'started' && startInput.mediaTarget) {
-        commandMediaTargetsByRecordingId?.set(result.recording.recordingId, startInput.mediaTarget);
-      }
+    async startRecording(rawStartInput, context) {
+      const parsed = DaemonBrowserRecordingStartInputV1Schema.parse(rawStartInput);
+      if (!commandMediaTargetsByRecordingId) return await baseRoutes.startRecording(parsed, context);
+      // START admits the save, so the command's media target is known before the service starts.
+      const startInput = { ...parsed, recordingId: parsed.recordingId ?? buildRecordingId({}) };
+      const owned = !commandMediaTargetsByRecordingId.has(startInput.recordingId);
+      if (owned) commandMediaTargetsByRecordingId.set(startInput.recordingId, startInput.mediaTarget ?? {
+        sessionId: context?.defaultSessionId ?? startInput.browserSessionId,
+        messageLocalId: startInput.recordingId,
+      });
+      const result = await baseRoutes.startRecording(startInput, context);
+      if (owned && result.status !== 'started') commandMediaTargetsByRecordingId.delete(startInput.recordingId);
       return result;
     },
 
-    async stopRecording(stopInput) {
-      const result = await baseRoutes.stopRecording(stopInput);
-      if (result.status !== 'unavailable') {
+    async stopRecording(stopInput, context) {
+      const result = await baseRoutes.stopRecording(stopInput, context);
+      if (result.status !== 'unavailable' && result.status !== 'finalized') {
         commandMediaTargetsByRecordingId?.delete(stopInput.recordingId);
       } else if (
-        result.reason.code === 'browser_recording_missing'
+        result.status === 'unavailable' && result.reason.code === 'browser_recording_missing'
       ) {
         commandMediaTargetsByRecordingId?.delete(stopInput.recordingId);
       }
@@ -248,6 +240,11 @@ export function createBrowserRecordingDaemonRuntime(
   return {
     service,
     routes,
-    stop: () => {},
+    attachToComposer: input => mediaWriter.attachToComposer?.(input)
+      ?? Promise.resolve({ ok: false, reason: 'recording_attachment_unavailable' }),
+    async stop() {
+      await service.dispose();
+      commandMediaTargetsByRecordingId?.clear();
+    },
   };
 }

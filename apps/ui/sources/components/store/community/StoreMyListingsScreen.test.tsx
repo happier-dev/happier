@@ -1,0 +1,272 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import {
+  serveActionHomes,
+  type ServedHomeRequest,
+} from '@/dev/testkit/harness/actionHomesHttpHarness';
+import {
+  primeServerFeaturesSnapshot,
+  resetServerFeaturesClientForTests,
+} from '@/sync/api/capabilities/serverFeaturesClient';
+import { getStorage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+const modal = vi.hoisted(() => ({ confirm: true }));
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  return createModalModuleMock({
+    renderCustomModals: true,
+    spies: { confirm: async () => modal.confirm },
+  }).module;
+});
+
+const { Modal, ModalProvider } = await import('@/modal');
+const { StoreMyListingsScreen } = await import('./StoreMyListingsScreen');
+
+const accountId = 'account-publisher';
+const listing = (overrides: Record<string, unknown>) => ({
+  id: 'l1',
+  slug: 'warm-paper',
+  kind: 'designSystem',
+  status: 'live',
+  restrictionReason: null,
+  title: 'Warm Paper',
+  summary: 'A calm, editorial system.',
+  markdownDescription: '# Warm Paper',
+  galleryKeys: [],
+  tags: ['editorial', 'paper'],
+  cover: null,
+  category: null,
+  license: 'CC BY 4.0',
+  publisherByline: 'Ana Ruiz',
+  versions: [
+    { version: '5', changelog: 'Pricing block.', createdAt: 1_700_000_000_000 },
+    {
+      version: '6',
+      changelog: 'Warmer dark paper.',
+      createdAt: 1_710_000_000_000,
+    },
+  ],
+  reportCount: 0,
+  ...overrides,
+});
+const LISTINGS = [
+  listing({}),
+  listing({
+    id: 'l2',
+    slug: 'pricing-page-kit',
+    kind: 'asset',
+    title: 'Pricing page kit',
+    status: 'restricted',
+    restrictionReason: 'A copyright notice from Northwind Studio.',
+    reportCount: 1,
+    versions: [{ version: '4', changelog: null, createdAt: 1_700_000_000_000 }],
+  }),
+  listing({
+    id: 'l3',
+    slug: 'desk-scenes',
+    kind: 'asset',
+    title: 'Desk scenes',
+    status: 'withdrawn',
+  }),
+];
+
+let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
+afterEach(async () => {
+  await served?.dispose();
+  served = null;
+  modal.confirm = true;
+  resetServerFeaturesClientForTests();
+  await standardCleanup();
+});
+
+async function open(slug: string | null) {
+  const writes: ServedHomeRequest[] = [];
+  let reads = 0;
+  served = await serveActionHomes({
+    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }],
+    route: (request) => {
+      if (!request.path.startsWith('/v1/community-index/')) return undefined;
+      if (request.path === '/v1/community-index/mine') {
+        reads += 1;
+        return Response.json({ listings: LISTINGS });
+      }
+      writes.push(request);
+      if (request.path.endsWith('/appeal'))
+        return Response.json({ id: 'a1' }, { status: 201 });
+      const slugOf = request.path.split('/')[4];
+      return Response.json({ slug: slugOf });
+    },
+  });
+  const serverId = served.homes.home!.id;
+  const features = createRootLayoutFeaturesResponse();
+  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', true))
+    throw new Error('Unable to enable the Community Index');
+  primeServerFeaturesSnapshot({
+    serverId,
+    snapshot: { status: 'ready', features },
+  });
+  const scope = { serverId, accountId };
+  getStorage().setState({ profileScope: scope, settingsScope: scope });
+  const screen = await renderScreen(
+    <>
+      <StoreMyListingsScreen slug={slug} />
+      <ModalProvider />
+    </>,
+  );
+  return { screen, writes, reads: () => reads };
+}
+
+describe('Store → My listings', () => {
+  it('lists every listing with its status and reports, and names a restricted one once with its appeal', async () => {
+    const { screen, reads } = await open(null);
+    try {
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.row.warm-paper')).not.toBeNull(),
+      );
+      const status = (slug: string) =>
+        screen.getTextContent(
+          screen.findByTestId(`store.mine.row.${slug}.status`)!,
+        );
+      expect(status('warm-paper')).toContain(
+        t('capabilities.store.community.mine.status.live'),
+      );
+      expect(status('pricing-page-kit')).toContain(
+        t('capabilities.store.community.mine.status.restricted'),
+      );
+      expect(status('desk-scenes')).toContain(
+        t('capabilities.store.community.mine.status.withdrawn'),
+      );
+      expect(
+        screen.findByTestId('store.mine.row.pricing-page-kit.reports'),
+      ).not.toBeNull();
+      expect(
+        screen.findByTestId('store.mine.row.warm-paper.reports'),
+      ).toBeNull();
+      expect(
+        screen.getTextContent(screen.findByTestId('store.mine.restricted')!),
+      ).toContain('A copyright notice from Northwind Studio.');
+      expect(reads()).toBe(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('saves only the changed details, never a version or the kind', async () => {
+    const { screen, writes } = await open('warm-paper');
+    try {
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.details.title')).not.toBeNull(),
+      );
+      expect(
+        screen.findByTestId('store.mine.details.save')?.props.disabled,
+      ).toBe(true);
+      screen.changeTextByTestId(
+        'store.mine.details.summary',
+        'Cream paper, ink type, one coral accent.',
+      );
+      screen.changeTextByTestId(
+        'store.mine.details.tags',
+        'Editorial, paper, serif, paper',
+      );
+      await screen.pressByTestIdAsync('store.mine.details.licence:cc0');
+      await screen.pressByTestIdAsync('store.mine.details.save');
+
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]!.method).toBe('PATCH');
+      expect(writes[0]!.path).toBe('/v1/community-index/listings/warm-paper');
+      expect(writes[0]!.body).toEqual({
+        summary: 'Cream paper, ink type, one coral accent.',
+        tags: ['editorial', 'paper', 'serif'],
+        license: 'CC0',
+      });
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull(),
+      );
+      // Saved details are the listing now: nothing left to save.
+      expect(
+        screen.findByTestId('store.mine.details.save')?.props.disabled,
+      ).toBe(true);
+      expect(
+        screen.findByTestId('store.mine.version.6.current'),
+      ).not.toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('sends an appeal on a restricted listing from its page', async () => {
+    const { screen, writes } = await open('pricing-page-kit');
+    try {
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.appeal')).not.toBeNull(),
+      );
+      expect(
+        screen.getTextContent(screen.findByTestId('store.mine.restricted')!),
+      ).toContain('A copyright notice from Northwind Studio.');
+      // A restricted listing's details can't change until an operator restores it.
+      expect(
+        screen.findByTestId('store.mine.details.save')?.props.disabled,
+      ).toBe(true);
+      await screen.pressByTestIdAsync('store.mine.appeal');
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.appeal.details')).not.toBeNull(),
+      );
+      screen.changeTextByTestId(
+        'store.appeal.details',
+        '  I drew these wireframes myself in January.  ',
+      );
+      // The footer's Send follows the statement once its chrome effect runs.
+      await flushHookEffects();
+      await screen.pressByTestIdAsync('store.appeal.send');
+
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]!.method).toBe('POST');
+      expect(writes[0]!.path).toBe(
+        '/v1/community-index/listings/pricing-page-kit/appeal',
+      );
+      expect(writes[0]!.body).toEqual({
+        details: 'I drew these wireframes myself in January.',
+      });
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.appeal.sent')).not.toBeNull(),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('withdraws only after the destructive confirm', async () => {
+    modal.confirm = false;
+    const { screen, writes } = await open('warm-paper');
+    try {
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.withdraw')).not.toBeNull(),
+      );
+      await screen.pressByTestIdAsync('store.mine.withdraw');
+      await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+      expect(writes).toHaveLength(0);
+
+      modal.confirm = true;
+      await screen.pressByTestIdAsync('store.mine.withdraw');
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]!.method).toBe('DELETE');
+      expect(writes[0]!.path).toBe(
+        '/v1/community-index/listings/warm-paper/withdraw',
+      );
+      // Withdrawn: the page says so and offers no second withdrawal.
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.withdraw')).toBeNull(),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+});

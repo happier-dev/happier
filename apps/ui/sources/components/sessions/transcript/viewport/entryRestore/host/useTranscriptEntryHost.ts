@@ -28,7 +28,10 @@ import type {
 import {
     resolveTranscriptViewportAnchorIndex,
 } from '@/components/sessions/transcript/viewport/entryRestore/transcriptViewportAnchorResolution';
-import type { SessionOpenLatch } from '@/components/sessions/transcript/viewport/sessionOpen/sessionOpenLatch';
+import {
+    isBottomEntryInitialFillSufficient,
+    type SessionOpenLatch,
+} from '@/components/sessions/transcript/viewport/sessionOpen/sessionOpenLatch';
 import type {
     SessionOpenArmResetPlan,
     SessionOpenDisposeResetPlan,
@@ -147,6 +150,13 @@ type TranscriptEntryHostDeps = Readonly<{
     isLoaded: boolean;
     isScrollable(): boolean;
     isViewportAnchorSeqLoaded(seq: number, items: readonly ChatTranscriptListItem[]): boolean;
+    /** The older pager's own prefetch-threshold answer for the current physical viewport. */
+    isViewportNearOlderEdge(): boolean;
+    /**
+     * The renderer reported its first load: rows laid out and the initial scroll placement finished
+     * (Legend `onLoad`). Before it, the DOM viewport is not the reader's settled position.
+     */
+    firstListPaintObservedRef: Readonly<{ current: boolean }>;
     jumpToSeq: number | null | undefined;
     lastScrollOffsetForIntentRef: MutableRef<number | null>;
     lastUserScrollIntentAtMsRef: TranscriptUserScrollIntentTimestampReader;
@@ -545,6 +555,10 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             }));
             return;
         }
+        // `observeWebHostFacts` is a strict no-op unless this session holds an open restore
+        // transaction. Checking before `resolveWebScrollMetrics()` avoids synchronous forced DOM
+        // layout reads on every commit of bottom-following or already-settled sessions.
+        if (!deps.entryRestoreOwner.hasOpenTransaction(deps.sessionId)) return;
         const metrics = deps.resolveWebScrollMetrics();
         if (!metrics) return;
         const tolerancePx = Math.max(deps.pinThresholdPx, 2);
@@ -656,9 +670,21 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         observeNativeEntryRestoreHostFacts,
     ]);
 
-    const runEntryRestoreAttempt = React.useCallback((): void => {
+    const executeEntryRestoreAttempt = React.useCallback((options?: Readonly<{ skipWebVerify?: boolean }>): void => {
         const entryViewport = deps.sessionEntryViewportRef.current;
         if (!entryViewport || entryViewport.sessionId !== deps.sessionId) return;
+        // Skip synchronous DOM metric reads and full-list anchor scans whenever the owner will
+        // return `[]` immediately (bottom-following entry, already-open, or already-closed).
+        const canAttemptEntryRestore =
+            entryViewport.shouldFollowBottom === false
+            && !deps.entryRestoreOwner.hasOpenTransaction(deps.sessionId)
+            && deps.entryRestoreOwner.telemetryState(deps.sessionId) !== 'closed';
+        if (!canAttemptEntryRestore) {
+            if (!options?.skipWebVerify && Platform.OS === 'web' && deps.sessionOpenLatch.initialFillStatus() === 'done') {
+                verifyWebEntryRestoreTransaction();
+            }
+            return;
+        }
         const { contentHeight, layoutHeight } = resolveEntryRestoreCanonicalMetrics();
         const renderedItems = deps.listDataRef.current;
         const items = Platform.OS === 'web' ? deps.decomposedItems : renderedItems;
@@ -732,7 +758,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                 hasObservedScrollSinceSessionEntry(),
         });
         applyEntryRestoreOwnerEffects(effects);
-        if (Platform.OS === 'web' && deps.sessionOpenLatch.initialFillStatus() === 'done') {
+        if (!options?.skipWebVerify && Platform.OS === 'web' && deps.sessionOpenLatch.initialFillStatus() === 'done') {
             verifyWebEntryRestoreTransaction();
         }
     }, [
@@ -748,14 +774,18 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.resolveSeqForViewportAnchor,
         deps.sessionId,
         deps.sessionOpenLatch,
+        hasObservedScrollSinceSessionEntry,
         resolveEntryRestoreCanonicalMetrics,
         resolveEntryRestoreDeadlineMs,
         verifyWebEntryRestoreTransaction,
     ]);
+    const runEntryRestoreAttempt = React.useCallback((): void => {
+        executeEntryRestoreAttempt();
+    }, [executeEntryRestoreAttempt]);
     useCommittedTranscriptRef(deps.attemptEntryRestoreRef, runEntryRestoreAttempt);
 
     React.useLayoutEffect(() => {
-        runEntryRestoreAttempt();
+        executeEntryRestoreAttempt({ skipWebVerify: true });
         if (Platform.OS === 'web') {
             verifyWebEntryRestoreTransaction();
         }
@@ -765,7 +795,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.listDataLength,
         deps.listLayoutHeight,
         deps.sessionId,
-        runEntryRestoreAttempt,
+        executeEntryRestoreAttempt,
         verifyWebEntryRestoreTransaction,
     ]);
 
@@ -789,7 +819,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                     requestSessionOpenInitialFillRef.current();
                     break;
                 case 'request-entry-restore-attempt':
-                    runEntryRestoreAttempt();
+                    executeEntryRestoreAttempt({ skipWebVerify: true });
                     verifyWebEntryRestoreTransaction();
                     break;
             }
@@ -800,7 +830,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.nativeMountSettleDeadlineReachedRef,
         deps.setNativeMountSettleDeadlineReached,
         deps.updateNativeInitialViewportPendingObservation,
-        runEntryRestoreAttempt,
+        executeEntryRestoreAttempt,
         verifyWebEntryRestoreTransaction,
     ]);
     useCommittedTranscriptRef(
@@ -815,6 +845,12 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         if (deps.sessionOpenLatch.initialFillStatus() !== 'idle') return;
         if (deps.listLayoutHeight <= 0) return;
         if (!deps.sessionOpenLatch.markInitialFillInProgress(deps.sessionId)) return;
+        // The latch requests a bottom-entry fill under this same rule, so the loops stop where
+        // it would have settled without one. `isNearOlderEdge` is only measured on web.
+        const isInitialFillSufficient = () => isBottomEntryInitialFillSufficient({
+            isNearOlderEdge: deps.isViewportNearOlderEdge(),
+            isScrollable: deps.isScrollable(),
+        });
         const entersAtBottom = deps.sessionEntryViewportRef.current?.shouldFollowBottom !== false;
         if (Platform.OS === 'web') {
             // Web paints the newest transcript immediately: holding historical loads inside the
@@ -833,6 +869,12 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             // scroll. So keep the same fill-to-sufficiency contract, just after settlement and
             // with the prepend viewport preserved: the reader already has an interactive
             // session, so older rows must land above their view rather than move it.
+            //
+            // Scrollability alone is not sufficiency. The pager arms only on a live threshold
+            // ENTER, and a reader who opens already inside its prefetch threshold never enters
+            // it: their first upward gesture clamps at the loaded top before any older page
+            // exists. So the fill runs until the pager's own threshold predicate says the reader
+            // is clear of the older edge.
             // Bottom entries only. An ANCHORED entry is owned by entry restore, which
             // materializes its anchor with its own `loadOlder({ preservePrependViewport: false })`
             // behind `anchorLookupInFlightRef`. Running this fill alongside it puts two viewport
@@ -861,8 +903,25 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                 let webConsecutiveNoProgressLoads = 0;
                 let webTransientRetries = 0;
                 let webContentHeightBaselinePx = deps.listContentHeightRef.current;
+                // Sufficiency is a question about the tail reader at its settled initial end
+                // placement. The latch can hand this fill the first page before that exists: the
+                // DOM is not laid out yet (renderer content 296 / DOM 297 / 297 px) or is laid out
+                // but still at scrollTop 0. Read there, the reader looks underfilled or at the
+                // older edge, and every open of a multi-page Session fetched, decrypted and
+                // prepended a second page (live 2026-11-03, 2,021 messages; placed, the tail reader
+                // sat 6.8k px clear of the edge). The renderer's load signal is that settlement:
+                // Legend reports it once its containers laid out AND its initial scroll finished.
+                const isInitialEndPlacementPending = (): boolean => deps.firstListPaintObservedRef.current !== true;
                 while (!webFillSignal.aborted) {
-                    if (deps.isScrollable() && deps.committedMessagesCount > 0) break;
+                    if (isInitialFillSufficient() && deps.committedMessagesCount > 0) break;
+                    // Waiting for placement is not fill progress: the no-progress budget starts once
+                    // the placement settles. The wait itself ends at one budget window, after which
+                    // the geometry is read as is, so a renderer that never reports load still fills.
+                    if (Date.now() - webStartedAtMs < budgetMs && isInitialEndPlacementPending()) {
+                        await new Promise((resolve) => setTimeout(resolve, WEB_FILL_TRANSIENT_RETRY_MS));
+                        webLastProgressAtMs = Date.now();
+                        continue;
+                    }
                     if (Date.now() - webLastProgressAtMs >= budgetMs) break;
                     if (Date.now() >= webAbsoluteFillDeadlineMs) break;
                     const result = await deps.loadOlder({ preservePrependViewport: true, showLoadingIndicator: false });
@@ -932,7 +991,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             try {
                 while (true) {
                     if (signal.aborted) return;
-                    if (deps.isScrollable() && deps.committedMessagesCount > 0) break;
+                    if (isInitialFillSufficient() && deps.committedMessagesCount > 0) break;
                     if (Date.now() - lastDisplayableProgressAtMs >= budgetMs) break;
                     if (Date.now() >= absoluteFillDeadlineMs) break;
                     const result = await deps.loadOlder({ preservePrependViewport: false, showLoadingIndicator: false });
@@ -968,6 +1027,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.initialFillAbortRef,
         deps.isLoaded,
         deps.isScrollable,
+        deps.isViewportNearOlderEdge,
         deps.jumpToSeq,
         deps.listContentHeight,
         deps.listContentHeightRef,
@@ -989,6 +1049,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         const decision = deps.sessionOpenLatch.onHostFacts({
             contentHeight: deps.listContentHeight,
             isLoaded: deps.isLoaded,
+            isNearOlderEdge: deps.isViewportNearOlderEdge(),
             isScrollable: deps.isScrollable(),
             itemCount: deps.displayItemsLength,
             layoutHeight: deps.listLayoutHeight,
@@ -1001,6 +1062,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.displayItemsLength,
         deps.isLoaded,
         deps.isScrollable,
+        deps.isViewportNearOlderEdge,
         deps.listContentHeight,
         deps.listLayoutHeight,
         deps.sessionId,

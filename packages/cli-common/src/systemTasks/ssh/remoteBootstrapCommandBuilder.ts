@@ -2,6 +2,63 @@ import { DEFAULT_HAPPIER_CLOUD_SERVER_URL } from '../../happierCloud.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
 import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+
+export const DEDICATED_DAEMON_INSTALL_HOME = '/opt/happier';
+
+/** The bootstrap principal supplies privilege only; every ordinary CLI call runs as the dedicated user. */
+export function buildDedicatedDaemonInvocationCommand(command: string): string {
+  const identity = [
+    'set -eu',
+    'happier_uid="$(id -u happier)"',
+    'test "$happier_uid" -ne 0',
+    'happier_home="$(getent passwd happier | cut -d: -f6)"',
+    'test -n "$happier_home"',
+  ].join('; ');
+  // runuser preserves the carrier's working directory, which the daemon user may not be able to traverse.
+  const commandFromHome = `cd "$HOME" || exit $?; ${command}`;
+  const invocation = `env -i HOME="$happier_home" USER=happier LOGNAME=happier SHELL=/bin/bash PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HAPPIER_HOME_DIR="$happier_home/.happier" HAPPIER_FIRST_PARTY_INSTALL_HOME=${DEDICATED_DAEMON_INSTALL_HOME} XDG_RUNTIME_DIR="/run/user/$happier_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$happier_uid/bus" sh -c ${safeBashSingleQuote(commandFromHome)}`;
+  const switchUser = buildBootstrapRootCommand(`${identity}; exec runuser -u happier -- ${invocation}`);
+  return `if [ "$(id -u)" = "$(id -u happier)" ]; then ${identity}; exec ${invocation}; else ${switchUser}; fi`;
+}
+
+/** Fixed bootstrap transport, shared by SSH and native exec. No root daemon fallback. */
+export function buildBootstrapRootCommand(command: string): string {
+  const invocation = `sh -c ${safeBashSingleQuote(command)}`;
+  return `if [ "$(id -u)" -eq 0 ]; then ${invocation}; else sudo -n -- ${invocation}; fi`;
+}
+
+/** Account/home creation is the only pre-installer effect; later effects use the installed typed interpreter. */
+export function buildDedicatedDaemonAccountCommand(): string {
+  return buildBootstrapRootCommand([
+    'set -eu',
+    // Preserve the prerequisite cause before attempting any account effects.
+    'if ! { test "$(uname -s)" = Linux && command -v systemctl >/dev/null && command -v loginctl >/dev/null && command -v runuser >/dev/null && test -d /run/systemd/system; }; then printf "%s\\n" dedicated_identity_unsupported; exit 1; fi',
+    'if ! id happier >/dev/null 2>&1; then useradd --create-home --user-group --shell /bin/bash happier; usermod --lock happier; fi',
+    'happier_uid="$(id -u happier)"',
+    'test "$happier_uid" -ne 0',
+    'test "$(id -gn happier)" = happier',
+    'case "$(passwd -S happier | cut -d\' \' -f2)" in L|LK) ;; *) exit 1 ;; esac',
+    'happier_home="$(getent passwd happier | cut -d: -f6)"',
+    'test -n "$happier_home" && test "$happier_home" != / && test -d "$happier_home" && test ! -L "$happier_home"',
+    'test "$(stat -c %u "$happier_home")" = "$happier_uid"',
+    'test ! -L "$happier_home/.happier"',
+    'if [ -e "$happier_home/.happier" ]; then test "$(stat -c %u "$happier_home/.happier")" = "$happier_uid"; fi',
+    `test ! -L ${DEDICATED_DAEMON_INSTALL_HOME}`,
+    // Image preparation installs the payload as root before enrollment.
+    `if [ -e ${DEDICATED_DAEMON_INSTALL_HOME} ]; then
+      test -d ${DEDICATED_DAEMON_INSTALL_HOME}
+      install_uid="$(stat -c %u ${DEDICATED_DAEMON_INSTALL_HOME})"
+      case "$install_uid" in
+        0) chown -hR -P --from=0 happier:happier -- ${DEDICATED_DAEMON_INSTALL_HOME} ;;
+        "$happier_uid") ;;
+        *) exit 1 ;;
+      esac
+    fi`,
+    'install -d -o happier -g happier -m 0700 "$happier_home" "$happier_home/.happier"',
+    `install -d -o happier -g happier -m 0755 ${DEDICATED_DAEMON_INSTALL_HOME}`,
+  ].join('; '));
+}
 
 /** Binary path, literal argv and ring scope are independent of guest transport. */
 export function buildRemoteHappierInvocationCommand(params: Readonly<{ binaryPath: string; args: readonly string[]; channel?: string }>): string {
@@ -10,6 +67,21 @@ export function buildRemoteHappierInvocationCommand(params: Readonly<{ binaryPat
   return ring && ring !== 'stable'
     ? `HAPPIER_PUBLIC_RELEASE_CHANNEL=${safeBashSingleQuote(ring)} HAPPIER_RELEASE_RING=${safeBashSingleQuote(ring)} ${argvCommand}`
     : argvCommand;
+}
+
+/** The private interpreter may load CLI startup code while running as root.
+ * Give it disposable runtime state even when sudo can resolve the invoker's home. */
+export function buildRemoteMachineEffectInvocationCommand(params: Readonly<{
+  binaryPath: string; operationId: string; channel?: string;
+}>): string {
+  const command = buildRemoteHappierInvocationCommand({ binaryPath: params.binaryPath, channel: params.channel,
+    args: ['machine', 'effect-internal', `--operation-id=${params.operationId}`] });
+  return [
+    'set -eu',
+    'effect_home="$(mktemp -d /tmp/happier-machine-effect.XXXXXXXX)"',
+    'trap \'rm -rf -- "$effect_home" || :\' EXIT',
+    `HAPPIER_HOME_DIR="$effect_home" ${command}`,
+  ].join('; ');
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -52,7 +124,7 @@ function normalizeServerUrlForBootstrap(url: string): string {
 
 function shouldUseCloudProfileId(params: Readonly<{ serverUrl: string; localServerUrl?: string }>): boolean {
   const serverUrl = normalizeServerUrlForBootstrap(params.serverUrl);
-  if (serverUrl !== DEFAULT_HAPPIER_CLOUD_SERVER_URL) return false;
+  if (!serverUrl || serverUrl !== DEFAULT_HAPPIER_CLOUD_SERVER_URL) return false;
   const localServerUrl = typeof params.localServerUrl === 'string' ? normalizeServerUrlForBootstrap(params.localServerUrl) : '';
   return !localServerUrl || localServerUrl === serverUrl;
 }
@@ -102,11 +174,20 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   channel?: string;
   webappUrl?: string;
   daemonServiceMode?: 'none' | 'user' | 'system';
+  enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+  remoteHomeDir?: string;
+  installedBinaryPath?: string;
   data?: JsonRecord;
 }>): string {
-  const happier = quoteRemotePathWithHomeExpansion(resolveRemoteInstalledFirstPartyBinaryPath({
+  if (params.enrollmentIdentity?.kind === 'dedicatedDaemonUser') {
+    return buildDedicatedDaemonInvocationCommand(buildRemoteBootstrapCommand({
+      ...params, enrollmentIdentity: undefined, daemonServiceMode: 'user', remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME,
+    }));
+  }
+  const happier = quoteRemotePathWithHomeExpansion(params.installedBinaryPath ?? resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
     channel: params.channel,
+    remoteHomeDir: params.remoteHomeDir,
   }));
 
   const useCloudId = shouldUseCloudProfileId(params);

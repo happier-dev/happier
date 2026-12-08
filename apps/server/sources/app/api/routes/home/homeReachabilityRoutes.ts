@@ -7,7 +7,7 @@ import { readHomeReachability, setHomeIrohMode } from "@/app/home/reachability/h
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { resolveInferredPublicServerAccess } from "@/app/integrations/publicUrl/publicServerUrlInference";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 
 import type { Fastify } from "../../types";
 
@@ -37,10 +37,10 @@ export function registerHomeReachabilityRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const admitted = await inTx(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
+            const admitted = await inReadSnapshot(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
                 actorAccountId: request.userId,
                 request: { operation: "view" },
-            })).status !== "rejected");
+            })).status !== "rejected", { singleStatementRead: true });
             if (!admitted) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
             // Authentication may already have captured the settings. Reach waits for inference,
             // then updates only that read-only source through the same request/precedence owner.

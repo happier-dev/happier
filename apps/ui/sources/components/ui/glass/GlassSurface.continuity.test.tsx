@@ -1,4 +1,5 @@
 import * as React from 'react';
+import Color from 'color';
 import type { OpaqueColorValue } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -45,6 +46,37 @@ function DraftInput() {
 }
 
 describe('native material child continuity', () => {
+    it('retains the native input when a shared surface removes and restores its coat', async () => {
+        const { HappierSurface, useContainingHappierMaterialRole } = await import('@happier-dev/plugin-ui/presentation');
+        const { renderThemeMaterialSurface, useContainingGlassSurfaceGroup } = await import('./GlassSurface');
+        function Body() {
+            const role = useContainingHappierMaterialRole();
+            const group = useContainingGlassSurfaceGroup();
+            return <><DraftInput />{React.createElement('PlaneProbe', { role, group })}</>;
+        }
+        const scene = (coated: boolean) => <GlassSurface surfaceGroup="floating" finishRole={null}>
+            <HappierSurface testID="switching" materialRole={coated ? 'card' : undefined} renderMaterialSurface={renderThemeMaterialSurface}>
+                <Body />
+            </HappierSurface>
+        </GlassSurface>;
+        const screen = await renderScreen(scene(true));
+        const input = screen.findHostByTestId('draft');
+        await act(async () => { screen.changeTextByTestId('draft', 'retained'); });
+        for (const coated of [false, true]) {
+            await screen.update(scene(coated));
+            expect(screen.findHostByTestId('draft')).toBe(input);
+            expect(input?.props.value).toBe('retained');
+            const role = coated ? 'card' : 'floating';
+            expect(screen.findByType('PlaneProbe').props).toMatchObject({ role, group: role });
+            if (!coated) {
+                const plain = screen.findHostByTestId('switching')!;
+                expect(plain.findAllByType('BlurView')).toHaveLength(0);
+                expect(plain.findAllByType('NativeGlassView')).toHaveLength(0);
+                expect(plain.findAllByType('Rect')).toHaveLength(0);
+            }
+        }
+    });
+
     it('paints nested Elements with one tint and finish, without per-card native SDK views, preserving the draft', async () => {
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         liquid.available = true;
@@ -137,7 +169,13 @@ describe('native material child continuity', () => {
         const screen = await renderScreen(<GradientSurface fallbackColor="#2244ee" gradient={fill} overlay={overlay} borderRadius={12}><DraftInput /></GradientSurface>);
         expect(screen.findAllByType('Svg')).toHaveLength(1);
         expect(screen.findAllByType('Rect')).toHaveLength(2);
-        expect(screen.findAllByType('Stop').map(node => node.props.stopColor)).toEqual([...fill.colors, ...overlay.colors]);
+        const stops = screen.findAllByType('Stop');
+        expect(stops).toHaveLength(4);
+        for (const [index, color] of [...fill.colors, ...overlay.colors].entries()) {
+            const stop = stops[index]!;
+            expect(Color(stop.props.stopColor).rgb().array().slice(0, 3)).toEqual(Color(color).rgb().array().slice(0, 3));
+            expect(Color(stop.props.stopColor).alpha() * (stop.props.stopOpacity ?? 1)).toBeCloseTo(Color(color).alpha(), 2);
+        }
         await act(async () => { screen.changeTextByTestId('draft', 'keep the primary draft'); });
         await screen.update(<GradientSurface fallbackColor="#2244ee" gradient={fill} overlay={null} borderRadius={12}><DraftInput /></GradientSurface>);
         expect(screen.findAllByType('Svg')).toHaveLength(1);

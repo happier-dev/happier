@@ -1,3 +1,4 @@
+import { isRecord } from '../inputs/inputRecords.js';
 import {
     ConnectedServiceAuthGroupIdSchema,
     ConnectedServiceBindingsV2IngressSchema,
@@ -193,8 +194,7 @@ export function normalizeConnectedServiceSelectionInput(
         // Canonical power form: a full bindings object.
         const canonical = ConnectedServiceBindingsV2IngressSchema.safeParse(input);
         if (canonical.success) {
-            const hasBinding = Object.keys(canonical.data.bindingsByServiceId).length > 0;
-            return { ok: true, bindings: hasBinding ? canonical.data : undefined, defaultServiceIds: [] };
+            return { ok: true, bindings: canonical.data, defaultServiceIds: [] };
         }
         return invalid('Invalid connected-services object.');
     }
@@ -227,4 +227,28 @@ export function normalizeConnectedServiceSelectionForRunStart(
         );
     }
     return { ok: true, bindings: normalized.bindings };
+}
+
+/** Shared selected-target projection for start admission and its existing presentation. */
+export function resolveFanoutConnectedServicesSelections(
+  data: Readonly<Record<string, unknown>>,
+  targetKeys: readonly string[],
+) {
+  const blanket = normalizeConnectedServiceSelectionInput(data.connectedServices);
+  if (!blanket.ok) return { ok: false as const };
+  const byTarget = data.connectedServicesByBackendTargetKey;
+  if (byTarget !== undefined && !isRecord(byTarget)) return { ok: false as const };
+  const selections = new Map<string, Readonly<{
+    bindings: ConnectedServiceBindingsV2 | null | undefined;
+    defaultServiceIds: readonly string[];
+  }>>();
+  // Normalize every selected target before starting any Run. Named service defaults
+  // remain intent for the existing runtime default owner to merge under explicit pins.
+  for (const key of targetKeys) {
+    const raw = byTarget?.[key];
+    const selection = raw === undefined ? blanket : normalizeConnectedServiceSelectionInput(raw);
+    if (!selection.ok) return { ok: false as const };
+    selections.set(key, selection);
+  }
+  return { ok: true as const, selections };
 }

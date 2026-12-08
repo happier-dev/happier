@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { TeamCredentialProviderSourceOffersProjection } from '@/hooks/teams/useTeamCredentialProviderSourceOffers';
 import { Item } from '@/components/ui/lists/Item';
 import type { TeamCredentialSourceCandidatePresentationV1 } from '@/hooks/teams/composeTeamCredentialProviderSourceOffer';
 import {
@@ -7,6 +9,7 @@ import {
     resolveSelectionListModalHeightBehavior,
     type SelectionListSectionDescriptor,
     type SelectionListStep,
+    SELECTION_LIST_MODAL_MAX_HEIGHT,
 } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
 import { getPreferredLanguage, t } from '@/text';
@@ -18,15 +21,12 @@ import { sourceKindLabel } from './teamCredentialPresentation';
  *
  * It is one `SelectionList` over the Home's candidate answer, not a second
  * source model: search, virtualization, keyboard movement and the mobile sheet
- * all belong to that owner, and every fact on a row — the pinned lifetime, the
- * Pool's enabled member count, whether this Team already holds this exact
- * source — arrives in the same answer, so opening the picker costs no request
- * per row.
+ * all belong to that owner. Home supplies the pin, Pool size and existing
+ * offers in one answer. Bundled declarations supply the Provider purpose.
  *
  * Rows carry no credential value and no "a secret is present" claim: what a
  * source *is* is the whole of what this decision needs.
  */
-const PICKER_MAX_HEIGHT = 520;
 
 function PickerContent(props: Readonly<{
     rootStep: SelectionListStep;
@@ -41,7 +41,7 @@ function PickerContent(props: Readonly<{
             rootStep={props.rootStep}
             selectedOptionId={props.selectedOptionId}
             listAccessibilityLabel={props.accessibilityLabel}
-            maxHeight={PICKER_MAX_HEIGHT}
+            maxHeight={SELECTION_LIST_MODAL_MAX_HEIGHT}
             heightBehavior={resolveSelectionListModalHeightBehavior()}
             keyboardHintsEnabled
             onRequestClose={props.onClose}
@@ -65,6 +65,7 @@ function candidateSubtitle(row: TeamCredentialSourceCandidatePresentationV1): st
     const candidate = row.candidate;
     return [
         sourceKindLabel(candidate.source),
+        row.providerPurposeLabel ?? null,
         row.providerSourceOffer?.machineDisplayName ?? null,
         candidate.memberCount === null
             ? null
@@ -84,6 +85,33 @@ function candidateSelectable(
 ): boolean {
     return row.candidate.offeredByResourceId === null
         || row.candidate.offeredByResourceId === reselectableResourceId;
+}
+
+export function TeamCredentialSourceMachinePicker({ offers, disabled }: Readonly<{
+    offers: TeamCredentialProviderSourceOffersProjection;
+    disabled: boolean;
+}>) {
+    const [open, setOpen] = React.useState(false);
+    if (offers.machines.length < 2) return null;
+    return (
+        <DropdownMenu
+            testID="team-credential-source-machine"
+            open={open}
+            onOpenChange={setOpen}
+            variant="selectable"
+            items={offers.machines.map(row => ({
+                id: row.target.machineId,
+                title: row.displayName,
+                disabled: !row.online,
+            }))}
+            selectedId={offers.selectedMachine?.target.machineId ?? null}
+            onSelect={offers.selectMachine}
+            itemTrigger={{
+                title: t('settingsProvidersCollection.gateway.computerTitle'),
+                itemProps: { disabled },
+            }}
+        />
+    );
 }
 
 export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSourcePicker(props: Readonly<{

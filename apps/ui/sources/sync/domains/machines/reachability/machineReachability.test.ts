@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import * as reachabilityProtocol from '@happier-dev/protocol/machines/machineReachabilityV1';
 import * as scopeKeys from '@/sync/domains/scope/serverAccountScope';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { linkMachineActivity, publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 import {
     clearMachineRequestReachabilityForTest,
@@ -17,6 +16,8 @@ import {
     recordMachineRequestSucceeded,
     subscribeMachineRequestReachability,
     resolveMachineReachability,
+    resolveMachineFleetPresence,
+    partitionMachineFleetPresence,
     withdrawMachinePresenceForScope,
     captureMachinePresenceObservation,
 } from './machineReachability';
@@ -26,11 +27,110 @@ afterEach(() => {
     vi.unstubAllEnvs();
 });
 
+function answered<Machine extends { active: boolean; activeAt?: number | null }>(machine: Machine): Machine {
+    publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
+    return machine;
+}
+
 describe('machine reachability', () => {
+    const negotiated = { presenceProtocolVersion: 1 as const };
+    it('keeps a retained active bit pending until its presence answer', () => {
+        const scope = { serverId: 'home', accountId: 'cold-account' };
+        const machines = Array.from({ length: 24 }, (_, index) => ({ id: `cold-${index}`, active: true, activeAt: 100, ...negotiated }));
+        const projections = machines.map(machine => ({ ...machine }));
+        machines.forEach((machine, index) => linkMachineActivity(machine, projections[index]!));
+        expect(machines.filter(machine => resolveMachineReachability(scope, machine, 100) === 'reachable')).toHaveLength(0);
+        publishMachineActivity(machines[0]!, { active: true, activeAt: 101 }, [projections[0]!]);
+        expect(resolveMachineReachability(scope, machines[0]!, 100)).toBe('reachable');
+        expect(machines.slice(1).every(machine => resolveMachineReachability(scope, machine, 100) === 'unknown')).toBe(true);
+    });
+    it('keeps cold inactive presence unknown until its producer answers while preserving explicit refusals', () => {
+        const scope = { serverId: 'home', accountId: 'cold-inactive-account' };
+        const machine = { id: 'cold-inactive', active: false, activeAt: 100, revokedAt: 0, ...negotiated };
+        const projection = { ...machine };
+        linkMachineActivity(machine, projection);
+        const fleetCounts = () => partitionMachineFleetPresence([projection], row => resolveMachineFleetPresence(scope, row, 102)).counts;
+
+        expect(resolveMachineReachability(scope, machine, 100)).toBe('unknown');
+        expect(resolveMachineReachability(scope, projection, 100)).toBe('unknown');
+        expect(fleetCounts()).toEqual({ online: 0, offline: 0, unknown: 1 });
+
+        recordMachineRequestFailed({ ...scope, machineId: machine.id, observedAtMs: 100 });
+        expect(resolveMachineReachability(scope, machine, 100)).toBe('unreachable');
+        clearMachineRequestReachabilityForMachine(scope, machine.id);
+        machine.revokedAt = 1;
+        expect(resolveMachineReachability(scope, machine, 100)).toBe('unreachable');
+        machine.revokedAt = 0;
+        expect(resolveMachineReachability(scope, machine, 100)).toBe('unknown');
+
+        publishMachineActivity(machine, { active: false, activeAt: 101 }, [projection]);
+        expect(resolveMachineReachability(scope, machine, 101)).toBe('unreachable');
+        expect(resolveMachineReachability(scope, projection, 101)).toBe('unreachable');
+        expect(fleetCounts()).toEqual({ online: 0, offline: 1, unknown: 0 });
+
+        publishMachineActivity(machine, { active: true, activeAt: 102 }, [projection]);
+        expect(resolveMachineReachability(scope, machine, 102)).toBe('reachable');
+        expect(resolveMachineReachability(scope, projection, 102)).toBe('reachable');
+        expect(fleetCounts()).toEqual({ online: 1, offline: 0, unknown: 0 });
+    });
+    it('counts only current persistent Machines, retaining unknown connection and historical identities separately', () => {
+        const scope = { serverId: 'home', accountId: 'fleet-account' };
+        const machines = [
+            { id: 'live', active: true },
+            { id: 'sleeping', active: false },
+            { id: 'old-install', active: false, replacedByMachineId: 'live' },
+            { id: 'revoked', active: false, revokedAt: 1 },
+            { id: 'runner', active: false, kind: 'ephemeral_session_runner' as const },
+        ].map(machine => answered({ ...negotiated, activeAt: 1, ...machine }));
+        const rows = machines.map(machine => ({ machine, presence: resolveMachineFleetPresence(scope, machine) }));
+        const fleet = partitionMachineFleetPresence(rows, row => row.presence);
+        expect(fleet.counts).toEqual({ online: 1, offline: 1, unknown: 0 });
+        expect(fleet.other.map(row => row.machine.id)).toEqual(['old-install', 'revoked', 'runner']);
+        expect(partitionMachineFleetPresence([resolveMachineFleetPresence(null, machines[0]!)], value => value).counts)
+            .toEqual({ online: 0, offline: 0, unknown: 1 });
+        recordMachineRequestFailed({ ...scope, machineId: 'live' });
+        expect(partitionMachineFleetPresence(machines, machine => resolveMachineFleetPresence(scope, machine)).counts)
+            .toEqual({ online: 0, offline: 2, unknown: 0 });
+    });
+    it('pushes completed-answer time only to its exact demand and retains it through a later failure', () => {
+        const scope = { serverId: 'home', accountId: 'account-a' };
+        const ordinary = vi.fn();
+        const answered = vi.fn();
+        // Call through the existing API before its typed demand parameter lands; no owner logic is replaced.
+        const stopAnswered: () => void = Reflect.apply(subscribeMachineRequestReachability, undefined,
+            [answered, { scope, machineId: 'selected', fact: 'lastAnsweredAtMs' }]);
+        const stops = [subscribeMachineRequestReachability(ordinary), stopAnswered];
+        try {
+            recordMachineRequestSucceeded({ ...scope, machineId: 'selected', route: 'loopback_direct', observedAtMs: 10 });
+            expect(readMachineRequestReachabilityObservation(scope, 'selected')).toBeNull();
+            expect(answered).not.toHaveBeenCalled();
+            ordinary.mockClear();
+            recordMachineRequestSucceeded({ ...scope, machineId: 'selected', observedAtMs: 20 });
+            recordMachineRequestSucceeded({ ...scope, machineId: 'selected', observedAtMs: 30 });
+            recordMachineRequestSucceeded({ ...scope, machineId: 'selected', observedAtMs: 30 });
+            expect(ordinary).toHaveBeenCalledTimes(1);
+            expect(answered).toHaveBeenCalledTimes(2);
+            expect(readMachineRequestReachabilityObservation(scope, 'selected')).toHaveProperty('lastAnsweredAtMs', 30);
+            recordMachineRequestFailed({ ...scope, machineId: 'selected', observedAtMs: 40 });
+            recordMachineRequestSucceeded({ ...scope, machineId: 'selected', observedAtMs: 25 });
+            expect(readMachineRequestReachabilityObservation(scope, 'selected')).toEqual({
+                outcome: 'failed', observedAtMs: 40, lastAnsweredAtMs: 30,
+            });
+            expect(ordinary).toHaveBeenCalledTimes(2);
+            expect(answered).toHaveBeenCalledTimes(2);
+            for (let index = 0; index < 138; index++) recordMachineRequestSucceeded({ ...scope, machineId: `other-${index}`, observedAtMs: 50 });
+            recordMachineRequestSucceeded({ ...scope, accountId: 'account-b', machineId: 'selected', observedAtMs: 60 });
+            recordMachineRequestSucceeded({ ...scope, serverId: 'other-home', machineId: 'selected', observedAtMs: 70 });
+            expect(answered).toHaveBeenCalledTimes(2);
+            clearMachineRequestReachabilityForScope(scope);
+            expect(readMachineRequestReachabilityObservation(scope, 'selected')).toBeNull();
+            expect(answered).toHaveBeenCalledTimes(3);
+        } finally { stops.forEach(stop => stop()); }
+    });
     it('invalidates a retained verdict when pushed activity changes without changing its timestamp', () => {
         const scope = { serverId: 'home', accountId: 'account-a' };
         // Without a heartbeat timestamp the protocol uses the explicit active bit.
-        const machine = { id: 'controller', active: true, activeAt: 0 };
+        const machine = answered({ id: 'controller', active: true, activeAt: 0 });
         expect(resolveMachineReachability(scope, machine, 100)).toBe('reachable');
         publishMachineActivity(machine, { active: false, activeAt: 0 }, []);
         expect(resolveMachineReachability(scope, machine, 101)).toBe('unreachable');
@@ -38,25 +138,26 @@ describe('machine reachability', () => {
         expect(resolveMachineReachability(scope, machine, 102)).toBe('reachable');
     });
 
-    it('derives only changed Machine verdicts while checking live expiry and scope withdrawal', () => {
+    it('uses authoritative activity while keeping request failures and scope withdrawal live', () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS', '60000');
         const scope = { serverId: 'home', accountId: 'account-a' };
-        const machines = Array.from({ length: 138 }, (_, index) => ({ id: `machine-${index}`, active: true, activeAt: 100 }));
+        const machines = Array.from({ length: 138 }, (_, index) => ({ id: `machine-${index}`, active: true, activeAt: 100, ...negotiated }));
+        machines.forEach(answered);
         const resolveScope = captureServerProfileScopeResolver();
-        const derive = vi.spyOn(reachabilityProtocol, 'isMachineReachableV1');
+        const clock = vi.spyOn(Date, 'now');
         try {
             for (const machine of machines) expect(resolveMachineReachability(scope, machine, 110, resolveScope)).toBe('reachable');
-            derive.mockClear();
+            clock.mockClear();
             for (let publication = 0; publication < 5; publication += 1) {
                 machines[publication]!.activeAt += 1;
                 for (const machine of machines) expect(resolveMachineReachability(scope, machine, 120 + publication, resolveScope)).toBe('reachable');
             }
-            expect(derive).toHaveBeenCalledTimes(5);
+            expect(clock).not.toHaveBeenCalled();
 
             const machine = machines[0]!;
             expect(resolveMachineReachability(scope, machine, machine.activeAt + 60_000, resolveScope)).toBe('reachable');
-            expect(resolveMachineReachability(scope, machine, machine.activeAt + 60_001, resolveScope)).toBe('unreachable');
-            // Backwards time and in-place heartbeat changes cannot retain an expired result.
+            expect(resolveMachineReachability(scope, machine, machine.activeAt + 60_001, resolveScope)).toBe('reachable');
+            // Neither wall-clock direction nor in-place timestamps change activity.
             expect(resolveMachineReachability(scope, machine, 110, resolveScope)).toBe('reachable');
             machine.activeAt = 70_000;
             expect(resolveMachineReachability(scope, machine, 70_000, resolveScope)).toBe('reachable');
@@ -66,26 +167,29 @@ describe('machine reachability', () => {
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             expect(resolveMachineReachability({ ...scope, accountId: 'account-b' }, machine, 70_002, resolveScope)).toBe('reachable');
             withdrawMachinePresenceForScope(scope);
-            expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('unknown');
+            expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             captureMachinePresenceObservation(scope)([machine.id]);
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             const mutable = { ...machine, revokedAt: 0 };
             expect(resolveMachineReachability(scope, mutable, 70_002, resolveScope)).toBe('reachable');
             mutable.revokedAt = 1;
             expect(resolveMachineReachability(scope, mutable, 70_002, resolveScope)).toBe('unreachable');
-            machine.active = false;
-            expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
-            vi.stubEnv('EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS', '0');
+            publishMachineActivity(machine, { active: false, activeAt: machine.activeAt }, []);
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('unreachable');
+            // A released Home without the presence marker still uses the legacy heartbeat grace.
+            const legacy = answered({ id: 'legacy-home-machine', active: true, activeAt: 100 });
+            expect(resolveMachineReachability(scope, legacy, 60_100, resolveScope)).toBe('reachable');
+            expect(resolveMachineReachability(scope, legacy, 60_101, resolveScope)).toBe('unreachable');
         } finally {
-            derive.mockRestore();
+            clock.mockRestore();
         }
     });
 
     it('reads a 138-Machine publication without rebuilding scoped keys or resolving each scope twice', () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS', '60000');
         const scope = { serverId: 'home', accountId: 'account-a' };
-        const machines = Array.from({ length: 138 }, (_, index) => ({ id: `machine-${index}`, active: true, activeAt: 100 }));
+        const machines = Array.from({ length: 138 }, (_, index) => ({ id: `machine-${index}`, active: true, activeAt: 100, ...negotiated }));
+        machines.forEach(answered);
         const resolveScope = vi.fn(captureServerProfileScopeResolver());
         recordMachineRequestSucceeded({ ...scope, machineId: machines[0]!.id, observedAtMs: 100 });
         const observation = readMachineRequestReachabilityObservation(scope, machines[0]!.id);
@@ -104,22 +208,24 @@ describe('machine reachability', () => {
             encode.mockRestore();
         }
 
-        // The same row object must still expose heartbeat expiry, mutation and revocation.
+        // Time alone keeps the verdict; explicit activity and revocation remain live.
         const machine = machines[0]!;
-        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('unreachable');
-        machine.activeAt = 60_101;
         expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
+        publishMachineActivity(machine, { active: false, activeAt: 60_101 }, []);
+        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('unreachable');
+        publishMachineActivity(machine, { active: true, activeAt: 60_102 }, []);
+        expect(resolveMachineReachability(scope, machine, 60_102)).toBe('reachable');
         expect(resolveMachineReachability(scope, { ...machine, revokedAt: 1 }, 60_101)).toBe('unreachable');
 
         withdrawMachinePresenceForScope(scope);
         const observe = captureMachinePresenceObservation(scope);
-        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('unknown');
+        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
         withdrawMachinePresenceForScope(scope);
         observe([machine.id]);
-        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('unknown');
+        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
         captureMachinePresenceObservation(scope)([machine.id]);
         expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
-        expect(resolveMachineReachability(scope, machines[1]!, 110)).toBe('unknown');
+        expect(resolveMachineReachability(scope, machines[1]!, 110)).toBe('reachable');
         expect(resolveMachineReachability({ ...scope, accountId: 'account-b' }, machines[1]!, 110)).toBe('reachable');
     });
 
@@ -129,7 +235,7 @@ describe('machine reachability', () => {
         recordMachineRequestFailed({ ...scope, machineId: 'machine', route, observedAtMs: 20 });
         expect(readMachineRequestReachabilityObservation({ serverId: ' home ', accountId: ' account-a ' }, ' machine ', route)?.outcome).toBe('failed');
         recordMachineRequestSucceeded({ ...scope, machineId: 'machine', observedAtMs: 30 });
-        expect(isMachineReachable(scope, { id: 'machine', active: true }, 30)).toBe(true);
+        expect(isMachineReachable(scope, answered({ id: 'machine', active: true }), 30)).toBe(true);
         expect(readMachineRequestReachabilityObservation(scope, 'machine', route)?.outcome).toBe('failed');
         expect(readMachineRequestReachabilityObservation({ ...scope, accountId: 'account-b' }, 'machine', route)).toBeNull();
         expect(readMachineRequestReachabilityObservation({ ...scope, serverId: 'other-home' }, 'machine', route)).toBeNull();
@@ -151,32 +257,53 @@ describe('machine reachability', () => {
         recordMachineRequestSucceeded({ ...scope, machineId: 'machine', observedAtMs: 30 });
         recordMachineRequestSucceeded({ ...scope, machineId: 'machine', observedAtMs: 40 });
         expect(listener).toHaveBeenCalledTimes(1);
-        expect(readMachineRequestReachabilityObservation(scope, 'machine')).toEqual({ outcome: 'succeeded', observedAtMs: 40 });
+        expect(readMachineRequestReachabilityObservation(scope, 'machine')).toEqual({ outcome: 'succeeded', observedAtMs: 40, lastAnsweredAtMs: 40 });
         recordMachineRequestFailed({ ...scope, machineId: 'machine', observedAtMs: 35 });
         expect(listener).toHaveBeenCalledTimes(1);
         recordMachineRequestFailed({ ...scope, machineId: 'machine', observedAtMs: 45 });
         expect(listener).toHaveBeenCalledTimes(2);
-        // A retained successful reply (even refreshed after withdrawal) is not
-        // an Account inventory/presence observation. Only fresh ingress restores it.
+        // Transport withdrawal does not replace a settled Machine observation.
         recordMachineRequestSucceeded({ ...scope, machineId: 'machine', observedAtMs: 46 });
+        listener.mockClear();
         withdrawMachinePresenceForScope(scope);
-        const machine = { id: 'machine', active: true, activeAt: 47 };
+        const machine = answered({ id: 'machine', active: true, activeAt: 47 });
         recordMachineRequestSucceeded({ ...scope, machineId: machine.id, observedAtMs: 48 });
         expect(readMachineRequestReachabilityObservation(scope, machine.id)?.outcome).toBe('succeeded');
-        expect(resolveMachineReachability(scope, machine, 48)).toBe('unknown');
+        expect(resolveMachineReachability(scope, machine, 48)).toBe('reachable');
         captureMachinePresenceObservation(scope)([machine.id]);
         expect(resolveMachineReachability(scope, machine, 48)).toBe('reachable');
-        listener.mockClear();
         captureMachinePresenceObservation(scope)([machine.id, 'newly-observed']);
-        expect(listener).toHaveBeenCalledExactlyOnceWith({ scope, machineIds: ['newly-observed'] });
+        expect(listener).not.toHaveBeenCalled();
         unsubscribe();
+    });
+
+    it('retains all 65 online and offline Machine verdicts through socket withdrawal until a new observation', () => {
+        const scope = { serverId: 'home', accountId: 'account-a' };
+        const machines = Array.from({ length: 65 }, (_, index) => ({
+            id: `machine-${index}`, active: index < 2, activeAt: index < 2 ? 1_000_000 : 903_000, ...negotiated,
+        }));
+        machines.forEach(answered);
+        const verdicts = machines.map(machine => resolveMachineReachability(scope, machine, 1_000_000));
+        expect(verdicts.filter(verdict => verdict === 'reachable')).toHaveLength(2);
+        expect(verdicts.filter(verdict => verdict === 'unreachable')).toHaveLength(63);
+        withdrawMachinePresenceForScope(scope);
+        for (const nowMs of [100_000_000, 0]) {
+            expect(machines.map(machine => resolveMachineReachability(scope, machine, nowMs))).toEqual(verdicts);
+        }
+        publishMachineActivity(machines[0]!, { active: false, activeAt: 999_999 }, []);
+        publishMachineActivity(machines[64]!, { active: true, activeAt: 902_999 }, []);
+        captureMachinePresenceObservation(scope)([machines[0]!.id, machines[64]!.id]);
+        expect(resolveMachineReachability(scope, machines[0]!, 0)).toBe('unreachable');
+        expect(resolveMachineReachability(scope, machines[64]!, 1_000_000)).toBe('reachable');
+        expect(resolveMachineReachability(null, machines[0]!, 0)).toBe('unreachable');
+        expect(resolveMachineReachability(null, machines[1]!, 0)).toBe('unknown');
     });
 
     it('keeps a request failure unreachable across newer heartbeats until a request succeeds', () => {
         const listener = vi.fn();
         const unsubscribe = subscribeMachineRequestReachability(listener);
         const scope = { serverId: 'home', accountId: 'account-a' };
-        const machine = { id: 'machine', active: true, activeAt: 10 };
+        const machine = answered({ id: 'machine', active: true, activeAt: 10 });
         recordMachineRequestFailed({ ...scope, machineId: machine.id, observedAtMs: 20 });
         for (const activeAt of [10, 20, 21, null]) {
             expect(isMachineReachable(scope, { ...machine, activeAt }, 21)).toBe(false);
@@ -192,7 +319,7 @@ describe('machine reachability', () => {
     it('isolates observations by Home and Account, including a late completion from another Account', () => {
         const accountA = { serverId: 'home', accountId: 'account-a' };
         const accountB = { serverId: 'home', accountId: 'account-b' };
-        const machine = { id: 'machine', active: true, activeAt: 100 };
+        const machine = answered({ id: 'machine', active: true, activeAt: 100 });
         recordMachineRequestFailed({ ...accountA, machineId: machine.id, observedAtMs: 20 });
         expect(isMachineReachable(accountA, machine, 100)).toBe(false);
         expect(isMachineReachable(accountB, machine, 100)).toBe(true);

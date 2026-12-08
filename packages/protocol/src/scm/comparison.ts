@@ -1,13 +1,16 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { ActionInvokeInputProtocolSchema } from '../actions/actionInvokeInput.js';
+export { ScmFileViewedStateV1Schema, ScmFileViewedReadResultV1Schema, ScmFileViewedSetResultV1Schema } from './fileViewed.js';
+export type { ScmFileViewedStateV1, ScmFileViewedReadResultV1, ScmFileViewedSetResultV1 } from './fileViewed.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmCommitOidSchema } from './commitPublication.js';
+import { ScmDiffAreaProtocolSchema, type ScmDiffArea } from './diffArea.js';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolJsonValue, type ProtocolSchemaInput, type ProtocolSchemaOutput } from '../plugins/actions/protocolComposableSchema.js';
 
-/** Views of one comparison; Commits is available only for pending working-tree changes. */
+/** Views of one comparison; Commits requires a complete working-tree capture. */
 export const SCM_COMPARISON_VIEWS = ['files', 'walkthrough', 'commits'] as const;
 export type ScmComparisonView = (typeof SCM_COMPARISON_VIEWS)[number];
 
@@ -34,7 +37,8 @@ export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
     ]).optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: sourceIdentity }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('workingTree') }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('workingTree'),
+    area: ScmDiffAreaProtocolSchema.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('branch'), head: sourceIdentity, base: sourceIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('commit'), commit: sourceIdentity, parent: sourceIdentity.optional() }, { policy: 'closed' }),
   ScmRevisionRangeV1ProtocolSchema,
@@ -43,6 +47,8 @@ export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
     /** Base branch tip selector, distinct from the captured diff-before merge base. */
     baseOid: sourceIdentity.optional(), headOid: sourceIdentity.optional(),
     sourceAction: ActionInvokeInputProtocolSchema.optional(),
+    fileViewedActions: defineProtocolObject({ read: ActionInvokeInputProtocolSchema,
+      set: ActionInvokeInputProtocolSchema }, { policy: 'closed' }).optional(),
   }, { policy: 'closed' }) }, { policy: 'closed' }),
 ]);
 // The portable parser omits absent optional values; its admitted output is JSON even when
@@ -50,11 +56,18 @@ export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
 export type ScmComparisonSource = ProtocolSchemaOutput<typeof ScmComparisonSourceProtocolSchema> & Readonly<{ [key: string]: ProtocolJsonValue }>;
 export const ScmComparisonSourceSchema: z.ZodMiniType<ScmComparisonSource, ProtocolSchemaInput<typeof ScmComparisonSourceProtocolSchema>> = asProtocolZod(ScmComparisonSourceProtocolSchema);
 
+/** Commit proposals materialize both retained index layers against the captured HEAD. */
+export function scmComparisonSourceSupportsCommitPlan(source: Readonly<{
+  kind: ScmComparisonSource['kind']; area?: ScmDiffArea;
+}>): boolean {
+  return source.kind === 'workingTree' && (source.area ?? 'both') === 'both';
+}
+
 /** Selector matching shared by saved-result queries and comparison view selection. */
 export function scmComparisonSourceMatches(selector: ScmComparisonSource, source: ScmComparisonSource,
   basis?: Readonly<{ baseOid?: string; headOid?: string }>): boolean {
   switch (selector.kind) {
-    case 'workingTree': return source.kind === 'workingTree';
+    case 'workingTree': return source.kind === 'workingTree' && (selector.area ?? 'both') === (source.area ?? 'both');
     case 'session': return source.kind === 'session' && selector.sessionId === source.sessionId;
     case 'turnCheckpoint': return source.kind === 'turnCheckpoint'
       && Boolean(selector.turnId || selector.checkpointReceiptId)
@@ -85,9 +98,13 @@ export const ScmComparisonFileSchema = lazyZodSchema(() => z.strictObject({
   path: identity, previousPath: z.optional(identity), changeKind: identity,
   beforeBlobId: z.optional(identity), afterBlobId: z.optional(identity),
   binary: z.nullable(z.boolean()), generated: z.boolean(), lockfile: z.boolean(),
+  linesAdded: z.optional(z.number().check(z.int(), z.nonnegative())),
+  linesRemoved: z.optional(z.number().check(z.int(), z.nonnegative())),
   evidence: z.discriminatedUnion('state', [
     z.strictObject({ state: z.literal('available'), unifiedDiff: z.string() }),
     z.strictObject({ state: z.literal('unavailable'), reason: identity, unifiedDiff: z.optional(z.string()) }),
+    /** Transport-only index projection; retained evidence is read by comparison identity. */
+    z.strictObject({ state: z.literal('deferred'), reason: identity, unifiedDiff: z.optional(z.never()) }),
   ]),
   occurrences: z.array(ScmChangeOccurrenceSchema),
 }));
@@ -99,8 +116,9 @@ export const ScmComparisonSchema = lazyZodSchema(() => z.strictObject({
   endpoints: z.strictObject({ before: z.optional(identity), after: z.optional(identity) }),
   /** Pending mutation authority is distinct from the empty tree used to display a root diff. */
   commitTarget: z.optional(z.strictObject({ headOid: z.nullable(identity), ref: z.nullable(identity) })),
-  /** Source-attested base tip used for PR freshness, never as the diff-before endpoint. */
-  pullRequest: z.optional(z.strictObject({ baseOid: identity })),
+  /** Source-attested base tip, plus optional display metadata from the same change. */
+  pullRequest: z.optional(z.strictObject({ baseOid: identity, url: z.optional(z.string().check(z.url())),
+    title: z.optional(identity) })),
   inventory: z.strictObject({
     state: z.enum(['complete', 'incomplete', 'unavailable']),
     files: z.array(ScmComparisonFileSchema), reasons: z.array(identity),
@@ -151,7 +169,7 @@ export function buildScmComparisonIdentity(input: Readonly<{
       ? { kind: source.kind, locator: { providerId: source.locator.providerId,
         repository: source.locator.repository, number: source.locator.number,
         ...(source.locator.sourceAction ? { action: source.locator.sourceAction.action } : {}) } }
-      : source;
+      : source.kind === 'workingTree' && source.area === 'both' ? { kind: source.kind } : source;
   const descriptor = [
     input.repositoryRootPath, sourceIdentity,
     input.beforeOid ?? null, input.afterOid ?? null, input.indexOid ?? null,
@@ -172,7 +190,8 @@ export function buildScmComparisonSourceKey(input: Readonly<{
   switch (source.kind) {
     case 'turnCheckpoint': return JSON.stringify([source.kind, source.sessionId ?? input.sessionId ?? null, source.turnId ?? input.turnId ?? null, source.checkpointReceiptId ?? input.checkpointReceiptId ?? null, source.evidenceMode ?? input.turnEvidenceMode ?? 'reconciled']);
     case 'session': return JSON.stringify([source.kind, source.sessionId]);
-    case 'workingTree': return JSON.stringify([source.kind, input.cwd]);
+    case 'workingTree': return JSON.stringify(source.area && source.area !== 'both'
+      ? [source.kind, input.cwd, source.area] : [source.kind, input.cwd]);
     case 'branch': return JSON.stringify([source.kind, input.cwd, source.head, source.base]);
     case 'commit': return JSON.stringify([source.kind, input.cwd, source.commit, source.parent ?? null]);
     case 'revisionRange': return JSON.stringify([source.kind, input.cwd, source.baseOid, source.headOid]);

@@ -1,5 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { ChangeEntry } from '@happier-dev/protocol/changes';
+import { isChangesPageFull, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { planSyncActionsFromChanges, type PlannedChangeActions, type SessionChangePlanningContext } from './changesPlanner';
 
 export type FetchChangesFn = (params: {
@@ -7,7 +7,7 @@ export type FetchChangesFn = (params: {
     afterCursor: string | null;
     limit: number;
 }) => Promise<
-    | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string }
+    | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string; full?: boolean }
     | { status: 'cursor-gone'; currentCursor: string }
     | { status: 'error' }
 >;
@@ -41,7 +41,7 @@ export type ChangesCursorBlockedContext = Readonly<{
 }>;
 
 export type SnapshotBaseCursorFetchFailedContext = Readonly<{
-    trigger: 'missing-cursor' | 'cursor-gone' | 'forced-snapshot' | 'page-budget';
+    trigger: 'missing-cursor' | 'cursor-gone';
     fallbackCursor: string | null;
     error: string;
 }>;
@@ -76,8 +76,6 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
     accountId: string | null;
     afterCursor: string | null;
     changesPageLimit: number;
-    maxChangesPagesPerResume?: number;
-    forceSnapshotRefresh: boolean;
     fetchChanges: FetchChangesFn;
     fetchCurrentCursor?: FetchCurrentChangesCursorFn;
     checkpointCursor?: (cursor: string, context: ChangesCursorCheckpointContext) => Promise<boolean> | boolean;
@@ -223,8 +221,6 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
     };
 
     let afterCursor = params.afterCursor;
-    const maxPages = Math.max(1, Math.trunc(params.maxChangesPagesPerResume ?? 5));
-    let forceSnapshotRefresh = params.forceSnapshotRefresh;
     let snapshotCursorAwaitingFinalPersist: string | null = null;
     let blockedCheckpoint: { status: 'ok'; nextCursor: string; shouldPersistCursor: boolean } | null = null;
 
@@ -232,11 +228,12 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
         const snapshot = await runSnapshotRepair(null, 'missing-cursor');
         if (snapshot.status === 'fallback') return snapshot;
         afterCursor = snapshot.cursor;
-        forceSnapshotRefresh = false;
         snapshotCursorAwaitingFinalPersist = snapshot.checkpointPersisted ? null : snapshot.cursor;
     }
 
-    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    // The server bounds each page. Keep materializing changed units until the
+    // feed settles; inventory size is not a reason to replace it with a census.
+    while (true) {
         const result = await params.fetchChanges({
             credentials,
             afterCursor,
@@ -253,7 +250,6 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
                 return snapshot;
             }
             afterCursor = snapshot.cursor;
-            forceSnapshotRefresh = false;
             snapshotCursorAwaitingFinalPersist = snapshot.checkpointPersisted ? null : snapshot.cursor;
             continue;
         }
@@ -264,28 +260,20 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
 
         const { changes, nextCursor } = result;
         reportCursorContractAnomaly({ afterCursor, nextCursor, changes });
+        const pageFull = isChangesPageFull(result, params.changesPageLimit);
 
-        if (forceSnapshotRefresh) {
-            const snapshot = await runSnapshotRepair(nextCursor, 'forced-snapshot');
-            if (snapshot.status === 'fallback') {
-                return snapshot;
-            }
-            afterCursor = snapshot.cursor;
-            forceSnapshotRefresh = false;
-            snapshotCursorAwaitingFinalPersist = snapshot.checkpointPersisted ? null : snapshot.cursor;
-            continue;
-        }
-
-        if (changes.length === 0) {
+        if (!pageFull && changes.length === 0) {
             return blockedCheckpoint ?? {
                 status: 'ok',
                 nextCursor,
                 shouldPersistCursor: snapshotCursorAwaitingFinalPersist !== null || nextCursor !== afterCursor,
             };
         }
+        if (pageFull && nextCursor === afterCursor) return blockedCheckpoint ?? { status: 'fallback' };
 
-        const planned = planSyncActionsFromChanges(changes, params.planContext);
-        const applyResult = await params.applyPlanned(planned);
+        const numericAfterCursor = parseNumericCursor(afterCursor);
+        const applyResult = changes.length > 0 ? await params.applyPlanned(planSyncActionsFromChanges(changes, { ...params.planContext,
+            ...(numericAfterCursor !== null ? { afterCursor: numericAfterCursor } : {}) })) : undefined;
         const safeAdvanceCursor = normalizeApplySafeCursor(applyResult, nextCursor);
 
         if (safeAdvanceCursor !== nextCursor) {
@@ -303,15 +291,15 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
                 reportBlockedCursor(applyResult, changes);
                 if (shouldAdvance && params.checkpointCursor && !checkpointPersisted) return blockedCheckpoint;
             }
-            if (changes.length < params.changesPageLimit) return blockedCheckpoint;
+            if (!pageFull) return blockedCheckpoint;
             // Keep the durable cursor before the first unmaterialized change, but
             // still read later pages so an unrelated failure cannot starve pins
-            // and other Account projections. The existing page budget owns repair.
+            // and other Account projections.
             afterCursor = nextCursor;
             continue;
         }
 
-        if (changes.length < params.changesPageLimit) {
+        if (!pageFull) {
             if (blockedCheckpoint) return blockedCheckpoint;
             const checkpointPersisted = nextCursor !== afterCursor
                 ? await checkpointApprovedCursor(nextCursor, {
@@ -338,19 +326,4 @@ export async function runSocketReconnectCatchUpViaChanges(params: {
         afterCursor = nextCursor;
     }
 
-    if (blockedCheckpoint) {
-        // A known-domain snapshot can refresh later projections, but it cannot
-        // prove an earlier unsupported or failed change has been materialized.
-        await params.snapshotRefresh();
-        return blockedCheckpoint;
-    }
-    const snapshot = await runSnapshotRepair(afterCursor, 'page-budget');
-    if (snapshot.status === 'fallback') {
-        return snapshot;
-    }
-    return {
-        status: 'ok',
-        nextCursor: snapshot.cursor,
-        shouldPersistCursor: !snapshot.checkpointPersisted,
-    };
 }

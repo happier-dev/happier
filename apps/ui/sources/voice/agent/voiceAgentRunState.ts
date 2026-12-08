@@ -1,9 +1,11 @@
-import type { BackendTargetRefV1 } from '@happier-dev/protocol';
+import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
+import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
+import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -25,12 +27,15 @@ import {
 import type { VoiceAgentHandle, VoiceAgentStartParams } from './types';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 
 export type VoiceAgentSessionState = Readonly<{
     id?: string;
     serverId?: string;
     active?: boolean;
+    archivedAt?: number | null;
+    activeAt?: number;
     presence?: string | number | null;
     modelMode?: unknown;
     metadataLayoutVersion?: number;
@@ -52,13 +57,13 @@ export function resolveVoiceAgentSessionFromState(target: SessionAddress | strin
     if (!address) return null;
 
     const listSession = findSessionListLookupSession(state, address)?.session;
-    if (listSession) return listSession as VoiceAgentSessionState;
+    if (listSession) return readSessionRuntimeObservation({ ...listSession, id: address.sessionId, serverId: address.serverId });
 
     const directSession = state.sessions?.[address.sessionId] as VoiceAgentSessionState | null | undefined;
     if (!directSession) return null;
     const directServerId = directSession.serverId ?? getActiveServerSnapshot().serverId;
     return areServerProfileIdentifiersEquivalent(directServerId, address.serverId)
-        ? directSession
+        ? readSessionRuntimeObservation({ ...directSession, id: address.sessionId, serverId: address.serverId })
         : null;
 }
 
@@ -83,14 +88,15 @@ export async function assertActiveDaemonTargetSession(target: SessionAddress | s
             { code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' },
         );
     }
-    if (session.presence !== 'online') {
+    if (!isSessionRuntimeRunning(session)) {
         throw Object.assign(
             new Error('Target session is offline. Reconnect it before starting local voice.'),
             { code: 'VOICE_AGENT_TARGET_SESSION_OFFLINE' },
         );
     }
-    const machine = machineId ? resolveMachineForActiveServerFromState(storage.getState(), machineId) : null;
-    const reachability = machine ? resolveMachineReachability(selectActiveServerAccountScopeForServer(state.profileScope, address?.serverId ?? null), machine) : null;
+    const machine = machineId ? resolveMachineForActiveServerFromState(state, machineId, { serverId: address?.serverId }) : null;
+    const account = machine && address ? await resolveServerCredentialAccountScope(address.serverId) : null;
+    const reachability = machine ? resolveMachineReachability(account?.kind === 'bound' ? account.scope : null, machine) : null;
     if (reachability && reachability !== 'reachable') {
         throw Object.assign(
             new Error('Target machine is not currently reachable.'),
@@ -215,7 +221,6 @@ export async function clearStaleDaemonRunState(
     const staleRpcSessionId =
         normalizeNonEmptyString(handle?.rpcSessionId)
         ?? normalizeNonEmptyString(metadataSessionId)
-        ?? (sessionId === VOICE_AGENT_GLOBAL_SESSION_ID ? resolvePersistedDaemonConversationSessionId() : sessionId)
         ?? sessionId;
 
     if (staleRunId) {

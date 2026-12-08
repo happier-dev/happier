@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/protocol/account/settings/themeColor';
 
 import { darkTheme, lightTheme } from '@/theme';
 import type { ThemeProfileV1 } from './themeProfileTypes';
-import { clearEffectiveThemeCache, resolveThemeProfile } from './resolveThemeProfile';
+import { clearEffectiveThemeCache, createThemeProfileResolver, resolveThemeProfile } from './resolveThemeProfile';
+import { deriveThemeColorsWithPaint } from './deriveThemeColors';
 
 const profile = (overrides: ThemeProfileV1['overrides'], updatedAt = '2026-05-11T00:00:00.000Z'): ThemeProfileV1 => ({
     schemaVersion: 1,
@@ -15,6 +17,66 @@ const profile = (overrides: ThemeProfileV1['overrides'], updatedAt = '2026-05-11
 });
 
 describe('resolveThemeProfile', () => {
+    it('keeps authored shared thumbs and lets an off-state override take precedence', () => {
+        const shared = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: {
+            'control.switch.thumb.active': '#F4D099',
+        } }) });
+        expect(shared.colors.switch.thumb.active).toBe('#F4D099');
+        expect(shared.colors.switch.thumb.off).toBe('#F4D099');
+        const independent = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: {
+            'control.switch.thumb.active': '#F4D099', 'control.switch.thumb.off': '#DDEEFF',
+        } }) });
+        expect(independent.colors.switch.thumb.active).toBe('#F4D099');
+        expect(independent.colors.switch.thumb.off).toBe('#DDEEFF');
+    });
+
+    it('retains the actual paint derivation with the resolved palette across metadata and CSS changes', () => {
+        const resolver = createThemeProfileResolver();
+        const authored = { ...profile({ light: {}, dark: { 'text.primary': '#cdd6f4', 'surface.elevated': '#303030' } }),
+            css: '[data-surface="composer"] { padding: 20px }' };
+        const result = resolver.resolveWithPaint({ mode: 'dark', profile: authored });
+        expect(result.theme).toBe(resolver.resolve({ mode: 'dark', profile: authored }));
+        expect(result.paint.glassComposer).toEqual({ color: '#303030', source: { kind: 'derived', from: ['surface.elevated'] } });
+        expect(result.paint.edgeHighlight.source).toEqual({ kind: 'derived', from: ['text.primary'] });
+        const cssOnly = { ...authored, name: 'Renamed', css: '[data-surface="composer"] { padding: 24px }' };
+        expect(resolver.resolveWithPaint({ mode: 'dark', profile: cssOnly })).toBe(result);
+        const explicit = { ...authored, overrides: { ...authored.overrides,
+            dark: { ...authored.overrides.dark, 'effect.surfaceHighlight': '#554433' } } };
+        const changed = resolver.resolveWithPaint({ mode: 'dark', profile: explicit });
+        expect(changed.paint.edgeHighlight).toEqual({ color: '#554433', source: { kind: 'token', ref: 'effect.surfaceHighlight' } });
+        expect(changed.theme.colors.effect.surfaceHighlight).toBe(changed.paint.edgeHighlight.color);
+        expect(resolver.resolveWithPaint({ mode: 'light', profile: null }).theme).toBe(lightTheme);
+    });
+
+    it('keeps canonical composer paint fixed and attributes changed dark glass paint to its actual surface', () => {
+        const unchanged = deriveThemeColorsWithPaint(darkTheme, darkTheme);
+        expect(unchanged.paint.glassComposer.source).toEqual({ kind: 'fixed' });
+        const input = { ...darkTheme, colors: { ...darkTheme.colors,
+            surface: { ...darkTheme.colors.surface, elevated: '#654321' } } };
+        const result = deriveThemeColorsWithPaint(input, darkTheme);
+        expect(result.paint.glassComposer).toEqual({ color: '#654321', source: { kind: 'derived', from: ['surface.elevated'] } });
+        expect(result.theme.colors.glass.composerSurface).toBe(result.paint.glassComposer.color);
+    });
+
+    it('attributes selection and raised material to the exact editable inputs used to calculate paint', () => {
+        const input = { ...darkTheme, colors: { ...darkTheme.colors,
+            text: { ...darkTheme.colors.text, primary: '#cdd6f4' },
+            surface: { ...darkTheme.colors.surface, base: '#101010', elevated: '#303030' } } };
+        const result = deriveThemeColorsWithPaint(input, darkTheme);
+        expect(result.paint.hover.source).toEqual({ kind: 'derived', from: ['text.primary'] });
+        expect(result.paint.selectedFocused.source).toEqual({ kind: 'derived', from: ['text.primary'] });
+        expect(result.paint.cardFill.source).toEqual({ kind: 'derived', from: ['surface.elevated'] });
+        expect(result.paint.floatingFill.source).toEqual({ kind: 'derived', from: ['surface.elevated'] });
+        expect(result.theme.colors.edge.cardFill).toBe(result.paint.cardFill.color);
+        expect(result.paint.edgeHighlight.source).toEqual({ kind: 'derived', from: ['text.primary'] });
+        const authored = deriveThemeColorsWithPaint({ ...input, colors: { ...input.colors,
+            effect: { ...input.colors.effect, surfaceHighlight: '#554433' } } }, darkTheme);
+        expect(authored.paint.edgeHighlight.source).toEqual({ kind: 'token', ref: 'effect.surfaceHighlight' });
+        const lifted = deriveThemeColorsWithPaint({ ...input, colors: { ...input.colors,
+            surface: { ...input.colors.surface, elevated: '#000000' } } }, darkTheme);
+        expect(lifted.paint.cardFill.source).toEqual({ kind: 'derived', from: ['surface.base', 'text.primary'] });
+    });
+
     it('preserves custom status ink and tint without contrast clamps, including an explicit text override', () => {
         const custom = profile({ light: {
             'state.success.foreground': '#ffffff',
@@ -50,9 +112,27 @@ describe('resolveThemeProfile', () => {
         const explicit = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: { 'text.primary': '#CDD6F4', 'surface.skeleton': 'rgba(255,255,255,0.03)' } }) });
         expect(explicit.colors.surface.skeleton).toBe('rgba(255,255,255,0.03)');
     });
+    it('derives the warm stone from the profile amber over its elevated surface', () => {
+        const unrelated = resolveThemeProfile({ mode: 'light', profile: profile({ light: { 'background.canvas': '#fafafa' }, dark: {} }) });
+        expect(unrelated.colors.surface.warm).toBe(lightTheme.colors.surface.warm);
+        expect(lightTheme.colors.surface.warm).not.toBe(lightTheme.colors.surface.elevated);
+        expect(darkTheme.colors.surface.warm).not.toBe(darkTheme.colors.surface.elevated);
+
+        // Dark: 6% of the amber over the elevated surface.
+        const tinted = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: {
+            'surface.elevated': '#000000', 'state.warning.foreground': '#FF0000' } }) });
+        expect(tinted.colors.surface.warm).toBe('rgb(15, 0, 0)');
+    });
     it('preserves canonical visual values when no profile is active', () => {
         expect(resolveThemeProfile({ mode: 'light', profile: null })).toBe(lightTheme);
         expect(resolveThemeProfile({ mode: 'dark', profile: null })).toBe(darkTheme);
+    });
+
+    it('keeps the registered theme identity for CSS-only profiles and metadata edits', () => {
+        const cssOnly = { ...profile({ light: {}, dark: {} }), css: '[data-surface="card"] { padding: 24px }' };
+        const renamed = { ...cssOnly, name: 'Renamed' };
+        expect(resolveThemeProfile({ mode: 'light', profile: cssOnly })).toBe(lightTheme);
+        expect(resolveThemeProfile({ mode: 'light', profile: renamed })).toBe(lightTheme);
     });
 
     it('applies valid overrides to light and dark separately and falls back for missing tokens', () => {
@@ -107,6 +187,28 @@ describe('resolveThemeProfile', () => {
         expect(effective.colors.text.secondary).toBe('#8A817C');
     });
 
+    it.each(['light', 'dark'] as const)('generates readable %s seed text and tint on composited surfaces', mode => {
+        const effective = resolveThemeProfile({ mode, profile: {
+            ...profile({ light: {}, dark: {} }), assetAppearance: mode,
+            seeds: { canvas: '#777777', accent: 'rgba(255, 128, 0, 0.3)' },
+        } });
+        const base = mode === 'light' ? lightTheme : darkTheme;
+        const canvas = compositeThemeColor(parseThemeColorValue(effective.colors.background.canvas)!,
+            parseThemeColorValue(base.colors.background.canvas)!.rgb);
+        for (const role of ['primary', 'secondary', 'tertiary'] as const) {
+            const text = compositeThemeColor(parseThemeColorValue(effective.colors.text[role])!, canvas);
+            expect(themeContrastRatio(text, canvas), role).toBeGreaterThanOrEqual(4.5);
+        }
+        const inset = compositeThemeColor(parseThemeColorValue(effective.colors.surface.inset)!, canvas);
+        for (const role of ['primary', 'secondary'] as const) {
+            const text = compositeThemeColor(parseThemeColorValue(effective.colors.text[role])!, inset);
+            expect(themeContrastRatio(text, inset), `${role} on inset`).toBeGreaterThanOrEqual(4.5);
+        }
+        const button = compositeThemeColor(parseThemeColorValue(effective.colors.button.primary.background)!, canvas);
+        const tint = compositeThemeColor(parseThemeColorValue(effective.colors.button.primary.tint)!, button);
+        expect(themeContrastRatio(tint, button)).toBeGreaterThanOrEqual(4.5);
+    });
+
     it('derives linked color recipes after overrides are applied', () => {
         const effective = resolveThemeProfile({
             mode: 'light',
@@ -140,6 +242,20 @@ describe('resolveThemeProfile', () => {
 
         expect(effective.colors.feed.card.background).toBe(effective.colors.surface.elevated);
         expect(effective.colors.feed.card.background).not.toBe(darkTheme.colors.feed.card.background);
+    });
+
+    it.each(['light', 'dark'] as const)('derives the %s glass composer fill from its themed surface', (mode) => {
+        const effective = resolveThemeProfile({
+            mode,
+            profile: profile({
+                light: { 'surface.base': '#EEEAF5', 'surface.elevated': '#DDD4EB' },
+                dark: { 'surface.base': '#171526', 'surface.elevated': '#28243B' },
+            }),
+        });
+
+        expect(effective.colors.glass.composerSurface).toBe(
+            mode === 'dark' ? effective.colors.surface.elevated : effective.colors.surface.base,
+        );
     });
 
     it('derives connection status colors from public state overrides', () => {
@@ -181,9 +297,11 @@ describe('resolveThemeProfile', () => {
         expect(effectiveDark.colors.button.primary.gradient.colors).toEqual(darkTheme.colors.button.primary.gradient.colors);
         expect(effectiveDark.colors.fab.gradient.colors).toEqual(darkTheme.colors.fab.gradient.colors);
         expect(effectiveDark.colors.status).toEqual(darkTheme.colors.status);
+        expect(effectiveLight.colors.glass).toEqual(lightTheme.colors.glass);
+        expect(effectiveDark.colors.glass).toEqual(darkTheme.colors.glass);
     });
 
-    it('caches effective themes by mode, profile id, updated timestamp, and override hash', () => {
+    it('caches effective themes by mode and authored color values', () => {
         clearEffectiveThemeCache();
         const firstProfile = profile({ light: { 'background.canvas': '#fafafa' }, dark: {} });
         const sameProfile = profile({ light: { 'background.canvas': '#fafafa' }, dark: {} });

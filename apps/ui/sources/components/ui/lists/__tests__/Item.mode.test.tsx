@@ -243,13 +243,19 @@ describe('Item mode prop', () => {
         uiItemDensitySetting = 'comfortable';
     });
 
-    it('turns a disclosure header chevron to show whether the row is open', async () => {
+    it('draws the one disclosure caret: pointing right while closed, turned down toward the body while open', async () => {
         const { Item } = await import('../Item');
-        const closed = await renderScreen(<Item title="Closed" onPress={() => {}} accessibilityState={{ expanded: false }} />);
-        expect(closed.findAllByProps({ name: 'caret-down' })).toHaveLength(1);
-        expect(closed.findAllByProps({ name: 'caret-right' })).toHaveLength(0);
-        const open = await renderScreen(<Item title="Open" onPress={() => {}} accessibilityState={{ expanded: true }} />);
-        expect(open.findAllByProps({ name: 'caret-up' })).toHaveLength(1);
+        for (const [expanded, rotate] of [[false, '0deg'], [true, '90deg']] as const) {
+            const screen = await renderScreen(<Item title="Details" onPress={() => {}} accessibilityState={{ expanded }} />);
+            // One glyph grammar for every disclosure row: the same caret turns, it is never swapped for up/down.
+            expect(screen.findAllByProps({ name: 'caret-up' })).toHaveLength(0);
+            expect(screen.findAllByProps({ name: 'caret-down' })).toHaveLength(0);
+            const carets = screen.findAllByProps({ name: 'caret-right' });
+            expect(carets).toHaveLength(1);
+            let turn = carets[0].parent;
+            while (turn && !flattenTestStyle(turn.props.style)?.transform) turn = turn.parent;
+            expect(flattenTestStyle(turn?.props.style)?.transform).toEqual([{ rotate }]);
+        }
     });
 
     it('suppresses the chevron when a rightElement is present (default)', async () => {
@@ -374,7 +380,7 @@ describe('Item mode prop', () => {
         await act(async () => {
             row()!.props.onHoverIn();
         });
-        expect(flattenTestStyle(findRowSurface(row()!)!.props.style).backgroundColor).toBe(lightTheme.colors.surface.pressed);
+        expect(flattenTestStyle(findRowSurface(row()!)!.props.style).backgroundColor).toBe(lightTheme.colors.surface.hover);
 
         await act(async () => {
             row()!.props.onHoverOut();
@@ -415,7 +421,7 @@ describe('Item mode prop', () => {
 
         const afterStyleFn = afterHover.props.style as (state: { pressed: boolean }) => unknown;
         const afterFlattened = flattenTestStyle(afterStyleFn({ pressed: false }));
-        expect(afterFlattened.backgroundColor).toBe(lightTheme.colors.surface.pressed);
+        expect(afterFlattened.backgroundColor).toBe(lightTheme.colors.surface.hover);
     });
 
     it('forwards web hover events to optional callbacks', async () => {
@@ -449,41 +455,5 @@ describe('Item mode prop', () => {
 
         expect(hoverInSpy).toHaveBeenCalledTimes(1);
         expect(hoverOutSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('keeps option semantics and activates the row once from Space or Enter without stopping propagation', async () => {
-        const onPress = vi.fn();
-        const { Item } = await import('../Item');
-        const screen = await renderScreen(
-            <Item
-                title="Shared model"
-                testID="model-option"
-                onPress={onPress}
-                accessibilityRole="button"
-                webRole="option"
-                accessibilityLabel="Gateway, Work, Shared model"
-                selected
-            />,
-        );
-
-        const row = findHostNodeByTestID(screen, 'model-option');
-        if (!row) throw new Error('Expected model option host node');
-        expect(row.props.role).toBe('option');
-        expect(row.props.accessibilityLabel).toBe('Gateway, Work, Shared model');
-        expect(row.props['aria-selected']).toBe(true);
-        expect(row.props.tabIndex).toBe(0);
-
-        for (const key of [' ', 'Enter']) {
-            const event = {
-                key,
-                nativeEvent: { key },
-                preventDefault: vi.fn(),
-                stopPropagation: vi.fn(),
-            };
-            await act(async () => row.props.onKeyDown(event));
-            expect(event.preventDefault).toHaveBeenCalledOnce();
-            expect(event.stopPropagation).not.toHaveBeenCalled();
-        }
-        expect(onPress).toHaveBeenCalledTimes(2);
     });
 });

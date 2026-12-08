@@ -9,7 +9,55 @@ import { ExactSessionTurnEndMutationV1Schema, isExactSessionTurnMutationPositive
 import { SessionTurnMutationReceiptV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { ExactSessionTurnEndMutationV1, SessionTurnMutationDecisionV1, SessionTurnMutationV1 } from '@happier-dev/protocol';
 
+import { SessionTeamCredentialBindingRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
 import type { SessionClientDurableMutationSocket } from './sessionClientDurableMutationTypes';
+import { projectRuntimeIssueForServer } from './projectRuntimeIssueForServer';
+
+type SessionTurnMutationRejectionDiagnostic = Readonly<{
+    code: 'session_team_credential_binding_rejected';
+    reason?: SessionTeamCredentialBindingRejectionV1;
+}> | Readonly<{ code: 'concurrent_interactive_runs_limit' }>;
+
+function readRejectionDiagnostic(value: unknown): SessionTurnMutationRejectionDiagnostic | undefined {
+    if (!value || typeof value !== 'object') return undefined;
+    const record = value as Record<string, unknown>;
+    if (record.code === 'concurrent_interactive_runs_limit') return { code: record.code };
+    if (record.code !== 'session_team_credential_binding_rejected') return undefined;
+    const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(record.reason);
+    return { code: record.code, ...(reason.success ? { reason: reason.data } : {}) };
+}
+
+/** Reads the archived/withdrawn binding reason carried by Home's Turn publication refusal. */
+export function isWithdrawnTeamTurnPublication(cause: SessionRuntimeIssueV1['failureCause']): boolean {
+    return cause?.phase === 'turn_start' && cause.code === 'session_team_credential_binding_rejected'
+        && cause.providerErrorCode === 'access_removed';
+}
+
+/** Home's final refusal ends publication; it is not a retryable missing acknowledgement. */
+export class SessionTurnPublicationRejectedError extends Error {
+    readonly failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> & Readonly<{ code: string }>;
+
+    constructor(diagnostic?: unknown) {
+        const rejection = readRejectionDiagnostic(diagnostic);
+        const accessRemoved = rejection?.code === 'session_team_credential_binding_rejected'
+            && rejection.reason === 'access_removed';
+        super(accessRemoved ? 'Team access was withdrawn.'
+            : rejection?.code === 'concurrent_interactive_runs_limit' ? 'Concurrent interactive run limit reached.'
+            : rejection ? 'Home refused this Session’s Team credential access.' : 'Home rejected Turn publication.');
+        this.name = 'SessionTurnPublicationRejectedError';
+        this.failureCause = {
+            code: rejection?.code ?? 'session_turn_mutation_rejected',
+            phase: 'turn_start',
+            failureReason: accessRemoved ? 'permission_denied'
+                : rejection?.code === 'concurrent_interactive_runs_limit' ? 'usage_limit' : 'unknown',
+            retryable: false,
+            ...(rejection?.code === 'session_team_credential_binding_rejected' && rejection.reason
+                ? { providerErrorCode: rejection.reason } : {}),
+        };
+    }
+}
 
 function isSuccessAck(value: unknown): boolean {
     if (!value || typeof value !== 'object') return false;
@@ -45,18 +93,19 @@ type UnsupportedSessionTurnHttpEvidence = Readonly<{
 }>;
 
 type SessionTurnMutationSocketResult =
-    | Readonly<{ status: 'delivered' }>
+    | Readonly<{ status: 'delivered'; beginApplied?: boolean }>
     | Readonly<{ status: 'unsupported'; evidence: UnsupportedSessionTurnSocketEvidence }>
     | Readonly<{ status: 'exact_non_delivery'; diagnostic: ExactReceiptDiagnostic }>
     | Readonly<{ status: 'receipt_mismatch' }>
+    | Readonly<{ status: 'rejected'; diagnostic: SessionTurnMutationRejectionDiagnostic }>
     | Readonly<{ status: 'failed' }>;
 
 type SessionTurnMutationHttpResult =
-    | Readonly<{ status: 'delivered' }>
+    | Readonly<{ status: 'delivered'; beginApplied?: boolean }>
     | Readonly<{ status: 'unsupported'; evidence: UnsupportedSessionTurnHttpEvidence }>
     | Readonly<{ status: 'exact_non_delivery'; diagnostic: ExactReceiptDiagnostic }>
     | Readonly<{ status: 'receipt_mismatch' }>
-    | Readonly<{ status: 'incompatible'; statusCode: 400 | 422 }>
+    | Readonly<{ status: 'incompatible'; statusCode: 400 | 422 | 429; diagnostic?: SessionTurnMutationRejectionDiagnostic }>
     | Readonly<{ status: 'failed' }>;
 
 type ExactReceiptDiagnostic = Readonly<{
@@ -83,7 +132,7 @@ export type UnsupportedSessionTurnMutationDiagnostic = Readonly<{
 }>;
 
 export type SessionTurnMutationDeliveryResult =
-    | Readonly<{ delivered: true; path: 'socket' | 'http' }>
+    | Readonly<{ delivered: true; path: 'socket' | 'http'; beginApplied?: boolean }>
     | Readonly<{
         delivered: false;
         reason: 'unsupported_capability';
@@ -93,7 +142,8 @@ export type SessionTurnMutationDeliveryResult =
     | Readonly<{
         delivered: false;
         reason: 'session_turn_mutation_rejected';
-        httpStatus: 400 | 422;
+        httpStatus?: 400 | 422 | 429;
+        diagnostic?: SessionTurnMutationRejectionDiagnostic;
     }>
     | Readonly<{
         delivered: false;
@@ -102,10 +152,10 @@ export type SessionTurnMutationDeliveryResult =
     }>
     | Readonly<{ delivered: false; reason: string }>;
 
-function doesReceiptIdentityMatch(
+function readMatchingReceipt(
     mutation: SessionTurnMutationV1,
     receiptValue: unknown,
-): boolean {
+) {
     const receipt = SessionTurnMutationReceiptV1Schema.safeParse(receiptValue);
     return receipt.success
         && receipt.data.v === mutation.v
@@ -113,7 +163,19 @@ function doesReceiptIdentityMatch(
         && receipt.data.mutationId === mutation.mutationId
         && receipt.data.action === mutation.action
         && (!('turnId' in mutation) || mutation.turnId === undefined || receipt.data.turnId === mutation.turnId)
-        && receipt.data.observedAt === mutation.observedAt;
+        && receipt.data.observedAt === mutation.observedAt ? receipt.data : null;
+}
+
+function doesReceiptIdentityMatch(mutation: SessionTurnMutationV1, receiptValue: unknown): boolean {
+    return readMatchingReceipt(mutation, receiptValue) !== null;
+}
+
+function classifyOrdinaryReceipt(mutation: SessionTurnMutationV1, receiptValue: unknown): Extract<SessionTurnMutationSocketResult, { status: 'delivered' | 'receipt_mismatch' }> {
+    const receipt = readMatchingReceipt(mutation, receiptValue);
+    if (!receipt) return { status: 'receipt_mismatch' };
+    // A deterministic refusal releases ordinary journal custody, but cannot authorize
+    // a brokered effect. Replayed receipts retain the original applied decision.
+    return { status: 'delivered', ...(mutation.action === 'begin' ? { beginApplied: receipt.decision === 'applied' } : {}) };
 }
 
 function classifyExactReceipt(
@@ -196,6 +258,8 @@ async function trySocketSessionTurnMutation(params: Readonly<{
             };
         }
         const record = ack && typeof ack === 'object' ? ack as Record<string, unknown> : null;
+        const rejection = readRejectionDiagnostic(record);
+        if (rejection) return { status: 'rejected', diagnostic: rejection };
         if (params.exactMutation) {
             const classified = classifyExactReceipt(params.exactMutation, record?.receipt);
             return classified.delivered
@@ -203,9 +267,7 @@ async function trySocketSessionTurnMutation(params: Readonly<{
                 : { status: 'exact_non_delivery', diagnostic: classified.diagnostic };
         }
         if (isSuccessAck(ack)) {
-            return doesReceiptIdentityMatch(params.mutation, record?.receipt)
-                ? { status: 'delivered' }
-                : { status: 'receipt_mismatch' };
+            return classifyOrdinaryReceipt(params.mutation, record?.receipt);
         }
         return { status: 'failed' };
     } catch (error) {
@@ -219,15 +281,20 @@ async function tryHttpSessionTurnMutation(params: Readonly<{
     mutation: SessionTurnMutationV1;
     serverUrl: string;
     exactMutation?: ExactSessionTurnEndMutationV1;
+    resolveAuthorizationHeaders?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionTurnMutationHttpResult> {
     try {
+        const path = `/v1/sessions/${encodeURIComponent(params.mutation.sessionId)}/turns/mutations`;
+        const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'POST', path, body: params.mutation })
+            ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
+        if (!authorizationHeaders) return { status: 'failed' };
         const response = await axios.post(
-            `${params.serverUrl}/v1/sessions/${encodeURIComponent(params.mutation.sessionId)}/turns/mutations`,
+            `${params.serverUrl}${path}`,
             params.mutation,
             {
                 headers: {
                     ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-                    Authorization: `Bearer ${params.token}`,
+                    ...authorizationHeaders,
                     'Content-Type': 'application/json',
                 },
                 timeout: configuration.sessionControlHttpTimeoutMs,
@@ -241,16 +308,19 @@ async function tryHttpSessionTurnMutation(params: Readonly<{
                 : { status: 'exact_non_delivery', diagnostic: classified.diagnostic };
         }
         if (data && (data.ok === false || data.result === 'error')) return { status: 'failed' };
-        return doesReceiptIdentityMatch(params.mutation, data?.receipt)
-            ? { status: 'delivered' }
-            : { status: 'receipt_mismatch' };
+        return classifyOrdinaryReceipt(params.mutation, data?.receipt);
     } catch (error) {
         if (isAuthenticationError(error)) throw error;
         const status = readHttpErrorStatus(error);
         if (status === 404 || status === 405 || status === 501) {
             return { status: 'unsupported', evidence: { transport: 'http', evidence: 'unsupported_status', status } };
         }
-        if (status === 400 || status === 422) return { status: 'incompatible', statusCode: status };
+        if (status === 400 || status === 422 || status === 429) {
+            const response = (error as { response?: { data?: unknown } }).response;
+            const diagnostic = readRejectionDiagnostic(response?.data);
+            if (status === 429 && diagnostic?.code !== 'concurrent_interactive_runs_limit') return { status: 'failed' };
+            return { status: 'incompatible', statusCode: status, ...(diagnostic ? { diagnostic } : {}) };
+        }
         return { status: 'failed' };
     }
 }
@@ -260,24 +330,35 @@ export async function deliverSessionTurnMutation(params: Readonly<{
     socket: SessionClientDurableMutationSocket | null;
     mutation: SessionTurnMutationV1;
     signal?: AbortSignal;
+    /** Exact admitted requester headers for the HTTP boundary; never an installed-token fallback. */
+    resolveAuthorizationHeaders?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionTurnMutationDeliveryResult> {
     const serverUrl = resolveServerHttpBaseUrl();
-    const parsedExactMutation = ExactSessionTurnEndMutationV1Schema.safeParse(params.mutation);
+    // This boundary also covers daemon writers, persisted replay and HTTP fallback.
+    const mutation = params.mutation.action === 'fail'
+        ? { ...params.mutation, issue: projectRuntimeIssueForServer(params.mutation.issue) }
+        : params.mutation;
+    const parsedExactMutation = ExactSessionTurnEndMutationV1Schema.safeParse(mutation);
     const exactMutation = parsedExactMutation.success ? parsedExactMutation.data : undefined;
     const socketResult = params.socket?.connected === true
-        ? await trySocketSessionTurnMutation({ socket: params.socket, mutation: params.mutation, exactMutation, signal: params.signal })
+        ? await trySocketSessionTurnMutation({ socket: params.socket, mutation, exactMutation, signal: params.signal })
         : { status: 'failed' as const };
-    if (socketResult.status === 'delivered') return { delivered: true, path: 'socket' };
+    if (socketResult.status === 'delivered') return { delivered: true, path: 'socket', ...(socketResult.beginApplied === undefined ? {} : { beginApplied: socketResult.beginApplied }) };
+
+    if (socketResult.status === 'rejected') {
+        return { delivered: false, reason: 'session_turn_mutation_rejected', diagnostic: socketResult.diagnostic };
+    }
 
     if (params.signal?.aborted) return { delivered: false, reason: 'session_turn_mutation_transport_unavailable' };
 
     const httpResult = await tryHttpSessionTurnMutation({
         token: params.token,
-        mutation: params.mutation,
+        mutation,
         serverUrl,
         exactMutation,
+        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     });
-    if (httpResult.status === 'delivered') return { delivered: true, path: 'http' };
+    if (httpResult.status === 'delivered') return { delivered: true, path: 'http', ...(httpResult.beginApplied === undefined ? {} : { beginApplied: httpResult.beginApplied }) };
     if (socketResult.status === 'unsupported' && httpResult.status === 'unsupported') {
         return {
             delivered: false,
@@ -294,7 +375,8 @@ export async function deliverSessionTurnMutation(params: Readonly<{
         return { delivered: false, reason: 'ignored_lossy' };
     }
     if (httpResult.status === 'incompatible') {
-        return { delivered: false, reason: 'session_turn_mutation_rejected', httpStatus: httpResult.statusCode };
+        return { delivered: false, reason: 'session_turn_mutation_rejected', httpStatus: httpResult.statusCode,
+            ...(httpResult.diagnostic ? { diagnostic: httpResult.diagnostic } : {}) };
     }
     if (socketResult.status === 'receipt_mismatch' || httpResult.status === 'receipt_mismatch') {
         return { delivered: false, reason: 'session_turn_mutation_receipt_mismatch' };

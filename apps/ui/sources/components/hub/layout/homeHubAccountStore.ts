@@ -1,10 +1,13 @@
-import { HOME_HUB_DEFAULT_LAYOUT, HomeHubMutationErrorV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1,
+import { getHomeHubDefaultLayoutV1, HomeHubMutationErrorV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1,
     type HomeHubLayoutIntent, type HomeHubLayoutValue } from '@happier-dev/protocol/home';
+
+import type { HomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 
 export type HomeHubReadState = Readonly<{
     layout: HomeHubLayoutValue;
     status: 'loading' | 'ready' | 'error';
     hasSnapshot: boolean;
+    preview?: true;
     isWriting: boolean;
     /** Queue-owned outstanding intents, including the currently executing write. */
     pendingIntents: readonly HomeHubLayoutIntent[];
@@ -28,8 +31,16 @@ export function createHomeHubAccountStore(input: Readonly<{
     transport: HomeHubArtifactTransportV1;
     isCurrent(): boolean;
     execute(intent: HomeHubLayoutIntent): Promise<HomeHubLayoutValue>;
+    initialProjection?: HomeHubLayoutWarmCache | null;
+    readWarmProjection?(): Promise<HomeHubLayoutWarmCache | null>;
+    persistProjection?(projection: HomeHubLayoutWarmCache | null): void;
 }>) {
-    let state: HomeHubReadState = { layout: HOME_HUB_DEFAULT_LAYOUT, status: 'loading', hasSnapshot: false, isWriting: false, pendingIntents: [] };
+    let state: HomeHubReadState = input.initialProjection
+        ? { layout: input.initialProjection.layout, status: 'ready', hasSnapshot: true, preview: true, isWriting: false, pendingIntents: [] }
+        : { layout: getHomeHubDefaultLayoutV1(), status: 'loading', hasSnapshot: false, isWriting: false, pendingIntents: [] };
+    let heldRevision: Readonly<{ headerVersion: number; bodyVersion: number }> | null = null;
+    let warmProjectionRead = false;
+    let readCompleted = false;
     let writes = 0;
     let refreshing: Promise<void> | null = null;
     let tail: Promise<void> = Promise.resolve();
@@ -41,21 +52,54 @@ export function createHomeHubAccountStore(input: Readonly<{
         state = next;
         for (const listener of listeners) listener();
     };
-    const reader = createHomeHubArtifactPortV1(input.transport, { accountId: input.accountId, shouldContinue: input.isCurrent });
+    let readRevision: Readonly<{ headerVersion: number; bodyVersion: number }> | null = null;
+    const reader = createHomeHubArtifactPortV1(input.transport, {
+        accountId: input.accountId,
+        shouldContinue: input.isCurrent,
+        onLayout: (_layout, revision) => {
+            readRevision = revision ?? null;
+        },
+    });
     const errorCode = (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'home_hub_unavailable';
+    const prepaint = async () => {
+        if (warmProjectionRead || !input.readWarmProjection || state.hasSnapshot || !input.isCurrent()) return;
+        warmProjectionRead = true;
+        const before = writes;
+        const warm = await input.readWarmProjection();
+        if (warm && before === writes && !readCompleted && !state.hasSnapshot) {
+            set({
+                ...state, layout: warm.layout, hasSnapshot: true, preview: true,
+                status: state.status === 'error' ? 'error' : 'ready',
+            });
+        }
+    };
     const refresh = () => {
         if (!input.isCurrent()) return Promise.resolve();
         if (refreshing) return refreshing;
         const before = writes;
+        readRevision = null;
+        void prepaint();
         refreshing = reader.read().then(layout => {
-            if (before === writes) set({ layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true,
-                isWriting: state.isWriting, pendingIntents: state.pendingIntents,
-                ...(state.failedIntent ? { failedIntent: state.failedIntent, errorCode: state.errorCode } : {}) });
+            readCompleted = true;
+            const revision = readRevision;
+            if (before === writes) {
+                if (input.isCurrent() && revision
+                    && (!heldRevision || revision.headerVersion > heldRevision.headerVersion || revision.bodyVersion > heldRevision.bodyVersion)) {
+                    heldRevision = revision;
+                }
+                if (input.isCurrent()) input.persistProjection?.(revision ? { ...revision, layout } : null);
+                set({ layout, status: state.failedIntent ? 'error' : 'ready', hasSnapshot: true,
+                    isWriting: state.isWriting, pendingIntents: state.pendingIntents,
+                    ...(state.failedIntent ? { failedIntent: state.failedIntent, errorCode: state.errorCode } : {}) });
+            }
         }, error => { if (before === writes) set({ ...state, status: 'error', errorCode: errorCode(error) }); })
-            .finally(() => { refreshing = null; });
+            .finally(() => { readRevision = null; refreshing = null; });
         return refreshing;
     };
     const dispatch = (intent: HomeHubLayoutIntent, options?: Readonly<{ rethrow?: boolean }>) => {
+        if (state.preview) {
+            return options?.rethrow ? Promise.reject(new HomeHubMutationErrorV1('home_hub_unavailable')) : Promise.resolve();
+        }
         // Each invocation has its own queue entry even when two callers submit the same intent object.
         const queuedIntent = { ...intent };
         if (input.isCurrent()) set({ ...state, isWriting: true, pendingIntents: [...state.pendingIntents, queuedIntent] });
@@ -91,8 +135,12 @@ export function createHomeHubAccountStore(input: Readonly<{
     };
     return {
         getSnapshot: () => state,
+        holdsRevision: (observed: Readonly<{ headerVersion: number; bodyVersion?: number }>): boolean => Boolean(
+            heldRevision && heldRevision.headerVersion >= observed.headerVersion
+            && (observed.bodyVersion === undefined || heldRevision.bodyVersion >= observed.bodyVersion),
+        ),
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        refresh, dispatch,
+        prepaint, refresh, dispatch,
         retire() {
             // Retirement publishes no new Account content; it only ends this old queue's busy presentation.
             if (!state.isWriting) return;

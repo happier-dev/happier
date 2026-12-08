@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
+import type { HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,6 +11,8 @@ import { Typography } from '@/constants/Typography';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { Modal } from '@/modal';
+import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
 
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -32,6 +35,18 @@ export function describeConnectedServiceSignIn(entry: ConnectedServiceRegistryEn
     return t('connectedServicesSettings.catalogPasteKey');
 }
 
+/** What a catalog entry offers, in its declaration's words, else how it signs in. */
+export function describeConnectedServiceCatalogEntry(
+    entry: ConnectedServiceSetupCatalogEntry,
+    localizePluginText?: PluginLocalizedTextResolver,
+): string | null {
+    const presentation = getConnectedServiceSetupPresentation(entry.service, entry.entry);
+    return resolveProjectedLocalizedText(presentation?.catalogDescription,
+        entry.service && localizePluginText
+            ? (value) => localizePluginText(entry.service!.pluginId, value)
+            : undefined) || describeConnectedServiceSignIn(entry.entry);
+}
+
 /**
  * One service in the catalog (lab `csvc` A1, P0, H2c), a choice on the action-tile paper (as "Add a
  * machine"'s ways to add one): its mark and how many accounts you have, its name, how it signs in, and
@@ -42,12 +57,12 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
     layout: 'card' | 'row';
     /** "3 connected" (the page's catalog); Home's first accounts have none to count. */
     showCount: boolean;
-    onConnect: () => void;
+    localizePluginText?: PluginLocalizedTextResolver;
+    onConnect: NonNullable<HappierPressableProps['onPress']>;
 }>) {
     const { entry } = props;
     const card = props.layout === 'card';
-    const presentation = getConnectedServiceSetupPresentation(entry.service);
-    const signIn = presentation ? t(presentation.catalogDescriptionKey) : describeConnectedServiceSignIn(entry.entry);
+    const signIn = describeConnectedServiceCatalogEntry(entry, props.localizePluginText);
     const count = props.showCount && entry.connectedCount > 0
         ? t('connectedServicesSettings.setupConnectedCount', { count: entry.connectedCount })
         : null;
@@ -79,7 +94,7 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
                     highlighted={entry.canAdd && (pressed || hovered === true)}
                 >
                     <View style={styles.top}>
-                        <ConnectedServiceMark legacyServiceId={entry.legacyServiceId} size="card" />
+                        <ConnectedServiceMark legacyServiceId={entry.legacyServiceId} service={entry.service} size="card" />
                         {count ? <Text style={styles.count}>{count}</Text> : null}
                     </View>
                     <View>
@@ -98,7 +113,7 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
                                 accessibilityLabel={t('connectedServicesSettings.setupServiceTitle', { service: entry.label })}
                                 accessibilityHint={entry.usedBy.length > 0 ? entry.usedBy.join(', ') : undefined}
                                 disabled={!entry.canAdd}
-                                onPress={(event) => { event?.stopPropagation?.(); if (entry.canAdd) props.onConnect(); }} />
+                                onPress={(event) => { event?.stopPropagation?.(); if (entry.canAdd) props.onConnect(event); }} />
                         </View>
                     </View>
                 </SetupBlockPaper>
@@ -110,7 +125,7 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
                     highlighted={entry.canAdd && (pressed || hovered === true)}
                 >
                     <View style={styles.rowIdentity}>
-                        <ConnectedServiceMark legacyServiceId={entry.legacyServiceId} size="card" />
+                        <ConnectedServiceMark legacyServiceId={entry.legacyServiceId} service={entry.service} size="card" />
                         {count ? <Text style={styles.count}>{count}</Text> : null}
                     </View>
                     <View style={styles.rowText}>
@@ -126,7 +141,7 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
                         accessibilityLabel={t('connectedServicesSettings.setupServiceTitle', { service: entry.label })}
                         accessibilityHint={entry.usedBy.length > 0 ? entry.usedBy.join(', ') : undefined}
                         disabled={!entry.canAdd}
-                        onPress={(event) => { event?.stopPropagation?.(); if (entry.canAdd) props.onConnect(); }} />
+                        onPress={(event) => { event?.stopPropagation?.(); if (entry.canAdd) props.onConnect(event); }} />
                     </View>
                 </SetupBlockPaper>
             )}
@@ -162,8 +177,9 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s2,
         color: theme.colors.text.secondary,
     },
+    // Fills the grid cell from the tile's own height: `flex: 1` (a zero native basis) collapsed every tile in the sheet.
     press: {
-        flex: 1,
+        flexGrow: 1,
     },
     foot: {
         marginTop: 'auto',

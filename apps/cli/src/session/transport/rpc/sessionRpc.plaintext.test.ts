@@ -1,6 +1,11 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { AgentState } from '@/api/types';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import tweetnacl from 'tweetnacl';
 import { decrypt, decodeBase64, encrypt, encodeBase64 } from '@/api/encryption';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -18,6 +23,12 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import * as persistence from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { logger as fileLogger } from '@/ui/logger';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+
+const automationNotices = [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }];
 
 let nextRpcAck: any = null;
 let nextSocket: FakeSocket | null = null;
@@ -149,7 +160,7 @@ import { startExecutionRunStream, waitForExecutionRun, watchExecutionRun } from 
 describe('execution-run caller authority at the Socket.IO boundary', () => {
   it('separates connection from a pending RPC acknowledgement in opt-in phase observations', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-    const sink = vi.spyOn(fileLogger, 'warnLocalFile').mockImplementation(() => undefined);
+    const sink = vi.spyOn(fileLogger, 'debugLocalFile').mockImplementation(() => undefined);
     configureNextSocket = socket => { socket.ackMode = 'never'; };
     const pending = callSessionRpc({ token: 'token', sessionId: 'session', mode: 'plain',
       method: 'session.update.post', request: { summary: 'private payload' } });
@@ -224,8 +235,11 @@ describe('execution-run caller authority at the Socket.IO boundary', () => {
       } } };
       throw new Error(`Unexpected Home HTTP boundary: ${url}`);
     });
-    nextRpcAck = (request: { method: string }) => ({ ok: true, result: request.method.includes('capabilities.detect')
-      ? { results: { 'tool.executionRuns': { ok: true, data: { protocolVersion: 2, features: { detachedScope: true } } } } }
+    nextRpcAck = (request: { method: string }) => ({ ok: true, result: request.method.endsWith(RPC_METHODS.CAPABILITIES_DESCRIBE)
+      ? createCapabilitiesService({ capabilities: [executionRunsCapability],
+        checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+        buildContext: async () => { throw new Error('Protocol description does not probe the Machine'); },
+      }).describe()
       : { runs: [] } });
     const credentials = { token: 'account-token', encryption: null };
     const executor = createActionExecutor(createCliActionDeps({
@@ -255,12 +269,12 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
     configureNextSocket = null;
   });
 
-  it.each(['agent', 'cli'] as const)('retires the one-shot %s Goal tool wait on caller cancellation', async (surface) => {
+  it('retires the retained Windows Agent Goal RPC wait on caller cancellation', async () => {
     const sessionId = 'c123456789012345678901234';
     const credentials = { token: 'goal-token', encryption: null };
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
       machineId: 'goal-machine', metadata: JSON.stringify({ machineId: 'goal-machine', path: '/repo' }) });
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId: 'goal-machine' });
+    await updateMachineRegistration(() => ({ machineId: 'goal-machine' }));
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) {
@@ -274,14 +288,21 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
     });
     configureNextSocket = socket => { socket.ackMode = 'never'; };
     const { callBuiltInHappierTool } = await import('@/agent/tools/happierTools/callBuiltInHappierTool');
-    const { handleToolsCliCommand } = await import('@/cli/commands/tools');
     const cancellation = new AbortController();
     const interruptListeners = process.listenerCount('SIGINT');
     let settled = false;
-    const args = ['tools', 'call', '--source', 'happier', '--tool', 'session_goal_get', '--args-json', '{}', '--session-id', sessionId];
-    const pending = (surface === 'agent'
-      ? callBuiltInHappierTool({ credentials, sessionId, toolName: 'session_goal_get', args: {}, surface, signal: cancellation.signal })
-      : handleToolsCliCommand({ args, rawArgv: ['happier', ...args], terminalRuntime: null, signal: cancellation.signal })).then(
+    // POSIX Agents use Session MCP. Exercise the retained Windows bridge by
+    // substituting only the OS platform at its synchronous transport selection.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    let call: ReturnType<typeof callBuiltInHappierTool>;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      call = callBuiltInHappierTool({ credentials, sessionId, toolName: 'session_goal_get', args: {},
+        surface: 'agent', signal: cancellation.signal });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+    const pending = call.then(
         result => { settled = true; return result; }, error => { settled = true; return error; });
     try {
       await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
@@ -293,8 +314,63 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
       await pending;
       expect(process.listenerCount('SIGINT')).toBe(interruptListeners);
     } finally {
+      cancellation.abort();
       nextSocket?.delayedAck?.({ ok: true, result: {} });
       await pending;
+    }
+  });
+
+  it('retires the one-shot CLI Goal tool Home Action wait on caller cancellation', async () => {
+    const sessionId = 'c123456789012345678901234';
+    const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`,
+      encryption: null, credentialProvenance: 'api_token' as const };
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
+      machineId: 'goal-machine', metadata: JSON.stringify({ machineId: 'goal-machine', path: '/repo' }) });
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      }
+      if (String(url).endsWith('/v2/account/settings')) {
+        return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      }
+      if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+      throw new Error(`Unexpected Home HTTP boundary: ${url}`);
+    });
+    let requestSignal: AbortSignal | null | undefined;
+    // The current CLI owner sends Goal Actions to Home; its real SDK and Action
+    // admission stay intact while the external HTTP response remains pending.
+    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).endsWith('/v1/actions/session.goal.get')) {
+        throw new Error(`Unexpected Home fetch boundary: ${url}`);
+      }
+      requestSignal = init?.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true });
+      });
+    });
+    const { handleToolsCliCommand } = await import('@/cli/commands/tools');
+    const cancellation = new AbortController();
+    const interruptListeners = process.listenerCount('SIGINT');
+    const previousExitCode = process.exitCode;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const args = ['tools', 'call', '--source', 'happier', '--tool', 'session_goal_get', '--args-json', '{}', '--session-id', sessionId];
+    let settled = false;
+    const pending = handleToolsCliCommand({ args, rawArgv: ['happier', ...args], terminalRuntime: null,
+      signal: cancellation.signal }).finally(() => { settled = true; });
+    try {
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(requestSignal).toBeInstanceOf(AbortSignal));
+      cancellation.abort();
+      await pending;
+      expect(settled, 'Tool cancellation must release its Home Action wait').toBe(true);
+      expect(requestSignal?.aborted).toBe(true);
+      expect(process.listenerCount('SIGINT')).toBe(interruptListeners);
+    } finally {
+      cancellation.abort();
+      await pending;
+      process.exitCode = previousExitCode;
+      vi.unstubAllGlobals();
     }
   });
 
@@ -303,7 +379,7 @@ describe('Goal RPC acknowledgement lifetime through the CLI owner', () => {
     const credentials = { token: 'goal-token', encryption: null };
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
       machineId: 'goal-machine', metadata: JSON.stringify({ machineId: 'goal-machine', path: '/repo' }) });
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId: 'goal-machine' });
+    await updateMachineRegistration(() => ({ machineId: 'goal-machine' }));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
@@ -368,12 +444,17 @@ describe('permission-response lifetime through the CLI Action owner', () => {
     configureNextSocket = socket => { socket.ackMode = 'never'; };
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       sessionId, ...(mode === 'plain' ? { mode, ctx: null } : { mode, ctx: { encryptionKey: key, encryptionVariant: 'legacy' as const } }) }));
-    return { executor, content };
+    return { executor, content, key };
   }
 
   function respond(executor: ReturnType<typeof createActionExecutor>, actionId: 'session.permission.respond' | 'session.user_action.answer', signal: AbortSignal) {
     return executor.execute(actionId, { sessionId, requestId, ...(actionId === 'session.permission.respond'
-      ? { decision: 'allow', turnId } : { decision: 'approve' }) }, { surface: 'cli', authority: 'present_user', signal });
+      ? { decision: 'allow', turnId } : { decision: 'approve' }) }, {
+      surface: 'cli', authority: 'present_user', signal,
+      // This Account allows its own CLI permission answers; exercise the reply
+      // lifetime after policy admission, including affirmative decisions.
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } }),
+    });
   }
 
   afterEach(() => {
@@ -396,6 +477,7 @@ describe('permission-response lifetime through the CLI Action owner', () => {
     let settled = false;
     const pending = respond(executor, actionId, cancellation.signal).then(result => { settled = true; return result; });
     try {
+      await vi.dynamicImportSettled();
       await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
       // The incident's runner acknowledged after 31,759 ms, beyond the CLI's
       // implicit 20-second cutoff and the relay's legacy 30-second default.
@@ -406,7 +488,7 @@ describe('permission-response lifetime through the CLI Action owner', () => {
       expect(decoded.params).toMatchObject({ id: requestId, approved: true,
         ...(actionId === 'session.permission.respond' ? { turnId } : {}) });
       nextSocket?.delayedAck?.({ ok: true, result: await socketRpcCodec.encodeResponse(content, undefined, decoded.callId) });
-      expect(await pending).toEqual({ ok: true, result: { ok: true } });
+      expect(await pending).toEqual({ ok: true, result: { ok: true }, automationNotices });
       expect(packet.timeoutMs).toBeNull();
       expect(nextSocket?.emitted.filter(call => call.event === 'rpc-call')).toHaveLength(1);
       expect(nextSocket?.emitted.some(call => call.event === 'rpc-cancel')).toBe(false);
@@ -421,6 +503,7 @@ describe('permission-response lifetime through the CLI Action owner', () => {
       const { executor } = createPermissionExecutor();
       const cancellation = new AbortController();
       const pending = respond(executor, actionId, cancellation.signal);
+      await vi.dynamicImportSettled();
       await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
       const rpcId = nextSocket?.emitted.find(call => call.event === 'rpc-call')?.data.requestId;
       cancellation.abort();
@@ -431,10 +514,61 @@ describe('permission-response lifetime through the CLI Action owner', () => {
     },
   );
 
+  it.each(['written', 'refused'] as const)('reports an encrypted custom answer when settlement is %s', async settlement => {
+    const { executor, content, key } = createPermissionExecutor('e2ee');
+    const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session',
+      encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'legacy', logger: () => {} });
+    let agentState: AgentState = { requests: { [requestId]: {
+      createdAt: 100, tool: 'AskUserQuestion', kind: 'user_action',
+      arguments: { questions: [{ question: 'Revision?', options: [{ label: 'Keep' }],
+        multiSelect: false, required: true, allowCustom: true }] },
+    } }, completedRequests: {} };
+    const writeState = async (update: (state: AgentState) => AgentState) => {
+      const next = update(agentState);
+      if (settlement === 'refused' && next.completedRequests?.[requestId]) {
+        throw new RpcError('Settlement refused', 'permission_request_not_found');
+      }
+      agentState = next;
+    };
+    new ProviderEnforcedPermissionHandler({ sessionId, rpcHandlerManager,
+      getAgentStateSnapshot: () => agentState, getMetadataSnapshot: () => null,
+      updateAgentState: writeState, updateAgentStateRequestSettlement: writeState,
+    } as never, { logPrefix: '[Question settlement fixture]' });
+
+    const pending = executor.execute('session.user_action.answer', { sessionId, requestId,
+      answers: [{ question: 'Revision?', values: [], freeText: 'Fixture revision' }],
+    }, { surface: 'cli', authority: 'present_user' });
+    await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
+    const packet = nextSocket?.emitted.find(call => call.event === 'rpc-call')?.data;
+    const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
+    expect(decoded.params).toMatchObject({ answerDetails: { 'Revision?': { freeText: 'Fixture revision' } } });
+    // Home has authenticated the person. The target handler, storage transition and encrypted reply are real.
+    const response = await rpcHandlerManager.handleRequest({ method: packet.method, params: packet.params,
+      callerAuthority: 'present_user', authorization: { kind: 'session.permission.respond', sessionId,
+        actor: { kind: 'accountUser', accountId: 'fixture-account', relationship: 'owner' } },
+    }, undefined, 'authenticated_home_socket');
+    nextSocket?.delayedAck?.(projectSocketRpcTargetAcknowledgementV1(response));
+
+    const outcome = await pending;
+    if (settlement === 'written') {
+      expect(outcome).toEqual({ ok: true, result: { ok: true }, automationNotices });
+      expect(agentState.requests?.[requestId]).toBeUndefined();
+      expect(agentState.completedRequests?.[requestId]).toMatchObject({
+        answerDetails: { 'Revision?': { freeText: 'Fixture revision' } },
+      });
+    } else {
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'permission_request_not_found',
+        failureCause: { phase: 'rpc.handler', errorCode: 'permission_request_not_found' } });
+      expect(agentState.requests?.[requestId]).toBeDefined();
+      expect(agentState.completedRequests?.[requestId]).toBeUndefined();
+    }
+  });
+
   it.each(['session.permission.respond', 'session.user_action.answer'] as const)(
     'reports a disconnected %s as outcome unknown without resending', async actionId => {
       const { executor } = createPermissionExecutor();
       const pending = respond(executor, actionId, new AbortController().signal);
+      await vi.dynamicImportSettled();
       await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
       nextSocket?.trigger('disconnect', 'transport close');
       expect(await pending).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
@@ -462,6 +596,37 @@ describe('current-turn cancellation through the CLI Action owner', () => {
     configureNextSocket = null;
   });
 
+  it.each(['plain', 'e2ee'] as const)('retains compact notes and native refusal through the %s socket codec', async mode => {
+    const secret = new Uint8Array(32).fill(4);
+    const encryptedCredentials = { token: credentials.token, encryption: { type: 'legacy' as const, secret } };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { ...currentness, mode } };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: mode === 'plain' ? session : {
+        ...session, encryptionMode: 'e2ee', metadata: encodeBase64(encrypt(secret, 'legacy', {})),
+      } } };
+      throw new Error(`Unexpected Home HTTP boundary: ${url}`);
+    });
+    nextRpcAck = async (request: { method: string; params: unknown }) => {
+      const content: SocketRpcContent = mode === 'plain' ? { mode } : { mode, cipher: {
+        encryptRaw: async value => encodeBase64(encrypt(secret, 'legacy', value)),
+        decryptRaw: async value => decrypt(secret, 'legacy', decodeBase64(value)),
+      } };
+      const decoded = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+      expect(request.method).toBe(`${sessionId}:session-compact`);
+      expect(decoded.params).toEqual({ instructions: 'Preserve the API decision' });
+      return { ok: true, result: await socketRpcCodec.encodeResponse(content,
+        { ok: false, errorCode: 'compact_instructions_not_supported', error: 'compact_instructions_not_supported' }, decoded.callId) };
+    };
+    const owner = createCliActionExecutorHarness({ token: credentials.token,
+      credentials: mode === 'plain' ? credentials : encryptedCredentials, sessionId, ...home,
+      ...(mode === 'plain' ? { mode, ctx: null } : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }) });
+    const outcome = await owner.executor.execute('session.compact', { sessionId, instructions: '  Preserve the API decision  ' }, {
+      authority: 'account_automation', surface: 'agent', defaultSessionId: sessionId,
+    });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: 'compact_instructions_not_supported' });
+    expect(vi.mocked(io).mock.calls.at(-1)?.[1]?.auth).toMatchObject({ authorityCeiling: 'account_automation' });
+  });
+
   it.each(['plain', 'e2ee'] as const)('projects an acknowledged void %s abort as a requested cancellation result', async mode => {
     // The host abort callback has no return value; only its Socket.IO ACK is substituted.
     const secret = new Uint8Array(32).fill(4);
@@ -484,7 +649,7 @@ describe('current-turn cancellation through the CLI Action owner', () => {
       ...(mode === 'plain' ? { mode, ctx: null } : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }) });
     expect(await owner.executor.execute('session.turn.cancel', { sessionId }, {
       authority: 'present_user', surface: 'cli',
-    })).toEqual({ ok: true, result: { requested: true } });
+    })).toEqual({ ok: true, result: { requested: true }, automationNotices });
   });
 
   it.each([
@@ -495,12 +660,12 @@ describe('current-turn cancellation through the CLI Action owner', () => {
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home HTTP boundary'));
     http.mockResolvedValueOnce({ status: 200, data: currentness })
       .mockResolvedValueOnce({ status: 200, data: { session } });
-    nextRpcAck = { ok: true, result: { cancelled: true } };
+    nextRpcAck = { ok: true, result: undefined };
     const signal = new AbortController().signal;
     expect(await harness().executor.execute('session.turn.cancel', { sessionId }, {
       authority, surface, signal, ...(surface === 'agent' ? { defaultSessionId: sessionId } : {}),
     }))
-      .toEqual({ ok: true, result: { cancelled: true } });
+      .toEqual({ ok: true, result: { requested: true }, automationNotices });
     expect(http.mock.calls.map(([url]) => url)).toEqual([
       `${home.serverHttpBaseUrl}/v1/account/encryption/currentness`,
       `${home.serverHttpBaseUrl}/v2/sessions/${sessionId}`,
@@ -528,13 +693,13 @@ describe('current-turn cancellation through the CLI Action owner', () => {
     expect(io).not.toHaveBeenCalled();
   });
 
-  it('carries the admitted external cancellation proof to the exact abort payload', async () => {
+  it.each(['session.turn.cancel', 'session.compact'] as const)('carries the admitted external %s proof to the exact payload', async actionId => {
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const target = { kind: 'session' as const, sessionId };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
       serverIdentityId: 'home', accountId: 'account', custodianAccountId: 'account', installationId: 'installation', principalId: 'account',
       credentialId: '11111111-1111-4111-8111-111111111111', machineId: 'machine',
-      actionId: 'session.turn.cancel', requestId: 'cancel-request', requestEnvelopeDigest: 'A'.repeat(43),
+      actionId, requestId: 'cancel-request', requestEnvelopeDigest: 'A'.repeat(43),
       target, grant: API_TOKEN_FULL_GRANT_V1,
     } });
     const context: ActionExecutorContext = { authority: 'account_automation', surface: 'api',
@@ -542,17 +707,19 @@ describe('current-turn cancellation through the CLI Action owner', () => {
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home HTTP boundary'));
     http.mockResolvedValueOnce({ status: 200, data: currentness })
       .mockResolvedValueOnce({ status: 200, data: { session } });
-    nextRpcAck = { ok: true, result: { cancelled: true } };
+    const result = actionId === 'session.compact' ? { status: 'admitted' } : null;
+    nextRpcAck = { ok: true, result };
     const owner = createCliActionExecutorHarness({ token: credentials.token, credentials,
       sessionId: 'construction-session', mode: 'plain', ctx: null, ...home, serverIdentityId: 'home',
       externalActionMachineRequestPrivateKey: key.secretKey, externalActionMachineInstallationId: 'installation' });
-    expect(await owner.deps.sessionTurnCancel?.({ sessionId, serverId: home.serverId, context }))
-      .toEqual({ cancelled: true });
+    const control = actionId === 'session.compact' ? owner.deps.sessionCompact : owner.deps.sessionTurnCancel;
+    expect(await control?.({ sessionId, serverId: home.serverId, context }))
+      .toEqual(result);
     const payload = nextSocket?.emitted.find(call => call.event === 'rpc-call')?.data;
-    expect(payload).toMatchObject({ method: `${sessionId}:abort`, externalActionExecution: {
-      authorization, target, effectActionId: 'session.turn.cancel',
+    expect(payload).toMatchObject({ method: `${sessionId}:${actionId === 'session.compact' ? 'session-compact' : 'abort'}`, externalActionExecution: {
+      authorization, target, effectActionId: actionId,
     } });
-    const signed = { authorizationToken: authorization.token, effectActionId: 'session.turn.cancel', target,
+    const signed = { authorizationToken: authorization.token, effectActionId: actionId, target,
       installationId: 'installation', event: 'rpc-call', method: payload.method, requestId: payload.requestId,
       params: payload.params, publicKey: key.publicKey, signature: payload.externalActionExecution.machineSignature };
     expect(verifyExternalActionMachineRpcRequestV1(signed)).toBe(true);
@@ -560,9 +727,10 @@ describe('current-turn cancellation through the CLI Action owner', () => {
     expect(http.mock.calls.every(([, config]) => config?.headers?.Authorization !== `Bearer ${credentials.token}`)).toBe(true);
   });
 
-  it('refuses another Home and an unsigned external effect before reading or dispatching', async () => {
+  it.each(['session.turn.cancel', 'session.compact'] as const)('refuses another Home and an unsigned external %s effect before reading or dispatching', async actionId => {
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home HTTP boundary'));
-    const cancel = harness().deps.sessionTurnCancel;
+    const deps = harness().deps;
+    const cancel = actionId === 'session.compact' ? deps.sessionCompact : deps.sessionTurnCancel;
     expect(cancel).toBeTypeOf('function');
     expect(await cancel!({ sessionId, serverId: 'other-home', context: { authority: 'account_automation' } }))
       .toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
@@ -572,7 +740,7 @@ describe('current-turn cancellation through the CLI Action owner', () => {
       externalActionExecutionAuthorization: { v: 1, token: 'home-proof', binding: {
         serverIdentityId: 'home', accountId: 'account', custodianAccountId: 'account', installationId: 'installation', principalId: 'account',
         credentialId: '11111111-1111-4111-8111-111111111111', machineId: 'machine',
-        actionId: 'session.turn.cancel', requestId: 'cancel-request', requestEnvelopeDigest: 'A'.repeat(43),
+        actionId, requestId: 'cancel-request', requestEnvelopeDigest: 'A'.repeat(43),
         target, grant: API_TOKEN_FULL_GRANT_V1,
       } },
     } })).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
@@ -612,6 +780,8 @@ describe('execution wait transport recovery', () => {
       const observing = executor.execute('execution.run.wait', {
         sessionId, runId: 'run-original', timeoutSeconds: 1,
       }, { surface: 'cli', authority: 'present_user' });
+      await vi.dynamicImportSettled();
+      await vi.waitFor(() => expect(nextSocket?.delayedAck).toBeTypeOf('function'));
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await observing).toMatchObject({ ok: false, errorCode: 'observation_timeout' });
       configureNextSocket = null;
@@ -1195,7 +1365,6 @@ describe('callSessionRpc (plaintext sessions)', () => {
   });
 
   it('settles a connect-then-disconnect race before emission even with no acknowledgement timeout', async () => {
-    const observationFallback = new AbortController();
     configureNextSocket = (socket) => {
       socket.ackMode = 'never';
       socket.disconnectAfterConnect = true;
@@ -1208,14 +1377,11 @@ describe('callSessionRpc (plaintext sessions)', () => {
       method: 'sess_1:execution.run.wait',
       request: { runId: 'run_1' },
       timeoutMs: null,
-      signal: observationFallback.signal,
       ctx: null,
     });
-    expect(nextSocket?.emitted).toHaveLength(0);
-    observationFallback.abort(new Error('test observation fallback'));
 
     const error = await promise.catch((caught: unknown) => caught);
-    expect(error).toMatchObject({ message: 'RPC socket disconnected before acknowledgement' });
+    expect(readRpcErrorCode(error)).toBe(RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
     expect(readSessionRpcRequestDisposition(error)).toBe('notSent');
     expect(nextSocket?.emitted).toHaveLength(0);
     expect(nextSocket?.disconnectCalls).toBe(1);

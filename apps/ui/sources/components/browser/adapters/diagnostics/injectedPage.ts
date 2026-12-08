@@ -1,8 +1,9 @@
-import { INJECTED_CONSOLE_TEXT_MAX_LENGTH, INJECTED_OWNER_VALUE_MAX_LENGTH } from '@happier-dev/protocol/browser/diagnostics/egress/classifier';
+import { redactBrowserDiagnosticDataForDestination } from '@happier-dev/protocol/browser/diagnostics/egress/classifier';
 import { SAFE_TELEMETRY_HEADER_NAMES, redactDiagnosticsHeaders } from '@happier-dev/protocol/browser/diagnostics/egress/headers';
 import { BrowserDiagnosticEventBatchV1Schema, BrowserDiagnosticsElementPickerCommandMessageV1Schema, BrowserDiagnosticsElementPickerResultMessageV1Schema, BrowserDiagnosticsEvalCommandMessageV1Schema, BrowserDiagnosticsEvalResultMessageV1Schema, BrowserDiagnosticsGetPropertiesCommandMessageV1Schema, BrowserDiagnosticsGetPropertiesResultMessageV1Schema, BrowserDiagnosticsReleaseObjectGroupCommandMessageV1Schema, BrowserDiagnosticsReleaseObjectGroupResultMessageV1Schema, type BrowserDiagnosticEventV1, type BrowserDiagnosticsElementPickerCommandMessageV1, type BrowserDiagnosticsElementPickerRequestV1, type BrowserDiagnosticsElementPickerResultV1, type BrowserDiagnosticsEvalCommandMessageV1, type BrowserDiagnosticsEvalRequestV1, type BrowserDiagnosticsEvalResultV1, type BrowserDiagnosticsGetPropertiesCommandMessageV1, type BrowserDiagnosticsGetPropertiesRequestV1, type BrowserDiagnosticsGetPropertiesResultV1, type BrowserDiagnosticsReleaseObjectGroupCommandMessageV1, type BrowserDiagnosticsReleaseObjectGroupRequestV1, type BrowserDiagnosticsReleaseObjectGroupResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { stripUrlValuesInString } from '@happier-dev/protocol/browser/diagnostics/egress/url';
 import { buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 
 type InjectedBrowserDiagnosticsCollectorIdentity = Readonly<{
     browserSessionId: string;
@@ -25,7 +26,7 @@ export type BuildInjectedBrowserDiagnosticsScriptInput = InjectedBrowserDiagnost
     presentationActive?: boolean;
     /**
      * DEV-2: the LOCAL owner's `browser.diagnostics` value-capture policy. When set, the in-page
-     * console collector surfaces a length-capped (`INJECTED_CONSOLE_TEXT_MAX_LENGTH`) `text` rendering
+     * console collector surfaces a complete `text` rendering
      * of the console arguments and stamps the event `redaction.level = 'none'` (full fidelity for the
      * local owner). When unset (the fail-closed default for non-owner), only `{level,argCount,
      * textAvailable}` metadata is emitted and the level stays `valuesRedacted`. The egress classifier
@@ -142,7 +143,7 @@ function normalizeWebPostMessageTargetOrigin(value: string | undefined): string 
 
 /**
  * Host re-sanitizer policy. `consoleValueCapture` mirrors the producer's owner-value-capture policy:
- * when set, the defense-in-depth re-sanitizer preserves the length-capped owner console `text`
+ * when set, the re-sanitizer preserves the owner console `text`
  * instead of collapsing console entries to metadata. It defaults to the fail-closed (strip) behavior.
  */
 type InjectedDiagnosticsSanitizeOptions = Readonly<{
@@ -168,18 +169,9 @@ function sanitizeDiagnosticData(value: unknown): unknown {
     return value;
 }
 
-function cappedOwnerConsoleText(value: unknown): string | undefined {
+function ownerValueText(value: unknown): string | undefined {
     if (typeof value !== 'string' || value.length === 0) return undefined;
-    return value.length > INJECTED_CONSOLE_TEXT_MAX_LENGTH
-        ? value.slice(0, INJECTED_CONSOLE_TEXT_MAX_LENGTH)
-        : value;
-}
-
-function cappedOwnerValueText(value: unknown): string | undefined {
-    if (typeof value !== 'string' || value.length === 0) return undefined;
-    return value.length > INJECTED_OWNER_VALUE_MAX_LENGTH
-        ? value.slice(0, INJECTED_OWNER_VALUE_MAX_LENGTH)
-        : value;
+    return value;
 }
 
 function sanitizeOwnerHeaderBag(value: unknown): Record<string, string> | undefined {
@@ -189,16 +181,16 @@ function sanitizeOwnerHeaderBag(value: unknown): Record<string, string> | undefi
         if (typeof headerValue !== 'string' || headerValue.length === 0) continue;
         headers[name] = headerValue;
     }
-    const out = redactDiagnosticsHeaders(headers, { valueLimit: INJECTED_OWNER_VALUE_MAX_LENGTH });
+    const out = redactDiagnosticsHeaders(headers, { valueLimit: null });
     return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function sanitizeOwnerStorageEntries(value: unknown): readonly Record<string, unknown>[] | undefined {
     if (!Array.isArray(value)) return undefined;
-    const entries = value.slice(0, 200).flatMap((entry) => {
+    const entries = value.flatMap((entry) => {
         if (!isRecord(entry)) return [];
-        const key = typeof entry.key === 'string' ? entry.key.slice(0, 256) : '';
-        const valueText = cappedOwnerValueText(entry.value);
+        const key = typeof entry.key === 'string' ? entry.key : '';
+        const valueText = ownerValueText(entry.value);
         if (!key || valueText === undefined) return [];
         return [{
             key,
@@ -228,11 +220,11 @@ function sanitizeInjectedDiagnosticDataForEvent(
             || (typeof data.text === 'string' && data.text.length > 0)
             || (Array.isArray(data.args) && data.args.length > 0)
         );
-        // DEV-2: preserve the length-capped owner `text` ONLY for console entries when the LOCAL
+        // DEV-2: preserve the owner `text` ONLY for console entries when the LOCAL
         // owner's value-capture policy is enabled. `pageError` text stays metadata-only, and the
         // fail-closed default (no policy) keeps the prior `{level,argCount,textAvailable}` shape.
         const ownerText = options?.consoleValueCapture === true && event.family === 'console'
-            ? cappedOwnerConsoleText(data.text)
+            ? ownerValueText(data.text)
             : undefined;
         return {
             ...(event.family === 'console' && typeof data.level === 'string' ? { level: data.level } : {}),
@@ -270,14 +262,13 @@ function sanitizeInjectedDiagnosticDataForEvent(
         && event.kind === 'eval.requested'
     ) {
         const expressionPreview = typeof data.expressionPreview === 'string'
-            ? data.expressionPreview.slice(0, 4096)
+            ? data.expressionPreview
             : undefined;
         return {
             ...(typeof data.evalRequestId === 'string' ? { evalRequestId: data.evalRequestId } : {}),
             ...(data.tier === 'injectedPage' ? { tier: data.tier } : {}),
             ...(expressionPreview ? { expressionPreview } : {}),
             expressionTruncated: data.expressionTruncated === true,
-            ...(Number.isInteger(data.timeoutMs) ? { timeoutMs: data.timeoutMs } : {}),
             ...(typeof data.objectGroupId === 'string' ? { objectGroupId: data.objectGroupId } : {}),
         };
     }
@@ -328,10 +319,10 @@ function sanitizeInjectedDiagnosticDataForEvent(
             ? sanitizeOwnerHeaderBag(data.responseHeaders)
             : undefined;
         const requestBodyText = options?.valueCapture === true
-            ? cappedOwnerValueText(data.requestBodyText)
+            ? ownerValueText(data.requestBodyText)
             : undefined;
         const responseBodyText = options?.valueCapture === true
-            ? cappedOwnerValueText(data.responseBodyText)
+            ? ownerValueText(data.responseBodyText)
             : undefined;
         return {
             ...(typeof data.requestId === 'string' ? { requestId: data.requestId } : {}),
@@ -357,7 +348,7 @@ function sanitizeInjectedDiagnosticDataForEvent(
             ...(data.storageType === 'localStorage' || data.storageType === 'sessionStorage' ? { storageType: data.storageType } : {}),
             ...(Number.isInteger(data.keyCount) ? { keyCount: data.keyCount } : {}),
             keysTruncated: data.keysTruncated === true,
-            ...(Array.isArray(data.keys) ? { keys: data.keys.filter((key): key is string => typeof key === 'string').slice(0, 200) } : {}),
+            ...(Array.isArray(data.keys) ? { keys: data.keys.filter((key): key is string => typeof key === 'string') } : {}),
             ...(entries ? { entries } : {}),
         };
     }
@@ -438,60 +429,10 @@ function sanitizeRawInjectedDiagnosticBatch(
     };
 }
 
-function sanitizeDiagnosticEvent(
-    event: BrowserDiagnosticEventV1,
-    options?: InjectedDiagnosticsSanitizeOptions,
-): BrowserDiagnosticEventV1 {
-    const data = sanitizeDiagnosticData(event.data);
-    if (
-        isRecord(data)
-        && event.fidelity === 'injectedPage'
-        && (event.family === 'console' || event.family === 'pageError')
-    ) {
-        const sanitized = sanitizeInjectedDiagnosticDataForEvent(event, data, options);
-        const ownerConsoleText = event.family === 'console' && typeof sanitized.text === 'string';
-        return {
-            ...event,
-            data: sanitized,
-            redaction: {
-                ...event.redaction,
-                level: ownerConsoleText ? 'none' : 'valuesRedacted',
-            },
-        };
-    }
-    if (
-        isRecord(data)
-        && event.fidelity === 'injectedPage'
-        && event.family === 'network'
-        && event.kind === 'network.failed'
-    ) {
-        return {
-            ...event,
-            data: {
-                requestAvailable: data.requestAvailable === true || (typeof data.requestId === 'string' && data.requestId.length > 0),
-                errorAvailable: data.errorAvailable === true || (typeof data.errorCode === 'string' && data.errorCode.length > 0),
-            },
-            redaction: {
-                ...event.redaction,
-                level: 'valuesRedacted',
-            },
-        };
-    }
-    return {
-        ...event,
-        data: isRecord(data) ? data : {},
-    };
-}
-
-function sanitizedInjectedEventId(event: BrowserDiagnosticEventV1, index: number): string {
-    return [
-        'injected',
-        event.navigationGeneration,
-        event.family,
-        event.kind,
-        event.capturedAtMs,
-        index + 1,
-    ].join(':');
+function sanitizedInjectedEventId(event: BrowserDiagnosticEventV1): string {
+    // Keep the producer's distinct identity without exposing page-controlled text.
+    // Capture time and batch position collide across single-event burst batches.
+    return `injected:${computeSha256HexDigest(event.eventId)}`;
 }
 
 function validateInjectedMessageBinding(
@@ -606,10 +547,11 @@ export function parseInjectedBrowserDiagnosticsMessage(
 
     return {
         ok: true,
-        events: parsedBatch.data.events.map((event, index) => sanitizeDiagnosticEvent({
+        events: parsedBatch.data.events.map((event) => ({
             ...event,
-            eventId: sanitizedInjectedEventId(event, index),
-        }, options)),
+            eventId: sanitizedInjectedEventId(event),
+            data: redactBrowserDiagnosticDataForDestination(event, 'localOwner'),
+        })),
     };
 }
 
@@ -759,11 +701,9 @@ export function buildInjectedBrowserDiagnosticsScript(
         } : {}),
         ...(input.ownerConsoleValueCapture ? {
             ownerConsoleValueCapture: true,
-            consoleTextMaxLength: INJECTED_CONSOLE_TEXT_MAX_LENGTH,
         } : {}),
         ...(input.ownerDiagnosticsValueCapture ? {
             ownerDiagnosticsValueCapture: true,
-            ownerValueMaxLength: INJECTED_OWNER_VALUE_MAX_LENGTH,
             safeTelemetryHeaderNames: [...SAFE_TELEMETRY_HEADER_NAMES],
         } : {}),
     });

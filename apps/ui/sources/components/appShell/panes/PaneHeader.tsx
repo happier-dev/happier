@@ -1,12 +1,14 @@
 import { PaneMainRestoreChip, usePaneMainRestoreChipVisible } from './mainColumn/PaneMainColumnControls';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
 import * as React from 'react';
-import { Platform, View, type StyleProp, type TextStyle } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { BACK_GLYPH_INK_INSET_PX, DefaultBackButton } from '@/components/navigation/Header';
+import { useHeaderControlMetrics, type HeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
@@ -14,7 +16,7 @@ import {
     HEADER_BAND_SUBTITLE_TEXT,
     HEADER_BAND_TITLE_TEXT,
 } from '@/components/ui/layout/headerBand';
-import { pageTitleTypography } from '@/components/ui/layout/pageTitleTypography';
+import { pageTitleTypography, usePageTitleMaxLines } from '@/components/ui/layout/pageTitleTypography';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/hooks';
@@ -23,7 +25,9 @@ import { useHeaderHeight, usePresentationWindowDimensions } from '@/utils/platfo
 
 import type { PaneHeaderLine, PaneHeaderLineSegment } from './paneHeaderSlot';
 import { PaneHeaderShade } from './paneHeaderScroll';
+import { PANE_HEADER_BAND_TRAILING_PADDING_PX, resolvePaneHeaderColumnMaxWidthPx } from './paneHeaderColumn';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 export type { PaneHeaderLine, PaneHeaderLineSegment } from './paneHeaderSlot';
 
@@ -42,22 +46,50 @@ function readSegmentText(segment: PaneHeaderLineSegment): string {
     return typeof segment === 'string' ? segment : segment.text;
 }
 
+function isShrinkSegment(segment: PaneHeaderLineSegment): boolean {
+    return typeof segment !== 'string' && 'shrink' in segment && segment.shrink === true;
+}
+
+/** A fact that has not arrived: it holds its room on the line and is neither seen nor spoken. */
+function isPendingSegment(segment: PaneHeaderLineSegment): boolean {
+    return typeof segment !== 'string' && 'pending' in segment;
+}
+
+function readSpokenLine(segments: readonly PaneHeaderLineSegment[]): string {
+    return segments.filter(segment => !isPendingSegment(segment)).map(readSegmentText).join(', ');
+}
+
+const PENDING_FACT_STYLE = { opacity: 0 } as const;
+/** The pending fact's box, separator included, is out of the accessibility tree (native reads each text node). */
+const PENDING_FACT_HIDDEN = { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' } as const;
+
 /** A phone's large header gives its facts up to two lines; the band keeps one. */
 const LARGE_FACTS_LINES = 2;
 
 /**
- * The height of one line of facts as the facts' own text renders it. The row clips to this height,
- * so it follows the same effective line height as the child `Text`: the in-app text size
- * (web scales Text through a CSS variable the View's height never sees, native pre-scales the
- * style) and, on native, the OS font scale the host applies on top.
+ * The height of one line of facts as the facts' own text lays out. The row clips to whole lines of
+ * this height, so it must follow everything that enlarges that text: the in-app text size, the OS
+ * font scale and a browser's minimum font size, which no style value sees. A hidden one-line probe
+ * in the facts' style reports the laid-out line; until its first layout the row uses the
+ * type-scale line at the known scales, which is the same height at the default text size.
  */
-function useFactsLineHeight(large: boolean): number {
+function useFactsLine(large: boolean, probeStyle: StyleProp<TextStyle>): Readonly<{ lineHeight: number; probe: React.ReactNode }> {
     const uiFontScale = useLocalSetting('uiFontScale');
     const { metricScale } = useHappierTextPresentation({ textScale: uiFontScale });
     const { fontScale } = usePresentationWindowDimensions();
     const hostScale = Platform.OS === 'web' ? 1 : fontScale;
-    const lineHeight = large ? happierPageTextMetrics('pageDescription').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight;
-    return lineHeight * metricScale * hostScale;
+    const estimate = (large ? happierPageTextMetrics('pageDescription').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight) * metricScale * hostScale;
+    const [measured, setMeasured] = React.useState<number | null>(null);
+    // A hidden pane reads 0; keep the last laid-out line.
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { height } = event.nativeEvent.layout;
+        if (height > 0) setMeasured(height);
+    }, []);
+    const probe = (
+        <Text aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden
+            numberOfLines={1} onLayout={onLayout} style={[probeStyle, stylesheet.factsProbe]}>{NO_BREAK_SPACE}</Text>
+    );
+    return { lineHeight: measured ?? estimate, probe };
 }
 
 /**
@@ -77,12 +109,29 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     const { theme } = useUnistyles();
     const { line, large } = props;
     const testID = props.testID ?? 'pane-header';
-    const factsLineHeight = useFactsLineHeight(large === true);
     const leadingSeparated = line?.leadingSeparated === true && line.segments.length > 0;
     const hasLink = line?.segments.some(isLinkSegment) === true;
     const subtitleStyle = [styles.subtitle, large ? styles.largeSubtitle : null];
+    const factsLine = useFactsLine(large === true, subtitleStyle);
+    // Why the thing asks for the person leads the line: the tone's dot, then its words in that ink.
+    const attention = line?.attention;
+    const attentionFact = attention === undefined ? null : (
+        <View key="attention" testID={`${testID}.attention`} style={styles.attentionFact}>
+            <View style={[styles.attentionDot, { backgroundColor: attention.tone === 'danger'
+                ? theme.colors.state.danger.foreground : theme.colors.state.attention.foreground }]} />
+            <Text numberOfLines={1} style={[subtitleStyle, attention.tone === 'danger' ? styles.failure : styles.attention]}>{attention.text}</Text>
+        </View>
+    );
     // One fact, after the `separator` that joins it to the one before (the band's " · ", or none).
     const renderFact = (segment: PaneHeaderLineSegment, index: number, separator: string): React.ReactNode => {
+        if (isPendingSegment(segment)) {
+            return (
+                <Text key={index} numberOfLines={large ? LARGE_FACTS_LINES : 1} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+                    style={[styles.subtitle, large ? styles.largeSubtitle : null, index === 0 ? null : styles.followingFact, PENDING_FACT_STYLE]}>
+                    {separator}{readSegmentText(segment)}
+                </Text>
+            );
+        }
         if (typeof segment !== 'string' && 'icon' in segment) {
             // A glyph-led fact stays one item: the separator, its glyph, then its words.
             const onPress = segment.onPress;
@@ -91,7 +140,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                 <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, styles.iconFactText, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
-                <View key={index} style={[styles.iconFact, index === 0 ? null : styles.followingFact]}>
+                <View key={index} style={[styles.iconFact, index === 0 || isShrinkSegment(segment) ? null : styles.followingFact]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
                     {onPress ? (
                         <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
@@ -123,8 +172,9 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         return (
             <Text
                 key={index}
-                numberOfLines={1}
-                style={[styles.subtitle, large ? styles.largeSubtitle : null, index === 0 ? null : styles.followingFact]}
+                // A large header's fact wraps inside its two lines; the band's stays on its one.
+                numberOfLines={large ? LARGE_FACTS_LINES : 1}
+                style={[styles.subtitle, large ? styles.largeSubtitle : null, index === 0 || isShrinkSegment(segment) ? null : styles.followingFact]}
             >
                 {separator}
                 {typeof segment === 'string'
@@ -135,18 +185,22 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                             ? <Text style={styles.attention}>{segment.text}</Text>
                             : 'failure' in segment
                                 ? <Text style={styles.failure}>{segment.text}</Text>
-                            : <Text style={styles.emphasis}>{segment.text}</Text>}
+                            : 'emphasis' in segment
+                                ? <Text style={styles.emphasis}>{segment.text}</Text>
+                            : segment.text}
             </Text>
         );
     };
     // The band's facts: each fact is its own flex item, where web collapses a leading space; a no-break space keeps the gap.
     const bandSeparator = (index: number): string => index === 0 || !line ? ''
         : isToneSegment(line.segments[index]!) && isToneSegment(line.segments[index - 1]!) ? NO_BREAK_SPACE : `${NO_BREAK_SPACE}·${NO_BREAK_SPACE}`;
-    if (large && line && (line.segments.length > 0 || line.leading)) {
-        // A phone's large header: the leading words and the facts are one quiet row that wraps from the
-        // title's edge (files lab FV1p/FV6p). Every item carries its separator in a fixed-width box before it,
-        // and the row starts one box to the left under the clip, so a separator that would open a line never shows.
+    if (large && line && (line.segments.length > 0 || line.leading || attentionFact)) {
+        // Every wrapped row starts at the title's text edge. Separators sit in the gap before their
+        // facts, so the clip hides the one that would open each row.
         const items: React.ReactNode[][] = [];
+        // Items that hold a pending fact's room: their separator stays unseen with them.
+        const pendingItems = new Set<number>();
+        if (attentionFact) items.push([attentionFact]);
         if (line.leading) items.push([<View key="leading" style={[styles.lineLeading, leadingSeparated ? null : styles.largeLeading]}>{line.leading}</View>]);
         line.segments.forEach((segment, index) => {
             const previous = index === 0 ? null : line.segments[index - 1]!;
@@ -154,34 +208,44 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             const joined = previous ? isToneSegment(segment) && isToneSegment(previous) : line.leading !== undefined && line.leading !== null && !leadingSeparated;
             const fact = renderFact(segment, index, joined && previous ? NO_BREAK_SPACE : '');
             if (joined && items.length > 0) items[items.length - 1]!.push(fact);
-            else items.push([fact]);
+            else {
+                items.push([fact]);
+                if (isPendingSegment(segment)) pendingItems.add(items.length - 1);
+            }
         });
         // The final fact's own trailing words (who wrote it, a copy control) wrap with that fact, inside the row.
         if (props.lineEnd) items[items.length - 1]!.push(<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>);
+        const firstVisibleItem = items.findIndex((_, index) => !pendingItems.has(index));
         return (
             <View style={[styles.line, styles.largeLine]}>
                 <View
                     testID={`${testID}.subtitle`}
-                    accessible={!hasLink && !line.leading}
-                    accessibilityLabel={hasLink || line.leading ? undefined : line.segments.map(readSegmentText).join(', ')}
-                    style={[styles.facts, styles.largeFacts, { maxHeight: factsLineHeight * LARGE_FACTS_LINES }]}
+                    accessible={!hasLink && !line.leading && !attentionFact}
+                    accessibilityLabel={hasLink || line.leading || attentionFact ? undefined : readSpokenLine(line.segments)}
+                    style={[styles.facts, styles.largeFacts, { maxHeight: factsLine.lineHeight * LARGE_FACTS_LINES }]}
                 >
                     <View style={styles.largeFlow}>
                         {items.map((nodes, index) => (
-                            <View key={index} style={styles.largeItem}>
-                                <View style={styles.largeSeparator}>{index === 0 ? null : <Text style={subtitleStyle}>·</Text>}</View>
+                            <View key={index} style={[styles.largeItem, pendingItems.has(index) ? PENDING_FACT_STYLE : null]} {...(pendingItems.has(index) ? PENDING_FACT_HIDDEN : {})}>
                                 {nodes}
+                                {firstVisibleItem >= 0 && index > firstVisibleItem && !pendingItems.has(index) ? (
+                                    <View aria-hidden {...PENDING_FACT_HIDDEN} style={styles.largeSeparator}>
+                                        <Text style={subtitleStyle}>·</Text>
+                                    </View>
+                                ) : null}
                             </View>
                         ))}
                     </View>
+                    {factsLine.probe}
                 </View>
             </View>
         );
     }
     return (
         <View style={styles.line}>
+            {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : null]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : styles.leadingGlyph]}>
                     {line.leading}
                     {leadingSeparated ? <Text style={subtitleStyle}>·</Text> : null}
                 </View>
@@ -193,10 +257,12 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     testID={`${testID}.subtitle`}
                     // One spoken line, unless a fact on it is a link of its own to reach.
                     accessible={!hasLink}
-                    accessibilityLabel={hasLink ? undefined : line.segments.map(readSegmentText).join(', ')}
-                    style={[styles.facts, { height: factsLineHeight }]}
+                    accessibilityLabel={hasLink ? undefined : readSpokenLine(line.segments)}
+                    // A line with a fact that gives way stays one row: that fact ellipsizes instead of the rest wrapping out.
+                    style={[styles.facts, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
                 >
                     {line.segments.map((segment, index) => renderFact(segment, index, bandSeparator(index)))}
+                    {factsLine.probe}
                 </View>
             ) : null}
             {props.lineEnd}
@@ -216,6 +282,8 @@ export type PaneHeaderContent = Readonly<{
     line?: PaneHeaderLine | null;
     /** Trailing actions (icon buttons), before the close button. */
     actions?: React.ReactNode;
+    /** View controls aligned with the facts rather than with the title actions. */
+    lineTrailing?: React.ReactNode;
 }>;
 
 export type PaneHeaderProps = PaneHeaderContent & Readonly<{
@@ -223,19 +291,25 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
     headingRef?: PluginUiDetailsPanePresentation['headingRef'];
     /** Identity mark beside the title; it has no backing tile. */
     leading?: React.ReactNode;
-    /** A title that is itself a control, such as a named-object switcher. */
-    titleControl?: React.ReactNode;
+    /**
+     * A title that is itself a control, such as a named-object switcher. As a function it wraps the band's
+     * own title text, so the switcher keeps the one title size this header owns.
+     */
+    titleControl?: React.ReactNode | ((title: React.ReactElement) => React.ReactNode);
     /** null allows a long title to wrap; the default pane band stays on one line. */
     titleNumberOfLines?: number | null;
     titleTextStyle?: StyleProp<TextStyle>;
-    /** View controls aligned with the facts rather than with the title actions. */
-    lineTrailing?: React.ReactNode;
     /** An inline affordance belonging to the final fact (copying its identifier). */
     lineEnd?: React.ReactNode;
     /** Shows the close button. */
     onClose?: () => void;
     /** Leads the band with Back: the pane is a sub-page of the column it sits in (lab AR1 EFv). */
     onBack?: () => void;
+    /**
+     * Names where Back returns, beside its glyph: a tab showing one of its own sub-views goes back to the tab
+     * (storage-view lab scene 5 A, "‹ Details"). Without it Back is the glyph alone.
+     */
+    backLabel?: string;
     /**
      * A phone screen's navigation band (calm-shell `cshead.H1p`): Back to the previous screen leads it,
      * and with `includeTopInset` the band also clears the status bar.
@@ -260,6 +334,11 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
     size?: 'band' | 'large';
     /** Reports the title row's own width (mark and name, unshrunk), so a host can leave the name its room. */
     onTitleNaturalWidth?: (width: number) => void;
+    /**
+     * The width of the content column under the band (a Session's conversation column). The band still spans the
+     * pane; its title and controls stand on that column's edges (`resolvePaneHeaderColumnMaxWidthPx`).
+     */
+    columnMaxWidthPx?: number;
     testID?: string;
 }>;
 
@@ -274,76 +353,135 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     const height = useHeaderHeight();
     const testID = props.testID ?? 'pane-header';
     const large = props.size === 'large';
+    // A phone's large title is a page title: it wraps before it truncates (owner round 2 item 4); the band keeps one line.
+    const pageTitleMaxLines = usePageTitleMaxLines();
+    // The name's readable room beside a large header's controls, at the reader's text size.
+    const uiFontScale = useLocalSetting('uiFontScale');
+    const { metricScale } = useHappierTextPresentation({ textScale: uiFontScale });
+    const { fontScale } = usePresentationWindowDimensions();
+    const textGrowth = metricScale * (Platform.OS === 'web' ? 1 : fontScale);
+    const nameRoomPx = HAPPIER_PAGE_METRICS.sectionTextMinWidthPx * textGrowth;
     const line = props.line ?? (props.subtitle ? { segments: [props.subtitle] } : null);
     const chipVisible = usePaneMainRestoreChipVisible() && props.mainRestoreChip === true;
     const insets = useChromeSafeAreaInsets();
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
     const topInset = props.navigation?.includeTopInset ? insets.top : 0;
+    const navigationBandEdges = useNavigationBandEdges();
     const hasTitle = props.title.trim().length > 0 || Boolean(props.leading) || Boolean(props.titleControl) || chipVisible;
-    return (
-        <View testID={testID} style={[large ? styles.large : [styles.band, { height: height + topInset, paddingTop: topInset }],
-            props.onBack || props.navigation ? styles.bandWithBack : null,
-            // On the navigation plane (a side panel standing on the canvas) the band takes the plane's paint.
-            { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
+    // The identity (mark, overline, title and its live line) centres on the band as one unit, level with the
+    // band's controls (owner 11-16: the title and its subtitle read as one unit centred on the mark).
+    const titleText = (
+        <Text
+            ref={props.headingRef}
+            tabIndex={props.headingRef ? -1 : undefined}
+            testID={`${testID}.title`}
+            numberOfLines={props.titleNumberOfLines === null ? undefined : props.titleNumberOfLines ?? (large ? pageTitleMaxLines : 1)}
+            accessibilityRole="header"
+            style={[large ? styles.largeTitle : styles.title, styles.titleText, props.titleTextStyle]}
+        >
+            {props.title}
+        </Text>
+    );
+    // A band over a centred content column keeps the pane-wide paint and shade; its contents stand on the column's edges.
+    const columnMaxWidthPx = !large && props.columnMaxWidthPx !== undefined && Number.isFinite(props.columnMaxWidthPx)
+        ? resolvePaneHeaderColumnMaxWidthPx(props.columnMaxWidthPx) : null;
+    const hasLineView = Boolean((line && (line.segments.length > 0 || line.leading || line.attention)) || props.lineTrailing);
+    // The band is the platform's height, which holds its words at the default text size. A larger text size
+    // grows it to hold them whole (QA-LAYOUT V3: at 200% a pane's live line ran over the content beneath).
+    const bandGrowth = (() => {
+        if (large || textGrowth <= 1) return null;
+        const titleLinePx = hasTitle ? HEADER_BAND_TITLE_TEXT.lineHeight * textGrowth : 0;
+        const belowPx = hasLineView ? HEADER_BAND_SUBTITLE_TEXT.lineHeight * textGrowth + HEADER_BAND_SUBTITLE_TEXT.marginTop : 0;
+        const wordsPx = Math.ceil(titleLinePx + belowPx);
+        return wordsPx <= height ? null : { heightPx: wordsPx, topPx: 0, bottomPx: 0 };
+    })();
+    const lineView = hasLineView ? (
+        <PaneHeaderLineView
+            line={line}
+            large={large}
+            testID={testID}
+            lineEnd={props.lineEnd}
+            lineTrailing={props.lineTrailing}
+        />
+    ) : null;
+    const titleRow = hasTitle ? <View style={styles.titleRow}>
+            {typeof props.titleControl === 'function' ? props.titleControl(titleText) : props.titleControl ?? titleText}
+            {props.onTitleNaturalWidth && !props.titleControl ? (
+                <View testID={`${testID}.titleMeasure`} aria-hidden pointerEvents="none" style={[styles.titleRow, styles.titleMeasure]}
+                    onLayout={(event) => props.onTitleNaturalWidth?.(Math.ceil(event.nativeEvent.layout.width))}>
+                    {props.leading ? <View style={styles.identityMark}>{props.leading}</View> : null}
+                    <Text numberOfLines={1} style={[large ? styles.largeTitle : styles.title, props.titleTextStyle]}>{props.title}</Text>
+                </View>
+            ) : null}
+            </View> : null;
+    // A large header is a page header with its mark on the title's row (`PageHeader` `markSpan="title"`): the mark's
+    // slot is one title line tall, so the mark centres on the title's first line however the name wraps, and the
+    // facts line runs under both from the mark's left edge, the page header's line gap below the title (polish-1130).
+    const identity = large ? (
+        <View style={styles.largeIdentityColumn}>
+            {props.overline ?? null}
+            <View style={styles.largeIdentityRow}>
+                {chipVisible ? <PaneMainRestoreChip /> : null}
+                {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) }]}>{props.leading}</View> : null}
+                {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
+                <View style={styles.titleBlock}>{titleRow}</View>
+            </View>
+            {lineView}
+        </View>
+    ) : (
+        <View style={styles.identity}>
+        {chipVisible ? <PaneMainRestoreChip /> : null}
+        {props.leading ? <View style={styles.identityMarkCentered}>{props.leading}</View> : null}
+        <View style={styles.titleBlock}>
+            {props.overline ?? null}
+            {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
+            {titleRow}
+            {/* The live line starts on the title's own text edge, beneath it, in the band. */}
+            {lineView}
+        </View>
+        </View>
+    );
+    const contents = (
+        <>
             {props.navigation ? (
-                <IconButton
+                // The phone's one Back (`DefaultBackButton`): its ink on the page's text edge, as on every bar.
+                <DefaultBackButton
                     testID={props.navigation.backTestID ?? `${testID}.back`}
-                    iconName={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
-                    accessibilityLabel={t('common.back')}
-                    variant="plain"
+                    tintColor={theme.colors.chrome.header.foreground}
+                    // The identity mark sits one band gap to its right: Back's hit area takes half of it.
+                    trailingReachPx={theme.space.s2 / 2}
                     onPress={props.navigation.onBack}
                 />
             ) : null}
-            {props.onBack ? (
+            {props.onBack && props.backLabel ? (
+                // Where Back returns reads as its own word: a step apart from the sub-view's name after it.
+                <View style={styles.labelledBack}>
+                    <DefaultBackButton
+                        testID={`${testID}.back`}
+                        tintColor={theme.colors.chrome.header.foreground}
+                        label={props.backLabel}
+                        trailingReachPx={theme.space.s2 / 2}
+                        onPress={props.onBack}
+                    />
+                </View>
+            ) : props.onBack ? (
                 <IconButton
                     testID={`${testID}.back`}
                     iconName="caret-left"
                     accessibilityLabel={t('panes.mainColumn.backToTranscript')}
                     tooltip={t('panes.mainColumn.backToTranscript')}
                     variant="plain"
+                    interactiveTargetEdgesPx={{ trailing: theme.space.s2 / 2 }}
                     onPress={props.onBack}
                 />
             ) : null}
-            {/* One identity block: the mark stands beside the text, and the overline, title and live line
-                all start on the title's own text edge (lab cshead H1). */}
-            <View style={styles.identity}>
-            {chipVisible ? <PaneMainRestoreChip /> : null}
-            {props.leading ? <View style={large ? styles.identityMark : styles.identityMarkCentered}>{props.leading}</View> : null}
-            <View style={styles.titleBlock}>
-                {props.overline ?? null}
-                {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
-                {hasTitle ? <View style={styles.titleRow}>
-                {props.titleControl ?? (
-                <Text
-                    ref={props.headingRef}
-                    tabIndex={props.headingRef ? -1 : undefined}
-                    testID={`${testID}.title`}
-                    numberOfLines={props.titleNumberOfLines === null ? undefined : props.titleNumberOfLines ?? 1}
-                    accessibilityRole="header"
-                    style={[large ? styles.largeTitle : styles.title, styles.titleText, props.titleTextStyle]}
-                >
-                    {props.title}
-                </Text>
-                )}
-                {props.onTitleNaturalWidth && !props.titleControl ? (
-                    <View testID={`${testID}.titleMeasure`} aria-hidden pointerEvents="none" style={[styles.titleRow, styles.titleMeasure]}
-                        onLayout={(event) => props.onTitleNaturalWidth?.(Math.ceil(event.nativeEvent.layout.width))}>
-                        {props.leading ? <View style={styles.identityMark}>{props.leading}</View> : null}
-                        <Text numberOfLines={1} style={[large ? styles.largeTitle : styles.title, props.titleTextStyle]}>{props.title}</Text>
-                    </View>
-                ) : null}
-                </View> : null}
-                {(line && (line.segments.length > 0 || line.leading)) || props.lineTrailing ? (
-                    <PaneHeaderLineView
-                        line={line}
-                        large={large}
-                        testID={testID}
-                        lineEnd={props.lineEnd}
-                        lineTrailing={props.lineTrailing}
-                    />
-                ) : null}
-            </View>
-            </View>
+            {/* One identity block. In the band the mark stands beside the text and the overline, title and live
+                line all start on the title's own text edge (lab cshead H1). A large header hangs the mark and its
+                controls from the title's line; the name keeps a readable room (`nameRoomPx`) beside them, and where
+                it cannot (a narrow phone, a large text size) the controls take their own line above it, so the name
+                wraps between words, never inside one. */}
+            {large ? <View style={[styles.largeIdentity, { flexBasis: nameRoomPx }]}>{identity}</View> : identity}
+            {large ? <View style={styles.largeTrailing}>
             {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
             {props.onClose ? (
                 <IconButton
@@ -355,10 +493,54 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                     onPress={props.onClose}
                 />
             ) : null}
+            </View> : <>
+            {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
+            {props.onClose ? (
+                <IconButton
+                    testID={`${testID}.close`}
+                    iconName="x"
+                    accessibilityLabel={t('common.close')}
+                    tooltip={t('common.close')}
+                    variant="plain"
+                    onPress={props.onClose}
+                />
+            ) : null}
+            </>}
+        </>
+    );
+    return (
+        <View testID={testID} style={[large ? styles.large : [styles.band, bandGrowth === null
+            ? { height: height + topInset, paddingTop: topInset }
+            : { height: bandGrowth.heightPx + topInset, paddingTop: topInset + bandGrowth.topPx, paddingBottom: bandGrowth.bottomPx }],
+            props.navigation ? navigationBandEdges : props.onBack ? styles.bandWithBack : null,
+            columnMaxWidthPx === null ? null : styles.bandOverColumn,
+            // On the navigation plane (a side panel standing on the canvas) the band takes the plane's paint.
+            { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
+            {large ? <View style={styles.largeTop}>{contents}</View> : columnMaxWidthPx === null ? contents : (
+                <View testID={`${testID}.column`} style={[styles.column, { maxWidth: columnMaxWidthPx }]}>{contents}</View>
+            )}
             {props.shade === false ? null : <PaneHeaderShade />}
         </View>
     );
 });
+
+const NAVIGATION_BAND_POINTER_CONTROL: HeaderControlMetrics = Object.freeze({ sizePx: HAPPIER_PAGE_METRICS.controlHeightPx, glyphPx: ICON_SIZE.md });
+
+/**
+ * A phone screen's navigation band stands on the page's edges (phone-system lab D1): Back's chevron ink starts on
+ * the page text line, and the trailing action's glyph box ends on the same line from the other side, so its 44 pt
+ * hit area stops 8 pt short of the screen edge.
+ */
+function useNavigationBandEdges(): Readonly<{ paddingLeft: number; paddingRight: number }> {
+    const control = useHeaderControlMetrics(NAVIGATION_BAND_POINTER_CONTROL);
+    // The band stands in the page column's top corner, where the Side Chat launcher floats: its trailing actions end
+    // before the launcher instead of under it (DBW 390: the launcher covered "More actions").
+    const launcherReservePx = useSideChatLauncherReservePx();
+    return React.useMemo(() => ({
+        paddingLeft: HAPPIER_PAGE_METRICS.pageTextInsetPx - BACK_GLYPH_INK_INSET_PX,
+        paddingRight: HAPPIER_PAGE_METRICS.pageTextInsetPx - (control.sizePx - control.glyphPx) / 2 + launcherReservePx,
+    }), [control.glyphPx, control.sizePx, launcherReservePx]);
+}
 
 const stylesheet = StyleSheet.create((theme) => ({
     // The band stands above its body, so the shade beneath it overlays the content scrolling under it.
@@ -369,27 +551,57 @@ const stylesheet = StyleSheet.create((theme) => ({
         position: 'relative',
         zIndex: 1,
         paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX,
-        paddingRight: HEADER_BAND_HORIZONTAL_PADDING_PX / 2,
+        paddingRight: PANE_HEADER_BAND_TRAILING_PADDING_PX,
         gap: theme.space.s2,
         backgroundColor: theme.colors.surface.base,
+    },
+    // The contents' column is centred in the band (`columnMaxWidthPx`).
+    bandOverColumn: {
+        justifyContent: 'center',
+    },
+    column: {
+        flex: 1,
+        minWidth: 0,
+        alignSelf: 'stretch',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s2,
     },
     // Back takes the band's leading inset: its glyph sits where the title would start.
     bandWithBack: {
         paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX / 2,
     },
+    labelledBack: {
+        marginRight: theme.space.s12,
+    },
     large: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
         flexShrink: 0,
         position: 'relative',
         zIndex: 1,
-        paddingHorizontal: HEADER_BAND_HORIZONTAL_PADDING_PX,
+        // A phone's large title is page text, not the band's chrome: it stands on the page text line (18), with
+        // the page's title, purpose and section labels (phone lab: bare text on 18).
+        paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
         paddingTop: theme.space.s12,
         paddingBottom: theme.space.s12,
-        gap: theme.space.s8,
         backgroundColor: theme.colors.surface.base,
     },
+    // The title row and its controls. Wrapping in reverse puts controls that leave the name too little room on a
+    // line above it; `flex-end` is the line's top edge here, so inline controls hang from the title's first line.
+    largeTop: {
+        flexDirection: 'row',
+        flexWrap: 'wrap-reverse',
+        alignItems: 'flex-end',
+        columnGap: theme.space.s8,
+        rowGap: theme.space.s4,
+    },
+    largeTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, marginLeft: 'auto' },
     identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    // A large header's identity: the mark and title on one row, the facts beneath at its full width.
+    largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+    largeIdentityColumn: { minWidth: 0 },
+    largeIdentityRow: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
+    // The mark's slot is one title line tall (height set from the title's line), the mark centred in it.
+    largeMarkSlot: { flexShrink: 0, justifyContent: 'center', alignItems: 'center' },
     titleBlock: {
         flex: 1,
         minWidth: 0,
@@ -400,9 +612,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The title row at its natural width, out of flow and unseen (`onTitleNaturalWidth`).
     titleMeasure: { position: 'absolute', left: 0, top: 0, opacity: 0 },
     identityMark: { flexShrink: 0, alignSelf: 'flex-start', marginTop: theme.space.s2 },
-    // In the band the mark centres on the whole identity text (title over its live line).
+    // In the band the identity is one element (owner, 2026-12-01): the mark centres on the whole identity text (title
+    // over its live line), and the element centres on the band, the shell's one title row.
     identityMarkCentered: { flexShrink: 0 },
-    lineTrailing: { flexShrink: 0, marginLeft: 'auto' },
+    // Controls aligned with the band's one line of facts keep their own line: the facts give way (they drop
+    // whole or ellipsize), since controls wrapped inside the fixed band would spill over the content beneath it.
+    lineTrailing: { flexShrink: 0, maxWidth: '100%', marginLeft: 'auto' },
     largeTitle: {
         ...pageTitleTypography(),
         color: theme.colors.text.primary,
@@ -416,14 +631,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     largeLine: {
         marginTop: theme.space.s4,
     },
+    // A mark that leads the facts (a detail's source) stands the one glyph → label gap from its first fact, as every
+    // row's and label's glyph does (round 2, decision 15); the line's own gap covers the first s4 of it.
     lineLeading: {
         flexShrink: 0,
         marginTop: HEADER_BAND_SUBTITLE_TEXT.marginTop,
     },
+    leadingGlyph: {
+        marginRight: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap - theme.space.s4,
+    },
     // On a phone's large header a glyph and its first fact share one wrapping item, so the band's row gap
     // never reaches between them: the glyph keeps the same step from its words here.
     largeLeading: {
-        marginRight: theme.space.s4,
+        marginRight: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
     },
     leadingOnly: {
         flex: 1,
@@ -434,7 +654,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         color: theme.colors.chrome.header.foreground,
     },
-    // The facts' row is exactly one line tall (height set from useFactsLineHeight), two at most on a phone's
+    // The facts' row is exactly one line tall (height set from useFactsLine), two at most on a phone's
     // large header: what wraps beneath that is clipped.
     facts: {
         flexShrink: 1,
@@ -444,11 +664,21 @@ const stylesheet = StyleSheet.create((theme) => ({
         overflow: 'hidden',
         marginTop: HEADER_BAND_SUBTITLE_TEXT.marginTop,
     },
+    factsOneRow: {
+        flexWrap: 'nowrap',
+    },
+    // Out of the flow and unseen: it only reports the facts' laid-out line height.
+    factsProbe: {
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        opacity: 0,
+        pointerEvents: 'none',
+    },
     largeFacts: {
         marginTop: 0,
         flexGrow: 1,
     },
-    // The phone's one row of leading words and facts: it starts one separator box to the left of the clip.
     largeFlow: {
         flexGrow: 1,
         flexShrink: 1,
@@ -456,7 +686,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
-        marginLeft: -theme.space.s16,
+        justifyContent: 'flex-start',
+        columnGap: theme.space.s16,
     },
     largeItem: {
         flexDirection: 'row',
@@ -464,11 +695,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
     },
-    // Every item's separator box is the same width, so the clip hides exactly the one that opens a line.
     largeSeparator: {
+        position: 'absolute',
+        end: '100%',
+        pointerEvents: 'none',
+        top: 0,
+        bottom: 0,
         width: theme.space.s16,
         alignItems: 'center',
-        flexShrink: 0,
+        justifyContent: 'center',
     },
     leadingSeparated: {
         flexDirection: 'row',
@@ -507,12 +742,19 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         color: theme.colors.text.primary,
     },
+    attentionFact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 0 },
+    attentionDot: {
+        width: HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize,
+        height: HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize,
+        borderRadius: HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize / 2,
+    },
     attention: {
         ...Typography.default('semiBold'),
-        color: theme.colors.state.warning.foreground,
+        // The attention text role: the readable amber words, while the dot keeps the attention amber.
+        color: theme.colors.state.attention.textForeground,
     },
     failure: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
         fontVariant: ['tabular-nums'],
     },
     failureHovered: {
@@ -530,5 +772,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s2,
+        // The band leaves 2 px between the identity block and the actions; with this, 6: the leading action's
+        // hit area reaches half of the 6 px actions keep from each other, and a flush control of the identity
+        // block (a lineage link) keeps the other half, so the two never overlap.
+        marginLeft: theme.space.s4,
     },
 }));

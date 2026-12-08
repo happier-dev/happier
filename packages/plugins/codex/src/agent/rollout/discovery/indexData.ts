@@ -3,10 +3,12 @@ import {
     openSync,
     readSync,
     type Dirent,
+    type Stats,
 } from 'node:fs';
 import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, join, posix, win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from './compressed.js';
 
 import {
     throwIfCodexExternalSessionInvocationStopped,
@@ -35,8 +37,10 @@ type ScanOptions = {
 
 const CODEX_SESSION_META_CLOCK_SKEW_MS = 2_000;
 
-const CODEX_ROLLOUT_SUFFIX_PATTERN = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/i;
-const CODEX_ROLLOUT_ID_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i;
+const CODEX_ROLLOUT_SUFFIX_PATTERN = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl(?:\.zst)?$/i;
+const CODEX_UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CODEX_UUID_PATTERN = new RegExp(`^${CODEX_UUID_SOURCE}$`, 'i');
+const CODEX_ROLLOUT_ID_PATTERN = new RegExp(`^(${CODEX_UUID_SOURCE})(?:_(${CODEX_UUID_SOURCE}))?$`, 'i');
 
 export type CodexRolloutFilename = Readonly<{
     sessionId: string;
@@ -44,12 +48,57 @@ export type CodexRolloutFilename = Readonly<{
     turnId?: string;
 }>;
 
+/** Physical rollout formats supported by Codex, including legacy noncanonical names. */
+export function isCodexRolloutFilePath(path: string): boolean {
+    return /\.jsonl(?:\.zst)?$/i.test(path);
+}
+
+/** Codex indexes the logical plain path even while the physical rollout is compressed. */
+export function resolveCodexLogicalRolloutPath(path: string): string {
+    return isCodexCompressedRolloutPath(path) ? path.slice(0, -4) : path;
+}
+
+/** Directory discovery accepts both physical forms and prefers a plain sibling. */
+export function selectCodexRolloutDirectoryFiles(
+    entries: readonly Pick<Dirent, 'name' | 'isFile'>[],
+    includePhysicalSiblings = false,
+): ReadonlySet<string> {
+    const names = new Set<string>();
+    for (const entry of entries) {
+        const name = String(entry.name);
+        if (entry.isFile() && name.startsWith('rollout-') && isCodexRolloutFilePath(name)) names.add(name);
+    }
+    if (!includePhysicalSiblings) {
+        for (const name of names) {
+            const logical = resolveCodexLogicalRolloutPath(name);
+            if (name !== logical && names.has(logical)) names.delete(name);
+        }
+    }
+    return names;
+}
+
+/** Leave decoding and append-time materialization to Codex's native rollout owner. */
+export async function resolveExistingCodexRolloutPath(path: string): Promise<string | null> {
+    const plainPath = resolveCodexLogicalRolloutPath(path);
+    const candidates = isCodexRolloutFilePath(path) ? [plainPath, `${plainPath}.zst`] : [path];
+    for (const candidate of candidates) {
+        try {
+            if ((await stat(candidate)).isFile()) return candidate;
+        } catch (error) {
+            if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) continue;
+            throw error;
+        }
+    }
+    return null;
+}
+
 /** Matches rollout identities exactly, with case folding only for UUIDs. */
 export function isMatchingCodexRolloutIdentity(candidateId: string | undefined, requestedId: string): boolean {
-    const uuid = (value: string | undefined): value is string => typeof value === 'string'
-        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-    return candidateId === requestedId
-        || (uuid(candidateId) && uuid(requestedId) && candidateId.toLowerCase() === requestedId.toLowerCase());
+    return normalizeCodexRolloutIdentity(candidateId) === normalizeCodexRolloutIdentity(requestedId);
+}
+
+function normalizeCodexRolloutIdentity(id: string | undefined): string | undefined {
+    return id !== undefined && CODEX_UUID_PATTERN.test(id) ? id.toLowerCase() : id;
 }
 
 /** Parses a rollout suffix while identifying the thread represented by a composite continuation. */
@@ -63,6 +112,12 @@ export function parseCodexRolloutFilename(filePath: string): CodexRolloutFilenam
         ...(ids?.[1] ? { threadId: ids[1] } : {}),
         ...(ids?.[2] ? { turnId: ids[2] } : {}),
     };
+}
+
+/** HistoryPosition and the native history index identify the physical segment. */
+export function readCodexPhysicalRolloutId(filePath: string): string | undefined {
+    const filename = parseCodexRolloutFilename(filePath);
+    return normalizeCodexRolloutIdentity(filename?.turnId ?? filename?.sessionId);
 }
 
 export function parseCodexRolloutSessionIdFromFilename(filePath: string): string | null {
@@ -160,6 +215,7 @@ async function collectRolloutFiles(opts: ScanOptions): Promise<RolloutFileEntry[
             return;
         }
         entries.sort((left, right) => String(right.name).localeCompare(String(left.name)));
+        const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
         for (const entry of entries) {
             if (results.length >= scanLimit) return;
             const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
@@ -169,8 +225,7 @@ async function collectRolloutFiles(opts: ScanOptions): Promise<RolloutFileEntry[
                 await walk(full, depth + 1);
                 continue;
             }
-            if (!entry.isFile()) continue;
-            if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
+            if (!rolloutNames.has(name)) continue;
             results.push(full);
         }
     }
@@ -197,12 +252,13 @@ async function collectRolloutFiles(opts: ScanOptions): Promise<RolloutFileEntry[
 }
 
 type FileHandle = Awaited<ReturnType<typeof open>>;
+const CODEX_SESSION_META_PROBE_BYTES = 64 * 1024;
 
 async function readFirstLineFromHandle(
     fh: FileHandle,
     bounds: CodexExternalSessionInvocationBounds,
 ): Promise<string | null> {
-    const maxProbeBytes = 64 * 1024;
+    const maxProbeBytes = CODEX_SESSION_META_PROBE_BYTES;
     // Use the existing probe allowance in one I/O. Long native instruction
     // headers otherwise multiply filesystem round trips across the home scan.
     const chunkBytes = maxProbeBytes;
@@ -246,7 +302,7 @@ async function readFirstLineFromHandle(
 }
 
 function readFirstLineSync(filePath: string): string | null {
-    const maxProbeBytes = 64 * 1024;
+    const maxProbeBytes = CODEX_SESSION_META_PROBE_BYTES;
     const chunkBytes = 4 * 1024;
     let fd: number | null = null;
     try {
@@ -308,6 +364,12 @@ function readFirstLineSync(filePath: string): string | null {
     }
 }
 
+async function readFirstCompressedLine(fh: FileHandle, bounds: CodexExternalSessionInvocationBounds): Promise<string | null> {
+    const prefix = await readCodexCompressedRolloutPrefix(fh, CODEX_SESSION_META_PROBE_BYTES, bounds, 0x0a);
+    if (prefix.length === CODEX_SESSION_META_PROBE_BYTES && prefix.at(-1) !== 0x0a) return null;
+    return prefix.toString('utf8').trim() || null;
+}
+
 export function parseCodexSessionMetaLine(
     line: string,
 ): CodexSessionMetaPayload | null {
@@ -337,6 +399,7 @@ function retainSessionMetaFields(payload: CodexSessionMetaPayload | null): Codex
         ...(payload.timestamp !== undefined ? { timestamp: payload.timestamp } : {}),
         ...(payload.cwd !== undefined ? { cwd: payload.cwd } : {}),
         ...(payload.source !== undefined ? { source: payload.source } : {}),
+        ...(typeof payload.agent_nickname === 'string' ? { agent_nickname: payload.agent_nickname } : {}),
         ...(payload.history_mode !== undefined ? { history_mode: payload.history_mode } : {}),
         ...(payload.history_base !== undefined ? { history_base: payload.history_base } : {}),
     });
@@ -360,23 +423,29 @@ function sessionMetaFileVersion(metadata: Readonly<{ dev: number; ino: number; b
     return `${metadata.dev}:${metadata.ino}:${metadata.birthtimeMs}:${metadata.size}:${metadata.mtimeMs}:${metadata.ctimeMs}`;
 }
 
-export async function readCodexSessionMetaFromRollout(
+export async function readCodexSessionMetaWithStatsFromRollout(
     filePath: string,
     bounds: CodexExternalSessionInvocationBounds = {},
-): Promise<CodexSessionMetaPayload | null> {
+): Promise<Readonly<{ sessionMeta: CodexSessionMetaPayload | null; metadata: Stats | null }>> {
     throwIfCodexExternalSessionInvocationStopped(bounds);
-    if (bounds.preparation) return await bounds.preparation.readSessionIdentity(filePath,
-        () => readCodexSessionMetaFromRollout(filePath, { ...bounds, preparation: undefined }));
+    if (bounds.preparation) {
+        const sessionMeta = await bounds.preparation.readSessionIdentity(filePath,
+            () => readCodexSessionMetaFromRollout(filePath, { ...bounds, preparation: undefined }));
+        return { sessionMeta, metadata: null };
+    }
     try {
         const current = await stat(filePath);
         throwIfCodexExternalSessionInvocationStopped(bounds);
         const remembered = bounds.sessionMetaCache?.get(filePath);
-        if (remembered?.fileVersion === sessionMetaFileVersion(current)) return remembered.sessionMeta;
+        if (remembered?.fileVersion === sessionMetaFileVersion(current)) {
+            return { sessionMeta: remembered.sessionMeta, metadata: current };
+        }
         const fh = await open(filePath, 'r');
         try {
             throwIfCodexExternalSessionInvocationStopped(bounds);
             const metadata = await fh.stat();
-            const line = await readFirstLineFromHandle(fh, bounds);
+            const line = filePath === resolveCodexLogicalRolloutPath(filePath)
+                ? await readFirstLineFromHandle(fh, bounds) : await readFirstCompressedLine(fh, bounds);
             throwIfCodexExternalSessionInvocationStopped(bounds);
             const sessionMeta = line ? retainSessionMetaFields(parseCodexSessionMetaLine(line)) : null;
             if (sessionMeta) {
@@ -384,15 +453,22 @@ export async function readCodexSessionMetaFromRollout(
             } else {
                 bounds.sessionMetaCache?.delete(filePath);
             }
-            return sessionMeta;
+            return { sessionMeta, metadata };
         } finally {
             await fh.close();
         }
     } catch {
         throwIfCodexExternalSessionInvocationStopped(bounds);
         bounds.sessionMetaCache?.delete(filePath);
-        return null;
+        return { sessionMeta: null, metadata: null };
     }
+}
+
+export async function readCodexSessionMetaFromRollout(
+    filePath: string,
+    bounds: CodexExternalSessionInvocationBounds = {},
+): Promise<CodexSessionMetaPayload | null> {
+    return (await readCodexSessionMetaWithStatsFromRollout(filePath, bounds)).sessionMeta;
 }
 
 export function readCodexSessionMetaFromRolloutSync(

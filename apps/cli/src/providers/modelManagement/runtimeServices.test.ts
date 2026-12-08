@@ -1,3 +1,10 @@
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
+import { createCliActionInventoryDeps } from '@/session/actions/cliActionDeps/createCliActionInventoryDeps';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
@@ -7,9 +14,9 @@ import { join } from 'node:path';
 import * as persistence from '@/persistence';
 import {
   AccountSettingsSchema,
-  PROVIDER_ENDPOINT_SAFETY_LIMITS,
   DEFAULT_PROVIDER_SETTINGS_V1,
   ProviderConnectionIdSchema,
+  ProviderConnectionSecurityFingerprintV1Schema,
   ProviderContributionV1Schema,
   ProviderEndpointRuntimeStateRecordV1Schema,
   ProviderRuntimeStateFileV1Schema,
@@ -22,11 +29,13 @@ import {
   splitProviderSettingsV1,
   formatSharedSavedSecretRefV1,
   sealSavedSecretResourceStoredContentV1,
+  projectPrivateLabelForRecipientV1,
+  sealPrivateLabelV1,
   ProviderConnectionsRowMutationV1Schema,
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
-import { TeamCredentialProviderModelCatalogEntryV1Schema, TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
-import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
+import { TeamCredentialProviderModelCatalogEntryV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
+import { admitTeamCredentialSourceModelRowsV1, DaemonProviderModelsResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -35,6 +44,7 @@ import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.testkit';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -59,15 +69,103 @@ import { createRuntimeProviderConnectionServices } from '@/providers/connections
 import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
-import { PROVIDER_PROBE_DEFAULT_MAX_CONCURRENT_OPERATIONS } from '@/providers/probe/scheduler';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
+import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
+import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
+import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
+import { createTeamCredentialNativeProviderSourceFixture } from '@/providers/broker/teamCredentialNativeProviderSource.testkit';
+import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
+import { PLUGIN_MANIFEST as boatManifest } from '../../../../../packages/plugins/machine-boat/src/manifest';
 
 import {
   createRuntimeProviderModelManagementServices,
+  createProviderAccountOperationScope,
   resolveProviderManualModelCatalog,
 } from './runtimeServices';
 
 const temporaryPaths: string[] = [];
+
+it('retains a remote model projection transport cause during binding reconciliation', async () => {
+  const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
+  const failureCause = { phase: 'provider.model_projection', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+  const services = createRuntimeProviderModelManagementServices({ machineId: 'worker', happyHomeDir: fixture.happyHomeDir,
+    featureGate: { isEnabled: () => true }, registry: fixture.contributes,
+    getAccountSettingsSnapshot: () => fixture.snapshot, acquireRuntimeLease: async () => fixture.lease,
+    resolveManagedPurposeBindingIntent: async () => { throw new Error('No declared purpose'); },
+    modelSettingsMutation: async () => { throw new Error('No model mutation'); },
+    // The owning hub's Machine RPC is the external boundary. Binding resolution remains real.
+    readModelProjection: async () => { throw Object.assign(new Error('private hub detail'), { failureCause }); },
+  });
+  try {
+    await expect(services.resolveBindingStatus({ machineId: 'worker', agentTargetKey: fixture.agentTargetKey,
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
+        providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'model-a' } },
+    })).resolves.toMatchObject({ status: 'incompatible', error: { code: 'provider_endpoint_unavailable', failureCause } });
+  } finally { await fixture.cleanup(); }
+});
+
+it('projects private native source tickets through the real source catalog and refuses a foreign requester', async () => {
+  const fixture = await createTeamCredentialNativeProviderSourceFixture();
+  try {
+    const { services, request } = fixture;
+    const projected = await services.projectModels(request);
+    expect(projected).toMatchObject({ status: 'success', groups: [{ rows: [expect.objectContaining({
+      nativeSource: { providerTicket: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+        authorizationTicket: expect.objectContaining({ selectedSecretBindingId: formatSharedSavedSecretRefV1('native-key') }),
+        endpoint: expect.objectContaining({ normalizedUrl: 'https://example.test/v1' }), credentialTransport: expect.any(Object) },
+    })] }] });
+    expect(JSON.stringify(projected)).not.toContain('native-source-secret');
+    if (projected.status !== 'success' || !projected.groups[0]?.rows[0]) throw new Error('Expected native source row');
+    const row = projected.groups[0].rows[0];
+    const selectedRequest = { ...request, currentSelection: row.ref, application: row.application };
+    const source = await services.prepareTeamCredentialNativeSource(selectedRequest);
+    expect(source).toMatchObject({ ok: true, source: { providerTicket: row.nativeSource?.providerTicket } });
+    if (!source.ok) throw new Error(source.error.code);
+    await source.source.cleanup();
+    const before = fixture.sourceReads;
+    expect(await services.projectModels(request, undefined, { signal: new AbortController().signal, machineAdmission: {
+      actorAccountId: 'member-account', custodianAccountId: 'controller-account', machineId: fixture.machineId,
+      installationId: 'installation', role: 'use', encryptionMode: 'plain',
+    } })).toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+    expect(fixture.sourceReads).toBe(before);
+    fixture.setResource(fixture.resource && { ...fixture.resource, custodianAccountId: 'wrong-custodian' });
+    expect(await services.projectModels(request)).toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+    fixture.setProvidersEnabled(false);
+    const disabledReads = fixture.sourceReads;
+    expect(await services.prepareTeamCredentialNativeSource(selectedRequest))
+      .toMatchObject({ ok: false, error: { code: 'provider_feature_disabled' } });
+    expect(fixture.sourceReads).toBe(disabledReads);
+  } finally { await fixture.cleanup(); }
+});
+
+it('finishes an admitted native source projection and refuses the next one after feature withdrawal', async () => {
+  const fixture = await createTeamCredentialNativeProviderSourceFixture({
+    onSourceRead: count => { if (count === 2) fixture.setProvidersEnabled(false); },
+  });
+  try {
+    await expect(fixture.services.projectModels(fixture.request)).resolves.toMatchObject({ status: 'success' });
+    await expect(fixture.services.projectModels(fixture.request)).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_feature_disabled' },
+    });
+  } finally { await fixture.cleanup(); }
+});
+
+it('keeps native metadata Home and DNS boundary reads independent of the number of offered models', async () => {
+  const observe = async (count: number) => {
+    const fixture = await createTeamCredentialNativeProviderSourceFixture({ catalogModels:
+      Array.from({ length: count }, (_, index) => ({ id: `model-${index}`, name: `Model ${index}` })) });
+    try {
+      const result = await fixture.services.projectModels(fixture.request);
+      expect(result).toMatchObject({ status: 'success' });
+      if (result.status !== 'success') throw new Error('Expected native source metadata');
+      expect(result.groups.flatMap(group => group.rows)).toHaveLength(count);
+      return { home: fixture.sourceReads, dns: fixture.dnsReads };
+    } finally { await fixture.cleanup(); }
+  };
+  expect(await observe(4)).toEqual(await observe(1));
+});
+
+
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -76,15 +174,16 @@ afterEach(async () => {
 });
 
 it('returns a typed projection failure and content-free cause when the credential file boundary throws', async () => {
+  const failureCause = { phase: 'provider.credentials_read', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
     scopeKey: resolveAccountSettingsScopeKeyForToken('projection-account'), providerConnectionsCatalog: undefined });
-  vi.spyOn(persistence, 'readStoredCredentials').mockRejectedValue(new ReferenceError('private-credential-value'));
+  vi.spyOn(persistence, 'readStoredCredentials').mockRejectedValue(Object.assign(new ReferenceError('private-credential-value'), { failureCause }));
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
   const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a',
     featureGate: { isEnabled: () => true },
     modelSettingsMutation: async (): Promise<never> => { throw new Error('No mutation during projection'); } });
   await expect(services.projectModels({ machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex' }))
-    .resolves.toMatchObject({ status: 'error', error: { code: 'agent_error', machineId: 'machine-a' } });
+    .resolves.toMatchObject({ status: 'error', error: { code: 'agent_error', machineId: 'machine-a', failureCause } });
   expect(diagnostic).toHaveBeenCalledWith('[PROVIDER] Unexpected failure', expect.objectContaining({
     operation: 'model_projection', errorType: 'ReferenceError', sourceLocations: expect.any(Array),
   }));
@@ -186,9 +285,9 @@ it('settles steady source-any eligibility across three Agents without replaying 
     expect(historyCompleted).toBe(false);
     expect(projectedTargets).toEqual([]);
     // One row+source observation despite steady post-publication demand. The
-    // history owner has additionally verified destination row authority once.
+    // blocked history inventory has no content demanding destination authority.
     expect(sourceReads).toBe(1);
-    expect(rowReads).toBe(2);
+    expect(rowReads).toBe(1);
     expect(withdrawals).toHaveBeenCalledTimes(1);
 
     revision = 2;
@@ -208,6 +307,7 @@ it('settles steady source-any eligibility across three Agents without replaying 
 });
 
 it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its pending catalog HTTP read', async custody => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
   const credentials = { token: 'eligibility-cancellation', encryption: null };
   const snapshot = providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1);
   setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
@@ -236,6 +336,7 @@ it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its 
     throw new Error(`Unexpected cancelled eligibility HTTP boundary: ${path}`);
   });
   const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a',
+    acquireRuntimeLease: async () => runtime.lease,
     featureGate: { isEnabled: () => true },
     modelSettingsMutation: async (): Promise<never> => { throw new Error('No model mutation during eligibility'); } });
   const maintenance = custody === 'joined' ? refreshActiveProviderConnectionsCatalog({ credentials }) : undefined;
@@ -254,7 +355,7 @@ it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its 
     await vi.waitFor(() => expect(settled).toBe(true));
     expect(transportAborted).toBe(custody === 'owner');
     await expect(eligibility).resolves.toMatchObject({ status: 'unavailable' });
-  } finally { releaseRow(); await eligibility; await maintenance; }
+  } finally { releaseRow(); await eligibility; await maintenance; await runtime.dispose(); }
 });
 
 async function runtimeStoreWithState(state = createEmptyProviderRuntimeStateFileV1('machine-a')) {
@@ -311,13 +412,16 @@ it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered 
       : { action: 'manualAdd', machineId: 'machine-a', connectionId: 'pc_missing', expectedConnectionRevision: 1,
           models: [{ id: 'model-a', name: 'Model A' }] };
   let settled = false;
-  const pending = rpc.invokeLocal(method, request, { signal: controller.signal }).then(result => { settled = true; return result; });
+  const pending = rpc.invokeLocal(method, request, { signal: controller.signal }).then(
+    result => { settled = true; return { result }; },
+    (error: unknown) => { settled = true; return { error }; },
+  );
   try {
     await Promise.race([rowEntered, pending.then(result => { throw new Error(`Settled before Home read: ${JSON.stringify(result)}`); })]);
     controller.abort();
     await vi.waitFor(() => expect(settled).toBe(true));
     expect(transportSignal?.aborted).toBe(true);
-    await expect(pending).resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable', action: 'retry' } });
+    await expect(pending).resolves.toMatchObject({ error: { name: 'ProviderOperationAbandonedError', reason: 'cancelled' } });
   } finally { releaseRow(); await pending; }
 });
 
@@ -339,8 +443,12 @@ function providerSnapshot(
   };
 }
 
-async function registeredProviderProjectionFixture() {
-  const fixture = await createManagedRunLaunchFixture({ acceptedCredentialFormats: ['raw', 'bearer'] });
+
+async function registeredProviderProjectionFixture(
+  requiredCapabilities: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['requiredCapabilities'] = { streaming: true },
+) {
+  const fixture = await createManagedRunLaunchFixture({ acceptedCredentialFormats: ['raw', 'bearer'],
+    requiredCapabilities });
   const credentials = { token: 'custodian-projection', encryption: null };
   let snapshotReads = 0;
   let leaseRequests = 0;
@@ -385,10 +493,20 @@ async function registeredProviderProjectionFixture() {
       streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } },
       compatibilityOverrides: [{ agentTargetKey: fixture.agentTargetKey, protocol: 'openai-responses', status: 'verified',
         reason: 'Fixture endpoint contract', evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-23' } }] },
-    confirmationSource: { connectionId: 'connected-source:recipient', catalogSourceKey: 's'.repeat(43) },
     sourceRevision: 'team-source', availability: 'available',
   });
-  return { ...fixture, services, rpc, request, carriers, admission, teamCredentialModel,
+  const teamCredentialResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: 'resource', teamId: 'team', displayName: projectPrivateLabelForRecipientV1({
+      stored: sealPrivateLabelV1({ mode: 'plain',
+        binding: { entity: 'team_credential_resource', field: 'displayName', id: 'resource' }, value: 'Team source' }),
+      recipientAccountId: 'requester',
+    }), resourceRevision: 1,
+    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
+    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+    connectedServiceSelections: [], sourcePresentation: null, deliveryPolicy: { preferredAllowedModes: ['direct', 'brokered'] },
+    allowedRoutes: ['direct', 'brokered'], providerModels: [teamCredentialModel],
+  });
+  return { ...fixture, services, rpc, request, carriers, admission, teamCredentialModel, teamCredentialResource,
     costs: () => ({ snapshotReads, leaseRequests }), retireAmbientSnapshot: () => { snapshotAvailable = false; } };
 }
 
@@ -397,7 +515,7 @@ it.each(['machine', 'httpRoot', 'localRoot'] as const)(
     const fixture = await registeredProviderProjectionFixture();
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No Home read for a foreign projection'));
     try {
-      for (const input of [fixture.request, { ...fixture.request, teamCredentialModel: fixture.teamCredentialModel,
+      for (const input of [fixture.request, { ...fixture.request, teamCredentialResources: [fixture.teamCredentialResource],
         sourceConnectionId: 'run-gateway' }]) {
         await expect(fixture.rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, input, fixture.carriers[carrier]))
           .resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
@@ -407,6 +525,59 @@ it.each(['machine', 'httpRoot', 'localRoot'] as const)(
     } finally { await fixture.cleanup(); }
   },
 );
+
+it('resolves an entire foreign Team picker batch once using custodian ordering and exact worker compatibility', async () => {
+  const fixture = await registeredProviderProjectionFixture();
+  const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No Home or private catalog read for a worker batch'));
+  const qualifySource = vi.spyOn(ProviderModelBindingSourceV1Schema, 'safeParse');
+  try {
+    fixture.retireAmbientSnapshot();
+    const brokered = fixture.teamCredentialModel;
+    const direct = { ...brokered, selection: { ...brokered.selection, deliveryMode: 'direct' as const } };
+    const otherTarget = 'agent:other';
+    const unrelated = {
+      ...brokered,
+      selection: { ...brokered.selection, agentTargetKey: otherTarget },
+      application: { ...brokered.application, agentTargetKey: otherTarget },
+    };
+    const resource = { ...fixture.teamCredentialResource, providerModels: [brokered, unrelated, direct] };
+    await expect(fixture.rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+      { ...fixture.request, teamCredentialResources: [resource] }, fixture.carriers.machine))
+      .resolves.toMatchObject({ status: 'success', groups: [], teamCredentialResources: [{
+        providerModels: [{ selection: { deliveryMode: 'direct' }, compatibility: { result: { status: 'verified' }, confirmed: true } }],
+      }] });
+    expect(fixture.costs()).toEqual({ snapshotReads: 0, leaseRequests: 1 });
+    expect(http).not.toHaveBeenCalled();
+    expect(qualifySource).toHaveBeenCalledTimes(2);
+  } finally { await fixture.cleanup(); }
+});
+
+it('qualifies Team model capabilities at the worker and retains hard refusal facts for the picker', async () => {
+  const fixture = await registeredProviderProjectionFixture({ streaming: true, toolRoundTrips: true });
+  try {
+    fixture.retireAmbientSnapshot();
+    for (const toolRoundTrips of ['unsupported', 'unknown', 'supported'] as const) {
+      const row = TeamCredentialProviderModelCatalogEntryV1Schema.parse({ ...fixture.teamCredentialModel,
+        descriptor: { id: 'image-or-chat-model', name: 'Model', capabilities: { toolRoundTrips } },
+        selection: { ...fixture.teamCredentialModel.selection, modelId: 'image-or-chat-model' } });
+      const result = await fixture.rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+        { ...fixture.request, teamCredentialResources: [{ ...fixture.teamCredentialResource, providerModels: [row] }] }, fixture.carriers.machine);
+      expect(result).toMatchObject({ status: 'success', groups: [], teamCredentialResources: [{ providerModels: [{
+        compatibility: { result: { status: toolRoundTrips === 'unsupported' ? 'incompatible'
+          : toolRoundTrips === 'unknown' ? 'experimental' : 'verified' } },
+        availability: toolRoundTrips === 'unsupported' ? 'policy_denied' : 'available',
+        ...(toolRoundTrips === 'unsupported' ? { deliveryUnavailableReason: 'provider_incompatible_with_agent' } : {}),
+      }] }] });
+    }
+    const result = await fixture.rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+      { ...fixture.request, teamCredentialResources: [{ ...fixture.teamCredentialResource,
+        providerModels: [{ ...fixture.teamCredentialModel, sourceFacts: undefined }],
+      }] }, fixture.carriers.machine);
+    expect(result).toMatchObject({ status: 'success', teamCredentialResources: [{ providerModels: [{
+      availability: 'policy_denied', deliveryUnavailableReason: 'provider_incompatible_with_agent',
+    }] }] });
+  } finally { await fixture.cleanup(); }
+});
 
 it('projects only the foreign Team model without custodian Account readiness and preserves owned reads', async () => {
   const fixture = await registeredProviderProjectionFixture();
@@ -420,9 +591,9 @@ it('projects only the foreign Team model without custodian Account readiness and
           reason: 'Fixture endpoint contract', evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-23' },
         }] } });
       await expect(fixture.rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
-        { ...fixture.request, teamCredentialModel }, fixture.carriers.machine))
-        .resolves.toMatchObject({ status: 'success', groups: [{ connectionId: 'connected-source:recipient', rows: [{
-          ref: { modelId: 'team-model' }, compatibility: { result: { status }, confirmed: status === 'verified' },
+        { ...fixture.request, teamCredentialResources: [{ ...fixture.teamCredentialResource, providerModels: [teamCredentialModel] }] }, fixture.carriers.machine))
+        .resolves.toMatchObject({ status: 'success', groups: [], teamCredentialResources: [{ providerModels: [{
+          selection: { modelId: 'team-model' }, compatibility: { result: { status }, confirmed: true },
         }] }] });
     }
     expect(fixture.costs()).toEqual({ snapshotReads: 0, leaseRequests: 2 });
@@ -440,34 +611,431 @@ it('projects only the foreign Team model without custodian Account readiness and
 });
 
 describe('runtime provider model-management composition', () => {
+  it('publishes exact Provider-purpose models without a saved Provider connection or credential acquisition', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true,
+      connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+    const sourceService = { pluginId: 'acme.shared-registry', localId: 'accounts' };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service: sourceService, accountId: 'my-account' }, status: 'connected',
+      authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      configurationReady: true, configurationRevision: null, scopes: [],
+    });
+    const listProfiles = vi.fn(async (_signal?: AbortSignal, service?: typeof sourceService) =>
+      service?.pluginId === sourceService.pluginId && service.localId === sourceService.localId ? [profile] : []);
+    try {
+      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
+        getAccountSettingsSnapshot: () => fixture.snapshot,
+        resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+        listProviderConnectedAccountProfiles: listProfiles,
+        modelSettingsMutation: async () => { throw new Error('No mutation during picker discovery'); },
+      });
+      const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2 as const, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { source: 'connected' as const, selection: 'profile' as const, profileId: 'my-account' },
+        } } };
+      const result = await services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(request));
+      expect(result).toMatchObject({ status: 'success', groups: [{ rows: [{
+        ref: { source: 'connected_account', agentTargetKey: fixture.agentTargetKey, endpointTemplateId: 'api',
+          purpose: { consumer: { pluginId: 'acme.shared-registry', localId: 'gateway' }, purpose: 'upstream' }, modelId: 'example' },
+        descriptor: { id: 'example' },
+      }] }] });
+      expect(listProfiles.mock.calls.some(([, service]) => service?.localId === sourceService.localId
+        && service.pluginId === sourceService.pluginId)).toBe(false);
+      listProfiles.mockClear();
+      const connectedAccountSourcePurpose = { consumer: { pluginId: 'acme.shared-registry', localId: 'gateway' }, purpose: 'upstream' };
+      await expect(services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse({
+        ...request, connectedAccountSourcePurpose,
+      }))).resolves.toMatchObject(result);
+      const otherPurpose = { ...connectedAccountSourcePurpose, purpose: 'other-upstream' };
+      await expect(services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse({
+        ...request, connectedAccountSourcePurpose: otherPurpose,
+        connectedServices: { v: 2, bindingsByServiceId: {} },
+      }))).resolves.toMatchObject({ status: 'success', groups: [] });
+      expect(listProfiles).not.toHaveBeenCalled();
+      const discover = await services.projectModels({ ...request, connectedServices: { v: 2, bindingsByServiceId: {} } });
+      expect(listProfiles).toHaveBeenCalledWith(undefined, sourceService);
+      expect(discover).toMatchObject(result);
+      listProfiles.mockResolvedValue([]);
+      const native = await services.projectModels({ ...request, connectedServices: { v: 2, bindingsByServiceId: {} } });
+      expect(native).toMatchObject({ status: 'success', groups: [] });
+    } finally { await fixture.cleanup(); }
+  });
+  it('starts independent Provider profile reads in one wave', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+    const first = { pluginId: 'acme.shared-registry', localId: 'accounts' };
+    const second = { pluginId: 'acme.shared-registry', localId: 'other-accounts' };
+    const started: string[] = [];
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const release = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const entered = new Promise<void>(resolve => { firstStarted = resolve; });
+    const registry = fixture.lease.registry;
+    const descriptors = registry.contributes.connectedAccountDescriptors ?? [];
+    const firstDescriptor = descriptors.find(({ pluginId, definition }) => pluginId === first.pluginId && definition.id === first.localId);
+    if (!firstDescriptor) throw new Error('Missing fixture Connected Account descriptor');
+    const connectedAccountDescriptors = [...descriptors, {
+      ...firstDescriptor,
+      definition: { ...firstDescriptor.definition, id: second.localId },
+    }];
+    const providersByContributionKey = new Map([...registry.contributes.providersByContributionKey].map(([key, provider]) => {
+      const connectedAccountDeclarations = provider.connectedAccountDeclarations;
+      const upstream = connectedAccountDeclarations?.connectedAccounts.find(declaration => declaration.service.localId === first.localId);
+      if (!connectedAccountDeclarations || !upstream) return [key, provider] as const;
+      return [key, { ...provider, connectedAccountDeclarations: { ...connectedAccountDeclarations, connectedAccounts: [
+        upstream, { ...upstream, service: second, purpose: 'other-upstream' },
+      ] } }] as const;
+    }));
+    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      featureGate: { isEnabled: () => true },
+      acquireRuntimeLease: async () => ({ ...fixture.lease, registry: { ...registry,
+        contributes: { ...registry.contributes, connectedAccountDescriptors, providersByContributionKey } } }),
+      getAccountSettingsSnapshot: () => fixture.snapshot,
+      resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+      listProviderConnectedAccountProfiles: async (_signal, service) => {
+        if (service?.pluginId !== first.pluginId) return [];
+        started.push(service.localId);
+        if (service.localId === first.localId) {
+          firstStarted();
+          await release;
+        }
+        return [];
+      },
+      modelSettingsMutation: unexpectedModelSettingsMutation,
+    });
+    const result = services.projectModels({ machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+      connectedServices: { v: 2, bindingsByServiceId: {} } });
+    try {
+      await Promise.race([entered, result.then(() => { throw new Error('First profile read never started'); })]);
+      expect(started).toEqual([first.localId, second.localId]);
+    } finally {
+      releaseFirst();
+      try { await result; }
+      finally { await fixture.cleanup(); }
+    }
+    await expect(result).resolves.toMatchObject({ status: 'success', groups: [] });
+  });
+
+  it('reuses the settled catalog in ordinary Machine model projections', async () => {
+    const fixture = await createManagedRunLaunchFixture();
+    try {
+      const credentials = { token: 'provider-picker-settled-catalog', encryption: null };
+      const catalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
+      vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+      setActiveAccountSettingsSnapshot({ ...fixture.snapshot, rawSettings: {},
+        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } });
+      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+          status: 'present', revision: 1, content: { t: 'plain', v: catalog },
+        } };
+        const history = emptyAccountSettingsHistoryCaptureResponse(path);
+        if (history) return history;
+        throw new Error('Unexpected picker HTTP boundary: ' + path);
+      });
+      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
+        modelSettingsMutation: unexpectedModelSettingsMutation });
+      const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, refreshPolicy: 'current_only' as const };
+      await expect(services.projectModels(request)).resolves.toMatchObject({ status: 'success', groups: [] });
+      await expect(services.projectModels(request)).resolves.toMatchObject({ status: 'success', groups: [] });
+      expect(get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections'))
+        .toHaveLength(0);
+    } finally { await fixture.cleanup(); }
+  });
+
+  it('projects observed membership for a selected custom upstream with native refs and only the adapter protocol', async () => {
+    const service = { pluginId: 'acme.managed-run', localId: 'accounts' };
+    const fixture = await createManagedRunLaunchFixture({ connectedAccounts: [{ purpose: 'custom-upstream', service: service.localId,
+      materializationKinds: ['httpHeaders'] }] });
+    try {
+      const base = createBrokerProviderRegistry();
+      const registry = { ...fixture.lease.registry, contributes: { ...fixture.lease.registry.contributes,
+        providersByContributionKey: new Map([...base.providersByContributionKey].map(([key, provider]) => {
+      const definition = ProviderContributionV1Schema.parse({ ...provider.definition,
+            compatibilityOverrides: [{ agentTargetKey: fixture.agentTargetKey, protocol: 'openai-responses', status: 'experimental',
+              reason: 'Explicit fixture compatibility review', evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } }],
+            connectedAccounts: [{ purpose: 'openai-upstream', service,
+              endpointTemplateIds: provider.definition.endpointTemplates.map(endpoint => endpoint.id),
+              catalogObservation: { agent: fixture.lease.registry.contributes.agentDefinitionsById.get(fixture.agentId)!.identity },
+              staticModels: [{ id: 'unentitled-static', name: 'Static compatibility model' }] }] });
+      return [key, { ...provider, definition, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: provider.identity, definition }) }];
+    })) } };
+      const unexpected = async (): Promise<never> => { throw new Error('No credential, mutation or gateway during catalog discovery'); };
+      const purposes = createConnectedAccountPurposeBindingOwner({
+        store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+        selectTarget: unexpected, materializeAccount: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+        resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Selected custom account' } : null,
+      });
+      let models = [{ id: 'observed-model', name: 'Observed model' }];
+      let source = 'dynamic';
+      let observations = 0;
+      let releaseFirstObservation!: () => void;
+      const firstObservation = new Promise<void>(resolve => { releaseFirstObservation = resolve; });
+      let snapshot = fixture.snapshot;
+      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
+        acquireRuntimeLease: async () => ({ ...fixture.lease, registry }), getAccountSettingsSnapshot: () => snapshot,
+        resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+        // Only the installed source capability transport is replaced. The real
+        // declared source, account selection, observer and adapter projection run.
+        invokeConnectedAccountNativeModels: async request => {
+          observations++;
+          if (observations === 1) await firstObservation;
+          expect(request.params).toMatchObject({ connectedServices: { v: 2, bindingsByServiceId: {
+            'acme.managed-run/accounts': { source: 'connected', profileId: 'selected-account' },
+          } } });
+          return { ok: true, result: { agentId: fixture.agentId, source, availableModels: models, supportsFreeform: false } };
+        }, modelSettingsMutation: unexpected,
+      });
+      const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2 as const, bindingsByServiceId: {
+          'acme.managed-run/accounts': { source: 'connected' as const, selection: 'profile' as const, profileId: 'selected-account' },
+        } } };
+      const pendingProjection = services.projectModels(request);
+      try {
+        await vi.waitFor(() => expect(observations).toBe(2));
+      } finally {
+        releaseFirstObservation();
+        await pendingProjection;
+      }
+      const result = await pendingProjection;
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') throw new Error('Expected native account projection');
+      const group = result.groups.find(group => group.rows.some(row =>
+        'providerConnectionId' in row.ref && row.ref.providerConnectionId === null));
+      expect(group?.rows).toMatchObject([{ confidence: 'probe', descriptor: { id: 'observed-model' },
+        compatibility: { confirmed: false },
+        application: { protocol: 'openai-responses' },
+        ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: null, modelId: 'observed-model' } }]);
+      expect(result.groups.some(group => group.rows.some(row => 'source' in row.ref
+        && row.ref.source === 'connected_account' && row.ref.modelId === 'observed-model'))).toBe(true);
+      expect(observations).toBe(2);
+      const row = group?.rows[0];
+      if (!group || !row) throw new Error('Expected the native source row');
+      const confirmedSettings = setProviderExperimentalConfirmationV1(DEFAULT_PROVIDER_SETTINGS_V1, {
+        connectionId: group.connectionId,
+        catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: group.connectionId,
+          connectedAccountTarget: group.connectedAccountTarget }),
+        agentTargetKey: fixture.agentTargetKey,
+        modelId: row.compatibility.result.status === 'experimental' && row.compatibility.result.confirmationScope.kind === 'connection'
+          ? null : row.descriptor.id,
+        compatibilityFingerprint: row.compatibility.compatibilityFingerprint, confirmedAt: 1,
+      });
+      snapshot = providerSnapshot(confirmedSettings);
+      expect(await services.projectModels(request)).toMatchObject({ status: 'success', groups: expect.arrayContaining([expect.objectContaining({ rows: expect.arrayContaining([expect.objectContaining({
+        ref: row.ref, compatibility: expect.objectContaining({ confirmed: true }),
+      })]) })]) });
+      const readySnapshot = snapshot;
+      snapshot = { ...readySnapshot, providerConnectionsCatalog: undefined };
+      expect(await services.projectModels(request)).toMatchObject({ status: 'success', groups: expect.arrayContaining([expect.objectContaining({ rows: expect.arrayContaining([expect.objectContaining({
+        ref: row.ref, compatibility: expect.objectContaining({ confirmed: false }),
+      })]) })]) });
+      snapshot = readySnapshot;
+      const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
+        callMachineAction: async input => input.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
+          ? services.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(input.request))
+          : { ok: false, error: { code: 'agent_startup_model_reconciliation_failed' } },
+      });
+      const actions = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+      const list = await actions.execute('agents.models.list', { machineId: fixture.machineId, agentId: fixture.agentId,
+        probe: { connectedServices: request.connectedServices } }, { surface: 'cli', authority: 'present_user' });
+      expect(list).toMatchObject({ ok: true, result: { source: 'dynamic', items: [{ id: 'observed-model' }] } });
+      models = [];
+      const empty = await services.projectModels(request);
+      expect(empty.status).toBe('success');
+      expect(empty.status === 'success' && empty.groups.every(group => group.catalogObserved && group.rows.length === 0)).toBe(true);
+      source = 'static';
+      models = [{ id: 'ambient-static', name: 'Ambient static' }];
+      const unavailable = await services.projectModels(request);
+      expect(unavailable).toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+    } finally { await fixture.cleanup(); }
+  });
   const unexpectedModelSettingsMutation = async (
     _intent: ProviderModelSettingsMutationIntent,
   ): Promise<never> => {
     throw new Error('Unexpected model-settings effect');
   };
 
-  it('projects an admitted Connected Pool source without personal Provider catalog reads and refuses withdrawn sources', async () => {
-    const fixture = await createManagedRunLaunchFixture();
+  it('observes through the installed source Agent without requiring the worker or borrowing ambient Account authority', async () => {
+    const service = { pluginId: 'acme.managed-run', localId: 'accounts' };
+    const fixture = await createManagedRunLaunchFixture({ connectedAccounts: [{ purpose: 'source-models', service: service.localId,
+      required: false, materializationKinds: ['httpHeaders'] }] });
     const base = createBrokerProviderRegistry();
     const registry = { ...fixture.lease.registry, contributes: { ...fixture.lease.registry.contributes,
-      providersByContributionKey: new Map([...base.providersByContributionKey].map(([key, provider]) => [key, {
-        ...provider, definition: ProviderContributionV1Schema.parse({ ...provider.definition,
-          managedRuntime: { ...provider.definition.managedRuntime, connectedAccounts: [{
+      providersByContributionKey: new Map([...base.providersByContributionKey].map(([key, provider]) => {
+      const definition = ProviderContributionV1Schema.parse({ ...provider.definition,
+          connectedAccounts: [{ purpose: 'openai-upstream', service, endpointTemplateIds: provider.definition.endpointTemplates.map(endpoint => endpoint.id),
+            catalogObservation: { agent: fixture.lease.registry.contributes.agentDefinitionsById.get(fixture.agentId)!.identity },
+            staticModels: [{ id: 'gpt-5.5', name: 'Static' }] }] });
+      return [key, { ...provider, definition, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: provider.identity, definition }) }];
+    })) } };
+    let current = true;
+    let targetReads = 0;
+    let nativeReads = 0;
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected mutation or delivery'); };
+    const purposes = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+      selectTarget: unavailable, materializeAccount: unavailable, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+      resolveTarget: async target => { targetReads++; return current && target.kind === 'account'
+        ? { account: target.account, displayName: 'Source' } : null; },
+    });
+    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
+      acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
+      resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+      getAccountSettingsSnapshot: (): never => { throw new Error('Source-only discovery must not read a personal catalog'); },
+      // The installed Machine/native probe is the boundary; source mapping,
+      // purpose admission, registry, projection and currentness remain real.
+      invokeConnectedAccountNativeModels: async request => {
+        nativeReads++;
+        expect(request).toMatchObject({ id: `cli.${fixture.agentId}`, method: 'probeModels', params: {
+          currentOnly: true, bypassCache: false,
+          connectedServices: { v: 2, bindingsByServiceId: { 'acme.managed-run/accounts': { source: 'connected', profileId: 'selected-source' } } },
+        } });
+        return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', observedAt: 1,
+          supportsFreeform: false, availableModels: [{ id: 'gpt-6.1-sol', name: 'Sol' }] } };
+      }, modelSettingsMutation: unavailable,
+    });
+    const request = { machineId: fixture.machineId, agentTargetKey: 'agent:external.worker/worker', sourceCatalog: true as const,
+      refreshPolicy: 'current_only' as const, connectedAccountTarget: { kind: 'account' as const, account: { service, accountId: 'selected-source' } } };
+    try {
+      const result = await services.projectModels(request);
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') throw new Error(result.error.code);
+      expect(result.groups).toHaveLength(3);
+      expect(result.groups.every(group => group.rows.length === 1 && group.rows[0]?.descriptor.id === 'gpt-6.1-sol'
+        && group.rows[0]?.confidence === 'probe')).toBe(true);
+      expect(nativeReads).toBe(1);
+      const beforeForeign = targetReads;
+      await expect(services.projectModels(request, undefined, { signal: new AbortController().signal, machineAdmission: {
+        actorAccountId: 'recipient', custodianAccountId: 'custodian', machineId: fixture.machineId,
+        installationId: 'installation', role: 'use', encryptionMode: 'plain',
+      } })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+      expect(targetReads).toBe(beforeForeign);
+      expect(nativeReads).toBe(1);
+      const scoped = await services.projectModelsForAccount(request, {
+        getAccountSettingsSnapshot: (): never => { throw new Error('No personal catalog'); }, resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
+        resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+        signal: new AbortController().signal, isCurrent: () => true,
+      });
+      expect(scoped).toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+      expect(nativeReads).toBe(1);
+      const source = await services.readSourceModelCatalogs({ machineId: fixture.machineId,
+        source: { v: 1, kind: 'connected_account', target: request.connectedAccountTarget, credentialIncarnation: 'source-incarnation' },
+        refreshPolicy: 'current_only' });
+      if (source.status !== 'success') throw new Error(source.error.code);
+      expect(source.catalogs).toHaveLength(3);
+      expect(source.catalogs.every(catalog => !('agentTargetKey' in catalog.application)
+        && catalog.rows[0]?.descriptor.id === 'gpt-6.1-sol' && catalog.rows[0]?.confidence === 'probe')).toBe(true);
+      expect(source.catalogs.map(catalog => catalog.sourceRevision)).toEqual(result.groups.map(group => group.sourceRevision));
+      expect(nativeReads).toBe(2);
+      current = false;
+      await expect(services.projectModels(request)).resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+      expect(await services.readSourceModelCatalogs({ machineId: fixture.machineId,
+        source: { v: 1, kind: 'connected_account', target: request.connectedAccountTarget, credentialIncarnation: 'source-incarnation' },
+        refreshPolicy: 'current_only' })).toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+      expect(nativeReads).toBe(2);
+    } finally { await fixture.cleanup(); }
+  });
+
+
+  it('reports a current Boat share as eligible without a Provider model family', async () => {
+    const fixture = await createManagedRunLaunchFixture();
+    let sourceAvailable = true;
+    const unexpected = async (): Promise<never> => { throw new Error('Eligibility must not materialize credentials or mutate bindings'); };
+    const { id: localId, authentication } = PluginConnectedAccountDescriptorContributionV2Schema.parse(
+      boatManifest.contributes.connectedAccountDescriptors?.[0],
+    );
+    const service = { pluginId: boatManifest.id, localId };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service, accountId: 'selected-source' }, status: 'connected',
+      authenticationModeId: authentication.defaultModeId, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      configurationReady: true, configurationRevision: null, scopes: [],
+    });
+    const resolveTarget = createPurposeTargetResolver({
+      available: true,
+      resolveService: async () => ({ service, authentication }),
+      listAccounts: async () => sourceAvailable ? [profile] : [],
+    });
+    const purposes = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+      selectTarget: unexpected, materializeAccount: unexpected, projectTargetAccounts: unexpected,
+      assertTargetAccountMaterializable: unexpected,
+      resolveTarget,
+    });
+    const registry = { ...fixture.lease.registry, contributes: { ...fixture.lease.registry.contributes,
+      providersByContributionKey: createBrokerProviderRegistry().providersByContributionKey } };
+    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      featureGate: { isEnabled: () => true },
+      getAccountSettingsSnapshot: (): never => { throw new Error('Action eligibility must not read the personal model catalog'); },
+      acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
+      resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+      observeConnectedAccountTargetAvailability: async (target, signal) => (await resolveTarget(target, signal, true)) !== null,
+      modelSettingsMutation: unexpected,
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: fixture.machineId, encryptionMode: 'plain', logger: () => {} });
+    registerMachineProviderRpcHandlers({ rpcHandlerManager: rpc, machineId: fixture.machineId,
+      featureGate: { isEnabled: () => true }, services: { ...services,
+        probe: (input, waiterLifetime) => services.probe(input, 'manual_refresh', waiterLifetime),
+        ...createRuntimeProviderConnectionServices({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
+          credentials: { token: 'custodian', encryption: null }, featureGate: { isEnabled: () => true },
+          runtimeSummary: services.summary }),
+        ...createLegacyProfileMigrationRpcServices({ credentials: { token: 'custodian', encryption: null } }),
+      } });
+    const source = { v: 1, kind: 'connected_account', target: { kind: 'account',
+      account: profile.ref },
+      credentialIncarnation: 'credential-1' };
+    const request = { machineId: fixture.machineId, teamId: 'team', resourceId: 'resource',
+      expectedResourceRevision: 1, source, scope: 'action_purpose',
+      purpose: { consumer: { pluginId: service.pluginId, localId: 'boat' }, purpose: 'cloud-api' } };
+    try {
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, request))
+        .resolves.toEqual({ status: 'eligible' });
+      const { purpose: _purpose, ...base } = request;
+      const sourceRequest = { ...base, scope: 'source_credential' };
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, sourceRequest))
+        .resolves.toEqual({ status: 'eligible' });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, { ...base, scope: 'source_any' }))
+        .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      sourceAvailable = false;
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, sourceRequest))
+        .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, request))
+        .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+    } finally { await fixture.cleanup(); }
+  });
+
+  it('keeps unobserved Connected Pool models diagnostic without personal catalog reads and refuses withdrawn sources', async () => {
+    // Shipped Codex accepts the broker's raw local capability
+    // header; use that declared transport rather than this fixture's bearer-only default.
+    const fixture = await createManagedRunLaunchFixture({ acceptedCredentialFormats: ['raw', 'bearer'] });
+    const base = createBrokerProviderRegistry();
+    const registry = { ...fixture.lease.registry, contributes: { ...fixture.lease.registry.contributes,
+      providersByContributionKey: new Map([...base.providersByContributionKey].map(([key, provider]) => {
+      const definition = ProviderContributionV1Schema.parse({ ...provider.definition,
+          connectedAccounts: [{
             purpose: 'openai-upstream', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
             endpointTemplateIds: ['cliproxyapi-openai-responses'], staticModels: [{ id: 'pool-model', name: 'Pool model' }],
-          }] },
-        }),
-      }])) } };
+          }],
+        });
+      return [key, { ...provider, definition, connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: provider.identity, definition }) }];
+    })) } };
     let sourceAvailable = true;
+    let borrowedMemberKey: string | null = null;
     const unexpected = async (): Promise<never> => { throw new Error('No credential or mutation effect during source projection'); };
     // Home target reads and the binding store are boundaries; purpose selection/currentness stay real.
     const purposes = createConnectedAccountPurposeBindingOwner({
       store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
       selectTarget: unexpected, materializeAccount: unexpected, projectTargetAccounts: unexpected,
       assertTargetAccountMaterializable: unexpected,
-      resolveTarget: async target => sourceAvailable && target.kind === 'group' ? {
-        account: { service: target.service, accountId: 'pool-account' }, displayName: 'Pool source',
-        group: { groupId: target.groupId, generation: 1 },
+      resolveTarget: async target => sourceAvailable ? {
+        account: target.kind === 'group' ? { service: target.service, accountId: 'pool-account' } : target.account,
+        displayName: 'Pool source',
+        ...(target.kind === 'group' ? { group: { groupId: target.groupId, generation: 1 } } : {}),
       } : null,
     });
     let snapshotReads = 0;
@@ -475,6 +1043,8 @@ describe('runtime provider model-management composition', () => {
       featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => { snapshotReads += 1; return null; },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+      readConnectedPoolBrokerSelection: async target => target.groupId === 'pool' && borrowedMemberKey
+        ? { borrowedMemberKey } : null,
       modelSettingsMutation: unexpectedModelSettingsMutation });
     const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No personal catalog HTTP read for Connected Pool source'));
     const rpc = new RpcHandlerManager({ scopePrefix: fixture.machineId, encryptionMode: 'plain', logger: () => {} });
@@ -499,15 +1069,70 @@ describe('runtime provider model-management composition', () => {
         target: request.connectedAccountTarget, poolIncarnation: 'pool-incarnation' }) };
     try {
       const response = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, request);
-      expect(response).toMatchObject({ status: 'success', groups: [{ rows: [{ ref: { modelId: 'pool-model' }, application }] }] });
+      expect(response, JSON.stringify(response)).toMatchObject({ status: 'success', groups: [{ rows: [{ ref: { modelId: 'pool-model' }, application }] }] });
       expect(admitTeamCredentialSourceModelRowsV1(response)).toMatchObject({ status: 'success', rows: [{
         row: { ref: { modelId: 'pool-model' }, application }, sourceRevision: expect.any(String),
       }] });
+      const mismatchedApplication = { ...application,
+        implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+        endpointTemplateId: 'openai-responses' };
+      const mismatch = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+        { ...request, application: mismatchedApplication });
+      expect(mismatch).toMatchObject({ status: 'error', error: { code: 'provider_incompatible_with_agent' } });
+      expect(admitTeamCredentialSourceModelRowsV1(mismatch)).toMatchObject({ status: 'unavailable', reason: 'incompatible' });
+      await expect(services.readSourceModelCatalogs({ machineId: fixture.machineId,
+        source: eligibilityRequest.source, application: mismatchedApplication, refreshPolicy: 'current_only',
+      })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_incompatible_with_agent' } });
+      for (const target of [request.connectedAccountTarget, { kind: 'account' as const,
+        account: { service: request.connectedAccountTarget.service, accountId: 'pool-account' } }]) {
+        const sourceResponse = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+          { ...request, connectedAccountTarget: target });
+        const admitted = admitTeamCredentialSourceModelRowsV1(sourceResponse);
+        if (admitted.status !== 'success' || !admitted.rows[0]) throw new Error('Expected current connected source row');
+        const produced = admitted.rows[0];
+        const teamModel = TeamCredentialProviderModelCatalogEntryV1Schema.parse({
+          selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
+            expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey: fixture.agentTargetKey,
+            modelId: produced.row.descriptor.id },
+          descriptor: produced.row.descriptor, application: produced.row.application, sourceFacts: produced.row.sourceFacts,
+          sourceRevision: produced.sourceRevision, availability: 'available',
+        });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+          id: 'resource', teamId: 'team', displayName: projectPrivateLabelForRecipientV1({
+            stored: sealPrivateLabelV1({ mode: 'plain',
+              binding: { entity: 'team_credential_resource', field: 'displayName', id: 'resource' }, value: 'Pool source' }),
+            recipientAccountId: 'requester',
+          }), resourceRevision: 1,
+          readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+          directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+          connectedServiceSelections: [], sourcePresentation: null, providerModels: [teamModel],
+        });
+        const reviewed = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, {
+          machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, teamCredentialResources: [resource], mode: 'management',
+        });
+        expect(reviewed).toMatchObject({ status: 'success', groups: [], teamCredentialResources: [{ providerModels: [{ compatibility: {
+          result: { status: 'experimental' }, confirmed: true,
+        } }] }] });
+      }
       expect(snapshotReads).toBe(0);
       expect(http).not.toHaveBeenCalled();
       const eligibility = await services.resolveTeamCredentialBrokerEligibility(eligibilityRequest);
       expect.soft(snapshotReads).toBe(0);
       expect(eligibility).toEqual({ status: 'eligible' });
+      const source = await services.readSourceModelCatalogs({ machineId: fixture.machineId,
+        source: eligibilityRequest.source, refreshPolicy: 'current_only' });
+      // Static family declarations remain diagnostic; they do not establish
+      // exact-account membership for source execution (802af67df4b).
+      expect(source).toEqual({ status: 'success', catalogs: [] });
+      const diagnostic = admitTeamCredentialSourceModelRowsV1(response);
+      if (diagnostic.status !== 'success' || !diagnostic.rows[0]) throw new Error('Expected diagnostic Pool model');
+      const produced = diagnostic.rows[0];
+      expect(produced.row).toMatchObject({ confidence: 'account_unverified', sources: { static: true, probe: false } });
+      const sourceEligibility = { machineId: fixture.machineId, teamId: 'team', resourceId: 'resource',
+        expectedResourceRevision: 1, source: eligibilityRequest.source, application: produced.row.application,
+        sourceRevision: produced.sourceRevision, modelId: produced.row.descriptor.id };
+      expect(await services.resolveTeamCredentialBrokerEligibility(sourceEligibility))
+        .toEqual({ status: 'unavailable', reason: 'application_unavailable' });
 
       let accountCurrent = true;
       const accountContext = {
@@ -533,6 +1158,21 @@ describe('runtime provider model-management composition', () => {
         .resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
       await expect(services.resolveTeamCredentialBrokerEligibility(eligibilityRequest))
         .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      await expect(services.resolveTeamCredentialBrokerEligibility(sourceEligibility))
+        .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      borrowedMemberKey = 'opaque-member';
+      const projectedBorrowedPool = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, request);
+      expect(admitTeamCredentialSourceModelRowsV1(projectedBorrowedPool)).toMatchObject({
+        status: 'success', rows: [{ row: { descriptor: { id: 'pool-model' }, confidence: 'verified_static' }, sourceRevision: expect.any(String) }],
+      });
+      expect(JSON.stringify(projectedBorrowedPool)).not.toContain('opaque-member');
+      await expect(services.readSourceModelCatalogs({ machineId: fixture.machineId,
+        source: eligibilityRequest.source, application, refreshPolicy: 'current_only',
+      })).resolves.toMatchObject({ status: 'success', catalogs: [{
+        borrowedEndpointUrl: 'http://127.0.0.1:8317/v1', rows: [{ descriptor: { id: 'pool-model' } }],
+      }] });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, { ...request, includeDirectMaterialization: true }))
+        .resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
       expect(snapshotReads).toBe(0);
       expect(http).not.toHaveBeenCalled();
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
@@ -730,7 +1370,7 @@ describe('runtime provider model-management composition', () => {
       kind: 'apiKey' as const, encryptionMode: 'plain' as const, revision: 1, materialStatus: 'ready' as const,
       storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
         content: { v: 1, name: 'Gateway key', kind: 'apiKey', value: 'gateway-secret' } }) };
-    const secretInspection = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [],
+    const secretInspection = createSavedSecretMaterializerV1({ resourceCatalogState: undefined, accountSettings: {}, settingsSecretsReadKeys: [],
       resources: [savedSecretResource] }).inspect(formatSharedSavedSecretRefV1(resourceId));
     if (secretInspection.status !== 'ready') throw new Error('Expected captured Provider resource');
     const observationAuthorizationFingerprint = createProviderObservationAuthorizationFingerprintV1({
@@ -816,6 +1456,7 @@ describe('runtime provider model-management composition', () => {
     let observedCatalog = splitProviderSettingsV1(settings).catalog;
     let observedRevision = 1;
     let catalogReadGate: Promise<void> | undefined;
+    let materialAvailability: 'ready' | 'missing' | 'forbidden' = 'ready';
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
@@ -827,6 +1468,11 @@ describe('runtime provider model-management composition', () => {
       }
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      if (path === '/v1/account/saved-secrets/resources/materials' && materialAvailability !== 'ready') {
+        return { status: 200, data: { resources: materialAvailability === 'missing' ? []
+          : materialResponse.data.resources.map(row => ({ ...row, storedContent: null,
+            entry: { ...row.entry, materialStatus: 'access_removed', capabilities: { ...row.entry.capabilities, use: false } } })) } };
+      }
       const history = emptyAccountSettingsHistoryCaptureResponse(path);
       return history ?? materialResponse;
     });
@@ -860,19 +1506,20 @@ describe('runtime provider model-management composition', () => {
 
     // Native discovery can reach this shared projection before its Agent has
     // been admitted. No Provider endpoint has been contacted in that case.
-    await expect(services.projectModels({ machineId: 'machine-a', agentTargetKey: 'agent:acme.missing/missing' }))
+    await expect(services.projectModels({ refreshPolicy: 'current_only', machineId: 'machine-a', agentTargetKey: 'agent:acme.missing/missing' }))
       .resolves.toMatchObject({ status: 'error', error: { code: 'agent_unavailable' } });
 
     if (custody === 'ambient') {
-      // A different client completed this row write; this daemon has no hint yet.
+      // A different client completes the write and the Account observer refreshes the projection.
       observedCatalog = { ...observedCatalog, connections: observedCatalog.connections.map(connection => ({
         ...connection, displayName: 'Current Gateway', displayNameMode: 'custom' as const,
       })) };
       observedRevision += 1;
+      await refreshDemandedActiveProviderConnectionsCatalog({ token });
     }
     // Observe real work; do not substitute the catalog owner or connection resolver.
     const nameCatalogReads = vi.spyOn(providerContributions, 'readProviderModelNameCatalog');
-    const result = await services.projectModels({ machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex' });
+    const result = await services.projectModels({ refreshPolicy: 'current_only', machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex' });
     expect(nameCatalogReads).toHaveBeenCalledTimes(1);
     if (custody === 'ambient') expect(result).toMatchObject({ status: 'success', groups: [
       expect.objectContaining({ connectionId, connectionName: 'Current Gateway' }),
@@ -893,7 +1540,7 @@ describe('runtime provider model-management composition', () => {
           },
           connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
         },
-        suppressedConnectedServiceIds: ['openai-codex'],
+        suppressedConnectedServiceIds: ['happier.agent.codex/openai-codex'],
         modelLoadAction: 'descriptor_absent',
         modelLoadPreflightPolicy: null,
         rows: [{
@@ -908,11 +1555,12 @@ describe('runtime provider model-management composition', () => {
     });
     if (result.status !== 'success') throw new Error('Expected model projection');
     expect(result.groups[0]?.rows[0]).not.toHaveProperty('requestPolicySupport');
-    const requestPolicyProjection = await services.projectModels({
+    const requestPolicyProjection = await services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a',
       agentTargetKey: 'agent:happier.agent.codex/codex',
       includeTeamCredentialRequestPolicySupport: true,
     });
+
     expect(requestPolicyProjection).toMatchObject({
       status: 'success',
       groups: [{
@@ -942,7 +1590,7 @@ describe('runtime provider model-management composition', () => {
     expect(result.groups[0]?.rows[0]?.descriptor.modelOptions
       ?.find(option => option.id === 'reasoning_effort')).toBeUndefined();
     agentDefinitionsById.set('codex', agentDefinition({ ...support, supportsReasoningEffort: true }));
-    const supportedEffortProjection = await services.projectModels({
+    const supportedEffortProjection = await services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex',
       includeTeamCredentialRequestPolicySupport: true,
     });
@@ -965,6 +1613,11 @@ describe('runtime provider model-management composition', () => {
       throw new Error('Expected Provider Connection source');
     }
     const teamProviderSource = parsedTeamProviderSource;
+    const sourceBrokerApplication = {
+      implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+      endpointTemplateId: 'cliproxyapi-openai-chat',
+      protocol: 'openai-chat' as const,
+    };
     await expect(services.resolveTeamCredentialResourceTestCandidate({
       machineId: 'machine-a',
       teamId: 'team-1',
@@ -973,21 +1626,14 @@ describe('runtime provider model-management composition', () => {
       source: teamProviderSource,
     })).resolves.toMatchObject({
       status: 'success',
-      application: {
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-        endpointTemplateId: 'cliproxyapi-openai-chat',
-        protocol: 'openai-chat',
-      },
+      application: sourceBrokerApplication,
       request: { route: 'chat_completions', pathAndQuery: '/v1/chat/completions' },
     });
     const brokerApplication = {
+      ...sourceBrokerApplication,
       agentTargetKey: 'agent:happier.agent.codex/codex',
-      implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-      endpointTemplateId: 'cliproxyapi-openai-chat',
-      protocol: 'openai-chat' as const,
     };
-    await expect(services.projectModels({
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a',
       agentTargetKey: brokerApplication.agentTargetKey,
       providerConnection: {
@@ -1005,7 +1651,7 @@ describe('runtime provider model-management composition', () => {
       endpointTemplateId: 'chat',
       protocol: 'openai-chat' as const,
     };
-    await expect(services.projectModels({
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a',
       agentTargetKey: directApplication.agentTargetKey,
       providerConnection: {
@@ -1039,6 +1685,22 @@ describe('runtime provider model-management composition', () => {
     if (canonicalProjection.status !== 'success' || !canonicalProjection.groups[0]?.sourceRevision) {
       throw new Error('Expected canonical broker source revision');
     }
+    const historicalFingerprint = resolved.record.legacyGrantFingerprints?.connectionSecurityFingerprint;
+    if (!historicalFingerprint) throw new Error('Expected the captured historical source projection');
+    const legacyFingerprint = ProviderConnectionSecurityFingerprintV1Schema.parse(historicalFingerprint);
+    const legacySource = { ...teamProviderSource, connectionSecurityFingerprint: legacyFingerprint };
+    for (const sourceCatalog of [false, true]) {
+      await expect(services.projectModels({ machineId: 'machine-a', agentTargetKey: canonicalBrokerApplication.agentTargetKey,
+        ...(sourceCatalog ? { sourceCatalog: true as const } : {}),
+        providerConnection: { connectionId, expectedConnectionSecurityFingerprint: legacyFingerprint },
+        application: canonicalBrokerApplication, refreshPolicy: 'current_only',
+      })).resolves.toMatchObject({ status: 'success', groups: [{
+        sourceAuthority: { connectionSecurityFingerprint: legacyFingerprint },
+        rows: [{ application: canonicalBrokerApplication }],
+      }] });
+    }
+    await expect(services.resolveTeamCredentialRequestPolicySupport({ machineId: 'machine-a', source: legacySource,
+      refreshPolicy: 'current_only' })).resolves.toMatchObject({ status: 'success', models: [{ application: sourceBrokerApplication }] });
     await expect(services.resolveTeamCredentialRequestPolicySupport({
       machineId: 'machine-a',
       source: teamProviderSource,
@@ -1046,7 +1708,7 @@ describe('runtime provider model-management composition', () => {
     })).resolves.toMatchObject({
       status: 'success',
       models: [{
-        application: canonicalBrokerApplication,
+        application: sourceBrokerApplication,
         sourceRevision: canonicalProjection.groups[0].sourceRevision,
         descriptor: { id: 'same-id', name: 'Provider Same', aliases: ['same-alias'] },
         model: { canonicalId: 'same-id', aliases: ['same-alias'] },
@@ -1073,11 +1735,29 @@ describe('runtime provider model-management composition', () => {
       protocol: 'openai-chat',
       credentialTransport: { destination: { kind: 'httpHeader' } },
     });
+    const sourceEligibility = {
+      machineId: 'machine-a', teamId: 'team-1', resourceId: 'resource-1',
+      expectedResourceRevision: 3, scope: 'source_any' as const, source: teamProviderSource,
+    };
+    await expect(services.resolveTeamCredentialBrokerEligibility(sourceEligibility))
+      .resolves.toEqual({ status: 'eligible' });
+    // The Provider and its fresh static model remain installed after the broker application is withdrawn.
+    currentLease = {
+      ...lease,
+      registry: {
+        ...executable,
+        contributes: { ...executable.contributes, providersByContributionKey: new Map([[contributionKey, contribution]]) },
+      },
+    };
+    await expect(services.readSourceModelCatalogs({ machineId: 'machine-a', source: teamProviderSource,
+      refreshPolicy: 'current_only' })).resolves.toEqual({ status: 'success', catalogs: [] });
+    await expect(services.resolveTeamCredentialBrokerEligibility(sourceEligibility))
+      .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
     // A prepared projection exists concurrently, but the held lease is the
     // operation's authority. The next operation observes that prepared lease.
     currentLease = preparedLease;
     nameCatalogReads.mockClear();
-    const nextResult = await services.projectModels({
+    const nextResult = await services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a',
       agentTargetKey: 'agent:happier.agent.codex/codex',
       includeTeamCredentialRequestPolicySupport: true,
@@ -1111,37 +1791,70 @@ describe('runtime provider model-management composition', () => {
       status: 'error',
       error: { code: 'provider_compatibility_unverified' },
     });
-    await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+    // Metadata projections keep their captured material. Await the explicit
+    // probe before later reads and cleanup observe its credential refresh.
+    await expect(services.probe({ connectionId, machineId: 'machine-a' }))
+      .resolves.toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalled();
 
     const selection = {
       v: 1 as const, updatedAt: 1,
       ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'same-id' },
     };
-    const authorization = resolveProviderSpawnAuthorization({
+    const authorization = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection, machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
       accountSettings: accountSettings.settings, savedSecretResources: accountSettings.savedSecretResources, providerSettings: settings,
       registry, dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]), lease,
-    });
+    }));
     if (!authorization.ok) throw new Error('Expected provider authorization');
+    const bindingRequest = { machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', selection,
+      launchBinding: authorization.authorization.sessionBindingMetadata };
+    const materialReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
+      new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials').length;
+    const warmReads = materialReads();
+    await expect(services.resolveBindingStatus(bindingRequest)).resolves.toEqual({ status: 'current' });
+    expect(materialReads()).toBe(warmReads);
+    const warmSnapshot = getActiveAccountSettingsSnapshot()!;
+    for (const savedSecretCatalogState of [undefined, 'ready'] as const) {
+      const before = materialReads();
+      resetActiveAccountSettingsSnapshotForTests();
+      setActiveAccountSettingsSnapshot({ ...warmSnapshot, savedSecretResources: [], savedSecretCatalogState });
+      await expect(services.resolveBindingStatus(bindingRequest)).resolves.toEqual({ status: 'current' });
+      expect(materialReads()).toBe(before + 1);
+      const reads = vi.mocked(axios.get).mock.calls.filter(([url]) =>
+        new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials');
+      expect(reads.at(-1)?.[1]).toMatchObject({ params: { resourceIds: [resourceId] } });
+    }
+    for (const unavailable of ['missing', 'forbidden'] as const) {
+      materialAvailability = unavailable;
+      resetActiveAccountSettingsSnapshotForTests();
+      setActiveAccountSettingsSnapshot({ ...warmSnapshot, savedSecretResources: [], savedSecretCatalogState: undefined });
+      await expect(services.resolveBindingStatus(bindingRequest)).resolves.toMatchObject({
+        status: 'incompatible', error: { code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden' },
+      });
+    }
+    materialAvailability = 'ready';
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot(warmSnapshot);
     if (custody === 'ambient') {
-      // Binding status shares the explicit read/probe budget, including Home
-      // admission. A Home read that ignores withdrawal cannot retain this RPC.
       let releaseCatalog!: () => void;
       catalogReadGate = new Promise<void>(resolve => { releaseCatalog = resolve; });
       vi.useFakeTimers();
+      const controller = new AbortController();
       const pending = services.resolveBindingStatus({ machineId: 'machine-a',
         agentTargetKey: 'agent:happier.agent.codex/codex', selection,
-        launchBinding: authorization.authorization.sessionBindingMetadata });
+        launchBinding: authorization.authorization.sessionBindingMetadata }, { signal: controller.signal });
       try {
         let settled = false;
-        void pending.then(() => { settled = true; });
-        await vi.advanceTimersByTimeAsync(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs + 1);
-        expect(settled).toBe(true);
-        await expect(pending).resolves.toMatchObject({ status: 'incompatible',
-          error: { code: 'provider_catalog_unavailable', retryable: true, action: 'retry' } });
+        void pending.then(() => { settled = true; }, () => { settled = true; });
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect(settled).toBe(false);
+        const cancelled = expect(pending).rejects.toMatchObject({ reason: 'cancelled' });
+        controller.abort();
+        await cancelled;
         releaseCatalog();
       } finally {
-        releaseCatalog(); catalogReadGate = undefined; await pending; vi.useRealTimers();
+        releaseCatalog(); catalogReadGate = undefined; await pending.catch(() => {}); vi.useRealTimers();
         // Drain the deliberately unabortable transport before exercising recovery.
         await refreshActiveProviderConnectionsCatalog({ credentials: { token, encryption: null } });
       }
@@ -1166,7 +1879,7 @@ describe('runtime provider model-management composition', () => {
       updatedAt: 1,
       ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId },
     });
-    const authorizePreviouslyCurrentProbe = (modelId: string) => resolveProviderSpawnAuthorization({
+    const authorizePreviouslyCurrentProbe = (modelId: string) => resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: probeSelection(modelId),
       machineId: 'machine-a',
       agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -1177,8 +1890,8 @@ describe('runtime provider model-management composition', () => {
       dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]),
       lease,
       runtimeModelDescriptor: { id: modelId, name: modelId },
-    });
-    const currentProbeAuthorization = resolveProviderProbeAuthorization({
+    }));
+    const currentProbeAuthorization = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
       request: {
         connectionId,
         machineId: 'machine-a',
@@ -1193,7 +1906,7 @@ describe('runtime provider model-management composition', () => {
       providerSettings: settings,
       registry,
       dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]),
-    });
+    }));
     if (!currentProbeAuthorization.ok) {
       throw new Error('Expected current probe authorization');
     }
@@ -1229,7 +1942,7 @@ describe('runtime provider model-management composition', () => {
       error: { code: 'provider_model_not_found', action: 'choose_model' },
     });
 
-    await expect(services.projectModels({
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a',
       agentTargetKey: 'agent:happier.agent.codex/codex',
       currentSelection: {
@@ -1261,7 +1974,7 @@ describe('runtime provider model-management composition', () => {
       providerConnectionId: connectionId,
       modelId: 'vendor/freeform-only',
     };
-    const freeformProjection = await services.projectModels({
+    const freeformProjection = await services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', currentSelection: freeformSelection,
     });
     expect(freeformProjection).toMatchObject({ status: 'success', currentSelectionRecovery: null });
@@ -1270,7 +1983,7 @@ describe('runtime provider model-management composition', () => {
       .toContain('vendor/freeform-only');
     // The same selection under an Agent that refuses freeform ids stays missing.
     agentDefinitionsById.set('codex', agentDefinition(support));
-    await expect(services.projectModels({
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', currentSelection: freeformSelection,
     })).resolves.toMatchObject({
       status: 'success',
@@ -1293,7 +2006,7 @@ describe('runtime provider model-management composition', () => {
         ...settings,
         accountGrants: [],
       }), 2);
-    await expect(services.projectModels({
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', currentSelection: selection.ref,
     })).resolves.toMatchObject({
       status: 'success',
@@ -1310,8 +2023,23 @@ describe('runtime provider model-management composition', () => {
     registry.providersByContributionKey.set(contributionKey, contribution);
     publishProviderSettings(settings, 3);
 
+    const sourceRequest = { machineId: 'machine-a', agentTargetKey: brokerApplication.agentTargetKey,
+      providerConnection: { connectionId, expectedConnectionSecurityFingerprint: teamProviderSource.connectionSecurityFingerprint },
+      application: brokerApplication, refreshPolicy: 'current_only' as const };
+    const beforeRename = await services.projectModels(sourceRequest);
+    if (beforeRename.status !== 'success' || !beforeRename.groups[0]?.sourceRevision) throw new Error('Expected source before rename');
+    publishProviderSettings(ProviderSettingsV1Schema.parse({ ...settings,
+      connections: settings.connections.map(connection => connection.id === connectionId
+        ? { ...connection, revision: connection.revision + 1, displayName: 'Renamed source', displayNameMode: 'custom' }
+        : connection),
+    }), 4);
+    const afterRename = await services.projectModels(sourceRequest);
+    expect(afterRename).toMatchObject({ status: 'success', groups: [expect.objectContaining({
+      connectionName: 'Renamed source', sourceRevision: beforeRename.groups[0].sourceRevision,
+    })] });
+
     registry.providersByContributionKey.delete(contributionKey);
-    await expect(services.projectModels({
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', currentSelection: selection.ref,
     })).resolves.toMatchObject({
       status: 'success',
@@ -1327,8 +2055,8 @@ describe('runtime provider model-management composition', () => {
         connectionTombstones: [{
           v: 1, id: connectionId, contributionKey, lastDisplayName: 'Gateway', deletedAt: 3,
         }],
-      }), 4);
-    await expect(services.projectModels({
+      }), 5);
+    await expect(services.projectModels({ refreshPolicy: 'current_only',
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', currentSelection: selection.ref,
     })).resolves.toMatchObject({
       status: 'success',
@@ -1476,7 +2204,7 @@ describe('runtime provider model-management composition', () => {
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }),
       getAccountSettingsSnapshot: (() => { const snapshot = providerSnapshot(settings); return () => snapshot; })(),
       featureGate: { isEnabled: () => true },
-      modelSettingsMutation: unexpectedModelSettingsMutation,
+      modelSettingsMutation: async () => ({ status: 'success', action: 'confirmExperimental' }),
     });
 
     // Pool fanout is observation-only: it must neither await nor schedule a
@@ -1502,6 +2230,32 @@ describe('runtime provider model-management composition', () => {
     if (projection.status !== 'success') throw new Error('Expected model projection');
     expect(projection.groups.flatMap((group) => group.rows).map((row) => row.ref.modelId))
       .toEqual(['cold-model']);
+
+    const group = projection.groups[0]!;
+    const offered = group.rows[0]!;
+    const compatibility = offered.compatibility.result;
+    if (compatibility.status !== 'experimental') throw new Error('Expected experimental compatibility');
+    const confirmRequest = {
+      action: 'confirmExperimental' as const,
+      machineId: 'machine-a',
+      agentTargetKey: projection.agentTargetKey,
+      connectionId: group.connectionId,
+      expectedConnectionRevision: group.connectionRevision,
+      modelId: compatibility.confirmationScope.kind === 'model' ? offered.ref.modelId : null,
+      compatibilityFingerprint: offered.compatibility.compatibilityFingerprint,
+    };
+    // The confirmation may outlive the Machine's offer. It validates what is
+    // still available and leaves active discovery to Test or the picker.
+    await runtimeStore.update(() => state);
+    expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({
+      status: 'error', error: { code: 'provider_compatibility_unverified' },
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(await services.probe({ machineId: 'machine-a', connectionId: group.connectionId }))
+      .toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalledTimes(2);
 
     // A fresh observation is reusable without starting another probe. This is
     // also the default read used by an automatic chosen-hub launch.
@@ -1629,11 +2383,8 @@ describe('runtime provider model-management composition', () => {
 
   });
 
-  it('submits picker demand to the sole scheduler and retains no tail the scheduler refused', async () => {
-    // The sole probe scheduler admits four active operations and queues 64 more
-    // by default, so exactly one of these legal connections must be refused.
-    const schedulerAdmittedCapacity = PROVIDER_PROBE_DEFAULT_MAX_CONCURRENT_OPERATIONS + 64;
-    const connectionCount = schedulerAdmittedCapacity + 1;
+  it('submits all picker source demand without a local scheduler ceiling', async () => {
+    const connectionCount = 69;
     const registry = { providersByContributionKey: new Map() };
     const base = ProviderSettingsV1Schema.parse({
       ...DEFAULT_PROVIDER_SETTINGS_V1,
@@ -1689,7 +2440,8 @@ describe('runtime provider model-management composition', () => {
     });
     const dnsEvidenceByEndpointUrl = new Map<string, readonly string[]>(
       base.connections.flatMap((connection) => connection.source.kind === 'custom'
-        ? connection.source.template.endpointTemplates.map((endpoint) => [endpoint.baseUrl, ['1.1.1.1']] as const)
+        ? connection.source.template.endpointTemplates.flatMap((endpoint) => endpoint.baseUrl === undefined
+          ? [] : [[endpoint.baseUrl, ['1.1.1.1']] as const])
         : []),
     );
     const settings = ProviderSettingsV1Schema.parse({
@@ -1795,11 +2547,8 @@ describe('runtime provider model-management composition', () => {
         machineId: 'machine-a',
         agentTargetKey: 'agent:happier.agent.codex/codex',
       });
-      // Every identity is submitted immediately, so the sole scheduler holds
-      // its four active operations and queues its pending maximum while the
-      // transport is blocked. One identity is beyond both and is refused.
       await vi.waitFor(
-        () => expect(releases.length).toBe(4),
+        () => expect(releases.length).toBe(connectionCount),
         { timeout: 5_000 },
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1810,21 +2559,12 @@ describe('runtime provider model-management composition', () => {
       await expect(projection).resolves.toMatchObject({ status: 'success', groups: expect.any(Array) });
       expect(lease.release).toHaveBeenCalledTimes(1);
       await vi.waitFor(
-        () => expect(catalogHosts.size).toBe(schedulerAdmittedCapacity),
+        () => expect(catalogHosts.size).toBe(connectionCount),
         { timeout: 5_000 },
       );
-      // A consumer-side queue would keep feeding the refused tail once the
-      // scheduler drained; the sole scheduler must leave it for a later read.
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(catalogHosts.size).toBe(schedulerAdmittedCapacity);
-      expect(schedulerAdmittedCapacity).toBeLessThan(connectionCount);
-      // DNS belongs to the immutable picker operation: each unique hostname is
-      // resolved once and the same evidence is reused after cold demand.
-      const resolvedHostnames = resolveAddresses.mock.calls.map(([hostname]) => hostname);
-      const duplicateHostnames = resolvedHostnames.filter((hostname, index) =>
-        resolvedHostnames.indexOf(hostname) !== index);
-      expect(duplicateHostnames).toEqual([]);
-      expect(resolveAddresses).toHaveBeenCalledTimes(connectionCount * 2);
+      // Tagged destination consent needs no admission DNS. Actual HTTP
+      // requests still resolve their own destinations through the client.
+      expect(resolveAddresses).not.toHaveBeenCalled();
     } finally {
       releaseAll = true;
       for (const release of releases.splice(0)) release();

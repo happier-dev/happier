@@ -14,6 +14,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
 import type { machineLiveStreamRelayHandler } from './machineLiveStreamRelayHandler';
 import { TEST_MACHINE_INSTALLATION_ID } from '../testkit/machineAdmissionPersistenceBoundary';
+import type { MachineLiveStreamControlV1, MachineLiveStreamFrameV1 as CaptureFrame } from '@happier-dev/protocol';
 
 vi.mock('@/storage/db', async () => {
   const { createMachineAdmissionPersistenceBoundary } = await import('../testkit/machineAdmissionPersistenceBoundary');
@@ -198,6 +199,85 @@ describe('machineLiveStreamRelayHandler observability', () => {
     }
   });
 
+  it('replenishes image credit and keeps the newest picture under slow-consumer log floods', async () => {
+    const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
+    const source = createFakeSocket({ id: 'metadata-source' });
+    source.data = { clientType: 'machine-scoped', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID,
+      machineId: 'machine-source' };
+    const viewer = createFakeSocket({ id: 'metadata-viewer' });
+    viewer.data = { clientType: 'machine-scoped', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID,
+      machineId: 'machine-target' };
+    const emitted: MachineLiveStreamFrameV1[] = [];
+    const caps = liveStreamCaps({ maxFramesPerSecond: 12, maxTotalBytes: 128_000_000, maxBitrateBps: 64_000_000 });
+    const context = { io: { to: () => ({ emit: (_event: string, raw: unknown) => {
+      const envelope = raw as { message: { kind: string; frame?: MachineLiveStreamFrameV1 } };
+      if (envelope.message.kind === 'frame' && envelope.message.frame) emitted.push(envelope.message.frame);
+    } }) }, resolveAccountEncryptionMode: async (): Promise<'plain'> => 'plain',
+      serverRoutedLiveStreamEnabled: true, relayWindowFrames: 1, relayWindowBytes: caps.maxFrameBytes, relayCaps: { ...relayCaps, ...caps }, relayAuthorizationTrustRoots, nowMs: () => 1_000 };
+    machineLiveStreamRelayHandler('user-1', source as unknown as LiveStreamRelaySocket, context);
+    machineLiveStreamRelayHandler('user-1', viewer as unknown as LiveStreamRelaySocket, context);
+    const send = getSocketHandler(source, MACHINE_LIVE_STREAM_SOCKET_EVENT);
+    const receive = getSocketHandler(viewer, MACHINE_LIVE_STREAM_SOCKET_EVENT);
+    const envelope = (message: unknown) => ({ v: 1, sourceMachineId: 'machine-source', targetMachineId: 'machine-target', message });
+    try {
+      await send(startMessage('stream_1', undefined, caps));
+      await send(envelope({ kind: 'frame', frame: frame({ sequence: 1 }) }));
+      expect(emitted.map(value => value.sequence)).toEqual([1]);
+      // Captured phone order: metadata is still delivered while the image ACK
+      // travels back to Home. It must not make that acknowledgement stale.
+      await send(envelope({ kind: 'frame', frame: frame({ sequence: 2, payloadKind: 'metadata' }) }));
+      await send(envelope({ kind: 'frame', frame: frame({ sequence: 3 }) }));
+      expect(emitted.map(value => value.sequence)).toEqual([1, 2]);
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 2 } }));
+      expect(emitted.map(value => value.sequence)).toEqual([1, 2, 3]);
+      await send(envelope({ kind: 'frame', frame: frame({ sequence: 4, payloadKind: 'metadata' }) }));
+      await send(envelope({ kind: 'frame', frame: frame({ sequence: 5 }) }));
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 3 } }));
+      // ACK3 consumes metadata2, but image3 is still in flight. It cannot
+      // grant a second image window just because another log was consumed.
+      expect(emitted.map(value => value.sequence)).toEqual([1, 2, 3, 4]);
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 4 } }));
+      expect(emitted.map(value => value.sequence)).toEqual([1, 2, 3, 4, 5]);
+      // One observed second of log traffic, without consumption, must not
+      // create an unbounded native decrypt backlog. Use the admitted byte window.
+      for (let sequence = 6; sequence < 306; sequence += 1) {
+        await send(envelope({ kind: 'frame', frame: frame({ sequence, payloadKind: 'metadata', payloadSizeBytes: 1030 }) }));
+      }
+      const sentBytes = () => emitted.filter(value => value.sequence >= 4).reduce((sum, value) => sum + value.payloadSizeBytes, 0);
+      expect(sentBytes()).toBeLessThanOrEqual(caps.maxFrameBytes);
+      const sentBeforeDuplicateAck = emitted.length;
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 4 } }));
+      expect(emitted).toHaveLength(sentBeforeDuplicateAck);
+      await send(envelope({ kind: 'frame', frame: frame({ sequence: 306 }) }));
+      // A consuming viewer releases bytes and receives the retained newest log
+      // plus the next picture, rather than being starved by steady metadata.
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: emitted.at(-1)!.sequence + 1 } }));
+      expect(emitted.slice(-2).map(value => [value.sequence, value.payloadKind])).toEqual([[305, 'metadata'], [306, 'image_keyframe']]);
+      // Regressing behind an already accepted ACK remains stale.
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 2 } }));
+      expect(viewer.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR,
+        expect.objectContaining({ error: 'stale_live_stream_ack' }));
+
+      await receive(envelope({ kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'stop' } }));
+      await send(startMessage('stream_1', undefined, caps));
+      emitted.length = 0;
+      // The producer owns this regression harness; Home owns this real relay transport.
+      const { expectNewestPictureUnderLogFlood } = await import(new URL('../../../../../cli/src/daemon/devices/simulator/capture/logs.slowViewer.testkit.ts', import.meta.url).href);
+      await expectNewestPictureUnderLogFlood({
+        caps,
+        sendFrame: (offered: CaptureFrame) => {
+          const { payloadBase64, ...header } = offered;
+          return send(envelope({ kind: 'frame', frame: { ...header, payload: { t: 'plain', v: payloadBase64 } } }));
+        },
+        consumeAck: (control: MachineLiveStreamControlV1) => Promise.resolve(receive(envelope({ kind: 'control', control }))),
+        readDelivered: () => emitted,
+      });
+    } finally {
+      await getSocketHandler(source, 'disconnect')();
+      await getSocketHandler(viewer, 'disconnect')();
+    }
+  });
+
   it('refuses an invalid receipt before reading its routing data', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
     const socket = createFakeSocket({ emit: vi.fn(), id: 'invalid-receipt-source' });
@@ -372,17 +452,22 @@ describe('machineLiveStreamRelayHandler observability', () => {
     socket.data = { clientType: 'machine-scoped', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID,
  machineId: 'machine-source' };
 
-    machineLiveStreamRelayHandler('user-1', socket as unknown as LiveStreamRelaySocket, {
+    const ctx = {
       io: { to: vi.fn(() => ({ emit: vi.fn() })) },
-      resolveAccountEncryptionMode: async () => 'plain',
+      resolveAccountEncryptionMode: async (): Promise<'plain'> => 'plain',
       serverRoutedLiveStreamEnabled: true,
       relayCaps,
       relayAuthorizationTrustRoots,
       relayWindowFrames: 4,
       relayWindowBytes: 1_000,
       nowMs: () => 1_000,
-      observability: { emit: (event) => emitted.push(event) },
-    });
+      observability: { emit: (event: PeerMediationObservabilityEventV1) => emitted.push(event) },
+    };
+    machineLiveStreamRelayHandler('user-1', socket as unknown as LiveStreamRelaySocket, ctx);
+    const viewer = createFakeSocket({ id: 'budget-viewer' });
+    viewer.data = { clientType: 'machine-scoped', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID,
+      machineId: 'machine-target' };
+    machineLiveStreamRelayHandler('user-1', viewer as unknown as LiveStreamRelaySocket, ctx);
 
     const handler = getSocketHandler(socket, MACHINE_LIVE_STREAM_SOCKET_EVENT);
     await handler(startMessage());
@@ -393,12 +478,16 @@ describe('machineLiveStreamRelayHandler observability', () => {
       targetMachineId: 'machine-target',
       message: { kind: 'frame', frame: frame({ sequence: 1, payloadSizeBytes: 4 }) },
     });
-    // Second frame (5 bytes) breaches the 8-byte total cap and closes the stream.
+    // Second frame waits for ACK credit; C-SR10 decides total bytes at forwarding.
     await handler({
       v: 1,
       sourceMachineId: 'machine-source',
       targetMachineId: 'machine-target',
       message: { kind: 'frame', frame: frame({ sequence: 2, payloadSizeBytes: 5 }) },
+    });
+    await getSocketHandler(viewer, MACHINE_LIVE_STREAM_SOCKET_EVENT)({
+      v: 1, sourceMachineId: 'machine-source', targetMachineId: 'machine-target',
+      message: { kind: 'control', control: { v: 1, streamId: 'stream_1', kind: 'ack', nextSequence: 2, windowFrames: 1 } },
     });
 
     const capEvent = liveStreamEvents(emitted).find((event) => event.kind === 'cap.exceeded');

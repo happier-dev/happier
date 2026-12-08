@@ -4,12 +4,20 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   teamsEnabled: 'HAPPIER_FEATURE_TEAMS__ENABLED',
   teamsCredentialResourcesEnabled: 'HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED',
   teamsCredentialResourcesExternalApiEnabled: 'HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES_EXTERNAL_API__ENABLED',
-  automationsEnabled: 'HAPPIER_FEATURE_AUTOMATIONS__ENABLED',
   workflowsEnabled: 'HAPPIER_FEATURE_WORKFLOWS__ENABLED',
+  deploymentsEnabled: 'HAPPIER_FEATURE_DEPLOYMENTS__ENABLED',
+  botsEnabled: 'HAPPIER_FEATURE_BOTS__ENABLED',
 
   artifactRevisionRetentionCount: 'HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT',
   artifactDocumentLimitBytes: 'HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES',
+  plansEnabled: 'HAPPIER_FEATURE_PLANS__ENABLED',
+  supporterEnabled: 'HAPPIER_FEATURE_SUPPORTER__ENABLED',
+  plansConfig: 'HAPPIER_PLANS__CONFIG',
+  plansOverrides: 'HAPPIER_PLANS__OVERRIDES',
+  sessionPinsMax: 'HAPPIER_SESSION_PINS__MAX',
+  teamsMaxMembers: 'HAPPIER_TEAMS__MAX_MEMBERS',
   artifactAccountLimitBytes: 'HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES',
+  communityIndexEnabled: 'HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED',
 
   bugReportsEnabled: 'HAPPIER_FEATURE_BUG_REPORTS__ENABLED',
   bugReportsProviderUrl: 'HAPPIER_FEATURE_BUG_REPORTS__PROVIDER_URL',
@@ -20,7 +28,6 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   bugReportsContextWindowMs: 'HAPPIER_FEATURE_BUG_REPORTS__CONTEXT_WINDOW_MS',
 
   voiceEnabled: 'HAPPIER_FEATURE_VOICE__ENABLED',
-  voiceRequireSubscription: 'HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION',
 
   connectedServicesQuotasEnabled: 'HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED',
   connectedServicesAccountGroupsEnabled: 'HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED',
@@ -42,6 +49,7 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   sessionsHandoffEnabled: 'HAPPIER_FEATURE_SESSIONS_HANDOFF__ENABLED',
   sessionsEphemeralRunnerEnabled: 'HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED',
   sessionsAgentSwitchingEnabled: 'HAPPIER_FEATURE_SESSIONS_AGENT_SWITCHING__ENABLED',
+  sessionsCodeModeEnabled: 'HAPPIER_FEATURE_SESSIONS_CODE_MODE__ENABLED',
   sessionsDraftsEnabled: 'HAPPIER_FEATURE_SESSIONS_DRAFTS__ENABLED',
   sessionsFilteredListingEnabled: 'HAPPIER_FEATURE_SESSIONS_FILTERED_LISTING__ENABLED',
   sessionsBoardEnabled: 'HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED',
@@ -74,6 +82,12 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   machinesTunnelServerRoutedMaxConcurrentSubstreams:
     'HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_CONCURRENT_SUBSTREAMS',
   machinesTunnelAllowedPorts: 'HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS',
+
+  happierCloudRecommendSignInEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_RECOMMEND_SIGN_IN__ENABLED',
+  happierCloudPublishToCommunityEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED',
+  happierCloudHostLinksEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED',
+  happierCloudSuggestEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_SUGGEST__ENABLED',
+  happierCloudBuiltInContentServicesEnabled: 'HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED',
 
   // Server-represented local-services settings. Preview availability also depends on
   // the canonical transport, origin, authorization and signing prerequisites.
@@ -130,6 +144,7 @@ export const FEATURE_ENV_KEYS = Object.freeze({
   // install/enable/trust/runtime derivation (5.1/5.2) governs actual availability.
   pluginsEnabled: 'HAPPIER_FEATURE_PLUGINS__ENABLED',
   pluginsWebhooksEnabled: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED',
+  pluginsGithubChannelsAppEnabled: 'HAPPIER_FEATURE_PLUGINS_GITHUB_CHANNELS_APP__ENABLED',
   pluginsWebhooksProcessMaxRequests: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__PROCESS_MAX_REQUESTS',
   pluginsWebhooksProcessMaxWorkingBytes: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__PROCESS_MAX_WORKING_BYTES',
   pluginsWebhooksRouteRatePerMinute: 'HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_RATE_PER_MINUTE',

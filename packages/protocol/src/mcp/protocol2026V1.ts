@@ -1,0 +1,249 @@
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { z } from '../zodRuntimePolicy.js';
+
+function mcpMethodLiteral<T extends string>(method: T) {
+  // `@modelcontextprotocol/sdk` 1.x reads `.value` on Zod v4 method literal schemas;
+  // `zod/mini` stores literal values in `_zod.def.values` without a `.value` getter.
+  return Object.assign(z.literal(method), { value: method });
+}
+
+export const MCP_PROTOCOL_VERSION_2025_11_25 = '2025-11-25' as const;
+export const MCP_PROTOCOL_VERSION_2026_07_28 = '2026-07-28' as const;
+
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
+  MCP_PROTOCOL_VERSION_2026_07_28,
+  MCP_PROTOCOL_VERSION_2025_11_25,
+] as const;
+
+export type McpProtocolVersion = (typeof SUPPORTED_MCP_PROTOCOL_VERSIONS)[number];
+
+export function isMcpProtocol2026OrNewer(version?: string | null): boolean {
+  if (!version) return false;
+  return version.trim() >= MCP_PROTOCOL_VERSION_2026_07_28;
+}
+
+export function negotiateMcpProtocolVersion(requested?: string | null): McpProtocolVersion {
+  const normalized = requested?.trim();
+  if (!normalized) return MCP_PROTOCOL_VERSION_2025_11_25;
+  if (normalized === MCP_PROTOCOL_VERSION_2026_07_28 || isMcpProtocol2026OrNewer(normalized)) {
+    return MCP_PROTOCOL_VERSION_2026_07_28;
+  }
+  return MCP_PROTOCOL_VERSION_2025_11_25;
+}
+
+// ---------------------------------------------------------------------------
+// MCP 2026-07-28 stateless discovery (`server/discover`)
+// ---------------------------------------------------------------------------
+
+export const McpServerDiscoverRequestSchema = z.object({
+  method: mcpMethodLiteral('server/discover'),
+  params: z.optional(z.record(z.string(), z.unknown())),
+});
+
+export const McpServerDiscoverResultSchema = z.object({
+  protocolVersion: z.string().check(z.minLength(1)),
+  capabilities: z.record(z.string(), z.unknown()),
+  serverInfo: z.object({
+    name: z.string(),
+    version: z.string(),
+    title: z.optional(z.string()),
+  }),
+  instructions: z.optional(z.string()),
+});
+
+export type McpServerDiscoverResult = z.infer<typeof McpServerDiscoverResultSchema>;
+
+// ---------------------------------------------------------------------------
+// MCP 2026-07-28 subscriptions (`subscriptions/listen`, `subscriptions/unlisten`)
+// ---------------------------------------------------------------------------
+
+export const McpSubscriptionsListenRequestSchema = z.object({
+  method: mcpMethodLiteral('subscriptions/listen'),
+  params: z.object({
+    uri: z.string().check(z.minLength(1)),
+  }),
+});
+
+export const McpSubscriptionsUnlistenRequestSchema = z.object({
+  method: mcpMethodLiteral('subscriptions/unlisten'),
+  params: z.object({
+    uri: z.string().check(z.minLength(1)),
+  }),
+});
+
+export const McpSubscriptionUpdatedNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/subscriptions/updated'),
+  params: z.object({
+    uri: z.string().check(z.minLength(1)),
+  }),
+});
+
+// ---------------------------------------------------------------------------
+// SEP-3415 Inbound MCP Events (`io.modelcontextprotocol/events`)
+// ---------------------------------------------------------------------------
+
+export const MCP_EVENTS_EXTENSION_ID = 'io.modelcontextprotocol/events' as const;
+
+export const McpEventDeliveryModeV1Schema = z.enum(['stream', 'poll', 'webhook']);
+export type McpEventDeliveryModeV1 = z.infer<typeof McpEventDeliveryModeV1Schema>;
+
+export const McpEventDefinitionV1Schema = z.object({
+  name: z.string().check(z.minLength(1)),
+  description: z.optional(z.string()),
+  inputSchema: z.optional(z.record(z.string(), z.unknown())),
+  payloadSchema: z.optional(z.record(z.string(), z.unknown())),
+  deliveryModes: z.optional(z.array(McpEventDeliveryModeV1Schema)),
+});
+export type McpEventDefinitionV1 = z.infer<typeof McpEventDefinitionV1Schema>;
+
+export const McpEventsListRequestSchema = z.object({
+  method: mcpMethodLiteral('events/list'),
+  params: z.optional(z.object({
+    cursor: z.optional(z.string()),
+  })),
+});
+
+export const McpEventsListResultSchema = z.object({
+  events: z.array(McpEventDefinitionV1Schema),
+  nextCursor: z.optional(z.string()),
+});
+export type McpEventsListResult = z.infer<typeof McpEventsListResultSchema>;
+
+export const McpEventEnvelopeV1Schema = z.object({
+  eventId: z.string().check(z.minLength(1)),
+  name: z.string().check(z.minLength(1)),
+  timestamp: z.string().check(z.minLength(1)),
+  data: z.unknown(),
+  cursor: z.optional(z.nullable(z.string())),
+});
+export type McpEventEnvelopeV1 = z.infer<typeof McpEventEnvelopeV1Schema>;
+
+export const McpEventsStreamRequestSchema = z.object({
+  method: mcpMethodLiteral('events/stream'),
+  params: z.object({
+    event: z.string().check(z.minLength(1)),
+    input: z.optional(z.record(z.string(), z.unknown())),
+    cursor: z.optional(z.nullable(z.string())),
+  }),
+});
+
+export const McpEventsPollRequestSchema = z.object({
+  method: mcpMethodLiteral('events/poll'),
+  params: z.object({
+    event: z.string().check(z.minLength(1)),
+    input: z.optional(z.record(z.string(), z.unknown())),
+    cursor: z.optional(z.nullable(z.string())),
+    limit: z.optional(z.number()),
+  }),
+});
+
+export const McpEventsPollResultSchema = z.object({
+  events: z.array(McpEventEnvelopeV1Schema),
+  cursor: z.optional(z.nullable(z.string())),
+  truncated: z.optional(z.boolean()),
+  hasMore: z.optional(z.boolean()),
+});
+export type McpEventsPollResult = z.infer<typeof McpEventsPollResultSchema>;
+
+export const McpEventsSubscribeRequestSchema = z.object({
+  method: mcpMethodLiteral('events/subscribe'),
+  params: z.object({
+    event: z.string().check(z.minLength(1)),
+    input: z.optional(z.record(z.string(), z.unknown())),
+    callbackUrl: z.string().check(z.url()),
+    signingSecret: z.string().check(z.minLength(1)),
+    ttlSeconds: z.optional(z.number()),
+  }),
+});
+
+export const McpEventsSubscribeResultSchema = z.object({
+  subscriptionId: z.string().check(z.minLength(1)),
+  expiresAt: z.optional(z.string()),
+});
+export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSchema>;
+
+export const McpEventsUnsubscribeRequestSchema = z.object({
+  method: mcpMethodLiteral('events/unsubscribe'),
+  params: z.object({
+    subscriptionId: z.string().check(z.minLength(1)),
+  }),
+});
+
+export const McpEventsListChangedNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/events/list_changed'),
+  params: z.optional(z.record(z.string(), z.unknown())),
+});
+
+export const McpEventsEventNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/events/event'),
+  params: McpEventEnvelopeV1Schema,
+});
+
+export const McpUntrustedExternalEventEnvelopeV1Schema = z.object({
+  trust: z.literal('untrustedExternalEvent'),
+  sourceIdentity: z.string().check(z.minLength(1)),
+  eventId: z.string().check(z.minLength(1)),
+  name: z.string().check(z.minLength(1)),
+  timestamp: z.string().check(z.minLength(1)),
+  data: z.unknown(),
+  cursor: z.optional(z.nullable(z.string())),
+  receivedAtMs: z.number(),
+});
+export type McpUntrustedExternalEventEnvelopeV1 = z.infer<typeof McpUntrustedExternalEventEnvelopeV1Schema>;
+
+function normalizeJsonValueForCanonicalIdentity(value: unknown): unknown {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map(item => normalizeJsonValueForCanonicalIdentity(item));
+  }
+  const normalized: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry !== undefined) {
+      normalized[key] = normalizeJsonValueForCanonicalIdentity(entry);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Canonical SEP-3415 event source identity shared by CLI/Daemon and Server:
+ * `(serverId, eventName, canonicalInputArgs)`.
+ */
+export function buildSep3415EventSourceIdentityV1(params: Readonly<{
+  serverId: string;
+  eventName: string;
+  input?: Readonly<Record<string, unknown>>;
+}>): string {
+  const serverId = params.serverId.trim();
+  const eventName = params.eventName.trim();
+  if (!serverId) {
+    throw new Error('MCP event sourceIdentity requires a non-empty serverId');
+  }
+  if (!eventName) {
+    throw new Error('MCP event sourceIdentity requires a non-empty eventName');
+  }
+  return createCanonicalJsonSigningInput({
+    serverId,
+    eventName,
+    input: params.input ? normalizeJsonValueForCanonicalIdentity(params.input) : {},
+  });
+}
+
+/**
+ * Canonical SEP-3415 deduplication key: strictly `(sourceIdentity, eventId)` — NEVER cursor.
+ */
+export function buildSep3415EventDedupeKeyV1(sourceIdentity: string, eventId: string): string {
+  const normalizedSource = sourceIdentity.trim();
+  const normalizedEventId = eventId.trim();
+  if (!normalizedSource) {
+    throw new Error('MCP event dedupe key requires a non-empty sourceIdentity');
+  }
+  if (!normalizedEventId) {
+    throw new Error('MCP event dedupe key requires a non-empty eventId');
+  }
+  return createCanonicalJsonSigningInput({
+    sourceIdentity: normalizedSource,
+    eventId: normalizedEventId,
+  });
+}

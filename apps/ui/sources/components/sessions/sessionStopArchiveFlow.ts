@@ -1,3 +1,6 @@
+import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from '@/sync/ops/sessionArchiveLifecycle';
+import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -6,13 +9,16 @@ import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionArchivePending, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
 type SessionMutationResult = Readonly<{
     success: boolean;
     message?: string;
     code?: string;
     recovery?: SessionStopRecovery;
+    stopOutcome?: SessionStopOutcome;
     details?: unknown;
 }>;
 
@@ -66,7 +72,7 @@ export function isSessionArchivePending(address: SessionAddress): boolean {
     return readSessionArchivePending(storage.getState(), address);
 }
 
-function canAttemptArchiveAfterMachineAccessLoss(address: SessionAddress, result: SessionMutationResult): boolean {
+function canAttemptArchiveAfterUnavailableStop(address: SessionAddress, result: SessionMutationResult): boolean {
     if (result.code !== 'session_stop_control_unavailable') return false;
     const state = storage.getState();
     const machineId = resolveDisplayMachineIdForSessionFromState({ state, ...address });
@@ -76,49 +82,115 @@ function canAttemptArchiveAfterMachineAccessLoss(address: SessionAddress, result
         machineListByServerId: state.machineListByServerId,
         machineListStatusByServerId: state.machineListStatusByServerId,
     });
-    return inventory.status === 'idle' && inventory.machines !== null
-        && !inventory.machines.some(machine => machine.id === machineId);
+    if (inventory.status !== 'idle' || inventory.machines === null) return false;
+    const machine = inventory.machines.find(machine => machine.id === machineId);
+    return machine === undefined || isMachineOnline(machine) === false;
 }
 
 /** Call after confirmation; every archive entry point shares synchronous admission. */
-export async function archiveSessionWithPendingState<T>(
+export async function archiveSessionWithPendingState<T extends SessionMutationResult | undefined>(
     address: SessionAddress,
     archiveSession: (operation: SessionArchiveOperation) => Promise<T>,
 ): Promise<T | false> {
     const operation = storage.getState().beginSessionArchive(address);
     if (!operation) return false;
     try {
-        return await archiveSession(operation);
+        const result = await archiveSession(operation);
+        if (result?.success && result.stopOutcome?.status === 'physical_stop_unconfirmed'
+            && result.stopOutcome.reason === 'target_daemon_unavailable') {
+            publishPresentationNotice({
+                key: `session-stop:${operation.serverId}:${operation.sessionId}`,
+                severity: 'info',
+                message: t('workflows.run.stopWhenMachineReconnectsUnknown'),
+            });
+        }
+        return result;
     } finally {
         storage.getState().finishSessionArchive(operation);
     }
 }
 
-export async function stopSessionAndMaybeArchive(params: StopSessionAndMaybeArchiveParams): Promise<void | false> {
-    const run = async (operation?: SessionArchiveOperation) => {
-        const stopResult = await params.stopSession();
-        // A missing runner or withdrawn Machine access permits one authoritative
-        // Archive attempt. Access-loss custody owns retirement; the Home still
-        // rejects active Sessions, so unavailable controls never prove termination.
-        const canAttemptArchiveWithoutRuntime = params.archiveAfterStop === 'always'
-            && (stopResult.code === 'session_stop_not_found'
-                || canAttemptArchiveAfterMachineAccessLoss(params.address, stopResult));
-        if (!stopResult.success && !isAcceptedPendingSessionStop(stopResult) && !canAttemptArchiveWithoutRuntime) {
-            throw new HappyError(resolveSessionStopFailureMessage(stopResult, params.stopErrorMessage), false, {
-                code: stopResult.code,
-                details: stopResult.details,
-            });
+export type StopSessionAndRunActionParams = Readonly<{
+    stopSession: () => Promise<SessionMutationResult>;
+    stopErrorMessage: string;
+    endAction?: Readonly<{
+        run: (signal?: AbortSignal) => Promise<SessionMutationResult>;
+        errorMessage: string;
+        canRunAfterStopFailure?: (result: SessionMutationResult) => boolean;
+        readiness?: Readonly<{ isReady: () => boolean; signal: AbortSignal }>;
+    }>;
+}>;
+
+/** Observe lifecycle publication only while this one confirmed end action needs it. */
+async function waitForEndActionReadiness(isReady: () => boolean, signal: AbortSignal): Promise<void> {
+    throwIfAborted(signal);
+    if (isReady()) return;
+    await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let unsubscribe = () => {};
+        const finish = (error?: unknown) => {
+            if (settled) return;
+            settled = true;
+            unsubscribe();
+            signal.removeEventListener('abort', abort);
+            if (error !== undefined) reject(error);
+            else resolve();
+        };
+        const abort = () => finish(signal.reason ?? new Error('Session end action cancelled'));
+        const check = () => {
+            try { throwIfAborted(signal); if (isReady()) finish(); }
+            catch (error) { finish(error); }
+        };
+        unsubscribe = storage.subscribe(check);
+        signal.addEventListener('abort', abort, { once: true });
+        // Cover a publication or cancellation between the initial check and admission.
+        check();
+    });
+}
+
+/** Stop acknowledgements never prove end-action eligibility; each end action keeps its own guard. */
+export async function stopSessionAndRunAction(params: StopSessionAndRunActionParams): Promise<SessionMutationResult | undefined> {
+    const stopResult = await params.stopSession();
+    const targetMissing = stopResult.code === 'session_stop_not_found';
+    const canProceed = params.endAction && (targetMissing || params.endAction.canRunAfterStopFailure?.(stopResult));
+    if (!stopResult.success && !isAcceptedPendingSessionStop(stopResult) && !canProceed) {
+        throw new HappyError(resolveSessionStopFailureMessage(stopResult, params.stopErrorMessage), false, {
+            code: stopResult.code, details: stopResult.details,
+        });
+    }
+    const endAction = params.endAction;
+    if (!endAction) return;
+    const run = async (signal?: AbortSignal) => {
+        if (endAction.readiness && !targetMissing) await waitForEndActionReadiness(endAction.readiness.isReady, signal ?? endAction.readiness.signal);
+        const result = await endAction.run(signal);
+        if (!result.success) {
+            throw new HappyError(isSessionActiveArchiveResult(result) ? endAction.errorMessage
+                : result.message || endAction.errorMessage, false, { code: result.code, details: result.details });
         }
-        if (params.archiveAfterStop === 'never') return;
-        const archiveResult = await params.archiveSession(operation);
-        if (!archiveResult.success) {
-            const message = isSessionActiveArchiveResult(archiveResult)
-                ? params.archiveErrorMessage
-                : archiveResult.message || params.archiveErrorMessage;
-            throw new HappyError(message, false, { code: archiveResult.code });
-        }
+        return result;
     };
-    return params.archiveAfterStop === 'always'
+    if (!endAction.readiness) return await run();
+    try {
+        // The existing end-stage owner supplies the budget; Stop itself is outside it.
+        return await withSessionArchiveDeadline(endAction.readiness.signal, run);
+    } catch (error) {
+        if (error instanceof SessionArchiveTimeoutError) throw new HappyError(endAction.errorMessage, false, { code: 'session_end_action_timeout' });
+        throw error;
+    }
+}
+
+export async function stopSessionAndMaybeArchive(params: StopSessionAndMaybeArchiveParams): Promise<void | false> {
+    const run = (operation?: SessionArchiveOperation) => stopSessionAndRunAction({
+        stopSession: params.stopSession,
+        stopErrorMessage: params.stopErrorMessage,
+        ...(params.archiveAfterStop === 'always' ? { endAction: {
+            run: () => params.archiveSession(operation),
+            errorMessage: params.archiveErrorMessage,
+            canRunAfterStopFailure: (result: SessionMutationResult) => canAttemptArchiveAfterUnavailableStop(params.address, result),
+        } } : {}),
+    });
+    const result = await (params.archiveAfterStop === 'always'
         ? archiveSessionWithPendingState(params.address, run)
-        : run();
+        : run());
+    return result === false ? false : undefined;
 }

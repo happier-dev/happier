@@ -1,0 +1,22 @@
+{
+  "id": 13,
+  "name": "Daily activity",
+  "deleted": false,
+  "last_refresh": "2026-11-04T13:00:00Z",
+  "resolved_date_range": {
+    "date_from": "2026-11-01T00:00:00Z",
+    "date_to": "2026-11-04T00:00:00Z"
+  },
+  "query": {
+    "kind": "InsightVizNode",
+    "source": {
+      "kind": "TrendsQuery",
+      "trendsFilter": { "aggregationAxisFormat": "currency" }
+    }
+  },
+  "result": [{
+    "label": "Sessions",
+    "days": ["2026-11-01", "2026-11-02", "2026-11-03"],
+    "data": [4, null, 0]
+  }]
+}

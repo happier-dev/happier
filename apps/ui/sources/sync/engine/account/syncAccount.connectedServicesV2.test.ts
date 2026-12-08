@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { profileDefaults, type Profile } from '@/sync/domains/profiles/profile';
 
 vi.mock('expo-constants', () => ({
@@ -12,15 +12,6 @@ vi.mock('expo-notifications', () => ({
   requestPermissionsAsync: vi.fn(),
   getExpoPushTokenAsync: vi.fn(),
 }));
-
-vi.mock('@/sync/encryption/secretSettings', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/sync/encryption/secretSettings')>();
-  return {
-    ...actual,
-    deriveSettingsSecretsKey: async () => new Uint8Array(32).fill(9),
-    sealSecretsDeep: (value: unknown) => value,
-  };
-});
 
 function createConnectedAccountV4(): Profile['connectedAccountsV4'][number] {
   return {
@@ -55,7 +46,7 @@ function createConnectedAccountGroupV4(): Profile['connectedAccountGroupsV4'][nu
     incarnation: 'qualified-group-row-fallback',
     displayName: null,
     policy: {
-      v: 1,
+      v: 2,
       strategy: 'least_limited',
       autoSwitch: false,
       switchOn: {
@@ -67,8 +58,6 @@ function createConnectedAccountGroupV4(): Profile['connectedAccountGroupsV4'][nu
       cooldownMs: 30_000,
       honorProviderResetsAt: true,
       autoRestorePrimaryWhenReset: false,
-      maxSwitchesPerTurn: 1,
-      maxSwitchesPerSessionHour: 3,
       softSwitchRemainingPercent: 15,
       probeIfSnapshotOlderThanMs: 300_000,
       preTurnProbeMode: 'when_stale',

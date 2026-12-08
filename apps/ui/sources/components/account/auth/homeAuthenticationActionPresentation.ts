@@ -1,4 +1,8 @@
 import type { HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
+import { authProviderRegistry, getAuthProvider, normalizeProviderId } from '@/auth/providers/registry';
+import type { AuthEntryProviderPresentationV1 } from '@happier-dev/protocol/auth/entry';
+import { asIconName } from '@/components/ui/icons/asIconName';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
@@ -14,6 +18,19 @@ export type HomeAuthenticationActionPresentation = Readonly<{
     description?: string;
     iconName: IconName;
 }>;
+
+export function describeHomeAuthEntryRefusal(refusal: HomeAuthEntryRefusal): Readonly<{ title: string; reason?: string }> {
+    switch (refusal.reason) {
+        case 'authentication_policy_unavailable':
+            return { title: t('welcome.homeSignInPolicyUnavailableTitle'), reason: t('identityAdministration.providerContactAdmin') };
+        case 'entry_not_available':
+            return { title: t('welcome.homeSignInRefusedTitle'), reason: t('identityAdministration.providerContactAdmin') };
+        case 'client_update_required':
+            return { title: t('welcome.homeSignInClientUpdateTitle') };
+        case 'not_account_service':
+            return { title: t('welcome.signInServiceUnsupportedTitle') };
+    }
+}
 
 /**
  * The one presentation owner for a Home authentication action.
@@ -43,7 +60,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
         return {
             slug: `email-password-${execution.action}`,
             title: execution.action === 'provision'
-                ? t('settingsAccount.nativePassword.createAccount')
+                ? t('settingsAccount.nativePassword.signUpWithEmail')
                 : execution.action === 'connect'
                     ? t('settingsAccount.nativePassword.connectTitle')
                     : t('settingsAccount.nativePassword.title'),
@@ -58,6 +75,27 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     return {
         slug: `provider-${execution.providerId}`,
         title: t('welcome.signUpWithProvider', { provider: input.providerName }),
-        iconName: 'sign-in',
+        iconName: oauthProviderIconName(execution.providerId),
     };
+}
+
+/** The same catalog presentation follows an external sign-in into its browser wait and return. */
+export function describeOAuthProvider(
+    providerId: string,
+    presentation?: Pick<AuthEntryProviderPresentationV1, 'displayName' | 'iconHint'>,
+): Readonly<{ providerName: string; badgeIconName?: IconName }> {
+    const provider = getAuthProvider(providerId);
+    const hint = normalizeProviderId(presentation?.iconHint);
+    const hintedProvider = hint ? authProviderRegistry.find((entry) => normalizeProviderId(entry.id) === hint) : undefined;
+    return {
+        providerName: presentation?.displayName ?? provider?.displayName ?? providerId,
+        badgeIconName: asIconName(hintedProvider?.badgeIconName) ?? asIconName(hint) ?? asIconName(provider?.badgeIconName),
+    };
+}
+
+export function oauthProviderIconName(
+    providerId: string,
+    presentation?: AuthEntryProviderPresentationV1,
+): IconName {
+    return describeOAuthProvider(providerId, presentation).badgeIconName ?? 'sign-in';
 }

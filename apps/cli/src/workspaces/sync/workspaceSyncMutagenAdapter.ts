@@ -5,6 +5,7 @@ import type { WorkspaceSyncPathSelectionV1, WorkspaceSyncSelectionDiagnoseV1 } f
 import type { WorkspaceSyncMutagenAdapter, WorkspaceSyncResolvedRef } from './workspaceSyncController';
 import {
   deriveWorkspaceSyncEndpointId,
+  parseMutagenStateIndex,
   type MutagenControlCommandV1,
   type MutagenSessionDefinition,
 } from './transport/workspaceSyncBrokerProtocol';
@@ -158,8 +159,7 @@ function endpoint(value: unknown, name: string): GenericEndpoint {
 }
 function conflict(value: unknown): GenericConflict {
   const input = record(value, 'conflict');
-  if (!Array.isArray(input.alphaChanges) || !Array.isArray(input.betaChanges)
-    || input.alphaChanges.length > 1_000 || input.betaChanges.length > 1_000) throw new Error('Invalid generic Mutagen conflict changes');
+  if (!Array.isArray(input.alphaChanges) || !Array.isArray(input.betaChanges)) throw new Error('Invalid generic Mutagen conflict changes');
   return { root: boundedExactPath(input.root, 'conflict.root'), alphaChanges: input.alphaChanges, betaChanges: input.betaChanges };
 }
 function session(value: unknown): GenericSession {
@@ -169,7 +169,6 @@ function session(value: unknown): GenericSession {
     'successfulCycles', 'conflictCount', 'lastError', 'lastErrorCode',
   ], 'session');
   const labelsInput = record(input.labels, 'session.labels');
-  if (Object.keys(labelsInput).length > 16) throw new Error('Invalid generic Mutagen session labels');
   const labels: Record<string, string> = {};
   for (const [key, label] of Object.entries(labelsInput)) labels[boundedString(key, 'label key', 256)] = boundedString(label, 'label value', 256);
   if (input.mode !== 'one-way-safe' && input.mode !== 'one-way-replica' && input.mode !== 'two-way-safe') throw new Error('Invalid generic Mutagen mode');
@@ -272,6 +271,7 @@ function entryFromChanges(changes: readonly unknown[]): WorkspaceSyncConflictV1[
 
 export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAdapter {
   private readonly definitions = new Map<string, WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1>();
+  private readonly activeCopyOnceIds = new Set<string>();
   /** Runtime-only Mutagen identity, discovered from create/list responses and never persisted. */
   private readonly sessionIdentifiers = new Map<string, string>();
   private readonly successfulCycles = new Map<string, number>();
@@ -290,7 +290,8 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     for (const [id, definition] of this.definitions) {
       if ('relationshipId' in definition) {
         const replacement = replacements.get(id);
-        if (!replacement || !areWorkspaceSyncRelationshipDefinitionsEqual(definition, replacement)) {
+        if (!replacement || !areWorkspaceSyncRelationshipDefinitionsEqual(definition, replacement)
+          || definition.enabled !== replacement.enabled) {
           this.lastCleanSyncAtMs.delete(id);
         }
         this.definitions.delete(id);
@@ -375,7 +376,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     const generic = session(value);
     const operationId = 'relationshipId' in definition ? definition.relationshipId : definition.operationId;
     const labels = expectedLabels(definition);
-    if (generic.name !== operationId || Object.keys(generic.labels).length !== Object.keys(labels).length
+    if (generic.name !== operationId
       || Object.entries(labels).some(([key, label]) => generic.labels[key] !== label)
       || generic.alpha.endpointId !== deriveWorkspaceSyncEndpointId(operationId, 'alpha')
       || generic.beta.endpointId !== deriveWorkspaceSyncEndpointId(operationId, 'beta')) throw definitionConflict('Mutagen session identity does not match workspace sync settings');
@@ -393,8 +394,8 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     const generic = this.acceptSession(value, definition);
     const operationId = 'relationshipId' in definition ? definition.relationshipId : definition.operationId;
     const [alpha, beta] = await Promise.all([
-      this.options.resolveWorkspaceRef(definition.alphaWorkspaceRefId, 'operationId' in definition ? operationId : undefined),
-      this.options.resolveWorkspaceRef(definition.betaWorkspaceRefId, 'operationId' in definition ? operationId : undefined),
+      this.options.resolveWorkspaceRef(definition.alphaWorkspaceRefId, operationId),
+      this.options.resolveWorkspaceRef(definition.betaWorkspaceRefId, operationId),
     ]);
     if (completedFlush) signal?.throwIfAborted();
     if (!alpha || !beta) throw Object.assign(new Error('Workspace sync endpoint is unavailable'), { code: 'peer_unavailable' });
@@ -442,6 +443,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     signal?: AbortSignal,
   ): Promise<WorkspaceSyncStatusV1> {
     const generic = this.acceptSession(value, relationship);
+    if (!relationship.enabled) this.lastCleanSyncAtMs.delete(relationship.relationshipId);
     if (generic.paused === !relationship.enabled) {
       return await this.project(value, relationship, 'none');
     }
@@ -479,8 +481,10 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       const generic = item.generic;
       if (generic.labels['external.operation_kind'] !== 'copy_once'
         || generic.labels['external.owner'] !== 'happier-workspace-sync') continue;
+      const activeId = generic.labels['external.relationship_id'] ?? generic.name;
+      if (this.activeCopyOnceIds.has(activeId) || this.activeCopyOnceIds.has(generic.name)) continue;
       const definition = recoverCopyOnceDefinition(generic, await this.listAllPolicyPatterns(generic.identifier, signal));
-      if (!definition || Object.keys(generic.labels).length !== Object.keys(expectedLabels(definition)).length
+      if (!definition
         || Object.entries(expectedLabels(definition)).some(([key, label]) => generic.labels[key] !== label)) {
         await this.terminateRuntimeSession(generic.name, generic.identifier, signal);
         continue;
@@ -506,17 +510,14 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
   async ensure(relationship: WorkspaceSyncRelationshipV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> {
     const previous = this.definitions.get(relationship.relationshipId);
     if (previous && (!('relationshipId' in previous)
-      || !areWorkspaceSyncRelationshipDefinitionsEqual(previous, relationship))) {
+      || !areWorkspaceSyncRelationshipDefinitionsEqual(previous, relationship)
+      || previous.enabled !== relationship.enabled)) {
       this.lastCleanSyncAtMs.delete(relationship.relationshipId);
     }
     this.definitions.set(relationship.relationshipId, relationship);
     try {
       const existing = await this.findClaimedSession(relationship.relationshipId, signal);
       if (existing) {
-        if (!relationship.enabled) {
-          await this.terminateRuntimeSession(relationship.relationshipId, existing.generic.identifier, signal);
-          return await this.projectMissingPausedRelationship(relationship);
-        }
         try {
           return await this.reconcileRelationshipState(existing.raw, relationship, signal);
         } catch (error) {
@@ -525,6 +526,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
             throw error;
           }
           await this.terminateRuntimeSession(relationship.relationshipId, existing.generic.identifier, signal);
+          if (!relationship.enabled) return await this.projectMissingPausedRelationship(relationship);
           throw runtimeMismatch(error);
         }
       }
@@ -533,7 +535,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         t: 'create',
         requestId: this.requestId(),
         session: sessionDefinition(relationship),
-      }, signal), relationship, signal);
+      }, signal, relationship.relationshipId), relationship, signal);
     } catch (error) {
       this.definitions.delete(relationship.relationshipId);
       throw error;
@@ -543,6 +545,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     definitions: readonly WorkspaceSyncRelationshipV1[],
     signal?: AbortSignal,
     holdPausedRelationshipIds: ReadonlySet<string> = new Set(),
+    activeCopyOnceIds: ReadonlySet<string> = new Set(),
   ): Promise<readonly WorkspaceSyncStatusV1[]> {
     this.replaceDefinitions(definitions);
     const value = await this.listAllSessions(signal);
@@ -550,6 +553,10 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     for (const item of value) {
       const generic = item.generic;
       const id = generic.labels['external.relationship_id'];
+      if ((id && (this.activeCopyOnceIds.has(id) || activeCopyOnceIds.has(id)))
+        || this.activeCopyOnceIds.has(generic.name) || activeCopyOnceIds.has(generic.name)) {
+        continue;
+      }
       const persistedClaimId = id && this.definitions.has(id)
         ? id
         : this.definitions.has(generic.name) ? generic.name : undefined;
@@ -567,10 +574,6 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       }
       const definition = this.definitions.get(id);
       if (!definition || !('relationshipId' in definition)) {
-        await this.terminateRuntimeSession(id, generic.identifier, signal);
-        continue;
-      }
-      if (!definition.enabled) {
         await this.terminateRuntimeSession(id, generic.identifier, signal);
         continue;
       }
@@ -595,6 +598,8 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     return results;
   }
   async copyOnce(operation: WorkspaceSyncCopyOnceV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> {
+    this.activeCopyOnceIds.add(operation.operationId);
+    try {
     this.definitions.set(operation.operationId, operation);
     let operationError: unknown;
     let cleanupRequired = false;
@@ -610,13 +615,13 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         if (!existing.generic.paused) {
           return await this.project(await this.options.send({
             t: 'flush', requestId: this.requestId(), sessionIdentifier: existing.generic.identifier,
-          }, signal), operation, 'operation', signal, true);
+          }, signal, operation.operationId), operation, 'operation', signal, true);
         }
       } else {
         cleanupRequired = true;
         await this.project(await this.options.send({
           t: 'create', requestId: this.requestId(), session: sessionDefinition(operation),
-        }, signal), operation, 'none');
+        }, signal, operation.operationId), operation, 'none');
       }
       const sessionIdentifier = this.requireSessionIdentifier(operation.operationId);
       await this.project(await this.options.send({
@@ -624,7 +629,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       }, signal, operation.operationId), operation, 'none');
       return await this.project(await this.options.send({
         t: 'flush', requestId: this.requestId(), sessionIdentifier,
-      }, signal), operation, 'operation', signal, true);
+      }, signal, operation.operationId), operation, 'operation', signal, true);
     } catch (error) {
       operationError = error;
       retainForRecovery = isIndeterminate(error);
@@ -667,6 +672,18 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         this.lastCleanSyncAtMs.delete(operation.operationId);
       }
     }
+    } finally {
+      this.activeCopyOnceIds.delete(operation.operationId);
+    }
+  }
+  async waitForChange(previousStateIndex: string, signal: AbortSignal): Promise<string> {
+    const value = record(await this.options.send({
+      t: 'wait_for_change', requestId: this.requestId(), previousStateIndex,
+    }, signal), 'change observation');
+    strictFields(value, ['stateIndex'], 'change observation');
+    const index = parseMutagenStateIndex(value.stateIndex);
+    if (index === '0' || index === previousStateIndex) throw new Error('Invalid generic Mutagen unchanged state index');
+    return index;
   }
   async get(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null> {
     const definition = this.definitions.get(relationshipId);
@@ -713,8 +730,11 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
   }
   private async selected(relationshipId: string, command: 'get' | 'flush' | 'pause' | 'resume', signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> {
     const definition = this.definitions.get(relationshipId);
-    if (!definition || !('relationshipId' in definition)) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+    if (!definition || !('relationshipId' in definition) || ((command === 'flush' || command === 'resume') && !definition.enabled)) {
+      throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+    }
     const sessionIdentifier = this.requireSessionIdentifier(relationshipId);
+    if (command === 'pause') this.lastCleanSyncAtMs.delete(relationshipId);
     if (command === 'flush' && definition.enabled) {
       const current = await this.options.send({
         t: 'get', requestId: this.requestId(), sessionIdentifier,

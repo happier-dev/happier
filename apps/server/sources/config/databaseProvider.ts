@@ -1,4 +1,5 @@
 import type { ServerFlavor } from './backends';
+import { readRuntimeHomeBaseEnv } from '@/app/home/settings/startupHomeEnv';
 
 export type DbProvider = 'postgres' | 'pglite' | 'sqlite' | 'mysql';
 export type DbSqlDialect = Exclude<DbProvider, 'pglite'>;
@@ -19,7 +20,38 @@ export function parseDbProvider(rawValue: unknown): DbProvider | null {
     return null;
 }
 
+const frozenEnvDbProviderCache = new WeakMap<object, DbProvider | null>();
+let lastFrozenRuntimeEnv: object | null = null;
+let lastFrozenRuntimeProvider: DbProvider | null = null;
+
+function readCachedFrozenDbProvider(frozenEnv: NodeJS.ProcessEnv): DbProvider | null {
+    if (frozenEnv === lastFrozenRuntimeEnv) {
+        return lastFrozenRuntimeProvider;
+    }
+    const cached = frozenEnvDbProviderCache.get(frozenEnv);
+    if (cached !== undefined) {
+        lastFrozenRuntimeEnv = frozenEnv;
+        lastFrozenRuntimeProvider = cached;
+        return cached;
+    }
+    const parsed = parseDbProvider(frozenEnv.HAPPIER_DB_PROVIDER ?? frozenEnv.HAPPY_DB_PROVIDER);
+    frozenEnvDbProviderCache.set(frozenEnv, parsed);
+    lastFrozenRuntimeEnv = frozenEnv;
+    lastFrozenRuntimeProvider = parsed;
+    return parsed;
+}
+
 export function getDbProviderFromEnv(env: NodeJS.ProcessEnv, fallback: DbProvider): DbProvider {
+    if (env === process.env) {
+        const frozenBase = readRuntimeHomeBaseEnv();
+        if (frozenBase !== null) {
+            return readCachedFrozenDbProvider(frozenBase) ?? fallback;
+        }
+        return parseDbProvider(env.HAPPIER_DB_PROVIDER ?? env.HAPPY_DB_PROVIDER) ?? fallback;
+    }
+    if (Object.isFrozen(env)) {
+        return readCachedFrozenDbProvider(env) ?? fallback;
+    }
     return parseDbProvider(env.HAPPIER_DB_PROVIDER ?? env.HAPPY_DB_PROVIDER) ?? fallback;
 }
 

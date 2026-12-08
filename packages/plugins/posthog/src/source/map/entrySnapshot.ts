@@ -3,8 +3,8 @@
  *
  * A provider-valid issue always stays visible. This projection never rejects a whole
  * entity for exceeding a byte ceiling: overlong title and description text is
- * Unicode-safe truncated to the shared display bound, facts are selected in a stable
- * source-owned priority order and bounded by the shared fact count, and the entry
+ * Unicode-safe truncated to the shared display bound, facts retain their stable
+ * source-owned priority order, and the entry
  * records `projectionTruncated` when anything was shortened or dropped. Identity,
  * native state, and the destructive `suppressed` semantics are never truncated or
  * substituted, and a missing required identity or state is a malformed-row diagnostic
@@ -37,6 +37,7 @@ export type PosthogEntrySnapshot = Readonly<{
     state: PosthogMappedState;
     /** Presentation-only environment label; never identity and never a route. */
     scopeLabel: string;
+    createdAtMs?: number;
     facts: readonly PosthogFact[];
     /** Detail-only: severity exists on the CRUD plane alone. */
     severity?: 'low' | 'medium' | 'high' | 'critical';
@@ -87,29 +88,18 @@ export function buildPosthogEntrySnapshot(input: PosthogSnapshotInput): PosthogE
     const { bounds } = input;
     let projectionTruncated = false;
 
-    // A PostHog exception name carries the thrown message, which routinely spans lines.
+    // Lead with the thrown message; the exception class remains in source-native detail.
     // Every V1 string is single-line and the target rejects a control-bearing result
     // ATOMICALLY, so the shared owner normalizes before this projection measures
     // anything. Nothing survives normalization only when the provider supplied nothing
     // renderable, which is what the localized fallback is for.
-    const rawTitle = input.row.name ?? input.row.description ?? '';
+    const rawTitle = input.row.description?.trim() ? input.row.description : input.row.name ?? '';
     const titleSource = rawTitle.trim().length === 0 ? input.untitledLabel : rawTitle;
     const projectedTitle = projectTriageDisplayTextV1(titleSource, bounds.textUtf8Bytes);
     const title = projectedTitle.value.length === 0
         ? projectTriageDisplayTextV1(input.untitledLabel, bounds.textUtf8Bytes)
         : projectedTitle;
     projectionTruncated = projectionTruncated || title.truncated;
-
-    // The description is omitted when it is the same string already used as the title.
-    const rawDescription = input.row.description;
-    const description = rawDescription !== null
-        && rawDescription.trim().length > 0
-        && rawDescription !== titleSource
-        ? projectTriageDisplayTextV1(rawDescription, bounds.textUtf8Bytes)
-        : null;
-    if (description !== null) {
-        projectionTruncated = projectionTruncated || description.truncated;
-    }
 
     const scopeLabel = buildPosthogScopeLabel(input.scope, bounds);
     projectionTruncated = projectionTruncated || scopeLabel.truncated;
@@ -123,11 +113,9 @@ export function buildPosthogEntrySnapshot(input: PosthogSnapshotInput): PosthogE
         kind: POSTHOG_ENTRY_KIND,
         locator: input.locator,
         title: title.value,
-        ...(description === null || description.value.length === 0
-            ? {}
-            : { description: description.value }),
         state: mapPosthogIssueState(input.row.nativeStatus),
         scopeLabel: scopeLabel.value,
+        ...(input.row.firstSeenMs === undefined ? {} : { createdAtMs: input.row.firstSeenMs }),
         facts: projectedFacts.facts,
         ...(severity === null ? {} : { severity }),
         projectionTruncated,

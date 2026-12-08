@@ -1,16 +1,29 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { z } from "zod/mini";
-import { createHash } from 'node:crypto';
+import { QualifiedConnectedAccountQuotaNotFoundV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadFailureV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createHash, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema,
+    ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1,
+    ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { projectProviderAccountUsageRecordV4 } from '../providerAccountUsage/recordStorage';
-import { QualifiedConnectedAccountCredentialDeleteResponseV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialErrorV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageWriteV4Schema, QualifiedProviderAccountUsageWriteSuccessV4Schema, QualifiedProviderAccountUsageRecordQueryV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountCredentialDeleteResponseV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialErrorV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageWriteV4Schema, QualifiedProviderAccountUsageWriteSuccessV4Schema, QualifiedProviderAccountUsageRecordQueryV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupIncarnationV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupIncarnationV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import type { Fastify } from "../../../types";
+import { isLegacyHomeCredentialDeniedForRoute, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
+import { createTeamCredentialBrokerPresenceReader } from '@/app/teams/credentials/providerBrokerAdmission';
+import { openTeamCredentialQuotaBroker } from '@/app/teams/credentials/quotaBrokerAdmission';
 import {
     listQualifiedConnectedAccounts,
     acquireQualifiedConnectedServiceRefreshLease,
@@ -39,7 +52,11 @@ import {
     readQualifiedProviderAccountUsageRecord,
     readQualifiedProviderAccountUsageHistory,
     writeQualifiedProviderAccountUsagePageProjection,
+    readQualifiedProviderAccountUsageDaySummaries,
+    writeQualifiedProviderAccountUsageDaySummary,
     readQualifiedConnectedAccountQuota,
+    readQualifiedConnectedAccountQuotasBatch,
+    readQualifiedProviderAccountUsageBatchQuery,
     requestQualifiedProviderAccountUsageRefresh,
     requestQualifiedConnectedAccountQuotaRefresh,
     QualifiedConnectedAccountUsageBasisError,
@@ -52,35 +69,17 @@ import {
     ProviderAccountUsagePayloadInvariantError,
 } from "../providerAccountUsage/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-
-type QualifiedConnectedAccountCredentialRouteDependencies = Readonly<{
-    listQualifiedConnectedAccounts:
-        typeof listQualifiedConnectedAccounts;
-    mutateQualifiedConnectedServiceCredential:
-        typeof mutateQualifiedConnectedServiceCredential;
-    readQualifiedConnectedServiceCredential:
-        typeof readQualifiedConnectedServiceCredential;
-    readQualifiedConnectedAccountConfiguration:
-        typeof readQualifiedConnectedAccountConfiguration;
-    mutateQualifiedConnectedAccountConfiguration:
-        typeof mutateQualifiedConnectedAccountConfiguration;
-    mutateQualifiedConnectedServiceCredentialHealth:
-        typeof mutateQualifiedConnectedServiceCredentialHealth;
-}>;
-
-const defaultDependencies:
-    QualifiedConnectedAccountCredentialRouteDependencies = {
-        listQualifiedConnectedAccounts,
-        mutateQualifiedConnectedServiceCredential,
-        readQualifiedConnectedServiceCredential,
-        readQualifiedConnectedAccountConfiguration,
-        mutateQualifiedConnectedAccountConfiguration,
-        mutateQualifiedConnectedServiceCredentialHealth,
-    };
+import { projectGroupPolicyForFeature } from './groupPolicyProjection';
+import { projectQualifiedProviderAccountUsageHistoryPage, streamQualifiedProviderAccountUsageHistory } from './usageHistoryStream';
 
 const StructuredServiceQuerySchema = z.strictObject({
     service: z.union([z.string(), z.array(z.string())]),
 });
+const StructuredAccountListQuerySchema = z.union([
+    StructuredServiceQuerySchema,
+    z.strictObject({ services: z.union([z.string(), z.array(z.string())]) }),
+    z.strictObject({ accounts: z.union([z.string(), z.array(z.string())]) }),
+]);
 const StructuredRefQuerySchema = z.strictObject({
     ref: z.union([z.string(), z.array(z.string())]),
 });
@@ -102,6 +101,7 @@ const StructuredGroupMemberDeleteQuerySchema = z.strictObject({
 });
 const StructuredUsageSourceQuerySchema = z.strictObject({
     source: z.union([z.string(), z.array(z.string())]),
+    expectedCredentialIncarnation: z.optional(z.string().check(z.trim(), z.minLength(1))),
 });
 const CredentialDeleteQuerySchema = z.strictObject({
     ref: z.union([z.string(), z.array(z.string())]),
@@ -118,6 +118,7 @@ const NotFoundResponseSchema = z.strictObject({
     error: z.enum([
         "connect_credential_not_found",
         "connect_quotas_not_found",
+        "no_usage_observed",
         "connect_group_not_found",
         "provider_account_usage_source_not_found",
         "provider_account_usage_not_found",
@@ -162,51 +163,73 @@ function parseOptionalQualifiedGroupIncarnation(
         : QualifiedConnectedAccountGroupIncarnationV4Schema.parse(value);
 }
 
-/** `requestHomeEnv` is the request's Home-effective configuration, so a Home feature switch applies. */
-function projectGroupPolicyForFeature(
-    group: QualifiedConnectedAccountGroupV4,
-    requestHomeEnv: NodeJS.ProcessEnv,
-): QualifiedConnectedAccountGroupV4 {
-    const autoQuotaResetEnabled = isServerFeatureEnabledForRequest("connectedServices.autoQuotaReset", requestHomeEnv);
-    const autoDisablePlanInvalidEnabled = isServerFeatureEnabledForRequest("connectedServices.autoDisablePlanInvalid", requestHomeEnv);
-    const poolQuotaLimitSelectionEnabled = isServerFeatureEnabledForRequest("connectedServices.poolQuotaLimitSelection", requestHomeEnv);
-    let policy = group.policy;
-    if (!autoQuotaResetEnabled) {
-        const { autoUseQuotaResetsWhenExhausted: _quotaReset, ...projected } = policy;
-        policy = projected;
+async function readQualifiedQuotaReply(accountId: string, ref: QualifiedConnectedAccountRef) {
+    const quota = await readQualifiedConnectedAccountQuota({ accountId, ref });
+    return projectQualifiedQuotaReply(quota);
+}
+
+function projectQualifiedQuotaReply(quota: Awaited<ReturnType<typeof readQualifiedConnectedAccountQuota>>) {
+    if (!quota) return { status: 404, body: { error: 'connect_quotas_not_found' } } as const;
+    if (!('status' in quota)) return { status: 200, body: quota } as const;
+    switch (quota.status) {
+        case 'ownership_unproven':
+            return { status: 409, body: { error: quota.status } } as const;
+        case 'storage_mode_mismatch':
+            return { status: 409, body: { error: 'provider_account_usage_storage_mode_mismatch' } } as const;
+        case 'no_usage_observed':
+            return { status: 404, body: { error: quota.status } } as const;
+        case 'not_found':
+            return { status: 404, body: { error: 'connect_quotas_not_found' } } as const;
     }
-    if (!autoDisablePlanInvalidEnabled) {
-        const { autoDisablePlanInvalidAccounts: _autoDisable, ...projected } = policy;
-        policy = projected;
-    }
-    if (!poolQuotaLimitSelectionEnabled) {
-        const { quotaLimitSelection: _quotaLimitSelection, ...projected } = policy;
-        policy = projected;
-    }
-    return { ...group, policy };
 }
 
 export function registerQualifiedConnectedAccountCredentialRoutesV4(
     app: Fastify,
-    dependencies:
-        Partial<QualifiedConnectedAccountCredentialRouteDependencies> = {},
 ): void {
-    const routeDependencies = {
-        ...defaultDependencies,
-        ...dependencies,
-    };
     app.get("/v4/connect/qualified/accounts", {
         preHandler: app.authenticate,
         schema: {
-            querystring: StructuredServiceQuerySchema,
+            querystring: StructuredAccountListQuerySchema,
             response: {
-                200: QualifiedConnectedAccountListResponseV4Schema,
+                200: z.union([QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema]),
                 400: z.strictObject({
                     error: z.literal("invalid-params"),
                 }),
             },
         },
     }, async (request, reply) => {
+        if ("accounts" in request.query) {
+            let refs;
+            try {
+                refs = parseQualifiedConnectedAccountV4StructuredQueryValue(
+                    QualifiedConnectedAccountRefListV4Schema,
+                    request.query.accounts,
+                );
+            } catch {
+                return reply.code(400).send({ error: "invalid-params" });
+            }
+            const accounts = await listQualifiedConnectedAccounts({
+                accountId: request.userId,
+                refs,
+            });
+            return reply.send({ accounts });
+        }
+        if ("services" in request.query) {
+            let services;
+            try {
+                services = parseQualifiedConnectedAccountV4StructuredQueryValue(
+                    QualifiedConnectedAccountServiceListV4Schema,
+                    request.query.services,
+                );
+            } catch {
+                return reply.code(400).send({ error: "invalid-params" });
+            }
+            const accounts = await listQualifiedConnectedAccounts({
+                accountId: request.userId,
+                services,
+            });
+            return reply.send({ services, accounts });
+        }
         let service;
         try {
             service =
@@ -218,7 +241,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             return reply.code(400).send({ error: "invalid-params" });
         }
         const accounts =
-            await routeDependencies.listQualifiedConnectedAccounts({
+            await listQualifiedConnectedAccounts({
             accountId: request.userId,
             service,
         });
@@ -228,22 +251,25 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
     app.post("/v4/connect/qualified/credential", {
         preHandler: app.authenticate,
         schema: {
-            body: QualifiedConnectedAccountCredentialMutationV4Schema,
+            body: QualifiedConnectedAccountCredentialWriteV4Schema,
             response: {
                 200:
                     QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
                 400: z.strictObject({
                     error: z.literal("invalid-params"),
                 }),
-                409: QualifiedConnectedAccountCredentialErrorV4Schema,
+                409: z.union([QualifiedConnectedAccountCredentialErrorV4Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },
     }, async (request, reply) => {
         const result =
-            await routeDependencies.mutateQualifiedConnectedServiceCredential({
+            await mutateQualifiedConnectedServiceCredential({
             accountId: request.userId,
             ...request.body,
         });
+        if (result.status === 'account_scoped_write_policy_changed') {
+            return reply.code(409).send({ error: result.status, currentness: result.currentness });
+        }
         if (result.status === "storage_mode_mismatch") {
             return reply.code(400).send({ error: "invalid-params" });
         }
@@ -259,6 +285,12 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             return reply.code(409).send({
                 error: "connect_authentication_mode_mismatch",
             });
+        }
+        if (result.status === "saved_secret_held") {
+            return reply.code(409).send({ error: "connect_credential_saved_secret_held" });
+        }
+        if (result.status === "saved_secret_reference_invalid") {
+            return reply.code(409).send({ error: "connect_credential_saved_secret_reference_invalid" });
         }
         if (result.status === "superseded") {
             return reply.code(409).send({
@@ -301,7 +333,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             return reply.code(400).send({ error: "invalid-params" });
         }
         const result =
-            await routeDependencies.readQualifiedConnectedServiceCredential({
+            await readQualifiedConnectedServiceCredential({
                 accountId: request.userId,
                 ref,
             });
@@ -347,7 +379,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             return reply.code(400).send({ error: "invalid-params" });
         }
         const configuration =
-            await routeDependencies.readQualifiedConnectedAccountConfiguration({
+            await readQualifiedConnectedAccountConfiguration({
                 accountId: request.userId,
                 target,
             });
@@ -380,7 +412,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         },
     }, async (request, reply) => {
         const result =
-            await routeDependencies.mutateQualifiedConnectedAccountConfiguration({
+            await mutateQualifiedConnectedAccountConfiguration({
                 accountId: request.userId,
                 target: request.body.target,
                 expectedCredentialRevision:
@@ -389,6 +421,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     request.body.expectedConfigurationRevision,
                 replacementContentEnvelope:
                     request.body.replacementContentEnvelope,
+                ...(request.body.scopeChange ? { scopeChange: request.body.scopeChange } : {}),
             });
         if (
             result.status === "storage_mode_mismatch"
@@ -434,16 +467,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         },
     }, async (request, reply) => {
         const result =
-            await routeDependencies
-                .mutateQualifiedConnectedServiceCredentialHealth({
-                    accountId: request.userId,
-                    ref: request.body.ref,
-                    health: request.body.health,
-                    expectedCredentialRevision:
-                        request.body.expectedCredentialRevision,
-                    expectedConfigurationRevision:
-                        request.body.expectedConfigurationRevision,
-                });
+            await mutateQualifiedConnectedServiceCredentialHealth({ accountId: request.userId, ...request.body });
         if (
             result.status === "storage_mode_mismatch"
             || result.status === "revision_required"
@@ -582,8 +606,8 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             response: {
                 200: QualifiedConnectedAccountQuotaResponseV4Schema,
                 400: z.strictObject({ error: z.literal("invalid-params") }),
-                404: NotFoundResponseSchema,
-                409: QualifiedProviderAccountUsageReadErrorV4Schema,
+                404: QualifiedConnectedAccountQuotaNotFoundV4Schema,
+                409: QualifiedProviderAccountUsageReadFailureV4Schema,
             },
         },
     }, async (request, reply) => {
@@ -596,26 +620,8 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         } catch {
             return reply.code(400).send({ error: "invalid-params" });
         }
-        const quota = await readQualifiedConnectedAccountQuota({
-            accountId: request.userId,
-            ref,
-        });
-        if (!quota) {
-            return reply.code(404).send({
-                error: "connect_quotas_not_found",
-            });
-        }
-        if ("status" in quota && quota.status === "storage_mode_mismatch") {
-            return reply.code(409).send({
-                error: "provider_account_usage_storage_mode_mismatch",
-            });
-        }
-        if ("status" in quota && quota.status === "not_found") {
-            return reply.code(404).send({
-                error: "connect_quotas_not_found",
-            });
-        }
-        return reply.send(quota);
+        const { status, body } = await readQualifiedQuotaReply(request.userId, ref);
+        return reply.code(status).send(body);
     });
 
     app.delete("/v4/connect/qualified/quotas", {
@@ -663,7 +669,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             response: {
                 200: QualifiedConnectedAccountSuccessV4Schema,
                 404: NotFoundResponseSchema,
-                409: QualifiedProviderAccountUsageReadErrorV4Schema,
+                409: QualifiedProviderAccountUsageReadFailureV4Schema,
             },
         },
     }, async (request, reply) => {
@@ -672,10 +678,16 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 accountId: request.userId,
                 ref: request.body.ref,
             });
+        if (result === "ownership_unproven") {
+            return reply.code(409).send({ error: result });
+        }
         if (result === "storage_mode_mismatch") {
             return reply.code(409).send({
                 error: "provider_account_usage_storage_mode_mismatch",
             });
+        }
+        if (result === "no_usage_observed") {
+            return reply.code(404).send({ error: result });
         }
         if (result === "not_found") {
             return reply.code(404).send({
@@ -709,7 +721,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             groups: (await listQualifiedConnectedAccountGroups({
                 accountId: request.userId,
                 service,
-            })).map((group) => projectGroupPolicyForFeature(group, requestHomeEnv)),
+            })).map(projectGroupPolicyForFeature(requestHomeEnv)),
         });
     });
 
@@ -760,7 +772,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, requestHomeEnv) });
+        return reply.send({ group: projectGroupPolicyForFeature(requestHomeEnv)(result.group) });
     });
 
     app.get("/v4/connect/qualified/group", {
@@ -808,7 +820,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 runtimeStateRevision: stored.runtimeStateRevision,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(stored, await readRequestHomeEnv(request)) });
+        return reply.send({ group: projectGroupPolicyForFeature(await readRequestHomeEnv(request))(stored) });
     });
 
     app.patch("/v4/connect/qualified/group", {
@@ -878,7 +890,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, requestHomeEnv) });
+        return reply.send({ group: projectGroupPolicyForFeature(requestHomeEnv)(result.group) });
     });
 
     app.delete("/v4/connect/qualified/group", {
@@ -1000,13 +1012,13 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, await readRequestHomeEnv(request)) });
+        return reply.send({ group: projectGroupPolicyForFeature(await readRequestHomeEnv(request))(result.group) });
     });
 
     app.post("/v4/connect/qualified/group/members", {
         preHandler: app.authenticate,
         schema: {
-            body: QualifiedConnectedAccountGroupMemberMutationV4Schema,
+            body: QualifiedConnectedAccountGroupMemberAddV4Schema,
             response: {
                 200: QualifiedConnectedAccountGroupResponseV4Schema,
                 404: NotFoundResponseSchema,
@@ -1061,7 +1073,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, await readRequestHomeEnv(request)) });
+        return reply.send({ group: projectGroupPolicyForFeature(await readRequestHomeEnv(request))(result.group) });
     });
 
     app.patch("/v4/connect/qualified/group/member", {
@@ -1112,7 +1124,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, await readRequestHomeEnv(request)) });
+        return reply.send({ group: projectGroupPolicyForFeature(await readRequestHomeEnv(request))(result.group) });
     });
 
     app.delete("/v4/connect/qualified/group/member", {
@@ -1173,7 +1185,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, await readRequestHomeEnv(request)) });
+        return reply.send({ group: projectGroupPolicyForFeature(await readRequestHomeEnv(request))(result.group) });
     });
 
     app.post("/v4/connect/qualified/group/active-account", {
@@ -1240,7 +1252,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         : null,
             });
         }
-        return reply.send({ group: projectGroupPolicyForFeature(result.group, await readRequestHomeEnv(request)) });
+        return reply.send({ group: projectGroupPolicyForFeature(await readRequestHomeEnv(request))(result.group) });
     });
 
     app.get(
@@ -1256,6 +1268,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                         error: z.literal("invalid-params"),
                     }),
                     404: NotFoundResponseSchema,
+                    409: QualifiedProviderAccountUsageOwnershipErrorV4Schema,
                 },
             },
         },
@@ -1276,12 +1289,16 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 await readExactQualifiedConnectedServiceUsageSource({
                     accountId: request.userId,
                     source,
+                    expectedCredentialIncarnation: request.query.expectedCredentialIncarnation,
                 });
             if (!resolved) {
                 return reply.code(404).send({
                     error:
                         "provider_account_usage_source_not_found",
                 });
+            }
+            if ('status' in resolved) {
+                return reply.code(409).send({ error: resolved.status });
             }
             return reply.send(resolved);
         },
@@ -1373,7 +1390,147 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         }
     });
 
-    app.route({ method: ['GET', 'HEAD'], url: '/v4/connect/qualified/provider-account-usage/history', exposeHeadRoute: false,
+    app.get('/v4/connect/qualified/provider-account-usage/day-summaries', {
+        preHandler: app.authenticate,
+        schema: { querystring: z.strictObject({ query: z.union([z.string(), z.array(z.string())]) }), response: {
+            200: ProviderAccountUsageDaySummaryResponseV1Schema, 400: z.strictObject({ error: z.literal('invalid-params') }),
+            404: NotFoundResponseSchema, 409: QualifiedProviderAccountUsageReadErrorV4Schema,
+        } },
+    }, async (request, reply) => {
+        let query;
+        try { query = parseQualifiedConnectedAccountV4StructuredQueryValue(ProviderAccountUsageDaySummaryReadV1Schema, request.query.query); }
+        catch { return reply.code(400).send({ error: 'invalid-params' }); }
+        const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId: request.userId, ...query });
+        if (result.status === 'not_found') return reply.code(404).send({ error: 'provider_account_usage_not_found' });
+        if (result.status === 'storage_mode_mismatch') return reply.code(409).send({ error: 'provider_account_usage_storage_mode_mismatch' });
+        reply.header('cache-control', 'no-store');
+        return reply.send({ summaries: result.summaries, missingDays: result.missingDays });
+    });
+
+    const projectCurrentUsage = (result: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecord>>) => {
+        if (result.status !== 'resolved') return result;
+        const { record, sources } = result;
+        if (record.payloadMode === 'plain_json_v1' ? !record.snapshot : !record.sealedPayload) {
+            return { status: 'not_found' as const };
+        }
+        return { status: 'resolved' as const, body: projectProviderAccountUsageRecordV4(record, sources) };
+    };
+
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
+        preHandler: app.authenticate,
+        schema: { body: ProviderAccountUsageDaySummaryBatchReadV1Schema },
+    }, async (request, reply) => {
+        const accountId = request.userId;
+        const stream = new Readable({ read() {} });
+        const prepareTeamQuota = async () => {
+            const env = await readRequestHomeEnv(request);
+            if (!isServerFeatureEnabledForRequest('teams.credentialResources', env)) return { reasonCode: 'feature_disabled' } as const;
+            if (isLegacyHomeCredentialDeniedForRoute(request, false)) return { reasonCode: PRESENT_USER_REQUIRED_ERROR } as const;
+            const signing = resolvePeerMediationGrantSigningConfig(env);
+            const cancel = new AbortController();
+            const abort = () => cancel.abort();
+            request.raw.once('aborted', abort);
+            reply.raw.once('close', abort);
+            if (request.raw.aborted || reply.raw.destroyed) abort();
+            stream.once('close', () => {
+                request.raw.off('aborted', abort);
+                reply.raw.off('close', abort);
+            });
+            return {
+                readCurrentPresence: createTeamCredentialBrokerPresenceReader(app.machineDaemonPresence),
+                nowMs: Date.now(), signal: cancel.signal,
+                ...(signing.ok ? { signingKey: { keyId: signing.keyId, secretKey: signing.secretKey } } : {}),
+            };
+        };
+        let teamQuota: ReturnType<typeof prepareTeamQuota> | undefined;
+        const send = (frame: ProviderAccountUsageDaySummaryBatchFrameV1) => {
+            if (!stream.destroyed) stream.push(JSON.stringify(frame) + '\n');
+        };
+        const quotaQueries = request.body.queries.flatMap((query, index) => 'quota' in query ? [{ index, ref: query.quota.ref }] : []);
+        const quotaOffsets = new Map(quotaQueries.map(({ index }, offset) => [index, offset]));
+        let quotas: ReturnType<typeof readQualifiedConnectedAccountQuotasBatch> | undefined;
+        void Promise.all(request.body.queries.map(async (query, index) => {
+            try {
+                if ('quota' in query) {
+                    quotas ??= readQualifiedConnectedAccountQuotasBatch({ accountId, refs: quotaQueries.map(item => item.ref) });
+                    const quota = (await quotas)[quotaOffsets.get(index)!]!;
+                    if (quota.status === 'rejected') throw quota.reason;
+                    send({ index, kind: 'quota', value: projectQualifiedQuotaReply(quota.value) });
+                    return;
+                }
+                if ('teamQuota' in query) {
+                    const context = await (teamQuota ??= prepareTeamQuota());
+                    if (context.reasonCode) {
+                        send({ index, kind: 'team_quota', value: { ok: false, reasonCode: context.reasonCode } });
+                    } else {
+                        const { freshness, ...value } = await openTeamCredentialQuotaBroker({
+                            ...context, actorAccountId: accountId, request: query.teamQuota, grantId: randomUUID(),
+                        });
+                        send({ index, kind: 'team_quota', value, ...(freshness ? { freshness: formatBrokerQuotaFreshnessHeader(freshness) } : {}) });
+                    }
+                    return;
+                }
+                const batch = await readQualifiedProviderAccountUsageBatchQuery({ accountId, query });
+                if ('source' in query) {
+                    const source = batch.source;
+                    send({ index, kind: 'source', value: source ? ('status' in source ? { error: source.status } : source) : null });
+                    if (!source || 'status' in source || stream.destroyed) return;
+                    if (query.includeCurrent && batch.current) send({ index, kind: 'record', value: projectCurrentUsage(batch.current) });
+                }
+                if (!query.includeCoverage) return;
+                const result = batch.summary!;
+                send({ index, kind: 'summary', value: result.status === 'resolved' ? {
+                    status: result.status,
+                    summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
+                    missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
+                } : { status: result.status } });
+                if (!query.projection || stream.destroyed) return;
+                if (result.status !== 'resolved') {
+                    send({ index, kind: 'projection', value: { status: result.status } });
+                    return;
+                }
+                // Coverage precedes projection so a newer day proof cannot
+                // be attached to a projection read earlier.
+                const history = batch.projection!;
+                if (history.status !== 'resolved') {
+                    send({ index, kind: 'projection', value: { status: history.status } });
+                } else if ('projection' in history) {
+                    send({ index, kind: 'projection', value: { status: 'resolved',
+                        body: { projection: history.projection, complete: history.complete },
+                        etag: history.projection ? providerAccountUsageProjectionEtag(history.projection, history.complete) : null } });
+                }
+            } catch {
+                request.log.error({ index }, 'Qualified Usage batch read failed');
+                send({ index, kind: 'read_failed' });
+            }
+        })).then(() => { if (!stream.destroyed) stream.push(null); });
+        reply.header('cache-control', 'no-store');
+        return reply.type('application/x-ndjson').send(stream);
+    });
+
+    app.put('/v4/connect/qualified/provider-account-usage/day-summaries', {
+        preHandler: app.authenticate,
+        schema: { body: ProviderAccountUsageDaySummaryWriteV1Schema, response: {
+            200: z.strictObject({ success: z.literal(true) }), 404: NotFoundResponseSchema,
+            409: z.union([QualifiedProviderAccountUsageReadErrorV4Schema,
+                z.strictObject({ error: z.literal('provider_account_usage_day_summary_conflict') })]),
+        } },
+    }, async (request, reply) => {
+        const result = await writeQualifiedProviderAccountUsageDaySummary({ accountId: request.userId, ...request.body });
+        if (result === 'not_found') return reply.code(404).send({ error: 'provider_account_usage_not_found' });
+        if (result === 'storage_mode_mismatch') return reply.code(409).send({ error: 'provider_account_usage_storage_mode_mismatch' });
+        if (result === 'summary_conflict') return reply.code(409).send({ error: 'provider_account_usage_day_summary_conflict' });
+        reply.header('cache-control', 'no-store');
+        return reply.send({ success: true });
+    });
+
+    app.route<{
+        Querystring: { query: string | string[] };
+        Reply: z.infer<typeof QualifiedProviderAccountUsageHistoryResponseV4Schema>
+            | z.infer<typeof ProviderAccountUsagePageProjectionReadV1Schema>
+            | z.infer<typeof QualifiedProviderAccountUsageReadErrorV4Schema>
+            | z.infer<typeof NotFoundResponseSchema> | { error: 'invalid-params' } | Readable | undefined;
+    }>({ method: 'GET', url: '/v4/connect/qualified/provider-account-usage/history', exposeHeadRoute: false,
         preHandler: app.authenticate,
         schema: { querystring: z.strictObject({ query: z.union([z.string(), z.array(z.string())]) }), response: { 200: z.optional(z.union([QualifiedProviderAccountUsageHistoryResponseV4Schema, ProviderAccountUsagePageProjectionReadV1Schema])), 304: z.optional(z.null()), 400: z.strictObject({ error: z.literal('invalid-params') }), 404: NotFoundResponseSchema, 409: QualifiedProviderAccountUsageReadErrorV4Schema } },
         handler: async (request, reply) => {
@@ -1385,64 +1542,35 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             if (page.status === 'not_found') return reply.code(404).send({ error: 'provider_account_usage_not_found' });
             if ('projection' in page) {
                 reply.header('x-happier-usage-projection-complete', String(page.complete));
-                // Bind demand coverage to the stable protected prefix, whose
-                // identity is independent of subsequently accepted tails.
-                const etag = page.projection ? providerAccountUsageProjectionEtag(page.projection) : null;
-                if (etag) reply.header('etag', etag);
+                // Coverage is part of this representation: an accepted tail
+                // changes its validator even when the protected prefix does not.
+                const etag = page.projection ? providerAccountUsageProjectionEtag(page.projection, page.complete) : null;
                 const exposed = reply.getHeader('access-control-expose-headers');
                 reply.header('access-control-expose-headers', [...(Array.isArray(exposed) ? exposed : exposed ? [String(exposed)] : []),
-                    'x-happier-usage-projection-complete', 'x-happier-usage-projection-document-etag', 'x-happier-usage-projection-prefix', 'ETag'].join(', '));
-                // HEAD checks this demand without transferring the protected body.
-                // GET remains the original contract for older clients/transports.
-                if (request.method === 'HEAD') {
-                    reply.header('cache-control', 'no-store');
-                    if (page.prefix) reply.header('x-happier-usage-projection-prefix', encodeURIComponent(JSON.stringify(page.prefix)));
-                    if (etag && request.headers['if-none-match'] === etag) return reply.code(304).send(undefined);
-                    return reply.send(undefined);
-                }
+                    'x-happier-usage-projection-complete', 'x-happier-usage-projection-prefix', 'ETag'].join(', '));
+                const vary = reply.getHeader('vary');
+                reply.header('vary', [...(Array.isArray(vary) ? vary : vary ? [String(vary)] : []), 'Authorization'].join(', '));
+                reply.header('cache-control', 'private, no-cache');
+                if (page.prefix) reply.header('x-happier-usage-projection-prefix', encodeURIComponent(JSON.stringify(page.prefix)));
                 if (etag) {
-                    // GET's body also carries demand coverage. Keep its HTTP
-                    // validator distinct from the retained prefix's identity.
-                    reply.header('x-happier-usage-projection-document-etag', etag);
-                    reply.header('etag', providerAccountUsageProjectionEtag(page.projection, page.complete));
+                    reply.header('etag', etag);
+                    // Qualified source, Account mode and accepted prefix were
+                    // admitted above; a validator can never bypass those checks.
+                    if (request.headers['if-none-match']?.split(',').some(value => {
+                        const validator = value.trim();
+                        return validator === '*' || validator.replace(/^W\//u, '') === etag;
+                    })) return reply.code(304).send(undefined);
                 }
                 return reply.send({ projection: page.projection, complete: page.complete });
             }
-            return reply.send({ entries: page.entries.map(entry => ({ id: entry.id, observedAtMs: entry.observedAtMs, record: projectProviderAccountUsageRecordV4(entry.record, page.sources) })), nextCursor: page.nextCursor });
+            if ('history' in query && request.headers.accept?.includes('application/x-ndjson')) {
+                return reply.type('application/x-ndjson').send(Readable.from(streamQualifiedProviderAccountUsageHistory({
+                    accountId: request.userId, recordId: query.recordId, history: query.history, firstPage: page,
+                    isCancelled: () => reply.raw.destroyed,
+                })));
+            }
+            return reply.send(projectQualifiedProviderAccountUsageHistoryPage(page));
         }
-    });
-
-    app.get('/v4/connect/qualified/provider-account-usage/history/document', {
-        preHandler: app.authenticate,
-        schema: { querystring: ProviderUsageRecordQuerySchema, response: {
-            200: ProviderAccountUsagePageProjectionReadV1Schema, 304: z.optional(z.null()), 404: NotFoundResponseSchema, 409: QualifiedProviderAccountUsageReadErrorV4Schema,
-        } },
-    }, async (request, reply) => {
-        const page = await readQualifiedProviderAccountUsageHistory({ accountId: request.userId, recordId: request.query.recordId, document: true });
-        if (page.status === 'storage_mode_mismatch') return reply.code(409).send({ error: 'provider_account_usage_storage_mode_mismatch' });
-        if (page.status === 'not_found') return reply.code(404).send({ error: 'provider_account_usage_not_found' });
-        if (!('projection' in page)) throw new ProviderAccountUsagePayloadInvariantError('Expected B page projection');
-        // The stable resource is the protected prefix only. Demand coverage
-        // belongs to HEAD/original GET and must not change this representation
-        // merely because accepted history grew beyond its frontier.
-        const body = { projection: page.projection, complete: false };
-        if (page.projection) {
-            // The HTTP transport owns its held representation, without a
-            // second response cache in the Usage reader.
-            const etag = providerAccountUsageProjectionEtag(page.projection);
-            const exposed = reply.getHeader('access-control-expose-headers');
-            reply.header('access-control-expose-headers', [...(Array.isArray(exposed) ? exposed : exposed ? [String(exposed)] : []), 'ETag'].join(', '));
-            const vary = reply.getHeader('vary');
-            reply.header('vary', [...(Array.isArray(vary) ? vary : vary ? [String(vary)] : []), 'Authorization'].join(', '));
-            reply.header('cache-control', 'private, no-cache').header('etag', etag);
-            // Always admit the qualified source, Account mode and accepted
-            // prefix before evaluating a conditional read.
-            if (request.headers['if-none-match']?.split(',').some(value => {
-                const validator = value.trim();
-                return validator === '*' || validator.replace(/^W\//u, '') === etag;
-            })) return reply.code(304).send(undefined);
-        }
-        return reply.send(body);
     });
 
     app.put('/v4/connect/qualified/provider-account-usage/history', {
@@ -1478,40 +1606,21 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             },
         },
         async (request, reply) => {
-            const qualifiedRecord =
-                await readQualifiedProviderAccountUsageRecord({
-                    accountId: request.userId,
-                    recordId: request.query.recordId,
-                });
-            if (qualifiedRecord.status === "storage_mode_mismatch") {
+            const result = projectCurrentUsage(await readQualifiedProviderAccountUsageRecord({
+                accountId: request.userId, recordId: request.query.recordId,
+            }));
+            if (result.status === "storage_mode_mismatch") {
                 return reply.code(409).send({
                     error:
                         "provider_account_usage_storage_mode_mismatch",
                 });
             }
-            if (qualifiedRecord.status === "not_found") {
+            if (result.status === "not_found") {
                 return reply.code(404).send({
                     error: "provider_account_usage_not_found",
                 });
             }
-            const record = qualifiedRecord.record;
-            if (
-                !record
-                || (
-                    record.payloadMode === "plain_json_v1"
-                    && !record.snapshot
-                )
-                || (
-                    record.payloadMode
-                        === "sealed_account_scoped_v1"
-                    && !record.sealedPayload
-                )
-            ) {
-                return reply.code(404).send({
-                    error: "provider_account_usage_not_found",
-                });
-            }
-            return reply.send(projectProviderAccountUsageRecordV4(record, qualifiedRecord.sources));
+            return reply.send(result.body);
         },
     );
 

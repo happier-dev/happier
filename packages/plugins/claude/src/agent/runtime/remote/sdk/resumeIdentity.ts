@@ -7,21 +7,22 @@ import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import { isSidechainSessionHook } from '../../../hooks/sidechain.js';
 
-const DEFAULT_PROMPT_PROOF_WINDOW_MS = 30_000;
-
+/**
+ * One submitted prompt awaiting native acceptance (UserPromptSubmit) and its
+ * persisted transcript row. Intents leave by lifecycle, never by elapsed time:
+ * a later acceptance supersedes earlier unaccepted prompts, promotion consumes
+ * the candidate's proof, and a retired candidate drops what it accepted.
+ */
 type PromptIntent = {
     text: string;
-    submittedAtMs: number;
-    acceptedAtMs: number | null;
     acceptedCandidate: ActiveTranscriptCandidate | null;
 };
 
 type TranscriptEvidence = Readonly<{
     text: string;
-    timestampMs: number;
 }>;
 
-type SessionHookOrigin = 'sdk' | 'local_terminal';
+type SessionHookOrigin = 'sdk' | 'local_terminal' | Readonly<{ ownedSubmitSignal: AbortSignal }>;
 
 type ActiveTranscriptCandidate = {
     providerSessionId: string;
@@ -30,6 +31,8 @@ type ActiveTranscriptCandidate = {
     invalidated: boolean;
     promoted: boolean;
     promotionInFlight: Promise<void> | null;
+    promotionRefused: boolean;
+    promotionRetryRequested: boolean;
     followHandle: AgentTranscriptFileFollowHandle | null;
     proofReadFailure: unknown;
 };
@@ -48,7 +51,14 @@ export type ClaudeAgentSdkResumeIdentityOwner = Readonly<{
         payload: Readonly<Record<string, unknown>>,
         origin?: SessionHookOrigin,
     ): Promise<void>;
-    validateSdkResultProviderSessionId(providerSessionId: unknown): ClaudeAgentSdkResumeIdentityMismatchError | null;
+    isForkPending(): boolean;
+    isForkSource(providerSessionId: string): boolean;
+    takeForkLaunchOptions(): Readonly<{ resume: string; forkSession: true }> | undefined;
+    observeSdkForkInit(providerSessionId: unknown): void;
+    validateSdkResultProviderSessionId(
+        providerSessionId: unknown,
+        succeeded: boolean,
+    ): ClaudeAgentSdkResumeIdentityMismatchError | null;
     readExplicitResumeFailure(): ClaudeAgentSdkResumeIdentityMismatchError | null;
     dispose(): Promise<void>;
 }>;
@@ -97,13 +107,6 @@ function readTranscriptPath(payload: Readonly<Record<string, unknown>>): string 
     return snakeCase ?? camelCase;
 }
 
-function readRowTimestampMs(row: Readonly<Record<string, unknown>>): number | null {
-    const timestamp = readString(row.timestamp);
-    if (!timestamp) return null;
-    const parsed = Date.parse(timestamp);
-    return Number.isFinite(parsed) ? parsed : null;
-}
-
 function readUserPromptText(row: Readonly<Record<string, unknown>>): string | null {
     if (row.type !== 'user' || row.isSidechain === true || row.isMeta === true) return null;
     const message = row.message;
@@ -132,15 +135,6 @@ function parseJsonRecord(line: string): Readonly<Record<string, unknown>> | null
     }
 }
 
-function isWithinPromptProofWindow(params: Readonly<{
-    evidenceAtMs: number;
-    acceptedAtMs: number;
-    windowMs: number;
-}>): boolean {
-    return params.evidenceAtMs >= params.acceptedAtMs - params.windowMs
-        && params.evidenceAtMs <= params.acceptedAtMs + params.windowMs;
-}
-
 export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
     ctx: Readonly<{
         logger: ClaudeRuntimeLogger;
@@ -150,21 +144,15 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             }>;
         }>;
     }>;
-    onProviderSessionId(providerSessionId: string): void;
+    onProviderSessionId(providerSessionId: string, evidence?: 'fork_init'): void;
     onTranscriptCandidateActivated?(candidate: Readonly<{
         providerSessionId: string;
         transcriptPath: string;
     }>): void;
     onTranscriptPromoted(promotion: ClaudeAgentSdkResumeIdentityPromotion): Promise<void>;
     expectedInitialProviderSessionId?: string | null;
-    nowMs?: () => number;
-    promptProofWindowMs?: number;
+    forkSourceProviderSessionId?: string;
 }>): ClaudeAgentSdkResumeIdentityOwner {
-    const nowMs = params.nowMs ?? Date.now;
-    const promptProofWindowMs = Math.max(
-        100,
-        Math.trunc(params.promptProofWindowMs ?? DEFAULT_PROMPT_PROOF_WINDOW_MS),
-    );
     const promptIntents: PromptIntent[] = [];
     const retiredCandidateKeys = new Set<string>();
     const inFlightHookOperations = new Set<Promise<void>>();
@@ -172,33 +160,54 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
     let activeCandidate: ActiveTranscriptCandidate | null = null;
     let lastPublishedProviderSessionId: string | null = null;
     let expectedInitialProviderSessionId = readClaudeProviderIdentityValue(params.expectedInitialProviderSessionId);
+    const forkSource = readClaudeProviderIdentityValue(params.forkSourceProviderSessionId);
+    let forkStarted = false;
+    let forkChild: string | null = null;
     let explicitResumeFailure: ClaudeAgentSdkResumeIdentityMismatchError | null = null;
     let disposed = false;
     let disposePromise: Promise<void> | null = null;
+    const fileFollow = params.ctx.agentRuntime.transcripts.fileFollow;
+    const followOwnedPrompt = fileFollow.followOwnedPrompt?.bind(fileFollow);
 
     function failExplicitResume(
         observedProviderSessionId: string | null,
         observedSource: string | null,
     ): ClaudeAgentSdkResumeIdentityMismatchError | null {
         if (explicitResumeFailure) return explicitResumeFailure;
-        if (!expectedInitialProviderSessionId) return null;
+        const requestedProviderSessionId = expectedInitialProviderSessionId ?? forkChild ?? forkSource;
+        if (!requestedProviderSessionId) return null;
         explicitResumeFailure = new ClaudeAgentSdkResumeIdentityMismatchError(
-            expectedInitialProviderSessionId,
+            requestedProviderSessionId,
             observedProviderSessionId,
             observedSource,
         );
         return explicitResumeFailure;
     }
 
+    function isForkPending(): boolean {
+        return forkSource !== null && forkChild === null;
+    }
+
     function candidateKey(providerSessionId: string, transcriptPath: string): string {
         return `${providerSessionId}\u0000${transcriptPath}`;
     }
 
-    function prunePromptIntents(referenceMs: number): void {
+    function createCandidate(providerSessionId: string, transcriptPath: string): ActiveTranscriptCandidate {
+        return {
+            providerSessionId, transcriptPath, evidence: [], invalidated: false, promoted: false,
+            promotionInFlight: null, promotionRefused: false, promotionRetryRequested: false,
+            followHandle: null, proofReadFailure: null,
+        };
+    }
+
+    function invalidateCandidate(candidate: ActiveTranscriptCandidate): void {
+        candidate.invalidated = true;
+        candidate.evidence.length = 0;
+    }
+
+    function dropIntentsAcceptedFor(candidate: ActiveTranscriptCandidate): void {
         for (let index = promptIntents.length - 1; index >= 0; index -= 1) {
-            const intent = promptIntents[index];
-            const anchorMs = intent?.acceptedAtMs ?? intent?.submittedAtMs ?? referenceMs;
-            if (referenceMs - anchorMs > promptProofWindowMs) promptIntents.splice(index, 1);
+            if (promptIntents[index]?.acceptedCandidate === candidate) promptIntents.splice(index, 1);
         }
     }
 
@@ -207,35 +216,50 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         evidence: TranscriptEvidence,
     ): PromptIntent | null {
         return promptIntents.find((intent) => (
-            intent.acceptedAtMs !== null
-            && intent.acceptedCandidate === candidate
+            intent.acceptedCandidate === candidate
             && intent.text === evidence.text
-            && isWithinPromptProofWindow({
-                evidenceAtMs: evidence.timestampMs,
-                acceptedAtMs: intent.acceptedAtMs,
-                windowMs: promptProofWindowMs,
-            })
         )) ?? null;
     }
 
     async function maybePromote(candidate: ActiveTranscriptCandidate): Promise<void> {
         if (disposed || activeCandidate !== candidate || candidate.invalidated || candidate.promoted) return;
+        if (isForkPending()) return;
+        if (candidate.promotionRefused && !candidate.promotionRetryRequested) return;
         if (candidate.promotionInFlight) return await candidate.promotionInFlight;
         const evidence = candidate.evidence.find((item) => findAcceptedIntent(candidate, item) !== null);
         if (!evidence) return;
         const acceptedIntent = findAcceptedIntent(candidate, evidence);
         if (!acceptedIntent) return;
+        candidate.promotionRetryRequested = false;
 
         const promotion = (async () => {
-            await params.onTranscriptPromoted({
-                providerSessionId: candidate.providerSessionId,
-                transcriptPath: candidate.transcriptPath,
-                isCurrent: () => !disposed && activeCandidate === candidate && !candidate.invalidated,
-            });
+            try {
+                await params.onTranscriptPromoted({
+                    providerSessionId: candidate.providerSessionId,
+                    transcriptPath: candidate.transcriptPath,
+                    isCurrent: () => !disposed && activeCandidate === candidate && !candidate.invalidated,
+                });
+            } catch (error) {
+                // A deterministic host admission refusal is an outcome of this proof,
+                // not a failed JSONL read. Acknowledge the row so at-least-once delivery
+                // does not turn the refusal into a polling retry loop.
+                if (error instanceof Error
+                    && Reflect.get(error, 'code') === 'native_agent_terminal_transcript_follow_admission_failed'
+                    && Reflect.get(error, 'phase') === 'bind'
+                    && Reflect.get(error, 'retryable') === false) {
+                    if (!candidate.promotionRefused) {
+                        candidate.promotionRefused = true;
+                        params.ctx.logger.warn('[ClaudeAgentSdk] transcript identity promotion refused', {
+                            code: Reflect.get(error, 'followCode'),
+                        });
+                    }
+                    return;
+                }
+                throw error;
+            }
             if (activeCandidate !== candidate || candidate.invalidated) return;
             candidate.promoted = true;
-            const intentIndex = promptIntents.indexOf(acceptedIntent);
-            if (intentIndex >= 0) promptIntents.splice(intentIndex, 1);
+            dropIntentsAcceptedFor(candidate);
             const followHandle = candidate.followHandle;
             candidate.followHandle = null;
             await followHandle?.close().catch(() => undefined);
@@ -260,21 +284,24 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         const rowProviderSessionId = readProviderSessionId(undefined, row);
         if (rowProviderSessionId !== candidate.providerSessionId) return;
         const text = readUserPromptText(row);
-        const timestampMs = readRowTimestampMs(row);
-        if (text === null || timestampMs === null) return;
+        if (text === null) return;
         const relevantIntent = promptIntents.some((intent) => (
-            (intent.acceptedAtMs === null || intent.acceptedCandidate === candidate)
-            &&
-            intent.text === text
-            && isWithinPromptProofWindow({
-                evidenceAtMs: timestampMs,
-                acceptedAtMs: intent.acceptedAtMs ?? intent.submittedAtMs,
-                windowMs: promptProofWindowMs,
-            })
+            (intent.acceptedCandidate === null || intent.acceptedCandidate === candidate)
+            && intent.text === text
         ));
         if (!relevantIntent) return;
-        candidate.evidence.push({ text, timestampMs });
+        candidate.evidence.push({ text });
+        candidate.promotionRetryRequested = true;
+        candidate.proofReadFailure = null;
         await maybePromote(candidate);
+    }
+
+    function promoteAfterSessionHook(candidate: ActiveTranscriptCandidate): void {
+        // Native input must not wait for the external transcript baseline. Promotion
+        // remains tracked by promotionOperations and settled on takeover/disposal.
+        void maybePromote(candidate).catch(error => {
+            params.ctx.logger.debug('[ClaudeAgentSdk] transcript identity promotion failed', { error });
+        });
     }
 
     async function attachCandidate(candidate: ActiveTranscriptCandidate): Promise<void> {
@@ -289,10 +316,7 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
                 onLine: async ({ line }) => {
                     await observeTranscriptLine(candidate, line);
                 },
-                onReset: () => {
-                    candidate.invalidated = true;
-                    candidate.evidence.length = 0;
-                },
+                onReset: () => invalidateCandidate(candidate),
                 onError: (error) => {
                     recordProofReadFailure(candidate, error);
                 },
@@ -330,6 +354,7 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             expectedInitialProviderSessionId = null;
         }
         if (!providerSessionId) return;
+        if (followOwnedPrompt) return;
         const transcriptPath = readTranscriptPath(payload);
         const existing = activeCandidate;
         if (
@@ -338,6 +363,8 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
             && existing.providerSessionId === providerSessionId
             && (transcriptPath === null || existing.transcriptPath === transcriptPath)
         ) {
+            existing.promotionRetryRequested = true;
+            promoteAfterSessionHook(existing);
             return;
         }
         const reactivatesInvalidatedCurrentTuple = Boolean(
@@ -364,23 +391,13 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         // Fence the previous follower before any asynchronous close or identity publication. Keep
         // the new candidate active while the old close drains so an authenticated prompt hook that
         // overtakes that close is still correlated with the rotated transcript.
-        const candidate: ActiveTranscriptCandidate | null = transcriptPath
-            ? {
-                providerSessionId,
-                transcriptPath,
-                evidence: [],
-                invalidated: false,
-                promoted: false,
-                promotionInFlight: null,
-                followHandle: null,
-                proofReadFailure: null,
-            }
-            : null;
+        const candidate = transcriptPath ? createCandidate(providerSessionId, transcriptPath) : null;
         if (existing) {
             retiredCandidateKeys.add(candidateKey(existing.providerSessionId, existing.transcriptPath));
+            dropIntentsAcceptedFor(existing);
         }
         activeCandidate = candidate;
-        if (lastPublishedProviderSessionId !== providerSessionId) {
+        if (!isForkPending() && lastPublishedProviderSessionId !== providerSessionId) {
             lastPublishedProviderSessionId = providerSessionId;
             params.onProviderSessionId(providerSessionId);
         }
@@ -395,44 +412,130 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         await attachCandidate(candidate);
     }
 
+    function noteMemberProofUnavailable(error: unknown): void {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+        params.ctx.logger.debug('[ClaudeAgentSdk] member transcript identity proof unavailable', { code });
+    }
+
     async function observeAcceptedPrompt(
         reportedProviderSessionId: string,
         payload: Readonly<Record<string, unknown>>,
         origin: SessionHookOrigin,
     ): Promise<void> {
         if (isSidechainSessionHook(payload)) return;
-        const candidate = activeCandidate;
-        if (!candidate) return;
+        let candidate = activeCandidate;
         const providerSessionId = readProviderSessionId(reportedProviderSessionId, payload);
-        if (providerSessionId !== candidate.providerSessionId) return;
+        if (!providerSessionId) return;
+        if (followOwnedPrompt) {
+            if (typeof origin !== 'object'
+                || (expectedInitialProviderSessionId && providerSessionId !== expectedInitialProviderSessionId)) return;
+        } else if (providerSessionId !== candidate?.providerSessionId) return;
         const prompt = typeof payload.prompt === 'string' ? payload.prompt : null;
         if (prompt === null) return;
-        const acceptedAtMs = nowMs();
-        prunePromptIntents(acceptedAtMs);
-        let intent = promptIntents.find((item) => item.acceptedAtMs === null && item.text === prompt);
-        if (!intent && origin === 'local_terminal') {
+        let index = promptIntents.findIndex((item) => item.acceptedCandidate === null && item.text === prompt);
+        if (index < 0 && !followOwnedPrompt && origin === 'local_terminal') {
             // An owned terminal's authenticated submit hook is the person's input boundary;
             // no host-injected prompt precedes it. The matching transcript row still proves persistence.
-            intent = { text: prompt, submittedAtMs: acceptedAtMs, acceptedAtMs: null, acceptedCandidate: null };
-            promptIntents.push(intent);
+            promptIntents.push({ text: prompt, acceptedCandidate: null });
+            index = promptIntents.length - 1;
         }
-        if (!intent) return;
-        intent.acceptedAtMs = acceptedAtMs;
+        if (index < 0) return;
+        const intent = promptIntents[index]!;
+        // Native acceptance is ordered: earlier prompts still unaccepted were superseded.
+        for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+            if (promptIntents[earlier]?.acceptedCandidate === null) promptIntents.splice(earlier, 1);
+        }
+        if (followOwnedPrompt && typeof origin === 'object') {
+            const transcriptPath = readTranscriptPath(payload);
+            if (!transcriptPath) {
+                promptIntents.splice(promptIntents.indexOf(intent), 1);
+                return;
+            }
+            if (!candidate?.promoted || candidate.providerSessionId !== providerSessionId || candidate.transcriptPath !== transcriptPath) {
+                const previous = candidate;
+                const next = createCandidate(providerSessionId, transcriptPath);
+                activeCandidate = next;
+                intent.acceptedCandidate = next;
+                if (previous) {
+                    dropIntentsAcceptedFor(previous);
+                    await previous.followHandle?.close().catch(noteMemberProofUnavailable);
+                }
+                try {
+                    const handle = await followOwnedPrompt({
+                        path: transcriptPath, signal: origin.ownedSubmitSignal,
+                        onLine: ({ line }) => observeTranscriptLine(next, line),
+                        onReset: () => invalidateCandidate(next),
+                    });
+                    if (disposed || activeCandidate !== next) {
+                        await handle.close().catch(noteMemberProofUnavailable);
+                        return;
+                    }
+                    next.followHandle = handle;
+                } catch (error) {
+                    invalidateCandidate(next);
+                    dropIntentsAcceptedFor(next);
+                    noteMemberProofUnavailable(error);
+                    return;
+                }
+                candidate = next;
+            }
+        }
+        if (!candidate) return;
+        if (candidate.promoted) {
+            // This candidate's resume proof is already durable; nothing left to prove.
+            promptIntents.splice(promptIntents.indexOf(intent), 1);
+            return;
+        }
         intent.acceptedCandidate = candidate;
-        await maybePromote(candidate);
+        candidate.promotionRetryRequested = true;
+        promoteAfterSessionHook(candidate);
     }
 
     return {
+        isForkPending,
+        isForkSource: providerSessionId => providerSessionId === forkSource,
+        takeForkLaunchOptions() {
+            if (!forkSource || forkChild) return undefined;
+            if (forkStarted) throw failExplicitResume(null, null);
+            forkStarted = true;
+            return { resume: forkSource, forkSession: true };
+        },
+        observeSdkForkInit(value) {
+            if (!forkStarted || !isForkPending() || explicitResumeFailure) return;
+            const providerSessionId = readClaudeProviderIdentityValue(value);
+            if (!providerSessionId || providerSessionId === forkSource) {
+                failExplicitResume(providerSessionId, 'init');
+                return;
+            }
+            forkChild = providerSessionId;
+            lastPublishedProviderSessionId = providerSessionId;
+            params.onProviderSessionId(providerSessionId, 'fork_init');
+            if (activeCandidate?.providerSessionId === providerSessionId) promoteAfterSessionHook(activeCandidate);
+        },
         recordSubmittedPrompt(prompt) {
-            const submittedAtMs = nowMs();
-            prunePromptIntents(submittedAtMs);
-            promptIntents.push({ text: prompt, submittedAtMs, acceptedAtMs: null, acceptedCandidate: null });
+            promptIntents.push({ text: prompt, acceptedCandidate: null });
+            if (activeCandidate) activeCandidate.promotionRetryRequested = true;
         },
         async settleCurrentCandidate() {
             while (!disposed) {
                 await Promise.allSettled(Array.from(inFlightHookOperations));
                 const candidate = activeCandidate;
                 if (!candidate || candidate.invalidated || candidate.promoted) return;
+                if (followOwnedPrompt) {
+                    try {
+                        await candidate.followHandle?.drainNow();
+                    } catch (error) {
+                        noteMemberProofUnavailable(error);
+                    } finally {
+                        await candidate.followHandle?.close().catch(noteMemberProofUnavailable);
+                        candidate.followHandle = null;
+                        if (activeCandidate === candidate && !candidate.promoted) {
+                            dropIntentsAcceptedFor(candidate);
+                            activeCandidate = null;
+                        }
+                    }
+                    return;
+                }
                 await candidate.followHandle?.drainNow().catch((error) => {
                     recordProofReadFailure(candidate, error);
                 });
@@ -464,10 +567,15 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
                 inFlightHookOperations.delete(operation);
             }
         },
-        validateSdkResultProviderSessionId(value) {
+        validateSdkResultProviderSessionId(value, succeeded) {
             if (explicitResumeFailure) return explicitResumeFailure;
-            if (!expectedInitialProviderSessionId) return null;
             const providerSessionId = readClaudeProviderIdentityValue(value);
+            // Failure results retain the provider's diagnostic. Only a successful
+            // result must prove it belongs to the conversation established by init.
+            if (forkSource && succeeded && (!forkChild || providerSessionId !== forkChild)) {
+                return failExplicitResume(providerSessionId, null);
+            }
+            if (!expectedInitialProviderSessionId) return null;
             if (providerSessionId !== expectedInitialProviderSessionId) {
                 return failExplicitResume(providerSessionId, null);
             }

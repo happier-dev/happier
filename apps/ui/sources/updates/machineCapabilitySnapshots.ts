@@ -1,8 +1,8 @@
+import { REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1 } from '@happier-dev/protocol/system/tasks/spec';
 import * as React from 'react';
-import { captureMachineContributionRegistryProjectionScope } from '@/sync/ops/machineContributionRegistryProjectionRevision';
-import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { areSnapshotProjectionsEquivalent, retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { MACHINE_UPDATE_FACTS_CACHE_SALT } from './machineUpdateFacts';
 
 import {
     getMachineCapabilitiesSnapshot,
@@ -11,54 +11,84 @@ import {
 } from '@/hooks/server/useMachineCapabilitiesCache';
 
 /**
+ * A detect result without the instants it was checked at: the result's own, the cache's
+ * `latestVersionCheckedAt` freshness stamp, and a helper's latest-version check.
+ */
+function withoutCheckTimes(result: unknown): unknown {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const { checkedAt: _checkedAt, data, ...rest } = result as Record<string, unknown>;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return data === undefined ? rest : { ...rest, data };
+    const { latestVersionCheckedAt: _latestVersionCheckedAt, latestVersionCheck, ...facts } = data as Record<string, unknown>;
+    if (!latestVersionCheck || typeof latestVersionCheck !== 'object' || Array.isArray(latestVersionCheck)) {
+        return { ...rest, data: latestVersionCheck === undefined ? facts : { ...facts, latestVersionCheck } };
+    }
+    const { checkedAt: _checkCheckedAt, ...checkFacts } = latestVersionCheck as Record<string, unknown>;
+    return { ...rest, data: { ...facts, latestVersionCheck: checkFacts } };
+}
+
+function areSnapshotFactsEqual(previous: MachineCapabilitiesSnapshot, next: MachineCapabilitiesSnapshot): boolean {
+    const project = (snapshot: MachineCapabilitiesSnapshot) => ({ ...snapshot.response,
+        results: Object.fromEntries(Object.entries(snapshot.response.results).map(([id, result]) => [id, withoutCheckTimes(result)])) });
+    return areSnapshotProjectionsEquivalent(project(previous), project(next));
+}
+
+/**
  * Observes the capability cache of several machines of one server at once, without fetching. The
  * server scope is explicit so a server switch re-subscribes to that server's entries.
+ * `ignoreCheckTimes` is for a reader that shows no check time (the always-mounted Updates summary):
+ * a re-detect that only moved those instants is not news to it.
  */
 export function useMachinesCapabilitySnapshots(
     serverId: string,
     machineIds: readonly string[],
     accountId?: string | null,
+    options?: Readonly<{ ignoreCheckTimes?: boolean }>,
 ): ReadonlyMap<string, MachineCapabilitiesSnapshot | null> {
+    const ignoreCheckTimes = options?.ignoreCheckTimes === true;
     const key = [...new Set(machineIds)].join('\u0000');
     const active = useActiveServerSnapshot(!serverId);
     const effectiveServerId = serverId || active.serverId;
-    const profilesGeneration = useServerProfilesGeneration();
-    const scopes = React.useMemo(() => {
-        const resolveScopeId = captureServerProfileScopeResolver();
-        return (key ? key.split('\u0000') : []).map(machineId => ({ machineId,
-            ...captureMachineContributionRegistryProjectionScope({ serverId: effectiveServerId, machineId }, resolveScopeId) }));
-    }, [effectiveServerId, key, profilesGeneration]);
-    const lastRef = React.useRef<ReadonlyMap<string, MachineCapabilitiesSnapshot | null>>(new Map());
-    const scopeKey = JSON.stringify([serverId, accountId ?? null]);
-    const lastScopeRef = React.useRef(scopeKey);
-    const subscribeRevisions = React.useCallback((listener: () => void) => {
-        const disposers = scopes.map(scope => scope.subscribe(listener));
-        return () => disposers.forEach(dispose => dispose());
-    }, [scopes]);
-    const readRevisions = React.useCallback(() => JSON.stringify(scopes.map(scope => scope.readRevision())), [scopes]);
-    const revisions = React.useSyncExternalStore(subscribeRevisions, readRevisions, readRevisions);
-    const subscribe = React.useCallback((listener: () => void) => {
-        const unsubscribes = scopes.map(scope => subscribeMachineCapabilitiesCacheState(scope.machineId, serverId,
-            scope.readRevision() || null, listener, accountId));
-        return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
-    }, [accountId, revisions, scopes, serverId]);
-    const getSnapshot = React.useCallback(() => {
-        const previous = lastRef.current;
-        let changed = previous.size !== scopes.length;
-        const next = new Map<string, MachineCapabilitiesSnapshot | null>();
-        for (const scope of scopes) {
-            const id = scope.machineId;
-            const snapshot = getMachineCapabilitiesSnapshot(id, serverId,
-                scope.readRevision() || null, accountId)
-                ?? (lastScopeRef.current === scopeKey ? previous.get(id) ?? null : null);
-            next.set(id, snapshot);
-            if (previous.get(id) !== snapshot) changed = true;
-        }
-        if (!changed) return previous;
-        lastScopeRef.current = scopeKey;
-        lastRef.current = next;
-        return next;
-    }, [accountId, revisions, scopeKey, scopes, serverId]);
+    const machineIdsToRead = React.useMemo(() => key ? key.split('\u0000') : [], [key]);
+    const scopeKey = JSON.stringify([effectiveServerId, accountId ?? null]);
+    type Snapshot = ReadonlyMap<string, MachineCapabilitiesSnapshot | null>;
+    const committed = React.useRef<{ scopeKey: string; getSnapshot: () => Snapshot } | null>(null);
+    const { getSnapshot, subscribe } = React.useMemo(() => {
+        const previous = committed.current?.scopeKey === scopeKey ? committed.current.getSnapshot() : null;
+        let current: Snapshot = previous && previous.size === machineIdsToRead.length && machineIdsToRead.every(id => previous.has(id))
+            ? previous
+            : new Map(machineIdsToRead.map(id => [id, previous?.get(id) ?? null]));
+        const refreshMembers = (ids: readonly string[]) => {
+            let next: Map<string, MachineCapabilitiesSnapshot | null> | undefined;
+            for (const id of ids) {
+                const read = getMachineCapabilitiesSnapshot(id, effectiveServerId, MACHINE_UPDATE_FACTS_CACHE_SALT, accountId);
+                const retained = current.get(id) ?? null;
+                // Registry invalidation can withdraw the cached entry while we still have its last facts.
+                if (read === null || read === retained) continue;
+                const snapshot = retained && ignoreCheckTimes
+                    ? (areSnapshotFactsEqual(retained, read) ? retained : read)
+                    : retainIfEqual(retained ?? undefined, read);
+                if (snapshot !== retained) (next ??= new Map(current)).set(id, snapshot);
+            }
+            if (!next) return false;
+            current = next;
+            return true;
+        };
+        refreshMembers(machineIdsToRead);
+        const getSnapshot = () => current;
+        return {
+            getSnapshot,
+            subscribe(listener: () => void) {
+                const unsubscribes = machineIdsToRead.map(id => subscribeMachineCapabilitiesCacheState(
+                    id, effectiveServerId, MACHINE_UPDATE_FACTS_CACHE_SALT,
+                    () => { if (refreshMembers([id])) listener(); }, accountId,
+                ));
+                committed.current = { scopeKey, getSnapshot };
+                // Catch cache writes between the initial read and listener installation.
+                if (refreshMembers(machineIdsToRead)) listener();
+                return () => unsubscribes.forEach(unsubscribe => unsubscribe());
+            },
+        };
+    }, [accountId, effectiveServerId, ignoreCheckTimes, machineIdsToRead, scopeKey]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -76,5 +106,5 @@ export function readCapabilityResultData(snapshot: MachineCapabilitiesSnapshot |
 export function readRemoteCliUpdateAdvertised(snapshot: MachineCapabilitiesSnapshot | null): boolean | null {
     const data = readCapabilityResultData(snapshot, 'tool.systemTasks');
     if (!data) return null;
-    return Array.isArray(data.kinds) && data.kinds.includes('cli.update.v1');
+    return Array.isArray(data.kinds) && data.kinds.includes(REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1);
 }

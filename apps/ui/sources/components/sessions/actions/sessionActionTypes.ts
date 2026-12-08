@@ -4,7 +4,9 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
 import type { SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { SessionArchiveActionResultV1 } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionArchiveActionResultV1, SessionDeleteResult, SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import type { SESSION_ACTION_CLEAR_STATUS_ID } from './sessionActionIds';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type SessionActionSurface =
     | 'rowMenu'
@@ -24,6 +26,7 @@ export type SessionActionId =
     | 'ui.session.make-regular'
     | 'ui.session.tool-calls.toggle'
     | 'ui.session.tool-calls.use-default'
+    | typeof SESSION_ACTION_CLEAR_STATUS_ID
     | 'ui.session.resume'
     | 'ui.session.stop'
     | 'ui.session.archive'
@@ -37,13 +40,15 @@ export type SessionActionId =
     | 'ui.session.talk'
     | 'ui.session.tags.edit'
     | 'ui.session.move-to-folder'
+    | 'ui.session.appearance-color'
     | 'ui.session.set-attention-standing'
     | 'ui.session.clear-attention-standing'
     | 'ui.session.put-under'
     | 'ui.session.coordinator.make'
     | 'ui.session.coordinator.answers'
     | 'ui.session.coordinator.edit'
-    | 'ui.session.coordinator.stop';
+    | 'ui.session.coordinator.stop'
+    | 'ui.session.coordinator.board';
 
 /**
  * Whether this session can be kept in — or released from — Needs attention, and which way the
@@ -85,28 +90,28 @@ export type SessionActionTarget = Readonly<{
     canRename: boolean;
     /** Owner-private field edits require a readable same-Home owner projection. */
     canWriteOwnerMetadata: boolean;
+    canClearStatus?: boolean;
     /** The Session's own Show tool calls choice from its owner metadata; `null`/absent follows the default. */
     toolCallsOverride?: boolean | null;
     canResume: boolean;
     canDelete: boolean;
+    canStopAndDelete: boolean;
     followEnabled?: boolean;
     readStateAction: SessionReadStateAction;
     attentionStandingAction: SessionAttentionStandingAction;
     reminderAction: SessionReminderActionAvailability;
 }>;
 
-export type SessionActionOperationResult = Readonly<{
+export type SessionActionOperationResult = Readonly<Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted' | 'requestId'> & {
     success: boolean;
     message?: string;
     code?: string;
     details?: unknown;
     recovery?: SessionStopRecovery;
+    stopOutcome?: SessionStopOutcome;
+    filesNotRemoved?: SessionDeleteResult['filesNotRemoved'];
     reports?: SessionArchiveActionResultV1['reports'];
     reportsError?: SessionArchiveActionResultV1['reportsError'];
-}>;
-
-export type SessionDeletePresentUserConfirmation = Readonly<{
-    actionId: 'session.delete';
 }>;
 
 export type SessionActionExecutionInput = Readonly<{
@@ -131,16 +136,18 @@ export type SessionActionExecutionOperations = Readonly<{
         stopErrorMessage: string;
         archiveErrorMessage: string;
     }) => Promise<void | false>;
-    stopSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null }>) => Promise<SessionActionOperationResult>;
+    stopSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null; signal?: AbortSignal; expectedAccountId?: string }>) => Promise<SessionActionOperationResult>;
     archiveSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null; alsoArchiveReports?: boolean; archiveOperation?: SessionArchiveOperation }>) => Promise<SessionActionOperationResult>;
     unarchiveSession?: (sessionId: string, opts?: Readonly<{ serverId?: string | null }>) => Promise<SessionActionOperationResult>;
     setSessionAnswersWorkerQuestions?: (sessionId: string, enabled: boolean, opts?: Readonly<{ serverId?: string | null }>) => Promise<Readonly<{ ok: boolean; error?: string }>>;
     renameSession?: (sessionId: string, title: string, opts?: Readonly<{ serverId?: string | null }>) => Promise<SessionActionOperationResult>;
     openPutUnderPicker?: (params: Readonly<{ sessionId: string; serverId: string | null }>) => void;
-    resumeSession?: (sessionId: string) => void | Promise<void>;
+    resumeSession?: (sessionId: string) => boolean | void | Promise<boolean | void>;
     deleteSession?: (sessionId: string, opts?: Readonly<{
         serverId?: string | null;
-        presentUserConfirmation?: SessionDeletePresentUserConfirmation;
+        confirmed?: true;
+        signal?: AbortSignal;
+        expectedAccountId?: string;
     }>) => Promise<SessionActionOperationResult>;
     setPinned?: (
         sessionId: string,
@@ -170,6 +177,6 @@ export type SessionActionExecutionOperations = Readonly<{
 
 export type SessionActionExecutionContext = Readonly<{
     hideInactiveSessions?: boolean;
-    presentUserConfirmation?: SessionDeletePresentUserConfirmation;
+    confirmed?: true;
     operations?: SessionActionExecutionOperations;
 }>;

@@ -2,18 +2,20 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { InboxPluginSessionControl, InboxPluginSessionRow } from '@/components/inbox/inboxItemProjection';
 import { dispatchPluginDeclarativeButton, type PluginDeclarativeButtonDispatchOutcome } from '@/components/plugins/surfaces/pluginDeclarativeButtonDispatch';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
@@ -28,17 +30,23 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
     invokeControl: InboxPluginSessionControlInvoker;
 }> {
     const router = useRouter();
-    const runtime = useAppShellPluginUiProjection();
+    const runtime = useAppShellPluginUiProjection(value => ({
+        accountLifetime: value.accountLifetime,
+        pluginUiProjection: value.pluginUiProjection,
+        phase: value.phase,
+        interactionEnabled: value.interactionEnabled,
+    }));
     const presented = useLayoutPresentationActive();
     const lifetime = runtime.accountLifetime;
     const projection = runtime.pluginUiProjection;
     const localize = usePluginLocalizedTextResolver({ projection });
-    const settings = storage(useShallow(state => ({
+    const settings = useStorage(useShallow(state => ({
         current: areAccountSettingsScopesEqual(state.settingsScope, lifetime?.scope),
         raw: state.settings.actionsSettingsV1,
-    })));
+    })), { settings: ['actionsSettingsV1'], settingsScope: true });
     const policy = React.useMemo(() => resolveActionsSettingsV1FromState({ settings: { actionsSettingsV1: settings.raw } }), [settings.raw]);
-    const active = presented && runtime.phase === 'current' && runtime.interactionEnabled && lifetime?.isCurrent() === true;
+    const active = presented && lifetime?.isCurrent() === true;
+    const fullAuthority = runtime.phase === 'current' && runtime.interactionEnabled;
     const projectRow = React.useMemo(() => {
         const resolveAction = createPluginUiProjectedActionResolver(projection?.actionsById);
         // The index owner retains unchanged source rows. Keep that identity through
@@ -59,6 +67,10 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
                     const action = resolveAction(identity);
                     if (!settings.current || !action?.available || !action.occurrenceId || !action.surfaces.includes('ui')
                         || !isActionEnabledByActionsSettings(formatQualifiedPluginActionId(identity), policy, { surface: 'ui' })) continue;
+                    const origin = readPluginUiContributionOrigin(action);
+                    const accountOrigin = readPluginUiAccountExecutableOrigin(action);
+                    if (origin ? origin.phase !== 'current' || !origin.interactionEnabled
+                        : !fullAuthority && !areServerAccountScopesEqual(accountOrigin, lifetime?.scope)) continue;
                     controls.push({ id: button.id, label: localize(row.pluginId, button.label), effect: button.effect,
                         action: { identity, qualifiedId: buildQualifiedPluginContributionKey(identity),
                         occurrenceId: action.occurrenceId, enabled: true,
@@ -72,7 +84,7 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
             projected.set(row, result);
             return result;
         };
-    }, [active, lifetime, projection, localize, settings.current, policy]);
+    }, [active, fullAuthority, lifetime, projection, localize, settings.current, policy]);
     const projectedRows = React.useMemo(() => rows.map(projectRow), [rows, projectRow]);
     const latest = React.useRef({ rows: projectedRows, lifetime, active });
     latest.current = { rows: projectedRows, lifetime, active };

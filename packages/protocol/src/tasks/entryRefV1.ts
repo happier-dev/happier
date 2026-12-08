@@ -1,5 +1,6 @@
 import {
   defineProtocolObject,
+  defineProtocolString,
   defineProtocolUtf8String,
   type ProtocolComposableSchema,
 } from '../plugins/actions/protocolComposableSchema.js';
@@ -53,10 +54,43 @@ export type TriageEntryRefV1 = Readonly<{
  * remain Triage-owned. Both this envelope and its source identity are closed.
  * Keep this leaf independent of the SDK and Triage feature protocol.
  */
-export const TriageEntryRefV1Schema: ProtocolComposableSchema<TriageEntryRefV1> = defineProtocolObject({
+export const TriageEntryRefV1Fields = {
   source: PluginContributionIdentityV1Schema,
   kindId: TriageIdentifierV1ProtocolSchema,
   collisionScope: TriageCollisionScopeV1ProtocolSchema,
   entryId: TriageIdentifierV1ProtocolSchema,
-}, { policy: 'closed' });
-export const TriageEntryRefV1JsonSchema: PluginJsonSchemaV2 = TriageEntryRefV1Schema.jsonSchema;
+} as const;
+export const TriageEntryRefV1Schema: ProtocolComposableSchema<TriageEntryRefV1> = defineProtocolObject(
+  TriageEntryRefV1Fields, { policy: 'closed' },
+);
+export const TriageEntryRefV1JsonSchema: PluginJsonSchemaV2 = /* @__PURE__ */ (() => TriageEntryRefV1Schema.jsonSchema)();
+
+/** Personal aliases use the authenticated viewer; explicit owners remain stable across viewers. */
+export const INTERNAL_TASK_SOURCE_V1 = Object.freeze({ pluginId: 'happier.triage', localId: 'internal' });
+export function internalTaskLocalRefV1(taskId: string, ownerAccountId?: string): Omit<TriageEntryRefV1, 'source'> {
+  return { kindId: 'task', collisionScope: ownerAccountId === undefined ? 'personal' : `account:${ownerAccountId}`, entryId: taskId };
+}
+export function internalTaskOwnerAccountIdV1(ref: Pick<TriageEntryRefV1, 'kindId' | 'collisionScope'>, viewerAccountId: string): string | null {
+  if (ref.kindId !== 'task') return null;
+  if (ref.collisionScope === 'personal') return viewerAccountId;
+  return ref.collisionScope.startsWith('account:') && ref.collisionScope.length > 'account:'.length
+    ? ref.collisionScope.slice('account:'.length) : null;
+}
+export function isInternalTaskReferenceV1(ref: TriageEntryRefV1): boolean {
+  return ref.source.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && ref.source.localId === INTERNAL_TASK_SOURCE_V1.localId
+    && internalTaskOwnerAccountIdV1(ref, '') !== null;
+}
+
+export function internalTaskAddressFromRefV1(ref: TriageEntryRefV1, viewerAccountId: string) {
+  if (!isInternalTaskReferenceV1(ref) || ref.entryId === 'index') return null;
+  const ownerAccountId = internalTaskOwnerAccountIdV1(ref, viewerAccountId);
+  return ownerAccountId ? { ownerAccountId, taskId: ref.entryId } : null;
+}
+
+/** Target-minted configured-instance identity; never an entry identity or authority grant. */
+export const TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 =
+  '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+export const TriageSourceInstanceIdV1Schema = defineProtocolString({
+  minLength: 36, maxLength: 36, pattern: TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1,
+});
+export type TriageSourceInstanceIdV1 = ReturnType<typeof TriageSourceInstanceIdV1Schema.parse>;

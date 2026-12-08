@@ -3,8 +3,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform, StyleSheet, Text, type ScrollView } from 'react-native';
-import { AnchoredListPositionV1Schema, resolveAnchoredListMoveV1, TodoReorderInputV1Schema,
-    type TodoReorderInputV1 } from '@happier-dev/protocol';
+import { AnchoredListPositionV1Schema, resolveAnchoredListMoveV1} from '@happier-dev/protocol/actions/anchoredListOrderV1';
+import { TodoReorderInputV1Schema,
+    type TodoReorderInputV1 } from '@happier-dev/protocol/actions/listReorderAction';
 import { createDeferred, flushHookEffects, renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -14,6 +15,188 @@ import { PopoverScrollSourceProvider } from '@/components/ui/popover/PopoverScro
 import { EntityFlatReorderList, EntityFlatReorderRow, entityReorderPreview, settleEntityReorderWrite, type EntityFlatReorderBinding } from './EntityFlatReorder';
 import { EntityDragGripTrigger, EntityStagedMoveDock, StagedMoveDockSlotContext, type StagedMoveDockSlot } from './EntityReleasePreview';
 import { TreeDropIndicatorLine } from './TreeDropIndicatorLine';
+import { EntityFlatReorderList as PublicFlatReorderList } from '@happier-dev/plugin-ui/components';
+import { PluginUiPresentationHostProviderInternal } from '../../../../../../../packages/plugin-ui/src/presentationHost/context';
+import { HappierUiEnvironmentProvider } from '../../../../../../../packages/plugin-ui/src/environment/context';
+import { projectHappierUiEnvironment } from '../../../../../../../packages/plugin-ui/src/environment/projectEnvironment';
+import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import { storage } from '@/sync/domains/state/storage';
+
+it('moves a public plugin row through the incumbent host and reports refusal without applying it', async () => {
+    const previousScope = storage.getState().profileScope;
+    storage.setState({ profileScope: scope });
+    const moves: unknown[] = [];
+    let accepted = true;
+    let moveBy: (delta: number) => Promise<boolean> = async () => false;
+    const host = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'com.acme.issues' });
+    const screen = await renderScreen(<PluginUiPresentationHostProviderInternal host={host}>
+        <PublicFlatReorderList localId="children" testID="public-child-order" items={[
+            { id: 'a', title: '#1 First' }, { id: 'b', title: '#2 Second' }, { id: 'c', title: '#3 Third' },
+        ]} onReorder={async (id, beforeId) => { moves.push({ id, beforeId }); return accepted; }}
+        renderItem={(item, controls) => { if (item.id === 'c') moveBy = controls.moveBy; return <>{controls.renderHandle()}<Text>{item.title}</Text></>; }} />
+    </PluginUiPresentationHostProviderInternal>);
+    try {
+        await act(async () => { expect(await moveBy(-1)).toBe(true); });
+        expect(moves).toEqual([{ id: 'c', beforeId: 'b' }]);
+        const order = () => screen.root.findAllByType(EntityFlatReorderRow).map(row => row.props.id);
+        expect(order()).toEqual(['a', 'c', 'b']);
+        vi.useFakeTimers();
+        await act(async () => {
+            screen.root.findAllByType(EntityDragGripTrigger).find(grip => grip.props.accessibilityLabel.includes('#3'))!.props.onPress();
+        });
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        // The provider observation still says a,b,c. Opening another chooser must keep the accepted order.
+        expect(order()).toEqual(['a', 'c', 'b']);
+        const carryKey = (key: string) => act(async () => {
+            screen.root.findAllByType(EntityDragGripTrigger).find(grip => grip.props.accessibilityLabel.includes('#3'))!.props.onKeyDown?.({
+                key, preventDefault() {}, stopPropagation() {},
+            });
+        });
+        await carryKey(' ');
+        expect(order()).toEqual(['a', 'c', 'b']);
+        await carryKey('Escape');
+        expect(order()).toEqual(['a', 'c', 'b']);
+        accepted = false;
+        await act(async () => { expect(await moveBy(-2)).toBe(false); });
+        expect(moves).toEqual([{ id: 'c', beforeId: 'b' }, { id: 'c', beforeId: 'a' }]);
+        expect(order()).toEqual(['a', 'c', 'b']);
+        accepted = true;
+        await act(async () => { expect(await moveBy(1)).toBe(true); });
+        expect(moves.at(-1)).toEqual({ id: 'c', beforeId: null });
+        expect(order()).toEqual(['a', 'b', 'c']);
+    } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previousScope });
+    }
+});
+
+it('follows a changed plugin observation or Account without resurrecting an accepted move', async () => {
+    const previousScope = storage.getState().profileScope;
+    storage.setState({ profileScope: scope });
+    const host = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'com.acme.issues' });
+    const original = [{ id: 'a', title: 'First' }, { id: 'b', title: 'Second' }, { id: 'c', title: 'Third' }];
+    const accepted = [original[2]!, original[0]!, original[1]!];
+    function Rows(props: Readonly<{ items: typeof original }>) {
+        return <PluginUiPresentationHostProviderInternal host={host}>
+            <PublicFlatReorderList localId="children" testID="public-child-order" items={props.items}
+                onReorder={async () => true} renderItem={item => <Text>{item.title}</Text>} />
+        </PluginUiPresentationHostProviderInternal>;
+    }
+    const screen = await renderScreen(<Rows items={original} />);
+    const order = () => screen.root.findAllByType(EntityFlatReorderRow).map(row => row.props.id);
+    try {
+        const binding: EntityFlatReorderBinding = screen.root.findByType(EntityFlatReorderList).props.binding;
+        const move = binding.resolve('c', { anchorId: 'a', placement: 'before' });
+        if (move.status !== 'allowed') throw new Error('Missing plugin destination');
+        await act(async () => { expect(await binding.execute(move.effect)).toEqual({ status: 'applied' }); });
+        expect(order()).toEqual(['c', 'a', 'b']);
+        // Equal order retains the receipt, while fresh row data still reaches the row.
+        await screen.update(<Rows items={original.map(item => ({ ...item, title: `Updated ${item.title}` }))} />);
+        expect(order()).toEqual(['c', 'a', 'b']);
+        expect(screen.root.findAllByType(Text).some(node => node.props.children === 'Updated Third')).toBe(true);
+        await screen.update(<Rows items={accepted} />);
+        expect(order()).toEqual(['c', 'a', 'b']);
+        await screen.update(<Rows items={original} />);
+        expect(order()).toEqual(['a', 'b', 'c']);
+        const current: EntityFlatReorderBinding = screen.root.findByType(EntityFlatReorderList).props.binding;
+        const again = current.resolve('c', { anchorId: 'a', placement: 'before' });
+        if (again.status !== 'allowed') throw new Error('Missing repeated plugin destination');
+        await act(async () => { await current.execute(again.effect); });
+        expect(order()).toEqual(['c', 'a', 'b']);
+        await act(async () => { storage.setState({ profileScope: { ...scope, accountId: 'account-b' } }); });
+        expect(order()).toEqual(['a', 'b', 'c']);
+        await act(async () => { storage.setState({ profileScope: scope }); });
+        expect(order()).toEqual(['a', 'b', 'c']);
+    } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previousScope });
+    }
+});
+
+it('moves an observed cross-repository sub-issue from the public host grip through its registered Action', async () => {
+    const [{ createPluginTestkit, createSurfaceContextFixture }, { TriageDetailSurfaceInputV1Schema }, { activate, activateAccount },
+        { PLUGIN_MANIFEST }, { configuredInstance, REPOSITORY_KEY }, { createStubGithubTransport, readRecordedJsonBody },
+        { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 }, { GithubSubIssueOrder }, { GithubRelationshipMutationResultV1Schema }] = await Promise.all([
+        import('@happier-dev/plugin-sdk/testing'), import('@happier-dev/triage-protocol/v1'),
+        import('../../../../../../../packages/plugins/scm-github/src/activate'),
+        import('../../../../../../../packages/plugins/scm-github/src/manifest'),
+        import('../../../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support'),
+        import('../../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support'),
+        import('../../../../../../../packages/plugins/scm-github/src/triage/contribution'),
+        import('../../../../../../../packages/plugins/scm-github/src/ui/detail/subIssueOrder'),
+        import('../../../../../../../packages/plugins/scm-github/src/triage/mutations/relationshipContracts'),
+    ]);
+    const instance = configuredInstance();
+    const input = TriageDetailSurfaceInputV1Schema.parse({ v: 1, panel: 'actions', instance, linkedSessions: [],
+        observation: { entryRef: { source: instance.instance.source, kindId: 'issue', collisionScope: 'github:4210', entryId: '7' },
+            observedAtMs: 1, locator: { v: 1, routingToken: REPOSITORY_KEY }, viewer: { involvement: [] },
+            snapshot: { v: 1, title: 'Parent', scopeLabel: REPOSITORY_KEY, facts: [],
+                state: { presentation: 'active', nativeLabel: 'Open' }, relations: { children: { total: 2, complete: true, entries: [
+                    { source: instance.instance.source, kindId: 'issue', collisionScope: 'github:9876', entryId: '42',
+                        title: 'Cross-repository child', locator: { v: 1, routingToken: 'other-org/child-repo' } },
+                    { source: instance.instance.source, kindId: 'issue', collisionScope: 'github:4210', entryId: '42',
+                        title: 'Same-number neighbour', locator: { v: 1, routingToken: REPOSITORY_KEY } },
+                ] } } } } });
+    const stub = createStubGithubTransport({ respond: request => {
+        const document = readRecordedJsonBody(request) as { query: string; variables: { owner?: string; number?: number } };
+        if (document.query.startsWith('query GithubRelationshipEntry')) {
+            const cross = document.variables.owner === 'other-org';
+            return { status: 200, body: { data: { repository: { databaseId: cross ? 9876 : 4210,
+                name: cross ? 'child-repo' : 'example-app', owner: { login: cross ? 'other-org' : 'octo-org' },
+                entry: { __typename: 'Issue', id: cross ? 'I_CROSS42' : `I${document.variables.number}`, number: document.variables.number },
+            } } } };
+        }
+        return { status: 200, body: { data: { result: { issue: { id: 'I7' } } } } };
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
+    const previousScope = storage.getState().profileScope;
+    storage.setState({ profileScope: scope });
+    const settled = createDeferred<void>();
+    const host = createPluginUiPrivatePresentationHost(undefined, { pluginId: instance.instance.source.pluginId });
+    const environment = projectHappierUiEnvironment(createSurfaceContextFixture());
+    const renderOrder = (value: typeof input) => <HappierUiEnvironmentProvider environment={environment}>
+      <PluginUiPresentationHostProviderInternal host={host}>
+        <GithubSubIssueOrder input={value} reorder={async payload => {
+            try {
+                const result = GithubRelationshipMutationResultV1Schema.parse(await plugin.invokeAction(
+                    GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueReprioritize, payload, { surface: 'ui' }));
+                return result.kind === 'applied';
+            } finally { settled.resolve(); }
+        }} />
+      </PluginUiPresentationHostProviderInternal>
+    </HappierUiEnvironmentProvider>;
+    const screen = await renderScreen(renderOrder(input));
+    try {
+        const pressKey = async (value: string) => act(async () => {
+            screen.root.findAllByType(EntityDragGripTrigger)[0]!.props.onKeyDown?.({ key: value, preventDefault() {}, stopPropagation() {} });
+        });
+        await pressKey(' ');
+        await pressKey('ArrowDown');
+        await pressKey('Enter');
+        await act(async () => { await settled.promise; });
+        const writes = stub.requests.map(readRecordedJsonBody).filter(value => {
+            return typeof value === 'object' && value !== null && 'query' in value
+                && typeof value.query === 'string' && value.query.startsWith('mutation ');
+        });
+        expect(writes).toEqual([expect.objectContaining({ variables: { input: { issueId: 'I7', subIssueId: 'I_CROSS42', afterId: 'I42' } } })]);
+        expect(screen.root.findAllByType(EntityFlatReorderRow).map(row => row.props.id)).toEqual(
+            [...input.observation.snapshot.relations!.children!.entries!].reverse().map(entry => JSON.stringify([
+                entry.source.pluginId, entry.source.localId, entry.kindId, entry.collisionScope, entry.entryId,
+            ])),
+        );
+        const partial = TriageDetailSurfaceInputV1Schema.parse({ ...input, observation: { ...input.observation,
+            snapshot: { ...input.observation.snapshot, relations: { children: {
+                total: 3, entries: input.observation.snapshot.relations!.children!.entries,
+            } } },
+        } });
+        await screen.update(renderOrder(partial));
+        expect(screen.root.findAllByType(EntityDragGripTrigger)).toHaveLength(0);
+    } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previousScope });
+        await plugin.dispose();
+    }
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -54,7 +237,7 @@ function RuntimeProbe(props: Readonly<{ enumerate?: boolean }>) {
 }
 
 function fixture(scrollRef?: React.RefObject<ScrollView | null>, acknowledgement?: Promise<void>, enumerate = false) {
-    const model = { ids: ['a', 'b', 'c'], scope, writes: [] as TodoReorderInputV1[], pending: new Set<string>(), dockSlot: null as StagedMoveDockSlot | null };
+    const model = { ids: ['a', 'b', 'c'], mountedIds: null as readonly string[] | null, scope, writes: [] as TodoReorderInputV1[], pending: new Set<string>(), dockSlot: null as StagedMoveDockSlot | null };
     const binding = (): EntityFlatReorderBinding => ({
         scope: model.scope, kind: 'todo', items: model.ids.map(id => ({ id, title: id })),
         getItem: id => model.ids.includes(id) ? { kind: 'todo', scope: model.scope, todoId: id } : null,
@@ -76,8 +259,8 @@ function fixture(scrollRef?: React.RefObject<ScrollView | null>, acknowledgement
             return { status: 'applied' };
         },
     });
-    const render = () => <StagedMoveDockSlotContext.Provider value={model.dockSlot}><RuntimeProbe enumerate={enumerate} /><EntityFlatReorderList binding={binding()} testID="list" initialOrganizing scrollRef={scrollRef}>
-        {model.ids.map(id => <EntityFlatReorderRow key={id} id={id} pending={model.pending.has(id)}>
+    const render = () => <StagedMoveDockSlotContext.Provider value={model.dockSlot}><RuntimeProbe enumerate={enumerate} /><EntityFlatReorderList binding={binding()} testID="list" alwaysOrganizing scrollRef={scrollRef}>
+        {(model.mountedIds ?? model.ids).map(id => <EntityFlatReorderRow key={id} id={id} pending={model.pending.has(id)}>
             {({ renderHandle }) => <>{renderHandle(`grip:${id}`)}<Text>{id}</Text></>}
         </EntityFlatReorderRow>)}
     </EntityFlatReorderList></StagedMoveDockSlotContext.Provider>;
@@ -97,7 +280,7 @@ async function mount(f: ReturnType<typeof fixture>, domRow?: HTMLElement) {
         },
     });
     screens.push(screen);
-    await measureRows(screen, f.model.ids);
+    await measureRows(screen, f.model.mountedIds ?? f.model.ids);
     return screen;
 }
 
@@ -136,6 +319,22 @@ afterEach(async () => {
 });
 
 describe('shared flat reorder UI binding', () => {
+    it('offers offscreen places and stages keyboard moves beyond the mounted rows', async () => {
+        const f = fixture();
+        f.model.mountedIds = ['a'];
+        const screen = await mount(f);
+        await key(screen, 'a', ' ');
+        const sourceId = runtime.getSnapshot().sourceId!;
+        const destinations = runtime.getDestinations(sourceId);
+        expect(destinations.some(destination => destination.destination
+            && AnchoredListPositionV1Schema.parse(destination.destination).anchorId === 'c')).toBe(true);
+        await key(screen, 'a', 'ArrowDown');
+        await key(screen, 'a', 'ArrowDown');
+        await key(screen, 'a', 'Enter');
+        expect(f.model.writes).toHaveLength(1);
+        expect(resolveAnchoredListMoveV1(f.model.ids, 'a', f.model.writes[0]!.position)).toEqual(['b', 'c', 'a']);
+    });
+
     it('gives neighboring descriptions of one effective gap the same identity', async () => {
         const f = fixture();
         const screen = await mount(f);

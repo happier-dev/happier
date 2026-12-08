@@ -1,6 +1,7 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -11,8 +12,63 @@ import { resolveRepoStackIdentity } from '../stack/repo_stack_identity.mjs';
 
 import { prepareCommandRepository, renderNativeExecutionProjection, resolveCommandRepositoryConfig } from './native_execution_projection.mjs';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS, renderMutagenProject } from './mutagen_project.mjs';
-import { renderNativeCommandPolicy, resolvePackageCommandPolicy, resolveRemoteCommandPolicy, resolveHeavyweightMemoryFloorKiB } from './remote_commands.mjs';
+import { buildRemoteEnsureDirectoriesCommand, renderNativeCommandPolicy, resolvePackageCommandPolicy, resolveRemoteCommandPolicy, resolveHeavyweightMemoryFloorKiB } from './remote_commands.mjs';
 import { classifyCleanMutagenReadiness, renderNativeSyncReadinessPolicy } from './mutagen_runtime.mjs';
+import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
+
+test('worker maintenance retains sibling mirrors without controller sync inactivity proof', { skip: process.platform !== 'linux' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-command-retention-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cliHomeDir = join(root, 'worker');
+  const repoDir = join(root, 'hstack-command-repo-primary');
+  const scratch = join(cliHomeDir, 'tmp');
+  const proc = join(root, 'proc');
+  await mkdir(scratch, { recursive: true });
+  await mkdir(join(scratch, 'hstack-current'));
+  await mkdir(repoDir);
+  await mkdir(join(proc, '42/fd'), { recursive: true });
+  await writeFile(join(proc, '42/status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
+  await writeFile(join(proc, '42/environ'), '');
+  await writeFile(join(proc, '42/cmdline'), '');
+  await writeFile(join(proc, '42/maps'), '');
+  const config = { version: 3, targets: [{ name: 'worker', platform: 'posix', ssh: 'worker', repoDir, cliHomeDir }] };
+  const commandTargets = ['expired', 'held', 'fresh', 'invalid-owner'].map(name => resolveCommandRepositoryConfig(config, {
+    repoRoot: `/source/${name}`, executorRepoRoot: '/source/primary',
+  }).targets[0]);
+  const mirrors = commandTargets.map(target => target.repoDir);
+  const old = new Date(Date.now() - 48 * 3600000);
+  await utimes(repoDir, old, old);
+  const age = async path => {
+    try { await utimes(path, old, old); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  };
+  for (const [index, mirror] of mirrors.entries()) {
+    // The actual replica producer creates retention ownership at the OS boundary.
+    const prepared = spawnSync('/bin/sh', ['-c', buildRemoteEnsureDirectoriesCommand(commandTargets[index], { commandReplica: true })], { encoding: 'utf8' });
+    assert.equal(prepared.status, 0, prepared.stderr);
+    // The WSL readiness probe ensures directories without changing their role.
+    const probed = spawnSync('/bin/sh', ['-c', buildRemoteEnsureDirectoriesCommand(commandTargets[index])], { encoding: 'utf8' });
+    assert.equal(probed.status, 0, probed.stderr);
+    await writeFile(join(mirror, 'source'), 'regenerable source');
+    for (const path of [join(mirror, 'source'), join(mirror, '.happier/command-replica.json'), join(mirror, '.happier'), mirror]) await age(path);
+  }
+  await mkdir(join(mirrors[3], '.happier'), { recursive: true });
+  await writeFile(join(mirrors[3], '.happier/command-replica.json'), '{invalid owner');
+  for (const path of [join(mirrors[3], '.happier/command-replica.json'), join(mirrors[3], '.happier'), mirrors[3]]) await age(path);
+  const unrelated = join(root, 'unrelated');
+  await mkdir(unrelated);
+  await age(unrelated);
+  await writeFile(join(mirrors[2], 'recent-build'), 'new output');
+  await symlink(mirrors[1], join(proc, '42/cwd'));
+  const result = await admitWorkerDiskBudget({ repoDir, cacheBaseDir: join(cliHomeDir, 'cache'),
+    scratchRoot: join(scratch, 'hstack-current'), procRoot: proc, maintenance: true,
+    observeFilesystem: () => ({ device: 'fixture', totalBytes: 1e9, availableBytes: 1e8 }) });
+  // mac2-disk-r3-1029 owner brief:12 requires ownership and terminality proof
+  // before retirement. Worker process absence cannot prove controller sync inactivity.
+  assert.equal(result.reclamation.reduce((sum, step) => sum + step.reclaimedRoots, 0), 0);
+  for (const kept of [...mirrors, repoDir, unrelated]) await access(kept);
+  assert.equal(resolveCommandRepositoryConfig(config, { repoRoot: '/source/primary', executorRepoRoot: '/source/primary' }).targets[0].repoDir, repoDir);
+});
 
 test('sibling routing does not recreate withdrawn mac-host command mirrors', () => {
   const config = { version: 3, targets: ['mac-host', 'mac2-linux'].map(name => ({ name,
@@ -37,18 +93,19 @@ test('dependency-backed commands without another class still enter dependency-in
   assert.equal(policy.heavyClass, 'dependency-install');
 });
 
-test('CLI unit script dispatch admits its compiler cases while focused readers retain validation', () => {
+test('CLI unit script dispatch reserves compiler demand without charging plain focused readers', async () => {
   const root = fileURLToPath(new URL('../../../../../', import.meta.url));
   for (const [args, expectedClass] of [
-    [['--script=test:unit:local', 'src/api/artifacts/accountArtifactStore.test.ts'], 'validation'],
-    [['corepack', 'yarn', '-s', 'test:unit:vitest:local', 'src/api/artifacts/accountArtifactStore.test.ts'], 'validation'],
+    [['--script=test:unit:local', 'src/api/artifacts/accountArtifactStore.test.ts'], 'focused-validation-cli'],
+    [['corepack', 'yarn', '-s', 'test:unit:vitest:local', 'src/api/artifacts/accountArtifactStore.test.ts'], 'focused-validation-cli'],
     [['corepack', 'yarn', '-s', 'test:local'], 'compilation'],
     [['corepack', 'yarn', '-s', 'test:unit'], 'compilation'],
     [['node', 'scripts/runVitestShards.mjs', '--config', 'vitest.config.ts'], 'compilation'],
     [['vitest', 'run'], 'compilation'],
     [['hstack-exec', '--heavyweight-admission', '--class=compilation', '--', 'vitest', 'run', 'scripts/__tests__/runPkgrollBuild.test.ts'], 'compilation'],
   ]) {
-    const policy = resolveRemoteCommandPolicy(args, { cwd: 'apps/cli' });
+    // Admission consumes the complete policy after deferred Vitest selection.
+    const policy = await resolvePackageCommandPolicy(args, { repoRoot: root, cwd: 'apps/cli' });
     assert.equal(policy.heavyClass, expectedClass);
     assert.equal(policy.kind, 'source-test');
     const native = spawnSync('/bin/sh', ['-c', `${renderNativeCommandPolicy()}\nrepo_root=$1; invoked_cwd=$1/apps/cli; shift; resolve_native_command_policy "$@"; printf '%s,%s' "$policy_kind" "$policy_heavyClass"`, 'policy', root, ...args], { encoding: 'utf8' });
@@ -65,13 +122,13 @@ test('root Yarn workspace CLI unit requests retain the selected component and va
   const policy = await resolvePackageCommandPolicy(args, { repoRoot: root, cwd: root });
   assert.equal(policy.component, 'apps/cli');
   assert.equal(policy.kind, 'source-test');
-  assert.equal(policy.heavyClass, 'validation');
+  assert.equal(policy.heavyClass, 'focused-validation-cli');
   const metadata = spawnSync(process.execPath, [fileURLToPath(new URL('./remote_commands.mjs', import.meta.url)),
     '--package-policy', root, root, ...args], { encoding: 'utf8' });
   assert.equal(metadata.status, 0, metadata.stderr);
   const native = spawnSync('/bin/sh', ['-c', 'eval "$1"; printf \'%s,%s,%s\' "$policy_component" "$policy_kind" "$policy_heavyClass"', 'policy', metadata.stdout], { encoding: 'utf8' });
   assert.equal(native.status, 0, native.stderr);
-  assert.equal(native.stdout, 'apps/cli,source-test,validation');
+  assert.equal(native.stdout, 'apps/cli,source-test,focused-validation-cli');
 });
 
 test('native runtime worker admits installed source tools without emitting workspace prerequisites', () => {
@@ -124,8 +181,8 @@ test('package typecheck envelopes apply Round 3 measured tree peaks and existing
     const root = fileURLToPath(new URL('../../../../../', import.meta.url));
     assert.equal(resolveRemoteCommandPolicy(['corepack', 'yarn', '--cwd', `${root}apps/${component}`, '-s', 'typecheck']).heavyClass, className);
   }
-  assert.equal(resolveHeavyweightMemoryFloorKiB('compilation'), resolveHeavyweightMemoryFloorKiB('compilation-ui'));
-  assert.equal(resolveHeavyweightMemoryFloorKiB('package-dist', { machine: 'local' }), 8 * 1024 * 1024);
+  assert.ok(resolveHeavyweightMemoryFloorKiB('compilation') >= resolveHeavyweightMemoryFloorKiB('compilation-ui'));
+  assert.equal(resolveHeavyweightMemoryFloorKiB('package-dist', { machine: 'local' }), resolveHeavyweightMemoryFloorKiB('package-dist'));
 });
 
 test('measured small-package typechecks use existing fitting envelopes in both dispatchers', () => {
@@ -160,7 +217,7 @@ test('source bundle envelope covers measured tree RSS and headroom independently
   const measuredHeadroomKiB = 1608848;
   const sourceBundleKiB = Math.ceil((measuredPeakKiB + measuredHeadroomKiB) / (1024 * 1024)) * 1024 * 1024;
   assert.equal(resolveHeavyweightMemoryFloorKiB('source-bundle'), sourceBundleKiB);
-  assert.equal(resolveHeavyweightMemoryFloorKiB('validation'), 6 * 1024 * 1024);
+  assert.ok(sourceBundleKiB > resolveHeavyweightMemoryFloorKiB('validation'));
   assert.equal(resolveHeavyweightMemoryFloorKiB('source-bundle', { machine: 'local' }), sourceBundleKiB);
   for (const machine of ['worker', 'local']) {
     const native = spawnSync('/bin/sh', ['-c', `${renderNativeCommandPolicy()}\nheavyweight_memory_floor_kib "$1" "$2"`,
@@ -175,15 +232,15 @@ test('native sync readiness artifact executes the same canonical first-cycle and
 }, () => {
   const artifact = new URL('./native_sync_readiness.sh', import.meta.url);
   assert.equal(readFileSync(artifact, 'utf8'), renderNativeSyncReadinessPolicy());
-  const clean = { watching: true, noWatch: true, scanned: false, cyclesValid: true, completed: false, scanProblems: false, transientScanProblems: false, transientTransitionProblems: false };
+  const clean = { watching: true, noWatch: true, scanned: false, cyclesValid: true, completed: false, scanProblems: false, transitionProblems: false };
   const cases = [
     clean,
     { ...clean, noWatch: false },
     { ...clean, watching: false },
     { ...clean, cyclesValid: false },
     { ...clean, scanProblems: true },
-    { ...clean, scanProblems: true, transientScanProblems: true },
-    { ...clean, scanProblems: true, transientTransitionProblems: true },
+    { ...clean, transitionProblems: true },
+    { ...clean, scanProblems: true, transitionProblems: true },
     { ...clean, scanned: true, completed: true, scanProblems: true },
     { ...clean, scanned: true, completed: true },
     { ...clean, scanned: true, completed: true, watching: false },
@@ -203,7 +260,7 @@ test('native sync readiness artifact executes the same canonical first-cycle and
 test('sibling checkout projection isolates mirror roots and defaults to the small command pool', () => {
   const config = {
     version: 3,
-    targets: ['mac2-linux', 'windows2-linux', 'other'].map(name => ({
+    targets: ['nl3', 'windows2-linux', 'other', 'mac2-linux'].map(name => ({
       name, platform: 'posix', ssh: name, repoDir: '/workspace-mirror/0.3', cliHomeDir: '/home/worker',
     })),
     runtimePlacement: { server: { mode: 'local' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
@@ -216,10 +273,13 @@ test('sibling checkout projection isolates mirror roots and defaults to the smal
   assert.match(output, /^target_1_automatic='1'$/m);
   assert.match(output, /^target_2_automatic='1'$/m);
   assert.match(output, /^target_3_automatic='0'$/m);
+  assert.match(output, /^target_4_automatic='0'$/m);
+  assert.deepEqual(resolveCommandRepositoryConfig(config, { repoRoot: '/workspace/other-sibling', executorRepoRoot: '/workspace/0.3' }).commandExecution.targets, ['nl3', 'windows2-linux']);
+  assert.match(renderNativeExecutionProjection(config, { repoRoot: '/workspace/other-sibling', executorRepoRoot: '/workspace/0.3' }), /^target_1_repo_dir='\/workspace-mirror\/other-sibling'$/m);
   assert.equal(JSON.stringify(config), before);
 });
 
-test('sibling command configuration preserves placement overrides and excludes service watches', async t => {
+test('sibling command preparation refreshes derived pools and preserves explicit placement', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-command-repository-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repoRoot = join(root, '0.2');
@@ -231,7 +291,7 @@ test('sibling command configuration preserves placement overrides and excludes s
   await writeFile(join(repoRoot, 'yarn.lock'), '# sibling lock');
   const config = {
     version: 3,
-    targets: ['mac2-linux', 'windows2-linux', 'other'].map(name => ({
+    targets: ['nl3', 'windows2-linux', 'other', 'mac2-linux'].map(name => ({
       name, platform: 'posix', ssh: name, repoDir: '/mirror/0.3', cliHomeDir: '/home/worker',
     })),
     runtimePlacement: { server: { mode: 'prefer-target', target: 'mac2-linux' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
@@ -239,7 +299,7 @@ test('sibling command configuration preserves placement overrides and excludes s
   };
   await writeFile(configPath, JSON.stringify(config));
   const prepared = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
-  assert.deepEqual(prepared.config.commandExecution.targets, ['mac2-linux', 'windows2-linux']);
+  assert.deepEqual(prepared.config.commandExecution.targets, ['nl3', 'windows2-linux']);
   const targets = prepared.config.targets.filter(target => prepared.config.commandExecution.targets.includes(target.name));
   const project = renderMutagenProject({ sourceDir: repoRoot, targets, config: prepared.config });
   assert.doesNotMatch(project, /portable|pollingInterval|happier-other/);
@@ -251,11 +311,39 @@ test('sibling command configuration preserves placement overrides and excludes s
   const before = await stat(prepared.outputPath);
   await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
   assert.equal((await stat(prepared.outputPath)).mtimeMs, before.mtimeMs);
-  await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecution: { mode: 'auto', targets: ['other'], fallback: 'error' } }));
+  // The previous generated default must not freeze membership after a default changes.
+  await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecution: { mode: 'auto', targets: ['windows2-linux'], fallback: 'local' } }));
+  const refreshed = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
+  assert.deepEqual(refreshed.config.commandExecution.targets, ['nl3', 'windows2-linux']);
+  assert.match(await readFile(refreshed.outputPath, 'utf8'), /^target_1_automatic='1'$/m);
+  // A withdrawn target in an old generated pool is also replaced by current defaults.
+  await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecution: { mode: 'auto', targets: ['removed-worker'], fallback: 'local' } }));
+  assert.deepEqual((await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false })).config.commandExecution.targets, ['nl3', 'windows2-linux']);
+
+  // Exercise the real explicit writer from an OS-temp checkout, with real utilities.
+  const scripts = join(executorRepoRoot, 'apps/stack/scripts');
+  await mkdir(scripts, { recursive: true });
+  await copyFile(new URL('../../dev_targets.mjs', import.meta.url), join(scripts, 'dev_targets.mjs'));
+  await symlink(fileURLToPath(new URL('../', import.meta.url)), join(scripts, 'utils'), 'junction');
+  const result = spawnSync(process.execPath, [join(scripts, 'dev_targets.mjs'), 'placement', 'set', 'commands', 'other', `--repo=${repoRoot}`, '--json'], {
+    env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: configPath, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+      HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_ENV_FILE: '', HAPPIER_STACK_DISABLE_STACK_ENV_AUTOLOAD: '1' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const explicit = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
+  assert.equal(explicit.config.commandExecution.mode, 'prefer-target');
+  assert.equal(explicit.config.commandExecution.target, 'other');
+  assert.equal((await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false })).config.commandExecution.target, 'other');
+  await writeFile(prepared.path, JSON.stringify({ ...prepared.config, commandExecutionExplicit: true, commandExecution: { mode: 'auto', targets: ['other'], fallback: 'error' } }));
   const next = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false });
   assert.deepEqual(next.config.commandExecution.targets, ['other']);
   assert.equal(next.config.commandExecution.fallback, 'error');
   assert.match(await readFile(next.outputPath, 'utf8'), /^target_3_automatic='1'$/m);
+  // A real explicit choice cannot silently become another target when it is removed.
+  await writeFile(configPath, JSON.stringify({ ...config, targets: config.targets.filter(target => target.name !== 'other'), commandExecution: { mode: 'local' } }));
+  await assert.rejects(prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false }), /commandExecution references unknown target: other/);
+  await writeFile(configPath, JSON.stringify(config));
   assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), config);
   await assert.rejects(prepareCommandRepository({ configPath, executorRepoRoot, repoRoot: join(repoRoot, 'nested'), synchronize: false }));
 });
@@ -323,12 +411,15 @@ test('native execution projection contains all POSIX targets and marks automatic
   assert.doesNotMatch(output, /win-host|C:\/repo/);
 });
 
-test('native command decision artifact is current and executes the canonical classifier policy', () => {
+test('native command decision artifact is current and executes the canonical classifier policy', async () => {
   const artifact = new URL('./native_command_policy.sh', import.meta.url);
   assert.equal(readFileSync(artifact, 'utf8'), renderNativeCommandPolicy());
   const root = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '');
   const cases = [
     { args: ['corepack', 'yarn', '-s', 'custom-command'], expectedHeavyClass: 'dependency-install' },
+    { args: ['node', 'scripts/workspaces/checkCommitTypeCoherence.mjs', '--base=HEAD^', '--tree=HEAD'], expectedHeavyClass: 'gate-type-coherence' },
+    { args: ['node', '--test', 'scripts/workspaces/checkCommitTypeCoherence.test.mjs'], expectedHeavyClass: 'validation' },
+    { args: ['node', '--test', 'scripts/workspaces/checkCommitTypeCoherence.test.mjs', 'scripts/workspaces/resolveTypeScriptCliInvocation.test.mjs'], expectedHeavyClass: 'compilation' },
     { args: ['node', '--test', 'packages/plugin-sdk/scripts/generateActionTypeMap.test.mjs'] },
     { args: ['node', '--test', 'scripts/generateActionTypeMap.test.mjs'], cwd: 'packages/plugin-sdk' },
     { args: ['node', '--test', 'apps/ui/scripts/generateBundledPluginUiArtifacts.test.mjs'] },
@@ -437,14 +528,20 @@ test('native command decision artifact is current and executes the canonical cla
       ...args.slice(0, compilerIndex + 1),
       ...resolveWorkspaceTypeScriptCompilerArgs({ compilerArgs: args.slice(compilerIndex + 1), env }),
     ];
-    const policy = resolveRemoteCommandPolicy(effectiveArgs, { cwd, env });
+    const authoredPolicy = resolveRemoteCommandPolicy(effectiveArgs, { cwd, env });
+    // The shell refines Vitest selections through the complete async owner;
+    // explicit admission fixtures retain their enclosing authored policy.
+    const policy = authoredPolicy.workerTool === 'vitest'
+      && authoredPolicy.generatorCheck === '0' && !effectiveArgs.includes('--heavyweight-admission')
+      ? await resolvePackageCommandPolicy(effectiveArgs, { repoRoot: root, cwd, env })
+      : authoredPolicy;
     if (expectedHeavyClass !== undefined) assert.equal(policy.heavyClass, expectedHeavyClass, args.join(' '));
     if (expectedPlacement) assert.equal(policy.placement, expectedPlacement, args.join(' '));
     if (expectedPreparationBuildMode) assert.equal(policy.preparationBuildMode, expectedPreparationBuildMode, args.join(' '));
     if (expectedComponent) assert.equal(policy.component, expectedComponent, args.join(' '));
     if (expectedBootstrap) assert.equal(policy.bootstrap, expectedBootstrap, args.join(' '));
     if (expectedKind) assert.equal(policy.kind, expectedKind, args.join(' '));
-    const keys = Object.keys(policy);
+    const keys = Object.keys(authoredPolicy);
     const artifactWord = "'" + fileURLToPath(artifact).replaceAll("'", "'\"'\"'") + "'";
     const body = 'repo_root=$1; invoked_cwd="$1/$2"; shift 2; . ' + artifactWord
       + '; resolve_native_command_policy "$@"; printf "%s\\n" '
@@ -480,7 +577,7 @@ test('sibling service mirrors retain explicit placement without enrolling mac-ho
     repoDir: '/mirror/0.2', cliHomeDir: '/home/mac' };
   const parent = { version: 3, targets: [
     { ...target, repoDir: '/mirror/0.3' },
-    { ...target, name: 'mac2-linux', ssh: 'worker-ssh', repoDir: '/worker/0.3' },
+    { ...target, name: 'nl3', ssh: 'worker-ssh', repoDir: '/worker/0.3' },
   ] };
   const runtimeConfig = { version: 3, targets: [target], runtimePlacement: {
     server: { mode: 'prefer-target', target: 'mac-host', fallback: 'error' },
@@ -490,7 +587,7 @@ test('sibling service mirrors retain explicit placement without enrolling mac-ho
   const config = resolveCommandRepositoryConfig(parent, {
     repoRoot: '/source/0.2', executorRepoRoot: '/source/0.3', runtimeConfig,
   });
-  assert.deepEqual(config.commandExecution.targets, ['mac2-linux']);
+  assert.deepEqual(config.commandExecution.targets, ['nl3']);
   assert.equal(config.targets.find(t => t.name === 'mac-host')?.repoDir, '/mirror/0.2');
   assert.deepEqual(config.runtimePlacement, runtimeConfig.runtimePlacement);
   const projection = renderNativeExecutionProjection(config, { repoRoot: '/source/0.2' });
@@ -499,6 +596,22 @@ test('sibling service mirrors retain explicit placement without enrolling mac-ho
   const project = renderMutagenProject({ sourceDir: '/source/0.2', targets: config.targets, config });
   assert.match(project, /beta: "mac-ssh:\/mirror\/0\.2"/);
   assert.match(project, /mode: "portable"/);
+});
+
+test('sibling service routing scopes inherited runtime endpoints to each alpha', () => {
+  const runtimeConfig = { version: 3, targets: [{ name: 'mac-host', platform: 'posix', ssh: 'mac-ssh',
+    repoDir: '/mirror/0.2', cliHomeDir: '/home/mac' }], runtimePlacement: {
+    daemon: { mode: 'local-and-targets', targets: ['mac-host'] },
+  } };
+  const parent = { version: 3, targets: [{ ...runtimeConfig.targets[0], repoDir: '/mirror/0.3' }] };
+  const routes = ['0.2', 'pr745-steward', 'pr738-steward', 'pr750-steward'].map(name => {
+    const config = resolveCommandRepositoryConfig(parent, {
+      repoRoot: `/source/${name}`, executorRepoRoot: '/source/0.3', runtimeConfig,
+    });
+    return config.targets.find(target => target.name === 'mac-host').repoDir;
+  });
+  assert.deepEqual(routes, ['/mirror/0.2', '/mirror/pr745-steward', '/mirror/pr738-steward', '/mirror/pr750-steward']);
+  assert.equal(new Set(routes).size, routes.length);
 });
 
 test('sibling preparation reads its own persisted service placement', async t => {
@@ -516,7 +629,7 @@ test('sibling preparation reads its own persisted service placement', async t =>
     repoDir: '/mirror/0.2', cliHomeDir: '/home/mac' };
   await writeFile(configPath, JSON.stringify({ version: 3, targets: [
     { ...target, repoDir: '/mirror/0.3' },
-    { ...target, name: 'mac2-linux', ssh: 'worker', repoDir: '/worker/0.3' },
+    { ...target, name: 'nl3', ssh: 'worker', repoDir: '/worker/0.3' },
   ] }));
   const identity = resolveRepoStackIdentity({ repoRoot, stacksStorageRoot: env.HAPPIER_STACK_STORAGE_DIR, createIfMissing: false });
   await mkdir(identity.stackBaseDir, { recursive: true });
@@ -529,6 +642,43 @@ test('sibling preparation reads its own persisted service placement', async t =>
   const prepared = await prepareCommandRepository({ configPath, executorRepoRoot, repoRoot, synchronize: false, env });
   assert.equal(prepared.config.targets.find(t => t.name === 'mac-host')?.repoDir, '/mirror/0.2');
   assert.equal(prepared.config.runtimePlacement.server.target, 'mac-host');
-  assert.deepEqual(prepared.config.commandExecution.targets, ['mac2-linux']);
+  assert.deepEqual(prepared.config.commandExecution.targets, ['nl3']);
   assert.equal(JSON.parse(await readFile(prepared.path, 'utf8')).runtimePlacement.server.target, 'mac-host');
+});
+
+test('both dispatchers place cold reload preparation by its measured worker and memory budget', () => {
+  const root = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '');
+  const args = ['node', 'apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs', '--worker', '{}'];
+  assert.equal(resolveRemoteCommandPolicy(args, { cwd: root }).heavyClass, 'source-reload');
+  assert.equal(resolveHeavyweightMemoryFloorKiB('source-reload'), 7.5 * 1024 * 1024);
+  const native = spawnSync('/bin/sh', ['-c', `${renderNativeCommandPolicy()}
+repo_root=$1; invoked_cwd=$1; shift; resolve_native_command_policy "$@"; printf '%s,' "$policy_heavyClass"; heavyweight_memory_floor_kib source-reload; printf ','; heavyweight_cpu_cores source-reload 128 "" host`, 'policy', root, ...args], { encoding: 'utf8' });
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.stdout, 'source-reload,7864320,3');
+});
+
+test('native projection classifies compiler, Vitest, Expo and Playwright payload wrappers', async () => {
+  const root = fileURLToPath(new URL('../../../../../', import.meta.url));
+  for (const [args, expected] of [
+    [['node', '--require', './preload.cjs', '../node_modules/vitest/vitest.mjs', 'run'], 'targeted-validation,compilation,1'],
+    [['node', '--loader=tsx', '../../scripts/workspaces/runTypeScriptCli.mjs', '-p', 'tsconfig.json'], 'targeted-validation,compilation-ui,0'],
+    [['node', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], 'targeted-validation,compilation-ui,0'],
+    [['pnpm', 'exec', 'tsrs', '-p', 'tsconfig.json'], 'targeted-validation,compilation-ui-tsrs,0'],
+    [['pnpm', 'exec', 'expo', 'export', '--platform', 'web'], 'expo-export,source-web-export,0'],
+    [['node', 'node_modules/expo/bin/cli', 'export', '--platform', 'web'], 'expo-export,source-web-export,0'],
+    [['node', 'node_modules/@expo/cli/build/bin/cli', 'start'], 'expo-dev,,0'],
+    [['node', 'node_modules/playwright/cli.js', 'test'], 'targeted-validation,validation,1'],
+    [['node', 'scripts/cli', 'export'], 'unclassified,,0'],
+    [['node', '-e', '"node_modules/expo/bin/cli"', 'export'], 'unclassified,,0'],
+  ]) {
+    const policy = resolveRemoteCommandPolicy(args, { repoRoot: root, cwd: 'apps/ui' });
+    assert.equal([policy.commandClass, policy.heavyClass, policy.testRunner].join(','), expected, args.join(' '));
+    const source = `${renderNativeCommandPolicy()}\nrepo_root=$1; invoked_cwd=$1/apps/ui; shift; native_resolve_command_policy_arguments "$@"; printf '%s,%s,%s' "$policy_commandClass" "$policy_heavyClass" "$policy_testRunner"`;
+    const native = spawnSync('/bin/sh', ['-c', source, 'policy', root, ...args], { encoding: 'utf8' });
+    assert.equal(native.status, 0, native.stderr);
+    assert.equal(native.stdout, expected, args.join(' '));
+  }
+  const shell = await resolvePackageCommandPolicy(['bash', '-lc', 'cd apps/ui && npx vitest run sources/components/projects/deployments/DeploymentEnvironmentCollection.test.tsx'], { repoRoot: root, cwd: root });
+  assert.equal(shell.commandClass, 'targeted-validation');
+  assert.equal(shell.placementHeavyClass ?? shell.heavyClass, 'focused-validation-ui');
 });

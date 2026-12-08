@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -8,7 +8,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SessionGettingStartedSummary } from '@/components/sessions/guidance/SessionGettingStartedSummary';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useAllMachines, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveMachineFacts, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -17,7 +17,9 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 
 import type { SessionGettingStartedDecisionKind } from '@/components/sessions/guidance/gettingStartedModel';
 import { Icon } from '@/components/ui/icons/Icon';
-import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useTabBarNewSessionPress } from '@/components/ui/navigation/TabBarNewSessionButton';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -35,10 +37,11 @@ type SessionsListEmptyStateProps = Readonly<{
 export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const startNewSession = useTabBarNewSessionPress();
     const activeServer = useActiveServerSnapshot();
-    const allMachines = useAllMachines();
-    useMachineReachabilityRevision();
+    const allMachines = useActiveMachineFacts();
     const accountScope = useActiveServerAccountScope(activeServer.serverId);
+    useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
     const machines = resolveMachineActionCandidates(accountScope, allMachines);
     const machineNames = resolveMachineDisplayNames(allMachines);
 
@@ -46,7 +49,7 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
         const serverId = String(activeServer.serverId ?? '').trim();
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!serverId || !lifetime) return;
-        seedAndOpenNewSession({
+        openSessionAuthoringSeed({
             seed: { placement: { kind: 'exactTarget', serverId, machineId } },
             scope: lifetime.scope,
             isCurrent: lifetime.isCurrent,
@@ -59,9 +62,26 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     const handleOpenSetup = React.useCallback(() => {
         router.push(buildMachineAddHref({ path: 'thisComputer' }) as never);
     }, [router]);
-    const setupSubtitle = props.kind === 'connect_machine'
-        ? t('sessionsList.emptyState.connectMachineActionSubtitle')
-        : t('sessionsList.emptyState.reconnectMachineActionSubtitle');
+    if (props.kind === 'connect_machine') {
+        return (
+            <ItemList presentation="grouped" testID="sessions-empty-state-list" containerStyle={{ paddingTop: theme.space.s12 }}>
+                <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
+                <SurfaceStateCard
+                    testID="sessions-empty-state-first-run"
+                    kind="empty"
+                    size="pane"
+                    scene="firstRun"
+                    title={t('sessionsList.emptyState.title')}
+                    reason={t('sessionsList.emptyState.firstRunLine')}
+                    action={{
+                        testID: 'sessions-empty-state-first-run-action',
+                        label: t('commandPalette.commands.newSessionTitle'),
+                        onPress: startNewSession,
+                    }}
+                />
+            </ItemList>
+        );
+    }
 
     return (
         <ItemList presentation="grouped" testID="sessions-empty-state-list" containerStyle={{ paddingTop: theme.space.s12 }}>
@@ -103,12 +123,12 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                 </ItemGroup>
             ) : null}
 
-            {props.kind === 'connect_machine' || props.kind === 'start_daemon' ? (
+            {props.kind === 'start_daemon' ? (
                 <ItemGroup>
                     <Item
                         testID="sessions-empty-state-open-setup"
                         title={t('setupOnboarding.openSetupAction')}
-                        subtitle={setupSubtitle}
+                        subtitle={t('sessionsList.emptyState.reconnectMachineActionSubtitle')}
                         icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
                         onPress={handleOpenSetup}
                     />

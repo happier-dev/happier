@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { rankHappierQueryMatches } from '@happier-dev/plugin-ui/presentation';
+import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { FileIcon } from '@/components/ui/media/FileIcon';
@@ -9,6 +10,9 @@ import type {
     SelectionListDynamicSection,
     SelectionListOption,
     SelectionListSectionDescriptor,
+    SelectionListVirtualizedOptionSource,
+    SelectionListVirtualizedOptionSourceHeader,
+    SelectionListVirtualizedOptionSourceItem,
 } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -23,11 +27,12 @@ import { QuickOpenFilePreview } from './QuickOpenFilePreview';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SelectionListOptionStateContext } from '@/components/ui/selectionList/SelectionListOptionStateContext';
-import { SelectionListDetailPaneContext } from '@/components/ui/selectionList';
+import { SelectionListDetailPaneContext } from '@/components/ui/selectionList/SelectionListDetailPaneContext';
 import { useCodeTextFile } from '@/components/projects/files/code/useCodeTextFile';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { UniversalSearchSourceFocus } from './UniversalSearchRuntimeContext';
 import { boundedReplyHints } from './searchBoundedReplyHints';
+import { hasUniversalSearchOptionProjection, projectUniversalSearchOption } from './universalSearchOptionProjection';
 
 const EMPTY_WORKSPACE_SCOPE: WorkspaceScopeBase = { serverId: '', machineId: '', rootPath: '' };
 
@@ -35,6 +40,7 @@ import type { Command } from '@/components/appShell/commandPalette/types';
 import {
     buildCommandPaletteOptionId,
     buildCommandPaletteSelectionListSections,
+    type CommandPaletteOptionActions,
 } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 
 import {
@@ -42,6 +48,8 @@ import {
     UNIVERSAL_SEARCH_PAGE_SIZE,
     buildUniversalSearchOptionId,
     buildUniversalSearchScopeKey,
+    buildUniversalSearchSessionTitleKey,
+    buildUniversalSearchWorkspaceScopeKey,
     type UniversalSearchResult,
 } from './universalSearchResult';
 
@@ -85,7 +93,10 @@ export type UniversalSearchSessionEntity = Readonly<{
     subtitle?: string;
     searchText?: string;
     exactSearchText?: string;
+    /** `readSessionRowPresentationAgentId`: the mark the Session list draws; absent when the Agent is unknown. */
+    agentId?: string;
     updatedAt: number;
+    needsYou?: boolean;
 }>;
 
 export type UniversalSearchProjectEntity = Readonly<{
@@ -94,6 +105,7 @@ export type UniversalSearchProjectEntity = Readonly<{
     accountId: string;
     machineId: string;
     rootPath: string;
+    workspace?: WorkspaceScopeBase['workspace'];
     title: string;
     subtitle?: string;
     lastOpenedAtMs: number;
@@ -181,12 +193,19 @@ export const FILE_CONTENT_FOLDER_OPTION_PREFIX = 'fileContent:folder:';
 
 export type BuildUniversalSearchSectionsInput = Readonly<{
     query: string;
+    /** This mounted producer's current output; retain unchanged rows by their scoped identity. */
+    previousSections?: readonly SelectionListSectionDescriptor[];
     commands: readonly Command[];
+    commandActions?: CommandPaletteOptionActions;
     sessions: readonly UniversalSearchSessionEntity[];
+    /** Organization pins in order, qualified by buildUniversalSearchSessionTitleKey for exact Home/Account identity. */
+    pinnedSessionIds?: readonly string[];
     sessionInventoryStatus?: 'idle' | 'loading' | 'ready' | 'error';
     projects: readonly UniversalSearchProjectEntity[];
     /** The resolved settings catalog's own Fuse owner; never a second matcher. */
     searchSettingsPages: (query: string) => readonly UniversalSearchSettingsPageEntity[];
+    /** The catalog's search-input revision, so admission/locale changes refresh an unchanged query. */
+    settingsSearchRevision?: number;
     transcript: UniversalSearchSource;
     files: UniversalSearchSource;
     fileContent?: UniversalSearchSource;
@@ -201,6 +220,12 @@ export type BuildUniversalSearchSectionsInput = Readonly<{
     symbols?: UniversalSearchSource;
     recentFiles?: readonly UniversalSearchResult[];
     changedFiles?: readonly UniversalSearchResult[];
+    /** Inventory identities stay cheap; the existing virtualizer requests the displayed result only. */
+    changedFileSource?: Readonly<{
+        count: number;
+        getOptionId(index: number): string;
+        getResult(index: number): UniversalSearchResult;
+    }>;
     /** `folder`: no Session in scope, so Changed is the folder's own uncommitted changes. */
     changedFilesScope?: 'session' | 'folder';
     filesStatusHint?: string;
@@ -511,8 +536,9 @@ function toOption(
     fileLine?: FileContentLine,
     /** The typed query: a row whose title is the text that matched tints it. */
     titleQuery?: string,
+    previous?: SelectionListOption,
 ): SelectionListOption {
-    return {
+    return projectUniversalSearchOption(previous, { result, iconName, onCommit, fileLine, titleQuery }, () => ({
         id: buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id),
         testID: `universal-search:option:${result.sourceId}:${result.id}`,
         label: result.target.kind === 'workspaceFile' && !result.fileContent && result.target.anchor && 'startLine' in result.target.anchor
@@ -520,7 +546,9 @@ function toOption(
             ? `${result.title}:${result.target.anchor.startLine}`
             : result.conversation ? stripMarkdown(result.title) : result.title,
         ...(result.subtitle ? { subtitle: result.subtitle } : {}),
-        ...(titleQuery && !result.conversation && !result.fileContent ? { labelHighlightQuery: titleQuery } : {}),
+        ...(result.fileContent
+            ? { labelHighlightQuery: '' }
+            : titleQuery && !result.conversation ? { labelHighlightQuery: titleQuery } : {}),
         ...(result.fileContent ? {
             subtitleContent: () => <FileContentSubtitle match={fileLine ?? { ...result.fileContent!, columns: [result.fileContent!] }} />,
             detailContent: () => <FileContentDetail match={fileLine ?? { ...result.fileContent!, columns: [result.fileContent!] }}
@@ -562,12 +590,13 @@ function toOption(
             : {}),
         ...(result.fileChange ? { rightAccessory: () => <DiffStat added={result.fileChange!.added} removed={result.fileChange!.removed} /> } : {}),
         // A symbol row draws its kind glyph in its label, where it indents with the name.
-        ...(result.symbol ? {} : { icon: result.conversation?.agentId ? agentIcon(result.conversation.agentId)
+        ...(result.symbol ? {} : { icon: result.agentId ? agentIcon(result.agentId)
+            : result.conversation?.agentId ? agentIcon(result.conversation.agentId)
             : result.fileContent ? fileIcon(result.fileContent.path)
             : result.kind === 'workspaceFile' && result.target.kind === 'workspaceFile' ? fileIcon(result.target.path)
             : icon(iconName) }),
         onSelect: () => { onCommit(result); },
-    };
+    }));
 }
 
 function buildDynamicSection(
@@ -623,8 +652,9 @@ function buildDynamicSection(
         errorHint: t('universalSearch.groupFailed', { group: input.title }),
         retryLabel: t('common.retry'),
         resultTransition: 'none',
-        resolve: async (seed, signal, onProgress) => {
+        resolve: async (seed, signal, onProgress, previousOptions) => {
             const project = (resolved: Awaited<ReturnType<typeof source.resolve>>) => {
+                const previousById = new Map(previousOptions?.map(option => [option.id, option]));
                 const page = isUniversalSearchResolvePage(resolved)
                     ? resolved
                     : { results: resolved, emptyHint: undefined };
@@ -632,7 +662,8 @@ function buildDynamicSection(
                 // so any row read alone, spoken or scrolled to, still says where it lands.
                 const lines = groupFileContentLines(page.results);
                 const options: SelectionListOption[] = lines.length === 0
-                    ? page.results.slice(0, input.rowLimit).map((result) => toOption(result, input.iconName, input.onCommit, undefined, seed.trim() || undefined))
+                    ? page.results.slice(0, input.rowLimit).map((result) => toOption(result, input.iconName, input.onCommit, undefined, seed.trim() || undefined,
+                        previousById.get(buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id))))
                     : input.groupByFile
                         ? (() => {
                             // One gutter per file, as wide as its last shown line number.
@@ -731,6 +762,7 @@ function buildDynamicSection(
                 // Coverage still describes the searched corpus when it yields no rows.
                 // SelectionList needs its empty-state hint to retain that section.
                 const emptyHint = page.emptyHint ?? scopeHints.emptyHint ?? (options.length === 0 ? resultHint : undefined);
+                previousOptions = options;
                 return {
                     options,
                     ...(emptyHint !== undefined ? { emptyHint } : {}),
@@ -756,12 +788,107 @@ function narrowLocalEntities<T>(
     return query.length === 0 ? entities.slice(0, recentLimit) : entities;
 }
 
-export function buildUniversalSearchSections(
-    input: BuildUniversalSearchSectionsInput,
-): ReadonlyArray<SelectionListSectionDescriptor> {
-    const query = input.query.trim();
+type UniversalSearchSectionProjection = Readonly<{
+    sections: readonly SelectionListSectionDescriptor[];
+    virtualizedOptionSource?: SelectionListVirtualizedOptionSource;
+}>;
+
+function buildVirtualizedFilesOptions(input: BuildUniversalSearchSectionsInput): SelectionListVirtualizedOptionSource | undefined {
+    const recent = input.recentFiles ?? [];
+    const changed = input.changedFileSource ?? {
+        count: input.changedFiles?.length ?? 0,
+        getOptionId: (index: number) => {
+            const result = input.changedFiles![index]!;
+            return buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id);
+        },
+        getResult: (index: number) => input.changedFiles![index]!,
+    };
+    const items: SelectionListVirtualizedOptionSourceItem[] = [];
+    const headers: SelectionListVirtualizedOptionSourceHeader[] = [];
+    const ids: string[] = [];
+    const positions = new Map<string, Readonly<{ optionIndex: number; itemIndex: number }>>();
+    const changedIndexes: number[] = [];
+    const addOption = (id: string) => {
+        const optionIndex = ids.length;
+        ids.push(id);
+        positions.set(id, { optionIndex, itemIndex: items.length });
+        items.push({ kind: 'option', key: id, optionIndex, positionInSet: optionIndex + 1 });
+    };
+    const addHeader = (id: string, title: string) => {
+        const sectionIndex = headers.length;
+        headers.push({ id, title, ...(sectionIndex === 0 && input.filesStatusHint ? { resultHint: input.filesStatusHint } : {}) });
+        items.push({ kind: 'section-header', key: `${id}::header`, sectionIndex });
+    };
+    const addHint = () => {
+        const sectionIndex = headers.length - 1;
+        const header = headers[sectionIndex];
+        if (header?.resultHint) items.push({ kind: 'result-hint', key: `${header.id}::resultHint`, sectionIndex });
+    };
+    if (recent.length > 0) {
+        addHeader('files:recent', t('universalSearch.quickOpen.recent'));
+        for (const result of recent) addOption(buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id));
+        addHint();
+    }
+    const recentIds = new Set(ids);
+    for (let index = 0; index < changed.count; index += 1) {
+        const id = changed.getOptionId(index);
+        if (recentIds.has(id)) continue;
+        if (changedIndexes.length === 0) addHeader('files:changed', input.changedFilesScope === 'folder'
+            ? t('universalSearch.quickOpen.changedInFolder') : t('universalSearch.quickOpen.changed'));
+        changedIndexes.push(index);
+        addOption(id);
+    }
+    if (changedIndexes.length > 0) addHint();
+    if (ids.length === 0) return undefined;
+    const focusable = (index: number) => index >= 0 && index < ids.length;
+    return {
+        items, optionCount: ids.length, stateKey: '',
+        getOption: index => {
+            if (!focusable(index)) throw new RangeError('Unknown quick-open option');
+            return toOption(index < recent.length ? recent[index]! : changed.getResult(changedIndexes[index - recent.length]!), 'file', input.onCommitResult);
+        },
+        getOptionId: index => ids[index] ?? '',
+        findOptionIndexById: id => positions.get(id)?.optionIndex ?? -1,
+        findItemIndexByOptionIndex: index => positions.get(ids[index] ?? '')?.itemIndex ?? -1,
+        getFirstFocusableOptionIndex: () => 0,
+        getNextFocusableOptionIndex: (index, direction) => (index + direction + ids.length) % ids.length,
+        isFocusableOptionIndex: focusable,
+        getHeader: sectionIndex => headers[sectionIndex]!,
+    };
+}
+
+export type BuildUniversalSearchBaseSectionsInput = Omit<
+    BuildUniversalSearchSectionsInput,
+    'query' | 'externalConversationSearch'
+> & Readonly<{
+    /** Whether the user has typed a non-empty query; structural sections depend on this boolean, not on each keystroke. */
+    hasQuery: boolean;
+    /** Optional eager highlight query for direct callers outside SelectionList's mounted-row highlight owner. */
+    titleQuery?: string;
+}>;
+
+export function buildUniversalSearchBaseSections(input: BuildUniversalSearchBaseSectionsInput): readonly SelectionListSectionDescriptor[];
+export function buildUniversalSearchBaseSections(input: BuildUniversalSearchBaseSectionsInput, projection: 'virtualized'): UniversalSearchSectionProjection;
+export function buildUniversalSearchBaseSections(
+    { previousSections, hasQuery, titleQuery, ...input }: BuildUniversalSearchBaseSectionsInput,
+    projection?: 'virtualized',
+): ReadonlyArray<SelectionListSectionDescriptor> | UniversalSearchSectionProjection {
+    if (projection === 'virtualized') {
+        const virtualizedOptionSource = input.source === 'files' && !hasQuery
+            ? buildVirtualizedFilesOptions({ ...input, query: '' })
+            : undefined;
+        return virtualizedOptionSource
+            ? { sections: [], virtualizedOptionSource }
+            : { sections: buildUniversalSearchBaseSections({ ...input, hasQuery, titleQuery, previousSections }) };
+    }
+    const queryPresence = hasQuery ? 'x' : '';
     const rowLimit = input.rowLimit ?? UNIVERSAL_SEARCH_PAGE_SIZE;
     const onCommit = input.onCommitResult;
+    const previousOptions = new Map(previousSections?.flatMap(section => section.kind === 'static'
+        ? section.options.filter(hasUniversalSearchOptionProjection).map(option => [option.id, option] as const) : []));
+    const localOption = (result: UniversalSearchResult, iconName: IconName, optionTitleQuery?: string) =>
+        toOption(result, iconName, onCommit, undefined, optionTitleQuery,
+            previousOptions.get(buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id)));
     const sections: SelectionListSectionDescriptor[] = [];
     const scopedToContent = input.source === 'fileContent';
     if (input.source === 'symbols') return buildDynamicSection({ sourceId: 'symbols',
@@ -769,13 +896,13 @@ export function buildUniversalSearchSections(
         iconName: 'file', minQueryLength: 0, onCommit }).map(section => ({ kind: 'dynamic' as const, ...section }));
     if (input.source === 'files') {
         const recentIds = new Set(input.recentFiles?.map(result => buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id)));
-        if (!query) {
+        if (!hasQuery) {
             const groups = [
                 { id: 'files:recent', title: t('universalSearch.quickOpen.recent'), results: input.recentFiles },
                 // A Session lists what it changed; a project (no Session) lists the folder's uncommitted changes.
                 { id: 'files:changed', title: input.changedFilesScope === 'folder' ? t('universalSearch.quickOpen.changedInFolder') : t('universalSearch.quickOpen.changed'), results: input.changedFiles?.filter(result => !recentIds.has(buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id))) },
             ].flatMap(({ id, title, results }): SelectionListSectionDescriptor[] => results?.length ? [{
-                kind: 'static', id, title, options: results.map(result => toOption(result, 'file', onCommit)),
+                kind: 'static', id, title, options: results.map(result => localOption(result, 'file')),
             }] : []);
             if (input.filesStatusHint && groups.length > 0) return groups.map((group, index) => index === 0 ? { ...group, resultHint: input.filesStatusHint } : group);
             if (input.filesStatusHint) return buildDynamicSection({ sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.files,
@@ -794,7 +921,21 @@ export function buildUniversalSearchSections(
         }).map(section => ({ kind: 'dynamic' as const, ...section }));
     }
     const folders = input.fileContentFolders ?? [];
-    const contentSections = (input.fileContent ?? { status: 'absent' }).status === 'absent' && folders.length > 0 && !scopedToContent
+    const noFolderInScope = (input.fileContent ?? { status: 'absent' }).status === 'absent';
+    // No folder in scope (lab ST): the group offers the recent folders instead of guessing one. Inline it
+    // waits for a query and shows a few. The Text in files scope opens on all of them as local rows, so a
+    // reordering never blanks the list; the typed query is what the chosen folder is searched for, and the
+    // step's empty line says how to get a folder when there are none.
+    const folderSuggestions = (rows: readonly UniversalSearchFolderSuggestion[]) => rows.map((folder): SelectionListOption => ({
+        id: `${FILE_CONTENT_FOLDER_OPTION_PREFIX}${folder.id}`,
+        label: t('universalSearch.content.searchInFolder', { name: folder.name }),
+        ...(folder.subtitle ? { subtitle: folder.subtitle } : {}),
+        icon: icon('folder'),
+        onSelect: folder.onSelect,
+    }));
+    const contentSections: SelectionListSectionDescriptor[] = noFolderInScope && scopedToContent
+        ? folders.length > 0 ? [{ kind: 'static', id: UNIVERSAL_SEARCH_SOURCE_IDS.fileContent, options: folderSuggestions(folders) }] : []
+        : noFolderInScope && folders.length > 0 && !scopedToContent
         ? [{
             kind: 'dynamic' as const,
             id: UNIVERSAL_SEARCH_SOURCE_IDS.fileContent,
@@ -804,15 +945,7 @@ export function buildUniversalSearchSections(
             resultFiltering: 'provider' as const,
             debounceMs: 0,
             resultTransition: 'none' as const,
-            resolve: async () => ({
-                options: folders.slice(0, INLINE_FILE_CONTENT_LINES).map((folder): SelectionListOption => ({
-                    id: `${FILE_CONTENT_FOLDER_OPTION_PREFIX}${folder.id}`,
-                    label: t('universalSearch.content.searchInFolder', { name: folder.name }),
-                    ...(folder.subtitle ? { subtitle: folder.subtitle } : {}),
-                    icon: icon('folder'),
-                    onSelect: folder.onSelect,
-                })),
-            }),
+            resolve: async () => ({ options: folderSuggestions(folders.slice(0, INLINE_FILE_CONTENT_LINES)) }),
         }]
         : buildDynamicSection({ sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.fileContent, title: t('universalSearch.content.textInFiles'), source: input.fileContent ?? { status: 'absent' }, iconName: 'file', preserveQuery: true, scopeLabel: input.fileContentScopeLabel, onShowAll: input.onShowAllFileMatches, onCommit,
         // Inline (lab G1) the group shows the best few lines and then "All N matches"; the scope lists every line by file.
@@ -822,105 +955,130 @@ export function buildUniversalSearchSections(
     // Construction, currentness, availability, i18n and activation of commands
     // all stay with `buildCommandPaletteCommands`.
     const nonRecentCommands = input.commands.filter((command) => command.kind !== 'recentSession');
-    const visibleCommands = query.length > 0
+    const visibleCommands = hasQuery
         ? nonRecentCommands
         : nonRecentCommands
-            .filter((command) => command.emptyQuerySuggested === true);
-    const commandSections = buildCommandPaletteSelectionListSections(visibleCommands);
+            .filter((command) => command.emptyQuerySuggested === true || command.contextCategory !== undefined);
+    const commandSections = buildCommandPaletteSelectionListSections(visibleCommands, previousSections, titleQuery, input.commandActions, !hasQuery);
 
-    const sessions = narrowLocalEntities(input.sessions, query, EMPTY_QUERY_RECENT_LIMIT);
-    const sessionInventoryHint = query.length > 0
+    // Empty query: pinned Sessions lead (lab palette "Pinned"), and Recent shows only the unpinned ones.
+    const pinnedSessionIds = !hasQuery ? input.pinnedSessionIds ?? [] : [];
+    const sessionsById = pinnedSessionIds.length > 0 ? new Map(input.sessions.map(session => [
+        buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId), session,
+    ])) : null;
+    const pinnedSessions = sessionsById ? pinnedSessionIds.flatMap(sessionId => sessionsById.get(sessionId) ?? []) : [];
+    const pinnedSessionSet = new Set(pinnedSessions);
+    const sessions = narrowLocalEntities(pinnedSessions.length > 0
+        ? input.sessions.filter(session => !pinnedSessionSet.has(session)) : input.sessions, queryPresence, EMPTY_QUERY_RECENT_LIMIT);
+    const sessionInventoryHint = hasQuery
         ? input.sessionInventoryStatus === 'loading'
             ? t('universalSearch.sessionInventoryLoading')
             : input.sessionInventoryStatus === 'error'
                 ? t('universalSearch.sessionInventoryIncomplete')
                 : undefined
         : undefined;
+    const sessionOption = (session: UniversalSearchSessionEntity) => localOption({
+        id: session.sessionId,
+        // The same session id can exist on two Homes; the Home the row
+        // was projected from is part of what the user selected.
+        scopeKey: buildUniversalSearchScopeKey([session.accountId, session.serverId]),
+        sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.sessions,
+        kind: 'session',
+        title: session.title,
+        ...(session.subtitle ? { subtitle: session.subtitle } : {}),
+        ...(session.searchText ? { searchText: session.searchText } : {}),
+        ...(session.exactSearchText ? { exactSearchText: session.exactSearchText } : {}),
+    ...(session.agentId ? { agentId: session.agentId } : {}),
+        target: {
+            kind: 'session',
+            sessionId: session.sessionId,
+            serverId: session.serverId,
+            accountId: session.accountId,
+        },
+    }, 'chats-circle', titleQuery);
+    const pinnedSessionSection: SelectionListSectionDescriptor | null = pinnedSessions.length > 0
+        ? { kind: 'static', id: `${UNIVERSAL_SEARCH_SOURCE_IDS.sessions}:pinned`, title: t('universalSearch.sections.pinned'), options: pinnedSessions.map(sessionOption) }
+        : null;
+    const sessionOptions = sessions.map(sessionOption);
     const sessionSection: SelectionListSectionDescriptor | null = sessions.length > 0 || sessionInventoryHint
         ? {
             kind: 'static',
             id: UNIVERSAL_SEARCH_SOURCE_IDS.sessions,
-            title: query.length === 0
+            title: !hasQuery
                 ? t('commandPalette.commands.recentSessionsCategory')
                 : t('universalSearch.sections.sessions'),
-            options: sessions.map((session) => toOption({
-                id: session.sessionId,
-                // The same session id can exist on two Homes; the Home the row
-                // was projected from is part of what the user selected.
-                scopeKey: buildUniversalSearchScopeKey([session.accountId, session.serverId]),
-                sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.sessions,
-                kind: 'session',
-                title: session.title,
-                ...(session.subtitle ? { subtitle: session.subtitle } : {}),
-                ...(session.searchText ? { searchText: session.searchText } : {}),
-                ...(session.exactSearchText ? { exactSearchText: session.exactSearchText } : {}),
-                target: {
-                    kind: 'session',
-                    sessionId: session.sessionId,
-                    serverId: session.serverId,
-                    accountId: session.accountId,
-                },
-            }, 'chats-circle', onCommit, undefined, query || undefined)),
+            options: sessionOptions,
+            // The matcher admits names/tags; Search's Needs-you then recent order stays authoritative.
+            filterOptions: value => {
+                const matches = new Set(rankOptionsByQuery(sessionOptions, value).map(option => option.id));
+                return sessionOptions.filter(option => matches.has(option.id));
+            },
             ...(sessionInventoryHint ? { resultHint: sessionInventoryHint } : {}),
         }
         : null;
 
     // The Settings catalog ranks and admits literal matches or title typos. Its shared row projection
     // shows the description/keyword when it explains the hit; preserve that provider order.
-    const settingsPages = query.length > 0 ? input.searchSettingsPages(query).slice(0, rowLimit) : [];
-    const settingsSection: SelectionListSectionDescriptor | null = settingsPages.length > 0
+    // SelectionList owns dispatch for a changed query. Building descriptors as other sources
+    // publish must not run the catalog's Fuse search again.
+    const settingsSection: SelectionListSectionDescriptor | null = hasQuery
         ? {
             kind: 'dynamic',
             id: UNIVERSAL_SEARCH_SOURCE_IDS.settings,
             title: t('universalSearch.sections.settings'),
-            resolverKey: `${UNIVERSAL_SEARCH_SOURCE_IDS.settings}|${query}`,
+            // The catalog is the target; the typed query is the seed, so refining it keeps the group continuous.
+            resolverKey: `${UNIVERSAL_SEARCH_SOURCE_IDS.settings}|${input.settingsSearchRevision ?? 0}`,
             visibleWhen: (value: string) => value.trim().length > 0,
             debounceMs: 0,
-            loadingSkeletonRows: 0,
             resultFiltering: 'provider',
-            showSkeletonsOnFirstLoad: true,
+            // No first-load placeholder: matching is local and settles at once, and a group header
+            // with no rows must never show while the catalog's verdict for the query is pending.
             resultTransition: 'none',
-            resolve: async () => ({
-                options: settingsPages.map((page) => toOption({
-                    id: page.id,
-                    // Settings pages are host-local: the catalog is the scope.
-                    scopeKey: buildUniversalSearchScopeKey(['settings']),
-                    sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.settings,
-                    kind: 'settingsPage',
-                    title: page.title,
-                    ...(page.subtitle ? { subtitle: page.subtitle } : {}),
-                    target: { kind: 'settingsPage', route: page.route },
-                }, 'sliders-horizontal', onCommit)),
-            }),
+            resolve: async (seed, _signal, _onProgress, previous) => {
+                const previousById = new Map(previous?.map(option => [option.id, option]));
+                return {
+                    options: input.searchSettingsPages(seed.trim()).slice(0, rowLimit).map((page) => toOption({
+                        id: page.id,
+                        // Settings pages are host-local: the catalog is the scope.
+                        scopeKey: buildUniversalSearchScopeKey(['settings']),
+                        sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.settings,
+                        kind: 'settingsPage',
+                        title: page.title,
+                        ...(page.subtitle ? { subtitle: page.subtitle } : {}),
+                        target: { kind: 'settingsPage', route: page.route },
+                    }, 'sliders-horizontal', onCommit, undefined, undefined,
+                        previousById.get(buildUniversalSearchOptionId(UNIVERSAL_SEARCH_SOURCE_IDS.settings,
+                            buildUniversalSearchScopeKey(['settings']), page.id)))),
+                };
+            },
         }
         : null;
 
     // One stable group order; a group appears only when it has rows (or a truthful hint).
-    // Empty query: what you had open first, then the suggested commands (Actions, Go to).
+    // Empty query: the current context's commands, recent Sessions, then other suggestions.
     // With a query: matching commands, then Settings, then Sessions.
-    if (query.length === 0) {
+    if (!hasQuery) {
+        const contextSectionIds = new Set(visibleCommands.flatMap(command => command.contextCategory === undefined
+            ? [] : [`commands:${command.contextCategory}`]));
+        sections.push(...commandSections.filter(section => contextSectionIds.has(section.id)));
+        if (pinnedSessionSection) sections.push(pinnedSessionSection);
         if (sessionSection) sections.push(sessionSection);
-        sections.push(...commandSections);
+        sections.push(...commandSections.filter(section => !contextSectionIds.has(section.id)));
     } else {
         sections.push(...commandSections);
         if (settingsSection) sections.push(settingsSection);
         if (sessionSection) sections.push(sessionSection);
     }
 
-    const projects = narrowLocalEntities(input.projects, query, EMPTY_QUERY_RECENT_LIMIT);
+    const projects = narrowLocalEntities(input.projects, queryPresence, EMPTY_QUERY_RECENT_LIMIT);
     if (projects.length > 0) {
         sections.push({
             kind: 'static',
             id: UNIVERSAL_SEARCH_SOURCE_IDS.projects,
             title: t('universalSearch.sections.projects'),
-            options: projects.map((project) => toOption({
+            options: projects.map((project) => localOption({
                 id: project.workspaceRefId,
-                scopeKey: buildUniversalSearchScopeKey([
-                    project.accountId,
-                    project.serverId,
-                    project.machineId,
-                    project.rootPath,
-                ]),
+                scopeKey: buildUniversalSearchWorkspaceScopeKey(project.accountId, project),
                 sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.projects,
                 kind: 'project',
                 title: project.title,
@@ -932,8 +1090,9 @@ export function buildUniversalSearchSections(
                     accountId: project.accountId,
                     machineId: project.machineId,
                     rootPath: project.rootPath,
+                    ...(project.workspace ? { workspace: project.workspace } : {}),
                 },
-            }, 'folder-open', onCommit, undefined, query || undefined)),
+            }, 'folder-open', titleQuery)),
         });
     }
 
@@ -946,25 +1105,6 @@ export function buildUniversalSearchSections(
         onCommit,
     })) {
         sections.push({ kind: 'dynamic', ...section });
-    }
-
-    if (query.length > 0 && input.externalConversationSearch && input.externalConversationSearch.standardSearchEnabled !== false) {
-        const search = input.externalConversationSearch;
-        sections.push({
-            kind: 'static',
-            id: 'externalConversations',
-            // Lab H1: the group names where the scan runs; the row is the one action.
-            title: search.machineLabel
-                ? t('externalSessions.browseContentOnMachine', { machine: search.machineLabel })
-                : t('conversationSearch.scopeAllMachinesSubtitle'),
-            options: [{
-                id: EXTERNAL_CONVERSATION_SEARCH_OPTION_ID,
-                testID: 'universal-search:external-conversations:search',
-                label: t('externalSessions.browseContentPaletteSearch', { query: input.query }),
-                icon: icon('chat-circle-dots'),
-                onSelect: () => search.onSearch(input.query),
-            }],
-        });
     }
 
     for (const section of buildDynamicSection({
@@ -1005,16 +1145,101 @@ export function buildUniversalSearchSections(
         });
     }
 
+    return sections;
+}
+
+export function applyUniversalSearchQueryPresentation(
+    projection: UniversalSearchSectionProjection,
+    params: Readonly<{
+        query: string;
+        source?: UniversalSearchSourceFocus;
+        externalConversationSearch?: BuildUniversalSearchSectionsInput['externalConversationSearch'];
+    }>,
+): UniversalSearchSectionProjection {
+    if (projection.virtualizedOptionSource) return projection;
+    const trimmedQuery = params.query.trim();
+    if (!trimmedQuery || params.source === 'symbols' || params.source === 'files' || params.source === 'fileContent') {
+        return projection;
+    }
+    const baseSections = projection.sections;
+    let sections: readonly SelectionListSectionDescriptor[] = baseSections;
+    if (params.externalConversationSearch && params.externalConversationSearch.standardSearchEnabled !== false) {
+        const search = params.externalConversationSearch;
+        const externalSection: SelectionListSectionDescriptor = {
+            kind: 'static',
+            id: 'externalConversations',
+            // Lab H1: the group names where the scan runs; the row is the one action.
+            title: search.machineLabel
+                ? t('externalSessions.browseContentOnMachine', { machine: search.machineLabel })
+                : t('conversationSearch.scopeAllMachinesSubtitle'),
+            options: [{
+                id: EXTERNAL_CONVERSATION_SEARCH_OPTION_ID,
+                testID: 'universal-search:external-conversations:search',
+                label: t('externalSessions.browseContentPaletteSearch', { query: params.query }),
+                labelHighlightQuery: '',
+                icon: icon('chat-circle-dots'),
+                onSelect: () => search.onSearch(params.query),
+            }],
+        };
+        const transcriptIndex = baseSections.findIndex(section => section.id === UNIVERSAL_SEARCH_SOURCE_IDS.transcript);
+        const insertIndex = transcriptIndex >= 0
+            ? transcriptIndex + 1
+            : (() => {
+                const filesIndex = baseSections.findIndex(section => section.id === UNIVERSAL_SEARCH_SOURCE_IDS.files);
+                return filesIndex >= 0 ? filesIndex : baseSections.length;
+            })();
+        sections = [
+            ...baseSections.slice(0, insertIndex),
+            externalSection,
+            ...baseSections.slice(insertIndex),
+        ];
+    }
+
     // A named Session or Project is the reader's content. Keep its group ahead
     // of settings/commands matched by descriptions or catalog keywords, using
     // the same title matcher as SelectionList rather than another score.
-    if (query.length > 0) {
-        const titleMatches = new Set(sections.filter(section => section.kind === 'static'
-            && (section.id === UNIVERSAL_SEARCH_SOURCE_IDS.sessions || section.id === UNIVERSAL_SEARCH_SOURCE_IDS.projects)
-            && rankHappierQueryMatches(section.options, query, option => ({ label: option.label })).length > 0));
-        return [...sections.filter(section => titleMatches.has(section)), ...sections.filter(section => !titleMatches.has(section))];
+    const titleMatches = new Set(sections.filter(section => section.kind === 'static'
+        && (section.id === UNIVERSAL_SEARCH_SOURCE_IDS.sessions || section.id === UNIVERSAL_SEARCH_SOURCE_IDS.projects)
+        && rankHappierQueryMatches(section.options, trimmedQuery, option => ({ label: option.label })).length > 0));
+    if (titleMatches.size === 0) {
+        return sections === baseSections ? projection : { sections };
     }
-    return sections;
+    return {
+        sections: [
+            ...sections.filter(section => titleMatches.has(section)),
+            ...sections.filter(section => !titleMatches.has(section)),
+        ],
+    };
+}
+
+export function buildUniversalSearchSections(input: BuildUniversalSearchSectionsInput): readonly SelectionListSectionDescriptor[];
+export function buildUniversalSearchSections(input: BuildUniversalSearchSectionsInput, projection: 'virtualized'): UniversalSearchSectionProjection;
+export function buildUniversalSearchSections(
+    { query, externalConversationSearch, ...rest }: BuildUniversalSearchSectionsInput,
+    projection?: 'virtualized',
+): ReadonlyArray<SelectionListSectionDescriptor> | UniversalSearchSectionProjection {
+    const trimmed = query.trim();
+    if (projection === 'virtualized') {
+        const base = buildUniversalSearchBaseSections(
+            { ...rest, hasQuery: trimmed.length > 0, titleQuery: trimmed || undefined },
+            'virtualized',
+        );
+        return applyUniversalSearchQueryPresentation(base, {
+            query,
+            source: rest.source,
+            externalConversationSearch,
+        });
+    }
+    const baseSections = buildUniversalSearchBaseSections({
+        ...rest,
+        hasQuery: trimmed.length > 0,
+        titleQuery: trimmed || undefined,
+    });
+    return applyUniversalSearchQueryPresentation({ sections: baseSections }, {
+        query,
+        source: rest.source,
+        externalConversationSearch,
+    }).sections;
 }
 
 /** Resolve the command a rendered option id refers to, if any. */

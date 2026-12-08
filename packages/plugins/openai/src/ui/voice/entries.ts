@@ -6,6 +6,12 @@ export const VOICE_PROVIDER_PRESENTATIONS = Object.freeze([
       id: 'byo', modeId: 'byo', order: 21,
       titleKey: 'settingsVoice.mode.openaiRealtime',
       subtitleKey: 'settingsVoice.mode.openaiRealtimeSubtitle',
+      configPatch: { billingMode: 'byo' },
+    }, {
+      id: 'custom', modeId: 'custom', order: 23,
+      titleKey: 'settingsVoice.mode.openaiRealtimeCustom',
+      subtitleKey: 'settingsVoice.mode.openaiRealtimeCustomSubtitle',
+      configPatch: { billingMode: 'custom' },
     }],
   }),
 ]);

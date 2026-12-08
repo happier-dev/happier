@@ -147,9 +147,9 @@ The shared preset retains the server's data host and the daemon's fixed Machine.
 
 ## Select the UI provider
 
-Source QA defaults to borrowed dev Expo. New QA stacks record their checkout's repository producer; retained stacks can set it below. Use the reported consumer UI URL: its `server` and Account/stack URLs are runtime parameters, never bundle inputs, so borrowers share the producer's bundle per platform.
+For functional and visual QA, use the shared borrowed Expo or adopt an already-built cut export with matching inputs. Use the reported consumer URL. Its server and Account/stack URLs are runtime parameters, so borrowers share the producer's bundle per platform.
 
-`--ui=export` opts into a finite frozen web export only for explicit release/boundary acceptance. Unchanged captured inputs/options reuse the validated export through the existing source-bundle publication owner; each stack retains its own serving path. Executable app-local configuration remains private because its inputs are not captured. `--no-ui` requests a headless source worker.
+`--ui=borrowed` selects the shared Expo origin across hosts. If it is unavailable, fail closed and report the exact consumer URL (`?server=…&happier_hmr=0`). Never fall back to an export. Reserve `--ui=export` for named cuts and adopt the published export when available. `--no-ui` requests a headless source worker.
 
 The producer stack is human-owned infrastructure. Unless the human explicitly asks you to operate that producer, never run `dev`, `start`, `stop`, or `restart` against it. If its required server, daemon, or Expo endpoint is unavailable, report the producer prerequisite and continue only the consumer work that remains valid; do not recover the producer by taking over its lifecycle.
 
@@ -194,12 +194,16 @@ Require each requested role's nonempty selected identity to equal its loaded ide
 
 ## Cross the reload boundary deliberately
 
-Moving source edits do not change emitted QA code. To load newer code, deliberately rebuild and restart only the remembered stack:
+Moving source edits do not change emitted QA code. QA runs a committed revision plus only the files your stack declares as its overlay; other lanes' uncommitted edits never enter it. To load newer code, deliberately restart only the remembered stack on the revision you need:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs stack start <qa-stack> --background --runtime=source --restart --no-browser
+node ./apps/stack/scripts/repo_local.mjs stack start <qa-stack> --background --runtime=source --restart --no-browser                 # latest built revision
+node ./apps/stack/scripts/repo_local.mjs stack start <qa-stack> --background --runtime=source --restart --no-browser --rev=HEAD      # your commit
+node ./apps/stack/scripts/repo_local.mjs stack start <qa-stack> --background --runtime=source --restart --no-browser --overlay=<your uncommitted paths>
 node ./apps/stack/scripts/repo_local.mjs stack info <qa-stack> --json
 ```
+
+Uncommitted fixes must be declared with `--overlay` (or `HAPPIER_STACK_SOURCE_OVERLAY` in the stack env), including any other lane's uncommitted file they depend on. Check the printed `rev` before attributing QA evidence to a fix.
 
 Re-inspect status and require per-role selected == loaded before attributing new QA evidence to this restart. Record start-to-ready and reload-to-ready timings separately. UI-only with borrowed Expo requires a deliberate browser reload, not a server/daemon bundle or native web build.
 
@@ -225,6 +229,8 @@ Installed native development clients may use the advertised or tunnelled produce
 
 If borrowed Expo is degraded, park only UI/QA-UI until `Expo READY`; server/daemon starts and reloads continue normally. Do not create a competing Metro or export as fallback.
 
+On each `agent-qa-*` worker, keep at most two bundle generations and prune older generations once the reload settles.
+
 Server and daemon run from retained source bundles (or explicitly selected built output) and never hot-reload. Borrowed UI has a weaker, moving-source boundary:
 1. Open the consumer URL with `happier_hmr=0` once.
 2. Keep that tab for the whole QA round, and warm the routes you will exercise: lazy chunks come from the producer's Metro, so a route opened for the first time while producer Expo restarts can fail.
@@ -232,7 +238,7 @@ Server and daemon run from retained source bundles (or explicitly selected built
 
 Source QA's server and daemon remain unchanged until explicit restart. Borrowed Expo is moving UI, including lazy chunks; HMR off is not proof of frozen UI.
 
-For explicit release/boundary acceptance, use the same source start with `--ui=export`; matching inputs/options reuse its completed export. This path prepares the canonical plugin UI projection without building or selecting a native runtime snapshot.
+To request producer work when no matching export exists, use the same source start with `--ui=export`; matching inputs/options reuse its completed export. This path prepares the canonical plugin UI projection without building or selecting a native runtime snapshot.
 
 ### Explicit strict snapshot UI
 
@@ -265,7 +271,7 @@ Dedicated QA browsers launch with `--no-sandbox` at the canonical `qa_browser.mj
 
 Provision the selected host with `dev-targets qa setup <target> --stack=<qa-stack>`. This uses managed JS/Agent installers and the existing browser, power and disk-retention owners. Do not copy user Agent credentials; the daemon materializes the Account's connected services.
 
-Start `dev-targets browser start <lane-session> --stack=<qa-stack> --url=<qa-ui-url>` in a retained TTY-backed foreground tool handle. Non-TTY tool cancellation can terminate only the checkout launcher, leaving the actual command and forward alive; cancellation alone is not cleanup evidence. The service-placement owner selects the configured QA pool host with the greatest actually available memory after live reservations for this browser lifetime, independently of the daemon's host and without initializing or changing daemon placement. It returns a loopback CDP endpoint plus the browser-facing `url` with its original origins intact. A lane-owned loopback reverse SOCKS route reaches the controller's QA server and borrowed Expo ingress, so canonical Home addresses remain reachable after restore. The browser owner supplies the proxy policy; do not rewrite the Home URL or add per-lane flags. Open that returned URL through controller-local `agent-browser --session <lane-session> --cdp <endpoint> open <returned-url>` or Playwright `connectOverCDP`. Keep the same handle and browser profile for the QA round. End the handle with SIGINT and verify its terminal cleanup before stopping the owned stack. Never stop another lane's browser.
+Start `dev-targets browser start <lane-session> --stack=<qa-stack> --url=<qa-ui-url>` in a retained TTY-backed foreground tool handle. If a tool kills the checkout launcher without forwarding a signal, the actual command sees its launcher lifeline close and runs its hangup cleanup, which retires the remote browser; cancellation alone is still not cleanup evidence, so confirm it. The service-placement owner selects the configured QA pool host with the greatest actually available memory after live reservations for this browser lifetime, independently of the daemon's host and without initializing or changing daemon placement. It returns a loopback CDP endpoint plus the browser-facing `url` with its original origins intact. A lane-owned loopback reverse SOCKS route reaches the controller's QA server and borrowed Expo ingress, so canonical Home addresses remain reachable after restore. The browser owner supplies the proxy policy; do not rewrite the Home URL or add per-lane flags. Open that returned URL through controller-local `agent-browser --session <lane-session> --cdp <endpoint> open <returned-url>` or Playwright `connectOverCDP`. Keep the same handle and browser profile for the QA round. In the QA caller's cleanup path, including failure, run `agent-browser --session <lane-session> close` and confirm that session's recorded controller PID exits; an attached CLI daemon survives remote browser retirement and is exempt from agent-browser 0.34.0's default idle shutdown. Then end the handle with SIGINT and verify its terminal cleanup before stopping the owned stack. Never use `close --all` or stop another lane's browser.
 
 An unusable QA pool or unavailable selected browser host fails closed; never fall back to a controller-local browser or relocate the Machine. The checkout recipe sets `HAPPIER_STACK_QA_BROWSER_TARGETS=nl3`; other explicit recipes can supply their own browser pool, falling back to `HAPPIER_STACK_QA_DAEMON_TARGETS` and then the canonical configured defaults. Browser selection writes no persistent pin. Existing stacks move only when their owner applies the placement changes before their next explicit restart; do not proactively move a running stack. Heavy validation stays in its separate eligible build pool. Do not change the development stack's daemon placement.
 

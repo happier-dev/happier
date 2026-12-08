@@ -1,7 +1,8 @@
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
-import { deletePrivateFile, writePrivateFile } from '@/storage/blob/files';
+import { assertPrivateStorageAvailable, deletePrivateFile, writePrivateFile } from '@/storage/blob/files';
+import type { PrivateFileWrite } from './privateFiles';
 
 // Existing Artifact prefix bytes are retained: they already identify physical
 // UploadedFile custody independently of an Artifact's content/encryption mode.
@@ -42,7 +43,7 @@ export async function isAccountPrivateFileUploadActiveInTx(tx: Tx, accountId: st
 /** Capture the exact private locator before IO, under the existing Account fence. */
 export async function captureAccountPrivateFileUploadInTx(tx: Tx, input: Readonly<{
     accountId: string; path: string; reuseKey: string;
-    metadata?: Readonly<{ width: number; height: number; thumbhash: string }>;
+    metadata?: Readonly<{ width: number; height: number; thumbhash: string; storedSizeBytes?: bigint }>;
 }>): Promise<Readonly<{ id: string }> | null> {
     if (!await isAccountPrivateFileUploadActiveInTx(tx, input.accountId)) return null;
     return await tx.uploadedFile.create({ data: { accountId: input.accountId, path: input.path,
@@ -62,12 +63,61 @@ export async function settleAccountPrivateFileUploadInTx(tx: Tx, input: Readonly
     return settled.count === 1 ? 'settled' : 'custody_unavailable';
 }
 
+/** Batch-settle multiple writing-custody rows for one Account atomically with admission. */
+export async function settleAccountPrivateFileUploadsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    files: readonly Readonly<{ path: string; writingReuseKey: string }>[];
+}>): Promise<'settled' | 'account_unavailable' | 'custody_unavailable'> {
+    if (input.files.length === 0) return 'settled';
+    if (!await isAccountPrivateFileUploadActiveInTx(tx, input.accountId)) return 'account_unavailable';
+    const paths = [...new Set(input.files.map(file => file.path))];
+    if (paths.length !== input.files.length) return 'custody_unavailable';
+    const settled = await tx.uploadedFile.deleteMany({
+        where: {
+            accountId: input.accountId,
+            path: { in: paths },
+            OR: input.files.map(file => ({ path: file.path, reuseKey: file.writingReuseKey })),
+        },
+    });
+    return settled.count === input.files.length ? 'settled' : 'custody_unavailable';
+}
+
 /** Failed physical deletion leaves its exact Account-owned locator available for retry. */
 export async function deleteAccountPrivateFileUpload(input: Readonly<{
     accountId: string; id: string; path: string; reuseKey?: string | null;
 }>): Promise<void> {
     await deletePrivateFile(input.path);
     await db.uploadedFile.deleteMany({ where: input });
+}
+
+const PRIVATE_FILE_DELETE_CONCURRENCY = 8;
+
+/** Delete rejected upload custody rows in one bounded-parallel wave while retaining failed locators. */
+export async function deleteAccountPrivateFileUploads(
+    uploads: readonly Readonly<{ accountId: string; id: string; path: string; reuseKey?: string | null }>[],
+    concurrency = PRIVATE_FILE_DELETE_CONCURRENCY,
+): Promise<void> {
+    if (uploads.length === 0) return;
+    let nextIndex = 0;
+    let firstError: unknown;
+    let hasError = false;
+    const workerCount = Math.min(concurrency, uploads.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= uploads.length) return;
+            try {
+                await deleteAccountPrivateFileUpload(uploads[index]!);
+            } catch (error) {
+                if (!hasError) {
+                    hasError = true;
+                    firstError = error;
+                }
+            }
+        }
+    }));
+    if (hasError) throw firstError;
 }
 
 /** Retain an exact rejected candidate locator before attempting private deletion. */
@@ -84,8 +134,9 @@ export async function discardAccountPrivateFileCandidate(input: Readonly<{
 
 /** Capture before external IO; a failed write retains exact private cleanup custody. */
 export async function writeAccountPrivateFileCandidate(input: Readonly<{
-    accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string; bytes: Uint8Array;
+    accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string; bytes: PrivateFileWrite;
 }>): Promise<void> {
+    assertPrivateStorageAvailable();
     const captured = await inTx(tx => captureAccountPrivateFileUploadInTx(tx, {
         accountId: input.accountId, path: input.path, reuseKey: input.writingReuseKey,
     }));

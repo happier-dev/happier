@@ -1,15 +1,13 @@
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { OpenProjectResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectOpenDraftDocumentV2Schema, type OpenProjectDraftSelectionV1 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areSessionDraftCurrentnessCapturesEqual, type SessionDraftRepository, type ProjectOpenDraftPatch } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildProjectOpenInput } from './projectOpenChoices';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { admitProjectSourceSelectionV1, ProjectSourcesReadOutputV1Schema, type ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionOperationActionInputV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
+import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 export type ProjectOpenOutcome = OpenProjectResultV1 | Extract<ActionExecuteResult, { ok: false }>;
@@ -30,10 +28,10 @@ export type ProjectOpenControllerOptions = Readonly<{
         | 'flushSessionDraftLocally' | 'flushProjectOpenDraftForAdmission' | 'captureSessionDraftCurrentness'>;
     scope: ServerAccountScope;
     draftId: string;
-    executor: Readonly<{ execute(id: 'projects.open' | 'projects.sources.read' | 'action.operations.get', input: OpenProjectInputV1 | ProjectSourcesReadInputV1 | ActionOperationActionInputV1,
-        context: ActionExecutorContext & { expectedAccountId: string }): Promise<ActionExecuteResult> }>;
+    executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute' | 'executeConfirmed'>;
     captureLifetime(): ServerAccountScopeLifetime | null;
     getCheckouts?(): readonly WorkspaceRefV1[];
+    getMachineHomeDir?(machineId: string): string | null | undefined;
     onOpened(result: Extract<OpenProjectResultV1, { kind: 'opened' }>, isCurrent: () => boolean): void | Promise<void>;
 }>;
 export type ProjectOpenController = Readonly<{
@@ -45,6 +43,15 @@ export type ProjectOpenController = Readonly<{
     cancel(): void;
     dispose(): void;
 }>;
+
+function matchesOpenDestination(input: OpenProjectInputV1, workspace: WorkspaceAddressV2): boolean {
+    if (!areServerProfileIdentifiersEquivalent(workspace.serverId, input.serverId)) return false;
+    const target = 'targetManaged' in input.materialization ? input.materialization.targetManaged : undefined;
+    if (!target) return !isManagedWorkspaceRefV2(workspace) && workspace.machineId === input.machineId;
+    return isManagedWorkspaceRefV2(workspace) && workspace.managedId === target.managedId
+        && workspace.controller.machineId === target.controller.machineId
+        && workspace.controller.installationId === target.controller.installationId;
+}
 
 /** Only confirmation admits the Action; the incumbent draft owns recovery across mounts. */
 export function createProjectOpenController(options: ProjectOpenControllerOptions): ProjectOpenController {
@@ -93,7 +100,13 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
         publish({ ...snapshot, draft: latest.selection.value, result: latest.result.value,
             retiredAttempt: latest.retiredAttempt.value });
     };
-    const write = (patch: ProjectOpenDraftPatch) => { repository.writeProjectOpenDraft({ scope, draftId, patch }); refresh(); };
+    const write = (patch: ProjectOpenDraftPatch) => {
+        // Repository notifications own change detection, including writes made
+        // before a view subscribes or while an unsubscribed attempt settles.
+        const unsubscribeWrite = unsubscribe ? null : repository.subscribeSessionDraft(scope, address, refresh);
+        try { repository.writeProjectOpenDraft({ scope, draftId, patch }); }
+        finally { unsubscribeWrite?.(); }
+    };
     const selectionCurrentness = () => repository.captureSessionDraftCurrentness({ scope, address, fieldIds: ['selection'] });
     let unsubscribe: (() => void) | null = null;
     return {
@@ -126,7 +139,8 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
             if (!lifetime?.isCurrent() || lifetime.scope.accountId !== scope.accountId
                 || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, input.serverId)) return Promise.resolve();
             const capture = selectionCurrentness();
-            const selected = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? []) : null;
+            const selected = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? [],
+                snapshot.draft.machineId ? options.getMachineHomeDir?.(snapshot.draft.machineId) : undefined) : null;
             const selectionIsOriginal = selected !== null
                 && createCanonicalJsonSigningInput(selected) === createCanonicalJsonSigningInput(input);
             const abort = new AbortController();
@@ -155,8 +169,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                     if (!settlement.success || !['opened', 'refused', 'outcomeUnknown'].includes(settlement.data.kind)) return;
                     const result = settlement.data;
                     if (result.kind === 'outcomeUnknown') return; // Observation is not confirmation of an effect.
-                    if (result.kind === 'opened' && (!areServerProfileIdentifiersEquivalent(result.workspace.serverId, input.serverId)
-                        || result.workspace.machineId !== input.machineId)) return;
+                    if (result.kind === 'opened' && !matchesOpenDestination(input, result.workspace)) return;
                     write({ uncertainInputs: [], ...(selectionIsOriginal ? { result } : { result: null, retiredAttempt: { input, result } }) });
                     await repository.flushSessionDraftLocally({ scope });
                     if (isCurrent() && selectionIsOriginal && result.kind === 'opened') await options.onOpened(result, isCurrent);
@@ -199,7 +212,8 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                 });
                 return attempt.promise;
             }
-            const input = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? []) : null;
+            const input = snapshot.draft ? buildProjectOpenInput(snapshot.draft, options.getCheckouts?.() ?? [],
+                snapshot.draft.machineId ? options.getMachineHomeDir?.(snapshot.draft.machineId) : undefined) : null;
             if (!input) {
                 publish({ ...snapshot, result: failure('invalid_parameters') });
                 return Promise.resolve();
@@ -222,40 +236,32 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                 let result: ProjectOpenOutcome;
                 let issued = false;
                 try {
-                    const sourceAdmission = input.source.kind === 'source' ? await admitProjectSourceSelectionV1({
-                        serverId: input.serverId, sourceId: input.source.id, captured: input.source,
-                        ref: input.ref, subdir: input.subdir, signal: abort.signal,
-                        readSource: async request => {
-                            const read = await options.executor.execute('projects.sources.read', request, {
-                                surface: 'ui', authority: 'present_user', serverId: input.serverId,
-                                expectedAccountId: lifetime.scope.accountId, signal: abort.signal,
-                            });
-                            return read.ok ? ProjectSourcesReadOutputV1Schema.parse(read.result) : read;
-                        },
-                    }) : null;
-                    if (sourceAdmission?.kind === 'refused') {
-                        result = sourceAdmission;
+                    write({ uncertainInputs: [input], result: { kind: 'outcomeUnknown' } });
+                    await repository.flushProjectOpenDraftForAdmission({ scope, draftId });
+                    if (retired || !lifetime.isCurrent()
+                        || !areSessionDraftCurrentnessCapturesEqual(capture, selectionCurrentness())) {
+                        result = failure('cancelled');
                     } else {
-                        write({ uncertainInputs: [input], result: { kind: 'outcomeUnknown' } });
-                        await repository.flushProjectOpenDraftForAdmission({ scope, draftId });
-                        if (retired || !lifetime.isCurrent()
-                            || !areSessionDraftCurrentnessCapturesEqual(capture, selectionCurrentness())) {
-                            result = failure('cancelled');
+                        issued = true;
+                        const executed = await options.executor.executeConfirmed('projects.open', input, {
+                            surface: 'ui', authority: 'present_user', serverId: input.serverId,
+                            expectedAccountId: lifetime.scope.accountId, signal: abort.signal,
+                        });
+                        if (executed.ok) result = OpenProjectResultV1Schema.parse(executed.result);
+                        else if (isActionOutcomeUnknownErrorCodeV1(executed.errorCode)) {
+                            const details = executed.details;
+                            const operationId = details && typeof details === 'object' && 'operationId' in details
+                                && typeof details.operationId === 'string' ? details.operationId.trim() : '';
+                            result = { kind: 'outcomeUnknown', ...(operationId ? { operationId } : {}) };
                         } else {
-                            issued = true;
-                            const executed = await options.executor.execute('projects.open', input, {
-                                surface: 'ui', authority: 'present_user', serverId: input.serverId,
-                                expectedAccountId: lifetime.scope.accountId, signal: abort.signal,
-                                presentUserConfirmation: { actionId: 'projects.open' },
-                            });
-                            result = executed.ok ? OpenProjectResultV1Schema.parse(executed.result) : executed;
+                            const refusal = OpenProjectRefusalV1Schema.safeParse(executed.details);
+                            result = refusal.success ? refusal.data : executed;
                         }
                     }
                 } catch {
                     result = issued ? { kind: 'outcomeUnknown' } : failure('project_open_draft_unavailable');
                 }
-                if ('kind' in result && result.kind === 'opened'
-                    && (!areServerProfileIdentifiersEquivalent(result.workspace.serverId, input.serverId) || result.workspace.machineId !== input.machineId)) {
+                if ('kind' in result && result.kind === 'opened' && !matchesOpenDestination(input, result.workspace)) {
                     result = { kind: 'outcomeUnknown' };
                 }
                 const isCurrent = () => !disposed && !retired && lifetime.isCurrent()

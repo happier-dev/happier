@@ -1,3 +1,7 @@
+import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
+import { createConnectedAccountActionTeamResourceCatalogReader } from './actionTeamResourceCatalog';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { createRequesterTeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import { listQualifiedConnectedAccountsV4, listQualifiedConnectedAccountGroupsV4, readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ApiClient } from '@/api/api';
@@ -7,27 +11,38 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '../qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountDaemonConfigurationOwner } from '../ConnectedAccountDaemonRuntime';
-import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, type ConnectedAccountPurposeBindingStore } from './ConnectedAccountPurposeBindingOwner';
+import { createActiveAccountSettingsConnectedAccountPurposeBindingStore } from './ConnectedAccountPurposeBindingOwner';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './createDaemonConnectedAccountPurposeBindingRuntime';
 
 /** One requester-qualified purpose composition for finite Actions and retained Sessions. */
 export function createRequesterConnectedAccountPurposeBindingRuntime(input: Readonly<{
   operationContext: SavedSecretOperationContextV1;
   accountId: string;
-  machineId: string;
-  reloadController: PluginReloadController;
+  serverId: string;
+  machineId?: string;
+  reloadController: Pick<PluginReloadController, 'acquireRuntimeRegistry' | 'tryAcquireRuntimeRegistry' | 'isRuntimeRegistryCurrent' | 'subscribe'>;
+  nativeReloadController?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['nativeReloadController'];
   getAccountEncryptionMode: ApiClient['getAccountEncryptionMode'];
   isCurrent(signal?: AbortSignal): Promise<boolean>;
-  subscribe?: ConnectedAccountPurposeBindingStore['subscribe'];
+  signal?: AbortSignal;
   resolveQualifiedConnectedAccountV4Support: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['resolveQualifiedConnectedAccountV4Support'];
+  coordinatorInventoryIsObserved?: () => boolean;
   allowNativeAccountCredentials: boolean;
   openTeamDirect?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['openTeamDirect'];
+  executeTeamCredentialBrokerAction?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['executeTeamCredentialBrokerAction'];
+  resolvePlatformOperationRequestHeaders?: Parameters<typeof createRequesterTeamCredentialDirectMaterialClient>[0]['resolvePlatformOperationRequestHeaders'];
 }>) {
   const operationContext = input.operationContext;
   const credentials = operationContext.credentials;
-  const withHome = <T>(read: () => Promise<T>) => runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, read);
-  const store = createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials, operationContext,
-    ...(input.subscribe ? { subscribe: input.subscribe } : {}) });
+  const withHome = async <T>(read: () => Promise<T>, signal?: AbortSignal) => {
+    input.signal?.throwIfAborted();
+    signal?.throwIfAborted();
+    const result = await runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, read);
+    input.signal?.throwIfAborted();
+    signal?.throwIfAborted();
+    return result;
+  };
+  const store = createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials, operationContext });
   const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials,
     getAccountEncryptionMode: input.getAccountEncryptionMode, operationContext,
     secrets: createAccountSettingsConnectedAccountSecrets({ expectedScopeKey: runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl,
@@ -41,7 +56,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     configuration: persistence.configuration, configurationOwner });
   const assertCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (!await input.isCurrent(signal)) throw Object.assign(new Error('requester_account_context_unavailable'), { code: 'requester_account_context_unavailable' });
+    if (input.signal?.aborted || !operationContext.readSnapshot()) throw Object.assign(new Error('requester_account_context_unavailable'), { code: 'requester_account_context_unavailable' });
   };
   const qualifiedConnectedAccountApi = {
     readGroup: async ({ service, groupId, signal }: Parameters<typeof readQualifiedConnectedAccountGroupV4>[0]['group'] & { signal?: AbortSignal }) => {
@@ -50,16 +65,35 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     },
     listAccounts: async ({ service, signal }: Pick<Parameters<typeof listQualifiedConnectedAccountsV4>[0], 'service' | 'signal'>) => {
       await assertCurrent(signal);
-      return await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, service, ...(signal ? { signal } : {}) }));
+      return await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, service,
+        requestPurpose: 'connected-accounts:requester-qualification', ...(signal ? { signal } : {}) }));
     },
   };
+  const directMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials,
+    serverHttpBaseUrl: operationContext.serverHttpBaseUrl,
+    resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders,
+    readAccountEncryptionMode: signal => withHome(() => input.getAccountEncryptionMode({ usage: 'fresh-authority', signal }), signal),
+  });
   const purposes = createDaemonConnectedAccountPurposeBindingRuntime({ establishedRuntimeOwner: established,
     credentialOwnerAccountId: input.accountId, workerMachineId: input.machineId, store, reloadController: input.reloadController,
+    nativeReloadController: input.nativeReloadController,
+    listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
+      privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),
+      homeDomainAction: (...args) => createAccountServerActionDeps({ token: credentials.token, credentials,
+        serverId: input.serverId, serverHttpBaseUrl: operationContext.serverHttpBaseUrl }).homeDomainAction!(...args),
+    }),
     allowNativeAccountCredentials: input.allowNativeAccountCredentials,
-    ...(input.openTeamDirect ? { openTeamDirect: input.openTeamDirect } : {}),
+    openTeamDirect: input.openTeamDirect ?? (request => directMaterial.open(request)),
+    executeTeamCredentialBrokerAction: input.executeTeamCredentialBrokerAction,
     resolveQualifiedConnectedAccountV4Support: input.resolveQualifiedConnectedAccountV4Support,
+    coordinatorInventoryIsObserved: input.coordinatorInventoryIsObserved,
     resolveConnectedAccountEndpoints: async request => await withHome(() => established.readConfiguredEndpoints(request)),
     qualifiedApi: {
+      listAccountsForServices: async (services, signal) => {
+        await assertCurrent(signal);
+        return await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal,
+          requestPurpose: 'connected-accounts:requester-coordinator' }));
+      },
       listAccounts: async (service, signal) => await qualifiedConnectedAccountApi.listAccounts({ service, signal }),
       listGroups: async (service, signal) => {
         await assertCurrent(signal);
@@ -68,5 +102,15 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
       readGroup: async (group, signal) => await qualifiedConnectedAccountApi.readGroup({ ...group, signal }),
     },
   });
-  return { store, established, qualifiedConnectedAccountApi, purposes };
+  const invokeConnectedAccountNativeModels: import('@/providers/modelManagement/connectedAccountModelObservation').InvokeConnectedAccountNativeModels =
+    async (request, signal) => await withHome(async () => {
+      const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
+      const service = await createCliCapabilitiesService({ savedSecretOperationContext: operationContext,
+        createApiClient: async credentials => (await import('@/api/api')).ApiClient.create(credentials),
+        accountContext: { credentials, accountSettings: operationContext.readSnapshot()?.settings ?? null },
+        activatePurposeBindings: purposes.activatePurposeBindings, connectedAccountsOwner: purposes.owner,
+      });
+      return await service.invoke(request, { signal });
+    }, signal);
+  return { store, established, qualifiedConnectedAccountApi, purposes, invokeConnectedAccountNativeModels };
 }

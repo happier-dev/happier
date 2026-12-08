@@ -44,7 +44,7 @@ import {
 import { startServerLight, type StartedServer } from '../testkit/process/serverLight';
 import { createUserScopedSocketCollector, type SocketCollector } from '../testkit/socketClient';
 import { waitFor } from '../testkit/timing';
-import { waitForDaemonMachineIdFromCliSettings } from '../testkit/uiE2e/daemonMachineId';
+import { waitForDaemonMachineId } from '../testkit/uiE2e/daemonMachineId';
 
 const SDK_PACKAGE_NAME = '@happier-dev/plugin-sdk';
 const PLUGIN_UI_PACKAGE_NAME = '@happier-dev/plugin-ui';
@@ -282,7 +282,7 @@ export function assertPackedTargetedClientBoundaryManifest(manifest: unknown): v
     || !isDeepStrictEqual(voiceProvider.client, expectedTarget)
     || !isDeepStrictEqual(voiceProvider.capabilities, {
       turn: { cancelResponse: false, bargeIn: false },
-      tools: { effectCalls: 'stable_ids' },
+
     })
   ) {
     throw new Error('packed_targeted_voice_provider_boundary_invalid');
@@ -839,7 +839,6 @@ export async function assertPackedTargetedFixtureSourcesArePublicOnly(): Promise
     || !contributorSource.includes("dangerLevel: 'writesLocal'")
     || !contributorSource.includes('confirmation')
     || !contributorSource.includes('voiceProviders')
-    || !contributorSource.includes("effectCalls: 'stable_ids'")
     || !contributorSource.includes("container: 'appPage'")
     || !contributorSource.includes("id: 'packed-provider-page'")
     || !clientRuntimeSource.includes("api.actions.register('inspect-context'")
@@ -1442,7 +1441,7 @@ export async function runPackedTargetedContributionProjection(
       contributorInstalled: contributorAfterRestart,
     });
 
-    const machineId = await waitForDaemonMachineIdFromCliSettings({ cliHomeDir: happyHomeDir });
+    const machineId = await waitForDaemonMachineId({ cliHomeDir: happyHomeDir });
     ui = createUserScopedSocketCollector(startedServer.baseUrl, auth.token, {
       captureEvents: false,
     });

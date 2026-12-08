@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { AppState, Platform, type AppStateStatus } from 'react-native';
+import { Platform, type AppStateStatus } from 'react-native';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type BrowserLifecycleTarget = Readonly<{
     addEventListener?: (eventName: string, listener: () => void) => void;
@@ -117,10 +118,8 @@ export function useTranscriptSessionExitHandoff(
                 resumeLifecycle({ revalidateNative: true });
             }
         };
-        const subscription = AppState.addEventListener('change', onAppStateChange);
-        return () => {
-            subscription.remove();
-        };
+        const subscription = subscribeAppStateChange(onAppStateChange);
+        return subscription;
     }, [exitForLifecycle, resumeLifecycle]);
 
     React.useLayoutEffect(() => {

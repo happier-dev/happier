@@ -37,8 +37,19 @@ export function createRunnerPluginMcpPort(input: Readonly<{
         if (projected.kind !== 'mcp.plugin.prepared') throw new Error('plugin_mcp_projection_unavailable');
         lifetime.throwIfAborted();
         return {
+          preparationId,
           items: projected.items,
-          detectedServers: projected.detectedServers,
+          async discoverNativeServers() {
+            lifetime.throwIfAborted();
+            if (!preparations.has(preparationId)) throw new Error('plugin_mcp_preparation_unavailable');
+            const result = await dispatch({ kind: 'mcp.plugin.discover', preparationId }, lifetime);
+            if (result.kind !== 'mcp.plugin.discovered') throw new Error('plugin_mcp_discovery_unavailable');
+            lifetime.throwIfAborted();
+            if (result.unavailableReason) throw new PluginError({ code: result.unavailableReason,
+              message: 'Native MCP discovery is unavailable for this requester', retryable: false,
+              details: { requestId: preparationId } });
+            return result.detectedServers;
+          },
           async materialize(servers) {
             if (!preparations.has(preparationId)) throw new Error('plugin_mcp_preparation_unavailable');
             const result = await dispatch({ kind: 'mcp.plugin.materialize', preparationId,

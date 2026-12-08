@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
-import { ConnectedPresentationRecordV1Schema, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -20,6 +19,73 @@ function makeAgentAccountSettings(account: Readonly<Record<string, unknown>>) {
 }
 
 describe('createAgentUiBehaviorFromDescriptor', () => {
+    it('declares availability Account reads from nested dependency and resume conditions', () => {
+        const { behavior, diagnostics } = createAgentUiBehaviorFromDescriptor({
+            resume: { experimentSwitches: [{ id: 'resume', when: { any: [
+                { kind: 'settingTrue', settingKey: { scope: 'host', localId: 'experiments' } },
+                { kind: 'settingTrue', settingKey: { scope: 'daemon', localId: 'daemonOnly' } },
+            ] } }] },
+            newSession: { relevantInstallableDeps: [{ keys: ['test-dep'], when: { all: [
+                { kind: 'settingEquals', settingKey: { scope: 'account', localId: 'codexBackendMode' }, value: 'acp' },
+                { kind: 'settingTrue', settingKey: { scope: 'account', localId: 'showLineNumbers' } },
+            ] } }] },
+        }, 'acme');
+        expect(diagnostics).toEqual([]);
+        expect(behavior.newSession?.availabilitySettingKeys).toEqual(['codexBackendMode', 'experiments']);
+    });
+    it('refuses malformed pool settings with a projection diagnostic', () => {
+        const result = createAgentUiBehaviorFromDescriptor({
+            kind: 'plugin.ui.v1', pluginId: 'acme.agent', agentId: 'acme', version: 1,
+            behavior: { connectedServices: { poolSettings: 'invalid' } },
+        });
+        expect(result.behavior.connectedServices).toBeUndefined();
+        expect(result.diagnostics).toEqual([expect.objectContaining({ code: 'A16X1_MALFORMED_DESCRIPTOR' })]);
+    });
+
+    it('resolves a boolean configured runtime without inventing a spawn config option', () => {
+        const { behavior, diagnostics } = createAgentUiBehaviorFromDescriptor({
+            kind: 'plugin.ui.v1', pluginId: 'acme.agent', agentId: 'acme', version: 1,
+            behavior: { payload: { sessionExtras: {
+                values: ['sdk', 'terminal'], settingKey: { scope: 'account', localId: 'useTerminal' },
+                booleanValues: { true: 'terminal', false: 'sdk' }, defaultValue: 'sdk',
+            } } },
+        });
+        expect(diagnostics).toEqual([]);
+        for (const [value, expected] of [[true, 'terminal'], [false, 'sdk'], [undefined, 'sdk'], ['true', 'sdk']] as const) {
+            const settings = makeAgentAccountSettings(value === undefined ? {} : { useTerminal: value });
+            expect(behavior.newSession?.resolveConfiguredRuntimeKind?.({ agentId: 'acme', settings })).toBe(expected);
+            expect(behavior.payload?.buildSpawnSessionExtras?.({ agentId: 'acme', settings, experiments: { enabled: false, switches: {} }, resumeSessionId: '', updatedAt: 1 })).toEqual({});
+        }
+    });
+
+    it('preserves enum runtime selection and spawn extras for Codex and OpenCode', () => {
+        for (const [agentId, settingKey, selected] of [['codex', 'codexBackendMode', 'acp'], ['opencode', 'opencodeBackendMode', 'acp']] as const) {
+            const { behavior, diagnostics } = createAgentUiBehaviorFromDescriptor(BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS[agentId]?.descriptor, agentId);
+            expect(diagnostics).toEqual([]);
+            const settings = makeAgentAccountSettings({ [settingKey]: selected });
+            expect(behavior.newSession?.resolveConfiguredRuntimeKind?.({ agentId, settings })).toBe(selected);
+            expect(behavior.payload?.buildSpawnSessionExtras?.({ agentId, settings, experiments: { enabled: false, switches: {} }, resumeSessionId: '', updatedAt: 1 })).toMatchObject({
+                sessionConfigOptionOverrides: { overrides: { [settingKey]: { value: selected } } },
+            });
+        }
+    });
+    it('exposes parsed native chip definitions without constructing interactive chips', () => {
+        const { behavior, diagnostics } = createAgentUiBehaviorFromDescriptor({
+            components: { slots: [{
+                id: 'indexing-choice', slot: 'newSession.agentInputExtraActionChips',
+                chip: {
+                    kind: 'booleanOption', optionStateKey: 'allowIndexing', iconName: 'magnifying-glass',
+                    onLabelKey: 'agentInput.auggieIndexingChip.on', offLabelKey: 'agentInput.auggieIndexingChip.off',
+                },
+            }] },
+        });
+        expect(diagnostics).toEqual([]);
+        expect(behavior.newSession?.agentInputExtraActionChipDefinitions).toEqual([{
+            key: 'indexing-choice', optionStateKey: 'allowIndexing', iconName: 'magnifying-glass',
+            onLabelKey: 'agentInput.auggieIndexingChip.on', offLabelKey: 'agentInput.auggieIndexingChip.off',
+        }]);
+    });
+
     it('materializes a closed AskUserQuestion dialog declaration without an Agent-specific adapter', () => {
         const { behavior, diagnostics } = createAgentUiBehaviorFromDescriptor({
             kind: 'plugin.ui.v1',
@@ -171,14 +237,6 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
                     },
                 },
             },
-            permissions: {
-                footer: {
-                    usePermissionUpdates: false,
-                    forceReadOnlyAfterStop: false,
-                    supportsExecPolicyAmendment: true,
-                    stopHandling: 'denyOnly',
-                },
-            },
         });
         const externalSessions = readObjectField(generated, 'externalSessions');
         const browse = readObjectField(externalSessions, 'browse');
@@ -222,12 +280,7 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
                     groups: [],
                 }],
             },
-            labelsByKey: projectConnectedPresentationLabelsV1(ConnectedPresentationRecordV1Schema.parse({
-                v: 1,
-                entries: [{ v: 1, subject: { kind: 'account', account: {
-                    service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work',
-                } }, label: 'Work Profile' }],
-            })),
+            labelsByKey: {},
         })).toEqual([
             {
                 key: 'codex:user',
@@ -237,7 +290,6 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
             {
                 key: 'codex:connected-service:openai-codex:work',
                 label: expect.any(String),
-                detail: 'Work Profile',
                 source: {
                     kind: 'codexHome',
                     home: 'connectedService',
@@ -267,12 +319,6 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
         })).toEqual({
             source: { kind: 'codexHome', home: 'user', homePath: '/tmp/custom-home' },
             runtimeDescriptorV1: opaqueRuntimeDescriptor,
-        });
-        expect(behavior.permissions?.footer).toMatchObject({
-            usePermissionUpdates: false,
-            forceReadOnlyAfterStop: false,
-            supportsExecPolicyAmendment: true,
-            stopHandling: 'denyOnly',
         });
         expect(behavior.resume?.experimentSwitches?.[0]?.id).toBe('resumeAcp');
         expect(behavior.resume?.experimentSwitches?.[0]?.getValue?.(
@@ -623,14 +669,6 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
             display: {},
             behavior: {
                 guidance: { includeInSessionGettingStartedCliExamples: true },
-                permissions: {
-                    footer: {
-                        usePermissionUpdates: true,
-                        forceReadOnlyAfterStop: false,
-                        supportsExecPolicyAmendment: true,
-                        stopHandling: 'denyOnly',
-                    },
-                },
                 resume: {
                     experimentSwitches: [
                         { id: 'directStorage', settingKey: { scope: 'account', localId: 'directTranscriptStorageMode' } },
@@ -653,7 +691,6 @@ describe('createAgentUiBehaviorFromDescriptor', () => {
 
         expect(diagnostics).toEqual([]);
         expect(behavior.guidance?.includeInSessionGettingStartedCliExamples).toBe(true);
-        expect(behavior.permissions?.footer?.stopHandling).toBe('denyOnly');
         expect(behavior.resume?.experimentSwitches?.[0]?.getValue?.(
             makeAgentAccountSettings({ directTranscriptStorageMode: true }),
         )).toBe(true);

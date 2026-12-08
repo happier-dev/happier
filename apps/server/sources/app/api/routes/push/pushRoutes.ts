@@ -1,6 +1,11 @@
 import { z } from "zod/mini";
+import { ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { readAccountDeliveryPresence } from '@/app/activity/readAccountDeliveryPresence';
+import { markAccountPushRegistrationsChanged } from '@/app/activity/markAccountPushRegistrationsChanged';
+import { inTx } from '@/storage/inTx';
 import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
 import { sendAccountExpoPushMessages } from '@/app/activity/accountPushTransport';
+import { forgetAccountActivityBadgeDevice } from '@/app/activity/refreshAccountActivityBadgePushes';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { db, getActivePrismaRuntime } from "@/storage/db";
@@ -27,6 +32,16 @@ function normalizeClientServerUrl(raw: unknown): string | null {
 }
 
 export function pushRoutes(app: Fastify) {
+    app.get(ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, {
+        schema: { response: { 200: AccountActivityDeliveryPresenceV1Schema } },
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        if (request.externalActionExecutionAuthorized === true
+            || request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')
+            return reply.code(403).send({ error: 'forbidden' });
+        const presence = await readAccountDeliveryPresence(request.userId);
+        return presence ? reply.send(presence) : reply.code(403).send({ error: 'account_inactive' });
+    });
     // Deliberate plumbing check: exact Account registration, fixed payload, ordinary
     // Home push transport. It changes no alert policy or enrollment state.
     app.post('/v1/push-tokens/:tokenId/test', {
@@ -88,33 +103,45 @@ export function pushRoutes(app: Fastify) {
                 if (!isServerFeatureEnabledForRequest("sessions.following", requestHomeEnv)) {
                     return reply.code(404).send({ error: 'push_token_not_found' });
                 }
-                const result = await db.accountPushToken.updateMany({
-                    where: { accountId: userId, token, id: request.body.remoteAlerts.registrationId },
-                    data: {
-                        ...update,
-                        remoteAlerts: request.body.remoteAlerts.policy === null
-                            ? getActivePrismaRuntime().DbNull
-                            : request.body.remoteAlerts.policy,
-                    },
+                const registrationId = request.body.remoteAlerts.registrationId;
+                const policy = request.body.remoteAlerts.policy;
+                const where = { accountId: userId, token, id: registrationId };
+                const result = await inTx(async tx => {
+                    const previous = clientServerUrl === undefined ? null
+                        : await tx.accountPushToken.findFirst({ where, select: { clientServerUrl: true } });
+                    const written = await tx.accountPushToken.updateMany({
+                        where,
+                        data: { ...update, remoteAlerts: policy === null ? getActivePrismaRuntime().DbNull : policy },
+                    });
+                    if (written.count > 0 && previous && previous.clientServerUrl !== clientServerUrl) {
+                        await markAccountPushRegistrationsChanged(tx, [userId]);
+                    }
+                    return written;
                 });
                 if (result.count === 0) return reply.code(404).send({ error: 'push_token_not_found' });
                 return reply.send({ success: true });
             }
 
-            await db.accountPushToken.upsert({
-                where: {
-                    accountId_token: {
-                        accountId: userId,
-                        token: token
-                    }
-                },
-                update,
-                create: {
-                    accountId: userId,
-                    token: token,
-                    clientServerUrl: clientServerUrl ?? null,
-                }
+            const where = { accountId_token: { accountId: userId, token } };
+            const current = await db.accountPushToken.findUnique({
+                where, select: { id: true, clientServerUrl: true },
             });
+            if (current && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
+                return reply.send({ success: true });
+            }
+            const registration = await inTx(async tx => {
+                const row = await tx.accountPushToken.upsert({
+                    where,
+                    update,
+                    create: { accountId: userId, token, clientServerUrl: clientServerUrl ?? null },
+                    select: { id: true },
+                });
+                if (row.id !== current?.id || (clientServerUrl !== undefined && current?.clientServerUrl !== clientServerUrl)) {
+                    await markAccountPushRegistrationsChanged(tx, [userId]);
+                }
+                return row;
+            });
+            if (registration.id !== current?.id) forgetAccountActivityBadgeDevice(userId, token);
 
             return reply.send({ success: true });
         } catch (error) {
@@ -144,12 +171,11 @@ export function pushRoutes(app: Fastify) {
         const { token } = request.params;
 
         try {
-            await db.accountPushToken.deleteMany({
-                where: {
-                    accountId: userId,
-                    token: token
-                }
+            await inTx(async tx => {
+                const removed = await tx.accountPushToken.deleteMany({ where: { accountId: userId, token } });
+                if (removed.count) await markAccountPushRegistrationsChanged(tx, [userId]);
             });
+            forgetAccountActivityBadgeDevice(userId, token);
 
             return reply.send({ success: true });
         } catch (error) {

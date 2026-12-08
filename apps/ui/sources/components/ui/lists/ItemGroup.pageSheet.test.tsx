@@ -18,7 +18,14 @@ vi.mock('react-native', async () => {
 // The user's list density is a stored local setting (storage boundary); the density owner itself runs.
 vi.mock('@/sync/store/hooks', async () => {
     const { createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
-    return { useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy', uiFontScale: 1 } }) };
+    return {
+        useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy', uiFontScale: 1 } }),
+        // No signed-in Account at this boundary: list rows that read the active scope see none.
+        useActiveServerAccountScope: () => null,
+        // A row's mounted Action approvals name a known Account actor; none is known here.
+        useUser: () => null,
+        useFriend: () => null,
+    };
 });
 
 // Supply the persisted preference at the storage boundary; exercise the real page-width owner.
@@ -32,7 +39,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
 vi.mock('@/sync/domains/state/storageStore', async () => {
     const { createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     const storage = createStorageStoreMock({});
-    return { storage, getStorage: () => storage };
+    return { storage, getStorage: () => storage, useStorage: storage };
 });
 
 afterEach(() => {
@@ -49,6 +56,63 @@ function rowDividers(screen: Screen, rowTestIds: readonly string[]): Array<strin
         const separator = row.findAll((node) => typeof node.type === 'string' && node.props.role === 'separator')[0];
         return separator ? String(flattenTestStyle(separator.props.style).backgroundColor) : null;
     });
+}
+
+/**
+ * The vertical space a section draws above its content: the top padding and margin of every host box between the
+ * section's root and the content (its own spacer views included), as the page lays it out.
+ */
+function spaceAbovePx(screen: Screen, sectionTestID: string, contentTestID: string): number {
+    const section = screen.findAllByTestId(sectionTestID).find((node) => typeof node.type === 'string');
+    const content = screen.findAllByTestId(contentTestID).find((node) => typeof node.type === 'string');
+    if (!section || !content) throw new Error(`Missing ${sectionTestID} or ${contentTestID}`);
+    const top = (node: ReactTestInstance) => { const style = flattenTestStyle(node.props.style);
+        const read = (value: unknown) => (typeof value === 'number' ? value : 0);
+        return read(style.paddingTop ?? style.paddingVertical ?? style.padding) + read(style.marginTop ?? style.marginVertical ?? style.margin); };
+    let total = 0;
+    const walk = (node: ReactTestInstance): boolean => {
+        if (node === content) return true;
+        if (typeof node.type === 'string') total += top(node);
+        for (const child of node.children) {
+            if (typeof child === 'string') continue;
+            if (walk(child)) return true;
+        }
+        return false;
+    };
+    walk(section);
+    return total;
+}
+
+/** The leading padding and margin of every host box from a section's root down to (not including) its content. */
+function leadingInsetPx(screen: Screen, sectionTestID: string, contentTestID: string): number {
+    const section = screen.findAllByTestId(sectionTestID).find((node) => typeof node.type === 'string');
+    const content = screen.findAllByTestId(contentTestID).find((node) => typeof node.type === 'string');
+    if (!section || !content) throw new Error(`Missing ${sectionTestID} or ${contentTestID}`);
+    const read = (value: unknown) => (typeof value === 'number' ? value : 0);
+    let total = 0;
+    for (let node: ReactTestInstance | null = content.parent; node; node = node.parent) {
+        if (typeof node.type === 'string') {
+            const style = flattenTestStyle(node.props.style);
+            total += read(style.paddingLeft ?? style.paddingStart ?? style.paddingHorizontal ?? style.padding)
+                + read(style.marginLeft ?? style.marginStart ?? style.marginHorizontal ?? style.margin);
+        }
+        if (node === section) break;
+    }
+    return total;
+}
+
+/** How far a node's leading edge sits from the scope's edge: the sum of the leading margins of it and its host ancestors. */
+function leadingOffsetPx(screen: Screen, testID: string): number {
+    let node: ReactTestInstance | null = screen.findAllByTestId(testID).find((candidate) => typeof candidate.type === 'string') ?? null;
+    if (!node) throw new Error(`Missing ${testID}`);
+    let offset = 0;
+    for (; node; node = node.parent) {
+        if (typeof node.type !== 'string') continue;
+        const style = flattenTestStyle(node.props.style);
+        const leading = style.marginLeft ?? style.marginStart ?? style.marginHorizontal ?? style.margin;
+        if (typeof leading === 'number') offset += leading;
+    }
+    return offset;
 }
 
 function sheetSeparators(sheet: ReactTestInstance): ReactTestInstance[] {
@@ -76,6 +140,7 @@ async function loadModules() {
     return modules;
 }
 
+// Rows here carry a second line: a sheet rules only two-line rows (owner 2026-11-17 23:52Z), so these seam tests use them.
 describe('ItemGroup page sections render through the shared page sheet', () => {
     it('draws a Settings section as the W3 card, with subtle row seams, and reads its explanation before the real rows', async () => {
         const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
@@ -84,8 +149,8 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         const screen = await renderScreen(
             <ListPresentationProvider value="page">
                 <ItemGroup title="Appearance" description="How the app looks.">
-                    <Item testID="row-a" title="Theme" />
-                    <Item testID="row-b" title="Density" />
+                    <Item testID="row-a" title="Theme" subtitle="Second line" />
+                    <Item testID="row-b" title="Density" subtitle="Second line" />
                 </ItemGroup>
             </ListPresentationProvider>,
         );
@@ -105,6 +170,22 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         expect(text.indexOf('Appearance')).toBeLessThan(text.indexOf('How the app looks.'));
         expect(text.indexOf('How the app looks.')).toBeLessThan(text.indexOf('Theme'));
         expect(text.indexOf('Theme')).toBeLessThan(text.indexOf('Density'));
+    });
+
+    // QA-RERUN-1113 F7: a section whose only row is conditional and absent keeps its title and description,
+    // but draws no empty sheet (an empty card reads as a stray rule).
+    it('draws no sheet for a page section with no rows', async () => {
+        const { ItemGroup, ListPresentationProvider, presentation } = await loadModules();
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroup title="What you're trusting" description="Where it comes from.">
+                    {null}
+                    {false}
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        expect(screen.findAllByType(presentation.HappierPageSheet as never)).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('Where it comes from.');
     });
 
     it('lays a page section on one HappierPageSheet, so its rows take the sheet policy', async () => {
@@ -140,10 +221,28 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         const screen = await renderScreen(
             <ListPresentationProvider value="page">
                 <ItemGroup title="Appearance">
-                    <Item testID="row-a" title="Theme" />
-                    <Item testID="row-b" title="Density" showDivider={false} />
-                    <Item testID="row-c" title="Font" />
-                    <Item testID="row-d" title="Language" />
+                    <Item testID="row-a" title="Theme" subtitle="Second line" />
+                    <Item testID="row-b" title="Density" subtitle="Second line" showDivider={false} />
+                    <Item testID="row-c" title="Font" subtitle="Second line" />
+                    <Item testID="row-d" title="Language" subtitle="Second line" />
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const dividers = rowDividers(screen, ['row-a', 'row-b', 'row-c', 'row-d']);
+        expect(dividers.map((color) => color !== null)).toEqual([true, false, true, false]);
+    });
+
+    // Owner ruling 2026-11-17 23:52Z (DESIGN.md 2026-11-15 "One list-row rule"), sheets included (DBW ORCH O10): a sheet
+    // row is ruled only when it has two or more lines; a one-line row parts from the next by its height alone.
+    it('rules only the two-line rows of a sheet, never a one-line row', async () => {
+        const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroup title="Profile & account">
+                    <Item testID="row-a" title="Account" subtitle="Manage your account details" />
+                    <Item testID="row-b" title="Theme" />
+                    <Item testID="row-c" title="Usage" subtitle="Tokens and costs" />
+                    <Item testID="row-d" title="Machines" subtitle="36 offline" />
                 </ItemGroup>
             </ListPresentationProvider>,
         );
@@ -154,7 +253,7 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
     it('draws no hairline under the last row when a row component does not forward the divider prop', async () => {
         const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
         // A domain row that wraps Item without accepting `showDivider` (settings rows built elsewhere).
-        const WrappedRow = (props: Readonly<{ testID: string; title: string }>) => <Item testID={props.testID} title={props.title} />;
+        const WrappedRow = (props: Readonly<{ testID: string; title: string }>) => <Item testID={props.testID} title={props.title} subtitle="Second line" />;
         const screen = await renderScreen(
             <ListPresentationProvider value="page">
                 <ItemGroup title="Connection">
@@ -165,6 +264,162 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         );
         const dividers = rowDividers(screen, ['row-a', 'row-b']);
         expect(dividers.map((color) => color !== null)).toEqual([true, false]);
+    });
+
+    it('draws no hairline under the last row of a bare group, so a panel footer below it keeps the only line', async () => {
+        const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
+        // A flow panel's choices (Network access): rows without the group's card, its footer rule beneath.
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <ItemGroup surface="none" density="compact" header="none">
+                    <Item testID="row-a" title="Can contact" subtitle="Second line" />
+                    {null}
+                    <Item testID="row-b" title="Sites" subtitle="Second line" />
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const dividers = rowDividers(screen, ['row-a', 'row-b']);
+        expect(dividers.map((color) => color !== null)).toEqual([true, false]);
+    });
+
+    it('adds no second section gap or inset to a group nested in a section (a capture view\'s banner and sheet, DBW M1)', async () => {
+        const { ItemGroup, ListPresentationProvider } = await loadModules();
+        const { View } = await import('react-native');
+        const { SectionLeadingColumnProvider } = await import('./sectionLeadingColumn');
+        // The enclosing section already stands in the column and spaces its children; the groups inside start on its edge.
+        const page = await renderScreen(
+            <ListPresentationProvider value="page">
+                <View testID="section">
+                    <SectionLeadingColumnProvider>
+                        <ItemGroup testID="banner" surface="none"><View testID="banner-body" /></ItemGroup>
+                        <ItemGroup testID="sheet"><View testID="sheet-body" /></ItemGroup>
+                        <ItemGroup testID="disclosed" title="DATABASE_URL"><View testID="disclosed-body" /></ItemGroup>
+                    </SectionLeadingColumnProvider>
+                </View>
+            </ListPresentationProvider>,
+        );
+        expect({
+            bannerAbove: spaceAbovePx(page, 'banner', 'banner-body'),
+            sheetAbove: spaceAbovePx(page, 'sheet', 'sheet-body'),
+            bannerInset: leadingInsetPx(page, 'banner', 'banner-body'),
+            sheetInset: leadingInsetPx(page, 'sheet', 'sheet-body'),
+        }).toEqual({ bannerAbove: 0, sheetAbove: 0, bannerInset: 0, sheetInset: 0 });
+        // A titled one (Variables' disclosed value): its rows on the section's edge, its heading on theirs (optical
+        // inset only). Its heading keeps its own top spacing: an ItemGroup's children stack flush, so without it the
+        // heading touches the table above it (Variables, DBW services review "M1 nested headings").
+        const { presentation } = await loadModules();
+        const disclosed = page.findAllByTestId('disclosed').find((node) => typeof node.type === 'string')!;
+        const heading = disclosed.findAll((node) => typeof node.type === 'string'
+            && flattenTestStyle(node.props.style).paddingBottom === presentation.HAPPIER_PAGE_METRICS.sectionHeaderGapPx)[0]!;
+        const headingStyle = flattenTestStyle(heading.props.style);
+        expect({
+            rowsInset: leadingInsetPx(page, 'disclosed', 'disclosed-body'),
+            headingInset: headingStyle.paddingLeft ?? headingStyle.paddingHorizontal,
+            headingGap: headingStyle.paddingTop,
+        }).toEqual({ rowsInset: 0, headingInset: presentation.HAPPIER_PAGE_METRICS.headingOpticalInsetPx, headingGap: presentation.HAPPIER_PAGE_METRICS.sectionGapPx });
+    });
+
+    it('bleeds only the rows of a bare section in a contained scope: tiles and notes stay inside the column', async () => {
+        const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+        const { View } = await import('react-native');
+        const { SectionContentRow } = await import('./SectionContentRow');
+        // Personalize's Look step: visual tiles and a note in a bare section, in a column that clips at its edge.
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <ItemGroup title="Glass" surface="none">
+                    <View testID="tiles" />
+                    <Item testID="row" title="Download desktop app" />
+                    <SectionContentRow testID="content-row"><View /></SectionContentRow>
+                    <View testID="note" />
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const rowInsetPx = presentation.HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+        expect({
+            row: leadingOffsetPx(screen, 'row'),
+            contentRow: leadingOffsetPx(screen, 'content-row'),
+            tiles: leadingOffsetPx(screen, 'tiles'),
+            note: leadingOffsetPx(screen, 'note'),
+        }).toEqual({ row: -rowInsetPx, contentRow: -rowInsetPx, tiles: 0, note: 0 });
+    });
+
+    it('stands a state line in a contained bare section on its rows\' text edge, taking their bleed (Deploy an app Setup stops, R6 D10)', async () => {
+        const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+        const { View } = await import('react-native');
+        const { BareSectionLineEdge } = await import('./listPresentation');
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <ItemGroup header="none" surface="none">
+                    <Item testID="row" title="Open environment" />
+                    <BareSectionLineEdge><View testID="line" /></BareSectionLineEdge>
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const rowInsetPx = presentation.HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+        expect({ row: leadingOffsetPx(screen, 'row'), line: leadingOffsetPx(screen, 'line') }).toEqual({ row: -rowInsetPx, line: -rowInsetPx });
+    });
+
+    it('keeps a widget body\'s bare section rows on the body edge: those rows carry no inset to bleed by (ACCEPT-B fix 12)', async () => {
+        const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+        const { View } = await import('react-native');
+        // A widget body (the widget frame's list scope over its body edge): the Machines widget's rows sat 12 px
+        // outside the body's content edge, while bare rows beside them (Latest runs) stood on it.
+        const screen = await renderScreen(
+            <presentation.HappierBodyEdgeContext.Provider value>
+                <ListPresentationProvider value="grouped" pageInsets="contained">
+                    <ItemGroup header="none" surface="none" density="compact">
+                        <Item testID="machine-row" title="studio" icon={<View />} />
+                    </ItemGroup>
+                    <Item testID="bare-row" title="Morning triage" density="compact" icon={<View />} />
+                </ListPresentationProvider>
+            </presentation.HappierBodyEdgeContext.Provider>,
+        );
+        expect({ grouped: leadingOffsetPx(screen, 'machine-row'), bare: leadingOffsetPx(screen, 'bare-row') }).toEqual({ grouped: 0, bare: 0 });
+    });
+
+    it('stands a bare page section\'s rows on its content edge, where its tiles and its heading stand', async () => {
+        const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+        const { View } = await import('react-native');
+        const { SectionContentRow } = await import('./SectionContentRow');
+        const { BareSectionLineEdge } = await import('./listPresentation');
+        // Themes: a section of tiles, then a quiet Store row in a sheetless section; the row's glyph and chevron
+        // take the edges the tiles take, its fill reaching into the margin like a flat sheet's rows.
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroup title="Dark themes" surface="none">
+                    <View testID="tiles" />
+                    <Item testID="row" title="More themes in the Store" />
+                    <SectionContentRow testID="content-row"><View /></SectionContentRow>
+                    <BareSectionLineEdge><View testID="line" /></BareSectionLineEdge>
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const metrics = presentation.HAPPIER_PAGE_METRICS;
+        const tiles = leadingOffsetPx(screen, 'tiles');
+        // Each row box reaches out by its inset less the heading's optical inset, so its padded content starts on the heading.
+        const rowBleed = metrics.headingOpticalInsetPx - metrics.rowPaddingHorizontalPx;
+        expect({
+            row: leadingOffsetPx(screen, 'row') - tiles,
+            contentRow: leadingOffsetPx(screen, 'content-row') - tiles,
+            line: leadingOffsetPx(screen, 'line') - tiles,
+        }).toEqual({ row: rowBleed, contentRow: rowBleed, line: rowBleed });
+    });
+
+    it('starts an untitled page section one section gap below a banner, and leaves a header="none" section\'s space to its container', async () => {
+        const { ItemGroup, ListPresentationProvider } = await loadModules();
+        const { View } = await import('react-native');
+        // Environment Overview: the attention banner (an untitled page block), then the Serving card, then the facts
+        // under it whose own gap the page sets (`header="none"`).
+        const page = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroup testID="banner" surface="none"><View testID="banner-body" /></ItemGroup>
+                <ItemGroup testID="serving"><View testID="serving-body" /></ItemGroup>
+                <ItemGroup testID="facts" header="none" surface="none"><View testID="facts-body" /></ItemGroup>
+            </ListPresentationProvider>,
+        );
+        expect(spaceAbovePx(page, 'serving', 'serving-body')).toBe(spaceAbovePx(page, 'banner', 'banner-body'));
+        expect(spaceAbovePx(page, 'serving', 'serving-body')).toBeGreaterThan(0);
+        expect(spaceAbovePx(page, 'facts', 'facts-body')).toBe(0);
     });
 
     it('hands each row its position in the section, so a highlighted first or last row follows the sheet corners', async () => {
@@ -197,12 +452,12 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         const screen = await renderScreen(
             <ListPresentationProvider value="page">
                 <ItemGroup title="Members" virtualizedSegment={{ first: true, last: false }}>
-                    <Item testID="row-a" title="Ada" />
-                    <Item testID="row-b" title="Grace" />
+                    <Item testID="row-a" title="Ada" subtitle="Second line" />
+                    <Item testID="row-b" title="Grace" subtitle="Second line" />
                 </ItemGroup>
                 <ItemGroup virtualizedSegment={{ first: false, last: true }}>
-                    <Item testID="row-c" title="Linus" />
-                    <Item testID="row-d" title="Margaret" />
+                    <Item testID="row-c" title="Linus" subtitle="Second line" />
+                    <Item testID="row-d" title="Margaret" subtitle="Second line" />
                 </ItemGroup>
             </ListPresentationProvider>,
         );
@@ -217,11 +472,11 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
             <ListPresentationProvider value="page">
                 <ItemGroup title="Triggers">
                     <HappierPageSheetGroup key="turn">
-                        <Item testID="row-a" title="Review" />
-                        <Item testID="row-b" title="Summarize" />
+                        <Item testID="row-a" title="Review" subtitle="Second line" />
+                        <Item testID="row-b" title="Summarize" subtitle="Second line" />
                     </HappierPageSheetGroup>
                     <HappierPageSheetGroup key="start">
-                        <Item testID="row-c" title="Brief" />
+                        <Item testID="row-c" title="Brief" subtitle="Second line" />
                     </HappierPageSheetGroup>
                 </ItemGroup>
             </ListPresentationProvider>,
@@ -253,13 +508,13 @@ describe('Page row seams start at the text and run to the sheet trailing edge (P
         const screen = await renderScreen(
             <ListPresentationProvider value="page">
                 <ItemGroup title="Team">
-                    <Item testID="row-a" title="Members" icon={glyph} />
-                    <Item testID="row-b" title="Groups" />
-                    <Item testID="row-c" title="Invitations" icon={glyph} />
+                    <Item testID="row-a" title="Members" subtitle="Second line" icon={glyph} />
+                    <Item testID="row-b" title="Groups" subtitle="Second line" />
+                    <Item testID="row-c" title="Invitations" subtitle="Second line" icon={glyph} />
                 </ItemGroup>
                 <ItemGroup title="Team settings">
-                    <Item testID="row-d" title="Team name" />
-                    <Item testID="row-e" title="Let members invite people" />
+                    <Item testID="row-d" title="Team name" subtitle="Second line" />
+                    <Item testID="row-e" title="Let members invite people" subtitle="Second line" />
                 </ItemGroup>
             </ListPresentationProvider>,
         );
@@ -277,8 +532,8 @@ describe('Page row seams start at the text and run to the sheet trailing edge (P
         const screen = await renderScreen(
             <ListPresentationProvider value="page">
                 <ItemGroup title="Machines" surface="none">
-                    <Item testID="row-a" title="Studio" />
-                    <Item testID="row-b" title="Build box" />
+                    <Item testID="row-a" title="Studio" subtitle="Second line" />
+                    <Item testID="row-b" title="Build box" subtitle="Second line" />
                 </ItemGroup>
             </ListPresentationProvider>,
         );
@@ -287,8 +542,36 @@ describe('Page row seams start at the text and run to the sheet trailing edge (P
         expect(paints.some((style) => style.borderBottomColor === theme.colors.edge.surface)).toBe(false);
         expect(paints.some((style) => style.boxShadow === theme.colors.shadowCard.boxShadow)).toBe(false);
         const inset = PAGE_LIST_METRICS.rowPaddingHorizontalPx;
-        expect(rowSeams(screen, ['row-a'])).toEqual([{ start: inset, end: 0 }]);
+        // The row reaches into the margin by its bleed; its hairline stops on the content's trailing edge, as a flat
+        // sheet's does (LABPARITY-ACCEPT-B fix 7: Credentials Secrets ran to x387 past the 374 edge).
+        const bleed = inset - PAGE_LIST_METRICS.headingOpticalInsetPx;
+        expect(rowSeams(screen, ['row-a'])).toEqual([{ start: inset, end: bleed }]);
         expect(rowDividers(screen, ['row-a'])).toEqual([theme.colors.border.subtle]);
+    });
+
+    it('stops a flat list\'s row rule on the content edge too, not in the margin (Home Teams, TH-VISUAL-ACCEPT-16 D2)', async () => {
+        const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+        const { PAGE_LIST_METRICS } = await import('./pageListMetrics');
+        // A browse list states its rows' order (`CollectionRows`), so each row draws the one list-row rule.
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroup title="Teams" surface="none">
+                    <presentation.HappierListRowFollowedContext.Provider value={true}>
+                        <Item testID="row-a" title="Northwind Platform" subtitle="Owner · 4 members" />
+                        {/* Home Teams and Home People draw catalog records. */}
+                        <Item testID="row-b" rowRole="catalogRow" title="Harbor Research" subtitle="Admin · 3 members" />
+                    </presentation.HappierListRowFollowedContext.Provider>
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        const ruleEnd = (testID: string) => {
+            const row = screen.findAllByTestId(testID).find((node) => typeof node.type === 'string');
+            const rule = row?.findAll((node) => node.props.testID === 'happier-list-row-rule')[0];
+            if (!rule) throw new Error(`Missing the row rule of ${testID}`);
+            return flattenTestStyle(rule.props.style).end;
+        };
+        const bleed = PAGE_LIST_METRICS.rowPaddingHorizontalPx - PAGE_LIST_METRICS.headingOpticalInsetPx;
+        expect({ page: ruleEnd('row-a'), catalog: ruleEnd('row-b') }).toEqual({ page: bleed, catalog: bleed });
     });
 });
 
@@ -300,8 +583,8 @@ describe('Item on a page sheet follows the whole sheet policy', () => {
         // A flat sheet in a pane (the Work tab): grouped presentation, the sheet owns the rows' anatomy.
         const screen = await renderScreen(
             <HappierPageSheet surface="none" colors={colors} rowInsetPx={20}>
-                <Item testID="row-a" title="Role" />
-                <Item testID="row-b" title="Goal" />
+                <Item testID="row-a" title="Role" subtitle="Second line" />
+                <Item testID="row-b" title="Goal" subtitle="Second line" />
             </HappierPageSheet>,
         );
         expect(rowDividers(screen, ['row-a', 'row-b'])).toEqual(['SHEET_ROW_DIVIDER', null]);

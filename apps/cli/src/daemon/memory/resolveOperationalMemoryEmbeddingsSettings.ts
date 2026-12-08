@@ -25,14 +25,6 @@ export type OperationalMemoryEmbeddingsSettings = Readonly<{
   providerConfig: MemoryEmbeddingsCustomConfig | null;
 }>;
 
-export type OperationalDeepIndexEmbeddingsSettings = Readonly<{
-  enabled: true;
-  provider: MemoryEmbeddingsCustomConfig['kind'];
-  modelId: string;
-  wFts: number;
-  wEmb: number;
-}>;
-
 export function resolveOperationalMemoryEmbeddingsSettings(
   embeddings: MemorySettingsV1['embeddings'],
 ): OperationalMemoryEmbeddingsSettings | null {
@@ -52,23 +44,6 @@ export function resolveOperationalMemoryEmbeddingsSettings(
     modelId,
     blend: resolved.blend,
     providerConfig: provider,
-  };
-}
-
-export function resolveOperationalDeepIndexEmbeddingsSettings(
-  embeddings: MemorySettingsV1['embeddings'],
-): OperationalDeepIndexEmbeddingsSettings | null {
-  const operational = resolveOperationalMemoryEmbeddingsSettings(embeddings);
-  if (!operational?.enabled || !operational.providerKind || !operational.modelId) {
-    return null;
-  }
-
-  return {
-    enabled: true,
-    provider: operational.providerKind,
-    modelId: operational.modelId,
-    wFts: operational.blend.ftsWeight,
-    wEmb: operational.blend.embeddingWeight,
   };
 }
 

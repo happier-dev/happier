@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentInputSubmitButton } from './AgentInputSubmitButton';
 
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: (props: Record<string, unknown>) => React.createElement('Ionicons', props),
@@ -57,8 +58,9 @@ vi.mock('@/components/ui/buttons/IconButton', () => ({
 
 vi.mock('@/components/ui/buttons/PrimaryCircleIconButton', () => ({
     PrimaryCircleIconButton: (
-        props: Record<string, unknown> & { children?: React.ReactNode },
-    ) => React.createElement('PrimaryCircleIconButton', props, props.children),
+        props: Record<string, unknown> & { children?: React.ReactNode | ((foreground: string) => React.ReactNode) },
+    // The circle hands its glyph the ink of its fill; the stand-in passes a fixed one.
+    ) => React.createElement('PrimaryCircleIconButton', props, typeof props.children === 'function' ? props.children('#ffffff') : props.children),
 }));
 
 vi.mock('@/components/ui/theme/haptics', () => ({
@@ -84,7 +86,6 @@ describe('AgentInputSubmitButton Dictation routing', () => {
     });
 
     it('keeps a disabled send visually inactive and exposes its disabled accessibility state', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
         let renderer: ReturnType<typeof create>;
 
         await act(async () => {
@@ -104,8 +105,23 @@ describe('AgentInputSubmitButton Dictation routing', () => {
         expect(button.props.accessibilityState).toMatchObject({ disabled: true });
     });
 
+    it('shows acquisition as busy rather than recording while Dictation capture is starting', async () => {
+        const onDictationPress = vi.fn();
+        const onSend = vi.fn();
+        let renderer: ReturnType<typeof create>;
+        await act(async () => {
+            renderer = create(<AgentInputSubmitButton testID="composer-send" sessionId="session-1"
+                disabled={false} hasSendableContent dictationPressHandler={onDictationPress}
+                dictationStatus="starting" onSend={onSend} />);
+        });
+        const button = renderer!.root.findByType('PrimaryCircleIconButton' as any);
+        expect(button.props.accessibilityLabel).toBe('common.loading');
+        expect(button.props.loading).toBe(true);
+        expect(button.props.accessibilityState.busy).toBe(true);
+        expect(renderer!.root.findAllByProps({ name: 'stop-circle' })).toHaveLength(0);
+    });
+
     it('ends active Dictation instead of sending composer text as a coding turn', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
         const onDictationPress = vi.fn();
         const onSend = vi.fn();
         let renderer: ReturnType<typeof create>;
@@ -133,7 +149,6 @@ describe('AgentInputSubmitButton Dictation routing', () => {
     });
 
     it('announces transcription as busy and does not expose it as recording', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
         const onDictationPress = vi.fn();
         let renderer: ReturnType<typeof create>;
 
@@ -159,8 +174,7 @@ describe('AgentInputSubmitButton Dictation routing', () => {
         expect(onDictationPress).not.toHaveBeenCalled();
     });
 
-    it('stops the running turn instead of starting Dictation on an empty composer', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
+    it('renders the Stop the composer placed here instead of starting Dictation', async () => {
         const onDictationPress = vi.fn();
         const onStop = vi.fn();
         const onSend = vi.fn();
@@ -172,7 +186,7 @@ describe('AgentInputSubmitButton Dictation routing', () => {
                 sessionId="session-1"
                 disabled={false}
                 hasSendableContent={false}
-                canStop={true}
+                holdsStop={true}
                 dictationPressHandler={onDictationPress}
                 dictationStatus="idle"
                 onSend={onSend}
@@ -195,7 +209,6 @@ describe('AgentInputSubmitButton Dictation routing', () => {
     });
 
     it('keeps an in-flight Dictation on the button while the turn can also be stopped', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
         const onDictationPress = vi.fn();
         const onStop = vi.fn();
         let renderer: ReturnType<typeof create>;
@@ -206,7 +219,7 @@ describe('AgentInputSubmitButton Dictation routing', () => {
                 sessionId="session-1"
                 disabled={false}
                 hasSendableContent={false}
-                canStop={true}
+                holdsStop={true}
                 dictationPressHandler={onDictationPress}
                 dictationStatus="listening"
                 onSend={() => {}}
@@ -225,13 +238,7 @@ describe('AgentInputSubmitButton Dictation routing', () => {
         expect(onDictationPress).toHaveBeenCalledTimes(1);
         expect(onStop).not.toHaveBeenCalled();
     });
-    it('names the armed switch on an empty composer, and leaves it inert', async () => {
-        // The reported defect: the control stayed a plain circle until a character
-        // was typed, so arming an Agent produced no visible confirmation at all.
-        // Nothing else owns this button here — no dictation handler, no running
-        // turn — so it is still the send, and an inert send still says what
-        // pressing it would do.
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
+    it('submits an armed switch on an empty composer', async () => {
         const onSend = vi.fn();
         let renderer: ReturnType<typeof create>;
 
@@ -239,7 +246,7 @@ describe('AgentInputSubmitButton Dictation routing', () => {
             renderer = create(<AgentInputSubmitButton
                 testID="composer-send"
                 sessionId="session-1"
-                disabled={true}
+                disabled={false}
                 hasSendableContent={false}
                 dictationStatus="idle"
                 armedContinuationTarget={{ agentId: 'codex', label: 'Codex' }}
@@ -249,19 +256,17 @@ describe('AgentInputSubmitButton Dictation routing', () => {
 
         const button = renderer!.root.findByType('RoundButton' as any);
         expect(button.props.accessibilityLabel).toBe('session.agentContinuation.sendLabel');
-        expect(button.props.disabled).toBe(true);
-        // Why it cannot be pressed, the same sentence the circular send uses.
-        expect(button.props.accessibilityHint).toBe('session.inputPlaceholder');
+        expect(button.props.disabled).toBe(false);
+        expect(button.props.accessibilityHint).toBeUndefined();
         expect(renderer!.root.findAllByType('PrimaryCircleIconButton' as any)).toHaveLength(0);
 
         act(() => {
             button.props.onPress();
         });
-        expect(onSend).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledTimes(1);
     });
 
     it('drops the empty-composer hint once there is something to send', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
         const onSend = vi.fn();
         let renderer: ReturnType<typeof create>;
 
@@ -287,39 +292,7 @@ describe('AgentInputSubmitButton Dictation routing', () => {
         expect(onSend).toHaveBeenCalledTimes(1);
     });
 
-    it('yields the armed name to Stop while a turn is running on an empty composer', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
-        const onStop = vi.fn();
-        const onSend = vi.fn();
-        let renderer: ReturnType<typeof create>;
-
-        await act(async () => {
-            renderer = create(<AgentInputSubmitButton
-                testID="composer-send"
-                sessionId="session-1"
-                disabled={false}
-                hasSendableContent={false}
-                canStop={true}
-                dictationStatus="idle"
-                armedContinuationTarget={{ agentId: 'codex', label: 'Codex' }}
-                onSend={onSend}
-                onStop={onStop}
-            />);
-        });
-
-        expect(renderer!.root.findAllByType('RoundButton' as any)).toHaveLength(0);
-        const button = renderer!.root.findByType('PrimaryCircleIconButton' as any);
-        expect(button.props.accessibilityLabel).toBe('agentInput.stopCodingTurn');
-
-        act(() => {
-            button.props.onPress();
-        });
-        expect(onStop).toHaveBeenCalledTimes(1);
-        expect(onSend).not.toHaveBeenCalled();
-    });
-
-    it('yields the armed name to Dictation while Dictation owns the button', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
+    it('submits the armed continuation instead of idle Dictation', async () => {
         const onDictationPress = vi.fn();
         let renderer: ReturnType<typeof create>;
 
@@ -336,20 +309,18 @@ describe('AgentInputSubmitButton Dictation routing', () => {
             />);
         });
 
-        expect(renderer!.root.findAllByType('RoundButton' as any)).toHaveLength(0);
-        const button = renderer!.root.findByType('PrimaryCircleIconButton' as any);
-        expect(button.props.accessibilityLabel).toBe('voiceAssistant.startDictation');
+        const button = renderer!.root.findByType('RoundButton' as any);
+        expect(button.props.accessibilityLabel).toBe('session.agentContinuation.sendLabel');
 
         act(() => {
             button.props.onPress();
         });
-        expect(onDictationPress).toHaveBeenCalledTimes(1);
+        expect(onDictationPress).not.toHaveBeenCalled();
     });
 
     it('puts the mark on the side the sentence names the Agent on', async () => {
         // English closes with the Agent, Japanese opens with it. Both slots have to
         // stay wired, or half the languages the app ships read as broken grammar.
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
 
         let english: ReturnType<typeof create>;
         translateOverride.fn = (key, params) => (
@@ -397,7 +368,6 @@ describe('AgentInputSubmitButton Dictation routing', () => {
     });
 
     it('offers the armed route\'s cancel beside the send, whichever shape it has, and never for an armed Agent', async () => {
-        const { AgentInputSubmitButton } = await import('./AgentInputSubmitButton');
         const onUnarmRoute = vi.fn();
         const render = (props: Partial<React.ComponentProps<typeof AgentInputSubmitButton>>) => create(<AgentInputSubmitButton
             testID="composer-send"
@@ -423,6 +393,8 @@ describe('AgentInputSubmitButton Dictation routing', () => {
         });
         expect(unarm(armedPill).length).toBeGreaterThan(0);
         expect(unarm(emptyComposer).length).toBeGreaterThan(0);
+        expect(armedPill.root.findByType('RoundButton' as any).props.disabled).toBe(false);
+        expect(emptyComposer.root.findByType('RoundButton' as any).props.disabled).toBe(true);
         expect(unarm(armedAgent)).toHaveLength(0);
         expect(unarm(unarmed)).toHaveLength(0);
         act(() => { unarm(armedPill)[0]!.props.onPress(); });

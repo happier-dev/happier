@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFacts';
 import { createSessionListScopeWhere } from '@/app/session/personal/queries';
+import { refreshAccountActivityBadgePushes } from '@/app/activity/refreshAccountActivityBadgePushes';
 import {
     setSessionAutoFollowPreferences,
     setOtherAccountFollow,
+    removeOtherAccountFollow,
+    getOtherAccountFollow,
+    listAccountSessionFollows,
+    readOtherPersonalFollowerCensusInTx,
+    readAccountRunFollowDeliveryInTx,
     getAccountSessionFollow as getAccountSessionFollowWithAuthentication,
     removeAccountSessionFollow as removeAccountSessionFollowWithAuthentication,
     setAccountSessionFollow as setAccountSessionFollowWithAuthentication,
@@ -18,11 +25,19 @@ import {
     acceptAccountSessionFollowOnceDelivery,
     removeAccountSessionFollowsOnAccessLossInTx,
 } from './accountFollowService';
-import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { acceptAccountFollowPersonalProgress } from './accountFollowPersonalProgress';
+import type { ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
+import { resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { changeDeliveryMute } from './sessionDeliveryMuteService';
-import { normalizeAccountFollowNotificationChoiceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { normalizeAccountFollowNotificationChoiceV1, PersistedPersonalRunFollowOnceV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { getAccountFollowRule, setAccountFollowRule } from './accountFollowRuleService';
+import { readSessionFollowRuleProgressInTx, writeSessionFollowRuleProgressInTx } from './sessionFollowRuleProgress';
 
 // The push provider is the external boundary; Follow, transactions, badge
 // candidacy, counting and coalescing execute through their real owners.
@@ -65,7 +80,7 @@ async function fixture() {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const viewer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: 10 } });
-    await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: 'view' } });
+    await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' } });
     return { owner, viewer, session, key: { accountId: viewer.id, sessionId: session.id } };
 }
 
@@ -98,18 +113,260 @@ describe('Account Follow service', () => {
         env: {
             HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true',
             HAPPIER_FEATURE_SHARING_SESSION__ENABLED: 'true',
+            HAPPIER_SERVER_IDENTITY_ID: 'srv_follow_once',
         },
     }); }, 180_000);
     afterEach(async () => {
         await db.accountPushToken.deleteMany();
         await db.accountSessionReadState.deleteMany();
         await db.accountSessionFollow.deleteMany();
-        await db.sessionShare.deleteMany();
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account' } });
         await db.sessionMessage.deleteMany();
+        await db.accessKey.deleteMany();
         await db.session.deleteMany();
+        await db.machine.deleteMany();
         await db.account.deleteMany();
     });
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['completed', 'failed'] as const)('accepts the exact private-rule %s Turn from its terminal receipt and preserves the numeric prefix', async status => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            installationId: randomUUID(), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true } });
+        const sourceId = randomUUID();
+        const source = await db.session.create({ data: { id: sourceId, accountId: account.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: '{}', seq: 9, agentStateVersion: 5, publisherGeneration: 1n,
+            runtimeMachineTarget: { homeId: 'srv_follow_once', accountId: account.id, sessionId: sourceId,
+                machineId: machine.id, installationId: machine.installationId! } } });
+        await db.accessKey.create({ data: { accountId: account.id, sessionId: source.id,
+            machineId: machine.id, data: MACHINE_PLAIN_DATA_KEY_MARKER } });
+        const scope = { accountId: account.id, authentication: defaultAuthentication, ruleId: randomUUID() };
+        const created = await setAccountFollowRule({ ...scope, mutation: { receiver: { kind: 'account' }, expectedVersion: -1,
+            content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: ['srv_follow_once'] }), policy: { preset: 'important' } } },
+        } });
+        expect(created.ok).toBe(true);
+        if (!created.ok) throw new Error(created.error);
+        const rule = { ruleId: scope.ruleId, ruleVersion: created.value.rule.version };
+        await inTx(async tx => {
+            const progress = await readSessionFollowRuleProgressInTx(tx, { accountId: account.id, sourceSessionId: source.id, rule });
+            expect(progress).not.toBeNull();
+            expect(await writeSessionFollowRuleProgressInTx(tx, progress!, {
+                transcriptSeq: 7, readyEventSeq: 0, agentStateVersion: 2, turn: null,
+            })).toBe(true);
+        });
+        const terminalAt = BigInt(Date.now());
+        await db.sessionTurn.create({ data: { sessionId: source.id, turnId: 'silent-terminal', status,
+            startedAt: terminalAt - 1n, updatedAt: terminalAt, terminalAt } });
+        const terminalSourceMessage = { localId: randomUUID(), seq: 9 };
+        await db.sessionMessage.create({ data: { sessionId: source.id, ...terminalSourceMessage, messageRole: 'event',
+            content: { t: 'plain', v: { role: 'agent', meta: { source: 'runtime', runtimeTurnId: 'silent-terminal' },
+                content: status === 'completed' ? { type: 'event', id: terminalSourceMessage.localId,
+                    data: { type: 'ready', completedTurnId: 'silent-terminal' } }
+                    : { type: 'codex', data: { type: 'turn_failed', id: 'native-provider-turn' } } } } } });
+        await db.session.update({ where: { id: source.id }, data: { active: false,
+            latestTurnId: 'silent-terminal', latestTurnStatus: status, latestReadyEventSeq: status === 'completed' ? 9 : null } });
+        const occurrence = { sourceSessionId: source.id, expectedSourcePublisherGeneration: '1', machineId: machine.id,
+            installationId: machine.installationId!, rules: [rule], sourceTurn: { id: 'silent-terminal', status }, terminalSourceMessage };
+        const accept = (value = occurrence) => acceptAccountFollowPersonalProgress({ ...scope, occurrence: value });
+        const missingProof: Record<string, unknown> = { ...occurrence };
+        delete missingProof.terminalSourceMessage;
+        expect(await acceptAccountFollowPersonalProgress({ ...scope,
+            // @ts-expect-error Raw external request intentionally omits mandatory terminal proof.
+            occurrence: missingProof,
+        })).toEqual({ ok: false, error: 'invalid_parameters' });
+        expect(await accept({ ...occurrence, terminalSourceMessage: { ...terminalSourceMessage, seq: 8 } }))
+            .toMatchObject({ ok: true, value: { accepted: false } });
+        expect(await accept({ ...occurrence, sourceTurn: { ...occurrence.sourceTurn,
+            status: status === 'completed' ? 'failed' : 'completed' } })).toMatchObject({ ok: true, value: { accepted: false } });
+        const transaction = db.$transaction;
+        let inventories = 0;
+        const tracedTransaction = async (work: (tx: Tx) => Promise<unknown>, options?: Parameters<typeof db.$transaction>[1]) => transaction(async tx => {
+            // Count reads at the real persistent boundary; all query results and domain logic stay real.
+            const messages = vi.spyOn(tx.sessionMessage, 'findMany');
+            const pending = vi.spyOn(tx.sessionPendingMessage, 'findMany');
+            try { return await work(tx); }
+            finally { inventories += messages.mock.calls.length + pending.mock.calls.length;
+                messages.mockRestore(); pending.mockRestore(); }
+        }, options);
+        db.$transaction = tracedTransaction as typeof db.$transaction;
+        try {
+            expect(await accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: false } });
+            expect(inventories).toBe(0);
+        } finally { db.$transaction = transaction; }
+        expect(await accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: true } });
+        expect(await getAccountFollowRule(scope)).toMatchObject({ ok: true, value: { rule: { sources: [{
+            sourceSessionId: source.id, delivered: { transcriptSeq: 7, readyEventSeq: 9, agentStateVersion: 2,
+                turn: occurrence.sourceTurn },
+        }] } } });
+        expect(await db.sessionMessage.count({ where: { sessionId: source.id } })).toBe(1);
+        expect((await db.session.findUniqueOrThrow({ where: { id: source.id } })).latestReadyEventSeq).toBe(status === 'completed' ? 9 : null);
+        expect(await accept({ ...occurrence, rules: [] })).toMatchObject({ ok: true, value: { accepted: false } });
+        const nextTurn = { id: 'later-silent-terminal', status };
+        await db.sessionTurn.create({ data: { sessionId: source.id, turnId: nextTurn.id, status,
+            startedAt: terminalAt - 1n, updatedAt: terminalAt, terminalAt } });
+        const nextTerminalSourceMessage = { localId: randomUUID(), seq: 10 };
+        await db.sessionMessage.create({ data: { sessionId: source.id, ...nextTerminalSourceMessage, messageRole: 'event',
+            content: { t: 'plain', v: { role: 'agent', meta: { source: 'runtime', runtimeTurnId: nextTurn.id },
+                content: status === 'completed' ? { type: 'event', id: nextTerminalSourceMessage.localId,
+                    data: { type: 'ready', completedTurnId: nextTurn.id } }
+                    : { type: 'codex', data: { type: 'turn_failed', id: 'later-native-provider-turn' } } } } } });
+        await db.session.update({ where: { id: source.id }, data: { seq: 10, latestTurnId: nextTurn.id, latestTurnStatus: status,
+            latestReadyEventSeq: status === 'completed' ? 10 : null } });
+        expect(await accept({ ...occurrence, sourceTurn: nextTurn, terminalSourceMessage: nextTerminalSourceMessage }))
+            .toEqual({ ok: true, value: { accepted: true, alreadyRepresented: false } });
+        expect(await accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: true } });
+        expect(await getAccountFollowRule(scope)).toMatchObject({ ok: true, value: { rule: { sources: [{
+            sourceSessionId: source.id, delivered: { transcriptSeq: 7, readyEventSeq: 10, agentStateVersion: 2, turn: nextTurn },
+        }] } } });
+    });
+
+    it('arms an exact detached Machine Run, accepts its one-shot once and keeps it private', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            installationId: randomUUID(), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true } });
+        const source = { kind: 'execution_run' as const, machineId: machine.id, runId: 'detached-run' };
+        const frontier: ExecutionRunFollowFrontierWitness = { source, status: 'succeeded', terminalEventId: 'settled-run',
+            machineCustodianAccountId: account.id,
+            target: { accountId: account.id, machineId: machine.id, installationId: machine.installationId! }, publisherGeneration: null };
+        const input = { accountId: account.id, source, authentication: defaultAuthentication, executionRunFrontier: frontier };
+        const once = [{ kind: 'run_settled' as const }];
+        expect(await setOtherAccountFollow({ ...input, once })).toMatchObject({ ok: true,
+            value: { follow: { source, following: false, persistent: false, once } } });
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: { source, once } } });
+        expect(await getOtherAccountFollow({ ...input, accountId: other.id }))
+            .toMatchObject({ ok: false, error: 'source_not_found' });
+        expect(await listAccountSessionFollows({ accountId: account.id, authentication: defaultAuthentication }))
+            .toMatchObject({ ok: true, value: { follows: [{ source, once }] } });
+        expect(await inTx(tx => readOtherPersonalFollowerCensusInTx(tx, { accountId: other.id, source })))
+            .toEqual({ peopleCount: 1, follows: [] });
+        const current = resolveExecutionRunFollowOccurrenceV1({ ...frontier, sessionId: null, machineId: machine.id, runId: source.runId });
+        if (!current) throw new Error('Expected retained terminal Run');
+        const read = () => inTx(tx => readAccountRunFollowDeliveryInTx(tx, { ...input, ...current }));
+        expect(await read()).toMatchObject({ represented: false });
+        expect(await read()).toMatchObject({ represented: false });
+        const accept = () => acceptAccountFollowPersonalProgress({ ...input, occurrence: { original: current.original } });
+        const readFollowChange = async () => (await db.accountChange.findFirstOrThrow({ where: { accountId: account.id,
+            entityId: ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, kind: 'account' }, select: { cursor: true } })).cursor;
+        const beforeAcceptance = await readFollowChange();
+        expect(await accept()).toMatchObject({ ok: true, value: { accepted: true, alreadyRepresented: false } });
+        const persisted = await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id } });
+        const receipt = PersistedPersonalRunFollowOnceV1Schema.safeParse(JSON.parse(persisted.notifyOnce!));
+        // Assert a boolean before examining the admitted value, so a bad
+        // private caller context is never printed by a failed assertion.
+        expect(receipt.success).toBe(true);
+        if (receipt.success) {
+            const fulfilled = receipt.data.intents[0];
+            if (fulfilled?.state !== 'fulfilled') throw new Error('Expected fulfilled personal Run receipt');
+            expect(Object.keys(fulfilled.occurrence).sort()).toEqual(['event', 'original']);
+        }
+        expect(await readFollowChange()).toBe(beforeAcceptance + 1);
+        expect(await accept()).toMatchObject({ ok: true, value: { accepted: true, alreadyRepresented: true } });
+        expect(await readFollowChange()).toBe(beforeAcceptance + 1);
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: { following: false, once: null } } });
+        expect(await listAccountSessionFollows({ accountId: account.id, authentication: defaultAuthentication }))
+            .toMatchObject({ ok: true, value: { follows: [{ following: false, once: null,
+                onceDeliveries: [{ original: current.original, event: current.event }] }] } });
+        expect(await inTx(tx => readOtherPersonalFollowerCensusInTx(tx, { accountId: account.id, source })))
+            .toEqual({ peopleCount: 0, follows: [] });
+        expect(await setOtherAccountFollow({ ...input, once: null })).toMatchObject({ ok: true });
+        expect(await listAccountSessionFollows({ accountId: account.id, authentication: defaultAuthentication }))
+            .toMatchObject({ ok: true, value: { follows: [] } });
+        const ongoingSource = { ...source, runId: 'persistent-run' };
+        const ongoingFrontier: ExecutionRunFollowFrontierWitness = { ...frontier, source: ongoingSource,
+            status: 'running', terminalEventId: null };
+        expect(await setOtherAccountFollow({ ...input, source: ongoingSource, policy: { preset: 'important' },
+            executionRunFrontier: ongoingFrontier })).toMatchObject({ ok: true });
+        const beforePureProgress = await readFollowChange();
+        const terminalFrontier: ExecutionRunFollowFrontierWitness = { ...ongoingFrontier,
+            status: 'succeeded', terminalEventId: 'persistent-terminal' };
+        const ongoingTerminal = resolveExecutionRunFollowOccurrenceV1({ ...terminalFrontier, sessionId: null,
+            machineId: machine.id, runId: ongoingSource.runId });
+        if (!ongoingTerminal) throw new Error('Expected persistent Run terminal original');
+        expect(await acceptAccountFollowPersonalProgress({ ...input, executionRunFrontier: terminalFrontier,
+            occurrence: { original: ongoingTerminal.original } })).toMatchObject({ value: { accepted: true, alreadyRepresented: false } });
+        expect(await readFollowChange()).toBe(beforePureProgress);
+        expect(await removeOtherAccountFollow(input)).toMatchObject({ ok: true });
+        const suppressed = await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id, sourceExecutionRunId: source.runId } });
+        expect(await setOtherAccountFollow({ ...input, once })).toMatchObject({ ok: true,
+            value: { follow: { following: false, persistent: true, once } } });
+        const rearmed = await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id, sourceExecutionRunId: source.runId } });
+        expect(rearmed.followPolicy).toBe(suppressed.followPolicy);
+        expect(rearmed.voiceDeliveredFrontier).toBe(suppressed.voiceDeliveredFrontier);
+        expect(rearmed.deliveredExecutionRunTerminalEventId).toBe(suppressed.deliveredExecutionRunTerminalEventId);
+        await db.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } });
+        expect(await accept()).toMatchObject({ value: { accepted: false } });
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: { once } } });
+    });
+
+    it('preserves independent Run intents and persistent Voice policy while accepting an exact settled output', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            installationId: randomUUID(), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true } });
+        const source = { kind: 'execution_run' as const, machineId: machine.id, runId: 'output-run' };
+        const outputRef = { kind: 'review_walkthrough' as const, comparisonId: 'comparison', resultId: 'result' };
+        const outputOnce = { kind: 'output_ready' as const, outputRef };
+        const secondOutputRef = { kind: 'review_walkthrough' as const, comparisonId: 'second-comparison', resultId: 'second-result' };
+        const secondOutputOnce = { kind: 'output_ready' as const, outputRef: secondOutputRef };
+        const frontier: ExecutionRunFollowFrontierWitness = { source, status: 'running', terminalEventId: null,
+            machineCustodianAccountId: account.id,
+            outputs: [{ outputRef, revision: 3, state: 'writing' }, { outputRef: secondOutputRef, revision: 7, state: 'writing' }],
+            target: { accountId: account.id, machineId: machine.id, installationId: machine.installationId! }, publisherGeneration: null };
+        const input = { accountId: account.id, source, authentication: defaultAuthentication };
+        const policy = { preset: 'quiet' as const, voice: true };
+        expect(await setOtherAccountFollow({ ...input, policy, executionRunFrontier: frontier })).toMatchObject({ ok: true });
+        const once = [{ kind: 'run_settled' as const }, { kind: 'first_needs_you' as const }, outputOnce, secondOutputOnce];
+        expect(await setOtherAccountFollow({ ...input, once, executionRunFrontier: frontier }))
+            .toMatchObject({ ok: true, value: { follow: { following: true, persistent: true, policy, once } } });
+        const before = await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id } });
+        expect(await setOtherAccountFollow({ ...input, once, executionRunFrontier: frontier }))
+            .toMatchObject({ ok: true, value: { changed: false } });
+        expect((await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id } })).notifyOnce).toBe(before.notifyOnce);
+        const remaining = [{ kind: 'first_needs_you' as const }, outputOnce, secondOutputOnce];
+        expect(await setOtherAccountFollow({ ...input, once: remaining, executionRunFrontier: frontier }))
+            .toMatchObject({ ok: true, value: { follow: { policy, once: remaining } } });
+        const outputOriginal = { source, output: { outputRef, revision: 4, state: 'partial' as const } };
+        const accept = (executionRunFrontier: ExecutionRunFollowFrontierWitness) => acceptAccountFollowPersonalProgress({ ...input,
+            executionRunFrontier, occurrence: { original: outputOriginal } });
+        expect(await accept(frontier)).toMatchObject({ value: { accepted: false } });
+        const settled: ExecutionRunFollowFrontierWitness = { ...frontier, outputs: [outputOriginal.output] };
+        expect(await accept(settled)).toMatchObject({ value: { accepted: true, alreadyRepresented: false } });
+        expect(await accept(settled)).toMatchObject({ value: { accepted: true, alreadyRepresented: true } });
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: {
+            policy, following: true, once: [{ kind: 'first_needs_you' }, secondOutputOnce],
+        } } });
+        const active = [{ kind: 'first_needs_you' as const }, secondOutputOnce];
+        expect(await setOtherAccountFollow({ ...input, once: [...active, { kind: 'run_settled' }], executionRunFrontier: settled }))
+            .toMatchObject({ ok: true, value: { follow: { onceDeliveries: [{ original: outputOriginal }] } } });
+        expect(await setOtherAccountFollow({ ...input, once: active }))
+            .toMatchObject({ ok: true, value: { follow: { once: active, onceDeliveries: [{ original: outputOriginal }] } } });
+        expect(await setOtherAccountFollow({ ...input, clearOnceDeliveries: true }))
+            .toMatchObject({ ok: true, value: { follow: { once: active, policy } } });
+        const cleared = await getOtherAccountFollow(input);
+        expect(cleared.ok && cleared.value.follow?.onceDeliveries).toBeUndefined();
+        const secondOutput = { outputRef: secondOutputRef, revision: 7, state: 'complete' as const };
+        expect(await acceptAccountFollowPersonalProgress({ ...input, executionRunFrontier: { ...frontier, outputs: [secondOutput] },
+            occurrence: { original: { source, output: secondOutput } } })).toMatchObject({ value: { accepted: false } });
+        const secondReady = { ...secondOutput, revision: 8 };
+        expect(await acceptAccountFollowPersonalProgress({ ...input, executionRunFrontier: { ...frontier, outputs: [secondReady] },
+            occurrence: { original: { source, output: secondReady } } })).toMatchObject({ value: { accepted: true, alreadyRepresented: false } });
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: { once: [{ kind: 'first_needs_you' }] } } });
+        expect(await setOtherAccountFollow({ ...input, once: null })).toMatchObject({ ok: true,
+            value: { follow: { following: true, persistent: true, policy, once: null } } });
+        const after = await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id } });
+        expect(after.followPolicy).toBe(before.followPolicy);
+        expect(after.voiceDeliveredFrontier).toBe(before.voiceDeliveredFrontier);
+        // A newly requested already-settled output catches up immediately;
+        // the source baseline must not accidentally discard its own current value.
+        expect(await setOtherAccountFollow({ ...input, once: [outputOnce], executionRunFrontier: settled })).toMatchObject({ ok: true });
+        expect(await accept(settled)).toMatchObject({ value: { accepted: true, alreadyRepresented: false } });
+        expect(await setOtherAccountFollow({ ...input, once: [{ ...outputOnce, afterRevision: 4 }], executionRunFrontier: settled }))
+            .toMatchObject({ ok: true });
+        expect(await accept(settled)).toMatchObject({ value: { accepted: false } });
+    });
 
     it('arms and cancels a one-shot without changing suppression, Voice or private read progress', async () => {
         const { session, key } = await fixture();
@@ -178,7 +435,7 @@ describe('Account Follow service', () => {
 
     it('keeps a first-request intent armed when a later revision cannot prove its exact current request', async () => {
         const { session, key } = await fixture();
-        await db.sessionShare.updateMany({ where: { sessionId: session.id, sharedWithUserId: key.accountId }, data: { accessLevel: 'edit' } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: key.accountId }, data: { accessLevel: 'edit' } });
         await setAccountSessionFollow({ ...key, preferences: { once: { kind: 'first_needs_you' } } });
         const armed = await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: key } });
         if (!armed.notifyOnce) throw new Error('Expected armed one-shot');
@@ -191,7 +448,7 @@ describe('Account Follow service', () => {
     it('accepts the exact original request transaction once before a later withdrawal can hide its source', async () => {
         const { acceptSessionPersonalEventOnceInTx } = await import('@/app/session/personal/eventEligibility');
         const { session, key } = await fixture();
-        await db.sessionShare.updateMany({ where: { sessionId: session.id, sharedWithUserId: key.accountId }, data: { accessLevel: 'edit' } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: key.accountId }, data: { accessLevel: 'edit' } });
         await removeAccountSessionFollow(key);
         await setAccountSessionFollow({ ...key, preferences: { once: { kind: 'first_needs_you' } } });
         const occurrence = { event: 'user_action_required' as const, requestId: 'original-request', agentStateVersion: session.agentStateVersion + 1 };
@@ -210,7 +467,7 @@ describe('Account Follow service', () => {
         const { acceptSessionPersonalEventOnceInTx } = await import('@/app/session/personal/eventEligibility');
         const { changeDeliveryMute } = await import('./sessionDeliveryMuteService');
         const { session, key } = await fixture();
-        await db.sessionShare.updateMany({ where: { sessionId: session.id, sharedWithUserId: key.accountId }, data: { accessLevel: 'edit' } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: key.accountId }, data: { accessLevel: 'edit' } });
         await setAccountSessionFollow({ ...key, preferences: { once: { kind: 'first_needs_you' } } });
         await changeDeliveryMute({ accountId: key.accountId, receiver: { kind: 'account' },
             scope: { kind: 'source', source: { kind: 'session', sessionId: session.id } },
@@ -253,8 +510,8 @@ describe('Account Follow service', () => {
         const second = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: 11,
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: second.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: 'view',
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: second.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view',
         } });
         await setAccountSessionFollow({ ...key, preferences: { notificationLevel: 'important', includeInVoice: true } });
         await setAccountSessionFollow({
@@ -363,21 +620,31 @@ describe('Account Follow service', () => {
         const viewerIds = viewers.map(viewer => viewer.id);
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: 10 } });
         for (const viewer of viewers) {
-            await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: 'view' } });
-        }
-        for (const viewerId of viewerIds) {
-            await setAccountSessionFollow({ accountId: viewerId, sessionId: session.id, preferences: { notificationLevel: 'important', includeInVoice: false } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' } });
         }
         const tokens = new Map(viewerIds.map(viewerId => [viewerId, `ExponentPushToken[${viewerId}]`] as const));
         await db.accountPushToken.createMany({ data: [...tokens].map(([accountId, token]) => ({ accountId, token })) });
         const bystander = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const bystanderToken = `ExponentPushToken[${bystander.id}]`;
         await db.accountPushToken.create({ data: { accountId: bystander.id, token: bystanderToken } });
-        // Let Follow-creation badge refreshes flush so the access-loss phase is observed alone.
-        await new Promise(resolve => setTimeout(resolve, 100));
+        const expectBadges = (badge: number) => {
+            const delivered = sendPushNotificationsAsync.mock.calls.flatMap(([messages]) => messages);
+            expect(delivered).toHaveLength(tokens.size);
+            expect(delivered).toEqual(expect.arrayContaining([...tokens.values()].map(to => ({ to, badge, data: { type: 'badge_refresh' } }))));
+        };
+        sendPushNotificationsAsync.mockClear();
+        for (const viewerId of viewerIds) {
+            await setAccountSessionFollow({ accountId: viewerId, sessionId: session.id, preferences: { notificationLevel: 'important', includeInVoice: false } });
+        }
+        await vi.waitFor(() => expectBadges(0));
+        sendPushNotificationsAsync.mockClear();
+        // Give each device an accepted unread badge so revocation actually changes its count.
+        await db.accountSessionReadState.updateMany({ where: { sessionId: session.id, accountId: { in: viewerIds } }, data: { lastViewedSessionSeq: 5 } });
+        await refreshAccountActivityBadgePushes({ accountIds: viewerIds });
+        expectBadges(1);
         sendPushNotificationsAsync.mockClear();
         // Revoke every direct share so the next call observes final access loss.
-        await db.sessionShare.deleteMany({ where: { sessionId: session.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id } });
 
         const removed = await inTx(tx => removeAccountSessionFollowsOnAccessLossInTx(tx, {
             sessionId: session.id, accountIds: viewerIds,
@@ -391,12 +658,7 @@ describe('Account Follow service', () => {
                 .resolves.toMatchObject({ hint: { sessionFollows: true, full: true } });
         }
         // Badge refresh scheduling covers the exact full Account set through the real transport.
-        await vi.waitFor(() => {
-            const delivered = sendPushNotificationsAsync.mock.calls.flatMap(([messages]) => messages as Array<{ to: string }>);
-            expect(new Set(delivered.map(message => message.to))).toEqual(new Set(tokens.values()));
-        });
-        const deliveredTokens = new Set(sendPushNotificationsAsync.mock.calls.flatMap(([messages]) => (messages as Array<{ to: string }>).map(message => message.to)));
-        expect(deliveredTokens.has(bystanderToken)).toBe(false);
+        await vi.waitFor(() => expectBadges(0));
         // Repeating after final loss is a no-op.
         expect(await inTx(tx => removeAccountSessionFollowsOnAccessLossInTx(tx, { sessionId: session.id, accountIds: viewerIds }))).toBe(0);
     });
@@ -537,6 +799,73 @@ describe('Account Follow service', () => {
         await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: session.id, wasArchived: false, archivedAt: new Date() }));
         await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: session.id, wasArchived: true, archivedAt: null }));
         expect(await observe()).toEqual([expect.objectContaining({ sourceSessionId: session.id, expected: null, policy: pending[0]!.policy })]);
+    });
+
+    it('observes and acknowledges only published Account Voice facts from a shared finite Session', async () => {
+        const { viewer, session, key } = await fixture();
+        const voiceSession = await db.session.create({ data: {
+            accountId: viewer.id, tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, metadata: '{}', encryptionMode: 'plain',
+        } });
+        const runtimeAuthority = { executionRunId: 'voice-run-publication', occurrenceId: 'voice-occurrence-publication',
+            parentSessionId: voiceSession.id, intent: 'voice_agent' as const, runtimeState: 'active_turn' as const };
+        await db.session.update({ where: { id: session.id }, data: {
+            currentStorageState: 'snapshot_complete', materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: BigInt(session.createdAt.getTime()), publishedThroughServerSeq: 7,
+            active: true, agentStateVersion: 4, latestReadyEventSeq: 9, latestTurnId: 'private-turn', latestTurnStatus: 'in_progress',
+        } });
+        const publishedFrontier = { transcriptSeq: 7, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+        expect.soft(await setAccountSessionFollow({ ...key, preferences: {
+            once: { kind: 'turn_finished', sourceTurnId: 'private-turn' },
+        } })).toEqual({ ok: false, error: 'invalid_parameters' });
+        await db.session.update({ where: { id: session.id }, data: { latestTurnStatus: 'failed' } });
+        const privateFrontier = { transcriptSeq: 10, readyEventSeq: 9, agentStateVersion: 4,
+            turn: { id: 'private-turn', status: 'failed' as const } };
+        await setAccountSessionFollow({ ...key, preferences: { notificationLevel: 'all_messages', includeInVoice: true } });
+        const voice = { accountId: viewer.id, voiceSessionId: voiceSession.id, authentication: defaultAuthentication, runtimeAuthority };
+        const observe = () => inTx(tx => observePendingAccountVoiceFollowInTx(tx, voice));
+        const pending = (await observe())?.[0];
+        expect.soft(pending).toMatchObject({ sourceSessionId: session.id, expected: null, observed: publishedFrontier });
+        const acceptance = { localInputId: 'accepted-voice-publication', userMessageSeq: 1 };
+        await db.sessionMessage.create({ data: {
+            sessionId: voiceSession.id, seq: 1, localId: acceptance.localInputId, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Voice turn' } } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: viewer.id, sessionRelationship: 'owner' },
+        } });
+        const acknowledge = (frontier: typeof publishedFrontier | typeof privateFrontier) => inTx(tx => acknowledgeAccountVoiceFollowInTx(tx, {
+            ...voice, sourceSessionId: session.id, expected: null, observed: frontier, consumed: frontier,
+            acceptance, policy: pending?.policy,
+        }));
+        expect.soft(await acknowledge(privateFrontier)).toEqual({ ok: false, rejection: 'invalid_consumed_frontier' });
+        expect.soft(await acknowledge(publishedFrontier)).toEqual({ ok: true, delivered: publishedFrontier });
+        expect.soft(await observe()).toEqual([]);
+    });
+
+    it('observes multiple eligible Voice follows with one batch of Session facts', async () => {
+        const { viewer, owner, session } = await fixture();
+        const voiceSession = await db.session.create({ data: {
+            accountId: viewer.id, tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG, metadata: '{}', encryptionMode: 'plain',
+        } });
+        const sources = Array.from({ length: 24 }, (_, index) => {
+            const id = randomUUID();
+            return { id, tag: id, accountId: index < 20 ? viewer.id : owner.id,
+                metadata: '{}', encryptionMode: 'plain', archivedAt: index === 0 ? new Date() : null, seq: index + 10 };
+        });
+        await db.session.createMany({ data: sources });
+        await db.accountSessionFollow.createMany({ data: [...sources.map(source => source.id), session.id, voiceSession.id]
+            .map(sessionId => ({ accountId: viewer.id, sessionId, includeInVoice: true })) });
+        const { pending, reads } = await inTx(async tx => {
+            const observed = observePrismaReads(tx, ['session']);
+            const pending = await observePendingAccountVoiceFollowInTx(observed.tx, {
+                accountId: viewer.id, voiceSessionId: voiceSession.id, authentication: defaultAuthentication,
+                runtimeAuthority: { executionRunId: 'voice-run-batch', occurrenceId: 'voice-occurrence-batch',
+                    parentSessionId: voiceSession.id, intent: 'voice_agent', runtimeState: 'active_turn' },
+            });
+            return { pending, reads: observed.reads };
+        });
+        const expected = [...sources.slice(1, 20), session].sort((a, b) => a.id < b.id ? -1 : 1);
+        expect(pending?.map(row => [row.sourceSessionId, row.observed.transcriptSeq]))
+            .toEqual(expected.map(source => [source.id, source.seq]));
+        expect(reads).toHaveLength(2); // One Voice authority read and one Session fact batch.
     });
 
     it('delivers one pending-current Voice snapshot and advances only its exact accepted frontier', async () => {
@@ -706,16 +1035,16 @@ describe('Account Follow service', () => {
         await expect(observe()).resolves.toBeNull();
         await expect(observe({ ...current, parentSessionId: session.id })).resolves.toBeNull();
 
-        const share = await db.sessionShare.create({ data: {
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: voiceSession.id,
-            sharedByUserId: viewer.id,
-            sharedWithUserId: (await db.account.create({ data: {
+            createdByAccountId: viewer.id,
+            accountId: (await db.account.create({ data: {
                 publicKey: randomUUID(), encryptionMode: 'plain',
             } })).id,
             accessLevel: 'view',
         } });
         await expect(observe(current)).resolves.toBeNull();
-        await db.sessionShare.delete({ where: { id: share.id } });
+        await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
         const pending = await observe(current);
         expect(pending).toEqual([expect.objectContaining({
             sourceSessionId: session.id,
@@ -737,7 +1066,7 @@ describe('Account Follow service', () => {
         const { key } = await fixture();
         await setAccountSessionFollow({ ...key, preferences: { notificationLevel: 'none', includeInVoice: true } });
         expect(await inTx(tx => resolveSessionFollowFactsInTx(tx, key))).toMatchObject({ follows: true, notificationLevel: 'none' });
-        await db.sessionShare.deleteMany({ where: { sessionId: key.sessionId } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: key.sessionId } });
         expect(await getAccountSessionFollow(key)).toEqual({ ok: false, error: 'session_not_found' });
         expect(await removeAccountSessionFollow(key)).toEqual({ ok: true, value: { changed: true } });
         expect(await inTx(tx => resolveSessionFollowFactsInTx(tx, key))).toMatchObject({ follows: false, notificationLevel: 'none' });
@@ -861,7 +1190,7 @@ describe('Account Follow service', () => {
             authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'github' }] },
         } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: 'view', effectiveAt: new Date(0),
         } });
 
@@ -875,8 +1204,8 @@ describe('Account Follow service', () => {
         // A separate direct-share arm qualifies the same Account even while the
         // restricted Team remains unqualified; this is the canonical access
         // composition, not a Team-policy bypass.
-        await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: 'view',
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view',
         } });
         await expect(setAccountSessionFollow({
             accountId: viewer.id, sessionId: session.id, preferences: { notificationLevel: 'important', includeInVoice: false },

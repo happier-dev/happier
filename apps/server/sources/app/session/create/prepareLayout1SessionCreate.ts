@@ -1,6 +1,10 @@
+import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
+import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import * as z from 'zod/mini';
+import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy, resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import { SessionSharedMetadataV1Schema, validateSessionOwnerMetadataEnvelopeForAccountModeV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionCreateOriginFieldsV1Schema, type SessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
@@ -9,6 +13,10 @@ import { SessionInitialTriggerAdmissionV1Schema, type SessionInitialTriggerAdmis
 import type { SessionAccessGrantErrorCode } from "@/app/session/access/sessionAccessGrantService";
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionTeamCredentialBindingRejection } from "@/app/teams/credentials/sessionBinding";
+import type { ManagedSessionBirthProofV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionManagedCreationRequestSchema } from './sessionCreateRequest';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 import {
     resolveRequestedSessionModeRejectionCode,
@@ -47,6 +55,7 @@ export type Layout1SessionCreateRejection =
     | Readonly<{ reason: "account-disabled" }>
     | Readonly<{ reason: "encryption-mode-not-allowed"; code: EncryptionPolicyRejectionCode }>
     | Readonly<{ reason: "privacy-upgrade-required" }>
+    | Readonly<{ reason: "session-content-root-upgrade-pending" }>
     | Readonly<{ reason: "invalid-organization-placement" }>
     | Readonly<{ reason: "session-initial-trigger-invalid"; code: "invalid_input" | "target_unavailable" | "feature_disabled" }>
     | Readonly<{
@@ -65,21 +74,28 @@ export type FreshBoundLayout1SessionCreateRejection =
     | Readonly<{ reason: "session-tag-taken" }>;
 
 export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 & {
+    managedCreation?: z.infer<typeof SessionManagedCreationRequestSchema>;
+    enrolledManagedBirth?: ManagedSessionBirthProofV1 & { body: unknown };
+    launch?: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionLaunchHeaderV1;
     manager?: SessionManagerV1;
     accountId: string;
     tag: string;
     /** Shared metadata as stored: canonical JSON for plain, ciphertext for E2EE. */
     metadata: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
+    initialProjectKey?: string | null;
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
     agentState: string | null;
+    usageTimingV1?: UsageSessionTimingV1;
     /** Base64 Session data key; only an E2EE Session may carry one. */
     dataEncryptionKey: string | null;
     requestedEncryptionMode: "e2ee" | "plain" | undefined;
     requestedStorageState: "machine_only" | undefined;
+    externalSourceDates?: ExternalSessionSourceDatesV1;
     organizationPlacement: SessionOrganizationPlacementInput | undefined;
     initialAccess?: SessionInitialAccessMaterializedV1;
     initialTriggers?: readonly SessionInitialTriggerAdmissionV1[];
+    preparedFinalSessionId?: string;
     primaryTeamId?: string | null;
     teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
     accountEncryptionMode: AccountEncryptionMode;
@@ -88,21 +104,28 @@ export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 &
 }>;
 
 export type PreparedLayout1SessionCreate = Readonly<SessionCreateOriginFieldsV1 & {
+    managedCreation?: Layout1SessionCreateRequest['managedCreation'];
+    enrolledManagedBirth?: Layout1SessionCreateRequest['enrolledManagedBirth'];
+    launch?: Layout1SessionCreateRequest['launch'];
     manager?: SessionManagerV1;
     accountId: string;
     tag: string;
     metadata: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
+    initialProjectKey?: string | null;
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
     agentState: string | null;
+    usageTimingV1?: UsageSessionTimingV1;
     dataEncryptionKey: Uint8Array<ArrayBuffer> | null;
     /** Resolved from the Account row observed before the fence; the transaction re-resolves it. */
     effectiveEncryptionMode: "e2ee" | "plain";
     requestedEncryptionMode: "e2ee" | "plain" | undefined;
     requestedStorageState: "machine_only" | undefined;
+    externalSourceDates?: ExternalSessionSourceDatesV1;
     organizationPlacement: SessionOrganizationPlacementInput | undefined;
     initialAccess?: SessionInitialAccessMaterializedV1;
     initialTriggers?: readonly SessionInitialTriggerAdmissionV1[];
+    preparedFinalSessionId?: string;
     primaryTeamId?: string | null;
     teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
     storagePolicy: EncryptionStoragePolicy;
@@ -160,8 +183,9 @@ export function validateLayout1SessionStoredContentForMode(params: Readonly<{
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
     metadata: string;
     agentState: string | null;
+    usageTimingV1?: UsageSessionTimingV1;
 }>): boolean {
-    if (!validateSessionOwnerMetadataEnvelopeForAccountModeV1({
+    if (!validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
         accountMode: params.accountEncryptionMode,
         envelope: params.ownerMetadata,
     }).ok) {
@@ -202,6 +226,8 @@ export function admitRequestedSessionEncryptionMode(params: Readonly<{
 export function prepareLayout1SessionCreate(
     request: Layout1SessionCreateRequest,
 ): PrepareLayout1SessionCreateResult {
+    const managedCreation = z.optional(SessionManagedCreationRequestSchema).safeParse(request.managedCreation);
+    if (!managedCreation.success) return { ok: false, rejection: { reason: "invalid-params" } };
     const origin = SessionCreateOriginFieldsV1Schema.safeParse({
         originKind: request.originKind,
         originSessionId: request.originSessionId,
@@ -213,6 +239,8 @@ export function prepareLayout1SessionCreate(
     if (!origin.success) return { ok: false, rejection: { reason: "invalid-params" } };
     const manager = z.optional(SessionManagerV1Schema).safeParse(request.manager);
     if (!manager.success) return { ok: false, rejection: { reason: "invalid-params" } };
+    const preparedFinalSessionId = z.optional(asServerProtocolZod(SessionIdSchema)).safeParse(request.preparedFinalSessionId);
+    if (!preparedFinalSessionId.success) return { ok: false, rejection: { reason: "invalid-params" } };
     const initialTriggers = z.optional(z.array(SessionInitialTriggerAdmissionV1Schema)).safeParse(request.initialTriggers);
     if (!initialTriggers.success) {
         return { ok: false, rejection: { reason: "session-initial-trigger-invalid", code: "invalid_input" } };
@@ -249,26 +277,39 @@ export function prepareLayout1SessionCreate(
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
 
+    const dataEncryptionKey = request.dataEncryptionKey
+        ? new Uint8Array(Buffer.from(request.dataEncryptionKey, "base64"))
+        : null;
+    if (request.dataEncryptionKey && dataEncryptionKey?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG
+        && !decodeEncryptedDataKeyEnvelopeV1Base64(request.dataEncryptionKey)) {
+        return { ok: false, rejection: { reason: "invalid-params" } };
+    }
+
     return {
         ok: true,
         prepared: {
+            ...(managedCreation.data ? { managedCreation: managedCreation.data } : {}),
+            ...(request.enrolledManagedBirth ? { enrolledManagedBirth: request.enrolledManagedBirth } : {}),
+            ...(request.launch ? { launch: request.launch } : {}),
             ...origin.data,
             ...(manager.data ? { manager: manager.data } : {}),
             accountId: request.accountId,
             tag: request.tag,
             metadata: request.metadata,
             ownerMetadata: request.ownerMetadata,
+            initialProjectKey: request.initialProjectKey,
             displayProjectionV1: request.displayProjectionV1,
             agentState: request.agentState ?? null,
-            dataEncryptionKey: request.dataEncryptionKey
-                ? new Uint8Array(Buffer.from(request.dataEncryptionKey, "base64"))
-                : null,
+            dataEncryptionKey,
             effectiveEncryptionMode,
             requestedEncryptionMode: request.requestedEncryptionMode,
             requestedStorageState: request.requestedStorageState,
+            ...(request.requestedStorageState === "machine_only" && request.externalSourceDates
+                ? { externalSourceDates: request.externalSourceDates } : {}),
             organizationPlacement: request.organizationPlacement,
             initialAccess: request.initialAccess,
             ...(initialTriggers.data !== undefined ? { initialTriggers: initialTriggers.data } : {}),
+            ...(preparedFinalSessionId.data !== undefined ? { preparedFinalSessionId: preparedFinalSessionId.data } : {}),
             primaryTeamId: request.primaryTeamId,
             ...(request.teamCredentialBindings !== undefined ? { teamCredentialBindings: request.teamCredentialBindings } : {}),
             storagePolicy: request.storagePolicy,

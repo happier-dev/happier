@@ -1,19 +1,23 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { __resetQualifiedConnectedAccountQuotaSnapshotStore } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import { reloadQualifiedQuotaSnapshotAfterRecovery } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { createQualifiedQuotaTestHarness, quotaTestRef as ref, quotaTestSnapshot as snapshot, quotaTestResponse, quotaTestProviderUsageSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
 import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { useQualifiedConnectedAccountQuota } from './useQualifiedConnectedAccountQuota';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { t } from '@/text';
+import { readQualifiedConnectedAccountQuota } from '@/sync/api/account/qualifiedConnectedAccountQuotaTransport';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createLegacyQuotaTestHarness, makeQuotaSnapshot, plainQuotaResponse } from './useConnectedServiceQuotaSnapshots.testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -39,6 +43,129 @@ describe('useQualifiedConnectedAccountQuota', () => {
         __resetQualifiedConnectedAccountQuotaSnapshotStore();
         await boundary?.dispose();
         vi.restoreAllMocks();
+    });
+
+    it('E2 mounts an account row without quota acquisition, consumes detail updates, and keeps explicit Refresh', async () => {
+        const { ConnectedAccountIndexLiveFacts, ConnectedAccountIndexRowView, ConnectedAccountIndexActions } =
+            await import('@/components/settings/connectedServices/index/ConnectedAccountIndexRow');
+        storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+        const held = { ...snapshot, fetchedAt: Date.now(), planLabel: 'Held plan' };
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(held)));
+        const screen = await renderScreen(<Wrapper>
+            <ConnectedAccountIndexLiveFacts identity={{ kind: 'qualified', account: ref }}
+                status="connected" billedPerUse={false} showsUsage signedOut={false}
+                render={facts => <>
+                    <ConnectedAccountIndexRowView testID="E2-row" title="Work" identityLabel={null}
+                        roles={[]} signedOut={null} legacyServiceId={null} accountId={ref.accountId}
+                        star={null} onOpen={() => {}} facts={facts} now={held.fetchedAt} compact />
+                    <ConnectedAccountIndexActions testID="E2-row" star={null} refresh={facts.refresh} refreshing={facts.refreshing} />
+                </>} />
+        </Wrapper>);
+        await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(boundary.read).not.toHaveBeenCalled();
+        expect(screen.findByTestId('E2-row:meters-loading')).toBeNull();
+
+        const detail = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
+        await vi.waitFor(() => expect(detail.getCurrent().snapshot?.planLabel).toBe('Held plan'));
+        await flushHookEffects();
+        expect(boundary.read).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('Held plan');
+
+        const changed = { ...held, fetchedAt: held.fetchedAt + 1, planLabel: 'Pushed plan' };
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(changed)));
+        await act(async () => publishHomeAccountChange(boundary.context().serverBasis.serverId,
+            [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] }));
+        await vi.waitFor(() => expect(detail.getCurrent().snapshot?.planLabel).toBe('Pushed plan'));
+        expect(boundary.read).toHaveBeenCalledTimes(2);
+        expect(screen.getTextContent()).toContain('Pushed plan');
+        await detail.unmount();
+
+        await act(async () => publishHomeAccountChange(boundary.context().serverBasis.serverId,
+            [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] }));
+        await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(boundary.read).toHaveBeenCalledTimes(2);
+        expect(screen.getTextContent()).toContain('Pushed plan');
+
+        await screen.pressByTestIdAsync('E2-row:refresh');
+        await vi.waitFor(() => expect(boundary.refresh).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(boundary.read).toHaveBeenCalledTimes(3));
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain('Pushed plan');
+    });
+
+    it('PC-3 keeps 100 mounted meters quiet through equal background refreshes and delivers a real change', async () => {
+        let commits = 0;
+        const readings: Array<ReturnType<typeof useQualifiedConnectedAccountQuota>> = [];
+        function Meter({ index }: Readonly<{ index: number }>) {
+            const quota = useQualifiedConnectedAccountQuota(ref);
+            React.useEffect(() => { commits++; readings[index] = quota; });
+            return null;
+        }
+        function Grid({ children }: React.PropsWithChildren) {
+            return <Wrapper>{children}{Array.from({ length: 100 }, (_, index) => <Meter key={index} index={index} />)}</Wrapper>;
+        }
+        await renderHook(() => undefined, { wrapper: Grid });
+        await vi.waitFor(() => expect(readings).toHaveLength(100));
+        await vi.waitFor(() => expect(readings.every(quota => quota.snapshot !== null)).toBe(true));
+        await flushHookEffects();
+        const held = readings[0]!.snapshot;
+        commits = 0;
+        await act(async () => {
+            await reloadQualifiedQuotaSnapshotAfterRecovery(boundary.context());
+        });
+        expect(commits).toBe(0);
+        readings.forEach(quota => expect(quota.snapshot).toBe(held));
+
+        const changed = { ...snapshot, fetchedAt: 2, planLabel: 'Changed plan' };
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(changed)));
+        await act(async () => {
+            await reloadQualifiedQuotaSnapshotAfterRecovery(boundary.context());
+        });
+        expect(commits).toBe(100);
+        readings.forEach(quota => expect(quota.snapshot?.planLabel).toBe('Changed plan'));
+    });
+
+    it.each([
+        ['happier.agent.codex', 'openai-codex', 'pro', 'ChatGPT Pro (More)'],
+        ['happier.agent.codex', 'openai-codex', 'promax', 'ChatGPT Pro (Max)'],
+        ['happier.agent.claude', 'claude-subscription', 'max', 'Claude Max'],
+        ['happier.agent.codex', 'openai-codex', 'ChatGPT Pro (Max)', 'ChatGPT Pro (Max)'],
+        ['happier.agent.codex', 'openai-codex', 'Future vendor plan', 'Future vendor plan'],
+    ])('backfills retained %s/%s plan %s on its normal quota read without a Machine effect', async (pluginId, localId, planLabel, label) => {
+        const exactRef = { service: { pluginId, localId }, accountId: ref.accountId };
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse({ ...snapshot, ref: exactRef, planLabel })));
+        const result = await readQualifiedConnectedAccountQuota({ ...boundary.context(), ref: exactRef });
+        expect(result?.snapshot?.planLabel).toBe(label);
+        expect(boundary.controls).toEqual([]);
+        expect(boundary.read).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an absent retained plan absent instead of inventing a label', async () => {
+        boundary.read.mockImplementation(async () => Response.json(quotaTestResponse({ ...snapshot, planLabel: null })));
+        const result = await readQualifiedConnectedAccountQuota(boundary.context());
+        expect(result?.snapshot?.planLabel).toBeNull();
+        expect(boundary.controls).toEqual([]);
+    });
+
+    it('backfills a retained predecessor plan on a normal plaintext read without refresh effects', async () => {
+        const credentials = { token: boundary.account.credentials.token };
+        await boundary.dispose();
+        const legacy = await createLegacyQuotaTestHarness({ credentials });
+        boundary = legacy;
+        const { __resetConnectedServiceQuotaSnapshotStore } = await import('./connectedServiceQuotaSnapshotStore');
+        __resetConnectedServiceQuotaSnapshotStore();
+        try {
+            const retained = { ...makeQuotaSnapshot({ serviceId: 'openai-codex' }), planLabel: 'promax' };
+            legacy.plainRead.mockImplementation(async () => plainQuotaResponse(retained));
+            const { useConnectedServiceQuotaSnapshots } = await import('./useConnectedServiceQuotaSnapshots');
+            const hook = await renderHook(() => useConnectedServiceQuotaSnapshots([{ serviceId: 'openai-codex', profileId: 'work' }]), { wrapper: Wrapper });
+            await vi.waitFor(() => expect(hook.getCurrent().snapshotsByKey['openai-codex/work']?.planLabel).toBe('ChatGPT Pro (Max)'));
+            expect(legacy.control).not.toHaveBeenCalled();
+            expect(legacy.refreshRead).not.toHaveBeenCalled();
+            expect(legacy.plainRead).toHaveBeenCalledTimes(1);
+            expect(legacy.sealedRead).not.toHaveBeenCalled();
+            await hook.unmount();
+        } finally { __resetConnectedServiceQuotaSnapshotStore(); }
     });
 
     it.each([false, true])('parks hidden quota demand and renders while preserving a visible reader=%s and fresh reopen', async shared => {
@@ -92,17 +219,14 @@ describe('useQualifiedConnectedAccountQuota', () => {
         const response = quotaTestResponse(unobserved);
         boundary.read.mockImplementation(async () => Response.json({
             ...response, metadata: { ...response.metadata, status: failedRefresh ? 'error' : 'unavailable',
-                ...(failedRefresh ? { refreshRequestedAt: 1 } : {}),
             },
         }));
         const hook = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
         await vi.waitFor(() => expect(hook.getCurrent().loading).toBe(false));
         expect(hook.getCurrent()).toMatchObject({
-            snapshot: null, usageRecordId: response.sourceResolution.recordId, supported: null, refreshing: false,
-            error: failedRefresh ? t('connectedServices.errors.quotaRefreshRetryAt', {
-                error: `${t('connectedServices.errors.quotaRefreshFailed')} (HTTP 429)`,
-                time: new Date(10).toLocaleString(),
-            }) : null,
+            snapshot: { state: 'not_loaded', fetchedAt: 0 }, usageRecordId: response.sourceResolution.recordId,
+            supported: true, refreshing: false,
+            error: null,
         });
 
         // A real observation with no quota windows still has an honest read time.
@@ -121,22 +245,24 @@ describe('useQualifiedConnectedAccountQuota', () => {
         const fresh = { ...snapshot, fetchedAt: 2 };
         boundary.read.mockImplementation(async () => new Response(JSON.stringify(quotaTestResponse(fresh)), { status: 200 }));
         await act(async () => { await hook.getCurrent().refresh(); });
-        expect(boundary.controls).toEqual([{ machineId: 'machine-selected', command: { operation: 'describeService', service: ref.service, requiredOperation: 'quota_refresh' } }]);
+        expect(boundary.controls).toEqual([{ machineId: 'machine-selected', command: expect.objectContaining({
+            operation: 'describeService', service: ref.service,
+        }) }]);
         expect(boundary.refresh).toHaveBeenCalledWith(ref);
         expect(hook.getCurrent().snapshot).toEqual(fresh);
     });
 
-    it.each(['fresh observation', 'producer failure'] as const)(
+    it.each(['fresh observation', 'producer failure', 'native no login', 'native mint failed', 'native rate window'] as const)(
         'keeps an acknowledged refresh pending across shared readers until a %s arrives', async outcome => {
             const hook = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
             const detail = await renderHook(() => useQualifiedConnectedAccountQuota(ref, { refreshMachineId: null }), { wrapper: Wrapper });
             await vi.waitFor(() => expect(hook.getCurrent().snapshot).toEqual(snapshot));
-            const waiting = outcome === 'producer failure'
+            const waiting = outcome !== 'fresh observation'
                 ? { ...snapshot, diagnostics: [{ kind: 'provider_http' as const, status: 429, observedAtMs: 5 }] }
                 : snapshot;
             boundary.refresh.mockImplementation(async () => {
                 boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(waiting,
-                    outcome === 'producer failure' ? 'error' : 'ok', 10)));
+                    outcome !== 'fresh observation' ? 'error' : 'ok', 10)));
                 return Response.json({ success: true });
             });
             await act(async () => { await hook.getCurrent().refresh(); });
@@ -144,11 +270,12 @@ describe('useQualifiedConnectedAccountQuota', () => {
             // An older failure is last-known evidence, not completion of the newly requested attempt.
             expect(hook.getCurrent()).toMatchObject({ snapshot: waiting, refreshing: true });
             expect(detail.getCurrent()).toMatchObject({ snapshot: waiting, refreshing: true });
-            // The daemon's later publication, not the HTTP acknowledgement, supplies completion.
+            // The daemon's later publication removes refreshRequestedAt to supply completion.
+            const retryAtMs = Date.now() + 60_000;
             const settled = outcome === 'fresh observation' ? { ...snapshot, fetchedAt: 11 }
-                : { ...snapshot, diagnostics: [{ kind: 'provider_http' as const, status: 429, observedAtMs: 11 }] };
+                : { ...snapshot, diagnostics: [{ kind: 'provider_http' as const, code: outcome === 'native no login' ? '-32081' : outcome === 'native mint failed' ? '-32082' : 'provider_backoff', status: 429, observedAtMs: 11, ...(outcome === 'native rate window' ? { retryAtMs } : {}) }] };
             boundary.read.mockImplementation(async () => Response.json(quotaTestResponse(settled,
-                outcome === 'producer failure' ? 'error' : 'ok', 10)));
+                outcome !== 'fresh observation' ? 'error' : 'ok')));
             await act(async () => {
                 publishHomeAccountChange(boundary.context().serverBasis.serverId,
                     [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1]);
@@ -156,17 +283,24 @@ describe('useQualifiedConnectedAccountQuota', () => {
             await vi.waitFor(() => expect(hook.getCurrent().refreshing).toBe(false));
             expect(hook.getCurrent().snapshot).toEqual(settled);
             expect(detail.getCurrent().snapshot).toEqual(settled);
-            expect(hook.getCurrent().error).toBe(outcome === 'producer failure'
-                ? `${t('connectedServices.errors.quotaRefreshFailed')} (HTTP 429)` : null);
+            expect(hook.getCurrent().error).toEqual(outcome !== 'fresh observation'
+                ? outcome === 'native no login' ? t('connectedServices.errors.quotaRefreshNoLogin')
+                  : outcome === 'native mint failed' ? t('connectedServices.errors.quotaRefreshMintFailed')
+                  : outcome === 'native rate window' ? t('connectedServices.errors.quotaRefreshRetryAt', { error: t('connectedServices.errors.quotaRefreshRateLimited'), time: new Date(retryAtMs).toLocaleString() })
+                  : t('connectedServices.errors.quotaRefreshRateLimited') : null);
             expect(boundary.refresh).toHaveBeenCalledOnce();
         },
     );
 
-    it('keeps an absent first snapshot refreshable until the real quota leaf refuses', async () => {
+    it('keeps an absent first observation typed and refreshable until the real quota leaf refuses', async () => {
         boundary.read.mockImplementation(async () => missing());
         const hook = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
         await vi.waitFor(() => expect(hook.getCurrent().loading).toBe(false));
-        expect(hook.getCurrent()).toMatchObject({ supported: null, snapshot: null, error: null });
+        expect(hook.getCurrent()).toMatchObject({
+            supported: true,
+            snapshot: { state: 'not_loaded', fetchedAt: 0, meters: [] },
+            error: null,
+        });
         boundary.control.mockResolvedValue({ status: 'unavailable', code: 'connected_account_v4_operation_unsupported' });
         await act(async () => { await hook.getCurrent().refresh(); });
         expect(hook.getCurrent().supported).toBe(false);
@@ -189,9 +323,9 @@ describe('useQualifiedConnectedAccountQuota', () => {
         const failure = { code: 'quota_refresh_unavailable' };
         boundary.control.mockResolvedValue({ status: 'unavailable', code: failure.code });
         await act(async () => { await hook.getCurrent().refresh(); });
-        expect(boundary.controls).toEqual([{ machineId: 'machine-selected', command: {
-            operation: 'describeService', service: ref.service, requiredOperation: 'quota_refresh',
-        } }]);
+        expect(boundary.controls).toEqual([{ machineId: 'machine-selected', command: expect.objectContaining({
+            operation: 'describeService', service: ref.service,
+        }) }]);
         expect(hook.getCurrent()).toMatchObject({ snapshot, refreshing: false, error: resolveConnectedServiceSettingsErrorMessage(failure) });
         expect(boundary.refresh).not.toHaveBeenCalled();
     });

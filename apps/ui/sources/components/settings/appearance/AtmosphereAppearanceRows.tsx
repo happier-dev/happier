@@ -4,8 +4,11 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
-import { useHomeAtmosphereEditor } from '@/components/atmosphere/look/atmosphereEditor';
+import { useHomeAtmosphereEditor, useHomeAtmosphereValueEditor } from '@/components/atmosphere/look/atmosphereEditor';
+import { useSetting } from '@/sync/store/settingsReadHooks';
+import { AtmospherePlacesField, AtmosphereShowOnSelector, useAtmosphereShowOn } from '@/components/atmosphere/look/AtmosphereShowOnControl';
 import {
+  BackgroundFieldControl,
   PictureControls,
   PlanetControls,
   SourceControl,
@@ -20,25 +23,31 @@ import { APPEARANCE_SETTINGS } from './appearanceSettings';
 export function AtmosphereAppearanceRows() {
   const editor = useHomeAtmosphereEditor();
   const pictures = useAtmospherePictureCatalog();
+  const source = editor.value.source;
+  const field = <BackgroundFieldControl presentation="page" source={source} />;
   return (
     <>
       <SourceControl editor={editor} presentation="page" pictures={pictures} />
-      {editor.value.source === 'planet' ? (
-        <PlanetControls editor={editor} presentation="page" />
-      ) : editor.value.source === 'picture' ? (
-        <PictureControls
-          editor={editor}
-          presentation="page"
-          pictures={pictures}
-        />
-      ) : null}
+      {source === 'planet' ? (
+        <PlanetControls editor={editor} presentation="page" field={field} />
+      ) : (
+        <>
+          {field}
+          {source === 'picture' ? (
+            <PictureControls
+              editor={editor}
+              presentation="page"
+              pictures={pictures}
+            />
+          ) : null}
+        </>
+      )}
     </>
   );
 }
 
 /** The moments the Home atmosphere declares (its default map), each with its title and description. */
 const MOMENT_COPY = {
-  welcome: ['momentWelcome', 'momentWelcomeNote'],
   loading: ['momentLoading', 'momentLoadingNote'],
   send: ['momentSend', 'momentSendNote'],
   qr: ['momentQr', 'momentQrNote'],
@@ -54,42 +63,29 @@ const MOMENTS = Object.keys(MOMENT_COPY) as MomentId[];
 
 /** How many of the atmosphere's moments are on, for the row that opens them. */
 export function useAtmosphereMomentsSummary(): string {
-  const { value } = useHomeAtmosphereEditor();
+  const value = useSetting('homeAtmosphere');
   const on = MOMENTS.filter((id) => isAtmosphereMomentOn(value.moments, id)).length;
   return t('settingsAppearance.momentsSummary', { on, total: MOMENTS.length });
 }
 
-/** Where the atmosphere shows: behind sessions is opt-in. */
+/** Where the background shows: Everywhere, Home only, or the places picked (plan A3). */
 export function AtmosphereWhereItShows() {
-  const { value, updateHome } = useHomeAtmosphereEditor();
-  const setBehind = (behindSessions: boolean) =>
-    updateHome((current) => ({ ...current, behindSessions }));
+  const state = useAtmosphereShowOn(useHomeAtmosphereValueEditor());
+  if (!state) return null;
   return (
     <ItemGroup
       title={lookCopy('whereItShows')}
       description={lookCopy('whereItShowsDescription')}
     >
-      <SettingAnchor
-        setting={APPEARANCE_SETTINGS.settings.atmosphereBehindSessions}
-      >
-        <Item
-          testID="atmosphere-behind-sessions"
-          title={lookCopy('behindSessions')}
-          subtitle={lookCopy('behindSessionsDescription')}
-          showChevron={false}
-          onPress={() => setBehind(!value.behindSessions)}
-          rightElement={
-            <Switch value={value.behindSessions} onValueChange={setBehind} />
-          }
-        />
-      </SettingAnchor>
+      <AtmosphereShowOnSelector state={state} presentation="page" />
+      {state.mode === 'custom' ? <AtmospherePlacesField state={state} /> : null}
     </ItemGroup>
   );
 }
 
 /** The per-moment switches. The page that hosts them says what moments are. */
 export function AtmosphereMoments() {
-  const { value, updateHome } = useHomeAtmosphereEditor();
+  const { value, updateHome } = useHomeAtmosphereValueEditor();
   const momentOn = (id: MomentId) => isAtmosphereMomentOn(value.moments, id);
   const setMoment = (id: MomentId, on: boolean) =>
     updateHome((current) => ({

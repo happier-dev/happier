@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { freezeRegistryWorkflowV1 } from '@happier-dev/protocol/registries';
+
+import {
+  ArtifactReadOnlyPreview,
+  readArtifactPreview,
+} from '@/components/artifacts/ArtifactReadOnlyPreview.web';
+
+import { openStorePayloadPreview } from './storePayloadPreview';
+
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+
+it('opens a frozen Store Workflow in the shared viewer and keeps its exact public text', async () => {
+  const payload = freezeRegistryWorkflowV1({
+    version: '7',
+    definition: {
+      version: 1,
+      inputs: [],
+      defaults: {},
+      blocks: [
+        {
+          kind: 'wait',
+          id: 'ship',
+          name: 'Confirm the release',
+          document: {
+            text: 'Ping ops@acme.test before shipping',
+            references: [],
+            attachments: [],
+          },
+        },
+      ],
+    },
+  });
+  const opened = await openStorePayloadPreview(payload!, 'Release flow');
+  expect(opened?.exactText).toContain('Ping ops@acme.test before shipping');
+
+  // The viewer chunk loads on open; warm it so the wait measures the mount, not the first transform.
+  await readArtifactPreview(opened?.artifact?.rawHeader?.kind)!();
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <ArtifactReadOnlyPreview artifact={opened!.artifact!}>
+          <p>fallback</p>
+        </ArtifactReadOnlyPreview>,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(host.textContent).toContain('Confirm the release'),
+    );
+    expect(host.textContent).not.toContain('fallback');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it('opens selected Design Template bytes as a viewer-registered frozen preview', async () => {
+  const work = {
+    v: 1,
+    kind: 'design_work.v1',
+    roots: ['frame'],
+    nodes: { frame: { kind: 'frame', title: 'Pricing', children: [] } },
+    frames: {
+      frame: {
+        frameId: 'frame',
+        frameRevision: 1,
+        stylesheet: '',
+        styles: {},
+        layerTree: { roots: [], nodes: {} },
+      },
+    },
+    viewports: [],
+    themeModes: [],
+    assets: [],
+  };
+  const { freezePublishedDesignTemplateV1 } =
+    await import('@happier-dev/plugins-design/published-content');
+  const bytes = freezePublishedDesignTemplateV1(work as never, undefined);
+  const opened = await openStorePayloadPreview(
+    {
+      kind: 'designTemplate',
+      version: '4',
+      contentBase64: encodeBase64(bytes),
+    },
+    'Pricing kit',
+  );
+  expect(readArtifactPreview(opened?.artifact?.rawHeader?.kind)).toBeDefined();
+  expect(opened?.exactText).toContain('Pricing');
+});

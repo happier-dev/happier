@@ -32,6 +32,7 @@ function isSafePersonalHomeBackupPathShape(path: string): boolean {
 }
 export function isAllowedPersonalHomeBackupPath(path: string): boolean {
   return isSafePersonalHomeBackupPathShape(path) && (path === 'manifest.json' || path === 'database/home.sqlite' || path === 'secrets/handy-master-secret.txt'
+    || path === 'secrets/server-storage-keyring.json' || path === 'secrets/server-auth-keyring.json'
     || path === 'configuration/home.env.json' || path.startsWith('files/public/') || path.startsWith('files/private/'));
 }
 export function assertAllowedPersonalHomeBackupPath(path: string): void {

@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from 'node:child_process';
+import type { Writable } from 'node:stream';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
     ExecService,
@@ -8,8 +10,9 @@ import type {
     PluginProcessResult,
     PluginProcessTerminationRequest,
 } from '@happier-dev/plugin-sdk/exec';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { readProcessCensus } from '@/processes/census/processCensus';
 import { captureProcessTree, createProcessTreeTerminator, terminateProcessTree, type ProcessTreeCapture } from '@/processes/terminate/terminateProcessTree';
 import {
     removeProcessCustodyHandshakeFile,
@@ -17,20 +20,35 @@ import {
     type ProcessCustodySpawnSpec,
 } from '@/subprocess/supervision/processCustody';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
-import { classifySpawnFailure, spawnFailureMessage, type SpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
+import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { parseProcessOwnerTag, PROCESS_OWNER_ENV_KEY, type ProcessOwnerRef } from '@/processes/ownerTag';
 import { observeProcessLaunch } from '@/processes/launchNotification';
+import { adoptSessionHolderChild, resolveSessionProcessHolderLaunch, SessionHolderChild, spawnSessionHolderChild, type AgentSessionHolderLaunch } from '@/subprocess/supervision/sessionHolder';
 import { logger } from '@/ui/logger';
+import { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
+import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createProcessOutputRedaction } from './processOutputRedaction';
+import { projectPluginExecSpawnFailure } from './errors';
+
+/** Keep the pipe's error event handled while each write returns its own failure. */
+export function createProcessStdinWriter(stdin: Writable): (data: Uint8Array) => Promise<void> {
+    stdin.on('error', () => {
+        // Individual writes receive their callback error; prevent an unhandled EPIPE.
+    });
+    return data => new Promise<void>((resolve, reject) => {
+        stdin.write(data, error => error ? reject(error) : resolve());
+    });
+}
 
 type DisposeReason = Extract<PluginProcessTerminationRequest, { kind: 'dispose' }>['reason'];
 export type SupervisedPluginGracefulStop = (signal: AbortSignal) => Promise<void>;
-const PROCESS_TERMINATION_GRACE_MS = 100;
+export { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
 
 // Host-internal workload guard pending RA21 traffic/platform measurement. Authors may
 // select a smaller result buffer, but cannot turn process supervision into an
 // unbounded in-memory output collector.
-const INTERNAL_MAX_BUFFERED_PROCESS_OUTPUT_BYTES = 8 * 1024 * 1024;
+export const MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 const HOST_PROCESS_CHILDREN = new WeakMap<
     PluginProcessHandle,
@@ -54,8 +72,10 @@ export function readSupervisedPluginProcessIdForHost(
 /** Lease settlement is distinct from proof that every descendant was cleaned. */
 export type SupervisedProcessSettlement = Readonly<{ status: 'ended'; remainder?: 'unobserved' }>;
 
+type SupervisedPluginChild = ChildProcessWithoutNullStreams | SessionHolderChild;
+
 export type SupervisedPluginProcess = Readonly<{
-    child: ChildProcessWithoutNullStreams;
+    child: SupervisedPluginChild;
     handle: PluginProcessHandle;
     readBufferedStderr(): Uint8Array;
     requestTermination(request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>): Promise<void>;
@@ -117,24 +137,43 @@ type SpawnSupervisedPluginProcessInput = Readonly<{
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     stdin?: Uint8Array;
+    requiredFiles?: readonly string[];
+    /** Host-admitted late Provider environment for the placed native Agent. */
+    providerEnvironmentKeys?: readonly string[];
+    /** Host-owned binary stdout is consumed directly, never decoded or retained. */
+    pipeStdout?: true;
+    /** Host-private launch frame, ordered before all provider input. */
+    stdinPreamble?: Uint8Array;
     timeoutMs?: number;
     descendantDisposition?: NonNullable<Parameters<ExecService['spawn']>[1]>['descendantDisposition'];
     signals?: readonly AbortSignal[];
     maxStdoutBytes?: number;
     maxStderrBytes?: number;
     terminationJoinTimeoutMs?: number;
-    terminateProcessTree?: (child: ChildProcessWithoutNullStreams) => Promise<void>;
+    terminateProcessTree?: (child: SupervisedPluginChild) => Promise<void>;
     /** Let an admitted native activation run its own cleanup before tree settlement. */
     waitForGracefulRootExitBeforeTreeStop?: true;
     /** Native containment facts; present only when the command is the custody helper. */
     processCustody?: SpawnProcessCustodySpec;
+    /** Hosted Exec can be stopped before its launcher has established the Job. */
+    verifyProcessCustodyOnStop?: true;
     /** Host-only native observation/termination boundaries, never plugin options. */
     processTreeSystemBoundary?: Parameters<typeof createProcessTreeTerminator>[0];
     spawnOptions?: Omit<SpawnOptionsWithoutStdio, 'cwd' | 'env'>;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
     readSpawnFailureLimits?: SpawnFailureLimitsReader;
+    /** Sanitize before either plugin output delivery or host result buffering. */
+    secretRedactionLease?: ProviderRedactionLease;
     /** Generic daemon-scoped IO observes leftovers; it has no exclusive Run/Service identity. */
     rootExitObservation?: Readonly<{ owner: Extract<ProcessOwnerRef, { kind: 'happier' }>; ownerRemainder: OwnerRemainderPort }>;
+    /**
+     * Agent custody: the per-Session holder starts the command and owns its pipes
+     * and process group, so this process can end without ending the Agent.
+     * `adopt` attaches to an Agent a previous runner started (by holder address
+     * from the launch decision, or an already attached child).
+     */
+    sessionHolder?: AgentSessionHolderLaunch | null
+        | Readonly<{ kind: 'adopt'; child: SessionHolderChild }>;
 }>;
 
 function appendBounded(
@@ -152,7 +191,7 @@ function appendBounded(
     };
 }
 
-function failedTermination(error: unknown, spawnFailure?: SpawnFailure): PluginProcessObservedTermination {
+function failedTermination(error: unknown, failure?: ReturnType<typeof projectPluginExecSpawnFailure>): PluginProcessObservedTermination {
     const errorCode = typeof error === 'object'
         && error !== null
         && 'code' in error
@@ -164,8 +203,11 @@ function failedTermination(error: unknown, spawnFailure?: SpawnFailure): PluginP
         diagnostic: Object.freeze({
             code: 'PLUGIN_EXEC_PROCESS_FAILED',
             severity: 'error' as const,
-            message: spawnFailure ? spawnFailureMessage(spawnFailure, 'Process failed after its handle was created') : 'Process failed after its handle was created',
-            ...(errorCode || spawnFailure ? { details: { ...(errorCode ? { errorCode } : {}), ...(spawnFailure ? { spawnFailure } : {}) } } : {}),
+            message: failure?.message ?? 'Process failed after its handle was created',
+            ...(errorCode || failure ? { details: {
+                ...(errorCode ? { errorCode } : {}),
+                ...(failure ? { ...failure.details, failureCause: failure.failureCause } : {}),
+            } } : {}),
         }),
     });
 }
@@ -191,36 +233,52 @@ function terminationIncompleteError(cause?: unknown): PluginError {
 export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcessInput): SupervisedPluginProcess {
     const terminateCustody = input.processTreeSystemBoundary
         ? createProcessTreeTerminator(input.processTreeSystemBoundary) : terminateProcessTree;
-    const ownerTag = (input.env ?? process.env)[PROCESS_OWNER_ENV_KEY];
+    const ownerTag = (input.env ?? sessionProcessEnvironment())[PROCESS_OWNER_ENV_KEY];
     const processOwner = parseProcessOwnerTag(ownerTag)?.owner;
     const sharedOwner = ownerTag === undefined || processOwner?.kind === 'session'
         || (processOwner?.kind === 'happier' && processOwner.component === undefined);
     const stdoutMaximum = Math.max(
         0,
         Math.min(
-            input.maxStdoutBytes ?? INTERNAL_MAX_BUFFERED_PROCESS_OUTPUT_BYTES,
-            INTERNAL_MAX_BUFFERED_PROCESS_OUTPUT_BYTES,
+            input.maxStdoutBytes ?? MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES,
+            MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES,
         ),
     );
     const stderrMaximum = Math.max(
         0,
         Math.min(
-            input.maxStderrBytes ?? INTERNAL_MAX_BUFFERED_PROCESS_OUTPUT_BYTES,
-            INTERNAL_MAX_BUFFERED_PROCESS_OUTPUT_BYTES,
+            input.maxStderrBytes ?? MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES,
+            MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES,
         ),
     );
     const recordRuntimeLimitMeasurement = input.recordRuntimeLimitMeasurement;
     const spawnStartedAt = performance.now();
-    const child = spawn(input.command, [...input.args], {
-        cwd: input.cwd,
-        env: input.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        ...input.spawnOptions,
-    });
+    const holder = input.sessionHolder === undefined ? resolveSessionProcessHolderLaunch() : input.sessionHolder;
+    const child: SupervisedPluginChild = holder?.kind === 'adopt'
+        ? 'child' in holder ? holder.child : adoptSessionHolderChild({ socketPath: holder.socketPath, role: holder.role,
+            ...('turnId' in holder && holder.turnId ? { turnId: holder.turnId } : {}),
+            ...('target' in holder && holder.target ? { target: holder.target } : {}) })
+        : holder?.kind === 'spawn' ? spawnSessionHolderChild({ executablePath: holder.executablePath, socketPath: holder.socketPath,
+            ...('role' in holder ? { role: holder.role } : {}),
+            command: input.command, args: input.args, ...(input.cwd ? { cwd: input.cwd } : {}), ...(input.env ? { env: input.env } : {}),
+            ...(input.requiredFiles ? { requiredFiles: input.requiredFiles } : {}),
+            ...(input.providerEnvironmentKeys ? { providerEnvironmentKeys: input.providerEnvironmentKeys } : {}),
+            ...(input.signals?.length ? { signal: AbortSignal.any([...input.signals]) } : {}),
+            ...(input.spawnOptions?.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+            ...('target' in holder && holder.target ? { target: holder.target } : {}) })
+        : spawn(input.command, [...input.args], {
+            cwd: input.cwd,
+            env: input.env,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            ...input.spawnOptions,
+            windowsHide: true,
+        });
     observeProcessLaunch(child);
     child.once('spawn', () => logger.infoFile('[PluginExec] Process launched', {
         phase: 'launcher_spawn',
         pid: child.pid,
+        // `spawn`/`adopt`: held by the Session holder; `direct`: this process's own child.
+        holder: holder?.kind ?? 'direct',
         ...(processOwner ? { owner: processOwner } : {}),
         durationMs: Math.round(performance.now() - spawnStartedAt),
     }));
@@ -228,11 +286,12 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         ? input.rootExitObservation.ownerRemainder.captureTree(input.rootExitObservation.owner, { pid: child.pid })
         : undefined;
     let refreshedRootExitCapture = false;
+    const holderOwnsStop = child instanceof SessionHolderChild && Boolean(child.target || child.windowsJob);
     let capturedTreeOnOutput: Promise<ProcessTreeCapture> | undefined;
     const refreshRootExitCapture = () => {
         if (refreshedRootExitCapture || !child.pid
             || child.exitCode !== null || child.signalCode !== null) return;
-        const needsNativeCapture = !input.rootExitObservation && !input.processCustody
+        const needsNativeCapture = !holderOwnsStop && !input.rootExitObservation && !input.processCustody
             && !input.terminateProcessTree && (input.spawnOptions?.detached === true
                 || (process.platform !== 'win32' && input.spawnOptions?.detached === false));
         if (!input.rootExitObservation && !needsNativeCapture) return;
@@ -267,11 +326,11 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     let observed: PluginProcessObservedTermination | null = null;
     let terminalResult: PluginProcessResult | null = null;
     let resolveWait!: (result: PluginProcessResult) => void;
-    let resolveObserved!: () => void;
+    let resolveObserved!: (termination: PluginProcessResult['termination']) => void;
     const waitPromise = new Promise<PluginProcessResult>((resolve) => {
         resolveWait = resolve;
     });
-    const observedPromise = new Promise<void>((resolve) => {
+    const observedPromise = new Promise<PluginProcessResult['termination']>((resolve) => {
         resolveObserved = resolve;
     });
     let resolveSettlement!: (result: SupervisedProcessSettlement) => void;
@@ -289,6 +348,9 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     let terminationPromise: Promise<void> | null = null;
     let disposePromise: Promise<void> | null = null;
     let timeout: ReturnType<typeof setTimeout> | null = null;
+    const hostedJob = input.verifyProcessCustodyOnStop ? input.processCustody : undefined;
+    const hostedJobLifetime = hostedJob ? new AbortController() : undefined;
+    let hostedJobFacts: SupervisedPluginProcessCustody | null = null;
 
     const publishOutput = (stream: 'stdout' | 'stderr', value: Buffer): void => {
         const event = Object.freeze({
@@ -305,9 +367,8 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         }
     };
 
-    child.stdout.on('data', (value: Buffer | Uint8Array | string) => {
-        refreshRootExitCapture();
-        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    const captureStdout = (chunk: Buffer) => {
+        if (!chunk.length) return;
         publishOutput('stdout', chunk);
         const next = appendBounded(stdoutChunks, stdoutBytes, chunk, stdoutMaximum);
         stdoutChunks = next.chunks;
@@ -324,10 +385,9 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 sequence,
             }));
         }
-    });
-    child.stderr.on('data', (value: Buffer | Uint8Array | string) => {
-        refreshRootExitCapture();
-        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    };
+    const captureStderr = (chunk: Buffer) => {
+        if (!chunk.length) return;
         publishOutput('stderr', chunk);
         const next = appendBounded(stderrChunks, stderrBytes, chunk, stderrMaximum);
         stderrChunks = next.chunks;
@@ -344,16 +404,53 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 sequence,
             }));
         }
+    };
+    const outputRedaction = input.secretRedactionLease
+        ? createProcessOutputRedaction(input.secretRedactionLease, (stream, bytes) => {
+            (stream === 'stdout' ? captureStdout : captureStderr)(Buffer.from(bytes));
+        })
+        : undefined;
+    if (input.pipeStdout) {
+        // Piped stdout belongs to its binary consumer and never enters this projection.
+        outputRedaction?.flush('stdout');
+        // The caller owns piped stdout: observing it here must not start the flow before the
+        // caller reads, or output already delivered (an adopted Agent's replay) would reach
+        // no consumer, and the holder client would acknowledge it as taken.
+        child.stdout.once('resume', () => {
+            child.stdout.on('data', refreshRootExitCapture);
+            if (holder?.kind !== 'adopt') {
+                child.stdout.once('data', () => logger.infoFile('[PluginExec] Process launched', {
+                    phase: 'first_stdout_byte',
+                    pid: child.pid,
+                    holder: holder?.kind ?? 'direct',
+                    ...(processOwner ? { owner: processOwner } : {}),
+                    durationMs: Math.round(performance.now() - spawnStartedAt),
+                }));
+            }
+        });
+    } else {
+        child.stdout.on('data', (value: Buffer | Uint8Array | string) => {
+            refreshRootExitCapture();
+            const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+            if (outputRedaction) outputRedaction.push('stdout', chunk);
+            else captureStdout(chunk);
+        });
+    }
+    child.stderr.on('data', (value: Buffer | Uint8Array | string) => {
+        refreshRootExitCapture();
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        if (outputRedaction) outputRedaction.push('stderr', chunk);
+        else captureStderr(chunk);
     });
-    child.stdin.on('error', () => {
-        // Individual writes receive their callback error; prevent an unhandled EPIPE.
-    });
+    child.stdout.once('end', () => { if (!input.pipeStdout) outputRedaction?.flush('stdout'); });
+    child.stderr.once('end', () => { outputRedaction?.flush('stderr'); });
+    const writeStdin = createProcessStdinWriter(child.stdin);
 
     const freezeObserved = (next: PluginProcessObservedTermination): void => {
         if (observed) return;
         observed = next;
-        resolveObserved();
         requestedBy ??= Object.freeze({ kind: 'none' as const });
+        resolveObserved(Object.freeze({ observed, requestedBy }));
         if (timeout) {
             clearTimeout(timeout);
             timeout = null;
@@ -372,8 +469,10 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     };
 
     child.once('error', (error) => {
-        freezeObserved(failedTermination(error, classifySpawnFailure(error, { syscall: 'spawn', limits: input.readSpawnFailureLimits?.() })));
-        seal();
+        const failure = projectPluginExecSpawnFailure(error, {
+            cwd: input.cwd, limits: input.readSpawnFailureLimits?.(),
+        }, 'Process failed after its handle was created');
+        freezeObserved(failedTermination(error, failure));
         if (!child.pid) confirmSettlement();
     });
     child.once('exit', (exitCode, signal) => {
@@ -387,6 +486,10 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     });
     child.once('close', (exitCode, signal) => {
         freezeObserved(observedTermination(exitCode, signal));
+        if (hostedJob) {
+            hostedJobLifetime?.abort();
+            void removeProcessCustodyHandshakeFile(hostedJob.handshakePath);
+        }
         seal();
     });
 
@@ -403,12 +506,11 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
             // The native tool owns its daemon after successful startup. This is
             // not a Job release or a running-process detachment: accepted abort,
             // timeout and early disposal requests still use normal tree cleanup.
-            seal();
             confirmSettlement();
             return Promise.resolve();
         }
         if (observed && input.rootExitObservation) {
-            return Promise.resolve(rootExitObservation).then(() => { seal(); confirmSettlement(); });
+            return Promise.resolve(rootExitObservation).then(() => { confirmSettlement(); });
         }
         if (terminationPromise) return terminationPromise;
         const attempt = (async () => {
@@ -435,7 +537,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 return { graceMs, ...(graceMs === 0 ? { firstSignal: 'SIGKILL' as const } : {}) };
             };
             const terminate = input.terminateProcessTree
-                ?? (async (target: ChildProcessWithoutNullStreams) => {
+                ?? (async (target: SupervisedPluginChild) => {
                     if (input.processCustody) {
                         // Native custody establishes this generation-unique Job.
                         // One terminator rereads its membership and each native identity.
@@ -451,7 +553,11 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     });
                 });
             const joined = (async () => {
-                if (observed && observed.kind !== 'failed' && sharedOwner
+                if (hostedJob && !observed && !hostedJobFacts) {
+                    hostedJobFacts = await waitForSupervisedPluginProcessCustody({ custody: hostedJob, signal: hostedJobLifetime?.signal });
+                    if (!hostedJobFacts && !observed) throw terminationIncompleteError();
+                }
+                if (!holderOwnsStop && observed && observed.kind !== 'failed' && sharedOwner
                     && !input.terminateProcessTree && !input.processCustody
                     && !input.waitForGracefulRootExitBeforeTreeStop) {
                     const captured = await capturedTreeOnOutput;
@@ -459,7 +565,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                         // The original root ended, but no subtree is known. A
                         // shared tag or recycled numeric group is not custody.
                         // Settle the lease without signalling or claiming cleanup.
-                        seal();
                         confirmSettlement('unobserved');
                         return;
                     }
@@ -469,13 +574,30 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     // Signalling every descendant first can kill the native
                     // activation watchdog before it releases its service manager.
                     // The existing join budget bounds the caller's wait, not custody.
-                    const requested = await terminateProcessTree({ targets: child.pid ? [{ pid: child.pid }] : [],
-                        tree: false, captureDescendants: true, waitForExit: false });
-                    if (requested.status === 'unavailable' || requested.outcomes.some(row => row.outcome === 'refused')) {
-                        throw terminationIncompleteError();
+                    let target: Parameters<typeof captureProcessTree>[0] | undefined = child.pid ? { pid: child.pid } : undefined;
+                    if (hostedJobFacts) {
+                        const { jobName, targetPid } = hostedJobFacts;
+                        const snapshot = await readProcessCensus({
+                            freshness: 'fresh', pids: [targetPid], fields: [], verifiedJobNames: [jobName],
+                        });
+                        if (snapshot.status !== 'ok'
+                            || snapshot.jobObservations?.find(job => job.name === jobName)?.state === 'unavailable') {
+                            throw terminationIncompleteError();
+                        }
+                        // The handshake PID may have been recycled. Signal only
+                        // the current Job member with a verified birth identity.
+                        const row = snapshot.rows.find(row => row.pid === targetPid && row.jobs?.includes(jobName));
+                        target = row ? { pid: row.pid, start: row.start } : undefined;
                     }
-                    capturedTargets = requested.capturedTargets;
-                    await observedPromise;
+                    if (target || !hostedJobFacts) {
+                        const requested = await terminateProcessTree({ targets: target ? [target] : [],
+                            tree: false, captureDescendants: true, waitForExit: false });
+                        if (requested.status === 'unavailable' || requested.outcomes.some(row => row.outcome === 'refused')) {
+                            throw terminationIncompleteError();
+                        }
+                        capturedTargets = requested.capturedTargets;
+                        await observedPromise;
+                    }
                 }
                 // Known subtree or exclusive custody still needs the canonical
                 // terminator's absence proof even after the launcher exits.
@@ -493,7 +615,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     await terminate(child);
                 } else await terminate(child);
                 await observedPromise;
-                seal();
                 confirmSettlement();
             })();
             // Only an explicit caller budget can end observation before native
@@ -517,7 +638,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 if (!observed && (child.exitCode !== null || child.signalCode !== null)) {
                     freezeObserved(observedTermination(child.exitCode, child.signalCode));
                 }
-                if (observed) seal();
                 throw terminationIncompleteError(error);
             } finally {
                 if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -526,7 +646,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 // A join deadline is a bounded caller wait, not evidence that
                 // the OS-owned containment is absent. Keep host-private custody
                 // even when the root process itself already exited.
-                if (observed) seal();
                 throw terminationIncompleteError();
             }
         })();
@@ -557,6 +676,10 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
             void requestTermination({ kind: 'timeout' }).catch(() => undefined);
         }, Math.max(0, input.timeoutMs));
         timeout.unref?.();
+    }
+    // The launch preamble belongs to the Agent's start; an adopted Agent already consumed it.
+    if (input.stdinPreamble !== undefined && holder?.kind !== 'adopt') {
+        child.stdin.write(input.stdinPreamble);
     }
     if (input.stdin !== undefined) {
         child.stdin.end(input.stdin);
@@ -589,15 +712,23 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     };
     const handle: PluginProcessHandle = Object.freeze({
         async write(data: Uint8Array) {
-            await new Promise<void>((resolve, reject) => {
-                child.stdin.write(data, (error) => error ? reject(error) : resolve());
-            });
+            await writeStdin(data);
         },
         async closeStdin() {
+            // A finite child can exit before an asynchronous caller closes input.
+            // Ending an already destroyed stream can reject or never call back.
+            if (child.stdin.destroyed || child.stdin.writableEnded) return;
             await new Promise<void>((resolve, reject) => {
-                child.stdin.end((error?: Error | null) => error ? reject(error) : resolve());
+                // The OS can also destroy stdin while end's finalization is
+                // pending. Closing input carries no bytes; the child's result
+                // remains authoritative for whether the finite command worked.
+                child.stdin.end((error?: NodeJS.ErrnoException | null) => {
+                    if (error && error.code !== 'ERR_STREAM_DESTROYED') reject(error);
+                    else resolve();
+                });
             });
         },
+        waitForExit: () => observedPromise,
         wait: () => waitPromise,
         onOutput(listener: (chunk: PluginProcessOutput) => void) {
             outputListeners.add(listener);
@@ -610,6 +741,9 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         dispose: () => dispose('caller'),
     });
     associateSupervisedPluginProcessHandleForHost(handle, child);
+    // An adopted Agent's replay and any exit that happened while no runner was
+    // attached are delivered only now that every listener above is wired.
+    if (holder?.kind === 'adopt') (child as SessionHolderChild).resumeDelivery();
     return Object.freeze({
         child,
         handle,

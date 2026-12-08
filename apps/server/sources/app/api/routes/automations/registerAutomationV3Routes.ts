@@ -1,14 +1,27 @@
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
+import { admitManagedRepositoryWebhookSaves, settleManagedRepositoryWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
+import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
+import { AutomationSchedulePreviewRequestSchema } from '@happier-dev/protocol/automations/automationSchedule';
+import { previewAutomationSchedule } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply } from "fastify";
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
-import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
+import { failUninitializedWorkflowRunForMissingKey, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
+import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
+import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
+import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { admitExecutionRunLifecycleAutomationRunsTx } from "@/app/automations/automationRunLifecycleAdmission";
+import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
+import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import { decodeAutomationRunLifecycleConfiguration } from "@/app/automations/automationRunLifecycleConfigurationCodec";
 import {
     automationAccountCurrentnessSelect,
@@ -22,6 +35,7 @@ import {
     deleteAutomationTrigger,
     getAutomation,
     getAutomationRun,
+    hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
     reconcileAutomationDefinition,
@@ -31,6 +45,7 @@ import {
     updateAutomationTrigger,
     AutomationDefinitionCreateConflictError,
     AutomationDisabledError,
+    AutomationRunTargetUnavailableError,
     AutomationTemplateMutationConflictError,
     AutomationTriggerCreateConflictError,
     AutomationTriggerMutationConflictError,
@@ -38,9 +53,11 @@ import {
 import {
     claimAutomationRun,
     heartbeatAutomationRun,
+    listDirectRunClaimDeadlines,
     toAutomationV3WorkerClaimResponse,
 } from "@/app/automations/automationClaimService";
 import { listDaemonAssignments } from "@/app/automations/automationAssignmentService";
+import { resolveAutomationRecipeFeaturePolicy } from '@/app/automations/automationRecipeFeaturePolicy';
 import {
     getAutomationSettings,
     updateAutomationSettings,
@@ -54,7 +71,9 @@ import {
 import { loadAutomationEventStatusProjections } from "@/app/automations/automationEventStatusProjection";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
-import { AutomationValidationError } from "@/app/automations/automationValidation";
+import { readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
+import { AutomationEventWatcherCurrentnessError, AutomationValidationError } from "@/app/automations/automationValidation";
+import { AutomationEventCurrentnessError } from "@/app/automations/automationEventCurrentness";
 import { AutomationSessionLifecycleRegistrationValidationError } from "@/app/automations/automationSessionLifecycleRegistration";
 import {
     cancelAutomationRun,
@@ -69,12 +88,15 @@ import {
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
 import { requirePresentUser } from "../../utils/requirePresentUser";
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
     resolveExactAutomationWorkerPublisher,
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
+import { resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
+import { registerHostedDataViewInvalidationRoute } from '@/app/dataViews/hostedDataViewInvalidationRoute';
 
 async function getCurrentAutomationAccountCurrentness(accountId: string) {
     const account = await db.account.findUnique({
@@ -85,45 +107,86 @@ async function getCurrentAutomationAccountCurrentness(accountId: string) {
 }
 
 async function toCurrentAutomationRunListDto(
-    accountId: string,
+    _accountId: string,
     run: AutomationRunItem,
 ) {
-    if (run.triggerId === null) return toAutomationRunV3ListApiDto(run);
-    const current = await getAutomationRun({
-        accountId,
-        automationId: run.automationId,
-        runId: run.id,
+    if (run.triggerId === null || run.triggerRetired !== undefined) {
+        return toAutomationRunV3ListApiDto({ ...run, triggerRetired: run.triggerRetired ?? false });
+    }
+    const trigger = await db.automationTrigger.findFirst({
+        where: {
+            id: run.triggerId,
+            automationId: run.automationId,
+            deletedAt: null,
+        },
+        select: { id: true },
     });
-    if (!current) throw new Error("Automation Run disappeared during response projection");
-    return toAutomationRunV3ListApiDto(current);
+    return toAutomationRunV3ListApiDto({
+        ...run,
+        triggerRetired: trigger === null,
+    });
 }
 
 function sendStoredContentFailure(reply: { code(code: number): { send(body: unknown): unknown } }) {
     return reply.code(409).send({ error: "automation_stored_content_unavailable" });
 }
 
-function isAutomationDefinitionValidationError(error: unknown): error is AutomationValidationError | z.core.$ZodError {
-    return error instanceof AutomationValidationError || error instanceof z.core.$ZodError;
+function isAutomationDefinitionValidationError(error: unknown): error is AutomationValidationError | AutomationEventCurrentnessError | z.core.$ZodError {
+    return error instanceof AutomationValidationError || error instanceof AutomationEventCurrentnessError || error instanceof z.core.$ZodError;
+}
+
+function collectManagedWebhookRemovals(app: Fastify, accountId: string) {
+    const consumers = new Map<string, DeletedManagedWebhookConsumer>();
+    return {
+        onDeletedWebhookConsumer(consumer: DeletedManagedWebhookConsumer) {
+            if (!consumer.webhookEndpointId) return;
+            const previous = consumers.get(consumer.webhookEndpointId);
+            if (!previous || consumer.eventLocalId === GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1) {
+                consumers.set(consumer.webhookEndpointId, consumer);
+            }
+        },
+        async finish() {
+            let unavailable: string | undefined;
+            for (const consumer of consumers.values()) {
+                const result = await removeUnusedManagedRepositoryWebhook({
+                    accountId, consumer, forward: app.forwardManagedPluginWebhookToMachine,
+                });
+                if (result.kind === 'unavailable') unavailable ??= result.code;
+            }
+            return unavailable;
+        },
+    };
 }
 
 async function toAutomationDefinitionDetailWithCurrentEventStatus(
     automation: AutomationListItem,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
 ) {
-    const [eventProjections, lifecycleProjections] = await Promise.all([
-        loadAutomationEventStatusProjections({ automations: [automation] }),
+    const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds] = await Promise.all([
+        loadAutomationEventStatusProjections({ automations: [automation], includePayloadSchemas: true }),
         loadAutomationSessionLifecycleStatusProjections({ automations: [automation] }),
+        loadAutomationLastRunAtProjections(automation.accountId, [automation.id]),
+        loadAutomationScheduleOccurrences(automation.accountId, [automation.id]),
+        loadAutomationScheduleHolds(automation.accountId, [automation]),
     ]);
-    return toAutomationDefinitionDetailApiDto(
+    return { ...toAutomationDefinitionDetailApiDto(
         automation,
         accountCurrentness,
+        lastRunAt.get(automation.id) ?? null,
         eventProjections,
         lifecycleProjections.get(automation.id),
-    );
+    ), scheduleOccurrences: scheduleOccurrences.get(automation.id) ?? [], scheduleHolds: scheduleHolds.get(automation.id) };
 }
 
-function automationDefinitionValidationMessage(error: AutomationValidationError | z.core.$ZodError): string {
-    if (error instanceof AutomationSessionLifecycleRegistrationValidationError) return error.code;
+/** The legacy definition field consumes the same Run summary as Library; it is not persisted. */
+async function loadAutomationLastRunAtProjections(accountId: string, automationIds: readonly string[]) {
+    return await readAutomationLastRunAtById(accountId, automationIds);
+}
+
+function automationDefinitionValidationMessage(error: AutomationValidationError | AutomationEventCurrentnessError | z.core.$ZodError): string {
+    if (error instanceof AutomationEventCurrentnessError) return error.code;
+    if (error instanceof AutomationSessionLifecycleRegistrationValidationError
+        || error instanceof AutomationEventWatcherCurrentnessError) return error.code;
     if (error instanceof AutomationValidationError) return error.message;
     const issue = error.issues[0];
     const path = issue?.path.join(".") || "payload";
@@ -134,17 +197,40 @@ const AutomationRunNowHeadersSchema = z.looseObject({
     "idempotency-key": z.optional(AutomationManualIdempotencyKeyV1Schema),
 });
 
+const AutomationDefinitionQueryRequestSchema = z.union([
+    AutomationDefinitionListRequestSchema, AutomationDefinitionDetailsRequestSchema, AutomationSchedulePreviewRequestSchema,
+    AutomationTriggerEventDeclarationsRequestSchema,
+]);
+
 export function registerAutomationV3Routes(
     app: Fastify,
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
 ): void {
-    const readDefinitions = async (accountId: string, input: unknown, reply: FastifyReply) => {
+    registerHostedDataViewInvalidationRoute(app);
+    const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
+        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
         try {
-            const query = AutomationDefinitionListRequestSchema.parse(input);
+            if ('proposedSchedule' in query) return previewAutomationSchedule(query.proposedSchedule);
+            if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
+            if (!('details' in query) && query.workflowSummaries === true) {
+                const workflowDefinitionIds = query.workflowDefinitionIds
+                    ?? (query.workflowDefinitionId !== undefined ? [query.workflowDefinitionId] : []);
+                const workflowSummaries = await readWorkflowTriggerSummaries({ accountId, workflowDefinitionIds });
+                return {
+                    automations: [],
+                    workflowSummaries,
+                    nextCursor: null,
+                };
+            }
             const page = await listAutomationDefinitionsPage({
                 accountId,
+                authentication,
+                ...(query.actionId !== undefined ? { actionId: query.actionId, phase: query.phase } : {}),
+                ...(query.subject !== undefined ? { subject: query.subject } : {}),
+                ...(query.contextSubjects !== undefined ? { contextSubjects: query.contextSubjects } : {}),
                 limit: query.limit,
                 ...(query.cursor ? { cursor: query.cursor } : {}),
+                ...(query.automationIds !== undefined ? { automationIds: query.automationIds } : {}),
                 ...(query.workflowDefinitionId !== undefined ? { workflowDefinitionId: query.workflowDefinitionId } : {}),
                 ...(query.workflowDefinitionIds !== undefined ? { workflowDefinitionIds: query.workflowDefinitionIds } : {}),
                 ...(query.scopeSessionId !== undefined ? { scopeSessionId: query.scopeSessionId } : {}),
@@ -152,21 +238,49 @@ export function registerAutomationV3Routes(
                 ...(query.managedTarget !== undefined ? { managedTarget: query.managedTarget } : {}),
                 ...(query.includeUnindexedManagedTargets !== undefined ? { includeUnindexedManagedTargets: query.includeUnindexedManagedTargets } : {}),
                 ...(query.managedTargetUnindexed !== undefined ? { managedTargetUnindexed: query.managedTargetUnindexed } : {}),
+                ...(query.healthCheckSources !== undefined ? { healthCheckSources: query.healthCheckSources } : {}),
+                ...('details' in query ? { details: true as const } : {}),
+                ...(query.legacySessionLifecycleSelections ? { legacySessionLifecycleSelections: true as const } : {}),
             });
+            if (page.legacySessionLifecycleSelections !== undefined) return page;
+            if (page.attached !== undefined) return page;
             const rows = page.automations;
-            const [eventProjections, lifecycleProjections] = await Promise.all([
-                loadAutomationEventStatusProjections({ automations: rows }),
+            const includeSharedWorkflowSummaries = !('details' in query)
+                && !query.cursor
+                && (query.workflowDefinitionIds !== undefined || query.workflowDefinitionId !== undefined);
+            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness, sharedWorkflowSummaries] = await Promise.all([
+                loadAutomationEventStatusProjections({ automations: rows, ...('details' in query ? { includePayloadSchemas: true as const } : {}) }),
                 loadAutomationSessionLifecycleStatusProjections({ automations: rows }),
+                loadAutomationLastRunAtProjections(accountId, rows.map(row => row.id)),
+                'details' in query ? loadAutomationScheduleOccurrences(accountId, rows.map(row => row.id)) : undefined,
+                'details' in query ? loadAutomationScheduleHolds(accountId, rows) : undefined,
+                getCurrentAutomationAccountCurrentness(accountId),
+                includeSharedWorkflowSummaries
+                    ? readSharedWorkflowTriggerSummaries({ accountId, workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!] })
+                    : undefined,
             ]);
-            return AutomationDefinitionListResponseSchema.parse({
+            if (!accountCurrentness) return sendStoredContentFailure(reply);
+            if ('details' in query) {
+                return {
+                    automations: rows.map(row => ({ ...toAutomationDefinitionDetailApiDto(row, accountCurrentness, lastRunAt.get(row.id) ?? null,
+                        eventProjections, lifecycleProjections.get(row.id)), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
+                        scheduleHolds: scheduleHolds?.get(row.id) })),
+                    nextCursor: page.nextCursor,
+                };
+            }
+            return {
+                ...(sharedWorkflowSummaries !== undefined ? { sharedWorkflowSummaries } : {}),
                 automations: rows.map((row) => toAutomationDefinitionListItemApiDto(
                     row,
+                    lastRunAt.get(row.id) ?? null,
                     eventProjections,
                     lifecycleProjections.get(row.id),
+                    accountCurrentness,
                 )),
                 nextCursor: page.nextCursor,
-            });
+            };
         } catch (error) {
+            if (error instanceof AutomationStoredContentReadError) return sendStoredContentFailure(reply);
             if (!isAutomationDefinitionValidationError(error)) throw error;
             return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
         }
@@ -174,20 +288,22 @@ export function registerAutomationV3Routes(
     app.get("/v3/automations", {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { querystring: AutomationDefinitionListRequestSchema },
-    }, async (request, reply) => readDefinitions(request.userId, request.query, reply));
+    }, async (request, reply) => readDefinitions(request.userId, request.query, reply,
+        readTeamOperationAuthenticationFromRequest(request)));
     // One structural Artifact page can exceed URL/header limits. The body read
     // retains the same list policy, projection and keyset owner as GET.
     app.post("/v3/automations/query", {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { body: AutomationDefinitionListRequestSchema },
-    }, async (request, reply) => readDefinitions(request.userId, request.body, reply));
+        schema: { body: AutomationDefinitionQueryRequestSchema },
+    }, async (request, reply) => readDefinitions(request.userId, request.body, reply,
+        readTeamOperationAuthenticationFromRequest(request)));
 
     app.get("/v3/automations/settings", {
         preHandler: [app.authenticate, requirePresentUser],
     }, async (request, reply) => {
         const settings = await getAutomationSettings({ accountId: request.userId });
         if (!settings) return reply.code(404).send({ error: "automation_settings_not_found" });
-        return AutomationV3SettingsSchema.parse(settings);
+        return settings;
     });
 
     app.put("/v3/automations/settings", {
@@ -196,10 +312,10 @@ export function registerAutomationV3Routes(
     }, async (request, reply) => {
         const settings = await updateAutomationSettings({
             accountId: request.userId,
-            settings: AutomationV3SettingsUpdateRequestSchema.parse(request.body),
+            settings: request.body,
         });
         if (!settings) return reply.code(404).send({ error: "automation_settings_not_found" });
-        return AutomationV3SettingsSchema.parse(settings);
+        return settings;
     });
 
     app.post("/v3/automations/:id/runs/clear-history", {
@@ -213,9 +329,7 @@ export function registerAutomationV3Routes(
         if (result.status === "not_found") {
             return reply.code(404).send({ error: "automation_not_found" });
         }
-        return AutomationV3ClearRunHistoryResponseSchema.parse({
-            clearedRuns: result.clearedRuns,
-        });
+        return { clearedRuns: result.clearedRuns } satisfies z.infer<typeof AutomationV3ClearRunHistoryResponseSchema>;
     });
 
     app.post("/v3/automations", {
@@ -227,31 +341,42 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationDefinitionCreateRequestSchema.parse(request.body);
+            const body = request.body;
             if (accountCurrentness.mode !== "plain" && body.triggers.some(({ trigger }) =>
                 trigger.kind === "pluginEvent"
                 && !("triggerDefinitionEnvelope" in trigger)
             )) {
                 return sendStoredContentFailure(reply);
             }
+            const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, body.triggers);
             const automation = await createAutomation({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 input: {
                     automationId: body.automationId,
                     name: body.name,
                     ...(body.description !== undefined ? { description: body.description } : {}),
                     enabled: body.enabled,
-                    executionRecipe: body.executionRecipe,
+                    priority: body.priority,
+                    maxConcurrentRuns: body.maxConcurrentRuns,
+                    ...(body.observationOnly !== undefined
+                        ? { observationOnly: body.observationOnly }
+                        : { executionRecipe: body.executionRecipe }),
                     ...(body.workflowDefinitionId !== undefined ? { workflowDefinitionId: body.workflowDefinitionId } : {}),
                     ...(body.scopeSessionId !== undefined ? { scopeSessionId: body.scopeSessionId } : {}),
+                    ...(body.cloudGrowth !== undefined ? { cloudGrowth: body.cloudGrowth } : {}),
+                    ...(body.cloudDataView !== undefined ? { cloudDataView: body.cloudDataView } : {}),
                     triggers: body.triggers,
                     ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
                 },
             });
-            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-                automation,
-                accountCurrentness,
-            ));
+            const managedGithubRepositoryHooks = await settleManagedRepositoryWebhookSaves({
+                publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
+                forward: app.forwardManagedPluginWebhookToMachine,
+            });
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
+            return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
@@ -274,23 +399,31 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationDefinitionPatchRequestSchema.parse(request.body);
+            const body = request.body;
             const commonInput = {
                 ...(body.name !== undefined ? { name: body.name } : {}),
                 ...(body.description !== undefined ? { description: body.description } : {}),
                 ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+                priority: body.priority,
+                maxConcurrentRuns: body.maxConcurrentRuns,
                 ...(body.workflowDefinitionId !== undefined ? { workflowDefinitionId: body.workflowDefinitionId } : {}),
                 ...(body.scopeSessionId !== undefined ? { scopeSessionId: body.scopeSessionId } : {}),
+                ...(body.cloudGrowth !== undefined ? { cloudGrowth: body.cloudGrowth } : {}),
                 ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
             };
             const input: AutomationPatchInput = body.executionRecipe !== undefined
                 ? { ...commonInput, executionRecipe: body.executionRecipe }
-                : { ...commonInput, ...(body.templateCiphertext !== undefined ? { templateCiphertext: body.templateCiphertext } : {}) };
+                : body.observationOnly !== undefined
+                    ? { ...commonInput, observationOnly: body.observationOnly }
+                    : { ...commonInput, ...(body.templateCiphertext !== undefined ? { templateCiphertext: body.templateCiphertext } : {}) };
             const automation = await updateAutomation({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 input,
                 expectedTemplateVersion: body.expectedTemplateVersion,
+                ...(body.sessionLifecycleMigrations !== undefined ? { sessionLifecycleMigrations: body.sessionLifecycleMigrations } : {}),
                 ...(body.templateCiphertext !== undefined ? { retainedLegacyTemplateRecovery: true } : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
@@ -320,7 +453,7 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationDefinitionReconcileRequestSchema.parse(request.body);
+            const body = request.body;
             if (accountCurrentness.mode !== "plain" && body.triggers.some((item) => {
                 const trigger = item.kind === "new" ? item.trigger : item.trigger;
                 return trigger?.kind === "pluginEvent"
@@ -328,16 +461,27 @@ export function registerAutomationV3Routes(
             })) {
                 return sendStoredContentFailure(reply);
             }
+            const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, body.triggers);
+            const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
             const automation = await reconcileAutomationDefinition({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 input: body,
+                onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-                automation,
-                accountCurrentness,
-            ));
+            const managedGithubRepositoryHooks = await settleManagedRepositoryWebhookSaves({
+                publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
+                forward: app.forwardManagedPluginWebhookToMachine,
+            });
+            const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
+            return reply.send({ ...detail,
+                ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}),
+                ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}),
+            });
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
@@ -363,23 +507,28 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationTriggerCreateRequestSchema.parse(request.body);
+            const body = request.body;
             if (body.trigger.kind === "pluginEvent"
                 && !("triggerDefinitionEnvelope" in body.trigger)
                 && accountCurrentness.mode !== "plain") {
                 return sendStoredContentFailure(reply);
             }
+            const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, [body]);
             const automation = await createAutomationTrigger({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
                 trigger: body.trigger,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-                automation,
-                accountCurrentness,
-            ));
+            const managedGithubRepositoryHooks = await settleManagedRepositoryWebhookSaves({
+                publicBaseUrl, accountId: request.userId, automation, mutations: [body],
+                forward: app.forwardManagedPluginWebhookToMachine,
+            });
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
+            return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
@@ -402,14 +551,18 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationTriggerPatchRequestSchema.parse(request.body);
+            const body = request.body;
             if (body.trigger?.kind === "pluginEvent"
                 && !("triggerDefinitionEnvelope" in body.trigger)
                 && accountCurrentness.mode !== "plain") {
                 return sendStoredContentFailure(reply);
             }
+            const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
             const automation = await updateAutomationTrigger({
+                onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
@@ -420,6 +573,8 @@ export function registerAutomationV3Routes(
                     : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            const removalError = await hookRemoval.finish();
+            if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
                 automation,
                 accountCurrentness,
@@ -446,18 +601,20 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationTriggerDeleteRequestSchema.parse(request.body);
+            const body = request.body;
+            const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
             const automation = await deleteAutomationTrigger({
                 accountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
                 expectedRevision: body.expectedRevision,
+                onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-                automation,
-                accountCurrentness,
-            ));
+            const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
+            return reply.send({ ...detail, ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}) });
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
@@ -474,12 +631,19 @@ export function registerAutomationV3Routes(
         preHandler: [app.authenticate, requirePresentUser],
         schema: { params: z.object({ id: z.string() }) },
     }, async (request, reply) => {
-        const deleted = await deleteAutomation({
-            accountId: request.userId,
-            automationId: request.params.id,
-        });
-        if (!deleted) return reply.code(404).send({ error: "automation_not_found" });
-        return reply.send(AutomationDeleteResponseSchema.parse({ ok: true, removedRevision: deleted.removedRevision }));
+        try {
+            const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
+            const deleted = await deleteAutomation({ accountId: request.userId, automationId: request.params.id,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
+                onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer, });
+            if (!deleted) return reply.code(404).send({ error: "automation_not_found" });
+            const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
+            return reply.send({ ok: true, removedRevision: deleted.removedRevision,
+                ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}) } satisfies z.infer<typeof AutomationDeleteResponseSchema>);
+        } catch (error) {
+            if (!isAutomationDefinitionValidationError(error)) throw error;
+            return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
+        }
     });
 
     app.post("/v3/automations/:id/pause", {
@@ -488,16 +652,16 @@ export function registerAutomationV3Routes(
     }, async (request, reply) => {
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
-        const automation = await setAutomationEnabled({
-            accountId: request.userId,
-            automationId: request.params.id,
-            enabled: false,
-        });
-        if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-        return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-            automation,
-            accountCurrentness,
-        ));
+        try {
+            const automation = await setAutomationEnabled({ accountId: request.userId, automationId: request.params.id,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request), enabled: false });
+            if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
+        } catch (error) {
+            if (!isAutomationDefinitionValidationError(error)) throw error;
+            return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
+        }
     });
 
     app.post("/v3/automations/:id/resume", {
@@ -506,16 +670,16 @@ export function registerAutomationV3Routes(
     }, async (request, reply) => {
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
-        const automation = await setAutomationEnabled({
-            accountId: request.userId,
-            automationId: request.params.id,
-            enabled: true,
-        });
-        if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-        return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-            automation,
-            accountCurrentness,
-        ));
+        try {
+            const automation = await setAutomationEnabled({ accountId: request.userId, automationId: request.params.id,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                authentication: readTeamOperationAuthenticationFromRequest(request), enabled: true });
+            if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
+        } catch (error) {
+            if (!isAutomationDefinitionValidationError(error)) throw error;
+            return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
+        }
     });
 
     app.post("/v3/automations/:id/assignments", {
@@ -528,10 +692,12 @@ export function registerAutomationV3Routes(
         const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
-            const body = AutomationAssignmentUpdateRequestSchema.parse(request.body);
+            const body = request.body;
             const automation = await updateAutomation({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 automationId: request.params.id,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 input: { assignments: body.assignments },
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
@@ -558,7 +724,7 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         try {
-            const headers = AutomationRunNowHeadersSchema.parse(request.headers);
+            const headers = request.headers;
             const root = request.externalActionExecutionAuthorizationBinding;
             const key = root && 'credentialId' in root
                 ? computeCanonicalDomainSeparatedDigest('happier-api-token-automation-manual-v1', [
@@ -567,13 +733,16 @@ export function registerAutomationV3Routes(
                 ]) : headers['idempotency-key'];
             const run = await runAutomationNow({
                 accountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
+                ...(app.forwardRpcForUser ? { forwardRpcForUser: app.forwardRpcForUser } : {}),
                 ...(key
                     ? { idempotencyKey: key }
                     : {}),
             });
             if (!run) return reply.code(404).send({ error: "automation_not_found" });
-            return reply.send(AutomationV3RunMutationResponseSchema.parse({
+            return reply.send({
                 run: toAutomationRunV3ListApiDto(run),
                 ...(run.workflowCustodyState === "pending" || run.workflowCustodyState === "settled"
                     ? {
@@ -583,10 +752,13 @@ export function registerAutomationV3Routes(
                         },
                     }
                     : {}),
-            }));
+            } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
         } catch (error) {
             if (error instanceof AutomationDisabledError) {
                 return reply.code(409).send({ error: "automation_disabled" });
+            }
+            if (error instanceof AutomationRunTargetUnavailableError) {
+                return reply.code(409).send({ error: error.code });
             }
             if (!isAutomationDefinitionValidationError(error)) throw error;
             return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
@@ -596,7 +768,11 @@ export function registerAutomationV3Routes(
     app.get("/v3/automations/worker/assignments", {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ machineId: z.string().check(z.trim(), z.minLength(1)) }),
+            querystring: z.object({
+                machineId: z.string().check(z.trim(), z.minLength(1)),
+                automationId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+                includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
+            }),
         },
     }, async (request, reply) => {
         if (!await resolveExactAutomationWorkerPublisher({
@@ -606,23 +782,45 @@ export function registerAutomationV3Routes(
             path: "/v3/automations/worker/assignments",
             machineId: request.query.machineId,
         })) return reply.code(401).send(null);
-        const assignments = await listDaemonAssignments({
+        const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ request });
+        const { machineId, automationId } = request.query;
+        const readAssignments = () => listDaemonAssignments({
             accountId: request.userId,
-            machineId: request.query.machineId,
-        });
-        const settings = await getAutomationSettings({ accountId: request.userId });
+            machineId,
+            automationId,
+            recipeFeaturePolicy,
+        }).then(assignments => assignments.map(assignment => ({
+            machineId: assignment.machineId,
+            automationId: assignment.automation.id,
+            nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
+            executionRecipeVersion: assignment.executionRecipeVersion,
+            hasBackupFreshnessTrigger: assignment.hasBackupFreshnessTrigger,
+        })));
+        if (automationId !== undefined) {
+            return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;
+        }
+        const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending] = await Promise.all([
+            readAssignments(),
+            listDirectRunClaimDeadlines({
+                accountId: request.userId,
+                machineId: request.query.machineId,
+                recipeFeaturePolicy,
+            }),
+            getAutomationSettings({ accountId: request.userId }),
+            // Clients that omit the option still depend on the legacy flag.
+            request.query.includeLegacyBackfillPending === "false"
+                ? undefined
+                : hasPendingAutomationBackfill(request.userId),
+        ]);
         if (!settings) return reply.code(404).send(null);
-        return AutomationV3WorkerAssignmentsResponseSchema.parse({
-            assignments: assignments.map((assignment) => ({
-                machineId: assignment.machineId,
-                automationId: assignment.automation.id,
-                nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
-                executionRecipeVersion: assignment.executionRecipeVersion,
-            })),
+        return {
+            assignments,
+            directRunClaimDeadlines,
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
             },
-        });
+            ...(legacyBackfillPending === undefined ? {} : { legacyBackfillPending }),
+        } satisfies z.infer<typeof AutomationV3WorkerAssignmentsResponseSchema>;
     });
 
     app.get("/v3/automations/worker/run-lifecycle", {
@@ -638,20 +836,26 @@ export function registerAutomationV3Routes(
             select: { runLifecycleConfigurationJson: true } });
         const sources = rows.map(decodeAutomationRunLifecycleConfiguration).flatMap(definition =>
             definition.source.kind === "execution_run" ? [definition.source] : []);
-        return AutomationExecutionRunLifecycleSourcesResponseSchema.parse({ sources });
+        return { sources } satisfies z.infer<typeof AutomationExecutionRunLifecycleSourcesResponseSchema>;
     });
 
     app.post("/v3/automations/worker/run-lifecycle", {
         preHandler: app.authenticate,
         schema: { body: AutomationExecutionRunLifecycleReportRequestSchema },
     }, async (request, reply) => {
-        const body = AutomationExecutionRunLifecycleReportRequestSchema.parse(request.body);
+        const body = request.body;
         if (!await resolveExactAutomationWorkerPublisher({ dependencies: workerPublisherDependencies,
             accountId: request.userId, request, path: "/v3/automations/worker/run-lifecycle",
             machineId: body.machineId })) return reply.code(401).send(null);
         try {
+            const candidateIds = await readExecutionRunLifecycleCandidateAutomationIds({ accountId: request.userId,
+                machineId: body.machineId, runId: body.occurrence.source.runId });
+            const presetPoolSelections = await resolveAutomationPresetPoolSelections({ accountId: request.userId,
+                requests: candidateIds.map(automationId => ({ automationId,
+                    requestKey: `${body.occurrence.source.runId}:${body.occurrence.sourceRevision}` })),
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
             const results = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, accountId: request.userId,
-                machineId: body.machineId, occurrence: body.occurrence }), {
+                machineId: body.machineId, occurrence: body.occurrence, presetPoolSelections }), {
                     // Trigger revision/budget CAS and occurrence uniqueness own admission.
                     isolationLevel: "ReadCommitted",
                     transactionClass: "automation-execution-run-lifecycle-admit",
@@ -667,29 +871,57 @@ export function registerAutomationV3Routes(
         preHandler: app.authenticate,
         schema: { body: AutomationV3WorkerClaimRequestSchema },
     }, async (request, reply) => {
-        const body = AutomationV3WorkerClaimRequestSchema.parse(request.body);
-        const publisher = await resolveExactAutomationWorkerPublisher({
+        const body = request.body;
+        const publisherInput = {
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: "/v3/automations/runs/claim",
             machineId: body.machineId,
-        });
+        };
+        const publisher = await (body.scope === 'workflow'
+            ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim', captureVerifiedMachine: true })
+            : resolveExactAutomationWorkerPublisher({ ...publisherInput, captureVerifiedMachine: true }));
         if (!publisher || publisher.kind !== "publisherProof") {
             return reply.code(401).send(null);
         }
+        const includeWorkflowSnapshot = request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
         const result = await claimAutomationRun({
             accountId: request.userId,
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
+            recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
+            ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
+            ...(includeWorkflowSnapshot ? { includeInitialWorkflowSnapshot: true } : {}),
             claimRequest: {
                 machineInstallationId: publisher.machineInstallationId,
                 nonce: publisher.requestNonce,
                 expiresAt: publisher.proofExpiresAt,
             },
         });
-        return toAutomationV3WorkerClaimResponse(result, request.userId);
+        const claim = toAutomationV3WorkerClaimResponse(result, request.userId);
+        if (!includeWorkflowSnapshot
+            || !claim.run?.workflowAcceptedSnapshotEnvelope || claim.run.attempt > 1) return claim;
+        if (result.workflowSnapshot
+            && result.workflowSnapshot.run.revision === claim.run.revision
+            && result.workflowSnapshot.run.state === 'claimed') {
+            return { ...claim, workflowSnapshot: result.workflowSnapshot };
+        }
+        try {
+            const snapshot = await getWorkflowRun({ accountId: request.userId, runId: claim.run.id });
+            if (snapshot.run.revision === claim.run.revision && snapshot.run.state === 'claimed'
+                && snapshot.acceptedEnvelope === claim.run.workflowAcceptedSnapshotEnvelope
+                && snapshot.checkpointEnvelope === null && snapshot.resultEnvelope === null && snapshot.rootProgress === null) {
+                return { ...claim, workflowSnapshot: { run: snapshot.run, keyCensus: snapshot.keyCensus,
+                    checkpointEnvelope: snapshot.checkpointEnvelope, resultEnvelope: snapshot.resultEnvelope } };
+            }
+        } catch {
+            // The claim is committed. A failed optional projection leaves the existing
+            // worker read and its typed storage refusal available at the same Run.
+            request.log.warn({ runId: claim.run.id }, 'Workflow claim snapshot unavailable');
+        }
+        return claim;
     });
 
     app.post("/v3/automations/runs/:runId/heartbeat", {
@@ -699,13 +931,14 @@ export function registerAutomationV3Routes(
             body: AutomationV3WorkerHeartbeatRequestSchema,
         },
     }, async (request, reply) => {
-        const body = AutomationV3WorkerHeartbeatRequestSchema.parse(request.body);
-        if (!await resolveExactAutomationWorkerPublisher({
+        const body = request.body;
+        if (!await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: `/v3/automations/runs/${encodeURIComponent(request.params.runId)}/heartbeat`,
             machineId: body.machineId,
+            runId: request.params.runId,
         })) return reply.code(401).send(null);
         const result = await heartbeatAutomationRun({
             accountId: request.userId,
@@ -717,10 +950,10 @@ export function registerAutomationV3Routes(
         if (!result.ok) {
             return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
         }
-        return reply.send(AutomationV3WorkerHeartbeatResponseSchema.parse({
+        return reply.send({
             ok: true,
             leaseExpiresAt: result.leaseExpiresAt?.getTime() ?? null,
-        }));
+        } satisfies z.infer<typeof AutomationV3WorkerHeartbeatResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/start", {
@@ -730,13 +963,14 @@ export function registerAutomationV3Routes(
             body: AutomationV3WorkerStartRequestSchema,
         },
     }, async (request, reply) => {
-        const body = AutomationV3WorkerStartRequestSchema.parse(request.body);
-        if (!await resolveExactAutomationWorkerPublisher({
+        const body = request.body;
+        if (!await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: `/v3/automations/runs/${encodeURIComponent(request.params.runId)}/start`,
             machineId: body.machineId,
+            runId: request.params.runId,
         })) return reply.code(401).send(null);
         const started = await startAutomationRun({
             accountId: request.userId,
@@ -746,10 +980,10 @@ export function registerAutomationV3Routes(
             accountCurrentness: body.accountCurrentness,
         });
         if (!started) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
-        return reply.send(AutomationV3WorkerStartResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, started.run),
             accountCurrentness: started.accountCurrentness,
-        }));
+        } satisfies z.infer<typeof AutomationV3WorkerStartResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/execution-dispatch/settle", {
@@ -759,13 +993,14 @@ export function registerAutomationV3Routes(
             body: AutomationV3WorkerExecutionDispatchSettlementRequestSchema,
         },
     }, async (request, reply) => {
-        const body = AutomationV3WorkerExecutionDispatchSettlementRequestSchema.parse(request.body);
-        if (!await resolveExactAutomationWorkerPublisher({
+        const body = request.body;
+        if (!await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: `/v3/automations/runs/${encodeURIComponent(request.params.runId)}/execution-dispatch/settle`,
             machineId: body.machineId,
+            runId: request.params.runId,
         })) return reply.code(401).send(null);
         const run = await settleAutomationExecutionDispatch({
             accountId: request.userId,
@@ -776,9 +1011,9 @@ export function registerAutomationV3Routes(
             outcome: body.outcome,
         });
         if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_dispatching" });
-        return reply.send(AutomationV3RunMutationResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
-        }));
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/succeed", {
@@ -788,13 +1023,14 @@ export function registerAutomationV3Routes(
             body: AutomationV3WorkerSucceedRequestSchema,
         },
     }, async (request, reply) => {
-        const body = AutomationV3WorkerSucceedRequestSchema.parse(request.body);
-        if (!await resolveExactAutomationWorkerPublisher({
+        const body = request.body;
+        if (!await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: `/v3/automations/runs/${encodeURIComponent(request.params.runId)}/succeed`,
             machineId: body.machineId,
+            runId: request.params.runId,
         })) return reply.code(401).send(null);
         const run = await succeedAutomationRun({
             accountId: request.userId,
@@ -806,9 +1042,9 @@ export function registerAutomationV3Routes(
             resultEnvelope: body.resultEnvelope ?? null,
         });
         if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
-        return reply.send(AutomationV3RunMutationResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
-        }));
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/fail", {
@@ -818,14 +1054,25 @@ export function registerAutomationV3Routes(
             body: AutomationV3WorkerFailRequestSchema,
         },
     }, async (request, reply) => {
-        const body = AutomationV3WorkerFailRequestSchema.parse(request.body);
-        if (!await resolveExactAutomationWorkerPublisher({
+        const body = request.body;
+        const publisher = await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: `/v3/automations/runs/${encodeURIComponent(request.params.runId)}/fail`,
             machineId: body.machineId,
-        })) return reply.code(401).send(null);
+            runId: request.params.runId,
+        });
+        if (!publisher) return reply.code(401).send(null);
+        if (body.errorCode === 'waiting_for_keys' && body.errorDetailEnvelope === null
+            && body.producedSessionId == null && body.terminalState === undefined
+            && await failUninitializedWorkflowRunForMissingKey({
+                accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
+                installationId: publisher.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness,
+                ...(app.machineDaemonPresence && app.forwardRpcForUser ? { lifecyclePoolSelections: await prepareWorkflowRunLifecyclePoolSelections({
+                    runId: request.params.runId, io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                }) } : {}),
+            })) return reply.code(204).send();
         const run = await failAutomationRun({
             accountId: request.userId,
             runId: request.params.runId,
@@ -838,9 +1085,9 @@ export function registerAutomationV3Routes(
             ...(body.terminalState !== undefined ? { terminalState: body.terminalState } : {}),
         });
         if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
-        return reply.send(AutomationV3RunMutationResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
-        }));
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/cancel", {
@@ -852,9 +1099,9 @@ export function registerAutomationV3Routes(
             runId: request.params.runId,
         });
         if (!run) return reply.code(404).send({ error: "automation_run_not_found" });
-        return reply.send(AutomationV3RunMutationResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
-        }));
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/retry-reply-handoff", {
@@ -866,25 +1113,28 @@ export function registerAutomationV3Routes(
             runId: request.params.runId,
         });
         if (!run) return reply.code(404).send({ error: "automation_reply_handoff_not_retryable" });
-        return reply.send(AutomationV3RunMutationResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
-        }));
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
     app.post("/v3/automations/runs/:runId/deliver-result-again", {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { params: z.object({ runId: z.string() }) },
+        schema: {
+            params: z.object({ runId: z.string() }),
+            body: AutomationV3RunReplyHandoffRedeliverRequestSchema,
+        },
     }, async (request, reply) => {
-        const body = AutomationV3RunReplyHandoffRedeliverRequestSchema.parse(request.body);
+        const body = request.body;
         const run = await authorizeAutomationReplyHandoffRedelivery({
             accountId: request.userId,
             runId: request.params.runId,
             expectedRevision: body.expectedRevision,
         });
         if (!run) return reply.code(404).send({ error: "automation_reply_handoff_not_redeliverable" });
-        return reply.send(AutomationV3RunMutationResponseSchema.parse({
+        return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
-        }));
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
     app.get("/v3/automations/:id", {
@@ -919,7 +1169,7 @@ export function registerAutomationV3Routes(
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             querystring: z.strictObject({
-                attention: z.literal("required"),
+                attention: z.optional(z.literal("required")),
                 limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(AUTOMATION_V3_RUN_LIST_MAX_ITEMS))),
                 cursor: z.optional(z.string()),
             }),
@@ -929,10 +1179,10 @@ export function registerAutomationV3Routes(
             accountId: request.userId, attention: request.query.attention,
             limit: request.query.limit ?? 20, cursor: request.query.cursor,
         });
-        return AutomationV3RunListResponseSchema.parse({
+        return {
             runs: result.runs.map(toAutomationRunV3ListApiDto),
             nextCursor: result.nextCursor,
-        });
+        } satisfies z.infer<typeof AutomationV3RunListResponseSchema>;
     });
 
     app.get("/v3/automations/:id/runs", {
@@ -954,10 +1204,10 @@ export function registerAutomationV3Routes(
             attention: request.query?.attention,
         });
         if (!result) return reply.code(404).send({ error: "automation_not_found" });
-        return AutomationV3RunListResponseSchema.parse({
+        return {
             runs: result.runs.map(toAutomationRunV3ListApiDto),
             nextCursor: result.nextCursor,
-        });
+        } satisfies z.infer<typeof AutomationV3RunListResponseSchema>;
     });
 
     app.get("/v3/automations/:id/runs/:runId", {

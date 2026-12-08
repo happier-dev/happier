@@ -1,14 +1,11 @@
-import type {
-    AuthCredentials,
-} from '@/auth/storage/tokenStorage';
-import { listQualifiedConnectedAccountGroupsV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID, type BuiltInLegacyConnectedAccountOperation } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
-import { ConnectedServiceAuthGroupPolicyV1Schema, type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyV1, type ConnectedServiceAuthGroupStateV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { ConnectedServiceAuthGroupPolicyV2Schema, type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_POOL_MEMBER_PRIORITY_STEP, type ConnectedServiceConfigurationActionIdV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountGroupMemberSelectorV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
 export type QualifiedConnectedAccountUiSource = Readonly<{ protocol: 'v4' }>;
 
@@ -43,11 +40,26 @@ export type QualifiedConnectedAccountUiGroupRevision = Readonly<{
 }>;
 
 export type QualifiedConnectedAccountUiGroupMember = Readonly<{
-    ref: QualifiedConnectedAccountRef;
     priority: number;
     enabled: boolean;
     state: ConnectedServiceAuthGroupMemberStateV1;
-}>;
+} & ({ ref: QualifiedConnectedAccountRef } | { teamCredential: TeamCredentialResourceRefV1; memberKey: string })>;
+
+export type QualifiedConnectedAccountUiPoolMemberAdd =
+    | Readonly<{ account: QualifiedConnectedAccountRef }>
+    | Readonly<{ teamCredential: TeamCredentialResourceRefV1 }>;
+
+export type QualifiedConnectedAccountUiPoolMemberTarget =
+    | Readonly<{ account: QualifiedConnectedAccountRef }>
+    | Readonly<{ memberKey: string }>;
+
+export function poolMemberTarget(member: QualifiedConnectedAccountUiGroupMember): QualifiedConnectedAccountUiPoolMemberTarget {
+    return 'ref' in member ? { account: member.ref } : { memberKey: member.memberKey };
+}
+
+export function poolMemberSelector(member: QualifiedConnectedAccountUiGroupMember): QualifiedConnectedAccountGroupMemberSelectorV4 {
+    return 'ref' in member ? { connectedAccountId: member.ref.accountId } : { memberKey: member.memberKey };
+}
 
 export type QualifiedConnectedAccountUiGroup = Readonly<{
     ref: Readonly<{
@@ -55,32 +67,14 @@ export type QualifiedConnectedAccountUiGroup = Readonly<{
         groupId: string;
     }>;
     displayName: string | null;
-    policy: ConnectedServiceAuthGroupPolicyV1;
+    policy: ConnectedServiceAuthGroupPolicyV2;
     activeAccountId: string | null;
-    activeSince?: Readonly<{ accountId: string; atMs: number }> | null;
+    activeTeamCredentialMemberKey?: string;
+    activeSince?: QualifiedConnectedAccountGroupV4['state']['activeSince'];
     revision: QualifiedConnectedAccountUiGroupRevision;
-    state: ConnectedServiceAuthGroupStateV1;
+    state: QualifiedConnectedAccountGroupV4['state'];
     members: readonly QualifiedConnectedAccountUiGroupMember[];
 }>;
-
-/** A response may settle only against its captured Account/source and pool revision. */
-export function isQualifiedConnectedAccountGroupRevisionCurrent(params: Readonly<{
-    state: Readonly<{ basis: object | null; groups: readonly QualifiedConnectedAccountUiGroup[] }>;
-    basis: object | null;
-    group: QualifiedConnectedAccountUiGroup;
-    allowAbsent?: boolean;
-}>): boolean {
-    if (params.state.basis !== params.basis) return false;
-    const current = params.state.groups.find((candidate) => (
-        sameQualifiedConnectedAccountGroupRef(candidate.ref, params.group.ref)
-    ));
-    // A successful DELETE may be reflected by a refresh before its acknowledgement.
-    // Absence can settle that DELETE, but cannot admit a late mutation or a replacement row.
-    if (!current) return params.allowAbsent === true;
-    return current.revision.generation === params.group.revision.generation
-        && current.revision.incarnation === params.group.revision.incarnation
-        && current.revision.runtimeStateRevision === params.group.revision.runtimeStateRevision;
-}
 
 /**
  * Spacing of the member priority ladder. Priorities are rewritten as
@@ -121,19 +115,21 @@ function assertQualifiedGroupService(
     }
 }
 
-function fromQualifiedGroup(
+export function fromQualifiedGroup(
     group: QualifiedConnectedAccountGroupV4,
     expectedService: PluginContributionIdentityV1,
 ): QualifiedConnectedAccountUiGroup {
     assertQualifiedGroupService(group, expectedService);
-    const activeSince = group.state.activeSince?.accountId === group.activeConnectedAccountId
-        ? group.state.activeSince
-        : null;
+    const heldActiveSince = group.state.activeSince;
+    const activeSince = heldActiveSince && ('accountId' in heldActiveSince
+        ? heldActiveSince.accountId === group.activeConnectedAccountId
+        : heldActiveSince.memberKey === group.activeTeamCredentialMemberKey) ? heldActiveSince : null;
     return {
         ref: group.ref,
         displayName: group.displayName,
         policy: group.policy,
         activeAccountId: group.activeConnectedAccountId,
+        ...(group.activeTeamCredentialMemberKey ? { activeTeamCredentialMemberKey: group.activeTeamCredentialMemberKey } : {}),
         activeSince,
         revision: {
             protocol: 'v4',
@@ -143,10 +139,8 @@ function fromQualifiedGroup(
         },
         state: { ...group.state, activeSince },
         members: group.members.map((member) => ({
-            ref: {
-                service: expectedService,
-                accountId: member.connectedAccountId,
-            },
+            ...('teamCredential' in member ? { teamCredential: member.teamCredential, memberKey: member.memberKey }
+                : { ref: { service: expectedService, accountId: member.connectedAccountId } }),
             priority: member.priority,
             enabled: member.enabled,
             state: member.state,
@@ -155,10 +149,10 @@ function fromQualifiedGroup(
 }
 
 function mergePolicy(
-    current: ConnectedServiceAuthGroupPolicyV1,
-    patch: Partial<ConnectedServiceAuthGroupPolicyV1>,
-): ConnectedServiceAuthGroupPolicyV1 {
-    return ConnectedServiceAuthGroupPolicyV1Schema.parse({
+    current: ConnectedServiceAuthGroupPolicyV2,
+    patch: Partial<ConnectedServiceAuthGroupPolicyV2>,
+): ConnectedServiceAuthGroupPolicyV2 {
+    return ConnectedServiceAuthGroupPolicyV2Schema.parse({
         ...current,
         ...patch,
         ...(patch.switchOn
@@ -205,7 +199,7 @@ export function isQualifiedConnectedAccountLegacyOperationSupported(params: Read
 }
 
 export type QualifiedConnectedAccountGroupsClient = Readonly<{
-    list(): Promise<readonly QualifiedConnectedAccountUiGroup[]>;
+    get(ref: QualifiedConnectedAccountUiGroup['ref']): Promise<QualifiedConnectedAccountGroupV4>;
     create(params: Readonly<{
         groupId: string;
         displayName: string | null;
@@ -213,40 +207,29 @@ export type QualifiedConnectedAccountGroupsClient = Readonly<{
     patch(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
         displayName?: string | null;
-        policy?: Partial<ConnectedServiceAuthGroupPolicyV1>;
+        policy?: Partial<ConnectedServiceAuthGroupPolicyV2>;
     }>): Promise<QualifiedConnectedAccountUiGroup>;
-    addMember(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
-    }>): Promise<QualifiedConnectedAccountUiGroup>;
+    addMember(params: Readonly<{ group: QualifiedConnectedAccountUiGroup }> & QualifiedConnectedAccountUiPoolMemberAdd): Promise<QualifiedConnectedAccountUiGroup>;
     patchMember(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
         enabled?: boolean;
         priority?: number;
-    }>): Promise<QualifiedConnectedAccountUiGroup>;
-    removeMember(params: Readonly<{
-        group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
-    }>): Promise<QualifiedConnectedAccountUiGroup>;
+    }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountUiGroup>;
+    removeMember(params: Readonly<{ group: QualifiedConnectedAccountUiGroup }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountUiGroup>;
     setActiveAccount(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
-        account: QualifiedConnectedAccountRef;
         overrideRuntimeCooldown?: boolean;
-    }>): Promise<QualifiedConnectedAccountUiGroup>;
+    }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountUiGroup>;
 }>;
 
 export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
-    credentials: AuthCredentials;
     service: PluginContributionIdentityV1;
-    source: QualifiedConnectedAccountUiSource;
-    /** Read-only list clients omit this port; edits never fall back to a raw writer. */
+    /** Edits never fall back to a raw writer when Action custody is absent. */
     mutation?: Readonly<{
         execute(actionId: ConnectedServiceConfigurationActionIdV1, input: unknown): Promise<unknown>;
-        readGroup(ref: QualifiedConnectedAccountUiGroup['ref']): Promise<QualifiedConnectedAccountGroupV4>;
     }>;
 }>): QualifiedConnectedAccountGroupsClient {
-    const { credentials, service } = params;
+    const { service } = params;
     const mutation = () => {
         if (!params.mutation) throw new QualifiedConnectedAccountUiSourceError('action_authorization_unavailable');
         return params.mutation;
@@ -261,6 +244,12 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
             );
         }
     };
+    const toOwnedSelector = (account: QualifiedConnectedAccountRef) => {
+        assertAccount(account);
+        return { connectedAccountId: account.accountId };
+    };
+    const toMemberSelector = (input: QualifiedConnectedAccountUiPoolMemberTarget) =>
+        'account' in input ? toOwnedSelector(input.account) : { memberKey: input.memberKey };
     const assertGroup = (group: QualifiedConnectedAccountUiGroup) => {
         if (!sameService(group.ref.service, service)) {
             throw new QualifiedConnectedAccountUiSourceError(
@@ -282,15 +271,17 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         }
         return normalized;
     };
+    const get = async (ref: QualifiedConnectedAccountUiGroup['ref']) => {
+        if (!sameService(ref.service, service)) {
+            throw new QualifiedConnectedAccountUiSourceError('qualified_connected_accounts_cross_source_ref');
+        }
+        const group = await mutateGroup('connectedServices.pools.get', { group: ref });
+        normalizeExpected(group, ref);
+        return group;
+    };
 
     return {
-        async list() {
-            const response = await listQualifiedConnectedAccountGroupsV4(
-                credentials,
-                { service },
-            );
-            return response.groups.map((group) => fromQualifiedGroup(group, service));
-        },
+        get,
         async create(input) {
             return normalizeExpected(await mutateGroup('connectedServices.pools.create',
                 {
@@ -325,13 +316,12 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         },
         async addMember(input) {
             assertGroup(input.group);
-            assertAccount(input.account);
             const priority = nextMemberPriority(input.group.members);
             const revision = readV4Revision(input.group);
             return normalizeExpected(await mutateGroup('connectedServices.pools.members.add',
                 {
                     group: input.group.ref,
-                    connectedAccountId: input.account.accountId,
+                    ...('account' in input ? toOwnedSelector(input.account) : { teamCredential: input.teamCredential }),
                     priority,
                     enabled: true,
                     expectedGeneration: revision.generation,
@@ -343,12 +333,11 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         },
         async patchMember(input) {
             assertGroup(input.group);
-            assertAccount(input.account);
             const revision = readV4Revision(input.group);
             return normalizeExpected(await mutateGroup('connectedServices.pools.members.patch',
                 {
                     group: input.group.ref,
-                    connectedAccountId: input.account.accountId,
+                    ...toMemberSelector(input),
                     ...(input.enabled === undefined
                         ? {}
                         : { enabled: input.enabled }),
@@ -364,12 +353,11 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         },
         async removeMember(input) {
             assertGroup(input.group);
-            assertAccount(input.account);
             const revision = readV4Revision(input.group);
             return normalizeExpected(await mutateGroup('connectedServices.pools.members.remove',
                 {
                     group: input.group.ref,
-                    connectedAccountId: input.account.accountId,
+                    ...toMemberSelector(input),
                     expectedGeneration: revision.generation,
                     expectedIncarnation: revision.incarnation,
                     expectedRuntimeStateRevision:
@@ -379,13 +367,12 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         },
         async setActiveAccount(input) {
             assertGroup(input.group);
-            assertAccount(input.account);
             const revision = readV4Revision(input.group);
             const admitted = mutation();
             await admitted.execute('connectedServices.pools.switchNow',
                 {
                     group: input.group.ref,
-                    connectedAccountId: input.account.accountId,
+                    ...toMemberSelector(input),
                     expectedGeneration: revision.generation,
                     expectedIncarnation: revision.incarnation,
                     expectedRuntimeStateRevision:
@@ -395,7 +382,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
                         : {}),
                 },
             );
-            return normalizeExpected(await admitted.readGroup(input.group.ref), input.group.ref);
+            return normalizeExpected(await get(input.group.ref), input.group.ref);
         },
     };
 }

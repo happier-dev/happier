@@ -1,16 +1,17 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   createTelegramBotApi,
-  createTelegramPairingDeepLink,
   TELEGRAM_MAX_DOWNLOAD_FILE_BYTES,
 } from './telegramBotApi.js';
+import { sendTelegramHostedStatusNotice } from './telegramDelivery.js';
 
 type RecordedRequest = Readonly<{
   url: string;
   method?: string;
   body?: Uint8Array;
+  headers?: Readonly<Record<string, string>>;
   timeoutMs?: number;
 }>;
 
@@ -29,6 +30,99 @@ function jsonResponse(value: unknown, status = 200): Readonly<{
 }
 
 describe('Telegram Bot API adapter', () => {
+  it('uploads a chart as a native sendPhoto multipart request', async () => {
+    const bytes = Uint8Array.from([1, 2, 3]);
+    const request = vi.fn(async (input: RecordedRequest) => {
+      expect(input.url).toMatch(/\/sendPhoto$/u);
+      expect(input.headers?.['content-type']).toMatch(/^multipart\/form-data; boundary=/u);
+      const body = new TextDecoder().decode(input.body);
+      expect(body).toContain('name="chat_id"');
+      expect(body).toContain('name="photo"; filename="chart.png"');
+      return jsonResponse({ ok: true, result: { message_id: 17 } });
+    });
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.sendPhoto({ chatId: '123', filename: 'chart.png', mime: 'image/png', bytes }))
+      .resolves.toEqual({ kind: 'sent', messageId: '17' });
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it('sends an enumerated hosted notice once and preserves uncertain delivery', async () => {
+    const request = vi.fn(async (_input: RecordedRequest) => jsonResponse({ ok: true, result: { message_id: 7 } }));
+    const input = { token: 'fixture-token', http: { request }, chatId: '42', notice: 'wakingMachine',
+      signal: new AbortController().signal } as const;
+    await expect(sendTelegramHostedStatusNotice(input)).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['7'] });
+    expect(request.mock.calls[0]?.[0].url).toMatch(/\/sendMessage$/u);
+    expect(JSON.parse(new TextDecoder().decode(request.mock.calls[0]?.[0].body))).toMatchObject({ chat_id: '42' });
+    request.mockRejectedValueOnce(new Error('connection lost'));
+    await expect(sendTelegramHostedStatusNotice(input)).resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it('switches between webhook and pull without dropping pending updates', async () => {
+    const request = vi.fn(async (_input: RecordedRequest) => jsonResponse({ ok: true, result: true }));
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.setWebhook({ url: 'https://home.example/hook', secretToken: 'hook_secret-1' }))
+      .resolves.toEqual({ kind: 'configured' });
+    await expect(api.deleteWebhook()).resolves.toEqual({ kind: 'deleted' });
+    expect(request.mock.calls.map(([call]) => new URL(call.url).pathname.split('/').at(-1)))
+      .toEqual(['setWebhook', 'deleteWebhook']);
+    expect(JSON.parse(new TextDecoder().decode(request.mock.calls[0]?.[0].body))).toEqual({
+      url: 'https://home.example/hook', secret_token: 'hook_secret-1', allowed_updates: ['message', 'edited_message'],
+    });
+    expect(request.mock.calls[1]?.[0].body).toBeUndefined();
+    request.mockRejectedValueOnce(new Error('connection lost'));
+    await expect(api.setWebhook({ url: 'https://home.example/hook', secretToken: 'hook_secret-1' }))
+      .resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+  it('retains a safe send failure cause without replaying an uncertain effect', async () => {
+    const privateDetails = 'private-token-and-message';
+    const warn = vi.fn();
+    const request = vi.fn(async () => { throw Object.assign(new Error(privateDetails), { code: 'ECONNRESET' }); });
+    const api = createTelegramBotApi({ token: privateDetails, http: { request }, logger: { warn } });
+    await expect(api.sendMessage({ chatId: '-100456', text: privateDetails, suppressLinkPreview: true }))
+      .resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(privateDetails);
+  });
+
+  it('enforces the native 128-character topic-name boundary before requesting HTTP', async () => {
+    const request = vi.fn(async () => jsonResponse({ ok: true, result: { message_thread_id: 17 } }));
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { request } });
+    for (const name of ['', ' ', 'x'.repeat(129)]) {
+      await expect(api.createForumTopic({ chatId: '-100456', name })).resolves.toMatchObject({ kind: 'notSent', retry: 'never' });
+    }
+    expect(request).not.toHaveBeenCalled();
+    await expect(api.createForumTopic({ chatId: '-100456', name: 'x'.repeat(128) })).resolves.toMatchObject({ kind: 'created' });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('creates a forum topic through the Bot API and preserves its native thread id', async () => {
+    const controller = new AbortController();
+    const requests: RecordedRequest[] = [];
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { async request(input, options) {
+      requests.push(input);
+      expect(options?.signal).toBe(controller.signal);
+      return jsonResponse({ ok: true, result: { message_thread_id: 17, name: 'Brief' } });
+    } } });
+    await expect(api.createForumTopic({ chatId: '-100456', name: 'Brief' }, { signal: controller.signal }))
+      .resolves.toEqual({ kind: 'created', messageThreadId: '17' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toMatch(/\/createForumTopic$/u);
+    expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toEqual({ chat_id: '-100456', name: 'Brief' });
+  });
+
+  it.each([
+    { value: { ok: false, error_code: 403, description: 'Forbidden' }, expected: { kind: 'notSent', retry: 'never' } },
+    { value: { ok: false, error_code: 429, description: 'Wait', parameters: { retry_after: 9 } }, expected: { kind: 'notSent', retry: 'after', retryAfterMs: 9000 } },
+    { value: { ok: false, error_code: 500, description: 'Failed' }, expected: { kind: 'outcomeUnknown' } },
+    { value: { ok: true, result: {} }, expected: { kind: 'outcomeUnknown' } },
+  ])('classifies native topic creation without retrying the HTTP request ($expected.kind)', async ({ value, expected }) => {
+    const request = vi.fn(async () => jsonResponse(value));
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.createForumTopic({ chatId: '-100456', name: 'Brief' })).resolves.toMatchObject(expected);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it.each(['getFile', 'download'])('propagates host retirement during %s instead of reporting a provider network failure', async phase => {
     const retired = new PluginError({ code: 'plugin_final_generation_retired', message: 'The provider generation is retired.' });
     const api = createTelegramBotApi({ token: 'secret-token', http: { async request(input) {
@@ -121,7 +215,7 @@ describe('Telegram Bot API adapter', () => {
       calls.push(input.url);
       return jsonResponse({ ok: true, result: [{ update_id: 1, message: {
         message_id: 2, date: 1700000000, chat: { id: 456, type: 'private' },
-        from: { id: 789, is_bot: false }, caption: '@HappierBot inspect',
+        from: { id: 789, is_bot: false, first_name: 'Ada', last_name: 'Lovelace', username: 'ada' }, caption: '@HappierBot inspect',
         caption_entities: [{ type: 'mention', offset: 0, length: 11 }],
         photo: [
           { file_id: 'large', width: 800, height: 600, file_size: 1000 },
@@ -132,7 +226,7 @@ describe('Telegram Bot API adapter', () => {
     } } });
     const result = await api.getUpdates({ offset: '1', limit: 1, timeoutSeconds: 0 });
     expect(result).toMatchObject({ kind: 'updates', updates: [{ message: {
-      text: '@HappierBot inspect', textEntities: [{ type: 'mention', text: '@HappierBot' }],
+      senderLabel: 'Ada Lovelace', text: '@HappierBot inspect', textEntities: [{ type: 'mention', text: '@HappierBot' }],
       attachments: [{ fileId: 'large', name: 'photo-2.jpg', mediaType: 'image/jpeg', byteLength: 1000 }],
     } }] });
     expect(calls).toHaveLength(1);
@@ -157,11 +251,17 @@ describe('Telegram Bot API adapter', () => {
     if (result.kind === 'updates') expect(result.updates[0]?.message?.attachments).toHaveLength(1);
   });
 
-  it('creates the official direct-message pairing deep link only for a valid normalized token', () => {
-    expect(createTelegramPairingDeepLink({ username: 'HappierBot', token: 'ABCD2345' })).toBe(
-      'https://t.me/HappierBot?start=ABCD2345',
-    );
-    expect(createTelegramPairingDeepLink({ username: 'HappierBot', token: 'not valid' })).toBeNull();
+  it('leaves native text-size admission to the core splitter and the provider response', async () => {
+    const text = 'x'.repeat(4_097);
+    const requests: RecordedRequest[] = [];
+    const api = createTelegramBotApi({ token: 'secret-token', http: { async request(input) {
+      requests.push(input);
+      return jsonResponse({ ok: false, error_code: 400, description: 'MESSAGE_TOO_LONG' });
+    } } });
+    await expect(api.sendMessage({ chatId: '456', text, suppressLinkPreview: true }))
+      .resolves.toMatchObject({ kind: 'notSent', retry: 'never', diagnostic: 'MESSAGE_TOO_LONG' });
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toMatchObject({ text });
   });
 
   it('reports a getUpdates 409 as the exclusive-poll conflict without claiming a retry hint Telegram did not send', async () => {
@@ -269,23 +369,35 @@ describe('Telegram Bot API adapter', () => {
     });
   });
 
-  it('bounds non-poll Bot API calls with a client-side HTTP deadline', async () => {
-    const requests: RecordedRequest[] = [];
-    const api = createTelegramBotApi({
-      token: 'secret-token',
-      http: {
-        async request(input) {
-          requests.push(input);
-          return jsonResponse({
-            ok: true,
-            result: { id: 123, is_bot: true, first_name: 'Happier Bot', username: 'HappierBot' },
-          });
+  it.each(['identity', 'longPoll'] as const)('lets the caller own cancellation of slow %s requests', async phase => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const api = createTelegramBotApi({
+        token: 'secret-token',
+        http: {
+          request(input, options) {
+            expect(options?.signal).toBe(controller.signal);
+            return new Promise((resolve, reject) => {
+              const responseTimer = setTimeout(() => resolve(jsonResponse({ ok: true, result: phase === 'identity'
+                ? { id: 123, is_bot: true, first_name: 'Happier Bot', username: 'HappierBot' }
+                : [] })), 60_001);
+              if (input.timeoutMs !== undefined) setTimeout(() => {
+                clearTimeout(responseTimer);
+                reject(new Error('HTTP deadline exceeded'));
+              }, input.timeoutMs);
+            });
+          },
         },
-      },
-    });
-
-    await api.getMe();
-    expect(requests[0]?.timeoutMs).toBe(15_000);
+      });
+      const result = phase === 'identity'
+        ? api.getMe({ signal: controller.signal })
+        : api.getUpdates({ offset: '42', limit: 1, timeoutSeconds: 50 }, { signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(60_001);
+      await expect(result).resolves.toMatchObject(phase === 'identity' ? { id: '123' } : { kind: 'updates' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('passes the caller cancellation signal through long-poll transport I/O', async () => {
@@ -305,23 +417,26 @@ describe('Telegram Bot API adapter', () => {
     expect(receivedSignal).toBe(controller.signal);
   });
 
-  it('propagates aborted transport I/O instead of misreporting it as a network result', async () => {
+  it('cancels pending transport I/O instead of misreporting it as a network result', async () => {
     const controller = new AbortController();
     const abort = new Error('poll retired');
     const api = createTelegramBotApi({
       token: 'secret-token',
       http: {
-        async request() {
-          controller.abort(abort);
-          throw abort;
+        request(_input, options) {
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+          });
         },
       },
     });
 
-    await expect(api.getUpdates(
+    const result = api.getUpdates(
       { offset: '42', limit: 50, timeoutSeconds: 30 },
       { signal: controller.signal },
-    )).rejects.toBe(abort);
+    );
+    controller.abort(abort);
+    await expect(result).rejects.toBe(abort);
   });
 
   it('uses the core-committed checkpoint as the next polling offset and returns opaque update evidence', async () => {
@@ -360,7 +475,7 @@ describe('Telegram Bot API adapter', () => {
       timeout: 30,
       allowed_updates: ['message', 'edited_message'],
     });
-    expect(requests[0]?.timeoutMs).toBe(40_000);
+    expect(requests[0]?.timeoutMs).toBeUndefined();
   });
 
   it('uses Telegram’s explicit negative-offset tail mechanism only for an initial no-history baseline', async () => {
@@ -525,7 +640,7 @@ describe('Telegram Bot API adapter', () => {
       reply_parameters: { message_id: 71 },
       message_thread_id: 41,
     });
-    expect(requests[1]?.timeoutMs).toBe(15_000);
+    expect(requests[1]?.timeoutMs).toBeUndefined();
   });
 
   it('maps bounded flood-control retry hints, keeps an undelayed 429 safely retryable, and treats a transport failure after dispatch as outcome unknown', async () => {

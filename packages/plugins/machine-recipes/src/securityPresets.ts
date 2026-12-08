@@ -1,0 +1,39 @@
+import type { MachineSetupPresetContributionV1 } from '@happier-dev/plugin-sdk';
+
+type SecurityPreset = Omit<MachineSetupPresetContributionV1, 'id'>;
+
+/**
+ * Inputs belong to each recipe's review, which starts from the recipe's own defaults; a bundle selects pinned recipes in
+ * order and states only what makes it this bundle (a web host opens 80 and 443 beside SSH).
+ */
+type RecipeInputs = Extract<NonNullable<SecurityPreset['setup']['items']>[number], { kind: 'setupRecipe' }>['selection']['inputs'];
+function recipeSetup(recipeIds: readonly string[], inputs: Readonly<Record<string, RecipeInputs>> = {}): SecurityPreset['setup'] {
+  return { items: recipeIds.map(recipeId => ({ kind: 'setupRecipe' as const, selection: {
+    ref: { pluginId: 'happier.machine.recipes', recipeId, revision: '1' }, inputs: inputs[recipeId] ?? {},
+  } })) };
+}
+
+const secureWebHostSetup = recipeSetup([
+  'automatic-security-updates', 'ssh-hardening', 'ssh-fail2ban', 'audit-logging',
+  'bounded-journal', 'docker-engine', 'caddy', 'firewall',
+], { firewall: { open: { tcp: ['22', '80', '443'] } } });
+
+export const securityPresets: Readonly<Record<string, SecurityPreset>> = {
+  'secure-web-host-v1': {
+    revision: '1', title: 'Secure web host',
+    description: 'Security updates, key-only SSH with bans, audit and bounded logs, Docker, Caddy, and a firewall open for SSH and the web.',
+    setup: secureWebHostSetup,
+  },
+  'private-box-v1': {
+    revision: '1', title: 'Private box',
+    description: 'Security updates, key-only SSH, bounded logs, Tailscale with a saved key you choose, and a firewall open only for SSH.',
+    setup: recipeSetup(['automatic-security-updates', 'ssh-hardening', 'bounded-journal', 'tailscale-server', 'firewall'],
+      { firewall: { open: { tcp: ['22'] } } }),
+  },
+};
+
+export const productionWebServerPreset = {
+  revision: '1', title: 'Production web server',
+  description: 'Set up Docker and Caddy on a secure web host. Add Uptime Kuma from the app catalog if you want to run your own monitors.',
+  setup: secureWebHostSetup,
+} satisfies SecurityPreset;

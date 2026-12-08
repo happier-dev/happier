@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { CAPABILITIES_REQUEST_MACHINE_DETAILS } from '@/capabilities/requests';
+import { buildMachineTerminalCapabilitiesRequest } from '@/capabilities/requests';
 import { resolveTmuxAvailable } from '@/capabilities/tmuxAvailability';
 import { MachineWindowsLaunchSection } from '@/components/machines/windows/MachineWindowsLaunchSection';
 import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
@@ -28,7 +28,7 @@ export function MachineTerminalPageBody(props: Readonly<{
         serverId: props.serverId,
         cacheKeySalt: machine.daemonStateVersion ?? 0,
         enabled: presence.reachability === 'reachable' && !props.isServerSwitching,
-        request: CAPABILITIES_REQUEST_MACHINE_DETAILS,
+        request: buildMachineTerminalCapabilitiesRequest(machine.metadata?.platform),
     });
     const snapshot = detected.status === 'loaded' || detected.status === 'loading' || detected.status === 'error'
         ? detected.snapshot

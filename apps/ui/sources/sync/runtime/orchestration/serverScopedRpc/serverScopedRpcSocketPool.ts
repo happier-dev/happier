@@ -2,6 +2,8 @@ import { createHappierSocket, createSocketTransportAdapter, createSocketRpcAbort
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, type ScopedRpcSocketConnectionPhase } from '@happier-dev/protocol/rpcErrors';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
+import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
+import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -11,6 +13,8 @@ import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanoni
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { drainRetainedHomeCarrierReleases } from '@/sync/runtime/homeCarrierPolicy';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { replaceSessionConsumption } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import {
     resolveSocketIoTransportsForCarrier,
 } from '@/sync/runtime/socketIoTransports';
@@ -53,6 +57,7 @@ type Deps = Readonly<{
     createSocket: (params: Readonly<{
         serverUrl: string;
         token: string;
+        sessionId?: string;
         carrier: 'https' | 'iroh';
         homeCarrier?: HomeCarrier | null;
     }>) => SocketLike;
@@ -80,6 +85,10 @@ type PoolEntry = {
     homeCarrier: HomeCarrier | null;
     socket: SocketLike;
     transport: ReturnType<typeof createSocketTransportAdapter>;
+    sessionId: string | null;
+    sessionConsumption: { controller: AbortController; result: Promise<void>; admitted: boolean } | null;
+    connectedListeners: Set<() => void>;
+    cancelLiveRecovery: (() => void) | null;
     inUseCount: number;
     connectInFlight: { result: Promise<void>; controller: AbortController; waiters: number; progress: { phase: ScopedRpcSocketConnectionPhase } } | null;
     idleDisconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -129,6 +138,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     stopAll: () => Promise<void>;
     resetForTests: () => void;
 }> {
+    syncPerformanceTelemetry.registerScopedRpcSetupSource();
     const createSocket = (params: Parameters<Deps['createSocket']>[0]) => {
         if (overrides?.createSocket) {
             const socket = overrides.createSocket(params);
@@ -138,7 +148,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             endpoint: params.serverUrl,
             token: params.token,
             clientType: 'user-scoped',
-            clientPurpose: 'scoped-rpc',
+            clientPurpose: params.sessionId === undefined ? 'scoped-rpc' : 'concurrent-server-cache',
             authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
                 CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
             ),
@@ -197,31 +207,46 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         token: string,
         carrier: 'https' | 'iroh',
         homeCarrier: HomeCarrier | null,
-    ) => `${buildKey(reachabilityServerUrl, token)}::${homeIdentityId ?? ''}::${serverUrl}::${carrier}::${homeCarrier?.endpointId ?? ''}`;
+        sessionId: string | null,
+    ) => `${buildKey(reachabilityServerUrl, token)}::${homeIdentityId ?? ''}::${serverUrl}::${carrier}::${homeCarrier?.endpointId ?? ''}::${JSON.stringify(sessionId)}`;
+
+    const isEntryReady = (entry: PoolEntry): boolean => entry.socket.connected
+        && (entry.sessionId === null || entry.sessionConsumption?.admitted === true);
 
     const disconnectEntrySocket = async (entry: PoolEntry): Promise<void> => {
         try {
             await entry.transport.disconnect({ intentional: true });
-        } catch {
-            // Teardown still owns releasing reachability and carrier custody.
+        } catch (error) {
+            console.warn('[scoped-rpc] Failed to disconnect pooled socket', error);
         }
     };
 
-    const stopEntrySocket = (entry: PoolEntry, remove: boolean): Promise<void> => {
+    const stopLiveRecovery = (entry: PoolEntry): void => {
+        const cancel = entry.cancelLiveRecovery;
+        entry.cancelLiveRecovery = null;
+        cancel?.();
+    };
+
+    const stopEntrySocket = (entry: PoolEntry, remove: boolean, failure?: unknown): Promise<void> => {
         entry.teardownRequested ||= remove;
         if (entry.teardownInFlight) return entry.teardownInFlight;
 
         const run = (async () => {
+            stopLiveRecovery(entry);
             if (entry.idleDisconnectTimer) {
                 clearTimeout(entry.idleDisconnectTimer);
                 entry.idleDisconnectTimer = null;
             }
-            entry.connectInFlight?.controller.abort(createRpcCallError({
+            entry.sessionConsumption?.controller.abort();
+            entry.connectInFlight?.controller.abort(failure ?? createRpcCallError({
                 error: 'Scoped RPC socket stopped before connecting',
                 errorCode: 'MACHINE_RPC_UNREACHABLE',
             }));
             await disconnectEntrySocket(entry);
-            if (entry.teardownRequested) await entry.transport.destroy();
+            if (entry.teardownRequested) {
+                await entry.transport.destroy();
+                entry.connectedListeners.clear();
+            }
             const releaseReachability = entry.reachabilityRelease;
             if (releaseReachability) {
                 await releaseReachability();
@@ -281,7 +306,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     const releaseEntryUse = (entry: PoolEntry): void => {
         entry.inUseCount = Math.max(0, entry.inUseCount - 1);
         if (entry.inUseCount > 0 || entry.teardownRequested) return;
-        if (entry.backgroundTask) {
+        if (entry.backgroundTask || entry.sessionId !== null) {
             fireAndForget(stopEntrySocket(entry, true), { tag: 'scoped-rpc-background-disconnect' });
         } else {
             scheduleIdleDisconnect(entry);
@@ -297,9 +322,11 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         homeCarrier: HomeCarrier | null,
         carrierRelease: (() => Promise<void>) | null,
         backgroundTask = false,
+        sessionId: string | null = null,
     ): PoolEntry => {
-        const key = buildEntryKey(serverUrl, reachabilityServerUrl, homeIdentityId, token, carrier, homeCarrier);
-        const { socket, transport } = createSocket({ serverUrl, token, carrier, homeCarrier });
+        const key = buildEntryKey(serverUrl, reachabilityServerUrl, homeIdentityId, token, carrier, homeCarrier, sessionId);
+        const { socket, transport } = createSocket({ serverUrl, token, carrier, homeCarrier,
+            ...(sessionId === null ? {} : { sessionId }) });
         const entry: PoolEntry = {
             key,
             serverUrl,
@@ -310,6 +337,10 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             homeCarrier,
             socket,
             transport,
+            sessionId,
+            sessionConsumption: null,
+            connectedListeners: new Set(),
+            cancelLiveRecovery: null,
             inUseCount: 0,
             connectInFlight: null,
             idleDisconnectTimer: null,
@@ -320,17 +351,53 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             teardownInFlight: null,
         };
 
+        const emitConnected = () => {
+            for (const listener of entry.connectedListeners) listener();
+        };
+        if (sessionId === null) {
+            transport.onConnected(emitConnected);
+        } else {
+            const declareConsumption = () => {
+                const controller = new AbortController();
+                const consumption = { controller, result: Promise.resolve(), admitted: false };
+                entry.sessionConsumption = consumption;
+                consumption.result = replaceSessionConsumption({
+                    socket,
+                    declaration: { v: 1, liveSessionIds: [sessionId], durableSessionIds: [] },
+                    signal: controller.signal,
+                }).then(result => {
+                    if (controller.signal.aborted) throw createSocketRpcAbortError();
+                    if (!result.fullyAdmitted) throw new Error('session_consumption_partial_admission');
+                    consumption.admitted = true;
+                    emitConnected();
+                });
+                fireAndForget(consumption.result, { onError: error => {
+                    if (controller.signal.aborted) return;
+                    console.warn('[session-consumption]', error instanceof Error ? error.message : 'session_consumption_unavailable');
+                    fireAndForget(stopEntrySocket(entry, true, error), { tag: 'scoped-rpc-session-consumption-disconnect' });
+                } });
+            };
+            transport.onConnected(declareConsumption);
+            transport.onDisconnected(() => {
+                entry.sessionConsumption?.controller.abort();
+                entry.sessionConsumption = null;
+            });
+            if (transport.isConnected()) declareConsumption();
+        }
+
         if (!backgroundTask) entriesByKey.set(key, entry);
         return entry;
     };
 
     const ensureConnected = async (entry: PoolEntry, deadlineAt: number, callerSignal?: AbortSignal): Promise<void> => {
+        if (callerSignal?.aborted) throw createSocketRpcAbortError();
         if (deadlineAt <= deps.now()) throw new ScopedRpcSocketConnectionTimeoutError('reachability-start');
-        if (entry.socket.connected) return;
+        if (isEntryReady(entry)) return;
         if (!entry.connectInFlight) {
             const controller = new AbortController();
             const progress: { phase: ScopedRpcSocketConnectionPhase } = { phase: 'reachability-start' };
             const run = (async () => {
+                syncPerformanceTelemetry.recordScopedRpcSetup('reachability-start', entry.socket, entry.serverUrl);
                 if (!entry.backgroundTask) {
                     if (!entry.reachabilityRelease && deps.reachability.acquireReachability) {
                         const lease = await deps.reachability.acquireReachability({
@@ -359,8 +426,17 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                     });
                 }
                 if (controller.signal.aborted) throw controller.signal.reason;
+                syncPerformanceTelemetry.recordScopedRpcSetup('reachability-ready', entry.socket, entry.serverUrl);
                 progress.phase = 'socket-connect';
+                syncPerformanceTelemetry.recordScopedRpcSetup('connect', entry.socket, entry.serverUrl);
                 await connectSocket(entry.transport, controller.signal);
+                if (entry.sessionId !== null) {
+                    if (!entry.sessionConsumption) throw createRpcCallError({
+                        error: 'Session socket disconnected before consumption admission',
+                        errorCode: 'MACHINE_RPC_UNREACHABLE',
+                    });
+                    await entry.sessionConsumption.result;
+                }
             })();
             const result = run.finally(() => {
                 if (entry.connectInFlight !== flight) return;
@@ -398,7 +474,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             });
         } finally {
             connection.waiters -= 1;
-            if (entry.connectInFlight === connection && connection.waiters === 0 && !entry.socket.connected) {
+            if (entry.connectInFlight === connection && connection.waiters === 0 && !isEntryReady(entry) && !signal.aborted) {
                 // No caller still owns a dial budget. A retained stream may keep
                 // the entry alive, but must not retain a stalled handshake for
                 // every later RPC. Reset through this same pool connection owner;
@@ -448,6 +524,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         const token = String(params.token ?? '');
         const carrier = params.carrier === 'iroh' ? 'iroh' : 'https';
         const homeCarrier = params.homeCarrier ?? null;
+        const sessionId = params.sessionId ?? null;
         const releaseCarrier = params.releaseCarrier ?? null;
         const timeoutMs = typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS;
         const deadlineAt = deps.now() + timeoutMs;
@@ -458,12 +535,14 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             throw new Error('Missing token');
         }
 
-        const key = buildEntryKey(serverUrl, reachabilityServerUrl, params.homeIdentityId ?? null, token, carrier, homeCarrier);
+        const key = buildEntryKey(serverUrl, reachabilityServerUrl, params.homeIdentityId ?? null, token, carrier, homeCarrier, sessionId);
         let entry = backgroundTask ? undefined : entriesByKey.get(key);
         while (entry?.teardownRequested) {
             // A retiring socket cannot be revived: join (or retry) its canonical teardown,
             // then resolve the key again in case another waiter already installed its successor.
+            syncPerformanceTelemetry.recordScopedRpcSetup('retirement-wait', entry.socket, entry.serverUrl);
             await stopEntrySocket(entry, true);
+            syncPerformanceTelemetry.recordScopedRpcSetup('retired', entry.socket, entry.serverUrl);
             entry = entriesByKey.get(key);
         }
         // This caller acquired its own carrier before it could know an equivalent one
@@ -484,12 +563,14 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 homeCarrier,
                 takenCarrierRelease,
                 backgroundTask,
+                sessionId,
             );
             onEntryRetainsCarrierRelease();
         }
         // Reserve this entry before anything below can await: an idle teardown that
         // ran in between would otherwise remove the entry this client is acquiring.
         retainEntryUse(entry);
+        syncPerformanceTelemetry.recordScopedRpcSetup('acquire', entry.socket, entry.serverUrl);
         if (redundantCarrierRelease) {
             // Settled before this call returns, so no carrier release outlives the
             // acquire that started it. A failure is not this acquisition's failure;
@@ -500,10 +581,20 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         }
 
         let released = false;
+        let connectedListeners: Map<() => void, () => void> | undefined;
+        const removeConnectedListener = (listener: () => void) => {
+            if (!connectedListeners) return;
+            const callback = connectedListeners.get(listener);
+            if (!callback) return;
+            connectedListeners.delete(listener);
+            entry.connectedListeners.delete(callback);
+            if (entry.connectedListeners.size === 0) stopLiveRecovery(entry);
+        };
         const releaseOnce = () => {
             if (released) return;
             released = true;
             params.signal?.removeEventListener('abort', releaseOnce);
+            connectedListeners?.forEach((_callback, listener) => removeConnectedListener(listener));
             releaseEntryUse(entry);
         };
 
@@ -511,14 +602,16 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         try {
             await ensureConnected(entry, deadlineAt, params.signal);
             if (params.signal?.aborted) throw createSocketRpcAbortError();
+            syncPerformanceTelemetry.recordScopedRpcSetup('connected', entry.socket, entry.serverUrl);
         } catch (error) {
             releaseOnce();
+            if (entry.sessionId !== null && entry.teardownRequested) await stopEntrySocket(entry, true, error);
             if (params.signal?.aborted) throw createSocketRpcAbortError();
             throw error;
         }
 
         return {
-            get connected() { return entry.socket.connected; },
+            get connected() { return isEntryReady(entry); },
             retain: () => {
                 retainEntryUse(entry);
                 return () => releaseEntryUse(entry);
@@ -526,9 +619,46 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             emitWithAck: (...args: Parameters<SocketLike['emitWithAck']>) => entry.socket.emitWithAck(...args),
             timeout: (ms: number) => entry.socket.timeout(ms),
             emit: (event: string, payload: any) => entry.socket.emit(event, payload),
-            on: (event: string, listener: (...args: any[]) => void) => entry.socket.on(event, listener),
-            off: (event: string, listener: (...args: any[]) => void) => entry.socket.off(event, listener),
-            getSocketId: () => entry.socket.id ?? '',
+            on: (event: string, listener: (...args: any[]) => void) => {
+                if (event !== 'connect') {
+                    entry.socket.on(event, listener);
+                    return;
+                }
+                if (released || entry.teardownRequested || connectedListeners?.has(listener)) return;
+                connectedListeners ??= new Map();
+                const callback = () => listener();
+                connectedListeners.set(listener, callback);
+                entry.connectedListeners.add(callback);
+                if (entry.cancelLiveRecovery) return;
+                const controller = new AbortController();
+                const recovery = createSocketConnectionSupervisor({
+                    // The supervisor schedules retries. The pool owns dialing,
+                    // session admission, and the socket/carrier lifetime.
+                    createTransport: () => ({
+                        ...entry.transport,
+                        connect: () => ensureConnected(entry, deps.now() + SERVER_PEER_LIVENESS_WINDOW_MS, controller.signal),
+                        isConnected: () => isEntryReady(entry),
+                        onConnected: listener => entry.transport.onConnected(() => {
+                            if (isEntryReady(entry)) listener();
+                        }),
+                        onError: listener => entry.transport.onError(error => {
+                            if (isEntryReady(entry)) listener(error);
+                        }),
+                        disconnect: async () => {},
+                        destroy: async () => {},
+                    }),
+                });
+                entry.cancelLiveRecovery = () => {
+                    controller.abort();
+                    fireAndForget(recovery.stop(), { tag: 'scoped-rpc-stop-live-recovery' });
+                };
+                fireAndForget(recovery.start(), { tag: 'scoped-rpc-live-recovery' });
+            },
+            off: (event: string, listener: (...args: any[]) => void) => {
+                if (event === 'connect') removeConnectedListener(listener);
+                else entry.socket.off(event, listener);
+            },
+            getSocketId: () => entry.sessionId !== null && !isEntryReady(entry) ? '' : entry.socket.id ?? '',
             disconnect: () => releaseOnce(),
         };
     };
@@ -548,6 +678,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         detachNetworkAllowedListener?.();
         detachNetworkAllowedListener = null;
         for (const entry of entriesByKey.values()) {
+            stopLiveRecovery(entry);
             if (entry.idleDisconnectTimer) clearTimeout(entry.idleDisconnectTimer);
         }
         entriesByKey.clear();

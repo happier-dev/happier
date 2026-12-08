@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentTerminalSurface } from '../agentRuntime/index.js';
 import type { AgentRuntimeFactory } from '../agentRuntime/index.js';
-import { createPluginRegistrationScope } from '../host/registration/index.js';
+import { createPluginRegistrationScope } from '../registration/scope.js';
 
 const factory = (async () => ({
     sessions: {
@@ -33,11 +33,11 @@ describe('Agent terminal registration staging', () => {
         if (registration?.family !== 'agents' || !registration.value.terminal) {
             throw new Error('Expected committed Agent terminal contribution');
         }
+        terminal.executable = 'updated-terminal';
         terminal.resolveLaunch = vi.fn(() => ({ argv: ['replacement'] }));
 
         expect(await registration.value.terminal.resolveLaunch({} as never))
-            .toEqual({ argv: ['fixture-terminal'] });
-        expect(Object.isFrozen(registration.value.terminal)).toBe(true);
+            .toEqual({ argv: ['updated-terminal'] });
         expect(committedResolver).toHaveBeenCalledOnce();
     });
 

@@ -11,11 +11,15 @@
 
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
+import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 
 import {
@@ -30,26 +34,29 @@ import {
     SelectionListResultHintRow,
     selectionListDynamicRowStyles,
 } from './SelectionListDynamicSectionRows';
-import { SelectionListColumnRow } from './SelectionListColumnRow';
+import { chunkIntoColumnBlocks, SelectionListColumnRow } from './SelectionListColumnRow';
+import { resolveSelectionListOptionDomId } from './resolveSelectionListOptionDomId';
 import {
     resolveSelectionListSectionColumnCount,
     resolveSelectionListSectionColumnSpan,
 } from './selectionListGridGeometry';
-import { PlanOptionRow } from './SelectionListOptionRow';
+import { SelectionListVirtualizedOptionRow, SelectionListVirtualizedRowStateProvider } from './SelectionListVirtualizedRowState';
 import { SelectionListPaginationFooter } from './SelectionListPaginationFooter';
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
+import { SelectionListScrollIntoViewContext, type SelectionListRegisterScrollItemLayout } from './SelectionListScrollIntoViewContext';
 import {
     buildSelectionListGridRowModel,
     type SelectionListGridRowModel,
 } from './selectionListGridRowModel';
 import { SelectionListSectionHeader } from './SelectionListSectionHeader';
+import { isSelectionListSingleColumnSection } from './selectionListSectionDisclosure';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import {
     collectVirtualizationEligibleSectionIds,
     maybeWarnAboutMultipleVirtualizedSections,
 } from './selectionListVirtualizationPolicy';
 import { selectionListTestId } from './_shared';
-import type { SectionRenderPlan } from './SelectionListRenderPlan';
+import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
 import type {
     SelectionListOption,
     SelectionListLazyVisual,
@@ -74,6 +81,7 @@ const styles = StyleSheet.create(() => ({
         flexGrow: 1,
     },
     virtualizedHost: {
+        position: 'relative',
         // RV-9: a four-row fallback for a caller that declares no bound; a
         // declared `maxHeight` replaces it (`viewportHeight`). No minimum, so a
         // short modal/keyboard/rotation viewport remains authoritative.
@@ -107,6 +115,8 @@ export type SelectionListBodyVirtualizedOptionItem = Readonly<{
     sectionId: string;
     option: SelectionListOption;
     isStale: boolean;
+    /** The section holds the leading mark column (`sectionReservesLeadingSlot`), decided once per section. */
+    reservesLeadingSlot: boolean;
 }>;
 
 export type SelectionListBodyVirtualizedItem =
@@ -114,6 +124,8 @@ export type SelectionListBodyVirtualizedItem =
           kind: 'section-header';
           rowKey: string;
           sectionId: string;
+          /** A section is drawn before this one (its header may open with the list's rule). */
+          followsSection: boolean;
           title?: string;
           rightAccessory?: SelectionListLazyVisual;
           count?: number;
@@ -122,18 +134,17 @@ export type SelectionListBodyVirtualizedItem =
       }>
     | SelectionListBodyVirtualizedOptionItem
     /**
-     * Lane G — one VISUAL row of the `columns` variant. Grouping the options
-     * here (rather than teaching the virtualized backend about columns) keeps
-     * the neutral virtualized-list seam free of backend-only escape hatches
-     * like `numColumns` / `overrideItemLayout`, and makes `estimatedItemSize`
-     * MORE accurate, because a grid row's height IS a row height.
+     * One BLOCK of the `columns` variant: options laid out as independent
+     * column stacks. Grouping the options here (rather than teaching the
+     * virtualized backend about columns) keeps the neutral virtualized-list seam
+     * free of backend-only escape hatches like `numColumns` / `overrideItemLayout`.
      */
     | Readonly<{
           kind: 'option-row';
           rowKey: string;
           sectionId: string;
           options: ReadonlyArray<SelectionListBodyVirtualizedOptionItem>;
-          /** Columns this row lays out — 1 for a full-width short section. */
+          /** Columns this block lays out — 1 for a full-width short section. */
           columnCount: number;
           /** Grid columns each of its cells occupies. */
           columnSpan: number;
@@ -184,6 +195,7 @@ export function flattenRenderPlanForVirtualizedList(
 ): ReadonlyArray<SelectionListBodyVirtualizedItem> {
     const rows: SelectionListBodyVirtualizedItem[] = [];
     for (const sectionPlan of plan) {
+        const reservesLeadingSlot = sectionReservesLeadingSlot(sectionPlan.options);
         // Empty-hint sections with no hint render NOTHING in the per-section
         // renderer; preserve that behavior so the flat path is visually
         // identical.
@@ -202,6 +214,7 @@ export function flattenRenderPlanForVirtualizedList(
             kind: 'section-header',
             rowKey: `${sectionPlan.id}::header`,
             sectionId: sectionPlan.id,
+            followsSection: rows.length > 0,
             title: sectionPlan.title,
             rightAccessory: sectionPlan.rightAccessory,
             count: sectionPlan.count,
@@ -241,6 +254,7 @@ export function flattenRenderPlanForVirtualizedList(
                         sectionId: sectionPlan.id,
                         option,
                         isStale: false,
+                        reservesLeadingSlot,
                     });
                 }
             }
@@ -266,6 +280,7 @@ export function flattenRenderPlanForVirtualizedList(
                         sectionId: sectionPlan.id,
                         option,
                         isStale: true,
+                        reservesLeadingSlot,
                     });
                 }
             }
@@ -303,6 +318,7 @@ export function flattenRenderPlanForVirtualizedList(
                 sectionId: sectionPlan.id,
                 option,
                 isStale,
+                reservesLeadingSlot,
             });
         }
         if (sectionPlan.resultHint !== undefined && sectionPlan.resultHint.length > 0) {
@@ -317,9 +333,52 @@ export function flattenRenderPlanForVirtualizedList(
     return rows;
 }
 
+type SelectionListVirtualizedOptionPositions = Readonly<{ byId: ReadonlyMap<string, number>; setSize: number }>;
+
 /**
- * Lane G — fold consecutive option rows of ONE section into visual rows of up
- * to `columnCount` cells.
+ * The previous item for a row whose members are all unchanged (an `option-row`'s cells compared one by
+ * one), otherwise the new one; the array itself when no row changed. Options are compared by identity:
+ * a step that rebuilds an unchanged option keeps it (see `retainShallow`), and a new option redraws.
+ */
+const planItemKey = (item: SelectionListBodyVirtualizedItem) => item.rowKey;
+const planItemType = (item: SelectionListBodyVirtualizedItem) => item.kind;
+const sourceItemKey = (item: SelectionListVirtualizedOptionSourceItem) => item.key;
+const sourceItemType = (item: SelectionListVirtualizedOptionSourceItem) => item.kind;
+
+export function retainVirtualizedItems(
+    previous: ReadonlyArray<SelectionListBodyVirtualizedItem> | undefined,
+    next: ReadonlyArray<SelectionListBodyVirtualizedItem>,
+): ReadonlyArray<SelectionListBodyVirtualizedItem> {
+    if (!previous || previous === next) return next;
+    const previousByKey = new Map<string, SelectionListBodyVirtualizedItem>();
+    const previousCells = new Map<string, SelectionListBodyVirtualizedOptionItem>();
+    for (const item of previous) {
+        previousByKey.set(item.rowKey, item);
+        if (item.kind === 'option-row') for (const cell of item.options) previousCells.set(cell.rowKey, cell);
+    }
+    let changed = previous.length !== next.length;
+    const items = next.map((item, index) => {
+        let candidate: SelectionListBodyVirtualizedItem = item;
+        if (item.kind === 'option-row') {
+            const cells = item.options.map(cell => retainShallow(previousCells.get(cell.rowKey), cell));
+            const held = previousByKey.get(item.rowKey);
+            const sameCells = held?.kind === 'option-row' && held.options.length === cells.length
+                && cells.every((cell, cellIndex) => cell === held.options[cellIndex]);
+            candidate = held?.kind === 'option-row' && sameCells && retainShallow(held, { ...item, options: held.options }) === held
+                ? held
+                : cells.every((cell, cellIndex) => cell === item.options[cellIndex]) ? item : { ...item, options: cells };
+        } else {
+            candidate = retainShallow(previousByKey.get(item.rowKey), item);
+        }
+        if (candidate !== previous[index]) changed = true;
+        return candidate;
+    });
+    return changed ? items : previous;
+}
+
+/**
+ * Fold consecutive option rows of ONE section into column blocks
+ * (`chunkIntoColumnBlocks`).
  *
  * Headers, skeletons, error / not-found / empty-hint rows are deliberately
  * left alone: they are full-width by nature and span the pane for free.
@@ -329,7 +388,7 @@ export function flattenRenderPlanForVirtualizedList(
  * owned by `resolveSelectionListSectionColumnCount` so the mapped renderer,
  * this one, and the arrow geometry cannot disagree.
  *
- * Grouping decides WHAT a row is; it does not number the rows.
+ * Grouping decides WHAT a block is; it does not number the rows.
  * `buildSelectionListGridRowModel` walks this output to assign every
  * `aria-rowindex`, because header rows take indices from the same sequence and
  * only one walk may own it.
@@ -348,10 +407,10 @@ export function groupVirtualizedItemsIntoColumnRows(
 
     const flushPending = (): void => {
         if (pending.length === 0) return;
-        const sectionColumnCount = resolveSelectionListSectionColumnCount(pending.length, count);
-        const columnSpan = resolveSelectionListSectionColumnSpan(pending.length, count);
-        for (let index = 0; index < pending.length; index += sectionColumnCount) {
-            const cells = pending.slice(index, index + sectionColumnCount);
+        const singleColumn = isSelectionListSingleColumnSection(pending.map((item) => item.option));
+        const sectionColumnCount = resolveSelectionListSectionColumnCount(pending.length, count, singleColumn);
+        const columnSpan = resolveSelectionListSectionColumnSpan(pending.length, count, singleColumn);
+        for (const cells of chunkIntoColumnBlocks(pending, sectionColumnCount)) {
             grouped.push({
                 kind: 'option-row',
                 rowKey: `${cells[0].rowKey}::row`,
@@ -381,14 +440,11 @@ export function groupVirtualizedItemsIntoColumnRows(
 }
 
 type FlatRowRenderContext = Readonly<{
+    registerCellLayout?: SelectionListRegisterScrollItemLayout | null;
     rootTestID: string | undefined;
     stepId: string;
-    selectedOptionIds: ReadonlySet<string>;
-    focusedOptionId: string | null;
     onSelect: (id: string, option: SelectionListOption) => void;
     onPushStep: (step: SelectionListStep) => void;
-    optionPositionById: ReadonlyMap<string, number>;
-    optionSetSize: number;
     /** FR3-1 / FR3-8 — identity-free measure rendering. */
     measureMode?: boolean;
     /** Lane G — cells per visual row for `kind: 'option-row'` items. */
@@ -421,28 +477,35 @@ function renderVirtualizedOptionCell(
     cellPlacement?: SelectionListGridCellPlacement,
     rowIndex?: number,
 ): React.ReactElement {
-    const dynStyles = selectionListDynamicRowStyles;
-    const isSelected = ctx.selectedOptionIds.has(item.option.id);
-    const isFocused = ctx.focusedOptionId !== null && ctx.focusedOptionId === item.option.id;
+    // Highlight, selection and set position come from the body's row-state provider, not this cell.
     const optionRow = (
-        <PlanOptionRow
+        <SelectionListVirtualizedOptionRow
             option={item.option}
             rootTestID={ctx.rootTestID}
             stepId={ctx.stepId}
-            isSelected={isSelected}
-            isFocused={isFocused}
             onSelect={ctx.onSelect}
             onPushStep={ctx.onPushStep}
-            positionInSet={ctx.optionPositionById.get(item.option.id) ?? 1}
-            setSize={ctx.optionSetSize}
+            positionInSet={1}
             measureMode={ctx.measureMode === true}
+            reservesLeadingSlot={item.reservesLeadingSlot}
             {...(cellPlacement === undefined ? {} : { cellPlacement })}
             {...(rowIndex === undefined ? {} : { rowIndex })}
         />
     );
-    return item.isStale
-        ? <View style={dynStyles.staleSection}>{optionRow}</View>
-        : optionRow;
+    // A source's refresh state changes presentation, never the retained row's parent/identity.
+    return <VirtualizedOptionCellFrame key={item.rowKey} stale={item.isStale === true}>{optionRow}</VirtualizedOptionCellFrame>;
+}
+
+/** The retained parent of a virtualized option. */
+function VirtualizedOptionCellFrame(props: Readonly<{
+    stale: boolean;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    return (
+        <View style={props.stale ? selectionListDynamicRowStyles.staleSection : undefined}>
+            {props.children}
+        </View>
+    );
 }
 
 function renderVirtualizedListRow(
@@ -460,21 +523,19 @@ function renderVirtualizedListRow(
 
     if (item.kind === 'option-row') {
         return (
-            <SelectionListColumnRow
-                columnCount={item.columnCount}
-                columnGapPx={ctx.columnGapPx}
-                rowIndex={placement?.rowIndex}
-                optionRowIndex={placement?.optionRowIndex}
-            >
-                {item.options.map((cell, columnIndex) => (
-                    <React.Fragment key={cell.rowKey}>
-                        {renderVirtualizedOptionCell(cell, ctx, {
-                            columnIndex: columnIndex + 1,
-                            columnSpan: item.columnSpan,
-                        })}
-                    </React.Fragment>
-                ))}
-            </SelectionListColumnRow>
+            <SelectionListScrollIntoViewContext.Provider value={ctx.registerCellLayout ?? null}>
+                <SelectionListColumnRow
+                    columnCount={item.columnCount}
+                    columnGapPx={ctx.columnGapPx}
+                    rowIndex={placement?.rowIndex}
+                    optionRowIndex={placement?.optionRowIndex}
+                >
+                    {item.options.map((cell, cellIndex) => renderVirtualizedOptionCell(cell, ctx, {
+                        columnIndex: (cellIndex % item.columnCount) + 1,
+                        columnSpan: item.columnSpan,
+                    }))}
+                </SelectionListColumnRow>
+            </SelectionListScrollIntoViewContext.Provider>
         );
     }
 
@@ -500,6 +561,7 @@ function renderVirtualizedListRow(
                     rightAccessory={renderSelectionListAccessory(item.rightAccessory)}
                     count={item.count}
                     action={measureMode ? undefined : item.action}
+                    followsSection={item.followsSection}
                     {...(measureMode || headerRowIndex === undefined
                         ? {}
                         : { gridRow: { rowIndex: headerRowIndex, columnCount: ctx.columnCount ?? 1 } })}
@@ -659,6 +721,11 @@ type SelectionListBodyVirtualizedProps = Readonly<{
     selectedOptionIds: ReadonlySet<string>;
     focusedOptionId: string | null;
     focusedOptionIndex?: number;
+    /**
+     * The row the list keeps in view, decided once by `SelectionList` (keyboard, programmatic or
+     * selection; never a pointer-focused row, which would slide away and snap every wheel scroll back).
+     */
+    scrollTargetOptionId?: string | null;
     onSelect: (id: string, option: SelectionListOption) => void;
     onPushStep: (step: SelectionListStep) => void;
     showsVerticalScrollIndicator?: boolean;
@@ -686,15 +753,26 @@ export function SelectionListBodyVirtualized(props: SelectionListBodyVirtualized
     return <SelectionListBodyFlattenedVirtualized {...props} />;
 }
 
+function SelectionListPaneEdgeFades(props: Readonly<{ edges: React.ComponentProps<typeof ScrollEdgeFades>['edges'] }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return <ScrollEdgeFades color={theme.colors.surface.base} size={theme.space.s16} edges={props.edges} />;
+}
+
 function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualizedProps): React.ReactElement {
     const reducedMotion = useReducedMotionPreference();
     const columnCount = props.columnCount ?? 1;
     const columnGapPx = props.columnGapPx;
+    // A rebuilt plan that leaves a row as it was keeps that row's item (and the positions every
+    // cell reads), so the recycler redraws only the rows that changed.
+    const publishedRef = React.useRef<Readonly<{
+        items: ReadonlyArray<SelectionListBodyVirtualizedItem>;
+        positions: SelectionListVirtualizedOptionPositions;
+    }> | null>(null);
     const flatItems = React.useMemo(
-        () => groupVirtualizedItemsIntoColumnRows(
+        () => retainVirtualizedItems(publishedRef.current?.items, groupVirtualizedItemsIntoColumnRows(
             flattenRenderPlanForVirtualizedList(props.plan),
             columnCount,
-        ),
+        )),
         [props.plan, columnCount],
     );
     // Row numbering exists only in `grid` mode. The same body-owned pattern
@@ -715,13 +793,17 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                 continue;
             }
             if (item.kind !== 'option-row') continue;
-            // Row-major grouping means reading order and set position agree.
+            // A block's cells are in reading order, so reading order and set position agree.
             for (const cell of item.options) {
                 position += 1;
                 byId.set(cell.option.id, position);
             }
         }
-        return { byId, setSize: position };
+        const previous = publishedRef.current?.positions;
+        const positions = previous && previous.setSize === position && previous.byId.size === byId.size
+            && [...byId].every(([id, at]) => previous.byId.get(id) === at) ? previous : { byId, setSize: position };
+        publishedRef.current = { items: flatItems, positions };
+        return positions;
     }, [flatItems]);
 
     // RV-9: dev-only deduplicated warning about descriptor mis-configuration
@@ -734,47 +816,76 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
         );
     }, [props.plan]);
 
-    // RV-9: scroll-to-focused-row across the flattened item list. Compute
-    // the flat-index of the focused option; ask virtualized list to bring it into
-    // view centered.
+    // RV-9: scroll-to-row across the flattened item list. Compute the flat-index of the row the list
+    // keeps in view (the scroll target, not a pointer-focused row); ask virtualized list to centre it.
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
-    const focusedOptionId = props.focusedOptionId;
-    const focusedItemIndex = React.useMemo(
-        () => focusedOptionId === null ? -1 : flatItems.findIndex((row) => {
-            if (row.kind === 'option') return row.option.id === focusedOptionId;
-            // A focused cell brings its whole visual row into view.
+    const revealOptionId = props.scrollTargetOptionId ?? null;
+    const revealItemIndex = React.useMemo(
+        () => revealOptionId === null ? -1 : flatItems.findIndex((row) => {
+            if (row.kind === 'option') return row.option.id === revealOptionId;
+            // A revealed cell brings its block into view; `revealFocusedCell` then narrows to the cell.
             if (row.kind === 'option-row') {
-                return row.options.some((cell) => cell.option.id === focusedOptionId);
+                return row.options.some((cell) => cell.option.id === revealOptionId);
             }
             return false;
         }),
-        [focusedOptionId, flatItems],
+        [revealOptionId, flatItems],
     );
-    const { onViewportLayout } = useSelectionListVirtualizedFocusReveal({
+    const revealCell = revealOptionId === null ? undefined : (() => {
+        const row = flatItems[revealItemIndex];
+        return row?.kind === 'option-row' ? row.options.find((cell) => cell.option.id === revealOptionId) : undefined;
+    })();
+    const { onViewportLayout, registerCellLayout } = useSelectionListVirtualizedFocusReveal({
         listRef: virtualizedListRef,
-        focusedItemIndex,
-        focusedKey: focusedOptionId,
+        focusedItemIndex: revealItemIndex,
+        focusedKey: revealOptionId,
+        cellLayoutItems: flatItems,
+        optionPositions: optionPositions.byId,
+        focusedCellDomId: revealCell === undefined ? null : resolveSelectionListOptionDomId({
+            option: revealCell.option,
+            rootTestID: props.rootTestID,
+            stepId: props.stepId,
+        }),
         reducedMotion,
     });
 
     const measureMode = props.measureMode === true;
+    // A pane that scrolls whole has no fixed band to clip its content against, so its edges fade instead.
+    const paneFades = useScrollEdgeFades({
+        enabledEdges: { top: true, bottom: true },
+        overflowThreshold: 1,
+        edgeThreshold: 4,
+    });
+    const paneScrollsWhole = !measureMode && props.bodyHeader != null;
     const { onEndReached, footer: paginationFooter } = useSelectionListVirtualizedPagination({
         pagination: props.pagination,
         measureMode,
         rootTestID: props.rootTestID,
         a11yPattern,
     });
+    // A host hands these per render (often inline); their identity is not a row fact, so it never
+    // invalidates a recycled cell. Activation always reaches the newest callback.
+    // Each row's place in its section, for the one list-row rule. Delivered beside focus and selection, never on the
+    // item, so a neighbour leaving redraws only the row whose place changed, not its recycled cell.
+    const nextOptionOf = React.useMemo(() => {
+        const next = new Map<string, SelectionListOption | null>();
+        flatItems.forEach((item, index) => {
+            if (item.kind !== 'option') return;
+            const following = flatItems[index + 1];
+            next.set(item.option.id, following?.kind === 'option' && following.sectionId === item.sectionId ? following.option : null);
+        });
+        return (optionId: string) => next.get(optionId) ?? null;
+    }, [flatItems]);
+    const onSelect = useEventCallback(props.onSelect);
+    const onPushStep = useEventCallback(props.onPushStep);
     const renderItem = React.useCallback(
         ({ item }: { item: SelectionListBodyVirtualizedItem }) =>
             renderVirtualizedListRow(item, {
+                registerCellLayout,
                 rootTestID: props.rootTestID,
                 stepId: props.stepId,
-                selectedOptionIds: props.selectedOptionIds,
-                focusedOptionId: props.focusedOptionId,
-                onSelect: props.onSelect,
-                onPushStep: props.onPushStep,
-                optionPositionById: optionPositions.byId,
-                optionSetSize: optionPositions.setSize,
+                onSelect,
+                onPushStep,
                 measureMode,
                 columnCount,
                 columnGapPx,
@@ -784,11 +895,9 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
         [
             props.rootTestID,
             props.stepId,
-            props.selectedOptionIds,
-            props.focusedOptionId,
-            props.onSelect,
-            props.onPushStep,
-            optionPositions,
+            onSelect,
+            onPushStep,
+            registerCellLayout,
             measureMode,
             columnCount,
             columnGapPx,
@@ -814,28 +923,50 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                 : (props.listboxAria as unknown as Record<string, never>))}
             {...(hostAccessibilityHide ?? {})}
         >
-            <VirtualizedList
-                ref={virtualizedListRef}
-                testID={measureMode
-                    ? undefined
-                    : selectionListTestId(props.rootTestID, 'bodyVirtualizedList')}
-                data={flatItems as SelectionListBodyVirtualizedItem[]}
-                keyExtractor={(item: SelectionListBodyVirtualizedItem) => item.rowKey}
-                renderItem={renderItem}
-                getItemType={(item: SelectionListBodyVirtualizedItem) => item.kind}
-                estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
-                recycleItems={false}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
-                onLayout={measureMode ? undefined : onViewportLayout}
-                onEndReached={onEndReached}
-                onEndReachedThreshold={props.pagination ? 0.35 : undefined}
-                ListHeaderComponent={props.bodyHeader ?? undefined}
-                ListFooterComponent={props.bodyFooter
-                    ? <>{paginationFooter}{props.bodyFooter}</>
-                    : paginationFooter}
-                ListEmptyComponent={props.emptyContent ?? undefined}
-            />
+            <SelectionListVirtualizedRowStateProvider
+                selectedOptionIds={props.selectedOptionIds}
+                focusedOptionId={props.focusedOptionId}
+                optionPositionById={optionPositions.byId}
+                optionSetSize={optionPositions.setSize}
+                nextOptionOf={nextOptionOf}
+            >
+                <VirtualizedList
+                    ref={virtualizedListRef}
+                    testID={measureMode
+                        ? undefined
+                        : selectionListTestId(props.rootTestID, 'bodyVirtualizedList')}
+                    data={flatItems as SelectionListBodyVirtualizedItem[]}
+                    // Only row configuration invalidates cells; per-row facts arrive through the provider.
+                    extraData={renderItem}
+                    keyExtractor={planItemKey}
+                    renderItem={renderItem}
+                    getItemType={planItemType}
+                    estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
+                    recycleItems={false}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
+                    onLayout={measureMode ? undefined : (event) => {
+                        onViewportLayout(event);
+                        if (paneScrollsWhole) paneFades.onViewportLayout(event);
+                    }}
+                    {...(paneScrollsWhole ? {
+                        onContentSizeChange: paneFades.onContentSizeChange,
+                        onScroll: paneFades.onScroll,
+                        onMomentumScrollEnd: paneFades.onMomentumScrollEnd,
+                        scrollEventThrottle: 16,
+                    } : {})}
+                    onEndReached={onEndReached}
+                    onEndReachedThreshold={props.pagination ? 0.35 : undefined}
+                    ListHeaderComponent={props.bodyHeader ?? undefined}
+                    ListFooterComponent={props.bodyFooter
+                        ? <>{paginationFooter}{props.bodyFooter}</>
+                        : paginationFooter}
+                    ListEmptyComponent={props.emptyContent ?? undefined}
+                />
+            </SelectionListVirtualizedRowStateProvider>
+            {paneScrollsWhole ? (
+                <SelectionListPaneEdgeFades edges={paneFades.visibility} />
+            ) : null}
         </View>
     );
 }
@@ -844,8 +975,6 @@ type DirectVirtualizedSourceRowContext = Readonly<{
     source: SelectionListVirtualizedOptionSource;
     rootTestID: string | undefined;
     stepId: string;
-    selectedOptionIds: ReadonlySet<string>;
-    focusedOptionId: string | null;
     onSelect: (id: string, option: SelectionListOption) => void;
     onPushStep: (step: SelectionListStep) => void;
     measureMode: boolean;
@@ -877,23 +1006,34 @@ function renderDirectVirtualizedSourceItem(
                     monoTitle={header.monoTitle}
                     count={header.count}
                     rightAccessory={renderSelectionListAccessory(header.rightAccessory)}
+                    followsSection={item.sectionIndex > 0}
                 />
             </View>
         );
     }
 
+    if (item.kind === 'result-hint') {
+        // The same coverage line as a planned section's hint ("Showing the first …", offline Files).
+        const header = ctx.source.getHeader(item.sectionIndex);
+        const sectionTestId = selectionListTestId(ctx.rootTestID, 'section', header.id);
+        return renderFlatListboxSectionGroup((
+            <SelectionListResultHintRow
+                hint={header.resultHint ?? ''}
+                testID={ctx.measureMode ? undefined : selectionListTestId(sectionTestId, 'resultHint')}
+                measureMode={ctx.measureMode}
+            />
+        ), ctx.a11yPattern);
+    }
+
     const option = ctx.source.getOption(item.optionIndex);
     return (
-        <PlanOptionRow
+        <SelectionListVirtualizedOptionRow
             option={option}
             rootTestID={ctx.rootTestID}
             stepId={ctx.stepId}
-            isSelected={ctx.selectedOptionIds.has(option.id)}
-            isFocused={ctx.focusedOptionId !== null && ctx.focusedOptionId === option.id}
             onSelect={ctx.onSelect}
             onPushStep={ctx.onPushStep}
             positionInSet={item.positionInSet}
-            setSize={ctx.source.optionCount}
             measureMode={ctx.measureMode}
         />
     );
@@ -904,24 +1044,29 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
 }>): React.ReactElement {
     const source = props.source;
     const sourceStateKey = source.stateKey;
+    // A row's place in its section: the next visual row, when it is an option (a header or hint ends the section).
+    const nextOptionOf = React.useCallback((optionId: string) => {
+        const itemIndex = source.findItemIndexByOptionIndex(source.findOptionIndexById(optionId));
+        const following = itemIndex < 0 ? undefined : source.items[itemIndex + 1];
+        return following?.kind === 'option' ? source.getOption(following.optionIndex) : null;
+    }, [source]);
     const reducedMotion = useReducedMotionPreference();
+    const onSelect = useEventCallback(props.onSelect);
+    const onPushStep = useEventCallback(props.onPushStep);
     const a11yPattern = React.useContext(SelectionListA11yPatternContext);
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
-    const focusedOptionIndex = props.focusedOptionIndex ?? (
-        props.focusedOptionId === null
-            ? -1
-            : source.findOptionIndexById(props.focusedOptionId)
-    );
-    const focusedItemIndex = React.useMemo(
-        () => focusedOptionIndex < 0 ? -1 : source.items.findIndex((item) => (
-            item.kind === 'option' && item.optionIndex === focusedOptionIndex
-        )),
-        [focusedOptionIndex, source.items],
-    );
+    // The row the list keeps in view; the focused row's known index avoids a source lookup.
+    const revealOptionId = props.scrollTargetOptionId ?? null;
+    const revealOptionIndex = revealOptionId === null
+        ? -1
+        : revealOptionId === props.focusedOptionId && props.focusedOptionIndex !== undefined
+            ? props.focusedOptionIndex
+            : source.findOptionIndexById(revealOptionId);
+    const revealItemIndex = revealOptionIndex < 0 ? -1 : source.findItemIndexByOptionIndex(revealOptionIndex);
     const { onViewportLayout } = useSelectionListVirtualizedFocusReveal({
         listRef: virtualizedListRef,
-        focusedItemIndex,
-        focusedKey: props.focusedOptionId ?? (focusedOptionIndex < 0 ? null : `index:${focusedOptionIndex}`),
+        focusedItemIndex: revealItemIndex,
+        focusedKey: revealOptionId,
         reducedMotion,
     });
 
@@ -937,10 +1082,8 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
             source,
             rootTestID: props.rootTestID,
             stepId: props.stepId,
-            selectedOptionIds: props.selectedOptionIds,
-            focusedOptionId: props.focusedOptionId,
-            onSelect: props.onSelect,
-            onPushStep: props.onPushStep,
+            onSelect,
+            onPushStep,
             measureMode,
             a11yPattern,
         }),
@@ -949,10 +1092,8 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
             sourceStateKey,
             props.rootTestID,
             props.stepId,
-            props.selectedOptionIds,
-            props.focusedOptionId,
-            props.onSelect,
-            props.onPushStep,
+            onSelect,
+            onPushStep,
             measureMode,
             a11yPattern,
         ],
@@ -975,25 +1116,34 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
                 : (props.listboxAria as unknown as Record<string, never>))}
             {...(hostAccessibilityHide ?? {})}
         >
-            <VirtualizedList
-                ref={virtualizedListRef}
-                testID={measureMode
-                    ? undefined
-                    : selectionListTestId(props.rootTestID, 'bodyVirtualizedList')}
-                data={source.items}
-                extraData={sourceStateKey}
-                keyExtractor={(item: SelectionListVirtualizedOptionSourceItem) => item.key}
-                renderItem={renderItem}
-                getItemType={(item: SelectionListVirtualizedOptionSourceItem) => item.kind}
-                estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
-                recycleItems={false}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
-                onLayout={measureMode ? undefined : onViewportLayout}
-                onEndReached={onEndReached}
-                onEndReachedThreshold={props.pagination ? 0.35 : undefined}
-                ListFooterComponent={paginationFooter}
-            />
+            <SelectionListVirtualizedRowStateProvider
+                selectedOptionIds={props.selectedOptionIds}
+                focusedOptionId={props.focusedOptionId}
+                optionSetSize={source.optionCount}
+                nextOptionOf={nextOptionOf}
+            >
+                <VirtualizedList
+                    ref={virtualizedListRef}
+                    testID={measureMode
+                        ? undefined
+                        : selectionListTestId(props.rootTestID, 'bodyVirtualizedList')}
+                    data={source.items}
+                    // The row callback captures every non-item input except the per-row facts (source/stateKey,
+                    // row configuration). Focus and selection arrive through the row-state provider instead.
+                    extraData={renderItem}
+                    keyExtractor={sourceItemKey}
+                    renderItem={renderItem}
+                    getItemType={sourceItemType}
+                    estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
+                    recycleItems={false}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
+                    onLayout={measureMode ? undefined : onViewportLayout}
+                    onEndReached={onEndReached}
+                    onEndReachedThreshold={props.pagination ? 0.35 : undefined}
+                    ListFooterComponent={paginationFooter}
+                />
+            </SelectionListVirtualizedRowStateProvider>
         </View>
     );
 }

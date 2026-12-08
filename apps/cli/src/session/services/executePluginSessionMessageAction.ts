@@ -1,10 +1,11 @@
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { PluginSessionInputRequestV1Schema, SessionInputAdmissionResultV1Schema, derivePluginSessionInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { ActionExecuteResult, ActionExecutorContext, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
+import type { ActionCaller, ActionExecuteResult, ActionExecutorContext, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
 
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type SessionMessageActionExecutor = (
   actionId: 'session.message.send',
@@ -21,11 +22,19 @@ export async function executePluginSessionMessageAction(params: Readonly<{
   occurrenceId: string;
   /** Exact durable source custody; never accepted from plugin input. */
   sourceCustody: PluginSourceCustodyV1;
+  /** Existing immediate invocation provenance from the host service seed, never SDK input. */
+  initiatingActionCaller?: ActionCaller;
   /**
    * The runtime-owned registry callback is read at dispatch time. A plugin
    * session handle must never recreate this authority from its plugin id.
    */
   resolveCallerMaterialization?(): PluginMachineMaterializationRefV1 | null;
+  /**
+   * The invocation's admitted requester authority (signed root, Machine
+   * admission) from the host service seed, never SDK input. The Session writer
+   * signs as that requester; without it the write is this runtime's own work.
+   */
+  admittedAuthority?: Omit<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller' | 'signal'>;
   sessionId: string;
   /** Public SDK input is validated and narrowed at this host boundary. */
   request: unknown;
@@ -43,6 +52,7 @@ export async function executePluginSessionMessageAction(params: Readonly<{
     contribution: { id: contributionLocalId.data },
     occurrenceId: params.occurrenceId,
     sourceCustody: params.sourceCustody,
+    ...(params.initiatingActionCaller ? { initiatingActionCaller: params.initiatingActionCaller } : {}),
     ...(params.resolveCallerMaterialization
       ? { resolveCurrentPluginMaterializationRef: params.resolveCallerMaterialization }
       : {}),
@@ -80,16 +90,19 @@ export async function executePluginSessionMessageAction(params: Readonly<{
               ...(request.data.recipient ? { recipient: request.data.recipient } : {}),
               ...(request.data.source ? { source: request.data.source } : {}),
               ...(request.data.attachments ? { attachments: request.data.attachments } : {}),
+              ...(request.data.forgeEvidence ? { forgeEvidence: request.data.forgeEvidence } : {}),
               ...(request.data.toolAnswerDelivery ? { toolAnswerDelivery: request.data.toolAnswerDelivery } : {}),
             },
       {
+        ...params.admittedAuthority,
         surface: 'plugin',
         authority: 'account_automation',
         actionCaller,
         signal: params.signal,
       },
     );
-  } catch {
+  } catch (error) {
+    if (isPluginError(error) && !isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
     return {
       status: 'outcomeUnknown',
       localId,
@@ -97,8 +110,15 @@ export async function executePluginSessionMessageAction(params: Readonly<{
     };
   }
   if (!result.ok) {
-    if (result.errorCode === 'machine_admission_transport_unavailable') {
-      throw new PluginError({ code: result.errorCode, message: result.error, retryable: true });
+    if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+      throw new PluginError({
+        code: result.errorCode,
+        message: result.error,
+        ...(result.errorCode === 'machine_admission_transport_unavailable' ? { retryable: true } : {}),
+        ...(result.requestId === undefined ? {} : { details: { requestId: result.requestId } }),
+        ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
+        ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }),
+      });
     }
     return {
       status: 'outcomeUnknown',

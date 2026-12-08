@@ -1,3 +1,5 @@
+import { createConversationOutwardDeliverySupervisorRuntime } from './outwardDeliverySupervisorRuntime.js';
+import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -10,7 +12,6 @@ import {
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { createSupervisorWake } from './supervisorWake.js';
 import { hasCurrentConversationExecutionPlacement, isConversationConnectionPlacedForInvocation } from './reconciliation.js';
 import { asChannelStateRow, readConversationConnectionUpdateRow } from './accountLocalBindingPolicy.js';
 import {
@@ -35,7 +36,7 @@ import {
 } from './outwardDeliveryProviderActions.js';
 import { finalizeConversationConnectionDeletesForInvocation } from './management.js';
 import { finishStartedConversationBinding } from './conversationStart.js';
-import { readConversationSessionInputReplyRelations, markConversationSessionInputRepliesProjected } from './ingress.js';
+import { continueConversationAfterEmptyReply, readConversationSessionInputReplyRelations, markConversationSessionInputRepliesProjected } from './ingress.js';
 import { hasPendingConversationThreadBinding, isConversationDeliveryAutomaticTerminal, type ConversationDeliveryCustody } from './deliveryCustody.js';
 import {
   readConversationPendingPermissions,
@@ -47,9 +48,10 @@ import {
   hasConversationInputOriginFromBinding,
   projectConversationSessionTranscriptPage,
 } from './sessionProjection.js';
+import { projectConversationDiscussionPage } from './discussionProjection.js';
+import { createSessionStatusProjection, type SessionStatusTarget } from './sessionStatusProjection.js';
 
 const RECONCILIATION_INTERVAL_MS = 1_000;
-const STALE_ATTEMPT_AFTER_MS = 30_000;
 const OUTWARD_DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 /**
  * One outward wake reads exactly one Account Collection page of durable work.
@@ -73,28 +75,25 @@ type JsonRecord = Readonly<Record<string, JsonValue>>;
 type PermissionWaitMediationSnapshot = Readonly<{
   source: ConversationPermissionWaitMediationSource;
   pendingRequestKeys: ReadonlySet<string>;
-  truncated: boolean;
 }>;
 
 
 /**
  * The one generation-local retention pass, carried between wakes.
  *
- * `updatedAt` is not part of the terminal custody index, so a pass has to walk
- * every terminal row to find the ones past the window. That is fine while a
- * pass is running — `cursor` carries it — but an exhausted pass used to be
- * restarted by the very next one-second wake, so an Account with a long
- * delivery history paged its whole terminal index over the network forever to
- * keep discovering that nothing had aged yet.
+ * The terminal/update-time index selects only expired rows. `cutoff` stays
+ * fixed while `cursor` continues a pass, as Collection cursors bind to the
+ * query range. One future row supplies the finished pass's next deadline.
  *
  * `notBefore` is the exact wall clock at which that answer can first change:
  * the earliest terminal-entry `updatedAt` the finished pass retained plus the
- * retention window. An empty pass parks until a Collection invalidation;
+ * retention window. An empty pass parks until a terminal-index invalidation;
  * failed retirement instead uses the existing recovery interval. No deadline
- * is invented for storage that contains nothing eligible to age.
+ * is invented for empty terminal history.
  */
 export type ConversationOutwardRetentionSweepState = Readonly<{
   cursor?: string;
+  cutoff?: number;
   notBefore?: number;
   earliestRetainedAt?: number;
 }>;
@@ -102,25 +101,42 @@ export type ConversationOutwardRetentionSweepState = Readonly<{
 export type ConversationOutwardDeliveryCycleOptions = Readonly<{
   context: BackgroundServiceContext;
   now?: () => number;
-  staleAttemptAfterMs?: number;
   deliveryCursor?: string;
   retentionSweep?: ConversationOutwardRetentionSweepState;
   createAttemptId?: () => string;
-  observeSession?: (sessionId: string) => Promise<void>;
-  /** Generation-local terminal reads, invalidated by binding/Session changes. */
-  unavailablePermissionBindings?: Set<string>;
+  /** Omitted for structural discovery; delivery-only wakes supply an empty list. */
+  bindingIds?: readonly string[];
+  /** Physical state rows that may represent bindings or their connections. */
+  changedStateRowIds?: readonly string[];
+  /** Defaults to true for direct cycle callers; false on transcript-only wakes. */
+  runDeleteFinalization?: boolean;
+  /** Defaults to true for direct cycle callers; false on transcript-only wakes. */
+  runDeliveryScan?: boolean;
+  observeSession?: (sessionId: string, bindingId: string, target?: SessionStatusTarget) => Promise<void>;
+  observeDiscussion?: (discussionId: string, bindingId: string) => void;
+  observePendingIngress?: (rowId: string) => void;
+  sessionStatus?: ReturnType<typeof createSessionStatusProjection>;
+  sessionActivity?: (sessionId: string) => 'active' | 'idle' | 'stopped' | undefined;
+  /** Activation-owned work; omitted by finite callers that await the whole cycle. */
+  scheduleWork?: (
+    key: readonly ['binding' | 'custody', string],
+    work: () => Promise<Pick<ConversationOutwardDeliveryCycleResult, 'nextWakeAt' | 'nextBindingIds' | 'hasPendingRetainedDeliveries'>>,
+    projectBinding: boolean,
+  ) => void;
 }>;
 
 export type ConversationOutwardDeliveryCycleResult = Readonly<{
   nextDeliveryCursor?: string;
   nextRetentionSweep?: ConversationOutwardRetentionSweepState;
   nextWakeAt?: number;
+  nextBindingIds?: readonly string[] | 'all';
+  hasPendingDeletes?: boolean;
+  hasPendingRetainedDeliveries?: boolean;
 }>;
 
 export type ConversationOutwardDeliverySupervisorOptions = Readonly<{
   clock?: Clock;
   reconciliationIntervalMs?: number;
-  staleAttemptAfterMs?: number;
   runCycle?: (
     input: ConversationOutwardDeliveryCycleOptions,
   ) => Promise<ConversationOutwardDeliveryCycleResult>;
@@ -130,37 +146,6 @@ export type ConversationOutwardDeliverySupervisor = Readonly<{
   run(context: BackgroundServiceContext): Promise<void>;
   dispose(): Promise<void>;
 }>;
-
-function defaultSleep(delayMs: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason ?? new Error('Outward delivery supervisor was cancelled.'));
-      return;
-    }
-    const timer = globalThis.setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, delayMs);
-    const onAbort = (): void => {
-      globalThis.clearTimeout(timer);
-      reject(signal.reason ?? new Error('Outward delivery supervisor was cancelled.'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-const DEFAULT_CLOCK: Clock = Object.freeze({
-  now: () => Date.now(),
-  sleep: defaultSleep,
-});
-
-function positiveDelay(value: number | undefined, fallback: number, label: string): number {
-  const resolved = value ?? fallback;
-  if (!Number.isSafeInteger(resolved) || resolved <= 0) {
-    throw new Error(`${label} must be a positive safe integer.`);
-  }
-  return resolved;
-}
 
 function earliestRetentionDeadlineAnchor(
   carried: number | undefined,
@@ -177,11 +162,13 @@ function earliestRetentionDeadlineAnchor(
  */
 function advanceRetentionSweep(input: Readonly<{
   scanned: Readonly<{ nextCursor?: string }>;
+  cutoff: number;
   earliestRetainedAt: number | undefined;
 }>): ConversationOutwardRetentionSweepState {
   if (input.scanned.nextCursor !== undefined) {
     return {
       cursor: input.scanned.nextCursor,
+      cutoff: input.cutoff,
       ...(input.earliestRetainedAt === undefined ? {} : { earliestRetainedAt: input.earliestRetainedAt }),
     };
   }
@@ -212,22 +199,12 @@ function bindingConnectionIdFromRow(value: JsonValue, rowId: string): string | u
   return typeof connectionId === 'string' ? connectionId : undefined;
 }
 
-function logOutwardDeliverySupervisorCycleFailure(
-  context: BackgroundServiceContext,
-  error: unknown,
-): void {
-  if (isInactiveSupervisorCollectionFailure(error)) return;
-  context.services.logger.warn('[Channels] outward delivery supervisor cycle failed', {
-    boundary: 'cycle',
-    ...(classifySupervisorFailure(error) ?? {}),
-  });
-}
-
 type OutwardDeliveryWorkFailureBoundary =
   | 'delete-finalization'
   | 'delivery-scan'
   | 'delivery-retention'
   | 'delivery-operation'
+  | 'automation-reply-receipt'
   | 'binding-discovery'
   | 'permission-mediation'
   | 'transcript-projection';
@@ -242,6 +219,7 @@ function logOutwardDeliverySupervisorWorkFailure(
     outcome?: Readonly<{ code: string; retryable: boolean; informational: boolean }>;
     attemptSettlement?: JsonRecord;
     skippedAssistantItem?: ConversationSessionProjectionSkippedAssistantItem;
+    failureCause?: ReturnType<typeof classifySupervisorFailure>;
   }>,
 ): void {
   // Cancellation cannot erase a provider result that already crossed the boundary.
@@ -261,6 +239,7 @@ function logOutwardDeliverySupervisorWorkFailure(
       ...(identifiers?.bindingId === undefined ? {} : { bindingId: identifiers.bindingId }),
       ...identifiers?.skippedAssistantItem,
       ...identifiers?.attemptSettlement,
+      ...(identifiers?.failureCause === undefined ? {} : { failureCause: identifiers.failureCause }),
     },
   );
 }
@@ -280,7 +259,9 @@ function logOutwardDeliverySupervisorDeliveryOutcome(
     : 'custody' in result ? result.custody.state : result.kind}`;
   logOutwardDeliverySupervisorWorkFailure(context, boundary, {
     ...identifiers,
+    failureCause: 'failureCause' in result ? result.failureCause : settlement?.failureCause,
     outcome: { code, retryable, informational: result.kind === 'retired'
+      || (result.kind === 'notAttempted' && result.reason === 'notDue')
       || (result.kind === 'settled' && result.custody.state === 'delivered') },
     ...(settlement === undefined || providerResult === undefined || !('custody' in result) ? {} : {
       attemptSettlement: {
@@ -291,8 +272,6 @@ function logOutwardDeliverySupervisorDeliveryOutcome(
         providerOperation: settlement.operation,
         providerResultKind: providerResult.kind,
         ...(providerResult.kind === 'notReady' ? { providerResultCode: providerResult.reason } : {}),
-        ...((providerResult.kind === 'notDelivered' || providerResult.kind === 'outcomeUnknown') && providerResult.code !== undefined
-          ? { providerResultCode: providerResult.code } : {}),
         ...(providerResult.kind === 'notDelivered' ? { providerRetry: providerResult.retry } : {}),
         ...(providerResult.kind === 'endpointArchived' ? { providerRecovery: providerResult.recovery } : {}),
         ...(result.custody.retryNotBefore === undefined ? {} : { retryNotBefore: result.custody.retryNotBefore }),
@@ -300,6 +279,25 @@ function logOutwardDeliverySupervisorDeliveryOutcome(
     }),
   });
   return true;
+}
+
+async function reportConfirmedAutomationReply(
+  context: BackgroundServiceContext,
+  record: ConversationOutwardDeliveryRecord,
+  result: ConversationOutwardDeliveryResult | ConversationOutwardDeliveryRecoveryResult,
+): Promise<void> {
+  const { source } = record.obligation;
+  const report = context.services.reportAutomationReplyDelivered;
+  if (!report || source.kind !== 'automationResult' || result.kind !== 'settled'
+    || result.custody.state !== 'delivered' || result.attemptSettlement?.providerResult.kind !== 'delivered') return;
+  try {
+    await report({ runId: source.automationRunId, handoffId: source.resultId });
+  } catch (error) {
+    // The provider confirmation is already durable. A status write cannot reopen delivery custody.
+    logOutwardDeliverySupervisorWorkFailure(context, 'automation-reply-receipt', {
+      connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId, error,
+    });
+  }
 }
 
 function defaultAttemptId(): string {
@@ -325,98 +323,33 @@ function matchesPermissionWaitMediationSource(
     || record.obligation.connectionId !== source.connectionId
     || record.obligation.bindingId !== source.bindingId
     || record.obligation.source.sessionId !== source.sessionId) return false;
-  const routeAuthority = record.obligation.routeAuthority;
-  return 'bindingAuthorityEpoch' in routeAuthority
-    && routeAuthority.connectionAuthorityEpoch === source.connectionAuthorityEpoch
-    && routeAuthority.bindingAuthorityEpoch === source.bindingAuthorityEpoch;
+  return true;
 }
 
 function isUnattemptedPermissionWait(record: ConversationOutwardDeliveryRecord): boolean {
   return record.custody.state === 'ready' && record.custody.attemptCount === 0;
 }
 
-/**
- * Session and Automation sources are not forgotten until their canonical
- * owners can prove the deterministic occurrence unreachable. Of the remaining
- * repeatable sources, a pending permission producer needs the same complete
- * current projection that mediation already reads during this wake before
- * retention can remove its terminal notification.
- *
- * A binding that is no longer current cannot recreate its former custody. A
- * current binding whose mediation read was unavailable or incomplete remains
- * fail-closed: absence from that partial view is not absence from the source.
- */
-function canPhysicallyForgetOutwardCustody(input: Readonly<{
-  record: ConversationOutwardDeliveryRecord;
-  currentBindingIds: ReadonlySet<string>;
-  mediationsByBindingId: ReadonlyMap<string, PermissionWaitMediationSnapshot>;
-  unreachableControlSourceIds: ReadonlySet<string>;
-}>): boolean {
-  const source = input.record.obligation.source;
-  // Session and Automation producers can revisit the same deterministic
-  // occurrence while their own frontier/handoff remains behind. Their
-  // content-free terminal custody is therefore the dedupe proof until those
-  // owners expose affirmative unreachability.
-  if (source.kind === 'sessionProjection' || source.kind === 'automationResult' || source.kind === 'conversationStart') return false;
-  // A control response is not a one-shot effect either: its identity is the
-  // durable ingress row that produced it, and that row stays addressable until
-  // ingress retention proves the occurrence past its replay horizon. Only that
-  // owner's own proof — the row's absence — may retire the dedupe evidence.
-  if (source.kind === 'controlResponse') {
-    return input.unreachableControlSourceIds.has(source.controlId);
-  }
-  const bindingId = input.record.obligation.bindingId;
-  if (bindingId === undefined) return false;
-  if (!input.currentBindingIds.has(bindingId)) return true;
-  const mediation = input.mediationsByBindingId.get(bindingId);
-  if (mediation === undefined || !matchesPermissionWaitMediationSource(input.record, mediation.source)) {
-    return false;
-  }
-  return !mediation.truncated
-    && !mediation.pendingRequestKeys.has(permissionWaitRequestIdentityKey(source));
-}
+type DiscoveredBindingStateRow = Readonly<{
+  bindingRow: NonNullable<ReturnType<typeof asChannelStateRow>>;
+  connectionRow: NonNullable<ReturnType<typeof asChannelStateRow>>;
+  connectionId: string;
+}>;
 
-/**
- * Reads the one affirmative unreachability proof a control response has: the
- * absence of the ingress census/obligation row whose id is its control id.
- * Ingress owns that row's replay horizon and physically forgets it only after
- * the occurrence can never be observed again, so this consults the existing
- * proof instead of introducing a second horizon. Only the ids this retention
- * page actually selected are read, and an unreadable row stays fail-closed.
- */
-async function readUnreachableControlSourceIds(input: Readonly<{
-  context: BackgroundServiceContext;
-  records: readonly ConversationOutwardDeliveryRecord[];
-}>): Promise<ReadonlySet<string>> {
-  const controlIds = new Set(input.records.flatMap((record) => (
-    record.obligation.source.kind === 'controlResponse'
-      ? [record.obligation.source.controlId]
-      : []
-  )));
-  const unreachable = new Set<string>();
-  if (controlIds.size === 0) return unreachable;
-  const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  for (const controlId of controlIds) {
-    if (input.context.signal.aborted) return new Set();
-    try {
-      const row = await collection.get(controlId, { signal: input.context.signal });
-      if (row === null) unreachable.add(controlId);
-    } catch {
-      // An unreadable ingress row is not an absent one; leave the logical
-      // tombstone in place and let the next wake re-decide.
-    }
-  }
-  return unreachable;
-}
-
-async function readCurrentBindingIds(context: BackgroundServiceContext): Promise<readonly string[]> {
+async function readCurrentBindings(
+  context: BackgroundServiceContext,
+  readCycleRouting?: () => Promise<PluginMachineExecutionRoutingV1 | null>,
+): Promise<Readonly<{
+  bindingIds: readonly string[];
+  discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow>;
+}>> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  const bindingIds: string[] = [];
-  // Select this runtime's work before expanding a connection into its bindings.
-  // Shared-Account changes can concern another Machine's whole binding set.
-  // This existing pass-local observation is discovery only: every effect still
-  // re-reads its connection and placement at the canonical final check.
-  const connectionCurrentness = new Map<string, boolean>();
+  const bindings: Array<{
+    bindingId: string;
+    connectionId: string;
+    bindingRow: NonNullable<ReturnType<typeof asChannelStateRow>>;
+  }> = [];
+  const connectionIds = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = await collection.query({
@@ -426,23 +359,73 @@ async function readCurrentBindingIds(context: BackgroundServiceContext): Promise
       limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(cursor === undefined ? {} : { cursor }),
     }, { signal: context.signal });
-    for (const row of page.rows) {
-      const bindingId = bindingIdFromRow(row.value, row.rowId);
-      const connectionId = bindingConnectionIdFromRow(row.value, row.rowId);
+    for (const stored of page.rows) {
+      const bindingRow = asChannelStateRow(stored);
+      if (bindingRow === undefined) continue;
+      const bindingId = bindingIdFromRow(bindingRow.value, bindingRow.rowId);
+      const connectionId = bindingConnectionIdFromRow(bindingRow.value, bindingRow.rowId);
       if (bindingId === undefined || connectionId === undefined) continue;
-      let current = connectionCurrentness.get(connectionId);
-      if (current === undefined) {
-        const row = asChannelStateRow(await collection.get(connectionId, { signal: context.signal }));
-        if (row === undefined) current = false;
-        else {
-          const connection = readConversationConnectionUpdateRow({ row, connectionId });
-          current = connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
-            && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin);
-        }
-        connectionCurrentness.set(connectionId, current);
-      }
-      if (current) bindingIds.push(bindingId);
+      bindings.push({ bindingId, connectionId, bindingRow });
+      connectionIds.add(connectionId);
     }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined && !context.signal.aborted);
+
+  // A batch has at most one row per exact prefix, within one Collection page.
+  // Each effect reads current placement at its own authority boundary.
+  const placedConnections = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>>>();
+  const candidates = [...connectionIds];
+  const cycleRouting = candidates.length > 0 && readCycleRouting !== undefined
+    ? await readCycleRouting()
+    : undefined;
+  for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+    const page = await collection.query({
+      index: CHANNEL_STATE_INDEX_ID.byKind,
+      prefixes: candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)
+        .map(connectionId => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
+      order: 'asc',
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+    }, { signal: context.signal });
+    for (const stored of page.rows) {
+      const row = asChannelStateRow(stored);
+      if (row === undefined) continue;
+      const connection = readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
+      if (connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
+        && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin, cycleRouting)) {
+        placedConnections.set(row.rowId, row);
+      }
+    }
+  }
+  const bindingIds: string[] = [];
+  const discoveredRows = new Map<string, DiscoveredBindingStateRow>();
+  for (const { bindingId, connectionId, bindingRow } of bindings) {
+    const connectionRow = placedConnections.get(connectionId);
+    if (connectionRow === undefined) continue;
+    bindingIds.push(bindingId);
+    discoveredRows.set(bindingId, { bindingRow, connectionRow, connectionId });
+  }
+  return { bindingIds, discoveredRows };
+}
+
+async function readBindingsForChangedStateRows(
+  context: BackgroundServiceContext,
+  rowIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  // Deleted rows still need exact binding cleanup. The relation index
+  // finds bindings affected by changes to their connection.
+  const bindingIds = new Set(rowIds);
+  const prefixes = rowIds.map(rowId => [rowId, CHANNEL_STATE_RECORD_KIND.binding]);
+  let cursor: string | undefined;
+  do {
+    const page = await collection.query({
+      index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+      prefixes,
+      order: 'asc',
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      ...(cursor === undefined ? {} : { cursor }),
+    }, { signal: context.signal });
+    for (const row of page.rows) bindingIds.add(row.rowId);
     cursor = page.nextCursor;
   } while (cursor !== undefined && !context.signal.aborted);
   return bindingIds;
@@ -457,22 +440,20 @@ export async function runConversationOutwardDeliveryCycle(
   input: ConversationOutwardDeliveryCycleOptions,
 ): Promise<ConversationOutwardDeliveryCycleResult> {
   const now = input.now ?? Date.now;
-  const staleAttemptAfterMs = positiveDelay(
-    input.staleAttemptAfterMs,
-    STALE_ATTEMPT_AFTER_MS,
-    'Outward delivery stale-attempt interval',
-  );
   const createAttemptId = input.createAttemptId ?? defaultAttemptId;
   const { context } = input;
   if (context.signal.aborted) return {};
   let nextWakeAt: number | undefined;
+  const nextBindingIds = new Set<string>();
+  let bindingDiscoveryFailed = false;
+  let hasPendingDeletes = false;
+  let hasPendingRetainedDeliveries = false;
   const noteDeadline = (at: number | undefined) => {
     if (at !== undefined) nextWakeAt = Math.min(nextWakeAt ?? Infinity, at);
   };
   const noteCustody = (custody: ConversationDeliveryCustody) => {
     if (hasPendingConversationThreadBinding(custody)) noteDeadline(now());
     if (custody.state === 'retryDue') noteDeadline(custody.retryNotBefore ?? now());
-    if (custody.state === 'attempting' && custody.startedAt !== undefined) noteDeadline(custody.startedAt + staleAttemptAfterMs);
   };
   // Retained redrive and first projection share the same recovery decision.
   // A failed pre-custody read has no durable row to wake it later.
@@ -486,18 +467,36 @@ export async function runConversationOutwardDeliveryCycle(
     return 'custody' in result && result.custody.state === 'retryDue';
   };
   const workFailed = (boundary: OutwardDeliveryWorkFailureBoundary, detail: Parameters<typeof logOutwardDeliverySupervisorWorkFailure>[2] = {}) => {
+    if (detail.bindingId !== undefined) nextBindingIds.add(detail.bindingId);
     noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
     logOutwardDeliverySupervisorWorkFailure(context, boundary, detail);
   };
   const stateCollection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const deliveriesCollection = requireChannelsAccountStorage(context).collection(CHANNEL_DELIVERIES_COLLECTION);
-  try {
-    // Delete custody is settled before generic redrive so a retained ready row
-    // cannot race into a provider effect after connection authority is gone.
-    await finalizeConversationConnectionDeletesForInvocation(context);
-  } catch (error) {
-    // The retained finalizing row remains the recovery source for the next wake.
-    workFailed('delete-finalization', { error });
+  // Lazily resolve this daemon invocation's own execution routing once for the
+  // duration of this cycle; never retained across wakes.
+  let cycleRoutingPromise: Promise<PluginMachineExecutionRoutingV1 | null> | undefined;
+  const readCycleRouting = (): Promise<PluginMachineExecutionRoutingV1 | null> => {
+    if (cycleRoutingPromise === undefined) {
+      cycleRoutingPromise = Promise.resolve(
+        context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null,
+      ).then((routing) => routing ?? null);
+    }
+    return cycleRoutingPromise;
+  };
+  if (input.runDeleteFinalization !== false) {
+    try {
+      // Delete custody is settled before generic redrive so a retained ready row
+      // cannot race into a provider effect after connection authority is gone.
+      if (await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress, readCycleRouting)) {
+        hasPendingDeletes = true;
+        noteDeadline(now());
+      }
+    } catch (error) {
+      // The retained finalizing row remains the recovery source for the next wake.
+      hasPendingDeletes = true;
+      workFailed('delete-finalization', { error });
+    }
   }
   if (context.signal.aborted) return {};
   const deliveryStore = createConversationOutwardDeliveryCollectionStore({
@@ -511,10 +510,49 @@ export async function runConversationOutwardDeliveryCycle(
     signal: context.signal,
   });
 
+  const prefetchedRetainedConnections = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>> | null>();
+  const batchPrefetchConnections = async (connectionIds: ReadonlySet<string>): Promise<Map<string, NonNullable<ReturnType<typeof asChannelStateRow>> | null>> => {
+    const result = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>> | null>();
+    const ids = [...connectionIds];
+    if (ids.length === 0) return result;
+    if (ids.length === 1) {
+      const onlyId = ids[0]!;
+      const row = asChannelStateRow(await stateCollection.get(onlyId, { signal: context.signal })) ?? null;
+      result.set(onlyId, row);
+      return result;
+    }
+    for (let start = 0; start < ids.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      const chunk = ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+      const page = await stateCollection.query({
+        index: CHANNEL_STATE_INDEX_ID.byKind,
+        prefixes: chunk.map(connectionId => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
+        order: 'asc',
+        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      }, { signal: context.signal });
+      for (const stored of page.rows) {
+        const row = asChannelStateRow(stored);
+        if (row !== undefined) result.set(row.rowId, row);
+      }
+      for (const id of chunk) {
+        if (!result.has(id)) result.set(id, null);
+      }
+    }
+    return result;
+  };
+
   const redriveRetainedDelivery = async (
     record: ConversationOutwardDeliveryRecord,
   ): Promise<void> => {
-    if (!await isConversationConnectionPlacedForInvocation(context, record.obligation.connectionId)) return;
+    const prefetched = prefetchedRetainedConnections.has(record.obligation.connectionId)
+      ? prefetchedRetainedConnections.get(record.obligation.connectionId)
+      : undefined;
+    if (prefetched === null) return;
+    if (!await isConversationConnectionPlacedForInvocation(
+      context,
+      record.obligation.connectionId,
+      prefetched,
+      await readCycleRouting(),
+    )) return;
     if (hasPendingConversationThreadBinding(record.custody)) {
       if (!await finishStartedConversationBinding({ record, store: deliveryStore, context })) {
         noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
@@ -528,19 +566,17 @@ export async function runConversationOutwardDeliveryCycle(
         actions: context.services.actions,
         store: deliveryStore,
         record,
-        recoveryAttemptId: createAttemptId(),
-        staleAfterMs: staleAttemptAfterMs,
         now,
         signal: context.signal,
       });
       if ('custody' in result) noteCustody(result.custody);
-      if (result.kind === 'notAttempted' && result.reason === 'attemptStillCurrent') noteCustody(record.custody);
       const recoveryPending = result.kind === 'settlementPending' || (result.kind === 'notAttempted' && result.reason === 'custodyUnavailable');
       if (recoveryPending) noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
       const retryable = recoveryPending || ('custody' in result && result.custody.state === 'retryDue');
       logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
         connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,
       }, result, retryable);
+      await reportConfirmedAutomationReply(context, record, result);
       return;
     }
     const result = await redriveConversationOutwardDeliveryThroughProviderAction({
@@ -557,87 +593,171 @@ export async function runConversationOutwardDeliveryCycle(
     logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
       connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,
     }, result, retryable);
+    await reportConfirmedAutomationReply(context, record, result);
   };
 
   let nextDeliveryCursor = input.deliveryCursor;
   let nextRetentionSweep = input.retentionSweep;
+  const takeSchedulingResult = () => {
+    const result = {
+      ...(bindingDiscoveryFailed ? { nextBindingIds: 'all' as const }
+        : nextBindingIds.size === 0 ? {} : { nextBindingIds: [...nextBindingIds] }),
+      ...(nextWakeAt === undefined ? {} : { nextWakeAt }),
+      ...(hasPendingRetainedDeliveries ? { hasPendingRetainedDeliveries: true } : {}),
+    };
+    if (input.scheduleWork !== undefined) {
+      // Settled work and the scan each transfer their accumulated wake facts
+      // once. Late binding completions cannot overwrite the scan's cursors.
+      bindingDiscoveryFailed = false;
+      nextBindingIds.clear();
+      nextWakeAt = undefined;
+    }
+    return result;
+  };
   const cycleResult = (): ConversationOutwardDeliveryCycleResult => ({
-    ...(nextWakeAt === undefined ? {} : { nextWakeAt }),
+    ...takeSchedulingResult(),
     ...(nextDeliveryCursor === undefined ? {} : { nextDeliveryCursor }),
     ...(nextRetentionSweep === undefined ? {} : { nextRetentionSweep }),
+    ...(hasPendingDeletes ? { hasPendingDeletes: true } : {}),
+    ...(hasPendingRetainedDeliveries ? { hasPendingRetainedDeliveries: true } : {}),
   });
-  const retainedPermissionWaits: ConversationOutwardDeliveryRecord[] = [];
-  try {
-    const scanned = await scanner.scan({
-      now: now(),
-      limit: MAX_DELIVERIES_PER_WAKE,
-      ...(input.deliveryCursor === undefined ? {} : { cursor: input.deliveryCursor }),
-    });
-    if (scanned.kind === 'unavailable') {
-      if (scanned.reason !== 'cancelled') {
-        workFailed('delivery-scan');
-      }
-    } else {
-      nextDeliveryCursor = scanned.nextCursor;
-      noteDeadline(scanned.nextRetryAt);
-      for (const record of scanned.records) {
-        if (context.signal.aborted) return cycleResult();
-        if (record.obligation.source.kind === 'permissionWait') {
-          // A permission-wait can be redriven only after the generic Permission
-          // owner confirms its exact source tuple on this wake.
-          retainedPermissionWaits.push(record);
-          continue;
-        }
-        try {
-          await redriveRetainedDelivery(record);
-        } catch (error) {
-          // The durable row stays eligible for a later wake. A failed owner
-          // operation never authorizes a synthetic resend or cursor advance.
-          workFailed('delivery-operation', {
-            error,
-            connectionId: record.obligation.connectionId,
-            ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }),
-          });
-        }
-      }
+  const retainedPermissionWaits = new Map<string, Map<string, ConversationOutwardDeliveryRecord>>();
+  const retainedDeliveriesByBindingId = new Map<string, ConversationOutwardDeliveryRecord[]>();
+  const unboundRetainedDeliveries: ConversationOutwardDeliveryRecord[] = [];
+  const recoverRetainedDelivery = async (record: ConversationOutwardDeliveryRecord): Promise<void> => {
+    if (context.signal.aborted) return;
+    try {
+      await redriveRetainedDelivery(record);
+    } catch (error) {
+      // The durable row stays eligible for a later wake. A failed owner
+      // operation never authorizes a synthetic resend or cursor advance.
+      workFailed('delivery-operation', {
+        error,
+        connectionId: record.obligation.connectionId,
+        ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }),
+      });
     }
-  } catch (error) {
-    // Storage/action availability is re-evaluated next wake from durable rows.
-    workFailed('delivery-scan', { error });
+  };
+  if (input.runDeliveryScan !== false) {
+    try {
+      const scanned = await scanner.scan({
+        now: now(),
+        limit: MAX_DELIVERIES_PER_WAKE,
+        ...(input.deliveryCursor === undefined ? {} : { cursor: input.deliveryCursor }),
+      });
+      if (scanned.kind === 'unavailable') {
+        if (scanned.reason !== 'cancelled') {
+          workFailed('delivery-scan');
+        }
+      } else {
+        nextDeliveryCursor = scanned.nextCursor;
+        noteDeadline(scanned.nextRetryAt);
+        if (scanned.nextRetryAt !== undefined || scanned.nextCursor !== undefined) {
+          hasPendingRetainedDeliveries = true;
+        }
+        const retainedConnectionIds = new Set<string>();
+        for (const record of scanned.records) {
+          if (context.signal.aborted) return cycleResult();
+          retainedConnectionIds.add(record.obligation.connectionId);
+          if (record.obligation.source.kind === 'permissionWait') {
+            // A permission-wait can be redriven only after the generic Permission
+            // owner confirms its exact source tuple on this wake.
+            const bindingId = record.obligation.bindingId;
+            if (bindingId !== undefined) {
+              const records = retainedPermissionWaits.get(bindingId) ?? new Map<string, ConversationOutwardDeliveryRecord>();
+              records.set(record.custodyId, record);
+              retainedPermissionWaits.set(bindingId, records);
+            }
+            continue;
+          }
+          const bindingId = record.obligation.bindingId;
+          if (bindingId === undefined) {
+            unboundRetainedDeliveries.push(record);
+          } else {
+            const records = retainedDeliveriesByBindingId.get(bindingId) ?? [];
+            records.push(record);
+            retainedDeliveriesByBindingId.set(bindingId, records);
+          }
+        }
+        if (retainedConnectionIds.size >= 2) {
+          const fetched = await batchPrefetchConnections(retainedConnectionIds);
+          for (const [id, row] of fetched) prefetchedRetainedConnections.set(id, row);
+        }
+      }
+    } catch (error) {
+      // Storage/action availability is re-evaluated next wake from durable rows.
+      workFailed('delivery-scan', { error });
+    }
   }
 
   if (context.signal.aborted) return cycleResult();
 
   let bindingIds: readonly string[];
+  let discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow> = new Map();
   try {
-    bindingIds = await readCurrentBindingIds(context);
+    if (input.bindingIds !== undefined) {
+      bindingIds = input.bindingIds;
+    } else {
+      const discovered = await readCurrentBindings(context, readCycleRouting);
+      bindingIds = discovered.bindingIds;
+      discoveredRows = discovered.discoveredRows;
+    }
+    if (input.changedStateRowIds?.length) {
+      const affected = await readBindingsForChangedStateRows(context, input.changedStateRowIds);
+      bindingIds = [...new Set([...bindingIds, ...affected])];
+    }
   } catch (error) {
+    bindingDiscoveryFailed = true;
     workFailed('binding-discovery', { error });
-    return cycleResult();
+    bindingIds = [];
   }
 
   const permissionMediationsByBindingId = new Map<string, PermissionWaitMediationSnapshot>();
-  for (const bindingId of bindingIds) {
-    if (context.signal.aborted) break;
+  const statusTargets = new Map<string, { target: SessionStatusTarget; waitingForApproval: boolean }>();
+  const admittedBindings = new Map<string, Readonly<{
+    bindingRow: ReturnType<typeof asChannelStateRow>;
+    connectionId: string;
+  }>>();
+  const mediateBinding = async (bindingId: string): Promise<void> => {
+    if (context.signal.aborted) return;
+    const discovered = discoveredRows.get(bindingId);
     const source = await readConversationPermissionWaitMediationSource({
       stateCollection,
       bindingId,
       signal: context.signal,
+      ...(discovered === undefined ? {} : {
+        admittedBindingRow: discovered.bindingRow as never,
+        admittedConnectionRow: discovered.connectionRow as never,
+      }),
     });
-    if (source.kind === 'notEligible') continue;
+    if (source.kind === 'notEligible') return;
     if (source.kind === 'unavailable') {
-      if (source.reason !== 'cancelled') {
+      if (source.reason === 'bindingUnavailable') {
+        logOutwardDeliverySupervisorWorkFailure(context, 'permission-mediation', {
+          bindingId, outcome: { code: 'channels_binding_target_unavailable', retryable: false, informational: false },
+        });
+      } else if (source.reason !== 'cancelled') {
         workFailed('permission-mediation', { bindingId });
       }
-      continue;
+      return;
     }
-    if (!await isConversationConnectionPlacedForInvocation(context, source.source.connectionId)) continue;
+    if (discovered === undefined && !await isConversationConnectionPlacedForInvocation(
+      context,
+      source.source.connectionId,
+      source.connectionRow as never,
+      await readCycleRouting(),
+    )) return;
+    if (source.bindingRow !== undefined) {
+      admittedBindings.set(bindingId, {
+        bindingRow: asChannelStateRow(source.bindingRow),
+        connectionId: source.source.connectionId,
+      });
+    }
     try {
-      await input.observeSession?.(source.source.sessionId);
+      await input.observeSession?.(source.source.sessionId, bindingId, source);
     } catch (error) {
       workFailed('transcript-projection', { error, bindingId });
     }
-    if (input.unavailablePermissionBindings?.has(bindingId)) continue;
     let pending: ConversationPendingPermissionProjection;
     try {
       // The complete projection, not its first bounded page: a permission wait
@@ -653,21 +773,14 @@ export async function runConversationOutwardDeliveryCycle(
         signal: context.signal,
       });
     } catch (error) {
-      if (!context.signal.aborted) {
-        const failure = classifySupervisorFailure(error);
-        if (failure?.code === 'ownerMachineUnavailable' && !failure.retryable) {
-          // No exact live Session owner can answer. Keep custody and its
-          // existing Session watch; a delivery deadline cannot change this
-          // fact. Binding or Session invalidation admits the next read.
-          input.unavailablePermissionBindings?.add(bindingId);
-          logOutwardDeliverySupervisorWorkFailure(context, 'permission-mediation', { error, bindingId });
-        } else {
-          workFailed('permission-mediation', { error, bindingId });
-        }
-      }
-      continue;
+      if (retainedPermissionWaits.get(bindingId)?.size) hasPendingRetainedDeliveries = true;
+      if (!context.signal.aborted) workFailed('permission-mediation', { error, bindingId });
+      return;
     }
     const pendingRequestKeys = new Set<string>();
+    if (!pending.truncated || pending.requests.some(request => request.kind !== 'user_action')) statusTargets.set(bindingId, {
+      target: source, waitingForApproval: pending.requests.some(request => request.kind !== 'user_action'),
+    });
     for (const request of pending.requests) {
       if (context.signal.aborted) break;
       // AskUserQuestion is a canonical user action, not a permission grant.
@@ -689,101 +802,175 @@ export async function runConversationOutwardDeliveryCycle(
         && !context.signal.aborted) {
         workFailed('permission-mediation', { bindingId });
       }
-      if (accepted.kind === 'accepted' && accepted.custody.state === 'ready') noteDeadline(now());
+      if (accepted.kind === 'accepted' && !isConversationDeliveryAutomaticTerminal(accepted.custody)) {
+        // Admission already supplied the exact durable record. Send through
+        // the canonical claim/currentness owner now, before transcript
+        // publication or another binding's unavailable Session can delay it.
+        retainedPermissionWaits.get(bindingId)?.delete(accepted.custodyId);
+        try {
+          await redriveRetainedDelivery(accepted.record);
+        } catch (error) {
+          workFailed('delivery-operation', { error, bindingId, connectionId: source.source.connectionId });
+        }
+      }
+    }
+    // Only the canonical reader's complete projection proves absence. Positive
+    // requests above remain usable even when another page is unavailable.
+    if (pending.truncated) {
+      if (retainedPermissionWaits.get(bindingId)?.size) hasPendingRetainedDeliveries = true;
+      return;
     }
     permissionMediationsByBindingId.set(bindingId, {
       source: source.source,
       pendingRequestKeys,
-      truncated: pending.truncated,
     });
-  }
-
-  const currentBindingIds = new Set(bindingIds);
-  for (const record of retainedPermissionWaits) {
-    if (context.signal.aborted) break;
-    const bindingId = record.obligation.bindingId;
-    const mediation = bindingId === undefined
-      ? undefined
-      : permissionMediationsByBindingId.get(bindingId);
-    if (mediation === undefined || !matchesPermissionWaitMediationSource(record, mediation.source)) {
-      continue;
-    }
-    const source = record.obligation.source;
-    if (source.kind !== 'permissionWait') continue;
-    const stillPending = mediation.pendingRequestKeys.has(permissionWaitRequestIdentityKey(source));
-    if (stillPending) {
+  };
+  const recoverBindingPermissionWaits = async (bindingId: string): Promise<void> => {
+    for (const record of retainedPermissionWaits.get(bindingId)?.values() ?? []) {
+      if (context.signal.aborted) break;
+      const mediation = permissionMediationsByBindingId.get(bindingId);
+      if (mediation === undefined || !matchesPermissionWaitMediationSource(record, mediation.source)) {
+        continue;
+      }
+      const source = record.obligation.source;
+      if (source.kind !== 'permissionWait') continue;
+      const stillPending = mediation.pendingRequestKeys.has(permissionWaitRequestIdentityKey(source));
+      if (stillPending) {
+        // A changed summary can conflict with frozen admission content. The
+        // exact positive request still authorizes recovery of its original
+        // custody; records already driven above were removed from this map.
+        try {
+          await redriveRetainedDelivery(record);
+        } catch (error) {
+          workFailed('delivery-operation', { error, connectionId: record.obligation.connectionId,
+            ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }) });
+        }
+        continue;
+      }
+      // Snapshot admission already proved a complete exact-source read. Attempted
+      // or ambiguous effects retain their ordinary custody truth.
+      if (!isUnattemptedPermissionWait(record)
+        || !await isConversationConnectionPlacedForInvocation(
+          context,
+          record.obligation.connectionId,
+          prefetchedRetainedConnections.get(record.obligation.connectionId) ?? undefined,
+          await readCycleRouting(),
+        )) continue;
       try {
-        await redriveRetainedDelivery(record);
+        const result = await redriveConversationOutwardDelivery({
+          store: deliveryStore,
+          record,
+          attemptId: createAttemptId(),
+          now,
+          signal: context.signal,
+          authority: {
+            async checkCurrentness() {
+              return { kind: 'suppressed', reason: 'permissionNoLongerPending' };
+            },
+          },
+          deliver: async () => {
+            throw new Error('A non-pending permission wait must not reach provider delivery.');
+          },
+        });
+        logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
+          connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,
+        }, result, noteDeliveryResult(result));
       } catch (error) {
-        workFailed('delivery-operation', {
+        workFailed('permission-mediation', {
           error,
           connectionId: record.obligation.connectionId,
           ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }),
         });
       }
-      continue;
     }
-    // A truncated source list cannot prove absence. Only an untouched custody
-    // row can be suppressed after a complete exact-source negative read;
-    // attempted or ambiguous effects retain their ordinary custody truth.
-    if (mediation.truncated || !isUnattemptedPermissionWait(record)
-      || !await isConversationConnectionPlacedForInvocation(context, record.obligation.connectionId)) continue;
-    try {
-      const result = await redriveConversationOutwardDelivery({
-        store: deliveryStore,
-        record,
-        attemptId: createAttemptId(),
-        now,
-        signal: context.signal,
-        authority: {
-          async checkCurrentness() {
-            return { kind: 'suppressed', reason: 'permissionNoLongerPending' };
-          },
-        },
-        deliver: async () => {
-          throw new Error('A non-pending permission wait must not reach provider delivery.');
-        },
-      });
-      logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
-        connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,
-      }, result, noteDeliveryResult(result));
-    } catch (error) {
-      workFailed('permission-mediation', {
-        error,
-        connectionId: record.obligation.connectionId,
-        ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }),
-      });
-    }
-  }
+  };
 
   if (context.signal.aborted) return cycleResult();
   const projectionStore = createConversationSessionProjectionCollectionStore({
     stateCollection,
     signal: context.signal,
   });
-  for (const bindingId of bindingIds) {
-    if (context.signal.aborted) break;
+  const projectBinding = async (bindingId: string): Promise<void> => {
+    if (context.signal.aborted) return;
     let observedDeliveryOutcome = false;
     try {
-      const bindingRow = await stateCollection.get(bindingId, { signal: context.signal });
-      const connectionId = bindingRow === null ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId);
-      if (connectionId === undefined || !await isConversationConnectionPlacedForInvocation(context, connectionId)) continue;
-      const projected = await projectConversationSessionTranscriptPage({
+      const admitted = admittedBindings.get(bindingId) ?? discoveredRows.get(bindingId);
+      const bindingRow = admitted?.bindingRow ?? asChannelStateRow(await stateCollection.get(bindingId, { signal: context.signal }));
+      const connectionId = admitted?.connectionId ?? (bindingRow === undefined ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId));
+      if (bindingRow === undefined || connectionId === undefined
+        || (admitted === undefined && !await isConversationConnectionPlacedForInvocation(context, connectionId, undefined, await readCycleRouting()))) return;
+      const batchConnectionsById = new Map<string, Readonly<{
+        placed: boolean;
+        row: Awaited<ReturnType<typeof stateCollection.get>>;
+      }>>();
+      const deliverProjection = async (projection: Pick<Parameters<typeof deliverConversationSessionProjectionOutwardDelivery>[0],
+        'binding' | 'frontierRowRevision' | 'source' | 'content' | 'replyContext'>): Promise<ConversationOutwardDeliveryResult> => {
+        // A content read can outlive placement changes. Both projection kinds
+        // enter the same custody claim after this natural-boundary check, and
+        // pass the just-read connection row so route currentness does not
+        // re-read it a millisecond later. Within a single page delivery batch,
+        // each distinct connection is read once.
+        let batchConnection = batchConnectionsById.get(projection.binding.connectionId);
+        if (batchConnection === undefined) {
+          const freshConnectionRow = await stateCollection.get(projection.binding.connectionId, { signal: context.signal });
+          const placed = freshConnectionRow !== null
+            && await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId, freshConnectionRow, await readCycleRouting());
+          batchConnection = { placed, row: freshConnectionRow };
+          batchConnectionsById.set(projection.binding.connectionId, batchConnection);
+        }
+        if (!batchConnection.placed) {
+          return { kind: 'notAttempted', reason: 'connectionUnavailable' };
+        }
+        const result = await deliverConversationSessionProjectionOutwardDelivery({ stateCollection,
+          targetedContributions: context.services.targetedContributions, actions: context.services.actions,
+          store: deliveryStore, ...projection, admittedConnectionRow: batchConnection.row as never,
+          attemptId: createAttemptId(), now, signal: context.signal });
+        const retryable = noteDeliveryResult(result);
+        observedDeliveryOutcome = logOutwardDeliverySupervisorDeliveryOutcome(context,
+          'transcript-projection', { bindingId }, result, retryable) || observedDeliveryOutcome;
+        return result;
+      };
+      const target = isJsonRecord(bindingRow.value) && isJsonRecord(bindingRow.value.payload)
+        ? bindingRow.value.payload.target : undefined;
+      const projected = target !== undefined && isJsonRecord(target) && target.kind === 'discussion'
+        ? await projectConversationDiscussionPage({
+          actions: context.services.actions, stateCollection,
+          bindingRow, bindingId, signal: context.signal, now,
+          observeDiscussion: input.observeDiscussion,
+          deliver: deliverProjection,
+        })
+        : await projectConversationSessionTranscriptPage({
         actions: context.services.actions,
         store: projectionStore,
         bindingId,
+        bindingRow,
         signal: context.signal,
         now,
+        onAcceptedInput: async ({ localId }) => {
+          const status = statusTargets.get(bindingId);
+          if (status) await input.sessionStatus?.accepted(status.target, localId);
+        },
+        onEmptyReply: ({ binding, frontierRowRevision, ...witness }) => continueConversationAfterEmptyReply({
+          ...witness, context, stateCollection, bindingId, connectionId: binding.connectionId, sessionId: binding.target.sessionId,
+          isCurrent: async () => {
+            const [projection, row] = await Promise.all([
+              projectionStore.read({ bindingId, signal: context.signal }),
+              stateCollection.get(binding.connectionId, { signal: context.signal }),
+            ]);
+            const connectionRow = asChannelStateRow(row);
+            if (projection.kind !== 'ready' || projection.binding.revision !== binding.revision
+              || projection.frontierRowRevision !== frontierRowRevision || !connectionRow) return false;
+            const connection = readConversationConnectionUpdateRow({ row: connectionRow, connectionId: binding.connectionId });
+            return witness.sourceRevisionOrEpoch === `${connection.lifecycle.authorityEpoch}:${projection.binding.authorityEpoch}`
+              && connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
+              && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin);
+          },
+        }),
         onSkippedAssistantItem: skippedAssistantItem => logOutwardDeliverySupervisorWorkFailure(context, 'transcript-projection', {
           bindingId, skippedAssistantItem,
           outcome: { code: 'channels_projection_repliesOnlyInputNotConsumed', retryable: false, informational: true },
         }),
-        deliver: async ({ binding, item, source }) => {
-          // Transcript reads can outlive a placement change. Recheck before
-          // this callback can materialize or claim the final's custody.
-          if (!await isConversationConnectionPlacedForInvocation(context, binding.connectionId)) {
-            return { kind: 'notAttempted', reason: 'connectionUnavailable' };
-          }
+        deliver: async ({ binding, frontierRowRevision, item, source }) => {
           const relations = await readConversationSessionInputReplyRelations({
             stateCollection, bindingId: binding.bindingId, connectionId: binding.connectionId,
             sessionId: source.sessionId, signal: context.signal,
@@ -793,35 +980,40 @@ export async function runConversationOutwardDeliveryCycle(
               : [],
           });
           const replyContext = relations.at(-1)?.replyContext;
-          const result = await deliverConversationSessionProjectionOutwardDelivery({
-            stateCollection,
-            targetedContributions: context.services.targetedContributions,
-            actions: context.services.actions,
-            store: deliveryStore,
+          const result = await deliverProjection({
             binding,
+            frontierRowRevision,
             source,
             content: item.text,
             ...(replyContext === undefined ? {} : { replyContext }),
-            attemptId: createAttemptId(),
-            now,
-            signal: context.signal,
           });
-          const retryable = noteDeliveryResult(result);
-          observedDeliveryOutcome = logOutwardDeliverySupervisorDeliveryOutcome(context,
-            'transcript-projection', { bindingId }, result, retryable) || observedDeliveryOutcome;
           if (result.kind === 'retired' || ((result.kind === 'settled' || result.kind === 'suppressed')
             && isConversationDeliveryAutomaticTerminal(result.custody))) {
             await markConversationSessionInputRepliesProjected({ stateCollection, relations, seq: item.seq, signal: context.signal });
+            const status = statusTargets.get(bindingId);
+            if (status && item.kind === 'assistantText'
+              && item.consumedInputs.some(({ origin }) => hasConversationInputOriginFromBinding(origin, binding.bindingId))
+              && input.sessionActivity?.(status.target.source.sessionId) !== 'active') {
+              await input.sessionStatus?.finished(status.target);
+            }
           }
           return result;
         },
       });
-      if (projected.kind === 'advanced' && projected.hasMore) noteDeadline(now());
+      const status = statusTargets.get(bindingId);
+      if (status) await input.sessionStatus?.activity(status.target,
+        input.sessionActivity?.(status.target.source.sessionId), status.waitingForApproval);
+      if (projected.kind === 'advanced' && projected.hasMore) {
+        nextBindingIds.add(bindingId);
+        noteDeadline(now());
+      }
       // Publication can recover without another transcript invalidation.
       // Re-read the preserved frontier on the existing recovery cadence.
       if (projected.kind === 'blocked' && projected.reason === 'publicationBarrier') {
+        nextBindingIds.add(bindingId);
         noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
       }
+      if (projected.kind === 'blocked' && projected.reason === 'deliveryPending') nextBindingIds.add(bindingId);
       // Typed outcomes used to disappear here, leaving no way to distinguish
       // a parked frontier, a deferred Action and a page with no eligible reply.
       // Emit one content-free result through the same work record as thrown
@@ -830,26 +1022,58 @@ export async function runConversationOutwardDeliveryCycle(
         && !((projected.kind === 'advanced' || projected.kind === 'idle') && projected.deliveredItemCount > 0)
         && !(observedDeliveryOutcome && projected.kind === 'blocked' && projected.reason === 'deliveryPending')) {
         const retryable = projected.kind === 'blocked'
-          || (projected.kind === 'unavailable' && projected.reason === 'frontierUnavailable');
+          || (projected.kind === 'unavailable' && (projected.reason === 'frontierUnavailable' || projected.retryable === true));
         const informational = projected.kind === 'advanced' || projected.kind === 'idle';
-        const code = `channels_projection_${'reason' in projected ? projected.reason : projected.kind}`;
+        const code = (projected.kind === 'unavailable' ? projected.actionErrorCode : undefined)
+          ?? `channels_projection_${'reason' in projected ? projected.reason : projected.kind}`;
         if (projected.kind === 'unavailable' && retryable) {
+          nextBindingIds.add(bindingId);
           noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
         }
         logOutwardDeliverySupervisorWorkFailure(context, 'transcript-projection', {
           bindingId, outcome: { code, retryable, informational },
         });
+        if (projected.kind === 'blocked' && retryable) nextBindingIds.add(bindingId);
       }
     } catch (error) {
       // Projection never receives a local replacement owner; its unchanged
       // frontier causes the canonical page to be re-read on the next wake.
       workFailed('transcript-projection', { error, bindingId });
     }
-  }
+  };
+
+  // Retained delivery, permission recovery and transcript stay ordered within
+  // each binding. An unrelated Session or provider cannot hold its replies.
+  const projectionBindingIds = new Set(bindingIds);
+  const mediationBindingIds = new Set([...projectionBindingIds, ...retainedPermissionWaits.keys()]);
+  const workBindingIds = new Set([...mediationBindingIds, ...retainedDeliveriesByBindingId.keys()]);
+  const work = [
+    ...[...workBindingIds].map(bindingId => ({ key: ['binding', bindingId] as const, run: async () => {
+      for (const record of retainedDeliveriesByBindingId.get(bindingId) ?? []) {
+        await recoverRetainedDelivery(record);
+      }
+      if (mediationBindingIds.has(bindingId)) {
+        try {
+          await mediateBinding(bindingId);
+          await recoverBindingPermissionWaits(bindingId);
+        } catch (error) {
+          workFailed('permission-mediation', { error, bindingId });
+        }
+      }
+      if (projectionBindingIds.has(bindingId)) await projectBinding(bindingId);
+    } })),
+    ...unboundRetainedDeliveries.map(record => ({ key: ['custody', record.custodyId] as const,
+      run: () => recoverRetainedDelivery(record) })),
+  ];
+  if (input.scheduleWork === undefined) await Promise.all(work.map(item => item.run()));
+  else for (const item of work) input.scheduleWork(item.key, async () => {
+    await item.run();
+    return takeSchedulingResult();
+  }, item.key[0] === 'binding' && projectionBindingIds.has(item.key[1]));
 
   if (context.signal.aborted) return cycleResult();
 
-  // Coarse retention runs last in the wake, behind every live obligation.
+  // Coarse retention follows admission of live work, without holding its delivery.
   // Redrive, permission-wait mediation, and transcript projection are what a
   // person is waiting on; a retention page is a whole page of storage calls
   // that only reclaims rows already past their thirty-day window, so nothing it
@@ -860,12 +1084,14 @@ export async function runConversationOutwardDeliveryCycle(
   // an absolute wall-clock reading against a thirty-day DURATION, so the branch
   // was true for every wake after 1970-01-31 and could not refuse anything.
   const retentionAt = now();
-  if (input.retentionSweep?.notBefore !== undefined && retentionAt < input.retentionSweep.notBefore) {
+  if (input.retentionSweep !== undefined && input.retentionSweep.cursor === undefined
+    && (input.retentionSweep.notBefore === undefined || retentionAt < input.retentionSweep.notBefore)) {
     return cycleResult();
   }
+  const cutoff = input.retentionSweep?.cutoff ?? retentionAt - OUTWARD_DELIVERY_RETENTION_MS;
   try {
     const scanned = await scanner.scanRetention({
-      cutoff: retentionAt - OUTWARD_DELIVERY_RETENTION_MS,
+      cutoff,
       limit: MAX_DELIVERIES_PER_WAKE,
       ...(input.retentionSweep?.cursor === undefined ? {} : { cursor: input.retentionSweep.cursor }),
     });
@@ -879,34 +1105,32 @@ export async function runConversationOutwardDeliveryCycle(
         scanned.earliestRetainedUpdatedAt,
       );
       if (context.signal.aborted) {
-        nextRetentionSweep = advanceRetentionSweep({ scanned, earliestRetainedAt });
+        nextRetentionSweep = advanceRetentionSweep({ scanned, cutoff, earliestRetainedAt });
         return cycleResult();
       }
       if (scanned.records.length > 0) {
         const retirementRecords: ConversationOutwardDeliveryRecord[] = [];
+        const uniqueConnectionIds = new Set(scanned.records.map(record => record.obligation.connectionId));
+        const prefetchedConnections = await batchPrefetchConnections(uniqueConnectionIds);
+        const cycleRouting = await readCycleRouting();
+        const connectionPlacement = new Map<string, boolean>();
         for (const record of scanned.records) {
-          const connection = await stateCollection.get(record.obligation.connectionId, { signal: context.signal });
           // The scanner has already proved terminal eligibility and the
           // thirty-day cutoff. Deleted connections leave that retention duty
           // here; live connections still require their current placement.
-          if (connection === null || await isConversationConnectionPlacedForInvocation(context, record.obligation.connectionId)) {
-            retirementRecords.push(record);
+          const connectionId = record.obligation.connectionId;
+          let placed = connectionPlacement.get(connectionId);
+          if (placed === undefined) {
+            const connection = prefetchedConnections.get(connectionId) ?? null;
+            placed = connection === null || await isConversationConnectionPlacedForInvocation(context, connectionId, connection, cycleRouting);
+            connectionPlacement.set(connectionId, placed);
           }
+          if (placed) retirementRecords.push(record);
         }
-        const unreachableControlSourceIds = await readUnreachableControlSourceIds({
-          context,
-          records: retirementRecords,
-        });
         const retired = await deliveryStore.retireSelected({
           records: retirementRecords.map((record) => ({
             custodyId: record.custodyId,
             expectedRevision: record.revision,
-            physicallyForget: canPhysicallyForgetOutwardCustody({
-              record,
-              currentBindingIds,
-              mediationsByBindingId: permissionMediationsByBindingId,
-              unreachableControlSourceIds,
-            }),
           })),
         });
         if (retired.kind === 'unavailable' && retired.reason !== 'cancelled') {
@@ -923,7 +1147,7 @@ export async function runConversationOutwardDeliveryCycle(
           );
         }
       }
-      nextRetentionSweep = advanceRetentionSweep({ scanned, earliestRetainedAt });
+      nextRetentionSweep = advanceRetentionSweep({ scanned, cutoff, earliestRetainedAt });
     }
   } catch (error) {
     workFailed('delivery-retention', { error });
@@ -931,160 +1155,13 @@ export async function runConversationOutwardDeliveryCycle(
   return cycleResult();
 }
 
-/**
- * One activation-owned runner drives projection and retained custody. It owns
- * no Account cache or durable queue: restart simply starts from Collection
- * state, while a transient keyset cursor prevents one hot row from starving a
- * later retained row during this generation.
- */
+/** The activation runner owns pending binding work and drains it before retirement. */
 export function createConversationOutwardDeliverySupervisor(
   options: ConversationOutwardDeliverySupervisorOptions = {},
 ): ConversationOutwardDeliverySupervisor {
-  const clock = options.clock ?? DEFAULT_CLOCK;
-  const reconciliationIntervalMs = positiveDelay(
-    options.reconciliationIntervalMs,
-    RECONCILIATION_INTERVAL_MS,
-    'Outward delivery reconciliation interval',
-  );
-  const staleAttemptAfterMs = positiveDelay(
-    options.staleAttemptAfterMs,
-    STALE_ATTEMPT_AFTER_MS,
-    'Outward delivery stale-attempt interval',
-  );
-  const runCycle = options.runCycle ?? runConversationOutwardDeliveryCycle;
-  let controller: AbortController | null = null;
-  let running: Promise<void> | null = null;
-  let disposed = false;
-
-  const run = async (context: BackgroundServiceContext): Promise<void> => {
-    if (disposed) throw new Error('Outward delivery supervisor is disposed.');
-    if (running !== null) throw new Error('Outward delivery supervisor is already running.');
-    const supervisorController = new AbortController();
-    controller = supervisorController;
-    const abortFromContext = (): void => supervisorController.abort(context.signal.reason);
-    if (context.signal.aborted) abortFromContext();
-    else context.signal.addEventListener('abort', abortFromContext, { once: true });
-    let deliveryCursor: string | undefined;
-    let deliveryDeadline: number | undefined;
-    let retentionSweep: ConversationOutwardRetentionSweepState | undefined;
-    const wake = createSupervisorWake(supervisorController.signal);
-    const observations: Array<{ dispose(): void }> = [];
-    const sessions = new Map<string, { dispose(): void }>();
-    const unavailablePermissionBindings = new Set<string>();
-    let permissionSourcesInvalidated = false;
-    let discoveryInvalidated = false;
-    const invalidate = () => {
-      discoveryInvalidated = true;
-      wake.wake();
-    };
-    const invalidatePermissionSources = () => {
-      permissionSourcesInvalidated = true;
-      unavailablePermissionBindings.clear();
-      invalidate();
-    };
-    running = (async () => {
-      try {
-        const account = requireChannelsAccountStorage(context);
-        for (const definition of [CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION]) {
-          observations.push(account.collection(definition).watch({ kind: 'collection' },
-            definition === CHANNEL_STATE_COLLECTION ? invalidatePermissionSources : invalidate));
-        }
-        while (!supervisorController.signal.aborted) {
-          // Retirement and delivery writes emit the same hints as foreign
-          // changes. Finish the current keyset pass before replaying them,
-          // otherwise each written page restarts discovery at the same prefix.
-          // The fresh pass still discovers changes behind either cursor.
-          if (discoveryInvalidated && deliveryCursor === undefined && retentionSweep?.cursor === undefined) {
-            discoveryInvalidated = false;
-            deliveryDeadline = undefined;
-            retentionSweep = undefined;
-          }
-          wake.reset();
-          permissionSourcesInvalidated = false;
-          const observedSessions = new Set<string>();
-          let nextWakeAt: number | undefined;
-          let continuationStalled = false;
-          const workerContext = {
-            ...context,
-            signal: supervisorController.signal,
-          } satisfies BackgroundServiceContext;
-          try {
-            if (deliveryCursor === undefined) deliveryDeadline = undefined;
-            const cycle = await runCycle({
-              context: workerContext,
-              now: clock.now,
-              staleAttemptAfterMs,
-              unavailablePermissionBindings,
-              observeSession: async sessionId => {
-                observedSessions.add(sessionId);
-                if (sessions.has(sessionId)) return;
-                const session = await context.services.sessions.get(sessionId, { signal: supervisorController.signal });
-                if (session !== null) sessions.set(sessionId, session.watch(invalidatePermissionSources));
-              },
-              ...(deliveryCursor === undefined ? {} : { deliveryCursor }),
-              ...(retentionSweep === undefined ? {} : { retentionSweep }),
-            });
-            const advancedContinuation = (cycle.nextDeliveryCursor !== undefined && cycle.nextDeliveryCursor !== deliveryCursor)
-              || (cycle.nextRetentionSweep?.cursor !== undefined && cycle.nextRetentionSweep.cursor !== retentionSweep?.cursor);
-            continuationStalled = (cycle.nextDeliveryCursor !== undefined && cycle.nextDeliveryCursor === deliveryCursor)
-              || (cycle.nextRetentionSweep?.cursor !== undefined && cycle.nextRetentionSweep.cursor === retentionSweep?.cursor);
-            deliveryCursor = cycle.nextDeliveryCursor;
-            retentionSweep = cycle.nextRetentionSweep;
-            // An invalidation during the pending read must not be overwritten
-            // by that read's later terminal failure.
-            if (permissionSourcesInvalidated) unavailablePermissionBindings.clear();
-            nextWakeAt = cycle.nextWakeAt;
-            if (nextWakeAt !== undefined) deliveryDeadline = Math.min(deliveryDeadline ?? Infinity, nextWakeAt);
-            nextWakeAt = deliveryDeadline;
-            if (advancedContinuation || (discoveryInvalidated && !continuationStalled)) nextWakeAt = clock.now();
-            else if (retentionSweep?.notBefore !== undefined) {
-              nextWakeAt = Math.min(nextWakeAt ?? Infinity, retentionSweep.notBefore);
-            }
-            for (const [id, observation] of sessions) {
-              if (!observedSessions.has(id)) { observation.dispose(); sessions.delete(id); }
-            }
-          } catch (error) {
-            // Leave the cursor unchanged so a transient failure cannot skip
-            // a durable row. The next wake repeats canonical discovery.
-            if (!supervisorController.signal.aborted) {
-              logOutwardDeliverySupervisorCycleFailure(workerContext, error);
-              nextWakeAt = clock.now() + reconciliationIntervalMs;
-              continuationStalled = true;
-            }
-          }
-          if (supervisorController.signal.aborted) break;
-          try {
-            // The pending hint is retained above. Do not let its wake bit
-            // bypass a failed page's recovery. Healthy exhausted scans still
-            // replay hints immediately, independently of unrelated deadlines.
-            if (continuationStalled && discoveryInvalidated && nextWakeAt !== undefined && nextWakeAt > clock.now()) wake.reset();
-            await wake.wait(clock, nextWakeAt);
-          } catch {
-            if (!supervisorController.signal.aborted) {
-              throw new Error('Outward delivery supervisor wait failed.');
-            }
-          }
-        }
-      } finally {
-        for (const observation of [...observations, ...sessions.values()]) observation.dispose();
-        wake.dispose();
-        context.signal.removeEventListener('abort', abortFromContext);
-        controller = null;
-      }
-    })();
-    try {
-      await running;
-    } finally {
-      running = null;
-    }
-  };
-
-  const dispose = async (): Promise<void> => {
-    if (disposed) return;
-    disposed = true;
-    controller?.abort(new Error('Outward delivery supervisor was disposed.'));
-    await running;
-  };
-
-  return Object.freeze({ run, dispose });
+  return createConversationOutwardDeliverySupervisorRuntime({
+    ...options,
+    reconciliationIntervalMs: options.reconciliationIntervalMs ?? RECONCILIATION_INTERVAL_MS,
+    runCycle: options.runCycle ?? runConversationOutwardDeliveryCycle,
+  });
 }

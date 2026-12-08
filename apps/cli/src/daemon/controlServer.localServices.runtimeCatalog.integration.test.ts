@@ -11,6 +11,7 @@ import type { LocalServiceInventoryRoutes } from './local/services/inventory/rou
 import type { LocalServiceLauncherRoutes } from './local/services/launch/routes';
 import type { LocalServicePreviewRoutes } from './local/services/preview/routes';
 import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('daemon control server: local service inventory endpoints', () => {
     it('routes snapshot, refresh, and label patches to the daemon-owned inventory routes', async () => {
@@ -29,12 +30,13 @@ describe('daemon control server: local service inventory endpoints', () => {
             refreshSnapshot: vi.fn(async () => refreshed),
             // The control server never watches; the double still satisfies the whole route contract.
             watchSnapshot: vi.fn(async () => ({ changed: false as const })),
+            watchLauncherSnapshot: vi.fn(async () => ({ changed: false as const })),
             watcherCount: vi.fn(() => 0),
             patchLabel: vi.fn(async () => ({ ok: true as const })),
         };
         const app = createDaemonControlApp({
             getChildren: () => [{
-                startedBy: 'daemon',
+                trackingKey: legacyPidSessionTrackingKey(1234), startedBy: 'daemon',
                 pid: 1234,
                 happySessionId: 'session-1',
             }],

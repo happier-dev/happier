@@ -702,6 +702,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
   it.each([true, false])('keeps process, projection, cancellation, and terminal-result ownership in the existing host orchestration (qualified=%s)', async (qualified) => {
     const resolveLaunch = vi.fn(async () => ({
       argv: ['terminal', '--model', 'fast'],
+      requiredFiles: ['/fixture/private-mcp.json'],
       environment: {
         values: { AGENT_MODE: 'terminal' },
         unset: ['REMOVE_ME'],
@@ -725,7 +726,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     const resolveAgentCliExecutable = vi.fn(async () => ({
       executable: {
         path: '/opt/happier/agent',
-        hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
       },
       args: ['host-prefix'],
       source: 'managed',
@@ -847,6 +847,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     expect(resolveLaunch).toHaveBeenCalledWith({
       sessionId: 'session-1',
       cwd: '/repo',
+      launchEnvironment: { values: { HOST_ENV: 'one', ISOLATED_ENV: 'two' }, unset: ['HOST_REMOVE'] },
       metadata: {
         runtimeDescriptorV1: {
           v: 1,
@@ -908,9 +909,9 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     expect(launch).toHaveBeenCalledWith({
       executable: {
         path: '/opt/happier/agent',
-        hostGrant: { kind: 'agent-cli', grantId: 'grant-1' },
       },
       args: ['host-prefix', 'terminal', '--model', 'fast'],
+      requiredFiles: ['/fixture/private-mcp.json'],
       cwd: '/repo',
       env: { HOST_ENV: 'one', ISOLATED_ENV: 'two', AGENT_MODE: 'terminal' },
       unsetEnvKeys: ['HOST_REMOVE', 'REMOVE_ME'],
@@ -964,7 +965,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
         switching: { register: vi.fn() },
         process: {
           resolveAgentCliExecutable: vi.fn(async () => ({
-            executable: { path: '/agent', hostGrant: { kind: 'agent-cli' as const, grantId: 'grant' } },
+            executable: { path: '/agent' },
             args: [],
             source: 'managed' as const,
             resolvedPath: '/agent',
@@ -1034,7 +1035,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
         resolveAgentCliExecutable: vi.fn(async () => ({
           executable: {
             path: '/opt/happier/agent',
-            hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
           },
           args: [],
           source: 'managed',
@@ -1135,7 +1135,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
         resolveAgentCliExecutable: vi.fn(async () => ({
           executable: {
             path: '/opt/happier/agent',
-            hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
           },
           args: [],
           source: 'managed',
@@ -1235,7 +1234,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
           resolveAgentCliExecutable: vi.fn(async () => ({
             executable: {
               path: '/opt/happier/agent',
-              hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
             },
             args: [],
             source: 'managed',
@@ -1330,7 +1328,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
         switching: { register: vi.fn() },
         process: {
           resolveAgentCliExecutable: async () => ({
-            executable: { path: '/opt/happier/agent', hostGrant: { kind: 'agent-cli', grantId: 'grant-1' } },
+            executable: { path: '/opt/happier/agent' },
             args: [], source: 'managed', resolvedPath: '/opt/happier/agent',
           }),
           launch: async () => {
@@ -1382,10 +1380,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
       return {
         executable: {
           path: '/opt/happier/agent',
-          hostGrant: {
-            kind: 'agent-cli' as const,
-            grantId: 'grant-1',
-          },
         },
         args: [],
         source: 'managed' as const,
@@ -1465,7 +1459,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
         resolveAgentCliExecutable: vi.fn(async () => ({
           executable: {
             path: '/opt/happier/agent',
-            hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
           },
           args: [],
           source: 'managed',
@@ -1532,7 +1525,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
         resolveAgentCliExecutable: vi.fn(async () => ({
           executable: {
             path: '/opt/happier/agent',
-            hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
           },
           args: [],
           source: 'managed',
@@ -1621,7 +1613,6 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
           resolveAgentCliExecutable: vi.fn(async () => ({
             executable: {
               path: '/opt/happier/agent',
-              hostGrant: { kind: 'agent-cli' as const, grantId: 'grant-1' },
             },
             args: [],
             source: 'managed',

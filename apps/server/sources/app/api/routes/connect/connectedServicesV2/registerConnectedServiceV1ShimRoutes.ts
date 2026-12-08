@@ -1,3 +1,5 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { z } from "zod/mini";
 import type { Fastify } from "../../../types";
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -37,7 +39,11 @@ export function registerConnectedServiceV1ShimRoutes(app: Fastify, params: Reado
       response: {
         200: z.object({ success: z.literal(true), credentialRevision: z.string() }),
         400: z.object({ error: z.literal("connect_credential_invalid") }),
-        409: z.object({ error: z.literal("connect_reconnect_provider_identity_mismatch") }),
+        409: z.union([
+          AccountScopedWritePolicyChangedResponseSchema,
+          z.object({ error: z.literal("connect_reconnect_provider_identity_mismatch") }),
+          z.object({ error: z.literal("connect_credential_unsupported_format") }),
+        ]),
         413: z.object({ error: z.literal("connect_credential_invalid") }),
       },
     },
@@ -48,6 +54,9 @@ export function registerConnectedServiceV1ShimRoutes(app: Fastify, params: Reado
     const sealed = request.body.sealed;
     const meta = request.body.metadata;
 
+    if ((sealed.format === 'account_scoped_v2') !== sealed.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
+      return reply.code(400).send({ error: 'connect_credential_invalid' });
+    }
     if (sealed.ciphertext.length > credentialMaxLen) {
       return reply.code(413).send({ error: "connect_credential_invalid" });
     }
@@ -76,7 +85,11 @@ export function registerConnectedServiceV1ShimRoutes(app: Fastify, params: Reado
     ) {
       return reply.code(400).send({ error: "connect_credential_invalid" });
     }
+    if (result.status === 'account_scoped_write_policy_changed') {
+      return reply.code(409).send({ error: result.status, currentness: result.currentness });
+    }
     if (result.status === "provider_identity_mismatch") return reply.code(409).send({ error: "connect_reconnect_provider_identity_mismatch" });
+    if (result.status === "unsupported_format") return reply.code(409).send({ error: "connect_credential_unsupported_format" });
     if (result.status !== "written") throw new Error(`Unexpected V1 credential mutation result: ${result.status}`);
 
     return reply.send({ success: true, credentialRevision: result.credentialRevision });
@@ -148,7 +161,8 @@ export function registerConnectedServiceV1ShimRoutes(app: Fastify, params: Reado
 
     const response = {
       sealed: {
-        format: "account_scoped_v1" as const,
+        format: snapshot.content.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+          ? 'account_scoped_v2' as const : 'account_scoped_v1' as const,
         ciphertext: snapshot.content.c,
       },
       metadata: {

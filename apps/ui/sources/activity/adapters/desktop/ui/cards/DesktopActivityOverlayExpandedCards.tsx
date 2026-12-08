@@ -1,30 +1,41 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { resolveDesktopActivityOverlayPanelInsets } from '../desktopActivityOverlayPanelInsets';
+import { VirtualizedList, type VirtualizedListProps } from '@/components/ui/lists/virtualized';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
-import { t } from '@/text';
 import { activityInstanceKey, normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
-import type {
-    DesktopActivityOverlayFocusTargetRef,
-    DesktopActivityOverlayInitialFocusTarget,
+import {
+    type DesktopActivityOverlayFocusTargetRef,
+    type DesktopActivityOverlayInitialFocusTarget,
+    resolveDesktopActivityOverlayInitialFocusTarget,
 } from '../resolveDesktopActivityOverlayInitialFocusTarget';
-import type { DesktopActivityOverlayVisualMode } from '../DesktopActivityOverlayVisualMode';
-import { DesktopActivityOverlaySessionRow } from '../DesktopActivityOverlaySessionRow';
+import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from '../shared/desktopActivityOverlaySelectors';
+import { DesktopActivityOverlayLeadRowClearance, DesktopActivityOverlaySessionRow } from '../DesktopActivityOverlaySessionRow';
+import { DesktopActivityOverlayItemRow } from '../DesktopActivityOverlayItemRow';
+import { NotchActivityBranch } from '../forms/NotchActivityForms';
+import { formatActivitySentence, resolveActivityExecutionRunBranch } from '@/activity/presentation/activityItemForm';
+import type { DesktopActivityOverlayItemRowModel } from '../../presentation/model/desktopActivityOverlayModelTypes';
 import type {
-    DesktopActivityOverlayActionDescriptor,
+    DesktopActivityOverlayActionHandler,
     DesktopActivityOverlayExpandedCard,
+    DesktopActivityOverlaySessionRowModel,
     DesktopActivityOverlayUiModel,
 } from '../shared/desktopActivityOverlayUiModel';
 import {
     resolveDesktopActivityOverlayCardInstanceTestID,
     resolveDesktopActivityOverlayCardKindTestID,
 } from '../shared/desktopActivityOverlaySelectors.mjs';
+import { DesktopActivityOverlayCardActionStateProvider, useDesktopActivityOverlayCardsSettled } from './DesktopActivityOverlayCardActionState';
 import { DesktopActivityOverlayCardFrame } from './DesktopActivityOverlayCardFrame';
 import { DesktopActivityOverlayCompletionStateCard } from './DesktopActivityOverlayCompletionStateCard';
 import { DesktopActivityOverlayPermissionRequestCard } from './DesktopActivityOverlayPermissionRequestCard';
 import { DesktopActivityOverlayQuotaSummaryCard } from './DesktopActivityOverlayQuotaSummaryCard';
 import { DesktopActivityOverlayUserQuestionCard } from './DesktopActivityOverlayUserQuestionCard';
+import type { BotFaceSnapshot } from '../../presentation/notchBotTypes';
+import { DesktopActivityOverlayBotRow, NotchConversationMenu, type NotchConversationHandlers, type NotchConversationTarget } from '../faces/DesktopActivityOverlayFaces';
 
 function wrapCard(
     card: DesktopActivityOverlayExpandedCard,
@@ -35,6 +46,13 @@ function wrapCard(
             {child}
         </View>
     );
+}
+
+const NO_FACES: readonly BotFaceSnapshot[] = [];
+const NO_ITEMS: readonly DesktopActivityOverlayItemRowModel[] = [];
+
+function sessionRowKey(sessionId: string, serverId: string | null): string {
+    return `${serverId ?? ''}:${sessionId}`;
 }
 
 function buildSessionRowKey(sessionId: string, serverId: string | null): string {
@@ -67,16 +85,29 @@ function DesktopActivityOverlayAutoDismissCompletionCard(props: React.PropsWithC
     return <>{props.children}</>;
 }
 
+function ConversationRow(props: React.ComponentProps<typeof DesktopActivityOverlaySessionRow> & Readonly<{
+    target: NotchConversationTarget;
+    conversationHandlers?: NotchConversationHandlers;
+}>): React.ReactElement {
+    const { target, conversationHandlers, ...row } = props;
+    if (!conversationHandlers) return <DesktopActivityOverlaySessionRow {...row} liftKey={target.sessionId} />;
+    return <NotchConversationMenu target={target} handlers={conversationHandlers}
+        testID={`desktop-activity-overlay-session-menu-${target.sessionId}`}
+        trigger={menu => <DesktopActivityOverlaySessionRow {...row} liftKey={target.sessionId}
+            onContextMenu={menu.onContextMenu} onKeyDown={menu.onKeyDown} />} />;
+}
+
 function renderCard(params: Readonly<{
-    card: DesktopActivityOverlayExpandedCard;
+    card: Exclude<DesktopActivityOverlayExpandedCard, { kind: 'multi_session_list' }>;
     visualMode: DesktopActivityOverlayVisualMode;
     onOpenSession: (sessionId: string, serverId?: string | null) => void;
-    onAction?: (action: DesktopActivityOverlayActionDescriptor) => void;
-    completionAutoDismissPaused: boolean;
-    onDismissCompletionCard: (cardId: string) => void;
+    conversationHandlers?: NotchConversationHandlers;
+    onAction?: DesktopActivityOverlayActionHandler;
     onDismissKey?: () => void;
     initialFocusTarget: DesktopActivityOverlayInitialFocusTarget | null;
     initialFocusRef?: DesktopActivityOverlayFocusTargetRef;
+    /** Another ask leads the panel: this one's primary choice stands bordered, so the list keeps one filled button. */
+    quietPrimary?: boolean;
 }>): React.ReactElement {
     const instanceTestID = resolveDesktopActivityOverlayCardInstanceTestID(params.card);
     const focusTarget = params.initialFocusTarget;
@@ -97,13 +128,13 @@ function renderCard(params: Readonly<{
 
     switch (params.card.kind) {
         case 'idle_state':
+            // One line that says what is true: no title band over it, and no finished-turn copy naming no Session.
             return wrapCard(
                 params.card,
                 <DesktopActivityOverlayCardFrame
                     testID={instanceTestID}
                     visualMode={params.visualMode}
                     title={params.card.title}
-                    body={t('notifications.activity.readyFallbackBody')}
                 />,
             );
         case 'permission_request':
@@ -113,6 +144,7 @@ function renderCard(params: Readonly<{
                     card={params.card}
                     testID={instanceTestID}
                     visualMode={params.visualMode}
+                    quietPrimary={params.quietPrimary}
                     {...cardFocusProps}
                     onAction={params.onAction}
                 />,
@@ -141,62 +173,37 @@ function renderCard(params: Readonly<{
         case 'completion_state':
             return wrapCard(
                 params.card,
-                <DesktopActivityOverlayAutoDismissCompletionCard
+                <DesktopActivityOverlayCompletionStateCard
                     card={params.card}
-                    paused={params.completionAutoDismissPaused}
-                    onDismiss={params.onDismissCompletionCard}
-                >
-                    <DesktopActivityOverlayCompletionStateCard
-                        card={params.card}
-                        testID={instanceTestID}
-                        visualMode={params.visualMode}
-                        {...cardFocusProps}
-                        onAction={params.onAction}
-                    />
-                </DesktopActivityOverlayAutoDismissCompletionCard>,
+                    testID={instanceTestID}
+                    visualMode={params.visualMode}
+                    {...cardFocusProps}
+                    onAction={params.onAction}
+                />,
             );
         case 'session_overview': {
             const card = params.card;
             return wrapCard(
                 card,
-                <View testID={instanceTestID} style={styles.sessionRowShell}>
-                    <DesktopActivityOverlaySessionRow
-                        isLast
+                <View testID={instanceTestID}>
+                    <ConversationRow
+                        target={card}
+                        conversationHandlers={params.conversationHandlers}
                         testID={`desktop-activity-overlay-session-row-${card.sessionId}`}
                         visualMode={params.visualMode}
                         pressableRef={resolveRowFocusRef(card.sessionId, card.serverId)}
-                        title={card.title}
-                        subtitle={card.subtitle}
-                        statusText={card.statusText ?? null}
-                        previewText={card.previewText}
+                        {...resolveSessionRowWords(card)}
+                        waitSinceMs={card.tone === 'attention' ? card.askSinceMs ?? null : null}
+                        tone={card.tone}
+                        agentId={card.agentId}
+                        machineId={card.machineId}
+                        botFace={card.botFace}
+                        serverId={card.serverId}
                         onPress={() => params.onOpenSession(card.sessionId, card.serverId)}
                     />
                 </View>,
             );
         }
-        case 'multi_session_list':
-            const rows = params.card.rows;
-            return wrapCard(
-                params.card,
-                <View testID={instanceTestID} style={styles.sessionRowsShell}>
-                    <View style={styles.rows}>
-                        {rows.map((row, rowIndex) => (
-                            <DesktopActivityOverlaySessionRow
-                                key={buildSessionRowKey(row.sessionId, row.serverId)}
-                                pressableRef={resolveRowFocusRef(row.sessionId, row.serverId)}
-                                isLast={rowIndex === rows.length - 1}
-                                testID={`desktop-activity-overlay-session-row-${row.sessionId}`}
-                                visualMode={params.visualMode}
-                                title={row.title}
-                                subtitle={row.subtitle}
-                                statusText={row.statusText}
-                                previewText={row.previewText}
-                                onPress={() => params.onOpenSession(row.sessionId, row.serverId)}
-                            />
-                        ))}
-                    </View>
-                </View>,
-            );
         default: {
             const unsupportedCard = params.card as { kind?: unknown };
             throw new Error(`Unsupported desktop activity overlay card kind: ${String(unsupportedCard.kind)}`);
@@ -204,17 +211,93 @@ function renderCard(params: Readonly<{
     }
 }
 
+type RequestCard = Extract<DesktopActivityOverlayExpandedCard, { kind: 'permission_request' | 'user_question' }>;
+
+/** An asker's row over its asks: once every ask is answered it no longer waits on the person, so its dot leaves. */
+function AskerRow(props: Readonly<{ cardIds: readonly string[]; render: (settled: boolean) => React.ReactNode }>): React.ReactNode {
+    return props.render(useDesktopActivityOverlayCardsSettled(props.cardIds));
+}
+
+/**
+ * A Session's words in the island's grammar (`HappierFocusLiveActivityView.swift` `askTitle`, `whisper`): while it waits
+ * on you and the owner sends its ask (include_preview only), the ask is the title and the Session's name and place step
+ * down to a whisper above it, with no state word (the dot and the wait say it). Otherwise its name leads over its state.
+ */
+function resolveSessionRowWords(row: Readonly<{ title: string; subtitle: string | null; statusText?: string | null;
+    previewText: string | null; tone?: DesktopActivityOverlaySessionRowModel['tone']; askHeadline?: string }>) {
+    if (row.tone === 'attention' && row.askHeadline) {
+        return { title: row.askHeadline, whisper: formatActivitySentence([row.title, row.subtitle]), subtitle: null,
+            statusText: null, previewText: null };
+    }
+    return { title: row.title, whisper: null, subtitle: row.subtitle, statusText: row.statusText ?? null, previewText: row.previewText };
+}
+
+function isRequestCard(card: DesktopActivityOverlayExpandedCard): card is RequestCard {
+    return card.kind === 'permission_request' || card.kind === 'user_question';
+}
+
 export function DesktopActivityOverlayExpandedCards(props: Readonly<{
-    model: DesktopActivityOverlayUiModel;
+    model: Pick<DesktopActivityOverlayUiModel, 'expanded'>;
     visualMode: DesktopActivityOverlayVisualMode;
     onOpenSession: (sessionId: string, serverId?: string | null) => void;
-    onAction?: (action: DesktopActivityOverlayActionDescriptor) => void;
+    conversationHandlers?: NotchConversationHandlers;
+    onAction?: DesktopActivityOverlayActionHandler;
     completionAutoDismissPaused?: boolean;
-    initialFocusTarget?: DesktopActivityOverlayInitialFocusTarget | null;
     initialFocusRef?: DesktopActivityOverlayFocusTargetRef;
     onDismissKey?: () => void;
+    /**
+     * The opened list's Bot section (N3 F8): every Show-Bots member first, each followed by its own
+     * pending ask, then the Sessions that are not Bots. Absent, the list is Sessions only.
+     */
+    bots?: Readonly<{ faces: readonly BotFaceSnapshot[]; handlers: NotchConversationHandlers }> | null;
+    /** The expanded panel owns the scroll viewport; a conversation renders its own few ask cards inline. */
+    scroll?: Omit<VirtualizedListProps<ExpandedRow>, 'data' | 'renderItem' | 'keyExtractor'> & Readonly<{ maxHeight: number }>;
+    /** How much of its trailing end the first row keeps clear for the panel's pin standing over it. */
+    leadRowClearance?: number;
+    /** The surface already names the asker (the pinned conversation's header): its asks stand without their row. */
+    askerShown?: boolean;
 }>): React.ReactElement {
-    const cards = props.model.expanded.cards ?? [];
+    const { theme } = useUnistyles();
+    const botFaces = props.bots?.faces ?? NO_FACES;
+    const firstBot = botFaces[0];
+    const focusRequested = Boolean(props.initialFocusRef);
+    const focusTarget = React.useMemo(() => focusRequested
+        ? resolveDesktopActivityOverlayInitialFocusTarget(props.model, firstBot)
+        : null, [firstBot, focusRequested, props.model]);
+    const botKeys = React.useMemo(() => new Set(botFaces.map((face) => sessionRowKey(face.sessionId, face.serverId))), [botFaces]);
+    const isBot = (sessionId: string, serverId: string | null) => botKeys.has(sessionRowKey(sessionId, serverId));
+    const allCards = props.model.expanded.cards ?? [];
+    const allRows = props.model.expanded.rows;
+    // Every ask stands under the Session that asks it (lab ntdock-T: identity, then the ask well), so
+    // two Sessions asking the same thing still read as two. A Bot's asks follow its Bot row; every other
+    // Session's asks follow that Session's own row, and the Session is not listed again below.
+    const askGroups: { key: string; sessionId: string; serverId: string | null; row: DesktopActivityOverlaySessionRowModel | null; cards: RequestCard[] }[] = [];
+    for (const card of allCards) {
+        if (!isRequestCard(card) || isBot(card.sessionId, card.serverId)) continue;
+        const key = sessionRowKey(card.sessionId, card.serverId);
+        const group = askGroups.find((candidate) => candidate.key === key);
+        if (group) {
+            group.cards.push(card);
+            continue;
+        }
+        const row = card.session
+            ?? allRows.find((candidate) => sessionRowKey(candidate.sessionId, candidate.serverId) === key)
+            ?? null;
+        askGroups.push({ key, sessionId: card.sessionId, serverId: card.serverId, row, cards: [card] });
+    }
+    const askKeys = new Set(askGroups.map((group) => group.key));
+    const isListedAbove = (sessionId: string, serverId: string | null) => (
+        isBot(sessionId, serverId) || askKeys.has(sessionRowKey(sessionId, serverId))
+    );
+    const cards = allCards.flatMap((card): DesktopActivityOverlayExpandedCard[] => {
+        if (isRequestCard(card)) return [];
+        if (card.kind === 'session_overview' && isListedAbove(card.sessionId, card.serverId)) return [];
+        if (card.kind === 'multi_session_list') {
+            const rows = card.rows.filter((row) => !isListedAbove(row.sessionId, row.serverId));
+            return rows.length === 0 ? [] : [rows.length === card.rows.length ? card : { ...card, rows }];
+        }
+        return [card];
+    });
     const [dismissedCompletionCardIds, setDismissedCompletionCardIds] = React.useState<ReadonlySet<string>>(
         () => new Set(),
     );
@@ -248,40 +331,211 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
             return next.size === previous.size ? previous : next;
         });
     }, [presentCompletionCardIds]);
-    const visibleCards = cards.filter((card) => (
+    const remainingCards = cards.filter((card) => (
         card.kind !== 'completion_state' || !dismissedCompletionCardIds.has(card.id)
     ));
-
-    return (
-        <View style={styles.cards}>
-            {visibleCards.map((card) => renderCard({
-                card,
-                visualMode: props.visualMode,
-                onOpenSession: props.onOpenSession,
-                onAction: props.onAction,
-                completionAutoDismissPaused: props.completionAutoDismissPaused === true,
-                onDismissCompletionCard: dismissCompletionCard,
-                initialFocusTarget: props.initialFocusTarget ?? null,
-                initialFocusRef: props.initialFocusRef,
-                onDismissKey: props.onDismissKey,
-            }))}
-        </View>
+    // A finished turn's card leaves on its own; the island then shows the Sessions it already knows
+    // rather than an empty panel.
+    const sessionRows = allRows.filter((row) => !isListedAbove(row.sessionId, row.serverId));
+    const listsAbove = botFaces.length > 0 || askGroups.length > 0;
+    const visibleCards: DesktopActivityOverlayExpandedCard[] = remainingCards.length === 0 && cards.length > 0 && sessionRows.length > 0
+        ? [{
+            id: 'multi-session-list',
+            kind: 'multi_session_list' as const,
+            title: props.model.expanded.title,
+            rows: sessionRows,
+        }]
+        : remainingCards;
+    // Under Bots or asks, the list always continues with the remaining Sessions (lab ntdock-T).
+    if (listsAbove && sessionRows.length > 0
+        && !visibleCards.some((card) => card.kind === 'multi_session_list' || card.kind === 'session_overview')) {
+        visibleCards.push({ id: 'multi-session-list', kind: 'multi_session_list', title: props.model.expanded.title, rows: sessionRows });
+    }
+    // The open list keeps one filled button: the first ask's decision, in reading order (Bots' asks, then the others).
+    const leadAskId = [
+        ...(props.bots ? botFaces.flatMap((face) => allCards.filter((card) => isRequestCard(card)
+            && sessionRowKey(card.sessionId, card.serverId) === sessionRowKey(face.sessionId, face.serverId))) : []),
+        ...askGroups.flatMap((group) => group.cards),
+    ][0]?.id ?? null;
+    const render = (card: Exclude<DesktopActivityOverlayExpandedCard, { kind: 'multi_session_list' }>) => renderCard({
+        card,
+        quietPrimary: leadAskId !== null && card.id !== leadAskId,
+        visualMode: props.visualMode,
+        onOpenSession: props.onOpenSession,
+        conversationHandlers: props.conversationHandlers,
+        onAction: props.onAction,
+        initialFocusTarget: focusTarget,
+        initialFocusRef: props.initialFocusRef,
+        onDismissKey: props.onDismissKey,
+    });
+    const rowsByKey = new Map(allRows.map(row => [sessionRowKey(row.sessionId, row.serverId), row]));
+    const botAsks = new Map<string, RequestCard[]>();
+    for (const card of allCards) {
+        if (!isRequestCard(card) || !isBot(card.sessionId, card.serverId)) continue;
+        const key = sessionRowKey(card.sessionId, card.serverId);
+        const asks = botAsks.get(key);
+        if (asks) asks.push(card);
+        else botAsks.set(key, [card]);
+    }
+    const isFocusedSession = (sessionId: string, serverId: string | null) => focusTarget?.kind === 'session_row'
+        && focusTarget.sessionId === sessionId && focusTarget.serverId === serverId;
+    const resolveRowFocusRef = (sessionId: string, serverId: string | null) => (
+        isFocusedSession(sessionId, serverId) ? props.initialFocusRef : undefined
     );
+    const sessionRow = (row: DesktopActivityOverlaySessionRowModel, asking?: Readonly<{ count: number; settled: boolean }>) => {
+        // A Session's background runs hang under it as a branch, never as rows of their own (Quiet forms).
+        const branch = resolveActivityExecutionRunBranch(row.executionRun, row.tone === 'attention');
+        return <ConversationRow
+            target={row}
+            conversationHandlers={props.conversationHandlers}
+            testID={`desktop-activity-overlay-session-row-${row.sessionId}`}
+            visualMode={props.visualMode}
+            pressableRef={resolveRowFocusRef(row.sessionId, row.serverId)}
+            {...(asking ? { title: row.title, subtitle: row.subtitle, statusText: row.statusText, previewText: row.previewText }
+                : resolveSessionRowWords(row))}
+            tone={row.tone} agentId={row.agentId} machineId={row.machineId} botFace={row.botFace} serverId={row.serverId}
+            asking={asking}
+            waitSinceMs={row.tone === 'attention' && !asking ? row.askSinceMs ?? null : null}
+            under={branch ? <NotchActivityBranch testID={`desktop-activity-overlay-session-row-${row.sessionId}-branch`} form={branch} /> : null}
+            onPress={() => props.onOpenSession(row.sessionId, row.serverId)}
+        />;
+    };
+    // Descriptors hold every item in reading order; row elements are constructed only when the list asks for them.
+    const rows: ExpandedRow[] = [];
+    let previousEndsOnAsk = false;
+    // Items read in the Session rows' order: each stands just above the row the model placed it before.
+    const rowIndex = new Map(allRows.map((row, index) => [sessionRowKey(row.sessionId, row.serverId), index]));
+    const placedItems = (props.model.expanded.items ?? NO_ITEMS)
+        .map((item, order) => ({ item, order, place: item.beforeRowKey === null ? Infinity : rowIndex.get(item.beforeRowKey) ?? Infinity }))
+        .sort((left, right) => left.place - right.place || left.order - right.order);
+    let nextItem = 0;
+    let listContinues = false;
+    const addItemsBefore = (place: number) => {
+        while (nextItem < placedItems.length && placedItems[nextItem]!.place <= place) {
+            const { item } = placedItems[nextItem]!;
+            nextItem += 1;
+            add(`item:${item.key}`, () => <DesktopActivityOverlayItemRow item={item} visualMode={props.visualMode} onAction={props.onAction} />,
+                false, listContinues);
+            listContinues = true;
+        }
+    };
+    const add = (key: string, render: () => React.ReactNode, endsOnAsk: boolean, continues = false, focus = false) => {
+        rows.push({ key, render, gap: rows.length === 0 ? 0 : continues ? theme.space.s2 : theme.space.s10,
+            separator: previousEndsOnAsk, focus });
+        previousEndsOnAsk = endsOnAsk;
+    };
+    const containsFocusCard = (cards: readonly DesktopActivityOverlayExpandedCard[]) => focusTarget?.kind === 'card_action'
+        && cards.some(card => card.id === focusTarget.cardId);
+    if (props.bots) for (const [index, face] of botFaces.entries()) {
+        const key = sessionRowKey(face.sessionId, face.serverId);
+        const asks = botAsks.get(key) ?? [];
+        add(`bot:${key}`, () => (
+            <View testID={index === 0 ? 'desktop-activity-overlay-bots-section' : undefined} style={styles.rows}>
+                <DesktopActivityOverlayBotRow face={face} handlers={props.bots!.handlers}
+                    pressableRef={resolveRowFocusRef(face.sessionId, face.serverId)} askCount={asks.length}
+                    askContext={asks.length > 0 ? rowsByKey.get(key)?.subtitle ?? null : null} />
+                {asks.length > 0 ? <View style={styles.asks}>{asks.map(render)}</View> : null}
+            </View>
+        ), asks.length > 0, index > 0, isFocusedSession(face.sessionId, face.serverId) || containsFocusCard(asks));
+    }
+    for (const group of askGroups) {
+        add(`asks:${group.key}`, () => (
+            <View testID={`desktop-activity-overlay-ask-group-${group.sessionId}`} style={styles.rows}>
+                {group.row && !props.askerShown ? (
+                    <AskerRow cardIds={group.cards.map((card) => card.id)}
+                        render={(settled) => sessionRow(group.row!, { count: group.cards.length, settled })} />
+                ) : null}
+                <View style={props.askerShown ? styles.asksOnly : styles.asks}>{group.cards.map(render)}</View>
+            </View>
+        ), true, false, isFocusedSession(group.sessionId, group.serverId) || containsFocusCard(group.cards));
+    }
+    for (const card of visibleCards) {
+        if (card.kind === 'multi_session_list') {
+            for (const [index, row] of card.rows.entries()) {
+                addItemsBefore(rowIndex.get(sessionRowKey(row.sessionId, row.serverId)) ?? Infinity);
+                add(buildSessionRowKey(row.sessionId, row.serverId),
+                    () => <View testID={index === 0 ? resolveDesktopActivityOverlayCardKindTestID(card.kind) : undefined}>
+                        <View testID={index === 0 ? resolveDesktopActivityOverlayCardInstanceTestID(card) : undefined}>{sessionRow(row)}</View>
+                    </View>, false, index > 0 || listContinues, isFocusedSession(row.sessionId, row.serverId));
+                listContinues = true;
+            }
+        } else {
+            if (card.kind === 'session_overview') addItemsBefore(rowIndex.get(sessionRowKey(card.sessionId, card.serverId)) ?? Infinity);
+            add(`card:${card.id}`, () => <View style={styles.onContentEdge}>{render(card)}</View>, false, card.kind === 'session_overview' && listContinues,
+                containsFocusCard([card]) || card.kind === 'session_overview' && isFocusedSession(card.sessionId, card.serverId));
+            listContinues = card.kind === 'session_overview';
+        }
+    }
+    addItemsBefore(Infinity);
+    const leadClearance = props.leadRowClearance ?? 0;
+    const drawRow = (row: ExpandedRow) => <View style={{ paddingTop: row.gap }}>
+        {row.separator ? <View style={[styles.separator, { marginBottom: row.gap }]} /> : null}
+        {leadClearance > 0 && row.key === rows[0]?.key ? (
+            <DesktopActivityOverlayLeadRowClearance.Provider value={leadClearance}>{row.render()}</DesktopActivityOverlayLeadRowClearance.Provider>
+        ) : row.render()}
+    </View>;
+    return <DesktopActivityOverlayCardActionStateProvider cards={allCards}>
+        {/* Completion lifetime belongs to this inventory, including cards currently outside the viewport. */}
+        {cards.map(card => card.kind === 'completion_state' && !dismissedCompletionCardIds.has(card.id)
+            ? <DesktopActivityOverlayAutoDismissCompletionCard key={card.id} card={card}
+                paused={props.completionAutoDismissPaused === true} onDismiss={dismissCompletionCard} /> : null)}
+        {props.scroll ? <ExpandedCardList rows={rows} drawRow={drawRow} scroll={props.scroll}
+            focusRequested={focusRequested} />
+            : <View>{rows.map(row => <React.Fragment key={row.key}>{drawRow(row)}</React.Fragment>)}</View>}
+    </DesktopActivityOverlayCardActionStateProvider>;
 }
 
-const styles = StyleSheet.create({
-    cards: {
-        gap: 6,
-    },
-    sessionRowShell: {
-        paddingHorizontal: 2,
-        paddingVertical: 2,
-    },
-    sessionRowsShell: {
-        paddingHorizontal: 2,
-        paddingVertical: 2,
-    },
+type ExpandedRow = Readonly<{
+    key: string;
+    render: () => React.ReactNode;
+    gap: number;
+    separator: boolean;
+    focus: boolean;
+}>;
+
+function ExpandedCardList(props: Readonly<{
+    rows: readonly ExpandedRow[];
+    drawRow: (row: ExpandedRow) => React.ReactElement;
+    scroll: NonNullable<React.ComponentProps<typeof DesktopActivityOverlayExpandedCards>['scroll']>;
+    focusRequested: boolean;
+}>) {
+    const [contentHeight, setContentHeight] = React.useState<number | null>(null);
+    const { maxHeight, onContentSizeChange, style, ...scroll } = props.scroll;
+    const handleContentSizeChange = React.useCallback((width: number, height: number) => {
+        setContentHeight(height);
+        onContentSizeChange?.(width, height);
+    }, [onContentSizeChange]);
+    const initialIndex = props.focusRequested ? props.rows.findIndex(row => row.focus) : -1;
+    return <VirtualizedList {...scroll} data={props.rows} keyExtractor={row => row.key}
+        renderItem={({ item }) => props.drawRow(item)} estimatedItemSize={PAGE_LIST_METRICS.rowMinHeightPx}
+        initialScrollIndex={initialIndex > 0 ? initialIndex : undefined}
+        onContentSizeChange={handleContentSizeChange}
+        style={[style, { flexGrow: 0, flexShrink: 1, minHeight: 0,
+            height: Math.min(maxHeight, contentHeight ?? props.rows.length * PAGE_LIST_METRICS.rowMinHeightPx) }]} />;
+}
+
+const styles = StyleSheet.create((theme) => ({
     rows: {
-        gap: 0,
+        gap: theme.space.s2,
     },
-});
+    // An ask well sits a step below its identity row and a step above whatever follows.
+    // Cards stand on the panel's content edge, under the row marks (owner 11-19 O9).
+    asks: {
+        marginHorizontal: resolveDesktopActivityOverlayPanelInsets(theme).content,
+        gap: theme.space.s8,
+        marginTop: theme.space.s4,
+        marginBottom: theme.space.s6,
+    },
+    onContentEdge: {
+        marginHorizontal: resolveDesktopActivityOverlayPanelInsets(theme).content,
+    },
+    // Under a header that already names the asker, the asks keep only their own rhythm.
+    asksOnly: {
+        gap: theme.space.s8,
+    },
+    separator: {
+        height: StyleSheet.hairlineWidth,
+        marginHorizontal: resolveDesktopActivityOverlayPanelInsets(theme).content,
+        backgroundColor: theme.colors.border.default,
+    },
+}));

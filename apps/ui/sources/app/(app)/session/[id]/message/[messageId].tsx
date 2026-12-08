@@ -1,9 +1,10 @@
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
+import { DetailsStartSheetHost } from '@/components/appShell/panes/panePresentation';
 import * as React from 'react';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import type { ViewStyle } from 'react-native';
-import { storage, useMessage, useTranscriptApprovalArtifactsForSession, useResolvedSessionMessageRouteId, useSession, useSessionTranscriptIds } from "@/sync/domains/state/storage";
+import { storage, useMessage, useTranscriptApprovalArtifactsForSession, useResolvedSessionMessageRouteId, useSession, useSessionTranscriptLoaded } from "@/sync/domains/state/storage";
 import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/ui/forms/Deferred";
@@ -24,6 +25,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
+import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
 import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
 import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
 import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
@@ -41,6 +43,11 @@ import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback'
 const SessionDestinationBody = retryableLazy<NonNullable<React.ComponentProps<typeof import('@/components/sessions/shell/SessionDestinationBody')['SessionDestinationBody']>>>(
     () => import('@/components/sessions/shell/SessionDestinationBody').then(module => ({ default: module.SessionDestinationBody })),
 );
+
+function LinkedSessionRouteLoading({ serverId }: Readonly<{ serverId: string | null }>) {
+    useRouteLaunchCurtainHold(true, serverId);
+    return <PaneLoadingFallback />;
+}
 
 type SessionMessageRouteTheme = Parameters<typeof createSessionMessageDetailsStyles>[0];
 
@@ -93,7 +100,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     const router = useRouter();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const session = useSession(props.sessionId);
-    const { isLoaded: messagesLoaded } = useSessionTranscriptIds(props.sessionId);
+    const messagesLoaded = useSessionTranscriptLoaded(props.sessionId);
     const resolvedMessageId = useResolvedSessionMessageRouteId(props.sessionId, props.messageId);
     const resolvedJumpChildId = useResolvedSessionMessageRouteId(props.sessionId, props.jumpChildId ?? '');
     const jumpChildId = props.jumpChildId ? (resolvedJumpChildId ?? props.jumpChildId) : null;
@@ -242,14 +249,18 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     // An ordinary committed-message link is a location in its Session, not an
     // isolated text preview. Keep tool details on their existing detail surface.
     if (messageTarget) {
-        return <React.Suspense fallback={<PaneLoadingFallback />}><SessionDestinationBody messageTarget={messageTarget} /></React.Suspense>;
+        return (
+            <React.Suspense fallback={<LinkedSessionRouteLoading serverId={routeHydrationState.serverId ?? routeScope.serverId ?? sessionServerId} />}>
+                <SessionDestinationBody messageTarget={messageTarget} />
+            </React.Suspense>
+        );
     }
     
     return (
         <>
             <View style={{ ...styles.routeContent, paddingBottom: bottomChromeHeight }}>
                 <NavigationBackChromeProvider control={hosted ? pageBack : inheritedBack}>
-                    <Deferred>
+                    <DetailsStartSheetHost><Deferred>
                         <SessionMessageDetailsView
                             message={message}
                             sessionId={props.sessionId}
@@ -258,7 +269,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
                             header={toolPageHeader}
                             declinedApproval={declinedApproval}
                         />
-                    </Deferred>
+                    </Deferred></DetailsStartSheetHost>
                 </NavigationBackChromeProvider>
             </View>
         </>

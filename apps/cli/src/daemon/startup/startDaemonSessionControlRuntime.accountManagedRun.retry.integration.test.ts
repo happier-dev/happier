@@ -14,9 +14,11 @@ it('retains an exact attached source closer after a failed control response and 
     return transport.readBinding();
   };
   let closeUnavailable = true;
+  let bindingReads = 0;
   try {
     transport = await createAttachedManagedRunControlTransport(fixture, {
       beforeDispatch(request) {
+        if (request.operation.kind === 'provider_managed.binding.read') bindingReads++;
         if (request.operation.kind === 'provider_managed.binding.close' && closeUnavailable) {
           closeUnavailable = false;
           return new Response('', { status: 503 }); // Refused before dispatch, not an ambiguous close or replay.
@@ -43,7 +45,24 @@ it('retains an exact attached source closer after a failed control response and 
     const send = (endpointUrl: string, headers: Record<string, string>) => fetch(`${endpointUrl}/responses`, {
       method: 'POST', headers, body: JSON.stringify({ model: 'example', input: 'hello' }),
     });
-    expect((await send(endpoint.normalizedUrl, { authorization: `Bearer ${endpoint.downstreamBearer}` })).ok).toBe(true);
+    const readsBeforeRequests = bindingReads;
+    for (let request = 0; request < 2; request++) {
+      const response = await send(endpoint.normalizedUrl, { authorization: `Bearer ${endpoint.downstreamBearer}` });
+      expect(response.ok).toBe(true);
+      await response.text();
+    }
+    expect(bindingReads - readsBeforeRequests).toBe(0);
+    const firstBindingId = readBinding().bindingId;
+    await fixture.dispatch({ kind: 'provider_managed.binding.close', requestId: 'lost-binding', bindingId: firstBindingId });
+    const interrupted = await send(endpoint.normalizedUrl, { authorization: `Bearer ${endpoint.downstreamBearer}` });
+    expect(interrupted.status).toBe(503);
+    await interrupted.text();
+    expect(bindingReads).toBe(readsBeforeRequests);
+    const recovered = await send(endpoint.normalizedUrl, { authorization: `Bearer ${endpoint.downstreamBearer}` });
+    expect(recovered.ok).toBe(true);
+    await recovered.text();
+    expect(bindingReads).toBe(readsBeforeRequests + 1);
+    expect(readBinding().bindingId).not.toBe(firstBindingId);
     await expect(resources.release()).rejects.toBeDefined();
     await expect(send(endpoint.normalizedUrl, { authorization: `Bearer ${endpoint.downstreamBearer}` })).rejects.toBeDefined();
     expect((await send(readBinding().endpointUrl, readBinding().headers)).ok).toBe(true);

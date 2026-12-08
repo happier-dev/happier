@@ -13,14 +13,14 @@ describe('code intelligence commands', () => {
         }
     });
 
-    it('routes the unbound info, Problems and restart commands only after a user assigns shortcuts', () => {
+    it('routes info, Problems and restart commands through user-assigned shortcuts', () => {
         const calls: string[] = [];
         const handlers = {
             'code.showInfo': () => { calls.push('info'); },
             'code.showProblems': () => { calls.push('problems'); },
             'code.restart': () => { calls.push('restart'); },
         };
-        const base = { enabled: true, platform: 'macos' as const, surface: 'web' as const, webHost: 'desktop' as const,
+        const base = { platform: 'macos' as const, surface: 'web' as const, webHost: 'desktop' as const,
             singleKeyShortcutsEnabled: false, disabledCommandIds: [], handlers,
             getContext: () => ({ isEditableTarget: false, isComposing: false }) };
         const event: NormalizedKeyboardEvent = { key: 'i', code: 'KeyI', metaKey: true, ctrlKey: false, shiftKey: false, altKey: true, repeat: false, isComposing: false };
@@ -41,20 +41,22 @@ describe('code intelligence commands', () => {
     ] satisfies Array<[KeyboardSurface, KeyboardWebHost | undefined]>)('routes navigation and problem traversal in editable code on %s/%s', (surface, webHost) => {
         const calls: string[] = [];
         const dispatch = createKeyboardShortcutDispatcher({
-            enabled: true, platform: 'macos', surface, webHost, singleKeyShortcutsEnabled: false,
+            platform: 'macos', surface, webHost, singleKeyShortcutsEnabled: false,
             disabledCommandIds: [], overrides: {},
             handlers: {
                 'code.goToDefinition': () => { calls.push('definition'); }, 'code.findReferences': () => { calls.push('references'); },
                 'code.problem.next': () => { calls.push('next'); }, 'code.problem.previous': () => { calls.push('previous'); },
+                'code.showProblems': () => { calls.push('problems'); },
             },
             getContext: () => ({ isEditableTarget: true, isComposing: false }),
         });
-        const event: NormalizedKeyboardEvent = { key: 'F12', code: 'F12', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, repeat: false, isComposing: false };
+        const event: NormalizedKeyboardEvent = { key: webHost === 'browser' ? 'd' : 'F12', code: webHost === 'browser' ? 'KeyD' : 'F12', metaKey: webHost === 'browser', ctrlKey: false, shiftKey: webHost === 'browser', altKey: webHost === 'browser', repeat: false, isComposing: false };
         expect(dispatch(event)).toBe(true);
-        expect(dispatch({ ...event, shiftKey: true })).toBe(true);
-        expect(dispatch({ ...event, key: 'F8', code: 'F8' })).toBe(true);
-        expect(dispatch({ ...event, key: 'F8', code: 'F8', shiftKey: true })).toBe(true);
-        expect(calls).toEqual(['definition', 'references', 'next', 'previous']);
+        expect(dispatch({ ...event, key: 'F12', code: 'F12', metaKey: false, altKey: false, shiftKey: true })).toBe(true);
+        expect(dispatch({ ...event, key: 'F8', code: 'F8', metaKey: false, altKey: false, shiftKey: false })).toBe(true);
+        expect(dispatch({ ...event, key: 'F8', code: 'F8', metaKey: false, altKey: false, shiftKey: true })).toBe(true);
+        expect(dispatch({ ...event, key: 'm', code: 'KeyM', metaKey: true, altKey: webHost === 'browser', shiftKey: true })).toBe(true);
+        expect(calls).toEqual(['definition', 'references', 'next', 'previous', 'problems']);
         expect(dispatch({ ...event, isComposing: true })).toBe(false);
     });
 });

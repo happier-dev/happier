@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { useHappierNativeMinimumInteractiveTargetSize } from '../../environment/interactiveTarget.js';
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -11,6 +11,10 @@ import { HappierDataRows } from './DataRows.js';
 import { useOptionalHappierUiLocalization } from '../../environment/context.js';
 import { formatHappierDataValue, resolveHappierDataDomainFraction } from './dataModel.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
+import { ChartDatum, type HappierChartDatum } from './ChartDatum.js';
+import { HappierDataValuesToggle } from './ValuesToggle.js';
+import { useHappierPageSection } from '../layout/PageSection.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 
 export type IntervalTimelineInterval = Readonly<{
   id: string;
@@ -27,10 +31,38 @@ export type IntervalTimelineInterval = Readonly<{
   /** A source-provided texture; any meaning belongs in the consumer's label or annotation. */
   pattern?: 'solid' | 'hatched';
   annotation?: string;
+  /**
+   * `layout="rows"`: the row's one figure, drawn after its bar in a right-aligned column (a span's "58 ms").
+   * Assistive technology reads it with the annotation.
+   */
+  value?: string;
+  /** `layout="rows"`: a short failure tag beside the label ("threw"), in the failure tone; once per timeline. */
+  flag?: string;
+  /** `layout="rows"`: nesting under the interval above (a span inside its request); indents the label only. */
+  depth?: number;
+  /** `layout="rows"`: the row's kind mark before its label (a query's database glyph), drawn as given. */
+  glyph?: ReactNode;
+  /** `layout="rows"`: a quiet word before the label, in its face (a request's method before its route). */
+  labelLead?: string;
+  /** `layout="rows"`: the label names code (a SQL statement, a function), set in the code face. */
+  identifier?: boolean;
+  /** Exact domain wording for interaction only; axis, rows and selection readout retain their formatter. */
+  datum?: HappierChartDatum;
   /** `layout="lanes"`: the lane this interval is drawn in (a machine, an agent). */
   lane?: string;
+  /**
+   * `layout="lanes"`: how the lane's label is drawn when its identity is longer than its name: the name, and a quiet
+   * second line beneath it (an account's address) cut at its end. `lane` stays the lane's identity and spoken name.
+   */
+  laneTitle?: string;
+  laneDetail?: string;
   /** `layout="lanes"`: intervals sharing a track id (one run's busy spans and waits) stay on one line. */
   track?: string;
+  /**
+   * `layout="lanes"`: a short word drawn beside a point's mark ("Weekly"). The mark keeps room for it, so a neighbouring
+   * mark takes the next track instead of covering it; near the plot's end it is drawn before the mark.
+   */
+  markLabel?: string;
 }>;
 
 export type IntervalTimelineProps = Readonly<{
@@ -53,6 +85,13 @@ export type IntervalTimelineProps = Readonly<{
   laneLabel?: string;
   /** Extra axis positions between the domain's ends, in domain units (whole hours of a day). */
   ticks?: readonly number[];
+  /**
+   * The axis's own wording for its ends and ticks when it differs from the exact wording (day names along a week);
+   * null leaves that position unlabelled. Rows and readouts keep `formatValue`.
+   */
+  formatTick?: (value: number) => string | null;
+  /** `layout="lanes"`: the present moment, drawn as a line across every lane with its label above them ("now"). */
+  now?: Readonly<{ at: number; label: string }>;
   geometry?: Readonly<{ width: number; height: number }>;
   /**
    * The domain's own exact wording (a clock time for minutes of a day). It replaces the generic
@@ -62,7 +101,7 @@ export type IntervalTimelineProps = Readonly<{
   /** Names the toggle that reveals the exact rows while the plot shows; defaults to the host's Details. */
   valuesLabel?: string;
   valuesCollapseLabel?: string;
-  /** Domain-owned marker ink, placed by the shared timeline geometry. */
+  /** Domain-owned marker ink, placed by the shared timeline geometry (a point's start in rows, the point itself in lanes). */
   renderMarker?: (interval: IntervalTimelineInterval) => ReactNode;
   testID?: string;
 }>;
@@ -70,7 +109,7 @@ export type IntervalTimelineProps = Readonly<{
 const validDomainFor = (domain: Readonly<{ start: number; end: number }>) =>
   Number.isFinite(domain.start) && Number.isFinite(domain.end) && domain.start < domain.end;
 
-type PackedLane = Readonly<{ label: string; tracks: readonly (readonly IntervalTimelineInterval[])[] }>;
+type PackedLane = Readonly<{ label: string; title?: string; detail?: string; tracks: readonly (readonly IntervalTimelineInterval[])[] }>;
 
 type IntervalMarks = Readonly<{
   /** The original start's and end's positions, only where they fall inside the domain. */
@@ -126,8 +165,10 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
       if (track) { track.end = span.end; track.members.push(...span.members); }
       else tracks.push({ end: span.end, members: [...span.members] });
     }
+    const first = [...runs.values()][0]?.[0];
     // Texture last, so a wait reads on top of the run it interrupts.
-    return { label, tracks: tracks.map((track) => [...track.members].sort((a, b) => Number(a.pattern === 'hatched') - Number(b.pattern === 'hatched'))) };
+    return { label, ...(first?.laneTitle ? { title: first.laneTitle } : {}), ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
+      tracks: tracks.map((track) => [...track.members].sort((a, b) => Number(a.pattern === 'hatched') - Number(b.pattern === 'hatched'))) };
   }).filter((lane) => lane.tracks.length > 0);
 }
 
@@ -169,6 +210,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [valuesExpanded, setValuesExpanded] = useState(false);
   const localization = useOptionalHappierUiLocalization();
+  // Laid straight on a section's sheet (a request's waterfall), the timeline keeps the rows' insets off the sheet edge.
+  const pageSection = useHappierPageSection();
   const unknown = props.unknownLabel ?? 'Unknown';
   const startLabel = props.startLabel ?? 'Start';
   const endLabel = props.endLabel ?? 'End';
@@ -179,29 +222,55 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   };
   const hasIntervals = props.intervals.some(interval => interval.kind !== 'point');
   const lanesLayout = props.layout === 'lanes';
-  const rowValues = (interval: IntervalTimelineInterval) => [...(lanesLayout ? [interval.lane ?? ''] : []), interval.label, format(interval.start, interval.startLabel),
-    ...(hasIntervals ? [interval.kind === 'point' ? '' : format(interval.end, interval.endLabel)] : []), interval.annotation ?? ''];
-  const describe = (interval: IntervalTimelineInterval) => [interval.label, lanesLayout ? interval.lane : null, `${startLabel}: ${format(interval.start, interval.startLabel)}`,
-    interval.kind === 'point' ? null : `${endLabel}: ${format(interval.end, interval.endLabel)}`, interval.annotation, props.basis].filter(Boolean).join(', ');
+  const fullLabel = (interval: IntervalTimelineInterval) => interval.labelLead ? `${interval.labelLead} ${interval.label}` : interval.label;
+  // An end that reads as its start (a span shorter than the labels resolve) says nothing new: the row keeps the start.
+  const rowEnd = (interval: IntervalTimelineInterval) => {
+    if (interval.kind === 'point') return '';
+    const end = format(interval.end, interval.endLabel);
+    return end === format(interval.start, interval.startLabel) ? '' : end;
+  };
+  // Where a span ran is one range ("0 s – 1 min"): bare start and end cells joined into the row's line read as one
+  // figure said twice beside its annotation (review 77B V10).
+  const rowRange = (interval: IntervalTimelineInterval) => {
+    const start = format(interval.start, interval.startLabel);
+    const end = rowEnd(interval);
+    return end === '' ? start : `${start} – ${end}`;
+  };
+  const rowValues = (interval: IntervalTimelineInterval) => [...(lanesLayout ? [interval.lane ?? ''] : []), fullLabel(interval), rowRange(interval),
+    interval.annotation ?? ''];
+  const describe = (interval: IntervalTimelineInterval) => [fullLabel(interval), interval.flag, lanesLayout ? interval.lane : null, `${startLabel}: ${format(interval.start, interval.startLabel)}`,
+    interval.kind === 'point' ? null : `${endLabel}: ${format(interval.end, interval.endLabel)}`, interval.value, interval.annotation, props.basis].filter(Boolean).join(', ');
   const selected = props.intervals.find((interval) => interval.id === selectedId);
   const width = props.geometry?.width ?? measuredWidth;
-  const axisStart = format(props.domain.start);
-  const axisEnd = format(props.domain.end);
+  const axisLabel = (value: number) => props.formatTick ? props.formatTick(value) : format(value);
+  const axisStart = axisLabel(props.domain.start) ?? '';
+  const axisEnd = axisLabel(props.domain.end) ?? '';
   const captionWidth = (text.caption.fontSize ?? props.theme.typography.caption.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
   const axisFits = width === null || Number.isFinite(width) && width >= (axisStart.length + axisEnd.length) * captionWidth + HAPPIER_DATA_METRICS.columnGapPx;
+  // Beside its bar a row's label column is as wide as its longest label, up to the waterfall's column: two "Turn 1" rows
+  // start their bars beside their names, not a third of the way across the card (C93-18). A row that leads with a
+  // glyph, a flag or an identifier in the code face keeps the full column, whose ink this estimate cannot measure.
+  const rowLabelWidth = props.intervals.some((interval) => interval.glyph || interval.flag || interval.identifier)
+    ? HAPPIER_DATA_METRICS.intervalRowLabelWidthPx
+    : Math.min(HAPPIER_DATA_METRICS.intervalRowLabelWidthPx, Math.ceil(Math.max(0, ...props.intervals.map((interval) =>
+      (interval.depth ?? 0) * HAPPIER_DATA_METRICS.blockGapPx + `${interval.labelLead ? `${interval.labelLead} ` : ''}${interval.label}`.length
+        * (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm)) + HAPPIER_DATA_METRICS.columnGapPx));
   // Consumer ticks between the ends, dropped where their label would crowd an end or the previous tick.
   const axisTicks = (() => {
     if (!validDomainFor(props.domain) || !props.ticks) return [];
     const span = props.domain.end - props.domain.start;
     const room = (label: string) => label.length * captionWidth + HAPPIER_DATA_METRICS.columnGapPx * 2;
-    const axisWidth = width === null ? null : props.layout === 'lanes' && (width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx)
-      ? width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx : width;
+    const axisWidth = width === null ? null : width < HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx ? width
+      : props.layout === 'lanes' ? width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
+      : width - rowLabelWidth - HAPPIER_DATA_METRICS.blockGapPx
+        - (props.intervals.some((interval) => interval.value !== undefined) ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0);
     const kept: { value: number; fraction: number; label: string; width: number }[] = [];
     let previousEdge = axisWidth === null ? 0 : room(axisStart);
     for (const value of [...props.ticks].sort((a, b) => a - b)) {
       if (!Number.isFinite(value) || value <= props.domain.start || value >= props.domain.end) continue;
       const fraction = (value - props.domain.start) / span;
-      const label = format(value);
+      const label = axisLabel(value);
+      if (label === null) continue;
       const labelWidth = room(label);
       if (axisWidth !== null) {
         const center = fraction * axisWidth;
@@ -216,19 +285,35 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const rowHeight = (text.body.lineHeight ?? props.theme.typography.body.lineHeight) + HAPPIER_DATA_METRICS.cellPaddingVerticalPx * 2;
   const validDomain = Number.isFinite(props.domain.start) && Number.isFinite(props.domain.end) && props.domain.start < props.domain.end;
   const sideLabels = width === null || width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
+  const rowValuesShown = props.intervals.some((interval) => interval.value !== undefined);
   const plotWidth = width === null ? null : Math.max(1, width - (sideLabels ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0));
   const marksOf = (interval: IntervalTimelineInterval) => projectIntervalMarks(interval, props.domain);
   // A track is the dense bar on every pointer. On native the whole track is a single target selecting the
   // run under the finger (press and drag), so packed runs never share overlapping targets; its hit area
   // reaches half the gap to the next track, never a taller track (DESIGN.md → touch targets are hit areas).
-  const trackHeight = HAPPIER_DATA_METRICS.laneBarHeightPx;
-  const trackGap = HAPPIER_DATA_METRICS.laneTrackGapPx;
-  const lanes = lanesLayout && validDomain
-    ? packIntervalLanes(props.intervals, (interval) => laneMarkOf(marksOf(interval)), HAPPIER_DATA_METRICS.barStubPx / (plotWidth ?? 800)) : [];
   const captionLine = text.caption.lineHeight ?? props.theme.typography.caption.lineHeight;
+  // A track holding words beside its marks is a caption line tall, so neighbouring tracks' words never touch.
+  const labelled = lanesLayout && props.intervals.some((interval) => interval.kind === 'point' && interval.markLabel);
+  const trackHeight = labelled ? Math.max(HAPPIER_DATA_METRICS.laneBarHeightPx, captionLine) : HAPPIER_DATA_METRICS.laneBarHeightPx;
+  const trackGap = HAPPIER_DATA_METRICS.laneTrackGapPx;
+  // A labelled point holds its mark and its word: after the mark, or before it where the word would pass the plot's end.
+  const markLabelPlacement = (interval: IntervalTimelineInterval, mark: { from: number; to: number }) => {
+    if (interval.kind !== 'point' || !interval.markLabel) return null;
+    const room = (trackHeight / 2 + HAPPIER_DATA_METRICS.axisGapPx + interval.markLabel.length * captionWidth) / (plotWidth ?? 800);
+    return mark.from + room <= 1 ? { side: 'after' as const, from: mark.from, to: mark.from + room }
+      : { side: 'before' as const, from: mark.from - room, to: mark.from };
+  };
+  const laneExtentOf = (interval: IntervalTimelineInterval) => {
+    const mark = laneMarkOf(marksOf(interval));
+    return mark === null ? null : markLabelPlacement(interval, mark) ?? mark;
+  };
+  const lanes = lanesLayout && validDomain
+    ? packIntervalLanes(props.intervals, laneExtentOf, HAPPIER_DATA_METRICS.barStubPx / (plotWidth ?? 800)) : [];
+  const nowFraction = lanesLayout && props.now ? resolveHappierDataDomainFraction(props.now.at, props.domain.start, props.domain.end) : null;
   const trackStep = trackHeight + trackGap;
   const requiredHeight = (lanesLayout
     ? lanes.reduce((sum, lane) => sum + lane.tracks.length * trackStep + (sideLabels ? 0 : captionLine) + HAPPIER_DATA_METRICS.blockGapPx, 0)
+      + (nowFraction !== null ? captionLine : 0)
     : props.intervals.length * rowHeight) + captionLine + HAPPIER_DATA_METRICS.axisGapPx;
   const heightFits = props.geometry === undefined || Number.isFinite(props.geometry.height) && props.geometry.height >= requiredHeight;
   const showPlot = (props.size ?? 'full') === 'full' && validDomain && axisFits && heightFits && props.intervals.length > 0;
@@ -236,22 +321,39 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const collapseLabel = props.valuesCollapseLabel ?? (props.valuesLabel === undefined
     ? localization?.translate('happier.plugin-ui.state.collapseDetails', 'Collapse') ?? 'Collapse' : valuesLabel);
 
-  return <View testID={props.testID} onLayout={(event: HappierLayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
+  const narrowRowStyle = { paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: props.theme.colors.divider };
+  const sheetInset = pageSection?.framed === true
+    ? { paddingHorizontal: pageSection.rowInsetPx, paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } : null;
+  const timeline = <View testID={props.testID} onLayout={(event: HappierLayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
     style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.basis ? <HappierText style={text.caption}>{props.basis}</HappierText> : null}
     {showPlot ? <View testID={props.testID ? `${props.testID}-plot` : undefined} style={lanesLayout ? { gap: HAPPIER_DATA_METRICS.blockGapPx } : undefined}>
+      {/* Now: its word on a line of its own above the lanes, its line down through every lane to the axis. */}
+      {nowFraction !== null ? <View aria-hidden importantForAccessibility="no-hide-descendants"
+        testID={props.testID ? `${props.testID}-now` : undefined}
+        style={{ position: 'absolute', pointerEvents: 'none', top: 0, bottom: captionLine + HAPPIER_DATA_METRICS.blockGapPx,
+          left: sideLabels ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0, right: 0 }}>
+        <View style={{ position: 'absolute', left: `${nowFraction * 100}%`, top: captionLine, bottom: 0,
+          width: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.mutedText }} />
+        <HappierText numberOfLines={1} style={{ ...text.caption, position: 'absolute', top: 0, left: `${nowFraction * 100}%`,
+          marginLeft: -HAPPIER_DATA_METRICS.axisGapPx }}>{props.now!.label}</HappierText>
+      </View> : null}
+      {nowFraction !== null ? <View style={{ height: Math.max(0, captionLine - HAPPIER_DATA_METRICS.blockGapPx) }} /> : null}
       {lanesLayout ? lanes.map((lane, laneIndex) => <View key={`${laneIndex}:${lane.label}`}
         testID={props.testID ? `${props.testID}-lane-${laneIndex}` : undefined}
         style={sideLabels ? { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_DATA_METRICS.blockGapPx } : { gap: HAPPIER_DATA_METRICS.axisGapPx }}>
         <View aria-hidden importantForAccessibility="no-hide-descendants" style={sideLabels ? { width: HAPPIER_DATA_METRICS.laneLabelWidthPx,
           marginTop: (trackHeight - captionLine) / 2 } : undefined}>
-          <HappierText style={text.caption} numberOfLines={1}>{lane.label}</HappierText>
+          <HappierText style={text.caption} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>
+          {lane.detail ? <HappierText style={{ ...text.caption, color: props.theme.colors.mutedText }} numberOfLines={1}>{lane.detail}</HappierText> : null}
         </View>
         <View style={{ flex: sideLabels ? 1 : undefined, minWidth: 0, gap: trackGap }}>
           {lane.tracks.map((track, trackIndex) => {
             // Touch: the whole track is one platform-height target. Press and drag selects the run nearest
             // the finger (the chart's scrub), and assistive technology steps through its runs.
             const touchTrack = nativeTarget !== undefined;
+            const trackAccessible = track.some(interval => interval.datum?.keyboard !== false);
             const trackSelected = touchTrack ? track.find((interval) => interval.id === selectedId) : undefined;
             const pick = (locationX: number) => {
               if (plotWidth === null || plotWidth <= 0) return;
@@ -263,7 +365,9 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
             style={{ height: trackHeight }}
             {...(touchTrack ? {
               hitSlop: { top: trackGap / 2, bottom: trackGap / 2 },
-              accessible: true, accessibilityRole: 'adjustable' as const,
+              accessible: trackAccessible, accessibilityRole: 'adjustable' as const,
+              'aria-hidden': trackAccessible ? undefined : true,
+              importantForAccessibility: trackAccessible ? undefined : 'no-hide-descendants' as const,
               accessibilityLabel: `${lane.label}${lane.tracks.length > 1 ? ` ${trackIndex + 1}` : ''}`,
               accessibilityValue: { text: trackSelected ? describe(trackSelected) : `${trackStops(track).length}` },
               accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
@@ -286,20 +390,43 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
               const place = { position: 'absolute' as const, left: `${mark.from * 100}%` as const, width: span > 0 ? `${span * 100}%` as const : undefined,
                 minWidth: span > 0 ? HAPPIER_DATA_METRICS.barStubPx : HAPPIER_DATA_METRICS.lineStrokePx };
               const barHeight = HAPPIER_DATA_METRICS.laneBarHeightPx;
+              // A point with domain marker ink (a reset, an ending) draws that marker centred on its moment, as the rows layout does.
+              const marker = interval.kind === 'point' && props.renderMarker ? props.renderMarker(interval) : null;
+              const placed = markLabelPlacement(interval, mark);
+              const dimmed = selectedId !== null && selectedId !== interval.id;
               return <Fragment key={interval.id}>
-                <View testID={props.testID ? `${props.testID}-interval-${interval.id}` : undefined} aria-hidden importantForAccessibility="no-hide-descendants"
+                {marker !== null ? <View testID={props.testID ? `${props.testID}-interval-${interval.id}` : undefined} aria-hidden
+                  importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', left: `${mark.from * 100}%`, top: 0,
+                    width: trackHeight, height: trackHeight, marginLeft: -trackHeight / 2, alignItems: 'center', justifyContent: 'center',
+                    opacity: dimmed ? 0.55 : 1 }}>{marker}</View>
+                : <View testID={props.testID ? `${props.testID}-interval-${interval.id}` : undefined} aria-hidden importantForAccessibility="no-hide-descendants"
                   style={{ ...place, top: (trackHeight - barHeight) / 2, height: barHeight,
                     borderRadius: span > 0 ? HAPPIER_DATA_METRICS.barRadiusPx : 0, overflow: 'hidden', justifyContent: 'center',
                     backgroundColor: color, opacity: selectedId !== null && selectedId !== interval.id ? 0.55 : 1 }}>
                   {interval.pattern === 'hatched' ? <HappierDataHatch theme={props.theme} /> : null}
-                </View>
+                </View>}
+                {placed ? <HappierText testID={props.testID ? `${props.testID}-mark-label-${interval.id}` : undefined} aria-hidden
+                  importantForAccessibility="no-hide-descendants" numberOfLines={1}
+                  style={{ ...text.caption, color: props.theme.colors.mutedText, position: 'absolute', top: (trackHeight - captionLine) / 2,
+                    opacity: dimmed ? 0.55 : 1,
+                    ...(placed.side === 'after'
+                      ? { left: `${mark.from * 100}%`, marginLeft: trackHeight / 2 + HAPPIER_DATA_METRICS.axisGapPx }
+                      : { right: `${(1 - mark.from) * 100}%`, marginRight: trackHeight / 2 + HAPPIER_DATA_METRICS.axisGapPx }) }}>
+                  {interval.markLabel}
+                </HappierText> : null}
                 {/* Pointer: the target covers the whole track over the ink, one per run. */}
-                {touchTrack ? null : <HappierPressable testID={props.testID ? `${props.testID}-select-${interval.id}` : undefined}
+                {touchTrack ? null : <View style={{ ...place, top: 0, height: trackHeight }}>
+                  <ChartDatum testID={props.testID ? `${props.testID}-datum-${interval.id}` : undefined}
+                    datum={interval.datum ?? { label: fullLabel(interval), value: describe(interval), color }}
+                    renderTrigger={interaction => <HappierPressable testID={props.testID ? `${props.testID}-select-${interval.id}` : undefined}
                   accessibilityRole="button" accessibilityLabel={describe(interval)} selected={selectedId === interval.id}
-                  hitSlop={{ top: trackGap / 2, bottom: trackGap / 2 }}
+                  accessible={interval.datum?.keyboard !== false} tabIndex={interval.datum?.keyboard === false ? -1 : 0}
+                  describedById={interaction.describedBy}
+                  hitTarget={trackStep}
                   hitReach={{ top: trackGap / 2, bottom: trackGap / 2, left: 0, right: 0 }}
-                  onPress={() => setSelectedId(interval.id)} onFocusChange={(focused) => { if (focused) setSelectedId(interval.id); }}
-                  style={{ ...place, top: 0, bottom: 0 }} />}
+                  onPress={() => { setSelectedId(interval.id); interaction.onPress(); }} onHoverChange={interaction.onHoverChange}
+                  onFocusChange={(focused) => { if (focused) setSelectedId(interval.id); interaction.onFocusChange(focused); }}
+                  style={{ height: trackHeight }} />}><View /></ChartDatum></View>}
               </Fragment>;
             })}
           </View>;
@@ -308,14 +435,26 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
       </View>) : props.intervals.map((interval) => {
         const { start, end, span } = marksOf(interval);
         const color = interval.color ?? props.theme.colors.info;
-        return <HappierPressable key={interval.id} testID={props.testID ? `${props.testID}-select-${interval.id}` : undefined}
-          accessibilityRole="button" accessibilityLabel={describe(interval)} selected={selectedId === interval.id}
-          onPress={() => setSelectedId(interval.id)} onFocusChange={(focused) => { if (focused) setSelectedId(interval.id); }}
-          hitReach={{ top: 0, bottom: 0 }}
-          style={{ minHeight: rowHeight, justifyContent: 'center' }}>
-          <View aria-hidden importantForAccessibility="no-hide-descendants">
-            <HappierText style={text.caption}>{interval.label}</HappierText>
-            <View style={{ height: HAPPIER_DATA_METRICS.proportionHeightPx, marginTop: HAPPIER_DATA_METRICS.axisGapPx }}>
+        // Wide: label | bar | value on one line (a waterfall). Narrow: the label line (value at its end) above the bar.
+        const labelLine = <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx * 1.5, minWidth: 0,
+          ...(interval.depth ? { paddingLeft: interval.depth * HAPPIER_DATA_METRICS.blockGapPx } : {}),
+          ...(sideLabels ? { width: rowLabelWidth } : { alignSelf: 'stretch' }) }}>
+            {interval.glyph ? <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ flexShrink: 0 }}>{interval.glyph}</View> : null}
+            <HappierText style={{ ...(sideLabels ? text.body : text.caption), flexShrink: 1,
+              ...(interval.identifier && props.theme.typography?.code?.fontFamily ? { fontFamily: props.theme.typography.code.fontFamily } : {}) }}
+              numberOfLines={1}>{interval.labelLead ? <HappierText style={{ color: props.theme.colors.mutedText }}>{`${interval.labelLead} `}</HappierText> : null}{interval.label}</HappierText>
+            {interval.flag ? <HappierText testID={props.testID ? `${props.testID}-flag-${interval.id}` : undefined}
+              style={{ ...text.captionStrong, color: props.theme.statusText?.danger ?? props.theme.colors.danger, flexShrink: 0 }}>{interval.flag}</HappierText> : null}
+            {!sideLabels && interval.value ? <HappierText style={{ ...text.caption, marginLeft: 'auto', flexShrink: 0 }} tabularNumbers>{interval.value}</HappierText> : null}
+          </View>;
+        const valueCell = sideLabels && rowValuesShown ? <HappierText style={{ ...text.caption, width: HAPPIER_DATA_METRICS.intervalRowValueWidthPx, textAlign: 'right' }}
+          numberOfLines={1} tabularNumbers>{interval.value ?? ''}</HappierText> : null;
+        // Narrow, a row is two lines (its label and time, then its bar): each row stands between hairlines with its
+        // own breath, so a bar reads as its label's and never as the next row's or the axis (lab dbCapture-tracep).
+        const visual = <View aria-hidden importantForAccessibility="no-hide-descendants"
+          style={sideLabels ? { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.blockGapPx } : narrowRowStyle}>
+            {labelLine}
+            <View style={{ height: HAPPIER_DATA_METRICS.proportionHeightPx, ...(sideLabels ? { flex: 1, minWidth: 0 } : { marginTop: HAPPIER_DATA_METRICS.axisGapPx }) }}>
               <View style={{ position: 'absolute', left: 0, right: 0, top: 0, height: 1, backgroundColor: props.theme.colors.divider }} />
               {span !== null ? <View
                 testID={props.testID ? `${props.testID}-interval-${interval.id}` : undefined}
@@ -332,12 +471,29 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
                 style={{ position: 'absolute', left: `${end * 100}%`, width: HAPPIER_DATA_METRICS.lineStrokePx,
                   height: HAPPIER_DATA_METRICS.proportionHeightPx, backgroundColor: color }} /> : null}
             </View>
-          </View>
-        </HappierPressable>;
+            {valueCell}
+          </View>;
+        return <ChartDatum key={interval.id} testID={props.testID ? `${props.testID}-datum-${interval.id}` : undefined}
+          datum={interval.datum ?? { label: fullLabel(interval), value: describe(interval), color }}
+          renderTrigger={interaction => <HappierPressable testID={props.testID ? `${props.testID}-select-${interval.id}` : undefined}
+          accessibilityRole="button" accessibilityLabel={describe(interval)} selected={selectedId === interval.id}
+          accessible={interval.datum?.keyboard !== false} tabIndex={interval.datum?.keyboard === false ? -1 : 0}
+          describedById={interaction.describedBy}
+          onPress={() => { setSelectedId(interval.id); interaction.onPress(); }} onHoverChange={interaction.onHoverChange}
+          onFocusChange={(focused) => { if (focused) setSelectedId(interval.id); interaction.onFocusChange(focused); }}
+          hitReach={{ top: 0, bottom: 0 }}
+          style={{ minHeight: rowHeight, justifyContent: 'center' }}>
+          {visual}
+        </HappierPressable>}>{visual}</ChartDatum>;
       })}
       <View aria-hidden importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-axis` : undefined}
         style={{ flexDirection: 'row', justifyContent: 'space-between',
-          marginLeft: lanesLayout && sideLabels ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
+          // Under narrow two-line rows the axis keeps a gap of its own, so it never reads as one more row.
+          ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
+          // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
+          marginLeft: !sideLabels ? 0 : lanesLayout ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx
+            : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
+          marginRight: sideLabels && !lanesLayout && rowValuesShown ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
         <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>
         {/* Centred on its position: a label box of its own width, pulled back by half (a zero-width box clips the text). */}
         {axisTicks.map((tick) => <View key={tick.value} style={{ position: 'absolute', left: `${tick.fraction * 100}%`, width: tick.width,
@@ -351,15 +507,20 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
       accessibilityLiveRegion="polite" tabularNumbers>{describe(selected)}</HappierText> : null}
     {/* The plot already lists every interval as a selectable row; its exact table waits behind Details
         (as in StackedSeriesChart) instead of repeating the same runs as text. Without a plot the rows are the body. */}
-    {showPlot ? <HappierPressable testID={props.testID ? `${props.testID}-values-toggle` : undefined}
-      accessibilityLabel={valuesExpanded ? collapseLabel : valuesLabel}
-      expanded={valuesExpanded} onPress={() => setValuesExpanded((value) => !value)}>
-      <HappierText style={text.captionStrong}>{valuesExpanded ? collapseLabel : valuesLabel}</HappierText>
-    </HappierPressable> : null}
+    {showPlot ? <HappierDataValuesToggle theme={props.theme} testID={props.testID ? `${props.testID}-values-toggle` : undefined}
+      label={valuesExpanded ? collapseLabel : valuesLabel} expanded={valuesExpanded}
+      onPress={() => setValuesExpanded((value) => !value)} style={{ alignSelf: 'flex-end' }} /> : null}
     {showPlot && !valuesExpanded ? null : <HappierDataRows theme={props.theme} label={props.label} testID={props.testID ? `${props.testID}-values` : undefined}
       density={props.size === 'inline' || props.size === 'tile' ? 'compact' : 'comfortable'}
       rowIds={props.intervals.map((interval) => interval.id)}
-      columns={[...(lanesLayout ? [{ label: props.laneLabel ?? '' }] : []), { label: props.label }, { label: startLabel }, ...(hasIntervals ? [{ label: endLabel }] : []), { label: 'Annotation' }]}
+      renderRow={(_row, visual, index) => {
+        const interval = props.intervals[index]!;
+        return interval.datum ? <ChartDatum datum={interval.datum}
+          testID={props.testID ? `${props.testID}-values-datum-${interval.id}` : undefined}>{visual}</ChartDatum> : visual;
+      }}
+      columns={[...(lanesLayout ? [{ label: props.laneLabel ?? '' }] : []), { label: props.label },
+        { label: hasIntervals ? `${startLabel} – ${endLabel}` : startLabel }, { label: '' }]}
       rows={props.intervals.map(rowValues)} />}
   </View>;
+  return sheetInset ? <View style={sheetInset}>{timeline}</View> : timeline;
 }

@@ -1,32 +1,103 @@
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityBridgeResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { callSocketRpc, issueSocketRpcCallWithCancellation } from '@happier-dev/sync-client';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createExternalActionMachineRpcExecution } from '@/api/externalActionExecutionAuthorization';
 import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { ManagedMachineControllerError } from './controllerErrors';
 import type { ManagedMachineAcquisitionDriverInput, ManagedMachineExecutionOptions } from './acquire';
 import type { ManagedGuestActivityTransport } from './managedIntentReconciler';
 
-/** The Account socket invalidates observations; only the exact guest RPC decides activity. */
-export function createManagedGuestActivityTransport(input: Pick<ManagedMachineAcquisitionDriverInput, 'token' | 'serverUrl' | 'credentials' | 'externalActionMachineRequestPrivateKey'>, options: ManagedMachineExecutionOptions, machine: ManagedMachineV1): ManagedGuestActivityTransport {
+type ActivityObserver = Readonly<{
+    machineId: ManagedMachineFullV1['enrolledMachineId'];
+    attached: () => void;
+    changed: () => void;
+    failed: (error: unknown) => void;
+}>;
+
+type ActivityConnection = {
+    socket?: Parameters<typeof callSocketRpc>[0]['socket'];
+    observers: Set<ActivityObserver>;
+    stop: () => Promise<void>;
+};
+
+const connectionsByEnvironment = new WeakMap<NodeJS.ProcessEnv, Map<string, ActivityConnection>>();
+
+function subscribeGuestActivityConnection(input: Pick<ManagedMachineAcquisitionDriverInput, 'token' | 'serverUrl'>, observer: ActivityObserver) {
+    const environment = sessionProcessEnvironment();
+    let connections = connectionsByEnvironment.get(environment);
+    if (!connections) {
+        connections = new Map();
+        connectionsByEnvironment.set(environment, connections);
+    }
+    const serverUrl = normalizeServerHttpBaseUrl(input.serverUrl);
+    const key = `${serverUrl}\n${input.token}`;
+    let connection = connections.get(key);
+    if (!connection) {
+        const owner = connections;
+        const lifetime = new AbortController();
+        const active: ActivityConnection = { observers: new Set(), stop: async () => {
+            if (owner.get(key) === active) owner.delete(key);
+            lifetime.abort();
+            await pump;
+        } };
+        owner.set(key, active);
+        const pump = withUserScopedRpcSocket({ token: input.token, serverUrl,
+            connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(), signal: lifetime.signal,
+            reattachOnReconnect: true,
+        }, async (socket, connect, signal) => {
+            await connect();
+            signal?.throwIfAborted();
+            const onUpdate = (update: unknown) => {
+                const parsed = UpdateContainerSchema.safeParse(update);
+                if (!parsed.success || parsed.data.body.t !== 'update-machine') return;
+                const machineId = parsed.data.body.machineId;
+                for (const guest of active.observers) {
+                    if (guest.machineId === machineId) guest.changed();
+                }
+            };
+            socket.on('update', onUpdate);
+            active.socket = socket;
+            try {
+                for (const guest of active.observers) guest.attached();
+                await new Promise<void>(resolve => {
+                    signal?.addEventListener('abort', () => resolve(), { once: true });
+                });
+            } finally {
+                if (active.socket === socket) active.socket = undefined;
+                socket.off('update', onUpdate);
+            }
+        }).catch(error => {
+            if (owner.get(key) === active) owner.delete(key);
+            for (const guest of active.observers) guest.failed(error);
+        });
+        connection = active;
+    }
+    const active = connection;
+    active.observers.add(observer);
+    if (active.socket) observer.attached();
+    return {
+        get socket() { return active.socket; },
+        async dispose() {
+            if (active.observers.delete(observer) && active.observers.size === 0) await active.stop();
+        },
+    };
+}
+
+/** Only this retained row and the exact guest can invalidate its activity observation. */
+export function createManagedGuestActivityTransport(input: Pick<ManagedMachineAcquisitionDriverInput, 'token' | 'serverUrl' | 'credentials' | 'externalActionMachineRequestPrivateKey' | 'subscribeManagedMachineChanges'>, options: ManagedMachineExecutionOptions, machine: ManagedMachineFullV1): ManagedGuestActivityTransport {
     // Home derives the guest scope from the current admitted retained row;
-    // the controller signs that exact destination with the original root.
+    // the admitted Machine signs that exact destination with the original root.
     const authorization = options.context?.externalActionExecutionAuthorization;
     const target = options.context?.externalActionTarget;
     if (options.context?.externalActionCredential && !authorization || authorization && (
         !input.externalActionMachineRequestPrivateKey || !target || target.kind !== 'machine'
-        || target.machineId !== machine.controller.machineId
-        || authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== target.machineId
-        || authorization.binding.serverIdentityId !== machine.homeId
-        || authorization.binding.custodianAccountId !== machine.custodianAccountId
-        || authorization.binding.machineId !== machine.controller.machineId
-        || authorization.binding.installationId !== machine.controller.installationId
-        || authorization.binding.requestId !== options.requestId
-        || machine.desiredWhen !== 'after-idle'
-        || !(authorization.binding.actionId === 'machines.managed.power.set' && (machine.desired === 'stop' || machine.desired === 'suspend')
-            || authorization.binding.actionId === 'machines.managed.delete' && machine.desired === 'delete')
     )) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
@@ -41,89 +112,68 @@ export function createManagedGuestActivityTransport(input: Pick<ManagedMachineAc
         privateKey: input.externalActionMachineRequestPrivateKey,
     } : undefined;
     const machineId = machine.enrolledMachineId;
-    let changed: false | 'activity' | 'currentness' = false;
+    let changed: false | 'activity' = false;
     let failure: unknown;
     let wake: (() => void) | undefined;
+    const activityChanged = () => { changed = 'activity'; wake?.(); };
+    const unsubscribeManagedChanges = input.subscribeManagedMachineChanges?.(change => {
+        if (change?.kind !== 'managed' || !change.managedIds.includes(machine.id)) return;
+        activityChanged();
+    });
     let ready!: () => void;
     let rejectReady!: (error: unknown) => void;
     const connected = new Promise<void>((resolve, reject) => { ready = resolve; rejectReady = reject; });
     // Readiness starts eagerly, but a refused preparation may dispose without
     // a reader. Observe that rejection while preserving it for awaited reads.
     void connected.catch(() => {});
-    let close!: () => void;
-    const closed = new Promise<void>(resolve => { close = resolve; });
-    const lifetime = new AbortController();
-    const onAbort = () => lifetime.abort(options.signal?.reason);
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    if (options.signal?.aborted) onAbort();
-    const pump = withUserScopedRpcSocket({ token: input.token, serverUrl: input.serverUrl,
-        connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(), signal: lifetime.signal,
-        reattachOnReconnect: true, disconnectMessage: 'Managed activity observation disconnected',
-    }, async (socket, connect, attemptSignal) => {
-        const onUpdate = (update: unknown) => {
-            const parsed = UpdateContainerSchema.safeParse(update);
-            // Managed mutations already publish the Account catch-up cursor;
-            // it contains no entity payload. Re-read currentness on that edge.
-            if (parsed.success && (parsed.data.body.t === 'account-change'
-                || (parsed.data.body.t === 'update-machine' && parsed.data.body.machineId === machineId))) {
-                changed = parsed.data.body.t === 'account-change' && changed !== 'activity'
-                    ? 'currentness' : 'activity';
-                wake?.();
-            }
-        };
-        socket.on('update', onUpdate);
-        let onDisconnect = () => {};
-        const disconnected = new Promise<never>((_resolve, reject) => {
-            onDisconnect = () => reject(attemptSignal?.reason);
-            attemptSignal?.addEventListener('abort', onDisconnect, { once: true });
+    // This bridge retains its connection subscription through exact drain cleanup.
+    const fail = (error: unknown) => { failure = error; rejectReady(error); wake?.(); };
+    const connection = subscribeGuestActivityConnection(input, { machineId,
+        attached: () => { activityChanged(); ready(); }, changed: activityChanged, failed: fail,
+    });
+    const waitUntilConnected = (signal?: AbortSignal) => issueSocketRpcCallWithCancellation({ signal, issue: () => connected });
+    const request = (current: ManagedMachineFullV1) => ({ homeId: current.homeId, managedId: current.id,
+        expectedRevision: current.intentRevision, ...(current.controller ? { controller: current.controller } : {}) });
+    const call = async (method: string, params: unknown, signal?: AbortSignal, signed = true) => {
+        await waitUntilConnected(signal);
+        if (failure) throw failure;
+        const rpcSocket = connection.socket;
+        if (!machineId || !rpcSocket) throw new ManagedMachineControllerError('admission_unavailable');
+        const result = await callSocketRpc({ origin: cliRequestOrigin(), socket: rpcSocket,
+            target: { kind: 'machine', id: machineId }, method, params, content: { mode: 'plain' },
+            timeoutMs: null, ...(signal ? { signal } : {}),
+            ...(signed && externalAction ? { createExternalActionExecution: (request) => {
+                const execution = createExternalActionMachineRpcExecution({ ...externalAction, ...request });
+                if (!execution) throw new ManagedMachineControllerError('admission_unavailable');
+                return execution;
+            } } : {}),
         });
-        try {
-            await connect();
-            // Reconnect is also an invalidation, not a stale cached decision.
-            changed = 'activity';
-            wake?.();
-            ready();
-            await Promise.race([closed, disconnected]);
-        } finally {
-            socket.off('update', onUpdate);
-            attemptSignal?.removeEventListener('abort', onDisconnect);
-        }
-    }).catch(error => { failure = error; rejectReady(error); wake?.(); });
-    const request = (current: ManagedMachineV1) => ({ homeId: current.homeId, managedId: current.id,
-        expectedRevision: current.intentRevision, controller: current.controller });
-    const read = async (current: ManagedMachineV1, signal?: AbortSignal) => {
+        return ManagedActivityBridgeResultV1Schema.parse(readMachineActionRpcResult(result));
+    };
+    const read = async (current: ManagedMachineFullV1, signal = options.signal) => {
         if (!machineId) throw new ManagedMachineControllerError('admission_unavailable');
-        await connected;
+        await waitUntilConnected(signal);
         if (failure) throw failure;
         // Subscription precedes this read. An edge during the RPC remains
         // latched, preventing a lost busy→idle notification before the wait.
         changed = false;
-        return ManagedActivityBridgeResultV1Schema.parse(await callExactMachineRpc({ credentials: input.credentials,
-            serverUrl: input.serverUrl, machineId, method: MANAGED_ACTIVITY_READ_RPC_METHOD,
-            request: request(current), requireCurrentMachine: true, timeoutMs: null, reattachOnReconnect: true, signal,
-            ...(externalAction ? { externalAction } : {}),
-        }));
+        return call(MANAGED_ACTIVITY_READ_RPC_METHOD, request(current), signal);
     };
-    const drain = async (current: ManagedMachineV1, action: 'begin' | 'resume', signal?: AbortSignal) => {
+    const drain = async (current: ManagedMachineFullV1, action: 'begin' | 'resume', signal = options.signal) => {
         if (!machineId) throw new ManagedMachineControllerError('admission_unavailable');
-        return ManagedActivityBridgeResultV1Schema.parse(await callExactMachineRpc({ credentials: input.credentials,
-            serverUrl: input.serverUrl, machineId, method: MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
-            request: { ...request(current), action }, requireCurrentMachine: true,
-            // Cleanup may outlive cancellation/credential retirement. The
-            // guest's incumbent drain owner releases only this exact target;
-            // read and begin never borrow this ordinary custodian admission.
-            ...(action === 'begin' ? { timeoutMs: null, signal, ...(externalAction ? { externalAction } : {}) } : {}),
-        }));
+        // Release retains only this exact drain after its original Action retires.
+        return call(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...request(current), action },
+            action === 'begin' ? signal : undefined, action === 'begin');
     };
     return {
         read, confirmIdle: (current, signal) => drain(current, 'begin', signal),
         reopen: current => drain(current, 'resume'),
-        waitForChange: async signal => {
-            await connected;
+        waitForChange: async (signal = options.signal) => {
+            await waitUntilConnected(signal);
             signal?.throwIfAborted();
             if (failure) throw failure;
             if (changed) { const result = changed; changed = false; return result; }
-            return await new Promise<'activity' | 'currentness'>((resolve, reject) => {
+            return await new Promise<'activity'>((resolve, reject) => {
                 const onAbort = () => { cleanup(); reject(signal?.reason); };
                 const cleanup = () => { wake = undefined; signal?.removeEventListener('abort', onAbort); };
                 wake = () => {
@@ -141,9 +191,9 @@ export function createManagedGuestActivityTransport(input: Pick<ManagedMachineAc
             });
         },
         dispose: async () => {
-            close(); lifetime.abort();
-            options.signal?.removeEventListener('abort', onAbort);
-            await pump;
+            unsubscribeManagedChanges?.();
+            fail(new DOMException('RPC observation cancelled', 'AbortError'));
+            await connection.dispose();
         },
     };
 }

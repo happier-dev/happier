@@ -1,8 +1,16 @@
 import { basename, dirname } from 'node:path';
 
-import { isEmbeddedBunBundlePath, resolveRuntimeRootFromEntrypointPath, resolveRunnerSnapshotRuntimeRootFromPath } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveInstalledCliRuntimeRootPath } from '@happier-dev/cli-common/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot';
+import {
+  isEmbeddedBunBundlePath,
+  resolveRunnerSnapshotRuntimeRootFromPath,
+  resolveRuntimeRootFromEntrypointPath,
+} from '@happier-dev/cli-common/firstPartyRuntime/runtimePaths';
 
-export { resolveRuntimeRootFromEntrypointPath, resolveRunnerSnapshotRuntimeRootFromPath } from '@happier-dev/cli-common/firstPartyRuntime';
+export {
+  resolveRunnerSnapshotRuntimeRootFromPath,
+  resolveRuntimeRootFromEntrypointPath,
+} from '@happier-dev/cli-common/firstPartyRuntime/runtimePaths';
 
 const RUNTIME_ENTRYPOINT_ARGV_SCAN_LIMIT = 3;
 
@@ -70,6 +78,8 @@ export function resolveRuntimeRootFromPackagedBinaryPath(pathLike: string | null
   if (!normalized || isEmbeddedBunBundlePath(normalized)) {
     return null;
   }
+  const installedShimRoot = resolveInstalledCliRuntimeRootPath(normalized);
+  if (installedShimRoot) return installedShimRoot;
   const fileName = basename(normalized).toLowerCase();
   if (!['happier', 'happier.exe', 'happier-dev', 'happier-dev.exe'].includes(fileName)) {
     return null;

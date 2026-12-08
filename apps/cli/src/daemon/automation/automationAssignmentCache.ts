@@ -1,27 +1,30 @@
 import type { AutomationWorkerAssignmentsResponse } from './automationTypes';
 
-export type AutomationAssignmentCache = ReturnType<typeof createAutomationAssignmentCache>;
+type Assignment = AutomationWorkerAssignmentsResponse['assignments'][number];
 
 export function createAutomationAssignmentCache() {
-  let assignments: AutomationWorkerAssignmentsResponse['assignments'] = [];
-  let updatedAt = 0;
+  let assignments = new Map<string, Assignment>();
 
   return {
-    replace(nextAssignments: AutomationWorkerAssignmentsResponse['assignments']): void {
-      assignments = Array.isArray(nextAssignments) ? nextAssignments : [];
-      updatedAt = Date.now();
+    replace(nextAssignments: readonly Assignment[]): void {
+      assignments = new Map(nextAssignments.map(row => [row.automationId, row]));
     },
 
-    getAll(): AutomationWorkerAssignmentsResponse['assignments'] {
-      return assignments;
+    reconcile(automationId: string, assignment: Assignment | undefined): void {
+      if (assignment) assignments.set(automationId, assignment);
+      else assignments.delete(automationId);
     },
 
-    getByAutomationId(automationId: string) {
-      return assignments.find((assignment) => assignment.automationId === automationId) ?? null;
+    get(automationId: string): Assignment | undefined {
+      return assignments.get(automationId);
     },
 
-    getUpdatedAt(): number {
-      return updatedAt;
+    get size(): number {
+      return assignments.size;
+    },
+
+    getAll(): Iterable<Assignment> {
+      return assignments.values();
     },
   };
 }

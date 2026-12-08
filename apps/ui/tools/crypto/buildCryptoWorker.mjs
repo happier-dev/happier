@@ -9,8 +9,12 @@ export function buildCryptoWorker({ uiDirectory = uiDir,
     return buildUiSourceWorker({
         entryPoint: resolve(uiDirectory, 'sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts'),
         outputFile, retainLastGreen,
-        alias: { '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1':
-            resolve(uiDirectory, '../../packages/protocol/src/crypto/encryptedDataKeyEnvelopeV1.ts') },
+        alias: {
+            '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1':
+                resolve(uiDirectory, '../../packages/protocol/src/crypto/encryptedDataKeyEnvelopeV1.ts'),
+            '@happier-dev/protocol/crypto/xWingDraft11':
+                resolve(uiDirectory, '../../packages/protocol/src/crypto/xWingDraft11.ts'),
+        },
     });
 }
 

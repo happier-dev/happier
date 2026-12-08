@@ -1,0 +1,1413 @@
+{
+  "apps/cli/src/agent/acp/catalog/hydrateAcpCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/executionRuns/profiles/voiceAgent/VoiceAgentProfile.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/bridges/executionRun/runtime/textPrompt.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/bridges/executionRun/structuredOutputAdmission.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/initializeBackendApiContext.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/lifecycle/sessionHostCredentialHold.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/registry/engineRegistry/accountConfiguredAcp.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/agent/runtime/session/loop/runHostSessionRuntime.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/actionAutomations.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/api.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/api/apiMachine.ts": {
+    "no-direct-owned-state-bypass": 9,
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/api/artifacts/accountArtifactStore.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/client/accountEncryptionCurrentness.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/api/client/accountEncryptionCurrentnessObservation.ts": {
+    "no-direct-owned-state-bypass": 4
+  },
+  "apps/cli/src/api/client/connectedServiceCredentialApi.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/client/createAccountSessionClientTransport.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/clientCompatibility/sessionSyncPendingInputServerContract.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/connection/createLoopbackReadinessProbe.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/externalActionExecutionAuthorization.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/installedWorkflowActionAuthorization.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/accountServerMachineMetadata.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/resolveCurrentMachineExecutionOriginContext.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/resolveExecutionRunAccountSettingsSnapshot.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/rpcHandlers.agentInstallJobs.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/rpcHandlers.memory.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/rpcHandlers.voiceClientCredentials.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/rpcHandlers.voiceClientMediatedCredentials.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machine/rpcHandlers.voiceSpeech.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/machineAccessGrantEnvelopeHost.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/leases/applyExternalSessionStatusDemandBatch.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/leases/resolveExternalSessionObservationLinkInput.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/leases/startExternalSessionPassiveObservation.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/api/session/external/linking/ensureExternalSessionLink.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/linking/externalSessionIdentityBackfill.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/linking/legacyOwnedSessionMigration.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/linking/projectPublication.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/secureRefresh/resolveExternalSessionTranscriptRefreshBinding.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/external/takeover/resolveExternalTakeoverSpawnOptions.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/api/session/resolveSessionCreateEncryptionMode.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/api/session/sessionClient.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/auth/accountService/cliAccountServicePresentation.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/auth/accountService/cliAccountServiceSetupEntry.ts": {
+    "no-direct-owned-state-bypass": 5
+  },
+  "apps/cli/src/auth/accountService/linkCliHomeToAccountService.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/auth/directHomeQr/runCliDirectHomeQr.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/auth/persistTerminalEnrollmentCredential.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/auth/remoteTerminalEnrollment.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/auth/resolveActiveServerAuthReadiness.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/auth/terminalAuthApproval.ts": {
+    "no-direct-owned-state-bypass": 5
+  },
+  "apps/cli/src/auth/terminalAuthEnrollmentRuntime.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/auth/validateStoredAuthTokenAgainstActiveServer.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/capabilities/systemTasks/ssh/liveRemoteSshBootstrap.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/actions/adapters/sessionSecretRequest.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/accountSecurity.ts": {
+    "no-direct-owned-state-bypass": 7
+  },
+  "apps/cli/src/cli/commands/auth/apiTokens.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/cli/commands/auth/devices.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/keepEncryptionKeys.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/login.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/logout.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/nativeEmail.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/cli/commands/auth/request.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/vaultRecovery.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/auth/wait.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/cli/commands/backgroundServiceFollowUp.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/cli/commands/connect.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/daemonControl.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/home/createLocalPersonalHome.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/pluginInvocationLogsMachine.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/cli/commands/profiles/list.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/cli/commands/providers/deps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/resume.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/cli/commands/session/actions/execute.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/commands/session/create/normalizeSessionCreateSpawnRequest.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/cli/commands/session/handleSessionCommand.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/profileSessionStart.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/cli/runBackendSessionCliCommand.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/agentRuntime/prepareForegroundAdmission.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/agentRuntime/runnerAgentProjectLaunch.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/automation/automationWorker.ts": {
+    "no-direct-owned-state-bypass": 4
+  },
+  "apps/cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/connectedServices/purposeBindings/requesterOperationMaterial.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/connectedServices/usageLimitRecovery/createPendingResetStartRecoveryPorts.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/connectedServices/usageLimitRecovery/explicitStop.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/externalActions/execution.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/daemon/externalActions/requesterSessionStop.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/lifecycle/heartbeat.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/daemon/machine/bootstrapMachineSyncRuntime.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/service/cli.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/sessionEncryption/createRequesterSessionRuntimeContext.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/sessionEncryption/ordinaryRequesterSessionAccountCustody.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/sessionEncryption/requesterAccountActionProjection.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/sessionEncryption/requesterSessionCredentials.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/sessions/activatePendingInactiveSession.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/sessions/reclassifyMachineSessionProjects.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/sessions/recoverStrandedTerminalControlServiceability.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/sessions/retireTerminalControlServiceability.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/sessions/sessionProjectFilesOrigin.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/sessions/visibleConsoleSpawnWaiter.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/daemon/spawn/resolveSpawnBackendIdentity.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/startup/createInstalledProjectFiniteRuntime.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/startup/managedMachineActionAdapter.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/startup/prepareDaemonBootstrapContext.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/daemon/startup/startDaemonSessionControlRuntime.ts": {
+    "no-direct-owned-state-bypass": 7
+  },
+  "apps/cli/src/daemon/surfaces/confidentialSecretFill.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/workflows/production.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/daemon/workflows/workflowSessionStartup.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/deployments/actions/backupConfigureForHost.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/deployments/createDaemonDeploymentActionDeps.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/deployments/targets/createDeploymentTargetRoleAdmissionHost.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/deployments/targets/ownServer/ownServerDomainNative.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/deployments/targets/ownServer/privateServicePublicationHost.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/deployments/targets/ownServer/privateServiceReference.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/deployments/telemetry/readCollectorDatabaseBindings.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/diagnostics/bugReportArtifacts.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/diagnostics/bugReportFeatureClient.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/diagnostics/bugReportMachineDiagnosticsRecipe.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/diagnostics/doctorRepair/resolveDoctorRepairAuthContext.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/discussions/approvedDiscussionPublication.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/discussions/discussionActionDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/doctor/inv/runtime.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/ephemeralRunner/runtimeIntegrations.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/features/featureDecisionInputs.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/features/serverFeaturesSnapshotStore.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/managed/accountRetry.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/managed/deleteGuestTailnet.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/managed/reconcile.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/reachability/machineHomeRelayAccess.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/reachability/prepareReachabilityJoinCredential.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/setup/secretEnvironment.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/machines/transfer/createCredentialedFilesystemTransferClient.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/mcp/createExternalMcpServer.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/mcp/createHappierMcpServer.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/mcp/server/registerHappierMcpBuiltInTools.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/mcp/startHappyServer.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/notifications/activity/runtimeNotificationCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/plugins/daemon/packedTestHost.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/plugins/runtime/context/accountPluginDataStorage.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/plugins/runtime/hooks/session/qualifiedExternalSessionHookDaemonIngress.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/plugins/runtime/invocation/services/managedProcessSupervisor.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/plugins/settings/administration.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/plugins/store/marketplace/service.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/prompts/skills/runtime/resolveFirstPartySkillFeatures.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/providers/broker/githubChannelRepositoryCredential.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/providers/inlineSuggestions.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/providers/settings/catalogStore.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/providers/settings/hydrate.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/registries/connectedAccountToken.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/rpc/handlers/approvals.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/rpc/handlers/capabilitiesProbeContext.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/rpc/handlers/registerSessionHandlers.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/rpc/handlers/scm.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/rpc/handlers/sessionLifecycle.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/rpc/handlers/sessionPermissions.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/rpc/handlers/subagents.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/scm/workspace/workspaceExportMaterialization.child.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/server/profileObservation.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/server/serverCapabilities.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/server/serverProfiles.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/approvals/artifactStore.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/agentCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/createCliActionInventoryDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/createCliMcpServerActionDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/createCliProfileActionDeps.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/actions/cliActionDeps/createCliRemoteHostActionDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/createCliSessionCapabilitiesActionDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/deploymentDefaults.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/launchProfiles.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/cliActionDeps/machineResources.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/createCliActionDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/createCliActionExecutorFromCredentials.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/ensureCliActionPolicySettings.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/externalSessions/backgroundFollowAction.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/externalSessions/discoveryLinkActions.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/actions/externalSessions/followLeaseActions.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/externalSessions/operationProgressPublisher.ts": {
+    "no-direct-owned-state-bypass": 8
+  },
+  "apps/cli/src/session/actions/externalSessions/operationRecordStore.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/actions/externalSessions/persistedTakeoverAdmission.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/actions/externalSessions/statusAction.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/externalSessions/takeoverPhaseRunner.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/session/actions/lifecycle/createForkSessionLifecycleActionHandler.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/actions/settingsDeclarationAction.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/actions/workflowFamily.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/agentTransition/sessionAgentTransitionCoordinator.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/creation/cliActionDeps.ts": {
+    "no-direct-owned-state-bypass": 4
+  },
+  "apps/cli/src/session/creation/prepareSessionSpawnInput.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/external/followHostOperation.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/external/followTargetHostOperation.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/fork/seedForkVisuals.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/metadata/updateSessionMetadataWithRetry.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/replay/continueWithReplay.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/services/createSpawnedSession.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/services/listSessions.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/services/requestSessionStop.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/services/resolveSessionTransportContext.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/services/sendSessionMessage.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/session/services/spawnConnectedServicesDefaults.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/session/systemRecords/pluginSessionSystemRecordsService.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/accountSettings/accountSettingsHistoryNormalization.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/settings/accountSettings/requesterAccountSettingsPublication.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/accountSettings/resolveAvailableAccountSettings.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/connected/hydrateConnectedMetadataCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/connectedAccounts/hydrateConnectedAccountCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/mcp/hydrateMcpServerCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/memorySettings.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/notifications/hydrateNotificationChannelCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/profiles/hydrateProfileCatalog.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/settings/prompts/hydratePromptLibraryCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/remoteHosts/hydrateRemoteHostCatalog.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/secrets/hydrateSavedSecretCatalog.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/cli/src/settings/secrets/managedPresetSavedSecretPromotion.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/secrets/personalSavedSecretActionHost.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/settings/secrets/savedSecretCatalogRead.ts": {
+    "no-direct-owned-state-bypass": 3
+  },
+  "apps/cli/src/ui/auth.ts": {
+    "no-direct-owned-state-bypass": 6
+  },
+  "apps/cli/src/ui/doctor.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/cli/src/utils/diagnostics/eventLoopFreezeWatch.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/cli/src/workspaces/sync/workspaceSyncTargetAuthority.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/server/scripts/benchmarkPasswordHashPrimitive.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/server/sources/app/accessKeys/sessionMachineAccessKeyMutations.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/account/savedSecrets/savedSecretRecipientAudience.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/account/savedSecrets/savedSecretResourceService.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/account/sessionDrafts/sessionDraftService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/activity/remoteAlerts/submitMachineRemoteAlerts.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/api/routes/connect/oauthExternal/identityConnectionTestResult.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/api/routes/session/readSessionMessagePages.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/api/routes/session/sessionMessagePageProjection.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/api/routes/voice/voiceProviderConversationIdentityBackfill.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/api/socket/machineSocketOwnershipRegistry.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/server/sources/app/api/socket/rpc/registerSocketRpcHandlers.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/artifacts/artifactAccessService.ts": {
+    "no-prisma-await-in-loop": 7
+  },
+  "apps/server/sources/app/artifacts/artifactActionTriggerDefinitionsAccountEncryptionMigration.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/artifacts/artifactBlobService.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/artifacts/artifactEncryptionConversionBlobService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/artifacts/artifactGrantStorageAdapter.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/artifacts/artifactReviewGraphAccountEncryptionMigration.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/artifacts/artifactSourceReaders.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/artifacts/artifactWriteService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/artifacts/sessionApprovalConsentWriteAdmission.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/auth/externalActionExecutionAuthorization.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/auth/providers/managed/identityProviderInstanceLifecycle.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/auth/providers/mtls/mtlsClaimCode.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/automations/automationActionIndex.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/automations/automationClaimService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/automations/automationCrudService.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/automations/automationDeploymentController.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/automations/automationDeploymentEnvironment.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/automations/automationRunAdmissionService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/automations/automationRunLifecycleAdmission.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/automations/automationScheduleOccurrenceProjection.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/automations/automationSessionLifecycleAdmission.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/automations/automationSessionLifecycleMigration.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/automations/automationSharedWorkflowSummaries.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/automations/automationTriggerCauseChain.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/billing/reconcileBilling.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/deployments/deploymentAccountPageReadService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/deployments/deploymentAccountPurge.ts": {
+    "no-prisma-await-in-loop": 13
+  },
+  "apps/server/sources/app/deployments/deploymentAdmission.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/deployments/deploymentAppEnrollment.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/deployments/deploymentChildAuthorization.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/deploymentDispositionService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/deploymentDomainService.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/deployments/deploymentEnvironmentDeployers.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/deploymentEnvironmentService.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/deployments/deploymentLiveReferences.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/deployments/deploymentPreparationAuthorization.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/deployments/deploymentPreviewRetirement.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/deploymentReadAuthorization.ts": {
+    "no-prisma-await-in-loop": 7
+  },
+  "apps/server/sources/app/deployments/deploymentReadService.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/deployments/deploymentService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/deploymentStoredContent.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/deployments/deploymentTargetLinkService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/deploymentTeardownProof.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/deployments/environmentSecretGrantRepository.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/discussions/access.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/discussions/accessService.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/discussions/accountEncryptionMigration.ts": {
+    "no-prisma-await-in-loop": 9
+  },
+  "apps/server/sources/app/discussions/accountErasureGrants.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/discussions/attachmentEncryptionConversion.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/discussions/attachmentService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/discussions/attentionFacts.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/discussions/docPassages.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/discussions/projection.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/discussions/queries.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/discussions/quoteReadAdmission.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/discussions/readState.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/economics/operatorCosts.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/economics/operatorEconomicsRead.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/encryption/accountPrivateLabelContent.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/encryption/accountSessionOwnerMetadataFence.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/encryption/savedSecretRecipientEnvelopeCensus.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/growth/growthStore.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/growth/hostedGrowthMediaDelivery.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/home/governance/personalHomeTeamsBootstrap.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/integrations/github/githubManagedAppManifest.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/kv/kvMutate.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/machines/installationIdentityUpdate.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/machines/machineAccess.ts": {
+    "no-prisma-await-in-loop": 23
+  },
+  "apps/server/sources/app/machines/machineAccessEffects.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/machines/machineRecipientWork.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/machines/machineRole.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/machines/managed/machinePresetPool.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/machines/managed/machinePresetRecipientRepair.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/machines/managed/machinePresetService.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/machines/managed/managedRead.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/machines/managed/managedRows.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/machines/managed/managedWake.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/machines/managed/managedWakeAvailability.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/machines/managed/managedWakeBinding.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/machines/managed/managedWakePlacement.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/machines/managed/managedWakePublicationAudience.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/machines/pools/machinePoolService.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/monitoring/instanceHeartbeat.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/server/sources/app/monitoring/metrics/runtimeMetrics.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/server/sources/app/plans/accountPlanAddOns.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/plans/accountPlanEntitlement.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/plans/planConfigImpact.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/plugins/availability/declarationReadRows.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/plugins/availability/declarationWriteRows.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/plugins/availability/operations.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/plugins/webhooks/claimStore.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/presence/sessionPublisherPresence.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/projects/sources/projectSourcePrincipalAccess.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/projects/sources/projectSourceQuery.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/projects/sources/projectSourceService.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/providers/brokerConsumerChanges.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/retention/rules/accountChangeRetentionRule.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/retention/rules/sessionSidechainMessageRetentionRule.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/reviews/comments/accountEncryptionMigrationPersistence.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/reviews/comments/store.ts": {
+    "no-prisma-await-in-loop": 13
+  },
+  "apps/server/sources/app/reviews/reviewCreationPolicy.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/reviews/reviewHumanService.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/reviews/reviewListService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/reviews/reviewReviewerAdmission.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/session/access/sessionAccess.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/session/access/sessionAccessExternalSharingPolicy.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/access/sessionAccessGrantService.ts": {
+    "no-prisma-await-in-loop": 7
+  },
+  "apps/server/sources/app/session/access/sessionAccessMembershipImpact.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/session/access/sessionContextInjection.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/access/sessionReadAdmission.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/access/sessionRecipients.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/session/changeTracking/acquireSessionAccountCursorLocksInTx.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/encryption/sessionDataKeyEnvelopePersistence.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/encryption/sessionDataKeyEnvelopeService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/externalSessionHistoricalImportCommand.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/follow/accountFollowRuleService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/follow/accountFollowService.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/session/follow/changes.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/session/follow/discussionFollowSource.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/session/follow/sessionFollowEdgeService.ts": {
+    "no-prisma-await-in-loop": 9
+  },
+  "apps/server/sources/app/session/follow/sessionFollowRouteAdmission.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/follow/sessionFollowRuleProgress.ts": {
+    "no-prisma-await-in-loop": 6
+  },
+  "apps/server/sources/app/session/follow/sessionFollowStalledRule.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/follow/sessionManagerNotice.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/session/follow/sessionManagerService.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/session/follow/sessionManagerSubtree.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/humanPresence/sessionHumanPresenceService.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/session/messages/projectSessionMessageAccountActors.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/messages/readAutonomousExchangeSourceRoot.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/messages/readSessionMessageSeqBeforeInTx.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/messages/sessionMessageContentByteUpgrade.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/session/organization/organizationOrdering.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/pending/autonomousExchangeControl.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/pending/pendingActivationAuthorization.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/session/pending/pendingMessageService.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/session/pending/pendingRequesterBootstrap.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/pending/publishPendingMutation.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/session/personal/projection.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/readCursor/manualUnreadBoundary.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/session/sessionWriteService.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/session/systemRecords/sessionSystemRecordService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/actorContext.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/teams/credentials/brokerJobWithdrawal.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/credentials/brokerMachineEligibility.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/teams/credentials/nativePolicyChanges.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/credentials/resourceCandidateRead.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/credentials/resourceLimits.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/credentials/resourceUpdate.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/credentials/sessionBinding.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/teams/credentials/teamCredentialUsageCounters.ts": {
+    "no-prisma-await-in-loop": 3
+  },
+  "apps/server/sources/app/teams/credentials/teamCredentialUsageLimitEvaluation.ts": {
+    "no-prisma-await-in-loop": 4
+  },
+  "apps/server/sources/app/teams/directory/directoryProjectionRepository.ts": {
+    "no-prisma-await-in-loop": 11
+  },
+  "apps/server/sources/app/teams/directory/provisionedIdentityBinding.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/teams/groups/effectiveGroupMembership.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/memberships/externalFacts.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/teams/memberships/sessionAccessEffects.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/teams/viewer.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/todos/accountEncryptionMigration.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/todos/taskAccessService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/todos/taskChanges.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/todos/taskGrantStorageAdapter.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/usage/query/loadUsageEventsForQuery.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/usage/query/loadUsageMessageStatsForQuery.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/usage/query/readSessionMessageEvidenceRows.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/usage/query/readSessionStateEvidenceRows.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/usage/usageWriteService.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/voice/hostedVoiceLeaseSweeper.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/workers/deploymentWorker.ts": {
+    "no-prisma-await-in-loop": 1
+  },
+  "apps/server/sources/app/workers/homeMonitorWorker.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/workflows/workflowPublicationAudience.ts": {
+    "no-prisma-await-in-loop": 2
+  },
+  "apps/server/sources/app/workflows/workflowRunAccess.ts": {
+    "no-prisma-await-in-loop": 5
+  },
+  "apps/server/sources/app/workflows/workflowRunService.ts": {
+    "no-prisma-await-in-loop": 20
+  },
+  "apps/stack/scripts/perf/backend-capture.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/run.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/setup_pr.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/tui.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/dev/expo_dev_supervision.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/dev_targets/qa_browser.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/proc/admission_broker.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/proc/proc.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/stack/owner_death_watchdog_runner.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/stack/scripts/utils/tui/follow_log_file.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/activity/adapters/ios/widgets/HomeWidgetPublication.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/auth/terminal/approveTerminalPairing.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/components/atmosphere/moments/useMomentClock.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/auth/pairing/PairingCountdown.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/machines/guard/GuardCountdown.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/onboarding/preAuth/WelcomeHeadline.web.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/plans/offer/OfferSheet.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/sessions/agents/presentation/agentActivityClock.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/settings/apiTokens/apiTokenSettingsController.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/components/settings/connectedServices/account/ConnectedAccountDeviceForm.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/settings/mcpServers/signIn/McpSignInSection.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/ui/code/editor/surfaces/MonacoEditorSurface.web.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/components/ui/surfaces/useSurfaceStateElapsedSeconds.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/hooks/ui/useElapsedTime.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/sync/api/plugins/availability/activePluginAccountHostedArtifactRead.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/encryption/nativeCryptoWorker/diagnosticProbe.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/ui/sources/sync/engine/account/homeRemoteAlertEnrollment.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/engine/automations/backfillAutomationManagedTargets.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/engine/settings/accountSettingsHistoryRestore.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/ui/sources/sync/engine/settings/accountSettingsRawSnapshot.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/engine/settings/accountSettingsWriteMaterial.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/ops/account/accountEncryptionFirstKeyExternalAuth.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/ops/account/convertAccountEncryptionMode.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/ui/sources/sync/ops/account/forgetHistoricalEncryptionKey.ts": {
+    "no-direct-owned-state-bypass": 2
+  },
+  "apps/ui/sources/sync/ops/account/recoverHistoricalAutomationTemplates.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/ops/accountDirectory/completeAccountServicePostAuth.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/ops/actions/workflowActionDeps.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/sync/syncEngine.ts": {
+    "no-direct-owned-state-bypass": 1
+  },
+  "apps/ui/sources/voice/output/playAudioBytesWithStopper.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/data/actions.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/data/insights.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/data/machines.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/data/self-hosting.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/data/sessions.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/editorialHydrate.tsx": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/engines/moods.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "apps/website/src/r11/pages/home.js": {
+    "require-setinterval-owner-comment": 3
+  },
+  "apps/website/src/r11/pages/why.js": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/cli-common/scripts/packageDistBuildLock.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/cli-common/src/connectedAccounts/qualifiedCredentialRefresh.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/cli-common/src/output/progress.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/cli-common/workspaceBundleLock.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/forge-ci/src/ui/view/clock.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/iroh-native/src/adapter.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/voice-realtime-bridge/src/adapters.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "packages/voice-realtime-bridge/src/index.ts": {
+    "require-setinterval-owner-comment": 1
+  },
+  "scripts/pipeline/expo/native-build.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "scripts/runWithHeartbeat.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "scripts/testing/process/managedChildLifecycle.mjs": {
+    "require-setinterval-owner-comment": 1
+  },
+  "scripts/workspaces/workerRowsProgress.mjs": {
+    "require-setinterval-owner-comment": 1
+  }
+}

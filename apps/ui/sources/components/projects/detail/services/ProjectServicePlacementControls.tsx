@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { ProjectSetupReviewV1 } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
+import { createProjectManifestActionClient } from '@/components/projects/projectSetup/projectManifestActionClient';
+import { ProjectSetupReviewFacts } from '@/components/projects/projectSetup/ProjectSetupReview';
 import { useUnistyles } from 'react-native-unistyles';
 import type {
   ProjectServicePlacementGetResultV1,
   ProjectServicePlacementV1,
 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
+import { readLocalServiceActionOutcome, readLocalServiceFailureOutcome, describeLocalServiceActionFailure } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { executeServiceRelocationAction, type ServiceRelocationOutcome } from './serviceRelocationAction';
 import { ProjectServicePlacementObservationProvider, useProjectServicePlacementObservation, useProjectServicePlacementValueObservation } from './projectServicePlacementObservation';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -42,6 +46,7 @@ import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machine
 import type { ServerScopedMachinePoolSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { describeManagedCreationProgress } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import { readManagedMachineSelectionName } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { isProjectServiceTargetFromSource, type ProjectServiceSource } from './projectServiceSource';
 
@@ -75,11 +80,13 @@ export function useProjectServicePlacement(
       address.refId,
       serviceName,
     ]),
-    read: (accountId) =>
+    // Live native service custody requires a fresh read after remount before save/Move admission.
+    cacheReadyObservation: false,
+    read: (accountId, signal) =>
       executeProjectWorkerActionV1(
         'projects.service.placement.get',
         { workspace: address, serviceName },
-        { expectedAccountId: accountId },
+        { expectedAccountId: accountId, signal },
       ),
     // A mutation receipt carries the saved placement only; the actual binding stays as last observed.
     observedFromReceipt: () => null,
@@ -167,10 +174,10 @@ function choiceMatchesActual(
 
 type MoveState =
   | Readonly<{ phase: 'resolving'; destination: ProjectExecutionChoiceV1 }>
-  | Readonly<{ phase: 'confirm'; destination: ProjectExecutionChoiceV1; selectedMachineId: string }>
-  | Readonly<{ phase: 'requesting'; destination: ProjectExecutionChoiceV1; selectedMachineId: string }>
+  | Readonly<{ phase: 'confirm'; destination: ProjectExecutionChoiceV1; selectedMachineId: string; setupReview?: ProjectSetupReviewV1 }>
+  | Readonly<{ phase: 'requesting'; destination: ProjectExecutionChoiceV1; selectedMachineId: string; setupReview?: ProjectSetupReviewV1 }>
   | Readonly<{ phase: 'approval'; destination: ProjectExecutionChoiceV1; selectedMachineId: string; artifactId: string }>
-  | Readonly<{ phase: 'refused'; text: string; description?: string; code?: string }>
+  | Readonly<{ phase: 'refused'; text: string; description?: string; code?: string; details?: readonly string[] }>
   | null;
 
 /**
@@ -181,6 +188,7 @@ type MoveState =
 async function requestServiceRelocation(
   input: Readonly<{
     address: Readonly<{ serverId: string; refId: string }>;
+    sourceMachineId: string;
     serviceName: string;
     actual: ManagedActual;
     destination: ProjectExecutionChoiceV1;
@@ -190,6 +198,8 @@ async function requestServiceRelocation(
     signal: AbortSignal;
     onApprovalPending: (registration: ActionApprovalRegistration) => void;
     runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+    setupReview?: ProjectSetupReviewV1;
+    confirmed?: true;
   }>,
 ): Promise<ServiceRelocationOutcome> {
   const managedServiceId =
@@ -206,11 +216,13 @@ async function requestServiceRelocation(
       const requestId = randomUUID();
       const result = await executeServiceRelocationAction({
         execute: input.runtimeActionExecute ?? (async request => {
-          const result = await executor.execute(request.actionId, request.input, request.context);
+          const result = await (input.confirmed ? executor.executeConfirmed : executor.execute)(
+            request.actionId, request.input, request.context);
           return result.ok ? result.result : result;
         }),
         request: {
           workspace: input.address,
+          sourceMachineId: input.sourceMachineId,
           serviceName: input.serviceName,
           requestId,
           currentTarget: {
@@ -232,7 +244,9 @@ async function requestServiceRelocation(
             value: { ...input.currentPlacement.placement, runsOn: input.destination },
           },
           selectedTarget: { machineId: input.selectedMachineId },
+          ...(input.setupReview ? { setupReview: input.setupReview } : {}),
         },
+        ...(input.confirmed ? { confirmed: true } : {}),
         context: {
           surface: 'ui',
           serverId: account.serverId,
@@ -308,6 +322,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const managed = { draft: observation.managed?.draft ?? null, progress: observation.managed?.progress ?? null,
     busy: observation.managed?.busy ?? false, acquire: observation.managed?.acquire ?? (async () => null),
     cancel: observation.managed?.cancel ?? (() => {}), select: observation.selectManaged };
+  const managedName = readManagedMachineSelectionName(managed.draft);
   const poolSelection = useMachinePoolSelection({
     requestKey: JSON.stringify(['project-service-move', props.source.serverId, props.source.refId, props.serviceName]),
     scopeKey: binding?.accountId,
@@ -360,6 +375,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const pendingMachine = useServerScopedMachine(props.source.serverId, pendingMachineId ?? '');
 
   const operation = observation.operation;
+  const operationError = operation?.snapshot.error;
   const stop = observation.stop;
   const operationState = operation?.snapshot.actionId === 'projects.service.relocate' ? operation.snapshot.state : null;
   const terminal = operationState === 'succeeded' || operationState === 'failed' || operationState === 'cancelled';
@@ -410,7 +426,8 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
         && observation.progressText !== t('projectServices.moving', { service: props.serviceName, to: toName })
         && observation.progressText !== t('projectServices.moveUnknown')
         ? observation.progressText ?? undefined : undefined}
-      {...(operation?.snapshot.error ? { details: [operation.snapshot.error.errorCode] } : {})}
+      details={operationError ? describeLocalServiceActionFailure({ reasonCode: operationError.errorCode,
+        failure: { ...operationError, ok: false } }).details : undefined}
       action={{ label: t('projectServices.inspect'), testID: `${testID}.move.inspect`,
         onPress: () => openActionOperationDetail({ serverId: props.source.serverId, operationId: move.operationId }) }}
       secondaryAction={stoppedBeforeStart ? { label: t('common.retry'), testID: `${testID}.move.retry`,
@@ -455,7 +472,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
         : t('projectServices.settingsUnavailable')
     : null;
   // A live occurrence is named where it actually runs; desired intent only describes the next start.
-  const value = actualName ?? managed.draft?.receipt.launch.name ?? (observed?.status === 'ambiguous'
+  const value = actualName ?? managedName ?? (observed?.status === 'ambiguous'
       ? t('projectServices.actualAmbiguous')
       : observed?.status === 'unavailable'
         ? t('projectServices.actualUnavailable')
@@ -524,32 +541,49 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
 
   async function reviewMove(destination: ProjectExecutionChoiceV1, selectedMachineId: string) {
     try {
-      const required = await isActionApprovalRequiredForHome('projects.service.relocate', { surface: 'ui' }, props.source.serverId);
       if (!binding?.isCurrent()) return;
-      if (required) setMove({ phase: 'confirm', destination, selectedMachineId });
-      else await confirmMove(destination, selectedMachineId);
+      const inspection = props.source.rootPath ? await createProjectManifestActionClient({
+        workspace: { serverId: props.source.serverId, machineId: props.source.machineId,
+          workspaceId: props.source.refId, rootPath: props.source.rootPath }, expectedAccountId: binding.accountId,
+      }).inspect({ kind: 'setup' }) : null;
+      if (inspection && !inspection.setupReview) {
+        const code = 'project_setup_review_unavailable';
+        throw Object.assign(new Error(code), { code });
+      }
+      const setupReview = inspection?.setupReview;
+      const [moveRequired, setupRequired] = await Promise.all([
+        isActionApprovalRequiredForHome('projects.service.relocate', { surface: 'ui' }, props.source.serverId),
+        setupReview && inspection?.setupReadiness?.kind !== 'notRequired'
+          ? isActionApprovalRequiredForHome('projects.prepare', { surface: 'ui' }, props.source.serverId) : false,
+      ]);
+      if (!binding?.isCurrent()) return;
+      if (moveRequired || setupRequired) setMove({ phase: 'confirm', destination, selectedMachineId, ...(setupReview ? { setupReview } : {}) });
+      else await confirmMove(destination, selectedMachineId, setupReview);
     } catch (error) {
       if (!binding?.isCurrent()) return;
-      setMove({ phase: 'refused', text: t('projectServices.moveUnknown'),
-        code: error instanceof Error ? error.message : 'move_failed' });
+      const outcome = readLocalServiceFailureOutcome(error);
+      const failure = outcome.kind !== 'cancelled' && outcome.reasonCode ? describeLocalServiceActionFailure(outcome) : null;
+      setMove({ phase: 'refused', text: failure?.body ?? t('projectServices.moveUnknown'),
+        ...(failure ? { details: failure.details } : { code: 'move_failed' }) });
     }
   }
 
-  async function confirmMove(destination: ProjectExecutionChoiceV1, selectedMachineId: string) {
+  async function confirmMove(destination: ProjectExecutionChoiceV1, selectedMachineId: string, setupReview?: ProjectSetupReviewV1, confirmed?: true) {
     if (!actual || !placement.canMove || !portable || !binding?.isCurrent() || observation.requestPending) return;
     if (!ready) {
       setMove({ phase: 'refused', text: t('projectServices.moveRefused'), code: 'service_target_selection_required' });
       return;
     }
-    setMove({ phase: 'requesting', destination, selectedMachineId });
+    setMove({ phase: 'requesting', destination, selectedMachineId, ...(setupReview ? { setupReview } : {}) });
     try {
       const exactDestination: ProjectExecutionChoiceV1 = destination.kind === 'primary' ? destination
         : { kind: 'workers', destination: { kind: 'machine', machineId: selectedMachineId } };
       const result = await observation.executeMove(exactDestination, (signal, onApprovalPending) => requestServiceRelocation({
-        address: placement.address, serviceName: props.serviceName, actual, destination,
+        address: placement.address, sourceMachineId: props.source.machineId, serviceName: props.serviceName, actual, destination,
         currentPlacement: ready, selectedMachineId,
         expectedAccountId: binding.accountId, signal,
         runtimeActionExecute: observation.runtimeActionExecute,
+        ...(setupReview ? { setupReview } : {}), ...(confirmed ? { confirmed: true } : {}),
         onApprovalPending: registration => {
           onApprovalPending(registration);
           setMove({ phase: 'approval', destination, selectedMachineId,
@@ -566,27 +600,23 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
         refresh();
         return;
       }
-      setMove({
-        phase: 'refused',
-        text:
-          result.status === 'unsupported' || (result.status === 'failed'
-            && (result.errorCode === 'action_disabled' || result.errorCode === 'unsupported_action'))
-            ? t('projectServices.moveUnavailable')
-            : result.status === 'refused'
-              ? t('projectServices.moveRefused')
-              : t('projectServices.moveUnknown'),
-        // The owner's reason code stays behind Details; it is never the message.
-        ...('reasonCode' in result ? { code: result.reasonCode } : 'errorCode' in result ? { code: result.errorCode } : {}),
-      });
+      const outcome = readLocalServiceActionOutcome(result);
+      const failure = describeLocalServiceActionFailure(outcome.kind === 'failed' || outcome.kind === 'outcome_unknown'
+        ? outcome : { reasonCode: 'action_outcome_unknown' });
+      setMove({ phase: 'refused', text: failure.body, details: failure.details,
+        ...('reasonCode' in result ? { code: result.reasonCode } : 'errorCode' in result ? { code: result.errorCode } : {}) });
     } catch (error) {
       if (!binding.isCurrent()) return;
-      setMove({ phase: 'refused', text: t('projectServices.moveUnknown'),
-        code: error instanceof Error ? error.message : 'move_failed' });
+      const outcome = readLocalServiceFailureOutcome(error);
+      const failure = describeLocalServiceActionFailure(outcome.kind === 'failed' || outcome.kind === 'outcome_unknown'
+        ? outcome : { reasonCode: 'action_outcome_unknown' });
+      setMove({ phase: 'refused', text: failure.body, details: failure.details,
+        ...(outcome.kind !== 'cancelled' && outcome.reasonCode ? { code: outcome.reasonCode } : {}) });
     }
   }
 
   const fromName = actualName ?? sourceName;
-  const creation = managed.draft && managed.progress ? describeManagedCreationProgress(managed.draft.receipt.launch.name, managed.progress) : null;
+  const creation = managed.draft && managed.progress ? describeManagedCreationProgress(managedName ?? t('managedMachines.picker.newMachine'), managed.progress) : null;
   const confirmManagedMove = () => {
     if (!managed.draft || !placement.canMove || !portable || managed.busy) return;
     setManagedMove('acquiring');
@@ -601,9 +631,12 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
     });
   };
 
-  // A statement with its own sentence ("runs on the primary checkout") leaves a phone row no room for the value
-  // beside it: the value reads under the sentence, at full width, instead of squeezing the sentence into a column.
-  const plainValueBeneath = compact && !portable && Boolean(value) && Boolean(hint);
+  // A row with its own sentence ("Runs next to this checkout.") leaves a narrow row no room for the value beside
+  // it: the value reads under the sentence, at full width, instead of squeezing the sentence into a column. A
+  // phone always stacks; a pane stacks when the row is narrow. A movable service keeps its control; only a plain
+  // value moves. The phone's sentence is the hint or, without one, where it runs.
+  const runsOnSubtitle = hint ?? (compact ? where : undefined);
+  const plainValueWithSentence = (compact || !portable) && Boolean(value) && Boolean(runsOnSubtitle);
   return (
     <ItemGroupRowPositionBoundary>
     <View testID={testID}>
@@ -611,20 +644,23 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
         <Item
           testID={`${testID}.runsOn`}
           title={t('projectServices.runsOn')}
-          subtitle={hint ?? (compact ? where : undefined)}
+          subtitle={runsOnSubtitle}
+          subtitleLines={0}
           showDivider={compact && (portable || trailingDivider)}
           showChevron={compact && portable}
-          accessoryLayout={plainValueBeneath ? 'stacked' : 'adaptive'}
+          accessoryLayout={plainValueWithSentence && compact ? 'stacked' : 'adaptive'}
           // A primary-only service has nothing to choose: its row is a plain statement, not a dimmed control.
           disabled={portable && disabled}
+          // Held only by the first binding read: say it is still checking rather than only dimming the choices.
+          loading={portable && state.kind === 'loading' && !ready}
           accessibilityExpanded={pickerOpen}
           {...(portable ? { onPress: () => {
             // Re-observe the binding before a lifecycle-sensitive choice.
             refresh();
             setPickerOpen(true);
           } } : {})}
-          {...(plainValueBeneath
-            ? { rightElement: <Text variant="body" style={{ color: theme.colors.text.primary }}>{value}</Text> }
+          {...(plainValueWithSentence
+            ? { rightElement: <Text variant="body" style={{ color: theme.colors.text.secondary }}>{value}</Text> }
             : compact || !portable
             ? { detail: value ?? undefined }
             : {
@@ -652,6 +688,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
         <SegmentedChoiceItem<'primary' | 'fail'>
           testIDPrefix={`${testID}.fallback`}
           title={t('projectServices.whenUnavailable')}
+          subtitle={placement.actual?.status === 'present' ? t('projectServices.fallbackLocked') : undefined}
           accessoryLayout={compact ? 'stacked' : 'adaptive'}
           disabled={!placement.canSaveNextStart || moving}
           showDivider={compact && trailingDivider}
@@ -669,12 +706,12 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
       {where && !compact ? <Text testID={`${testID}.note`} variant="meta" style={noteStyle}>{where}</Text> : null}
       {notice ? <AttentionBanner testID={`${testID}.notice`} tone="neutral" title={notice} /> : null}
       {managedMove === 'confirm' && managed.draft ? <AttentionBanner testID={`${testID}.move`} tone="neutral"
-        title={t('projectServices.moveConfirm', { service: props.serviceName, from: fromName, to: managed.draft.receipt.launch.name })}
+        title={t('projectServices.moveConfirm', { service: props.serviceName, from: fromName, to: managedName ?? t('managedMachines.picker.newMachine') })}
         description={t('projectServices.moveDetail')}
         action={{ label: t('projectServices.move'), testID: `${testID}.move.confirm`, onPress: confirmManagedMove }}
         secondaryAction={{ label: t('common.cancel'), testID: `${testID}.move.cancel`, onPress: () => { managed.select(null); setManagedMove(null); } }} /> : null}
       {creation && managed.progress?.kind !== 'ready' ? <AttentionBanner testID={`${testID}.creation`}
-        tone={creation.failed ? 'warning' : 'neutral'} title={creation.label}
+        tone={creation.failed ? 'warning' : 'neutral'} title={creation.label} description={creation.failureMessage ?? undefined}
         {...(managed.progress?.kind === 'failed' ? { details: [managed.progress.code] } : {})}
         secondaryAction={managed.busy ? { label: t('common.cancel'), testID: `${testID}.creation.cancel`, onPress: () => { moveAcquisition.current?.abort(); managed.cancel(); setManagedMove(null); } } : null} /> : null}
       {move?.phase === 'resolving' ? (
@@ -685,7 +722,10 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
           } }} />
       ) : null}
       {move?.phase === 'confirm' || move?.phase === 'requesting' ? (
-        <AttentionBanner
+        <View testID={move.setupReview ? `${testID}.move.setup` : undefined}>
+          {move.setupReview ? <ProjectSetupReviewFacts testID={`${testID}.move.setup`} reviewedEffect={move.setupReview.reviewedEffect}
+            machineName={toName} sharedRunAs={pendingMachine?.isShared ? pendingMachine.metadata?.username ?? null : null} /> : null}
+          <AttentionBanner
           testID={`${testID}.move`}
           tone="neutral"
           title={t('projectServices.moveConfirm', { service: props.serviceName, from: fromName, to: toName })}
@@ -695,7 +735,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
             testID: `${testID}.move.confirm`,
             loading: move.phase === 'requesting',
             disabled: move.phase === 'requesting',
-            onPress: () => void confirmMove(move.destination, move.selectedMachineId),
+            onPress: () => void confirmMove(move.destination, move.selectedMachineId, move.setupReview, true),
           }}
           secondaryAction={{
             label: t('common.cancel'),
@@ -703,7 +743,8 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
             disabled: move.phase === 'requesting',
             onPress: () => setMove(null),
           }}
-        />
+          />
+        </View>
       ) : null}
       {move?.phase === 'approval' ? (
         <AttentionBanner testID={`${testID}.move.approval`} tone="neutral"
@@ -717,7 +758,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
           tone="warning"
           title={move.text}
           description={move.description}
-          {...(move.code ? { details: [move.code] } : {})}
+          {...(move.details ? { details: move.details } : move.code ? { details: [move.code] } : {})}
           secondaryAction={{ label: t('common.ok'), onPress: () => setMove(null) }}
         />
       ) : null}

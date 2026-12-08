@@ -47,13 +47,13 @@ describe('background Session RPC through real Home and Account owners', () => {
         const { socketRpcCodec } = await import('@happier-dev/sync-client');
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const secret = new Uint8Array(32).fill(21);
         const sessionDataKey = new Uint8Array(32).fill(9);
         const account = await Encryption.create(secret);
-        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionDataKey,
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionDataKey,
             recipientPublicKey: account.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
         await account.initializeSessions(new Map([['session-1', sessionDataKey]]));
         const daemon = account.getSessionEncryption('session-1');

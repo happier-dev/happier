@@ -2,6 +2,7 @@ import { SessionSharedMetadataV1Schema, type SessionSharedMetadataV1, type Sessi
 import { resolveLinkedExternalSessionMetadataV1 } from '../external/linkedSessionMetadata.js';
 import { projectSessionWorkDisplayV1 } from '../work/state/sessionWorkStatePrimary.js';
 import { projectSessionUsageLimitRecoveryDisplayV1 } from '../state/valueSchemas/usageLimitRecovery.js';
+import { isVoiceConversationCustodySessionMetadata } from '../../voice/sessionBinding.js';
 import { SessionAgentActivityHeadlineV1Schema } from '../work/agentActivity/agentActivityHeadlineV1.js';
 import { SessionWorkflowActivityHeadlineV1Schema } from '../work/workflow/sessionWorkflowActivityHeadlineV1.js';
 import { SessionSharedDisplayV1Schema, SessionOwnerDisplayV1Schema, type SessionOwnerDisplayV1, type SessionSemanticDisplayV1 } from './sessionDisplaySchemasV1.js';
@@ -20,8 +21,11 @@ export function projectSessionDisplayV1(input: Readonly<{
     ...(shared.summary ? { summaryText: shared.summary.text } : {}),
     ...(shared.agentPresentation ? { agentPresentation: shared.agentPresentation } : {}),
     ...(shared.bot ? { bot: shared.bot } : {}),
+    ...(shared.botFace ? { botFace: shared.botFace } : {}),
     ...(shared.externalSessionOperationPresentationV1 ? { externalSessionOperationPresentationV1: shared.externalSessionOperationPresentationV1 } : {}),
+    ...(shared.lifecycleStateReason ? { lifecycleStateReason: shared.lifecycleStateReason } : {}),
     ...(shared.sessionGuardStateV1 ? { sessionGuardStateV1: shared.sessionGuardStateV1 } : {}),
+    ...(shared.sessionTurnProgressV1 ? { sessionTurnProgressV1: shared.sessionTurnProgressV1 } : {}),
   });
   const owner = input.ownerMetadata;
   return { shared: sharedDisplay, ...(owner ? { owner: projectSessionOwnerDisplayV1(owner) } : {}) };
@@ -33,6 +37,7 @@ export function projectSessionOwnerDisplayV1(owner: SessionOwnerMetadataV1): Ses
   const runtime = owner.runtime;
   const terminal = runtime?.terminal?.controlServiceabilityV1;
   const recovery = runtime?.sessionUsageLimitRecoveryV1;
+  const imageInputSupported = runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported;
   const linked = owner.nativeSession ? resolveLinkedExternalSessionMetadataV1(owner.nativeSession, 'stored') : null;
   const external = linked?.ok ? linked.linkedSession : null;
   const fork = owner.history?.forkV1;
@@ -62,17 +67,24 @@ export function projectSessionOwnerDisplayV1(owner: SessionOwnerMetadataV1): Ses
     ...(owner.cursors?.readStateV1 ? { readStateV1: owner.cursors.readStateV1 } : {}),
     ...(owner.cursors?.externalSessionAttentionV1 ? { externalSessionAttentionV1: owner.cursors.externalSessionAttentionV1 } : {}),
     ...(runtime?.lifecycleState !== undefined ? { lifecycleState: runtime.lifecycleState } : {}),
+    ...(imageInputSupported !== undefined ? { imageInputSupported } : {}),
     ...(terminal ? { terminalControlServiceabilityV1: {
       v: 1, state: terminal.state, observedAt: terminal.observedAt,
       ...(terminal.reason !== undefined ? { reason: terminal.reason } : {}),
     } } : {}),
     ...(recovery ? { sessionUsageLimitRecoveryV1: projectSessionUsageLimitRecoveryDisplayV1(recovery) } : {}),
     ...(owner.work?.sessionWorkStateV1 ? { workDisplay: projectSessionWorkDisplayV1(owner.work.sessionWorkStateV1) } : {}),
-    ...(owner.work?.statusReason !== undefined ? { work: { statusReason: owner.work.statusReason } } : {}),
+    ...((owner.work?.statusReason !== undefined || owner.work?.statusProgress !== undefined) ? { work: {
+      ...(owner.work.statusReason !== undefined ? { statusReason: owner.work.statusReason } : {}),
+      ...(owner.work.statusReasonSetAt !== undefined ? { statusReasonSetAt: owner.work.statusReasonSetAt } : {}),
+      ...(owner.work.statusProgress !== undefined ? { statusProgress: owner.work.statusProgress } : {}),
+    } } : {}),
     ...(owner.work?.sessionAgentActivityHeadlineV1 ? { sessionAgentActivityHeadlineV1: SessionAgentActivityHeadlineV1Schema.parse(owner.work.sessionAgentActivityHeadlineV1) } : {}),
     ...(owner.work?.sessionWorkflowActivityHeadlineV1 ? { sessionWorkflowActivityHeadlineV1: SessionWorkflowActivityHeadlineV1Schema.parse(owner.work.sessionWorkflowActivityHeadlineV1) } : {}),
     ...(fork ? { forkV1: { v: 1, parentSessionId: fork.parentSessionId,
+      ...(fork.continuation ? { continuation: fork.continuation } : {}),
       parentCutoffSeqInclusive: fork.parentCutoffSeqInclusive, createdAtMs: fork.createdAtMs, strategy: fork.strategy } } : {}),
     ...(owner.system?.systemSessionV1?.hidden !== undefined ? { hiddenSystemSession: owner.system.systemSessionV1.hidden } : {}),
+    ...(isVoiceConversationCustodySessionMetadata(owner.system) ? { systemSessionKind: 'voice_custody' } : {}),
   });
 }

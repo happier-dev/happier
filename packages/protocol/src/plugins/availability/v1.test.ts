@@ -1,8 +1,13 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
+import * as protocolSchemas from '../actions/protocolComposableSchema.js';
+import { DeploymentTargetPreparationBaseV1ProtocolSchema, deploymentTargetRoleWithNativeSelectorV1 } from '../contributions/deploymentTargets.js';
+import { PluginJsonValueV2Schema } from '../contributions/jsonSchema.js';
 import { preparePluginContributionPointDeclarationsV1, rehydratePluginContributionPointSemanticsV1 } from '../contributions/targetedContributions.js';
+import { parsePluginAvailabilityCollectionWritersClaimBatchV1 } from './actions.js';
 import * as availability from './index.js';
 import { PluginReleaseRefV1Schema as PluginReleaseRefV1NeutralSchema } from './releaseRefV1.js';
 import {
@@ -25,6 +30,26 @@ import {
   PluginReleaseVersionV1Schema,
 } from './index.js';
 
+it('reads the current declaration as an identity, and named bodies once each', () => {
+  const declaration = availability.PluginPortableReleaseManifestV1Schema.parse(manifest());
+  const digest = `sha256:${'c'.repeat(64)}`;
+  const read = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+    release: null, uiArtifacts: [], packageAssets: [], currentDeclaration: { declarationDigestSha256: digest } };
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse(read).currentDeclaration)
+    .toEqual(read.currentDeclaration);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...read, currentDeclaration: null }))
+    .toHaveProperty('currentDeclaration', null);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
+    currentDeclaration: { ...read.currentDeclaration, ignoredAuthority: true } }).success).toBe(false);
+  // Identities never carry bodies; bodies arrive only as named declarationBodies.
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
+    currentDeclaration: { ...read.currentDeclaration, manifest: declaration } }).success).toBe(false);
+  const withBodies = { ...read, declarationBodies: [{ declarationDigestSha256: digest, manifest: declaration }] };
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse(withBodies)).toEqual(withBodies);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...withBodies,
+    declarationBodies: [{ declarationDigestSha256: digest, manifest: { ...declaration, version: 'invalid-semver' } }] }).success).toBe(false);
+});
+
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     schemaVersion: 2,
@@ -38,6 +63,139 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
   };
 }
 
+it('admits a repeated exact wire schema once and keeps each declaration output independent', async () => {
+  const schema = { type: 'string', default: 'shared fixture' };
+  const claim = (id: string, inputSchema: unknown) => ({
+    manifest: manifest({ id, contributes: { actions: [{
+      id: 'list', title: 'List', surfaces: ['plugin'], scopes: ['global'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema,
+    }] } }),
+  });
+  const wire = JSON.parse(JSON.stringify({ claims: [claim('com.acme.first', schema), claim('com.acme.second', schema)] }));
+  const run = vi.spyOn(PluginJsonValueV2Schema._zod, 'run');
+  try {
+    const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(wire, async () => {}, { decodedJson: true });
+    expect(result?.claims).toHaveLength(2);
+    expect(run.mock.calls.filter(([payload]) => payload.value === 'shared fixture')).toHaveLength(1);
+    const schemas = result?.claims.map(({ input }) =>
+      input && 'manifest' in input && input.manifest.contributes.actions[0]?.inputSchema);
+    expect(schemas).toEqual([schema, schema]);
+    expect(schemas?.[0]).not.toBe(schemas?.[1]);
+
+    // JSON.parse can produce a non-finite number, whose JSON.stringify spelling
+    // collides with null. An admitted null must never bless the other input.
+    const lossyWire = JSON.parse(JSON.stringify({
+      claims: [claim('com.acme.first', { default: null }), claim('com.acme.second', { default: 'overflow' })],
+    }).replace('"overflow"', '1e999'));
+    const lossy = await parsePluginAvailabilityCollectionWritersClaimBatchV1(lossyWire, async () => {}, { decodedJson: true });
+    expect(lossy?.claims).toEqual([
+      { pluginId: 'com.acme.first', input: expect.objectContaining({ manifest: expect.any(Object) }) },
+      { pluginId: 'com.acme.second', input: null },
+    ]);
+  } finally {
+    run.mockRestore();
+  }
+});
+
+it('allows other work between schema documents in one decoded declaration', async () => {
+  const action = (id: string) => ({
+    id, title: id, surfaces: ['plugin'], scopes: ['global'], execution: { target: 'daemon' },
+    dangerLevel: 'safe', inputSchema: { type: 'string', default: id },
+  });
+  const input = {
+    claims: [{ manifest: manifest({ contributes: { actions: [action('first'), action('second')] } }) }],
+  };
+  const observed: string[][] = [];
+  const parse = vi.spyOn(PluginJsonValueV2Schema._zod, 'run');
+  try {
+    const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(input, async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      observed.push(parse.mock.calls.flatMap(([payload]) =>
+        payload.value === 'first' || payload.value === 'second' ? [payload.value] : []));
+    }, { decodedJson: true });
+
+    expect(result?.claims[0]?.input).toMatchObject({ manifest: { id: 'com.acme.fixture' } });
+    expect(observed).toContainEqual(['first']);
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+it('allows other work between Deployment role checks and still rejects mismatched custody fields', async () => {
+  const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
+  const action = (id: string, inputSchema: unknown) => ({
+    id, title: id, scopes: ['global'], surfaces: ['plugin'], execution: { target: 'daemon' },
+    dangerLevel: 'safe', readOnly: true, inputSchema, resultSchema: closed,
+  });
+  const input = deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, closed);
+  const target = { id: 'database', role: 'data', targetKind: 'database', title: 'Database', icon: 'server-outline',
+    targetSchema: closed, linkSchema: closed, nativeSelectorSchema: closed,
+    dataV1: { projects: { listAction: 'list-projects', link: 'link' } } };
+  const claimWithLinkSchema = (linkSchema: unknown) => ({ claims: [{ manifest: manifest({ contributes: {
+    deploymentTargets: [target], actions: [action('list-projects', { ...input, title: 'first role' }), action('link', linkSchema)],
+  } }) }] });
+  const observations: string[][] = [];
+  const normalize = vi.spyOn(protocolSchemas, 'normalizePluginJsonSchema');
+  try {
+    const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(
+      claimWithLinkSchema({ ...input, title: 'second role' }), async () => {
+        observations.push(normalize.mock.calls.flatMap(([value]) =>
+          'title' in value && (value.title === 'first role' || value.title === 'second role') ? [value.title] : []));
+      }, { decodedJson: true },
+    );
+    expect(result?.claims[0]?.input).toMatchObject({ manifest: { id: 'com.acme.fixture' } });
+    expect(observations).toContainEqual(['first role']);
+    await expect(parsePluginAvailabilityCollectionWritersClaimBatchV1(
+      claimWithLinkSchema(closed), async () => {}, { decodedJson: true },
+    )).resolves.toEqual({ claims: [{ pluginId: 'com.acme.fixture', input: null }] });
+  } finally {
+    normalize.mockRestore();
+  }
+});
+
+it('admits targeted Surface maps in decoded writer declarations', async () => {
+  const surface = { required: true, inputSchema: { type: 'object' }, presentation: 'content' };
+  const claimWithSurface = (role: string) => ({
+    claims: [{ manifest: manifest({ contributes: { pluginContributionPoints: [{
+      id: 'sources',
+      protocols: [{ id: 'triage-sources', version: 1, operations: {}, surfaces: { [role]: surface } }],
+    }] } }) }],
+  });
+  const parse = (role: string) => parsePluginAvailabilityCollectionWritersClaimBatchV1(
+    claimWithSurface(role), async () => {}, { decodedJson: true },
+  );
+  const claim = (await parse('detail'))?.claims[0]?.input;
+  expect(claim && 'manifest' in claim && claim.manifest.contributes.pluginContributionPoints[0]?.protocols[0]?.surfaces)
+    .toEqual({ detail: surface });
+  expect(await parse('INVALID')).toEqual({ claims: [{ pluginId: 'com.acme.fixture', input: null }] });
+});
+
+it('rejects batches whose refused manifest would make receipt attribution ambiguous', async () => {
+  const invalid = { manifest: manifest({ version: 'invalid' }) };
+  const parse = (claims: unknown[]) =>
+    parsePluginAvailabilityCollectionWritersClaimBatchV1({ claims }, async () => {}, { decodedJson: true });
+  await expect(parse([invalid, { manifest: manifest() }])).resolves.toBeNull();
+  await expect(parse([{ ...invalid, prepare: true }])).resolves.toBeNull();
+  await expect(parse([{ manifest: manifest({ id: 7 }) }])).resolves.toBeNull();
+});
+
+it('reads per-Machine declaration identities without inventing an Account-selected declaration', () => {
+  const declaration = { declarationDigestSha256: `sha256:${'c'.repeat(64)}` };
+  const read = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+    release: null, uiArtifacts: [], packageAssets: [], currentDeclaration: null,
+    machineDeclarations: [{ machineId: 'machine-a', machineInstallationId: 'installation-a', declaration }] };
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.parse(read)).toEqual(read);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
+    machineDeclarations: [{ ...read.machineDeclarations[0], ignoredAuthority: true }] }).success).toBe(false);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
+    machineDeclarations: [{ ...read.machineDeclarations[0], declaration: { ...declaration, ignoredAuthority: true } }] }).success).toBe(false);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
+    machineDeclarations: [{ ...read.machineDeclarations[0], declaration: { ...declaration,
+      manifest: availability.PluginPortableReleaseManifestV1Schema.parse(manifest()) } }] }).success).toBe(false);
+  expect(availability.PluginAccountAvailabilityIntentReadResponseV1Schema.safeParse({ ...read,
+    machineDeclarations: [{ ...read.machineDeclarations[0], declaration: { declarationDigestSha256: 'invalid' } }] }).success).toBe(false);
+});
+
 function contractDigest(fill: string): string {
   return fill.repeat(43);
 }
@@ -50,6 +208,33 @@ function packageAssetArchive(resources: readonly Record<string, unknown>[] = [])
 }
 
 describe('Plugin Account availability v1', () => {
+  it.each(['release', 'compatibility', 'materialization'] as const)(
+    'keeps %s declaration facts strict instead of rewriting a contribution before persistence or comparison',
+    (kind) => {
+      const parse = (declaration: unknown) => {
+        if (kind === 'release') return PluginReleaseFactsV1Schema.safeParse({
+          ref: { pluginId: 'com.acme.fixture', version: '1.2.3' },
+          archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+          normalizedManifest: declaration, collectionContracts: [], uiSlots: [],
+          packageAssetArchive: packageAssetArchive(),
+        });
+        if (kind === 'compatibility') return availability.PluginCompatibilityProjectionV1Schema.safeParse({
+          version: 1, manifest: declaration, uiArtifacts: { version: 2, entries: [] },
+        });
+        return PluginMachineMaterializationV1Schema.safeParse({
+          serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1',
+          materializationId: 'install-epoch-1', pluginId: 'com.acme.fixture', version: '1.2.3',
+          sourceClass: 'registryPackage', portableRelease: true, declaredManifest: declaration,
+          uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+        });
+      };
+      expect(parse(manifest()).success).toBe(true);
+      expect(parse(manifest({ contributes: { actions: [{
+        id: 'read', title: 'Read', scopes: ['global'], surfaces: ['plugin'],
+        execution: { target: 'daemon' }, dangerLevel: 'safe', futureRestriction: true,
+      }] } })).success).toBe(false);
+    },
+  );
   it('admits raw release facts once and compares typed facts without re-admission or signing', () => {
     const input = {
       ref: { pluginId: 'com.acme.fixture', version: '1.2.3' },
@@ -712,6 +897,16 @@ describe('Plugin Account availability v1', () => {
     )).toBe(false);
   });
 
+  it('admits Git materialization on its Machine and refuses a portable release claim', () => {
+    const materialization = {
+      serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1', materializationId: 'install-epoch-1',
+      pluginId: 'com.acme.fixture', version: '1.2.3', sourceClass: 'gitRepository', portableRelease: false,
+      uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1_700_000_000_000,
+    };
+    expect(PluginMachineMaterializationV1Schema.parse(materialization)).toMatchObject({ sourceClass: 'gitRepository' });
+    expect(PluginMachineMaterializationV1Schema.safeParse({ ...materialization, portableRelease: true }).success).toBe(false);
+  });
+
   it('keeps client-authored ordering out of normalized complete machine inventories', () => {
     const first = {
       serverIdentityId: 'srv_availability_fixture',
@@ -794,6 +989,180 @@ describe('Plugin Account availability v1', () => {
       snapshots: [],
     });
     expect(materializationsRead?.availabilityCursor).toBe(12);
+  });
+
+  it('admits canonical rows and rejects the retired indexed row transport', () => {
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const row = {
+      ...identity, materializationId: 'installation-1', pluginId: 'com.acme.fixture', version: '1.2.3',
+      sourceClass: 'localPath', portableRelease: false, uiArtifacts: [],
+      enabled: true, trustState: 'trusted', observedAt: 1,
+    };
+    const canonical = { availabilityCursor: 12, snapshots: [{ ...identity, materializations: [row] }] };
+    expect(schema.parse(canonical)).toEqual(canonical);
+    const { uiArtifacts: _slots, ...oldRow } = row;
+    expect(schema.safeParse({
+      ...canonical, uiArtifactSets: [[]], snapshots: [{ ...identity, materializations: [{ ...oldRow, uiArtifactSet: 0 }] }],
+    }).success).toBe(false);
+  });
+
+  it('elides only bundled slot bodies in a negotiated census and preserves exact reads', () => {
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    const slot = {
+      contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',
+      artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0',
+    } as const;
+    const base = {
+      serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1',
+      pluginId: 'com.acme.fixture', version: '1.2.3', enabled: true, trustState: 'trusted', observedAt: 1,
+    } as const;
+    const bundled = { ...base, materializationId: 'installation-bundled', sourceClass: 'bundledFirstParty',
+      portableRelease: false, uiArtifacts: [slot] } as const;
+    const custom = { ...base, materializationId: 'installation-local', sourceClass: 'localPath',
+      portableRelease: false, uiArtifacts: [{ ...slot, artifactDigest: `sha256:${'b'.repeat(64)}` }] } as const;
+    const portable = { ...base, materializationId: 'installation-portable', sourceClass: 'registryPackage',
+      portableRelease: true, archiveDigestSha256: `sha256:${'c'.repeat(64)}`, uiArtifacts: [slot] } as const;
+    const result = { availabilityCursor: 12, inventoryComplete: true,
+      snapshots: [{ serverIdentityId: base.serverIdentityId, machineId: base.machineId, materializations: [bundled, custom, portable] }] };
+
+    const full = availability.encodePluginAccountAvailabilityMaterializationsReadV1(result);
+    expect(schema.parse(full)).toEqual(result);
+    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(result, { compactCensus: true });
+    const digest = availability.digestPluginMachineUiArtifactSetV1([slot]);
+    expect(compact.uiArtifactSets).toEqual([digest, custom.uiArtifacts, portable.uiArtifacts]);
+    expect(schema.parse(compact)).toEqual({ ...result, snapshots: [{ ...result.snapshots[0], materializations: [{
+      ...bundled, uiArtifacts: [], uiArtifactSetDigest: digest,
+    }, custom, portable] }] });
+    expect(schema.safeParse({ ...compact, uiArtifactSets: [digest, digest, digest] }).success)
+      .toBe(false);
+  });
+
+  it('shares repeated census row facts while preserving every Machine installation and observation', () => {
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    const serverIdentityId = 'srv_availability_fixture';
+    const template = {
+      pluginId: 'com.acme.fixture', version: '1.2.3', sourceClass: 'bundledFirstParty',
+      portableRelease: false, enabled: true, trustState: 'trusted', uiArtifacts: [],
+    } as const;
+    const response = { availabilityCursor: 12, inventoryComplete: true,
+      snapshots: Array.from({ length: 33 }, (_, index) => {
+        const machineId = `machine-${index}`;
+        return { serverIdentityId, machineId, materializations: index === 32 ? [] : [{
+          ...template, serverIdentityId, machineId, materializationId: `installed-${index}`, observedAt: index + 1,
+          enabled: index !== 31,
+        }] };
+      }),
+    };
+    const shared = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response);
+    expect(shared.materializationTemplates).toHaveLength(2);
+    expect(JSON.stringify(shared).length).toBeLessThan(JSON.stringify(response).length);
+    expect(schema.parse(shared)).toEqual(response);
+    const snapshot = response.snapshots[0]!;
+    expect(schema.safeParse({ ...shared, snapshots: [{ ...snapshot,
+      materializations: [[2, 'installed-0', 1]],
+    }] }).success).toBe(false);
+    expect(schema.safeParse({ ...shared, snapshots: [{ ...snapshot,
+      materializations: [[0, 'installed-0', 1], [0, 'installed-0', 2]],
+    }] }).success).toBe(false);
+  });
+
+  it('publishes the shared report time once per Machine in the compact census', () => {
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const reportedAt = 1796000000123;
+    const materializations = Array.from({ length: 88 }, (_, index) => ({
+      ...identity, materializationId: `installed-${index}`, pluginId: `com.acme.plugin-${index}`, version: '1.2.3',
+      sourceClass: 'bundledFirstParty' as const, portableRelease: false, enabled: true,
+      trustState: 'trusted' as const, uiArtifacts: [], observedAt: index === 11 ? reportedAt - 1000 : reportedAt,
+    }));
+    const response = { availabilityCursor: 12, snapshots: [{ ...identity, materializations }] };
+    const exact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { compactCensus: true });
+    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response,
+      { compactCensus: true, groupReportTime: true });
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    expect(schema.parse(compact)).toEqual(response);
+    expect(schema.parse(exact)).toEqual(response);
+    const wire = JSON.stringify(compact);
+    expect(wire.split(String(reportedAt))).toHaveLength(2);
+    expect(JSON.stringify(exact).length - wire.length).toBe(1185);
+    expect(schema.safeParse(JSON.parse(wire.replace(`,"reportObservedAt":${reportedAt}`, ''))).success).toBe(false);
+  });
+
+  it('avoids serializing repeated compact slot sets while preserving distinct slot facts', () => {
+    const slot = {
+      contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',
+      artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0',
+    } as const;
+    const changed = { ...slot, hostUiApiRange: '^2.0.0' };
+    const lists = [[], [], [slot], [{ ...slot }], [changed], [{ ...changed }], [{ ...slot }]];
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const rows = lists.map((uiArtifacts, index) => ({ ...identity,
+      materializationId: `installation-${index}`, pluginId: 'com.acme.fixture', version: '1.2.3',
+      sourceClass: 'bundledFirstParty' as const, portableRelease: false, enabled: true,
+      trustState: 'trusted' as const, observedAt: 1, uiArtifacts,
+    }));
+    const snapshot = { ...identity, materializations: rows };
+    const originalDigest = availability.digestPluginMachineUiArtifactSetV1([slot]);
+    const changedDigest = availability.digestPluginMachineUiArtifactSetV1([changed]);
+    const serialize = vi.spyOn(JSON, 'stringify');
+    const compact = (() => {
+      try {
+        const encoded = availability.encodePluginAccountAvailabilityMaterializationsReadV1(
+          { availabilityCursor: 1, snapshots: [snapshot] }, { compactCensus: true });
+        expect(serialize.mock.calls.filter(([input]) => lists.includes(input))).toHaveLength(0);
+        expect(serialize.mock.calls.filter(([input]) => Array.isArray(input)
+          && typeof input[0] === 'string' && input[0].startsWith('["panel","panel-ui",'))).toHaveLength(3);
+        return encoded;
+      } finally {
+        serialize.mockRestore();
+      }
+    })();
+    expect(compact.uiArtifactSets).toEqual([[], originalDigest, changedDigest]);
+    const materializations = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema
+      .parse(compact).snapshots[0]!.materializations;
+    expect(materializations.map(({ uiArtifactSetDigest }) => uiArtifactSetDigest)).toEqual([
+      undefined, undefined, originalDigest, originalDigest, changedDigest, changedDigest, originalDigest,
+    ]);
+  });
+
+  it('hashes each canonical compact slot set once per response with the platform SHA-256', () => {
+    const first = {
+      contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',
+      artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0',
+    } as const;
+    const second = { ...first, contributionId: 'toolbar', artifactId: 'toolbar-ui', platform: 'ios' as const };
+    const changed = { ...second, hostUiApiRange: '^2.0.0' };
+    const firstSet = [first, second];
+    const changedSet = [first, changed];
+    const lists = [firstSet, [{ ...second }, { ...first }], changedSet, [{ ...changed }, first], firstSet];
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const rows = lists.map((uiArtifacts, index) => ({ ...identity,
+      materializationId: `installation-${index}`, pluginId: 'com.acme.fixture', version: '1.2.3',
+      sourceClass: 'bundledFirstParty' as const, portableRelease: false, enabled: true,
+      trustState: 'trusted' as const, observedAt: 1, uiArtifacts,
+    }));
+    const response = { availabilityCursor: 1, snapshots: [{ ...identity, materializations: rows }] };
+    const nativeSha256Hex = vi.fn((identity: string) => createHash('sha256').update(identity).digest('hex'));
+
+    const portable = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { compactCensus: true });
+    const options = { compactCensus: true, sha256Hex: nativeSha256Hex };
+    const native = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, options);
+    expect(nativeSha256Hex).toHaveBeenCalledTimes(2);
+    expect(native).toEqual(portable);
+    const originalDigest = availability.digestPluginMachineUiArtifactSetV1(firstSet);
+    const changedDigest = availability.digestPluginMachineUiArtifactSetV1(changedSet);
+    expect(changedDigest).not.toBe(originalDigest);
+    expect(native.uiArtifactSets).toEqual([originalDigest, changedDigest]);
+    const nativeDigest = (identity: string) => `sha256:${createHash('sha256').update(identity).digest('hex')}`;
+    expect(nativeSha256Hex.mock.calls.map(([identity]) => nativeDigest(identity))).toEqual([originalDigest, changedDigest]);
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    expect(schema.parse(native).snapshots[0]?.materializations.map(row => row.uiArtifactSetDigest))
+      .toEqual([originalDigest, originalDigest, changedDigest, changedDigest, originalDigest]);
+
+    availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { ...options, compactCensus: false });
+    expect(nativeSha256Hex).toHaveBeenCalledTimes(2);
+    availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, options);
+    expect(nativeSha256Hex).toHaveBeenCalledTimes(4);
   });
 
   it('does not publish a URL-bearing hosted-frame selection contract', () => {

@@ -1,7 +1,8 @@
 import { encodeBase64 } from '@/encryption/base64';
-import sodium from '@/encryption/libsodium.lib';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { verifyAccountServiceHomeAssertionRequest, type AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
-import type { AccountDirectoryHomeEntryV1 } from '@happier-dev/protocol';
+import type { OpenedAccountDirectoryHomeEntryV1 as AccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
 import { continueHomeLoginEnrollment, type HomeLoginContinuationResult } from './homeLoginApproval';
 import type { AccountPostAuthInput, AccountPostAuthResult } from './completeAccountServicePostAuth';
 import { Platform } from 'react-native';
@@ -12,7 +13,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 export type DirectoryHomeEnrollmentResult = HomeLoginContinuationResult;
 type ResumableHomeLoginContinuation =
     | Extract<HomeLoginContinuationResult, { kind: 'approval_required' }>
-    | (Extract<HomeLoginContinuationResult, { kind: 'transport_unavailable' }> & Readonly<{
+    | (Extract<HomeLoginContinuationResult, { kind: 'transport_unavailable' | 'partial_commit' }> & Readonly<{
         resume: () => Promise<HomeLoginContinuationResult>;
         cancel: () => Promise<HomeLoginContinuationResult>;
     }>);
@@ -35,7 +36,7 @@ const listeners = new Set<() => void>();
 
 function isResumable(result: DirectoryHomeEnrollmentResult): result is ResumableHomeLoginContinuation {
     return result.kind === 'approval_required'
-        || (result.kind === 'transport_unavailable' && Boolean(result.resume && result.cancel));
+        || ((result.kind === 'transport_unavailable' || result.kind === 'partial_commit') && Boolean(result.resume && result.cancel));
 }
 
 function publishPending(value: PendingDirectoryHomeEnrollment | null): void {
@@ -94,9 +95,9 @@ export async function finalizeDirectoryHomeEntryIntent(
     }
 }
 
-export async function resumePendingDirectoryHomeEnrollment(): Promise<AccountPostAuthResult | null> {
+export async function resumePendingDirectoryHomeEnrollment(explicit?: PendingDirectoryHomeEnrollment): Promise<AccountPostAuthResult | null> {
     const pending = pendingEnrollment;
-    if (!pending) return null;
+    if (!pending || (explicit !== undefined && explicit !== pending) || (pending.kind === 'partial_commit' && explicit === undefined)) return null;
     if (pendingResume?.pending === pending) return await pendingResume.promise;
     // Publication transfers lifetime ownership from the initiating surface to
     // this service-scoped pending owner. The retained continuation and its
@@ -155,7 +156,8 @@ export async function enrollDirectoryHome(
     await cancelPendingDirectoryHomeEnrollmentOwned({ invalidateActiveAttempt: false });
     if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
     try {
-        const keyPair = sodium.crypto_box_keypair();
+        const keyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), getRandomBytes);
+        if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
         const clientBoxPublicKeyBase64 = encodeBase64(keyPair.publicKey, 'base64');
         const assertion = await session.requestLoginAssertion(options.home.homeServerIdentityId, clientBoxPublicKeyBase64);
         if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
@@ -166,7 +168,7 @@ export async function enrollDirectoryHome(
         });
         if (verification.kind !== 'verified') return { kind: 'failed' };
         const result = await continueHomeLoginEnrollment({
-            home: options.home, clientSecretKey: keyPair.privateKey, assertion,
+            home: options.home, clientSecretKey: keyPair.secretKey, assertion,
             shouldCancel: options.shouldCancel,
             credentialCustodyIsCurrent: attemptCredentialCustodyIsCurrent,
         });

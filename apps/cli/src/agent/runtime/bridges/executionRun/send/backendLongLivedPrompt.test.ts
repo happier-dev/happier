@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
+import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import {
   createTestExecutionRunHostRuntime,
@@ -14,6 +15,8 @@ import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionR
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { createRuntimeTurnFailureAlreadySurfacedError } from '@/agent/runtime/turns/runtimeTurnOperations';
 import { settleExecutionRunController } from '../settleExecutionRunController';
+import { projectExecutionRunPublicState } from '../publicState';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
 function createResumableBackendHarness(): Readonly<{
   runtime: ExecutionRunHostRuntime;
@@ -66,6 +69,46 @@ function createLongLivedResumableRun(overrides?: Partial<ExecutionRunState>): Ex
 }
 
 describe('sendBackendLongLivedRun (resume)', () => {
+  it.each(['matching', 'other'] as const)('settles detached continuation activity with a %s input claim', async (claim) => {
+    let finishTurn!: () => void;
+    const completed = new Promise<void>(resolve => { finishTurn = resolve; });
+    const { runtime } = createTestExecutionRunHostRuntime({
+      deliverInput: async () => ({ status: 'admitted' }),
+      waitForTurnCompletion: async () => await completed,
+    });
+    const run = createLongLivedResumableRun({ sessionId: null, status: 'running' });
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'detached-continuation', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'native', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+      cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+      admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      pendingHostBarrier: Promise.resolve(), terminalPromise: Promise.resolve(), resolveTerminal: () => {},
+      // The profile publisher retains this exact input across continuation preparation/admission.
+      pendingHostInput: claim === 'matching' ? 'walkthrough-input' : 'another-input',
+    };
+    const runs = new Map([[run.runId, run]]);
+    try {
+      await expect(sendBackendLongLivedRun({ runId: run.runId,
+        params: { message: 'Continue', localInputId: 'walkthrough-input' }, runs,
+        controllers: new Map([[run.runId, controller]]), budgetRegistry: null,
+        createRuntime: () => runtime, maxTurns: null, getNowMs: () => 9_000, finishRun: async () => {},
+        sendAcp: async () => {}, parentProvider: 'codex', streamedTranscriptSession: null, writeActivityMarker: async () => {},
+      })).resolves.toEqual({ ok: true });
+      expect(projectExecutionRunPublicState(runs.get(run.runId)!, controller)).toMatchObject({
+        status: 'running', runClass: 'long_lived', turnInFlight: true,
+      });
+      finishTurn();
+      await vi.waitFor(() => expect(controller.lastInputTurn).toMatchObject({ state: 'completed' }));
+      expect(projectExecutionRunPublicState(runs.get(run.runId)!, controller)).toMatchObject({
+        status: 'running', runClass: 'long_lived', turnInFlight: claim !== 'matching', lifecycle: { state: 'current' },
+      });
+      expect(controller.pendingHostInput).toBe(claim === 'matching' ? undefined : 'another-input');
+    } finally {
+      finishTurn();
+      await runtime.dispose();
+    }
+  });
+
   it('resumes a terminal Run through a new occurrence while the previous controller is settling', async () => {
     let releaseMarker!: () => void;
     const terminalMarker = new Promise<void>((resolve) => { releaseMarker = resolve; });
@@ -362,6 +405,40 @@ describe('sendBackendLongLivedRun (resume)', () => {
     );
   });
 
+  it('leaves the settled turn\'s text on the public read the daemon observes', async () => {
+    let controller!: ExecutionRunBackendController;
+    const { runtime } = createTestExecutionRunHostRuntime({
+      deliverInput: async () => {
+        controller.buffer = 'Final turn text';
+        return { status: 'admitted' as const };
+      },
+      waitForTurnCompletion: async () => undefined,
+    });
+    const run = createLongLivedResumableRun({ status: 'running', intent: 'agent' });
+    const runs = new Map([[run.runId, run]]);
+    controller = {
+      kind: 'backend', controllerOccurrenceId: 'long-lived-text-turn', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'child_runtime_active', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+      streamWriter: null, cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+      turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null,
+      lastMarkerWriteAtMs: 0, failureSignal: failureSignal(), pendingHostBarrier: Promise.resolve(),
+      terminalPromise: new Promise<void>(() => {}), resolveTerminal: () => {},
+    };
+
+    await expect(sendBackendLongLivedRun({
+      runId: run.runId, params: { message: 'Implement it.', localInputId: 'workflow-input-1' }, runs,
+      controllers: new Map([[run.runId, controller]]), budgetRegistry: null, createRuntime: () => runtime, maxTurns: null,
+      getNowMs: () => 123, finishRun: async () => undefined, sendAcp: async () => {}, parentProvider: 'codex',
+      streamedTranscriptSession: null, writeActivityMarker: async () => undefined,
+    })).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(controller.lastInputTurn?.state).toBe('completed'));
+
+    await expect(observeWorkflowDetachedExecutionRunInput({
+      runId: run.runId, localInputId: 'workflow-input-1',
+      get: async () => ({ run: projectExecutionRunPublicState(runs.get(run.runId)!, controller) }),
+    })).resolves.toEqual({ kind: 'completed', result: 'Final turn text' });
+  });
+
   it('binds a fresh Workflow interaction store only to the exact active input turn and releases it at retirement', async () => {
     let controller!: ExecutionRunBackendController;
     const releaseResponseTarget = vi.fn();
@@ -416,12 +493,12 @@ describe('sendBackendLongLivedRun (resume)', () => {
   it('preserves a typed non-admission without reporting success or ending a resumable Run', async () => {
     const deliverInput = vi.fn(async () => ({
       status: 'unavailable' as const,
-      diagnostic: { code: 'provider_busy', message: 'Provider is busy', severity: 'error' as const },
+      diagnostic: { code: 'provider_busy', message: 'PRIVATE_NATIVE_ADMISSION_BODY', severity: 'error' as const },
       retryable: true,
     }));
     const steerInput = vi.fn(async () => ({
       status: 'unsupported' as const,
-      diagnostic: { code: 'steer_unavailable', message: 'Steering is unavailable', severity: 'error' as const },
+      diagnostic: { code: 'steer_unavailable', message: 'PRIVATE_NATIVE_STEER_BODY', severity: 'error' as const },
       retryable: false,
     }));
     const { runtime } = createTestExecutionRunHostRuntime({ deliverInput, steerInput });
@@ -440,18 +517,52 @@ describe('sendBackendLongLivedRun (resume)', () => {
     };
     const result = await sendBackendLongLivedRun(args);
     expect(deliverInput).toHaveBeenCalledWith('test_runtime_1', { text: 'try this' }, { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode: 'read-only' });
-    expect(result).toEqual({ ok: false, errorCode: 'provider_busy', error: 'Provider is busy' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'provider_busy' });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_ADMISSION_BODY');
     expect(finishRun).not.toHaveBeenCalled();
     expect(controllers.get(run.runId)?.turnInFlight).toBe(false);
     expect(controllers.get(run.runId)?.turnCount).toBe(0);
     const controller = controllers.get(run.runId)!;
     controller.turnInFlight = true;
-    expect(await sendBackendLongLivedRun({ ...args, params: { ...args.params, delivery: 'steer_if_supported' } }))
-      .toEqual({ ok: false, errorCode: 'steer_unavailable', error: 'Steering is unavailable' });
+    const steer = await sendBackendLongLivedRun({ ...args, params: { ...args.params, delivery: 'steer_if_supported' } });
+    expect(steer).toMatchObject({ ok: false, errorCode: 'steer_unavailable' });
+    expect(JSON.stringify(steer)).not.toContain('PRIVATE_NATIVE_STEER_BODY');
     expect(steerInput).toHaveBeenCalledWith('test_runtime_1', { text: 'try this' }, { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode: 'read-only' });
     expect(controller.turnInFlight).toBe(true);
     expect(finishRun).not.toHaveBeenCalled();
   });
+  it('returns the retained profile refusal before invoking the provider', async () => {
+    const deliverInput = vi.fn(async () => ({ status: 'admitted' as const }));
+    const { runtime } = createTestExecutionRunHostRuntime({ deliverInput });
+    const run = createLongLivedResumableRun({ status: 'running', profileId: 'retired-profile' });
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'profile-refusal', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'native', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+      cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+      admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      pendingHostBarrier: Promise.resolve(), terminalPromise: Promise.resolve(), resolveTerminal: () => {},
+    };
+    const result = await sendBackendLongLivedRun({
+      runId: run.runId,
+      params: { message: 'Continue' },
+      runs: new Map([[run.runId, run]]),
+      controllers: new Map([[run.runId, controller]]),
+      budgetRegistry: null,
+      createRuntime: () => runtime,
+      profileCatalog: buildExecutionRunProfileCatalog(),
+      maxTurns: null,
+      getNowMs: () => 123,
+      finishRun: async () => {},
+      sendAcp: async () => {},
+      parentProvider: 'codex',
+      streamedTranscriptSession: null,
+      writeActivityMarker: async () => {},
+    });
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_profile_stale' });
+    expect(deliverInput).not.toHaveBeenCalled();
+  });
+
   it('forwards tool-call events after resuming a long-lived run (no fresh-vs-resume divergence)', async () => {
     const sendAcp = vi.fn(async (..._args: unknown[]) => {});
     const { runtime, setSendPrompt } = createResumableBackendHarness();

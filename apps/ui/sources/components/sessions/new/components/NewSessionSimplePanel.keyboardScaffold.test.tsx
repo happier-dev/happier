@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { OVERLAY_CAPSULE_ROW_HEIGHT } from '@/components/ui/overlays/OverlayCapsuleButton';
 
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 
@@ -27,14 +26,8 @@ const testState = vi.hoisted(() => ({
     scaffoldRender: null as ScaffoldRender | null,
     platformOs: 'ios' as 'ios' | 'android' | 'web',
     keyboardLayout: null as TestKeyboardLayout | null,
+    timingFinished: true,
 }));
-
-function setTestKeyboardHeight(height: number): void {
-    const layout = testState.keyboardLayout;
-    if (!layout) return;
-    layout.keyboardHeight = height;
-    for (const listener of layout.listeners) listener(height);
-}
 
 const safeRouterBackSpy = vi.hoisted(() => vi.fn());
 
@@ -46,7 +39,9 @@ vi.mock('@/utils/navigation/safeRouterBack', () => ({
 // suite opts the canonical reanimated mock into settling `withTiming` completion callbacks.
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    return createReanimatedModuleMock({ settleTimingCallbacks: true });
+    const mock = createReanimatedModuleMock({ settleTimingCallbacks: true });
+    return { ...mock, withTiming: (value: number, config: Parameters<typeof mock.withTiming>[1], callback?: (finished: boolean) => void) =>
+        mock.withTiming(value, config, callback ? () => callback(testState.timingFinished) : undefined) };
 });
 
 installNewSessionComponentsCommonModuleMocks({
@@ -84,27 +79,46 @@ installNewSessionComponentsCommonModuleMocks({
     },
 });
 
-vi.mock('@/components/ui/popover', () => ({
+vi.mock('@/components/ui/popover', async importOriginal => ({
+    ...(await importOriginal<typeof import('@/components/ui/popover')>()),
     PopoverBoundaryProvider: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
         React.createElement(React.Fragment, null, props.children),
 }));
 
 vi.mock('@/components/sessions/keyboardAvoidance', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/components/sessions/keyboardAvoidance')>();
+    const { ComposerKeyboardProvider } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+    const { makeMutable } = await import('react-native-reanimated');
     return {
+        ...actual,
         ComposerKeyboardScaffold: (props: Record<string, unknown> & {
             children?: React.ReactNode;
             composer?: React.ReactNode;
         }) => {
             testState.scaffoldRender = { props };
+            const height = testState.scaffoldAvailablePanelHeight;
+            const composer = height === undefined ? props.composer : (
+                <ComposerKeyboardProvider layout={{
+                    availablePanelHeight: makeMutable(height),
+                    bottomInset: makeMutable(0),
+                    composerHeight: makeMutable(0),
+                    isKeyboardLiftSuppressed: makeMutable(false),
+                    keyboardHeightForInset: makeMutable(0),
+                    keyboardHeightLive: makeMutable(0),
+                    keyboardProgress: makeMutable(0),
+                    listBottomInset: makeMutable(0),
+                    setComposerMeasuredHeight: () => {},
+                }}>
+                    {props.composer}
+                </ComposerKeyboardProvider>
+            );
             return React.createElement(
                 'MockComposerKeyboardScaffold',
                 { testID: props.testID },
                 React.createElement('MockComposerKeyboardScaffoldContent', { testID: props.contentTestID }, props.children),
-                React.createElement('MockComposerKeyboardScaffoldComposer', { testID: props.composerTestID }, props.composer),
+                React.createElement('MockComposerKeyboardScaffoldComposer', { testID: props.composerTestID }, composer),
             );
         },
-        useComposerAvailablePanelHeight: () => testState.scaffoldAvailablePanelHeight,
         // One layout per test: a fresh instance per render would drop the subscription a test uses
         // to raise the keyboard.
         useComposerKeyboardLayoutContext: () => {
@@ -119,7 +133,6 @@ vi.mock('@/components/sessions/keyboardAvoidance', async (importOriginal) => {
             };
             return testState.keyboardLayout;
         },
-        resolveAvailablePanelHeight: actual.resolveAvailablePanelHeight,
     };
 });
 
@@ -205,12 +218,22 @@ function createFloatingPanelProps(
     } as unknown as React.ComponentProps<typeof import('./NewSessionSimplePanel').NewSessionSimplePanel>;
 }
 
+// Load the real panel graph outside a test's deadline; focused selections otherwise spend their
+// entire first test transforming the screen rather than exercising the animation boundary.
+await import('./NewSessionSimplePanel');
+// App modules load only after the mocks above are installed: `installNewSessionComponentsCommonModuleMocks`
+// registers its `react-native` mock when it runs, not hoisted, and a static import of a UI module reaches the
+// whole app graph (Text → storage → … → the floating-composer hook), which then binds the real platform and the
+// panel stops floating.
+const { resolveComposerBottomOffset } = await import('@/components/sessions/keyboardAvoidance/composerKeyboardGeometry');
+
 describe('NewSessionSimplePanel keyboard scaffold integration', () => {
     beforeEach(() => {
         testState.agentInputProps = [];
         testState.scaffoldAvailablePanelHeight = 360;
         testState.scaffoldRender = null;
         testState.platformOs = 'ios';
+        testState.timingFinished = true;
         safeRouterBackSpy.mockReset();
     });
 
@@ -242,7 +265,7 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
         }
     });
 
-    it('floats the web composer on its own full-window backdrop, with its leave control in the status row on a phone', async () => {
+    it('seats the phone web Modal with the shared band and leaves outside dismissal available', async () => {
         testState.platformOs = 'web';
         const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
@@ -250,8 +273,9 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
         try {
             screen = await renderScreen(<NewSessionSimplePanel {...createFloatingPanelProps()} />);
 
-            // Web `/new` is a transparent route too: the panel paints one backdrop of its own (a press
-            // closes) and the composer's leave control rides its status row.
+            expect(screen.findAllHostsByTestId('new-session-scrim').some(node => node.props.pointerEvents === 'none')).toBe(true);
+            await screen.pressByTestIdAsync('new-session-backdrop-dismiss');
+            expect(safeRouterBackSpy).toHaveBeenCalled();
             expect(testState.scaffoldRender?.props.surface).toBe('transparent');
             expect(screen.tree.root.findAll(
                 (node) => node.props?.testID === 'new-session-scrim',
@@ -282,47 +306,42 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
         await screen.unmount();
     });
 
-    it('rests the floating composer at its own side margin, not the home-indicator inset', async () => {
-        testState.platformOs = 'ios';
+    it.each([
+        ['ios', 'the home indicator', 0, 12],
+        ['ios', 'the app bar it is presented over', 80, 12],
+        ['android', 'the app bar it is presented over', 80, 8],
+    ] as const)('keeps the %s floating band clear of %s from its padded wrapper', async (platform, _label, bottomChrome, bottomPadding) => {
+        testState.platformOs = platform;
         const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 
         try {
-            screen = await renderScreen(<NewSessionSimplePanel {...createFloatingPanelProps()} />);
+            screen = await renderScreen(<SessionCockpitBottomChromeHeightContext.Provider value={bottomChrome}>
+                <NewSessionSimplePanel {...createFloatingPanelProps({ newSessionBottomPadding: bottomPadding })} />
+            </SessionCockpitBottomChromeHeightContext.Provider>);
 
-            // A floating card is not seated against the screen edge, so the home-indicator inset is
-            // the wrong resting gap — it leaves the card visibly higher than its own side margin.
-            // 16 - 12: the composer wrapper already pads 12 below the card, so only the remainder
-            // belongs to the scaffold. The scaffold resolves the resting offset as
-            // max(keyboardHeight, safeAreaBottom), and the keyboard is always taller than this
-            // remainder, so keyboard-open positioning is untouched.
-            expect(testState.scaffoldRender?.props.safeAreaBottom).toBe(4);
+            const band = screen.findAllHostsByTestId('new-session-scrim')[0]!;
+            const bandBottom = Object.assign({}, ...[band.props.style].flat(Infinity)).bottom as number;
+            const safeAreaBottom = testState.scaffoldRender?.props.safeAreaBottom as number;
+            // The band is a sibling of the WHOLE padded card wrapper. Its bottom is measured
+            // from the scaffold's seat, without adding the card's internal bottom padding again.
+            const restingOffset = resolveComposerBottomOffset({ keyboardHeight: 0, safeAreaBottom });
+            expect(restingOffset + bandBottom).toBe(bottomChrome);
+            const keyboardOffset = resolveComposerBottomOffset({ keyboardHeight: 300, safeAreaBottom });
+            expect(keyboardOffset + bandBottom).toBeGreaterThanOrEqual(bottomChrome);
         } finally {
             act(() => { screen?.tree.unmount(); });
         }
     });
 
-    it('offers a keyboard-dismiss control only while the keyboard is up', async () => {
-        testState.platformOs = 'ios';
+    it('rests the web phone floating card at its own side margin', async () => {
+        testState.platformOs = 'web';
         const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
-
         try {
-            screen = await renderScreen(<NewSessionSimplePanel {...createFloatingPanelProps()} />);
-            const findDismiss = () => screen!.tree.root.findAll(
-                (node) => node.props?.testID === 'new-session-composer-dismiss-keyboard',
-            );
-
-            // A backdrop tap dismisses the whole screen here, so with the keyboard up no gesture
-            // retracts only the keyboard. The control exists for exactly that window and must not
-            // linger as dead chrome once the keyboard is down.
-            expect(findDismiss()).toHaveLength(0);
-
-            act(() => { setTestKeyboardHeight(291); });
-            expect(findDismiss().length).toBeGreaterThan(0);
-
-            act(() => { setTestKeyboardHeight(0); });
-            expect(findDismiss()).toHaveLength(0);
+            screen = await renderScreen(<NewSessionSimplePanel {...createFloatingPanelProps({ shouldBottomAnchor: true })} />);
+            expect(testState.scaffoldRender?.props.safeAreaBottom).toBe(16 - 12);
         } finally {
             act(() => { screen?.tree.unmount(); });
         }
@@ -371,6 +390,16 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
                 screen?.tree.unmount();
             });
         }
+    });
+
+    it('settles an interrupted exit directly instead of leaving the composer disabled behind a timer', async () => {
+        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
+        testState.timingFinished = false;
+        const screen = await renderScreen(<NewSessionSimplePanel {...createFloatingPanelProps()} />);
+        try {
+            screen.pressByTestId('new-session-composer-close');
+            expect(safeRouterBackSpy).toHaveBeenCalledWith(expect.objectContaining({ fallbackHref: '/' }));
+        } finally { await screen.unmount(); }
     });
 
     it('keeps a pending launch on screen when the backdrop is tapped', async () => {
@@ -447,11 +476,9 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
             expect(testState.scaffoldRender?.props.mode).toBe('newSession');
             expect(screen.findByType('MockComposerKeyboardScaffoldContent')).toBeTruthy();
             expect(screen.findByType('MockComposerKeyboardScaffoldComposer')).toBeTruthy();
-            // Reserve the shared capsule row's real platform-minimum press frame plus its gap. It lives
-            // inside the same bottom-anchored slot and nothing else subtracts it, so without the
-            // reservation a long draft grows up past the capsule and off the top of the screen.
-            // `safeAreaTop` is 0 here, so only the row comes off.
-            expect(testState.agentInputProps.at(-1)?.maxPanelHeight).toBe(348 - OVERLAY_CAPSULE_ROW_HEIGHT);
+            // The panel reserves only the status bar (0 here). The close and keyboard controls ride the composer's own
+            // status row, which AgentInput measures inside this room (2de4e02fd3), so nothing else comes off.
+            expect(testState.agentInputProps.at(-1)?.maxPanelHeight).toBe(348);
         } finally {
             act(() => {
                 screen?.tree.unmount();
@@ -505,8 +532,8 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
                 />,
             );
 
-            // Same capsule-row reservation as above, applied to the seeded first-frame height.
-            expect(testState.agentInputProps.at(-1)?.maxPanelHeight).toBe(610 - OVERLAY_CAPSULE_ROW_HEIGHT);
+            // Same room as above, seeded before the scaffold subscription publishes: only the status bar comes off.
+            expect(testState.agentInputProps.at(-1)?.maxPanelHeight).toBe(610);
         } finally {
             act(() => {
                 screen?.tree.unmount();

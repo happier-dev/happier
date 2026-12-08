@@ -1,17 +1,17 @@
 import { storage } from '@/sync/domains/state/storage';
 import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { clearDeferredWorkflowRunIds } from '@/sync/domains/workflows/workflowRunReadDemand';
+import { workflowRunRowFromSummary, workflowRunStoreKey, type WorkflowRunInvocationObservation } from '@/sync/store/domains/workflowRuns';
 import type { WorkflowRunGetResultV1, WorkflowRunListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
-import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowRunDisplayMetadataV1 } from '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1';
 
 /** Opened detail uses the same Account body owner as the exact Run screen. Callers fence the read before publication. */
 export function publishOpenedWorkflowRunDetail(detail: WorkflowRunGetResultV1, scope?: ServerAccountScope | null): void {
-    const metadata = readWorkflowRunDisplayMetadataV1(detail.acceptedContext);
+    const metadata = readWorkflowRunDisplayMetadataV1(detail.acceptedContext, () => detail.authoredDefinition);
     storage.getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(detail.run,
         metadata ? { kind: 'available', value: metadata } : null,
         supportsWorkflowAnotherRoundV1(detail.definition), detail.callerAccess), detail }], scope);
@@ -20,12 +20,21 @@ export function publishOpenedWorkflowRunDetail(detail: WorkflowRunGetResultV1, s
 // Only pending reads are shared; the Account's existing Run/fact maps own all resolved content.
 const pendingSummaries = new WeakMap<ActiveServerAccountScopeLifetime, Map<string, Promise<void>>>();
 
-function publishInvocationProvenance(run: WorkflowRunListResultV1['runs'][number], facts: WorkflowRunListResultV1['invocationProvenance'], scope?: ServerAccountScope): void {
-    for (const fact of facts ?? []) {
-        if (fact.index.runId !== run.id) continue;
-        storage.getState().upsertWorkflowRunInvocation({ runId: run.id, scope, parentRevision: run.revision,
-            invocation: { ...fact.index, ...(fact.stepOrdinal ? { stepOrdinal: fact.stepOrdinal } : {}),
-                ...(fact.notificationCondition ? { notificationCondition: fact.notificationCondition } : {}), provenanceLoaded: true } });
+function publishInvocationProvenance(runs: Readonly<WorkflowRunListResultV1['runs']>, facts: WorkflowRunListResultV1['invocationProvenance'], scope?: ServerAccountScope): void {
+    if (!facts?.length) return;
+    const byRunId = new Map<string, WorkflowRunInvocationObservation[]>();
+    for (const fact of facts) {
+        const invocation: WorkflowRunInvocationObservation = { ...fact.index,
+            ...(fact.stepOrdinal ? { stepOrdinal: fact.stepOrdinal } : {}),
+            ...(fact.notificationCondition ? { notificationCondition: fact.notificationCondition } : {}), provenanceLoaded: true };
+        const existing = byRunId.get(invocation.runId);
+        if (existing) existing.push(invocation);
+        else byRunId.set(invocation.runId, [invocation]);
+    }
+    const { upsertWorkflowRunInvocations } = storage.getState();
+    for (const run of runs) {
+        const invocations = byRunId.get(run.id);
+        if (invocations) upsertWorkflowRunInvocations({ runId: run.id, scope, parentRevision: run.revision, invocations });
     }
 }
 
@@ -51,8 +60,9 @@ export function refreshWorkflowRunSummaries(
                 ...(cursor ? { cursor } : {}), signal: abort.signal });
             if (!lifetime.isCurrent()) return;
             const state = storage.getState();
-            state.upsertWorkflowRuns(page.runs.map(run => workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null)));
-            for (const run of page.runs) publishInvocationProvenance(run, page.invocationProvenance);
+            state.upsertWorkflowRuns(page.runs.map(run => workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
+                undefined, page.callerAccessByRunId?.[run.id])));
+            publishInvocationProvenance(page.runs, page.invocationProvenance);
             cursor = page.nextCursor;
         } while (cursor);
     })().finally(() => { retirement.dispose(); pending.delete(key); });
@@ -78,8 +88,9 @@ export function refreshWorkflowRunSummaries(
  * usage, a history-proportional cost no background invalidation or transcript
  * placeholder may pay. Explicit Run detail keeps that read.
  *
- * A Run the Home no longer lists is authoritatively deleted, so its row is
- * removed. Any failure rejects with the rows untouched, so the caller holds its
+ * A previously known Workflow the Home no longer lists is removed. An
+ * Automation-only REST projection is outside this list's custody predicate,
+ * so omission cannot remove it. Any failure rejects with the rows untouched, so the caller holds its
  * durable cursor and retries instead of losing the invalidation.
  *
  * `fence` is the caller's Account lifetime. A read that completes after that
@@ -104,6 +115,7 @@ export async function refreshWorkflowRunsByIds(
     });
     const listed: WorkflowRunListResultV1['runs'] = [];
     const metadataByRunId: WorkflowRunListResultV1['metadataByRunId'] = {};
+    const callerAccessByRunId: NonNullable<WorkflowRunListResultV1['callerAccessByRunId']> = {};
     const provenance: NonNullable<WorkflowRunListResultV1['invocationProvenance']> = [];
     let cursor: string | undefined;
     do {
@@ -112,6 +124,7 @@ export async function refreshWorkflowRunsByIds(
             ...(options.accountLifetime ? { accountLifetime: options.accountLifetime } : {}) });
         listed.push(...page.runs);
         Object.assign(metadataByRunId, page.metadataByRunId);
+        Object.assign(callerAccessByRunId, page.callerAccessByRunId);
         provenance.push(...(page.invocationProvenance ?? []));
         cursor = page.nextCursor;
     } while (cursor);
@@ -122,10 +135,16 @@ export async function refreshWorkflowRunsByIds(
     // two locked a perfectly readable unnamed Run behind "Content unavailable"
     // in the collection and in every Session card that reads the same row.
     const state = storage.getState();
-    state.upsertWorkflowRuns(listed.map(run => workflowRunRowFromSummary(run, metadataByRunId[run.id] ?? null)), scope);
-    for (const run of listed) publishInvocationProvenance(run, provenance, scope);
+    state.upsertWorkflowRuns(listed.map(run => workflowRunRowFromSummary(run, metadataByRunId[run.id] ?? null,
+        undefined, callerAccessByRunId[run.id])), scope);
+    clearDeferredWorkflowRunIds(options.accountLifetime ?? captureActiveServerAccountScopeLifetime(), ids);
+    publishInvocationProvenance(listed, provenance, scope);
     const listedIds = new Set(listed.map(run => run.id));
-    for (const runId of ids) if (!listedIds.has(runId)) state.removeWorkflowRun(runId, scope);
+    for (const runId of ids) {
+        if (!listedIds.has(runId) && state.workflowRunsById[workflowRunStoreKey(runId, scope)]?.summary) {
+            state.removeWorkflowRun(runId, scope);
+        }
+    }
 }
 
 /** One exact Run: the batched owner with a single id. */

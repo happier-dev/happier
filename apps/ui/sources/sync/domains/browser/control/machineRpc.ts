@@ -1,9 +1,11 @@
-import { DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, type BrowserDaemonViewV1, type BrowserCommandDispatchResultV1, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema, type BrowserDaemonViewV1, type BrowserCommandDispatchResultV1, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { projectMachineActionRpcFailure, type MachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { sessionRpcWithServerScope, sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 
 /**
  * UI→daemon BrowserCommandV1 transport (W2-A-1 / A3).
@@ -11,14 +13,15 @@ import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverSc
  * A daemon-authoritative view (`chromiumSidecar`/`streamedBrowserSurface`) is owned by the daemon
  * control broker, so its navigate/reload/stop/close/setTarget commands cannot be applied locally —
  * the control reducer emits a `daemonCommand` effect and calls `sendDaemonCommand`. This module is
- * that transport: it routes the command over the owner-scoped (account+machine) machine RPC to the
- * SAME `createBrowserDaemonControlRoutes` broker the agent execution-run path uses (MC-6 — one
- * daemon control owner, no parallel path). The user-initiated `ui` path is never approval-floored;
+ * that transport: it uses the caller's admitted Machine or Session RPC scope to reach the same
+ * `createBrowserDaemonControlRoutes` broker the agent execution-run path uses. The user-initiated
+ * `ui` path is never approval-floored;
  * the agent path stays floored at the action surface.
  */
 
 export type BrowserDaemonControlDispatchClientInput = Readonly<{
-    machineId: string;
+    machineId?: string;
+    sessionId?: string;
     serverId: string;
     command: BrowserCommandV1;
     signal?: AbortSignal;
@@ -26,35 +29,74 @@ export type BrowserDaemonControlDispatchClientInput = Readonly<{
 
 export type BrowserDaemonControlDispatchClientResult =
     | Readonly<{ ok: true; result: BrowserCommandDispatchResultV1 }>
-    | Readonly<{ ok: false; reason: BrowserDaemonControlFailureReason }>;
+    | BrowserDaemonControlFailure;
+
+type BrowserDaemonControlFailure = Readonly<{ ok: false; reason: BrowserDaemonControlFailureReason }>
+    & Omit<MachineDaemonRpcFailure, 'reason'>;
 
 type BrowserDaemonControlFailureReason = 'managed_package_missing' | 'unavailable' | 'invalid_response' | 'request_failed';
 
-function readFailureReason(value: unknown): BrowserDaemonControlFailureReason | null {
-    const code = readRpcErrorCode(value) ?? (value && typeof value === 'object' && 'errorCode' in value
-        ? value.errorCode : undefined);
-    if (code === 'managed_package_missing') return code;
-    if (isRpcMethodNotFoundError(value) || isRpcMethodNotFoundResult(value)) return 'unavailable';
-    return isRpcMethodNotAvailableError({ rpcErrorCode: code }) ? 'request_failed' : null;
+function readControlFailure(value: unknown): BrowserDaemonControlFailure | null {
+    const failure = projectMachineActionRpcFailure(value);
+    if (isRpcMethodNotFoundError(value) || isRpcMethodNotFoundResult(value)) {
+        return { ok: false, ...failure, reason: 'unavailable' };
+    }
+    return failure && { ...failure, reason: failure.errorCode === 'managed_package_missing'
+        ? 'managed_package_missing' : 'request_failed' };
+}
+
+/** The caller supplies its admitted transport scope; a discovered Machine id grants no Machine authority. */
+async function browserRpc<R, A>(input: Readonly<{
+    machineId?: string; sessionId?: string; serverId: string; accountId?: string;
+    /** Machine RPC: caller cancellation owns the admitted operation (the same contract as `machineRpcWithServerScope`). */
+    method: string; payload: A; signal?: AbortSignal; operationTimeoutMs?: null;
+}>): Promise<R> {
+    if (input.sessionId) {
+        const request = { sessionId: input.sessionId, method: input.method, payload: input.payload, signal: input.signal };
+        return input.accountId
+            ? sessionRpcWithServerAccountScope<R, A>({ ...request, scope: { serverId: input.serverId, accountId: input.accountId } })
+            : sessionRpcWithServerScope<R, A>({ ...request, serverId: input.serverId });
+    }
+    if (!input.machineId) throw new Error('browser_control_route_unavailable');
+    return machineRpcWithServerScope<R, A>({ ...input, machineId: input.machineId });
 }
 
 /** Session-filtered discovery from the same daemon owner as navigation and automation. */
 export async function listBrowserDaemonViewsViaMachineRpc(input: Readonly<{
-    machineId: string; serverId: string; browserSessionId: string; signal?: AbortSignal;
-}>): Promise<Readonly<{ ok: true; views: readonly BrowserDaemonViewV1[] }>
-    | Readonly<{ ok: false; reason: BrowserDaemonControlFailureReason }>> {
+    machineId?: string; sessionId?: string; serverId: string; accountId?: string; browserSessionId: string; signal?: AbortSignal;
+}>): Promise<Readonly<{ ok: true; views: readonly BrowserDaemonViewV1[]; machineId?: string }>
+    | BrowserDaemonControlFailure> {
     if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
     try {
         const payload = DaemonBrowserViewListRequestV1Schema.parse({ machineId: input.machineId,
             browserSessionId: input.browserSessionId });
-        const raw = await machineRpcWithServerScope<unknown, typeof payload>({ machineId: input.machineId,
-            serverId: input.serverId, method: RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, payload,
+        const raw = await browserRpc<unknown, typeof payload>({ machineId: input.machineId, sessionId: input.sessionId,
+            serverId: input.serverId, accountId: input.accountId, method: RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, payload,
             ...(input.signal ? { signal: input.signal } : {}) });
-        const failureReason = readFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readControlFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonBrowserViewListResponseV1Schema.safeParse(raw);
-        return parsed.success ? { ok: true, views: parsed.data.views } : { ok: false, reason: 'invalid_response' };
-    } catch (error) { return { ok: false, reason: readFailureReason(error) ?? 'request_failed' }; }
+        return parsed.success ? { ok: true, views: parsed.data.views, ...(parsed.data.machineId ? { machineId: parsed.data.machineId } : {}) } : { ok: false, reason: 'invalid_response' };
+    } catch (error) { return readControlFailure(error) ?? { ok: false, reason: 'request_failed' }; }
+}
+
+/** The broker parks this read until the Session's native view membership changes. */
+export async function watchBrowserDaemonViewsViaMachineRpc(input: Readonly<{
+    machineId?: string; sessionId?: string; serverId: string; accountId: string; browserSessionId: string;
+    knownViewIds: readonly string[]; signal: AbortSignal;
+}>): ReturnType<typeof listBrowserDaemonViewsViaMachineRpc> {
+    if (input.signal.aborted) return { ok: false, reason: 'request_failed' };
+    try {
+        const payload = DaemonBrowserViewWatchRequestV1Schema.parse({ machineId: input.machineId,
+            browserSessionId: input.browserSessionId, knownViewIds: input.knownViewIds });
+        const raw = await browserRpc<unknown, typeof payload>({ machineId: input.machineId, sessionId: input.sessionId,
+            serverId: input.serverId, accountId: input.accountId, method: RPC_METHODS.DAEMON_BROWSER_VIEW_WATCH,
+            payload, signal: input.signal, operationTimeoutMs: null });
+        const failure = readControlFailure(raw);
+        if (failure) return failure;
+        const parsed = DaemonBrowserViewListResponseV1Schema.safeParse(raw);
+        return parsed.success ? { ok: true, views: parsed.data.views, ...(parsed.data.machineId ? { machineId: parsed.data.machineId } : {}) } : { ok: false, reason: 'invalid_response' };
+    } catch (error) { return readControlFailure(error) ?? { ok: false, reason: 'request_failed' }; }
 }
 
 export async function dispatchBrowserDaemonControlCommandViaMachineRpc(
@@ -68,21 +110,21 @@ export async function dispatchBrowserDaemonControlCommandViaMachineRpc(
             machineId: input.machineId,
             command: input.command,
         });
-        const raw = await machineRpcWithServerScope<unknown, typeof payload>({
-            machineId: input.machineId,
+        const raw = await browserRpc<unknown, typeof payload>({
+            machineId: input.machineId, sessionId: input.sessionId,
             serverId: input.serverId,
             method: RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH,
             payload,
             ...(input.signal ? { signal: input.signal } : {}),
         });
-        const failureReason = readFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readControlFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonBrowserControlDispatchResponseV1Schema.safeParse(raw);
         return parsed.success
             ? { ok: true, result: parsed.data.result }
             : { ok: false, reason: 'invalid_response' };
     } catch (error) {
-        return { ok: false, reason: readFailureReason(error) ?? 'request_failed' };
+        return readControlFailure(error) ?? { ok: false, reason: 'request_failed' };
     }
 }
 
@@ -98,7 +140,8 @@ export type BrowserDaemonControlCommandSender = (
 
 export function createBrowserDaemonControlCommandSender(
     input: Readonly<{
-        machineId: string;
+        machineId?: string;
+        sessionId?: string;
         serverId: string;
         signal?: AbortSignal;
         onResult?: (result: BrowserDaemonControlDispatchClientResult) => void;
@@ -106,7 +149,7 @@ export function createBrowserDaemonControlCommandSender(
 ): BrowserDaemonControlCommandSender {
     return async (command, onEvents) => {
         const result = await dispatchBrowserDaemonControlCommandViaMachineRpc({
-            machineId: input.machineId,
+            machineId: input.machineId, sessionId: input.sessionId,
             serverId: input.serverId,
             command,
             signal: input.signal,

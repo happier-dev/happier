@@ -1,0 +1,67 @@
+{
+  "basis": "Warm desktop Discussion with one human root, an initially empty draft and an uninterrupted updates connection. One ordinary plain reply without mentions, attachments or addressed agents.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "append-reply",
+      "consumer": "Discussion transcript and sender settlement",
+      "reason": "feature",
+      "why": "Persist the reply with its quoted target and return the committed message and sequence. One target read and one append identity read support context and safe retry.",
+      "http": [
+        {"endpoint": "POST /v1/discussions/:id/messages", "count": 1, "bytes": 3072}
+      ],
+      "sql": [
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "SELECT", "table": "DiscussionMessage", "count": 2},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "UPDATE", "table": "Discussion", "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "INSERT", "table": "DiscussionMessage", "count": 1}
+      ]
+    },
+    {
+      "id": "admit-reply",
+      "consumer": "Discussion mutation boundary",
+      "reason": "security",
+      "why": "Admit the author and current grants, mode and key context. Read active participants to preserve automatic delivery when configured.",
+      "sql": [
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "SELECT", "table": "DiscussionGrant", "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "SELECT", "table": "DiscussionParticipant", "count": 1}
+      ]
+    },
+    {
+      "id": "publish-reply",
+      "consumer": "Connected Discussion readers",
+      "reason": "correctness",
+      "why": "Commit the append and durable Account change together for reconnect and fanout.",
+      "sql": [
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "BEGIN", "table": null, "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "UPDATE", "table": "Account", "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "INSERT", "table": "AccountChange", "count": 1},
+        {"endpoint": "POST /v1/discussions/:id/messages", "verb": "COMMIT", "table": null, "count": 1}
+      ]
+    },
+    {
+      "id": "persist-and-clear-draft",
+      "consumer": "Discussion composer and cross-device draft recovery",
+      "reason": "correctness",
+      "why": "Persist one composed draft during editing and clear that exact submitted version after observing success.",
+      "http": [
+        {"endpoint": "POST /v2/account/session-drafts/mutate", "count": 2, "bytes": 1024}
+      ]
+    },
+    {
+      "id": "discussion-attention",
+      "consumer": "App rail Inbox badge",
+      "reason": "feature",
+      "why": "Read one bounded Discussion attention projection. A quiet fixture needs the viewer decision, key availability check and unread or proposal frontier.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/attention", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "WITH", "table": "Discussion", "count": 1}
+      ]
+    }
+  ]
+}

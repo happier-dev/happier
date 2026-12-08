@@ -1,4 +1,4 @@
-import type { ActionIdFamilyV1 } from '@happier-dev/protocol';
+import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 
 
 import { fileContentSearchTranslationsEnglish as fileContentSearchTranslations } from './fileContentSearchTranslations.shared';
@@ -15,8 +15,11 @@ export function translated(value: typeof english): typeof english {
 
 
 export const surfaceFamilyLabels = {
+    desktop_windows: 'App windows',
+    desktop_shell: 'Desktop app',
     observation: 'Waiting',
     capture_viewing: 'Captures',
+    screen_capture_delivery: 'Screen capture',
     session_terminals: 'Session terminals',
     workspace_layout: 'Workspace layout',
     workspace_file_search: fileContentSearchTranslations.en.textInFiles,
@@ -25,6 +28,7 @@ export const surfaceFamilyLabels = {
     connected_services_configuration: 'Connected accounts',
     capability_rules: 'Capability rules',
     session_capabilities: 'Session capabilities',
+    session_tools: 'Session tools',
     boards: 'Boards',
     artifacts: 'Artifacts',
     doc_collaboration: 'Document comments and proposals',
@@ -42,11 +46,14 @@ export const surfaceFamilyLabels = {
     widgets: 'Widgets',
     workflow_effects: 'Workflow effects',
     workflow_authoring: 'Workflow authoring',
+    automation_occurrences: 'Runs',
     command_palette: 'Search',
     find: 'Find',
     prompt_picker: promptPickerTranslations.en.open,
+    session_message_pins: 'Message pins',
     app_updates: 'App updates',
     notification_configuration: 'Notification settings',
+    external_links: 'External links',
 };
 
 
@@ -54,11 +61,19 @@ export const surfaceFamilyLabels = {
 // Friends already owns a localized title; the family-title key owner reuses it.
 export const english = {
     actionFamilies: {
+        themes: 'Themes',
+        bot_templates: 'Bot templates',
+        client_files: 'Client files',
+        project_readiness: 'Project readiness',
+        machine_reachability: "Machine reachability",
+        media_annotation: "Media annotations",
         plugin_execution_origin: "Plugin execution",
         usage: "Usage",
         project_sources: "Project sources",
         project_execution: "Project scripts",
         project_definitions: "Project settings",
+        deployments: "Deployments",
+        deployment_suggestions: 'Deployment suggestions',
         account_profile: "Account profile",
         project_workers: "Project workers",
         operation_output: "Operation output",
@@ -67,6 +82,7 @@ export const english = {
         diagnostics: "Diagnostics",
         usage_sources: "Usage sources",
         mcp_servers: "MCP servers",
+        organization_policy: "Organization policy",
         providers: "Model providers",
         model_preferences: "Model preferences",
         remote_hosts: "Remote hosts",
@@ -83,6 +99,11 @@ export const english = {
         machine_processes: "Machine processes",
         machine_storage: "Machine storage",
         machine_resources: "Machine resources",
+        secret_requests: "Secret requests",
+        machine_admin_access: "Administrator access",
+        machine_reboot: "Machine reboot",
+        machine_isolation: "Isolation",
+        machine_agent_isolation: "Agents run as",
         machine_guard: "Machine protection",
         account_home_continuation: "Account access recovery",
         bug_report_submission: "Bug reports",
@@ -107,6 +128,7 @@ export const english = {
         messaging: 'Messaging',
         session_control: 'Session controls',
         intent_start: 'Reviews and delegation',
+        review_reads: "Read reviews",
         review_comments: 'Review comments',
         subagent_registry: 'Subagents',
         execution_run_control: 'Background runs',
@@ -155,15 +177,19 @@ export const english = {
         identity_github_apps: 'GitHub Apps',
         identity_providers: 'Sign-in providers',
         machine_pools: 'Machine pools',
+        machine_roles: "Machine roles",
+        machine_scheduled: "Scheduled jobs",
         ephemeral_runner: 'Runners',
-        automation_events: 'Automation events',
-        automation_conversation: 'Automation conversations',
+        automation_events: 'Workflow events',
+        automation_conversation: 'Workflow conversations',
         scm_git: 'Git',
         scm_pull_request: 'Pull requests',
         scm_repository: 'Repositories',
         scm_diff_summary: 'Diff summaries',
         home_governance: 'Home administration',
         teams: 'Teams',
+        collection_space_membership: 'Collection space membership',
+        plugin_collection_sharing: 'Plugin collection sharing',
         saved_secret_sharing: 'Shared secrets',
     },
 } satisfies { actionFamilies: Record<Exclude<ActionIdFamilyV1, 'friends'>, string> };

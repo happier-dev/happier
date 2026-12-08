@@ -1,6 +1,14 @@
+import { lazyActionSpecRecord } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { randomUUID } from 'node:crypto';
+import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
-
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import type { ScmCommandRunner } from '@/scm/runtime';
+import { createRunnerDaemonScmCheckpointPhaseRunner, createRunnerDaemonScmCommandRunner } from './runnerDaemonScmCommand';
+import type { RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhaseWire';
+import { reportRunnerExternalFollowAcquisitionFailure } from './runnerExternalFollowFailure';
+import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { PLUGIN_SERVICE_DESCRIPTORS } from '@/plugins/runtime/invocation/services/unavailable';
 import type { ZodMiniType as ZodType } from 'zod/mini';
 import type { $ZodIssue } from 'zod/v4/core';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
@@ -13,6 +21,7 @@ import type {
     PluginInvocableActionId } from '@happier-dev/plugin-sdk/actions';
 import type {
     McpClient as PluginMcpClient } from '@happier-dev/plugin-sdk/mcp';
+import type { PreparedHttpRead } from '@happier-dev/plugin-sdk/http';
 import type {
     PluginCancellationOptions,
     PluginContributionRef,
@@ -48,6 +57,7 @@ import type {
     ProviderProfileMigrationConfirmRequest,
     ProviderProfileMigrationConflictConfirmRequest,
     ProviderProfileMigrationPreviewRequest,
+    ProviderUsageRefreshRequest,
 } from '@happier-dev/plugin-sdk/providers';
 import { PLUGIN_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 
@@ -55,18 +65,16 @@ import type {
     AgentInvocationTurnAdmissionWitness,
 } from '@/plugins/runtime/invocation/services/types';
 import {
-    EXTERNAL_SESSION_FOLLOW_CLOSE_TRANSPORT_TIMEOUT_MS,
-} from '@/session/external/hostOperationOwner';
-import {
-    EXTERNAL_SESSION_FOLLOW_LISTENER_TIMEOUT_MS,
-    settleFollowListenerBounded,
+    settleFollowListener,
 } from '@/session/external/followListenerSettlement';
 import {
     projectAgentRuntimeDaemonServiceTurnWitnessV1,
 } from './agentRuntimeDaemonServiceTurnWitness';
 import {
     createStableRunnerPluginExecService,
+    authorizeResolvedAgentNativeExecLaunchForHost,
     type HostAuthorizedPluginExecLaunch,
+    type ResolvedPluginExecutable,
 } from '@/plugins/runtime/invocation/services/exec';
 import {
     RunnerDaemonAgentCliReadinessResultV1Schema,
@@ -77,7 +85,6 @@ import {
     RunnerDaemonExternalSessionsTakeoverResultV1Schema,
     RunnerDaemonExternalSessionsTranscriptResultV1Schema,
     RunnerDaemonManagedProviderBootstrapV1Schema,
-    RunnerDaemonManagedProviderRetentionV1Schema,
     RunnerDaemonSharedGatewayHttpBindingV1Schema,
     type RunnerDaemonSharedGatewayHttpBindingV1,
     RunnerDaemonPluginServiceSubscriptionEventV1Schema,
@@ -137,7 +144,7 @@ function hostEventDeliveryMatchesTarget(
 
 const pluginActionOutputSchemas: Readonly<
     Partial<Record<string, ZodType>>
-> = PLUGIN_ACTION_OUTPUT_SCHEMAS;
+> = lazyActionSpecRecord(() => PLUGIN_ACTION_OUTPUT_SCHEMAS);
 
 type PreparedRunnerDaemonPluginServicesSnapshotV1 = Readonly<{
     availability: Readonly<Record<
@@ -215,8 +222,11 @@ type RunnerAuthorizedLaunchWire = Readonly<{
     command: string;
     args: readonly string[];
     env: Readonly<Record<string, string>>;
+    allowedArguments?: readonly string[];
     cwd?: string;
+    launcherCwd?: string;
     stdin?: string;
+    stdinPreamble?: string;
     timeoutMs?: number;
     maxStdoutBytes?: number;
     maxStderrBytes?: number;
@@ -234,6 +244,8 @@ function isRunnerAuthorizedLaunchWire(
         && value.args.every(
             (entry) => typeof entry === 'string',
         )
+        && (value.allowedArguments === undefined || (Array.isArray(value.allowedArguments)
+            && value.allowedArguments.every(entry => typeof entry === 'string')))
         && isRecord(value.env)
         && Object.values(value.env).every(
             (entry) => typeof entry === 'string',
@@ -243,8 +255,16 @@ function isRunnerAuthorizedLaunchWire(
             || typeof value.cwd === 'string'
         )
         && (
+            value.launcherCwd === undefined
+            || typeof value.launcherCwd === 'string'
+        )
+        && (
             value.stdin === undefined
             || typeof value.stdin === 'string'
+        )
+        && (
+            value.stdinPreamble === undefined
+            || typeof value.stdinPreamble === 'string'
         )
         && (
             value.timeoutMs === undefined
@@ -435,9 +455,20 @@ function readDaemonWitness(
         : undefined;
 }
 
+type MemberTranscriptFilesystemReader = () => Promise<MemberTranscriptFilesystemWithNativeHome | undefined>;
+const memberTranscriptFilesystems = new WeakMap<PluginServices, MemberTranscriptFilesystemReader>();
+
+/** Host-only accessor bound to the original admitted Run service bag. Metadata
+ * is read when the provider journal opens, after native launch preparation. */
+export function readRunnerDaemonMemberTranscriptFilesystem(services: PluginServices): MemberTranscriptFilesystemReader | undefined {
+    return memberTranscriptFilesystems.get(services);
+}
+
 export async function prepareRunnerDaemonPluginServices(
     input: Readonly<{
         invocationId: string;
+        /** Private host port; not exposed in the plugin service bag. */
+        bindHostScmCommandRunner?(runner: ScmCommandRunner, checkpointPhaseRunner: RepositoryCheckpointPhaseRunner): void;
         /** Current host-resolved Session/Run scope, including late profile materialization. */
         readLaunchEnvironment?(): Readonly<Record<string, string>>;
         /** Host-authored child cwd; only snapshot-backed Run invocations use it. */
@@ -455,6 +486,9 @@ export async function prepareRunnerDaemonPluginServices(
                 RunnerDaemonManagedProviderRetentionV1 | null
             >;
         bindManagedServices?(input: Readonly<{
+            /** Daemon-admitted invocation that owns this binding's Agent supervision claims. */
+            invocationId: string;
+            authorizePreparedLaunch: import('@/plugins/runtime/invocation/services/exec').HostPreparedPluginExecLaunchAuthorizer;
             connectedAccounts:
                 PluginServices['connectedAccounts'];
             exec: PluginServices['exec'];
@@ -469,6 +503,7 @@ export async function prepareRunnerDaemonPluginServices(
         }>): PluginServices['managedServices'];
         onManagedProviderStarted?(input: Readonly<{
             bootstrap: RunnerDaemonManagedProviderBootstrapV1;
+            reportSharedGatewayOutage(report: import('@/plugins/runtime/invocation/services/managedProviderRequestOutage').ManagedProviderRequestOutageReport): Promise<boolean>;
             readSharedGatewayAccess(options?: Readonly<{ signal?: AbortSignal }>): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
             materialize(input: Readonly<{
                 endpointUrl: string;
@@ -488,6 +523,7 @@ export async function prepareRunnerDaemonPluginServices(
             | 'sessions'
             | 'managedServices'
             | 'machineProvisioners'
+            | 'deploymentSource'
             | 'targetedContributions'
             | 'interactions'
             | 'composerContent'
@@ -543,16 +579,8 @@ export async function prepareRunnerDaemonPluginServices(
         send: RunnerDaemonPluginServicesDispatchV1 = dispatchInInvocation,
     ) => {
         prepareInFlight ??= (async () => {
-            const recoveredRetention =
-                managedProviderRetention
-                ?? (input.readManagedProviderRetention
-                    ? await input.readManagedProviderRetention()
-                    : null);
-            const requestedRetention = recoveredRetention
-                ? RunnerDaemonManagedProviderRetentionV1Schema.parse(
-                    recoveredRetention,
-                )
-                : null;
+            const requestedRetention =
+                managedProviderRetention ?? await input.readManagedProviderRetention?.() ?? null;
             managedProviderRetention = requestedRetention;
             const snapshot = parsePreparedSnapshot(
                 await send({
@@ -617,6 +645,12 @@ export async function prepareRunnerDaemonPluginServices(
     };
     prepared = await prepareCurrentAuthority();
     const availability = (serviceId: PluginServiceId) => {
+        // The local pre-bridge Exec deliberately has no managed-service
+        // authority. Successful binding below supplies the qualified facade
+        // before this service bag can be exported.
+        if (serviceId === 'managedServices' && input.bindManagedServices) {
+            return Object.freeze({ status: 'available' as const });
+        }
         if (
             serviceId === 'logger'
             || serviceId === 'backgroundServices'
@@ -645,6 +679,8 @@ export async function prepareRunnerDaemonPluginServices(
             || operation.kind
                 === 'plugin_services.subscription.close_v1'
             || operation.kind === 'plugin_mcp.client.close_v1'
+            || operation.kind === 'plugin_fetch.prepared_read.dispose_v1'
+            || operation.kind === 'host_member_transcript.close_v1'
             || operation.kind
                 === 'plugin_exec.launch.release_v1'
             || operation.kind === 'plugin_sessions.external.close_list_v1'
@@ -703,6 +739,8 @@ export async function prepareRunnerDaemonPluginServices(
             ...(witness ? { witness } : {}),
         };
     };
+    input.bindHostScmCommandRunner?.(createRunnerDaemonScmCommandRunner({ dispatch, requestBase }),
+        createRunnerDaemonScmCheckpointPhaseRunner({ dispatch, requestBase }));
     type LoggerEntry = Extract<
         RunnerDaemonPluginServiceOperationV1,
         { kind: 'plugin_logger.write_v1' }
@@ -834,6 +872,13 @@ export async function prepareRunnerDaemonPluginServices(
         }, signal ? { signal } : undefined);
     };
     const providers: PluginServices['providers'] = Object.freeze({
+        usage: Object.freeze({
+            async refresh(request: ProviderUsageRefreshRequest, options?: PluginCancellationOptions) {
+                return await invokeProvider<Awaited<ReturnType<
+                    PluginServices['providers']['usage']['refresh']
+                >>>('usage.refresh', request, options?.signal);
+            },
+        }),
         connections: Object.freeze({
             async describe(request: ProviderConnectionsDescribeRequest, options?: PluginCancellationOptions) {
                 return await invokeProvider<Awaited<ReturnType<
@@ -957,9 +1002,18 @@ export async function prepareRunnerDaemonPluginServices(
         });
     }
 
+    async function observeContributedAction(): Promise<never> {
+        throw new PluginError({
+            code: 'plugin_action_read_observation_unavailable',
+            message: 'A retained Runner has no contributed Action read-observation callback transport',
+        });
+    }
+
     const actions: PluginServices['actions'] = Object.freeze({
         execute: executeAction,
+        observe: observeContributedAction,
         executeAdmittedTargetedOperation,
+        observeAdmittedTargetedOperation: executeAdmittedTargetedOperation,
         executeWithExecutionOrigin: executeContributedActionWithOrigin,
         executeAdmittedTargetedOperationWithExecutionOrigin: executeAdmittedTargetedOperation,
     } satisfies PluginServices['actions']);
@@ -1117,6 +1171,14 @@ export async function prepareRunnerDaemonPluginServices(
     // second SQLite owner across this process boundary.
     const daemonStorage: DaemonDatabaseStorageScope = Object.freeze({
         ...createStorageScope('daemon'),
+        async getMany<T extends JsonValue = JsonValue>(keys: readonly string[], options?: { signal?: AbortSignal }) {
+            assertAvailable('storage');
+            return await dispatch<readonly (T | null)[]>({
+                kind: 'plugin_storage.get_many_v1',
+                ...requestBase(),
+                keys: [...keys],
+            }, options?.signal ? { signal: options.signal } : undefined);
+        },
         async database(): Promise<never> {
             assertAvailable('storage');
             throw new PluginError({
@@ -1149,6 +1211,7 @@ export async function prepareRunnerDaemonPluginServices(
          * subscription keeps its fire-and-forget transport semantics.
          */
         acknowledgeDelivery = false,
+        admission?: Readonly<{ opened(): void; failed(error: unknown): void }>,
     ): Readonly<{ dispose(): void }> => {
         assertAvailable(serviceId);
         const controller = new AbortController();
@@ -1192,6 +1255,17 @@ export async function prepareRunnerDaemonPluginServices(
                 { once: true },
             );
         }
+        const abortAdmission = () => {
+            admission?.failed(controller.signal.reason);
+            if (activeSubscriptionId) {
+                close(activeSubscriptionId);
+                activeSubscriptionId = null;
+            }
+        };
+        if (admission) {
+            if (controller.signal.aborted) abortAdmission();
+            else controller.signal.addEventListener('abort', abortAdmission, { once: true });
+        }
         const deliver = async (
             event: T,
         ): Promise<'settled' | 'rejected'> => {
@@ -1230,8 +1304,11 @@ export async function prepareRunnerDaemonPluginServices(
                     ) {
                         continue;
                     }
+                    admission?.failed(error);
                     return;
                 }
+                if (controller.signal.aborted) return;
+                admission?.opened();
                 try {
                     let acknowledgement:
                         | 'settled'
@@ -1313,6 +1390,7 @@ export async function prepareRunnerDaemonPluginServices(
                     'abort',
                     abortFromCancellation,
                 );
+                controller.signal.removeEventListener('abort', abortAdmission);
                 controller.abort();
                 if (activeSubscriptionId) {
                     close(activeSubscriptionId);
@@ -1402,7 +1480,8 @@ export async function prepareRunnerDaemonPluginServices(
             assertAvailable('settings');
             return prepared.settingsDescriptors[scope];
         },
-        watch(listener: Parameters<ScopedSettingsService['watch']>[0]) {
+        watch(...[listener, options]: Parameters<ScopedSettingsService['watch']>) {
+            const keys = options && [...options.keys];
             assertSubscriptionAvailable(
                 'settings',
                 prepared.subscriptionCapabilities.settingsWatch,
@@ -1415,6 +1494,7 @@ export async function prepareRunnerDaemonPluginServices(
                     ...requestBase(),
                     scope,
                     subscriptionId,
+                    ...(keys ? { keys } : {}),
                 }),
                 (event) => event.kind
                     === 'plugin_settings.watch.event_v1'
@@ -1448,6 +1528,24 @@ export async function prepareRunnerDaemonPluginServices(
         },
     } satisfies PluginServices['settings']);
     const secrets: PluginServices['secrets'] = Object.freeze({
+        async readSavedSecret(ref, options) {
+            assertAvailable('secrets');
+            return await dispatch<Awaited<ReturnType<PluginServices['secrets']['readSavedSecret']>>>({
+                kind: 'plugin_secrets.read_saved_secret_v1',
+                ...requestBase(),
+                ref,
+                ...(options?.resourceRevision === undefined ? {} : { resourceRevision: options.resourceRevision }),
+            }, options?.signal ? { signal: options.signal } : undefined);
+        },
+        async saveShared(id, input, options) {
+            assertAvailable('secrets');
+            return await dispatch<Awaited<ReturnType<PluginServices['secrets']['saveShared']>>>({
+                kind: 'plugin_secrets.save_shared_v1',
+                ...requestBase(),
+                id,
+                input: { label: input.label, bytes: Buffer.from(input.bytes).toString('base64'), audience: input.audience },
+            }, options?.signal ? { signal: options.signal } : undefined);
+        },
         async status(id) {
             assertAvailable('secrets');
             return await dispatch<Awaited<ReturnType<
@@ -1464,6 +1562,7 @@ export async function prepareRunnerDaemonPluginServices(
                 kind: 'plugin_secrets.get_v1',
                 ...requestBase(),
                 id,
+                ...(options?.sourceKind ? { sourceKind: options.sourceKind } : {}),
                 ...(options?.reason
                     ? { reason: options.reason }
                     : {}),
@@ -1658,6 +1757,33 @@ export async function prepareRunnerDaemonPluginServices(
         host: hostEvents,
     } satisfies PluginServices['events']);
     const httpService: PluginServices['http'] = Object.freeze({
+        requestStream: PLUGIN_SERVICE_DESCRIPTORS.http.createUnavailable().requestStream,
+        async prepareRead(readInput, options) {
+            assertAvailable('http');
+            const { body, ...request } = readInput;
+            const { readId } = await dispatch<Readonly<{ readId: string }>>({
+                kind: 'plugin_fetch.prepare_read_v1',
+                ...requestBase(),
+                request: { ...request, ...(body === undefined ? {} : { body: Buffer.from(body).toString('base64') }) },
+            }, options?.signal ? { signal: options.signal } : undefined);
+            let consumed = false;
+            let disposed = false;
+            return Object.freeze({
+                async request({ signal }) {
+                    if (consumed) throw new PluginError({ code: 'plugin_fetch_prepared_read_consumed', message: 'A prepared read can be requested only once' });
+                    consumed = true;
+                    return await dispatch<Awaited<ReturnType<PluginServices['http']['request']>>>({
+                        kind: 'plugin_fetch.prepared_read.request_v1', ...requestBase(), readId,
+                    }, { signal });
+                },
+                async dispose() {
+                    if (disposed) return;
+                    await dispatch<null>({ kind: 'plugin_fetch.prepared_read.dispose_v1',
+                        requestId: randomUUID(), invocationId: input.invocationId, readId });
+                    disposed = true;
+                },
+            } satisfies PreparedHttpRead);
+        },
         async request(request, options) {
             assertAvailable('http');
             return await dispatch<Awaited<ReturnType<
@@ -1705,6 +1831,27 @@ export async function prepareRunnerDaemonPluginServices(
         },
     } satisfies PluginServices['http']);
     const fs: PluginServices['fs'] = Object.freeze({
+        async getPluginDataDirectory(input) {
+            assertAvailable('fs');
+            return await dispatch<string>({
+                kind: 'plugin_fs.get_plugin_data_directory_v1',
+                ...requestBase(),
+                ...(input?.relativePath !== undefined
+                    ? { relativePath: input.relativePath }
+                    : {}),
+            }, input?.signal ? { signal: input.signal } : undefined);
+        },
+        observeMachinePath: PLUGIN_SERVICE_DESCRIPTORS.fs.createUnavailable().observeMachinePath,
+        async prepareDownload(input, options) {
+            assertAvailable('fs');
+            return await dispatch<Awaited<ReturnType<PluginServices['fs']['prepareDownload']>>>({
+                kind: 'plugin_fs.prepare_download_v1',
+                ...requestBase(),
+                name: input.name,
+                bytes: Buffer.from(input.bytes).toString('base64'),
+                destination: input.destination,
+            }, options?.signal ? { signal: options.signal } : undefined);
+        },
         async readFile(path, options) {
             assertAvailable('fs');
             return await dispatch<Uint8Array>({
@@ -1789,13 +1936,16 @@ export async function prepareRunnerDaemonPluginServices(
                     : {}),
             }, options?.signal ? { signal: options.signal } : undefined);
         },
-        watch(id, listener) {
+        async watch(id, listener) {
             assertSubscriptionAvailable(
                 'resources',
                 prepared.subscriptionCapabilities.resourceWatches
                     .includes(id),
             );
-            return createDaemonSubscription(
+            let opened!: () => void;
+            let failed!: (error: unknown) => void;
+            const admission = new Promise<void>((resolve, reject) => { opened = resolve; failed = reject; });
+            const subscription = createDaemonSubscription(
                 'resources',
                 'resource watch',
                 (subscriptionId) => ({
@@ -1810,7 +1960,12 @@ export async function prepareRunnerDaemonPluginServices(
                     : null,
                 listener,
                 true,
+                undefined,
+                false,
+                { opened, failed },
             );
+            try { await admission; return subscription; }
+            catch (error) { subscription.dispose(); throw error; }
         },
     } satisfies PluginServices['resources']);
     const mcp: PluginServices['mcp'] = Object.freeze({
@@ -2070,7 +2225,7 @@ export async function prepareRunnerDaemonPluginServices(
         Object.freeze({
             async send(request, options) {
                 assertAvailable('notifications');
-                const { channelIds, data, ...wireRequest } = request;
+                const { channelIds, data, attachments, ...wireRequest } = request;
                 return await dispatch<Awaited<ReturnType<
                     PluginServices['notifications']['send']
                 >>>({
@@ -2106,6 +2261,12 @@ export async function prepareRunnerDaemonPluginServices(
                                     ),
                         }
                         : {}),
+                        ...(attachments === undefined ? {} : { attachments: attachments.map(attachment => ({
+                            ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                            filename: attachment.filename,
+                            mime: attachment.mime,
+                            bytesBase64: Buffer.from(attachment.bytes).toString('base64'),
+                        })) }),
                     },
                 }, options?.signal ? { signal: options.signal } : undefined);
             },
@@ -2206,6 +2367,19 @@ export async function prepareRunnerDaemonPluginServices(
                     ...(serviceScope ? { serviceScope } : {}),
                     purpose,
                 });
+            },
+            async resolveSelection(purpose, options) {
+                if (!serviceScope) {
+                    assertAvailable('connectedAccounts');
+                }
+                return await dispatch<Awaited<ReturnType<NonNullable<
+                    PluginServices['connectedAccounts']['resolveSelection']
+                >>>>({
+                    kind: 'plugin_connected_accounts.resolve_selection_v1',
+                    ...requestBase(),
+                    ...(serviceScope ? { serviceScope } : {}),
+                    purpose,
+                }, options?.signal ? { signal: options.signal } : undefined);
             },
             async requestSelection(request) {
                 if (!serviceScope) {
@@ -2371,10 +2545,12 @@ export async function prepareRunnerDaemonPluginServices(
                         timeoutMs: 1_000,
                     }).catch(() => undefined);
                 };
-                const deliverResync = (): void => {
+                const deliverResync = (
+                    event: Parameters<typeof listener>[0],
+                ): void => {
                     if (controller.signal.aborted) return;
                     try {
-                        listener(Object.freeze({ kind: 'resync' }));
+                        listener(Object.freeze(event));
                     } catch {
                         input.local.logger.warn(
                             'Connected-account watch listener failed',
@@ -2429,6 +2605,8 @@ export async function prepareRunnerDaemonPluginServices(
                                         .safeParse(rawEvent);
                                 if (
                                     !parsed.success
+                                    || parsed.data.kind
+                                        !== 'plugin_connected_accounts.watch.event_v1'
                                     || parsed.data.invocationId
                                         !== input.invocationId
                                     || parsed.data.subscriptionId
@@ -2441,7 +2619,7 @@ export async function prepareRunnerDaemonPluginServices(
                                             'Daemon returned an invalid connected-account subscription event',
                                     });
                                 }
-                                deliverResync();
+                                deliverResync(parsed.data.event);
                             }
                         } catch (error) {
                             if (controller.signal.aborted) return;
@@ -2493,17 +2671,35 @@ export async function prepareRunnerDaemonPluginServices(
         }
         return value;
     };
-    const readAuthorizedExecLaunch = (raw: Record<string, unknown>): HostAuthorizedPluginExecLaunch => {
+    // Launch secrets stay registered for this invocation's life, not the Agent process's: the
+    // Run host writes an exited Agent's final output before it disposes the runtime, and that
+    // disposal closes this invocation.
+    const launchSecretRegistrations: Array<() => void> = [];
+    const readAuthorizedExecLaunch = (raw: Record<string, unknown>): HostAuthorizedPluginExecLaunch
+        & Pick<ResolvedPluginExecutable, 'allowedArguments'> => {
         if (typeof raw.authorizationId !== 'string' || !isRunnerAuthorizedLaunchWire(raw.launch)) {
             throw new PluginError({ code: 'plugin_exec_launch_authorization_invalid',
                 message: 'Daemon returned an invalid process launch authorization' });
         }
+        const secretValues = raw.secretValues ?? [];
+        if (!Array.isArray(secretValues)
+            || !secretValues.every((value): value is string => typeof value === 'string' && value.length > 0)) {
+            throw new PluginError({ code: 'plugin_exec_launch_authorization_invalid',
+                message: 'Daemon returned an invalid process launch authorization' });
+        }
         const authorizationId = raw.authorizationId;
-        const { stdin, ...launch } = raw.launch;
+        const { stdin, stdinPreamble, ...launch } = raw.launch;
+        // This process spawns the Agent and writes its transcript and Run output: keep the
+        // daemon-materialized secret values out of them.
+        if (!input.signal.aborted) {
+            for (const value of secretValues) launchSecretRegistrations.push(registerTranscriptSecret(value));
+        }
         let released = false;
         return Object.freeze({ ...launch,
             args: Object.freeze([...launch.args]), env: Object.freeze({ ...launch.env }),
+            ...(launch.allowedArguments ? { allowedArguments: Object.freeze([...launch.allowedArguments]) } : {}),
             ...(stdin === undefined ? {} : { stdin: new Uint8Array(Buffer.from(stdin, 'base64')) }),
+            ...(stdinPreamble === undefined ? {} : { stdinPreamble: new Uint8Array(Buffer.from(stdinPreamble, 'base64')) }),
             release() {
                 if (released) return;
                 released = true;
@@ -2598,6 +2794,7 @@ export async function prepareRunnerDaemonPluginServices(
             if (
                 typeof raw.resolutionId !== 'string'
                 || !isRecord(raw.result)
+                || !isRunnerAuthorizedLaunchWire(raw.launch)
             ) {
                 throw new PluginError({
                     code:
@@ -2608,6 +2805,7 @@ export async function prepareRunnerDaemonPluginServices(
             }
             return {
                 resolutionId: raw.resolutionId,
+                launch: { command: raw.launch.command, args: raw.launch.args, env: raw.launch.env },
                 result: raw.result as Awaited<ReturnType<
                     PluginServices['exec']['systemTools'][
                         'resolve'
@@ -2615,13 +2813,22 @@ export async function prepareRunnerDaemonPluginServices(
                 >>,
             };
         },
+        async resolveExecutable(executable, options) {
+            assertAvailable('exec');
+            const raw = parseObjectResult(await dispatch<unknown>({
+                kind: 'plugin_exec.executable.resolve_v1', ...requestBase(), executable,
+            }, options), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid executable resolution');
+            return readAuthorizedExecLaunch(raw);
+        },
         async authorizeLaunch(
             request: Parameters<
                 PluginServices['exec']['spawn']
             >[0] & Readonly<{ timeoutMs?: number }>,
             options?: Parameters<
                 PluginServices['exec']['spawn']
-            >[1] & Readonly<{ agentNativeLaunch?: true }>,
+            >[1] & Readonly<{ agentNativeLaunch?: true; sessionMcpContext?: SessionMcpLocalContext;
+                mcpLaunchMaterial?: Extract<RunnerDaemonPluginServiceOperationV1,
+                    { kind: 'plugin_exec.launch.authorize_v1' }>['mcpLaunchMaterial'] }>,
             systemToolResolutionId?: string,
         ) {
             assertAvailable('exec');
@@ -2634,6 +2841,9 @@ export async function prepareRunnerDaemonPluginServices(
                         'plugin_exec.launch.authorize_v1',
                     ...requestBase(),
                     ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const } : {}),
+                    ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
+                    ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
+                    selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
                     ...(systemToolResolutionId
                         ? { systemToolResolutionId }
                         : {}),
@@ -2642,6 +2852,7 @@ export async function prepareRunnerDaemonPluginServices(
                         ...(request.args
                             ? { args: [...request.args] }
                             : {}),
+                        ...(request.requiredFiles ? { requiredFiles: [...request.requiredFiles] } : {}),
                         ...(request.cwd
                             ? { cwd: request.cwd }
                             : {}),
@@ -2680,12 +2891,24 @@ export async function prepareRunnerDaemonPluginServices(
             );
             return readAuthorizedExecLaunch(raw);
         },
+        async admitAgentNativeLaunch(kind, signal) {
+            assertAvailable('exec');
+            await dispatch<null>({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
+                ...requestBase(), phase: 'admit', agentLaunchKind: kind }, { signal });
+        },
         async authorizeResolvedAgentNativeLaunch(launch, options) {
             assertAvailable('exec');
-            const { stdin, release: _release, ...tuple } = launch;
+            const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, ...tuple } = launch;
             const raw = parseObjectResult(await dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
-                launch: { ...tuple, args: [...tuple.args], ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin).toString('base64') }) },
+                agentLaunchKind: options?.agentLaunchKind ?? 'exec',
+                ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
+                ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
+                    selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
+                launch: { ...tuple, args: [...tuple.args],
+                    ...(requiredFiles === undefined ? {} : { requiredFiles: [...requiredFiles] }),
+                    ...(launchEnvironmentKeys === undefined ? {} : { launchEnvironmentKeys: [...launchEnvironmentKeys] }),
+                    ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin).toString('base64') }) },
             }, options), 'plugin_exec_launch_authorization_invalid', 'Daemon returned an invalid process launch authorization');
             return readAuthorizedExecLaunch(raw);
         },
@@ -2694,6 +2917,7 @@ export async function prepareRunnerDaemonPluginServices(
     const closeInvocation = (): void => {
         if (closeStarted) return;
         closeStarted = true;
+        for (const unregister of launchSecretRegistrations.splice(0)) unregister();
         void dispatch<null>({
             kind: 'plugin_services.close_v1',
             requestId: randomUUID(),
@@ -2716,6 +2940,9 @@ export async function prepareRunnerDaemonPluginServices(
             const bindingRevision = prepareRevision;
             const bootstrap = prepared.managedProvider;
             const rebound = input.bindManagedServices!({
+                invocationId: input.invocationId,
+                authorizePreparedLaunch: (launch, signal, nativeLaunch) => authorizeResolvedAgentNativeExecLaunchForHost(
+                    exec, launch, signal, nativeLaunch, 'managedService'),
                 connectedAccounts,
                 exec: localExec,
                 managedProvider: bootstrap
@@ -2761,6 +2988,15 @@ export async function prepareRunnerDaemonPluginServices(
                         requestId: randomUUID(), invocationId: input.invocationId,
                         retained: retainedFromBootstrap(currentBootstrap),
                     }, options));
+                },
+                async reportSharedGatewayOutage(outage) {
+                    const currentBootstrap = prepared.managedProvider;
+                    if (currentBootstrap?.custody !== 'daemonShared') return false;
+                    return await dispatch({
+                        kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1',
+                        requestId: randomUUID(), invocationId: input.invocationId,
+                        retained: retainedFromBootstrap(currentBootstrap), outage,
+                    }) === true;
                 },
                 registerLaunchEnvironmentTransformer(transform) {
                     if (launchEnvironmentTransformer) {
@@ -2869,12 +3105,20 @@ export async function prepareRunnerDaemonPluginServices(
             },
             async followTranscript(ref, options, listener) {
                 const subscriptionId = randomUUID();
+                const openingRequest = requestBase();
+                let acquisitionRequestId = openingRequest.requestId;
+                const acquisitionFailure = (
+                    error: unknown,
+                    phase: 'ended_before_opened' | 'dispatch_failed',
+                ) => reportRunnerExternalFollowAcquisitionFailure({
+                    error, phase, requestId: acquisitionRequestId,
+                });
                 const opened = await dispatch<
                     Readonly<{ status: 'opening' }>
                 >({
                     kind:
                         'plugin_sessions.external.follow_transcript.open_v1',
-                    ...requestBase(),
+                    ...openingRequest,
                     subscriptionId,
                     ref: encodeRunnerDaemonPluginServiceWireValueV1(
                         ref,
@@ -2887,7 +3131,9 @@ export async function prepareRunnerDaemonPluginServices(
                         }),
                 }, options.signal
                     ? { signal: options.signal }
-                    : undefined);
+                    : undefined).catch((error: unknown) => {
+                        throw acquisitionFailure(error, 'dispatch_failed');
+                    });
                 if (opened.status !== 'opening') {
                     throw new PluginError({
                         code:
@@ -2904,9 +3150,11 @@ export async function prepareRunnerDaemonPluginServices(
                  * settles cannot outlive the cancellation of the operation that
                  * is waiting on it.
                  */
-                const cancellationSignal = options.signal
-                    ? AbortSignal.any([input.signal, options.signal])
-                    : input.signal;
+                const cancellationSignal = AbortSignal.any([
+                    controller.signal,
+                    input.signal,
+                    ...(options.signal ? [options.signal] : []),
+                ]);
                 type FollowAcquisition =
                     | Readonly<{
                         status: 'following';
@@ -2947,28 +3195,17 @@ export async function prepareRunnerDaemonPluginServices(
                 let listenerDeliveryRejected = false;
                 const close = async (): Promise<void> => {
                     if (disposal) return await disposal;
+                    controller.abort();
                     const attempt = (async () => {
-                        try {
-                            await dispatch<null>({
-                                kind:
-                                    'plugin_services.subscription.close_v1',
-                                requestId: randomUUID(),
-                                invocationId: input.invocationId,
-                                subscriptionId,
-                            }, {
-                                // `timeoutMs: null` waits for the platform
-                                // default — minutes, not the disposal boundary
-                                // this subscription promises. Bound the close on
-                                // the transport exactly as the exact External
-                                // Session follow carrier does.
-                                timeoutMs:
-                                    EXTERNAL_SESSION_FOLLOW_CLOSE_TRANSPORT_TIMEOUT_MS,
-                            });
-                        } finally {
-                            // Always cancels the outstanding `next_v1`, whether
-                            // the close request settled or timed out.
-                            controller.abort();
-                        }
+                        await dispatch<null>({
+                            kind:
+                                'plugin_services.subscription.close_v1',
+                            requestId: randomUUID(),
+                            invocationId: input.invocationId,
+                            subscriptionId,
+                        }, {
+                            timeoutMs: null,
+                        });
                     })();
                     disposal = attempt;
                     try {
@@ -3026,10 +3263,12 @@ export async function prepareRunnerDaemonPluginServices(
                         while (!controller.signal.aborted) {
                             const sentAcknowledgement =
                                 acknowledgement;
+                            const nextRequest = requestBase();
+                            acquisitionRequestId = nextRequest.requestId;
                             const rawEvent = await dispatch<unknown>({
                                 kind:
                                     'plugin_services.subscription.next_v1',
-                                ...requestBase(),
+                                ...nextRequest,
                                 subscriptionId,
                                 ...(acknowledgement
                                     ? { acknowledgement }
@@ -3133,20 +3372,11 @@ export async function prepareRunnerDaemonPluginServices(
                                                 parsed.data.event,
                                             ),
                                         );
-                                    // The acknowledgement this pump owes the
-                                    // daemon is gated on author code settling.
-                                    // Awaiting it unbounded is what let one
-                                    // non-settling callback stop the pump before
-                                    // acquisition and leave `followTranscript()`
-                                    // pending forever, deaf to cancellation. The
-                                    // in-process follow path already bounds the
-                                    // same callback; this carrier uses the same
-                                    // deadline and the caller/invocation abort,
-                                    // and treats either as a rejected delivery.
-                                    await settleFollowListenerBounded(
+                                    // Acknowledge actual listener settlement;
+                                    // cancellation belongs to the containing follow.
+                                    await settleFollowListener(
                                         Promise.resolve().then(async () =>
                                             await listener(event)),
-                                        EXTERNAL_SESSION_FOLLOW_LISTENER_TIMEOUT_MS,
                                         cancellationSignal,
                                     );
                                     acknowledgement = 'settled';
@@ -3156,10 +3386,12 @@ export async function prepareRunnerDaemonPluginServices(
                                 }
                             }
                             if (acknowledgement === 'rejected') {
+                                const rejectedRequest = requestBase();
+                                acquisitionRequestId = rejectedRequest.requestId;
                                 await dispatch<null>({
                                     kind:
                                         'plugin_services.subscription.next_v1',
-                                    ...requestBase(),
+                                    ...rejectedRequest,
                                     subscriptionId,
                                     acknowledgement,
                                 }, {
@@ -3173,24 +3405,15 @@ export async function prepareRunnerDaemonPluginServices(
                             }
                         }
                         if (!acquisitionSettled) {
-                            rejectAcquisition(new PluginError({
-                                code:
-                                    'plugin_external_follow_acquisition_failed',
-                                message:
-                                    'External Sessions follow acquisition ended before settlement',
-                            }));
+                            rejectAcquisition(acquisitionFailure(
+                                controller.signal.reason, 'ended_before_opened',
+                            ));
                         }
                     } catch (error) {
                         if (!acquisitionSettled) {
                             rejectAcquisition(
-                                isPluginError(error)
-                                    ? error
-                                    : new PluginError({
-                                        code:
-                                            'plugin_external_follow_acquisition_failed',
-                                        message:
-                                            'External Sessions follow acquisition ended before settlement',
-                                    }),
+                                acquisitionFailure(error, cancellationSignal.aborted
+                                    ? 'ended_before_opened' : 'dispatch_failed'),
                             );
                         }
                         if (!controller.signal.aborted) {
@@ -3263,7 +3486,7 @@ export async function prepareRunnerDaemonPluginServices(
     if (subagentObservation) {
         bindPluginSessionsSubagentObservation(sessions, subagentObservation);
     }
-    return Object.freeze({
+    const services: PluginServices = Object.freeze({
         availability,
         // Background service demand belongs to the runner's own invocation owner.
         backgroundServices: input.local.backgroundServices,
@@ -3273,11 +3496,15 @@ export async function prepareRunnerDaemonPluginServices(
         secrets,
         events,
         http: httpService,
+        healthChecks: PLUGIN_SERVICE_DESCRIPTORS.healthChecks.createUnavailable(),
         fs,
         exec,
         providers,
         managedServices,
         machineProvisioners: input.local.machineProvisioners,
+        deploymentSource: input.local.deploymentSource,
+        // Deployment exec environments are daemon-admitted; runner invocations refuse them.
+        deploymentExecEnv: PLUGIN_SERVICE_DESCRIPTORS.deploymentExecEnv.createUnavailable(),
         sessions,
         resources,
         mcp,
@@ -3288,4 +3515,32 @@ export async function prepareRunnerDaemonPluginServices(
         interactions: input.local.interactions,
         composerContent: input.local.composerContent,
     });
+    memberTranscriptFilesystems.set(services, async () => {
+        const member = await dispatch<{ home: string; nativeHome: string } | null>({
+            kind: 'host_member_transcript.describe_v1', ...requestBase(),
+        }, { signal: input.signal });
+        if (!member) return undefined;
+        return { ...member, async open(configuration, signal) {
+            signal.throwIfAborted();
+            const path = configuration.memberTranscript?.path;
+            if (!path) throw new PluginError({ code: 'filesystem_effect_operation_invalid', message: 'Run journal path is unavailable' });
+            const opened = await dispatch<{ channelId: string }>({ kind: 'host_member_transcript.open_v1',
+                ...requestBase(), path }, { signal });
+            let closed: Promise<void> | undefined;
+            const dispose = () => closed ??= (async () => {
+                signal.removeEventListener('abort', abort);
+                await dispatch<null>({ kind: 'host_member_transcript.close_v1', ...requestBase(), channelId: opened.channelId });
+            })();
+            const abort = () => { void dispose().catch(() => undefined); };
+            signal.addEventListener('abort', abort, { once: true });
+            if (signal.aborted) { await dispose(); signal.throwIfAborted(); }
+            return { async request(request) {
+                signal.throwIfAborted();
+                if (closed) throw new PluginError({ code: 'plugin_services_invocation_unavailable', message: 'Run journal channel is closed' });
+                return await dispatch({ kind: 'host_member_transcript.request_v1', ...requestBase(), channelId: opened.channelId,
+                    request: encodeRunnerDaemonPluginServiceWireValueV1(request) }, { signal });
+            }, dispose };
+        } };
+    });
+    return services;
 }

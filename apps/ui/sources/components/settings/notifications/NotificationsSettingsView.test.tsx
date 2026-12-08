@@ -3,13 +3,16 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
+    type NotificationChannelV1} from '@happier-dev/protocol/account/settings/notificationChannels';
+import {
     DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
-    type NotificationChannelV1,
-    type NotificationsSettingsV1,
     type AttentionDeliveryPolicyV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
+import {
+    type NotificationsSettingsV1} from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
+import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -20,6 +23,14 @@ import { DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1 } from '@happier-dev/protocol/ac
 import { loadNotificationsSettingsActionExecutorForTests, restoreNotificationsSettingsCatalog } from './notificationsSettingsCatalogTestHarness';
 import { clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import type { LiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
+
+const nativePickerInstalled = vi.hoisted(() => ({ value: false }));
+
+// Select the real Metro native adapter; only the installed SDK and OS module presence are substituted.
+vi.mock('@/components/ui/dateTime/DateTimePickerPopover', () => vi.importActual('@/components/ui/dateTime/DateTimePickerPopover.native'));
+vi.mock('@react-native-community/datetimepicker', () => ({
+    default: (props: React.Attributes & Record<string, unknown>) => React.createElement('NativeDateTimePicker', props),
+}));
 
 const platformState = vi.hoisted(() => ({
     os: 'ios' as 'ios' | 'web' | 'android',
@@ -175,12 +186,6 @@ const localSettingsState = {
     desktopOverlayAutoHideDelayMs: 6_000,
     desktopOverlayExpandedBehavior: 'click',
     desktopOverlayInteractiveCollapsed: true,
-    desktopOverlayEnableDragReposition: false,
-    desktopOverlayLockPosition: true,
-    desktopOverlayPlacementMode: 'anchored',
-    desktopOverlayAnchor: 'top_center',
-    desktopOverlayOffsetX: 0,
-    desktopOverlayOffsetY: 0,
     desktopOverlayClickAction: 'expand_overlay',
     desktopOverlayDensity: 'compact',
     desktopOverlayShowSessionCount: true,
@@ -208,6 +213,9 @@ installSettingsViewCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
+            // This settings harness has no native layout/animation ticks; the OS preference settles disclosures immediately.
+            AccessibilityInfo: { isReduceMotionEnabled: async () => true },
+            UIManager: { hasViewManagerConfig: (name: string) => nativePickerInstalled.value && name === 'RNDateTimePicker' },
             Platform: {
                 get OS() {
                     return platformState.os;
@@ -249,6 +257,11 @@ installSettingsViewCommonModuleMocks({
     },
 });
 
+// Static runtime imports can resolve the common mock before its options are installed.
+// Attach the OS boundary to this suite's platform fixture after that resolution.
+const notificationsNativeBoundary = await import('react-native');
+Object.defineProperty(notificationsNativeBoundary.Platform, 'OS', { configurable: true, get: () => platformState.os });
+
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
     isDesktopHost: () => tauriDesktopState.value,
@@ -261,6 +274,21 @@ vi.mock('expo-notifications', async importOriginal => ({
     requestPermissionsAsync: requestPushPermissionsMock,
 }));
 
+// The OS audio output is the boundary; the picker's sound resolution and volume run for real above it.
+const playNotificationAudioMock = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/activity/notifications/sounds/notificationSoundAudio', async importOriginal => ({
+    ...(await importOriginal<typeof import('@/activity/notifications/sounds/notificationSoundAudio')>()),
+    playNotificationAudio: playNotificationAudioMock,
+}));
+
+// Bundled clips are bundler assets; each resolves to a stable stand-in module id here.
+vi.mock('@/activity/notifications/sounds/notificationSoundLibrary', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/activity/notifications/sounds/notificationSoundLibrary')>();
+    const assets = Object.fromEntries(Object.keys(actual.BUNDLED_NOTIFICATION_SOUND_ASSETS)
+        .map((id, index) => [id, () => 1000 + index])) as typeof actual.BUNDLED_NOTIFICATION_SOUND_ASSETS;
+    return { ...actual, BUNDLED_NOTIFICATION_SOUND_ASSETS: assets };
+});
+
 vi.mock('@/activity/notifications/channels/tauriNotificationPlugin', () => ({
     isPermissionGranted: tauriIsPermissionGrantedMock,
     requestPermission: tauriRequestPermissionMock,
@@ -272,6 +300,14 @@ vi.mock('@/activity/notifications/channels/tauriNotificationPlugin', () => ({
  * Choices whose labels are too long for a phone-width segmented control are field selects (R5); pick
  * one through the menu the way a user does.
  */
+function readPolicy(): AttentionDeliveryPolicyV1 {
+    return storage.getState().settings.attentionDeliveryPolicyV1 as AttentionDeliveryPolicyV1;
+}
+
+function eventSounds(soundId: string) {
+    return { ready: soundId, permission_request: soundId, user_action_request: soundId, task_failed: soundId, follow_update: soundId };
+}
+
 async function selectFromMenu(screen: { findAll: (predicate: (node: any) => boolean) => any[] }, menuTestID: string, id: string) {
     const menu = screen.findAll((node) => node.props?.testID === menuTestID && typeof node.props?.onSelect === 'function')[0];
     expect(menu).toBeTruthy();
@@ -373,12 +409,14 @@ describe('NotificationsSettingsView', () => {
         localSettingsState.deviceRemoteAlertsEnabled = true;
         followingFeatureState.enabled = true;
         platformState.os = 'ios';
+        nativePickerInstalled.value = false;
         tauriDesktopState.value = false;
         modalPromptMock.mockReset();
         modalConfirmMock.mockReset();
         modalAlertMock.mockReset();
         routerPushMock.mockReset();
         translateMock.mockClear();
+        playNotificationAudioMock.mockClear();
         scheduleExpoNotificationMock.mockReset();
         scheduleExpoNotificationMock.mockResolvedValue('preview-notification-id');
         getPushPermissionsMock.mockReset();
@@ -478,7 +516,7 @@ describe('NotificationsSettingsView', () => {
         expect(row.props.rightElement.props.value).toBe(true);
         expect(row.props.rightElement.props.disabled).toBe(false);
         await act(async () => { row.props.rightElement.props.onValueChange(false); });
-        expect(storage.getState().settings).toMatchObject({ sessionRemoteAlertsEnabled: false });
+        await vi.waitFor(() => expect(storage.getState().settings).toMatchObject({ sessionRemoteAlertsEnabled: false }));
         expect(storage.getState().localSettings.attentionDeviceOverridesV1).toEqual(localSettingsState.attentionDeviceOverridesV1);
     });
 
@@ -578,8 +616,8 @@ describe('NotificationsSettingsView', () => {
         expect(screen.findRow('settings-notifications-activity-surfaces-enabled')).toBeTruthy();
         expect(screen.findRow('settings-notifications-badges-enabled')).toBeTruthy();
         expect(screen.findRow('settings-notifications-local-enabled')).toBeTruthy();
-        expect(screen.findRow('settings-notifications-sounds-account:happier')).toBeTruthy();
-        expect(screen.findRow('settings-notifications-sounds-account:system')).toBeTruthy();
+        expect(screen.findRow('settings-notifications-sounds-event-ready')).toBeTruthy();
+        expect(screen.findRow('settings-notifications-sounds-event-task_failed')).toBeTruthy();
         expect(screen.findRow('settings-notifications-sounds-device-enabled')).toBeTruthy();
         expect(screen.findRow('settings-notifications-quiet-hours-account:off')).toBeTruthy();
         expect(screen.findRow('settings-notifications-quiet-hours-account:nightly')).toBeTruthy();
@@ -610,27 +648,178 @@ describe('NotificationsSettingsView', () => {
         expect(screen.findRow('settings-notifications-desktop-permission')).toBeTruthy();
     });
 
-    it('requests Tauri notification permission from the desktop diagnostics row', async () => {
+    it('asks the browser for notification permission when device notifications are turned on', async () => {
+        platformState.os = 'web';
+        const browser = installBrowserNotificationApiStub('default');
+        try {
+            const screen = await openNotificationsScreen();
+            const row = requireRow(screen, 'settings-notifications-local-enabled');
+            await act(async () => { row.props.rightElement.props.onValueChange(false); });
+            expect(browser.requestPermission).not.toHaveBeenCalled();
+
+            await act(async () => { requireRow(screen, 'settings-notifications-local-enabled').props.rightElement.props.onValueChange(true); });
+            expect(browser.requestPermission).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('leaves desktop app notification permission to the desktop permission row', async () => {
         platformState.os = 'web';
         tauriDesktopState.value = true;
         tauriIsPermissionGrantedMock.mockResolvedValue(false);
-        tauriRequestPermissionMock.mockResolvedValue('granted');
-
-        const screen = await openNotificationsScreen();
-        await act(async () => {});
-
-        await act(async () => {
-            screen.pressRow('settings-notifications-desktop-permission');
-        });
-
-        expect(tauriRequestPermissionMock).toHaveBeenCalledTimes(1);
+        const browser = installBrowserNotificationApiStub('default');
+        try {
+            const screen = await openNotificationsScreen();
+            await act(async () => {});
+            await act(async () => { requireRow(screen, 'settings-notifications-local-enabled').props.rightElement.props.onValueChange(true); });
+            expect(browser.requestPermission).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
-    it('marks the Happier sound preset selected for the implicit default policy', async () => {
+    it.each(['allowed', 'off'] as const)('requests Tauri notification permission from the desktop diagnostics row (%s)', async policy => {
+        platformState.os = 'web';
+        tauriDesktopState.value = true;
+        let granted = false;
+        tauriIsPermissionGrantedMock.mockImplementation(async () => granted);
+        tauriRequestPermissionMock.mockImplementation(async () => {
+            granted = true;
+            return 'granted';
+        });
+        modalConfirmMock.mockResolvedValue(true);
+        if (policy === 'off') disabledNotificationAction = 'notifications.desktop.permission.request';
 
         const screen = await openNotificationsScreen();
+        const permissionRow = 'settings-notifications-desktop-permission';
+        await vi.waitFor(() => expect(requireRow(screen, permissionRow).props.subtitle).toBe(
+            'settingsNotifications.desktop.permission.notGrantedSubtitle',
+        ));
 
-        expect(requireRow(screen, 'settings-notifications-sounds-account').props.value).toBe('happier');
+        await act(async () => { screen.pressRow(permissionRow); });
+
+        if (policy === 'off') {
+            await vi.waitFor(() => expect(modalAlertMock).toHaveBeenCalledWith(
+                'actionConfirmations.turnedOffTitle', 'actionConfirmations.turnedOffMessage', expect.any(Array),
+            ));
+            expect(tauriRequestPermissionMock).not.toHaveBeenCalled();
+            expect(requireRow(screen, permissionRow).props.subtitle).toBe('settingsNotifications.desktop.permission.notGrantedSubtitle');
+        } else {
+            await vi.waitFor(() => expect(requireRow(screen, permissionRow).props.subtitle).toBe(
+                'settingsNotifications.desktop.permission.grantedSubtitle',
+            ));
+            expect(tauriRequestPermissionMock).toHaveBeenCalledTimes(1);
+        }
+    });
+
+    it('sets every event row once from Set all to, and each row then keeps its own pick', async () => {
+        const screen = await openNotificationsScreen();
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-permission_request-menu', 'chime');
+        await selectFromMenu(screen, 'settings-notifications-sounds-set-all', 'silent');
+        expect(readPolicy().sounds.eventSoundIds).toEqual(expect.objectContaining(eventSounds('none')));
+
+        await selectFromMenu(screen, 'settings-notifications-sounds-set-all', 'happier');
+        expect(readPolicy().sounds.eventSoundIds).toEqual(expect.objectContaining({
+            ready: 'soft', permission_request: 'urgent', user_action_request: 'urgent', task_failed: 'drop', follow_update: 'soft',
+        }));
+        // The menu is an action: it never shows a current value.
+        expect(screen.findAll(node => node.props?.testID === 'settings-notifications-sounds-set-all'
+            && typeof node.props?.onSelect === 'function')[0]!.props.selectedId).toBeNull();
+
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-ready-menu', 'glow');
+        expect(readPolicy().sounds.eventSoundIds).toEqual(expect.objectContaining({ ready: 'glow', permission_request: 'urgent' }));
+        expect(screen.findAll(node => node.props?.testID === 'settings-notifications-sounds-event-ready-menu'
+            && typeof node.props?.onSelect === 'function')[0]!.props.selectedId).toBe('glow');
+        expect(fixture!.readRaw().notificationsSettingsV1).toEqual(rawBeforeControl.notificationsSettingsV1);
+    });
+
+    it('plays a picked sound once at this device volume', async () => {
+        localSettingsState.attentionDeviceOverridesV1 = {
+            ...DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
+            sounds: { ...DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1.sounds, volume: 0.4 },
+        };
+        const { BUNDLED_NOTIFICATION_SOUND_ASSETS } = await import('@/activity/notifications/sounds/notificationSoundLibrary');
+        const screen = await openNotificationsScreen();
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-task_failed-menu', 'chime');
+        await vi.waitFor(() => expect(playNotificationAudioMock).toHaveBeenCalledTimes(1));
+        expect(playNotificationAudioMock).toHaveBeenCalledWith(BUNDLED_NOTIFICATION_SOUND_ASSETS.chime(), 0.4);
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-task_failed-menu', 'none');
+        expect(readPolicy().sounds.eventSoundIds.task_failed).toBe('none');
+        expect(playNotificationAudioMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the picker open while auditioning and closes it for Add a sound', async () => {
+        const screen = await openNotificationsScreen();
+        const menu = () => screen.findAll(node => node.props?.testID === 'settings-notifications-sounds-event-ready-menu'
+            && typeof node.props?.onSelect === 'function')[0]!;
+        await act(async () => { menu().props.onOpenChange(true); });
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-ready-menu', 'chime');
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-ready-menu', 'glow');
+        expect(readPolicy().sounds.eventSoundIds.ready).toBe('glow');
+        expect(menu().props.closeOnSelect).toBe(false);
+        expect(menu().props.open).toBe(true);
+        await selectFromMenu(screen, 'settings-notifications-sounds-event-ready-menu', 'add-sound');
+        expect(menu().props.open).toBe(false);
+    });
+
+    it('offers the Yours note only to someone who has a sound of their own', async () => {
+        const screen = await openNotificationsScreen();
+        const menu = () => screen.findAll(node => node.props?.testID === 'settings-notifications-sounds-event-ready-menu'
+            && typeof node.props?.onSelect === 'function')[0]!;
+        await act(async () => { menu().props.onOpenChange(true); });
+        expect(Object.keys(menu().props.categoryDecorations ?? {})).not.toContain('settingsNotifications.sounds.groupYours');
+        // Add a sound… stands in its own untitled group, so the Yours rows keep the list's text edge.
+        const add = menu().props.items.find((item: { id: string }) => item.id === 'add-sound');
+        expect(add.category).not.toBe('yours');
+    });
+
+    it('says which Happier sound phone alerts play for a sound this device cannot find', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
+            sounds: { ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1.sounds,
+                eventSoundIds: { ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1.sounds.eventSoundIds,
+                    ready: 'retro-sounds/coin', user_action_request: 'local/kept-elsewhere' } },
+        };
+        const screen = await openNotificationsScreen();
+        expect(requireRow(screen, 'settings-notifications-sounds-event-ready').props.subtitle).toBe('settingsNotifications.sounds.rowPluginOff');
+        expect(translateMock).toHaveBeenCalledWith('settingsNotifications.sounds.rowPluginOff', { sound: 'settingsNotifications.sounds.names.soft' });
+        expect(requireRow(screen, 'settings-notifications-sounds-event-user_action_request').props.subtitle).toBe('settingsNotifications.sounds.rowYoursElsewhere');
+        expect(translateMock).toHaveBeenCalledWith('settingsNotifications.sounds.rowYoursElsewhere', { sound: 'settingsNotifications.sounds.names.urgent' });
+        // Bundled sounds work everywhere, so their rows carry no line.
+        expect(requireRow(screen, 'settings-notifications-sounds-event-permission_request').props.subtitle).toBeUndefined();
+    });
+
+    it('plays sounds in the desktop app by default and leaves browser tabs to opt in', async () => {
+        platformState.os = 'web';
+        tauriDesktopState.value = true;
+        let screen = await openNotificationsScreen();
+        const desktopRow = requireRow(screen, 'settings-notifications-sounds-in-app');
+        expect(desktopRow.props.title).toBe('settingsNotifications.sounds.inAppDesktopTitle');
+        expect(desktopRow.props.rightElement.props.value).toBe(true);
+        await disposeScreen?.();
+        disposeScreen = undefined;
+
+        tauriDesktopState.value = false;
+        screen = await openNotificationsScreen();
+        const browserRow = requireRow(screen, 'settings-notifications-sounds-in-app');
+        expect(browserRow.props.title).toBe('settingsNotifications.sounds.inAppBrowserTitle');
+        expect(browserRow.props.rightElement.props.value).toBe(false);
+        await act(async () => { browserRow.props.rightElement.props.onValueChange(true); });
+        expect(storage.getState().localSettings.attentionDeviceOverridesV1.sounds.inApp).toBe(true);
+    });
+
+    it('shows in-app sound controls on web and hides them on native hosts', async () => {
+        const nativeScreen = await openNotificationsScreen();
+        expect(nativeScreen.findRow('settings-notifications-sounds-in-app')).toBeNull();
+        expect(nativeScreen.findRow('settings-notifications-sounds-volume')).toBeNull();
+        await disposeScreen?.();
+        disposeScreen = undefined;
+
+        platformState.os = 'web';
+        const webScreen = await openNotificationsScreen();
+        expect(requireRow(webScreen, 'settings-notifications-sounds-in-app')).toBeTruthy();
+        expect(requireRow(webScreen, 'settings-notifications-sounds-volume')).toBeTruthy();
     });
 
     it('writes the activity surfaces master toggle through the local settings writer', async () => {
@@ -1086,6 +1275,139 @@ describe('NotificationsSettingsView', () => {
         expect(modalAlertMock).not.toHaveBeenCalled();
     });
 
+
+    it.each(['account', 'device'] as const)('edits custom quiet-hours %s schedules without resetting untouched windows or the other scope', async owner => {
+        const schedule = {
+            timezone: 'Europe/Amsterdam',
+            windows: [
+                { startLocalTime: '21:30', endLocalTime: '06:45', days: ['mon', 'fri'] as ('mon' | 'fri')[] },
+                { startLocalTime: '12:00', endLocalTime: '13:00', days: ['sun'] as 'sun'[] },
+            ],
+        };
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1, quietHours: { enabled: true, ...schedule },
+        };
+        localSettingsState.attentionDeviceOverridesV1 = {
+            ...DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1, quietHoursOverride: { mode: 'custom', ...schedule },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-' + owner + '-edit'));
+        const prefix = 'settings-notifications-quiet-hours-' + owner + '-editor';
+        expect(screen.findByTestId(prefix + '-timezone')?.props.value).toBe(schedule.timezone);
+        expect(screen.findByTestId(prefix + '-window-0-start')?.props.value).toBe('21:30');
+        expect(screen.findByTestId(prefix + '-window-1-end')?.props.value).toBe('13:00');
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        expect(storage.getState().localSettings).toEqual(localBeforeControl);
+        await act(async () => screen.changeTextByTestId(prefix + '-window-0-start', '20:15'));
+        await act(async () => screen.pressByTestId(prefix + '-save'));
+        const expected = { ...schedule, windows: [{ ...schedule.windows[0]!, startLocalTime: '20:15' }, schedule.windows[1]!] };
+        if (owner === 'account') {
+            await vi.waitFor(() => expect(fixture!.readRaw().attentionDeliveryPolicyV1).toMatchObject({ quietHours: { enabled: true, ...expected } }));
+            expect(storage.getState().localSettings).toEqual(localBeforeControl);
+        } else {
+            await vi.waitFor(() => expect(storage.getState().localSettings.attentionDeviceOverridesV1.quietHoursOverride).toEqual({ mode: 'custom', ...expected }));
+            expect(fixture!.readRaw()).toEqual(rawBeforeControl);
+        }
+        expect(screen.findByTestId(prefix + '-save')).toBeNull();
+    });
+
+    it('keeps custom quiet-hours drafts local until valid Save, and discards Cancel without changing the schedule', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const prefix = 'settings-notifications-quiet-hours-account-editor';
+        await act(async () => screen.changeTextByTestId(prefix + '-window-0-start', '25:99'));
+        await act(async () => screen.pressByTestId(prefix + '-save'));
+        expect(screen.findByTestId(prefix + '-window-0-start.error')).not.toBeNull();
+        expect(fixture!.readRaw()).toEqual(rawBeforeControl);
+        await act(async () => screen.changeTextByTestId(prefix + '-window-0-start', '22:00'));
+        await act(async () => screen.changeTextByTestId(prefix + '-timezone', 'Not/A_Timezone'));
+        await act(async () => screen.pressByTestId(prefix + '-save'));
+        expect(screen.findByTestId(prefix + '-timezone.error')).not.toBeNull();
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        await act(async () => screen.pressByTestId(prefix + '-cancel'));
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        expect(screen.findByTestId(prefix + '-window-0-start')?.props.value).toBe('23:00');
+        expect(screen.findByTestId(prefix + '-timezone')?.props.value).toBe('UTC');
+    });
+
+    it('clears a device schedule weekday restriction through the shared Every day choice', async () => {
+        localSettingsState.attentionDeviceOverridesV1 = {
+            ...DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
+            quietHoursOverride: { mode: 'custom', timezone: 'UTC', windows: [
+                { startLocalTime: '23:00', endLocalTime: '05:00', days: ['mon'] },
+            ] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-device-edit'));
+        const prefix = 'settings-notifications-quiet-hours-device-editor';
+        await act(async () => screen.pressByTestId(prefix + '-window-0-days-trigger'));
+        await vi.waitFor(() => expect(screen.findByTestId(prefix + '-window-0-days:all')).not.toBeNull());
+        await act(async () => screen.pressByTestId(prefix + '-window-0-days:all'));
+        await act(async () => screen.pressByTestId(prefix + '-save'));
+        await vi.waitFor(() => expect(screen.findByTestId(prefix + '-save')).toBeNull());
+        const saved = storage.getState().localSettings.attentionDeviceOverridesV1.quietHoursOverride;
+        expect(saved.mode).toBe('custom');
+        if (saved.mode !== 'custom') throw new Error('Expected the authored custom schedule');
+        expect(saved.windows[0]?.days ?? []).toEqual([]);
+        expect(fixture!.readRaw()).toEqual(rawBeforeControl);
+    });
+
+    it('closes the interactive quiet-hours native picker while the real Account Save awaits its HTTP response', async () => {
+        nativePickerInstalled.value = true;
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const prefix = 'settings-notifications-quiet-hours-account-editor';
+        await act(async () => screen.pressByTestId(prefix + '-window-0-start-picker'));
+        await act(async () => { await import('@react-native-community/datetimepicker'); });
+        await vi.waitFor(() => expect(screen.findAllByType('NativeDateTimePicker')).toHaveLength(1));
+        await act(async () => screen.findByType('NativeDateTimePicker').props.onChange({ type: 'set' }, new Date(2000, 0, 1, 22, 30)));
+        expect(screen.findByTestId(prefix + '-window-0-start')?.props.value).toBe('22:30');
+        const gate = fixture!.deferNextSettingsWrite();
+        try {
+            await act(async () => screen.pressByTestId(prefix + '-save'));
+            await gate.started;
+            expect(screen.findAllByType('NativeDateTimePicker')).toHaveLength(0);
+        } finally {
+            await act(async () => gate.release());
+        }
+        await vi.waitFor(() => expect(screen.findByTestId(prefix + '-save')).toBeNull());
+        expect(fixture!.readRaw().attentionDeliveryPolicyV1).toMatchObject({ quietHours: {
+            windows: [{ startLocalTime: '22:30', endLocalTime: '05:00' }],
+        } });
+    });
+
+    it('authors quiet-hours windows and weekday selections through the shared schedule controls', async () => {
+        settingsState.attentionDeliveryPolicyV1 = {
+            ...settingsState.attentionDeliveryPolicyV1,
+            quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '23:00', endLocalTime: '05:00' }] },
+        };
+        const screen = await openNotificationsScreen();
+        await act(async () => screen.pressRow('settings-notifications-quiet-hours-account-edit'));
+        const prefix = 'settings-notifications-quiet-hours-account-editor';
+        await act(async () => screen.pressByTestId(prefix + '-add'));
+        await act(async () => screen.changeTextByTestId(prefix + '-window-1-end', '08:30'));
+        await act(async () => screen.pressByTestId(prefix + '-window-1-days-trigger'));
+        await vi.waitFor(() => expect(screen.findByTestId(prefix + '-window-1-days:tue')).not.toBeNull());
+        await act(async () => screen.pressByTestId(prefix + '-window-1-days:tue'));
+        await act(async () => screen.pressByTestId(prefix + '-window-0-remove'));
+        expect(fixture!.settingsWrites).toEqual(settingsWritesBeforeControl);
+        await act(async () => screen.pressByTestId(prefix + '-save'));
+        await vi.waitFor(() => expect(fixture!.readRaw().attentionDeliveryPolicyV1).toMatchObject({
+            quietHours: { enabled: true, timezone: 'UTC', windows: [
+                { startLocalTime: '22:00', endLocalTime: '08:30', days: ['tue'] },
+            ] },
+        }));
+        expect(storage.getState().localSettings).toEqual(localBeforeControl);
+    });
+
     it('defaults focus muting off and writes only the canonical policy without changing other choices', async () => {
         const screen = await openNotificationsScreen();
         const row = requireRow(screen, 'settings-notifications-mute-phone-focused-computer');
@@ -1153,44 +1475,6 @@ describe('NotificationsSettingsView', () => {
     });
 
 
-    it('writes account sound defaults through the canonical policy', async () => {
-
-        const screen = await openNotificationsScreen();
-        await act(async () => {
-            screen.pressRow('settings-notifications-sounds-account:silent');
-        });
-
-        const delta = storage.getState().settings;
-        expect(delta).toEqual(expect.objectContaining({
-            attentionDeliveryPolicyV1: expect.objectContaining({
-                sounds: expect.objectContaining({
-                    defaultSoundId: 'none',
-                }),
-            }),
-        }));
-        expect(fixture!.readRaw().notificationsSettingsV1).toEqual(rawBeforeControl.notificationsSettingsV1);
-    });
-
-    it('keeps native system notification sounds selectable', async () => {
-
-        const screen = await openNotificationsScreen();
-        await act(async () => {
-            screen.pressRow('settings-notifications-sounds-account:system');
-        });
-
-        const delta = storage.getState().settings;
-        expect(delta).toEqual(expect.objectContaining({
-            attentionDeliveryPolicyV1: expect.objectContaining({
-                sounds: expect.objectContaining({
-                    defaultSoundId: 'default',
-                }),
-            }),
-        }));
-        const policy = delta.attentionDeliveryPolicyV1 as { sounds?: { eventSoundIds?: Record<string, unknown> } };
-        expect(policy.sounds?.eventSoundIds).not.toHaveProperty('permission_request');
-        expect(policy.sounds?.eventSoundIds).not.toHaveProperty('user_action_request');
-    });
-
     it('writes device sound overrides through canonical local settings', async () => {
 
         const screen = await openNotificationsScreen();
@@ -1207,22 +1491,6 @@ describe('NotificationsSettingsView', () => {
                 }),
             }),
         }));
-    });
-
-    it('previews native notification sounds through the local notification sender', async () => {
-
-        const screen = await openNotificationsScreen();
-        const previewItem = requireRow(screen, 'settings-notifications-sounds-preview');
-
-        await act(async () => {
-            previewItem.props.onPress();
-        });
-
-        await vi.waitFor(() => { expect(scheduleExpoNotificationMock).toHaveBeenCalledWith(expect.objectContaining({ content: expect.objectContaining({
-            title: 'settingsNotifications.sounds.previewNotificationTitle',
-            body: 'settingsNotifications.sounds.previewNotificationBody',
-            sound: 'happier_soft.wav',
-        }), trigger: null })); });
     });
 
     it('refuses the exact permission operation after allowing the Enable channel mutation', async () => {
@@ -1258,8 +1526,25 @@ describe('NotificationsSettingsView', () => {
         expect(fixture!.catalogWrites).toHaveLength(1);
     });
 
+    it('keeps a failed native permission observation distinct from unsupported notifications in onboarding', async () => {
+        getPushPermissionsMock.mockRejectedValue(new Error('native permission query unavailable'));
+        const screen = await openNotificationsScreen('personalize');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsNotifications.pushTroubleshooting.permission.runtimeUnavailableSubtitle'));
+        expect(screen.getTextContent()).not.toContain('personalize.notificationsUnsupported');
+        expect(screen.getTextContent()).not.toContain('personalize.notificationsNotAllowed');
+        expect(screen.findByTestId('personalize-notifications-needs-you')).toBeTruthy();
+        expect(screen.findByTestId('personalize-notifications-preview')).toBeTruthy();
+        expect(screen.findByTestId('personalize-notifications-allow')).toBeTruthy();
+        getPushPermissionsMock.mockResolvedValue({ status: 'denied', granted: false, canAskAgain: true });
+        modalConfirmMock.mockResolvedValue(true);
+        await act(async () => { screen.pressRow('personalize-notifications-allow'); });
+        await vi.waitFor(() => expect(requestPushPermissionsMock).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('personalize.notificationsAllowed'));
+    });
+
     it('refuses the exact permission operation from onboarding Allow', async () => {
         disabledNotificationAction = 'notifications.push.permission.request';
+        getPushPermissionsMock.mockResolvedValue({ status: 'denied', granted: false, canAskAgain: true });
         disableRemotePush();
         modalConfirmMock.mockResolvedValue(true);
         const screen = await openNotificationsScreen('personalize');
@@ -1292,30 +1577,6 @@ describe('NotificationsSettingsView', () => {
         expect(fixture!.catalogWrites).toEqual([]);
     });
 
-    it('refuses native sound Preview while the neighboring sound preference remains editable', async () => {
-        disabledNotificationAction = 'notifications.sounds.preview';
-        const screen = await openNotificationsScreen();
-        await act(async () => { requireRow(screen, 'settings-notifications-sounds-preview').props.onPress(); });
-        await vi.waitFor(() => expect(modalAlertMock).toHaveBeenCalledWith(
-            'actionConfirmations.turnedOffTitle', 'actionConfirmations.turnedOffMessage', expect.any(Array),
-        ));
-        expect(scheduleExpoNotificationMock).not.toHaveBeenCalled();
-        await act(async () => {
-            requireRow(screen, 'settings-notifications-sounds-device-enabled').props.rightElement.props.onValueChange(false);
-        });
-        expect(storage.getState().localSettings.attentionDeviceOverridesV1.sounds.enabled).toBe(false);
-    });
-
-    it('previews without sound when the device sound preference is disabled', async () => {
-        localSettingsState.attentionDeviceOverridesV1 = {
-            ...DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
-            sounds: { ...DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1.sounds, enabled: false },
-        };
-        const screen = await openNotificationsScreen();
-        await act(async () => { requireRow(screen, 'settings-notifications-sounds-preview').props.onPress(); });
-        await vi.waitFor(() => expect(scheduleExpoNotificationMock).toHaveBeenCalledOnce());
-        expect(scheduleExpoNotificationMock.mock.calls[0]?.[0].content).not.toHaveProperty('sound');
-    });
 
 
 

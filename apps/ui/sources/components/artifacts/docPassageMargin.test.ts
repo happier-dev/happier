@@ -76,6 +76,23 @@ function proposal(
 }
 
 describe('buildDocPassageMargin', () => {
+  it('names an open suggestion for the body only while the Doc is still at the revision it was based on', () => {
+    const replay = passage(source1, 'A replay shows two rows.');
+    const after = 'A replay shows one row.';
+    const threads = [{ discussionId: 'd-replay', messages: [comment('d-replay', replay), proposal('d-replay', replay, after, undefined)] }];
+    const current = buildDocPassageMargin({ source: source1, revision: r1, threads });
+    expect(current.threads[0]?.suggestion).toEqual({ range: replay.range, after });
+
+    const movedOn = buildDocPassageMargin({ source: `${source1} More.`, revision: r2, threads });
+    expect(movedOn.threads[0]?.suggestion).toBeNull();
+
+    const declined = buildDocPassageMargin({ source: source1, revision: r1, threads: [{ discussionId: 'd-replay', messages: [
+      comment('d-replay', replay),
+      proposal('d-replay', replay, after, { state: 'declined', decidedBy: { accountId: 'you', atMs: 1 } }),
+    ] }] });
+    expect(declined.threads[0]?.suggestion).toBeNull();
+  });
+
   it('orders threads by where their passage sits and keeps an unplaceable passage, last, as changed', () => {
     const replay = passage(source1, 'A replay shows two rows.');
     const check = passage(source1, 'Check the dashboard.');
@@ -105,7 +122,7 @@ describe('buildDocPassageMargin', () => {
     ]);
   });
 
-  it('marks the revised text and names the acceptance only while the accepted revision is the one being read', () => {
+  it('keeps accepted text placed after unrelated edits without changing its acceptance revision', () => {
     const replay = passage(source1, 'A replay shows two rows.');
     const after = 'A replay shows one row with a replayed badge.';
     const source2 = source1.replace('A replay shows two rows.', after);
@@ -144,13 +161,25 @@ describe('buildDocPassageMargin', () => {
       revision: r2,
     });
 
-    const later = buildDocPassageMargin({
-      source: `${source2} More.`,
-      revision: { headerVersion: 1, bodyVersion: 3 },
-      threads,
-    });
-    expect(later.accepted).toBeNull();
-    expect(later.threads[0]!.location.state).toBe('detached');
+    for (const source of [`${source2} More.`, `Introduction. ${source2}`]) {
+      const later = buildDocPassageMargin({
+        source,
+        revision: { headerVersion: 1, bodyVersion: 3 },
+        threads,
+      });
+      expect(later.threads[0]!.location).toEqual({
+        state: 'revised',
+        range: { start: source.indexOf(after), end: source.indexOf(after) + after.length },
+      });
+      expect(readDocPassageThreadQuote(later.threads[0]!)).toBe(after);
+      expect(later.accepted).toEqual(current.accepted);
+    }
+    // Later revisions use the same unambiguous relocation rule as original quotes.
+    const ambiguous = buildDocPassageMargin({ source: `${source2} ${after}`,
+      revision: { headerVersion: 1, bodyVersion: 3 }, threads });
+    expect(ambiguous.threads[0]!.location.state).toBe('detached');
+    const earlier = buildDocPassageMargin({ source: source2, revision: r1, threads });
+    expect(earlier.threads[0]!.location.state).toBe('detached');
   });
 
   it('reads the accepted edit from the proposal accepted into this revision while a later proposal stays open', () => {
@@ -183,7 +212,23 @@ describe('buildDocPassageMargin', () => {
     expect(readDocPassageThreadQuote(thread)).toBe(after);
   });
 
-  it('keeps the accepted edit on the card when a later suggestion was declined', () => {
+  it('keeps the last accepted quote and its version when later edits detach it, even if the original words recur', () => {
+    const target = passage(source1, 'A replay shows two rows.');
+    const after = 'A replay shows one row.';
+    const accepted = proposal('d-replay', target, after, {
+      state: 'accepted', acceptedRevision: r2, decidedBy: { accountId: 'you', atMs: 500 },
+    });
+    for (const source of [source1.replace(target.quote, 'Replays are now hidden.'), source1]) {
+      const thread = buildDocPassageMargin({ source, revision: { ...r2, bodyVersion: 3 },
+        threads: [{ discussionId: 'd-replay', messages: [comment('d-replay', target), accepted] }],
+      }).threads[0]!;
+      expect(thread.location.state).toBe('detached');
+      expect(readDocPassageThreadQuote(thread)).toBe(after);
+      expect(thread.quoteRevision).toEqual(r2);
+    }
+  });
+
+  it('records a later decline in the margin while retaining the accepted placement and outcome', () => {
     const replay = passage(source1, 'A replay shows two rows.');
     const after = 'A replay shows one row with a replayed badge.';
     const source2 = source1.replace('A replay shows two rows.', after);
@@ -204,7 +249,10 @@ describe('buildDocPassageMargin', () => {
       revision: r2,
       threads: [{ discussionId: 'd-replay', messages: [comment('d-replay', replay), accepted, declinedLater] }],
     }).threads[0]!;
-    expect(thread.proposal?.id).toBe(accepted.id);
+    expect(thread.proposal?.id).toBe(declinedLater.id);
+    expect(thread.acceptedProposal?.id).toBe(accepted.id);
+    expect(thread.location.state).toBe('revised');
+    expect(readDocPassageThreadQuote(thread)).toBe(after);
   });
 
   it('re-attaches a thread through a later comment basis and keeps the original passage', () => {
@@ -220,7 +268,8 @@ describe('buildDocPassageMargin', () => {
     expect(detached.location.state).toBe('detached');
     expect(detached.original).toEqual(original);
     const attached = buildDocPassageMargin({ source: source2, revision: r2,
-      threads: [{ discussionId: 'd-replay', messages: [root, reply, plain] }] }).threads[0]!;
+      threads: [{ discussionId: 'd-replay', messages: [root, reply, plain,
+        { ...reply, id: 'unreadable', seq: 4, content: null }] }] }).threads[0]!;
     expect(attached.location).toEqual({ state: 'exact', range: reattached.range });
     expect(attached.passage).toEqual(reattached);
     expect(attached.original).toEqual(original);
@@ -251,5 +300,19 @@ describe('buildDocPassageMargin', () => {
     });
     expect(margin.threads).toEqual([]);
     expect(margin.unreadable).toBe(1);
+  });
+
+  it('keeps a later attachment as the placement basis after an older edit was accepted', () => {
+    const original = passage(source1, 'A replay shows two rows.');
+    const after = 'A replay now shows one row.';
+    const source2 = source1.replace(original.quote, after);
+    const attached = passage(source2, 'Escalate to on-call.', r2);
+    const messages = [comment('d-replay', original), proposal('d-replay', original, after, {
+      state: 'accepted', acceptedRevision: r2, decidedBy: { accountId: 'you', atMs: 500 },
+    }), { ...comment('d-replay', attached), seq: 3 }];
+    const thread = buildDocPassageMargin({ source: `${source2} More.`,
+      revision: { ...r2, bodyVersion: 3 }, threads: [{ discussionId: 'd-replay', messages }] }).threads[0]!;
+    expect(thread.location).toEqual({ state: 'relocated', range: attached.range });
+    expect(readDocPassageThreadQuote(thread)).toBe(attached.quote);
   });
 });

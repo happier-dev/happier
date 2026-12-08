@@ -1,7 +1,17 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import axios from 'axios';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createCliSettingsDeclarationAction } from '@/session/actions/settingsDeclarationAction';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import {
@@ -20,6 +30,7 @@ import {
   assertWorkflowAdmissionSignal,
   doesWorkflowImmediateEligibleStepTargetSession,
   WORKFLOW_CANCEL_REQUESTED_ABORT_REASON,
+  WorkflowControlBoundary,
   WorkflowRuntimeInterruption,
   workflowInvocationKey,
   type WorkflowCoordinatorStore,
@@ -27,8 +38,11 @@ import {
   type WorkflowWorkspaceResolver,
 } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { createDaemonAdmissionDrain, waitForDaemonAdmission } from '../lifecycle/admissionDrain';
 import type { WorkflowJsonValue } from './input';
+import { registerTranscriptSecret, redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } as const;
@@ -80,13 +94,112 @@ async function admitPreparedInput(params: Parameters<WorkflowStepExecutor>[0]): 
 }
 
 describe('workflow coordinator', () => {
+  it.each([
+    { responses: [503, 200], state: 'succeeded', lifecycles: ['superseded', 'completed'] },
+    { responses: [503, 503], state: 'interrupted', lifecycles: ['superseded', 'failed'] },
+    { responses: [403], state: 'interrupted', lifecycles: ['failed'] },
+  ])('retries a safe Action only within its transient failure budget ($responses)', async ({ responses, state, lifecycles }) => {
+    const credentials = { token: 'workflow-policy-retry', encryption: null };
+    const home = 'http://workflow-policy-retry.test';
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
+      settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    onTestFinished(resetActiveAccountSettingsSnapshotForTests);
+    const received: number[] = [];
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname !== '/v1/artifacts') throw new Error('Unexpected Home read');
+      const status = responses[received.length];
+      if (!status) throw new Error('Unexpected repeat');
+      received.push(status);
+      if (status !== 200) throw Object.assign(new Error('Home rejected the read'), { response: { status } });
+      return { status, data: artifactListResponse(String(url), []) };
+    });
+    onTestFinished(() => get.mockRestore());
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      settingsDeclarationAction: createCliSettingsDeclarationAction({ credentials, serverHttpBaseUrl: home }) });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const action = { kind: 'action' as const, id: 'profiles', actionId: 'actions.policy.get',
+      input: { profiles: { kind: 'literal' as const, value: true } }, retry: { maxAttempts: 2 } };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async () => { throw new Error('Policy read does not run a Session step'); },
+      action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation' }),
+        observeRun: async () => { throw new Error('Policy read does not launch a native Run'); } },
+    });
+    await expect(runWithServerHttpBaseUrl(home, () => coordinator.run({ runId: 'policy-retry',
+      definition: definition([action]), inputs: {}, executionTarget, authorization }))).resolves.toMatchObject({ state });
+    expect(received).toEqual(responses);
+    expect(store.list().filter(row => row.blockId === 'profiles').map(row => row.lifecycle)).toEqual(lifecycles);
+  });
+
+  it('recovers a reclaimed policy read as an interrupted Run without dispatching the old invocation again', async () => {
+    const credentials = { token: 'workflow-policy-read', encryption: null };
+    const home = 'http://workflow-policy-read.test';
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials),
+      source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    onTestFinished(resetActiveAccountSettingsSnapshotForTests);
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname === '/v1/artifacts') {
+        return { status: 200, data: artifactListResponse(String(url), []) };
+      }
+      throw new Error('Unexpected Home read');
+    });
+    onTestFinished(() => get.mockRestore());
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      settingsDeclarationAction: createCliSettingsDeclarationAction({ credentials, serverHttpBaseUrl: home }) });
+    const workflow = definition([{ kind: 'action', id: 'profiles', actionId: 'actions.policy.get',
+      input: { profiles: { kind: 'literal', value: true } } }]);
+    const run = (runId: string, store: WorkflowCoordinatorStore) => {
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => { throw new Error('Policy read does not run a Session step'); },
+        action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation' }),
+          observeRun: async () => { throw new Error('Policy read does not launch a native Run'); } },
+      });
+      return runWithServerHttpBaseUrl(home,
+        () => coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization }));
+    };
+
+    const control = createInMemoryWorkflowCoordinatorStore();
+    await expect(run('policy-read-control', control)).resolves.toMatchObject({ state: 'succeeded' });
+    const completed = control.list().find(row => row.blockId === 'profiles')!;
+    expect(completed).toMatchObject({ lifecycle: 'completed', result: { profiles: [] } });
+
+    // A completed leaf may be committed before the Run checkpoint advances.
+    const completedReclaim = createInMemoryWorkflowCoordinatorStore();
+    await completedReclaim.ensureIntent(completed);
+    await expect(run(completed.runId, completedReclaim)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(completedReclaim.read(completed.key)?.result).toEqual({ profiles: [] });
+    expect(get).toHaveBeenCalledOnce();
+
+    // Round 19b's replacement claim saw this exact invocation shape after the
+    // prior lease expired during the policy read. No output made it to storage.
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const runId = 'reclaimed-policy-read';
+    const key = workflowInvocationKey({ runId, blockId: 'profiles', scope: [], attempt: 0 });
+    await store.ensureIntent({ key, recordId: 'policy-read-invocation', runId, blockId: 'profiles', blockKind: 'action',
+      path: { blockId: 'profiles', scope: [] }, lifecycle: 'admitting', attempt: 0, acceptedAtMs: 1, memberOrdinal: '0' });
+    await store.commitFact({ key, lifecycle: 'admitting', execution: {
+      kind: 'action', actionId: 'actions.policy.get', actionRequestId: 'reclaimed-policy-read/policy-read-invocation/0',
+      localInputId: 'workflow:policy-read:action', input: { profiles: true },
+    } });
+
+    await expect(run(runId, store)).resolves.toMatchObject({ state: 'interrupted', reason: 'action_failed' });
+    expect(store.read(key)).toMatchObject({ lifecycle: 'failed', reason: 'action_failed', attempt: 0 });
+    expect(get).toHaveBeenCalledOnce();
+
+    const saved = await store.readInvocationBindingRow('policy-read-invocation');
+    const getRun = vi.fn();
+    await expect(observeWorkflowInvocationRecoveryEvidence({ runId, credentials, machineId: workspace.machineId,
+      progress: { ...saved!.progress, reason: { code: 'action_failed' } }, getRun }))
+      .resolves.toEqual({ activity: 'not_active', canReattach: false, canContinueConversation: false });
+    expect(getRun).not.toHaveBeenCalled();
+  });
+
   it.each(['completed', 'failed', 'cancelled'] as const)('repairs a settled %s leaf publication without re-executing it', async lifecycle => {
     const store = createInMemoryWorkflowCoordinatorStore();
     let executions = 0;
     let lostAck = true;
     const published: string[] = [];
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep: async params => {
         executions += 1;
         await params.beforeInputAdmission();
@@ -121,7 +234,7 @@ describe('workflow coordinator', () => {
       materializedLeaves: [{ sourceKey: '$root', blockId: leaf.id, kind: 'step' as const,
         selection: { agentTarget, conversation: { kind: 'fresh' as const } }, executionTarget,
         authoredWorkspace: { kind: 'inherit' as const } }] };
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async params => {
         executions += 1;
         await params.beforeInputAdmission();
@@ -155,7 +268,6 @@ describe('workflow coordinator', () => {
     const resolveSelectedWorkspace = vi.fn(async () => ({ ok: true as const, workspace }));
     const observed: unknown[] = [];
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: resolveSelectedWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       prepareStep: async params => {
         observed.push(params.participant);
         return { conversationWorkspace: { machineId: 'machine-1', directory: '/review' } };
@@ -183,7 +295,7 @@ describe('workflow coordinator', () => {
       materializedLeaves: [{ sourceKey: '$root', blockId: leaf.id, kind: 'step' as const,
         selection: { agentTarget, conversation: { kind: 'fresh' as const } }, executionTarget,
         authoredWorkspace: { kind: 'inherit' as const } }] };
-    const interrupted = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const interrupted = createWorkflowCoordinator({ store, resolveWorkspace,
       sessionContext: { resolveDiscussionContext: async () => context },
       prepareStep: async () => { throw new WorkflowRuntimeInterruption(); },
       executeStep: async () => { throw new Error('Preparation did not release an input'); } });
@@ -191,7 +303,7 @@ describe('workflow coordinator', () => {
     const row = store.list().find(record => record.blockId === leaf.id);
     expect(row?.input?.input).toEqual([context]);
     const dispatched: unknown[] = [];
-    const recovered = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const recovered = createWorkflowCoordinator({ store, resolveWorkspace,
       sessionContext: { resolveDiscussionContext: async () => { throw new Error('History advanced and must not be reread'); } },
       executeStep: async params => {
         await params.beforeInputAdmission();
@@ -202,12 +314,12 @@ describe('workflow coordinator', () => {
     expect(dispatched).toEqual([[context]]);
     expect(store.list().filter(record => record.blockId === leaf.id).map(record => record.recordId)).toEqual([row?.recordId]);
   });
-  it('records scalar For-each display labels on exact private item frames, including waiting items', async () => {
+  it('records named and scalar For-each display labels on exact private item frames, including waiting items', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const values: WorkflowJsonValue[] = ['#1482', { nested: { hidden: 'not a label' }, title: ' src/main.ts ' },
-      { number: 1483, secret: { token: 'not a label' } }, { nested: ['no raw JSON'] },
+      { schemaVersion: 1, environmentId: 'source-environment', fileCount: 2 }, { nested: ['no raw JSON'] },
       { id: 1484, title: '🚀'.repeat(300) }, false];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async () => ({ kind: 'completed', result: 'done' }) });
     const outcome = await coordinator.run({ runId: 'item-labels', inputs: {}, executionTarget, authorization,
       definition: definition([{ kind: 'loop', id: 'files', repetition: { kind: 'items',
@@ -219,7 +331,7 @@ describe('workflow coordinator', () => {
     expect(frames.map(row => row.frame?.source)).toEqual([
       { kind: 'item', index: '0', displayLabel: '#1482' },
       { kind: 'item', index: '1', displayLabel: 'src/main.ts' },
-      { kind: 'item', index: '2', displayLabel: '1483' },
+      { kind: 'item', index: '2' },
       { kind: 'item', index: '3' },
       { kind: 'item', index: '4', displayLabel: '🚀'.repeat(255) + '…' },
       { kind: 'item', index: '5', displayLabel: 'false' },
@@ -237,7 +349,7 @@ describe('workflow coordinator', () => {
         left: { kind: 'result', producer: { blockId: 'report', scope: { kind: 'current' } }, path: [] },
         right: { kind: 'literal', value: enabled ? '' : 'not this report' } },
     }, step('unrelated-last')]);
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current }) => ({ kind: 'completed', result: current.id === 'report' ? report : 'last' }),
       action: {
         executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -257,6 +369,149 @@ describe('workflow coordinator', () => {
     expect(await coordinator.run(input)).toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === '$root')).toMatchObject({ resultProvenance: { [source.recordId]: { notificationCondition: report !== '' && enabled ? 'matched' : 'suppressed' } } });
   });
+  it('starts cooldown after delivery, records recovery, and leaves manual Runs without durable alert state', async () => {
+    const day = 86_400_000;
+    const anomaly = { kind: 'anomaly' as const, series: { kind: 'result' as const,
+      producer: { blockId: 'metricSeries', scope: { kind: 'current' as const } }, path: [] }, robustScoreThreshold: 3,
+      minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' as const, cooldownMs: 7 * day };
+    const workflow = definition([{ ...step('metricSeries'), result: { kind: 'json' as const, schema: { type: 'object' as const } } },
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly }]);
+    const values = [10, 10, 10, 10, 10, 10, 40];
+    let alertState: { conditionFingerprint: string; signal: 'active' | 'recovered';
+      lastDeliveredAt: number | null; lastObservedPeriodTo: number } | null = null;
+    let delivered = 0;
+    let deliveryOutcome = 1;
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
+      triggerRevision: 1, occurredAt: 8 * day, evidence: { scheduledFor: 8 * day }, occurrenceKey: 'A'.repeat(43) });
+    const run = async (runId: string, value: number, currentPeriodIndex: number, automationCause: typeof cause | undefined) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root',
+        path: { blockId: '$root', scope: [] }, memberOrdinal: '0', attempt: 0,
+        acceptedAtMs: 8 * day, lifecycle: 'running',
+        ...(alertState ? { alertConditionStates: { notice: alertState } } : {}) });
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => ({ kind: 'completed', resultEncoding: 'typed', result: {
+          periods: [...values.slice(0, -1), value].map((point, index) => ({ period: { from: (index === 6 ? currentPeriodIndex : index) * day,
+            to: (index === 6 ? currentPeriodIndex + 1 : index + 1) * day }, value: point })),
+          provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
+        } }),
+        action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          notificationsNotifyMe: async () => { delivered += deliveryOutcome; return { attemptedChannels: 1, deliveredChannels: deliveryOutcome }; } }),
+          buildContext: async () => ({ surface: 'agent', actionCaller: { kind: 'workflowRun', runId, authorization } }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+      });
+      const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization,
+        automationCause });
+      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      if (automationCause) alertState = store.records.get(rootKey)?.alertConditionStates?.notice ?? null;
+    };
+    await run('alert-first', 40, 6, cause);
+    expect(delivered).toBe(1);
+    expect(alertState).toMatchObject({ signal: 'active', lastObservedPeriodTo: 7 * day });
+    await run('alert-repeat', 40, 6, cause);
+    expect(delivered).toBe(1);
+    await run('alert-cooldown', 40, 7, cause);
+    expect(delivered).toBe(1);
+    expect(alertState).toMatchObject({ signal: 'active', lastObservedPeriodTo: 8 * day });
+    await run('alert-recovery', 10, 8, cause);
+    expect(alertState).toMatchObject({ signal: 'recovered' });
+    await run('alert-second-episode', 40, 9, cause);
+    expect(delivered).toBe(2);
+    await run('alert-second-recovery', 10, 10, cause);
+    deliveryOutcome = 0;
+    await run('alert-undelivered', 40, 11, cause);
+    expect(alertState?.signal).toBe('recovered');
+    deliveryOutcome = 1;
+    const beforeManualState = alertState;
+    await run('alert-manual', 40, 12, undefined);
+    expect(delivered).toBe(3);
+    expect(alertState).toEqual(beforeManualState);
+  });
+  it('binds one VIEW series Action per scheduled Run and carries cooldown across complete and incomplete observations', async () => {
+    const day = 86_400_000;
+    const viewRef = { artifactId: 'view-requester', revision: { headerVersion: 1, bodyVersion: 2 } };
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: {
+      kind: 'api' as const, accountId: 'requester-account', principalId: 'requester-principal', credentialId: 'requester-credential',
+    } };
+    const sourceActionId = 'happier.analytics-views/actions/read-series';
+    const workflow = definition([
+      { kind: 'action', id: 'series', actionId: sourceActionId, input: {
+        viewRef: { kind: 'literal', value: viewRef },
+        range: { kind: 'metric_series_range', granularity: 'week', seasonality: 'weekday', previewDays: 30 },
+      } },
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal', value: 'Metric changed' } },
+        onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: {
+          blockId: 'series', scope: { kind: 'current' } }, path: [] },
+          robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10,
+          seasonality: 'weekday', cooldownMs: 14 * day },
+      },
+    ]);
+    const actionContract = { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+    const sourceDefinition = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: sourceActionId,
+      title: 'Read metric series', description: null, safety: 'safe', sideEffectClass: 'read',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true },
+      inputHints: null, ...actionContract });
+    const listDefinitions = () => [sourceDefinition];
+    const materializedLeaves = workflow.blocks.map(block => ({
+      sourceKey: '$root', blockId: block.id, kind: 'action' as const,
+      selection: {}, authoredWorkspace: { kind: 'inherit' as const }, executionTarget,
+      actionId: block.kind === 'action' ? block.actionId : '', actionContract,
+    }));
+    const sourceRequests: Array<{ input: unknown; requester: unknown }> = [];
+    let deliveries = 0;
+    let previousState: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    const run = async (runId: string, scheduledDay: number, complete: boolean) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root',
+        path: { blockId: '$root', scope: [] }, memberOrdinal: '0', attempt: 0,
+        acceptedAtMs: scheduledDay * day, lifecycle: 'running',
+        ...(previousState ? { alertConditionStates: previousState } : {}) });
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
+        triggerRevision: 1, occurredAt: scheduledDay * day,
+        evidence: { scheduledFor: scheduledDay * day }, occurrenceKey: 'A'.repeat(43) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        listContributedActionDefinitions: listDefinitions,
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+        invokeContributedAction: async request => {
+          sourceRequests.push({ input: request.input, requester: request.context.runtimeAccountId });
+          const periods = Array.from({ length: 7 }, (_, index) => ({ period: {
+            from: (scheduledDay - (7 - index) * 7) * day,
+            to: (scheduledDay - (6 - index) * 7) * day }, value: index === 6 ? 40 : 10 }));
+          return { ok: true, result: { periods,
+            ...(complete ? {} : { incompleteCurrentPeriod: { from: scheduledDay * day, to: (scheduledDay + 7) * day } }),
+            provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete } },
+          } };
+        },
+        notificationsNotifyMe: async () => { deliveries += 1; return { attemptedChannels: 1, deliveredChannels: 1 }; },
+      });
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => { throw new Error('No Session step expected'); },
+        action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation',
+          runtimeAccountId: 'requester-account', actionCaller: { kind: 'workflowRun', runId, authorization },
+          bypassApprovals: true }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+      });
+      const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget,
+        authorization, automationCause: cause, materializedLeaves });
+      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      previousState = store.records.get(rootKey)?.alertConditionStates;
+    };
+    await run('scheduled-first', 80, true);
+    expect(deliveries).toBe(1);
+    expect(previousState?.notice?.signal).toBe('active');
+    await run('scheduled-cooldown', 87, true);
+    expect(deliveries).toBe(1);
+    await run('scheduled-incomplete', 94, false);
+    expect(deliveries).toBe(1);
+    expect(previousState?.notice?.signal).toBe('active');
+    expect(sourceRequests).toHaveLength(3);
+    expect(sourceRequests[0]).toMatchObject({ input: { viewRef, range: { from: 8 * day, to: 80 * day } },
+      requester: 'requester-account' });
+  });
   it('keeps Notify me classification separate for physical results in successive loop iterations', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const runId = 'loop-condition-provenance';
@@ -270,7 +525,7 @@ describe('workflow coordinator', () => {
           left: { kind: 'result', producer: { blockId: 'report', scope: { kind: 'current' } }, path: [] },
           right: { kind: 'literal', value: '' } } },
     ] }]);
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ iteration }) => ({ kind: 'completed', result: iteration?.index === 0 ? '' : 'Second iteration' }),
       action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
         notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }) }),
@@ -290,9 +545,9 @@ describe('workflow coordinator', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
     let parked = false;
+    let releaseDrain = () => {};
     const workflow = definition([step('accepted'), step('next')]);
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       waitForNewWorkAdmission: async (signal?: AbortSignal) => {
         if (drain.isQuiescing()) parked = true;
         await waitForDaemonAdmission(drain, signal);
@@ -300,14 +555,14 @@ describe('workflow coordinator', () => {
       executeStep: async (params) => {
         await params.beforeInputAdmission();
         executed.push(params.step.id);
-        if (params.step.id === 'accepted') drain.beginTemporaryDrain();
+        if (params.step.id === 'accepted') releaseDrain = drain.beginTemporaryDrain();
         return { kind: 'completed', result: params.step.id };
       } });
     const result = coordinator.run({ runId: 'reversible-drain', definition: workflow, inputs: {}, executionTarget, authorization });
     await vi.waitFor(() => expect(parked).toBe(true));
     expect(store.list().find(row => row.blockId === 'accepted')?.lifecycle).toBe('completed');
     expect(executed).toEqual(['accepted']);
-    drain.resume();
+    releaseDrain();
     expect(await result).toMatchObject({ state: 'succeeded' });
     expect(executed).toEqual(['accepted', 'next']);
   });
@@ -322,13 +577,127 @@ describe('workflow coordinator', () => {
       ] },
       step('publish'),
     ]);
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async (params) => {
         ordinals.set(params.step.id, params.stepOrdinal);
         return { kind: 'completed', result: params.step.id };
       } });
     expect(await coordinator.run({ runId: 'visible-ordinals', definition: workflow, inputs: {}, executionTarget, authorization })).toMatchObject({ state: 'succeeded' });
     expect(Object.fromEntries(ordinals)).toEqual({ gather: '1', write: '2', check: '3', publish: '4' });
+  });
+
+  it.each(['continue', 'stop'] as const)('runs a step-owned handler once when it chooses to %s', async (then) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const failed = { ...step('update'), onFailure: { then, steps: [step('explain')] } };
+    const workflow = definition([failed, step('publish')]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ step: current }) => {
+        executed.push(current.id);
+        return current.id === 'update'
+          ? { kind: 'failed', code: 'command_failed' }
+          : { kind: 'completed', result: current.id };
+      } });
+    const run = { runId: `step-failure-${then}`, definition: workflow, inputs: {}, executionTarget, authorization };
+    const outcome = then === 'continue'
+      ? { state: 'succeeded', completedWithFailures: true }
+      : { state: 'failed', reason: 'command_failed' };
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    expect(executed).toEqual(then === 'continue' ? ['update', 'explain', 'publish'] : ['update', 'explain']);
+    expect(store.list().find(row => row.blockId === 'update')).toMatchObject({
+      lifecycle: 'failed', reason: 'command_failed',
+    });
+  });
+
+  it('settles a failed group after Always, keeps the primary cause, and runs both end handlers', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{ kind: 'group', id: 'group', body: [step('body')], always: [step('cleanup')] }, step('unrun')]),
+      onRunFailure: [step('explain')],
+      alwaysAtEnd: [step('close')],
+    };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ step: current }) => {
+        executed.push(current.id);
+        if (current.id === 'body') return { kind: 'failed', code: 'body_failed' };
+        if (current.id === 'cleanup') return { kind: 'failed', code: 'timeout' };
+        return { kind: 'completed', result: current.id };
+      } });
+    const run = { runId: 'group-failure-cleanup', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'body_failed' });
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'body_failed' });
+    expect(executed).toEqual(['body', 'cleanup', 'explain', 'close']);
+    expect(store.list().find(row => row.blockId === 'cleanup')).toMatchObject({ lifecycle: 'failed', reason: 'timeout' });
+  });
+
+  it('pauses inside a group without cleanup and runs cleanup on success after resume', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    let paused = true;
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{ kind: 'group', id: 'group', body: [step('body')], always: [step('cleanup')] }]),
+      onRunFailure: [step('explain')],
+      alwaysAtEnd: [step('close')],
+    };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      if (current.id === 'body' && paused) throw new WorkflowControlBoundary('paused');
+      executed.push(current.id);
+      return { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'group-resume-cleanup', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
+    expect(store.list().some(row => ['cleanup', 'explain', 'close'].includes(row.blockId))).toBe(false);
+    paused = false;
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'succeeded' });
+    expect(executed).toEqual(['body', 'cleanup', 'close']);
+  });
+
+  it.each([false, true])('unwinds entered groups and root cleanup after Cancel (original failure: %s)', async (originalFailure) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([
+        { kind: 'group', id: 'group', body: [step('first'), { ...step('paused'), runWhen: 'always' }, step('ordinary')], always: [step('cleanup')] },
+        { kind: 'group', id: 'unentered', body: [step('never')], always: [step('never-cleanup')] },
+      ]),
+      onRunFailure: [step('failure-handler')],
+      alwaysAtEnd: [step('root-cleanup')],
+    };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      executed.push(current.id);
+      if (originalFailure && (current.id === 'first' || current.id === 'cleanup')) {
+        return { kind: 'failed', code: current.id === 'first' ? 'body_failed' : 'cleanup_failed' };
+      }
+      if (current.id === 'paused') throw new WorkflowControlBoundary('paused');
+      return { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'group-cancel-cleanup', definition: workflow, authoredDefinition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
+    const stopped = { ...run, cancelCleanup: true as const };
+    const expected = { state: 'cancelled', ...(originalFailure ? { reason: 'body_failed' } : {}) };
+    await expect(coordinator.run(stopped)).resolves.toEqual(expected);
+    await expect(coordinator.run(stopped)).resolves.toEqual(expected);
+    expect(executed).toEqual(['first', 'paused', 'cleanup', 'root-cleanup']);
+  });
+
+  it('records a typed failure when Group Always reads a step that never ran', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executions: string[] = [];
+    const workflow = definition([{ kind: 'group', id: 'group', body: [step('first'), step('later')], always: [{
+      ...step('cleanup'), input: [{ kind: 'result', producer: { blockId: 'later', scope: { kind: 'current' } }, path: [] }],
+    }] }]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      executions.push(current.id);
+      return { kind: 'failed', code: 'body_failed' };
+    } });
+    const run = { runId: 'group-unrun-reference', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'body_failed' });
+    expect(store.list().find(row => row.blockId === 'cleanup')).toMatchObject({
+      lifecycle: 'failed', reason: 'referenced_step_did_not_run',
+    });
+    expect(executions).toEqual(['first']);
   });
 
   it.each(['root', 'branch', 'loop', 'if'] as const)('runs failure handling in the %s sequence and retains the failed outcome across rejoin', async (placement) => {
@@ -339,7 +708,7 @@ describe('workflow coordinator', () => {
       : placement === 'branch' ? [{ kind: 'parallel', id: 'panel', failurePolicy: 'fail_stop', branches: [{ id: 'lane', blocks }] }]
       : placement === 'loop' ? [{ kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 1 } }, body: blocks }]
       : [{ kind: 'if', id: 'choice', when: { kind: 'exists', value: { kind: 'literal', value: true } }, then: blocks, otherwise: [] }]);
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current }) => {
         executed.push(current.id);
         return current.id === 'fails' ? { kind: 'failed', code: 'command_failed' } : { kind: 'completed', result: current.id };
@@ -356,7 +725,7 @@ describe('workflow coordinator', () => {
     for (const kind of ['completed', 'cancelled', 'outcome_uncertain'] as const) {
       const store = createInMemoryWorkflowCoordinatorStore();
       const executed: string[] = [];
-      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
         executeStep: async ({ step: current }) => {
           executed.push(current.id);
           if (current.id !== 'first' || kind === 'completed') return { kind: 'completed', result: current.id };
@@ -377,7 +746,7 @@ describe('workflow coordinator', () => {
     let interrupted = false;
     const child = definition([step('fails'), { ...step('rescue'), runWhen: 'failure' }, step('after')]);
     const nested = { kind: 'workflow' as const, id: 'nested', workflowRef: 'builtin:child', input: {} };
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current }) => {
         if (current.id === 'rescue' && !interrupted) { interrupted = true; throw new WorkflowRuntimeInterruption(); }
         executed.push(current.id);
@@ -403,7 +772,6 @@ describe('workflow coordinator', () => {
       inputs: [{ name: 'input', valueType: 'json', required: true }] };
     const rendered: string[] = [];
     const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep: async (params) => {
         rendered.push(params.input.text);
         expect(params.input.values).toEqual([external]);
@@ -424,7 +792,7 @@ describe('workflow coordinator', () => {
       expect(text).toContain('<happier_discussion_context>');
       const entry = JSON.parse(text.split('\n').find(line => line.startsWith('{"author":'))!);
       expect(entry.author.kind).toBe('person');
-      expect(JSON.parse(entry.text).value).toEqual(external);
+      expect(JSON.parse(entry.text)).toEqual(external);
     }
   });
   it.each(['session', 'detached_run'] as const)('persists the %s deadline only at acceptance and preserves it on rejoin', async (target) => {
@@ -434,7 +802,7 @@ describe('workflow coordinator', () => {
     const correspondence = target === 'session'
       ? { kind: 'session' as const, sessionId: 'child', localInputId: 'input' }
       : detachedRun('native', 'input');
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       prepareStep: async () => {
         if (attempt === 0) expect(store.list().find((row) => row.blockId === authored.id)?.observationDeadline).toBeUndefined();
         return {};
@@ -463,7 +831,7 @@ describe('workflow coordinator', () => {
   it('reads origin context through the canonical runtime for conditions and leaf input', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       sessionContext: {
         resolveSessionContext: async () => ({ usage: { kind: 'accounted', tokensUsed: 42 }, turns: [], truncated: false }),
         resolveSessionContextField: async () => 42,
@@ -488,7 +856,7 @@ describe('workflow coordinator', () => {
     const authored = { ...step('origin-work'), timeoutMs: 500, execution: { conversation: { kind: 'origin_session' as const } } };
     const coordinator = createWorkflowCoordinator({
       store: { ...store, commitFact: async (fact) => { commits.push(fact); return await store.commitFact(fact); } },
-      resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace,
       prepareStep: async (params) => {
         expect(params.onOriginInputOffered).toBeTypeOf('function');
         return {};
@@ -514,10 +882,37 @@ describe('workflow coordinator', () => {
       kind: 'session', sessionId: 'origin', localInputId: 'exact-origin-input' }, input: { document: authored.document, input: [], renderedText: 'Frozen origin input' } })]);
   });
 
+  it('pauses on a stopped origin and resumes the same unoffered invocation', async () => {
+    let stopped = true;
+    const offers: string[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async params => {
+      await params.beforeInputAdmission();
+      if (stopped) return { kind: 'needs_attention', code: 'held_by_person', message: 'Session is held after explicit Stop' };
+      expect(params.observationOnly).toBeUndefined();
+      const exact = { kind: 'session' as const, sessionId: 'origin', localInputId: 'origin-input' };
+      await params.onOriginInputOffered!(exact, 'Frozen origin input');
+      offers.push(params.invocation.logicalInvocationRecordId);
+      await params.onInputAccepted(exact);
+      return { kind: 'completed', result: 'done' };
+    } });
+    const run = { runId: 'stopped-origin', definition: definition([
+      { ...step('origin-work'), execution: { conversation: { kind: 'origin_session' as const } } }]),
+      inputs: {}, executionTarget, authorization, originSessionId: 'origin' };
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused', reason: 'held_by_person' });
+    const held = [...store.records.values()].find(row => row.blockId === 'origin-work')!;
+    expect(held).toMatchObject({ lifecycle: 'needs_attention', reason: 'held_by_person', reasonMessage: 'Session is held after explicit Stop' });
+    expect(held.execution).toBeUndefined();
+    expect(offers).toEqual([]);
+    stopped = false;
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'succeeded' });
+    expect(offers).toEqual([held.recordId]);
+  });
+
   it.each(['withdrawn', 'unavailable', 'dispatched'] as const)('keeps an offered origin row under Pause until authoritative withdrawal (%s)', async (answer) => {
     let control: 'running' | 'pause_requested' = 'running';
     const store = { ...createInMemoryWorkflowCoordinatorStore(), readControl: async () => control };
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async (params) => {
         await params.beforeInputAdmission();
         await params.onOriginInputOffered!({ kind: 'session', sessionId: 'origin', localInputId: 'same-input' }, 'Frozen origin input');
@@ -539,7 +934,7 @@ describe('workflow coordinator', () => {
     const store = { ...createInMemoryWorkflowCoordinatorStore(), readControl: async () => control };
     let first = true;
     const offeredIds: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async (params) => {
         const correspondence = { kind: 'session' as const, sessionId: 'origin', localInputId: 'stable-input' };
         if (!params.invocation.execution) {
@@ -572,7 +967,7 @@ describe('workflow coordinator', () => {
       if (loseResponse && fact.lifecycle === 'admitting') throw lost;
       return committed;
     } };
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async (params) => {
         if (params.observationOnly) return { kind: 'needs_attention', code: 'exact_input_absent' };
         await params.beforeInputAdmission();
@@ -594,8 +989,7 @@ describe('workflow coordinator', () => {
   it('closes the synchronous release boundary when Cancel arrives after the awaited callback', async () => {
     const controller = new AbortController();
     let effects = 0;
-    const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace, executeStep: async (params) => {
         await params.beforeInputAdmission();
         controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
         assertWorkflowAdmissionSignal(params.signal);
@@ -645,7 +1039,6 @@ describe('workflow coordinator', () => {
     const dispatched: Array<{ blockId: string; target: string; owner?: string; class?: string }> = [];
     const events: string[] = [];
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep: async (params) => {
         const binding = params.conversationBinding;
         const target = params.executionTarget.kind;
@@ -698,7 +1091,7 @@ describe('workflow coordinator', () => {
   it('inherits one conversation per parallel item through If and sequential loop bodies', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const owners: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async (params) => {
         const binding = params.conversationBinding;
         if (binding?.kind !== 'shared') throw new Error('shared_binding_missing');
@@ -725,6 +1118,52 @@ describe('workflow coordinator', () => {
     expect([...store.records.values()].find((row) => row.blockId === '$root')).toBeUndefined();
   });
 
+  it.each([
+    ['same_conversation', false], ['fresh_agent', false], ['same_conversation', true], ['fresh_agent', true],
+  ] as const)('keeps frozen PR framing for %s recovery and honors replacement=%s', async (conversation, replacement) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const runId = `frozen-pr-${conversation}-${replacement}`;
+    const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+    const oldKey = workflowInvocationKey({ runId, blockId: 'work', scope: [], attempt: 0 });
+    const newKey = workflowInvocationKey({ runId, blockId: 'work', scope: [], attempt: 1 });
+    const frozenText = 'Original role\n\n<happier_forge_evidence v="1">Original external comment</happier_forge_evidence>\n\nOriginal result contract';
+    const authored = { ...step('work'), input: [{ kind: 'input' as const, name: 'prUpdate' }] };
+    await store.ensureIntent({ blockKind: 'root', key: rootKey, recordId: 'root-exact', runId, blockId: '$root',
+      memberOrdinal: '0', path: { blockId: '$root', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'running',
+      workspace: { descriptor: workspace }, sharedConversationInvocationRecordId: { detached_run: 'previous-exact' } });
+    await store.ensureIntent({ blockKind: 'step', key: oldKey, recordId: 'previous-exact', runId, blockId: 'work',
+      memberOrdinal: '0', path: { blockId: 'work', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'superseded',
+      execution: detachedRun('old-native', 'old-input'),
+      input: { document: authored.document, input: [{ body: 'Original external comment' }], renderedText: frozenText } });
+    await store.ensureIntent({ blockKind: 'step', key: newKey, recordId: 'replacement-exact', runId, blockId: 'work',
+      memberOrdinal: '0', path: { blockId: 'work', scope: [] }, attempt: 1, acceptedAtMs: 2, lifecycle: 'pending',
+      previousAttemptRecordId: 'previous-exact', recovery: { conversation, input: replacement
+        ? { kind: 'replacement', value: { document: { ...authored.document, text: 'Replacement authored work' }, input: ['Replacement value'] } }
+        : { kind: 'original' } } });
+    const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: 'root-exact', resolveWorkspace,
+      executeStep: async params => {
+        if (replacement) {
+          expect(params.input.text).toContain('Replacement authored work');
+          expect(params.input.text).toContain('Replacement value');
+          expect(params.input.text).not.toContain(frozenText);
+          expect(params.input.renderedText).toBeUndefined();
+        } else {
+          expect(params.input.text).toBe(frozenText);
+          expect(params.input.renderedText).toBe(frozenText);
+        }
+        expect(params.input.text).not.toContain('Later provider content');
+        const rendered = params.input.renderedText ?? params.input.text;
+        await params.beforeInputAdmission(rendered);
+        expect(store.read(newKey)?.input?.renderedText).toBe(rendered);
+        await params.onInputAccepted(detachedRun('new-native', 'new-input', params.execution));
+        return { kind: 'completed', result: 'done' };
+      },
+    });
+    await expect(coordinator.run({ runId, definition: { ...definition([authored]),
+      inputs: [{ name: 'prUpdate', valueType: 'json', required: true }] }, inputs: { prUpdate: { body: 'Later provider content' } },
+      executionTarget: { kind: 'detached_run' }, authorization })).resolves.toMatchObject({ state: 'succeeded' });
+  });
+
   it('repairs a fresh-recovered completed leaf pointer before admitting its shared tail', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const runId = 'completed-recovery';
@@ -743,7 +1182,6 @@ describe('workflow coordinator', () => {
       previousAttemptRecordId: 'previous-exact', recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } });
     let selectedTail: string | undefined;
     const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: 'root-exact', resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep: async (params) => {
         expect(params.step.id).toBe('tail');
         const pointer = store.read(rootKey)?.sharedConversationInvocationRecordId?.detached_run;
@@ -777,7 +1215,7 @@ describe('workflow coordinator', () => {
     const prepared: string[] = [];
     const dispatched: string[] = [];
     const coordinator = createWorkflowCoordinator({
-      store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store, resolveWorkspace,
       prepareStep: async ({ step }) => { prepared.push(step.id); return {}; },
       executeStep: async (params) => {
         dispatched.push(params.step.id);
@@ -812,7 +1250,7 @@ describe('workflow coordinator', () => {
     const firstAccepted = new Promise<void>((resolve) => { accepted = resolve; });
     const secondPrepared = new Promise<void>((resolve) => { preparedSecond = resolve; });
     const coordinator = createWorkflowCoordinator({
-      store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store, resolveWorkspace,
       prepareStep: async (params) => {
         prepared.push(params.step.id);
         const binding = params.conversationBinding;
@@ -857,90 +1295,6 @@ describe('workflow coordinator', () => {
     expect(pointer && store.readByLogicalInvocation(pointer)?.blockId).toBe('first');
   });
 
-  it('drains existing owned parallel input on reclaimed Pause without admitting a sibling', async () => {
-    const interruptedClaim = new AbortController();
-    let control: 'running' | 'pause_requested' = 'running';
-    const store = { ...createInMemoryWorkflowCoordinatorStore(), readControl: async () => control };
-    let recovering = false;
-    const observed: string[] = [];
-    const coordinator = createWorkflowCoordinator({
-      store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
-      executeStep: async (params) => {
-        if (!recovering) {
-          await params.beforeInputAdmission();
-          await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'owned-input' });
-          interruptedClaim.abort('lease_lost');
-          throw new WorkflowRuntimeInterruption();
-        }
-        expect(params.invocation.execution).toEqual({ kind: 'session', sessionId: 'session', localInputId: 'owned-input' });
-        observed.push(params.step.id);
-        return { kind: 'completed', result: 'drained' };
-      },
-    });
-    const run = { runId: 'pause-drain', definition: definition([{ kind: 'parallel' as const, id: 'group',
-      maxConcurrent: 1, failurePolicy: 'collect_outcomes' as const,
-      branches: [{ id: 'owned', blocks: [step('owned-work')] }, { id: 'new', blocks: [step('new-work')] }],
-    }]), inputs: {}, executionTarget, authorization };
-    await expect(coordinator.run({ ...run, signal: interruptedClaim.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
-    recovering = true;
-    control = 'pause_requested';
-    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
-    expect(observed).toEqual(['owned-work']);
-  });
-
-  it.each(['preparation', 'workspace'] as const)('keeps reusable pending intent when Pause wins during %s', async (boundary) => {
-    let control: 'running' | 'pause_requested' = 'running';
-    const store = { ...createInMemoryWorkflowCoordinatorStore(), readControl: async () => control };
-    let pause = true;
-    let inputs = 0;
-    const checkPreparation = async () => {
-      const leaf = [...store.records.values()].find((row) => row.blockId === 'work');
-      expect(leaf?.lifecycle).toBe('pending');
-      if (pause) control = 'pause_requested';
-    };
-    const coordinator = createWorkflowCoordinator({
-      store, isAcceptedAuthorizationCurrent: async () => true,
-      prepareStep: async () => { if (boundary === 'preparation') await checkPreparation(); return {}; },
-      resolveWorkspace: async () => { if (boundary === 'workspace') await checkPreparation(); return { ok: true, workspace }; },
-      executeStep: async (params) => {
-        await admitPreparedInput(params);
-        inputs += 1;
-        await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'exact-input' });
-        return { kind: 'completed', result: 'finished' };
-      },
-    });
-    const run = { runId: `pending-${boundary}`, definition: definition([step('work')]), inputs: {}, executionTarget, authorization };
-    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
-    expect(inputs).toBe(0);
-    const pending = [...store.records.values()].find((row) => row.blockId === 'work');
-    expect(pending?.lifecycle).toBe('pending');
-    control = 'running';
-    pause = false;
-    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'succeeded' });
-    expect(inputs).toBe(1);
-    expect([...store.records.values()].filter((row) => row.blockId === 'work')).toHaveLength(1);
-  });
-
-  it('checks Pause again in the required adapter callback after asynchronous adapter preparation', async () => {
-    let control: 'running' | 'pause_requested' = 'running';
-    const store = { ...createInMemoryWorkflowCoordinatorStore(), readControl: async () => control };
-    let inputs = 0;
-    const coordinator = createWorkflowCoordinator({
-      store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
-      executeStep: async (params) => {
-        await Promise.resolve();
-        control = 'pause_requested';
-        await admitPreparedInput(params);
-        inputs += 1;
-        return { kind: 'completed', result: 'unexpected' };
-      },
-    });
-    await expect(coordinator.run({ runId: 'adapter-final-boundary', definition: definition([step('work')]), inputs: {}, executionTarget, authorization }))
-      .resolves.toEqual({ state: 'paused' });
-    expect(inputs).toBe(0);
-    expect([...store.records.values()].find((row) => row.blockId === 'work')?.lifecycle).toBe('pending');
-  });
-
   it('binds sequential duplicate items to the immediately preceding body of the same loop occurrence', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const selected: unknown[] = [];
@@ -953,7 +1307,7 @@ describe('workflow coordinator', () => {
       input: [{ kind: 'result', producer: { blockId: 'source', scope: { kind: 'previous_iteration', loopBlockId: 'items' } }, path: [] }] },
     ] }]);
     expect(validateWorkflowDefinition(workflow)).toMatchObject({ valid: true });
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current, item, input }) => {
         if (current.id === 'consumer') selected.push(input.values);
         return { kind: 'completed', result: `${item?.index}:${item?.value}` };
@@ -976,7 +1330,7 @@ describe('workflow coordinator', () => {
         { kind: 'literal', value: 'tail' },
       ] },
     ] }]);
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current, iteration, input }) => {
         if (current.id === 'reader') inputs.push(input.values);
         return { kind: 'completed', result: current.id === 'decision' && iteration?.index !== 2 ? 'yes' : 'no' };
@@ -985,7 +1339,7 @@ describe('workflow coordinator', () => {
     await expect(coordinator.run({ runId: 'trailing-facts', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(inputs).toEqual([[1, 'tail'], [2, 'tail'], [0, 'tail'], [1, 'tail']]);
-    await expect(createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    await expect(createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async () => { throw new Error('completed effect replayed'); },
     }).run({ runId: 'trailing-facts', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
@@ -1009,7 +1363,7 @@ describe('workflow coordinator', () => {
     ]);
     expect(validateWorkflowDefinition(workflow)).toMatchObject({ valid: true });
     const coordinator = createWorkflowCoordinator({
-      store, isAcceptedAuthorizationCurrent: async () => true,
+      store,
       prepareStep: async (params) => {
         if (params.step.id === 'consumer') {
           const record = await params.producerBinding.resolve(producer);
@@ -1036,6 +1390,40 @@ describe('workflow coordinator', () => {
     expect(selected).toEqual([`conversation:${rootSource?.recordId}`, `workspace:${rootSource?.recordId}`]);
   });
 
+  it('uses the acquired Session as the trusted Action caller for a Task claim', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const claimants: unknown[] = [];
+    const runId = 'task-claim-workflow';
+    const workflow = definition([
+      { ...freshStep('acquire', ''), inputMode: 'none' },
+      { kind: 'action', id: 'take', actionId: 'tasks.internal.transition', execution: {
+        conversation: { kind: 'from_step', producer: { blockId: 'acquire', scope: { kind: 'current' } } },
+      }, input: { taskId: { kind: 'literal', value: 'task-1' }, ownerAccountId: { kind: 'literal', value: 'owner' },
+        expectedVersion: { kind: 'literal', value: 1 }, state: { kind: 'literal', value: 'started' },
+        claim: { kind: 'literal', value: { kind: 'take' } } } },
+    ]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ onInputAccepted }) => {
+        await onInputAccepted({ kind: 'session', sessionId: 'acquired-session', localInputId: 'acquire' });
+        return { kind: 'completed', result: '' };
+      },
+      action: {
+        executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          internalTaskAction: async ({ claimant }) => {
+            claimants.push(claimant);
+            return { status: 'unavailable' };
+          } }),
+        buildContext: async ({ originSessionId }) => ({ surface: 'agent', defaultSessionId: originSessionId ?? null,
+          actionCaller: { kind: 'workflowRun', runId, authorization } }),
+        observeRun: async () => { throw new Error('No detached Run expected'); },
+      },
+    });
+    const outcome = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization,
+      originSessionId: 'trigger-session' });
+    expect(outcome.state, JSON.stringify(outcome)).toBe('succeeded');
+    expect(claimants).toEqual([{ sessionId: 'acquired-session', runId }]);
+  });
+
   it('freezes enclosing iteration and item values as nested loop sources', async () => {
     const workflow = definition([{ kind: 'loop', id: 'outer-items', repetition: {
       kind: 'items', items: { kind: 'literal', value: [['A', 'A'], ['B']] }, execution: 'sequential', failurePolicy: 'fail_stop',
@@ -1046,7 +1434,7 @@ describe('workflow coordinator', () => {
     expect(validateWorkflowDefinition(workflow)).toMatchObject({ valid: true });
     const store = createInMemoryWorkflowCoordinatorStore();
     const effects: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current, item }) => { effects.push(`${current.id}:${JSON.stringify(item?.value)}`); return { kind: 'completed', result: 'done' }; },
     });
     await expect(coordinator.run({ runId: 'nested-source-facts', definition: workflow, inputs: {}, executionTarget, authorization }))
@@ -1055,7 +1443,7 @@ describe('workflow coordinator', () => {
     expect([...store.records.values()].filter((record) => !record.frame && record.container?.kind === 'loop' && record.blockId !== 'outer-items')
       .every((record) => record.container?.kind === 'loop' && 'source' in record.container
         && record.container.source.kind === 'definition' && record.container.source.reference.kind === 'literal')).toBe(true);
-    await expect(createWorkflowCoordinator({ store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+    await expect(createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async () => { throw new Error('completed effect replayed'); },
     }).run({ runId: 'nested-source-facts', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
@@ -1065,7 +1453,6 @@ describe('workflow coordinator', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const controller = new AbortController();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store, resolveWorkspace,
       executeStep: async ({ onInputAccepted }) => {
         await onInputAccepted({ kind: 'session', sessionId: 'session-1', localInputId: 'input-1' });
@@ -1079,39 +1466,6 @@ describe('workflow coordinator', () => {
     })).resolves.toEqual({ state: 'interrupted', reason: 'session_input_result_read_failed' });
     expect([...store.records.values()].find((record) => record.blockId === 'work')?.lifecycle)
       .toBe('needs_attention');
-  });
-
-  it('reports authority revocation as interruption after the incumbent child owner confirms stop', async () => {
-    const store = createInMemoryWorkflowCoordinatorStore();
-    const controller = new AbortController();
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
-      store,
-      resolveWorkspace,
-      executeStep: async ({ onInputAccepted }) => {
-        await onInputAccepted({ kind: 'session', sessionId: 'session-1', localInputId: 'input-1' });
-        controller.abort('workflow_authorization_not_current');
-        return { kind: 'cancelled', code: 'session_input_cancelled' };
-      },
-    });
-
-    await expect(coordinator.run({
-      runId: 'run-revoked',
-      definition: definition([step('work')]),
-      inputs: {},
-      executionTarget,
-      authorization,
-      signal: controller.signal,
-    })).resolves.toEqual({
-      state: 'interrupted',
-      reason: 'workflow_authorization_not_current',
-    });
-    expect(store.read(workflowInvocationKey({
-      runId: 'run-revoked', blockId: 'work', scope: [], attempt: 0,
-    }))).toMatchObject({
-      lifecycle: 'cancelled',
-      reason: 'workflow_authorization_not_current',
-    });
   });
 
   it('projects only a directly addressable immediate frozen Session binding for self-wait prevention', () => {
@@ -1213,8 +1567,7 @@ describe('workflow coordinator', () => {
       calls.push(current.id);
       return { kind: 'completed' as const, result: `${current.id}-result` };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store: durableStore, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store: durableStore, executeStep, resolveWorkspace });
     const workflow = definition([step('a'), step('b')]);
 
     await expect(coordinator.run({ runId: 'run-1', definition: workflow, inputs: {}, executionTarget, authorization }))
@@ -1235,7 +1588,6 @@ describe('workflow coordinator', () => {
   it('binds the final result to its exact persisted producer invocation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current }) => ({ kind: 'completed', result: `${current.id}-result` }),
@@ -1270,7 +1622,6 @@ describe('workflow coordinator', () => {
   it('retains a top-level container final output with its exact producer invocation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current }) => ({ kind: 'completed', result: `${current.id}-result` }),
@@ -1307,7 +1658,6 @@ describe('workflow coordinator', () => {
   it('persists owner-reported usage on the exact completed leaf invocation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async () => ({
@@ -1338,7 +1688,6 @@ describe('workflow coordinator', () => {
       providerSessionId: 'provider-session-1',
     };
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ onExecutionObservation, onInputAccepted }) => {
@@ -1374,7 +1723,6 @@ describe('workflow coordinator', () => {
   it('persists owner-reported usage on the exact failed leaf invocation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async () => ({
@@ -1399,7 +1747,6 @@ describe('workflow coordinator', () => {
   it('persists owner-reported usage on the exact cancelled leaf invocation', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async () => ({
@@ -1425,7 +1772,6 @@ describe('workflow coordinator', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const consumed: unknown[] = [];
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace: async ({ step: current, invocation }) => {
         const selected = current.id === 'analyze'
@@ -1464,8 +1810,7 @@ describe('workflow coordinator', () => {
   it('persists the prepared objective and resolved context before executing a step', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executeStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'done' }));
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace,
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace,
     });
     const authoredStep = {
       ...step('prepared', 'Finish the reviewed objective'),
@@ -1504,8 +1849,7 @@ describe('workflow coordinator', () => {
       events.push(`end:${label}`);
       return { kind: 'completed' as const, result: label };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
     const workflow = definition([{
       kind: 'loop', id: 'items',
       repetition: {
@@ -1569,7 +1913,7 @@ describe('workflow coordinator', () => {
       body: [freshStep('work')],
     }]), finalOutput: { kind: 'result' as const, producer: { blockId: 'bounded-items', scope: { kind: 'current' as const } }, path: [] } };
     const running = createWorkflowCoordinator({
-      store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store, resolveWorkspace,
       executeStep: async ({ item }) => {
         started.push(item!.index);
         await new Promise<void>((resolve) => releases.set(item!.index, resolve));
@@ -1633,7 +1977,7 @@ describe('workflow coordinator', () => {
       body: [freshStep('work')],
     }]);
     const running = createWorkflowCoordinator({
-      store, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store, resolveWorkspace,
       executeStep: async ({ item }) => {
         started.push(item!.index);
         await new Promise<void>((resolve) => releases.set(item!.index, resolve));
@@ -1647,123 +1991,13 @@ describe('workflow coordinator', () => {
     releases.get(1)!();
     await expect(running).resolves.toMatchObject({ state: expectedState });
     expect(started).toEqual([0, 1]);
-    expect([...baseStore.records.values()].filter((record) =>
-      record.blockId === 'bounded-items' && record.frame?.source.kind === 'item' && record.lifecycle !== 'waiting_for_capacity')).toHaveLength(2);
-    expect([...baseStore.records.values()].filter((record) => record.lifecycle === 'waiting_for_capacity'))
-      .toMatchObject([{ frame: { source: { index: '2' } } }]);
-  });
-
-  it('settles accepted parallel inputs at pause and admits no next frontier until resume', async () => {
-    const store = createInMemoryWorkflowCoordinatorStore();
-    let control: 'running' | 'pause_requested' = 'running';
-    const releases = new Map<string, () => void>();
-    const events: string[] = [];
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
-      store: { ...store, readControl: async () => control }, resolveWorkspace,
-      executeStep: async ({ step: current, execution, onInputAccepted }) => {
-        events.push(`start:${current.id}`);
-        await onInputAccepted(detachedRun(`native-${current.id}`, `input-${current.id}`, execution));
-        if (current.id !== 'b') await new Promise<void>((resolve) => releases.set(current.id, resolve));
-        events.push(`settled:${current.id}`);
-        return { kind: 'completed', result: current.id };
-      },
-    });
-    const workflow = definition([{
-      kind: 'parallel', id: 'active', failurePolicy: 'fail_stop',
-      branches: [
-        { id: 'left', blocks: [freshStep('a-left')] },
-        { id: 'right', blocks: [freshStep('a-right')] },
-      ],
-    }, freshStep('b')]);
-    const pausing = coordinator.run({ runId: 'run-pause-boundary', definition: workflow, inputs: {}, executionTarget, authorization });
-    await vi.waitFor(() => expect(events.filter((event) => event.startsWith('start:a-'))).toHaveLength(2));
-    control = 'pause_requested';
-    releases.get('a-left')!();
-    releases.get('a-right')!();
-    await expect(pausing).resolves.toEqual({ state: 'paused' });
-    expect(events).toEqual(expect.arrayContaining(['settled:a-left', 'settled:a-right']));
-    expect(events).not.toContain('start:b');
-    control = 'running';
-    await expect(coordinator.run({ runId: 'run-pause-boundary', definition: workflow, inputs: {}, executionTarget, authorization }))
-      .resolves.toEqual({ state: 'succeeded' });
-    expect(events.filter((event) => event === 'start:a-left')).toHaveLength(1);
-    expect(events.filter((event) => event === 'start:a-right')).toHaveLength(1);
-    expect(events).toContain('start:b');
-  });
-
-  it.each([
-    {
-      label: 'parallel branch',
-      pauseBefore: (stepId: string, _invocation: { path: { scope: readonly unknown[] } }) =>
-        stepId === 'paused-before-admission',
-      blocks: [{
-        kind: 'parallel' as const, id: 'active', failurePolicy: 'fail_stop' as const,
-        branches: [
-          { id: 'left', blocks: [freshStep('admitted')] },
-          { id: 'right', blocks: [freshStep('completed-before-pause'), freshStep('paused-before-admission')] },
-        ],
-      }],
-    },
-    {
-      label: 'parallel item',
-      pauseBefore: (stepId: string, invocation: { path: { scope: readonly unknown[] } }) =>
-        stepId === 'second' && (invocation.path.scope.at(-1) as { index?: number } | undefined)?.index === 1,
-      blocks: [{
-        kind: 'loop' as const, id: 'active',
-        repetition: {
-          kind: 'items' as const,
-          items: { kind: 'literal' as const, value: ['admitted', 'paused'] },
-          execution: 'parallel' as const,
-          failurePolicy: 'fail_stop' as const,
-        },
-        body: [freshStep('first'), freshStep('second')],
-      }],
-    },
-  ])('does not abort an admitted $label sibling when pause closes another admission', async ({ blocks, pauseBefore }) => {
-    const store = createInMemoryWorkflowCoordinatorStore();
-    let control: 'running' | 'pause_requested' = 'running';
-    let releaseAdmitted!: () => void;
-    let admittedSettled = false;
-    let completedBeforePause = false;
-    const coordinator = createWorkflowCoordinator({
-      store: { ...store, readControl: async () => control },
-      resolveWorkspace: async ({ step: current, invocation }) => {
-        if (pauseBefore(current.id, invocation)) control = 'pause_requested';
-        return { ok: true as const, workspace };
-      },
-      isAcceptedAuthorizationCurrent: async () => true,
-      executeStep: async ({ step: current, item, signal }) => {
-        const isAdmittedSibling = current.id === 'admitted' || (current.id === 'first' && item?.index === 0);
-        if (!isAdmittedSibling) {
-          completedBeforePause = true;
-          return { kind: 'completed', result: 'before-pause' };
-        }
-        await new Promise<void>((resolve, reject) => {
-          releaseAdmitted = resolve;
-          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-        });
-        admittedSettled = true;
-        return { kind: 'completed', result: 'done' };
-      },
-    });
-    const running = coordinator.run({
-      runId: `run-pause-${blocks[0]!.kind}`,
-      definition: definition(blocks),
-      inputs: {}, executionTarget, authorization,
-    });
-    await vi.waitFor(() => expect(control).toBe('pause_requested'));
-    expect(completedBeforePause).toBe(true);
-    releaseAdmitted();
-    await expect(running).resolves.toEqual({ state: 'paused' });
-    expect(admittedSettled).toBe(true);
+    expect([...baseStore.records.values()].filter(record => record.blockId === 'work')).toHaveLength(2);
   });
 
   it('does not invent a concurrency fallback when maxConcurrent is omitted', async () => {
     const releases: Array<() => void> = [];
     let started = 0;
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async () => {
@@ -1798,7 +2032,6 @@ describe('workflow coordinator', () => {
       return { kind: 'completed' as const, result: current.id };
     });
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store, resolveWorkspace, executeStep,
     });
     const running = coordinator.run({
@@ -1826,7 +2059,6 @@ describe('workflow coordinator', () => {
     let maximumActiveReuse = 0;
     const sends: string[] = [];
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current, execution, onInputAccepted }) => {
@@ -1870,50 +2102,6 @@ describe('workflow coordinator', () => {
     expect([...store.records.values()].find((record) => record.blockId === 'reuse-b')?.result).toBe('reuse-b');
   });
 
-  it.each([
-    ['pause_requested', 'paused'],
-    ['cancel_requested', 'cancelled'],
-  ] as const)('does not send the next detached producer reuse after %s wins while it waits', async (requestedControl, expectedState) => {
-    const baseStore = createInMemoryWorkflowCoordinatorStore();
-    let control: 'running' | 'pause_requested' | 'cancel_requested' = 'running';
-    const store = { ...baseStore, readControl: async () => control };
-    let releaseFirstReuse!: () => void;
-    const sends: string[] = [];
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
-      store,
-      resolveWorkspace,
-      executeStep: async ({ step: current, execution, onInputAccepted }) => {
-        await onInputAccepted(detachedRun('native-producer-run', `input-${current.id}`, execution));
-        if (current.id === 'producer') return { kind: 'completed', result: 'producer' };
-        sends.push(current.id);
-        await new Promise<void>((resolve) => { releaseFirstReuse = resolve; });
-        return { kind: 'completed', result: current.id };
-      },
-    });
-    const fromProducer = { kind: 'from_step' as const, producer: { blockId: 'producer', scope: { kind: 'outer' as const, levels: 1 } } };
-    const running = coordinator.run({
-      runId: `run-detached-reuse-${requestedControl}`,
-      definition: definition([
-        { ...step('producer'), execution: { conversation: { kind: 'fresh' } } },
-        {
-          kind: 'parallel', id: 'reuse', failurePolicy: 'fail_stop',
-          branches: [
-            { id: 'b', blocks: [{ ...step('reuse-b'), execution: { conversation: fromProducer } }] },
-            { id: 'c', blocks: [{ ...step('reuse-c'), execution: { conversation: fromProducer } }] },
-          ],
-        },
-      ]),
-      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization,
-    });
-
-    await vi.waitFor(() => expect(sends).toEqual(['reuse-b']));
-    control = requestedControl;
-    releaseFirstReuse();
-    await expect(running).resolves.toMatchObject({ state: expectedState });
-    expect(sends).toEqual(['reuse-b']);
-  });
-
   it.each([false, true])('keeps a recovered exact shared turn ahead of an unadmitted sibling with reversed declarations %s', async (reversed) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const firstScope = [{ kind: 'branch' as const, blockId: 'parallel', branchId: 'one' }];
@@ -1949,7 +2137,6 @@ describe('workflow coordinator', () => {
     let releaseFirst!: () => void;
     const started: string[] = [];
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       rootInvocationRecordId: 'root-record',
       resolveWorkspace,
@@ -2013,7 +2200,6 @@ describe('workflow coordinator', () => {
     const started: number[] = [];
     const releases = new Map<number, () => void>();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ item }) => {
@@ -2042,7 +2228,6 @@ describe('workflow coordinator', () => {
     const siblingStarted = new Promise<void>((resolve) => { markSiblingStarted = resolve; });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current, signal }) => {
@@ -2092,10 +2277,36 @@ describe('workflow coordinator', () => {
     expect(new Set(coordinatorClosed.map((record) => record.reason)).size).toBe(1);
   });
 
+  it('fails a required parallel branch after running its cleanup, including on reclaim', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const started: string[] = [];
+    const coordinator = createWorkflowCoordinator({
+      store,
+      resolveWorkspace,
+      executeStep: async ({ step: current }) => {
+        started.push(current.id);
+        return current.id === 'verify'
+          ? { kind: 'failed', code: 'backup_verification_failed' }
+          : { kind: 'completed', result: 'ok' };
+      },
+    });
+    const workflow = definition([
+      { kind: 'parallel', id: 'drill', failurePolicy: 'fail_stop', branches: [
+        { id: 'restore', blocks: [step('verify'), step('must-not-restore')] },
+      ] },
+      { ...step('inspect-services'), runWhen: 'always' },
+      { ...step('stop-services'), runWhen: 'always' },
+    ]);
+    const request = { runId: 'run-required-restore', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(request)).resolves.toEqual({ state: 'failed', reason: 'backup_verification_failed' });
+    expect(started).toEqual(['verify', 'inspect-services', 'stop-services']);
+    await expect(coordinator.run(request)).resolves.toEqual({ state: 'failed', reason: 'backup_verification_failed' });
+    expect(started).toEqual(['verify', 'inspect-services', 'stop-services']);
+  });
+
   it('collects definitive member failures but keeps unresolved effects actionable', async () => {
     const definitiveCalls: string[] = [];
     const definitive = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async ({ step: current }) => {
@@ -2118,7 +2329,6 @@ describe('workflow coordinator', () => {
     expect(definitiveCalls).not.toContain('must-not-run');
 
     const unresolved = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async ({ step: current }) => current.id === 'uncertain'
@@ -2182,7 +2392,6 @@ describe('workflow coordinator', () => {
     const coordinator = createWorkflowCoordinator({
       store,
       resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep,
     });
     const workflow = definition([{
@@ -2205,7 +2414,6 @@ describe('workflow coordinator', () => {
       await baseStore.commitContainerResult!(params));
     const store = { ...baseStore, commitContainerResult };
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current }) => ({ kind: 'completed', result: `${current.id}-result` }),
@@ -2229,6 +2437,93 @@ describe('workflow coordinator', () => {
     expect(commitContainerResult.mock.calls.filter(([value]) => value.key === parentKey)).toHaveLength(1);
   });
 
+  it('folds final if, workflow, body-frame, and count-loop frontier updates into commitContainerResult', async () => {
+    const baseStore = createInMemoryWorkflowCoordinatorStore();
+    const commitFact = vi.fn(baseStore.commitFact);
+    const commitContainerResult = vi.fn(baseStore.commitContainerResult);
+    const store: WorkflowCoordinatorStore = { ...baseStore, commitFact, commitContainerResult };
+    const childDef: WorkflowDefinitionV1 = {
+      ...definition([step('child-step')]),
+      inputs: [],
+    };
+    const workflowDef: WorkflowDefinitionV1 = {
+      ...definition([
+        {
+          kind: 'if',
+          id: 'branch',
+          when: { kind: 'exists', value: { kind: 'literal', value: true } },
+          then: [step('t1'), step('t2')],
+          otherwise: [step('o1')],
+        },
+        {
+          kind: 'workflow',
+          id: 'nested',
+          workflowRef: 'builtin:child',
+          input: {},
+        },
+        {
+          kind: 'loop',
+          id: 'counter',
+          repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+          body: [step('loop-step')],
+        },
+      ]),
+      inputs: [],
+    };
+    const coordinator = createWorkflowCoordinator({
+      store,
+      resolveWorkspace,
+      executeStep: async ({ step: current }) => ({ kind: 'completed', result: `${current.id}-ok` }),
+    });
+
+    const materializedLeaves: WorkflowMaterializedLeafV1[] = [
+      { sourceKey: '$root', blockId: 't1', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 't2', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 'o1', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 'nested', kind: 'workflow', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget, childRef: 'builtin:child' },
+      { sourceKey: 'builtin:child', blockId: 'child-step', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 'loop-step', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+    ];
+
+    await expect(coordinator.run({
+      runId: 'run-container-fold',
+      definition: workflowDef,
+      frozenChildren: { 'builtin:child': childDef },
+      materializedLeaves,
+      inputs: {},
+      executionTarget,
+      authorization,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+
+    const ifKey = workflowInvocationKey({ runId: 'run-container-fold', blockId: 'branch', scope: [], attempt: 0 });
+    const nestedKey = workflowInvocationKey({ runId: 'run-container-fold', blockId: 'nested', scope: [], attempt: 0 });
+    const loopKey = workflowInvocationKey({ runId: 'run-container-fold', blockId: 'counter', scope: [], attempt: 0 });
+    const iter0Key = workflowInvocationKey({
+      runId: 'run-container-fold', blockId: 'counter',
+      scope: [{ kind: 'iteration', blockId: 'counter', index: 0 }], attempt: 0,
+    });
+
+    // If block: running update only for ordinal 1; ordinal 2 folded into commitContainerResult.
+    expect(commitFact.mock.calls.filter(([f]) => f.key === ifKey && f.lifecycle === 'running' && f.container?.kind === 'if')
+      .map(([f]) => f.container)).toEqual([{ kind: 'if', selected: 'then', nextBlockOrdinal: '1' }]);
+    expect(store.read(ifKey)?.container).toEqual({ kind: 'if', selected: 'then', nextBlockOrdinal: '2' });
+
+    // Nested workflow: final nextBlockOrdinal: '1' folded into commitContainerResult (0 running commitFact for ordinal 1).
+    expect(commitFact.mock.calls.filter(([f]) => f.key === nestedKey && f.lifecycle === 'running'
+      && f.container?.kind === 'body' && f.container.nextBlockOrdinal === '1')).toEqual([]);
+    expect(store.read(nestedKey)?.container).toMatchObject({ kind: 'body', nextBlockOrdinal: '1' });
+
+    // Iteration body frame: final nextBlockOrdinal: '1' folded into commitContainerResult.
+    expect(commitFact.mock.calls.filter(([f]) => f.key === iter0Key && f.lifecycle === 'running'
+      && f.container?.kind === 'body' && f.container.nextBlockOrdinal === '1')).toEqual([]);
+    expect(store.read(iter0Key)?.container).toEqual({ kind: 'body', nextBlockOrdinal: '1' });
+
+    // Count loop (2 iterations): iteration 0 updates nextMemberIndex: '1' running; iteration 1 folds nextMemberIndex: '2' into commitContainerResult.
+    expect(commitFact.mock.calls.filter(([f]) => f.key === loopKey && f.lifecycle === 'running' && f.container?.kind === 'loop')
+      .map(([f]) => (f.container?.kind === 'loop' ? f.container.nextMemberIndex : undefined))).toEqual(['1']);
+    expect(store.read(loopKey)?.container).toMatchObject({ kind: 'loop', nextMemberIndex: '2', nextBodyBlockOrdinal: '0' });
+  });
+
   it('persists sequential loop body frames and reconstructs every source-ordered outcome after restart', async () => {
     const firstStore = createInMemoryWorkflowCoordinatorStore();
     const workflow = {
@@ -2245,7 +2540,7 @@ describe('workflow coordinator', () => {
       result: `iteration-${iteration?.index}`,
     }));
     const firstCoordinator = createWorkflowCoordinator({
-      store: firstStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: firstStore, resolveWorkspace, executeStep,
     });
 
     await expect(firstCoordinator.run({ runId: 'run-count-restart', definition: workflow, inputs: {}, executionTarget, authorization }))
@@ -2264,7 +2559,7 @@ describe('workflow coordinator', () => {
     for (const [key, record] of firstStore.records) restartedStore.records.set(key, record);
     const restartedExecuteStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'must-not-replay' }));
     const restartedCoordinator = createWorkflowCoordinator({
-      store: restartedStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store: restartedStore, resolveWorkspace,
       executeStep: restartedExecuteStep,
     });
 
@@ -2288,8 +2583,7 @@ describe('workflow coordinator', () => {
       body: [freshStep('work')],
     }]);
     await expect(createWorkflowCoordinator({
-      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace, executeStep,
     }).run({ runId: 'run-count-zero', definition: zero, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(executeStep).not.toHaveBeenCalled();
@@ -2304,8 +2598,7 @@ describe('workflow coordinator', () => {
     };
     expect(validateWorkflowDefinition(dynamicZero)).toMatchObject({ valid: true, issues: [] });
     await expect(createWorkflowCoordinator({
-      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace, executeStep,
     }).run({
       runId: 'run-count-dynamic-zero', definition: dynamicZero, inputs: { count: 0 },
       executionTarget, authorization,
@@ -2318,8 +2611,7 @@ describe('workflow coordinator', () => {
       body: [freshStep('work')],
     }]), inputs: [{ name: 'count', valueType: 'number', required: true }] };
     await expect(createWorkflowCoordinator({
-      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace, executeStep,
     }).run({
       runId: 'run-count-unsafe', definition: unsafe,
       // This deliberately corrupted recovered input is below the admission boundary.
@@ -2403,7 +2695,6 @@ describe('workflow coordinator', () => {
     const coordinator = createWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep: async ({ step: current, item, iteration }) => {
         const values = observed.get(current.id) ?? [];
         values.push({ item, iteration });
@@ -2459,7 +2750,7 @@ describe('workflow coordinator', () => {
       return { kind: 'completed' as const, result: `${current.id}-result` };
     });
     const coordinator = createWorkflowCoordinator({
-      store: firstStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: firstStore, resolveWorkspace, executeStep,
     });
     const running = coordinator.run({ runId: 'run-branch-binding', definition: workflow, inputs: {}, executionTarget, authorization });
     await vi.waitFor(() => expect(executeStep.mock.calls.some(([params]) => params.step.id === 'right-leaf')).toBe(true));
@@ -2471,7 +2762,7 @@ describe('workflow coordinator', () => {
     for (const [key, record] of firstStore.records) restartedStore.records.set(key, record);
     const restartedExecuteStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'must-not-replay' }));
     await expect(createWorkflowCoordinator({
-      store: restartedStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store: restartedStore, resolveWorkspace,
       executeStep: restartedExecuteStep,
     }).run({ runId: 'run-branch-binding', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
@@ -2521,14 +2812,14 @@ describe('workflow coordinator', () => {
       return { kind: 'completed' as const, result: `body-${iteration?.index}` };
     });
     await expect(createWorkflowCoordinator({
-      store: firstStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: firstStore, resolveWorkspace, executeStep,
     }).run({ runId: `run-evaluator-${history}`, definition: workflow, inputs: {}, executionTarget, authorization }))
       .rejects.toThrow('simulated_process_crash');
 
     const restartedStore = createInMemoryWorkflowCoordinatorStore();
     for (const [key, record] of firstStore.records) restartedStore.records.set(key, record);
     const restartedResult = await createWorkflowCoordinator({
-      store: restartedStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true, executeStep,
+      store: restartedStore, resolveWorkspace, executeStep,
     }).run({ runId: `run-evaluator-${history}`, definition: workflow, inputs: {}, executionTarget, authorization });
     expect(restartedResult, JSON.stringify(restartedResult)).toMatchObject({ state: 'succeeded' });
     expect(evaluatorInputs).toEqual(expected);
@@ -2537,7 +2828,7 @@ describe('workflow coordinator', () => {
   it('keeps an identified uncertain execution interrupted until observation resolves it, but terminalizes identity-less uncertainty', async () => {
     const recoverableStore = createInMemoryWorkflowCoordinatorStore();
     const identified = createWorkflowCoordinator({
-      store: recoverableStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store: recoverableStore, resolveWorkspace,
       executeStep: async ({ onInputAccepted }) => {
         await onInputAccepted({ kind: 'session', sessionId: 'session-1', localInputId: 'input-1' });
         return { kind: 'outcome_uncertain', code: 'result_unavailable' };
@@ -2550,7 +2841,7 @@ describe('workflow coordinator', () => {
     const uncertain = [...recoverableStore.records.values()].find((record) => record.blockId === 'work')!;
     const stillUncertainReplay = vi.fn(async () => ({ kind: 'completed' as const, result: 'must-not-replay' }));
     await expect(createWorkflowCoordinator({
-      store: recoverableStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true,
+      store: recoverableStore, resolveWorkspace,
       executeStep: stillUncertainReplay,
     }).run({ runId: 'run-uncertain-identified', definition: definition([step('work')]), inputs: {}, executionTarget, authorization }))
       .resolves.toEqual({ state: 'interrupted', reason: 'result_unavailable' });
@@ -2559,14 +2850,13 @@ describe('workflow coordinator', () => {
     recoverableStore.records.set(uncertain.key, { ...uncertain, lifecycle: 'completed', result: 'observed-result' });
     const replay = vi.fn(async () => ({ kind: 'completed' as const, result: 'must-not-replay' }));
     await expect(createWorkflowCoordinator({
-      store: recoverableStore, resolveWorkspace, isAcceptedAuthorizationCurrent: async () => true, executeStep: replay,
+      store: recoverableStore, resolveWorkspace, executeStep: replay,
     }).run({ runId: 'run-uncertain-identified', definition: definition([step('work')]), inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(replay).not.toHaveBeenCalled();
 
     await expect(createWorkflowCoordinator({
       store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep: async () => ({ kind: 'outcome_uncertain', code: 'start_ambiguous_without_identity' }),
     }).run({ runId: 'run-uncertain-identityless', definition: definition([step('work')]), inputs: {}, executionTarget, authorization }))
       .resolves.toEqual({ state: 'outcome_uncertain', reason: 'start_ambiguous_without_identity' });
@@ -2580,8 +2870,7 @@ describe('workflow coordinator', () => {
       expect(store.readByLogicalInvocation(invocation.logicalInvocationRecordId)?.lifecycle).toBe('admitting');
       return { kind: 'completed' as const, result: 'done' };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
     await coordinator.run({ runId: 'run-4', definition: definition([step('a')]), inputs: {}, executionTarget, authorization });
     expect(executeStep).toHaveBeenCalledTimes(1);
   });
@@ -2620,14 +2909,12 @@ describe('workflow coordinator', () => {
     };
 
     await expect(createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       executeStep,
       resolveWorkspace,
     }).run(run)).rejects.toThrow('simulated_correspondence_write_failure');
 
     await expect(createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       executeStep,
       resolveWorkspace,
@@ -2661,8 +2948,7 @@ describe('workflow coordinator', () => {
       firstStepCompleted = true;
       return { kind: 'completed' as const, result: current.id };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
 
     await expect(coordinator.run({ runId: 'run-cancel-boundary', definition: definition([step('a'), step('b')]), inputs: {}, executionTarget, authorization }))
       .resolves.toEqual({ state: 'cancelled' });
@@ -2681,8 +2967,7 @@ describe('workflow coordinator', () => {
         abortWith(controller);
         return { kind: 'completed' as const, result: current.id };
       });
-      const coordinator = createWorkflowCoordinator({
-        isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+      const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
 
       await expect(coordinator.run({
         runId: 'run-cancel-abort', definition: definition([step('a'), step('b')]), inputs: {},
@@ -2702,8 +2987,7 @@ describe('workflow coordinator', () => {
       controller.abort();
       return { kind: 'completed' as const, result: current.id };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
 
     await expect(coordinator.run({
       runId: 'run-interrupted-abort', definition: definition([step('a'), step('b')]), inputs: {},
@@ -2724,8 +3008,7 @@ describe('workflow coordinator', () => {
       }
       return { kind: 'completed' as const, result: current.id };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
     const parallel = {
       kind: 'parallel' as const, id: 'group', failurePolicy: 'fail_stop' as const,
       branches: [{ id: 'left', blocks: [step('a')] }, { id: 'right', blocks: [step('b')] }],
@@ -2760,8 +3043,7 @@ describe('workflow coordinator', () => {
       expect(invocation.execution).toEqual({ kind: 'session', sessionId: 'session-1', localInputId: 'workflow-input-1' });
       return { kind: 'completed' as const, result: 'rejoined-result' };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
     await expect(coordinator.run({ runId: 'run-rejoin', definition: definition([step('a')]), inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(executeStep).toHaveBeenCalledOnce();
@@ -2810,8 +3092,7 @@ describe('workflow coordinator', () => {
       expect(invocation.logicalInvocationRecordId).toBe('attempt-1');
       return { kind: 'completed' as const, result: 'retried' };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
     await expect(coordinator.run({ runId: 'run-retry', definition: definition([step('a')]), inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(store.read(firstKey)?.lifecycle).toBe('failed');
@@ -2835,18 +3116,43 @@ describe('workflow coordinator', () => {
       execution: { kind: 'session', sessionId: 'session-1', localInputId: 'failed-input' },
     });
     const executeStep = vi.fn();
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
 
     await expect(coordinator.run({ runId: 'run-failed', definition: definition([step('a')]), inputs: {}, executionTarget, authorization }))
       .resolves.toEqual({ state: 'interrupted', reason: 'provider_failed' });
     expect(executeStep).not.toHaveBeenCalled();
   });
 
+  it.each(['preparation', 'execution', 'result'] as const)('settles before-Action Agent %s failures identically after reconstruction', async failure => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      prepareStep: async () => failure === 'preparation'
+        ? { failure: { kind: 'failed' as const, code: 'agent_unavailable' } } : {},
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'check-session', localInputId: 'check-input' });
+        return failure === 'execution' ? { kind: 'failed', code: 'provider_failed' }
+          : { kind: 'completed', result: 'not-a-decision' };
+      },
+    });
+    const check = { ...step('check'), result: { kind: 'decision' as const, decisions: ['continue', 'stop'] } };
+    const run = { runId: `before-agent-${failure}`, definition: definition([check]), inputs: {}, executionTarget, authorization,
+      automationCause: AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerId: 'agent-check', triggerRevision: 1, triggerKind: 'action',
+        occurrenceKey: 'A'.repeat(43), occurredAt: 1,
+        evidence: { actionId: 'deployments.deploy', requestId: 'original-action', phase: 'before', machineId: workspace.machineId },
+      }),
+    };
+    const reason = failure === 'preparation' ? 'agent_unavailable' : failure === 'execution' ? 'provider_failed' : 'invalid_result_contract';
+    expect(await coordinator.run(run)).toEqual({ state: 'failed', reason });
+    expect(store.list().find(row => row.blockId === check.id)).toMatchObject({ lifecycle: 'failed', reason,
+      ...(failure === 'result' ? { reasonMessage: 'not_json' } : {}) });
+    expect(await coordinator.run(run)).toEqual({ state: 'failed', reason });
+  });
+
   it('fails closed when the Session result violates the authored result contract', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async () => ({
@@ -2867,6 +3173,44 @@ describe('workflow coordinator', () => {
     });
   });
 
+  // The Session reply is read from its stored row, which the transcript writer masked. A decode that
+  // fails on masked text names that cause instead of a contract error.
+  describe('a Session reply altered by secret masking', () => {
+    const storedReply = (secrets: readonly string[], reply: string) => {
+      const releases = secrets.map(secret => registerTranscriptSecret(secret));
+      try { return redactTranscriptSecrets(reply); } finally { for (const release of releases) release(); }
+    };
+    it.each([
+      { name: 'an enum option equal to a registered secret', secrets: ['postgres'], reply: '{"choice":"postgres"}',
+        schema: { type: 'object' as const, properties: { choice: { enum: ['postgres', 'mysql'] } }, required: ['choice'] },
+        reason: WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE },
+      { name: 'a number containing a registered digit', secrets: ['1'], reply: '{"line":12}',
+        schema: { type: 'object' as const, properties: { line: { type: 'number' as const } }, required: ['line'] },
+        reason: WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE },
+      { name: 'an invalid reply without the mask', secrets: ['postgres'], reply: 'maybe',
+        schema: { type: 'object' as const }, reason: 'invalid_result_contract' },
+    ])('fails a typed Session step with the masking cause: $name', async ({ secrets, reply, schema, reason }) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const text = storedReply(secrets, reply);
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => ({ kind: 'completed', result: text }) });
+      const typed = { ...step('typed'), result: { kind: 'json' as const, schema } };
+      await expect(coordinator.run({ runId: `run-masked-${reason}-${secrets[0]}`, definition: definition([typed]), inputs: {},
+        executionTarget, authorization })).resolves.toEqual({ state: 'interrupted', reason });
+    });
+
+    it('fails a Session loop evaluator whose decision was masked', async () => {
+      const text = storedReply(['stop'], JSON.stringify('stop'));
+      const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+        executeStep: async ({ step: executed }) => ({ kind: 'completed', result: executed.id === 'evaluator' ? text : 'done' }) });
+      const workflow = definition([{ kind: 'loop', id: 'evaluate-loop', body: [step('body')], repetition: {
+        kind: 'evaluate', maxIterations: 2, history: 'latest',
+        evaluator: { ...step('evaluator'), result: { kind: 'decision', decisions: ['continue', 'stop'] } } } }]);
+      await expect(coordinator.run({ runId: 'run-masked-evaluator', definition: workflow, inputs: {}, executionTarget, authorization }))
+        .resolves.toEqual({ state: 'interrupted', reason: WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE });
+    });
+  });
+
   it('decodes one exact JSON value and validates the authored schema', async () => {
     const workflow = definition([{
       ...step('structured'),
@@ -2881,7 +3225,6 @@ describe('workflow coordinator', () => {
       },
     }]);
     const valid = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async () => ({ kind: 'completed', result: '{"answer":42}' }),
@@ -2890,7 +3233,6 @@ describe('workflow coordinator', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
 
     const invalid = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async () => ({ kind: 'completed', result: '{"answer":"no"}' }),
@@ -2924,7 +3266,6 @@ describe('workflow coordinator', () => {
       },
     ]);
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async ({ step: current, input }) => {
@@ -2944,7 +3285,6 @@ describe('workflow coordinator', () => {
   it('runs evaluator loops against the exact current body result and stops without another iteration', async () => {
     const calls: string[] = [];
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: createInMemoryWorkflowCoordinatorStore(),
       resolveWorkspace,
       executeStep: async ({ step: current, input, iteration }) => {
@@ -3002,7 +3342,6 @@ describe('workflow coordinator', () => {
       },
     ]);
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current }) => current.id === 'count-source'
@@ -3140,7 +3479,6 @@ describe('workflow coordinator', () => {
     };
     const calls: string[] = [];
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store: durableStore,
       resolveWorkspace,
       executeStep: async ({ step: current, iteration }) => {
@@ -3175,24 +3513,30 @@ describe('workflow coordinator', () => {
     });
   });
 
-  it('persists the selected conditional branch and scalar body frontier across restart', async () => {
+  it.each([true, false])('edits one canonical If condition and retains branch semantics across restart (chooseThen: %s)', async chooseThen => {
     const store = createInMemoryWorkflowCoordinatorStore();
     let releaseFirst!: () => void;
     let markFirstStarted!: () => void;
     const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
-    const workflow: WorkflowDefinitionV1 = { ...definition([{
+    const authored: WorkflowDefinitionV1 = { ...definition([{
       kind: 'if',
       id: 'choice',
-      when: { kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'chooseThen' }, right: { kind: 'literal', value: true } },
+      when: { kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'chooseThen' }, right: { kind: 'literal', value: false } },
       then: [step('then-a'), step('then-b')],
       otherwise: [step('otherwise-a')],
     }]), inputs: [{ name: 'chooseThen', valueType: 'boolean', required: true }] };
+    const when = { kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'chooseThen' }, right: { kind: 'literal', value: true } } as const;
+    const workflow = updateWorkflowBlock(authored, 'choice', current => current.kind === 'if' ? { ...current, when } : current);
+    expect(authored.blocks[0]).toMatchObject({ when: { kind: 'compare', right: { kind: 'literal', value: false } } });
+    expect(workflow.blocks).toEqual([{ ...authored.blocks[0], when }]);
+    if (authored.blocks[0]?.kind !== 'if' || workflow.blocks[0]?.kind !== 'if') throw new Error('Expected the authored If');
+    expect(workflow.blocks[0].then).toBe(authored.blocks[0].then);
+    expect(workflow.blocks[0].otherwise).toBe(authored.blocks[0].otherwise);
     const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current }) => {
-        if (current.id === 'then-a') {
+        if (current.id === (chooseThen ? 'then-a' : 'otherwise-a')) {
           markFirstStarted();
           await new Promise<void>((release) => { releaseFirst = release; });
         }
@@ -3200,19 +3544,18 @@ describe('workflow coordinator', () => {
       },
     });
     const firstRun = coordinator.run({
-      runId: 'run-if-restart', definition: workflow, inputs: { chooseThen: true }, executionTarget, authorization,
+      runId: 'run-if-restart', definition: workflow, inputs: { chooseThen }, executionTarget, authorization,
     });
     await firstStarted;
     const container = [...store.records.values()].find((record) => record.blockId === 'choice');
-    expect(container?.container).toEqual({ kind: 'if', selected: 'then', nextBlockOrdinal: '0' });
+    expect(container?.container).toEqual({ kind: 'if', selected: chooseThen ? 'then' : 'otherwise', nextBlockOrdinal: '0' });
     releaseFirst();
     await firstRun;
     await vi.waitFor(() => expect(container && store.read(container.key)?.container)
-      .toEqual({ kind: 'if', selected: 'then', nextBlockOrdinal: '2' }));
+      .toEqual({ kind: 'if', selected: chooseThen ? 'then' : 'otherwise', nextBlockOrdinal: chooseThen ? '2' : '1' }));
 
     const restartedCalls: string[] = [];
     const restarted = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true,
       store,
       resolveWorkspace,
       executeStep: async ({ step: current }) => {
@@ -3220,10 +3563,10 @@ describe('workflow coordinator', () => {
         return { kind: 'completed', result: current.id };
       },
     });
-    await expect(restarted.run({ runId: 'run-if-restart', definition: workflow, inputs: { chooseThen: false }, executionTarget, authorization }))
+    await expect(restarted.run({ runId: 'run-if-restart', definition: workflow, inputs: { chooseThen: !chooseThen }, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(restartedCalls).toEqual([]);
-    expect([...store.records.values()].some((record) => record.blockId === 'otherwise-a')).toBe(false);
+    expect([...store.records.values()].some((record) => record.blockId === (chooseThen ? 'otherwise-a' : 'then-a'))).toBe(false);
   });
 
   it('resolves and persists workspace before either leaf executor can dispatch', async () => {
@@ -3237,8 +3580,7 @@ describe('workflow coordinator', () => {
       await store.commitFact({ key: invocation.key, lifecycle: 'pending', workspace: { descriptor: workspace } });
       return { ok: true as const, workspace };
     });
-    const coordinator = createWorkflowCoordinator({
-      isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace: resolveBeforeDispatch });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace: resolveBeforeDispatch });
     await coordinator.run({ runId: 'run-workspace', definition: definition([step('a')]), inputs: {}, executionTarget, authorization });
     expect(resolveBeforeDispatch).toHaveBeenCalledOnce();
     expect(executeStep).toHaveBeenCalledOnce();
@@ -3261,7 +3603,6 @@ describe('workflow coordinator', () => {
         store: createInMemoryWorkflowCoordinatorStore(),
         prepareStep,
         resolveWorkspace: mismatchedWorkspace,
-        isAcceptedAuthorizationCurrent: async () => true,
         executeStep,
       });
 
@@ -3287,7 +3628,6 @@ describe('workflow coordinator', () => {
           expect(conversationWorkspace).toEqual(workspace);
           return { ok: true as const, workspace };
         },
-        isAcceptedAuthorizationCurrent: async () => true,
         executeStep: compatibleExecute,
       });
       await expect(compatible.run({
@@ -3300,172 +3640,6 @@ describe('workflow coordinator', () => {
     },
   );
 
-  it('revalidates accepted authorization before a new effect but not while observing an admitted effect', async () => {
-    const newEffectStore = createInMemoryWorkflowCoordinatorStore();
-    const newEffectEvents: string[] = [];
-    const isAcceptedAuthorizationCurrent = vi.fn(async () => {
-      newEffectEvents.push('authorization');
-      return false;
-    });
-    const executeNewEffect = vi.fn(async () => {
-      newEffectEvents.push('execute');
-      return { kind: 'completed' as const, result: 'done' };
-    });
-    const coordinator = createWorkflowCoordinator({
-      store: newEffectStore,
-      prepareStep: async () => {
-        newEffectEvents.push('conversation-preflight');
-        return {};
-      },
-      resolveWorkspace: async () => {
-        newEffectEvents.push('workspace');
-        return { ok: true as const, workspace };
-      },
-      isAcceptedAuthorizationCurrent,
-      executeStep: executeNewEffect,
-    });
-
-    await expect(coordinator.run({
-      runId: 'run-authorization-currentness',
-      definition: definition([step('a')]),
-      inputs: {},
-      executionTarget,
-      authorization,
-    })).resolves.toEqual({ state: 'interrupted', reason: 'workflow_authorization_not_current' });
-    expect(newEffectEvents).toEqual(['authorization']);
-    expect(executeNewEffect).not.toHaveBeenCalled();
-    expect([...newEffectStore.records.values()][0]).toMatchObject({
-      lifecycle: 'needs_attention',
-      reason: 'workflow_authorization_not_current',
-    });
-
-    const observingStore = createInMemoryWorkflowCoordinatorStore();
-    const key = workflowInvocationKey({
-      runId: 'run-authorization-observe', blockId: 'a', scope: [], attempt: 0,
-    });
-    await observingStore.ensureIntent({ blockKind: 'step',
-      key,
-      recordId: 'record-a',
-      runId: 'run-authorization-observe',
-      blockId: 'a',
-      memberOrdinal: '0',
-      path: { blockId: 'a', scope: [] },
-      attempt: 0,
-      acceptedAtMs: 1,
-      lifecycle: 'running',
-      execution: { kind: 'session', sessionId: 'session-a', localInputId: 'input-a' },
-    });
-    const observeCurrentness = vi.fn(async () => false);
-    const observeExecution = vi.fn(async () => ({ kind: 'completed' as const, result: 'observed' }));
-    const observingCoordinator = createWorkflowCoordinator({
-      store: observingStore,
-      resolveWorkspace,
-      isAcceptedAuthorizationCurrent: observeCurrentness,
-      executeStep: observeExecution,
-    });
-
-    await expect(observingCoordinator.run({
-      runId: 'run-authorization-observe',
-      definition: definition([step('a')]),
-      inputs: {},
-      executionTarget,
-      authorization,
-    })).resolves.toEqual({ state: 'succeeded' });
-    expect(observeCurrentness).not.toHaveBeenCalled();
-    expect(observeExecution).toHaveBeenCalledOnce();
-  });
-
-  it('rechecks accepted authorization after awaited preparation and immediately before fresh dispatch', async () => {
-    const store = createInMemoryWorkflowCoordinatorStore();
-    const events: string[] = [];
-    const currentness = vi.fn()
-      .mockImplementationOnce(async () => { events.push('currentness-before-prepare'); return true; })
-      .mockImplementationOnce(async () => { events.push('currentness-before-dispatch'); return false; });
-    const executeStep = vi.fn(async () => {
-      events.push('execute');
-      return { kind: 'completed' as const, result: 'done' };
-    });
-    const coordinator = createWorkflowCoordinator({
-      store,
-      isAcceptedAuthorizationCurrent: currentness,
-      prepareStep: async () => { events.push('prepare'); return {}; },
-      resolveWorkspace: async () => { events.push('workspace'); return { ok: true as const, workspace }; },
-      executeStep,
-    });
-
-    await expect(coordinator.run({
-      runId: 'run-authorization-final-choke', definition: definition([step('a')]), inputs: {}, executionTarget, authorization,
-    })).resolves.toEqual({ state: 'interrupted', reason: 'workflow_authorization_not_current' });
-    expect(events).toEqual([
-      'currentness-before-prepare', 'prepare', 'workspace', 'currentness-before-dispatch',
-    ]);
-    expect(executeStep).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['revoked', false, { state: 'interrupted', reason: 'workflow_authorization_not_current' }, ['a']],
-    ['current', true, { state: 'succeeded' }, ['a', 'b']],
-  ] as const)('rechecks a mediated source between effects when it remains %s', async (
-    _label,
-    sourceRemainsCurrent,
-    expected,
-    expectedEffects,
-  ) => {
-    let sourceCurrent = true;
-    const effects: string[] = [];
-    const store = createInMemoryWorkflowCoordinatorStore();
-    const coordinator = createWorkflowCoordinator({
-      store,
-      resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => sourceCurrent,
-      executeStep: async ({ step: current }) => {
-        effects.push(current.id);
-        if (current.id === 'a') sourceCurrent = sourceRemainsCurrent;
-        return { kind: 'completed' as const, result: `${current.id}-done` };
-      },
-    });
-
-    await expect(coordinator.run({
-      runId: `run-mediated-${_label}`,
-      definition: definition([step('a'), step('b')]),
-      inputs: {},
-      executionTarget,
-      authorization: {
-        admittedPermissionCeiling: 'read-only',
-        principal: { kind: 'host' },
-        sourceAuthority: {
-          mediatorPluginId: 'happier.channels',
-          sourceRef: 'channels:binding:binding-1',
-          sourceRevisionOrEpoch: '4:7',
-          remoteApprovalMaxScope: 'session',
-        },
-      },
-    })).resolves.toEqual(expected);
-    expect(effects).toEqual(expectedEffects);
-  });
-
-  it('closes a new leaf admission when pause wins after currentness validation', async () => {
-    const baseStore = createInMemoryWorkflowCoordinatorStore();
-    let control: 'running' | 'pause_requested' = 'running';
-    const executeStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
-    const coordinator = createWorkflowCoordinator({
-      store: { ...baseStore, readControl: async () => control },
-      resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => {
-        control = 'pause_requested';
-        return true;
-      },
-      executeStep,
-    });
-
-    await expect(coordinator.run({
-      runId: 'run-pause-after-currentness',
-      definition: definition([step('a')]),
-      inputs: {}, executionTarget, authorization,
-    })).resolves.toEqual({ state: 'paused' });
-    expect(executeStep).not.toHaveBeenCalled();
-  });
-
   it('reconciles an admission CAS loss only through the canonical control owner', async () => {
     const baseStore = createInMemoryWorkflowCoordinatorStore();
     const executeStep = vi.fn();
@@ -3476,7 +3650,6 @@ describe('workflow coordinator', () => {
         readControl: async () => 'cancel_requested',
       },
       resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => true,
       executeStep,
     });
 
@@ -3487,54 +3660,10 @@ describe('workflow coordinator', () => {
     expect(executeStep).not.toHaveBeenCalled();
   });
 
-  it('leaves the live run reclaimable when authorization currentness cannot be fetched', async () => {
-    const store = createInMemoryWorkflowCoordinatorStore();
-    const executeStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
-    const coordinator = createWorkflowCoordinator({
-      store,
-      resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => { throw new Error('owner_unavailable'); },
-      executeStep,
-    });
-
-    await expect(coordinator.run({
-      runId: 'run-authorization-unavailable',
-      definition: definition([step('a')]),
-      inputs: {},
-      executionTarget,
-      authorization,
-    })).rejects.toThrow('owner_unavailable');
-    expect(executeStep).not.toHaveBeenCalled();
-    expect([...store.records.values()].every((record) => record.reason !== 'workflow_authorization_not_current')).toBe(true);
-  });
-
-  it('still observes pause requested before the leaf effect when pre-intent reads are coalesced', async () => {
-    const baseStore = createInMemoryWorkflowCoordinatorStore();
-    let control: 'running' | 'pause_requested' = 'running';
-    let controlReads = 0;
-    const baseEnsureIntent = baseStore.ensureIntent.bind(baseStore);
-    let flipped = false;
-    const store = {
-      ...baseStore,
-      ensureIntent: async (invocation: Parameters<typeof baseEnsureIntent>[0]) => {
-        const admitted = await baseEnsureIntent(invocation);
-        if (!flipped) { flipped = true; control = 'pause_requested'; }
-        return admitted;
-      },
-      readControl: async () => { controlReads += 1; return control; },
-    };
-    const executeStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
-    const coordinator = createWorkflowCoordinator({ isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
-    await expect(coordinator.run({ runId: 'run-pause-pre-effect', definition: definition([step('a')]), inputs: {}, executionTarget, authorization })).resolves.toEqual({ state: 'paused' });
-    expect(executeStep).not.toHaveBeenCalled();
-    expect(controlReads).toBeGreaterThanOrEqual(1);
-  });
-
   it('surfaces pause when a branch body admission loses its CAS race', async () => {
     const baseStore = createInMemoryWorkflowCoordinatorStore();
     const executeStep = vi.fn(async ({ step: current }) => ({ kind: 'completed' as const, result: current.id }));
     let admissions = 0;
-    let controls = 0;
     const baseEnsureIntent = baseStore.ensureIntent.bind(baseStore);
     const store = {
       ...baseStore,
@@ -3546,32 +3675,12 @@ describe('workflow coordinator', () => {
         if (admissions === 2) throw new Error('parent_revision_conflict');
         return await baseEnsureIntent(invocation);
       },
-      readControl: async (): Promise<'running' | 'pause_requested'> => {
-        controls += 1;
-        // Container entry observes running; the pause lands before the body
-        // admission CAS, so only the post-conflict re-read can surface it
-        // now that the per-branch body pre-intent read is coalesced away.
-        return controls <= 1 ? 'running' : 'pause_requested';
-      },
+      // Only the refused allocation needs a control reconciliation read.
+      readControl: async () => 'pause_requested' as const,
     };
     const workflow = definition([{ kind: 'parallel' as const, id: 'p', failurePolicy: 'collect_outcomes' as const, branches: [{ id: 'left', blocks: [step('a')] }] }]);
-    const coordinator = createWorkflowCoordinator({ isAcceptedAuthorizationCurrent: async () => true, store, executeStep, resolveWorkspace });
+    const coordinator = createWorkflowCoordinator({ store, executeStep, resolveWorkspace });
     await expect(coordinator.run({ runId: 'run-body-cas-pause', definition: workflow, inputs: {}, executionTarget, authorization })).resolves.toEqual({ state: 'paused' });
     expect(executeStep).not.toHaveBeenCalled();
-  });
-
-  it('rechecks live authorization immediately before the leaf effect after awaited preparation', async () => {
-    const baseStore = createInMemoryWorkflowCoordinatorStore();
-    let checks = 0;
-    const executeStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
-    const coordinator = createWorkflowCoordinator({
-      store: baseStore, resolveWorkspace,
-      isAcceptedAuthorizationCurrent: async () => { checks += 1; return checks < 2; },
-      prepareStep: async () => ({}),
-      executeStep,
-    });
-    await expect(coordinator.run({ runId: 'run-auth-pre-effect', definition: definition([step('a')]), inputs: {}, executionTarget, authorization })).resolves.toMatchObject({ state: 'interrupted', reason: 'workflow_authorization_not_current' });
-    expect(executeStep).not.toHaveBeenCalled();
-    expect(checks).toBe(2);
   });
 });

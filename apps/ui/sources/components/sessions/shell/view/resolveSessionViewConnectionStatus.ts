@@ -16,15 +16,21 @@ export type SessionViewConnectionStatus = Readonly<{
     transitionKey?: 'warning' | 'stopped' | 'waking';
     /** The longer explanation behind a short line, read on hover/focus and by assistive tech. */
     detail?: string;
-    /** The Provider binding's one recovery, when the binding's state won the line and the viewer can take it. */
+    /** The Provider binding's recovery, including beside a current request, when the viewer can take it. */
     providerBindingAction?: SessionViewProviderBindingAction;
     /** The pending queue's one recovery, when its waiting state won the line. */
     pendingQueueAction?: SessionViewPendingQueueAction;
     /** An inactive Session can resume even when there is no queued input. */
     inactiveAction?: 'resume';
+    /** The Account is signed out of this Session's Home: the line's one way forward is to sign in again. */
+    accountAction?: 'sign_in';
 }>;
 
-export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued';
+export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
+    /** The machine's Start waits for the person: open that exact approval. */
+    | 'review_start'
+    /** A refused account's recoveries (`presentSessionActivationFailure`). */
+    | 'choose_account' | 'sign_in_again' | 'new_session';
 
 /**
  * Queued input waiting on this Session to start (`resolvePendingActivationBanner` keeps the fact; the
@@ -51,11 +57,50 @@ export type SessionViewProviderBindingLine = Readonly<{
     color: string;
 }>;
 
+/**
+ * Whether a permission request waits on the person, decided once from the Session's status and the
+ * requests this client can present: `card` (the approval card shows it), `unreachable` (the status says
+ * one waits but no card can show it while the machine is offline) or `none` (nothing to answer).
+ * The composer's card and this line both read it, so they never disagree.
+ */
+export type PermissionRequestWait = 'card' | 'unreachable' | 'none';
+
+export function resolvePermissionRequestWait(input: Readonly<{
+    /** The presented Session state is `permission_required` (`presentSessionAwarenessV1`). */
+    statusSaysPermission: boolean;
+    /** Permission requests the transcript source can present as a card. */
+    presentedRequestCount: number;
+    /** The machine running the Session answers now. */
+    machineReachable: boolean;
+}>): PermissionRequestWait {
+    if (input.presentedRequestCount > 0) return 'card';
+    return input.statusSaysPermission && !input.machineReachable ? 'unreachable' : 'none';
+}
+
+export type SessionComposerNotice = 'blocking_question' | 'start_failure' | 'footer';
+
+export function resolveSessionComposerNotice(input: Readonly<{
+    blockingQuestionTrayShown: boolean;
+    startFailureNoticeShown: boolean;
+    footerNoticeShown: boolean;
+}>): SessionComposerNotice | null {
+    if (input.blockingQuestionTrayShown) return 'blocking_question';
+    if (input.startFailureNoticeShown) return 'start_failure';
+    if (input.footerNoticeShown) return 'footer';
+    return null;
+}
+
 export function resolveSessionViewConnectionStatus(input: Readonly<{
     connectedServicesRestartState: SessionConnectedServicesAuthSwitchRestartState;
+    /**
+     * This Session's Home no longer accepts the Account (`resolveSessionAuthSurfaceState`). Nothing
+     * else on the line can work until the person signs in again, so it outranks every other cause.
+     */
+    accountSignedOut?: Readonly<{ text: string; detail: string; color: string }> | null;
     restartingText: string;
     switchFailedText: string;
     inactiveStatusText: string | null;
+    endedReasonText?: string | null;
     /** Current write, native-resume and reachable-machine facts from the Session owner. */
     inactiveResumeAvailable?: boolean;
     /** Why the Session is inactive and what to do, read on the line rather than in a card beside it. */
@@ -77,7 +122,27 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
      * state as the line, or its size ("2 queued") after an ordinary status.
      */
     pendingQueue?: Readonly<{ line: SessionViewPendingQueueLine | null; countText: string | null }> | null;
+    /** The usage-limit recovery card is on screen and already states the limit and its recovery. */
+    usageLimitRecoveryCardShown?: boolean;
+    /** Whether a permission request waits (`resolvePermissionRequestWait`); its card or this line says it, once. */
+    permissionRequest?: PermissionRequestWait;
+    /** An Action approval ask is open in the composer's approval cards (their own source); its card says it. */
+    approvalAskWaiting?: boolean;
+    /** The line when a request waits on a machine that is offline: what it is and why it can't be answered here. */
+    permissionUnreachableLine?: Readonly<{ text: string; detail: string }>;
+    composerNotice?: SessionComposerNotice | null;
+    /** A new Session's first message states its launch outcome (starting, failed or unresolved). */
+    launchOutcomeShown?: boolean;
 }>): SessionViewConnectionStatus | null {
+    const signedOut = input.accountSignedOut ?? null;
+    if (signedOut) {
+        return { text: signedOut.text, detail: signedOut.detail, color: signedOut.color, dotColor: signedOut.color,
+            isPulsing: false, accountAction: 'sign_in' };
+    }
+    if (input.endedReasonText) return { text: input.endedReasonText, color: input.sessionStatusColor,
+        dotColor: input.sessionStatusDotColor, isPulsing: false,
+        ...(input.inactiveResumeAvailable ? { inactiveAction: 'resume' as const } : {}) };
+    if (input.composerNotice === 'blocking_question' || input.composerNotice === 'footer') return null;
     const guard = input.guard?.state ?? null;
     // A restart or a failed account switch is the more urgent fact; otherwise the guard's word leads.
     const restartActive = input.connectedServicesRestartState?.status === 'restarting'
@@ -95,7 +160,13 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     }
     const restartPending = input.connectedServicesRestartState?.status === 'restarting'
         || input.connectedServicesRestartState?.status === 'pending_confirmation';
-    const queueLine = input.pendingQueue?.line ?? null;
+    // The usage-limit card is the one place the limit and its recovery are said while it shows; queued
+    // input blocked behind that limit adds only its count, never a second failure line.
+    // A refused start's notice says why the Session is not running, with its Retry (the same Resume): a queue line
+    // that only says it is stopped, or offers that Resume again, defers to it. A different cause with its own step speaks.
+    const queueLineStatedByStartFailure = input.composerNotice === 'start_failure'
+        && (input.pendingQueue?.line?.action == null || input.pendingQueue.line.action === 'resume' || input.pendingQueue.line.action === 'retry');
+    const queueLine = input.usageLimitRecoveryCardShown === true || queueLineStatedByStartFailure ? null : input.pendingQueue?.line ?? null;
     if (queueLine && !restartActive && !input.sessionStatusResuming) {
         return {
             text: queueLine.text,
@@ -107,6 +178,18 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         };
     }
     const queueCountText = input.pendingQueue?.countText ?? null;
+    if (input.usageLimitRecoveryCardShown === true && input.pendingQueue?.line && !restartActive && !input.sessionStatusResuming) {
+        return queueCountText
+            ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
+            : null;
+    }
+    // The start-failure notice or launch-owned first message already states why the Session did not
+    // start. Neither is an ordinary inactive Session to resume.
+    if ((input.composerNotice === 'start_failure' || input.launchOutcomeShown === true) && !restartActive && !input.sessionStatusResuming) {
+        return queueCountText
+            ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
+            : null;
+    }
     // One line, highest-priority cause first: a restart or failed switch, the guard, resuming, queued
     // input waiting on this Session to start (above), a Session the machine cannot serve and a request waiting on the person right now all outrank the
     // binding; the binding outranks inactive and ordinary status, and speaks even before the runtime
@@ -114,7 +197,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     const binding = input.providerBinding ?? null;
     const sessionNeedsPersonNow = input.sessionStatusState === 'permission_required'
         || input.sessionStatusState === 'action_required';
-    if (binding && !restartActive && !input.sessionStatusResuming && input.sessionUnservable !== true && !sessionNeedsPersonNow) {
+    const sessionFailed = input.sessionStatusState === 'failed';
+    if (binding && !restartActive && !input.sessionStatusResuming && input.sessionUnservable !== true && !sessionNeedsPersonNow && !sessionFailed) {
         return {
             text: binding.text,
             ...(binding.detail ? { detail: binding.detail } : {}),
@@ -123,6 +207,24 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             isPulsing: false,
             ...(binding.action ? { providerBindingAction: binding.action } : {}),
         };
+    }
+    // A request that waits on an offline machine has no card: the line says so and why, with the attention ink.
+    if (input.sessionStatusState === 'permission_required' && input.permissionRequest === 'unreachable'
+        && input.permissionUnreachableLine && !restartActive && !input.sessionStatusResuming) {
+        return { text: input.permissionUnreachableLine.text, detail: input.permissionUnreachableLine.detail,
+            color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false };
+    }
+    // The recovery card above the composer is the one place the usage limit is said while it shows,
+    // and the approval card the one place a permission request or Action ask is; with no request waiting, none is said.
+    if (((input.sessionStatusState === 'usage_limited' && input.usageLimitRecoveryCardShown === true)
+        || (input.sessionStatusState === 'permission_required'
+            && (input.permissionRequest === 'card' || input.permissionRequest === 'none'))
+        // "Ready" would read as nothing waiting while an approval card asks the person.
+        || (input.sessionStatusState === 'ready' && input.approvalAskWaiting === true))
+        && !restartActive && !input.sessionStatusResuming) {
+        return queueCountText
+            ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
+            : null;
     }
     // Inactive recovery wording explains missing reachability; it must not replace the
     // canonical presenter's more specific failure, current request or process-terminal fact.
@@ -157,7 +259,13 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         // and resuming speaks alone: the resume is what delivers the queue.
         text: queueCountText && !restartActive && !input.sessionStatusResuming ? `${statusText} · ${queueCountText}` : statusText,
         ...(showsInactive && input.inactiveDetail ? { detail: input.inactiveDetail } : {}),
+        // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
+        // help eligibility for `failed` must not hide that recovery; offline states still win.
+        ...(!restartActive && !input.sessionStatusResuming && (sessionFailed || (input.sessionUnservable !== true && sessionNeedsPersonNow)) && binding?.action
+            ? { providerBindingAction: binding.action, detail: binding.detail ?? binding.text } : {}),
+        // The usage-limit card owns resuming while it shows; the line offers no second Resume.
         ...(!restartActive && !input.sessionStatusResuming && !sessionNeedsPersonNow && input.inactiveResumeAvailable
+            && input.usageLimitRecoveryCardShown !== true
             ? { inactiveAction: 'resume' as const } : {}),
         color: input.sessionStatusColor,
         dotColor: input.sessionStatusDotColor,

@@ -1,9 +1,19 @@
 import { act } from 'react-test-renderer';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, createSessionFixture, renderHook } from '@/dev/testkit';
+// Placement imports reach the Socket SDK before the awaited transport installation.
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/sessionOpsNetworkBoundary')).createSessionOpsSocketIoClientBoundary(importOriginal));
+
+import { createMachineFixture, createMachineMetadataFixture, createSessionFixture, renderHook, waitForTestEvent } from '@/dev/testkit';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
@@ -26,6 +36,8 @@ const { useNewSessionMachinePathState } = await import('./useNewSessionMachinePa
 
 type MachineFixtureInput = {
     id: string;
+    installationId?: string;
+    isShared?: boolean;
     metadata?: Partial<NonNullable<Machine['metadata']>> | null;
     active?: boolean;
     activeAt?: number;
@@ -36,7 +48,7 @@ type HookState = ReturnType<typeof useNewSessionMachinePathState>;
 type HookParams = Omit<Parameters<typeof useNewSessionMachinePathState>[0], 'serverId'> & { serverId?: string | null };
 
 function makeMachine({ id, metadata, ...overrides }: MachineFixtureInput): Machine {
-    const base = createMachineFixture({ id, ...overrides });
+    const base = createMachineFixture({ id, presenceProtocolVersion: 1, ...overrides });
     // These tests intentionally model partially hydrated machine metadata.
     const mergedMetadata = metadata === undefined
         ? base.metadata
@@ -55,7 +67,9 @@ function makeMachine({ id, metadata, ...overrides }: MachineFixtureInput): Machi
 }
 
 function toMachines(...machines: MachineFixtureInput[]): Machine[] {
-    return machines.map(makeMachine);
+    const rows = machines.map(makeMachine);
+    publishMachineActivityForTest(rows);
+    return rows;
 }
 
 function createSession(input: Readonly<{
@@ -97,13 +111,417 @@ function getSelection(state: HookState): Readonly<{
     };
 }
 
-function renderMachinePathState(initialProps: HookParams) {
-    return renderHook((props: HookParams) => useNewSessionMachinePathState({ serverId: 'server-a', ...props }), {
+async function renderMachinePathState(initialProps: HookParams) {
+    if (typeof initialProps.machines !== 'function') publishMachineActivityForTest(initialProps.machines);
+    const hook = await renderHook((props: HookParams) => useNewSessionMachinePathState({ serverId: 'server-a', ...props }), {
         initialProps,
     });
+    return { ...hook, rerender: async (props: HookParams) => {
+        if (typeof props.machines !== 'function') publishMachineActivityForTest(props.machines);
+        await hook.rerender(props);
+    } };
+}
+
+// A retained projection does not itself carry an answered live Activity ingress.
+function publishMachinePathSnapshot(snapshot: Partial<ReturnType<typeof storage.getState>>) {
+    for (const machines of Object.values(snapshot.machineListByServerId ?? {})) {
+        publishMachineActivityForTest(machines ?? []);
+    }
+    storage.setState(snapshot);
 }
 
 describe('useNewSessionMachinePathState', () => {
+    it.each(['home', 'team', 'group'] as const)('retains a %s Machine default absent from inventory for the destination owner to explain', async layer => {
+        const props: HookParams = {
+            machines: toMachines({ id: 'member-machine' }), recentMachinePaths: [],
+            machineIdParam: undefined, pathParam: undefined,
+            managedDefaults: ((): HookParams['managedDefaults'] => {
+                const defaults = { placement: { kind: 'machine' as const, target: { serverId: 'server-a', machineId: 'admin-only-machine' } } };
+                return layer === 'home' ? { homeDefaults: defaults }
+                    : layer === 'team' ? { teamDefaults: { team: defaults, groups: {} } }
+                        : { teamDefaults: { team: {}, groups: { 'group-a': defaults } }, groupIds: ['group-a'] };
+            })(),
+        };
+        const hook = await renderMachinePathState(props);
+        try {
+            expect(hook.getCurrent().selectedMachineId).toBe('admin-only-machine');
+            expect(hook.getCurrent().executionTarget).toEqual({ kind: 'machine',
+                target: { serverId: 'server-a', machineId: 'admin-only-machine' } });
+            expect(hook.getCurrent().managedPlacementPreset).toBeNull();
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['asleep', 'starting'] as const)('defers separated-folder preflight for an admitted %s Machine until it is online', async wakeState => {
+        const home = await network.addHome('https://server-a', 'account-a', { serverIdentityId: `wake-folder-${wakeState}` });
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeId(home);
+        const machine = createMachineFixture({ id: `wake-folder-${wakeState}`, active: false, activeAt: 0, presenceProtocolVersion: 1,
+            isShared: true, access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            metadata: createMachineMetadataFixture({ platform: 'linux', homeDir: '/owner', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } }),
+            managedInputRuntime: { nativeReady: false, wakeState, newSessionWake: { kind: 'available' } } });
+        network.respond('machines.agentIsolation.status', { protection: 'member_separated', status: { kind: 'effective', platform: 'linux' } });
+        network.respond('daemon.sessionCreation.directoryPreflight.v1', { ok: false, code: 'invalid_directory' });
+        const props = { serverId, machines: [machine], recentMachinePaths: [], sessions: [], machineIdParam: machine.id, pathParam: '/chosen' };
+        const hook = await renderMachinePathState(props);
+        try {
+            expect(hook.getCurrent().selectedPath).toBe('/chosen');
+            expect(hook.getCurrent().directoryPreflight).toEqual({ ready: true, code: null });
+            expect(network.requests.filter(request => request.method === 'daemon.sessionCreation.directoryPreflight.v1')).toHaveLength(0);
+            await hook.rerender({ ...props, machines: [{ ...machine, active: true, activeAt: Date.now() }] });
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().directoryPreflight, value => value.code === 'invalid_directory');
+            expect(hook.getCurrent().directoryPreflight.ready).toBe(false);
+        } finally { await hook.unmount(); }
+    });
+    it('persists authored placement rather than copying a managed default across reopen', async () => {
+        const props: HookParams = { machines: toMachines({ id: 'automatic' }, { id: 'team-a' }, { id: 'team-b' }, { id: 'chosen' }),
+            recentMachinePaths: [{ machineId: 'team-a', path: '/team-a-project' }, { machineId: 'team-b', path: '/team-b-project' }],
+            machineIdParam: undefined, pathParam: undefined };
+        const defaults = (machineId: string): ManagedSessionDefaultsContext => ({ teamDefaults: {
+            team: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId } } }, groups: {},
+        } });
+        const hook = await renderMachinePathState({ ...props, managedDefaults: defaults('team-a') });
+        try {
+            const passive = hook.getCurrent().placementForPersistence;
+            expect(passive).toEqual({ executionTarget: undefined, selectedMachineId: null, managedMachineSelection: null, selectedPath: '' });
+            const reopened = await renderMachinePathState({ ...props, managedDefaults: defaults('team-b'),
+                persistedExecutionTarget: passive.executionTarget, persistedMachineId: passive.selectedMachineId,
+                persistedManagedMachineSelection: passive.managedMachineSelection, persistedPath: passive.selectedPath });
+            try {
+                expect(reopened.getCurrent().selectedMachineId).toBe('team-b');
+                expect(reopened.getCurrent().selectedPath).toBe('/team-b-project');
+            } finally { await reopened.unmount(); }
+            await act(async () => hook.getCurrent().setSelectedMachineId('chosen'));
+            await hook.rerender({ ...props, managedDefaults: { policyDefaults: { locked: true, organization: 'Example',
+                values: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'team-a' } } } } } });
+            const authored = hook.getCurrent().placementForPersistence;
+            expect(authored.executionTarget).toEqual({ kind: 'machine', target: { serverId: 'server-a', machineId: 'chosen' } });
+            const explicitReopened = await renderMachinePathState({ ...props, managedDefaults: defaults('team-b'),
+                persistedPlacementExplicit: authored.placementExplicit,
+                persistedExecutionTarget: authored.executionTarget, persistedMachineId: authored.selectedMachineId,
+                persistedManagedMachineSelection: authored.managedMachineSelection, persistedPath: authored.selectedPath });
+            // A choice in this draft stays explicit after restore; legacy remembered targets remain below defaults.
+            try {
+                expect(explicitReopened.getCurrent().selectedMachineId).toBe('chosen');
+            }
+            finally { await explicitReopened.unmount(); }
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['legacy', 'qualified'] as const)('preselects the Team preset over a %s remembered draft machine, while fresh choices win', async shape => {
+        const preset = { kind: 'preset', homeId: 'home-a', presetId: 'preset-a' } as const;
+        const props: HookParams = { machines: toMachines({ id: 'remembered' }, { id: 'chosen' }), recentMachinePaths: [],
+            machineIdParam: undefined, pathParam: undefined, persistedMachineId: 'remembered',
+            ...(shape === 'qualified' ? { persistedExecutionTarget: { kind: 'machine', target: { serverId: 'server-a', machineId: 'remembered' } } as const } : {}),
+        };
+        const managedDefaults: ManagedSessionDefaultsContext = { teamDefaults: { team: { placement: preset }, groups: {} } };
+        const hook = await renderMachinePathState(props);
+        try {
+            expect(hook.getCurrent().selectedMachineId).toBe('remembered');
+            await hook.rerender({ ...props, managedDefaults });
+            expect(hook.getCurrent().managedPlacementPreset).toEqual(preset);
+            expect(hook.getCurrent().executionTarget).toBeNull();
+            await act(async () => hook.getCurrent().setSelectedMachineId('chosen'));
+            expect(hook.getCurrent().selectedMachineId).toBe('chosen');
+            expect(hook.getCurrent().managedPlacementPreset).toBeNull();
+        } finally { await hook.unmount(); }
+        const linked = await renderMachinePathState({ ...props, managedDefaults, machineIdParam: 'chosen' });
+        try { expect(linked.getCurrent().selectedMachineId).toBe('chosen'); }
+        finally { await linked.unmount(); }
+    });
+
+    it.each(['committed', 'draft', 'noFolder'] as const)('keeps the effective managed machine when its directory intent becomes explicit: %s', async source => {
+        const props: HookParams = { machines: toMachines({ id: 'automatic' }, { id: 'team-a' }, { id: 'team-b' }),
+            recentMachinePaths: [], machineIdParam: undefined, pathParam: undefined };
+        const defaults = (machineId: string): ManagedSessionDefaultsContext => ({ teamDefaults: {
+            team: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId } } }, groups: {},
+        } });
+        const hook = await renderMachinePathState(props);
+        try {
+            await hook.rerender({ ...props, managedDefaults: defaults('team-a') });
+            await act(async () => source === 'committed' ? hook.getCurrent().setSelectedPath('/authored')
+                : source === 'draft' ? hook.getCurrent().setDraftSelectedPath('/authored')
+                    : hook.getCurrent().setDirectoryIntent({ kind: 'managed' }));
+            expect(hook.getCurrent().placementForPersistence.executionTarget).toEqual({
+                kind: 'machine', target: { serverId: 'server-a', machineId: 'team-a' },
+            });
+            await hook.rerender({ ...props, managedDefaults: defaults('team-b') });
+            expect(hook.getCurrent().selectedMachineId).toBe('team-a');
+            expect(hook.getCurrent().getRequestedPath()).toBe(source === 'noFolder' ? '' : '/authored');
+            if (source === 'noFolder') expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps an untouched folder with the effective locked machine and restores the picked target on unlock', async () => {
+        const props: HookParams = { machines: toMachines({ id: 'chosen' }, { id: 'locked' }),
+            recentMachinePaths: [{ machineId: 'chosen', path: '/chosen-project' }, { machineId: 'locked', path: '/locked-project' }],
+            machineIdParam: undefined, pathParam: undefined };
+        const locked: HookParams = { ...props, managedDefaults: { policyDefaults: {
+            values: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'locked' } } },
+            locked: true, organization: 'Example',
+        } } };
+        const hook = await renderMachinePathState(locked);
+        try {
+            expect(hook.getCurrent().selectedPath).toBe('/locked-project');
+            await act(async () => hook.getCurrent().setSelectedMachineId('chosen'));
+            expect(hook.getCurrent().selectedMachineId).toBe('locked');
+            expect(hook.getCurrent().selectedPath).toBe('/locked-project');
+            await hook.rerender(props);
+            expect(hook.getCurrent().selectedMachineId).toBe('chosen');
+            expect(hook.getCurrent().selectedPath).toBe('/chosen-project');
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps a managed machine qualified while another Home has the same machine id', async () => {
+        const managedDefaults: ManagedSessionDefaultsContext = { teamDefaults: {
+            team: { placement: { kind: 'machine', target: { serverId: 'server-b', machineId: 'same-id' } } }, groups: {},
+        } };
+        const props: HookParams = { machines: toMachines({ id: 'same-id', metadata: { homeDir: '/wrong-home' } }),
+            recentMachinePaths: [{ machineId: 'same-id', path: '/wrong-project' }],
+            machineIdParam: undefined, pathParam: undefined, managedDefaults };
+        const hook = await renderMachinePathState(props);
+        try {
+            expect(hook.getCurrent().executionTarget).toEqual({ kind: 'machine', target: { serverId: 'server-b', machineId: 'same-id' } });
+            expect(hook.getCurrent().selectedMachine).toBeNull();
+            expect(hook.getCurrent().selectedMachineDisplay).toBeNull();
+            expect(hook.getCurrent().selectedMachineSentenceName).toBeNull();
+            expect(hook.getCurrent().agentCatalogMachineId).toBeNull();
+            expect(hook.getCurrent().selectedPath).toBe('');
+            expect(hook.getCurrent().machineHomeDir).toBe('');
+            expect(hook.getCurrent().getRequestedPath()).toBe('');
+            expect(hook.getCurrent().directoryIntent).toBeNull();
+            expect(hook.getCurrent().directoryPreflight).toEqual({ ready: false, code: 'unavailable' });
+            await hook.rerender({ ...props, serverId: 'server-b', machines: toMachines({ id: 'same-id', metadata: { homeDir: '/right-home' } }),
+                recentMachinePaths: [{ machineId: 'same-id', path: '/right-project' }] });
+            expect(hook.getCurrent().selectedMachine?.metadata?.homeDir).toBe('/right-home');
+            expect(hook.getCurrent().selectedPath).toBe('/right-project');
+            expect(hook.getCurrent().directoryPreflight).toEqual({ ready: true, code: null });
+        } finally { await hook.unmount(); }
+    });
+
+    it('follows hydrated Team placement until a person selects a target, while policy locks still win', async () => {
+        const machines = toMachines({ id: 'automatic' }, { id: 'team-a' }, { id: 'team-b' }, { id: 'chosen' }, { id: 'locked' });
+        const props: HookParams = { machines, recentMachinePaths: [
+            { machineId: 'automatic', path: '/automatic-project' }, { machineId: 'team-a', path: '/team-a-project' },
+            { machineId: 'team-b', path: '/team-b-project' },
+        ], machineIdParam: undefined, pathParam: undefined };
+        const teamDefaults = (machineId: string): ManagedSessionDefaultsContext => ({
+            teamDefaults: { team: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId } } }, groups: {} },
+        });
+        const hook = await renderMachinePathState(props);
+        try {
+            await hook.rerender({ ...props, managedDefaults: teamDefaults('team-a') });
+            expect(hook.getCurrent().selectedMachineId).toBe('team-a');
+            expect(hook.getCurrent().selectedPath).toBe('/team-a-project');
+            await hook.rerender({ ...props, managedDefaults: teamDefaults('team-b') });
+            expect(hook.getCurrent().selectedMachineId).toBe('team-b');
+            expect(hook.getCurrent().selectedPath).toBe('/team-b-project');
+            await hook.rerender(props);
+            expect(hook.getCurrent().selectedMachineId).toBe('automatic');
+            expect(hook.getCurrent().selectedPath).toBe('/automatic-project');
+            await hook.rerender({ ...props, managedDefaults: teamDefaults('team-b') });
+            await act(async () => hook.getCurrent().setSelectedMachineId('chosen'));
+            await hook.rerender({ ...props, managedDefaults: teamDefaults('team-a') });
+            expect(hook.getCurrent().selectedMachineId).toBe('chosen');
+            await hook.rerender({ ...props, managedDefaults: { ...teamDefaults('team-a'), policyDefaults: {
+                values: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'locked' } } },
+                locked: true, organization: 'Example',
+            } } });
+            expect(hook.getCurrent().selectedMachineId).toBe('locked');
+            await act(async () => hook.getCurrent().setSelectedMachineId('team-b'));
+            expect(hook.getCurrent().selectedMachineId).toBe('locked');
+            await hook.rerender({ ...props, managedDefaults: teamDefaults('team-a') });
+            expect(hook.getCurrent().selectedMachineId).toBe('team-b');
+            await act(async () => hook.getCurrent().setTemporaryComputerTarget({ serverId: 'server-a',
+                artifactTarget: 'linux-x64', workspace: { kind: 'choose_on_endpoint' } }));
+            await hook.rerender({ ...props, managedDefaults: teamDefaults('team-b') });
+            expect(hook.getCurrent().executionTarget?.kind).toBe('temporary_computer');
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps a default preset selected for the canonical configurator rather than falling back to a machine', async () => {
+        const hook = await renderMachinePathState({ machines: toMachines({ id: 'automatic' }), recentMachinePaths: [],
+            machineIdParam: undefined, pathParam: undefined, managedDefaults: {
+                teamDefaults: { team: { placement: { kind: 'preset', homeId: 'home-a', presetId: 'preset-a' } }, groups: {} },
+            } });
+        try {
+            expect(hook.getCurrent().executionTarget).toBeNull();
+            expect(hook.getCurrent().managedMachineSelection).toBeNull();
+            expect(hook.getCurrent().managedPlacementPreset).toEqual({ kind: 'preset', homeId: 'home-a', presetId: 'preset-a' });
+        } finally { await hook.unmount(); }
+    });
+
+    it('retains the chosen Project files source before preset selection clears the execution target', async () => {
+        const draft = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 1 },
+            receipt: { launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'other-controller', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
+        const hook = await renderMachinePathState({ machines: toMachines({ id: 'host' }, { id: 'enrolled' }), recentMachinePaths: [],
+            machineIdParam: 'host', pathParam: '/source/with-edits' });
+        try {
+            await act(async () => hook.getCurrent().setDraftSelectedPath('/source/typed-before-preset'));
+            await act(async () => hook.getCurrent().setManagedMachineTarget(draft));
+            expect(hook.getCurrent().executionTarget).toBeNull();
+            const projectFilesSource = { target: { serverId: 'server-a', machineId: 'host' }, directory: '/source/typed-before-preset' };
+            expect(hook.getCurrent()).toMatchObject({ projectFilesSource });
+            await act(async () => hook.getCurrent().adoptManagedMachineTarget('enrolled'));
+            expect(hook.getCurrent()).toMatchObject({ projectFilesSource });
+        } finally { await hook.unmount(); }
+    });
+    it('uses the reviewed locked preset through enrollment without discarding its creation receipt', async () => {
+        const draft = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 1 },
+            receipt: { launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'host', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
+        const hook = await renderMachinePathState({ machines: toMachines({ id: 'host' }, { id: 'enrolled' }), recentMachinePaths: [],
+            machineIdParam: undefined, pathParam: undefined, managedDefaults: { policyDefaults: {
+                values: { placement: { kind: 'preset', homeId: 'home-a', presetId: 'preset-a' } }, locked: true, organization: 'Example',
+            } } });
+        try {
+            await act(async () => hook.getCurrent().setManagedMachineTarget(draft));
+            expect(hook.getCurrent().managedPlacementPreset).toBeNull();
+            expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
+            await act(async () => hook.getCurrent().adoptManagedMachineTarget('enrolled'));
+            expect(hook.getCurrent().selectedMachineId).toBe('enrolled');
+            expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['route', 'picker'] as const)('keeps an explicit %s target ahead of unlocked Team placement', async (source) => {
+        const machines = toMachines({ id: 'authored' }, { id: 'team' });
+        const props: HookParams = { machines, recentMachinePaths: [], machineIdParam: source === 'route' ? 'authored' : undefined,
+            persistedExecutionTarget: source === 'picker' ? { kind: 'machine', target: { serverId: 'server-a', machineId: 'authored' } } : undefined,
+            executionTargetRequestKey: source === 'picker' ? 'fresh-picker-handoff' : undefined,
+            pathParam: undefined };
+        const hook = await renderMachinePathState(props);
+        try {
+            await hook.rerender({ ...props, managedDefaults: {
+                teamDefaults: { team: { placement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'team' } } }, groups: {} },
+            } });
+            expect(hook.getCurrent().selectedMachineId).toBe('authored');
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { protection: 'setup_pending', status: { kind: 'applying', phase: 'workspace' } },
+        { protection: 'unavailable', status: { kind: 'unavailable', code: 'workspace_not_ready' } },
+        { protection: 'member_separated', status: { kind: 'effective', platform: 'linux' } },
+        { protection: 'trusted_administrator', status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } },
+    ] as const)('settles missing separated directories as a retryable failure ($protection), then resolves the member workspace', async (status) => {
+        const home = await network.addHome('https://server-a', 'account-a', { serverIdentityId: 'folder-retry-home' });
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeId(home);
+        const machine = makeMachine({ id: 'folder-retry', isShared: true, metadata: { platform: 'linux',
+            homeDir: '/custodian/private', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+        network.respond('machines.agentIsolation.status', status);
+        network.respond('daemon.sessionCreation.directoryPreflight.v1', { ok: true, directory: '/member/workspace',
+            directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+        const hook = await renderMachinePathState({ serverId, machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined });
+        try {
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().ownIsolation,
+                value => value.status !== null || value.failed);
+            expect(hook.getCurrent().ownIsolation).toMatchObject({ loading: false, failed: true });
+            expect(hook.getCurrent().selectedPath).toBe('');
+            expect(hook.getCurrent().machineHomeDir).toBe('');
+            expect(network.requests.filter(request => request.method === 'machines.agentIsolation.status')).toHaveLength(1);
+            network.respond('machines.agentIsolation.status', { protection: 'member_separated',
+                status: { kind: 'effective', platform: 'linux' }, directories: { home: '/member/home', workspace: '/member/workspace' } });
+            await act(async () => hook.getCurrent().ownIsolation.retry());
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().selectedPath, value => value === '/member/workspace');
+            expect(hook.getCurrent().ownIsolation).toMatchObject({ loading: false, failed: false });
+            expect(hook.getCurrent().machineHomeDir).toBe('/member/home');
+            expect(network.requests.filter(request => request.method === 'machines.agentIsolation.status')).toHaveLength(2);
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps an explicit inaccessible owner folder and blocks Send with the targets typed directory reason', async () => {
+        const home = await network.addHome('https://server-a', 'account-a', { serverIdentityId: 'owner-folder-home' });
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeId(home);
+        const machine = makeMachine({ id: 'owned-separated', isShared: false, metadata: { platform: 'linux',
+            homeDir: '/custodian/private', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+        network.respond('machines.agentIsolation.status', { protection: 'member_separated',
+            status: { kind: 'effective', platform: 'linux' }, directories: { home: '/member/home', workspace: '/member/workspace' } });
+        network.respond('daemon.sessionCreation.directoryPreflight.v1', { ok: false, code: 'invalid_directory' });
+        const hook = await renderMachinePathState({ serverId, machines: [machine], recentMachinePaths: [],
+            machineIdParam: machine.id, pathParam: '/custodian/private' });
+        try {
+            await act(async () => {});
+            expect(hook.getCurrent()).toHaveProperty('directoryPreflight');
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().directoryPreflight,
+                value => value.code !== null);
+            expect(hook.getCurrent().selectedPath).toBe('/custodian/private');
+            expect(hook.getCurrent().directoryPreflight).toMatchObject({ ready: false, code: 'invalid_directory' });
+            expect(network.requests.filter(request => request.method === 'daemon.sessionCreation.directoryPreflight.v1')).toHaveLength(1);
+            network.respond('daemon.sessionCreation.directoryPreflight.v1', { ok: true, directory: '/member/workspace',
+                directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+            await act(async () => hook.getCurrent().setSelectedPath('/member/workspace'));
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().directoryPreflight, value => value.ready);
+            expect(hook.getCurrent().directoryPreflight).toMatchObject({ ready: true, code: null });
+        } finally { await hook.unmount(); }
+    });
+    it('settles a non-isolated shared Mac folder even when isolation is unsupported', async () => {
+        const home = await network.addHome('https://server-a', 'account-a', { serverIdentityId: 'shared-mac-home' });
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeId(home);
+        const machine = makeMachine({ id: 'shared-mac', isShared: true,
+            metadata: { platform: 'darwin', homeDir: '/Users/lume', agentIsolation: { enabled: false } } });
+        network.respond('machines.agentIsolation.status', { protection: 'unavailable',
+            status: { kind: 'unavailable', code: 'unsupported_platform' } });
+        const hook = await renderMachinePathState({ serverId, machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined });
+        try {
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().ownIsolation,
+                value => value.status !== null || value.failed);
+            await act(async () => {});
+            expect(hook.getCurrent().selectedPath).toBe('~');
+            expect(hook.getCurrent().machineHomeDir).toBe('/Users/lume');
+            expect(network.requests.filter(request => request.method === 'machines.agentIsolation.status')).toHaveLength(1);
+            await act(async () => hook.getCurrent().setSelectedPath('/Users/Shared/project'));
+            await hook.rerender({ serverId, machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined });
+            expect(hook.getCurrent().selectedPath).toBe('/Users/Shared/project');
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([true, false])('defaults every separated requester (shared=%s) to its projected workspace, reads once, and preserves an explicit draft', async (isShared) => {
+        const home = await network.addHome('https://server-a', 'account-a', { serverIdentityId: 'member-home' });
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeId(home);
+        const machine = makeMachine({ id: 'member-target', isShared, metadata: { platform: 'linux', homeDir: '/custodian/private',
+            agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
+        network.respond('machines.agentIsolation.status', { protection: 'member_separated',
+            status: { kind: 'effective', platform: 'linux' },
+            directories: { home: '/member/home', workspace: '/member/workspace' } });
+        const props: HookParams = { serverId, machines: [machine], recentMachinePaths: [{ machineId: machine.id, path: '/custodian/private' }],
+            machineIdParam: machine.id, pathParam: undefined };
+        const hook = await renderMachinePathState(props);
+        try {
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().ownIsolation,
+                value => value.status !== null || value.failed);
+            expect(hook.getCurrent().ownIsolation).toMatchObject({ failed: false });
+            await act(async () => {});
+            expect(hook.getCurrent().selectedPath).toBe('/member/workspace');
+            expect(hook.getCurrent().machineHomeDir).toBe('/member/home');
+            await hook.rerender({ ...props, recentMachinePaths: [] });
+            expect(network.requests.filter(request => request.method === 'machines.agentIsolation.status')).toHaveLength(1);
+            await act(async () => hook.getCurrent().setSelectedPath('/custodian/explicit'));
+            await hook.rerender(props);
+            expect(hook.getCurrent().selectedPath).toBe('/custodian/explicit');
+        } finally { await hook.unmount(); }
+        const draft = await renderMachinePathState({ ...props, persistedMachineId: machine.id, persistedPath: '/custodian/saved-choice' });
+        try {
+            await waitForTestEvent(draft.subscribe, () => draft.getCurrent().ownIsolation,
+                value => value.status !== null || value.failed);
+            expect(draft.getCurrent().ownIsolation).toMatchObject({ failed: false });
+            await act(async () => {});
+            expect(draft.getCurrent().selectedPath).toBe('/custodian/saved-choice');
+        }
+        finally { await draft.unmount(); }
+    });
     it('keeps live placement local while exact hydration and automatic candidate arrivals remain current', async () => {
         const home = await network.addHome('https://server-a', 'account-a');
         const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
@@ -111,7 +529,7 @@ describe('useNewSessionMachinePathState', () => {
         const previous = storage.getState();
         const selected = makeMachine({ id: 'live-selected', metadata: null });
         const other = makeMachine({ id: 'live-other' });
-        storage.setState({ machines: { [selected.id]: selected, [other.id]: other },
+        publishMachinePathSnapshot({ machines: { [selected.id]: selected, [other.id]: other },
             machineListByServerId: { [serverId]: [selected, other] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         let renders = 0;
         const hook = await renderHook(() => {
@@ -124,32 +542,32 @@ describe('useNewSessionMachinePathState', () => {
             const mounted = renders;
             for (let index = 0; index < 5; index += 1) {
                 const changed = { ...other, metadata: { ...other.metadata!, displayName: `Other ${index}` } };
-                await act(async () => storage.setState({ machines: { [selected.id]: selected, [other.id]: changed },
+                await act(async () => publishMachinePathSnapshot({ machines: { [selected.id]: selected, [other.id]: changed },
                     machineListByServerId: { [serverId]: [selected, changed], foreign: [makeMachine({ id: `foreign-${index}` })] } }));
             }
             expect(renders - mounted).toBe(0);
             expect(hook.getCurrent().selectedPath).toBe('');
             const hydrated = makeMachine({ id: selected.id, metadata: { homeDir: '/hydrated' } });
-            await act(async () => storage.setState({ machines: { [selected.id]: hydrated }, machineListByServerId: { [serverId]: [hydrated] } }));
-            expect(hook.getCurrent().selectedPath).toBe('/hydrated');
+            await act(async () => publishMachinePathSnapshot({ machines: { [selected.id]: hydrated }, machineListByServerId: { [serverId]: [hydrated] } }));
+            expect(hook.getCurrent().selectedPath).toBe('~');
             expect(hook.getCurrent().selectedMachine).toBe(hydrated);
             const plainName = hook.getCurrent().selectedMachineSentenceName;
             const duplicate = { ...hydrated, id: 'duplicate' };
-            await act(async () => storage.setState({ machines: { [selected.id]: hydrated, duplicate },
+            await act(async () => publishMachinePathSnapshot({ machines: { [selected.id]: hydrated, duplicate },
                 machineListByServerId: { [serverId]: [hydrated, duplicate] } }));
             const disambiguated = getMachineSentenceName(hydrated, getMachineDisplayName(hydrated, [hydrated, duplicate]));
             expect(disambiguated).not.toBe(plainName);
             expect(hook.getCurrent().selectedMachineSentenceName).toBe(disambiguated);
             await act(async () => hook.getCurrent().setSelectedPath('/authored'));
-            await act(async () => storage.setState({ machines: {}, machineListByServerId: { [serverId]: [] } }));
+            await act(async () => publishMachinePathSnapshot({ machines: {}, machineListByServerId: { [serverId]: [] } }));
             expect(hook.getCurrent().selectedMachineId).toBe(selected.id);
             expect(hook.getCurrent().selectedPath).toBe('/authored');
         } finally {
             await hook.unmount();
-            storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+            publishMachinePathSnapshot({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
                 machineListStatusByServerId: previous.machineListStatusByServerId });
         }
-        storage.setState({ machines: {}, machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        publishMachinePathSnapshot({ machines: {}, machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         const automatic = await renderHook(() => {
             const machines = useNewSessionPlacementMachines({ serverId, activeServerId: serverId });
             return useNewSessionMachinePathState({ serverId, machines, recentMachinePaths: [], machineIdParam: null, pathParam: null });
@@ -157,12 +575,12 @@ describe('useNewSessionMachinePathState', () => {
         try {
             expect(automatic.getCurrent().selectedMachineId).toBeNull();
             const arrived = makeMachine({ id: 'arrived', active: true, activeAt: Date.now(), metadata: { homeDir: '/arrived' } });
-            await act(async () => storage.setState({ machines: { arrived }, machineListByServerId: { [serverId]: [arrived] } }));
+            await act(async () => publishMachinePathSnapshot({ machines: { arrived }, machineListByServerId: { [serverId]: [arrived] } }));
             expect(automatic.getCurrent().selectedMachineId).toBe('arrived');
-            expect(automatic.getCurrent().selectedPath).toBe('/arrived');
+            expect(automatic.getCurrent().selectedPath).toBe('~');
         } finally {
             await automatic.unmount();
-            storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+            publishMachinePathSnapshot({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
                 machineListStatusByServerId: previous.machineListStatusByServerId });
         }
     });
@@ -170,7 +588,7 @@ describe('useNewSessionMachinePathState', () => {
     it('resolves the first history arrival and reads later paths at intent without changing an authored folder', async () => {
         const previous = storage.getState();
         const machines = toMachines({ id: 'history-machine', metadata: null });
-        storage.setState({ sessions: {}, machines: { 'history-machine': machines[0]! }, isDataReady: true });
+        publishMachinePathSnapshot({ sessions: {}, machines: { 'history-machine': machines[0]! }, isDataReady: true });
         let renders = 0;
         const hook = await renderHook(() => {
             renders += 1;
@@ -183,11 +601,11 @@ describe('useNewSessionMachinePathState', () => {
             const first = createSessionFixture({ id: 'history-session', metadata: {
                 machineId: 'history-machine', host: 'history', path: '/arrived', homeDir: '/home/history',
             } });
-            await act(async () => storage.setState({ sessions: { 'history-session': first } }));
+            await act(async () => publishMachinePathSnapshot({ sessions: { 'history-session': first } }));
             expect(hook.getCurrent().selectedPath).toBe('/arrived');
             await act(async () => hook.getCurrent().setSelectedPath('/authored'));
             const authoredRenders = renders;
-            await act(async () => storage.setState({ sessions: {
+            await act(async () => publishMachinePathSnapshot({ sessions: {
                 'history-session': { ...first, metadata: { ...first.metadata!, path: '/moved' } },
             } }));
             expect(renders).toBe(authoredRenders);
@@ -195,7 +613,7 @@ describe('useNewSessionMachinePathState', () => {
             expect(hook.getCurrent().getBestPathForMachine('history-machine')).toBe('/moved');
         } finally {
             await hook.unmount();
-            storage.setState({ sessions: previous.sessions, machines: previous.machines, isDataReady: previous.isDataReady });
+            publishMachinePathSnapshot({ sessions: previous.sessions, machines: previous.machines, isDataReady: previous.isDataReady });
         }
     });
 
@@ -224,7 +642,7 @@ describe('useNewSessionMachinePathState', () => {
         await act(async () => recordMachineRequestFailed({
             serverId, accountId: home.accountId, machineId: 'automatic-a',
         }));
-        expect(getSelection(hook.getCurrent())).toEqual({ selectedMachineId: 'automatic-b', selectedPath: '/home/b' });
+        expect(getSelection(hook.getCurrent())).toEqual({ selectedMachineId: 'automatic-b', selectedPath: '~' });
         await hook.unmount();
     });
 
@@ -272,9 +690,9 @@ describe('useNewSessionMachinePathState', () => {
         expect(ordinary.getCurrent().selectedPath).toBe('/home/alice/repo');
         await ordinary.unmount();
         const bot = await renderMachinePathState({ ...initial, isBot: true });
-        expect(bot.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '/home/alice' });
+        expect(bot.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '~' });
         await act(async () => bot.getCurrent().setSelectedMachineId('machine-b'));
-        expect(bot.getCurrent().selectedPath).toBe('C:\\Users\\bob\\');
+        expect(bot.getCurrent().selectedPath).toBe('~');
         await act(async () => bot.getCurrent().setSelectedPath('C:\\work\\chosen'));
         await bot.rerender({ ...initial, isBot: true });
         expect(bot.getCurrent().getRequestedPath()).toBe('C:\\work\\chosen');
@@ -288,7 +706,7 @@ describe('useNewSessionMachinePathState', () => {
         const bot = await renderMachinePathState(initial);
         expect(bot.getCurrent().selectedPath).toBe('');
         await bot.rerender({ ...initial, machines: toMachines({ id: 'machine-a', metadata: { homeDir: '/home/alice' } }) });
-        expect(bot.getCurrent().getRequestedPath()).toBe('/home/alice');
+        expect(bot.getCurrent().getRequestedPath()).toBe('~');
         await bot.unmount();
         const restored = await renderMachinePathState({ ...initial, persistedMachineId: 'machine-a', persistedPath: '/chosen' });
         expect(restored.getCurrent().selectedPath).toBe('/chosen');
@@ -304,7 +722,7 @@ describe('useNewSessionMachinePathState', () => {
         await act(async () => bot.getCurrent().adoptManagedMachineTarget('enrolled'));
         await bot.rerender({ ...initial, machines: toMachines({ id: 'host', metadata: { homeDir: '/home/host' } },
             { id: 'enrolled', metadata: { homeDir: '/home/guest' } }) });
-        expect(bot.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '/home/guest' });
+        expect(bot.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '~' });
         await act(async () => bot.getCurrent().setSelectedPath('/explicit'));
         await act(async () => bot.getCurrent().adoptManagedMachineTarget('second'));
         await bot.rerender({ ...initial, machines: toMachines({ id: 'second', metadata: { homeDir: '/home/second' } }) });
@@ -326,7 +744,7 @@ describe('useNewSessionMachinePathState', () => {
             persistedManagedMachineSelection: draft, persistedPath: '/home/host' };
         const bot = await renderMachinePathState(initial);
         await act(async () => bot.getCurrent().adoptManagedMachineTarget('guest'));
-        expect(bot.getCurrent().getRequestedPath()).toBe('/home/guest');
+        expect(bot.getCurrent().getRequestedPath()).toBe('~');
         await bot.unmount();
         const explicit = await renderMachinePathState({ ...initial, persistedPath: '/chosen' });
         await act(async () => explicit.getCurrent().adoptManagedMachineTarget('guest'));
@@ -334,7 +752,31 @@ describe('useNewSessionMachinePathState', () => {
         await explicit.unmount();
     });
 
-    it('defaults a foreign controller to Keep and exposes the owner-only reason while refusing Stop/Delete selection', async () => {
+    it('retains a deferred preset and its Keep choice before private receipt admission', async () => {
+        const publicKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(71)).publicKey;
+        const sealed = sealManagedMachinePresetContentV1({ presetId: 'guest', mode: 'e2ee',
+            content: { v: 1, name: 'Guest', launch: { provider: { pluginId: 'custom.compute', localId: 'vm' },
+                schemaVersion: 1, name: 'Guest', choices: {} } }, randomBytes: length => new Uint8Array(length).fill(72),
+            recipientCensus: [{ account: { kind: 'account', accountId: 'account-a', name: 'Alice',
+                firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null },
+                readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' }],
+        });
+        const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
+            selection: { kind: 'preset', homeId: 'server-a', id: 'guest', revision: 1 },
+            presetOrigin: { id: 'guest', homeId: 'server-a', revision: 1, name: 'Guest',
+                controller: { machineId: 'host', installationId: 'installation' } },
+            presetContentOverride: { content: sealed.content },
+        });
+        const hook = await renderMachinePathState({ machines: [], recentMachinePaths: [], machineIdParam: null,
+            pathParam: null, requestedManagedMachineSelection: draft });
+        try {
+            expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
+        } finally { await hook.unmount(); }
+    });
+
+    // The archive choice is reviewed with the machine's settings (Keep it, owner ruling 2026-12-05); the draft keeps it.
+    it('retains the reviewed archive choice for an admitted shared controller and an offline owned controller', async () => {
         const draft = createManagedMachineSelectionDraft({
             selection: { kind: 'preset', homeId: 'srv-home-a', id: 'preset-a', revision: 3 },
             receipt: { launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -343,28 +785,16 @@ describe('useNewSessionMachinePathState', () => {
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
             archiveEffect: 'stop',
         });
-        const shared = createMachineFixture({ id: 'host', isShared: true, access: {
+        const shared = createMachineFixture({ id: 'host', installationId: 'installation', isShared: true, access: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
         } });
         const hook = await renderMachinePathState({ machines: [shared], recentMachinePaths: [], machineIdParam: null,
             pathParam: null, requestedManagedMachineSelection: draft });
-        expect(hook.getCurrent().managedMachineSelection?.archiveEffect).toBe('keep');
-        expect(hook.getCurrent()).toMatchObject({ managedMachineArchiveChoiceAvailability: {
-            supportedEffects: ['keep'], reason: 'shared_unsupported', controllerMachineId: 'host',
-            custodian: { accountId: 'alice', displayName: 'Alice' },
-        } });
-        for (const effect of ['stop', 'delete'] as const) {
-            await act(async () => hook.getCurrent().setManagedMachineArchiveEffect(effect));
-            expect(hook.getCurrent().managedMachineSelection?.archiveEffect).toBe('keep');
-        }
+        expect(hook.getCurrent().managedMachineSelection?.archiveEffect).toBe('stop');
         await hook.unmount();
-        const owned = await renderMachinePathState({ machines: [createMachineFixture({ id: 'host', active: false, activeAt: 0 })],
+        const owned = await renderMachinePathState({ machines: [createMachineFixture({ id: 'host', installationId: 'installation', active: false, activeAt: 0 })],
             recentMachinePaths: [], machineIdParam: null, pathParam: null, requestedManagedMachineSelection: draft });
         expect(owned.getCurrent().managedMachineSelection?.archiveEffect).toBe('stop');
-        expect(owned.getCurrent()).toMatchObject({ managedMachineArchiveChoiceAvailability: {
-            supportedEffects: ['keep', 'stop', 'delete'], nativeUnsupportedEffects: [],
-        } });
-        expect(owned.getCurrent().managedMachineArchiveChoiceAvailability?.reason).toBeUndefined();
         await owned.unmount();
     });
 
@@ -409,7 +839,7 @@ describe('useNewSessionMachinePathState', () => {
             },
         });
         const hook = await renderMachinePathState({ serverId: resolveServerProfileScopeId(home),
-            machines: toMachines({ id: 'host', activeAt: Date.now() }),
+            machines: toMachines({ id: 'host', installationId: 'installation', activeAt: Date.now() }),
             recentMachinePaths: [], machineIdParam: null, pathParam: null });
         await act(async () => {
             hook.getCurrent().setSelectedPath('/authored');
@@ -423,12 +853,6 @@ describe('useNewSessionMachinePathState', () => {
         await act(async () => hook.getCurrent().adoptManagedMachineTarget('enrolled'));
         expect(hook.getCurrent().selectedMachineId).toBe('enrolled');
         expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
-        expect(hook.getCurrent().selectedPath).toBe('/authored');
-        await act(async () => hook.getCurrent().setManagedMachineArchiveEffect('stop'));
-        expect(hook.getCurrent().managedMachineSelection).toEqual({ ...draft, archiveEffect: 'stop' });
-        // Archive policy edits keep the admitted target and paid selection identity.
-        expect(hook.getCurrent().managedMachineSelection?.selection).toBe(draft.selection);
-        expect(hook.getCurrent().selectedMachineId).toBe('enrolled');
         expect(hook.getCurrent().selectedPath).toBe('/authored');
         await act(async () => hook.getCurrent().cancelManagedMachineTarget());
         expect(hook.getCurrent().managedMachineSelection).toBeNull();
@@ -784,7 +1208,7 @@ describe('useNewSessionMachinePathState', () => {
         });
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-b',
-            selectedPath: '/b',
+            selectedPath: '~',
         });
         await hook.unmount();
     });
@@ -847,7 +1271,7 @@ describe('useNewSessionMachinePathState', () => {
             machines: toMachines({ id: 'shared-id', metadata: { homeDir: '/home-b' } }),
             cacheScopeKey: 'home-b',
         });
-        expect(getSelection(hook.getCurrent())).toEqual({ selectedMachineId: 'shared-id', selectedPath: '/home-b' });
+        expect(getSelection(hook.getCurrent())).toEqual({ selectedMachineId: 'shared-id', selectedPath: '~' });
         await hook.unmount();
     });
 
@@ -866,9 +1290,9 @@ describe('useNewSessionMachinePathState', () => {
             cacheScopeKey: 'home-b',
         };
         await hook.rerender(changed);
-        expect(hook.getCurrent().selectedPath).toBe('/home-b');
+        expect(hook.getCurrent().selectedPath).toBe('~');
         await hook.rerender({ ...changed, persistedMachineId: 'shared-id', persistedPath: '/home-a' });
-        expect(hook.getCurrent().selectedPath).toBe('/home-b');
+        expect(hook.getCurrent().selectedPath).toBe('~');
         await hook.unmount();
     });
 
@@ -967,7 +1391,7 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-target',
-            selectedPath: '/target',
+            selectedPath: '~',
         });
 
         await hook.unmount();
@@ -1046,6 +1470,35 @@ describe('useNewSessionMachinePathState', () => {
         await hook.unmount();
     });
 
+    // A `currentTarget` seed persists a folder with no Machine: it names the folder on
+    // whichever target New Session resolves, so the resolved Machine's recent folder
+    // must not replace it, whether Machines are already hydrated or arrive later.
+    it.each([
+        ['hydrated', true],
+        ['hydrating later', false],
+    ] as const)('keeps a seeded current-target folder on the resolved Machine (%s)', async (_label, hydrated) => {
+        const home = await network.addHome('https://server-a', 'account-a');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const machines = toMachines({ id: 'machine-1', metadata: { homeDir: '/home/one' }, activeAt: Date.now() - 10_000 });
+        const initial = {
+            serverId: resolveServerProfileScopeId(home),
+            machines: hydrated ? machines : [],
+            recentMachinePaths: [{ machineId: 'machine-1', path: '/tmp/previous-draft-folder' }],
+            machineIdParam: null,
+            pathParam: null,
+            persistedMachineId: null,
+            persistedPath: '/tmp',
+        } satisfies HookParams;
+        const hook = await renderMachinePathState(initial);
+        if (!hydrated) await hook.rerender({ ...initial, machines });
+
+        expect(getSelection(hook.getCurrent())).toEqual({
+            selectedMachineId: 'machine-1',
+            selectedPath: '/tmp',
+        });
+        await hook.unmount();
+    });
+
     it('tracks a typed draft path separately from the committed selectedPath until the path is committed', async () => {
         const now = Date.now();
 
@@ -1095,7 +1548,7 @@ describe('useNewSessionMachinePathState', () => {
         await hook.unmount();
     });
 
-    it('treats machines as eligible for initial selection when they are online via activeAt even if active=false', async () => {
+    it('uses published activity rather than inferring presence from a timestamp', async () => {
         const now = Date.now();
         const home = await network.addHome('https://server-a', 'account-a');
         const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
@@ -1104,7 +1557,7 @@ describe('useNewSessionMachinePathState', () => {
             serverId: resolveServerProfileScopeId(home),
             machines: toMachines(
                 { id: 'machine-stale-active', metadata: { homeDir: '/stale' }, active: true, activeAt: now - 3 * 60_000 },
-                // Real server snapshots can report recent activeAt while leaving `active` false.
+                // A recent observation cannot override an explicit inactive fact.
                 { id: 'machine-online', metadata: { homeDir: '/online' }, active: false, activeAt: now - 10_000 },
             ),
             recentMachinePaths: [
@@ -1116,8 +1569,8 @@ describe('useNewSessionMachinePathState', () => {
         });
 
         expect(getSelection(hook.getCurrent())).toEqual({
-            selectedMachineId: 'machine-online',
-            selectedPath: '/repo/online',
+            selectedMachineId: 'machine-stale-active',
+            selectedPath: '/repo/stale',
         });
 
         await hook.unmount();
@@ -1131,7 +1584,7 @@ describe('useNewSessionMachinePathState', () => {
         const hook = await renderMachinePathState({
             serverId: resolveServerProfileScopeId(home),
             machines: toMachines(
-                { id: 'machine-offline', metadata: { homeDir: '/offline' }, activeAt: now - 3 * 60_000 },
+                { id: 'machine-offline', metadata: { homeDir: '/offline' }, active: false, activeAt: now - 3 * 60_000 },
                 { id: 'machine-online', metadata: { homeDir: '/online' }, activeAt: now - 10_000 },
             ),
             recentMachinePaths: [
@@ -1159,7 +1612,7 @@ describe('useNewSessionMachinePathState', () => {
         const hook = await renderMachinePathState({
             serverId,
             machines: toMachines(
-                { id: 'machine-old', metadata: { homeDir: '/old' }, activeAt: now - 3 * 60_000 },
+                { id: 'machine-old', metadata: { homeDir: '/old' }, active: false, activeAt: now - 3 * 60_000 },
             ),
             recentMachinePaths: [{ machineId: 'machine-old', path: '/repo/old' }],
             machineIdParam: null,
@@ -1174,7 +1627,7 @@ describe('useNewSessionMachinePathState', () => {
         await hook.rerender({
             serverId,
             machines: toMachines(
-                { id: 'machine-old', metadata: { homeDir: '/old' }, activeAt: now - 3 * 60_000 },
+                { id: 'machine-old', metadata: { homeDir: '/old' }, active: false, activeAt: now - 3 * 60_000 },
                 { id: 'machine-new', metadata: { homeDir: '/new' }, activeAt: now - 10_000 },
             ),
             recentMachinePaths: [{ machineId: 'machine-old', path: '/repo/old' }],
@@ -1184,7 +1637,7 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-new',
-            selectedPath: '/new',
+            selectedPath: '~',
         });
 
         await hook.unmount();
@@ -1205,13 +1658,16 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-offline',
-            selectedPath: '/offline',
+            selectedPath: '~',
         });
 
         await hook.unmount();
     });
 
     it('reselects a valid machine when the currently selected machine disappears', async () => {
+        const home = await network.addHome('https://server-a', 'account-a');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeId(home);
         const initialMachines: MachineFixtureInput[] = [
             { id: 'machine-old', metadata: { homeDir: '/Users/leeroy' } },
         ];
@@ -1220,6 +1676,7 @@ describe('useNewSessionMachinePathState', () => {
         ];
 
         const hook = await renderMachinePathState({
+            serverId,
             machines: toMachines(...initialMachines),
             recentMachinePaths: [{ machineId: 'machine-old', path: '/repo/old' }],
             machineIdParam: null,
@@ -1232,6 +1689,7 @@ describe('useNewSessionMachinePathState', () => {
         });
 
         await hook.rerender({
+            serverId,
             machines: toMachines(...replacementMachines),
             recentMachinePaths: [{ machineId: 'machine-new', path: '/repo/new' }],
             machineIdParam: null,
@@ -1308,7 +1766,7 @@ describe('useNewSessionMachinePathState', () => {
             { id: 'machine-new', metadata: { homeDir: '/Users/leeroy/new-home' }, activeAt: now - 10_000 },
         );
         const updatedMachines = toMachines(
-            { id: 'machine-old', metadata: { homeDir: '/Users/leeroy' }, activeAt: now - 5 * 60_000 },
+            { id: 'machine-old', metadata: { homeDir: '/Users/leeroy' }, active: false, activeAt: now - 5 * 60_000 },
             { id: 'machine-new', metadata: { homeDir: '/Users/leeroy/new-home' }, activeAt: now - 10_000 },
         );
 
@@ -1428,7 +1886,7 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-offline',
-            selectedPath: '/offline',
+            selectedPath: '~',
         });
 
         await act(async () => {
@@ -1437,7 +1895,7 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-online',
-            selectedPath: '/online',
+            selectedPath: '~',
         });
 
         await hook.rerender({
@@ -1455,7 +1913,7 @@ describe('useNewSessionMachinePathState', () => {
         // directory would launch the Agent in a directory of a different Machine.
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-online',
-            selectedPath: '/online',
+            selectedPath: '~',
         });
 
         await hook.unmount();
@@ -1483,7 +1941,7 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-1',
-            selectedPath: '/Users/leeroy',
+            selectedPath: '~',
         });
 
         await hook.unmount();
@@ -1499,7 +1957,7 @@ describe('useNewSessionMachinePathState', () => {
 
         expect(getSelection(hook.getCurrent())).toEqual({
             selectedMachineId: 'machine-1',
-            selectedPath: '/Users/leeroy',
+            selectedPath: '~',
         });
 
         await act(async () => {

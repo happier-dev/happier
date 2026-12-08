@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol/providers/contributions';
+import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ManagedExecutableRef, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -213,9 +213,9 @@ export async function authorizeRunnerManagedProviderServerSupervision(
         pluginId: scope.pluginId,
         localId: scope.providerLocalId,
     });
-    const declaration = resolveProviderManagedRuntimeDeclarationV1({
+    const declaration = resolveProviderManagedRuntimeFromContributionV1({
         implementationIdentity: identity,
-        managedRuntime: provider.managedRuntime,
+        definition: { ...provider, managedRuntime: provider.managedRuntime },
     });
     const endpoint = provider.endpointTemplates.find(
         (candidate) => candidate.id
@@ -237,40 +237,13 @@ export async function authorizeRunnerManagedProviderServerSupervision(
         );
     }
     if (executable.kind === 'systemTool') {
-        const processRequests = [
-            ...manifest.hostAccess.required,
-            ...manifest.hostAccess.optional,
-        ].filter(
-            (request): request is Extract<typeof request, {
-                capability: 'process';
-            }> => request.capability === 'process',
-        );
-        const executableDeclared = processRequests.some((request) =>
-            request.scope.executables.some((candidate) =>
-                refEquals(candidate, executable, scope.pluginId)
-            )
-        );
-        const declaredEnvironmentKeys = new Set(
-            processRequests.flatMap(
-                (request) => request.scope.envKeys ?? [],
-            ),
-        );
         const identity = refIdentity(executable, scope.pluginId);
         const systemTool = manifest.contributes.systemTools.find(
             (candidate) => identity.pluginId === scope.pluginId
                 && candidate.id === identity.localId,
         );
-        if (
-            !executableDeclared
-            || input.request.environmentKeys.some(
-                (key) => !declaredEnvironmentKeys.has(key),
-            )
-            || !systemTool
-        ) {
-            return fail(
-                'plugin_managed_server_launch_denied',
-                'Managed Provider system tool is outside declared HostAccess',
-            );
+        if (!systemTool) {
+            return fail('plugin_system_tool_undeclared', 'Managed Provider system tool is undeclared');
         }
         const resolver = createDaemonSpawnToolResolutionContext({
             processEnv: input.processEnv ?? process.env,
@@ -346,24 +319,6 @@ export async function authorizeRunnerManagedProviderServerSupervision(
     });
 }
 
-function refEquals(
-    left: ManagedExecutableRef,
-    right: ManagedExecutableRef,
-    requestingPluginId: string,
-): boolean {
-    if (left.kind !== right.kind) return false;
-    if (
-        left.kind === 'packaged-runtime-binary'
-        || right.kind === 'packaged-runtime-binary'
-    ) {
-        return JSON.stringify(left) === JSON.stringify(right);
-    }
-    const leftIdentity = refIdentity(left, requestingPluginId);
-    const rightIdentity = refIdentity(right, requestingPluginId);
-    return leftIdentity.pluginId === rightIdentity.pluginId
-        && leftIdentity.localId === rightIdentity.localId;
-}
-
 function refIdentity(
     ref: Extract<ManagedExecutableRef, Readonly<{
         kind: 'systemTool' | 'managedDependency';
@@ -396,39 +351,6 @@ export async function authorizeRunnerManagedServiceSupervision(
         );
     }
     await input.attested.assertStillAvailable();
-    const processRequests = [
-        ...manifest.hostAccess.required,
-        ...manifest.hostAccess.optional,
-    ].filter(
-        (request): request is Extract<typeof request, {
-            capability: 'process';
-        }> => request.capability === 'process',
-    );
-    const executableDeclared = processRequests.some((request) =>
-        request.scope.executables.some((candidate) =>
-            refEquals(
-                candidate,
-                input.request.executable,
-                binding.pluginId,
-            )
-        )
-    );
-    const declaredEnvironmentKeys = new Set(
-        processRequests.flatMap(
-            (request) => request.scope.envKeys ?? [],
-        ),
-    );
-    if (
-        !executableDeclared
-        || input.request.environmentKeys.some(
-            (key) => !declaredEnvironmentKeys.has(key),
-        )
-    ) {
-        return fail(
-            'plugin_managed_server_launch_denied',
-            'Managed server launch is outside declared HostAccess',
-        );
-    }
     if (input.request.executable.kind !== 'systemTool') {
         return fail(
             'plugin_managed_server_executable_unavailable',

@@ -17,6 +17,21 @@ import { useAgentInputSelectionOverlayController } from '../selection/useAgentIn
 import { useAgentInputCoreControlHandlers } from './useAgentInputCoreControlHandlers';
 
 describe('useAgentInputCoreControlHandlers', () => {
+    it('cycles the session mode choices independently from permission choices', async () => {
+        const onSessionModeChange = vi.fn();
+        const hook = await renderHook(() => useAgentInputCoreControlHandlers({
+            hasAgentPickerOptions: false,
+            sessionModeChipInteraction: { kind: 'picker', selectableOptionIds: ['build', 'plan'] },
+            sessionModeSelectedId: 'build',
+            onSessionModeChange,
+            setShowActionMenu: () => {},
+            closeSelectionOverlay: () => {},
+            toggleSelectionOverlay: () => {},
+        }));
+        await act(async () => { hook.getCurrent().handleModeCycle(); });
+        expect(onSessionModeChange).toHaveBeenCalledWith('plan');
+        await hook.unmount();
+    });
     it('keeps agent selection available when only a resolved agent label is present', async () => {
         const hook = await renderHook(() => {
             const controller = useAgentInputSelectionOverlayController({
@@ -46,50 +61,6 @@ describe('useAgentInputCoreControlHandlers', () => {
 
         expect(hook.getCurrent().hasAgentSelection).toBe(true);
         expect(hook.getCurrent().resolvedAgentLabel).toBe('Configured backend');
-
-        await hook.unmount();
-    });
-
-    it('cycles the session mode chip when the interaction policy resolves to cycle', async () => {
-        const onSessionModeChange = vi.fn();
-
-        const hook = await renderHook(() => {
-            const controller = useAgentInputSelectionOverlayController({
-                shouldRenderSessionModeChip: true,
-                canChangePermission: true,
-                hasMachinePopover: false,
-                hasPathPopover: false,
-                hasResumePopover: false,
-                hasProfilePopover: true,
-                hasEnvVarsPopover: true,
-                hasAgentPickerOptions: false,
-                extraActionChips: [],
-            });
-            const handlers = useAgentInputCoreControlHandlers({
-                agentLabel: 'Codex',
-                hasAgentPickerOptions: false,
-                sessionModeChipInteraction: {
-                    kind: 'cycle',
-                    selectableOptionIds: ['build', 'plan'],
-                    nextOptionId: 'plan',
-                },
-                onSessionModeChange,
-                setShowActionMenu: vi.fn(),
-                closeSelectionOverlay: controller.closeSelectionOverlay,
-                toggleSelectionOverlay: controller.toggleSelectionOverlay,
-            });
-            return {
-                ...controller,
-                ...handlers,
-            };
-        });
-
-        await act(async () => {
-            hook.getCurrent().handleModePress();
-        });
-
-        expect(onSessionModeChange).toHaveBeenCalledWith('plan');
-        expect(hook.getCurrent().activeSelectionOverlay).toBeNull();
 
         await hook.unmount();
     });

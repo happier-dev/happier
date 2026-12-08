@@ -1,4 +1,7 @@
 import { expect, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 export const XAI_VOICE_HISTORY_SESSION_ID = 'voice-history-xai-composed';
 export class XaiVoiceWebSocket {
     static readonly CONNECTING = 0;
@@ -83,19 +86,28 @@ export class XaiVoiceWebSocket {
 /** The incumbent generated xAI activation recipe; runtime owners load only after SDK boundaries are installed. */
 export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     historySessionId?: string;
+    canApproveRequests?: boolean;
+    immediateWelcome?: boolean;
+    actionsSettings?: ActionsSettingsV1;
+    accountRequest?: (input: URL | RequestInfo, init?: RequestInit) => Promise<Response | null> | Response | null;
 }> = {}) {
     const networkEvents = new EventTarget();
     const notifyNetwork = () => networkEvents.dispatchEvent(new Event('network'));
     const { answerVoiceRealtimePreparationHttpRequest } = await import('@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary');
     const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
     const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
-    const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+    const { createCompactSessionListFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
     const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { createAccountSettingsHttpBoundary } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
     const { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const { createLiveMicSession } = await import('@/voice/runtime/mic/createLiveMicSession.web');
     const { installWebLockManagerMock, installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
-    const { buildQualifiedPluginContributionKey, createPluginContributionIdentity, createRecipientContractDigestV1 } = await import('@happier-dev/protocol');
-    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const [{ buildQualifiedPluginContributionKey }, { createPluginContributionIdentity }] = await Promise.all([
+        import('@happier-dev/protocol/plugins/contribution-key'),
+        import('@happier-dev/protocol/plugins/contribution-identity'),
+    ]);
+    const { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const { settingsDefaults, settingsParse } = await import('@/sync/domains/settings/settings');
     const { normalizeAccountSettingsForLocalStorage } = await import('@/sync/domains/settings/accountSettingsNormalization');
@@ -166,6 +178,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         return entry;
     }
     let xaiPurposes: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary>;
+    const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl: 'https://xai-composed.example.test',
+        initialAccounts: [{ accountId: 'xai-composed-account', snapshot: { content: { t: 'plain', v: {} }, version: 1 } }] });
     async function installXaiSettings(resumptionEnabled: boolean): Promise<void> {
         const { voice: _runtimeVoiceProjection, ...accountSettingsDefaults } = settingsDefaults;
         const entry = xaiEntry();
@@ -177,6 +191,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             throw new Error('realtime_grok recipient contract missing');
         const voice = voiceSettingsParse({
             providerId: 'happier.voice.xai/realtime-grok',
+            ...(options.canApproveRequests === undefined ? {} : { canApproveRequests: options.canApproveRequests }),
+            ...(options.immediateWelcome ? { welcome: { enabled: true, mode: 'immediate' } } : {}),
             providers: {
                 'happier.voice.xai/realtime-grok': {
                     schemaVersion: 1,
@@ -190,6 +206,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         const credentialInput = {
             settings: settingsParse({
                 ...accountSettingsDefaults,
+                ...(options.actionsSettings ? { actionsSettingsV1: options.actionsSettings } : {}),
                 voiceSettingsV1: voice,
             }),
             contribution: {
@@ -204,7 +221,6 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             now: 1,
             expectedSecretId: null,
             expectedSecretUpdatedAt: null,
-            approvedRecipientContractDigest: createRecipientContractDigestV1(recipientContract),
         };
         const selected = applyAccountVoiceCredentialSourceSelection({
             settings: saveAndUseAccountVoiceCredential(credentialInput).settings, connectedPurposes: { v: 1, bindings: [] }, currentDeclaration: entry.declaration,
@@ -214,6 +230,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         // Serve the credential owner's persisted document at HTTP; the public
         // local-storage normalizer seals Plain Account secrets for this device.
         persistedXaiSettings = selected.accountSettings;
+        settingsHttp.replaceAccountSettings('xai-composed-account', { content: { t: 'plain', v: persistedXaiSettings }, version: 1 });
         const scope = storage.getState().settingsScope;
         if (!scope || !xaiAccountConnection)
             throw new Error('Expected the XAI fixture Account lifetime');
@@ -248,7 +265,13 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             },
             sessionMessages: {},
         }) as never);
-        xaiSessionHttp.replaceSession(XAI_HISTORY_SESSION_ID);
+        const historySession = storage.getState().sessions[XAI_HISTORY_SESSION_ID]!;
+        xaiSessionHttp.replaceSession(XAI_HISTORY_SESSION_ID, createPlainSessionCurrentProjectionRecordFixture({
+            id: historySession.id, seq: historySession.seq, createdAt: historySession.createdAt,
+            updatedAt: historySession.updatedAt, active: historySession.active, activeAt: historySession.activeAt,
+            metadata: historySession.metadata, metadataVersion: historySession.metadataVersion,
+            agentStateVersion: historySession.agentStateVersion,
+        }));
         xaiPurposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: selected.connectedPurposes });
         await xaiPurposes.hydrate(scope);
     }
@@ -349,7 +372,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
                 }),
             }),
         });
-        entry.activate(scope.api);
+        const { loadBundledVoiceRuntimeActivate } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+        (await loadBundledVoiceRuntimeActivate(entry))(scope.api);
         await scope.commit();
         const registration = getExternalVoiceProviderRegistration(providerId);
         if (!registration?.adapter) {
@@ -365,7 +389,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         return Object.freeze({
             controlSessionId,
             hostLease,
-            providerFetch: vi.mocked(globalThis.fetch),
+            providerFetch,
             getController() {
                 if (!controller)
                     throw new Error('Actual xAI conversation controller has not been constructed');
@@ -387,6 +411,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
     xaiSessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     const { voice: _runtimeVoiceProjection, ...accountSettingsDefaults } = settingsDefaults;
     persistedXaiSettings = accountSettingsDefaults;
+    settingsHttp.replaceAccountSettings('xai-composed-account', { content: { t: 'plain', v: persistedXaiSettings }, version: 1 });
     await resetServerReachabilitySupervisors();
     resetVoiceAdapterRegistryForTests();
     resetVoiceSessionStoreForTests();
@@ -416,10 +441,26 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         browserStorage = installLocalStorageMock();
     webLocks = installWebLockManagerMock();
     vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
-    installXaiFetchBoundary();
+    const providerFetch = installXaiFetchBoundary();
+    const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } });
     let nextTranscriptSeq = 0;
-    const accountRequest = createSessionReadBatchFetchBoundary(async (input: URL | RequestInfo, init?: RequestInit) => {
+    const accountRequest = createCompactSessionListFetchBoundary(async (input: URL | RequestInfo, init?: RequestInit) => {
+        const overridden = await options.accountRequest?.(input, init);
+        if (overridden) return overridden;
+        if (new URL(String(input)).origin === 'https://api.x.ai') return providerFetch(input, init);
+      if (new URL(String(input)).pathname === '/v2/sessions/read-batch' && init?.method === 'POST') return undefined;
         const url = String(input);
+        if (new URL(url).pathname === '/v1/features' || new URL(url).pathname === '/v1/features/authenticated') {
+            return Response.json(features);
+        }
+        if (new URL(url).pathname === '/v1/account/profile') {
+            return Response.json(AccountProfileSchema.parse({ id: 'xai-composed-account' }));
+        }
+        const settingsResponse = settingsHttp.handle(input, init);
+        if (settingsResponse) return settingsResponse;
+        if (new URL(url).pathname === '/v1/sessions' && init?.method === 'POST') {
+            return xaiSessionHttp.createSessionFromPost(XAI_HISTORY_SESSION_ID, init);
+        }
         if (new URL(url).pathname === '/v1/machines') {
             return machineInventoryRequest ? await machineInventoryRequest() : Response.json([]);
         }
@@ -440,19 +481,6 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
                 headers: { 'content-type': 'application/json' },
             });
         }
-        if (url.endsWith('/v1/features')) {
-            return Response.json({
-                features: { voice: { enabled: true } },
-                capabilities: {
-                    accountStoredContentCompatibility: {
-                        v: 1,
-                        minimumProtocolVersion: 2,
-                        currentProtocolVersion: 3,
-                        declarationTransport: 'http-header-and-socket-auth-v1',
-                    },
-                },
-            });
-        }
         if (url.endsWith('/v2/sessions/lookup-by-tags')) {
             return Response.json({
                 sessions: await Promise.all(historyLookupSessionIds.map(async (id) => {
@@ -464,6 +492,8 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
                 })),
             });
         }
+        const bootstrapResponse = createEmptyAccountBootstrapHttpResponse(new URL(url).pathname, init);
+        if (bootstrapResponse) return bootstrapResponse;
         if (url !== `https://xai-composed.example.test/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`)
             return Response.json({ error: 'not_found' }, { status: 404 });
         expect(init?.method).toBe('POST');
@@ -483,12 +513,17 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             status: 200,
             headers: { 'content-type': 'application/json' },
         });
-    });
-    xaiAccountConnection = await restoreServerAccountForTest({ serverUrl: 'https://xai-composed.example.test', accountId: 'xai-composed-account', credentialScope: 'restored-home', request: async (input, init) => {
+    }, { preferExactSnapshot: true });
+    xaiAccountConnection = await restoreServerAccountForTest({ serverUrl: 'https://xai-composed.example.test', additionalRequestOrigins: ['https://api.x.ai'], accountId: 'xai-composed-account', credentialScope: 'restored-home', request: async (input, init) => {
         const responding = accountRequest(input, init);
         notifyNetwork();
         try { return await responding; } finally { notifyNetwork(); }
     } });
+    // Compact hydration can outlive restore; publish test preferences only after
+    // the real Account bootstrap has committed its initial settings response.
+    const { sync } = await import('@/sync/sync');
+    await sync.awaitBootstrapForegroundAcquisition();
+    await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
     await xaiPurposes.hydrate({ serverId: xaiAccountConnection.home.id, accountId: 'xai-composed-account' });
     return {
         subscribeNetwork(notify: () => void) {
@@ -498,7 +533,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         historySessionId: XAI_HISTORY_SESSION_ID,
         browser, audioContexts,
         physicalSockets: XaiVoiceWebSocket.instances,
-        get providerFetch() { return vi.mocked(globalThis.fetch); },
+        providerFetch,
         get sessionHttp() { return xaiSessionHttp; },
         get machineInventoryRequest() { return machineInventoryRequest; },
         set machineInventoryRequest(request: (() => Promise<Response>) | null) { machineInventoryRequest = request; },

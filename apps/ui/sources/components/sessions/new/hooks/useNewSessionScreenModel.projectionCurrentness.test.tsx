@@ -2,7 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { buildQualifiedPluginContributionKey, PluginProjectionV2Schema, type MachineAgentInventoryItem } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -75,8 +77,8 @@ function buildAcmeProjectionInputs(params: Readonly<{
 }>): Record<string, unknown> {
     const projection = PluginProjectionV2Schema.parse({
         v: 2, generation: params.generation,
-        installedPackagesById: {}, actionsById: {}, familiesById: {}, toolsById: {},
-        commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+        installedPackagesById: {}, actionsById: {}, familiesById: {}, 
+        resourcesById: {}, settingsById: {}, diagnostics: [],
         agentsById: params.hasAgent === false ? {} : { [ACME_AGENT_ID]: {
             id: ACME_AGENT_ID, title: params.title,
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -245,7 +247,6 @@ installNewSessionScreenModelCommonModuleMocks({
             InteractionManager: {
                 runAfterInteractions: () => ({ cancel: () => {} }),
             },
-            useWindowDimensions: () => ({ width: 900, height: 800 }),
         });
     },
     unistyles: async () => {
@@ -401,11 +402,6 @@ vi.mock('@/components/sessions/new/modules/automationFeatureGate', () => ({
 vi.mock('@/components/sessions/new/modules/profileHelpers', () => ({
     useProfileMap: (profiles: Array<{ id: string }>) => new Map(profiles.map((profile) => [profile.id, profile])),
     transformProfileToEnvironmentVars: () => [],
-}));
-
-vi.mock('@/components/sessions/new/hooks/newSessionModelModePolicy', () => ({
-    resolveInitialNewSessionModelMode: () => 'default',
-    coerceNewSessionModelMode: ({ modelMode }: any) => modelMode,
 }));
 
 vi.mock('@/sync/domains/profiles/profileUtils', () => ({
@@ -625,7 +621,7 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
         getStorage().setState({ machineListByServerId: { [serverState.id]: machineState.value } });
         const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         for (const machineId of ['machine-1', 'machine-2']) {
-            publishMachineContributionRegistryProjectionInvalidation({ serverId: serverState.id, machineId });
+            publishMachineContributionRegistryProjectionInvalidation({ serverId: serverState.id, machineId }, 'authority');
         }
         enabledAgentIdsState.value = ['claude'];
         routeParamsState.value = { machineId: 'machine-1' };
@@ -638,6 +634,30 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
             machineId: 'machine-2',
             descriptorsByAgentId: {},
         });
+    });
+
+    it('sends the starred Machine id to the settings owner', async () => {
+        const writers = await import('@/sync/store/settingsWriters');
+        const useMachineFavorites = writers.useMachineFavorites;
+        const onToggle = vi.fn<(machineId: string) => void>();
+        const owner = vi.spyOn(writers, 'useMachineFavorites').mockImplementation((position) => {
+            const [ids, toggle] = useMachineFavorites(position);
+            return [ids, (machineId) => { onToggle(machineId); toggle(machineId); }];
+        });
+        try {
+            const hook = await renderNewSessionScreenModel();
+            const renderContent = wizard(hook.getCurrent()).footer.machinePopover?.renderContent;
+            if (typeof renderContent !== 'function') throw new Error('Expected the Machine popover');
+            const content = renderContent({ maxHeight: 420, requestClose: vi.fn() });
+            if (!React.isValidElement<{ onToggleFavorite?: (machine: Machine) => void }>(content)) {
+                throw new Error('Expected the Machine picker content');
+            }
+            const machine = machineState.value[0];
+            await invokeHookAction(() => content.props.onToggleFavorite?.(machine));
+            expect(onToggle).toHaveBeenCalledExactlyOnceWith(machine.id);
+        } finally {
+            owner.mockRestore();
+        }
     });
 
     it('opens with profiles and a retained configured Agent without losing its definition', async () => {

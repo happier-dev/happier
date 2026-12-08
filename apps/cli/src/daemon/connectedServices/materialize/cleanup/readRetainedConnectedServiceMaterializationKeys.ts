@@ -3,7 +3,7 @@ import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happ
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 type SessionRowWithMetadata = Readonly<{
@@ -59,7 +59,7 @@ export async function readRetainedConnectedServiceMaterializationKeys(params: Re
   const seenKeys = new Set<string>();
   const accountEncryptionCurrentness = await (
     params.getAccountEncryptionCurrentness
-    ?? (async () => await fetchAccountEncryptionCurrentness({ token: params.credentials.token }))
+    ?? (async () => await readAccountEncryptionCurrentnessForRead({ credentials: params.credentials, token: params.credentials.token }))
   )();
 
   for (const archivedOnly of [false, true]) {

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from '../transcript/events/runtimeIssueMessage';
+
+import { t } from '@/text';
 
 import { presentSessionTeamCredentialDenial } from './sessionTeamCredentialDenialPresentation';
 
@@ -20,6 +24,63 @@ const resourceNames: Readonly<Record<string, string>> = { 'resource-acme': 'Acme
 const resolveResourceDisplayName = (resourceId: string) => resourceNames[resourceId] ?? null;
 
 describe('presentSessionTeamCredentialDenial', () => {
+    it('preserves reconnect recovery from the real retained transcript reader', () => {
+        const issue = runtimeIssue({ teamCredential: {
+            v: 1, resourceId: 'resource-acme', reasonCode: 'connected_service_credential_reconnect_required',
+        } });
+        const message = normalizeRawMessage('failure', 'failure', issue.occurredAt, {
+            role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
+                type: 'message', message: issue.sanitizedPreview,
+            } }, meta: { source: 'runtime', runtimeIssueV1: issue },
+        }, { seq: 10 });
+        const presentation = presentSessionTeamCredentialDenial({
+            issue: readRuntimeIssueMessageMeta(message?.meta), resolveResourceDisplayName,
+        });
+        expect(presentation?.title).toBe('Connected account needs reconnect');
+        expect(presentation?.body).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        expect(presentation?.body).toContain('Acme OpenAI');
+        // The row reads `title · body`: the body continues the title, it never says it again.
+        expect(presentation?.body).not.toContain(presentation?.title);
+    });
+    it('selects the named refusal and recovery from the common owner/shared-editor history reader without owner metadata', () => {
+        const issue = runtimeIssue({ teamCredential: {
+            v: 1, resourceId: 'resource-acme', reasonCode: 'resource_forbidden',
+        } });
+        const message = normalizeRawMessage('failure', 'failure', issue.occurredAt, {
+            role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
+                type: 'message', message: issue.sanitizedPreview,
+            } }, meta: { source: 'runtime', runtimeIssueV1: issue },
+        }, { seq: 10 });
+        // Both roles receive the same authorized transcript, even when the
+        // mutable Session issue/owner-only binding projection is unavailable.
+        expect(isRuntimeIssueMessageMeta(message?.meta)).toBe(true);
+        const presentation = presentSessionTeamCredentialDenial({
+            issue: readRuntimeIssueMessageMeta(message?.meta),
+            resolveResourceDisplayName,
+        });
+        expect(presentation).toMatchObject({ kind: 'team-credential-denied', resourceId: 'resource-acme',
+            action: 'choose-model', actionLabel: 'Choose another credential' });
+        expect(presentation?.body).toContain('Acme OpenAI');
+        expect(presentation?.body).toContain('managed by this Team');
+    });
+
+    it('shows access removed for a withdrawn broker credential in the retained transcript', () => {
+        const issue = runtimeIssue({});
+        const message = normalizeRawMessage('failure', 'failure', issue.occurredAt, {
+            role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
+                type: 'message', message: issue.sanitizedPreview,
+            } }, meta: { source: 'runtime', runtimeIssueV1: { ...issue, teamCredential: {
+                v: 1, resourceId: 'resource-acme', reasonCode: 'access_removed',
+            } } },
+        }, { seq: 10 });
+        expect(presentSessionTeamCredentialDenial({
+            issue: readRuntimeIssueMessageMeta(message?.meta), resolveResourceDisplayName,
+        })).toMatchObject({
+            action: 'choose-model',
+            body: `Acme OpenAI · ${t('session.startFailure.teamCredentialBinding.access_removed')}`,
+        });
+    });
+
     it('names the exhausted shared credential, its measure and when the allowance returns', () => {
         const presentation = presentSessionTeamCredentialDenial({
             issue: runtimeIssue({
@@ -39,6 +100,7 @@ describe('presentSessionTeamCredentialDenial', () => {
         expect(presentation?.body).toContain('Acme OpenAI');
         expect(presentation?.body).toContain('Limit reached');
         expect(presentation?.body).toContain('Tokens');
+        expect(presentation?.body).toContain('0 remaining');
         expect(presentation?.body).toContain('Resets');
         expect(presentation?.action).toBe('choose-model');
         expect(presentation?.actionLabel).toBe('Choose another credential');
@@ -53,7 +115,7 @@ describe('presentSessionTeamCredentialDenial', () => {
         });
 
         expect(presentation?.body).toContain('Acme OpenAI');
-        expect(presentation?.body).toContain('broker machine for this credential is not reachable');
+        expect(presentation?.body).toContain(t('teams.credentials.errors.brokerUnavailable'));
         expect(presentation?.body).not.toContain('Resets');
     });
 
@@ -66,6 +128,21 @@ describe('presentSessionTeamCredentialDenial', () => {
         expect(presentation?.title).toBe('A shared credential refused this request');
         expect(presentation?.body).toBeUndefined();
         expect(presentation?.resourceId).toBeNull();
+    });
+
+    it('provides recovery when a broker refusal names a reason without a resource', () => {
+        const presentation = presentSessionTeamCredentialDenial({
+            issue: runtimeIssue({
+                failureCause: { phase: 'turn', failureReason: 'unknown', code: 'broker_unavailable' },
+            }),
+            resolveResourceDisplayName,
+        });
+
+        expect(presentation).toMatchObject({
+            resourceId: null,
+            action: 'choose-model',
+            body: t('teams.credentials.errors.brokerUnavailable'),
+        });
     });
 
     it('leaves a resource this viewer cannot name unattributed instead of printing its id', () => {

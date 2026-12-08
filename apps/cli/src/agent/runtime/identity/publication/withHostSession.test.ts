@@ -4,7 +4,7 @@ import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOpe
 import {
   HOST_SESSION_RUNTIME_PLAN_KIND,
   type HostSessionRuntimePlan,
-} from '@/agent/runtime/session/loop/lifecycle';
+} from '@/agent/runtime/session/loop/plan';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol';
 import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents';
 import { applySessionStateUpdatesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -29,6 +29,18 @@ function createRuntimeTurnOperations(
 }
 
 describe('withHostSessionRuntimeIdentityPublication', () => {
+  it('preserves a negative skill delivery result for the host launch warning', async () => {
+    const plan = {
+      kind: HOST_SESSION_RUNTIME_PLAN_KIND, agentId: 'codex', opts: {},
+      config: { createSessionRuntime: async () => ({ operations: createRuntimeTurnOperations(), skillsDelivered: false }) },
+    } as unknown as HostSessionRuntimePlan;
+    const wrapped = withHostSessionRuntimeIdentityPublication({
+      plan, identity: { runtimeDescriptor: null, runtimeCapabilities: null, runtimeFacets: null },
+    });
+    const created = await wrapped.config.createSessionRuntime!({} as never);
+    expect(created.skillsDelivered).toBe(false);
+  });
+
   it('adds the host runtime descriptor to initial session metadata while preserving provider augmentation', () => {
     const plan = {
       kind: HOST_SESSION_RUNTIME_PLAN_KIND,
@@ -247,6 +259,7 @@ describe('withHostSessionRuntimeIdentityPublication', () => {
 
   it('publishes live capability facts supplied by an external Agent Session runtime', async () => {
     const runtimeCapabilities = {
+      backend: { session: { media: { acceptsImageInput: { supported: true } } } },
       sessionCapabilities: {
         sessionFork: {
           conversation: 'supported' as const,
@@ -271,7 +284,10 @@ describe('withHostSessionRuntimeIdentityPublication', () => {
       identity: {
         runtimeDescriptor: null,
         runtimeCapabilities: {
-          backend: { sessions: { supported: true } },
+          backend: { executionRun: { supported: true }, session: {
+            media: { emitsSessionMedia: { supported: true } },
+            contextCompaction: { manualTrigger: { supported: true } },
+          } },
         },
         runtimeFacets: null,
       },
@@ -283,8 +299,11 @@ describe('withHostSessionRuntimeIdentityPublication', () => {
     expect(published).toContainEqual({
       fact: 'runtimeCapabilities',
       value: {
-        backend: { sessions: { supported: true } },
         ...runtimeCapabilities,
+        backend: { executionRun: { supported: true }, session: {
+          media: { emitsSessionMedia: { supported: true }, acceptsImageInput: { supported: true } },
+          contextCompaction: { manualTrigger: { supported: true } },
+        } },
       },
     });
   });

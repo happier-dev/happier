@@ -1,5 +1,8 @@
 import { WorkspaceSyncRelationshipCreateResultV1Schema, WorkspaceSyncRelationshipCreateRpcRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import type { WorkspaceSyncRelationshipCreateResultV1, WorkspaceSyncRelationshipCreateRpcRequestV1 } from '@happier-dev/protocol';
+import type { WorkspaceRefV1, WorkspaceSyncRelationshipCreateResultV1, WorkspaceSyncRelationshipCreateRpcRequestV1 } from '@happier-dev/protocol';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import type { WorkspaceSyncRelationshipOwner } from './workspaceSyncRelationshipOwner';
 
@@ -21,12 +24,10 @@ export type WorkspaceSyncRelationshipCreateDependencies = Readonly<{
   localServerId: string;
   localMachineId: string;
   /** Current Account settings WorkspaceRef lookup; never a caller-supplied root. */
-  resolveWorkspaceRef(workspaceRefId: string): Readonly<{
-    serverId: string;
-    machineId: string;
-    rootPath: string;
-  }> | null;
+  resolveWorkspaceRef(workspaceRefId: string): WorkspaceRefV1 | null;
   relationshipOwner: Pick<WorkspaceSyncRelationshipOwner, 'prepareCreate'>;
+  /** Native checkout admission may already have reserved the exact target ref. */
+  targetWorkspaceRefId?: string;
 }>;
 
 function createError(code: string, message: string): Error & { code: string } {
@@ -52,7 +53,8 @@ export async function createWorkspaceSyncRelationshipForProject(
   }
   // Creation runs on the source controller. A rebound or stale selection is
   // refused here, before any file is read, rather than silently retargeted.
-  if (source.machineId.trim() !== dependencies.localMachineId.trim()) {
+  const sourceMachineId = resolveWorkspaceSyncExecutionMachineIdV1(source).trim();
+  if (sourceMachineId !== dependencies.localMachineId.trim()) {
     throw createError(
       'workspace_sync_controller_mismatch',
       'Workspace linking must run on the machine that hosts the selected workspace',
@@ -64,19 +66,25 @@ export async function createWorkspaceSyncRelationshipForProject(
 
   const prepared = await dependencies.relationshipOwner.prepareCreate({
     operationId: request.operationId,
+    ...('replaceRelationshipId' in input ? { replaceRelationshipId: input.replaceRelationshipId } : {}),
     serverId: source.serverId.trim(),
-    sourceMachineId: source.machineId.trim(),
+    sourceMachineId,
+    ...(isManagedWorkspaceRefV2(source) ? { sourceAddress: workspaceAddressFromRefV2(source) } : {}),
     sourceRootPath: source.rootPath,
+    sourceWorkspaceRefId: input.sourceWorkspaceRefId,
+    ...(dependencies.targetWorkspaceRefId ? { targetWorkspaceRefId: dependencies.targetWorkspaceRefId } : {}),
     targetMachineId: input.targetMachineId,
     targetRootPath: input.targetPath,
     mode: input.mode,
     contentPolicy: input.contentPolicy,
     targetBootstrap: input.destinationIntent,
     ...(input.purpose ? { purpose: input.purpose } : {}),
-    ...(request.targetReplacementApproval && request.targetReplacementApprovalReceiptId
+    ...(request.targetReplacementApproval
       ? {
           targetReplacementApproval: request.targetReplacementApproval,
-          targetReplacementApprovalReceiptId: request.targetReplacementApprovalReceiptId,
+          ...(request.targetReplacementApprovalReceiptId
+            ? { targetReplacementApprovalReceiptId: request.targetReplacementApprovalReceiptId }
+            : {}),
           // The admitted Action input is the exact approved input; there is no
           // second copy of it to keep in step with the artifact.
           targetReplacementApprovalActionInput: input,
@@ -86,18 +94,15 @@ export async function createWorkspaceSyncRelationshipForProject(
     ...(signal ? { signal } : {}),
   });
 
-  let committed: Awaited<ReturnType<typeof prepared.commit>>;
   try {
     signal?.throwIfAborted();
-    committed = await prepared.commit();
   } catch (error) {
-    // `commit` already settles its own runtime for a determinate failure and
-    // closes the transaction, so this is the cancellation/abort path. It never
-    // deletes an attached existing folder: only materialization custody rolls
-    // back, and `use_existing` creates none.
     await prepared.abort().catch(() => undefined);
     throw error;
   }
+  // The relationship owner settles a refused commit and keeps its graph when
+  // Home's result is uncertain. Only cancellation before commit is an abort.
+  const committed = await prepared.commit();
 
   const targetWorkspaceRefId = committed.alphaWorkspaceRefId === input.sourceWorkspaceRefId
     ? committed.betaWorkspaceRefId

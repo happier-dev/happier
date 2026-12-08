@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { isMachineRetainedWakeEligibleV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { describeRetention, keepOffersWake } from './managedRetentionPresentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -10,7 +10,9 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { StatusDot } from '@/components/ui/status/StatusDot';
+import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { t } from '@/text';
 
 import {
@@ -20,7 +22,7 @@ import {
 
 /**
  * The sections a created machine adds to its page (lab `m-detail`, plans 50s3/52): the live Keep it policy
- * (policy, not recipe, so it stays editable), the controller, and the recipe it was made with; its current
+ * (policy, not launch, so it stays editable), the controller, and the launch it was made with; its current
  * work is the machine page's own work sections. Each takes facts from its owner; none resolves policy or power itself.
  */
 
@@ -44,6 +46,8 @@ export const ManagedMachinePolicySection = React.memo(
       >;
       /** Phone: the policy is a summary row that pushes the choice page instead of inline radios. */
       compactSummary?: Readonly<{ summary: string; onPress: () => void }>;
+      /** The management authority denied edits; show the current rule without mutation controls. */
+      readOnly?: boolean;
       testID: string;
     }>,
   ) {
@@ -51,17 +55,42 @@ export const ManagedMachinePolicySection = React.memo(
     return (
       <ItemGroup
         title={t('managedRetention.keepIt')}
-        description={props.compactSummary ? undefined : props.description}
+        description={props.compactSummary && !props.readOnly ? undefined : props.description}
       >
-        {props.compactSummary ? (
+        {props.readOnly ? (
           <>
             <Item
               testID={`${props.testID}.whenUnused`}
               title={t('managedRetention.whenUnused')}
-              subtitle={props.compactSummary.summary}
+              subtitle={[
+                keep.finiteOnly ? keep.nativeExpiry : describeRetention(keep.policy.retention, undefined, keep.parking),
+                keep.unavailableReason,
+              ].filter(Boolean).join('\n')}
+              subtitleLines={0}
+              mode="info"
+              showChevron={false}
+            />
+            {!keep.finiteOnly && keepOffersWake(keep.policy.retention) && keep.canWake !== false ? (
+              <Item
+                testID={`${props.testID}.wake`}
+                title={t('managedRetention.wake')}
+                detail={t(keep.policy.wakeOnAcceptedMessage ? 'common.on' : 'common.off')}
+                mode="info"
+                showChevron={false}
+              />
+            ) : null}
+          </>
+        ) : props.compactSummary ? (
+          <>
+            <Item
+              testID={`${props.testID}.whenUnused`}
+              title={t('managedRetention.whenUnused')}
+              subtitle={[props.compactSummary.summary, keep.unavailableReason].filter(Boolean).join('\n')}
+              subtitleLines={0}
               onPress={props.compactSummary.onPress}
             />
-            {keep.capabilitiesAvailable !== false && !keep.finiteOnly && isMachineRetainedWakeEligibleV1(keep.policy.retention) &&
+            {/* Shown read-only (keep.disabled) until the capability owner answers, so its arrival moves nothing. */}
+            {!keep.finiteOnly && keepOffersWake(keep.policy.retention) &&
             keep.canWake !== false ? (
               <WakeRow keep={keep} testID={`${props.testID}.wake`} />
             ) : null}
@@ -75,6 +104,13 @@ export const ManagedMachinePolicySection = React.memo(
             />
           </SectionContentRow>
         )}
+        {(props.readOnly || props.compactSummary) && keep.unavailableDetails?.length ? (
+          <TechnicalDetailsDisclosure
+            title={t('approvals.technicalDetails')}
+            lines={keep.unavailableDetails}
+            testID={`${props.testID}.technical-details`}
+          />
+        ) : null}
       </ItemGroup>
     );
   },
@@ -190,16 +226,7 @@ export const ManagedMachineControllerSection = React.memo(
         ) : <Item
           testID={props.testID}
           title={controller.name}
-          subtitle={controller.presence}
-          subtitleLeading={
-            <StatusDot
-              color={
-                controller.online
-                  ? theme.colors.status.connected
-                  : theme.colors.status.disconnected
-              }
-            />
-          }
+          subtitle={<InlineStatus tone={controller.online ? 'success' : 'muted'} label={controller.presence} />}
           icon={controller.icon}
           mode="info"
           showChevron={false}
@@ -226,9 +253,12 @@ export type ManagedControllerCandidate = Readonly<{
   icon: React.ReactNode;
   /** "Can reach Hetzner · Work", "Offline since 08:30", "Can't reach your Hetzner account". */
   subtitle: string;
+  technicalDetails?: readonly TechnicalDetailsLine[];
   online: boolean;
   current: boolean;
   reachable: boolean;
+  checkable: boolean;
+  checked: boolean;
 }>;
 
 /** Move management (cloud): only a machine that can reach the same account can take it; nothing fails over. */
@@ -236,6 +266,8 @@ export const ManagedControllerMoveList = React.memo(
   function ManagedControllerMoveList(
     props: Readonly<{
       candidates: readonly ManagedControllerCandidate[];
+      checkingId?: string | null;
+      onCheck: (id: string) => void;
       onMove: (id: string) => void;
       testID: string;
     }>,
@@ -244,85 +276,55 @@ export const ManagedControllerMoveList = React.memo(
     return (
       <ItemGroup description={t('managedController.pending')}>
         {props.candidates.map((candidate) => {
-          const movable =
-            !candidate.current && candidate.reachable && candidate.online;
+          const movable = candidate.checkable && candidate.reachable;
+          const checking = props.checkingId === candidate.id;
+          const checkLabel = t(candidate.checked ? 'common.retry' : 'managedMachines.inspect.checkNow');
           return (
-            <Item
-              key={candidate.id}
-              testID={`${props.testID}.${candidate.id}`}
-              title={candidate.name}
-              subtitle={candidate.subtitle}
-              subtitleLeading={
-                candidate.current ? (
-                  <StatusDot
-                    color={
-                      candidate.online
-                        ? theme.colors.status.connected
-                        : theme.colors.status.disconnected
-                    }
+            <React.Fragment key={candidate.id}>
+              <Item
+                testID={`${props.testID}.${candidate.id}`}
+                title={candidate.name}
+                subtitle={candidate.current
+                  ? <InlineStatus tone={candidate.online ? 'success' : 'muted'} label={candidate.subtitle} />
+                  : candidate.subtitle}
+                icon={candidate.icon}
+                titleStyle={
+                  !candidate.current && !candidate.checkable
+                    ? { color: theme.colors.text.secondary }
+                    : undefined
+                }
+                mode="info"
+                showChevron={false}
+                accessoryLayout="adaptive"
+                rightElement={
+                  candidate.checkable ? (
+                    <RoundButton
+                      testID={`${props.testID}.${candidate.id}.${movable ? 'move' : 'check'}`}
+                      size="small"
+                      display={movable ? 'default' : 'secondary'}
+                      title={movable ? t('managedController.moveHere') : checkLabel}
+                      accessibilityLabel={movable ? t('managedController.move', { controller: candidate.name })
+                        : `${checkLabel}, ${candidate.name}`}
+                      loading={checking}
+                      disabled={props.checkingId != null && !checking}
+                      onPress={() => movable ? props.onMove(candidate.id) : props.onCheck(candidate.id)}
+                    />
+                  ) : undefined
+                }
+              />
+              {/* It belongs to the candidate row above it: the small inline toggle, not a section row of its own. */}
+              {candidate.technicalDetails?.length ? (
+                <ItemGroupRowPositionBoundary>
+                  <TechnicalDetailsDisclosure
+                    title={t('approvals.technicalDetails')}
+                    lines={candidate.technicalDetails}
+                    testID={`${props.testID}.${candidate.id}.technical-details`}
                   />
-                ) : undefined
-              }
-              icon={candidate.icon}
-              titleStyle={
-                !candidate.current && !candidate.reachable
-                  ? { color: theme.colors.text.secondary }
-                  : undefined
-              }
-              mode="info"
-              showChevron={false}
-              rightElement={
-                movable ? (
-                  <RoundButton
-                    testID={`${props.testID}.${candidate.id}.move`}
-                    size="small"
-                    title={t('managedController.moveHere')}
-                    accessibilityLabel={t('managedController.move', {
-                      controller: candidate.name,
-                    })}
-                    onPress={() => props.onMove(candidate.id)}
-                  />
-                ) : undefined
-              }
-            />
+                </ItemGroupRowPositionBoundary>
+              ) : null}
+            </React.Fragment>
           );
         })}
-      </ItemGroup>
-    );
-  },
-);
-
-export type ManagedRecipeRow = Readonly<{
-  id: string;
-  title: string;
-  subtitle: string;
-  leading: React.ReactNode;
-}>;
-
-/** What it was made with: immutable after creation (a preset edit changes only new machines). */
-export const ManagedMachineRecipeSection = React.memo(
-  function ManagedMachineRecipeSection(
-    props: Readonly<{
-      rows: readonly ManagedRecipeRow[];
-      testID: string;
-    }>,
-  ) {
-    return (
-      <ItemGroup
-        title={t('managedMachines.detail.recipeTitle')}
-        description={t('managedMachines.detail.recipeDescription')}
-      >
-        {props.rows.map((row) => (
-          <Item
-            key={row.id}
-            testID={`${props.testID}.${row.id}`}
-            title={row.title}
-            subtitle={row.subtitle}
-            icon={row.leading}
-            mode="info"
-            showChevron={false}
-          />
-        ))}
       </ItemGroup>
     );
   },

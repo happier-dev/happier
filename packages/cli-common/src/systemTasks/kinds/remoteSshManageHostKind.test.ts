@@ -42,6 +42,26 @@ async function waitForResult(
 
 describe('createRemoteSshManageHostTaskKind', () => {
   it.each([
+    { action: 'installOrUpdateCli', channel: 'alpha' },
+    { action: 'relayRuntime.installOrUpdate', relayRuntime: { channel: 'alpha' } },
+  ])('refuses alpha before accessing the remote host for $action', async (params) => {
+    const resolveHostTrust = vi.fn(async () => ({ status: 'trusted' as const }));
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust,
+      testConnection: async () => {},
+      installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {},
+      runRelayRuntimeCommand: async () => {},
+    });
+    await expect(kind.run({
+      params: { ...params, ssh: { target: 'dev@example.test', auth: 'agent' } },
+      emit: () => {},
+      prompt: async () => { throw new Error('unexpected prompt'); },
+    })).rejects.toMatchObject({ code: 'unsupported' });
+    expect(resolveHostTrust).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['testConnection', 'testConnection'],
     ['relayRuntime.status', 'runRelayRuntimeCommand'],
     ['daemonService.restart', 'runDaemonServiceCommand'],

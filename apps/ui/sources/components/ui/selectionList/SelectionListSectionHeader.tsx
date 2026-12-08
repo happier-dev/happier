@@ -1,15 +1,23 @@
 import * as React from 'react';
-import { Pressable, View, Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveSelectionListPaint } from './selectionListPaint';
+import { SelectionListThemeSurfaceContext } from './SelectionListThemeSurfaceContext';
+import { View, Platform, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { resolveItemGroupHeaderHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 
 import { buildSelectionListSectionHeaderGridA11yProps } from './buildSelectionListOptionA11yProps';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from './_constants';
-import { SelectionListOptionPresentationContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListRosterContext } from './SelectionListOptionPresentationContext';
 import type { SelectionListSectionAction } from './_types';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+
 
 /**
  * R6 — Premium UI design polish (Fix 1): a lighter, command-bar-style section
@@ -45,6 +53,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     action?: SelectionListSectionAction;
     /** Stable testID anchor (e.g. `<sectionTestId>:header`). */
     testID?: string;
+    /** A section is drawn before this one: in a {@link SelectionListRosterContext} roster it opens with the rule. */
+    followsSection?: boolean;
     /** Optional host-owned layout override; typography and accessory behavior remain canonical here. */
     containerStyle?: StyleProp<ViewStyle>;
     /**
@@ -89,7 +99,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         // U8.5 craft S1: a sentence-case group label in the secondary text colour, medium weight —
         // the group reads by weight and rhythm, not by an uppercase eyebrow.
 
-        color: theme.colors.text.secondary,
+        color: resolveSelectionListPaint(theme, 'provider').foreground.color,
         ...Typography.variant('meta', 'medium'),
 
     },
@@ -103,6 +113,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     cardContainer: {
         paddingHorizontal: SELECTION_LIST_CARD_CONTENT_INSET_PX,
     },
+    // Menu presentation: the title starts where the edge-to-edge menu rows start (their shared inset).
+    menuContainer: {
+        paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+    },
     // Section presentation: the title starts where a grouped `ItemGroup` title does, in its type role.
     sectionContainer: {
         paddingHorizontal: resolveItemGroupHeaderHorizontalInsetPx(),
@@ -113,6 +127,32 @@ const stylesheet = StyleSheet.create((theme) => ({
     // Paths are mono (DESIGN.md), one step quieter than the proportional label.
     monoLabel: {
         ...Typography.mono(),
+    },
+    labelBesideTrailing: {
+        flexGrow: 0,
+        flexShrink: 1,
+        flexBasis: 'auto',
+    },
+    trailingGap: {
+        flex: 1,
+        minWidth: theme.space.s8,
+    },
+    actionSeparator: {
+        marginRight: theme.space.s6,
+        marginLeft: theme.space.s6,
+    },
+    // The rule a section opens with (machine-pick-1204 p-cols): the rows above end the rhythm's half-step over it.
+    rule: {
+        height: StyleSheet.hairlineWidth,
+        marginTop: theme.space.s6,
+        backgroundColor: theme.colors.border.default,
+    },
+    // A roster's titles stand the same step under the line above them, the search field's or a section's rule.
+    rosterContainer: {
+        paddingTop: theme.space.s14,
+    },
+    markReserve: {
+        width: ICON_SIZE.sm + SELECTION_LIST_SELECTED_MARK_GAP_PX,
     },
     count: {
         color: theme.colors.text.tertiary,
@@ -131,9 +171,29 @@ export function SelectionListSectionHeader(
 ): React.ReactElement | null {
     const styles = stylesheet;
     const presentation = React.useContext(SelectionListOptionPresentationContext);
+    const surface = React.useContext(SelectionListThemeSurfaceContext)?.sectionTitle;
+    const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const isCard = presentation === 'card';
-    if (props.title === undefined || props.title.length === 0) return null;
+    const roster = React.useContext(SelectionListRosterContext);
+    const rule = roster && props.followsSection === true ? <View style={styles.rule} /> : null;
+    if (props.title === undefined || props.title.length === 0) return rule;
     const title = props.title;
+    // A header with trailing context (a list's column names) keeps its count and action beside its title, "Presets 5 ·
+    // Manage", and gives the trailing edge to that context; otherwise the action holds the trailing edge.
+    const trailing = props.rightAccessory != null && props.rightAccessory !== false;
+    const action = props.action ? (
+        <>
+            {trailing ? <Text style={[styles.count, styles.actionSeparator]}>·</Text> : null}
+            <HappierPressable
+                testID={props.action.testID}
+                accessibilityRole="link"
+                accessibilityLabel={props.action.label}
+                onPress={props.action.onPress}
+            >
+                <Text style={styles.action}>{props.action.label}</Text>
+            </HappierPressable>
+        </>
+    ) : null;
     // In `grid` mode the header's own box becomes the row's single cell, so the
     // visible chrome — padding, typography, the count accessory — stays on the
     // exact same node it has always been on, and only a role-carrying row is
@@ -148,30 +208,27 @@ export function SelectionListSectionHeader(
     const header = (
         <View
             testID={props.testID}
-            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'section' ? styles.sectionContainer : null, props.containerStyle]}
+            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, props.containerStyle]}
             {...(gridAria === null ? {} : (gridAria.cell as unknown as Record<string, never>))}
         >
-            <Text style={[styles.label, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null]}>{title}</Text>
+            <Text
+                {...(surface ? { dataSet: { ...surface, state: surface.state ?? 'default' } } : {})}
+                style={[styles.label, trailing ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
+            >{title}</Text>
             {typeof props.count === 'number' ? (
                 <Text style={[styles.count, Typography.tabular()]}>{String(props.count)}</Text>
             ) : null}
+            {trailing ? action : null}
+            {trailing ? <View style={styles.trailingGap} /> : null}
             {props.rightAccessory}
-            {props.action ? (
-                <Pressable
-                    testID={props.action.testID}
-                    accessibilityRole="link"
-                    accessibilityLabel={props.action.label}
-                    hitSlop={8}
-                    onPress={props.action.onPress}
-                >
-                    <Text style={styles.action}>{props.action.label}</Text>
-                </Pressable>
-            ) : null}
+            {roster && trailing ? <View style={styles.markReserve} /> : null}
+            {trailing ? null : action}
         </View>
     );
-    if (gridAria === null) return header;
+    if (gridAria === null) return rule ? <View>{rule}{header}</View> : header;
     return (
         <View {...(gridAria.row as unknown as Record<string, never>)}>
+            {rule}
             {header}
         </View>
     );

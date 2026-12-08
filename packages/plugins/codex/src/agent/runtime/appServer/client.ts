@@ -1,30 +1,41 @@
+import { stat } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { PluginError, type JsonValue, type LoggerService } from '@happier-dev/plugin-sdk';
+import type { ActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import { codexNativeUpstreamConfigOverrides } from '../../providerBinding/runtimeConfig.js';
 import type {
     ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type {
     ExecService,
-    PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+    PluginProcessResult,
+    ResolvedSystemTool,
+} from '@happier-dev/plugin-sdk/exec';
 import type {
     PluginProtocolClientHandle,
     PluginJsonRpcConnection,
 } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import type { AgentSessionNativeHomeService } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     expandHomePath,
     resolveHomeDirFromEnvironment,
 } from '@happier-dev/plugin-sdk/fs';
 
-import { readCodexAppServerRequestTimeoutMs, readCodexAppServerRpcTimeoutMs } from './client/timeout.js';
+import { readCodexAppServerRequestTimeoutMs, readCodexAppServerRpcTimeoutMs, readCodexAppServerStartupRpcTimeoutMs } from './client/timeout.js';
+import { readJsonLineMaxChars } from './client/framing.js';
 import {
     buildCodexAppServerBaseArgs,
+    codexProcessExitedSuccessfully,
     CODEX_REALTIME_CONVERSATION_FEATURE,
     initializeCodexAppServerClient,
 } from './connection.js';
 import { withCodexNativeStartupLock } from './nativeStartupLock.js';
-import { readCodexMcpServerKeysFromConfigToml } from '../../mcp/configServers.js';
-import {
-    CODEX_SUPPORTED_RUNTIME_VERSION,
-    CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY,
-} from '../../cli/supportedRuntime.js';
+import { applyCodexRuntimeStoreEnvironment, proveCodexNativeRuntimeStore, resolveCodexDaemonProxyStore, type CodexRuntimeStore } from '../../auth/services/state/sharing/files.js';
+import { reconcileCodexResumeRolloutPath } from '../../auth/services/state/sharing/reconcileResumeRolloutPath.js';
+import { buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
+import { assertCodexToolRestrictionRuntimeSupported, readCodexToolRestrictionEvidence } from './client/toolRestriction.js';
+import { parseCodexCliStableVersion } from '../../cli/detect.js';
+import { createCodexRealtimeEnabledAppServerLaunchUnavailableError, projectCodexContinuationInitializeFailure, readCodexAppServerProbeFailureCode } from './startupFailure.js';
+export { isCodexRealtimeEnabledAppServerLaunchUnavailableError } from './startupFailure.js';
 export { resolveCodexHome } from '../../mcp/configServers.js';
 
 type CodexAppServerEnv = Readonly<Record<string, string | undefined>>;
@@ -37,6 +48,8 @@ export type CodexAppServerTransport =
         kind: 'unixWebSocket';
         socketPath: string;
         realtimeConversationAdvertised: boolean;
+        /** Host-held native identity requires its exact-socket proxy. */
+        nativeProxy?: true;
     }>;
 
 function isCodexProxyTransport(transport: CodexAppServerTransport | undefined): transport is Exclude<CodexAppServerTransport, { kind: 'stdio' }> {
@@ -60,9 +73,17 @@ export type CodexAppServerClient = Readonly<{
 
 export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     onNativeEvent: (observer: (method: string, params: unknown, receivedAtMs: number) => void) => () => void;
+    launchDetails?: Readonly<{
+        executablePath: string;
+        codexHome: string | null;
+        requestedSqliteHome: string | null;
+    }>;
+    readRuntimeSqliteHome?: (options?: CodexAppServerRequestOptions) => Promise<string | undefined>;
     launchFeatures: Readonly<{
         realtimeConversationAdvertised: boolean;
+        nativeVersion?: string;
         toolRestrictionSupportedModelIds?: readonly string[];
+        toolRestrictionAccountId?: string;
     }>;
     onExit: (listener: (result: Readonly<{
         exitCode: number | null;
@@ -70,6 +91,13 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     }>) => void) => () => void;
     dispose: () => Promise<void>;
 }>;
+
+export function assertCodexToolRestrictionAccountSupported(client: DisposableCodexAppServerClient, accountId: string | null): void {
+    if (!accountId || client.launchFeatures.toolRestrictionAccountId !== accountId) {
+        throw new PluginError({ code: 'codex_tool_restriction_unsupported_auth',
+            message: 'Codex MCP confinement requires native model evidence from the selected materialized Account.' });
+    }
+}
 
 export function assertCodexToolRestrictionModelSupported(
     client: DisposableCodexAppServerClient,
@@ -91,32 +119,6 @@ export function isCodexAppServerOversizedJsonFrameError(error: unknown): boolean
         && record.message.includes('JSON-RPC frame exceeded the configured size limit');
 }
 
-const CODEX_REALTIME_ENABLED_LAUNCH_UNAVAILABLE =
-    'CODEX_REALTIME_ENABLED_LAUNCH_UNAVAILABLE';
-// A resume response can carry the complete Codex thread. Preserve the established
-// 0.2 app-server boundary instead of introducing a lower plugin-only rejection cap.
-const DEFAULT_JSON_LINE_MAX_CHARS = 128 * 1024 * 1024;
-
-export function isCodexRealtimeEnabledAppServerLaunchUnavailableError(
-    error: unknown,
-): boolean {
-    return Boolean(
-        error
-        && typeof error === 'object'
-        && (error as Readonly<{ code?: unknown }>).code
-            === CODEX_REALTIME_ENABLED_LAUNCH_UNAVAILABLE,
-    );
-}
-
-function createCodexRealtimeEnabledAppServerLaunchUnavailableError(): Error {
-    const error = new Error('The realtime-enabled Codex app-server launch was unavailable.');
-    Object.defineProperty(error, 'code', {
-        value: CODEX_REALTIME_ENABLED_LAUNCH_UNAVAILABLE,
-        enumerable: true,
-    });
-    return error;
-}
-
 const CODEX_APP_SERVER_BINARY_OVERRIDE_ENV_KEYS = [
     'HAPPIER_CODEX_APP_SERVER_BIN',
     'HAPPIER_CODEX_TUI_BIN',
@@ -134,15 +136,6 @@ const CODEX_APP_SERVER_RUNTIME_ONLY_ENV_KEYS = new Set([
     'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON',
     'HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON',
 ]);
-
-function readPositiveInteger(value: unknown, fallback: number): number {
-    const parsed = Number.parseInt(String(value ?? ''), 10);
-    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : fallback;
-}
-
-function readJsonLineMaxChars(env: CodexAppServerEnv): number {
-    return readPositiveInteger(env.HAPPIER_CODEX_APP_SERVER_MAX_JSON_LINE_CHARS, DEFAULT_JSON_LINE_MAX_CHARS);
-}
 
 function expandHomeDirPath(value: string, env: CodexAppServerEnv): string {
     return expandHomePath(value, resolveHomeDirFromEnvironment(env));
@@ -190,8 +183,11 @@ export function buildCodexAppServerArgs(params: Readonly<{
     if (params.transport?.kind === 'daemonProxy') {
         return ['app-server', 'proxy'];
     }
+    if (params.transport?.kind === 'unixWebSocket' && params.transport.nativeProxy) {
+        return ['app-server', 'proxy', '--sock', params.transport.socketPath];
+    }
     const userMcpOverrides = params.disableUserMcpServers === true
-        ? readCodexMcpServerKeysFromConfigToml(params.env).map((key) => `mcp_servers.${key}.enabled=false`)
+        ? buildCodexUserMcpServerDisableOverrides(params.env)
         : [];
     return appendConfigOverrides(buildCodexAppServerBaseArgs(
         params.enableRealtimeConversation === true,
@@ -199,18 +195,13 @@ export function buildCodexAppServerArgs(params: Readonly<{
     ), [
         ...userMcpOverrides,
         ...(params.configOverrides ?? []),
+        ...codexNativeUpstreamConfigOverrides(params.env),
     ]);
-}
-
-function processExitedSuccessfully(result: PluginProcessResult): boolean {
-    return result.termination.requestedBy.kind === 'none'
-        && result.termination.observed.kind === 'exit'
-        && result.termination.observed.exitCode === 0;
 }
 
 function advertisesRealtimeConversation(result: PluginProcessResult): boolean {
     if (
-        !processExitedSuccessfully(result)
+        !codexProcessExitedSuccessfully(result)
         || result.stdoutTruncated
         || result.stderrTruncated
     ) return false;
@@ -220,12 +211,29 @@ function advertisesRealtimeConversation(result: PluginProcessResult): boolean {
         .some((line) => line.trimStart().startsWith(`${CODEX_REALTIME_CONVERSATION_FEATURE} `));
 }
 
+type CodexBinaryProbeCacheEntry<T> = Readonly<{ binary: string; value: T }>;
+const codexVersionProbeByExecutablePath = new Map<string, CodexBinaryProbeCacheEntry<string>>();
+const codexRealtimeProbeByExecutablePath = new Map<string, CodexBinaryProbeCacheEntry<boolean>>();
+
+async function statLocalCodexBinary(executablePath: string | undefined): Promise<string | null> {
+    if (!executablePath) return null;
+    return await stat(executablePath)
+        .then(file => `${file.size}:${file.mtimeMs}:${file.ino}`)
+        .catch(() => null);
+}
+
 export async function probeCodexRealtimeConversationFeature(params: Readonly<{
     exec: ExecService;
     executable: ManagedExecutableRef;
+    executablePath?: string;
     env: CodexAppServerEnv;
     signal?: AbortSignal;
 }>): Promise<boolean> {
+    const binary = await statLocalCodexBinary(params.executablePath);
+    if (binary !== null && params.executablePath) {
+        const held = codexRealtimeProbeByExecutablePath.get(params.executablePath);
+        if (held?.binary === binary) return held.value;
+    }
     try {
         const request = {
             executable: params.executable,
@@ -237,29 +245,69 @@ export async function probeCodexRealtimeConversationFeature(params: Readonly<{
         const result = params.signal
             ? await params.exec.run(request, { signal: params.signal })
             : await params.exec.run(request);
-        return advertisesRealtimeConversation(result);
+        const advertised = advertisesRealtimeConversation(result);
+        if (binary !== null && params.executablePath && codexProcessExitedSuccessfully(result) && !result.stdoutTruncated && !result.stderrTruncated) {
+            codexRealtimeProbeByExecutablePath.set(params.executablePath, { binary, value: advertised });
+        }
+        return advertised;
     } catch (error) {
-        if (params.signal?.aborted) throw error;
+        if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
         return false;
     }
 }
 
 function createCircularSafeJsonClone(value: unknown): unknown {
     if (value === undefined) return {};
-    const seen = new WeakSet<object>();
-    return JSON.parse(JSON.stringify(value, (_key, child) => {
-        if (typeof child !== 'object' || child === null) return child;
-        if (seen.has(child)) return '[Circular]';
-        seen.add(child);
-        return child;
-    })) as unknown;
+    const ancestors = new Set<object>();
+    const clone = (current: unknown): unknown => {
+        if (current === null) return null;
+        const kind = typeof current;
+        if (kind === 'string' || kind === 'boolean') return current;
+        if (kind === 'number') return Number.isFinite(current) ? current : null;
+        if (kind === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+        if (kind !== 'object') return undefined;
+
+        const obj = current as Record<string, unknown>;
+        if (ancestors.has(obj)) return '[Circular]';
+        if (typeof (obj as { toJSON?: unknown }).toJSON === 'function') {
+            ancestors.add(obj);
+            try {
+                return clone((obj as { toJSON: () => unknown }).toJSON());
+            } finally {
+                ancestors.delete(obj);
+            }
+        }
+        ancestors.add(obj);
+        try {
+            if (Array.isArray(obj)) {
+                const length = obj.length;
+                const out = new Array<unknown>(length);
+                for (let i = 0; i < length; i += 1) {
+                    const item = clone(obj[i]);
+                    out[i] = item === undefined ? null : item;
+                }
+                return out;
+            }
+            const out: Record<string, unknown> = {};
+            const keys = Object.keys(obj);
+            for (let i = 0; i < keys.length; i += 1) {
+                const key = keys[i]!;
+                const next = clone(obj[key]);
+                if (next !== undefined) out[key] = next;
+            }
+            return out;
+        } finally {
+            ancestors.delete(obj);
+        }
+    };
+    return clone(value);
 }
 
 function toJsonValue(value: unknown): JsonValue {
     return createCircularSafeJsonClone(value) as JsonValue;
 }
 
-function toNativeExit(result: PluginProcessResult): Readonly<{
+function toNativeExit(result: Pick<PluginProcessResult, 'termination'>): Readonly<{
     exitCode: number | null;
     signal: string | null;
 }> {
@@ -273,17 +321,34 @@ function toNativeExit(result: PluginProcessResult): Readonly<{
 }
 
 function wrapNativeCodexAppServerClient(
-    handle: Pick<PluginProtocolClientHandle<'jsonRpc'>, 'client' | 'wait' | 'dispose'> | PluginJsonRpcConnection,
+    handle: Pick<PluginProtocolClientHandle<'jsonRpc'>, 'client' | 'process' | 'dispose'> | PluginJsonRpcConnection,
     env: CodexAppServerEnv,
     launchFeatures: DisposableCodexAppServerClient['launchFeatures'],
+    logger?: Pick<LoggerService, 'debug'>,
+    injectedMcpServerKeys?: readonly string[],
 ): DisposableCodexAppServerClient {
     const requestHandlerDisposables = new Map<string, { dispose(): void }>();
     const notificationHandlers = new Map<string, Set<JsonRpcNotificationHandler>>();
     const nativeEventObservers = new Map<(method: string, params: unknown, receivedAtMs: number) => void, () => void>();
+    const observeNativeEvent = (method: string, params: unknown): void => {
+        if (nativeEventObservers.size === 0) return;
+        const receivedAtMs = Date.now();
+        for (const observer of nativeEventObservers.keys()) observer(method, params, receivedAtMs);
+    };
     const exitListeners = new Set<(result: Readonly<{ exitCode: number | null; signal: string | null }>) => void>();
     let settledExit: Readonly<{ exitCode: number | null; signal: string | null }> | null = null;
 
     const notificationSubscription = handle.client.onNotification(async (message) => {
+        if (message.method === 'mcpServer/startupStatus/updated' && message.params && typeof message.params === 'object') {
+            const notification = message.params as Readonly<Record<string, unknown>>;
+            const status = notification.status;
+            const serverKey = notification.name;
+            if (typeof serverKey === 'string' && injectedMcpServerKeys?.includes(serverKey)
+                && (status === 'starting' || status === 'ready' || status === 'failed' || status === 'cancelled')) {
+                // Observe before initialize; omit native error prose and configuration.
+                logger?.debug('Codex startup phase', { phase: 'mcp_startup', server: serverKey, status });
+            }
+        }
         const handlers = notificationHandlers.get(message.method);
         if (!handlers) return;
         for (const handler of [...handlers]) {
@@ -294,7 +359,7 @@ function wrapNativeCodexAppServerClient(
     });
     const closed = 'closed' in handle
         ? handle.closed.then(() => ({ exitCode: null, signal: null }))
-        : handle.wait().then(toNativeExit);
+        : handle.process.waitForExit().then(termination => toNativeExit({ termination }));
     void closed.then((result) => {
         settledExit = result;
         for (const listener of [...exitListeners]) listener(settledExit);
@@ -341,6 +406,7 @@ function wrapNativeCodexAppServerClient(
         registerRequestHandler(method, handler) {
             requestHandlerDisposables.get(method)?.dispose();
             const disposable = handle.client.onRequest(method, async (request) => {
+                observeNativeEvent(method, request.params);
                 const result = await handler(request.params, { id: request.id });
                 return result === undefined ? null : toJsonValue(result);
             });
@@ -401,8 +467,57 @@ function buildNativeCodexAppServerClientSpec(params: Readonly<{
         framing: isCodexProxyTransport(params.transport) ? 'webSocket' as const : 'jsonLines' as const,
         maxFrameBytes: readJsonLineMaxChars(params.env),
         requestTimeoutMs: readCodexAppServerRpcTimeoutMs(params.env),
+        // Replayed turn notifications on the primary thread open a provider turn.
+        adoptsHeldAgentTurns: true as const,
     };
 }
+
+/** The executable and proven version belong to one native Session or Run open. */
+export function createCodexAppServerLaunchPreparation(exec: ExecService, signal?: AbortSignal) {
+    let tool: ResolvedSystemTool | undefined;
+    let versionOutput: string | undefined;
+    const resolve = async (kind: 'shared' | 'native') => {
+        signal?.throwIfAborted();
+        return tool ??= await exec.systemTools.resolve({
+            toolId: 'codex-cli', purpose: `Launch the Codex ${kind} app-server`, ...(signal ? { signal } : {}),
+        });
+    };
+    return {
+        resolve,
+        async readVersion(kind: 'shared' | 'native', env: CodexAppServerEnv): Promise<string> {
+            signal?.throwIfAborted();
+            if (versionOutput !== undefined) return versionOutput;
+            const resolved = tool ?? await resolve(kind);
+            const { executable, executablePath } = resolved;
+            const binary = await statLocalCodexBinary(executablePath);
+            if (binary !== null) {
+                const held = codexVersionProbeByExecutablePath.get(executablePath);
+                if (held?.binary === binary) {
+                    versionOutput = held.value;
+                    return held.value;
+                }
+            }
+            const sharedControl = kind === 'shared';
+            const result = await exec.run({
+                executable,
+                args: ['--version'],
+                cwd: { root: 'workspace', relativePath: '' },
+                env: buildCodexAppServerEnv(env),
+                ...(sharedControl ? { maxStdoutBytes: 4_096, maxStderrBytes: 4_096 } : {}),
+                timeoutMs: sharedControl ? readCodexAppServerStartupRpcTimeoutMs(env) : readCodexAppServerRpcTimeoutMs(env),
+            }, signal ? { signal } : undefined);
+            if (!codexProcessExitedSuccessfully(result) || result.stdoutTruncated || (sharedControl && result.stderrTruncated)) return '';
+            const output = new TextDecoder().decode(result.stdout);
+            if (parseCodexCliStableVersion(output)) {
+                versionOutput = output;
+                if (binary !== null) codexVersionProbeByExecutablePath.set(executablePath, { binary, value: output });
+            }
+            return output;
+        },
+    };
+}
+
+export type CodexAppServerLaunchPreparation = ReturnType<typeof createCodexAppServerLaunchPreparation>;
 
 type CodexNativeAppServerClientParams = Readonly<{
     exec: ExecService;
@@ -414,36 +529,121 @@ type CodexNativeAppServerClientParams = Readonly<{
     disableUserMcpServers?: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
+    nativeHome?: AgentSessionNativeHomeService;
     signal?: AbortSignal;
     initializeRequestOptions?: CodexAppServerRequestOptions;
     /** Content-free control diagnostics distinguish transport creation from initialization. */
     onInitialize?: () => void;
+    onContinuationInitializeFailure?: (cause: ActionFailureCauseV1) => void;
+    onStartupWaiting?: (waiting: boolean) => void;
     transport?: CodexAppServerTransport;
+    runtimeStore?: CodexRuntimeStore;
+    launchPreparation?: CodexAppServerLaunchPreparation;
 }>;
 
 export async function createCodexNativeAppServerClient(params: CodexNativeAppServerClientParams): Promise<DisposableCodexAppServerClient> {
     if (params.transport && params.transport.kind !== 'stdio') {
-        return await createUnlockedCodexNativeAppServerClient(params);
+        const needsExecutable = (params.transport.kind === 'unixWebSocket' && params.transport.nativeProxy) || params.toolRestrictionRequired;
+        const executable = params.launchPreparation && needsExecutable
+            ? (await params.launchPreparation.resolve('native')).executable
+            : undefined;
+        const client = await verifyCodexNativeAppServerClient(params, await createUnlockedCodexNativeAppServerClient(params, undefined, executable), executable);
+        if (params.transport.kind !== 'daemonProxy') return client;
+        const store = resolveCodexDaemonProxyStore({ env: params.processEnv ?? process.env, cwd: params.cwd ?? process.cwd() });
+        return bindCodexNativeRuntimeStore(client, store);
     }
     const env = params.processEnv ?? process.env;
-    const resolvedSystemTool = await params.exec.systemTools.resolve({
-        toolId: 'codex-cli', purpose: 'Launch the Codex native app-server',
-    });
-    const readVersion = async () => await params.exec.run({
+    const launchPreparation = params.launchPreparation ?? createCodexAppServerLaunchPreparation(params.exec, params.signal);
+    const resolvedSystemTool = await launchPreparation.resolve('native');
+    let realtimeConversation: Promise<boolean> | undefined;
+    const readRealtimeConversation = () => realtimeConversation ??= probeCodexRealtimeConversationFeature({
+        exec: params.exec,
         executable: resolvedSystemTool.executable,
-        args: ['--version'], cwd: { root: 'workspace', relativePath: '' },
-        env: buildCodexAppServerEnv(env),
-        timeoutMs: readCodexAppServerRpcTimeoutMs(env),
-    }, params.signal ? { signal: params.signal } : undefined).then(result =>
-        processExitedSuccessfully(result) && !result.stdoutTruncated
-            ? new TextDecoder().decode(result.stdout) : '',
-    ).catch(error => { if (params.signal?.aborted) throw error; return ''; });
-    return await withCodexNativeStartupLock(
-        async configOverrides => await createUnlockedCodexNativeAppServerClient({ ...params, configOverrides }, resolvedSystemTool.executable),
+        executablePath: resolvedSystemTool.executablePath,
+        env,
+        ...(params.signal ? { signal: params.signal } : {}),
+    });
+    // Confinement and local store qualification can each require a version.
+    // When either needs it, discover both facts in one wave before admission.
+    const readVersion = async () => {
+        const [versionOutput] = await Promise.all([
+            launchPreparation.readVersion('native', env).catch(error => {
+                if (params.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
+                return '';
+            }),
+            readRealtimeConversation(),
+        ]);
+        return versionOutput;
+    };
+    const versionOutput = params.toolRestrictionRequired ? await readVersion() : undefined;
+    if (params.toolRestrictionRequired) {
+        assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput ?? '')?.value);
+    }
+    const ready = await withCodexNativeStartupLock(
+        async (configOverrides, admit, store) => {
+            const realtimeConversationAdvertised = await readRealtimeConversation();
+            const client = await params.exec.withSpawnAdmission(admit, async exec =>
+                await createUnlockedCodexNativeAppServerClient({ ...params, exec, configOverrides,
+                    processEnv: applyCodexRuntimeStoreEnvironment(env, store) }, {
+                    executable: resolvedSystemTool.executable, executablePath: resolvedSystemTool.executablePath,
+                    realtimeConversationAdvertised, requestedSqliteHome: store?.sqliteHome ?? null,
+                }));
+            return { configOverrides, store, client };
+        },
         params.initializeRequestOptions?.signal ?? params.signal,
         params.logger,
-        { processEnv: env, readVersion, configOverrides: params.configOverrides, cwd: params.cwd },
+        { processEnv: env, readVersion, versionOutput, configOverrides: params.configOverrides, cwd: params.cwd,
+            separateNativeIdentity: params.nativeLaunch?.separateNativeIdentity, runtimeStore: params.runtimeStore, deferUntilSpawn: true },
+        params.onStartupWaiting,
     );
+    const verified = await verifyCodexNativeAppServerClient({ ...params, configOverrides: ready.configOverrides }, ready.client, resolvedSystemTool.executable);
+    return bindCodexNativeRuntimeStore(verified, ready.store);
+}
+
+/** Local resume and fork use the store of the native process receiving the request. */
+export function bindCodexNativeRuntimeStore(client: DisposableCodexAppServerClient, store: CodexRuntimeStore | null): DisposableCodexAppServerClient {
+    if (!store) return client;
+    let activeStore = store;
+    const resolveStore = async (options?: CodexAppServerRequestOptions) => {
+        const proven = await proveCodexNativeRuntimeStore({ store: activeStore,
+            request: (method, value) => client.request(method, value, {
+                signal: options?.signal, timeoutMs: options?.timeoutMs ?? undefined,
+            }) });
+        if (proven.sqliteHome) activeStore = proven;
+        return proven;
+    };
+    return {
+        ...client,
+        readRuntimeSqliteHome: async options => (await resolveStore(options)).sqliteHome ?? undefined,
+        async request(method, value, options) {
+            if ((method === 'thread/resume' || method === 'thread/fork') && value && typeof value === 'object' && 'threadId' in value
+                && typeof value.threadId === 'string') {
+                const activeStore = await resolveStore(options);
+                options?.signal?.throwIfAborted();
+                await reconcileCodexResumeRolloutPath({ store: activeStore, vendorResumeId: value.threadId });
+            }
+            return await client.request(method, value, options);
+        },
+    };
+}
+
+export async function verifyCodexNativeAppServerClient(
+    params: CodexNativeAppServerClientParams,
+    client: DisposableCodexAppServerClient,
+    executable?: ManagedExecutableRef,
+): Promise<DisposableCodexAppServerClient> {
+    if (!params.toolRestrictionRequired) return client;
+    try {
+        const resolvedExecutable = executable ?? (await params.exec.systemTools.resolve({ toolId: 'codex-cli', purpose: 'Verify the Codex native tool catalog' })).executable;
+        const evidence = await readCodexToolRestrictionEvidence({ client, exec: params.exec, executable: resolvedExecutable,
+            env: buildCodexAppServerEnv(params.processEnv ?? process.env), timeoutMs: readCodexAppServerRpcTimeoutMs(params.processEnv ?? process.env), cwd: params.cwd, configOverrides: params.configOverrides,
+            nativeHome: params.nativeHome, signal: params.signal });
+        return { ...client, launchFeatures: { ...client.launchFeatures, ...evidence } };
+    } catch (error) {
+        await client.dispose().catch(() => undefined);
+        if (error instanceof PluginError || params.signal?.aborted || isCodexProxyTransport(params.transport) || !client.launchFeatures.realtimeConversationAdvertised) throw error;
+        throw createCodexRealtimeEnabledAppServerLaunchUnavailableError(error);
+    }
 }
 
 function annotateUnixSocketStartupFailure(error: unknown, transport: CodexNativeAppServerClientParams['transport']): void {
@@ -454,116 +654,91 @@ function annotateUnixSocketStartupFailure(error: unknown, transport: CodexNative
     }) });
 }
 
-async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppServerClientParams, executable?: ManagedExecutableRef): Promise<DisposableCodexAppServerClient> {
+async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppServerClientParams, prepared?: Readonly<{
+    executable: ManagedExecutableRef;
+    executablePath: string;
+    realtimeConversationAdvertised: boolean;
+    requestedSqliteHome: string | null;
+}>, qualifiedExecutable?: ManagedExecutableRef): Promise<DisposableCodexAppServerClient> {
     const env = params.processEnv ?? process.env;
-    const resolvedExecutable = executable ?? (await params.exec.systemTools.resolve({
-        toolId: 'codex-cli',
-        purpose: 'Launch the Codex native app-server',
-    })).executable;
     const realtimeConversationAdvertised = params.transport?.kind === 'unixWebSocket'
         ? params.transport.realtimeConversationAdvertised
-        : params.transport?.kind === 'daemonProxy'
-          ? false
-          : await probeCodexRealtimeConversationFeature({
-            exec: params.exec,
-            executable: resolvedExecutable,
-            env,
-            ...(params.signal ? { signal: params.signal } : {}),
-        });
+        : prepared?.realtimeConversationAdvertised === true;
     const proxyTransport = isCodexProxyTransport(params.transport);
     const enableRealtimeConversation = !proxyTransport && realtimeConversationAdvertised;
-    let handle: Pick<PluginProtocolClientHandle<'jsonRpc'>, 'client' | 'wait' | 'dispose'> | PluginJsonRpcConnection;
+    let handle: Pick<PluginProtocolClientHandle<'jsonRpc'>, 'client' | 'process' | 'dispose'> | PluginJsonRpcConnection;
     try {
-        handle = params.transport?.kind === 'unixWebSocket'
+        handle = params.transport?.kind === 'unixWebSocket' && !params.transport.nativeProxy
             ? await params.exec.clients.connectJsonRpc({
                 endpoint: { kind: 'unixWebSocket', socketPath: params.transport.socketPath },
                 maxFrameBytes: readJsonLineMaxChars(env), requestTimeoutMs: readCodexAppServerRpcTimeoutMs(env),
             }, params.signal ? { signal: params.signal } : undefined)
             : await params.exec.clients.spawn(buildNativeCodexAppServerClientSpec({
-                executable: resolvedExecutable,
+                executable: prepared?.executable ?? qualifiedExecutable ?? (await params.exec.systemTools.resolve({
+                    toolId: 'codex-cli', purpose: 'Launch the Codex native app-server',
+                })).executable,
                 env,
                 configOverrides: params.configOverrides,
                 disableUserMcpServers: params.disableUserMcpServers,
                 enableRealtimeConversation,
                 transport: params.transport,
-            }), params.signal || (params.nativeLaunch && !proxyTransport) ? {
+            }), params.signal || (params.nativeLaunch && params.transport?.kind !== 'daemonProxy') ? {
                 ...(params.signal ? { signal: params.signal } : {}),
-                ...(params.nativeLaunch && !proxyTransport ? { nativeLaunch: params.nativeLaunch } : {}),
+                ...(params.nativeLaunch && params.transport?.kind !== 'daemonProxy' ? { nativeLaunch: params.nativeLaunch } : {}),
             } : undefined) as PluginProtocolClientHandle<'jsonRpc'>;
     } catch (error) {
         annotateUnixSocketStartupFailure(error, params.transport);
         if (error instanceof PluginError) throw error;
         if (params.signal?.aborted || !enableRealtimeConversation) throw error;
-        throw createCodexRealtimeEnabledAppServerLaunchUnavailableError();
+        throw createCodexRealtimeEnabledAppServerLaunchUnavailableError(error);
     }
-    const launchFeatures: { realtimeConversationAdvertised: boolean; toolRestrictionSupportedModelIds?: readonly string[] } = {
+    const launchFeatures: { realtimeConversationAdvertised: boolean; nativeVersion?: string } = {
         realtimeConversationAdvertised,
     };
-    const client = wrapNativeCodexAppServerClient(handle, env, launchFeatures);
+    const client = wrapNativeCodexAppServerClient(handle, env, launchFeatures, params.logger, params.toolRestrictionAllowedMcpServerKeys);
     try {
         const initializeRequestOptions = params.initializeRequestOptions ?? (params.signal
             ? { signal: params.signal }
             : undefined);
         params.onInitialize?.();
+        const initializeStartedAt = Date.now();
         const initialized = await initializeCodexAppServerClient({
-            request: async (method, requestParams) => await client.request(
-                method,
-                requestParams,
-                initializeRequestOptions,
-            ),
+            request: async (method, requestParams) => {
+                const reply = await client.request(method, requestParams, initializeRequestOptions);
+                params.logger?.debug('Codex startup phase', {
+                    phase: 'initialize_reply', elapsedMs: Date.now() - initializeStartedAt,
+                });
+                return reply;
+            },
             notify: async (method) => await client.notify(method),
         });
-        if (params.toolRestrictionRequired) {
-            // The managed install's exact qualified release is the support basis.
-            // Unknown versions fail closed because older binaries can echo ignored flags.
-            const userAgent = initialized && typeof initialized === 'object'
-                ? (initialized as Readonly<{ userAgent?: unknown }>).userAgent : null;
-            const version = typeof userAgent === 'string'
-                ? /\/(\d+\.\d+\.\d+)(?:\s|$)/u.exec(userAgent)?.[1] : null;
-            if (version !== CODEX_SUPPORTED_RUNTIME_VERSION) {
-                throw new PluginError({ code: 'codex_tool_restriction_unsupported_runtime', message: CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY });
-            }
-            const effective = await client.request('config/read', { includeLayers: false, ...(params.cwd ? { cwd: params.cwd } : {}) });
-            const config = effective && typeof effective === 'object' ? (effective as { config?: unknown }).config : null;
-            const features = config && typeof config === 'object' ? (config as { features?: unknown }).features : null;
-            const codeMode = features && typeof features === 'object' ? (features as { code_mode?: unknown }).code_mode : null;
-            const excluded = codeMode && typeof codeMode === 'object' ? (codeMode as { excluded_tool_namespaces?: unknown }).excluded_tool_namespaces : null;
-            if (!Array.isArray(excluded) || !excluded.includes('functions')) {
-                throw new PluginError({ code: 'codex_tool_restriction_unsupported_runtime', message: 'Codex did not apply its native tool-namespace exclusion.' });
-            }
-            const mcpServers = config && typeof config === 'object' ? (config as { mcp_servers?: unknown }).mcp_servers : null;
-            const allowedServerKeys = new Set(params.toolRestrictionAllowedMcpServerKeys ?? []);
-            if (!mcpServers || typeof mcpServers !== 'object' || Array.isArray(mcpServers) || Object.entries(mcpServers).some(([key, value]) => (
-                !allowedServerKeys.has(key) && (!value || typeof value !== 'object' || (value as { enabled?: unknown }).enabled !== false)
-            ))) {
-                throw new PluginError({ code: 'codex_tool_restriction_unsupported_runtime', message: 'Codex has enabled MCP servers outside the host-selected recipe.' });
-            }
-            const result = await params.exec.run({
-                executable: resolvedExecutable,
-                args: ['debug', 'models'],
-                cwd: { root: 'workspace', relativePath: '' },
-                env: buildCodexAppServerEnv(env),
-                timeoutMs: readCodexAppServerRpcTimeoutMs(env),
-            }, params.signal ? { signal: params.signal } : undefined);
-            let models: unknown;
-            if (processExitedSuccessfully(result) && result.stdoutTruncated === false && result.stderrTruncated === false) {
-                try { models = (JSON.parse(new TextDecoder().decode(result.stdout)) as { models?: unknown }).models; } catch { /* Malformed native capability evidence is unsupported. */ }
-            }
-            if (!Array.isArray(models)) {
-                throw new PluginError({ code: 'codex_tool_restriction_unsupported_runtime', message: 'Codex did not provide its native tool-mode catalog.' });
-            }
-            launchFeatures.toolRestrictionSupportedModelIds = models.flatMap((model: unknown) => {
-                if (!model || typeof model !== 'object') return [];
-                const entry = model as Readonly<{ slug?: unknown; tool_mode?: unknown }>;
-                return typeof entry.slug === 'string' && entry.tool_mode === 'code_mode_only' ? [entry.slug] : [];
-            });
-        }
-        return client;
+        params.logger?.debug('Codex startup phase', { phase: 'initialize', elapsedMs: Date.now() - initializeStartedAt });
+        const { userAgent, codexHome } = initialized && typeof initialized === 'object'
+            ? initialized as Readonly<{ userAgent?: unknown; codexHome?: unknown }>
+            : {};
+        const nativeVersion = typeof userAgent === 'string' ? /\/(\d+\.\d+\.\d+)(?:\s|$)/u.exec(userAgent)?.[1] : undefined;
+        if (nativeVersion) launchFeatures.nativeVersion = nativeVersion;
+        return prepared ? { ...client, launchDetails: {
+            executablePath: prepared.executablePath,
+            codexHome: typeof codexHome === 'string' && isAbsolute(codexHome) ? codexHome : null,
+            requestedSqliteHome: prepared.requestedSqliteHome,
+        } } : client;
     } catch (error) {
         annotateUnixSocketStartupFailure(error, params.transport);
         await client.dispose().catch(() => undefined);
+        if (params.onContinuationInitializeFailure && prepared) {
+            try {
+                const { cause, localDetails } = projectCodexContinuationInitializeFailure({
+                    error, env, requestedSqliteHome: prepared.requestedSqliteHome,
+                });
+                params.onContinuationInitializeFailure(cause);
+                params.logger?.debug('Codex continuation app-server initialization failed', localDetails);
+            } catch {
+                // Diagnostic failure leaves the initiating error in charge.
+            }
+        }
         if (error instanceof PluginError) throw error;
         if (params.signal?.aborted || !enableRealtimeConversation) throw error;
-        throw createCodexRealtimeEnabledAppServerLaunchUnavailableError();
+        throw createCodexRealtimeEnabledAppServerLaunchUnavailableError(error);
     }
 }

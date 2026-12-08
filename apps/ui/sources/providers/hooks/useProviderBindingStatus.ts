@@ -1,9 +1,18 @@
 import * as React from 'react';
-import type { ProviderErrorV1, SessionModelSelectionV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useShallow } from 'zustand/react/shallow';
+import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import type { SessionModelSelectionV1} from '@happier-dev/protocol/providers/selection/v1';
+import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
 
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
+import { readAccountAgentProviderRequirements, readAccountProviderDeclaration,
+    type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import { readProviderCatalogConnection, readProviderCatalogModel,
+    type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -22,26 +31,51 @@ type ProviderBindingStatusState = Readonly<{
     loading: boolean;
 }>;
 
+/**
+ * Whether a read settled on what is already shown. Each read builds a new state object (and a selection mismatch a
+ * new `selection_changed` status), so publishing it would render the host on every show of a retained Session.
+ */
+function isSameBindingStatusState(current: ProviderBindingStatusState, next: ProviderBindingStatusState): boolean {
+    return current.scopeKey === next.scopeKey && current.accountLifetime === next.accountLifetime
+        && current.error === next.error && current.loading === next.loading
+        && (current.status === next.status
+            || (current.status?.status === 'selection_changed' && next.status?.status === 'selection_changed'));
+}
+
+const ALWAYS_ACTIVE: ProviderBindingStatusActivity = Object.freeze({ get: () => true, subscribe: () => () => {} });
+
+/** When the binding read may run. While inactive nothing is read and the last status stays as it was shown. */
+export type ProviderBindingStatusActivity = Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
+
 export function useProviderBindingStatus(input: Readonly<{
     enabled: boolean;
+    /** A host's focus, followed by subscription: a hide or show re-reads on show without rendering the host. */
+    active?: ProviderBindingStatusActivity;
     machineId: string | null;
     serverId: string | null;
     selection: SessionModelSelectionV1 | null;
     selectionIntentPresent?: boolean;
     launchBinding: SessionProviderBindingMetadataV1 | null;
+    declarationContext?: ProviderDeclarationContext;
     completedTurnObservedAt?: number | null;
+    bindingRefusalObservedAt?: number | null;
 }>) {
     const { describeProviderBindingStatus, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(input.serverId);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const [state, setState] = React.useState<ProviderBindingStatusState>({
+    const [state, setStateValue] = React.useState<ProviderBindingStatusState>({
         scopeKey: null,
         accountLifetime: null,
         status: null,
         error: null,
         loading: false,
     });
+    const setState = React.useCallback((next: React.SetStateAction<ProviderBindingStatusState>) => setStateValue((current) => {
+        const resolved = typeof next === 'function' ? next(current) : next;
+        return isSameBindingStatusState(current, resolved) ? current : resolved;
+    }), []);
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
+    const activity = input.active ?? ALWAYS_ACTIVE;
     const selectionKey = input.selection
         ? `${input.selection.ref.agentTargetKey}\0${input.selection.ref.providerConnectionId ?? ''}\0${input.selection.ref.modelId}\0${input.selection.updatedAt}`
         : '';
@@ -60,6 +94,35 @@ export function useProviderBindingStatus(input: Readonly<{
         && input.selection.ref.providerConnectionId === input.launchBinding.connectionId
         && (!input.launchBinding.model || input.selection.ref.modelId === input.launchBinding.model.id),
     );
+    const connectionId = input.launchBinding?.connectionId;
+    const agentTargetKey = input.selection?.ref.agentTargetKey;
+    const modelId = input.selection?.ref.modelId;
+    // Observe only this binding's producer-owned facts. An unrelated catalog
+    // publication is not a reason to repeat the daemon's full binding read.
+    const bindingFacts = useProviderCatalogSelection(useShallow((snapshot: ProviderCatalogSnapshot | null) => {
+        const catalog = snapshot?.data;
+        const secrets = connectionId ? catalog?.secretBindingsByConnectionId[connectionId] : undefined;
+        return [
+            connectionId ? readProviderCatalogConnection(snapshot?.scope, connectionId) : null,
+            catalog?.accountGrants.find(row => row.connectionId === connectionId) ?? null,
+            catalog?.machineGrants.find(row => row.connectionId === connectionId && row.machineId === input.machineId) ?? null,
+            secrets?.account ?? null,
+            input.machineId ? secrets?.byMachineId?.[input.machineId] ?? null : null,
+            connectionId && modelId ? readProviderCatalogModel(snapshot?.scope, connectionId, modelId) : null,
+            catalog?.experimentalBindingConfirmations.find(row => row.connectionId === connectionId
+                && row.agentTargetKey === agentTargetKey && row.modelId === null) ?? null,
+            catalog?.experimentalBindingConfirmations.find(row => row.connectionId === connectionId
+                && row.agentTargetKey === agentTargetKey && row.modelId === modelId) ?? null,
+        ] as const;
+    }), binding?.scope ?? null, { enabled: requestable });
+    const contributionKey = bindingFacts[0]?.source.kind === 'contribution'
+        ? bindingFacts[0].source.contributionKey : input.launchBinding?.contributionKey;
+    const providerDeclaration = React.useMemo(() => contributionKey && input.declarationContext
+        ? readAccountProviderDeclaration(contributionKey, input.declarationContext) : null,
+    [contributionKey, input.declarationContext]);
+    const agentRequirements = React.useMemo(() => agentTargetKey && input.declarationContext
+        ? readAccountAgentProviderRequirements(agentTargetKey, input.declarationContext) : null,
+    [agentTargetKey, input.declarationContext]);
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
     const currentAccountLifetimeRef = React.useRef(accountLifetime);
@@ -74,7 +137,7 @@ export function useProviderBindingStatus(input: Readonly<{
                 : current);
         });
         return () => registration?.dispose();
-    }, [accountLifetime]);
+    }, [accountLifetime, setState]);
 
     const refresh = React.useCallback(async () => {
         const requestGeneration = ++generation.current;
@@ -83,7 +146,7 @@ export function useProviderBindingStatus(input: Readonly<{
             && (accountLifetime?.isCurrent() ?? true)
             && binding?.isCurrent() === true
         );
-        if (!requestStillCurrent()) return;
+        if (!requestStillCurrent() || !activity.get()) return;
         if (!input.enabled || !input.machineId || !input.launchBinding) {
             setState({ scopeKey, accountLifetime, status: null, error: null, loading: false });
             return;
@@ -162,27 +225,35 @@ export function useProviderBindingStatus(input: Readonly<{
                     : current);
             }
         }
-    }, [accountLifetime, binding, describeProviderBindingStatus, ready, bindingKey, input.enabled, input.machineId, input.selectionIntentPresent, input.serverId, scopeKey, selectionKey]);
+    }, [accountLifetime, activity, binding, describeProviderBindingStatus, ready, bindingKey, input.enabled, input.machineId, input.selectionIntentPresent, input.serverId, scopeKey, selectionKey, setState]);
 
-    React.useEffect(() => {
+    // Reads while active; an inactive host keeps the status it last showed and reads again when active.
+    React.useEffect(() => followSignal(activity, (active) => {
+        if (!active) return;
         void refresh();
         return () => {
             generation.current += 1;
             pendingRead.current?.abort();
             pendingRead.current = null;
         };
-    }, [accountLifetime, refresh, scopeKey]);
+    }), [accountLifetime, activity, refresh, scopeKey, bindingFacts, providerDeclaration?.definition, providerDeclaration?.provenance, agentRequirements]);
 
     const previousCompletedTurnObservedAt = React.useRef(input.completedTurnObservedAt);
+    const previousBindingRefusalObservedAt = React.useRef(input.bindingRefusalObservedAt);
     React.useEffect(() => {
         const previous = previousCompletedTurnObservedAt.current;
         previousCompletedTurnObservedAt.current = input.completedTurnObservedAt;
+        const previousRefusal = previousBindingRefusalObservedAt.current;
+        previousBindingRefusalObservedAt.current = input.bindingRefusalObservedAt;
         // A recovered turn invalidates an earlier transient read failure. Keep
         // the existing attention state until its canonical binding read settles.
-        if (input.completedTurnObservedAt != null && input.completedTurnObservedAt !== previous) {
+        const needsAttention = stateMatchesScope && (state.error !== null || state.status !== null && state.status.status !== 'current');
+        // The runner can discover a binding change before this client sees any catalog update.
+        const bindingRefused = input.bindingRefusalObservedAt != null && input.bindingRefusalObservedAt !== previousRefusal;
+        if (bindingRefused || (needsAttention && input.completedTurnObservedAt != null && input.completedTurnObservedAt !== previous)) {
             void refresh();
         }
-    }, [input.completedTurnObservedAt, refresh]);
+    }, [input.completedTurnObservedAt, input.bindingRefusalObservedAt, refresh, stateMatchesScope, state.error, state.status]);
 
     return {
         status: stateMatchesScope ? state.status : null,

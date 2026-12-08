@@ -48,6 +48,8 @@ test('expo native-build fingerprint mode tolerates noisy EAS build:list JSON out
     ].join('\n'),
   );
 
+  fs.copyFileSync(npxPath, path.join(binDir, 'pnpm'));
+
   const stdout = execFileSync(
     process.execPath,
     [
@@ -55,7 +57,7 @@ test('expo native-build fingerprint mode tolerates noisy EAS build:list JSON out
       '--platform',
       'android',
       '--profile',
-      'preview-apk',
+      'production-apk',
       '--out',
       outJson,
       '--interactive',
@@ -71,6 +73,7 @@ test('expo native-build fingerprint mode tolerates noisy EAS build:list JSON out
         ...process.env,
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
         EXPO_TOKEN: 'test-token',
+        npm_execpath: path.join(binDir, 'pnpm'),
       },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -86,7 +89,7 @@ test('expo native-build fingerprint mode tolerates noisy EAS build:list JSON out
   const parsed = JSON.parse(fs.readFileSync(outJson, 'utf8'));
   assert.equal(parsed.mode, 'cloud');
   assert.equal(parsed.platform, 'android');
-  assert.equal(parsed.profile, 'preview-apk');
+  assert.equal(parsed.profile, 'production-apk');
   assert.equal(parsed.fingerprintMode, 'if-changed');
   assert.equal(parsed.skipped, true);
   assert.equal(parsed.reason, 'fingerprint unchanged (no native build needed)');

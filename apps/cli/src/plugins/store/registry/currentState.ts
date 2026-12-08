@@ -1,18 +1,26 @@
+import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
+import { logger } from '@/ui/logger';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 
+import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
+import type { PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { snapshotPluginReleaseFactsV1, projectPluginMachineUiArtifactV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginAvailabilityReleasePublishActionInputV1, PluginMachineMaterializationV1, PluginInstallReviewPrincipalDigest, PluginInstallReviewPrincipalPresentationV1, PluginUpdatePolicyV1 } from '@happier-dev/protocol';
 import { PluginInstallReviewPrincipalDigestSchema, PluginInstallReviewPrincipalPresentationV1Schema } from '@happier-dev/protocol/plugins/permissions/grants';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { admitDecodedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { pluginInstallReviewPrincipalPresentationMatchesDigest } from '../../daemon/installReviewPrincipal';
+import { releaseLessRuntimeMaterializationId } from '../../availability/releaseLessDeclarations';
 
 import type { PluginAccessSelection } from '../install/accessScopeRegistry';
 import { projectPluginFailureText } from '../../runtime/lifecycle/utils';
 import type { PreparedPluginActivationGraph } from '../../runtime/types';
 import type { PreparedPluginDevelopmentActivationGraph } from '../../authoring/sourceModule';
 import type { CanonicalPluginManifest } from '../../manifest/types';
+import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '../../projection/registry/sources/generatedBundledPluginManifests';
 import type {
   DevelopmentPluginSourceCustody,
   PluginRuntimeSourceAuthority,
@@ -28,11 +36,13 @@ import type { PluginStateFileV1, PluginStateRecord } from '../state';
 import { PluginStateFileV1Schema, PluginStateRecordSchema } from '../state';
 import { ensurePluginStoreDirectories, resolvePluginStorePaths, type PluginStorePaths } from '../paths';
 import { createPluginRegistryCommitCoordinator } from './commitCoordinator';
+import { resolveBundledPluginMachineEnablement } from './admittedState';
 import {
   PluginRegistryCommitRecordInvalidError,
   PluginRegistryCommitRecordSchema,
   pluginRegistryCommitRecordsEqual,
   quarantineInvalidPluginRegistryCommitRecord,
+  readPluginRegistryCommitRecord,
   type PluginRegistryCommitRecord,
 } from './commitRecord';
 import {
@@ -46,10 +56,8 @@ import {
   type PluginInstallationStateRevision,
   PluginInstallationAvailabilityProjectionSchema,
 } from './generationStore';
-import {
-  reconcilePluginGenerationCustodyRetirement,
-  type PluginGenerationCustodyRetirementRemoteDependencies,
-} from './generationCustodyRetirement';
+import type { PluginGenerationCustodyRetirementRemoteDependencies } from './generationCustodyRetirement';
+import { restagePrivatePluginGenerationsForExternalRoot } from './generationRootConversion';
 import {
   createPluginRegistryReconciler,
   type PluginRegistryReconcileSurface,
@@ -71,6 +79,17 @@ function emptyState(): PluginStateFileV1 {
 
 function createPluginMaterializationId(): string {
   return `materialization-${randomUUID()}`;
+}
+
+export { resolveBundledPluginMachineEnablement } from './admittedState';
+
+function selectRetainedRuntimeCatalog(
+  catalog: PluginInstallationStateRevision['retainedRuntimeCatalog'],
+  retention: ReadonlyArray<PluginInstallationStateRevision['rollbackRetention'][number]>,
+): Record<string, PluginStateRecord> {
+  const retainedIds = new Set(retention.map((entry) => entry.immutableGenerationId));
+  return Object.fromEntries(Object.entries(catalog ?? {})
+    .filter(([generationId]) => retainedIds.has(generationId)));
 }
 
 function createRevision(params: Readonly<{
@@ -101,6 +120,9 @@ function createRevision(params: Readonly<{
     revisionId: params.revisionId,
     createdAtMs: params.createdAtMs,
     plugins,
+    ...(prior?.bundledPluginEnabledById
+      ? { bundledPluginEnabledById: prior.bundledPluginEnabledById }
+      : {}),
     rollbackRetention: prior?.rollbackRetention ?? [],
     ...(prior?.hardRevocationRevisions
       ? { hardRevocationRevisions: prior.hardRevocationRevisions }
@@ -154,8 +176,12 @@ export type PluginRunningSessionRevocationScope = Readonly<{
   immutableGenerationId: string;
 }>;
 
+export type PluginRegistryRuntimeRefresh = 'admission' | 'daemonDatabaseAllocation';
+
 export type PluginRegistryRuntimeCandidate = Readonly<{
   mutationKind: 'state' | 'install' | 'rollback' | 'uninstall';
+  /** Reuses the current installation revision for changed runtime facts. */
+  runtimeRefresh?: PluginRegistryRuntimeRefresh;
   runningSessionDisposition: PluginRunningSessionDisposition;
   runningSessionRevocationScope?: PluginRunningSessionRevocationScope;
   changedPluginIds: readonly string[];
@@ -178,6 +204,8 @@ export type PreparedPluginRegistryRuntime = Readonly<{
 
 export type PluginDevelopmentRuntimeCandidate = Readonly<{
     pluginId: string;
+    /** The installation owner supplies this before preparing a first adoption. */
+    materializationId?: string;
     manifest: CanonicalPluginManifest;
     sourceAuthority: Extract<PluginRuntimeSourceAuthority, DevelopmentPluginSourceCustody>;
     preparedActivationGraph: PreparedPluginDevelopmentActivationGraph;
@@ -191,8 +219,9 @@ export type PluginDevelopmentRuntimeRemoval = Readonly<{
 export type PluginRegistryRuntimeLifecycle = Readonly<{
   prepare: (candidate: PluginRegistryRuntimeCandidate) => Promise<PreparedPluginRegistryRuntime>;
   prepareDevelopment?: (candidate: PluginDevelopmentRuntimeCandidate) => Promise<Readonly<{
+    diagnostic?: PluginCompatibilityDiagnostic;
     abort: () => Promise<void>;
-    adopt: () => Promise<void>;
+    adopt: (record?: PluginRegistryCommitRecord) => Promise<void>;
   }>>;
   prepareDevelopmentRemoval?: (removal: PluginDevelopmentRuntimeRemoval) => Promise<Readonly<{
     abort: () => Promise<void>;
@@ -213,14 +242,31 @@ export type PluginRegistryStateMutationResult = Readonly<{
  * the daemon boundary supplies those live transport facts without becoming a
  * second install-state owner.
  */
+export type PluginAccountExecutableSource = Readonly<{
+  release: Pick<PluginAvailabilityReleasePublishActionInputV1['facts'], 'ref' | 'archiveDigestSha256'>;
+  installedRoot: string;
+  artifacts: readonly Readonly<{ graph: PluginUiArtifactsManifestEntryV2; slots: readonly PluginUiReleaseSlotV1[] }>[];
+}>;
+
 export type PluginRegistryAvailabilityInventory = Readonly<{
   revision: number;
   releasePublications: readonly PluginAvailabilityReleasePublishActionInputV1[];
+  accountExecutableSources?: readonly PluginAccountExecutableSource[];
   materializations: readonly Omit<
     PluginMachineMaterializationV1,
     'serverIdentityId' | 'machineId'
   >[];
 }>;
+
+/** Trust withdrawal leaves a development record for reinstallation, with its runtime disabled. */
+export function readDevelopmentInstallationState(record?: PluginStateRecord): 'uninstalled' | 'enabled' | 'disabled' | 'reviewRequired' {
+  if (!record) return 'uninstalled';
+  if (record.state.enabled) return 'enabled';
+  return record.source.kind === 'path' && record.source.devWatch === true
+    && record.source.trustPolicy === 'untrusted' && record.install.trust === undefined
+    ? 'reviewRequired'
+    : 'disabled';
+}
 
 /**
  * Whether this exact installed record may carry that explicit update policy.
@@ -265,6 +311,42 @@ function resolveChangedPluginIds(
     .sort());
 }
 
+async function readCommittedState(paths: PluginStorePaths, commit: PluginRegistryCommitRecord): Promise<Readonly<{
+  commit: PluginRegistryCommitRecord;
+  revision: PluginInstallationStateRevision;
+  catalog: PluginStateFileV1;
+  installationAuthority: PluginInstallationStateRevision | null;
+}>> {
+  const installationAuthority = await readPluginRegistryCommitInstallationAuthority(paths, commit);
+  // An empty predecessor also has a readable catalog. Only admitted
+  // installation authority can be reused for reconciliation.
+  const revision = installationAuthority ?? await readInstallationStateRevision({
+    paths,
+    reference: commit.installationState,
+    commit,
+  });
+  if (!revision.runtimeCatalog) {
+    throw new Error('Current plugin registry revision has no canonical runtime catalog');
+  }
+  return { commit, revision, catalog: revision.runtimeCatalog, installationAuthority };
+}
+
+/** Live admitted catalog facts for readers that do not need rollback or mutation services. */
+export async function readCurrentPluginRegistryEnablement(paths: PluginStorePaths): Promise<Readonly<{
+  state: PluginStateFileV1;
+  bundledPluginEnabledById: Readonly<Record<string, boolean>>;
+}> | null> {
+  const commit = await readPluginRegistryCommitRecord(paths);
+  if (!commit) return null;
+  const { catalog, revision } = await readCommittedState(paths, commit);
+  return {
+    state: catalog,
+    bundledPluginEnabledById: resolveBundledPluginMachineEnablement({
+      state: catalog, bundledPluginEnabledById: revision.bundledPluginEnabledById,
+    }),
+  };
+}
+
 export function createPluginRegistryStateStore(params?: Readonly<{
   happyHomeDir?: string;
   owner?: Readonly<{ pid: number; instanceId: string }>;
@@ -301,6 +383,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   readSnapshot: () => Promise<Readonly<{
     revision: number;
     state: PluginStateFileV1;
+    /** Machine desired enablement for bundled declarations; absent entries default on. */
+    bundledPluginEnabledById: Readonly<Record<string, boolean>>;
     pluginOccurrenceIds: PluginRegistryCommitRecord['pluginOccurrenceIds'];
     /** Exact persisted installation epoch for each current plugin in this commit. */
     materializationIdsByPluginId: Readonly<Record<string, string>>;
@@ -315,12 +399,14 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     approvedAuthorityManifestsByPluginId: Readonly<Record<string, CanonicalPluginManifest>>;
   }>>;
   readAvailabilityInventory: () => Promise<PluginRegistryAvailabilityInventory>;
+  readAccountExecutableSources: (pluginIds: readonly string[] | null) => Promise<readonly PluginAccountExecutableSource[]>;
   readAvailabilityInventoryForCommit: (
     record: PluginRegistryCommitRecord,
   ) => Promise<PluginRegistryAvailabilityInventory>;
   write: (next: PluginStateFileV1) => Promise<void>;
   update: (transform: StateTransform) => Promise<PluginStateFileV1>;
   updateWithResult: (transform: StateTransform) => Promise<PluginRegistryStateMutationResult>;
+  refreshRuntime: (pluginIds: readonly string[], reason?: PluginRegistryRuntimeRefresh) => Promise<void>;
   install: (input: CommitPluginRegistryInstallationInput) => Promise<PluginRegistryTransactionResult>;
   rollback: (pluginId: string) => Promise<PluginStateFileV1>;
   rollbackWithResult: (pluginId: string) => Promise<PluginRegistryStateMutationResult>;
@@ -346,6 +432,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     trust: PluginTrustRecord;
     updatePolicy: PluginUpdatePolicyV1;
     optionalAccess: readonly PluginAccessSelection[];
+    prepareRuntime?: (materializationId: string) => Promise<PreparedPluginRegistryRuntime>;
     installReviewPrincipalDigest?: PluginInstallReviewPrincipalDigest;
     installReviewPrincipalPresentation?: PluginInstallReviewPrincipalPresentationV1;
   }>) => Promise<PluginRegistryStateMutationResult | null>;
@@ -366,7 +453,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   const onApplied = params?.onApplied;
   const onReconciliationPending = params?.onReconciliationPending;
   const runHardRevocationCurrentnessChange = params?.runHardRevocationCurrentnessChange;
-  const coordinator = createPluginRegistryCommitCoordinator({ paths, owner, nowMs });
+  const coordinator = createPluginRegistryCommitCoordinator({ paths });
   const pluginRecovery = params?.pluginRecovery === true;
   const onCommitRecordQuarantined = params?.onCommitRecordQuarantined;
   /**
@@ -418,6 +505,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       {
         name: 'generationCleanup',
         apply: async ({ commit, isCurrent }) => {
+          const { reconcilePluginGenerationCustodyRetirement } = await import('./generationCustodyRetirement');
           const cleanup = await reconcilePluginGenerationCustodyRetirement({
             paths,
             commit,
@@ -442,12 +530,15 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   });
   const transactionService = createPluginRegistryTransactionService({ coordinator });
 
-  async function reconcileRecord(record: PluginRegistryCommitRecord): Promise<Readonly<{
+  async function reconcileRecord(
+    record: PluginRegistryCommitRecord,
+    installationState?: PluginInstallationStateRevision,
+  ): Promise<Readonly<{
     status: 'reconciled' | 'retryable';
     message?: string;
   }>> {
     try {
-      const reconciliation = await reconciler.reconcile();
+      const reconciliation = await reconciler.reconcile(installationState ? { commit: record, installationState } : undefined);
       if (
         reconciliation.status === 'reconciled'
         && pluginRegistryCommitRecordsEqual(reconciliation.commit, record)
@@ -484,23 +575,6 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       pendingSurfaces,
       ...(message ? { message } : {}),
     });
-  }
-
-  async function readCommittedState(commit: PluginRegistryCommitRecord): Promise<Readonly<{
-    commit: PluginRegistryCommitRecord;
-    revision: PluginInstallationStateRevision;
-    catalog: PluginStateFileV1;
-  }>> {
-    const revision = await readPluginRegistryCommitInstallationAuthority(paths, commit)
-      ?? await readInstallationStateRevision({
-        paths,
-        reference: commit.installationState,
-        commit,
-      });
-    if (!revision.runtimeCatalog) {
-      throw new Error('Current plugin registry revision has no canonical runtime catalog');
-    }
-    return { commit, revision, catalog: revision.runtimeCatalog };
   }
 
   async function bootstrap(): Promise<PluginRegistryCommitRecord> {
@@ -560,11 +634,11 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     catalog: PluginStateFileV1;
   }>> {
     const commit = await readCurrentCommit() ?? await bootstrap();
-    const current = await readCommittedState(commit);
+    const current = await readCommittedState(paths, commit);
     // Derived surfaces never decide currentness. A retryable reconciliation
     // leaves the durable commit authoritative and is retried by the next
     // startup/current-state read.
-    const reconciliation = await reconcileRecord(commit);
+    const reconciliation = await reconcileRecord(commit, current.installationAuthority ?? undefined);
     if (reconciliation.status === 'retryable') {
       reportPendingReconciliation('startup', Object.freeze(['reconciliation']), reconciliation.message);
     }
@@ -578,13 +652,45 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   }> | null> {
     const commit = await readCurrentCommit();
     if (!commit) return null;
-    return await readCommittedState(commit);
+    return await readCommittedState(paths, commit);
+  }
+
+  function installationTrustState(pluginId: string, installation: PluginInstallationStateRevision['plugins'][string], catalogRecord: PluginStateRecord) {
+    return isPluginTrustRecordAuthorized(installation.trust, { pluginId, distribution: installation.source.distribution })
+      ? 'trusted' as const
+      : catalogRecord.source.trustPolicy === 'untrusted' ? 'revoked' as const : 'untrusted' as const;
+  }
+
+  function projectAccountExecutableSource(input: Readonly<{
+    release: PluginAvailabilityReleasePublishActionInputV1['facts'];
+    catalogRecord: PluginStateRecord;
+    enabled: boolean;
+    trustState: ReturnType<typeof installationTrustState>;
+  }>): PluginAccountExecutableSource | null {
+    const installedRoot = input.catalogRecord.install.installedPath;
+    if (!input.enabled || input.trustState !== 'trusted' || !installedRoot) return null;
+    const { ref, archiveDigestSha256, normalizedManifest, uiSlots } = input.release;
+    if (uiSlots.length === 0) return null;
+    const accountSlots = derivePluginAccountExecutionArtifactSlots(normalizedManifest.contributes);
+    const byArtifact = new Map<string, { graph: PluginUiArtifactsManifestEntryV2; slots: PluginUiReleaseSlotV1[] }>();
+    for (const slot of uiSlots) {
+      if (slot.tier !== 'reactNative' || !slot.artifactGraph || !accountSlots.some(account =>
+        account.contributionId === slot.contributionId && account.registrationRight.target.artifactId === slot.artifactId)) continue;
+      let artifact = byArtifact.get(slot.artifactId);
+      if (!artifact) {
+        artifact = { graph: slot.artifactGraph, slots: [] };
+        byArtifact.set(slot.artifactId, artifact);
+      }
+      artifact.slots.push(slot);
+    }
+    return byArtifact.size > 0 ? { release: { ref, archiveDigestSha256 }, installedRoot, artifacts: [...byArtifact.values()] } : null;
   }
 
   async function projectAvailabilityInventory(
     current: Awaited<ReturnType<typeof readCommittedState>>,
   ): Promise<PluginRegistryAvailabilityInventory> {
     const releasePublications: PluginAvailabilityReleasePublishActionInputV1[] = [];
+    const accountExecutableSources: PluginAccountExecutableSource[] = [];
     const installedMaterializations = Object.entries(current.revision.plugins).map(([
       pluginId,
       installation,
@@ -601,29 +707,20 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         );
       }
       const availability = installation.availability;
-      const release = availability.release
-        ? snapshotPluginReleaseFactsV1(availability.release)
-        : undefined;
-      if (release) {
-        if (availability.sourceClass === 'localPath') {
-          throw new Error(
-            `Plugin '${pluginId}' local-path installation cannot publish portable release facts`,
-          );
-        }
+      let release: ReturnType<typeof snapshotPluginReleaseFactsV1> | undefined;
+      if (availability.portableRelease) {
+        release = snapshotPluginReleaseFactsV1(availability.release);
         releasePublications.push(Object.freeze({
           facts: release,
           sourceClass: availability.sourceClass,
         }));
       }
       const uiArtifacts = Object.freeze((release?.uiSlots ?? []).map(projectPluginMachineUiArtifactV1));
-      const trustState = isPluginTrustRecordAuthorized(installation.trust, {
-        pluginId,
-        distribution: installation.source.distribution,
-      })
-        ? 'trusted' as const
-        : catalogRecord.source.trustPolicy === 'untrusted'
-          ? 'revoked' as const
-          : 'untrusted' as const;
+      const trustState = installationTrustState(pluginId, installation, catalogRecord);
+      if (release) {
+        const source = projectAccountExecutableSource({ release, catalogRecord, enabled: installation.enabled, trustState });
+        if (source) accountExecutableSources.push(source);
+      }
       return Object.freeze({
         materializationId: installation.materializationId,
         pluginId,
@@ -639,8 +736,29 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         observedAt: current.revision.createdAtMs,
       });
     });
+    const bundledMachineEnablement = resolveBundledPluginMachineEnablement({
+      state: current.catalog,
+      bundledPluginEnabledById: current.revision.bundledPluginEnabledById,
+    });
+    // Disabled bundled sources leave the runtime declaration graph. Keep their
+    // installation observation in the census without loading the source.
+    const disabledBundledMaterializations = BUNDLED_FIRST_PARTY_PLUGIN_METADATA.flatMap(({ pluginId, packageVersion }) =>
+      bundledMachineEnablement[pluginId] === false && !current.revision.plugins[pluginId]
+        ? [Object.freeze({
+            materializationId: releaseLessRuntimeMaterializationId(pluginId),
+            pluginId,
+            version: packageVersion,
+            sourceClass: 'bundledFirstParty' as const,
+            portableRelease: false,
+            uiArtifacts: Object.freeze([]),
+            enabled: false,
+            trustState: 'untrusted' as const,
+            observedAt: current.revision.createdAtMs,
+          })]
+        : []);
     return Object.freeze({
       revision: current.commit.revision,
+      ...(accountExecutableSources.length > 0 ? { accountExecutableSources: Object.freeze(accountExecutableSources) } : {}),
       releasePublications: Object.freeze([...releasePublications].sort((left, right) => (
         `${left.facts.ref.pluginId}\u0000${left.facts.ref.version}`.localeCompare(
           `${right.facts.ref.pluginId}\u0000${right.facts.ref.version}`,
@@ -648,6 +766,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       ))),
       materializations: Object.freeze([
         ...installedMaterializations,
+        ...disabledBundledMaterializations,
       ].sort((left, right) => (
         left.materializationId.localeCompare(right.materializationId)
       ))),
@@ -661,9 +780,14 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     if (result.status === 'aborted') {
       throw new Error(result.abortMessage ?? 'Plugin registry transaction was aborted before promotion');
     }
-    throw new Error(result.message, {
-      cause: result.abortMessage ? new Error(result.abortMessage) : undefined,
-    });
+    if (result.abortMessage) {
+      logger.warnLocalFile('[plugins] Registry transaction cleanup failed', {
+        phase: result.phase,
+        failure: result.message,
+        cleanup: result.abortMessage,
+      });
+    }
+    throw result.cause;
   }
 
   function requireRuntimeLifecycle(): PluginRegistryRuntimeLifecycle {
@@ -673,11 +797,31 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     return runtimeLifecycle;
   }
 
+  async function refreshRuntime(pluginIds: readonly string[], reason: PluginRegistryRuntimeRefresh = 'admission'): Promise<void> {
+    const lifecycle = requireRuntimeLifecycle();
+    const current = await readCurrent();
+    const prepared = await lifecycle.prepare({
+      mutationKind: 'state',
+      runtimeRefresh: reason,
+      runningSessionDisposition: 'retainRunningSessions',
+      changedPluginIds: pluginIds,
+      runtimeCatalog: current.catalog,
+      installationState: current.revision,
+      pluginOccurrenceIds: current.commit.pluginOccurrenceIds,
+    });
+    try {
+      await prepared.adopt(current.commit);
+    } catch (error) {
+      await prepared.abort();
+      throw error;
+    }
+  }
+
   async function updateWithResult(transform: StateTransform): Promise<PluginRegistryStateMutationResult> {
     const lifecycle = requireRuntimeLifecycle();
     while (true) {
       const current = await readCurrent();
-      const nextCatalog = PluginStateFileV1Schema.parse(await transform(current.catalog));
+      const nextCatalog = PluginStateFileV1Schema.parse(await transform(structuredClone(current.catalog)));
       const transactionId = `state-${randomUUID()}`;
       const createdAtMs = nowMs();
       const revision = createRevision({
@@ -733,6 +877,14 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   }
 
   async function initialize(): Promise<PluginStateFileV1> {
+    const failures = await restagePrivatePluginGenerationsForExternalRoot({ paths, readCurrentCommit });
+    if (failures.length > 0) {
+      onReconciliationPending?.({
+        operation: 'startup',
+        pendingSurfaces: Object.freeze(['generationRootConversion']),
+        message: projectPluginFailureText(new Error(`Plugin generation code-root conversion: ${failures.join('; ')}`)),
+      });
+    }
     while (true) {
       const current = await readCurrent();
       const requiresAvailabilityMigration = Object.values(current.revision.plugins).some((installation) => (
@@ -793,6 +945,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     changedPluginIds: readonly string[];
     onApplied?: () => void;
     retryRuntime?: PreparedPluginRegistryRuntime;
+    preparedRuntime?: PreparedPluginRegistryRuntime;
     retainRuntimeOnConflict?: boolean;
     preparedActivationGraphsByPluginId?: ReadonlyMap<string, PreparedPluginActivationGraph>;
   }>): Promise<
@@ -845,6 +998,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       expectedCurrent: params.current.commit,
       prepare: async () => ({ installationState }),
       validateAndActivate: async () => {
+        if (params.preparedRuntime) return params.preparedRuntime;
         const candidate = {
           mutationKind: params.mutationKind,
           runningSessionDisposition: params.runningSessionDisposition,
@@ -1136,8 +1290,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         const retainsPriorLineage = priorInstallation !== undefined
           && pluginDistributionRollbackLineagesEqual(priorInstallation.source.distribution, input.trust.distribution);
         const retainedForOtherPlugins = current.revision.rollbackRetention.filter((entry) => entry.pluginId !== input.pluginId);
-        const retainedCatalogForOtherPlugins = Object.fromEntries(Object.entries(current.revision.retainedRuntimeCatalog ?? {})
-          .filter(([generationId]) => retainedForOtherPlugins.some((entry) => entry.immutableGenerationId === generationId)));
+        const retainedCatalogForOtherPlugins = selectRetainedRuntimeCatalog(
+          current.revision.retainedRuntimeCatalog, retainedForOtherPlugins,
+        );
         const rollbackRetention = [...retainedForOtherPlugins];
         const retainedRuntimeCatalog: Record<string, PluginStateRecord> = { ...retainedCatalogForOtherPlugins };
         if (priorReference && retainsPriorLineage) {
@@ -1203,6 +1358,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
             approvedAuthorityManifest,
           },
         },
+        ...(current.revision.bundledPluginEnabledById
+          ? { bundledPluginEnabledById: current.revision.bundledPluginEnabledById }
+          : {}),
         rollbackRetention,
         runtimeCatalog,
         retainedRuntimeCatalog,
@@ -1381,6 +1539,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     trust: PluginTrustRecord;
     updatePolicy: PluginUpdatePolicyV1;
     optionalAccess: readonly PluginAccessSelection[];
+    prepareRuntime?: (materializationId: string) => Promise<PreparedPluginRegistryRuntime>;
     installReviewPrincipalDigest?: PluginInstallReviewPrincipalDigest;
     installReviewPrincipalPresentation?: PluginInstallReviewPrincipalPresentationV1;
   }>): Promise<PluginRegistryStateMutationResult | null> {
@@ -1426,7 +1585,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         },
         state: {
           ...input.catalogRecord.state,
-          enabled: catalogRecord?.state.enabled ?? input.catalogRecord.state.enabled,
+          enabled: catalogRecord && readDevelopmentInstallationState(catalogRecord) !== 'reviewRequired'
+            ? catalogRecord.state.enabled
+            : input.catalogRecord.state.enabled,
         },
       });
       const runtimeCatalog = PluginStateFileV1Schema.parse({
@@ -1436,6 +1597,10 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           [input.pluginId]: nextCatalogRecord,
         },
       });
+      const rollbackRetention = current.revision.rollbackRetention.filter((entry) => (
+        entry.pluginId !== input.pluginId
+        || pluginDistributionRollbackLineagesEqual(entry.distribution, input.trust.distribution)
+      ));
       const revision: PluginInstallationStateRevision = {
         ...current.revision,
         revisionId: `state-${randomUUID()}`,
@@ -1460,17 +1625,39 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           },
         },
         runtimeCatalog,
+        rollbackRetention,
+        retainedRuntimeCatalog: selectRetainedRuntimeCatalog(current.revision.retainedRuntimeCatalog, rollbackRetention),
       };
-      const committed = await commitRevision({
-        current,
-        revision,
-        pluginOccurrenceIds: current.commit.pluginOccurrenceIds,
-        transactionId: `development-authority-${randomUUID()}`,
-        createdAtMs,
-        mutationKind: 'state',
-        runningSessionDisposition: 'retainRunningSessions',
-        changedPluginIds: Object.freeze([]),
-      });
+      // A source-in-place transition resolves the registered source on restart,
+      // not the former managed package. Manifest-authority-only approvals keep
+      // managed custody. The serving occurrence retains its own immutable
+      // custody until the prepared development runtime is adopted.
+      const pluginOccurrenceIds = { ...current.commit.pluginOccurrenceIds };
+      if (nextCatalogRecord.source.kind === 'path' && nextCatalogRecord.source.devWatch === true) {
+        delete pluginOccurrenceIds[input.pluginId];
+      }
+      // Prepare against the same installation epoch that this transaction will
+      // persist. First development adoption has no incumbent runtime ID to inherit.
+      const preparedRuntime = await input.prepareRuntime?.(
+        revision.plugins[input.pluginId]!.materializationId!,
+      );
+      let committed: PluginRegistryTransactionResult;
+      try {
+        committed = await commitRevision({
+          current,
+          revision,
+          pluginOccurrenceIds,
+          transactionId: `development-authority-${randomUUID()}`,
+          createdAtMs,
+          mutationKind: 'state',
+          runningSessionDisposition: 'retainRunningSessions',
+          changedPluginIds: Object.freeze([]),
+          ...(preparedRuntime ? { preparedRuntime } : {}),
+        });
+      } catch (error) {
+        await preparedRuntime?.abort().catch(() => undefined);
+        throw error;
+      }
       if (committed.status === 'conflict') continue;
       if (committed.status === 'aborted' || committed.status === 'precommit_failed') {
         throwPrecommitFailure(committed);
@@ -1489,6 +1676,31 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       const catalogRecord = current.catalog.plugins[pluginId];
       const installation = current.revision.plugins[pluginId];
       const reference = current.commit.pluginOccurrenceIds[pluginId];
+      if (!catalogRecord && !installation && BUNDLED_FIRST_PARTY_PLUGIN_METADATA.some(entry => entry.pluginId === pluginId)) {
+        if ((current.revision.bundledPluginEnabledById?.[pluginId] ?? true) === enabled) return null;
+        const bundledPluginEnabledById = { ...current.revision.bundledPluginEnabledById };
+        if (enabled) delete bundledPluginEnabledById[pluginId];
+        else bundledPluginEnabledById[pluginId] = false;
+        const createdAtMs = nowMs();
+        const committed = await commitRevision({
+          current,
+          revision: {
+            ...current.revision,
+            revisionId: `state-${randomUUID()}`,
+            createdAtMs,
+            bundledPluginEnabledById,
+          },
+          pluginOccurrenceIds: current.commit.pluginOccurrenceIds,
+          transactionId: `state-${randomUUID()}`,
+          createdAtMs,
+          mutationKind: 'state',
+          runningSessionDisposition: 'retainRunningSessions',
+          changedPluginIds: Object.freeze([pluginId]),
+        });
+        if (committed.status === 'conflict') continue;
+        if (committed.status === 'aborted' || committed.status === 'precommit_failed') throwPrecommitFailure(committed);
+        return Object.freeze({ catalog: current.catalog, transaction: committed });
+      }
       const isSourceInPlaceDevelopment = catalogRecord?.source.kind === 'path'
         && catalogRecord.source.devWatch === true;
       if (!catalogRecord || !installation || (!reference && !isSourceInPlaceDevelopment)) {
@@ -1497,7 +1709,8 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       if (
         enabled
         && (
-          !isPluginTrustRecordAuthorized(installation.trust, {
+          readDevelopmentInstallationState(catalogRecord) === 'reviewRequired'
+          || !isPluginTrustRecordAuthorized(installation.trust, {
             pluginId,
             distribution: installation.source.distribution,
           })
@@ -1536,9 +1749,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         transactionId: `state-${randomUUID()}`,
         createdAtMs,
         mutationKind: 'state',
-        runningSessionDisposition: enabled
-          ? 'retainRunningSessions'
-          : 'revokeRunningSessions',
+        // Owner ruling 2026-12-07: disabling your own plugin lets running
+        // Sessions finish; new Sessions are admitted from the disabled catalog.
+        runningSessionDisposition: 'retainRunningSessions',
         changedPluginIds: Object.freeze([pluginId]),
       });
       if (committed.status === 'conflict') continue;
@@ -1737,9 +1950,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       const { [pluginId]: _installation, ...plugins } = current.revision.plugins;
       const { [pluginId]: _generation, ...pluginOccurrenceIds } = current.commit.pluginOccurrenceIds;
       const rollbackRetention = current.revision.rollbackRetention.filter((entry) => entry.pluginId !== pluginId);
-      const retainedIds = new Set(rollbackRetention.map((entry) => entry.immutableGenerationId));
-      const retainedRuntimeCatalog = Object.fromEntries(Object.entries(current.revision.retainedRuntimeCatalog ?? {})
-        .filter(([generationId]) => retainedIds.has(generationId)));
+      const retainedRuntimeCatalog = selectRetainedRuntimeCatalog(current.revision.retainedRuntimeCatalog, rollbackRetention);
       const runtimeCatalog = PluginStateFileV1Schema.parse({ ...current.catalog, plugins: catalogPlugins });
       const createdAtMs = nowMs();
       const revision: PluginInstallationStateRevision = {
@@ -1821,14 +2032,28 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           });
     },
     readAvailabilityInventoryForCommit: async (record) => (
-      await projectAvailabilityInventory(await readCommittedState(record))
+      await projectAvailabilityInventory(await readCommittedState(paths, record))
     ),
+    readAccountExecutableSources: async (pluginIds) => {
+      if (pluginIds?.length === 0) return [];
+      const current = await readPersistedCurrent();
+      if (!current) return [];
+      return (pluginIds ?? Object.keys(current.revision.plugins)).flatMap(pluginId => {
+        const installation = current.revision.plugins[pluginId];
+        const catalogRecord = current.catalog.plugins[pluginId];
+        if (!installation?.availability?.portableRelease || !catalogRecord) return [];
+        const source = projectAccountExecutableSource({ release: installation.availability.release, catalogRecord,
+          enabled: installation.enabled, trustState: installationTrustState(pluginId, installation, catalogRecord) });
+        return source ? [source] : [];
+      });
+    },
     readSnapshot: async () => {
       const current = await readPersistedCurrent();
       if (!current) {
         return Object.freeze({
           revision: -1,
           state: emptyState(),
+          bundledPluginEnabledById: Object.freeze({}),
           pluginOccurrenceIds: Object.freeze({}),
           materializationIdsByPluginId: Object.freeze({}),
           rollbackAvailabilityByPluginId: Object.freeze({}),
@@ -1841,6 +2066,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       return Object.freeze({
         revision: current.commit.revision,
         state: current.catalog,
+        bundledPluginEnabledById: resolveBundledPluginMachineEnablement({
+          state: current.catalog, bundledPluginEnabledById: current.revision.bundledPluginEnabledById,
+        }),
         pluginOccurrenceIds: current.commit.pluginOccurrenceIds,
         materializationIdsByPluginId: Object.freeze(Object.fromEntries(
           Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
@@ -1873,17 +2101,18 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           )),
         )),
         approvedAuthorityManifestsByPluginId: Object.freeze(Object.fromEntries(
-          Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => (
-            installation.approvedAuthorityManifest
-              ? [[pluginId, installation.approvedAuthorityManifest] as const]
-              : []
-          )),
+          Object.entries(current.revision.plugins).flatMap(([pluginId, installation]) => {
+            if (!installation.approvedAuthorityManifest) return [];
+            const admitted = admitDecodedPluginManifestV2(installation.approvedAuthorityManifest, { mode: 'load' });
+            return admitted.ok ? [[pluginId, admitted.manifest] as const] : [];
+          }),
         )),
       });
     },
     write: async (next) => { await update(() => next); },
     update,
     updateWithResult,
+    refreshRuntime,
     install,
     rollback,
     rollbackWithResult,

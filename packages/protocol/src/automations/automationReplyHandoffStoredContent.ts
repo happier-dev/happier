@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import {
@@ -98,6 +98,7 @@ export function sealAutomationRunResultStoredEnvelopeV1(params: Readonly<{
   return AutomationRunResultStoredV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_run_result',
       material: params.material,
       payload,
@@ -146,6 +147,7 @@ export function sealAutomationConversationReplyContextStoredEnvelopeV1(params: R
   return AutomationConversationReplyContextStoredV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_conversation_reply_context',
       material: params.material,
       payload,

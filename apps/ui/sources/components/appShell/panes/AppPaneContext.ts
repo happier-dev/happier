@@ -7,6 +7,8 @@ import type { AppPaneAction, AppPaneState } from './model/appPaneReducer';
 import type { PaneOverlayFocusReturnOwner } from './paneOverlayFocusReturn';
 import type { FileFindSeedHandoff } from './fileFindSeedHandoff';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { workspaceFileDetailsTabKey } from './details/fileDetailsTab';
+import { readSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 
 export type AppPaneContextValue = Readonly<{
     state: AppPaneState;
@@ -14,10 +16,18 @@ export type AppPaneContextValue = Readonly<{
     getReadState: () => AppPaneState;
     /** Pane state remains in memory if the device could not persist its latest write. */
     persistenceFailed?: boolean;
-    dispatch: (action: AppPaneAction) => void;
+    /** Explicit transfer flush; ordinary edits continue to retain their in-memory draft on failure. */
+    flushPersistence?: () => boolean;
+    dispatch: {
+        (action: AppPaneAction): void;
+        (action: AppPaneAction, result: 'state'): AppPaneState;
+    };
     registerDriver: (driver: PaneDriver) => () => void;
     getDriver: (scopeId: PaneScopeId) => PaneDriver | null;
     driverRegistryVersion: number;
+    /** Transient presentation of the retained Details workspace, never a saved column preference. */
+    detailsStartScopeId: string | null;
+    presentDetailsStart: (scopeId: string) => void;
     overlayFocusReturnOwner: PaneOverlayFocusReturnOwner;
     fileFindSeedHandoff: FileFindSeedHandoff;
     fileFindSeedAccountBindings: ReadonlyMap<string, ServerCredentialAccountScopeBinding>;
@@ -26,6 +36,8 @@ export type AppPaneContextValue = Readonly<{
 export type AppPaneContextSubscription = Readonly<{
     getSnapshot: () => AppPaneContextValue;
     subscribe: (listener: () => void) => () => void;
+    /** Refresh projections of a mounted driver's adapters without changing its registration. */
+    notifyDriverUpdated: (driver: PaneDriver) => void;
 }>;
 
 export const AppPaneContext = createContext<AppPaneContextSubscription | null>(null);
@@ -39,12 +51,14 @@ export const AppPaneDriverContext = createContext<AppPaneContextValue['getDriver
 
 type FileTabFrontSubscription = Readonly<{
     subscribe: (listener: () => void) => () => void;
-    read: (scopeId: string, path: string) => boolean;
+    read: (scopeId: string, path: string, rootPath?: string) => boolean;
     /**
      * Whether the active pane scope is this resource's (any window instance of it) and its Details pane is
      * open; a phone presents that Details as the full page.
      */
     readActiveDetailsOpen: (resourceScopeId: string) => boolean;
+    /** Whether the active pane scope is this resource's and its terminal workspace holds at least one terminal. */
+    readActiveTerminalsOpen: (resourceScopeId: string) => boolean;
 }>;
 
 export const AppPaneFileFrontContext = createContext<FileTabFrontSubscription | null>(null);
@@ -57,16 +71,24 @@ export function createFileTabFrontSubscription(readState: () => AppPaneState): F
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        read(scopeId, path) {
+        read(scopeId, path, rootPath) {
             const details = readState().scopes[scopeId]?.details;
             return details?.isOpen === true && details.focusedGroupId !== null
-                && details.groupsById[details.focusedGroupId]?.activeTabKey === `file:${path}`;
+                && details.groupsById[details.focusedGroupId]?.activeTabKey === workspaceFileDetailsTabKey(path, rootPath, scopeId);
         },
         readActiveDetailsOpen(resourceScopeId) {
             const state = readState();
             const active = state.activeScopeId;
             return active !== null && readResourcePaneScopeId(active) === resourceScopeId
                 && state.scopes[active]?.details.isOpen === true;
+        },
+        readActiveTerminalsOpen(resourceScopeId) {
+            const state = readState();
+            const active = state.activeScopeId;
+            if (active === null || readResourcePaneScopeId(active) !== resourceScopeId) return false;
+            // A scope that never opened a terminal has no record (a Project starts empty); only a stored workspace counts.
+            const stored = state.scopes[active]?.bottom.tabState.terminal;
+            return stored !== undefined && readSessionTerminalWorkspace(stored).tabs.length > 0;
         },
         notify() {
             for (const listener of listeners) listener();

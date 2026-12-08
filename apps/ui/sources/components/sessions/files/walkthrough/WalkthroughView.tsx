@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  Platform,
   ScrollView,
   View,
   type LayoutChangeEvent,
@@ -10,6 +11,10 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import type { PageScrollTarget } from '@/components/ui/lists/pageScroller';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -39,11 +44,15 @@ import {
   WalkthroughInventory,
   WalkthroughOtherChanges,
 } from './WalkthroughLifecycle';
-import { WalkthroughStopSection, type WalkthroughFindProps } from './WalkthroughStopSection';
+import { WalkthroughEvidencePresentation, WalkthroughStopSection, type WalkthroughFindProps } from './WalkthroughStopSection';
+import { createWalkthroughCaptionFocus, walkthroughStopCaptionFocusKey } from './WalkthroughCaptions';
+import { useWalkthroughCaptionCommands } from './useWalkthroughCaptionCommands';
 import { isWalkthroughOtherFindKey, useWalkthroughFind } from './walkthroughFind';
 import { ChangedFilesReviewFindSurface } from '@/components/workspaces/scm/review/ChangedFilesReviewFind';
 import type { ReviewFindTarget } from '@/components/workspaces/scm/review/useChangedFilesReviewFind';
 import type { WalkthroughReading, WalkthroughStop } from './walkthroughReading';
+import type { WalkthroughReviewedSource } from './walkthroughReviewedProjection';
+import { useWalkthroughReviewedStop } from './useWalkthroughReviewed';
 
 export type WalkthroughViewLayout = 'wide' | 'narrow' | 'phone';
 
@@ -80,6 +89,7 @@ export type WalkthroughReviewSlots = Readonly<{
 
 export type WalkthroughViewProps = Readonly<{
   reading: WalkthroughReading;
+  presentFileEvidence?: (path: string) => void;
   restoreState?: ScmDiffSummaryRestoreState;
   onRetryRestore?: () => void;
   /** Unknown Start observation, separate from the still-admissible pending output. UI recovery must reread before an explicit new attempt. */
@@ -103,8 +113,12 @@ export type WalkthroughViewProps = Readonly<{
   marksDisabledReason?: string | null;
   /** The matching Account record has loaded; unknown marks are not confirmed zero progress. */
   reviewedProgressAvailable?: boolean;
+  /** The Account record is still being read: the header holds the reviewed fact's room. */
+  reviewedProgressPending?: boolean;
   /** Discuss with the generator; absent when it cannot take a turn. */
   onAsk?: (stop: WalkthroughStop, question?: string) => void;
+  /** Ask is being resolved (the generator not yet observed): the phone bar keeps its slot, disabled, so nothing shifts. */
+  askPending?: boolean;
   askingStopId?: string | null;
   onOpenFile?: (path: string) => void;
   onShowFiles?: () => void;
@@ -139,6 +153,11 @@ export type WalkthroughViewProps = Readonly<{
   notify?: React.ReactNode;
   /** The Find surface id the comparison bar's Find control opens; keyboard Find works without it. */
   findSurfaceId?: string;
+  /**
+   * Hosted by a page that already heads the comparison and states its review (a Review's Changes tab): the
+   * reading starts at its first stop, without its own title, facts, overview or the review's band.
+   */
+  hosted?: boolean;
 }>;
 
 /**
@@ -149,6 +168,8 @@ export type WalkthroughViewProps = Readonly<{
 const STREAM_COLUMN_MAX_WIDTH_PX = 760;
 /** How far below the viewport top a stop must reach to count as the one being read. */
 const CURRENT_STOP_READING_LINE_PX = 96;
+const PREVIOUS_STOP = 'walkthrough.stop.previous';
+const NEXT_STOP = 'walkthrough.stop.next';
 
 /**
  * The Walkthrough view of a comparison (lab WT1-A, A3, Ap, A2p; WT2; WT3 bands). Layout A: one reading
@@ -159,20 +180,36 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   props: WalkthroughViewProps,
 ) {
   const { theme } = useUnistyles();
-  const reading = props.reading;
+  const reviewedSource = props.reading.reviewedSource;
+  const reading = reviewedSource?.base ?? props.reading;
   const phone = props.layout === 'phone';
   const reducedMotion = useReducedMotionPreference();
   const rootRef = React.useRef<View>(null);
-  const scrollRef = React.useRef<ScrollView>(null);
+  const scrollRef = React.useRef<ScrollView & Pick<PageScrollTarget, 'getInnerViewRef'>>(null);
+  const hasEvidenceReader = Boolean(props.presentFileEvidence);
+  const nativeViewport = React.useMemo(() => {
+    if (!hasEvidenceReader || Platform.OS === 'web') return null;
+    const tracker = createNearViewportTracker({ initialViewportHeight: 0, overscan: false, quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+      readContentNode: () => scrollRef.current?.getInnerViewRef?.() });
+    return { ...tracker, getWindow: tracker.getVisibleWindow, subscribe: (listener: () => void) => {
+      const stopLayout = tracker.subscribe(listener);
+      const stopScroll = tracker.subscribeVisibleWindow(listener);
+      return () => { stopLayout(); stopScroll(); };
+    } };
+  }, [hasEvidenceReader]);
+  const evidencePresentation = React.useMemo(() => props.active !== false && props.presentFileEvidence
+    ? { present: props.presentFileEvidence, nativeViewport } : null,
+  [nativeViewport, props.active, props.presentFileEvidence]);
   const stopOffsets = React.useRef(new Map<string, number>());
   const othersOffset = React.useRef<number | null>(null);
   const findingsOffset = React.useRef<number | null>(null);
   const streamOffset = React.useRef(0);
   const scrollTop = React.useRef(0);
+  const stopJump = React.useRef<{ requestedY: number; landedY: number | null } | null>(null);
   // The phone column's Find focus root; the wide root also scopes the review keys.
   const phoneRootRef = React.useRef<View>(null);
   const firstUnread =
-    reading.stops.find((stop) => !stop.reviewed) ?? reading.stops[0];
+    (reviewedSource?.getSnapshot().stops ?? reading.stops).find((stop) => !stop.reviewed) ?? reading.stops[0];
   const [currentStopId, setCurrentStopId] = React.useState<string | null>(
     props.initialStopId ?? firstUnread?.id ?? null,
   );
@@ -200,10 +237,16 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   // Find over every stop's code and the changes outside stops, through the Files review's Find owner. A step
   // into an other change opens its code in place of its row; those stay open until Find closes, so nothing above the
   // reader jumps as they step on.
-  const [findTarget, setFindTarget] = React.useState<ReviewFindTarget | null>(null);
+  // The reading's caption pairing; each stop card draws the captions located in its own hunks.
+  const [captionFocus] = React.useState(createWalkthroughCaptionFocus);
+  const captions = React.useMemo(() => reading.captionsByPath.size > 0 ? { byPath: reading.captionsByPath, focus: captionFocus } : null,
+    [captionFocus, reading.captionsByPath]);
+  useWalkthroughCaptionCommands(captionFocus, props.active !== false ? captions?.byPath ?? null : null, (path, caption) => {
+    const stopId = caption?.stopId ?? currentStop?.id;
+    return stopId === undefined ? null : walkthroughStopCaptionFocusKey(stopId, path);
+  });
   const [revealedOthers, setRevealedOthers] = React.useState<ReadonlySet<string>>(EMPTY_KEYS);
   const revealFindTarget = React.useCallback((target: ReviewFindTarget | null) => {
-    setFindTarget((previous) => previous?.filePath === target?.filePath && previous?.lineId === target?.lineId ? previous : target);
     if (target && isWalkthroughOtherFindKey(target.filePath))
       setRevealedOthers((previous) => previous.has(target.filePath) ? previous : new Set([...previous, target.filePath]));
   }, []);
@@ -220,8 +263,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     });
   }, [phone]);
   const findProps = React.useMemo<WalkthroughFindProps>(() => ({
-    model: find, active: findOpen, target: findOpen ? findTarget : null, onScrollToLine: scrollToFindLine,
-  }), [find, findOpen, findTarget, scrollToFindLine]);
+    model: find, active: findOpen, onScrollToLine: scrollToFindLine,
+  }), [find, findOpen, scrollToFindLine]);
 
   // An edit chosen from the comparison menu opens under the header: bring it into view, wherever the reader is.
   const headerOffset = React.useRef(0);
@@ -240,15 +283,33 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const scrollToStop = React.useCallback(
     (stopId: string) => {
       setCurrentStopId(stopId);
-      const y = stopOffsets.current.get(stopId);
-      if (typeof y === 'number')
-        scrollRef.current?.scrollTo({
-          y: Math.max(0, y + streamOffset.current - (phone ? 52 : 0)),
-          animated: false,
-        });
+      stopJump.current = null;
+      const offset = stopOffsets.current.get(stopId);
+      const scroll = scrollRef.current;
+      if (offset === undefined || !scroll) return;
+      const y = Math.max(0, offset + streamOffset.current - (phone ? 52 : 0));
+      stopJump.current = { requestedY: y, landedY: null };
+      scroll.scrollTo({ y, animated: false });
     },
     [phone],
   );
+  // A reading that begins past its first stop (the next unread one) opens on it, so the stop the bar and rail name
+  // is the one on screen; once measured, and only if the reader has not scrolled first.
+  const landingStopId = React.useRef(
+    currentStopId !== null && currentStopId !== reading.stops[0]?.id ? currentStopId : null,
+  );
+  const streamMeasured = React.useRef(false);
+  const land = React.useCallback(() => {
+    const stopId = landingStopId.current;
+    if (!stopId || !streamMeasured.current || !stopOffsets.current.has(stopId)) return;
+    landingStopId.current = null;
+    scrollToStop(stopId);
+  }, [scrollToStop]);
+  const measureStream = React.useCallback((event: LayoutChangeEvent) => {
+    streamOffset.current = event.nativeEvent.layout.y;
+    streamMeasured.current = true;
+    land();
+  }, [land]);
   const move = React.useCallback(
     (direction: 1 | -1) => {
       const next =
@@ -262,6 +323,14 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     },
     [currentIndex, reading.stops, scrollToStop],
   );
+  const previousStop = () => move(-1);
+  const nextStop = () => move(1);
+  const hasPreviousStop = currentIndex > 0;
+  const hasNextStop = currentIndex >= 0 && currentIndex < reading.stops.length - 1;
+  useCurrentUiContextLocalCommands(props.active !== false && reading.phase !== 'inventory' ? [
+    ...(hasPreviousStop ? [{ key: PREVIOUS_STOP, title: t('walkthrough.previousStop'), description: PREVIOUS_STOP, invoke: previousStop }] : []),
+    ...(hasNextStop ? [{ key: NEXT_STOP, title: t('walkthrough.nextStop'), description: NEXT_STOP, invoke: nextStop }] : []),
+  ] : []);
   const scrollToOthers = React.useCallback(() => {
     if (othersOffset.current !== null)
       scrollRef.current?.scrollTo({
@@ -282,11 +351,24 @@ export const WalkthroughView = React.memo(function WalkthroughView(
 
   const onScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      scrollTop.current = event.nativeEvent.contentOffset.y;
-      const line =
-        event.nativeEvent.contentOffset.y +
-        CURRENT_STOP_READING_LINE_PX -
-        streamOffset.current;
+      nativeViewport?.onScroll(event);
+      const y = event.nativeEvent.contentOffset.y;
+      scrollTop.current = y;
+      if (y > 0) landingStopId.current = null;
+      const jump = stopJump.current;
+      if (jump) {
+        if (jump.landedY === null) {
+          const { contentSize, layoutMeasurement } = event.nativeEvent;
+          const maxY = Math.max(0, contentSize.height - layoutMeasurement.height);
+          // Scroll metrics can round to pixels. Use the actual offset once the jump lands.
+          if (Math.abs(y - Math.min(jump.requestedY, maxY)) < 1) jump.landedY = y;
+        }
+        // At the clamp the selected heading may never reach the reading line. Repeated reports
+        // at this offset still belong to the jump. Movement away resumes reading-line tracking.
+        if (jump.landedY === y) return;
+        stopJump.current = null;
+      }
+      const line = y + CURRENT_STOP_READING_LINE_PX - streamOffset.current;
       let reached: string | null = null;
       for (const stop of reading.stops) {
         const y = stopOffsets.current.get(stop.id);
@@ -297,7 +379,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
           current === reached ? current : reached,
         );
     },
-    [reading.stops],
+    [nativeViewport, reading.stops],
   );
 
   const onToggleReviewed = props.onToggleReviewed;
@@ -306,9 +388,9 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const toggleCurrent = React.useMemo(
     () =>
       onToggleReviewed && currentStop && !marksBlocked
-        ? () => onToggleReviewed(currentStop)
+        ? () => onToggleReviewed(reviewedSource?.getStop(currentStop.id) ?? currentStop)
         : undefined,
-    [currentStop, marksBlocked, onToggleReviewed],
+    [currentStop, marksBlocked, onToggleReviewed, reviewedSource],
   );
   const askCurrent = React.useMemo(
     () =>
@@ -328,6 +410,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       component: WalkthroughContentsSheet,
       props: {
         stops: reading.stops,
+        reviewedSource,
         others: reading.others,
         reviewedCount:
           props.reviewedProgressAvailable === false
@@ -358,12 +441,13 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     reading.others,
     reading.reviewedCount,
     reading.stops,
+    reviewedSource,
     scrollToOthers,
     scrollToStop,
   ]);
 
   useReviewKeyboard({
-    next: () => move(1), previous: () => move(-1), keepCurrent: toggleCurrent, askCurrent,
+    next: nextStop, previous: previousStop, keepCurrent: toggleCurrent, askCurrent,
   }, {
     active: props.active !== false && reading.stops.length > 0,
     containsFocus: () => {
@@ -384,7 +468,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         <SurfaceStateCard
           testID="walkthrough-restoring"
           kind="loading"
-          title={t('common.loading')}
+          title={t('walkthrough.restoring')}
         />
       );
     }
@@ -393,7 +477,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         <SurfaceStateCard
           testID="walkthrough-unavailable"
           kind="error"
-          title={t('common.requestFailed')}
+          title={t('walkthrough.restoreFailedTitle')}
+          reason={t('walkthrough.restoreFailedReason')}
           action={
             props.onRetryRestore
               ? { label: t('common.retry'), onPress: props.onRetryRestore }
@@ -443,7 +528,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     props.admission === 'outcomeUnknown' &&
     (reading.phase === 'inventory' || reading.phase === 'arriving');
   const notices: React.ReactNode[] = [];
-  if (props.review?.notice)
+  if (props.review?.notice && !props.hosted)
     notices.push(
       <React.Fragment key="review">{props.review.notice}</React.Fragment>,
     );
@@ -451,7 +536,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     notices.push(
       <AttentionBanner
         key="unknown"
-        presentation="strip"
+        placement="inline"
+        announce="status"
         testID="walkthrough-notice-unknown"
         tone="warning"
         iconName="question"
@@ -474,7 +560,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     notices.push(
       <AttentionBanner
         key="ended"
-        presentation="strip"
+        placement="inline"
+        announce="status"
         testID="walkthrough-notice-ended"
         tone="neutral"
         iconName="chat-circle-dots"
@@ -511,7 +598,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     notices.push(
       <AttentionBanner
         key="update"
-        presentation="strip"
+        placement="inline"
+        announce="status"
         testID="walkthrough-notice-update"
         tone="neutral"
         iconName="path"
@@ -558,17 +646,20 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         key="failed"
         testID="walkthrough"
         failure={failure}
+        lead={reading.phase === 'partial' && reading.stops.length > 0 ? t('walkthrough.notice.stoppedAfter', { count: reading.stops.length }) : undefined}
         onChooseModel={props.offline ? undefined : props.onChooseModel}
         onEnableExplain={props.offline ? undefined : props.onEnableExplain}
         onRetry={props.offline ? undefined : props.onRetry}
       />,
     );
   }
-  if (reading.phase === 'cancelled') {
+  // A typed cancellation already says it, with Try again, in the failure strip above.
+  if (reading.phase === 'cancelled' && !failure) {
     notices.push(
       <AttentionBanner
         key="cancelled"
-        presentation="strip"
+        placement="inline"
+        announce="status"
         testID="walkthrough-notice-cancelled"
         tone="neutral"
         iconName="stop-circle"
@@ -580,7 +671,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     notices.push(
       <AttentionBanner
         key="incomplete"
-        presentation="strip"
+        placement="inline"
+        announce="status"
         testID="walkthrough-notice-incomplete"
         tone="warning"
         title={t('walkthrough.notice.incomplete')}
@@ -594,8 +686,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         headerOffset.current = event.nativeEvent.layout.y;
       }}
     >
-      {props.review?.beforeHeader}
-      <WalkthroughEditorialHeader
+      {props.hosted ? null : props.review?.beforeHeader}
+      {props.hosted ? null : <WalkthroughEditorialHeader
         reading={reading}
         scopeLabel={props.scopeLabel}
         scopeDetail={props.scopeDetail}
@@ -603,6 +695,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         generatedLabel={props.generatedLabel}
         analysisMark={props.analysisMark}
         reviewedProgressAvailable={props.reviewedProgressAvailable}
+        reviewedProgressPending={props.reviewedProgressPending}
         phone={phone}
         narrow={props.layout === 'narrow'}
         overviewOpen={overviewOpen}
@@ -613,7 +706,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         uncertain={uncertainStart}
         extraFact={props.review?.headerFact}
         note={props.review?.headerNote}
-      />
+      />}
       <View
         style={phone ? styles.padPhone : null}
         onLayout={(event) => {
@@ -642,8 +735,10 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     const section = (
       <WalkthroughStopSection
         stop={stop}
+        reviewedSource={reviewedSource}
         current={stop.id === currentStop?.id}
         phone={phone}
+        hosted={props.hosted}
         showKeys={!phone && stop.id === currentStop?.id}
         onToggleReviewed={props.onToggleReviewed}
         marksDisabledReason={marksDisabled}
@@ -655,6 +750,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         proseReferences={findings?.proseReferences}
         explanation={findings?.explanation}
         find={findProps}
+        captions={captions}
       />
     );
     // Only a stop written while the reader watches fades in; a restored saved reading is hydrated data and
@@ -671,6 +767,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         }
         onLayout={(event: LayoutChangeEvent) => {
           stopOffsets.current.set(stop.id, event.nativeEvent.layout.y);
+          if (stop.id === landingStopId.current) land();
         }}
         style={stop !== reading.stops[0] ? styles.stopDivider : null}
       >
@@ -764,9 +861,12 @@ export const WalkthroughView = React.memo(function WalkthroughView(
             total: reading.stops.length,
           })}
         </Text>
-        <Text style={styles.sectionTitle} numberOfLines={1}>
-          {currentStop.title}
-        </Text>
+        {/* Hosted, each stop heads its own section, so the bar says only where the reader is: the title is said once. */}
+        {props.hosted ? <View style={styles.sectionGrow} /> : (
+          <Text style={styles.sectionTitle} numberOfLines={1}>
+            {currentStop.title}
+          </Text>
+        )}
         {props.review?.stopAccessory?.(currentStop.id)}
         <Icon
           name="caret-down"
@@ -786,16 +886,14 @@ export const WalkthroughView = React.memo(function WalkthroughView(
           contentContainerStyle={styles.phoneContent}
           stickyHeaderIndices={[1]}
           onScroll={onScroll}
+          onLayout={nativeViewport?.onLayout}
+          onContentSizeChange={nativeViewport?.onContentSizeChange}
           scrollEventThrottle={32}
         >
           {header}
           {sectionControl}
-          <View
-            onLayout={(event) => {
-              streamOffset.current = event.nativeEvent.layout.y;
-            }}
-          >
-            {body}
+          <View onLayout={measureStream}>
+            <WalkthroughEvidencePresentation.Provider value={evidencePresentation}>{body}</WalkthroughEvidencePresentation.Provider>
           </View>
         </ScrollView>
         {currentStop && reading.phase !== 'inventory' ? (
@@ -804,68 +902,29 @@ export const WalkthroughView = React.memo(function WalkthroughView(
               testID="walkthrough-previous"
               icon="caret-up"
               label={t('walkthrough.previousStop')}
-              onPress={() => move(-1)}
-              disabled={currentIndex <= 0}
+              onPress={previousStop}
+              disabled={!hasPreviousStop}
             />
             {props.onToggleReviewed ? (
-              <HappierPressable
-                testID="walkthrough-phone-mark"
-                accessibilityRole="button"
-                accessibilityLabel={
-                  currentStop.reviewed
-                    ? t('walkthrough.unmarkReviewedA11y')
-                    : t('walkthrough.markReviewedA11y')
-                }
-                checked={currentStop.reviewed}
-                disabled={Boolean(marksDisabled)}
-                onPress={() => props.onToggleReviewed?.(currentStop)}
-                style={(state) => [
-                  styles.phoneBarButton,
-                  styles.phoneBarGrow,
-                  state.pressed ? styles.sectionPressed : null,
-                  focusRingStyle({
-                    focused: state.focused,
-                    color: theme.colors.border.focus,
-                  }),
-                ]}
-              >
-                <Icon
-                  name={currentStop.reviewed ? 'check-circle' : 'circle'}
-                  size={ICON_SIZE.md}
-                  color={
-                    currentStop.reviewed
-                      ? theme.colors.state.success.foreground
-                      : theme.colors.text.primary
-                  }
-                />
-                <Text
-                  style={[
-                    styles.phoneBarLabel,
-                    currentStop.reviewed ? styles.phoneBarLabelDone : null,
-                  ]}
-                >
-                  {currentStop.reviewed
-                    ? t('walkthrough.reviewed')
-                    : t('walkthrough.markReviewed')}
-                </Text>
-              </HappierPressable>
+              <WalkthroughPhoneMark stop={currentStop} source={reviewedSource} disabled={Boolean(marksDisabled)} onToggleReviewed={props.onToggleReviewed} />
             ) : (
               <View style={styles.phoneBarGrow} />
             )}
-            {props.onAsk && !props.offline ? (
+            {(props.onAsk || props.askPending) && !props.offline ? (
               <PhoneBarButton
                 testID="walkthrough-phone-ask"
                 icon="chat-circle-dots"
                 label={t('walkthrough.askAboutStopA11y')}
                 onPress={() => props.onAsk?.(currentStop)}
+                disabled={!props.onAsk}
               />
             ) : null}
             <PhoneBarButton
               testID="walkthrough-next"
               icon="caret-down"
               label={t('walkthrough.nextStop')}
-              onPress={() => move(1)}
-              disabled={currentIndex >= reading.stops.length - 1}
+              onPress={nextStop}
+              disabled={!hasNextStop}
             />
           </PagePinnedBar>
         ) : null}
@@ -879,6 +938,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     props.layout === 'wide' && reading.stops.length > 0 ? (
       <WalkthroughContents
         placement="rail"
+        reviewedSource={reviewedSource}
         stops={reading.stops}
         others={reading.others}
         reviewedCount={
@@ -915,16 +975,14 @@ export const WalkthroughView = React.memo(function WalkthroughView(
             style={styles.root}
             contentContainerStyle={styles.stream}
             onScroll={onScroll}
+            onLayout={nativeViewport?.onLayout}
+            onContentSizeChange={nativeViewport?.onContentSizeChange}
             scrollEventThrottle={32}
           >
             <View style={styles.column}>
               {header}
-              <View
-                onLayout={(event) => {
-                  streamOffset.current = event.nativeEvent.layout.y;
-                }}
-              >
-                {body}
+              <View onLayout={measureStream}>
+                <WalkthroughEvidencePresentation.Provider value={evidencePresentation}>{body}</WalkthroughEvidencePresentation.Provider>
               </View>
             </View>
           </ScrollView>
@@ -972,11 +1030,36 @@ function PhoneBarButton(
   );
 }
 
+function WalkthroughPhoneMark(props: Readonly<{
+  stop: WalkthroughStop; source?: WalkthroughReviewedSource; disabled: boolean;
+  onToggleReviewed: NonNullable<WalkthroughViewProps['onToggleReviewed']>;
+}>) {
+  const { theme } = useUnistyles();
+  const stop = useWalkthroughReviewedStop(props.source, props.stop);
+  return <HappierPressable
+    testID="walkthrough-phone-mark"
+    accessibilityRole="button"
+    accessibilityLabel={stop.reviewed ? t('walkthrough.unmarkReviewedA11y') : t('walkthrough.markReviewedA11y')}
+    selected={stop.reviewed}
+    disabled={props.disabled}
+    onPress={() => props.onToggleReviewed(stop)}
+    style={(state) => [styles.phoneBarButton, styles.phoneBarGrow, state.pressed ? styles.sectionPressed : null,
+      focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+  >
+    <Icon name={stop.reviewed ? 'check-circle' : 'circle'} size={ICON_SIZE.md}
+      color={stop.reviewed ? theme.colors.state.success.foreground : theme.colors.text.primary} />
+    <Text style={[styles.phoneBarLabel, stop.reviewed ? styles.phoneBarLabelDone : null]}>
+      {stop.reviewed ? t('walkthrough.reviewed') : t('walkthrough.markReviewed')}
+    </Text>
+  </HappierPressable>;
+}
+
 /** The phone contents sheet (lab WT1-A2p): the rail's rows, in thumb reach. */
 function WalkthroughContentsSheet(
   props: Readonly<{
     onClose: () => void;
     stops: WalkthroughReading['stops'];
+    reviewedSource?: WalkthroughReviewedSource;
     others: WalkthroughReading['others'];
     reviewedCount: number | null;
     currentStopId: string | null;
@@ -988,6 +1071,7 @@ function WalkthroughContentsSheet(
     <WalkthroughContents
       placement="sheet"
       stops={props.stops}
+      reviewedSource={props.reviewedSource}
       others={props.others}
       reviewedCount={props.reviewedCount}
       currentStopId={props.currentStopId}
@@ -999,7 +1083,7 @@ function WalkthroughContentsSheet(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { flex: 1, minHeight: 0, backgroundColor: theme.colors.surface.base },
+  root: { flex: 1, minHeight: 0 },
   row: { flex: 1, minHeight: 0, flexDirection: 'row' },
   streamFrame: { flex: 1, minWidth: 0, position: 'relative' },
   stream: {
@@ -1046,10 +1130,10 @@ const styles = StyleSheet.create((theme) => ({
   section: {
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: theme.colors.surface.base,
     gap: theme.space.s10,
     minHeight: 52,
     paddingHorizontal: theme.space.s16,
-    backgroundColor: theme.colors.surface.base,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border.default,
@@ -1066,6 +1150,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('heading'),
     color: theme.colors.text.primary,
   },
+  sectionGrow: { flex: 1 },
   // A sibling under the reading, cleared of the floating tab bar and the safe area by its owner.
   phoneBar: {
     flexDirection: 'row',
@@ -1088,6 +1173,6 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('heading'),
     color: theme.colors.text.primary,
   },
-  phoneBarLabelDone: { color: theme.colors.state.success.foreground },
+  phoneBarLabelDone: { color: theme.colors.state.success.textForeground },
   disabled: { opacity: 0.4 },
 }));

@@ -1,12 +1,14 @@
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { describe, expect, it } from 'vitest';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol';
+import { t } from '@/text';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
     buildSessionUsageLimitRecoveryPresentation,
     isSessionUsageLimitRecoveryCheckNowAction,
     isSessionUsageLimitRecoveryCheckingOperationAction,
     readSessionUsageLimitRecoveryFromMetadata,
+    presentMultiProviderPoolRecovery,
     type SessionUsageLimitRecoveryTranslate,
 } from './sessionUsageLimitRecoveryPresentation';
 
@@ -70,6 +72,34 @@ const temporaryThrottleIssue = {
 } as const;
 
 describe('sessionUsageLimitRecoveryPresentation', () => {
+    it('identifies a blocked target that never reached account selection', () => {
+        const recovery = { v: 1 as const, poolId: 'work', legs: [],
+            targetLegIndex: 2, targetServiceId: 'test.provider/blocked-provider' };
+        expect(presentMultiProviderPoolRecovery(recovery, 'multi_provider_pool_mapping_missing', 1))
+            .toMatchObject({ poolId: 'work', body: expect.stringContaining('Blocked Provider') });
+        // The blocked row says what happened to it, like every other provider row, instead of a bare name.
+        expect(presentMultiProviderPoolRecovery(recovery, 'multi_provider_pool_mapping_missing', 1)?.body)
+            .toBe(`Blocked Provider · ${t('multiProviderPools.notReached')}`);
+    });
+
+    it('keeps per-provider exclusions and the settings destination for an exhausted pinned pool', () => {
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
+            v: 1, status: 'exhausted', issueFingerprint: buildUsageLimitIssueFingerprint(switchAccountUsageLimitIssue),
+            armedAtMs: switchAccountUsageLimitIssue.occurredAt, resetAtMs: null, nextCheckAtMs: null,
+            attemptCount: 1, maxAttempts: 3, lastProbeError: 'multi_provider_pool_exhausted', selectedAuth: { kind: 'native' },
+            multiProviderPoolRecoveryV1: { v: 1, poolId: 'work', legs: [
+                { legIndex: 0, serviceId: 'test.provider/first', quotaExhaustedCount: 1, exclusionReasons: ['quota_exhausted'], retryAtMs: null },
+                { legIndex: 1, serviceId: 'test.provider/second', quotaExhaustedCount: 0, exclusionReasons: ['auth_invalid'], retryAtMs: null },
+            ] },
+        } });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: switchAccountUsageLimitIssue, latestTurnStatus: 'failed', recoveryState,
+            checkNowSupported: true, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
+        });
+        expect(presentation?.banner).toMatchObject({ title: 'multiProviderPools.exhausted', multiProviderPoolId: 'work' });
+        expect(presentation?.banner.body).toContain('First');
+        expect(presentation?.banner.body).toContain('Second');
+    });
     it('hides cancellation only for its exact current issue', () => {
         const issue = SessionRuntimeIssueV1Schema.parse({
             ...usageLimitIssue, agentId: 'claude', agentTurnId: 'turn-b', occurredAt: 2_000,
@@ -396,6 +426,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
                 },
             }),
             checkNowSupported: true,
+            canConsumeResetCredit: true,
             settings: { v: 1, mode: 'ask' },
             nowMs: 1_700_000_060_000,
             translate: translateUsageLimitRecoveryKeyForTest,
@@ -755,6 +786,24 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.resumeReady');
     });
 
+    it('keeps waiting when the latest probe clears an elapsed provider reset', () => {
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({
+            sessionUsageLimitRecoveryV1: {
+                v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(usageLimitIssue),
+                armedAtMs: usageLimitIssue.occurredAt, resetAtMs: null, nextCheckAtMs: null,
+                attemptCount: 1, maxAttempts: 5, lastProbeError: null, selectedAuth: { kind: 'native' },
+            },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: usageLimitIssue, latestTurnStatus: 'failed', recoveryState,
+            hasInterruptedWorkToResume: true, nowMs: 1_700_000_060_000,
+            settings: { v: 1, mode: 'auto_wait' }, translate: translateUsageLimitRecoveryKeyForTest,
+        });
+
+        expect(presentation?.waiting).toBe(true);
+        expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.waiting');
+    });
+
     it('does not show recovery affordances when the feature is unavailable', () => {
         expect(buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: false,
@@ -798,6 +847,48 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             recoveryState: null, settings: { v: 1, mode: 'ask' },
             translate: translateUsageLimitRecoveryKeyForTest,
         })).toBeNull();
+    });
+
+    it('presents the daemon’s automatic usage-limit retry as the current state, not an opt-in wait', () => {
+        // The daemon arms a same-Session retry for a non-account usage limit and projects it under
+        // its temporary-throttle fingerprint (`projectTemporaryThrottleRecoveryMetadata`).
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            ...usageLimitIssue, agentId: 'codex',
+            usageLimit: { ...usageLimitIssue.usageLimit, resetAtMs: null, quotaScope: 'unknown' },
+        });
+        const nextCheckAtMs = issue.occurredAt + 3_600_000;
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
+            v: 1, status: 'waiting',
+            issueFingerprint: 'temporary-throttle:temporary-retry:usage_limit:openai-codex:no-group:profile-1',
+            armedAtMs: issue.occurredAt, resetAtMs: null, nextCheckAtMs, attemptCount: 0, maxAttempts: 0,
+            lastProbeError: null, selectedAuth: { kind: 'profile', serviceId: 'openai-codex', profileId: 'profile-1' },
+        } });
+        expect(recoveryState).not.toBeNull();
+        const input = {
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
+            checkNowSupported: true, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
+        } as const;
+        const presentation = buildSessionUsageLimitRecoveryPresentation(input);
+
+        // Its identity is the daemon's recovery, so Stop retrying and Retry now reach that recovery.
+        expect(presentation?.issueFingerprint).toBe(recoveryState?.issueFingerprint);
+        expect(presentation?.waiting).toBe(true);
+        expect(presentation?.banner.title).toBe('session.usageLimitRecovery.banner.title');
+        expect(presentation?.banner.body).toBe('session.usageLimitRecovery.banner.waitingBody');
+        expect(presentation?.banner.quotaRetryAtMs).toBe(nextCheckAtMs);
+        expect(presentation?.banner.mode).toBe('cancel');
+        expect(presentation?.banner.secondaryActions.map((action) => action.kind)).toEqual(['retry_temporary_throttle']);
+        // A usage limit is not an overload: no seconds countdown titled "Model overloaded".
+        expect(presentation?.banner.temporaryThrottle).toBeUndefined();
+        expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.waiting');
+
+        const offline = buildSessionUsageLimitRecoveryPresentation({ ...input, machineReachable: false });
+        expect(offline?.banner.body).toBe('session.usageLimitRecovery.overloadOffline');
+        expect(offline?.banner.actionsDisabled).toBe(true);
+        // A stopped daemon retry leaves the person's ordinary opt-in recovery.
+        expect(buildSessionUsageLimitRecoveryPresentation({ ...input,
+            recoveryState: recoveryState ? { ...recoveryState, status: 'cancelled', nextCheckAtMs: null } : null,
+        })?.banner.mode).toBe('enable');
     });
 
     it('keeps the current failed recovery visible when the provider emits its terminal limit notice', () => {

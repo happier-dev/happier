@@ -1,4 +1,5 @@
 import { type V2SessionByIdResponse, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import {
@@ -10,12 +11,15 @@ import {
   createSessionDataKeyHydrationPlan,
   hydrateSessionDataKeys,
   readSessionDataKeyCredentialKind,
+  type SessionDataKeyHydrationState,
 } from '@/sync/encryption/sessionDataKeyHydration';
+import { deriveSessionContentAvailability, readBlockedSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
+import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 
 import { createServerRequestForExplicitServerScope } from './createServerRequestWithServerScope';
@@ -39,7 +43,9 @@ export type ScopedSessionCryptoContext =
   | Readonly<{ encryptionMode: 'plain'; sessionDataKey: null }>
   | Readonly<{ encryptionMode: 'e2ee'; sessionDataKey: Uint8Array }>
   | Readonly<{ encryptionMode: 'legacy_fallback'; sessionDataKey: null }>
-  | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null }>;
+  | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null; httpStatus?: 404; hydrationState?: SessionDataKeyHydrationState }>;
+
+type ScopedSessionEnvelopeOpener = (value: string, scope: EncryptionScopeInput) => Promise<Uint8Array | null>;
 
 async function hydrateScopedSessionCryptoContext(params: Readonly<{
   sessionId: string;
@@ -47,7 +53,7 @@ async function hydrateScopedSessionCryptoContext(params: Readonly<{
   dataEncryptionKey: string | null | undefined;
   viewerRole: 'owner' | 'recipient';
   credentials?: AuthCredentials;
-  decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
+  decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   isCurrent?: () => boolean;
 }>): Promise<ScopedSessionCryptoContext> {
   if (params.isCurrent?.() === false) return { encryptionMode: 'unknown', sessionDataKey: null };
@@ -61,7 +67,8 @@ async function hydrateScopedSessionCryptoContext(params: Readonly<{
       credentialKind: readSessionDataKeyCredentialKind(params.credentials),
       sessionDataKeys,
     }),
-    encryption: { decryptEncryptionKeys: values => Promise.all(values.map(value => params.decryptEncryptionKey!(value))) },
+    encryption: { decryptEncryptionKeys: (values, scope) => Promise.all(values.map(value =>
+      params.decryptEncryptionKey!(value, { ...scope, workClass: 'interactive' }))) },
     sessionDataKeys,
     shouldContinue: params.isCurrent,
   });
@@ -70,7 +77,7 @@ async function hydrateScopedSessionCryptoContext(params: Readonly<{
   if (state === 'legacy_fallback_ready') return { encryptionMode: 'legacy_fallback', sessionDataKey: null };
   const sessionDataKey = hydration.sessionKeys.get(params.sessionId);
   return state === 'ready' && sessionDataKey ? { encryptionMode: 'e2ee', sessionDataKey }
-    : { encryptionMode: 'unknown', sessionDataKey: null };
+    : { encryptionMode: 'unknown', sessionDataKey: null, ...(state ? { hydrationState: state } : {}) };
 }
 
 /**
@@ -100,7 +107,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
   homeCarrier?: HomeCarrier;
   token: string;
   credentials?: AuthCredentials;
-  decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
+  decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs: number;
   explicitRetry?: true;
   signal?: AbortSignal;
@@ -122,7 +129,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       if (isAuthenticationResponseStatus(response.status)) {
         throw createNotAuthenticatedError(response.status);
       }
-      return { encryptionMode: 'unknown', sessionDataKey: null };
+      return { encryptionMode: 'unknown', sessionDataKey: null, ...(response.status === 404 ? { httpStatus: 404 as const } : {}) };
     }
 
     const body = response.body;
@@ -153,7 +160,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
   token: string;
   /** The exact scope's stored credentials; the bearer `token` identifies the in-flight operation. */
   credentials?: AuthCredentials;
-  decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
+  decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs?: number;
   explicitRetry?: true;
   signal?: AbortSignal;
@@ -203,6 +210,11 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
     viewerRole: 'owner' | 'recipient';
     isCurrent: () => boolean;
   }>;
+  /**
+   * The caller operation's Account currentness owner. Read only when a missing envelope needs the
+   * viewer's recipient readiness to name its remedy; it never opens anything.
+   */
+  readAccountCurrentness?: () => Promise<AccountEncryptionIdentity>;
 }>): Promise<SessionEncryption> {
   const { context, sessionId, admittedSession } = params;
   const assertCurrent = () => {
@@ -218,7 +230,9 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
   const cryptoContext = admittedSession ? await hydrateScopedSessionCryptoContext({
     sessionId, encryptionMode: admittedSession.encryptionMode, dataEncryptionKey: admittedSession.dataEncryptionKey,
     viewerRole: admittedSession.viewerRole, credentials: context.credentials,
-    decryptEncryptionKey: value => encryption.decryptEncryptionKey(value), isCurrent: admittedSession.isCurrent,
+    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+      ...scope, serverId: context.targetServerId,
+    }), isCurrent: admittedSession.isCurrent,
   }) : await resolveScopedSessionCryptoContext({
     serverId: context.targetServerId,
     serverUrl: context.targetServerUrl,
@@ -229,7 +243,9 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
     sessionId,
     timeoutMs: context.timeoutMs,
     readTransport: context.readTransport,
-    decryptEncryptionKey: (value) => encryption.decryptEncryptionKey(value),
+    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+      ...scope, serverId: context.targetServerId,
+    }),
   });
   assertCurrent();
   const installed = await initializeScopedSessionReader({
@@ -240,8 +256,31 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
   });
   assertCurrent();
   const sessionEncryption = installed ? encryption.getSessionEncryption(sessionId) : null;
-  if (!sessionEncryption) throw createSessionEncryptionUnavailableError(sessionId, 'scoped_session_encryption_unavailable');
+  if (!sessionEncryption) {
+    // Keep the hydration owner's settled reason, with the Account owner's recipient readiness
+    // for a missing envelope (pending, setup required, or repair).
+    const hydrationState = cryptoContext.encryptionMode === 'unknown' ? cryptoContext.hydrationState : undefined;
+    const recipientReadiness = hydrationState === 'missing_envelope' && params.readAccountCurrentness
+      ? await readRecipientEnvelopeReadiness(params.readAccountCurrentness) : undefined;
+    const availability = hydrationState
+      ? readBlockedSessionContentAvailability(deriveSessionContentAvailability({ hydrationState, recipientReadiness }))
+      : null;
+    throw createSessionEncryptionUnavailableError(sessionId, 'scoped_session_encryption_unavailable', availability ?? undefined);
+  }
   return sessionEncryption;
+}
+
+/** The Account owner's recipient readiness: observed, or carried by its readiness refusal. */
+async function readRecipientEnvelopeReadiness(read: () => Promise<AccountEncryptionIdentity>) {
+  try {
+    return (await read()).recipientEnvelopeReadiness;
+  } catch (error) {
+    const { AccountEncryptionCurrentnessReadinessError } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    if (error instanceof AccountEncryptionCurrentnessReadinessError) return error.recipientEnvelopeReadiness;
+    if (isTerminalAuthError(error)) throw error;
+    // Without an answer the refusal keeps the default reason; it still fails closed.
+    return undefined;
+  }
 }
 
 /**

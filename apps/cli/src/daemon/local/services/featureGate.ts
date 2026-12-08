@@ -15,7 +15,9 @@ export type LocalServicesDaemonFeatureGateId =
   | 'localServices.actions'
   | 'localServices.actions.terminate'
   | 'localServices.preview'
-  | 'localServices.publicPreview';
+  | 'localServices.publicPreview'
+  | 'localServices.temporaryPreview'
+  | 'localServices.temporaryPreview.quickTunnel';
 
 export type LocalServicesDaemonFeatureGate = Readonly<{
   // Synchronous read of the latest cached server-features decision. Fail-closed (returns false)

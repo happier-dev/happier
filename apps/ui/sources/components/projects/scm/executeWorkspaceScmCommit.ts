@@ -13,7 +13,7 @@ import { storage } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ScmCommitSelectionPatch } from '@/sync/domains/state/storageTypes';
 import { machineScmCommitCreate, machineScmCommitUndoLast } from '@/sync/ops/scm/machineScm';
-import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
+import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import { runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation';
 import { SCM_OPERATION_ERROR_CODES, createScmOperationUnknownOutcome, normalizeScmOperationOutcome } from '@happier-dev/protocol/scm';
 
@@ -31,7 +31,7 @@ export async function executeWorkspaceScmCommitUndoLast(input: Readonly<{
         run: (call) => machineScmCommitUndoLast(input.scope.machineId, {
             cwd: input.scope.rootPath,
             expectedHeadOid: input.expectedHeadOid,
-        }, { serverId: input.scope.serverId, ...call }),
+        }, { serverId: input.scope.serverId, workspace: input.scope.workspace, ...call }),
         refreshAfterMutation: async () => {
             await input.refreshScmData();
             // Snapshot controllers retain failure state and resolve their refresh promise.
@@ -54,6 +54,7 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
     shouldContinue?: () => boolean;
 }>): Promise<{ ok: boolean }> {
     let didSucceed = false;
+    let operationFailure: ReturnType<typeof readUiScmActionFailure> = null;
     const lockResult = await withWorkspaceScmOperationLock({
         state: storage.getState(),
         scope: input.scope,
@@ -74,6 +75,7 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
                     ...(includePatches ? { patches: input.commitSelectionPatches } : {}),
                 }, {
                     serverId: input.scope.serverId,
+                    workspace: input.scope.workspace,
                 });
                 // Declined, or waiting on an approval: nothing ran and nothing failed.
                 if (isScmActionNotRun(response)) return;
@@ -85,7 +87,9 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
                     storage.getState().clearWorkspaceScmCommitSelectionPatches(input.scope);
                 }
                 if (outcome.kind !== 'succeeded') {
+                    operationFailure = readUiScmActionFailure(response);
                     tryShowDaemonUnavailableAlertForScmOperationFailure({
+                        failure: readUiScmActionFailure(response),
                         errorCode: outcome.kind === 'failed' ? response.errorCode : undefined,
                         onRetry: () => {
                             void executeWorkspaceScmCommit(input);
@@ -93,11 +97,13 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
                         shouldContinue: input.shouldContinue ?? null,
                     });
                     const errorMessage = buildScmCommitFailureMessage({
+                        ...response,
                         errorCode: response.errorCode,
                         error: response.error,
                         commitSha: createdCommitSha,
                     });
                     reportWorkspaceScmOperation({
+                        failure: operationFailure ?? undefined,
                         state: storage.getState(),
                         scope: input.scope,
                         operation: 'commit',
@@ -127,6 +133,7 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
                         fallback: createdCommitSha ? t('files.commitRefreshFailed', { sha: createdCommitSha }) : outcome.message ?? t('common.error'),
                     });
                     reportWorkspaceScmOperation({
+                        failure: operationFailure ?? readUiScmActionFailure(refreshError) ?? undefined,
                         state: storage.getState(),
                         scope: input.scope,
                         operation: 'refresh',
@@ -150,6 +157,7 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
                     fallback: 'Failed to create commit',
                 });
                 reportWorkspaceScmOperation({
+                    failure: readUiScmActionFailure(error) ?? undefined,
                     state: storage.getState(),
                     scope: input.scope,
                     operation: 'commit',

@@ -1,7 +1,17 @@
-import { ManagedWakeTargetV1Schema, ManagedWakeTargetsReadRequestV1Schema, type ManagedWakeTargetV1, type ManagedWakeTargetsReadRequestV1, ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import {
+    ExecutionTargetV1Schema,
+    ManagedPresetAcquisitionWakeV1Schema,
+    ManagedWakeTargetV1Schema,
+    type ManagedPresetAcquisitionWakeV1,
+    type ManagedWakeTargetV1,
+    type ManagedWakeTargetsReadRequestV1,
+    ManagedIntentResultSchema,
+    type ExecutionTargetV1,
+} from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
+import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -9,28 +19,42 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'socket.io';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
+    resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
 import { auth } from '@/app/auth/auth';
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
-import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { isCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/claimableMaterializations';
+import { markPluginWebhookAccountChangedInTxV1 } from '@/app/plugins/webhooks/accountChange';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
-import { ManagedMachineError, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedCreationSetup, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 import { readMachineDaemonSocketIdentity } from '@/app/machines/machineDaemonPresence';
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '@/app/api/socket/machineSocketInstallationProof';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { serializeMachinePresence } from '@/app/machines/machineSerialization';
+import { hasManagedWakeAuthority, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
+import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
+    readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 
 type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean> }>
-    | Readonly<{ kind: 'unavailable' | 'submitted-unknown' }>;
+    | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'];
+        /** The installed controller's own refusal code, so the Action result names why it could not wake. */
+        controllerErrorCode?: string; failureCause?: ActionFailureCauseV1 }>
+    | Readonly<{ kind: 'submitted-unknown' }>;
 
 /** One original finite root may disclose custody only to its current installed controller. */
 export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
@@ -39,28 +63,37 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
 }>): Promise<NonNullable<ExternalActionExecutionAuthorizationV1['managedFiniteWake']> | null> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token);
     if (!binding || !sameManagedInput(binding, input.actionOrigin.binding)
-        || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
-        || !Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, binding.actionId)
+        || !isExternalActionManagedWakeRootV1(binding)
         || await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
     const target = input.target ?? await resolveManagedWakeTargetInTx(tx, {
         actorAccountId: binding.accountId, machineId: binding.machineId,
         origin: { kind: 'finite-command', actionRequestId: binding.requestId },
+        finiteActionId: binding.actionId,
     });
     if (!target) return null;
+    const finiteWake = resolveManagedFiniteWakeControllerV1(target);
+    if (finiteWake.kind === 'unavailable') return null;
+    const controllerBinding = finiteWake.controller;
     const row = await tx.managedMachine.findUnique({ where: { id: target.managedId } });
     if (!row) return null;
     try { await assertManagedWakeOriginCurrentInTx(tx, { row, target, actionOrigin: input.actionOrigin }); }
     catch (error) { if (error instanceof ManagedMachineError) return null; throw error; }
-    const controller = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
-        machineId: target.controller.machineId, requiredRole: 'manage', requireOnline: true });
-    if (controller.kind !== 'admitted' || controller.installationId !== target.controller.installationId
+    const controller = await resolveMachineAdmissionInTx(tx, { actorAccountId: row.custodianAccountId,
+        machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true });
+    if (controller.kind !== 'admitted' || controller.installationId !== controllerBinding.installationId
         || controller.custodianAccountId !== row.custodianAccountId) return null;
-    const installed = await tx.machine.findUnique({ where: { id: target.controller.machineId }, select: {
-        installationId: true, installationPublicKey: true,
+    const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
+        installationId: true, installationPublicKey: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
     } });
-    if (installed?.installationId !== target.controller.installationId || !installed.installationPublicKey) return null;
+    if (installed?.installationId !== controllerBinding.installationId || !installed.installationPublicKey) return null;
     const publicKey = MachineInstallationPublicKeySchema.safeParse(encodeBase64(installed.installationPublicKey, 'base64url'));
-    return publicKey.success ? { target, installationPublicKey: publicKey.data } : null;
+    // Enrollment may place another person's guest on this managed resource.
+    // Guest disclosure covers its custodian once; only a new recipient needs another Ask.
+    return publicKey.success ? { target, installationPublicKey: publicKey.data,
+        ...(controller.custodianAccountId !== binding.accountId && controller.custodianAccountId !== binding.custodianAccountId
+            ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,
+                displayName: resolveAccountDisplayLabelV1(installed.account) ?? '' } } : {}),
+    } : null;
 }
 
 /** The HTTP or verified socket invocation owns this entire wait; no request/content is persisted or replayed. */
@@ -71,66 +104,66 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
 }>): Promise<FiniteWakePreparation> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token);
     if (input.signal.aborted || !binding || !sameManagedInput(binding, input.actionOrigin.binding)
-        || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
-        || !Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, binding.actionId)
+        || !isExternalActionManagedWakeRootV1(binding)
         || !await verifyCurrentExternalActionPrincipal(binding)) return { kind: 'unavailable' };
-    let target: ManagedWakeTargetV1 | undefined;
-    const isCurrent = async (): Promise<boolean> => {
-        if (input.signal.aborted || !await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token)
-            || (input.isOriginalSourceCurrent && !await input.isOriginalSourceCurrent())) return false;
-        try {
-            const current = await inTx(async tx => {
-                if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId
-                    || !await verifyCurrentExternalActionPrincipalInTx(tx, binding)) return false;
-                const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
-                    machineId: binding.machineId, actionId: binding.actionId });
-                if (admission.kind !== 'admitted' || admission.installationId !== binding.installationId
-                    || admission.custodianAccountId !== binding.custodianAccountId
-                    // Original Account-mode currentness is checked by the signed
-                    // principal owner; C40 independently admits the resource mode.
-                    || binding.accountEncryptionMode === undefined) return false;
-                if (target) {
-                    const row = await tx.managedMachine.findUnique({ where: { id: target.managedId } });
-                    if (!row) return false;
-                    await assertManagedWakeOriginCurrentInTx(tx, { row, target, actionOrigin: input.actionOrigin });
-                }
-                return !input.signal.aborted;
-            });
-            // The source owner reads current publisher state through its own DB
-            // and Socket boundaries; it must not wait on the transaction above.
-            return current && !input.signal.aborted
-                && (!input.isOriginalSourceCurrent || await input.isOriginalSourceCurrent())
-                && !input.signal.aborted;
-        } catch (error) { if (error instanceof ManagedMachineError) return false; throw error; }
-    };
-    if (!await isCurrent()) return { kind: 'unavailable' };
-    const initial = await inTx(async tx => {
-        const guest = await tx.machine.findUnique({ where: { id: binding.machineId }, select: { active: true } });
-        if (guest?.active) return { online: true as const };
-        const wake = await resolveManagedWakeTargetInTx(tx, { actorAccountId: binding.accountId, machineId: binding.machineId,
-            origin: { kind: 'finite-command', actionRequestId: binding.requestId } });
-        return { online: false as const, wake };
+    // This finite request admits once. The HTTP/socket owner cancels its local
+    // steps; guest dispatch and controller Home calls admit as new requests.
+    const isCurrent = async (): Promise<boolean> => !input.signal.aborted;
+    if (input.signal.aborted || (input.isOriginalSourceCurrent && !await input.isOriginalSourceCurrent())) return { kind: 'unavailable' };
+    const initial = await inReadSnapshot(async tx => {
+        if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
+        const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
+            machineId: binding.machineId, actionId: binding.actionId });
+        if (admission.kind !== 'admitted' || admission.installationId !== binding.installationId
+            || admission.custodianAccountId !== binding.custodianAccountId
+            || binding.accountEncryptionMode === undefined) return null;
+        const guest = await tx.machine.findUnique({ where: { id: binding.machineId }, select: { active: true, lastActiveAt: true } });
+        if (guest && isMachineReachableV1({ machine: serializeMachinePresence(guest) })) return { online: true as const };
+        const wakeInput = { actorAccountId: binding.accountId, machineId: binding.machineId,
+            origin: { kind: 'finite-command' as const, actionRequestId: binding.requestId }, finiteActionId: binding.actionId, requireInspection: true };
+        const placement = await readManagedWakeTargetBindingInTx(tx, wakeInput);
+        const joiningStart = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && placement?.wakeState === 'starting';
+        return { online: false as const, joiningStart, wake: projectManagedWakeTarget(wakeInput, placement),
+            controllerCustodianAccountId: placement?.controllerAccountId };
     });
+    if (!initial || input.signal.aborted) return { kind: 'unavailable' };
     if (initial.online) return { kind: 'not-needed', isCurrent };
-    target = initial.wake;
-    if (!target || !await isCurrent()) return { kind: 'unavailable' };
+    // An admitted Start already owns power. Keep this Send's original invocation
+    // waiting for guest registration, then let its ordinary Pending owner take input.
+    if (initial.joiningStart) return { kind: 'ready', isCurrent };
+    const target = initial.wake;
+    if (!target) return { kind: 'unavailable' };
+    const finiteWake = resolveManagedFiniteWakeControllerV1(target);
+    if (finiteWake.kind === 'unavailable') return finiteWake;
+    if (!initial.controllerCustodianAccountId || !await isCurrent()) return { kind: 'unavailable' };
     const wakeTarget = target;
-    const controller = await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
-        machineId: wakeTarget.controller.machineId, requiredRole: 'manage', requireOnline: true }));
-    if (controller.kind !== 'admitted' || controller.installationId !== wakeTarget.controller.installationId) return { kind: 'unavailable' };
+    const controllerBinding = finiteWake.controller;
+    // Target admission owns requester power. This read selects that resource's
+    // installed custodian transport; the signed original requester stays on the Action.
+    const controllerCustodianAccountId = initial.controllerCustodianAccountId;
+    const controller = await inReadSnapshot(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: controllerCustodianAccountId,
+        machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true }));
+    const controllerAvailability = resolveManagedWakeAvailabilityV1(controllerBinding, controller.kind === 'admitted'
+        ? { id: controllerBinding.machineId, installationId: controller.installationId, online: true } : undefined);
+    if (controllerAvailability.kind === 'unavailable') return controllerAvailability;
+    if (controller.kind !== 'admitted') return { kind: 'unavailable' };
     const exact = (candidate: RpcAckResponseEmitter) =>
-        readMachineDaemonSocketIdentity(candidate.data)?.machineId === wakeTarget.controller.machineId
-        && readVerifiedMachineSocketInstallationIdFromSocketData(candidate.data) === wakeTarget.controller.installationId;
+        readMachineDaemonSocketIdentity(candidate.data)?.machineId === controllerBinding.machineId
+        && readVerifiedMachineSocketInstallationIdFromSocketData(candidate.data) === controllerBinding.installationId;
     let targetSocketId: string | undefined;
     const requestId = `rpc_${randomUUID()}`;
     const cancel = () => { if (targetSocketId) input.io.to(targetSocketId).emit(SOCKET_RPC_EVENTS.CANCEL, { requestId }); };
     input.signal.addEventListener('abort', cancel, { once: true });
     let unknown = false;
     try {
-        const result = await (input.forwardRpc ?? forwardRpcCall)({ io: input.io, targetUserId: controller.custodianAccountId,
-            method: `${wakeTarget.controller.machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`,
-            callParams: ManagedFiniteWakeRequestV1Schema.parse({ target: wakeTarget, actionOrigin: input.actionOrigin }),
+        const callController = (observation?: Readonly<{ operationId?: string }>) => (input.forwardRpc ?? forwardRpcCall)({ io: input.io, targetUserId: controller.custodianAccountId,
+            method: `${controllerBinding.machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`,
+            callParams: ManagedFiniteWakeRequestV1Schema.parse({ target: wakeTarget, actionOrigin: input.actionOrigin,
+                ...(observation ? { observation } : {}) }),
             authorization: ACTION_API_SERVER_ORIGIN,
+            // The caller owns this observation; admitted native work retains
+            // the existing host operation's independent cancellation lifetime.
+            timeoutMs: null,
             cancellation: { targetRequestId: requestId, signal: input.signal, onTargetSelected: candidate => { targetSocketId = candidate.id; } },
             onSubmittedUnknown: () => { unknown = true; },
             targetGuard: {
@@ -142,10 +175,24 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
                 },
             },
         });
+        let result = await callController();
+        if (input.signal.aborted) return { kind: 'unavailable' };
+        const accepted = result.ok && result.result && typeof result.result === 'object'
+            && 'ok' in result.result && result.result.ok === true && 'result' in result.result
+            ? ActionOperationAcceptedResultSchema.safeParse(result.result.result) : null;
+        if (accepted?.success) {
+            if (accepted.data.machineId !== controllerBinding.machineId) return { kind: 'submitted-unknown' };
+            result = await callController({ operationId: accepted.data.operationId });
+        } else if (!result.ok && unknown) {
+            // The write is never replayed. Its retained root identity locates
+            // the already admitted operation when transport lost the first ACK.
+            result = await callController({});
+        }
         if (!result.ok) return { kind: unknown ? 'submitted-unknown' : 'unavailable' };
         const failure = ActionExecuteFailureSchema.safeParse(result.result);
-        if (failure.success) return { kind: ['outcome_uncertain', 'native_intent_unconfirmed'].includes(failure.data.errorCode)
-            ? 'submitted-unknown' : 'unavailable' };
+        if (failure.success) return ['outcome_uncertain', 'native_intent_unconfirmed'].includes(failure.data.errorCode)
+            ? { kind: 'submitted-unknown' } : { kind: 'unavailable', controllerErrorCode: failure.data.errorCode,
+                ...(failure.data.failureCause ? { failureCause: failure.data.failureCause } : {}) };
         const output = result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === true
             && 'result' in result.result ? ManagedIntentResultSchema.safeParse(result.result.result) : null;
         if (!output?.success || output.data.kind !== 'accepted' || output.data.managedId !== wakeTarget.managedId) return { kind: 'submitted-unknown' };
@@ -154,38 +201,34 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     finally { input.signal.removeEventListener('abort', cancel); }
 }
 
-/** Accepted-origin correlation only. This never admits a power Action or changes desired intent. */
-async function readManagedWakeTargetBindingInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; machineId: string;
-}>) {
-    const homeId = await readCurrentServerIdentityId(process.env, tx);
-    if (!homeId) return undefined;
-    const row = await tx.managedMachine.findFirst({ where: {
-        homeId, enrolledMachineId: input.machineId, archivedAt: null,
-        creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true,
-    } });
-    if (!row || row.desired === 'delete' || row.resource === null) return undefined;
-    const controller = { machineId: row.controllerMachineId, installationId: row.controllerInstallationId };
-    try { await requireManagedControllerInTx(tx, { homeId, custodianAccountId: row.custodianAccountId, controller }); }
-    catch (error) { if (error instanceof ManagedMachineError) return undefined; throw error; }
-    const guest = await tx.machine.findUnique({ where: { id: input.machineId } });
-    if (classifyMachineAvailabilityState(guest) !== 'available'
-        || !await resolveEffectiveMachineRoleInTx(tx, { actorAccountId: input.actorAccountId, machineId: input.machineId })) return undefined;
-    const controllerRole = await resolveEffectiveMachineRoleInTx(tx, { actorAccountId: input.actorAccountId, machineId: controller.machineId });
-    let projected;
-    try { projected = projectManagedMachine(row); } catch { return undefined; }
-    if (projected.observation?.availability === 'absent' || projected.observation?.storage === 'lost') return undefined;
-    return { binding: { homeId, managedId: row.id, enrolledMachineId: input.machineId,
-        expectedIntentRevision: row.intentRevision, controller, reason: 'admitted-work' as const }, controllerRole,
-        asleep: !projected.submittedNativeEffect && projected.observation?.availability === 'present'
-            && (projected.observation.power === 'stopped' || projected.observation.power === 'suspended') };
+type ManagedWakeTargetInput = Readonly<{
+    actorAccountId: string; machineId: string; origin: ManagedWakeTargetV1['origin'];
+    requireAcceptedInputWake?: boolean;
+    requireInspection?: boolean;
+    /** Internal projection of the verified original finite Action, never request JSON. */
+    finiteActionId?: string;
+}>;
+
+function projectManagedWakeTarget(input: ManagedWakeTargetInput,
+    binding: Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>): ManagedWakeTargetV1 | undefined {
+    if (input.requireInspection && !binding?.inspectionRequired) return undefined;
+    if (input.requireAcceptedInputWake && !(binding?.inspectionRequired && binding.wakeOnAcceptedMessage)) return undefined;
+    return binding && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, input.origin.kind, input.finiteActionId)
+        ? ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: input.origin }) : undefined;
 }
 
-export async function resolveManagedWakeTargetInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; machineId: string; origin: ManagedWakeTargetV1['origin'];
-}>): Promise<ManagedWakeTargetV1 | undefined> {
-    const binding = await readManagedWakeTargetBindingInTx(tx, input);
-    return binding?.controllerRole === 'manage' ? ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: input.origin }) : undefined;
+export async function resolveManagedWakeTargetInTx(tx: Tx, input: ManagedWakeTargetInput): Promise<ManagedWakeTargetV1 | undefined> {
+    return projectManagedWakeTarget(input, await readManagedWakeTargetBindingInTx(tx, input));
+}
+
+/** Workflows recover or publish each origin from one set of current wake bindings. */
+async function resolveManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWakeTargetInput[]) {
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, inputs);
+    return inputs.flatMap((input, index) => {
+        const binding = bindings[index];
+        const target = projectManagedWakeTarget(input, binding);
+        return target ? [{ target, controllerAccountId: binding?.controllerAccountId }] : [];
+    });
 }
 
 /** Same binding and power-role owner as wake admission; this read cannot arm or start anything. */
@@ -193,97 +236,465 @@ export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: 
     actorAccountId: string; machineId: string; homeId: string; resumeRequested: boolean;
 }>): Promise<PendingActivationHoldReasonV1 | undefined> {
     const current = await readManagedWakeTargetBindingInTx(tx, input);
-    if (!current?.asleep || current.binding.homeId !== input.homeId) return undefined;
-    if (current.controllerRole !== 'manage') return 'managed_power_required';
+    if (!current?.inspectionRequired || current.binding.homeId !== input.homeId) return undefined;
+    if (!hasManagedWakeAuthority(current.controllerRole, current.wakeOnAcceptedMessage, 'session-input')) return 'managed_power_required';
     return input.resumeRequested ? undefined : 'resume_not_requested';
 }
 
+/** Accepted origins invalidate the same policy reader as managed resource changes. */
+export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTargetV1, accountId: string): Promise<AccountChangePublication> {
+    // Machine-row changes only retire controller currentness. Accepted work
+    // must reach the existing policy classifier, including after a lost live hint.
+    return markAccountChanged(tx, { accountId, kind: 'account', entityId: target.managedId,
+        hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}) } });
+}
+
+export type AdmittedManagedPresetTarget =
+    | Readonly<{
+        homeId: string;
+        presetId: string;
+        controller: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }>;
+    }>
+    | Readonly<{
+        homeId: string;
+        presetId: string;
+        hostedAccountId: string;
+    }>;
+
+/** Publishes a census hint using the controller (or Home-owned hosted controller) admitted with the queued work. */
+export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: AdmittedManagedPresetTarget): Promise<void> {
+    if ('hostedAccountId' in target) {
+        await markAccountChanged(tx, {
+            accountId: target.hostedAccountId,
+            kind: 'account',
+            entityId: target.presetId,
+            hint: { managedMachinePolicy: true, presetAcquisition: true },
+        });
+        afterTx(tx, () => emitHostedPresetWake());
+        return;
+    }
+    await markAccountChanged(tx, {
+        accountId: target.controller.custodianAccountId,
+        kind: 'account',
+        entityId: target.presetId,
+        hint: { managedMachinePolicy: true, machineId: target.controller.machineId, presetAcquisition: true },
+    });
+}
+
+export async function resolveManagedPresetWakeControllerInTx(tx: Tx, input: Readonly<{
+    accountId: string; target: Extract<ExecutionTargetV1, { kind: 'managedPreset' }>;
+}>): Promise<Extract<MachineAdmission, { kind: 'admitted' }> | null> {
+    if (!input.target.controllerMachineId) return null;
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.target.homeId) return null;
+    const admission = await resolveMachineAdmissionInTx(tx, {
+        actorAccountId: input.accountId,
+        machineId: input.target.controllerMachineId,
+        requiredRole: 'manage',
+        requireOnline: false,
+        observeOffline: true,
+    });
+    return admission.kind === 'admitted' ? admission : null;
+}
+
+/**
+ * Shared canonical authority guard for binding a newly enrolled preset sandbox
+ * to an admitted target (Automation Run or durable Webhook Delivery).
+ * Supports both user-owned daemon controllers (`controller` set) and Home-owned
+ * stateless `runtime_worker` jobs (`controller` omitted, zero fake user Machine).
+ */
+async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
+    custodianAccountId: string;
+    homeId: string;
+    controller?: Readonly<{ machineId: string; installationId: string }>;
+    requestId: string;
+    expectedPresetId: string;
+    requesterAccountId: string;
+    managedId: string;
+    enrolledMachineId: string;
+}>) {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    if (input.controller) {
+        await requireManagedControllerInTx(tx, {
+            homeId: input.homeId,
+            custodianAccountId: input.custodianAccountId,
+            controller: input.controller,
+        });
+    }
+    const managed = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
+    const controllerMatches = input.controller
+        ? managed?.controllerMachineId === input.controller.machineId
+            && managed?.controllerInstallationId === input.controller.installationId
+        : managed?.controllerMachineId === null
+            && managed?.controllerInstallationId === null
+            && managed?.custodianAccountId === input.requesterAccountId;
+    if (
+        !managed
+        || managed.homeId !== input.homeId
+        || managed.custodianAccountId !== input.custodianAccountId
+        || !controllerMatches
+        || managed.enrolledMachineId !== input.enrolledMachineId
+        || managed.admittedActionRequestId !== input.requestId
+        || managed.presetId !== input.expectedPresetId
+        || managed.creationState !== 'active'
+        || managed.archivedAt !== null
+        || managed.allocation !== 'bound'
+    ) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const guest = await tx.machine.findUnique({
+        where: { id: input.enrolledMachineId },
+        select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
+    });
+    if (!guest || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationId) {
+        throw new ManagedMachineError('enrollment_retired');
+    }
+    // Enforce requester-enrolled sandbox isolation (no custodian fallback).
+    if (guest.accountId !== input.requesterAccountId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    const guestAccess = await resolveMachineAdmissionInTx(tx, {
+        actorAccountId: input.requesterAccountId,
+        machineId: guest.id,
+        requireOnline: false,
+    });
+    if (guestAccess.kind !== 'admitted' || guestAccess.installationId !== guest.installationId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    return { guest, guestAccess, managed };
+}
+
+/**
+ * Atomically binds an enrolled sandbox Machine acquired for a preset-targeted
+ * Automation Run so the sandbox daemon can claim and execute it. Idempotent
+ * when replayed with the same `managedId` + `enrolledMachineId`.
+ */
+export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input: Readonly<{
+    custodianAccountId: string;
+    homeId: string;
+    controller?: Readonly<{ machineId: string; installationId: string }>;
+    runId: string;
+    managedId: string;
+    enrolledMachineId: string;
+}>): Promise<Readonly<{ bound: boolean; alreadyBound?: boolean }>> {
+    const run = await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        include: {
+            assignments: { select: { machineId: true } },
+            automation: { select: { templateCiphertext: true } },
+        },
+    });
+    const placement = run && readAutomationRunPresetPlacement(run);
+    if (!run || !placement || placement.homeId !== input.homeId
+        || placement.controllerMachineId !== input.controller?.machineId
+        || (placement.controllerInstallationId !== undefined
+            && placement.controllerInstallationId !== input.controller?.installationId)) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const { guest, guestAccess } = await requireManagedPresetBindAuthorityInTx(tx, {
+        custodianAccountId: input.custodianAccountId,
+        homeId: input.homeId,
+        controller: input.controller,
+        requestId: input.runId,
+        expectedPresetId: placement.presetId,
+        requesterAccountId: run.accountId,
+        managedId: input.managedId,
+        enrolledMachineId: input.enrolledMachineId,
+    });
+    if (run.managedCreationId === input.managedId && run.assignments.some(a => a.machineId === input.enrolledMachineId)) {
+        return { bound: true, alreadyBound: true };
+    }
+    if (run.state !== 'queued' || run.claimedByMachineId !== null || run.assignments.length > 0) {
+        return { bound: false };
+    }
+    const updated = await tx.automationRun.updateMany({
+        where: {
+            id: run.id,
+            state: 'queued',
+            claimedByMachineId: null,
+            revision: run.revision,
+        },
+        data: {
+            managedCreationId: input.managedId,
+            revision: { increment: 1 },
+        },
+    });
+    if (updated.count !== 1) return { bound: false };
+    await tx.automationRunAssignment.create({
+        data: {
+            runId: run.id,
+            machineId: input.enrolledMachineId,
+            priority: 0,
+            admittedMachineInstallationId: guestAccess.installationId,
+            admittedMachineRole: guestAccess.role,
+        },
+    });
+    const runCursor = await markAccountChanged(tx, {
+        accountId: run.accountId,
+        kind: 'automation',
+        entityId: run.id,
+    });
+    const machineCursor = guest.accountId === run.accountId
+        ? runCursor
+        : await markAccountChanged(tx, {
+            accountId: guest.accountId,
+            kind: 'automation',
+            entityId: run.id,
+        });
+    afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({
+        accountId: guest.accountId,
+        machineId: input.enrolledMachineId,
+        run,
+        cursor: machineCursor.resolveCursor(),
+    }));
+    return { bound: true };
+}
+
+/**
+ * Atomically binds an enrolled sandbox Machine acquired for a durable
+ * PluginWebhookDelivery (`ExecutionTargetV1` `managedPreset`, no pre-existing
+ * Automation Run) so the newly enrolled installation can claim and execute it.
+ */
+export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, input: Readonly<{
+    custodianAccountId: string;
+    homeId: string;
+    controller?: Readonly<{ machineId: string; installationId: string }>;
+    deliveryId: string;
+    presetId: string;
+    managedId: string;
+    enrolledMachineId: string;
+}>): Promise<Readonly<{ bound: boolean; alreadyBound?: boolean }>> {
+    const delivery = await tx.pluginWebhookDelivery.findUnique({
+        where: { id: input.deliveryId },
+        select: {
+            id: true,
+            accountId: true,
+            state: true,
+            revision: true,
+            metadataDeleteAt: true,
+            claimedByMachineId: true,
+            targetMachineId: true,
+            targetMachineInstallationId: true,
+            executionTarget: true,
+            targetPluginId: true,
+            targetPluginVersion: true,
+            endpoint: { select: { enabled: true, revokedAt: true, releasedAt: true,
+                route: { select: { enabled: true, revokedAt: true } } } },
+        },
+    });
+    const target = ExecutionTargetV1Schema.safeParse(delivery?.executionTarget);
+    if (!delivery || !target.success || target.data.kind !== 'managedPreset'
+        || target.data.homeId !== input.homeId || target.data.presetId !== input.presetId
+        || target.data.controllerMachineId !== input.controller?.machineId) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const { guest, guestAccess, managed } = await requireManagedPresetBindAuthorityInTx(tx, {
+        custodianAccountId: input.custodianAccountId,
+        homeId: input.homeId,
+        controller: input.controller,
+        requestId: input.deliveryId,
+        expectedPresetId: input.presetId,
+        requesterAccountId: delivery.accountId,
+        managedId: input.managedId,
+        enrolledMachineId: input.enrolledMachineId,
+    });
+    if (
+        delivery.targetMachineId === input.enrolledMachineId
+        && delivery.targetMachineInstallationId === guestAccess.installationId
+    ) {
+        return { bound: true, alreadyBound: true };
+    }
+    if (delivery.state !== 'queued' || delivery.claimedByMachineId !== null || delivery.targetMachineId !== null
+        || delivery.metadataDeleteAt <= new Date() || !delivery.endpoint.enabled || delivery.endpoint.revokedAt !== null
+        || delivery.endpoint.releasedAt !== null || !delivery.endpoint.route.enabled || delivery.endpoint.route.revokedAt !== null) {
+        return { bound: false };
+    }
+    if (managed.machineSetup !== null && readManagedCreationSetup(managed).runnable) {
+        return { bound: false };
+    }
+    const [materialization] = await resolveCurrentClaimablePluginMachineMaterializationsTx({
+        tx, accountId: delivery.accountId, serverIdentityId: input.homeId,
+        machineId: guest.id, machineInstallationId: guestAccess.installationId,
+        pluginId: delivery.targetPluginId, version: delivery.targetPluginVersion,
+        requiredMachineOperationCapability: 'pluginWebhookClaim', orderByMaterializationId: true,
+    });
+    if (!materialization) return { bound: false };
+    const updated = await tx.pluginWebhookDelivery.updateMany({
+        where: {
+            id: delivery.id,
+            state: 'queued',
+            claimedByMachineId: null,
+            targetMachineId: null,
+            revision: delivery.revision,
+        },
+        data: {
+            targetMachineId: input.enrolledMachineId,
+            targetMachineInstallationId: guestAccess.installationId,
+            targetMaterializationId: materialization.materializationId,
+            revision: { increment: 1 },
+        },
+    });
+    if (updated.count !== 1) return { bound: false };
+    await markPluginWebhookAccountChangedInTxV1(tx, {
+        accountId: delivery.accountId,
+        pluginId: delivery.targetPluginId,
+    });
+    return { bound: true };
+}
+
+/** Admitted webhook deliveries wake parked managed targets when wake-on-accepted-message is enabled. */
+export async function readManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+}>) {
+    const { binding, recipientAccountId } = await resolveManagedWebhookDeliveryWakeInTx(tx, input);
+    return {
+        managedId: binding?.binding.managedId ?? null,
+        power: binding?.observedPower ?? null,
+        eligibleForWake: recipientAccountId !== undefined,
+    };
+}
+
+async function resolveManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+}>) {
+    const request: ManagedWakeTargetInput = {
+        actorAccountId: input.accountId,
+        machineId: input.machineId,
+        requireAcceptedInputWake: true,
+        origin: { kind: 'webhook-delivery', deliveryId: input.deliveryId, endpointId: input.endpointId },
+    };
+    const binding = await readManagedWakeTargetBindingInTx(tx, request);
+    const target = projectManagedWakeTarget(request, binding);
+    const recipientAccountId = target === undefined ? undefined
+        : target.controller ? binding?.controllerAccountId : input.accountId;
+    return { binding, target, recipientAccountId };
+}
+
+export async function publishManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+}>) {
+    const { binding, target, recipientAccountId } = await resolveManagedWebhookDeliveryWakeInTx(tx, input);
+    if (!target || !recipientAccountId) return null;
+    await publishManagedWakeChangeInTx(tx, target, recipientAccountId);
+    return { power: binding?.observedPower ?? null };
+}
+
+/** Automation session-start dispatch wakes a parked managed target when wake-on-accepted-message is enabled. */
+export async function publishManagedSessionStartWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; runId: string;
+}>): Promise<boolean> {
+    const request: ManagedWakeTargetInput = {
+        actorAccountId: input.accountId,
+        machineId: input.machineId,
+        requireAcceptedInputWake: true,
+        origin: {
+            kind: 'workflow-assignment',
+            runId: input.runId,
+            revision: 0,
+            assignment: { machineId: input.machineId },
+        },
+    };
+    const binding = await readManagedWakeTargetBindingInTx(tx, request);
+    const target = projectManagedWakeTarget(request, binding);
+    const recipientAccountId = target === undefined ? undefined
+        : target.controller ? binding?.controllerAccountId : input.accountId;
+    if (!target || !recipientAccountId) return false;
+    await publishManagedWakeChangeInTx(tx, target, recipientAccountId);
+    return true;
+}
+
+/** Parked reply handoffs wake managed targets so they can deliver and stop again when idle. */
+export async function publishManagedReplyHandoffWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; runId: string; handoffId: string; revision: number;
+}>): Promise<void> {
+    const [resolved] = await resolveManagedWakeTargetsInTx(tx, [{
+        actorAccountId: input.accountId,
+        machineId: input.machineId,
+        requireAcceptedInputWake: true,
+        origin: { kind: 'reply-handoff', runId: input.runId, handoffId: input.handoffId, revision: input.revision },
+    }]);
+    if (!resolved) return;
+    const recipientAccountId = resolved.target.controller
+        ? resolved.controllerAccountId
+        : input.accountId;
+    if (!recipientAccountId) return;
+    await publishManagedWakeChangeInTx(tx, resolved.target, recipientAccountId);
+}
+
 /** Real queued assignment is the durable origin; guest claims remain at the incumbent claim owner. */
-export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{ accountId: string; runId: string; cursor: AccountChangePublication }>): Promise<void> {
-    const run = await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
+export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    runId: string;
+    cursor: AccountChangePublication;
+    prefetchedRun?: Readonly<{
+        id: string;
+        accountId: string;
+        state: string;
+        claimedByMachineId: string | null;
+        revision: number;
+        automationId: string | null;
+        triggerId: string | null;
+        causeKind: string | null;
+        scheduledAt: Date;
+        startedAt: Date | null;
+        finishedAt: Date | null;
+        updatedAt: Date;
+        attempt: number;
+        assignments: readonly Readonly<{ machineId: string }>[];
+    }>;
+}>): Promise<void> {
+    const run = input.prefetchedRun ?? await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
     if (!run || run.accountId !== input.accountId || run.state !== 'queued' || run.claimedByMachineId !== null) return;
-    for (const assignment of run.assignments) {
-        const target = await resolveManagedWakeTargetInTx(tx, { actorAccountId: input.accountId, machineId: assignment.machineId,
-            origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId: assignment.machineId } } });
-        if (target) {
-            const controller = await tx.machine.findUniqueOrThrow({ where: { id: target.controller.machineId }, select: { accountId: true } });
-            const cursor = controller.accountId === input.accountId ? input.cursor
-                : await markAccountChanged(tx, { accountId: controller.accountId, kind: 'machine', entityId: target.controller.machineId });
-            afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: controller.accountId,
-                machineId: target.controller.machineId, run, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
+    const targets = await resolveManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
+        actorAccountId: run.accountId, machineId,
+        origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } },
+    })));
+    for (const { target, controllerAccountId } of targets) {
+        if (!target.controller) {
+            await publishManagedWakeChangeInTx(tx, target, run.accountId);
+        } else if (controllerAccountId) {
+            const cursor = await publishManagedWakeChangeInTx(tx, target, controllerAccountId);
+            const { machineId } = target.controller;
+            afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: controllerAccountId,
+                machineId, run, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
         }
     }
 }
 
-/** A cold delivery follows actual Session placement, even when no human input is pending. */
-async function readSessionContextWakePlacementInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string;
-}>) {
-    const session = await tx.session.findUnique({ where: { id: input.sessionId },
-        select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
-    if (!session || session.accountId !== input.accountId || session.archivedAt !== null) return undefined;
-    const committed = await readCurrentCommittedSessionInputMachineTargetInTx(tx, input.sessionId);
-    // Before the first publisher commit, an actual accepted input may already
-    // hold an exact target. A stale committed placement can never take that path.
-    const accepted = session.runtimeMachineTarget == null
-        ? await readPendingManagedWakeTargetInTx(tx, input.sessionId) : undefined;
-    const machineId = committed?.machineId ?? accepted?.enrolledMachineId;
-    const homeId = committed?.homeId ?? accepted?.homeId;
-    if (!machineId || !homeId) return undefined;
-    return { machineId, homeId, accepted };
+function contextDeliveryWakeInput(placement: Readonly<{ accountId: string; homeId: string; machineId: string }>,
+    sessionId: string, runId: string, revision: number): ManagedWakeTargetInput {
+    return { actorAccountId: placement.accountId, machineId: placement.machineId,
+        origin: { kind: 'context-delivery', session: { homeId: placement.homeId, sessionId },
+            delivery: { runId, revision } } };
 }
 
 async function resolveSessionContextWakeTargetInTx(tx: Tx, input: Readonly<{
     accountId: string; sessionId: string; runId: string; revision: number;
 }>): Promise<ManagedWakeTargetV1 | undefined> {
-    const placement = await readSessionContextWakePlacementInTx(tx, input);
+    const sessions = await readManagedWakeSessionsInTx(tx, [input.sessionId]);
+    const placements = await readSessionContextWakePlacementsInTx(tx, sessions.filter(session => session.accountId === input.accountId));
+    const placement = placements.get(input.sessionId);
     if (!placement) return undefined;
-    const { machineId, homeId, accepted } = placement;
-    const target = await resolveManagedWakeTargetInTx(tx, { actorAccountId: input.accountId, machineId,
-        origin: { kind: 'context-delivery', session: { homeId, sessionId: input.sessionId },
-            delivery: { runId: input.runId, revision: input.revision } } });
-    return target && (!accepted || target.managedId === accepted.managedId) ? target : undefined;
+    const target = await resolveManagedWakeTargetInTx(tx,
+        contextDeliveryWakeInput(placement, input.sessionId, input.runId, input.revision));
+    return target && (placement.acceptedManagedId === undefined || target.managedId === placement.acceptedManagedId) ? target : undefined;
 }
 
-/** Acquisition projects the same eligible wake binding without admitting or publishing work. */
-export async function readManagedWakePublicationAccountIdsInTx(tx: Tx, input: Readonly<{
-    machineTargets: readonly Readonly<{ accountId: string; machineId: string }>[];
-    sessionIds: readonly string[];
-}>): Promise<string[]> {
-    const targets = new Map(input.machineTargets.map(target => [JSON.stringify(target), target]));
-    const sessions: { id: string; accountId: string }[] = [];
-    for (const ids of portableQueryChunks({ values: [...new Set(input.sessionIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
-        sessions.push(...await tx.session.findMany({
-            where: { id: { in: [...ids] } }, select: { id: true, accountId: true },
-        }));
-    }
-    for (const session of sessions) {
-        const placement = await readSessionContextWakePlacementInTx(tx, { accountId: session.accountId, sessionId: session.id });
-        if (placement) {
-            const target = { accountId: session.accountId, machineId: placement.machineId };
-            targets.set(JSON.stringify(target), target);
-        }
-    }
-    // Enrollment admits only a guest owned by its custodian. Taking that existing
-    // authority also prevents an enrollment committed during acquisition from
-    // introducing a previously absent custodian into the later publication.
-    const accountIds = new Set<string>();
-    const machineIds = [...new Set([...targets.values()].map(target => target.machineId))];
-    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const machines = await tx.machine.findMany({
-            where: { id: { in: [...ids] } }, select: { accountId: true },
-        });
-        for (const machine of machines) accountIds.add(machine.accountId);
-    }
-    for (const target of targets.values()) {
-        const current = await readManagedWakeTargetBindingInTx(tx, { actorAccountId: target.accountId, machineId: target.machineId });
-        if (current?.controllerRole !== 'manage') continue;
-        const binding = current.binding;
-        const controller = await tx.machine.findUnique({ where: { id: binding.controller.machineId }, select: { accountId: true } });
-        if (controller) accountIds.add(controller.accountId);
-    }
-    return [...accountIds].sort();
+async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacementScope, accountIds: readonly string[]): Promise<ManagedWakeTargetInput[]> {
+    const originSessionIds = await readManagedWakeSessionIdsForGuestsInTx(tx, [...scope.managedIdByGuest.keys()], accountIds);
+    const runs = await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds, originSessionIds });
+    const sessions = await readManagedWakeSessionsInTx(tx, runs.flatMap(run => run.originSessionId ? [run.originSessionId] : []));
+    const placements = await readSessionContextWakePlacementsInTx(tx, sessions, scope);
+    return runs.flatMap(run => {
+        if (!run.originSessionId) return [];
+        const placement = placements.get(run.originSessionId);
+        return placement?.accountId === run.accountId
+            ? [contextDeliveryWakeInput(placement, run.originSessionId, run.id, run.revision)] : [];
+    });
 }
+
+export { readManagedWakePublicationAccountIdsInTx } from './managedWakePublicationAudience';
 
 /** Committed delivery uses Session placement, never an initial Run assignment guess. */
 export async function publishManagedContextWakeInTx(tx: Tx, input: Readonly<{ runId: string; originSessionId: string }>): Promise<void> {
@@ -292,13 +703,18 @@ export async function publishManagedContextWakeInTx(tx: Tx, input: Readonly<{ ru
     const target = await resolveSessionContextWakeTargetInTx(tx, { accountId: run.accountId,
         sessionId: input.originSessionId, runId: run.id, revision: run.revision });
     if (!target) return;
+    if (!target.controller) {
+        await publishManagedWakeChangeInTx(tx, target, run.accountId);
+        return;
+    }
+    const controllerBinding = target.controller;
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: target.managedId } });
     try { await assertManagedWakeOriginCurrentInTx(tx, { row, target }); }
     catch (error) { if (error instanceof ManagedMachineError) return; throw error; }
-    const controller = await tx.machine.findUniqueOrThrow({ where: { id: target.controller.machineId }, select: { accountId: true } });
-    const cursor = await markAccountChanged(tx, { accountId: controller.accountId, kind: 'machine', entityId: target.controller.machineId });
+    const controller = await tx.machine.findUniqueOrThrow({ where: { id: controllerBinding.machineId }, select: { accountId: true } });
+    const cursor = await publishManagedWakeChangeInTx(tx, target, controller.accountId);
     afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: controller.accountId,
-        machineId: target.controller.machineId, run, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
+        machineId: controllerBinding.machineId, run, cursor: cursor.resolveCursor(), managedWakeTargetV1: target }));
 }
 
 /**
@@ -316,42 +732,28 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
     const target = ManagedWakeTargetV1Schema.parse(input.target);
     const row = input.row;
     if (row.id !== target.managedId || row.homeId !== target.homeId || row.enrolledMachineId !== target.enrolledMachineId
-        || row.controllerMachineId !== target.controller.machineId || row.controllerInstallationId !== target.controller.installationId
-        || row.creationState !== 'active' || row.archivedAt !== null || !row.wakeOnAcceptedMessage
-        || row.allocation !== 'bound' || row.resource === null || row.desired === 'delete') throw new ManagedMachineError('admission_unavailable');
+        || !sameManagedInput(readManagedController(row), target.controller)
+        || row.creationState !== 'active' || row.archivedAt !== null
+        || !hasBoundManagedLifecycle(row) || row.desired === 'delete') throw new ManagedMachineError('admission_unavailable');
     await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: target.controller });
     let projected;
     try { projected = projectManagedMachine(row); } catch { throw new ManagedMachineError('admission_unavailable'); }
     if (!input.allowUnavailableObservation
         && (projected.observation?.availability === 'absent' || projected.observation?.storage === 'lost')) throw new ManagedMachineError('admission_unavailable');
     let actorAccountId: string;
+    let finiteActionId: string | undefined;
     if (target.origin.kind === 'session-input') {
         const origin = target.origin;
         const session = await tx.session.findUnique({ where: { id: origin.session.sessionId }, select: {
-            accountId: true, archivedAt: true, lastActiveAt: true, pendingActivationStatus: true,
+            id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, pendingActivationStatus: true,
             pendingActivationRequestId: true, pendingActivationRequestedAt: true, pendingActivationManagedTarget: true,
         } });
-        const retained = createStoredReadSchema(ManagedWakeTargetV1Schema).safeParse(session?.pendingActivationManagedTarget);
-        if (!session || session.archivedAt !== null || origin.session.homeId !== row.homeId
-            || session.pendingActivationStatus !== 'waiting' || session.pendingActivationRequestId !== origin.pendingRequestId
-            || session.pendingActivationRequestedAt?.getTime() !== origin.requestedAt
-            || !session.pendingActivationRequestedAt
-            || !retained.success || !sameManagedInput({ homeId: retained.data.homeId, managedId: retained.data.managedId,
-                enrolledMachineId: retained.data.enrolledMachineId, origin: retained.data.origin },
-                { homeId: target.homeId, managedId: target.managedId,
-                    enrolledMachineId: target.enrolledMachineId, origin: target.origin })) throw new ManagedMachineError('admission_unavailable');
+        if (!session || origin.session.homeId !== row.homeId) throw new ManagedMachineError('admission_unavailable');
         const pending = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: {
             sessionId: origin.session.sessionId, localId: origin.pendingRequestId }, targetExecutionRunId: null },
-            select: { status: true, messageRole: true, deliveryState: true, providerAction: true, inputAdmissionReceipt: true } });
-        const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(pending?.inputAdmissionReceipt);
-        if (!pending || pending.status !== 'queued' || pending.messageRole !== 'user' || pending.deliveryState !== null || pending.providerAction !== null
-            || !receipt.success || !['authenticatedAccount', 'authenticatedMachine'].includes(receipt.data.issuer)
-            || (receipt.data.issuer === 'authenticatedAccount'
-                && (receipt.data.actorAccountId !== session.accountId || receipt.data.sessionRelationship !== 'owner'))
-            || !receipt.data.admittedTarget || receipt.data.admittedTarget.accountId !== session.accountId
-            || receipt.data.admittedTarget.sessionId !== origin.session.sessionId
-            || receipt.data.admittedTarget.machineId !== target.enrolledMachineId
-            || !await isCurrentSessionInputMachineTargetInTx(tx, receipt.data.admittedTarget)) throw new ManagedMachineError('admission_unavailable');
+            select: { status: true, messageRole: true, authorAccountId: true, deliveryState: true, providerAction: true, inputAdmissionReceipt: true } });
+        const admittedTarget = readPendingManagedWakeInputTarget(session, pending ?? undefined, target);
+        if (!admittedTarget || !await isCurrentSessionInputMachineTargetInTx(tx, admittedTarget)) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = session.accountId;
     } else if (target.origin.kind === 'workflow-assignment') {
         const origin = target.origin;
@@ -371,14 +773,35 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
         if (!current || current.managedId !== target.managedId || current.enrolledMachineId !== target.enrolledMachineId
             || !run || run.revision !== origin.delivery.revision) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = run.accountId;
+    } else if (target.origin.kind === 'webhook-delivery') {
+        const origin = target.origin;
+        const delivery = await tx.pluginWebhookDelivery.findUnique({
+            where: { id: origin.deliveryId },
+            select: { accountId: true, endpointId: true, state: true, targetMachineId: true },
+        });
+        if (!delivery || delivery.state !== 'queued' || delivery.endpointId !== origin.endpointId
+            || delivery.targetMachineId !== row.enrolledMachineId) throw new ManagedMachineError('admission_unavailable');
+        actorAccountId = delivery.accountId;
+    } else if (target.origin.kind === 'reply-handoff') {
+        const origin = target.origin;
+        const run = await tx.automationRun.findUnique({
+            where: { id: origin.runId },
+            select: {
+                accountId: true, state: true, revision: true,
+                replyHandoffId: true, replyHandoffState: true, replyHandoffTargetMachineId: true,
+            },
+        });
+        if (!run || run.state !== 'succeeded' || run.replyHandoffState !== 'ready'
+            || run.replyHandoffId !== origin.handoffId || run.revision !== origin.revision
+            || run.replyHandoffTargetMachineId !== row.enrolledMachineId) throw new ManagedMachineError('admission_unavailable');
+        actorAccountId = run.accountId;
     } else if (target.origin.kind === 'finite-command') {
         const supplied = input.actionOrigin;
         const binding = supplied ? await auth.verifyExternalActionExecutionAuthorization(supplied.token) : null;
         if (!binding || !sameManagedInput(binding, supplied?.binding)
             || binding.requestId !== target.origin.actionRequestId || binding.serverIdentityId !== row.homeId
-            || !Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, binding.actionId)
-            || binding.machineId !== target.enrolledMachineId || binding.target.kind !== 'machine'
-            || binding.target.machineId !== target.enrolledMachineId
+            || !isExternalActionManagedWakeRootV1(binding)
+            || binding.machineId !== target.enrolledMachineId
             || !await verifyCurrentExternalActionPrincipalInTx(tx, binding)) throw new ManagedMachineError('admission_unavailable');
         const admitted = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
             machineId: binding.machineId, actionId: binding.actionId });
@@ -386,79 +809,262 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
             || admitted.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = binding.accountId;
+        finiteActionId = binding.actionId;
     } else {
         // A finite Action needs its existing verified authority, never a request-body id.
         throw new ManagedMachineError('admission_unavailable');
     }
-    if (await resolveEffectiveMachineRoleInTx(tx, { actorAccountId, machineId: row.controllerMachineId }) !== 'manage'
+    if (!hasManagedWakeAuthority(await resolveManagedMachineRoleInTx(tx, row, actorAccountId), row.wakeOnAcceptedMessage, target.origin.kind, finiteActionId)
         || !await resolveEffectiveMachineRoleInTx(tx, { actorAccountId, machineId: target.enrolledMachineId })) throw new ManagedMachineError('permission_denied');
-    const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId } });
+    const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId }, select: { revokedAt: true, replacedByMachineId: true } });
     if (classifyMachineAvailabilityState(guest) !== 'available') throw new ManagedMachineError('enrollment_retired');
 }
 
 export async function readPendingManagedWakeTargetInTx(tx: Tx, sessionId: string): Promise<ManagedWakeTargetV1 | undefined> {
-    const session = await tx.session.findUnique({ where: { id: sessionId }, select: {
-        id: true, accountId: true, lastActiveAt: true, pendingActivationStatus: true,
-        pendingActivationRequestId: true, pendingActivationRequestedAt: true, pendingActivationManagedTarget: true,
-    } });
-    if (!session || session.pendingActivationStatus !== 'waiting') return undefined;
-    const stored = createStoredReadSchema(ManagedWakeTargetV1Schema).safeParse(session.pendingActivationManagedTarget);
-    if (!stored.success || stored.data.origin.kind !== 'session-input'
-        || stored.data.origin.session.sessionId !== session.id
-        || stored.data.origin.session.homeId !== stored.data.homeId
-        || stored.data.origin.pendingRequestId !== session.pendingActivationRequestId
-        || stored.data.origin.requestedAt !== session.pendingActivationRequestedAt?.getTime()
-        || !session.pendingActivationRequestedAt) return undefined;
-    const row = await tx.managedMachine.findUnique({ where: { id: stored.data.managedId } });
-    if (!row) return undefined;
-    const current = await resolveManagedWakeTargetInTx(tx, { actorAccountId: session.accountId,
-        machineId: stored.data.enrolledMachineId, origin: stored.data.origin });
-    if (!current || current.managedId !== stored.data.managedId || current.homeId !== stored.data.homeId
-        || current.enrolledMachineId !== stored.data.enrolledMachineId) return undefined;
-    try { await assertManagedWakeOriginCurrentInTx(tx, { row, target: current }); }
-    catch (error) { if (error instanceof ManagedMachineError) return undefined; throw error; }
-    return current;
+    const sessions = await readManagedWakeSessionsInTx(tx, [sessionId]);
+    return (await readPendingManagedWakeTargetsInTx(tx, sessions)).get(sessionId);
 }
 
-/** Reconnect reads existing activation/assignment custody, not a second queue or copied Session content. */
-export async function readManagedWakeTargets(input: Readonly<{ actorAccountId: string; request: ManagedWakeTargetsReadRequestV1 }>) {
-    const request = ManagedWakeTargetsReadRequestV1Schema.parse(input.request);
-    return inTx(async tx => {
-        await requireManagedControllerInTx(tx, { ...request, custodianAccountId: input.actorAccountId });
-        const managedRows = await tx.managedMachine.findMany({ where: { homeId: request.homeId,
-            controllerMachineId: request.controller.machineId, controllerInstallationId: request.controller.installationId,
-            custodianAccountId: input.actorAccountId, enrolledMachineId: { not: null }, archivedAt: null,
-            creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true } });
-        const machineIds = managedRows.flatMap(row => row.enrolledMachineId ? [row.enrolledMachineId] : []);
-        const targets: ManagedWakeTargetV1[] = [];
-        const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
+/** Reconnect reads existing activation/assignment custody, never a second queue. */
+export async function readManagedWakeTargets(input: Readonly<{
+    actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
+}>) {
+    return inReadSnapshot(async tx => {
+        await requireManagedControllerInTx(tx, { ...input.request, custodianAccountId: input.actorAccountId });
+        return readAdmittedManagedWakeTargetsInTx(tx, input);
+    });
+}
+
+/** Consumes the installed controller's admission in this transaction. */
+export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
+}>) {
+    const { request } = input;
+    const readRows = (ids?: readonly string[]) => tx.managedMachine.findMany({ where: { homeId: request.homeId,
+        ...(ids ? { id: { in: [...ids] } } : {}),
+        OR: [{ controllerMachineId: request.controller.machineId, controllerInstallationId: request.controller.installationId },
+            { controllerMachineId: null }],
+        custodianAccountId: input.actorAccountId, enrolledMachineId: { not: null }, archivedAt: null,
+        creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true },
+        include: { enrolledMachine: { select: { active: true, lastActiveAt: true } } } });
+    // Reserve the Home, controller, custody, policy predicates and pagination binds.
+    const managedRows = input.managedIds
+        ? (await Promise.all(portableQueryChunks({ values: input.managedIds, bindingsPerValue: 1, fixedBindings: 10 }).map(readRows))).flat()
+        : await readRows();
+    const settledWakeRevisions = new Map<string, number>();
+    const candidateIds = new Set(managedRows.flatMap(row => {
+        const projected = projectManagedMachine(row);
+        if (!row.enrolledMachineId || !projected.submittedNativeEffect
+            && !resolveManagedMachineRuntimeV1(projected, row.enrolledMachineId,
+                row.enrolledMachine !== null && isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })).inspectionRequired) {
+            return [];
+        }
+        const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
+        // The settled native wake covers the inputs already queued for its
+        // prior intent revision while the enrolled daemon reconnects.
+        if (admission?.kind === 'policy' && admission.wakeSettled
+            && admission.request.purpose.kind === 'accepted-input-start'
+            && row.intentRevision === admission.request.expectedIntentRevision + 1
+            && !projected.submittedNativeEffect && resolveManagedMachineRuntimeV1(projected, null).ready
+            && admission.request.purpose.target.enrolledMachineId === row.enrolledMachineId
+            && sameManagedInput(admission.request.controller, request.controller)
+            && sameManagedInput(admission.request.purpose.target.controller, projected.controller)) {
+            settledWakeRevisions.set(row.id, admission.request.purpose.target.expectedIntentRevision);
+        }
+        return [row.id];
+    }));
+    const machineIds = new Set(managedRows.flatMap(row => row.enrolledMachineId ? [row.enrolledMachineId] : []));
+    const targets: ManagedWakeTargetV1[] = [];
+    const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
+    // Accepted origins retain their original controller. Select by immutable
+    // managed identity; the current row remains the controller-custody authority.
+    const waitingSessionIds: string[] = [];
+    for (const ids of portableQueryChunks({ values: managedRows.map(row => row.id),
+        bindingsPerValue: settledWakeRevisions.size === 0 ? 2 : 4, fixedBindings: 4 })) {
         const sessions = await tx.session.findMany({ where: { pendingActivationStatus: 'waiting',
-            pendingActivationRequestId: { not: null }, accountId: { in: originAccountIds } }, select: { id: true } });
-        for (const session of sessions) {
-            const current = await readPendingManagedWakeTargetInTx(tx, session.id);
+            pendingActivationRequestId: { not: null },
+            AND: [{ pendingActivationManagedTarget: jsonPathEquals(['homeId'], request.homeId) }],
+            OR: ids.map(id => {
+                const pendingActivationManagedTarget = jsonPathEquals(['managedId'], id);
+                const settledRevision = settledWakeRevisions.get(id);
+                return settledRevision === undefined ? { pendingActivationManagedTarget } : { pendingActivationManagedTarget,
+                    NOT: { pendingActivationManagedTarget: jsonPathEquals(['expectedIntentRevision'], settledRevision) } };
+            }),
+        }, select: { id: true } });
+        for (const session of sessions) waitingSessionIds.push(session.id);
+    }
+    if (waitingSessionIds.length > 0) {
+        const wakeSessions = await readManagedWakeSessionsInTx(tx, waitingSessionIds);
+        const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions);
+        for (const sessionId of waitingSessionIds) {
+            const current = currentTargets.get(sessionId);
             if (current && current.homeId === request.homeId
-                && current.controller.machineId === request.controller.machineId
-                && current.controller.installationId === request.controller.installationId) {
+                && (!current.controller || current.controller.machineId === request.controller.machineId
+                    && current.controller.installationId === request.controller.installationId)) {
                 targets.push(current);
             }
         }
-        for (const run of await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds: originAccountIds })) {
-            if (!run.originSessionId) continue;
-            const target = await resolveSessionContextWakeTargetInTx(tx, { accountId: run.accountId,
-                sessionId: run.originSessionId, runId: run.id, revision: run.revision });
-            if (target && target.homeId === request.homeId
-                && target.controller.machineId === request.controller.machineId
-                && target.controller.installationId === request.controller.installationId) targets.push(target);
+    }
+    const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
+        ? [[row.enrolledMachineId, row.id] as const] : []));
+    const contextInputs = await readManagedContextWakeInputsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds);
+    const readAssignedRuns = (accountIds: readonly string[], guestIds: readonly string[]) => tx.automationRun.findMany({
+        where: { accountId: { in: [...accountIds] }, state: 'queued', claimedByMachineId: null,
+            assignments: { some: { machineId: { in: [...guestIds] } } } },
+        select: { id: true, accountId: true, revision: true, assignments: { select: { machineId: true } } } });
+    const runs = new Map<string, Awaited<ReturnType<typeof readAssignedRuns>>[number]>();
+    // Reserve room for both IN sets, plus queued state and Prisma's offset.
+    for (const guestIds of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 2, fixedBindings: 2 })) {
+        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
+            fixedBindings: guestIds.length + 2 })) {
+            for (const run of await readAssignedRuns(accountIds, guestIds)) runs.set(run.id, run);
         }
-        const runs = await tx.automationRun.findMany({ where: { accountId: { in: originAccountIds },
-            state: 'queued', claimedByMachineId: null, assignments: { some: { machineId: { in: machineIds } } } },
-            select: { id: true, accountId: true, revision: true, assignments: { select: { machineId: true } } } });
-        for (const run of runs) for (const assignment of run.assignments) {
-            if (!machineIds.includes(assignment.machineId)) continue;
-            const target = await resolveManagedWakeTargetInTx(tx, { actorAccountId: run.accountId, machineId: assignment.machineId,
-                origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId: assignment.machineId } } });
-            if (target) targets.push(target);
+    }
+    const assignments: ManagedWakeTargetInput[] = [];
+    for (const run of runs.values()) for (const { machineId } of run.assignments) {
+        if (!machineIds.has(machineId)) continue;
+        assignments.push({ actorAccountId: run.accountId, machineId,
+            origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } } });
+    }
+    const webhookInputs: ManagedWakeTargetInput[] = [];
+    const replyHandoffInputs: ManagedWakeTargetInput[] = [];
+    for (const guestIds of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
+        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
+            fixedBindings: guestIds.length + 3 })) {
+            const queuedDeliveries = await tx.pluginWebhookDelivery.findMany({
+                where: { accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: { in: [...guestIds] } },
+                select: { id: true, accountId: true, endpointId: true, targetMachineId: true },
+            });
+            for (const delivery of queuedDeliveries) {
+                if (!delivery.targetMachineId) continue;
+                webhookInputs.push({
+                    actorAccountId: delivery.accountId,
+                    machineId: delivery.targetMachineId,
+                    requireAcceptedInputWake: true,
+                    origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: delivery.endpointId },
+                });
+            }
+            const readyHandoffs = await tx.automationRun.findMany({
+                where: {
+                    accountId: { in: [...accountIds] },
+                    state: 'succeeded',
+                    causeKind: 'conversation',
+                    replyHandoffState: 'ready',
+                    replyHandoffId: { not: null },
+                    replyHandoffTargetMachineId: { in: [...guestIds] },
+                },
+                select: { id: true, accountId: true, revision: true, replyHandoffId: true, replyHandoffTargetMachineId: true },
+            });
+            for (const handoff of readyHandoffs) {
+                if (!handoff.replyHandoffId || !handoff.replyHandoffTargetMachineId) continue;
+                replyHandoffInputs.push({
+                    actorAccountId: handoff.accountId,
+                    machineId: handoff.replyHandoffTargetMachineId,
+                    requireAcceptedInputWake: true,
+                    origin: {
+                        kind: 'reply-handoff',
+                        runId: handoff.id,
+                        handoffId: handoff.replyHandoffId,
+                        revision: handoff.revision,
+                    },
+                });
+            }
         }
-        return { targets };
-    });
+    }
+    // Resolve all four origin families through one batched wake-binding read.
+    const allOriginInputs = [...contextInputs, ...assignments, ...webhookInputs, ...replyHandoffInputs];
+    const allOriginBindings = allOriginInputs.length > 0 ? await readManagedWakeTargetBindingsInTx(tx, allOriginInputs) : [];
+    const contextCount = contextInputs.length;
+    const assignedTargets: ManagedWakeTargetV1[] = [];
+    for (let index = 0; index < allOriginInputs.length; index++) {
+        const target = projectManagedWakeTarget(allOriginInputs[index]!, allOriginBindings[index]);
+        if (!target) continue;
+        if (index < contextCount) {
+            if (target.homeId === request.homeId
+                && (!target.controller || target.controller.machineId === request.controller.machineId
+                    && target.controller.installationId === request.controller.installationId)) {
+                targets.push(target);
+            }
+        } else {
+            assignedTargets.push(target);
+        }
+    }
+    const presetAcquisitionCandidates: ManagedPresetAcquisitionWakeV1[] = [];
+    if (!input.managedIds) {
+        const now = new Date();
+        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+            const queuedPresetRuns = await tx.automationRun.findMany({
+                where: {
+                    accountId: { in: [...accountIds] },
+                    state: 'queued',
+                    claimedByMachineId: null,
+                    assignments: { none: {} },
+                    automationId: { not: null },
+                    automation: { is: { enabled: true, deletedAt: null } },
+                },
+                select: {
+                    id: true,
+                    accountId: true,
+                    revision: true,
+                    admittedPresetPlacement: true,
+                    automation: { select: { templateCiphertext: true } },
+                },
+            });
+            for (const run of queuedPresetRuns) {
+                const placement = readAutomationRunPresetPlacement(run);
+                if (!placement || placement.homeId !== request.homeId
+                    || placement.controllerMachineId !== request.controller.machineId
+                    || (placement.controllerInstallationId !== undefined
+                        && placement.controllerInstallationId !== request.controller.installationId)) continue;
+                presetAcquisitionCandidates.push({
+                    homeId: request.homeId,
+                    presetId: placement.presetId,
+                    runId: run.id,
+                    runAccountId: run.accountId,
+                    revision: run.revision,
+                    controller: request.controller,
+                    reason: 'admitted-work',
+                });
+            }
+            const deliveries = await tx.pluginWebhookDelivery.findMany({
+                where: {
+                    accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: null,
+                    metadataDeleteAt: { gt: now },
+                    AND: [
+                        { executionTarget: jsonPathEquals(['homeId'], request.homeId) },
+                        { executionTarget: jsonPathEquals(['controllerMachineId'], request.controller.machineId) },
+                    ],
+                    endpoint: { enabled: true, revokedAt: null, releasedAt: null, route: { enabled: true, revokedAt: null } },
+                },
+                select: { id: true, accountId: true, endpointId: true, revision: true, executionTarget: true },
+            });
+            for (const delivery of deliveries) {
+                const target = ExecutionTargetV1Schema.safeParse(delivery.executionTarget);
+                if (!target.success || target.data.kind !== 'managedPreset') continue;
+                presetAcquisitionCandidates.push({
+                    homeId: request.homeId, presetId: target.data.presetId,
+                    requestId: delivery.id, accountId: delivery.accountId, revision: delivery.revision,
+                    origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: delivery.endpointId },
+                    controller: request.controller, reason: 'admitted-work',
+                });
+            }
+        }
+    }
+    const candidateAccountId = (candidate: ManagedPresetAcquisitionWakeV1) =>
+        'runAccountId' in candidate ? candidate.runAccountId : candidate.accountId;
+    const candidateAccountIds = [...new Set(presetAcquisitionCandidates.map(candidateAccountId))];
+    const admissions = await resolveMachineTargetAdmissionsInTx(tx, candidateAccountIds.map(actorAccountId => ({
+        actorAccountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
+    })));
+    const allowed = new Set(admissions.flatMap(admission =>
+        admission.kind === 'admitted' && admission.installationId === request.controller.installationId ? [admission.actorAccountId] : []));
+    const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidateAccountId(candidate)))
+        .map(candidate => ManagedPresetAcquisitionWakeV1Schema.parse(candidate));
+    return {
+        targets: [
+            ...targets,
+            ...assignedTargets,
+        ].filter(target => candidateIds.has(target.managedId)),
+        ...(presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
+    };
 }

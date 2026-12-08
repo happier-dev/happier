@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -15,6 +16,7 @@ import {
   type DirectHomeQrLifecycleAdapters,
   type DirectHomeQrPairingStatus,
 } from './directHomeQrLifecycle.js';
+import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
 const NOW = 1_900_000_000_000;
 const DESCRIPTOR: HomeConnectionDescriptorV1 = {
@@ -38,7 +40,7 @@ function features(boundQrV2: unknown): FeaturesResponse {
 }
 
 function requested(overrides: Partial<Extract<DirectHomeQrPairingStatus, { state: 'requested' }>> = {}) {
-  const requesterPublicKey = new Uint8Array(32).fill(8);
+  const requesterPublicKey = new Uint8Array(1216).fill(8);
   return {
     state: 'requested' as const,
     pairId: 'pair-1',
@@ -62,6 +64,7 @@ function harness(input: Readonly<{
   status?: readonly DirectHomeQrPairingStatus[];
   qrAvailable?: boolean;
   nowValues?: readonly number[];
+  now?: DirectHomeQrLifecycleAdapters['now'];
   start?: DirectHomeQrLifecycleAdapters['start'];
   poll?: DirectHomeQrLifecycleAdapters['poll'];
   consume?: DirectHomeQrLifecycleAdapters['consume'];
@@ -77,7 +80,7 @@ function harness(input: Readonly<{
   const sleep = vi.fn<DirectHomeQrLifecycleAdapters['sleep']>(async () => undefined);
   const adapters: DirectHomeQrLifecycleAdapters = {
     randomBytes: () => new Uint8Array(32).fill(7),
-    now: () => nowValues.shift() ?? NOW,
+    now: input.now ?? (() => nowValues.shift() ?? NOW),
     start,
     poll,
     consume,
@@ -92,6 +95,61 @@ function harness(input: Readonly<{
 }
 
 describe('direct Home QR lifecycle', () => {
+  it.each(['start', 'poll', 'complete'] as const)('preserves a closed redirect refusal from %s without polling, cleanup mutation, or retry', async (phase) => {
+    const refusal = new CredentialRequestRedirectError(307);
+    let now = NOW;
+    const fail = async (): Promise<never> => { now = NOW + 60_001; throw refusal; };
+    const h = harness({ [phase]: fail, now: () => now });
+    const started = startDirectHomeQrLifecycle({ features: features(true), descriptor: DESCRIPTOR, adapters: h.adapters });
+    if (phase === 'start') {
+      await expect(started).rejects.toBe(refusal);
+      expect(h.poll).not.toHaveBeenCalled();
+    } else {
+      const result = await started;
+      if (result.kind !== 'started') throw new Error('Expected a started lifecycle');
+      await expect(result.completion).rejects.toBe(refusal);
+      expect(h.poll).toHaveBeenCalledOnce();
+      if (phase === 'complete') expect(h.complete).toHaveBeenCalledOnce();
+    }
+    expect(h.sleep).not.toHaveBeenCalled();
+    expect(h.consume).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalledOnce();
+  });
+
+  it('preserves cancellation redirect refusal and closes the active transport without retrying', async () => {
+    const refusal = new CredentialRequestRedirectError(307);
+    const h = harness({
+      poll: async ({ signal }) => await new Promise<never>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      }),
+      consume: async () => { throw refusal; },
+    });
+    const result = await startDirectHomeQrLifecycle({ features: features(true), descriptor: DESCRIPTOR, adapters: h.adapters });
+    if (result.kind !== 'started') throw new Error('Expected a started lifecycle');
+    const completionRefusal = expect(result.completion).rejects.toBe(refusal);
+    await expect(result.cancel()).rejects.toBe(refusal);
+    await completionRefusal;
+    expect(h.poll).toHaveBeenCalledOnce();
+    expect(h.consume).toHaveBeenCalledOnce();
+    expect(h.sleep).not.toHaveBeenCalled();
+    expect(h.complete).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a redirect refusal during expired-start cleanup and still closes its transport', async () => {
+    const refusal = new CredentialRequestRedirectError(307);
+    const h = harness({
+      start: async () => ({ ok: true, pairId: 'pair-1', expiresAt: new Date(NOW).toISOString() }),
+      consume: async () => { throw refusal; },
+    });
+    await expect(startDirectHomeQrLifecycle({
+      features: features(true), descriptor: DESCRIPTOR, adapters: h.adapters,
+    })).rejects.toBe(refusal);
+    expect(h.consume).toHaveBeenCalledOnce();
+    expect(h.close).toHaveBeenCalledOnce();
+    expect(h.poll).not.toHaveBeenCalled();
+  });
+
   it('returns cancelled without starting pairing when the caller already aborted', async () => {
     const controller = new AbortController();
     controller.abort();
@@ -313,7 +371,7 @@ describe('direct Home QR lifecycle', () => {
 
   it.each([
     ['malformed status', { ...requested(), extra: true }],
-    ['noncanonical requester key', requested({ requestedPublicKey: encodeBase64(new Uint8Array(32).fill(8)).replace(/={1,2}$/u, '') })],
+    ['noncanonical requester key', requested({ requestedPublicKey: encodeBase64(new Uint8Array(1216).fill(8)).replace(/={1,2}$/u, '') })],
     ['wrong pair', requested({ pairId: 'pair-other' })],
     ['wrong Home', requested({ homeServerIdentityId: 'srv_other' })],
     ['wrong expiry', requested({ expiresAt: new Date(NOW + 59_999).toISOString() })],
@@ -329,7 +387,7 @@ describe('direct Home QR lifecycle', () => {
 });
 
 describe('runDirectHomeQrCompletion (approver completion for a requester-displayed QR)', () => {
-  const requesterPublicKey = new Uint8Array(32).fill(8);
+  const requesterPublicKey = new Uint8Array(1216).fill(8);
   function approverRun(h: ReturnType<typeof harness>) {
     return runDirectHomeQrCompletion({
       direction: 'requester_displays',
@@ -338,7 +396,7 @@ describe('runDirectHomeQrCompletion (approver completion for a requester-display
       qrSecret: new Uint8Array(32).fill(7),
       issuedAtMs: NOW,
       expiresAtMs: NOW + 60_000,
-      expectedRequesterPublicKey: requesterPublicKey,
+      expectedRequesterKeyCommitment: new Uint8Array(createHash('sha256').update(requesterPublicKey).digest()),
       adapters: h.adapters,
       signal: new AbortController().signal,
     });
@@ -364,6 +422,27 @@ describe('runDirectHomeQrCompletion (approver completion for a requester-display
       context: expect.objectContaining({ direction: 'requester_displays', pairId: 'pair-1' }),
       requesterPublicKey,
     }));
+  });
+
+  it('reports a requester-displayed code that was completed before this approval as used', async () => {
+    const h = harness({ status: [requesterDisplayed()], complete: async () => 'already_completed' });
+
+    await expect(approverRun(h).completion).resolves.toEqual({ kind: 'already_completed', requestedDeviceLabel: 'Phone' });
+    expect(h.consume).not.toHaveBeenCalled();
+  });
+
+  it('adopts the prior completion when this approval lost the Home response', async () => {
+    let attempts = 0;
+    const h = harness({
+      status: [requesterDisplayed(), requesterDisplayed()],
+      complete: async () => {
+        if (attempts++ === 0) throw new DirectHomeQrCompletionError('retryable');
+        return 'already_completed';
+      },
+    });
+
+    await expect(approverRun(h).completion).resolves.toEqual({ kind: 'completed', requestedDeviceLabel: 'Phone' });
+    expect(h.complete).toHaveBeenCalledTimes(2);
   });
 
   it('rejects the pairing row when the requester proof does not verify', async () => {

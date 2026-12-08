@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 export type EnsureAccountReadyForConnectPage = Pick<Page, 'getByTestId' | 'getByRole' | 'waitForTimeout'>;
 
 const READY_TEST_IDS = [
+  'home-hub',
   'session-getting-started-kind-connect_machine',
   'session-getting-started-kind-start_daemon',
   'session-getting-started-kind-create_session',
@@ -22,6 +23,7 @@ const READY_PRESENCE_ONLY_TEST_IDS = [
 ] as const;
 
 const AUTHENTICATED_READY_TEST_IDS = [
+  'home-hub',
   'session-getting-started-kind-connect_machine',
   'session-getting-started-kind-start_daemon',
   'session-getting-started-kind-create_session',
@@ -73,7 +75,7 @@ async function countReadySignals(page: EnsureAccountReadyForConnectPage): Promis
     total += await countVisible(page.getByTestId(testId));
   }
   for (const name of READY_ROLE_BUTTON_NAMES) {
-    total += await countVisible(page.getByRole('button', { name }));
+    total += await countVisible(page.getByRole('button', { name, exact: true }));
   }
   return total;
 }

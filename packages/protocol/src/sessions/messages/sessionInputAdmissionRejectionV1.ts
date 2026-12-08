@@ -1,5 +1,24 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import type { SessionAccessErrorCodeV1 } from '../access/sessionAccessOperationsV1.js';
+
+export const SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE = 'session_model_transition_apply_failed';
+export const SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE = 'session_input_permission_ceiling_rejected';
+
+const PRE_DISPATCH_INPUT_REJECTION_CODES = [
+  'model_not_granted',
+  'permission_mode_not_granted',
+  SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE,
+  SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE,
+  'attachment_unavailable',
+  'team_credential_binding_not_current',
+  'session_team_credential_binding_rejected',
+] as const;
+export type PreDispatchInputRejectionCodeV1 = (typeof PRE_DISPATCH_INPUT_REJECTION_CODES)[number];
+
+export function isPreDispatchInputRejectionCodeV1(code: unknown): code is PreDispatchInputRejectionCodeV1 {
+  return PRE_DISPATCH_INPUT_REJECTION_CODES.some(candidate => candidate === code);
+}
 
 /**
  * Dependency-light owner for rejection codes shared by Session input and
@@ -8,19 +27,20 @@ import { z } from 'zod/mini';
  */
 export const SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 = [
   'session_input_invalid',
-  'model_not_granted',
-  'permission_mode_not_granted',
+  ...PRE_DISPATCH_INPUT_REJECTION_CODES,
   'session_input_archived',
   'session_input_unauthorized',
+  'session_access_forbidden' satisfies SessionAccessErrorCodeV1,
   'session_input_target_unavailable',
+  'session_input_machine_binding_unavailable',
   'session_input_muted',
+  'session_input_recovery_stale',
   'session_input_storage_unavailable',
   'session_input_target_update_required',
   'session_input_cancelled',
   'session_input_untrusted_assertion',
   'session_input_idempotency_conflict',
   'session_input_source_authority_mismatch',
-  'session_input_permission_ceiling_rejected',
   'session_input_encryption_mode_mismatch',
 ] as const;
 

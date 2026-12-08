@@ -1,22 +1,36 @@
+import { setupSlackNotificationDestination, sendSlackNotification } from './slackActions.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+  ConversationProviderConnectionsInvalidatedV1Schema,
   ConversationProvidersContributionProtocolV1,
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 import { slackConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
-  setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackMessage,
+  setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackMessage, fetchSlackAttachments, updateSlackSessionStatus,
   SLACK_SETUP_INPUT_PROTOCOL_SCHEMA,
 } from './slackActions.js';
 import { createSlackSocketSupervisor } from './slackSocketSupervisor.js';
 import {
+  SLACK_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA, SLACK_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
+  SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA, SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
+  SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS, setupSlackAutomationMessageSource, admitSlackAutomationEvent,
+} from './automationEvents.js';
+import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput } from './slackWebhook.js';
+import {
   SLACK_PLUGIN_ID, SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, SLACK_CHANNEL_ACTION_IDS,
   SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
   SLACK_SOCKET_BACKGROUND_SERVICE_ID, SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID,
+  SLACK_EVENTS_OBSERVE_ACTION_ID, SLACK_EVENTS_WEBHOOK_ACTION_ID, SLACK_EVENTS_WEBHOOK_ID, SLACK_EVENTS_WEBHOOK_VERIFIER,
+  SLACK_AUTOMATION_MESSAGE_EVENT_ID, SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID,
+  SLACK_AUTOMATION_MESSAGE_ADMIT_ACTION_ID, SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
 } from './slackPluginConstants.js';
 
 const protocol = ConversationProvidersContributionProtocolV1;
@@ -39,11 +53,11 @@ function createSlackPlugin() {
   return definePlugin({
     id: SLACK_PLUGIN_ID, version: '0.0.0', displayName: 'Slack Channels',
     description: 'Connects Slack conversations to Happier Channels.',
-    engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-    entrypoints: { daemon: './.happier-plugin/daemon.js' },
+    entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    activation: { events: [], configuration: { accountCollections: [{ pluginId: 'happier.channels', collectionId: 'channel-state' }] } },
     hostAccess: { required: [
       { id: 'slack-web-api', capability: 'network', reason: 'Verify Slack identities and conversations and send messages through the Web API.',
-        scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://slack.com' }], methods: ['GET', 'POST'] } },
+        scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://slack.com' }, { kind: 'httpsHostSuffix', hostSuffix: 'slack.com' }], methods: ['GET', 'POST'] } },
       { id: 'slack-socket-mode', capability: 'network.client', reason: 'Receive Slack conversation events over authenticated outbound Socket Mode.',
         scope: { targets: [{ kind: 'httpsHostSuffix', hostSuffix: 'slack.com' }], transports: ['websocket'] } },
       { id: SLACK_CREDENTIAL_PURPOSE, capability: 'connectedAccounts', reason: 'Use only the exact selected Slack bot and app tokens.',
@@ -52,8 +66,14 @@ function createSlackPlugin() {
     connectedAccountDescriptors: {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
-          title: 'Slack bot', description: 'Bot and app-level credentials for one Slack workspace using Socket Mode.',
+          title: 'Slack bot', description: 'Credentials for a Slack bot using Socket Mode or the Events API.',
           authentication: { defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual',
+            setup: {
+              url: 'https://api.slack.com/apps',
+              checklist: ['Create or select your [Slack app], add the bot scopes and event subscriptions you need, and install it to your workspace.', 'Copy its Bot User OAuth Token from OAuth & Permissions.', 'Enable Socket Mode and generate an app-level token with connections:write for the same app, then paste both tokens here.'],
+              createKeyTitle: 'Open Slack apps',
+            },
+            credentialOrigin: 'authentication',
             title: 'Bot and app tokens', outcomeReconciliation: 'none',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             fields: [
@@ -62,13 +82,70 @@ function createSlackPlugin() {
               { id: 'appToken', title: 'App-level token', description: 'Generate an xapp- token with connections:write and enable Socket Mode for the same app.',
                 schema: { type: 'string', minLength: 1 }, secret: true },
             ],
+          }, {
+            id: 'events-api-bot-token', kind: 'manual', title: 'Events API bot token', outcomeReconciliation: 'none',
+            credentialOrigin: 'authentication',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            fields: [{ id: 'botToken', title: 'Bot token', description: 'The bot token for the Slack app installed in this workspace.',
+              schema: { type: 'string', minLength: 1 }, secret: true }],
           }] },
         }, runtime: slackConnectedAccountRuntime,
       },
     },
+    notificationChannels: { alerts: { declaration: { title: 'Slack', kind: 'plugin', metadata: { destinationSetup: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendSlackNotification } },
+    webhooks: {
+      [SLACK_EVENTS_WEBHOOK_ID]: {
+        title: 'Slack Events API', verifier: { kind: SLACK_EVENTS_WEBHOOK_VERIFIER, routing: 'providerInstallation' },
+        handlerAction: { localId: SLACK_EVENTS_WEBHOOK_ACTION_ID },
+      },
+    },
     actions: {
+      [SLACK_EVENTS_WEBHOOK_ACTION_ID]: {
+        title: 'Receive a verified Slack event', execution: { target: 'daemon' }, surfaces: ['plugin'],
+        inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+        run: receiveSlackWebhook,
+      },
+      [SLACK_EVENTS_OBSERVE_ACTION_ID]: {
+        title: 'Admit a Slack Events API observation', execution: { target: 'daemon' }, surfaces: ['plugin'],
+        inputSchema: slackWebhookObservationInput, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+        hostAccess: webAccess, connectedAccountPurposeBindings: [{ path: 'connection.credentialRef', purpose: SLACK_CREDENTIAL_PURPOSE }],
+        run: observeSlackWebhook,
+      },
+      [SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
+        title: 'Watch a Slack conversation for Workflows', surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
+        dangerLevel: 'safe',
+        readOnly: true,
+        inputSchema: SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
+        resultSchema: SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA, inputHints: SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS,
+        hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: setupSlackAutomationMessageSource,
+      },
+      [SLACK_AUTOMATION_MESSAGE_ADMIT_ACTION_ID]: {
+        title: 'Admit Slack Workflow Event', surfaces: roles.automationEventAdmit.declaration.surfaces,
+        dangerLevel: roles.automationEventAdmit.declaration.dangerLevel,
+        inputSchema: roles.automationEventAdmit.declaration.input.schema.jsonSchema,
+        resultSchema: roles.automationEventAdmit.declaration.resultSchema.jsonSchema, run: admitSlackAutomationEvent,
+      },
+      [SLACK_CHANNEL_ACTION_IDS.notificationSetup]: {
+        title: 'Choose Slack notification destination',
+        surfaces: roles.notificationDestinationSetup.declaration.surfaces,
+        dangerLevel: roles.notificationDestinationSetup.declaration.dangerLevel,
+        inputSchema: roles.notificationDestinationSetup.declaration.input.schema.jsonSchema,
+        resultSchema: roles.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
+        // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
+        inputHints: { description: 'Find the Slack channel or person Happier sends notifications to.', submitLabel: 'Search',
+          fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+            { path: 'query', title: 'Channel or person', description: 'A channel the app is in, or a person.', placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+        hostAccess: webAccess,
+        run: setupSlackNotificationDestination,
+      },
+      [SLACK_CHANNEL_ACTION_IDS.attachmentFetch]: {
+        title: 'Fetch Slack attachments', description: 'Download referenced Slack files for Session materialization.',
+        surfaces: roles.attachmentFetch.declaration.surfaces, dangerLevel: roles.attachmentFetch.declaration.dangerLevel,
+        inputSchema: roles.attachmentFetch.declaration.input.schema.jsonSchema, resultSchema: roles.attachmentFetch.declaration.resultSchema.jsonSchema,
+        hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: fetchSlackAttachments,
+      },
       [SLACK_CHANNEL_ACTION_IDS.setup]: {
-        title: 'Set up Slack Channels', description: 'Verify the selected Slack bot and Socket Mode app before creating a connection.',
+        title: 'Set up Slack Channels', description: 'Verify the selected Slack bot for Socket Mode or the Events API.',
         surfaces: roles.setup.declaration.surfaces, dangerLevel: roles.setup.declaration.dangerLevel,
         inputSchema: SLACK_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema, resultSchema: roles.setup.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings,
@@ -78,7 +155,7 @@ function createSlackPlugin() {
         run: setupSlackChannels,
       },
       [SLACK_CHANNEL_ACTION_IDS.connectionTest]: {
-        title: 'Test Slack connection', description: 'Verify current bot identity and Socket Mode app correspondence.',
+        title: 'Test Slack connection', description: 'Verify the current Slack bot and its configured transport.',
         surfaces: roles.connectionTest.declaration.surfaces, dangerLevel: roles.connectionTest.declaration.dangerLevel,
         inputSchema: roles.connectionTest.declaration.input.schema.jsonSchema, resultSchema: roles.connectionTest.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings, run: testSlackConnection,
@@ -101,11 +178,11 @@ function createSlackPlugin() {
         inputSchema: roles.messageDeliver.declaration.input.schema.jsonSchema, resultSchema: roles.messageDeliver.declaration.resultSchema.jsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: deliverSlackMessage,
       },
-      [SLACK_CHANNEL_ACTION_IDS.connectionStop]: {
-        title: 'Stop Slack Socket Mode', description: 'Stop the exact selected Slack observer through its current supervisor.',
-        surfaces: roles.connectionStop.declaration.surfaces, dangerLevel: roles.connectionStop.declaration.dangerLevel,
-        inputSchema: roles.connectionStop.declaration.input.schema.jsonSchema, resultSchema: roles.connectionStop.declaration.resultSchema.jsonSchema,
-        run: (input, context) => current().stop(input, context),
+      [SLACK_CHANNEL_ACTION_IDS.sessionStatus]: {
+        title: 'Update Slack Session status', description: 'Post or edit a content-free Session work status in its exact Slack conversation.',
+        surfaces: roles.sessionStatus.declaration.surfaces, dangerLevel: roles.sessionStatus.declaration.dangerLevel,
+        inputSchema: roles.sessionStatus.declaration.input.schema.jsonSchema, resultSchema: roles.sessionStatus.declaration.resultSchema.jsonSchema,
+        hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: updateSlackSessionStatus,
       },
       [SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID]: {
         title: 'Run Slack Socket Mode worker', description: 'Run one observer attempt with the exact Connected Account binding.',
@@ -114,14 +191,40 @@ function createSlackPlugin() {
       },
     },
     events: {
-      'connections-invalidated-v1': { declaration: { kind: 'subscription', target: { kind: 'plugin',
-        event: { pluginId: 'happier.channels', localId: 'connections-invalidated-v1' } } }, handler: () => supervisor?.invalidateConnections() },
+      [SLACK_AUTOMATION_MESSAGE_EVENT_ID]: { declaration: {
+        kind: 'event', title: 'Slack conversation message',
+        description: 'A Slack conversation message observed through the selected Channels Socket Mode connection.',
+        payloadSchema: SLACK_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
+        automation: { v: 1, eligible: true, source: {
+          sourceContractVersion: SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
+          supportedObservationTransports: ['socket'], sourceConfigSchema: SLACK_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
+          setupActionRef: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID },
+        } },
+      } },
+      [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
+        declaration: { kind: 'subscription', target: { kind: 'plugin', event: {
+          pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+        } } },
+        handler: payload => {
+          const parsed = ConversationProviderConnectionsInvalidatedV1Schema.safeParse(payload);
+          if (!parsed.success) return;
+          const target = parsed.data.connection;
+          if (target === undefined || target.providerPluginId === SLACK_PLUGIN_ID) supervisor?.invalidateConnections(target?.connectionId);
+        },
+      },
     },
+    // Machine roles (P03-MACHINE-ROLES §4.4): the Socket Mode supervisor is part of Work intake.
+    machineRoles: { intake: { title: 'Slack Channels', description: 'Slack Socket Mode ingress on this Machine.', partOf: 'intake',
+      backgroundServices: [SLACK_SOCKET_BACKGROUND_SERVICE_ID] } },
     backgroundServices: [{ declaration: { id: SLACK_SOCKET_BACKGROUND_SERVICE_ID, title: 'Slack Socket Mode supervisor' }, runner: context => current().run(context) }],
     contributesTo: { 'happier.channels': { providers: { [SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID]: protocol.contribute({ descriptor: { v: 1, displayName: 'Slack' }, operations: {
-      setup: roles.setup.bind(SLACK_CHANNEL_ACTION_IDS.setup), connectionTest: roles.connectionTest.bind(SLACK_CHANNEL_ACTION_IDS.connectionTest),
+      setup: roles.setup.bind(SLACK_CHANNEL_ACTION_IDS.setup), notificationDestinationSetup: roles.notificationDestinationSetup.bind(SLACK_CHANNEL_ACTION_IDS.notificationSetup),
+      connectionTest: roles.connectionTest.bind(SLACK_CHANNEL_ACTION_IDS.connectionTest),
       endpointResolve: roles.endpointResolve.bind(SLACK_CHANNEL_ACTION_IDS.endpointResolve), principalResolve: roles.principalResolve.bind(SLACK_CHANNEL_ACTION_IDS.principalResolve),
-      messageDeliver: roles.messageDeliver.bind(SLACK_CHANNEL_ACTION_IDS.messageDeliver), connectionStop: roles.connectionStop.bind(SLACK_CHANNEL_ACTION_IDS.connectionStop),
+      messageDeliver: roles.messageDeliver.bind(SLACK_CHANNEL_ACTION_IDS.messageDeliver),
+      sessionStatus: roles.sessionStatus.bind(SLACK_CHANNEL_ACTION_IDS.sessionStatus),
+      attachmentFetch: roles.attachmentFetch.bind(SLACK_CHANNEL_ACTION_IDS.attachmentFetch),
+      automationEventAdmit: roles.automationEventAdmit.bind(SLACK_AUTOMATION_MESSAGE_ADMIT_ACTION_ID),
     } }) } } },
     setup() {
       if (supervisor) throw new Error('Slack Socket Mode supervisor is already active.');

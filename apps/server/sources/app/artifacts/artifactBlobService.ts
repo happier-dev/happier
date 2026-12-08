@@ -3,25 +3,27 @@ import * as privacyKit from 'privacy-kit';
 import { ArtifactBlobReferenceV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobWriteV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
-import { readSnapshotWithCurrentAdmission } from '@/storage/readSnapshotWithCurrentAdmission';
+import type { PrivateFileWrite } from '@/storage/privateFiles/privateFiles';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { deletePrivateFile } from '@/storage/blob/files';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
-import { storePrivateBinaryContent, openPrivateBinaryContent } from '@/storage/privateFiles/privateBinaryContent';
-import { readArtifactForCallerInTx, readmitArtifactContentInTx } from './artifactAccessService';
+import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
+import { projectPlainArtifactSharingResourceV1, readArtifactForCallerInTx } from './artifactAccessService';
 import { artifactBlobRejectedUploadPrefix, artifactBlobWritingUploadPrefix,
     writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx,
-    isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUpload, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
+    isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUploads, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { log } from '@/utils/logging/log';
 
 export { artifactBlobConversionUploadPrefix, artifactBlobWritingUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
 
 export type ArtifactBlobRow = Readonly<{ id: string; artifactId: string; storageKey: string; encryptionMode: string; storedSizeBytes: bigint }>;
 export type PreparedArtifactBlobWrite = Readonly<{
-    accountId: string; row: ArtifactBlobRow; bytes: Uint8Array; candidate: boolean;
+    accountId: string; row: ArtifactBlobRow; sizeBytes: number; contentSha256: string; candidate: boolean;
 }>;
-const rejectedUploadPrefix = artifactBlobRejectedUploadPrefix;
-export const artifactBlobRejectedUploadReuseKey = (artifactId: string) => `${rejectedUploadPrefix}${artifactId}`;
+export type ArtifactBlobWriteInput = Omit<ArtifactBlobWriteV1, 'content'> & Readonly<{ content?: PrivateBinaryContentInput }>;
+export const artifactBlobRejectedUploadReuseKey = (artifactId: string) => `${artifactBlobRejectedUploadPrefix}${artifactId}`;
 
 const blobPath = (accountId: string, artifactId: string, blobId: string) => ['storage', 'artifact', accountId, artifactId, 'blob', blobId, 'v1'];
 export const artifactBlobCandidateStorageKey = (artifactId: string, blobId: string, uploadId: string) =>
@@ -32,24 +34,40 @@ export async function openArtifactBlobBytes(accountId: string, row: ArtifactBlob
     return openPrivateBinaryContent(blobPath(accountId, row.artifactId, row.id), row);
 }
 
-/** Unique candidate paths prevent rejected/replayed uploads from overwriting retained bytes. */
-export async function prepareArtifactBlobWrite(input: Readonly<{ accountId: string; artifactId: string; blob: ArtifactBlobWriteV1 }>): Promise<PreparedArtifactBlobWrite | null> {
-    if (!input.blob.content) {
-        const row = await db.artifactBlob.findFirst({ where: { id: input.blob.blobId, artifactId: input.artifactId } });
-        return row ? { accountId: input.accountId, row, bytes: await openArtifactBlobBytes(input.accountId, row), candidate: false } : null;
-    }
-    const storageKey = artifactBlobCandidateStorageKey(input.artifactId, input.blob.blobId, randomUUID());
-    const stored = storePrivateBinaryContent(blobPath(input.accountId, input.artifactId, input.blob.blobId), input.blob.content);
+type ArtifactBlobCandidate = Readonly<{ prepared: PreparedArtifactBlobWrite; stored: PrivateFileWrite }>;
+
+/** Encode once so quota admission can use the stored size before private IO. */
+export function prepareArtifactBlobCandidate(input: Readonly<{
+    accountId: string; artifactId: string; blobId: string; content: PrivateBinaryContentInput;
+}>): ArtifactBlobCandidate {
+    const storageKey = artifactBlobCandidateStorageKey(input.artifactId, input.blobId, randomUUID());
+    const { stored, sizeBytes, contentSha256 } = preparePrivateBinaryContent(blobPath(input.accountId, input.artifactId, input.blobId), input.content);
     const prepared: PreparedArtifactBlobWrite = { accountId: input.accountId,
-        row: { id: input.blob.blobId, artifactId: input.artifactId, storageKey,
-        encryptionMode: input.blob.content.t === 'plain' ? 'plain' : 'e2ee', storedSizeBytes: BigInt(stored.byteLength) },
-        bytes: new Uint8Array(privacyKit.decodeBase64(input.blob.content.t === 'plain' ? input.blob.content.v : input.blob.content.c)), candidate: true };
+        row: { id: input.blobId, artifactId: input.artifactId, storageKey,
+        encryptionMode: input.content.t === 'plain' ? 'plain' : 'e2ee', storedSizeBytes: BigInt(stored.byteLength) },
+        sizeBytes, contentSha256, candidate: true };
+    return { prepared, stored };
+}
+
+/** Unique candidate paths prevent rejected/replayed uploads from overwriting retained bytes. */
+export async function storeArtifactBlobCandidate({ prepared, stored }: ArtifactBlobCandidate): Promise<PreparedArtifactBlobWrite> {
+    const { accountId, row } = prepared;
     // Capture every candidate before IO, not just conversion stages. The Account
     // fence orders admission against erasure even when another API replica owns it.
-    await writeAccountPrivateFileCandidate({ accountId: input.accountId, path: storageKey, bytes: stored,
-        writingReuseKey: `${artifactBlobWritingUploadPrefix}${input.artifactId}`,
-        rejectedReuseKey: artifactBlobRejectedUploadReuseKey(input.artifactId) });
+    await writeAccountPrivateFileCandidate({ accountId, path: row.storageKey, bytes: stored,
+        writingReuseKey: `${artifactBlobWritingUploadPrefix}${row.artifactId}`,
+        rejectedReuseKey: artifactBlobRejectedUploadReuseKey(row.artifactId) });
     return prepared;
+}
+
+export async function prepareArtifactBlobWrite(input: Readonly<{ accountId: string; artifactId: string; blob: ArtifactBlobWriteInput }>): Promise<PreparedArtifactBlobWrite | null> {
+    if (input.blob.content) {
+        return storeArtifactBlobCandidate(prepareArtifactBlobCandidate({ ...input, blobId: input.blob.blobId, content: input.blob.content }));
+    }
+    const row = await db.artifactBlob.findFirst({ where: { id: input.blob.blobId, artifactId: input.artifactId } });
+    if (!row) return null;
+    const bytes = await openArtifactBlobBytes(input.accountId, row);
+    return { accountId: input.accountId, row, sizeBytes: bytes.byteLength, contentSha256: sha256(bytes), candidate: false };
 }
 
 /** Settle pending custody atomically with admission, or transfer it to a live conversion stage. */
@@ -63,7 +81,7 @@ export async function completeArtifactBlobCandidateCustodyInTx(tx: Tx, prepared:
 }
 
 export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
-    artifactId: string; mode: 'plain' | 'e2ee'; body: Uint8Array; blob?: ArtifactBlobWriteV1;
+    artifactId: string; mode: 'plain' | 'e2ee'; body: Uint8Array; blob?: ArtifactBlobWriteInput;
     prepared?: PreparedArtifactBlobWrite; currentBlobId?: string | null;
 }>): Promise<boolean> {
     const decoded = input.mode === 'plain' ? decodePlainArtifactStoredContent(privacyKit.encodeBase64(new Uint8Array(input.body))) : null;
@@ -73,7 +91,7 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     const prepared = input.prepared;
     if (!prepared || prepared.row.id !== input.blob.blobId || prepared.row.encryptionMode !== input.mode) return false;
     if (input.mode === 'plain' && (!reference.success || reference.data.blobId !== input.blob.blobId
-        || reference.data.sizeBytes !== prepared.bytes.byteLength || reference.data.sha256 !== sha256(prepared.bytes))) return false;
+        || reference.data.sizeBytes !== prepared.sizeBytes || reference.data.sha256 !== prepared.contentSha256)) return false;
     const existing = await tx.artifactBlob.findUnique({ where: { id: input.blob.blobId } });
     if (prepared.candidate) {
         return existing === null && await isAccountPrivateFileUploadActiveInTx(tx, prepared.accountId)
@@ -84,30 +102,56 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     return input.currentBlobId === existing.id || Boolean(await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: existing.id }, select: { bodyVersion: true } }));
 }
 
-export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string }>) {
-    const admitted = await readSnapshotWithCurrentAdmission({ capture: async tx => {
+type ArtifactBlobReadAddress = Readonly<{ actorAccountId: string; artifactId: string }> & (
+    | Readonly<{ blobId: string; bodyVersion?: number; plainKind?: never }>
+    | Readonly<{ blobId?: never; bodyVersion: number; plainKind: string }>
+);
+
+async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
+    return captureReadSnapshot({ capture: async tx => {
         const read = await readArtifactForCallerInTx(tx, input);
         if (!read.ok) return read;
-        const row = await tx.artifactBlob.findFirst({ where: { id: input.blobId, artifactId: input.artifactId } });
-        const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true } });
-        if (!row || (head?.currentBlobId !== row.id && !await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: row.id } }))) {
+        // A revision-only address is for typed Plain content. An opaque Artifact
+        // keeps its caller-provided blob address and client-opened envelope.
+        if (input.plainKind !== undefined && (read.artifact.id !== input.artifactId
+            || projectPlainArtifactSharingResourceV1(read.artifact)?.header.kind !== input.plainKind)) {
             return { ok: false as const, error: 'artifact_not_found' as const };
         }
+        const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true, bodyVersion: true } });
+        const headMatches = head?.currentBlobId != null
+            && (input.blobId === undefined || head.currentBlobId === input.blobId)
+            && (input.bodyVersion === undefined || head.bodyVersion === input.bodyVersion);
+        const blobId = headMatches ? head.currentBlobId : (await tx.artifactRevision.findFirst({
+            where: { artifactId: input.artifactId, blobId: input.blobId, bodyVersion: input.bodyVersion },
+            select: { blobId: true },
+        }))?.blobId;
+        if (!blobId) return { ok: false as const, error: 'artifact_not_found' as const };
+        const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId } });
+        if (!row) return { ok: false as const, error: 'artifact_not_found' as const };
         if (row.encryptionMode !== read.artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };
-        return { ok: true as const, row, ownerAccountId: read.artifact.ownerAccountId, admission: read.artifact };
+        return { ok: true as const, row, ownerAccountId: read.artifact.ownerAccountId };
     }, materialize: async captured => {
         if (!captured.ok) return captured;
         // Private IO may be large/remote and must finish outside the database lock.
-        const bytes = privacyKit.encodeBase64(new Uint8Array(await openArtifactBlobBytes(captured.ownerAccountId, captured.row)));
-        const content: ArtifactBlobStoredContentV1 = captured.row.encryptionMode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };
-        return { ...captured, value: { blobId: captured.row.id, content } };
-    } }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        const current = await readmitArtifactContentInTx(tx, input, captured.admission);
-        return current.ok ? captured : current;
-    });
+        const bytes = await openArtifactBlobBytes(captured.ownerAccountId, captured.row);
+        return { ...captured, bytes };
+    } });
+}
+
+export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string; bodyVersion?: number }>) {
+    const admitted = await readAdmittedArtifactBlob(input);
     if (!admitted.ok) return admitted;
-    return { ok: true as const, value: admitted.value };
+    const bytes = privacyKit.encodeBase64(new Uint8Array(admitted.bytes));
+    const content: ArtifactBlobStoredContentV1 = admitted.row.encryptionMode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };
+    return { ok: true as const, value: { blobId: admitted.row.id, content } };
+}
+
+/** Use the Artifact's existing revision blob after ordinary owner or grant admission. */
+export async function readPlainArtifactRevisionBlob(input: Readonly<{
+    actorAccountId: string; artifactId: string; bodyVersion: number; plainKind: string;
+}>): Promise<Uint8Array | null> {
+    const admitted = await readAdmittedArtifactBlob(input);
+    return admitted.ok ? admitted.bytes : null;
 }
 
 export async function discardArtifactBlobCandidate(prepared: PreparedArtifactBlobWrite | undefined): Promise<void> {
@@ -120,36 +164,102 @@ export async function discardArtifactBlobCandidate(prepared: PreparedArtifactBlo
 
 /** Retry rejected private deletion at the next upload; Account erasure also consumes this custody. */
 export async function cleanupRejectedArtifactBlobUploads(accountId: string): Promise<void> {
-    const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: rejectedUploadPrefix } } });
-    for (const candidate of candidates) {
-        await deleteAccountPrivateFileUpload({ id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey });
-    }
+    const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: artifactBlobRejectedUploadPrefix } } });
+    await deleteAccountPrivateFileUploads(candidates.map(candidate => ({
+        id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey,
+    })));
 }
 
+/** A blob can only re-enter the head from a retained revision or as a fresh candidate. */
+export async function captureArtifactOrphanBlobsInTx(tx: Tx, artifactId: string): Promise<ArtifactBlobRow[]> {
+    const blobs = await tx.artifactBlob.findMany({ where: { artifactId } });
+    if (blobs.length === 0) return [];
+    const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
+    const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
+    const retainedIds = new Set([head?.currentBlobId, ...revisions.map(row => row.blobId)]);
+    return blobs.filter(row => !retainedIds.has(row.id));
+}
+
+const ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY = 8;
+
 /** Unreferenced rows retain exact cleanup custody until idempotent storage deletion succeeds. */
-export async function cleanupArtifactOrphanBlobs(artifactId: string): Promise<void> {
-    const obsolete = await inTx(async tx => {
-        const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
-        const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
-        const retainedIds = new Set([head?.currentBlobId, ...revisions.map(row => row.blobId)].filter((id): id is string => Boolean(id)));
-        return (await tx.artifactBlob.findMany({ where: { artifactId } })).filter(row => !retainedIds.has(row.id));
-    }, { /* Head, retained revisions and orphan blobs must share one snapshot before private-file deletion. */ isolationLevel: "Serializable", readOnly: true });
-    for (const row of obsolete) {
-        await deletePrivateFile(row.storageKey);
-        await inTx(async tx => {
+export async function cleanupArtifactOrphanBlobs(artifactId: string): Promise<bigint> {
+    const obsolete = await inReadSnapshot(tx => captureArtifactOrphanBlobsInTx(tx, artifactId));
+    return deleteArtifactOrphanBlobs(artifactId, obsolete);
+}
+
+async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly ArtifactBlobRow[]): Promise<bigint> {
+    if (obsolete.length === 0) return 0n;
+    const deletedRows: ArtifactBlobRow[] = [];
+    let firstDeleteError: unknown;
+    let hasDeleteFailure = false;
+    let nextIndex = 0;
+    const workerCount = Math.min(ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY, obsolete.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= obsolete.length) return;
+            const row = obsolete[index]!;
+            try {
+                await deletePrivateFile(row.storageKey);
+                deletedRows.push(row);
+            } catch (error) {
+                if (!hasDeleteFailure) {
+                    hasDeleteFailure = true;
+                    firstDeleteError = error;
+                }
+            }
+        }
+    }));
+
+    let freedBytes = 0n;
+    if (deletedRows.length > 0) {
+        const deletedIds = deletedRows.map(row => row.id);
+        const deletedById = new Map(deletedRows.map(row => [row.id, row]));
+        freedBytes = await inTx(async tx => {
             const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
-            if (head?.currentBlobId === row.id || await tx.artifactRevision.findFirst({ where: { artifactId, blobId: row.id } })) {
+            const referencedIds = new Set<string>();
+            if (head?.currentBlobId) referencedIds.add(head.currentBlobId);
+            for (const ids of portableQueryChunks({ values: deletedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const revisions = await tx.artifactRevision.findMany({
+                    where: { artifactId, blobId: { in: [...ids] } },
+                    select: { blobId: true },
+                });
+                for (const revision of revisions) {
+                    if (revision.blobId) referencedIds.add(revision.blobId);
+                }
+            }
+            if (deletedRows.some(row => referencedIds.has(row.id))) {
                 throw new Error('Artifact blob cleanup lost its unreferenced precondition');
             }
-            await tx.artifactBlob.deleteMany({ where: { id: row.id, artifactId, storageKey: row.storageKey } });
+            const existingRows: Array<Readonly<{ id: string; storageKey: string; storedSizeBytes: bigint }>> = [];
+            for (const ids of portableQueryChunks({ values: deletedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                existingRows.push(...await tx.artifactBlob.findMany({
+                    where: { artifactId, id: { in: [...ids] } },
+                    select: { id: true, storageKey: true, storedSizeBytes: true },
+                }));
+            }
+            const removable = existingRows.filter(row => deletedById.get(row.id)?.storageKey === row.storageKey);
+            if (removable.length > 0) {
+                for (const ids of portableQueryChunks({ values: removable.map(row => row.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+                    await tx.artifactBlob.deleteMany({ where: { artifactId, id: { in: [...ids] } } });
+                }
+            }
+            let total = 0n;
+            for (const row of removable) total += row.storedSizeBytes;
+            return total;
         });
     }
+    if (hasDeleteFailure) throw firstDeleteError;
+    return freedBytes;
 }
 
 /** A committed update keeps its receipt while blob rows retain cleanup custody. */
-export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string): Promise<void> {
+export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string, obsolete?: readonly ArtifactBlobRow[]): Promise<void> {
     try {
-        await cleanupArtifactOrphanBlobs(artifactId);
+        if (obsolete === undefined) await cleanupArtifactOrphanBlobs(artifactId);
+        else await deleteArtifactOrphanBlobs(artifactId, obsolete);
     } catch {
         // The next operation or Account erasure can resume cleanup from the retained rows.
         log({ module: 'api', level: 'warn', artifactId }, 'Artifact update committed but orphan blob cleanup failed');

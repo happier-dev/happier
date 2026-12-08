@@ -14,16 +14,17 @@ import type {
   ScmHistoryEntriesRequest,
   ScmHistoryEntriesResponse,
 } from '@happier-dev/plugin-sdk/scm';
-import { SCM_OPERATION_ERROR_CODES, ScmHistoryEntriesInputV1Schema, ScmHistoryEntriesResponseSchema, ScmRevisionRangeV1Schema } from '@happier-dev/plugin-sdk/scm';
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { SCM_OPERATION_ERROR_CODES, ScmHistoryEntriesInputV1Schema, ScmHistoryEntriesResponseSchema } from '@happier-dev/plugin-sdk/scm';
 import { createHash } from 'node:crypto';
-import { relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { parseGitComparisonOutput } from '@happier-dev/plugin-sdk/scm';
 import type { ScmBackendContext } from '../types.js';
 import { normalizeCommitRef, normalizeRepoRootRelativePath, runScmCommand } from '../runtime.js';
 import { toRepoRootLiteralPathspec } from '../literalPathspec.js';
+import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
+import { resolveGitCommitRef } from './exportCommit.js';
 import { ScmBlameFileRequestSchema, ScmBlameFileResponseSchema } from '@happier-dev/plugin-sdk/scm';
 
 /** Git's incremental grammar (git-blame 2.43+): filename closes each range;
@@ -107,23 +108,20 @@ export async function gitBlameFile(input: {
     if (!normalized.ok) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH, error: normalized.error };
     const cwd = context.detection.rootPath ?? context.cwd;
     const signal = input.signal;
+    const files = readRepositoryFileSystem();
     try {
-        const root = await realpath(cwd);
+        const root = await files.realpath(cwd);
         const file = resolve(root, normalized.relativePath);
-        if (!isCanonicalAbsolutePathInsideRoot(root, await realpath(file))) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH, error: 'Blame path is outside the repository' };
-        if (!(await lstat(file)).isFile()) return { success: false, errorCode: 'unsupported_path', error: 'Blame requires a regular text file' };
-        const bytes = await readFile(file);
+        if (!isCanonicalAbsolutePathInsideRoot(root, await files.realpath(file))) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH, error: 'Blame path is outside the repository' };
+        const fileInfo = await files.lstat(file);
+        const isRegularFile = typeof fileInfo.isFile === 'function' ? fileInfo.isFile() : (!fileInfo.isDirectory() && !fileInfo.isSymbolicLink());
+        if (!isRegularFile) return { success: false, errorCode: 'unsupported_path', error: 'Blame requires a regular text file' };
+        const bytes = Buffer.from(await files.readFile(file));
         const hash = createHash('sha256').update(bytes).digest('hex');
         if (request.expectedHash && request.expectedHash !== hash) return { success: false, errorCode: 'stale_file' };
         if (bytes.includes(0)) return { success: false, errorCode: 'unsupported_path', error: 'Binary files have no line blame' };
         try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch { return { success: false, errorCode: 'unsupported_path', error: 'Blame requires UTF-8 text' }; }
-        const tracked = await runScmCommand({ bin: 'git', cwd: root, args: ['ls-files', '--error-unmatch', '--', normalized.pathspec], signal });
-        if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
-        if (!tracked.success) {
-            if (tracked.exitCode === 1 && !tracked.timedOut && !tracked.outputLimitExceeded) return { success: false, errorCode: 'untracked' };
-            return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: tracked.stderr || 'Failed to check blame path' };
-        }
         const reader = createGitBlameReader();
         // Unlike diff, blame takes one literal filename, not a Git pathspec.
         const result = await runScmCommand({ bin: 'git', cwd: root, args: ['blame', '--incremental', '--', normalized.relativePath], signal, stdoutConsumer: reader.consume });
@@ -132,13 +130,20 @@ export async function gitBlameFile(input: {
             if (result.outputLimitExceeded || result.timedOut) return { success: false,
                 errorCode: result.outputLimitExceeded ? SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED : SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT,
                 error: result.stderr || 'Failed to read blame' };
+            const tracked = await runScmCommand({ bin: 'git', cwd: root, args: ['ls-files', '--error-unmatch', '--', normalized.pathspec], signal });
+            if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
+            if (!tracked.success) {
+                if (tracked.exitCode === 1 && !tracked.timedOut && !tracked.outputLimitExceeded) return { success: false, errorCode: 'untracked' };
+                return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: tracked.stderr || 'Failed to check blame path' };
+            }
             const head = await runScmCommand({ bin: 'git', cwd: root, args: ['rev-parse', '--verify', '--quiet', 'HEAD'], signal });
+            if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
             if (head.exitCode === 1 && !head.timedOut && !head.outputLimitExceeded) return { success: false, errorCode: 'untracked' };
             return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: result.stderr || 'Failed to read blame' };
         }
         // The displayed bytes may have changed while Git was reading. Never
         // publish ranges against another version, even when no hash was supplied.
-        if (createHash('sha256').update(await readFile(file)).digest('hex') !== hash) return { success: false, errorCode: 'stale_file' };
+        if (createHash('sha256').update(Buffer.from(await files.readFile(file))).digest('hex') !== hash) return { success: false, errorCode: 'stale_file' };
         const response = reader.finish();
         if (!response.success) return response;
         let lines = bytes.length > 0 && bytes.at(-1) !== 10 ? 1 : 0;
@@ -263,6 +268,7 @@ export async function gitHistoryEntries(input: {
     if (request.headOid !== undefined && request.headOid !== headOid) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.SCM_SOURCE_CHANGED, headOid };
     const unavailable = (reason: string): ScmHistoryEntriesResponse => ({ success: true, headOid, entries: request.paths.map(path => ({ path, kind: 'unavailable', reason })) });
     if (request.paths.length === 0) return { success: true, headOid, entries: [] };
+    const files = readRepositoryFileSystem();
     let historyFolder = request.folder;
     if (process.platform === 'win32' && request.folder !== '') {
         // Qualified Windows workspace identities may lose directory casing. Recover
@@ -271,10 +277,10 @@ export async function gitHistoryEntries(input: {
         const folderPath = resolve(cwd, request.folder);
         context.assertFilesystemPathAuthorized?.(folderPath);
         try {
-            if (!(await lstat(folderPath)).isDirectory()) return unavailable('history_folder_unavailable');
-            const physicalRoot = await realpath(cwd);
+            if (!(await files.lstat(folderPath)).isDirectory()) return unavailable('history_folder_unavailable');
+            const physicalRoot = await files.realpath(cwd);
             const expectedFolder = resolve(physicalRoot, request.folder);
-            const physicalFolder = await realpath(expectedFolder);
+            const physicalFolder = await files.realpath(expectedFolder);
             if (!isCanonicalAbsolutePathInsideRoot(physicalRoot, physicalFolder)
                 || !isCanonicalAbsolutePathInsideRoot(expectedFolder, physicalFolder)
                 || !isCanonicalAbsolutePathInsideRoot(physicalFolder, expectedFolder)) {
@@ -287,7 +293,7 @@ export async function gitHistoryEntries(input: {
         const historyPath = historyFolder === request.folder ? path : `${historyFolder}${path.slice(request.folder.length)}`;
         const absolutePath = resolve(cwd, historyPath);
         context.assertFilesystemPathAuthorized?.(absolutePath);
-        try { return { path, historyPath, directory: (await lstat(absolutePath)).isDirectory() }; }
+        try { return { path, historyPath, directory: historyPath === '' || (await files.lstat(absolutePath)).isDirectory() }; }
         catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return { path, historyPath, directory: false };
             throw error;
@@ -296,8 +302,11 @@ export async function gitHistoryEntries(input: {
     const shallowPath = await command(['rev-parse', '--git-path', 'shallow']);
     if (!shallowPath.success) return unavailable('history_probe_failed');
     let shallow: Set<string>;
-    try { shallow = new Set((await readFile(resolve(cwd, shallowPath.stdout.trim()), 'utf8')).split('\n').filter(Boolean)); }
-    catch (error) {
+    try {
+        const gitPath = shallowPath.stdout.trim();
+        const file = isAbsolute(gitPath) ? files.commandPaths?.fromCommandPath(gitPath) ?? gitPath : resolve(cwd, gitPath);
+        shallow = new Set(Buffer.from(await files.readFile(file)).toString('utf8').split('\n').filter(Boolean));
+    } catch (error) {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') shallow = new Set();
         else return unavailable('history_probe_failed');
     }
@@ -381,12 +390,21 @@ export async function gitDiffFile(input: {
         };
     }
     const area = request.area ?? 'pending';
+    const previous = request.previousPath === undefined ? null : normalizeRepoRootRelativePath(request.previousPath);
+    if (previous && !previous.ok) {
+        return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH, error: previous.error };
+    }
+    // Pending compares the index (where a staged rename already has its new name).
+    // HEAD comparisons need both paths: filtering to the destination makes Git see an addition.
+    const paths = previous?.ok && area !== 'pending'
+        ? [previous.pathspec, normalized.pathspec]
+        : [normalized.pathspec];
     const args =
         area === 'included'
-            ? ['diff', '--no-ext-diff', '--cached', '--', normalized.pathspec]
+            ? ['diff', '--no-ext-diff', '--cached', '--', ...paths]
             : area === 'both'
-                ? ['diff', '--no-ext-diff', 'HEAD', '--', normalized.pathspec]
-                : ['diff', '--no-ext-diff', '--', normalized.pathspec];
+                ? ['diff', '--no-ext-diff', 'HEAD', '--', ...paths]
+                : ['diff', '--no-ext-diff', '--', ...paths];
     let result = await runScmCommand({ bin: 'git', cwd: context.cwd, args, timeoutMs: 10_000 });
     if (area === 'both' && !result.success && result.exitCode !== 1 && !result.timedOut && !result.outputLimitExceeded) {
         const head = await runScmCommand({ bin: 'git', cwd: context.cwd, args: ['rev-parse', '--verify', '--quiet', 'HEAD'], timeoutMs: 10_000 });
@@ -397,7 +415,7 @@ export async function gitDiffFile(input: {
             if (!emptyTree.success) {
                 return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: emptyTree.stderr || 'Failed to resolve empty tree' };
             }
-            result = await runScmCommand({ bin: 'git', cwd: context.cwd, args: ['diff', '--no-ext-diff', emptyTree.stdout.trim(), '--', normalized.pathspec], timeoutMs: 10_000 });
+            result = await runScmCommand({ bin: 'git', cwd: context.cwd, args: ['diff', '--no-ext-diff', emptyTree.stdout.trim(), '--', ...paths], timeoutMs: 10_000 });
         }
     }
     // git diff uses exit code 1 to indicate "differences found". Treat that as success so
@@ -601,12 +619,20 @@ export async function gitLogList(input: {
     const skip = request.skip ?? 0;
     const query = typeof request.query === 'string' ? request.query.trim() : '';
 
-    if (request.revisionRange !== undefined) {
-        const parsed = ScmRevisionRangeV1Schema.safeParse(request.revisionRange);
-        if (!parsed.success || request.range !== undefined || request.query !== undefined) {
-            return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: 'Exact revision ranges require immutable endpoints and no other log selector' };
+    if (request.revisionRange !== undefined || request.revisionRangeFromRef !== undefined) {
+        // RPC/Action admission owns canonical request parsing; plugins receive its typed selector.
+        const selector = request.revisionRangeFromRef;
+        let range = request.revisionRange!;
+        if (selector) {
+            try {
+                const headOid = await resolveGitCommitRef({ context, ref: selector.headRef, signal: input.signal });
+                range = { kind: 'revisionRange', baseOid: selector.baseOid, headOid };
+            } catch {
+                return { success: false, errorCode: input.signal?.aborted
+                    ? SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                    error: 'Selected Source ref is unavailable' };
+            }
         }
-        const range = parsed.data;
         const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: context.detection.rootPath ?? context.cwd,
             args, signal: input.signal, env: { GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' } });
         const failure = (result: Awaited<ReturnType<typeof command>>): ScmLogListResponse => ({ success: false,
@@ -651,6 +677,7 @@ export async function gitLogList(input: {
             return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: 'Invalid exact revision range history' };
         }
         return { success: true, entries: entries.slice(0, limit), revisionRange: { ...range,
+            ...(selector ? { headRef: selector.headRef } : {}),
             historyComplete, ...(graphRelation !== undefined && totalCount !== undefined ? { graphRelation, totalCount } : {}),
             ...(entries.length > limit ? { nextSkip: skip + limit } : {}) } };
     }

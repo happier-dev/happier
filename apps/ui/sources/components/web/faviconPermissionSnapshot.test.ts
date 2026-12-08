@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
+import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { Message } from "@happier-dev/session-core/messages";
 import { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '@/sync/domains/session/attention/runtimePresentation';
@@ -8,6 +8,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { createReducer } from "@happier-dev/session-core/reducer";
 import type { SessionMessages } from '@/sync/store/domains/messages';
 import type { StorageState } from '@/sync/store/types';
+import { buildTranscriptRenderableAggregate } from '@/sync/domains/session/listing/transcriptRenderableAggregate';
 import { createFaviconPermissionSnapshotSelector } from './faviconPermissionSnapshot';
 
 function createSession(overrides: Partial<Session> & Pick<Session, 'id'>): Session {
@@ -70,12 +71,17 @@ function createTrackedMessagesById(message: Message, onRead: () => void): Record
 }
 
 function createState(overrides: Partial<StorageState>): StorageState {
-    return createStorageStoreMock({
+    storage.setState({
+        ...initialStorageState,
         sessions: {},
         sessionMessages: {},
         ...overrides,
-    }).getState();
+    }, true);
+    return storage.getState();
 }
+
+const initialStorageState = storage.getState();
+afterEach(() => { storage.setState(initialStorageState, true); });
 
 function createSessionMessages(overrides: Partial<SessionMessages> = {}): SessionMessages {
     return {
@@ -159,6 +165,34 @@ describe('createFaviconPermissionSnapshotSelector', () => {
         expect(snapshot.nextRefreshDelayMs).toBeNull();
     });
 
+    it('retires the runtime freshness deadline without expiring an unresolved pre-viewer request', () => {
+        vi.setSystemTime(new Date(1_000));
+        const selector = createFaviconPermissionSnapshotSelector();
+        const state = createState({ sessions: { permission: createSession({
+            id: 'permission', active: true, activeAt: 1_000, presence: undefined,
+            agentState: { controlledByUser: null, requests: {
+                request: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: 1_000 },
+            }, completedRequests: null },
+        }) } });
+        expect(selector(state)).toEqual({
+            hasFreshPermission: true, nextRefreshDelayMs: SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1,
+        });
+        vi.setSystemTime(new Date(1_000 + SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1));
+        expect(selector(state)).toEqual({ hasFreshPermission: true, nextRefreshDelayMs: null });
+    });
+
+    it('keeps the published snapshot when a Session signature moves but the permission answer does not', () => {
+        vi.setSystemTime(new Date(1_000));
+        const selector = createFaviconPermissionSnapshotSelector();
+        const first = selector(createState({
+            sessions: { session1: createSession({ id: 'session1', activeAt: 1 }) },
+        }));
+        const second = selector(createState({
+            sessions: { session1: createSession({ id: 'session1', activeAt: 2 }) },
+        }));
+        expect(second).toBe(first);
+    });
+
     it('reuses the previous snapshot for unrelated session updates', () => {
         vi.setSystemTime(new Date(1_000));
         const selector = createFaviconPermissionSnapshotSelector();
@@ -203,9 +237,10 @@ describe('createFaviconPermissionSnapshotSelector', () => {
         const sessionMessages = countAccess<StorageState['sessionMessages']>({});
 
         const first = selector(createState({ sessions, sessionMessages }));
+        const nextState = createState({ sessions, sessionMessages, isDataReady: true });
         recordAccesses = 0;
 
-        const second = selector(createState({ sessions, sessionMessages, isDataReady: true }));
+        const second = selector(nextState);
 
         expect(second).toBe(first);
         expect(recordAccesses).toBe(0);
@@ -486,5 +521,38 @@ describe('createFaviconPermissionSnapshotSelector', () => {
         expect(first.hasFreshPermission).toBe(false);
         expect(second).not.toBe(first);
         expect(second.hasFreshPermission).toBe(true);
+    });
+
+    it('reads pending transcript requests from the store aggregate instead of walking the transcript per apply', () => {
+        vi.setSystemTime(new Date(1_000));
+        const selector = createFaviconPermissionSnapshotSelector();
+        const session = createSession({
+            id: 'session1',
+            active: true,
+            activeAt: 1_000,
+            latestTurnStatus: 'in_progress',
+            latestTurnStatusObservedAt: 1_000,
+            presence: 'online',
+        });
+        const permission = createPermissionMessage(1_000);
+        let messageReads = 0;
+        const stateAtVersion = (messagesVersion: number) => createState({
+            sessions: { session1: session },
+            sessionMessages: {
+                session1: createSessionMessages({
+                    messageIdsOldestFirst: [permission.id],
+                    messagesById: createTrackedMessagesById(permission, () => { messageReads += 1; }),
+                    // The messages domain keeps this aggregate current on every apply (O(changed)).
+                    renderableAggregate: buildTranscriptRenderableAggregate({ messages: [permission], completedRequests: null }),
+                    messagesVersion,
+                }),
+            },
+        });
+
+        // Each streamed apply bumps messagesVersion, which re-derives the snapshot.
+        const snapshots = [2, 3, 4].map((version) => selector(stateAtVersion(version)));
+
+        expect(snapshots.every((snapshot) => snapshot.hasFreshPermission)).toBe(true);
+        expect(messageReads).toBe(0);
     });
 });

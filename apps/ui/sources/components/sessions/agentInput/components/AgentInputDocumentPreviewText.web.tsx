@@ -15,6 +15,7 @@ import { useAgentInputDefaultMaxHeight } from '../useAgentInputDefaultMaxHeight'
 
 import {
   splitAgentInputDocumentPreviewText,
+  type AgentInputDocumentPreviewReference,
   type AgentInputDocumentPreviewTextProps,
 } from './agentInputDocumentPreviewTypes';
 
@@ -22,6 +23,7 @@ import {
 const FIELD_TEXT_STYLE = { fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE } as const;
 const FIELD_PADDING_Y = 10;
 const PARAGRAPH_STYLE = { margin: 0 } as const;
+const ONE_LINE_STYLE = { ...PARAGRAPH_STYLE, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const;
 const OFFSET_ATTRIBUTE = 'data-preview-offset';
 const END_ATTRIBUTE = 'data-preview-end';
 
@@ -59,6 +61,29 @@ function resolveTextOffset(
   return Number(segment.getAttribute(OFFSET_ATTRIBUTE)) + point.offset;
 }
 
+/** One placed reference drawn as the live editor's inline chip, wherever a composer text is read. */
+export function AgentInputInlineReferenceChip(
+  props: Readonly<{ reference: AgentInputDocumentPreviewReference; token: string }>,
+): React.ReactElement {
+  React.useLayoutEffect(() => ensureReferenceChipStyles(), []);
+  const { reference } = props;
+  return (
+    <ComposerChipView
+      reference={{
+        ref: reference.ref,
+        token: props.token,
+        start: reference.start,
+        end: reference.end,
+        kind: '',
+        label: reference.label,
+        ...(reference.state ? { state: reference.state }
+          : reference.unavailable ? { state: 'unavailable' as const } : {}),
+      }}
+      selected={false}
+    />
+  );
+}
+
 /**
  * A composer document's text as the web editor draws it — same box, type, wrapping and inline chips —
  * without the editor. It holds no selection, history or editor instance.
@@ -80,8 +105,8 @@ export function AgentInputDocumentPreviewText(
       uiFontScale,
       textStyle: FIELD_TEXT_STYLE,
       placeholderInk,
-      paddingTop: FIELD_PADDING_Y,
-      paddingBottom: FIELD_PADDING_Y,
+      paddingTop: props.fieldInset === false ? 0 : FIELD_PADDING_Y,
+      paddingBottom: props.fieldInset === false ? 0 : FIELD_PADDING_Y,
       maxHeight,
     }),
     // The picture sits inside its activating button, whose own alignment must not reach the text.
@@ -102,6 +127,7 @@ export function AgentInputDocumentPreviewText(
     [onPointerSelection],
   );
   const empty = props.value.length === 0;
+  const inlinePlaceholder = empty && props.singleLine;
   return (
     <div
       ref={rootRef}
@@ -112,11 +138,11 @@ export function AgentInputDocumentPreviewText(
     >
       <div style={COMPOSER_EDITOR_CONTENT_STYLE}>
         <p
-          data-empty={empty ? 'true' : undefined}
-          data-placeholder={props.placeholder}
-          style={PARAGRAPH_STYLE}
+          data-empty={empty && !inlinePlaceholder ? 'true' : undefined}
+          data-placeholder={inlinePlaceholder ? undefined : props.placeholder}
+          style={props.singleLine ? ONE_LINE_STYLE : PARAGRAPH_STYLE}
         >
-          {splitAgentInputDocumentPreviewText(
+          {inlinePlaceholder ? <span style={{ color: placeholderInk }}>{props.placeholder}</span> : splitAgentInputDocumentPreviewText(
             props.value,
             props.references,
           ).map((segment) =>
@@ -133,22 +159,12 @@ export function AgentInputDocumentPreviewText(
                 data-composer-chip=""
                 {...{ [END_ATTRIBUTE]: segment.reference.end }}
               >
-                <ComposerChipView
-                  reference={{
-                    ref: segment.reference.ref,
-                    token: props.value.slice(
-                      segment.reference.start,
-                      segment.reference.end,
-                    ),
-                    start: segment.reference.start,
-                    end: segment.reference.end,
-                    kind: '',
-                    label: segment.reference.label,
-                    ...(segment.reference.unavailable
-                      ? { state: 'unavailable' as const }
-                      : {}),
-                  }}
-                  selected={false}
+                <AgentInputInlineReferenceChip
+                  reference={segment.reference}
+                  token={props.value.slice(
+                    segment.reference.start,
+                    segment.reference.end,
+                  )}
                 />
               </span>
             ),

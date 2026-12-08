@@ -1,7 +1,8 @@
+import { realpath } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { FxSourceError, isFxRecord, listFxSessionIds, readFxMetadata } from './source.js';
+import { FX_IO_CONCURRENCY, FxSourceError, isFxRecord, listFxSessionIds, readFxMetadata, type FxSessionMetadata } from './source.js';
 import { fxPrefix, readFxTranscript } from './transcript.js';
 
 type NativeProgress = Readonly<{ id: string; throughSeq: number; count: number; identity: string; prefix: string; reported: boolean }>;
@@ -32,59 +33,112 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
   const cursorFor = (after: string, active?: NativeProgress) => Buffer.from(JSON.stringify({ v: 1,
     root, query, target, includeThreads, after, ...(active ? { active } : {}) })).toString('base64url');
   const inventory = await listFxSessionIds(root, request.signal);
+  const canonicalRoot = await realpath(root);
   const ids = inventory.ids.filter(id => id > after);
   if (active && !ids.includes(active.id)) throw new FxSourceError('source_invalid');
   const candidates: AgentExternalSessionCandidate[] = [];
   let partial = inventory.unsupported;
   let nextCursor: string | null = null;
   const deadline = request.scanDeadlineAtMs ?? request.deadlineAtMs;
+  const envelopeBytes = Buffer.byteLength(JSON.stringify({ ok: true, value: { candidates: [], nextCursor: null } }));
+  let candidateBytes = 0;
+
+  if (target !== 'content') {
+    const lowerQuery = query.toLowerCase();
+    for (let batchStart = 0; batchStart < ids.length; batchStart += FX_IO_CONCURRENCY) {
+      request.signal.throwIfAborted();
+      const batch = ids.slice(batchStart, batchStart + FX_IO_CONCURRENCY);
+      const metas = await Promise.all(batch.map(async id => {
+        try { return { ok: true as const, id, metadata: await readFxMetadata(root, id, canonicalRoot) }; }
+        catch (error) {
+          request.signal.throwIfAborted();
+          if (error instanceof FxSourceError && error.code === 'unsupported') return { ok: false as const, id };
+          throw error;
+        }
+      }));
+      let stopped = false;
+      for (let i = 0; i < metas.length; i += 1) {
+        const entry = metas[i]!;
+        const id = entry.id;
+        if (!entry.ok) {
+          partial = true;
+        } else {
+          const metadata: FxSessionMetadata = entry.metadata;
+          if (!metadata.child || request.includeThreads) {
+            if (!query || `${metadata.title ?? ''}\n${metadata.cwd}\n${id}`.toLowerCase().includes(lowerQuery)) {
+              const candidate: AgentExternalSessionCandidate = { remoteSessionId: id,
+                ...(metadata.title ? { title: metadata.title } : {}), cwd: metadata.cwd,
+                createdAtMs: metadata.createdAtMs, updatedAtMs: metadata.updatedAtMs,
+                ...(metadata.child ? { thread: { kind: 'subagent', parentRemoteSessionId: null } } : {}) };
+              const itemBytes = Buffer.byteLength(JSON.stringify(candidate));
+              const nextTotal = envelopeBytes + candidateBytes + (candidates.length > 0 ? 1 : 0) + itemBytes;
+              if (nextTotal > request.maxSerializedBytes) throw new FxSourceError('agent_error');
+              candidates.push(candidate);
+              candidateBytes += (candidates.length > 1 ? 1 : 0) + itemBytes;
+            }
+          }
+        }
+        after = id;
+        const globalIndex = batchStart + i;
+        if (globalIndex < ids.length - 1 && (candidates.length >= request.maxItems || (deadline !== undefined && Date.now() >= deadline))) {
+          nextCursor = cursorFor(after);
+          stopped = true;
+          break;
+        }
+      }
+      if (stopped) break;
+    }
+    return { candidates, nextCursor, searchIncomplete: partial || nextCursor !== null };
+  }
+
   for (let index = 0; index < ids.length; index++) {
     request.signal.throwIfAborted();
     const id = ids[index]!;
     try {
-      const metadata = await readFxMetadata(root, id);
+      const metadata = await readFxMetadata(root, id, canonicalRoot);
       if (!metadata.child || request.includeThreads) {
         const candidate: AgentExternalSessionCandidate = { remoteSessionId: id,
           ...(metadata.title ? { title: metadata.title } : {}), cwd: metadata.cwd,
           createdAtMs: metadata.createdAtMs, updatedAtMs: metadata.updatedAtMs,
           ...(metadata.child ? { thread: { kind: 'subagent', parentRemoteSessionId: null } } : {}) };
-        if (target === 'content') {
-          const prior = active;
-          if (prior && prior.id !== id) throw new FxSourceError('source_invalid');
-          const projection = await readFxTranscript(root, id, request.signal, {
-            deadlineAtMs: deadline, ...(prior ? { resumeAfterSeq: prior.throughSeq } : {}) });
-          if (prior && (prior.identity !== projection.identity || prior.count > projection.items.length
-            || prior.prefix !== fxPrefix(projection.items, prior.count))) throw new FxSourceError('source_invalid');
-          const found = await searchExternalSessionContent({ query,
-            control: createExternalSessionContentSearchControl({ signal: request.signal }),
-            isScanComplete: () => true,
-            decode: async matchText => ({ partial: projection.partial,
-              records: projection.items.map(row => {
-                const snippet = row.text === undefined ? null : matchText(row.text);
-                return { id: row.item.id, ...(snippet === null ? {} : { snippet }) };
-              }) }),
-          });
-          partial ||= found.partial;
-          if (found.match && !prior?.reported) candidates.push({ ...candidate, match: found.match,
-            ...(!projection.partial && projection.complete ? { messageCount: projection.items.length } : {}) });
-          if (!projection.complete) {
-            active = { id, identity: projection.identity, prefix: fxPrefix(projection.items, projection.items.length),
-              count: projection.items.length, throughSeq: projection.throughSeq, reported: prior?.reported === true || found.match !== undefined };
-            nextCursor = cursorFor(after, active);
-            break;
-          }
-          active = null;
-        } else if (!query || `${metadata.title ?? ''}\n${metadata.cwd}\n${id}`.toLowerCase().includes(query.toLowerCase())) {
-          candidates.push(candidate);
+        const prior = active;
+        if (prior && prior.id !== id) throw new FxSourceError('source_invalid');
+        const projection = await readFxTranscript(root, id, request.signal, {
+          deadlineAtMs: deadline, ...(prior ? { resumeAfterSeq: prior.throughSeq } : {}),
+          includeToolResultText: true, canonicalRoot });
+        if (prior && (prior.identity !== projection.identity || prior.count > projection.items.length
+          || prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) throw new FxSourceError('source_invalid');
+        const found = await searchExternalSessionContent({ query,
+          control: createExternalSessionContentSearchControl({ signal: request.signal }),
+          isScanComplete: () => true,
+          decode: async matchText => ({ partial: projection.partial,
+            records: projection.items.map(row => {
+              const snippet = row.text === undefined ? null : matchText(row.text);
+              return { id: row.item.id, ...(snippet === null ? {} : { snippet }) };
+            }) }),
+        });
+        partial ||= found.partial;
+        if (found.match && !prior?.reported) {
+          const matchedCandidate: AgentExternalSessionCandidate = { ...candidate, match: found.match,
+            ...(!projection.partial && projection.complete ? { messageCount: projection.items.length } : {}) };
+          const itemBytes = Buffer.byteLength(JSON.stringify(matchedCandidate));
+          const nextTotal = envelopeBytes + candidateBytes + (candidates.length > 0 ? 1 : 0) + itemBytes;
+          if (nextTotal > request.maxSerializedBytes) throw new FxSourceError('agent_error');
+          candidates.push(matchedCandidate);
+          candidateBytes += (candidates.length > 1 ? 1 : 0) + itemBytes;
         }
+        if (!projection.complete) {
+          active = { id, identity: projection.identity, prefix: fxPrefix(projection.items, projection.items.length, projection.sidecarWitness),
+            count: projection.items.length, throughSeq: projection.throughSeq, reported: prior?.reported === true || found.match !== undefined };
+          nextCursor = cursorFor(after, active);
+          break;
+        }
+        active = null;
       }
     } catch (error) {
       request.signal.throwIfAborted();
       if (!(error instanceof FxSourceError) || error.code !== 'unsupported') throw error;
       partial = true;
-    }
-    if (Buffer.byteLength(JSON.stringify({ ok: true, value: { candidates, nextCursor: null } })) > request.maxSerializedBytes) {
-      throw new FxSourceError('agent_error');
     }
     after = id;
     if (index < ids.length - 1 && (candidates.length >= request.maxItems || (deadline !== undefined && Date.now() >= deadline))) {
@@ -93,5 +147,5 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
     }
   }
   return { candidates, nextCursor, searchIncomplete: partial || nextCursor !== null,
-    ...(target === 'content' ? { contentCoverage: partial || nextCursor ? 'partial' : 'complete' } : {}) };
+    contentCoverage: partial || nextCursor ? 'partial' : 'complete' };
 }

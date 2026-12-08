@@ -1,5 +1,13 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { EmailConfig } from './config.js';
+import { EMAIL_CHANNEL_PLUGIN_ID } from './constants.js';
+
+export function assertEmailCoreCaller(context: PluginInvocationContext): void {
+  if (context.surface !== 'plugin' || context.caller?.kind !== 'plugin' || context.caller.pluginId !== EMAIL_CHANNEL_PLUGIN_ID) {
+    throw new PluginError({ code: 'email_core_caller_required', message: 'Email transport operations require the Email core plugin caller.' });
+  }
+  context.signal.throwIfAborted();
+}
 
 export type EmailTransportContribution = NonNullable<
   (typeof import('./plugin.js'))['EMAIL_TRANSPORT_POINT_REF']['__targetedContribution']

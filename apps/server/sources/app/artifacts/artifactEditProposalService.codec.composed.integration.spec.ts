@@ -19,6 +19,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
 import { readDiscussionMessageInTx } from '@/app/discussions/queries';
 import { db } from '@/storage/db';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from './artifactWriteService';
 import { readArtifactForCallerInTx, setArtifactAccessGrantInTx } from './artifactAccessService';
@@ -36,7 +37,7 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         const owner = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
         const docKey = tweetnacl.randomBytes(32), discussionKey = tweetnacl.randomBytes(32);
-        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         const encodeArtifact = (value: unknown) => mode === 'plain'
             ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : encrypt(docKey, 'dataKey', value);
@@ -159,6 +160,8 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
     it('accepts a plain Discussion proposal for an E2EE Doc through the admitted host Artifact codec', async () => {
         const f = await fixture('e2ee');
         const discussionOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(f.owner.id, discussionOwner.id);
+        await makeShareEligibleForTest(discussionOwner.id, f.owner.id);
         expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: f.owner.id, artifactId: f.doc.ref.artifactId,
             principal: { kind: 'account', accountId: discussionOwner.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
         const greeting = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'text', text: 'Review this Doc' }] });
@@ -199,12 +202,12 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         const editorKeys = tweetnacl.box.keyPair();
         const editor = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(editorKeys.publicKey) } });
         const recipientContentPublicKeyFingerprint = computeContentPublicKeyFingerprint(editorKeys.publicKey);
-        const envelope = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const envelope = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: editorKeys.publicKey, randomBytes: tweetnacl.randomBytes });
-        await db.artifactAccountGrant.create({ data: { artifactId: f.doc.ref.artifactId, accountId: editor.id, accessLevel: 'edit', createdByAccountId: f.owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: f.doc.ref.artifactId, accountId: editor.id, accessLevel: 'edit', createdByAccountId: f.owner.id } });
         await db.artifactKeyEnvelope.create({ data: { artifactId: f.doc.ref.artifactId, recipientAccountId: editor.id,
             recipientContentPublicKeyFingerprint, encryptedDataKey: envelope(f.docKey) } });
-        await db.discussionAccountGrant.create({ data: { discussionId: f.proposalRef.discussion.discussionId, accountId: editor.id,
+        await db.discussionGrant.create({ data: { principalKind: 'account', discussionId: f.proposalRef.discussion.discussionId, accountId: editor.id,
             accessLevel: 'view', createdByAccountId: f.owner.id } });
         await db.discussionKeyEnvelope.create({ data: { discussionId: f.proposalRef.discussion.discussionId, recipientAccountId: editor.id,
             recipientContentPublicKeyFingerprint, encryptedDataKey: envelope(f.discussionKey) } });

@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { isAssistantMarkdownProfile } from './MarkdownRenderingProfile';
 import type { StyleProp, TextStyle } from 'react-native';
 import { Platform, View } from 'react-native';
 
@@ -19,6 +22,8 @@ import {
     readMarkdownRenderSegmentsCache,
     writeMarkdownRenderSegmentsCache,
 } from './markdownRenderSegmentsCache';
+import type { MarkdownRenderSegment } from './markdownRenderSegmentTypes';
+import { reuseUnchangedMarkdownRenderSegments } from './reuseUnchangedMarkdownRenderSegments';
 import { splitMarkdownRenderSegments } from './splitMarkdownRenderSegments';
 import { StaticMarkdownRenderPlaceholder } from './StaticMarkdownRenderPlaceholder';
 import { useDelayedStaticMarkdownRenderPlaceholder } from './useDelayedStaticMarkdownRenderPlaceholder';
@@ -55,6 +60,11 @@ type MarkdownViewRendererProps = Readonly<{
     imageScope?: WorkspaceScopeBase;
 }>;
 
+const ASSISTANT_TEXT_SURFACE_DATA_SET = {
+    dataSet: themeSurfaceDataSet('assistant-text', 'root', 'default'),
+} as const;
+const EMPTY_DATA_SET = {} as const;
+
 function buildMarkdownRenderSegmentsCacheKey(params: Readonly<{
     renderCacheKey?: string;
     sourceRangeInteractionsActive: boolean;
@@ -88,6 +98,8 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
     // A run-granularity observer measures the existing segments; only block targets split prose runs.
     const splitEnrichedSourceRanges = blockTargetsActive
         || (props.sourceRangeLayoutObserver !== undefined && props.sourceRangeLayoutObserver.granularity !== 'run');
+    // Last split for the same split options; reused per unchanged segment while a message grows.
+    const previousSplitRef = React.useRef<Readonly<{ options: string; segments: MarkdownRenderSegment[] }> | null>(null);
     const segments = React.useMemo(() => {
         const cacheKey = buildMarkdownRenderSegmentsCacheKey({
             renderCacheKey: props.renderCacheKey,
@@ -95,18 +107,19 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
             streamingMode: props.streamingMode,
             imagesEnabled,
         });
-        if (cacheKey) {
-            const cached = readMarkdownRenderSegmentsCache(cacheKey, preparedMarkdown);
-            if (cached) return cached;
-        }
-        const next = splitMarkdownRenderSegments({
+        const splitOptions = `${props.streamingMode}:${splitEnrichedSourceRanges}:${imagesEnabled}`;
+        const previous = previousSplitRef.current?.options === splitOptions ? previousSplitRef.current.segments : null;
+        const cached = cacheKey ? readMarkdownRenderSegmentsCache(cacheKey, preparedMarkdown) : null;
+        const next = reuseUnchangedMarkdownRenderSegments(previous, cached ?? splitMarkdownRenderSegments({
             markdown: preparedMarkdown,
             streamingMode: props.streamingMode,
             streamingRepair: 'prepared',
+            previousSegments: previous ?? undefined,
             splitEnrichedSourceRanges,
             imagesEnabled,
-        });
-        if (cacheKey) writeMarkdownRenderSegmentsCache(cacheKey, preparedMarkdown, next);
+        }));
+        previousSplitRef.current = { options: splitOptions, segments: next };
+        if (cacheKey && !cached) writeMarkdownRenderSegmentsCache(cacheKey, preparedMarkdown, next);
         return next;
     }, [preparedMarkdown, props.renderCacheKey, props.streamingMode, sourceRangeInteractionsActive, splitEnrichedSourceRanges, imagesEnabled]);
     // Consent and streaming re-project this same reader's gallery, not its admitted local bytes.
@@ -146,26 +159,34 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
         measureSourceRanges();
     }, [segments, props.sourceRangeLayoutObserver, measureSourceRanges]);
     const streamingReveal = props.streamingMode === 'streaming' && props.streamingAnimated === true;
+    const staticRenderPlaceholderEnabled =
+        props.staticRenderPlaceholderEnabled === true &&
+        Platform.OS !== 'web' &&
+        props.streamingMode === 'static' &&
+        props.markdown.trim().length > 0;
     const staticRenderPlaceholder = useDelayedStaticMarkdownRenderPlaceholder({
-        enabled:
-            props.staticRenderPlaceholderEnabled === true &&
-            Platform.OS !== 'web' &&
-            props.streamingMode === 'static' &&
-            props.markdown.trim().length > 0,
+        enabled: staticRenderPlaceholderEnabled,
         contentKey: props.markdown,
     });
+    const needsContentLayout = staticRenderPlaceholderEnabled || Boolean(props.sourceRangeLayoutObserver);
+    const handleContentLayout = React.useCallback((event: Parameters<typeof staticRenderPlaceholder.onContentLayout>[0]) => {
+        staticRenderPlaceholder.onContentLayout(event);
+        measureSourceRanges();
+    }, [measureSourceRanges, staticRenderPlaceholder.onContentLayout]);
+    const isAssistantProfile = isAssistantMarkdownProfile(props.profile);
 
     return (
         <MarkdownSourceMarkKindContext.Provider value={props.sourceMarkKind}>
         <MarkdownWorkspaceFileLinksContext.Provider value={imagesEnabled}>
-        <View testID={props.testID} style={styles.root}>
+        <View
+            testID={props.testID}
+            {...(isAssistantProfile ? ASSISTANT_TEXT_SURFACE_DATA_SET : EMPTY_DATA_SET)}
+            style={isAssistantProfile ? [styles.root, themeSurfaceStyles.surface({ surface: 'assistant-text', part: 'root', state: 'default' })] : styles.root}
+        >
             <View
                 ref={contentRef}
                 testID="markdown-static-render-content"
-                onLayout={(event) => {
-                    staticRenderPlaceholder.onContentLayout(event);
-                    measureSourceRanges();
-                }}
+                onLayout={needsContentLayout ? handleContentLayout : undefined}
                 style={styles.content}
             >
                 {segments.map((segment, index) => (

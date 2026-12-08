@@ -119,4 +119,29 @@ describe('workspace worker preference authority', () => {
     expect(resolve({ ...base, acceptedMachineId: 'baseline', reviewedOverride: true, invocation: { kind: 'primary' } }))
       .toEqual({ status: 'resolved', choice: { kind: 'primary' }, provenance: 'invocation' });
   });
+
+  it('accepts an automatic pool invocation when the accepted machine is proven a member of that pool, while still refusing non-members and selection ask', () => {
+    const autoPool = { kind: 'workers' as const, destination: preference.destination };
+    const askPool = { kind: 'workers' as const, destination: { ...preference.destination, selection: 'ask' as const } };
+    const base = { execution: 'portable' as const, adHoc: true, sourceMachineId: 'source',
+      preference: { status: 'ready' as const, value: { ...preference, allowAdHoc: true } } };
+
+    // Admitted worker member of the automatic pool resolves cleanly on replay.
+    expect(resolve({ ...base, acceptedMachineId: 'worker-a', invocation: autoPool, acceptedMachineMatchesInvocationPool: true }))
+      .toEqual({ status: 'resolved', choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker-a' } }, provenance: 'workflow' });
+
+    // Admitted primary machine that is also a member of the automatic pool resolves cleanly.
+    expect(resolve({ ...base, acceptedMachineId: 'source', invocation: autoPool, acceptedMachineMatchesInvocationPool: true }))
+      .toEqual({ status: 'resolved', choice: { kind: 'primary' }, provenance: 'workflow' });
+
+    // Without proven pool membership (false or omitted), still refuses with override_requires_review.
+    expect(resolve({ ...base, acceptedMachineId: 'worker-a', invocation: autoPool, acceptedMachineMatchesInvocationPool: false }))
+      .toEqual({ status: 'refused', reason: 'override_requires_review' });
+    expect(resolve({ ...base, acceptedMachineId: 'worker-a', invocation: autoPool }))
+      .toEqual({ status: 'refused', reason: 'override_requires_review' });
+
+    // selection: 'ask' NEVER resolves automatically even if the accepted machine is in the pool.
+    expect(resolve({ ...base, acceptedMachineId: 'worker-a', invocation: askPool, acceptedMachineMatchesInvocationPool: true }))
+      .toEqual({ status: 'refused', reason: 'override_requires_review' });
+  });
 });

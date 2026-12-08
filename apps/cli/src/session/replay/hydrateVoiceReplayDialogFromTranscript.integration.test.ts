@@ -144,6 +144,8 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
         encryptionMode: 'e2ee',
         metadata: encodeBase64(encrypt(sessionKey, 'dataKey', { flavor: 'voice', path: '/tmp' })),
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+          purpose: 'session',
+          suite: 'legacy',
           dataKey: sessionKey,
           recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
           randomBytes: (length) => new Uint8Array(length).fill(5),

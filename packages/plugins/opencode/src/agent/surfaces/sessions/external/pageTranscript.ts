@@ -168,7 +168,7 @@ export async function pageOpenCodeTranscript(params: Readonly<{
     ) {
       return sourceChangedPage();
     }
-    const newestMessageId = params.cursor ? null : readOpenCodeMessageId(rawMessages.at(-1));
+    let newestMessageId = params.cursor ? null : readOpenCodeMessageId(rawMessages.at(-1));
 
     let encounteredUnsupportedRecord = false;
     const readPage = (
@@ -190,20 +190,37 @@ export async function pageOpenCodeTranscript(params: Readonly<{
       measureItemBytes: measureOpenCodeTranscriptItemBytes,
     });
     let page = readPage(rawMessages, intraMessageResume ? 1 : maxItems, resumeSubIndex);
-    // A multi-message page whose window stopped early is re-scoped to exactly
-    // one aligned message, so the vendor continuation matches what was served.
-    // A single-message page (including intra-message resumes) is already
-    // aligned; its own vendor continuation addresses this exact message.
+    // A multi-message page whose window stopped early is re-scoped to the exact
+    // number of whole messages that fit (`wholeFitCount`), so the vendor
+    // continuation aligns with what was served instead of collapsing to 1.
+    // Fall back to `limit: 1` only when at most one message fits (or when a
+    // concurrent update causes the re-scoped window to stop early again).
     if (page.nextIndex > 0 && rawMessages.length > 1) {
+      const wholeFitCount = rawMessages.length - page.nextIndex;
+      const alignedLimit = Math.max(1, wholeFitCount);
       pageResult = await client.sessionMessagesList({
         sessionId: params.providerSessionId,
-        limit: 1,
+        limit: alignedLimit,
         ...(decodedCursor?.before ? { before: decodedCursor.before } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
       rawMessages = pageResult.items;
       encounteredUnsupportedRecord = false;
-      page = readPage(rawMessages, 1);
+      page = readPage(rawMessages, alignedLimit);
+      if (alignedLimit > 1 && page.nextIndex > 0 && rawMessages.length > 1) {
+        pageResult = await client.sessionMessagesList({
+          sessionId: params.providerSessionId,
+          limit: 1,
+          ...(decodedCursor?.before ? { before: decodedCursor.before } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+        rawMessages = pageResult.items;
+        encounteredUnsupportedRecord = false;
+        page = readPage(rawMessages, 1);
+      }
+      if (!params.cursor) {
+        newestMessageId = readOpenCodeMessageId(rawMessages.at(-1));
+      }
     }
     const confirmedSessionCreatedAtMs = readOpenCodeSessionCreatedAtMs(
       await client.sessionGet({

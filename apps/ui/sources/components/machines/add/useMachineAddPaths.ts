@@ -3,9 +3,11 @@ import { Platform } from 'react-native';
 import { getNativeSshAvailability } from '@happier-dev/ssh-native';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useMachineListByServerId } from '@/sync/domains/state/storage';
+import { useMachineListForServerSelection } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import {
@@ -13,29 +15,36 @@ import {
     subscribeLocalDaemonSharedState,
 } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import type { LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
-import { isThisComputerMachineOfHome, resolveMachineAddPaths, type MachineAddPath } from './machineAddPaths';
+import { isThisComputerMachineOfHome, resolveMachineAddPaths, type MachineAddDevice, type MachineAddPath } from './machineAddPaths';
+
+/** Classify the install host once; mobile browsers copy SSH commands rather than running native tasks. */
+export function readMachineAddDevice(): MachineAddDevice {
+    if (isDesktopHost()) return 'desktop';
+    if (Platform.OS !== 'web') return 'phone';
+    return isWebMobileHost() ? 'mobileBrowser' : 'browser';
+}
 
 /**
  * This computer's machine id as its local daemon reports it (`null` before it has one). Reads the
  * canonical status projection; it does not start another daemon status task.
+ * An idle consumer neither creates the default task runner nor observes its status.
  */
-export function useThisComputerMachineId(taskRunner?: SystemTaskRunner): string | null {
-    const runner = taskRunner ?? getSystemTasksRunner();
-    const subscribe = React.useCallback((listener: () => void) => subscribeLocalDaemonSharedState(runner, listener), [runner]);
-    const read = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status?.machineId ?? null, [runner]);
+export function useThisComputerMachineId(taskRunner?: SystemTaskRunner, enabled = true): string | null {
+    const runner = enabled ? taskRunner ?? getSystemTasksRunner() : null;
+    const subscribe = React.useCallback((listener: () => void) => runner ? subscribeLocalDaemonSharedState(runner, listener) : () => {}, [runner]);
+    const read = React.useCallback(() => runner ? readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status?.machineId ?? null : null, [runner]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /** Reads the canonical status projection; it does not start another daemon status task. */
 export function useMachineAddPaths(serverId?: string, taskRunner?: SystemTaskRunner): readonly MachineAddPath[] {
     const activeServer = useActiveServerSnapshot();
-    const machinesByServer = useMachineListByServerId();
     const thisMachineId = useThisComputerMachineId(taskRunner);
-    const device = isDesktopHost() ? 'desktop' : Platform.OS === 'web' ? 'browser' : 'phone';
+    const device = readMachineAddDevice();
     const nativeSshAvailable = device === 'phone' && getNativeSshAvailability().available === true;
     const policy = React.useMemo(() => resolveSetupSurfacePolicy().machine, []);
-    const machines = machinesByServer[serverId ?? activeServer.serverId];
-    const joined = isThisComputerMachineOfHome(thisMachineId, machines);
+    const selectJoined = React.useCallback((machines: readonly Machine[]) => isThisComputerMachineOfHome(thisMachineId, machines), [thisMachineId]);
+    const joined = useMachineListForServerSelection(serverId ?? activeServer.serverId, selectJoined);
     return React.useMemo(() => resolveMachineAddPaths({
         device, thisComputerJoined: joined, thisComputerMachineId: joined ? thisMachineId : null, nativeSshAvailable, policy,
     }), [device, joined, nativeSshAvailable, policy, thisMachineId]);

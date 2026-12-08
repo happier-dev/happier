@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -30,88 +30,88 @@ async function renderMeasured(element: React.ReactElement) {
 }
 
 describe('DiscoverListingsSection', () => {
+    // The section's module graph is imported once, outside each case's budget.
+    let DiscoverListingsSection: typeof import('./PluginMarketplaceSections').DiscoverListingsSection;
+    beforeAll(async () => {
+        ({ DiscoverListingsSection } = await import('./PluginMarketplaceSections'));
+    }, 600_000);
     afterEach(standardCleanup);
 
     it('opens the listing page from the card body without installing', async () => {
-        const { DiscoverListingsSection } = await import('./PluginMarketplaceSections');
         const onOpenListing = vi.fn();
         const onAction = vi.fn();
         const screen = await renderMeasured(<DiscoverListingsSection entries={[entry]} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
-            onAction={onAction} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={onOpenListing} />);
+            installFromBrowse={onAction} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={onOpenListing} />);
         await screen.pressByTestIdAsync('settings.plugins.marketplace.entry.community.acme.plugin');
         expect(onOpenListing).toHaveBeenCalledWith(entry);
         expect(onAction).not.toHaveBeenCalled();
     });
 
-    it('keeps shelves compact with See all, and narrows them by category chip', async () => {
-        const { DiscoverListingsSection } = await import('./PluginMarketplaceSections');
+    it('sections cards by category, one row each, with All to show a whole section', async () => {
         const curated = (id: string, categories: string[]) => ({
             ...entry, id, sourceId: 'curated', sourceKind: 'curated' as const, reviewStatus: 'approved' as const, warning: undefined, categories,
         });
-        const entries = [curated('a.one', ['code']), curated('a.two', ['agents']), curated('a.three', ['code']), curated('a.four', ['code'])];
+        const entries = [curated('a.one', ['code']), curated('a.two', ['agents']), curated('a.three', ['code']), curated('a.four', ['code']), curated('a.five', ['code'])];
         const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
         // Browse always renders inside the Plugins page, where sections carry their actions.
         const screen = await renderMeasured(<ListPresentationProvider value="page"><DiscoverListingsSection entries={entries} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
-            onAction={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} /></ListPresentationProvider>);
+            installFromBrowse={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} /></ListPresentationProvider>);
         const cards = () => entries.filter((e) => screen.findByTestId(`settings.plugins.marketplace.entry.curated.${e.id}`) !== null).map((e) => e.id);
-        expect(cards()).toEqual(['a.one', 'a.two', 'a.three']);
-
-        await screen.pressByTestIdAsync('settings.plugins.marketplace.discover:group:curated:action');
         expect(cards()).toEqual(['a.one', 'a.two', 'a.three', 'a.four']);
+        // The compact Code section counts all four it holds, not the three cards on screen.
+        expect(screen.findAll(node => node.props.title === 'Code' && node.props.count !== undefined)[0]?.props.count).toBe(4);
 
-        await screen.pressByTestIdAsync('settings.plugins.marketplace.category:agents');
-        expect(cards()).toEqual(['a.two']);
+        await screen.pressByTestIdAsync('settings.plugins.marketplace.discover:group:category:code:action');
+        expect(cards()).toEqual(['a.one', 'a.three', 'a.four', 'a.five']);
     });
 
     it('keeps benefit and source visible and opens installed listings without installation', async () => {
-        const { DiscoverListingsSection } = await import('./PluginMarketplaceSections');
-        const navigate = vi.fn();
+        const openListing = vi.fn();
         const action = vi.fn();
         const screen = await renderMeasured(<DiscoverListingsSection entries={[entry]} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map([[entry.id, installed]])} canRunActions={false}
-            isPluginActionInFlight={() => false} onAction={action} onLoadMore={() => {}} onNavigateToPlugin={navigate}
-            onOpenListing={() => {}} />);
+            isPluginActionInFlight={() => false} installFromBrowse={action} onLoadMore={() => {}} onNavigateToPlugin={() => {}}
+            onOpenListing={openListing} />);
         expect(screen.getTextContent()).toContain(entry.description);
-        // Installed replaces the review state in the footer: the trust decision was already made.
+        // Installed is the card's status and it has no install action: the trust decision was already made.
         expect(screen.findByTestId('settings.plugins.marketplace.installedStatus.community.acme.plugin')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Acme · Community');
-        await screen.pressByTestIdAsync('settings.plugins.marketplace.action.manage.community.acme.plugin');
-        expect(navigate).toHaveBeenCalledWith(entry.id);
+        expect(screen.findByTestId('settings.plugins.marketplace.action.install.community.acme.plugin')).toBeNull();
+        expect(screen.getTextContent()).toContain('Community');
+        await screen.pressByTestIdAsync('settings.plugins.marketplace.entry.community.acme.plugin');
+        expect(openListing).toHaveBeenCalledWith(entry);
         expect(action).not.toHaveBeenCalled();
     });
 
     it('keeps install review reachable without expanding details and blocks new withdrawn installs', async () => {
-        const { DiscoverListingsSection } = await import('./PluginMarketplaceSections');
         const action = vi.fn();
         const screen = await renderMeasured(<DiscoverListingsSection
             entries={[entry, { ...entry, id: 'withdrawn.plugin', installable: false, warning: 'withdrawn', reviewStatus: 'withdrawn' }]}
             loading={false} loadingMore={false} canLoadMore={false} installedPluginById={new Map()} canRunActions
-            isPluginActionInFlight={() => false} onAction={action} onLoadMore={() => {}} onNavigateToPlugin={() => {}}
+            isPluginActionInFlight={() => false} installFromBrowse={action} onLoadMore={() => {}} onNavigateToPlugin={() => {}}
             onOpenListing={() => {}} />);
         expect(screen.findByTestId('settings.plugins.marketplace.reviewStatus.community.withdrawn.plugin')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.action.install.community.withdrawn.plugin')).toBeNull();
-        expect(screen.getTextContent()).toContain('Acme · Community');
+        expect(screen.getTextContent()).toContain('Community');
+        // "+" is "Install on <machine>": the press is the consent, so it installs at once (owner 2026-11-19).
         await screen.pressByTestIdAsync('settings.plugins.marketplace.action.install.community.acme.plugin');
-        expect(action).toHaveBeenCalledWith({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId });
+        expect(action).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
     });
     it('lists the same listings as rows, with the same open and install targets', async () => {
-        const { DiscoverListingsSection } = await import('./PluginMarketplaceSections');
         const onOpenListing = vi.fn();
         const onAction = vi.fn();
         const screen = await renderMeasured(<DiscoverListingsSection entries={[entry]} presentation="list" loading={false}
             loadingMore={false} canLoadMore={false} installedPluginById={new Map()} canRunActions
-            isPluginActionInFlight={() => false} onAction={onAction} onLoadMore={() => {}} onNavigateToPlugin={() => {}}
+            isPluginActionInFlight={() => false} installFromBrowse={onAction} onLoadMore={() => {}} onNavigateToPlugin={() => {}}
             onOpenListing={onOpenListing} />);
         await screen.pressByTestIdAsync('settings.plugins.marketplace.entry.community.acme.plugin');
         expect(onOpenListing).toHaveBeenCalledWith(entry);
         await screen.pressByTestIdAsync('settings.plugins.marketplace.action.install.community.acme.plugin');
-        expect(onAction).toHaveBeenCalledWith({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId });
+        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
     });
 
-    it('does not snap back to a stale chip or "See all" when the results change and change back', async () => {
-        const { DiscoverListingsSection } = await import('./PluginMarketplaceSections');
+    it('does not snap back to a stale "All" when the results change and change back', async () => {
         const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
         const curated = (id: string, categories: string[]) => ({
             ...entry, id, sourceId: 'curated', sourceKind: 'curated' as const, reviewStatus: 'approved' as const, warning: undefined, categories,
@@ -121,18 +121,41 @@ describe('DiscoverListingsSection', () => {
         const render = (entries: readonly PluginMarketplaceCatalogEntry[]) => (
             <ListPresentationProvider value="page"><DiscoverListingsSection entries={entries} loading={false} loadingMore={false}
                 canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
-                onAction={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} /></ListPresentationProvider>
+                installFromBrowse={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} /></ListPresentationProvider>
         );
         const screen = await renderMeasured(render(curatedResults));
-        await screen.pressByTestIdAsync('settings.plugins.marketplace.category:agents');
-        await screen.pressByTestIdAsync('settings.plugins.marketplace.discover:group:curated:action');
+        await screen.pressByTestIdAsync('settings.plugins.marketplace.discover:group:category:agents:action');
 
         await act(async () => { screen.update(render(communityResults)); });
         expect(screen.findByTestId('settings.plugins.marketplace.entry.community.n.one')).not.toBeNull();
 
         await act(async () => { screen.update(render(curatedResults)); });
-        // The shelf is compact again with its "See all"; the old focus and chip are gone.
-        expect(screen.findByTestId('settings.plugins.marketplace.discover:group:curated:action')).not.toBeNull();
+        // The section is compact again with its "All"; the old focus is gone.
+        expect(screen.findByTestId('settings.plugins.marketplace.discover:group:category:agents:action')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.entry.curated.a.four')).toBeNull();
+    });
+    it('shows an uncertain install only on the listing from the source that was selected', async () => {
+        const other = { ...entry, sourceId: 'other-source', sourceTitle: 'Other source' };
+        const settlement = { scope: 'discover', message: 'unknown', outcome: 'unknown', pluginId: entry.id, sourceId: entry.sourceId } as const;
+        const screen = await renderMeasured(<DiscoverListingsSection entries={[entry, other]} loading={false} loadingMore={false}
+            canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
+            settlement={settlement}
+            installFromBrowse={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} />);
+        expect(screen.findByTestId('settings.plugins.marketplace.entry.other-source.acme.plugin')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installOutcome.community.acme.plugin')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installOutcome.other-source.acme.plugin')).toBeNull();
+    });
+    it('says a failed install on its card, in the owner\'s cause words when it has them', async () => {
+        const render = (detail?: string) => <DiscoverListingsSection entries={[entry]} loading={false} loadingMore={false}
+            canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
+            settlement={{ scope: 'discover', message: 'page words', outcome: 'failed', pluginId: entry.id, sourceId: entry.sourceId,
+                ...(detail ? { detail } : {}) }}
+            installFromBrowse={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} />;
+        const outcome = 'settings.plugins.marketplace.installOutcome.community.acme.plugin';
+        const screen = await renderMeasured(render());
+        expect(screen.findByTestId(outcome)).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('page words');
+        await act(async () => { screen.update(render('The machine has no room left.')); });
+        expect(screen.getTextContent()).toContain('The machine has no room left.');
     });
 });

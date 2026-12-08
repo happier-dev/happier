@@ -4,9 +4,10 @@ import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/acti
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { createProjectSourcesController } from './projectSourcesController';
 import type { ServerFetch } from '@/sync/http/client';
-import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1, type ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { observeProjectSources } from './observeProjectSources';
 import { createProjectSourcesCatalog } from './projectSourcesCatalog';
 
@@ -15,7 +16,8 @@ const repository = { provider: { id: 'github', kind: 'github', displayName: 'Git
     repository: { nameWithOwner: 'owner/repo', visibility: 'private' }, protocol: 'https' } satisfies ProjectSourceRepositorySelectorV1;
 const source = (revision = 1) => ({ id: 'source-a', revision, name: 'Repository', repository,
     audience: [], createdByAccountId: scope.accountId });
-function harness(request: ServerFetch, observeContext?: (context: Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]) => void) {
+function harness(request: ServerFetch, observeContext?: (context: Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]) => void,
+    sharedWithTeamId?: string) {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', request,
             assertCurrent() {}, workflowArtifacts: { read: async () => null } }),
@@ -25,13 +27,91 @@ function harness(request: ServerFetch, observeContext?: (context: Parameters<Ret
     return createProjectSourcesController(scope, (id, input, context) => {
         observeContext?.(context);
         return executor.execute(id, input, { ...context, authority: 'present_user', bypassApprovals: true });
-    });
+    }, undefined, undefined, sharedWithTeamId);
 }
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(
     body && typeof body === 'object' && 'source' in body ? { ...body, canManage: true } : body,
 ), { status });
 
 describe('Project Sources controller through Source Actions', () => {
+    it('retains scoped grant projection through detail updates and replaces it on an equal-revision scoped reload', async () => {
+        let revision = 1;
+        let sharedWithTeamScope: 'group' | 'team' = 'group';
+        const controller = harness(async path => {
+            const current = { ...source(revision), name: revision === 1 ? 'Repository' : 'Renamed' };
+            return path.includes('/sources?') ? answer({ ok: true,
+                sources: [{ ...current, sharedWithTeamScope }], coverage: { complete: true, nextCursor: null } })
+                : answer({ ok: true, source: current });
+        }, undefined, 'team-a');
+        try {
+            await controller.load();
+            expect(controller.getSnapshot().rows[0]?.sharedWithTeamScope).toBe('group');
+            revision = 2;
+            await controller.select('source-a');
+            expect(controller.getSnapshot().rows[0]).toMatchObject({ revision: 2, name: 'Renamed', sharedWithTeamScope: 'group' });
+            sharedWithTeamScope = 'team';
+            await controller.load();
+            expect(controller.getSnapshot().rows[0]).toMatchObject({ revision: 2, sharedWithTeamScope: 'team' });
+            const rows = controller.getSnapshot().rows;
+            await controller.load();
+            expect(controller.getSnapshot().rows).toBe(rows);
+        } finally { controller.dispose(); }
+    });
+    it('keeps Team-filtered coverage separate from the Account catalog and selected details', async () => {
+        const first = { ...source(), id: 'team-source' };
+        const outside = { ...source(), id: 'outside-source' };
+        const execute = createActionExecutor(createActionExecutorBoundaryFixture({
+            ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', assertCurrent() {},
+                workflowArtifacts: { read: async () => null }, request: async path => {
+                    if (path.includes('/outside-source?')) return answer({ ok: true, source: outside });
+                    const team = new URL(path, 'https://home.test').searchParams.get('sharedWithTeamId');
+                    return answer({ ok: true, sources: team === 'team-a' ? [first] : [first, outside],
+                        coverage: { complete: true, nextCursor: null } });
+                } }),
+        }));
+        const dispatch = (id: Parameters<typeof execute.execute>[0], input: unknown,
+            context?: Parameters<typeof execute.execute>[2]) => execute.execute(id, input,
+            { ...context, authority: 'present_user', bypassApprovals: true });
+        const catalog = createProjectSourcesCatalog({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, dispatch);
+        const account = createProjectSourcesController(scope, dispatch, undefined, catalog.read);
+        const team = createProjectSourcesController(scope, dispatch, undefined, catalog.read, 'team-a');
+        const unsubscribe = [account.subscribe(() => {}), team.subscribe(() => {})];
+        try {
+            await account.load();
+            await account.select(outside.id);
+            await team.load();
+            expect(team.getSnapshot().rows.map(row => row.id)).toEqual([first.id]);
+            expect(account.getSnapshot().rows.map(row => row.id)).toEqual([first.id, outside.id]);
+            expect(account.getSnapshot()).toMatchObject({ detailStatus: 'ready', current: { id: outside.id } });
+            team.acknowledgeCatalog({ ...outside, id: 'new-personal-source' }, true);
+            expect(team.getSnapshot().rows.map(row => row.id)).toEqual([first.id]);
+        } finally {
+            unsubscribe.forEach(stop => stop()); account.dispose(); team.dispose(); catalog.dispose();
+        }
+    });
+    it('persists an explicitly cleared repository through the canonical null patch', async () => {
+        let current: ProjectSourceV1 = source();
+        const updates: unknown[] = [];
+        const controller = harness(async (_path, init) => {
+            if (init?.method === 'PATCH') {
+                const update = ProjectSourcesUpdateInputV1Schema.parse({ serverId: scope.serverId, sourceId: current.id, ...JSON.parse(String(init.body)) });
+                updates.push(update);
+                if (update.patch.repository === null) {
+                    const { repository: _repository, ...withoutRepository } = current;
+                    current = { ...withoutRepository, revision: current.revision + 1 };
+                }
+            }
+            return answer({ ok: true, source: current });
+        });
+        try {
+            await controller.select(current.id);
+            controller.edit({ repository: undefined });
+            await controller.save();
+            expect(updates).toEqual([expect.objectContaining({ patch: { repository: null } })]);
+            expect(controller.getSnapshot().current?.repository).toBeUndefined();
+        } finally { controller.dispose(); }
+    });
+
     it('updates a captured attachment target independently of the selected Source', async () => {
         const changed: string[] = [];
         const controller = harness(async (path, init) => {
@@ -47,21 +127,27 @@ describe('Project Sources controller through Source Actions', () => {
         expect(controller.getSnapshot().current?.id).toBe('source-b');
         controller.dispose();
     });
-    it('retires unused searches from wake demand while retaining the default catalog across navigation', async () => {
-        const requested: string[] = [];
+    it('retires unused searches and keeps the Account and Team catalogs across navigation without idle reads', async () => {
+        const requested: Array<{ query: string; team: string | null }> = [];
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', assertCurrent() {},
                 workflowArtifacts: { read: async () => null }, request: async path => {
-                    requested.push(new URL(path, 'https://home.test').searchParams.get('query') ?? '');
+                    const params = new URL(path, 'https://home.test').searchParams;
+                    requested.push({ query: params.get('query') ?? '', team: params.get('sharedWithTeamId') });
                     return answer({ ok: true, sources: [source()], coverage: { complete: true, nextCursor: null } });
                 } }),
         }));
-        const catalog = createProjectSourcesCatalog({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-            (id, input, context) => executor.execute(id, input, { ...context, authority: 'present_user', bypassApprovals: true }));
+        const dispatch: Parameters<typeof createProjectSourcesCatalog>[1] = (id, input, context) =>
+            executor.execute(id, input, { ...context, authority: 'present_user', bypassApprovals: true });
+        const catalog = createProjectSourcesCatalog({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, dispatch);
         const all = catalog.read('', undefined);
         const stopAll = all.subscribe(() => {});
         const stopDemand = catalog.demand();
         await all.load();
+        const team = catalog.read('', undefined, 'team-a');
+        const stopTeam = team.subscribe(() => {});
+        await team.load();
+        stopTeam();
         const searched = catalog.read('old search', undefined);
         const stopSearch = searched.subscribe(() => {});
         await searched.load('old search');
@@ -69,7 +155,14 @@ describe('Project Sources controller through Source Actions', () => {
         expect(searched.getSnapshot().rows).toEqual([]);
         requested.length = 0;
         publishHomeAccountChange(scope.serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]);
-        await vi.waitFor(() => expect(requested).toEqual(['']));
+        await vi.waitFor(() => expect(requested).toEqual([{ query: '', team: null }]));
+        const openedAgain = createProjectSourcesController(scope, dispatch, undefined, catalog.read, 'team-a');
+        try {
+            expect(openedAgain.getSnapshot().rows.map(row => row.id)).toEqual(['source-a']);
+            expect(requested).toEqual([{ query: '', team: null }]);
+        } finally {
+            openedAgain.dispose();
+        }
         stopAll(); stopDemand();
         expect(catalog.read('', undefined).getSnapshot().rows).toBe(all.getSnapshot().rows);
         expect(all.getSnapshot().rows.map(row => row.id)).toEqual(['source-a']);
@@ -397,6 +490,29 @@ describe('Project Sources controller through Source Actions', () => {
         expect(creates).toBe(1);
     });
 
+    it('settles a create in flight for its awaiting sheet when the page that opened it goes away (R21-D5)', async () => {
+        let finish!: (response: Response) => void;
+        let issued!: () => void;
+        const ready = new Promise<void>(done => { issued = done; });
+        const controller = harness(async (_path, init) => init?.method !== 'POST' ? answer({ ok: true, source: source() })
+            : new Promise<Response>(done => { finish = done; issued(); }));
+        const seen: string[] = [];
+        controller.subscribe(() => { seen.push(controller.getSnapshot().mutation); });
+        controller.beginCreate({ name: 'Repository', repository });
+        const pending = controller.save();
+        await ready;
+        // Saving gives the Project its Source, so the page that opened the sheet is replaced while the create is in flight.
+        controller.dispose();
+        finish(answer({ ok: true, source: source() }));
+        await pending;
+        expect(controller.getSnapshot()).toMatchObject({ mutation: 'idle', creationDraft: null, current: { id: 'source-a' } });
+        expect(seen.at(-1)).toBe('idle');
+        // Disposal completes once the admitted write settled: nothing later reaches the retired page.
+        seen.length = 0;
+        controller.beginCreate({ name: 'Later', repository });
+        expect(seen).toEqual([]);
+    });
+
     it('does not retry an uncertain create when inspection finds matching metadata, even with a retained request key', async () => {
         let creates = 0;
         const controller = harness(async (_path, init, options) => {
@@ -483,6 +599,64 @@ describe('Project Sources controller through Source Actions', () => {
         await controller.load('invalid query');
         expect(controller.getSnapshot().creationDraft?.name).toBe('Unsent source');
         expect(controller.getSnapshot().status).toBe('refused');
+    });
+
+    it.each(['save', 'updateSource', 'remove'] as const)('retains readable Source state after denied %s and permits a corrected retry', async (operation) => {
+        let refusal: 'domain' | 'action' | null = 'domain';
+        let current: ProjectSourceV1 = source();
+        const audience = [{ principal: { kind: 'team' as const, teamId: 'team-a' }, level: 'view' as const }];
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', assertCurrent() {},
+                workflowArtifacts: { read: async () => null }, request: async (path, init) => {
+                    if (init?.method === 'PATCH' || init?.method === 'DELETE') {
+                        if (refusal === 'domain') return answer({ ok: false, error: 'source_access_denied' }, 403);
+                        if (refusal === 'action') return answer({ error: 'Forbidden' }, 403);
+                        if (init.method === 'DELETE') return answer({ ok: true, sourceId: current.id, revision: current.revision });
+                        const { patch } = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
+                        current = { ...current, revision: current.revision + 1,
+                            ...(patch.name !== undefined ? { name: patch.name } : {}),
+                            ...(patch.audience !== undefined ? { audience: patch.audience } : {}) };
+                        return answer({ ok: true, source: current });
+                    }
+                    return path.includes('/sources?')
+                        ? answer({ ok: true, sources: [current], coverage: { complete: true, nextCursor: null } })
+                        : answer({ ok: true, source: current });
+                } }),
+        }));
+        const dispatch: Parameters<typeof createProjectSourcesCatalog>[1] = (id, input, context) =>
+            executor.execute(id, input, { ...context, authority: 'present_user', bypassApprovals: true });
+        const catalog = createProjectSourcesCatalog({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, dispatch);
+        const controller = createProjectSourcesController(scope, dispatch, undefined, catalog.read);
+        const stop = controller.subscribe(() => {});
+        const mutate = () => operation === 'updateSource' ? controller.updateSource({ audience }) : controller[operation]();
+        try {
+            await controller.load();
+            await controller.select(current.id);
+            controller.edit({ name: 'Local edit' });
+            const before = controller.getSnapshot();
+            for (const denied of ['domain', 'action'] as const) {
+                refusal = denied;
+                await mutate();
+                const after = controller.getSnapshot();
+                expect(after).toMatchObject({ detailStatus: 'ready', status: 'ready', canManage: true, mutation: 'idle',
+                    issue: denied === 'domain' ? 'source_access_denied' : 'action_forbidden', conflict: null });
+                expect(after.current).toBe(before.current);
+                expect(after.draft).toBe(before.draft);
+                expect(after.rows).toBe(before.rows);
+                expect(catalog.read('', undefined).getSnapshot().rows).toBe(before.rows);
+            }
+            refusal = null;
+            await mutate();
+            expect(controller.getSnapshot().issue).toBeNull();
+            if (operation === 'remove') {
+                expect(controller.getSnapshot().current).toBeNull();
+                expect(catalog.read('', undefined).getSnapshot().rows).toEqual([]);
+            } else {
+                expect(controller.getSnapshot().current).toMatchObject({ revision: 2,
+                    ...(operation === 'save' ? { name: 'Local edit' } : { audience }) });
+                expect(catalog.read('', undefined).getSnapshot().rows[0]?.revision).toBe(2);
+            }
+        } finally { stop(); controller.dispose(); catalog.dispose(); }
     });
 
     it('drops catalog and selected private metadata on an authenticated catalog refusal', async () => {
@@ -627,6 +801,28 @@ describe('Project Sources controller through Source Actions', () => {
             publishHomeAccountChange('home-b', [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]);
             expect(controller.getSnapshot().current?.id).toBe('source-a');
             publishHomeAccountChange(scope.serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+            await vi.waitFor(() => expect(controller.getSnapshot().current).toBeNull());
+            expect(controller.getSnapshot().rows).toEqual([]);
+        } finally { release(); controller.dispose(); }
+    });
+
+    it.each(['socket', 'feed-page'] as const)('drops Source access withdrawn by a linked-identity change (%s)', async (source_) => {
+        let revoked = false;
+        const controller = harness(async (path) => path.includes('/source-a?')
+            ? revoked ? answer({ ok: false, error: 'source_unavailable' }, 404) : answer({ ok: true, source: source() })
+            : answer({ ok: true, sources: revoked ? [] : [source()], coverage: { complete: true, nextCursor: null } }));
+        await controller.load('');
+        await controller.select('source-a');
+        const release = observeProjectSources(controller);
+        try {
+            // Restricted-Team Source access follows the Account's linked identities.
+            revoked = true;
+            void ((source_ === 'socket'
+                ? publishHomeAccountChangeWake(scope.serverId, { t: 'account-change', changeKinds: ['account'],
+                    entityIds: [ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1] }, 'socket')
+                // The focused Home's applied feed page publishes its exact changed ids.
+                : publishHomeAccountChange(scope.serverId, [ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1],
+                    { feedPageConsumed: true, changeKinds: ['account'] })));
             await vi.waitFor(() => expect(controller.getSnapshot().current).toBeNull());
             expect(controller.getSnapshot().rows).toEqual([]);
         } finally { release(); controller.dispose(); }

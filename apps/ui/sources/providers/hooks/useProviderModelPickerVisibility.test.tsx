@@ -1,5 +1,5 @@
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
@@ -16,7 +16,7 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 const account = createProviderSettingsAccountHarness();
-beforeAll(loadSyncSingletonForTests);
+await loadSyncSingletonForTests();
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
 function catalogFixture() {
@@ -30,6 +30,33 @@ function catalogFixture() {
 }
 
 describe('Account Provider source visibility hook', () => {
+    it('uses the declared default until this connection has its own visibility override', async () => {
+        const connectionId = 'toString';
+        const base = catalogFixture();
+        let revision = 1;
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...base,
+            connections: [...base.connections, { ...base.connections[0], id: connectionId }],
+            modelPickerVisibilityByConnectionId: { pc_a: false },
+        });
+        const scope = await account.restore({ catalog, machines: [] });
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: () => ({ body: { status: 'present', revision, content: { t: 'plain', v: catalog } } }),
+        });
+        const [{ useProviderModelPickerVisibility }, { refreshProviderCatalog }] = await Promise.all([
+            import('./useProviderModelPickerVisibility'), import('@/sync/engine/settings/providerCatalogEngine'),
+        ]);
+        const hook = await renderHook(() => useProviderModelPickerVisibility(connectionId, { kind: 'frontier', serverId: scope.serverId }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.shown).toBe(true));
+
+        catalog = ProviderConnectionsCatalogV1Schema.parse({ ...catalog,
+            modelPickerVisibilityByConnectionId: { pc_a: false, [connectionId]: false },
+        });
+        revision += 1;
+        await act(async () => { await refreshProviderCatalog(scope); });
+        expect(hook.getCurrent()?.shown).toBe(false);
+    });
+
     it('writes the stored source choice without a machine through the captured public Action client', async () => {
         let catalog = catalogFixture();
         const { serverId } = await account.restore({ catalog, machines: [] });

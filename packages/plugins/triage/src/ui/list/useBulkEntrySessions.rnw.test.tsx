@@ -15,7 +15,7 @@ import {
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
 } from '@happier-dev/triage-protocol/v1';
-import { TESTKIT_OBSERVED_REVISION, testkitConfiguredInstance } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
+import { TESTKIT_OBSERVED_REVISION, testkitConfiguredInstance, testkitTriageActionId } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { testkitLocator, testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
 import type { TriageStartEntrySessionInputV1 } from '../../actions/entrySessionProtocol.js';
 import { readTriageActionsForSurface } from '../../actions/actionsCatalog.js';
@@ -24,12 +24,14 @@ import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-su
 
 /** Only host transport handlers are substituted; the public client and provider run for real. */
 type BoundaryHost = Readonly<{
+    presentActionFailure?: import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['presentActionFailure'];
     executeAction: (actionId: string, input: unknown, options?: Readonly<{
         signal?: AbortSignal;
         selectedActionInput?: unknown;
     }>) => Promise<unknown>;
     selectActionInput?: (request: unknown) => Promise<unknown>;
     openNewSession?: () => Promise<void>;
+    notify?: (message: string) => Promise<void>;
 }>;
 
 import {
@@ -60,7 +62,7 @@ describe('bulk authoring route', () => {
         expect(resolveTriageBulkStartRouteV1(
             'oneSessionPerEntry',
             'reuseWorkspace',
-            'Fix this entry.',
+            'Fix this.',
         )).toBe('direct');
     });
 });
@@ -131,6 +133,7 @@ function repositoryAction() {
 
 function deferredHost(deferredAction: 'sessions.spawn.profiles.list' | 'projects.list') {
     let observedSignal: AbortSignal | undefined;
+    let release!: () => void;
     const host = {
         executeAction: async (
             actionId: string,
@@ -141,14 +144,16 @@ function deferredHost(deferredAction: 'sessions.spawn.profiles.list' | 'projects
                 throw new Error(`triage:test:unexpectedAction:${actionId}`);
             }
             observedSignal = options?.signal;
-            await new Promise<never>((_resolve, reject) => {
+            await new Promise<void>((resolve, reject) => {
+                release = resolve;
                 options?.signal?.addEventListener('abort', () => reject(
                     Object.assign(new Error('aborted'), { name: 'AbortError' }),
                 ), { once: true });
             });
+            return deferredAction === 'projects.list' ? { items: [], truncated: false } : { items: [] };
         },
     } as unknown as BoundaryHost;
-    return { host, readSignal: () => observedSignal };
+    return { host, readSignal: () => observedSignal, release: () => release() };
 }
 
 let fixture: PluginUiTestkit | null = null;
@@ -177,15 +182,17 @@ async function mount(host: BoundaryHost, targetedContributions?: ReturnType<type
             } }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter(),
             handlers: {
-                executeAction: async ({ action, input, signal, selectedActionInput }) => action === 'actions/read-v1'
+                ...(host.presentActionFailure === undefined ? {} : { presentActionFailure: host.presentActionFailure }),
+                executeAction: async ({ action, input, signal, selectedActionInput }) => testkitTriageActionId(action) === 'actions/read-v1'
                     ? await readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) })
-                    : await host.executeAction(action, input, { signal, selectedActionInput }) as JsonValue,
+                    : await host.executeAction(testkitTriageActionId(action), input, { signal, selectedActionInput }) as JsonValue,
                 ...(host.selectActionInput === undefined ? {} : {
                     selectActionInput: async ({ request }) => (
                         await host.selectActionInput!(request) as SelectActionInputResult
                     ),
                 }),
                 ...(host.openNewSession === undefined ? {} : { openNewSession: host.openNewSession }),
+                ...(host.notify === undefined ? {} : { notify: async ({ message }) => host.notify!(message) }),
             },
         });
     });
@@ -196,6 +203,32 @@ async function flush(): Promise<void> {
         await act(async () => { await Promise.resolve(); });
     }
 }
+
+it.each(['oneSessionForAllEntries', 'oneSessionPerEntry'] as const)('presents the spawn refusal code and cause for %s', async destination => {
+    const failureCause = { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'SPAWN_VALIDATION_FAILED', httpStatus: null } as const;
+    const received: unknown[] = [];
+    const notifications: string[] = [];
+    await mount({
+        executeAction: async id => id === 'projects.list' ? { items: [], truncated: false }
+            : { v: 1, type: 'creationFailed', failureCode: 'spawn_failed', failureCause },
+        selectActionInput: async () => ({ kind: 'serverStartDraft', draft: {
+            executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+            directory: { kind: 'path', path: '/workspace' },
+        } }),
+        presentActionFailure: async ({ failure }) => { received.push(failure); return {
+            reason: 'Cannot create session', nextStep: 'Try again', technicalDetails: [
+                { key: 'code', label: 'Code', value: failure.errorCode },
+                { key: 'cause', label: 'Cause', value: failure.failureCause?.errorCode ?? '' },
+            ],
+        }; },
+        notify: async message => { notifications.push(message); },
+    });
+    await act(async () => { controller?.run({ action: action(null), destination, entries: [ENTRY] }); });
+    await flush();
+    expect(received).toEqual([expect.objectContaining({ errorCode: 'spawn_failed', failureCause })]);
+    expect(notifications.join(' ')).toContain('SPAWN_VALIDATION_FAILED');
+});
 
 beforeEach(() => {
     controller = null;
@@ -208,6 +241,36 @@ afterEach(async () => {
 });
 
 describe('bulk cancellation ownership', () => {
+    it('presents an unavailable exact Stop without losing the ongoing bulk result', async () => {
+        let finish!: () => void;
+        const completion = new Promise<void>(resolve => { finish = resolve; });
+        const notices: string[] = [];
+        let starts = 0;
+        await mount({ executeAction: async id => {
+            if (id === 'projects.list') return { items: [], truncated: false };
+            if (id === 'sessions/start-entry-v1') {
+                starts += 1;
+                await completion;
+                return { v: 1, type: 'creationFailed' };
+            }
+            if (id === 'action.operations.list') return { items: [], nextCursor: null };
+            throw new Error(`unexpected Action ${id}`);
+        }, notify: async message => { notices.push(message); } });
+        await act(async () => { controller?.run({ action: action(null), destination: 'oneSessionPerEntry',
+            entries: [ENTRY], settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'destination-machine' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspace' },
+            }) }); });
+        await flush();
+        expect(starts).toBe(1);
+        await act(async () => { await controller?.cancel(); });
+        expect(notices).toHaveLength(1);
+        expect(controller?.phase.kind).toBe('starting');
+        finish();
+        await flush();
+        expect(controller?.phase).toMatchObject({ kind: 'settled', results: [{ status: 'settled' }] });
+    });
     it('acquires source get facts before authoring a single PR whose list projection has no review revision', async () => {
         const reads: string[] = [];
         const selections: unknown[] = [];
@@ -224,10 +287,13 @@ describe('bulk cancellation ownership', () => {
         await mount({
             executeAction: async (id) => {
                 reads.push(id);
-                if (id === 'projects.list') return { items: [], truncated: false };
+                if (id === 'projects.list') return { items: [{
+                    projectKey: { id: 'project-a' }, serverId: 'server-a', machineId: 'machine-a', rootPath: '/workspace',
+                    forge: REPOSITORY_A, worktrees: [], reachable: true,
+                }], truncated: false };
                 if (id === 'entries/reobserve-v1') return { kind: 'observed', entryRef: ENTRY.entryRef, observation: {
                     sourceInstanceId: ENTRY.sourceInstance.sourceInstanceId, observedAtMs: 4_000,
-                    outcome: { kind: 'present', locator: testkitLocator(), snapshot: testkitSnapshot({
+                    outcome: { kind: 'present', repository: REPOSITORY_A, locator: testkitLocator(), snapshot: testkitSnapshot({
                         reviewRevision: { baseSha: 'base', headSha: 'head', nativeRevision: 'rev' },
                     }), viewer: testkitViewer() },
                 } };
@@ -281,7 +347,7 @@ describe('bulk cancellation ownership', () => {
         'sessions.spawn.profiles.list',
         'projects.list',
     ] as const) {
-        it(`aborts the in-flight ${deferredAction} read when Stop is pressed`, async () => {
+        it(`stops after the in-flight ${deferredAction} read without aborting its subscriber`, async () => {
             const deferred = deferredHost(deferredAction);
             await mount(deferred.host);
             await act(async () => {
@@ -294,14 +360,15 @@ describe('bulk cancellation ownership', () => {
             await flush();
 
             expect(deferred.readSignal()).toBeDefined();
-            await act(async () => { controller?.cancel(); });
-            expect(deferred.readSignal()?.aborted).toBe(true);
+            await act(async () => { await controller?.cancel(); });
+            expect(deferred.readSignal()?.aborted).toBe(false);
+            deferred.release();
             await flush();
             expect(controller?.phase).toEqual({ kind: 'idle' });
         });
     }
 
-    it('does not let reset hide an in-flight read before it has cancelled that read', async () => {
+    it('does not let reset hide an in-flight read before it settles', async () => {
         const deferred = deferredHost('projects.list');
         await mount(deferred.host);
         await act(async () => {
@@ -313,14 +380,17 @@ describe('bulk cancellation ownership', () => {
         });
         await flush();
 
-        await act(async () => { controller?.reset(); });
-        expect(deferred.readSignal()?.aborted).toBe(true);
+        await act(async () => { await controller?.reset(); });
+        expect(deferred.readSignal()?.aborted).toBe(false);
+        expect(controller?.phase.kind).toBe('resolving');
+        deferred.release();
+        await flush();
         expect(controller?.phase).toEqual({ kind: 'idle' });
     });
 });
 
 describe('bulk placement ownership', () => {
-    it.each(['lostReply', 'cancelledSelection'] as const)('starts ordinary PR repairs through selected preparation and preserves per-unit recovery: %s', async (recovery) => {
+    it.each(['lostReply', 'cancelledSelection', 'stopDuringSelection'] as const)('starts ordinary PR repairs through selected preparation and preserves per-unit recovery: %s', async (recovery) => {
         const starts: TriageStartEntrySessionInputV1[] = [];
         const selections: unknown[] = [];
         const carriers: unknown[] = [];
@@ -344,6 +414,7 @@ describe('bulk placement ownership', () => {
             selectActionInput: async (request: { operation?: typeof operation; draft?: unknown }) => {
                 if (request.operation !== undefined) {
                     authorizationCalls += 1;
+                    if (recovery === 'stopDuringSelection') await controller?.cancel();
                     if (recovery === 'cancelledSelection' && authorizationCalls === 2) return { kind: 'cancelled' };
                     const result = {
                         kind: 'submitted', action: operation.action, input: request.draft,
@@ -376,6 +447,13 @@ describe('bulk placement ownership', () => {
         await mount(host);
         await act(async () => { controller?.run({ action: { ...repositoryAction(), workspaceMode: 'pull_request' }, destination: 'oneSessionPerEntry', entries }); });
         await flush();
+        if (recovery === 'stopDuringSelection') {
+            expect(starts).toEqual([]);
+            expect(controller?.phase).toMatchObject({ kind: 'settled', results: [
+                { status: 'notStarted' }, { status: 'notStarted' },
+            ] });
+            return;
+        }
         if (recovery === 'cancelledSelection') {
             expect(starts).toHaveLength(1);
             expect(controller?.phase).toMatchObject({ kind: 'settled', results: [

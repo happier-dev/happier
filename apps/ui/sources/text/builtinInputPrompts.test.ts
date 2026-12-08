@@ -24,6 +24,11 @@ describe('host input declarations read in the viewer’s language', () => {
     expect(fields.find(field => field.path === 'style')!.options!.map(option => option.value)).toEqual(['heatmap', 'weekdayHour', 'sky', 'weekTide', 'daylight',
       'ninetyPlanets', 'streakThread', 'weeksSkyline', 'daysOnSurface', 'ringedStreaks', 'aroundPeriod']);
   });
+  it('localizes the Shipped Accent choice without changing its stored value', () => {
+    const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_outcomes' })!;
+    const fields = localizeBuiltinInputHints(descriptor.inputs!).fields;
+    expect(fields.find(field => field.path === 'colourBy')?.options).toContainEqual({ value: 'accent', label: 'Acento' });
+  });
   it('localizes the current Usage inputs’ titles, choices and placeholders (F4 D-11)', () => {
     const fields = localizeBuiltinInputHints({
       fields: [...USAGE_QUERY_INPUT_FIELDS],

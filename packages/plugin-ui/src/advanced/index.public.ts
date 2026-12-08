@@ -8,6 +8,12 @@
  */
 /** Core host geometry, not ordinary plugin author presentation choices. */
 export { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
+/** A host selection bar drawn outside `List.SelectionActionBar` declares itself, so the list draws no second one. */
+export { useListSelectionBarPresence } from '../components/ListMultiSelection.js';
+/** Native host controls retain focus when a semantic role change replaces their DOM element. */
+export { useHappierFocusableRef } from '../presentation/interaction/focusRef.js';
+/** Host overlays carry the originating surface values to their native render root. */
+export { usePluginUiSurfaceBridge } from '../components/surfaceBridge.js';
 export { resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageMetrics.js';
 export {
   PluginUiHostPresentationScope,
@@ -32,6 +38,9 @@ export {
 /** The host's one sentence about a part that cannot run now, said by the failure state that claims it. */
 export {
   PluginUiSurfaceNoticeContext,
+  SurfaceStateContentContext,
+  useReportSurfaceStateContent,
+  type SurfaceStateContentReport,
   useClaimedPluginUiSurfaceNotice,
   type PluginUiSurfaceNotice,
 } from '../presentationHost/surfaceNotice.js';
@@ -75,3 +84,8 @@ export {
   type PluginUiResourceEntry,
   type PluginUiResourceStore,
 } from '../hostApi/resourceStore.js';
+
+export {
+  createPluginUiActionBindingPresentation,
+  type PluginUiActionBindingCommit,
+} from '../presentationHost/actionBindingPresentation.js';

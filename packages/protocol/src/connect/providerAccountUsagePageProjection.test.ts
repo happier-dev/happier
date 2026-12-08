@@ -6,9 +6,11 @@ import { openProviderAccountUsagePageProjectionV1, openProviderAccountUsagePageP
 import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, deriveProviderAccountUsageEarlierWindowCurves, hasProviderAccountUsageWitnessedReset } from './deriveProviderAccountUsagePace.js';
 import { projectProviderAccountUsageQuotaReadV1 } from './providerAccountUsageHistory.js';
+import { buildProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
+import * as pageProjection from './providerAccountUsagePageProjection.js';
 
 const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
-const sample = (at: number, used: number, reset = 1000) => ProviderAccountUsageSnapshotV1Schema.parse({
+const sample = (at: number, used: number, reset: number | null = 1000) => ProviderAccountUsageSnapshotV1Schema.parse({
   v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'test',
   accountSubject: { kind: 'providerSubject', id: 'account' }, observedAtMs: at, fetchedAtMs: at,
   staleAfterMs: 5000, source: 'providerHttp', confidence: 'confirmed', planLabel: 'Standard',
@@ -22,6 +24,180 @@ const range = { startAtMs: 0, endAtMs: 1200 };
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
 
 describe('B page projection', () => {
+  it.each([
+    { labels: ['Pro', 'Basic', undefined], reason: 'entitlement_changed' },
+    { labels: [undefined, 'Pro', 'Basic'], reason: 'entitlement_changed' },
+    { labels: ['Pro', undefined, 'Basic'], reason: 'entitlement_changed' },
+    { labels: ['Pro', undefined, 'Pro'], reason: null },
+    { labels: ['Pro', 'Pro', undefined], reason: null },
+    { labels: ['Pro', 'Pro', 'Pro'], reason: 'counter_reset' },
+  ])('keeps the witnessed pace verdict with labels $labels and reason $reason', ({ labels, reason }) => {
+    const dayMs = 86_400_000;
+    const snapshotAt = (day: number, used: number, planLabel: string | undefined, resetDay = 7) => {
+      const base = sample(day * dayMs, used);
+      return ProviderAccountUsageSnapshotV1Schema.parse({ ...base, planLabel,
+        meters: [{ ...base.meters[0], resetsAt: resetDay * dayMs, windowDurationMs: 7 * dayMs }] });
+    };
+    const readings = reason === 'counter_reset' ? [70, 40, 80] : [10, 34, 40];
+    const snapshots = readings.map((used, i) => snapshotAt(i + 1, used, labels[i]));
+    const current = snapshots[2]!;
+    const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
+    const entries = { entries: snapshots.map((snapshot, i) => ({
+      id: String(i), observedAtMs: snapshot.observedAtMs, snapshot,
+    })), nextCursor: null };
+    const exact = projectProviderAccountUsageQuotaReadV1({ input: { source }, current,
+      recentHistory: entries, nowMs: current.observedAtMs });
+    const retained = projectProviderAccountUsageQuotaReadV1({ input: { source }, current,
+      daySummaries: snapshots.map(snapshot => buildProviderAccountUsageDaySummaryV1({
+        recordId: current.recordId, dayStartAtMs: snapshot.fetchedAtMs, snapshots: [snapshot],
+      })), nowMs: current.observedAtMs });
+    for (const projection of [exact, retained]) {
+      expect.soft(projection.pace).toMatchObject([{ meterId: 'week', value: reason
+        ? { status: 'unavailable', reason }
+        : { status: 'available', sampleCount: 3 } }]);
+    }
+    const next = snapshotAt(8, 10, undefined, 14);
+    const ended = projectProviderAccountUsageQuotaReadV1({ input: { source }, current: next,
+      history: entries, recentHistory: { entries: [], nextCursor: null }, nowMs: next.observedAtMs });
+    expect.soft(ended.unusedCapacity.windows).toMatchObject([{ value: reason
+      ? { status: 'insufficient_basis', reason }
+      : { status: 'available', sampleCount: 3 } }]);
+    expect(ended.pageFacts?.earlierCurves[0]?.value).toMatchObject(reason
+      ? { status: 'available', curves: [], excluded: [{ reason }] }
+      : { status: 'available', curves: [{ points: [{ usedFraction: 0.1 }, { usedFraction: 0.34 }, { usedFraction: 0.4 }] }], excluded: [] });
+  });
+
+  it('joins retained and exact reset witnesses without dropping the next second or rounding display clocks', () => {
+    const previous = sample(1100, 20, 2100);
+    const current = sample(2200, 10, 3100);
+    const day = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: 0,
+      snapshots: [sample(100, 1, null), sample(1500, 20, 2400), sample(2500, 10, 3400), sample(3500, 5, 4400)] });
+    const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
+    const exactHistory = { entries: [{ id: 'previous', observedAtMs: previous.observedAtMs, snapshot: previous }], nextCursor: null };
+    const project = (startAtMs: number) => projectProviderAccountUsageQuotaReadV1({ input: { source, projection: {
+      range: { startAtMs, endAtMs: 4000 }, resolution: 'accepted_observations' } },
+      current, recentHistory: exactHistory, nowMs: current.observedAtMs, daySummaries: [day] });
+
+    const all = project(0).pageFacts;
+    expect(all?.witnessedResets).toEqual([
+      { recordId: current.recordId, meterId: 'week', resetAtMs: 2100, windowStartAtMs: 1100, windowDurationMs: 1000 },
+      { recordId: current.recordId, meterId: 'week', resetAtMs: 3400, windowStartAtMs: 2400, windowDurationMs: 1000 },
+    ]);
+    // The exact representative is outside this display range. Its in-range
+    // counterpart from retention must survive.
+    expect(project(2300).pageFacts?.witnessedResets.map(window => window.resetAtMs)).toEqual([2400, 3400]);
+    const rebuilt = buildProviderAccountUsageDaySummaryV1({ recordId: day.recordId, dayStartAtMs: day.dayStartAtMs,
+      previous: day, snapshots: [] });
+    expect(rebuilt.windows.find(window => window.resetAtMs === null)).toMatchObject({ windowStartAtMs: null, resets: [] });
+    expect(JSON.stringify(rebuilt)).toBe(JSON.stringify(day));
+  });
+
+  it('reports one history reset when successive readings return to an earlier reset clock', () => {
+    const snapshots = [sample(1500, 20, 2100), sample(2150, 10, 3100), sample(2250, 25, 2400), sample(2500, 15, 3400)];
+    const current = snapshots.at(-1)!;
+    const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
+    const result = projectProviderAccountUsageQuotaReadV1({ input: { source, projection: {
+      range: { startAtMs: 0, endAtMs: 3000 }, resolution: 'accepted_observations' } },
+      current, history: { entries: snapshots.slice(0, -1).map(snapshot => ({
+        id: String(snapshot.observedAtMs), observedAtMs: snapshot.observedAtMs, snapshot,
+      })), nextCursor: null }, nowMs: current.observedAtMs });
+
+    expect(result.pageFacts?.witnessedResets.map(window => window.resetAtMs)).toEqual([2100]);
+  });
+
+  it('admits consecutive bounded pages without reopening prior witnesses or copying unchanged material', () => {
+    const open = pageProjection.createProviderAccountUsagePageProjectionOpenerV1();
+    const pages = Array.from({ length: 4 }, (_, page) => packProviderAccountUsagePageProjectionV1(
+      buildProviderAccountUsagePageProjectionV1({ recordId: sample(1, 1).recordId, range,
+        history: { entries: Array.from({ length: 32 }, (_, index) => {
+          const at = page * 32 + index + 1;
+          const snapshot = sample(at, at / 2);
+          return { id: String(at), observedAtMs: at, snapshot };
+        }), nextCursor: null } }),
+    ));
+    const first = open(pages[0]!);
+    // Prior page inputs are retired after admission. Later pages must neither
+    // reopen them nor replace their accepted witnesses in the retained result.
+    Object.defineProperty(pages[0]!.observations, '0', { get() { throw new Error('retired page reopened'); } });
+    const entries = [...first.history.entries, ...pages.slice(1).flatMap(page => open(page).history.entries)];
+    expect(entries.map(entry => [entry.id, entry.observedAtMs, entry.snapshot.meters[0]!.used]))
+      .toEqual(Array.from({ length: 128 }, (_, index) => [String(index + 1), index + 1, (index + 1) / 2]));
+    expect(entries[0]).toBe(first.history.entries[0]);
+    expect(new Set(entries.map(entry => entry.snapshot.meters[0]!.details)).size).toBe(1);
+    expect(new Set(entries.map(entry => entry.snapshot.recordKey)).size).toBe(1);
+    const changed = sample(129, 70);
+    changed.planLabel = 'Premium';
+    changed.meters[0]!.details = { note: 'Changed allowance' };
+    const changedPage = open(packProviderAccountUsagePageProjectionV1(buildProviderAccountUsagePageProjectionV1({
+      recordId: changed.recordId, range, history: { entries: [{ id: '129', observedAtMs: 129, snapshot: changed }], nextCursor: null },
+    })));
+    expect(changedPage.history.entries[0]!.snapshot).toEqual(changed);
+    expect(changedPage.history.entries[0]!.snapshot.meters[0]!.details).not.toBe(entries[0]!.snapshot.meters[0]!.details);
+  });
+  it.each([8, 128])('normalizes each admitted comparison operand once per quota projection with %i observations', observationCount => {
+    const duration = observationCount * 1000;
+    const perWindow = observationCount / 2;
+    const values = Array.from({ length: observationCount }, (_, index) => {
+      const cycle = Math.floor(index / perWindow);
+      const offset = index % perWindow + 1;
+      const value = sample(cycle * duration + offset * 2 * 1000, offset * 50 / perWindow, (cycle + 1) * duration);
+      value.meters[0]!.windowDurationMs = duration;
+      return value;
+    });
+    const current = sample(duration * 2 + duration / 4, 10, duration * 3);
+    current.meters[0]!.windowDurationMs = duration;
+    let entitlementReads = 0;
+    let windowReads = 0;
+    let currentPlanLabel = 'Standard';
+    let currentDuration = duration;
+    for (const value of [...values, current]) {
+      // Transparent input accessors count normalization through the real quota
+      // projection, including unused capacity, pace, resets and earlier curves.
+      Object.defineProperty(value, 'planLabel', { get() { entitlementReads++; return value === current ? currentPlanLabel : 'Standard'; } });
+      Object.defineProperty(value.meters[0]!, 'windowDurationMs', { get() { windowReads++; return value === current ? currentDuration : duration; } });
+    }
+    const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
+    const input = { input: { source, projection: { range: { startAtMs: 0, endAtMs: duration * 3 }, resolution: 'accepted_observations' as const } },
+      current, history: { entries: values.map((snapshot, index) => ({ id: String(index), observedAtMs: snapshot.observedAtMs, snapshot })), nextCursor: null },
+      nowMs: current.observedAtMs };
+    const projected = projectProviderAccountUsageQuotaReadV1(input);
+    console.info(JSON.stringify({ observationCount, entitlementReads, windowReads }));
+    expect(entitlementReads).toBe(values.length + 1);
+    expect(windowReads).toBe(values.length + 1);
+    expect(projected.unusedCapacity.windows.map(value => value.value)).toEqual([0, 1].map(() => expect.objectContaining({ status: 'available', unusedFraction: .5, sampleCount: perWindow })));
+    expect(projected.pageFacts?.earlierCurves[0]!.value).toMatchObject({ status: 'available', curves: [
+      { points: expect.arrayContaining([{ elapsedFraction: 1, usedFraction: .5 }]) },
+      { points: expect.arrayContaining([{ elapsedFraction: 1, usedFraction: .5 }]) },
+    ], excluded: [] });
+
+    // Every invocation admits its own operands: changed history and the latest
+    // denominator must reach the real consumers rather than reuse old answers.
+    Object.assign(values.at(-1)!.meters[0]!, { used: 60, remaining: 40, utilizationPct: 60 });
+    const changedHistory = projectProviderAccountUsageQuotaReadV1(input);
+    expect(changedHistory.unusedCapacity.windows.at(-1)!.value).toMatchObject({ status: 'available', unusedFraction: .4 });
+    expect(changedHistory.pageFacts?.earlierCurves[0]!.value).toMatchObject({ status: 'available', curves: [
+      { points: expect.arrayContaining([{ elapsedFraction: 1, usedFraction: .6 }]) }, expect.anything(),
+    ] });
+    Object.assign(current.meters[0]!, { limit: 200, remaining: 190 });
+    const changedCurrent = projectProviderAccountUsageQuotaReadV1(input);
+    expect(changedCurrent.pace[0]!.value).toMatchObject({ status: 'available', usedFraction: .05, pace: .2 });
+    expect(changedCurrent.pageFacts?.earlierCurves[0]!.value).toMatchObject({ status: 'available', curves: [],
+      excluded: [expect.objectContaining({ reason: 'denominator_changed' }), expect.objectContaining({ reason: 'denominator_changed' })] });
+    expect(projectProviderAccountUsageQuotaReadV1({ ...input, nowMs: current.observedAtMs + current.staleAfterMs }).pace[0]!.value)
+      .toEqual({ status: 'unavailable', reason: 'stale' });
+    currentPlanLabel = 'Premium';
+    expect(projectProviderAccountUsageQuotaReadV1(input).pageFacts?.earlierCurves[0]!.value).toMatchObject({ status: 'available', curves: [],
+      excluded: [expect.objectContaining({ reason: 'entitlement_changed' }), expect.objectContaining({ reason: 'entitlement_changed' })] });
+    currentPlanLabel = 'Standard';
+    currentDuration = duration * 2;
+    current.meters[0]!.resetsAt = duration * 4;
+    const changedWindow = projectProviderAccountUsageQuotaReadV1(input);
+    expect(changedWindow.pace[0]!.value).toMatchObject({ status: 'available', pace: .4,
+      window: { windowStartAtMs: duration * 2, windowDurationMs: duration * 2, resetAtMs: duration * 4 } });
+    expect(changedWindow.pageFacts?.earlierCurves[0]!.value).toMatchObject({ status: 'available', curves: [],
+      excluded: [expect.objectContaining({ reason: 'reset_changed' }), expect.objectContaining({ reason: 'reset_changed' })] });
+  });
+
   it('normalizes a shared admitted meter once while retaining every accepted observation', () => {
     const entries = Array.from({ length: 1000 }, (_, index) => {
       const snapshot = sample(100 + index, 10);
@@ -80,7 +256,7 @@ describe('B page projection', () => {
     if (packed.t !== 'plain') throw new Error('Expected plain test data');
     for (const malformed of [{ ...packed.v, unexpected: true }, { ...packed.v, observations: [[0, [999], null, [['id', 1, 0, null]]]] }]) {
       const content = accountMode === 'plain' ? { t: 'plain', v: malformed } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection', material,
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
           randomBytes: length => new Uint8Array(length).fill(9), payload: malformed }) };
       expect(() => open({ ...value, projection: { ...stored, content } })).toThrow();
     }
@@ -98,19 +274,22 @@ describe('B page projection', () => {
     expect(openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode, material, content: admitted!.content })).toEqual(projection);
     expect(ProviderAccountUsagePageProjectionWriteV1Schema.safeParse(stored).success).toBe(false);
   });
-  it('distinguishes an authenticated superseded body from wrong-mode, corrupt and wrongly addressed content', () => {
+  it('rejects unpacked development bodies through the current schema and retains mode and corruption failures', () => {
     const projection = buildProviderAccountUsagePageProjectionV1({ recordId: history.entries[0]!.snapshot.recordId, range, history });
-    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...projection } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content }))
-      .toThrowError(expect.objectContaining({ code: 'provider_account_usage_page_projection_superseded' }));
+      .toThrowError(expect.objectContaining({ name: '$ZodError' }));
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: 'other', accountMode: 'e2ee', material, content }))
-      .toThrow('provider_account_usage_identity_mismatch');
+      .toThrowError(expect.objectContaining({ name: '$ZodError' }));
+    expect(ProviderAccountUsagePageProjectionMetadataV1Schema.safeParse({ recordId: projection.recordId,
+      demand: { range, resolution: projection.resolution }, frontier: null, observationCount: 0,
+      content: { t: 'plain', v: { v: 1, recordId: projection.recordId } } }).success).toBe(false);
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'plain', material, content }))
       .toThrow('provider_account_usage_content_mode_mismatch');
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material: { ...material, secret: new Uint8Array(32).fill(8) }, content }))
       .toThrow('provider_account_usage_content_unavailable');
-    const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+    const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { v: 1, recordId: projection.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: malformed }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -119,7 +298,7 @@ describe('B page projection', () => {
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
     const packed = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
     if (packed.t !== 'plain') throw new Error('Expected plain fixture');
-    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...packed.v, unexpected: true } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: unknownBodyField }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -245,6 +424,35 @@ describe('B page projection', () => {
       history: { ...repeated, nextCursor: { id: '999', observedAtMs: 1000 } } })).toThrow();
   });
 
+  it('shares admitted meter definitions across changing readings without losing exact quota facts', () => {
+    const entries = Array.from({ length: 128 }, (_, index) => {
+      const snapshot = sample(index + 1, index / 2);
+      snapshot.meters[0]!.details = { note: 'One definition across every changing reading', code: 'observed' };
+      snapshot.meters.push({ ...snapshot.meters[0]!, meterId: 'other', label: 'Other',
+        details: { note: 'A separate definition', remainingPct: index / 2 } });
+      return { id: String(index), observedAtMs: snapshot.fetchedAtMs, snapshot };
+    });
+    const projection = buildProviderAccountUsagePageProjectionV1({ recordId: entries[0]!.snapshot.recordId, range,
+      history: { entries, nextCursor: null } });
+    const content = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
+    const opened = openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'plain', content });
+    expect(opened).toEqual(projection);
+    const definitions = new Set(opened.history.entries.map(entry => entry.snapshot.meters[0]!.details));
+    console.info(JSON.stringify({ observations: entries.length, changingReadings: entries.length * 2,
+      retainedUnchangedDefinitions: definitions.size }));
+    expect(definitions.size).toBe(1);
+    const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
+    const project = (history: typeof projection.history) => projectProviderAccountUsageQuotaReadV1({
+      input: { source, projection: { range, resolution: 'accepted_observations' } }, current: entries.at(-1)!.snapshot,
+      history, nowMs: 1100 });
+    expect(project(opened.history)).toEqual(project(projection.history));
+    if (content.t !== 'plain') throw new Error('Expected plain fixture');
+    content.v.meterDefinitions[0]!.unit = 'usd';
+    delete content.v.meterDefinitions[0]!.currency;
+    const normalized = openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'plain', content });
+    expect(normalized.history.entries.map(entry => entry.snapshot.meters[0]!.currency)).toEqual(entries.map(() => 'USD'));
+  });
+
   it('preserves absent versus null meter facts and rejects invalid dictionary references or clocks', () => {
     const entries = [100, 200, 300].map((at, index) => {
       const snapshot = sample(at, 20);
@@ -265,6 +473,10 @@ describe('B page projection', () => {
       (value: typeof content) => { value.v.observations[0]![1][0] = value.v.meters.length; },
       (value: typeof content) => { value.v.meters[0]![0] = value.v.meterDefinitions.length; },
       (value: typeof content) => { value.v.observations[0]![3][0]![1] = -1; },
+      (value: typeof content) => { value.v.meters[0]![3] = 101; },
+      (value: typeof content) => { value.v.meters[0]![5].remainingPct = -1; },
+      (value: typeof content) => { value.v.meters[0]![5].usedPct = 101; },
+      (value: typeof content) => { value.v.meters[0]![5].detailsRemainingPct = 101; },
     ]) {
       const corrupt: typeof content = JSON.parse(JSON.stringify(content));
       mutate(corrupt);

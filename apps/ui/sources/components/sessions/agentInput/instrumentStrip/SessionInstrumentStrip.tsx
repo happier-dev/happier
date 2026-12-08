@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { Pressable, View, type LayoutChangeEvent } from 'react-native';
-import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import { View, type LayoutChangeEvent } from 'react-native';
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { INSTRUMENT_DURATIONS, staggerDelayForIndex, useMotionPreferences } from '@/components/instrument';
@@ -15,8 +15,10 @@ import { useSetting } from '@/sync/domains/state/storage';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { t } from '@/text';
 
-import type { AgentInputStatusBadge as AgentInputStatusBadgeDescriptor } from '../agentInputContracts';
+import type { AgentInputStatusBadge as AgentInputStatusBadgeDescriptor, AgentInputStatusRegion } from '../agentInputContracts';
 import { AgentInputStatusBadge } from '../status/AgentInputStatusBadge';
+
+const EMPTY_STATUS_BADGES: ReadonlyArray<AgentInputStatusBadgeDescriptor> = Object.freeze([]);
 import { AgentInputContentPopover } from '../components/AgentInputContentPopover';
 import { getContextWarning } from '../contextWarning';
 import { resolveContextWarningWindowTokens } from '../resolveContextWarningWindowTokens';
@@ -28,11 +30,21 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 
 import { instrumentStripStyles } from './instrumentStripStyles';
 import { useInstrumentStripModel } from './useInstrumentStripModel';
+import { InstrumentFrame } from './InstrumentFrame';
+import { shouldCompactStatusRowActions, StatusRowCompactActionsContext } from './statusRowTrailingActions';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /** Below this available width, instruments drop their labels/icons to icon-only. */
 const COMPACT_WIDTH = 360;
 /** Below this available width, the cluster collapses behind a "•••" popover. */
 const COLLAPSE_WIDTH = 300;
+
+/**
+ * One item of the collapsible cluster. A narrow strip takes its width back from the items that
+ * `yield` first (plain values and quiet notes) and leaves the rest whole: a
+ * prominent badge keeps its label, a gauge its readout.
+ */
+type StripInstrument = Readonly<{ node: React.ReactNode; yields: boolean; presentsImmediately?: true }>;
 
 /** One action ending the composer's status line, drawn by the shared text link. */
 export type SessionInstrumentStripLineAction = Readonly<{
@@ -81,6 +93,11 @@ export type SessionInstrumentStripQuota = Readonly<{
     viewModel: ConnectedServiceQuotaGaugeViewModel;
     onRecoveryCreditPress?: () => void;
     recoveryCreditPending?: boolean;
+}> | Readonly<{
+    /** The first quota read failed (the usage owner's `quotaReadFailed`): never drawn as "no quota". */
+    readFailed: true;
+    /** The owner's next read, where it has one. */
+    onRetry?: (() => void) | null;
 }>;
 
 export type SessionInstrumentStripProps = Readonly<{
@@ -95,6 +112,8 @@ export type SessionInstrumentStripProps = Readonly<{
     permission?: SessionInstrumentStripPermission | null;
     quota?: SessionInstrumentStripQuota | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadgeDescriptor>;
+    /** Admitted Composer regions; their surfaces own public ComposerStatusBadge items. */
+    statusRegions?: readonly AgentInputStatusRegion[];
     statusTrailingActions?: React.ReactNode;
     activeStatusBadgeKey?: string | null;
     onActiveStatusBadgeKeyChange?: (key: string | null) => void;
@@ -105,6 +124,11 @@ export type SessionInstrumentStripProps = Readonly<{
      * keep the reserved row so status arriving later does not move the card.
      */
     collapseWhenEmpty?: boolean;
+    /**
+     * The card's content inset when the host draws its composer narrower than the strip's own (a phone's card puts
+     * its content on 28): the line keeps starting over the field's first letter and the chips' first glyph.
+     */
+    contentInsetX?: number;
 }>;
 
 /**
@@ -144,6 +168,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
 
     // Status-badge popover state (moved verbatim from the composer status container).
     const statusBadgeAnchorRef = React.useRef<any>(null);
+    const stripRowRef = React.useRef<any>(null);
     const [uncontrolledActiveKey, setUncontrolledActiveKey] = React.useState<string | null>(null);
     const activeStatusBadgeKey = props.activeStatusBadgeKey !== undefined
         ? props.activeStatusBadgeKey
@@ -207,84 +232,109 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     // semantics — summary !== null); a clean repo renders the lone branch icon.
     const showGit = model.git !== null;
     const showQuota = props.quota != null;
-    const badges = props.statusBadges ?? [];
+    const allBadges = props.statusBadges ?? EMPTY_STATUS_BADGES;
+    const badges = allBadges.filter((badge) => badge.placement !== 'withStatus');
+    const workBadges = allBadges.filter((badge) => badge.placement === 'withStatus');
 
     const entranceEnabled = motion.entrance.kind === 'travel' && !motion.reduceMotion;
 
     // The collapsible instruments (context/quota/git/badges). Permission never
     // collapses. Built per compactness so the <300px overflow popover can list
     // the FULL-SIZE variants while the inline row uses the measured compactness.
-    const buildCollapsibleInstruments = (compact: boolean): React.ReactNode[] => {
-        const instruments: React.ReactNode[] = [];
+    const renderBadge = (badge: AgentInputStatusBadgeDescriptor): React.ReactElement => {
+        const { key, renderPopover, onPress, placement: _placement, ...rest } = badge;
+        return (
+            <AgentInputStatusBadge
+                key={`badge-${key}`}
+                anchorRef={renderPopover ? statusBadgeAnchorRef : undefined}
+                onPress={renderPopover
+                    ? () => {
+                        setActiveStatusBadgeKey(activeStatusBadgeKey === key ? null : key);
+                        onPress?.();
+                    }
+                    : onPress}
+                renderPopover={renderPopover}
+                // The strip owns whether a badge's popover is open, so it announces that to assistive tech.
+                accessibilityState={renderPopover ? { expanded: activeStatusBadgeKey === key } : undefined}
+                {...rest}
+            />
+        );
+    };
+    const buildCollapsibleInstruments = (compact: boolean): StripInstrument[] => {
+        const instruments: StripInstrument[] = [];
         if (showContextGauge && model.context) {
-            instruments.push(
-                <ContextGaugeInstrument
-                    key="context"
-                    model={model.context}
-                    showPercentText={!compact}
-                    showLabel={showUsageLabels}
-                    isStreaming={isStreaming}
-                    onRefresh={model.refreshContextUsage}
-                />,
-            );
+            instruments.push({
+                yields: false,
+                node: (
+                    <ContextGaugeInstrument
+                        key="context"
+                        model={model.context}
+                        showPercentText={!compact}
+                        showLabel={showUsageLabels}
+                        isStreaming={isStreaming}
+                        onRefresh={model.refreshContextUsage}
+                    />
+                ),
+            });
         } else if (contextGaugeStyle === 'text' && contextTextWarning) {
-            instruments.push(
-                <Text
-                    key="context-text"
-                    style={[instrumentStripStyles.instrumentValueText, { color: contextTextWarning.color }]}
-                    numberOfLines={1}
-                >
-                    {contextTextWarning.text}
-                </Text>,
-            );
+            instruments.push({
+                yields: true,
+                node: (
+                    <Text
+                        key="context-text"
+                        style={[instrumentStripStyles.instrumentValueText, { color: contextTextWarning.color }]}
+                        numberOfLines={1}
+                    >
+                        {contextTextWarning.text}
+                    </Text>
+                ),
+            });
         }
         if (showQuota && props.quota) {
-            instruments.push(
-                <QuotaRingInstrument
-                    key="quota"
-                    viewModel={props.quota.viewModel}
-                    metadata={props.metadata}
-                    agentId={props.agentId}
-                    onRecoveryCreditPress={props.quota.onRecoveryCreditPress}
-                    recoveryCreditPending={props.quota.recoveryCreditPending}
-                    showProviderGlyph={!compact}
-                    showLabels={showUsageLabels}
-                />,
-            );
+            const quota = props.quota;
+            const ringProps = 'readFailed' in quota
+                ? { viewModel: null, onRetry: quota.onRetry }
+                : quota;
+            instruments.push({
+                yields: false,
+                node: (
+                    <QuotaRingInstrument
+                        key="quota"
+                        {...ringProps}
+                        metadata={props.metadata}
+                        agentId={props.agentId}
+                        showProviderGlyph={!compact}
+                        showLabels={showUsageLabels}
+                    />
+                ),
+            });
         }
         if (showGit && model.git) {
-            instruments.push(
-                <GitDeltaInstrument
-                    key="git"
-                    git={model.git}
-                    compact={compact}
-                    onPress={props.onGitPress}
-                />,
-            );
+            instruments.push({
+                yields: false,
+                node: (
+                    <GitDeltaInstrument
+                        key="git"
+                        git={model.git}
+                        compact={compact}
+                        onPress={props.onGitPress}
+                    />
+                ),
+            });
         }
         for (const badge of badges) {
-            const { key, renderPopover, onPress, ...rest } = badge;
-            instruments.push(
-                <AgentInputStatusBadge
-                    key={`badge-${key}`}
-                    anchorRef={renderPopover ? statusBadgeAnchorRef : undefined}
-                    onPress={renderPopover
-                        ? () => {
-                            setActiveStatusBadgeKey(activeStatusBadgeKey === key ? null : key);
-                            onPress?.();
-                        }
-                        : onPress}
-                    renderPopover={renderPopover}
-                    {...rest}
-                />,
-            );
+            instruments.push({ yields: badge.emphasis === 'quiet', node: renderBadge(badge) });
+        }
+        // A region may contain a full status card. Its first visible frame must be the first one that takes space.
+        for (const region of props.statusRegions ?? []) {
+            instruments.push({ yields: region.emphasis === 'quiet', node: region.node, presentsImmediately: true });
         }
         return instruments;
     };
     const collapsibleInstruments = buildCollapsibleInstruments(isCompact);
 
     const permissionChip = props.permission ? (
-        <View style={instrumentStripStyles.permissionChip}>
+        <View style={[instrumentStripStyles.permissionChip, collapsibleInstruments.length > 0 ? instrumentStripStyles.instrumentSpaced : null]}>
             <Text style={[instrumentStripStyles.permissionText, { color: props.permission.color }]} numberOfLines={1}>
                 {props.permission.label}
             </Text>
@@ -298,7 +348,10 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const lineChanged = React.useRef(false);
     if (lineKey !== firstLineKey.current) lineChanged.current = true;
     const reducedMotion = motion.reduceMotion;
+    const contentInsetStyle = React.useMemo(() => props.contentInsetX === undefined ? null : { paddingHorizontal: props.contentInsetX },
+        [props.contentInsetX]);
     const hasAnything = props.connectionStatus
+        || workBadges.length > 0
         || collapsibleInstruments.length > 0
         || permissionChip !== null
         || props.statusTrailingActions != null;
@@ -306,16 +359,16 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         // Keep a measuring host so overflow can resolve once content appears.
         return (
             <View
-                style={[instrumentStripStyles.root, props.collapseWhenEmpty ? instrumentStripStyles.rootCollapsed : null]}
+                style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty ? instrumentStripStyles.rootCollapsed : null]}
                 onLayout={onLayout}
             />
         );
     }
 
     return (
-        <View style={instrumentStripStyles.root} onLayout={onLayout}>
+        <View ref={stripRowRef} style={[instrumentStripStyles.root, contentInsetStyle]} onLayout={onLayout}>
             {props.connectionStatus ? (
-                <Animated.View key={lineKey} style={instrumentStripStyles.connectionGroup}
+                <Animated.View key={lineKey} testID="agent-input-connection-line" style={instrumentStripStyles.connectionGroup}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     <StatusDot
                         color={props.connectionStatus.dotColor}
@@ -331,7 +384,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                                 props.connectionStatus.action?.truncates ? instrumentStripStyles.connectionTextKept : null,
                                 { color: props.connectionStatus.color },
                             ]}
-                            numberOfLines={props.connectionStatus.action && !props.connectionStatus.action.truncates ? 2 : 1}
+                            // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
+                            // its action and the instruments keep their width; its full words stay its accessible text.
+                            numberOfLines={1}
                         >
                             {props.connectionStatus.text}
                             {props.connectionStatus.countdownTo !== undefined ? (
@@ -367,17 +422,28 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             disabled={props.connectionStatus.secondaryAction.disabled}
                         />
                     ) : null}
+                    {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
+                        before the sentence, so a long side question never squeezes the Session's own status. */}
+                    {workBadges.map((badge) => (
+                        <View key={`work-${badge.key}`}
+                            style={[instrumentStripStyles.connectionWorkItem, badge.dismiss ? instrumentStripStyles.connectionWorkItemDismissible : null]}>
+                            {renderBadge(badge)}
+                        </View>
+                    ))}
                 </Animated.View>
+            ) : workBadges.length > 0 ? (
+                <View style={instrumentStripStyles.connectionGroup}>{workBadges.map(renderBadge)}</View>
             ) : null}
 
-            <View style={instrumentStripStyles.spacer} />
+            <View style={[instrumentStripStyles.spacer, props.connectionStatus ? instrumentStripStyles.spacerBesideLine : null]} />
 
             <View style={instrumentStripStyles.cluster}>
                 {isCollapsed && collapsibleInstruments.length > 0 ? (
                     <CollapsedInstrumentsChip instruments={buildCollapsibleInstruments(false)} />
                 ) : (
-                    collapsibleInstruments.map((node, index) => (
-                        <InstrumentEntrance key={(node as React.ReactElement).key ?? index} index={index} enabled={entranceEnabled}>
+                    collapsibleInstruments.map(({ node, yields, presentsImmediately }, index) => (
+                        <InstrumentEntrance key={(node as React.ReactElement).key ?? index} index={index}
+                            enabled={entranceEnabled && !presentsImmediately} yields={yields} leading={index === 0}>
                             {node}
                         </InstrumentEntrance>
                     ))
@@ -388,22 +454,34 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                 overflowing: they wrap beneath the status, which keeps its own row (lab `m-pick-Aprogp`). */}
             {props.statusTrailingActions != null ? (
                 <View style={instrumentStripStyles.trailingActions}>
-                    {props.statusTrailingActions}
+                    <StatusRowCompactActionsContext.Provider value={availableWidth === null ? null : shouldCompactStatusRowActions(availableWidth)}>
+                        {props.statusTrailingActions}
+                    </StatusRowCompactActionsContext.Provider>
                 </View>
             ) : null}
 
             {activeStatusBadge?.renderPopover?.({
                 open: true,
                 anchorRef: statusBadgeAnchorRef,
+                rowRef: stripRowRef,
                 onRequestClose: closeStatusBadgePopover,
             })}
         </View>
     );
 });
 
-/** One-shot fade + 4px rise entrance, staggered per index via kit tokens (T5.1). */
-function InstrumentEntrance(props: Readonly<{ index: number; enabled: boolean; children: React.ReactNode }>) {
+/**
+ * One-shot fade + 4px rise entrance, staggered per index via kit tokens (T5.1). Leaving fades over the same
+ * duration, so a badge whose work ends (a created machine joining) settles instead of blinking out (lab af-create).
+ */
+function InstrumentEntrance(props: Readonly<{ index: number; enabled: boolean; yields: boolean; leading: boolean; children: React.ReactNode }>) {
     const progress = useSharedValue(props.enabled ? 0 : 1);
+    // An instrument that renders nothing (an empty plugin region) measures zero wide and drops its gap.
+    const [hasContent, setHasContent] = React.useState(true);
+    const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const next = event.nativeEvent.layout.width > 0.5;
+        setHasContent((current) => (current === next ? current : next));
+    }, []);
     React.useEffect(() => {
         if (props.enabled) {
             progress.value = withDelay(
@@ -419,27 +497,33 @@ function InstrumentEntrance(props: Readonly<{ index: number; enabled: boolean; c
         opacity: progress.value,
         transform: [{ translateY: (1 - progress.value) * 4 }],
     }));
-    return <Animated.View style={[instrumentStripStyles.instrumentEntrance, style]}>{props.children}</Animated.View>;
+    return (
+        <InstrumentFrame onLayout={handleLayout}
+            style={[props.yields ? instrumentStripStyles.instrumentEntranceYielding : instrumentStripStyles.instrumentEntrance,
+                !props.leading && hasContent ? instrumentStripStyles.instrumentSpaced : null, style]}
+            exiting={props.enabled ? FadeOut.duration(INSTRUMENT_DURATIONS.entrance) : undefined}>
+            {props.children}
+        </InstrumentFrame>
+    );
 }
 
 /** Overflow collapse (<300px): a "•••" chip opening a full-size instrument list. */
-function CollapsedInstrumentsChip(props: Readonly<{ instruments: React.ReactNode[] }>) {
+function CollapsedInstrumentsChip(props: Readonly<{ instruments: StripInstrument[] }>) {
     const { theme } = useUnistyles();
     const anchorRef = React.useRef(null);
     const [open, setOpen] = React.useState(false);
     return (
         <>
             <View ref={anchorRef}>
-                <Pressable
+                <HappierPressable
                     testID="session-instrument-overflow-chip"
                     accessibilityRole="button"
                     accessibilityLabel={t('instrument.strip.moreLabel')}
-                    hitSlop={10}
                     onPress={() => setOpen((previous) => !previous)}
                     style={[instrumentStripStyles.overflowChip, { backgroundColor: theme.colors.surface.pressedOverlay }]}
                 >
                     <Text style={instrumentStripStyles.overflowChipText}>•••</Text>
-                </Pressable>
+                </HappierPressable>
             </View>
             <AgentInputContentPopover
                 open={open}
@@ -450,7 +534,7 @@ function CollapsedInstrumentsChip(props: Readonly<{ instruments: React.ReactNode
                 testID="session-instrument-overflow-popover"
                 content={(
                     <View style={instrumentStripStyles.overflowPopover}>
-                        {props.instruments.map((node, index) => (
+                        {props.instruments.map(({ node }, index) => (
                             <View key={index} style={instrumentStripStyles.overflowPopoverRow}>
                                 {node}
                             </View>

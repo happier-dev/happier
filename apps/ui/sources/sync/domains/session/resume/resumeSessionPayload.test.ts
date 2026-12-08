@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 
 import { buildResumeHappySessionRpcParams as buildResumeHappySessionRpcParamsForMachine } from './resumeSessionPayload';
 
@@ -13,6 +14,19 @@ function buildResumeHappySessionRpcParams(
 }
 
 describe('buildResumeHappySessionRpcParams', () => {
+    test.each([
+        { source: 'account_provider_connection' as const, providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'shared-model' },
+        { source: 'team_resource' as const, teamId: 'team-design', resourceId: 'resource-model',
+            expectedResourceRevision: 3, deliveryMode: 'vendor-native' as const, modelId: 'shared-model' },
+    ])('preserves a current $source model through Resume', ref => {
+        const modelSelection = { v: 2 as const, updatedAt: 12,
+            ref: { ...ref, agentTargetKey: 'agent:happier.agent.codex/codex' } };
+        expect(buildResumeHappySessionRpcParams({ sessionId: 'session-current', directory: '/repo',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection,
+        })).toMatchObject({ modelSelection });
+    });
+
     test('resumes a Global Voice Codex carrier from its canonical executable Agent target', () => {
         const agentTarget = {
             kind: 'agent' as const,

@@ -32,6 +32,25 @@ import {
   validateActionCliFlagCollisions,
 } from './parseCommandInput';
 
+it('admits explicit managed Delete flags with the required dependency confirmation', () => {
+  const command = findCompiledActionCliCommand(['machines', 'managed', 'delete'])!;
+  const spec = getActionSpec('machines.managed.delete');
+  const compose = (...effectFlags: string[]) => {
+    const parsed = parseActionCliCommandInput(command, [...command.path, '--home-id', 'home', '--managed-id', 'managed',
+      '--when', 'now', '--expected-revision', '0', ...effectFlags]);
+    if (!parsed.ok) return parsed;
+    return composeActionCliInput({ parsed, canonicalSchema: spec.inputSchema, callerSchema: command.callerSchema,
+      wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
+      context: { actionId: spec.id, invocationId: 'managed-delete', commandPath: command.path } });
+  };
+  expect(compose('--intent', 'delete', '--reviewed-dependencies'))
+    .toMatchObject({ ok: true, input: { homeId: 'home', managedId: 'managed', when: 'now',
+      expectedRevision: 0, intent: 'delete', reviewedDependencies: true } });
+  expect(compose('--intent', 'delete')).toMatchObject({ ok: false });
+  expect(compose('--intent', 'delete', '--no-reviewed-dependencies')).toMatchObject({ ok: false });
+  expect(compose('--intent', 'stop', '--reviewed-dependencies')).toMatchObject({ ok: false });
+});
+
 it('keeps generated Session creation CLI fields and whole JSON safe for the strict pre-observation reader', () => {
   const spec = getActionSpec('session.spawn_new');
   const compiled = compileActionCliFields(spec);
@@ -68,6 +87,60 @@ it('accepts a matching interleaved Session selector with whole input but rejects
     .toMatchObject({ ok: false, code: 'invalid_arguments' });
 });
 
+it.each(['json', 'flags'])('keeps invitation links refused with typed guidance while admitting raw bearers (%s)', mode => {
+  const spec = getActionSpec('teams.invitations.accept');
+  const compiled = compileActionCliFields(spec);
+  const token = 'a'.repeat(43);
+  const compose = (value?: string) => {
+    const parsed = parseActionCliInput({ fields: compiled.fields, positionals: [] },
+      mode === 'json' ? ['--input-json', JSON.stringify({ v: 1, token: value })]
+        : ['--v', '1', ...(value === undefined ? [] : ['--token', value])]);
+    if (!parsed.ok) return parsed;
+    return composeActionCliInput({ parsed, canonicalSchema: spec.inputSchema,
+      callerSchema: compiled.callerSchema, wholeInputSchema: compiled.wholeInputSchema,
+      bindInput: compiled.bindInput, context: { actionId: spec.id, invocationId: 'invite', commandPath: ['actions', 'invoke'] } });
+  };
+  const refused = compose(`https://app.example/join/${token}?target=opaque&targetBinding=binding`);
+  expect(refused).toMatchObject({ ok: false, code: 'invitation_token_expected', message: expect.stringContaining('open the link in the app') });
+  expect(JSON.stringify(refused)).not.toContain(token);
+  expect(compose()).toMatchObject({ ok: false, code: 'invitation_token_expected' });
+  expect(compose(token)).toMatchObject({ ok: true, input: { v: 1, token } });
+});
+
+it.each([
+  { actionId: 'deployments.rollback', input: { serverId: 'home', environmentId: 'environment', deploymentId: 'selected' }, missing: 'deploymentId' },
+  { actionId: 'deployments.teardown', input: { serverId: 'home', environmentId: 'environment', reason: 'manual', mode: 'preview' }, missing: 'reason' },
+] as const)('accepts compact $actionId and preserves missing-field repair facts', ({ actionId, input, missing }) => {
+  const spec = getActionSpec(actionId);
+  const compiled = compileActionCliFields(spec);
+  const compose = (value: Readonly<Record<string, unknown>>) => {
+    const parsed = parseActionCliInput({ fields: compiled.fields, positionals: [] }, ['--input-json', JSON.stringify(value)]);
+    if (!parsed.ok) return parsed;
+    return composeActionCliInput({ parsed, canonicalSchema: spec.inputSchema,
+      callerSchema: compiled.callerSchema, wholeInputSchema: compiled.wholeInputSchema,
+      bindInput: compiled.bindInput, context: { actionId, invocationId: 'deployment-input', commandPath: ['actions', 'invoke'] } });
+  };
+  expect(compose(input)).toMatchObject({ ok: true, input });
+  const incomplete = Object.fromEntries(Object.entries(input).filter(([key]) => key !== missing));
+  expect(compose(incomplete)).toMatchObject({ ok: false, code: 'invalid_arguments',
+    message: expect.stringContaining(missing), details: { issues: expect.arrayContaining([
+      expect.objectContaining({ code: actionId === 'deployments.teardown' ? 'invalid_value' : 'invalid_type', path: [missing] }),
+    ]) } });
+});
+
+it('keeps nested union repair paths when JSON is composed with friendly flags', () => {
+  const schema = z.strictObject({
+    choice: z.union([z.strictObject({ id: z.string() }), z.strictObject({ id: z.number() })]),
+    note: z.optional(z.string()),
+  });
+  expect(composeActionCliInput({
+    parsed: { ok: true, canonicalBase: { choice: {} }, callerOverlay: { note: 'continue' } },
+    canonicalSchema: schema, callerSchema: schema,
+    context: { actionId: 'deployments.rollback', invocationId: 'partial-diagnostics' },
+  })).toMatchObject({ ok: false, code: 'invalid_arguments', message: expect.stringContaining('choice.id'),
+    details: { issues: expect.arrayContaining([expect.objectContaining({ code: 'invalid_type', path: ['choice', 'id'] })]) } });
+});
+
 const CallerSchema = z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   message: z.string().check(z.minLength(1)),
@@ -78,6 +151,18 @@ const CallerSchema = z.strictObject({
   tags: z.optional(z.array(z.string())),
   labels: z.optional(z.array(z.string())),
   recipient: z.optional(z.object({ kind: z.literal('execution_run'), runId: z.string() })),
+});
+
+it('admits review Apply through the generic Action CLI with one canonical Session target', () => {
+  const spec = getActionSpec('review.apply');
+  const fields = compileActionCliFields(spec);
+  const input = { sessionId: { selector: 'self' }, reviews: [{ runId: 'review-1', findings: [{
+    id: 'finding', title: 'Unsafe read', summary: 'Verify the read', severity: 'high', category: 'correctness',
+  }] }] };
+  expect(spec.surfaces.cli).toBe(true);
+  expect(parseActionCliInput({ fields: fields.fields, positionals: [] }, ['--input-json', JSON.stringify(input)]))
+    .toMatchObject({ ok: true, canonicalBase: input });
+  expect(spec.sessionTarget).toEqual({ field: 'sessionId', cardinality: 'one' });
 });
 
 function fixtureSpec(cli: NonNullable<ActionSpec['cli']>, overrides: Partial<ActionSpec> = {}): ActionSpec {
@@ -417,14 +502,11 @@ describe('compileActionCliCommands', () => {
     })).toContain('--server-id');
   });
 
-  it('compiles the shared send --wait help as message completion, never Session idle', () => {
-    // One compiled command serves the main send and the targeted `--run` send,
-    // so its --wait help cannot claim parent-Session idle semantics (Lane 05
-    // plan 04 §10.2: wait settles the admitted message's own turn).
+  it('compiles the shared send --wait help as a shorthand for the explicit reply mode', () => {
     const command = findCompiledActionCliCommand(['session', 'send']);
     expect(command).not.toBeNull();
     const wait = buildActionCliHelpModel(command!).options.find((row) => row.label.startsWith('--wait'));
-    expect(wait?.description).toContain('Wait for message completion (optional)');
+    expect(wait?.description).toContain('Shorthand for --reply wait');
     expect(wait?.description.toLowerCase()).not.toContain('idle');
   });
 

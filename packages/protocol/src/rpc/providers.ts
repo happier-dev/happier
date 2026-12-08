@@ -1,26 +1,35 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import type { AgentModelsProbeObservation } from '../capabilities/agentProbeObservation.js';
 
+import { ProviderManagedPurposeOperationRestrictionV1Schema } from '../providers/managedPurposeOperationRestrictionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema, ProviderLocalIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from '../providers/ids.js';
 import { BackendTargetKeyV2Schema } from '../backends/targets/backendTargetRefV2.js';
 import { CustomProviderTemplateV1Schema } from '../providers/connections/customTemplateV1.js';
 import {
-  ProviderClaudeHelperModelsV1Schema,
+  ProviderRoleModelsV1Schema,
+  ProviderConnectionModelSettingsUpdateV1Schema,
   ProviderConnectionPurposeBindingDefaultsV1Schema,
   ProviderEndpointOverrideV1Schema,
   ProviderGatewayPlacementV1Schema,
 } from '../providers/connections/v1.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
+import { MANAGED_PURPOSE_BINDING_INPUT_ISSUE } from '../actions/executor/actionInputValidation.js';
 import {
   ProviderConnectionSecurityFingerprintV1Schema,
   ProviderCompatibilityFingerprintV1Schema,
   ProviderProbeObservationIdentityV1Schema,
   ProviderProbeRequestFingerprintV1Schema,
 } from '../providers/fingerprints.js';
-import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
+import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
 import { ProviderCredentialTransportV1Schema } from '../providers/credentials/v1.js';
+import { ProviderBindingAuthorizationTicketV1Schema } from '../providers/grants/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../providers/endpointUrlSchema.js';
-import { ProviderModelDescriptorV1Schema } from '../models/descriptor.js';
+import { ProviderPublicHeadersV1Schema } from '../providers/publicHeadersSchema.js';
+import { ProviderEndpointPolicyV1Shape } from '../providers/endpointPolicyV1.js';
+import { ProviderModelDescriptorV1Schema, ProviderModelUpstreamRefV1Schema } from '../models/descriptor.js';
 import {
   ProviderConnectionSummaryHealthV1Schema,
   ProviderEndpointHealthStatusV1Schema,
@@ -32,15 +41,17 @@ import {
 } from '../providers/compatibility/v1.js';
 import { ModelVisibilityRefV1Schema, ProviderBoundModelRefSchema, serializeModelVisibilityRefV1 } from '../providers/selection/v1.js';
 import { SessionModelSelectionV1Schema } from '../providers/selection/v1.js';
+import { PersonalSessionModelRefSchema } from '../providers/selection/schemas.js';
 import { SessionProviderBindingMetadataV1Schema } from '../providers/sessions/bindingMetadataV1.js';
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
   ProviderWireProtocolSchema,
 } from '../providers/capabilities/v1.js';
-import { PROVIDER_CATALOG_LIMITS_V1 } from '../providers/catalog/limits.js';
 import { ProviderCatalogProbeModelsV1Schema } from '../providers/catalog/merge.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
-import { PROVIDER_SETTINGS_LIMITS_V1, ProviderManualModelInputV1Schema } from '../providers/settings/v1.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { ProviderManualModelInputV1Schema } from '../providers/settings/v1.js';
 import {
   ProviderDiscoveryCandidateIdV1Schema,
   ProviderDiscoveryCandidateV1Schema,
@@ -53,7 +64,7 @@ import { LegacyProfileMigrationConflictResolutionV1Schema } from '../providers/m
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { LegacyProfileRecordPreparationDiagnosticV1Schema } from '../profiles/read.js';
 import { ProviderMigrationSourceProfileIdSchema } from '../providers/settings/v1.js';
-import { ConnectedServiceIdSchema } from '../connect/connectedServiceBindings.js';
+import { ConnectedAccountServiceKeyIngressSchema, ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import {
   ConnectedAccountPurposeIdSchema,
   PluginConnectedAccountMaterializationKindsSchema,
@@ -61,9 +72,10 @@ import {
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
-import { TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
+import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
+import { ProviderAccountUsageSnapshotV1Schema } from '../connect/providerAccountUsagePrimitives.js';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '../teams/credentials/externalProviderApiV1.js';
-import { TeamCredentialProviderModelCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
 import { ProviderModelBindingSourceV1Schema, ProviderModelConfirmationSourceV1Schema, ProviderModelConfirmationSourceKeyV1Schema } from '../providers/compatibility/sourceFacts.js';
 
 const ProviderRpcIdentityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -77,10 +89,8 @@ export const DaemonProviderDraftProbeRequestV1Schema = lazyZodSchema(() => z.str
   machineId: ProviderMachineIdSchema,
   template: CustomProviderTemplateV1Schema,
   savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-  actionNonce: z.string().check(z.trim(), z.minLength(16), z.maxLength(256)),
 }).check(z.superRefine((value, ctx) => {
-  if ((value.template.credential === undefined && value.savedSecretId !== null)
-    || (value.template.credential?.required === true && value.savedSecretId === null)) {
+  if (value.template.credential === undefined && value.savedSecretId !== null) {
     ctx.addIssue({
       code: 'custom',
       path: ['savedSecretId'],
@@ -121,12 +131,13 @@ export type DaemonProviderTeamCredentialResourceTestCandidateRequestV1 = z.infer
 export const DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('success'),
-    application: ProviderBrokerApplicationBindingV1Schema,
+    application: ProviderBrokerSourceApplicationBindingV1Schema,
     request: TeamCredentialResourceTestApplicationRequestV1Schema,
   }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'application_unavailable', 'model_unavailable']),
+    reason: z.enum(['source_unavailable', 'application_unavailable', 'model_unavailable',
+      CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));
 export type DaemonProviderTeamCredentialResourceTestCandidateResponseV1 = z.infer<
@@ -147,12 +158,20 @@ const DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema = lazyZod
 
 export const DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema, {
-    application: ProviderBrokerApplicationBindingV1Schema,
+    application: ProviderBrokerSourceApplicationBindingV1Schema,
     modelId: ProviderModelIdSchema,
-    sourceRevision: z.string().check(z.minLength(1), z.maxLength(512)),
+    sourceRevision: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema, {
     scope: z.literal('source_any'),
+  })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema, {
+    scope: z.literal('source_credential'),
+    source: TeamCredentialConnectedAccountSourceBindingV1Schema,
+  })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema, {
+    scope: z.literal('action_purpose'),
+    purpose: QualifiedConnectedAccountPurposeV1Schema,
   })),
 ]));
 export type DaemonProviderTeamCredentialBrokerEligibilityRequestV1 = z.infer<
@@ -163,7 +182,8 @@ export const DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema = laz
   z.strictObject({ status: z.literal('eligible') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'application_unavailable', 'model_unavailable', 'source_changed']),
+    reason: z.enum(['source_unavailable', 'application_unavailable', 'model_unavailable', 'source_changed',
+      CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));
 export type DaemonProviderTeamCredentialBrokerEligibilityResponseV1 = z.infer<
@@ -184,12 +204,13 @@ export const DaemonProviderRpcErrorV1Schema = ProviderErrorV1Schema;
 
 export const DaemonProviderModelRowV1Schema = lazyZodSchema(() => z.strictObject({
   id: ProviderModelIdSchema,
+  descriptor: z.optional(ProviderModelDescriptorV1Schema),
   name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   source: z.enum(['manual', 'static', 'probe']),
   stale: z.boolean(),
   loadState: z.enum(['loaded', 'unloaded', 'unknown']),
   visibility: z.enum(['visible', 'hidden_all_agents']),
-}));
+}).check(z.refine(row => row.descriptor === undefined || row.descriptor.id === row.id, 'Model descriptor must match the exact row id')));
 export type DaemonProviderModelRowV1 = z.infer<typeof DaemonProviderModelRowV1Schema>;
 
 export const DaemonProviderModelsResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -199,6 +220,14 @@ export const DaemonProviderModelsResponseV1Schema = lazyZodSchema(() => z.discri
     connectionRevision: z.number().check(z.int(), z.nonnegative()),
     manualModelPolicy: z.enum(['allowed', 'catalog-only']),
     modelLoadAction: z.enum(['available', 'descriptor_absent', 'feature_disabled', 'machine_required']),
+    /** Probed catalogs distinguish no current observation from an observed empty result. Static-only catalogs omit this fact. */
+    catalogObserved: z.optional(z.boolean()),
+    /** Managed sources retain presence independently, including sources with no usable model rows. */
+    sourceCatalogs: z.optional(z.array(z.strictObject({
+      purpose: ConnectedAccountPurposeIdSchema,
+      catalogObserved: z.boolean(),
+      models: z.array(DaemonProviderModelRowV1Schema),
+    }))),
     models: z.array(DaemonProviderModelRowV1Schema).check(z.maxLength(50_000)),
   }),
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
@@ -215,6 +244,37 @@ export const DaemonProviderProbeResponseV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ status: z.literal('not_supported') }),
 ]));
 export type DaemonProviderProbeResponseV1 = z.infer<typeof DaemonProviderProbeResponseV1Schema>;
+
+export const ProviderConnectedAccountUsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  purpose: QualifiedConnectedAccountPurposeV1Schema,
+  endpointTemplateId: ProviderLocalIdSchema,
+  usageSourceId: ProviderLocalIdSchema,
+}));
+export type ProviderConnectedAccountUsageSourceV1 = z.infer<typeof ProviderConnectedAccountUsageSourceV1Schema>;
+
+export const DaemonProviderUsageRefreshRequestV1Schema = lazyZodSchema(() => z.union([
+  ProviderRpcIdentityV1Schema,
+  z.strictObject({
+    machineId: ProviderMachineIdSchema,
+    connectedAccountSource: ProviderConnectedAccountUsageSourceV1Schema,
+  }),
+]));
+export type DaemonProviderUsageRefreshRequestV1 = z.infer<typeof DaemonProviderUsageRefreshRequestV1Schema>;
+
+export const ProviderUsageSourceResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ sourceId: ProviderLocalIdSchema, status: z.literal('ok'), snapshot: ProviderAccountUsageSnapshotV1Schema }),
+  z.strictObject({ sourceId: ProviderLocalIdSchema, status: z.literal('not_configured') }),
+  z.strictObject({ sourceId: ProviderLocalIdSchema, status: z.literal('error'), error: ProviderErrorV1Schema }),
+]));
+export type ProviderUsageSourceResultV1 = z.infer<typeof ProviderUsageSourceResultV1Schema>;
+
+export const DaemonProviderUsageRefreshResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('success'), sources: z.array(ProviderUsageSourceResultV1Schema) }),
+  z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
+  z.strictObject({ status: z.literal('not_supported') }),
+]));
+export type DaemonProviderUsageRefreshResponseV1 = z.infer<typeof DaemonProviderUsageRefreshResponseV1Schema>;
 
 export const DaemonProviderModelLoadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('loaded'), source: z.enum(['already_loaded', 'requested']) }),
@@ -266,6 +326,7 @@ const ProviderConnectionRpcRuntimeSummaryV1Schema = lazyZodSchema(() => z.strict
     activity: z.enum(['idle', 'checking']),
     observedAt: z.nullable(z.number().check(z.nonnegative())),
     errorCode: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
     retryAt: z.nullable(z.number().check(z.nonnegative())),
   })).check(z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration)), []),
 }));
@@ -306,6 +367,9 @@ const DaemonProviderAuthoringCredentialV1Schema = lazyZodSchema(() => z.strictOb
   slotId: z.literal('apiKey'),
   label: z.literal('api_key'),
   required: z.boolean(),
+  authorityDescription: z.optional(PluginLocalizedStringV2Schema),
+  additionalCredentials: z.optional(z.array(z.strictObject({ slotId: ProviderLocalIdSchema,
+    label: z.optional(PluginLocalizedStringV2Schema), required: z.literal(true) }))),
 }));
 
 const ProviderAuthoringReviewFingerprintV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256), z.startsWith('authoring-review:v1:')));
@@ -348,11 +412,17 @@ export type DaemonProviderContributionAuthoringPreviewV1 = z.infer<typeof Daemon
 export const DaemonProviderConnectionEndpointViewV1Schema = lazyZodSchema(() => z.strictObject({
   endpointTemplateId: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   protocol: ProviderWireProtocolSchema,
-  baseUrl: ProviderRpcDisplayEndpointUrlV1Schema,
+  baseUrl: z.nullable(ProviderRpcDisplayEndpointUrlV1Schema),
   effectiveSource: z.enum(['template', 'accountOverride', 'machineOverride']),
   defaultBaseUrl: z._default(z.nullable(ProviderRpcDisplayEndpointUrlV1Schema), null),
   accountOverrideBaseUrl: z._default(z.nullable(ProviderRpcDisplayEndpointUrlV1Schema), null),
   machineOverrideBaseUrl: z._default(z.nullable(ProviderRpcDisplayEndpointUrlV1Schema), null),
+  publicHeaders: z._default(ProviderPublicHeadersV1Schema, {}),
+  defaultPublicHeaders: z._default(ProviderPublicHeadersV1Schema, {}),
+  accountOverridePublicHeaders: z._default(z.nullable(ProviderPublicHeadersV1Schema), null),
+  machineOverridePublicHeaders: z._default(z.nullable(ProviderPublicHeadersV1Schema), null),
+  publicHeaderSources: z._default(z.record(z.string(), z.enum(['template', 'accountOverride', 'machineOverride'])), {}),
+  ...ProviderEndpointPolicyV1Shape,
 }));
 
 const DaemonProviderAgentCompatibilitySummaryBaseV1Schema = lazyZodSchema(() => z.object({
@@ -380,6 +450,7 @@ const DaemonProviderManagedConnectedAccountPurposeDeclarationV1Schema =
   purpose: ConnectedAccountPurposeIdSchema,
   service: asProtocolZod(PluginContributionIdentityV1Schema),
   title: z.optional(PluginLocalizedStringV2Schema),
+  operationRestriction: z.optional(ProviderManagedPurposeOperationRestrictionV1Schema),
   required: z.boolean(),
   materializationKinds: z.optional(PluginConnectedAccountMaterializationKindsSchema),
 }));
@@ -432,7 +503,7 @@ export const DaemonProviderConnectionViewV1Schema = lazyZodSchema(() => z.strict
   websiteUrl: z.optional(ProviderHttpsUrlSchema),
   role: z.enum(['default', 'named']),
   displayNameMode: z.enum(['automatic', 'custom']),
-  sourceStatus: z.enum(['available', 'unavailable']),
+  sourceStatus: z.enum(['loading', 'available', 'unavailable']),
   probeCapability: z.enum(['catalog', 'availability', 'none']),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
   compatibility: z.array(DaemonProviderAgentCompatibilitySummaryV1Schema).check(z.maxLength(128)),
@@ -448,6 +519,11 @@ export const DaemonProviderConnectionViewV1Schema = lazyZodSchema(() => z.strict
     accountBound: z.boolean(),
     boundMachineIds: z.array(ProviderMachineIdSchema),
     keyUrl: z.optional(ProviderHttpsUrlSchema),
+    authorityDescription: z.optional(PluginLocalizedStringV2Schema),
+    additionalCredentials: z.optional(z.array(z.strictObject({
+      slotId: ProviderLocalIdSchema, label: z.optional(PluginLocalizedStringV2Schema), required: z.literal(true),
+      accountBound: z.boolean(), boundMachineIds: z.array(ProviderMachineIdSchema),
+    }))),
   })),
   /**
    * Exact, content-free witness accepted by Team credential resource creation.
@@ -463,7 +539,7 @@ export const DaemonProviderConnectionViewV1Schema = lazyZodSchema(() => z.strict
   })), null),
   deployment: z._default(DaemonProviderConnectionDeploymentV1Schema, { kind: 'external' }),
   gatewayPlacement: z.optional(ProviderGatewayPlacementV1Schema),
-  claudeHelperModels: z.optional(ProviderClaudeHelperModelsV1Schema),
+  roleModels: z.optional(ProviderRoleModelsV1Schema),
   managedLocalOption: z._default(z.nullable(z.strictObject({
     targetMachineId: z.nullable(ProviderMachineIdSchema),
     connectedAccountPurposes: z.array(
@@ -480,7 +556,7 @@ export const DaemonProviderConnectionViewV1Schema = lazyZodSchema(() => z.strict
   probeObservationIdentity: z._default(z.nullable(ProviderProbeObservationIdentityV1Schema), null),
   runtime: ProviderConnectionRpcRuntimeSummaryV1Schema,
 }).check(z.superRefine((value, context) => {
-  for (const field of ['gatewayPlacement', 'claudeHelperModels'] as const) {
+  for (const field of ['gatewayPlacement', 'roleModels'] as const) {
     if (value[field] !== undefined && (value.deployment.kind !== 'managedLocal' || value.contributionKey === null)) {
       context.addIssue({
         code: 'custom', path: [field], message: 'Gateway configuration requires a managed contribution connection',
@@ -510,6 +586,20 @@ const ProviderConnectionMutationBaseV1Schema = lazyZodSchema(() => z.object({
   connectionId: ProviderConnectionIdSchema,
 }));
 
+const ProviderConnectionPurposeBindingDefaultsInputV1Schema = lazyZodSchema(() => {
+  const defaults = ProviderConnectionPurposeBindingDefaultsV1Schema;
+  const target = QualifiedConnectedAccountPurposeBindingTargetV1Schema;
+  return z.core.clone(defaults, {
+    ...defaults._zod.def,
+    valueType: z.core.clone(target, {
+      ...target._zod.def,
+      error: ({ input }: { input: unknown }) => typeof input === 'object' && input !== null
+        && 'kind' in input && input.kind === 'team_resource'
+        ? MANAGED_PURPOSE_BINDING_INPUT_ISSUE.code : undefined,
+    }),
+  });
+});
+
 const DaemonProviderConnectionDeploymentUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion(
   'kind',
   [
@@ -517,7 +607,7 @@ const DaemonProviderConnectionDeploymentUpdateV1Schema = lazyZodSchema(() => z.d
     z.strictObject({
       kind: z.literal('managedLocal'),
       purposeBindingDefaults:
-        ProviderConnectionPurposeBindingDefaultsV1Schema,
+        ProviderConnectionPurposeBindingDefaultsInputV1Schema,
     }),
   ],
 ));
@@ -541,8 +631,7 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
     template: CustomProviderTemplateV1Schema,
     savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     enable: z.boolean(),
-    manualModels: z._default(z.array(ProviderManualModelInputV1Schema)
-      .check(z.maxLength(PROVIDER_SETTINGS_LIMITS_V1.manualModelsPerConnection)), []),
+    manualModels: z._default(z.array(ProviderManualModelInputV1Schema), []),
   })).check(z.superRefine((value, ctx) => {
     const ids = new Set<string>();
     value.manualModels.forEach((model, index) => {
@@ -576,16 +665,18 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
     displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     displayNameMode: z.optional(z.enum(['automatic', 'custom'])),
     template: z.optional(CustomProviderTemplateV1Schema),
+    modelSettings: z.optional(ProviderConnectionModelSettingsUpdateV1Schema),
     deployment: z.optional(DaemonProviderConnectionDeploymentUpdateV1Schema),
     gatewayPlacement: z.optional(z.nullable(ProviderGatewayPlacementV1Schema)),
-    claudeHelperModels: z.optional(z.nullable(ProviderClaudeHelperModelsV1Schema)),
+    roleModels: z.optional(z.nullable(ProviderRoleModelsV1Schema)),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('setEndpointOverride'),
     expectedRevision: z.number().check(z.int(), z.nonnegative()),
     scope: z.enum(['account', 'machine']),
     endpointTemplateId: ProviderEndpointOverrideV1Schema.shape.endpointTemplateId,
-    baseUrl: z.nullable(ProviderEndpointOverrideV1Schema.shape.baseUrl),
+    baseUrl: z.optional(z.nullable(ProviderEndpointUrlSyntaxSchema)),
+    publicHeaders: z.optional(z.nullable(ProviderPublicHeadersV1Schema)),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('duplicate'),
@@ -607,7 +698,7 @@ export const DaemonProviderConnectionMutationRequestV1Schema = lazyZodSchema(() 
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderConnectionMutationBaseV1Schema, {
     action: z.literal('bindSecret'),
-    credentialSlotId: z.literal('apiKey'),
+    credentialSlotId: ProviderLocalIdSchema,
     savedSecretId: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     scope: z.enum(['account', 'machine']),
   })),
@@ -628,10 +719,13 @@ export const DaemonProviderConnectionsDescribeResponseV1Schema = lazyZodSchema((
       credential: z.nullable(z.strictObject({
         required: z.boolean(),
         keyUrl: z.optional(ProviderHttpsUrlSchema),
+        authorityDescription: z.optional(PluginLocalizedStringV2Schema),
       })),
       endpointTemplates: z._default(z.array(z.strictObject({
         id: ProviderEndpointOverrideV1Schema.shape.endpointTemplateId,
         protocol: ProviderWireProtocolSchema,
+        publicHeaders: z.optional(ProviderPublicHeadersV1Schema),
+        ...ProviderEndpointPolicyV1Shape,
       })).check(z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration)), []),
     })),
     discoveryCandidates: z.array(ProviderDiscoveryCandidateV1Schema),
@@ -642,7 +736,7 @@ export const DaemonProviderConnectionsDescribeResponseV1Schema = lazyZodSchema((
     diagnostics: z.array(z.strictObject({
       path: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
       reason: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-    })).check(z.maxLength(PROVIDER_SETTINGS_LIMITS_V1.readDiagnostics)),
+    })),
     availableTruncated: z.boolean(),
     authoringPreview: z.optional(DaemonProviderContributionAuthoringPreviewV1Schema),
     deletedConnection: z.optional(z.nullable(z.strictObject({
@@ -687,10 +781,19 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
     expectedConnectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema,
   })),
   connectedAccountTarget: z.optional(QualifiedConnectedAccountPurposeBindingTargetV1Schema),
+  /** Exact Provider purpose saved with a source or selected from the Agent's bindings. */
+  connectedAccountSourcePurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
+  /** Selected Agent-declared managed purposes, resolved by the Provider catalog owner. */
+  connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
   /** Team source facts do not require the recipient Agent on this Machine. */
   sourceCatalog: z.optional(z.literal(true)),
-  /** Recipient-side projection: compatibility is recomputed by this Machine. */
-  teamCredentialModel: z.optional(TeamCredentialProviderModelCatalogEntryV1Schema),
+  /** Private source-custodian metadata only; never an install operand or grant. */
+  nativeSource: z.optional(z.strictObject({
+    resourceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
+  })),
+  /** Recipient presentation batch. These rows never authorize installation. */
+  teamCredentialResources: z.optional(z.array(TeamCredentialResourceCatalogEntryV1Schema)),
   mode: z.optional(z.enum(['picker', 'management'])),
   /** Presentation scope; selecting a source alone never mutates session intent. */
   sourceConnectionId: z.optional(ProviderConnectionIdSchema),
@@ -702,9 +805,17 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   forceRefresh: z.optional(z.literal(true)),
   currentSelection: z.optional(ProviderBoundModelRefSchema),
 }).check(z.superRefine((value, ctx) => {
-  if (value.teamCredentialModel && (value.teamCredentialModel.selection.agentTargetKey !== value.agentTargetKey
-    || value.providerConnection || value.connectedAccountTarget || value.sourceCatalog)) {
-    ctx.addIssue({ code: 'custom', path: ['teamCredentialModel'], message: 'Recipient model projection requires one matching Team model source' });
+  if (value.connectedServices && (value.providerConnection || value.connectedAccountTarget || value.sourceCatalog
+    || value.nativeSource || value.teamCredentialResources || value.sourceConnectionId || value.application || value.includeDirectMaterialization)) {
+    ctx.addIssue({ code: 'custom', path: ['connectedServices'], message: 'Managed Agent purposes cannot select another catalog source' });
+  }
+  if (value.nativeSource && (!value.sourceCatalog || !value.providerConnection || value.connectedAccountTarget
+    || value.includeDirectMaterialization)) {
+    ctx.addIssue({ code: 'custom', path: ['nativeSource'], message: 'Native metadata requires one private Provider source catalog' });
+  }
+  if (value.teamCredentialResources && (value.providerConnection
+    || value.connectedAccountTarget || value.sourceCatalog || value.nativeSource)) {
+    ctx.addIssue({ code: 'custom', path: ['teamCredentialResources'], message: 'Recipient delivery projection cannot select a private source' });
   }
   if (value.currentSelection && value.currentSelection.agentTargetKey !== value.agentTargetKey) {
     ctx.addIssue({ code: 'custom', path: ['currentSelection', 'agentTargetKey'], message: 'Current selection belongs to another agent target' });
@@ -719,11 +830,24 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
   if (value.providerConnection && value.connectedAccountTarget) {
     ctx.addIssue({ code: 'custom', path: ['providerConnection'], message: 'Provider and Connected Account source filters are mutually exclusive' });
   }
+  if (value.connectedAccountSourcePurpose && !value.connectedServices
+    && (!value.sourceCatalog || value.connectedAccountTarget?.kind !== 'account')) {
+    ctx.addIssue({ code: 'custom', path: ['connectedAccountSourcePurpose'], message: 'A qualified purpose requires a selected Agent binding or an exact Connected Account source catalog' });
+  }
   if (value.refreshPolicy === 'current_only' && value.forceRefresh) {
     ctx.addIssue({ code: 'custom', path: ['forceRefresh'], message: 'Current-only projection cannot force refresh' });
   }
 })));
 export type DaemonProviderModelProjectionRequestV1 = z.infer<typeof DaemonProviderModelProjectionRequestV1Schema>;
+
+/** Explicit connection-source refresh uses the existing refresh Action and projection RPC, without an Agent operand. */
+export const DaemonProviderModelRefreshRequestV1Schema = lazyZodSchema(() => z.union([
+  z.safeExtend(DaemonProviderModelProjectionRequestV1Schema, { forceRefresh: z.literal(true) }),
+  z.strictObject({ machineId: ProviderMachineIdSchema, connectionId: ProviderConnectionIdSchema, forceRefresh: z.literal(true) }),
+]));
+export const DaemonProviderModelProjectionRpcRequestV1Schema = lazyZodSchema(() => z.union([
+  DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelRefreshRequestV1Schema,
+]));
 
 const DaemonProviderReasoningEffortSupportV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ supported: z.literal(false) }),
@@ -744,7 +868,7 @@ const DaemonProviderReasoningEffortSupportV1Schema = lazyZodSchema(() => z.union
 export const DaemonProviderTeamCredentialRequestPolicySupportV1Schema = lazyZodSchema(() => z.strictObject({
   /** Value-free current catalog metadata required by the Home projection. */
   descriptor: ProviderModelDescriptorV1Schema,
-  application: ProviderBrokerApplicationBindingV1Schema,
+  application: ProviderBrokerSourceApplicationBindingV1Schema,
   sourceRevision: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
   protocolKind: z.enum([
     'openai_responses',
@@ -753,7 +877,7 @@ export const DaemonProviderTeamCredentialRequestPolicySupportV1Schema = lazyZodS
   ]),
   model: z.strictObject({
     canonicalId: ProviderModelIdSchema,
-    aliases: z.array(ProviderModelIdSchema).check(z.maxLength(64)),
+    aliases: z.array(ProviderModelIdSchema),
   }).check(z.superRefine((value, ctx) => {
     if (new Set(value.aliases).size !== value.aliases.length) {
       ctx.addIssue({ code: 'custom', path: ['aliases'], message: 'Model aliases must be unique' });
@@ -805,15 +929,30 @@ export const DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema = 
   }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'application_unavailable', 'model_unavailable']),
+    reason: z.enum(['source_unavailable', 'application_unavailable', 'model_unavailable',
+      CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));
 export type DaemonProviderTeamCredentialRequestPolicySupportResponseV1 = z.infer<
   typeof DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema
 >;
 
+/** Private source-custodian facts, never returned in a broad Team catalog. */
+export const DaemonProviderNativeSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  authorizationTicket: ProviderBindingAuthorizationTicketV1Schema,
+  providerTicket: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
+  endpoint: z.strictObject({
+    endpointTemplateId: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+    normalizedUrl: ProviderHttpsUrlSchema,
+    protocol: ProviderWireProtocolSchema,
+    publicHeaders: ProviderPublicHeadersV1Schema,
+  }),
+  credentialTransport: ProviderCredentialTransportV1Schema,
+}));
+export type DaemonProviderNativeSourceV1 = z.infer<typeof DaemonProviderNativeSourceV1Schema>;
+
 export const DaemonProviderModelProjectionRowV1Schema = lazyZodSchema(() => z.strictObject({
-  ref: ProviderBoundModelRefSchema,
+  ref: PersonalSessionModelRefSchema,
   descriptor: ProviderModelDescriptorV1Schema,
   /** Admitted source slots for grouping, independent of the selected downstream protocol. */
   gatewaySlots: z.optional(z.array(QualifiedConnectedAccountPurposeBindingV1Schema)),
@@ -821,6 +960,8 @@ export const DaemonProviderModelProjectionRowV1Schema = lazyZodSchema(() => z.st
   sourceFacts: z.optional(ProviderModelBindingSourceV1Schema),
   confirmationSource: z.optional(ProviderModelConfirmationSourceV1Schema),
   requestPolicySupport: z.optional(DaemonProviderTeamCredentialRequestPolicySupportV1Schema),
+  /** Private controller/Home projection; public catalogs retain only the opaque reference. */
+  nativeSource: z.optional(DaemonProviderNativeSourceV1Schema),
   /** Non-secret source-owned facts needed to materialize an admitted direct API key. */
   directMaterialization: z.optional(z.strictObject({
     endpoint: z.strictObject({
@@ -849,25 +990,36 @@ export const DaemonProviderModelProjectionRowV1Schema = lazyZodSchema(() => z.st
 }));
 export type DaemonProviderModelProjectionRowV1 = z.infer<typeof DaemonProviderModelProjectionRowV1Schema>;
 
+/** Shared membership rule for Provider and native Agent catalog publication. */
+export function isProviderSourceModelCatalogConfidenceUsable(confidence: DaemonProviderModelProjectionRowV1['confidence'] | undefined): boolean {
+  return confidence !== 'account_unverified';
+}
+
+/** Exact-account callers supply their scoped observation; static or absent evidence is diagnostic only. */
+export function getConnectedAccountModelObservationConfidence(source: AgentModelsProbeObservation['source']): DaemonProviderModelProjectionRowV1['confidence'] {
+  return source === 'dynamic' ? 'probe' : 'account_unverified';
+}
+
 export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.strictObject({
   connectionId: ProviderConnectionIdSchema,
   connectedAccountTarget: z.optional(QualifiedConnectedAccountPurposeBindingTargetV1Schema),
+  /** Exact source observation presence; true includes a successfully observed empty catalog. */
+  catalogObserved: z.optional(z.boolean()),
   providerName: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   connectionName: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   connectionRole: z.enum(['default', 'named']),
   connectionDisplayNameMode: z.enum(['automatic', 'custom']),
   connectionRevision: z.number().check(z.int(), z.nonnegative()),
   /**
-   * Current source-owned Provider identity and security binding. This is
-   * intentionally absent for custom-template connections: consumers that
-   * require a first-party Provider identity must fail closed rather than infer
-   * one from the executable application.
+   * Security binding observed by the connection owner. Only contributed
+   * sources have a Provider identity. Consumers that require it fail closed
+   * when it is absent.
    */
   sourceAuthority: z.optional(z.strictObject({
-    provider: z.strictObject({
+    provider: z.optional(z.strictObject({
       identity: asProtocolZod(PluginContributionIdentityV1Schema),
       definitionRevision: z.literal(1),
-    }),
+    })),
     connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema,
   })),
   sourceRevision: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
@@ -879,8 +1031,8 @@ export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.
   ]),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
   supportsFreeformModelIds: z.boolean(),
-  suppressedConnectedServiceIds: z.array(ConnectedServiceIdSchema).check(z.maxLength(32)),
-  rows: z.array(DaemonProviderModelProjectionRowV1Schema).check(z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxModelsPerConnection + 1)),
+  suppressedConnectedServiceIds: z.array(ConnectedAccountServiceKeyIngressSchema).check(z.maxLength(32)),
+  rows: z.array(DaemonProviderModelProjectionRowV1Schema),
 }).check(z.superRefine((value, ctx) => {
   value.rows.forEach((row, index) => {
     const support = row.requestPolicySupport;
@@ -945,16 +1097,6 @@ export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.
       message: 'A Provider model projection may contain at most one stale-current recovery row',
     });
   }
-  if (
-    value.rows.length > PROVIDER_CATALOG_LIMITS_V1.maxModelsPerConnection
-    && staleCurrentRows.length !== 1
-  ) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['rows'],
-      message: 'A Provider model projection may exceed the active model limit only for one stale-current recovery row',
-    });
-  }
 })));
 export type DaemonProviderModelProjectionGroupV1 = z.infer<typeof DaemonProviderModelProjectionGroupV1Schema>;
 
@@ -970,7 +1112,7 @@ export const DaemonProviderCurrentSelectionRecoveryV1Schema = lazyZodSchema(() =
   displaySnapshot: z.nullable(z.strictObject({
     providerName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     connectionName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-    modelName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
+    modelName: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
     if (value.providerName === undefined
       && value.connectionName === undefined
@@ -1022,6 +1164,11 @@ export const DaemonProviderModelProjectionHiddenSourceV1Schema = lazyZodSchema((
   connectionDisplayNameMode: z.enum(['automatic', 'custom']),
   // Withheld rows only: zero when every compatible model is retained as an exception.
   modelCount: z.number().check(z.int(), z.nonnegative()),
+  /** Exact matches and endpoint observations withheld from ordinary browse on this authorized source. */
+  upstreamModels: z.optional(z.array(z.strictObject({
+    upstreamRef: ProviderModelUpstreamRefV1Schema,
+    endpointHealth: ProviderEndpointHealthStatusV1Schema,
+  }))),
 }));
 export type DaemonProviderModelProjectionHiddenSourceV1 = z.infer<typeof DaemonProviderModelProjectionHiddenSourceV1Schema>;
 
@@ -1030,6 +1177,8 @@ export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() =>
     status: z.literal('success'),
     agentTargetKey: BackendTargetKeyV2Schema,
     groups: z.array(DaemonProviderModelProjectionGroupV1Schema),
+    /** Exact-Machine automatic delivery presentation from the Provider owner. */
+    teamCredentialResources: z.optional(z.array(TeamCredentialResourceCatalogEntryV1Schema)),
     /** Additive presentation fact; older readers ignore it, older daemons omit it. */
     hiddenSources: z.optional(z.array(DaemonProviderModelProjectionHiddenSourceV1Schema)),
     currentSelectionRecovery: z.optional(z.nullable(DaemonProviderCurrentSelectionRecoveryV1Schema)),
@@ -1038,71 +1187,18 @@ export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() =>
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));
 export type DaemonProviderModelProjectionResponseV1 = z.infer<typeof DaemonProviderModelProjectionResponseV1Schema>;
+export const DaemonProviderModelRefreshResponseV1Schema = lazyZodSchema(() => z.union([
+  DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema,
+]));
 
-export type TeamCredentialSourceModelProjectionFailureV1 = Readonly<{
-  status: 'unavailable';
-  reason: 'response_invalid' | 'projection_unavailable' | 'not_granted' | 'incompatible';
-  error?: z.infer<typeof ProviderErrorV1Schema>;
-}>;
-
-/** Shared source-row admission for recipient projection and broker execution.
- * This reads source facts only; entitlement, Team policy and disclosure remain
- * at their respective owners. The strict RPC reader is also used in-process. */
-export function admitTeamCredentialSourceModelRowsV1(response: unknown):
-  | TeamCredentialSourceModelProjectionFailureV1
-  | Readonly<{ status: 'success'; rows: readonly Readonly<{
-      group: DaemonProviderModelProjectionGroupV1;
-      row: DaemonProviderModelProjectionRowV1 & { application: z.infer<typeof ProviderBrokerApplicationBindingV1Schema> };
-      sourceRevision: string;
-    }>[] }> {
-  const parsed = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);
-  if (!parsed.success) return { status: 'unavailable', reason: 'response_invalid' };
-  if (parsed.data.status === 'error') {
-    return { status: 'unavailable', reason: 'projection_unavailable', error: parsed.data.error };
-  }
-  const projection = parsed.data;
-  let failure: TeamCredentialSourceModelProjectionFailureV1 | undefined;
-  const rows = projection.groups.flatMap(group => {
-    if (!group.authorization.authorized) {
-      failure ??= { status: 'unavailable', reason: 'not_granted', error: group.authorization.error };
-      return [];
-    }
-    if (!group.sourceRevision) {
-      failure ??= { status: 'unavailable', reason: 'projection_unavailable' };
-      return [];
-    }
-    const sourceRevision = group.sourceRevision;
-    return group.rows.flatMap(row => {
-      if (row.visibility !== 'visible') return [];
-      if (row.catalog.stale) {
-        failure ??= { status: 'unavailable', reason: 'projection_unavailable' };
-        return [];
-      }
-      if (!row.application || row.ref.modelId !== row.descriptor.id
-        || row.application.agentTargetKey !== projection.agentTargetKey
-        || row.ref.agentTargetKey !== row.application.agentTargetKey) {
-        failure ??= { status: 'unavailable', reason: 'response_invalid' };
-        return [];
-      }
-      if (!row.sourceFacts && row.compatibility.result.status === 'incompatible') {
-        failure ??= { status: 'unavailable', reason: 'incompatible' };
-        return [];
-      }
-      return [{ group, row: { ...row, application: row.application }, sourceRevision }];
-    });
-  });
-  if (rows.length > 0) return { status: 'success', rows };
-  const refreshFailure = projection.refreshFailures?.[0];
-  if (refreshFailure) return { status: 'unavailable', reason: 'projection_unavailable', error: refreshFailure.error };
-  return failure ?? { status: 'success', rows: [] };
-}
+export { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from './teamCredentialSourceModels.js';
 
 const ProviderModelSettingsMutationBaseV1Schema = lazyZodSchema(() => z.object({ machineId: ProviderMachineIdSchema }));
 export const DaemonProviderModelSettingsMutationRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('action', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderModelSettingsMutationBaseV1Schema, {
     action: z.literal('manualAdd'), connectionId: ProviderConnectionIdSchema,
     expectedConnectionRevision: z.number().check(z.int(), z.nonnegative()),
-    models: z.array(ProviderManualModelInputV1Schema).check(z.minLength(1), z.maxLength(PROVIDER_SETTINGS_LIMITS_V1.manualModelsPerConnection)),
+    models: z.array(ProviderManualModelInputV1Schema).check(z.minLength(1)),
   })).check(z.superRefine((value, ctx) => {
     const seen = new Set<string>();
     value.models.forEach((model, index) => {
@@ -1131,7 +1227,7 @@ export const DaemonProviderModelSettingsMutationRequestV1Schema = lazyZodSchema(
     changes: z.array(z.strictObject({
       ref: ModelVisibilityRefV1Schema,
       hidden: z.boolean(),
-    })).check(z.minLength(1), z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxModelsPerConnection)),
+    })).check(z.minLength(1)),
   })).check(z.superRefine((value, ctx) => {
     const seen = new Set<string>();
     value.changes.forEach((change, index) => {
@@ -1177,12 +1273,14 @@ export const DaemonProviderBindingStatusRequestV1Schema = lazyZodSchema(() => z.
 })));
 export type DaemonProviderBindingStatusRequestV1 = z.infer<typeof DaemonProviderBindingStatusRequestV1Schema>;
 
+export const DaemonProviderBindingStatusChangedResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('changed'),
+  nextBindingSecurityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+}));
+
 export const DaemonProviderBindingStatusResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('current') }),
-  z.strictObject({
-    status: z.literal('changed'),
-    nextBindingSecurityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-  }),
+  DaemonProviderBindingStatusChangedResponseV1Schema,
   ...(['connection_missing', 'contribution_unavailable', 'disabled', 'grant_stale', 'incompatible'] as const)
     .map((status) => z.strictObject({ status: z.literal(status), error: ProviderErrorV1Schema })),
 ]));

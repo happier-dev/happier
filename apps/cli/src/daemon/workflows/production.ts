@@ -1,41 +1,68 @@
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
+import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { randomUUID } from 'node:crypto';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
+import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEventOccurrence } from './postSummaryToSource';
 
-import { applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
+import { applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { projectWorkflowActionTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
-import { collectWorkflowLeavesV1, deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
+import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { WorkflowRunEncryptionV1, WorkflowRunRecipientCensusResponseV1, WorkflowCheckpointEnvelopeV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowRunStepProgressV1, TriggerTargetV1, WorkflowDefinitionV1, MaterializeWorkflowAcceptedSnapshotV1Input } from '@happier-dev/protocol';
-import { assertControllerDominates } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ReviewRoundBindingV1Schema, type ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { createWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
+import { runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
-import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
+import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
+import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectResultV1Schema,
+  type WorkflowDiscussionRoundBindingV1, type WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 
 import { getRandomBytes } from '@/api/encryption';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { PushNotificationClient } from '@/api/pushNotifications';
@@ -47,6 +74,7 @@ import {
   type AvailableAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import {
+  classifyWorkflowAbort,
   createWorkflowCoordinator,
   WorkflowControlBoundary,
   workflowInvocationKey,
@@ -57,9 +85,12 @@ import {
   type WorkflowStepExecutor,
 } from './coordinator';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
-import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
-import { prepareWorkflowAcceptedWorkspaceTarget } from './resolveWorkflowWorkspace';
-import { bindAutomationWorkflowInputs, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
+import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { materializeWorkflowSessionReview } from './reviewSessionStep';
+import { collectWorkflowReviewRoundOutcomes } from './reviewRoundSettlement';
+import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
+import { bindAutomationWorkflowInputs, isWorkflowJsonObject, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
+import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } from './deploymentTrigger';
 import { shouldPublishWorkflowSharedConversation, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding, WorkflowInvocationBindingRow } from './workflowScopeBinding';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -71,7 +102,11 @@ import { createProductionWorkflowSessionContextReader } from './workflowSessionC
 import { createProductionWorkflowDiscussionContextReader, resolveWorkflowDiscussionOrigin } from './workflowDiscussion';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationUnavailable } from './workflowDiscussionPublication';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
   AgentStateRequestStore,
   type AgentStateRequestPersistenceTarget,
@@ -84,6 +119,7 @@ import {
   WorkflowSessionCompositionError,
   workflowConversationUnavailable,
 } from './sessionStepExecutor';
+import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
   createWorkflowStepExecutorDispatcher,
@@ -184,6 +220,15 @@ function parseRunSnapshot(value: unknown): RunStorageSnapshot {
   };
 }
 
+function parseRunControl(value: unknown) {
+  const record = asRecord(value);
+  const run = asRecord(record.run);
+  return { run: {
+    state: WorkflowRunSummaryV1Schema.shape.state.parse(run.state),
+    revision: WorkflowRunSummaryV1Schema.shape.revision.parse(run.revision),
+  }, rootProgress: record.rootProgress };
+}
+
 function sealMode(encryption: WorkflowRunEncryptionV1): SealMode {
   return encryption.runCrypto.mode === 'plain' ? encryption.runCrypto : { ...encryption.runCrypto, randomBytes: getRandomBytes };
 }
@@ -197,27 +242,58 @@ type PersistedInvocation = Readonly<{
   progress: WorkflowProgressEnvelopeV1;
 }>;
 
+type WorkflowInvocationIntent = Parameters<WorkflowCoordinatorStore['ensureIntent']>[0];
+
 /** Internal durable row owner, exported only so its persistence concurrency contract can be tested at the real boundary. */
+/** Canonical Workflow runtime-issue projection shared by live commits and durable recovery. */
+export function projectWorkflowRuntimeIssueFact(
+  runtimeIssueV1: Parameters<typeof projectRuntimeIssueForServer>[0],
+  reasonMessage?: string,
+): Readonly<{ runtimeIssueV1: ReturnType<typeof projectRuntimeIssueForServer>; reasonMessage?: string }> {
+  const projected = projectRuntimeIssueForServer(runtimeIssueV1);
+  return {
+    runtimeIssueV1: projected,
+    ...(reasonMessage === undefined ? {} : { reasonMessage: projected.sanitizedPreview ?? 'Agent runtime failed.' }),
+  };
+}
+
 export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore {
+  private lastDiscussionRoundProgress: WorkflowDiscussionRoundProgressV1 | undefined;
+  private cachedDiscussionRoundProgress: WorkflowDiscussionRoundProgressV1 | undefined;
+  private discussionRoundDirty: boolean;
+  private pendingDiscussionRoundPublication = false;
+  private pendingStepProgressSync = false;
   private readonly records = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly recordsById = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly currentSlots = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly persisted = new Map<string, PersistedInvocation>();
-  private readonly destinationObservations = new Map<string,
-    NonNullable<NonNullable<WorkflowRunStepProgressV1['destinations']>[number]['observation']>>();
+  private readonly stepProgress: WorkflowStepProgress;
+  private stepProgressReconstructed = false;
   private readonly materializedContainers = new Map<string, import('./input').WorkflowJsonValue>();
   private readonly loadedParentSlots = new Set<string>();
+  private readonly locallyCreatedParents = new Set<string>();
   private readonly progressMembers = new Map<string, {
     members: Map<string, WorkflowRunInvocationIndexV1>; completed: number;
   }>();
+  private readonly dirtyLoopProgressKeys = new Set<string>();
   private mutationTail: Promise<void> = Promise.resolve();
+  private pendingFrameAdmission?: {
+    intents: Map<string, WorkflowInvocationIntent>;
+    result: Promise<ReadonlyMap<string, WorkflowCoordinatorInvocation>>;
+  };
   private readonly invocationMutationTails = new Map<string, Promise<void>>();
+  private stepProgressRefresh?: { promise: Promise<void>; dirty: boolean };
+  private readonly loopProgressRefreshes = new Map<string, { promise: Promise<void>; dirty: boolean }>();
+  private hasLocalFailure = false;
+  cancelCleanup?: true;
+  private runningFrontierRevision: number | undefined;
 
   constructor(
     private readonly params: {
       accountId: string;
       runId: string;
       parentAttempt: number;
+      machineId?: string;
       storage: Pick<StorageClient, 'execute'>;
       encryption: WorkflowRunEncryptionV1;
       rootRecordId: string;
@@ -228,25 +304,61 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
       destinations?: NonNullable<WorkflowRunStepProgressV1['destinations']>;
       projectionExpectedRevision?: number;
+      discussionRound?: WorkflowDiscussionRoundBindingV1;
+      /** The root row this executor just created: opened as the starting row; it has no members yet. */
+      createdRoot?:
+        | Readonly<{ index: unknown; progress: WorkflowProgressEnvelopeV1; parentRevision: number }>
+        | Readonly<{ index: unknown; contentEnvelope: unknown; parentRevision: number; destinationEnvelopes?: unknown }>;
+      /** Already-opened root row (e.g. from recovery projection) to avoid a redundant invocations.get. */
+      openedRoot?: Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
     },
-  ) {}
+  ) {
+    this.stepProgress = new WorkflowStepProgress({ definition: params.authoredDefinition,
+      frozenChildren: params.frozenChildren, destinations: params.destinations });
+    if (params.discussionRound && params.createdRoot) {
+      this.cachedDiscussionRoundProgress = {
+        discussionId: params.discussionRound.discussionId,
+        answerCount: 0,
+        synthesized: false,
+      };
+      this.discussionRoundDirty = false;
+    } else {
+      this.discussionRoundDirty = params.discussionRound !== undefined;
+    }
+  }
 
   static async load(params: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]): Promise<DurableWorkflowCoordinatorStore> {
     const store = new DurableWorkflowCoordinatorStore(params);
-    await store.loadInvocation(params.rootRecordId);
+    if (params.createdRoot && 'progress' in params.createdRoot) {
+      const index = WorkflowRunInvocationIndexV1Schema.parse(asRecord(params.createdRoot.index));
+      if (index.id !== params.rootRecordId || index.runId !== params.runId) throw new Error('workflow_storage_response_invalid');
+      store.remember(index, params.createdRoot.progress);
+      params.revision = Math.max(params.revision, WorkflowRunSummaryV1Schema.shape.revision.parse(params.createdRoot.parentRevision));
+    } else if (params.openedRoot) {
+      if (params.openedRoot.index.id !== params.rootRecordId || params.openedRoot.index.runId !== params.runId) {
+        throw new Error('workflow_storage_response_invalid');
+      }
+      store.remember(params.openedRoot.index, params.openedRoot.progress);
+    } else {
+      await store.loadInvocation(params.rootRecordId, params.createdRoot);
+    }
+    if (params.createdRoot) {
+      store.locallyCreatedParents.add(params.rootRecordId);
+      store.stepProgressReconstructed = true;
+    }
     const original = await store.readInvocationBindingRow(params.rootRecordId);
     if (!original) throw new Error('workflow_root_invocation_missing');
     const root = await readWorkflowInvocationRootV1({ root: original, readInvocation: store.readInvocationBindingRow,
       readCurrentRoot: async () => {
         const page = asRecord(await params.storage.execute({ operation: 'invocations.list', runId: params.runId,
-          parentRecordId: null, memberOrdinal: '0', progressEnvelopes: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }));
+          parentRecordId: null, memberOrdinal: '0', pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }));
         if (!Array.isArray(page.invocations) || page.invocations.length !== 1 || page.nextCursor !== undefined) {
           throw new Error('workflow_storage_response_invalid');
         }
         const index = WorkflowRunInvocationIndexV1Schema.parse(page.invocations[0]);
         if (index.parentRecordId !== null || index.memberOrdinal !== '0') throw new Error('workflow_storage_response_invalid');
-        await store.loadInvocation(index.id, { index, parentRevision: page.parentRevision,
-          contentEnvelope: asRecord(page.progressEnvelopesByInvocationId)[index.id] });
+        // Exact root detail supplies the sealed body and its ordered destination snapshot.
+        await store.loadInvocation(index.id);
         return store.readInvocationBindingRow(index.id);
       } });
     if (!root) throw new Error('workflow_root_invocation_missing');
@@ -265,7 +377,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (index.id !== invocationId || index.runId !== this.params.runId) throw new Error('workflow_storage_response_invalid');
     const contentEnvelope = invocation.contentEnvelope;
     if (typeof contentEnvelope !== 'string') throw new Error('workflow_storage_response_invalid');
-    const opened = openWorkflowProgressStoredEnvelopeV1({
+    const opened = openWorkflowProgressSnapshotV1({
+      destinationEnvelopes: invocation.destinationEnvelopes,
       ...openMode(this.params.encryption),
       binding: {
         v: 1, purpose: 'invocation_progress', accountId: this.params.accountId, runId: this.params.runId,
@@ -278,7 +391,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (index.parentRecordId && !this.recordsById.has(index.parentRecordId)) {
       await this.loadInvocation(index.parentRecordId);
     }
-    this.remember(index, WorkflowProgressEnvelopeV1Schema.parse(opened.content));
+    this.remember(index, opened.content);
     if (invocation.parentRevision !== undefined) {
       this.params.revision = Math.max(this.params.revision, WorkflowRunSummaryV1Schema.shape.revision.parse(invocation.parentRevision));
     }
@@ -286,7 +399,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   private async loadParentSlot(parentRecordId: string, memberOrdinal: string): Promise<void> {
     const slotKey = `${parentRecordId}:${memberOrdinal}`;
-    if (this.loadedParentSlots.has(slotKey)) return;
+    // The Home fences every admission and this store remembers every admitted
+    // child of a parent it created. Reclaimed parents still resolve on Home.
+    if (this.loadedParentSlots.has(slotKey) || this.locallyCreatedParents.has(parentRecordId)) return;
     const response = asRecord(await this.params.storage.execute({
       operation: 'invocations.current', runId: this.params.runId, parentRecordId, memberOrdinal,
     }));
@@ -310,7 +425,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
       });
       if (opened.kind !== 'available') throw new Error('workflow_invocation_content_unavailable');
-      this.remember(index, WorkflowProgressEnvelopeV1Schema.parse(opened.content));
+      this.remember(index, opened.content);
     }
     // An exact empty read is reusable for the lifetime of this claimed store:
     // admission remains CAS-owned by the server and this process records every
@@ -318,7 +433,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     this.loadedParentSlots.add(slotKey);
   }
 
-  private remember(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1): WorkflowCoordinatorInvocation {
+  private remember(
+    index: WorkflowRunInvocationIndexV1,
+    progress: WorkflowProgressEnvelopeV1,
+    localWrite = false,
+    acknowledgedPreview?: WorkflowStepProgressPreview,
+  ): WorkflowCoordinatorInvocation {
     const cached = this.recordsById.get(index.id);
     if (cached?.contentRevision !== undefined && BigInt(cached.contentRevision) > BigInt(index.contentRevision)) return cached;
     const attempt = Number(index.attempt);
@@ -327,6 +447,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       key, recordId: index.id, sequence: index.sequence, contentRevision: index.contentRevision, blockKind: progress.blockKind,
       ...(progress.review ? { review: progress.review } : {}), logicalInvocationRecordId: progress.logicalInvocationRecordId,
       ...(progress.resultProvenance ? { resultProvenance: progress.resultProvenance } : {}),
+      ...(progress.alertConditionStates ? { alertConditionStates: progress.alertConditionStates } : {}),
       runId: index.runId, blockId: progress.invocationPath.blockId,
       memberOrdinal: index.memberOrdinal,
       ...(index.parentRecordId ? { parentKey: this.recordsById.get(index.parentRecordId)?.key } : {}),
@@ -334,13 +455,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.result === undefined ? {} : { result: progress.result }),
       ...(progress.replyOutcome ? { replyOutcome: progress.replyOutcome } : {}),
       ...(progress.resultContract === undefined ? {} : { resultContract: progress.resultContract }),
+      ...(progress.wait ? { wait: progress.wait } : {}),
       ...(progress.usage === undefined ? {} : { usage: progress.usage }),
       ...(progress.reason ? { reason: progress.reason.code } : {}),
       ...(progress.reason?.message !== undefined ? { reasonMessage: progress.reason.message } : {}),
       ...(progress.reason?.details ? { reasonDetails: progress.reason.details } : {}),
+      ...(progress.reason?.failureCause ? { failureCause: progress.reason.failureCause } : {}),
       ...(progress.reason?.runtimeIssueV1 ? { runtimeIssueV1: progress.reason.runtimeIssueV1 } : {}),
       ...(progress.validationIssues ? { validationIssues: progress.validationIssues } : {}),
       ...(progress.execution ? { execution: progress.execution } : {}),
+      ...(progress.sessionPermissionPending ? { sessionPermissionPending: true } : {}),
       ...(progress.sharedConversationInvocationRecordId ? { sharedConversationInvocationRecordId: progress.sharedConversationInvocationRecordId } : {}),
       ...(progress.observationDeadline ? { observationDeadline: progress.observationDeadline } : {}),
       ...(progress.input === undefined ? {} : { input: WorkflowAuthoredInputV1Schema.parse(progress.input) }),
@@ -358,6 +482,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const current = this.currentSlots.get(slot);
     if (!current || current.recordId === record.recordId || record.attempt > current.attempt) this.currentSlots.set(slot, record);
     this.persisted.set(key, { index, progress });
+    const prevStepVersion = this.stepProgress.version;
+    let loopCompletedDelta = false;
     if (index.parentRecordId) {
       const parent = this.recordsById.get(index.parentRecordId);
       for (const [parentKey, projection] of this.progressMembers) {
@@ -367,45 +493,57 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const inheritedRow = previous?.id === index.id
           && BigInt(index.contentRevision) >= BigInt(previous.contentRevision);
         if (ownSlot || inheritedRow) {
-          projection.completed += Number(index.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed');
+          const delta = Number(index.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed');
+          projection.completed += delta;
           projection.members.set(index.memberOrdinal, index);
+          if (localWrite && delta !== 0) {
+            this.dirtyLoopProgressKeys.add(parentKey);
+            loopCompletedDelta = true;
+            if (this.persisted.get(parentKey)?.index.parentRecordId === this.params.rootRecordId) {
+              this.pendingStepProgressSync = true;
+            }
+          }
+        }
+      }
+      if (localWrite && !loopCompletedDelta && parent?.container?.kind === 'loop'
+        && !this.progressMembers.has(parent.key) && index.lifecycle === 'completed') {
+        this.dirtyLoopProgressKeys.add(parent.key);
+        if (this.persisted.get(parent.key)?.index.parentRecordId === this.params.rootRecordId) {
+          this.pendingStepProgressSync = true;
         }
       }
     }
-    if (this.params.destinations) {
-      if (progress.blockKind === 'root') {
-        for (const leaf of progress.stepProgress?.destinations ?? []) if (leaf.observation) {
-          this.rememberDestinationObservation(leaf.sourceKey, leaf.blockId, leaf.observation);
-        }
-      } else {
-        let sourceKey = '$root';
-        let definition = this.params.authoredDefinition;
-        for (const scope of progress.invocationPath.scope) {
-          if (scope.kind !== 'workflow' || !definition) continue;
-          const block = collectWorkflowLeavesV1(definition).find(block => block.id === scope.blockId);
-          if (block?.kind !== 'workflow') { definition = undefined; break; }
-          sourceKey = block.workflowRef;
-          definition = this.params.frozenChildren?.[sourceKey];
-        }
-        if (definition) this.rememberDestinationObservation(sourceKey, progress.invocationPath.blockId, {
-          recordId: index.id, sequence: index.sequence, attempt: index.attempt, contentRevision: index.contentRevision,
-          lifecycle: index.lifecycle, blockKind: progress.blockKind,
-        });
+    if (index.lifecycle === 'failed') this.hasLocalFailure = true;
+    const parent = index.parentRecordId ? this.recordsById.get(index.parentRecordId) : undefined;
+    if (!acknowledgedPreview || !this.stepProgress.commitPreview(acknowledgedPreview)) {
+      this.stepProgress.remember(index, progress, record, parent?.blockKind === 'root'
+        && this.currentSlots.get(slot)?.recordId === record.recordId, !cached);
+    }
+    if (localWrite && this.stepProgress.version !== prevStepVersion) {
+      this.pendingStepProgressSync = true;
+    }
+    const discussion = this.params.discussionRound;
+    if (localWrite && discussion && progress.blockKind !== 'root' && progress.invocationPath.scope.length === 0) {
+      const blockId = progress.invocationPath.blockId;
+      const affectsRound = discussion.pattern === 'answer_and_review'
+        ? blockId === 'answer' && (index.lifecycle === 'completed' || current?.lifecycle === 'completed')
+        : ((blockId === 'outcomes' || blockId === 'selected-synthesis' || blockId === 'synthesis')
+            && (index.lifecycle === 'completed' || current?.lifecycle === 'completed'))
+          || ((blockId === 'synthesize' || blockId === 'choose-synthesizer')
+            && current !== undefined && (current.recordId !== record.recordId
+              || (current.container?.kind === 'if' && progress.container?.kind === 'if'
+                && current.container.selected !== progress.container.selected)));
+      if (affectsRound) {
+        this.discussionRoundDirty = true;
+        this.pendingDiscussionRoundPublication = true;
       }
     }
     return record;
   }
 
-  private rememberDestinationObservation(sourceKey: string, blockId: string,
-    observation: NonNullable<NonNullable<WorkflowRunStepProgressV1['destinations']>[number]['observation']>): void {
-    const key = JSON.stringify([sourceKey, blockId]);
-    const previous = this.destinationObservations.get(key);
-    // Storage admits every physical row, including retries, at a new globally
-    // unique Run sequence. Revisions order observations of that same row only.
-    if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
-      || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) < BigInt(previous.contentRevision)))) return;
-    this.destinationObservations.set(key, observation);
-  }
+  hasRecordedFailure = (): boolean | undefined => (
+    this.locallyCreatedParents.has(this.params.rootRecordId) && !this.hasLocalFailure ? false : undefined
+  );
 
   read = (key: string) => this.records.get(key);
   readByLogicalInvocation = async (id: string) => {
@@ -434,10 +572,14 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }, indexOf: index => index });
     const index = members.get(parentRecordId)![0];
     const selected = index ? await this.readByLogicalInvocation(index.id) : undefined;
-    return selected?.runId === runId && selected.blockId === blockId ? selected : undefined;
+    const resolved = selected?.runId === runId && selected.blockId === blockId ? selected : undefined;
+    if (resolved && parent?.blockKind === 'root') this.stepProgress.rememberTopLevel(resolved);
+    return resolved;
   };
 
-  listCurrentMembers = async (parentKey: string): Promise<readonly WorkflowRunInvocationIndexV1[]> => {
+  listCurrentMembers = (parentKey: string): Promise<readonly WorkflowRunInvocationIndexV1[]> => this.readCurrentMembers(parentKey);
+
+  private async readCurrentMembers(parentKey: string, openProgress = false): Promise<readonly WorkflowRunInvocationIndexV1[]> {
     // Loop progress already owns these admitted indices for this claimed
     // store. remember() updates their slots on every local frame mutation;
     // a fresh claim constructs a new store and acquires its own projection.
@@ -446,21 +588,49 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       : BigInt(left.memberOrdinal) > BigInt(right.memberOrdinal) ? 1 : 0);
     const owner = this.records.get(parentKey);
     if (!owner) throw new Error('workflow_parent_invocation_missing');
+    const progressRows = new Map<string, { index: WorkflowRunInvocationIndexV1; contentEnvelope: unknown; parentRevision: unknown }>();
     const selected = await readWorkflowInvocationMembersV1({ parentRecordIds: [owner.recordId],
       readParent: this.readInvocationBindingRow,
       readChildren: async parents => (await Promise.all(parents.map(async parentRecordId => {
+        if (this.locallyCreatedParents.has(parentRecordId)) {
+          return [...this.currentSlots.values()].flatMap(row => {
+            const index = this.persisted.get(row.key)?.index;
+            return index?.parentRecordId === parentRecordId ? [index] : [];
+          });
+        }
         const indices: WorkflowRunInvocationIndexV1[] = [];
         let cursor: string | undefined;
         do {
           const page = asRecord(await this.params.storage.execute({ operation: 'invocations.list', runId: this.params.runId,
-            parentRecordId, ...(cursor ? { cursor } : {}), pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }));
+            parentRecordId, ...(cursor ? { cursor } : {}), ...(openProgress ? { progressEnvelopes: true } : {}),
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }));
           if (!Array.isArray(page.invocations)) throw new Error('workflow_storage_response_invalid');
-          indices.push(...page.invocations.map(value => WorkflowRunInvocationIndexV1Schema.parse(value)));
+          const pageIndices = page.invocations.map(value => WorkflowRunInvocationIndexV1Schema.parse(value));
+          if (openProgress) {
+            const envelopes = asRecord(page.progressEnvelopesByInvocationId);
+            for (const index of pageIndices) {
+              progressRows.set(index.id, { index, contentEnvelope: envelopes[index.id], parentRevision: page.parentRevision });
+            }
+          }
+          indices.push(...pageIndices);
           cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
         } while (cursor);
         return indices;
       }))).flat(), indexOf: index => index });
     const members = new Map(selected.get(owner.recordId)!.map(index => [index.memberOrdinal, index]));
+    const staleMissingIds: string[] = [];
+    for (const index of members.values()) {
+      const progressRow = progressRows.get(index.id);
+      if (this.recordsById.get(index.id)?.contentRevision === index.contentRevision) continue;
+      if (progressRow && typeof progressRow.contentEnvelope === 'string') {
+        await this.loadInvocation(index.id, progressRow);
+      } else if (openProgress || progressRow) {
+        staleMissingIds.push(index.id);
+      }
+    }
+    if (staleMissingIds.length > 0) {
+      await this.loadInvocationsBatch(staleMissingIds);
+    }
     if (owner.container?.kind === 'loop') {
       // A local parallel frame may commit while the initial page is in flight.
       // Reconcile once where the membership projection is admitted, whichever
@@ -502,7 +672,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const output = WorkflowMachineCommandOutputV1Schema.safeParse(progress.result);
     const complete = this.trySerializeProgress(binding, progress);
     if (complete !== undefined) return { progress, contentEnvelope: complete };
-    if (execution?.kind !== 'action' || execution.actionId !== 'machines.command.run' || !output.success) {
+    if (execution?.kind !== 'action' || getWorkflowActionOutputKindV1(execution.actionId) !== 'command' || !output.success) {
       // Only command output is a suffix projection. Inputs, identities and other
       // result contracts remain governed by the incumbent envelope rejection.
       return { progress, contentEnvelope: this.serializeProgress(binding, progress) };
@@ -569,44 +739,139 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return result;
   }
 
-  ensureIntent = async (invocation: WorkflowCoordinatorInvocation & Readonly<{ blockKind: WorkflowProgressEnvelopeV1['blockKind'] }>): Promise<WorkflowCoordinatorInvocation> => await this.serialized(async () => {
+  ensureIntent = async (invocation: WorkflowInvocationIntent): Promise<WorkflowCoordinatorInvocation> => {
     const parentRecordId = invocation.parentKey
       ? this.records.get(invocation.parentKey)?.recordId
       : this.params.rootRecordId;
     if (!parentRecordId) throw new Error('workflow_parent_invocation_missing');
-    await this.loadParentSlot(parentRecordId, invocation.memberOrdinal ?? '0');
-    const existing = this.records.get(invocation.key);
-    if (existing) return existing;
-    const sequence = this.params.checkpoint.nextSequence;
-    if (invocation.memberOrdinal === undefined) throw new Error('workflow_member_ordinal_missing');
-    const memberOrdinal = invocation.memberOrdinal;
-    const progress: WorkflowProgressEnvelopeV1 = {
-      kind: 'happier.workflow-progress.v1', invocationPath: invocation.path,
-      blockKind: invocation.blockKind, attempt: '0',
-      logicalInvocationRecordId: invocation.logicalInvocationRecordId ?? invocation.recordId,
-      ...(invocation.execution ? { execution: invocation.execution } : {}),
-      ...(invocation.observationDeadline ? { observationDeadline: invocation.observationDeadline } : {}),
-      ...(invocation.input ? { input: StrictJsonValueSchema.parse(invocation.input) } : {}),
-      ...(invocation.resultContract === undefined ? {} : { resultContract: invocation.resultContract }),
-      ...(invocation.workspace ? { workspace: invocation.workspace } : {}),
-      ...(invocation.frame ? { frame: invocation.frame } : {}),
-      ...(invocation.container ? { container: invocation.container } : {}),
-      ...(invocation.containerResult ? { containerResult: invocation.containerResult } : {}),
-    };
-    const binding = {
-      v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
-      recordId: invocation.recordId, sequence, parentRecordId, memberOrdinal, attempt: '0',
-    };
+    if (invocation.lifecycle === 'running' && invocation.frame && this.locallyCreatedParents.has(parentRecordId)) {
+      // The coordinator has already granted these body frames capacity. Only
+      // group work that actually reached this boundary, never queued frames.
+      let batch = this.pendingFrameAdmission;
+      if (!batch) {
+        const intents = new Map<string, WorkflowInvocationIntent>();
+        const result = this.serialized(async () => {
+          this.pendingFrameAdmission = undefined;
+          return await this.admitNewIntents([...intents.values()]);
+        });
+        batch = { intents, result };
+        this.pendingFrameAdmission = batch;
+      }
+      if (!batch.intents.has(invocation.key)) batch.intents.set(invocation.key, invocation);
+      const admitted = (await batch.result).get(invocation.key);
+      if (!admitted) throw new Error('workflow_storage_response_invalid');
+      if (admitted.lifecycle !== 'pending') return admitted;
+      return await this.commitFact({ key: admitted.key, lifecycle: invocation.lifecycle });
+    }
+    return await this.serialized(async () => {
+      await this.loadParentSlot(parentRecordId, invocation.memberOrdinal ?? '0');
+      const existing = this.records.get(invocation.key);
+      if (existing) return existing;
+      const pending = (await this.admitNewIntents([invocation]).catch((error) => {
+        this.loadedParentSlots.delete(`${parentRecordId}:${invocation.memberOrdinal ?? '0'}`);
+        this.locallyCreatedParents.delete(parentRecordId);
+        throw error;
+      })).get(invocation.key)!;
+      if (invocation.lifecycle === pending.lifecycle) return pending;
+      return await this.commitFact({ key: pending.key, lifecycle: invocation.lifecycle });
+    });
+  };
+
+  private async admitNewIntents(intents: readonly WorkflowInvocationIntent[]): Promise<ReadonlyMap<string, WorkflowCoordinatorInvocation>> {
+    const records = new Map<string, WorkflowCoordinatorInvocation>();
+    const fresh = intents.filter(intent => {
+      const existing = this.records.get(intent.key);
+      if (!existing) return true;
+      records.set(intent.key, existing);
+      return false;
+    });
+    if (fresh.length === 0) return records;
+    const firstSequence = BigInt(this.params.checkpoint.nextSequence);
+    const prepared = fresh.map((invocation, offset) => {
+      const sequence = (firstSequence + BigInt(offset)).toString();
+      const parentRecordId = invocation.parentKey
+        ? this.records.get(invocation.parentKey)?.recordId
+        : this.params.rootRecordId;
+      if (!parentRecordId) throw new Error('workflow_parent_invocation_missing');
+      if (invocation.memberOrdinal === undefined) throw new Error('workflow_member_ordinal_missing');
+      const memberOrdinal = invocation.memberOrdinal;
+      const progress: WorkflowProgressEnvelopeV1 = {
+        kind: 'happier.workflow-progress.v1', invocationPath: invocation.path,
+        blockKind: invocation.blockKind, attempt: '0',
+        logicalInvocationRecordId: invocation.logicalInvocationRecordId ?? invocation.recordId,
+        ...(invocation.reason ? { reason: { code: invocation.reason } } : {}),
+        ...(invocation.execution ? { execution: invocation.execution } : {}),
+        ...(invocation.observationDeadline ? { observationDeadline: invocation.observationDeadline } : {}),
+        ...(invocation.input ? { input: StrictJsonValueSchema.parse(invocation.input) } : {}),
+        ...(invocation.resultContract === undefined ? {} : { resultContract: invocation.resultContract }),
+        ...(invocation.workspace ? { workspace: invocation.workspace } : {}),
+        ...(invocation.frame ? { frame: invocation.frame } : {}),
+        ...(invocation.container ? { container: invocation.container } : {}),
+        ...(invocation.containerResult ? { containerResult: invocation.containerResult } : {}),
+      };
+      const binding = {
+        v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
+        recordId: invocation.recordId, sequence, parentRecordId, memberOrdinal, attempt: '0',
+      };
+      // A fresh structural frame already has capacity, a skipped block settles
+      // in one write, and an Action leaf fences `admitting` atomically before dispatch.
+      const lifecycle = invocation.lifecycle === 'waiting_for_capacity'
+        || invocation.lifecycle === 'admitting'
+        || invocation.lifecycle === 'skipped'
+        || (invocation.lifecycle === 'running' && invocation.container && !invocation.execution)
+        ? invocation.lifecycle : undefined;
+      if (lifecycle === 'admitting' && progress.execution?.kind === 'action'
+        && getWorkflowActionOutputKindV1(progress.execution.actionId) === 'command') {
+        const minimalReply = { exitCode: -0x80000000, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false };
+        const minimalTerminal = { ...progress, reason: progress.reason ?? { code: 'command_cancelled' }, result: minimalReply,
+          execution: { ...progress.execution, output: minimalReply } };
+        if (this.trySerializeProgress(binding, minimalTerminal) === undefined) {
+          throw new WorkflowInputResolutionError('workflow_input_too_large');
+        }
+      }
+      const initialLoopProgress = lifecycle === 'running' && invocation.container?.kind === 'loop'
+        ? invocation.container.mode === 'items'
+          ? { completed: 0, total: Number(invocation.container.itemCount) }
+          : invocation.container.mode === 'count'
+            ? { completed: 0, total: Number(invocation.container.count) }
+            : undefined
+        : undefined;
+      const rowProgress: WorkflowProgressEnvelopeV1 = initialLoopProgress
+        ? { ...progress, loopProgress: initialLoopProgress }
+        : progress;
+      const row = { id: invocation.recordId, sequence, parentRecordId, memberOrdinal,
+        ...(lifecycle ? { lifecycle } : {}), contentEnvelope: this.serializeProgress(binding, rowProgress) };
+      return { invocation, row, progress: rowProgress };
+    });
+    const singleSkipped = fresh.length === 1 && fresh[0]!.lifecycle === 'skipped'
+      && fresh[0]!.advanceFrontierTo !== undefined
+      && prepared[0]!.row.parentRecordId === this.params.rootRecordId
+      && this.params.checkpoint.frontier.nextBlockOrdinal === fresh[0]!.advanceFrontierTo - 1
+      && !this.params.checkpoint.frontier.paused
+      ? fresh[0]!.advanceFrontierTo : undefined;
     const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
       ...this.params.checkpoint,
-      nextSequence: (BigInt(sequence) + 1n).toString(),
+      nextSequence: (firstSequence + BigInt(fresh.length)).toString(),
+      ...(singleSkipped !== undefined
+        ? { frontier: { ...this.params.checkpoint.frontier, nextBlockOrdinal: singleSkipped } }
+        : {}),
     });
     const admission = {
       operation: 'invocations.admit', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
+      ...(this.cancelCleanup ? { cancelCleanup: true } : {}),
       accountCurrentness: this.params.encryption.witness,
       checkpointEnvelope: this.serializeCheckpoint(checkpoint),
-      invocations: [{ id: invocation.recordId, sequence, parentRecordId, memberOrdinal, contentEnvelope: this.serializeProgress(binding, progress) }],
+      invocations: prepared.map(item => item.row),
     } as const;
+    if (prepared.length > 1 && readServerHttpRequestBodyUtf8ByteLengthV1({ ...admission,
+      publisherMachineId: this.params.machineId, expectedRevision: Number.MAX_SAFE_INTEGER,
+    }) > SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) {
+      for (const intent of fresh) {
+        const record = (await this.admitNewIntents([intent])).get(intent.key)!;
+        records.set(intent.key, record);
+      }
+      return records;
+    }
     let response: Readonly<Record<string, unknown>>;
     for (;;) {
       const expectedRevision = this.params.revision;
@@ -626,34 +891,109 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
       }
     }
-    const admitted = Array.isArray(response.invocations) ? WorkflowRunInvocationIndexV1Schema.parse(response.invocations[0]) : null;
-    if (!admitted || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
+    if (!Array.isArray(response.invocations) || response.invocations.length !== prepared.length
+      || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
+    if (response.disposition === 'existing' && prepared.some(item => item.row.lifecycle === 'admitting')) {
+      // Never authorize side-effect dispatch on an idempotent replay of an admitting row.
+      throw new Error('workflow_admission_ack_uncertain');
+    }
+    const rows = response.invocations.map((value, index) => {
+      const admitted = WorkflowRunInvocationIndexV1Schema.parse(value);
+      const { row } = prepared[index]!;
+      if (admitted.id !== row.id || admitted.runId !== this.params.runId || admitted.sequence !== row.sequence
+        || admitted.parentRecordId !== row.parentRecordId || admitted.memberOrdinal !== row.memberOrdinal
+        || admitted.attempt !== '0' || admitted.contentRevision !== '0'
+        || admitted.lifecycle !== (row.lifecycle ?? 'pending')) throw new Error('workflow_storage_response_invalid');
+      return admitted;
+    });
     this.params.revision = Math.max(this.params.revision, response.parentRevision);
     this.params.checkpoint = checkpoint;
-    const pending = this.remember(admitted, progress);
-    this.loadedParentSlots.add(`${parentRecordId}:${memberOrdinal}`);
-    if (invocation.lifecycle === 'pending') return pending;
-    return await this.commitFact({ key: pending.key, lifecycle: invocation.lifecycle });
-  });
+    const refreshTargets: WorkflowCoordinatorInvocation[] = [];
+    rows.forEach((admitted, index) => {
+      const { invocation, progress } = prepared[index]!;
+      if (response.disposition === 'created') {
+        this.locallyCreatedParents.add(admitted.id);
+        if (invocation.container?.kind === 'loop' && !this.progressMembers.has(invocation.key)) {
+          this.progressMembers.set(invocation.key, { members: new Map(), completed: 0 });
+        }
+      }
+      const record = this.remember(admitted, progress, true);
+      records.set(invocation.key, record);
+      if (admitted.lifecycle === 'running' || admitted.lifecycle === 'skipped') refreshTargets.push(record);
+      this.loadedParentSlots.add(`${admitted.parentRecordId}:${admitted.memberOrdinal}`);
+    });
+    if (refreshTargets.length > 0) await this.refreshInvocationProgress(refreshTargets);
+    return records;
+  }
+
+  /** Publication observers share the root fact writer and never clear another root hold. */
+  reconcilePublicationApprovalAttention = async (hasPending: () => boolean): Promise<void> => {
+    const rootKey = this.recordsById.get(this.params.rootRecordId)?.key;
+    if (!rootKey) throw new Error('workflow_root_invocation_missing');
+    await this.serializedInvocation(rootKey, async () => {
+      if (await this.readControl() !== 'running') return;
+      const root = this.recordsById.get(this.params.rootRecordId);
+      if (!root || (root.lifecycle !== 'running' && root.lifecycle !== 'needs_attention')
+        || root.reason !== undefined && root.reason !== 'approval_required') return;
+      const pending = hasPending();
+      if (pending) {
+        if (root.lifecycle !== 'needs_attention' || root.reason !== 'approval_required') {
+          await this.commitFactNow({ key: root.key, lifecycle: 'needs_attention', reason: 'approval_required' });
+        }
+      } else if (root.reason === 'approval_required') {
+        await this.commitFactNow({ key: root.key, lifecycle: 'running' });
+      }
+    });
+  };
 
   private async commitFactNow(
     fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0],
     stepProgress?: WorkflowRunStepProgressV1,
     loopProgress?: WorkflowProgressEnvelopeV1['loopProgress'],
+    discussionRound?: WorkflowDiscussionRoundProgressV1,
+    presealed?: Readonly<{ progress: WorkflowProgressEnvelopeV1; contentEnvelope: string }>,
   ): Promise<WorkflowCoordinatorInvocation> {
     const current = this.records.get(fact.key);
     const persisted = this.persisted.get(fact.key);
     if (!current || !persisted) throw new Error('workflow_invocation_intent_missing');
     if (current.lifecycle === 'waiting_for_review' && fact.interaction !== undefined) return current;
-    const { key: _key, lifecycle: _lifecycle, review, ...ownedFact } = fact;
-    const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
+    // These root facts own metadata only. Their caller may have captured a
+    // lifecycle before entering this queue; only a lifecycle owner may change
+    // the current state or retire its reason.
+    const preservesRootLifecycle = current.recordId === this.params.rootRecordId
+      && (stepProgress !== undefined || loopProgress !== undefined
+        || (fact.resultProvenance !== undefined || fact.workspace !== undefined || fact.sharedConversationInvocationRecordId !== undefined)
+          && Object.keys(fact).every(key => key === 'key' || key === 'lifecycle' || key === 'resultProvenance'
+            || key === 'workspace' || key === 'sharedConversationInvocationRecordId')
+        || (fact.alertConditionStates !== undefined && Object.keys(fact).every(key => key === 'key'
+          || key === 'lifecycle' || key === 'alertConditionStates')));
+    if (preservesRootLifecycle) fact = { ...fact, lifecycle: current.lifecycle };
+    const updatesInteraction = fact.interaction !== undefined;
+    const observesDetachedExecution = fact.lifecycle === 'running' && fact.execution?.kind === 'detached_run';
+    if ((updatesInteraction || observesDetachedExecution)
+      && (current.lifecycle === 'admitting' || current.lifecycle === 'running' || current.lifecycle === 'waiting_for_approval')) {
+      // A detached execution can report acceptance or usage while its tool request is still open.
+      const interaction = updatesInteraction ? fact.interaction : persisted.progress.interaction;
+      const requests = interaction && typeof interaction === 'object' && 'requests' in interaction
+        ? interaction.requests : undefined;
+      const hasOutstandingRequests = requests && typeof requests === 'object' && !Array.isArray(requests)
+        && Object.keys(requests).length > 0;
+      const lifecycle = hasOutstandingRequests ? 'waiting_for_approval'
+        : updatesInteraction && current.lifecycle === 'waiting_for_approval' ? 'running' : fact.lifecycle;
+      if (fact.lifecycle !== lifecycle) fact = { ...fact, lifecycle };
+    }
+    if (fact.runtimeIssueV1) {
+      fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
+    }
+    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, ...ownedFact } = fact;
+    const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
     const publishedResultWins = fact.lifecycle === 'waiting_for_review' && fact.reason === 'invalid_result_contract'
       && persisted.progress.review?.resultSource?.kind === 'published' && persisted.progress.result !== undefined;
     // The structural root reports the current orchestration failure, rather
     // than a leaf's immutable observation/review history. A newly admitted
     // running boundary retires its old failure; a new refusal replaces it.
     // Aggregate refreshes alone cannot authorize either transition.
-    const updatesRootReason = current.recordId === this.params.rootRecordId
+    const updatesRootReason = current.recordId === this.params.rootRecordId && !preservesRootLifecycle
       && (fact.reason !== undefined || (fact.lifecycle === 'running' && !stepProgress && !loopProgress));
     const { reason: _previousRootReason, ...withoutRootReason } = persisted.progress;
     const priorProgress = updatesRootReason ? withoutRootReason : persisted.progress;
@@ -663,6 +1003,23 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(review ? { review: { ...review, ...(persisted.progress.review?.resultSource ? { resultSource: persisted.progress.review.resultSource } : {}) } } : {}),
       ...(stepProgress ? { stepProgress } : {}) });
     if (loopProgress) progress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress, loopProgress });
+    // A native answer is applied before its durable completion write, so the
+    // turn can settle this row first. The server refuses later content writes
+    // to a settled row, so a request still listed here would stay offered forever.
+    const settles = (lifecycle: WorkflowCoordinatorInvocation['lifecycle']) => !WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1
+      .some(unsettled => unsettled === lifecycle);
+    const settledInteraction = progress.interaction;
+    if (settles(fact.lifecycle) && !settles(current.lifecycle) && settledInteraction && typeof settledInteraction === 'object'
+      && !Array.isArray(settledInteraction) && 'requests' in settledInteraction) {
+      const { requests: _outstanding, ...interaction } = settledInteraction;
+      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress, interaction });
+    }
+    // Compare before sealing: E2EE ciphertext changes even for an equal fact.
+    // An unchanged row is not a write (each write is a server CAS and Run
+    // publication). Admitting still reaches the final parent/control predicate
+    // on every input.
+    if (current.lifecycle === fact.lifecycle && fact.lifecycle !== 'admitting'
+      && discussionRound === undefined && sameStrictJsonValue(progress, persisted.progress)) return current;
     const index = persisted.index;
     const binding = {
       v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
@@ -670,7 +1027,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       memberOrdinal: index.memberOrdinal, attempt: index.attempt,
     };
     if (fact.lifecycle === 'admitting' && progress.execution?.kind === 'action'
-      && progress.execution.actionId === 'machines.command.run') {
+      && getWorkflowActionOutputKindV1(progress.execution.actionId) === 'command') {
       // Windows process status is a 32-bit DWORD. Reserve the longer signed
       // interpretation as well as unsigned Node/Bun-compatible producers;
       // POSIX statuses and BASH's -1 sentinel are shorter. This is serialized
@@ -683,24 +1040,158 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         throw new WorkflowInputResolutionError('workflow_input_too_large');
       }
     }
-    const fitted = this.fitCommandOutput(binding, progress);
-    progress = fitted.progress;
+    const usePresealed = presealed !== undefined
+      && !progress.stepProgress?.destinations
+      && sameStrictJsonValue(progress, presealed.progress);
+    const publication = usePresealed
+      ? { progress, destinationWrites: [] as ReturnType<typeof prepareWorkflowDestinationPublicationV1>['destinationWrites'] }
+      : prepareWorkflowDestinationPublicationV1({
+        accountId: this.params.accountId, runId: this.params.runId,
+        ...sealMode(this.params.encryption), progress, previous: persisted.progress,
+        ...(progress.stepProgress?.destinations !== undefined
+          && persisted.progress.stepProgress?.destinations === progress.stepProgress.destinations
+          ? { changedDestinationOrdinals: [] }
+          : {}),
+      });
+    const fitted = usePresealed
+      ? { progress: presealed.progress, contentEnvelope: presealed.contentEnvelope }
+      : this.fitCommandOutput(binding, publication.progress);
+    progress = progress.stepProgress?.destinations
+      ? { ...fitted.progress, stepProgress: progress.stepProgress }
+      : fitted.progress;
     // Compare the exact persisted projection, not raw output that cannot fit.
     const effectiveFact = { ...fact,
       ...(fact.result === undefined ? {} : { result: progress.result }),
       ...(fact.execution === undefined ? {} : { execution: progress.execution }) };
     let updatedIndex: WorkflowRunInvocationIndexV1;
+    let committedRootProgress: WorkflowRunInvocationIndexV1 | undefined;
+    let foldedRoot: Readonly<{
+      key: string;
+      record: WorkflowCoordinatorInvocation;
+      progress: WorkflowProgressEnvelopeV1;
+      versionBeforeRequest: number;
+    }> | undefined;
+    let previewedStepProgress: Readonly<{
+      expectedIndex: WorkflowRunInvocationIndexV1;
+      preview: WorkflowStepProgressPreview;
+    }> | undefined;
     try {
-      const { parentRevision, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
+      const frontierCheckpoint = advanceFrontierTo !== undefined
+        && (fact.lifecycle === 'completed' || fact.lifecycle === 'skipped')
+        && index.parentRecordId === this.params.rootRecordId
+        && this.params.checkpoint.frontier.nextBlockOrdinal === advanceFrontierTo - 1 && !this.params.checkpoint.frontier.paused
+        ? WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint,
+          frontier: { ...this.params.checkpoint.frontier, nextBlockOrdinal: advanceFrontierTo } })
+        : undefined;
+      let rootProgressPayload: Readonly<{
+        invocationId: string;
+        invocationAttempt: string;
+        expectedContentRevision: string;
+        expectedLifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
+        contentEnvelope: string;
+        destinationWrites?: ReturnType<typeof prepareWorkflowDestinationPublicationV1>['destinationWrites'];
+      }> | undefined;
+      if (current.recordId !== this.params.rootRecordId
+        && this.params.authoredDefinition
+        && this.stepProgressReconstructed
+        && !this.stepProgressRefresh
+        && !this.params.discussionRound
+        && this.params.projectionExpectedRevision === undefined) {
+        const rootRecord = this.recordsById.get(this.params.rootRecordId);
+        const rootPersisted = rootRecord ? this.persisted.get(rootRecord.key) : undefined;
+        const activeLoops = this.stepProgress.currentLoops();
+        const canFoldLoop = activeLoops.length === 0
+          || (loopProgress !== undefined && index.parentRecordId === this.params.rootRecordId
+            && activeLoops.length === 1 && activeLoops[0]?.key === fact.key);
+        if (rootRecord && rootPersisted && !isTerminalWorkflowInvocationLifecycleV1(rootPersisted.index.lifecycle) && canFoldLoop) {
+          const nextIndex: WorkflowRunInvocationIndexV1 = {
+            ...index,
+            lifecycle: fact.lifecycle,
+            contentRevision: (BigInt(index.contentRevision) + 1n).toString(),
+          };
+          const nextRecord: WorkflowCoordinatorInvocation = {
+            ...current,
+            lifecycle: fact.lifecycle,
+            contentRevision: nextIndex.contentRevision,
+            ...(progress.container ? { container: progress.container } : {}),
+          };
+          const slot = `${index.parentRecordId}:${index.memberOrdinal}`;
+          const topLevel = index.parentRecordId === this.params.rootRecordId
+            && (this.currentSlots.get(slot)?.recordId ?? current.recordId) === current.recordId;
+          const preview = this.stepProgress.preview(nextIndex, progress, nextRecord, topLevel, loopProgress);
+          if (preview.changed) {
+            previewedStepProgress = { expectedIndex: nextIndex, preview };
+            const rootStepProgress = rootPersisted.progress.stepProgress;
+            const sameDestinationsBasis = preview.basisDestinations !== undefined
+              && rootStepProgress?.destinations === preview.basisDestinations;
+            const rootStepProgressChanged = sameDestinationsBasis
+              ? (preview.changedDestinationOrdinals.length > 0
+                || rootStepProgress.completed !== preview.stepProgress.completed
+                || rootStepProgress.skipped !== preview.stepProgress.skipped
+                || rootStepProgress.total !== preview.stepProgress.total
+                || !sameStrictJsonValue(rootStepProgress.currentLoop, preview.stepProgress.currentLoop))
+              : !sameStrictJsonValue(rootStepProgress, preview.stepProgress);
+            if (rootStepProgressChanged) {
+              const nextRootProgress = WorkflowProgressEnvelopeV1Schema.parse({
+                ...rootPersisted.progress,
+                stepProgress: preview.stepProgress,
+              });
+              const rootPub = prepareWorkflowDestinationPublicationV1({
+                accountId: this.params.accountId, runId: this.params.runId,
+                ...sealMode(this.params.encryption), progress: nextRootProgress, previous: rootPersisted.progress,
+                ...(sameDestinationsBasis ? { changedDestinationOrdinals: preview.changedDestinationOrdinals } : {}),
+              });
+              const rootBinding = {
+                v: 1 as const, purpose: 'invocation_progress' as const, accountId: this.params.accountId, runId: this.params.runId,
+                recordId: rootPersisted.index.id, sequence: rootPersisted.index.sequence, parentRecordId: null,
+                memberOrdinal: rootPersisted.index.memberOrdinal, attempt: rootPersisted.index.attempt,
+              };
+              const rootEnvelope = this.trySerializeProgress(rootBinding, rootPub.progress);
+              if (rootEnvelope !== undefined) {
+                foldedRoot = {
+                  key: rootRecord.key,
+                  record: rootRecord,
+                  progress: nextRootProgress.stepProgress?.destinations
+                    ? { ...rootPub.progress, stepProgress: preview.stepProgress }
+                    : rootPub.progress,
+                  versionBeforeRequest: this.stepProgress.version,
+                };
+                rootProgressPayload = {
+                  invocationId: rootPersisted.index.id,
+                  invocationAttempt: rootPersisted.index.attempt,
+                  expectedContentRevision: rootPersisted.index.contentRevision,
+                  expectedLifecycle: rootPersisted.index.lifecycle,
+                  contentEnvelope: rootEnvelope,
+                  ...(rootPub.destinationWrites.length ? { destinationWrites: rootPub.destinationWrites } : {}),
+                };
+              }
+            }
+          }
+        }
+      }
+      const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId,
+        ...(this.cancelCleanup && fact.lifecycle === 'admitting' ? { cancelCleanup: true } : {}),
         ...(stepProgress && this.params.projectionExpectedRevision !== undefined
           ? { expectedRevision: this.params.projectionExpectedRevision, resolution: 'root_list_progress' }
           : { parentAttempt: this.params.parentAttempt }),
         accountCurrentness: this.params.encryption.witness,
         invocationId: index.id, invocationAttempt: index.attempt, expectedLifecycle: index.lifecycle, expectedContentRevision: index.contentRevision,
         lifecycle: fact.lifecycle, contentEnvelope: fitted.contentEnvelope,
+        ...(publication.destinationWrites.length ? { destinationWrites: publication.destinationWrites } : {}),
+        ...(discussionRound ? { discussionRound } : {}),
+        ...(frontierCheckpoint ? { frontier: { expectedParentRevision: this.params.revision,
+          checkpointEnvelope: this.serializeCheckpoint(frontierCheckpoint) } } : {}),
+        ...(rootProgressPayload ? { rootProgress: rootProgressPayload } : {}),
       }));
       this.params.revision = Math.max(this.params.revision, parentRevision);
+      if (frontierCommitted && frontierCheckpoint) {
+        this.params.checkpoint = frontierCheckpoint;
+        // Home only folds a frontier while the Run is running. This token is
+        // usable by the closing CAS, which also fences the current root row.
+        this.runningFrontierRevision = parentRevision;
+      }
+      committedRootProgress = rootProgressCommitted;
       updatedIndex = updated;
     } catch (error) {
       // Cancellation changes the exact row lifecycle at the server. Reload the
@@ -732,11 +1223,13 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (refreshed?.lifecycle === fact.lifecycle
         && (effectiveFact.result === undefined || sameStrictJsonValue(refreshed.result, effectiveFact.result))
         && (fact.resultContract === undefined || sameStrictJsonValue(refreshed.resultContract, fact.resultContract))
+        && (fact.wait === undefined || sameStrictJsonValue(refreshed.wait, fact.wait))
         && (fact.replyOutcome === undefined || sameStrictJsonValue(refreshed.replyOutcome, fact.replyOutcome))
         && (fact.usage === undefined || sameStrictJsonValue(refreshed.usage, fact.usage))
         && (fact.reason === undefined || refreshed.reason === fact.reason)
         && (fact.reasonMessage === undefined || refreshed.reasonMessage === fact.reasonMessage)
         && (fact.reasonDetails === undefined || sameStrictJsonValue(refreshed.reasonDetails, fact.reasonDetails))
+        && (fact.failureCause === undefined || sameStrictJsonValue(refreshed.failureCause, fact.failureCause))
         && (fact.runtimeIssueV1 === undefined || sameStrictJsonValue(refreshed.runtimeIssueV1, fact.runtimeIssueV1))
         && (!updatesRootReason || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.reason, progress.reason))
         && (effectiveFact.execution === undefined || sameStrictJsonValue(refreshed.execution, effectiveFact.execution))
@@ -761,7 +1254,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && sameStrictJsonValue(execution.input, actionLaunch.input);
       const exactAcceptance = fact.execution?.kind === 'session' || fact.execution?.kind === 'session_ready'
         ? sameStrictJsonValue(current.execution, fact.execution) && sameStrictJsonValue(refreshed?.execution, fact.execution)
-        : actionLaunch?.output !== undefined && (actionLaunch.awaitedRuns !== undefined || actionLaunch.awaitedOperations !== undefined)
+        : actionLaunch?.output !== undefined && (actionLaunch.awaitedRuns !== undefined || actionLaunch.awaitedOperations !== undefined || actionLaunch.awaitedWorkflows !== undefined)
           && matchesActionRequest(current.execution) && matchesActionRequest(refreshed?.execution);
       if (current.lifecycle === 'admitting' && fact.lifecycle === 'running'
         && refreshed?.lifecycle === 'cancel_requested' && exactAcceptance) {
@@ -770,12 +1263,13 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         // without releasing input or reopening cancellation custody.
         return await this.commitFactNow({ ...fact, lifecycle: 'cancel_requested' });
       }
-      const exactImmediateOutput = actionLaunch?.output !== undefined && actionLaunch.awaitedRuns === undefined && actionLaunch.awaitedOperations === undefined
+      const exactImmediateOutput = actionLaunch?.output !== undefined && actionLaunch.awaitedRuns === undefined && actionLaunch.awaitedOperations === undefined && actionLaunch.awaitedWorkflows === undefined
         && fact.result !== undefined && sameStrictJsonValue(fact.result, actionLaunch.output)
         && matchesActionRequest(current.execution) && matchesActionRequest(refreshed?.execution);
       const exactCancelledCommand = fact.execution === undefined && fact.reason === 'command_cancelled'
         && fact.result !== undefined && current.execution?.kind === 'action'
-        && current.execution.actionId === 'machines.command.run';
+        && getWorkflowActionOutputKindV1(current.execution.actionId) === 'command'
+        && WorkflowMachineCommandOutputV1Schema.safeParse(fact.result).success;
       if (current.lifecycle === 'admitting' && fact.lifecycle === 'cancelled'
         && refreshed?.lifecycle === 'cancel_requested'
         && refreshed.recordId === current.recordId && refreshed.attempt === current.attempt
@@ -796,40 +1290,93 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         // unwind) under the refreshed CAS instead of abandoning stop custody.
         return await this.commitFactNow(fact);
       }
+      if (refreshed && refreshed.contentRevision !== current.contentRevision && (stepProgress || loopProgress)
+        && (refreshed.lifecycle === current.lifecycle || refreshed.lifecycle === 'cancel_requested')) {
+        // Aggregates carry observed progress, not lifecycle authority. Rebase
+        // after a competing publication or Stop without reopening its control
+        // state or losing a member that completed before cancellation.
+        this.loadedParentSlots.clear();
+        this.locallyCreatedParents.clear();
+        this.progressMembers.clear();
+        return await this.commitFactNow({ ...fact, lifecycle: refreshed.lifecycle }, stepProgress ? await this.projectStepProgress() : undefined,
+          loopProgress ? await this.projectLoopProgress(refreshed) : undefined,
+          discussionRound ? await this.readDiscussionRoundProgress() : undefined);
+      }
       if (refreshed?.lifecycle === 'cancel_requested' || refreshed?.lifecycle === 'cancelled') {
         throw new WorkflowControlBoundary('cancelled');
       }
       if (refreshed?.lifecycle === 'superseded') throw error;
       if (refreshed?.contentRevision !== current.contentRevision && refreshed?.lifecycle === current.lifecycle) {
-        if (stepProgress || loopProgress) {
-          // An aggregate is not an independent row fact: after a competing
-          // publisher wins, recompute from current slots instead of replaying it.
-          this.loadedParentSlots.clear();
-          this.progressMembers.clear();
-          return await this.commitFactNow(fact, stepProgress ? await this.projectStepProgress() : undefined,
-            loopProgress && refreshed ? await this.projectLoopProgress(refreshed) : undefined);
-        }
         return await this.commitFactNow(fact);
       }
       throw error;
     }
-    return this.remember(updatedIndex, progress);
+    if (discussionRound) this.lastDiscussionRoundProgress = discussionRound;
+    const versionBeforeRemember = this.stepProgress.version;
+    const acknowledgedPreview = previewedStepProgress
+      && updatedIndex.id === previewedStepProgress.expectedIndex.id
+      && updatedIndex.sequence === previewedStepProgress.expectedIndex.sequence
+      && updatedIndex.attempt === previewedStepProgress.expectedIndex.attempt
+      && updatedIndex.contentRevision === previewedStepProgress.expectedIndex.contentRevision
+      && updatedIndex.lifecycle === previewedStepProgress.expectedIndex.lifecycle
+      ? previewedStepProgress.preview : undefined;
+    const remembered = this.remember(updatedIndex, progress, true, acknowledgedPreview);
+    if (committedRootProgress && foldedRoot) {
+      if (!this.rootIndex || BigInt(committedRootProgress.contentRevision) > BigInt(this.rootIndex.contentRevision)) {
+        this.persisted.set(foldedRoot.key, { index: committedRootProgress, progress: foldedRoot.progress });
+        const updatedRoot = { ...foldedRoot.record, contentRevision: committedRootProgress.contentRevision, lifecycle: committedRootProgress.lifecycle };
+        this.records.set(foldedRoot.key, updatedRoot);
+        this.recordsById.set(committedRootProgress.id, updatedRoot);
+      }
+      if (versionBeforeRemember === foldedRoot.versionBeforeRequest) {
+        this.pendingStepProgressSync = false;
+      }
+    }
+    return remembered;
   }
 
   commitFact = async (
     fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0],
   ): Promise<WorkflowCoordinatorInvocation> => {
-    const result = await this.serializedInvocation(fact.key, async () => await this.commitFactNow(fact));
-    const parentId = this.persisted.get(result.key)?.index.parentRecordId;
-    const parent = parentId ? this.recordsById.get(parentId) : undefined;
-    const parentIndex = parent ? this.persisted.get(parent.key)?.index : undefined;
-    const currentParent = parentIndex ? this.currentSlots.get(`${parentIndex.parentRecordId}:${parentIndex.memberOrdinal}`) ?? parent : parent;
-    if (result.container?.kind === 'loop') await this.refreshLoopProgress(result.key);
-    if (currentParent?.container?.kind === 'loop') await this.refreshLoopProgress(currentParent.key);
-    if (this.params.destinations || parentId === this.params.rootRecordId || (parent?.blockKind === 'loop'
-      && this.persisted.get(parent.key)?.index.parentRecordId === this.params.rootRecordId)) await this.refreshStepProgress();
+    let changed = false;
+    const result = await this.serializedInvocation(fact.key, async () => {
+      const previous = this.persisted.get(fact.key);
+      const updated = await this.commitFactNow(fact);
+      const current = this.persisted.get(fact.key);
+      changed = !previous || !current
+        || previous.index.id !== current.index.id
+        || previous.index.contentRevision !== current.index.contentRevision
+        || previous.index.lifecycle !== current.index.lifecycle;
+      return updated;
+    });
+    if (changed) await this.refreshInvocationProgress([result]);
     return result;
   };
+
+  private async refreshInvocationProgress(records: readonly WorkflowCoordinatorInvocation[]): Promise<void> {
+    const loops = new Set<string>();
+    const needsLoopRefresh = (loop: WorkflowCoordinatorInvocation) => {
+      if (isTerminalWorkflowInvocationLifecycleV1(loop.lifecycle)) return false;
+      const mode = loop.container?.kind === 'loop' ? loop.container.mode : undefined;
+      if (mode !== 'items' && mode !== 'count') return false;
+      return this.persisted.get(loop.key)?.progress.loopProgress === undefined
+        || !this.progressMembers.has(loop.key)
+        || this.dirtyLoopProgressKeys.has(loop.key);
+    };
+    for (const record of records) {
+      if (record.recordId === this.params.rootRecordId) continue;
+      const persisted = this.persisted.get(record.key);
+      const parentId = persisted?.index.parentRecordId;
+      const parent = parentId ? this.recordsById.get(parentId) : undefined;
+      const parentIndex = parent ? this.persisted.get(parent.key)?.index : undefined;
+      const currentParent = parentIndex ? this.currentSlots.get(`${parentIndex.parentRecordId}:${parentIndex.memberOrdinal}`) ?? parent : parent;
+      if (record.container?.kind === 'loop' && needsLoopRefresh(record)) loops.add(record.key);
+      if (currentParent?.container?.kind === 'loop' && needsLoopRefresh(currentParent)) loops.add(currentParent.key);
+    }
+    const rootChanged = this.pendingStepProgressSync || this.pendingDiscussionRoundPublication;
+    if (loops.size > 0) await Promise.all([...loops].map(key => this.refreshLoopProgress(key)));
+    if (rootChanged) await this.refreshStepProgress();
+  }
 
   private async projectLoopProgress(invocation: WorkflowCoordinatorInvocation, authoredTotal?: number): Promise<WorkflowProgressEnvelopeV1['loopProgress']> {
     const loop = invocation.container;
@@ -847,57 +1394,135 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   }
 
   private async refreshLoopProgress(key: string): Promise<void> {
-    await this.serializedInvocation(key, async () => {
-      const invocation = this.records.get(key);
-      if (!invocation) return;
-      const loopProgress = await this.projectLoopProgress(invocation);
-      if (!loopProgress || sameStrictJsonValue(this.persisted.get(key)?.progress.loopProgress, loopProgress)) return;
-      await this.commitFactNow({ key, lifecycle: invocation.lifecycle }, undefined, loopProgress);
-    });
+    const existing = this.loopProgressRefreshes.get(key);
+    if (existing) {
+      existing.dirty = true;
+      await existing.promise;
+      return;
+    }
+    const entry = { dirty: false, promise: Promise.resolve() };
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.dirty = false;
+          await this.serializedInvocation(key, async () => {
+            this.dirtyLoopProgressKeys.delete(key);
+            const invocation = this.records.get(key);
+            if (!invocation || isTerminalWorkflowInvocationLifecycleV1(invocation.lifecycle)) return;
+            const loopProgress = await this.projectLoopProgress(invocation);
+            if (!loopProgress || sameStrictJsonValue(this.persisted.get(key)?.progress.loopProgress, loopProgress)) return;
+            await this.commitFactNow({ key, lifecycle: invocation.lifecycle }, undefined, loopProgress);
+          });
+        } while (entry.dirty);
+      } finally {
+        if (this.loopProgressRefreshes.get(key) === entry) this.loopProgressRefreshes.delete(key);
+      }
+    })();
+    this.loopProgressRefreshes.set(key, entry);
+    await entry.promise;
   }
 
   private async projectStepProgress(): Promise<WorkflowRunStepProgressV1> {
     const definition = this.params.authoredDefinition;
     const root = this.recordsById.get(this.params.rootRecordId);
     if (!definition || !root) throw new Error('workflow_root_invocation_missing');
-    let completed = 0;
+    if (!this.stepProgressReconstructed) {
+      // Recovery opens admitted rows, never future authored slots. Subsequent
+      // local admissions and facts update the aggregate in remember().
+      for (const index of await this.readCurrentMembers(root.key, true)) {
+        const invocation = this.recordsById.get(index.id) ?? await this.readByLogicalInvocation(index.id);
+        const current = this.currentSlots.get(`${root.recordId}:${index.memberOrdinal}`)
+          ?? this.currentSlots.get(`${index.parentRecordId}:${index.memberOrdinal}`) ?? invocation;
+        if (current) this.stepProgress.rememberTopLevel(current);
+      }
+      this.stepProgressReconstructed = true;
+    }
     let currentLoop: WorkflowRunStepProgressV1['currentLoop'];
-    for (const [ordinal, block] of definition.blocks.entries()) {
-      const invocation = await this.readCurrent({ runId: this.params.runId, blockId: block.id,
-        scope: [], parentKey: root.key, memberOrdinal: String(ordinal) });
-      if (invocation?.lifecycle === 'completed') completed += countWorkflowStepsV1([block]);
-      if (block.kind !== 'loop' || !invocation || invocation.lifecycle === 'completed') continue;
+    const frozenBlocks = workflowDefinitionInvocationBlocksV1(this.params.definition ?? definition);
+    for (const invocation of this.stepProgress.currentLoops()) {
+      const ordinal = Number(invocation.memberOrdinal);
       const loop = invocation.container;
       if (loop?.kind !== 'loop') continue;
-      const frozenBlock = this.params.definition?.blocks[ordinal] ?? block;
+      const frozenBlock = frozenBlocks[ordinal];
       const total = loop.mode === 'items' ? Number(loop.itemCount) : loop.mode === 'count' ? Number(loop.count)
-        : frozenBlock.kind === 'loop' && frozenBlock.id === block.id && 'maxIterations' in frozenBlock.repetition
+        : frozenBlock?.kind === 'loop' && frozenBlock.id === invocation.blockId && 'maxIterations' in frozenBlock.repetition
           ? frozenBlock.repetition.maxIterations : undefined;
       if (typeof total !== 'number') continue;
       currentLoop = await this.projectLoopProgress(invocation, total);
     }
-    // Reload opens demanded rows only. Unopened writers retain their last exact
-    // observation; it never asserts completion of an entire loop or unseen work.
-    const destinations = this.params.destinations?.map(leaf => {
-      const observation = this.destinationObservations.get(JSON.stringify([leaf.sourceKey, leaf.blockId]));
-      return { ...leaf, ...(observation ? { observation } : {}) };
-    });
-    return { completed, total: countWorkflowStepsV1(definition.blocks), ...(currentLoop ? { currentLoop } : {}),
-      ...(destinations ? { destinations } : {}) };
+    return this.stepProgress.project(currentLoop);
   }
+
+  /** Reuse the built-in's durable outcome aggregate and exact current slots, never scan private list rows. */
+  readDiscussionRoundProgress = async (): Promise<WorkflowDiscussionRoundProgressV1 | undefined> => {
+    const binding = this.params.discussionRound;
+    const root = this.recordsById.get(this.params.rootRecordId);
+    if (!binding || !root) return undefined;
+    if (!this.discussionRoundDirty && this.cachedDiscussionRoundProgress !== undefined) {
+      return this.cachedDiscussionRoundProgress;
+    }
+    const child = (parent: WorkflowCoordinatorInvocation, blockId: string, ordinal: number) => this.readCurrent({
+      runId: this.params.runId, blockId, scope: [], parentKey: parent.key, memberOrdinal: String(ordinal),
+    });
+    const answered = (row: WorkflowCoordinatorInvocation | undefined) => row?.lifecycle === 'completed'
+      && (row.replyOutcome ? row.replyOutcome.kind === 'answer' : typeof row.result === 'string' && row.result.trim().length > 0);
+    let progress: WorkflowDiscussionRoundProgressV1;
+    if (binding.pattern === 'answer_and_review') {
+      progress = { discussionId: binding.discussionId, answerCount: Number(answered(await child(root, 'answer', 0))), synthesized: false };
+    } else {
+      const [outcomes, synthesis] = await Promise.all([
+        child(root, 'outcomes', 1),
+        child(root, 'synthesize', 2),
+      ]);
+      const parsed = outcomes?.lifecycle === 'completed' ? WorkflowDiscussionRoundProjectResultV1Schema.safeParse(outcomes.result) : undefined;
+      const choice = synthesis ? await child(synthesis, 'choose-synthesizer', 0) : undefined;
+      const selected = choice?.container?.kind === 'if' ? choice.container.selected : undefined;
+      const result = choice && selected ? await child(choice, selected === 'then' ? 'selected-synthesis' : 'synthesis', 0) : undefined;
+      progress = { discussionId: binding.discussionId,
+        answerCount: parsed?.success ? parsed.data.outcomeReferences.filter(outcome => outcome.kind === 'answer').length : 0,
+        synthesized: answered(result) };
+    }
+    this.cachedDiscussionRoundProgress = progress;
+    this.discussionRoundDirty = false;
+    return progress;
+  };
 
   /** The executing/recovery owner publishes counts; list readers never reconstruct private structure. */
   refreshStepProgress = async (): Promise<void> => {
     const root = this.recordsById.get(this.params.rootRecordId);
     if (!this.params.authoredDefinition || !root) return;
-    await this.serializedInvocation(root.key, async () => {
-      const stepProgress = await this.projectStepProgress();
-      const persisted = this.persisted.get(root.key);
-      if (sameStrictJsonValue(persisted?.progress.stepProgress, stepProgress)) return;
-      const currentRoot = this.recordsById.get(this.params.rootRecordId);
-      if (!currentRoot) throw new Error('workflow_root_invocation_missing');
-      await this.commitFactNow({ key: root.key, lifecycle: currentRoot.lifecycle }, stepProgress);
-    });
+    if (this.stepProgressRefresh) {
+      this.stepProgressRefresh.dirty = true;
+      await this.stepProgressRefresh.promise;
+      return;
+    }
+    const entry = { dirty: false, promise: Promise.resolve() };
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.dirty = false;
+          await this.serializedInvocation(root.key, async () => {
+            const currentRoot = this.recordsById.get(this.params.rootRecordId);
+            if (!currentRoot) throw new Error('workflow_root_invocation_missing');
+            // Aggregate writes cannot resolve an uncertain execution outcome.
+            if (isTerminalWorkflowInvocationLifecycleV1(currentRoot.lifecycle)) return;
+            this.pendingStepProgressSync = false;
+            this.pendingDiscussionRoundPublication = false;
+            const stepProgress = await this.projectStepProgress();
+            const discussionRound = await this.readDiscussionRoundProgress();
+            const roundChanged = !sameStrictJsonValue(this.lastDiscussionRoundProgress, discussionRound);
+            const persisted = this.persisted.get(root.key);
+            if (sameStrictJsonValue(persisted?.progress.stepProgress, stepProgress) && !roundChanged) return;
+            await this.commitFactNow({ key: root.key, lifecycle: currentRoot.lifecycle }, stepProgress, undefined,
+              roundChanged ? discussionRound : undefined);
+          });
+        } while (entry.dirty);
+      } finally {
+        if (this.stepProgressRefresh === entry) this.stepProgressRefresh = undefined;
+      }
+    })();
+    this.stepProgressRefresh = entry;
+    await entry.promise;
   };
 
   createInteractionPersistenceTarget(key: string): AgentStateRequestPersistenceTarget {
@@ -921,19 +1546,6 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             : {};
           const updated = updater(currentState);
           const nextInteraction = StrictJsonValueSchema.parse(updated);
-          const requests = updated.requests;
-          const hasOutstandingRequests = requests !== null
-            && typeof requests === 'object'
-            && !Array.isArray(requests)
-            && Object.keys(requests).length > 0;
-          const canEnterWaitingForApproval = current.index.lifecycle === 'admitting'
-            || current.index.lifecycle === 'running'
-            || current.index.lifecycle === 'waiting_for_approval';
-          const nextLifecycle = hasOutstandingRequests && canEnterWaitingForApproval
-            ? 'waiting_for_approval' as const
-            : current.index.lifecycle === 'waiting_for_approval'
-              ? 'running' as const
-              : current.index.lifecycle;
           const binding = {
             v: 1 as const,
             purpose: 'invocation_progress' as const,
@@ -949,14 +1561,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             ...current.progress,
             interaction: nextInteraction,
           });
-          if (this.trySerializeProgress(binding, candidate) === undefined) {
+          const presealedEnvelope = this.trySerializeProgress(binding, candidate);
+          if (presealedEnvelope === undefined) {
             throw createWorkflowInteractionCapacityError();
           }
           await this.commitFactNow({
             key,
-            lifecycle: nextLifecycle,
+            lifecycle: current.index.lifecycle,
             interaction: nextInteraction,
-          });
+          }, undefined, undefined, undefined, { progress: candidate, contentEnvelope: presealedEnvelope });
         });
       },
     });
@@ -970,12 +1583,18 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return result;
   };
 
-  commitContainerResult = async ({ key }: Readonly<{ key: string }>) => {
+  commitContainerResult = async ({ key, container, advanceFrontierTo }: Readonly<{
+    key: string;
+    container?: Parameters<WorkflowCoordinatorStore['commitFact']>[0]['container'];
+    advanceFrontierTo?: number;
+  }>) => {
     const current = this.records.get(key);
     if (!current) throw new Error('workflow_invocation_intent_missing');
     return await this.commitFact({
       key,
       lifecycle: 'completed',
+      ...(container ? { container } : {}),
+      ...(advanceFrontierTo === undefined ? {} : { advanceFrontierTo }),
       containerResult: { kind: 'container', containerRecordId: current.recordId },
     });
   };
@@ -1011,18 +1630,68 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     lifecycles: readonly WorkflowRunInvocationIndexV1['lifecycle'][];
   }>) => {
     const selected: WorkflowCoordinatorInvocation[] = [];
+    const knownProgressRevisions: Record<string, string> = {};
+    for (const [id, cached] of this.recordsById) {
+      if (cached.contentRevision !== undefined) knownProgressRevisions[id] = cached.contentRevision;
+    }
+    const hasKnown = Object.keys(knownProgressRevisions).length > 0;
     let cursor: string | undefined;
     do {
-      const page = asRecord(await this.params.storage.execute({
-        operation: 'invocations.list', runId: this.params.runId, lifecycles,
+      const baseRequest = {
+        operation: 'invocations.list' as const, runId: this.params.runId, lifecycles,
+        progressEnvelopes: true as const,
         ...(cursor ? { cursor } : {}),
         pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
-      }));
+      };
+      const withKnown = hasKnown ? { ...baseRequest, knownProgressRevisions } : baseRequest;
+      const request = hasKnown && readServerHttpRequestBodyUtf8ByteLengthV1({
+        ...withKnown, publisherMachineId: this.params.machineId,
+      }) <= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 ? withKnown : baseRequest;
+      const page = asRecord(await this.params.storage.execute(request));
       const indices = Array.isArray(page.invocations)
         ? page.invocations.map((value) => WorkflowRunInvocationIndexV1Schema.parse(value)) : [];
-      for (const index of indices) {
+      const envelopes = page.progressEnvelopesByInvocationId !== null
+        && typeof page.progressEnvelopesByInvocationId === 'object'
+        && !Array.isArray(page.progressEnvelopesByInvocationId)
+        ? page.progressEnvelopesByInvocationId as Record<string, unknown>
+        : undefined;
+      const staleIndices = indices.filter(index => {
         const cached = this.recordsById.get(index.id);
-        if (!cached || cached.contentRevision !== index.contentRevision || cached.lifecycle !== index.lifecycle) await this.loadInvocation(index.id);
+        return !(cached && cached.contentRevision === index.contentRevision && cached.lifecycle === index.lifecycle);
+      });
+      const inlineById = new Map<string, { index: WorkflowRunInvocationIndexV1; contentEnvelope: string }>();
+      const missingIds = new Set<string>();
+      for (const index of staleIndices) {
+        const contentEnvelope = index.parentRecordId !== null ? envelopes?.[index.id] : undefined;
+        if (typeof contentEnvelope === 'string') {
+          inlineById.set(index.id, { index, contentEnvelope });
+        } else {
+          missingIds.add(index.id);
+        }
+      }
+      for (const { index } of inlineById.values()) {
+        if (index.parentRecordId && !this.recordsById.has(index.parentRecordId) && !inlineById.has(index.parentRecordId)) {
+          missingIds.add(index.parentRecordId);
+        }
+      }
+      if (missingIds.size > 0) {
+        await this.loadInvocationsBatch([...missingIds]);
+      }
+      const visiting = new Set<string>();
+      const hydrateInline = async (id: string): Promise<void> => {
+        const entry = inlineById.get(id);
+        if (!entry || visiting.has(id)) return;
+        visiting.add(id);
+        const { index, contentEnvelope } = entry;
+        if (index.parentRecordId && !this.recordsById.has(index.parentRecordId) && inlineById.has(index.parentRecordId)) {
+          await hydrateInline(index.parentRecordId);
+        }
+        await this.loadInvocation(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
+      };
+      for (const index of staleIndices) {
+        if (inlineById.has(index.id)) await hydrateInline(index.id);
+      }
+      for (const index of indices) {
         const record = this.recordsById.get(index.id);
         if (record) selected.push(record);
       }
@@ -1100,7 +1769,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           envelope,
         });
         if (opened.kind !== 'available') throw error;
-        const current = WorkflowCheckpointEnvelopeV1Schema.parse(opened.content);
+        const current = opened.content;
         this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
         this.params.checkpoint = current;
         if (current.frontier.nextBlockOrdinal >= nextBlockOrdinal) return;
@@ -1122,15 +1791,29 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     });
   };
 
-  readControl = async () => {
-    const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
+  readControl = async () => this.applyControlSnapshot(parseRunControl(await this.params.storage.execute({
+    operation: 'get', runId: this.params.runId, projection: 'control',
+  })));
+
+  async applyControlSnapshot(
+    snapshot: Readonly<{ run: ReturnType<typeof parseRunControl>['run']; rootProgress?: unknown }>,
+    fullRoot = false,
+  ) {
     this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
     // The Run snapshot projects the original root for list progress. Recovery
     // selects its current physical root through the authenticated checkpoint.
     const projectedRootId = snapshot.rootProgress === undefined || snapshot.rootProgress === null
       ? undefined : asRecord(asRecord(snapshot.rootProgress).index).id;
     if (projectedRootId === this.params.rootRecordId) {
-      await this.loadInvocation(this.params.rootRecordId, snapshot.rootProgress);
+      const projected = WorkflowRunInvocationIndexV1Schema.parse(asRecord(snapshot.rootProgress).index);
+      if (projected.runId !== this.params.runId) throw new Error('workflow_storage_response_invalid');
+      const cached = this.rootIndex;
+      // The control projection carries current lifecycle and revision, without destination rows.
+      // Reload the exact snapshot only when the authoritative root differs from our opened row.
+      if (projected.contentRevision !== cached?.contentRevision || projected.lifecycle !== cached.lifecycle) {
+        if (fullRoot) await this.loadInvocation(projected.id, snapshot.rootProgress);
+        else await this.refreshRootIndex();
+      }
     } else {
       const root = this.recordsById.get(this.params.rootRecordId);
       if (projectedRootId !== undefined && projectedRootId !== root?.logicalInvocationRecordId) {
@@ -1141,92 +1824,176 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       await this.refreshRootIndex();
     }
     const root = this.rootIndex;
+    if (root?.lifecycle === 'cancel_requested' && this.cancelCleanup
+      && (snapshot.run.state === 'claimed' || snapshot.run.state === 'running' || snapshot.run.state === 'pause_requested')) return 'running' as const;
     if (root?.lifecycle === 'cancel_requested' || root?.lifecycle === 'cancelled') {
       return 'cancel_requested' as const;
     }
     if (snapshot.run.state === 'cancelled') return 'cancel_requested' as const;
     if (snapshot.run.state === 'pause_requested' || snapshot.run.state === 'paused') return 'pause_requested' as const;
     return 'running' as const;
-  };
+  }
+
+  private async loadInvocationsBatch(ids: readonly string[], strictMissing = false): Promise<void> {
+    const pending = new Set(ids.filter(id => !this.recordsById.has(id) || strictMissing));
+    const fetchedById = new Map<string, { index: WorkflowRunInvocationIndexV1; contentEnvelope: string; parentRevision: unknown }>();
+    const missingExact: string[] = [];
+    if (pending.size > 1) {
+      const request = { operation: 'invocations.list', runId: this.params.runId,
+        invocationIds: [...pending], progressEnvelopes: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } as const;
+      let cursor: string | undefined;
+      do {
+        const operation = cursor ? { ...request, cursor } : request;
+        if (readServerHttpRequestBodyUtf8ByteLengthV1({ ...operation, publisherMachineId: this.params.machineId })
+          > SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) break;
+        const page = asRecord(await this.params.storage.execute(operation));
+        if (!Array.isArray(page.invocations)) throw new Error('workflow_storage_response_invalid');
+        const envelopes = asRecord(page.progressEnvelopesByInvocationId);
+        for (const value of page.invocations) {
+          const index = WorkflowRunInvocationIndexV1Schema.parse(value);
+          if (strictMissing && !pending.has(index.id)) throw new Error('workflow_storage_response_invalid');
+          const contentEnvelope = envelopes[index.id];
+          if (typeof contentEnvelope === 'string') {
+            pending.delete(index.id);
+            fetchedById.set(index.id, { index, contentEnvelope, parentRevision: page.parentRevision });
+          } else if (strictMissing) {
+            pending.delete(index.id);
+            missingExact.push(index.id);
+          }
+        }
+        cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+        if (strictMissing && !cursor && pending.size > 0) throw new Error('workflow_invocation_intent_missing');
+      } while (cursor);
+    }
+    // Batch any uncached parent records before hydrating fetched rows so loadInvocation never falls back to serial parent gets.
+    const missingParents = new Set<string>();
+    for (const { index } of fetchedById.values()) {
+      if (index.parentRecordId && !this.recordsById.has(index.parentRecordId)
+        && !fetchedById.has(index.parentRecordId) && !pending.has(index.parentRecordId)) {
+        missingParents.add(index.parentRecordId);
+      }
+    }
+    if (missingParents.size > 0) {
+      await this.loadInvocationsBatch([...missingParents], false);
+    }
+    if (pending.size > 0 || missingExact.length > 0) {
+      const exactIds = [...pending, ...missingExact];
+      await Promise.all(exactIds.map(id => this.loadInvocation(id)));
+    }
+    const visiting = new Set<string>();
+    const hydrateFetched = async (id: string): Promise<void> => {
+      const entry = fetchedById.get(id);
+      if (!entry || visiting.has(id)) return;
+      visiting.add(id);
+      if (entry.index.parentRecordId && !this.recordsById.has(entry.index.parentRecordId) && fetchedById.has(entry.index.parentRecordId)) {
+        await hydrateFetched(entry.index.parentRecordId);
+      }
+      await this.loadInvocation(entry.index.id, entry);
+    };
+    for (const id of fetchedById.keys()) {
+      await hydrateFetched(id);
+    }
+  }
 
   confirmReviewHolds: WorkflowCoordinatorStore['confirmReviewHolds'] = async ({ recordIds }) => {
     // The parent token precedes every exact row read. Never replace this token
     // with the mutable store revision after confirming the holds.
-    const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
+    const snapshot = parseRunControl(await this.params.storage.execute({ operation: 'get', runId: this.params.runId, projection: 'revision' }));
     const revision = snapshot.run.revision;
     this.params.revision = Math.max(this.params.revision, revision);
-    const selected: WorkflowCoordinatorInvocation[] = [];
-    for (const id of recordIds) {
-      await this.loadInvocation(id);
+    const pending = new Set(recordIds);
+    await this.loadInvocationsBatch([...pending], true);
+    const selected = recordIds.map(id => {
       const record = this.recordsById.get(id);
       if (!record) throw new Error('workflow_invocation_intent_missing');
-      selected.push(record);
-    }
+      return record;
+    });
     const control = snapshot.run.state === 'cancelled' ? 'cancel_requested'
       : snapshot.run.state === 'pause_requested' || snapshot.run.state === 'paused' ? 'pause_requested' : 'running';
     return { revision, control, rows: selected };
   };
 
-  admitReviewReplacement: WorkflowCoordinatorStore['admitReviewReplacement'] = async ({ prior, recordId, input }) => await this.serialized(async () => {
+  admitReplacement: WorkflowCoordinatorStore['admitReplacement'] = async (replacement) => await this.serialized(async () => {
+    const { prior, recordId } = replacement;
+    if (replacement.kind === 'review') await this.loadInvocation(prior.recordId);
     for (;;) {
-    await this.loadInvocation(prior.recordId);
-    const current = this.recordsById.get(prior.recordId);
-    if (!current) throw new Error('workflow_invocation_intent_missing');
-    const persisted = this.persisted.get(current.key)!;
-    if (current.lifecycle === 'completed') return current;
-    if (current.lifecycle === 'superseded') {
+      const current = this.recordsById.get(prior.recordId);
+      if (!current) throw new Error('workflow_invocation_intent_missing');
+      const persisted = this.persisted.get(current.key)!;
       const index = persisted.index;
-      this.loadedParentSlots.delete(`${index.parentRecordId}:${index.memberOrdinal}`);
       if (!index.parentRecordId) throw new Error('workflow_parent_invocation_missing');
-      await this.loadParentSlot(index.parentRecordId, index.memberOrdinal);
-      const replacement = this.recordsById.get(recordId);
-      if (!replacement || replacement.previousAttemptRecordId !== prior.recordId) throw new Error('workflow_review_intent_conflict');
-      return replacement;
-    }
-    if (classifyWorkflowHoldV1({ isCurrent: true, lifecycle: current.lifecycle,
-      progress: persisted.progress }) !== 'generate') throw new Error('workflow_review_intent_conflict');
-    if (current.review?.decision?.requestedFromContentRevision !== prior.review?.decision?.requestedFromContentRevision) return current;
-    const index = persisted.index;
-    const sequence = this.params.checkpoint.nextSequence;
-    const attempt = (BigInt(index.attempt) + 1n).toString();
-    const { review: _review, result: _result, reason: _reason, execution: _execution,
-      timing: _timing, loopProgress: _loopProgress,
-      observationDeadline: _deadline, usage: _usage, interaction: _interaction, ...retained } = persisted.progress;
-    const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...retained, attempt,
-      input: StrictJsonValueSchema.parse(input), previousAttemptRecordId: index.id,
-      recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: input } } });
-    const binding = { v: 1 as const, purpose: 'invocation_progress' as const,
-      accountId: this.params.accountId, runId: this.params.runId, recordId, sequence,
-      parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt };
-    const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint,
-      nextSequence: (BigInt(sequence) + 1n).toString() });
-    let response: Readonly<Record<string, unknown>>;
-    try { response = asRecord(await this.params.storage.execute({ operation: 'invocations.admit',
-      runId: this.params.runId, parentAttempt: this.params.parentAttempt, accountCurrentness: this.params.encryption.witness,
-      expectedRevision: this.params.revision, checkpointEnvelope: this.serializeCheckpoint(checkpoint),
-      invocations: [{ id: recordId, sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal,
-        replaces: { id: index.id, attempt: index.attempt, contentRevision: index.contentRevision },
-        contentEnvelope: this.serializeProgress(binding, progress) }] })); }
-    catch (error) {
-      const before = this.params.revision;
-      const control = await this.readControl();
-      if (control !== 'running') throw new WorkflowControlBoundary(control === 'cancel_requested' ? 'cancelled' : 'paused');
-      await this.loadInvocation(index.id);
-      const refreshed = this.persisted.get(current.key)!;
-      if (refreshed.index.contentRevision !== index.contentRevision || this.params.revision !== before) continue;
-      throw error;
-    }
-    const admitted = Array.isArray(response.invocations) ? WorkflowRunInvocationIndexV1Schema.parse(response.invocations[0]) : null;
-    if (!admitted || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
-    this.params.revision = Math.max(this.params.revision, response.parentRevision);
-    this.params.checkpoint = checkpoint;
-    await this.loadInvocation(index.id);
-    return this.remember(admitted, progress);
+      if (current.lifecycle === 'superseded') {
+        this.loadedParentSlots.delete(`${index.parentRecordId}:${index.memberOrdinal}`);
+        this.locallyCreatedParents.delete(index.parentRecordId);
+        await this.loadParentSlot(index.parentRecordId, index.memberOrdinal);
+        const admitted = this.recordsById.get(recordId);
+        if (!admitted?.sequence || admitted.previousAttemptRecordId !== prior.recordId) throw new Error('workflow_invocation_fact_conflict');
+        // A lost response leaves the store's checkpoint one admission behind.
+        // Only the confirmed replacement advances it.
+        if (admitted.sequence === this.params.checkpoint.nextSequence) {
+          this.params.checkpoint = { ...this.params.checkpoint, nextSequence: (BigInt(admitted.sequence) + 1n).toString() };
+        }
+        return admitted;
+      }
+      if (replacement.kind === 'review') {
+        if (current.lifecycle === 'completed') return current;
+        if (classifyWorkflowHoldV1({ isCurrent: true, lifecycle: current.lifecycle, progress: persisted.progress }) !== 'generate') {
+          throw new Error('workflow_review_intent_conflict');
+        }
+        if (current.review?.decision?.requestedFromContentRevision !== prior.review?.decision?.requestedFromContentRevision) return current;
+      } else if (current.lifecycle !== 'failed' || current.contentRevision !== prior.contentRevision) {
+        throw new Error('workflow_invocation_fact_conflict');
+      }
+      const sequence = this.params.checkpoint.nextSequence;
+      const attempt = (BigInt(index.attempt) + 1n).toString();
+      const { review: _review, result: _result, reason: _reason, execution: _execution,
+        timing: _timing, loopProgress: _loopProgress, replyOutcome: _reply, validationIssues: _validationIssues,
+        observationDeadline: _deadline, usage: _usage, interaction: _interaction, sessionPermissionPending: _sessionPermissionPending, ...retained } = persisted.progress;
+      const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...retained, attempt, previousAttemptRecordId: index.id,
+        ...(replacement.kind === 'review' ? { input: StrictJsonValueSchema.parse(replacement.input) } : {}),
+        recovery: { conversation: 'same_conversation', input: replacement.kind === 'review'
+          ? { kind: 'replacement', value: replacement.input } : { kind: 'original' } } });
+      const binding = { v: 1 as const, purpose: 'invocation_progress' as const,
+        accountId: this.params.accountId, runId: this.params.runId, recordId, sequence,
+        parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt };
+      const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint,
+        nextSequence: (BigInt(sequence) + 1n).toString() });
+      let response: Readonly<Record<string, unknown>>;
+      try {
+        response = asRecord(await this.params.storage.execute({ operation: 'invocations.admit',
+          runId: this.params.runId, parentAttempt: this.params.parentAttempt, accountCurrentness: this.params.encryption.witness,
+          ...(this.cancelCleanup ? { cancelCleanup: true } : {}),
+          expectedRevision: this.params.revision, checkpointEnvelope: this.serializeCheckpoint(checkpoint),
+          invocations: [{ id: recordId, sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal,
+            replaces: { id: index.id, attempt: index.attempt, contentRevision: index.contentRevision },
+            contentEnvelope: this.serializeProgress(binding, progress) }] }));
+      } catch (error) {
+        const before = this.params.revision;
+        const control = await this.readControl();
+        if (control !== 'running') throw new WorkflowControlBoundary(control === 'cancel_requested' ? 'cancelled' : 'paused');
+        await this.loadInvocation(index.id);
+        const refreshed = this.persisted.get(current.key)!;
+        if (refreshed.index.contentRevision !== index.contentRevision || this.params.revision !== before) continue;
+        throw error;
+      }
+      const admitted = Array.isArray(response.invocations) ? WorkflowRunInvocationIndexV1Schema.parse(response.invocations[0]) : null;
+      if (!admitted || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
+      this.params.revision = Math.max(this.params.revision, response.parentRevision);
+      this.params.checkpoint = checkpoint;
+      this.remember({
+        ...index,
+        lifecycle: 'superseded',
+        contentRevision: (BigInt(index.contentRevision) + 1n).toString(),
+      }, persisted.progress);
+      return this.remember(admitted, progress);
     }
   });
 
   get checkpoint() { return this.params.checkpoint; }
   get revision() { return this.params.revision; }
+  get hasRunningFrontierReceipt() {
+    return this.runningFrontierRevision === this.params.revision && this.rootIndex?.lifecycle === 'running';
+  }
   get rootIndex() {
     const root = this.recordsById.get(this.params.rootRecordId);
     return root ? this.persisted.get(root.key)?.index : undefined;
@@ -1264,19 +2031,23 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
 export type WorkflowProductionExecutionDeps = Readonly<{
   credentials: StoredCredentials;
+  secretSources?: NonNullable<Parameters<typeof createWorkflowRunCommittedNotificationHandler>[0]>['secretSources'];
   sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
   /** Stable Home identity used by Account-scoped domain rows. */
   serverIdentityId?: string;
   /** Device-local profile/routing key used by Session and Action transports. */
   serverId: string;
   machineAdmissionTransport: NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
-  resolveTeamCredentialResourceCatalog?: Parameters<typeof createProductionFreshWorkflowSessionConversation>[0]['resolveTeamCredentialResourceCatalog'];
   resolveExistingSessionConversation: Parameters<typeof createProductionWorkflowSessionStepExecutor>[0]['resolveExistingSessionConversation'];
   /** Canonical Session I/O boundary adapter; production uses the incumbent default owner. */
   sessionInput?: Parameters<typeof createProductionWorkflowSessionStepExecutor>[0]['sessionInput'];
   postWorkflowMessage?: Parameters<typeof createDiscussionReplyReturnPublisher>[0]['postWorkflowMessage'];
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
-  detachedRun: Omit<WorkflowDetachedExecutionRunStepExecutorDeps, 'resolveSharedRunConversation' | 'resolveProducerConversation' | 'workDepth' | 'resolveRoleInstructions'>;
+  detachedRun: Omit<WorkflowDetachedExecutionRunStepExecutorDeps, 'resolveSharedRunConversation' | 'resolveProducerConversation' | 'workDepth' | 'resolveRoleInstructions'> & Readonly<{
+    actionExecutor: WorkflowDetachedExecutionRunStepExecutorDeps['actionExecutor'] & Readonly<{
+      resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+    }>;
+  }>;
   action?: import('./coordinator').WorkflowActionExecutor;
 }>;
 
@@ -1294,10 +2065,13 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   state: 'failed' | 'skipped';
   reason: string;
   blockId?: string;
+  targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
+  targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
   /** No accepted snapshot or coordinator effects were committed by this claim. */
   admission: 'refused';
 }>;
-export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal;
+export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
+  | Readonly<{ state: 'failed'; reason: 'waiting_for_keys'; preInitializationFailure: true }>;
 
 function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): WorkflowTriggerAdmissionRefusal {
   return { state: 'failed', reason, ...(blockId === undefined ? {} : { blockId }), admission: 'refused' };
@@ -1308,6 +2082,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
   target: TriggerTargetV1;
   credentials: StoredCredentials;
   encryption: AvailableAutomationAccountEncryptionV1;
+  event?: WorkflowTriggerEventIdentityV1;
   signal?: AbortSignal;
 }>): Promise<WorkflowTriggerClaimSource | null> {
   params.signal?.throwIfAborted();
@@ -1319,6 +2094,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
   });
   const definitions = createWorkflowDefinitionActions({ artifactStore });
   return resolveWorkflowDefinitionRefV1(params.target.ref, {
+    ...(params.event ? { event: params.event } : {}),
     readPluginWorkflows: definitions.readPluginWorkflows,
     readArtifact: (definitionId, signal) => definitions.get({ definitionId, ...(signal ? { signal } : {}) }),
     ...(params.signal ? { signal: params.signal } : {}),
@@ -1338,7 +2114,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
   isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness;
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
-  /** Fresh host/controller facts; claim-time D3 stays at the shared Action owner. */
+  /** Fresh host policy for trigger admission; Resume consumes its actual Action caller. */
   resolveControllerContext: (input: Readonly<{
     runId: string; accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>; signal?: AbortSignal;
   }>) => Promise<ActionExecutorContext>;
@@ -1349,6 +2125,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     admitLeaf: Extract<MaterializeWorkflowAcceptedSnapshotV1Input['admission'], { kind: 'trigger' }>['admitLeaf'];
   }>>;
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
+  restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
   /**
    * The SCM/worktree boundary reached through the daemon-applied plugin
    * runtime. Production omits it and uses the canonical owners; composed tests
@@ -1357,26 +2134,37 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
    */
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   resolveCurrentWorkspaceRefs?: (signal?: AbortSignal) => Promise<readonly import('@happier-dev/protocol').WorkspaceRefV1[]>;
+  /** The preview owner derives this occurrence's Workflow from current private template intent. */
+  resolveDeploymentPreviewWorkflow?: (input: Readonly<{
+    templateRef: Readonly<{ serverId: string; environmentId: string }>;
+    event: ScmHostingPullRequestLifecycleV1; runId: string; signal?: AbortSignal;
+  }>) => Promise<Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
+    | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>>;
   onCommittedTransition?: (transition: Readonly<{ run: WorkflowRunSummaryV1; result: WorkflowCoordinatorResult }>) => Promise<void> | void;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void> | void;
   storage?: StorageClient;
 }>): (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult> {
-  const storage = params.storage ?? createWorkflowRunStorageClient({ token: params.token, machineId: params.machineId });
+  const baseStorage = params.storage ?? createWorkflowRunStorageClient({ token: params.token, machineId: params.machineId });
   const readRunReportPolicy = createSessionRunReportPolicyReader({
     serverId: params.execution.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), accountId: params.accountId,
     readCredentials: async () => params.execution.credentials,
     // This coordinator captures one admitted Account credential; it never follows ambient Account changes.
     isCurrent: () => params.execution.credentials.token === params.token,
   });
-  const onCommittedTransition = params.onCommittedTransition
-    ?? createWorkflowRunCommittedNotificationHandler({
-      expoPushSender: createWorkflowRunPushNotificationClient(params.token),
-      followSource: { token: params.token, serverHttpBaseUrl: resolveServerHttpBaseUrl() },
-    });
   const onReviewEntered = params.onReviewEntered ?? createWorkflowRunReviewEntryNotificationHandler({
+    secretSources: params.execution.secretSources,
     expoPushSender: createWorkflowRunPushNotificationClient(params.token),
   });
-  return async (claim) => {
+  const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
+    snapshot: RunStorageSnapshot; originalReason?: string;
+  }>): Promise<WorkflowClaimCoordinationResult> => {
+    // Stop cancels leaf execution; the worker lifetime keeps storage available
+    // until the coordinator has recorded the Run's terminal outcome.
+    const storage: StorageClient = { ...baseStorage, execute: (operation, options = {}) => baseStorage.execute(operation, {
+      ...options,
+      ...(claim.storageSignal ? { signal: options.signal
+        ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal } : {}),
+    }) };
     const accountEncryption = await params.resolveAccountEncryption(claim.signal);
     // The claim owns this Run/attempt, not the Account-wide change cursor.
     // Unrelated publications can advance that cursor before we open content;
@@ -1392,21 +2180,42 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? { state: 'failed', reason: 'content_unavailable' }
         : refuseWorkflowTriggerAdmission('content_unavailable');
     }
-    let resolvedAcceptedEnvelope = claim.acceptedEnvelope;
+    let resolvedAcceptedEnvelope = cancellation?.snapshot.acceptedEnvelope ?? claim.acceptedEnvelope;
+    // A freshly resolved Automation snapshot already carries the Run's key
+    // projection; its checkpoint, result and root do not exist yet.
+    let resolvedSnapshot: RunStorageSnapshot | undefined;
+    let createdAcceptedSnapshot: WorkflowAcceptedSnapshotV1 | undefined;
+    let workspaceSource: import('@/workspaces/source/workspaceSource').WorkspaceSource | undefined;
+    let postSummaryRequest: Readonly<{ enabled: boolean; occurrence: WorkflowPostSummaryEventOccurrence }> | undefined;
     // Admission happens once. A reclaim/Continue uses the same immutable
     // snapshot and recipient key custody as a direct Run, not the live source.
     if (claim.definitionEnvelope !== undefined && resolvedAcceptedEnvelope === undefined) {
-      const refuse = (stage: string, reason: string, blockId?: string) => {
+      const refuse = (stage: string, reason: string, blockId?: string, ownerDetails?: unknown): WorkflowTriggerAdmissionRefusal => {
+        const details = ownerDetails && typeof ownerDetails === 'object' && !Array.isArray(ownerDetails) ? asRecord(ownerDetails) : {};
+        const nested = details.diagnostic && typeof details.diagnostic === 'object' && !Array.isArray(details.diagnostic)
+          ? asRecord(details.diagnostic) : {};
+        const platformReason = nested.platformReason ?? details.platformReason;
+        const diagnostic = reason === 'target_unavailable'
+          ? WorkflowTargetUnavailableDiagnosticV1Schema.safeParse({
+            reason: nested.reason ?? details.reason,
+            ...(platformReason === 'os' || platformReason === 'arch' ? { platformReason } : {}),
+          }).data : undefined;
         logger.debug('[WORKFLOW] Trigger admission refused before initialization', {
-          runId: claim.runId, attempt: claim.attempt, stage, reason,
+          runId: claim.runId, automationId: claim.automationId, machineId: params.machineId,
+          attempt: claim.attempt, stage, reason, ...(diagnostic === undefined ? {} : { diagnostic }),
         });
-        return refuseWorkflowTriggerAdmission(reason, blockId);
+        return {
+          ...refuseWorkflowTriggerAdmission(reason, blockId),
+          ...(diagnostic === undefined ? {} : { targetUnavailableReason: diagnostic.reason }),
+          ...(diagnostic?.platformReason === undefined ? {} : { targetUnavailablePlatformReason: diagnostic.platformReason }),
+        };
       };
       const refuseSourceRead = (stage: string, error: unknown) => {
         claim.signal?.throwIfAborted();
-        const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        const thrown = error && typeof error === 'object' && !Array.isArray(error) ? asRecord(error) : {};
+        const code = thrown.code;
         return refuse(stage, code === 'source_unavailable' || code === 'content_unavailable' || code === 'target_unavailable'
-          ? code : 'source_unavailable');
+          ? code : 'source_unavailable', undefined, thrown.details);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');
       let storedInput: unknown;
@@ -1442,16 +2251,71 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       // A frozen predecessor owns its exact source and has no mutable scope/ref.
       const scopeSessionId = frozen.success ? null : claim.scopeSessionId;
+      // An admitted lifecycle occurrence owns its source independently of the habit's lifetime scope.
+      const sourceSessionId = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'sessionLifecycle'
+        ? claim.automationCause.evidence.sourceSessionId : undefined;
+      const originSessionId = sourceSessionId ?? scopeSessionId ?? undefined;
       const storedDefinition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(definitionContent);
       const target = readTriggerTargetV1({ workflowDefinitionId: frozen.success ? null : claim.workflowDefinitionId,
         scopeSessionId }, definitionContent);
       if (!storedDefinition.success || target.kind !== 'available') return refuse('definition_payload', 'source_unavailable');
+      const actionEvidence = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'action'
+        ? claim.automationCause.evidence : undefined;
+      const storedWorkspace = storedDefinition.data.workspace;
+      const claimWorkspace: typeof storedDefinition.data.workspace = storedWorkspace ?? (
+        target.target.kind === 'workflow' && !scopeSessionId && actionEvidence?.machineId === params.machineId
+          ? { directory: '~' } : undefined
+      );
+      if (!claimWorkspace) return refuse('definition_payload', 'source_unavailable');
+      const evidenceContent = claim.automationEvidenceEnvelope == null ? null
+        : openAutomationStoredContent({ serialized: claim.automationEvidenceEnvelope,
+          kind: 'automation_trigger_evidence', encryption: accountEncryption });
+      const pluginEvent = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'pluginEvent'
+        ? AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(evidenceContent) : undefined;
+      const occurrence = pluginEvent?.success === false
+        ? AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(evidenceContent) : pluginEvent;
+      const matchedOccurrence = occurrence?.success && matchesCauseEvidence(claim.automationCause, occurrence.data)
+        ? occurrence.data : undefined;
+      const pluginEventOccurrence = matchedOccurrence
+        ? { event: matchedOccurrence.eventRef, payload: matchedOccurrence.payload } : undefined;
+      const subject = matchedOccurrence && readAdmittedEventTriageEntryV1({
+        pluginId: matchedOccurrence.eventRef.pluginId,
+        payload: matchedOccurrence.payload,
+        subjects: pluginEvent?.success ? pluginEvent.data.subjectContexts ?? [] : [],
+      });
+      if (storedDefinition.data.postSummaryToSource === true && pluginEvent?.success && matchedOccurrence) {
+        postSummaryRequest = {
+          enabled: true,
+          occurrence: {
+            eventRef: pluginEvent.data.eventRef,
+            sourceInstanceId: pluginEvent.data.sourceInstanceId,
+            payload: pluginEvent.data.payload,
+          },
+        };
+      }
       let source: WorkflowTriggerClaimSource | null;
       try {
-        source = await resolveWorkflowTriggerClaimSource({
-          target: target.target, credentials: params.execution.credentials, encryption: accountEncryption,
-          ...(claim.signal ? { signal: claim.signal } : {}),
-        });
+        if (storedDefinition.data.deploymentPreview) {
+          if (!params.resolveDeploymentPreviewWorkflow) return refuse('preview_source', 'source_unavailable');
+          const payload = matchedOccurrence?.payload;
+          const event = ScmHostingPullRequestLifecycleV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.pullRequest : undefined);
+          if (!event.success) return refuse('preview_source', 'invalid_input');
+          const preview = await params.resolveDeploymentPreviewWorkflow({
+            templateRef: storedDefinition.data.deploymentPreview, event: event.data,
+            runId: claim.runId, ...(claim.signal ? { signal: claim.signal } : {}),
+          });
+          if (preview.kind !== 'available') {
+            if (preview.kind === 'skipped') return { state: 'skipped', reason: preview.reason, admission: 'refused' };
+            return refuse('preview_source', preview.reason);
+          }
+          source = { kind: 'inline', definition: preview.definition };
+        } else {
+          source = await resolveWorkflowTriggerClaimSource({
+            target: target.target, credentials: params.execution.credentials, encryption: accountEncryption,
+            ...(pluginEventOccurrence ? { event: pluginEventOccurrence.event } : {}),
+            ...(claim.signal ? { signal: claim.signal } : {}),
+          });
+        }
       } catch (error) {
         return refuseSourceRead('source', error);
       }
@@ -1459,18 +2323,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         || !Number.isSafeInteger(claim.causeWorkDepth) || claim.causeWorkDepth < 0) {
         return refuse('source', 'source_unavailable');
       }
-      const evidenceContent = claim.automationEvidenceEnvelope === null
-        ? null
-        : claim.automationEvidenceEnvelope === undefined
-          ? null
-          : openAutomationStoredContent({
-            serialized: claim.automationEvidenceEnvelope,
-            kind: 'automation_trigger_evidence',
-            encryption: accountEncryption,
-          });
+      const deploymentOccurrence = resolveDeploymentTriggerOccurrence({ cause: claim.automationCause,
+        evidence: evidenceContent, triggers: storedDefinition.data.deploymentTriggers });
+      if (deploymentOccurrence.kind === 'refused') return refuse('deployment_occurrence', deploymentOccurrence.code);
+      if (deploymentOccurrence.kind === 'skipped') return { state: 'skipped', reason: 'filtered', admission: 'refused' };
       const prepareClaimWorkspace = async () => {
         let workspaceRefs: readonly import('@happier-dev/protocol').WorkspaceRefV1[] = [];
-        if (storedDefinition.data.workspace.workspaceRefId) {
+        if (claimWorkspace.workspaceRefId || claimWorkspace.sessionPlacement?.kind === 'in_place') {
           try {
             workspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
           } catch {
@@ -1480,28 +2339,35 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
         return (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
-          projectTarget: { machineId: params.machineId, ...storedDefinition.data.workspace },
+          projectTarget: { machineId: params.machineId, ...claimWorkspace },
+          executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
           currentServerId: workspaceServerId,
+          accountId: params.accountId,
+          restoreManagedWorkspaceSource: params.restoreManagedWorkspaceSource,
+          signal: claim.signal,
           resolveWorkspaceRef: (workspaceRefId) => resolveWorkspaceRefById(workspaceRefs, workspaceRefId, workspaceServerId),
         });
       };
       // The signed project may use a home alias. Fingerprint the same canonical
       // project that execution receives, without creating any Run-owned worktree.
-      const fingerprintWorkspace = scopeSessionId && source.definition.inputs.some((input) => input.name === 'diffFingerprint')
+      const fingerprintWorkspace = originSessionId && source.definition.inputs.some((input) => input.name === 'diffFingerprint')
         ? await prepareClaimWorkspace() : undefined;
       if (fingerprintWorkspace?.ok === false) return refuse('workspace', fingerprintWorkspace.code);
-      const fingerprint = fingerprintWorkspace?.ok
-        ? await readWorktreeChangeFingerprint(fingerprintWorkspace.workspaceTarget.project.directory)
-        : undefined;
+      const fingerprint = fingerprintWorkspace?.ok ? await (async () => {
+        const read = () => readWorktreeChangeFingerprint(fingerprintWorkspace.workspaceTarget.project.directory);
+        return fingerprintWorkspace.workspaceSource ? await runWithWorkspaceSourceDemand(fingerprintWorkspace.workspaceSource, read) : await read();
+      })() : undefined;
       claim.signal?.throwIfAborted();
       const diffFingerprint = fingerprint?.kind === 'available' ? fingerprint.fingerprint : undefined;
       let inputs: ReturnType<typeof bindAutomationWorkflowInputs>;
       try {
-        const occurrenceSeed = WorkflowResolvedInputsV1Schema.parse(resolveAutomationWorkflowOccurrenceSeed({
+        const occurrenceSeed = WorkflowResolvedInputsV1Schema.parse({ ...resolveAutomationWorkflowOccurrenceSeed({
           cause: claim.automationCause, openedEvidence: evidenceContent,
           ...(diffFingerprint === undefined ? {} : { diffFingerprint }),
-        }));
+        }), ...(deploymentOccurrence.kind === 'available' ? {
+          sha: deploymentOccurrence.occurrence.sha, requestKey: deploymentOccurrence.occurrence.requestKey,
+        } : {}) });
         inputs = bindAutomationWorkflowInputs({ definition: source.definition, evidence: occurrenceSeed,
           constants: storedDefinition.data.inputs });
       } catch (error) {
@@ -1509,8 +2375,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       const workspace = fingerprintWorkspace ?? await prepareClaimWorkspace();
       if (!workspace.ok) return refuse('workspace', workspace.code);
-      if (!params.resolveMaterializationHost) return refuse('materialization_host', 'target_unavailable');
-      const originSessionId = scopeSessionId ?? undefined;
+      workspaceSource = workspace.workspaceSource;
+      if (!params.resolveMaterializationHost) return refuse('materialization_host', 'target_unavailable', undefined,
+        { reason: 'materialization_owner_unavailable' });
       let reportPolicy: Awaited<ReturnType<typeof readRunReportPolicy>> | undefined;
       if (storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId) {
         try {
@@ -1534,21 +2401,29 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // must settle this occurrence rather than silently repeat on reclaim.
         return refuseSourceRead('materialization_host', error);
       }
-      // A saved or plugin Workflow names its Run; every other source (inline,
-      // legacy, a built-in) has only the Automation that fired it to name it.
-      const automationTitle = claim.automationName?.trim();
+      // Saved/plugin provenance wins. An inline Account Workflow uses the same name as its Library row.
+      const automationDisplayName = storedDefinition.data.display?.name ?? claim.automationName;
+      const automationTitle = automationDisplayName === undefined ? undefined : workflowTriggerDisplayNameV1({
+        name: automationDisplayName,
+        ...(source.kind === 'inline' ? { target: { kind: 'inline', definition: source.definition } as const } : {}),
+      })?.trim();
       const runMetadata = (source.kind === 'inline' ? undefined : source.metadata)
         ?? (automationTitle ? { title: automationTitle } : undefined);
       let created: Awaited<ReturnType<typeof materializeWorkflowAcceptedSnapshotV1>>;
+      const eventOccurrence = actionEvidence
+        ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
+        : pluginEventOccurrence;
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
           ...host,
           roleOverrides: storedDefinition.data.roleOverrides,
-          admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf },
+          admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
+            ...(eventOccurrence ? { eventOccurrence } : {}) },
           context: {
             actionCaller: { kind: 'automationRun', runId: claim.runId, automationId: claim.automationId, cause: claim.automationCause },
             inputs, machineId: params.machineId,
+            ...(subject ? { subject } : {}),
             executionTarget: storedDefinition.data.executionTarget,
             workspaceTarget: workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },
@@ -1557,7 +2432,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 ...(source.kind === 'saved' ? { definitionId: source.definitionId, revision: source.revision,
                   savedBy: source.savedBy ?? null } : {}) },
             ...(runMetadata ? { metadata: runMetadata } : {}),
-            ...(originSessionId ? { origin: { kind: 'direct', originSessionId } } : {}),
+            // This Account owns the admitted trigger occurrence. Retain its
+            // requester for contained approvals, independently of saved consent
+            // or a Session persona, including later Resume of this snapshot.
+            origin: { kind: 'direct', authenticatedStarterV1: {
+              requestRef: claim.runId,
+              requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
+            },
+              ...(originSessionId ? { originSessionId } : {}),
+              ...(storedDefinition.data.approvalProfileId === undefined ? {} : { actionPolicy: {
+                authority: 'account_automation', approvalProfileId: storedDefinition.data.approvalProfileId,
+              } }),
+            },
             ...(storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {
               resultDelivery: { kind: 'originating_session', originSessionId, reportPolicy },
             } : {}),
@@ -1567,11 +2453,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // Nested definitions are still required source reads before acceptance.
         return refuseSourceRead('materialization', error);
       }
-      if (!created.ok) return refuse('materialization', created.error.code, created.error.blockId);
+      if (!created.ok) return refuse('materialization', created.error.code, created.error.blockId, created.error);
+      if (deploymentOccurrence.kind === 'available') {
+        try {
+          const controller = await params.resolveControllerContext({ runId: claim.runId, accepted: created.snapshot,
+            ...(claim.signal ? { signal: claim.signal } : {}) });
+          const context: ActionExecutorContext = { ...controller, executionRunTargetMachineId: params.machineId,
+            externalActionTarget: { kind: 'machine', machineId: params.machineId }, ...(claim.signal ? { signal: claim.signal } : {}) };
+          const decision = await admitDeploymentTriggerOccurrence({ occurrence: deploymentOccurrence.occurrence,
+            snapshot: created.snapshot, machineId: params.machineId, executor: params.execution.detachedRun.actionExecutor, context });
+          if (decision.kind === 'refused') return refuse('deployment_filter', decision.code);
+          if (decision.kind === 'skipped') return { state: 'skipped', reason: 'filtered', admission: 'refused' };
+        } catch (error) {
+          return refuseSourceRead('deployment_filter', error);
+        }
+      }
       // Only a lifecycle event has a source turn that can feed back into itself.
       // A manual/scheduled scoped habit intentionally continues its destination.
-      const sourceSessionId = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'sessionLifecycle'
-        ? claim.automationCause.evidence.sourceSessionId : undefined;
       const selfTarget = sourceSessionId ? created.snapshot.materializedLeaves.find((leaf) => {
         if (leaf.selection.conversation?.kind !== 'existing_session' || leaf.selection.conversation.sessionId !== sourceSessionId) return false;
         // A declared source-context input preserves origin_session semantics.
@@ -1610,11 +2508,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : undefined;
       const prepared = prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
         ...(census ? { census } : {}), randomBytes: getRandomBytes });
-      const candidate = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      const triggerCause = claim.automationCause;
+      const approvedOperation = triggerCause.kind === 'trigger'
+        ? readTriggerApprovedOperationForRun(storedDefinition.data.actionApprovals, triggerCause.triggerId, params.accountId)
+        : undefined;
+      if (approvedOperation) created = { ...created, snapshot: { ...created.snapshot, approvedOperation } };
+      const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: accountEncryption.witness, runCrypto: prepared.runCrypto }),
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: claim.runId },
-        acceptedSnapshot: created.snapshot,
-      }));
+        accountId: params.accountId, runId: claim.runId, acceptedSnapshot: created.snapshot,
+      });
       const resolution = asRecord(await storage.execute({
         operation: 'accepted-snapshot.resolve',
         accountCurrentness: accountEncryption.witness,
@@ -1624,6 +2526,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         expectedRevision: claim.expectedRevision,
         definitionEnvelope: claim.definitionEnvelope,
         acceptedEnvelope: candidate,
+        displayEnvelope,
+        hasCleanup,
         sourceArtifactId,
         ...(created.snapshot.origin?.originSessionId ? { originSessionId: created.snapshot.origin.originSessionId } : {}),
         ...(created.snapshot.resultDelivery ? { resultDelivery: { kind: created.snapshot.resultDelivery.kind } } : {}),
@@ -1632,19 +2536,37 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
       if (typeof resolution.acceptedEnvelope !== 'string') throw new Error('workflow_storage_response_invalid');
       resolvedAcceptedEnvelope = resolution.acceptedEnvelope;
+      if (resolution.disposition === 'created') {
+        if (resolution.acceptedEnvelope === candidate) createdAcceptedSnapshot = created.snapshot;
+        resolvedSnapshot = parseRunSnapshot({ run: resolution.run, acceptedEnvelope: resolution.acceptedEnvelope,
+          checkpointEnvelope: null, resultEnvelope: null, keyCensus: resolution.keyCensus });
+      }
     }
-    const initial = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
+    const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
+      ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
+      : undefined;
+    const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claimedSnapshot
+      ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
     const resolved = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus });
     if (resolved.kind !== 'available' || initial.keyCensus.ownerAccountId !== params.accountId) {
       logger.debug('[WORKFLOW] Run key unavailable before initialization', { runId: claim.runId, attempt: claim.attempt,
         stage: 'run_key', reason: resolved.kind === 'unavailable' ? resolved.reason : 'owner_mismatch' });
+      if (resolved.kind === 'unavailable' && resolved.reason === 'waiting_for_keys'
+        && initial.keyCensus.ownerAccountId === params.accountId && initial.run.state === 'claimed'
+        && initial.checkpointEnvelope === null && initial.rootProgress == null) {
+        return { state: 'failed', reason: resolved.reason, preInitializationFailure: true };
+      }
       return { state: 'failed', reason: 'content_unavailable' };
     }
     const encryption = resolved.encryption;
-    const prepareRecipients = async (signal?: AbortSignal) => await runWorkflowRecipientKeyPreparationV1({
+    // Recipients are prepared once per Run claim from the claimed snapshot's
+    // census (before initialize or before resuming into running); the commit
+    // rechecks live access, the owner key, and recipient bindings. Resume or
+    // reclaim begins a new claim and reads a fresh census automatically.
+    const prepareRecipients = async (signal?: AbortSignal, census?: WorkflowRunRecipientCensusResponseV1) => await runWorkflowRecipientKeyPreparationV1({
       runId: claim.runId, runCrypto: encryption.runCrypto, openedDataEncryptionKey: initial.keyCensus.callerDataEncryptionKey,
       randomBytes: getRandomBytes,
-      readCensus: async () => WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, signal ? { signal } : {})),
+      readCensus: async () => census ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, signal ? { signal } : {})),
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),
       ...(signal ? { signal } : {}),
     });
@@ -1653,23 +2575,31 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'envelope_mismatch' });
       return { state: 'failed', reason: 'content_unavailable' };
     }
-    const acceptedEnvelope = parseWorkflowStoredContentEnvelopeV1(resolvedAcceptedEnvelope ?? initial.acceptedEnvelope);
-    if (!acceptedEnvelope) {
-      logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
-        runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'invalid_envelope' });
-      return { state: 'failed', reason: 'content_unavailable' };
+    let accepted: WorkflowAcceptedSnapshotV1;
+    if (createdAcceptedSnapshot !== undefined && initial.acceptedEnvelope === resolvedAcceptedEnvelope) {
+      accepted = createdAcceptedSnapshot;
+    } else {
+      const acceptedEnvelope = parseWorkflowStoredContentEnvelopeV1(resolvedAcceptedEnvelope ?? initial.acceptedEnvelope);
+      if (!acceptedEnvelope) {
+        logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
+          runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: 'invalid_envelope' });
+        return { state: 'failed', reason: 'content_unavailable' };
+      }
+      const openedAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...openMode(encryption),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: claim.runId },
+        envelope: acceptedEnvelope,
+      });
+      if (openedAccepted.kind !== 'available') {
+        logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
+          runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: openedAccepted.kind });
+        return { state: 'failed', reason: 'content_unavailable' };
+      }
+      accepted = openedAccepted.content;
     }
-    const openedAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      ...openMode(encryption),
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: claim.runId },
-      envelope: acceptedEnvelope,
-    });
-    if (openedAccepted.kind !== 'available') {
-      logger.debug('[WORKFLOW] Accepted snapshot unavailable before initialization', {
-        runId: claim.runId, attempt: claim.attempt, stage: 'accepted_snapshot', reason: openedAccepted.kind });
-      return { state: 'failed', reason: 'content_unavailable' };
+    if (initial.run.state === 'cancelled') {
+      return { state: 'cancelled', ...(initial.run.errorCode ? { reason: initial.run.errorCode } : {}) };
     }
-    const accepted = WorkflowAcceptedSnapshotV1Schema.parse(openedAccepted.content);
     const inputs = accepted.inputs;
     if (initial.run.machineId !== params.machineId
       || accepted.machineId !== params.machineId
@@ -1684,18 +2614,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(signal ? { signal } : {}),
         });
     };
-    claim.registerAuthorizationCurrentnessCheck?.(isOpenedAuthorizationCurrent);
 
-    const checkControllerDominance = async (signal?: AbortSignal) => {
+    // Delivering a result to the frozen origin Discussion is admitted work: it keeps the
+    // Account-encryption witness and abort signal but never re-reads principal authority.
+    const isPublicationEncryptionCurrent = async (signal?: AbortSignal): Promise<boolean> =>
+      sameAutomationAccountContentIdentityV1((await params.resolveAccountEncryption(signal)).witness, accountEncryption.witness);
+
+    const checkResumeSourceCurrentness = async (signal?: AbortSignal) => {
       try {
-        const context = await params.resolveControllerContext({ runId: claim.runId, accepted,
-          ...(signal ? { signal } : {}) });
-        await assertControllerDominates({ actionId: 'workflow.run.resume',
-          input: { mode: 'boundary', runId: claim.runId, expectedRevision: initial.run.revision },
-          context: { ...context, ...(signal ? { signal } : {}) } },
-          accepted, undefined, input => isOpenedAuthorizationCurrent(input.signal),
-          { normalizeAbsolutePath: directory => resolveCanonicalAbsolutePath(directory)?.path ?? null });
-        return undefined;
+        // The Resume Action already compared its actual controller. Rebuilding
+        // that controller from accepted.authorization would compare the Run
+        // with itself. Key-free person controls still need this source check.
+        return await isOpenedAuthorizationCurrent(signal) ? undefined : 'run_access_denied' as const;
       } catch (error) {
         signal?.throwIfAborted();
         const code = WorkflowOperationErrorCodeV1Schema.safeParse(error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined);
@@ -1703,72 +2633,127 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return code.data;
       }
     };
-    const controllerFailure = claim.workflowResumeRequestedRevision === undefined
+    let recoveryFailure: Awaited<ReturnType<typeof checkResumeSourceCurrentness>> | 'workspace_unavailable' = claim.workflowResumeRequestedRevision === undefined
       ? undefined
-      : await checkControllerDominance(claim.signal);
+      : await checkResumeSourceCurrentness(claim.signal);
 
+    const placement = accepted.workspaceTarget.sessionPlacement;
+    if (!recoveryFailure && placement?.kind === 'in_place' && !workspaceSource) {
+      workspaceSource = await selectManagedWorkflowWorkspaceSource({ workspace: placement.workspace,
+        accountId: params.accountId, restore: params.restoreManagedWorkspaceSource, signal: claim.signal }) ?? undefined;
+      if (!workspaceSource) recoveryFailure = 'workspace_unavailable';
+    }
+    const destinations = deriveWorkflowDestinationsV1({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
+      materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves;
     let checkpoint: WorkflowCheckpointEnvelopeV1;
     let rootRecordId: string;
     let revision = initial.run.revision;
+    let createdRoot: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]['createdRoot'];
+    // A fresh start that will run at once prepares recipients first and opens
+    // its root running, so no separate running transition follows.
+    const startsOnInitialize = initial.checkpointEnvelope === null && !recoveryFailure;
+    if (startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
     if (initial.checkpointEnvelope === null) {
+      // Each successful scheduled Run carries its private alert observation into
+      // the next root. Retention or explicit deletion resets this history.
+      let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
+      if (claim.automationId && claim.automationCause?.kind === 'trigger'
+        && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)).some(block =>
+          block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+          && block.onlyWhen?.kind === 'anomaly')) {
+        const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
+        const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
+          origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
+          states: ['succeeded'], projection: 'membership', limit: 1,
+        }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
+        if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
+        const priorRun = WorkflowRunListResultV1Schema.parse(listed.result).runs[0];
+        if (priorRun) {
+          const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
+            runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
+          }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
+          if (!opened.ok) throw Object.assign(new Error(opened.errorCode), { code: opened.errorCode });
+          const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
+            detail.progress.blockKind === 'root');
+          priorAlertConditionStates = priorRoot?.progress.alertConditionStates;
+        }
+      }
       rootRecordId = randomUUID();
       checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
         kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
         frontier: { nextBlockOrdinal: 0, paused: false },
       });
       const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
-        stepProgress: { completed: 0, total: countWorkflowStepsV1(accepted.authoredDefinition.blocks) },
+        stepProgress: { completed: 0, skipped: 0, total: countWorkflowStepsV1(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), destinations },
         kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
         blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId,
+        ...(priorAlertConditionStates ? { alertConditionStates: priorAlertConditionStates } : {}),
       });
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, checkpoint,
       }));
+      const publication = prepareWorkflowDestinationPublicationV1({
+        ...sealMode(encryption), accountId: params.accountId, runId: claim.runId, progress: rootProgress,
+      });
       const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         ...sealMode(encryption),
         binding: { v: 1, purpose: 'invocation_progress', accountId: params.accountId, runId: claim.runId,
           recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
-        progress: rootProgress,
+        progress: publication.progress,
       }));
       const initialized = asRecord(await storage.execute({ operation: 'initialize', runId: claim.runId,
         parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
         expectedRevision: revision, checkpointEnvelope,
-        rootInvocation: { id: rootRecordId, contentEnvelope: rootEnvelope } }));
+        rootInvocation: { id: rootRecordId, contentEnvelope: rootEnvelope, destinationWrites: publication.destinationWrites },
+        ...(startsOnInitialize ? { rootLifecycle: 'running' } : {}) }));
       const run = WorkflowRunSummaryV1Schema.parse(initialized.run);
       revision = run.revision;
+      const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
+        ? asRecord(initialized.rootInvocation) : undefined;
+      if (root) createdRoot = {
+        index: root.index,
+        progress: rootProgress.stepProgress?.destinations
+          ? { ...publication.progress, stepProgress: rootProgress.stepProgress }
+          : publication.progress,
+        parentRevision: revision,
+      };
     } else {
       const envelope = parseWorkflowStoredContentEnvelopeV1(initial.checkpointEnvelope);
       const opened = openWorkflowCheckpointStoredEnvelopeV1({
         ...openMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, envelope,
       });
       if (opened.kind !== 'available') return { state: 'failed', reason: 'content_unavailable' };
-      checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse(opened.content);
+      checkpoint = opened.content;
       rootRecordId = checkpoint.rootRecordId;
     }
 
-    if (!controllerFailure && checkpoint.frontier.paused) {
+    if (!recoveryFailure && checkpoint.frontier.paused) {
       checkpoint = { ...checkpoint, frontier: { ...checkpoint.frontier, paused: false } };
     }
     const durableStore = await DurableWorkflowCoordinatorStore.load({
-      accountId: params.accountId, runId: claim.runId, parentAttempt: claim.attempt,
+      accountId: params.accountId, runId: claim.runId, parentAttempt: claim.attempt, machineId: params.machineId,
       storage, encryption, rootRecordId, checkpoint, revision,
       authoredDefinition: accepted.authoredDefinition,
       definition: accepted.definition,
       frozenChildren: accepted.frozenChildren,
-      destinations: deriveWorkflowDestinationsV1({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
-        materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves,
+      discussionRound: readWorkflowDiscussionRoundBindingV1(accepted),
+      ...(createdRoot ? { createdRoot } : {}),
+      destinations,
     });
     await durableStore.refreshStepProgress();
-    claim.registerControlCheck?.(async () => await durableStore.readControl());
     const rootAtStart = durableStore.rootIndex;
     if (!rootAtStart) throw new Error('workflow_root_invocation_missing');
     rootRecordId = rootAtStart.id;
+    const runCancelCleanup = initial.run.hasCleanup === true && rootAtStart.lifecycle === 'cancel_requested';
+    if (runCancelCleanup) durableStore.cancelCleanup = true;
     let discussionPublicationPending = false;
-    if (controllerFailure) {
+    if (recoveryFailure) {
       const root = await durableStore.readByLogicalInvocation(rootRecordId);
       if (!root) throw new Error('workflow_root_invocation_missing');
       await durableStore.commitFact({ key: root.key, lifecycle: root.lifecycle,
-        reason: controllerFailure, reasonMessage: `Couldn't resume: ${controllerFailure}` });
+        reason: recoveryFailure, reasonMessage: recoveryFailure === 'workspace_unavailable'
+          ? 'The retained workspace is unavailable'
+          : `Couldn't resume: ${recoveryFailure}` });
       const active = await durableStore.listByLifecycle({ runId: claim.runId,
         lifecycles: ['admitting', 'running', 'waiting_for_approval', 'needs_attention', 'cancel_requested', 'outcome_uncertain'] });
       const hasInputCustody = active.some(row => (row.blockKind === 'step' || row.blockKind === 'action')
@@ -1777,17 +2762,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const state = control === 'cancel_requested' ? 'cancelled' : hasInputCustody ? 'interrupted' : 'paused';
       // A denied resumed boundary owns no input. Reclaimed active custody must
       // remain recoverable rather than being mislabeled a quiescent pause.
-      if (state === 'cancelled') return await settleCoordinatorResult({ state: 'cancelled', reason: controllerFailure });
+      if (state !== 'paused') return await settleCoordinatorResult({ state, reason: recoveryFailure });
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
         checkpoint: { ...durableStore.checkpoint, frontier: { ...durableStore.checkpoint.frontier, paused: state === 'paused' } },
       }));
       await storage.execute({ operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
         accountCurrentness: encryption.witness, expectedRevision: durableStore.revision, state, checkpointEnvelope });
-      return { state, reason: controllerFailure };
+      return { state, reason: recoveryFailure };
     }
-    await prepareRecipients(claim.signal);
-    if (rootAtStart.lifecycle === 'pending') {
+    if (!startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
+    if (!startsOnInitialize && (rootAtStart.lifecycle === 'pending' || initial.run.state === 'claimed')) {
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
         checkpoint: durableStore.checkpoint,
@@ -1797,9 +2782,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         accountCurrentness: encryption.witness,
         expectedRevision: durableStore.revision,
         state: 'running', checkpointEnvelope,
-        invocationTransitions: [{ id: rootAtStart.id, expectedLifecycle: 'pending', expectedContentRevision: rootAtStart.contentRevision, lifecycle: 'running' }],
+        ...(rootAtStart.lifecycle === 'pending' ? {
+          invocationTransitions: [{ id: rootAtStart.id, expectedLifecycle: 'pending', expectedContentRevision: rootAtStart.contentRevision, lifecycle: 'running' }],
+        } : {}),
       }));
-      durableStore.applyParentTransition(started, 'running');
+      durableStore.applyParentTransition(started, rootAtStart.lifecycle === 'pending' ? 'running' : rootAtStart.lifecycle);
     }
     const resolveSharedSessionConversation = async ({ conversationBinding }: Readonly<{ conversationBinding?: WorkflowConversationBinding }>) => {
       const record = await durableStore.resolveSharedInvocation(conversationBinding);
@@ -1819,21 +2806,25 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             directory: record.workspace.descriptor.directory }
         : null;
     };
+    const runStartupScope = createWorkflowRunSessionStartupScope({
+      ...(claim.signal ? { signal: claim.signal } : {}),
+    });
+    try {
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
       machineId: params.machineId,
       workDepth: accepted.workDepth,
       originRunId: claim.runId,
+      ...(accepted.workspaceTarget.sessionPlacement ? { sessionPlacement: accepted.workspaceTarget.sessionPlacement } : {}),
+      ...(accepted.workspaceTarget.projectFiles ? { projectFiles: accepted.workspaceTarget.projectFiles } : {}),
       ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
       ...(accepted.origin?.discussion ? { discussionOrigin: accepted.origin.discussion } : {}),
       machineAdmissionTransport: params.execution.machineAdmissionTransport,
       visibleTeamId: initial.keyCensus.visibleTeamId,
+      runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
       ...(params.execution.sessionStartup ? { sessionStartup: params.execution.sessionStartup } : {}),
-      ...(params.execution.resolveTeamCredentialResourceCatalog
-        ? { resolveTeamCredentialResourceCatalog: params.execution.resolveTeamCredentialResourceCatalog }
-        : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
     const conversations = createProductionWorkflowConversationOwner({
@@ -1908,19 +2899,52 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const rootInvocation = await durableStore.readByLogicalInvocation(rootRecordId);
     if (!rootInvocation) throw new Error('workflow_root_invocation_missing');
     if (rootInvocation.reason !== undefined
+      && rootInvocation.reason !== WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1
       && (rootInvocation.lifecycle === 'running' || rootInvocation.lifecycle === 'needs_attention')) {
       await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
     }
+    // A refused/aborted publication stays unresolved until the enclosing Run
+    // settles it. Only the final successful approval can release this attention.
+    let unresolvedPublicationApprovals = 0;
+    const reconcilePublicationAttention = () => durableStore.reconcilePublicationApprovalAttention(() => unresolvedPublicationApprovals > 0);
     const publishDiscussionResult = accepted.resultDelivery?.kind === 'originating_discussion'
       ? createWorkflowDiscussionResultPublisher({
         credentials: params.execution.credentials, origin: accepted.resultDelivery,
-        isCurrent: isOpenedAuthorizationCurrent,
+        isCurrent: isPublicationEncryptionCurrent,
+        findApproval: async (publication, signal) => {
+          if (!('kind' in publication) || !params.execution.serverIdentityId) return undefined;
+          const retained = await createCliApprovalsArtifactStore({ credentials: params.execution.credentials,
+            serverId: params.execution.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl() }).findWorkflowDiscussionReplyApproval({
+            serverIdentityId: params.execution.serverIdentityId, accountId: params.accountId, machineId: params.machineId,
+            producer: publication.producer, origin: publication.discussion, authorization: accepted.authorization,
+          }, { signal });
+          return retained ? { kind: 'approval', artifactId: retained.artifactId } : undefined;
+        },
+        ...(params.execution.action?.observeApproval ? { observeApproval: async ({ artifactId, publication, signal }) => {
+          signal?.throwIfAborted();
+          unresolvedPublicationApprovals++;
+          await reconcilePublicationAttention();
+          const observed = await params.execution.action!.observeApproval!({ artifactId, actionId: 'discussion.reply',
+            actionRequestId: 'kind' in publication ? deriveWorkflowDiscussionReplyLocalIdV1(publication.workflow)
+              : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: publication.requestSessionId,
+                localId: publication.requestLocalId, acceptedTurnId: publication.acceptedTurnId }),
+            authorization: accepted.authorization, signal: signal ?? claim.signal ?? new AbortController().signal });
+          signal?.throwIfAborted();
+          if (observed.ok) {
+            unresolvedPublicationApprovals--;
+            await reconcilePublicationAttention();
+          }
+          return observed;
+        } } : {}),
+        // Every newly claimed coordinator may retry retained transient return
+        // custody. Equal control hints do not create a claim or a retry loop.
+        retryFailedPublications: true,
         publish: createDiscussionReplyReturnPublisher({ credentials: params.execution.credentials,
           machineId: params.machineId, serverId: params.execution.serverId,
-          workflowAuthorization: accepted.authorization,
+          workflowActionContext: buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1),
           serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: claim.signal ?? new AbortController().signal,
           ...(params.execution.postWorkflowMessage ? { postWorkflowMessage: params.execution.postWorkflowMessage } : {}),
-          isCurrent: isOpenedAuthorizationCurrent }),
+          isCurrent: isPublicationEncryptionCurrent }),
         ...(claim.signal ? { signal: claim.signal } : {}),
       }) : null;
     const coordinator = createWorkflowCoordinator({
@@ -1955,9 +2979,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(claim.signal ? { signal: claim.signal } : {}),
       }) : {}) },
       rootInvocationRecordId: rootInvocation.recordId,
-      isAcceptedAuthorizationCurrent: async (currentness) =>
-        await isOpenedAuthorizationCurrent(currentness.signal),
-      checkReviewGenerationAuthority: async ({ signal }) => await checkControllerDominance(signal),
       prepareStep: async (executionParams) => {
         try {
           if (executionParams.executionTarget.kind === 'detached_run') {
@@ -1990,6 +3011,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                   },
                 }
               : executionParams.participant?.kind === 'model' && executionParams.participant.launch.directory.kind === 'path'
+                && (!executionParams.execution.workspace || executionParams.execution.workspace.kind === 'inherit')
                 ? { conversationWorkspace: {
                     machineId: executionParams.participant.launch.executionTarget.machineId,
                     directory: executionParams.participant.launch.directory.path,
@@ -2017,11 +3039,24 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           credentials: params.execution.credentials,
           workDepth: accepted.workDepth,
           resolveRoleInstructions,
+          materializeReview: async input => {
+            const context = await detachedRunDeps.buildActionContext({ ...input.params, workDepth: accepted.workDepth });
+            const services = await params.execution.detachedRun.actionExecutor.resolveReviewServices?.(context);
+            if (!services?.comments) return { kind: 'failed', code: 'review_comment_persistence_unavailable' };
+            const owner = await resolveWorkflowAuthorizedSession({ credentials: params.execution.credentials,
+              sessionId: input.sessionId, machineId: input.params.workspace.machineId,
+              ...(context.signal ? { signal: context.signal } : {}) });
+            if (!owner) return { kind: 'failed', code: 'review_comment_session_unavailable' };
+            const agentId = resolveAgentIdFromSessionMetadata(owner.metadata);
+            if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
+            return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
+              workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
+              serverId: params.execution.serverIdentityId ?? params.execution.serverId });
+          },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),
           ...(params.execution.originSessionInput ? { originSessionInput: params.execution.originSessionInput } : {}),
           prepareConversation: async (executionParams) => await conversations.prepare(executionParams),
           materializeConversation: async (prepared, executionParams) => {
-            await prepareRecipients(claim.signal);
             const conversation = await conversations.materialize(prepared, executionParams);
             return {
               sessionId: conversation.sessionId,
@@ -2034,37 +3069,52 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       resolveWorkspace: createCoordinatorWorkspaceResolver({
         store: durableStore,
         projectWorkspace: accepted.workspaceTarget.project,
+        ...(workspaceSource ? { workspaceSource } : {}),
         ...(accepted.workspaceTarget.originalCommittedRevision
           ? { originalCommittedRevision: accepted.workspaceTarget.originalCommittedRevision }
           : {}),
+        ...(claim.signal ? { signal: claim.signal } : {}),
         ...(params.workspaceScm ? { scm: params.workspaceScm } : {}),
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
     const runCoordinator = async () => {
+      logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
+        phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
       try {
-        return await coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
+        return await withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
+          ...(accepted.triggerEventValues ? { triggerEventValues: accepted.triggerEventValues } : {}),
+          ...('executionSeed' in accepted && accepted.executionSeed ? { executionSeed: accepted.executionSeed } : {}),
           authoredDefinition: accepted.authoredDefinition,
           executionTarget: accepted.executionTarget,
+          ...(runCancelCleanup ? { cancelCleanup: true } : {}),
           materializedLeaves: accepted.materializedLeaves,
           frozenChildren: accepted.frozenChildren,
           workDepth: accepted.workDepth,
           authorization: accepted.authorization,
+          source: accepted.source,
+          hasApprovedOperation: accepted.approvedOperation !== undefined,
           ...(accepted.origin ? { origin: accepted.origin } : {}),
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
             ? { automationCause: initial.run.origin.cause } : {}),
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
-          ...(claim.signal ? { signal: claim.signal } : {}) });
+          ...(claim.signal ? { signal: claim.signal } : {}) }));
       } catch (error) {
+        if (initial.run.hasCleanup === true && classifyWorkflowAbort(claim.signal) === 'cancelled') {
+          return { state: 'cancelled' };
+        }
         if (claim.signal?.aborted) throw error;
+        if (runCancelCleanup) {
+          const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+          if (snapshot.run.state === 'cancelled') return { state: 'cancelled', reason: snapshot.run.errorCode };
+          throw error;
+        }
         const publicationUnavailable = error instanceof WorkflowDiscussionPublicationUnavailable;
-        const storageUnavailable = typeof error === 'object' && error !== null
-          && 'workflowStorageOperation' in error
-          && classifyDaemonServerWorkError(error).kind === 'server_error';
-        if (!publicationUnavailable && !storageUnavailable) throw error;
+        const storageFailure = readWorkflowRunStorageFailure(error);
+        if (!publicationUnavailable && storageFailure === null) throw error;
         if (publicationUnavailable) {
-          discussionPublicationPending = true;
+          discussionPublicationPending = !error.terminal;
           // An Ask or unavailable append retains publication custody, not an
           // executable claim. Never replace Cancel with publication attention
           // or reopen an already-cancelled root on every lease reclaim.
@@ -2079,27 +3129,51 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // incumbent lease-reclaim owner remains responsible for recovery.
         const root = await durableStore.readByLogicalInvocation(rootRecordId);
         if (!root) throw error;
-        const reason = publicationUnavailable ? 'workflow_discussion_publication_unavailable' : 'storage_unavailable';
+        const terminalPublicationFailure = publicationUnavailable && error.terminal;
+        const reason = publicationUnavailable && error.pending ? 'approval_required'
+          : publicationUnavailable && error.failure ? error.failure.code
+          : publicationUnavailable ? 'workflow_discussion_publication_unavailable' : 'storage_unavailable';
         try {
-          await durableStore.commitFact({ key: root.key, lifecycle: 'needs_attention',
+          await durableStore.commitFact({ key: root.key, lifecycle: terminalPublicationFailure ? 'failed' : 'needs_attention',
             reason,
-            reasonMessage: publicationUnavailable
+            ...(storageFailure ? { failureCause: storageFailure.failureCause } : {}),
+            reasonMessage: terminalPublicationFailure
+              ? 'The accepted result is saved, but its Discussion return was refused. The native execution result is unchanged.'
+              : publicationUnavailable && error.pending
+              ? 'The accepted result is saved privately for Discussion publication. Resolve its approval request, then resume the run.'
+              : publicationUnavailable
               ? 'The accepted result is saved, but Discussion publication is unavailable. Restore access or resolve the publication request, then resume the run.'
-              : 'Workflow storage is temporarily unavailable. Previously saved work is preserved; review the run before continuing.' });
+              : storageFailure!.message });
         } catch (error) {
           if (error instanceof WorkflowControlBoundary && error.state === 'cancelled') {
             return { state: 'cancelled' } satisfies WorkflowCoordinatorResult;
           }
           throw error;
         }
-        return { state: 'interrupted', reason } satisfies WorkflowCoordinatorResult;
+        return { state: terminalPublicationFailure ? 'failed' : 'interrupted', reason } satisfies WorkflowCoordinatorResult;
       }
       finally { releaseActivity?.(); }
     };
-    if (accepted.requiresMachineStartCapacity ?? workflowRequiresMachineStartCapacityV1(accepted.materializedLeaves)) {
-      await claim.acquireMachineStartCapacity?.(claim.signal);
+    if (workflowRequiresMachineStartCapacityV1(accepted.materializedLeaves, accepted, claim.automationCause)) {
+      try {
+        await claim.acquireMachineStartCapacity?.(claim.signal, async () => {
+          if (runCancelCleanup || rootInvocation.reason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1) return;
+          await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running',
+            reason: WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 });
+        });
+      } catch (error) {
+        if (initial.run.hasCleanup !== true || classifyWorkflowAbort(claim.signal) !== 'cancelled') throw error;
+        return await settleCoordinatorResult({ state: 'cancelled' });
+      }
+    }
+    if (initial.run.hasCleanup === true && classifyWorkflowAbort(claim.signal) === 'cancelled') {
+      return await settleCoordinatorResult({ state: 'cancelled' });
     }
     claim.signal?.throwIfAborted();
+    if (!runCancelCleanup && durableStore.read(rootInvocation.key)?.reason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1) {
+      await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
+      claim.signal?.throwIfAborted();
+    }
     let result = await runCoordinator();
     while (result.state === 'waiting_for_review') {
       if (result.parkRevision === undefined) throw new Error('workflow_review_park_token_missing');
@@ -2116,7 +3190,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
         if (snapshot.run.state === 'waiting_for_review') return result;
         if (snapshot.run.revision === result.parkRevision) throw error;
-        const control = await durableStore.readControl();
+        const control = await durableStore.applyControlSnapshot(snapshot, true);
         if (control === 'cancel_requested') { result = { state: 'cancelled' }; break; }
         if (control === 'pause_requested') { result = { state: 'paused' }; break; }
         if (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') throw error;
@@ -2126,16 +3200,45 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
     }
     return await settleCoordinatorResult(result);
+    } finally {
+      runStartupScope.dispose();
+    }
 
-    async function settleCoordinatorResult(result: WorkflowCoordinatorResult): Promise<WorkflowCoordinatorResult> {
+    async function settleCoordinatorResult(
+      result: WorkflowCoordinatorResult,
+      conflictSnapshot?: RunStorageSnapshot,
+    ): Promise<WorkflowCoordinatorResult> {
+      const reason = cancellation?.originalReason ?? recoveryFailure ?? (runCancelCleanup ? result.reason : undefined);
       const cancelledResult: WorkflowCoordinatorResult = { state: 'cancelled',
-        ...(controllerFailure ? { reason: controllerFailure } : {}) };
+        ...(reason === undefined ? {} : { reason }) };
       // Cancellation is the terminal authority even when it races the last
       // admitted leaf. A pause that arrives after all authored work completed is
       // intentionally allowed to settle that completed work normally.
-      const control = await durableStore.readControl();
-      let hasPendingChildStop = false;
-      if (control === 'cancel_requested') {
+      const useFrontierReceipt = result.state === 'succeeded' && !conflictSnapshot && durableStore.hasRunningFrontierReceipt;
+      const control = useFrontierReceipt ? 'running'
+        : await (conflictSnapshot ? durableStore.applyControlSnapshot(conflictSnapshot, true) : durableStore.readControl());
+      if (control === 'cancel_requested' && !runCancelCleanup && initial.run.hasCleanup === true && !recoveryFailure) {
+        const snapshot = conflictSnapshot ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+        if (snapshot.run.state === 'cancelled') {
+          return { state: 'cancelled', ...(snapshot.run.errorCode ? { reason: snapshot.run.errorCode } : {}) };
+        }
+        // The incumbent has drained its ordinary pipelines. Cleanup consumes
+        // the same admitted claim with the worker's lifetime, without the
+        // cancellation signal that just stopped ordinary work.
+        if (durableStore.rootIndex?.lifecycle === 'cancel_requested') {
+          return await coordinate({ ...claim, signal: claim.storageSignal }, {
+            snapshot,
+            ...(result.state === 'failed' && result.reason ? { originalReason: result.reason } : {}),
+          });
+        }
+      }
+      if (control === 'cancel_requested' || runCancelCleanup) {
+        if (runCancelCleanup && control === 'cancel_requested') {
+          const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+          if (snapshot.run.state === 'cancelled') {
+            return { state: 'cancelled', ...(snapshot.run.errorCode ? { reason: snapshot.run.errorCode } : {}) };
+          }
+        }
         const pendingStops = await durableStore.listByLifecycle({
           runId: claim.runId,
           lifecycles: ['cancel_requested', 'outcome_uncertain'],
@@ -2147,8 +3250,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             // to stop. Close the same durable row rather than retaining them as
             // child custody after the coordinator has unwound every pipeline.
             await durableStore.commitFact({ key: record.key, lifecycle: 'cancelled' });
-          } else {
-            hasPendingChildStop = true;
           }
         }
         // Cancellation ends authored work, not unresolved child custody. Retain
@@ -2176,15 +3277,66 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           finalResult: result.finalResult,
         }))
         : undefined;
-      const custodyState = hasPendingChildStop || discussionPublicationPending
-        ? undefined : projectWorkflowTerminalCustodySettlement(result.state);
+      // Home's terminal transition owns the unsettled-custody check: the root
+      // closes in it, and independent accepted inputs or review holds keep
+      // custody pending for the existing terminal recovery path.
+      const settleCustodyWhenClear = !discussionPublicationPending
+        && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
+      if (result.state === 'failed' || result.state === 'cancelled'
+        || result.state === 'interrupted' || result.state === 'outcome_uncertain') {
+        const originalRound = ReviewRoundBindingV1Schema.safeParse(accepted.inputs.reviewRound);
+        const preparesRound = accepted.materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === 'review.prepare_round');
+        if (originalRound.success || preparesRound) {
+          const invocations = await durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
+          let binding = originalRound.success ? originalRound.data : undefined;
+          let preparedSequence = -1n;
+          const preparedRoundSchema = createStoredReadSchema(ReviewPreparedRoundV1Schema);
+          for (const invocation of invocations) {
+            if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+              || invocation.execution.actionId !== 'review.prepare_round') continue;
+            const prepared = preparedRoundSchema.safeParse(invocation.result);
+            const sequence = BigInt(invocation.sequence ?? '0');
+            if (prepared.success && sequence > preparedSequence) {
+              binding = prepared.data.reviewRound;
+              preparedSequence = sequence;
+            }
+          }
+          if (binding) {
+            const context = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
+            const services = await params.execution.detachedRun.actionExecutor.resolveReviewServices?.(context);
+            if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
+            const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId: claim.runId }];
+            const nativeRuns = new Set<string>();
+            for (const invocation of invocations) {
+              const execution = invocation.execution;
+              const machineId = invocation.workspace?.descriptor?.machineId;
+              if (!machineId || !execution) continue;
+              const actual = execution.kind === 'detached_run' ? [{ runId: execution.runId }]
+                : execution.kind === 'action' && execution.actionId === 'review.start' ? execution.awaitedRuns ?? [] : [];
+              for (const run of actual) {
+                if (nativeRuns.has(run.runId)) continue;
+                nativeRuns.add(run.runId);
+                runs.push({ kind: 'execution', runId: run.runId, machineId });
+              }
+            }
+            // Settle before releasing the Workflow's existing custody so an
+            // Artifact failure stays recoverable. A later Cancel can change
+            // the Workflow label; it cannot reopen the settled Review round.
+            await services.records.settle({ ...binding, outcome: result.state === 'cancelled' ? 'cancelled' : 'failed',
+              reviewerOutcomes: collectWorkflowReviewRoundOutcomes(binding, invocations), finishedAt: Date.now(), runs });
+          }
+        }
+      }
       const transition = {
         operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
         accountCurrentness: encryption.witness,
         expectedRevision: durableStore.revision,
         state: terminalState, checkpointEnvelope,
+        ...((terminalState === 'failed' || terminalState === 'interrupted' || runCancelCleanup) && result.reason
+          ? { errorCode: result.reason } : {}),
+        discussionRound: await durableStore.readDiscussionRoundProgress(),
         ...(resultEnvelope ? { resultEnvelope } : {}),
-        ...(custodyState ? { custodyState } : {}),
+        ...(settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}),
         ...(rootTerminal === rootBeforeSettlement.lifecycle ? {} : {
           invocationTransitions: [{ id: rootBeforeSettlement.id, expectedLifecycle: rootBeforeSettlement.lifecycle, expectedContentRevision: rootBeforeSettlement.contentRevision, lifecycle: rootTerminal }],
         }),
@@ -2194,14 +3346,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         committed = WorkflowRunSummaryV1Schema.parse(await storage.execute(transition));
       } catch (error) {
         const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+        if (useFrontierReceipt && snapshot.run.state === 'running' && readAxiosResponseErrorCode(error) === 'currentness_conflict') {
+          return await settleCoordinatorResult(result, snapshot);
+        }
         if (snapshot.run.state === 'cancelled') {
-          result = cancelledResult;
+          result = snapshot.run.errorCode ? { state: 'cancelled', reason: snapshot.run.errorCode } : cancelledResult;
           terminalState = 'cancelled';
           rootTerminal = 'cancelled';
           committed = snapshot.run;
         } else {
           const persistedRoot = await durableStore.refreshRootIndex();
-          const custodyMatches = snapshot.run.workflowCustodyState === (custodyState ?? 'pending');
+          // A conditional settlement commits either custody state Home chose.
+          const custodyMatches = settleCustodyWhenClear || snapshot.run.workflowCustodyState === 'pending';
           const exactCommittedSettlement = snapshot.run.state === terminalState
             && snapshot.checkpointEnvelope === checkpointEnvelope
             && snapshot.resultEnvelope === (resultEnvelope ?? null)
@@ -2225,8 +3381,35 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       }
       durableStore.applyParentTransition(committed, rootTerminal);
-      await onCommittedTransition({ run: committed, result });
+      await params.onCommittedTransition?.({ run: committed, result });
+      if (committed.state === 'succeeded' && postSummaryRequest?.enabled) {
+        const { occurrence } = postSummaryRequest;
+        const signal = claim.signal && claim.storageSignal
+          ? AbortSignal.any([claim.signal, claim.storageSignal])
+          : claim.signal ?? claim.storageSignal;
+        const delivery = (async () => {
+          const context = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
+          const outcome = await postWorkflowRunSummaryToAuthorizedSource({
+            enabled: true,
+            occurrence,
+            finalResult: result.finalResult,
+            actionExecutor: params.execution.detachedRun.actionExecutor,
+            context: { ...context, ...(signal ? { signal } : {}) },
+          });
+          if (outcome.kind === 'failed') {
+            logger.warnLocalFile('[WORKFLOW] Post summary to source failed', {
+              runId: claim.runId, code: outcome.code,
+            });
+          }
+        })().catch((error: unknown) => {
+          logger.warnLocalFile('[WORKFLOW] Post summary to source threw', {
+            runId: claim.runId, code: readActionErrorCodeV1(error) ?? (signal?.aborted ? 'aborted' : 'action_failed'),
+          });
+        });
+        claim.onSummaryDelivery?.(delivery);
+      }
       return result;
     }
   };
+  return coordinate;
 }

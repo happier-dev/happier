@@ -1,15 +1,21 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
 
-import { createDirectPeerTransferApp, createDirectPeerTransferRegistry, startDirectPeerTransferServer } from './directPeerTransport';
+import { createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile, startDirectPeerTransferServer } from './directPeerTransport';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
+import { resolveMachineTransferRuntimeConfig } from './transferRuntimeConfig';
 import { createBufferTransferPayloadSource, createFileTransferPayloadSource } from './transferPayloadSource';
 
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 const fileOpenBoundary = vi.hoisted(() => ({ observe: vi.fn() }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -54,7 +60,146 @@ async function reserveFreeTcpPort(): Promise<number> {
   });
 }
 
+async function requestAdmittedDirectPeer(target: Readonly<{ port: number; localCapability?: string }>,
+  input: Readonly<{ method?: 'GET' | 'POST'; path: string; token: string; recipient?: string }>) {
+  return await new Promise<Readonly<{ statusCode: number; body: string }>>((resolve, reject) => {
+    // The verified native acceptor supplies this private prefix on its loopback connection.
+    const socket = connect(target.port, '127.0.0.1');
+    socket.on('error', reject);
+    socket.on('connect', () => {
+      socket.write(`${target.localCapability}${input.method ?? 'POST'} ${input.path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n`
+        + `Authorization: Bearer ${input.token}\r\n${input.recipient ? `X-Happier-Transfer-Recipient-Public-Key: ${input.recipient}\r\n` : ''}`
+        + 'Content-Length: 0\r\n\r\n');
+    });
+    const chunks: Buffer[] = [];
+    socket.on('data', chunk => chunks.push(chunk));
+    socket.on('end', () => {
+      const response = Buffer.concat(chunks).toString('utf8');
+      resolve({ statusCode: Number(response.split(' ')[1]), body: response.slice(response.indexOf('\r\n\r\n') + 4) });
+    });
+  });
+}
+
 describe('direct peer machine transfer', () => {
+  it.each([
+    { kind: 'direct export', bindsGrant: false },
+    { kind: 'grant-bound Session handoff publication', bindsGrant: true },
+  ])('serves and opens the finite manifest for $kind across carrier retries', async ({ kind, bindsGrant }) => {
+    writerActivation.enabled = true;
+    const bytes = Buffer.alloc(512 * 1024 + 1, 21);
+    const transferId = kind;
+    const admission = { homeId: 'admitted-home', accountId: 'admitted-account', grantId: 'admitted-grant' };
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const publication = await lifecycle.publishTransferWhenReady({
+        transferId, payload: bytes,
+        ...(bindsGrant ? { finiteCarrierGrantId: admission.grantId } : {}),
+      });
+      const recipient = await createFiniteTransferRecipient();
+      const signal = new AbortController().signal;
+      const target = async (grantId: string) => await lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal,
+        { homeId: admission.homeId, accountId: admission.accountId });
+      const start = async (grantId = admission.grantId) => await requestAdmittedDirectPeer(await target(grantId), {
+        token: publication.transferToken, path: buildDirectPeerOpenUrl(transferId), recipient: recipient.recipientPublicKeyBase64,
+      });
+      const readChunk = async (sequence: number, grantId = admission.grantId) => await requestAdmittedDirectPeer(await target(grantId), {
+        method: 'GET', token: publication.transferToken, path: buildDirectPeerChunkUrl(transferId, sequence),
+      });
+      const startResponse = await start();
+      expect(startResponse.statusCode).toBe(200);
+      const manifest = JSON.parse(startResponse.body);
+      expect(manifest.totalChunks).toBeGreaterThan(1);
+      const receiver = await openFiniteTransfer({ context: { ...admission, transferId, direction: 'download' }, manifest, recipient });
+      expect(JSON.parse((await start()).body)).toEqual(manifest);
+      const results: Uint8Array[] = [];
+      for (let sequence = 0; sequence < manifest.totalChunks; sequence++) {
+        const chunk = await readChunk(sequence);
+        expect(chunk.statusCode).toBe(200);
+        const record = JSON.parse(chunk.body);
+        expect(record).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+        results.push(await receiver.openChunk(sequence, record.payloadBase64));
+      }
+      expect(Buffer.concat(results)).toEqual(bytes);
+      expect((await start('other-grant')).statusCode).toBe(401);
+      expect((await readChunk(0, 'other-grant')).statusCode).toBe(401);
+    } finally {
+      writerActivation.enabled = false;
+      await lifecycle.stop();
+    }
+  });
+
+  it('serves a carrier-bound prepared export only on the matching admitted stream', async () => {
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const transferId = 'handoff-bundle';
+      const publication = await lifecycle.publishTransferWhenReady({
+        transferId, payloadSource: createBufferTransferPayloadSource(Buffer.from('session')),
+        finiteCarrierGrantId: 'admitted-handoff-grant',
+      });
+      await lifecycle.publishTransferWhenReady({
+        transferId: 'different-handoff', payloadSource: createBufferTransferPayloadSource(Buffer.from('another session')),
+        finiteCarrierGrantId: 'another-admitted-handoff-grant',
+      });
+      const { deriveBoxPublicKeyFromSeed } = await import('@happier-dev/protocol');
+      const recipientKey = Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64');
+      const headers = { authorization: `Bearer ${publication.transferToken}`,
+        'x-happier-transfer-recipient-public-key': recipientKey };
+      const openPath = buildDirectPeerOpenUrl(transferId);
+      const chunkPath = buildDirectPeerChunkUrl(transferId, 0);
+      const rawPort = lifecycle.getState().port!;
+      expect((await fetch(`http://127.0.0.1:${rawPort}${openPath}`, { method: 'POST', headers })).status).toBe(401);
+      expect((await fetch(`http://127.0.0.1:${rawPort}${chunkPath}`, { headers })).status).toBe(401);
+
+      const signal = new AbortController().signal;
+      const exactPeer = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
+      expect(exactPeer.localCapability).toBeTruthy();
+      const send = async (target: typeof exactPeer, path: string, method?: 'GET' | 'POST') =>
+        (await requestAdmittedDirectPeer(target, { token: publication.transferToken, recipient: recipientKey, path, method })).statusCode;
+      expect(await send(exactPeer, openPath)).toBe(200);
+      const exactPeerForChunk = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
+      expect(await send(exactPeerForChunk, chunkPath, 'GET')).toBe(200);
+      const exactPeerForWrongExport = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
+      expect(await send(exactPeerForWrongExport, buildDirectPeerOpenUrl('other-handoff'))).toBe(401);
+      const wrongPeer = await lifecycle.resolveFiniteTransferApplicationTarget('another-admitted-handoff-grant', signal);
+      expect(wrongPeer.localCapability).toBeTruthy();
+      expect(await send(wrongPeer, openPath)).toBe(401);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
+  it.each(['default', 'explicit-zero'] as const)('keeps two daemon publications independently reachable with %s port allocation', async mode => {
+    // Exercise real OS listeners and the daemon's config → lifecycle → advertised endpoint path.
+    if (mode === 'explicit-zero') process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT = '0';
+    else delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT;
+    const { bindPort } = resolveMachineTransferRuntimeConfig().directPeer;
+    const lifecycles = [0, 1].map(() => createDirectTransferServerLifecycle({ bindPort, listenerClasses: ['loopback_http'] }));
+    const directory = await mkdtemp(join(tmpdir(), 'happier-daemon-port-isolation-'));
+    try {
+      const published = [];
+      for (const [index, lifecycle] of lifecycles.entries()) {
+        published.push(await lifecycle.publishTransferWhenReady({ transferId: `daemon-${index}`,
+          payloadSource: createBufferTransferPayloadSource(Buffer.from(`payload-${index}`)) }));
+      }
+      const ports = lifecycles.map(lifecycle => lifecycle.getState().port!);
+      expect(ports.every(port => port > 0)).toBe(true);
+      expect(new Set(ports).size).toBe(2);
+      for (const [index, publication] of published.entries()) {
+        const endpoint = publication.endpointCandidates.find(candidate => candidate.kind === 'http');
+        expect(endpoint).toBeDefined();
+        expect(new URL(endpoint!.url).port).toBe(String(ports[index]));
+        const destinationPath = join(directory, `payload-${index}`);
+        await requestDirectPeerTransferToFile({ transferId: publication.transferId,
+          endpointCandidates: publication.endpointCandidates, destinationPath });
+        expect(await readFile(destinationPath)).toEqual(Buffer.from(`payload-${index}`));
+        expect(lifecycles[index]!.getState().publishedTransferCount).toBe(1);
+      }
+    } finally {
+      await Promise.all(lifecycles.map(lifecycle => lifecycle.stop()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['complete', 'clear', 'expiry', 'stop'] as const)('closes every cached publication handle before captured files are disposed on %s', async (ending) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-export-handle-custody-'));
     const sourcePath = join(directory, 'manifest.bin');
@@ -173,6 +318,48 @@ describe('direct peer machine transfer', () => {
     } finally { release({ destinationPath: '/received', sizeBytes: 0, manifestHash: 'sha256:empty' }); unsubscribe(); await registry.dispose(); }
   });
 
+  it.each(['filesystem', 'prepared payload'] as const)('requires finite admission to open and read a protected %s export', async kind => {
+    writerActivation.enabled = true;
+    const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
+    const admission = { homeId: 'home', accountId: 'requester', grantId: 'grant' };
+    let admitted: typeof admission | undefined;
+    const bytes = Buffer.from([0, 255, 128, 10]);
+    const published = registry.publishTransfer({
+      transferId: 'protected-export', payload: bytes,
+      ...(kind === 'filesystem'
+        ? { filesystemScope: { rootPath: '/repo', requesterAccountId: admission.accountId } }
+        : { requiresAdmittedEnvelope: true as const }),
+    });
+    const app = createDirectPeerTransferApp({
+      readPublishedTransfer: registry.readPublishedTransfer,
+      readTransferEnvelope: () => admitted ? { format: 'finite_manifest_v1', admission: admitted } : undefined,
+    });
+    try {
+      const transferId = published.transferId;
+      const headers = { authorization: `Bearer ${published.transferToken}` };
+      const classicalKey = Buffer.alloc(32, 1).toString('base64');
+      const open = (recipient: string) => app.inject({ method: 'POST', url: buildDirectPeerOpenUrl(transferId),
+        headers: { ...headers, 'x-happier-transfer-recipient-public-key': recipient } });
+      const chunk = (recipient?: string) => app.inject({ method: 'GET', url: buildDirectPeerChunkUrl(transferId, 0),
+        headers: recipient ? { ...headers, 'x-happier-transfer-recipient-public-key': recipient } : headers });
+      expect.soft((await open(classicalKey)).statusCode).toBe(401);
+      expect.soft((await chunk(classicalKey)).statusCode).toBe(401);
+
+      admitted = admission;
+      const recipient = await createFiniteTransferRecipient();
+      const manifest = await open(recipient.recipientPublicKeyBase64);
+      expect(manifest.statusCode).toBe(200);
+      const receiver = await openFiniteTransfer({ context: { ...admission, transferId, direction: 'download' },
+        manifest: manifest.json(), recipient });
+      const response = await chunk();
+      expect(response.statusCode).toBe(200);
+      expect(Buffer.from(await receiver.openChunk(0, response.json().payloadBase64))).toEqual(bytes);
+    } finally {
+      await app.close();
+      await registry.dispose();
+    }
+  });
+
   it('settles an export only after the owning destination acknowledges verified binary bytes', async () => {
     const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
     const scope = { rootPath: '/repo', requesterAccountId: 'account-one', destinationId: 'destination-one' };
@@ -249,6 +436,7 @@ describe('direct peer machine transfer', () => {
     } finally { await registry.dispose(); }
   });
   afterEach(() => {
+    writerActivation.enabled = false;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_TTL_MS;
@@ -672,24 +860,29 @@ describe('direct peer machine transfer', () => {
     try {
       await app.ready();
 
+      const headers = {
+        authorization: `Bearer ${published.transferToken}`,
+        'x-happier-transfer-recipient-public-key': recipientPublicKeyBase64,
+      };
+      expect((await app.inject({ method: 'POST', url: buildDirectPeerOpenUrl(published.transferId), headers })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'GET', url: buildDirectPeerChunkUrl(published.transferId, 0), headers })).statusCode).toBe(200);
+
       const open = await app.inject({
         method: 'POST',
-        url: `/machine-transfers/direct/transfer_query_token/open?token=${published.transferToken}`,
+        url: `${buildDirectPeerOpenUrl(published.transferId)}?token=${published.transferToken}`,
         headers: {
           'x-happier-transfer-recipient-public-key': recipientPublicKeyBase64,
         },
       });
-      expect(open.statusCode).toBe(404);
-      expect(open.json()).toEqual({ ok: false, error: 'Direct peer transfer not available' });
-
       const chunk = await app.inject({
         method: 'GET',
-        url: `/machine-transfers/direct/transfer_query_token/chunks/0?token=${published.transferToken}`,
+        url: `${buildDirectPeerChunkUrl(published.transferId, 0)}?token=${published.transferToken}`,
         headers: {
           'x-happier-transfer-recipient-public-key': recipientPublicKeyBase64,
         },
       });
-      expect(chunk.statusCode).toBe(404);
+      expect([open.statusCode, chunk.statusCode]).toEqual([404, 404]);
+      expect(open.json()).toEqual({ ok: false, error: 'Direct peer transfer not available' });
       expect(chunk.json()).toEqual({ ok: false, error: 'Direct peer transfer not available' });
     } finally {
       await app.close();
@@ -1232,7 +1425,7 @@ describe('direct peer machine transfer', () => {
     }
   });
 
-  it('fails closed without hashing when a direct-peer request omits the auth token (does not call published/on-demand resolvers)', async () => {
+  it('rejects a route request without an auth token before calling transfer lookup callbacks', async () => {
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS = '127.0.0.1';
 
     const {
@@ -1282,7 +1475,7 @@ describe('direct peer machine transfer', () => {
     }
   });
 
-  it('fails closed without hashing when a direct-peer request uses an oversized auth token (does not call published/on-demand resolvers)', async () => {
+  it('rejects a route request with an oversized auth token before calling transfer lookup callbacks', async () => {
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS = '127.0.0.1';
 
     const {
@@ -1335,7 +1528,7 @@ describe('direct peer machine transfer', () => {
     }
   });
 
-  it('fails closed before resolving on-demand transfers when the recipient public key is invalid (avoids wasted work)', async () => {
+  it('rejects an invalid recipient public key before calling route transfer lookup callbacks', async () => {
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS = '127.0.0.1';
 
     const {
@@ -1371,7 +1564,7 @@ describe('direct peer machine transfer', () => {
     }
   });
 
-  it('responds with a retryable 503 when an on-demand direct-peer transfer is not ready yet', async () => {
+  it('maps a constructed on-demand resolver not-ready rejection to a retryable 503 response', async () => {
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS = '127.0.0.1';
 
     const { createDirectPeerTransferApp } = await import('./directPeerTransport');
@@ -1434,306 +1627,81 @@ describe('direct peer machine transfer', () => {
     })).toBeNull();
   });
 
-  it('does not accumulate streamed JSON chunks in memory when content-length is provided (preallocated read)', async () => {
-    const { requestDirectPeerTransferToFile } = await import('./directPeerTransport');
+  it.each(['provided', 'incorrect', 'omitted'] as const)('does not retain streamed JSON chunks in an array when content-length is %s', async (contentLength) => {
     const { createEncryptedTransferChunkEnvelope, createTransferManifestHash } = await import('@happier-dev/transfers/node');
-
-    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-json-prealloc-'));
+    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-json-read-'));
     const destinationPath = join(tempDir, 'payload-destination.bin');
-
-    const payload = Buffer.from('payload-with-preallocated-json-read', 'utf8');
+    const transferId = 'transfer_streamed_json';
+    const payload = Buffer.from('payload-with-streamed-json-read', 'utf8');
     let recipientPublicKeyBase64 = '';
-
+    const responseChunks = new WeakSet<object>();
+    let deliveredChunks = 0;
     const encoder = new TextEncoder();
-    const streamJson = (value: unknown, chunkSize: number): ReadableStream<Uint8Array> => {
+    const streamJson = (value: unknown): Response => {
       const bytes = encoder.encode(JSON.stringify(value));
       let offset = 0;
-      return new ReadableStream<Uint8Array>({
+      const body = new ReadableStream<Uint8Array>({
         pull(controller) {
-          if (offset >= bytes.length) {
+          if (offset === bytes.length) {
             controller.close();
             return;
           }
-          const end = Math.min(bytes.length, offset + chunkSize);
-          controller.enqueue(bytes.slice(offset, end));
-          offset = end;
+          const chunk = bytes.slice(offset, ++offset);
+          responseChunks.add(chunk);
+          deliveredChunks += 1;
+          controller.enqueue(chunk);
+        },
+      });
+      return new Response(body, {
+        headers: {
+          'content-type': 'application/json',
+          ...(contentLength === 'omitted' ? {} : {
+            'content-length': contentLength === 'incorrect' ? '1' : String(bytes.byteLength),
+          }),
         },
       });
     };
-
-    const fetchFn: typeof fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const fetchFn: typeof fetch = async (input, init) => {
       const headers = init?.headers as Record<string, string> | undefined;
-      const url = String(input);
-      if (url.endsWith('/open')) {
+      if (String(input).endsWith('/open')) {
         recipientPublicKeyBase64 = headers?.['x-happier-transfer-recipient-public-key'] ?? '';
-        const openBody = {
-          transferId: 'transfer_prealloc_json',
-          manifestHash: createTransferManifestHash(payload),
-          totalChunks: 1,
-        };
-        const openText = JSON.stringify(openBody);
-        return new Response(streamJson(openBody, 1), {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-            'content-length': String(encoder.encode(openText).byteLength),
-          },
+        return streamJson({ transferId, manifestHash: createTransferManifestHash(payload), totalChunks: 1 });
+      }
+      if (String(input).endsWith('/chunks/0')) {
+        return streamJson({ transferId, kind: 'chunk', sequence: 0,
+          ...createEncryptedTransferChunkEnvelope({ transferId, sequence: 0, payload, recipientPublicKeyBase64,
+            randomBytes: length => new Uint8Array(length).fill(9) }),
         });
       }
-      if (url.endsWith('/chunks/0')) {
-        const chunkBody = {
-          transferId: 'transfer_prealloc_json',
-          kind: 'chunk',
-          sequence: 0,
-          ...createEncryptedTransferChunkEnvelope({
-            transferId: 'transfer_prealloc_json',
-            sequence: 0,
-            payload,
-            recipientPublicKeyBase64,
-            randomBytes: (length) => new Uint8Array(length).fill(9),
-          }),
-        };
-        const chunkText = JSON.stringify(chunkBody);
-        return new Response(streamJson(chunkBody, 1), {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-            'content-length': String(encoder.encode(chunkText).byteLength),
-          },
-        });
-      }
-      throw new Error(`Unexpected fetch URL: ${url}`);
-    });
-
-    const originalPush = Array.prototype.push;
-    Array.prototype.push = function (...args: unknown[]) {
-      const stack = new Error().stack ?? '';
-      if (stack.includes('readJsonResponseWithBodyLimit') && stack.includes('directPeerTransport.ts')) {
-        throw new Error('readJsonResponseWithBodyLimit should not push streamed chunks when content-length is provided');
-      }
-      return originalPush.apply(this, args as any);
+      throw new Error(`Unexpected fetch URL: ${String(input)}`);
     };
 
+    // Observe actual transport chunks, independent of the consumer's function or file names.
+    const originalPush = Array.prototype.push;
+    Array.prototype.push = function (...args: unknown[]) {
+      if (args.some(value => typeof value === 'object' && value !== null && responseChunks.has(value))) {
+        throw new Error('Response chunks must not be retained in an array');
+      }
+      return originalPush.apply(this, args);
+    };
     try {
-      await requestDirectPeerTransferToFile({
-        transferId: 'transfer_prealloc_json',
-        endpointCandidates: [{
-          kind: 'http',
-          url: 'http://127.0.0.1:46001/machine-transfers/direct/transfer_prealloc_json',
-          authorizationToken: 'test-token',
-          expiresAt: 10_000,
-        }],
-        fetchFn,
-        now: () => 5_000,
-        destinationPath,
+      const controlChunk = new Uint8Array([1]);
+      responseChunks.add(controlChunk);
+      expect(() => [].push(controlChunk)).toThrow('Response chunks must not be retained in an array');
+      await requestDirectPeerTransferToFile({ transferId,
+        endpointCandidates: [{ kind: 'http', url: `http://127.0.0.1:46001/machine-transfers/direct/${transferId}`,
+          authorizationToken: 'test-token', expiresAt: 10_000 }],
+        fetchFn, now: () => 5_000, destinationPath,
       });
-
+      expect(deliveredChunks).toBeGreaterThan(payload.byteLength);
       await expect(readFile(destinationPath)).resolves.toEqual(payload);
     } finally {
       Array.prototype.push = originalPush;
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 
-  it('does not accumulate streamed JSON chunks in memory when a peer lies about content-length (bounded growing buffer)', async () => {
-    const { requestDirectPeerTransferToFile } = await import('./directPeerTransport');
-    const { createEncryptedTransferChunkEnvelope, createTransferManifestHash } = await import('@happier-dev/transfers/node');
-
-    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-json-lie-len-'));
-    const destinationPath = join(tempDir, 'payload-destination.bin');
-
-    const payload = Buffer.from('payload-with-content-length-lie', 'utf8');
-    let recipientPublicKeyBase64 = '';
-
-    const encoder = new TextEncoder();
-    const streamJson = (value: unknown, chunkSize: number): ReadableStream<Uint8Array> => {
-      const bytes = encoder.encode(JSON.stringify(value));
-      let offset = 0;
-      return new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (offset >= bytes.length) {
-            controller.close();
-            return;
-          }
-          const end = Math.min(bytes.length, offset + chunkSize);
-          controller.enqueue(bytes.slice(offset, end));
-          offset = end;
-        },
-      });
-    };
-
-    const fetchFn: typeof fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const headers = init?.headers as Record<string, string> | undefined;
-      const url = String(input);
-      if (url.endsWith('/open')) {
-        recipientPublicKeyBase64 = headers?.['x-happier-transfer-recipient-public-key'] ?? '';
-        const openBody = {
-          transferId: 'transfer_json_lie_len',
-          manifestHash: createTransferManifestHash(payload),
-          totalChunks: 1,
-        };
-        return new Response(streamJson(openBody, 1), {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-            // Intentionally lie (too small) to force the mismatch branch.
-            'content-length': '1',
-          },
-        });
-      }
-      if (url.endsWith('/chunks/0')) {
-        const chunkBody = {
-          transferId: 'transfer_json_lie_len',
-          kind: 'chunk',
-          sequence: 0,
-          ...createEncryptedTransferChunkEnvelope({
-            transferId: 'transfer_json_lie_len',
-            sequence: 0,
-            payload,
-            recipientPublicKeyBase64,
-            randomBytes: (length) => new Uint8Array(length).fill(9),
-          }),
-        };
-        return new Response(streamJson(chunkBody, 1), {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-            // Intentionally lie (too small) to force the mismatch branch.
-            'content-length': '1',
-          },
-        });
-      }
-      throw new Error(`Unexpected fetch URL: ${url}`);
-    });
-
-    const originalPush = Array.prototype.push;
-    Array.prototype.push = function (...args: unknown[]) {
-      const stack = new Error().stack ?? '';
-      if (stack.includes('readJsonResponseWithBodyLimit') && stack.includes('directPeerTransport.ts')) {
-        throw new Error('readJsonResponseWithBodyLimit should not push streamed chunks when content-length is incorrect');
-      }
-      return originalPush.apply(this, args as any);
-    };
-
-    try {
-      await requestDirectPeerTransferToFile({
-        transferId: 'transfer_json_lie_len',
-        endpointCandidates: [{
-          kind: 'http',
-          url: 'http://127.0.0.1:46001/machine-transfers/direct/transfer_json_lie_len',
-          authorizationToken: 'test-token',
-          expiresAt: 10_000,
-        }],
-        fetchFn,
-        now: () => 5_000,
-        destinationPath,
-      });
-
-      await expect(readFile(destinationPath)).resolves.toEqual(payload);
-    } finally {
-      Array.prototype.push = originalPush;
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-  });
-
-  it('does not accumulate streamed JSON chunks in memory when content-length is omitted (bounded growing buffer)', async () => {
-    const { requestDirectPeerTransferToFile } = await import('./directPeerTransport');
-    const { createEncryptedTransferChunkEnvelope, createTransferManifestHash } = await import('@happier-dev/transfers/node');
-
-    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-json-grow-'));
-    const destinationPath = join(tempDir, 'payload-destination.bin');
-
-    const payload = Buffer.from('payload-with-growing-json-read', 'utf8');
-    let recipientPublicKeyBase64 = '';
-
-    const encoder = new TextEncoder();
-    const streamJson = (value: unknown, chunkSize: number): ReadableStream<Uint8Array> => {
-      const bytes = encoder.encode(JSON.stringify(value));
-      let offset = 0;
-      return new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (offset >= bytes.length) {
-            controller.close();
-            return;
-          }
-          const end = Math.min(bytes.length, offset + chunkSize);
-          controller.enqueue(bytes.slice(offset, end));
-          offset = end;
-        },
-      });
-    };
-
-    const fetchFn: typeof fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const headers = init?.headers as Record<string, string> | undefined;
-      const url = String(input);
-      if (url.endsWith('/open')) {
-        recipientPublicKeyBase64 = headers?.['x-happier-transfer-recipient-public-key'] ?? '';
-        const openBody = {
-          transferId: 'transfer_grow_json',
-          manifestHash: createTransferManifestHash(payload),
-          totalChunks: 1,
-        };
-        return new Response(streamJson(openBody, 1), {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-          },
-        });
-      }
-      if (url.endsWith('/chunks/0')) {
-        const chunkBody = {
-          transferId: 'transfer_grow_json',
-          kind: 'chunk',
-          sequence: 0,
-          ...createEncryptedTransferChunkEnvelope({
-            transferId: 'transfer_grow_json',
-            sequence: 0,
-            payload,
-            recipientPublicKeyBase64,
-            randomBytes: (length) => new Uint8Array(length).fill(9),
-          }),
-        };
-        return new Response(streamJson(chunkBody, 1), {
-          status: 200,
-          headers: {
-            'content-type': 'application/json',
-          },
-        });
-      }
-      throw new Error(`Unexpected fetch URL: ${url}`);
-    });
-
-    const originalPush = Array.prototype.push;
-    Array.prototype.push = function (...args: unknown[]) {
-      const stack = new Error().stack ?? '';
-      if (stack.includes('readJsonResponseWithBodyLimit') && stack.includes('directPeerTransport.ts')) {
-        throw new Error('readJsonResponseWithBodyLimit should not push streamed chunks when content-length is omitted');
-      }
-      return originalPush.apply(this, args as any);
-    };
-
-    try {
-      await requestDirectPeerTransferToFile({
-        transferId: 'transfer_grow_json',
-        endpointCandidates: [{
-          kind: 'http',
-          url: 'http://127.0.0.1:46001/machine-transfers/direct/transfer_grow_json',
-          authorizationToken: 'test-token',
-          expiresAt: 10_000,
-        }],
-        fetchFn,
-        now: () => 5_000,
-        destinationPath,
-      });
-
-      await expect(readFile(destinationPath)).resolves.toEqual(payload);
-    } finally {
-      Array.prototype.push = originalPush;
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-  });
-
-  it('fails closed before serializing an oversized direct-peer /open request body (avoids whole-buffer JSON assembly)', async () => {
+  it('rejects an oversized direct-peer open body before whole-object JSON serialization or fetch', async () => {
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_OPEN_BODY_MAX_BYTES = '32';
 
     const openBody = {
@@ -1746,14 +1714,7 @@ describe('direct peer machine transfer', () => {
       throw new Error('fetch should not be called');
     });
 
-    const originalObjectKeys = Object.keys;
     const originalStringify = JSON.stringify;
-    Object.keys = ((value: object) => {
-      if (value === openBody) {
-        throw new Error('Object.keys should not be called for an oversized open body');
-      }
-      return originalObjectKeys(value);
-    }) as typeof Object.keys;
     JSON.stringify = ((value: unknown, replacer?: unknown, space?: unknown) => {
       if (value === openBody) {
         throw new Error('JSON.stringify should not be called for an oversized open body');
@@ -1765,6 +1726,7 @@ describe('direct peer machine transfer', () => {
     const destinationPath = join(tempDir, 'payload-destination.bin');
 
     try {
+      expect(() => JSON.stringify(openBody)).toThrow('JSON.stringify should not be called for an oversized open body');
       await expect(requestDirectPeerTransferToFile({
         transferId: 'transfer_open_body_client_guard',
         endpointCandidates: [{
@@ -1781,7 +1743,6 @@ describe('direct peer machine transfer', () => {
 
       expect(fetchFn).not.toHaveBeenCalled();
     } finally {
-      Object.keys = originalObjectKeys;
       JSON.stringify = originalStringify;
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -1976,7 +1937,7 @@ describe('direct peer machine transfer', () => {
     }
   });
 
-  it('sends direct-peer /open request bodies as bytes rather than re-encoding a JSON string for fetch', async () => {
+  it('sends a direct-peer open body as exact JSON accepted by the Fetch Request consumer', async () => {
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS = '127.0.0.1';
 
     const { requestDirectPeerTransferToFile } = await import('./directPeerTransport');
@@ -1988,14 +1949,15 @@ describe('direct peer machine transfer', () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-open-body-bytes-'));
     const destinationPath = join(tempDir, 'payload-destination.bin');
 
-    let capturedOpenBody: unknown = null;
+    let capturedOpenBodyText: string | undefined;
     let recipientPublicKeyBase64 = '';
     const emptyManifestHash = createTransferManifestHash(Buffer.alloc(0));
     const fetchFn: typeof fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : String((input as Request).url ?? '');
       if (url.endsWith('/open')) {
-        capturedOpenBody = init?.body;
+        capturedOpenBodyText = await new Request(url, init).text();
+        expect(JSON.parse(capturedOpenBodyText)).toEqual(openBody);
         const headers = init?.headers as Record<string, string> | undefined;
         recipientPublicKeyBase64 = headers?.['x-happier-transfer-recipient-public-key'] ?? '';
         return new Response(JSON.stringify({
@@ -2046,9 +2008,8 @@ describe('direct peer machine transfer', () => {
         openBody,
       });
 
-      expect(capturedOpenBody).toBeInstanceOf(Uint8Array);
-      const openBodyText = Buffer.from(capturedOpenBody as Uint8Array).toString('utf8');
-      expect(JSON.parse(openBodyText)).toEqual(openBody);
+      expect(capturedOpenBodyText).toBe(JSON.stringify(openBody));
+      await expect(readFile(destinationPath)).resolves.toEqual(Buffer.alloc(0));
     } finally {
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -2072,7 +2033,6 @@ describe('direct peer machine transfer', () => {
     registry = createDirectPeerTransferRegistry({
       advertisedPort: server.port,
       now: () => 3_000,
-      networkInterfacesFn: () => ({}),
     });
 
     const tokenCarrierTransferId = 'scope_carrier';
@@ -2131,6 +2091,7 @@ describe('direct peer machine transfer', () => {
       createDirectPeerTransferRegistry,
     } = await import('./directPeerTransport');
     const { deriveBoxPublicKeyFromSeed } = await import('@happier-dev/protocol');
+    const { decryptEncryptedTransferChunkEnvelope } = await import('@happier-dev/transfers/node');
     const { createBufferTransferPayloadSource } = await import('./transferPayloadSource');
 
     const registry = createDirectPeerTransferRegistry({
@@ -2150,22 +2111,31 @@ describe('direct peer machine transfer', () => {
       readPublishedTransfer: registry.readPublishedTransfer,
       resolveOnDemandTransfer: registry.resolveOnDemandTransferOnOpen,
     });
-    const openWithFreshKey = async (transferId: string, seedByte: number) => await app.inject({
-      method: 'POST',
-      url: buildDirectPeerOpenUrl(transferId),
-      headers: {
+    const downloadWithFreshKey = async (transferId: string, seedByte: number) => {
+      const recipientSecretKeySeed = new Uint8Array(32).fill(seedByte);
+      const headers = {
         authorization: `Bearer ${published.transferToken}`,
         'x-happier-transfer-recipient-public-key': Buffer.from(
-          deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(seedByte)),
+          deriveBoxPublicKeyFromSeed(recipientSecretKeySeed),
         ).toString('base64'),
-      },
-    });
+      };
+      const open = await app.inject({ method: 'POST', url: buildDirectPeerOpenUrl(transferId), headers });
+      expect(open.statusCode).toBe(200);
+      const response = await app.inject({ method: 'GET', url: buildDirectPeerChunkUrl(transferId, 0), headers });
+      expect(response.statusCode).toBe(200);
+      const envelope = response.json();
+      const decrypt = (seed: Uint8Array) => decryptEncryptedTransferChunkEnvelope({ transferId, sequence: 0,
+        payloadBase64: envelope.payloadBase64, encryptedDataKeyEnvelopeBase64: envelope.encryptedDataKeyEnvelopeBase64,
+        recipientSecretKeySeed: seed });
+      expect(decrypt(recipientSecretKeySeed)).toEqual(Buffer.from(transferId, 'utf8'));
+      expect(() => decrypt(new Uint8Array(32).fill(11))).toThrow();
+    };
 
     try {
       await app.ready();
-      expect((await openWithFreshKey('dynamic:fresh-key:manifest', 3)).statusCode).toBe(200);
-      expect((await openWithFreshKey('dynamic:fresh-key:pack', 5)).statusCode).toBe(200);
-      expect((await openWithFreshKey('dynamic:fresh-key:manifest', 7)).statusCode).toBe(200);
+      await downloadWithFreshKey('dynamic:fresh-key:manifest', 3);
+      await downloadWithFreshKey('dynamic:fresh-key:pack', 5);
+      await downloadWithFreshKey('dynamic:fresh-key:manifest', 7);
     } finally {
       await app.close();
     }
@@ -2248,85 +2218,59 @@ describe('direct peer machine transfer', () => {
     }
   });
 
-  it('does not use Buffer.concat while fetching a direct-peer payload (small-only API must stay bounded)', async () => {
-    const { requestDirectPeerTransferToFile } = await import('./directPeerTransport');
+  it('writes each direct-peer chunk before requesting the next and resets partial bytes on candidate fallback', async () => {
     const { createEncryptedTransferChunkEnvelope, createTransferManifestHash } = await import('@happier-dev/transfers/node');
-
-    const payload = Buffer.from('payload-without-buffer-concat', 'utf8');
-    let recipientPublicKeyBase64 = '';
-
-    const fetchFn: typeof fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const headers = init?.headers as Record<string, string> | undefined;
-      if (String(input).endsWith('/open')) {
-        recipientPublicKeyBase64 = headers?.['x-happier-transfer-recipient-public-key'] ?? '';
-        return new Response(JSON.stringify({
-          transferId: 'transfer_no_concat',
-          manifestHash: createTransferManifestHash(payload),
-          totalChunks: 1,
-        }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      if (String(input).endsWith('/chunks/0')) {
-        if (String(input).includes('transfer_no_concat/chunks/0')) {
-          return new Response('nope', { status: 500 });
-        }
-        return new Response(JSON.stringify({
-          transferId: 'transfer_no_concat',
-          kind: 'chunk',
-          sequence: 0,
-          ...createEncryptedTransferChunkEnvelope({
-            transferId: 'transfer_no_concat',
-            sequence: 0,
-            payload,
-            recipientPublicKeyBase64,
-            randomBytes: (length) => new Uint8Array(length).fill(9),
-          }),
-        }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      throw new Error(`Unexpected fetch URL: ${String(input)}`);
-    });
-
-    const originalConcat = Buffer.concat;
-    Buffer.concat = ((chunks: readonly Uint8Array[], totalLength?: number) => {
-      const stack = new Error().stack ?? '';
-      const callerLine = stack.split('\n')[2] ?? '';
-      if (callerLine.includes('directPeerTransport.ts')) {
-        throw new Error('Buffer.concat should not be used');
-      }
-      return originalConcat(chunks as any, totalLength as any);
-    }) as unknown as typeof Buffer.concat;
-
-    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-no-concat-'));
+    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-incremental-'));
     const destinationPath = join(tempDir, 'payload-destination.bin');
-
-    try {
-      await requestDirectPeerTransferToFile({
-        transferId: 'transfer_no_concat',
-        endpointCandidates: [{
-          kind: 'http',
-          url: 'http://127.0.0.1:46001/machine-transfers/direct/transfer_no_concat',
-          authorizationToken: 'test-token',
-          expiresAt: 10_000,
-        }, {
-          kind: 'http',
-          url: 'http://127.0.0.1:46001/machine-transfers/direct/transfer_no_concat_fallback',
-          authorizationToken: 'test-token',
-          expiresAt: 10_000,
-        }],
-        fetchFn,
-        now: () => 5_000,
-        destinationPath,
+    const transferId = 'transfer_incremental';
+    const chunks = [Buffer.from('first-chunk'), Buffer.from('second-chunk')];
+    const payload = Buffer.concat(chunks);
+    let recipientPublicKeyBase64 = '';
+    let firstChunkCommitted = false;
+    const requestedChunks: string[] = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const candidate = url.includes('/fallback/') ? 'fallback' : 'initial';
+      if (url.endsWith('/open')) {
+        const headers = init?.headers as Record<string, string>;
+        recipientPublicKeyBase64 = headers['x-happier-transfer-recipient-public-key'] ?? '';
+        firstChunkCommitted = false;
+        return Response.json({ transferId, manifestHash: createTransferManifestHash(payload), totalChunks: chunks.length });
+      }
+      const sequence = Number(url.slice(url.lastIndexOf('/') + 1));
+      requestedChunks.push(`${candidate}:${sequence}`);
+      if (sequence === 1) {
+        // A whole-transfer accumulator or a detached sink write cannot satisfy this real disk boundary.
+        expect(firstChunkCommitted).toBe(true);
+        const partialFiles = await readdir(tempDir);
+        expect(partialFiles).toHaveLength(1);
+        expect(await readFile(join(tempDir, partialFiles[0]!))).toEqual(chunks[0]);
+        if (candidate === 'initial') return new Response('unavailable', { status: 500 });
+      }
+      return Response.json({ transferId, kind: 'chunk', sequence,
+        ...createEncryptedTransferChunkEnvelope({ transferId, sequence, payload: chunks[sequence]!, recipientPublicKeyBase64,
+          randomBytes: length => new Uint8Array(length).fill(9) }),
       });
-
+    };
+    try {
+      await requestDirectPeerTransferToFile({ transferId,
+        endpointCandidates: ['initial', 'fallback'].map(candidate => ({ kind: 'http' as const,
+          url: `http://127.0.0.1:46001/${candidate}/machine-transfers/direct/${transferId}`,
+          authorizationToken: 'test-token', expiresAt: 10_000 })),
+        fetchFn, now: () => 5_000, destinationPath,
+        onProgress: async receivedBytes => {
+          if (receivedBytes === chunks[0]!.length) {
+            const partialFiles = await readdir(tempDir);
+            expect(await readFile(join(tempDir, partialFiles[0]!))).toEqual(chunks[0]);
+            firstChunkCommitted = true;
+          }
+        },
+      });
+      expect(requestedChunks).toEqual(['initial:0', 'initial:1', 'fallback:0', 'fallback:1']);
       await expect(readFile(destinationPath)).resolves.toEqual(payload);
+      expect(await readdir(tempDir)).toEqual(['payload-destination.bin']);
     } finally {
-      Buffer.concat = originalConcat;
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -2403,6 +2347,7 @@ describe('direct peer machine transfer', () => {
 
     const payload = Buffer.from(new Uint8Array(2048).fill(7));
     let recipientPublicKeyBase64 = '';
+    const largeChunkFields = new Set<string>();
 
     const fetchFn: typeof fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const headers = init?.headers as Record<string, string> | undefined;
@@ -2418,7 +2363,7 @@ describe('direct peer machine transfer', () => {
         });
       }
       if (String(input).endsWith('/chunks/0')) {
-        return new Response(JSON.stringify({
+        const chunkBody = {
           transferId: 'transfer_no_large_trim',
           kind: 'chunk',
           sequence: 0,
@@ -2429,9 +2374,11 @@ describe('direct peer machine transfer', () => {
             recipientPublicKeyBase64,
             randomBytes: (length) => new Uint8Array(length).fill(8),
           }),
-        }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
+        };
+        largeChunkFields.add(chunkBody.payloadBase64);
+        expect(() => chunkBody.payloadBase64.trim()).toThrow('String.prototype.trim should not be used for large direct-peer chunk fields');
+        return new Response(JSON.stringify(chunkBody), {
+          status: 200, headers: { 'content-type': 'application/json' },
         });
       }
       throw new Error(`Unexpected fetch URL: ${String(input)}`);
@@ -2440,9 +2387,7 @@ describe('direct peer machine transfer', () => {
     const originalTrim = String.prototype.trim;
     String.prototype.trim = function () {
       const value = String(this);
-      const stack = new Error().stack ?? '';
-      const callerLine = stack.split('\n')[2] ?? '';
-      if (value.length > 1024 && callerLine.includes('directPeerTransport.ts')) {
+      if (largeChunkFields.has(value)) {
         throw new Error('String.prototype.trim should not be used for large direct-peer chunk fields');
       }
       return originalTrim.call(this);
@@ -2799,11 +2744,17 @@ describe('direct peer machine transfer', () => {
     const { createEncryptedTransferChunkEnvelope, createTransferManifestHash } = await import('@happier-dev/transfers/node');
 
     const payload = Buffer.from('payload-for-streamed-open-body', 'utf8');
+    const digests = Array.from({ length: 128 }, (_, index) => `sha256:${String(index).padStart(64, '0')}`);
+    let digestReads = 0;
     const openBody = {
       t: 'direct_peer_streamed_open_body',
       packId: 'pack_streamed_open_body',
-      digests: Array.from({ length: 128 }, (_, index) => `sha256:${String(index).padStart(64, '0')}`),
+      get digests() {
+        digestReads += 1;
+        return digests;
+      },
     };
+    const expectedBody = JSON.stringify({ t: openBody.t, packId: openBody.packId, digests });
     let recipientPublicKeyBase64 = '';
     const observedBodyKinds: string[] = [];
 
@@ -2813,9 +2764,25 @@ describe('direct peer machine transfer', () => {
       if (url.endsWith('/open')) {
         observedBodyKinds.push(Object.prototype.toString.call(init?.body));
         recipientPublicKeyBase64 = headers?.['x-happier-transfer-recipient-public-key'] ?? '';
-        const rawBody = await new Response(init?.body as never).text();
-        expect(rawBody).toContain('"pack_streamed_open_body"');
-        expect(rawBody).toContain('"sha256:');
+        expect(init?.body).toBeInstanceOf(ReadableStream);
+        const body = init?.body as ReadableStream<Uint8Array>;
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        const readsBeforeConsumption = digestReads;
+        let rawBody = '';
+        let chunkCount = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (chunkCount === 0) expect(digestReads).toBe(readsBeforeConsumption);
+          expect(value.byteLength).toBeLessThan(Buffer.byteLength(expectedBody));
+          rawBody += decoder.decode(value, { stream: true });
+          chunkCount += 1;
+        }
+        rawBody += decoder.decode();
+        expect(chunkCount).toBeGreaterThan(1);
+        expect(digestReads).toBeGreaterThan(readsBeforeConsumption);
+        expect(JSON.parse(rawBody)).toEqual(JSON.parse(expectedBody));
         return new Response(JSON.stringify({
           transferId: 'transfer_streamed_open_body',
           manifestHash: createTransferManifestHash(payload),
@@ -2845,17 +2812,6 @@ describe('direct peer machine transfer', () => {
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
-    const originalStringify = JSON.stringify;
-    const stringifyCalls: unknown[] = [];
-    JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
-      const stack = new Error().stack ?? '';
-      const callerLine = stack.split('\n')[2] ?? '';
-      if (callerLine.includes('directPeerTransport.ts')) {
-        stringifyCalls.push(args[0]);
-      }
-      return originalStringify(...args);
-    }) as typeof JSON.stringify;
-
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-streamed-open-body-'));
     const destinationPath = join(tempDir, 'payload-destination.bin');
 
@@ -2877,10 +2833,8 @@ describe('direct peer machine transfer', () => {
       });
 
       expect(observedBodyKinds).toEqual(['[object ReadableStream]']);
-      expect(stringifyCalls).toHaveLength(0);
       await expect(readFile(destinationPath)).resolves.toEqual(payload);
     } finally {
-      JSON.stringify = originalStringify;
       await rm(tempDir, { recursive: true }).catch(() => undefined);
     }
   });
@@ -2938,16 +2892,11 @@ describe('direct peer machine transfer', () => {
     };
 
     const originalUint8Array = globalThis.Uint8Array;
-    const helperAllocationArgs: Array<number> = [];
+    const allocationSizes: Array<number> = [];
     const guardedUint8Array = new Proxy(originalUint8Array, {
       construct(target, args, newTarget) {
-        const stack = new Error().stack ?? '';
-        if (stack.includes('readJsonResponseWithBodyLimit') && stack.includes('directPeerTransport.ts')) {
-          const first = args[0];
-          if (typeof first === 'number') {
-            helperAllocationArgs.push(first);
-          }
-        }
+        const first = args[0];
+        if (typeof first === 'number') allocationSizes.push(first);
         return Reflect.construct(target, args, newTarget);
       },
     });
@@ -2980,7 +2929,12 @@ describe('direct peer machine transfer', () => {
       expect(chunkContentLength).toBeGreaterThan(0);
       // We should never preallocate a buffer exactly equal to an untrusted content-length for
       // large bodies; this is a memory spike footgun.
-      expect(helperAllocationArgs).not.toContain(chunkContentLength);
+      expect(allocationSizes.length).toBeGreaterThan(0);
+      const transferAllocationSizes = allocationSizes.slice();
+      // Positive sensitivity control: the observer must see the allocation this contract forbids.
+      new Uint8Array(chunkContentLength);
+      expect(allocationSizes.slice(transferAllocationSizes.length)).toEqual([chunkContentLength]);
+      expect(transferAllocationSizes).not.toContain(chunkContentLength);
       await expect(readFile(destinationPath)).resolves.toEqual(payload);
     } finally {
       Object.defineProperty(globalThis, 'Uint8Array', {
@@ -3415,14 +3369,6 @@ describe('direct peer machine transfer', () => {
     const registry = createDirectPeerTransferRegistry({
       advertisedPort: 46006,
       now: () => 1_000,
-      networkInterfacesFn: () => ({
-        eth0: [
-          { address: '10.0.0.2', family: 'IPv4', internal: false } as any,
-          { address: '2001:db8::1', family: 'IPv6', internal: false } as any,
-          // Zone-qualified addresses must not be advertised because they produce invalid URLs.
-          { address: 'fe80::1%en0', family: 'IPv6', internal: false } as any,
-        ],
-      }),
     });
 
     const published = registry.publishTransfer({
@@ -3446,13 +3392,6 @@ describe('direct peer machine transfer', () => {
     const registry = createDirectPeerTransferRegistry({
       advertisedPort: 46007,
       now: () => 1_000,
-      networkInterfacesFn: () => ({
-        eth0: [
-          { address: '10.0.0.2', family: 'IPv4', internal: false } as any,
-          { address: '2001:db8::1', family: 'IPv6', internal: false } as any,
-          { address: 'fe80::1%en0', family: 'IPv6', internal: false } as any,
-        ],
-      }),
     });
 
     const published = registry.publishTransfer({
@@ -3486,7 +3425,6 @@ describe('direct peer machine transfer', () => {
     registry = createDirectPeerTransferRegistry({
       advertisedPort: server.port,
       now: () => 3_000,
-      networkInterfacesFn: () => ({}),
     });
 
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-advertised-http-'));
@@ -3538,7 +3476,6 @@ describe('direct peer machine transfer', () => {
     registry = createDirectPeerTransferRegistry({
       advertisedPort: server.port,
       now: () => 3_000,
-      networkInterfacesFn: () => ({}),
     });
 
     try {
@@ -3994,7 +3931,7 @@ describe('direct peer machine transfer', () => {
     await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   });
 
-  it('accepts a predecessor open response without sizeBytes while enforcing the published commitment', async () => {
+  it('accepts a constructed open response without sizeBytes while enforcing the supplied commitment', async () => {
     const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-peer-transfer-expiry-skew-'));
     const destinationPath = join(tempDir, 'payload-destination.bin');
 

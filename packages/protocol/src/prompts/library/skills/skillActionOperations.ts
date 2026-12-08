@@ -1,5 +1,8 @@
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import type { ActionExecuteResult } from '../../../actions/actionExecutionResult.js';
+import { readActionErrorCodeV1 } from '../../../actions/actionErrorClassV1.js';
+import { redactBugReportSensitiveText } from '../../../bugs/reports/redaction.js';
+import type { ActionExecutorContext } from '../../../actions/executor/types.js';
 import { resolveArtifactOrganizationHeaderV1 } from '../../../artifacts/artifactOrganizationV1.js';
 import { readArtifactFolderCatalogV1 } from '../promptFolderActionsV1.js';
 import { readPromptLibraryCatalogRecordV1 } from '../promptLibraryCatalogV1.js';
@@ -10,10 +13,10 @@ import { mutateSkillRulesV1, removeSkillRulesV1, type SkillRulesActionPortV1 } f
 import { isMigratedReachRuleIdV1, reachRulesToDraftsV1, resolveCreateReachV1 } from '../../../reach/reachRulesChangeV1.js';
 import type { ReachRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { RegistryItemPointerV1, RegistryItemV1, RegistrySkillContentRefV1 } from '../../../registries/registryItemsV1.js';
-import type { RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
+import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
 import { RegistryUpstreamV1Schema, registryUpstreamEqualV1, type RegistryUpstreamV1 } from '../../../registries/registryUpstreamV1.js';
 import type { RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
-import { encodeSkillRevisionV1, findHeldSkillV1, readSkillLockV1, readSkillUploadRootsV1, isSkillModifiedV1, readSkillFrontmatterV1, writeSkillFrontmatterV1, SKILL_NAME_PATTERN_V1, isPluginSkillIdV1, SkillSourceFolderNameV1Schema,
+import { encodeSkillRevisionV1, findHeldSkillV1, skillSourceIdentityV1, readSkillLockV1, readSkillUploadRootsV1, isSkillModifiedV1, readSkillFrontmatterV1, writeSkillFrontmatterV1, isPluginSkillIdV1, SkillSourceFolderNameV1Schema,
   type SkillListItemV1, type SkillUnavailableItemV1, type SkillLockV1, type SkillProvenanceV1 } from './skillLibraryItemV1.js';
 import { deriveSkillTrustV1 } from './skillTrustV1.js';
 import { estimateSkillCostV1 } from './skillCostV1.js';
@@ -24,15 +27,23 @@ import { exportSkillBundlesAsZipV1, skillFileFromBytesV1 } from './skillZipV1.js
 import { FoundSkillBundleV1Schema, type FoundSkillBundleV1 } from './foundSkillTransferV1.js';
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from './firstPartySkillsV1.js';
 import { readAvailablePluginSkillItemsV1 } from './readSkillLibraryCatalog.js';
+import { buildSkillListSummaryV1, readSkillListSummaryV1, type SkillListSummaryV1 } from './skillListSummaryV1.js';
+import { compareSkillUpdateFilesV1, resolveSkillUpdateFilesV1 } from './skillUpdateFilesV1.js';
+import type { ArtifactSavedByV1 } from '../../../artifacts/artifactBinaryV1.js';
+import type { SessionCapabilitiesSetOutputV1 } from '../../../actions/specs/sessionCapabilities.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1 as inputs, SKILL_ACTION_OUTPUT_SCHEMAS_V1 as outputs, SkillInstallAcknowledgedEffectsV1Schema,
-  type SkillLibraryActionIdV1, type SkillLibraryActionInputByIdV1, type SkillLibraryActionResultByIdV1, type SkillFileInputV1, type SkillInstallAcknowledgedEffectsV1 } from './skillActionSchemasV1.js';
+  type SkillLibraryActionIdV1, type SkillLibraryActionInputByIdV1, type SkillLibraryActionResultByIdV1, type SkillFileInputV1, type SkillInstallPreviewV1, type SkillInstallAcknowledgedEffectsV1 } from './skillActionSchemasV1.js';
 
-export type SkillActionCallerV1 = Parameters<typeof resolveCreateReachV1>[0]['caller'];
+export type SkillActionCallerV1 = Parameters<typeof resolveCreateReachV1>[0]['caller'] & Pick<ActionExecutorContext, 'invocationServices'>;
+function isSkillRegistryFormatV1(format: RegistryFormatV1): format is 'skills-sh' | 'git' | 'claude-marketplace' | 'happier-catalog' {
+  return format === 'skills-sh' || format === 'git' || format === 'claude-marketplace' || format === 'happier-catalog';
+}
 export { SkillInstallAcknowledgedEffectsV1Schema, type SkillInstallAcknowledgedEffectsV1 } from './skillActionSchemasV1.js';
 export type SkillActionPortV1 = Readonly<{
   store: PromptLibraryArtifactStore; skillRules: SkillRulesActionPortV1;
+  savedBy?: ArtifactSavedByV1;
   readPluginSkills?(signal?: AbortSignal, skillIds?: readonly string[]): Promise<readonly ReadOnlySkillV1[]>;
-  includeInSession(sessionId: string, skillId: string, signal?: AbortSignal): Promise<Readonly<{ ok: boolean }>>;
+  includeInSession(sessionId: string, skillId: string, signal?: AbortSignal): Promise<SessionCapabilitiesSetOutputV1>;
   readRegistryItem?(pointer: RegistryItemPointerV1): Promise<RegistryItemV1>;
   readRegistrySource?(sourceId: string): Promise<RegistrySourceDescriptorV1>;
   /** Existing private-source transport; reach and Session acknowledgements stay in this owner. */
@@ -49,8 +60,9 @@ class SkillActionFailureV1 extends Error {
   constructor(readonly code: string, readonly current?: SkillListItemV1) { super(code); }
 }
 class SkillAcknowledgedFailureV1 extends Error {
-  constructor(readonly code: string, readonly details: SkillInstallAcknowledgedEffectsV1) { super(code); }
+  constructor(readonly code: string, readonly details: SkillInstallAcknowledgedEffectsV1, message = code) { super(message); }
 }
+class SkillRulesAcknowledgedFailureV1 extends SkillAcknowledgedFailureV1 {}
 const fail = (code: string, current?: SkillListItemV1): never => { throw new SkillActionFailureV1(code, current); };
 function unavailableSkillReason(error: unknown): SkillUnavailableItemV1['reason'] | null {
   const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
@@ -95,19 +107,18 @@ function importedGitRef(provenance: SkillProvenanceV1) {
  * Marks, on each previewed skill, the other previewed skills of the same source tree its instructions refer to
  * (`../b/SKILL.md` with `b` in the set) and the outside references each one covers.
  */
-function withSiblingSkills<T extends Readonly<{ path: string; outsideReferences?: string[] }>>(previews: readonly T[]):
+function withSiblingSkills<T extends Readonly<{ path: string; provenance: SkillProvenanceV1; outsideReferences?: string[] }>>(previews: readonly T[]):
   (T & Readonly<{ siblingSkills?: { path: string; references: string[] }[] }>)[] {
-  const paths = new Set(previews.map(item => item.path));
+  const paths = new Set(previews.map(item => skillSourceIdentityV1(item.provenance) ?? item.path));
   return previews.map(item => {
     const covered = new Map<string, string[]>();
     for (const reference of item.outsideReferences ?? [])
       for (const sibling of readSiblingSkillPathsV1(item.path, [reference]))
-        if (paths.has(sibling)) covered.set(sibling, [...covered.get(sibling) ?? [], reference]);
+        if (paths.has(skillSourceIdentityV1(item.provenance, sibling) ?? sibling)) covered.set(sibling, [...covered.get(sibling) ?? [], reference]);
     return covered.size ? { ...item, siblingSkills: [...covered].map(([path, references]) => ({ path, references })) } : item;
   });
 }
 function renameMarkdown(files: readonly SkillFileInputV1[], name?: string, description?: string): SkillFileInputV1[] {
-  if (name !== undefined && !SKILL_NAME_PATTERN_V1.test(name)) fail('invalid_skill_name');
   if (name === undefined && description === undefined) return [...files];
   return files.map(file => {
     if (file.path !== 'SKILL.md') return file;
@@ -144,7 +155,25 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     const lock = readSkillLockV1(artifact.header);
     return { artifact, skillId, revision: encodeSkillRevisionV1(artifact.revision), content, lock };
   }
-  async function* skillHeaderPages(signal?: AbortSignal) {
+  async function* skillHeaderPages(signal?: AbortSignal, skillIds?: readonly string[]) {
+    if (skillIds) {
+      const ids = [...new Set(skillIds)].filter(id => !isPluginSkillIdV1(id) && !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === id));
+      if (!ids.length) return;
+      if (!port.store.readHeadersByIds) return fail('library_unavailable');
+      const results = await port.store.readHeadersByIds(ids, { signal });
+      if (results.length !== ids.length) return fail('library_unavailable');
+      signal?.throwIfAborted();
+      const headers = results.flatMap((result, index) => {
+        if (result.status === 'rejected') throw result.reason;
+        const item = result.value;
+        if (!item) return [];
+        if (item.id !== ids[index]) return fail('library_unavailable');
+        return item.header?.kind === 'prompt_bundle.v2' && item.header.bundleSchemaId === 'skills.skill_md_v1'
+          ? [{ ...item, header: item.header, updatedAtMs: 0 }] : [];
+      });
+      yield headers;
+      return;
+    }
     if (!port.store.list) return fail('library_unavailable');
     let cursor: string | undefined;
     do {
@@ -158,11 +187,11 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     } while (cursor);
   }
   /** Upstream checks need provenance, not the library's reach/usage/folder display projection. */
-  async function listRegistryTrackedSkills(signal?: AbortSignal): Promise<readonly Pick<SkillListItemV1,
+  async function listRegistryTrackedSkills(signal?: AbortSignal, skillIds?: readonly string[]): Promise<readonly Pick<SkillListItemV1,
     'skillId' | 'name' | 'createdAt' | 'provenance' | 'upstream'>[]> {
     signal?.throwIfAborted(); port.skillRules.assertCurrent();
     const items: Pick<SkillListItemV1, 'skillId' | 'name' | 'createdAt' | 'provenance' | 'upstream'>[] = [];
-    for await (const headers of skillHeaderPages(signal)) {
+    for await (const headers of skillHeaderPages(signal, skillIds)) {
       const opened = await Promise.all(headers.map(async header => {
         try {
           const { provenance } = readSkillLockV1(header.header);
@@ -182,13 +211,21 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     }
     return items;
   }
+  function projectSummaryWithRules(skillId: string, revision: string, summary: SkillListSummaryV1, lock: SkillLockV1,
+    creator: ArtifactSavedByV1 | undefined, itemRules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null): SkillListItemV1 {
+    return { skillId, name: summary.name, description: summary.description, revision, rules: [...itemRules],
+      trust: summary.trust, cost: summary.cost, provenance: lock.provenance, modified: isSkillModifiedV1(lock, summary.digest),
+      updatePolicy: lock.updatePolicy, ...(lock.upstream ? { upstream: lock.upstream } : {}), createdAt: summary.createdAt,
+      ...(creator ? { creator } : {}), migratedFromContext: itemRules.some(rule => isMigratedReachRuleIdV1(rule.id)),
+      userInvocable: summary.userInvocable, folderId };
+  }
+  function projectSummary(skillId: string, revision: string, summary: SkillListSummaryV1, lock: SkillLockV1,
+    creator: ArtifactSavedByV1 | undefined, rules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null): SkillListItemV1 {
+    return projectSummaryWithRules(skillId, revision, summary, lock, creator, rules.filter(rule => rule.skillId === skillId), folderId);
+  }
   async function project(opened: Awaited<ReturnType<typeof read>>, rules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null = null): Promise<SkillListItemV1> {
-    const itemRules = rules.filter(rule => rule.skillId === opened.skillId);
-    return { skillId: opened.skillId, name: opened.content.frontmatter.name, description: opened.content.frontmatter.description ?? null,
-      revision: opened.revision, rules: itemRules, trust: deriveSkillTrustV1(opened.content.body.entries),
-      cost: estimateSkillCostV1(opened.content.skillMd), provenance: opened.lock.provenance, modified: isSkillModifiedV1(opened.lock, opened.content.digest),
-      updatePolicy: opened.lock.updatePolicy, ...(opened.lock.upstream ? { upstream: opened.lock.upstream } : {}), createdAt: opened.content.body.createdAtMs,
-      migratedFromContext: itemRules.some(rule => isMigratedReachRuleIdV1(rule.id)), userInvocable: opened.content.frontmatter.userInvocable, folderId };
+    return projectSummary(opened.skillId, opened.revision, buildSkillListSummaryV1(opened.content), opened.lock,
+      opened.artifact?.provenance?.skillCreator, rules, folderId);
   }
   async function current(skillId: string, signal?: AbortSignal) {
     const opened = await read(skillId, signal);
@@ -201,15 +238,20 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   }
   async function create(files: readonly SkillFileInputV1[], provenance: SkillProvenanceV1,
     caller: SkillActionCallerV1, where: SkillLibraryActionInputByIdV1['skills.create']['where'], signal?: AbortSignal, sourceFolderName?: string) {
-    const reach = resolveCreateReachV1({ kind: 'skill', caller, requested: where, ctx: { nowMs: nowMs(), newId: port.randomId } });
+    const templateSessionId = caller.invocationServices?.templateSkillSessionId;
+    const reach = templateSessionId === undefined
+      ? resolveCreateReachV1({ kind: 'skill', caller, requested: where, ctx: { nowMs: nowMs(), newId: port.randomId } })
+      : { ok: true as const, rules: [], includeInSessionId: templateSessionId };
     if (!reach.ok) return reach;
     validateFiles(files, nowMs());
     if (sourceFolderName !== undefined && !SkillSourceFolderNameV1Schema.safeParse(sourceFolderName).success) return fail('invalid_path');
-    const name = readSkillFrontmatterV1(skillMarkdown(files)).name!;
+    const frontmatter = readSkillFrontmatterV1(skillMarkdown(files));
+    const name = frontmatter.name!;
     const imported = provenance.kind === 'registry' || provenance.kind === 'link' || provenance.kind === 'wellKnown';
     const lock: SkillLockV1 = { provenance, updatePolicy: 'manual', ...(sourceFolderName ? { sourceFolderName } : {}),
       ...(imported ? { importedDigest: computePromptBundleDigestV1({ v: 1, entries: [...files], createdAtMs: 0, updatedAtMs: 0 }) } : {}) };
-    const store: PromptLibraryArtifactStore = { ...port.store, create: port.store.create ? input => port.store.create!({ ...input, header: { ...input.header, skillLock: lock } }) : undefined };
+    const store: PromptLibraryArtifactStore = { ...port.store, create: port.store.create ? input => port.store.create!({ ...input,
+      ...(port.savedBy ? { savedBy: port.savedBy } : {}), header: { ...input.header, skillLock: lock } }) : undefined };
     const created = await createPromptBundleInLibrary({ store, request: { title: name, bundleSchemaId: 'skills.skill_md_v1', entries: files,
       origin: provenance.kind === 'written' ? 'user' : 'imported' }, nowMs, signal });
     let revision = created.revision;
@@ -220,19 +262,32 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       catch { throw unreadable(); }
     }
     if (!revision) throw unreadable();
-    const base = { ok: true as const, skillId: created.artifactId, revision: encodeSkillRevisionV1(revision), includedInSessionId: null as string | null };
+    const base = { ok: true as const, skillId: created.artifactId, revision: encodeSkillRevisionV1(revision), includedInSessionId: null as string | null,
+      summary: { name, description: frontmatter.description ?? null,
+        ...(provenance.kind === 'written' && port.savedBy ? { creator: port.savedBy } : {}) } };
     if (reach.rules.length) {
-      try { const result = await mutateSkillRulesV1(port.skillRules, { items: [{ skillId: base.skillId }], change: { kind: 'replace', rules: reachRulesToDraftsV1(reach.rules) } }, signal);
-        if (!result.ok) return { ...base, incomplete: 'rules' as const }; }
-      catch { return { ...base, incomplete: 'rules' as const }; }
+      try { const result = await mutateSkillRulesV1(port.skillRules, { items: [{ skillId: base.skillId }], change: { kind: 'replace', rules: reachRulesToDraftsV1(reach.rules) } }, signal,
+        { id: base.skillId, name });
+        if (!result.ok) throw Object.assign(new Error(result.code), { code: result.code }); }
+      catch (cause) {
+        const code = readActionErrorCodeV1(cause) ?? 'internal_error';
+        throw new SkillRulesAcknowledgedFailureV1(code, { skillIds: [base.skillId], incomplete: [{ skillId: base.skillId, step: 'rules' }] },
+          cause instanceof Error ? redactBugReportSensitiveText(cause.message) : code);
+      }
     }
     return includeSkill(base, reach.includeInSessionId, signal);
   }
   async function includeSkill<T extends Readonly<{ skillId: string; includedInSessionId: string | null }>>(base: T, sessionId: string | null, signal?: AbortSignal) {
     if (sessionId) {
-      try { if (!(await port.includeInSession(sessionId, base.skillId, signal)).ok) return { ...base, incomplete: 'session_include' as const }; }
-      catch { return { ...base, incomplete: 'session_include' as const }; }
-      return { ...base, includedInSessionId: sessionId };
+      let result: SessionCapabilitiesSetOutputV1;
+      try { result = await port.includeInSession(sessionId, base.skillId, signal); }
+      catch (cause) {
+        const code = readActionErrorCodeV1(cause) ?? 'internal_error';
+        throw new SkillAcknowledgedFailureV1(code, { skillIds: [base.skillId], incomplete: [{ skillId: base.skillId, step: 'session_include' }] },
+          cause instanceof Error ? redactBugReportSensitiveText(cause.message) : code);
+      }
+      if (!result.ok) return { ...base, inclusion: result, incomplete: 'session_include' as const };
+      return { ...base, inclusion: result, includedInSessionId: sessionId };
     }
     return base;
   }
@@ -243,8 +298,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       ...(incomplete.length ? { incomplete } : {}) };
   }
   async function includeInstalledSkills(skillIds: readonly string[], sessionId: string, signal?: AbortSignal) {
-    const receipts = [];
-    for (const skillId of skillIds) receipts.push(await includeSkill({ skillId, includedInSessionId: null as string | null }, sessionId, signal));
+    const receipts = await Promise.all(skillIds.map(skillId =>
+      includeSkill({ skillId, includedInSessionId: null as string | null }, sessionId, signal)));
     return projectInstalledSkills(receipts);
   }
   async function createMany(items: readonly Readonly<{ files: readonly SkillFileInputV1[]; provenance: SkillProvenanceV1; inLibrary?: string; sourceFolderName?: string }>[],
@@ -252,21 +307,34 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     held?: Awaited<ReturnType<typeof heldSkills>>) {
     const reach = resolveCreateReachV1({ kind: 'skill', caller, requested: where, ctx: { nowMs: nowMs(), newId: port.randomId } });
     if (!reach.ok) return reach;
-    const receipts: SkillLibraryActionResultByIdV1['skills.create'][] = [];
+    const receipts: Pick<SkillLibraryActionResultByIdV1['skills.create'], 'skillId' | 'includedInSessionId' | 'incomplete'>[] = [];
+    const seenReceiptIds = new Set<string>();
+    let rulesFailure: SkillAcknowledgedFailureV1 | undefined;
     for (const item of items) {
       try {
-        const identity = held ? { provenance: item.provenance, name: readSkillFrontmatterV1(skillMarkdown(item.files)).name!,
+        const identity = !item.inLibrary && held ? { provenance: item.provenance, name: readSkillFrontmatterV1(skillMarkdown(item.files)).name!,
           digest: computePromptBundleDigestV1({ v: 1, entries: [...item.files], createdAtMs: 0, updatedAtMs: 0 }) } : null;
         const existingId = item.inLibrary ?? (held && identity ? findHeldSkillV1(held, identity)?.skillId : undefined);
-        if (existingId && receipts.some(receipt => receipt.skillId === existingId)) continue;
+        if (existingId && seenReceiptIds.has(existingId)) continue;
         const receipt = existingId
           ? await includeSkill({ ok: true as const, skillId: existingId, revision: (await read(existingId, signal)).revision,
             includedInSessionId: null }, reach.includeInSessionId, signal)
           : await create(item.files, item.provenance, caller, where, signal, item.sourceFolderName);
         if (!receipt.ok) return receipt;
         receipts.push(receipt);
+        seenReceiptIds.add(receipt.skillId);
         if (held && identity && !existingId) held.push({ ...identity, skillId: receipt.skillId });
       } catch (error) {
+        if (error instanceof SkillRulesAcknowledgedFailureV1) {
+          rulesFailure ??= error;
+          for (const skillId of error.details.skillIds) {
+            receipts.push({ skillId, includedInSessionId: null, incomplete: 'rules' });
+            seenReceiptIds.add(skillId);
+            if (held) held.push({ provenance: item.provenance, name: readSkillFrontmatterV1(skillMarkdown(item.files)).name!,
+              digest: computePromptBundleDigestV1({ v: 1, entries: [...item.files], createdAtMs: 0, updatedAtMs: 0 }), skillId });
+          }
+          continue;
+        }
         if (!receipts.length) throw error;
         const record = error && typeof error === 'object' ? error : {};
         const code = 'code' in record && typeof record.code === 'string' ? record.code : 'content_write_failed';
@@ -275,10 +343,13 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           skillIds: [...receipts.map(receipt => receipt.skillId), ...(acknowledged?.skillIds ?? [])],
           incomplete: [...receipts.flatMap(receipt => receipt.incomplete ? [{ skillId: receipt.skillId, step: receipt.incomplete }] : []), ...(acknowledged?.incomplete ?? [])],
         };
-        return { ok: false, errorCode: code, error: code, details };
+        return { ok: false, errorCode: code, error: error instanceof Error ? redactBugReportSensitiveText(error.message) : code, details };
       }
     }
-    return projectInstalledSkills(receipts);
+    const projected = projectInstalledSkills(receipts);
+    if (rulesFailure) return { ok: false, errorCode: rulesFailure.code, error: rulesFailure.message,
+      details: { skillIds: projected.skillIds, incomplete: projected.incomplete ?? [] } };
+    return projected;
   }
   async function readFound(machineId: string, path: string, signal?: AbortSignal) {
     if (!port.readFoundSkillBundle) return fail('unsupported_source');
@@ -288,7 +359,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     skillMarkdown(bundle.files);
     return bundle;
   }
-  async function update(opened: Awaited<ReturnType<typeof current>>, files: readonly SkillFileInputV1[], lock: SkillLockV1, signal?: AbortSignal, preserveBody = false) {
+  async function update(opened: Awaited<ReturnType<typeof read>>, files: readonly SkillFileInputV1[], lock: SkillLockV1, signal?: AbortSignal, preserveBody = false) {
     const artifact = opened.artifact ?? fail(opened.lock.provenance.kind === 'first_party' ? 'first_party_read_only' : 'skill_read_only');
     validateFiles(files, nowMs());
     const store: PromptLibraryArtifactStore = { ...port.store, update: input => port.store.update({ ...input,
@@ -312,11 +383,14 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   async function heldSkills(withContent: boolean, signal?: AbortSignal) {
     const held: { skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }[] = [];
     for await (const headers of skillHeaderPages(signal)) {
-      const page = await Promise.all(headers.map(async header => {
+      const batch = withContent && headers.length && port.store.readMany
+        ? await port.store.readMany(headers.map(header => header.id), { signal }) : null;
+      if (batch && batch.length !== headers.length) return fail('library_unavailable');
+      const page = await Promise.all(headers.map(async (header, index) => {
         try {
           const provenance = readSkillLockV1(header.header).provenance;
           if (!withContent) return { skillId: header.id, provenance };
-          const opened = await read(header.id, signal, []);
+          const opened = await read(header.id, signal, [], batch?.[index]);
           return { skillId: header.id, provenance, name: opened.content.frontmatter.name, digest: opened.content.digest };
         } catch (error) {
           signal?.throwIfAborted();
@@ -347,11 +421,18 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
    * A registry item or folder-specific link lists one skill, but its instructions may refer to sibling folders. Each is
    * read at the commit the item is pinned to and previewed as an imported link; the shared Add identity marks held ones.
    */
-  async function withSourceSiblingPreviews(primaries: readonly Awaited<ReturnType<typeof preview>>[], wanted: readonly string[] | undefined, signal?: AbortSignal) {
+  async function withSourceSiblingPreviews(primaries: readonly Awaited<ReturnType<typeof preview>>[], wanted: readonly string[] | undefined, signal?: AbortSignal, discoverSiblings = true) {
     const readLinkSkills = port.readLinkSkills;
-    const previews = [...primaries];
-    if (!readLinkSkills) return previews;
-    for (const primary of primaries) {
+    const seen = new Set<string>();
+    const previews = primaries.filter(item => {
+      const identity = skillSourceIdentityV1(item.provenance);
+      if (identity === null) return true;
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    });
+    if (!readLinkSkills || !discoverSiblings) return previews;
+    for (const primary of [...previews]) {
       const ref = importedGitRef(primary.provenance);
       if (!ref || !primary.outsideReferences) continue;
       const knownPaths = new Set(previews.filter(item => {
@@ -374,7 +455,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     }
     return previews;
   }
-  async function upstream(opened: Awaited<ReturnType<typeof current>>) {
+  async function upstream(opened: Awaited<ReturnType<typeof read>>) {
     const provenance = opened.lock.provenance;
     const latest = opened.lock.upstream?.latest;
     if (latest?.kind === 'wellKnown' && provenance.kind === 'wellKnown' && port.readLinkSkills) {
@@ -384,23 +465,31 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     }
     if (!latest || latest.kind !== 'gitTree') return fail('update_unavailable');
     let item: RegistryItemV1;
-    if (provenance.kind === 'registry' && port.readRegistryItem) item = await port.readRegistryItem({ sourceId: provenance.registry.sourceId, itemId: provenance.registry.itemId, version: latest.commit });
+    const registry = provenance.kind === 'registry' ? provenance.registry : null;
+    if (registry && !isSkillRegistryFormatV1(registry.format)) return fail('invalid_source');
+    if (registry && port.readRegistryItem) item = await port.readRegistryItem({ sourceId: registry.sourceId, itemId: registry.itemId, version: latest.commit });
     else if (provenance.kind === 'link' && port.readLinkSkills) {
       const candidates = await port.readLinkSkills(provenance.url, latest);
       item = candidates.find(candidate => candidate.payload.kind === 'skill' && candidate.payload.skill.ref.kind === 'gitTree' && candidate.payload.skill.ref.path === latest.path) ?? fail('update_unavailable');
     } else return fail('update_unavailable');
-    const nextProvenance: SkillProvenanceV1 = provenance.kind === 'registry' ? { ...provenance, registry: { ...provenance.registry, ref: latest } } : { kind: 'link', url: provenance.kind === 'link' ? provenance.url : '', ref: latest };
+    const nextProvenance: SkillProvenanceV1 = registry ? { kind: 'registry', registry: {
+      ...registry, format: registry.format, sourceUrl: registry.sourceUrl ?? fail('unsupported_source'), ref: latest,
+    } } : { kind: 'link', url: provenance.kind === 'link' ? provenance.url : '', ref: latest };
     const next = await preview(item, nextProvenance, provenance.kind === 'registry'
       ? { sourceId: provenance.registry.sourceId, itemId: provenance.registry.itemId, version: latest.commit }
       : provenance.kind === 'link' ? provenance.url : fail('update_unavailable'));
     return diffPreview(opened, next);
   }
-  function diffPreview(opened: Awaited<ReturnType<typeof current>>, next: Awaited<ReturnType<typeof preview>>) {
+  function diffPreview(opened: Awaited<ReturnType<typeof read>>, next: Pick<Awaited<ReturnType<typeof preview>>, 'files' | 'cost' | 'provenance'>, baseFiles?: readonly SkillFileInputV1[]) {
     const mine = projectPromptBundleActionEntriesV1(opened.content.body.entries);
-    const paths = [...new Set([...mine.map(file => file.path), ...next.files.map(file => file.path)])].sort();
-    return { next, files: paths.map(path => { const left = mine.find(file => file.path === path) ?? null, right = next.files.find(file => file.path === path) ?? null;
-      return { path, mine: left, theirs: right, changed: left?.contentBase64 !== right?.contentBase64 || left?.unixMode !== right?.unixMode }; }),
+    return { next, files: compareSkillUpdateFilesV1(mine, next.files, baseFiles),
       costDelta: { mine: estimateSkillCostV1(opened.content.skillMd), theirs: next.cost } };
+  }
+  function candidatePreview(opened: Awaited<ReturnType<typeof read>>, candidate: NonNullable<SkillLibraryActionInputByIdV1['skills.updates.diff']['candidate']>) {
+    validateFiles(candidate.baseFiles, nowMs());
+    // An absent release skill is reviewable; actual skill writes still require a valid SKILL.md.
+    if (candidate.files.length) validateFiles(candidate.files, nowMs());
+    return diffPreview(opened, { files: candidate.files, cost: estimateSkillCostV1(candidate.files.length ? skillMarkdown(candidate.files) : ''), provenance: opened.lock.provenance }, candidate.baseFiles);
   }
   async function execute(actionId: SkillLibraryActionIdV1, raw: unknown, caller: SkillActionCallerV1, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted();
@@ -409,17 +498,22 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       switch (actionId) {
         case 'skills.list': {
           const input = inputs[actionId].parse(raw);
-          if (!port.store.list) return fail('library_unavailable');
-          // Open each classified page immediately, but disclose only after full coverage.
+          // Legacy bodies are opened only for headers without the write-owned summary.
           const content = (async () => {
             const pages = [];
-            for await (const headers of skillHeaderPages(signal)) pages.push((async () => {
-              const batch = port.store.readMany ? await port.store.readMany(headers.map(header => header.id), { signal }) : null;
-              if (batch && batch.length !== headers.length) return fail('library_unavailable');
-              return Promise.allSettled(headers.map(async (header, index) => {
+            for await (const headers of skillHeaderPages(signal, input.skillIds)) pages.push((async () => {
+              const classified = headers.map(header => ({ header, summary: header.revision ? readSkillListSummaryV1(header.header) : null }));
+              const legacy = classified.filter(item => !item.summary);
+              const batch = legacy.length && port.store.readMany ? await port.store.readMany(legacy.map(item => item.header.id), { signal }) : null;
+              if (batch && batch.length !== legacy.length) return fail('library_unavailable');
+              const legacyObservations = new Map(legacy.map((item, index) => [item.header.id, batch?.[index]]));
+              return Promise.allSettled(classified.map(async ({ header, summary }) => {
                 try {
-                  // These identities came from Artifact headers, independently of plugin declarations.
-                  return { kind: 'opened' as const, header, opened: await read(header.id, signal, [], batch?.[index]) };
+                  if (summary && header.revision) return { kind: 'opened' as const, header, summary,
+                    revision: encodeSkillRevisionV1(header.revision), lock: readSkillLockV1(header.header), creator: header.provenance?.skillCreator };
+                  const opened = await read(header.id, signal, [], legacyObservations.get(header.id));
+                  return { kind: 'opened' as const, header, summary: buildSkillListSummaryV1(opened.content),
+                    revision: opened.revision, lock: opened.lock, creator: opened.artifact?.provenance?.skillCreator };
                 } catch (error) {
                   const reason = unavailableSkillReason(error);
                   if (!reason) throw error;
@@ -437,30 +531,48 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           const [[rules, usage, folderCatalog, pluginSkills], opened] = await Promise.all([
             Promise.all([rulesRead(signal), readSkillUsageCatalogV1(port.skillRules, signal),
               port.store.organization ? readArtifactFolderCatalogV1({ port: port.store.organization, signal }).catch(() => null) : null,
-              readAvailablePluginSkillItemsV1(() => port.readPluginSkills?.(signal) ?? [], signal)]),
+              readAvailablePluginSkillItemsV1(() => port.readPluginSkills?.(signal, input.skillIds) ?? [], signal)]),
             content,
           ]);
           signal?.throwIfAborted(); port.skillRules.assertCurrent();
+          const rulesBySkillId = new Map<string, Array<ReachRuleV1 & { skillId: string }>>();
+          for (const rule of rules.rules) {
+            const key = rule.skillId;
+            const group = rulesBySkillId.get(key);
+            if (group) group.push(rule);
+            else rulesBySkillId.set(key, [rule]);
+          }
+          const requestedSkillIds = input.skillIds ? new Set(input.skillIds) : null;
           const items: SkillListItemV1[] = []; const unavailableItems: SkillUnavailableItemV1[] = [];
           for (const result of opened) {
             if (result.kind === 'unavailable') { unavailableItems.push(result.item); continue; }
             const { header } = result;
             const folder = folderCatalog?.status === 'ready' ? resolveArtifactOrganizationHeaderV1({ header: header.header,
-              artifactHeadersById: folderCatalog.value.artifactHeadersById, artifactId: header.id, owned: header.owned === true }).folderId ?? null : null;
-            const item = await project(result.opened, rules.rules, folder);
+              organization: folderCatalog.value, artifactId: header.id, owned: header.owned === true }).folderId ?? null : null;
+            const item = projectSummaryWithRules(header.id, result.revision, result.summary, result.lock, result.creator,
+              rulesBySkillId.get(header.id) ?? [], folder);
             items.push(usage && Object.hasOwn(usage.row.lastUsedAt, item.skillId)
               ? { ...item, lastUsedAt: usage.row.lastUsedAt[item.skillId] } : item);
           }
           for (const skill of [...FIRST_PARTY_SKILLS_V1, ...pluginSkills]) {
-            const item = await project(await read(skill.skillId, signal, pluginSkills), rules.rules);
+            if (requestedSkillIds && !requestedSkillIds.has(skill.skillId)) continue;
+            const openedSkill = await read(skill.skillId, signal, pluginSkills);
+            const item = projectSummaryWithRules(openedSkill.skillId, openedSkill.revision, buildSkillListSummaryV1(openedSkill.content),
+              openedSkill.lock, openedSkill.artifact?.provenance?.skillCreator, rulesBySkillId.get(openedSkill.skillId) ?? [], null);
             items.push(usage && Object.hasOwn(usage.row.lastUsedAt, item.skillId)
               ? { ...item, lastUsedAt: usage.row.lastUsedAt[item.skillId] } : item);
           }
           const usageObservedSince = skillUsageObservedSinceV1(usage?.row);
-          result = { usageObservedSince, ...(unavailableItems.length ? { unavailableItems } : {}), items: items.filter(item => { const statuses = deriveSkillAccountStatusesV1(item, { nowMs: nowMs(), usageObservedSince });
-            return (!input.query || `${item.name} ${item.description ?? ''}`.toLowerCase().includes(input.query.toLowerCase()))
-              && (!input.state || input.state === 'in_use' && !statuses.includes('off') || input.state === 'off' && statuses.includes('off')
-                || (input.state === 'updates' || input.state === 'needs_attention') && statuses.includes('update')); }),
+          const queryLower = input.query?.toLowerCase();
+          const now = input.state ? nowMs() : 0;
+          const filteredItems = !queryLower && !input.state ? items : items.filter(item => {
+            if (queryLower && !`${item.name} ${item.description ?? ''}`.toLowerCase().includes(queryLower)) return false;
+            if (!input.state) return true;
+            const statuses = deriveSkillAccountStatusesV1(item, { nowMs: now, usageObservedSince });
+            return input.state === 'in_use' && !statuses.includes('off') || input.state === 'off' && statuses.includes('off')
+              || (input.state === 'updates' || input.state === 'needs_attention') && statuses.includes('update');
+          });
+          result = { usageObservedSince, ...(unavailableItems.length ? { unavailableItems } : {}), items: filteredItems,
             revision: `${rules.revision}:${usage?.revision ?? 'unavailable'}:${items.map(item => item.revision).join(',')}:${JSON.stringify(unavailableItems)}` }; break;
         }
         case 'skills.create': { const input = inputs[actionId].parse(raw); result = await create(renameMarkdown(input.files, input.name, input.description), { kind: 'written' }, caller, input.where, signal); break; }
@@ -498,7 +610,10 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           catch { result = { deleted: true, rulesLeft: true }; } break; }
         case 'skills.install': { const input = inputs[actionId].parse(raw);
           const reach = resolveCreateReachV1({ kind: 'skill', caller, requested: input.where, ctx: { nowMs: nowMs(), newId: port.randomId } }); if (!reach.ok) return reach;
-          if (input.source.kind === 'registry' && port.executeRegistryInstall && (await port.readRegistrySource?.(input.source.sourceId))?.token) {
+          const registrySource = input.source.kind === 'registry' ? await port.readRegistrySource?.(input.source.sourceId) : undefined;
+          if (registrySource && (!isSkillRegistryFormatV1(registrySource.format)
+            || !registrySource.kinds.some(kind => kind === 'skill'))) return fail('invalid_source');
+          if (input.source.kind === 'registry' && port.executeRegistryInstall && registrySource && !('packageContent' in registrySource) && registrySource.token) {
             // Existing where operands carry the resolved rule intent across the
             // transport; no caller provenance or authority is added to the wire.
             const delegated = await port.executeRegistryInstall({ ...input, source: input.source,
@@ -520,10 +635,25 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             const uploaded = input.source.files;
             const roots = readSkillUploadRootsV1(uploaded.map(file => file.path));
             if (!roots.length) return fail('missing_required_entry');
+            const rootSet = new Set(roots);
+            const hasEmptyRoot = rootSet.has('');
+            const filesByRoot = new Map<string, SkillFileInputV1[]>(roots.map(root => [root, []]));
+            for (const file of uploaded) {
+              if (hasEmptyRoot) filesByRoot.get('')!.push(file);
+              let slash = file.path.indexOf('/');
+              while (slash !== -1) {
+                const prefix = file.path.slice(0, slash);
+                if (rootSet.has(prefix)) {
+                  filesByRoot.get(prefix)!.push({ ...file, path: file.path.slice(slash + 1) });
+                }
+                slash = file.path.indexOf('/', slash + 1);
+              }
+            }
+            const importedAt = nowMs();
             previews = roots.map(path => {
-              const files = uploaded.filter(file => !path || file.path.startsWith(path + '/')).map(file => ({ ...file, path: path ? file.path.slice(path.length + 1) : file.path }));
-              validateFiles(files, nowMs()); const md = skillMarkdown(files), fm = readSkillFrontmatterV1(md);
-              return { path, name: fm.name!, description: fm.description ?? null, files, provenance: { kind: 'upload' as const, importedAt: nowMs() }, trust: deriveSkillTrustV1(files), cost: estimateSkillCostV1(md), ...outsideReferences(md, files) };
+              const files = filesByRoot.get(path)!;
+              validateFiles(files, importedAt); const md = skillMarkdown(files), fm = readSkillFrontmatterV1(md);
+              return { path, name: fm.name!, description: fm.description ?? null, files, provenance: { kind: 'upload' as const, importedAt }, trust: deriveSkillTrustV1(files), cost: estimateSkillCostV1(md), ...outsideReferences(md, files) };
             });
           }
           else if (input.source.kind === 'registry') { if (!port.readRegistryItem || !port.readRegistrySource) return fail('unsupported_source'); const pointer = input.source;
@@ -531,6 +661,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             if (item.payload.kind !== 'skill') return fail('unsupported_source');
             if ((item.payload.skill.ref.kind === 'gitTree' ? item.payload.skill.ref.commit : item.payload.skill.ref.digest) !== pointer.version) return fail('registry_version_mismatch');
             const source = await port.readRegistrySource(pointer.sourceId);
+            if ('packageContent' in source) return fail('unsupported_source');
             const primary = await preview(item, { kind: 'registry', registry: { sourceId: pointer.sourceId, itemId: pointer.itemId,
               sourceUrl: source.url, format: source.format, ref: item.payload.skill.ref, importedAt: nowMs() } },
               { sourceId: pointer.sourceId, itemId: pointer.itemId, version: pointer.version });
@@ -550,16 +681,19 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             previews = await withSourceSiblingPreviews(await Promise.all(items.map(item => {
               if (item.payload.kind !== 'skill') return fail('unsupported_source');
               return preview(item, item.payload.skill.ref.kind === 'wellKnown' ? item.payload.skill.ref : { kind: 'link', url, ref: item.payload.skill.ref }, url);
-            })), input.selectPaths, signal); }
+            // Reviewed refs already name the exact selected source trees; paths alone cannot distinguish repositories.
+            })), input.selectPaths, signal, input.source.refs === undefined); }
           const held = await heldSkills(input.source.kind === 'upload', signal);
-          const selected = withSiblingSkills(previews.filter(item => !input.selectPaths || input.selectPaths.includes(item.path))).map(item => {
+          const heldNames = new Set(held.map(item => item.name));
+          const selected = withSiblingSkills(previews.filter(item => !input.selectPaths || input.selectPaths.includes(item.path))).map((item): SkillInstallPreviewV1 => {
             const existing = findHeldSkillV1(held, { ...item, digest: computePromptBundleDigestV1({ v: 1, entries: item.files, createdAtMs: 0, updatedAtMs: 0 }) });
-            return { ...item, ...(existing ? { inLibrary: existing.skillId } : {}) };
+            return { ...item, ...(existing ? { inLibrary: existing.skillId }
+              : heldNames.has(item.name) ? { sameNameInLibrary: true as const } : {}) };
           });
           if (input.dryRun) {
-            const heldPaths = new Set(selected.filter(item => item.inLibrary).map(item => item.path));
+            const heldPaths = new Set(selected.filter(item => item.inLibrary).map(item => skillSourceIdentityV1(item.provenance) ?? item.path));
             result = { items: selected.map(({ siblingSkills, ...item }) => {
-              const offered = siblingSkills?.filter(sibling => !heldPaths.has(sibling.path));
+              const offered = siblingSkills?.filter(sibling => !heldPaths.has(skillSourceIdentityV1(item.provenance, sibling.path) ?? sibling.path));
               return offered?.length ? { ...item, siblingSkills: offered } : item;
             }) }; break;
           }
@@ -569,19 +703,31 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             return { ...item, ...(sourceFolderName ? { sourceFolderName } : {}) };
           }), caller, input.where, signal, held); break; }
         case 'skills.export': { const input = inputs[actionId].parse(raw); const items = await Promise.all(input.skillIds.map(async id => { const opened = await read(id, signal); return { name: opened.content.frontmatter.name, files: projectPromptBundleActionEntriesV1(opened.content.body.entries) }; })); result = await exportSkillBundlesAsZipV1(items); break; }
-        case 'skills.updates.diff': { const input = inputs[actionId].parse(raw), diff = await upstream(await current(input.skillId, signal)); result = { files: diff.files, costDelta: diff.costDelta }; break; }
-        case 'skills.updates.apply': { const input = inputs[actionId].parse(raw), opened = await reviewed(input.skillId, input.expectedRevision, signal), diff = await upstream(opened);
+        case 'skills.updates.diff': { const input = inputs[actionId].parse(raw);
+          const opened = input.candidate ? await read(input.skillId, signal, []) : await current(input.skillId, signal);
+          const diff = input.candidate ? candidatePreview(opened, input.candidate) : await upstream(opened);
+          result = { files: diff.files, revision: opened.revision, costDelta: diff.costDelta }; break; }
+        case 'skills.updates.apply': { const input = inputs[actionId].parse(raw);
+          const source = input.candidate ? undefined : await reviewed(input.skillId, input.expectedRevision, signal);
+          const opened = source ?? await read(input.skillId, signal, []);
+          if (input.candidate && input.expectedRevision !== opened.revision) return fail('revision_conflict');
+          const diff = input.candidate ? candidatePreview(opened, input.candidate) : await upstream(opened);
           const changed = diff.files.filter(file => file.changed);
-          if (opened.item.modified && changed.some(file => input.choices?.[file.path] === undefined)) return fail('choices_required');
-          const files = diff.files.flatMap(file => { const selected = input.choices?.[file.path] === 'mine' ? file.mine : file.theirs; return selected ? [selected] : []; });
-          const keepMine = changed.some(file => input.choices?.[file.path] === 'mine');
-          const lock = { ...opened.lock, provenance: diff.next.provenance, upstream: { state: 'current' as const },
+          if (source?.item.modified && changed.some(file => input.choices?.[file.path] === undefined)) return fail('choices_required');
+          const resolved = resolveSkillUpdateFilesV1(diff.files, input);
+          if (!resolved.ok) return fail(resolved.code);
+          if (input.candidate && !resolved.changed) {
+            result = { revision: opened.revision, provenance: opened.lock.provenance }; break;
+          }
+          const files = resolved.files;
+          const keepMine = changed.some(file => input.choices?.[file.path] === 'mine' || input.choices?.[file.path] === 'both');
+          const lock = input.candidate ? opened.lock : { ...opened.lock, provenance: diff.next.provenance, upstream: { state: 'current' as const },
             ...(!keepMine ? { importedDigest: computePromptBundleDigestV1({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 }) } : {}) };
           result = { ...await update(opened, files, lock, signal), provenance: lock.provenance }; break; }
       }
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
       return outputs[actionId].parse(result);
-    } catch (error) { if (error instanceof SkillAcknowledgedFailureV1) return { ok: false, errorCode: error.code, error: error.code, details: error.details };
+    } catch (error) { if (error instanceof SkillAcknowledgedFailureV1) return { ok: false, errorCode: error.code, error: error.message, details: error.details };
       if (error instanceof SkillActionFailureV1) return { ok: false, code: error.code, ...(error.current ? { current: error.current } : {}) };
       if (error && typeof error === 'object' && 'code' in error && error.code === 'invalid_skill_lock') return { ok: false, code: 'invalid_skill_lock' };
       throw error; }

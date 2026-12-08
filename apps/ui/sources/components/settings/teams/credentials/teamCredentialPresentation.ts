@@ -1,10 +1,9 @@
 import type {
     TeamCredentialBrokerPlacementV1,
-    TeamCredentialDeliveryModeV1,
+    TeamCredentialRouteV1,
     TeamCredentialRequestProtocolKindV1,
-    TeamCredentialResourceRecoveryActionV1,
     TeamCredentialResourceSummaryV1,
-    TeamCredentialResourceReadinessV1,
+    TeamCredentialResourceCatalogEntryV1,
     TeamCredentialResourceSourcePresentationV1,
     TeamCredentialSessionUsePolicyV1,
     TeamCredentialSourceBindingV1,
@@ -15,13 +14,27 @@ import type {
     TeamCredentialUsageLimitV1,
 } from '@happier-dev/protocol/teams';
 
+import {
+    canReadTeamCredentialUsageBreakdownV1,
+    TeamCredentialResourceErrorV1Schema,
+    TeamCredentialUsageBreakdownDimensionV1Schema,
+    type TeamCredentialExternalApiUnavailableReasonV1,
+} from '@happier-dev/protocol/teams';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
-import { teamMutationFailureLabel } from '../teamMutationPresentation';
+import { teamMutationFailureLabel, teamReadFailureAction, teamReadFailureLabel, type TeamReadFailureRetry } from '../teamMutationPresentation';
 import type { ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getConnectedAccountNativeLoginConstraints } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceMarkId } from '@/components/settings/connectedServices/model/resolveQualifiedConnectedServiceMarkId';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { TeamCredentialResourceState } from './readinessPresentation';
+import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
+export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
+import { teamCredentialReconnectPresentation } from './sourceHealthPresentation';
+import { teamCredentialRecoveryPresentation, teamCredentialStatusPresentation, type TeamCredentialRecoveryPresentation } from './credentialStatusPresentation';
+import { teamCredentialBrokerMachineLabel } from './teamCredentialBrokerMachineSelection';
+export { resourceStateLabel, type TeamCredentialResourceState } from './readinessPresentation';
 
 /** Member keys are Account identities; their titles consume the Members presentation rule. */
 export function usageBreakdownPresentation(
@@ -94,24 +107,10 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
     }
 }
 
-export function deliveryModeLabel(mode: TeamCredentialDeliveryModeV1): string {
-    switch (mode) {
-        case 'brokered':
-            return t('teams.credentials.delivery.brokered');
-        case 'direct':
-            return t('teams.credentials.delivery.direct');
-        case 'both':
-            return t('teams.credentials.delivery.both');
-    }
-}
-
 export function recipientDeliveryMode(
-    resource: Readonly<{ mayBroker: boolean; mayReceiveDirect: boolean }>,
-): TeamCredentialDeliveryModeV1 | null {
-    if (resource.mayBroker && resource.mayReceiveDirect) return 'both';
-    if (resource.mayReceiveDirect) return 'direct';
-    if (resource.mayBroker) return 'brokered';
-    return null;
+    resource: Readonly<{ allowedRoutes?: readonly TeamCredentialRouteV1[] }>,
+): readonly TeamCredentialRouteV1[] | null {
+    return resource.allowedRoutes?.length ? resource.allowedRoutes : null;
 }
 
 /**
@@ -122,14 +121,15 @@ export function recipientDeliveryMode(
  * A resource nobody can reach yet says so instead of claiming a mode.
  */
 export function resourceDeliverySummary(resource: TeamCredentialResourceSummaryV1): string | null {
-    const modes = new Set<TeamCredentialDeliveryModeV1>([
-        ...(resource.allMembersDeliveryMode === null ? [] : [resource.allMembersDeliveryMode]),
-        ...resource.groupGrants.map((grant) => grant.deliveryMode),
-        ...resource.memberGrants.map((grant) => grant.deliveryMode),
-    ]);
+    const audiences = [
+        ...(resource.allMembersAllowedRoutes === null ? [] : [resource.allMembersAllowedRoutes]),
+        ...resource.groupGrants.map((grant) => grant.allowedRoutes),
+        ...resource.memberGrants.map((grant) => grant.allowedRoutes),
+    ];
+    const modes = new Set(audiences.map(routes => [...routes].sort().join(',')));
     if (modes.size === 0) return null;
     if (modes.size === 1) {
-        const [only] = [...modes];
+        const [only] = audiences;
         return only === undefined ? null : deliveryModeLabel(only);
     }
     return t('teams.credentials.delivery.mixed');
@@ -150,13 +150,13 @@ export function resourceDirectExposure(
     resource: TeamCredentialResourceSummaryV1,
 ): TeamCredentialDirectExposure {
     const modes = [
-        ...(resource.allMembersDeliveryMode === null ? [] : [resource.allMembersDeliveryMode]),
-        ...resource.groupGrants.map((grant) => grant.deliveryMode),
-        ...resource.memberGrants.map((grant) => grant.deliveryMode),
+        ...(resource.allMembersAllowedRoutes === null ? [] : [resource.allMembersAllowedRoutes]),
+        ...resource.groupGrants.map((grant) => grant.allowedRoutes),
+        ...resource.memberGrants.map((grant) => grant.allowedRoutes),
     ];
     if (modes.length === 0) return 'none';
-    if (modes.every((mode) => mode === 'direct')) return 'only';
-    return modes.some((mode) => mode !== 'brokered') ? 'some' : 'none';
+    if (modes.every((routes) => routes.length === 1 && routes.includes('direct'))) return 'only';
+    return modes.some((routes) => routes.includes('direct')) ? 'some' : 'none';
 }
 
 /**
@@ -168,7 +168,7 @@ export function resourceDirectExposure(
  */
 export function audienceSummary(resource: TeamCredentialResourceSummaryV1): string {
     const parts: string[] = [];
-    if (resource.allMembersDeliveryMode !== null) parts.push(t('teams.credentials.audience.everyone'));
+    if (resource.allMembersAllowedRoutes !== null) parts.push(t('teams.credentials.audience.everyone'));
     if (resource.groupGrants.length > 0) {
         parts.push(t('teams.credentials.audience.groupCount', { count: resource.groupGrants.length }));
     }
@@ -184,34 +184,12 @@ export function audienceSummary(resource: TeamCredentialResourceSummaryV1): stri
  * The Home computes this from current source, broker, policy and limit facts.
  * The client renders that answer without becoming a second evaluator.
  */
-export type TeamCredentialResourceState = TeamCredentialResourceReadinessV1['kind'];
-
 export function resourceState(
-    resource: TeamCredentialResourceSummaryV1,
+    resource: Pick<TeamCredentialResourceSummaryV1, 'readiness'>,
     options?: Readonly<{ audienceKnown?: boolean }>,
 ): TeamCredentialResourceState {
     void options;
     return resource.readiness.kind;
-}
-
-export function resourceStateLabel(state: TeamCredentialResourceState): string {
-    switch (state) {
-        case 'available':
-            return t('teams.credentials.state.available');
-        case 'resource_unavailable':
-            return t('teams.credentials.state.disabled');
-        case 'resource_corrupt':
-        case 'source_unavailable':
-            return t('teams.credentials.errors.sourceMissing');
-        case 'broker_unavailable':
-            return t('teams.credentials.errors.brokerUnavailable');
-        case 'update_required':
-            return t('teams.unavailable.updateRequired');
-        case 'policy_denied':
-            return t('teams.credentials.forbidden');
-        case 'limit_reached':
-            return t('teams.credentials.limits.reached');
-    }
 }
 
 export function sessionUsePolicyLabel(policy: TeamCredentialSessionUsePolicyV1): string {
@@ -237,13 +215,19 @@ export function sessionUsePolicyLabel(policy: TeamCredentialSessionUsePolicyV1):
  * checks the same capability before offering them.
  */
 function resourceRowFacts(
-    resource: TeamCredentialResourceSummaryV1,
-): Readonly<{ identity: readonly string[]; state: string }> {
+    resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
+): Readonly<{ identity: readonly string[]; state: readonly string[] }> {
+    const administration = 'capabilities' in resource ? resource : null;
+    const recipientDelivery = 'allowedRoutes' in resource ? recipientDeliveryMode(resource) : null;
     const identity = [
-        sourceKindLabel(resource.source ?? resource.sourcePresentation),
-        resource.capabilities.manageAudience ? resourceDeliverySummary(resource) : null,
+        sourceKindLabel(administration?.source ?? resource.sourcePresentation),
+        administration
+            ? administration.capabilities.manageAudience ? resourceDeliverySummary(administration) : null
+            : recipientDelivery ? deliveryModeLabel(recipientDelivery) : null,
     ].filter((part): part is string => part !== null && part !== '');
-    return { identity, state: resourceStateLabel(resourceState(resource)) };
+    // The same status owner as the detail page: the cause, then whom to ask for a viewer who cannot repair it.
+    const status = teamCredentialStatusPresentation(resource);
+    return { identity, state: status.handoff === null ? [status.cause] : [status.cause, status.handoff] };
 }
 
 /**
@@ -255,30 +239,53 @@ function resourceRowFacts(
  * clause so the name stays a name rather than a recital of the subtitle.
  */
 export function resourceAccessibilityLabel(
-    resource: TeamCredentialResourceSummaryV1,
+    resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
+    displayName: string | null,
     // The Home's per-resource `capabilities` is the one viewer-authority gate;
     // a caller cannot widen or narrow what this viewer was told.
     options?: Readonly<{ audienceKnown?: boolean }>,
 ): string {
     void options;
     const facts = resourceRowFacts(resource);
-    return [resource.displayName, ...facts.identity, facts.state].join(', ');
+    return [displayName ?? t('teams.credentials.title'), ...facts.identity, ...facts.state].join(', ');
 }
 
 /**
  * The complete list-row projection, rendered without interpreting authority.
- * Every fact comes from the one Home list answer; source internals and raw IDs
+ * Every fact comes from the Home's administration or recipient projection; source internals and raw IDs
  * are intentionally absent even when the source custodian can edit them on the
  * detail route.
  */
 export function resourceAdministrationSummaryLines(
-    resource: TeamCredentialResourceSummaryV1,
+    resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
+    /** A state the list already says once above its rows (`teamCredentialListSharedState`). */
+    sharedState: string | null = null,
 ): readonly string[] {
     const facts = resourceRowFacts(resource);
     // A usable resource says nothing about its state: only a state that needs someone earns a line.
-    return resourceState(resource) === 'available'
-        ? [facts.identity.join(' · ')]
-        : [facts.identity.join(' · '), facts.state];
+    if (resourceState(resource) === 'available') return [facts.identity.join(' · ')];
+    const state = facts.state.join('\n');
+    return state === sharedState ? [facts.identity.join(' · ')] : [facts.identity.join(' · '), ...facts.state];
+}
+
+/**
+ * One cause said once: when every row that needs someone states the same thing (one unreachable
+ * broker behind several credentials), the list says it above its rows and the rows drop it. A
+ * single affected row, or rows with different causes, keep their own line.
+ */
+export function teamCredentialListSharedState(
+    resources: ReadonlyArray<TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1>,
+): string | null {
+    let shared: string | null = null;
+    let count = 0;
+    for (const resource of resources) {
+        if (resourceState(resource) === 'available') continue;
+        const state = resourceRowFacts(resource).state.join('\n');
+        if (shared !== null && state !== shared) return null;
+        shared = state;
+        count += 1;
+    }
+    return count >= 2 ? shared : null;
 }
 
 /**
@@ -288,11 +295,15 @@ export function resourceAdministrationSummaryLines(
  * a row out from under someone who is reaching for it. Ties fall back to the
  * resource id so two identically named resources still have a stable order.
  */
-export function orderTeamCredentialResources(
-    resources: readonly TeamCredentialResourceSummaryV1[],
-): readonly TeamCredentialResourceSummaryV1[] {
+export function orderTeamCredentialResources<T extends Pick<TeamCredentialResourceSummaryV1, 'id'>>(
+    resources: readonly T[],
+    displayNames: Readonly<Record<string, string | null>> = {},
+): readonly T[] {
     return [...resources].sort((left, right) => {
-        const byName = left.displayName.localeCompare(right.displayName);
+        // Labels are opened in the client, so storage ciphertext can never
+        // influence ordering. An unopened row has a stable id fallback until
+        // its authorized recipient projection settles.
+        const byName = (displayNames[left.id] ?? left.id).localeCompare(displayNames[right.id] ?? right.id);
         return byName !== 0 ? byName : left.id.localeCompare(right.id);
     });
 }
@@ -311,103 +322,75 @@ export function brokerPoolChoiceLabel(
     return pool.displayName?.trim() || t('teams.credentials.detail.brokerUnnamedPool');
 }
 
-export function brokerPlacementLabel(resource: TeamCredentialResourceSummaryV1): string {
-    if (resource.brokerPlacement === null) return t('teams.credentials.detail.brokerNone');
+export function brokerPlacementLabel(
+    resource: TeamCredentialResourceSummaryV1,
+    presentation?: Readonly<{
+        serverId?: string;
+        pickerRows?: Pick<Parameters<typeof teamCredentialBrokerMachineLabel>[0], 'pickerRows'>['pickerRows'];
+        /** Opened locally from the recipient projection, keyed by Pool id. */
+        poolDisplayNames?: Readonly<Record<string, string | null>>;
+    }>,
+): string {
+    // A value, never the action's own label: the owner's "Choose a broker location" button sits beside it.
+    if (resource.brokerPlacement === null) return t('teams.credentials.detail.brokerNotChosen');
+    // A placement the Home did not name says so; a missing name is not an availability fact, which
+    // belongs to readiness on the state row.
+    const unnamedPlacement = resource.capabilities.updateBrokerPlacement
+        ? resource.brokerPlacement.kind === 'machine_pool'
+            ? t('teams.credentials.detail.brokerUnnamedPool')
+            : t('teams.credentials.detail.brokerUnnamedMachine')
+        : t('teams.credentials.detail.brokerChosen');
     if (resource.brokerPlacement.kind === 'machine_pool') {
         // A Pool is named as one: "Development" beside a Machine's own display
         // name is otherwise indistinguishable from a single computer, and the
         // two behave differently when a connection opens.
-        const selectedPool = resource.brokerPresentation.selectedPool;
-        const poolName = selectedPool?.poolId === resource.brokerPlacement.poolId
-            ? selectedPool.displayName?.trim()
-            : null;
+        const poolName = presentation?.poolDisplayNames?.[resource.brokerPlacement.poolId]?.trim() ?? null;
         return poolName
             ? `${t('machinePools.title')} · ${poolName}`
-            : t('teams.credentials.detail.brokerChosen');
+            : unnamedPlacement;
+    }
+    if (resource.capabilities.updateBrokerPlacement && presentation?.serverId && presentation.pickerRows) {
+        const label = teamCredentialBrokerMachineLabel({
+            serverId: presentation.serverId,
+            pickerRows: presentation.pickerRows,
+            machineId: resource.brokerPlacement.machineId,
+            unnamedTitle: unnamedPlacement,
+        });
+        if (label) return label;
     }
     const selected = resource.brokerPresentation.selectedTarget;
     if (selected?.machineId !== resource.brokerPlacement.machineId) {
-        return t('teams.credentials.detail.brokerChosen');
+        return unnamedPlacement;
     }
-    return selected.displayName?.trim() || t('teams.credentials.detail.brokerChosen');
+    return selected.displayName?.trim() || unnamedPlacement;
 }
 
-/**
- * The Home's recovery instruction for one unavailable resource, mapped to the
- * single destination that instruction names.
- *
- * The server owns the enum; this module only decides which existing destination
- * each arm means and what the row says. Nothing here decides authority: whether
- * a viewer may actually reach the resource's Settings is applied again by the
- * surface they land on, from the Home's own viewer projection.
- */
-export type TeamCredentialRecoveryDestination =
-    | 'retry'
-    | 'resource_settings'
-    | 'broker_selection'
-    | 'source_owner_handoff'
-    | 'app_update'
-    | 'choose_another_resource';
-
-export type TeamCredentialRecoveryTranslationKey =
-    | 'teams.unavailable.retry'
-    | 'teams.credentials.recovery.openSettings'
-    | 'teams.credentials.recovery.selectBroker'
-    | 'teams.credentials.recovery.ownerHandoff'
-    | 'teams.credentials.recovery.updateApp'
-    | 'teams.credentials.recovery.chooseAnother';
-
-export type TeamCredentialRecoveryPresentation = Readonly<{
-    destination: TeamCredentialRecoveryDestination;
-    labelKey: TeamCredentialRecoveryTranslationKey;
-}>;
-
-/**
- * Maps the server-owned recovery enum onto one destination.
- *
- * `source_owner_action` and `select_broker` can only be repaired by the source
- * custodian, so anyone else — including a Team manager, whose surface is
- * audience and limits, not the source — is handed to the owner instead of
- * being offered a destination that would refuse them.
- */
-export function teamCredentialRecoveryPresentation(
-    action: TeamCredentialResourceRecoveryActionV1 | null | undefined,
-    options?: Readonly<{ isSourceCustodian?: boolean }>,
+/** Uses the Home's existing edit capability; consumers do not infer ownership. */
+export function teamCredentialBrokerPlacementAction(
+    resource: TeamCredentialResourceSummaryV1,
 ): TeamCredentialRecoveryPresentation | null {
-    switch (action) {
-        case 'retry':
-            return { destination: 'retry', labelKey: 'teams.unavailable.retry' };
-        case 'source_owner_action':
-            return options?.isSourceCustodian === true
-                ? { destination: 'resource_settings', labelKey: 'teams.credentials.recovery.openSettings' }
-                : { destination: 'source_owner_handoff', labelKey: 'teams.credentials.recovery.ownerHandoff' };
-        case 'select_broker':
-            return options?.isSourceCustodian === true
-                ? { destination: 'broker_selection', labelKey: 'teams.credentials.recovery.selectBroker' }
-                : { destination: 'source_owner_handoff', labelKey: 'teams.credentials.recovery.ownerHandoff' };
-        case 'update_required':
-            return { destination: 'app_update', labelKey: 'teams.credentials.recovery.updateApp' };
-        case 'choose_another_resource':
-            return { destination: 'choose_another_resource', labelKey: 'teams.credentials.recovery.chooseAnother' };
-        default:
-            return null;
-    }
+    return resource.capabilities.updateBrokerPlacement
+        ? teamCredentialRecoveryPresentation('select_broker', { isSourceCustodian: true })
+        : null;
 }
 
-/** The localized label for surfaces that own the global translator. */
-export function teamCredentialRecoveryLabel(presentation: TeamCredentialRecoveryPresentation): string {
-    return t(presentation.labelKey);
-}
+export {
+    recoveryDestinationIsNavigable,
+    teamCredentialRecoveryLabel,
+    teamCredentialRecoveryPresentation,
+    type TeamCredentialRecoveryDestination,
+    type TeamCredentialRecoveryPresentation,
+    type TeamCredentialRecoveryTranslationKey,
+} from './credentialStatusPresentation';
 
-/**
- * Whether this recovery names a destination the current surface can open.
- *
- * `source_owner_handoff` is guidance because the viewer is not the person who
- * can act. `choose_another_resource` navigates back to the existing
- * resource catalog; it does not create another selection owner.
- */
-export function recoveryDestinationIsNavigable(destination: TeamCredentialRecoveryDestination): boolean {
-    return destination !== 'source_owner_handoff';
+/** Share and Team offer surfaces consume the same declaration-owned native-login constraint. */
+export function credentialBrokeredSourceUseMessage(service: Readonly<{ pluginId: string; localId: string }> | undefined,
+    registry?: Pick<ConnectedServiceRegistrySnapshot, 'entries'>): string | undefined {
+    if (!service) return undefined;
+    const constraints = getConnectedAccountNativeLoginConstraints(service, registry);
+    return constraints.length > 0 ? t('teams.credentials.edit.brokeredNativeLoginUse', {
+        agentNames: [...new Set(constraints.map(constraint => constraint.title))].join(', '),
+    }) : undefined;
 }
 
 /**
@@ -418,16 +401,105 @@ export function recoveryDestinationIsNavigable(destination: TeamCredentialRecove
  * limit, a stale revision and a departed Group member with the same non-answer.
  * Codes this domain does not own fall back to the shared Team vocabulary.
  */
-export function credentialFailureMessage(failure: HomeDomainFailure<string>): string {
+export function credentialDirectExportFailureMessage(
+    failure: TeamCredentialResourceSummaryV1['directExportFailure'],
+    support?: TeamCredentialResourceSummaryV1['directExportSupport'],
+    source?: TeamCredentialSourceBindingV1 | null,
+): string | undefined {
+    if (support === 'unsupported') return credentialBrokeredSourceUseMessage(source?.kind === 'connected_account'
+        ? source.target.account.service : source?.kind === 'connected_pool' ? source.target.service : undefined)
+        ?? t('teams.credentials.edit.directUnsupported');
+    return failure === undefined ? undefined : failure.message ?? t('common.unavailable');
+}
+
+export function presentCredentialListReadFailure(
+    failure: HomeDomainFailure<string>,
+    recovery: Readonly<{
+        retry: TeamReadFailureRetry;
+        openActionSettings: () => void;
+        signIn: AttentionBannerAction;
+    }>,
+): Readonly<{ message: string; action?: AttentionBannerAction }> {
+    return presentCredentialReadFailure(failure, () => failure.code === 'team_authentication_required'
+        ? recovery.signIn
+        : teamReadFailureAction(failure, recovery.retry, recovery.openActionSettings));
+}
+
+export function presentCredentialReadFailure(
+    failure: HomeDomainFailure<string>,
+    recoveryAction: () => AttentionBannerAction | undefined,
+): Readonly<{ message: string; action?: AttentionBannerAction }> {
     switch (failure.code) {
+        case 'invalid_resource_input':
+        case 'invalid_limit':
+            return { message: t('teams.credentials.errors.invalidResourceRead') };
+        case 'token_limit_unavailable':
+            return { message: t('teams.credentials.limits.tokenReadUnavailable') };
+        case 'cost_limit_unavailable':
+            return { message: t('teams.credentials.limits.costReadUnavailable') };
+        case 'not_found_or_not_visible':
+        case 'resource_not_found':
+            return { message: t('teams.credentials.detail.notFound') };
+        case 'resource_forbidden':
+        case 'forbidden':
+            return { message: t('teams.credentials.forbidden') };
+        case 'feature_disabled':
+            return { message: t('teams.credentials.errors.featureDisabled') };
+        case 'team_authentication_policy_unavailable':
+            return { message: t('teams.credentials.externalApi.authenticationUnavailable') };
+        case 'resource_corrupt':
+            return { message: t('teams.credentials.errors.resourceUnreadable') };
+        case 'team_authentication_required':
+            return { message: t('teams.credentials.errors.teamAuthenticationRequired'), action: recoveryAction() };
+        default:
+            return { message: teamReadFailureLabel(failure), action: recoveryAction() };
+    }
+}
+
+export function presentCredentialSourceReadFailure(
+    failure: HomeDomainFailure<string>,
+    recoveryAction: () => AttentionBannerAction | undefined,
+): Readonly<{ message: string; action?: AttentionBannerAction }> {
+    if (failure.code === 'not_found_or_not_visible') return { message: t('teams.errors.notFound') };
+    return presentCredentialReadFailure(failure, recoveryAction);
+}
+
+export function credentialExternalApiUnavailableLabel(reason: TeamCredentialExternalApiUnavailableReasonV1): string {
+    switch (reason) {
+        case 'home_not_public_https':
+            return t('teams.credentials.externalApi.publicHttpsRequired');
+        case 'deployment_readiness_unavailable':
+            return t('teams.credentials.externalApi.readinessUnavailable');
+        case 'feature_disabled':
+            return t('teams.credentials.externalApi.unavailable');
+    }
+}
+
+export function credentialExternalApiFailureLabel(failure: Pick<HomeDomainFailure<string>, 'code' | 'details'>): string | null {
+    if (failure.code !== 'feature_disabled') return null;
+    const refusal = TeamCredentialResourceErrorV1Schema.safeParse(failure.details);
+    return credentialExternalApiUnavailableLabel(refusal.success ? refusal.data.externalApiUnavailableReason ?? 'feature_disabled' : 'feature_disabled');
+}
+
+export function credentialFailureMessage(failure: HomeDomainFailure<string>): string | null {
+    const reconnect = teamCredentialReconnectPresentation(failure.code);
+    if (reconnect) return reconnect.message;
+    switch (failure.code) {
+        case 'access_only_expiry_unavailable':
+            return failure.details && typeof failure.details === 'object'
+                && 'message' in failure.details && typeof failure.details.message === 'string'
+                ? failure.details.message : t('common.unavailable');
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
+        case 'model_not_allowed':
+            return t('session.pendingMessages.admissionRejected.modelNotGranted');
         case 'broker_unavailable':
             return t('teams.credentials.errors.brokerUnavailable');
         case 'source_owner_required':
             return t('teams.credentials.errors.sourceOwnerRequired');
-        case 'source_replaced_or_missing':
         case 'resource_corrupt':
+            return t('teams.credentials.errors.resourceUnreadable');
+        case 'source_replaced_or_missing':
             return t('teams.credentials.errors.sourceMissing');
         case 'disclosure_not_allowed':
             return t('teams.credentials.audience.ceilingBlocked');
@@ -481,10 +553,7 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
  * code arriving late, so it reads in exactly the same words it would have had
  * the approval not been required.
  */
-export function credentialApprovalFailureMessage(code: string): string {
-    if (isActionApprovalDeclinedErrorCode(code)) {
-        return t('teams.credentials.approvalDeclined');
-    }
+export function credentialApprovalFailureMessage(code: string): string | null {
     return credentialFailureMessage({ kind: 'unknown', retryable: false, code });
 }
 
@@ -596,38 +665,13 @@ export function usageBreakdownLabel(dimension: TeamCredentialUsageBreakdownDimen
     }
 }
 
-/**
- * Every usage dimension, and the two the usage owner answers only for an
- * administrator.
- *
- * The Home drops `source_member` and `broker_machine` for an ordinary recipient
- * rather than disclosing source identity or broker placement through analytics.
- * Offering those controls anyway would answer the question with an empty list,
- * which reads as "nothing was used" instead of "not shown to you", so this list
- * is the same decision the Home already makes.
- */
-const TEAM_CREDENTIAL_USAGE_BREAKDOWNS: readonly TeamCredentialUsageBreakdownDimensionV1[] = Object.freeze([
-    'member',
-    'model',
-    'session',
-    'source_member',
-    'worker_machine',
-    'broker_machine',
-    'delivery_mode',
-    'external_api_key',
-]);
-
-const TEAM_CREDENTIAL_ADMINISTRATION_BREAKDOWNS: ReadonlySet<TeamCredentialUsageBreakdownDimensionV1> = new Set([
-    'source_member',
-    'broker_machine',
-]);
-
 export function offeredTeamCredentialUsageBreakdowns(
     administers: boolean,
 ): readonly TeamCredentialUsageBreakdownDimensionV1[] {
-    return administers
-        ? TEAM_CREDENTIAL_USAGE_BREAKDOWNS
-        : TEAM_CREDENTIAL_USAGE_BREAKDOWNS.filter((dimension) => !TEAM_CREDENTIAL_ADMINISTRATION_BREAKDOWNS.has(dimension));
+    return TeamCredentialUsageBreakdownDimensionV1Schema.options
+        .filter(dimension => canReadTeamCredentialUsageBreakdownV1(dimension, administers))
+        // Keep the external API key after the internal dimensions.
+        .sort((left, right) => Number(left === 'external_api_key') - Number(right === 'external_api_key'));
 }
 
 /**

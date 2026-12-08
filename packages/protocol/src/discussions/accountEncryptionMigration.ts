@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { ResourceRecipientKeyEnvelopesV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -10,16 +10,20 @@ const Content = StrictSessionStoredMessageContentEnvelopeSchema;
 const Message = lazyZodSchema(() => z.strictObject({ id: z.string().check(z.minLength(1)), content: Content,
   attachments: z.optional(z.array(z.strictObject({ blobId: z.string().check(z.uuid()), encryptionMode: z.enum(['plain', 'e2ee']),
     storedSizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }))),
+  removedAttachmentBlobIds: z.optional(z.array(z.string().check(z.uuid()))),
 }));
-export const DiscussionAccountEncryptionInventoryV1Schema = lazyZodSchema(() => z.strictObject({
-  items: z.array(z.strictObject({
+export const DiscussionAccountEncryptionInventoryV1Schema = lazyZodSchema(() => {
+  const fields = {
     discussionId: DiscussionIdSchema,
     titleContent: Content,
     dataEncryptionKey: z.string().check(z.minLength(1)),
     messages: z.array(Message),
-    recipients: DiscussionAccessRecipientCensusResponseV1Schema,
-  })),
-}));
+  };
+  return z.strictObject({ items: z.array(z.union([
+    z.strictObject({ ...fields, recipients: DiscussionAccessRecipientCensusResponseV1Schema }),
+    z.strictObject({ ...fields, taskKey: z.string().check(z.minLength(1)) }),
+  ])) });
+});
 export type DiscussionAccountEncryptionInventoryV1 = z.infer<typeof DiscussionAccountEncryptionInventoryV1Schema>;
 
 /** Complete source/target census shares the incumbent signed atomic request. */

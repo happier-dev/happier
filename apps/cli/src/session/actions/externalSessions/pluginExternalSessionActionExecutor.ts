@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionOperationActionResultV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationStatusInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationStatusInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import type { ExternalSessionOperationAuthorIntentV1 } from '@happier-dev/protocol';
 
 import {
@@ -12,8 +12,8 @@ import type { StoredCredentials } from '@/persistence';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { configuration } from '@/configuration';
 import {
-  isExternalSessionOperationTerminalReceiptExpired,
   readExternalSessionOperationStoredEntry,
+  projectExternalSessionTerminalReceiptStatus,
   resolveExternalSessionOperationAccountScope,
   resolveExternalSessionPluginOperationPreflightAdmission,
 } from './operationRecordStore';
@@ -23,6 +23,7 @@ import {
 import type {
   ExternalSessionPluginMaterializeStart,
 } from './materializeStartAction';
+import { executeBackgroundFollowTransport } from './backgroundFollowTransport';
 
 type PluginExternalSessionActionArgs = Parameters<
   NonNullable<ActionExecutorDeps['externalSessionAction']>
@@ -34,7 +35,6 @@ export type PluginExternalSessionMaterializeStart =
 type PluginExternalSessionActionExecutorOptions = Readonly<{
   materializeStart?: PluginExternalSessionMaterializeStart;
   activeServerDir?: string;
-  nowMs?: () => number;
 }>;
 
 function readSessionId(input: unknown): string | null {
@@ -54,12 +54,11 @@ function readSessionId(input: unknown): string | null {
 // projection and never arrive here; `SessionsService.external` owns the
 // author-facing dynamic follow surface.
 function isViewerAction(actionId: PluginExternalSessionActionArgs['actionId']): boolean {
-  return actionId === 'sessions.external.status.get'
-    || actionId === 'sessions.external.backgroundFollow.set';
+  return actionId === 'sessions.external.status.get';
 }
 
 function operationStatusFailure(
-  code: 'internal_error' | 'operation_not_found' | 'stale_revision',
+  code: 'internal_error' | 'operation_not_found',
   message: string,
 ): ActionExecuteResult {
   return { ok: true, result: { ok: false, error: { code, message } } };
@@ -71,6 +70,11 @@ export async function executePluginExternalSessionAction(args: Readonly<
   const sessionId = readSessionId(args.input);
   if (!sessionId) {
     return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+  }
+  if (args.actionId === 'sessions.external.backgroundFollow.set') {
+    return await executeBackgroundFollowTransport({ credentials: args.credentials, input: args.input,
+      context: { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: args.pluginId } },
+      ...(args.signal ? { signal: args.signal } : {}) });
   }
   if (args.actionId === 'sessions.external.materialize.start') {
     const parsed = ExternalSessionMaterializeActionInputV1Schema.safeParse(args.input);
@@ -104,7 +108,7 @@ export async function executePluginExternalSessionAction(args: Readonly<
     // Session/account ownership — the durable owner must never become an
     // idempotency oracle for a caller that cannot read the Session's owner
     // metadata; (2) consult the durable author-intent owner so an already
-    // committed record or unexpired receipt replays, and changed intent
+    // committed record or retained receipt replays, and changed intent
     // conflicts, without reading the mutable current link; (3) only a true
     // miss parses/resolves the current external link before Start.
     const ownership = await authenticateOwnedExternalSessionRecord({
@@ -142,7 +146,6 @@ export async function executePluginExternalSessionAction(args: Readonly<
       accountScope,
       durableIdempotencyKey,
       authorIntent,
-      nowMs: (options.nowMs ?? Date.now)(),
     });
     if (preflight.kind === 'conflict') {
       return {
@@ -275,47 +278,16 @@ export async function executePluginExternalSessionAction(args: Readonly<
       );
     }
     if (stored.kind === 'terminal_receipt') {
-      const { receipt } = stored;
-      let expired: boolean;
-      try {
-        expired = isExternalSessionOperationTerminalReceiptExpired(
-          receipt,
-          (options.nowMs ?? Date.now)(),
-        );
-      } catch {
-        return operationStatusFailure(
-          'internal_error',
-          'External session operation status could not be read.',
-        );
-      }
-      if (
-        expired
-        || receipt.reference.sessionId !== parsed.data.sessionId
-        || receipt.reference.operationId !== parsed.data.operationId
-      ) {
+      if (stored.receipt.reference.sessionId !== parsed.data.sessionId) {
         return operationStatusFailure(
           'operation_not_found',
           'External session operation was not found.',
         );
       }
-      if (receipt.reference.revision !== parsed.data.revision) {
-        return operationStatusFailure(
-          'stale_revision',
-          'External session operation revision is stale.',
-        );
-      }
-      const result = ExternalSessionOperationActionResultV1Schema.safeParse({
+      return {
         ok: true,
-        operation: receipt.reference,
-        presentation: receipt.presentation,
-      });
-      if (!result.success) {
-        return operationStatusFailure(
-          'internal_error',
-          'External session operation status could not be read.',
-        );
-      }
-      return { ok: true, result: result.data };
+        result: projectExternalSessionTerminalReceiptStatus(stored.receipt, parsed.data.revision),
+      };
     }
   }
 

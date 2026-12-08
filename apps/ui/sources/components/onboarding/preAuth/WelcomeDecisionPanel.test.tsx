@@ -1,14 +1,135 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+
+// These sign-in scenarios use the Cloud distributor's configured defaults.
+vi.hoisted(() => vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
+    home: { url: 'https://api.happier.dev' },
+    accountService: { url: 'https://api.happier.dev' },
+})));
 import { act } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
+import { lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { t } from '@/text';
+import { FirstOpenWelcomeModelContext } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
+import { ShellHeaderClearanceContext, ShellWelcomeOverflowContext } from '@/components/onboarding/unauthShell/shellCorner';
 
+import { joinWelcomeHeadlinePhrase, readWelcomeHeadlineVisitOrder, translateWelcomeHeadline } from './welcomeHeadlineModel';
 import { WelcomeDecisionPanel } from './WelcomeDecisionPanel';
+import { WelcomeEntryView, type WelcomeEntryViewModel } from './WelcomeEntryView';
+
+it('uses only the clearance below the shell header for a Welcome notice', async () => {
+    const setOverflow = vi.fn<(height: number) => void>();
+    const model: WelcomeEntryViewModel = {
+        heading: { title: 'Welcome', subtitle: 'Continue here' },
+        doors: [],
+        quietWays: [],
+        notices: [{ slot: 'home', testID: 'unavailable', kind: 'unavailable', title: 'Home is unavailable' }],
+    };
+    const view = (clearance: number) => (
+        <ShellWelcomeOverflowContext.Provider value={setOverflow}>
+            <ShellHeaderClearanceContext.Provider value={clearance}>
+                <WelcomeEntryView compact model={model} />
+            </ShellHeaderClearanceContext.Provider>
+        </ShellWelcomeOverflowContext.Provider>
+    );
+    const screen = await renderScreen(view(24));
+    const notice = screen.findByTestId('welcome-notice-slot');
+    expect(notice).toBeTruthy();
+    await act(async () => {
+        notice?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 77 } } });
+    });
+    expect(setOverflow).toHaveBeenLastCalledWith(77);
+    expect(screen.findAllByTestId('welcome-notice-slot')).toHaveLength(1);
+    await screen.update(view(100));
+    expect(setOverflow).toHaveBeenLastCalledWith(0);
+    expect(screen.findAllByTestId('welcome-notice-slot')).toHaveLength(1);
+});
+
+it('reserves space only while the Welcome discovery notice is present', async () => {
+    const setOverflow = vi.fn<(height: number) => void>();
+    const model: WelcomeEntryViewModel = {
+        heading: { title: 'Welcome', subtitle: 'Continue here' },
+        doors: [],
+        quietWays: [],
+        notices: [{ slot: 'home', testID: 'loading-home', kind: 'loading', title: 'Checking Home' }],
+    };
+    const view = (notices: WelcomeEntryViewModel['notices']) => (
+        <ShellWelcomeOverflowContext.Provider value={setOverflow}>
+            <ShellHeaderClearanceContext.Provider value={0}>
+                <WelcomeEntryView compact model={{ ...model, notices }} />
+            </ShellHeaderClearanceContext.Provider>
+        </ShellWelcomeOverflowContext.Provider>
+    );
+    const ready = await renderScreen(view([]));
+    expect(ready.findByTestId('welcome-notice-slot')).toBeNull();
+    const screen = await renderScreen(view(model.notices));
+    const measure = async (height: number) => {
+        await act(async () => {
+            screen.findByTestId('welcome-notice-slot')?.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width: 358, height } },
+            });
+        });
+    };
+    await measure(60);
+    expect(setOverflow).toHaveBeenLastCalledWith(60);
+    await screen.update(view([]));
+    expect(screen.findByTestId('loading-home')).toBeNull();
+    expect(setOverflow).toHaveBeenLastCalledWith(0);
+    expect(screen.findByTestId('welcome-notice-slot')).toBeNull();
+});
+
+it('renders the same display model live and in an inert opening replica', async () => {
+    const publish = vi.fn<(model: WelcomeEntryViewModel) => void>();
+    const screen = await renderScreen(
+        <FirstOpenWelcomeModelContext.Provider value={publish}>
+            <WelcomeDecisionPanel authEntryOptions={{ ...baseOptions, retentionDisclosure: { kind: 'summary', summary: 'Home retention sample' } }} onOpenRestore={vi.fn()}
+                onOpenSecretKeyLogin={vi.fn()} onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()}
+                onContinueWithHomeAuthentication={vi.fn()} />
+        </FirstOpenWelcomeModelContext.Provider>,
+    );
+    const [published] = publish.mock.calls[0] ?? [];
+    expect(published).toBeDefined();
+    const serialized = JSON.stringify(published);
+    expect(serialized).not.toMatch(/home-a|https:\/\/relay\.example\.test|authority|execution|profileRef/);
+    expect(published?.selfHosting?.display.title).toBe('relay.example.test');
+    const replica = await renderScreen(<WelcomeEntryView
+        model={JSON.parse(serialized)} compact={false}
+    />);
+    expect(replica.findByTestId('welcome-decision-panel')?.props.pointerEvents).toBe('none');
+    expect(replica.findByTestId('welcome-primary-start-title')).not.toBeNull();
+    expect(replica.findByTestId('welcome-primary-start-title')?.props.children).toEqual(
+        screen.findByTestId('welcome-primary-start-title')?.props.children,
+    );
+    expect(screen.findByTestId('welcome-retention')).toBeTruthy();
+    expect(replica.findByTestId('welcome-retention')).toBeTruthy();
+});
+
+it('explains when this build locks the Home choice', async () => {
+    const screen = await renderScreen(
+        <WelcomeDecisionPanel authEntryOptions={baseOptions} canChangeHome={false}
+            onOpenRestore={vi.fn()} onChangeRelay={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />,
+    );
+    expect(screen.findByTestId('welcome-self-hosting')).toBeNull();
+    expect(screen.findByTestId('welcome-home-change-unavailable')).toBeTruthy();
+});
+
+// The controller supplies the camera affordance to the panel as a fact.
+let cameraAvailable = false;
+
+/** Runs a case on a computer-sized or phone-sized window (the window is a platform boundary). */
+async function onDevice(device: 'computer' | 'phone', hasCamera: boolean, run: () => Promise<void>) {
+    const window = device === 'phone'
+        ? { width: 390, height: 844, scale: 1, fontScale: 1 }
+        : { width: 1440, height: 900, scale: 1, fontScale: 1 };
+    const get = vi.spyOn(Dimensions, 'get').mockReturnValue(window);
+    cameraAvailable = hasCamera;
+    try { await run(); } finally { get.mockRestore(); cameraAvailable = false; }
+}
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -23,6 +144,8 @@ const baseOptions: AuthEntryOptions = {
     homeTarget: { kind: 'saved_profile', profileRef: 'home-a' },
     requestedHomeTarget: { kind: 'saved_profile', profileRef: 'home-a' },
     homeLabel: 'Home A',
+    homeName: 'Home A',
+    homePairingAvailable: true,
     authenticationActions: [{
         method: { id: 'key_challenge', enabledActions: [{ id: 'provision', mode: 'keyed' }] },
         action: { id: 'provision', mode: 'keyed' },
@@ -52,12 +175,15 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 function renderPanel(
     overrides: Partial<AuthEntryOptions> = {},
     accountServiceEntry?: AccountServiceEntryOptions,
+    canScanQr = true,
+    restoreWays = false,
 ) {
     const options: AuthEntryOptions = { ...baseOptions, ...overrides };
     const callbacks = {
         onContinueWithHomeAuthentication: vi.fn(),
         onOpenRestore: vi.fn(),
         onChangeRelay: vi.fn(),
+        onConnectHomeDirectly: vi.fn(),
         onContinueWithAccountServiceProvider: vi.fn(),
         onContinueWithAccountServiceKey: vi.fn(),
         onChooseAccountService: vi.fn(),
@@ -69,11 +195,17 @@ function renderPanel(
             <WelcomeDecisionPanel
                 authEntryOptions={options}
                 accountServiceEntry={accountServiceEntry}
-                canScanQr
+                canScanQr={canScanQr}
+                restoreWays={restoreWays}
                 {...callbacks}
             />,
         ),
     };
+}
+
+/** A sign-in service the person chose themselves (Change): the Welcome lists its methods instead of the first-run doorway. */
+function chosenAccountServiceEntry(entry: AccountServiceEntryOptions): AccountServiceEntryOptions {
+    return { ...entry, endpoint: { ...entry.endpoint, source: 'user' } } as AccountServiceEntryOptions;
 }
 
 function readyAccountServiceEntry(
@@ -160,14 +292,31 @@ function readyAccountServiceEntry(
     };
 }
 
+/** Every string drawn under a node, joined. */
+function textOf(node: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => readonly { props: Record<string, unknown> }[] } | null | undefined): string {
+    if (!node) return '';
+    return node.findAll((candidate) => typeof candidate.props.children === 'string')
+        .map((candidate) => candidate.props.children as string).join(' ');
+}
+
+/** A door's promise: its subtitle line, or for a pill or a way on the ways row (no second line) its accessible hint. */
+function promiseOf(screen: { findByTestId: (id: string) => { props: Record<string, unknown> } | null | undefined }, testID: string): unknown {
+    return screen.findByTestId(`${testID}-subtitle`)?.props.children ?? screen.findByTestId(testID)?.props.accessibilityHint;
+}
+
 describe('WelcomeDecisionPanel', () => {
-    it.each(['incompatible', 'unavailable'] as const)('names the selected Home in the %s status instead of its address', async (serverAvailability) => {
-        const { screenPromise } = renderPanel({ serverAvailability });
+    // A Home that can't be used leads the column by name (owner 2026-12-01): its label, else its address, never "This Home".
+    it.each([
+        ['unavailable', 'its name', { homeName: 'Home A' }, () => t('welcome.homeUnreachableTitle', { home: 'Home A' })],
+        // The label owner calls the current unnamed Home "This Home"; as the subject of this page it is its address.
+        ['unavailable', 'its address', { homeName: undefined, homeLabel: t('settingsAccount.thisHomeTitle') }, () => t('welcome.homeUnreachableTitle', { home: 'relay.example.test' })],
+        ['incompatible', 'its address', { homeName: undefined, homeLabel: undefined }, () => t('welcome.homeIncompatibleTitle', { home: 'relay.example.test' })],
+    ] as const)('names the %s default Home by %s', async (serverAvailability, _name, overrides, title) => {
+        const { screenPromise } = renderPanel({ serverAvailability, requestedHomeTarget: undefined, authenticationActions: [], showAuthActions: false, ...overrides });
         const screen = await screenPromise;
-        const copy = serverAvailability === 'incompatible'
-            ? t('welcome.serverIncompatibleBody', { serverUrl: 'Home A' })
-            : t('welcome.serverUnavailableBody', { serverUrl: 'Home A' });
-        expect(screen.getTextContent()).toContain(copy);
+        const blocked = screen.findByTestId('welcome-auth-blocked');
+        expect(textOf(blocked)).toContain(title());
+        expect(screen.getTextContent()).not.toContain(t('settingsAccount.thisHomeTitle'));
         await screen.unmount();
     });
     it('offers direct key recovery for the same verified Home mistaken for a sign-in service', async () => {
@@ -180,7 +329,7 @@ describe('WelcomeDecisionPanel', () => {
                     action: { id: 'login', mode: 'keyed' }, execution: { kind: 'key_entry' } }] }}
             accountServiceEntry={{ effectiveSignInService: { kind: 'no_target_default', endpoint: baseOptions.serverUrlForCopy },
                 endpoint: { url: baseOptions.serverUrlForCopy, source: 'user' }, status: 'unsupported', discovery: null, transport: {}, retry: vi.fn() }}
-            onContinueWithHomeAuthentication={onAuthenticate} onOpenRestore={onRestore} onChangeRelay={vi.fn()} onChooseAccountService={vi.fn()} />);
+            onContinueWithHomeAuthentication={onAuthenticate} onOpenRestore={onRestore} onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()} onChooseAccountService={vi.fn()} />);
         await screen.pressByTestIdAsync('welcome-provider-primary');
         expect(onAuthenticate).toHaveBeenCalledWith(expect.objectContaining({ execution: { kind: 'key_entry' },
             authority: { purpose: 'home', target: homeTarget }, intendedHome: homeTarget }));
@@ -198,6 +347,54 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findByTestId('welcome-account-service-choose')).toBeTruthy();
     });
 
+    it('retries the chosen methodless service without retrying the Home', async () => {
+        const retryService = vi.fn();
+        const retryServerCheck = vi.fn();
+        const { screenPromise, callbacks } = renderPanel(
+            { requestedHomeTarget: undefined, retryServerCheck },
+            { ...chosenAccountServiceEntry(readyAccountServiceEntry([])), retry: retryService },
+        );
+        const screen = await screenPromise;
+        expect(screen.findByTestId('welcome-account-service-choose-another')).toBeNull();
+        await screen.pressByTestIdAsync('welcome-account-service-retry');
+        expect(retryService).toHaveBeenCalledOnce();
+        expect(retryServerCheck).not.toHaveBeenCalled();
+        expect(callbacks.onChooseAccountService).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { state: 'live', expiresInMs: 60_000, heading: () => [t('welcome.terminalContinuationTitle'), t('welcome.terminalContinuationSubtitle')] },
+        { state: 'expired', expiresInMs: -1, heading: () => {
+            // An expired link greets like a first visit: this visit's first headline phrase over its fixed second line.
+            const headline = translateWelcomeHeadline(readWelcomeHeadlineVisitOrder());
+            return [joinWelcomeHeadlinePhrase(headline.phrases[0]!, headline.joiner), headline.line2];
+        } },
+    ] as const)('greets a person sent here by a $state terminal link', async ({ state, expiresInMs, heading }) => {
+        const { setPendingTerminalConnect, clearPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        setPendingTerminalConnect({
+            publicKeyB64Url: 'A'.repeat(43),
+            serverUrl: getActiveServerSnapshot().serverUrl,
+            serverIdentityId: 'srv_terminal_home',
+            pairing: { secretB64Url: 'B'.repeat(43), createdAtMs: Date.now() - 60_000, expiresAtMs: Date.now() + expiresInMs },
+        });
+        try {
+            const screen = await renderScreen(
+                <WelcomeDecisionPanel authEntryOptions={baseOptions} onContinueWithHomeAuthentication={vi.fn()} onOpenRestore={vi.fn()} onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()} />,
+            );
+            const headers = screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'header')
+                .map(node => node.props.children);
+            // The greeting leads; the quiet "Already use Happier?" group heading follows it.
+            expect(headers.slice(0, 2)).toEqual(heading());
+            const doors = screen.findAll(node => typeof node.type === 'string'
+                && (node.props.testID === 'welcome-primary-start-title' || node.props.testID === 'welcome-scan-existing-home-title'));
+            expect(doors[0]?.props.testID).toBe(state === 'live' ? 'welcome-scan-existing-home-title' : 'welcome-primary-start-title');
+            await screen.unmount();
+        } finally {
+            clearPendingTerminalConnect();
+        }
+    });
+
     it('leaves the heading to its authentication parent while keeping sign-in actions usable', async () => {
         const onAuthenticate = vi.fn();
         const screen = await renderScreen(
@@ -206,14 +403,13 @@ describe('WelcomeDecisionPanel', () => {
                 showGreeting={false}
                 onContinueWithHomeAuthentication={onAuthenticate}
                 onOpenRestore={vi.fn()}
-                onChangeRelay={vi.fn()}
+                onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()}
             />,
         );
 
         const greetings = screen.findAll(node => typeof node.type === 'string'
             && node.props.accessibilityRole === 'header'
-            && (node.props.children === t('welcome.welcomeQuestionTitle')
-                || node.props.children === t('welcome.welcomeQuestionSubtitle')));
+            && node.props.children === t('welcome.headline.everywhere'));
         expect(greetings).toHaveLength(0);
         await screen.pressByTestIdAsync('welcome-primary-start');
         expect(onAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
@@ -246,7 +442,7 @@ describe('WelcomeDecisionPanel', () => {
         }));
         expect(callbacks.onContinueWithHomeAuthentication).not.toHaveBeenCalled();
     });
-    it('keeps a true no-target entry free of Home methods and offers service selection', async () => {
+    it('keeps a true no-target first run free of Home methods and offers the sign-in service with a way to change it', async () => {
         const noTargetOptions = { ...baseOptions };
         delete noTargetOptions.homeTarget;
         delete noTargetOptions.requestedHomeTarget;
@@ -256,15 +452,16 @@ describe('WelcomeDecisionPanel', () => {
                 authEntryOptions={noTargetOptions}
                 onChooseAccountService={vi.fn()}
                 onOpenRestore={vi.fn()}
-                onChangeRelay={vi.fn()}
+                onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()}
             />,
         );
 
         expect(screen.findAllByTestId('welcome-primary-start')).toHaveLength(0);
+        expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
         expect(screen.findByTestId('welcome-account-service-choose')).toBeTruthy();
     });
 
-    it('targets the default sign-in service without duplicating the unrelated seeded Home methods', async () => {
+    it('keeps the unrelated seeded Home methods out of a default-service first run', async () => {
         const fallbackOptions = { ...baseOptions };
         delete fallbackOptions.requestedHomeTarget;
         const onContinueWithAccountServiceProvider = vi.fn();
@@ -276,13 +473,14 @@ describe('WelcomeDecisionPanel', () => {
                 onContinueWithAccountServiceProvider={onContinueWithAccountServiceProvider}
                 onChooseAccountService={vi.fn()}
                 onOpenRestore={vi.fn()}
-                onChangeRelay={vi.fn()}
+                onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()}
             />,
         );
 
         expect(screen.findAllByTestId('welcome-primary-start')).toHaveLength(0);
+        expect(screen.findAllByTestId('welcome-provider-primary')).toHaveLength(0);
         await screen.pressByTestIdAsync('welcome-account-service-provider-github');
-        expect(onContinueWithAccountServiceProvider).toHaveBeenCalledWith(expect.objectContaining({ intendedHome: null }));
+        expect(onContinueWithAccountServiceProvider).toHaveBeenCalledOnce();
     });
 
     it('says what each Home sign-in way does instead of repeating the Home on every card', async () => {
@@ -309,11 +507,70 @@ describe('WelcomeDecisionPanel', () => {
         }
         const subtitles = [...subtitleByCard.values()];
 
-        expect(subtitles.length).toBeGreaterThanOrEqual(4);
+        // Quiet rows carry their description as the accessible hint, so only the cards show one.
+        expect(subtitles.length).toBeGreaterThanOrEqual(1);
         // One message per card: no two sibling cards describe themselves with the same words,
         // and the Home's bare name never stands in for what a card does.
         expect(new Set(subtitles).size).toBe(subtitles.length);
         expect(subtitles).not.toContain('Home A');
+    });
+
+    it('shows a Home fixed by organization policy as managed, leaving out the ways to pick another', async () => {
+        const supportUrl = 'https://support.example.test/organization';
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example Co', supportUrl,
+                home: { url: 'https://home.example.test', locked: true } }),
+        } });
+        try {
+            const publish = vi.fn<(model: WelcomeEntryViewModel) => void>();
+            const screen = await renderScreen(
+                <FirstOpenWelcomeModelContext.Provider value={publish}>
+                    <WelcomeDecisionPanel authEntryOptions={baseOptions} canScanQr onOpenRestore={vi.fn()}
+                        onChangeRelay={vi.fn()} onConnectHomeDirectly={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />
+                </FirstOpenWelcomeModelContext.Provider>,
+            );
+            expect(screen.findByTestId('organization-policy-home')).toBeTruthy();
+            const support = 'organization-policy-home-support';
+            expect(screen.findByTestId(support)).toBeTruthy();
+            expect(screen.findByTestId(support)?.props.accessibilityState?.disabled).toBeFalsy();
+            const serialized = JSON.stringify(publish.mock.calls[0]?.[0]);
+            expect(serialized).not.toContain(supportUrl);
+            const replica = await renderScreen(<WelcomeEntryView model={JSON.parse(serialized)} compact={false} />);
+            expect(replica.findByTestId(support)?.props.accessibilityState?.disabled).toBe(true);
+            expect(screen.findByTestId('welcome-use-different-home')).toBeNull();
+            expect(screen.findByTestId('welcome-self-hosting')).toBeNull();
+            expect(screen.findByTestId('welcome-scan-existing-home')).toBeNull();
+            expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('gives an unreadable organization policy one way forward instead of an empty panel', async () => {
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyError: { path: 'home.url', code: 'invalid_format' },
+        } });
+        try {
+            const publish = vi.fn<(model: WelcomeEntryViewModel) => void>();
+            const screen = await renderScreen(
+                <FirstOpenWelcomeModelContext.Provider value={publish}>
+                    <WelcomeDecisionPanel authEntryOptions={baseOptions} onOpenRestore={() => {}} onChangeRelay={() => {}} />
+                </FirstOpenWelcomeModelContext.Provider>,
+            );
+            expect(screen.findByTestId('organization-policy-invalid-next-step')).toBeTruthy();
+            expect(screen.findByTestId('organization-policy-invalid-next-step-guide')).toBeTruthy();
+            const replica = await renderScreen(<WelcomeEntryView
+                model={JSON.parse(JSON.stringify(publish.mock.calls[0]?.[0]))} compact={false} />);
+            expect(replica.findByTestId('organization-policy-invalid-next-step')).toBeTruthy();
+            expect(replica.findByTestId('organization-policy-invalid-next-step-guide')?.props.accessibilityState?.disabled)
+                .toBe(true);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('routes anonymous start and restore actions from stable controls', async () => {
@@ -326,10 +583,9 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findByTestId('welcome-primary-start-icon')).toBeTruthy();
         expect(screen.findByTestId('welcome-scan-existing-home-title')).toBeTruthy();
         expect(screen.findByTestId('welcome-scan-existing-home-icon')).toBeTruthy();
-        expect(screen.findByTestId('welcome-use-different-home-title')).toBeTruthy();
-        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe('New here?');
-        expect(screen.findByTestId('welcome-scan-existing-home-title')?.props.children).toBe('Scan a QR or paste a Home link');
-        expect(screen.findByTestId('welcome-use-different-home-title')?.props.children).toBe('Use a different Home');
+        expect(screen.findByTestId('welcome-use-different-home-title')).toBeNull();
+        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomePrimaryButton'));
+        expect(screen.findByTestId('welcome-scan-existing-home-title')?.props.children).toBe(t('welcome.welcomeSecondaryButton'));
         // The card chrome is the animated frame inside the pressable hit area.
         const primaryStyle = flattenStyle(screen.findByTestId('welcome-primary-start-text')?.parent?.props.style);
         const textBlockStyle = flattenStyle(screen.findByTestId('welcome-primary-start-text')?.props.style);
@@ -338,11 +594,10 @@ describe('WelcomeDecisionPanel', () => {
         expect(primaryStyle.paddingVertical).toBe(10);
         expect(textBlockStyle.gap).toBe(0);
         expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityHint)
-            .toBe('Create a private account on Home A.');
+            .toBe(t('welcome.welcomePrimarySubtitle'));
 
         await screen.pressByTestIdAsync('welcome-primary-start');
         await screen.pressByTestIdAsync('welcome-scan-existing-home');
-        await screen.pressByTestIdAsync('welcome-use-different-home');
 
         expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
             action: { id: 'provision', mode: 'keyed' },
@@ -351,7 +606,6 @@ describe('WelcomeDecisionPanel', () => {
             method: expect.objectContaining({ id: 'key_challenge' }),
         }));
         expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
-        expect(callbacks.onChangeRelay).toHaveBeenCalledTimes(1);
     });
 
     it('uses provider signup as the New here action', async () => {
@@ -392,20 +646,24 @@ describe('WelcomeDecisionPanel', () => {
         }));
     });
 
-    it('keeps a visible secondary keyless provider login when anonymous signup remains primary', async () => {
-        const { callbacks, screenPromise } = renderPanel({
+    it('offers the Home provider and Home switch on the Login step after one-tap Welcome', async () => {
+        const options: Partial<AuthEntryOptions> = {
             authenticationActions: [...baseOptions.authenticationActions!, { method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }] }, action: { id: 'login', mode: 'keyless' }, execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' } }],
-        });
-        const screen = await screenPromise;
+        };
+        const welcome = await renderPanel(options).screenPromise;
+        expect(welcome.findByTestId('welcome-primary-start')).toBeTruthy();
+        expect(welcome.findByTestId('welcome-login-provider')).toBeNull();
+        await welcome.unmount();
 
-        expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
-        expect(screen.findByTestId('welcome-login-provider')).toBeTruthy();
-
-        await screen.pressByTestIdAsync('welcome-login-provider');
+        const { callbacks, screenPromise } = renderPanel(options, undefined, true, true);
+        const login = await screenPromise;
+        await login.pressByTestIdAsync('welcome-provider-primary');
 
         expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
             execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
         }));
+        await login.pressByTestIdAsync('welcome-use-different-home');
+        expect(callbacks.onChangeRelay).toHaveBeenCalledOnce();
     });
 
     it('makes mTLS login the primary action without a New here entry', async () => {
@@ -436,10 +694,22 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findByTestId('welcome-auth-loading')).toBeTruthy();
         expect(screen.findAllByTestId('welcome-primary-start')).toHaveLength(0);
         expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
-        expect(screen.findByTestId('welcome-use-different-home')).toBeTruthy();
+        expect(screen.findByTestId('welcome-self-hosting')).toBeTruthy();
 
         await screen.pressByTestIdAsync('welcome-scan-existing-home');
         expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+    });
+
+    it('connects to a Home directly through the welcome step on every width, not the Home chooser', async () => {
+        // No Home yet, with a sign-in service the person chose: the action is "Connect to a Home directly" (owner 11-13: one flow).
+        const { callbacks, screenPromise } = renderPanel({ homeTarget: undefined, requestedHomeTarget: undefined, homeLabel: undefined, serverUrlForCopy: '' },
+            chosenAccountServiceEntry(readyAccountServiceEntry(['github'])));
+        const screen = await screenPromise;
+        expect(screen.findByTestId('welcome-use-different-home')?.props.accessibilityLabel).toBe('Connect to a Home directly');
+
+        await screen.pressByTestIdAsync('welcome-use-different-home');
+        expect(callbacks.onConnectHomeDirectly).toHaveBeenCalledTimes(1);
+        expect(callbacks.onChangeRelay).not.toHaveBeenCalled();
     });
 
     it('keeps retry and relay-change actions available when the server is unavailable', async () => {
@@ -455,11 +725,84 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findByTestId('welcome-auth-blocked')).toBeTruthy();
         expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
 
-        await screen.pressByTestIdAsync('welcome-use-different-home');
+        await screen.pressByTestIdAsync('welcome-self-hosting');
         await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
 
         expect(callbacks.onChangeRelay).toHaveBeenCalledTimes(1);
         expect(retryServerCheck).toHaveBeenCalledTimes(1);
+    });
+
+    it('leads with the unreachable chosen Home: Retry, Choose another Home, then the other ways in on one quiet line', async () => {
+        const retryServerCheck = vi.fn();
+        const onCreatePersonalHome = vi.fn();
+        const onChangeRelay = vi.fn();
+        const onOpenRestore = vi.fn();
+        const screen = await renderScreen(
+            <WelcomeDecisionPanel
+                authEntryOptions={{ ...baseOptions, authenticationActions: [], serverAvailability: 'unavailable', showAuthActions: false, retryServerCheck }}
+                canScanQr={false}
+                canCreatePersonalHome
+                onCreatePersonalHome={onCreatePersonalHome}
+                onChangeRelay={onChangeRelay}
+                onOpenRestore={onOpenRestore}
+                onContinueWithHomeAuthentication={vi.fn()}
+            />,
+        );
+
+        // The Home is the subject where the doors stand; nothing above the heading, nothing under the Home's address.
+        expect(screen.findByTestId('welcome-notice-slot')).toBeNull();
+        expect(textOf(screen.findByTestId('welcome-auth-blocked'))).toContain(t('welcome.homeUnreachableTitle', { home: 'Home A' }));
+        const homeDoor = screen.findByTestId('welcome-home-door');
+        expect(homeDoor?.findAll(node => node.props.testID === 'welcome-auth-blocked')).toHaveLength(0);
+        expect(screen.findAllByTestId('welcome-create-personal-home-title')).toHaveLength(0);
+        expect(screen.findByTestId('step-or-divider')).toBeNull();
+
+        await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
+        expect(retryServerCheck).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('welcome-choose-another-home');
+        expect(onChangeRelay).toHaveBeenCalledTimes(1);
+
+        // The ways that don't need this Home: one line under it, in the order they had as doors.
+        const others = screen.findByTestId('welcome-start-differently');
+        expect(textOf(others)).toContain(t('welcome.startDifferently'));
+        expect(others?.findAll(node => node.props.testID === 'welcome-create-personal-home').length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('welcome-create-personal-home');
+        expect(onCreatePersonalHome).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('welcome-scan-existing-home');
+        expect(onOpenRestore).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+
+    it('keeps the unreachable Home in place while its retry runs, and lets a newly chosen Home load', async () => {
+        const blocked = { ...baseOptions, authenticationActions: [], serverAvailability: 'unavailable' as const, showAuthActions: false };
+        const panel = (options: AuthEntryOptions) => (
+            <WelcomeDecisionPanel authEntryOptions={options} onChangeRelay={vi.fn()} onOpenRestore={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />
+        );
+        const screen = await renderScreen(panel(blocked));
+        await screen.update(panel({ ...blocked, serverAvailability: 'loading' }));
+        expect(screen.findByTestId('welcome-auth-blocked')).toBeTruthy();
+        expect(screen.findByTestId('welcome-auth-loading')).toBeNull();
+        expect(screen.findByTestId('welcome-auth-blocked-retry')?.props.accessibilityState).toMatchObject({ busy: true });
+
+        await screen.update(panel({ ...blocked, serverAvailability: 'loading', serverUrlForCopy: 'https://other.example.test' }));
+        expect(screen.findByTestId('welcome-auth-blocked')).toBeNull();
+        expect(screen.findByTestId('welcome-auth-loading')).toBeTruthy();
+        await screen.unmount();
+    });
+
+    it('says why a Home refuses sign-in in the same place, with only Choose another Home', async () => {
+        const refusal = { v: 1, state: 'denied', reason: 'entry_not_available', autoRedirect: null } as unknown as NonNullable<AuthEntryOptions['authEntryRefusal']>;
+        const { callbacks, screenPromise } = renderPanel({
+            authenticationActions: [], serverAvailability: 'unavailable', showAuthActions: false, authEntryRefusal: refusal,
+        });
+        const screen = await screenPromise;
+        const blocked = textOf(screen.findByTestId('welcome-auth-blocked'));
+        expect(blocked).toContain(t('welcome.homeSignInRefusedTitle'));
+        expect(blocked).toContain(t('identityAdministration.providerContactAdmin'));
+        expect(screen.findByTestId('welcome-auth-blocked-retry')).toBeNull();
+        await screen.pressByTestIdAsync('welcome-choose-another-home');
+        expect(callbacks.onChangeRelay).toHaveBeenCalledTimes(1);
+        await screen.unmount();
     });
 
     it('keeps Home actions usable and offers a retry notice when only the live auth-entry probe failed', async () => {
@@ -470,6 +813,8 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
         expect(screen.findAllByTestId('welcome-auth-blocked')).toHaveLength(0);
         expect(screen.findByTestId('welcome-auth-entry-degraded')).toBeTruthy();
+        const notice = screen.findByTestId('welcome-notice-slot');
+        expect(notice?.findAll(node => node.props.testID === 'welcome-auth-entry-degraded-retry').length).toBeGreaterThan(0);
 
         await screen.pressByTestIdAsync('welcome-auth-entry-degraded-retry');
 
@@ -481,11 +826,12 @@ describe('WelcomeDecisionPanel', () => {
             onContinueWithHomeAuthentication: vi.fn(),
             onOpenRestore: vi.fn(),
             onChangeRelay: vi.fn(),
+            onConnectHomeDirectly: vi.fn(),
         };
         const screen = await renderScreen(<WelcomeDecisionPanel authEntryOptions={baseOptions} {...callbacks} />);
 
-        expect(screen.findByTestId('welcome-scan-existing-home-title')?.props.children)
-            .toBe('Enter URL manually');
+        await screen.pressByTestIdAsync('welcome-scan-existing-home');
+        expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
     });
 
     it('keeps paste-based Home entry available when the caller cannot scan', async () => {
@@ -493,6 +839,7 @@ describe('WelcomeDecisionPanel', () => {
             onContinueWithHomeAuthentication: vi.fn(),
             onOpenRestore: vi.fn(),
             onChangeRelay: vi.fn(),
+            onConnectHomeDirectly: vi.fn(),
         };
         const screen = await renderScreen(<WelcomeDecisionPanel
             authEntryOptions={baseOptions}
@@ -500,12 +847,11 @@ describe('WelcomeDecisionPanel', () => {
             canScanQr={false}
         />);
 
-        expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
-        expect(screen.findByTestId('welcome-scan-existing-home-title')?.props.children)
-            .toBe('Enter URL manually');
-        expect(screen.findByTestId('welcome-scan-existing-home-subtitle')?.props.children)
-            .toBe('Paste the pairing link shown on the other device.');
-        expect(screen.findByTestId('welcome-use-different-home')).toBeTruthy();
+        // The Login door opens the same restore surface, which starts on its pairing-link field here.
+        expect(screen.findByTestId('welcome-scan-existing-home-title')?.props.children).toBe(t('welcome.welcomeSecondaryButton'));
+        await screen.pressByTestIdAsync('welcome-scan-existing-home');
+        expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+        expect(screen.findByTestId('welcome-use-different-home')).toBeNull();
     });
 
     it('uses semantic action identity for accessibility descriptions and pending state', async () => {
@@ -515,6 +861,7 @@ describe('WelcomeDecisionPanel', () => {
             onContinueWithHomeAuthentication: vi.fn(() => pending),
             onOpenRestore: vi.fn(),
             onChangeRelay: vi.fn(),
+            onConnectHomeDirectly: vi.fn(),
         };
         const screen = await renderScreen(<WelcomeDecisionPanel authEntryOptions={baseOptions} {...callbacks} canScanQr />);
         const primary = screen.findByTestId('welcome-primary-start');
@@ -524,6 +871,7 @@ describe('WelcomeDecisionPanel', () => {
         let pressPromise: Promise<void> | null = null;
         act(() => { pressPromise = screen.pressByTestIdAsync('welcome-primary-start'); });
         await vi.waitFor(() => expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityState.busy).toBe(true));
+        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomeMakingKeyTitle'));
         expect(screen.findByTestId('welcome-scan-existing-home')?.props.accessibilityState.busy).toBe(false);
         await act(async () => {
             resolveAction?.();
@@ -531,37 +879,79 @@ describe('WelcomeDecisionPanel', () => {
         });
     });
 
-    it('offers the selected sign-in service methods as familiar provider actions and keeps QR entry', async () => {
-        const { callbacks, screenPromise } = renderPanel(
-            { authenticationActions: [...baseOptions.authenticationActions!, { method: { id: 'github', enabledActions: [{ id: 'provision', mode: 'keyed' }] }, action: { id: 'provision', mode: 'keyed' }, execution: { kind: 'oauth', providerId: 'github', mode: 'keyed' } }] },
-            readyAccountServiceEntry(['github', 'google']),
-        );
+    it('keeps the focused Login control on restore when the Home discovers account creation', async () => {
+        const onOpenRestore = vi.fn();
+        const onContinueWithHomeAuthentication = vi.fn();
+        const render = (authEntryOptions: AuthEntryOptions) => <WelcomeDecisionPanel
+            authEntryOptions={authEntryOptions}
+            onOpenRestore={onOpenRestore}
+            onContinueWithHomeAuthentication={onContinueWithHomeAuthentication}
+            onChangeRelay={vi.fn()}
+        />;
+        const options = { ...baseOptions, requestedHomeTarget: undefined };
+        const screen = await renderScreen(render({ ...options, serverAvailability: 'loading', authenticationActions: [] }));
+        const focusedLogin = screen.findByTestId('welcome-scan-existing-home');
+        expect(focusedLogin).not.toBeNull();
+
+        await screen.update(render(options));
+        expect(screen.findByTestId('welcome-primary-start')).not.toBeNull();
+        // A retained host control can still receive the release/keyboard activation after discovery.
+        expect(focusedLogin?.props.testID).toBe('welcome-scan-existing-home');
+        await act(async () => { await focusedLogin?.props.onPress(); });
+        expect(onOpenRestore).toHaveBeenCalledOnce();
+        expect(onContinueWithHomeAuthentication).not.toHaveBeenCalled();
+    });
+
+    it('keeps the Home GitHub way on Login and opens the service selector for external providers', async () => {
+        const options: Partial<AuthEntryOptions> = {
+            authenticationActions: [...baseOptions.authenticationActions!, { method: { id: 'github', enabledActions: [{ id: 'provision', mode: 'keyed' }] }, action: { id: 'provision', mode: 'keyed' }, execution: { kind: 'oauth', providerId: 'github', mode: 'keyed' } }],
+        };
+        const service = readyAccountServiceEntry(['github', 'google']);
+        const welcome = renderPanel(options, service);
+        const first = await welcome.screenPromise;
+        expect(first.findByTestId('welcome-primary-start')).toBeTruthy();
+        expect(first.findByTestId('welcome-account-service-provider-github')).toBeNull();
+        await first.pressByTestIdAsync('welcome-scan-existing-home');
+        expect(welcome.callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+        await first.unmount();
+
+        const { callbacks, screenPromise } = renderPanel(options, service, true, true);
         const screen = await screenPromise;
 
-        expect(screen.findByTestId('welcome-account-service-provider-github-title')?.props.children)
+        expect(screen.findByTestId('welcome-provider-primary')?.props.accessibilityLabel)
             .toBe('Continue with GitHub');
-        expect(screen.findByTestId('welcome-account-service-provider-google')).toBeTruthy();
-        // Named-account methods augment the exact Home methods instead of replacing them.
-        expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
-        expect(screen.findByTestId('welcome-login-provider')).toBeTruthy();
-        // Direct QR entry stays available.
-        expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
+        expect(screen.findByTestId('welcome-account-service-provider-github')).toBeNull();
+        expect(screen.findByTestId('welcome-account-service-provider-google')).toBeNull();
+        expect(screen.findByTestId('restore-new-account')).toBeTruthy();
         expect(screen.findByTestId('welcome-use-different-home')).toBeTruthy();
 
-        await screen.pressByTestIdAsync('welcome-account-service-provider-google');
-        await screen.pressByTestIdAsync('welcome-scan-existing-home');
-
-        expect(callbacks.onContinueWithAccountServiceProvider).toHaveBeenCalledWith(expect.objectContaining({
-            method: expect.objectContaining({ id: 'google' }),
-            authority: expect.objectContaining({ purpose: 'account_service' }),
+        await screen.pressByTestIdAsync('welcome-provider-primary');
+        expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
+            method: expect.objectContaining({ id: 'github' }),
+            authority: expect.objectContaining({ purpose: 'home' }),
         }));
-        expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('welcome-account-service-choose');
+        expect(callbacks.onChooseAccountService).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the chosen service methods while retaining the exact Home as the sign-in destination', async () => {
+        const { screenPromise, callbacks } = renderPanel({}, {
+            ...readyAccountServiceEntry(['gitlab']),
+            selectedInWelcome: true,
+        });
+        const screen = await screenPromise;
+        expect(screen.findByTestId('welcome-primary-start')).toBeNull();
+        await screen.pressByTestIdAsync('welcome-account-service-provider-gitlab');
+        expect(callbacks.onContinueWithAccountServiceProvider).toHaveBeenCalledWith(expect.objectContaining({
+            authority: expect.objectContaining({ purpose: 'account_service' }),
+            intendedHome: baseOptions.requestedHomeTarget,
+        }));
     });
 
     it('uses exact verified method presentation ahead of the local provider fallback', async () => {
         const { callbacks, screenPromise } = renderPanel(
-            {},
-            readyAccountServiceEntry(['github'], { oauthPresentationName: 'Company Identity' }),
+            { requestedHomeTarget: undefined },
+            chosenAccountServiceEntry(readyAccountServiceEntry(['github'], { oauthPresentationName: 'Company Identity' })),
         );
         const screen = await screenPromise;
         const action = screen.findByTestId('welcome-account-service-provider-github');
@@ -576,16 +966,16 @@ describe('WelcomeDecisionPanel', () => {
     it('keeps provider provisioning new-here while presenting its keyless execution truthfully', async () => {
         const { callbacks, screenPromise } = renderPanel(
             { requestedHomeTarget: undefined },
-            readyAccountServiceEntry(['github'], {
+            chosenAccountServiceEntry(readyAccountServiceEntry(['github'], {
                 oauthAction: 'provision',
                 oauthMode: 'keyless',
                 oauthPresentationName: 'Company Identity',
-            }),
+            })),
         );
         const screen = await screenPromise;
         const action = screen.findByTestId('welcome-account-service-provider-github');
 
-        expect(action?.props.accessibilityLabel).toBe('New here?');
+        expect(action?.props.accessibilityLabel).toBe(t('welcome.welcomePrimaryButton'));
         expect(action?.props.accessibilityHint).toBe('Create an account with Happier Cloud, then find or add your Home.');
         await screen.pressByTestIdAsync('welcome-account-service-provider-github');
         expect(callbacks.onContinueWithAccountServiceProvider).toHaveBeenCalledWith(expect.objectContaining({
@@ -596,17 +986,13 @@ describe('WelcomeDecisionPanel', () => {
 
     it('offers the advertised key method for a key-only selected sign-in service', async () => {
         const { callbacks, screenPromise } = renderPanel(
-            {},
-            readyAccountServiceEntry([], { keyLoginAvailable: true }),
+            { requestedHomeTarget: undefined },
+            chosenAccountServiceEntry(readyAccountServiceEntry([], { keyLoginAvailable: true })),
         );
         const screen = await screenPromise;
 
         expect(screen.findByTestId('welcome-account-service-key')?.props.accessibilityLabel)
             .toBe('Use a key');
-        expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
-        // Direct QR entry stays available.
-        expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
-        expect(screen.findByTestId('welcome-use-different-home')).toBeTruthy();
 
         await screen.pressByTestIdAsync('welcome-account-service-key');
 
@@ -662,7 +1048,7 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findByTestId('welcome-account-service-recovery')).toBeTruthy();
         expect(screen.findAllByTestId('welcome-account-service-choose')).toHaveLength(0);
         expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
-        expect(screen.findByTestId('welcome-use-different-home')).toBeTruthy();
+        expect(screen.findByTestId('welcome-use-different-home')).toBeNull();
 
         await screen.pressByTestIdAsync('welcome-account-service-retry');
 
@@ -682,8 +1068,10 @@ describe('WelcomeDecisionPanel', () => {
         });
         const screen = await screenPromise;
 
-        const notice = screen.findByTestId('welcome-account-service-recovery');
-        expect(notice?.props.accessibilityLiveRegion).toBe('polite');
+        const notice = screen.findHostByTestId('welcome-account-service-recovery');
+        expect(notice).toBeTruthy();
+        // The notice announces itself once, politely, through the shared state line's live region.
+        expect(screen.findAll((node) => node.props?.accessibilityLiveRegion === 'polite' || node.props?.['aria-live'] === 'polite').length).toBeGreaterThan(0);
         expect(screen.getTextContent()).toContain('Acme ID');
         expect(screen.getTextContent()).toContain('You can still use this Home');
     });
@@ -699,23 +1087,63 @@ describe('WelcomeDecisionPanel', () => {
         });
         const screen = await screenPromise;
 
-        expect(screen.findAllByTestId('welcome-auth-loading')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('welcome-auth-loading')).toHaveLength(1);
         expect(screen.findAllByTestId('welcome-account-service-loading')).toHaveLength(0);
     });
 
-    it('keeps Home authentication usable when the optional service is unsupported', async () => {
-        const { screenPromise } = renderPanel({}, {
-            effectiveSignInService: { kind: 'no_target_default', endpoint: 'https://ordinary-home.test' },
-            endpoint: { url: 'https://ordinary-home.test', source: 'user' },
-            status: 'unsupported',
+    it('keeps only available ways in while the first catalog is loading', async () => {
+        const { screenPromise } = renderPanel({ requestedHomeTarget: undefined, serverAvailability: 'loading' }, {
+            effectiveSignInService: { kind: 'no_target_default', endpoint: 'https://api.happier.dev' },
+            endpoint: { url: 'https://api.happier.dev', source: 'default' },
+            status: 'loading',
             discovery: null,
             transport: {},
             retry: vi.fn(),
         });
         const screen = await screenPromise;
 
+        expect(screen.findByTestId('welcome-account-service-loading')).toBeTruthy();
+        expect(screen.findByTestId('welcome-account-service-choose')).toBeNull();
+        expect(screen.findByTestId('welcome-primary-start')).toBeNull();
+        expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
+        expect(screen.findByTestId('welcome-primary-door-pending')).toBeTruthy();
+    });
+
+    it('holds the primary door in place while the Home catalog loads instead of showing a dead-end door', async () => {
+        const { screenPromise } = renderPanel({ serverAvailability: 'loading', showAuthActions: false, authenticationActions: [] });
+        const screen = await screenPromise;
+
+        expect(screen.findByTestId('welcome-auth-loading')).toBeTruthy();
+        const pendingDoor = screen.findHostByTestId('welcome-primary-door-pending-card');
+        expect(pendingDoor).toBeTruthy();
+        expect(pendingDoor?.props.accessibilityState?.disabled).toBe(true);
+        expect(screen.findHostByTestId('welcome-notice-slot')?.findAll(node =>
+            node.props.testID === 'welcome-auth-loading')).not.toHaveLength(0);
+        expect(screen.findByTestId('welcome-account-service-choose')).toBeNull();
+        expect(screen.findByTestId('welcome-use-different-home')).toBeNull();
+        expect(screen.findByTestId('welcome-primary-start')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('welcome.welcomeSecondaryButton'));
+    });
+
+    it('keeps Home authentication usable when the optional service is unsupported', async () => {
+        const retry = vi.fn();
+        const { callbacks, screenPromise } = renderPanel({}, {
+            effectiveSignInService: { kind: 'no_target_default', endpoint: 'https://ordinary-home.test' },
+            endpoint: { url: 'https://ordinary-home.test', source: 'user' },
+            status: 'unsupported',
+            discovery: null,
+            transport: {},
+            retry,
+        });
+        const screen = await screenPromise;
+
         expect(screen.findByTestId('welcome-account-service-recovery')).toBeTruthy();
         expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
+        // Retrying an address that cannot sign in here never helps: the notice's way on is another service.
+        expect(screen.findByTestId('welcome-account-service-retry')).toBeNull();
+        await screen.pressByTestIdAsync('welcome-account-service-choose-another');
+        expect(callbacks.onChooseAccountService).toHaveBeenCalledTimes(1);
+        expect(retry).not.toHaveBeenCalled();
     });
 
     it('promotes login and explains the policy when the server exposes no signup action', async () => {
@@ -728,11 +1156,192 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.findAllByTestId('welcome-primary-start')).toHaveLength(0);
         expect(screen.findAllByTestId('welcome-provider-primary')).toHaveLength(0);
         expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
-        expect(screen.findByTestId('welcome-use-different-home')).toBeTruthy();
+        expect(screen.findByTestId('welcome-self-hosting')).toBeTruthy();
 
         await screen.pressByTestIdAsync('welcome-scan-existing-home');
 
         expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+    });
+
+    // Owner decisions 11-15 (WF-BUILD-1115): 0.2's Welcome behaviours on the 0.3 layout.
+    describe('0.2 doors and device history', () => {
+        const keyAndEmail: AuthEntryOptions['authenticationActions'] = [
+            ...baseOptions.authenticationActions!,
+            {
+                method: { id: 'key_challenge', enabledActions: [{ id: 'login', mode: 'keyed' }] },
+                action: { id: 'login', mode: 'keyed' },
+                execution: { kind: 'key_entry' },
+            },
+            {
+                method: { id: 'email_password', enabledActions: [{ id: 'login', mode: 'either' }] },
+                action: { id: 'login', mode: 'either' },
+                execution: { kind: 'email_password', action: 'login', mode: 'either' },
+            },
+        ];
+        const withHistory = async (history: Readonly<{ returning: boolean; method?: string }>, run: () => Promise<void>) => {
+            onboardingAuthHistoryState.set('completed', history.returning);
+            if (history.method) lastSignInMethodState.set('method', history.method);
+            else lastSignInMethodState.remove('method');
+            try { await run(); } finally {
+                onboardingAuthHistoryState.remove('completed');
+                lastSignInMethodState.remove('method');
+            }
+        };
+        // Doors carry a title line; a way on the ways row is a round mark named by its tooltip.
+        const titles = (screen: Awaited<ReturnType<typeof renderPanel>['screenPromise']>) => screen
+            .findAll((node) => (typeof node.props.testID === 'string' && node.props.testID.endsWith('-title')
+                && typeof node.props.children === 'string')
+                || (typeof node.props.tooltip === 'string' && node.props.tooltip === node.props.accessibilityLabel))
+            .map((node) => (typeof node.props.tooltip === 'string' ? node.props.tooltip : node.props.children) as string)
+            .filter((title, index, all) => all.indexOf(title) === index);
+
+        it('first time: the intro line, First time here and its Login peer, with no email needed for a generated key', async () => {
+            await onDevice('computer', false, () => withHistory({ returning: false }, async () => {
+                const { callbacks, screenPromise } = renderPanel({ authenticationActions: keyAndEmail });
+                const screen = await screenPromise;
+                const text = screen.getTextContent();
+                expect(text).toContain(t('welcome.brandSubTagline'));
+                expect(titles(screen).slice(0, 2)).toEqual([t('welcome.welcomePrimaryButton'), t('welcome.welcomeSecondaryButton')]);
+                expect(screen.findByTestId('welcome-primary-start-subtitle')?.props.children).toBe(t('welcome.welcomePrimarySubtitle'));
+                // A computer's Login leads with the recovery key, so its door promises that first.
+                expect(promiseOf(screen, 'welcome-scan-existing-home')).toBe(t('welcome.loginSubtitleKeyFirst'));
+                // Login is the door for the key; "Already use Happier?" is its title now, not a label over rows.
+                expect(titles(screen)).not.toContain(t('welcome.continueWithKey'));
+                expect(text).not.toContain(t('homesJourneys.alreadyUseTitle'));
+                await screen.pressByTestIdAsync('welcome-scan-existing-home');
+                expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+                await screen.unmount();
+            }));
+        });
+
+        it('keeps the first-visit greeting when that visit finishes authentication', async () => {
+            await withHistory({ returning: false }, async () => {
+                const { screenPromise } = renderPanel({ authenticationActions: keyAndEmail });
+                const screen = await screenPromise;
+                await act(async () => onboardingAuthHistoryState.set('completed', true));
+                expect(screen.getTextContent()).toContain(t('welcome.brandSubTagline'));
+                expect(titles(screen)[0]).toBe(t('welcome.welcomePrimaryButton'));
+                await screen.unmount();
+            });
+        });
+
+        it('the Login door promises only what Login offers on this device', async () => {
+            const doorSubtitle = async () => {
+                const { screenPromise } = renderPanel({ authenticationActions: keyAndEmail }, undefined, cameraAvailable);
+                const screen = await screenPromise;
+                const subtitle = promiseOf(screen, 'welcome-scan-existing-home');
+                await screen.unmount();
+                return subtitle;
+            };
+            await withHistory({ returning: false }, async () => {
+                // A phone leads with the link: with a camera the QR code comes first, without one the paste does.
+                await onDevice('phone', true, async () => {
+                    expect(await doorSubtitle()).toBe(t('welcome.welcomeSecondarySubtitle'));
+                });
+                await onDevice('phone', false, async () => {
+                    expect(await doorSubtitle()).toBe(t('welcome.loginSubtitleLinkFirst'));
+                });
+                // A computer never promises a QR code it leads away from, camera or not.
+                await onDevice('computer', true, async () => {
+                    expect(await doorSubtitle()).toBe(t('welcome.loginSubtitleKeyFirst'));
+                });
+            });
+        });
+
+        it('first time on a Home whose new account needs an email: the intro never says no email is needed', async () => {
+            await withHistory({ returning: false }, async () => {
+                const { screenPromise } = renderPanel({
+                    authenticationActions: [{
+                        method: { id: 'email_password', enabledActions: [{ id: 'provision', mode: 'either' }] },
+                        action: { id: 'provision', mode: 'either' },
+                        execution: { kind: 'email_password', action: 'provision', mode: 'either' },
+                    }],
+                });
+                const screen = await screenPromise;
+                expect(screen.getTextContent()).toContain(t('welcome.brandSubTagline'));
+                expect(screen.findByTestId('welcome-primary-start-subtitle')?.props.children)
+                    .toBe(t('welcome.newHereHomeSubtitle', { home: 'Home A' }));
+                await screen.unmount();
+            });
+        });
+
+        it('returning with email last time: Login leads with email, then Start fresh with a new key', async () => {
+            await withHistory({ returning: true, method: 'email_password' }, async () => {
+                const { callbacks, screenPromise } = renderPanel({ authenticationActions: keyAndEmail });
+                const screen = await screenPromise;
+                const text = screen.getTextContent();
+                expect(titles(screen).slice(0, 2)).toEqual([t('welcome.welcomeReturningLoginButton'), t('welcome.welcomeReturningStartFreshButton')]);
+                expect(text).toContain(t('welcome.lastTimeEmail'));
+                expect(promiseOf(screen, 'welcome-primary-start')).toBe(t('welcome.welcomeReturningStartFreshSubtitle'));
+                expect(titles(screen)).toContain(t('welcome.continueWithKey'));
+                await screen.pressByTestIdAsync('welcome-email-password-login');
+                expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
+                    execution: expect.objectContaining({ kind: 'email_password', action: 'login' }),
+                }));
+                await screen.unmount();
+            });
+        });
+
+        it('returning with a key last time names the key', async () => {
+            await withHistory({ returning: true, method: 'key_challenge' }, async () => {
+                const { screenPromise } = renderPanel({ authenticationActions: keyAndEmail });
+                const screen = await screenPromise;
+                expect(titles(screen)[0]).toBe(t('welcome.welcomeReturningLoginButton'));
+                expect(screen.getTextContent()).toContain(t('welcome.lastTimeKey'));
+                await screen.unmount();
+            });
+        });
+
+        it('never repeats the Login door in the returning greeting', async () => {
+            // Randomness is the greeting pool's boundary: pick the pool's first subtitle.
+            const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+            try {
+                await withHistory({ returning: true, method: 'key_challenge' }, async () => {
+                    const { screenPromise } = renderPanel({ authenticationActions: keyAndEmail });
+                    const screen = await screenPromise;
+                    const text = screen.getTextContent();
+                    expect(text).toContain(t('welcome.welcomeReturningLoginButton'));
+                    expect(text).not.toContain(t('welcome.welcomeReturningSubtitle1'));
+                    expect(text).toContain(t('welcome.welcomeReturningSubtitle3'));
+                    await screen.unmount();
+                });
+            } finally {
+                random.mockRestore();
+            }
+        });
+
+        it('returning with nothing recorded: Login is the QR or key door', async () => {
+            await onDevice('computer', false, () => withHistory({ returning: true }, async () => {
+                const { callbacks, screenPromise } = renderPanel({ authenticationActions: keyAndEmail });
+                const screen = await screenPromise;
+                expect(screen.findByTestId('welcome-scan-existing-home-title')?.props.children).toBe(t('welcome.welcomeReturningLoginButton'));
+                expect(promiseOf(screen, 'welcome-scan-existing-home')).toBe(t('welcome.loginSubtitleKeyFirst'));
+                await screen.pressByTestIdAsync('welcome-scan-existing-home');
+                expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+                await screen.unmount();
+            }));
+        });
+
+        it('offers self-hosting on the build\'s own Home and the Home switch on a chosen one', async () => {
+            await withHistory({ returning: true }, async () => {
+                const { callbacks, screenPromise } = renderPanel({ requestedHomeTarget: undefined });
+                const screen = await screenPromise;
+                expect(screen.getTextContent()).toContain(t('welcome.welcomeRunYourOwnHome'));
+                expect(screen.findByTestId('welcome-use-different-home')).toBeFalsy();
+                await screen.pressByTestIdAsync('welcome-self-hosting');
+                expect(callbacks.onChangeRelay).toHaveBeenCalledTimes(1);
+                await screen.unmount();
+
+                const selected = renderPanel({ serverUrlForCopy: 'https://relay.example.test:8443' });
+                const chosen = await selected.screenPromise;
+                expect(chosen.getTextContent()).not.toContain(t('welcome.welcomeRunYourOwnHome'));
+                expect(chosen.getTextContent()).toContain('relay.example.test:8443');
+                expect(chosen.findByTestId('welcome-use-different-home')).toBeNull();
+                await chosen.pressByTestIdAsync('welcome-self-hosting');
+                expect(selected.callbacks.onChangeRelay).toHaveBeenCalledOnce();
+                await chosen.unmount();
+            });
+        });
     });
 
     it('explains closed signup as an intentional Personal Home policy without redirecting the owner to an admin', async () => {
@@ -743,7 +1352,9 @@ describe('WelcomeDecisionPanel', () => {
         const screen = await screenPromise;
         const notice = screen.findByTestId('welcome-signup-disabled');
 
-        expect(notice?.props.children).toBe(t('personalHome.auth.signupClosed'));
-        expect(notice?.props.children).not.toBe(t('errors.signupDisabled'));
+        // The closed-signup notice is the door-width notice line carrying the policy's own sentence.
+        expect(notice).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('personalHome.auth.signupClosed'));
+        expect(screen.getTextContent()).not.toContain(t('errors.signupDisabled'));
     });
 });

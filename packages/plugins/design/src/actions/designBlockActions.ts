@@ -1,0 +1,242 @@
+import { z } from 'zod/v4';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance } from '../artifacts/designBlocks.js';
+import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
+import { encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { designBlockAssetIds, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
+import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
+import {
+    completed, conflict, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
+    openWork, readMutation, save, saveDesignPackageContent, type OpenArtifactWork,
+} from './designActions.js';
+
+import { DESIGN_BLOCK_ACTION_IDS as ids } from './designActionIds.js';
+export { DESIGN_BLOCK_ACTION_IDS } from './designActionIds.js';
+
+const ref = designArtifactRef;
+const mutation = { ref, expectedRevision: designArtifactRevision };
+const blockMutation = { ...mutation, blockId: designId };
+const workMutation = { ...mutation, systemRef: ref, frameId: designId };
+const placement = { parentId: z.optional(z.nullable(designId)), index: z.number().int().nonnegative().optional() };
+const metadata = {
+    title: DesignBlockV1Schema.shape.title,
+    category: DesignBlockV1Schema.shape.category,
+    description: DesignBlockV1Schema.shape.description,
+};
+const fromWork = z.strictObject({ ref, frameId: designId, nodeId: designId });
+const putInput = z.union([
+    z.strictObject({ ...blockMutation, ...metadata, parameters: DesignBlockV1Schema.shape.parameters, layerTree: DesignLayerTreeV1Schema }),
+    z.strictObject({ ...blockMutation, ...metadata, fromWork }),
+]);
+
+type Ref = z.infer<typeof ref>;
+type SystemBasis = Awaited<ReturnType<typeof openSystem>>;
+
+function invalid(message: string): never {
+    throw new PluginError({ code: 'design_invalid_edit', message });
+}
+
+async function openSystem(context: PluginAccountActionContext, target: Ref, includeAssets = true) {
+    if (target.serverId !== context.accountScope?.serverId) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'Select a Design System on this Home.' });
+    }
+    let bytes: Uint8Array | undefined;
+    const { artifact } = completed(await context.services.actions.execute('artifact.get', { artifactId: target.artifactId }, {
+        signal: context.signal,
+        artifactBinaryTransfer: { opened: (id, value) => { if (id === target.artifactId) bytes = value; } },
+    }));
+    if (!artifact || artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
+        throw new PluginError({ code: 'design_content_unavailable', message: 'The Design System could not be opened.' });
+    }
+    return { artifact, ...openDesignSystemSnapshot(artifact.body, bytes, { includeAssets }) };
+}
+
+async function openSystemMutation(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof mutation>>) {
+    const basis = await openSystem(context, input.ref);
+    if (!pluginJsonValuesEqual(basis.artifact.revision, input.expectedRevision)) conflict(input.expectedRevision, basis.artifact.revision);
+    return basis;
+}
+
+function readBlock(basis: SystemBasis, blockId: string): DesignBlockV1 {
+    const block = basis.system.blocks?.find(entry => entry.id === blockId);
+    if (!block) invalid('The reusable Design block is missing.');
+    return block;
+}
+
+function requireAsset(assets: ReadonlyMap<string, DesignPackageAssetV1> | undefined, id: string) {
+    const asset = assets?.get(id);
+    if (!asset) invalid('The selected block references an image that is missing from its Design package.');
+    return asset;
+}
+
+function saveSystem(context: PluginAccountActionContext, basis: SystemBasis, blocks: DesignBlockV1[], added: readonly DesignPackageAssetV1[] = []) {
+    const assets = new Map(basis.media?.assets);
+    for (const asset of added) assets.set(asset.assetId, asset);
+    const system = DesignSystemV1Schema.safeParse({ ...basis.system, blocks,
+        assets: [...new Set([...basis.system.assets, ...added.map(asset => asset.assetId)])] });
+    if (!system.success) invalid('The block references images outside the Design System.');
+    const snapshot = JSON.stringify(system.data);
+    if (basis.media || assets.size > 0) {
+        return saveDesignPackageContent(context, basis.artifact, encodeDesignPackageV1({
+            snapshot, assets: [...assets.values()], fontFaces: basis.media?.fontFaces,
+        }));
+    }
+    return context.services.actions.execute('artifact.update', {
+        artifactId: basis.artifact.artifactId, expectedRevision: basis.artifact.revision, header: basis.artifact.header, body: snapshot,
+    }, { signal: context.signal }).then(completed);
+}
+
+function workFrame(work: DesignWorkV1, frameId: string) {
+    const frame = work.frames[frameId];
+    if (!frame) invalid('The selected Design frame is missing.');
+    return frame;
+}
+
+function withParameters(work: DesignWorkV1, fields: NonNullable<DesignWorkV1['parameters']>) {
+    return fields.length === 0 ? work : { ...work, parameters: [...(work.parameters ?? []), ...fields] };
+}
+
+function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifactWork, system: SystemBasis, work: DesignWorkV1,
+    operations: readonly DesignLayerEditV1[]) {
+    const installed = new Set(work.assets);
+    const missing = new Set<string>();
+    for (const edit of operations) {
+        if (edit.op !== 'insert_layers') continue;
+        for (const id of designBlockAssetIds(edit.layerTree)) {
+            if (!installed.has(id)) missing.add(id);
+        }
+    }
+    for (const parameter of work.parameters ?? []) {
+        if (parameter.kind === 'image' && parameter.defaultAssetId && !installed.has(parameter.defaultAssetId)) missing.add(parameter.defaultAssetId);
+    }
+    if (missing.size === 0) return save(context, basis, work);
+    const assets = [...missing].map(id => requireAsset(system.media?.assets, id));
+    const { bytes } = mergeDesignWorkMedia(work, basis.media, { assets, faces: [] });
+    return saveDesignPackageContent(context, basis.artifact, bytes);
+}
+
+export const designBlockActions = {
+    [ids.list]: defineDesignAccountAction(ids.list, 'List reusable Design blocks', z.strictObject({
+        ref,
+        includeLayerTrees: z.boolean().optional(),
+    }), false, async (input, context) => {
+        const { artifact, system } = await openSystem(context, input.ref, false);
+        const blocks = system.blocks ?? [];
+        if (input.includeLayerTrees === false) {
+            return {
+                revision: artifact.revision,
+                blocks: blocks.map(({ id, title, revision, category, description, parameters }) => ({
+                    id,
+                    title,
+                    revision,
+                    ...(category === undefined ? {} : { category }),
+                    ...(description === undefined ? {} : { description }),
+                    ...(parameters === undefined ? {} : { parameters }),
+                })),
+            };
+        }
+        return { revision: artifact.revision, blocks };
+    }),
+    [ids.put]: defineDesignAccountAction(ids.put, 'Save reusable Design block', putInput, true, async (input, context) => {
+        const basis = await openSystemMutation(context, input);
+        const installed = new Set(basis.system.assets);
+        let tree: DesignLayerTreeV1;
+        let added: DesignPackageAssetV1[] = [];
+        let parameters = 'parameters' in input ? input.parameters : undefined;
+        if ('fromWork' in input) {
+            const source = await openWork(context, input.fromWork.ref);
+            const frame = workFrame(source.work, input.fromWork.frameId);
+            tree = collectDesignBlockLayer(frame.layerTree, input.fromWork.nodeId);
+            parameters = designBlockParameters(tree, source.work.parameters);
+            added = designBlockAssetIds(tree, parameters).filter(id => !installed.has(id) || !basis.media?.assets.has(id))
+                .map(id => requireAsset(source.media?.assets, id));
+        } else {
+            tree = input.layerTree;
+            for (const id of designBlockAssetIds(tree, parameters)) requireAsset(basis.media?.assets, id);
+        }
+        if (tree.roots.length === 0) invalid('A reusable Design block needs at least one layer.');
+        const blocks = basis.system.blocks ?? [];
+        const prior = blocks.find(block => block.id === input.blockId);
+        const block: DesignBlockV1 = { id: input.blockId, title: input.title,
+            ...(input.category === undefined ? {} : { category: input.category }),
+            ...(input.description === undefined ? {} : { description: input.description }),
+            revision: Math.max(basis.artifact.revision.bodyVersion, (prior?.revision ?? 0) + 1), layerTree: tree, ...(parameters?.length ? { parameters } : {}) };
+        const saved = await saveSystem(context, basis, prior ? blocks.map(entry => entry === prior ? block : entry) : [...blocks, block], added);
+        return { ...saved, block };
+    }),
+    [ids.delete]: defineDesignAccountAction(ids.delete, 'Delete reusable Design block', z.strictObject(blockMutation), true,
+        async (input, context) => {
+            const basis = await openSystemMutation(context, input);
+            const block = readBlock(basis, input.blockId);
+            return saveSystem(context, basis, basis.system.blocks!.filter(entry => entry.id !== block.id));
+        }),
+    [ids.insert]: defineDesignAccountAction(ids.insert, 'Insert reusable Design block', z.strictObject({
+        ...workMutation, blockId: designId, ...placement,
+    }), true, async (input, context) => {
+        const basis = await readMutation(context, input);
+        const system = await openSystem(context, input.systemRef);
+        const block = readBlock(system, input.blockId);
+        const { layerTree, parameters } = placeDesignBlock(block, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
+        const operations: DesignLayerEditV1[] = [
+            { op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree },
+        ];
+        const edited = editDesignWorkLayers(basis.work, input.frameId, operations, basis.artifact.revision.bodyVersion + 1);
+        const saved = await saveEditedWork(context, basis, system, withParameters(edited.work, parameters), operations);
+        return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+    }),
+    [ids.insertImage]: defineDesignAccountAction(ids.insertImage, 'Insert an image from a Design System', z.strictObject({
+        ...workMutation, ...placement, assetId: designId, alt: z.string(),
+    }), true, async (input, context) => {
+        const basis = await readMutation(context, input);
+        const system = await openSystem(context, input.systemRef);
+        const asset = requireAsset(system.media?.assets, input.assetId);
+        if (!DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime)) invalid('Select an image from the Design System.');
+        const nodeId = globalThis.crypto.randomUUID();
+        const layerTree: DesignLayerTreeV1 = { roots: [nodeId], nodes: { [nodeId]: {
+            kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: input.alt },
+            styles: {}, assetId: asset.assetId,
+        } } };
+        const operations: DesignLayerEditV1[] = [{ op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree }];
+        const edited = editDesignWorkLayers(basis.work, input.frameId, operations, basis.artifact.revision.bodyVersion + 1);
+        const saved = await saveEditedWork(context, basis, system, edited.work, operations);
+        return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+    }),
+    [ids.refresh]: defineDesignAccountAction(ids.refresh, 'Refresh reusable Design block', z.strictObject({
+        ...mutation, frameId: designId, nodeId: designId, systemRef: ref.optional(),
+        mode: z.enum(['update', 'reset', 'detach', 'swap']).optional(), blockId: z.optional(designId),
+    }), true, async (input, context): Promise<JsonValue> => {
+        const basis = await readMutation(context, input);
+        const frame = workFrame(basis.work, input.frameId);
+        const provenance = readDesignBlockProvenance(frame.layerTree.nodes[input.nodeId]);
+        if (!provenance) invalid('Select a placed Design block.');
+        const writeRevision = basis.artifact.revision.bodyVersion + 1;
+        if (input.mode === 'detach') {
+            const edited = editDesignWorkLayers(basis.work, input.frameId, [detachDesignBlockInstance(input.nodeId)], writeRevision);
+            return { ...await save(context, basis, edited.work), inverse: edited.inverse,
+                frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+        }
+        if (!input.systemRef || (input.mode === 'swap' ? !input.blockId : provenance.systemId !== input.systemRef.artifactId)) {
+            invalid('Select a library block for this placement.');
+        }
+        const system = await openSystem(context, input.systemRef);
+        const block = readBlock(system, input.mode === 'swap' && input.blockId ? input.blockId : provenance.blockId);
+        if (input.mode !== 'reset' && input.systemRef.artifactId === provenance.systemId
+            && block.id === provenance.blockId && block.revision === provenance.revision) {
+            return { revision: basis.artifact.revision, frameRevision: frame.frameRevision, localChangesKept: 0 };
+        }
+        const { operations, parameters, ...result } = refreshDesignBlockInstance(frame.layerTree, input.nodeId, block, input.systemRef.artifactId, {
+            preserveParameters: input.mode !== 'reset',
+        });
+        const edited = editDesignWorkLayers(basis.work, input.frameId, operations, writeRevision);
+        const retained = new Set(edited.work.parameters?.map(field => field.key));
+        const work = withParameters(edited.work, parameters.filter(field => !retained.has(field.key)));
+        const saved = await saveEditedWork(context, basis, system, work, operations);
+        return { ...saved, ...result, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
+    }),
+} as const;

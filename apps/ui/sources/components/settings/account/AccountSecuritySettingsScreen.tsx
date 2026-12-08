@@ -16,9 +16,13 @@ import { AccountEncryptionSettingsSection } from './AccountEncryptionSettingsSec
 import { AccountSessionSecuritySection } from './AccountSessionSecuritySection';
 import { createAccountSecurityActionClient } from './accountSecurityActionClient';
 import { useRecoveryKeyDisclosure } from './useRecoveryKeyDisclosure';
+import { useAccountContentRelink } from './useAccountContentRelink';
 import { accountSecurityProjectionScopeKey } from './accountSecurityProjectionStore';
 import { useScopedAccountSecurityProjection } from './useAccountSecurityProjection';
-import { useProfile } from '@/sync/domains/state/storage';
+import { useProfile, useStorage } from '@/sync/domains/state/storage';
+import { fetchBackupVaultCheckoutEmail } from '@/sync/api/account/apiAccountPlan';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { BackupVaultCheckoutIdV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SECURITY_SETTINGS } from './accountSecuritySettings';
@@ -30,6 +34,7 @@ import {
     ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT,
     openAccountSecurityForHome,
 } from './openAccountSecurityForHome';
+import { useAccountRecoveryKeyRotation } from './useAccountRecoveryKeyRotation';
 import { Icon } from '@/components/ui/icons/Icon';
 
 export const AccountSecuritySettingsScreen = React.memo(function AccountSecuritySettingsScreen() {
@@ -39,6 +44,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
         verificationToken?: string | string[];
         serverId?: string | string[];
         intent?: string | string[];
+        vaultCheckoutId?: string;
     }>();
     const verificationToken = Array.isArray(params.verificationToken)
         ? params.verificationToken[0] ?? null
@@ -50,6 +56,8 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
         ? params.intent[0] ?? null
         : params.intent ?? null;
     const connectIntent = routeIntent === ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT;
+    const checkoutId = connectIntent && typeof params.vaultCheckoutId === 'string'
+        && BackupVaultCheckoutIdV1Schema.safeParse(params.vaultCheckoutId).success ? params.vaultCheckoutId : null;
     const activeServer = useActiveServerSnapshot();
     const routeTargetsActiveHome = routeServerId === null
         || areServerProfileIdentifiersEquivalent(routeServerId, activeServer.serverId);
@@ -59,6 +67,28 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     const authenticatedAccountId = auth.credentials ? parseToken(auth.credentials.token) : null;
     const routeTargetsActiveAccount = targetAccountScope.kind === 'bound'
         && targetAccountScope.scope.accountId === authenticatedAccountId;
+    const profileScope = useStorage(state => checkoutId ? state.profileScope : null);
+    const receiptKey = checkoutId && routeTargetsActiveHome && routeTargetsActiveAccount && profileScope
+        ? JSON.stringify([activeServer.serverId, authenticatedAccountId, checkoutId]) : null;
+    const [receipt, setReceipt] = React.useState<{ key: string; email: string | null } | null>(null);
+    React.useEffect(() => {
+        if (!checkoutId || !receiptKey) return;
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime || lifetime.scope.accountId !== authenticatedAccountId) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        void fetchBackupVaultCheckoutEmail(checkoutId, controller.signal).catch(() => null).then(email => {
+            if (!controller.signal.aborted && lifetime.isCurrent()) setReceipt({ key: receiptKey, email });
+        });
+        return () => {
+            controller.abort();
+            retirement.dispose();
+        };
+    }, [authenticatedAccountId, checkoutId, profileScope, receiptKey]);
+    const resolvedReceipt = receipt?.key === receiptKey ? receipt : null;
+    const onRelink = useAccountContentRelink(router,
+        routeTargetsActiveHome && targetAccountScope.kind === 'bound' ? targetAccountScope.scope : null,
+        authenticatedAccountId, auth.credentials);
     const securityClient = React.useMemo(() => createAccountSecurityActionClient({
         resolveServerId: () => routeServerId ?? activeServer.serverId,
     }), [activeServer.serverId, routeServerId]);
@@ -75,7 +105,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             : null,
     );
     const projection = projectionState.kind === 'ready' ? projectionState.projection : null;
-    const recoveryEmail = projection?.nativeEmail ?? null;
+    const recoveryEmail = projection?.password.status === 'enrolled' ? projection.nativeEmail : null;
     const recoveryApplicable = projection?.encryptionMode === 'e2ee';
     const targetServerId = routeServerId ?? activeServer.serverId;
     const targetKey = `${targetServerId}\u0000${routeIntent ?? ''}\u0000${verificationToken ?? ''}`;
@@ -104,13 +134,14 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             refreshAuth: auth.refreshFromActiveServer,
             ...(connectIntent ? { intent: ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT } : {}),
             ...(verificationToken ? { verificationToken } : {}),
+            ...(checkoutId ? { vaultCheckoutId: checkoutId } : {}),
         }).then((opened) => {
             if (current && !opened) setSwitchState({ targetKey, status: 'failed' });
         }).catch(() => {
             if (current) setSwitchState({ targetKey, status: 'failed' });
         });
         return () => { current = false; };
-    }, [auth.refreshFromActiveServer, connectIntent, routeServerId, routeTargetsActiveAccount, routeTargetsActiveHome, router, switchAttempt, targetAccountScope.kind, targetKey, targetServerId, verificationToken]);
+    }, [auth.refreshFromActiveServer, checkoutId, connectIntent, routeServerId, routeTargetsActiveAccount, routeTargetsActiveHome, router, switchAttempt, targetAccountScope.kind, targetKey, targetServerId, verificationToken]);
 
     const retryExactHome = React.useCallback(() => {
         setSwitchState({ targetKey, status: 'switching' });
@@ -118,7 +149,17 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     }, [targetKey]);
 
     const recoveryKeyTriggerRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
-    const { open: openRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
+    const { canDisclose, open: openRecoveryKey, withRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
+    const onRotateRecoveryKey = useAccountRecoveryKeyRotation({
+        auth, router, recoveryEmail, withRecoveryKey,
+        isAvailable: routeTargetsActiveHome && routeTargetsActiveAccount && canDisclose
+            && projection?.recoveryKeyRotation === 'available',
+    });
+    const [connectRequest, setConnectRequest] = React.useState<Readonly<{ accountId: string; serverId: string; count: number }> | null>(null);
+    const openPasswordEnrollment = React.useCallback(() => {
+        if (!securityAccountId) return;
+        setConnectRequest((previous) => ({ accountId: securityAccountId, serverId: targetServerId, count: (previous?.count ?? 0) + 1 }));
+    }, [securityAccountId, targetServerId]);
 
     if (targetAccountScope.kind !== 'bound' && targetAccountScope.kind !== 'resolving') {
         return (
@@ -178,7 +219,10 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                     client={securityClient}
                     accountId={securityAccountId}
                     verificationToken={verificationToken}
-                    connectIntent={connectIntent}
+                    connectIntent={connectIntent && (!checkoutId || resolvedReceipt !== null)}
+                    prefilledEmail={resolvedReceipt?.email ?? undefined}
+                    connectRequest={connectRequest?.accountId === securityAccountId && connectRequest.serverId === targetServerId
+                        ? connectRequest.count : undefined}
                     onProjection={publishProjection}
                 />
             </SettingSection>
@@ -186,13 +230,30 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             <SettingSection section={ACCOUNT_SECURITY_SETTINGS.sectionRefs.backup}>
             {recoveryApplicable ? (
                 <ItemGroup title={t('settingsAccount.backup')}>
+                    {onRotateRecoveryKey ? (
+                        <Item testID="settings-account-rotate-recovery-key"
+                            title={t('settingsAccount.rotateRecoveryKey')}
+                            onPress={onRotateRecoveryKey}
+                        />
+                    ) : null}
                     <SettingRow
                         setting={ACCOUNT_SECURITY_SETTINGS.settings.recoveryKey}
                         testID="settings-account-recovery-key"
                         icon={<Icon name="key" />}
                         pressableRef={recoveryKeyTriggerRef}
-                        onPress={openRecoveryKey}
+                        subtitle={canDisclose ? undefined : t('settingsAccount.nativePassword.recoveryKeyOffDevice')}
+                        detail={canDisclose ? undefined : t('settingsAccount.nativePassword.addPassword')}
+                        onPress={canDisclose ? openRecoveryKey : openPasswordEnrollment}
                     />
+                    {onRelink ? (
+                        <Item
+                            testID="settings-account-security-relink"
+                            title={t('status.encryptedRepairNeeded')}
+                            subtitle={t('connect.signInShowQr')}
+                            icon={<Icon name="qr-code" />}
+                            onPress={onRelink}
+                        />
+                    ) : null}
                 </ItemGroup>
             ) : projectionState.kind === 'loading' ? (
                 <ItemGroup title={t('settingsAccount.backup')}>

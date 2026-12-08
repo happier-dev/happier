@@ -1,28 +1,156 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeApprovalActionFields, projectApprovalStructuredAnswers } from './approvalFieldValues';
-import { readApprovalPreviewSummary } from './ApprovalPreviewCard';
+import { describeApprovalActionFields, describeApprovalRequestFields, projectApprovalStructuredAnswers, readAcknowledgedActionResult, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
+import { resolveAcknowledgedActionInverse } from './actionResultFacts';
+import { readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { resolveApprovalRequestTitle } from './approvalRequestTitle';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
-it('reads the declared request effect instead of a stored generic Action description', () => {
+it('names the plugin Event and its check in approval details and the generated Inbox title', () => {
+    const actionId = WORKFLOW_TRIGGER_ADD_ACTION_ID;
+    const actionArgs = { observationOnly: { kind: 'observationOnly' },
+        trigger: { kind: 'pluginEvent', enabled: true, eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
+            sourceInstanceId: 'check-source', sourceContractVersion: 1, displayLabel: 'Saved health checks', filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'eedc2422-b42b-478d-97b1-af9b530d5f08', pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, materializationId: 'check-install',
+            } },
+            sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'qa-environment' },
+                checks: [{ checkId: 'http', kind: { pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, localId: 'http' },
+                    binding: { kind: 'healthCheck' }, config: { endpoint: 'http://127.0.0.1:8080/health', expectStatus: 200 },
+                    periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }], investigation: { mode: 'inbox' } } },
+    };
+    const summary = describeApprovalRequestFields({ actionId, actionArgs }, 'QA environment').rows;
+    expect(summary.find(row => row.path === 'trigger.summary')).toMatchObject({
+        value: expect.stringMatching(/health check changes status.*QA environment/i),
+    });
+    expect(summary.find(row => row.path === 'observationOnly')).toBeUndefined();
+    const title = resolveApprovalRequestTitle({ actionId, actionArgs, storedTitle: getActionSpec(actionId).title,
+        triggerEnvironmentName: 'QA environment' }).title;
+    expect(title).toContain('Add workflow trigger');
+    const when = summary.find(row => row.path === 'trigger.summary');
+    if (when?.kind !== 'value') throw new Error('Expected the When row');
+    expect(title).toContain(when.value);
+});
+
+it.each([WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID])('reads %s as its trigger summary', actionId => {
+    const trigger = { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1795166538066 } } as const;
+    const actionArgs = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+        ? { workflow: 'builtin:review-and-converge', project: { machineId: 'raw-machine-id', directory: '/workspace' },
+            trigger: { ...trigger, enabled: true } }
+        : { automationId: 'raw-automation-id', triggerId: 'raw-trigger-id', expectedRevision: 1, patch: { trigger } };
+    const request = { v: 1 as const, status: 'open' as const, createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent' as const, agentId: 'codex' }, summary: 'Review trigger change', actionId, actionArgs };
+    const admission = resolveApprovalRequestApproveAdmission(request);
+    expect(admission).toMatchObject({ status: 'unavailable', reason: 'legacy_request' });
+    for (const presentation of [describeApprovalActionFields(request), describeApprovalRequestFields(request), admission.presentation]) {
+        const rows = presentation.rows.filter(row => row.kind === 'value' && !row.technical);
+        expect(rows).toContainEqual(expect.objectContaining({ value: formatTriggerSummary(trigger) }));
+        expect(JSON.stringify(rows)).not.toMatch(/raw-machine-id|raw-automation-id|raw-trigger-id|"label":"Kind"|"label":"Enabled"/);
+    }
+});
+
+it('names the Automation in a trigger Update without disclosing its id in the main rows', () => {
+    const actionArgs = { automationId: 'raw-automation-id', triggerId: 'trigger', expectedRevision: 1,
+        patch: { trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1795166538066 } } } };
+    const { rows } = describeApprovalRequestFields({ actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, actionArgs },
+        undefined, 'Nightly workflow');
+    const mainRows = rows.filter(row => row.kind === 'value' && !row.technical);
+    expect(mainRows).toContainEqual(expect.objectContaining({ value: 'Nightly workflow' }));
+    expect(JSON.stringify(mainRows)).not.toContain('raw-automation-id');
+});
+
+it.each(['open', 'rejected', 'executed'] as const)('does not repeat an installation title on a %s card', status => {
+    const spec = getActionSpec('machines.managed.bootstrap.respond');
+    const actionArgs = spec.approvalPresentation?.projectInput?.(spec.inputSchema.parse({
+        serverId: 'profile', homeId: 'home', managedId: 'managed', operationId: 'operation', taskId: 'task',
+        purpose: 'approve', approved: true, prompt: { kind: 'ssh.trustHost', message: 'Trust this machine?',
+            host: 'guest.example', keyType: 'ssh-ed25519', fingerprint: 'SHA256:guest', existingFingerprint: null },
+    }));
+    expect(readApprovalPreviewSummary({ summary: 'Answer the installation question for this machine.' },
+        { actionId: spec.id, actionArgs, status })).toBeNull();
+});
+
+it('reads a ceiling request as binary memory, available room and the consequence, keeping raw bytes technical', () => {
+    const input = { actionId: 'machines.guard.sessionCeiling.set' as const,
+        actionArgs: { machineId: 'machine', sessionId: 'session', bytes: 1073741824 },
+        context: { formatDataBytes: formatHappierDataBytes,
+            machineMemory: { machineId: 'machine', availableBytes: 2 ** 31, totalBytes: 2 ** 33 } } };
+    const presentation = describeApprovalActionFields(input);
+    expect(presentation.unrepresentable).toBeNull();
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'ceiling', value: '1\u00A0GiB' }));
+    expect(describeApprovalRequestFields(input).rows).toContainEqual(expect.objectContaining({ path: 'ceiling', value: '1\u00A0GiB' }));
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'room', value: '2\u00A0GiB free of 8\u00A0GiB' }));
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'ifReached', value: expect.stringMatching(/stop.*resume/i) }));
+    expect(presentation.rows.find(row => row.path === 'bytes')).toMatchObject({ technical: true });
+    const withoutRoom = describeApprovalActionFields({ ...input, context: { formatDataBytes: formatHappierDataBytes } });
+    expect(withoutRoom.rows.find(row => row.path === 'room')).toMatchObject({ value: 'Not reported' });
+    const unlimited = describeApprovalActionFields({ ...input, actionArgs: { ...input.actionArgs, bytes: null } });
+    expect(unlimited.rows.find(row => row.path === 'ceiling')).toMatchObject({ value: 'No ceiling' });
+    expect(unlimited.rows.find(row => row.path === 'ifReached')).toMatchObject({ value: expect.stringMatching(/no.*ceiling/i) });
+});
+
+describe('acknowledged Action result facts', () => {
+    it('offers the exact captured inverse only for a committed section assignment', () => {
+        expect(readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
+            sessionId: 'session-a', sectionId: 'launch', previousSectionId: 'planning',
+        } })).toEqual({
+            kind: 'session_section_changed', sessionId: 'session-a', sectionId: 'launch', previousSectionId: 'planning',
+            inverse: { actionId: 'session.section.set', input: { sessionId: 'session-a', sectionId: 'planning' } },
+        });
+        expect(readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
+            sessionId: 'session-a', sectionId: null, previousSectionId: 'planning',
+        } })).toMatchObject({ inverse: { input: { sectionId: 'planning' } } });
+    });
+
+    it('offers no inverse for unknown, failed, malformed or tool-supplied instructions', () => {
+        for (const result of [
+            { ok: false, errorCode: 'outcome_unknown' },
+            { entityKind: 'workflow', entityId: 'workflow-a', sectionId: 'launch', previousSectionId: null },
+            { status: 'unknown', sessionId: 'session-a', sectionId: 'launch', previousSectionId: null },
+            { sessionId: 'session-a', sectionId: 'launch' },
+            { sessionId: 'session-a', sectionId: 'launch', previousSectionId: null, inverse: { command: 'arbitrary' } },
+        ]) expect(readAcknowledgedActionResult({ actionId: 'session.section.set', result })).toBeNull();
+        expect(readAcknowledgedActionResult({ actionId: 'other.tool', result: {
+            sessionId: 'session-a', sectionId: 'launch', previousSectionId: null,
+        } })).toBeNull();
+    });
+
+    it('does not undo an intervening membership change, including a return to the Project', () => {
+        const fact = readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
+            sessionId: 'session-a', sectionId: 'launch', previousSectionId: null,
+        } })!;
+        expect(resolveAcknowledgedActionInverse(fact, 'launch')).toEqual({
+            actionId: 'session.section.set', input: { sessionId: 'session-a', sectionId: null },
+        });
+        expect(resolveAcknowledgedActionInverse(fact, 'another-section')).toBeNull();
+        expect(resolveAcknowledgedActionInverse(fact, null)).toBeNull();
+    });
+});
+
+it.each(['open', 'rejected', 'executed'] as const)('reads the declared request effect on a %s card', status => {
     const anchor = 'delegation.workDepthLimit';
     const declaration = readBuiltInSettingDeclarationV1(anchor)!;
     const generic = { summary: 'Discover declared settings, read or change bound preferences' };
-    expect(readApprovalPreviewSummary(generic, { actionId: 'settings.set', actionArgs: { anchor, value: 3 } }))
+    expect(readApprovalPreviewSummary(generic, { actionId: 'settings.set', actionArgs: { anchor, value: 3 }, status }))
         .toBe(`Change “${declaration.title}” to 3.`);
     expect(readApprovalPreviewSummary({ summary: 'Requested effect' }, { actionId: 'session.title.set', actionArgs: {} }))
         .toBe('Requested effect');
-    expect(readApprovalPreviewSummary(undefined, { actionId: 'settings.set', actionArgs: { anchor, value: 3 } }))
+    expect(readApprovalPreviewSummary(undefined, { actionId: 'settings.set', actionArgs: { anchor, value: 3 }, status }))
         .toBeNull();
 });
 
-it('keeps captured widget names when rendering a stored removal preview', () => {
+it.each(['open', 'rejected', 'executed'] as const)('keeps captured widget names on a %s removal card', status => {
     const actionArgs = { ref: { surface: { serverId: 'home', accountId: 'account', owner: {
         kind: 'pluginArea', pluginId: 'examples.widget-areas', pageId: 'overview', area: 'pinned',
     } }, instanceId: 'removed-copy' } };
     expect(readApprovalPreviewSummary({ summary: 'Remove the widget from Plugin page · Pinned area.',
         widgetPresentation: { widgetName: 'Directory count', pageName: 'Widget areas', areaName: 'Pinned' } },
-        { actionId: 'widgets.item.remove', actionArgs })).toBe('Remove “Directory count” from Widget areas · Pinned.');
+        { actionId: 'widgets.item.remove', actionArgs, status })).toBe('Remove “Directory count” from Widget areas · Pinned.');
 });
 
 describe('projectApprovalStructuredAnswers', () => {
@@ -185,14 +313,32 @@ describe('describeApprovalActionFields', () => {
         }).unrepresentable).toEqual({ path: 'expectedItemRevision', reason: 'missing_required_context' });
     });
 
+    it('keeps managed-resource responsibility visible in an Account deletion review', () => {
+        const presentation = describeApprovalActionFields({
+            actionId: 'home.accounts.delete',
+            actionArgs: { accountId: 'account', managedResourceDispositions: [{
+                managedId: 'retained', expectedIntentRevision: 2,
+                expectedAllocation: 'may-exist', responsibility: 'manual',
+            }] },
+        });
+        expect(presentation.unrepresentable).toBeNull();
+        expect(presentation.rows).toContainEqual(expect.objectContaining({
+            kind: 'value', path: 'managedResourceDispositions',
+            value: expect.stringContaining('retained'),
+        }));
+        expect(presentation.rows.find(row => row.path === 'managedResourceDispositions'))
+            .toMatchObject({ value: expect.stringContaining('manual') });
+    });
+
     it('shows the exact Team and member targets for deferred governance approvals', () => {
         expect(describeApprovalActionFields({
             actionId: 'teams.members.remove',
             actionArgs: { v: 1, teamId: 'team-acme', membershipId: 'membership-alice' },
         })).toEqual({
             rows: [
-                { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme' },
-                { kind: 'value', path: 'membershipId', title: 'Membership ID', value: 'membership-alice' },
+                { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
+                { kind: 'value', path: 'membershipId', title: 'Membership ID', value: 'membership-alice',
+                    reference: { kind: 'teamMembership', id: 'membership-alice', teamId: 'team-acme' } },
             ],
             unrepresentable: null,
         });
@@ -202,7 +348,7 @@ describe('describeApprovalActionFields', () => {
             actionArgs: { v: 1, teamId: 'team-acme' },
         })).toEqual({
             rows: [
-                { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme' },
+                { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
             ],
             unrepresentable: null,
         });
@@ -230,7 +376,8 @@ describe('describeApprovalActionFields', () => {
         expect(bearerPresentation).toEqual({
             rows: [
                 { kind: 'value', path: 'homeServerId', title: 'Home ID', value: 'srv-home-acme' },
-                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme' },
+                { kind: 'unrepresentable', path: 'continuation.teamId', title: 'Team ID', reason: 'missing_required_context' },
+                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
                 { kind: 'value', path: 'teamName', title: 'Team name', value: 'Acme Platform' },
                 { kind: 'value', path: 'role', title: 'Team role', value: 'member' },
                 { kind: 'value', path: 'historyAccess', title: 'History access', value: 'from_membership' },
@@ -238,7 +385,7 @@ describe('describeApprovalActionFields', () => {
                 { kind: 'value', path: 'expiresAt', title: 'Expires at', value: '1234' },
                 { kind: 'value', path: 'recipientEmailMask', title: 'Recipient', value: 'a•••@example.com' },
             ],
-            unrepresentable: null,
+            unrepresentable: { path: 'continuation.teamId', reason: 'missing_required_context' },
         });
         expect(JSON.stringify(bearerPresentation)).not.toContain(bearer);
 
@@ -260,7 +407,7 @@ describe('describeApprovalActionFields', () => {
         });
         expect(continuationPresentation).toEqual({
             rows: [
-                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme' },
+                { kind: 'value', path: 'continuation.teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
             ],
             unrepresentable: null,
         });
@@ -281,7 +428,7 @@ describe('describeApprovalActionFields', () => {
         });
         expect(createPresentation).toEqual({
             rows: [
-                { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme' },
+                { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
                 { kind: 'value', path: 'recipientEmail', title: 'Recipient email', value: 'alice@example.com' },
                 { kind: 'value', path: 'role', title: 'Team role', value: 'member' },
                 { kind: 'value', path: 'historyAccess', title: 'History access', value: 'from_membership' },
@@ -301,8 +448,9 @@ describe('describeApprovalActionFields', () => {
             },
         });
         expect(reissuePresentation.rows).toEqual([
-            { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme' },
-            { kind: 'value', path: 'invitationId', title: 'Invitation ID', value: 'invitation-alice' },
+            { kind: 'value', path: 'teamId', title: 'Team ID', value: 'team-acme', reference: { kind: 'team', id: 'team-acme' } },
+            { kind: 'value', path: 'invitationId', title: 'Invitation ID', value: 'invitation-alice',
+                reference: { kind: 'teamInvitation', id: 'invitation-alice', teamId: 'team-acme' } },
             { kind: 'value', path: 'recipientEmail', title: 'Recipient email', value: 'replacement@example.com' },
         ]);
         expect(JSON.stringify(reissuePresentation)).not.toContain('another-private-retry-key');

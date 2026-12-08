@@ -2,11 +2,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { setPreferredLanguageFromSettings } from '@/text';
 import { preloadTranslations } from '@/text/i18n';
-import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 
-import { getSherpaStreamingSttPackOptions } from './sherpaStreamingSttPacks';
+import { getSherpaStreamingSttPackOptions, getSherpaSttPackOptions } from './sherpaStreamingSttPacks';
 
 describe('sherpaStreamingSttPacks', () => {
+  it('offers the published batch default and smaller streaming alternatives for daemon Dictation', () => {
+    const options = getSherpaSttPackOptions({ streamingOnly: false });
+    expect(options[0]?.id).toBe('sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8');
+    expect(options.some(option => option.id === getDefaultModelPackId('stt_sherpa'))).toBe(true);
+    expect(getSherpaStreamingSttPackOptions({}).some(option => option.id === options[0]?.id)).toBe(false);
+  });
   afterEach(() => {
     setPreferredLanguageFromSettings(null);
   });
@@ -16,8 +22,7 @@ describe('sherpaStreamingSttPacks', () => {
     const published = listModelPackCatalogEntries('stt_sherpa').filter(entry => entry.publicationStatus === 'published' && entry.streamingCapable);
     expect(options.map(option => option.id)).toEqual(published.map(entry => entry.packId));
     expect(options[0]?.id).toBe(getDefaultModelPackId('stt_sherpa'));
-    expect(options.find(option => option.id === 'sherpa-onnx-streaming-zipformer-en-2023-06-26')?.title).toContain('2023 06 26');
-    expect(options.find(option => option.id === 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17')?.title).toContain('20M');
+    expect(options.map(option => option.title)).toEqual(published.map(entry => entry.displayName));
   });
 
   it('projects the built-in description through the active locale while preserving environment-provided option copy', async () => {

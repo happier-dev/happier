@@ -3,7 +3,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { withTempDirSync } from '@/testkit/fs/tempDir';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { mkdir } from 'node:fs/promises';
+import { withTempDir, withTempDirSync } from '@/testkit/fs/tempDir';
 import { withToolTraceFile } from '@/testkit/logger/toolTraceFile';
 
 import { __resetToolTraceForTests, initToolTraceIfEnabled, recordToolTraceEvent, ToolTraceWriter } from './toolTrace';
@@ -43,12 +45,11 @@ describe('ToolTraceWriter', () => {
       const writer = new ToolTraceWriter({ filePath });
 
       writer.record({
-        v: 1,
+        v: 2,
         ts: 1700000000000,
         direction: 'outbound',
         sessionId: 'sess_123',
-        protocol: 'acp',
-        provider: 'codex',
+        source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         kind: 'tool-call',
         payload: { name: 'read', input: { filePath: '/etc/hosts' } },
       });
@@ -57,10 +58,9 @@ describe('ToolTraceWriter', () => {
       const lines = raw.trim().split('\n');
       expect(lines).toHaveLength(1);
       expect(JSON.parse(lines[0])).toMatchObject({
-        v: 1,
+        v: 2,
         sessionId: 'sess_123',
-        protocol: 'acp',
-        provider: 'codex',
+        source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         kind: 'tool-call',
       });
     });
@@ -72,12 +72,11 @@ describe('ToolTraceWriter', () => {
       const writer = new ToolTraceWriter({ filePath });
 
       writer.record({
-        v: 1,
+        v: 2,
         ts: 1700000000000,
         direction: 'outbound',
         sessionId: 'sess_123',
-        protocol: 'acp',
-        provider: 'opencode',
+        source: { protocol: 'acp', agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
         kind: 'tool-call',
         payload: {
           type: 'tool-call',
@@ -110,12 +109,11 @@ describe('ToolTraceWriter', () => {
 
       expect(() => {
         writer.record({
-          v: 1,
+          v: 2,
           ts: 1700000000000,
           direction: 'outbound',
           sessionId: 'sess_123',
-          protocol: 'acp',
-          provider: 'codex',
+          source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
           kind: 'tool-call',
           payload: circular,
         });
@@ -131,6 +129,17 @@ describe('ToolTraceWriter', () => {
 });
 
 describe('recordToolTraceEvent', () => {
+  it('records qualified native provenance without a vendor protocol', async () => {
+    await withToolTraceFile('happy-tool-trace-native-', (filePath) => {
+      const source = { protocol: 'native' as const, agent: { pluginId: 'acme.muse', localId: 'muse' } };
+      recordToolTraceEvent({
+        direction: 'outbound', sessionId: 'native-session', source,
+        kind: 'tool-call', payload: { name: 'Read', input: { path: '/source' } },
+      });
+      expect(JSON.parse(readFileSync(filePath, 'utf8'))).toMatchObject({ v: 2, source });
+    });
+  });
+
   it('writes multiple events to a single file when only DIR is set', () => {
     vi.useFakeTimers();
     withToolTraceDir('happy-tool-trace-dir-', (dir) => {
@@ -138,8 +147,7 @@ describe('recordToolTraceEvent', () => {
       recordToolTraceEvent({
         direction: 'outbound',
         sessionId: 'sess_1',
-        protocol: 'acp',
-        provider: 'codex',
+        source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         kind: 'tool-call',
         payload: { type: 'tool-call', name: 'read', input: { filePath: '/etc/hosts' } },
       });
@@ -147,8 +155,7 @@ describe('recordToolTraceEvent', () => {
       recordToolTraceEvent({
         direction: 'outbound',
         sessionId: 'sess_1',
-        protocol: 'acp',
-        provider: 'codex',
+        source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         kind: 'tool-result',
         payload: { type: 'tool-result', callId: 'c1', output: { ok: true } },
       });
@@ -163,11 +170,6 @@ describe('recordToolTraceEvent', () => {
 });
 
 describe('initToolTraceIfEnabled', () => {
-  it('is exported', async () => {
-    const mod = await import('./toolTrace');
-    expect(typeof mod.initToolTraceIfEnabled).toBe('function');
-  });
-
   it('creates an empty file when tracing enabled and STACK_TOOL_TRACE_FILE is set', async () => {
     await withToolTraceFile('happy-tool-trace-init-', (filePath) => {
       expect(existsSync(filePath)).toBe(false);
@@ -175,5 +177,36 @@ describe('initToolTraceIfEnabled', () => {
       expect(existsSync(filePath)).toBe(true);
       expect(readFileSync(filePath, 'utf8')).toBe('');
     });
+  });
+});
+
+it.each(['file', 'directory'] as const)('routes each hosted Session tool trace to its own relative %s', async destination => {
+  await withTempDir('tool-trace-sessions-', async root => {
+    const scope = createEnvKeyScope(['HAPPIER_STACK_TOOL_TRACE', 'HAPPIER_STACK_TOOL_TRACE_FILE']);
+    scope.patch({ HAPPIER_STACK_TOOL_TRACE: '1', HAPPIER_STACK_TOOL_TRACE_FILE: join(root, 'host.jsonl') });
+    try {
+      await Promise.all(['first', 'second', 'disabled'].map(async sessionId => {
+        const cwd = join(root, sessionId);
+        await mkdir(cwd);
+        await runAddedHostedSession({ environment: { ...process.env,
+          HAPPIER_STACK_TOOL_TRACE: sessionId === 'disabled' ? '0' : '1',
+          HAPPIER_STACK_TOOL_TRACE_FILE: destination === 'file' ? 'trace.jsonl' : undefined,
+          HAPPIER_STACK_TOOL_TRACE_DIR: destination === 'directory' ? 'traces' : undefined,
+        }, workingDirectory: cwd, end() {} }, async () => {
+          await Promise.resolve();
+          recordToolTraceEvent({ direction: 'outbound', sessionId,
+            source: { protocol: 'native', agent: { pluginId: 'fixture', localId: 'fixture' } },
+            kind: 'tool-call', payload: { sessionId } });
+        });
+        if (sessionId === 'disabled') {
+          expect(readdirSync(cwd)).toEqual([]);
+        } else {
+          const file = destination === 'file' ? join(cwd, 'trace.jsonl')
+            : join(cwd, 'traces', readdirSync(join(cwd, 'traces'))[0]!);
+          expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ sessionId, payload: { sessionId } });
+        }
+      }));
+      expect(existsSync(join(root, 'host.jsonl'))).toBe(false);
+    } finally { scope.restore(); }
   });
 });

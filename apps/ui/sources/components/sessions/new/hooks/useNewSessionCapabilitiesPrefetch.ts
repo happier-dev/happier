@@ -11,6 +11,8 @@ export function useNewSessionCapabilitiesPrefetch(params: Readonly<{
     favoriteMachineItems: ReadonlyArray<{ id: string; daemonStateVersion?: number }>;
     recentMachines: ReadonlyArray<{ id: string; daemonStateVersion?: number }>;
     selectedMachineId: string | null;
+    /** Only fan out across non-selected candidate machines once the machine picker has been opened. */
+    prefetchCandidateMachines?: boolean;
     isMachineOnline: (machine: any) => boolean;
     staleMs: number;
     request: any;
@@ -44,7 +46,7 @@ export function useNewSessionCapabilitiesPrefetch(params: Readonly<{
     }>({ scheduledKey: null, completedKey: null });
     React.useEffect(() => {
         const params = currentParamsRef.current;
-        if (!params.enabled) return;
+        if (!params.enabled || params.prefetchCandidateMachines !== true) return;
         const nextKey = String(params.serverId ?? '');
         if (wizardGlyphsPrefetchStateRef.current.completedKey === nextKey) return;
         if (wizardGlyphsPrefetchStateRef.current.scheduledKey === nextKey) return;
@@ -68,6 +70,7 @@ export function useNewSessionCapabilitiesPrefetch(params: Readonly<{
 
                 const seen = new Set<string>();
                 const unique = candidates.filter((id) => {
+                    if (id === params.selectedMachineId) return false;
                     if (seen.has(id)) return false;
                     seen.add(id);
                     return true;
@@ -107,6 +110,7 @@ export function useNewSessionCapabilitiesPrefetch(params: Readonly<{
         };
     }, [
         params.enabled,
+        params.prefetchCandidateMachines,
         params.serverId,
         favoritesKey,
         recentKey,

@@ -54,7 +54,7 @@ describe('machineStoredContent', () => {
     const standalone = new Uint8Array(32).fill(19);
     const legacy = { type: 'legacy' as const, secret };
     const dataKey = { type: 'dataKey' as const, machineKey: secret };
-    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: standalone,
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: standalone,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(secret).publicKey, randomBytes: tweetnacl.randomBytes }));
     const predicate = (openedDataEncryptionKey: Uint8Array | null, accountScopedMaterial: typeof legacy | typeof dataKey, publishedDataEncryptionKey: string | null = envelope) =>
       isMachineDataEncryptionKeyTransferableV1({ openedDataEncryptionKey, accountScopedMaterial, publishedDataEncryptionKey });

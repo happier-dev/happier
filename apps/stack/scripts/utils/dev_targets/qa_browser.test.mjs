@@ -1,27 +1,207 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { watch } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { rootCertificates } from 'node:tls';
-import { createServer } from 'node:http';
 import { createServer as createSocketServer } from 'node:net';
-import { resolveQaBrowserUrl, runQaBrowserSession, runQaBrowserWorker, stopQaBrowsers, stopStackQaBrowsers } from './qa_browser.mjs';
+import { resolveQaBrowserUrl, runQaBrowserSignin, runQaBrowserSession as runRealQaBrowserSession, runQaBrowserWorker, stopQaBrowsers, stopStackQaBrowsers } from './qa_browser.mjs';
+import { runQaBrowserSigninPage } from './qa_browser_signin_page.mjs';
 import { buildRemoteQaBrowserStopCommand, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 import { runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
+import { readStackInfoSnapshot } from '../../stack/stack_info_snapshot.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
+import { fakeChromeCommandLine } from '../../testkit/core/fake_chrome_command_line.mjs';
 import { parseVoiceWavContainer } from '../../../../../packages/tests/src/testkit/voice/voiceWavParser.mjs';
 
-test('source control refuses a missing mirror before dispatching its browser helper', async t => {
+// CDP WebSocket is an external boundary. Keep the pool, executor and lifetime real.
+class AnsweringCdpSocket extends EventTarget {
+  constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+  send(data) {
+    const command = JSON.parse(data);
+    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({ id: command.id, result: { product: 'fixture' } }),
+    })));
+  }
+  close() {}
+}
+function runQaBrowserSession(input, boundaries = {}) {
+  return runRealQaBrowserSession(input, { WebSocketImpl: AnsweringCdpSocket, ...boundaries });
+}
+
+for (const fault of ['not connected', 'connected but silent', 'HTTP pending', 'CDP refused', 'forward exited']) {
+  test(`browser acquisition retires ${fault} before handing out its one replacement`, { timeout: 10_000 }, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const signals = new EventEmitter();
+    const events = [];
+    let starts = 0;
+    let dropForward;
+    let firstProbe;
+    const probing = new Promise(resolve => { firstProbe = resolve; });
+    let ready;
+    const completion = runQaBrowserSession({
+      target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+      stackName: 'agent-qa-browser', stackBaseDir: '/fixture', sessionName: 'attach-admission',
+      url: new URL('fixture', 'http:' + '//localhost').href,
+      onReady(value) { events.push(`ready:${starts}`); ready = value; signals.emit('SIGINT'); },
+    }, {
+      signalSource: signals, capture: captureReadyRemote,
+      spawnProcess(label, _command, _args, _env, options) {
+        if (label.startsWith('browser-forward:')) return { completion: new Promise(resolve => { dropForward = resolve; }) };
+        const attempt = ++starts;
+        events.push(`start:${attempt}`);
+        let finish;
+        const child = { stdin: new PassThrough(), completion: new Promise(resolve => { finish = resolve; }) };
+        child.stdin.on('data', () => { events.push(`retired:${attempt}`); finish({ code: 0 }); });
+        setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
+        return child;
+      },
+      stopProcess: async () => {},
+      fetchImpl: async (_url, { signal }) => {
+        if (starts === 1 && (fault === 'HTTP pending' || fault === 'forward exited')) {
+          firstProbe();
+          if (fault === 'forward exited') queueMicrotask(() => dropForward({ code: 255 }));
+          return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+        }
+        return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
+      },
+      WebSocketImpl: class extends AnsweringCdpSocket {
+        constructor() {
+          super();
+          this.attempt = starts;
+          firstProbe();
+        }
+        send(data) {
+          if (this.attempt !== 1) return super.send(data);
+          if (fault === 'CDP refused') queueMicrotask(() => this.dispatchEvent(new Event('error')));
+          // Reproduce a connected endpoint whose protocol dispatcher never answers.
+        }
+        addEventListener(type, listener, options) {
+          if (starts === 1 && fault === 'not connected' && type === 'open') return;
+          return super.addEventListener(type, listener, options);
+        }
+      },
+    });
+    try {
+      await Promise.race([probing, completion]);
+      await new Promise(setImmediate);
+      if (fault !== 'CDP refused' && fault !== 'forward exited') assert.equal(ready, undefined, 'HTTP discovery alone must not admit a browser');
+      t.mock.timers.tick(30_000);
+      await new Promise(setImmediate);
+      await completion;
+      assert.equal(starts, 2);
+      assert.deepEqual(events, ['start:1', 'retired:1', 'start:2', 'ready:2', 'retired:2']);
+      assert.equal(ready.target, 'absent');
+    } finally { signals.emit('SIGINT'); await completion; }
+  });
+}
+
+for (const cleanupCode of [0, 1]) {
+  test(`unresponsive acquisition stops after one replacement; retirement exit ${cleanupCode}`, { timeout: 10_000 }, async t => {
+    const signals = new EventEmitter();
+    let starts = 0;
+    let retired = 0;
+    let advertised = false;
+    const failure = await runQaBrowserSession({
+      target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+      stackName: 'agent-qa-browser', stackBaseDir: '/fixture', sessionName: 'failed-attach',
+      url: new URL('fixture', 'http:' + '//localhost').href,
+      onReady() { advertised = true; },
+    }, {
+      signalSource: signals, capture: captureReadyRemote,
+      spawnProcess(label, _command, _args, _env, options) {
+        if (label.startsWith('browser-forward:')) return { completion: new Promise(() => {}) };
+        starts++;
+        let finish;
+        const child = { stdin: new PassThrough(), completion: new Promise(resolve => { finish = resolve; }) };
+        child.stdin.on('data', () => { retired++; finish({ code: cleanupCode }); });
+        setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
+        return child;
+      },
+      stopProcess: async () => {},
+      fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) }),
+      WebSocketImpl: class extends AnsweringCdpSocket {
+        send() { queueMicrotask(() => this.dispatchEvent(new Event('error'))); }
+      },
+    }).then(() => null, error => error);
+    assert.equal(advertised, false);
+    assert.equal(starts, cleanupCode === 0 ? 2 : 1);
+    assert.equal(retired, starts);
+    if (cleanupCode === 0) assert.equal(failure?.code, 'qa-browser-cdp-unavailable');
+    else assert.match(failure?.message ?? '', /retirement.*unconfirmed/);
+  });
+}
+
+test('cancelling CDP acquisition retires its worker without replacement', { timeout: 10_000 }, async () => {
+  const signals = new EventEmitter();
+  let starts = 0;
+  let retired = false;
+  let socketClosed = false;
+  await runQaBrowserSession({
+    target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    stackName: 'agent-qa-browser', stackBaseDir: '/fixture', sessionName: 'cancel-attach',
+    url: new URL('fixture', 'http:' + '//localhost').href,
+    onReady() { assert.fail('cancelled acquisition must not publish readiness'); },
+  }, {
+    signalSource: signals, capture: captureReadyRemote,
+    spawnProcess(label, _command, _args, _env, options) {
+      if (label.startsWith('browser-forward:')) return { completion: new Promise(() => {}) };
+      starts++;
+      let finish;
+      const child = { stdin: new PassThrough(), completion: new Promise(resolve => { finish = resolve; }) };
+      child.stdin.on('data', () => { retired = true; finish({ code: 0 }); });
+      setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
+      return child;
+    },
+    stopProcess: async () => {},
+    fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) }),
+    WebSocketImpl: class extends AnsweringCdpSocket {
+      send() { signals.emit('SIGINT'); }
+      close() { socketClosed = true; }
+    },
+  });
+  assert.equal(starts, 1);
+  assert.equal(retired, true);
+  assert.equal(socketClosed, true);
+});
+
+test('managed control EOF retires its browser without requiring a later signal', { timeout: 10_000 }, async t => {
+  const port = await fakeChromeCommandLine(t);
+  const input = new PassThrough();
+  const signals = new EventEmitter();
+  let announceReady;
+  const ready = new Promise(resolve => { announceReady = resolve; });
+  const closed = [];
+  const completion = runQaBrowserWorker({ sessionName: 'control-eof', input,
+    env: { ...process.env, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' }, writeReady: announceReady,
+  }, { signalSource: signals, capture: async (_command, args) => {
+    if (args.includes('open')) {
+      await writeFile(join(args[args.indexOf('--profile') + 1], 'DevToolsActivePort'), `${port}\n/devtools/browser/fixture-browser\n`);
+    } else closed.push(args[args.indexOf('--session') + 1]);
+    return { ok: true, exitCode: 0, out: '', err: '' };
+  } });
+  t.signal.addEventListener('abort', () => signals.emit('SIGINT'), { once: true });
+  t.after(async () => { signals.emit('SIGINT'); await completion; });
+  const browser = await ready;
+  input.end();
+  await completion;
+  assert.ok(closed.includes(browser.session), 'control loss must close the serving browser');
+  await assert.rejects(access(browser.profile), { code: 'ENOENT' });
+});
+
+test('browser retirement does not admit or synchronize a source mirror', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-browser-missing-mirror-' });
   const stackName = 'fixture-missing-mirror';
   const sourceDir = join(root, 'source');
@@ -44,44 +224,10 @@ test('source control refuses a missing mirror before dispatching its browser hel
       return { ok: true, exitCode: 0, out: '[]' };
     },
   });
-  assert.equal(dispatched, false, 'an unsynchronized mirror cannot supply executable source helpers');
-  assert.equal(result.remote.length, 0);
-  assert.equal(result.warnings.length, 1);
-  assert.equal(result.warnings[0].code, 'browser_cleanup_unconfirmed:self-stale');
-  assert.match(result.warnings[0].error, /synchronization is missing/);
+  assert.equal(dispatched, true, 'browser retirement must contact its host without source admission');
+  assert.deepEqual(result.remote, [{ target: 'self-stale', stackName, pids: [] }]);
+  assert.deepEqual(result.warnings, []);
 });
-
-// Real CDP transport at the external Chromium boundary; the worker's launch,
-// executable adaptation and cleanup remain real.
-async function fakeChromeCommandLine(t, executable = process.execPath, onCommand = () => true) {
-  const sockets = new Set();
-  const server = createServer();
-  server.on('upgrade', (request, socket) => {
-    sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
-    const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    socket.once('data', bytes => {
-      const length = bytes[1] & 127;
-      const mask = bytes.subarray(2, 6);
-      const payload = Buffer.from(bytes.subarray(6, 6 + length));
-      for (let index = 0; index < payload.length; index++) payload[index] ^= mask[index % 4];
-      const command = JSON.parse(payload.toString());
-      assert.equal(command.method, 'Browser.getBrowserCommandLine');
-      socket.once('data', () => socket.end(Buffer.from([0x88, 0])));
-      if (!onCommand()) return;
-      const response = Buffer.from(JSON.stringify({ id: command.id, result: { arguments: [executable] } }));
-      const header = response.length < 126 ? Buffer.from([0x81, response.length]) : Buffer.from([0x81, 126, response.length >> 8, response.length & 255]);
-      socket.write(Buffer.concat([header, response]));
-    });
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    for (const socket of sockets) socket.destroy();
-    await new Promise(resolve => server.close(resolve));
-  });
-  return server.address().port;
-}
 
 test('canonical browser recovery closes its retained session and removes only its temporary profile', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-qa-browser-recovery-' });
@@ -124,7 +270,7 @@ export async function resolve(specifier, context, nextResolve) {
   assert.deepEqual(JSON.parse(result.out), { stackName, pids: [] });
 });
 
-test('browser cleanup reuses SSH and recovers a refused channel before dispatching cleanup', async t => {
+test('browser cleanup uses dedicated SSH and never replays an ambiguous disconnect', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-browser-cleanup-ssh-' });
   const stackName = `fixture-ssh-cleanup-${process.pid}`;
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: root,
@@ -134,25 +280,21 @@ test('browser cleanup reuses SSH and recovers a refused channel before dispatchi
   await writeFile(join(root, 'producer', 'dev-targets.json'), JSON.stringify({ version: 3,
     targets: [{ name: 'nl1', platform: 'posix', ssh: 'nl1', repoDir: '/mirror', cliHomeDir: '/fixture' }],
   }));
-  for (const refuse of [false, true]) {
-    const transports = [];
-    const result = await stopStackQaBrowsers({ stackName, baseDir: join(root, stackName), sourceDir: '/repo', env }, {
-      // The external SSH boundary refuses before dispatch; real cleanup policy,
-      // configuration resolution and canonical transport recovery remain active.
-      capture: async (command, args) => {
-        const sync = captureDevTargetSyncFixture(command, args);
-        if (sync) return sync;
-        assert.equal(command, 'ssh');
-        transports.push(args.includes('ControlPath=none'));
-        if (refuse && transports.length === 1) return { ok: false, exitCode: 255,
-          err: 'mux_client_request_session: session request failed: Session open refused by peer' };
-        return { ok: true, exitCode: 0, out: JSON.stringify({ stackName, pids: [4312] }) };
-      },
-    });
-    assert.deepEqual(result.warnings, []);
-    assert.deepEqual(result.remote, [{ target: 'nl1', stackName, pids: [4312] }]);
-    assert.deepEqual(transports, refuse ? [false, true] : [false]);
-  }
+  const completedTransports = [];
+  const result = await stopStackQaBrowsers({ stackName, baseDir: join(root, stackName), sourceDir: '/repo', env }, {
+    // Only the external SSH boundary is substituted; cleanup configuration
+    // resolution and the canonical worker transport remain active.
+    capture: async (command, args) => {
+      const sync = captureDevTargetSyncFixture(command, args);
+      if (sync) return sync;
+      assert.equal(command, 'ssh');
+      completedTransports.push(args.includes('ControlPath=none'));
+      return { ok: true, exitCode: 0, out: JSON.stringify({ stackName, pids: [4312] }) };
+    },
+  });
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.remote, [{ target: 'nl1', stackName, pids: [4312] }]);
+  assert.deepEqual(completedTransports, [true]);
   const transports = [];
   const unconfirmed = await stopStackQaBrowsers({ stackName, baseDir: join(root, stackName), sourceDir: '/repo', env }, {
     capture: async (command, args) => {
@@ -164,11 +306,11 @@ test('browser cleanup reuses SSH and recovers a refused channel before dispatchi
     },
   });
   assert.deepEqual(unconfirmed.remote, []);
-  assert.equal(unconfirmed.warnings[0]?.code, 'browser_cleanup_unconfirmed:nl1');
-  assert.deepEqual(transports, [false], 'ambiguous loss after dispatch must not replay retirement');
+  assert.equal(unconfirmed.warnings[0]?.code, 'browser_cleanup_unreachable:nl1');
+  assert.deepEqual(transports, [true], 'ambiguous loss after dispatch must not replay retirement');
 });
 
-for (const ownerSignal of ['SIGINT', 'SIGKILL']) test(`${ownerSignal} owner exit closes detached browser beyond executor cancellation grace`, { skip: process.platform === 'win32', timeout: 20000 }, async t => {
+for (const ownerSignal of ['SIGINT', 'SIGKILL']) test(`${ownerSignal} owner exit closes detached browser beyond executor cancellation grace`, { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-qa-browser-cancel-', registerCleanup: false });
   const { root } = fixture;
   const chromePort = await fakeChromeCommandLine(t);
@@ -197,7 +339,9 @@ else setTimeout(()=>fs.writeFileSync(${JSON.stringify(closeMarker)},'closed'),25
   const script = `
 import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
-import { runQaBrowserSession } from ${JSON.stringify(new URL('./qa_browser.mjs', import.meta.url).href)};
+import { runQaBrowserSession as runRealQaBrowserSession } from ${JSON.stringify(new URL('./qa_browser.mjs', import.meta.url).href)};
+${AnsweringCdpSocket.toString()}
+${runQaBrowserSession.toString()}
 import { runCaptureResult, spawnProc, killProcessTree } from ${JSON.stringify(new URL('../proc/proc.mjs', import.meta.url).href)};
 ${captureReadyRemote.toString()}
 let ready, resolveTunnel;
@@ -253,17 +397,24 @@ await runQaBrowserSession({
       if (line) { ready = JSON.parse(line.slice('CONTROLLER_READY='.length)); resolve(); }
     });
   });
-  controller.kill(ownerSignal);
-  assert.deepEqual(await completion, ownerSignal === 'SIGINT' ? { code: 0, signal: null } : { code: null, signal: ownerSignal }, error);
-  if (ownerSignal === 'SIGKILL') {
-    // A killed controller cannot await cleanup. Observe the remote boundary's
-    // completion independently, including its asynchronous close subprocess.
-    for (let attempts = 0; attempts < 150; attempts++) {
+  let observer;
+  const retired = ownerSignal === 'SIGKILL' ? new Promise((resolve, reject) => {
+    // Arm before parent loss. Cleanup owns settlement; the test's outer
+    // deadline already bounds the wait, including its asynchronous close.
+    const inspect = async () => {
       if (await access(closeMarker).then(() => true, () => false)
-        && await access(ready.profile).then(() => false, () => true)) break;
-      await delay(50);
-    }
-  }
+        && await access(ready.profile).then(() => false, () => true)) resolve();
+    };
+    observer = watch(dirname(ready.profile), () => { void inspect().catch(reject); });
+    observer.once('error', reject);
+    t.signal.addEventListener('abort', () => reject(t.signal.reason), { once: true });
+  }) : null;
+  void retired?.catch(() => {});
+  try {
+    controller.kill(ownerSignal);
+    assert.deepEqual(await completion, ownerSignal === 'SIGINT' ? { code: 0, signal: null } : { code: null, signal: ownerSignal }, error);
+    await retired;
+  } finally { observer?.close(); }
   await access(closeMarker);
   await assert.rejects(access(ready.profile), { code: 'ENOENT' });
 });
@@ -275,6 +426,197 @@ async function captureReadyRemote(_command, args) {
     name: 'happier-absent', paused: false, status: 'watching', successfulCycles: 3,
     alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true },
   }]) : '' };
+}
+
+for (const phase of ['ready', 'cdp-discovery', 'cdp-attach', 'signaled']) {
+test(`QA browser terminal retains redacted forward exit evidence during ${phase}`, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-forward-evidence-' });
+  const signals = new EventEmitter();
+  const sensitive = randomUUID();
+  const terminal = [];
+  t.mock.method(process.stderr, 'write', chunk => { terminal.push(String(chunk)); return true; });
+  let finishWorker;
+  const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
+  worker.stdin.on('data', () => finishWorker({ code: 0 }));
+  let forward;
+  const failForward = () => forward.stdin.end('fail');
+  class PendingCdpSocket extends EventTarget {
+    constructor() { super(); failForward(); }
+    close() {}
+  }
+  const completion = runQaBrowserSession({
+    target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    stackName: 'forward-evidence', stackBaseDir: root, sessionName: 'forward-evidence', url: 'http://127.0.0.1:19364',
+    env: { ...process.env, QA_BROWSER_TEST_TOKEN: sensitive },
+    onReady: failForward,
+  }, { signalSource: signals, capture: captureReadyRemote,
+    spawnProcess: (label, _command, _args, env, options) => {
+      if (!label.startsWith('browser-forward:')) {
+        setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
+        return worker;
+      }
+      // Substitute only the SSH executable; exercise real stderr and close events,
+      // including the final unterminated diagnostic line.
+      forward = spawnProc(label, process.execPath, ['-e', `
+        process.stdin.once('data', () => {
+          process.stderr.write('Connection reset by peer\\nBearer ' + process.env.QA_BROWSER_TEST_TOKEN);
+          process.stdin.destroy();
+          ${phase === 'signaled' ? "process.kill(process.pid, 'SIGTERM');" : 'process.exitCode = 255;'}
+        });
+      `], env, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+      void forward.completion.then(() => setImmediate(() => signals.emit('SIGINT')));
+      return forward;
+    },
+    stopProcess: child => child === worker ? finishWorker({ code: 0 }) : killProcessTree(child, 'SIGINT', { graceMs: 2_000 }),
+    fetchImpl: async (_url, { signal }) => {
+      if (phase !== 'cdp-discovery') return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
+      failForward();
+      return await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+    ...(phase === 'cdp-attach' ? { WebSocketImpl: PendingCdpSocket } : {}),
+  });
+  try {
+    await completion.catch(() => {});
+    assert.ok(forward, 'the real forward process must have started');
+    const prefix = '[dev-targets] QA browser SSH forward failure: ';
+    const records = terminal.filter(line => line.startsWith(prefix));
+    assert.equal(records.length, 1, 'the existing terminal must retain one forward failure record');
+    const record = JSON.parse(records[0].slice(prefix.length));
+    assert.equal(record.code, phase === 'signaled' ? 'remote-doctor-failed' : 'ssh-connection-failed');
+    assert.equal(record.exitCode, phase === 'signaled' ? null : 255);
+    assert.equal(record.signal, phase === 'signaled' ? 'SIGTERM' : null);
+    assert.equal(record.phase, phase === 'signaled' ? 'ready' : phase);
+    assert.ok(Number.isFinite(Date.parse(record.at)), 'exit evidence has a timestamp');
+    assert.match(record.stderrTail, /\[\d{4}-\d{2}-\d{2}T[^\]]+\] Connection reset by peer/);
+    assert.ok(record.stderrTail.includes('<redacted>'), 'unterminated stderr is redacted before publication');
+    assert.ok(!terminal.join('').includes(sensitive), 'terminal records must not disclose credentials');
+  } finally {
+    signals.emit('SIGINT');
+    if (forward) await killProcessTree(forward, 'SIGINT', { graceMs: 2_000 });
+    await completion.catch(() => {});
+  }
+});
+}
+
+for (const phase of ['before-readiness', 'after-readiness']) {
+test(`SSH exit 255 ${phase} retires its real remote browser worker through lifeline EOF`,
+  { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-browser-ssh-loss-', registerCleanup: false });
+  const { root } = fixture;
+  const chromePort = await fakeChromeCommandLine(t);
+  const closeMarker = join(root, 'browser-closed');
+  const remoteCompletionPath = join(root, 'remote-completed');
+  const wrapperPidPath = join(root, 'remote-wrapper-pid');
+  const closeReleasePath = join(root, 'close-release');
+  const { binDir } = writeFakeBin({ root, name: 'agent-browser', content: `#!${process.execPath}
+const fs=require('node:fs');const path=require('node:path');const args=process.argv.slice(2);
+const session=args[args.indexOf('--session')+1];
+if(args.includes('open'))fs.writeFileSync(path.join(args[args.indexOf('--profile')+1],'DevToolsActivePort'),${JSON.stringify(`${chromePort}\n/devtools/browser/fixture-browser\n`)});
+else if(!session.startsWith('hstack-discovery-')){
+  if(${JSON.stringify(phase)}==='before-readiness'){
+    const finish=()=>{if(fs.existsSync(${JSON.stringify(closeReleasePath)})){
+      fs.writeFileSync(${JSON.stringify(closeMarker)},session);observer.close();
+    }};
+    const observer=fs.watch(${JSON.stringify(root)},finish);
+    try{process.kill(Number(fs.readFileSync(${JSON.stringify(wrapperPidPath)},'utf8')),'SIGPIPE');}
+    catch(error){if(error.code!=='ESRCH')throw error;}
+    finish();
+  }else fs.writeFileSync(${JSON.stringify(closeMarker)},session);
+}
+` });
+  const transportPath = join(root, 'ssh-transport.cjs');
+  // Only SSH's network/process boundary is substituted. The detached peer
+  // executes the authored command, custody FIFO, worker and close subprocess.
+  // Exit 255 closes the transport's real pipe without signaling that peer.
+  // Before readiness, hold the external close operation across the observed
+  // wrapper SIGPIPE (141). Its exit must not stand in for browser cleanup.
+  await writeFile(transportPath, `
+const {spawn}=require('node:child_process');
+const peer=spawn('/bin/bash',['-c',
+  'bash -c "$1" <&0 & wrapper_pid=$!; printf "%s" "$wrapper_pid" > "$BROWSER_REMOTE_WRAPPER"; wait "$wrapper_pid"; status=$?; printf "%s" "$status" > "$BROWSER_REMOTE_COMPLETION"; exit "$status"',
+  'browser-peer',process.argv[2]],{detached:true,stdio:['pipe','pipe','pipe']});
+process.stdin.pipe(peer.stdin);
+peer.stdout.pipe(process.stdout);
+peer.stderr.pipe(process.stderr);
+peer.stdin.on('error',()=>{});
+process.on('SIGUSR1',()=>process.exit(255));
+peer.once('close',code=>process.exit(code??1));
+`);
+  let observed;
+  let transport;
+  let advertised = false;
+  const signals = new EventEmitter();
+  let observer;
+  let closeReleased = false;
+  const retired = new Promise((resolve, reject) => {
+    const inspect = async () => {
+      const status = await readFile(remoteCompletionPath, 'utf8').catch(() => null);
+      if (!status) return;
+      if (phase === 'before-readiness' && !closeReleased) {
+        closeReleased = true;
+        await writeFile(closeReleasePath, 'release');
+      }
+      if (observed && await access(closeMarker).then(() => true, () => false)
+        && await access(observed.profile).then(() => false, () => true)) resolve(status);
+    };
+    observer = watch(root, () => { void inspect().catch(reject); });
+    observer.once('error', reject);
+    t.signal.addEventListener('abort', () => reject(t.signal.reason), { once: true });
+  });
+  void retired.catch(() => {});
+  // Observe failure immediately, including the pre-readiness branch.
+  const session = runQaBrowserSession({
+    target: { name: 'absent', platform: 'posix', ssh: 'fixture',
+      repoDir: fileURLToPath(new URL('../../../../../', import.meta.url)), cliHomeDir: root,
+      remotePath: [binDir, dirname(process.execPath)] },
+    stackName: 'browser-ssh-loss', stackBaseDir: root, sessionName: phase,
+    url: 'http://127.0.0.1:3000',
+    env: { ...process.env, TMPDIR: root, BROWSER_REMOTE_COMPLETION: remoteCompletionPath,
+      BROWSER_REMOTE_WRAPPER: wrapperPidPath },
+    onReady: () => { advertised = true; transport.kill('SIGUSR1'); },
+  }, {
+    signalSource: signals,
+    capture: captureReadyRemote,
+    spawnProcess: (label, _command, args, env, options) => {
+      if (label.startsWith('browser-forward:')) {
+        return { completion: new Promise(() => {}) };
+      }
+      transport = spawnProc(label, process.execPath, [transportPath, args.at(-1)], env, {
+        ...options,
+        onLine: event => {
+          if (event.line.startsWith('HSTACK_QA_BROWSER=')) {
+            observed = JSON.parse(event.line.slice('HSTACK_QA_BROWSER='.length));
+            if (phase === 'before-readiness') { transport.kill('SIGUSR1'); return; }
+          }
+          options.onLine?.(event);
+        },
+      });
+      return transport;
+    },
+    stopProcess: async () => {},
+    fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture-browser' }) }),
+  }).then(() => null, error => error);
+  try {
+    const failure = await session;
+    assert.match(failure?.message ?? '', /remote QA browser worker failed \(255\)/);
+    assert.equal(advertised, phase === 'after-readiness');
+    // A disconnected wrapper can exit before its detached worker finishes.
+    // Await the real close subprocess and profile removal, without polling.
+    const remoteStatus = await retired;
+    if (phase === 'before-readiness') assert.equal(remoteStatus, '141');
+    assert.ok(observed?.pid > 1, 'the real worker must have loaded before transport loss');
+    assert.equal(await readFile(closeMarker, 'utf8'), observed.session);
+    await assert.rejects(access(observed.profile), { code: 'ENOENT' });
+  } finally {
+    observer?.close();
+    signals.emit('SIGINT');
+    await session;
+    const paths = resolveRemoteStackStatePaths({ platform: 'posix', cliHomeDir: root, repoDir: process.cwd() },
+      { stackName: 'browser-ssh-loss', runtimeMode: 'controlled' });
+    await stopQaBrowsers({ stackName: 'browser-ssh-loss', envPath: paths.stackEnvPath });
+    await fixture.cleanup();
+  }
+});
 }
 
 test('lane browser forwards are retired only by their owning QA Stack browser inventory', { skip: process.platform === 'win32' }, async t => {
@@ -433,6 +775,66 @@ test('QA browser launches under a long remote scratch path without exceeding the
   }
 });
 
+test('QA browser IPC names fit macOS and Linux for incident and arbitrarily long lane names', { skip: process.platform === 'win32' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-qa-browser-ipc-', parentDir: '/tmp' });
+  const chromePort = await fakeChromeCommandLine(t);
+  for (const sessionName of ['runnable-now-1102-recovered', 'lane-'.repeat(300)]) {
+    const signals = new EventEmitter();
+    const opened = new Set();
+    const closed = new Set();
+    await runQaBrowserWorker({ sessionName, input: new PassThrough(),
+      writeReady: () => signals.emit('SIGINT') }, {
+      signalSource: signals,
+      // agent-browser is the external process boundary. Apply both native
+      // sun_path capacities (including the terminating NUL), then bind for real.
+      capture: async (_command, args, options) => {
+        const session = args[args.indexOf('--session') + 1];
+        assert.equal(options.env.AGENT_BROWSER_SESSION, session);
+        const socketPath = join(root, `${session}.sock`);
+        for (const capacity of [104, 108]) {
+          assert.ok(Buffer.byteLength(socketPath) < capacity, `IPC path must fit sun_path[${capacity}]`);
+        }
+        if (args.includes('open')) {
+          const socket = createSocketServer();
+          await new Promise((resolve, reject) => {
+            socket.once('error', reject);
+            socket.listen(socketPath, resolve);
+          });
+          await new Promise(resolve => socket.close(resolve));
+          opened.add(session);
+          await writeFile(join(args[args.indexOf('--profile') + 1], 'DevToolsActivePort'), `${chromePort}\n/devtools/browser/fixture-browser\n`);
+        } else closed.add(session);
+        return { ok: true, exitCode: 0, out: '', err: '' };
+      },
+    });
+    assert.equal(opened.size, 2, 'discovery and serving browsers retain separate IPC identities');
+    assert.deepEqual(closed, opened, 'cleanup must reuse exactly the launched IPC identities');
+  }
+});
+
+test('QA browser preserves its launch error when cleanup also fails', async () => {
+  const signals = new EventEmitter();
+  let profile;
+  try {
+    await assert.rejects(runQaBrowserWorker({ sessionName: 'launch-failure', input: new PassThrough() }, {
+      signalSource: signals,
+      capture: async (_command, args) => {
+        if (args.includes('open')) {
+          profile = args[args.indexOf('--profile') + 1];
+          return { ok: false, exitCode: 1, err: 'original launch failure' };
+        }
+        return { ok: false, exitCode: 1, err: 'secondary cleanup failure' };
+      },
+    }), error => {
+      assert.match(error.message, /QA browser launch failed: original launch failure/);
+      assert.match(error.cause?.message ?? '', /secondary cleanup failure/);
+      return true;
+    });
+  } finally {
+    if (profile) await rm(profile, { recursive: true, force: true });
+  }
+});
+
 test('closing a browser during CDP readiness interrupts the wait and retires its worker', async () => {
   const signalSource = new EventEmitter();
   let resolveExited;
@@ -459,10 +861,8 @@ test('closing a browser during CDP readiness interrupts the wait and retires its
   await session;
 });
 
-test('QA browser CDP readiness can complete beyond the former default cutoff', async (t) => {
+test('healthy browser admission answers CDP without replacing its worker', async () => {
   const signalSource = new EventEmitter();
-  let clock = Date.now();
-  t.mock.method(Date, 'now', () => clock);
   let resolveExited;
   const child = { stdin: new PassThrough(), completion: new Promise(resolve => { resolveExited = resolve; }) };
   child.stdin.on('data', () => resolveExited({ code: 0 }));
@@ -479,37 +879,45 @@ test('QA browser CDP readiness can complete beyond the former default cutoff', a
     },
     stopProcess: async () => { resolveExited({ code: 0 }); },
     fetchImpl: async () => {
-      if (probes++ === 0) { clock += 2 * 60 * 60_000; return { ok: false }; }
+      probes++;
       return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
     },
   });
   assert.equal(ready.localFallback, false);
   assert.equal(ready.target, 'absent');
-  assert.equal(probes, 2);
+  assert.equal(probes, 1);
 });
 
-test('QA browser restores a dropped SSH forward even when its first replacement fails before readiness', async () => {
+for (const recoveryEnd of ['cancellation', 'worker exit']) {
+test(`QA browser backs off dropped SSH forwards, restores its bindings, and settles after ${recoveryEnd}`, async t => {
+  // Clock and SSH are external boundaries; retry and browser lifetime stay real.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
   const signalSource = new EventEmitter();
   let finishWorker;
   const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
   worker.stdin.on('data', () => finishWorker({ code: 0 }));
   const forwards = [];
+  let workerStarts = 0;
   let abortedReadinessProbes = 0;
   let dropForward;
   let ready;
+  let resolveReady;
+  const readiness = new Promise(resolve => { resolveReady = resolve; });
+  let recovered = false;
   const result = runQaBrowserSession({ target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
     stackName: 'agent-qa-browser', sessionName: 'restore-forward', stackBaseDir: '/fixture', url: 'http://localhost:3025',
-    onReady: value => { ready = value; dropForward({ code: 255 }); },
+    onReady: value => { ready = value; resolveReady(); },
   }, { signalSource, capture: captureReadyRemote,
     spawnProcess: (label, _command, args, _env, options) => {
       if (!label.startsWith('browser-forward:')) {
+        workerStarts++;
         setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
         return worker;
       }
       const child = { completion: new Promise(resolve => { dropForward = resolve; }) };
-      forwards.push({ args, child });
+      forwards.push({ args, child, startedAt: Date.now() });
       // The old remote SSH peer can still hold its reverse listener after the
-      // client loses transport. A replacement then exits 255 before CDP works.
+      // client loses transport. A replacement can exit before CDP works.
       if (forwards.length === 2) setImmediate(() => dropForward({ code: 255 }));
       return child;
     },
@@ -522,26 +930,146 @@ test('QA browser restores a dropped SSH forward even when its first replacement 
         }, { once: true }));
       }
       if (forwards.length === 3) {
-        assert.equal(url, `${ready.cdpHttpUrl}/json/version`, 'automation retains the same CDP endpoint');
         assert.equal(worker.stdin.readableLength, 0, 'transport recovery must not close the browser worker');
-        signalSource.emit('SIGINT');
+        recovered = true;
       }
       return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
     },
   });
-  await result;
-  assert.equal(forwards.length, 3);
+  try {
+    await readiness;
+    dropForward({ code: 255 });
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 1, 'transport failure must not hot-spawn another SSH process');
+    t.mock.timers.tick(4_999);
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 1);
+    t.mock.timers.tick(1);
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 2);
+    // Let the replacement's SSH-exit event settle before advancing its delay.
+    await new Promise(setImmediate);
+    t.mock.timers.tick(9_999);
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 2, 'a failed replacement grows the existing retry delay');
+    t.mock.timers.tick(1);
+    await new Promise(setImmediate);
+    assert.equal(recovered, true, 'a genuine reconnection restores CDP health');
+    assert.deepEqual(forwards.map(forward => forward.startedAt), [0, 5_000, 15_000]);
+    dropForward({ code: 255 });
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 3);
+    t.mock.timers.tick(4_999);
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 3);
+    t.mock.timers.tick(1);
+    await new Promise(setImmediate);
+    assert.equal(forwards.length, 4, 'successful readiness resets the recovery delay');
+    assert.deepEqual(forwards.map(forward => forward.startedAt), [0, 5_000, 15_000, 20_000]);
+    dropForward({ code: 255 });
+    await new Promise(setImmediate);
+  } finally {
+    if (recoveryEnd === 'worker exit') finishWorker({ code: 0 });
+    else signalSource.emit('SIGINT');
+    if (recoveryEnd === 'worker exit') await assert.rejects(result, { code: 'qa-browser-worker-exited' });
+    else await result;
+  }
+  t.mock.timers.tick(60_000);
+  await new Promise(setImmediate);
+  assert.equal(forwards.length, 4);
+  assert.equal(workerStarts, 1, 'forward recovery must never replay the browser payload');
   assert.equal(abortedReadinessProbes, 1, 'a failed recovery attempt must release its pending HTTP probe');
   for (const forward of forwards.slice(1)) {
     assert.deepEqual(forward.args, forwards[0].args, 'both SOCKS and CDP bindings survive recovery');
   }
 });
+}
 
-test('QA browser exits when its SSH forward dies during a pending CDP health request', async () => {
-  const signalSource = new EventEmitter();
+test('admitted browser survives pending recovery beyond acquisition window and settles worker exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signals = new EventEmitter();
+  let finishWorker, dropForward, announceReady, announceProbe;
+  let closed = false;
+  const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
+  worker.stdin.on('data', () => { closed = true; finishWorker({ code: 0 }); });
+  const ready = new Promise(resolve => { announceReady = resolve; });
+  const probing = new Promise(resolve => { announceProbe = resolve; });
+  let forwards = 0;
+  const result = runQaBrowserSession({
+    target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    stackName: 'fixture', stackBaseDir: '/fixture', sessionName: 'worker-exit', url: 'http://app.localhost:19364',
+    onReady: announceReady,
+  }, { signalSource: signals, capture: captureReadyRemote,
+    spawnProcess: (label, _command, _args, _env, options) => {
+      if (!label.startsWith('browser-forward:')) {
+        setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
+        return worker;
+      }
+      forwards++;
+      return { completion: new Promise(resolve => { dropForward = resolve; }) };
+    },
+    stopProcess: async () => dropForward({ code: 0 }),
+    fetchImpl: async (_url, { signal }) => {
+      if (forwards === 1) return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
+      announceProbe();
+      return await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  void result.catch(() => {});
+  try {
+    await ready;
+    dropForward({ code: 255 });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(5_000);
+    await probing;
+    t.mock.timers.tick(30_000);
+    await new Promise(setImmediate);
+    assert.equal(closed, false, 'admission timeout must never retire a browser already held by a lane');
+    finishWorker({ code: 0 });
+    await assert.rejects(result, { code: 'qa-browser-worker-exited' }, 'worker loss must settle as a terminal failure rather than an HTTP AbortError');
+    assert.equal(forwards, 2);
+  } finally {
+    signals.emit('SIGINT');
+    await result.catch(() => {});
+  }
+});
+
+test('QA browser reports an unavailable authentication refusal without retrying its forward', async () => {
+  const signals = new EventEmitter();
   let finishWorker;
   const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
   worker.stdin.on('data', () => finishWorker({ code: 0 }));
+  let finishForward, diagnose;
+  let forwards = 0;
+  const failure = await runQaBrowserSession({
+    target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    stackName: 'fixture', stackBaseDir: '/fixture', sessionName: 'refused', url: 'http://app.localhost:19364',
+    onReady: () => {
+      diagnose?.({ stream: 'stderr', line: 'Host key verification failed.' });
+      finishForward({ code: 255 });
+    },
+  }, { signalSource: signals, capture: captureReadyRemote,
+    spawnProcess: (label, _command, _args, _env, options) => {
+      if (!label.startsWith('browser-forward:')) {
+        setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
+        return worker;
+      }
+      forwards++;
+      diagnose = options.onLine;
+      if (forwards > 1) setImmediate(() => signals.emit('SIGINT'));
+      return { completion: new Promise(resolve => { finishForward = resolve; }) };
+    },
+    stopProcess: async () => finishForward({ code: 0 }),
+    fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) }),
+  }).then(() => null, error => error);
+  assert.equal(failure?.code, 'ssh-authentication-failed');
+  assert.match(failure.message, /unavailable/);
+  assert.equal(forwards, 1, 'a classified non-retryable refusal settles without another SSH spawn');
+});
+
+test('QA browser exits when its SSH forward dies during a pending CDP health request', async () => {
+  const signalSource = new EventEmitter();
+  let workers = 0;
   let finishForward;
   const tunnel = { exitCode: null, completion: new Promise(resolve => { finishForward = resolve; }) };
   let requested;
@@ -554,6 +1082,10 @@ test('QA browser exits when its SSH forward dies during a pending CDP health req
   }, { signalSource, capture: captureReadyRemote,
     spawnProcess: (label, _command, _args, _env, options) => {
       if (label.startsWith('browser-forward:')) return tunnel;
+      workers++;
+      let finishWorker;
+      const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
+      worker.stdin.on('data', () => finishWorker({ code: 0 }));
       setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
       return worker;
     },
@@ -576,7 +1108,8 @@ test('QA browser exits when its SSH forward dies during a pending CDP health req
     const observed = await Promise.race([result,
       new Promise(resolve => { timer = setTimeout(() => resolve({ outcome: 'pending' }), 300); })]);
     assert.equal(observed.outcome, 'failed', 'a dead forward must close its owner without waiting for HTTP');
-    assert.match(observed.error.message, /SSH forward exited/);
+    assert.equal(observed.error.code, 'qa-browser-cdp-unavailable');
+    assert.equal(workers, 2, 'both failed forwards retire their worker, with only one replacement');
     assert.equal(ready, false);
   } finally {
     clearTimeout(timer);
@@ -585,37 +1118,67 @@ test('QA browser exits when its SSH forward dies during a pending CDP health req
   }
 });
 
-test('QA browser does not resurrect a deliberately terminated SSH forward', async () => {
-  const signalSource = new EventEmitter();
-  let finishWorker;
+// A forward is transport, not the browser's cancellation authority. The
+// 20:47Z owner continuation requires the same browser to survive its loss.
+for (const ended of [{ code: 0 }, { code: null, signal: 'SIGTERM' }]) {
+test(`QA browser retains its worker and restores clean/signaled forward loss (${ended.signal ?? ended.code})`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signals = new EventEmitter();
+  let finishWorker, finishForward, announceReady, announceRecovered;
   const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
   worker.stdin.on('data', () => finishWorker({ code: 0 }));
-  let forwards = 0;
-  let endForward;
-  const session = runQaBrowserSession({ target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
-    stackName: 'agent-qa-browser', sessionName: 'intentional-stop', stackBaseDir: '/fixture', url: 'http://localhost:3025',
-    onReady: () => {
-      // A real owned OpenSSH forward stopped by SIGTERM on this controller
-      // completed with code 0 rather than a transport-loss exit 255.
-      endForward({ code: 0, signal: null });
-    },
-  }, { signalSource, capture: captureReadyRemote,
-    spawnProcess: (label, _command, _args, _env, options) => {
+  const ready = new Promise(resolve => { announceReady = resolve; });
+  const recovered = new Promise(resolve => { announceRecovered = resolve; });
+  const bindings = [];
+  let workers = 0;
+  const session = runQaBrowserSession({
+    stackName: 'agent-qa-browser', stackBaseDir: '/fixture',
+    sessionName: 'forward-loss', url: 'http://127.0.0.1:19364/',
+    target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    onReady: announceReady,
+  }, {
+    signalSource: signals,
+    capture: async (command, args) => captureDevTargetSyncFixture(command, args)
+      ?? { ok: true, exitCode: 0, out: '', err: '' },
+    spawnProcess: (label, _command, args, _env, options) => {
       if (!label.startsWith('browser-forward:')) {
+        workers++;
         setImmediate(() => options.onLine({ stream: 'stdout', line: 'HSTACK_QA_BROWSER={"port":40201,"debuggerPath":"/devtools/browser/fixture","pid":12,"proxyPort":40202}' }));
         return worker;
       }
-      forwards++;
-      if (forwards > 1) setImmediate(() => signalSource.emit('SIGINT'));
-      return { completion: new Promise(resolve => { endForward = resolve; }) };
+      bindings.push(args);
+      const child = { completion: new Promise(resolve => { finishForward = resolve; }) };
+      if (bindings.length === 2) setImmediate(() => finishForward(ended));
+      return child;
     },
-    stopProcess: async () => endForward({ code: 0 }),
-    fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) }),
+    stopProcess: async () => finishForward({ code: 0 }),
+    fetchImpl: async (_url, { signal }) => {
+      if (bindings.length === 2) return await new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      if (bindings.length === 3) announceRecovered();
+      return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
+    },
   });
-  const failure = await session.then(() => null, error => error);
-  assert.ok(failure instanceof Error, 'an intentional foreground termination closes its owner');
-  assert.equal(forwards, 1, 'Stack retirement must not create replacement listeners');
+  try {
+    await ready;
+    finishForward(ended);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(5_000);
+    await new Promise(setImmediate);
+    // The replacement exits in its own immediate; let its retry delay settle.
+    await new Promise(setImmediate);
+    t.mock.timers.tick(10_000);
+    await recovered;
+    await new Promise(setImmediate);
+    assert.equal(workers, 1, 'forward recovery preserves the existing browser worker');
+    assert.equal(bindings.length, 3, 'replacement loss before readiness also restores the route');
+    for (const args of bindings.slice(1)) assert.deepEqual(args, bindings[0]);
+  } finally {
+    signals.emit('SIGINT');
+    await session;
+  }
 });
+}
 
 test('GPU QA browser uses headed Chromium in the existing profile and SIGINT cleanup lifecycle', { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-qa-gpu-' });
@@ -856,7 +1419,13 @@ test('closing while awaiting fake audio cleans the owned profile without launchi
     await runQaBrowserWorker({ sessionName: 'cancel-audio', fakeAudio: 'file', input,
       writeReady: () => assert.fail('cancelled audio transfer cannot publish readiness'),
     }, { signalSource: new EventEmitter(), capture: async () => assert.fail('cancelled audio transfer cannot launch Chromium') });
-    assert.deepEqual(await readdir(root), []);
+    const contents = await readdir(root);
+    if (process.platform === 'linux') {
+      assert.equal(contents.length, 1);
+      assert.deepEqual(await readdir(join(root, contents[0])), []);
+    } else {
+      assert.deepEqual(contents, []);
+    }
   } finally {
     if (previousTmpdir === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previousTmpdir;
@@ -899,3 +1468,160 @@ for (const failure of ['invalid executable', 'discovery close', 'cancel query'])
     assert.equal(signals.listenerCount('SIGINT'), 0);
   });
 }
+
+
+test('browser signin reads the named Stack canonical address rather than the transport or ambient Home', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-signin-home-' });
+  const stackName = 'signin-home';
+  const stackDir = join(fixture.root, stackName);
+  await mkdir(stackDir);
+  const canonical = new URL('https:' + '//qa-home.invalid').origin;
+  withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: fixture.root,
+    HAPPIER_CANONICAL_SERVER_URL: new URL('https:' + '//other-home.invalid').origin });
+  await writeFile(join(stackDir, 'env'), [
+    `HAPPIER_CANONICAL_SERVER_URL=${canonical}`,
+    'HAPPIER_STACK_SERVER_PORT=14311',
+    'HAPPIER_STACK_DAEMON=0', 'HAPPIER_STACK_SERVE_UI=0', '',
+  ].join('\n'));
+  const info = await readStackInfoSnapshot({ rootDir: process.cwd(), stackName,
+    synchronizeDaemonState: false, observeRemoteSourceRuntime: false });
+  assert.equal(info.urls.canonicalServerUrl, canonical);
+  assert.equal(info.urls.internalServerUrl, null);
+});
+
+test('browser signin excludes an ambient canonical Home when the named Stack has no override', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-signin-ambient-' });
+  const stackName = 'signin-home';
+  const stackDir = join(fixture.root, stackName);
+  await mkdir(stackDir);
+  withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: fixture.root,
+    HAPPIER_CANONICAL_SERVER_URL: new URL('https:' + '//other-home.invalid').origin });
+  await writeFile(join(stackDir, 'env'), [
+    'HAPPIER_STACK_SERVER_PORT=14311', 'HAPPIER_STACK_DAEMON=0', 'HAPPIER_STACK_SERVE_UI=0',
+    'HAPPIER_STACK_BIND_MODE=loopback', 'HAPPIER_STACK_LOCALHOST_SUBDOMAINS=1',
+    'HAPPIER_STACK_LOCALHOST_SUBDOMAIN_PREFIX=happier', '',
+  ].join('\n'));
+  const info = await readStackInfoSnapshot({ rootDir: process.cwd(), stackName,
+    synchronizeDaemonState: false, observeRemoteSourceRuntime: false });
+  assert.equal(info.urls.canonicalServerUrl, new URL('http:' + '//happier-signin-home.localhost:14311').origin);
+});
+
+test('browser signin rejects malformed stdin with a typed, sanitized result before browser access', async () => {
+  const input = randomBytes(7).toString('hex');
+  const result = await runCaptureResult(process.execPath, [
+    '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
+    './apps/stack/scripts/dev_targets.mjs', 'browser', 'signin', 'absent', '--stack=qa-signin-test',
+  ], { input, cwd: fileURLToPath(new URL('../../../../..', import.meta.url)) });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.out.trim(), JSON.stringify({ ok: false, reason: 'invalid_key' }));
+  assert.equal((result.out + result.err).includes(input), false);
+});
+
+for (const outcome of ['home', 'restore_failed', 'restore_entry_unavailable', 'disconnect']) {
+  test(`browser signin settles ${outcome} without exporting credentials or closing the browser`, async () => {
+    const input = randomBytes(32).toString('base64url');
+    const origin = new URL('http:' + '//127.0.0.1:1234');
+    const canonicalHomeUrl = new URL('http:' + '//qa-home.localhost:5678').href;
+    let socketClosed = false;
+    // CDP is an external browser boundary. The fixture implements its protocol,
+    // while endpoint selection, transport and page-result handling stay real.
+    class BrowserSocket extends EventTarget {
+      evaluated = 0;
+      navigations = 0;
+      loaded = false;
+      constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+      message(value) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) })); }
+      send(raw) {
+        const { id, method, params } = JSON.parse(raw);
+        queueMicrotask(() => {
+          if (method === 'Runtime.callFunctionOn' && outcome === 'disconnect') {
+            this.dispatchEvent(new Event('close'));
+            return;
+          }
+          if (method === 'Runtime.evaluate') assert.fail('use the main-frame context admitted by this navigation');
+          if (method === 'Runtime.callFunctionOn') {
+            assert.equal(this.loaded, true, 'an unrelated load event must not admit the restore form');
+            assert.equal(params.executionContextId, 42);
+            assert.equal(params.functionDeclaration.includes(input), false);
+            this.evaluated++;
+          }
+          this.message({ id, result: method === 'Page.navigate' ? { frameId: 'main', loaderId: `document-${++this.navigations}` }
+            : method === 'Runtime.callFunctionOn' ? { result: { value: this.evaluated === 2 ? 'account' : outcome } }
+            : method === 'Network.getResponseBody' ? { body: JSON.stringify({ id: params.requestId === 'profile' ? 'account-owner-id' : 'wrong-account' }) } : {} });
+          if (method === 'Page.navigate') {
+            this.loaded = false;
+            const url = new URL(params.url);
+            assert.equal(url.searchParams.get('server'), canonicalHomeUrl,
+              'every document load must preserve the explicitly selected Stack Home');
+            this.message({ method: 'Network.responseReceived', params: {
+              requestId: 'previous', frameId: 'main', loaderId: 'previous',
+              response: { url: new URL('/v1/account/profile', origin).href, status: 200 },
+            } });
+            this.message({ method: 'Network.loadingFinished', params: { requestId: 'previous' } });
+            this.message({ method: 'Page.loadEventFired', params: {} });
+            this.message({ method: 'Page.lifecycleEvent', params: { frameId: 'main', loaderId: 'previous', name: 'load' } });
+            setImmediate(() => {
+              this.loaded = true;
+              this.message({ method: 'Runtime.executionContextCreated', params: {
+                context: { id: 42, auxData: { isDefault: true, frameId: 'main' } },
+              } });
+              this.message({ method: 'Page.lifecycleEvent', params: { frameId: 'main', loaderId: `document-${this.navigations}`, name: 'load' } });
+            });
+          }
+          // The Account document produces its profile independently of DOM inspection.
+          if (method === 'Page.navigate' && new URL(params.url).pathname === '/settings/account' && outcome === 'home') {
+            this.message({ method: 'Runtime.bindingCalled', params: { name: 'hstackRestoreSubmitted', payload: '' } });
+            this.message({ method: 'Network.requestWillBeSent', params: {
+              requestId: 'foreign', request: { url: new URL('/v1/account/profile', 'https:' + '//other.invalid').href },
+            } });
+            this.message({ method: 'Network.responseReceived', params: {
+              requestId: 'foreign', frameId: 'child', loaderId: `document-${this.navigations}`,
+              response: { url: new URL('/v1/account/profile', 'https:' + '//other.invalid').href, status: 200 },
+            } });
+            this.message({ method: 'Network.loadingFinished', params: { requestId: 'foreign' } });
+            this.message({ method: 'Network.requestWillBeSent', params: {
+              requestId: 'profile', request: { url: new URL('/v1/account/profile', origin).href },
+            } });
+            this.message({ method: 'Network.responseReceived', params: {
+              requestId: 'profile', frameId: 'main', loaderId: `document-${this.navigations}`,
+              response: { url: new URL('/v1/account/profile', canonicalHomeUrl).href, status: 200 },
+            } });
+            this.message({ method: 'Network.loadingFinished', params: { requestId: 'profile' } });
+          }
+        });
+      }
+      close() { socketClosed = true; }
+    }
+    const result = await runQaBrowserSigninPage({
+      urls: { uiUrl: origin.href, canonicalServerUrl: canonicalHomeUrl }, cdpHttpUrl: origin.href, key: input,
+    }, {
+      WebSocketImpl: BrowserSocket,
+      fetchImpl: async () => ({ ok: true, json: async () => [
+        { type: 'page', url: 'about:blank', webSocketDebuggerUrl: 'ws:' + '//127.0.0.1:9999/devtools/page/fixture' },
+      ] }),
+    });
+    assert.deepEqual(result, outcome === 'home' ? { ok: true, accountIdPrefix: 'account-', homeOrigin: new URL(canonicalHomeUrl).origin }
+      : { ok: false, reason: outcome === 'disconnect' ? 'browser_unavailable' : outcome });
+    assert.equal(JSON.stringify(result).includes(input), false);
+    assert.equal(socketClosed, true);
+  });
+}
+
+test('an explicit CDP endpoint is required without starting a browser', async () => {
+  const result = await runQaBrowserSignin({ sessionName: 'missing', stackName: 'qa',
+    input: Readable.from([randomBytes(32).toString('base64url')]),
+  }, {
+    fetchImpl: async () => { assert.fail('must not reach a browser'); },
+  });
+  assert.deepEqual(result, { ok: false, reason: 'cdp_required' });
+});
+
+test('browser start defaults to the Stack canonical Home while preserving explicit diagnostic URLs', () => {
+  const uiUrl = 'http://qa-ui.localhost:19364/?server=http%3A%2F%2F127.0.0.1%3A3012&happier_hmr=0';
+  const canonicalServerUrl = 'http://qa-home.localhost:3012';
+  const info = { urls: { uiUrl, canonicalServerUrl } };
+  const actual = new URL(resolveQaBrowserUrl(undefined, [], info));
+  assert.equal(actual.searchParams.get('server'), canonicalServerUrl);
+  assert.equal(actual.searchParams.get('happier_hmr'), '0');
+  assert.equal(resolveQaBrowserUrl(uiUrl, [], info), uiUrl);
+});

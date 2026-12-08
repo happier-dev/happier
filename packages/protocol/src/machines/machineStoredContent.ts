@@ -1,8 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import tweetnacl from 'tweetnacl';
 
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -94,32 +94,44 @@ export function isPlainMachineDataKeyMarker(
 export function isMachineDataEncryptionKeyTransferableV1(params: Readonly<{
   publishedDataEncryptionKey: string | null | undefined;
   openedDataEncryptionKey: Uint8Array | null;
-  accountScopedMaterial: AccountScopedCryptoMaterial;
+  accountScopedMaterial: AccountScopedContentCryptoMaterial;
 }>): boolean {
   const key = params.openedDataEncryptionKey;
   if (!params.publishedDataEncryptionKey || isPlainMachineDataKeyMarker(params.publishedDataEncryptionKey)
     || !key || key.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return false;
   const material = params.accountScopedMaterial;
-  const historicalKeys = material.type === 'dataKey' ? [material.machineKey]
-    : [material.secret, deriveAccountMachineKeyFromRecoverySecret(material.secret)];
+  // Content-root-only custody holds no historical Account key a Machine key could equal.
+  const historicalKeys = material.type === 'contentRoot' ? []
+    : material.type === 'dataKey' ? [material.machineKey]
+      : [material.secret, deriveAccountMachineKeyFromRecoverySecret(material.secret)];
   return !historicalKeys.some(historical => historical.length === key.length
     && historical.every((byte, index) => byte === key[index]));
 }
 
 /** The C40 resource-key producer, shared by its CLI and UI lifecycle adapters. */
 export function createMachineDataEncryptionKeyV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
-  dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
-}>): Readonly<{ encryptionKey: Uint8Array; encryptionVariant: 'dataKey'; dataEncryptionKey: Uint8Array }> {
+}> & (
+  | Readonly<{ material: AccountScopedCryptoMaterial; dataKeyPublicKey?: Uint8Array }>
+  | Readonly<{ contentRoot: Uint8Array }>
+)): Readonly<{ encryptionKey: Uint8Array; encryptionVariant: 'dataKey'; dataEncryptionKey: Uint8Array }> {
+  const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+  if ('contentRoot' in params) {
+    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'machine', contentRoot: params.contentRoot, dataKey: encryptionKey, randomBytes: params.randomBytes,
+    });
+    return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
+  }
   const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: params.material, ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}) });
-  const accountSecret = snapshot.material.type === 'dataKey' ? snapshot.material.machineKey
-    : deriveAccountMachineKeyFromRecoverySecret(snapshot.material.secret);
-  const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
-  const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: encryptionKey,
-    recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
-  return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
+  const accountSecret = resolveAccountContentSecretKey(snapshot.material);
+  try {
+    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: encryptionKey,
+      recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
+    return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
+  } finally {
+    accountSecret.fill(0);
+  }
 }
 
 export function encodePlainMachineStoredContent(value: unknown): string {

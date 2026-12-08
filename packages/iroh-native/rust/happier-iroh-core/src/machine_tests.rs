@@ -1,6 +1,6 @@
 use crate::{
     EndpointConfig, HomeAcceptor, HomeAcceptorConfig, HomeTunnel, HomeTunnelConfig, IrohCapProfile,
-    IrohEndpoint, IrohError, MachineAcceptor, MachineAcceptorConfig, MachineHandshakeProvider,
+    IrohEndpoint, IrohError, MachineAcceptor, MachineAcceptorConfig, MachineFailureCode, MachineHandshakeProvider,
     MachineHttpTunnel, MachineTunnel, MachineTunnelConfig, RelayPolicy,
     IROH_MACHINE_APPLICATION_CAPABILITY_HEADER, IROH_MACHINE_APPLICATION_PORT_HEADER,
     IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER,
@@ -849,6 +849,80 @@ async fn machine_http_tunnel_requires_capability_before_opening_a_machine_stream
     acceptor.stop();
 }
 
+/// A Provider client's large request body is still unread when the gated
+/// listener rejects its head, so the kernel answers with RST (ECONNRESET) and
+/// no machine stream or admission is attempted. The tunnel status must name
+/// the content-free local stage instead of leaving the reset unexplained.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_http_tunnel_records_a_rejected_head_that_resets_its_client() {
+    let server = endpoint(IrohCapProfile::MachineBulk).await;
+    let client = endpoint(IrohCapProfile::MachineBulk).await;
+    let app_contacts = Arc::new(AtomicUsize::new(0));
+    let app_port = echo_server(Arc::clone(&app_contacts)).await.port();
+    let admission_contacts = Arc::new(AtomicUsize::new(0));
+    let admission_target = admission_server(
+        client.id().to_string(),
+        Arc::new(Mutex::new(VecDeque::from([vec![app_port.to_string()]]))),
+        Arc::clone(&admission_contacts),
+    )
+    .await;
+    let acceptor = MachineAcceptor::start(&server, MachineAcceptorConfig { admission_target })
+        .expect("machine acceptor");
+    let tunnel = MachineHttpTunnel::start(
+        &client,
+        MachineTunnelConfig {
+            endpoint_id: server.id().to_string(),
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            direct_addresses: vec![direct_addr(&server).await],
+            relay_urls: vec![],
+            handshake_json: r#"{"v":1,"kind":"provider_broker"}"#.to_owned(),
+            cap_profile: IrohCapProfile::MachineBulk,
+        },
+    )
+    .await
+    .expect("machine HTTP tunnel");
+    assert_eq!(tunnel.status().last_failure, None);
+
+    let body = vec![b'x'; 256 * 1024];
+    let send_and_read = |head: String| {
+        let addr = tunnel.local_addr().expect("HTTP loopback addr");
+        let body = body.clone();
+        async move {
+            let mut socket = TcpStream::connect(addr).await.expect("connect HTTP loopback");
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut response))
+                .await
+                .expect("gated listener closes the connection")
+        }
+    };
+
+    // A bearer that is not this tunnel's capability: no capability line.
+    let rejected = send_and_read(format!(
+        "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "f".repeat(64), body.len(),
+    )).await;
+    assert_eq!(rejected.expect_err("unread body resets the client").kind(), std::io::ErrorKind::ConnectionReset);
+    assert_eq!(tunnel.status().last_failure, Some(MachineFailureCode::LocalCapabilityRejected));
+
+    // Correct capability but ambiguous framing: a malformed head, not a capability refusal.
+    let malformed = send_and_read(format!(
+        "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nTransfer-Encoding: chunked\r\n\r\n",
+        tunnel.local_capability(), body.len(),
+    )).await;
+    assert_eq!(malformed.expect_err("unread body resets the client").kind(), std::io::ErrorKind::ConnectionReset);
+    assert_eq!(tunnel.status().last_failure, Some(MachineFailureCode::LocalHttpHeadRejected));
+
+    assert_eq!(admission_contacts.load(Ordering::Relaxed), 0);
+    assert_eq!(app_contacts.load(Ordering::Relaxed), 0);
+    assert_eq!(tunnel.status().streams_opened, 0);
+    tunnel.stop_and_wait().await;
+    acceptor.stop_and_wait().await;
+    client.shutdown().await;
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn machine_http_tunnel_strips_capability_from_keep_alive_and_concurrent_requests() {
     let server = endpoint(IrohCapProfile::MachineBulk).await;
@@ -1254,6 +1328,45 @@ async fn machine_raw_tunnels_reconnect_after_unused_custody_without_changing_str
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_discovery_status_identifies_control_timeout_owner() {
+    let server = endpoint(IrohCapProfile::MachineBulk).await;
+    let client = endpoint(IrohCapProfile::MachineBulk).await;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let admission_target = listener.local_addr().unwrap();
+    let stalled_admission = tokio::spawn(async move {
+        let (mut socket, _request) = accept_admission_request(&listener).await;
+        let mut remaining = Vec::new();
+        let _ = socket.read_to_end(&mut remaining).await;
+    });
+    let acceptor = MachineAcceptor::start(&server, MachineAcceptorConfig { admission_target }).unwrap();
+    let tunnel = MachineHttpTunnel::start(&client, MachineTunnelConfig {
+        endpoint_id: server.id().to_string(),
+        bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        direct_addresses: vec![direct_addr(&server).await], relay_urls: vec![],
+        handshake_json: r#"{"v":1,"kind":"provider_broker"}"#.to_owned(),
+        cap_profile: IrohCapProfile::MachineBulk,
+    }).await.unwrap();
+    let request = format!("GET /endpoint HTTP/1.1\r\nHost: localhost\r\n{}: {}\r\nConnection: close\r\n\r\n",
+        IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER, tunnel.local_capability());
+    let received = exchange_echo(tunnel.local_addr().unwrap(), request.as_bytes()).await;
+    // Observe the real control bound, without changing it or imposing a
+    // shorter competing cutoff on the HTTP application request.
+    // Wait for the target's admission socket to close too: the initiator's
+    // independent decision timer can settle a few microseconds earlier.
+    stalled_admission.await.unwrap();
+    let target_failure = acceptor.status().last_failure.map(|failure| failure.as_str());
+    let local_failure = tunnel.status().last_failure.map(|failure| failure.as_str());
+    tunnel.stop_and_wait().await;
+    acceptor.stop_and_wait().await;
+    client.shutdown().await;
+    server.shutdown().await;
+    assert!(received.is_empty());
+    assert_eq!(target_failure, Some("machine-admission-timeout"));
+    assert!(matches!(local_failure,
+        Some("machine-stream-decision-timeout" | "machine-admission-rejected")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn machine_http_tunnel_keeps_http_source_reads_alive_beyond_control_window() {
     let server = endpoint(IrohCapProfile::MachineBulk).await;
     let client = endpoint(IrohCapProfile::MachineBulk).await;
@@ -1345,13 +1458,23 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
     let refusal = serde_json::json!({
         "kind": "http_refusal",
         "responseBody": response_body,
+        "responseHeaders": { "x-admission-reason": "application_refused", "x-happier-machine-local-refusal-status": "400" },
     })
     .to_string();
+    let legacy_refusal = serde_json::json!({"kind": "http_refusal", "responseBody": response_body}).to_string();
     let invalid_outcomes = [
         serde_json::json!({"kind": "http_refusal", "responseBody": response_body, "status": 200})
             .to_string(),
         serde_json::json!({"kind": "http_refusal", "responseBody": "not JSON"}).to_string(),
         serde_json::json!({"kind": "http_refusal", "responseBody": {}}).to_string(),
+        serde_json::json!({"kind": "http_refusal", "responseBody": response_body,
+            "responseHeaders": {"x-invalid\r\nname": "value"}}).to_string(),
+        serde_json::json!({"kind": "http_refusal", "responseBody": response_body,
+            "responseHeaders": {"x-reason": "value\r\nInjected: yes"}}).to_string(),
+        serde_json::json!({"kind": "http_refusal", "responseBody": response_body,
+            "responseHeaders": {"content-length": "0"}}).to_string(),
+        serde_json::json!({"kind": "http_refusal", "responseBody": response_body,
+            "responseHeaders": {"x-happier-machine-local-refusal-status": "200"}}).to_string(),
     ];
     let invalid_outcome_count = invalid_outcomes.len();
     let sequence = Arc::new(AtomicUsize::new(0));
@@ -1359,8 +1482,10 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
         let attempt = sequence.fetch_add(1, Ordering::SeqCst);
         let outcome = if attempt == 0 {
             refusal.clone()
+        } else if attempt == 1 {
+            legacy_refusal.clone()
         } else {
-            invalid_outcomes.get(attempt - 1).cloned().unwrap_or_else(|| {
+            invalid_outcomes.get(attempt - 2).cloned().unwrap_or_else(|| {
                 r#"{"v":1,"kind":"provider_broker","witness":"recovered"}"#.to_owned()
             })
         };
@@ -1408,7 +1533,7 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
         .expect("HTTP refusal response");
     drop(refused);
     let expected = format!(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nx-admission-reason: application_refused\r\n\r\n{}",
         response_body.len(),
         response_body,
     );
@@ -1417,6 +1542,11 @@ async fn machine_http_tunnel_provider_refusal_returns_http_without_opening_a_str
     assert!(tunnel.status().connection_active);
     assert_eq!(contacts.load(Ordering::Relaxed), 0);
     assert!(handshakes.lock().expect("handshakes").is_empty());
+
+    let legacy = exchange_echo(tunnel.local_addr().expect("HTTP addr"), request.as_bytes()).await;
+    assert_eq!(legacy, expected.replace("400 Bad Request", "403 Forbidden")
+        .replace("x-admission-reason: application_refused\r\n", "").as_bytes());
+    assert_eq!(tunnel.status().streams_opened, 0);
 
     for _ in 0..invalid_outcome_count {
         let rejected =
@@ -1511,7 +1641,7 @@ async fn machine_http_tunnel_provider_failure_closes_only_that_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stopping_machine_http_tunnel_cancels_a_pending_handshake_provider() {
+async fn stopping_machine_http_tunnel_or_local_acceptor_cancels_a_pending_handshake_provider() {
     struct DropWitness(Arc<AtomicUsize>);
     impl Drop for DropWitness {
         fn drop(&mut self) {
@@ -1519,71 +1649,90 @@ async fn stopping_machine_http_tunnel_cancels_a_pending_handshake_provider() {
         }
     }
 
-    let server = endpoint(IrohCapProfile::MachineBulk).await;
-    let client = endpoint(IrohCapProfile::MachineBulk).await;
-    let admission_target = admission_server(
-        client.id().to_string(),
-        Arc::new(Mutex::new(VecDeque::new())),
-        Arc::new(AtomicUsize::new(0)),
-    )
-    .await;
-    let acceptor = MachineAcceptor::start(&server, MachineAcceptorConfig { admission_target })
-        .expect("machine acceptor");
-    let started = Arc::new(AtomicUsize::new(0));
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let provider: MachineHandshakeProvider = Arc::new({
-        let started = Arc::clone(&started);
-        let dropped = Arc::clone(&dropped);
-        move || {
-            started.fetch_add(1, Ordering::SeqCst);
-            let witness = DropWitness(Arc::clone(&dropped));
-            Box::pin(async move {
-                let _witness = witness;
-                std::future::pending::<()>().await;
-                unreachable!()
-            })
-        }
-    });
-    let tunnel = MachineHttpTunnel::start_with_handshake_provider(
-        &client,
-        MachineTunnelConfig {
+    for local in [false, true] {
+        let server = endpoint(IrohCapProfile::MachineBulk).await;
+        let client = endpoint(IrohCapProfile::MachineBulk).await;
+        let admission_target = admission_server(
+            client.id().to_string(),
+            Arc::new(Mutex::new(VecDeque::new())),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let acceptor = MachineAcceptor::start(&server, MachineAcceptorConfig { admission_target })
+            .expect("machine acceptor");
+        let started = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let provider: MachineHandshakeProvider = Arc::new({
+            let started = Arc::clone(&started);
+            let dropped = Arc::clone(&dropped);
+            move || {
+                started.fetch_add(1, Ordering::SeqCst);
+                let witness = DropWitness(Arc::clone(&dropped));
+                Box::pin(async move {
+                    let _witness = witness;
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                })
+            }
+        });
+        let config = MachineTunnelConfig {
             endpoint_id: server.id().to_string(),
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             direct_addresses: vec![direct_addr(&server).await],
             relay_urls: vec![],
             handshake_json: r#"{"v":1,"kind":"provider_broker"}"#.to_owned(),
             cap_profile: IrohCapProfile::MachineBulk,
-        },
-        provider,
-    )
-    .await
-    .expect("machine HTTP tunnel");
-    let mut application = TcpStream::connect(tunnel.local_addr().expect("HTTP addr"))
-        .await
-        .expect("connect");
-    application
-        .write_all(
-            format!(
-                "POST / HTTP/1.1\r\n{}: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER,
-                tunnel.local_capability(),
+        };
+        let tunnel = if local {
+            MachineHttpTunnel::start_with_local_admission(
+                &server,
+                config,
+                acceptor.local_admission(),
+                Some(provider),
             )
-            .as_bytes(),
-        )
-        .await
-        .expect("write request");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while started.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
+            .await
+        } else {
+            MachineHttpTunnel::start_with_handshake_provider(&client, config, provider).await
         }
-    })
-    .await
-    .expect("provider starts");
-    tunnel.stop_and_wait().await;
-    assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    acceptor.stop_and_wait().await;
-    client.shutdown().await;
-    server.shutdown().await;
+        .expect("machine HTTP tunnel");
+        let mut application = TcpStream::connect(tunnel.local_addr().expect("HTTP addr"))
+            .await
+            .expect("connect");
+        application
+            .write_all(
+                format!(
+                    "POST / HTTP/1.1\r\n{}: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER,
+                    tunnel.local_capability(),
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write request");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while started.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("provider starts");
+        if local {
+            acceptor.stop_and_wait().await;
+            let mut byte = [0];
+            let closed = tokio::time::timeout(Duration::from_secs(5), application.read(&mut byte))
+                .await
+                .expect("local stream closes with acceptor");
+            assert!(!matches!(closed, Ok(length) if length > 0));
+            assert!(!tunnel.status().connection_active);
+            tunnel.stop_and_wait().await;
+        } else {
+            tunnel.stop_and_wait().await;
+            acceptor.stop_and_wait().await;
+        }
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        client.shutdown().await;
+        server.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1789,6 +1938,15 @@ async fn machine_acceptor_presents_and_strips_the_admission_selected_local_capab
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finite_transfer_connects_the_prepared_port_without_an_application_capability_prefix() {
+    assert_finite_transfer_application_prefix(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finite_transfer_forwards_an_acceptor_selected_application_capability() {
+    assert_finite_transfer_application_prefix(Some("e".repeat(64))).await;
+}
+
+async fn assert_finite_transfer_application_prefix(application_capability: Option<String>) {
     let server = endpoint(IrohCapProfile::MachineBulk).await;
     let client = endpoint(IrohCapProfile::MachineBulk).await;
     let app_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -1813,11 +1971,14 @@ async fn finite_transfer_connects_the_prepared_port_without_an_application_capab
         .expect("bind admission");
     let admission_target = admission_listener.local_addr().expect("admission addr");
     let expected_remote = client.id().to_string();
+    let capability_header = application_capability
+        .as_ref()
+        .map(|value| format!("{IROH_MACHINE_APPLICATION_CAPABILITY_HEADER}: {value}\r\n"))
+        .unwrap_or_default();
     tokio::spawn(async move {
         let (mut socket, _request) = accept_admission_request(&admission_listener).await;
         let response = format!(
-            "HTTP/1.1 204 No Content\r\nX-Happier-Iroh-Remote-Endpoint-Id: {expected_remote}\r\n{IROH_MACHINE_APPLICATION_PORT_HEADER}: {app_port}\r\n{IROH_MACHINE_APPLICATION_CAPABILITY_HEADER}: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            "e".repeat(64),
+            "HTTP/1.1 204 No Content\r\nX-Happier-Iroh-Remote-Endpoint-Id: {expected_remote}\r\n{IROH_MACHINE_APPLICATION_PORT_HEADER}: {app_port}\r\n{capability_header}Content-Length: 0\r\nConnection: close\r\n\r\n",
         );
         socket
             .write_all(response.as_bytes())
@@ -1847,7 +2008,9 @@ async fn finite_transfer_connects_the_prepared_port_without_an_application_capab
         b"prepared-transfer-payload",
     )
     .await;
-    assert_eq!(echoed, b"prepared-transfer-payload");
+    let mut expected = application_capability.unwrap_or_default().into_bytes();
+    expected.extend_from_slice(b"prepared-transfer-payload");
+    assert_eq!(echoed, expected);
 
     tunnel.stop();
     acceptor.stop();

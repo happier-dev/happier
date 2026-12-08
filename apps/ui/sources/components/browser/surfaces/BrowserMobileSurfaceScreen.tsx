@@ -13,6 +13,13 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 import { BrowserScopedWorkspace } from './BrowserScopedWorkspace';
 import { BrowserSurfacePaneHeader } from './browserSurfacePaneHeader';
 
+const BROWSER_MOBILE_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
+
 /**
  * The session's browser host outside the desktop Details workspace: the phone cockpit's Browser tab
  * and the session right panel's Browser tab both mount this one composition.
@@ -37,6 +44,8 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
      * Browser routes retain the incumbent scoped lookup below.
      */
     pluginProjection?: PluginUiProjectionCurrentness;
+    /** The phone cockpit's way back to the chat: closing the Browser's last page returns there. */
+    onCloseLastPage?: () => void;
 }>): React.ReactElement {
     // An enclosing pane supplies its admitted target (its plugin projection's machine and Home);
     // that wins over ambient Session lookup, and an explicit unavailable target stays unavailable.
@@ -57,16 +66,19 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
         machineId,
         serverId,
         enabled: props.pluginProjection === undefined,
+        sections: BROWSER_MOBILE_PROJECTION_SECTIONS,
     });
     const pluginProjection = props.pluginProjection ?? scopedPluginProjection;
     // Assemble the live workspace-ranked launchpad feed so the mobile new-tab page shows running
-    // services + recents (not only URL entry). The shared bootstrap also resolves the preview
-    // state used to seed access URLs when a launchpad row is opened.
+    // services + recents (not only URL entry). Preview custody belongs to each opened tab.
     const hostProps = useBrowserSurfaceHostProps({
+        accountLifetime: pluginProjection.accountLifetime,
         scope: 'sessionMobile',
         sessionId: props.sessionId,
         machineId,
         serverId,
+        // The tab runtime owns preview demand; the route feed only supplies launchpad rows.
+        localServicePreviewState: null,
         pluginUiProjection: pluginProjection.pluginUiProjection,
         pluginBrowserProjection: pluginProjection.pluginBrowserProjection,
     });
@@ -83,9 +95,11 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
         browserRecording: recordingRuntime?.browserShellRecording ?? null,
     }), [browserContext, recordingRuntime?.browserShellRecording]);
 
+    const renderPaneHeader = React.useCallback((state: Readonly<{ pageOpen: boolean }>) => (
+        <BrowserSurfacePaneHeader presentation={props.presentation} serverId={serverId} machineId={machineId} pageOpen={state.pageOpen} />
+    ), [machineId, props.presentation, serverId]);
+
     return (
-        <>
-            <BrowserSurfacePaneHeader presentation={props.presentation} serverId={serverId} machineId={machineId} />
             <BrowserScopedWorkspace
                 scopeId={scopeId}
                 presentation={props.presentation}
@@ -100,17 +114,19 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
                 }}
                 openScope="sessionMobile"
                 platform={resolveBrowserSurfacePlatform()}
-                localServicePreviewState={hostProps.localServicePreviewState}
                 localServicePreviewServerId={hostProps.localServicePreviewServerId}
                 launchpadRows={hostProps.launchpadRows}
+                localServiceTargets={hostProps.localServiceTargets}
                 launchpadRefreshStatus={hostProps.launchpadRefreshStatus}
                 launchpadRefreshError={hostProps.launchpadRefreshError}
                 onRefreshLaunchpad={hostProps.onRefreshLaunchpad}
                 productModels={productModels}
                 pluginProjection={pluginProjection}
                 pluginBrowserActionSessionId={props.sessionId}
+                collapseSingleTab
+                closeLastTab={props.onCloseLastPage}
+                renderPaneHeader={renderPaneHeader}
                 testID={props.testID ?? 'session-mobile-browser'}
             />
-        </>
     );
 }

@@ -4,17 +4,45 @@ import type { WorkspaceSyncChildMachineFacts } from './workspaceSyncTopology.js'
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 
 describe('actual service placement through admitted Sync endpoints', () => {
-  it.each(['currentness', 'workspace', 'topology', 'binding', 'child-read'] as const)('names the cause of an unavailable %s observation', async cause => {
+  it.each(['host', 'guest'] as const)('names unsupported daemon-free service observation from %s without addressing its guest root on the host', async source => {
+    const host = { id: 'host', serverId: 'home', machineId: 'host-machine', rootPath: '/repo', createdAtMs: 1 };
+    const guest = { v: 2 as const, kind: 'managed' as const, id: 'guest', serverId: 'home', managedId: 'guest',
+      controller: { machineId: host.machineId, installationId: 'current' }, rootPath: host.rootPath, createdAtMs: 1 };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const snapshots: string[] = [];
+    const childReads: string[] = [];
+    expect(await observeProjectServicePlacementActualV1({ workspace: { serverId: 'home', refId: source }, serviceName: 'web',
+      workspaceRefs: [host, guest], relationships: [{ v: 1, relationshipId: 'link', controllerMachineId: host.machineId,
+        alphaWorkspaceRefId: host.id, betaWorkspaceRefId: guest.id, mode: 'keep_synced', enabled: true,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }],
+      isCurrent: () => true, readChildMachines: async ids => { childReads.push(...ids); return []; },
+      readSnapshot: async request => { snapshots.push(request.machineId); return { protocolVersion: 1,
+        snapshot: { v: 1, machineId: host.machineId, updatedAt: 1, targets: [] } }; },
+    })).toEqual({ status: 'unavailable', reasonCode: 'external_observation_unsupported' });
+    expect(snapshots).toEqual(source === 'host' ? [host.machineId] : []);
+    expect(childReads.every(id => id === host.machineId)).toBe(true);
+  });
+  it.each([
+    ['currentness', 'observation_changed'],
+    ['workspace', 'workspace_unavailable'],
+    ['topology', 'topology_unavailable'],
+    ['binding', 'binding_invalid'],
+    ['child-read', 'observation_unavailable'],
+  ] as const)('names the cause of an unavailable %s observation', async (cause, reasonCode) => {
     const source = { id: 'source', serverId: 'home', machineId: 'source-machine', rootPath: '/source', createdAtMs: 1 };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const actual = await observeProjectServicePlacementActualV1({ workspace: { serverId: 'home', refId: source.id }, serviceName: 'web',
-      workspaceRefs: cause === 'workspace' ? [] : cause === 'topology' ? [source, { ...source, rootPath: '/other' }] : [source],
-      relationships: [], isCurrent: () => cause !== 'currentness',
+      workspaceRefs: cause === 'workspace' ? [] : [source],
+      relationships: cause === 'topology' ? [{ v: 1, relationshipId: 'broken', controllerMachineId: source.machineId,
+        alphaWorkspaceRefId: source.id, betaWorkspaceRefId: 'missing', mode: 'keep_synced', enabled: true,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }] : [],
+      isCurrent: () => cause !== 'currentness',
       ...(cause === 'child-read' ? { readChildMachines: async () => { throw new Error('Machine observation failed'); } } : {}),
       readSnapshot: async () => ({ protocolVersion: 1, snapshot: { v: 1, machineId: source.machineId, updatedAt: 1,
         targets: cause === 'binding' ? [{ id: 'incomplete', machineId: source.machineId, source: 'managed_service',
           sourceClass: { kind: 'managed_service', managedServiceId: 'instance' }, title: 'web', state: 'available', confidence: 'high', actions: [] }] : [] } }),
     });
-    expect(actual).toMatchObject({ status: 'unavailable', reasonCode: expect.any(String) });
+    expect(actual).toMatchObject({ status: 'unavailable', reasonCode });
     expect(ProjectServicePlacementGetResultV1Schema.parse({ status: 'ready', placement: createDefaultProjectServicePlacementV1(),
       revision: 'absent', provenance: 'default', actual }).actual).toEqual(actual);
   });
@@ -78,7 +106,7 @@ describe('actual service placement through admitted Sync endpoints', () => {
         provenance: 'default', revision: 'absent', actual })).toMatchObject({ actual });
     }
   });
-  it.each(['source', 'worker'] as const)('observes a bind child %s namespace on a paused physical component without requiring its controller', async childRole => {
+  it.each(['source', 'worker'] as const)('observes the child %s as its own physical endpoint on a paused component', async childRole => {
     const source = { id: 'source', serverId: 'home', machineId: 'source-machine', rootPath: '/source', createdAtMs: 1 };
     const worker = { ...source, id: 'worker', machineId: 'worker-machine', rootPath: '/worker' };
     const child = { ...source, id: 'child', machineId: 'child-machine', rootPath: '/work/custom' };
@@ -98,8 +126,10 @@ describe('actual service placement through admitted Sync endpoints', () => {
       controller: { ...controller, available: false },
     }] satisfies readonly WorkspaceSyncChildMachineFacts[];
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-    const relationship = { v: 1, relationshipId: 'physical-link', controllerMachineId: source.machineId,
-      alphaWorkspaceRefId: source.id, betaWorkspaceRefId: worker.id, mode: 'keep_synced', enabled: false,
+    const syncSource = childRole === 'source' ? child : source;
+    const syncWorker = childRole === 'worker' ? child : worker;
+    const relationship = { v: 1, relationshipId: 'physical-link', controllerMachineId: syncSource.machineId,
+      alphaWorkspaceRefId: syncSource.id, betaWorkspaceRefId: syncWorker.id, mode: 'keep_synced', enabled: false,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
     } satisfies WorkspaceSyncRelationshipV1;
     const target = { id: 'actual', source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'instance' },
@@ -128,7 +158,6 @@ describe('actual service placement through admitted Sync endpoints', () => {
     })).toEqual({ status: 'present', target });
     const { childMachines: _facts, ...passiveInput } = input;
     const scopedInput = { ...passiveInput, workspaceRefs: [...input.workspaceRefs, unrelated],
-      childMachineProjections: [...childMachines, unrelatedFact],
       readChildMachines: async (machineIds: readonly string[]) => {
         if (machineIds.includes(unrelated.machineId)) throw new Error('Unrelated retired Machine must not be acquired');
         return childMachines.filter(fact => machineIds.includes(fact.machineId));

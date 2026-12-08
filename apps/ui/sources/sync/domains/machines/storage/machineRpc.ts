@@ -1,4 +1,5 @@
 import {
+    StoragePathCapacityV1Schema, type StoragePathCapacityV1,
     HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema,
     MachineStorageWatchInputV1Schema, MachineStorageWatchResultV1Schema,
     type HappierStorageCategoryIdV1, type HappierStorageSummaryV1, type MachineStorageCategoryListResultV1, type MachineStorageWatchResultV1,
@@ -12,15 +13,16 @@ import {
     type MachineStorageScanStartInputV1, type MachineStorageScanGetInputV1, type MachineStorageScanCancelInputV1,
     type MachineStorageScanSkipInputV1, type MachineStorageProtectedAddInputV1,
     type MachineStorageItemsListResultV1, type PileReviewV1, type PileApplyResultV1, type TrashRestoreResultV1, type TrashEmptyResultV1,
+    MachineStorageDockerPruneResultV1Schema, type MachineStorageDockerPruneInputV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
-import type { MachineStorageActionId } from '@happier-dev/protocol/actions/specs/storage';
-import { createRpcCallError, readRpcErrorCode, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { createRpcCallError, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { isMachineDaemonRpcUnsupportedError } from '../machineDaemonRpcErrors';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { projectMachineDaemonRpcFailure, type MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
 
 export type MachineStorageKey = Readonly<{ machineId: string; serverId?: string | null; expectedAccountId?: string | null; daemonStateVersion?: number | null }>;
 export type MachineStorageReadInput = MachineStorageKey & Readonly<{
@@ -28,7 +30,7 @@ export type MachineStorageReadInput = MachineStorageKey & Readonly<{
 }>;
 export type MachineStorageCategoryInput = MachineStorageReadInput & Readonly<{ categoryId: HappierStorageCategoryIdV1; cursor?: string }>;
 export type MachineStorageRefreshInput = MachineStorageReadInput & Readonly<{ categoryId?: HappierStorageCategoryIdV1 }>;
-export type MachineStorageWatchInput = MachineStorageReadInput & Readonly<{ sinceRevision?: number }>;
+export type MachineStorageWatchInput = MachineStorageReadInput & Readonly<{ sinceRevision?: number; agentSessions?: true }>;
 type ScopedInput<T> = MachineStorageReadInput & Omit<T, 'machineId' | 'serverId'>;
 export type MachineStoragePileSetInput = ScopedInput<MachineStoragePileSetInputV1>;
 export type MachineStorageScanInput = ScopedInput<MachineStorageScanGetInputV1>;
@@ -51,7 +53,15 @@ export type MachineStorageTrashMoveInput = ScopedInput<MachineStorageTrashMoveIn
 export type MachineStorageDeleteNowInput = ScopedInput<MachineStorageDeleteNowInputV1> & Readonly<{ reviewedByPerson?: boolean }>;
 export type MachineStorageTrashEmptyInput = ScopedInput<MachineStorageTrashEmptyInputV1>;
 export type MachineStorageTrashRestoreInput = ScopedInput<MachineStorageTrashRestoreInputV1>;
-export type MachineStorageResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; reason: 'older_happier' | 'request_failed' | 'invalid_response' | 'approval_requested' | 'declined' }>;
+export type MachineStorageFailure = Readonly<{
+    ok: false;
+    reason: 'older_happier' | 'policy_unavailable' | 'whole_disk_disabled' | 'permission_denied' | 'request_failed' | 'invalid_response' | 'approval_requested' | 'declined';
+    errorCode?: MachineDaemonRpcFailure['errorCode'];
+    failureCause?: MachineDaemonRpcFailure['failureCause'];
+    details?: MachineDaemonRpcFailure['details'];
+    error?: string;
+}>;
+export type MachineStorageResult<T> = Readonly<{ ok: true; value: T }> | MachineStorageFailure;
 export type MachineStorageClients = Readonly<{
     summaryClient: (input: MachineStorageReadInput) => Promise<MachineStorageResult<HappierStorageSummaryV1>>;
     categoryClient: (input: MachineStorageCategoryInput) => Promise<MachineStorageResult<MachineStorageCategoryListResultV1>>;
@@ -78,32 +88,62 @@ async function result<T>(input: MachineStorageReadInput, request: () => Promise<
         // The transport owns cancellation settlement. A consumed acknowledgement
         // is still the operation's result when the caller retires afterward.
         if (isRpcMethodNotFoundResult(raw)) return { ok: false, reason: 'older_happier' };
+        // A policy writer can lose readiness after the Storage operation's initial check.
+        if (typeof raw === 'object' && raw !== null && 'status' in raw && raw.status === 'unavailable'
+            && 'reason' in raw && raw.reason === 'policy_unavailable') return { ok: false, reason: 'policy_unavailable' };
         // The Action's own approval setting asked first: it runs once someone approves it.
         if (ActionApprovalRequestCreatedResultSchema.safeParse(raw).success) return { ok: false, reason: 'approval_requested' };
         const parsed = parse(raw);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid_response' };
     } catch (error) {
-        return { ok: false, reason: isMachineDaemonRpcUnsupportedError(error) ? 'older_happier'
-            : isActionApprovalDeclinedErrorCode(readRpcErrorCode(error)) ? 'declined'
-            : readRpcErrorCode(error) === 'invalid_action_output' ? 'invalid_response' : 'request_failed' };
+        const failure = projectMachineDaemonRpcFailure(error);
+        const { errorCode, failureCause } = failure;
+        // Loaded 0.2.10 daemons report native permission errors as action_failed.
+        // Translate their typed cause here until those Machines are updated;
+        // never inspect the raw error message, which can contain a private path.
+        const legacyPermissionDenied = errorCode === 'action_failed'
+            && (failureCause?.errorCode === 'EACCES' || failureCause?.errorCode === 'EPERM');
+        const reason = failure.reason === 'older_happier' ? 'older_happier'
+            : errorCode === 'policy_unavailable' ? 'policy_unavailable'
+            : errorCode === 'storage_whole_disk_disabled' ? 'whole_disk_disabled'
+            : errorCode === 'storage_permission_denied' || legacyPermissionDenied ? 'permission_denied'
+            : isActionApprovalDeclinedErrorCode(errorCode) ? 'declined'
+            : failure.reason;
+        // Old daemons can return only { error }. The Action then has only its
+        // wrapper cause: keep that projected reason without inferring a native code.
+        const legacyError = reason === 'request_failed' && errorCode === 'action_failed'
+            && (!failureCause || failureCause.errorClass === 'RpcError' && failureCause.errorCode === errorCode)
+            && error instanceof Error ? error.message : undefined;
+        // Typed permission failures keep their safe explanation and diagnostics.
+        return { ...failure, reason, ...(legacyError ? { error: legacyError } : {}) };
     }
 }
 
-let actionExecute: FrontDoorActionExecute | undefined;
-async function execute(input: MachineStorageReadInput & Readonly<{ reviewedByPerson?: boolean }>, actionId: MachineStorageActionId, extra: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
-    if (!actionExecute) actionExecute = (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorActionExecute();
-    const outcome = await actionExecute(actionId, {
+const actionExecute = createFrontDoorActionExecute();
+async function execute(input: MachineStorageReadInput & Readonly<{ reviewedByPerson?: boolean }>, actionId: ActionId, extra: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
+    const outcome = await (input.reviewedByPerson ? actionExecute.confirmed : actionExecute)(actionId, {
         machineId: input.machineId, ...(input.serverId ? { serverId: input.serverId } : {}), ...extra,
     }, { surface: 'ui', ...(input.serverId ? { serverId: input.serverId } : {}),
-        ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}), ...(input.signal ? { signal: input.signal } : {}),
-        // A completed review of this exact Action replaces the default confirmation; explicit Action settings still apply.
-        ...(input.reviewedByPerson ? { authority: 'present_user' as const, presentUserConfirmation: { actionId } } : {}) });
-    if (!outcome.ok) throw createRpcCallError({ error: outcome.error, errorCode: outcome.errorCode });
+        ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
+    if (!outcome.ok) throw createRpcCallError({ error: outcome.error, errorCode: outcome.errorCode,
+        failureCause: outcome.failureCause, details: outcome.details });
     return outcome.result;
+}
+
+export function requestMachineStorageAction<T>(
+    input: MachineStorageReadInput & Readonly<{ reviewedByPerson?: boolean }>,
+    actionId: ActionId,
+    extra: Readonly<Record<string, unknown>>,
+    schema: { safeParse: (raw: unknown) => { success: true; data: T } | { success: false } },
+): Promise<MachineStorageResult<T>> {
+    return result(input, () => execute(input, actionId, extra), raw => schema.safeParse(raw));
 }
 
 export function fetchMachineStorageSummaryViaAction(input: MachineStorageReadInput): Promise<MachineStorageResult<HappierStorageSummaryV1>> {
     return result(input, () => execute(input, 'machines.storage.summary.get'), raw => HappierStorageSummaryV1Schema.safeParse(raw));
+}
+export function fetchMachineStoragePathCapacityViaAction(input: MachineStorageReadInput & Readonly<{ path: string }>): Promise<MachineStorageResult<StoragePathCapacityV1>> {
+    return result(input, () => execute(input, 'machines.storage.path.capacity.get', { path: input.path }), raw => StoragePathCapacityV1Schema.safeParse(raw));
 }
 export function fetchMachineStorageCategoryViaAction(input: MachineStorageCategoryInput): Promise<MachineStorageResult<MachineStorageCategoryListResultV1>> {
     return result(input, () => execute(input, 'machines.storage.category.list', { categoryId: input.categoryId, ...(input.cursor ? { cursor: input.cursor } : {}) }), raw => MachineStorageCategoryListResultV1Schema.safeParse(raw));
@@ -133,6 +173,10 @@ export function deleteMachineStorageNowViaAction(input: MachineStorageDeleteNowI
 }
 export function emptyMachineStorageTrashViaAction(input: ScopedInput<MachineStorageTrashEmptyInputV1>) {
     return result(input, () => execute(input, 'machines.storage.trash.empty', fields(input)), raw => TrashEmptyResultV1Schema.safeParse(raw));
+}
+/** Free space: one Docker cleanup the person reviewed (their press is the confirmation); the Storage owner proves what may go. */
+export function pruneMachineStorageDockerViaAction(input: ScopedInput<MachineStorageDockerPruneInputV1> & Readonly<{ reviewedByPerson?: boolean }>) {
+    return result(input, () => execute(input, 'machines.storage.docker.prune', fields(input)), raw => MachineStorageDockerPruneResultV1Schema.safeParse(raw));
 }
 export function restoreMachineStorageTrashViaAction(input: ScopedInput<MachineStorageTrashRestoreInputV1>) {
     return result(input, () => execute(input, 'machines.storage.trash.restore', fields(input)), raw => TrashRestoreResultV1Schema.safeParse(raw));
@@ -171,7 +215,8 @@ export function removeMachineStorageProtectedFolderViaAction(input: ScopedInput<
 }
 export function watchMachineStorageViaMachineRpc(input: MachineStorageWatchInput): Promise<MachineStorageResult<MachineStorageWatchResultV1>> {
     const payload = MachineStorageWatchInputV1Schema.parse({ machineId: input.machineId,
-        ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.sinceRevision === undefined ? {} : { sinceRevision: input.sinceRevision }) });
+        ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.sinceRevision === undefined ? {} : { sinceRevision: input.sinceRevision }),
+        ...(input.agentSessions ? { agentSessions: true } : {}) });
     return result(input, () => machineRpcWithServerScope({ machineId: input.machineId, serverId: input.serverId,
         ...(input.expectedAccountId ? { accountId: input.expectedAccountId } : {}), method: RPC_METHODS.DAEMON_STORAGE_WATCH,
         payload, ...(input.signal ? { signal: input.signal } : {}) }), raw => MachineStorageWatchResultV1Schema.safeParse(raw));

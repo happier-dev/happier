@@ -1,3 +1,31 @@
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import type { SavedSecretCatalogEntryV1 } from './savedSecretCatalogV1.js';
+
+const savedSecretReferenceOwner = z.enum(['profile', 'provider', 'voice', 'mcp', 'acp', 'plugin',
+  'connectedAccountConfiguration', 'connectedAccountCredential', 'remoteHost', 'notificationChannel', 'registrySource', 'deploymentEnvironment', 'unknown']);
+export type AccountSettingsSavedSecretReferenceOwner = z.infer<typeof savedSecretReferenceOwner>;
+
+export const AccountSettingsSavedSecretReferenceSchema = z.strictObject({
+  owner: savedSecretReferenceOwner,
+  path: z.string(),
+  /** Value-free identity supplied by the referencing resource's owner, never parsed from a path. */
+  referrer: z.optional(z.strictObject({ kind: savedSecretReferenceOwner, id: z.string(), displayName: z.optional(z.string()) })),
+});
+export type AccountSettingsSavedSecretReference = Readonly<z.infer<typeof AccountSettingsSavedSecretReferenceSchema>>;
+
+/** Environment dependencies disclose usage only, never private Environment identities or binding names. */
+export function projectSavedSecretUsedByV1(input: Readonly<{
+  ref: string;
+  references: readonly AccountSettingsSavedSecretReference[] | null;
+  deploymentReferenceState?: SavedSecretCatalogEntryV1['deploymentReferenceState'];
+}>): readonly AccountSettingsSavedSecretReference[] | null {
+  if (input.references === null || parseSavedSecretRefV1(input.ref).kind === 'personal') return input.references;
+  if (input.deploymentReferenceState === 'referenced') return [...input.references,
+    { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }];
+  return input.deploymentReferenceState === 'unreferenced' ? input.references : null;
+}
+
 export const SHARED_SAVED_SECRET_REF_V1_PREFIX = 'happier:shared-secret:v1:';
 
 export type SavedSecretRefV1 =
@@ -5,6 +33,9 @@ export type SavedSecretRefV1 =
   | Readonly<{ kind: 'shared_resource'; resourceId: string }>;
 
 export const SAVED_SECRET_REF_MAX_LENGTH_V1 = 256;
+
+/** Bare Saved Secret resource identity used by Home operations. */
+export const SavedSecretResourceIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128)));
 
 function assertSharedSavedSecretResourceIdV1(resourceId: unknown): asserts resourceId is string {
   if (
@@ -38,6 +69,31 @@ export function formatSharedSavedSecretRefV1(resourceId: string): string {
   assertSharedSavedSecretResourceIdV1(resourceId);
   return `${SHARED_SAVED_SECRET_REF_V1_PREFIX}${resourceId}`;
 }
+
+const SAVED_SECRET_ACTIVITY_ENTITY_PREFIX = 'saved-secret-activity:';
+/** History wake identity is distinct from resource content/currentness identity. */
+export function savedSecretDisclosureActivityEntityIdV1(resourceId: string): string {
+  return `${SAVED_SECRET_ACTIVITY_ENTITY_PREFIX}${formatSharedSavedSecretRefV1(resourceId)}`;
+}
+export function readSavedSecretDisclosureActivityEntityIdV1(value: string): string | null {
+  if (!value.startsWith(SAVED_SECRET_ACTIVITY_ENTITY_PREFIX)) return null;
+  try {
+    const ref = parseSavedSecretRefV1(value.slice(SAVED_SECRET_ACTIVITY_ENTITY_PREFIX.length));
+    return ref.kind === 'shared_resource' ? ref.resourceId : null;
+  } catch { return null; }
+}
+
+/** A settled picker carries identity only; pending person input is never a Saved Secret ref. */
+export const SharedSavedSecretReferenceSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: z.string().check(z.startsWith(SHARED_SAVED_SECRET_REF_V1_PREFIX),
+    z.minLength(SHARED_SAVED_SECRET_REF_V1_PREFIX.length + 1),
+    z.describe('Exact Saved Secret reference returned as secretRef by secrets.list or secrets.create; use it with the listed updatedAt as resourceRevision, not the bare secretId.'),
+    z.refine(value => {
+    try { return parseSavedSecretRefV1(value).kind === 'shared_resource'; } catch { return false; }
+  })),
+  resourceRevision: z.number().check(z.int(), z.positive()),
+}));
+export type SharedSavedSecretReferenceSelectionV1 = z.infer<typeof SharedSavedSecretReferenceSelectionV1Schema>;
 
 /** Canonical carrier paths keep opaque ids and field names unambiguous. */
 export function formatSavedSecretReferencePathSegmentV1(key: string): string {
@@ -87,3 +143,15 @@ export function listSavedSecretReferenceCarrierPathsV1(
   visit(value, options.initialPath ?? '', false);
   return Object.freeze([...paths]);
 }
+
+/**
+ * The Saved Secret owner's typed refusal of a reference at operation admission.
+ * The CLI catalog owner classifies; carriers such as Provider errors only
+ * transport the value unchanged.
+ */
+export const SavedSecretOperationAdmissionFailureReasonV1Schema = lazyZodSchema(() => z.enum([
+  'reference_missing', 'reference_unavailable', 'reference_forbidden',
+  'reference_deleted', 'reference_mode_incompatible', 'reference_repair_required',
+  'reference_corrupt', 'reference_stale', 'reference_collision_migration_required',
+]));
+export type SavedSecretOperationAdmissionFailureReasonV1 = z.infer<typeof SavedSecretOperationAdmissionFailureReasonV1Schema>;

@@ -31,6 +31,12 @@ They live in one generated place:
 
 ## Getting an agent running
 
+For the unreleased Gateway model-source integration, see
+[Vercel AI Gateway](/agents/vercel-ai-gateway).
+For the development Cloudflare model-source integration, see
+[Cloudflare AI Gateway](/agents/cloudflare-ai-gateway).
+For the unreleased native Muse Agent integration, see [Muse](/agents/muse).
+
 For reusable instructions and execution choices in 0.3 development, see
 [Roles](/agents/roles), including shared and plugin roles and **Roles for this run**.
 
@@ -56,6 +62,12 @@ Installing an agent and authenticating it are separate steps. After a managed
 install, follow that agent's page to complete its own sign-in before starting a
 session.
 
+In unreleased 0.3 development, **Settings → Agents** opens the catalog home
+instead of automatically selecting an Agent. Open an entry for its existing
+setup and details; the column's All entry returns to the home. Selecting a
+machine shows that machine's observed readiness. Seeing an Agent in the Account
+catalog alone does not mean its CLI is installed or signed in.
+
 ### Install and update jobs in 0.3 development
 
 <Callout>
@@ -63,20 +75,35 @@ session.
   daemon on the selected machine.
 </Callout>
 
-From the agent's settings page, select the online machine and confirm its install
-or reinstall action. You can do this from the browser or phone: the machine's
-daemon runs the install. Closing the settings page or disconnecting the client
-does not cancel it, and reopening the app reconnects to the daemon's job.
+Open the agent's setup on an online machine (its settings page, or the agent
+picker's "Not on this machine yet" group) and press **Install**. The setup
+explains what it installs and where, so that press is the confirmation. In the
+agent picker, the download mark beside the agent installs it directly after one
+confirmation. You can do this from the browser or phone: the machine's daemon
+runs the install. Closing the setup or disconnecting the client does not cancel
+it, and reopening the app reconnects to the daemon's job.
 
 The job includes the agent's CLI and its declared managed dependencies, followed
-by a check that the CLI runs. Download progress is available when the download
-source supplies it; some installers have no known download size. Vendor install
-scripts require your confirmation. If automatic installation is unavailable,
-follow the installation instructions on that agent's page.
+by a check that the CLI runs. The setup shows these as one list of steps that
+updates as the job runs and ends with signing in. Download progress is available
+when the download source supplies it; some installers have no known download
+size. If a step fails, it is marked in the list with the reason and **Try again**.
+If automatic installation is unavailable, follow the installation instructions on
+that agent's page.
 
 Agent updates on the Updates page use the same job. Happier can check the latest
 version only where the agent declares an npm or managed GitHub release source;
 an unknown latest version does not mean the installed version is current.
+
+Starting a Session also checks the chosen Agent on the selected machine, including
+one just created from a preset. A missing CLI installs through the same job before
+launching. Installation requires Manage access to that machine; when it is needed
+and you cannot install, setup recovery names the machine owner who can help.
+An installed, runnable Agent can start with Use access on its installed version.
+Happier attempts known available updates through the same Manage-reviewed Action;
+a busy, deferred or failed optional update leaves a visible pending or failed
+notice while the Session starts. Vendor recipes still require confirmation on the
+Create screen.
 
 From the CLI, use the same development flow:
 
@@ -90,9 +117,10 @@ happier agents install codex --machine <machine-id>
 `--dry-run` previews the local plan without starting an install job. Real installs
 and updates run through Actions on the selected machine; without `--machine`,
 the CLI selects this Account's local machine. Its daemon must be running.
-CLI requests ask for approval according to your Actions settings. Vendor install or update recipes additionally require
-`--yes`, `--allow-vendor-recipe`, or confirmation in an interactive terminal.
-Those flags provide recipe consent; they do not waive Action approval.
+In 0.3 development, approving installation also approves running the vendor installer
+when required. CLI requests follow your Actions approval settings, just like the UI
+install button. `--yes` and `--allow-vendor-recipe` remain available for explicit
+recipe consent; they do not waive Action approval.
 Use `--force` with `agents install` when you intend to reinstall an existing CLI.
 Ctrl+C requests cancellation and waits for the daemon's final outcome.
 
@@ -134,12 +162,15 @@ it can consume when one is supported.
 
 ## Review agents
 
-These two are review CLIs rather than general coding agents: they offer no model
-choice and cannot resume a session, so they run a review and report.
+These run review workloads rather than general coding Sessions. Model choices,
+supported scopes and continuation differ; check the individual guide. clawpatch
+and roborev are optional plugins in unreleased 0.3 development.
 
 <Cards>
   <Card title="CodeRabbit" href="/agents/coderabbit" />
   <Card title="DeepSec" href="/agents/deepsec" />
+  <Card title="clawpatch" href="/agents/clawpatch" />
+  <Card title="roborev" href="/agents/roborev" />
 </Cards>
 
 ## Anything else that speaks ACP

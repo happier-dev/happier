@@ -1,4 +1,5 @@
 import { buildAgentRequestNotificationContent } from '@happier-dev/protocol/activity/agentRequestNotificationContent';
+import { resolveRequestToolLabel } from '@/agent/permissions/requestToolLabel';
 import { buildReadyNotificationContent } from '@happier-dev/protocol/push/readyNotificationContent';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -8,6 +9,8 @@ import { MachineGuardActivityNotificationV1Schema } from '@happier-dev/protocol/
 import { MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveMachineVitalsNextStepsV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation/formatBytes';
+import { ServiceHealthNoticeNotificationV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 
@@ -64,10 +67,8 @@ function resolveDisplayText(value: string | null | undefined): string | null {
   return normalized ? normalized : null;
 }
 
-function resolveConnectedServiceDisplayName(serviceId: string, explicit?: string | null): string {
-  const normalizedExplicit = resolveDisplayText(explicit);
-  if (normalizedExplicit) return normalizedExplicit;
-  return resolveDisplayText(serviceId) ?? 'Provider';
+function resolveConnectedServiceDisplayName(explicit?: string | null): string {
+  return resolveDisplayText(explicit) ?? 'Provider';
 }
 
 function buildSwitchReasonSentence(reason: string, serviceDisplayName: string): string {
@@ -96,6 +97,17 @@ function formatGuardIdle(ms: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
+function stripPluginNotificationActionOperands(
+  data: Record<string, unknown>,
+  allowActionOperands: boolean,
+): Record<string, unknown> {
+  if (allowActionOperands) return { ...data };
+  const raw = data.pluginNotification;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...data };
+  const { buttonInputs: _omitted, ...safePluginNotification } = raw as Record<string, unknown>;
+  return { ...data, pluginNotification: safePluginNotification };
+}
+
 export function buildActivityNotificationContent(
   event: ActivityNotificationEvent,
   options: Readonly<{
@@ -109,21 +121,38 @@ export function buildActivityNotificationContent(
   title: string;
   body: string;
   data: Record<string, unknown>;
+  html?: string;
+  attachments?: readonly NotificationAttachment[];
   toolDetails?: string | null;
 }> {
   const sessionTitle = options.previewBehavior === 'status_only' || !('sessionTitle' in event)
     ? null
     : event.sessionTitle;
   const includePreview = options.previewBehavior === undefined || options.previewBehavior === 'include_preview';
+  const allowRequestDetails = includePreview && options.requestIncludeMessageText !== false;
+  if (event.topic === 'service_health') {
+    const notice = ServiceHealthNoticeNotificationV1Schema.parse(event);
+    return { title: includePreview ? redactNotificationText(notice.title) : 'Happier',
+      body: allowRequestDetails ? redactNotificationText(notice.body ?? '') : '',
+      data: stripPluginNotificationActionOperands(notice.data, allowRequestDetails) };
+  }
+  if (event.topic === 'plugin_notification') return {
+    title: includePreview ? redactNotificationText(event.title) : 'Happier',
+    body: allowRequestDetails ? redactNotificationText(event.body ?? '') : '',
+    data: stripPluginNotificationActionOperands(event.data, allowRequestDetails),
+  };
   if (event.topic === 'follow_update') {
     if ('original' in event.follow) {
       const original = event.follow.original;
       if ('kind' in original) return { title: event.follow.event.kind === 'person_wrote'
         ? 'A person wrote in the discussion' : 'Discussion has a new message', body: '', data: { followOriginal: original,
           discussionId: original.discussion.discussionId, discussionMessageId: original.messageId } };
-      return { title: event.follow.event.kind === 'finished' ? 'Run finished' : 'Run failed or stopped', body: '',
+      return { title: event.follow.event.kind === 'update_posted' ? 'Run output ready'
+        : event.follow.event.kind === 'needs_you' ? 'Run needs you'
+        : event.follow.event.kind === 'finished' ? 'Run finished' : 'Run failed or stopped', body: '',
         data: { followOriginal: original, ...(original.source.kind === 'workflow_run' ? { runId: original.source.runId }
-          : { sessionId: original.source.sessionId, executionRunId: original.source.runId }) } };
+          : { ...('sessionId' in original.source ? { sessionId: original.source.sessionId } : { machineId: original.source.machineId }),
+            executionRunId: original.source.runId }) } };
     }
     const descriptions = { finished: 'Session finished', failed_or_stopped: 'Session failed or stopped',
       stalled: 'Session stalled', update_posted: 'Session posted an update', person_wrote: 'A person wrote in the session',
@@ -223,8 +252,10 @@ export function buildActivityNotificationContent(
   }
   if (event.topic === 'notify_me') {
     return {
-      title: options.previewBehavior === 'status_only' ? 'You have a new notification' : event.title ?? 'Workflow update',
-      body: includePreview ? event.message : '',
+      title: options.previewBehavior === 'status_only' ? 'You have a new notification' : redactNotificationText(event.title ?? 'Workflow update'),
+      body: includePreview ? redactNotificationText(event.message) : '',
+      ...(includePreview && event.html !== undefined ? { html: event.html } : {}),
+      ...(includePreview && event.attachments !== undefined ? { attachments: event.attachments } : {}),
       data: {
         topic: event.topic,
         ...(event.open?.kind === 'session' ? { sessionId: event.open.sessionId } : {}),
@@ -235,18 +266,18 @@ export function buildActivityNotificationContent(
   if (event.topic === 'workflow_run_update') {
     const workflowEvent = WorkflowRunUpdateNotificationV1Schema.parse(event);
     const presentation = workflowEvent.updateKind === 'completed'
-      ? { title: 'Workflow completed', body: 'A workflow Run completed.' }
+      ? { title: 'Workflow completed', body: 'Open it to see the result.' }
       : workflowEvent.updateKind === 'completed_with_failures'
-        ? { title: 'Workflow completed with failures', body: 'A workflow Run completed with failures.' }
+        ? { title: 'Workflow completed with failures', body: 'Open it to see what failed.' }
         : workflowEvent.updateKind === 'review_required'
           ? { title: 'A workflow needs you', body: "Open it to see what's waiting for you." }
         : workflowEvent.updateKind === 'failed'
-          ? { title: 'Workflow failed', body: 'A workflow Run failed.' }
+          ? { title: 'Workflow failed', body: 'Open it to see what went wrong.' }
           : workflowEvent.updateKind === 'paused'
-            ? { title: 'Workflow paused', body: 'A workflow Run paused at its saved boundary.' }
+            ? { title: 'Workflow paused', body: 'A workflow paused.' }
             : workflowEvent.updateKind === 'interrupted'
-              ? { title: 'Workflow needs attention', body: 'A workflow Run was interrupted and needs attention.' }
-              : { title: 'Workflow outcome uncertain', body: 'A workflow Run needs attention because its outcome is uncertain.' };
+              ? { title: 'A workflow was interrupted', body: 'Open it to choose how to continue.' }
+              : { title: 'A workflow needs attention', body: 'Its outcome could not be confirmed.' };
     return {
       ...presentation,
       data: {
@@ -270,8 +301,8 @@ export function buildActivityNotificationContent(
       messageText: event.assistantPreviewText,
     });
     return {
-      title: content.title,
-      body: content.body,
+      title: redactNotificationText(content.title),
+      body: redactNotificationText(content.body),
       data: {
         sessionId: event.sessionId,
         ...(event.committedLocalId ? { activityEventLocalId: event.committedLocalId } : {}),
@@ -297,13 +328,9 @@ export function buildActivityNotificationContent(
         },
       };
     }
-    const serviceDisplayName = resolveConnectedServiceDisplayName(event.serviceId, event.serviceDisplayName);
-    const fromProfile = typeof event.fromProfileLabel === 'string' && event.fromProfileLabel.trim()
-      ? event.fromProfileLabel.trim()
-      : event.fromProfileId;
-    const toProfile = typeof event.toProfileLabel === 'string' && event.toProfileLabel.trim()
-      ? event.toProfileLabel.trim()
-      : event.toProfileId;
+    const serviceDisplayName = resolveConnectedServiceDisplayName(event.serviceDisplayName);
+    const fromProfile = resolveDisplayText(event.fromProfileLabel);
+    const toProfile = resolveDisplayText(event.toProfileLabel);
     const accountClause = fromProfile && toProfile
       ? ` from ${fromProfile} to ${toProfile}`
       : toProfile
@@ -366,12 +393,10 @@ export function buildActivityNotificationContent(
         },
       };
     }
-    const serviceDisplayName = resolveConnectedServiceDisplayName(event.serviceId, event.serviceDisplayName);
-    const resetAccount = redactNotificationText(event.profileId ?? 'selected account');
-    const resetPool = redactNotificationText(event.groupId ?? 'account pool');
+    const serviceDisplayName = resolveConnectedServiceDisplayName(event.serviceDisplayName);
     return {
       title: automaticReset ? `${serviceDisplayName} reset credit used` : sessionTitle ?? (event.topic === 'connected_service_quota_recovered' ? `${serviceDisplayName} quota recovered` : `${serviceDisplayName} quota blocked`),
-      body: automaticReset ? `Happier automatically used a reset credit for ${resetAccount} in pool ${resetPool}.` : event.topic === 'connected_service_quota_recovered'
+      body: automaticReset ? 'Happier automatically used a reset credit for the selected account in the account pool.' : event.topic === 'connected_service_quota_recovered'
         ? `Quota is available again for ${serviceDisplayName}.`
         : `Waiting for quota availability for ${serviceDisplayName}.`,
       data: {
@@ -408,17 +433,16 @@ export function buildActivityNotificationContent(
         },
       };
     }
-    const serviceDisplayName = resolveConnectedServiceDisplayName(event.serviceId, event.serviceDisplayName);
-    const profileLabel = typeof event.profileLabel === 'string' && event.profileLabel.trim()
-      ? event.profileLabel.trim()
-      : event.profileId;
+    const serviceDisplayName = resolveConnectedServiceDisplayName(event.serviceDisplayName);
+    const profileLabel = resolveDisplayText(event.profileLabel);
+    const accountLabel = profileLabel ? `account ${profileLabel}` : 'account';
     const safeReason = sanitizeProviderDiagnostic(event.providerErrorCode)
       ?? sanitizeProviderDiagnostic(event.reason);
     const safeAction = sanitizeNotificationAction(event.action);
     const reasonClause = safeReason ? ` Provider code: ${safeReason}.` : '';
     const body = event.status === 'reconnect_required'
-      ? `${serviceDisplayName} account ${profileLabel} needs to be reconnected before Happier can use it again.${reasonClause}`
-      : `${serviceDisplayName} account ${profileLabel} could not be refreshed. Happier will retry automatically.${reasonClause}`;
+      ? `${serviceDisplayName} ${accountLabel} needs to be reconnected before Happier can use it again.${reasonClause}`
+      : `${serviceDisplayName} ${accountLabel} could not be refreshed. Happier will retry automatically.${reasonClause}`;
     return {
       title: sessionTitle ?? (event.status === 'reconnect_required' ? `${serviceDisplayName} account needs reconnect` : `${serviceDisplayName} account refresh failed`),
       body,
@@ -449,14 +473,15 @@ export function buildActivityNotificationContent(
       turnId: event.turnId,
       toolName: event.toolName,
       toolInput: event.toolInput,
+      toolLabel: resolveRequestToolLabel(event.toolName, event.toolInput),
       includeMessageText: includePreview && options.requestIncludeMessageText !== false,
       toolDetails: event.toolDetails,
     });
     return {
-      title: built.title,
-      body: built.body,
+      title: redactNotificationText(built.title),
+      body: redactNotificationText(built.body),
       data: built.data,
-      toolDetails: built.toolDetails,
+      toolDetails: typeof built.toolDetails === 'string' ? redactNotificationText(built.toolDetails) : built.toolDetails,
     };
   }
 

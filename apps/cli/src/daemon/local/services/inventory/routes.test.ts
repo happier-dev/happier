@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import { createLocalServiceInventoryRegistry } from './registry';
 import { createLocalServiceInventoryRoutes } from './routes';
@@ -32,6 +39,82 @@ function snapshotAt(generatedAt: number, entryId = 'entry-1') {
 describe('createLocalServiceInventoryRoutes', () => {
     afterEach(() => {
         vi.useRealTimers();
+    });
+
+    it('reads the launcher projection once per wake and retains changes arriving during the read', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        registry.replaceSnapshot(snapshotAt(1_000));
+        const routes = createLocalServiceInventoryRoutes({ registry });
+        const abort = new AbortController();
+        let reads = 0;
+        let worktreePorts: LocalServiceLauncherSnapshotV1['worktreePorts'];
+        let changeDuringRead = false;
+        const targets: LocalServiceLauncherSnapshotV1['targets'] = [{
+            id: 'dev', machineId: 'machine-a', source: 'managed_service', title: 'Dev',
+            subtitle: ' /project ', confidence: 'high', state: 'available', serviceState: 'running', actions: ['manage'],
+            terminalView: { kind: 'terminal_view', machineId: 'machine-a', cwd: '/project',
+                terminalId: 'dev', terminalKey: 'dev', sessionId: undefined },
+        }];
+        const readSnapshot = async () => {
+            reads++;
+            const snapshot = { v: 1 as const, machineId: 'machine-a', updatedAt: reads, targets, ...(worktreePorts ? { worktreePorts } : {}) };
+            if (changeDuringRead) {
+                changeDuringRead = false;
+                worktreePorts = { rootPath: '/workspace', result: { kind: 'ready', assignment: { ports: [5173], listenerPorts: {} } } };
+                registry.replaceSnapshot(snapshotAt(3_000));
+            }
+            return snapshot;
+        };
+        const held = LocalServiceLauncherSnapshotV1Schema.parse(JSON.parse(JSON.stringify({
+            v: 1, machineId: 'machine-a', updatedAt: 0, targets,
+        })));
+        const pending = routes.watchLauncherSnapshot({ targets: held.targets, readSnapshot, signal: abort.signal });
+        try {
+            await vi.waitFor(() => expect(routes.watcherCount()).toBe(1));
+            expect(reads).toBe(1);
+            registry.replaceSnapshot(snapshotAt(2_000));
+            await vi.waitFor(() => expect(reads).toBeGreaterThan(1));
+            expect(reads).toBe(2);
+            expect(routes.watcherCount()).toBe(1);
+            changeDuringRead = true;
+            registry.replaceSnapshot(snapshotAt(2_500));
+            expect(await pending).toMatchObject({ changed: true, snapshot: { worktreePorts: { result: { assignment: { ports: [5173] } } } } });
+            expect(reads).toBe(4);
+        } finally { abort.abort(); await pending; }
+        expect(routes.watcherCount()).toBe(0);
+    });
+
+    it('retains an assignment change during the first asynchronous root subscription', async () => {
+        const rootPath = await mkdtemp(join(tmpdir(), 'launcher-assignment-'));
+        const owner = createWorktreePortsOwner({ statePath: join(rootPath, 'ports.json') });
+        const assigned = await owner.assign({ rootPath, slots: 1 });
+        expect(assigned.kind).toBe('ready');
+        const registry = createLocalServiceInventoryRegistry();
+        const routes = createLocalServiceInventoryRoutes({ registry, worktreePorts: owner });
+        const abort = new AbortController();
+        let reads = 0;
+        let releaseDuringRealpath = false;
+        // Root resolution is the filesystem boundary; assignment and watch owners stay real.
+        const pending = runWithWorkspaceSource({ ...localWorkspaceSource, realpath: async path => {
+            if (releaseDuringRealpath) {
+                releaseDuringRealpath = false;
+                await owner.release({ rootPath });
+            }
+            return localWorkspaceSource.realpath(path);
+        } }, () => routes.watchLauncherSnapshot({ targets: [], worktreePorts: { rootPath, result: assigned },
+            signal: abort.signal, readSnapshot: async () => {
+                const result = await owner.read({ rootPath });
+                reads++;
+                if (reads === 1) releaseDuringRealpath = true;
+                return { v: 1, machineId: 'machine-a', updatedAt: reads, targets: [], worktreePorts: { rootPath, result } };
+            } }));
+        let settled: Awaited<typeof pending> | undefined;
+        void pending.then(result => { settled = result; });
+        try {
+            await vi.waitFor(() => expect(settled).toMatchObject({ changed: true,
+                snapshot: { worktreePorts: { result: { kind: 'ready', assignment: { ports: [] } } } } }));
+            expect(reads).toBe(2);
+        } finally { abort.abort(); await pending; await rm(rootPath, { recursive: true, force: true }); }
     });
 
     it('reads snapshots and applies label patches through the inventory registry', async () => {
@@ -85,7 +168,7 @@ describe('createLocalServiceInventoryRoutes', () => {
     it('parks on the registry event producer and answers when the inventory changes', async () => {
         const registry = createLocalServiceInventoryRegistry();
         registry.replaceSnapshot(snapshotAt(1_000));
-        const routes = createLocalServiceInventoryRoutes({ registry, watchWindowMs: 25_000 });
+        const routes = createLocalServiceInventoryRoutes({ registry });
 
         const pending = routes.watchSnapshot({ sinceGeneratedAt: 1_000 });
         await Promise.resolve();
@@ -100,26 +183,39 @@ describe('createLocalServiceInventoryRoutes', () => {
         expect(routes.watcherCount()).toBe(0);
     });
 
-    it('holds the watch open for its whole window when nothing changes', async () => {
+    it('does not re-arm during an idle minute and reconnects from the retained cursor', async () => {
         vi.useFakeTimers();
         const registry = createLocalServiceInventoryRegistry();
         registry.replaceSnapshot(snapshotAt(1_000));
-        const routes = createLocalServiceInventoryRoutes({ registry, watchWindowMs: 25_000 });
-
-        const pending = routes.watchSnapshot({ sinceGeneratedAt: 1_000 });
-        let settled = false;
-        void pending.then(() => {
-            settled = true;
-        });
-
-        // This is the contract the client relies on to re-arm without a timer or a backoff: an
-        // answer means the window elapsed, so re-arming per answer cannot become a busy loop.
-        await vi.advanceTimersByTimeAsync(24_000);
-        expect(settled).toBe(false);
-
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(await pending).toEqual({ changed: false });
+        const routes = createLocalServiceInventoryRoutes({ registry });
+        const disconnected = new AbortController();
+        let dispatches = 0;
+        let idleAnswerBytes = 0;
+        const pending = (async () => {
+            while (!disconnected.signal.aborted) {
+                dispatches++;
+                const result = await routes.watchSnapshot({ sinceGeneratedAt: 1_000, signal: disconnected.signal });
+                if (!disconnected.signal.aborted) idleAnswerBytes += Buffer.byteLength(JSON.stringify(result));
+                else expect(result).toEqual({ changed: false });
+            }
+        })();
+        try {
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect({ reArms: dispatches - 1, idleAnswerBytes }).toEqual({ reArms: 0, idleAnswerBytes: 0 });
+            expect(routes.watcherCount()).toBe(1);
+        } finally { disconnected.abort(); await pending; }
         expect(routes.watcherCount()).toBe(0);
+        // The old request is cancelled by transport disconnect. A replacement
+        // request catches changes made while disconnected without a timer.
+        registry.replaceSnapshot(snapshotAt(2_000, 'entry-reconnected'));
+        expect(await routes.watchSnapshot({ sinceGeneratedAt: 1_000 })).toEqual({ changed: true, snapshot: registry.getSnapshot() });
+        const reconnected = new AbortController();
+        const held = registry.getSnapshot();
+        const next = routes.watchSnapshot({ sinceGeneratedAt: 2_000, signal: reconnected.signal });
+        registry.replaceSnapshot(snapshotAt(3_000, 'entry-live'));
+        // The caller holds the 2_000 snapshot, so the answer names it as the delta base.
+        expect(await next).toEqual({ changed: true, snapshot: registry.getSnapshot(), base: held });
+        expect(vi.getTimerCount()).toBe(0);
     });
 
     it('does not miss a snapshot produced while demand starts before subscription', async () => {
@@ -133,17 +229,18 @@ describe('createLocalServiceInventoryRoutes', () => {
             },
         });
 
+        const held = registry.getSnapshot();
         const pending = routes.watchSnapshot({ sinceGeneratedAt: 1_000 });
         await vi.advanceTimersByTimeAsync(25_000);
 
-        expect(await pending).toEqual({ changed: true, snapshot: registry.getSnapshot() });
+        expect(await pending).toEqual({ changed: true, snapshot: registry.getSnapshot(), base: held });
         expect(routes.watcherCount()).toBe(0);
     });
 
     it('releases its watcher slot when the caller aborts', async () => {
         const registry = createLocalServiceInventoryRegistry();
         registry.replaceSnapshot(snapshotAt(1_000));
-        const routes = createLocalServiceInventoryRoutes({ registry, watchWindowMs: 25_000 });
+        const routes = createLocalServiceInventoryRoutes({ registry });
         const controller = new AbortController();
 
         const pending = routes.watchSnapshot({ sinceGeneratedAt: 1_000, signal: controller.signal });

@@ -1,24 +1,25 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import type { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { PopoverAnchor } from '@/components/ui/popover';
-import { resolveWorkspaceOpenModeFromPointer, useWorkspaceOpenActions } from './useWorkspaceOpenActions';
+import { resolveWorkspaceOpenModeFromPointer, useWorkspaceOpenActions, type WorkspaceOpenActionsOptions } from './useWorkspaceOpenActions';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { isSecondaryEntityRowControl, useEntityDragDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
-import { useOptionalWorkspaceNavigation } from './WorkspaceNavigationContext';
+import { useWorkspaceRouterFacts } from './WorkspaceNavigationContext';
 import { readDestinationInstanceTitle, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import type { EntityDragItemV1 } from '@happier-dev/protocol/plugins/ui';
 import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { t } from '@/text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { useUnistyles } from 'react-native-unistyles';
 
 type WorkspaceDestinationRowProps = Readonly<{
     href: string | null;
     /** Handoff, not a copy: release this source only once the destination has opened. */
     onOpened?: () => void;
+    openOptions?: WorkspaceOpenActionsOptions;
     /** Document tabs handle middle click through their own close callback. Other rows open a tab. */
     middleClickBehavior?: 'open' | 'passthrough';
     /** Host-built qualified identity for destinations that also supply context. */
@@ -26,8 +27,11 @@ type WorkspaceDestinationRowProps = Readonly<{
     entityTitle?: string;
     children: React.ReactNode | ((actions: ReturnType<typeof useWorkspaceOpenActions> & Readonly<{ openMenu(): void }>) => React.ReactNode);
     style?: StyleProp<ViewStyle>;
+    dataSet?: ReturnType<typeof themeSurfaceDataSet>;
     /** Rows with an existing menu already include useWorkspaceOpenActions.items there. */
     existingMenu?: boolean;
+    /** Opens the row's own menu, which consumes the shared open items. */
+    onOpenExistingMenu?: () => void;
     /**
      * `false` when the row already is a drag source of its own (a Session row carries itself through
      * the Session list's drag), so one row never offers two competing drags. Click, modifier-click
@@ -38,14 +42,13 @@ type WorkspaceDestinationRowProps = Readonly<{
 
 /** Destination gestures share one owner, without replacing the row's normal activation or anatomy. */
 export function WorkspaceDestinationRow(props: WorkspaceDestinationRowProps) {
-    if (!props.href && !props.entityItem && typeof props.children !== 'function') return props.style ? <View style={props.style}>{props.children}</View> : <>{props.children}</>;
+    if (!props.href && !props.entityItem && !props.openOptions?.windowTarget && typeof props.children !== 'function') return props.style || props.dataSet ? <View style={props.style} {...{ dataSet: props.dataSet }}>{props.children}</View> : <>{props.children}</>;
     return <WorkspaceDestinationRowDestination {...props} />;
 }
 
 function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps) {
-    const { theme } = useUnistyles();
-    const actions = useWorkspaceOpenActions(props.href, props.onOpened);
-    const workspace = useOptionalWorkspaceNavigation();
+    const actions = useWorkspaceOpenActions(props.href, props.onOpened, props.openOptions);
+    const workspace = useWorkspaceRouterFacts();
     const scope = useActiveServerAccountScope();
     const runtime = useEntityDragDropRuntime();
     const mention = useEntityComposerMention();
@@ -74,7 +77,8 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
     const currentDescribe = React.useRef(describe);
     currentDescribe.current = describe;
     const openMenu = React.useCallback(() => {
-        if (latest.current.props.existingMenu || (!latest.current.actions.items.length && !currentGetItem.current())) return;
+        if (latest.current.props.existingMenu) { latest.current.props.onOpenExistingMenu?.(); return; }
+        if (!latest.current.actions.items.length && !currentGetItem.current()) return;
         setAnchor({ kind: 'view', ref: anchorRef });
     }, []);
     const dragSource = props.dragSource !== false;
@@ -116,28 +120,42 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
             }
         };
         const context = (event: MouseEvent) => {
-            if (latest.current.props.existingMenu || (!latest.current.actions.items.length && !currentGetItem.current()) || secondaryControl(event)) return;
+            const existingMenu = latest.current.props.existingMenu;
+            if (event.defaultPrevented || (existingMenu ? !latest.current.props.onOpenExistingMenu
+                : !latest.current.actions.items.length && !currentGetItem.current()) || secondaryControl(event)) return;
             event.preventDefault();
             event.stopPropagation();
-            setAnchor({ kind: 'rect', rect: { left: event.clientX, top: event.clientY, height: 1 }, coordinateSpace: 'window' });
+            if (existingMenu) latest.current.props.onOpenExistingMenu?.();
+            else setAnchor({ kind: 'rect', rect: { left: event.clientX, top: event.clientY, height: 1 }, coordinateSpace: 'window' });
+        };
+        const keydown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || secondaryControl(event)
+                || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))
+                || (latest.current.props.existingMenu ? !latest.current.props.onOpenExistingMenu
+                    : !latest.current.actions.items.length && !currentGetItem.current())) return;
+            event.preventDefault();
+            event.stopPropagation();
+            openMenu();
         };
         element.addEventListener('click', pointer, true);
         element.addEventListener('auxclick', pointer, true);
         element.addEventListener('contextmenu', context);
+        element.addEventListener('keydown', keydown);
         detach.current = () => {
             element.removeEventListener('click', pointer, true);
             element.removeEventListener('auxclick', pointer, true);
             element.removeEventListener('contextmenu', context);
+            element.removeEventListener('keydown', keydown);
         };
-    }, [sourceRef]);
-    return <View ref={attach} style={props.style}>
+    }, [openMenu, sourceRef]);
+    return <View ref={attach} style={props.style} {...{ dataSet: props.dataSet }}>
         {typeof props.children === 'function' ? props.children({ ...actions, openMenu }) : props.children}
         {!props.existingMenu && anchor !== null ? <DropdownMenu
             open={anchor !== null}
             onOpenChange={(open) => { if (!open) setAnchor(null); }}
             popoverAnchor={anchor ?? undefined}
             items={[...actions.items, ...(getItem() ? [{ id: 'entity.mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'),
-                icon: <Icon name="at" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }] : [])]}
+                icon: <Icon name="at" size={ICON_SIZE.sm} /> }] : [])]}
             onSelect={(id) => {
                 if (id === 'entity.mentionInComposer') {
                     const item = currentGetItem.current();

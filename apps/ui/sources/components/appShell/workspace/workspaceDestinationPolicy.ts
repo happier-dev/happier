@@ -1,5 +1,5 @@
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
-import { hrefForDestinationRef } from '../destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, readWorkspacePluginAppPageAddress } from '../destinations/compactAppDestinationCatalog';
 import { matchWorkspaceDestinationRoute, workspaceMachinePageRouteKey } from './workspaceRoutes';
 import { pruneWorkspaceTabPairs, type SharedWorkspaceTabs } from './workspaceSyncedTabs';
 import { createWorkspaceEmptyTab, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
@@ -11,12 +11,12 @@ export function workspaceSingletonDestinationIds(catalog: readonly CompactAppDes
 }
 
 /** New workflow documents are independent editors, even though their route belongs to the hub. */
-function isWorkflowDraftDestination(target: DestinationRef): boolean {
+export function isWorkflowDraftDestination(target: DestinationRef): boolean {
     return target.kind === 'workflows' && target.params.workspacePathname === '/workflows/new';
 }
 
 export function isWorkspaceSingletonDestination(catalog: readonly CompactAppDestination[], target: DestinationRef): boolean {
-    return !isWorkflowDraftDestination(target) && workspaceSingletonDestinationIds(catalog).includes(target.kind);
+    return destinationAdmissionKey(target, new Set(workspaceSingletonDestinationIds(catalog))) !== null;
 }
 
 /** Keep the door in the URL, while the catalog's Machine policy owns its resource identity. */
@@ -50,16 +50,6 @@ export function workspaceDestinationNavigationIdentity(target: DestinationRef, c
         policy.scopeParams.map(key => [key, target.params[key] ?? null])]);
 }
 
-/** Preserve the Machine page while Settings supplies the path to its other door. */
-export function shouldRetainWorkspaceDestinationPreview(source: DestinationRef, target: DestinationRef, catalog: readonly CompactAppDestination[], scope?: ServerAccountScope | null): boolean {
-    if (target.kind !== 'settings') return false;
-    const sourceHref = hrefForDestinationRef(catalog, source);
-    const sourceRoute = sourceHref ? matchWorkspaceDestinationRoute(sourceHref) : null;
-    return Boolean(sourceRoute?.params.id && workspaceMachinePageRouteKey(sourceRoute.routeKey)
-        && workspaceDestinationNavigationIdentity(source, catalog, scope)
-            !== workspaceDestinationNavigationIdentity(target, catalog, scope));
-}
-
 /** Identity of an admitted merge, also used to validate retained and pending sync aliases. */
 export function workspaceDestinationAdmissionIdentity(target: DestinationRef, catalog: readonly CompactAppDestination[] = []): string {
     const navigationIdentity = workspaceDestinationNavigationIdentity(target, catalog);
@@ -70,38 +60,33 @@ export function workspaceDestinationAdmissionIdentity(target: DestinationRef, ca
 
 function destinationAdmissionKey(target: DestinationRef, singletonKinds: ReadonlySet<string>): string | null {
     if (isWorkflowDraftDestination(target)) return null;
-    if (singletonKinds.has(target.kind)) return workspaceDestinationAdmissionIdentity(target);
-    // Workflow definitions and runs are separate destinations; only identical
-    // references contract, retaining Home/Account and other route qualifiers.
-    if ((target.kind === 'workflow' && target.params.id) || (target.kind === 'workflowRun' && target.params.runId)) {
-        return workspaceDestinationAdmissionIdentity(target);
-    }
+    // An app page's subpaths share one mount even before its declaration arrives.
+    if (readWorkspacePluginAppPageAddress(target) || singletonKinds.has(target.kind)) return workspaceDestinationAdmissionIdentity(target);
     return null;
 }
 
-/** Navigation admission and portable CAS rebase share one catalog-owned singleton policy. */
+/** Navigation admission and portable CAS rebase share one singleton policy. */
 export function normalizeWorkspaceSingletonTabs(record: SharedWorkspaceTabs, catalog: readonly CompactAppDestination[]): SharedWorkspaceTabs {
     const firstByDestination = new Map<string, string>();
     const singletonKinds = new Set(workspaceSingletonDestinationIds(catalog));
     const retiredIds = new Map<string, string>();
-    const tabsById = { ...record.tabsById };
+    let tabsById: Record<string, SharedWorkspaceTabs['tabsById'][string]> | null = null;
     const order: string[] = [];
-    let changed = false;
     for (const id of record.order) {
         const tab = record.tabsById[id];
         const key = destinationAdmissionKey(tab.target, singletonKinds);
         const first = key === null ? undefined : firstByDestination.get(key);
         if (first) {
+            tabsById ??= { ...record.tabsById };
             tabsById[first] = { ...tab, id: first };
             delete tabsById[id];
             retiredIds.set(id, first);
-            changed = true;
         } else {
             if (key !== null) firstByDestination.set(key, id);
             order.push(id);
         }
     }
-    if (!changed) return record;
+    if (!tabsById) return record;
     const pairs = pruneWorkspaceTabPairs(record.pairs.map(pair => pair.map(id => retiredIds.get(id) ?? id)), tabsById);
     return { ...record, tabsById, order, pairs };
 }

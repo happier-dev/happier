@@ -1,3 +1,4 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -7,12 +8,11 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import * as persistence from '@/persistence';
 import { createCliActionDeps } from './createCliActionDeps';
 
 const boundary = vi.hoisted(() => ({
   dispatch: null as ((method: string, request: unknown, signal?: AbortSignal) => Promise<unknown>) | null,
-  entered: false,
+  onEnter: null as (() => void) | null,
 }));
 // Replace only socket I/O. Real RPC budgets, capability handlers, initial
 // controls readiness, Action dependencies and trigger admission remain wired.
@@ -23,7 +23,7 @@ vi.mock('@/api/session/sockets', () => ({
       if (event !== SOCKET_RPC_EVENTS.CALL || !raw || typeof raw !== 'object' || !('method' in raw)
         || typeof raw.method !== 'string' || !('params' in raw) || !boundary.dispatch) throw new Error('Unexpected RPC boundary');
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-      boundary.entered = true;
+      boundary.onEnter?.();
       return { ok: true, result: await boundary.dispatch(raw.method.slice(raw.method.indexOf(':') + 1), raw.params, options.signal) };
     } });
     return { socket, transport: { connect: async () => {}, destroy: async () => {},
@@ -46,8 +46,33 @@ describe('Keep going capability discovery during native controls installation', 
     await client?.close();
     client = null;
     boundary.dispatch = null;
-    boundary.entered = false;
+    boundary.onEnter = null;
     vi.restoreAllMocks();
+  });
+
+  it.each(['disabled', 'unavailable'] as const)('keeps native Goal cleanup within the Workflow owner when its service is %s', async state => {
+    // Server feature observation and HTTP are genuine transport boundaries.
+    // A disabled service retains its triggers; it must not prevent native Goals.
+    const reads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      reads.push(String(url));
+      throw new Error('Unavailable Workflow service must not receive trigger reads');
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      reads.push(String(config.url));
+      throw new Error('Unavailable Workflow service must not receive trigger writes');
+    });
+    const deps = createCliActionDeps({ token: 'tok', credentials: { token: 'tok', encryption: null },
+      sessionId: 'c123456789012345678901234', mode: 'plain', ctx: null,
+      resolveServerFeaturesSnapshot: () => state === 'disabled'
+        ? { status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
+          features: { automations: { enabled: true }, workflows: { enabled: false } }, capabilities: {},
+        }) }
+        : { status: 'error', reason: 'network' },
+    });
+    if (state === 'disabled') await expect(deps.prepareNativeGoalOwner()).resolves.toBeUndefined();
+    else await expect(deps.prepareNativeGoalOwner()).rejects.toMatchObject({ code: 'storage_unavailable' });
+    expect(reads).toEqual([]);
   });
 
   it.each(['native', 'unsupported', 'abort'] as const)('retains caller lifetime until %s installation', async scenario => {
@@ -57,7 +82,7 @@ describe('Keep going capability discovery during native controls installation', 
     boundary.dispatch = (method, request, signal) => session.rpcHandlerManager.invokeLocal(method, request, { signal });
     const rawSession = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
       machineId: 'goal-machine', metadata: JSON.stringify({ machineId: 'goal-machine', path: '/repo' }) });
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId: 'goal-machine' });
+    await updateMachineRegistration(() => ({ machineId: 'goal-machine' }));
     const writes: string[] = [];
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
@@ -86,12 +111,13 @@ describe('Keep going capability discovery during native controls installation', 
     });
     const controller = new AbortController();
     let settled = false;
-    const outcome = deps.workflowAction!({ actionId: 'session.trigger.add', input: { sessionId, target: { kind: 'workflow', ref: 'builtin:keep-going' },
+    const entered = new Promise<void>(resolve => { boundary.onEnter = resolve; });
+    const outcome = deps.workflowAction!({ actionId: 'workflow.trigger.add', input: { lifetimeSession: { sessionId }, target: { kind: 'workflow', ref: 'builtin:keep-going' },
       trigger: { kind: 'schedule', enabled: true,
         schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } } },
       context: { surface: 'cli', authority: 'present_user', signal: controller.signal } }).catch((error: unknown) => error)
       .then(value => { settled = true; return value; });
-    await vi.waitFor(() => expect(boundary.entered).toBe(true));
+    await Promise.race([entered, outcome.then(() => { throw new Error('Trigger admission settled before capability discovery'); })]);
     // Advance the real transport's omitted-option 20 s deadline; no wall-clock
     // sleep or test-owned replacement timeout is involved.
     await vi.advanceTimersByTimeAsync(20_001);

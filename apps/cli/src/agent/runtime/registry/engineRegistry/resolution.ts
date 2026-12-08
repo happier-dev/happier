@@ -100,6 +100,14 @@ function resolveRegisteredAgentAuxiliarySurfaces(
         : surfaces;
 }
 
+/**
+ * Loads the runtime core the first resolution imports (below), so a New Session intent can pay for it
+ * in the person's think time instead of on the first spawn. Same module instance either way.
+ */
+export async function preloadEngineRuntimeCore(): Promise<void> {
+    await import('./runtimeCore');
+}
+
 export async function resolveEngineAdapterResolutionFromRegistry(params: Readonly<{
     backendId: string;
     agentTarget?: ResolveEngineRegistryParams['agentTarget'];
@@ -162,6 +170,8 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         ? {
             startupRuntimeDescriptorV1: runnerRuntimeSource.startupRuntimeDescriptorV1,
             nativeAgentTerminalHostOwner: runnerRuntimeSource.startupTerminalHostOwner,
+            nativeAgentScmCommandRunner: runnerRuntimeSource.scmCommandRunner,
+            nativeAgentScmCheckpointPhaseRunner: runnerRuntimeSource.scmCheckpointPhaseRunner,
             nativeAgentRuntimeVoiceAuthority:
                 runnerRuntimeSource.agentSessionRealtimeVoiceAuthority,
             createNativeAgentRuntime:
@@ -325,9 +335,11 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         ...runnerRuntimeCoreParams,
         ...(startupRuntimeDescriptorV1 ? { startupRuntimeDescriptorV1 } : {}),
         ...(configuredLaunch ? {
+            startupRuntimeDescriptorV1: configuredLaunch.runtimeDescriptorV1,
             nativeAgentSessionCapabilities: configuredLaunch.sessionCapabilities,
             nativeAgentSessionProjection: configuredLaunch.sessionProjection,
             nativeAgentAcpRuntimeDefinition: configuredLaunch.runtimeDefinition,
+            nativeAgentSessionConfigurationDefaults: configuredLaunch.configurationDefaults,
             resolveNativeAgentAcpHostLaunch: configuredLaunch.resolveHostLaunch,
         } : {}),
     });

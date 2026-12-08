@@ -1,56 +1,62 @@
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { UsageRhythmChart, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX, USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX } from '@happier-dev/plugin-ui/presentation';
+import { UsageRhythmChart, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { getPreferredLanguage, t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
 import { resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import {
   usageDotGridPresentation,
-  usageGridFrame,
-  usageGridTooltip,
+  usageGridDatum,
   usageHeatmapPresentation,
 } from '../usageGridPresentation';
 import {
   createUsageHourRhythmSeries,
-  usageSeriesTooltip,
+  usageHourRhythmTooltip,
 } from '../usageSeriesPresentation';
 import {
   UsageBodyInsufficient,
+  UsageBodyReadFailed,
   UsageBodyReading,
   UsageCoverageLine,
+  isUsageReadFailed,
   isUsageReadOutstanding,
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
+  UsageBodyNothingYet,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
-import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody } from './UsageChartStyleBodies';
-import { UsageCalendarArtStyleBody, isUsageCalendarArtStyle } from './UsagePlanetFamilyBodies';
+import { useUsageAgentRecordingBuckets, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
+import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody, USAGE_RHYTHM_CHART_STYLE_NAME } from './UsageChartStyleBodies';
+import { CALENDAR_STYLE_NAME, UsageCalendarArtStyleBody } from './UsagePlanetFamilyBodies';
+import { usageActiveDayBasis, usageChartValuesLabels } from './usageChartHost';
+import { USAGE_RHYTHM_HOURS_CHART, usageRhythmSpacing, usageRhythmStyles } from './usageBodyReadingRoom';
+import { isUsageCalendarArtStyle, isUsageRhythmOriginalStyle } from './usageRhythmStyle';
 
 /**
- * What the settled body measures at the widths the page is designed for, so the reading state holds
- * that room: side by side (calendar beside weekday × hour), a half-width card (calendar over the matrix,
- * measured at ~430 px) and a phone (calendar over the 24-hour rhythm). Other widths hold nothing rather
- * than a guess.
+ * The frame's name for a Rhythm Style while its first read is in flight: the same name its body lends once it mounts,
+ * so the card never arrives as "Rhythm" and turns into "Sky of days" (review 77B V17).
  */
-const SETTLED_SIDE_BY_SIDE_BODY_PX = 180;
-const SETTLED_HALF_WIDTH_BODY_PX = 272;
-const HALF_WIDTH_MAX_PX = 520;
-const SETTLED_PHONE_BODY_PX = 223;
-function settledBodyPx(width: number | undefined): number | undefined {
-  if (width === undefined) return undefined;
-  if (width >= USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX) return SETTLED_SIDE_BY_SIDE_BODY_PX;
-  if (width < USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX) return SETTLED_PHONE_BODY_PX;
-  return width < HALF_WIDTH_MAX_PX ? SETTLED_HALF_WIDTH_BODY_PX : undefined;
+export function UsageRhythmStyleIdentity(props: Readonly<{ style: string | undefined }>) {
+  const style = props.style;
+  const key = style === undefined ? null : Object.hasOwn(USAGE_RHYTHM_CHART_STYLE_NAME, style)
+    ? USAGE_RHYTHM_CHART_STYLE_NAME[style as keyof typeof USAGE_RHYTHM_CHART_STYLE_NAME]
+    : isUsageCalendarArtStyle(style) ? CALENDAR_STYLE_NAME[style] : null;
+  const title = key === null ? null : t(key);
+  const identity = React.useMemo(() => title === null ? null : { title }, [title]);
+  useWidgetFrameBodyIdentity(identity);
+  return null;
 }
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageRhythmWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
+  if (isUsageRhythmOriginalStyle(style)) return <UsageRhythmWidgetOriginal {...props} />;
   if (style === 'sky') return <UsageSkyStyleBody {...props} />;
   if (style === 'weekTide') return <UsageWeekTideStyleBody {...props} />;
   if (style === 'daylight') return <UsageDaylightStyleBody {...props} />;
@@ -70,27 +76,33 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
   const accent = usageSignatureAccent(theme);
   const activity = view?.activity;
   const language = getPreferredLanguage();
+  const recordedBucketStarts = useUsageAgentRecordingBuckets(props.query);
   const calendar = React.useMemo(() => {
-    const range = resolveUsageShownCalendarRange(props.query, props.slice.accounting?.coverage, props.slice.accounting);
+    const range = resolveUsageShownCalendarRange(props.query, props.slice.accounting?.coverage, props.slice.accounting, props.slice.accountingObservationRange);
     return activity && range ? usageHeatmapPresentation({ calendarDays: activity.calendarDays, mode: 'daily', range,
-      coverage: props.slice.accounting?.coverage, accentColor: accent, emptyColor: theme.colors.surface.inset }) : null;
-  }, [activity, props.query, props.slice.accounting, accent, theme.colors.surface.inset, language]);
+      coverage: props.slice.accounting?.coverage, recordedBucketStarts, accentColor: accent, emptyColor: theme.colors.surface.inset }) : null;
+  }, [activity, props.query, props.slice.accounting, props.slice.accountingObservationRange, recordedBucketStarts, accent, theme.colors.surface.inset, language]);
   const hasCalendar = (activity?.calendarDays.length ?? 0) > 0;
   const hasRhythm =
     (view?.punchCard.total ?? 0) > 0 || (view?.hourRhythm.total ?? 0) > 0;
-  const streak = view?.hero.longestStreakDays ?? 0;
-  useWidgetFrameBodyCaption(
-    view && streak > 0
-      ? t('usage.board.howYouWork.longestStreak', { count: streak })
-      : null,
-  );
+  const streak = readUsageStreak(view?.hero.longestStreakDays, props.slice.accounting?.coverage);
+  const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
+  // The caption line always says something: the streak once there is one, otherwise the period (never a blank line),
+  // then what an active day is here: a day with recorded usage (W2).
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(streak && streak.days > 0
+    ? streak.bound === 'at_least' ? [t('usage.board.charts.recordStreak'), t('usage.board.page.atLeast'),
+      t('usage.board.recap.daysValue', { count: streak.days })].join(' ')
+      : t('usage.board.howYouWork.longestStreak', { count: streak.days })
+    : period,
+    usageActiveDayBasis('usage')));
   if (!view || !activity || (!hasCalendar && !hasRhythm)) {
     if (isUsageReadOutstanding(props.slice, ['accounting']))
-      return (
-        <View style={{ minHeight: settledBodyPx(width) }}>
-          <UsageBodyReading testID={`${props.testID}.loading`} />
-        </View>
-      );
+      return <UsageBodyReading testID={`${props.testID}.loading`} />;
+    if (isUsageReadFailed(props.slice, ['accounting']))
+      return <UsageBodyReadFailed slice={props.slice} sources={['accounting']} testID={props.testID} onRetry={props.model.refresh} />;
+    // Nothing was recorded in the period: the page says so once; this card keeps one quiet line.
+    if (pageNothingRecorded) return <UsageBodyNothingYet testID={props.testID} />;
     return (
       <UsageBodyInsufficient
         testID={`${props.testID}.empty`}
@@ -102,28 +114,26 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
   const matrix = width === undefined || width >= USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX;
   return (
     <UsageRhythmChart theme={chartTheme} width={width} testID={props.testID}
-      spacing={{ body: theme.space.s12, blocks: theme.space.s20, block: theme.space.s8 }}
+      label={t('usage.workRhythm')} values={{ ...usageChartValuesLabels(), valueColumn: t('usage.events') }}
+      spacing={usageRhythmSpacing(theme)}
       headings={{
-        calendar: <Text style={styles.label}>{t('usage.board.howYouWork.activeDays')}</Text>,
-        weekdayHour: <Text style={styles.label}>{t('usage.board.howYouWork.weekdayHour')}</Text>,
-        byHour: <Text style={styles.label}>{t('usage.board.howYouWork.byHour')}</Text>,
+        calendar: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.activeDays')}</Text>,
+        weekdayHour: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.weekdayHour')}</Text>,
+        byHour: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.byHour')}</Text>,
       }}
       calendar={hasCalendar && calendar ? {
         ...calendar,
-        renderCell: usageGridTooltip(accent, 'usage-heatmap-cell-trigger'),
-        renderFrame: calendar.layout === 'strip' ? undefined : usageGridFrame,
+        datumOfCell: usageGridDatum(t('usage.board.howYouWork.activeDays')),
       } : undefined}
       punch={hasRhythm && matrix ? {
         ...usageDotGridPresentation(view.punchCard, accent, theme.colors.border.default),
-        renderCell: usageGridTooltip(accent, 'usage-punchcard-cell-trigger'),
+        datumOfCell: usageGridDatum(t('usage.board.howYouWork.weekdayHour')),
       } : undefined}
       hours={hasRhythm && (width === undefined || !matrix) ? {
         label: t('usage.workRhythm'),
         series: createUsageHourRhythmSeries(view.hourRhythm, accent, theme.colors.border.default),
-        variant: 'bar', size: 'tile', viewportHeight: 52, barGap: 2, barMinHeight: 2,
-        axisTicks: [{ label: '12A', bucket: 0 }, { label: '6A', bucket: 6 }, { label: '12P', bucket: 12 }, { label: '6P', bucket: 18 }],
-        showGrid: false, showAnnotations: true, showReadout: false,
-        renderBucket: usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger'),
+        ...USAGE_RHYTHM_HOURS_CHART,
+        renderBucket: usageHourRhythmTooltip(accent, 'usage-rhythm-hour-trigger', t('usage.board.howYouWork.byHour')),
       } : undefined}
       footer={<UsageCoverageLine
         testID={`${props.testID}.coverage`}
@@ -133,10 +143,3 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
       />} />
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  label: {
-    ...Typography.variant('body', 'semiBold'),
-    color: theme.colors.text.secondary,
-  },
-}));

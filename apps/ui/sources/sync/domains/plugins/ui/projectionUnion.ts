@@ -1,3 +1,6 @@
+import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, MOUNTED_PLUGIN_UI_SECTIONS, type AppShellPresentationSection } from './projectionSections';
+
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import {
     EMPTY_PLUGIN_UI_PROJECTION,
     samePluginUiMaterializationFacts,
@@ -12,6 +15,7 @@ import {
     type PluginUiSessionHeaderActionProjection,
     type PluginUiSearchProviderProjection,
     type PluginUiPhysicalSurfacePlacementProjection,
+    type PluginUiOpenableContentViewerProjection,
     type PluginUiTranslationsProjection,
     type PluginVoiceProviderProjection,
     type PluginUiDragSourceProjection,
@@ -20,23 +24,41 @@ import {
     type PluginUiResourceProjection,
     type PluginUiInputTypeProjection,
     type PluginUiAtmospherePictureProjection,
+    type PluginUiThemeProjection,
+    type PluginUiSoundProjection,
     type PluginUiRegistrySourceProjection,
+    type PluginUiSubjectKindProjection,
+    type PluginUiStoreKindProjection,
+    type PluginUiBackupDestinationProjection,
+    type PluginUiMachineRecipeProjection,
+    type PluginUiMachineSetupPresetProjection,
+    type PluginUiNotificationCategoryProjection,
     type PluginUiSkillProjection,
+    type PluginUiListExtensionProjection,
 } from './projection';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { digestPluginMachineUiArtifactSetV1, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import { readPluginUiArtifactGraph } from './artifactIdentityRead';
 import { projectPluginDeclarativeModelComparisonV1, type PluginDeclarativeProjectedModelV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
 import type { PluginUiProjectionPhase } from './usePluginUiProjectionCurrentness';
-import { composePluginMachineExecutionOriginV1, type PluginMachineSourceExecutionOriginCandidateV1, type PluginMachineExecutionOriginRejectionV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { composePluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolveFleetSupplyAgreement } from '@/sync/domains/machines/administration/fleetUnion';
-import { readSelectedPluginUiResourceCapability } from './resourceCapability';
-import { normalizeStrictJsonValue, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { createUnionSupplyPublisher, type UnionSupplyFacts } from './unionSupplies';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { collectPluginUnionChanges, unionMemberKey } from './projectionUnionChanges';
+import { derivePluginUiExecutionOriginCandidateFacts, type PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
+export type { PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
+import { DECLARATION_MAP_KEYS, UNION_MAP_KEYS, pluginSliceKeys, prepareProjectionPluginIndex,
+    publishProjectionPluginIndex, publishProjectionWithInstalledPackages, readPublishedInstalledProjectionDeclaration, readPublishedProjectionPluginIndex,
+    type PublishedProjectionPluginIndex, type UnionMapKey } from './projectionUnionIndex';
 import {
+    hasCurrentPluginUiProjectionOccurrence as entryHasCurrentOccurrence,
+    readPluginUiProjectionEntryOrPackageExecutionOrigin,
     publishPluginUiContributionSupplies,
     readPluginUiAccountExecutableOrigin,
+    readPluginUiContributionOrigin,
     readPluginUiContributionSupplies,
     readPluginUiProjectionEntryExecutionOrigin,
     retainPluginUiProjectionValue,
@@ -55,11 +77,71 @@ export {
 } from './projectionOrigins';
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
-type UnionSupplyFacts = Readonly<{
-    facts: Map<UnknownRecord, PluginUiContributionSupplyV1>;
-    /** Previous carriers are available only during this synchronous publication. */
-    previousFacts?: ReadonlyMap<UnknownRecord, PluginUiContributionSupplyV1>;
-}>;
+
+/**
+ * Capture execution from an already-selected publication, not its descriptive
+ * representative. Account custody and a renderer's optional Machine supply are
+ * independent; this conversion never selects a candidate or changes the catalog.
+ */
+export function resolvePluginUiExecutionDeclaration<T extends UnknownRecord & Readonly<{ id: string; pluginId: string }>>(
+    declaration: T,
+    input: Readonly<{ current?: T | null; machineResource?: PluginUiResourceProjection | null }> = {},
+): T | null {
+    const current = input.current === undefined ? declaration : input.current;
+    if (!current || current.pluginId !== declaration.pluginId || current.id !== declaration.id) return null;
+    if (input.machineResource) {
+        const resource = input.machineResource;
+        if (resource.pluginId !== declaration.pluginId || resource.execution?.target === 'account') return null;
+        const supplies = readPluginUiContributionSupplies(current);
+        // Direct Session/Project projections retain their incumbent scoped
+        // admission. Union rows instead require the exact selected Resource.
+        if (supplies.length === 0) return Object.hasOwn(current, 'hostSupplies') ? null : current;
+        const origin = readPluginUiProjectionEntryExecutionOrigin(resource);
+        const bound = readPluginUiContributionOrigin(current);
+        // A selected placement already owns authority; a Resource cannot
+        // replace it with a sibling supplier. Scoped Resource rows can
+        // omit their redundant stamps, but any stamps present must agree.
+        if (bound) return bound.executionOrigin && bound.phase === 'current' && bound.interactionEnabled
+            && typeof current.occurrenceId === 'string'
+            && (resource.occurrenceId === undefined || current.occurrenceId === resource.occurrenceId)
+            && (!origin || arePluginMachineExecutionOriginsEqual(bound.executionOrigin, origin)) ? current : null;
+        if (!origin || !resource.occurrenceId) return null;
+        const selected = supplies.find(supply => supply.executionOrigin
+            && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, origin)
+            && supply.occurrenceId === resource.occurrenceId);
+        if (!selected || selected.phase !== 'current' || !selected.interactionEnabled) return null;
+        return Object.freeze({ ...current, occurrenceId: selected.occurrenceId,
+            executionOrigin: selected.executionOrigin, hostOrigin: selected,
+            runtime: Object.freeze({ ...asRecord(current.runtime), resourceCapability: selected.resourceCapability }) });
+    }
+    const execution = asRecord(declaration.execution);
+    const currentExecution = asRecord(current.execution);
+    if (execution?.target !== currentExecution?.target) return null;
+    const executable = asRecord(execution?.target === 'account' ? execution.account : execution?.target === 'client' ? execution.client : null);
+    const currentExecutable = asRecord(currentExecution?.target === 'account' ? currentExecution.account
+        : currentExecution?.target === 'client' ? currentExecution.client : null);
+    if (executable?.artifactId !== currentExecutable?.artifactId || executable?.exportName !== currentExecutable?.exportName) return null;
+    if (execution?.target === 'account') {
+        const captured = readPluginUiAccountExecutableOrigin(declaration);
+        const selected = readPluginUiAccountExecutableOrigin(current);
+        if (captured || selected || execution.invokingUi === true) {
+            if (!selected || captured && (captured.serverId !== selected.serverId || captured.accountId !== selected.accountId
+                || captured.custodyId !== selected.custodyId)) return null;
+            return current;
+        }
+        // Machine-hosted Account declarations retain their selected Machine
+        // occurrence and origin through the same comparison below.
+        if (!readPluginUiContributionOrigin(current)) return null;
+    }
+    // An occurrence-less union row has not captured an executable yet. Once
+    // bound, replacement is a retirement, including source changes in place.
+    if (declaration.occurrenceId !== undefined && declaration.occurrenceId !== current.occurrenceId) return null;
+    const captured = readPluginUiProjectionEntryExecutionOrigin(declaration);
+    const selected = readPluginUiProjectionEntryExecutionOrigin(current);
+    if (captured && (!selected || !arePluginMachineExecutionOriginsEqual(captured, selected))) return null;
+    return current;
+}
+
 
 export type PluginUiProjectionUnionMember = Readonly<{
     machineId: string;
@@ -73,7 +155,40 @@ export type PluginUiProjectionUnionMember = Readonly<{
     materializationsByPluginId?: Readonly<Record<string, PluginMachineMaterializationV1>>;
     /** Exact choices admitted by Administration; omitted means not reported yet. */
     selectableExecutionOrigins?: readonly PluginMachineExecutionOriginV1[];
+    /**
+     * Plugins this establishing Machine already presents from their read UI slices (a mounted
+     * surface's or the Session's). Their entries are current and interactive; every other plugin
+     * of the member stays establishing (not loaded, never absent).
+     */
+    currentPluginIds?: ReadonlySet<string>;
+    mountedPresentationPluginIds?: ReadonlySet<string>;
+    currentPresentationSections?: readonly AppShellPresentationSection[];
 }>;
+
+/** One plugin's phase on a Machine: its read slices make it current before the whole catalogue. */
+function readMemberPluginPhase(member: PluginUiProjectionUnionMember, pluginId: string): PluginUiProjectionPhase {
+    return member.currentPluginIds?.has(pluginId) || memberHasMountedPresentation(member, pluginId) ? 'current' : member.phase;
+}
+function isMemberPluginInteractive(member: PluginUiProjectionUnionMember, pluginId: string): boolean {
+    return member.currentPluginIds?.has(pluginId) === true || memberHasMountedPresentation(member, pluginId) || member.interactionEnabled;
+}
+
+const scopedPresentationSectionByField = new Map<keyof PluginUiProjectionModel, AppShellPresentationSection>(
+    Object.entries(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION).flatMap(([section, fields]) =>
+        fields.map(field => [field, section as AppShellPresentationSection] as const)),
+);
+
+function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, pluginId: string, field?: UnionMapKey): boolean {
+    return member.mountedPresentationPluginIds?.has(pluginId) === true && (field === undefined
+        || MOUNTED_PLUGIN_UI_SECTIONS.some(section => section === scopedPresentationSectionByField.get(field)));
+}
+
+function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {
+    const sections = member.currentPresentationSections;
+    if (!sections) return false;
+    const section = scopedPresentationSectionByField.get(field);
+    return section !== undefined && sections.includes(section);
+}
 
 /** Installed release slots bind the graph omitted by portable manifest-only declarations. */
 function matchesInstalledArtifactSlot(
@@ -87,14 +202,14 @@ function matchesInstalledArtifactSlot(
         || !readString(record.occurrenceId)) return false;
     const origin = readPluginUiProjectionEntryExecutionOrigin(record);
     if (!origin || !arePluginMachineExecutionOriginsEqual(origin, composePluginMachineExecutionOriginV1(materialization))) return false;
-    const graph = PluginUiArtifactsManifestEntryV2Schema.safeParse(record.artifactGraph);
+    const graph = readPluginUiArtifactGraph(record.artifactGraph);
     const tier = record.contributionKind === 'reactNativeBundle' ? 'reactNative'
         : record.contributionKind === 'hostedWeb' ? 'hostedWeb' : null;
-    if (!graph.success || graph.data.tier !== tier) return false;
+    if (graph === null || graph.tier !== tier) return false;
     const platform = resolvePluginUiClientExecutablePlatform();
     return materialization.uiArtifacts.some(slot => slot.contributionId === record.contributionId
-        && slot.artifactId === graph.data.artifactId && slot.tier === tier && slot.platform === platform
-        && slot.artifactDigest === graph.data.digest && slot.hostUiApiRange === graph.data.hostUiApiRange);
+        && slot.artifactId === graph.artifactId && slot.tier === tier && slot.platform === platform
+        && slot.artifactDigest === graph.digest && slot.hostUiApiRange === graph.hostUiApiRange);
 }
 
 export function mergeInstalledPluginUiProjections(
@@ -132,7 +247,12 @@ function deriveInstalledPluginUiProjection(
     ]).filter(id => completeUiPluginIds === undefined || completeUiPluginIds.has(id)));
     const hostBundledPluginIds = new Set(installed.flatMap(model => Object.values(model.installedPackagesById)
         .filter(plugin => plugin.source.kind === 'bundled' && !plugin.occurrenceId).map(plugin => plugin.id)));
-    const merge = <T>(read: (model: PluginUiProjectionModel) => Readonly<Record<string, T>>, artifactFacts = false, hostDeclarations = false) => {
+    const merge = <T>(read: (model: PluginUiProjectionModel) => Readonly<Record<string, T>>, options: Readonly<{
+        artifactFacts?: boolean;
+        hostDeclarations?: boolean;
+        uiCensus?: boolean;
+    }> = {}) => {
+        const { artifactFacts, hostDeclarations, uiCensus } = options;
         const declared: Record<string, T> = Object.assign({}, ...installed.map(read));
         for (const [key, entry] of Object.entries(runtime ? read(runtime) : {})) {
             const declaration = asRecord(declared[key]);
@@ -179,7 +299,7 @@ function deriveInstalledPluginUiProjection(
                 }));
                 continue;
             }
-            if (!pluginId || (!installedPluginIds.has(pluginId) && !declared[key])
+            if (!pluginId || ((!uiCensus || !installedPluginIds.has(pluginId)) && !declared[key])
                 || (artifactFacts && matchesInstalledArtifactSlot(entry, materializations))
                 || (declared[key] && sameDeclarationContent(declared[key], entry, comparisons))) {
                 declared[key] = entry;
@@ -190,33 +310,93 @@ function deriveInstalledPluginUiProjection(
     const projection = Object.freeze({
         ...(runtime ?? EMPTY_PLUGIN_UI_PROJECTION),
         generation: runtime?.generation ?? null,
-        installedPackagesById: Object.freeze(Object.assign({}, ...installed.map(model => model.installedPackagesById), runtime?.installedPackagesById)),
-        // Availability owns portable Account execution; Machine projections
-        // continue to own every other executable Action family.
+        installedPackagesById: mergeInstalledPackageProjections(installed, runtime),
+        // Account availability owns portable and client Actions. Only daemon
+        // execution needs the selected Machine's declaration and occurrence.
         actionsById: Object.freeze(Object.assign({}, runtime?.actionsById,
             ...installed.map(model => Object.fromEntries(Object.entries(model.actionsById)
-                .filter(([, action]) => action.execution.target === 'account'))))),
-        translationsByPluginId: merge(model => model.translationsByPluginId),
-        sessionHeaderActionsById: merge(model => model.sessionHeaderActionsById),
-        // Search binds the runtime Action's occurrence and origin, like
-        // Machine Actions above. Portable renderer declarations omit this family
-        // and cannot withdraw an admitted runtime provider from Home.
-        searchProvidersById: runtime?.searchProvidersById ?? EMPTY_PLUGIN_UI_PROJECTION.searchProvidersById,
-        hostedWebById: merge(model => model.hostedWebById, true),
-        reactNativeBundlesById: merge(model => model.reactNativeBundlesById, true),
-        surfacePlacementsById: merge(model => model.surfacePlacementsById, false, true),
-        settingsGroupsById: merge(model => model.settingsGroupsById),
-        settingsPagesById: merge(model => model.settingsPagesById, false, true),
+                .filter(([, action]) => action.execution.target !== 'daemon'))))),
+        resourcesById: Object.freeze(Object.assign({}, runtime?.resourcesById,
+            ...installed.map(model => Object.fromEntries(Object.entries(model.resourcesById)
+                .filter(([, resource]) => resource.execution?.target === 'account'))))),
+        connectedAccountDescriptorsById: Object.freeze(Object.assign({}, runtime?.connectedAccountDescriptorsById,
+            ...installed.map(model => model.connectedAccountDescriptorsById))),
+        workItemsById: Object.freeze(Object.assign({}, runtime?.workItemsById,
+            ...installed.map(model => model.workItemsById))),
+        dragSourcesById: Object.freeze(Object.assign({}, runtime?.dragSourcesById,
+            ...installed.map(model => model.dragSourcesById))),
+        dropTargetsById: Object.freeze(Object.assign({}, runtime?.dropTargetsById,
+            ...installed.map(model => model.dropTargetsById))),
+        translationsByPluginId: merge(model => model.translationsByPluginId, { uiCensus: true }),
+        sessionHeaderActionsById: merge(model => model.sessionHeaderActionsById, { uiCensus: true }),
+        // Account Availability owns portable providers' custody; other providers
+        // retain their Machine runtime's occurrence and origin.
+        searchProvidersById: Object.freeze(Object.assign({}, runtime?.searchProvidersById,
+            ...installed.map(model => Object.fromEntries(Object.entries(model.searchProvidersById)
+                .filter(([, provider]) => readPluginUiAccountExecutableOrigin(provider)))))),
+        hostedWebById: merge(model => model.hostedWebById, { artifactFacts: true, uiCensus: true }),
+        reactNativeBundlesById: merge(model => model.reactNativeBundlesById, { artifactFacts: true, uiCensus: true }),
+        surfacePlacementsById: merge(model => model.surfacePlacementsById, { hostDeclarations: true, uiCensus: true }),
+        settingsGroupsById: merge(model => model.settingsGroupsById, { uiCensus: true }),
+        settingsPagesById: merge(model => model.settingsPagesById, { hostDeclarations: true, uiCensus: true }),
+        // The installed pluginUi census cannot withdraw independent contribution
+        // families. Their current daemon projection owns declaration removal.
         composerControlsById: merge(model => model.composerControlsById),
         composerRegionsById: merge(model => model.composerRegionsById),
         composerReferencesById: merge(model => model.composerReferencesById),
         voiceProvidersById: merge(model => model.voiceProvidersById),
         atmospherePicturesById: merge(model => model.atmospherePicturesById),
+        themesById: merge(model => model.themesById),
+        soundsById: merge(model => model.soundsById),
         registrySourcesById: merge(model => model.registrySourcesById),
+        subjectKindsById: merge(model => model.subjectKindsById),
+        storeKindsById: merge(model => model.storeKindsById),
+        backupDestinationsById: merge(model => model.backupDestinationsById),
+        machineRecipesById: merge(model => model.machineRecipesById),
+        machineSetupPresetsById: merge(model => model.machineSetupPresetsById),
+        notificationCategoriesById: merge(model => model.notificationCategoriesById),
         skillsById: merge(model => model.skillsById),
-        unknownEntriesById: merge(model => model.unknownEntriesById),
+        listExtensionsById: merge(model => model.listExtensionsById, { uiCensus: true }),
+        unknownEntriesById: merge(model => model.unknownEntriesById, { uiCensus: true }),
     });
     return projection;
+}
+
+function mergeInstalledPackageProjections(installed: readonly PluginUiProjectionModel[], runtime: PluginUiProjectionModel | null) {
+    return Object.freeze(Object.assign({}, ...installed.map(model => model.installedPackagesById), runtime?.installedPackagesById));
+}
+
+/** Reuse cold presentation within one AppShell publication. Order matters when declarations overlap. */
+export function createInstalledPluginUiProjectionDeclarationBatch() {
+    const declarationIds = new Map<PluginUiProjectionModel, number>();
+    const prepared = new Map<string, { model: PluginUiProjectionModel; index: PublishedProjectionPluginIndex }>();
+    return (installed: readonly PluginUiProjectionModel[]): PluginUiProjectionModel | null => {
+        const ids: number[] = [];
+        for (const installation of installed) {
+            const declaration = readPublishedInstalledProjectionDeclaration(installation);
+            if (!declaration) return null;
+            let id = declarationIds.get(declaration);
+            if (id === undefined) {
+                id = declarationIds.size;
+                declarationIds.set(declaration, id);
+            }
+            ids.push(id);
+        }
+        const key = ids.join(',');
+        const held = prepared.get(key);
+        if (held) {
+            // Only package facts differ. Currentness and supply continue to
+            // bind to this Machine's exact installation and its own report.
+            const model = Object.freeze({ ...held.model, installedPackagesById: mergeInstalledPackageProjections(installed, null) });
+            return publishProjectionWithInstalledPackages(model, held.index);
+        }
+        const model = deriveInstalledPluginUiProjection(installed, null, undefined, undefined, createDeclarationComparisons());
+        if (!model) return null;
+        const declarations = Object.freeze({ ...model, installedPackagesById: EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById });
+        const index = prepareProjectionPluginIndex(declarations);
+        prepared.set(key, { model: declarations, index });
+        return publishProjectionWithInstalledPackages(model, index);
+    };
 }
 
 /**
@@ -263,6 +443,12 @@ export type PluginUiProjectionUnion = Readonly<{
      */
     machineId: string | null;
     serverId: string | null;
+    /**
+     * Pending Machines per plugin: trusted installations whose first projection read has not answered.
+     * A union fact, not declaration content: a Machine entering or leaving this set must not
+     * republish the declaration model every catalog consumer reads (P03-RECONNECT-RETURN).
+     */
+    establishingExecutionTargetsByPluginId?: EstablishingTargetsByPluginId;
 }>;
 
 export const EMPTY_PLUGIN_UI_PROJECTION_UNION: PluginUiProjectionUnion = Object.freeze({
@@ -273,6 +459,16 @@ export const EMPTY_PLUGIN_UI_PROJECTION_UNION: PluginUiProjectionUnion = Object.
     machineId: null,
     serverId: null,
 });
+
+/** Account declarations are independently current; Machine rows retain their own stamped origins. */
+export function projectPluginUiProjectionAvailability(
+    runtime: Pick<PluginUiProjectionUnion, 'phase' | 'interactionEnabled' | 'unavailableReasonCode'>,
+    accountUiProjection: PluginUiProjectionModel | null,
+): Pick<PluginUiProjectionUnion, 'phase' | 'interactionEnabled' | 'unavailableReasonCode'> {
+    return accountUiProjection
+        ? { phase: 'current', interactionEnabled: true, unavailableReasonCode: undefined }
+        : runtime;
+}
 
 /** One Account/target publisher owns only its current immutable source inputs. */
 export function createPluginUiProjectionUnionPublication() {
@@ -291,16 +487,14 @@ export function createPluginUiProjectionUnionPublication() {
             if (members && source) {
                 const currentSource = source;
                 const sameMembers = arePluginUiProjectionUnionMembersEquivalentForPlugins(members, nextMembers, true);
-                const sameMaterializationInputs = members.length === nextMembers.length && members.every((member, index) => {
-                    const next = nextMembers[index]!;
-                    return member.machineId === next.machineId && member.serverId === next.serverId
-                        && member.serverIdentityId === next.serverIdentityId
-                        && member.materializationsByPluginId === next.materializationsByPluginId;
+                // Declaration comparisons read only models and materializations;
+                // a currentness-only report keeps every one of those inputs.
+                const sameDeclarationInputs = members.length === nextMembers.length && nextMembers.every((member, index) => {
+                    const before = members![index]!;
+                    return member === before || (member.projection === before.projection
+                        && member.materializationsByPluginId === before.materializationsByPluginId);
                 });
-                if ((!sameMembers && (members.some(member => member.projection && !nextMembers.some(next => next.projection === member.projection))
-                    || nextMembers.some(member => member.projection && !members!.some(previous => previous.projection === member.projection))))
-                    || (!sameMaterializationInputs && [...comparisons.materializations.keys()]
-                        .some(value => !nextMembers.some(member => member.materializationsByPluginId?.[value.pluginId] === value)))) {
+                if (!sameMembers && !sameDeclarationInputs) {
                     comparisons = retainDeclarationComparisons(nextMembers.flatMap(member => member.projection ? [member.projection] : []), comparisons,
                         nextMembers.flatMap(member => member.materializationsByPluginId ? Object.values(member.materializationsByPluginId) : []));
                 }
@@ -310,7 +504,7 @@ export function createPluginUiProjectionUnionPublication() {
                 for (const id of new Set([...source.pluginIds, ...nextSource.pluginIds])) {
                     const before = selections?.get(id);
                     const after = nextSelections?.get(id);
-                    if (!sameMembers && !samePluginUnionInputs(members, nextMembers, source, nextSource, id)) changed.add(id);
+                    if (!sameMembers && nextSource.changedPluginIds.has(id)) changed.add(id);
                     else if (before !== after && (!before || !after || !arePluginMachineExecutionOriginsEqual(before, after))) changed.add(id);
                     else if (nextSource.conflictSensitivePluginIds.has(id)
                         && !(after && nextSource.declaredOrigins.get(id)?.some(origin => arePluginMachineExecutionOriginsEqual(origin, after)))
@@ -357,15 +551,38 @@ function memberHasSelectableDeclaration(
     pluginId: string,
     projection = member.projection,
 ): boolean {
-    if (!projection || member.phase !== 'current' || !member.interactionEnabled || !member.selectableExecutionOrigins?.length) return false;
+    if (!projection || readMemberPluginPhase(member, pluginId) !== 'current' || !isMemberPluginInteractive(member, pluginId)
+        || !member.selectableExecutionOrigins?.length) return false;
+    const selectableByPluginId = readSelectableOriginsByPluginId(member.selectableExecutionOrigins);
     const currentMember = { ...member, projection };
     return declarationMaps(projection).some(map => Object.values(map).some(entry => {
         const record = asRecord(entry);
         if (record?.pluginId !== pluginId) return false;
         const origin = resolveMemberEntryExecutionOrigin(currentMember, record);
-        return origin !== null && member.selectableExecutionOrigins?.some(selectable => arePluginMachineExecutionOriginsEqual(selectable, origin));
+        // Equal origins name the same plugin; compare only that plugin's selectable origins.
+        return origin !== null && (selectableByPluginId.get(getPluginMachineExecutionOriginRef(origin).pluginId) ?? [])
+            .some(selectable => arePluginMachineExecutionOriginsEqual(selectable, origin));
     }));
 }
+
+/** A Machine's selectable list spans every plugin; index it once per immutable list. */
+const selectableOriginsByPluginId = new WeakMap<readonly PluginMachineExecutionOriginV1[], ReadonlyMap<string, readonly PluginMachineExecutionOriginV1[]>>();
+function readSelectableOriginsByPluginId(origins: readonly PluginMachineExecutionOriginV1[]): ReadonlyMap<string, readonly PluginMachineExecutionOriginV1[]> {
+    let index = selectableOriginsByPluginId.get(origins);
+    if (index) return index;
+    const grouped = new Map<string, PluginMachineExecutionOriginV1[]>();
+    for (const origin of origins) {
+        const pluginId = getPluginMachineExecutionOriginRef(origin).pluginId;
+        const group = grouped.get(pluginId);
+        if (group) group.push(origin); else grouped.set(pluginId, [origin]);
+    }
+    index = grouped;
+    selectableOriginsByPluginId.set(origins, index);
+    return index;
+}
+
+/** A Machine without a runtime projection contributes no runtime plugin slices. */
+const NO_PLUGIN_SLICES: PublishedProjectionPluginIndex = Object.freeze({ slices: Object.freeze(Object.create(null) as Record<string, never>) });
 
 /** Mounted and AppShell compositions have separate, explicitly scoped lifetimes. */
 export function createInstalledPluginUiProjectionPublication() {
@@ -392,7 +609,8 @@ export function createInstalledPluginUiProjectionPublication() {
         publish(installed: readonly PluginUiProjectionModel[], runtime: PluginUiProjectionModel | null,
             materializations?: Readonly<Record<string, PluginMachineMaterializationV1>>,
             selections?: PluginUiProjectionUnionOriginSelections,
-            completeUiPluginIds?: ReadonlySet<string>): PluginUiProjectionModel | null {
+            completeUiPluginIds?: ReadonlySet<string>,
+            prepareColdDeclarations?: ReturnType<typeof createInstalledPluginUiProjectionDeclarationBatch>): PluginUiProjectionModel | null {
             if (publishedInputs && publishedInputs.installed === installed && publishedInputs.runtime === runtime
                 && publishedInputs.materializations === materializations && publishedInputs.selections === selections
                 && publishedInputs.completeUiPluginIds === completeUiPluginIds) return snapshot;
@@ -420,21 +638,50 @@ export function createInstalledPluginUiProjectionPublication() {
             // replacing one runtime slice cannot retain its retired rows.
             comparisons = retainDeclarationComparisons([...installed,
                 ...(nextRuntimeIndex ? Object.values(nextRuntimeIndex.slices).map(slice => slice.model) : runtime ? [runtime] : [])], comparisons);
-            if (inputs && runtime && runtimeIndex && nextRuntimeIndex && previousIndex
-                && installed.length === inputs.installed.length && installed.every((model, index) => model === inputs!.installed[index])) {
-                const ids = new Set([...Object.keys(runtimeIndex.slices), ...Object.keys(nextRuntimeIndex.slices),
-                    ...[...installedIndexes.values()].flatMap(index => Object.keys(index.slices))]);
-                const changed = new Set([...ids].filter(id => runtimeIndex!.slices[id] !== nextRuntimeIndex.slices[id]
-                    || !samePluginUiMaterializationFacts(inputs!.materializations?.[id], materializations?.[id])
-                    || !sameOptionalOrigin(inputs!.selections?.get(id), selections?.get(id))
-                    || (inputs!.completeUiPluginIds === undefined || inputs!.completeUiPluginIds.has(id))
-                        !== (completeUiPluginIds === undefined || completeUiPluginIds.has(id))));
-                snapshot = publishInstalledPluginChanges(snapshot, installed, installedIndexes, runtime, nextRuntimeIndex,
-                    previousIndex, materializations, selections, changed, comparisons, completeUiPluginIds);
+            // A runtime slice change or a replaced installation model (one
+            // plugin's manifest arriving) re-derives only the plugins it names.
+            const sameRuntimeKind = runtime ? Boolean(runtimeIndex && nextRuntimeIndex) : inputs?.runtime === null;
+            if (inputs && sameRuntimeKind && previousIndex && installed.length === inputs.installed.length) {
+                const previousInputs = inputs;
+                const changed = new Set<string>();
+                const nextInstalled = new Map<PluginUiProjectionModel, PublishedProjectionPluginIndex>();
+                installed.forEach((model, index) => {
+                    const before = previousInputs.installed[index]!;
+                    const beforeIndex = installedIndexes.get(before) ?? readPublishedProjectionPluginIndex(before) ?? prepareProjectionPluginIndex(before);
+                    if (model === before) { nextInstalled.set(model, beforeIndex); return; }
+                    const next = nextInstalled.get(model) ?? installedIndexes.get(model) ?? readPublishedProjectionPluginIndex(model)
+                        ?? prepareProjectionPluginIndex(model, beforeIndex, before);
+                    nextInstalled.set(model, next);
+                    for (const id of new Set([...Object.keys(beforeIndex.slices), ...Object.keys(next.slices)])) {
+                        if (beforeIndex.slices[id] !== next.slices[id]) changed.add(id);
+                    }
+                });
+                const runtimeSlices = runtime ? nextRuntimeIndex!.slices : NO_PLUGIN_SLICES.slices;
+                const previousRuntimeSlices = runtime ? runtimeIndex!.slices : NO_PLUGIN_SLICES.slices;
+                const sameInputFacts = arePluginUiMaterializationsEquivalent(previousInputs.materializations, materializations)
+                    && arePluginExecutionOriginSelectionsEquivalent(previousInputs.selections, selections)
+                    && sameCompleteUiPluginIds(previousInputs.completeUiPluginIds, completeUiPluginIds);
+                const ids = runtimeSlices === previousRuntimeSlices && sameInputFacts ? []
+                    : new Set([...Object.keys(previousRuntimeSlices), ...Object.keys(runtimeSlices),
+                        ...[...nextInstalled.values()].flatMap(index => Object.keys(index.slices))]);
+                for (const id of ids) {
+                    if (previousRuntimeSlices[id] !== runtimeSlices[id]
+                        || !samePluginUiMaterializationFacts(previousInputs.materializations?.[id], materializations?.[id])
+                        || !sameOptionalOrigin(previousInputs.selections?.get(id), selections?.get(id))
+                        || (previousInputs.completeUiPluginIds === undefined || previousInputs.completeUiPluginIds.has(id))
+                            !== (completeUiPluginIds === undefined || completeUiPluginIds.has(id))) changed.add(id);
+                }
+                installedIndexes = nextInstalled;
+                snapshot = publishInstalledPluginChanges(snapshot, installed, installedIndexes, runtime ?? EMPTY_PLUGIN_UI_PROJECTION,
+                    runtime ? nextRuntimeIndex! : NO_PLUGIN_SLICES, previousIndex, materializations, selections, changed, comparisons, completeUiPluginIds);
             } else {
-                snapshot = retainPluginUiProjectionValue(snapshot,
-                    deriveInstalledPluginUiProjection(installed, runtime, materializations, selections, comparisons, completeUiPluginIds)) as PluginUiProjectionModel | null;
-                if (snapshot) snapshot = publishProjectionPluginIndex(snapshot, prepareProjectionPluginIndex(snapshot, previousIndex));
+                const cold = snapshot === null && runtime === null ? prepareColdDeclarations?.(installed) : null;
+                if (cold) snapshot = cold;
+                else {
+                    snapshot = retainPluginUiProjectionValue(snapshot,
+                        deriveInstalledPluginUiProjection(installed, runtime, materializations, selections, comparisons, completeUiPluginIds)) as PluginUiProjectionModel | null;
+                    if (snapshot) snapshot = publishProjectionPluginIndex(snapshot, prepareProjectionPluginIndex(snapshot, previousIndex));
+                }
                 const nextInstalled = new Map<PluginUiProjectionModel, PublishedProjectionPluginIndex>();
                 for (const model of installed) nextInstalled.set(model, installedIndexes.get(model)
                     ?? readPublishedProjectionPluginIndex(model) ?? prepareProjectionPluginIndex(model));
@@ -519,7 +766,7 @@ function memberHasAdmittedContribution(
     resourceOrigins?: readonly PluginMachineExecutionOriginV1[],
 ): boolean {
     const projection = member.projection;
-    return projection !== null && ((inspectDeclarations && declarationMaps(projection).some(map => Object.values(map).some(entry => readString(asRecord(entry)?.pluginId) !== null)))
+    return projection !== null && ((inspectDeclarations && readModelDeclarationPluginIds(projection).size > 0)
         || (resourceOrigins ? resourceOrigins.some(producerOrigin => selectedOriginOwnsProducer({
             selectedOriginsByPluginId, producerOrigin, machineId: member.machineId,
             pluginId: getPluginMachineExecutionOriginRef(producerOrigin).pluginId,
@@ -531,73 +778,34 @@ function declarationMaps(model: PluginUiProjectionModel): readonly Readonly<Reco
     return DECLARATION_MAP_KEYS.map(key => model[key]);
 }
 
-const DECLARATION_MAP_KEYS = ['translationsByPluginId', 'sessionHeaderActionsById', 'searchProvidersById',
-    'hostedWebById', 'reactNativeBundlesById', 'surfacePlacementsById', 'settingsGroupsById', 'settingsPagesById',
-    'actionsById', 'voiceProvidersById', 'dragSourcesById', 'workItemsById', 'dropTargetsById',
-    'atmospherePicturesById', 'registrySourcesById', 'skillsById', 'unknownEntriesById', 'inputTypesById',
-    'composerControlsById', 'composerRegionsById', 'composerReferencesById'] as const;
-const UNION_MAP_KEYS = [...DECLARATION_MAP_KEYS, 'resourcesById', 'installedPackagesById'] as const;
-type UnionMapKey = typeof UNION_MAP_KEYS[number];
-
-type PublishedPluginSlice = Readonly<{ model: PluginUiProjectionModel; entries: readonly unknown[] }>;
-type PublishedProjectionPluginIndex = Readonly<{ slices: Readonly<Record<string, PublishedPluginSlice>> }>;
-const publishedProjectionPluginIndex = Symbol('pluginUiPublishedPluginIndex');
-
-function readPublishedProjectionPluginIndex(model: PluginUiProjectionModel | null): PublishedProjectionPluginIndex | null {
-    const proof = model ? asRecord(Object.getOwnPropertyDescriptor(model, publishedProjectionPluginIndex)?.value) : null;
-    // Only this publication owner creates the private immutable index. Copying
-    // its descriptor to another snapshot must not turn that snapshot into proof.
-    return proof && proof.owner === model ? proof.index as PublishedProjectionPluginIndex : null;
-}
-
-function publishProjectionPluginIndex(model: PluginUiProjectionModel, index: PublishedProjectionPluginIndex): PluginUiProjectionModel {
-    if (readPublishedProjectionPluginIndex(model) === index) return model;
-    const owned = { ...model };
-    Object.defineProperty(owned, publishedProjectionPluginIndex, { value: Object.freeze({ owner: owned, index }) });
-    return Object.freeze(owned);
-}
-
-/** Index new raw inputs once; owned publications hand their current slices on. */
-function prepareProjectionPluginIndex(model: PluginUiProjectionModel, previous?: PublishedProjectionPluginIndex | null): PublishedProjectionPluginIndex {
-    const groups = new Map<string, Partial<Record<UnionMapKey, Record<string, unknown>>>>();
-    for (const key of UNION_MAP_KEYS) for (const [entryId, entry] of Object.entries(model[key])) {
-        const id = key === 'installedPackagesById' ? entryId : readString(asRecord(entry)?.pluginId);
-        if (!id) continue;
-        const group = groups.get(id) ?? {};
-        const map = group[key] ??= {};
-        Object.defineProperty(map, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
-        groups.set(id, group);
+type ModelFamilyEntries = { readonly [K in UnionMapKey]: readonly (readonly [string, NonNullable<PluginUiProjectionModel[K]>[string]])[] };
+/**
+ * A model's family entries and declared plugin ids, derived once per immutable
+ * model. A Machine's per-plugin slices keep their identity while only another
+ * Machine reports, so the union re-enumerates the reporting Machine alone.
+ */
+const modelFamilyEntries = new WeakMap<PluginUiProjectionModel, ModelFamilyEntries>();
+function readModelFamilies(model: PluginUiProjectionModel): ModelFamilyEntries {
+    let families = modelFamilyEntries.get(model);
+    if (!families) {
+        // Every union key is enumerated from the model's own map, so each entry keeps its family's type.
+        const built: Partial<Record<UnionMapKey, readonly (readonly [string, unknown])[]>> = {};
+        for (const key of UNION_MAP_KEYS) built[key] = Object.freeze(Object.entries(model[key] ?? {}));
+        families = Object.freeze(built) as ModelFamilyEntries;
+        modelFamilyEntries.set(model, families);
     }
-    const slices = Object.fromEntries([...groups].map(([id, group]) => {
-        const old = previous?.slices[id];
-        const maps = Object.fromEntries(UNION_MAP_KEYS.map(key => {
-            const map = group[key] ?? {};
-            const keys = Object.keys(map);
-            const previousMap = old?.model[key];
-            const oldKeys = previousMap ? Object.keys(previousMap) : [];
-            const same = previousMap && keys.length === oldKeys.length
-                && keys.every((entryId, index) => Object.hasOwn(previousMap, entryId) && previousMap[entryId] === map[entryId]
-                    && (key !== 'atmospherePicturesById' || oldKeys[index] === entryId));
-            return [key, same ? previousMap : Object.freeze(map)];
-        }));
-        if (old && UNION_MAP_KEYS.every(key => maps[key] === old.model[key])) return [id, old] as const;
-        // Only plugin-owned dictionaries cross this handoff. Global generation,
-        // diagnostics and pending-target facts come from the actual next root,
-        // never from a retained dictionary slice.
-        const sliceModel = Object.freeze({ ...EMPTY_PLUGIN_UI_PROJECTION, ...maps }) as PluginUiProjectionModel;
-        const entries = DECLARATION_MAP_KEYS.flatMap(key => Object.values(sliceModel[key]));
-        const retainedEntries = old && old.entries.length === entries.length && entries.every((entry, index) => entry === old.entries[index])
-            ? old.entries : Object.freeze(entries);
-        return [id, Object.freeze({ model: sliceModel, entries: retainedEntries })] as const;
-    }));
-    const ids = Object.keys(slices);
-    if (previous && ids.length === Object.keys(previous.slices).length && ids.every(id => slices[id] === previous.slices[id])) return previous;
-    Object.setPrototypeOf(slices, null);
-    return Object.freeze({ slices: Object.freeze(slices) });
+    return families;
 }
-
-function pluginSliceKeys(models: readonly (PluginUiProjectionModel | undefined | null)[]): ReadonlyMap<UnionMapKey, ReadonlySet<string>> {
-    return new Map(UNION_MAP_KEYS.map(key => [key, new Set(models.flatMap(model => Object.keys(model?.[key] ?? {})))]));
+const modelDeclarationPluginIds = new WeakMap<PluginUiProjectionModel, ReadonlySet<string>>();
+function readModelDeclarationPluginIds(model: PluginUiProjectionModel): ReadonlySet<string> {
+    let ids = modelDeclarationPluginIds.get(model);
+    if (!ids) {
+        const families = readModelFamilies(model);
+        ids = new Set(DECLARATION_MAP_KEYS.flatMap(key => families[key]
+            .flatMap(([, entry]) => { const id = readString(asRecord(entry)?.pluginId); return id ? [id] : []; })));
+        modelDeclarationPluginIds.set(model, ids);
+    }
+    return ids;
 }
 
 function replacePublishedPluginSlices(previous: PublishedProjectionPluginIndex,
@@ -647,7 +855,7 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
         }
     }
     const maps = Object.fromEntries(UNION_MAP_KEYS.map(key => {
-        const old = previous?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key];
+        const old = previous?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key]!;
         const updates = replacements.get(key);
         const removals = removed.get(key);
         if (!updates || !removals || [...removals].every(id => Object.hasOwn(old, id) === updates.has(id)
@@ -675,58 +883,87 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
     return publishProjectionPluginIndex(model, replacePublishedPluginSlices(previousIndex, changedModels));
 }
 
-type UnionSourceModelIndex = Readonly<{
+export type UnionSourceModelIndex = Readonly<{
     publicationIndex: PublishedProjectionPluginIndex;
     declarationComparison: ProjectionDeclarationComparison;
     slices: ReadonlyMap<string, PluginUiProjectionModel>;
     keysByPlugin: ReadonlyMap<string, ReadonlyMap<UnionMapKey, ReadonlySet<string>>>;
     hasDeclarations: boolean;
-    pictureOrdinals: ReadonlyMap<string, number>;
     resourceOrigins: readonly PluginMachineExecutionOriginV1[];
 }>;
 type UnionPublicationSource = Readonly<{
+    changedPluginIds: ReadonlySet<string>;
     /** Validated descriptive carriers live only with these exact current inputs. */
     supplyFacts: readonly Readonly<{ member: PluginUiProjectionUnionMember; facts: Map<UnknownRecord, PluginUiContributionSupplyV1> }>[];
+    supplyFactsByMember: ReadonlyMap<string, UnionPublicationSource['supplyFacts'][number]>;
     modelIndexes: ReadonlyMap<PluginUiProjectionModel, UnionSourceModelIndex>;
     slices: ReadonlyMap<PluginUiProjectionModel, ReadonlyMap<string, PluginUiProjectionModel>>;
     pluginIds: ReadonlySet<string>;
     conflictSensitivePluginIds: ReadonlySet<string>;
     hasDeclarations: ReadonlyMap<PluginUiProjectionModel, boolean>;
     keysByPlugin: ReadonlyMap<string, ReadonlyMap<UnionMapKey, ReadonlySet<string>>>;
+    sourceKeyIndexes: ReadonlySet<UnionSourceModelIndex['keysByPlugin']>;
+    keyCountsByPlugin: ReadonlyMap<string, ReadonlyMap<UnionMapKey, ReadonlyMap<string, number>>>;
     declaredOrigins: ReadonlyMap<string, readonly PluginMachineExecutionOriginV1[]>;
-    pictureSources: readonly Readonly<{ machineId: string; serverKey: string; ordinals: ReadonlyMap<string, number> }>[];
+    /** A member's picture order is its dictionary's insertion order; ordinals are derived only while sorting. */
+    pictureSources: readonly Readonly<{ machineId: string; serverKey: string; pictures: PluginUiProjectionModel['atmospherePicturesById'] }>[];
 }>;
 
-function samePluginUnionInputs(leftMembers: readonly PluginUiProjectionUnionMember[], rightMembers: readonly PluginUiProjectionUnionMember[],
-    leftSource: Pick<UnionPublicationSource, 'modelIndexes' | 'slices'>,
-    rightSource: Pick<UnionPublicationSource, 'modelIndexes' | 'slices'>, id: string, declarationsOnly = false): boolean {
-    const contributing = (members: readonly PluginUiProjectionUnionMember[], source: typeof leftSource) => members.filter(member => {
-        if (!readString(member.machineId) || !member.projection) return false;
-        const keys = source.modelIndexes.get(member.projection)?.keysByPlugin.get(id);
-        return keys && [...keys].some(([key, ids]) => key !== 'installedPackagesById' && ids.size > 0);
-    }).sort((left, right) => left.machineId.localeCompare(right.machineId)
-        || (left.serverIdentityId ?? left.serverId ?? '').localeCompare(right.serverIdentityId ?? right.serverId ?? ''));
-    const left = contributing(leftMembers, leftSource);
-    const right = contributing(rightMembers, rightSource);
-    return left.length === right.length && left.every((member, index) => {
-        const other = right[index]!;
-        const model = member.projection!;
-        const next = other.projection!;
-        const beforeIndex = leftSource.modelIndexes.get(model)!;
-        const afterIndex = rightSource.modelIndexes.get(next)!;
-        if (member.machineId !== other.machineId || member.serverId !== other.serverId
-            || member.serverIdentityId !== other.serverIdentityId
-            || beforeIndex.publicationIndex.slices[id] !== afterIndex.publicationIndex.slices[id]
-            || !samePluginUiMaterializationFacts(member.materializationsByPluginId?.[id], other.materializationsByPluginId?.[id])) return false;
-        // Declaration correspondence consumes no live readiness or phase.
-        // Readiness, phase and relevant refusals still invalidate availability.
-        return declarationsOnly || (member.phase === other.phase
-            && member.interactionEnabled === other.interactionEnabled && member.unavailableReasonCode === other.unavailableReasonCode
-            && (model.generation === null) === (next.generation === null)
-            && (model.diagnostics === next.diagnostics || memberHasActivationRefusal(member, id) === memberHasActivationRefusal(other, id))
-            && [...beforeIndex.keysByPlugin.get(id)?.get('atmospherePicturesById') ?? []].every(key =>
-                beforeIndex.pictureOrdinals.get(key) === afterIndex.pictureOrdinals.get(key)));
-    });
+/** Membership changes touch only added/removed source keys, never stable suppliers' rows. */
+function prepareUnionContributionKeys(modelIndexes: ReadonlyMap<PluginUiProjectionModel, UnionSourceModelIndex>, previous: UnionPublicationSource | null) {
+    const sourceKeyIndexes = new Set([...modelIndexes.values()].map(index => index.keysByPlugin));
+    const deltas = new Map<string, Map<UnionMapKey, Map<string, number>>>();
+    const accumulate = (index: UnionSourceModelIndex['keysByPlugin'], direction: number) => {
+        for (const [pluginId, maps] of index) {
+            let families = deltas.get(pluginId);
+            if (!families) { families = new Map(); deltas.set(pluginId, families); }
+            for (const [key, ids] of maps) {
+                let counts = families.get(key);
+                if (!counts) { counts = new Map(); families.set(key, counts); }
+                for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + direction);
+            }
+        }
+    };
+    for (const index of previous?.sourceKeyIndexes ?? []) if (!sourceKeyIndexes.has(index)) accumulate(index, -1);
+    for (const index of sourceKeyIndexes) if (!previous?.sourceKeyIndexes.has(index)) accumulate(index, 1);
+    if (previous && deltas.size === 0) return { sourceKeyIndexes, keyCountsByPlugin: previous.keyCountsByPlugin,
+        keysByPlugin: previous.keysByPlugin, pluginIds: previous.pluginIds };
+    const keyCountsByPlugin = new Map(previous?.keyCountsByPlugin);
+    const keysByPlugin = new Map(previous?.keysByPlugin);
+    const pluginIds = new Set(previous?.pluginIds);
+    for (const [pluginId, families] of deltas) {
+        const countsByFamily = new Map(keyCountsByPlugin.get(pluginId));
+        const keysByFamily = new Map(keysByPlugin.get(pluginId));
+        for (const [key, changes] of families) {
+            const counts = new Map(countsByFamily.get(key));
+            let keys: Set<string> | undefined;
+            for (const [id, delta] of changes) {
+                if (delta === 0) continue;
+                const before = counts.get(id) ?? 0;
+                const after = before + delta;
+                if (after > 0) counts.set(id, after);
+                else counts.delete(id);
+                if ((before > 0) !== (after > 0)) {
+                    keys ??= new Set(keysByFamily.get(key));
+                    if (after > 0) keys.add(id);
+                    else keys.delete(id);
+                }
+            }
+            if (counts.size > 0) countsByFamily.set(key, counts);
+            else countsByFamily.delete(key);
+            if (keys) {
+                if (keys.size > 0) keysByFamily.set(key, keys);
+                else keysByFamily.delete(key);
+            }
+        }
+        if (countsByFamily.size > 0) keyCountsByPlugin.set(pluginId, countsByFamily);
+        else keyCountsByPlugin.delete(pluginId);
+        if (keysByFamily.size > 0) keysByPlugin.set(pluginId, keysByFamily);
+        else keysByPlugin.delete(pluginId);
+        if ([...keysByFamily].some(([key, ids]) => key !== 'installedPackagesById' && ids.size > 0)) pluginIds.add(pluginId);
+        else pluginIds.delete(pluginId);
+    }
+    return { sourceKeyIndexes, keyCountsByPlugin, keysByPlugin, pluginIds };
 }
 
 function refreshUnionDeclaredOrigins(source: UnionPublicationSource, published: PluginUiProjectionModel | null,
@@ -740,11 +977,16 @@ function refreshUnionDeclaredOrigins(source: UnionPublicationSource, published: 
 function readPublishedPluginOrigins(keys: ReadonlyMap<UnionMapKey, ReadonlySet<string>> | undefined,
     published: PluginUiProjectionModel | null): readonly PluginMachineExecutionOriginV1[] {
     const origins: PluginMachineExecutionOriginV1[] = [];
+    // Equal origins name the same Machine; compare only within that Machine's group.
+    const byMachine = new Map<string, PluginMachineExecutionOriginV1[]>();
     for (const key of DECLARATION_MAP_KEYS) for (const entryId of keys?.get(key) ?? []) {
         for (const supply of readPluginUiContributionSupplies(published?.[key][entryId])) {
             const origin = supply.executionOrigin;
-            if (origin && getPluginMachineExecutionOriginRef(origin).machineId === supply.machineId
-                && !origins.some(previous => arePluginMachineExecutionOriginsEqual(previous, origin))) origins.push(origin);
+            if (!origin || getPluginMachineExecutionOriginRef(origin).machineId !== supply.machineId) continue;
+            const group = byMachine.get(supply.machineId);
+            if (group?.some(previous => previous === origin || arePluginMachineExecutionOriginsEqual(previous, origin))) continue;
+            if (group) group.push(origin); else byMachine.set(supply.machineId, [origin]);
+            origins.push(origin);
         }
     }
     return origins;
@@ -754,29 +996,24 @@ function readPublishedPluginOrigins(keys: ReadonlyMap<UnionMapKey, ReadonlySet<s
 function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnionMember[], published: PluginUiProjectionModel | null,
     comparisons: DeclarationComparisons, previous: UnionPublicationSource | null,
     previousMembers: readonly PluginUiProjectionUnionMember[] = []): UnionPublicationSource {
-    const supplyFacts = members.map((member, index) => {
-        const preceding = previous?.supplyFacts[index];
-        const sameTarget = (other: PluginUiProjectionUnionMember) => member.machineId === other.machineId
-            && member.serverId === other.serverId && member.serverIdentityId === other.serverIdentityId;
-        const old = preceding && sameTarget(preceding.member) ? preceding : previous?.supplyFacts.find(value => sameTarget(value.member));
+    const supplyFacts = members.map(member => {
+        const old = previous?.supplyFactsByMember.get(unionMemberKey(member));
         return old && samePluginUiProjectionUnionMemberInputs(old.member, member, true) ? old
             : { member, facts: new Map<UnknownRecord, PluginUiContributionSupplyV1>() };
     });
+    const supplyFactsByMember = new Map(supplyFacts.map(facts => [unionMemberKey(facts.member), facts]));
+    const previousMembersByKey = new Map(previousMembers.map(member => [unionMemberKey(member), member]));
     const modelIndexes = new Map<PluginUiProjectionModel, UnionSourceModelIndex>();
     const slices = new Map<PluginUiProjectionModel, ReadonlyMap<string, PluginUiProjectionModel>>();
-    const pluginIds = new Set<string>();
     const hasDeclarations = new Map<PluginUiProjectionModel, boolean>();
-    const keysByPlugin = new Map<string, Map<UnionMapKey, Set<string>>>();
-    const sortedMembers = [...members].sort((left, right) => left.machineId.localeCompare(right.machineId)
-        || (left.serverIdentityId ?? left.serverId ?? '').localeCompare(right.serverIdentityId ?? right.serverId ?? ''));
-    const pictureOrdinals = new Map<PluginUiProjectionModel, ReadonlyMap<string, number>>();
+    const sortedMembers = [...members].sort((left, right) => compareCodeUnits(left.machineId, right.machineId)
+        || compareCodeUnits(left.serverIdentityId ?? left.serverId ?? '', right.serverIdentityId ?? right.serverId ?? ''));
     // Make every reusable current dictionary visible before normalizing any
     // new one. A new source may converge on a later member's existing content.
     for (const member of sortedMembers) {
         const model = member.projection;
         if (!model) continue;
-        const before = previousMembers.find(old => old.machineId === member.machineId
-            && old.serverId === member.serverId && old.serverIdentityId === member.serverIdentityId);
+        const before = previousMembersByKey.get(unionMemberKey(member));
         const index = previous?.modelIndexes.get(model)
             ?? (before?.projection ? previous?.modelIndexes.get(before.projection) : undefined);
         if (index && (previous?.modelIndexes.has(model)
@@ -787,22 +1024,25 @@ function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnion
     for (const member of sortedMembers) {
         const model = member.projection;
         if (!model || slices.has(model)) continue;
-        const previousMember = previousMembers.find(old => old.machineId === member.machineId
-            && old.serverId === member.serverId && old.serverIdentityId === member.serverIdentityId);
+        const previousMember = previousMembersByKey.get(unionMemberKey(member));
         const preceding = previous?.modelIndexes.get(model)
             ?? (previousMember?.projection ? previous?.modelIndexes.get(previousMember.projection) : undefined);
         if (preceding && previous?.modelIndexes.has(model)) {
-            comparisons.projections.set(model, preceding.declarationComparison);
-            for (const slice of preceding.slices.values()) comparisons.projections.set(slice, preceding.declarationComparison);
+            // A retained comparison owner already holds this model and its slices.
+            if (!comparisons.registeredSlices.has(model)) {
+                comparisons.projections.set(model, preceding.declarationComparison);
+                for (const slice of preceding.slices.values()) comparisons.projections.set(slice, preceding.declarationComparison);
+                comparisons.registeredSlices.add(model);
+            }
             modelIndexes.set(model, preceding);
             slices.set(model, preceding.slices);
             hasDeclarations.set(model, preceding.hasDeclarations);
-            pictureOrdinals.set(model, preceding.pictureOrdinals);
             continue;
         }
         const sameDictionaries = previousMember?.projection && UNION_MAP_KEYS.every(key => previousMember.projection![key] === model[key]);
         const publicationIndex = readPublishedProjectionPluginIndex(model)
-            ?? (sameDictionaries && preceding ? preceding.publicationIndex : prepareProjectionPluginIndex(model, preceding?.publicationIndex));
+            ?? (sameDictionaries && preceding ? preceding.publicationIndex
+                : prepareProjectionPluginIndex(model, preceding?.publicationIndex, previousMember?.projection));
         const modelSlices = new Map(Object.entries(publicationIndex.slices).map(([id, slice]) => {
             const old = preceding?.slices.get(id);
             return [id, old && preceding?.publicationIndex.slices[id] === slice && (old.generation === null) === (model.generation === null)
@@ -816,37 +1056,30 @@ function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnion
             : readProjectionDeclarationComparison(model, comparisons);
         comparisons.projections.set(model, declarationComparison);
         for (const slice of modelSlices.values()) comparisons.projections.set(slice, declarationComparison);
+        comparisons.registeredSlices.add(model);
         const modelPluginKeys = publicationIndex === preceding?.publicationIndex ? preceding.keysByPlugin
-            : new Map([...modelSlices].map(([id, slice]) => [id, pluginSliceKeys([slice])]));
+            : new Map([...modelSlices].map(([id, slice]) => [id,
+                preceding?.publicationIndex.slices[id] === publicationIndex.slices[id]
+                    ? preceding.keysByPlugin.get(id)! : pluginSliceKeys([slice])]));
         const declarations = [...modelPluginKeys.values()].some(keys => DECLARATION_MAP_KEYS.some(key => (keys.get(key)?.size ?? 0) > 0));
         slices.set(model, modelSlices);
         hasDeclarations.set(model, declarations);
-        const ordinals = sameDictionaries && preceding ? preceding.pictureOrdinals
-            : new Map(Object.keys(model.atmospherePicturesById).map((key, index) => [key, index]));
         const resourceOrigins: PluginMachineExecutionOriginV1[] = [];
         if (!sameDictionaries || !preceding) for (const entry of Object.values(model.resourcesById)) {
             const origin = readCurrentResourceProducerOrigin(model, entry);
             if (origin && !resourceOrigins.some(previous => arePluginMachineExecutionOriginsEqual(previous, origin))) resourceOrigins.push(origin);
         }
-        pictureOrdinals.set(model, ordinals);
         modelIndexes.set(model, { publicationIndex, declarationComparison, slices: modelSlices, keysByPlugin: modelPluginKeys, hasDeclarations: declarations,
-            pictureOrdinals: ordinals, resourceOrigins: sameDictionaries && preceding ? preceding.resourceOrigins : Object.freeze(resourceOrigins) });
+            resourceOrigins: sameDictionaries && preceding ? preceding.resourceOrigins : Object.freeze(resourceOrigins) });
     }
-    for (const index of modelIndexes.values()) for (const [id, maps] of index.keysByPlugin) {
-        const combined = keysByPlugin.get(id) ?? new Map<UnionMapKey, Set<string>>();
-        for (const [key, ids] of maps) {
-            if (key !== 'installedPackagesById' && ids.size > 0) pluginIds.add(id);
-            const keys = combined.get(key) ?? new Set<string>();
-            for (const entryId of ids) keys.add(entryId);
-            combined.set(key, keys);
-        }
-        keysByPlugin.set(id, combined);
-    }
+    const contributionKeys = prepareUnionContributionKeys(modelIndexes, previous);
+    const { keysByPlugin, pluginIds } = contributionKeys;
     const conflictSensitivePluginIds = new Set<string>();
     const declaredOrigins = new Map<string, readonly PluginMachineExecutionOriginV1[]>();
-    const prepared = { modelIndexes, slices };
+    const changes = collectPluginUnionChanges(previousMembers, members, previous?.modelIndexes, modelIndexes,
+        (member, pluginId) => memberHasActivationRefusal(member, pluginId, member.currentPresentationSections !== undefined));
     for (const id of pluginIds) {
-        if (previous && samePluginUnionInputs(previousMembers, members, previous, prepared, id, true)) {
+        if (previous && !changes.declarations.has(id)) {
             if (previous.conflictSensitivePluginIds.has(id)) conflictSensitivePluginIds.add(id);
             declaredOrigins.set(id, previous.declaredOrigins.get(id) ?? []);
             continue;
@@ -860,28 +1093,36 @@ function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnion
         declaredOrigins.set(id, readPublishedPluginOrigins(keysByPlugin.get(id), published));
     }
     const pictureSources = sortedMembers.flatMap(member => member.projection ? [{ machineId: member.machineId,
-        serverKey: member.serverIdentityId ?? member.serverId ?? '', ordinals: pictureOrdinals.get(member.projection)! }] : []);
-    return { supplyFacts, modelIndexes, slices, pluginIds, conflictSensitivePluginIds, hasDeclarations, keysByPlugin, declaredOrigins, pictureSources };
+        serverKey: member.serverIdentityId ?? member.serverId ?? '', pictures: member.projection.atmospherePicturesById }] : []);
+    return { supplyFacts, supplyFactsByMember, modelIndexes, slices, ...contributionKeys, changedPluginIds: changes.availability,
+        conflictSensitivePluginIds, hasDeclarations, declaredOrigins, pictureSources };
 }
 
+/** An unchanged member keeps its per-plugin scoped identity, so its derived origins are reused. */
+const scopedUnionMembers = new WeakMap<PluginUiProjectionUnionMember, Map<string, PluginUiProjectionUnionMember>>();
+const NO_SELECTABLE_ORIGINS: readonly PluginMachineExecutionOriginV1[] = Object.freeze([]);
+
 function pluginUnionMembers(members: readonly PluginUiProjectionUnionMember[], source: UnionPublicationSource, pluginId: string,
-    previousSource: UnionPublicationSource) {
+    previousFacts: readonly (UnionPublicationSource['supplyFacts'][number]['facts'] | undefined)[]) {
     const supplyFacts = new Map<PluginUiProjectionUnionMember, UnionSupplyFacts>();
     const scopedMembers = members.map((member, index) => {
-        const scoped = { ...member,
-            // The source slice, unlike an output-index dictionary slice, carries
-            // this source's readiness and activation diagnostics.
-            projection: member.projection ? source.slices.get(member.projection)?.get(pluginId) ?? null : null,
-            materializationsByPluginId: member.materializationsByPluginId?.[pluginId]
-                ? { [pluginId]: member.materializationsByPluginId[pluginId]! } : undefined,
-            selectableExecutionOrigins: member.selectableExecutionOrigins?.filter(origin => getPluginMachineExecutionOriginRef(origin).pluginId === pluginId),
-        };
+        // The source slice, unlike an output-index dictionary slice, carries
+        // this source's readiness and activation diagnostics.
+        const projection = member.projection ? source.slices.get(member.projection)?.get(pluginId) ?? null : null;
+        let retained = scopedUnionMembers.get(member);
+        if (!retained) { retained = new Map(); scopedUnionMembers.set(member, retained); }
+        let scoped = retained.get(pluginId);
+        if (!scoped || scoped.projection !== projection) {
+            scoped = { ...member, projection,
+                materializationsByPluginId: member.materializationsByPluginId?.[pluginId]
+                    ? { [pluginId]: member.materializationsByPluginId[pluginId]! } : undefined,
+                selectableExecutionOrigins: member.selectableExecutionOrigins
+                    ? readSelectableOriginsByPluginId(member.selectableExecutionOrigins).get(pluginId) ?? NO_SELECTABLE_ORIGINS : undefined,
+            };
+            retained.set(pluginId, scoped);
+        }
         const facts = source.supplyFacts[index];
-        const before = previousSource.supplyFacts[index];
-        const sameTarget = (other: PluginUiProjectionUnionMember) => member.machineId === other.machineId
-            && member.serverId === other.serverId && member.serverIdentityId === other.serverIdentityId;
-        const previous = before && sameTarget(before.member) ? before : previousSource.supplyFacts.find(value => sameTarget(value.member));
-        if (facts) supplyFacts.set(scoped, { facts: facts.facts, previousFacts: previous?.facts });
+        if (facts) supplyFacts.set(scoped, { facts: facts.facts, previousFacts: previousFacts[index] });
         return scoped;
     });
     return { members: scopedMembers, supplyFacts };
@@ -906,8 +1147,9 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
     const replacements = new Map<UnionMapKey, Map<string, unknown>>();
     const removed = new Map<UnionMapKey, Set<string>>();
     const changedModels = new Map<string, PluginUiProjectionModel | null>();
+    const previousFacts = members.map(member => previousSource.supplyFactsByMember.get(unionMemberKey(member))?.facts);
     for (const id of changed) {
-        const scoped = pluginUnionMembers(members, source, id, previousSource);
+        const scoped = pluginUnionMembers(members, source, id, previousFacts);
         const derived = derivePluginUiProjectionUnion(scoped.members, selections, comparisons, scoped.supplyFacts);
         const pluginKeys = new Map(UNION_MAP_KEYS.map(key => [key, new Set([
             ...previousSource.keysByPlugin.get(id)?.get(key) ?? [], ...source.keysByPlugin.get(id)?.get(key) ?? [],
@@ -930,12 +1172,12 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
         = readUnionPublicationFacts(members, selections, source);
     const maps: Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>> = {};
     for (const key of UNION_MAP_KEYS) {
-        const old = snapshot.pluginUiProjection?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key];
+        const old = snapshot.pluginUiProjection?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key]!;
         const updates = replacements.get(key) ?? new Map<string, unknown>();
         const removals = removed.get(key) ?? new Set<string>();
         const pictureOrderChanged = key === 'atmospherePicturesById' && (source.pictureSources.length !== previousSource.pictureSources.length
             || source.pictureSources.some((member, index) => member.machineId !== previousSource.pictureSources[index]?.machineId
-                || member.serverKey !== previousSource.pictureSources[index]?.serverKey || member.ordinals !== previousSource.pictureSources[index]?.ordinals));
+                || member.serverKey !== previousSource.pictureSources[index]?.serverKey || member.pictures !== previousSource.pictureSources[index]?.pictures));
         if (!pictureOrderChanged && [...removals].every(id => Object.hasOwn(old, id) === updates.has(id) && (!updates.has(id) || old[id] === updates.get(id)))) {
             maps[key] = old;
             continue;
@@ -947,11 +1189,22 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
             // The picture picker consumes this family's insertion order. The
             // canonical first supply identifies its actual first emitter, even
             // when another picture source was individually rejected.
+            const ordinalsBySource = new Map<number, ReadonlyMap<string, number>>();
+            const ordinal = (index: number, id: string): number => {
+                const pictures = source.pictureSources[index]?.pictures;
+                if (!pictures) return 0;
+                let ordinals = ordinalsBySource.get(index);
+                if (!ordinals) {
+                    ordinals = new Map(Object.keys(pictures).map((key, position) => [key, position]));
+                    ordinalsBySource.set(index, ordinals);
+                }
+                return ordinals.get(id) ?? 0;
+            };
             const coordinate = (id: string): readonly [number, number] => {
                 const supply = readPluginUiContributionSupplies(map[id])[0];
                 const index = source.pictureSources.findIndex(member => member.machineId === supply?.machineId
                     && member.serverKey === (supply.serverIdentityId ?? supply.serverId ?? ''));
-                return [index, source.pictureSources[index]?.ordinals.get(id) ?? 0];
+                return [index, ordinal(index, id)];
             };
             const ordered = Object.keys(map).map(id => ({ id, coordinate: coordinate(id) }))
                 .sort((left, right) => left.coordinate[0] - right.coordinate[0] || left.coordinate[1] - right.coordinate[1]);
@@ -966,20 +1219,12 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
     let pluginUiProjection = snapshot.pluginUiProjection;
     if (admitted.length === 0) {
         pluginUiProjection = emptyProjection;
-    } else {
-        const pending = retainPluginUiProjectionValue(pluginUiProjection?.establishingExecutionTargetsByPluginId,
-            establishingFacts.establishingExecutionTargetsByPluginId);
-        if (modelChanged || (pluginUiProjection?.generation == null) !== (generation === null)
-            || pending !== pluginUiProjection?.establishingExecutionTargetsByPluginId) {
-            const base = pluginUiProjection ?? [...changedModels.values()].find(model => model !== null) ?? EMPTY_PLUGIN_UI_PROJECTION;
-            const { establishingExecutionTargetsByPluginId: _previousPending, ...withoutPending } = base;
-            pluginUiProjection = Object.freeze({ ...withoutPending, ...maps, generation,
-                ...(pending ? { establishingExecutionTargetsByPluginId: pending } : {}),
-            }) as PluginUiProjectionModel;
-        }
-        if (generation === null && UNION_MAP_KEYS.filter(key => key !== 'installedPackagesById')
-            .every(key => Object.keys(pluginUiProjection?.[key] ?? {}).length === 0)) pluginUiProjection = emptyProjection ?? EMPTY_PLUGIN_UI_PROJECTION;
+    } else if (modelChanged || (pluginUiProjection?.generation == null) !== (generation === null)) {
+        const base = pluginUiProjection ?? [...changedModels.values()].find(model => model !== null) ?? EMPTY_PLUGIN_UI_PROJECTION;
+        pluginUiProjection = Object.freeze({ ...base, ...maps, generation }) as PluginUiProjectionModel;
     }
+    if (admitted.length > 0 && generation === null && UNION_MAP_KEYS.filter(key => key !== 'installedPackagesById')
+        .every(key => Object.keys(pluginUiProjection?.[key] ?? {}).length === 0)) pluginUiProjection = emptyProjection ?? EMPTY_PLUGIN_UI_PROJECTION;
     if (pluginUiProjection && snapshot.pluginUiProjection && admitted.length === 0) pluginUiProjection =
         retainPluginUiProjectionValue(snapshot.pluginUiProjection, pluginUiProjection) as PluginUiProjectionModel;
     if (pluginUiProjection && pluginUiProjection !== snapshot.pluginUiProjection) {
@@ -987,20 +1232,30 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
         pluginUiProjection = publishProjectionPluginIndex(pluginUiProjection, previousIndex
             ? replacePublishedPluginSlices(previousIndex, changedModels) : prepareProjectionPluginIndex(pluginUiProjection));
     }
+    // Pending targets are a union fact; their churn never replaces the declaration model above.
+    const establishing = retainEstablishingTargets(snapshot.establishingExecutionTargetsByPluginId,
+        establishingFacts.establishingExecutionTargetsByPluginId);
     return pluginUiProjection === snapshot.pluginUiProjection && interactionEnabled === snapshot.interactionEnabled
+        && establishing === snapshot.establishingExecutionTargetsByPluginId
         && phase === snapshot.phase && hasEstablishingMembers === snapshot.hasEstablishingMembers
         && soleMember?.unavailableReasonCode === snapshot.unavailableReasonCode
         && (soleMember?.machineId ?? null) === snapshot.machineId && (soleMember?.serverId ?? null) === snapshot.serverId
         ? snapshot : Object.freeze({ pluginUiProjection, phase, hasEstablishingMembers, interactionEnabled,
-            unavailableReasonCode: soleMember?.unavailableReasonCode, machineId: soleMember?.machineId ?? null, serverId: soleMember?.serverId ?? null });
+            unavailableReasonCode: soleMember?.unavailableReasonCode, machineId: soleMember?.machineId ?? null, serverId: soleMember?.serverId ?? null,
+            ...(establishing ? { establishingExecutionTargetsByPluginId: establishing } : {}) });
 }
 
 /** Runtime identity and health are not portable declaration content. */
-function declarationContent(entry: unknown): unknown {
-    const record = asRecord(entry);
-    if (!record) return entry;
+function declarationContent(record: UnknownRecord): UnknownRecord {
     const { occurrenceId, executionOrigin, sourceCustody, immutableGenerationId, generation,
         enabled, availability, available, runtimeMode, runtimeDiagnostics, diagnostics, ...content } = record;
+    const runtime = content.contributionKind === 'surfacePlacement' ? asRecord(content.runtime) : null;
+    if (runtime && Object.hasOwn(runtime, 'resourceCapability')) {
+        // Resource capability belongs to the exact supplier, outside the installed declaration.
+        const { resourceCapability, ...otherRuntime } = runtime;
+        if (Object.keys(otherRuntime).length === 0) delete content.runtime;
+        else content.runtime = otherRuntime;
+    }
     const renderer = asRecord(content.renderer);
     if (renderer?.kind !== 'declarative' || renderer.model === undefined) return content;
     // Registry projection already owns model admission. Fleet agreement compares
@@ -1011,13 +1266,52 @@ function declarationContent(entry: unknown): unknown {
 }
 
 type DeclarationComparisons = {
-    entries: WeakMap<UnknownRecord, JsonValue>;
+    entries: WeakMap<UnknownRecord, ReturnType<typeof declarationContent>>;
     projections: Map<PluginUiProjectionModel, ProjectionDeclarationComparison>;
     materializations: Map<PluginMachineMaterializationV1, MaterializationDeclarationComparison>;
+    /**
+     * Interned facts of the retained materializations, bucketed by a content
+     * key that equal content must share (manifest id; artifact digest, contribution and id). An
+     * interning pass then compares only candidates that can be equal, not
+     * every plugin's facts (quadratic across the fleet on a Machine re-read).
+     */
+    manifestsById: Map<string, NonNullable<MaterializationDeclarationComparison['manifest']>[]>;
+    artifactsByKey: Map<string, PluginMachineMaterializationV1['uiArtifacts'][number][]>;
+    artifactSetDigests: WeakMap<PluginMachineMaterializationV1['uiArtifacts'], ReturnType<typeof digestPluginMachineUiArtifactSetV1>>;
+    /** Models whose plugin slices this owner already registered in `projections`. */
+    registeredSlices: WeakSet<PluginUiProjectionModel>;
 };
+const declarationComparisonOptions = { omitUndefinedObjectMembers: true } as const;
 
 function createDeclarationComparisons(): DeclarationComparisons {
-    return { entries: new WeakMap(), projections: new Map(), materializations: new Map() };
+    return { entries: new WeakMap(), projections: new Map(), materializations: new Map(), manifestsById: new Map(), artifactsByKey: new Map(),
+        artifactSetDigests: new WeakMap(), registeredSlices: new WeakSet() };
+}
+
+/** Records facts that are already interned; registration itself never compares content. */
+function registerMaterializationDeclarationComparison(comparisons: DeclarationComparisons, materialization: PluginMachineMaterializationV1,
+    facts: MaterializationDeclarationComparison): void {
+    comparisons.materializations.set(materialization, facts);
+    const add = <T>(buckets: Map<string, T[]>, key: string, value: T) => {
+        const bucket = buckets.get(key);
+        if (!bucket) buckets.set(key, [value]);
+        else if (!bucket.includes(value)) bucket.push(value);
+    };
+    if (facts.manifest) add(comparisons.manifestsById, facts.manifest.id, facts.manifest);
+    for (const artifact of facts.artifacts) add(comparisons.artifactsByKey, artifactInternKey(artifact), artifact);
+}
+
+/** Fields equal artifact content must share; length-prefixed so no two tuples collide. */
+function artifactInternKey(artifact: PluginMachineMaterializationV1['uiArtifacts'][number]): string {
+    return [artifact.artifactDigest, artifact.contributionId, artifact.artifactId].map(part => `${part.length}:${part}`).join('/');
+}
+
+/** Returns the retained fact equal to `value`, or `value` itself when it is the first of its content. */
+function internDeclarationFact<T>(buckets: ReadonlyMap<string, readonly T[]>, key: string, value: T): T {
+    for (const candidate of buckets.get(key) ?? []) {
+        if (candidate === value || sameStrictJsonValue(value, candidate, declarationComparisonOptions)) return candidate;
+    }
+    return value;
 }
 
 /** Current inputs bound retention; unchanged source rows keep their prepared facts. */
@@ -1029,17 +1323,28 @@ function retainDeclarationComparisons(models: readonly PluginUiProjectionModel[]
     // when just a currentness carrier changes. Selection and currentness stay
     // in the freshly bounded projection/materialization indexes below.
     next.entries = previous.entries;
+    next.artifactSetDigests = previous.artifactSetDigests;
     // Register every surviving descriptive fact before preparing new inputs.
     // A replaced report may keep the same owned manifest/artifact roots; no
     // phase, trust, selection or execution admission decision is retained here.
+    const key = (value: PluginMachineMaterializationV1) => [
+        value.serverIdentityId, value.machineId, value.materializationId, value.pluginId,
+    ].map(part => `${part.length}:${part}`).join('/');
+    // Only a replaced report needs its predecessor by source key.
+    let previousBySource: Map<string, PluginMachineMaterializationV1> | undefined;
     for (const materialization of materializations) {
+        const retained = previous.materializations.get(materialization);
+        if (retained) { registerMaterializationDeclarationComparison(next, materialization, retained); continue; }
+        previousBySource ??= new Map([...previous.materializations.keys()].map(value => [key(value), value]));
+        const candidate = previousBySource.get(key(materialization));
         const previousInput = previous.materializations.has(materialization) ? materialization
-            : [...previous.materializations.keys()].find(value => value.portableRelease === materialization.portableRelease
-                && value.sourceClass === materialization.sourceClass
-                && value.archiveDigestSha256 === materialization.archiveDigestSha256
-                && value.declaredManifest === materialization.declaredManifest && value.uiArtifacts === materialization.uiArtifacts);
+            : candidate && candidate.portableRelease === materialization.portableRelease
+                && candidate.sourceClass === materialization.sourceClass
+                && candidate.archiveDigestSha256 === materialization.archiveDigestSha256
+                && candidate.declaredManifest === materialization.declaredManifest && candidate.uiArtifacts === materialization.uiArtifacts
+                ? candidate : undefined;
         const facts = previousInput && previous.materializations.get(previousInput);
-        if (facts) next.materializations.set(materialization, facts);
+        if (facts) registerMaterializationDeclarationComparison(next, materialization, facts);
     }
     for (const model of models) {
         if (next.projections.has(model)) continue;
@@ -1049,50 +1354,52 @@ function retainDeclarationComparisons(models: readonly PluginUiProjectionModel[]
     return next;
 }
 
-function readDeclarationComparisonSnapshot(entry: unknown, comparisons: DeclarationComparisons): JsonValue {
-    const record = asRecord(entry);
-    if (!record) return projectNativeJsonValueForTransport(entry);
-    const previous = comparisons.entries.get(record);
+function readDeclarationComparisonSnapshot(entry: UnknownRecord, comparisons: DeclarationComparisons): ReturnType<typeof declarationContent> {
+    const previous = comparisons.entries.get(entry);
     if (previous !== undefined) return previous;
-    const snapshot = projectNativeJsonValueForTransport(declarationContent(record));
-    comparisons.entries.set(record, snapshot);
+    // PluginUiProjectionModel is an admitted, immutable producer publication,
+    // not wire ingress. Keep its native projection type and owned children;
+    // converting it back to strict JSON repeated admission at every new shell.
+    const snapshot = declarationContent(entry);
+    comparisons.entries.set(entry, snapshot);
     return snapshot;
 }
 
 function sameDeclarationContent(left: unknown, right: unknown, comparisons: DeclarationComparisons): boolean {
-    return left === right || sameStrictJsonValue(readDeclarationComparisonSnapshot(left, comparisons), readDeclarationComparisonSnapshot(right, comparisons));
+    if (left === right) return true;
+    const leftRecord = asRecord(left);
+    const rightRecord = asRecord(right);
+    return leftRecord !== null && rightRecord !== null
+        && sameStrictJsonValue(readDeclarationComparisonSnapshot(leftRecord, comparisons), readDeclarationComparisonSnapshot(rightRecord, comparisons), declarationComparisonOptions);
 }
 
-type DeclarationComparisonEntry = readonly [string, JsonValue];
+type DeclarationComparisonEntry = readonly [string, ReturnType<typeof declarationContent>];
 type DeclarationComparisonFamilies = readonly (readonly DeclarationComparisonEntry[])[];
 type ProjectionDeclarationComparison = Readonly<{
     familiesByPluginId: ReadonlyMap<string, DeclarationComparisonFamilies>;
     stampedPluginIds: ReadonlySet<string>;
 }>;
 type MaterializationDeclarationComparison = Readonly<{
-    manifest: JsonValue;
-    artifacts: readonly JsonValue[];
+    manifest: NonNullable<PluginMachineMaterializationV1['declaredManifest']> | null;
+    artifacts: PluginMachineMaterializationV1['uiArtifacts'];
 }>;
 
 function readMaterializationDeclarationComparison(materialization: PluginMachineMaterializationV1,
     comparisons: DeclarationComparisons): MaterializationDeclarationComparison {
     const previous = comparisons.materializations.get(materialization);
     if (previous) return previous;
-    let manifest = materialization.portableRelease ? null : projectNativeJsonValueForTransport(materialization.declaredManifest ?? null);
-    for (const facts of comparisons.materializations.values()) {
-        if (sameStrictJsonValue(manifest, facts.manifest)) { manifest = facts.manifest; break; }
-    }
-    const artifacts: JsonValue[] = [];
+    const declared = materialization.portableRelease ? null : materialization.declaredManifest ?? null;
+    const manifest = declared && internDeclarationFact(comparisons.manifestsById, declared.id, declared);
+    const artifacts: PluginMachineMaterializationV1['uiArtifacts'][number][] = [];
     for (const artifact of materialization.uiArtifacts) {
-        let snapshot = normalizeStrictJsonValue(artifact);
-        const candidates = [...artifacts, ...[...comparisons.materializations.values()].flatMap(facts => facts.artifacts)];
-        for (const candidate of candidates) {
-            if (sameStrictJsonValue(snapshot, candidate)) { snapshot = candidate; break; }
-        }
-        artifacts.push(snapshot);
+        const key = artifactInternKey(artifact);
+        // Earlier slots of this materialization are candidates too.
+        const own = artifacts.find(previous => artifactInternKey(previous) === key
+            && (previous === artifact || sameStrictJsonValue(artifact, previous, declarationComparisonOptions)));
+        artifacts.push(own ?? internDeclarationFact(comparisons.artifactsByKey, key, artifact));
     }
     const facts = Object.freeze({ manifest, artifacts: Object.freeze(artifacts) });
-    comparisons.materializations.set(materialization, facts);
+    registerMaterializationDeclarationComparison(comparisons, materialization, facts);
     return facts;
 }
 
@@ -1106,14 +1413,15 @@ function readProjectionDeclarationComparison(model: PluginUiProjectionModel, com
     const stampedPluginIds = new Set<string>();
     for (const [index, family] of families.entries()) {
         for (const [key, entry] of Object.entries(family)) {
-            const pluginId = asRecord(entry)?.pluginId;
-            if (typeof pluginId !== 'string') continue;
+            const record = asRecord(entry);
+            const pluginId = record?.pluginId;
+            if (!record || typeof pluginId !== 'string') continue;
             let grouped = groupedFamiliesByPluginId.get(pluginId);
             if (!grouped) {
                 grouped = Array.from({ length: families.length }, (): DeclarationComparisonEntry[] => []);
                 groupedFamiliesByPluginId.set(pluginId, grouped);
             }
-            grouped[index]!.push([key, readDeclarationComparisonSnapshot(entry, comparisons)]);
+            grouped[index]!.push([key, readDeclarationComparisonSnapshot(record, comparisons)]);
             if (index < declarationFamilies.length && !stampedPluginIds.has(pluginId)
                 && readPluginUiProjectionEntryExecutionOrigin(entry) !== null) stampedPluginIds.add(pluginId);
         }
@@ -1121,7 +1429,7 @@ function readProjectionDeclarationComparison(model: PluginUiProjectionModel, com
     const familiesByPluginId = new Map<string, DeclarationComparisonFamilies>();
     for (const [pluginId, grouped] of groupedFamiliesByPluginId) {
         for (const family of grouped) {
-            family.sort(([left], [right]) => left.localeCompare(right));
+            family.sort(([left], [right]) => compareCodeUnits(left, right));
             for (const entry of family) Object.freeze(entry);
             Object.freeze(family);
         }
@@ -1132,11 +1440,10 @@ function readProjectionDeclarationComparison(model: PluginUiProjectionModel, com
             const candidate = other.familiesByPluginId.get(pluginId);
             if (!candidate || compared.has(candidate)) continue;
             compared.add(candidate);
-            if (sameStrictJsonValue(candidate, grouped)) { canonical = candidate; break; }
+            if (sameStrictJsonValue(candidate, grouped, declarationComparisonOptions)) { canonical = candidate; break; }
         }
-        // Only this owner prepares these source-neutral cloned JSON facts.
-        // Both raw one-shot inputs and live dictionaries pass this strict
-        // comparison before reference inequality can mean disagreement.
+        // This owner compares source-neutral views of admitted projection
+        // facts. Ingress remains with the transport/Availability schemas.
         familiesByPluginId.set(pluginId, canonical);
     }
     const comparison = { familiesByPluginId, stampedPluginIds };
@@ -1174,7 +1481,20 @@ function samePluginDeclarationContent(
         // this current comparison owner; inequality is already known content
         // disagreement, not a reason to walk the same payload again.
         if (leftCorrespondence !== rightCorrespondence) return false;
-    } else if (!sameStrictJsonValue(leftCorrespondence, rightCorrespondence)) return false;
+    } else if (!sameStrictJsonValue(leftCorrespondence, rightCorrespondence, declarationComparisonOptions)) return false;
+    if (leftMaterialization?.uiArtifactSetDigest || rightMaterialization?.uiArtifactSetDigest) {
+        const digest = (materialization: typeof leftMaterialization) => {
+            if (!materialization || (materialization.portableRelease && !materialization.archiveDigestSha256)) return undefined;
+            if (materialization.uiArtifactSetDigest) return materialization.uiArtifactSetDigest;
+            const slots = materialization.uiArtifacts;
+            const held = comparisons.artifactSetDigests.get(slots);
+            if (held) return held;
+            const resolved = digestPluginMachineUiArtifactSetV1(slots);
+            comparisons.artifactSetDigests.set(slots, resolved);
+            return resolved;
+        };
+        return digest(leftMaterialization) === digest(rightMaterialization);
+    }
     const artifacts = (materialization: typeof leftMaterialization) => materialization && (!materialization.portableRelease || materialization.archiveDigestSha256)
         ? readMaterializationDeclarationComparison(materialization, comparisons).artifacts : [];
     const leftArtifacts = artifacts(leftMaterialization);
@@ -1192,15 +1512,6 @@ function samePluginDeclarationContent(
     });
 }
 
-export type PluginUiExecutionOriginCandidateFacts = Readonly<{
-    establishingTargets: readonly MachineAdministrationTargetV1[];
-    sourceCandidates: readonly PluginMachineSourceExecutionOriginCandidateV1[];
-    declaredDefaultOrigins: readonly PluginMachineExecutionOriginV1[];
-    machineRejections: readonly PluginMachineExecutionOriginRejectionV1[];
-    autoPick: boolean;
-    renderedVersion?: string;
-}>;
-
 /** Project exact reported supplies into Administration; never elect an origin here. */
 export function readPluginUiExecutionOriginCandidates(params: Readonly<{
     projection: PluginUiProjectionModel | null;
@@ -1210,6 +1521,8 @@ export function readPluginUiExecutionOriginCandidates(params: Readonly<{
     members?: readonly PluginUiProjectionUnionMember[];
     /** This consumer's last projection, retained only when every selection fact is unchanged. */
     previous?: PluginUiExecutionOriginCandidateFacts;
+    /** The union's pending Machines for this plugin (`PluginUiProjectionUnion.establishingExecutionTargetsByPluginId`). */
+    establishingTargets?: readonly MachineAdministrationTargetV1[];
 }>): PluginUiExecutionOriginCandidateFacts {
     const entries = params.entry ? [params.entry] : params.projection
         ? declarationMaps(params.projection).flatMap(map => Object.values(map).filter(entry => asRecord(entry)?.pluginId === params.pluginId)) : [];
@@ -1220,97 +1533,38 @@ function derivePluginUiExecutionOriginCandidates(
     params: Parameters<typeof readPluginUiExecutionOriginCandidates>[0],
     entries: readonly unknown[],
 ): PluginUiExecutionOriginCandidateFacts {
-    const sourceCandidates: PluginMachineSourceExecutionOriginCandidateV1[] = [];
-    const declaredDefaultOrigins: PluginMachineExecutionOriginV1[] = [];
-    const machineRejections: PluginMachineExecutionOriginRejectionV1[] = [];
-    const establishingTargets: MachineAdministrationTargetV1[] = [...(params.projection?.establishingExecutionTargetsByPluginId?.[params.pluginId] ?? [])];
     const packageSupplies: PluginUiContributionSupplyV1[] = [];
     for (const member of params.members ?? []) {
-        if (!member.projection) continue;
-        const installed = member.projection.installedPackagesById[params.pluginId];
-        if (!installed) continue;
-        // Availability already supplies portable installations and owns their immutable-content
-        // admission. A package occurrence must never introduce an alternate source for one.
-        if (member.materializationsByPluginId?.[params.pluginId]?.portableRelease) continue;
-        const origin = resolveMemberContributionOrigin({ ...member, projection: member.projection }, {
-            pluginId: params.pluginId, occurrenceId: installed.occurrenceId, executionOrigin: installed.executionOrigin,
-        });
-        if (!origin || (!origin.executionOrigin && !origin.unavailableReasonCode)) continue;
-        packageSupplies.push({ ...origin, occurrenceId: installed.occurrenceId ?? null, pluginVersion: installed.version ?? null,
-            sourceCustody: installed.sourceCustody ?? null,
-            executionTargetDefault: installed.executionTarget?.default === 'installation',
-            executionTargetAutoPick: installed.executionTarget?.autoPick });
+        const supply = readMemberPackageSupply(member, params.pluginId);
+        if (supply) packageSupplies.push(supply);
     }
-    const supplyGroups = [
-        ...entries.map(entry => ({ conflict: asRecord(entry)?.hostCompatibility === 'conflict', supplies: readPluginUiContributionSupplies(entry) })),
-        { conflict: entries.some(entry => asRecord(entry)?.hostCompatibility === 'conflict'), supplies: packageSupplies },
-    ];
-    for (const { conflict, supplies } of supplyGroups) {
-        for (const supply of supplies) {
-            if (supply.phase === 'establishing' && supply.serverIdentityId
-                && !establishingTargets.some(target => target.serverIdentityId === supply.serverIdentityId && target.machineId === supply.machineId)) {
-                establishingTargets.push({ serverIdentityId: supply.serverIdentityId, machineId: supply.machineId });
-            }
-            const origin = supply.executionOrigin;
-            const reason = readPluginUiSupplyRejection(supply);
-            const serverIdentityId = origin?.serverIdentityId ?? supply.serverIdentityId;
-            if (reason && serverIdentityId && !machineRejections.some(entry => entry.serverIdentityId === serverIdentityId
-                && entry.machineId === supply.machineId)) {
-                machineRejections.push({ serverIdentityId, machineId: supply.machineId, reason });
-            }
-            if (!origin || getPluginMachineExecutionOriginRef(origin).pluginId !== params.pluginId) continue;
-            if (supply.executionTargetDefault && !conflict
-                && !declaredDefaultOrigins.some(candidate => arePluginMachineExecutionOriginsEqual(candidate, origin))) declaredDefaultOrigins.push(origin);
-            if (!('sourceRef' in origin) || !supply.occurrenceId || !supply.pluginVersion
-                || !supply.serverId
-                || sourceCandidates.some(candidate => arePluginMachineExecutionOriginsEqual(candidate.source.origin, origin))) continue;
-            sourceCandidates.push(Object.freeze({
-                source: Object.freeze({ origin, version: supply.pluginVersion, occurrenceId: supply.occurrenceId,
-                    serverId: supply.serverId }),
-                // A machine-local source is selected by exact custody, not by
-                // correspondence with another Machine's portable release.
-                releaseContent: 'matched',
-                validation: reason ? { kind: 'rejected' as const, reason }
-                    : supply.phase === 'current' && supply.interactionEnabled ? { kind: 'admitted' as const }
-                        : { kind: 'rejected' as const, reason: 'stale' as const },
-            }));
+    return derivePluginUiExecutionOriginCandidateFacts(params, entries, packageSupplies);
+}
+
+/** A package occurrence's supply is a function of its immutable member; another Machine's report never rebuilds it. */
+const memberPackageSupplies = new WeakMap<PluginUiProjectionUnionMember, Map<string, PluginUiContributionSupplyV1 | null>>();
+function readMemberPackageSupply(member: PluginUiProjectionUnionMember, pluginId: string): PluginUiContributionSupplyV1 | null {
+    let supplies = memberPackageSupplies.get(member);
+    if (!supplies) { supplies = new Map(); memberPackageSupplies.set(member, supplies); }
+    const retained = supplies.get(pluginId);
+    if (retained !== undefined) return retained;
+    let supply: PluginUiContributionSupplyV1 | null = null;
+    const installed = member.projection?.installedPackagesById[pluginId];
+    // Availability already supplies portable installations and owns their immutable-content
+    // admission. A package occurrence must never introduce an alternate source for one.
+    if (member.projection && installed && !member.materializationsByPluginId?.[pluginId]?.portableRelease) {
+        const origin = resolveMemberContributionOrigin({ ...member, projection: member.projection }, {
+            pluginId, occurrenceId: installed.occurrenceId, executionOrigin: installed.executionOrigin,
+        });
+        if (origin && (origin.executionOrigin || origin.unavailableReasonCode)) {
+            supply = { ...origin, occurrenceId: installed.occurrenceId ?? null, pluginVersion: installed.version ?? null,
+                sourceCustody: installed.sourceCustody ?? null,
+                executionTargetDefault: installed.executionTarget?.default === 'installation',
+                executionTargetAutoPick: installed.executionTarget?.autoPick };
         }
     }
-    const installed = params.projection?.installedPackagesById[params.pluginId];
-    const autoPick = installed ? installed.executionTarget?.autoPick !== false
-        : !supplyGroups.some(({ supplies }) => supplies.some(supply => supply.executionTargetAutoPick === false));
-    const renderedVersion = installed?.version;
-    const previous = params.previous;
-    if (previous && previous.autoPick === autoPick && previous.renderedVersion === renderedVersion
-        && previous.establishingTargets.length === establishingTargets.length
-        && establishingTargets.every((target, index) => target.serverIdentityId === previous.establishingTargets[index]!.serverIdentityId
-            && target.machineId === previous.establishingTargets[index]!.machineId)
-        && previous.sourceCandidates.length === sourceCandidates.length
-        && sourceCandidates.every((candidate, index) => {
-            const other = previous.sourceCandidates[index]!;
-            return candidate.source.serverId === other.source.serverId
-                && candidate.source.version === other.source.version
-                && candidate.source.occurrenceId === other.source.occurrenceId
-                && arePluginMachineExecutionOriginsEqual(candidate.source.origin, other.source.origin)
-                && candidate.releaseContent === other.releaseContent
-                && candidate.validation.kind === other.validation.kind
-                && (candidate.validation.kind !== 'rejected'
-                    || (other.validation.kind === 'rejected' && candidate.validation.reason === other.validation.reason));
-        })
-        && previous.declaredDefaultOrigins.length === declaredDefaultOrigins.length
-        && declaredDefaultOrigins.every((origin, index) => arePluginMachineExecutionOriginsEqual(origin, previous.declaredDefaultOrigins[index]!))
-        && previous.machineRejections.length === machineRejections.length
-        && machineRejections.every((rejection, index) => {
-            const other = previous.machineRejections[index]!;
-            return rejection.serverIdentityId === other.serverIdentityId && rejection.machineId === other.machineId
-                && rejection.reason === other.reason;
-        })) return previous;
-    return Object.freeze({ establishingTargets: Object.freeze(establishingTargets), sourceCandidates: Object.freeze(sourceCandidates), declaredDefaultOrigins: Object.freeze(declaredDefaultOrigins),
-        // The rendered declaration owns policy. An older replica's opt-out
-        // cannot change the current rendered release's automatic placement.
-        autoPick,
-        ...(renderedVersion ? { renderedVersion } : {}),
-        machineRejections: Object.freeze(machineRejections) });
+    supplies.set(pluginId, supply);
+    return supply;
 }
 
 type CandidatePublicationInput = Readonly<{
@@ -1325,8 +1579,10 @@ function sameCandidateMembers(left: readonly PluginUiProjectionUnionMember[], ri
         const other = right[index]!;
         if (member === other) return true;
         return member.machineId === other.machineId && member.serverId === other.serverId
-            && member.serverIdentityId === other.serverIdentityId && member.phase === other.phase
-            && member.unavailableReasonCode === other.unavailableReasonCode && member.interactionEnabled === other.interactionEnabled
+            && member.serverIdentityId === other.serverIdentityId
+            && readMemberPluginPhase(member, pluginId) === readMemberPluginPhase(other, pluginId)
+            && member.unavailableReasonCode === other.unavailableReasonCode
+            && isMemberPluginInteractive(member, pluginId) === isMemberPluginInteractive(other, pluginId)
             && (member.projection?.generation == null) === (other.projection?.generation == null)
             && member.projection?.installedPackagesById[pluginId] === other.projection?.installedPackagesById[pluginId]
             && samePluginUiMaterializationFacts(member.materializationsByPluginId?.[pluginId], other.materializationsByPluginId?.[pluginId])
@@ -1334,25 +1590,55 @@ function sameCandidateMembers(left: readonly PluginUiProjectionUnionMember[], ri
     });
 }
 
+const installedPackageIds = new WeakMap<object, readonly string[]>();
+const NO_PACKAGE_IDS: readonly string[] = Object.freeze([]);
+function readInstalledPackageIds(packages: PluginUiProjectionModel['installedPackagesById'] | undefined): readonly string[] {
+    if (!packages) return NO_PACKAGE_IDS;
+    let ids = installedPackageIds.get(packages);
+    if (!ids) { ids = Object.freeze(Object.keys(packages)); installedPackageIds.set(packages, ids); }
+    return ids;
+}
+
 /** Group declaration families once for all demanded plugins at source publication. */
 export function createPluginUiExecutionOriginCandidatePublication() {
     let projection: PluginUiProjectionModel | null = null;
+    let establishing: EstablishingTargetsByPluginId | undefined;
     let members: readonly PluginUiProjectionUnionMember[] = [];
     let pluginIds: readonly string[] = [];
     let publishedMembers: readonly PluginUiProjectionUnionMember[] | null = null;
     let publishedPluginIds: readonly string[] | null = null;
     let projectionIndex: PublishedProjectionPluginIndex | null = null;
     let membersByPluginId = new Map<string, PluginUiProjectionUnionMember[]>();
-    let inputs = new Map<string, CandidatePublicationInput>();
+    const inputs = new Map<string, Readonly<{ input: CandidatePublicationInput; facts: PluginUiExecutionOriginCandidateFacts }>>();
     let snapshot: ReadonlyMap<string, PluginUiExecutionOriginCandidateFacts> = new Map();
     const noEntries: readonly unknown[] = Object.freeze([]);
+    const read = (id: string): PluginUiExecutionOriginCandidateFacts => {
+        const input: CandidatePublicationInput = {
+            entries: projectionIndex?.slices[id]?.entries ?? noEntries,
+            installed: projection?.installedPackagesById[id],
+            establishing: establishing?.[id],
+            members: membersByPluginId.get(id) ?? [],
+        };
+        const previous = inputs.get(id);
+        if (previous && previous.input.entries === input.entries && previous.input.installed === input.installed
+            && previous.input.establishing === input.establishing && sameCandidateMembers(previous.input.members, input.members, id)) {
+            return previous.facts;
+        }
+        const facts = derivePluginUiExecutionOriginCandidates({ projection, pluginId: id, members: input.members,
+            previous: previous?.facts, establishingTargets: input.establishing }, input.entries);
+        inputs.set(id, { input, facts });
+        return facts;
+    };
     return {
+        read,
         getSnapshot: (): ReadonlyMap<string, PluginUiExecutionOriginCandidateFacts> => snapshot,
         publish(nextProjection: PluginUiProjectionModel | null, nextMembers: readonly PluginUiProjectionUnionMember[],
-            nextPluginIds: readonly string[]): ReadonlyMap<string, PluginUiExecutionOriginCandidateFacts> {
-            if (projection === nextProjection && publishedMembers === nextMembers && publishedPluginIds === nextPluginIds) return snapshot;
+            nextPluginIds: readonly string[], nextEstablishing?: EstablishingTargetsByPluginId): ReadonlyMap<string, PluginUiExecutionOriginCandidateFacts> {
+            if (projection === nextProjection && establishing === nextEstablishing
+                && publishedMembers === nextMembers && publishedPluginIds === nextPluginIds) return snapshot;
             const requested = [...new Set(nextPluginIds)];
-            if (projection === nextProjection && arePluginUiProjectionUnionMembersEquivalentForPlugins(members, nextMembers, true)
+            if (projection === nextProjection && establishing === nextEstablishing
+                && arePluginUiProjectionUnionMembersEquivalentForPlugins(members, nextMembers, true)
                 && pluginIds.length === requested.length && pluginIds.every((id, index) => id === requested[index])) {
                 publishedMembers = nextMembers;
                 publishedPluginIds = nextPluginIds;
@@ -1360,25 +1646,15 @@ export function createPluginUiExecutionOriginCandidatePublication() {
             }
             if (projection !== nextProjection) {
                 projectionIndex = nextProjection ? readPublishedProjectionPluginIndex(nextProjection)
-                    ?? prepareProjectionPluginIndex(nextProjection, projectionIndex) : null;
+                    ?? prepareProjectionPluginIndex(nextProjection, projectionIndex, projection) : null;
             }
             if (!arePluginUiProjectionUnionMembersEquivalentForPlugins(members, nextMembers, true)) {
                 // Membership keys belong to the installed-package dictionary,
-                // not currentness/generation. Rebind changed member facts to
-                // their existing groups without rescanning sibling sources.
-                const previousIds = new Map<PluginUiProjectionUnionMember, string[]>();
-                for (const [id, suppliers] of membersByPluginId) for (const member of suppliers) {
-                    const ids = previousIds.get(member) ?? [];
-                    ids.push(id);
-                    previousIds.set(member, ids);
-                }
+                // not currentness/generation: a member's ids are that immutable
+                // dictionary's keys, read once per dictionary.
                 const grouped = new Map<string, PluginUiProjectionUnionMember[]>();
                 for (const member of nextMembers) {
-                    const previous = members.find(old => old.machineId === member.machineId && old.serverId === member.serverId
-                        && old.serverIdentityId === member.serverIdentityId
-                        && old.projection?.installedPackagesById === member.projection?.installedPackagesById);
-                    const ids = previous ? previousIds.get(previous) ?? [] : Object.keys(member.projection?.installedPackagesById ?? {});
-                    for (const id of ids) {
+                    for (const id of readInstalledPackageIds(member.projection?.installedPackagesById)) {
                         const supplying = grouped.get(id) ?? [];
                         supplying.push(member);
                         grouped.set(id, supplying);
@@ -1386,48 +1662,23 @@ export function createPluginUiExecutionOriginCandidatePublication() {
                 }
                 membersByPluginId = grouped;
             }
-            const nextInputs = new Map<string, CandidatePublicationInput>();
+            projection = nextProjection;
+            establishing = nextEstablishing;
             const nextSnapshot = new Map<string, PluginUiExecutionOriginCandidateFacts>();
-            for (const id of requested) {
-                const input: CandidatePublicationInput = {
-                    entries: projectionIndex?.slices[id]?.entries ?? noEntries,
-                    installed: nextProjection?.installedPackagesById[id],
-                    establishing: nextProjection?.establishingExecutionTargetsByPluginId?.[id],
-                    members: membersByPluginId.get(id) ?? [],
-                };
-                const previous = inputs.get(id);
-                const facts = previous && previous.entries === input.entries && previous.installed === input.installed
-                    && previous.establishing === input.establishing && sameCandidateMembers(previous.members, input.members, id)
-                    ? snapshot.get(id)!
-                    : derivePluginUiExecutionOriginCandidates({ projection: nextProjection, pluginId: id, members: input.members,
-                        previous: snapshot.get(id) }, input.entries);
-                nextInputs.set(id, input);
-                nextSnapshot.set(id, facts);
-            }
+            for (const id of requested) nextSnapshot.set(id, read(id));
+            // Closed surfaces release their derived inputs. An exact imperative
+            // read is reused only while it still describes this source publication.
+            for (const id of inputs.keys()) if (!nextSnapshot.has(id)) inputs.delete(id);
             if (pluginIds.length !== requested.length || requested.some((id, index) => id !== pluginIds[index] || snapshot.get(id) !== nextSnapshot.get(id))) {
                 snapshot = nextSnapshot;
             }
-            projection = nextProjection;
             members = [...nextMembers];
             pluginIds = requested;
-            inputs = nextInputs;
             publishedMembers = nextMembers;
             publishedPluginIds = nextPluginIds;
             return snapshot;
         },
     };
-}
-
-function readPluginUiSupplyRejection(supply: PluginUiContributionOriginV1): PluginMachineExecutionOriginRejectionV1['reason'] | null {
-    switch (supply.unavailableReasonCode) {
-        case 'plugin_machine_unreachable': return 'home_unreachable';
-        case 'plugin_daemon_unsupported': return 'daemon_unsupported';
-        case 'plugin_daemon_invalid_response': return 'daemon_invalid_response';
-        case 'plugin_daemon_unavailable': return 'daemon_unavailable';
-        case 'plugin_activation_failed': return 'activation_refused';
-        case 'plugin_source_not_ready': return 'source_not_ready';
-        default: return null;
-    }
 }
 
 /** A Resource without a View still has its own producer and current runtime slot. */
@@ -1440,39 +1691,22 @@ function readCurrentResourceProducerOrigin(projection: PluginUiProjectionModel, 
     return origin && entryHasCurrentOccurrence(projection, entry) ? origin : null;
 }
 
-function entryHasCurrentOccurrence(projection: PluginUiProjectionModel, entry: Readonly<{ pluginId: string; occurrenceId?: string }>): boolean {
-    const occurrenceId = readString(entry.occurrenceId);
-    const installedPackage = projection.installedPackagesById[entry.pluginId];
-    return occurrenceId !== null
-        && installedPackage?.enabled === true && installedPackage.occurrenceId === occurrenceId;
-}
-
 function resolveMemberEntryExecutionOrigin(
     member: PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }>,
     entry: UnknownRecord,
     packageOriginsByPluginId?: Map<string, PluginMachineExecutionOriginV1 | null>,
 ): PluginMachineExecutionOriginV1 | null {
-    const producerOrigin = readPluginUiProjectionEntryExecutionOrigin(entry);
-    if (producerOrigin) return producerOrigin;
-    if (entry.executionOrigin !== undefined) return null;
     const pluginId = readString(entry.pluginId);
     if (!pluginId) return null;
     const installation = member.materializationsByPluginId?.[pluginId];
-    if (readString(entry.occurrenceId) === null && installation?.portableRelease) {
+    if (entry.executionOrigin === undefined && readString(entry.occurrenceId) === null && installation?.portableRelease) {
         return composePluginMachineExecutionOriginV1(installation);
     }
-    const installed = member.projection.installedPackagesById[pluginId];
-    if (!installed || !entryHasCurrentOccurrence(member.projection, {
-        pluginId, occurrenceId: readString(entry.occurrenceId) ?? undefined,
-    })) return null;
-    if (packageOriginsByPluginId?.has(pluginId)) return packageOriginsByPluginId.get(pluginId) ?? null;
-    const origin = readPluginUiProjectionEntryExecutionOrigin({ pluginId, executionOrigin: installed.executionOrigin });
-    packageOriginsByPluginId?.set(pluginId, origin);
-    return origin;
+    return readPluginUiProjectionEntryOrPackageExecutionOrigin(member.projection, entry, packageOriginsByPluginId);
 }
 
-function memberHasActivationRefusal(member: PluginUiProjectionUnionMember, pluginId: string): boolean {
-    return member.phase === 'current' && member.projection?.diagnostics?.some(diagnostic =>
+function memberHasActivationRefusal(member: PluginUiProjectionUnionMember, pluginId: string, fieldCurrent = false): boolean {
+    return (fieldCurrent || readMemberPluginPhase(member, pluginId) === 'current') && member.projection?.diagnostics?.some(diagnostic =>
         diagnostic.plugin.id === pluginId && diagnostic.host === 'daemon' && diagnostic.resolution.state === 'current'
         && diagnostic.data.code === 'plugin_activation_failed' && diagnostic.data.severity === 'error') === true;
 }
@@ -1481,19 +1715,22 @@ function resolveMemberContributionOrigin(
     member: PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }>,
     entry: UnknownRecord,
     packageOriginsByPluginId?: Map<string, PluginMachineExecutionOriginV1 | null>,
+    field?: UnionMapKey,
 ): PluginUiContributionOriginV1 | null {
     const pluginId = readString(entry.pluginId);
     if (!pluginId) return null;
     const observedInstallation = member.materializationsByPluginId?.[pluginId];
-    const activationRefused = memberHasActivationRefusal(member, pluginId);
-    const unavailableReasonCode = member.unavailableReasonCode ?? (activationRefused ? 'plugin_activation_failed'
-        : member.phase === 'establishing' ? 'plugin_source_not_ready' : undefined);
+    const fieldCurrent = field !== undefined
+        && (memberHasCurrentField(member, field) || memberHasMountedPresentation(member, pluginId, field))
+        && entryHasCurrentOccurrence(member.projection, { pluginId, occurrenceId: readString(entry.occurrenceId) ?? undefined });
+    const activationRefused = memberHasActivationRefusal(member, pluginId, fieldCurrent);
+    const unavailableReasonCode = member.unavailableReasonCode ?? (activationRefused ? 'plugin_activation_failed' : undefined);
     return Object.freeze({ machineId: member.machineId, serverId: member.serverId,
         ...(member.serverIdentityId ? { serverIdentityId: member.serverIdentityId } : {}),
         ...(unavailableReasonCode ? { unavailableReasonCode } : {}),
-        phase: member.phase,
+        phase: fieldCurrent || member.currentPluginIds?.has(pluginId) ? 'current' : member.phase,
         executionOrigin: resolveMemberEntryExecutionOrigin(member, entry, packageOriginsByPluginId),
-        interactionEnabled: member.interactionEnabled && member.projection.generation !== null
+        interactionEnabled: (fieldCurrent || member.currentPluginIds?.has(pluginId) || member.interactionEnabled) && member.projection.generation !== null
             && member.projection.installedPackagesById[pluginId]?.enabled !== false
             && (!observedInstallation || (observedInstallation.enabled && observedInstallation.trustState === 'trusted'))
             && (readString(entry.occurrenceId) !== null || readPluginUiProjectionEntryExecutionOrigin(entry) !== null) });
@@ -1538,6 +1775,9 @@ function samePluginUiProjectionUnionMemberInputs(member: PluginUiProjectionUnion
                         arePluginMachineExecutionOriginsEqual(origin, other.selectableExecutionOrigins![originIndex]!)
                     ))))
             && member.phase === other.phase
+            && member.currentPluginIds === other.currentPluginIds
+            && member.mountedPresentationPluginIds === other.mountedPresentationPluginIds
+            && member.currentPresentationSections === other.currentPresentationSections
             && member.unavailableReasonCode === other.unavailableReasonCode
             && member.interactionEnabled === other.interactionEnabled);
 }
@@ -1548,6 +1788,43 @@ export function unionPluginUiProjections(
     selectedOriginsByPluginId: PluginUiProjectionUnionOriginSelections = new Map(),
 ): PluginUiProjectionUnion {
     return derivePluginUiProjectionUnion(members, selectedOriginsByPluginId, createDeclarationComparisons());
+}
+
+type EstablishingTargetsByPluginId = Readonly<Record<string, readonly MachineAdministrationTargetV1[]>>;
+/**
+ * Targets are equal by their two identity fields. A Machine leaving the pending
+ * set shifts every later target; compare those fields instead of deep-walking
+ * each shifted target against its neighbour.
+ */
+function retainEstablishingTargets(previous: EstablishingTargetsByPluginId | undefined,
+    next: EstablishingTargetsByPluginId | undefined): EstablishingTargetsByPluginId | undefined {
+    if (!previous || !next || previous === next) return next;
+    const previousIds = Object.keys(previous);
+    let samePrevious = true;
+    const retained: Record<string, readonly MachineAdministrationTargetV1[]> = {};
+    for (const [index, [pluginId, targets]] of Object.entries(next).entries()) {
+        const old = previous[pluginId];
+        const kept = old && old.length === targets.length && targets.every((target, at) => target === old[at]
+            || (target.serverIdentityId === old[at]!.serverIdentityId && target.machineId === old[at]!.machineId)) ? old : targets;
+        retained[pluginId] = kept;
+        if (kept !== old || previousIds[index] !== pluginId) samePrevious = false;
+    }
+    return samePrevious && previousIds.length === Object.keys(retained).length ? previous : Object.freeze(retained);
+}
+
+/** A member's own installations name its pending targets; unchanged members keep theirs. */
+const memberEstablishingTargets = new WeakMap<PluginUiProjectionUnionMember, readonly (readonly [string, MachineAdministrationTargetV1])[]>();
+function readMemberEstablishingTargets(member: PluginUiProjectionUnionMember): readonly (readonly [string, MachineAdministrationTargetV1])[] {
+    let targets = memberEstablishingTargets.get(member);
+    if (!targets) {
+        targets = Object.freeze(Object.entries(member.materializationsByPluginId ?? {}).flatMap(([pluginId, installation]) => (
+            member.currentPluginIds?.has(pluginId) || memberHasMountedPresentation(member, pluginId)
+                || !installation.enabled || installation.trustState !== 'trusted' || installation.machineId !== member.machineId
+                || installation.serverIdentityId !== member.serverIdentityId ? []
+                : [[pluginId, Object.freeze({ serverIdentityId: installation.serverIdentityId, machineId: installation.machineId })] as const])));
+        memberEstablishingTargets.set(member, targets);
+    }
+    return targets;
 }
 
 /** One admission/aggregate policy serves full adapters and incremental publications. */
@@ -1562,30 +1839,28 @@ function readUnionPublicationFacts(
     // A known Account installation can precede its first runtime projection,
     // including all contribution supplies. Preserve that producer's pending
     // fact without inventing custody, an occurrence, or executable authority.
-    const establishingExecutionTargetsByPluginId: Record<string, readonly MachineAdministrationTargetV1[]> = {};
+    const establishingExecutionTargetsByPluginId: Record<string, MachineAdministrationTargetV1[]> = {};
     for (const member of eligible) {
         if (member.phase !== 'establishing') continue;
-        for (const [pluginId, installation] of Object.entries(member.materializationsByPluginId ?? {})) {
-            if (!installation.enabled || installation.trustState !== 'trusted' || installation.machineId !== member.machineId
-                || installation.serverIdentityId !== member.serverIdentityId) continue;
-            establishingExecutionTargetsByPluginId[pluginId] = Object.freeze([
-                ...(establishingExecutionTargetsByPluginId[pluginId] ?? []),
-                Object.freeze({ serverIdentityId: installation.serverIdentityId, machineId: installation.machineId }),
-            ]);
+        for (const [pluginId, target] of readMemberEstablishingTargets(member)) {
+            (establishingExecutionTargetsByPluginId[pluginId] ??= []).push(target);
         }
     }
-    const establishingFacts = Object.keys(establishingExecutionTargetsByPluginId).length > 0
-        ? { establishingExecutionTargetsByPluginId: Object.freeze(establishingExecutionTargetsByPluginId) } : {};
-    const emptyProjection = 'establishingExecutionTargetsByPluginId' in establishingFacts
-        ? Object.freeze({ ...EMPTY_PLUGIN_UI_PROJECTION, ...establishingFacts }) : null;
+    for (const targets of Object.values(establishingExecutionTargetsByPluginId)) Object.freeze(targets);
+    const establishingFacts: Readonly<{ establishingExecutionTargetsByPluginId?: EstablishingTargetsByPluginId }> =
+        Object.keys(establishingExecutionTargetsByPluginId).length > 0
+            ? { establishingExecutionTargetsByPluginId: Object.freeze(establishingExecutionTargetsByPluginId) } : {};
+    // A known installation can precede its first runtime projection: publish the shared empty model
+    // (not null) while targets are pending. The pending targets themselves live on the union.
+    const emptyProjection = establishingFacts.establishingExecutionTargetsByPluginId ? EMPTY_PLUGIN_UI_PROJECTION : null;
     const soleMember = eligible.length === 1 ? eligible[0] : undefined;
     const contributing = [...eligible]
         .filter((member): member is PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }> => (
             member.projection !== null
         ))
         // Deterministic and presence-free: machine id, never `activeAt`.
-        .sort((left, right) => left.machineId.localeCompare(right.machineId)
-            || (left.serverIdentityId ?? left.serverId ?? '').localeCompare(right.serverIdentityId ?? right.serverId ?? ''));
+        .sort((left, right) => compareCodeUnits(left.machineId, right.machineId)
+            || compareCodeUnits(left.serverIdentityId ?? left.serverId ?? '', right.serverIdentityId ?? right.serverId ?? ''));
 
     const admittedContributing = contributing.filter(member => source
         ? source.hasDeclarations.get(member.projection) === true || memberHasAdmittedContribution(member, selectedOriginsByPluginId, false,
@@ -1593,6 +1868,9 @@ function readUnionPublicationFacts(
         : memberHasAdmittedContribution(member, selectedOriginsByPluginId));
     return { phase, hasEstablishingMembers, emptyProjection, soleMember, contributing, admittedContributing, establishingFacts };
 }
+
+/** An origin is a function of its immutable member and entry; an unchanged Machine resolves none again. */
+const resolvedMemberOrigins = new WeakMap<PluginUiProjectionUnionMember, Map<UnknownRecord, PluginUiContributionOriginV1 | null>>();
 
 function derivePluginUiProjectionUnion(
     members: readonly PluginUiProjectionUnionMember[],
@@ -1611,14 +1889,13 @@ function derivePluginUiProjectionUnion(
             interactionEnabled: false,
             machineId: soleMember?.machineId ?? null,
             serverId: soleMember?.serverId ?? null,
+            ...establishingFacts,
         });
     }
 
     const suppliesByPluginId = new Map<string, (typeof contributing)[number][]>();
     for (const member of admittedContributing) {
-        const pluginIds = new Set(declarationMaps(member.projection).flatMap(map => Object.values(map)
-            .flatMap(entry => { const id = readString(asRecord(entry)?.pluginId); return id ? [id] : []; })));
-        for (const pluginId of pluginIds) {
+        for (const pluginId of readModelDeclarationPluginIds(member.projection)) {
             const supplies = suppliesByPluginId.get(pluginId) ?? [];
             supplies.push(member);
             suppliesByPluginId.set(pluginId, supplies);
@@ -1636,10 +1913,20 @@ function derivePluginUiProjectionUnion(
         return agreement.conflictingIdentities;
     }));
     const selectedMembersByPluginId = new Map<string, (typeof contributing)[number]>();
+    let scopedMembersByMachine: Map<string, (typeof contributing)[number]> | undefined;
+    for (const member of contributing) {
+        if (!member.currentPresentationSections && !member.mountedPresentationPluginIds) continue;
+        (scopedMembersByMachine ??= new Map()).set(JSON.stringify([member.serverIdentityId, member.machineId]), member);
+    }
     for (const [pluginId, supplies] of suppliesByPluginId) {
         const selected = selectedOriginsByPluginId.get(pluginId);
         if (!selected) continue;
-        const selectedMember = supplies.find(member => declarationMaps(member.projection).some(map => Object.values(map).some(entry => {
+        const scopedMember = scopedMembersByMachine?.get(JSON.stringify([selected.serverIdentityId,
+            getPluginMachineExecutionOriginRef(selected).machineId]));
+        const installed = scopedMember?.projection.installedPackagesById[pluginId];
+        const packageOrigin = installed && readPluginUiProjectionEntryExecutionOrigin({ pluginId, executionOrigin: installed.executionOrigin });
+        const selectedMember = packageOrigin && arePluginMachineExecutionOriginsEqual(selected, packageOrigin)
+            ? scopedMember : supplies.find(member => declarationMaps(member.projection).some(map => Object.values(map).some(entry => {
             const record = asRecord(entry);
             if (record?.pluginId !== pluginId) return false;
             const origin = resolveMemberEntryExecutionOrigin(member, record);
@@ -1658,6 +1945,7 @@ function derivePluginUiProjectionUnion(
             interactionEnabled: false,
             machineId: soleMember?.machineId ?? null,
             serverId: soleMember?.serverId ?? null,
+            ...establishingFacts,
         });
     }
 
@@ -1677,6 +1965,7 @@ function derivePluginUiProjectionUnion(
     const hostedWebById: Record<string, PluginUiHostedWebProjection> = {};
     const reactNativeBundlesById: Record<string, PluginUiReactNativeBundleProjection> = {};
     const surfacePlacementsById: Record<string, PluginUiPhysicalSurfacePlacementProjection> = {};
+    const openableContentViewersById: Record<string, PluginUiOpenableContentViewerProjection> = {};
     const settingsGroupsById: Record<string, PluginUiSettingsGroupProjection> = {};
     const settingsPagesById: Record<string, PluginUiSettingsPageProjection> = {};
     const actionsById: Record<string, PluginUiActionProjection> = {};
@@ -1687,90 +1976,39 @@ function derivePluginUiProjectionUnion(
     const resourcesById: Record<string, PluginUiResourceProjection> = {};
     const inputTypesById: Record<string, PluginUiInputTypeProjection> = {};
     const atmospherePicturesById: Record<string, PluginUiAtmospherePictureProjection> = {};
+    const themesById: Record<string, PluginUiThemeProjection> = {};
+    const soundsById: Record<string, PluginUiSoundProjection> = {};
     const registrySourcesById: Record<string, PluginUiRegistrySourceProjection> = {};
+    const subjectKindsById: Record<string, PluginUiSubjectKindProjection> = {};
+    const storeKindsById: Record<string, PluginUiStoreKindProjection> = {};
+    const backupDestinationsById: Record<string, PluginUiBackupDestinationProjection> = {};
+    const machineRecipesById: Record<string, PluginUiMachineRecipeProjection> = {};
+    const machineSetupPresetsById: Record<string, PluginUiMachineSetupPresetProjection> = {};
+    const notificationCategoriesById: Record<string, PluginUiNotificationCategoryProjection> = {};
     const skillsById: Record<string, PluginUiSkillProjection> = {};
+    const listExtensionsById: Record<string, PluginUiListExtensionProjection> = {};
     const unknownEntriesById: Record<string, UnknownRecord> = {};
     const composerControlsById: Record<string, PluginUiProjectionModel['composerControlsById'][string]> = {};
     const composerRegionsById: Record<string, PluginUiProjectionModel['composerRegionsById'][string]> = {};
     const composerReferencesById: Record<string, PluginUiProjectionModel['composerReferencesById'][string]> = {};
 
-    // Aggregate equivalent declarations without appointing a producer. Exact
-    // source facts are retained separately, including offline supplying copies.
-    const normalizedSupplies = new Map<PluginUiContributionOriginV1, Readonly<{
-        occurrenceId: string | null;
-        resourceCapability: ReturnType<typeof readSelectedPluginUiResourceCapability>;
-        supply: PluginUiContributionSupplyV1;
-    }>>();
-    const publishFirstAdmitted = <T>(member: PluginUiProjectionUnionMember & Readonly<{ projection: PluginUiProjectionModel }>, map: Record<string, T>, key: string, value: T, origin: PluginUiContributionOriginV1,
-        retainDeclarationOccurrence = false): void => {
-        const model = member.projection;
-        const sourceEntry = asRecord(value);
-        const pluginId = readString(sourceEntry?.pluginId);
-        if (!sourceEntry || !pluginId) return;
-        // Preserve the original stamp's field insertion slot without making a
-        // fresh carrier the identity of the immutable authored source row.
-        const entry: UnknownRecord = { ...sourceEntry, hostOrigin: origin };
-        const previous = asRecord(map[key]);
-        const installed = model.installedPackagesById[pluginId];
-        const sourceCustody = installed?.sourceCustody ?? null;
-        const occurrenceId = readString(entry.occurrenceId);
-        const normalized = normalizedSupplies.get(origin);
-        const prepared = supplyFacts?.get(member);
-        const cached = prepared?.facts.get(sourceEntry);
-        const resourceCapability = cached?.resourceCapability ?? readSelectedPluginUiResourceCapability(sourceEntry);
-        let supply = cached ?? (normalized?.occurrenceId === occurrenceId
-            && normalized.resourceCapability.readable === resourceCapability.readable
-            && normalized.resourceCapability.dynamic === resourceCapability.dynamic ? normalized.supply : undefined);
-        if (!supply) {
-            const rawSupply: PluginUiContributionSupplyV1 = { ...origin, occurrenceId,
-                pluginVersion: installed?.version ?? null, sourceCustody,
-                executionTargetDefault: installed?.executionTarget?.default === 'installation',
-                executionTargetAutoPick: installed?.executionTarget?.autoPick, resourceCapability };
-            const parsedSupply = readPluginUiContributionSupplies({ hostSupplies: [rawSupply] })[0];
-            if (!parsedSupply) return;
-            supply = retainPluginUiProjectionValue(prepared?.previousFacts?.get(sourceEntry), parsedSupply) as PluginUiContributionSupplyV1;
-            normalizedSupplies.set(origin, { occurrenceId, resourceCapability, supply });
-        }
-        if (!cached) prepared?.facts.set(sourceEntry, supply);
-        const supplies = publishPluginUiContributionSupplies([...readPluginUiContributionSupplies(previous), supply]);
-        const conflict = conflictedPluginIds.has(pluginId) && !selectedMembersByPluginId.has(pluginId);
-        const selected = selectedOriginsByPluginId.get(pluginId);
-        const binding = conflict ? null : selected
-            ? supplies.find(supply => supply.executionOrigin && arePluginMachineExecutionOriginsEqual(selected, supply.executionOrigin)) ?? null
-            : null;
-        const representative = binding === supply || !previous ? entry : previous;
-        const availability = asRecord(representative.availability);
-        map[key] = Object.freeze({
-            ...representative,
-            // Complete the selected producer stamp so artifact adoption cannot
-            // borrow a release version (and byte route) from another supply.
-            ...(binding?.pluginVersion ? { pluginVersion: binding.pluginVersion } : {}),
-            // The selected supply already owns the validated immutable origin.
-            // Do not republish its raw representative and reparse it on reads.
-            ...(binding && Object.hasOwn(representative, 'executionOrigin')
-                ? { executionOrigin: binding.executionOrigin } : {}),
-            // Executable rows may not borrow an unselected replica's runtime
-            // identity. Schema declarations retain their separate type identity.
-            ...(!binding ? { occurrenceId: retainDeclarationOccurrence && !conflict ? representative.occurrenceId : undefined,
-                executionOrigin: undefined } : {}),
-            hostOrigin: binding,
-            hostSupplies: supplies,
-            hostCompatibility: conflict ? 'conflict' : 'compatible',
-            // A declaration conflict awaits Administration's exact selection;
-            // it is not a terminal denial of this page. Keep the choice visible
-            // and let the shared loading UI wait for the selected declaration.
-            ...(conflict && availability?.state === 'available'
-                ? { availability: Object.freeze({ ...availability, state: 'resolving' }) } : {}),
-        }) as T;
-    };
+    const { publishFirstAdmitted, suppliesByMap } = createUnionSupplyPublisher(
+        conflictedPluginIds, selectedMembersByPluginId, selectedOriginsByPluginId, supplyFacts);
 
     for (const member of admittedContributing) {
         const model = member.projection;
         const admittedPluginIds = new Set<string>();
         const admittedOriginsByPluginId = new Map<string, PluginUiContributionOriginV1>();
         const packageOriginsByPluginId = new Map<string, PluginMachineExecutionOriginV1 | null>();
-        const originFor = (entry: UnknownRecord): PluginUiContributionOriginV1 | null => {
-            const origin = resolveMemberContributionOrigin(member, entry, packageOriginsByPluginId);
+        const families = readModelFamilies(model);
+        let resolvedOrigins = resolvedMemberOrigins.get(member);
+        if (!resolvedOrigins) { resolvedOrigins = new Map(); resolvedMemberOrigins.set(member, resolvedOrigins); }
+        const originFor = (entry: UnknownRecord, field: UnionMapKey): PluginUiContributionOriginV1 | null => {
+            let origin = resolvedOrigins.get(entry);
+            if (origin === undefined) {
+                origin = resolveMemberContributionOrigin(member, entry, packageOriginsByPluginId, field);
+                resolvedOrigins.set(entry, origin);
+            }
             if (!origin) return null;
             const pluginId = readString(entry.pluginId);
             if (pluginId) admittedPluginIds.add(pluginId);
@@ -1779,126 +2017,199 @@ function derivePluginUiProjectionUnion(
             // origin within this synchronous union only; changed occurrence,
             // currentness or selection still goes through the real admission.
             const previous = pluginId ? admittedOriginsByPluginId.get(pluginId) : undefined;
-            if (previous && previous.interactionEnabled === origin.interactionEnabled
+            if (previous && previous.phase === origin.phase && previous.interactionEnabled === origin.interactionEnabled
                 && (previous.executionOrigin === executionOrigin || (previous.executionOrigin !== null && executionOrigin !== null
                     && arePluginMachineExecutionOriginsEqual(previous.executionOrigin, executionOrigin)))) return previous;
             if (pluginId) admittedOriginsByPluginId.set(pluginId, origin);
             return origin;
         };
 
-        for (const [pluginId, entry] of Object.entries(model.translationsByPluginId)) {
-            const origin = originFor(entry);
+        for (const [pluginId, entry] of families.translationsByPluginId) {
+            const origin = originFor(entry, 'translationsByPluginId');
             if (origin) publishFirstAdmitted(member, translationsByPluginId, pluginId, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.sessionHeaderActionsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.sessionHeaderActionsById) {
+            const origin = originFor(entry, 'sessionHeaderActionsById');
             if (origin) publishFirstAdmitted(member, sessionHeaderActionsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.searchProvidersById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.searchProvidersById) {
+            const origin = originFor(entry, 'searchProvidersById');
             if (origin) publishFirstAdmitted(member, searchProvidersById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.composerControlsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.composerControlsById) {
+            const origin = originFor(entry, 'composerControlsById');
             if (origin) publishFirstAdmitted(member, composerControlsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.composerRegionsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.composerRegionsById) {
+            const origin = originFor(entry, 'composerRegionsById');
             if (origin) publishFirstAdmitted(member, composerRegionsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.composerReferencesById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.composerReferencesById) {
+            const origin = originFor(entry, 'composerReferencesById');
             if (origin) publishFirstAdmitted(member, composerReferencesById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.hostedWebById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.hostedWebById) {
+            const origin = originFor(entry, 'hostedWebById');
             if (origin) publishFirstAdmitted(member, hostedWebById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.reactNativeBundlesById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.reactNativeBundlesById) {
+            const origin = originFor(entry, 'reactNativeBundlesById');
             if (origin) publishFirstAdmitted(member, reactNativeBundlesById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.surfacePlacementsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.surfacePlacementsById) {
+            const origin = originFor(entry, 'surfacePlacementsById');
             if (origin) publishFirstAdmitted(member, surfacePlacementsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.settingsGroupsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.openableContentViewersById) {
+            const origin = originFor(entry, 'openableContentViewersById');
+            if (origin) publishFirstAdmitted(member, openableContentViewersById, id, entry, origin);
+        }
+        for (const [id, entry] of families.settingsGroupsById) {
+            const origin = originFor(entry, 'settingsGroupsById');
             if (origin) publishFirstAdmitted(member, settingsGroupsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.settingsPagesById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.settingsPagesById) {
+            const origin = originFor(entry, 'settingsPagesById');
             if (origin) publishFirstAdmitted(member, settingsPagesById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.actionsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.actionsById) {
+            const origin = originFor(entry, 'actionsById');
             if (origin) publishFirstAdmitted(member, actionsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.voiceProvidersById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.voiceProvidersById) {
+            const origin = originFor(entry, 'voiceProvidersById');
             if (origin) publishFirstAdmitted(member, voiceProvidersById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.dragSourcesById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.dragSourcesById) {
+            const origin = originFor(entry, 'dragSourcesById');
             if (origin) publishFirstAdmitted(member, dragSourcesById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.workItemsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.workItemsById) {
+            const origin = originFor(entry, 'workItemsById');
             if (origin) publishFirstAdmitted(member, workItemsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.dropTargetsById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.dropTargetsById) {
+            const origin = originFor(entry, 'dropTargetsById');
             if (origin) publishFirstAdmitted(member, dropTargetsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.unknownEntriesById)) {
-            const origin = originFor(entry);
+        for (const [id, entry] of families.listExtensionsById) {
+            const origin = originFor(entry, 'listExtensionsById');
+            if (origin) publishFirstAdmitted(member, listExtensionsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.unknownEntriesById) {
+            const origin = originFor(entry, 'unknownEntriesById');
             if (origin) {
                 publishFirstAdmitted(member, unknownEntriesById, id, entry, origin);
             }
         }
-        for (const [id, entry] of Object.entries(model.resourcesById)) {
-            const hasProducerStamp = entry.executionOrigin !== undefined;
-            const origin = hasProducerStamp
-                ? resourceHasCurrentProducerOrigin(model, entry)
-                    && selectedOriginOwnsEntry({ entry, machineId: member.machineId, selectedOriginsByPluginId }) ? originFor(entry) : null
-                // Earlier rows are only contextual facts of an admitted UI
-                // contribution, never independent app-scope read authority.
-                : admittedOriginsByPluginId.get(entry.pluginId);
+        for (const [id, entry] of families.resourcesById) {
+            let origin: PluginUiContributionOriginV1 | null | undefined;
+            if (entry.executionOrigin !== undefined) {
+                origin = resourceHasCurrentProducerOrigin(model, entry)
+                    && selectedOriginOwnsEntry({ entry, machineId: member.machineId, selectedOriginsByPluginId })
+                    ? originFor(entry, 'resourcesById') : null;
+            } else {
+                // Contextual declarations cannot inherit currentness from a different section.
+                const contextualOrigin = admittedOriginsByPluginId.get(entry.pluginId);
+                origin = contextualOrigin && (member.currentPresentationSections || member.mountedPresentationPluginIds)
+                    ? originFor(entry, 'resourcesById') : contextualOrigin;
+            }
             if (origin) publishFirstAdmitted(member, resourcesById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.inputTypesById)) {
+        for (const [id, entry] of families.inputTypesById) {
             const origin = entryHasCurrentOccurrence(model, entry)
                 && (readPluginUiProjectionEntryExecutionOrigin(entry) === null
                     || !selectedOriginsByPluginId.has(entry.pluginId)
                     || selectedOriginOwnsEntry({ entry, machineId: member.machineId, selectedOriginsByPluginId }))
-                ? originFor(entry)
+                ? originFor(entry, 'inputTypesById')
                 : null;
             // A registered type's schema remains a declaration when its source
             // cannot execute. Keep that occurrence for schema/options identity;
             // only the selected hostOrigin may authorize Resource or picker effects.
             if (origin) publishFirstAdmitted(member, inputTypesById, id, entry, origin, true);
         }
-        for (const [id, entry] of Object.entries(model.registrySourcesById)) {
+        for (const [id, entry] of families.machineRecipesById) {
+            const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.machineRecipesById[id]
+                ?? machineRecipesById[id];
+            if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'machineRecipesById') : null;
+            if (origin) publishFirstAdmitted(member, machineRecipesById, id, entry, origin);
+        }
+        for (const [id, entry] of families.machineSetupPresetsById) {
+            const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.machineSetupPresetsById[id]
+                ?? machineSetupPresetsById[id];
+            if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'machineSetupPresetsById') : null;
+            if (origin) publishFirstAdmitted(member, machineSetupPresetsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.backupDestinationsById) {
+            const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.backupDestinationsById[id]
+                ?? backupDestinationsById[id];
+            if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'backupDestinationsById') : null;
+            if (origin) publishFirstAdmitted(member, backupDestinationsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.registrySourcesById) {
             // Source visibility and suppliers are installation declarations;
             // Administration's executable selection does not remove an equivalent supplier.
             const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.registrySourcesById[id]
                 ?? registrySourcesById[id];
             // A supplier must declare this row's content, not a conflicting URL.
             if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
-            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry) : null;
-            if (origin) publishFirstAdmitted(member, registrySourcesById, id, entry, origin);
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'registrySourcesById') : null;
+            // A source settles from its own read: its row keeps the occurrence its admitted supply carries, without
+            // waiting for Administration to select the plugin's execution origin (a restored origin is admitted only
+            // once the whole UI is current). Conflicting suppliers still drop it.
+            if (origin) publishFirstAdmitted(member, registrySourcesById, id, entry, origin, true);
         }
-        for (const [id, entry] of Object.entries(model.skillsById)) {
-            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry) : null;
+        for (const [id, entry] of families.subjectKindsById) {
+            const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.subjectKindsById[id]
+                ?? subjectKindsById[id];
+            if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'subjectKindsById') : null;
+            if (origin) publishFirstAdmitted(member, subjectKindsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.storeKindsById) {
+            const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.storeKindsById[id]
+                ?? storeKindsById[id];
+            if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'storeKindsById') : null;
+            if (origin) publishFirstAdmitted(member, storeKindsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.skillsById) {
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'skillsById') : null;
             if (origin) publishFirstAdmitted(member, skillsById, id, entry, origin);
         }
-        for (const [id, entry] of Object.entries(model.atmospherePicturesById)) {
+        for (const [id, entry] of families.notificationCategoriesById) {
+            const representative = selectedMembersByPluginId.get(entry.pluginId)?.projection.notificationCategoriesById[id]
+                ?? notificationCategoriesById[id];
+            if (representative && !sameDeclarationContent(entry.definition, representative.definition, comparisons)) continue;
+            const origin = model.installedPackagesById[entry.pluginId]?.enabled === true ? originFor(entry, 'notificationCategoriesById') : null;
+            if (origin) publishFirstAdmitted(member, notificationCategoriesById, id, entry, origin);
+        }
+        for (const [id, entry] of families.atmospherePicturesById) {
             const origin = entryHasCurrentOccurrence(model, entry)
                 && (readPluginUiProjectionEntryExecutionOrigin(entry) === null
                     || selectedOriginOwnsEntry({ entry, machineId: member.machineId, selectedOriginsByPluginId }))
-                ? originFor(entry)
+                ? originFor(entry, 'atmospherePicturesById')
                 : null;
             if (origin) publishFirstAdmitted(member, atmospherePicturesById, id, entry, origin);
+        }
+        for (const [id, entry] of families.themesById) {
+            const origin = entryHasCurrentOccurrence(model, entry)
+                && (readPluginUiProjectionEntryExecutionOrigin(entry) === null
+                    || selectedOriginOwnsEntry({ entry, machineId: member.machineId, selectedOriginsByPluginId }))
+                ? originFor(entry, 'themesById')
+                : null;
+            if (origin) publishFirstAdmitted(member, themesById, id, entry, origin);
+        }
+        for (const [id, entry] of families.soundsById) {
+            const origin = entryHasCurrentOccurrence(model, entry)
+                && (readPluginUiProjectionEntryExecutionOrigin(entry) === null
+                    || selectedOriginOwnsEntry({ entry, machineId: member.machineId, selectedOriginsByPluginId }))
+                ? originFor(entry, 'soundsById')
+                : null;
+            if (origin) publishFirstAdmitted(member, soundsById, id, entry, origin);
         }
         // A package catalog fact has no contribution-level origin stamp of its
         // own. It is therefore visible in an app union only after one of that
@@ -1908,13 +2219,17 @@ function derivePluginUiProjectionUnion(
         // the selected artifact's brand.
         for (const pluginId of admittedPluginIds) {
             let installedPackage = model.installedPackagesById[pluginId];
+            const selectedMember = selectedMembersByPluginId.get(pluginId);
+            // Coverage belongs to the selected publication, even when another
+            // selectable replica supplies different declarations.
             if (installedPackage?.resourceDeclarationsComplete
-                && (member.phase !== 'current' || conflictedPluginIds.has(pluginId))) {
+                && ((readMemberPluginPhase(member, pluginId) !== 'current' && !memberHasCurrentField(member, 'resourcesById'))
+                    || (conflictedPluginIds.has(pluginId) && selectedMember !== member))) {
                 const { resourceDeclarationsComplete: _coverage, ...retainedPackage } = installedPackage;
                 installedPackage = Object.freeze(retainedPackage);
             }
             if (installedPackage) {
-                if (selectedMembersByPluginId.get(pluginId) === member) installedPackagesById[pluginId] = installedPackage;
+                if (selectedMember === member) installedPackagesById[pluginId] = installedPackage;
                 else if (!installedPackagesById[pluginId]) installedPackagesById[pluginId] = conflictedPluginIds.has(pluginId)
                     ? Object.freeze({ ...installedPackage, enabled: false, occurrenceId: undefined, sourceCustody: undefined, brand: undefined })
                     : installedPackage;
@@ -1922,20 +2237,27 @@ function derivePluginUiProjectionUnion(
         }
     }
 
-    // Selection chooses one whole declaration, so entries exclusive to another
-    // replica cannot leak into the selected artifact's catalog. Shared entries
-    // keep their reported supplies for Administration's origin picker.
+    // A selected source can settle absence only for fields it has answered.
+    // Other rows retain their declaration and supplies while that source establishes.
     const publishedMaps: readonly Record<string, unknown>[] = [translationsByPluginId, sessionHeaderActionsById, searchProvidersById,
-        hostedWebById, reactNativeBundlesById, surfacePlacementsById, settingsGroupsById, settingsPagesById, actionsById,
-        voiceProvidersById, dragSourcesById, workItemsById, dropTargetsById, atmospherePicturesById, registrySourcesById, skillsById, unknownEntriesById, inputTypesById,
+        hostedWebById, reactNativeBundlesById, surfacePlacementsById, openableContentViewersById, settingsGroupsById, settingsPagesById, actionsById,
+        voiceProvidersById, dragSourcesById, workItemsById, dropTargetsById, atmospherePicturesById, themesById, soundsById, registrySourcesById, subjectKindsById, storeKindsById, backupDestinationsById, machineRecipesById, machineSetupPresetsById, notificationCategoriesById, skillsById, listExtensionsById, unknownEntriesById, inputTypesById,
         composerControlsById, composerRegionsById, composerReferencesById, resourcesById];
+    const publishedFields = [...DECLARATION_MAP_KEYS, 'resourcesById'] as const;
     for (const [index, map] of publishedMaps.entries()) {
         for (const [key, entry] of Object.entries(map)) {
             const pluginId = readString(asRecord(entry)?.pluginId);
             const selectedMember = pluginId ? selectedMembersByPluginId.get(pluginId) : undefined;
-            if (!selectedMember) continue;
-            const selectedMaps = [...declarationMaps(selectedMember.projection), selectedMember.projection.resourcesById];
-            if (!Object.hasOwn(selectedMaps[index]!, key)) delete map[key];
+            const field = publishedFields[index]!;
+            if (pluginId && selectedMember && ((!selectedMember.currentPresentationSections && !selectedMember.mountedPresentationPluginIds)
+                || selectedMember.phase === 'current'
+                || selectedMember.currentPluginIds?.has(pluginId)
+                || memberHasMountedPresentation(selectedMember, pluginId, field)
+                || memberHasCurrentField(selectedMember, field))) {
+                if (!Object.hasOwn(selectedMember.projection[field], key)) { delete map[key]; continue; }
+            }
+            const supplies = suppliesByMap.get(map)?.get(key)?.supplies;
+            if (supplies) map[key] = Object.freeze({ ...asRecord(entry), hostSupplies: publishPluginUiContributionSupplies(supplies) });
         }
     }
 
@@ -1946,6 +2268,7 @@ function derivePluginUiProjectionUnion(
         + Object.keys(hostedWebById).length
         + Object.keys(reactNativeBundlesById).length
         + Object.keys(surfacePlacementsById).length
+        + Object.keys(openableContentViewersById).length
         + Object.keys(settingsGroupsById).length
         + Object.keys(settingsPagesById).length
         + Object.keys(actionsById).length
@@ -1956,8 +2279,17 @@ function derivePluginUiProjectionUnion(
         + Object.keys(resourcesById).length
         + Object.keys(inputTypesById).length
         + Object.keys(atmospherePicturesById).length
+        + Object.keys(themesById).length
+        + Object.keys(soundsById).length
         + Object.keys(registrySourcesById).length
+        + Object.keys(subjectKindsById).length
+        + Object.keys(storeKindsById).length
+        + Object.keys(backupDestinationsById).length
+        + Object.keys(machineRecipesById).length
+        + Object.keys(machineSetupPresetsById).length
+        + Object.keys(notificationCategoriesById).length
         + Object.keys(skillsById).length
+        + Object.keys(listExtensionsById).length
         + Object.keys(composerControlsById).length
         + Object.keys(composerRegionsById).length
         + Object.keys(composerReferencesById).length
@@ -1975,11 +2307,11 @@ function derivePluginUiProjectionUnion(
             interactionEnabled,
             machineId: soleMember?.machineId ?? null,
             serverId: soleMember?.serverId ?? null,
+            ...establishingFacts,
         });
     }
 
     const pluginUiProjection: PluginUiProjectionModel = Object.freeze({
-        ...establishingFacts,
         generation,
         installedPackagesById: Object.freeze(installedPackagesById),
         // Account-owned composers consume the same admitted declarations and
@@ -2006,14 +2338,21 @@ function derivePluginUiProjectionUnion(
         workItemsById: Object.freeze(workItemsById),
         dropTargetsById: Object.freeze(dropTargetsById),
         resourcesById: Object.freeze(resourcesById),
+        connectedAccountDescriptorsById: EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById,
         inputTypesById: Object.freeze(inputTypesById),
         atmospherePicturesById: Object.freeze(atmospherePicturesById),
+        themesById: Object.freeze(themesById),
+        soundsById: Object.freeze(soundsById),
         registrySourcesById: Object.freeze(registrySourcesById),
+        subjectKindsById: Object.freeze(subjectKindsById),
+        storeKindsById: Object.freeze(storeKindsById),
+        backupDestinationsById: Object.freeze(backupDestinationsById),
+        machineRecipesById: Object.freeze(machineRecipesById),
+        machineSetupPresetsById: Object.freeze(machineSetupPresetsById),
+        notificationCategoriesById: Object.freeze(notificationCategoriesById),
         skillsById: Object.freeze(skillsById),
-        // Openable viewers are scoped to a session/project details host. There is
-        // no app-union consumer, so do not make app scope a second projection
-        // owner for them.
-        openableContentViewersById: Object.freeze({}),
+        listExtensionsById: Object.freeze(listExtensionsById),
+        openableContentViewersById: Object.freeze(openableContentViewersById),
         unknownEntriesById: Object.freeze(unknownEntriesById),
         transcriptActivitiesById: Object.freeze({}),
         sessionInfoSectionsById: Object.freeze({}),
@@ -2027,5 +2366,6 @@ function derivePluginUiProjectionUnion(
         interactionEnabled,
         machineId: soleMember?.machineId ?? null,
         serverId: soleMember?.serverId ?? null,
+        ...establishingFacts,
     });
 }

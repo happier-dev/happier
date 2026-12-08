@@ -23,7 +23,8 @@ import {
 } from './sessionViewer';
 
 import type { NormalizedSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import type { SessionPersonalAttentionReasonV1, SessionViewerProjectionV1 } from '@happier-dev/protocol';
+import type { SessionPersonalAttentionReasonV1} from '@happier-dev/protocol/sessions/personal/attention';
+import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 
 function accessFor(role: 'owner' | 'recipient'): NormalizedSessionAccessProjection {
     return {
@@ -80,6 +81,20 @@ describe('isSessionPersonallyTrackedForViewer', () => {
         expect(normalizeSessionViewerCompatibility({
             viewer: { ...retained, follow: { follows: 'yes', notificationLevel: null } },
         })).toEqual({ kind: 'untracked' });
+    });
+
+    it('reuses the parsed viewer across row updates and recomputes tracking against current access', () => {
+        const retained = { ...trackedViewerWithReasons(['unread']), retiredViewerField: true };
+        const ownerRow = { viewer: retained, access: accessFor('owner') };
+        const recipientRow = { ...ownerRow, access: accessFor('recipient') };
+        const admitted = normalizeSessionViewerCompatibility(ownerRow);
+        expect(admitted).toEqual({ kind: 'current', viewer: trackedViewerWithReasons(['unread']) });
+        expect(normalizeSessionViewerCompatibility(recipientRow)).toBe(admitted);
+        expect(isSessionPersonallyTrackedForViewer(ownerRow)).toBe(true);
+        expect(isSessionPersonallyTrackedForViewer(recipientRow)).toBe(false);
+        expect(normalizeSessionViewerCompatibility({ ...recipientRow, viewer: {
+            ...retained, follow: { follows: 'yes', notificationLevel: null },
+        } })).toEqual({ kind: 'untracked' });
     });
 
     it('keeps the released owner/access-level fallback only when normalized access is absent', () => {

@@ -1,11 +1,13 @@
 // @ts-check
-import { defineConfig } from '@playwright/test';
+import { playwrightRunnerTestApi } from './scripts/playwrightRunnerTestApi.mjs';
 import {
   resolvePlaywrightUiHtmlReportDir,
   resolvePlaywrightUiTestResultsDir,
 } from './scripts/playwrightUiArtifacts.shared.mjs';
+import { fileURLToPath } from 'node:url';
 
 const outputDir = resolvePlaywrightUiTestResultsDir(process.env);
+const { defineConfig } = playwrightRunnerTestApi();
 const htmlReportDir = resolvePlaywrightUiHtmlReportDir(process.env);
 const packedNovelHandoffEnabled = Boolean(
   process.env.HAPPIER_E2E_PACKED_NOVEL_QA_HANDOFF_MANIFEST?.trim(),
@@ -48,12 +50,19 @@ const voiceLaunchArgs = [
 
 export default defineConfig({
   testDir: 'suites/ui-e2e',
+  globalSetup: './src/testkit/uiE2e/globalSetup.ts',
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   workers: 1,
   reporter: process.env.CI
-    ? [['list'], ['html', { open: 'never', outputFolder: htmlReportDir }]]
+    ? [
+        ['list'],
+        ['html', { open: 'never', outputFolder: htmlReportDir }],
+        ...(process.env.GITHUB_STEP_SUMMARY
+          ? [[fileURLToPath(new URL('./scripts/playwrightCiFlakeSummary.mjs', import.meta.url))]]
+          : []),
+      ]
     : [['list'], ['html', { outputFolder: htmlReportDir }]],
   outputDir,
   use: {

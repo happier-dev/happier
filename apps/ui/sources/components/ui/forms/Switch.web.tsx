@@ -5,9 +5,12 @@ import { HappierSwitch, type HappierSwitchProps } from '@happier-dev/plugin-ui/p
 
 import { ITEM_ROW_SWITCH, useItemRowAccessibleName, useItemRowOwnsSwitch } from '@/components/ui/lists/ItemRowAccessibleName';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { resolveAppSwitchPaint } from './switchPaint';
 
 export type AppSwitchProps = SwitchProps & {
     compact?: boolean;
+    /** How far the switch's hit area may reach past it on each side (the shared hit-area owner's reach). */
+    hitReach?: HappierSwitchProps['hitReach'];
 };
 
 /**
@@ -24,11 +27,12 @@ function useForwardedControlRef<T>(ref: React.ForwardedRef<T>) {
 }
 
 export const Switch = React.forwardRef<unknown, AppSwitchProps>(function Switch(
-    { value, disabled, onValueChange, style, compact, ...rest },
+    { value, disabled, onValueChange, style, compact, hitReach, ...rest },
     ref,
 ) {
     const controlRef = useForwardedControlRef(ref);
     const { theme } = useUnistyles();
+    const paint = resolveAppSwitchPaint(theme);
     const rowAccessibleName = useItemRowAccessibleName();
     const rowOwnsSwitch = useItemRowOwnsSwitch();
     const reducedMotion = useReducedMotionPreference();
@@ -41,16 +45,18 @@ export const Switch = React.forwardRef<unknown, AppSwitchProps>(function Switch(
             disabled={disabled ?? undefined}
             size={compact ? 'compact' : 'default'}
             colors={{
-                trackOn: theme.colors.switch.track.active,
-                trackOff: theme.colors.switch.track.inactive,
-                thumb: theme.colors.switch.thumb.active,
-                focusRing: theme.colors.border.focus,
+                trackOn: paint.trackOn.color,
+                trackOff: paint.trackOff.color,
+                thumb: paint.thumb.color,
+                thumbOff: paint.thumbOff.color,
+                focusRing: paint.focusRing.color,
             }}
             accessibilityLabel={accessibleName}
             accessibilityHint={rest.accessibilityHint}
             reducedMotion={reducedMotion}
             nativeID={rest.nativeID}
             testID={rest.testID}
+            hitReach={hitReach}
             presentational={rowOwnsSwitch}
             controlRef={controlRef}
             // App callers pass React Native styles (layout only); the shared control keeps its own box over them.

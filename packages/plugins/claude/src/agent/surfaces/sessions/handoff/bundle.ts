@@ -5,12 +5,19 @@ import { join, relative, resolve, sep } from 'node:path';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import type { HandoffExportSessionMetadata } from '@happier-dev/plugin-sdk/agents/runtime';
+import type {
+    ClaudeHandoffExportDiagnosticV1,
+    ClaudeHandoffTargetImportDiagnosticV1,
+} from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 
 import { resolveClaudeConfigDir, resolveClaudeConfigDirEnvOverlay } from '../../../environment.js';
 import { hasClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
-import { resolveClaudeJsonlSessionFile } from '../external/files.js';
+import {
+    classifyClaudeTranscriptLookupError,
+    lookupClaudeJsonlSessionFile,
+} from '../external/files.js';
 import type { ClaudeExternalSessionSource } from '../external/source.js';
-import { getClaudeProjectPath, resolveClaudeProjectId } from './path.js';
+import { getClaudeProjectPath, readClaudeRuntimeConfigDir, resolveClaudeProjectId } from './path.js';
 import {
     ClaudeSessionBundleSchema,
     type ClaudeHandoffBundleFile,
@@ -51,7 +58,8 @@ async function withTranscriptReader<TResult>(
 
 async function transcriptEqualsFile(content: ClaudeTranscriptContent, filePath: string): Promise<boolean> {
     const entry = await lstat(filePath);
-    if (!entry.isFile() || entry.size !== transcriptSize(content)) return false;
+    if (!entry.isFile()) throw new ClaudeTranscriptImportConflict('not_regular_file', 'transcript_file');
+    if (entry.size !== transcriptSize(content)) return false;
     const existing = await open(filePath, 'r');
     try {
         return await withTranscriptReader(content, async (readTranscriptChunk) => {
@@ -130,13 +138,35 @@ async function fileExists(path: string): Promise<boolean> {
     }
 }
 
+type ClaudeTranscriptExportRefusalCode = ClaudeHandoffExportDiagnosticV1['code'];
+type ClaudeTranscriptExportPathKind = ClaudeHandoffExportDiagnosticV1['details']['pathKind'];
+
+const transcriptRefusalMessages: Record<ClaudeTranscriptExportRefusalCode, string> = {
+    transcript_missing: 'Claude could not find the handoff transcript in the selected source',
+    root_mismatch: 'Claude refused the handoff transcript location',
+    permission_denied: 'Claude handoff could not access the transcript source',
+    not_directory: 'Claude handoff expected a transcript directory',
+    not_regular_file: 'Claude handoff expected a regular transcript file',
+    invalid_session_id: 'Invalid vendor session id for Claude handoff',
+    lookup_failed: 'Claude handoff could not inspect the transcript source',
+    working_directory_missing: 'Missing Claude working directory for handoff export',
+};
+
+export class ClaudeTranscriptExportRefusal extends Error {
+    constructor(readonly code: ClaudeTranscriptExportRefusalCode, readonly pathKind: ClaudeTranscriptExportPathKind) {
+        super(transcriptRefusalMessages[code]);
+    }
+}
+
 async function resolveReadableTranscriptPath(params: Readonly<{
     metadata: HandoffExportSessionMetadata;
     remoteSessionId: string;
     env: NodeJS.ProcessEnv;
     signal?: AbortSignal;
 }>): Promise<string> {
-    assertSafeClaudeHandoffRemoteSessionId(params.remoteSessionId);
+    if (!isSafeClaudeHandoffRemoteSessionId(params.remoteSessionId)) {
+        throw new ClaudeTranscriptExportRefusal('invalid_session_id', 'transcript_file');
+    }
 
     // An explicit linked source is EXCLUSIVE custody, not a ranked preference.
     // The session id alone does not identify bytes: the same id can exist under
@@ -148,60 +178,60 @@ async function resolveReadableTranscriptPath(params: Readonly<{
     // is the authority only when the session carries no linked source at all.
     const linkedSource = resolveExternalSessionSource(params);
     if (linkedSource) {
-        const linked = await resolveClaudeJsonlSessionFile({
+        const linked = await lookupClaudeJsonlSessionFile({
             source: linkedSource,
             env: params.env,
             remoteSessionId: params.remoteSessionId,
             ...(params.signal ? { signal: params.signal } : {}),
         });
-        if (linked) return linked.filePath;
-        throw new Error(
-            `Claude handoff transcript for ${params.remoteSessionId} is unavailable or unauthorized in its linked source`,
+        if ('filePath' in linked) return linked.filePath;
+        throw new ClaudeTranscriptExportRefusal(
+            linked.code, linked.pathKind === 'claude_projects_dir' ? 'linked_source_root' : linked.pathKind,
         );
     }
 
-    const fakeTranscriptLog = [
-        params.env.HAPPIER_E2E_FAKE_CLAUDE_LOG,
-        params.env.HAPPY_E2E_FAKE_CLAUDE_LOG,
-    ].find((value) => typeof value === 'string' && value.trim().length > 0);
-    if (typeof fakeTranscriptLog === 'string' && (await fileExists(fakeTranscriptLog))) {
-        return fakeTranscriptLog;
+    // The runtime records its effective launch root independently of follow admission.
+    const runtimeConfigDir = readClaudeRuntimeConfigDir(params.metadata.runtimeDescriptorV1);
+    if (!runtimeConfigDir) {
+        const fakeTranscriptLog = [
+            params.env.HAPPIER_E2E_FAKE_CLAUDE_LOG,
+            params.env.HAPPY_E2E_FAKE_CLAUDE_LOG,
+        ].find((value) => typeof value === 'string' && value.trim().length > 0);
+        if (typeof fakeTranscriptLog === 'string' && (await fileExists(fakeTranscriptLog))) {
+            return fakeTranscriptLog;
+        }
     }
 
     const workingDirectory = typeof params.metadata.path === 'string' ? params.metadata.path.trim() : '';
     if (!workingDirectory) {
-        throw new Error('Missing Claude working directory for handoff export');
+        throw new ClaudeTranscriptExportRefusal('working_directory_missing', 'session_dir');
     }
-    const derived = await resolveClaudeJsonlSessionFile({
+    const derived = await lookupClaudeJsonlSessionFile({
         source: {
             kind: 'claudeConfig',
-            configDir: resolveClaudeConfigDir(params.env),
+            configDir: runtimeConfigDir ?? resolveClaudeConfigDir(params.env),
             projectId: resolveClaudeProjectId(workingDirectory),
         },
         env: params.env,
         remoteSessionId: params.remoteSessionId,
         ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (derived) return derived.filePath;
-
-    throw new Error(
-        `Claude handoff transcript for ${params.remoteSessionId} is unavailable or unauthorized`,
-    );
+    if ('filePath' in derived) return derived.filePath;
+    throw new ClaudeTranscriptExportRefusal(derived.code, derived.pathKind);
 }
 
-function assertSafeClaudeHandoffRemoteSessionId(remoteSessionId: string): void {
-    if (!hasClaudeProviderIdentityValue(remoteSessionId)) {
-        throw new Error(`Invalid remoteSessionId for Claude handoff: ${remoteSessionId}`);
-    }
+function isSafeClaudeHandoffRemoteSessionId(remoteSessionId: string): boolean {
     // This protects the transcript filename boundary only. It is not identity
     // normalization: every accepted byte is still persisted and resumed exactly.
-    if (remoteSessionId.includes('/') || remoteSessionId.includes('\\')) {
-        throw new Error(`Invalid remoteSessionId for Claude handoff: ${remoteSessionId}`);
-    }
+    return hasClaudeProviderIdentityValue(remoteSessionId)
+        && !remoteSessionId.includes('/')
+        && !remoteSessionId.includes('\\');
 }
 
 function resolveClaudeTranscriptPath(projectDir: string, remoteSessionId: string): string {
-    assertSafeClaudeHandoffRemoteSessionId(remoteSessionId);
+    if (!isSafeClaudeHandoffRemoteSessionId(remoteSessionId)) {
+        throw new Error(`Invalid remoteSessionId for Claude handoff: ${remoteSessionId}`);
+    }
     return join(projectDir, `${remoteSessionId}.jsonl`);
 }
 
@@ -214,12 +244,25 @@ function readErrorCode(error: unknown): string | null {
         : null;
 }
 
-function targetIdentityConflict(): PluginError {
-    return new PluginError({
-        code: 'target_identity_conflict',
-        message: 'Claude handoff target conflicts with the existing native session',
-        retryable: false,
-    });
+export class ClaudeTranscriptImportConflict extends PluginError {
+    readonly diagnostic: ClaudeHandoffTargetImportDiagnosticV1;
+
+    constructor(
+        code: ClaudeHandoffTargetImportDiagnosticV1['code'],
+        pathKind: ClaudeHandoffTargetImportDiagnosticV1['details']['pathKind'],
+    ) {
+        super({
+            code: 'target_identity_conflict',
+            message: 'Claude handoff target conflicts with the existing native session',
+            retryable: false,
+        });
+        this.diagnostic = { code, details: { pathKind } };
+    }
+}
+
+function targetLookupConflict(error: unknown, pathKind: ClaudeHandoffTargetImportDiagnosticV1['details']['pathKind']): PluginError {
+    const failure = classifyClaudeTranscriptLookupError(error, pathKind);
+    return new ClaudeTranscriptImportConflict(failure.code, failure.pathKind);
 }
 
 async function preflightClaudeTranscriptTarget(params: Readonly<{
@@ -240,31 +283,34 @@ async function preflightClaudeTranscriptTarget(params: Readonly<{
         if (readErrorCode(error) === 'ENOENT') {
             return 'absent';
         }
-        throw targetIdentityConflict();
+        throw targetLookupConflict(error, 'transcript_file');
     }
     throwIfAborted(params.signal);
     if (!entry.isFile()) {
-        throw targetIdentityConflict();
+        throw new ClaudeTranscriptImportConflict('not_regular_file', 'transcript_file');
     }
 
-    try {
-        if (!await transcriptEqualsFile(params.transcript, params.transcriptPath)) {
-            throw targetIdentityConflict();
-        }
-    } catch {
-        throw targetIdentityConflict();
-    }
+    const identical = await transcriptEqualsFile(params.transcript, params.transcriptPath).catch((error: unknown) => {
+        throwIfAborted(params.signal);
+        throw error instanceof ClaudeTranscriptImportConflict ? error : targetLookupConflict(error, 'transcript_file');
+    });
     throwIfAborted(params.signal);
+    if (!identical) {
+        throw new ClaudeTranscriptImportConflict('transcript_content_mismatch', 'transcript_file');
+    }
 
     let entryAfterRead;
     try {
         entryAfterRead = await lstat(params.transcriptPath);
-    } catch {
-        throw targetIdentityConflict();
+    } catch (error) {
+        throw targetLookupConflict(error, 'transcript_file');
     }
     throwIfAborted(params.signal);
-    if (!entryAfterRead.isFile() || !isSameFileIdentity(entry, entryAfterRead)) {
-        throw targetIdentityConflict();
+    if (!entryAfterRead.isFile()) {
+        throw new ClaudeTranscriptImportConflict('not_regular_file', 'transcript_file');
+    }
+    if (!isSameFileIdentity(entry, entryAfterRead)) {
+        throw new ClaudeTranscriptImportConflict('transcript_identity_changed', 'transcript_file');
     }
     return 'identical';
 }
@@ -287,7 +333,7 @@ async function assertExistingClaudeProjectParentsAreSafe(params: Readonly<{
     const resolvedProjectDir = resolve(params.projectDir);
     const projectRelativePath = relative(configRoot, resolvedProjectDir);
     if (!isCanonicalAbsolutePathInsideRoot(configRoot, resolvedProjectDir)) {
-        throw targetIdentityConflict();
+        throw new ClaudeTranscriptImportConflict('root_mismatch', 'session_dir');
     }
 
     let currentPath = configRoot;
@@ -295,6 +341,7 @@ async function assertExistingClaudeProjectParentsAreSafe(params: Readonly<{
         throwIfAborted(params.signal);
         if (!segment) continue;
         currentPath = join(currentPath, segment);
+        const pathKind = currentPath === resolvedProjectDir ? 'session_dir' : 'claude_projects_dir';
         let entry: Awaited<ReturnType<typeof lstat>>;
         try {
             entry = await lstat(currentPath);
@@ -305,11 +352,11 @@ async function assertExistingClaudeProjectParentsAreSafe(params: Readonly<{
             if (readErrorCode(error) === 'ENOENT') {
                 return;
             }
-            throw targetIdentityConflict();
+            throw targetLookupConflict(error, pathKind);
         }
         throwIfAborted(params.signal);
         if (!entry.isDirectory()) {
-            throw targetIdentityConflict();
+            throw new ClaudeTranscriptImportConflict('not_directory', pathKind);
         }
     }
 }
@@ -373,7 +420,11 @@ export async function exportClaudeSessionBundle(params: Readonly<{
     throwIfAborted(params.signal);
     const transcriptPath = await resolveReadableTranscriptPath(params);
     throwIfAborted(params.signal);
-    const transcriptStats = await stat(transcriptPath);
+    const transcriptStats = await stat(transcriptPath).catch((error: unknown) => {
+        throwIfAborted(params.signal);
+        const { code, pathKind } = classifyClaudeTranscriptLookupError(error, 'transcript_file');
+        throw new ClaudeTranscriptExportRefusal(code, pathKind);
+    });
     throwIfAborted(params.signal);
     return {
         agentId: 'claude',

@@ -1,3 +1,4 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 /**
  * FAQ copy.
  *
@@ -38,14 +39,8 @@
  * Verification anchors (paths relative to happier-dev/happier @ v0.2 unless
  * marked otherwise; docs paths are apps/docs/content/docs/):
  *   MIT licence              LICENCE (repo root)
- *   nothing is paid          apps/ui/app.config.js:460-462 — RevenueCat keys are
- *                              read from EXPO_PUBLIC_* only;
- *                            apps/ui/sources/sync/engine/purchases/
- *                              syncPurchases.ts:32-34 — no key, no configure();
- *                            apps/ui/sources/components/settings/
- *                              SettingsView.tsx:57-58,92,389 — `isPro` is used
- *                              nowhere but the supporter row, which is itself
- *                              behind `devModeEnabled`
+ *   all software is free     LICENCE; paid Cloud plans cover only services Happier
+ *                              runs (0.3: docs legal/terms-of-sale.mdx, opening line)
  *   prompt personalization   packages/protocol/src/prompts/systemPromptBaseV1.ts
  *                              + prompts/codingPromptBehaviorV1.ts;
  *                            apps/ui/sources/app/(app)/settings/session.tsx.
@@ -89,14 +84,8 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'free',
         q: 'Is Happier free?',
         a: [
-            'Yes. Completely. The CLI, the mobile apps, the desktop app, the web app and the relay are free and MIT-licensed — no seat count, no trial, no feature gate.',
-            // The sentence that used to open this paragraph — "The catch, such
-            // as it is, is that Happier does not sell you model access…" — is
-            // gone. In an answer titled "Is Happier free?" the word "catch"
-            // does the damage on its own, whatever follows it: the reader stops
-            // reading the sentence and starts looking for the trap. The two
-            // sentences that remain make the same point as a positive.
-            'It runs the CLI you already have — Claude Code, Codex, OpenCode — on your own computer, against the Claude or ChatGPT subscription or the API key you are already paying for. That invoice stays exactly where it was, and it is the only one in the picture.',
+            'Yes. All Happier software is free: the CLI, mobile apps, desktop app, web app and relay are MIT-licensed and free to run on your own infrastructure. You can self-host with your own limits or use Happier Cloud for free. Paid Happier Cloud plans cover only services Happier runs for you, such as longer history, more storage, Always-On and hosted voice.',
+            'Happier runs the CLI you already have on your own computer, using the subscription or API key you already pay for. Your AI provider still bills you directly.',
         ],
     },
     {
@@ -169,7 +158,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
          * Happier ever calls a model, which is one feature short of true.
          */
         a: [
-            'No. Your agent talks straight to its own provider: Claude Code, Codex, Gemini and the rest run on your computer, with their own auth and their own harness, exactly as they do in your terminal. Happier is the client around that, so a prompt costs what it cost before.',
+            'No. Your agent talks straight to its own provider: Claude Code, Codex, Antigravity and the rest run on your computer, with their own auth and their own harness, exactly as they do in your terminal. Happier is the client around that, so a prompt costs what it cost before.',
             'Happier does add a small amount of instruction of its own, and two pieces of it are yours to switch off under Settings → Sessions → Prompt personalization. “Session title updates” asks the agent to name the session, and you can set it to never, to session start only, or to update again when the task changes. “Ask the agent to suggest reply options” asks it to offer tappable answers when it puts a question to you, and it is a single switch. Turn both off and what is left is two short paragraphs telling the agent how file attachments and `@path` references arrive.',
             'One feature does spend tokens of its own: memory summarises your sessions on a credential you have already connected, on idle, up to twelve times an hour. It is off until you turn it on.',
         ],
@@ -188,7 +177,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         a: [
             'Your code stays on your computer. The agent reads and writes files locally; what syncs is the conversation and the session state needed to show you the same session on another device.',
             'That sync is end-to-end encrypted by default: content is encrypted on your device and the server stores ciphertext it cannot read. Message ids, timestamps, device ids and session ids are metadata and are not encrypted. There is also an explicit plaintext mode for people who want server-readable content — it is opt-in, it is labelled, and it is not the default.',
-            'In the current unreleased 0.3 checkout, `happier home create` creates a Personal Home on your computer (or `--ssh user@host` on a trusted remote computer), so the Home data stays on infrastructure you control. Stable 0.2 keeps the released self-hosted Relay workflow.',
+            '`happier home create` creates a Personal Home on your computer (or `--ssh user@host` on a trusted remote computer), so the Home data stays on infrastructure you control.',
         ],
     },
     {
@@ -210,15 +199,15 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'server',
         q: 'Do I need a server?',
         a: [
-            'You need a Home, but you do not need to operate one yourself. The Home hosts your Account and synchronises conversation and session state; every coding agent still runs beside your repository on the computer you selected. In the current unreleased 0.3 checkout, first setup offers to find linked Homes through your selected sign-in service, connect directly to an existing Home, or create a Personal Home on this computer.',
-            'Local creation uses the same flow as `happier home create`. Switching Homes selects another Home and its Account; it does not migrate your Account or data. Stable 0.2 keeps the released Relay-oriented setup, while generic self-hosting remains an advanced option that needs a network address every client can actually reach.',
+            'You need a Home, but you do not need to operate one yourself. The Home hosts your Account and synchronises conversation and session state; every coding agent still runs beside your repository on the computer you selected. First setup offers to find linked Homes through your selected sign-in service, connect directly to an existing Home, or create a Personal Home on this computer.',
+            'Local creation uses the same flow as `happier home create`. Switching Homes selects another Home and its Account; it does not migrate your Account or data. Generic self-hosting remains an advanced option that needs a network address every client can actually reach.',
         ],
     },
     {
         id: 'agents',
         q: 'Which agents does Happier support?',
         a: [
-            'Thirteen ship as built-ins: Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok. Beyond those, the Custom ACP backend takes any CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.',
+            `${NAMED_AGENTS.length} named coding agents ship as built-ins, including Claude Code, Codex, OpenCode, Cursor and Pi. Beyond those, the Custom ACP backend takes any CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.`,
             'Happier does not bundle the agent CLIs. It detects what is installed on the computer you selected and shows you the rest — each agent’s settings page reports detection status and can run a best-effort installer on that computer if you want it to. Not every agent supports every Happier feature, either; session handoff, for one, is Claude and OpenCode today and experimental on Codex.',
         ],
     },
@@ -226,7 +215,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'plan',
         q: 'Does it work with my Claude or Codex subscription?',
         a: [
-            'Yes. Happier uses the login your CLI already has, so a Claude Pro or Max subscription, a ChatGPT subscription through the Codex CLI, or a Gemini login keeps working exactly as it does now. No second bill, no key re-entry, no proxy in the middle.',
+            'Yes. Happier uses the login your CLI already has, so a Claude Pro or Max subscription or a ChatGPT subscription through the Codex CLI keeps working exactly as it does now. There’s no extra charge for connecting it, no key re-entry and no proxy in the middle.',
             'API keys work too, and so do alternative endpoints — DeepSeek, Z.AI, MiniMax, Azure OpenAI, Vertex AI, or your own gateway, chosen per session with a backend profile. Anthropic’s own Remote Control documentation rules that path out on its side: “API keys are not supported”, and as of Claude Code v2.1.196 Remote Control is “disabled when `ANTHROPIC_BASE_URL` points at a host other than `api.anthropic.com`, such as an LLM gateway or proxy”.',
         ],
     },
@@ -346,7 +335,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'workComputer',
         q: 'Can I use it on a work computer?',
         a: [
-            'Technically, easily: it is MIT-licensed source you can read before you run it, session content is end-to-end encrypted by default, and the current unreleased 0.3 checkout can create a Personal Home inside your own network with `happier home create`. Stable 0.2 retains the released self-hosted Relay workflow. That covers much of what a security review asks.',
+            'Technically, easily: it is MIT-licensed source you can read before you run it, session content is end-to-end encrypted by default, and you can create a Personal Home inside your own network with `happier home create`. That covers much of what a security review asks.',
             'Organisationally, ask first. Your employer may have rules about what runs on the endpoint, and your provider agreement may have rules about connecting a work account to third-party tooling. Neither of those is a question a marketing page can answer for you — check them before you connect a work account, not after.',
         ],
     },

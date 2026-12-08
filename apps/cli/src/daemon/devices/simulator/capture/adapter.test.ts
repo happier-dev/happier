@@ -58,6 +58,19 @@ function startInput(input: Readonly<{
 }
 
 describe('createSimulatorFrameProducerCaptureAdapter', () => {
+    it('uses canonical baseline selection for automatic negotiation while honoring a required codec', async () => {
+        const selected: string[] = [];
+        const adapter = createSimulatorFrameProducerCaptureAdapter({ sourceId: 'screen', sourceCodecs: ['h264.avcc', 'image.mjpeg'],
+            producer: { start: async input => { selected.push(input.negotiatedCodecId); return { stop() {} }; } } });
+        const automatic = await adapter.start(startInput({ startRequest: startRequest({ viewerCodecs: ['h264.avcc', 'image.mjpeg'] }) }));
+        expect(automatic.ok).toBe(true);
+        expect(selected).toEqual(['image.mjpeg']);
+        if (automatic.ok) await automatic.session.stop();
+        const required = await adapter.start(startInput({ startRequest: startRequest({ codecId: 'h264.avcc', viewerCodecs: ['h264.avcc', 'image.mjpeg'] }) }));
+        expect(required.ok).toBe(true);
+        expect(selected).toEqual(['image.mjpeg', 'h264.avcc']);
+        if (required.ok) await required.session.stop();
+    });
     it('reports failed viewer input without closing a healthy capture', async () => {
         const receipts: MachineLiveStreamReceiptV1[] = [];
         const frames: MachineLiveStreamFrameV1[] = [];
@@ -376,5 +389,54 @@ describe('createSimulatorFrameProducerCaptureAdapter', () => {
             reasonCode: 'invalid_frame',
         })]);
         expect(JSON.stringify(receipts)).not.toContain('payload');
+    });
+
+    it('encodes Uint8Array subarrays zero-copy and reuses known byteLength without regex-scanning freshly encoded base64', async () => {
+        const offeredFrames: MachineLiveStreamFrameV1[] = [];
+        const backing = new Uint8Array(32 * 1024);
+        backing.fill(0xee);
+        const slice = backing.subarray(16, 16 + 4096);
+        slice[0] = 0x01;
+        slice[1] = 0x02;
+        slice[2] = 0x03;
+
+        const execDescriptor = Object.getOwnPropertyDescriptor(RegExp.prototype, 'exec')!;
+        const origExec = RegExp.prototype.exec;
+        let regexExecs = 0;
+        Object.defineProperty(RegExp.prototype, 'exec', {
+            ...execDescriptor,
+            value(this: RegExp, str: string) {
+                regexExecs += 1;
+                return origExec.call(this, str);
+            },
+        });
+
+        try {
+            const adapter = createSimulatorFrameProducerCaptureAdapter({
+                sourceId: 'ios-simulator:A1B2:screen',
+                sourceCodecs: ['image.mjpeg'],
+                producer: {
+                    start: async ({ emitFrame }) => {
+                        emitFrame({ codecId: 'image.mjpeg', payload: slice, keyframe: true });
+                        return { stop: () => undefined };
+                    },
+                },
+            });
+            const result = await adapter.start(startInput({
+                offerFrame: (frame) => {
+                    offeredFrames.push(frame);
+                    return { ok: true };
+                },
+            }));
+            expect(result).toMatchObject({ ok: true });
+        } finally {
+            Object.defineProperty(RegExp.prototype, 'exec', execDescriptor);
+        }
+
+        expect(offeredFrames).toHaveLength(1);
+        expect(offeredFrames[0]?.payloadSizeBytes).toBe(4096);
+        expect(Buffer.from(offeredFrames[0]!.payloadBase64, 'base64').subarray(0, 3)).toEqual(Buffer.from([0x01, 0x02, 0x03]));
+        // Encoding a binary Uint8Array already produces canonical base64 of known byteLength; 0 regex scans needed.
+        expect(regexExecs).toBe(0);
     });
 });

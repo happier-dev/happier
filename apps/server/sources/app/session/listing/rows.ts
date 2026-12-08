@@ -1,4 +1,6 @@
 import type { Prisma } from "@prisma/client";
+import { readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { PrimaryTurnStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -33,6 +35,7 @@ import {
     type SessionPersonalDiscussionFacts,
 } from "@/app/session/personal/discussionFacts";
 import { createSessionPersonalProjectionSelect, projectSessionViewer } from "@/app/session/personal/projection";
+import type { SessionRuleReadStates } from "@/app/session/personal/readState";
 import type { AccountRecipientEnvelopeReadinessReadScope } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectEffectiveSessionAccess,
@@ -47,8 +50,18 @@ import {
 import { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 export { parseStoredSessionRuntimeIssue } from "@/app/session/turns/parseSessionTurnState";
 
+let resolvedPrimaryTurnStatusSchema: typeof PrimaryTurnStatusV1Schema | undefined;
+let resolvedSessionAwarenessOriginSchema: typeof SessionAwarenessOriginV1Schema | undefined;
+
+function unwrapLazyZodSchema<TSchema extends object>(schema: TSchema): TSchema {
+    void (schema as { _zod?: unknown })._zod;
+    return getResolvedLazyDefinitionValue(schema);
+}
+
 export function parseStoredSessionLatestTurnStatus(value: string | null | undefined): V2SessionRecord["latestTurnStatus"] {
-    const parsed = PrimaryTurnStatusV1Schema.safeParse(value);
+    if (typeof value !== "string" || value.length === 0) return null;
+    const schema = resolvedPrimaryTurnStatusSchema ??= unwrapLazyZodSchema(PrimaryTurnStatusV1Schema);
+    const parsed = schema.safeParse(value);
     return parsed.success ? parsed.data : null;
 }
 
@@ -59,10 +72,15 @@ export function projectStoredSessionOrigin(row: Readonly<{
     originDiscussionId?: string | null;
     originDiscussionParticipantSlotId?: string | null;
 }>): V2SessionRecord["origin"] {
-    const origin = SessionAwarenessOriginV1Schema.safeParse({
+    const hasDiscussionParticipant = Boolean(row.originDiscussionId && row.originDiscussionParticipantSlotId);
+    if (row.originKind === "none" && !row.originRunId && !hasDiscussionParticipant) {
+        return { kind: "none" };
+    }
+    const schema = resolvedSessionAwarenessOriginSchema ??= unwrapLazyZodSchema(SessionAwarenessOriginV1Schema);
+    const origin = schema.safeParse({
         kind: row.originKind,
         ...(row.originRunId ? { runId: row.originRunId } : {}),
-        ...(row.originDiscussionId && row.originDiscussionParticipantSlotId ? { discussionParticipant: {
+        ...(hasDiscussionParticipant ? { discussionParticipant: {
             discussionId: row.originDiscussionId, participantSlotId: row.originDiscussionParticipantSlotId,
         } } : {}),
     });
@@ -91,6 +109,9 @@ const V2_SESSION_LIST_ROW_BASE_SELECT = {
     metadataVersion: true,
     metadataLayoutVersion: true,
     projectKey: true,
+    workspaceId: true,
+    botPausedAt: true,
+    projectKeyNone: true,
     ownerMetadata: true,
     displayProjectionV1: true,
     agentState: true,
@@ -101,9 +122,11 @@ const V2_SESSION_LIST_ROW_BASE_SELECT = {
     latestTurnId: true,
     latestTurnStatus: true,
     latestTurnStatusObservedAt: true,
+    runtimeMachineTarget: true,
     lastRuntimeIssue: true,
     runtimeActivityState: true,
     runtimeActivityActiveCount: true,
+    runtimeActivityScheduledWake: true,
     runtimeActivityObservedAt: true,
     runtimeActivityRevision: true,
     latestReadyEventSeq: true,
@@ -139,6 +162,7 @@ const {
 
 const {
     turns: _legacySelectTurns,
+    runtimeMachineTarget: _legacySelectRuntimeMachineTarget,
     responsibleAccountId: _legacySelectResponsibleAccountId,
     responsibleAccount: _legacySelectResponsibleAccount,
     pendingActivationRequestId: _legacySelectPendingActivationRequestId,
@@ -156,10 +180,15 @@ export const SESSION_LIST_PROJECTION_FALLBACK_COLUMNS: readonly string[] =
 
 const SESSION_LIST_PROJECTION_FALLBACK_COLUMN_SET = new Set(SESSION_LIST_PROJECTION_FALLBACK_COLUMNS);
 
-export function omitSessionListProjectionFallbackColumns(select: Prisma.SessionSelect): Prisma.SessionSelect {
+type SessionListProjectionFallbackColumn = Exclude<
+    keyof typeof V2_SESSION_LIST_ROW_BASE_SELECT,
+    keyof typeof V2_SESSION_LIST_ROW_LEGACY_SELECT
+>;
+
+export function omitSessionListProjectionFallbackColumns<T extends Prisma.SessionSelect>(select: T): Omit<T, SessionListProjectionFallbackColumn> {
     return Object.fromEntries(
         Object.entries(select).filter(([column]) => !SESSION_LIST_PROJECTION_FALLBACK_COLUMN_SET.has(column)),
-    );
+    ) as Omit<T, SessionListProjectionFallbackColumn>;
 }
 
 export type V2SessionListRow = Prisma.SessionGetPayload<{
@@ -210,11 +239,7 @@ export function createV2SessionCompactListRowSelect(params: Readonly<{ userId: s
 }
 
 export function createV2SessionListLegacyRowSelect(params: Readonly<{ userId: string }> & SessionAccessProjectionContext) {
-    const { responsibleAccountId: _responsibility, ...personalSelect } = createSessionPersonalListProjectionSelect(params.userId, params);
-    return {
-        ...V2_SESSION_LIST_ROW_LEGACY_SELECT,
-        ...personalSelect,
-    } as const satisfies Prisma.SessionSelect;
+    return omitSessionListProjectionFallbackColumns(createV2SessionListRowSelect(params));
 }
 
 export function createV2SessionOwnerRowSelect(accountId: string) {
@@ -317,10 +342,11 @@ function readRuntimeActivityInteger(value: unknown): number | null {
 }
 
 function readRuntimeActivityProjection(row: V2SessionRowCompat): Partial<Pick<V2SessionRecord,
-    'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'>> {
+    'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityScheduledWake' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'>> {
     const parsed = parseSessionRuntimeActivityProjectionFields({
         runtimeActivityState: row.runtimeActivityState,
         runtimeActivityActiveCount: readRuntimeActivityInteger(row.runtimeActivityActiveCount),
+        runtimeActivityScheduledWake: row.runtimeActivityScheduledWake ?? undefined,
         runtimeActivityObservedAt: row.runtimeActivityObservedAt === null
             ? null
             : readRuntimeActivityInteger(row.runtimeActivityObservedAt),
@@ -333,6 +359,7 @@ function readRuntimeActivityProjection(row: V2SessionRowCompat): Partial<Pick<V2
     return {
         runtimeActivityState: parsed.projection.state,
         runtimeActivityActiveCount: parsed.projection.activeCount,
+        runtimeActivityScheduledWake: parsed.projection.scheduledWake,
         runtimeActivityObservedAt: parsed.projection.observedAt,
         runtimeActivityRevision: parsed.projection.revision,
     };
@@ -360,16 +387,17 @@ type SessionRowMappingParams = Readonly<{
      */
     discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>;
     latestFailureSequences?: ReadonlyMap<string, number>;
+    ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
     hasOtherNamedCollaborator?: boolean;
     effectiveAccess?: EffectiveSessionAccess;
     recipientReadiness?: AccountRecipientEnvelopeReadinessReadScope;
     /**
-     * The caller has already verified the current Session-scoped runtime
-     * principal through exact access or the canonical managed-subtree proof. Runtime credentials
-     * receive shared Session state, never their hosting Account's personal
-     * Follow/read/attention/authorship projection.
+     * Omit the viewer's personal Follow/read/attention/authorship projection. Set for a
+     * verified Session-scoped runtime principal (exact access or the canonical managed-subtree
+     * proof), which never receives its hosting Account's personal facts, and for a runtime
+     * snapshot read, whose consumer reads only shared Session state.
      */
-    verifiedSessionRuntimePrincipal?: boolean;
+    omitViewer?: boolean;
     qualifiedTeamIds?: ReadonlySet<string>;
     accessMode?: "effective_access_v1" | "legacy_owner_or_direct";
     now?: number;
@@ -381,7 +409,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
     const encryptionMode: 'plain' | 'e2ee' = row.encryptionMode === 'plain' ? 'plain' : 'e2ee';
     const ownerAccountMode = params.ownerAccountModes?.get(row.accountId)
         ?? params.ownerAccountMode;
-    const viewerShare = "shares" in row ? row.shares[0] ?? null : null;
+    const viewerShare = "grants" in row ? row.grants.find(grant => grant.principalKind === 'account') ?? null : null;
     const isOwner = row.accountId === userId;
     const receivesOwnerMetadata = isOwner
         && (params.effectiveAccess === undefined || params.effectiveAccess.level === "owner");
@@ -395,6 +423,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         lastActiveAt: row.lastActiveAt,
     }, row);
     const hasLiveFacts = publicationProjection.hasLiveFacts;
+    const lifecycleStateReason = hasLiveFacts && !row.active && "runtimeMachineTarget" in row
+        ? readSessionPlacementLifecycleReason(row)
+        : undefined;
     const pendingRequestObservedAt = hasLiveFacts
         ? readNullableDateField(row, "pendingRequestObservedAt")
         : null;
@@ -455,11 +486,12 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
     if (!effectiveAccess) {
         throw new Error("Session list row lacks effective viewer access");
     }
-    const viewer = params.verifiedSessionRuntimePrincipal
+    const viewer = params.omitViewer
         ? undefined
         : projectSessionViewer({
             row,
             latestFailureSeq: params.latestFailureSequences?.get(row.id) ?? null,
+            ruleReadStates: params.ruleReadStates?.get(row.id),
             viewerAccountId: userId,
             recipientReadiness: params.recipientReadiness,
             discussion: params.discussionFacts?.get(row.id) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
@@ -472,6 +504,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         id: row.id,
         ownerAccountId: row.accountId,
         projectKey: row.projectKey,
+        workspaceId: row.workspaceId,
+        ...(row.botPausedAt != null ? { botPausedAt: Number(row.botPausedAt) } : {}),
+        ...(row.projectKeyNone ? { projectKeyNone: true as const } : {}),
         ...(origin ? { origin } : {}),
         workDepth: row.workDepth,
         seq: publicationProjection.seq,
@@ -505,6 +540,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
                 latestTurnId: readNullableStringField(row, "latestTurnId"),
                 latestTurnStatus,
                 latestTurnStatusObservedAt,
+                ...(lifecycleStateReason ? { lifecycleStateReason } : {}),
                 lastRuntimeIssue: parseStoredSessionRuntimeIssue(row.lastRuntimeIssue),
                 ...runtimeActivityProjection,
                 thinking,
@@ -542,8 +578,10 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
 /** Full detail keeps the exact envelope projection and validation boundary. */
 export function mapV2SessionListRow(params: Omit<SessionRowMappingParams, 'row'> & Readonly<{
     row: V2SessionListRowCompat | V2SessionOwnerRow;
+    onMetadataDocumentProjection?: (descriptor: ReturnType<typeof projectSessionMetadataDocumentDescriptorForRecipient>) => void;
 }>): V2SessionRecord {
-    return mapV2SessionRow(params, recipient => projectSessionMetadataForRecipient({ session: params.row, recipient }));
+    return mapV2SessionRow(params, recipient => projectSessionMetadataForRecipient({ session: params.row, recipient,
+        onDocumentProjection: params.onMetadataDocumentProjection }));
 }
 
 export function mapV2SessionCompactListRow(params: Omit<SessionRowMappingParams, 'row'> & Readonly<{
@@ -557,6 +595,7 @@ export function mapV2SessionOwnerRow(
     ownerAccountMode?: SessionMetadataOwnerAccountMode,
     discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>,
     latestFailureSequences?: ReadonlyMap<string, number>,
+    ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>,
 ): V2SessionRecord {
     const {
         rollbackEligibleTurnStarts: _rollbackEligibleTurnStarts,
@@ -567,6 +606,7 @@ export function mapV2SessionOwnerRow(
         ownerAccountMode,
         discussionFacts,
         latestFailureSequences,
+        ruleReadStates,
     });
     return session;
 }

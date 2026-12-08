@@ -1,0 +1,102 @@
+{
+  "basis": "Cold signed-in desktop Discover with visible Provider, MCP, Skill and Agent rows, no connected Machines and no external registry overrides. External catalog additions and Install review need their own fixture. Build-specific asset fanout is assessed in the capture audit.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "destination-document",
+      "consumer": "Desktop browser",
+      "reason": "feature",
+      "why": "Load the application entry document for the direct navigation.",
+      "http": [
+        {"endpoint": "GET /plugins", "count": 1, "bytes": 16384}
+      ]
+    },
+    {
+      "id": "resolve-home",
+      "consumer": "Home selection at document boot",
+      "reason": "correctness",
+      "why": "Resolve the deployment descriptor that binds the document to its Home.",
+      "http": [
+        {"endpoint": "GET /.well-known/happier-ui-deployment", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "home-capabilities",
+      "consumer": "App shell and destination access decisions",
+      "reason": "security",
+      "why": "Resolve public bootstrap capabilities and the signed-in Account policy once.",
+      "http": [
+        {"endpoint": "GET /v1/features", "count": 1, "bytes": 20480},
+        {"endpoint": "GET /v1/features/authenticated", "count": 1, "bytes": 20480}
+      ]
+    },
+    {
+      "id": "restore-account-preferences",
+      "consumer": "App shell and destination presentation",
+      "reason": "feature",
+      "why": "Read the signed-in Account preferences used to render the destination.",
+      "http": [
+        {"endpoint": "GET /v2/account/settings", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "open-change-stream",
+      "consumer": "Mounted destination and Inbox badge",
+      "reason": "correctness",
+      "why": "Establish the updates transport and seed its reconnect cursor. Reserve one polling handshake for the browser transport.",
+      "http": [
+        {"endpoint": "GET /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "POST /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "GET /v2/cursor", "count": 1, "bytes": 1024}
+      ]
+    },
+    {
+      "id": "discover-availability",
+      "consumer": "Store Discover installed and available presentation",
+      "reason": "feature",
+      "why": "Read the Account availability materialization once so Discover can present the available and installed states for catalog entries.",
+      "http": [
+        {"endpoint": "POST /v1/plugins/availability/materializations/read", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "POST /v1/plugins/availability/materializations/read", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "POST /v1/plugins/availability/materializations/read", "verb": "SELECT", "table": "Machine", "count": 1}
+      ]
+    },
+    {
+      "id": "discover-sources",
+      "consumer": "Store Discover catalog source selection",
+      "reason": "feature",
+      "why": "Read the Account registry source descriptors that determine which catalog is displayed.",
+      "http": [
+        {"endpoint": "GET /v1/account/entity-rows/prompt-library/registry-sources", "count": 1, "bytes": 228}
+      ]
+    },
+    {
+      "id": "visible-added-status",
+      "consumer": "StoreDirectory Add or Added affordances",
+      "reason": "feature",
+      "why": "Read each displayed resource kind's Account membership once. Registry Agent rows use the ACP catalog.",
+      "http": [
+        {"endpoint": "GET /v1/account/entity-rows/provider-connections", "count": 1, "bytes": 416},
+        {"endpoint": "GET /v1/account/entity-rows/prompt-library", "count": 1, "bytes": 2061},
+        {"endpoint": "GET /v1/account/entity-rows/mcp", "count": 1, "bytes": 172},
+        {"endpoint": "GET /v1/account/entity-rows/acp", "count": 1, "bytes": 19}
+      ]
+    },
+    {
+      "id": "discussion-attention",
+      "consumer": "App rail Inbox badge",
+      "reason": "feature",
+      "why": "Read one bounded Discussion attention projection. A quiet fixture needs the viewer decision, key availability check and unread or proposal frontier.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/attention", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "WITH", "table": "Discussion", "count": 1}
+      ]
+    }
+  ]
+}

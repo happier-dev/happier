@@ -1,12 +1,10 @@
-import { renderPublishedActionCliRootHelp as renderActionCliRootHelp } from '@/cli/actions/publishedHelp';
-import { printPublishedActionCliHelp } from '@/cli/actions/publishedHelp';
-
 export async function printMcpFamilyHelp(args: readonly string[]): Promise<void> {
+  if (args[1] === 'serve' || args[1] === 'start') { printMcpServeUsage(); return; }
+  const { printPublishedActionCliHelp } = await import('@/cli/actions/publishedHelp');
   const canonicalArgs = ['mcp', ...args.slice(1)];
   if (await printPublishedActionCliHelp(canonicalArgs, { exactOnly: true })) return;
-  if (args[1] === 'serve' || args[1] === 'start') { printMcpServeUsage(); return; }
-  if (args[1] === 'servers') { printMcpServersUsage(); return; }
-  printMcpUsage();
+  if (args[1] === 'servers') { await printMcpServersUsage(); return; }
+  await printMcpUsage();
 }
 
 export function printMcpServeUsage(): void {
@@ -14,12 +12,14 @@ export function printMcpServeUsage(): void {
   console.log('happier --server <saved-home> mcp serve [--session <session-id>]  # pin one Home for this process');
 }
 
-export function printMcpUsage(): void {
+export async function printMcpUsage(): Promise<void> {
+  const { renderPublishedActionCliRootHelp } = await import('@/cli/actions/publishedHelp');
   printMcpServeUsage();
-  console.log(renderActionCliRootHelp('mcp'));
+  console.log(renderPublishedActionCliRootHelp('mcp'));
 }
 
-export function printMcpServersUsage(): void {
-  console.log(renderActionCliRootHelp('mcp', ['mcp', 'servers']));
+export async function printMcpServersUsage(): Promise<void> {
+  const { renderPublishedActionCliRootHelp } = await import('@/cli/actions/publishedHelp');
+  console.log(renderPublishedActionCliRootHelp('mcp', ['mcp', 'servers']));
 }
 

@@ -175,6 +175,17 @@ Every screen should answer without effort:
 - What can I do next?
 - How do I go back, cancel, defer, or recover?
 
+### Information design
+
+Shape the information before choosing components. Inventory what the person needs, rank it
+(glance: understood in a second; scan: compared and picked from; on demand: one press away), and
+give each region the shape of its content: configuration on sheets of rows, records in a list or
+table, health as status and history, an entity as a header with its facts, creation as a flow sheet
+(see "Flow surfaces"). Rows
+on sheets are the configuration shape only; a page of anything else built from them reads like
+settings and looks basic. The method and the owner for each kind live in
+`.agents/skills/happier-ui-craft` → "Information design comes before components".
+
 ### Visual hierarchy
 
 - Establish one dominant purpose per screen or pane.
@@ -284,6 +295,9 @@ Happier should be recognizable without relying solely on its logo.
 - **Dark themes are layered, not inverted.** From the navigation plane to the page, cards and floating
   surfaces, each layer lifts by a small step of light and keeps its raised edge, so depth reads without
   heavier shadows.
+- **Text is a four-step ladder.** Primary, secondary, tertiary and placeholder are four distinct inks, each lighter than the last; tertiary and placeholder still read at 4.5:1 on the fills they sit on, so the steps open upward from that floor.
+- **Dividers are never heavier than borders.** In both themes a row divider is at most the weight of the border beside it.
+- **Dark greys are neutral.** Dark surfaces and greys are a low-chroma neutral with only a breath of warmth; a red-leaning grey reads muddy.
 - Treat light and dark themes as designed experiences, not mechanical inversions.
 - Use accent color deliberately to guide attention, show state, or create a signature moment.
 - Do not use color as the only carrier of meaning.
@@ -295,8 +309,8 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 ### Typography
 
 - Inter is the default interface typeface on every platform, including native iOS and Apple web. Theme-held font choices continue to override the default; monospace keeps its own canonical family.
-- Inter ships as static faces — Regular 400, Medium 500, SemiBold 600 — chosen by face through the one font owner (`constants/Typography.ts`). React Native exposes no variable-axis control and Android selects a weight by face, so in-between weights from a lab snap to the nearest shipped face, ties to the lighter: 450 → 400; 560, 620, 640, 650 and 660 → 600.
-- **Type roles.** Interface text is one of eight roles — `display`, `title`, `heading`, `label`, `reading`, `body`, `meta`, `micro` — owned by `HAPPIER_TYPE_SCALE` (`packages/plugin-ui/src/presentation/text/typeScale.ts`) and applied through `Text`'s `variant` and `emphasis` or `Typography.variant`. Sizes are whole pixels; another weight is an emphasis, not another size. A slot that seems to need a value no role has is a change to the role for every consumer, never a local number. Transcript text, Markdown, terminal and code keep their own domain scales. Design labs read the same roles from the generated `product-tokens.css`.
+- **Inter is variable on web and desktop, static on native.** Web and desktop draw upright Inter from Inter 4's variable file with optical sizing, so text sits at 450, medium at 500 and semibold at 600, and large roles take Inter Display letterforms; italic keeps its static face. Each emphasis is still chosen by face through the one font owner (`constants/Typography.ts`, `constants/bundledFonts.ts` `WEB_VARIABLE_FACE_WEIGHTS`), which declares the weight each face renders at. Native ships the static faces (400/500/600): React Native exposes no variable-axis control and Android selects a weight by face, so there a lab's in-between weight snaps to the nearest face, ties to the lighter (450 → 400; 560–660 → 600).
+- **Type roles.** Interface text is one of nine roles — `display`, `title`, `lead` (the sentence under a display headline), `heading`, `label`, `reading`, `body`, `meta`, `micro` — owned by `HAPPIER_TYPE_SCALE` (`packages/plugin-ui/src/presentation/text/typeScale.ts`) and applied through `Text`'s `variant` and `emphasis` or `Typography.variant`. Sizes are whole pixels; another weight is an emphasis, not another size. A slot that seems to need a value no role has is a change to the role for every consumer, never a local number. Transcript text, Markdown, terminal and code keep their own domain scales. Transcript body text is 16/24 under a finger and 15/22 under a precise pointer (desktop), one step over the interface `reading` role (`HAPPIER_TRANSCRIPT_TEXT`, owner 2026-12-01), decided once by the primary-pointer owner (`transcriptMarkdownTypography.ts`); the composer's typed text and placeholder take the same size. Design labs read the same roles from the generated `product-tokens.css`.
 - Use Happier’s canonical text primitives and typography tokens so scaling, platform rendering, theme, and localization continue to work.
 - Build hierarchy from size, weight, leading, tracking, color, and spacing as a coherent set.
 - Large display text may use tighter leading and tracking; body and dense UI text prioritize legibility.
@@ -314,7 +328,7 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 ### Spacing, shape, and alignment
 
 - Use the existing spacing, radius, size, and layout tokens or primitives.
-- **Spacing steps and layout roles.** Gaps and padding are steps of `theme.space` (2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48). Page columns, gutters, section gaps, card padding, row, control and pane-header heights are layout roles in `HAPPIER_PAGE_METRICS`, and `PageFrame` renders the page column. Hairlines and optical offsets (0, 1, 3 px, negatives) stay literal. A value no step or role has is a proposal for that owner.
+- **Spacing steps and layout roles.** Gaps and padding are steps of `theme.space` (2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48). Page columns, gutters, section gaps, card padding, row, control and pane-header heights are layout roles in `HAPPIER_PAGE_METRICS`, and `PageFrame` renders the page column. Hairlines and optical offsets (0, 1, 3 px, negatives) stay literal. A value no step or role has is a proposal for that owner.
 - Repeated spacing values should express a rhythm, not a collection of nearby guesses.
 - Nested rounded surfaces should appear optically concentric when they represent layers of one object.
 - **Radii derive from one base.** Small, control, menu, card and dialog radii are steps of one base
@@ -322,7 +336,34 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   concentric. A radius chosen per surface is a defect.
 - **Spacing runs on one rhythm.** Card insets, header heights, row heights and gaps are steps of the
   same grid. Dense desktop rows are compact; a row's hit area is the whole row, and its drawn height follows
-  the design, not a touch-target number.
+  the design, not a touch-target number. Row heights sit on the 4 px grid (owner, 2026-12-01): a one-line
+  work row is 32 and each detail line adds 20 (52, 72), the same pitch for every work row; a sidebar's own
+  rows (destinations, Sessions, Runs, their folder trees) are the control height, 32, with the same pitch
+  (52, 72), as Linear's and Capy's sidebars breathe (owner, 2026-12-02); a navigation row is 32; a
+  described column row is 48; a catalog row 60. A column groups by
+  proximity, never by rules: a section label stands 16 above its rows and 4 over its first row; a folder's
+  label is one block with its rows (nothing between), 12 after another folder's rows and flush under its
+  section's label; the Bots row ends 16 above the next section. Cards take the radius scale's card step, as sheets do.
+- **Shell grid.** On the desktop, every column's title (a sidebar, a list column) and the page title sit
+  on one title row: the centre of the pane band, level with the rail's first icon. The title row is one
+  horizontal axis; every element is vertically centred on it. A two-line identity (title + subtitle) is
+  one element and must stay compact (owner, 2026-12-01). The rails are 48 wide with 32 px items and 18 px
+  glyphs (`HAPPIER_SHELL_RAIL_GLYPH_PX`); a column header control is a 16 px glyph in a 28 px box
+  (`HAPPIER_SHELL_TITLE_ROW_GLYPH_PX`, `HAPPIER_SHELL_TITLE_ROW_CONTROL_PX`), and its icon segmented toggle
+  the compact 24 px track with 14 px glyphs (owner, 2026-12-01). The right rail's items centre on the column
+  it and the window's inset make, under the title strip's last control. A column title's
+  top margin equals its left margin. A column title's capitals start on the line of the rail's first
+  icon's top; the row's glyphs stay centred (owner, 2026-11-11). A column's own rows (pinned views,
+  its destinations) stand under its title, never above it, and the first group after them keeps the
+  same group pause as every other group. A group label reads as a title (Needs you as Scheduled and
+  Drafts): its title on the content edge at its rows' size, then its count and chevron, with no kind glyph;
+  only an identity mark (a Project's favicon, a section's chosen icon) leads one, on the rows' icon column
+  (owner, 2026-11-11). A pane band's identity (a Session's) is that one element: a 20 px mark
+  (`HEADER_BAND_IDENTITY_MARK_PX`) centred on a tight title-over-facts block, the title truncating on its
+  line and the facts line (project, then the role chip and badges at its end) truncating on its own. Each column's text edge (title, row glyphs) continues up to
+  the title strip, where the first control's glyph stands on it. Owners: `resolveHappierTitleRowInsetPx`,
+  `resolveHappierTitleRowTitleLiftPx` and the rail and strip metrics; no screen adds its own offset
+  (owner, 2026-11-10).
 - Align icons optically, not only mathematically; asymmetric symbols often need correction.
 - Keep icons and labels visually balanced and baseline-aligned.
 - Avoid creating every grouping as a rounded card. Use proximity, whitespace, headings, dividers, background regions, and elevation according to meaning.
@@ -357,8 +398,9 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   Check popover and secondary-text contrast over every built-in picture in light and dark;
   preserve custom values without contrast floors or extra coats.
 - **Floating glass is the enabled default.** Auto, Everywhere and Clear all give menus, popovers,
-  dialogs, floating sheets, tooltips and toasts the same low-tint floating material. Web uses 24px
-  frost and a fixed dark/light backdrop treatment, not a near-opaque coat or content-reactive scrim;
+  dialogs, floating sheets, tooltips and toasts the same floating material. Web uses 24px
+  frost and a fixed dark/light backdrop treatment (light under the default glass adds the white veil
+  below), not a content-reactive scrim;
   native uses adaptive Liquid Glass or the existing tinted blur fallback. Solid and Reduce
   Transparency remove translucency. Custom per-group opacity and blur remain exactly authored.
   A **Tint** slider (integer 0–100, default 12) sets how much of its own paint
@@ -367,7 +409,7 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   that paint is. The anchors at 0/50/100 are the former Subtle/Medium/Strong values; every coat and
   compression value interpolates linearly between neighbouring anchors at the protocol's
   `glassTint.ts` owner. At 12, light Elements over a picture use k ≈ .863 (about a 14% wash).
-  At 0, glass is monocode's blur: a 1% hair of paint, thickened only as far as the fixed
+  At 0, glass is blur alone: a 1% hair of paint, thickened only as far as the fixed
   point needs (about 6% for dark's warm card and menu paint), never a neutral lift, and k = 1, so over
   a picture the inside stays within ±5% of the blurred backdrop's luminance in light and moves only by
   the surface's own paint step in dark (owner, 2026-10-15). Legibility over very bright pictures
@@ -381,17 +423,30 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   keeps k = 1 while Medium and Strong drop k only as far as primary ink needs 4.5:1 over a bright sky
   (Medium .45, Strong .35).
   Light hangs its band from white (`invert(1) brightness() invert(1)`) and never brightens the
-  backdrop past the page (k ≤ 1 − α), so a white page stays white. Saturation is kept at 1.05, never reduced
-  (our one deviation from monocode). A floating surface declares its role on the material owner
-  (`FloatingSurfaceRole`): **panels** carry the page at a heavy coat behind their blur, as monocode's
-  modals do: 55% at 0, 70% at 50, 85% at 100 (61% at the default 20), still landing on the floating paint over a plain
+  backdrop past the page (k ≤ 1 − α), so a white page stays white. Saturation is kept at 1.05, never reduced.
+  A floating surface declares its role on the material owner
+  (`FloatingSurfaceRole`): **panels** carry the page at a heavy coat behind their blur, a frosted
+  modal: 55% at 0, 70% at 50, 85% at 100 (59% at the default 12), still landing on the floating paint over a plain
   page. Panels are centred dialogs (`ModalCardFrame`: alerts, prompts, the command palette), phone
   sheets and large anchored panels (`FloatingOverlay role="panel"`: Add widget, About this widget and
   the other widget flows, Workflow run inputs, Board settings, the workflow examples gallery, the
   session role panel). **Menus**, tooltips and small popovers keep the hair (owner, 2026-10-16),
   except over a live picture (a shared screen or browser page): there every floating surface carries
   Strong's panel coat (85%) at any tint, because arbitrary pixels are content, not atmosphere
-  (recommended exception; owner ruling pending).
+  (recommended exception; owner ruling pending). **Light floating glass carries a white veil** (owner
+  2026-11-22, light glass veil, amending OWNER-1330-COAT/03): under the default glass every light floating
+  surface (menus, popovers, tooltips, toasts, dialogs and sheets, web and native) carries Strong's panel
+  coat (85%), so the backdrop passes at most 15%. Through the hair, a dark terminal or code block under a
+  light menu read as a mid-grey wash (about #7f7f7f over black); behind the veil it reads near white (about
+  #d9d9d9) while the plain page still lands exactly on the floating paint, and what lies under the menu
+  shows only as a faint soft shape. The veil is the coat itself, never a separate backing layer. A
+  customized preset, blur or tint applies as set. Dark floating glass keeps its hair and coats: a dark menu or
+  popover coats with the page colour itself (owner 2026-12-03), and a dark panel keeps the coat that lands it on the
+  floating paint, one step above the card (owner 2026-12-06, amending 12-03 for panels only). This light
+  recipe is our own: the references we compared keep light surfaces opaque and draw glass only in dark.
+  A native panel coat is the role's own surface paint, never the ink. Native Liquid Glass stays untinted,
+  as in 0.2 (a tint darkens it, an opaque one makes it a flat disc), and native glass has no backdrop tone,
+  so a dark menu or bar paints no hair coat over it: clear glass with its rim (owner, 2026-11-10).
   Custom glass values, Solid and Reduce Transparency apply to both roles unchanged. On glass with a picture or the live desktop behind it, faint (secondary) ink takes a
   stronger step, primary ink at 70%, so it holds about 3:1 over a bright sky; ordinary pages and
   unbacked glass keep the theme's secondary ink.
@@ -403,6 +458,10 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 - Do not stack multiple light translucent surfaces until hierarchy and contrast collapse.
 - Larger or higher surfaces may use stronger separation than small controls.
 - Pair modal tasks with appropriate focus treatment; do not dim the world for parallel, non-blocking work.
+- **One scrim behind popovers and sheets (0.2's).** Where a popover, sheet or dialog sets the page back, it is a
+  light frost of the page under a very light dim (the theme's scrim ink at 8%), never a flat dark overlay; Reduce
+  Transparency, Blur Off and devices without a native blur keep the light dim alone (owner, 2026-11-10).
+  `FloatingScrim` is its one owner.
 - Material transitions should feel like the surface arrives and departs, not like arbitrary opacity toggles.
 - **One material recipe.** A surface is drawn by its role, not by hand: an ink border, one raised
   edge and a very low elevation (a hair of grounding, about 5% on light for controls) sized by how far
@@ -415,8 +474,11 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   edge inks, so a profile that sets either keeps its colour and relative strength. The edge owner
   (`theme/raisedEdge.ts`, `resolveThemeCardChromeStyle`) decides this once; no screen paints its own.
   The raised edge is one side of the border drawn a breath different — a dark lip along the bottom on
-  light, a light line along the top on dark. The composer has no lip: one even hairline (owner,
-  2026-10-15).
+  light, a light line along the top on dark. The composer has no lip (owner, 2026-10-15). Light glass
+  draws no line at all: the light composer and the floating glass capsules (the tab bar, the sidebar's
+  "+", jump to bottom) carry their edge with their fill, a subtle inner shade and a soft cast shadow, as
+  0.2's composer did; a white rim reads as a ring on anything but white. Dark keeps one even glass line
+  (owner, 2026-11-16; owner `resolveGlassRimStyle`).
   The default soft finish is a quiet edge, not a wash: a 32 px ink-alpha band over that role's
   existing fill, shading the bottom edge on light and lighting the top edge on dark, so the middle of
   a tall card stays flat. It applies
@@ -431,8 +493,8 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   for floating surfaces and the composer, and to a quarter of it (0.006) for in-flow cards. The theme's single editable
   `effect.surfaceFinish` ink controls colour and strength, with custom values left as authored.
 - **Flat edge in flow; the rim only for what floats.** Controls, rows, cards, grouped sheets and the
-  composer use the flat edge, in every theme. Popovers, menus, dialogs, sheets over content, toasts,
-  tooltips and the message bubble use the directional rim: one corner light anchored top-left,
+  composer use the flat edge, in every theme (the light composer's edge is its shadow, above). The message bubble is a fill only: no hairline and no rim.
+  Popovers, menus, dialogs, sheets over content, toasts and tooltips use the directional rim: one corner light anchored top-left,
   running along the top and down the side and gone by about a third of the way round, with a short
   sheen inside the fill from the same corner. On dark the corner is lighter (white about 18% at the
   corner, 5% by a fifth of the way, sheen about 3%); on light it is inverted — a breath darker, never
@@ -467,6 +529,14 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 - Keep interactive hit areas generous and non-overlapping across touch and pointer layouts. A hit
   area is invisible; it never makes the drawn control, its padding or its margins bigger.
 - Support keyboard focus, activation, dismissal, traversal, and shortcuts where the platform permits.
+- **Keyboard first, shortcuts curated.** Every screen, rail and control is reachable with Tab, arrow
+  keys and region jump through the shared primitives (Tabs, rails, collection, tree and selection
+  hooks, pane regions); navigation never uses a screen-local key handler. Every user verb is an
+  Action or keyboard command, so it appears in the command palette and can be bound. Default
+  shortcuts are few: only for frequent or expected verbs, each with a reason, no browser or OS
+  conflict, and a context condition. A control that runs a bound command declares it, so its tooltip
+  and hold-to-reveal badge show the key. A screen is not done until a Tab walk and the palette reach
+  everything on it.
 - Focus must remain perceptible against every supported background. Editable
   text fields use their native insertion caret and selection as the normal-mode
   focus cue; do not add an outline, border, glow, or shadow around them. In
@@ -640,24 +710,69 @@ live in the page-presentation owners in code.
   the readable surface.
 - **Every page has an identity.** A page header states the title and one sentence of purpose. Where
   native navigation already shows the title, the header shows only the purpose.
-- **Sections read before their controls.** A sentence-case section title with its explanation above
-  the rows, then one card sheet. Row dividers use the divider ink and run from the rows' text edge
+- **One title rule.** Every page uses the page title. A page uses the large title in one case only:
+  on a phone, where the navigation bar leaves the page's name to the page: the top level of a tab (Home,
+  Inbox, a plugin's top-level collection), or a pushed page whose bar holds only Back and the page's own
+  controls (PRs & Issues; a Project, its Machine chip and "…" on that line, owner 2026-11-15). An entity page keeps the page title because its mark
+  leads. Home's greeting over its planet is Home's own moment, not a page title. A page never chooses;
+  `HappierPageHeader` decides from what navigation says. The title sits
+  at one height on every page, with or without header actions. On the desktop that height is the
+  shell's title row (see "Shell grid"), alone in its pane or beside a list.
+- **A title block is one unit.** Mark, title and purpose read as one block: the mark is drawn large in a slot
+  that hugs it, close to the title, and the purpose sits right under the title. A page never sizes its own mark;
+  `PageHeaderMarkIcon` draws it (plugins: `PageHeader`'s `leading`).
+- **Overflow is "…".** Every overflow trigger is the glyph alone, with "More" as its accessible name, on
+  tabs, toolbars, rows and plugin pages. Words stay only where every neighbour has words: a phone's labelled
+  tab bar, which follows the person's labels setting.
+- **One filter pattern.** Filters live with the search they narrow, in one menu for every collection (owner
+  2026-11-30): a funnel ends the search field (or F) and opens it, anchored under the field, a sheet on a phone.
+  The menu leads with "Add filter…" (it finds properties and values), then the properties with their glyphs, each
+  opening its values beside it (pushed into the same sheet on a phone) with its own search and the checked ones
+  first; a check applies at once, so the list behind the menu is the result. Saved views are its last section.
+  No chips stand under a list at rest. What is on is said once, as tokens on one quiet line under the toolbar,
+  drawn only while something is on: `[Property][is][Value][×]`, each part opening its choices in place (operators
+  are is / is not), then +, then "Save as view" while the filters differ from the applied view. A saved-space
+  list's title menu offers its common filters in place, one press each. A short either-or that is the whole filter
+  (a scope) may stay a segmented control in the row. A filter only offers values that exist as filter facts; it
+  never counts or filters by anything its list cannot back. Chips that navigate (a Store's Installed, Updates and
+  kinds on a phone) are destinations, not filters, so they may stand under the header at rest.
+- **Sections read before their controls.** On a preference page (Settings), a sentence-case section
+  title with its explanation above the rows, then one card sheet. Row dividers use the divider ink and run from the rows' text edge
   (past the leading column when the section reserves one) to the sheet's trailing edge; the last row
   draws none. No uppercase group labels or after-the-fact footers on page surfaces.
+- **Record pages are titled sections, not rows.** A page about one thing (a Machine, an Environment,
+  a Team, a Project) is titled sections in one column; rows on sheets stay the preference-page shape.
+  Every group keeps its title, with its subtitle close under it, and its icons start on the title's
+  left edge. Groups part by a plain hairline with equal space above and below (32, 24 on a phone),
+  drawn by `HappierSectionRule` from the page metrics. Facts read as plain label over value, with no
+  dotted leaders and no icons ("Flow surfaces" → "Leaders are for purchases"). The Machine
+  page keeps today's layout until its redesign lands.
 - **Configure on sheets, browse flat.** Configuration and hub pages keep their sections on sheets. A
   section that indexes entities (all services, all machines, usage accounts) lies flat on the page
   (`ItemGroup surface="none"`) with the same text-inset dividers; it gains no card, finish, lip or
   shadow. Dashboards and heroes do not gain cards either.
+- **One list-row rule, in every list and column, at every width** (owner 2026-11-15). Rows of two or
+  more lines (a title and its description, facts or preview: Discussions, the Store, Artifacts, Projects
+  with their second line) are parted by a faint hairline in the divider ink that starts at the row's text
+  column and runs to its trailing edge. One-line rows (Sessions at their narrow density, a sidebar's
+  one-line rows, Scheduled, Drafts) part by spacing alone: a line under each only adds weight. None
+  stands above a section title or after a section's last row, and none touches a filled row: a selected
+  row draws neither its own line nor the one above it, a hovered row hides its own. The list that knows
+  the order decides where it falls and the row's anatomy whether it draws; rows never draw their own
+  copy. On a phone, browse lists lie flat on the page, never one card per list or per item.
 - **One row, one decision, one control.**
   - A switch for on/off.
-  - A segmented control for two to four short choices, all visible.
+  - A segmented control for two to four short choices, all visible. A short ordinal scale (reasoning
+    effort: Low · Medium · High · XHigh · Max) stays one segmented row up to five steps; other choices
+    keep the cap (owner ruling 2026-11-04, `.project/OWNER-RULINGS.md` "UI and design").
   - A bordered field select for longer or larger sets.
   - A compound row only for facets of one decision (model and effort).
   - An inline action button for operations.
   - A value summary and chevron for destinations.
   - A stacked row when the control needs the full width.
 
-  Never hide a choice behind tap-to-cycle.
+  Never hide a choice behind tap-to-cycle. This is the configuration grammar; a flow sheet asks with
+  stacked fields (see "Flow surfaces").
 - **Show the choice when it changes what you see.** Theme, density, avatar, layout and similar
   options use visual tiles whose previews render the real component at static props, never a drawn
   replica. Behaviour settings stay textual.
@@ -678,13 +793,21 @@ live in the page-presentation owners in code.
     Closing returns to the same view with its scroll, filters and search kept.
   - Offer **Grid | List** only where both genuinely help (a default per surface, remembered on the
     device). Never a switch that swaps the whole page's shape.
+- **An Overview never repeats its rail.** A collection's first row is its Overview, the one name in every
+  collection. The page holds what the rail cannot say: what needs the person, with its fix, then what only
+  the page can draw (a map, a comparison), then what could be added. A collection with none of these has no
+  Overview and lands on an item. Rows in a rail give the name the whole line; what an item reports stands
+  on the line beneath it. A settings tree stands open only on the way to the open page, or until the next
+  page after the person opened it by hand. A status every row would share (Beta) lives on the item's page,
+  not in the list.
 - **Happier has one card.** Every card in a grid, shelf or board — plugins, suggestions, jobs,
   presets, providers, widgets' pickers — uses the Collection card owner (`CollectionCards` in
   `@happier-dev/plugin-ui`), core and plugin alike:
   - a **header row** the height of the identity mark: the item's logo (catalog mark box, 32) or,
     for a group or a thing without a brand, one glyph at the row-icon size (20) in secondary ink,
     top-left; the **right slot** top-right;
-  - the **title** below it (`heading`, one line), then the **description** (`body`, secondary ink,
+  - the **title** below it (`heading`, one line; two on a board card, whose title is the item's
+    identity, such as a pull request's), then the **description** (`body`, secondary ink,
     up to two lines reserved only for items with descriptions). Truly title-only items keep the
     compact mark-and-title card; no empty description band;
   - one quiet **facts line** at the foot (`meta`, tertiary ink, one line): the kind, then one or
@@ -692,6 +815,10 @@ live in the page-presentation owners in code.
     the third moves to the detail;
   - no footer band, divider, agent strip or second box inside the card. Insets are the card
     padding role, cards sit the card gap apart, the radius is the sheet radius, and the edge is flat;
+  - a card that shows **the thing itself** (Artifacts' `preview` band) opens with that band, a hair
+    off the paper and closed by a divider. The band already says what it is, so the mark steps down
+    beside the title, where it came from sits under the title, and the facts line reads kind at the
+    start, age at the end;
   - **the right slot says one thing.** An item shows its state when it speaks (Update available,
     Needs review, Added · Sign in) or its quiet add control; a group (a job, a preset) shows the
     marks of what it brings together — at most four distinct marks, never the same mark twice,
@@ -699,17 +826,54 @@ live in the page-presentation owners in code.
     the state stays silent;
   - hover paints the fill (colour only); selection is the shared ring; an unavailable card is
     dimmed and still opens. The card opens the item; its right-slot control acts independently.
-  A card is a choice to browse and compare a few at a time. Long or scannable sets are rows.
+  A card is a choice to browse and compare a few at a time. Long or scannable sets are rows, and so is a
+  single suggestion.
 - **Phones recompose rather than shrink.** Only a switch, a short value or a chevron may sit to the
   right of a label; anything wider moves beneath it. A setting that can never apply on a platform is
-  not shown there.
+  not shown there. Rows, metas and footers follow one phone rule, owned by the shared row and footer
+  components rather than by each screen (UI refinements, 2026-11-13, PHONE-ROWS-HUNT):
+  - **One meta line, most important fact first.** A row's meta is one line that leads with the fact the
+    person acts on (a status, then where, then when); the rest lives in the detail. A line never truncates
+    twice: when two parts compete, the lesser one yields whole or moves to the detail.
+  - **Name and status priority.** The name keeps line 1 and ends in one ellipsis; it never wraps while a
+    status beside it truncates. A status word that no longer fits beside the name leads line 2, and a meta
+    that no longer fits beside the name takes the next line on the text edge, never a right-aligned orphan
+    line (in a column it joins the description line).
+  - **Footers.** Two actions share a phone sheet's footer; three or more stack at full width, primary last
+    (`HappierModalCardFooterActions`). A row or card never puts more than one text action beside a sentence:
+    the rest go under the sentence or into its "…" menu.
+  - **Tree indent from one token.** A nested row indents by its tree owner's step and nothing local:
+    disclosure trees (files, folders) by `resolveHappierTreeRowIndentPx`; column trees (collection
+    columns, the Settings column's disclosed pages, the Sessions list's reporting rows) by
+    `resolveHappierCollectionTreeChildIndentPx`. A section label (Sessions, Library, Shared with you,
+    Built-in) does not indent its rows; a folder (a Project group, a subfolder) indents its children one
+    12 px step per level, short of the folder's name: it only signals the level and saves the column's
+    width (owner, 2026-12-01, as Linear and a little less). A column glyph stands 8 px from its label.
+  - **One set of column lines.** Every element in a column stands on the same vertical lines: the text
+    edge (title, group labels, each row's glyph box, a bot face's edge, the title strip's first glyph),
+    the row text edge one glyph column in (row titles, a group label's name after its mark), the gutter
+    (row fills, search fields, segmented bands) and the trailing text edge (a row's end mark, the header's
+    last control glyph). Owners: `HAPPIER_COLLECTION_LIST_METRICS` and the column header styles.
+- **A phone has one way around.** The tab bar holds the four tabs and More, and it does not move between
+  tabs. Every tab opens on one head: the Home line, Activity and the avatar, with the page's large title
+  under them on the page edge. A destination More opens keeps the tab bar and, while it is open, shows as a tab
+  just before More; More itself is never replaced, on the main bar and every page bar. More lists what is behind it
+  first, then what is on the bar under "Pinned", to open or take off. That destination's head always has a Back.
+  A page with its own bottom bar folds the tab bar while that page is on screen.
 - **Everything is findable.** Every setting a page renders is declared for search. A result names
   the setting and its location, and opening it brings the row into view.
 - **Status speaks only when it matters.** Healthy items stay quiet. A tinted banner appears only when
   something blocks use, and it carries the next action. A dashed border means "add something here".
 - **Every page shares one set of measures.** The content column, the title block, the space between
   sections and the sheet insets have one owner, so the page title, its purpose line, section titles
-  and sheets line up on the same edge on every page, inside Settings and out.
+  and sheets line up on the same edge on every page, inside Settings and out. The page's text edge
+  (`pageTextInsetPx`, 20: the sheet inset plus a heading's optical inset) is also every column's text
+  edge, so a sidebar and the page beside it start their text the same distance from their edges
+  (owner, 2026-12-01).
+- **The paper runs to the window's edge unless something stands beside it.** A right rail with no
+  action on it, no open panel and nothing to signal takes no column. Its More moves to the title bar's
+  trailing controls, so its panels and Customize stay one click away, and the rail returns when it has
+  something to show.
 - **Back stays out of the title.** The title and purpose, or the leading mark, keep the content's
   left edge; on wide screens the back arrow sits in the gutter beside the column, level with the
   title, and moves onto the title row only when there is no room for it.
@@ -733,7 +897,10 @@ live in the page-presentation owners in code.
     cleanup or credential forwarding is authorized.
 - **Emptiness is designed.** An empty page shows a calm mark without a tile, a short title, one line
   of purpose and one primary action; an empty list or rail says so in one quiet line. A rail and its
-  detail never both show the full state. Where a state has room (a page, pane or card state, about
+  detail never both show the full state: a whole list with nothing beside it showing that state (a phone
+  page, a column that is the destination's first screen) shows the compact scene, its one line and one
+  primary action, while a section that is empty beside sections with content keeps its one-line hint
+  (owner ruling 2026-11-11, option a). Where a state has room (a page, pane or card state, about
   220 px or taller), the mark is a Daybreak scene: line art on one horizon with the planet as the
   colour, one moment of the day per state, composed from the shared scene library's parts
   (`scene = { horizon, moment, planet, props[], sky[], accent? }`) and chosen by scene id. A scene
@@ -745,21 +912,26 @@ live in the page-presentation owners in code.
 - **One attention colour, a short status vocabulary.** "Needs you" is the attention amber wherever it
   appears (pills, capsules, the status cell, scene beacons, the tray badge); rose means failure only.
   Working is a moving mark, done is quiet, healthy says nothing. Blue is reserved for focus and links;
-  green appears only where "live" is the identity of the state (presence).
+  a switch, radio or checkbox that is on is primary ink with a surface-coloured thumb or dot, never
+  blue (its off state is unchanged); green appears only where "live" is the identity of the state (presence).
 - **Three row types, chosen by content, never by page.**
   1. **The catalog row** — any described item (Store, Add, Settings kind columns, Installed,
      Found, Needs you), with or without a brand: a bare mark in the 32 leading box when supplied,
      the name (`label`), an optional quiet kind word (`meta`, tertiary; mixed-kind lists only),
      and one description line (`body`, secondary; two on a phone). A speaking status leads line 2
-     as its word, never a pill. No dividers or sheet; use
+     as its word, never a pill. No sheet; rows part by the one list-row rule; use
      `HAPPIER_COLLECTION_LIST_METRICS.catalogRow` (60 minimum, rows 2 apart, shared row radius).
-     This applies in narrow Settings columns too. A quiet count sits at the end of line 1;
-     only a fix or action sits at the row's end.
+     A quiet count sits at the end of line 1; only a fix or action sits at the row's end.
+     In a column (a Settings rail, a phone's collection page) the same described row keeps its
+     content (mark, name, one description line) on the column's own geometry: the mark in the
+     column's glyph box on the text edge, so it shares one axis with the column's index, tree and
+     group glyphs; name and description one line each; `describedRowMinHeight` (46) for every row;
+     a title meta joins the description line instead of competing with the name (owner, 2026-10-30).
   2. **The single-line row** — title-only navigation, menus and indexes of names use the compact
      `rowMinHeight` step with the glyph or mark in the shared leading column.
   3. **The preference row** — one decision with its switch, select, segmented control, field or
      button uses the divided page row on a sheet (`Item`, page density).
-  A described collection keeps the catalog floor for a peer missing its description and centres
+  A described collection keeps its described floor for a peer missing its description and centres
   its title; no invented copy. A title-only navigation group above it stays compact. Narrow rails
   use the shared Collection rule: name, meaningful scope, status and fix survive; description
   yields first. Full text remains in the accessible name, preview and opened detail.
@@ -837,8 +1009,79 @@ per kind leads there (Add, Install on…, Deploy…, Use).
   opening its popover beneath it. Offline software targets are unavailable in the combined review;
   the person runs the operation later, without an automatic queue.
 - **The capability homes keep their maps.** MCP's ring and Skills' moons share the orbit-map owner
-  with Your Home. They retain the present-tense line, legend and pointer/focus previews. True
+  with Your Home. They retain the present-tense line, legend and pointer/focus previews, under what needs
+  the person. True
   title-only map keys stay compact; described Machine/capability entries use catalog rows.
+
+## Flow surfaces
+
+Making, connecting, inviting and running something share one composition: the flow sheet. The
+visual reference is the approved flow-grammar lab (`.happier/design-lab/coherence-system-r3-1203/`,
+scenes r3e and stepper style C in r3f; decisions of 2026-12-03); the values live in the owners named
+below.
+
+- **A flow is a sheet; configuring is a page.** Making something new, connecting an account, inviting
+  someone or running a step that ends in a result opens a flow sheet over the place it started from,
+  and the result returns there. Editing an existing thing, anything kept open while working, and a
+  create form whose choices need a running summary beside them (Add a machine with its receipt) are
+  pages. A popover picks, shows a state or switches in one press; anything typed or signed in opens
+  the sheet. A collection's own draft item stays the editor in its detail pane.
+- **One frame.** `ModalCardFrame` draws every flow sheet at the `md` width, which never changes
+  during the flow. A step keeps its size while it lasts (search narrowing a list, a row opening);
+  a new step may fit its content, once, as the step changes (`screenKey`). On the web the sheet
+  hangs from the upper part of the window, so its head stays put between steps. On a phone it is a
+  bottom sheet bounded to the viewport: the body scrolls inside and the footer stays reachable.
+- **The head is one rhythm.** `HappierModalHeader`'s question head draws it on every sheet (wizard,
+  run and result) at the same top rhythm: the brand dot band behind the head in both themes (flow
+  sheets and onboarding only), then, centred, the step indicator, the title, and the subtitle close
+  under it. The title is the step's question at display scale ("Where should storefront run?"); the
+  subtitle is one or two lines that finish the thought. Nothing sits above the title: no eyebrow, no
+  context line, no title in a bar, and no second title in the body. Close sits top right; Back is a
+  footer action.
+- **Steps are dots.** A flow of two or more steps shows `WizardStepDots` in the head: small centred
+  dots, the current step a short pill, no numbers; a one-step flow shows none. It is the one flow
+  stepper. Numbered circles (`HappierSetupSteps`) stay on pages and in rows, such as setup
+  checklists and prerequisites, never in a sheet's head. A deploy run keeps its own labelled step
+  strip and log band, because the step names matter there.
+- **One body grammar.** Fields are stacked: the label above its control, every label on one left
+  edge (`HappierField`). Two short related settings pair on one line, never three, and stack on a
+  narrow sheet (`HappierFieldRow`). No label-left rows, section headings or dividers inside a sheet.
+  A choice among a few options that each need a sentence or a price is a list of choice rows
+  (`HappierRadioChoiceList`): the chosen row takes the lightest selection tint, filling the whole
+  row edge to edge while its content keeps its padding, and opens its follow-up fields in place,
+  inside the row. A machine, provider, account or model is a field that opens its picker (a dropdown
+  or popover with each entry's mark and state), never a list or tile grid in the sheet. Rare settings
+  sit in one disclosure that names what it holds.
+- **One separator: the release connector.** The only line inside a sheet joins what runs to where it
+  is released (`HappierSectionRule`, sheet form): a hairline across the column with the target's bare
+  mark and label on one line ("Release on [mark] Vercel · fathom", no circle), s4 between the words
+  and mark, and s20 above and below. Lists keep their own row hairlines.
+- **The footer says the result.** One quiet line on the left says what will happen or what it
+  costs; on the right, Back or Cancel and one primary that names the outcome ("Create invitation",
+  "Deploy", "Create server · $7.59/mo"), drawn by `HappierModalCardFooterActions`. Nothing is
+  created before the primary.
+- **Run and result stay in the sheet.** While work runs, the sheet shows the run card (its labelled
+  steps and live log band) and Cancel. A failure shows the cause, the failed step in rose and the real
+  recovery. A result sheet has no standalone check or success mark. A one-step flow's title states
+  the result. A multi-step flow shows its dots all filled and one fact line above the title
+  ("Deployed in 2 min · Deploy log"), then the title, the thing itself (an address, a link, a code)
+  with its next action, and a plain facts row.
+- **Confirms stay as they are.** Confirm and alert dialogs keep today's dialog card on web and
+  desktop and the system alert on native phones; they take no band, steps or flow head.
+- **Leaders are for purchases.** Dotted leaders (glyph, key, a dotted leader, the value right-aligned
+  in mono, a sum row when there is a price) are reserved for purchases, receipts and plan facts
+  (`HappierMetadata presentation="leaders"`), such as Add a machine's receipt. Record pages state facts as plain label
+  over value.
+- **Prices are a price line.** A price is the plain price line: label left, price right, a quiet
+  sub-line, and a hairline only above the total (`HappierMetadata presentation="prices"`); never leaders or the
+  features look. An upgrade's "What changes" is two aligned columns (Now · Pro | With Pro), leaders
+  running to the columns and changed values marked (`HappierMetadata presentation="compare"`).
+- **Plans show the final offer.** No "Coming soon" or "Preview", monthly prices only, and only what
+  plans include: no "Never in a plan" and no bring-your-own rows. A capability a person can host
+  themselves says "self-host" in its plan cell. Core plans stand side by side, parted by hairlines
+  with no boxes, with one "Compare all features" disclosure; add-ons are one-line rows. Purchase
+  screens carry the Privacy Policy and Terms of Sale (and Apple's EULA on iOS); iOS hides web-only
+  items, and a server that offers no plans hides the paid Cloud UI.
 
 ## Canonical components and ownership
 
@@ -873,7 +1116,8 @@ Happier’s current and evolved onboarding direction establishes the product-wid
 - visible skip, back, replay, and recovery agency;
 - motion used to focus attention and preserve continuity.
 
-Generalize those principles, not all of the machinery.
+Generalize those principles, not all of the machinery. Its step heading (the question as a centred
+title over a short subtitle) is the model for every flow sheet's head (see "Flow surfaces").
 
 Keep these techniques limited to signature storytelling unless another use has equivalent evidence:
 
@@ -986,6 +1230,8 @@ Reject or revisit designs that exhibit:
 - generic assistant-product aesthetics with no Happier-specific point of view;
 - “minimalism” that removes hierarchy, context, or discoverability;
 - excessive cards, pills, glass, borders, glows, or gradients without semantic purpose;
+- pages that pour records, health or an entity's facts into settings rows on sheets because rows were
+  the nearest component, instead of the shape the information needs (see "Information design");
 - dense settings or dashboards where every control has equal emphasis;
 - mobile layouts that are merely compressed desktop screens;
 - desktop layouts that waste space because they are enlarged mobile stacks;

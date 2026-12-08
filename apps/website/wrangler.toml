@@ -5,9 +5,8 @@
 # served by the static-asset layer and are free and unlimited on every plan;
 # they never invoke the Worker script.
 #
-# The Worker script exists for exactly one path, /ingest/*, which proxies
-# first-party analytics to PostHog (see worker/index.ts). Only those requests
-# are billable invocations.
+# The Worker handles /ingest/* for first-party analytics, /api/alpha/*
+# for the Kit waitlist and Discord join, and /api/github/stars for the nav.
 #
 # Deployment is driven by .github/workflows/promote-website.yml, which builds
 # the candidate in a secret-free job and uploads dist/ across the trust
@@ -36,13 +35,6 @@ preview_urls = true
 pattern = "happier.dev"
 custom_domain = true
 
-# The curated catalog has its own source identity. Route only its exact public
-# path through this Worker: the marketplace hostname must not expose a second
-# copy of the marketing site. DNS activation remains a release prerequisite.
-[[routes]]
-pattern = "marketplace.happier.dev/catalog.json"
-zone_name = "happier.dev"
-
 [assets]
 directory = "./dist/"
 binding = "ASSETS"
@@ -55,6 +47,51 @@ not_found_handling = "404-page"
 # /agents and /agents/ both resolve to dist/agents/index.html.
 html_handling = "auto-trailing-slash"
 
-# Everything except this prefix is served straight from assets without a
-# billable invocation.
-run_worker_first = ["/ingest/*"]
+# Shared by the top-level and next deployments. Static pages serve from assets.
+run_worker_first = ["/ingest/*", "/api/alpha/*", "/api/github/stars"]
+
+[vars]
+KIT_FORM_ID = "10275589"
+DISCORD_CLIENT_ID = "1576596715958575324"
+DISCORD_GUILD_ID = "1467127365317558402"
+DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
+
+# Two Kit calls per valid signup. One IP at one location can consume roughly
+# one tenth of Kit's 120-request-per-minute API key budget.
+[[ratelimits]]
+name = "ALPHA_EMAIL_RATE_LIMITER"
+namespace_id = "16001"
+simple = { limit = 6, period = 60 }
+
+# Before 0.3 launches, keep happier.dev on the main/0.2 deployment.
+# Environment routes replace the top-level routes; next never claims happier.dev.
+[env.next]
+name = "happier-website-next"
+workers_dev = false
+
+[env.next.observability]
+enabled = true
+preview_urls = false
+
+[env.next.vars]
+KIT_FORM_ID = "10275589"
+DISCORD_CLIENT_ID = "1576596715958575324"
+DISCORD_GUILD_ID = "1467127365317558402"
+DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
+
+[[env.next.ratelimits]]
+name = "ALPHA_EMAIL_RATE_LIMITER"
+namespace_id = "16002"
+simple = { limit = 6, period = 60 }
+
+[[env.next.routes]]
+pattern = "next.happier.dev"
+custom_domain = true
+
+# Only next owns the catalog until launch. At 0.3 launch remove this route
+# from next (deploy next first), then add it to the top-level production routes
+# and deploy production. Never let two Workers claim it simultaneously.
+# The plain route requires a proxied marketplace.happier.dev DNS record.
+[[env.next.routes]]
+pattern = "marketplace.happier.dev/catalog.json"
+zone_name = "happier.dev"

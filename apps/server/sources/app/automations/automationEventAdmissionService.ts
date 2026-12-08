@@ -1,7 +1,11 @@
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
+import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -9,17 +13,21 @@ import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/a
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { HOME_MONITOR_EVENT_REFS_V1, isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { buildHomeMonitorIncidentPayloadV1, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import {
     validateCurrentPluginWebhookInvocationReferenceTxV1,
     type PluginWebhookInvocationReferenceValidationResultV1,
 } from "@/app/plugins/webhooks/claimStore";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 
+import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
@@ -30,7 +38,6 @@ import {
     type AutomationEventCallerV1,
     type CurrentAutomationEventContributionV1,
 } from "./automationEventCurrentness";
-import { captureAutomationAccountCurrentnessAfterPublication } from "./automationAccountCurrentness";
 import {
     classifyPlainAutomationOccurrenceEvidence,
     encodePlainAutomationOccurrenceEvidence,
@@ -46,6 +53,49 @@ import {
     admitAutomationRunsTx,
     type AutomationRunAdmissionIneligibleReason,
 } from "./automationRunAdmissionService";
+import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
+import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import type { Fastify } from '@/app/api/types';
+import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+
+function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
+    return createCanonicalJsonSigningInput(AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }));
+}
+
+/** Enter the same durable Event admission owner with Home-authored status metadata.
+ * The worker calls this after its conditional write on the due trigger has won. */
+export async function admitHomeMonitorTransitionInTx(params: {
+    tx: Tx; accountId: string; trigger: {
+        id: string; automationId: string; kind: string; eventPluginId: string | null;
+        eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
+    }; definition: HomeMonitorDefinitionV1; bundledMachineId?: string; transition: 'failed' | 'recovered'; due: Date; now: Date;
+}) {
+    const { tx, accountId, trigger, definition, transition, due, now } = params;
+    if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor transition requires a Home trigger');
+    const eventRef = transition === 'failed' && definition.kind === 'daemon_offline'
+        ? HOME_MONITOR_EVENT_REFS_V1.daemonOffline : HOME_MONITOR_EVENT_REFS_V1[transition];
+    const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+        eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
+        occurrenceId: `${trigger.revision}:${due.getTime()}`,
+        occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, transition, params.bundledMachineId),
+    });
+    const [result] = await admitAutomationRunsTx({
+        tx, accountId, admissions: [{ automationId: trigger.automationId, now,
+            triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
+            executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
+                ...evidence, sourceInstanceId: trigger.id, sourceContractVersion: 1,
+                observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
+            }),
+            cause: { kind: 'trigger', triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent',
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: evidence.occurredAt,
+                evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId },
+            },
+        }],
+    });
+    return result;
+}
 
 export type AutomationEventAdmissionCallerV1 = AutomationEventCallerV1;
 
@@ -69,6 +119,7 @@ type Candidate = Readonly<{
     occurrenceKey: AutomationOccurrenceKeyV1;
     sourceSelectorId: AutomationSourceSelectorIdV1;
     occurredAt: Date;
+    workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     evidence: AutomationPluginEventOccurrenceEvidenceV1;
     occurrenceEvidenceEqualityTag: string | null;
     triggerEvidenceEnvelope: string;
@@ -83,12 +134,14 @@ type EncryptedCandidate = Readonly<{
     occurrenceKey: AutomationOccurrenceKeyV1;
     sourceSelectorId: AutomationSourceSelectorIdV1;
     occurredAt: Date;
+    workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     occurrenceEvidenceEqualityTag: string;
     triggerEvidenceEnvelope: string;
 }>;
 
 type ExistingOccurrenceRow = Readonly<{
     id: string;
+    errorCode: string | null;
     automationId: string;
     triggerId: string | null;
     causeKind: string;
@@ -104,6 +157,7 @@ type ExistingOccurrenceRow = Readonly<{
 
 const existingEventOccurrenceSelect = {
     id: true,
+    errorCode: true,
     automationId: true,
     triggerId: true,
     causeKind: true,
@@ -123,7 +177,9 @@ const currentEventAdmissionTriggerSelect = {
     enabled: true,
     deletedAt: true,
     revision: true,
+    createdAt: true,
     kind: true,
+    scheduleKind: true,
     eventPluginId: true,
     eventLocalId: true,
     sourceSelectorId: true,
@@ -136,7 +192,7 @@ const currentEventAdmissionTriggerSelect = {
     watcherPluginId: true,
     watcherMaterializationId: true,
     definitionEnvelope: true,
-    automation: { select: { id: true, enabled: true, deletedAt: true } },
+    automation: { select: { id: true, enabled: true, deletedAt: true, scopeSessionId: true } },
 } satisfies Prisma.AutomationTriggerSelect;
 
 type CurrentEventAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
@@ -159,6 +215,18 @@ async function loadCurrentEventAdmissionTriggersTx(params: Readonly<{
     return new Map(rows.map((row) => [row.id, row]));
 }
 
+/** Receipt recovery may replay settlements made after setup but before the trigger was committed. */
+function precedesDeploymentTriggerCreation(
+    trigger: CurrentEventAdmissionTrigger,
+    eventRef: AutomationEventAdmitHttpInputV1["eventRef"],
+    occurredAt: number,
+): boolean {
+    return trigger.observationTransport === "checkpointedPull"
+        && occurredAt < trigger.createdAt.getTime()
+        && trigger.sourceContractVersion !== null
+        && isDeploymentReceiptEventSourceV1({ eventRef, sourceContractVersion: trigger.sourceContractVersion });
+}
+
 type EncryptedDefinition = Extract<
     AutomationEventAdmitHostEvidenceV1,
     Readonly<{ t: "encrypted" }>
@@ -174,14 +242,23 @@ function occurrenceLookupKey(automationId: string, occurrenceKey: string): strin
     return JSON.stringify([automationId, occurrenceKey]);
 }
 
-function blocked(reason: "capacity" | "temporarilyUnavailable" | "occurrenceConflict" | "noEnabledAssignment"):
+function blocked(reason: Extract<AutomationEventAdmitItemResultV1, { kind: 'blocked' }>['reason']):
     AutomationEventAdmitItemResultV1 {
     return { kind: "blocked", reason, checkpointSafe: false };
 }
 
-function skipped(reason: "filtered" | "beforeObservationStart" | "outsideFreshness" | "definitionRetired" | "occurrenceRejected"):
+function skipped(reason: "filtered" | "beforeObservationStart" | "outsideFreshness" | "definitionRetired" | "occurrenceRejected" | "bot_paused"):
     AutomationEventAdmitItemResultV1 {
     return { kind: "skipped", reason, checkpointSafe: true };
+}
+
+function occurrenceResult(
+    kind: "admitted" | "rejoined",
+    run: Readonly<{ id: string; errorCode: string | null }>,
+): AutomationEventAdmitItemResultV1 {
+    return run.errorCode === "bot_paused"
+        ? skipped("bot_paused")
+        : { kind, runId: run.id, checkpointSafe: true };
 }
 
 function refresh(reason: "definitionStale" | "observationTargetChanged"):
@@ -194,9 +271,11 @@ function ineligibleAdmissionResult(
 ): AutomationEventAdmitItemResultV1 {
     if (reason === "triggerRevisionMismatch") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
-    if (reason === "capacity") return blocked("capacity");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
+    const managedReason = ManagedRefusalCodeV1Schema.safeParse(reason);
+    if (managedReason.success) return blocked(managedReason.data);
     if (reason === "definitionInvalid") return skipped("occurrenceRejected");
+    if (reason === "observationOnly") return { kind: "observed", checkpointSafe: true };
     // Missing or disabled definitions are terminal for this observation and
     // checkpoint-safe. Assignment liveness is handled above as retryable: a
     // repaired definition must still be able to admit this exact occurrence.
@@ -268,7 +347,7 @@ function groupEncryptedDefinitions(
 }
 
 function stoppedContinuation(
-    reason: "accountCurrentnessMoved" | "accountUnavailable",
+    reason: "accountUnavailable",
 ): Extract<AutomationEventAdmitContinuationV1, Readonly<{ kind: "stopped" }>> {
     return { kind: "stopped", reason };
 }
@@ -300,22 +379,11 @@ function assertAllResults(
     return AutomationEventAdmitHttpResultV1Schema.parse({ results, continuation });
 }
 
-function assertAllResultsWithReadyContinuationTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
+function assertAllResultsWithReadyContinuation(params: Readonly<{
+    accountCurrentness: AutomationEventAdmitHostEvidenceV1["accountCurrentness"];
     results: ReadonlyArray<AutomationEventAdmitItemResultV1 | undefined>;
-}>): TransactionResult<AutomationEventAdmitHttpResultV1> {
-    const terminalCurrentness = captureAutomationAccountCurrentnessAfterPublication(
-        params.tx,
-        params.accountId,
-    );
-    return transactionResult(() => {
-        const accountCurrentness = terminalCurrentness.resolveResult();
-        if (accountCurrentness === null) {
-            throw new Error("Automation Event admission lost Account currentness before response");
-        }
-        return assertAllResults(params.results, { kind: "ready", accountCurrentness });
-    });
+}>): AutomationEventAdmitHttpResultV1 {
+    return assertAllResults(params.results, { kind: "ready", accountCurrentness: params.accountCurrentness });
 }
 
 function existingEvidenceDisposition(params: Readonly<{
@@ -380,32 +448,6 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
         : "unavailable";
 }
 
-function hostEvidenceMatchesAccountModeAndKey(params: Readonly<{
-    hostEvidence: AutomationEventAdmitHostEvidenceV1;
-    account: Readonly<{
-        contentKeyFingerprint: string | null;
-        currentness: Readonly<{ encryptionMode: "plain" | "e2ee" }>;
-    }>;
-}>): boolean {
-    return params.hostEvidence.t
-        === (params.account.currentness.encryptionMode === "plain" ? "plain" : "encrypted")
-        && params.hostEvidence.accountCurrentness.mode === params.account.currentness.encryptionMode
-        && params.hostEvidence.accountCurrentness.contentKeyFingerprint
-            === params.account.contentKeyFingerprint;
-}
-
-function hostEvidenceMatchesAccountCurrentness(params: Readonly<{
-    hostEvidence: AutomationEventAdmitHostEvidenceV1;
-    account: Readonly<{
-        version: number;
-        contentKeyFingerprint: string | null;
-        currentness: Readonly<{ encryptionMode: "plain" | "e2ee" }>;
-    }>;
-}>): boolean {
-    return hostEvidenceMatchesAccountModeAndKey(params)
-        && params.hostEvidence.accountCurrentness.version === params.account.version;
-}
-
 function selectedWatcherTargetMatchesCaller(
     trigger: Readonly<{
         observationTransport: string | null;
@@ -465,6 +507,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
     caller: AutomationEventAdmissionCallerV1;
     hostEvidence: Extract<AutomationEventAdmitHostEvidenceV1, Readonly<{ t: "encrypted" }>>;
     serverIdentityId: string;
+    presetPoolSelections: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationEventAdmitHttpResultV1> {
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         let callerVersion: string;
@@ -472,6 +515,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             AutomationEventAdmitHostEvidenceV1,
             Readonly<{ t: "encrypted" }>
         >["eventDeclarationRelease"];
+        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
             const currentCaller = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
@@ -481,6 +525,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             });
             callerVersion = currentCaller.version;
             eventDeclarationRelease = currentCaller.eventDeclarationRelease;
+            callerDeclarationIntent = currentCaller.declarationIntent;
         } catch (error) {
             if (error instanceof AutomationEventCurrentnessError) {
                 throw new AutomationEventAdmissionError(error.code);
@@ -488,32 +533,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             throw error;
         }
 
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: params.hostEvidence.definitions.map(definition => definition.automationId) });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-            tx,
-            params.accountId, "content",
-        );
-        if (
-            accountFence.status !== "ready"
-            || !hostEvidenceMatchesAccountModeAndKey({
-                hostEvidence: params.hostEvidence,
-                account: accountFence.account,
-            })
-        ) {
-            return AutomationEventAdmitHttpResultV1Schema.parse({
-                results: params.hostEvidence.definitions.map(() => blocked("temporarilyUnavailable")),
-                continuation: stoppedContinuation("accountUnavailable"),
-            });
-        }
-        const hostEvidenceIsCurrent = hostEvidenceMatchesAccountCurrentness({
-            hostEvidence: params.hostEvidence,
-            account: accountFence.account,
-        });
-
-        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array(
+        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             params.hostEvidence.definitions.length,
-        );
+        ).fill(undefined);
         const { groups, conflicting } = groupEncryptedDefinitions(params.hostEvidence.definitions);
         for (const group of conflicting) {
             assignGroupResult(results, group, blocked("occurrenceConflict"));
@@ -556,23 +578,30 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
             });
             assignGroupResult(results, group, disposition === "match"
-                ? { kind: "rejoined", runId: existing.id, checkpointSafe: true }
+                ? occurrenceResult("rejoined", existing)
                 : blocked(disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable"));
         }
 
-        // Existing immutable occurrences rejoin above, before any mutable
-        // definition/currentness decision. Every net-new outcome, including a
-        // host-prepared skip, must still prove its adopted Definition is
-        // current before it can be checkpoint-safe.
-        if (!hostEvidenceIsCurrent) {
-            for (const group of missing) assignGroupResult(results, group, blocked("temporarilyUnavailable"));
-            return assertAllResults(results, stoppedContinuation("accountCurrentnessMoved"));
-        }
+        // Existing immutable occurrences rejoin above without taking eager
+        // publication locks or Account transition fences. Only missing
+        // net-new occurrences acquire them before inspecting mutable state.
         if (missing.length === 0) {
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: params.hostEvidence.accountCurrentness,
                 results,
+            });
+        }
+
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
+            automationIds: missing.map(({ definition }) => definition.automationId) }, { intent: "exclusive" });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
+            tx,
+            params.accountId, "exclusive",
+        );
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.hostEvidence.accountCurrentness)) {
+            return AutomationEventAdmitHttpResultV1Schema.parse({
+                results: Array.from(results, (item) => item ?? blocked("temporarilyUnavailable")),
+                continuation: stoppedContinuation("accountUnavailable"),
             });
         }
 
@@ -581,9 +610,8 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             eventDeclarationRelease,
         )) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: params.hostEvidence.accountCurrentness,
                 results,
             });
         }
@@ -593,10 +621,15 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             try {
                 event = await resolveCurrentAutomationEventContributionTx({
                     tx,
-                    accountId: params.accountId,
+                    accountId: params.caller.materializationAccountId ?? params.accountId,
                     pluginId: params.caller.pluginId,
                     version: callerVersion,
+                    machineId: params.caller.machineId,
+                    machineInstallationId: params.caller.machineInstallationId,
                     eventLocalId: params.hostEvidence.eventRef.localId,
+                    ...(callerDeclarationIntent
+                        ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
+                        : {}),
                 });
             } catch {
                 event = null;
@@ -604,9 +637,8 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         }
         if (event === null || !event.payloadSchema) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: params.hostEvidence.accountCurrentness,
                 results,
             });
         }
@@ -616,9 +648,8 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         });
         if (catalog === null || catalog.eventSourceDefinitionsRevision.toString() !== params.hostEvidence.adoptedRevision) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: params.hostEvidence.accountCurrentness,
                 results,
             });
         }
@@ -733,6 +764,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
 
+            if (precedesDeploymentTriggerCreation(trigger, params.hostEvidence.eventRef, definition.occurredAt)) {
+                assignGroupResult(results, group, skipped("beforeObservationStart"));
+                continue;
+            }
             if (definition.outcome.kind === "skipped") {
                 assignGroupResult(results, group, skipped(definition.outcome.reason));
                 continue;
@@ -771,6 +806,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 occurrenceKey: definition.occurrenceKey,
                 sourceSelectorId: definition.sourceSelectorId,
                 occurredAt: new Date(definition.occurredAt),
+                workflowSubject: definition.workflowSubject,
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
                     definition.triggerEvidenceEnvelope,
@@ -779,9 +815,27 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         }
 
         const now = new Date();
+        const preloadedTriggers = new Map(
+            candidates.flatMap((candidate) => {
+                const trigger = currentTriggers.get(candidate.triggerId);
+                if (!trigger) return [];
+                return [[trigger.id, {
+                    id: trigger.id,
+                    automationId: trigger.automationId,
+                    enabled: trigger.enabled,
+                    revision: trigger.revision,
+                    kind: trigger.kind,
+                    scheduleKind: trigger.scheduleKind,
+                    scopeSessionId: trigger.automation.scopeSessionId,
+                }] as const];
+            }),
+        );
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            presetPoolSelections: params.presetPoolSelections,
+            preloadedTriggers,
+            knownAbsentOccurrences: true,
             admissions: candidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,
@@ -797,6 +851,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                         sourceSelectorId: candidate.sourceSelectorId,
                     },
                 },
+                workflowSubject: candidate.workflowSubject,
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
             })),
@@ -811,16 +866,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 );
                 continue;
             }
-            const run = admitted.run;
-            assignGroupResult(results, candidate.group, {
-                kind: admitted.kind,
-                runId: run.id,
-                checkpointSafe: true,
-            });
+            assignGroupResult(results, candidate.group, occurrenceResult(admitted.kind, admitted.run));
         }
-        return await assertAllResultsWithReadyContinuationTx({
-            tx,
-            accountId: params.accountId,
+        return assertAllResultsWithReadyContinuation({
+            accountCurrentness: params.hostEvidence.accountCurrentness,
             results,
         });
     }, { transactionClass: "automation-event-admit-encrypted" }));
@@ -836,22 +885,60 @@ export async function admitAutomationEventV1(params: Readonly<{
     accountId: string;
     caller: AutomationEventAdmissionCallerV1;
     request: unknown;
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Fastify['forwardRpcForUser'];
 }>): Promise<AutomationEventAdmitHttpResultV1> {
     const admission = AutomationEventAdmitHttpRequestV1Schema.parse(params.request);
+    if (isHomeMonitorTransitionEventV1('input' in admission ? admission.input.eventRef : admission.hostEvidence.eventRef)) {
+        throw new AutomationEventAdmissionError('event_contribution_not_current');
+    }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     if (!("input" in admission)) {
+        const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+            accountId: params.accountId,
+            requests: admission.hostEvidence.definitions.map((definition) => ({
+                automationId: definition.automationId,
+                requestKey: definition.occurrenceKey,
+            })),
+            io: params.io,
+            forwardRpcForUser: params.forwardRpcForUser,
+        }) : new Map<string, AutomationPresetPoolSelection>();
         return await admitEncryptedAutomationEventV1({
             accountId: params.accountId,
             caller: params.caller,
             hostEvidence: admission.hostEvidence,
             serverIdentityId,
+            presetPoolSelections,
         });
     }
     const hostEvidence = admission.hostEvidence;
     const input = admission.input;
+    const groups = groupDefinitions(input);
+    const occurrenceByGroupKey = new Map(groups.map((group) => {
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef: input.eventRef,
+            sourceSelectorId: group.definition.sourceSelectorId,
+            occurrenceId: input.occurrenceId,
+            occurredAt: input.occurredAt,
+            payload: input.payload,
+        });
+        return [group.key, { evidence, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+            triggerId: group.definition.triggerId, evidence,
+        }) }] as const;
+    }));
+    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId,
+        requests: groups.map((group) => ({
+            automationId: group.definition.automationId,
+            requestKey: occurrenceByGroupKey.get(group.key)!.occurrenceKey,
+        })),
+        io: params.io,
+        forwardRpcForUser: params.forwardRpcForUser,
+    }) : new Map<string, AutomationPresetPoolSelection>();
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         let callerVersion: string;
+        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
             const currentCaller = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
@@ -860,6 +947,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                 caller: params.caller,
             });
             callerVersion = currentCaller.version;
+            callerDeclarationIntent = currentCaller.declarationIntent;
             if (input.eventRef.pluginId !== params.caller.pluginId) {
                 throw new AutomationEventAdmissionError("event_contribution_not_current");
             }
@@ -870,56 +958,11 @@ export async function admitAutomationEventV1(params: Readonly<{
             throw error;
         }
 
-        // The canonical Account transition fence serializes automatic-cause
-        // capacity and supplies the one current mode/key/version witness.
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: input.definitions.map(definition => definition.automationId) });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-            tx,
-            params.accountId, "content",
-        );
-        if (
-            accountFence.status !== "ready"
-            || !hostEvidenceMatchesAccountModeAndKey({
-                hostEvidence,
-                account: accountFence.account,
-            })
-        ) {
-            return resultForEveryDefinition(
-                input,
-                blocked("temporarilyUnavailable"),
-                stoppedContinuation("accountUnavailable"),
-            );
-        }
-        const hostEvidenceIsCurrent = hostEvidenceMatchesAccountCurrentness({
-            hostEvidence,
-            account: accountFence.account,
-        });
-
-        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array(
+        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             input.definitions.length,
-        );
+        ).fill(undefined);
         const candidates: Candidate[] = [];
-        const groups = groupDefinitions(input);
         const missingGroups: DefinitionGroup[] = [];
-        const occurrenceByGroupKey = new Map<string, Readonly<{
-            evidence: AutomationPluginEventOccurrenceEvidenceV1;
-            occurrenceKey: AutomationOccurrenceKeyV1;
-        }>>();
-        for (const group of groups) {
-            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-                eventRef: input.eventRef,
-                sourceSelectorId: group.definition.sourceSelectorId,
-                occurrenceId: input.occurrenceId,
-                occurredAt: input.occurredAt,
-                payload: input.payload,
-            });
-            const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-                triggerId: group.definition.triggerId,
-                evidence,
-            });
-            occurrenceByGroupKey.set(group.key, { evidence, occurrenceKey });
-        }
         const existingOccurrences = await findAutomationOccurrencesTx({
             tx,
             accountId: params.accountId,
@@ -958,38 +1001,50 @@ export async function admitAutomationEventV1(params: Readonly<{
                 results,
                 group,
                 disposition === "match"
-                    ? { kind: "rejoined", runId: existing.id, checkpointSafe: true }
+                    ? occurrenceResult("rejoined", existing)
                     : blocked(disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable"),
             );
         }
-        if (!hostEvidenceIsCurrent) {
-            for (const group of missingGroups) {
-                assignGroupResult(results, group, blocked("temporarilyUnavailable"));
-            }
-            return assertAllResults(results, stoppedContinuation("accountCurrentnessMoved"));
-        }
         if (missingGroups.length === 0) {
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: hostEvidence.accountCurrentness,
                 results,
             });
+        }
+
+        // The canonical Account transition fence serializes automatic-cause
+        // capacity and supplies the one current mode/key/version witness.
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
+            automationIds: missingGroups.map(({ definition }) => definition.automationId) }, { intent: "exclusive" });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
+            tx,
+            params.accountId, "exclusive",
+        );
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
+            return assertAllResults(
+                Array.from(results, (item) => item ?? blocked("temporarilyUnavailable")),
+                stoppedContinuation("accountUnavailable"),
+            );
         }
 
         let event: CurrentAutomationEventContributionV1;
         try {
             event = await resolveCurrentAutomationEventContributionTx({
                 tx,
-                accountId: params.accountId,
+                accountId: params.caller.materializationAccountId ?? params.accountId,
                 pluginId: params.caller.pluginId,
                 version: callerVersion,
+                machineId: params.caller.machineId,
+                machineInstallationId: params.caller.machineInstallationId,
                 eventLocalId: input.eventRef.localId,
+                ...(callerDeclarationIntent
+                    ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
+                    : {}),
             });
         } catch {
             for (const group of missingGroups) assignGroupResult(results, group, refresh("definitionStale"));
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: hostEvidence.accountCurrentness,
                 results,
             });
         }
@@ -997,9 +1052,8 @@ export async function admitAutomationEventV1(params: Readonly<{
         // validates provider observations; generic JSON validity is not enough.
         if (!event.payloadSchema) {
             for (const group of missingGroups) assignGroupResult(results, group, refresh("definitionStale"));
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: hostEvidence.accountCurrentness,
                 results,
             });
         }
@@ -1011,13 +1065,26 @@ export async function admitAutomationEventV1(params: Readonly<{
             );
         } catch {
             for (const group of missingGroups) assignGroupResult(results, group, refresh("definitionStale"));
-            return await assertAllResultsWithReadyContinuationTx({
-                tx,
-                accountId: params.accountId,
+            return assertAllResultsWithReadyContinuation({
+                accountCurrentness: hostEvidence.accountCurrentness,
                 results,
             });
         }
 
+        const projectedSubjects = projectPluginAutomationSubjectsV1({
+            serverId: serverIdentityId, pluginId: params.caller.pluginId,
+            value: input.payload, projections: event.automation.subjects ?? [],
+            subjectKinds: (event.subjectKinds ?? []).map(definition => ({ pluginId: params.caller.pluginId, definition })),
+        });
+        const subjectContexts = [
+            ...(input.subjectContexts ?? []).filter(context => context.subject.kind !== 'plugin'),
+            ...(projectedSubjects.ok ? projectedSubjects.subjects : []),
+        ];
+        if (!projectedSubjects.ok) payloadValid = false;
+        const workflowSubject = payloadValid && projectedSubjects.ok ? projectAdmittedEventWorkflowSubjectV1({
+            serverId: serverIdentityId, pluginId: params.caller.pluginId, payload: input.payload,
+            subjects: projectedSubjects.subjects,
+        }) : undefined;
         const currentTriggers = await loadCurrentEventAdmissionTriggersTx({
             tx,
             accountId: params.accountId,
@@ -1143,6 +1210,10 @@ export async function admitAutomationEventV1(params: Readonly<{
                 assignGroupResult(results, group, refresh("observationTargetChanged"));
                 continue;
             }
+            if (precedesDeploymentTriggerCreation(trigger, input.eventRef, input.occurredAt)) {
+                assignGroupResult(results, group, skipped("beforeObservationStart"));
+                continue;
+            }
             if (!payloadValid) {
                 assignGroupResult(results, group, skipped("occurrenceRejected"));
                 continue;
@@ -1208,13 +1279,15 @@ export async function admitAutomationEventV1(params: Readonly<{
                 assignGroupResult(results, group, skipped("outsideFreshness"));
                 continue;
             }
-            if (!evaluateAutomationEventFilterV1(triggerDefinition.data.filter, input.payload)) {
+            if (!automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts)
+                || !evaluateAutomationEventFilterV1(triggerDefinition.data.filter, input.payload)) {
                 assignGroupResult(results, group, skipped("filtered"));
                 continue;
             }
 
             const frozenTriggerEvidence = {
                 ...evidence,
+                ...(subjectContexts.length ? { subjectContexts } : {}),
                 sourceInstanceId: triggerDefinition.data.sourceInstanceId,
                 sourceContractVersion,
                 observationReceivedAt: input.observationReceivedAt,
@@ -1223,12 +1296,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                     result: "matched" as const,
                 },
             };
-            const triggerEvidenceEnvelope = createCanonicalJsonSigningInput(
-                AutomationStoredContentEnvelopeV1Schema.parse({
-                    t: "plain",
-                    v: frozenTriggerEvidence,
-                }),
-            );
+            const triggerEvidenceEnvelope = encodeExecutionTriggerEvidence(frozenTriggerEvidence);
             candidates.push({
                 groupKey: group.key,
                 automationId: automation.id,
@@ -1237,6 +1305,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                 occurrenceKey,
                 sourceSelectorId: group.definition.sourceSelectorId,
                 occurredAt: new Date(input.occurredAt),
+                workflowSubject,
                 evidence,
                 occurrenceEvidenceEqualityTag: null,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
@@ -1246,9 +1315,27 @@ export async function admitAutomationEventV1(params: Readonly<{
 
         const groupsByKey = new Map(groups.map((group) => [group.key, group]));
         const now = new Date();
+        const preloadedTriggers = new Map(
+            candidates.flatMap((candidate) => {
+                const trigger = currentTriggers.get(candidate.triggerId);
+                if (!trigger) return [];
+                return [[trigger.id, {
+                    id: trigger.id,
+                    automationId: trigger.automationId,
+                    enabled: trigger.enabled,
+                    revision: trigger.revision,
+                    kind: trigger.kind,
+                    scheduleKind: trigger.scheduleKind,
+                    scopeSessionId: trigger.automation.scopeSessionId,
+                }] as const];
+            }),
+        );
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            presetPoolSelections,
+            preloadedTriggers,
+            knownAbsentOccurrences: true,
             admissions: candidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,
@@ -1264,6 +1351,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                         sourceSelectorId: candidate.sourceSelectorId,
                     },
                 },
+                workflowSubject: candidate.workflowSubject,
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
@@ -1280,16 +1368,11 @@ export async function admitAutomationEventV1(params: Readonly<{
                 );
                 continue;
             }
-            assignGroupResult(results, group, {
-                kind: admitted.kind,
-                runId: admitted.run.id,
-                checkpointSafe: true,
-            });
+            assignGroupResult(results, group, occurrenceResult(admitted.kind, admitted.run));
         }
 
-        return await assertAllResultsWithReadyContinuationTx({
-            tx,
-            accountId: params.accountId,
+        return assertAllResultsWithReadyContinuation({
+            accountCurrentness: hostEvidence.accountCurrentness,
             results,
         });
     }, { transactionClass: "automation-event-admit" }));

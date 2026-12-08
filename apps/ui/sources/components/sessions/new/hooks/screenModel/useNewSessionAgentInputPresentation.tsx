@@ -1,37 +1,43 @@
 import * as React from 'react';
+import type { Theme } from '@/theme';
 import { View } from 'react-native';
 
-import type { ActionId, BackendTargetRefV2, WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol';
+import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
+import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { Router } from 'expo-router';
 
-import { useNewSessionCheckoutActionChip } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
+import { useNewSessionCheckoutActionChip, type NewSessionPullRequestReview } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
 import { useNewSessionAgentInputExtraActionChips } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentInputExtraActionChips';
 import { getAutomationChipLabel } from '@/components/sessions/new/modules/automationChipModel';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { HandleCreateSessionOptions } from '@/components/sessions/new/hooks/useCreateNewSession';
 import type { ScmWorkingSnapshot, Machine } from '@/sync/domains/state/storageTypes';
-import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { NewSessionCheckoutChipModel } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { NewSessionTranscriptStorage } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import { t } from '@/text';
 import { createNewSessionLinkedFilesActionChip } from '@/components/sessions/agentInput/definitions/createLinkedFilesActionChip';
 import { canAttemptMachineSpawn, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
+import { resolveMachineDestinationPurposeEligibility, describeMachineDestinationWorkerFacts } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { createTemporaryComputerTeamAccessActionChip } from '@/components/sessions/agentInput/definitions/createTemporaryComputerTeamAccessActionChip';
 
 type ThemeLike = Readonly<{
     colors: Readonly<{
         state: Readonly<{
-            success: Readonly<{ foreground: string }>;
-            danger: Readonly<{ foreground: string }>;
+            success: Pick<Theme['colors']['state']['success'], 'foreground' | 'textForeground'>;
+            danger: Pick<Theme['colors']['state']['danger'], 'foreground' | 'textForeground'>;
         }>;
     }>;
 }>;
@@ -40,6 +46,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     theme: ThemeLike;
     selectedMachine: Machine | null;
     selectedMachineSpawnReadiness?: MachineSpawnReadiness | null;
+    selectedMachineManagedPresence?: MachineManagedPresence | null;
     automationFeatureEnabled: boolean;
     automationDraft: NewSessionAutomationDraft;
     repoScmSnapshot: ScmWorkingSnapshot | null;
@@ -47,7 +54,11 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    pullRequestReview?: NewSessionPullRequestReview | null;
+    onPullRequestCheckout?: (machineId: string, path: string) => void;
     selectedMachineId: string | null;
+    /** A creation host has already resolved this exact Machine through its authoritative route. */
+    hostBoundMachineId?: string | null;
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
@@ -66,8 +77,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     agentOptionState?: Record<string, unknown> | null;
     setAgentOptionStateForCurrentAgent: (key: string, next: unknown) => void;
     connectedServicesAuthChip?: AgentInputExtraActionChip | null;
-    /** One-shot unresolved placement offered by a host-seeded New Session draft. */
-    seededPlacementActionChip?: AgentInputExtraActionChip | null;
+    multiProviderPoolChip?: AgentInputExtraActionChip | null;
     organizationPlacementActionChips?: readonly AgentInputExtraActionChip[];
     sessionAccess?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['sessionAccess'];
     showAutomationActionChips: boolean;
@@ -114,6 +124,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         machineIds: params.selectedMachine ? [params.selectedMachine.id] : [] }], [params.targetServerId, params.selectedMachine?.id]);
     const selectedMachineReachability = useMachinePresenceSnapshot(readPresenceMachines, readReachability, presenceTargets);
     const selectedMachineReadinessStatus = params.selectedMachineSpawnReadiness?.status;
+    const hostResolvedMachine = Boolean(params.selectedMachineId)
+        && params.selectedMachineId === params.hostBoundMachineId;
     const canAttemptSpawn = canAttemptMachineSpawn({
         scope,
         selectedMachineId: params.selectedMachineId,
@@ -122,15 +134,34 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     });
     // The sentence names the machine, or says "this machine" while its details are locked or loading; never its id.
     const selectedMachineLabel = getMachineSentenceName(params.selectedMachine);
+    const destination = resolveMachineDestinationPurposeEligibility('session', undefined, params.selectedMachine ?? undefined, scope);
+    const nativePresence = params.selectedMachineManagedPresence?.offline;
+    const wakeDescription = nativePresence?.state === 'starting' ? nativePresence.word
+        : destination.eligible && destination.managedWake === 'asleep'
+            ? describeMachineDestinationWorkerFacts(destination, undefined, 'session') : undefined;
     // The composer's status line speaks only when the machine cannot take the session: a ready machine
     // is already named by its chip, and healthy state stays quiet (DESIGN "Status and badges", lab
     // `.l12-sr`). A green "Online" beside a blocked-launch badge contradicted it.
     const connectionStatus = React.useMemo(() => {
         if (!params.selectedMachineId) return undefined;
+        if (params.selectedMachineManagedPresence?.offline?.state === 'resource_absent') return {
+            text: params.selectedMachineManagedPresence.offline.word,
+            color: params.theme.colors.state.danger.textForeground,
+            dotColor: params.theme.colors.state.danger.foreground,
+            isPulsing: false,
+            recovery: 'machine' as const,
+        };
+        if (hostResolvedMachine) return undefined;
+        if (wakeDescription) return {
+            text: wakeDescription,
+            color: params.theme.colors.state.success.textForeground,
+            dotColor: params.theme.colors.state.success.foreground,
+            isPulsing: false,
+        };
         if (!params.selectedMachine || selectedMachineReachability === 'unknown') {
             return {
                 text: t('newSession.machineUnavailableStatus'),
-                color: params.theme.colors.state.danger.foreground,
+                color: params.theme.colors.state.danger.textForeground,
                 dotColor: params.theme.colors.state.danger.foreground,
                 isPulsing: false,
                 recovery: 'machine' as const,
@@ -141,7 +172,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
             text: selectedMachineReadinessStatus === 'keyUnavailable'
                 ? t('machineRequester.keyPending', { machine: selectedMachineLabel })
                 : t('newSession.machineOfflineInlineTitle'),
-            color: params.theme.colors.state.danger.foreground,
+            color: params.theme.colors.state.danger.textForeground,
             dotColor: params.theme.colors.state.danger.foreground,
             isPulsing: false,
             recovery: 'machine' as const,
@@ -149,10 +180,16 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     }, [
         params.selectedMachine?.id,
         params.selectedMachineId,
+        params.selectedMachineManagedPresence,
+        hostResolvedMachine,
+        wakeDescription,
         selectedMachineReachability,
         selectedMachineReadinessStatus,
         selectedMachineLabel,
         params.theme.colors.state.danger.foreground,
+        params.theme.colors.state.danger.textForeground,
+        params.theme.colors.state.success.foreground,
+        params.theme.colors.state.success.textForeground,
         canAttemptSpawn,
     ]);
 
@@ -184,6 +221,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         checkoutPickerOpen: params.checkoutPickerOpen,
         setCheckoutPickerOpen: params.setCheckoutPickerOpen,
         checkoutCreationDraft: params.checkoutCreationDraft,
+        pullRequestReview: params.pullRequestReview,
+        onPullRequestCheckout: params.onPullRequestCheckout,
         serverId: params.targetServerId,
         selectedMachineId: params.selectedMachineId,
         machineHomeDir: params.selectedMachine?.metadata?.homeDir ?? null,
@@ -198,6 +237,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     });
 
     const actionDraftAccountScope = useActiveServerAccountScope();
+    const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
     const handleActionShortcutPress = React.useCallback((actionId: ActionId) => {
         const instructions = params.promptStore.getPrompt();
         params.handleCreateSession({
@@ -211,14 +251,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
                     defaultBackendId: params.agentType,
                     instructions,
                 });
-                storage.getState().createSessionActionDraft(
-                    actionDraftAccountScope,
-                    { serverId: actionDraftAccountScope.serverId, sessionId },
-                    { actionId, input },
-                );
+                openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId, actionId, input });
             },
         });
-    }, [actionDraftAccountScope, params.agentType, params.backendTarget, params.handleCreateSession, params.promptStore, params.targetServerId]);
+    }, [actionDraftAccountScope, openExecutionRunDraft, params.agentType, params.backendTarget, params.handleCreateSession, params.promptStore, params.targetServerId]);
 
     const agentInputExtraActionChips = useNewSessionAgentInputExtraActionChips({
         staticAgentId: params.staticAgentId,
@@ -227,7 +263,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         setAgentOptionState: params.setAgentOptionStateForCurrentAgent,
         selectedMachineId: params.selectedMachineId,
         connectedServicesAuthChip: params.connectedServicesAuthChip,
-        seededPlacementActionChip: params.seededPlacementActionChip,
+        multiProviderPoolChip: params.multiProviderPoolChip,
         showAutomationActionChips: params.showAutomationActionChips,
         showInitialTriggers: params.showInitialTriggers,
         initialTriggers: params.initialTriggers,

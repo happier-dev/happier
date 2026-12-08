@@ -1,0 +1,375 @@
+/**
+ * The Effects list's Color grading row (plan U2b.3, U2b.5): Levels (a tonal histogram for an image layer, the black →
+ * white track with Black, Mid and White points, Exposure, Tint) or Duotone (two colour wells), and the effect's Opacity.
+ * Each change is one atomic `layers/edit` batch from `designGrading.ts`.
+ */
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type {
+  DesignLayerEditV1,
+  DesignLayerTreeV1,
+} from '../../artifacts/designWorkV1.js';
+import { DesignColorWell } from './designColorControls.js';
+import {
+  EffectRow,
+  numberField,
+  RemoveButton,
+  Segmented,
+  Slider,
+} from './designEffectControls.js';
+import {
+  addDesignGrading,
+  canGradeDesignLayer,
+  designGradingOf,
+  removeDesignGrading,
+  setDesignGrading,
+  DESIGN_DEFAULT_DUOTONE,
+  DESIGN_NEUTRAL_LEVELS,
+  type DesignGrading,
+  type DesignLevels,
+} from './designGrading.js';
+import { readDesignImageHistogram } from './designHistogram.js';
+
+type Batch =
+  | ((operations: DesignLayerEditV1[] | undefined) => void)
+  | undefined;
+
+/** The Add effect menu's Color grading entry: offered when the layer can take a grading filter. */
+export function designGradingMenuEntry({
+  tree,
+  layerId,
+  onBatch,
+}: {
+  tree: DesignLayerTreeV1;
+  layerId: string;
+  onBatch: Batch;
+}) {
+  return {
+    add:
+      onBatch && canGradeDesignLayer(tree, layerId)
+        ? () => onBatch(addDesignGrading(tree, layerId, DESIGN_NEUTRAL_LEVELS))
+        : undefined,
+  };
+}
+
+type AssetHistogramResolver = ((assetId: string) => string | null) & Readonly<{
+  readHistogram?: (assetId: string, doc: Document) => Promise<readonly number[] | null>;
+}>;
+
+/**
+ * The image's histogram, sampled through the mounted media owner when available (no second image decode, survives
+ * Inspector remounts and selection switches for the current Work) or read once per URL as fallback.
+ */
+function useImageHistogram(
+  assetId: string | null,
+  resolveAsset?: AssetHistogramResolver | undefined,
+) {
+  const src = assetId !== null ? (resolveAsset?.(assetId) ?? null) : null;
+  const cacheKey = assetId !== null && src ? `${assetId}:${src}` : null;
+  const [read, setRead] = useState<Readonly<{
+    key: string;
+    bins: readonly number[] | null;
+  }> | null>(null);
+  useEffect(() => {
+    if (!cacheKey || !assetId || !src || read?.key === cacheKey) return;
+    let live = true;
+    const sample = resolveAsset?.readHistogram
+      ? resolveAsset.readHistogram(assetId, document)
+      : readDesignImageHistogram(src, document);
+    void sample.then((bins) => {
+      if (live) setRead({ key: cacheKey, bins });
+    });
+    return () => {
+      live = false;
+    };
+  }, [assetId, cacheKey, resolveAsset, src]); // eslint-disable-line react-hooks/exhaustive-deps -- a settled read for this asset is kept
+  return cacheKey && read?.key === cacheKey ? read.bins : null;
+}
+
+function Histogram({
+  bins,
+  black,
+  white,
+}: {
+  bins: readonly number[];
+  black: number;
+  white: number;
+}) {
+  const peak = Math.max(...bins, 1);
+  const last = Math.max(1, bins.length - 1);
+  const path = `M0 40 ${bins.map((count, i) => `L${((i / last) * 128).toFixed(2)} ${(40 - (count / peak) * 36).toFixed(2)}`).join(' ')} L128 40 Z`;
+  return (
+    <div className="dce-hist" role="img" aria-label="Tonal histogram">
+      <svg viewBox="0 0 128 40" preserveAspectRatio="none" aria-hidden="true">
+        <path d={path} fill="currentColor" />
+      </svg>
+      {/* The tones clipped to black or white, hatched outside the two points. */}
+      <i className="cl l" style={{ width: `${(black / 255) * 100}%` }} />
+      <i
+        className="cl r"
+        style={{ width: `${((255 - white) / 255) * 100}%` }}
+      />
+    </div>
+  );
+}
+
+/** One point on the levels track: a native range (keyboard and screen readers) that commits when its gesture ends. */
+function LevelPoint({
+  name,
+  kind,
+  value,
+  onCommit,
+  disabled,
+}: {
+  name: string;
+  kind: 'black' | 'mid' | 'white';
+  value: number;
+  onCommit: (value: number) => void;
+  disabled: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+  useLayoutEffect(() => {
+    if (input.current) input.current.value = String(Math.round(value));
+  }, [value]);
+  useEffect(() => {
+    const element = input.current;
+    if (!element) return;
+    const end = () => commit.current(Number(element.value));
+    element.addEventListener('change', end);
+    return () => element.removeEventListener('change', end);
+  }, []);
+  return (
+    <input
+      ref={input}
+      type="range"
+      className={kind}
+      min={0}
+      max={255}
+      step={1}
+      defaultValue={Math.round(value)}
+      aria-label={name}
+      disabled={disabled}
+    />
+  );
+}
+
+/** The mid point sits at 0.5^gamma between black and white, as levels controls draw it. */
+const midPosition = (levels: DesignLevels) =>
+  levels.black + (levels.white - levels.black) * 0.5 ** levels.mid;
+function gammaAt(levels: DesignLevels, position: number) {
+  const fraction = Math.min(
+    0.99,
+    Math.max(
+      0.01,
+      (position - levels.black) / Math.max(1, levels.white - levels.black),
+    ),
+  );
+  return Number(
+    Math.min(9.99, Math.max(0.1, Math.log(fraction) / Math.log(0.5))).toFixed(
+      2,
+    ),
+  );
+}
+
+const clamp = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, value));
+
+export function DesignGradingRow({
+  tree,
+  layerId,
+  onBatch,
+  resolveAsset,
+}: {
+  tree: DesignLayerTreeV1;
+  layerId: string;
+  onBatch: Batch;
+  resolveAsset?: ((assetId: string) => string | null) | undefined;
+}) {
+  const grading = designGradingOf(tree, layerId);
+  const layer = tree.nodes[layerId];
+  // Only an image layer has tones to show; vectors, text, shapes and groups show the sliders alone.
+  const assetId =
+    layer?.kind === 'element' &&
+    layer.namespace === 'html' &&
+    layer.tag === 'img' &&
+    layer.assetId !== undefined
+      ? layer.assetId
+      : null;
+  const bins = useImageHistogram(grading?.kind === 'levels' ? assetId : null, resolveAsset);
+  if (!grading) return null;
+  const set = (next: DesignGrading) =>
+    onBatch?.(setDesignGrading(tree, layerId, next));
+  const disabled = !onBatch;
+  return (
+    <EffectRow
+      icon="grade"
+      title="Color grading"
+      summary={`${grading.kind === 'duotone' ? 'Duotone' : 'Levels'} · ${grading.opacity}%`}
+      actions={
+        <RemoveButton
+          name="color grading"
+          onRemove={
+            onBatch
+              ? () => onBatch(removeDesignGrading(tree, layerId))
+              : undefined
+          }
+        />
+      }
+    >
+      <Segmented
+        name="Grading"
+        value={grading.kind}
+        disabled={disabled}
+        options={[
+          ['levels', 'Levels'],
+          ['duotone', 'Duotone'],
+        ]}
+        onPick={(kind) =>
+          set(
+            kind === 'duotone'
+              ? { ...DESIGN_DEFAULT_DUOTONE, opacity: grading.opacity }
+              : { ...DESIGN_NEUTRAL_LEVELS, opacity: grading.opacity },
+          )
+        }
+      />
+      {grading.kind === 'levels' ? (
+        <>
+          {bins ? (
+            <Histogram
+              bins={bins}
+              black={grading.black}
+              white={grading.white}
+            />
+          ) : null}
+          <div className="dce-lvt">
+            <LevelPoint
+              name="Black point"
+              kind="black"
+              value={grading.black}
+              disabled={disabled}
+              onCommit={(black) =>
+                set({ ...grading, black: clamp(black, 0, grading.white - 2) })
+              }
+            />
+            <LevelPoint
+              name="Mid point (gamma)"
+              kind="mid"
+              value={midPosition(grading)}
+              disabled={disabled}
+              onCommit={(position) =>
+                set({ ...grading, mid: gammaAt(grading, position) })
+              }
+            />
+            <LevelPoint
+              name="White point"
+              kind="white"
+              value={grading.white}
+              disabled={disabled}
+              onCommit={(white) =>
+                set({ ...grading, white: clamp(white, grading.black + 2, 255) })
+              }
+            />
+          </div>
+          <div className="dce-fx-xy three">
+            <label className="dce-fx-cell">
+              <span>Black</span>
+              {numberField(
+                'Black',
+                grading.black,
+                disabled
+                  ? undefined
+                  : (black) =>
+                      set({
+                        ...grading,
+                        black: clamp(Math.round(black), 0, grading.white - 2),
+                      }),
+                null,
+              )}
+            </label>
+            <label className="dce-fx-cell">
+              <span>Mid</span>
+              {numberField(
+                'Mid',
+                grading.mid,
+                disabled
+                  ? undefined
+                  : (mid) => set({ ...grading, mid: clamp(mid, 0.1, 9.99) }),
+                null,
+              )}
+            </label>
+            <label className="dce-fx-cell">
+              <span>White</span>
+              {numberField(
+                'White',
+                grading.white,
+                disabled
+                  ? undefined
+                  : (white) =>
+                      set({
+                        ...grading,
+                        white: clamp(Math.round(white), grading.black + 2, 255),
+                      }),
+                null,
+              )}
+            </label>
+          </div>
+          <Slider
+            name="Exposure"
+            value={grading.exposure}
+            min={-3}
+            max={3}
+            step={0.1}
+            disabled={disabled}
+            onCommit={(exposure) => set({ ...grading, exposure })}
+          />
+          <Slider
+            name="Tint"
+            value={grading.tint}
+            min={-100}
+            max={100}
+            disabled={disabled}
+            onCommit={(tint) => set({ ...grading, tint })}
+          />
+        </>
+      ) : (
+        <>
+          <div
+            className="dce-ramp"
+            style={{
+              background: `linear-gradient(90deg, ${grading.shadows}, ${grading.highlights})`,
+            }}
+          />
+          <div className="dce-wells">
+            {(['shadows', 'highlights'] as const).map((tone) => (
+              <div key={tone} className="dce-well">
+                {disabled ? (
+                  <span className="sw" style={{ background: grading[tone] }} />
+                ) : (
+                  <DesignColorWell
+                    name={tone === 'shadows' ? 'Shadows' : 'Highlights'}
+                    colour={grading[tone]}
+                    onPick={(colour) => set({ ...grading, [tone]: colour })}
+                  />
+                )}
+                <span className="x">
+                  <b>{tone === 'shadows' ? 'Shadows' : 'Highlights'}</b>
+                  <span className="mono">{grading[tone].toUpperCase()}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <Slider
+        name="Opacity"
+        unit="%"
+        value={grading.opacity}
+        min={0}
+        max={100}
+        disabled={disabled}
+        onCommit={(opacity) => set({ ...grading, opacity })}
+      />
+    </EffectRow>
+  );
+}

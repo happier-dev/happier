@@ -17,7 +17,7 @@ import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunTurnStreamStartResponseSchema,
     ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamCancelResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -28,6 +28,14 @@ import type { PartialOptions } from '@elevenlabs/client';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import type { NormalizedMessage } from '@happier-dev/session-core/raw';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
+import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
 
@@ -37,7 +45,7 @@ await loadSyncSingletonForTests();
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { sync } = await import('@/sync/sync');
 const { removePendingOutboxMessage, markPendingOutboxMessageCancelRequested, loadPendingOutboxForSession } = await import('@/sync/domains/state/pendingOutboxPersistence');
-const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
 const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
 const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
@@ -62,10 +70,12 @@ const pendingPostSchema = z.strictObject({
     deliveryMode: z.optional(z.literal('external_handoff')),
     requestedAction: PendingRequestedActionV1Schema,
     targetMachineId: z.optional(z.string()),
+    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
 });
 type PendingPost = z.infer<typeof pendingPostSchema>;
 let enqueued: PendingPost | null = null;
 let deliveryStatus: PendingDeliveryStatusV1 | null = null;
+const retainedInputs: { post: PendingPost; deliveryStatus: PendingDeliveryStatusV1 }[] = [];
 let terminalResponse: 'reject' | 'missing_handoff' | null = null;
 let handledResponse: (() => Promise<Response>) | null = null;
 let cancelAfterEnqueue = false;
@@ -75,11 +85,13 @@ let refreshBeforeEnqueueAck = false;
 let changeControlBeforeEnqueueAck = false;
 let rejectBlock = false;
 let providerSendFailure: Error | null = null;
-let composerAssembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly> | null = null;
+let composerAssembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | null = null;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+const currentnessHttpStatuses: number[] = [];
 const httpEvents: string[] = [];
 let homeSequence = 0;
 const providerMessages: string[] = [];
+let actionBoundaries: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>[] = [];
 
 // ElevenLabs' network/media SDK is the system boundary; the real plugin codecs,
 // SDK handle, host controller, adapter, binding and Sync custody stay in use.
@@ -92,7 +104,6 @@ vi.doMock('@elevenlabs/client/web', () => ({ Conversation: {
             setVolume: (_input: { volume: number }) => {},
             setMicMuted: (_muted: boolean) => {},
             sendUserMessage(text: string) {
-                expect(pendingRows()).toEqual([expect.objectContaining({ pendingDeliveryStatus: 'external_handoff' })]);
                 providerMessages.push(text);
                 httpEvents.push(`provider:${text}`);
                 if (providerSendFailure) throw providerSendFailure;
@@ -103,9 +114,11 @@ vi.doMock('@elevenlabs/client/web', () => ({ Conversation: {
 } }));
 
 async function restorePendingHttpAccount() {
+    actionBoundaries = [];
     network.resetRequests();
     enqueued = null;
     deliveryStatus = null;
+    retainedInputs.length = 0;
     terminalResponse = null;
     handledResponse = null;
     cancelAfterEnqueue = false;
@@ -117,9 +130,11 @@ async function restorePendingHttpAccount() {
     providerSendFailure = null;
     httpEvents.length = 0;
     providerMessages.length = 0;
+    currentnessHttpStatuses.length = 0;
     const metadata = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
     const promptCatalog = createPromptLibraryCatalogBoundary({ settingsVersion: 1 });
     const purposes = createConnectedPurposeCatalogHttpBoundary();
+    const kv = createAccountKvHttpFixture();
     const features = createRootLayoutFeaturesResponse();
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'composer-account' });
     features.capabilities.session.pendingInput = { protocolVersion: 1 };
@@ -129,13 +144,25 @@ async function restorePendingHttpAccount() {
         // Distinct real Home lifetimes keep outstanding bootstrap reads from a
         // preceding case from becoming this case's HTTP snapshot.
         serverUrl: `https://voice-composer-${++homeSequence}.example.test`, accountId: 'composer-account', credentialScope: 'restored-home',
+        serverIdentityId: `srv_voice_composer_${homeSequence}`,
+        credentials: { token: createAccountTokenForTests('composer-account', { currentAccount: true }) },
         request: createSessionReadBatchFetchBoundary(async (input, init) => {
+            for (const boundary of actionBoundaries) {
+                const response = await boundary.handle(new URL(String(input)), init);
+                if (response) return response;
+            }
             const path = new URL(String(input)).pathname;
+            const kvResponse = await kv.handleFetch(input, init);
+            if (kvResponse) return kvResponse;
             const purposeResponse = await purposes.handle(input, init);
             if (purposeResponse) return purposeResponse;
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'composer-account' }));
+            if (path === '/v1/account/encryption/currentness') {
+                currentnessHttpStatuses.push(200);
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
+            }
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { voice: composerVoiceSettings } }, version: 1 });
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/machines') return Response.json([machine]);
@@ -159,9 +186,9 @@ async function restorePendingHttpAccount() {
                 if (changeControlBeforeEnqueueAck) {
                     const adapter = getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs');
                     if (!adapter || !account) throw new Error('Actual lifecycle owner is unavailable');
-                    getStorage().getState().applySessions([createSessionFixture({ id: 'other-s2', serverId: account.home.id })]);
+                    getStorage().getState().applySessions([createSessionFixture({ id: 'other-s2', serverId: account.serverId })]);
                     await adapter.stop({ sessionId: 'carrier-s1' });
-                    await adapter.start({ sessionId: 'other-s2', requestedTargetSessionAddress: { serverId: account.home.id, sessionId: 'other-s2' },
+                    await adapter.start({ sessionId: 'other-s2', requestedTargetSessionAddress: { serverId: account.serverId, sessionId: 'other-s2' },
                         initialContext: '', textOnly: true });
                 }
                 if (refreshBeforeEnqueueAck) {
@@ -173,13 +200,13 @@ async function restorePendingHttpAccount() {
                 if (cancelAfterEnqueue) {
                     if (!account) throw new Error('HTTP fixture requires its restored Account');
                     await markPendingOutboxMessageCancelRequested('carrier-s1', enqueued.localId,
-                        { serverId: account.home.id, accountId: 'composer-account' });
+                        { serverId: account.serverId, accountId: 'composer-account' });
                 }
                 if (settleAfterEnqueue) {
                     if (!account) throw new Error('HTTP fixture requires its restored Account');
                     await sync.markPendingDeliveryHandled('carrier-s1', enqueued.localId);
                     await removePendingOutboxMessage('carrier-s1', enqueued.localId,
-                        { serverId: account.home.id, accountId: 'composer-account' });
+                        { serverId: account.serverId, accountId: 'composer-account' });
                 }
                 if (terminalResponse === 'reject') return Response.json({ error: 'invalid-params' }, { status: 400 });
                 if (refreshBeforeEnqueueAck) httpEvents.push(`ack:${enqueued.localId}`);
@@ -201,18 +228,20 @@ async function restorePendingHttpAccount() {
                 return Response.json({ success: true });
             }
             if (path === pending) {
-                if (!deliveryStatus || !enqueued) return Response.json({ pending: [] });
-                const persisted = pendingDeliveryStatusV1ToPersistedFields(deliveryStatus);
+                const inputs = [...retainedInputs, ...(deliveryStatus && enqueued ? [{ post: enqueued, deliveryStatus }] : [])];
                 // Match pendingRoutes.toPendingJson, including its omitted null
                 // delivery fields. Domain status conversion stays protocol-owned.
-                return Response.json({ pending: [{
-                    localId: enqueued.localId, messageRole: enqueued.messageRole, content: enqueued.content,
-                    requestedAction: enqueued.requestedAction, status: persisted.status, deliveryStatus,
+                return Response.json({ pending: inputs.map(({ post, deliveryStatus }, index) => {
+                  const persisted = pendingDeliveryStatusV1ToPersistedFields(deliveryStatus);
+                  return {
+                    localId: post.localId, messageRole: post.messageRole, content: post.content,
+                    requestedAction: post.requestedAction, status: persisted.status, deliveryStatus,
                     ...(persisted.deliveryState ? { deliveryState: persisted.deliveryState } : {}),
                     ...(persisted.deliveryBlockedReason ? { deliveryBlockedReason: persisted.deliveryBlockedReason } : {}),
-                    position: 1, createdAt: 1, updatedAt: 1, discardedAt: null,
+                    position: index + 1, createdAt: 1, updatedAt: 1, discardedAt: null,
                     discardedReason: persisted.discardedReason, authorAccountId: 'composer-account', accountActor: null,
-                }] });
+                  };
+                }) });
             }
             if (path.startsWith(`${pending}/`) && init?.method === 'DELETE') {
                 deliveryStatus = null;
@@ -221,30 +250,32 @@ async function restorePendingHttpAccount() {
             return metadata.handle(input, init);
         }),
     });
-    const session = createSessionFixture({ id: 'carrier-s1', serverId: account.home.id });
+    const session = createSessionFixture({ id: 'carrier-s1', serverId: account.serverId });
     if (!session.metadata) throw new Error('Expected canonical Session fixture metadata');
     getStorage().getState().applySessions([{ ...session, metadata: { ...session.metadata, ...buildVoiceTranscriptHistorySessionMetadata() } }]);
 }
 
 function pendingRows() { return getStorage().getState().sessionPending['carrier-s1']?.messages ?? []; }
 
-function hasTextTurn(adapter: VoiceAdapterController): adapter is VoiceAdapterController & Required<Pick<VoiceAdapterController, 'sendTextTurn'>> {
-    return typeof adapter.sendTextTurn === 'function';
+function hasTextTurn(adapter: VoiceAdapterController): adapter is VoiceAdapterController & Required<Pick<VoiceAdapterController, 'prepareTextTurn'>> {
+    return typeof adapter.prepareTextTurn === 'function';
 }
 
 describe('Voice composer through Sync HTTP custody', () => {
     beforeEach(async () => {
         await restorePendingHttpAccount();
         if (!account) throw new Error('Actual composer Account fixture is unavailable');
-        await sync.refreshAccountSettingsFromServer(1, { serverId: account.home.id, accountId: 'composer-account' });
-        composerAssembly = createBuiltinVoiceAdapterAssembly();
+        const settingsScope = getStorage().getState().settingsScope;
+        if (!settingsScope || settingsScope.accountId !== 'composer-account') throw new Error('Restored composer settings Account is unavailable');
+        await sync.refreshAccountSettingsFromServer(1, settingsScope);
+        composerAssembly = (await createBuiltinVoiceAdapterAssembly());
         registerVoiceAdapters(composerAssembly.adapters);
         const adapter = getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs');
         if (!adapter || !account) throw new Error('Actual composer provider fixture is unavailable');
         // Admission and opaque binding ownership are produced by the public
         // adapter/host, not by a test-only dispatch or registry replacement.
         await adapter.start({ sessionId: 'carrier-s1',
-            requestedTargetSessionAddress: { serverId: account.home.id, sessionId: 'carrier-s1' },
+            requestedTargetSessionAddress: { serverId: account.serverId, sessionId: 'carrier-s1' },
             initialContext: '', textOnly: true });
         expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' });
     });
@@ -253,13 +284,64 @@ describe('Voice composer through Sync HTTP custody', () => {
         composerAssembly = null;
         registerVoiceAdapters(initialRegisteredAdapters);
         if (account && enqueued) await removePendingOutboxMessage('carrier-s1', enqueued.localId,
-            { serverId: account.home.id, accountId: 'composer-account' });
+            { serverId: account.serverId, accountId: 'composer-account' });
         await account?.dispose();
         account = null;
         getStorage().setState(initialStorageState, true);
     });
 
-    it('keeps the exact row in external handoff until provider acceptance and removes it only after settlement', async () => {
+    it('VI-LIFE starts another call and sends a new message while exact blocked and uncertain inputs stay held', async () => {
+        const adapter = getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs');
+        if (!adapter || !account) throw new Error('Actual Voice fixture unavailable');
+        providerSendFailure = new Error('network response unavailable');
+        expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'held input', localId: 'held-uncertain',
+            getAdapter: getVoiceAdapterRegistry().get })).toMatchObject({ ok: true, disposition: 'ambiguous' });
+        if (!enqueued || !deliveryStatus) throw new Error('Real enqueue/block producer did not retain custody');
+        retainedInputs.push({ post: enqueued, deliveryStatus });
+        retainedInputs.push({ post: { ...enqueued, localId: 'held-blocked' },
+            deliveryStatus: { status: 'blocked', reason: 'provider_unavailable_before_acceptance' } });
+        deliveryStatus = null;
+        await sync.fetchPendingMessages('carrier-s1');
+        const before = pendingRows().map(row => ({ localId: row.localId, reason: row.pendingDeliveryBlockedReason }));
+        expect(before).toEqual([
+            { localId: 'held-uncertain', reason: 'delivery_outcome_uncertain' },
+            { localId: 'held-blocked', reason: 'provider_unavailable_before_acceptance' },
+        ]);
+        providerSendFailure = null;
+        await adapter.stop({ sessionId: 'carrier-s1' });
+        await adapter.start({ sessionId: 'carrier-s1', requestedTargetSessionAddress: { serverId: account.serverId, sessionId: 'carrier-s1' },
+            initialContext: '', textOnly: true });
+        expect(adapter.getSnapshot().status).toBe('connected');
+        expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'new input', localId: 'fresh-after-held',
+            getAdapter: getVoiceAdapterRegistry().get })).toEqual({ ok: true, localId: 'fresh-after-held', disposition: 'settled' });
+        expect(providerMessages).toEqual(['held input', 'new input']);
+        expect(pendingRows().map(row => ({ localId: row.localId, reason: row.pendingDeliveryBlockedReason }))).toEqual(before);
+        expect(httpEvents.filter(event => event.startsWith('settle:'))).toEqual(['settle:fresh-after-held']);
+    });
+
+    it.each(['healthy', 'explicit-reconnect', 'reconfigure'] as const)(
+        'keeps the exact row in external handoff until provider acceptance and removes it only after settlement (%s)', async transition => {
+        if (!account) throw new Error('Expected restored Account');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const previous = apiSocket.getAccountEncryptionObservationBinding(account.credentials);
+        expect(previous?.isCurrent()).toBe(true);
+        await previous!.read();
+        const beforeTransition = currentnessHttpStatuses.length;
+        if (transition === 'explicit-reconnect') {
+            apiSocket.disconnect();
+            expect(previous!.isCurrent()).toBe(false);
+            expect(apiSocket.getAccountEncryptionObservationBinding(account.credentials)).toBeNull();
+            apiSocket.connect();
+        } else if (transition === 'reconfigure') {
+            apiSocket.initialize({ endpoint: account.home.serverUrl, serverId: account.serverId,
+                generation: getActiveServerSnapshot().generation, token: account.credentials.token, credentials: account.credentials,
+                request: createServerFetchAtEndpoint({ endpointUrl: account.home.serverUrl,
+                    serverId: account.serverId, credentials: account.credentials }), isCurrent: () => true }, null);
+        }
+        await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(account!.credentials)?.isCurrent()).toBe(true));
+        if (transition !== 'healthy') expect(previous!.isCurrent()).toBe(false);
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'voice-http-1',
             getAdapter: getVoiceAdapterRegistry().get,
         });
@@ -267,6 +349,7 @@ describe('Voice composer through Sync HTTP custody', () => {
         expect(providerMessages).toEqual(['hello']);
         expect(httpEvents).toEqual(['enqueue:voice-http-1', 'provider:hello', 'settle:voice-http-1']);
         expect(pendingRows()).toEqual([]);
+        expect(currentnessHttpStatuses.slice(beforeTransition)).toEqual(transition === 'healthy' ? [] : [200]);
         expect(enqueued).toMatchObject({ localId: 'voice-http-1', deliveryMode: 'external_handoff', requestedAction: { v: 1, kind: 'send_now' },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hello' }, meta: {
                 happierProvenanceV1: { v: 1, kind: 'voice' },
@@ -277,11 +360,9 @@ describe('Voice composer through Sync HTTP custody', () => {
             } } } } });
     });
 
-    it('awaits exact-row HTTP settlement before the actual provider adapter continues after acceptance', async () => {
+    it('continues the accepted provider dispatch while joining exact-row HTTP settlement before returning its durable result', async () => {
         const adapter = getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs');
         if (!adapter || !hasTextTurn(adapter)) throw new Error('Actual text-turn adapter is unavailable');
-        // Observation only: the original controller/SDK dispatch runs unchanged.
-        const dispatch = vi.spyOn(adapter, 'sendTextTurn');
         let release!: () => void;
         let entered!: () => void;
         const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -298,23 +379,29 @@ describe('Voice composer through Sync HTTP custody', () => {
             await handling;
             expect(providerMessages).toEqual(['hello']);
             expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'awaited-acceptance', pendingDeliveryStatus: 'external_handoff' })]);
-            expect(dispatch.mock.settledResults).toEqual([]);
+            // VOICE-LATENCY-1114: handled bookkeeping must not hold an
+            // already accepted reply. Durable submission still joins it below.
+            // A second real adapter turn reaches the SDK while the first row's
+            // HTTP ACK is held; an acceptance callback holding the queue fails here.
+            await adapter.prepareTextTurn({ controlSessionId: 'carrier-s1',
+                conversationSessionId: 'carrier-s1', text: 'queue continues' })({
+                localId: 'queue-progress-probe', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {},
+            });
+            expect(providerMessages).toEqual(['hello', 'queue continues']);
             release();
             expect(await submission).toEqual({ ok: true, localId: 'awaited-acceptance', disposition: 'settled' });
-            expect(dispatch.mock.settledResults).toEqual([{ type: 'fulfilled', value: undefined }]);
-            expect(httpEvents).toEqual(['enqueue:awaited-acceptance', 'provider:hello', 'settle:awaited-acceptance']);
+            expect(httpEvents).toEqual(['enqueue:awaited-acceptance', 'provider:hello', 'settle:awaited-acceptance', 'provider:queue continues']);
             expect(pendingRows()).toEqual([]);
         } finally {
             release();
             await submission;
-            dispatch.mockRestore();
         }
     });
 
     it('blocks a typed before-effect rejection when the public provider lifecycle changes carrier during enqueue HTTP', async () => {
         changeControlBeforeEnqueueAck = true;
         expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'carrier-changed',
-            getAdapter: getVoiceAdapterRegistry().get })).toEqual({ ok: false, reason: 'terminal_rejected', localId: 'carrier-changed',
+            getAdapter: getVoiceAdapterRegistry().get })).toMatchObject({ ok: false, reason: 'terminal_rejected', localId: 'carrier-changed',
                 errorCode: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT', message: 'voice_transcript_carrier_changed' });
         expect(providerMessages).toEqual([]);
         expect(deliveryStatus).toEqual({ status: 'blocked', reason: 'provider_rejected_before_acceptance' });
@@ -334,7 +421,9 @@ describe('Voice composer through Sync HTTP custody', () => {
         expect(deliveryStatus).toEqual({ status: 'external_handoff' });
     });
 
-    it('keeps the accepted row settled when the actual provider lifecycle changes before dispatch continuation', async () => {
+    it('keeps the accepted row settled when the provider stops while handled bookkeeping is pending', async () => {
+        const adapter = getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs');
+        if (!adapter || !hasTextTurn(adapter)) throw new Error('Actual accepted lifecycle owner is unavailable');
         let entered!: () => void;
         let release!: () => void;
         const handling = new Promise<void>((resolve) => { entered = resolve; });
@@ -347,17 +436,15 @@ describe('Voice composer through Sync HTTP custody', () => {
         };
         const submission = sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'accepted-carrier-change',
             getAdapter: getVoiceAdapterRegistry().get });
-        const adapter = getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs');
-        if (!adapter) throw new Error('Actual accepted lifecycle owner is unavailable');
         let stopping: Promise<void> | null = null;
         try {
             await handling;
+
             // A genuine user Stop is independent of the delayed server response.
             // Release the ACK without waiting for the client lifecycle to drain.
             stopping = adapter.stop({ sessionId: 'carrier-s1' });
             release();
-            expect(await submission).toEqual({ ok: true, disposition: 'settled', localId: 'accepted-carrier-change',
-                message: 'voice_transcript_carrier_changed' });
+            expect(await submission).toEqual({ ok: true, disposition: 'settled', localId: 'accepted-carrier-change' });
             expect(providerMessages).toEqual(['hello']);
             expect(httpEvents).toEqual(['enqueue:accepted-carrier-change', 'provider:hello', 'settle:accepted-carrier-change']);
             expect(deliveryStatus).toBeNull();
@@ -393,24 +480,126 @@ describe('Voice composer through Sync HTTP custody', () => {
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'provider-failed',
             getAdapter: getVoiceAdapterRegistry().get,
         });
-        expect(result).toEqual({ ok: true, localId: 'provider-failed', disposition: 'ambiguous', message: 'voice_service_unavailable' });
+        expect(result).toMatchObject({ ok: true, localId: 'provider-failed', disposition: 'ambiguous', message: 'voice_service_unavailable',
+            failureCause: expect.objectContaining({ phase: 'voice.runtime' }) });
+        expect(JSON.stringify(result)).not.toContain('/Users/private/transcript');
         expect(providerMessages).toEqual(['hello']);
         expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'provider-failed', pendingDeliveryStatus: 'blocked',
             pendingDeliveryBlockedReason: 'delivery_outcome_uncertain' })]);
     });
 
-    it('keeps an HTTP settlement rejection ambiguous after provider admission', async () => {
+    it('keeps provider acceptance distinct from an HTTP settlement failure without blocking or redispatching', async () => {
         handledResponse = async () => Response.json({ error: 'settlement_failed' }, { status: 500 });
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'method-unavailable',
             getAdapter: getVoiceAdapterRegistry().get,
         });
-        expect(result).toEqual({ ok: true, localId: 'method-unavailable', disposition: 'ambiguous',
-            message: 'Failed to mark pending delivery handled (500)' });
+        expect(result).toEqual({ ok: true, localId: 'method-unavailable', disposition: 'accepted_unsettled',
+            errorCode: 'voice_pending_settlement_failed', message: 'pending settlement failed: Failed to mark pending delivery handled (500)' });
         expect(providerMessages).toEqual(['hello']);
         expect(httpEvents).toEqual(['enqueue:method-unavailable', 'provider:hello', 'settle:method-unavailable']);
-        expect(deliveryStatus).toEqual({ status: 'blocked', reason: 'delivery_outcome_uncertain' });
-        expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'method-unavailable', pendingDeliveryStatus: 'blocked',
-            pendingDeliveryBlockedReason: 'delivery_outcome_uncertain' })]);
+        expect(deliveryStatus).toEqual({ status: 'external_handoff' });
+        expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'method-unavailable', pendingDeliveryStatus: 'external_handoff' })]);
+    });
+
+    describe.each([
+        { producer: 'voice', groupingMode: 'linear' },
+        { producer: 'voice', groupingMode: 'turns' },
+        { producer: 'ordinary', groupingMode: 'linear' },
+        { producer: 'queued', groupingMode: 'linear' },
+    ] as const)('Voice input crossover from $producer in the rendered $groupingMode list', ({ producer, groupingMode }) => {
+        it.each(['commit-before-echo', 'commit-after-echo', 'reconnect-replay'] as const)(
+            'renders only the committed identity before a later final (%s)', async (arrival) => {
+                // Load render consumers after the network/Sync singleton boundary above.
+                const { buildChatListItemsCached } = await import('@/components/sessions/chatListItems');
+                const { buildTranscriptTurnsCached } = await import('@/components/sessions/transcript/turnGrouping/buildTranscriptTurns');
+                const { buildTranscriptTurnUnits } = await import('@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits');
+                const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
+                const { buildRealtimeConversationTurnMeta } = await import('@/voice/transcript/voiceConversationTranscript');
+                const localId = 'run114-france';
+                const text = 'WHAT IS THE CAPITAL OF FRANCE';
+                const committed: NormalizedMessage = {
+                    id: 'run114-france-committed', localId, role: 'user', isSidechain: false,
+                    createdAt: 1794328999618, seq: 1, content: { type: 'text', text },
+                    meta: buildRealtimeConversationTurnMeta(),
+                };
+                const laterFinal: NormalizedMessage = {
+                    id: 'later-final', localId: 'later-final-local', role: 'agent', isSidechain: false,
+                    createdAt: committed.createdAt + 1_000, seq: 2,
+                    content: [{ type: 'text', text: 'Should I allow it? Say “Yes” or “No”.', uuid: 'later-final', parentUUID: null }],
+                };
+                const store = getStorage();
+                let linearCache: Parameters<typeof buildChatListItemsCached>[0]['cache'] = null;
+                let turnsCache: Parameters<typeof buildTranscriptTurnsCached>[0]['cache'] = null;
+                const rendered = () => {
+                    const state = store.getState();
+                    const transcript = state.sessionMessages['carrier-s1'];
+                    const input = { messageIdsOldestFirst: transcript?.messageIdsOldestFirst ?? [],
+                        messagesById: transcript?.messagesById ?? {}, pendingMessages: pendingRows() };
+                    if (groupingMode === 'linear') {
+                        const result = buildChatListItemsCached({ ...input, cache: linearCache });
+                        linearCache = result.cache;
+                        return result.items;
+                    }
+                    turnsCache = buildTranscriptTurnsCached({ ...input, cache: turnsCache,
+                        groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' });
+                    return buildTranscriptTurnUnits({ items: projectPendingTranscriptItems({ ...input,
+                        items: turnsCache.turns.map(turn => ({ kind: 'turn' as const, id: turn.id, turn })) }),
+                        getMessageById: id => input.messagesById[id] ?? null,
+                        collapsedPreviewCount: 0, isGroupExpanded: () => false });
+                };
+                if (arrival === 'commit-before-echo') {
+                    store.getState().applyMessages('carrier-s1', [committed, laterFinal]);
+                    rendered(); // warm the actual list cache before the local echo arrives
+                }
+                if (producer === 'voice') {
+                    handledResponse = async () => Response.json({ error: 'settlement_failed' }, { status: 500 });
+                    expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text, localId,
+                        getAdapter: getVoiceAdapterRegistry().get })).toMatchObject({ ok: true, localId, disposition: 'accepted_unsettled' });
+                } else {
+                    expect(await sync.enqueuePendingMessage('carrier-s1', text, undefined, undefined, {
+                        localId, requestedAction: { v: 1, kind: producer === 'ordinary' ? 'send_now' : 'enqueue' },
+                    })).toMatchObject({ accepted: true, localId });
+                    // Runtime delivery is an HTTP boundary: queued input later enters delivery.
+                    deliveryStatus = { status: 'delivering' };
+                    await sync.fetchPendingMessages('carrier-s1');
+                }
+                expect(enqueued).toMatchObject({ localId });
+                if (arrival !== 'commit-before-echo') {
+                    expect(pendingRows()).toEqual([expect.objectContaining({ localId,
+                        pendingDeliveryStatus: producer === 'voice' ? 'external_handoff' : 'server_delivering' })]);
+                }
+                rendered(); // warm Pending, then hydrate a later final before its earlier user input
+                if (arrival !== 'commit-before-echo') {
+                    store.getState().applyMessages('carrier-s1', [laterFinal]);
+                    rendered();
+                    store.getState().applyMessages('carrier-s1', [committed]);
+                }
+                const expectCommittedOnly = () => {
+                    const rows = rendered();
+                    const transcript = store.getState().sessionMessages['carrier-s1'];
+                    const messages = rows.flatMap(row => row.kind === 'message' && transcript?.messagesById[row.messageId]
+                        ? [transcript.messagesById[row.messageId]!] : []);
+                    expect(rows.flatMap(row => row.kind === 'pending-queue' ? row.pendingMessages : [])
+                        .filter(message => message.localId === localId)).toEqual([]);
+                    // The reducer owns stable block ids; realID is the committed sync identity.
+                    expect(messages.filter(message => message.localId === localId))
+                        .toMatchObject([{ kind: 'user-text', realID: committed.id }]);
+                    expect(messages.filter(message => message.realID === committed.id || message.realID === laterFinal.id)
+                        .map(message => message.realID)).toEqual([committed.id, laterFinal.id]);
+                };
+                expectCommittedOnly();
+                if (arrival === 'reconnect-replay') {
+                    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+                    apiSocket.disconnect();
+                    apiSocket.connect();
+                    await sync.fetchPendingMessages('carrier-s1');
+                    store.getState().applyMessages('carrier-s1', [laterFinal, committed]);
+                    expectCommittedOnly();
+                    linearCache = null;
+                    turnsCache = null;
+                    expectCommittedOnly(); // reopening has no list cache from the previous view
+                }
+            });
     });
 
     it('keeps an untyped native method-unavailable failure uncertain rather than inferring definite rejection', async () => {
@@ -418,7 +607,8 @@ describe('Voice composer through Sync HTTP custody', () => {
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'untyped-error',
             getAdapter: getVoiceAdapterRegistry().get,
         });
-        expect(result).toEqual({ ok: true, localId: 'untyped-error', disposition: 'ambiguous', message: 'voice_service_unavailable' });
+        expect(result).toMatchObject({ ok: true, localId: 'untyped-error', disposition: 'ambiguous', message: 'voice_service_unavailable',
+            failureCause: expect.objectContaining({ phase: 'voice.runtime' }) });
         await sync.fetchPendingMessages('carrier-s1');
         expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'untyped-error', pendingDeliveryStatus: 'blocked',
             pendingDeliveryBlockedReason: 'delivery_outcome_uncertain' })]);
@@ -437,7 +627,8 @@ describe('Voice composer through Sync HTTP custody', () => {
         terminalResponse = 'missing_handoff';
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'handoff-unclaimed',
             getAdapter: getVoiceAdapterRegistry().get });
-        expect(result).toEqual({ ok: true, disposition: 'pending', localId: 'handoff-unclaimed' });
+        expect(result).toEqual({ ok: true, disposition: 'pending', localId: 'handoff-unclaimed', effectAttempted: false,
+            failureCause: { phase: 'voice.pending.enqueue', errorClass: 'Error', errorCode: null, httpStatus: null } });
         expect(providerMessages).toEqual([]);
         expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'handoff-unclaimed', sendState: 'unconfirmed' })]);
     });
@@ -447,7 +638,7 @@ describe('Voice composer through Sync HTTP custody', () => {
         expect(await sync.enqueuePendingMessage('carrier-s1', 'ordinary input', undefined, undefined,
             { localId: 'ordinary-before-voice', requestedAction: { v: 1, kind: 'send_now' } }))
             .toMatchObject({ accepted: false, localId: 'ordinary-before-voice' });
-        expect(await loadPendingOutboxForSession('carrier-s1', { serverId: account!.home.id, accountId: 'composer-account' }))
+        expect(await loadPendingOutboxForSession('carrier-s1', { serverId: account!.serverId, accountId: 'composer-account' }))
             .toEqual([expect.objectContaining({ localId: 'ordinary-before-voice', operation: 'enqueue' })]);
         enqueueNetworkFailure = false;
         expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'new voice input', localId: 'ordinary-before-voice',
@@ -462,19 +653,20 @@ describe('Voice composer through Sync HTTP custody', () => {
 
     it('keeps unconfirmed synthetic composer input pending through the real adapter assembly', async () => {
         terminalResponse = 'missing_handoff';
-        const assembly = createBuiltinVoiceAdapterAssembly();
+        const assembly = (await createBuiltinVoiceAdapterAssembly());
         registerVoiceAdapters(assembly.adapters);
         const adapterId = 'happier.voice.elevenlabs/realtime-elevenlabs';
         const store = createVoiceSessionBindingStore();
         store.getState().bind({ adapterId, controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'carrier-s1',
-            conversationSessionAddress: { serverId: account!.home.id, sessionId: 'carrier-s1' }, lifetime: 'runtime_attempt',
+            conversationSessionAddress: { serverId: account!.serverId, sessionId: 'carrier-s1' }, lifetime: 'runtime_attempt',
             transcriptMode: 'synthetic', targetSessionAddress: null, updatedAt: 123 });
         try {
             const adapter = getVoiceAdapterRegistry().get(adapterId);
             expect(adapter).toBeDefined();
             expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'synthetic-unconfirmed',
                 store, getAdapter: getVoiceAdapterRegistry().get,
-            })).toEqual({ ok: true, localId: 'synthetic-unconfirmed', disposition: 'pending' });
+            })).toEqual({ ok: true, localId: 'synthetic-unconfirmed', disposition: 'pending', effectAttempted: false,
+                failureCause: { phase: 'voice.pending.enqueue', errorClass: 'Error', errorCode: null, httpStatus: null } });
             expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'synthetic-unconfirmed', sendState: 'unconfirmed' })]);
             expect(providerMessages).toEqual([]);
         } finally { await assembly.dispose(); registerVoiceAdapters(initialRegisteredAdapters); }
@@ -482,11 +674,11 @@ describe('Voice composer through Sync HTTP custody', () => {
 
     it('returns typed cancellation without dispatching a native composer row whose durable outbox cancellation wins', async () => {
         cancelAfterEnqueue = true;
-        const assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [] });
+        const assembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [] }));
         registerVoiceAdapters(assembly.adapters);
         const store = createVoiceSessionBindingStore();
         store.getState().bind({ adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'carrier-s1',
-            conversationSessionAddress: { serverId: account!.home.id, sessionId: 'carrier-s1' },
+            conversationSessionAddress: { serverId: account!.serverId, sessionId: 'carrier-s1' },
             transcriptMode: 'native_session', targetSessionAddress: null, updatedAt: 123 });
         try {
             expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'native-cancelled',
@@ -515,17 +707,12 @@ describe('Voice composer through Sync HTTP custody', () => {
         const adapter = getVoiceAdapterRegistry().get(adapterId);
         if (!adapter || !hasTextTurn(adapter)) throw new Error('Bundled ElevenLabs adapter is unavailable');
         expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' });
-        const dispatch = vi.spyOn(adapter, 'sendTextTurn');
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello',
             getAdapter: getVoiceAdapterRegistry().get,
         });
         expect(result).toEqual({ ok: true, localId: expect.any(String), disposition: 'settled' });
         if (!('localId' in result)) throw new Error('Accepted composer input must retain its generated identity');
         expect(result.localId.length).toBeGreaterThan(0);
-        expect(dispatch.mock.calls).toEqual([[expect.objectContaining({ controlSessionId: 'carrier-s1',
-            conversationSessionId: 'carrier-s1', text: 'hello', localId: result.localId,
-            deliveryCommand: 'interrupt_and_send', onAccepted: expect.any(Function) })]]);
-        dispatch.mockRestore();
         expect(providerMessages).toEqual(['hello']);
         expect(httpEvents).toEqual([`enqueue:${result.localId}`, 'provider:hello', `settle:${result.localId}`]);
         expect(pendingRows()).toEqual([]);
@@ -534,7 +721,7 @@ describe('Voice composer through Sync HTTP custody', () => {
         } } } } });
     });
 
-    it.each(['accepted', 'unacknowledged', 'aborted-settled', 'aborted-settlement-failed', 'switched-to-direct-session', 'selection-unavailable', 'target-offline'] as const)('routes native composer text through the actual local controller and daemon RPC with %s delivery', async (outcome) => {
+    it.each(['accepted', 'accepted-after-reconnect', 'accepted-after-reconfigure', 'unacknowledged', 'aborted-settled', 'aborted-settlement-failed', 'switched-to-direct-session', 'selection-unavailable', 'target-offline'] as const)('routes native composer text through the actual local controller and daemon RPC with %s delivery', async (outcome) => {
         if (!account) throw new Error('Native composer Account is unavailable');
         await getVoiceAdapterRegistry().get('happier.voice.elevenlabs/realtime-elevenlabs')!.stop({ sessionId: 'carrier-s1' });
         const { writeVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
@@ -550,11 +737,11 @@ describe('Voice composer through Sync HTTP custody', () => {
                 agent: { ...local.agent, agentSource: 'agent', agentId: 'claude', prewarmOnConnect: false },
             }), providerId: 'local_conversation', welcome: { ...getStorage().getState().settings.voice.welcome, enabled: false } } }, getStorage().getState().settings));
         expect(readLocalConversationVoiceSettings(getStorage().getState().settings.voice).conversationMode).toBe('agent');
-        const root = createSessionFixture({ id: `native-target-${outcome}`, serverId: account.home.id, active: true, activeAt: Date.now(),
+        const root = createSessionFixture({ id: `native-target-${outcome}`, serverId: account.serverId, active: true, activeAt: Date.now(),
             metadata: { path: '/voice/native', host: 'tester.local', machineId: 'machine-1',
                 ...(outcome === 'selection-unavailable' ? {} : { flavor: 'claude' }),
                 agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } });
-        const carrier = createSessionFixture({ id: 'carrier-s1', serverId: account.home.id, active: true, activeAt: Date.now(),
+        const carrier = createSessionFixture({ id: 'carrier-s1', serverId: account.serverId, active: true, activeAt: Date.now(),
             metadata: writeVoiceConversationScopeMetadata({ path: '/voice/native', host: 'tester.local', machineId: 'machine-1', flavor: 'claude',
                 permissionMode: local.agent.permissionIntent, connectedServices: { v: 2, bindingsByServiceId: {} },
                 ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) }, { kind: 'session_root', sessionRootId: root.id }) });
@@ -568,11 +755,12 @@ describe('Voice composer through Sync HTTP custody', () => {
             () => getStorage().getState().sessions[root.id]?.presence, presence => presence === 'online');
         expect(getStorage().getState().sessions[root.id]?.presence).toBe('online');
         let daemonCommittedOuterInput = false;
+        let currentnessBeforeReplacement: number | undefined;
         const daemon = await createRetainedVoiceAgentRpcBoundary({ handleOtherRpc: async (method, input) => {
             if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 const request = SessionResumeRequestV1Schema.parse(input);
                 expect(request.sessionId).toBe(carrier.id);
-                return { type: 'success', sessionId: carrier.id } satisfies import('@happier-dev/protocol').SpawnSessionResult;
+                return { type: 'success', sessionId: carrier.id } satisfies import('@happier-dev/protocol/spawnSession').SpawnSessionResult;
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
                 const request = ExecutionRunTurnStreamStartV2RequestSchema.parse(input);
@@ -587,25 +775,57 @@ describe('Voice composer through Sync HTTP custody', () => {
                 if (outcome === 'unacknowledged') throw new Error('send_failed');
                 return ExecutionRunTurnStreamStartResponseSchema.parse({ streamId: 'native-real-stream' });
             }
-            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) return ExecutionRunTurnStreamReadResponseSchema.parse({
-                streamId: 'native-real-stream', events: [{ t: 'done', assistantText: '', actions: [] }], nextCursor: 1, done: true });
+            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+                if (outcome.startsWith('aborted-')) await gate;
+                return ExecutionRunTurnStreamReadResponseSchema.parse({
+                    streamId: 'native-real-stream', events: [{ t: 'done', assistantText: '', actions: [] }], nextCursor: 1, done: true });
+            }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) return ExecutionRunTurnStreamCancelResponseSchema.parse({ ok: true });
             throw new Error(`Unexpected native daemon method: ${method}`);
         } });
         network.setRpcAckResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
             ? { ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
             : { ok: true, result: await daemon.dispatch(request.method, request.payload) });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const actionAccount = await captureLazyActionAccountContext(account.serverId);
+        try {
+            const serverIdentityId = actionAccount.serverIdentityId;
+            if (!serverIdentityId) throw new Error('Native composer requires its restored Action Home identity');
+            const admittedInvocations = new Map<string, ExternalActionRequesterInvocationBaseV1>();
+            actionBoundaries = await Promise.all((['execution.run.start', 'execution.run.ensure'] as const).map(actionId =>
+                createExternalActionAccountHttpBoundary({ serverUrl: actionAccount.endpointUrl,
+                    serverIdentityId, accountId: actionAccount.accountId, machineId: 'machine-1', actionId, tokenEpoch: 0,
+                    execute: async (input, context) => {
+                        if (!input || typeof input !== 'object' || Array.isArray(input) || !('sessionId' in input)) {
+                            throw new Error('Expected the native Run Action request');
+                        }
+                        const { sessionId: _sessionId, ...runInput } = input;
+                        const request = ExecutionRunEnsureOrStartRequestSchema.parse(actionId === 'execution.run.start'
+                            ? { start: runInput } : runInput);
+                        const result = ExecutionRunEnsureOrStartResponseSchema.parse(await daemon.dispatch(
+                            SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START, request));
+                        if (!result.ok) throw new Error('Native fixture daemon rejected Run admission');
+                        const { caller, surface, authority } = context.invocation;
+                        const actionInvocation = actionId === 'execution.run.start'
+                            ? { caller, surface, authority } : admittedInvocations.get(result.runId);
+                        if (actionId === 'execution.run.ensure') {
+                            return ExecutionRunEnsureResponseSchema.parse({ ok: true, actionInvocation });
+                        }
+                        admittedInvocations.set(result.runId, { caller, surface, authority });
+                        return { runId: result.runId, callId: 'local-call', sidechainId: 'local-sidechain', actionInvocation };
+                    },
+                })));
+        } finally { actionAccount.dispose(); }
         const binding = await ensureDefaultLocalVoiceQaBinding({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-            requestedTargetSessionAddress: { serverId: account.home.id, sessionId: root.id } });
+            requestedTargetSessionAddress: { serverId: account.serverId, sessionId: root.id } });
         expect(binding).toMatchObject({ conversationSessionId: carrier.id, transcriptMode: 'native_session' });
         const adapter = getVoiceAdapterRegistry().get('local_conversation');
         if (!adapter || !hasTextTurn(adapter)) throw new Error('Actual native text-turn adapter is unavailable');
-        const dispatch = vi.spyOn(adapter, 'sendTextTurn');
         let release!: () => void;
         let entered!: () => void;
         const gate = new Promise<void>((resolve) => { release = resolve; });
         const handling = new Promise<void>((resolve) => { entered = resolve; });
-        const acceptsTranscript = outcome === 'accepted' || outcome.startsWith('aborted-');
+        const acceptsTranscript = outcome.startsWith('accepted') || outcome.startsWith('aborted-');
         if (acceptsTranscript) handledResponse = async () => {
             entered();
             await gate;
@@ -620,10 +840,25 @@ describe('Voice composer through Sync HTTP custody', () => {
         try {
             if (outcome === 'target-offline') {
                 await voiceAgentSessions.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
-                // A durable active target without an observed runtime is the
-                // reported refusal, distinct from an inactive Session.
-                getStorage().getState().applySessions([{ ...getStorage().getState().sessions[root.id], presence: undefined }]);
-                expect(getStorage().getState().sessions[root.id]).toMatchObject({ active: true, presence: undefined });
+                // Unknown Session presence permits admission. Publish the
+                // actual daemon's offline transition through its Socket ingress.
+                // Current Homes own transition-driven presence; legacy rows
+                // without this fact intentionally retain heartbeat grace.
+                for (const boundary of actionBoundaries) boundary.machine.presenceProtocolVersion = 1;
+                await sync.refreshMachines();
+                const offline = EphemeralUpdateSchema.parse({ type: 'machine-activity', id: 'machine-1',
+                    active: false, activeAt: Date.now() });
+                for (const boundary of network.socketBoundaries.filter(value => value.serverUrl === account!.home.serverUrl)) {
+                    boundary.trigger('ephemeral', offline);
+                }
+                const { resolveMachineForActiveServerFromState } = await import('@/sync/store/domains/machines/resolveMachinesForActiveServerFromState');
+                const { resolveMachineReachability } = await import('@/sync/domains/machines/reachability/machineReachability');
+                await vi.waitFor(() => {
+                    const state = getStorage().getState();
+                    const machine = resolveMachineForActiveServerFromState(state, 'machine-1');
+                    expect(machine && resolveMachineReachability(state.profileScope, machine)).toBe('unreachable');
+                });
+                expect(getStorage().getState().sessions[root.id]).toMatchObject({ active: true });
             } else if (outcome === 'selection-unavailable') {
                 // This case starts a new turn admission. An already admitted
                 // run correctly retains its captured Agent despite edits.
@@ -638,10 +873,38 @@ describe('Voice composer through Sync HTTP custody', () => {
                 // Home hydration reads the same initially unreadable identity;
                 // no earlier readable root projection may be retained here.
                 expect(resolveAgentIdFromSessionMetadata(readVoiceSessionOwnerMetadataFromState(getStorage().getState(), {
-                    serverId: account.home.id, sessionId: root.id,
+                    serverId: account.serverId, sessionId: root.id,
                 }))).toBeNull();
             } else {
                 await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+            }
+            if (outcome === 'accepted-after-reconnect' || outcome === 'accepted-after-reconfigure') {
+                const { apiSocket } = await import('@/sync/api/session/apiSocket');
+                const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+                const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+                const previous = apiSocket.getAccountEncryptionObservationBinding(account.credentials);
+                expect(previous?.isCurrent()).toBe(true);
+                await previous!.read();
+                currentnessBeforeReplacement = currentnessHttpStatuses.length;
+                if (outcome === 'accepted-after-reconnect') {
+                    apiSocket.disconnect();
+                    expect(previous!.isCurrent()).toBe(false);
+                    apiSocket.connect();
+                } else {
+                    apiSocket.initialize({ endpoint: account.home.serverUrl, serverId: account.serverId,
+                        generation: getActiveServerSnapshot().generation, token: account.credentials.token, credentials: account.credentials,
+                        request: createServerFetchAtEndpoint({ endpointUrl: account.home.serverUrl,
+                            serverId: account.serverId, credentials: account.credentials }), isCurrent: () => true }, null);
+                }
+                await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(account!.credentials)?.isCurrent()).toBe(true));
+                expect(previous!.isCurrent()).toBe(false);
+                // Reconnect withdraws presence independently of Account mode.
+                // Feed the next real activity through the external Socket boundary.
+                for (const session of [root, carrier]) {
+                    const activity = EphemeralUpdateSchema.parse({ type: 'activity', id: session.id,
+                        active: true, activeAt: Date.now(), thinking: false });
+                    for (const boundary of network.socketBoundaries.filter(value => value.serverUrl === account!.home.serverUrl)) boundary.trigger('ephemeral', activity);
+                }
             }
             if (outcome === 'switched-to-direct-session') {
                 // A real preference change does not fabricate a new binding or
@@ -656,37 +919,41 @@ describe('Voice composer through Sync HTTP custody', () => {
                 expect(readLocalConversationVoiceSettings(getStorage().getState().settings.voice).conversationMode).toBe('direct_session');
             }
             const submission = sendVoiceSessionComposerText({ conversationSessionId: carrier.id, text: 'hello',
-                ...(outcome !== 'accepted' ? { localId: 'native-real-turn' } : {}),
-                sessionMetadata: readVoiceSessionOwnerMetadataFromState(getStorage().getState(), { serverId: account.home.id, sessionId: carrier.id }),
+                ...(!outcome.startsWith('accepted') ? { localId: 'native-real-turn' } : {}),
+                sessionMetadata: readVoiceSessionOwnerMetadataFromState(getStorage().getState(), { serverId: account.serverId, sessionId: carrier.id }),
                 getAdapter: getVoiceAdapterRegistry().get });
             if (acceptsTranscript) {
-                await handling;
-                expect(daemon.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ)).toEqual([]);
-                expect(dispatch.mock.settledResults).toEqual([]);
+                // An early admission failure must settle this test before the
+                // transcript acceptance gate rather than waiting indefinitely.
+                await Promise.race([handling, submission]);
+                expect(providerMessages).toHaveLength(1);
+                // VOICE-LATENCY-1114: admission already owns Pending custody.
+                // A held handled write must not hold the admitted output reader.
+                await vi.waitFor(() => expect(daemon.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ)).toHaveLength(1));
+                expect(deliveryStatus).toEqual({ status: 'external_handoff' });
                 if (outcome.startsWith('aborted-')) {
                     await voiceAgentSessions.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
-                    await dispatch.mock.results[0]?.value;
-                    expect(dispatch.mock.settledResults).toEqual([{ type: 'fulfilled', value: undefined }]);
                     expect(deliveryStatus).toEqual({ status: 'external_handoff' });
                 }
                 release();
             }
             const result = await submission;
+            if (currentnessBeforeReplacement !== undefined) {
+                const statuses = currentnessHttpStatuses.slice(currentnessBeforeReplacement);
+                expect(statuses.length).toBeGreaterThan(0);
+                expect(statuses.every(status => status === 200)).toBe(true);
+            }
             const localId = enqueued?.localId;
             expect(localId).toEqual(expect.any(String));
             expect(localId?.length).toBeGreaterThan(0);
-            expect(dispatch.mock.calls).toEqual([[{ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: carrier.id,
-                text: 'hello', localId, deliveryCommand: 'interrupt_and_send', onAccepted: expect.any(Function) }]]);
             if (outcome === 'switched-to-direct-session') {
-                const failure = dispatch.mock.settledResults[0];
-                expect(failure?.type).toBe('rejected');
-                if (failure?.type !== 'rejected' || !(failure.value instanceof Error)) throw new Error('Actual native direct-session failure was not observable');
-                expect(result).toEqual({ ok: true, localId, disposition: 'ambiguous', message: failure.value.message });
+                expect(result).toMatchObject({ ok: true, localId, disposition: 'ambiguous', message: expect.any(String),
+                    failureCause: expect.objectContaining({ phase: 'voice.runtime' }) });
             } else if (outcome === 'selection-unavailable' || outcome === 'target-offline') expect(result).toMatchObject({ ok: false, localId,
                 reason: 'terminal_rejected', message: outcome === 'selection-unavailable' ? 'voice_agent_selection_unavailable' : expect.any(String) });
             else if (outcome === 'aborted-settlement-failed') expect(result).toMatchObject({ ok: true, localId,
-                disposition: 'ambiguous', message: expect.stringContaining('pending settlement failed:') });
-            else expect(result).toEqual(outcome === 'unacknowledged'
+                disposition: 'accepted_unsettled', message: expect.stringContaining('pending settlement failed:') });
+            else expect(result).toMatchObject(outcome === 'unacknowledged'
                 ? { ok: true, localId, disposition: 'ambiguous', message: 'send_failed' }
                 : { ok: true, localId, disposition: 'settled' });
             expect(httpEvents.filter(event => event.startsWith('settle:'))).toEqual(acceptsTranscript ? [`settle:${localId}`] : []);
@@ -699,6 +966,6 @@ describe('Voice composer through Sync HTTP custody', () => {
             expect(pendingRows()).toEqual(!acceptsTranscript ? [expect.objectContaining({ localId: 'native-real-turn',
                 pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: blockedReason })]
                 : outcome === 'aborted-settlement-failed' ? [expect.objectContaining({ localId: 'native-real-turn', pendingDeliveryStatus: 'external_handoff' })] : []);
-        } finally { release(); dispatch.mockRestore(); await voiceAgentSessions.stop(VOICE_AGENT_GLOBAL_SESSION_ID); }
+        } finally { release(); await voiceAgentSessions.stop(VOICE_AGENT_GLOBAL_SESSION_ID); }
     });
 });

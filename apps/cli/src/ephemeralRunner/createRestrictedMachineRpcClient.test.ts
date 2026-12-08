@@ -86,21 +86,21 @@ describe('restricted Runner Machine RPC client', () => {
       }),
       createTransport,
       probeReadiness: () => async () => ({ status: 'ready' as const }),
-      // The target-admission leaf is negotiated by the daemon-wide owner
-      // (`resolveMachineSessionInputAdmissionCapability`), never asserted locally.
-      fetchFeatures: async () => ({
-        status: 'ready' as const,
-        features: FeaturesResponseSchema.parse({
-          features: {},
-          capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: 3 } } },
-        }),
-      }),
     };
     const client = createRestrictedMachineRpcClient({
       principal,
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      // The target-admission leaf is negotiated by the daemon-wide owner
+      // (`resolveMachineSessionInputAdmissionCapability`), never asserted locally.
+      serverFeaturesSnapshot: {
+        status: 'ready' as const,
+        features: FeaturesResponseSchema.parse({
+          features: {},
+          capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: 3 } } },
+        }),
+      },
       transportEnvironment: { HOME: '/runner-home', TMPDIR: '/runner-home/tmp' },
       irohEndpoint: {
         endpointId: 'a'.repeat(64),
@@ -130,7 +130,7 @@ describe('restricted Runner Machine RPC client', () => {
         {
           machineId: 'machine-1',
           capabilities: {
-            sessionInputAdmission: { protocolVersions: [1, 2] },
+            sessionInputAdmission: { protocolVersions: [1, 2, 3] },
             sessionFollow: { contextV1: true },
             finiteTransferRpc: { protocolVersions: [1] },
             externalActionExecutionAuthorization: { protocolVersions: [1] },
@@ -150,7 +150,7 @@ describe('restricted Runner Machine RPC client', () => {
         capabilities: {
           finiteTransferRpc: { protocolVersions: [1] },
           externalActionExecutionAuthorization: { protocolVersions: [1] },
-          sessionInputAdmission: { protocolVersions: [1, 2] },
+          sessionInputAdmission: { protocolVersions: [1, 2, 3] },
           sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
           irohMachineEndpoint: {
             protocolVersions: [1], endpointId: 'a'.repeat(64),
@@ -167,7 +167,7 @@ describe('restricted Runner Machine RPC client', () => {
         capabilities: {
           finiteTransferRpc: { protocolVersions: [1] },
           externalActionExecutionAuthorization: { protocolVersions: [1] },
-          sessionInputAdmission: { protocolVersions: [1, 2] },
+          sessionInputAdmission: { protocolVersions: [1, 2, 3] },
           sessionFollow: { contextV1: true },
           irohMachineEndpoint: {
             protocolVersions: [1], endpointId: 'a'.repeat(64),
@@ -181,7 +181,8 @@ describe('restricted Runner Machine RPC client', () => {
     expect(() => createRestrictedMachineRpcClient({
       principal,
       homeServerIdentityId: 'home-1',
-      runtimeOrigin: 'https://home.example', runtimeToken: 'runner-token', transport: { encryptionMode: 'plain' },
+      runtimeOrigin: 'https://home.example', runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' }, transport: { encryptionMode: 'plain' },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       registerHandlers: (rpc) => rpc.registerHandler('competing.runner.engine', async () => ({})),
@@ -252,6 +253,7 @@ describe('restricted Runner Machine RPC client', () => {
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'ready', features },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       transport: { encryptionMode: 'plain' },
@@ -268,7 +270,6 @@ describe('restricted Runner Machine RPC client', () => {
         }),
         createTransport: () => ({ socket: socket as never, transport: {} as never }),
         probeReadiness: () => async () => ({ status: 'ready' as const }),
-        fetchFeatures: async () => ({ status: 'ready' as const, features }),
       },
     });
 
@@ -314,6 +315,7 @@ describe('restricted Runner Machine RPC client', () => {
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'error', reason: 'network' },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       transport: { encryptionMode: 'plain' },
@@ -348,7 +350,6 @@ describe('restricted Runner Machine RPC client', () => {
           transport: {} as never,
         }),
         probeReadiness: () => async () => ({ status: 'ready' as const }),
-        fetchFeatures: async () => { throw new Error('features unavailable'); },
       },
     });
 
@@ -393,6 +394,7 @@ describe('restricted Runner Machine RPC client', () => {
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       transport: { encryptionMode: 'plain' },
@@ -408,7 +410,6 @@ describe('restricted Runner Machine RPC client', () => {
         }),
         createTransport: () => ({ socket: socket as never, transport: {} as never }),
         probeReadiness: () => async () => ({ status: 'ready' as const }),
-        fetchFeatures: async () => ({ status: 'unsupported' as const, reason: 'endpoint_missing' as const }),
       },
     });
 
@@ -467,6 +468,7 @@ describe('restricted Runner Machine RPC client', () => {
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       transport: { encryptionMode: 'plain' },
@@ -485,7 +487,6 @@ describe('restricted Runner Machine RPC client', () => {
         },
         createTransport: () => ({ socket: sockets[nextSocket++] as never, transport: {} as never }),
         probeReadiness: () => async () => ({ status: 'ready' as const }),
-        fetchFeatures: async () => ({ status: 'unsupported' as const, reason: 'endpoint_missing' as const }),
       },
     });
 
@@ -550,6 +551,7 @@ describe('restricted Runner Machine RPC client', () => {
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       transport: { encryptionMode: 'plain' },
@@ -566,7 +568,6 @@ describe('restricted Runner Machine RPC client', () => {
         },
         createTransport: vi.fn() as never,
         probeReadiness: () => async () => ({ status: 'ready' as const }),
-        fetchFeatures: async () => ({ status: 'unsupported' as const, reason: 'endpoint_missing' as const }),
       },
     });
 
@@ -620,6 +621,7 @@ describe('restricted Runner Machine RPC client', () => {
       homeServerIdentityId: 'home-1',
       runtimeOrigin: 'https://home.example',
       runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
       installationProof,
       transport: { encryptionMode: 'plain' },
@@ -632,7 +634,6 @@ describe('restricted Runner Machine RPC client', () => {
         }),
         createTransport: vi.fn() as never,
         probeReadiness: () => async () => ({ status: 'ready' as const }),
-        fetchFeatures: async () => ({ status: 'unsupported' as const, reason: 'endpoint_missing' as const }),
       },
     });
     const controller = new AbortController();

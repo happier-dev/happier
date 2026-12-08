@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import type {
-    DaemonVoiceInferenceModelStatus,
-    FeaturesResponse,
-    MachineLiveStreamRelayDisabledReason,
-    ModelPackKind,
+    DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import type {
+    FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import type {
+    MachineLiveStreamRelayDisabledReason} from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
+import type {
+    ModelPackKind} from '@happier-dev/protocol/modelPacks/manifest';
+import type {
     PeerLoopbackEndpointCandidateV1,
-} from '@happier-dev/protocol';
-import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
+import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import { parseAuthCredentials } from '@/auth/storage/tokenStorage';
 
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
@@ -116,6 +120,13 @@ function modelStatus(
 }
 
 describe('resolveVoiceProviderLocalAvailability', () => {
+    it.each([true, false])('reads hosted Voice admission from the server feature envelope (%s)', (enabled) => {
+        const serverFeatures = createRootLayoutFeaturesResponse({
+            features: { voice: { enabled: true, happierVoice: { enabled } } },
+        });
+        expect(resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled: false })
+            .hostedVoiceEnabled).toBe(enabled);
+    });
     it('keeps unobserved speech packs unknown and preserves observed role readiness', () => {
         const stt = modelStatus('stt_sherpa');
         const catalog = { loading: false, errorCode: null, statuses: [] } as const;
@@ -163,6 +174,27 @@ describe('resolveVoiceProviderLocalAvailability', () => {
             });
         },
     );
+
+    it('projects an Account-disabled daemon feature as setup with the Settings repair action', () => {
+        expect(resolveVoiceDaemonHeavyAudioReadiness({
+            role: 'conversation_stt',
+            providerId: 'local_conversation',
+            executionMachineId: 'machine-online',
+            daemon: {
+                featureEnabled: false,
+                featureAvailability: 'policy_disabled',
+                route: 'unavailable',
+                modelState: 'unknown',
+                runtimeState: 'unknown',
+                pcmCapture: 'unknown',
+            },
+        })).toMatchObject({
+            status: 'needs_setup',
+            code: 'feature_policy_disabled',
+            reasonKey: 'voice.readiness.feature_policy_disabled',
+            recoveryAction: 'open_features',
+        });
+    });
 
     it.each(['direct', 'relay'] as const)(
         'keeps selected-machine heavy-audio route %s passively viable',

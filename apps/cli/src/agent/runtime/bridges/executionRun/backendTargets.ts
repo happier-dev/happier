@@ -1,13 +1,17 @@
-import { getBackendCatalogDefinition, legacyCustomAcpCompat } from '@happier-dev/agents';
-import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { getBackendCatalogDefinition, legacyCustomAcpCompat, resolveAgentRoutingId, type AgentRoutingIdentityEntry } from '@happier-dev/agents';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { AgentExecutionTargetV1Schema, buildConfiguredAcpAgentSelectionV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { supportsAgentNativeFunctionTools } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { BackendTargetKeyV2Schema, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV1, BackendTargetRefV2Input } from '@happier-dev/protocol';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveContributedAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 
 type ExecutionRunAgentCatalog = ReturnType<typeof readAgentCatalogSnapshot>;
+type ExecutionRunRoutingCatalog = Readonly<{ agentDefinitionsById: ReadonlyMap<string, AgentRoutingIdentityEntry> }>;
 
 function readRequestedAgentTarget(
   input: BackendTargetRefV1 | BackendTargetRefV2Input,
@@ -24,7 +28,7 @@ function readRequestedAgentTarget(
 
 function resolveExecutionRunCanonicalBackendTargetKey(
   input: BackendTargetRefV1 | BackendTargetRefV2Input,
-  catalog: ExecutionRunAgentCatalog,
+  catalog: ExecutionRunRoutingCatalog,
 ): string | null {
   const requestedAgentTarget = readRequestedAgentTarget(input);
 
@@ -55,7 +59,17 @@ function resolveExecutionRunCanonicalBackendTargetKey(
  */
 export function resolveExecutionRunRuntimeBackendTarget(
   backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input,
+  catalog?: ExecutionRunRoutingCatalog,
 ): BackendTargetRefV1 | null {
+  if (catalog) {
+    const key = resolveExecutionRunCanonicalBackendTargetKey(backendTarget, catalog);
+    const canonical = key ? readRequestedAgentTarget(key) : null;
+    if (canonical && !canonical.definitionId) {
+      const agentId = resolveAgentRoutingId(buildQualifiedPluginContributionKey(canonical.identity),
+        catalog.agentDefinitionsById.values());
+      if (agentId) return { kind: 'builtInAgent', agentId };
+    }
+  }
   const requestedAgentTarget = readRequestedAgentTarget(backendTarget);
   if (requestedAgentTarget) {
     try {
@@ -90,13 +104,37 @@ export function resolveExecutionRunRuntimeBackendId(
   return resolveExecutionRunPublicBackendId(backendTarget);
 }
 
+/** Selects a fresh Run's Action carrier from its admitted Agent declaration. */
+export function supportsExecutionRunNativeFunctionTools(
+  backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input,
+  catalog: Pick<ExecutionRunAgentCatalog, 'agentDefinitionsById'> = readAgentCatalogSnapshot(),
+): boolean {
+  const target = resolveExecutionRunRuntimeBackendTarget(backendTarget);
+  if (!target) return false;
+  const identity = readRequestedAgentTarget(backendTarget)?.identity
+    ?? (target.kind === 'configuredAcpBackend'
+      ? buildConfiguredAcpAgentSelectionV1(target.backendId).agentTarget.identity : null);
+  let contribution = identity ? undefined : catalog.agentDefinitionsById.get(
+    resolveExecutionRunRuntimeBackendId(backendTarget),
+  );
+  if (identity) {
+    for (const candidate of catalog.agentDefinitionsById.values()) {
+      if (candidate.identity?.pluginId === identity.pluginId && candidate.identity.localId === identity.localId) {
+        contribution = candidate;
+        break;
+      }
+    }
+  }
+  return supportsAgentNativeFunctionTools({ sessions: readAgentSessionCapabilities(contribution?.richDefinition?.definition) });
+}
+
+/** The routing spelling of the one runtime lowering above, including external Agents. */
 export function resolveExecutionRunPublicBackendId(
   backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input,
 ): string {
-  const canonicalBackendTarget = readBackendTargetRefV2(backendTarget);
-  return canonicalBackendTarget.sourceKind === 'configured'
-    ? canonicalBackendTarget.configuredBackendId ?? canonicalBackendTarget.backendId
-    : canonicalBackendTarget.backendId;
+  const runtimeTarget = resolveExecutionRunRuntimeBackendTarget(backendTarget);
+  if (!runtimeTarget) throw new Error('Invalid execution run backend target');
+  return runtimeTarget.kind === 'configuredAcpBackend' ? runtimeTarget.backendId : runtimeTarget.agentId;
 }
 
 export function matchesExecutionRunLegacyBackendId(

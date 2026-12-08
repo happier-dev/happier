@@ -1,4 +1,33 @@
+import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
+import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
+import { mayVoiceApproveBySpokenConsent, projectVoiceApprovalGuidance, resolveVoiceApprovalGuidance, type VoiceApprovalGuidance } from './voiceActionApprovalAuthority';
+import { supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createUiPluginCollectionSharingActionDeps } from './pluginCollectionSharingActionDeps';
+import { requireActionSuccess } from './actionResult';
+import { createPrivateLabelActionOpener, createPrivateLabelActionPreparer } from '@/sync/ops/privateLabels/privateLabelClient';
+import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
+import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
+import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
+import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
+import { LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { createUiActionAutomationPortV1 } from './actionAutomations';
+import { captureAppActionAutomationPresentation } from './actionAutomationSkipNotice';
+import { resolveApprovalReplayRoute } from './approvalReplayRoute';
+import { confirmOwnUiRefusal, executeMachineActionAtDaemon, isUiMachineOwnedAdmissionAction as isMachineOwnedAdmissionAction,
+  readUiAdmittedActionId as readAdmittedActionId } from './executeMachineActionAtDaemon';
+import { createUiPreparedSessionBirthV1 } from './preparedSessionBirth';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { recordReviewCommentReads } from '@/sync/domains/reviews/comments/reviewRunComments';
@@ -6,16 +35,23 @@ import type { ReviewCommentListResponseV1, ReviewCommentGetResponseV1 } from '@h
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SessionArchiveActionInputV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionArchiveOperationCurrent, resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
-import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isTransientConnectivityError, readServerUnreachableModuleLoadCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { SessionMessageReplyMutationResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { inspectSessionContinuationOnMachine } from '@/sync/ops/sessionContinuationInspection';
+import { executeSessionMessageReplyReview } from './sessionMessageReplyReview';
+import { readSessionContinuationOnMachine, readSessionContinuationsOnMachine } from '@/sync/ops/sessionContinuationInspectionRpc';
 import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { readRpcFailureCode } from './rpcFailureCode';
-import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { StoredContentPublicSharesListResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createThemeActionExecute } from './themeActionDeps';
+import { getThemeTryOnOwner, bindThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
+import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
+import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
+import { readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
+import { apiSocket } from '@/sync/api/session/apiSocket';
+import { replayLiveCliApproval } from './liveCliApprovalReplay';
 import { createWidgetInputActionDepsV1 } from './widgetInputActionDeps';
 import { createUiProjectWorkerActionV1 } from './projectWorkerAction';
 import { createUiRegistryActionExecuteV1, createUiRegistryHostV1 } from '@/registries/registryHostDeps';
@@ -25,21 +61,29 @@ import { isPluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/
 import { readFoundSkillBundle } from '@/sync/domains/transfers/runtime/transferRuntime/families/foundSkillTransfers';
 import { SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { createUiProjectContextAction } from './projectContextAction';
-import { createUiSessionStatusGet } from './sessionStatusAction';
+import { readUiSessionStatus } from './sessionStatusAction';
+import { createUiSessionHandoffRecoveryActionDeps } from './sessionHandoffRecoveryActionDeps';
 import { createUiPetChooseAction } from './petChooseAction';
+import { createUiPetActionExecute, createUiPetImportPrepare } from './petActionDeps';
 import { setClientEncryptionRequirement } from '@/sync/ops/settings/setClientEncryptionRequirement';
+import { createUiSessionWaitIdleActionDep } from './sessionWaitIdleActionDeps';
+import { createUiSessionCatalogActionDeps } from './sessionCatalogActionDeps';
+import { readSessionInputResultForAction } from '@/sync/api/session/sessionInputResultActions';
 import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTranscriptActions';
 import { readUiMemoryInheritedContext, readUiMemoryScopeContext } from './readUiMemoryInheritedContext';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { createWidgetRefreshActionDepsV1 } from './widgetRefreshActionDeps';
 import { createWidgetDefinitionActionDepsV1 } from './widgetDefinitionActionDeps';
 import { executeComposerIngressAction } from './composerIngressActionRuntime';
+import { composeSessionInputHandoff } from './sessionInputHandoffCompose';
 import { createWidgetCompanionActionDepsV1 } from './widgetCompanionActionDeps';
 import { readWidgetEntityMovementAdmission } from './widgetEntityMovement';
-import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetActionSurfacePortV1, flattenWidgetLayoutWidgetsV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { createWidgetAreaReadFailureV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetActionSurfacePortV1, flattenWidgetLayoutWidgetsV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
@@ -53,14 +97,15 @@ import type { SettingOperationResult } from '@/components/settings/catalog/setti
 import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { recoverHistoricalAutomationTemplates } from '@/sync/ops/account/recoverHistoricalAutomationTemplates';
 import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents/signIn/api';
-import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, requiresExactDaemonApprovalReplay, isMountedPluginBlockingApprovalEligibleForLiveClient, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
+import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { readOriginalAccountActionMachine } from '@/sync/api/externalActionAccountTransport';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation } from '@/sync/api/externalActionAccountTransport';
+import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { sessionGoalGet, sessionGoalSet, sessionGoalClear } from '@/sync/ops/sessionGoals';
 import {
@@ -68,61 +113,69 @@ import {
   sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit,
   type SessionUsageLimitRecoveryOperationResult,
 } from '@/sync/ops/sessionUsageLimitRecovery';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor, prepareVoiceNamedModelSpawn, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { projectSessionReferenceFailure, resolveServerIdForSession } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionSessionAddress } from '@happier-dev/protocol/actions/executor/types';
 import { SessionTargetPreviewV1Schema, type SessionTargetPreviewV1, type SessionTargetSelectorV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId } from '@/components/approvals/actionApprovalPresentation';
-import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
-import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD, type CurrentSessionPresentationActionResultV1 } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
-import { isSessionStateFieldActionId } from '@happier-dev/protocol/actions';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { ActionOperationActionIdV1Schema, ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
-import { PROJECT_SOURCE_ACTION_SPECS_V1 } from '@happier-dev/protocol/actions/specs/projectSources';
-import { PROJECT_ACTION_INPUT_SCHEMAS_V1, isProjectActionIdV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { SessionSpawnNewActionInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createUiSessionCapabilityActionDeps } from './sessionCapabilityActionDeps';
+import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
-import { setSessionConnectedServiceAuthBinding } from '@/sync/ops/connectedServices/sessionAuthSwitch';
-import { MachineWorkSummaryGetInputV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
-import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
-import { MachineResourcesActionIdSchema, MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
-import { MachineStorageActionIdSchema, MACHINE_STORAGE_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/storage';
-import { MachineGuardActionIdSchema, MACHINE_GUARD_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineGuard';
+import { readSessionConnectedServiceAuthOptions, setSessionConnectedServiceAuthBinding } from '@/sync/ops/connectedServices/sessionAuthSwitch';
+import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
+import { MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
+import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
+import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
+import { MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineIsolation';
+import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
+import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
+import { readSyncedMachineRoles, readSyncedMachineRolesList } from '@/sync/domains/machines/roles/machineRoles';
 import { resolveMachineGuardOperationTimeoutMs } from '@happier-dev/protocol/machines/guard/actionIdsV1';
-import { MachineProcessesActionIdSchema, MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineProcesses';
+import { resolveMachineAgentIsolationOperationTimeoutMs } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { machineResourcesPolicyGet } from '@/sync/ops/machineResourcesPolicy';
-import { listMachineVitalsSummariesV1, readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
+import { listMachineVitalsSummariesV1, readMachineVitalsMonitoringModeV1, readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { filterVisibleMachines, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
-import { ProjectContextUpdateInputV1Schema } from '@happier-dev/protocol/projects/projectContextV1';
 import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { createTerminalUtf8ProjectionDecoder, TERMINAL_OUTPUT_GAP_MARKER } from '@/sync/domains/terminal/stream/runtime';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { createPromptDocInLibrary, updatePromptBundleInLibrary, setPromptDocFavorite, listPromptLibrary, readPromptDocInLibrary, updatePromptDocInLibrary, readSkillInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { SkillReadResultV1Schema, type SkillReadInputV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { resolvePromptDocCreateActionInputV1 } from '@happier-dev/protocol/prompts/library/promptDocV2';
-import { MEMORY_DOCUMENT_ACTION_IDS_V1, MemoryActionInputSchemasV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
-import { getActionSpec, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { isPluginDevLoopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { resolveActionBackendTargetSelection } from '@happier-dev/protocol/actions/resolveActionBackendTargetSelection';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { createLaunchProfilePublisherV1 } from '@happier-dev/protocol/launchProfiles/publishLaunchProfile';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -134,32 +187,33 @@ import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1 } from '@h
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
-import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { isActionApprovalRequiredByAccountSettings, resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
+import { resolveExecutorActionsSettingsV1, resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { PluginWebhookActionHttpPathsV1, type PluginWebhookPresentUserActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { projectPluginFailureText } from '@happier-dev/protocol/plugins/failureProjection';
-import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
-import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import type { ArtifactPublicLinkIssuedV1, ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { searchDaemonMemory } from '@/sync/domains/memory/searchDaemonMemory';
 import type { MemoryWindowV1, MemoryWindowRequestV1 } from '@happier-dev/protocol/memory/memoryWindow';
 import { clearDaemonMemoryIndex } from '@/sync/domains/memory/clearDaemonMemoryIndex';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { fetchMachineRows } from '@/sync/engine/machines/syncMachines';
+import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { readCompleteActionSpecV1, supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
+import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/actionRequiredServerFeature';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1, type SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import type { SessionFollowActionInputV1, SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
-import { machineContributionRegistryProjectionDescribe, machinePluginUiTargetedContributionsRead } from '@/sync/ops/machineContributionRegistryProjection';
+import { machineContributionRegistryProjectionDescribe } from '@/sync/ops/machineContributionRegistryProjection';
 import { machineWorkspaceFileSearch } from '@/sync/ops/machineWorkspaceFileSearch';
 import { machineLanguageIntelligenceQuery, machineLanguageIntelligenceRestart } from '@/sync/ops/machineLanguageIntelligence';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
@@ -167,15 +221,18 @@ import { classifyWorkspaceFileRpcError } from '@/sync/ops/machineWorkspaceFileRp
 import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
+import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
+import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
+import type { ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { buildMachineAgentInventoryDescriptors } from '@/agents/machineAgents/machineAgentCatalog';
-import {
-  readAgentInstallJobRpc,
-} from '@/agents/machineAgents/installJobs/api';
+import { DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import {
   SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1,
   sessionBoardActionUsesLayoutV1,
   projectSessionBoardAdapterFailureV1,
   projectSessionBoardFeatureDecisionFailureV1,
+  type SessionBoardActionIdV1,
   type SessionBoardActionFailureV1,
   type SessionBoardOutcomeUnknownDetailsV1,
 } from '@happier-dev/protocol/sessions/board';
@@ -189,63 +246,86 @@ import {
   isInactiveModelIntentSessionActiveError,
   runModelIntentAtAuthoritativeDisposition,
 } from '@happier-dev/agents/session/state/metadataWriters';
-import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { completeUiProjectOpenResult } from './projectOpenResult';
+import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
+import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectSessionSpawnHome,
+  readOriginalAccountActionAuthentication, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { readDeploymentRolloutSemanticInput } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
+import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
+import { admitDeploymentHomeInputV1 } from '@happier-dev/protocol/actions/executor/deploymentHomeAdmission';
+import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { captureLazyActionAccountContext, captureApprovalSettlementAccount, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
-import { resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
-import { createUiArtifactAction } from './artifactActionDeps';
+import { createUiPendingEditAction } from './pendingEdit';
+import { createUiPendingSendNowAction } from './pendingSendNow';
+import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
+import { createUiArtifactAction, type ArtifactViewCapture } from './artifactActionDeps';
+import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
+import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
+import { createUiArtifactPublicLinkDelivery } from './artifactPublicLinkDelivery';
+import { createUiBotTemplateAction, readUiOwnedSessionForAction } from './botTemplateActionDeps';
 import { createUiProfileActionExecuteV1 } from './profileActionDeps';
 import { createUiMcpServerActionExecuteV1 } from './mcpServerActionDeps';
 import { createUiRemoteHostActionExecuteV1 } from '@/sync/ops/remoteHosts/remoteHostOperations';
 import { createUiHomeRuntimeActionExecute } from './homeRuntimeActionDeps';
-import { createUiAccountLifecycleAction } from './accountLifecycleActionDeps';
+import { createUiAccountErasureReviewReader, createUiAccountLifecycleAction } from './accountLifecycleActionDeps';
 import { createUiNpmRegistryProfileAction } from './npmRegistryProfileActionDeps';
 import { createPluginAccountAdministrationActionDeps } from './pluginAccountAdministrationActionDeps';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { createWidgetCatalogActionDepsV1 } from './widgetCatalogActionDeps';
 import { publishHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureMountedWorkspaceAction, invokeWorkspaceAction } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { captureMountedDesktopOverlayPresentation } from '@/components/appShell/workspace/desktopOverlayPresentationRuntime';
 import { invokeWorkflowAuthoringAction } from './workflowAuthoringAction';
 import { openSessionAuthoringDraft } from './sessionAuthoringOpenAction';
+import { setSessionSpaceMembership } from '../sessionOrganization/sessionSpaceMembership';
 import { invokeSessionListOrganizationAction } from '@/components/sessions/shell/drag/sessionListOrganizationAction';
-import { createSessionOrganizationMutationScopeForAccount, writeSessionOrganizationPin } from '@/sync/ops/sessionOrganization/sessionOrganizationMutationOwner';
+import { createSessionOrganizationMutationScopeForAccount, writeSessionOrganizationPin, writeSessionOrganizationAppearance, writeSessionOrganizationWorkspaceDisplay } from '@/sync/ops/sessionOrganization/sessionOrganizationMutationOwner';
 import { invokeSessionTerminalAction } from '@/components/sessions/terminal/sessionTerminalActions';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { scmReviewComparisonOfSource, scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { applyWorkspaceFileViewerPreferenceMutationV1 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
+import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isVoiceHistoryActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
-import { computeSessionConfigOptionControls } from '@/sync/domains/sessionControl/configOptionsControl';
-import { computeSessionModelConfigOptionControls } from '@/sync/domains/models/modelOptions';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { createSettingsDeclarationAction, isBuiltInLocalSettingMutation, resolveSettingsDeclarationOperationApprovalPolicy } from './settingsDeclarationAction';
+import { createSettingsDeclarationAction, isBuiltInLocalSettingMutation, readSettingsDeclarationOperation } from './settingsDeclarationAction';
+import { executeUiApprovalProfileChange, readApprovalProfileCatalog, readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
 import { createAtmosphereSettingServices } from './atmosphereSettingServices';
 import { createSettingsOwnerActionExecutor } from './settingsOwnerActionExecutor';
 import { getAutomationSettings, updateAutomationSettings } from '@/sync/api/automations/apiAutomations';
 import { createScmDiffSummarySettingsCatalogReader } from './scmDiffSummarySettingsCatalog';
 import { createAppShellAction } from './appShellAction';
+import { executeDesktopAppWindowClientAction } from './desktopAppWindowActionDispatch';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { createNotificationConfigurationAction } from './notificationConfigurationAction';
 import { createBugReportSubmitAction } from './bugReportSubmitAction';
 import { executeAppUpdateAction } from '@/updates/appUpdateActionRuntime';
 import { createUpdatesAction, readCurrentMachineUpdateItem } from '@/updates/updatesActionRuntime';
 import { startMachineAgentItemUpdate } from '@/updates/machineUpdateRuns';
-import { cancelMachineAgentInstallJob, startAgentInstallJob } from '@/agents/machineAgents/installJobs/installJobStore';
-import { executeExternalSessionBrowseAction } from './externalSessionBrowseAction';
+import { observeMachineAgentInstallJobCancellation, startAgentInstallJob } from '@/agents/machineAgents/installJobs/installJobStore';
+import { executeExternalSessionBrowseAction, type ExternalSessionBrowseActionOptions } from './externalSessionBrowseAction';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
 import { createUiUsageActionPorts } from './usageActionDeps';
 import { createUiPublicProfileActionPorts } from './publicProfileActionDeps';
@@ -258,27 +338,35 @@ import { resolveSettingsHost, settingsHosts } from '@/components/settings/catalo
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
 import { executeCommandPaletteAction } from '@/components/appShell/commandPalette/commandPaletteActionRuntime';
 import { executeFindAction } from '@/keyboard/findActionRuntime';
-import { executePromptPickerOpenAction } from '@/components/sessions/agentInput/commandMenu/promptPickerActionRuntime';
+import { executePromptPickerOpenAction, executePromptPickerAction } from '@/components/sessions/agentInput/commandMenu/promptPickerActionRuntime';
+import { executePromptHistoryAction } from '@/components/sessions/agentInput/commandMenu/promptHistoryActionRuntime';
+import { executeSessionMessagePinsAction } from './sessionMessagePinsAction';
 import { invokeNextPendingRequest } from '@/activity/source/pendingNavigationRuntime';
 import { executeApiTokenAction, type ApiTokenActionTransport } from './apiTokenActionTransport';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
-import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
-import { executeManagedMachineNativeAction } from '@/sync/api/machines/managedMachineOrigination';
+import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
+import { executeManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
+import { executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
+import { prepareUiManagedMachineWake } from './managedMachineWakePreparation';
+import { executeUiMachinePresetArchive, resolveUiMachinePresetArchiveExecutionTarget } from './machinePresetArchive';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
+import { readManagedMachineReadForSnapshot } from '@/sync/ops/machines/machinePresetCollectionClient';
+import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { createUiManagedMachineReferenceReader } from './managedMachineReferenceDeps';
+import { createUiManagedMachineReferenceReader, createUiMachineDeploymentReferenceReader } from './managedMachineReferenceDeps';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
-import { ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { createRunnerActivationClient, RunnerActivationClientError } from '@/sync/api/ephemeralRunner/runnerActivationClient';
-import type { RunnerActivationCreateRequestV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
+import { unwrapManagedMachineReadV1, isManagedPresetAcquireInputV1, ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createUiEphemeralRunnerAction } from './ephemeralRunnerAction';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
-import { writeUiSessionStateField, type UiSessionStateMetadataPreprocess } from '@/sync/state/engine';
+import { writeUiSessionStateField } from '@/sync/state/engine';
 import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { createUiExecutionRunActionDeps } from './executionRunActionDeps';
+import { createUiSessionDeleteAction } from './sessionDeleteAction';
 import { createMachineConnectionActionDeps } from './machineConnectionActionDeps';
 import {
     forkSession as forkSessionOp,
@@ -293,13 +381,17 @@ import {
     sessionSwitch,
     resumeSession,
 } from '@/sync/ops/sessions';
+import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
+import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
+import { resolveConfiguredAcpBackendId } from '@/agents/runtime/resumeCapabilities';
 import { buildResumeCapabilityOptionsFromUiState, buildResumeSessionExtrasFromUiState } from '@/agents/registry/registryUiBehavior';
 import { getPermissionModeOverrideForSpawn } from '@/sync/domains/permissions/permissionModeOverride';
 import { applyPermissionModeSelectionEffect } from '@/sync/domains/permissions/permissionModeApply';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { loadSessionPermissionModes, loadSessionPermissionModeUpdatedAts, saveSessionPermissionModes,
   saveSessionPermissionModeUpdatedAts } from '@/sync/domains/state/sessionPersistence';
+import { captureSessionDraftCurrentness, clearSessionDraftCurrentnessLocal, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { nowServerMs } from '@/sync/runtime/time';
 import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -307,26 +399,27 @@ import { ensureAgentInstallablesBackground } from '@/capabilities/ensureAgentIns
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readAgentScopedPluginSettingsSnapshot } from '@/agents/registry/agentScopedPluginSettings';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { getSessionRunnerRuntimeStatus, restartSessionRunnerOnCurrentRuntime } from '@/sync/ops/sessionRunnerRestart';
+import { getSessionRunnerRuntimeStatusSnapshotResult, restartSessionRunnerForProviderBindingChange, restartSessionRunnerOnCurrentRuntime } from '@/sync/ops/sessionRunnerRestart';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import {
   preflightWorkspaceDestinationReplacement,
   startSessionHandoff as startSessionHandoffOp,
 } from '@/sync/ops/sessionHandoffs';
-import { createWorkspaceSyncRelationshipOnController } from '@/sync/ops/workspaceSyncRelationshipCreateRpc';
+import { createWorkspaceSyncRelationshipOnController, observeWorkspaceSyncRelationshipCreationOnController } from '@/sync/ops/workspaceSyncRelationshipCreateRpc';
+import { forwardHandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { listWorkspaceSyncRelationshipsOnController } from '@/sync/ops/workspaceSyncRelationshipsListRpc';
+import { createUiWorkspaceSyncReadActionDeps } from './workspaceSyncReadActionDeps';
 import {
   disableWorkspaceSyncRelationship,
   enableWorkspaceSyncRelationship,
   flushWorkspaceSyncRelationship,
   terminatePersistedWorkspaceSyncRelationship,
 } from '@/sync/ops/workspaceSync';
-import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
-import {
-  sendSessionMessageWithServerScope,
-  projectServerScopedSessionSendMessageResult,
-} from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { createSessionCheckpointActionDeps } from '@happier-dev/session-core/state';
+import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
+import { createExecutionRunHostApprovalReplay } from './executionRunHostApproval';
+import { createApprovalArtifactAccess } from './approvalReading';
+import { importBrowserProfileLoginsInContext } from './browserProfileLoginsImport';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createUiSessionSpawnNewDirectoryApprovalPreflight, dispatchSessionSpawnNewWithManagerPreparation } from './sessionSpawnNewAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -341,9 +434,7 @@ import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { teleportVoiceAgentToSessionRoot } from '@/voice/agent/teleportVoiceAgentToSessionRoot';
 import { storage } from '@/sync/domains/state/storage';
-import { resolveHappierReplayConfig } from '@/sync/domains/session/resume/happierReplayPrompt';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
-import { resolveSessionForkStrategyAvailability } from '@/sync/domains/sessionFork/forkUiSupport';
 import { resolveSessionForkReplayOptions } from '@/sync/domains/sessionFork/resolveSessionForkReplayOptions';
 import { resetVoiceAgentPersistenceState } from '@/voice/persistence/resetVoiceAgentPersistenceState';
 import {
@@ -359,6 +450,7 @@ import { acquireAdmittedSessionReferenceCorpusOptions } from '@/voice/tools/acti
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setPrimaryActionSessionId, setTrackedSessionIds } from '@/voice/tools/actionImpl/sessionTargets';
 import { listSessionsForVoiceTool } from '@/voice/tools/actionImpl/sessionList';
+import { createUiSessionRead } from './sessionReadAction';
 import { getSessionActivityForVoiceTool } from '@/voice/tools/actionImpl/sessionActivity';
 import {
   getSessionRecentMessagesForVoiceTool,
@@ -366,12 +458,28 @@ import {
 } from '@/voice/tools/actionImpl/sessionRecentMessages';
 import { listRecentPathsForVoiceTool } from '@/voice/tools/actionImpl/pathsListRecent';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
+import { projectUsageOptionFacts } from '@happier-dev/protocol/usage/usageFilterOptions';
 import { listProjectsForActions } from './listProjects';
 import { createUiProjectPagesList } from './projectPagesAction';
-import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { createProjectSourceActionDeps, type ListedProjectSourceRequirements } from '@/sync/api/projects/projectSourceActions';
+import { createUiProjectSourceRecipientDelivery } from '@/sync/api/deployments/deploymentContentRecipients';
+import { createUiProjectSessionDefaultsActionDeps, createUiManagedSessionDefaultsContextLoader } from '@/sync/api/projects/projectSessionDefaultsActions';
+import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
+import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
+import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
+import { resolveSpawnConnectedServicesSelectionInContext, listSpawnConnectedServicesInContext } from './agentInventoryActionDeps';
+import { createProjectSourceTeamMoveDeps } from '@/sync/api/projects/projectSourceTeamMove';
+import { createUiDeploymentActionDeps, createUiDeploymentWorkspaceMachineReader, isDeploymentActionFailure, recoverUiDeploymentActionResult, resolveKnownDeploymentDataSizeMachineId } from '@/sync/api/deployments/deploymentActions';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1, isDeploymentMembershipActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentActionInputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentMoveToRepositoryInputV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { canUsePrivateProjectAccountAction, createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
+import { setProjectSetupV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import {
   listPromptInvocationsForActions,
   resolvePromptInvocationForActions,
@@ -388,9 +496,13 @@ import {
 import { probeAgentModelsForActions, type AgentInventoryProbeTarget } from './agentInventoryProbe';
 import { listMachinesForVoiceTool } from '@/voice/tools/actionImpl/machinesList';
 import { listServersForVoiceTool } from '@/voice/tools/actionImpl/serversList';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { listReviewEnginesForVoiceTool } from '@/voice/tools/actionImpl/reviewEnginesList';
 import { listAgentBackendsForVoiceTool, listAgentModelsForVoiceTool } from '@/voice/tools/actionImpl/agentCatalogList';
 import { createReviewCommentsHttpActionExecutor } from '@/sync/domains/reviews/comments/api';
+import { createReviewHumanHttpActionExecutor } from '@/sync/domains/reviews/humanApi';
+import { isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
 import { createPluginPermissionGrantHttpActionExecutor } from '@/sync/domains/plugins/permissions/api';
 import { createPluginWebhookEndpointHttpActionExecutor } from '@/sync/api/plugins/webhooks/endpointActions';
 import { sessionFollowAction } from '@/sync/api/session/sessionFollowApi';
@@ -402,6 +514,7 @@ import { executeSessionAttentionSetAction, setSessionAttentionStanding } from '@
 import { createSessionManagerAction } from '@/sync/api/session/sessionManagerAction';
 import { createSessionBoardActionAdapter, prepareSessionBoardItemForUi } from '@/sync/api/session/sessionBoardActions';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { readNewWorkFeatureAdmission } from './newWorkFeatureAdmission';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { sync } from '@/sync/sync';
 import { executeListReorderAction } from './listReorderAction';
@@ -410,8 +523,8 @@ import { executeInternalTaskHostAction } from './internalTaskAction';
 import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import { createUiPersonalSavedSecretActionExecute } from '@/sync/ops/settings/personalSavedSecretActionHost';
 import { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } from '@/sync/ops/sessionOrganization/sessionOrganizationAction';
-import { resolveSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
-import { writeApprovalRequestArtifact } from './approvalArtifactWriter';
+import { createUiTeamCredentialUsageExportAction } from '@/sync/ops/teams/teamCredentialUsageExportAction';
+import { createApprovalArtifact, writeApprovalRequestArtifact } from './approvalArtifactWriter';
 import { publishAcpSessionModeOverrideToMetadata } from '@/sync/state/acpSessionModeOverridePublish';
 import { createUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { admitSessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -420,9 +533,16 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registr
 import { canRollbackConversation } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
-import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
-import { createUiWorkflowAction } from './workflowActionDeps';
+import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
+import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks } from './workflowActionDeps';
+import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { getAutomationDefinition } from '@/sync/api/automations/apiAutomations';
+import {
+  WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema,
+} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { createUiOccurrenceAction } from './occurrenceAction';
 import { createUiNotificationActionDeps } from './notificationActionDeps';
+import { createPlanActionDeps } from './planActionDeps';
 import {
   resolveSessionActionDefaultBackend,
   resolveSessionActionDefaultTarget,
@@ -440,13 +560,17 @@ import {
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { createUiActionExecutionOriginContextPreparer } from './prepareActionExecutionOriginContext';
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
 import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginActionDeps';
 import { createUiPluginSettingsAdministrationAction } from './pluginSettingsAdministrationAction';
 import { invokeScopeAction } from './scopeActionFamily';
 import { invokeDiagnosticAction } from '@/components/settings/diagnosis/diagnosticsActionRuntime';
 import { signOutEverywhere } from '@/sync/api/account/signOutEverywhere';
+import { listAccountSignIns, revokeAccountSignIn, revokeLegacyAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { invalidateLocalServiceLauncherStores } from '@/sync/domains/local/services/launch/sharedStore';
 import {
     createCurrentAccountApiToken,
     listCurrentAccountApiTokens,
@@ -458,7 +582,6 @@ import {
   enrollAccountPassword,
   fetchAccountSecurity,
   requestAccountSignInEmailChange,
-  setAccountTerminalPresentUserPolicy,
   submitAccountPasswordChange,
   submitAccountPasswordRemove,
 } from '@/sync/api/auth/accountSecurity';
@@ -471,12 +594,13 @@ import {
  * retirement stays a definite refusal.
  */
 export function projectRetiredSessionBoardActionFailure(input: Readonly<{
+  actionId: SessionBoardActionIdV1;
   mutationDispatched: boolean;
   retirementStatus: string;
   recoveryDetails: SessionBoardOutcomeUnknownDetailsV1 | null;
 }>): SessionBoardActionFailureV1 {
   if (!input.mutationDispatched || !input.recoveryDetails) {
-    return projectSessionBoardAdapterFailureV1({ code: input.retirementStatus }, 'forbidden');
+    return projectSessionBoardAdapterFailureV1({ code: input.retirementStatus }, 'forbidden', input.actionId);
   }
   return {
     ok: false,
@@ -493,12 +617,7 @@ function projectSessionModelTransitionFailure(transition: Extract<SessionModelTr
     ok: false as const,
     errorCode: transition.status,
     error: transition.status,
-    details: {
-      status: transition.status,
-      activeSelection: transition.activeSelection,
-      requestedSelection: transition.requestedSelection,
-      ...(transition.reason ? { reason: transition.reason } : {}),
-    },
+    details: transition,
   };
 }
 
@@ -512,11 +631,7 @@ function projectSessionInteractionRpcFailure(error: unknown) {
   return { ok: false, errorCode, errorMessage: error instanceof Error ? error.message : errorCode };
 }
 
-export type ApprovalReplayRoute = Readonly<{
-  serverId: string;
-  serverIdentityId: string;
-  originServerId: string;
-}>;
+export { resolveApprovalReplayRoute, type ApprovalReplayRoute } from './approvalReplayRoute';
 
 export function isApprovalExecutionOriginCurrentForAccountContext(input: Readonly<{
   origin: Readonly<{
@@ -538,33 +653,6 @@ export function isApprovalExecutionOriginCurrentForAccountContext(input: Readonl
       && areServerProfileIdentifiersEquivalent(resolution.profile.id, input.accountServerId) || stale('home_changed');
   }
   return areServerProfileIdentifiersEquivalent(input.origin.serverId, input.accountServerId) || stale('home_changed');
-}
-
-/**
- * Re-exported from the Protocol owner of `ApprovalExecutionOriginV1`: the list
- * of origin facts this client cannot verify belongs beside the schema that
- * introduces them, not in a hand-maintained consumer-side enumeration.
- */
-export { requiresExactDaemonApprovalReplay };
-
-export function resolveApprovalReplayRoute(approval: Readonly<{
-  v: number;
-  executionOriginV1?: Readonly<{ serverId: string; serverIdentityId?: string }>;
-}> | null): ApprovalReplayRoute | null {
-  if (!approval?.executionOriginV1) return null;
-  const originServerId = approval.executionOriginV1.serverId.trim();
-  const serverIdentityId = approval.executionOriginV1.serverIdentityId?.trim() ?? '';
-  if (!originServerId || !serverIdentityId) return null;
-  const resolution = resolveServerProfileForPortableIdentity(serverIdentityId);
-  if (
-    resolution.kind !== 'resolved'
-    || resolution.profile.serverIdentityId?.trim() !== serverIdentityId
-  ) return null;
-  return {
-    serverId: resolution.profile.id,
-    serverIdentityId,
-    originServerId,
-  };
 }
 
 export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
@@ -602,14 +690,15 @@ export async function replayApprovalRequestAtExactDaemon(input: Readonly<{
 }
 
 /**
- * Routes consumption of an already-approved built-in Action Artifact to its
- * exact daemon. No decision or authority crosses this private transport.
+ * Routes an already decided built-in Approval Artifact to its exact daemon.
+ * No decision or authority crosses this private transport.
  */
 export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly<{
   artifactId: string;
   executionTarget: Readonly<{
     /** Current-device profile id used only to route the RPC transport. */
     serverId: string;
+    accountId?: string;
     machineId: string;
     /** Stable Home identity retained by the replay route; not part of this payload. */
     serverIdentityId?: string;
@@ -620,6 +709,7 @@ export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly
 }>): Promise<ActionExecuteResult> {
   return readMachineActionRpcResult(await machineRpcWithServerScope<ActionExecuteResult, Readonly<{ artifactId: string }>>({
     serverId: input.executionTarget.serverId,
+    ...(input.executionTarget.accountId ? { accountId: input.executionTarget.accountId } : {}),
     machineId: input.executionTarget.machineId,
     method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED,
     operationTimeoutMs: null,
@@ -632,6 +722,8 @@ async function settleAccountSecurityAction<T>(operation: () => Promise<T>) {
   try {
     return await operation();
   } catch (error) {
+    const failure = parseActionExecuteFailure(error);
+    if (failure) return failure;
     if (error instanceof HappyError && error.code) {
       return { ok: false as const, errorCode: error.code, error: error.message };
     }
@@ -646,7 +738,8 @@ async function settleAccountSecurityAction<T>(operation: () => Promise<T>) {
 }
 
 export type UiSessionTargetPreview = SessionTargetPreviewV1;
-type UiProtocolActionExecutor = Pick<ReturnType<typeof createActionExecutor>, 'prepare' | 'execute' | 'replayApprovedApprovalRequest'> & Readonly<{
+type UiProtocolActionExecutor = Pick<ReturnType<typeof createActionExecutor>, 'prepare' | 'execute' | 'replayApprovedApprovalRequest' | 'executeAdmittedClientAction'> & Readonly<{
+  executeConfirmed: ReturnType<typeof createActionExecutor>['execute'];
   /** Read-only selector preparation; creates neither an effect nor an approval. */
   previewSessionTargets: (target: SessionTargetSelectorV1, context?: ActionExecutorContext) => Promise<UiSessionTargetPreview>;
 }>;
@@ -679,19 +772,47 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   for (const operation of invocation?.owned ?? []) storage.getState().finishSessionArchive(operation);
 }
 
+type VoiceActionExecutorBinding = Readonly<{
+  /** Working Session from the Voice host, captured or resolved at admission; null means Home Voice. */
+  sessionAddress: SessionAddress | null | (() => Promise<SessionAddress | null>);
+  /** Host-owned Voice Run admission; never read from Action input or remote context. */
+  readInvocation?: () => import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 | undefined;
+}>;
+
+/** Ports share the invocation's captured Account and open on first use. */
+function deferActionPort<T>(create: () => T): () => T {
+  let port: T | undefined;
+  return () => port ??= create();
+}
+
   function buildDefaultActionExecutor(opts?: Readonly<{
+  admittedVoiceBinding?: VoiceActionExecutorBinding;
+  /** Mounted draft destination; Action policy and draft settlement remain canonical. */
+  sessionAuthoringPresentation?: import('@/components/sessions/new/newSessionSeedNavigation').SessionAuthoringPresentation;
+  /** A mounted draft invokes its children through the ordinary captured Account executor. */
+  useCapturedWorkflowDraftChildren?: true;
   /** One captured Voice editor intent; never serialized into Action input or approval. */
   voiceSettingsEdit?: import('@/components/settings/catalog/settingDeclarations').SettingsMutationServices['voiceSettingsEdit'];
   /** Mounted History delivery; the consumer retains Account binding and delete-wins ownership. */
   voiceHistory?: import('@/voice/history/voiceHistoryActions').VoiceHistoryActionPorts;
+  /** Originating message presentation, private to this speech invocation. */
+  voiceSpeechSource?: import('@/voice/backends/tts/localVoiceTtsProviderControllers').VoiceReadAloudSource;
   /** Mounted model-pack progress presentation; Action policy owns admission. */
   voiceModelPackPresentation?: import('@/components/settings/catalog/settingDeclarations').SettingsMutationServices['voiceModelPackPresentation'];
   /** Captured profile candidate; Settings admission remains in the shared executor. */
   publicProfileAtmosphereDraft?: import('@/components/settings/catalog/settingDeclarations').SettingsMutationServices['publicProfileAtmosphereDraft'];
+  /** One mounted Project intent; the Settings owner applies it to the fresh row after admission. */
+  projectAtmosphereEdit?: import('@/components/settings/catalog/settingDeclarations').SettingsMutationServices['projectAtmosphereEdit'];
   /** Fresh invocation's exact Session admission objects; never serialized or shared by cached executors. */
   archiveInvocation?: SessionArchiveInvocation;
+  managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
+  /** Admitted for one preset Save and consumed by its host-only Action preparation. */
+  admittedPresetAuthorCensus?: Parameters<typeof prepareUiManagedProvisionerAdmission>[2];
   /** Private presentation leaf for this invocation; never enters Action custody. */
   openRoute?: (route: string) => void | Promise<void>;
+  /** Mounted template editor presentation; Action admission remains executor-owned. */
+  openBotTemplate?: (input: import('@happier-dev/protocol/bots/templates/botTemplateActionsV1').BotTemplateOpenInputV1) => void | Promise<void>;
+  /** Parsed link release retained by this mounted recipient invocation. */
   /** Mounted output host presentation; admission and operation lookup remain Action-owned. */
   actionOperationOpenOutput?: (address: Readonly<{ serverId: string; machineId: string; operationId: string; operation: ActionOperationSnapshotV1 }>) => void | Promise<void>;
   /** Surface-local custody notification, fired only by the admitted Provider RPC transport. */
@@ -704,45 +825,63 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   apiTokenAction?: ApiTokenActionTransport;
   /** Private Machine reverse-RPC continuation: admission/approval happened in the daemon. */
   admittedClientActionId?: ActionId;
+  /** Runs a client-local effect after the accepted result has been sent. */
+  afterClientActionResponse?: (effect: () => Promise<void>) => void;
+  /** The daemon still awaiting that continuation; its Session caller's Workflow children return there. */
+  admittedClientActionParent?: AdmittedClientActionParent;
   resolveServerIdForSessionId?: (sessionId: string) => string | null;
   resolveServerNameForSessionId?: (sessionId: string) => string | null;
   openSession?: (sessionId: string, options?: OpenSessionOptions) => void | Promise<void>;
   runtimeActions?: CreateDefaultRuntimeActionExecutorInput;
+  /** Source rows from one mounted catalog read, used only by the setup requirements Action. */
+  listedProjectSourceRequirements?: ListedProjectSourceRequirements;
   /** Native/process task transport for local client Actions; admission stays with this executor. */
   homeRuntimeRunner?: SystemTaskRunner;
   /** Mounted presentation only; the existing blocking executor retains input and decision custody. */
-  onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; signal?: AbortSignal }>) => void;
+  onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
+    signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
   hostActionApprovalLifetime?: Readonly<{ actionId: ActionId; signal: AbortSignal; surface: 'ui' }>;
+  /** Exact mounted view command target; policy and raw terminal remain canonical. */
+  scopeActionOwner?: import('./scopeActionFamily').MountedScopeActionOwner;
+  /** Original mounted Pending editor; retained with this executor, never serialized for approval replay. */
+  pendingMessageEditIsCurrent?: () => boolean;
+  /** Exact local follow intent retained by this factory across blocking approval. */
+  isExternalSessionFollowIntentCurrent?: () => boolean;
+  /** Private Start receipt for the mounted Continue flow. Shared Action output stays recipient-safe. */
+  captureExternalSessionMaterializeProgress?: ExternalSessionBrowseActionOptions['captureMaterializeProgress'];
+  /** Private source and Account lifetime captured by the mounted takeover chooser. */
+  externalSessionTakeoverIntent?: ExternalSessionBrowseActionOptions['takeoverIntent'];
   listContributedActionDefinitions?: NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>;
   readContributedActionSchemas?: NonNullable<ActionExecutorDeps['readContributedActionSchemas']>;
   /** Optional surface-local policy composed with the canonical Action settings policy. */
   isActionEnabled?: NonNullable<ActionExecutorDeps['isActionEnabled']>;
+  readSessionMemoryEnabled?: ActionExecutorDeps['readSessionMemoryEnabled'];
+  /** Attempt-local UI port; policy admission remains in the canonical executor. */
+  uiCurrentContextAction?: ActionExecutorDeps['uiCurrentContextAction'];
   /** Mounted device-setting lifetime guard, evaluated at the admitted persistence boundary. */
   beforeLocalSettingCommit?: () => void;
   /** Optional delivery leaf used by a surface that needs specialized ingress semantics. */
-  sessionSendMessage?: NonNullable<ActionExecutorDeps['sessionSendMessage']>;
+  sessionSendMessage?: (args: Parameters<SessionMessageDelivery>[0], delivery?: SessionMessageDelivery) => ReturnType<SessionMessageDelivery>;
+  /** Session authoring borrows the Account settings already captured for Action admission. */
+  sessionMessageAuthoringInput?: (settings?: Awaited<ReturnType<typeof readActionAdmissionSettings>>) => unknown;
+  /** Captured host constraint on the resolved recipient, evaluated once before delivery. */
+  admitSessionMessageTarget?: (target: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
+    'sessionId' | 'serverId'>) => ActionExecuteFailure | null;
+  /** Host-only Retry after a capture was staged and Send settled unsuccessfully. */
+  screenCaptureSendDraftOnly?: boolean;
+  /** Native-verified Capture window press; ordinary UI and automation never supply it. */
+  screenCaptureWindowPress?: boolean;
+  /** Final discard effect supplied by main; the Capture UI already resolved its shared Undo hold. */
+  screenCaptureDiscard?: import('./screenCaptureActions').ScreenCaptureNativePort['discard'];
   /** Exact captured host Composer; never Action input, plugin metadata, or serialized authority. */
-  sessionMessageComposerSubmission?: Readonly<{
-    sourceComposerRef: import('@happier-dev/protocol/plugins/ui/composerRef').ComposerRefV1;
-    isCurrent: () => boolean;
-    legacyAttachments?: Readonly<{
-      drafts: readonly import('@/components/sessions/attachments/attachmentDraftModel').AttachmentDraft[];
-      config: import('@/sync/domains/transfers/ops/uploadSessionAttachment').AttachmentsUploadConfig;
-      originalMessage: string;
-      onUploadedDraftCheckpoint: (checkpoint: import('@/components/sessions/attachments/uploadAttachmentDraftsToSession').AttachmentTargetUploadedDraftCheckpoint) => Promise<void> | void;
-      onUploadedDraftCheckpointStale: (attempt: Readonly<Pick<import('@/components/sessions/attachments/uploadAttachmentDraftsToSession').AttachmentTargetUploadedDraftCheckpoint,
-        'target' | 'executionTarget' | 'messageLocalId'>> & Readonly<{
-          handles: readonly import('@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1').SessionAttachmentHandleV1[];
-        }>) => void;
-    }>;
-  }>;
+  sessionMessageComposerSubmission?: SessionMessageComposerSubmission;
   /** Captured local file sources for this invocation; approval stores descriptors only. */
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[];
+  /** The mounted Discussion's key envelope, carried only through the immediate UI Action. */
+  discussionMutationKeyContext?: import('@/sync/api/discussions/discussionActions').DiscussionMutationKeyContext;
   /** Selected-Machine hook delivery; Action admission and approval stay in this executor. */
   pluginSessionHookManagementAction?: NonNullable<ActionExecutorDeps['pluginSessionHookManagementAction']>;
-  /** Trusted per-invocation precondition, evaluated on the metadata CAS candidate. */
-  sessionStateMetadataPreprocess?: UiSessionStateMetadataPreprocess;
   /** Mounted host resolver carrying an explicitly complete selected-Home corpus. */
   resolveSessionReference?: NonNullable<ActionExecutorDeps['resolveSessionReference']>;
   /** Current external Agent declaration supplied by a rendered lifecycle control. */
@@ -769,10 +908,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   filesystemActionDelivery?: import('./filesystemActionDeps').UiFilesystemActionDelivery;
   /** Mounted target and credential delivery remain private to the native host. */
   npmRegistryProfileDelivery?: import('./npmRegistryProfileActionDeps').UiNpmRegistryProfileDelivery;
+  /** Mounted QR lifecycle remains private while issuance uses ordinary Action admission. */
+  homePairingDelivery?: import('./machineConnectionActionDeps').UiHomePairingDelivery;
+  /** Home connection prompts and remediation stay with the mounted view. */
+  homeAddressDelivery?: import('./machineConnectionActionDeps').UiHomeAddressDelivery;
+  personalHomeSshDraftSecrets?: import('@/components/personalHome/bootstrap/personalHomeCreateAction').PersonalHomeSshDraftSecrets;
   /** Original mounted Account administration intent retained by the incumbent approval waiter. */
   pluginAccountAdministrationIsCurrent?: () => boolean;
   /** Trusted raw projection already owned by the mounted administration surface. */
-  pluginAccountAdministrationProjection?: () => import('@happier-dev/protocol').PluginProjectionV2 | null;
+  pluginAccountAdministrationProjection?: () => import('@happier-dev/protocol/daemon/contributionRegistryProjection').PluginProjectionV2 | null;
   /** Exact mounted byte source; the captured library Account remains the write authority. */
   foundSkillSource?: Readonly<{
     target: import('@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1').MachineAdministrationTargetV1;
@@ -783,14 +927,32 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   machineVitalsAction?: NonNullable<ActionExecutorDeps['machineVitalsAction']>;
   machineStorageAction?: NonNullable<ActionExecutorDeps['machineStorageAction']>;
   machineGuardAction?: NonNullable<ActionExecutorDeps['machineGuardAction']>;
+  machineScheduledAction?: NonNullable<ActionExecutorDeps['machineScheduledAction']>;
   machineProcessesAction?: NonNullable<ActionExecutorDeps['machineProcessesAction']>;
+  machineServiceAction?: NonNullable<ActionExecutorDeps['machineServiceAction']>;
+  machineServiceControl?: NonNullable<ActionExecutorDeps['machineServiceControl']>;
+  machineServiceLogsRead?: NonNullable<ActionExecutorDeps['machineServiceLogsRead']>;
   machineResourcesPolicyAction?: NonNullable<ActionExecutorDeps['machineResourcesPolicyAction']>;
-  usageSourceDismiss?: Parameters<typeof createUiUsageSourceActionPort>[1];
+  machineRolesAction?: NonNullable<ActionExecutorDeps['machineRolesAction']>;
+  machineIsolationAction?: NonNullable<ActionExecutorDeps['machineIsolationAction']>;
+  machineAdminAccessAction?: NonNullable<ActionExecutorDeps['machineAdminAccessAction']>;
+  machineAgentIsolationAction?: NonNullable<ActionExecutorDeps['machineAgentIsolationAction']>;
+  machineReboot?: NonNullable<ActionExecutorDeps['machineReboot']>;
   /** A mounted recap preview may provide the same client rasterization boundary. */
   usageRecapRender?: Parameters<typeof createUiUsageActionPorts>[1];
+  /** Existing Resource acquisition; the Action still owns input, policy and approval. */
+  usageQueryRead?: import('@happier-dev/protocol/actions/executor/usageActions').UsageActionPorts['query'];
+  /** Local export document receiver bound to the mounted invocation. */
+  usageExportDocument?: import('@happier-dev/protocol/actions/executor/usageActions').UsageActionPorts['receiveExportDocument'];
+  connectedServiceQuotaReadOptions?: Parameters<typeof createUiConnectedServiceAction>[1];
   projectWorkerAction?: NonNullable<ActionExecutorDeps['projectWorkerAction']>;
   /** Local keyholding-host delivery; never enters Action input, approval or result. */
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+  consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
+  onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
+  artifactView?: ArtifactViewCapture;
+  hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
+  openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;
   /** Optional Session human-discussion family port bound by a mounted surface. */
   discussionAction?: NonNullable<ActionExecutorDeps['discussionAction']>;
   /** Exact mounted canvas for local pane interactions; external callers use the focused publication. */
@@ -799,7 +961,12 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
    * Without it, the shared executor rejects Home and Teams actions as unsupported.
    */
   homeDomainAction?: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+  /** Whether an observer still demands the addressed Home Action read. */
+  homeDomainReadCurrentness?: () => boolean;
+  /** Reports an actual Home domain read response to this invocation's schema consumer. */
+  onHomeDomainReadResponse?: (actionId: ActionId) => void;
   teamMembershipHistoryAction?: NonNullable<ActionExecutorDeps['teamMembershipHistoryAction']>;
+  savedSecretRevealAction?: NonNullable<ActionExecutorDeps['savedSecretRevealAction']>;
   /** Subordinate target-bound transport for a confirmed workspace conflict Action. */
   workspaceSyncConflictResolve?: NonNullable<ActionExecutorDeps['workspaceSyncConflictResolve']>;
   workflowAction?: NonNullable<ActionExecutorDeps['workflowAction']>;
@@ -809,7 +976,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   resolveWidgetAreaPresets?: Parameters<typeof createWidgetAreaActionDepsV1>[1];
   widgetAreaIsCurrent?: () => boolean;
   }>, accountContext?: LazyActionAccountContext & { settings: Awaited<ReturnType<LazyActionAccountContext['readSettings']>> }, followReadInputs?: SessionFollowReadInputs): UiProtocolActionExecutor & Readonly<{
-    executeNativeManagedAction(actionId: ManagedMachineActionIdV1, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
+    executeNativeManagedAction(actionId: ManagedMachineActionIdV1, input: unknown, context?: ActionExecutorContext, confirmInFlow?: boolean,
+      retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'>, observeApproval?: boolean): Promise<ActionExecuteResult>;
     readWidgetMovementAdmission(ref: WidgetInstanceRefV1, surface: WidgetSurfaceRefV1, context: ActionExecutorContext): ReturnType<typeof readWidgetEntityMovementAdmission>;
     readWidgetInputDescriptor(request: Parameters<NonNullable<ReturnType<typeof createWidgetInputActionDepsV1>['readWidgetInputDescriptor']>>[0]): ReturnType<NonNullable<ReturnType<typeof createWidgetInputActionDepsV1>['readWidgetInputDescriptor']>>;
   }> {
@@ -856,9 +1024,25 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const actionMachineRpc: typeof machineRpcWithServerScope = <R, A>(params: Parameters<typeof machineRpcWithServerScope<R, A>>[0]) =>
     withAccountLifetime(params.signal ?? accountContext?.invocationSignal,
       async signal => readMachineActionRpcResult(await machineRpcWithServerScope<R, A>({ ...params, signal })));
-  const actionSessionRpc: typeof sessionRpcWithServerScope = <R, A>(params: Parameters<typeof sessionRpcWithServerScope<R, A>>[0]) =>
+  const actionSessionRpc = <R, A>(params: Parameters<typeof sessionRpcWithServerScope<R, A>>[0],
+    scope?: ServerAccountScope) =>
     withAccountLifetime(params.signal ?? accountContext?.invocationSignal,
-      signal => sessionRpcWithServerScope<R, A>({ ...params, signal }));
+      signal => scope ? sessionRpcWithServerAccountScope<R, A>({ ...params, scope, signal })
+        : sessionRpcWithServerScope<R, A>({ ...params, signal }));
+  const invokeMcpAppSessionRpc = async <A extends Readonly<{ sessionId: string }>>(
+    method: typeof SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1 | typeof SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1,
+    args: A,
+    signal?: AbortSignal,
+  ): Promise<ActionExecuteResult> => {
+    if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+    const raw = await actionSessionRpc<unknown, A>({
+      sessionId: args.sessionId, serverId: accountContext.serverId, method, payload: args, signal,
+      // The admitted Session and its parked approval own the interactive wait.
+      ...(method === SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1 ? { timeoutMs: null } : {}),
+    }, accountContext.accountLifetime.scope);
+    const response = ActionExecuteResultSchema.safeParse(raw);
+    return response.success ? response.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+  };
   const usageLimitRecoveryOptions = (sessionId: string, serverId: string | null | undefined, signal?: AbortSignal) => {
     const session = storage.getState().sessions[sessionId];
     const throttle = session && (!serverId || areServerProfileIdentifiersEquivalent(session.serverId, serverId))
@@ -882,55 +1066,377 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         credentialKey: resolveAuthCredentialsScopeKey(accountContext.credentials) } } : {}),
     },
   }, accountContext?.accountLifetime, async (args) => {
+    if ((isComputerRuntimeActionId(args.actionId) || Object.hasOwn(LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION, args.actionId)
+      || resolveLocalServiceDomainActionRpcBinding(args.actionId)) && accountContext) {
+      return await createUiAccountAction({ account: accountContext })({ ...args,
+        context: { ...args.context, actionCaller: args.context.actionCaller ?? { kind: 'host' } } });
+    }
     const target = args.context.externalActionTarget;
     if (!accountContext || target?.kind !== 'machine' || !target.machineId.trim()) return { ok: false, errorCode: 'runtime_action_disabled', error: 'browser_automation_unavailable' };
     const result = await executeOriginalAccountMachineAction({ account: accountContext, actionId: args.actionId,
-      requestId: randomUUID(), machineId: target.machineId, machineTarget: target, input: args.input,
+      requestId: args.context.actionRequestId ?? randomUUID(), machineId: target.machineId, machineTarget: target, input: args.input,
       actionCaller: args.context.actionCaller,
       authority: args.context.authority, signal: args.context.signal });
     return result.ok ? result.result : result;
   });
-  const isMachineOwnedPluginAction = (actionId: string, input: unknown) => {
-    const pluginActionId = actionId === 'approval.request.create' && input !== null && typeof input === 'object'
-      && 'actionId' in input && typeof input.actionId === 'string' ? input.actionId : actionId;
-    return isPluginDevLoopActionIdV1(pluginActionId) && getActionSpec(pluginActionId).executionPlacement === 'machine';
+  // Public selections are forwarded unchanged to the sole receiving admission owner.
+  // Prepared private birth continuations keep their existing host-owned path.
+  const forwardSessionSpawnNew = async (
+    input: SessionSpawnNewActionAuthoringInputV2,
+    context: ActionExecutorContext,
+    confirmInFlow?: boolean,
+    reviewDigest?: string,
+  ) => {
+    const { actionCaller: _actionCaller, actionRequestId, signal } = context;
+    const { executionTarget, agentTarget, placementOrigin, ...exactInput } = input;
+    if (!executionTarget) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
+    const acquisition = context.sessionCreationDefaults?.managedPresetAcquisition;
+    const scopedController = input.sessionPlacement?.kind === 'preset' && acquisition && isManagedPresetAcquireInputV1(acquisition) && acquisition.controller
+      && context.sessionCreationDefaults?.managedPresetControllerAccess;
+    const serverId = resolveServerProfileScopeIdForIdentifier(executionTarget.serverId);
+    const machine = storage.getState().machineListByServerId[serverId]
+      ?.find((candidate) => candidate.id === executionTarget.machineId);
+    if (!scopedController && input.authoringOrigin && !supportsMachineOperationProtocolCapabilityV1(
+      machine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
+    )) return { type: 'error' as const, code: 'update_required' as const, retryable: false as const,
+      details: { kind: 'update_required' as const, operation: 'session.spawn_new' as const,
+        component: 'daemon' as const, reason: 'session_spawn_authoring_origin_update_required' as const } };
+    if (
+      !scopedController && input.secretReferenceOverlay
+      && !supportsMachineSessionSpawnProtocolVersionV1(
+        machine?.operationProtocolCapabilities,
+        2,
+      )
+    ) {
+      return {
+        type: 'error' as const,
+        code: 'update_required' as const,
+        retryable: false as const,
+        details: {
+          kind: 'update_required' as const,
+          operation: 'session.spawn_new' as const,
+          component: 'daemon' as const,
+          reason: 'session_secret_reference_overlay_update_required',
+        },
+      };
+    }
+    const supportsOrigin = Boolean(scopedController) || (!machine?.revokedAt && !machine?.replacedByMachineId
+      && supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionSpawnPlacementOrigin'));
+    const wireInput = { ...exactInput, executionTarget, ...(agentTarget ? { agentTarget } : {}),
+      ...(placementOrigin && supportsOrigin ? { placementOrigin } : {}) };
+    if (machine?.isShared && !accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
+    if (accountContext) {
+      accountContext.assertCurrent();
+      if (accountContext.serverId !== serverId) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
+      const machineAccessAction = scopedController ? undefined : readMachineAccessAction();
+      if (!scopedController && !machineAccessAction) return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
+      const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
+        machineId: executionTarget.machineId, publishedAccess: machine?.access,
+        readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
+          input: { serverId, machineId: executionTarget.machineId }, context: context ?? {}, ...(signal ? { signal } : {}) }) });
+      accountContext.assertCurrent();
+      if (disposition?.kind === 'refused') return disposition.result;
+      const managedContinuation = context?.invocationServices?.managedContinuation;
+      // Home admission owns runtime demand even for an owned guest absent from
+      // the warm inventory. It prepares managed wake before dispatching spawn.
+      if (accountContext.serverIdentityId || disposition?.kind === 'requester' || managedContinuation || context.surface === 'plugin' || context.surface === 'voice'
+        || confirmInFlow || context.presentUserConfirmation || readHostReviewedParentV1(context)) {
+        const confirmationInput = accountContext.serverIdentityId
+          ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: executionTarget.machineId })
+          : wireInput;
+        const confirmedContext = confirmInFlow
+          ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput, context, reviewDigest)
+          : context;
+        const needsInvocation = Boolean(confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
+          && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
+            || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
+        const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
+          context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' } }, account: accountContext,
+          target: { kind: 'machine', machineId: executionTarget.machineId },
+        }) : null;
+        if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        const execution = await executeOriginalAccountMachineAction({ account: accountContext,
+          actionId: 'session.spawn_new', requestId: actionRequestId ?? confirmedContext?.actionRequestId ?? randomUUID(),
+          machineId: executionTarget.machineId,
+          ...(confirmedContext.externalActionTarget?.kind === 'machine' ? { machineTarget: confirmedContext.externalActionTarget } : {}),
+          // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
+          timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
+          input: wireInput,
+          ...(invocation ? { invocation } : {}),
+          ...(managedContinuation ? { managedContinuation } : {}),
+          actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
+        accountContext.assertResultCurrent(getActionSpec('session.spawn_new').sideEffectClass);
+        if (!execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
+          return { type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'unknown' as const };
+        }
+        if (!execution.ok) {
+          if (agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
+            accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
+            target: agentTarget, failureCode: execution.errorCode, signal,
+          });
+          return execution;
+        }
+        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        if (approval.success) return approval.data;
+        const result = readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(execution.result));
+        if (result.type === 'error' && agentTarget) await refreshMachineAgentsAfterLaunchRefusal({
+          accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
+          target: agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code, signal,
+        });
+        return result;
+      }
+    }
+    accountContext?.assertCurrent();
+    if (!agentTarget || typeof input.multiProviderPoolId === 'string') return { type: 'error' as const,
+      code: 'target_unavailable' as const, retryable: false as const,
+      failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error',
+        errorCode: 'multi_provider_pool_launch_admission_unavailable', httpStatus: null } };
+    const rpcInput = SessionSpawnNewActionInputV2Schema.parse(materializeSessionCreationActionInput(
+      'session.spawn_new', wireInput, context,
+    ));
+    const result = await dispatchSessionSpawnNewWithManagerPreparation({
+      payload: admitSessionSpawnNewActionInputV2(rpcInput),
+      signal,
+    });
+    if (accountContext) await refreshMachineAgentsAfterLaunchRefusal({
+      accountLifetime: accountContext.accountLifetime, machineId: executionTarget.machineId,
+      target: agentTarget, signal,
+      failureCode: 'ok' in result ? result.errorCode : result.type === 'error'
+        ? 'launchError' in result ? result.launchError?.code ?? result.code : result.code : undefined,
+    });
+    return result;
   };
-  const executeMachineOwnedPluginAction = async (args: Readonly<{
-    actionId: string; input: unknown; context: ActionExecutorContext;
+  const executeMachineOwnedAction = async (args: Readonly<{
+    actionId: string; input: unknown; context: UiActionExecutorContext; confirmInFlow?: boolean; reviewDigest?: string;
+    reviewedDeploymentInput?: unknown;
+    deploymentReview?: Parameters<typeof executeOriginalAccountMachineAction>[0]['deploymentReview'];
+    responseRecovery?: UiActionResponseRecovery;
+    onDeploymentCandidateAuthorized?: (token: string) => void;
   }>) => {
+    if (isDeploymentAccountMachineTransportActionIdV1(args.actionId)) {
+      const deploymentActionDeps = readDeploymentActionDeps?.();
+      if (!deploymentActionDeps?.deploymentAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const input = DeploymentActionInputSchemasV1[args.actionId].safeParse(args.input);
+      if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const context = args.confirmInFlow
+        ? bindPresentUserActionConfirmation(args.actionId, input.data, args.context, args.reviewDigest) : args.context;
+      // The existing transport selects the controller and preserves creation/read operands.
+      // Its receiver compares the confirmed review with its own prepared children.
+      return await deploymentActionDeps.deploymentAction(args.actionId, input.data, context);
+    }
+    if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+      const workflowAction = readWorkflowAction();
+      if (!workflowAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      // The Workflow relay owns placement and uncertain admission outcomes.
+      // Return its carried review to the Machine confirmation path, without
+      // admitting the same request against a second, app-local review digest.
+      const start = { actionId: args.actionId, input: WorkflowRunStartRequestV1Schema.parse(args.input), context: args.context,
+        ...(args.context.signal ? { signal: args.context.signal } : {}) } as const;
+      if (!args.confirmInFlow) return workflowAction(start);
+      if (!opts?.workflowAction && readOwnedWorkflowAction) return readOwnedWorkflowAction()(start, { reviewDigest: args.reviewDigest });
+      return workflowAction({ ...start, context: bindPresentUserActionConfirmation(args.actionId, start.input, args.context, args.reviewDigest) });
+    }
+    const recovery = args.responseRecovery;
+    const resume = recovery?.resume;
+    if (resume) {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const execution = await resume({
+        account: accountContext,
+        signal: args.context.signal,
+        onDeploymentCandidateAuthorized: args.onDeploymentCandidateAuthorized,
+        readOperation: (machineId, requestId, execution) => recoverUiDeploymentActionResult({
+          account: accountContext, actionId: args.actionId, input: args.input, machineId,
+          requestId, context: args.context, execution,
+        }),
+        readApproval: async (artifactId, originalRequestId) => {
+          const current = await approvalArtifacts.read(artifactId).catch(() => ({ kind: 'unavailable' } as const));
+          if (current.kind === 'missing') return null;
+          const request = current.kind === 'found' ? current.request : null;
+          if (!request || request.v !== 2 || !('actionId' in request) || request.actionId !== args.actionId
+              || request.executionOriginV1?.requestId !== originalRequestId) {
+            return { ok: false, errorCode: ROLLBACK_RESPONSE_UNAVAILABLE, error: ROLLBACK_RESPONSE_UNAVAILABLE };
+          }
+          return buildActionExecuteResultFromRecordedApprovalExecution(request) ?? {
+            ok: true, result: { kind: 'approval_request_created', artifactId, actionId: request.actionId },
+          };
+        },
+      });
+      return settleRecoveredRollback(execution);
+    }
     // Mounted surfaces supply this target through the admitted controller, not
     // Action input, presence ranking, or the UI's default Machine selection.
     const pluginInput = args.actionId === 'approval.request.create' && args.input !== null && typeof args.input === 'object'
       && 'actionArgs' in args.input ? args.input.actionArgs : args.input;
-    const machineOwnedPluginAction = isMachineOwnedPluginAction(args.actionId, args.input);
-    const requestedMachineId = pluginInput !== null && typeof pluginInput === 'object'
+    const presetArchive = args.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1;
+    const machineOwnedAction = isMachineOwnedAdmissionAction(args.actionId, args.input) || presetArchive;
+    const relationshipWrite = isWorkspaceSyncRelationshipWriteActionId(args.actionId);
+    // A person's service Move runs at the SOURCE workspace's Machine, addressed exactly like a Sync write.
+    const serviceMove = args.actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1;
+    let workspaceSourceMachineId: string | undefined;
+    if (relationshipWrite || serviceMove) {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const sourceWorkspaceRefId = serviceMove ? ProjectServiceRelocateInputV1Schema.parse(pluginInput).workspace.refId
+        : WorkspaceSyncRelationshipWriteActionInputV1Schema.parse(pluginInput).sourceWorkspaceRefId;
+      const rows = await createUiProjectAccountRowsClient(accountContext).read(args.context.signal);
+      const source = rows.status === 'ready' && rows.coverage === 'complete'
+        ? resolveWorkspaceRefById(rows.workspaceRefs, sourceWorkspaceRefId, accountContext.serverIdentityId ?? accountContext.serverId)
+        : null;
+      if (source?.kind !== 'resolved') return { ok: false, errorCode: 'workspace_ref_not_ready', error: 'workspace_ref_not_ready' };
+      workspaceSourceMachineId = resolveWorkspaceSyncExecutionMachineIdV1(source.ref);
+      const target = args.context.externalActionTarget;
+      if (target && (target.kind !== 'machine' || target.machineId !== workspaceSourceMachineId)) {
+        return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
+      }
+    }
+    const originalSpec = ActionIdSchema.safeParse(args.actionId);
+    const demand = originalSpec.success ? getActionSpec(originalSpec.data).machineRuntimeDemandForInput?.(pluginInput, args.context) : null;
+    const serviceRequest = readLocalServiceControlActionRequest(readAdmittedActionId(args.actionId, args.input), pluginInput);
+    const presetMachineId = presetArchive && args.context.externalActionTarget?.kind === 'machine'
+      ? args.context.externalActionTarget.machineId : undefined;
+    let requestedMachineId = presetMachineId ?? workspaceSourceMachineId ?? serviceRequest?.target.machineId ?? (demand?.target.kind === 'machine' ? demand.target.machineId : pluginInput !== null && typeof pluginInput === 'object'
       && 'machineId' in pluginInput && typeof pluginInput.machineId === 'string'
-      ? pluginInput.machineId : undefined;
+      ? pluginInput.machineId : undefined);
+    if (readAdmittedActionId(args.actionId, args.input) === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+      const input = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1].safeParse(pluginInput);
+      if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const deploymentActionDeps = readDeploymentActionDeps?.();
+      if (!deploymentActionDeps) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const selected = await deploymentActionDeps.readEnvironmentCreateController(input.data, args.context);
+      if (!selected.ok) return selected;
+      requestedMachineId = selected.machineId;
+    }
+    if (readAdmittedActionId(args.actionId, args.input) === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) {
+      const input = DeploymentTemplateInstantiateInputV1Schema.safeParse(pluginInput);
+      if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const readEnvironment = readDeploymentActionDeps?.()?.deploymentAction;
+      if (!readEnvironment) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const selected = await resolveDeploymentTemplateExecutionMachineIdV1(input.data, async selector => {
+        const loaded = await readEnvironment('deployments.environments.get', selector, args.context);
+        return isDeploymentActionFailure(loaded) ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+      }, async ({ workspace }) => accountContext ? createUiDeploymentWorkspaceMachineReader(accountContext, args.context)(workspace)
+        : { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+      if (!selected.ok) return selected;
+      requestedMachineId = selected.machineId;
+    }
+    if (readAdmittedActionId(args.actionId, args.input) === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1) {
+      const input = DeploymentMoveToRepositoryInputV1Schema.safeParse(pluginInput);
+      if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const selected = await resolveDeploymentMoveToRepositoryExecutionMachineIdV1(input.data,
+        createUiDeploymentWorkspaceMachineReader(accountContext, args.context, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1));
+      if (!selected.ok) return selected;
+      requestedMachineId = selected.machineId;
+    }
+    const environmentControllerAction = readAdmittedActionId(args.actionId, args.input);
+    if (isDeploymentActionIdV1(environmentControllerAction) && isDeploymentEnvironmentPlacementActionV1(
+      environmentControllerAction, pluginInput, resolveActionExecutionPlacementForInput(getActionSpec(environmentControllerAction),
+        pluginInput, args.context.actionCaller, args.context.surface ?? 'ui'))) {
+      const input = DeploymentActionInputSchemasV1[environmentControllerAction].safeParse(pluginInput);
+      if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const deploymentActionDeps = readDeploymentActionDeps?.();
+      if (!deploymentActionDeps) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const authoredDataSizeMachineId = resolveKnownDeploymentDataSizeMachineId(environmentControllerAction, input.data, args.context);
+      const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1(environmentControllerAction, input.data, {
+        readEnvironmentController: address => deploymentActionDeps.readEnvironmentController(address, args.context),
+        ...(authoredDataSizeMachineId ? { knownControllerMachineId: authoredDataSizeMachineId } : {}),
+      });
+      if (!selected.ok) return selected;
+      requestedMachineId = selected.machineId;
+    }
     const mountedMachineId = args.context.executionRunTargetMachineId
-      ?? (args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
+      ?? (!relationshipWrite && !presetArchive && args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
+    const reviewStart = args.actionId === REVIEW_START_ACTION_ID_V1;
+    const sessionId = reviewStart && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
+    const externalTarget = args.context.externalActionTarget;
+    if (sessionId && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
+      return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
+    }
+    if (sessionId && accountContext) {
+      requestedMachineId = (await readAccountSessionControlTarget(accountContext, sessionId, args.context.signal)).target?.machineId;
+      if (!requestedMachineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    }
     if (requestedMachineId && mountedMachineId && requestedMachineId !== mountedMachineId) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     const machineId = requestedMachineId ?? mountedMachineId;
     if (!accountContext || !machineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const relayInput = sessionId ? { ...readRecord(args.input), sessionId } : args.input;
+    const addressedContext = { ...args.context, externalActionTarget: externalTarget && !(sessionId && externalTarget.kind === 'session')
+      ? externalTarget : { kind: 'machine' as const, machineId } };
+    const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewActionInputV2Schema.safeParse(args.input) : null;
+    if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
+      const result = completeSpawnActionResult(await forwardSessionSpawnNew(
+        spawnInput.data,
+        addressedContext,
+        args.confirmInFlow,
+        args.reviewDigest,
+      ));
+      return result.ok ? result.result : result;
+    }
+    // The reviewed Setup travels with portable Home placement. Bind the confirmation to that same wire operand.
+    const confirmationInput = args.confirmInFlow && spawnInput?.data.machineSetupPlanInput && accountContext.serverIdentityId
+      ? projectSessionSpawnHome(spawnInput.data, { serverId: accountContext.serverIdentityId, machineId }) : relayInput;
+    const context = args.confirmInFlow ? bindPresentUserActionConfirmation(ActionIdSchema.parse(args.actionId), confirmationInput, addressedContext,
+      args.reviewDigest, args.reviewedDeploymentInput) : addressedContext;
+    const confirmation = context.presentUserConfirmation?.inputDigest === undefined ? undefined : context.presentUserConfirmation;
+    const reviewedParent = readHostReviewedParentV1(context);
+    const mountedPersonPress = args.actionId === ACTION_INVOKE_ACTION_ID_V1 && context.actionRequestId !== undefined
+      && args.context.presentedActionControlRequestId === context.actionRequestId && isPresentUserHostInvocation(context);
     // Delegate admission with the original host origin. The receiving daemon
     // owns the retained candidate, Action policy and sole approval Artifact.
     // Mounted plugins have their own sealed pluginInvocation provenance. Do
     // not reinterpret that surface as a host Agent/CLI requester invocation.
-    const invocation = machineOwnedPluginAction && args.context.surface !== 'ui' && args.context.surface !== 'plugin'
-      ? ExternalActionRequesterInvocationV1Schema.safeParse({
-          caller: args.context.actionCaller ?? { kind: 'host' }, surface: args.context.surface, authority: args.context.authority,
-          callerPermissionMode: args.context.callerPermissionMode, callerInputConstraints: args.context.callerInputConstraints,
-          workspaceWrites: args.context.workspaceWrites, defaultSessionId: args.context.defaultSessionId,
-        }) : null;
-    if (invocation && !invocation.success) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-    const execution = await executeOriginalAccountMachineAction({ account: accountContext,
-      actionId: args.actionId, input: args.input, machineId,
-      requestId: args.context.actionRequestId ?? randomUUID(),
-      actionCaller: args.context.actionCaller,
-      ...(invocation?.success ? { invocation: invocation.data } : {}),
-      authority: args.context.authority, signal: args.context.signal });
-    return execution.ok ? execution.result : execution;
+    // Credential-free codecs still need caller provenance: an unstamped
+    // managed request is automation at the receiver, even after a UI press.
+    const needsInvocation = machineOwnedAction && context.surface !== 'plugin'
+      && (reviewStart || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
+        || originalSpec.success && getActionSpec(originalSpec.data).originalExecution?.requesterCredentials === 'none'
+        || context.presentUserApproval?.actionId === args.actionId
+        || doesExternalActionConsumeRequesterAccountContentV1({ actionId: args.actionId, input: args.input,
+          target: context.externalActionTarget }));
+    const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: args.actionId,
+      context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' } }, account: accountContext,
+      target: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : { kind: 'machine', machineId },
+    }) : null;
+    if (needsInvocation && !invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    const requestId = context.actionRequestId ?? randomUUID();
+    const issued = await executeOriginalAccountMachineAction({ account: accountContext,
+      actionId: args.actionId, input: relayInput, machineId,
+      ...(recovery ? { responseRecovery: recovery } : {}),
+      requestId,
+      actionCaller: context.actionCaller,
+      machineTarget: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined,
+      ...(invocation ? { invocation } : {}),
+      ...(args.deploymentReview ? { deploymentReview: args.deploymentReview } : {}),
+      ...(args.onDeploymentCandidateAuthorized ? { onDeploymentCandidateAuthorized: args.onDeploymentCandidateAuthorized } : {}),
+      ...(context.invocationServices?.managedContinuation ? { managedContinuation: context.invocationServices.managedContinuation } : {}),
+      ...(args.actionId === 'machines.services.logs.read' && args.context.machineServiceLogsResource
+        ? { machineServiceLogsGeneration: { expectedGeneration: args.context.machineServiceLogsResource.expectedGeneration } }
+        : {}),
+      authority: context.authority, signal: context.signal,
+      ...(context.onTransportIssued ? { onTransportIssued: context.onTransportIssued } : {}) });
+    const execution = await recoverUiDeploymentActionResult({ account: accountContext, actionId: args.actionId, input: args.input,
+      machineId, requestId, context, execution: issued });
+    if (recovery) return settleRecoveredRollback(execution);
+    if (execution.ok && args.actionId === 'machines.agents.install.cancel') {
+      const cancellation = DaemonAgentInstallCancelResponseSchema.safeParse(execution.result);
+      if (cancellation.success && cancellation.data.ok && args.input && typeof args.input === 'object'
+          && 'jobId' in args.input && typeof args.input.jobId === 'string') {
+        observeMachineAgentInstallJobCancellation({ ...accountContext.accountLifetime.scope, machineId }, args.input.jobId);
+      }
+    }
+    return execution.ok ? args.actionId === 'projects.open'
+      ? await completeUiProjectOpenResult(accountContext, execution.result, { signal: context.signal, requestId })
+      : execution.result : execution;
+
+    function settleRecoveredRollback(execution: ActionExecuteResult) {
+      if (recovery?.resume && !execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
+        return { ...execution, errorCode: ROLLBACK_RESPONSE_UNAVAILABLE, error: ROLLBACK_RESPONSE_UNAVAILABLE };
+      }
+      if (recovery && (execution.ok || execution.errorCode !== ROLLBACK_RESPONSE_UNAVAILABLE)) delete recovery.resume;
+      return execution.ok ? execution.result : execution;
+    }
   };
     type AgentsBackendsListArgs = Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string }>;
   const resolveNativeInventoryProbeTarget = async (args: Readonly<{
@@ -967,6 +1473,20 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       ? { sessionId, serverId: exactServerId }
       : sessionId)?.machineId ?? '';
   };
+  const readAccountSessionControlTarget = async (account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal) => {
+    const result = await runWithServerRequestAuthorityForServerAccountScope({
+      scope: account.accountLifetime.scope, activeRequest: account.request,
+    }, authority => readMachineControlTargetForSessionAuthority({
+      authority, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
+    }));
+    account.assertCurrent();
+    throwIfAborted(signal);
+    return result;
+  };
+
+  const deliverSessionMessage = createSessionMessageDelivery({ account: accountContext,
+    composerSubmission: opts?.sessionMessageComposerSubmission, readTarget: readAccountSessionControlTarget,
+    assertExpectedAccount: assertExpectedActionAccount });
 
   const readAccountAcpCatalog: NonNullable<ActionExecutorDeps['readAccountAcpCatalog']> = async ({ signal }) => {
     if (!accountContext) return { status: 'unavailable', reason: 'unauthorized' };
@@ -977,11 +1497,119 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const readAccountSettingsSnapshot = () => accountContext
     ? (accountContext.readLiveSettings() ?? accountContext.settings)
     : storage.getState().settings;
-  const resolveActionsSettingsSnapshot = () => resolveActionsSettingsV1FromState({ settings: readAccountSettingsSnapshot() });
-  const executeReviewCommentAction = createReviewCommentsHttpActionExecutor(accountContext ? {
+  const resumeAccountSession = async ({
+    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt,
+  }: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionOpen']>>[0],
+    'actionRequestId' | 'approvedNewDirectoryCreation' | 'resumeRequest' | 'signal'> & Readonly<{
+    account: LazyActionAccountContext;
+    session: Awaited<ReturnType<typeof readAccountSessionControlTarget>>['session'];
+    machineTarget: NonNullable<Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target']>;
+    context?: ActionExecutorContext;
+    heldOriginalQueuedAt?: number;
+  }>) => {
+    const sessionId = session.id;
+    const target = resolveSessionActionDefaultBackend({ session });
+    const settings = account.readLiveSettings() ?? account.settings;
+    const pluginSettings = await readAgentScopedPluginSettingsSnapshot({
+      agentId: target?.defaultAgentId ?? null, machineId: machineTarget.machineId,
+      serverId: account.serverId, accountLifetime: account.accountLifetime,
+      accountSettings: settings, signal,
+    });
+    const acpCatalogSnapshot = resolveConfiguredAcpBackendId({ metadata: readSessionOwnerMetadataView(session) })
+      ? await readAccountAcpCatalog({ signal })
+      : undefined;
+    account.assertCurrent();
+    const base = buildResumeSessionBaseOptionsFromSession({
+      sessionId, session,
+      permissionOverride: getPermissionModeOverrideForSpawn(session),
+      modelOverride: target?.agentTarget || target?.backendTarget
+        ? getModelOverrideForSpawn(session, resolveBackendTargetKeyV2(target.agentTarget ?? target.backendTarget!))
+        : null,
+      resumeTargetOverride: { machineId: machineTarget.machineId, directory: machineTarget.basePath },
+      resumeCapabilityOptions: {
+        ...buildResumeCapabilityOptionsFromUiState({ settings, pluginSettings, results: undefined }),
+        acpCatalogSnapshot,
+        currentAgentCapabilities: opts?.currentAgentCapabilities,
+      },
+    });
+    if (!base) return null;
+    const backgroundAccountLifetime = captureActiveServerAccountScopeLifetime();
+    if (target?.defaultAgentId && backgroundAccountLifetime
+      && areServerAccountScopesEqual(backgroundAccountLifetime.scope, account.accountLifetime.scope)) {
+      fireAndForget(ensureAgentInstallablesBackground({
+        agentId: target.defaultAgentId, machineId: base.machineId,
+        serverId: account.serverId, settings, resumeSessionId: base.resume ?? null,
+        accountLifetime: backgroundAccountLifetime,
+      }), { tag: `session.open.installables.${target.defaultAgentId}` });
+    }
+    // Admitted Resume outlives its caller; Account retirement still fences it.
+    return await resumeSession({
+      ...base, ...(resumeRequest ? resumeRequest : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
+      actionContext: context,
+      executionAuthority: heldOriginalQueuedAt !== undefined ? 'present_user' : context?.authority ?? 'account_automation',
+      executionAuthorization: { provenance: 'user_request', requestId: actionRequestId ?? randomUUID(),
+        ...(heldOriginalQueuedAt !== undefined ? { requestedAt: heldOriginalQueuedAt } : {}) },
+      ...(approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}),
+      ...(target?.defaultAgentId ? buildResumeSessionExtrasFromUiState({
+        agentId: target.defaultAgentId, settings, pluginSettings, session,
+      }) : {}),
+    });
+  };
+  const onPublicLinkIssued = opts?.onPublicLinkIssued
+    ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
+  const readDeploymentActionDeps = accountContext
+    ? deferActionPort(() => createUiDeploymentActionDeps(accountContext)) : undefined;
+  const readProjectSourceRecipients = deferActionPort(() => {
+    const deploymentAction = readDeploymentActionDeps?.()?.deploymentAction;
+    return accountContext && deploymentAction ? createUiProjectSourceRecipientDelivery(accountContext, deploymentAction) : undefined;
+  });
+  const privateLabelPrepare = accountContext ? createPrivateLabelActionPreparer(accountContext) : undefined;
+  const prepareApiTokenAuthoringHost = async (deployment: AccountApiTokenDeploymentInputV1 | null | undefined,
+    grantDeployApproval: 'automatic' | undefined, context: ActionExecutorContext): Promise<ApiTokenDeploymentAuthoringHost> => {
+    if (deployment && accountContext && !areServerProfileIdentifiersEquivalent(deployment.serverId, accountContext.serverId)) {
+      throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+    }
+    let initialDeployApproval: 'automatic' | 'ask' | undefined;
+    if (deployment && deployment.deployApproval === undefined && grantDeployApproval === undefined) {
+      const deploymentActionDeps = readDeploymentActionDeps?.();
+      if (!deploymentActionDeps?.deploymentAction) throw Object.assign(new Error('client_required'), { code: 'client_required' });
+      const { resolveInitialDeploymentApprovalV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+      const initial = await resolveInitialDeploymentApprovalV1({ serverId: deployment.serverId, environmentId: deployment.environmentId,
+        context, read: deploymentActionDeps.deploymentAction });
+      if (!initial.ok) throw Object.assign(new Error(initial.errorCode), { code: initial.errorCode });
+      initialDeployApproval = initial.mode;
+    }
+    return { ...(initialDeployApproval ? { initialDeployApproval } : {}), privateLabelPrepare, ...(accountContext ? { nativeAccount: {
+      accountId: accountContext.accountId, serverId: accountContext.serverId,
+      isCurrent: async () => accountContext.credentialAuthorityKind === 'account' && accountContext.accountLifetime.isCurrent(),
+    } } : {}) };
+  };
+  const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
     request: accountContext.request,
-    resolveEventStorageContext: async usage => {
-      const { mode } = await fetchAccountEncryptionMode(accountContext.credentials, { request: accountContext.request, usage });
+    readTransport: accountContext.readTransport,
+    resolveReviewResourceContext: async (reviewId, signal) => {
+      if (opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)) {
+        const artifact = await opened.read(signal);
+        if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
+          throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+        }
+        return { accountId: accountContext.accountId, resource: {
+          reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
+          commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+            REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
+        } };
+      }
+      const resource = await accountContext.resolveReviewResourceContext(reviewId, signal);
+      return { accountId: accountContext.accountId, resource: {
+        reviewId, mode: resource.mode, open: resource.open, seal: resource.seal,
+        commitment: (purpose, canonicalInput) => resource.associatedContentCommitment(
+          REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
+      } };
+    },
+    resolveEventStorageContext: async (usage, signal) => {
+      const { mode } = await fetchAccountEncryptionMode(accountContext.credentials, {
+        request: accountContext.request, readTransport: accountContext.readTransport, signal, usage,
+      });
       accountContext.assertCurrent();
       return mode === 'plain'
         ? { accountId: accountContext.accountId, mode }
@@ -991,47 +1619,109 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   const executePluginPermissionGrantAction = createPluginPermissionGrantHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const executePluginWebhookAction = createPluginWebhookEndpointHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const approvalCoordinator = getSharedBlockingApprovalCoordinator();
-  const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources) : null;
-  const machineAccessAction = opts?.machineAccessAction ?? capturedFamilyPorts?.machineAccessAction;
+  const notifyBlockingApprovalPending = (
+    { artifactId, request, signal }: Readonly<{ artifactId: string; request: ApprovalRequest; signal?: AbortSignal | undefined }>,
+    scope: ServerAccountScope,
+    humanDecisionRequired: boolean,
+  ) => {
+    if (signal?.aborted || !opts?.onBlockingApprovalPending) return;
+    const voiceApprovalGuidance = request.v === 2 && humanDecisionRequired
+      ? resolveVoiceApprovalGuidance(request.executionOriginV1) : undefined;
+    opts.onBlockingApprovalPending({ artifactId, scope,
+      ...(signal ? { signal } : {}), ...(voiceApprovalGuidance ? { voiceApprovalGuidance } : {}) });
+  };
+  const readCapturedFamilyPorts = accountContext ? deferActionPort(() =>
+    createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts)) : undefined;
+  const readMachineAccessAction = () => opts?.machineAccessAction ?? readCapturedFamilyPorts?.()?.machineAccessAction;
+  const readOwnedWorkflowAction = accountContext ? deferActionPort(() => createUiWorkflowAction({ account: accountContext,
+    readAdmittedSettings: readAccountSettingsSnapshot,
+    listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
+  })) : undefined;
+  const readWorkflowAction = () => opts?.workflowAction ?? readOwnedWorkflowAction?.();
+  const readProjectSourceTeamMove = deferActionPort(() => {
+    const machineAccessAction = readMachineAccessAction();
+    const workflowAction = readWorkflowAction();
+    const deploymentActionDeps = readDeploymentActionDeps?.();
+    return accountContext && deploymentActionDeps?.deploymentAction && machineAccessAction && workflowAction
+      ? createProjectSourceTeamMoveDeps(accountContext, { deploymentAction: deploymentActionDeps.deploymentAction, machineAccessAction, workflowAction })
+      : undefined;
+  });
   const settingsHost = resolveSettingsHost();
-  const accountRoleAction = accountContext ? createAccountRoleActionExecutorV1({
+  const readAccountRoleAction = deferActionPort(() => accountContext ? createAccountRoleActionExecutorV1({
     accountId: accountContext.accountId,
     readRawAccountSettings: accountContext.readRawSettings,
+    mutateRawAccountSettings: async (mutate, signal) => { await accountContext.mutateRawSettings(mutate, { signal }); },
     mutateAccountRoleOverrides: (mutation, context) => mutatePromptLibraryRoleOverrideInContext(accountContext, mutation, context.signal),
     generateId: randomUUID,
     artifactStore: createRoleArtifactStoreV1(accountContext.workflowArtifacts),
     readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),
-  }) : null;
+  }) : null);
 
-  const connectedServiceAction = accountContext ? createUiConnectedServiceAction(accountContext) : undefined;
-  const updateApprovalArtifact = async ({ artifactId, request, context }: Readonly<{
+  const readConfirmationPresenter = deferActionPort(() => accountContext
+    ? createActionConfirmationPresenter(accountContext, {
+      presentUserActionConfirmation: opts?.presentUserActionConfirmation, accountRoleAction: readAccountRoleAction(),
+    }) : undefined);
+  const readConnectedServiceAction = deferActionPort(() => accountContext
+    ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions) : undefined);
+  const readWorkBoardArtifacts = deferActionPort(() => accountContext
+    ? opts?.workBoardArtifacts ?? createWorkBoardArtifactPortV1(accountContext.workflowArtifacts, {
+      shouldContinue: accountContext.accountLifetime.isCurrent,
+    }) : undefined);
+  const approvalArtifacts = createApprovalArtifactAccess({
+    read: artifactId => accountContext ? accountContext.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false })
+      : sync.fetchArtifactWithBody(artifactId, { fresh: true, prepareRecipientKeys: false }),
+    // Scoped executors live for one invocation, unlike the shared fallback.
+    reuseWriteBasis: Boolean(accountContext),
+    ...(!accountContext ? {
+      local: (artifactId: string) => storage.getState().artifacts[artifactId] ?? null,
+      publish: (artifact: Parameters<ReturnType<typeof storage.getState>['updateArtifact']>[0]) => storage.getState().updateArtifact(artifact),
+    } : {}),
+  });
+  const updateApprovalArtifact = async ({ artifactId, request, context, expectedStatus }: Readonly<{
     artifactId: string; request: ApprovalRequest | TargetActionApprovalRequestV1; context?: ActionExecutorContext;
+    expectedStatus?: ApprovalRequest['status'];
   }>) => {
     // Only the known Home-open ACK and a decided terminal outcome may outlive their
     // invoking presentation/intent; target decisions keep their captured Account lifetime.
     const settlement = accountContext && request.v === 2
       ? await captureApprovalSettlementAccount(accountContext, request) : null;
     const artifactAccount = settlement ?? accountContext;
+    const basis = approvalArtifacts.takeWriteBasis(artifactId);
+    const acquired = artifactAccount === accountContext ? basis : null;
+    const readFreshApproval = (id: string) => artifactAccount
+      ? artifactAccount.fetchArtifact(id, { fresh: true, prepareRecipientKeys: false })
+      : sync.fetchArtifactWithBody(id, { fresh: true, prepareRecipientKeys: false });
     try {
-      const written = await writeApprovalRequestArtifact({
-        artifactId, request,
-        read: async id => await (artifactAccount ? artifactAccount.fetchArtifact(id, { fresh: true }) : sync.fetchArtifactWithBody(id, { fresh: true })),
-        write: async (basis, header, body) => {
-          context?.assertDecisionAuthorityCurrent?.();
+      let writeAttempted = false;
+      const attemptWrite = (cachedBasis: typeof acquired) => writeApprovalRequestArtifact({
+        artifactId, request, expectedStatus,
+        read: async id => cachedBasis ?? await readFreshApproval(id),
+        write: async (writeBasis, header, body) => {
+          writeAttempted = true;
           if (artifactAccount) {
-            await artifactAccount.updateArtifact(artifactId, header, body, basis, context?.assertDecisionAuthorityCurrent);
+            const committed = await artifactAccount.updateArtifact(artifactId, header, body, writeBasis, undefined, { savedBy: null });
+            if (committed) {
+              // A forwarded decision never writes `executing` here. This ACK belongs to the app that won the Artifact CAS.
+              if (request.v === 2 && request.status === 'executing') await artifactAccount.retainApprovalClaim(committed);
+              else accountContext?.clearApprovalClaim(artifactId);
+              if (artifactAccount === accountContext) approvalArtifacts.rememberWriteBasis(committed);
+            }
             return;
           }
           // Focused Sync borrows this validated read as its expected CAS basis.
-          storage.getState().updateArtifact(basis);
-          try { await sync.updateArtifactWithHeader(artifactId, header, body); }
+          storage.getState().updateArtifact(writeBasis);
+          try { await sync.updateArtifactWithHeader(artifactId, header, body, { savedBy: null }); }
           catch (error) {
-            const latest = await sync.fetchArtifactWithBody(artifactId, { fresh: true });
+            const latest = await sync.fetchArtifactWithBody(artifactId, { fresh: true, prepareRecipientKeys: false });
             if (latest) storage.getState().updateArtifact(latest);
             throw error;
           }
         },
       });
+      let written = await attemptWrite(acquired);
+      if (acquired && !writeAttempted && !written.ok) {
+        written = await attemptWrite(null);
+      }
       if (written.ok) {
         approvalCoordinator.notifyApprovalUpdated({ artifactId, request });
         // Background Home readers observe consent through the existing feed.
@@ -1040,19 +1730,226 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return written;
     } finally { settlement?.dispose(); }
   };
-  const usageActions = accountContext ? createUiUsageActionPorts(accountContext, opts?.usageRecapRender) : undefined;
+  const readUsageActions = deferActionPort(() => accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
+    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}),
+    ...(opts?.usageExportDocument ? { receiveExportDocument: opts.usageExportDocument } : {}) } : undefined);
+  const readPublicProfileActions = deferActionPort<ActionExecutorDeps['publicProfileActions']>(() => {
+    const home = readRawHomeDomainAction();
+    const usage = readUsageActions();
+    return accountContext && home && usage
+      ? createUiPublicProfileActionPorts(accountContext, home, usage,
+        (actionId, input, context) => executor.execute(actionId, input, context)) : undefined;
+  });
   const scmActionExecute = opts?.scmActionExecute ?? createUiScmAction(accountContext, { onDispatched: opts?.onScmDispatched });
-  const publicProfileHome = opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction;
-  let deps: ActionExecutorDeps = {
+  const readRawHomeDomainAction = () => opts?.homeDomainAction ?? readCapturedFamilyPorts?.()?.homeDomainAction;
+  const readReviewHumanAction = deferActionPort(() => accountContext ? createReviewHumanHttpActionExecutor(accountContext) : undefined);
+  const homeDomainAction = opts?.homeDomainAction || readCapturedFamilyPorts
+    ? ((args: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
+      if (isReviewHumanActionIdV1(args.actionId)) {
+        const reviewHumanAction = readReviewHumanAction();
+        if (reviewHumanAction) return reviewHumanAction({ ...args, actionId: args.actionId });
+      }
+      // Section intents need the opened Account organization owner even when a mounted
+      // surface supplies the ordinary Home HTTP transport for the other families.
+      const owner = isSessionOrganizationResourceAction(args.actionId)
+        ? readCapturedFamilyPorts?.()?.homeDomainAction : undefined;
+      return (owner ?? readRawHomeDomainAction()!)(args);
+    })
+    : undefined;
+  const readProviderAction = deferActionPort(() => accountContext
+    ? createUiProviderActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched })
+    : undefined);
+  const readArtifactAction = deferActionPort(() => accountContext
+    ? createUiArtifactAction(accountContext, { onPublicLinkIssued,
+      consumeArtifactSignedInLinkSecret: opts?.consumeArtifactSignedInLinkSecret,
+      onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView,
+      hostedArtifactBinary: opts?.hostedArtifactBinary })
+    : undefined);
+  const readCloudSocialPostAction = deferActionPort(() => accountContext
+    ? createUiCloudSocialPostAction(accountContext) : undefined);
+  const readThemeAction = deferActionPort(() => accountContext ? createThemeActionExecute({
+    customCss: {
+      read: async () => (await accountContext.readSettings()).customThemeCss,
+      write: async (input, signal) => {
+        const result = await accountContext.mutateRawSettings(raw => ({
+          ...raw,
+          customThemeCss: { ...settingsParse(raw).customThemeCss, ...input },
+        }), { signal, observeOutcome: true });
+        requireOneShotAccountSettingsMutationApplied(result);
+      },
+    },
+    runtime: {
+      preview: getThemeTryOnOwner(),
+      coverage: document => prepareThemeProfileCss(document.profile).coverage,
+      detailedCoverage: document => prepareThemeProfileCss(document.profile).detailedCoverage,
+      surfaceMap: (document, mode) => projectThemeSurfacePaintMap(document, mode, {
+        composerSurfaceStyle: storage.getState().settings.composerSurfaceStyle,
+      }),
+    },
+    withRegistryLifecycle: (operation, context) => operation(bindThemeRegistryLifecycle({
+      expectedScope: accountContext.accountLifetime.scope, signal: context.signal,
+    })),
+    withLibrary: (operation, signal) => sync.withThemeProfileLibrary(operation,
+      { expectedScope: accountContext.accountLifetime.scope, signal }),
+    clientId: () => apiSocket.getSocketId(),
+    readSelection: () => readThemeProfileReferenceSelection(storage.getState().localSettings.themeProfileSelection),
+    dispatchClientAction: async request => {
+      const machineId = resolveUiAccountActionFallbackMachineId(accountContext);
+      if (!machineId) return clientActionUnavailable(request.actionId);
+      const input = { ...request.input, includeDevices: false };
+      try {
+        const response = await apiSocket.callClientAction({ machineId,
+          request: buildUiActionDispatchRequestV1({ ...request, input }),
+          answeringClient: { clientId: apiSocket.getSocketId(), requireSingle: true, includeCandidates: true },
+          signal: request.context.signal,
+        });
+        const execution = parseClientActionDispatchResult(request.actionId, response.result);
+        if (!execution) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        if (!execution.ok) return execution;
+        // The shared dispatch parser validated this exact Action's output at the network boundary.
+        const result = execution.result as ThemeActionOutput;
+        return { ...result, devices: response.answeringClients ?? [] };
+      } catch (error) {
+        if (readRpcFailureCode(error) === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
+          return clientActionUnavailable(request.actionId);
+        }
+        throw error;
+      }
+    },
+  }) : undefined);
+  const readProfileAction = deferActionPort(() => accountContext
+    ? createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }) : undefined);
+  const readRegistryAction = deferActionPort(() => accountContext && promptLibraryStore?.organization
+    ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) : undefined);
+  const readPersonalSavedSecretAction = deferActionPort(() => {
+    const home = readRawHomeDomainAction();
+    return accountContext && home ? createUiPersonalSavedSecretActionExecute(accountContext, home,
+      () => readDeploymentActionDeps?.()?.deploymentAction) : undefined;
+  });
+  const readMcpServerAction = deferActionPort(() => accountContext ? createUiMcpServerActionExecuteV1(accountContext, readConnectedServiceAction(), {
+    registryActionExecute: readRegistryAction(),
+    personalSavedSecretActionExecute: readPersonalSavedSecretAction(),
+  }) : undefined);
+  const readProjectsContextUpdate = deferActionPort(() => createUiProjectContextAction(accountContext));
+  const readHomeRuntimeActionExecute = deferActionPort(() => createUiHomeRuntimeActionExecute(accountContext, opts?.homeRuntimeRunner));
+  const readSessionWaitIdle = deferActionPort(() => createUiSessionWaitIdleActionDep(accountContext));
+  const readUiPetChooseAction = deferActionPort(() => createUiPetChooseAction(accountContext ?? null, opts?.openRoute));
+  const readPreparePetImport = deferActionPort(() => createUiPetImportPrepare(accountContext ?? null));
+  const readRemoteHostAction = deferActionPort(() => accountContext
+    ? createUiRemoteHostActionExecuteV1(accountContext, opts?.openRoute, opts?.homeRuntimeRunner) : undefined);
+  const readPetAction = deferActionPort(() => createUiPetActionExecute(accountContext ?? null, async context => {
+    if (!accountContext || !promptLibraryStore?.organization) throw new Error('registry_catalog_unavailable');
+    return createUiRegistryHostV1(accountContext, promptLibraryStore.organization, context);
+  }));
+  const readSessionCapabilities = deferActionPort(() => createUiSessionCapabilityActionDeps(accountContext));
+  const readSessionHandoffRecovery = deferActionPort(() => createUiSessionHandoffRecoveryActionDeps(actionMachineRpc, accountContext ?? null));
+  const readSessionCatalog = deferActionPort(() => createUiSessionCatalogActionDeps(accountContext, actionSessionRpc));
+  const readBotTemplateAction = accountContext ? deferActionPort(() => createUiBotTemplateAction(
+    accountContext, opts?.openBotTemplate ?? (async input => {
+      const { router } = await import('expo-router');
+      const { buildBotTemplateEditorRoute } = await import('@/components/sessions/bots/templates/botTemplateEditorDestination');
+      router.push(buildBotTemplateEditorRoute(input));
+    }), promptLibraryStore?.organization, () => deps, { onPublicLinkIssued },
+  )) : undefined;
+  const deps: ActionExecutorDeps = {
+    browserProfileLoginsImport: ({ input, context }) => importBrowserProfileLoginsInContext(accountContext ?? null, input,
+      call => actionMachineRpc({ serverId: accountContext?.serverId, accountId: accountContext?.accountId,
+        machineId: call.machineId, method: call.method, payload: call.input,
+        signal: context.signal, operationTimeoutMs: null }), context.signal),
+    prepareHostReviewedChildren: async request => {
+      // Natural Session operands resolve after this dependency graph is built.
+      // Machine preparation consumes that exact Home, just as Session delivery does.
+      const demand = request.machineRuntimeDemand;
+      const targetSessionId = demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
+      let serverId = demand?.serverId ?? (targetSessionId
+        ? resolveServerIdForSession(deps, request.context, targetSessionId) : request.context.serverId);
+      if (!serverId && targetSessionId && deps.resolveSessionReference) {
+        // A bare id without a known Home has not selected an Account. Resolve
+        // it through the incumbent corpus before Machine preparation, preserving
+        // unknown/ambiguous/incomplete targets instead of blaming admission.
+        const resolved = await deps.resolveSessionReference({ sessionId: targetSessionId,
+          context: request.context, actionId: request.actionId, signal: request.context.signal });
+        if (resolved.kind !== 'unique') return projectSessionReferenceFailure(resolved);
+        serverId = resolved.address.serverId;
+      }
+      const ownedAccount = !accountContext && demand && serverId
+        ? await captureLazyActionAccountContext(serverId, request.context.signal) : undefined;
+      const account = accountContext ?? ownedAccount;
+      try {
+        if (ownedAccount) assertExpectedActionAccount(ownedAccount, request.context);
+        const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus);
+        if (refusal) return refusal;
+        const wake = await prepareUiManagedMachineWake(request, account, opts?.sessionMessageAuthoringInput !== undefined);
+        if (wake) {
+          const execute = !('ok' in wake) ? wake.executeAdmittedAction : undefined;
+          return ownedAccount && execute ? { ...wake, executeAdmittedAction: (execution: Parameters<typeof execute>[0]) =>
+            ownedAccount.runPrepared(() => execute(execution), getActionSpec(request.actionId).sideEffectClass) } : wake;
+        }
+        return request.actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1
+          ? await readProjectSourceTeamMove()?.prepareHostReviewedChildren?.(request) ?? null : null;
+      } finally {
+        ownedAccount?.dispose();
+      }
+    },
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
-      if (actionId !== 'session.spawn_new' || !accountContext || !machineAccessAction) return defaultPreview;
+      if (actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1) {
+        const projectSourceTeamMove = readProjectSourceTeamMove();
+        if (projectSourceTeamMove) return projectSourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
+      }
+      const machineAccessAction = readMachineAccessAction();
+      if (!accountContext || !machineAccessAction) return defaultPreview;
+      if (!isSessionSpawnNewActionIdV1(actionId)) {
+        try {
+          let machineIds: string[] = [];
+          if (actionId === 'workflow.run.start') {
+            if (context.externalActionTarget?.kind === 'machine') machineIds = [context.externalActionTarget.machineId];
+          } else if (actionId === 'workflow.trigger.add') {
+            const selected = WorkflowTriggerAddRequestV1Schema.safeParse(input);
+            if (selected.success) {
+              if (selected.data.project) machineIds = [selected.data.project.machineId];
+              else if (selected.data.lifetimeSession) machineIds = [(await createUiTriggerSessionResolver(accountContext)(
+                selected.data.lifetimeSession.sessionId, { signal: context.signal })).project.machineId];
+            }
+          } else if (actionId === 'workflow.trigger.update') {
+            const selected = WorkflowTriggerUpdateRequestV1Schema.safeParse(input);
+            if (selected.success) {
+              if (selected.data.patch.project) machineIds = [selected.data.patch.project.machineId];
+              else {
+                const row = await withAccountLifetime(context.signal, signal => getAutomationDefinition(accountContext.credentials,
+                  selected.data.automationId, { ...accountContext, invocationSignal: signal }));
+                machineIds = row.assignments.filter(assignment => assignment.enabled).map(assignment => assignment.machineId);
+              }
+            }
+          } else return defaultPreview;
+          accountContext.assertCurrent();
+          const disclosures = [];
+          for (const machineId of new Set(machineIds)) {
+            const access = await machineAccessAction({ actionId: 'machines.access.grants.list',
+              input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) });
+            accountContext.assertCurrent();
+            const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId, access });
+            if (disposition.kind === 'requester') disclosures.push(disposition.disclosure);
+          }
+          const disclosure = disclosures[0];
+          if (!disclosure) return defaultPreview;
+          return { ...defaultPreview, requesterCredentialDisclosure: disclosure, summary: [defaultPreview.summary,
+            ...disclosures.flatMap(disclosure => [
+              t('machineRequester.fullSignIn', { machine: disclosure.machineId, retention: actionId === 'workflow.run.start' ? 'run' : 'trigger' }),
+              t('machineRequester.osVisibility', { owner: disclosure.custodian.displayName || disclosure.custodian.accountId,
+                machine: disclosure.machineId }),
+            ]),
+          ].join('\n\n') };
+        } catch (error) { return normalizeWorkflowActionThrownError(error, undefined, true); }
+      }
       const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
-      if (!parsed.success || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
+      if (!parsed.success || !parsed.data.executionTarget || !parsed.data.agentTarget
+        || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
       const machineId = parsed.data.executionTarget.machineId;
-      const access = await machineAccessAction({ actionId: 'machines.access.grants.list',
-        input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) });
+      const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId);
+      const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId,
+        publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+          input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) }) });
       accountContext.assertCurrent();
-      const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId, access });
       if (disposition.kind !== 'requester') return defaultPreview;
       const [{ AGENT_IDS }, { projectSessionCredentialSignInPurposes },
         { projectConnectedServiceRegistryEntries }, { resolveQualifiedConnectedServiceRegistryDisplayName },
@@ -1075,7 +1972,9 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       const resolveServiceTitle = (service: Parameters<typeof resolveQualifiedConnectedServiceRegistryDisplayName>[1]) =>
         resolveQualifiedConnectedServiceRegistryDisplayName(targetRegistry, service, t);
       const signInPurposes: string[] = [];
-      const selection = parsed.data.modelSelection?.ref;
+      const modelRef = parsed.data.modelSelection?.ref;
+      const projectedModel = modelRef && projectSessionModelRefToExecutionModelSelection(modelRef).modelSelection;
+      const selection = projectedModel && 'providerConnectionId' in projectedModel ? projectedModel : null;
       const selectedConnectionId = selection?.providerConnectionId;
       let nativePurposesKnown = !selectedConnectionId;
       let suppressedServiceIds: readonly string[] | undefined;
@@ -1120,7 +2019,6 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         ].join('\n\n') };
     },
     ...(promptLibraryStore?.organization ? { artifactFolders: promptLibraryStore.organization, promptStacks: promptLibraryStore.organization,
-      ...(accountContext ? { registryActionExecute: createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) } : {}),
       ...(accountContext ? { skillRules: { ...promptLibraryStore.organization,
         // A rule intent is applied to the current row. A retained UI projection can
         // miss another device's revision; CAS still refuses a race after this read.
@@ -1138,31 +2036,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     ...(accountContext && promptLibraryStore ? { memoryLibrary: {
       serverId: accountContext.serverId, store: promptLibraryStore, randomId: randomUUID,
       isSameServerId: serverId => areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId),
-      readExposure: async (artifactId, context) => {
-        accountContext.assertCurrent();
-        if (!deps.artifactAccessAction || !deps.artifactAction) throw Object.assign(new Error('memory_exposure_unavailable'), { code: 'memory_exposure_unavailable' });
-        const grants = ArtifactAccessGrantsListResponseV1Schema.parse(await deps.artifactAccessAction({
-          actionId: 'artifact.access.grants.list', input: { artifactId }, context, signal: context.signal }));
-        const publicShares = grants.access === 'owner' ? StoredContentPublicSharesListResponseV1Schema.parse(await deps.artifactAction({
-          actionId: 'artifact.public_link.list', input: { artifactId }, context, signal: context.signal })) : null;
-        accountContext.assertCurrent();
-        return { grants, publicShares };
-      },
-      readSession: async (ref, context) => {
-        accountContext.assertCurrent(); throwIfAborted(context.signal);
-        const { session } = await runWithServerRequestAuthorityForServerAccountScope({
-          scope: accountContext.accountLifetime.scope, activeRequest: accountContext.request,
-        }, authority => readSessionSnapshotForAuthority({ authority, sessionId: ref.sessionId, isCurrent: accountContext.accountLifetime.isCurrent }));
-        accountContext.assertCurrent(); throwIfAborted(context.signal);
-        if (!session || !admitProjectWorkspaceCensusForSubject({
-          subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
-          rowServerId: ref.serverId, censusServerId: accountContext.serverId,
-          viewerAccountId: accountContext.accountLifetime.scope.accountId,
-        }).admitted) throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
-        const metadata = readSessionOwnerMetadataView(session);
-        if (!metadata) throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
-        return { metadata, revision: session.metadataVersion };
-      },
+      readExposure: (artifactId, context) => accountContext.readArtifactExposure(artifactId, context.signal),
+      readSession: (ref, context) => readUiOwnedSessionForAction(accountContext, ref, context),
       readInheritedContext: (snapshot, context) => readUiMemoryInheritedContext(accountContext, snapshot, context),
       readScopeContext: (target, context) => readUiMemoryScopeContext(accountContext, target, context),
       readArtifactHeaders: async (refs, context) => {
@@ -1172,10 +2047,13 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           && refs.some(ref => ref.serverId && !areServerProfileIdentifiersEquivalent(ref.serverId, accountContext.serverId))) {
           throw Object.assign(new Error('server_target_mismatch'), { code: 'server_target_mismatch' });
         }
-        return withUiPromptLibraryArtifactReader(reader => Promise.all(refs.map(async ref =>
-          (await reader.readArtifactHeader(ref))?.header ?? null)), {
-          serverId: accountContext.serverId, accountContext, signal: context.signal,
-        });
+        return withUiPromptLibraryArtifactReader(async reader => {
+          const results = await reader.readArtifactHeaders(refs);
+          return results.map(result => {
+            if (result.status === 'rejected') throw result.reason;
+            return result.value?.header ?? null;
+          });
+        }, { serverId: accountContext.serverId, accountContext, signal: context.signal });
       },
     } } : {}),
     filesystemActionExecute: createUiFilesystemAction(accountContext ?? undefined, opts?.filesystemActionDelivery),
@@ -1231,6 +2109,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return result;
     },
     roleActionExecute: async (args) => {
+      const accountRoleAction = readAccountRoleAction();
       if (!accountContext || !accountRoleAction) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       const input = RoleActionInputSchemasV1[args.actionId].parse(args.input);
@@ -1253,7 +2132,27 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     scopeAction: async ({ actionId, input, context }) => {
       throwIfAborted(context.signal);
       accountContext?.assertCurrent();
-      return await invokeScopeAction(actionId, input, context);
+      if (actionId === 'file.view.preference.set') {
+        if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const requested = ScopeActionInputSchemas[actionId].parse(input);
+        const result = await accountContext.mutateRawSettings(raw => ({
+          ...applyWorkspaceFileViewerPreferenceMutationV1(raw, requested.mutation),
+        }), { signal: context.signal, observeOutcome: true,
+          ...(requested.expectedSettingsVersion === undefined ? {} : {
+            expectedSettingsVersion: requested.expectedSettingsVersion, rebaseOnConflict: false,
+          }),
+        });
+        try {
+          const applied = requireOneShotAccountSettingsMutationApplied(result);
+          return { status: 'applied', settingsVersion: applied.settingsVersion };
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+            return { ok: false, errorCode: error.code, error: error.message };
+          }
+          throw error;
+        }
+      }
+      return await invokeScopeAction(actionId, input, context, opts?.scopeActionOwner);
     },
     diagnosticsAction: async ({ actionId, context }) => {
       if (!accountContext) return { status: 'unavailable' };
@@ -1261,29 +2160,122 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         context, request: accountContext.request, assertCurrent: accountContext.assertCurrent,
       });
     },
-    connectedServiceAction,
-    usageActions,
-    publicProfileActions: accountContext && publicProfileHome && usageActions
-      ? createUiPublicProfileActionPorts(accountContext, publicProfileHome, usageActions,
-        (actionId, input, context) => executor.execute(actionId, input, context)) : undefined,
-    usageSourceAction: accountContext ? createUiUsageSourceActionPort(accountContext, opts?.usageSourceDismiss) : undefined,
+    get connectedServiceAction() { return readConnectedServiceAction(); },
+    get usageActions() { return readUsageActions(); },
+    get publicProfileActions() { return readPublicProfileActions(); },
+    usageSourceAction: accountContext ? createUiUsageSourceActionPort(accountContext) : undefined,
     scmActionExecute,
     appShellAction: createAppShellAction(accountContext),
+    clientActionExecute: request => executeDesktopAppWindowClientAction(request, {
+      screenCaptureSendDraftOnly: opts?.screenCaptureSendDraftOnly,
+      screenCaptureWindowPress: opts?.screenCaptureWindowPress,
+    }, {
+      clientId: () => apiSocket.getSocketId(),
+      dispatch: async (request, clientId) => {
+        if (!accountContext) return clientActionUnavailable(request.actionId);
+        const machineId = resolveUiAccountActionFallbackMachineId(accountContext, { allowUnreachableFallback: true });
+        if (!machineId) return clientActionUnavailable(request.actionId);
+        try {
+          const response = await apiSocket.callClientAction({ machineId,
+            request: buildUiActionDispatchRequestV1(request),
+            answeringClient: { clientId, requireSingle: true },
+            signal: request.context.signal,
+          });
+          return parseClientActionDispatchResult(request.actionId, response.result)
+            ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        } catch (error) {
+          if (readRpcFailureCode(error) === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
+            return clientActionUnavailable(request.actionId);
+          }
+          throw error;
+        }
+      },
+    }),
+    desktopWindowsOpen: async ({ input, context }) => {
+      context.signal?.throwIfAborted();
+      // The native lifecycle producer owns creation, reuse and placement together.
+      const { openDesktopAppWindow } = await import('@/desktop/window/appWindowRuntime');
+      return await openDesktopAppWindow(input);
+    },
+    desktopNotchSet: async args => {
+      const { createDesktopNotchActionDeps } = await import('./desktopNotchActions');
+      return createDesktopNotchActionDeps().desktopNotchSet(args);
+    },
+    desktopDisplaysList: async args => {
+      const { createDesktopDisplayActionDeps } = await import('./desktopDisplayActions');
+      return createDesktopDisplayActionDeps().desktopDisplaysList(args);
+    },
+    screenCaptureAction: async args => {
+      const { createNativeScreenCaptureAction } = await import('./screenCaptureActions');
+      return createNativeScreenCaptureAction({
+        sendDraftOnly: opts?.screenCaptureSendDraftOnly,
+        captureWindowPress: opts?.screenCaptureWindowPress,
+        discard: opts?.screenCaptureDiscard,
+      })(args);
+    },
     notificationConfigurationAction: createNotificationConfigurationAction(accountContext ?? null),
     bugReportSubmit: createBugReportSubmitAction(accountContext ?? null),
     appUpdateAction: executeAppUpdateAction,
-    updatesAction: createUpdatesAction(accountContext),
-    clipboardWrite: async ({ text, signal }) => {
+    updatesAction: createUpdatesAction(accountContext, (parentId, actionId, input, context) => {
+      const { actionCaller, executeOrdinaryChildAction, signal } = context;
+      if (opts?.admittedClientActionId === parentId && actionCaller?.kind === 'session'
+          && context.authority !== 'present_user') {
+        const parent = opts.admittedClientActionParent;
+        if (parent && accountContext) {
+          return executeAdmittedClientActionChildAtMachine({ parent, serverId: accountContext.serverId,
+            accountId: accountContext.accountId, sessionId: actionCaller.sessionId, actionId, input, signal });
+        }
+      } else if (executeOrdinaryChildAction && accountContext) {
+        return executeOrdinaryChildAction(actionId, input, { signal, serverId: accountContext.serverId,
+          expectedAccountId: accountContext.accountId,
+          execute: (childId, childInput, childContext) => createDefaultActionExecutor().execute(childId, childInput, childContext) });
+      }
+      return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
+    }),
+    saveClientFile: async args => {
+      const { saveClientFile } = await import('@/sync/runtime/files/saveFileBytes');
+      return saveClientFile(args);
+    },
+    saveClientBrowserDownload: async args => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const { saveBrowserDownload } = await import('@/sync/runtime/files/browserDownload');
+      return saveBrowserDownload(args, accountContext.accountLifetime.scope);
+    },
+    externalUrlOpen: async ({ url, signal }) => {
       throwIfAborted(signal);
       accountContext?.assertCurrent();
-      const copied = await setClipboardStringSafe(text);
+      // Keep the platform open in this invocation: no pre-opened popup on refusal,
+      // deferred task, retry, URL publication or second opener.
+      return await openExternalUrl(url) ? { status: 'opened' }
+        : { ok: false, errorCode: 'external_link_unavailable', error: 'external_link_unavailable' };
+    },
+    clipboardWrite: async ({ signal, ...content }) => {
+      throwIfAborted(signal);
+      accountContext?.assertCurrent();
+      const copied = await setClipboardStringSafe(content);
       throwIfAborted(signal);
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
     },
-    hostExternalSessionAction: executeExternalSessionBrowseAction,
+    hostExternalSessionAction: args => executeExternalSessionBrowseAction(args, {
+      isFollowIntentCurrent: opts?.isExternalSessionFollowIntentCurrent,
+      captureMaterializeProgress: opts?.captureExternalSessionMaterializeProgress,
+      takeoverIntent: opts?.externalSessionTakeoverIntent,
+    }),
     settingsDeclarationAction: createSettingsDeclarationAction({
       serverId: accountContext?.serverId,
+      approvalProfiles: accountContext ? {
+        list: () => readApprovalProfileCatalog(accountContext),
+        change: (change, signal) => executeUiApprovalProfileChange(accountContext, change, signal),
+      } : undefined,
+      sessionApprovalConsents: accountContext ? {
+        list: accountContext.workflowArtifacts.list,
+        create: async input => {
+          const { artifactId, revision } = await accountContext.createArtifactDocument(input);
+          return { artifactId, revision };
+        },
+        update: accountContext.workflowArtifacts.update,
+      } : undefined,
       host: settingsHost,
       tauriDesktop: settingsHosts.tauriDesktop(settingsHost),
       readPageGate: readSettingsPageGate,
@@ -1301,10 +2293,20 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         return true;
       },
       mutationServices: { readAgentCatalog: createVoiceAgentSettingsCatalogReader(accountContext ?? null),
+        prepareLegacyAgentSelection: createLegacyVoiceChatSelectionPreparer(accountContext ?? null,
+          createVoiceAgentSettingsCatalogReader(accountContext ?? null),
+          { onBlockingApprovalPending: opts?.onBlockingApprovalPending }),
+        ...(accountContext ? { importLegacyVoiceChat: async (context: ActionExecutorContext) => {
+          const { importLegacyVoiceOpenAiChatProvider } = await import('@/sync/ops/settings/legacyVoiceChatImport');
+          return importLegacyVoiceOpenAiChatProvider(accountContext.accountLifetime.scope, undefined, {
+            actionContext: context, executorOptions: { onBlockingApprovalPending: opts?.onBlockingApprovalPending },
+          });
+        } } : {}),
         ...(accountContext && opts?.voiceSettingsEdit ? { voiceSettingsEdit: opts.voiceSettingsEdit } : {}),
         ...(accountContext && opts?.voiceModelPackPresentation ? { voiceModelPackPresentation: opts.voiceModelPackPresentation } : {}),
         ...(accountContext ? createAtmosphereSettingServices(accountContext) : {}),
         ...(accountContext && opts?.publicProfileAtmosphereDraft ? { publicProfileAtmosphereDraft: opts.publicProfileAtmosphereDraft } : {}),
+        ...(accountContext && opts?.projectAtmosphereEdit ? { projectAtmosphereEdit: opts.projectAtmosphereEdit } : {}),
         ...(accountContext ? { readConnectedAccountPurposes: async (signal?: AbortSignal) => {
           const { readAdmittedConnectedAccountCatalogInContext } = await import('@/sync/api/account/apiConnectedAccountCatalog');
           const snapshot = await readAdmittedConnectedAccountCatalogInContext(accountContext, 'purposes', signal);
@@ -1340,6 +2342,9 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
                 return { status: 'completed', value: result };
               }, 'danger');
             } catch (error) {
+              if (isAccountModeDowngradeUnverifiedError(error)) {
+                return { status: 'unavailable', reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
+              }
               return { status: 'unavailable', reason: error instanceof AccountSettingsHistoryRestoreInvalidError
                 ? 'history_invalid' : 'history_unavailable' };
             }
@@ -1370,7 +2375,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
                   : result ? { status: 'completed', value: result } : { status: 'cancelled' };
               }, 'danger');
             } catch (error) {
-              return { status: 'unavailable', reason: error instanceof HappyError ? error.code ?? 'encryption_conversion_unavailable' : 'encryption_conversion_unavailable',
+              return { status: 'unavailable', reason: error instanceof HappyError ? error.code ?? 'encryption_conversion_unavailable'
+                : isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : 'encryption_conversion_unavailable',
                 // Only a HappyError message is user-facing; other failures keep the generic copy.
                 value: { ...(error instanceof HappyError ? { message: error.message } : {}),
                   ...(error instanceof AccountEncryptionModeChangedError ? { mode: error.mode } : {}),
@@ -1381,18 +2387,18 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       },
       isFeatureEnabled: async (featureId) => {
         const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext?.serverId });
-        const settings = accountContext ? await accountContext.readSettings() : storage.getState().settings;
+        const settings = readAccountSettingsSnapshot();
         return resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings, snapshot })?.state === 'enabled';
       },
       readAccountSettings: async () => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
-        return await accountContext.readSettings();
+        return readAccountSettingsSnapshot();
       },
       ...(accountContext ? { setClientEncryptionRequirement: (enabled: boolean) =>
         setClientEncryptionRequirement(accountContext, enabled) } : {}),
-      writeAccountSettings: async (delta) => {
+      writeAccountSettings: async (delta, actionRequestId) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
-        await accountContext.mutateRawSettings((raw) => ({ ...raw, ...delta }));
+        await accountContext.mutateRawSettings((raw) => ({ ...raw, ...delta }), { actionRequestId });
       },
       mutateAccountSettings: async (mutate, options) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
@@ -1410,9 +2416,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         write: (settings: AutomationV3Settings) => accountContext.runPrepared(() => updateAutomationSettings(accountContext.credentials, settings, accountContext)),
       } } : {}),
     }),
-    ...(accountContext ? { workBoardArtifacts: opts?.workBoardArtifacts ?? createWorkBoardArtifactPortV1(accountContext.workflowArtifacts, {
-      shouldContinue: accountContext.accountLifetime.isCurrent,
-    }) } : {}),
+    get workBoardArtifacts() { return readWorkBoardArtifacts(); },
     ...(accountContext ? { launchProfilePublish: async (input, context) => {
       throwIfAborted(context?.signal);
       let capturedRow: Readonly<{ record: ProfileRecordV1; revision: number }> | null = null;
@@ -1456,37 +2460,45 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         runtimeAccountId: accountContext.accountId } } : {}) });
     } } : {}),
     ...(accountContext ? createUiNotificationActionDeps({ account: accountContext }) : {}),
-    pluginsDevLoopAction: executeMachineOwnedPluginAction,
-    ...(opts?.pluginSessionHookManagementAction ? { pluginSessionHookManagementAction: opts.pluginSessionHookManagementAction } : {}),
+    pluginsDevLoopAction: executeMachineOwnedAction,
+    pluginSessionHookManagementAction: opts?.pluginSessionHookManagementAction ?? (async ({ actionId, input, serverId, signal }) => {
+      if (actionId !== 'plugins.sessionHooks.status.get') {
+        return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+      }
+      const { machineId, ...request } = input;
+      if (!machineId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const { machinePluginSessionHookStatusGet } = await import('@/sync/ops/machinePluginSessionHooks');
+      return withAccountLifetime(signal, signal => machinePluginSessionHookStatusGet({
+        ...request, machineId, serverId, accountId: accountContext?.accountId, signal,
+      }));
+    }),
     ...(accountContext ? { npmRegistryProfileAction: createUiNpmRegistryProfileAction(accountContext, opts?.npmRegistryProfileDelivery) } : {}),
     ...(accountContext ? createPluginAccountAdministrationActionDeps(accountContext, opts?.pluginAccountAdministrationIsCurrent,
       opts?.pluginAccountAdministrationProjection) : {}),
     ...(accountContext ? createPluginExecutionOriginActionDeps(accountContext) : {}),
     ...(accountContext ? { pluginSettingsAdministrationAction: createUiPluginSettingsAdministrationAction(accountContext) } : {}),
+    ...(accountContext ? { automationOccurrenceAction: createUiOccurrenceAction(accountContext) } : {}),
     automationConversationAction: async (args) => args.context
-      ? await executeMachineOwnedPluginAction({ actionId: args.actionId, input: args.input, context: args.context })
+      ? await executeMachineOwnedAction({ actionId: args.actionId, input: args.input, context: args.context })
       : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
-    ...(accountContext ? { artifactAction: createUiArtifactAction(accountContext, { onPublicLinkIssued: opts?.onPublicLinkIssued }) } : {}),
-    ...(accountContext ? {
-      profileActionExecute: createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }),
-      mcpServerAction: createUiMcpServerActionExecuteV1(accountContext, connectedServiceAction, {
-        ...(promptLibraryStore?.organization ? { registryActionExecute: createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) } : {}),
-        ...((opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction) ? {
-          personalSavedSecretActionExecute: createUiPersonalSavedSecretActionExecute(accountContext, (opts?.homeDomainAction ?? capturedFamilyPorts!.homeDomainAction)!),
-        } : {}),
-      }),
-      providerActionExecute: createUiProviderActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }),
-    } : {}),
-    ...(accountContext ? { remoteHostActionExecute: createUiRemoteHostActionExecuteV1(accountContext, opts?.openRoute) } : {}),
+    get artifactAction() { return readArtifactAction(); },
+    get cloudSocialPostAction() { return readCloudSocialPostAction(); },
+    get botTemplateAction() { return readBotTemplateAction?.(); },
+    get prepareBotTemplateInstantiation() { const action = readBotTemplateAction?.(); return action && (request => action.prepareInstantiation(request)); },
+    get prepareBotTemplateUpdate() { const action = readBotTemplateAction?.(); return action && (request => action.prepareUpdate(request)); },
+    get prepareBotTemplateRelease() { const action = readBotTemplateAction?.(); return action && (request => action.prepareRelease(request)); },
+    get themeAction() { return readThemeAction(); },
+    get profileActionExecute() { return readProfileAction(); },
+    get registryActionExecute() { return readRegistryAction(); },
+    get mcpServerAction() { return readMcpServerAction(); },
+    get providerActionExecute() { return readProviderAction(); },
+    get remoteHostActionExecute() { return readRemoteHostAction(); },
     ...(accountContext ? { artifactAccessAction: createArtifactAccessActionsV1({
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
       transport: accountContext.artifactAccessGrants,
+      prepareSharing: (resource, signal) => prepareWidgetAreaSharingV1(accountContext, resource, signal),
     }) } : {}),
-    ...(opts?.workflowAction
-      ? { workflowAction: opts.workflowAction }
-      : accountContext
-        ? { workflowAction: createUiWorkflowAction({ account: accountContext }) }
-        : {}),
+    get workflowAction() { return readWorkflowAction(); },
     ...(accountContext ? {
       readAdmittedInputTypeOptions: async ({ input, context }) => {
         const { consumer } = getActionSpec('action.options.resolve').inputSchema.parse(input) as PublicActionInputById['action.options.resolve'];
@@ -1512,15 +2524,19 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           || context.runtimeAccountId && context.runtimeAccountId !== accountContext.accountId) return { kind: 'incomplete' };
         try {
           throwIfAborted(signal); accountContext.assertCurrent();
-          const { session } = await runWithServerRequestAuthorityForServerAccountScope({
+          const hydration = await runWithServerRequestAuthorityForServerAccountScope({
             scope: accountContext.accountLifetime.scope, activeRequest: accountContext.request,
-          }, authority => readSessionSnapshotForAuthority({ authority, sessionId: exact.sessionId,
-            isCurrent: () => !signal?.aborted && accountContext.accountLifetime.isCurrent() }));
+          }, authority => sync.ensureSessionVisibleForMessageRoute(exact.sessionId, {
+            serverId: exact.serverId, authority, hydrateMessages: false,
+            ...(signal ? { signal } : {}),
+            scopeCurrentness: () => !signal?.aborted && accountContext.accountLifetime.isCurrent(),
+          }));
           throwIfAborted(signal); accountContext.assertCurrent();
-          return session.id === exact.sessionId ? { kind: 'unique', address: exact } : { kind: 'incomplete' };
-        } catch (error) {
+          if (hydration.kind === 'available') return { kind: 'unique', address: exact };
+          return hydration.kind === 'missing' && hydration.cause === 'not_found' ? { kind: 'none' } : { kind: 'incomplete' };
+        } catch {
           throwIfAborted(signal);
-          return error instanceof SessionSnapshotReadError && error.httpStatus === 404 ? { kind: 'none' } : { kind: 'incomplete' };
+          return { kind: 'incomplete' };
         }
       }
       // Natural references use the one admitted corpus: mounted membership or
@@ -1538,6 +2554,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         // The acquisition hydrated the admitted rows; resolve on the store after it.
       }, options ? { state: storage.getState(), options } : null);
     }),
+    prepareApprovalExecutionOriginContext: createUiActionExecutionOriginContextPreparer(accountContext),
     isApprovalExecutionOriginCurrent: async ({ origin, request, signal, reportStale }) => {
       const stale = (reason: ApprovalStaleReason) => { reportStale?.(reason); return false; };
       if (!accountContext) return stale('account_unavailable');
@@ -1548,29 +2565,22 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         accountId: accountContext.accountId,
         reportStale,
       })) return false;
-      if (isMountedPluginBlockingApprovalEligibleForLiveClient(request) && origin.caller.kind === 'plugin' && origin.machineId) {
-        // Reuse the exact daemon's current source producer. A retained app
-        // invocation keeps its operands locally; its plugin never becomes host.
-        const current = await machinePluginUiTargetedContributionsRead(origin.machineId, {
-          serverId: accountContext.serverId, pluginId: origin.caller.pluginId,
-          accountLifetime: accountContext.accountLifetime, ...(signal ? { signal } : {}),
-        });
-        accountContext.assertCurrent();
-        if (signal?.aborted || !current.supported) return stale('currentness_read_failed');
-        return pluginSourceCustodyV1Equal(origin.caller.sourceCustody, current.targetedContributions.target.sourceCustody)
-          || stale('plugin_source_changed');
-      }
+      const executor = resolveApprovalExecutor(request);
+      // Plugins are trusted code (ruling 2026-10-29): the person approved this exact Action and
+      // input, and a genuine plugin update keeps that approval (ruling 2026-11-02), so the plugin's
+      // current source is not re-read here.
       // Exact-daemon families verify their signed input at that daemon. For an
-      // app-owned Account proposal, verify against the fresh Home installation
-      // identity before the Artifact claim and again immediately before effect.
+      // app-owned Account proposal, verify once against the fresh Home installation
+      // identity before the Artifact claim; the claim and effect consume that admission.
       const authorization = origin.externalActionExecutionAuthorization;
-      if (!authorization || requiresExactDaemonApprovalReplay(request)) return true;
+      if (!authorization || executor.kind !== 'app') return true;
       if (request.v !== 2 || !origin.machineId || !origin.target || !origin.externalActionInputSignature
         || origin.actionId !== request.actionId
         // Public creation authenticates proposal authoring. Its installed producer
         // signs the reviewed target/input below; the carrier never authorizes the effect.
         || (authorization.binding.actionId !== request.actionId && authorization.binding.actionId !== 'approval.request.create')
-        || origin.caller.kind !== 'session' || request.createdBy.sessionId !== origin.caller.sessionId) return stale('credential_changed');
+        || (origin.caller.kind === 'session' ? request.createdBy.sessionId !== origin.caller.sessionId
+          : origin.caller.kind !== 'host')) return stale('credential_changed');
       const source = await readOriginalAccountActionMachine(accountContext, origin.machineId, signal);
       accountContext.assertCurrent();
       return Boolean(source && source.revokedAt === null && source.replacedByMachineId === null
@@ -1628,7 +2638,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         preparation,
       );
     },
-    ...(accountContext ? { homeHubArtifacts: createHomeHubArtifactPortV1(accountContext.homeHubArtifactTransport, {
+    ...(accountContext ? { reviewRecords: () => createReviewRecordPortV1(accountContext.homeHubArtifactTransport),
+      homeHubArtifacts: createHomeHubArtifactPortV1(accountContext.homeHubArtifactTransport, {
       accountId: accountContext.accountId,
       shouldContinue: accountContext.accountLifetime.isCurrent,
       readWidgets: async (signal, layout) => {
@@ -1643,7 +2654,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         if ('ok' in candidates) throw Object.assign(new Error(candidates.error), { code: candidates.errorCode });
         const referenced = new Set(layout ? flattenWidgetLayoutWidgetsV1(layout.items).flatMap(({ instance }) => instance.definition.kind === 'artifact' ? [instance.definition.artifactId] : []) : []);
         if (referenced.size === 0) return candidates;
-        const definitions = await widgetDefinitionDeps.widgetDefinitionArtifacts?.summaries([...referenced], signal) ?? [];
+        const definitions = await readWidgetActionDeps().widgetDefinitionArtifacts?.summaries([...referenced], signal) ?? [];
         accountContext.assertCurrent();
         const { describeWidgetDefinitionSummaryV1 } = await import('@/components/widgets/widgetCatalog');
         return [...candidates, ...definitions.map(summary => describeWidgetDefinitionSummaryV1(summary,
@@ -1666,9 +2677,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     readAgentHtmlNetworkPolicy: async () => {
       if (!accountContext) return 'ask';
       accountContext.assertCurrent();
-      const settings = await accountContext.readSettings();
-      accountContext.assertCurrent();
-      return settings.agentHtmlNetworkPolicy;
+      return readAccountSettingsSnapshot().agentHtmlNetworkPolicy;
     },
     sessionBoardPrepareItem: prepareSessionBoardItemForUi,
     sessionBoardAction: async (args) => {
@@ -1711,6 +2720,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (executed.status === 'ok') return executed.value;
       // Retirement discards Account-owned result content, but cannot undo a sent write.
       return projectRetiredSessionBoardActionFailure({
+        actionId: args.actionId,
         mutationDispatched,
         retirementStatus: executed.status,
         recoveryDetails,
@@ -1718,17 +2728,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     },
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
     readContributedActionSchemas: opts?.readContributedActionSchemas,
+    readSessionMemoryEnabled: opts?.readSessionMemoryEnabled,
     isActionEnabled: (actionId: ActionId, ctx) =>
       {
         if (opts?.isActionEnabled && !opts.isActionEnabled(actionId, ctx)) {
-          return false;
-        }
-        if (
-          !isActionEnabledByActionsSettings(actionId, resolveActionsSettingsSnapshot(), {
-            surface: ctx.surface ?? null,
-            placement: ctx.placement ?? null,
-          })
-        ) {
           return false;
         }
         if (actionId !== 'session.mode.set') {
@@ -1741,19 +2744,55 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
         return isSessionModeActionAvailable(session);
       },
-    isActionApprovalRequired: (actionId, ctx, input, defaultUiConfirmation?: boolean) => {
-      const operationSettings = actionId === 'settings.invoke' ? accountContext?.readLiveSettings() : null;
-      const anchor = input && typeof input === 'object' && 'anchor' in input && typeof input.anchor === 'string' ? input.anchor : '';
-      const operationPolicy = operationSettings ? resolveSettingsDeclarationOperationApprovalPolicy(anchor, operationSettings) : undefined;
-      const operationSafety = actionId === 'settings.invoke' ? operationPolicy?.requiresApproval === false ? 'safe' : 'danger' : undefined;
-      return isActionApprovalRequiredByAccountSettings(actionId, readAccountSettingsSnapshot(), {
-        surface: ctx.surface ?? null,
-        authority: ctx.authority,
-        actionCaller: ctx.actionCaller,
-        presentUserConfirmation: ctx.presentUserConfirmation,
-      }, { defaultSafety: operationSafety, defaultUiConfirmation: defaultUiConfirmation ?? operationPolicy?.uiConfirmationRequired, input });
+    readApprovalProfile: accountContext ? (id, context) => readBoundApprovalProfile(accountContext, id, context.signal) : undefined,
+    readActionApprovalProfileId: async context => {
+      const caller = context.actionCaller;
+      const voiceBinding = context.surface === 'voice' ? opts?.admittedVoiceBinding?.sessionAddress : null;
+      const voiceAddress = typeof voiceBinding === 'function' ? await voiceBinding() : voiceBinding;
+      const sessionId = context.surface === 'voice' && voiceBinding !== undefined
+        ? voiceAddress?.sessionId : caller?.kind === 'session' ? caller.sessionId : undefined;
+      // Home Voice has no working Session and uses Account rows only.
+      if (!sessionId) return undefined;
+      if (!accountContext || (voiceAddress && !areServerProfileIdentifiersEquivalent(voiceAddress.serverId, accountContext.serverId))) {
+        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      }
+      // An unreadable caller or bound Voice Session leaves its profile selection unknown.
+      const session = await runWithServerRequestAuthorityForServerAccountScope({
+        scope: accountContext.accountLifetime.scope, activeRequest: accountContext.request,
+      }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
+        includeTurns: false, signal: context.signal, isCurrent: accountContext.accountLifetime.isCurrent }))
+        .then(read => read.session, error => { if (error instanceof SessionSnapshotReadError) return null; throw error; });
+      const metadata = session ? readSessionOwnerMetadataView(session) : null;
+      if (session && context.surface === 'voice' && !isSessionAccessOwner(session.access, session.accessLevel) && !metadata) {
+        // Shared layout-one Sessions keep the owner's profile private; Account rows still apply.
+        return { approvalProfileId: null, approvalProfileTeamOrGroupDerived: true };
+      }
+      if (!session || !metadata) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      const approvalProfileId = resolveSessionApprovalProfileReferenceV1(metadata);
+      return { approvalProfileId, approvalProfileTeamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true
+        || (context.surface === 'voice' && !isSessionAccessOwner(session.access, session.accessLevel)) };
+    },
+    // Host facts for the shared approval router: the person's settings (with the Source Control
+    // preference) and installed Settings declarations' operations, classified like the built-ins.
+    readActionsSettings: () => resolveExecutorActionsSettingsV1(readAccountSettingsSnapshot()),
+    readSideQuestionLaunchPreferences: async (sessionId, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+      const { target } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
+      if (!target) return { ok: false, errorCode: 'execution_run_target_not_selected', error: 'execution_run_target_not_selected' };
+      const settings = readAccountSettingsSnapshot();
+      return {
+        machineId: target.machineId,
+        runner: settings.sideQuestionRunnerV1,
+        replay: { kind: 'side_question.v1', strategy: settings.sideQuestionReplayStrategy,
+          maxSeedChars: settings.sideQuestionReplayMaxSeedChars, transcriptAccess: settings.sideQuestionTranscriptAccess },
+      };
+    },
+    readSettingsDeclarationOperation: anchor => {
+      const settings = accountContext?.readLiveSettings();
+      return settings ? readSettingsDeclarationOperation(anchor, settings) : undefined;
     },
     ...createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext),
+    sessionDelete: createUiSessionDeleteAction(accountContext),
     resolveSessionSpawnAgentInventorySelection: args => resolveSessionSpawnAgentInventorySelectionForActions({ ...args,
       signal: accountContext?.invocationSignal, accountLifetime: accountContext?.accountLifetime }),
     prepareLocalServiceStartApproval: async ({ input, context }) => {
@@ -1769,7 +2808,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return response.success && response.data.startReview ? response.data.startReview : unavailable;
     },
     runtimeActionExecute: async (args) => {
-      const featureId = getActionRequiredServerFeatureId(args.actionId, args.context);
+      const featureId = getActionRequiredServerFeatureId(args.actionId, args.context, args.input);
       if (featureId === 'browser.automation') {
         const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext?.serverId ?? args.context.serverId ?? undefined });
         accountContext?.assertCurrent();
@@ -1784,11 +2823,27 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return await runtimeActionExecute(args);
     },
     uiCommandPaletteAction: executeCommandPaletteAction,
-    uiPetChooseAction: createUiPetChooseAction(accountContext ?? null, opts?.openRoute),
+    get uiPetChooseAction() { return readUiPetChooseAction(); },
+    get preparePetImport() { return readPreparePetImport(); },
+    get petAction() { return readPetAction(); },
     voiceConversationAction: async ({ actionId, input, context }) => {
       throwIfAborted(context.signal);
       if (!accountContext?.readLiveSettings()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       accountContext.assertCurrent();
+      if (actionId === 'ui.voice_global.conversations.list') {
+        const { executeVoiceConversationHistoryListAction } = await import('@/voice/history/voiceHistoryActions');
+        return executeVoiceConversationHistoryListAction(input,
+          () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, {
+            scope: accountContext.accountLifetime.scope, lifetime: accountContext.accountLifetime, signal: context.signal,
+          });
+      }
+      if (actionId === 'ui.voice_global.say.start' || actionId === 'ui.voice_global.say.stop') {
+        const { executeVoiceSpeechAction } = await import('./voiceSpeechAction');
+        accountContext.assertCurrent();
+        if (!accountContext.readLiveSettings()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+        // The Protocol executor admitted this exact Action's closed input before entering this port.
+        return await executeVoiceSpeechAction(actionId, input as Parameters<typeof executeVoiceSpeechAction>[1], context.signal, opts?.voiceSpeechSource);
+      }
       if (isVoiceHistoryActionId(actionId)) {
         const [{ executeVoiceHistoryAction }, { getDefaultVoiceHistoryConsumer }, { saveVoiceHistoryExportArtifact }] = await Promise.all([
           import('@/voice/history/voiceHistoryActions'), import('@/voice/history/defaultVoiceHistoryConsumer'),
@@ -1800,9 +2855,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         // The Protocol executor admitted this exact action's input before entering the host port.
         return await executeVoiceHistoryAction({ actionId, input } as Parameters<typeof executeVoiceHistoryAction>[0], opts?.voiceHistory ?? {
           consumer: getDefaultVoiceHistoryConsumer(), saveExportArtifact: saveVoiceHistoryExportArtifact,
-        }, isCurrent);
+        }, isCurrent, async (sessionId: string) => {
+          const child = context.hostReviewedChild;
+          if (!child) throw new HappyError('credential_scope_denied', false, { code: 'credential_scope_denied' });
+          const result = await child.invoke({ action: 'session.delete', role: 'delete', input: { sessionId } });
+          requireActionSuccess(result, 'session.delete');
+        });
       }
       const opensMicrophone = actionId === 'ui.voice_global.start' || actionId === 'ui.voice_global.recover'
+        || actionId === 'ui.voice_global.new_conversation' || actionId === 'ui.voice_global.continue_conversation'
         || (actionId === 'ui.voice_global.set_muted' && input && typeof input === 'object' && 'muted' in input && input.muted === false)
         || actionId === 'ui.voice_global.hold_begin' || actionId === 'ui.voice_global.brief.request'
         || actionId === 'ui.voice_global.brief.retry' || actionId === 'ui.voice_global.dictation.start';
@@ -1820,20 +2881,36 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         return result.ok ? result.result : result;
       }
       if (actionId.startsWith('ui.voice_global.brief.')) {
-        const { executeVoiceBriefOperation } = await import('@/components/voice/brief/voiceBriefActionRuntime');
+        const { executeVoiceBriefOperationFromUi } = await import('@/components/voice/brief/voiceBriefActionRuntime');
         accountContext.assertCurrent();
         throwIfAborted(context.signal);
         const operation = actionId === 'ui.voice_global.brief.request' ? 'request' : actionId === 'ui.voice_global.brief.retry' ? 'retry'
           : actionId === 'ui.voice_global.brief.close' ? 'close' : 'stop';
-        const result = executeVoiceBriefOperation(operation, input as Readonly<{ expectedAttemptId?: string }>);
+        const briefSurface = context.approvedActionReplay?.origin?.surface ?? context.surface;
+        const result = await executeVoiceBriefOperationFromUi(operation, input as Readonly<{ expectedAttemptId?: string }>, async () => {
+          const [{ router }, { openWorkspaceHrefOrElse }] = await Promise.all([
+            import('expo-router'), import('@/components/appShell/workspace/workspaceActionRuntime'),
+          ]);
+          accountContext.assertCurrent();
+          throwIfAborted(context.signal);
+          if (opts?.openRoute) { await opts.openRoute('/'); return; }
+          await openWorkspaceHrefOrElse('/', () => router.push('/'));
+        }, briefSurface === 'voice' ? 'account' : 'sidebar');
         return result.ok ? result.result : { ...result, error: result.errorCode };
       }
-      const [{ executeVoiceConversationAction }, { router }, { resolveHref }, { openWorkspaceHrefOrElse }] = await Promise.all([
+      const modules = await Promise.all([
         import('./voiceConversationAction'), import('expo-router'), import('expo-router/build/link/href'),
         import('@/components/appShell/workspace/workspaceActionRuntime'),
-      ]);
+      ]).catch((error: unknown) => {
+        const errorCode = context.surface === 'ui' ? readServerUnreachableModuleLoadCode(error) : null;
+        if (!errorCode) throw error;
+        return { ok: false as const, errorCode, error: errorCode, effectAttempted: false,
+          failureCause: { ...projectActionFailureCauseV1(error, 'voice.action_load'), errorCode } };
+      });
       accountContext.assertCurrent();
       throwIfAborted(context.signal);
+      if ('ok' in modules) return modules;
+      const [{ executeVoiceConversationAction }, { router }, { resolveHref }, { openWorkspaceHrefOrElse }] = modules;
       return await executeVoiceConversationAction(actionId, input, { signal: context.signal, isCurrent: () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, navigate: async (href) => {
         accountContext.assertCurrent();
         throwIfAborted(context.signal);
@@ -1842,14 +2919,57 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         await openWorkspaceHrefOrElse(resolveHref(destination), () => router.push(destination));
       } });
     },
-    uiCurrentContextAction: (request) => executeCurrentUiContextAction(request, { execute: executor.execute, context: request.context }),
+    executeOrdinaryChildAction: ({ actionId, input, context }) => {
+      // Mounted commands can return before their modal reads start. Re-enter
+      // the ordinary Account lifetime, without the parent's replay admission.
+      const { admittedClientActionId: _parentAction, admittedClientActionParent: _parentCustody, ...ordinaryOptions } = opts ?? {};
+      return createDefaultActionExecutor(ordinaryOptions).execute(actionId, input, context);
+    },
+    uiCurrentContextAction: (request) => {
+      const { actionCaller, executeOrdinaryChildAction, serverId, runtimeAccountId } = request.context;
+      let context = request.context;
+      if (opts?.admittedClientActionId === request.actionId && actionCaller?.kind === 'session'
+          && context.authority !== 'present_user' && executeOrdinaryChildAction) {
+        const parent = opts.admittedClientActionParent;
+        context = { ...context, executeOrdinaryChildAction: (actionId, input, operation) => {
+          if (!isMountedTeamCredentialUsageChildActionV1(request.actionId, actionId)) {
+            return executeOrdinaryChildAction(actionId, input, operation);
+          }
+          // The answering App can send operands back only to the same Home and
+          // Account that supplied its pending Session command.
+          if (!parent || !serverId || !runtimeAccountId || !operation || operation.serverId !== serverId
+              || operation.expectedAccountId !== runtimeAccountId) {
+            return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
+          }
+          return executeAdmittedClientActionChildAtMachine({ parent, serverId, accountId: runtimeAccountId,
+            sessionId: actionCaller.sessionId, actionId, input, signal: operation.signal });
+        } };
+      }
+      return opts?.uiCurrentContextAction
+        ? opts.uiCurrentContextAction({ ...request, context })
+        : executeCurrentUiContextAction({ ...request, context }, { execute: executor.execute, context });
+    },
     accountHomeContinuationAction: (request) => executeCurrentUiContextAction(request),
-    sessionAuthoringOpen: args => openSessionAuthoringDraft(args, accountContext ?? undefined),
-    invokeContributedAction: (request) => executeCurrentUiContextContributedAction(request, {
-      execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: request.context,
-    }, accountContext?.accountLifetime),
+    sessionAuthoringOpen: args => openSessionAuthoringDraft(args, accountContext ?? undefined, opts?.sessionAuthoringPresentation),
+    sessionSpaceMembershipSet: args => setSessionSpaceMembership(args, accountContext ?? undefined),
+    invokeContributedAction: (request) => {
+      // Nested plugin Actions retain their own exact declaration. Enter the
+      // UI front door so preparation binds that catalog, rather than borrowing
+      // this protocol executor's already-captured parent catalog.
+      const host = createDefaultActionExecutor(opts);
+      return executeCurrentUiContextContributedAction(request, {
+        execute: Object.assign(host.execute, { prepare: host.prepare }), context: request.context,
+      }, accountContext?.accountLifetime);
+    },
     uiFindAction: executeFindAction,
     uiPromptPickerOpen: executePromptPickerOpenAction,
+    uiPromptPickerAction: executePromptPickerAction,
+    uiPromptHistory: executePromptHistoryAction,
+    sessionMessagePinsAction: async request => {
+      if (!accountContext) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+      throwIfAborted(request.context.signal);
+      return { ok: true, result: executeSessionMessagePinsAction(accountContext, request.input) };
+    },
     nextPendingSession: (context) => invokeNextPendingRequest({
       expectedServerId: context.serverId,
       signal: context.signal,
@@ -1880,26 +3000,37 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       input,
       signal ? { signal } : undefined,
     ),
-    accountApiTokensCreateAction: async ({ input, signal }) => await createCurrentAccountApiToken(
-      input,
-      signal ? { signal } : undefined,
-    ),
+    accountSignInsListAction: async ({ input, signal }) => await listAccountSignIns(input, { accountContext, signal }),
+    accountSignInsRevokeAction: async ({ input, signal }) => await revokeAccountSignIn(input, { accountContext, signal }),
+    accountSignInsRevokeLegacyAction: async ({ signal }) => await revokeLegacyAccountSignIns({ accountContext, signal }),
+    accountApiTokensCreateAction: async ({ input, signal, context }) => {
+      const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+      const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.create', value: input, context,
+        host: await prepareApiTokenAuthoringHost(input.deployment, input.grant?.deployApproval, context) });
+      const body = prepared.body.deployment && accountContext?.serverIdentityId
+        ? { ...prepared.body, deployment: { ...prepared.body.deployment, serverId: accountContext.serverIdentityId } } : prepared.body;
+      return await createCurrentAccountApiToken(body, { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) });
+    },
     accountApiTokensListAction: async ({ input, signal }) => await listCurrentAccountApiTokens(
       input,
-      signal ? { signal } : undefined,
+      { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) },
     ),
     accountApiTokensRevokeAction: async ({ input, signal }) => await revokeCurrentAccountApiToken(
       input,
-      signal ? { signal } : undefined,
+      { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) },
     ),
     accountApiTokensRevokeAllAction: async ({ input, signal }) => await revokeAllCurrentAccountApiTokens(
       input,
-      signal ? { signal } : undefined,
+      { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) },
     ),
-    accountApiTokensUpdateAction: async ({ input, signal }) => await updateCurrentAccountApiToken(
-      input,
-      signal ? { signal } : undefined,
-    ),
+    accountApiTokensUpdateAction: async ({ input, signal, context }) => {
+      const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+      const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value: input, context,
+        host: await prepareApiTokenAuthoringHost(input.deployment, input.grant?.deployApproval, context) });
+      const body = prepared.body.deployment && accountContext?.serverIdentityId
+        ? { ...prepared.body, deployment: { ...prepared.body.deployment, serverId: accountContext.serverIdentityId } } : prepared.body;
+      return await updateCurrentAccountApiToken(body, { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) });
+    },
     ...(accountContext ? {
       accountSecurityGetAction: async ({ signal }) => {
         accountContext.assertCurrent();
@@ -1931,22 +3062,49 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         accountContext.assertResultCurrent(getActionSpec('account.email.change.request').sideEffectClass);
         return result;
       },
-      accountSecurityTerminalPresentUserSetAction: async ({ input, signal }) => {
-        accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => setAccountTerminalPresentUserPolicy(accountContext.request, input, signal));
-        accountContext.assertResultCurrent(getActionSpec('account.security.terminalPresentUser.set').sideEffectClass);
-        return result;
-      },
     } : {}),
 
     workspaceAction: invokeWorkspaceAction,
-    workflowAuthoringAction: invokeWorkflowAuthoringAction,
+    workflowAuthoringAction: request => invokeWorkflowAuthoringAction({ ...request,
+      context: { ...request.context,
+        // Keep the admitted binding, but enter each child's ordinary captured
+        // Account/approval lifecycle rather than the parent's lower-level graph.
+        ...(opts?.admittedClientActionId || opts?.useCapturedWorkflowDraftChildren ? {
+          executeChildAction: async (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => {
+            const parent = opts.admittedClientActionParent;
+            const caller = context?.actionCaller;
+            // The Machine host admits a non-person caller's Workflow writes; only
+            // the daemon holding this Session caller's parent can continue it.
+            const observationSetup = isWorkflowObservationSetupChildActionV1(request.actionId, actionId);
+            if (parent && caller?.kind === 'session' && context?.authority !== 'present_user'
+                && context?.serverId && context.runtimeAccountId
+                && (isWorkflowHostAdmittedChildActionIdV1(actionId) || observationSetup)) {
+              return executeAdmittedClientActionChildAtMachine({ parent, serverId: context.serverId,
+                accountId: context.runtimeAccountId, sessionId: caller.sessionId, actionId, input,
+                ...(context.signal ? { signal: context.signal } : {}) });
+            }
+            if (observationSetup && context?.authority !== 'present_user') {
+              return Promise.resolve({ ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
+            }
+            return createDefaultActionExecutor(opts).execute(actionId, input, context);
+          },
+        } : {}),
+      },
+    }),
     sessionOrganizationMove: async request => {
       if (!accountContext) return { status: 'unavailable' as const };
       return await invokeSessionListOrganizationAction({
         ...request,
         mutationScope: createSessionOrganizationMutationScopeForAccount(accountContext),
       });
+    },
+    sessionOrganizationAppearanceSet: async ({ input, signal }) => {
+      if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
+      throwIfAborted(signal);
+      const scope = createSessionOrganizationMutationScopeForAccount(accountContext);
+      if ('sessionId' in input) await writeSessionOrganizationAppearance({ scope, sessionId: input.sessionId, color: input.color });
+      else await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: input.workspaceKey, patch: { color: input.color } });
+      return { status: 'applied' as const };
     },
     sessionOrganizationPinSet: async ({ sessionId, request, serverId, signal }) => {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
@@ -1968,14 +3126,31 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
     },
     composerIngress: executeComposerIngressAction,
+    sessionInputHandoffCompose: composeSessionInputHandoff,
+    mediaAnnotation: async (args) => {
+      const { executeMediaAnnotationAction } = await import('./mediaAnnotationActionRuntime');
+      return executeMediaAnnotationAction(args);
+    },
     listReorder: executeListReorderAction,
     todoSessionLink: executeTodoSessionLinkAction,
     internalTaskAction: executeInternalTaskHostAction,
     sessionTerminalAction: invokeSessionTerminalAction,
-    actionOperationAction: async ({ actionId, input, signal }) => {
+    actionOperationAction: async ({ actionId, input, context, signal }) => {
       try {
+        if ((actionId === 'action.operations.list' || actionId === 'action.operations.get') && 'managed' in input && input.managed) {
+          if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+          const execution = await executeManagedMachineNativeAction({ account: accountContext, actionId, input, context,
+            ...(signal ? { signal } : {}) });
+          return execution.ok ? execution.result : execution;
+        }
+        if (accountContext && isRequesterOperationActionIdV1(actionId) && (!context.actionCaller || context.actionCaller.kind === 'host')) {
+          const execution = await executeOriginalAccountRequesterOperation({ account: accountContext, actionId, input,
+            requestId: context.actionRequestId ?? randomUUID(), authority: context.authority, context, ...(signal ? { signal } : {}) });
+          if (execution) return execution.ok ? execution.result : execution;
+        }
         return await executeActionOperationActionV1({
           actionId, input, ...(signal ? { signal } : {}),
+          context: { surface: context.surface, expectedAccountId: accountContext?.accountId },
           transport: async request => await actionMachineRpc({
             ...request,
             ...(actionId === 'action.operations.get' && 'waitForTerminal' in input && input.waitForTerminal
@@ -1993,7 +3168,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             const { openActionOperationDetail } = await import('@/components/inbox/actionOperations/openActionOperationDetail');
             throwIfAborted(signal);
             accountContext?.assertCurrent();
-            openActionOperationDetail({ serverId: address.serverId, operationId: address.operationId });
+            openActionOperationDetail({ serverId: address.serverId, snapshot: address.operation });
           },
           copyOutput: async output => {
             throwIfAborted(signal);
@@ -2043,7 +3218,19 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       runUsageLimitRecovery(sessionId, serverId, options => sessionUsageLimitConsumeResetCredit(sessionId, {
         provider: agentId, issueFingerprint, ...options,
       })),
-    sessionOpen: async ({ sessionId, serverId, intent, resumeRequest, approvedNewDirectoryCreation, actionRequestId, tabId, destination, signal }, context) => {
+    sessionOpen: async ({ sessionId, serverId, presentation, intent, resumeRequest, approvedNewDirectoryCreation, actionRequestId, tabId, destination, signal }, context) => {
+      if (presentation === 'overlay') {
+        const present = captureMountedDesktopOverlayPresentation();
+        if (!present || !serverId || !context.runtimeAccountId) return { ok: false, errorCode: 'unavailable', error: 'desktop_overlay_unavailable' };
+        return await present({ sessionId, serverId, accountId: context.runtimeAccountId });
+      }
+      if (presentation === 'main' && serverId && isDesktopHost()) {
+        // The desktop window owner returns a Session window first, or forwards from one to main.
+        const { presentDesktopSessionInMain } = await import('@/desktop/window/appWindowRuntime');
+        const presented = await presentDesktopSessionInMain({ sessionId, serverId }, signal);
+        if (presented?.ok === false) return presented;
+        if (presented) return { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const;
+      }
       const comparison = destination ? scmReviewComparisonOfSource(destination.comparison, destination.comparisonId) : null;
       if (destination && !comparison) return { ok: false, errorCode: 'invalid_parameters', error: 'comparison_selector_unavailable' };
       const unavailableReason = destination ? scmReviewViewUnavailableReason(destination.view, comparison) : null;
@@ -2062,19 +3249,19 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (intent === 'resume' || approvedNewDirectoryCreation === true) {
         if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'Exact Account scope is unavailable.' };
         accountContext.assertCurrent();
-        const state = storage.getState();
-        const { session } = await runWithServerRequestAuthorityForServerAccountScope({
-          scope: accountContext.accountLifetime.scope,
-          activeRequest: accountContext.request,
-        }, async (authority) => await readSessionSnapshotForAuthority({
-          authority, sessionId, isCurrent: accountContext.accountLifetime.isCurrent,
-        }));
-        accountContext.assertCurrent();
-        const target = resolveSessionActionDefaultBackend({ session });
-        // Resolve from the fresh exact-Home snapshot, not a same-id row in the focused Home.
-        const machineTarget = resolveMachineControlTargetForSessionFromState({
-          ...state, sessions: { [sessionId]: session }, sessionListRowsByServerId: {},
-        }, { ...accountContext.accountLifetime.scope, sessionId });
+        const { session, target: machineTarget } = await readAccountSessionControlTarget(accountContext, sessionId, signal);
+        const admittedTarget = context?.admittedMachineTarget;
+        if (admittedTarget && (machineTarget?.machineId !== admittedTarget.machineId
+          || admittedTarget.serverId && !areServerProfileIdentifiersEquivalent(admittedTarget.serverId, accountContext.serverId))) {
+          return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
+        }
+        if (session.archivedAt != null) {
+          const restored = await sessionUnarchiveWithServerScope(sessionId, {
+            authority: { scope: accountContext.accountLifetime.scope, request: accountContext.request },
+          });
+          if (!restored.success) return { ok: false, errorCode: restored.code ?? 'action_failed',
+            error: t('sessionInfo.failedToUnarchiveSession'), details: restored };
+        }
         if (intent === 'resume' && !tabId && !destination && machineTarget) {
           const execution = await executeOriginalAccountMachineAction({ account: accountContext, actionId: 'session.open',
             requestId: actionRequestId ?? randomUUID(), machineId: machineTarget.machineId, foreignTargetOnly: true,
@@ -2084,47 +3271,17 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             ...(signal ? { signal } : {}) });
           if (execution) return execution.ok ? execution.result : execution;
         }
-        const settings = accountContext.readLiveSettings() ?? accountContext.settings;
-        const pluginSettings = await readAgentScopedPluginSettingsSnapshot({
-          agentId: target?.defaultAgentId ?? null, machineId: machineTarget?.machineId,
-          serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime,
-          accountSettings: settings, signal,
-        });
-        accountContext.assertCurrent();
-        const base = buildResumeSessionBaseOptionsFromSession({
-          sessionId, session,
-          permissionOverride: getPermissionModeOverrideForSpawn(session),
-          modelOverride: target?.agentTarget || target?.backendTarget
-            ? getModelOverrideForSpawn(session, resolveBackendTargetKeyV2(target.agentTarget ?? target.backendTarget!))
-            : null,
-          resumeTargetOverride: machineTarget ? { machineId: machineTarget.machineId, directory: machineTarget.basePath } : null,
-          resumeCapabilityOptions: {
-            ...buildResumeCapabilityOptionsFromUiState({ settings, pluginSettings, results: undefined }),
-            currentAgentCapabilities: opts?.currentAgentCapabilities,
-          },
-        });
-        if (!machineTarget || !base) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
-        const backgroundAccountLifetime = captureActiveServerAccountScopeLifetime();
-        if (target?.defaultAgentId && backgroundAccountLifetime
-          && areServerAccountScopesEqual(backgroundAccountLifetime.scope, accountContext.accountLifetime.scope)) {
-          fireAndForget(ensureAgentInstallablesBackground({
-            agentId: target.defaultAgentId, machineId: base.machineId,
-            serverId: accountContext.serverId, settings, resumeSessionId: base.resume ?? null,
-            accountLifetime: backgroundAccountLifetime,
-          }), { tag: `session.open.installables.${target.defaultAgentId}` });
-        }
-        const resumed = await resumeSession({
-          ...base, ...(resumeRequest ? resumeRequest : {}), serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime,
-          executionAuthority: context?.authority ?? 'account_automation',
-          executionAuthorization: { provenance: 'user_request', requestId: actionRequestId ?? randomUUID() },
-          ...(approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}),
-          ...(target?.defaultAgentId ? buildResumeSessionExtrasFromUiState({
-            agentId: target.defaultAgentId, settings, pluginSettings, session,
-          }) : {}),
-        });
-        accountContext.assertCurrent();
-        if (resumed.type === 'error') return { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage };
+        if (!machineTarget) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
+        const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget,
+          actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context });
+        if (!resumed) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
+        if (resumed.type === 'error') return { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
+          ...(resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}),
+          ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
         if (intent === 'resume') return { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } };
+        // Resume has settled; caller retirement cannot rewrite its receipt.
+        // A remaining open/navigation effect still requires the current caller.
+        accountContext.assertCurrent();
       }
       if ((tabId || destination) && workspace) {
         const outcome = await workspace({ actionId: 'workspace.tabs.open',
@@ -2159,48 +3316,19 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       const sid = String(sessionId ?? '').trim();
       if (!sid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
       const resolvedServerId = String(serverId ?? opts?.resolveServerIdForSessionId?.(sid) ?? '').trim();
-      const state = storage.getState();
-      const session = state.sessions[sid] ?? null;
       const machineId = resolveSessionMachineId(sid, resolvedServerId);
-
-      const settings = state.settings;
-      // One fork policy for every surface. This executor has no strategy modal
-      // to show, so it reads the same availability the modal renders and asks
-      // for the exact route that modal would have offered. An unqualified
-      // request is what let the daemon settle on Replay for an account that
-      // turned Replay off.
-      const availability = resolveSessionForkStrategyAvailability({
-        session,
-        forkPoint,
-        replayEnabled: resolveHappierReplayConfig(settings ?? {}).enabled,
-        // Source-context continuation is a navigation to the New Session
-        // screen; this executor has no such route, so it is not one of its
-        // options rather than a route it silently fails to take.
-        agentSwitchingEnabled: false,
-        currentAgentCapabilities: opts?.currentAgentCapabilities,
-      });
-      // Explicit Native intent is resolved/refused by the daemon lifecycle owner.
-      // Its live capability need not be in this presentation's projection cache.
-      if (((strategy === undefined || strategy === 'auto') && !availability.native && !availability.replay)
-        || (strategy === 'replay' && !availability.replay)) {
-        return { ok: false, errorCode: 'action_disabled', errorMessage: 'action_disabled' };
-      }
+      const settings = storage.getState().settings;
       const replayOptions = resolveSessionForkReplayOptions({
         settings,
         executionRunsEnabled: resolveLocalFeaturePolicyEnabled('execution.runs', settings ?? {}),
       });
-      const resolvedStrategy = strategy === undefined || strategy === 'auto'
-        ? availability.replay ? strategy : 'native'
-        : strategy;
 
       const result = await forkSessionOp({
         ...(machineId ? { machineId } : {}),
         serverId: resolvedServerId || undefined,
         parentSessionId: sid,
         forkPoint,
-        // `auto` is the only value that can fall through to Replay, so it stays
-        // the request exactly while Replay is a route the account allows.
-        ...(resolvedStrategy ? { strategy: resolvedStrategy } : {}),
+        ...(strategy ? { strategy } : {}),
         ...replayOptions,
         ...(replaySummaryRunner ? { replaySummaryRunner } : {}),
         ...(replayMaxSeedChars !== undefined ? { replayMaxSeedChars } : {}),
@@ -2212,47 +3340,47 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       // A strategy chooser owns its child hydration, restored draft and navigation.
       // Returning the exact fork result keeps a second navigation out of that flow.
       if (strategy !== undefined) return result;
-      if (childSessionId) {
-        await completeSessionForkNavigation({
-          childSessionId,
-          parentSessionId: sid,
-          ...(resolvedServerId ? { serverId: resolvedServerId } : {}),
-          navigate: async (targetSessionId, navigationOptions) => {
-            const navigationServerId = navigationOptions?.serverId ?? resolvedServerId;
-            if (opts?.openSession) {
-              if (navigationServerId) {
-                await opts.openSession(targetSessionId, { serverId: navigationServerId });
-              } else {
-                await opts.openSession(targetSessionId);
-              }
-              return;
+      await completeSessionForkNavigation({
+        childSessionId,
+        parentSessionId: sid,
+        ...(resolvedServerId ? { serverId: resolvedServerId } : {}),
+        navigate: async (targetSessionId, navigationOptions) => {
+          const navigationServerId = navigationOptions?.serverId ?? resolvedServerId;
+          if (opts?.openSession) {
+            if (navigationServerId) {
+              await opts.openSession(targetSessionId, { serverId: navigationServerId });
+            } else {
+              await opts.openSession(targetSessionId);
             }
-            await openSessionForVoiceTool({
-              sessionId: targetSessionId,
-              serverId: navigationServerId,
-              resolveServerIdForSessionId: navigationServerId
-                ? (candidateSessionId) => candidateSessionId === targetSessionId
-                  ? navigationServerId
-                  : opts?.resolveServerIdForSessionId?.(candidateSessionId) ?? null
-                : opts?.resolveServerIdForSessionId,
-              resolveServerNameForSessionId: opts?.resolveServerNameForSessionId,
-            });
-          },
-        });
-      }
-      return { ok: true, status: 'forked', parentSessionId: sid, childSessionId };
+            return;
+          }
+          await openSessionForVoiceTool({
+            sessionId: targetSessionId,
+            serverId: navigationServerId,
+            resolveServerIdForSessionId: navigationServerId
+              ? (candidateSessionId) => candidateSessionId === targetSessionId
+                ? navigationServerId
+                : opts?.resolveServerIdForSessionId?.(candidateSessionId) ?? null
+              : opts?.resolveServerIdForSessionId,
+            resolveServerNameForSessionId: opts?.resolveServerNameForSessionId,
+          });
+        },
+      });
+      return result;
     },
 
-    sessionRuntimeRefresh: async ({ sessionId, machineId, serverId, signal }) => withAccountLifetime(signal, async signal => {
+    sessionRuntimeRefresh: async ({ sessionId, machineId, serverId, mode, providerBindingSecurityChangeConfirmationV1, signal }) => withAccountLifetime(signal, async signal => {
       accountContext?.assertCurrent();
       throwIfAborted(signal);
-      const runtimeState = await getSessionRunnerRuntimeStatus({ sessionId, machineId, serverId, signal });
+      const status = await getSessionRunnerRuntimeStatusSnapshotResult({ sessionId, machineId, serverId, signal });
       accountContext?.assertCurrent();
       throwIfAborted(signal);
-      if (!runtimeState || runtimeState.machineId !== machineId) {
-        return { ok: false, status: 'unsupported_daemon', sessionId, reasonCode: 'unsupported_daemon_version' } as const;
-      }
-      const result = await restartSessionRunnerOnCurrentRuntime({ runtimeState, serverId, signal });
+      if (!('state' in status)) return status;
+      const result = mode === 'force_current_cli'
+        ? await restartSessionRunnerForProviderBindingChange({ runtimeState: status.state,
+          runnerProcessIdentity: status.runnerProcessIdentity, serverId, signal,
+          ...(providerBindingSecurityChangeConfirmationV1 ? { providerBindingSecurityChangeConfirmationV1 } : {}) })
+        : await restartSessionRunnerOnCurrentRuntime({ runtimeState: status.state, serverId, signal });
       return result ?? { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     }),
 
@@ -2268,6 +3396,9 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           ...(accountContext ? { scope: accountContext.accountLifetime.scope,
             isCurrent: accountContext.accountLifetime.isCurrent } : {}) }));
         if (!result.success && operation) finishOwnedSessionArchive(operation);
+        if (result.holdRecorded === false && result.holdFailure) {
+          return { ...result, ok: false, errorCode: result.holdFailure, details: result };
+        }
         return result;
       } catch (error) {
         if (operation) finishOwnedSessionArchive(operation);
@@ -2302,20 +3433,50 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
     },
 
-    sessionPermissionModeSet: async ({ sessionId, permissionMode, applyTiming, serverId }) => {
+    sessionPermissionModeSet: async ({ sessionId, permissionMode, applyTiming, serverId, context }) => {
       if (!isPermissionMode(permissionMode) || !accountContext) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
       accountContext.assertCurrent();
       const scope = accountContext.accountLifetime.scope;
+      if (applyTiming === 'next_prompt') {
+        writeExistingSessionDraft({ scope, sessionId, patch: { nextPromptPermissionMode: permissionMode } });
+        return { ok: true };
+      }
+      const address = { kind: 'session' as const, sessionId };
+      const currentness = captureSessionDraftCurrentness({ scope, address });
       const isActiveScope = areServerAccountScopesEqual(scope, getActiveServerAccountScope());
       let updatedAt = nowServerMs();
+      const cachedSession = isActiveScope ? storage.getState().sessions[sessionId] : undefined;
+      const session = cachedSession ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).session;
+      let hostUpdatedAt: number | undefined;
+      if (session?.active) {
+        const authentication = readOriginalAccountActionAuthentication(accountContext.credentials.token);
+        const homeId = accountContext.serverIdentityId;
+        if (!authentication || !homeId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        const { accountMode, encryption } = await accountContext.resolveAccountEncryption(context?.signal);
+        if (accountMode === 'e2ee' && !encryption) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+        const execution = await executeOriginalAccountActionTransport({ account: accountContext,
+          binding: { serverIdentityId: homeId, accountId: accountContext.accountId, authentication,
+            actionId: SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, requestId: context?.actionRequestId ?? randomUUID(), target: address },
+          input: { sessionId, permissionMode, applyTiming: 'immediate' }, authority: context?.authority, signal: context?.signal,
+          ...(accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
+        });
+        if (!execution.ok) return execution;
+        const settled = readRecord(execution.result);
+        const timestamp = settled?.updatedAt;
+        if (settled?.ok !== true || typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+          return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        }
+        hostUpdatedAt = timestamp;
+        updatedAt = timestamp;
+      }
       await applyPermissionModeSelectionEffect({
-        sessionId, mode: permissionMode, applyTiming: applyTiming ?? 'immediate',
+        sessionId, mode: permissionMode, applyTiming: 'immediate',
         updateSessionPermissionMode: (sid, mode) => {
           accountContext.assertCurrent();
           if (isActiveScope) {
-            storage.getState().updateSessionPermissionMode(sid, mode);
+            storage.getState().updateSessionPermissionMode(sid, mode, hostUpdatedAt);
             updatedAt = storage.getState().sessions[sid]?.permissionModeUpdatedAt ?? updatedAt;
           } else {
             saveSessionPermissionModes({ ...loadSessionPermissionModes(scope), [sid]: mode }, scope);
@@ -2325,17 +3486,23 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         getSessionPermissionModeUpdatedAt: () => updatedAt,
         publishSessionPermissionModeToMetadata: async (payload) => {
           accountContext.assertCurrent();
+          if (hostUpdatedAt !== undefined) return;
           await sync.publishSessionPermissionModeToMetadata({ ...payload, serverId: serverId ?? scope.serverId,
             accountLifetime: accountContext.accountLifetime });
         },
       });
+      clearSessionDraftCurrentnessLocal({ scope, address, currentness,
+        fieldIds: ['extensions.happier.nextPromptPermissionModeV1'] });
       return { ok: true };
     },
 
-    sessionTurnCancel: async ({ sessionId, serverId, signal }) => {
-      await withAccountLifetime(signal, ownedSignal => sessionAbort(sessionId, { serverId: serverId ?? undefined, signal: ownedSignal }));
-      return { requested: true };
-    },
+    sessionCompact: async ({ sessionId, instructions, serverId, signal }) => actionSessionRpc({
+      sessionId, serverId, signal, method: SESSION_RPC_METHODS.SESSION_COMPACT,
+      payload: { ...(instructions !== undefined ? { instructions } : {}) },
+    }),
+
+    sessionTurnCancel: ({ sessionId, serverId, signal }) =>
+      withAccountLifetime(signal, ownedSignal => sessionAbort(sessionId, { serverId: serverId ?? undefined, signal: ownedSignal })),
 
     sessionTerminalComposerClear: async ({ sessionId, expectedStateAtMs, serverId }) =>
       await actionSessionRpc({
@@ -2350,6 +3517,54 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         },
       }),
 
+    sessionPendingRetry: accountContext ? async ({ input, context }) => {
+      context.signal?.throwIfAborted();
+      return sync.retryPendingMessageSend(input.sessionId, input.localId, {
+        serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime,
+      });
+    } : undefined,
+    sessionPendingEdit: accountContext ? createUiPendingEditAction(accountContext, opts?.pendingMessageEditIsCurrent) : undefined,
+    sessionPendingSendNow: accountContext ? createUiPendingSendNowAction(accountContext, async (input, pending) => {
+      const { context, sessionId, localId, targetExecutionRunId } = input;
+      const isOwnerAgent = context.surface === 'agent' && context.authority === 'account_automation'
+        && context.actionCaller?.kind === 'session';
+      if (!isOwnerAgent && context.authority !== 'present_user') {
+        return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
+      }
+      if (targetExecutionRunId || pending.recipient?.kind === 'execution_run'
+        || pending.source !== 'server_pending' || pending.localId !== localId || 'discardedAt' in pending) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      }
+      const { session, target } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
+      if (isOwnerAgent && session.access?.role !== 'owner') {
+        return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
+      }
+      if (!canDeliverHeldInputByResume(session) || !canUseDirectPendingDeliveryActions(pending, undefined, session)) {
+        return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
+      }
+      if (!target) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
+        actionRequestId: localId, heldOriginalQueuedAt: pending.createdAt, signal: context.signal,
+      });
+      if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      if (resumed.type === 'error') {
+        const detail = resumed.errorDetail;
+        return { ok: false, errorCode: readSessionAutoResumeRefusalV1(detail) ?? resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
+          ...(detail ? { details: { errorDetail: detail } } : {}),
+          ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
+      }
+      return { type: 'retry_scheduled' };
+    }) : undefined,
+    sessionPendingRequeue: async ({ sessionId, localId, targetExecutionRunId, context }) => {
+      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      accountContext.assertCurrent();
+      context.signal?.throwIfAborted();
+      await sync.restoreDiscardedPendingMessage(sessionId, localId, {
+        serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime,
+        ...(targetExecutionRunId ? { targetExecutionRunId } : {}),
+      });
+      return { ok: true };
+    },
     sessionPendingActionSet: async ({ sessionId, localId, requestedAction, resumeWhenAvailable, serverId, context }) => {
       if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       accountContext.assertCurrent();
@@ -2483,12 +3698,17 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     checkpointCodeRollback: async ({ request, serverId, signal }) =>
       await withAccountLifetime(signal, ownedSignal => rollbackSessionCheckpointCodeOp({ request, serverId, signal: ownedSignal })),
 
+    ...createSessionCheckpointActionDeps(params => accountContext
+      ? actionSessionRpc(params, accountContext.accountLifetime.scope)
+      : Promise.resolve({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' })),
+
     sessionHandoffTargetReplacementApprovalPreflight: async ({
       targetMachineId,
       targetPath,
       workspaceAction,
       activatesExactMirror,
       destinationIntent,
+      replaceRelationshipId,
       serverId,
       operationId,
       signal,
@@ -2500,12 +3720,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       workspaceAction: workspaceAction ?? { kind: 'none' },
       ...(activatesExactMirror === undefined ? {} : { activatesExactMirror }),
       ...(destinationIntent ? { destinationIntent } : {}),
+      ...(replaceRelationshipId ? { replaceRelationshipId } : {}),
       ...(signal ? { signal } : {}),
     }),
 
     workspaceSyncRelationshipsList: async ({ input, signal }) => await listWorkspaceSyncRelationshipsOnController({
       input, account: accountContext, ...(signal ? { signal } : {}),
     }),
+    ...createUiWorkspaceSyncReadActionDeps(accountContext),
+    workspaceSyncRelationshipObserveCreation: request => observeWorkspaceSyncRelationshipCreationOnController({ ...request, account: accountContext }),
 
     workspaceSyncRelationshipCreate: async ({
       input,
@@ -2518,9 +3741,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       input,
       operationId,
       serverId: serverId ?? null,
-      ...(targetReplacementApproval && targetReplacementApprovalReceiptId
-        ? { targetReplacementApproval, targetReplacementApprovalReceiptId }
-        : {}),
+      ...forwardHandoffTargetReplacementApprovalV1({ targetReplacementApproval, targetReplacementApprovalReceiptId }),
       ...(signal ? { signal } : {}),
     }),
 
@@ -2536,7 +3757,6 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         relationshipId: input.relationshipId,
         ...(signal ? { signal } : {}),
       });
-      accountContext?.assertCurrent();
       return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const };
     },
 
@@ -2547,7 +3767,6 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       accountContext.assertCurrent();
       await disableWorkspaceSyncRelationship({ serverId: scope.serverId, ...input, ...(signal ? { signal } : {}) });
-      accountContext.assertCurrent();
       return { v: 1 as const, relationshipId: input.relationshipId, enabled: false as const };
     },
 
@@ -2558,7 +3777,6 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       accountContext.assertCurrent();
       await enableWorkspaceSyncRelationship({ serverId: scope.serverId, ...input, ...(signal ? { signal } : {}) });
-      accountContext.assertCurrent();
       return { v: 1 as const, relationshipId: input.relationshipId, enabled: true as const };
     },
 
@@ -2569,10 +3787,11 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       accountContext.assertCurrent();
       const status = await flushWorkspaceSyncRelationship({ serverId: scope.serverId, ...input, ...(signal ? { signal } : {}) });
-      accountContext.assertCurrent();
       return { v: 1 as const, relationshipId: input.relationshipId, status };
     },
 
+    get sessionHandoffStatusGet() { return readSessionHandoffRecovery().sessionHandoffStatusGet; },
+    get sessionHandoffPrepareTargetResume() { return readSessionHandoffRecovery().sessionHandoffPrepareTargetResume; },
     sessionHandoffStart: async ({
       sessionId,
       targetMachineId,
@@ -2591,15 +3810,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       const tid = String(targetMachineId ?? '').trim();
       if (!sid || !tid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
 
-      // Only the source machine is resolved here. Which storage the target
-      // imports into is derived by the source daemon from the owner metadata it
-      // loads itself, before the operation claim and before any stop or export,
-      // so a cold or unprojected client view must not refuse a valid handoff.
-      const sourceMachineId = resolveSessionMachineId(sid, serverId ?? undefined);
-
       return await startSessionHandoffOp({
         sessionId: sid,
-        sourceMachineId: sourceMachineId || undefined,
         targetMachineId: tid,
         ...(targetPath ? { targetPath } : {}),
         ...(targetSessionStorageMode ? { targetSessionStorageMode } : {}),
@@ -2616,125 +3828,98 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       });
     },
 
-    sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(accountContext ?? null),
-    sessionSpawnNew: async ({
-      context,
-      admittedInput,
-      creationKey,
-      actionCaller: _actionCaller,
-      actionRequestId,
-      signal,
-    }) => {
-      if (!admittedInput) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
-      // The daemon re-admits public selections. Host launch expansion (including
-      // the original Discussion recipe sidecar) is never a transport payload.
-      const input = { ...admittedInput, creationKey };
-      const { placementOrigin, ...exactInput } = input;
-      const serverId = resolveServerProfileScopeIdForIdentifier(input.executionTarget.serverId);
-      const machine = storage.getState().machineListByServerId[serverId]
-        ?.find((candidate) => candidate.id === input.executionTarget.machineId);
-      if (input.authoringOrigin && !supportsMachineOperationProtocolCapabilityV1(
-        machine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
-      )) return { type: 'error' as const, code: 'update_required' as const, retryable: false as const,
-        details: { kind: 'update_required' as const, operation: 'session.spawn_new' as const,
-          component: 'daemon' as const, reason: 'session_spawn_authoring_origin_update_required' as const } };
-      if (
-        input.secretReferenceOverlay
-        && !supportsMachineSessionSpawnProtocolVersionV1(
-          machine?.operationProtocolCapabilities,
-          2,
-        )
-      ) {
-        return {
-          type: 'error' as const,
-          code: 'update_required' as const,
-          retryable: false as const,
-          details: {
-            kind: 'update_required' as const,
-            operation: 'session.spawn_new' as const,
-            component: 'daemon' as const,
-            reason: 'session_secret_reference_overlay_update_required',
+    ...(accountContext && homeDomainAction ? { prepareSessionSpawnNewInput: createUiPrepareSessionSpawnNewInput({
+      createLoader: context => createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context),
+      readSettings: async () => readAccountSettingsSnapshot(),
+      readMultiProviderPoolSettings: readAccountSettingsSnapshot,
+      resolveDefaultAgentTarget: async executionTarget => {
+        const inventory = await deps.agentsBackendsList!(executionTarget ? { machineId: executionTarget.machineId } : {});
+        const selected = inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
+        if (!selected) throw createActionExecuteFailureError({ ok: false,
+          errorCode: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, error: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE,
+          details: { reason: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, recoveryAction: 'open_settings' }, effectAttempted: false });
+        return selected;
+      },
+      bindPreset: async (placement, context) => {
+        const bound = await prepareUiManagedPresetAcquire({ account: accountContext,
+          selection: { kind: 'preset', homeId: placement.homeId, id: placement.presetId },
+          requestId: context.actionRequestId ?? randomUUID(), signal: context.signal,
+          resolvePool: async input => {
+            const result = await executor.execute('machines.pools.resolve', input, context);
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return result.result;
           },
-        };
+        });
+        if (bound.kind === 'refused') throw createActionExecuteFailureError({ ok: false, errorCode: bound.code, error: bound.code, effectAttempted: false });
+        return { input: bound.input, ...(bound.controllerAccess ? { controllerAccess: bound.controllerAccess } : {}) };
+      },
+      resolveConnectedServices: async (intent, target, executionTarget, context) => {
+        if (intent.kind === 'default') return undefined;
+        const args = { agentId: resolveBundledAgentIdFromContributionIdentity(target.identity) ?? undefined,
+          backendTargetKey: buildBackendTargetKeyV2(target), machineId: executionTarget.machineId,
+          serverId: accountContext.serverId, signal: context.signal };
+        const selection = await resolveSpawnConnectedServicesSelectionInContext(accountContext, args);
+        if (!selection) throw createActionExecuteFailureError({ ok: false, errorCode: 'unknown_agent', error: 'unknown_agent', effectAttempted: false });
+        return await resolveConnectedServicesLaunchAuthWithInventory({ intent, supportedServiceIds: selection.supportedServiceIds,
+          listInventory: () => listSpawnConnectedServicesInContext(accountContext, args, selection) }) ?? undefined;
+      },
+    }) } : {}),
+    sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(accountContext ?? null),
+    sessionSpawnNew: async (args, continuation) => {
+      const {
+        context,
+        admittedInput,
+        creationKey,
+      } = args;
+      if (!admittedInput) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
+      if (continuation) {
+        if (!accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
+        const result = await createUiPreparedSessionBirthV1(accountContext, args, continuation).catch((error: unknown) => {
+          if (!(error instanceof HappyError) || error.code !== SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) throw error;
+          return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true, effectAttempted: false,
+            failureCause: projectActionFailureCauseV1(error, 'session.create', { allowUnknownErrorCode: true }) };
+        });
+        if (result.type === 'error') await refreshMachineAgentsAfterLaunchRefusal({
+          accountLifetime: accountContext.accountLifetime, machineId: admittedInput.executionTarget.machineId,
+          target: admittedInput.agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code,
+          signal: args.signal,
+        });
+        return result;
       }
-      const supportsOrigin = !machine?.revokedAt && !machine?.replacedByMachineId
-        && supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionSpawnPlacementOrigin');
-      if (machine?.isShared && !accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
-      if (accountContext) {
-        accountContext.assertCurrent();
-        if (accountContext.serverId !== serverId) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
-        if (!machineAccessAction) return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
-        const access = await machineAccessAction({ actionId: 'machines.access.grants.list',
-          input: { serverId, machineId: input.executionTarget.machineId }, context: context ?? {}, ...(signal ? { signal } : {}) });
-        accountContext.assertCurrent();
-        const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
-          machineId: input.executionTarget.machineId, access });
-        if (disposition.kind === 'refused') return disposition.result;
-        if (disposition.kind === 'requester') {
-          const execution = await executeOriginalAccountMachineAction({ account: accountContext,
-            actionId: 'session.spawn_new', requestId: actionRequestId ?? context?.actionRequestId ?? randomUUID(),
-            machineId: input.executionTarget.machineId,
-            // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
-            timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
-            input: projectSessionSpawnNewActionInputV2(placementOrigin && supportsOrigin ? { ...exactInput, placementOrigin } : exactInput),
-            actionCaller: _actionCaller, authority: context?.authority, ...(signal ? { signal } : {}) });
-          accountContext.assertResultCurrent(getActionSpec('session.spawn_new').sideEffectClass);
-          if (!execution.ok && execution.errorCode === 'outcome_uncertain') {
-            return { type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'unknown' as const };
-          }
-          if (!execution.ok) throw Object.assign(new Error(execution.error), { code: execution.errorCode });
-          return readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(execution.result));
-        }
-      }
-      accountContext?.assertCurrent();
-      return await dispatchSessionSpawnNewWithManagerPreparation({
-        payload: placementOrigin && supportsOrigin ? { ...exactInput, placementOrigin } : exactInput,
-        signal,
-      });
+      // The admitted input is the canonical (folderId) shape; the forwarder consumes the Action shape.
+      return forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2({ ...admittedInput, creationKey }), context ?? {});
     },
 
-    presentUserActionConfirmation: accountContext ? async ({ actionId, input, context }) => {
-      accountContext.assertCurrent();
-      throwIfAborted(context.signal);
-      if (opts?.presentUserActionConfirmation) {
-        const confirmed = await opts.presentUserActionConfirmation({ actionId, input, context });
-        if (context.signal?.aborted) return false;
-        accountContext.assertCurrent();
-        return confirmed;
-      }
-      const { Modal } = await import('@/modal');
-      const presentationInput = { actionId, actionArgs: input };
-      const reference = readActionApprovalSubject(presentationInput);
-      const reading = await readApprovalReferenceForConfirmation(reference, accountContext, context.signal);
-      const roleId = readActionApprovalRoleId(presentationInput);
-      const roleResult = roleId && accountRoleAction ? await accountRoleAction({ actionId: 'roles.get', input: { roleId }, context }) : null;
-      const roleEntry = roleResult ? RoleActionOutputSchemasV1['roles.get'].safeParse(roleResult) : null;
-      const role = roleEntry?.success ? buildRoleCatalog({ items: [roleEntry.data], overrides: {} })[0] : null;
-      throwIfAborted(context.signal);
-      accountContext.assertCurrent();
-      // A Machine-targeted Action names its paths the way that Machine's home reads them (`~/work/app`).
-      const targetMachineId = input && typeof input === 'object' && typeof (input as { machineId?: unknown }).machineId === 'string'
-        ? (input as { machineId: string }).machineId : null;
-      const homeDir = targetMachineId
-        ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
-      const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
-      const presentation = presentActionApproval({ ...presentationInput, subject: reading.named ? reading.text : null, role, formatPath });
-      const confirmed = actionId === 'account.delete'
-        ? await Modal.prompt(t('settingsAccount.deleteAccountConfirmTitle'), t('settingsAccount.deleteAccountConfirmBody'), {
-          placeholder: 'DELETE', confirmText: t('settingsAccount.deleteAccount'),
-        }) === 'DELETE'
-        : await Modal.confirm(presentation.title ?? t('approvals.untitled'), presentation.summary ?? '',
-          { ...(presentation.confirmLabel ? { confirmText: presentation.confirmLabel } : {}),
-            ...(presentation.destructive ? { destructive: true } : {}),
-            ...(context.signal ? { signal: context.signal } : {}), });
-      // Let the Action owner project invocation cancellation before checking
-      // Account currentness, which also throws for an aborted invocation.
-      if (context.signal?.aborted) return false;
-      accountContext.assertCurrent();
-      return confirmed;
-    } : undefined,
+    get presentUserActionConfirmation() { return readConfirmationPresenter(); },
 
-    approvalRequestApprovedReplay: async ({ artifactId, request, decision, context, requestId, signal }) => {
+    admitOpenApprovalDecision: ({ request }) => {
+      if (!accountContext) return null;
+      const executor = resolveApprovalExecutor(request);
+      if (executor.kind === 'app') return { kind: 'local' };
+      // Leave the Ask open when the exact daemon needs an Account credential.
+      if (accountContext.credentialAuthorityKind !== 'account' && executor.kind === 'daemon'
+        && !(request.actionId === 'plugins.install' && readPluginInstallApprovalPendingReview(request.preview))) {
+        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+      }
+      return null;
+    },
+
+    approvalRequestOutcomePublication: async ({ artifactId, request, context }) => {
+      const origin = request.executionOriginV1;
+      const machineId = resolveApprovalResultPublicationMachineIdV1(origin);
+      if (!machineId || !accountContext || accountContext.credentialAuthorityKind !== 'account'
+        || context.externalActionCredential || context.rpcSessionAuthorization) return null;
+      // Signed app proposals deliver through the Session input owner directly.
+      if (origin.externalActionExecutionAuthorization && resolveApprovalExecutor(request).kind === 'app') return null;
+      return withAccountLifetime(context.signal, signal => replayApprovedApprovalRequestAtExactDaemon({
+        artifactId,
+        executionTarget: { serverId: accountContext.serverId, accountId: accountContext.accountId, machineId },
+        ...(signal ? { signal } : {}),
+      }));
+    },
+
+    approvalRequestApprovedReplay: async ({ artifactId, request, decision, triggerConsent, narrowedInput, context, requestId, signal, onReplayDispatched }) => {
+      try {
       const requesterDecision = readApprovalRequesterDecisionV1(request, decision);
       if (requesterDecision) {
         const { subject, decision } = requesterDecision;
@@ -2749,31 +3934,45 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
         }
         accountContext.assertCurrent();
+        onReplayDispatched?.();
         const result = await actionSessionRpc<unknown, { artifactId: string; sessionId: string; decision: 'approve' | 'reject' | 'cancel'; decisionSource?: 'voice' }>({
           serverId: accountContext.serverId, sessionId: subject.personaSessionRef.sessionId,
           method: RPC_METHODS.APPROVAL_REQUEST_DECIDE,
           // Private authenticated transport metadata, not caller-authored Action input.
           payload: { artifactId, sessionId: subject.personaSessionRef.sessionId, decision,
             ...(context.surface === 'voice' ? { decisionSource: 'voice' as const } : {}) }, timeoutMs: null,
-          ...(context?.assertDecisionAuthorityCurrent ? { onIssued: context.assertDecisionAuthorityCurrent } : {}),
           ...(signal ? { signal } : {}),
         });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
+        const failure = ActionExecuteFailureSchema.safeParse(result);
+        if (failure.success) return failure.data;
         const settled = getActionSpec('approval.request.decide').outputSchema?.safeParse(result);
         if (settled?.success) return { ok: true, result: settled.data };
-        const failure = ActionExecuteFailureSchema.safeParse(result);
-        return failure.success ? failure.data : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
+        return { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
       }
       if (request.v !== 2) return null;
-      // Currentness above has revalidated the daemon-produced source identity.
-      // Only this existing live continuation may spend its retained app operands;
-      // durable/signed/remote replay keeps the exact-daemon route below.
-      if (isMountedPluginBlockingApprovalEligibleForLiveClient(request)
-        && approvalCoordinator.getLiveWaiterCount(artifactId) > 0
-        && accountContext && (context.surface === 'ui' || context.surface === 'voice') && context.authority === 'present_user'
-        && !context.externalActionCredential && !context.externalActionExecutionAuthorization
-        && !context.rpcSessionAuthorization && (!context.actionCaller || context.actionCaller.kind === 'host')) return null;
-      if (!requiresExactDaemonApprovalReplay(request)) {
+      const executor = resolveApprovalExecutor(request);
+      const decidingOpenRequest = decision === 'approve' && request.status === 'open';
+      if (decidingOpenRequest && executor.kind !== 'daemon') return null;
+      if (executor.kind === 'unavailable') {
+        return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
+      }
+      if (executor.kind === 'live_invocation') {
+        if (decision === 'reject' || decision === 'cancel') return null;
+        if (approvalCoordinator.getLiveWaiterCount(artifactId) > 0
+          && accountContext && (context.surface === 'ui' || context.surface === 'voice') && context.authority === 'present_user'
+          && !context.externalActionCredential && !context.externalActionExecutionAuthorization
+          && !context.rpcSessionAuthorization && (!context.actionCaller || context.actionCaller.kind === 'host')) return null;
+        const liveCliReplay = await replayLiveCliApproval({ account: accountContext ?? null, artifactId, request,
+          decision, context, requestId, signal, onReplayDispatched });
+        if (liveCliReplay) return liveCliReplay;
+        // The canonical destination names only an original daemon invocation;
+        // an absent app closure cannot transfer its private lifetime to a Machine.
+        if (!executor.daemonMachineId) {
+          return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
+        }
+      }
+      if (executor.kind === 'app') {
         // Returning null resumes the single Protocol replay owner, including its
         // Artifact CAS and live-only result projection, on this captured app.
         if (request.v === 2 && request.executionOriginV1.externalActionExecutionAuthorization
@@ -2785,7 +3984,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         return null;
       }
       const replayRoute = resolveApprovalReplayRoute(request);
-      const machineId = request.v === 2 ? request.executionOriginV1.machineId?.trim() ?? '' : '';
+      const machineId = executor.kind === 'daemon' ? executor.machineId : executor.daemonMachineId;
       if (!replayRoute || !machineId) {
         return {
           ok: false,
@@ -2798,6 +3997,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         // The exact daemon retained and evaluated this install candidate. Replay
         // its approved Artifact there directly; issuing another decision Action
         // would create a second decision boundary and never settle the candidate.
+        if (decidingOpenRequest) return null;
+        onReplayDispatched?.();
         return await replayApprovedApprovalRequestAtExactDaemon({
           artifactId,
           executionTarget: { ...replayRoute, machineId },
@@ -2807,20 +4008,24 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (accountContext && request.v === 2 && !context.externalActionCredential
         && !context.externalActionExecutionAuthorization && !context.rpcSessionAuthorization
         && (!context.actionCaller || context.actionCaller.kind === 'host')) {
-        if (!requestId || (context.surface !== 'ui' && context.surface !== 'voice') || context.authority !== 'present_user'
-          || !isApprovalExecutionOriginCurrentForAccountContext({ origin: request.executionOriginV1,
-            accountServerId: accountContext.serverId, accountId: accountContext.accountId })) {
-          return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+        // Only the person can carry this decision to the origin daemon; nothing about the request changed.
+        if (!requestId || (context.surface !== 'ui' && context.surface !== 'voice') || context.authority !== 'present_user') {
+          return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
           actionId: 'approval.request.decide', requestId, machineId,
-        input: { artifactId, decision: decision ?? 'approve',
-            serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId },
+          onTransportIssued: () => onReplayDispatched?.(),
+          input: { artifactId, decision: decision ?? 'approve',
+            serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId,
+            ...(triggerConsent ? { triggerConsent } : {}),
+            ...(narrowedInput === undefined ? {} : { narrowedInput }) },
           ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
         if (execution) return execution;
       }
+      if (decidingOpenRequest) return null;
       if (decision === 'approve') {
+        onReplayDispatched?.();
         const replay = ActionExecuteResultSchema.safeParse(await replayApprovalRequestAtExactDaemon({
           artifactId, decision, executionTarget: { ...replayRoute, machineId },
           ...(signal === undefined ? {} : { signal }),
@@ -2828,20 +4033,37 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         return replay.success ? replay.data
           : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
       }
+      onReplayDispatched?.();
       return await replayApprovedApprovalRequestAtExactDaemon({
         artifactId,
         executionTarget: { ...replayRoute, machineId },
         ...(signal === undefined ? {} : { signal }),
       });
+      } catch (error) {
+        if (readRpcRequestDisposition(error) === 'notSent') onReplayDispatched?.(false);
+        throw error;
+      }
     },
 
+    machineRecipesRead: createUiMachineRecipesRead(accountContext),
     pathsListRecent: async ({ machineId, limit }) => await listRecentPathsForVoiceTool({ machineId, limit }),
     projectDefinitionAction: createUiProjectDefinitionAction(accountContext),
     projectAction: createUiProjectAction(accountContext),
-    projectsContextUpdate: createUiProjectContextAction(accountContext),
+    get projectsContextUpdate() { return readProjectsContextUpdate(); },
     projectsWorkspaceUpdate: async (input, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       return createUiProjectAccountRowsClient(accountContext).updateWorkspace({ ...input, signal: context?.signal }, context);
+    },
+    linkCreatedProjectSource: async ({ checkout, source }, context) => {
+      if (!accountContext) return { status: 'unlinked', errorCode: 'not_authenticated' };
+      const result = await createUiProjectAccountRowsClient(accountContext).recordWorkspaceSource(checkout,
+        { sourceId: source.id, revision: source.revision }, context.signal, context);
+      return result.ok ? { status: 'linked', workspaceId: result.workspaceId } : { status: 'unlinked', errorCode: result.errorCode };
+    },
+    projectsServicesPin: async (input, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const result = await createUiProjectAccountRowsClient(accountContext).setEnvironmentPinned({ ...input, signal: context?.signal }, context);
+      return result.ok ? { ok: true, pinnedEnvironmentIds: [...result.pinnedEnvironmentIds] } : result;
     },
     projectsWorkspaceForget: async (input, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -2865,22 +4087,49 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       const rows = await createUiProjectAccountRowsClient(accountContext).read(context?.signal);
       if (rows.status !== 'ready') return { ok: false, errorCode: 'project_account_rows_unavailable', error: 'project_account_rows_unavailable' };
-      // The same visible, ordered checkouts the Projects list shows.
-      return { workspaceRefs: projectProjectListV1({ serverId: accountContext.serverId, workspaceRefs: rows.workspaceRefs,
-        organizations: rows.organizations, normalizeServerId: resolveServerProfileScopeIdForIdentifier }).items.map(item => item.ref) };
+      const projected = projectProjectListV1({ serverId: accountContext.serverId, workspaceRefs: rows.workspaceRefs,
+        organizations: rows.organizations, normalizeServerId: resolveServerProfileScopeIdForIdentifier, includeHidden: args.includeUsageProjects });
+      return { workspaceRefs: projected.items.map(item => item.ref), ...(args.includeUsageProjects && {
+        usageProjects: projectUsageOptionFacts([...projected.projectGroups, ...projected.hiddenProjectGroups], rows.organizations),
+      }) };
+    },
+    inputHomeLabel: serverId => resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+    // The Check widget's choices: the Account's saved Checks named as its Checks list names them.
+    savedHealthChecksList: async (args, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      if (!areServerProfileIdentifiersEquivalent(args.serverId, accountContext.serverId)) {
+        return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+      }
+      const { listSavedServiceCheckOptions } = await import('@/components/store/inventory/savedCheckOptions');
+      const result = await listSavedServiceCheckOptions(args, context?.signal);
+      accountContext.assertCurrent();
+      return result;
+    },
+    projectsSetupSet: async ({ input, context, executeCanonicalAction }) => {
+      if (!accountContext || !canUsePrivateProjectAccountAction(accountContext, context)) return { ok: false, errorCode: 'project_account_access_denied' };
+      const client = createUiProjectAccountRowsClient(accountContext);
+      const workspace = await client.readWorkspaceRef(input.workspace, context.signal);
+      const { projectWorkspaceRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+      if (!workspace || projectWorkspaceRefV1(workspace).projectKey !== input.projectRef.projectKey) {
+        return { ok: false, errorCode: 'project_workspace_association_mismatch' };
+      }
+      return setProjectSetupV1({ execute: executeCanonicalAction, mutateOrganization: client.mutateOrganization }, input, context);
     },
     projectsOrganizationUpdate: async (input, context) => {
       if (!accountContext || !canUsePrivateProjectAccountAction(accountContext, context)) return { ok: false, errorCode: 'project_organization_access_denied' };
+      const rows = createUiProjectAccountRowsClient(accountContext);
       return updateProjectOrganizationV1({
+        normalizeServerId: resolveServerProfileScopeIdForIdentifier,
         accountScope: () => {
           try { accountContext.assertCurrent(); return { serverId: accountContext.serverId, accountId: accountContext.accountId }; }
           catch { return null; }
-        }, mutateOrganization: createUiProjectAccountRowsClient(accountContext).mutateOrganization,
+        }, mutateOrganization: rows.mutateOrganization, mutateSessionDefaults: rows.mutateSessionDefaults,
       }, input, context);
     },
     projectsVisibilitySet: async (input, context) => {
       if (!accountContext || !canUsePrivateProjectAccountAction(accountContext, context)) return { ok: false, errorCode: 'project_visibility_access_denied' };
       return setProjectVisibilityV1({
+        normalizeServerId: resolveServerProfileScopeIdForIdentifier,
         accountScope: () => {
           try { accountContext.assertCurrent(); return { serverId: accountContext.serverId, accountId: accountContext.accountId }; }
           catch { return null; }
@@ -2902,9 +4151,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         accountContext.assertResultCurrent(getActionSpec('projects.open').sideEffectClass);
         if (execution) {
           if (!execution.ok) return execution;
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
-          if (approval.success && approval.data.actionId === 'projects.open') return approval.data;
-          return OpenProjectResultV1Schema.parse(execution.result);
+          return await completeUiProjectOpenResult(accountContext, execution.result, { signal: context.signal, requestId: context.actionRequestId });
         }
       }
       try {
@@ -2918,15 +4165,32 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           signal: context.signal,
           operationTimeoutMs: null,
         });
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response);
-        if (approval.success && approval.data.actionId === 'projects.open') return approval.data;
-        return OpenProjectResultV1Schema.parse(response);
+        return await completeUiProjectOpenResult(accountContext, response, { signal: context.signal, requestId: context.actionRequestId ?? undefined });
       } catch (error) {
-        if (readRpcRequestDisposition(error) === 'notSent') return { kind: 'refused', code: 'machine_unreachable' };
+        if (readRpcRequestDisposition(error) === 'notSent') {
+          const { readProjectOpenUnsentRefusalV1 } = await import('@happier-dev/protocol/projects/openProjectV1');
+          return readProjectOpenUnsentRefusalV1(error);
+        }
         throw error;
       }
     },
-    ...(accountContext ? createProjectSourceActionDeps(accountContext) : {}),
+    ...(accountContext ? createProjectSourceActionDeps(accountContext, {
+      listedRequirements: opts?.listedProjectSourceRequirements,
+      prepareDeploymentRecipients: (input, context) => readProjectSourceRecipients()?.(input, context) ?? Promise.resolve(),
+    }) : {}),
+    ...(accountContext && homeDomainAction
+      ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),
+    get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
+    get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
+    get deploymentTargetCheck() { return readDeploymentActionDeps?.()?.deploymentTargetCheck; },
+    get deploymentSuggestionTargets() { return readDeploymentActionDeps?.()?.deploymentSuggestionTargets; },
+    get deploymentSuggestionForges() { return readDeploymentActionDeps?.()?.deploymentSuggestionForges; },
+    get resolveEnvironmentApprovalScope() { return readDeploymentActionDeps?.()?.resolveEnvironmentApprovalScope; },
+    get prepareDeploymentEnvironmentCreate() { return readDeploymentActionDeps?.()?.prepareDeploymentEnvironmentCreate; },
+    get deploymentPrepare() { return readDeploymentActionDeps?.()?.deploymentPrepare; },
+    get deploymentTemplateInstantiate() { return readDeploymentActionDeps?.()?.deploymentTemplateInstantiate; },
+    get prepareDeploymentTemplateInstantiation() { return readDeploymentActionDeps?.()?.prepareDeploymentTemplateInstantiation; },
+    get deploymentMoveToRepository() { return readDeploymentActionDeps?.()?.deploymentMoveToRepository; },
     promptInvocationsList: async (args) => {
       if (!accountContext) return listPromptInvocationsForActions(args);
       const projection = await readPromptLibraryCatalogProjectionInContext(accountContext);
@@ -2947,13 +4211,38 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     },
     spawnProfilesList: async (args) => listSpawnProfilesForActions(args, accountContext
       ? readUiProfileCatalogSnapshot(await readProfileCatalogProjectionInContext(accountContext)) : undefined),
+    machineDetail: async ({ machineId }, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
+      const [selected] = await readActionMachineRows(accountContext, [machineId], context.signal);
+      if (!selected) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
+      if (selected.availability?.kind === 'locked') return { ok: false, errorCode: 'machine_content_key_unavailable', error: 'machine_content_key_unavailable' };
+      return projectMachineDetail(selected);
+    },
     machinesList: async args => {
       accountContext?.assertCurrent();
       const result = await listMachinesForVoiceTool(args);
       accountContext?.assertCurrent();
       return result;
     },
-    ...createMachineConnectionActionDeps({ ...(accountContext ? { account: accountContext } : {}), runner: opts?.homeRuntimeRunner }),
+    ...(accountContext ? { machineActivityList: async ({ serverId: _serverId, ...query }, context) => {
+      accountContext.assertCurrent();
+      const { readDeploymentActivityPage } = await import('@/components/projects/deployments/deploymentActivityRead');
+      const { resolveServerScopedMachines } = await import('@/sync/domains/machines/resolveServerScopedMachines');
+      const state = storage.getState();
+      const { scope } = accountContext.accountLifetime;
+      const machines = resolveServerScopedMachines({ serverId: scope.serverId, activeServerId: getActiveServerSnapshot().serverId,
+        activeMachines: Object.values(state.machines), machineListByServerId: state.machineListByServerId,
+        machineListStatusByServerId: state.machineListStatusByServerId });
+      if (query.kind !== 'receipt' && !query.machineId && !machines) {
+        return { ok: false, errorCode: 'machine_inventory_unavailable', error: 'machine_inventory_unavailable' };
+      }
+      return readDeploymentActivityPage(accountContext.accountLifetime, query, machines?.map(row => row.id) ?? [],
+        { signal: context.signal });
+    } } satisfies Pick<ActionExecutorDeps, 'machineActivityList'> : {}),
+    ...createMachineConnectionActionDeps({ ...(accountContext ? { account: accountContext } : {}), runner: opts?.homeRuntimeRunner,
+      homePairingDelivery: opts?.homePairingDelivery, homeAddressDelivery: opts?.homeAddressDelivery,
+      personalHomeSshDraftSecrets: opts?.personalHomeSshDraftSecrets, afterClientActionResponse: opts?.afterClientActionResponse }),
     serversList: async ({ limit }) => await listServersForVoiceTool({ limit }),
     readAccountAcpCatalog,
     updateAccountAcpCatalogSettings: async (input) => {
@@ -2969,16 +4258,30 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             && error.cause !== undefined ? { details: error.cause } : {}) };
       }
     },
-    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, scope }) => {
+    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, scope, profileSelections, includeExecutionRunProfiles }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
-      const result = await listReviewEnginesForVoiceTool({ sessionId, machineId, includeDisabled, scope, serverId: accountContext.serverId,
-      }, accountContext);
+      let targetMachineId = machineId;
+      if (sessionId) {
+        try {
+          targetMachineId = readMachineControlTargetForSession({ ...accountContext.accountLifetime.scope, sessionId })?.machineId
+            ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).target?.machineId;
+        } catch (error) {
+          if (error instanceof SessionSnapshotReadError) {
+            return { ok: false, errorCode: error.errorCode, errorMessage: error.errorCode };
+          }
+          throw error;
+        }
+      }
+      const result = await listReviewEnginesForVoiceTool({ sessionId, machineId: targetMachineId ?? '', includeDisabled, engineIds, scope, profileSelections, includeExecutionRunProfiles,
+        serverId: accountContext.serverId }, accountContext);
       accountContext.assertCurrent();
       return result;
     },
     reviewCommentAction: async ({ actionId, input, signal }) => {
       try {
-        const result = await executeReviewCommentAction(actionId, input, signal ? { signal } : undefined);
+        const opened = actionId === 'reviews.comments.list' ? opts?.openedReviewCommentListContent : undefined;
+        const result = await withActionAccountRequestSignal(accountContext, signal, ownedSignal =>
+          executeReviewCommentAction(opened)(actionId, input, ownedSignal ? { signal: ownedSignal } : undefined));
         if (accountContext) {
           accountContext.assertCurrent();
           // The HTTP transport has already opened and validated these exact response schemas.
@@ -2997,6 +4300,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         throw error;
       }
     },
+    ...(accountContext ? createUiPluginCollectionSharingActionDeps(accountContext) : {}),
     pluginPermissionGrantAction: async ({ actionId, input, signal }) => signal
       ? await executePluginPermissionGrantAction(actionId, input, { signal })
       : await executePluginPermissionGrantAction(actionId, input),
@@ -3007,48 +4311,40 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     // an approval replay has matched to its immutable origin before any effect
     // (`isApprovalExecutionOriginCurrent` above) — so Approval Detail, the Prompt
     // Card and the Inbox reach the same family owner as the originating surface.
-    ...(opts?.sessionAccessAction ?? capturedFamilyPorts?.sessionAccessAction
-      ? { sessionAccessAction: opts?.sessionAccessAction ?? capturedFamilyPorts!.sessionAccessAction }
-      : {}),
-    ...(opts?.machineWorkSummaryGet ?? capturedFamilyPorts?.machineWorkSummaryGet
-      ? { machineWorkSummaryGet: opts?.machineWorkSummaryGet ?? capturedFamilyPorts!.machineWorkSummaryGet }
-      : {}),
-    ...(opts?.machineVitalsAction ?? capturedFamilyPorts?.machineVitalsAction
-      ? { machineVitalsAction: opts?.machineVitalsAction ?? capturedFamilyPorts!.machineVitalsAction }
-      : {}),
-    ...(opts?.machineStorageAction ?? capturedFamilyPorts?.machineStorageAction
-      ? { machineStorageAction: opts?.machineStorageAction ?? capturedFamilyPorts!.machineStorageAction }
-      : {}),
-    ...(opts?.machineGuardAction ?? capturedFamilyPorts?.machineGuardAction
-      ? { machineGuardAction: opts?.machineGuardAction ?? capturedFamilyPorts!.machineGuardAction }
-      : {}),
-    ...(opts?.machineProcessesAction ?? capturedFamilyPorts?.machineProcessesAction
-      ? { machineProcessesAction: opts?.machineProcessesAction ?? capturedFamilyPorts!.machineProcessesAction }
-      : {}),
-    ...(opts?.machineResourcesPolicyAction ?? capturedFamilyPorts?.machineResourcesPolicyAction
-      ? { machineResourcesPolicyAction: opts?.machineResourcesPolicyAction ?? capturedFamilyPorts!.machineResourcesPolicyAction }
-      : {}),
-    ...(capturedFamilyPorts ? { skillMachineActionExecute: capturedFamilyPorts.skillMachineActionExecute } : {}),
-    ...(machineAccessAction
-      ? { machineAccessAction }
-      : {}),
-    ...(opts?.discussionAction ?? capturedFamilyPorts?.discussionAction
-      ? { discussionAction: opts?.discussionAction ?? capturedFamilyPorts!.discussionAction }
-      : {}),
-    ...(opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction
-      ? { homeDomainAction: (args: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
-        // Section intents need the opened Account organization owner even when a mounted
-        // surface supplies the ordinary Home HTTP transport for the other families.
-        const owner = isSessionOrganizationResourceAction(args.actionId)
-          ? capturedFamilyPorts?.homeDomainAction : undefined;
-        return (owner ?? opts?.homeDomainAction ?? capturedFamilyPorts!.homeDomainAction)(args);
-      } }
-      : {}),
-    ...(accountContext && (opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction)
-      ? { personalSavedSecretActionExecute: createUiPersonalSavedSecretActionExecute(accountContext,
-        (opts?.homeDomainAction ?? capturedFamilyPorts?.homeDomainAction)!) } : {}),
-    ...(opts?.teamMembershipHistoryAction ?? capturedFamilyPorts?.teamMembershipHistoryAction
-      ? { teamMembershipHistoryAction: opts?.teamMembershipHistoryAction ?? capturedFamilyPorts!.teamMembershipHistoryAction } : {}),
+    get sessionAccessAction() { return opts?.sessionAccessAction ?? readCapturedFamilyPorts?.()?.sessionAccessAction; },
+    get machineWorkSummaryGet() { return opts?.machineWorkSummaryGet ?? readCapturedFamilyPorts?.()?.machineWorkSummaryGet; },
+    get machineVitalsAction() { return opts?.machineVitalsAction ?? readCapturedFamilyPorts?.()?.machineVitalsAction; },
+    get machineStorageAction() { return opts?.machineStorageAction ?? readCapturedFamilyPorts?.()?.machineStorageAction; },
+    get machineGuardAction() { return opts?.machineGuardAction ?? readCapturedFamilyPorts?.()?.machineGuardAction; },
+    get machineScheduledAction() { return opts?.machineScheduledAction ?? readCapturedFamilyPorts?.()?.machineScheduledAction; },
+    get machineProcessesAction() { return opts?.machineProcessesAction ?? readCapturedFamilyPorts?.()?.machineProcessesAction; },
+    get machineServiceAction() { return opts?.machineServiceAction ?? readCapturedFamilyPorts?.()?.machineServiceAction; },
+    get machineServiceControl() { return opts?.machineServiceControl ?? readCapturedFamilyPorts?.()?.machineServiceControl; },
+    get machineServiceLogsRead() { return opts?.machineServiceLogsRead ?? readCapturedFamilyPorts?.()?.machineServiceLogsRead; },
+    get machineResourcesPolicyAction() { return opts?.machineResourcesPolicyAction ?? readCapturedFamilyPorts?.()?.machineResourcesPolicyAction; },
+    get machineIsolationAction() { return opts?.machineIsolationAction ?? readCapturedFamilyPorts?.()?.machineIsolationAction; },
+    get machineAdminAccessAction() { return opts?.machineAdminAccessAction ?? readCapturedFamilyPorts?.()?.machineAdminAccessAction; },
+    get machineAgentIsolationAction() { return opts?.machineAgentIsolationAction ?? readCapturedFamilyPorts?.()?.machineAgentIsolationAction; },
+    get machineReboot() { return opts?.machineReboot ?? readCapturedFamilyPorts?.()?.machineReboot; },
+    get discussionAction() { return opts?.discussionAction ?? readCapturedFamilyPorts?.()?.discussionAction; },
+    get machineRolesAction() {
+      if (opts?.machineRolesAction) return opts.machineRolesAction;
+      const owner = readCapturedFamilyPorts?.()?.machineRolesAction;
+      return owner && (args => args.context.invocationServices?.managedContinuation ? executeMachineOwnedAction(args) : owner(args));
+    },
+    get skillMachineActionExecute() { return readCapturedFamilyPorts?.()?.skillMachineActionExecute; },
+    get machineAccessAction() { return readMachineAccessAction(); },
+    ...(homeDomainAction ? { homeDomainAction } : {}),
+    ...(accountContext ? { privateLabelOpen: createPrivateLabelActionOpener(accountContext),
+      privateLabelPrepare } : {}),
+    ...(accountContext && homeDomainAction ? {
+      teamCredentialUsageExport: createUiTeamCredentialUsageExportAction(accountContext, homeDomainAction),
+    } : {}),
+    get personalSavedSecretActionExecute() { return readPersonalSavedSecretAction(); },
+    get teamMembershipHistoryAction() { return opts?.teamMembershipHistoryAction ?? readCapturedFamilyPorts?.()?.teamMembershipHistoryAction; },
+    ...(opts?.savedSecretRevealAction ? { savedSecretRevealAction: opts.savedSecretRevealAction } : {}),
+    get savedSecretRepairAction() { return readCapturedFamilyPorts?.()?.savedSecretRepairAction; },
+    get savedSecretReadAction() { return readCapturedFamilyPorts?.()?.savedSecretReadAction; },
     homeRuntimeTaskRpc: async ({ machineId, method, request, context }) => {
       if (!accountContext) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
       accountContext.assertCurrent();
@@ -3065,21 +4361,45 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         throw error;
       }
     },
-    homeRuntimeActionExecute: createUiHomeRuntimeActionExecute(accountContext, opts?.homeRuntimeRunner),
-    ...(accountContext ? { accountLifecycleAction: createUiAccountLifecycleAction(accountContext,
-      async path => {
+    get homeRuntimeActionExecute() { return readHomeRuntimeActionExecute(); },
+    ...(accountContext ? { readAccountErasureReview: createUiAccountErasureReviewReader(accountContext), accountLifecycleAction: (args: Parameters<NonNullable<ActionExecutorDeps['accountLifecycleAction']>>[0]) =>
+      settleAccountSecurityAction(() => createUiAccountLifecycleAction(accountContext, async path => {
         if (opts?.openRoute) await opts.openRoute(path);
-        else { const { router } = await import('expo-router'); router.replace(path as never); }
-      }) } : {}),
+        else {
+          const [{ router }, { openWorkspaceHrefOrElse }] = await Promise.all([
+            import('expo-router'), import('@/components/appShell/workspace/workspaceActionRuntime'),
+          ]);
+          await openWorkspaceHrefOrElse(path, () => router.replace(path as never));
+        }
+      })(args)) } : {}),
     ...(opts?.workspaceSyncConflictResolve ? { workspaceSyncConflictResolve: opts.workspaceSyncConflictResolve } : {}),
-    ...(accountContext ? { managedMachineReferences: createUiManagedMachineReferenceReader(accountContext) } : {}),
+    ...(accountContext ? { managedMachineReferences: createUiManagedMachineReferenceReader(accountContext),
+      machineRebootReferences: async ({ input, cursor, signal }) => {
+        accountContext.assertCurrent();
+        if (!areServerProfileIdentifiersEquivalent(accountContext.serverId, input.serverId)) throw new Error('server_target_mismatch');
+        const page = await createUiMachineDeploymentReferenceReader(accountContext)({
+          homeId: accountContext.serverIdentityId ?? input.serverId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
+        }, signal);
+        accountContext.assertCurrent();
+        return page;
+      },
+    } : {}),
     managedMachineAction: async (args) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
-      if (args.actionId !== 'machines.managed.list' && args.actionId !== 'machines.managed.get' && args.actionId !== 'machines.managed.cancel'
-        && args.actionId !== 'machines.managed.setup.skip') {
+      if (args.actionId === 'machines.provisioners.list') {
+        const input = ManagedMachineActionInputSchemasV1[args.actionId].parse(args.input);
+        if (!input.controller) {
+          if (input.homeId !== accountContext.serverIdentityId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
+          const { surface, authority, actionCaller } = args.context;
+          return await executeUiManagedProvisionerList(accountContext, input, args.signal, { surface, authority, actionCaller });
+        }
+      }
+      if (args.actionId !== 'machines.managed.list' && args.actionId !== 'machines.managed.get'
+        && args.actionId !== 'machines.managed.setup.skip' && args.actionId !== 'machines.managed.birth.get') {
         try {
-          const execution = await executeManagedMachineNativeAction({ account: accountContext, ...args });
+          const execution = await executeManagedMachineNativeAction({ account: accountContext, ...args,
+            resolvePresetPool: input => executor.execute('machines.pools.resolve', input, args.context) });
           return execution.ok ? execution.result : execution;
         } catch (error) {
           if (error instanceof ManagedMachineActionError) return { ok: false, errorCode: error.code, error: error.code };
@@ -3090,13 +4410,28 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (!accountContext.serverIdentityId) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       if (input.homeId !== accountContext.serverIdentityId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       try {
-        const result = await createManagedMachineActionClient({ request: accountContext.request }).execute(args.actionId, input, { signal: args.signal });
+        const client = createManagedMachineActionClient({ request: accountContext.request });
+        // Admission, including any in-place Ask, is complete once the read is issued.
+        args.context.onTransportIssued?.();
+        const result = args.actionId === MANAGED_GET_ACTION_ID_V1 && opts?.managedMachineGetBatchMember
+          ? await opts.managedMachineGetBatchMember(client)
+          : await client.execute(args.actionId, input, { signal: args.signal });
         accountContext.assertCurrent();
         return result;
       } catch (error) {
         if (error instanceof ManagedMachineActionError) return { ok: false, errorCode: error.code, error: error.code };
         throw error;
       }
+    },
+    machineSetupPlan: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.plan', ...args }),
+    machineSetupApply: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.apply', ...args }),
+    machineSetupRemove: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.remove', ...args }),
+    machineSetupUpdatesApply: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.updates.apply', ...args }),
+    machineSetupUpdatesRollout: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.updates.rollout', ...args }),
+    machinePresetArchive: async (args) => {
+      if (!accountContext?.serverIdentityId) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      accountContext.assertCurrent();
+      return await executeUiMachinePresetArchive(args, accountContext);
     },
     machinePresetAction: async (args) => {
       if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
@@ -3112,7 +4447,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         });
       } catch (error) {
         if (error instanceof MachinePresetActionError) {
-          return { ok: false, errorCode: [404, 405, 501].includes(error.status) ? 'unsupported_action' : 'machine_preset_request_failed', error: error.message };
+          return { ok: false, errorCode: error.errorCode, error: error.message, details: { httpStatus: error.status } };
         }
         throw error;
       }
@@ -3122,14 +4457,21 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     machinePoolAction: async (args) => {
       if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       accountContext.assertCurrent();
-      const features = await getReadyServerFeatures({ serverId: accountContext.serverId });
-      if (!features || readServerEnabledBit(features, 'machines.pools') !== true) {
+      const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
+      const settings = accountContext.readLiveSettings() ?? accountContext.settings;
+      if (resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'machines.pools', settings, snapshot })?.state !== 'enabled') {
         return { ok: false, errorCode: 'machine_pools_unavailable', error: 'machine_pools_unavailable' };
       }
       try {
-        return await createMachinePoolActionClient({ request: accountContext.request }).execute(args.actionId, args.input, {
+        const wire = await createMachinePoolActionClient({ request: accountContext.request }).execute(args.actionId, args.input, {
           serverId: accountContext.serverId, ...(args.signal ? { signal: args.signal } : {}),
         });
+        const labels = createMachinePoolPrivateLabelClientForAccount(accountContext);
+        const opened = await openMachinePoolActionOutputV1(wire, view => openMachinePoolPrivateViewV1({
+          view, labels, ...(args.signal ? { signal: args.signal } : {}),
+        }));
+        accountContext.assertCurrent();
+        return opened;
       } catch (error) {
         if (error instanceof MachinePoolActionError) {
           return { ok: false, errorCode: error.detail?.code ?? 'machine_pool_request_failed', error: error.message, details: error.detail };
@@ -3137,34 +4479,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         throw error;
       }
     },
-    // Temporary computer activation: the same captured Account/Home transport,
-    // server feature decision and approval lifetime as every other immediate
-    // scoped Action. The activation client stays the one Runner transport owner.
-    ephemeralRunnerAction: async (args) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      accountContext.assertCurrent();
-      const features = await getReadyServerFeatures({ serverId: accountContext.serverId });
-      if (!features || readServerEnabledBit(features, 'sessions.ephemeralRunner') !== true) {
-        return { ok: false, errorCode: 'runner_unavailable', error: 'runner_unavailable' };
-      }
-      const client = createRunnerActivationClient(accountContext.request);
-      try {
-        if (args.actionId === 'sessions.runner.activation.create') {
-          return await client.create(args.input as RunnerActivationCreateRequestV1);
-        }
-        const { activationId } = args.input as Readonly<{ activationId: string }>;
-        if (args.actionId === 'sessions.runner.activation.get') {
-          return await client.read(activationId, args.signal);
-        }
-        await client.cancel(activationId);
-        return { activationId, closed: true };
-      } catch (error) {
-        if (error instanceof RunnerActivationClientError) {
-          return { ok: false, errorCode: error.serverCode ?? error.code, error: error.message };
-        }
-        throw error;
-      }
-    },
+    ephemeralRunnerAction: createUiEphemeralRunnerAction(accountContext),
     pluginWebhookAction: async ({ actionId, input, signal }) => {
       if (!Object.hasOwn(PluginWebhookActionHttpPathsV1, actionId)) {
         return {
@@ -3185,7 +4500,14 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       const { catalog } = await readAcpCatalogInContext(accountContext);
       accountContext.assertCurrent();
       return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, serverId: accountContext.serverId,
-        acpCatalogSnapshot: catalog, backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
+        accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
+        backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
+    },
+    sessionWorkspaceReturn: async ({ actionId, input, context }) => {
+      if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+      return await createUiAccountAction({ account: accountContext })({ actionId, input,
+        context: { ...context, serverId: accountContext.serverId, runtimeAccountId: accountContext.accountId,
+          externalActionTarget: { kind: 'machine', machineId: input.machineId } } });
     },
     workspaceFilesReplacePreview: async ({ machineId, ...request }, context) => {
       try {
@@ -3197,7 +4519,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       } catch (error) {
         if (context.signal?.aborted) throw error;
         const code = classifyWorkspaceFileRpcError(error);
-        return { ok: false, errorCode: code === 'method_unavailable' ? 'update_required' : 'workspace_file_replace_unavailable', error: code };
+        return { ok: false, errorCode: code === 'transport_failed' ? 'workspace_file_replace_unavailable' : code, error: code };
       }
     },
     workspaceFilesReplace: createUiWorkspaceFileReplaceAction(accountContext),
@@ -3215,14 +4537,14 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         signal: context.signal,
       });
       if (!result.ok && 'errorCode' in result) {
-        return { ok: false, errorCode: result.errorCode === 'method_unavailable' ? 'update_required' : 'workspace_file_search_unavailable',
+        return { ok: false, errorCode: result.errorCode === 'transport_failed' ? 'workspace_file_search_unavailable' : result.errorCode,
           error: result.errorCode };
       }
       return result;
     },
     workflowEventsList: async (args, context) => {
       const catalog = await loadDaemonMergedProjectionCacheEntry({ machineId: args.machineId,
-        serverId: args.serverId, signal: context.signal, accountLifetime: accountContext?.accountLifetime, reuseFreshReady: false,
+        serverId: args.serverId, signal: context.signal, accountLifetime: accountContext?.accountLifetime, reuseFreshReady: true,
         sections: ['automationEligibleEvents'],
       });
       if (catalog?.kind !== 'ready' || catalog.inputs.automationEligibleEvents === undefined) {
@@ -3230,10 +4552,20 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       return { machineId: args.machineId, events: projectAutomationEligibleEventsCatalogV1(catalog.inputs.automationEligibleEvents) };
     },
+    machinePluginProjectionRead: async (args, context) => {
+      if (!accountContext) return null;
+      const projection = await loadDaemonMergedProjectionInputs({ machineId: args.machineId,
+        serverId: args.serverId ?? accountContext.serverId, accountLifetime: accountContext.accountLifetime,
+        signal: args.signal ?? context.signal, sections: ['agentsById', 'familiesById.providers'] });
+      accountContext.assertCurrent();
+      return projection?.pluginProjectionV2 ?? null;
+    },
     machinesAgentsList: async (args, context) => {
       const catalog = args.draftDefinitions ? { definitions: args.draftDefinitions }
         : projectAcpCatalogForMachineInventory(await readAccountAcpCatalog({ signal: context.signal }));
-      const definitions = catalog.definitions?.filter(definition => (!args.agentId || args.agentId === 'custom-acp')
+      const includesConfiguredDefinitions = !args.agentId
+        || agentRoutingIdAddressesContributionIdentityV1(args.agentId, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1);
+      const definitions = catalog.definitions?.filter(definition => includesConfiguredDefinitions
         && (!args.definitionId || definition.definitionId === args.definitionId)) ?? [];
       // Executable-only draft probes need no plugin roster and never carry env material.
       const roster = args.draftDefinitions ? { supported: true as const, projection: { agentsById: {} } }
@@ -3247,7 +4579,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         return { ok: false, errorCode: 'machine_agent_inventory_unavailable', error: 'machine_agent_inventory_unavailable' };
       }
       const agents = buildMachineAgentInventoryDescriptors({ pluginProjectionV2: roster.projection, definitions })
-        .filter(({ agentId, definitionId }) => (!args.agentId || args.agentId === agentId)
+        .filter(({ agentId, definitionId }) => (!args.agentId
+          || buildMachineAgentInventoryKey({ agentId: args.agentId, definitionId }) === buildMachineAgentInventoryKey({ agentId, definitionId }))
           && (!args.definitionId || args.definitionId === definitionId));
       const inventory = { definitions, ...('definitionCatalog' in catalog && catalog.definitionCatalog
         ? { definitionCatalog: catalog.definitionCatalog } : {}) };
@@ -3270,11 +4603,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         throw error;
       }
     },
-    machineAgentSignInStart: async ({ machineId, serverId, signal, ...request }) => {
-      if (request.method !== 'native' || !accountContext) return await startAgentSignInRpc({ machineId, serverId, signal }, request);
+    machineAgentSignInStart: async ({ machineId, serverId, signal, ...request }, context) => {
+      // The present person's review of the prepared launch, when this invocation carries one.
+      const { reviewNativeSignInLaunch } = context;
+      if (request.method !== 'native' || !accountContext) {
+        return await startAgentSignInRpc({ machineId, serverId, signal }, request, undefined, reviewNativeSignInLaunch);
+      }
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId: request.agentId,
-        lifetime: accountContext.accountLifetime, signal }, 'start');
+        lifetime: accountContext.accountLifetime, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
     },
     machineAgentSignInStatus: async ({ machineId, serverId, signal, agentId }) => {
       if (!accountContext) return await checkAgentSignInRpc({ machineId, serverId, signal }, agentId);
@@ -3288,36 +4625,63 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
         lifetime: accountContext.accountLifetime, signal }, 'cancel', terminalId);
     },
-    machineAgentSignInRestart: async ({ machineId, signal, agentId, terminalId }) => {
+    machineAgentSignInRestart: async ({ machineId, signal, agentId, terminalId }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'sign_in_unavailable', error: 'An exact Home Account is required.' };
+      const { reviewNativeSignInLaunch } = context;
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, signal }, 'restart', terminalId);
+        lifetime: accountContext.accountLifetime, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
     },
-    machineAgentInstallStart: async ({ machineId, signal, ...request }) => {
+    machineAgentInstallStart: async ({ machineId, signal, context, ...request }) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       throwIfAborted(signal);
+      if (request.waitForTerminal) {
+        if (!context) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const result = await executeMachineOwnedAction({ actionId: 'machines.agents.install', context,
+          input: { machineId, agentId: request.agentId, intent: request.intent, consent: request.consent,
+            ...(request.definitionId === undefined ? {} : { definitionId: request.definitionId }),
+            ...(request.force === undefined ? {} : { force: request.force }), waitForTerminal: true } });
+        return readActionFailureEnvelope(result) ?? DaemonAgentInstallStartResponseSchema.parse(result);
+      }
       const scope = accountContext.accountLifetime.scope;
       const item = request.intent === 'update' && request.definitionId === undefined
         ? readCurrentMachineUpdateItem(scope, machineId, { kind: 'agent-cli', agentId: request.agentId }) : null;
-      if (item && item.action.kind !== 'run') return { ok: false, errorCode: 'update_target_unavailable', error: 'update_target_unavailable' };
       const options = { consent: request.consent, ...(request.force === undefined ? {} : { force: request.force }),
         ...(request.expectedDefinitionVersion === undefined ? {} : { expectedDefinitionVersion: request.expectedDefinitionVersion }) };
-      const job = item ? await startMachineAgentItemUpdate(item, scope, options)
+      const job = item?.action.kind === 'run' ? await startMachineAgentItemUpdate(item, scope, options)
         : await startAgentInstallJob({ ...scope, machineId, agentId: request.agentId,
             ...(request.definitionId === undefined ? {} : { definitionId: request.definitionId }) }, request.intent, options);
       return { ok: true, jobId: job.jobId };
     },
-    machineAgentInstallRead: async ({ machineId, serverId, signal, ...request }) =>
-      await readAgentInstallJobRpc({ machineId, serverId, signal }, request),
-    machineAgentInstallCancel: async ({ machineId, signal, jobId }) => {
-      if (!accountContext) throw new Error('not_authenticated');
+    machineAgentInstallRead: async ({ machineId, jobId, cursor, waitForTerminal, context }) => {
+      if (!context) throw new Error('not_authenticated');
+      const result = await executeMachineOwnedAction({ actionId: 'machines.agents.install.status', context,
+        input: { machineId, jobId, cursor, ...(waitForTerminal === undefined ? {} : { waitForTerminal }) } });
+      return readActionFailureEnvelope(result) ?? DaemonAgentInstallReadResponseSchema.parse(result);
+    },
+    machineAgentInstallList: async ({ machineId }, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
-      throwIfAborted(signal);
-      return await cancelMachineAgentInstallJob({ ...accountContext.accountLifetime.scope, machineId }, jobId);
+      const { listAgentInstallJobsRpc } = await import('@/agents/machineAgents/installJobs/api');
+      const result = await listAgentInstallJobsRpc({ ...accountContext.accountLifetime.scope, machineId, signal: context.signal });
+      accountContext.assertCurrent();
+      return result;
+    },
+    machineAgentInstallCancel: async ({ machineId, jobId, context }) => {
+      if (!context) throw new Error('not_authenticated');
+      const result = await executeMachineOwnedAction({ actionId: 'machines.agents.install.cancel', context, input: { machineId, jobId } });
+      return readActionFailureEnvelope(result) ?? DaemonAgentInstallCancelResponseSchema.parse(result);
     },
     agentsModelsList: async (args) => {
+      if (args.purpose === 'llm_task_runner') {
+        // A background task's runner is the Machine's answer (its ready Agents); this host only forwards the read.
+        if (!accountContext || !args.machineId || !args.task) return { items: [], source: 'unavailable' };
+        const { executeLlmTaskRunnerResolutionOnMachine } = await import('./llmTaskRunnerResolution');
+        return await executeLlmTaskRunnerResolutionOnMachine(accountContext, { machineId: args.machineId, task: args.task,
+          choice: args.choice ?? null, ...(args.sessionAgentTargetKey ? { sessionAgentTargetKey: args.sessionAgentTargetKey } : {}),
+          ...(args.signal ? { signal: args.signal } : {}) });
+      }
       if (args.purpose === 'scm_diff_summary') {
         if (!accountContext || !args.machineId) return { items: [], source: 'unavailable' };
         const { readScmDiffSummaryModelCatalogForMachine } = await import('./scmDiffSummarySettingsCatalog');
@@ -3359,14 +4723,21 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     },
     spawnConnectedServicesList: async (args, context) => await listSpawnConnectedServicesForActions({ ...args, signal: context?.signal }),
 
-    sessionContinuationInspect: async ({ input, serverId }) => {
-      const machineId = resolveSessionMachineId(input.sessionId, serverId);
+    sessionContinuationInspect: async ({ input, context, serverId }) => {
+      const machineId = accountContext
+        ? (await readAccountSessionControlTarget(accountContext, input.sessionId, context.signal)).target?.machineId
+        : undefined;
+      if ('selections' in input) {
+        return { status: 'batch', inspections: machineId
+          ? await readSessionContinuationsOnMachine({ ...input, machineId, serverId: serverId ?? null, signal: context.signal })
+          : input.selections.map(() => ({ status: 'indeterminate' as const })) };
+      }
       if (!machineId) return { status: 'indeterminate' };
-      return await inspectSessionContinuationOnMachine({ ...input, machineId, serverId: serverId ?? null });
+      return await readSessionContinuationOnMachine({ ...input, machineId, serverId: serverId ?? null, signal: context.signal });
     },
     sessionAgentTransition: async ({ request, context, serverId }) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-      const machineId = resolveSessionMachineId(request.sessionId, serverId);
+      const machineId = (await readAccountSessionControlTarget(accountContext, request.sessionId, context.signal)).target?.machineId;
       if (!machineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       if (context.externalActionTarget && (context.externalActionTarget.kind !== 'session'
           || context.externalActionTarget.sessionId !== request.sessionId)) {
@@ -3378,146 +4749,35 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           externalActionTarget: { kind: 'machine', machineId } },
       });
     },
-    sessionSendMessage: opts?.sessionSendMessage ?? (async (args) => {
-      const { sessionId, message, serverId, recipient, requestedAction, displayText, messageMeta, permissionModeOverride, localId, signal } = args;
-      const requiresReplyCustody = args.reply === 'wait' || args.reply === 'return' || args.wait === true;
-      const authoredStructuredInput = args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined;
-      const requiresTargetInputAdmission = authoredStructuredInput?.reviewComments !== undefined
-        || authoredStructuredInput?.sessionAttachments !== undefined;
-      const composerSubmission = opts?.sessionMessageComposerSubmission;
-      if (composerSubmission && (!composerSubmission.isCurrent() || signal?.aborted)) {
-        return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
-      }
-      if (composerSubmission || requiresReplyCustody || requiresTargetInputAdmission || args.modelOverride !== undefined || args.providerConnectionId !== undefined
-          || args.idempotencyKey !== undefined || args.attachments !== undefined || args.source !== undefined) {
-        if (!args.authoredInput) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-        const account = accountContext;
-        if (!account) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        account.assertCurrent();
-        const { readSessionSnapshotForAuthority } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
-        const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
-        const { resolveMachineControlTargetForSessionFromState } = await import('@/sync/domains/session/resolveMachineTargetForSessionFromState');
-        const { session } = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
-          activeRequest: account.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-            isCurrent: account.accountLifetime.isCurrent }));
-        account.assertCurrent();
-        throwIfAborted(signal);
-        const target = resolveMachineControlTargetForSessionFromState({ ...storage.getState(),
-          sessions: { [sessionId]: session }, sessionListRowsByServerId: {} }, { ...account.accountLifetime.scope, sessionId });
-        if (!target) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        if (requiresReplyCustody) {
-          const machines = await withActionAccountRequestSignal(account, signal, ownedSignal => fetchMachineRows({ credentials: account.credentials,
-            readTransport: account.readTransport, signal: ownedSignal,
-            request: (path, init) => account.request(path, { ...init, signal: ownedSignal }) }));
-          account.assertCurrent();
-          throwIfAborted(signal);
-          const machine = machines.find(row => row.id === target.machineId && row.revokedAt === null && row.replacedByMachineId === null);
-          if (!supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionMessageReply')) {
-            return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
-          }
-        }
-        // Relay the validated authored variant, not its local text/metadata projection.
-        let input = { ...args.authoredInput, sessionId };
-        const context: ActionExecutorContext = { ...args.context, actionCaller: args.actionCaller ?? args.context.actionCaller,
-          serverId: account.serverId, runtimeAccountId: account.accountId,
-          externalActionTarget: { kind: 'machine', machineId: target.machineId } };
-        const execute = createUiAccountAction({ account });
-        let advertisedInputSchema: object;
-        try {
-          const advertised = await readCompleteActionSpecV1({ actionId: 'session.message.send', signal,
-            read: async schemaInput => execute({ actionId: 'action.spec.get', input: schemaInput, context,
-              ...(signal ? { signal } : {}) }) });
-          account.assertCurrent();
-          throwIfAborted(signal);
-          advertisedInputSchema = advertised.inputSchema;
-          if (!supportsSessionMessageInputJsonSchema(advertised.inputSchema, input)) {
-            return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
-          }
-        } catch {
-          throwIfAborted(signal);
-          account.assertCurrent();
-          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
-        }
-        if (composerSubmission?.legacyAttachments && 'message' in input) {
-          if (!localId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-          const { uploadSessionMessageAttachmentDrafts } = await import('@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts');
-          const handles = await uploadSessionMessageAttachmentDrafts({
-            target: { serverId: account.serverId, accountId: account.accountId, sessionId },
-            executionTarget: { serverId: account.serverId, machineId: target.machineId },
-            drafts: composerSubmission.legacyAttachments.drafts, config: composerSubmission.legacyAttachments.config,
-            onUploadedDraftCheckpoint: composerSubmission.legacyAttachments.onUploadedDraftCheckpoint,
-            messageLocalId: localId, ...(signal ? { signal } : {}),
-            isCurrent: () => account.accountLifetime.isCurrent() && composerSubmission.isCurrent(),
-          });
-          if (!handles) return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' };
-          input = { ...input, message: composerSubmission.legacyAttachments.originalMessage,
-            structuredInput: { v: 1, ...input.structuredInput, sessionAttachments: [...handles] } };
-        }
-        let preparedAttachments: Awaited<ReturnType<typeof import('@/sync/domains/transfers/ops/prepareTargetComposerAttachments').prepareTargetComposerAttachments>> = null;
-        if (composerSubmission && 'message' in input && input.structuredInput?.composerAttachments?.length) {
-          if (!localId || !composerSubmission.isCurrent() || signal?.aborted) {
-            return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
-          }
-          const { prepareTargetComposerAttachments } = await import('@/sync/domains/transfers/ops/prepareTargetComposerAttachments');
-          preparedAttachments = await prepareTargetComposerAttachments({
-            attachments: input.structuredInput.composerAttachments,
-            sourceComposerRef: composerSubmission.sourceComposerRef,
-            targetComposerRef: { kind: 'session', sessionId },
-            executionTarget: { serverId: account.serverId, machineId: target.machineId },
-            messageLocalId: localId, signal, isCurrent: () => account.accountLifetime.isCurrent() && composerSubmission.isCurrent(),
-          });
-          if (!preparedAttachments) return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' };
-          const { RawIngressStructuredInputV1Schema } = await import('@happier-dev/protocol/runtime/input/structuredInputV1');
-          input = { ...input, structuredInput: RawIngressStructuredInputV1Schema.parse({
-            ...input.structuredInput, composerAttachments: preparedAttachments.attachments,
-          }) };
-          if (!composerSubmission.isCurrent() || !account.accountLifetime.isCurrent() || signal?.aborted) {
-            await preparedAttachments.releaseOnRejection();
-            return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
-          }
-        }
-        if (!supportsSessionMessageInputJsonSchema(advertisedInputSchema, input)) {
-          await preparedAttachments?.releaseOnRejection();
-          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
-        }
-        const result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
-        const failure = ActionExecuteFailureSchema.safeParse(result);
-        if (failure.success && failure.data.errorCode === 'session_attachment_upload_checkpoint_stale'
-          && composerSubmission?.legacyAttachments && localId && 'message' in input) {
-          composerSubmission.legacyAttachments.onUploadedDraftCheckpointStale({
-            target: { serverId: account.serverId, accountId: account.accountId, sessionId },
-            executionTarget: { serverId: account.serverId, machineId: target.machineId }, messageLocalId: localId,
-            handles: input.structuredInput?.sessionAttachments ?? [],
-          });
-          await preparedAttachments?.releaseOnRejection();
-          return result;
-        }
-        const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
-        const receipt = SessionMessageSendResultV1Schema.safeParse(result);
-        if (preparedAttachments && receipt.success && (receipt.data.status === 'rejected'
-          || receipt.data.status === 'alreadyAccepted' || receipt.data.status === 'replied')) {
-          await preparedAttachments.releaseOnRejection();
-        }
-        return result;
-      }
-      const delivery = await withAccountLifetime(signal, lifetimeSignal => sendSessionMessageWithServerScope({
-        sessionId,
-        message,
-        messageLocalId: localId,
-        serverId,
-        recipient,
-        requestedAction,
-        displayText,
-        metaOverrides: permissionModeOverride ? { ...messageMeta, permissionMode: permissionModeOverride } : messageMeta,
-        ...(args.callerSurface === 'voice' ? { hostAdmissionOrigin: 'voice' as const } : {}),
-        signal: lifetimeSignal,
-      }));
-      return projectServerScopedSessionSendMessageResult(delivery);
-    }),
+    sessionSendMessage: async (args) => {
+      const targetFailure = opts?.admitSessionMessageTarget?.(args);
+      if (targetFailure) return targetFailure;
+      // Embedded Sessions retain their existing scoped input port. Every Home
+      // authoring path uses the same delivery owner, including legacy direct Send.
+      const homeDelivery = isEmbedWindowContext() ? undefined : deliverSessionMessage;
+      if (opts?.sessionSendMessage) return opts.sessionSendMessage(args, homeDelivery);
+      if (homeDelivery || opts?.sessionMessageComposerSubmission
+        || args.modelSelection !== undefined || args.modelOverride !== undefined || args.providerConnectionId !== undefined
+        || !supportsAccountPendingForSessionInput({
+          ...args,
+          // Embedded input already has an exact scoped port for native recipients.
+          recipient: undefined,
+          structuredInput: args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined,
+          request: args.inputAdmission?.request,
+        })) return deliverSessionMessage(args);
+      return await withAccountLifetime(args.signal, signal => deliverSessionMessageToAccountPending({ ...args, signal }));
+    },
 
-    sessionAttentionSet: async ({ sessionId, request, serverId }) => accountContext
-      ? await setSessionAttentionStanding({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionId, ...request })
-      : await executeSessionAttentionSetAction({ sessionId, request, serverId: serverId ?? null }),
+    sessionAttentionSet: async ({ sessionId, request, serverId }) => {
+      try {
+        return accountContext
+          ? await setSessionAttentionStanding({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionId, ...request })
+          : await executeSessionAttentionSetAction({ sessionId, request, serverId: serverId ?? null });
+      } catch (error) {
+        if (error instanceof HappyError && error.code) return { ok: false, errorCode: error.code, error: error.message };
+        throw error;
+      }
+    },
 
     sessionApprovalReviewerSet: async ({ sessionId, enabled, serverId }) => {
       await sync.patchSessionMetadataWithRetry(sessionId, (metadata) => writeSessionApprovalReviewerOverrideV1(metadata, enabled), {
@@ -3548,7 +4808,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       if (fieldId === 'intent.context') {
         await withUiPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, reader.readArtifactHeader), {
-          serverId, signal: context.signal,
+          serverId, signal: context.signal, accountContext,
         });
         throwIfAborted(context.signal);
       }
@@ -3556,16 +4816,19 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         sessionId: sid, fieldId,
         value: fieldId === 'display.title' ? { title: String(value), updatedAt } : value,
         metadataReason: `ui-${actionId}`,
-        ...(opts?.sessionStateMetadataPreprocess ? { metadataPreprocess: opts.sessionStateMetadataPreprocess } : {}),
+        expectedMetadataRevision: 'expectedMetadataRevision' in write ? write.expectedMetadataRevision : undefined,
+        expectedValue: 'expectedValue' in write ? write.expectedValue : undefined,
         updateSessionMetadataWithRetry: async (targetSessionId, updater) => {
           throwIfAborted(context.signal);
           let committedRevision: number | undefined;
-          await sync.patchSessionMetadataWithRetry(targetSessionId, (metadata) => {
+          await sync.patchSessionMetadataWithRetry(targetSessionId, (metadata, metadataRevision) => {
             throwIfAborted(context.signal);
-            return updater(metadata);
+            return updater(metadata, metadataRevision);
           }, { serverId: serverId ?? null,
             ...(fieldId === 'display.title' ? { mutationIntent: 'rename_session' as const } : {}),
-            ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}),
+            botPausedAt: fieldId === 'display.bot' ? write.botPausedAt : undefined,
+            ...(accountContext ? { accountLifetime: accountContext.accountLifetime,
+              ...(accountContext.prepareRequest ? { prepareRequest: accountContext.prepareRequest } : {}) } : {}),
             onMetadataCommitted: (revision) => { committedRevision = revision; },
             // Field conflict detection lives in the shared registered updater.
           });
@@ -3576,21 +4839,24 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (!result.ok) return { ok: false, errorCode: result.reason, error: result.reason };
       return { ok: true, sessionId: sid, ...(fieldId === 'display.title' ? { title: value, updatedAt }
         : fieldId === 'display.statusReason' ? { reason: value }
-        : fieldId === 'display.bot' ? { bot: value } : fieldId === 'intent.memoryEnabled' ? { enabled: value }
+        : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
+        : fieldId === 'display.bot' ? { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) } : fieldId === 'display.botFace' ? { face: value }
+        : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
+        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
         : fieldId === 'intent.context' ? { updated: true } : { showToolCalls: value }), version: result.version };
     },
 
-    sessionPermissionRespond: async ({ sessionId, requestId, turnId, decision, serverId, mode, reason, answers, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {
+    sessionPermissionRespond: async ({ sessionId, requestId, turnId, decision, nativeChoice, serverId, mode, reason, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
       }
       const request = buildSessionPermissionRespondRpcParamsV1({
         id: reqId, decision, ...(turnId ? { turnId } : {}),
+        ...(nativeChoice === undefined ? {} : { nativeChoice }),
         ...(mode === undefined ? {} : { mode }),
         ...(reason === undefined ? {} : { reason }),
-        ...(answers === undefined ? {} : { answers }),
         ...(allowedTools === undefined ? {} : { allowedTools: [...allowedTools] }),
         ...(updatedPermissions === undefined ? {} : { updatedPermissions }),
         ...(execPolicyAmendment === undefined ? {} : { execPolicyAmendment }),
@@ -3598,11 +4864,12 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       try {
         await withAccountLifetime(signal, ownedSignal => sessionRespondToPermission(sessionId, request, {
           serverId: serverId ?? undefined, signal: ownedSignal,
-          ...(context?.assertDecisionAuthorityCurrent ? { onIssued: context.assertDecisionAuthorityCurrent } : {}),
         }));
       } catch (error) {
         return projectSessionInteractionRpcFailure(error);
       }
+      // Native selections settle from the host's validated stored response and its pushed state.
+      if (request.nativeChoice) return { ok: true };
       // A received effect receipt stays true for its invoker after retirement;
       // only the local feedback belongs to the still-current Account.
       if (accountContext?.accountLifetime.isCurrent() === false) return { ok: true };
@@ -3649,12 +4916,13 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         throw error;
       }
     },
-    sessionUserActionAnswer: async ({ sessionId, requestId, answers, disposition, decision, reason, updatedPermissions, serverId, signal, context }) => {
+    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, decision, reason, updatedPermissions, serverId, signal }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
       }
       const normalizedAnswers = buildSessionUserActionAnswerMap(answers);
+      const answerDetails = buildSessionUserActionAnswerDetails(answers);
       if (disposition !== 'pass_up' && !decision && Object.keys(normalizedAnswers).length === 0) {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId };
       }
@@ -3665,12 +4933,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
         } : {
           id: reqId,
-          approved,
+          ...(requestCreatedAt === undefined
+            ? (approved ? { approved: true as const } : { approved: false as const })
+            : { approved, requestCreatedAt }),
+          ...(turnId ? { turnId } : {}),
           ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
+          ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
           ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
         }, { serverId: serverId ?? undefined, signal: ownedSignal,
-          ...(context?.assertDecisionAuthorityCurrent ? { onIssued: context.assertDecisionAuthorityCurrent } : {}),
         })));
       } catch (error) {
         return projectSessionInteractionRpcFailure(error);
@@ -3691,41 +4962,19 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       });
       return { ok: true, sessionId, modeId: normalizedModeId };
     },
-    sessionConfigOptionSet: async ({ sessionId, configId, valueId }) => {
-      const session = storage.getState().sessions[sessionId] ?? null;
-      const metadata = session ? readSessionOwnerMetadataView(session) : null;
-      const agentId = resolveAgentIdForPermissionUi({
-        metadata,
-        flavor: metadata?.flavor ?? undefined,
-        toolName: '',
-      });
-      const target = session ? resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })) : null;
-      const selection = session && target ? getModelOverrideForSpawn(session, buildBackendTargetKeyV2(target))?.modelSelection.ref : null;
-      const modelControls = agentId === null || selection?.providerConnectionId ? null : computeSessionModelConfigOptionControls({
-        agentId,
-        metadata: session?.composerOptionsInput === undefined ? metadata : session.composerOptionsInput,
-        modelId: selection?.modelId ?? 'default',
-      });
-      const sessionControl = agentId === null ? undefined : computeSessionConfigOptionControls({ agentId, metadata })
-        ?.find((candidate) => candidate.option.id === configId);
-      const control = modelControls?.find((candidate) => candidate.option.id === configId) ?? sessionControl;
-      const choiceIds = control?.option.options?.map((choice) => choice.value)
-        ?? control?.option.groups?.flatMap((group) => group.options.map((choice) => choice.value))
-        ?? [];
-      if (!control || control.disabled || sessionControl?.disabled || !choiceIds.includes(valueId)) {
-        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      }
-      await sync.publishSessionAcpConfigOptionOverrideToMetadata({
-        sessionId,
-        configId,
-        value: valueId,
-        updatedAt: Date.now(),
-        ...(accountContext ? { serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime } : {}),
-      });
-      return { ok: true, sessionId, configId, valueId };
-    },
-    ...createUiSessionCapabilityActionDeps(accountContext ?? undefined),
+    sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => actionMachineRpc({
+      machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, payload: request,
+      authorization: { kind: 'session.write', sessionId: request.sessionId }, signal: context.signal, onIssued: () => {},
+    }),
+    sessionConfigOptionChoices: async ({ machineId, serverId, sessionId }, context) => actionMachineRpc({
+      machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, payload: { sessionId },
+      authorization: { kind: 'session.read', sessionId }, signal: context.signal,
+    }),
+    get sessionCapabilities() { return readSessionCapabilities().sessionCapabilities; },
+    get sessionCapabilitiesGet() { return readSessionCapabilities().sessionCapabilitiesGet; },
+    get spawnCapabilitiesPreview() { return readSessionCapabilities().spawnCapabilitiesPreview; },
     sessionConnectedServicesAuthSet: setSessionConnectedServiceAuthBinding,
+    sessionConnectedServicesAuthOptions: readSessionConnectedServiceAuthOptions,
     sessionModelUnarm: async ({ sessionId, serverId, context }) => {
       accountContext?.assertCurrent();
       const transition = SessionModelTransitionResultV1Schema.parse(await actionSessionRpc({
@@ -3738,14 +4987,14 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       raw => setModelFavoriteV1(raw, input), { signal: context.signal, observeOutcome: true }),
     } : {}),
     sessionModelSet: async (args) => {
-      const { sessionId, modelId, providerConnectionId, serverId } = args;
+      const { sessionId, modelId, providerConnectionId, modelSelection, serverId } = args;
       if (args.captureBefore || args.expected) accountContext?.assertCurrent();
-      if (args.teamCredentialModel !== undefined && (args.captureBefore || args.expected)) {
+      if ((modelSelection || args.teamCredentialModel) && (args.captureBefore || args.expected)) {
         return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
       }
       const normalizedSessionId = String(sessionId ?? '').trim();
-      const normalizedModelId = String(modelId ?? '').trim();
-      if (!normalizedSessionId || (!normalizedModelId && args.teamCredentialModel === undefined)) {
+      const normalizedModelId = readNonBlankOpaqueIdentifier(modelId) ?? '';
+      if (!normalizedSessionId || (!normalizedModelId && !modelSelection && args.teamCredentialModel === undefined)) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
 
@@ -3753,12 +5002,17 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       }
-      if (args.teamCredentialModel !== undefined) {
+      const teamCredentialModel = args.teamCredentialModel ?? (
+        modelSelection || Object.prototype.hasOwnProperty.call(args, 'providerConnectionId') ? null
+          : resolveAmbientTeamCredentialModelForModelIntent(readSessionOwnerMetadataView(session), normalizedModelId)
+      );
+      if (teamCredentialModel) {
+        if (args.captureBefore || args.expected) return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
         accountContext?.assertCurrent();
         if (args.callerInputConstraints && !isModelRefGrantedV1(args.callerInputConstraints, 'automatic')) {
           return { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted' };
         }
-        const requested = args.teamCredentialModel;
+        const requested = teamCredentialModel;
         const target = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }));
         if (!target || buildBackendTargetKeyV2(target) !== requested.agentTargetKey) {
           return { ok: false, errorCode: 'model_selection_agent_target_unknown', error: 'model_selection_agent_target_unknown' };
@@ -3768,6 +5022,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           source: 'team_resource', resourceId: requested.resourceId, teamId: requested.teamId,
           expectedResourceRevision: requested.expectedResourceRevision, deliveryMode: requested.deliveryMode,
           agentTargetKey: requested.agentTargetKey, modelId: requested.modelId,
+          ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
         } });
         const candidate = createModelIntentV2MetadataCasCandidate({ selection });
         const uncommitted = () => ({
@@ -3781,13 +5036,16 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             teamCredentialBinding: {
               operation: 'session.model.set',
               teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: requested.resourceId,
-                expectedResourceRevision: requested.expectedResourceRevision, deliveryMode: requested.deliveryMode, teamId: requested.teamId }],
+                expectedResourceRevision: requested.expectedResourceRevision, deliveryMode: requested.deliveryMode, teamId: requested.teamId,
+                ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}) }],
               ...(args.teamVisibilityGrantConsent ? { teamVisibilityGrantConsent: args.teamVisibilityGrantConsent } : {}),
             },
           });
           const state = candidate.readState();
           if (!state.accepted || state.updatedAt === null) return uncommitted();
-          if (observedActive) {
+          const isAmbientBrokeredNextPrompt = args.teamCredentialModel === undefined
+            && requested.deliveryMode === 'brokered' && args.applyTiming === 'next_prompt';
+          if (observedActive && !isAmbientBrokeredNextPrompt) {
             return { ok: false, errorCode: 'restart_required', error: 'restart_required', details: {
               status: 'restart_required', reason: 'team_resource_binding_changed', requestedTeamSelection: requested,
             } };
@@ -3815,8 +5073,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           ownerMetadata,
           agentTargetKey,
         );
-        let resolvedProviderConnectionId: string | null;
-        if (hasExplicitProviderConnectionId) {
+        let resolvedProviderConnectionId: string | null = null;
+        if (modelSelection) {
+          if (modelSelection.agentTargetKey !== agentTargetKey) return null;
+        } else if (hasExplicitProviderConnectionId) {
           resolvedProviderConnectionId = providerConnectionId ?? null;
         } else {
           const ambient = resolveAmbientProviderConnectionForModelIntent({
@@ -3834,7 +5094,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           ...(args.applyTiming ? { applyTiming: args.applyTiming } : {}),
           ...(args.captureBefore !== undefined ? { captureBefore: args.captureBefore } : {}),
           ...(args.expected ? { expected: args.expected } : {}),
-          selection: {
+          selection: modelSelection ?? {
             agentTargetKey,
             providerConnectionId: resolvedProviderConnectionId,
             modelId: normalizedModelId,
@@ -3863,6 +5123,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           error: 'model_selection_agent_target_unknown',
         };
       }
+      if (args.callerInputConstraints && !isModelRefGrantedV1(args.callerInputConstraints, initialRequest.request.selection)) {
+        return { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted' };
+      }
+      const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(initialRequest.request.selection);
 
       const invokeActiveOwner = async (
         request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>,
@@ -3887,7 +5151,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             ok: false,
             status: 'owner_unavailable',
             activeSelection: null,
-            requestedSelection: request.selection,
+            requestedSelection: projectSessionModelTransitionRequestedSelectionV1(request.selection),
             reason: projectPluginFailureText(error),
           });
         }
@@ -3909,8 +5173,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           if (args.expected?.owner === 'active') {
             return { ok: false, errorCode: 'superseded', error: 'superseded' };
           }
-          const candidate = createModelIntentMetadataCasCandidate({
-            selection: initialRequest.request.selection,
+          const qualifiedSelection = modelSelection ? { v: 2 as const, ref: modelSelection, updatedAt: 0 } : null;
+          const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
+            : createModelIntentMetadataCasCandidate({
+            selection: requestedSelection,
             captureBefore: args.captureBefore,
             ...(accountContext ? { ownerScope: { serverId: accountContext.serverId, accountId: accountContext.accountId, sessionId: normalizedSessionId } } : {}),
             ...(args.expected ? { expected: args.expected } : {}),
@@ -3929,14 +5195,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             },
           );
           const candidateState = candidate.readState();
+          const refusal = 'refusal' in candidateState && candidateState.refusal === 'unsupported' ? 'unsupported' : 'superseded';
           if (
             !candidateState.accepted
             || candidateState.updatedAt === null
           ) {
             return {
               ok: false,
-              errorCode: candidateState.refusal === 'unsupported' ? 'unsupported' : 'superseded',
-              error: candidateState.refusal === 'unsupported' ? 'unsupported' : 'superseded',
+              errorCode: refusal,
+              error: refusal,
               details: {
                 status: 'superseded',
                 activeSelection:
@@ -3945,7 +5212,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
                     providerConnectionId: null,
                     modelId: 'default',
                   },
-                requestedSelection: initialRequest.request.selection,
+                requestedSelection,
                 reason: 'accepted_intent_was_superseded',
               },
             };
@@ -3955,9 +5222,9 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
             status: 'intent_updated',
             sessionId: normalizedSessionId,
             modelId: initialRequest.request.selection.modelId,
-            selection: initialRequest.request.selection,
+            selection: qualifiedSelection ? { ...qualifiedSelection, updatedAt: candidateState.updatedAt } : requestedSelection,
             updatedAt: candidateState.updatedAt,
-            ...(candidateState.reversal ? { reversal: candidateState.reversal } : {}),
+            ...('reversal' in candidateState && candidateState.reversal ? { reversal: candidateState.reversal } : {}),
           };
         },
         resolveAndInvokeActiveOwnerAfterConflict: async () => {
@@ -3971,7 +5238,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
               details: {
                 status: 'owner_unavailable',
                 activeSelection: null,
-                requestedSelection: initialRequest.request.selection,
+                requestedSelection,
                 reason: 'session_model_transition_owner_unproven',
               },
             };
@@ -3992,7 +5259,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
               details: {
                 status: 'owner_unavailable',
                 activeSelection: null,
-                requestedSelection: initialRequest.request.selection,
+                requestedSelection,
                 reason:
                   'session_model_transition_owner_metadata_unavailable',
               },
@@ -4022,7 +5289,32 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         corpus: await acquireAdmittedSessionReferenceCorpusOptions(storage.getState()) ?? undefined,
     }),
     sessionList: listSessionsForVoiceTool,
-    sessionStatusGet: createUiSessionStatusGet(accountContext),
+    sessionRead: createUiSessionRead(accountContext),
+    mcpAppResourceRead: (args, context) => invokeMcpAppSessionRpc(SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1, args, context.signal),
+    mcpAppToolCall: (args, context) => invokeMcpAppSessionRpc(SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1, args, context.signal),
+    spawnMcpServersPreview: async (input, context) => {
+      const current = context?.defaultSessionId ? storage.getState().sessions[context.defaultSessionId] : undefined;
+      const metadata = current && accountContext && areServerProfileIdentifiersEquivalent(current.serverId, accountContext.serverId)
+        ? current.metadata : null;
+      const machineId = input.machineId?.trim() || metadata?.machineId;
+      const directory = input.directory?.trim() || metadata?.path;
+      if (!machineId || !input.agentId) return { ok: false, items: [], preview: null };
+      const { projectSpawnMcpServersPreviewInventory } = await import('@happier-dev/session-core/state');
+      const result = await actionMachineRpc({
+        machineId, serverId: accountContext?.serverId ?? context?.serverId, accountId: accountContext?.accountId,
+        method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, operationTimeoutMs: null, signal: context?.signal,
+        payload: { machineId, agentId: input.agentId, ...(directory ? { directory } : {}),
+          ...(input.selection !== undefined ? { selection: input.selection } : {}) },
+      });
+      return projectSpawnMcpServersPreviewInventory(result, input.limit);
+    },
+    sessionStatusGet: readUiSessionStatus.bind(undefined, accountContext),
+    get sessionWaitIdle() { return readSessionWaitIdle(); },
+    get sessionSkillCatalogList() { return readSessionCatalog().sessionSkillCatalogList; },
+    get sessionVendorPluginCatalogList() { return readSessionCatalog().sessionVendorPluginCatalogList; },
+    sessionWorkStateGet: ({ sessionId, serverId }) => actionSessionRpc({
+      sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_WORK_STATE_GET, payload: {},
+    }, accountContext?.accountLifetime.scope),
     readSessionManager: async ({ address, signal }) => {
       if (!accountContext || !areServerProfileIdentifiersEquivalent(address.serverId, accountContext.serverId)) return { kind: 'unavailable' };
       try {
@@ -4050,16 +5342,7 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       }
       // Review settles the captured original input without publishing an Agent answer.
       if (context.authority !== 'present_user') return { v: 1, ok: false, error: 'forbidden' };
-      const response = await accountContext.request(`/v2/sessions/${encodeURIComponent(sessionId)}/messages/by-local-id/${encodeURIComponent(requestLocalId)}/reply`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(reviewDecision), ...(signal ? { signal } : {}) });
-      accountContext.assertCurrent();
-      const parsed = SessionMessageReplyMutationResultV1Schema.safeParse(await response.json());
-      accountContext.assertCurrent();
-      if (!response.ok) {
-        const error = parsed.success && !parsed.data.ok ? parsed.data.error : 'unavailable';
-        return { ok: false, errorCode: error, error };
-      }
-      return parsed.success ? parsed.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+      return executeSessionMessageReplyReview(accountContext, { sessionId, requestLocalId, reviewDecision, signal });
     },
     sessionExchangePrepare: async ({ sessionId, originInputLocalId, serverId, signal }) => {
       if (!accountContext || (serverId && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId))) return null;
@@ -4087,6 +5370,44 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     sessionEventsGet: async (_params, invocation) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
       return await createUiAccountAction({ account: accountContext })(invocation);
+    },
+    sessionInputResultGet: async (input) => {
+      if (!accountContext || (input.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, accountContext.serverId))) {
+        return { ok: false, code: 'result_read_failed' };
+      }
+      assertExpectedActionAccount(accountContext, input.context);
+      accountContext.assertCurrent();
+      const result = await readSessionInputResultForAction(input, { serverId: accountContext.serverId, accountId: accountContext.accountId });
+      accountContext.assertCurrent();
+      return result;
+    },
+    sessionExport: async ({ input, context }) => {
+      if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+      const { exportAccountTranscripts, exportSessionTranscript } = await import('@/sync/api/session/exportAccountTranscripts');
+      const { saveFileBytes, saveFileStream } = await import('@/sync/runtime/files/saveFileBytes');
+      const { signal } = context;
+      const { format, sessionId, seqs } = input;
+      const opts = { scope: accountContext.accountLifetime.scope, format, signal };
+      const isCurrent = () => {
+        accountContext.assertCurrent();
+        throwIfAborted(signal);
+        return true;
+      };
+      if (sessionId === undefined) {
+        let archive: Awaited<ReturnType<typeof exportAccountTranscripts>> | undefined;
+        const status = await saveFileStream({
+          fileName: 'happier-transcripts.zip', mimeType: 'application/zip', UTI: 'public.zip-archive', action: 'save', isCurrent,
+        }, async write => { archive = await exportAccountTranscripts({ ...opts, write }); });
+        return { saved: status === 'saved', ...archive };
+      }
+      const text = await exportSessionTranscript({ ...opts, sessionId, seqs });
+      if (text === null) return { saved: false, skippedExternalCount: 1 };
+      const json = format === 'json';
+      const status = await saveFileBytes({
+        bytes: new TextEncoder().encode(text), fileName: `session.${json ? 'json' : 'md'}`,
+        mimeType: json ? 'application/json' : 'text/markdown', action: 'save', isCurrent,
+      });
+      return { saved: status === 'saved' };
     },
     sessionTranscriptGet: async (input) => {
       // Natural Voice references acquire their exact Home at the target resolver,
@@ -4139,6 +5460,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         accountLifetime: accountContext.accountLifetime, signal: context.signal });
     },
 
+    daemonMemorySettingsSet: async ({ machineId, request, signal }) => {
+      if (!accountContext) throw new HappyError('not_authenticated', false, { code: 'not_authenticated' });
+      const { serverId, accountId } = accountContext;
+      return await actionMachineRpc({
+        machineId, serverId, accountId, preferScoped: true,
+        method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, payload: request, signal,
+      });
+    },
+
     daemonMemorySearch: async ({ machineId, query, serverId, signal }) => {
       const accountLifetime = captureActiveServerAccountScopeLifetime();
       if (!accountLifetime) {
@@ -4167,7 +5497,6 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
           accountId: accountLifetime.scope.accountId,
           authority,
           accountLifetime,
-          readSessionForServerScope: readMemorySearchSessionForServerScope,
           concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(),
           ...(signal ? { signal } : {}),
         });
@@ -4257,59 +5586,54 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     approvalsList: accountContext ? args => listApprovalArtifactsV1({ ...args,
       readPage: options => accountContext.workflowArtifacts.list(options),
       read: async artifactId => {
-        const artifact = await accountContext.fetchArtifact(artifactId);
+        const artifact = await accountContext.fetchArtifact(artifactId, { prepareRecipientKeys: false });
         return artifact?.header ? { header: artifact.rawHeader ?? artifact.header, body: artifact.body, updatedAt: artifact.updatedAt } : null;
       },
     }) : undefined,
 
     approvalsCreate: async ({ request }) => {
-      const header: ArtifactHeader = buildApprovalRequestArtifactHeaderV1(request);
-      const artifactId = await (accountContext ? accountContext.createArtifact(header, JSON.stringify(request)) : sync.createArtifactWithHeader(header, JSON.stringify(request)));
-      approvalCoordinator.notifyApprovalUpdated({ artifactId, request });
-      return { artifactId };
+      const scope = accountContext?.accountLifetime.scope ?? getActiveServerAccountScope();
+      if (!scope) throw new Error('approval_origin_unavailable');
+      const context = accountContext ?? await captureLazyActionAccountContext(scope.serverId);
+      const created = await createApprovalArtifact({ request, accountId: scope.accountId,
+        read: artifactId => context.readArtifact(artifactId, { fresh: true, ownerOnly: true }),
+        create: async (artifactId, header, body, idScope) => (await context.createArtifactDocument({ artifactId, header, body, idScope })).artifact,
+      });
+      approvalCoordinator.notifyApprovalUpdated(created);
+      return created;
     },
 
-    approvalsGet: async ({ artifactId }) => {
-      const local = accountContext ? null : storage.getState().artifacts[artifactId] ?? null;
-      const localBody = local?.body;
-      const localHeader = local?.header;
-      // The reader is body-authoritative but still indexes on the header, so a
-      // locked or header-less Artifact has nothing to match against.
-      if (localHeader && typeof localBody === 'string') {
-        const parsed = approvalArtifactBodyMatchesHeaderV1(localHeader, localBody);
-        if (parsed && parsed.family !== 'execution_run_host_action') return parsed.request;
-      }
-
-      // Consent must acquire its own current body, rather than wait on or
-      // borrow an ordinary read acquired before this decision was made.
-      const full = await (accountContext ? accountContext.fetchArtifact(artifactId, { fresh: true }) : sync.fetchArtifactWithBody(artifactId, { fresh: true }));
-      if (full) {
-        if (!accountContext) storage.getState().updateArtifact(full);
-        const body = full.body;
-        if (typeof body !== 'string' || !full.header) return null;
-        const parsed = approvalArtifactBodyMatchesHeaderV1(full.header, body);
-        return parsed && parsed.family !== 'execution_run_host_action' ? parsed.request : null;
-      }
-
-      return null;
-    },
+    approvalsGet: approvalArtifacts.get,
 
     approvalsUpdate: updateApprovalArtifact,
 
-    targetActionApprovalReplay: createTargetActionApprovalDecision({
+    targetActionApprovalReplay: createUiTargetActionApprovalReplay({
+      account: accountContext ?? null,
+      hasLocalInvocation: artifactId => approvalCoordinator.getLiveWaiterCount(artifactId) > 0,
       read: async (artifactId, initialRead) => {
         const parsed = TargetActionApprovalRequestV1Schema.safeParse(initialRead
           ? initialRead.request : await deps.approvalsGet?.({ artifactId, serverId: null }));
-        // This client records consent for an Account invocation, never replays
-        // Machine-bound effects or asserts another process's waiter is stale.
-        return parsed.success && parsed.data.approvalInputCustody === 'live_only'
-          && !parsed.data.executionOriginV1 && !parsed.data.replayPlacement ? parsed.data : null;
+        return parsed.success ? parsed.data : null;
       },
       update: updateApprovalArtifact,
     }),
 
+    executionRunHostActionApprovalReplay: accountContext ? createExecutionRunHostApprovalReplay({
+      read: artifactId => accountContext.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false }),
+      decide: async ({ sessionId, artifactId, decision, signal }) => actionSessionRpc({
+        serverId: accountContext.serverId, sessionId, method: RPC_METHODS.APPROVAL_REQUEST_DECIDE,
+        payload: { artifactId, decision }, timeoutMs: null, ...(signal ? { signal } : {}),
+      }),
+    }) : undefined,
+
     approvalsResolveBlockingDecision: async ({ artifactId, request, decision, decisionAuthority }) =>
       await approvalCoordinator.resolveBlockingDecision({ artifactId, request, decision, decisionAuthority }),
+
+    observeDeferredActionResult: accountContext ? async args => {
+      const { waitForDeferredActionResult } = await import('@/components/approvals/observeActionApprovalContinuation');
+      return waitForDeferredActionResult({ ...args, lifetime: accountContext.accountLifetime,
+        fetchArtifact: (artifactId, signal) => accountContext.fetchArtifact(artifactId, { signal, prepareRecipientKeys: false }) });
+    } : undefined,
 
     approvalsWaitForDecision: async ({ artifactId, request, serverId, signal }) => {
       const accountLifetime = accountContext?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
@@ -4321,7 +5645,9 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         if (!accountLifetime.isCurrent()) throw scopeChanged();
       };
       assertCurrent();
-      if (!signal?.aborted) opts?.onBlockingApprovalPending?.({ artifactId, ...(signal ? { signal } : {}) });
+      const humanDecisionRequired = request.v === 2 && request.status === 'open'
+        && request.automaticChecks?.humanApprovalRequired !== false;
+      notifyBlockingApprovalPending({ artifactId, request, signal }, accountLifetime.scope, humanDecisionRequired);
       const decision = await approvalCoordinator.waitForDecision({
         artifactId,
         request,
@@ -4333,14 +5659,15 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
               || (change.entityIds !== undefined && !change.entityIds.includes(artifactId))) return;
             if (!accountLifetime.isCurrent()) onError(scopeChanged());
             else onChange();
-          });
+          }, { reconnect: 'refresh' });
           const retirement = accountLifetime.onRetire(() => onError(scopeChanged()));
           return { dispose: () => { unsubscribe(); retirement.dispose(); } };
         },
         readRequest: async () => {
           assertCurrent();
           // A wake invalidates the durable Artifact, not the optimistic approval cache.
-          const full = await (accountContext ? accountContext.fetchArtifact(artifactId) : sync.fetchArtifactWithBody(artifactId));
+          const full = await (accountContext ? accountContext.fetchArtifact(artifactId, { prepareRecipientKeys: false })
+            : sync.fetchArtifactWithBody(artifactId, { prepareRecipientKeys: false }));
           assertCurrent();
           if (!full?.header || typeof full.body !== 'string') return null;
           const parsed = approvalArtifactBodyMatchesHeaderV1(full.header, full.body);
@@ -4349,6 +5676,11 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       });
       return { ...decision, request: StoredApprovalRequestSchema.parse(decision.request) };
     },
+
+    approvalsNotifyBlockingPending: accountContext && opts?.onBlockingApprovalPending ? args => {
+      const { accountLifetime } = accountContext;
+      if (accountLifetime.isCurrent()) notifyBlockingApprovalPending(args, accountLifetime.scope, true);
+    } : undefined,
 
     promptDocGet: async (args) => withPromptLibraryStore((store) => readPromptDocInLibrary({ store, ...args }), args.signal),
     promptDocCreate: async ({ signal, ...request }) => withPromptLibraryStore((store) => createPromptDocInLibrary({ store, request: resolvePromptDocCreateActionInputV1(request), signal }), signal),
@@ -4383,7 +5715,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     promptRegistryInstall: async ({ machineId, sourceId, itemId, serverId, signal }, context) => {
       if (accountContext && promptLibraryStore?.organization) {
         const registry = await createUiRegistryHostV1(accountContext, promptLibraryStore.organization, context);
-        if ((await registry.readRegistrySource(sourceId)).token) {
+        const source = await registry.readRegistrySource(sourceId);
+        if ('token' in source && source.token) {
           const result = await registry.executeOnMachine(machineId, 'prompt_registry.install', {
             machineId, sourceId, itemId,
           });
@@ -4413,16 +5746,32 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
     },
 
     ...(opts?.resolveServerIdForSessionId ? { resolveServerIdForSessionId: opts.resolveServerIdForSessionId } : {}),
+
+    get skillActionExecute() { return readSkillAction(); },
+    planActions: createPlanActionDeps(accountContext),
+    get actionAutomations() {
+      return accountContext
+        ? (actionAutomations ??= createUiActionAutomationPortV1(accountContext,
+          !opts?.workflowAction && readOwnedWorkflowAction
+            ? deferUiWorkflowActionAutomationChecks(() => readOwnedWorkflowAction().actionAutomationChecks) : undefined))
+        : undefined;
+    },
+    resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
+    get projectWorkerAction() {
+      return opts?.projectWorkerAction ?? (accountContext
+        ? (projectWorkerAction ??= createUiProjectWorkerActionV1(accountContext)) : undefined);
+    },
   };
 
-  if (accountContext && promptLibraryStore && deps.skillRules && deps.sessionCapabilities) {
+  const readSkillAction = deferActionPort(() => {
+    if (!accountContext || !promptLibraryStore || !deps.skillRules || !deps.sessionCapabilities) return undefined;
     const sessionCapabilities = deps.sessionCapabilities;
-    deps = { ...deps, skillActionExecute: createUiSkillActionExecuteV1(accountContext, promptLibraryStore, deps.skillRules,
+    return createUiSkillActionExecuteV1(accountContext, promptLibraryStore, deps.skillRules,
       async (sessionId, skillId, signal) => {
         accountContext.assertCurrent(); throwIfAborted(signal);
         const result = await setSessionCapabilityV1({ port: sessionCapabilities, request: { sessionId, kind: 'skill', id: skillId, state: 'on' },
           context: { surface: 'ui', serverId: accountContext.serverId, signal } });
-        return { ok: result.ok };
+        return result;
       }, async (machineId, path, signal) => {
         accountContext.assertCurrent(); throwIfAborted(signal);
         const source = opts?.foundSkillSource;
@@ -4435,20 +5784,42 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         accountContext.assertCurrent(); throwIfAborted(signal);
         if (source && !source.isCurrent()) throw Object.assign(new Error('machine_target_mismatch'), { code: 'machine_target_mismatch' });
         return result;
-      }) };
-  }
-
-  const companionDeps = accountContext ? createWidgetCompanionActionDepsV1(accountContext) : {};
-  const areaDeps = createWidgetAreaActionDepsV1(accountContext, opts?.resolveWidgetAreaPresets, opts?.widgetAreaIsCurrent);
-  const widgetSurfaceDeps = { ...deps, ...areaDeps, widgetSurfaceActions: { ...deps.widgetSurfaceActions, ...companionDeps.widgetSurfaceActions, ...areaDeps.widgetSurfaceActions } };
-  const widgetDefinitionDeps = { ...widgetSurfaceDeps, ...createWidgetDefinitionActionDepsV1(accountContext, widgetSurfaceDeps) };
-  const widgetHostDeps = { ...widgetDefinitionDeps, ...createWidgetCatalogActionDepsV1(accountContext, widgetDefinitionDeps) };
-  const widgetInputDeps = { ...widgetHostDeps, ...createWidgetInputActionDepsV1(accountContext, widgetHostDeps) };
-  const executor = createActionExecutor({ ...widgetInputDeps, ...createWidgetRefreshActionDepsV1(accountContext, widgetInputDeps),
-    resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
-    ...(opts?.projectWorkerAction ? { projectWorkerAction: opts.projectWorkerAction }
-      : accountContext ? { projectWorkerAction: createUiProjectWorkerActionV1(accountContext) } : {}),
+      });
   });
+
+  const buildWidgetActionDeps = () => {
+    const companion = accountContext ? createWidgetCompanionActionDepsV1(accountContext) : undefined;
+    const area = createWidgetAreaActionDepsV1(accountContext, opts?.resolveWidgetAreaPresets, opts?.widgetAreaIsCurrent);
+    // Widget options can invoke another Action. Keep all scoped ports visible
+    // without forcing unrelated accessors when composing Widget-specific ports.
+    const surfaces: ActionExecutorDeps = Object.setPrototypeOf({
+      ...area,
+      widgetSurfaceActions: { ...companion?.widgetSurfaceActions, ...area.widgetSurfaceActions },
+    }, deps);
+    const definitions: ActionExecutorDeps = Object.setPrototypeOf(createWidgetDefinitionActionDepsV1(accountContext, surfaces), surfaces);
+    const catalog: ActionExecutorDeps = Object.setPrototypeOf(createWidgetCatalogActionDepsV1(accountContext, definitions), definitions);
+    const inputs = Object.setPrototypeOf(createWidgetInputActionDepsV1(accountContext, catalog), catalog);
+    return Object.setPrototypeOf({ ...inputs, ...createWidgetRefreshActionDepsV1(accountContext, inputs) }, catalog);
+  };
+  let widgetActionDeps: ReturnType<typeof buildWidgetActionDeps> | undefined;
+  const readWidgetActionDeps = () => widgetActionDeps ??= buildWidgetActionDeps();
+  let actionAutomations: ActionExecutorDeps['actionAutomations'];
+  let projectWorkerAction: ActionExecutorDeps['projectWorkerAction'];
+  const executionDeps: ActionExecutorDeps = Object.setPrototypeOf({
+    get widgetSurfaceActions() { return readWidgetActionDeps().widgetSurfaceActions; },
+    get widgetAreaLayouts() { return readWidgetActionDeps().widgetAreaLayouts; },
+    get widgetAreaLayoutSelect() { return readWidgetActionDeps().widgetAreaLayoutSelect; },
+    get widgetDefinitionArtifacts() { return readWidgetActionDeps().widgetDefinitionArtifacts; },
+    get widgetLayoutFragmentArtifacts() { return readWidgetActionDeps().widgetLayoutFragmentArtifacts; },
+    get readSessionWidgetDefinitionSource() { return readWidgetActionDeps().readSessionWidgetDefinitionSource; },
+    get describeWidgetDefinitionPlacements() { return readWidgetActionDeps().describeWidgetDefinitionPlacements; },
+    get widgetAccountScope() { return readWidgetActionDeps().widgetAccountScope; },
+    get widgetCatalog() { return readWidgetActionDeps().widgetCatalog; },
+    get widgetInputs() { return readWidgetActionDeps().widgetInputs; },
+    get widgetConnectedAccountOptions() { return readWidgetActionDeps().widgetConnectedAccountOptions; },
+    get widgetRefresh() { return readWidgetActionDeps().widgetRefresh; },
+  } satisfies ActionExecutorDeps, deps);
+  const executor = createActionExecutor(executionDeps, { ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}), requireExplicitApprovalRequestId: true });
 
   // Surface attribution is owned by the host that constructs the executor, mirroring
   // `apps/cli/src/session/actions/createCliActionExecutor.ts` (`?? 'cli'`). This factory is the
@@ -4456,7 +5827,8 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
   // caller stamps its own surface and still wins. Without this the surface reaches the catalog
   // gate nullish, which now fails closed (INV-1 / DEC-2).
   const resolveContext = (context: Parameters<typeof executor.execute>[2], input: unknown, actionId?: ActionId): ActionExecutorContext => {
-    const surface = context?.surface ?? 'ui';
+    const voiceInvocation = opts?.admittedVoiceBinding?.readInvocation?.();
+    const surface = opts?.admittedVoiceBinding?.readInvocation ? voiceInvocation?.surface ?? 'voice' : context?.surface ?? 'ui';
     const installedAuth = getCurrentAuth();
     const credential = accountContext?.credentialAuthorityKind ?? installedAuth?.credentialAuthorityKind ?? 'none';
     const localUiInteraction = !accountContext && credential === 'none'
@@ -4464,21 +5836,27 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       && surface === 'ui' && context?.actionCaller?.kind === 'host'
       && !context.externalActionCredential && !context.externalActionExecutionAuthorization && !context.rpcSessionAuthorization
       && !context.signal?.aborted && storage.getState().settingsScope === null && isSettingsOwnerCurrent()
-      && isBuiltInLocalSettingMutation(actionId, input);
+      && (actionId === 'links.openExternal' || isBuiltInLocalSettingMutation(actionId, input));
+    const settings = readAccountSettingsSnapshot();
     const voiceCanApproveRequests = surface === 'voice' && credential === 'account'
       && (!context?.actionCaller || context.actionCaller.kind === 'host')
       && !context?.externalActionCredential && !context?.externalActionExecutionAuthorization
       && !context?.rpcSessionAuthorization
-      && readAccountSettingsSnapshot().voice.canApproveRequests === true;
+      && settings.voice.canApproveRequests === true;
     const credentialAuthority = resolveInvocationAuthority({ credential, surface, localUiInteraction,
       actionId, voiceCanApproveRequests });
-    // Ordinary callers can narrow the installed credential's authority, never
-    // promote it. Authenticated daemon continuations retain their admitted stamp.
-    const authority = opts?.admittedClientActionId
+    // A fresh Voice Action can use the Run's signed authority only within the
+    // Account's current Voice preference. Prepared Actions retain their decision.
+    const authority = opts?.admittedVoiceBinding?.readInvocation
+      ? credential === 'account'
+        ? mayVoiceApproveBySpokenConsent(credentialAuthority === 'present_user', voiceInvocation?.authority)
+          ? 'present_user' : 'account_automation'
+        : credentialAuthority
+      : opts?.admittedClientActionId
       ? context?.authority ?? 'account_automation'
       : credentialAuthority === 'present_user' ? context?.authority ?? credentialAuthority : credentialAuthority;
-    const actionCaller = context?.actionCaller ?? (credential === 'account' && (surface === 'ui' || surface === 'voice' || surface === 'rpc') && !context?.externalActionCredential
-      && !context?.rpcSessionAuthorization ? { kind: 'host' as const } : undefined);
+    const actionCaller = voiceInvocation?.caller ?? context?.actionCaller ?? (credential === 'account' && (surface === 'ui' || surface === 'voice' || surface === 'rpc') && !context?.externalActionCredential
+      && !context?.externalActionExecutionAuthorization && !context?.rpcSessionAuthorization ? { kind: 'host' as const } : undefined);
     // Ordinary UI callers do not author approval provenance. Retain stronger
     // invocation identities, otherwise bind one attempt at this host before
     // execute/prepare reaches the strict approval-origin owner.
@@ -4486,44 +5864,121 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       && typeof input.creationKey === 'string' ? input.creationKey.trim() : undefined;
     return {
       ...(context ?? {}),
-      actionsSettings: resolveActionsSettingsSnapshot(),
+      actionsSettings: resolveActionsSettingsV1FromState({ settings }),
       surface,
       authority,
-      // This closure belongs to the captured Account, not the invoking model.
-      // Re-read after suspension; never retract an already-issued effect receipt.
-      assertDecisionAuthorityCurrent: voiceCanApproveRequests && authority === 'present_user'
-        ? () => {
-          if (readAccountSettingsSnapshot().voice.canApproveRequests !== true) {
-            throw new HappyError('present_user_required', false, { code: 'present_user_required' });
-          }
-        } : undefined,
       ...(actionCaller ? { actionCaller } : {}),
       ...(accountContext ? { managedMachineCreationEnabled: accountContext.settings.managedMachineCreationEnabled } : {}),
-      ...(opts?.admittedClientActionId ? { bypassApprovals: actionId === opts.admittedClientActionId } : {}),
-      ...((surface === 'ui' || surface === 'voice' || surface === 'plugin') && (credential === 'account' || credential === 'terminal')
+      ...((surface === 'ui' || surface === 'voice' || surface === 'plugin' || surface === 'agent') && (credential === 'account' || credential === 'terminal')
         ? { actionRequestId: context?.actionRequestId ?? (creationKey || randomUUID()) }
         : {}),
     };
   };
 
-  const executeMachinePluginAtDaemon = async (actionId: ActionId, input: unknown, context: ActionExecutorContext): Promise<ActionExecuteResult> => {
-    if (context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) {
-      return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+  // A confirmed re-execution after a receiving executor's refusal re-sends the same exact input, bound (at each
+  // path's existing binding site) to the review that executor carried back. It is a new invocation unless the
+  // Action's review binds a proof to the reviewed request, which the confirm must then replay.
+  const confirmationRequest = (actionId: ActionId, context: UiActionExecutorContext): UiActionExecutorContext => {
+    if (keepsReviewedRequestOnConfirmV1(actionId)) return context;
+    const actionRequestId = randomUUID();
+    if (context.presentedActionControlRequestId && context.presentedActionControlRequestId === context.actionRequestId) {
+      context.onActionControlRequestReissued?.(actionRequestId);
     }
-    const spec = getActionSpec(actionId);
-    const parsed = spec.inputSchema.safeParse(input);
-    if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const result = await executeMachineOwnedPluginAction({ actionId, input: parsed.data, context });
-    const failure = ActionExecuteFailureSchema.safeParse(result);
-    if (failure.success) return failure.data;
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
-    if (approval.success && approval.data.actionId === actionId) return { ok: true, result: approval.data };
-    const output = spec.outputSchema?.safeParse(result);
-    return output?.success ? { ok: true, result: output.data }
-      : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return { ...context, actionRequestId };
+  };
+  const executeMachineAction = async (actionId: ActionId, input: unknown,
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false) => {
+    // Direct Machine ingress shares the canonical Home normalization used by the core executor,
+    // before input-bound consent and the signed receiving request are created.
+    if (isDeploymentActionIdV1(actionId)) {
+      const home = admitDeploymentHomeInputV1(input, context, resolveServerProfileScopeIdForIdentifier);
+      if ('errorCode' in home) return home;
+      input = home.input;
+    }
+    let originalDeploymentAuthorization: string | undefined;
+    let preparedSpawnInput: SessionSpawnNewActionAuthoringInputV2 | undefined;
+    return executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput) => {
+      // The relay's boundary has admitted the caller and parsed authoring input.
+      // Settle omissions once; a carried review reuses these same captured facts.
+      if (!reviewDigest && isSessionSpawnNewActionIdV1(actionId)) {
+        try {
+          const authoring = SessionSpawnNewActionInputV2Schema.parse(actionInput);
+          const prepare = deps.prepareSessionSpawnNewInput;
+          if (authoring.spokenModelName !== undefined) {
+            const named = await prepareVoiceNamedModelSpawn(authoring, authoring.spokenModelName,
+              context, prepare, (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
+            if (!named.ok) return named;
+            preparedSpawnInput = named.input;
+            context = named.context;
+          } else if (prepare) {
+            const prepared = await prepare(authoring, context);
+            preparedSpawnInput = prepared.input;
+            context = { ...context, sessionCreationDefaults: prepared.defaults };
+          }
+        } catch (error) {
+          const failure = parseActionExecuteFailure(error);
+          if (failure) return failure;
+          throw error;
+        }
+      }
+      const dispatchedInput = preparedSpawnInput ?? actionInput;
+      if (!reviewDigest) return executeMachineOwnedAction({ actionId, input: dispatchedInput, context, confirmInFlow,
+        ...(actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && context.rollbackResponseRecovery
+          ? { responseRecovery: context.rollbackResponseRecovery } : {}),
+        ...(isDeploymentMembershipActionIdV1(actionId) ? {
+          onDeploymentCandidateAuthorized: token => { originalDeploymentAuthorization = token; },
+        } : {}) });
+      const candidate = reviewedDeploymentInput === undefined ? undefined : projectDeploymentReviewedCandidateV1(reviewedDeploymentInput);
+      if (candidate && !originalDeploymentAuthorization) {
+        return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+      }
+      return executeMachineOwnedAction({ actionId, input: dispatchedInput, context: confirmationRequest(actionId, context), confirmInFlow: true,
+        reviewDigest, reviewedDeploymentInput,
+        ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
+          originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });
+    }, deps.presentUserActionConfirmation);
   };
 
-  return {
+  // Bind review and transport to the same portable Home before terminal approval is prepared.
+  const normalizeTerminalHomeInput = (actionId: ActionId, input: unknown): unknown => {
+    if (!isMachineTerminalActionId(actionId)) return input;
+    const request = readRecord(input);
+    if (typeof request.serverId !== 'string') return input;
+    const serverId = resolveServerProfileScopeIdForIdentifier(request.serverId);
+    return serverId ? { ...request, serverId } : input;
+  };
+
+  const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
+    Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
+    if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId) && actionId !== REVIEW_START_ACTION_ID_V1) return null;
+    if (isMachineOwnedAdmissionAction(actionId, input)) return context;
+    if (actionId !== MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 || !accountContext) return null;
+    const target = await resolveUiMachinePresetArchiveExecutionTarget(input, accountContext, context.signal);
+    return target && 'ok' in target ? target : target ? { ...context, externalActionTarget: target } : null;
+  };
+
+  const executeAction = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext, confirmInFlow = false) => {
+    input = normalizeTerminalHomeInput(actionId, input);
+    const resolved = resolveContext(context, input, actionId);
+    if (opts?.admittedClientActionId !== actionId && !isSessionSpawnNewActionIdV1(actionId)) {
+      const unavailable = await readNewWorkFeatureAdmission(actionId, input, resolved, accountContext?.serverId ?? resolved.serverId ?? undefined,
+        readAccountSettingsSnapshot);
+      if (unavailable) return unavailable;
+    }
+    if (opts?.admittedClientActionId === actionId) {
+      return await executor.executeAdmittedClientAction(actionId, input, resolved);
+    }
+    const machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
+    if (machineContext && 'ok' in machineContext) return machineContext;
+    const result = machineContext
+      ? await executeMachineAction(actionId, input, machineContext, confirmInFlow)
+      : await confirmOwnUiRefusal(actionId, input, resolved,
+        await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, resolved) : resolved),
+        deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
+          executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)));
+    return projectVoiceApprovalGuidance(resolved, actionId, result);
+  };
+  const appExecutor: ReturnType<typeof buildDefaultActionExecutor> = {
     previewSessionTargets: async (target, context) => {
       const input = { target, actionId: 'session.message.send' };
       const result = await executor.execute('session.targets.resolve', input, resolveContext(context, input, 'session.targets.resolve'));
@@ -4531,8 +5986,10 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
         : { coverage: 'unavailable', addresses: [], error: result.errorCode };
     },
     // A genuine present-user native invocation has one installed Action policy
-    // and approval owner. Do not create a second local Ask before its relay.
-    executeNativeManagedAction: async (actionId: ManagedMachineActionIdV1, input: unknown, context?: ActionExecutorContext) => {
+    // and approval owner. Do not create a second local Ask before its relay; a
+    // receiving Machine that refuses for want of a presenter carries its review to this executor's confirmation.
+    executeNativeManagedAction: async (actionId: ManagedMachineActionIdV1, input: unknown, context?: ActionExecutorContext, confirmInFlow = false,
+      retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'>, observeApproval = false) => {
       if (!accountContext) return { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' };
       const resolvedContext = resolveContext(context, input, actionId);
       const preferenceFailure = resolveActionOriginationPreferenceFailureV1(actionId, resolvedContext);
@@ -4540,10 +5997,23 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       if (deps.isActionEnabled && !deps.isActionEnabled(actionId, resolvedContext)) {
         return { ok: false as const, errorCode: 'action_disabled', error: 'action_disabled' };
       }
-      return await executeManagedMachineNativeAction({ account: accountContext, actionId, input,
-        context: resolvedContext, ...(context?.signal ? { signal: context.signal } : {}) });
+      const account = accountContext;
+      const native = (nativeInput: unknown, nativeContext: ActionExecutorContext, confirmed: boolean, reviewDigest?: string) =>
+        executeManagedMachineNativeAction({ account, actionId, input: nativeInput, context: nativeContext, confirmInFlow: confirmed,
+          ...(reviewDigest ? { reviewDigest } : {}), retainedMachine,
+          resolvePresetPool: poolInput => executor.execute('machines.pools.resolve', poolInput, nativeContext),
+          ...(context?.signal ? { signal: context.signal } : {}) });
+      const execute = async () => confirmOwnUiRefusal(actionId, input, resolvedContext, await native(input, resolvedContext, confirmInFlow),
+        deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
+          native(confirmedInput, confirmationRequest(actionId, resolvedContext), true, reviewDigest));
+      const result = observeApproval && context?.actionRequestId && context.serverId
+        ? await executeManagedNativeActionWithApprovalObservation({ actionId, requestId: context.actionRequestId,
+          serverId: context.serverId, accountId: account.accountId, execute })
+        : await execute();
+      return projectVoiceApprovalGuidance(resolvedContext, actionId, result);
     },
     readWidgetInputDescriptor: async request => {
+      const widgetInputDeps = readWidgetActionDeps();
       const port = readWidgetActionSurfacePortV1(widgetInputDeps, request.ref.surface);
       if (!port || !widgetInputDeps.readWidgetInputDescriptor) return null;
       const current = await port.read(request.ref.surface, request.context, request.signal);
@@ -4551,41 +6021,99 @@ function finishSessionArchiveInvocation(invocation: SessionArchiveInvocation | u
       return widgetInputDeps.readWidgetInputDescriptor(request);
     },
     readWidgetMovementAdmission: (ref: WidgetInstanceRefV1, surface: WidgetSurfaceRefV1, context: ActionExecutorContext) =>
-      readWidgetEntityMovementAdmission(widgetInputDeps, ref, surface, resolveContext(context, { ref })),
-    prepare: async (actionId, input, context) => {
+      readWidgetEntityMovementAdmission(readWidgetActionDeps(), ref, surface, resolveContext(context, { ref })),
+    prepare: async (actionId, input, context, options) => {
+      input = normalizeTerminalHomeInput(actionId, input);
       const resolved = resolveContext(context, input, actionId);
-      // The daemon owns both implicit and explicitly requested plugin review.
+      const project = (result: ActionExecuteResult) => projectVoiceApprovalGuidance(resolved, actionId, result);
+      if (opts?.admittedClientActionId !== actionId && !isSessionSpawnNewActionIdV1(actionId)) {
+        const unavailable = await readNewWorkFeatureAdmission(actionId, input, resolved, accountContext?.serverId ?? resolved.serverId ?? undefined,
+          readAccountSettingsSnapshot);
+        if (unavailable) return { kind: 'settled', result: unavailable };
+      }
+      // The daemon owns implicit and explicit review for its admitted Actions.
       // Preparation must not create an app-local approval before that owner runs.
-      return resolved.surface !== 'plugin' && isMachineOwnedPluginAction(actionId, input)
-        ? { kind: 'ready', invocation: { run: () => executeMachinePluginAtDaemon(actionId, input, resolved) } }
-        : await executor.prepare(actionId, input, resolved);
+      const machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
+      if (machineContext && 'ok' in machineContext) return { kind: 'settled', result: machineContext };
+      if (machineContext) {
+        const review = options?.reviewOnly && !isSessionSpawnNewActionIdV1(actionId) ? await executor.prepare(actionId, input, machineContext, options) : null;
+        if (review?.kind === 'settled') return { ...review, result: project(review.result) };
+        return { kind: 'ready',
+          ...(review?.operation ? { operation: review.operation } : {}),
+          invocation: { run: async () => project(await executeMachineAction(actionId, input, machineContext)) } };
+      }
+      // A prepared run reaches the same receiving owner as execute, so its refusal gets the same confirmation.
+      const prepared = await executor.prepare(actionId, input, resolved, options);
+      if (prepared.kind === 'settled') return { ...prepared, result: project(prepared.result) };
+      return { ...prepared, invocation: { ...prepared.invocation, run: async () => {
+        const result = await confirmOwnUiRefusal(actionId, input, resolved, await prepared.invocation.run(),
+          deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
+            executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)));
+        return project(result);
+      } } };
     },
-    execute: async (actionId, input, context) => {
-      const resolved = resolveContext(context, input, actionId);
-      return resolved.surface !== 'plugin' && isMachineOwnedPluginAction(actionId, input)
-        ? await executeMachinePluginAtDaemon(actionId, input, resolved)
-        : await executor.execute(actionId, input, resolved);
-    },
+    executeAdmittedClientAction: (actionId, input, context) => executor.executeAdmittedClientAction(actionId, input, context),
+    execute: executeAction,
+    executeConfirmed: (actionId, input, context) => executeAction(actionId, input, context, true),
     replayApprovedApprovalRequest: async (args) => await executor.replayApprovedApprovalRequest(args),
+  };
+  const present = (context?: ActionExecutorContext) => captureAppActionAutomationPresentation({
+    surface: context?.surface,
+    authority: context?.authority,
+    serverId: accountContext?.serverId ?? context?.serverId,
+    expectedAccountId: context?.expectedAccountId,
+    runtimeAccountId: accountContext?.accountId ?? context?.runtimeAccountId,
+  });
+  return {
+    ...appExecutor,
+    execute: (actionId, input, context) => {
+      const { settled } = present(context);
+      return appExecutor.execute(actionId, input, context).then(settled);
+    },
+    executeConfirmed: (actionId, input, context) => {
+      const { settled } = present(context);
+      return appExecutor.executeConfirmed(actionId, input, context).then(settled);
+    },
+    executeNativeManagedAction: (actionId, input, context, ...options) => {
+      const { settled } = present(context);
+      return appExecutor.executeNativeManagedAction(actionId, input, context, ...options).then(settled);
+    },
+    prepare: (actionId, input, context, options) => {
+      const { prepared } = present(context);
+      return appExecutor.prepare(actionId, input, context, options).then(prepared);
+    },
   };
 }
 
 
-type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionExecutor>[0];
+export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionExecutor>[0];
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
-export type UiActionExecutorContext = ActionExecutorContext & Readonly<{
+export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & Readonly<{
   expectedAccountId?: string;
+  /** Exact-read transport for one inventory refresh. Never serialized. */
+  managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
+  /** Local Session creation copy. The receiving Action's review still owns effects and confirmation. */
+  sessionCreationReview?: import('@/sync/domains/state/persistence').NewSessionDraft['creationReview'];
+  /** Local read-aloud presentation only; never serialized into Action custody. */
+  voiceSpeechSource?: import('@/voice/backends/tts/localVoiceTtsProviderControllers').VoiceReadAloudSource;
+  /** Reviewed Delete routing only; the receiving owner still admits expectedRevision and authority. Never serialized. */
+  reviewedManagedMachine?: ManagedMachineReadSnapshotV1;
   /** Exact object admitted by the enclosing UI stop/archive lifecycle. */
   archiveOperation?: SessionArchiveOperation;
+  /** One Roll back press owns its lost-response continuation. Never serialized. */
+  rollbackResponseRecovery?: UiActionResponseRecovery;
+  /** One composer pre-warm can join its issued Acquire after a lost response. Never serialized. */
+  managedAcquireResponseRecovery?: import('@/sync/api/machines/managedMachineAccountHome').ManagedAcquireResponseRecovery;
   /** Destination-owner navigation leaf, consumed only in this invocation. */
   openRoute?: (route: string) => void | Promise<void>;
 }>;
-type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare' | 'previewSessionTargets'> & Readonly<{
+type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare' | 'previewSessionTargets' | 'executeAdmittedClientAction'> & Readonly<{
   previewSessionTargets: (target: SessionTargetSelectorV1, context?: UiActionExecutorContext, readInputs?: SessionFollowReadInputs) => Promise<UiSessionTargetPreview>;
   execute: (actionId: ActionId, input: unknown, context?: UiActionExecutorContext) => ReturnType<ReturnType<typeof createActionExecutor>['execute']>;
-  prepare: (actionId: ActionId, input: unknown, context?: UiActionExecutorContext) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
+  prepare: (actionId: ActionId, input: unknown, context?: UiActionExecutorContext,
+    options?: import('@happier-dev/protocol/actions/executor/types').ActionPrepareOptions) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
 }>;
-type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId'> & Readonly<{
+type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'> & Readonly<{
   archiveInput?: unknown;
   serverId: string;
   signal?: AbortSignal;
@@ -4612,20 +6140,53 @@ function assertExpectedActionAccount(account: Pick<LazyActionAccountContext, 'ac
  * transport owner — its authorization, feature, encryption and freshness
  * checks stay there — and only add the currentness of the captured scope.
  */
+async function readActionMachineRows(account: LazyActionAccountContext, machineIds: readonly string[], signal?: AbortSignal): Promise<Machine[]> {
+  const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+  return withActionAccountRequestSignal(account, signal, async ownedSignal => {
+    const { accountMode, encryption } = await account.resolveAccountEncryption(ownedSignal);
+    let rows: Machine[] = [];
+    await fetchAndApplyMachines({
+      credentials: account.credentials, encryption, expectedAccountMode: accountMode,
+      machineDataKeys: new Map(), machineIds, exactSelection: true,
+      sourceServerId: account.serverIdentityId ?? account.serverId,
+      request: account.request, readTransport: account.readTransport, signal: ownedSignal, throwOnError: true,
+      shouldContinue: () => account.accountLifetime.isCurrent() && !ownedSignal?.aborted,
+      applyMachines: machines => { rows = machines; },
+    });
+    account.assertCurrent();
+    throwIfAborted(ownedSignal);
+    return rows;
+  });
+}
+
 function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
-  discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[]): Readonly<{
+  discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[],
+  onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>,
+  homeReads?: Pick<NonNullable<DefaultActionExecutorOptions>, 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse' | 'discussionMutationKeyContext'>,
+): Readonly<{
   sessionAccessAction: NonNullable<ActionExecutorDeps['sessionAccessAction']>;
   machineAccessAction: NonNullable<ActionExecutorDeps['machineAccessAction']>;
   machineWorkSummaryGet: NonNullable<ActionExecutorDeps['machineWorkSummaryGet']>;
   machineVitalsAction: NonNullable<ActionExecutorDeps['machineVitalsAction']>;
   machineStorageAction: NonNullable<ActionExecutorDeps['machineStorageAction']>;
   machineGuardAction: NonNullable<ActionExecutorDeps['machineGuardAction']>;
+  machineScheduledAction: NonNullable<ActionExecutorDeps['machineScheduledAction']>;
   machineProcessesAction: NonNullable<ActionExecutorDeps['machineProcessesAction']>;
+  machineServiceAction: NonNullable<ActionExecutorDeps['machineServiceAction']>;
+  machineServiceControl: NonNullable<ActionExecutorDeps['machineServiceControl']>;
+  machineServiceLogsRead: NonNullable<ActionExecutorDeps['machineServiceLogsRead']>;
   machineResourcesPolicyAction: NonNullable<ActionExecutorDeps['machineResourcesPolicyAction']>;
+  machineRolesAction: NonNullable<ActionExecutorDeps['machineRolesAction']>;
+  machineIsolationAction: NonNullable<ActionExecutorDeps['machineIsolationAction']>;
+  machineAdminAccessAction: NonNullable<ActionExecutorDeps['machineAdminAccessAction']>;
+  machineAgentIsolationAction: NonNullable<ActionExecutorDeps['machineAgentIsolationAction']>;
+  machineReboot: NonNullable<ActionExecutorDeps['machineReboot']>;
   skillMachineActionExecute: NonNullable<ActionExecutorDeps['skillMachineActionExecute']>;
   discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>;
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   teamMembershipHistoryAction: NonNullable<ActionExecutorDeps['teamMembershipHistoryAction']>;
+  savedSecretRepairAction: NonNullable<ActionExecutorDeps['savedSecretRepairAction']>;
+  savedSecretReadAction: NonNullable<ActionExecutorDeps['savedSecretReadAction']>;
 }> {
   const scope = { serverId: account.serverId, accountId: account.accountId };
   const isCurrent = (): boolean => {
@@ -4637,16 +6198,18 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     }
   };
   const readCollaborationAvailability = async () => {
-    const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId });
-    const settings = storage.getState().settings;
-    return resolveSessionCollaborationAvailability(resolveRuntimeFeatureDecisionFromSnapshot({
-      featureId: 'sharing.session',
-      settings,
-      snapshot,
-      scope: { scopeKind: 'spawn', serverId: scope.serverId },
-    })?.state === 'enabled');
+    const { readHomeCollaborationAvailability } = await import('@/sync/api/discussions/discussionActions');
+    return await readHomeCollaborationAvailability(scope.serverId);
   };
-  const homeDomainAction = createHomeDomainActionExecutorForScope(scope);
+  const homeDomainAction = createHomeDomainActionExecutorForScope(scope, undefined, homeReads?.homeDomainReadCurrentness,
+    account.requestHomeAction ? {
+      request: account.request,
+      requestWithResponse: account.requestHomeAction,
+      credentials: account.credentials,
+      ...(account.readTransport ? { readTransport: account.readTransport } : {}),
+      assertCurrent: account.assertCurrent,
+      isAccountCurrent: account.accountOnlyLifetime.isCurrent,
+    } : undefined);
   const organizationResourceAction = createSessionOrganizationResourceAction(account);
   // One captured Machine boundary admits before dispatch and settles from the
   // actual reply. Caller/scope retirement cannot undo an acknowledged effect;
@@ -4686,13 +6249,45 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       }
       return result;
     },
+    savedSecretRepairAction: async ({ input }) => {
+      account.assertCurrent();
+      const { repairApprovedSavedSecretResourceEnvelopesBestEffort } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+      const complete = await repairApprovedSavedSecretResourceEnvelopesBestEffort({ scope, ...input });
+      return { resourceId: input.resourceId, revision: input.expectedRevision, status: complete ? 'complete' : 'incomplete' };
+    },
+    savedSecretReadAction: async ({ actionId, input, context }) => {
+      account.assertCurrent();
+      const { executeSavedSecretClientRead } = await import('@/sync/ops/settings/savedSecretClientReads');
+      return await executeSavedSecretClientRead(account, actionId, input, context.signal);
+    },
     teamMembershipHistoryAction: async (args) => {
       account.assertCurrent();
       const { executeMembershipHistoryActionForScope } = await import('@/sync/api/teams/membershipSessionDataKeyEnvelopesApi');
       return await executeMembershipHistoryActionForScope({ scope, isCurrent, actionId: args.actionId, input: args.input,
         availability: await readCollaborationAvailability(), ...(args.signal ? { signal: args.signal } : {}) });
     },
+    machineScheduledAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined, null),
     machineProcessesAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined),
+    machineServiceAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined),
+    machineServiceControl: async ({ input, context, signal }) => {
+      const result = await createUiAccountAction({ account })({
+        actionId: 'machines.services.control', input, signal, context: { ...context,
+          actionCaller: context.actionCaller ?? { kind: 'host' },
+          externalActionTarget: context.externalActionTarget ?? { kind: 'machine', machineId: input.machineId },
+        },
+      });
+      const outcome = MachineServiceControlResultV1Schema.safeParse(result);
+      if (outcome.success && (outcome.data.kind === 'observed' || outcome.data.kind === 'accepted') && isCurrent()) {
+        invalidateLocalServiceLauncherStores({ ...scope, machineId: input.machineId,
+          credentialKey: resolveAuthCredentialsScopeKey(account.credentials) });
+      }
+      return result;
+    },
+    machineServiceLogsRead: ({ input, context, signal }) => machineActionRpc('machines.services.logs.read', input, signal, context.actionRequestId ?? undefined),
+    machineAdminAccessAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined),
+    machineAgentIsolationAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined,
+      resolveMachineAgentIsolationOperationTimeoutMs(actionId)),
+    machineReboot: ({ input, context, signal }) => machineActionRpc('machines.reboot', input, signal, context.actionRequestId ?? undefined),
     // Guard reads, Activity, Undo and Keep running are the target daemon's: Undo re-runs the captured
     // original Action there, through its own approval, so the host only carries the request.
     machineGuardAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined,
@@ -4701,6 +6296,11 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     machineStorageAction: ({ actionId, input, context, signal }) => machineActionRpc(actionId, input, signal, context.actionRequestId ?? undefined, null),
     machineResourcesPolicyAction: async ({ actionId, input, signal }) => {
       account.assertCurrent();
+      if (actionId === MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1) {
+        const request = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+        const { readMachineResourcesOutcomes } = await import('./readMachineResourcesOutcomes');
+        return readMachineResourcesOutcomes(account, request.serverId, request.keys, signal);
+      }
       if (input.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return actionId === 'machines.resources.policy.get'
         ? { status: 'unavailable' } : { status: 'unavailable', reason: 'server_target_mismatch' };
       if (actionId === 'machines.resources.policy.get') {
@@ -4708,6 +6308,25 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       }
       const target = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS['machines.resources.policy.set'].parse(input);
       return machineActionRpc(actionId, target, signal);
+    },
+    machineRolesAction: async ({ actionId, input, signal }) => {
+      account.assertCurrent();
+      if (input.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return { status: 'unavailable' };
+      if (actionId === 'machines.roles.set') {
+        return machineActionRpc(actionId, MACHINE_ROLES_ACTION_INPUT_SCHEMAS['machines.roles.set'].parse(input), signal);
+      }
+      // List and Get read synced metadata, so a Machine's roles stay readable while it is offline.
+      const machine = resolveServerScopedMachine(storage.getState(), account.serverId, input.machineId);
+      return actionId === 'machines.roles.list' ? readSyncedMachineRolesList(machine) : readSyncedMachineRoles(machine);
+    },
+    machineIsolationAction: async ({ actionId, input, context, signal }) => {
+      account.assertCurrent();
+      if (input.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return { status: 'unavailable' };
+      if (actionId === MACHINE_ISOLATION_SET_ACTION_ID_V1) {
+        return machineActionRpc(actionId, MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS['machines.isolation.set'].parse(input), signal,
+          context.actionRequestId ?? undefined);
+      }
+      return readSyncedMachineIsolationPolicy(resolveServerScopedMachine(storage.getState(), account.serverId, input.machineId));
     },
     machineVitalsAction: async ({ actionId, input, signal }) => {
       account.assertCurrent();
@@ -4729,11 +6348,19 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       const keys = resolveServerScopedMachineInventoryKeys({ serverId: account.serverId, machineListByServerId: inventory });
       const machines = keys.map(key => inventory[key]).find(list => list !== null && list !== undefined);
       if (!machines) return { ok: false as const, errorCode: 'machine_inventory_unavailable', error: 'machine_inventory_unavailable' };
-      const result = await listMachineVitalsSummariesV1({ machines: filterVisibleMachines(machines)
-        .filter(machine => !isMachineReplaced(machine))
-        .map(machine => ({ machineId: machine.id, name: readMachineName(machine) ?? machine.id,
-          online: isMachineReachable(account, machine), resources: readMachineVitalsResourcesProjectionV1(machine.daemonState),
-          unavailable: machine.availability?.kind === 'locked' })),
+      const visible = filterVisibleMachines(machines).filter(machine => !isMachineReplaced(machine));
+      const omitted = visible.filter(machine => machine.offlineDaemonStateOmitted).map(machine => machine.id);
+      const opened = omitted.length === 0 ? [] : await readActionMachineRows(account, omitted, signal);
+      const openedById = new Map(opened.map(machine => [machine.id, machine]));
+      const result = await listMachineVitalsSummariesV1({ machines: visible
+        .map(machine => {
+          const resolved = openedById.get(machine.id) ?? machine;
+          return { machineId: machine.id, name: readMachineName(machine) ?? machine.id,
+            online: isMachineReachable(account, machine),
+            monitoringMode: readMachineVitalsMonitoringModeV1(resolved.metadata),
+            resources: readMachineVitalsResourcesProjectionV1(resolved.daemonState),
+            unavailable: machine.availability?.kind === 'locked' };
+        }),
         readSummary: machineId => read(machineId, RPC_METHODS.MACHINES_VITALS_GET, { serverId: account.serverId, machineId, view: 'summary' }),
         ...(signal ? { signal } : {}) });
       account.assertCurrent();
@@ -4762,7 +6389,10 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     homeDomainAction: async (args) => {
       account.assertCurrent();
       if (isSessionOrganizationResourceAction(args.actionId)) return await organizationResourceAction(args);
-      return await homeDomainAction(args);
+      if (getActionSpec(args.actionId).sideEffectClass !== 'read') return await homeDomainAction(args);
+      const result = await withActionAccountRequestSignal(account, args.signal, signal => homeDomainAction({ ...args, ...(signal ? { signal } : {}) }));
+      homeReads?.onHomeDomainReadResponse?.(args.actionId);
+      return result;
     },
     sessionAccessAction: async (args) => {
       account.assertCurrent();
@@ -4774,6 +6404,7 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
           isCurrent,
           actionId: args.actionId,
           input: args.input,
+          ...(onPublicLinkIssued ? { onPublicLinkIssued } : {}),
           ...(args.signal ? { signal: args.signal } : {}),
         });
       } catch (error) {
@@ -4789,7 +6420,7 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       account.assertCurrent();
       const availability = await readCollaborationAvailability();
       const { executeDiscussionActionInAccountContext } = await import('@/sync/api/discussions/discussionActions');
-      const result = await executeDiscussionActionInAccountContext(account, availability, args, discussionAttachmentSources);
+      const result = await executeDiscussionActionInAccountContext(account, availability, args, discussionAttachmentSources, homeReads?.discussionMutationKeyContext);
       account.assertResultCurrent(getActionSpec(args.actionId).sideEffectClass);
       return result;
     },
@@ -4816,6 +6447,38 @@ async function readActionAdmissionSettings(account: LazyActionAccountContext) {
   }
 }
 
+function readPreCaptureDemoExecutor(opts?: DefaultActionExecutorOptions): DefaultActionExecutor | null {
+  const dispatch = readDemoActionDispatch();
+  if (!dispatch) return null;
+  const execute: DefaultActionExecutor['execute'] = async (actionId, input, context) => {
+    context?.signal?.throwIfAborted();
+    const author = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
+    return dispatch(actionId, author ? author() : input, context, opts);
+  };
+  return {
+    execute,
+    executeConfirmed: execute,
+    previewSessionTargets: async () => ({ coverage: 'unavailable', addresses: [], error: DEMO_UNAVAILABLE }),
+    prepare: async (actionId, input, context) => {
+      let result: ReturnType<typeof execute> | undefined;
+      return { kind: 'ready', invocation: { run: () => result ??= execute(actionId, input, context) } };
+    },
+    replayApprovedApprovalRequest: async () => ({ ...demoUnavailableResult(), effectAttempted: false }),
+  };
+}
+
+/** Run the same front door before acquiring custody for a specialized live Action. */
+export async function executeBeforeDefaultActionCapture<TResult>(
+  actionId: ActionId,
+  input: unknown,
+  context: UiActionExecutorContext,
+  consume: (result: ActionExecuteResult) => TResult | Promise<TResult>,
+  live: () => Promise<TResult>,
+): Promise<TResult> {
+  const facade = readPreCaptureDemoExecutor();
+  return facade ? consume(await facade.execute(actionId, input, context)) : live();
+}
+
 export async function withDefaultActionExecuteContext<TResult>(
   opts: DefaultActionExecutorOptions,
   context: DefaultActionExecuteContext,
@@ -4824,6 +6487,7 @@ export async function withDefaultActionExecuteContext<TResult>(
   executedActionId?: ActionId,
   followReadInputs?: SessionFollowReadInputs,
 ): Promise<TResult> {
+  if (readPreCaptureDemoExecutor(opts)) throw demoUnavailableError(executedActionId ?? 'Action Account context');
   // A retained host invocation may withdraw its pending approval after its
   // intent signal ends. Its captured Account still owns that final Artifact
   // CAS; actual credential/Account retirement continues to revoke the carrier.
@@ -4837,7 +6501,14 @@ export async function withDefaultActionExecuteContext<TResult>(
       const settings = await readActionAdmissionSettings(account);
       account.assertCurrent();
       throwIfAborted(context.signal);
-      const result = await work(buildDefaultActionExecutor({ ...opts, archiveInvocation, ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { ...account, settings }, followReadInputs), account, settings);
+      const listContributedActionDefinitions = context.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
+      const result = await work(buildDefaultActionExecutor({ ...opts, archiveInvocation,
+        managedMachineGetBatchMember: context.managedMachineGetBatchMember,
+        listedProjectSourceRequirements: executedActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
+          ? opts?.listedProjectSourceRequirements : undefined,
+        ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
+        ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
+        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { ...account, settings }, followReadInputs), account, settings);
       const effectClass = executedActionId ? getActionSpec(executedActionId).sideEffectClass : undefined;
       // Return an effect's actual disposition to its captured invoker. Retirement
       // suppresses Account projection publication, but cannot rewrite an acknowledgement.
@@ -4860,6 +6531,52 @@ export async function withDefaultActionExecuteContext<TResult>(
   }
 }
 
+/** Admit an ordinary detail read before preparing its native preview. */
+export async function readArtifactViewThroughAction(
+  artifactId: string,
+  scope: Readonly<{ serverId: string; accountId: string }>,
+  signal: AbortSignal,
+): Promise<ArtifactViewRead | null> {
+  const { serverId, accountId } = scope;
+  const opened: { artifact?: ArtifactViewRead['artifact'] | null } = {};
+  const options: DefaultActionExecutorOptions = {
+    artifactView: { artifactId, capture: artifact => { opened.artifact = artifact; } },
+  };
+  const local = readPreCaptureDemoExecutor(options);
+  if (local) {
+    const result = await local.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
+    if (!result.ok) {
+      if (result.errorCode === 'not_found') return null;
+      throw createActionExecuteFailureError(result);
+    }
+    return opened.artifact ? { artifact: opened.artifact } : null;
+  }
+  return withDefaultActionExecuteContext(options, { serverId, expectedAccountId: accountId, signal }, async (executor, account) => {
+    const result = await executor.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
+    const artifact = opened.artifact;
+    if (!result.ok) {
+      if (result.errorCode === 'content_unavailable' && artifact?.isDecrypted === false) return { artifact };
+      if (result.errorCode === 'not_found') return null;
+      throw createActionExecuteFailureError(result);
+    }
+    return artifact ? account.prepareArtifactView(artifact, signal) : null;
+  }, 'artifact.get');
+}
+
+/** Trusted native main-to-presenter continuation. The original Action already passed admission. */
+export async function executeAdmittedDesktopAppWindowAction(
+  actionId: ActionId,
+  input: unknown,
+  context: UiActionExecutorContext & Readonly<{ serverId: string }>,
+  options: import('./desktopAppWindowActionDispatch').DesktopAppWindowActionOptions = {},
+): Promise<ActionExecuteResult> {
+  const local = readPreCaptureDemoExecutor(options);
+  if (local) return local.execute(actionId, input, context);
+  return withDefaultActionExecuteContext({ ...options, admittedClientActionId: actionId }, { ...context, serverId: context.serverId },
+    (executor, account) => executor.executeAdmittedClientAction(actionId, input,
+      { ...context, runtimeAccountId: account.accountId }), actionId);
+}
+
 /** Execute through the complete UI Action owner while borrowing an already-captured Account lifetime. */
 export async function executeDefaultActionInCapturedAccount(
   account: LazyActionAccountContext,
@@ -4867,6 +6584,8 @@ export async function executeDefaultActionInCapturedAccount(
   input: unknown,
   context?: UiActionExecutorContext,
 ) {
+  const local = readPreCaptureDemoExecutor();
+  if (local) return local.execute(actionId, input, context);
   const execute = async (signal?: AbortSignal) => {
     assertExpectedActionAccount(account, context);
     const settings = await readActionAdmissionSettings(account);
@@ -4915,86 +6634,51 @@ export async function readDefaultWidgetShareInputDescriptorV1(input: Readonly<{
 // unqualified UI actions fall back to the currently focused Home.
 export function resolveDefaultActionInvocationServerId(actionId: ActionId, input: unknown, context?: UiActionExecutorContext): string | undefined {
     if (context?.serverId) return context.serverId;
-    if (isProjectActionIdV1(actionId) && actionId !== 'projects.trust.list' && actionId !== 'projects.trust.revoke') {
-      const qualified = PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
-      if (qualified.success) return 'workspace' in qualified.data ? qualified.data.workspace.serverId : qualified.data.serverId;
-    }
-    if (isSessionStateFieldActionId(actionId)) {
-      const qualified = getActionSpec(actionId).inputSchema.safeParse(input);
-      const target = qualified.success ? qualified.data : null;
-      if (target && typeof target === 'object' && 'serverId' in target && typeof target.serverId === 'string') return target.serverId;
-    }
-    if (actionId === 'session.spawn_new') {
-      const qualified = SessionSpawnNewActionInputV2Schema.safeParse(input);
-      if (qualified.success) return qualified.data.executionTarget.serverId;
-    }
-    if (actionId === 'machines.work.summary.get') {
-      const qualified = MachineWorkSummaryGetInputV1Schema.safeParse(input);
-      if (qualified.success) return qualified.data.serverId;
-    }
-    const vitalsAction = MachineVitalsActionIdSchema.safeParse(actionId);
-    if (vitalsAction.success) {
-      const qualified = MACHINE_VITALS_ACTION_INPUT_SCHEMAS[vitalsAction.data].safeParse(input);
-      if (qualified.success && qualified.data.serverId) return qualified.data.serverId;
-    }
-    const resourcesAction = MachineResourcesActionIdSchema.safeParse(actionId);
-    if (resourcesAction.success) {
-      const qualified = MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS[resourcesAction.data].safeParse(input);
-      if (qualified.success && qualified.data.serverId) return qualified.data.serverId;
-    }
-    const storageAction = MachineStorageActionIdSchema.safeParse(actionId);
-    if (storageAction.success) {
-      const qualified = MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[storageAction.data].safeParse(input);
-      if (qualified.success && qualified.data.serverId) return qualified.data.serverId;
-    }
-    const guardAction = MachineGuardActionIdSchema.safeParse(actionId);
-    if (guardAction.success) {
-      const qualified = MACHINE_GUARD_ACTION_INPUT_SCHEMAS[guardAction.data].safeParse(input);
-      if (qualified.success && qualified.data.serverId) return qualified.data.serverId;
-    }
-    const processesAction = MachineProcessesActionIdSchema.safeParse(actionId);
-    if (processesAction.success) {
-      const qualified = MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS[processesAction.data].safeParse(input);
-      if (qualified.success && qualified.data.serverId) return qualified.data.serverId;
-    }
-    const memoryAction = MEMORY_DOCUMENT_ACTION_IDS_V1.find(id => id === actionId);
-    if (memoryAction) {
-      const qualified = MemoryActionInputSchemasV1[memoryAction].safeParse(input);
-      if (qualified.success) {
-        const target = qualified.data;
-        const serverId = 'ref' in target ? target.ref.serverId
-          : 'sessionRef' in target ? target.sessionRef.serverId
-            : 'scope' in target ? target.scope === 'project' ? target.projectRef.serverId : undefined : target.serverId;
-        if (serverId) return serverId;
-      }
-    }
-    const operationAction = ActionOperationActionIdV1Schema.safeParse(actionId);
-    if (operationAction.success) {
-      const qualified = ActionOperationActionInputSchemasV1[operationAction.data].safeParse(input);
-      if (qualified.success) return qualified.data.serverId;
-    }
-    const sourceAction = PROJECT_SOURCE_ACTION_SPECS_V1.find(spec => spec.id === actionId);
-    if (sourceAction) {
-      const qualified = sourceAction.inputSchema.safeParse(input);
-      if (qualified.success) return qualified.data.serverId;
-    }
-    if (actionId === 'projects.context.update') {
-      const qualified = ProjectContextUpdateInputV1Schema.safeParse(input);
-      if (qualified.success) return qualified.data.target.serverId;
-    }
+    const declaredServerId = getActionSpec(actionId).invocationServerIdForInput?.(input);
+    if (declaredServerId !== undefined) return declaredServerId;
     return (isRoleActionIdV1(actionId) || (context?.surface ?? 'ui') === 'ui')
       ? getActiveServerAccountScope()?.serverId : undefined;
 }
 
-function resolveNativeManagedAction(actionId: ActionId, opts?: DefaultActionExecutorOptions): ManagedMachineActionIdV1 | null {
+async function resolveNativeManagedAction(actionId: ActionId, input: unknown, account: LazyActionAccountContext,
+  context?: ActionExecutorContext, opts?: DefaultActionExecutorOptions,
+  reviewedManagedMachine?: ManagedMachineReadSnapshotV1): Promise<Readonly<{ actionId: ManagedMachineActionIdV1;
+    retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'> }> | ActionExecuteFailure | null> {
   // An admitted replay retains its existing strict approval custody. Ordinary
   // relay ingress cannot consume a local Artifact's bypass proof.
   if (opts?.admittedClientActionId) return null;
+  // Retained control runs where the resource's controller lives. The static
+  // Account placement also covers resources without a controller.
+  if (isManagedMachineRetainedControlAction(actionId, input)) {
+    // Other surfaces retain their existing Account Action admission path.
+    if (context?.surface && context.surface !== 'ui' && context.surface !== 'voice') return null;
+    const parsed = ManagedMachineActionInputSchemasV1[actionId].safeParse(input);
+    if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    try {
+      const retainedMachine = actionId === 'machines.managed.delete' && reviewedManagedMachine
+        ? readManagedMachineReadForSnapshot(reviewedManagedMachine)
+        : await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get', {
+        homeId: parsed.data.homeId,
+        managedId: 'managedMachineId' in parsed.data ? parsed.data.managedMachineId : parsed.data.managedId,
+      }, { signal: account.invocationSignal });
+      account.assertCurrent();
+      if (!retainedMachine) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+      const structural = unwrapManagedMachineReadV1(retainedMachine);
+      return structural.controller ? { actionId, retainedMachine } : null;
+    } catch (error) {
+      if (!(error instanceof ManagedMachineActionError)) throw error;
+      // The Account control owner admits power without requiring the public Manage read.
+      if (actionId === 'machines.managed.power.set' && error.code === 'permission_denied') return null;
+      return { ok: false, errorCode: error.code, error: error.code };
+    }
+  }
+  if (resolveActionExecutionPlacementForInput(getActionSpec(actionId), input, context?.actionCaller, context?.surface ?? 'ui') === 'account') return null;
   const parsed = ManagedMachineActionIdV1Schema.safeParse(actionId);
   return parsed.success && parsed.data !== 'machines.managed.list'
+    && parsed.data !== 'machines.managed.birth.get'
     && parsed.data !== 'machines.managed.get' && parsed.data !== 'machines.managed.cancel'
     && parsed.data !== 'machines.managed.setup.skip'
-    && parsed.data !== 'machines.managed.references.get' ? parsed.data : null;
+    && parsed.data !== 'machines.managed.references.get' ? { actionId: parsed.data } : null;
 }
 
 function executeManagedNativeActionWithApprovalObservation(params: Readonly<{
@@ -5037,26 +6721,95 @@ function executeManagedNativeActionWithApprovalObservation(params: Readonly<{
 }
 
 export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions): DefaultActionExecutor {
+  const local = readPreCaptureDemoExecutor(opts);
+  if (local) return local;
   let unscoped: ReturnType<typeof buildDefaultActionExecutor> | undefined;
   const ordinary = () => unscoped ?? (unscoped = buildDefaultActionExecutor(opts));
-  const apiTokenTransport = async (): Promise<ApiTokenActionTransport | null> => {
-    if (opts?.apiTokenAction) return opts.apiTokenAction;
-    if (getCurrentAuth()?.credentialAuthorityKind !== 'api_token') return null;
+  const apiTokenTransport = async (context?: ActionExecutorContext) => {
+    if (!opts?.apiTokenAction && getCurrentAuth()?.credentialAuthorityKind !== 'api_token') return null;
+    const presentation = captureAppActionAutomationPresentation(context);
+    if (opts?.apiTokenAction) return { transport: opts.apiTokenAction, presentation };
     const scoped = (await import('@/sync/sync')).sync.getEmbedSessionRequestContext();
     if (!scoped || !scoped.isCurrent()) throw new Error('action_account_scope_changed');
-    return { request: scoped.request, target: { kind: 'session', sessionId: scoped.sessionId }, onActionAcknowledged: scoped.onActionAcknowledged };
+    const transport: ApiTokenActionTransport = {
+      request: scoped.request, target: { kind: 'session', sessionId: scoped.sessionId }, onActionAcknowledged: scoped.onActionAcknowledged,
+    };
+    return { transport, presentation };
   };
   const apiTokenComposerSubmissionFailure = (actionId: ActionId) =>
     actionId === 'session.message.send' && opts?.sessionMessageComposerSubmission
       // Session-scoped token transport cannot acquire the Account/Machine
       // source custody required by the private target-preparation adapter.
-      ? { ok: false as const, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' }
+      ? { ok: false as const, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+          failureCause: projectActionFailureCauseV1(undefined, 'session.message.api_token_attachment_custody') }
       : null;
   const accountScopeFailure = (error: unknown) => isActionAccountScopeChangedError(error)
     ? { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }
+    : error instanceof AccountStorageCurrentnessUnavailableError
+      ? { ok: false as const, errorCode: error.code, error: error.message }
     : error instanceof ActionAdmissionHomeUnreachableError
       ? { ok: false as const, errorCode: 'server_unreachable', error: 'server_unreachable' }
       : null;
+  const executeAction = async (actionId: ActionId, input: unknown, context?: UiActionExecutorContext, confirmInFlow = false): Promise<ActionExecuteResult> => {
+    const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
+    const prepareAuthoredInput = (settings?: Awaited<ReturnType<typeof readActionAdmissionSettings>>) => {
+      if (!authorInput) return { ok: true as const, input };
+      const value = authorInput(settings);
+      if (!confirmInFlow) return { ok: true as const, input: value };
+      const parsed = getActionSpec(actionId).inputSchema.safeParse(value);
+      return parsed.success ? { ok: true as const, input: parsed.data }
+        : actionInputValidationFailure(parsed.error);
+    };
+    if (confirmInFlow && !authorInput) {
+      const parsed = getActionSpec(actionId).inputSchema.safeParse(input);
+      if (!parsed.success) return actionInputValidationFailure(parsed.error);
+      input = parsed.data;
+    }
+    const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember, ...actionContext } = context ?? {};
+    const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
+    if (custodyFailure) return custodyFailure;
+    const api = await apiTokenTransport(context);
+    if (api) {
+      const failure = apiTokenComposerSubmissionFailure(actionId);
+      if (failure) return failure;
+      const prepared = prepareAuthoredInput();
+      return prepared.ok ? await executeApiTokenAction(api.transport, actionId, prepared.input, actionContext).then(api.presentation.settled) : prepared;
+    }
+    const serverId = resolveDefaultActionInvocationServerId(actionId, input, context);
+    if (!serverId) {
+      const prepared = prepareAuthoredInput();
+      return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
+    }
+    try {
+      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(opts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, managedMachineGetBatchMember, archiveInput: input, serverId }, async (executor, account, settings) => {
+        if (authorInput) {
+          const prepared = prepareAuthoredInput(settings);
+          if (!prepared.ok) return prepared;
+          input = prepared.input;
+        }
+        const native = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
+        if (native && 'ok' in native) return native;
+        const actionRequestId = native || confirmInFlow ? actionContext.actionRequestId ?? randomUUID() : actionContext.actionRequestId;
+        const capturedContext = {
+          ...actionContext,
+          signal,
+          serverId,
+          ...(actionRequestId ? { actionRequestId } : {}),
+          ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
+          runtimeAccountId: account.accountId,
+        };
+        account.assertCurrent();
+        throwIfAborted(signal);
+        if (!native) return await (confirmInFlow ? executor.executeConfirmed : executor.execute)(actionId, input, capturedContext);
+        return await executor.executeNativeManagedAction(native.actionId, input, capturedContext, confirmInFlow, native.retainedMachine, true);
+      }, actionId);
+      return await execute(actionContext.signal);
+    } catch (error) {
+      const failure = accountScopeFailure(error);
+      if (failure) return failure;
+      throw error;
+    }
+  };
   return {
     previewSessionTargets: async (target, context, readInputs) => {
       const serverId = context?.serverId;
@@ -5069,55 +6822,21 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         return { coverage: 'unavailable', addresses: [], error: failure?.errorCode ?? 'session_target_unavailable' };
       }
     },
-    execute: async (actionId, input, context) => {
-      const { openRoute, archiveOperation, ...actionContext } = context ?? {};
-      const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
-      if (custodyFailure) return custodyFailure;
-      const api = await apiTokenTransport();
-      if (api) {
-        const failure = apiTokenComposerSubmissionFailure(actionId);
-        return failure ?? await executeApiTokenAction(api, actionId, input, actionContext);
-      }
-      const serverId = resolveDefaultActionInvocationServerId(actionId, input, context);
-      if (!serverId) return await ordinary().execute(actionId, input, actionContext);
-      try {
-        const native = resolveNativeManagedAction(actionId, opts);
-        const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(opts, { ...actionContext, signal, openRoute, archiveOperation, archiveInput: input, serverId }, async (executor, account) => {
-          const actionRequestId = native ? actionContext.actionRequestId ?? randomUUID() : actionContext.actionRequestId;
-          const capturedContext = {
-            ...actionContext,
-            signal,
-            serverId,
-            ...(actionRequestId ? { actionRequestId } : {}),
-            ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
-            runtimeAccountId: account.accountId,
-          };
-          account.assertCurrent();
-          throwIfAborted(signal);
-          if (!native) return await executor.execute(actionId, input, capturedContext);
-          return await executeManagedNativeActionWithApprovalObservation({ actionId: native,
-            requestId: actionRequestId!, serverId, accountId: account.accountId,
-            execute: () => executor.executeNativeManagedAction(native, input, capturedContext) });
-        }, actionId);
-        return await execute(actionContext.signal);
-      } catch (error) {
-        const failure = accountScopeFailure(error);
-        if (failure) return failure;
-        throw error;
-      }
-    },
-    prepare: async (actionId, input, context) => {
-      const { openRoute, archiveOperation, ...actionContext } = context ?? {};
+    execute: executeAction,
+    executeConfirmed: (actionId, input, context) => executeAction(actionId, input, context, true),
+    prepare: async (actionId, input, context, options) => {
+      const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, ...actionContext } = context ?? {};
       const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
       if (custodyFailure) return { kind: 'settled', result: custodyFailure };
-      const api = await apiTokenTransport();
+      const api = await apiTokenTransport(context);
       if (api) {
         const failure = apiTokenComposerSubmissionFailure(actionId);
+        let result: Promise<ActionExecuteResult> | undefined;
         return failure ? { kind: 'settled', result: failure }
-          : { kind: 'ready', invocation: { run: async () => await executeApiTokenAction(api, actionId, input, actionContext) } };
+          : { kind: 'ready', invocation: { run: () => result ??= executeApiTokenAction(api.transport, actionId, input, actionContext).then(api.presentation.settled) } };
       }
       const serverId = resolveDefaultActionInvocationServerId(actionId, input, context);
-      if (!serverId) return await ordinary().prepare(actionId, input, actionContext);
+      if (!serverId) return await ordinary().prepare(actionId, input, actionContext, options);
       const account = await captureLazyActionAccountContext(serverId, context?.signal);
       const archiveInvocation = createSessionArchiveInvocation(actionId, input, archiveOperation, account.serverId, context?.defaultSessionId);
       try {
@@ -5125,21 +6844,38 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         const settings = await readActionAdmissionSettings(account);
         account.assertCurrent();
         throwIfAborted(context?.signal);
-        const executor = buildDefaultActionExecutor({ ...opts, archiveInvocation, ...(openRoute ? { openRoute } : {}) }, { ...account, settings });
+        const listContributedActionDefinitions = actionContext.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
+        const executor = buildDefaultActionExecutor({ ...opts, archiveInvocation,
+          ...(voiceSpeechSource ? { voiceSpeechSource } : {}),
+          ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
+          ...(openRoute ? { openRoute } : {}) }, { ...account, settings });
+        const native = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
+        if (native && 'ok' in native) {
+          finishSessionArchiveInvocation(archiveInvocation);
+          account.dispose();
+          return { kind: 'settled', result: native };
+        }
         const capturedContext = {
           ...actionContext,
           serverId,
+          ...(native ? { actionRequestId: actionContext.actionRequestId ?? randomUUID() } : {}),
           ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
           runtimeAccountId: account.accountId,
         };
-        const native = resolveNativeManagedAction(actionId, opts);
         const preferenceFailure = resolveActionOriginationPreferenceFailureV1(actionId, {
           managedMachineCreationEnabled: settings.managedMachineCreationEnabled,
         });
-        const prepared = native
-          ? preferenceFailure ? { kind: 'settled' as const, result: preferenceFailure }
-            : { kind: 'ready' as const, invocation: { run: async () => await executor.executeNativeManagedAction(native, input, capturedContext) } }
-          : await executor.prepare(actionId, input, capturedContext);
+        let prepared: import('@happier-dev/protocol/actions/executor/types').ActionPrepareResult;
+        if (native) {
+          if (preferenceFailure) prepared = { kind: 'settled', result: preferenceFailure };
+          else if (options?.reviewOnly) {
+            const review = await executor.prepare(actionId, input, capturedContext, options);
+            prepared = review.kind === 'ready' ? { ...review, invocation: { run: async () =>
+              await executor.executeNativeManagedAction(native.actionId, review.operation?.normalizedInput ?? input, capturedContext, false, native.retainedMachine) } } : review;
+          } else prepared = { kind: 'ready', invocation: {
+            run: async () => await executor.executeNativeManagedAction(native.actionId, input, capturedContext, false, native.retainedMachine),
+          } };
+        } else prepared = await executor.prepare(actionId, input, capturedContext, options);
         account.assertCurrent();
         account.dispose();
         if (prepared.kind === 'settled') {
@@ -5149,6 +6885,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         let result: ReturnType<typeof prepared.invocation.run> | undefined;
         return {
           kind: 'ready',
+          ...(prepared.operation ? { operation: prepared.operation } : {}),
           invocation: {
             run: () => {
               result ??= account.runPrepared(async () => {
@@ -5163,16 +6900,27 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         finishSessionArchiveInvocation(archiveInvocation);
         account.dispose();
         const failure = accountScopeFailure(error);
+        if (failure && options?.reviewOnly && actionId === WIDGET_GROUP_ADD_ACTION_ID_V1
+          && (error instanceof ActionAdmissionHomeUnreachableError
+            || error instanceof AccountStorageCurrentnessUnavailableError && error.reason === 'unreachable')) {
+          return { kind: 'settled', result: createWidgetAreaReadFailureV1(failure.errorCode) };
+        }
         if (failure) return { kind: 'settled', result: failure };
+        logPluginSurfaceDiagnostic({ pluginId: null, contributionId: null, surfaceId: null }, {
+          kind: 'action_prepare_failed', actionId,
+          ...(context?.actionRequestId ? { requestId: context.actionRequestId } : {}),
+          failureDiagnostic: readActionOutputDiagnostic(withActionFailureCauseDiagnostic({}, error, 'action.prepare')),
+        });
         throw error;
       }
     },
     replayApprovedApprovalRequest: async (args) => {
       const api = await apiTokenTransport();
-      if (api) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (api) return { ok: false, effectAttempted: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       return await ordinary().replayApprovedApprovalRequest(args);
     },
   };
 }
 import { createVoiceAgentSettingsCatalogReader } from './voiceAgentSettingsCatalog';
-import { createWidgetAreaActionDepsV1 } from './widgetAreaActionDeps';
+import { createLegacyVoiceChatSelectionPreparer } from '@/sync/ops/settings/legacyVoiceChatImport';
+import { createWidgetAreaActionDepsV1, prepareWidgetAreaSharingV1 } from './widgetAreaActionDeps';

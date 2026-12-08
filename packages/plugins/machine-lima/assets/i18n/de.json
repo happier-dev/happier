@@ -1,10 +1,12 @@
 {
-  "machineLima.presentation.kind": "VM",
-  "machineLima.presentation.description": "Eine leichte Linux-VM für Code, Skripte und Entwicklungsserver.",
+  "machineLima.presentation.customSize": "Eigene Größe",
+  "machineLima.presentation.kind": "Rechner",
+  "machineLima.presentation.description": "Ein schlanker Linux-Rechner für Code, Skripte und Entwicklungsserver.",
   "machineLima.presentation.ready": "Installiert",
   "machineLima.presentation.unavailable": "Nicht installiert",
   "machineLima.presentation.lima_2_required": "Lima 2 erforderlich",
   "machineLima.presentation.qemu_unavailable": "QEMU nicht verfügbar",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU nicht verfügbar",
-  "machineLima.presentation.vz_driver_unavailable": "Virtualisierung nicht verfügbar"
+  "machineLima.presentation.vz_driver_unavailable": "Virtualisierung nicht verfügbar",
+  "machineLima.presentation.agent_session_memory_too_small": "Zu wenig Arbeitsspeicher für eine Agenten-Session. Wähle mindestens {minimumGiB} GiB. Wir empfehlen {recommendedGiB} GiB."
 }

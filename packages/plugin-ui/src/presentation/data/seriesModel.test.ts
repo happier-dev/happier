@@ -2,6 +2,26 @@ import { describe, expect, it } from 'vitest';
 import * as model from './dataModel.js';
 
 describe('neutral stacked series geometry', () => {
+  it('scales and aligns right-axis series independently while keeping raw values', () => {
+    const geometry = model.resolveHappierSeriesGeometry([
+      { id: 'clicks', label: 'Clicks', points: [{ id: 'a', x: 0, y: 10 }, { id: 'b', x: 1, y: 20 }] },
+      { id: 'impressions', label: 'Impressions', axis: 'right', points: [{ id: 'a', x: 0, y: 200 }, { id: 'c', x: 2, y: 800 }] },
+    ], { width: 100, height: 100, variant: 'area' });
+    expect(geometry.buckets.map(bucket => bucket.id)).toEqual(['a', 'b', 'c']);
+    expect(geometry.buckets[0]!.values.map(value => [value.value, value.lower])).toEqual([[10, 0], [200, 0]]);
+    expect(geometry.max).toBe(20);
+    expect(geometry.rightScale?.max).toBe(800);
+    expect(geometry.yAt(10)).toBe(50);
+    expect(geometry.yAt(200, 'right')).toBe(75);
+  });
+  it('selects the nearest drawn coordinate for uneven samples supplied out of order', () => {
+    const geometry = model.resolveHappierSeriesGeometry([{ id: 'used', label: 'Used', points: [
+      { id: 'last', x: 100, y: 1 }, { id: 'first', x: 0, y: 2 }, { id: 'middle', x: 2, y: 3 },
+    ] }], { width: 100, height: 50, variant: 'line' });
+    expect(geometry.buckets[geometry.indexAt(1.9)!]!.id).toBe('middle');
+    expect(geometry.buckets[geometry.indexAt(-1)!]!.id).toBe('first');
+    expect(geometry.buckets[geometry.indexAt(99)!]!.id).toBe('last');
+  });
   it('draws finite extreme stack shares without overflowing or altering exact values', () => {
     const input = ['a', 'b'].map((id) => ({ id, label: id, points: [{ id: 'm', x: 'Mon', y: Number.MAX_VALUE }] }));
     for (const normalized of [false, true]) {

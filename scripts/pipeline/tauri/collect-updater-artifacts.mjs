@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel, resolveRollingReleaseTagSuffix } from '../release/lib/public-release-rings.mjs';
 import { isLinuxDesktopPackage } from './linux-desktop-artifact-policy.mjs';
 import { pickUpdaterSignature } from './updater-signature.mjs';
 
@@ -116,7 +116,7 @@ function main() {
   if (!environment) {
     fail(
       `--environment must be ${JSON.stringify(
-        formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'stable'] })
+        formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'alpha', 'stable'] })
       )} (got: ${requestedEnvironment || '<empty>'})`
     );
   }
@@ -140,11 +140,9 @@ function main() {
 
   const outDir = path.join(repoRoot, 'dist', 'tauri', 'updates', platformKey);
   const outBase =
-    environment === 'preview'
-      ? `happier-ui-desktop-preview-${platformKey}`
-      : environment === 'publicdev'
-        ? `happier-ui-desktop-dev-${platformKey}`
-        : `happier-ui-desktop-${platformKey}-v${uiVersion}`;
+    normalizedChannel === 'stable' || !normalizedChannel
+      ? `happier-ui-desktop-${platformKey}-v${uiVersion}`
+      : `happier-ui-desktop-${resolveRollingReleaseTagSuffix(normalizedChannel)}-${platformKey}`;
 
   if (dryRun) {
     console.log(`[dry-run] search: ${rel(searchDir)}`);

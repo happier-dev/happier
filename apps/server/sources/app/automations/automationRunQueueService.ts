@@ -1,18 +1,75 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import type { Prisma } from '@prisma/client';
 
+import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
+import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { afterTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { admitAutomationRunTx } from "./automationRunAdmissionService";
+import {
+    admitAutomationRunsTx,
+    type AutomationRunAdmissionRequest,
+    type PreloadedAutomationAdmissionTrigger,
+} from "./automationRunAdmissionService";
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
-import type { AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
+import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
-import { catchUpAutomationRunLifecycleSourcesTx } from "./automationRunLifecycleAdmission";
+import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+import { catchUpAutomationRunLifecycleSourcesTx, type WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
+import {
+    markSharedWorkflowTriggerSummariesChangedInTx,
+    markSharedWorkflowTriggerSummaryChangedInTx,
+} from "./automationSharedWorkflowSummaries";
 
 function isCanonicalScheduleKind(value: string | null): value is AutomationScheduleKind {
-    return value === "cron" || value === "interval";
+    return value === "cron" || value === "interval" || value === "once";
+}
+
+function hasOneOpenScheduleOccurrence(scopeSessionId: string | null): boolean {
+    return scopeSessionId === null;
+}
+
+function openScheduleOccurrencesWhere(triggerId: Prisma.AutomationRunWhereInput["triggerId"]) {
+    return { triggerId, causeTriggerKind: "schedule",
+        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } satisfies Prisma.AutomationRunWhereInput;
+}
+
+/** Project the same incumbent the queue checks, including after a cadence edit. */
+export async function loadAutomationScheduleHolds(
+    accountId: string,
+    automations: readonly Pick<AutomationListItem, "id" | "enabled" | "scopeSessionId" | "triggers">[],
+): Promise<Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>> {
+    const candidates = new Map<string, string>();
+    for (const automation of automations) {
+        if (!automation.enabled || !hasOneOpenScheduleOccurrence(automation.scopeSessionId)) continue;
+        for (const trigger of automation.triggers) {
+            if (trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null
+                && (trigger.scheduleKind === "cron" || trigger.scheduleKind === "interval") && trigger.nextRunAt !== null) {
+                candidates.set(trigger.id, automation.id);
+            }
+        }
+    }
+    const runs = (await Promise.all(portableQueryChunks({
+        values: [...candidates.keys()], bindingsPerValue: 1, fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+    }).map(triggerIds => db.automationRun.findMany({
+        where: openScheduleOccurrencesWhere({ in: [...triggerIds] }),
+        select: { id: true, automationId: true, triggerId: true, accountId: true, state: true,
+            sourceArtifactId: true, visibleTeamId: true, workflowCustodyState: true },
+    })))).flat().filter(run => run.triggerId !== null && candidates.get(run.triggerId) === run.automationId);
+    const readable = await resolveReadableWorkflowRunIdsInTx(db, accountId, runs);
+    const byAutomation = new Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>();
+    for (const run of runs) {
+        if (run.automationId === null || run.triggerId === null) continue;
+        const holds = byAutomation.get(run.automationId) ?? [];
+        holds.push({ triggerId: AutomationTriggerIdSchema.parse(run.triggerId), reason: "open_occurrence",
+            ...(readable.has(run.id) ? { runId: run.id, runState: run.state } : {}) });
+        byAutomation.set(run.automationId, holds);
+    }
+    return byAutomation;
 }
 
 export function resolveScheduledRunDueAt(params: Readonly<{
@@ -22,6 +79,7 @@ export function resolveScheduledRunDueAt(params: Readonly<{
     scheduleExpr: string | null;
     timezone: string | null;
     nextRunAt: Date | null;
+    scheduledAt?: Date | null;
 }>): Date | null {
     return computeNextDueAtForAutomation(params);
 }
@@ -34,8 +92,9 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
     tx: Tx;
     automationId: string;
     now: Date;
+    presetPoolSelections?: WorkflowLifecyclePoolSelections;
 }>): Promise<void> {
-    await catchUpAutomationRunLifecycleSourcesTx(params.tx, params.automationId);
+    await catchUpAutomationRunLifecycleSourcesTx(params.tx, params.automationId, params.presetPoolSelections);
     const automation = await params.tx.automation.findUnique({
         where: { id: params.automationId },
         select: {
@@ -44,7 +103,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
                 where: { kind: "schedule", enabled: true, deletedAt: null },
                 select: {
                     id: true, revision: true, scheduleKind: true, scheduleExpr: true,
-                    everyMs: true, timezone: true, nextRunAt: true,
+                    everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true, remainingOccurrences: true,
                 },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             },
@@ -54,6 +113,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
     let changed = false;
     for (const trigger of automation.triggers) {
         if (!isCanonicalScheduleKind(trigger.scheduleKind) || trigger.nextRunAt !== null) continue;
+        if (trigger.scheduleKind === "once" && trigger.remainingOccurrences !== 1) continue;
         // Property narrowing does not survive an object spread, so the live
         // schedule kind is passed explicitly instead of `...trigger`.
         const dueAt = resolveScheduledRunDueAt({
@@ -63,6 +123,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
             scheduleExpr: trigger.scheduleExpr,
             timezone: trigger.timezone,
             nextRunAt: trigger.nextRunAt,
+            scheduledAt: trigger.scheduledAt,
         });
         if (!dueAt) continue;
         const updated = await params.tx.automationTrigger.updateMany({
@@ -81,9 +142,15 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
     if (changed) afterTx(params.tx, emitAutomationScheduleWake);
 }
 
+export type DueAutomationScheduleTriggerCandidate = Readonly<{
+    triggerId: string;
+    expectedRevision: number;
+    expectedNextRunAt: Date;
+}>;
+
 /**
- * Admits one exact due cursor through the sole Run admission owner, then
- * advances that cursor with an exact trigger revision/current-cursor CAS.
+ * Admits one exact due cursor through the canonical batch schedule-trigger
+ * admission owner.
  */
 export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     tx: Tx;
@@ -92,59 +159,229 @@ export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     expectedNextRunAt: Date;
     now: Date;
 }>): Promise<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }> | null> {
-    const trigger = await params.tx.automationTrigger.findFirst({
+    const [result] = await admitDueAutomationScheduleTriggersTx({
+        tx: params.tx,
+        candidates: [{
+            triggerId: params.triggerId,
+            expectedRevision: params.expectedRevision,
+            expectedNextRunAt: params.expectedNextRunAt,
+        }],
+        now: params.now,
+    });
+    return result ?? null;
+}
+
+/**
+ * Admits a same-Account batch of due schedule triggers through the sole Run
+ * admission owner while preserving each trigger's exact firing identity,
+ * open-Run suppression, per-candidate ineligibility isolation, and cursor CAS.
+ */
+export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
+    tx: Tx;
+    accountId?: string;
+    candidates: readonly DueAutomationScheduleTriggerCandidate[];
+    now: Date;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
+    shouldStop?: () => boolean;
+}>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
+    if (params.candidates.length === 0) return [];
+
+    const triggerRows = (await Promise.all(portableQueryChunks({
+        values: [...new Set(params.candidates.map((candidate) => candidate.triggerId))],
+        bindingsPerValue: 1,
+        fixedBindings: 5,
+    }).map((ids) => params.tx.automationTrigger.findMany({
         where: {
-            id: params.triggerId,
-            revision: params.expectedRevision,
+            id: { in: [...ids] },
             kind: "schedule",
             enabled: true,
             deletedAt: null,
-            nextRunAt: params.expectedNextRunAt,
-            automation: { enabled: true, deletedAt: null },
+            automation: {
+                ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+                enabled: true,
+                deletedAt: null,
+            },
         },
         select: {
             id: true, automationId: true, revision: true, scheduleKind: true,
             scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
-            automation: { select: { accountId: true } },
+            automation: { select: { accountId: true, scopeSessionId: true } },
         },
+    })))).flat();
+    const triggerById = new Map(triggerRows.map((row) => [row.id, row] as const));
+
+    const matched = params.candidates.flatMap((candidate) => {
+        const trigger = triggerById.get(candidate.triggerId);
+        if (
+            !trigger
+            || trigger.revision !== candidate.expectedRevision
+            || trigger.scheduleKind === null
+            || trigger.nextRunAt === null
+            || trigger.nextRunAt.getTime() !== candidate.expectedNextRunAt.getTime()
+        ) {
+            return [];
+        }
+        const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+        const scheduledFor = trigger.nextRunAt.getTime();
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({
+            triggerId,
+            evidence: { v: 1, kind: "schedule", scheduledFor },
+        });
+        const oneOpen = hasOneOpenScheduleOccurrence(trigger.automation.scopeSessionId);
+        return [{ trigger, triggerId, scheduledFor, occurrenceKey, oneOpen }];
     });
-    if (!trigger || trigger.scheduleKind === null || trigger.nextRunAt === null) return null;
-    // The one physical-row to branded trigger-identity boundary for this owner.
-    const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
-    const scheduledFor = trigger.nextRunAt.getTime();
-    const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-        triggerId,
-        evidence: { v: 1, kind: "schedule", scheduledFor },
+    if (matched.length === 0) return [];
+    const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
+
+    const oneOpenTriggerIds = [...new Set(matched.flatMap((item) => (item.oneOpen ? [item.trigger.id] : [])))];
+    const openRuns = oneOpenTriggerIds.length === 0
+        ? []
+        : (await Promise.all(portableQueryChunks({
+            values: oneOpenTriggerIds,
+            bindingsPerValue: 1,
+            fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+        }).map((ids) => params.tx.automationRun.findMany({
+            where: openScheduleOccurrencesWhere({ in: [...ids] }),
+            select: { triggerId: true, automationId: true, occurrenceKey: true },
+        })))).flat();
+    const openOccurrencesByKey = new Map<string, Set<string | null>>();
+    for (const run of openRuns) {
+        if (run.triggerId === null || run.automationId === null) continue;
+        const key = `${run.triggerId}\u0000${run.automationId}`;
+        const set = openOccurrencesByKey.get(key) ?? new Set<string | null>();
+        set.add(run.occurrenceKey);
+        openOccurrencesByKey.set(key, set);
+    }
+
+    const eligible = matched.filter((item) => {
+        if (!item.oneOpen) return true;
+        const openKeys = openOccurrencesByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
+        if (!openKeys) return true;
+        for (const existingKey of openKeys) {
+            if (existingKey !== item.occurrenceKey) return false;
+        }
+        return true;
     });
-    const open = await params.tx.automationRun.findFirst({
-        where: {
-            triggerId: trigger.id,
-            causeTriggerKind: "schedule",
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-        },
-        select: { occurrenceKey: true },
-    });
-    if (open && open.occurrenceKey !== occurrenceKey) return null;
-    const result = await admitAutomationRunTx({
-        tx: params.tx,
-        accountId: trigger.automation.accountId,
-        automationId: trigger.automationId,
+    if (eligible.length === 0) return [];
+
+    const admissions: AutomationRunAdmissionRequest[] = eligible.map((item) => ({
+        automationId: item.trigger.automationId,
         now: params.now,
         cause: {
-            kind: "trigger", triggerId, triggerRevision: trigger.revision,
-            triggerKind: "schedule", occurrenceKey, occurredAt: scheduledFor,
-            evidence: { scheduledFor },
+            kind: "trigger",
+            triggerId: item.triggerId,
+            triggerRevision: item.trigger.revision,
+            triggerKind: "schedule",
+            occurrenceKey: item.occurrenceKey,
+            occurredAt: item.scheduledFor,
+            evidence: { scheduledFor: item.scheduledFor },
         },
+    }));
+    const preloadedTriggers = new Map<string, PreloadedAutomationAdmissionTrigger>(
+        eligible.map((item) => [item.trigger.id, {
+            id: item.trigger.id,
+            automationId: item.trigger.automationId,
+            enabled: true,
+            revision: item.trigger.revision,
+            kind: "schedule",
+            scheduleKind: item.trigger.scheduleKind,
+            scopeSessionId: item.trigger.automation.scopeSessionId,
+        }] as const),
+    );
+    const results = await admitAutomationRunsTx({
+        tx: params.tx,
+        accountId,
+        admissions,
+        ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
+        preloadedTriggers,
+        ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
     });
-    if (result.kind === "ineligible") return null;
-    if (isTerminalAutomationRunState(result.run.state)) {
-        await advanceAutomationScheduleCursorAfterTerminalRunTx({
-            tx: params.tx,
-            run: result.run,
-            now: params.now,
-        });
+
+    const admitted: Array<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>> = [];
+    const onceTriggersToTombstone: Array<(typeof eligible)[number]["trigger"] & Readonly<{ nextRunAt: Date }>> = [];
+    const recurringTriggersToAdvance: Array<(typeof eligible)[number]["trigger"] & Readonly<{
+        scheduleKind: Exclude<AutomationScheduleKind, "once">;
+        nextRunAt: Date;
+    }>> = [];
+    let shouldEmitScheduleWake = false;
+    for (let index = 0; index < eligible.length; index += 1) {
+        const result = results[index];
+        if (!result || result.kind === "ineligible") continue;
+        const item = eligible[index]!;
+        if (item.trigger.scheduleKind === "once" || !item.oneOpen || isTerminalAutomationRunState(result.run.state)) {
+            if (
+                result.run.triggerId !== null
+                && result.run.causeTriggerKind === "schedule"
+                && result.run.causeTriggerRevision !== null
+                && result.run.causeScheduledFor !== null
+            ) {
+                shouldEmitScheduleWake = true;
+                const trigger = item.trigger;
+                if (
+                    result.run.triggerId === trigger.id
+                    && result.run.causeTriggerRevision === trigger.revision
+                    && trigger.nextRunAt !== null
+                    && result.run.causeScheduledFor.getTime() === trigger.nextRunAt.getTime()
+                    && isCanonicalScheduleKind(trigger.scheduleKind)
+                ) {
+                    if (trigger.scheduleKind === "once") {
+                        onceTriggersToTombstone.push({ ...trigger, nextRunAt: trigger.nextRunAt });
+                    } else {
+                        recurringTriggersToAdvance.push({
+                            ...trigger,
+                            scheduleKind: trigger.scheduleKind,
+                            nextRunAt: trigger.nextRunAt,
+                        });
+                    }
+                }
+            }
+        }
+        admitted.push({ kind: result.kind, run: result.run });
     }
-    return { kind: result.kind, run: result.run };
+    if (shouldEmitScheduleWake) afterTx(params.tx, emitAutomationScheduleWake);
+    const advancedAutomationIds: string[] = [];
+    if (onceTriggersToTombstone.length > 0) {
+        for (const chunk of portableQueryChunks({ values: onceTriggersToTombstone, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const updated = await params.tx.automationTrigger.updateMany({
+                where: {
+                    OR: chunk.map((trigger) => ({
+                        id: trigger.id,
+                        automationId: trigger.automationId,
+                        revision: trigger.revision,
+                        nextRunAt: trigger.nextRunAt,
+                    })),
+                },
+                data: { nextRunAt: null, remainingOccurrences: 0 },
+            });
+            if (updated.count > 0) {
+                for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+            }
+        }
+    }
+    for (const trigger of recurringTriggersToAdvance) {
+        const nextRunAt = resolveScheduledRunDueAt({
+            now: params.now,
+            scheduleKind: trigger.scheduleKind,
+            everyMs: trigger.everyMs,
+            scheduleExpr: trigger.scheduleExpr,
+            timezone: trigger.timezone,
+            nextRunAt: trigger.nextRunAt,
+        });
+        const updated = await params.tx.automationTrigger.updateMany({
+            where: {
+                id: trigger.id,
+                automationId: trigger.automationId,
+                revision: trigger.revision,
+                nextRunAt: trigger.nextRunAt,
+            },
+            data: { nextRunAt },
+        });
+        if (updated.count > 0) advancedAutomationIds.push(trigger.automationId);
+    }
+    if (advancedAutomationIds.length > 0) {
+        await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, advancedAutomationIds);
+    }
+    return admitted;
 }
 
 /** Advances only the exact schedule occurrence that just became terminal. */
@@ -153,9 +390,18 @@ export async function advanceAutomationScheduleCursorAfterTerminalRunTx(params: 
     run: AutomationRunItem;
     now: Date;
 }>): Promise<void> {
+    if (!isTerminalAutomationRunState(params.run.state)) return;
+    await advanceAutomationScheduleCursorTx(params);
+}
+
+/** Scoped admission and unscoped terminal settlement share the exact cursor CAS. */
+async function advanceAutomationScheduleCursorTx(params: Readonly<{
+    tx: Tx;
+    run: AutomationRunItem;
+    now: Date;
+}>): Promise<void> {
     if (
-        !isTerminalAutomationRunState(params.run.state)
-        || params.run.triggerId === null
+        params.run.triggerId === null
         || params.run.causeTriggerKind !== "schedule"
         || params.run.causeTriggerRevision === null
         || params.run.causeScheduledFor === null
@@ -179,7 +425,7 @@ export async function advanceAutomationScheduleCursorAfterTerminalRunTx(params: 
     // Property narrowing does not survive an object spread, so the live
     // schedule kind is passed explicitly instead of `...trigger`. A disabled
     // or deleted trigger still tombstones its cursor to null below.
-    const nextRunAt = trigger.enabled && trigger.deletedAt === null
+    const nextRunAt = trigger.scheduleKind !== "once" && trigger.enabled && trigger.deletedAt === null
         ? resolveScheduledRunDueAt({
             now: params.now,
             scheduleKind: trigger.scheduleKind,
@@ -189,13 +435,14 @@ export async function advanceAutomationScheduleCursorAfterTerminalRunTx(params: 
             nextRunAt: trigger.nextRunAt,
         })
         : null;
-    await params.tx.automationTrigger.updateMany({
+    const updated = await params.tx.automationTrigger.updateMany({
         where: {
             id: trigger.id,
             automationId: trigger.automationId,
             revision: trigger.revision,
             nextRunAt: trigger.nextRunAt,
         },
-        data: { nextRunAt },
+        data: { nextRunAt, ...(trigger.scheduleKind === "once" ? { remainingOccurrences: 0 } : {}) },
     });
+    if (updated.count > 0) await markSharedWorkflowTriggerSummaryChangedInTx(params.tx, trigger.automationId);
 }

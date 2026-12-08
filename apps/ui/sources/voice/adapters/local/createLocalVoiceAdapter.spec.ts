@@ -34,6 +34,52 @@ function admittedProviderText() {
 describe('createLocalVoiceAdapter', () => {
   registerLocalVoiceEngineHarnessHooks();
 
+  it('uses the Session Agent admitted by Start when the first Send is delayed', async () => {
+    await selectAgentMode();
+    const { createLocalVoiceAdapter } = await import('./createLocalVoiceAdapter');
+    const adapter = createLocalVoiceAdapter('local_conversation', { contextUpdates: true, textTurns: true });
+    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    const storage = await getStorage();
+    const carrier = storage.getState().sessions['voice-home-session'];
+    storage.__setState({ sessions: { ...storage.getState().sessions, 'voice-home-session': {
+      ...carrier, metadataLayoutVersion: 1,
+      ownerMetadataView: { ...carrier.metadata, flavor: 'claude' },
+    } } });
+    await adapter.prepareTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text: 'Inspect this' })({ localId: 'admitted-agent-turn', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
+    const request = localVoiceAgentRpc.requests.find(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+      || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1);
+    expect(request?.input).toMatchObject({ start: { backendTarget: { kind: 'backend', backendId: 'codex' } } });
+  });
+
+  it('refuses an unreadable retained Session Agent before opening the microphone', async () => {
+    await selectAgentMode();
+    const { createLocalVoiceAdapter } = await import('./createLocalVoiceAdapter');
+    const { speechRecStart, localVoiceHomeId } = await import('@/voice/local/localVoiceEngine.testHarness');
+    const adapter = createLocalVoiceAdapter('local_conversation', { contextUpdates: true, textTurns: true });
+    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    await adapter.stop({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    const storage = await getStorage();
+    const carrier = storage.getState().sessions['voice-home-session'];
+    const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+    storage.__setState({ sessions: { ...storage.getState().sessions, 'voice-home-session': {
+      ...carrier, metadataLayoutVersion: 1, ownerMetadataView: { ...readSessionOwnerMetadataView(carrier), voiceConversationBindingV1: {
+        v: 1, adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        transcriptMode: 'native_session', targetSessionId: 'missing-coding-root',
+        targetServerId: localVoiceHomeId, updatedAt: Date.now(),
+      } },
+    } } });
+    speechRecStart.mockClear();
+    localVoiceAgentRpc.requests.length = 0;
+    await expect(adapter.start({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      requestedTargetSessionAddress: null,
+    })).rejects.toMatchObject({ code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
+    expect(adapter.getSnapshot()).toMatchObject({ errorCode: 'provider_setup_required',
+      errorMessage: 'VOICE_AGENT_SELECTION_UNAVAILABLE', errorRecoveryAction: 'open_settings' });
+    expect(speechRecStart).not.toHaveBeenCalled();
+    expect(localVoiceAgentRpc.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+      || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)).toHaveLength(0);
+  });
+
   it('exposes the requested adapter id on the disconnected snapshot', async () => {
     const { createLocalVoiceAdapter } = await import('./createLocalVoiceAdapter');
     const adapter = createLocalVoiceAdapter('local_direct', { contextUpdates: false, textTurns: false });
@@ -49,9 +95,7 @@ describe('createLocalVoiceAdapter', () => {
     enabled.sendContextUpdate({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, update: 'ENABLED_CONTEXT_SENTINEL' });
     const disabled = createLocalVoiceAdapter('local_direct', { contextUpdates: false, textTurns: false });
     disabled.sendContextUpdate({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, update: 'DISABLED_CONTEXT_SENTINEL' });
-    await enabled.sendTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'voice-home-session', text: 'Inspect this', localId: 'enabled-context-turn',
-      deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
+    await enabled.prepareTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text: 'Inspect this' })({ localId: 'enabled-context-turn', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
     expect(admittedProviderText()).toContain('ENABLED_CONTEXT_SENTINEL');
     expect(admittedProviderText()).not.toContain('DISABLED_CONTEXT_SENTINEL');
   });
@@ -62,14 +106,12 @@ describe('createLocalVoiceAdapter', () => {
     const withText = createLocalVoiceAdapter('local_conversation', { contextUpdates: true, textTurns: true });
     await withText.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
     let accepted = false;
-    await withText.sendTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'voice-home-session', text: 'hi', localId: 'voice-local-1',
-      deliveryCommand: 'interrupt_and_send', onAccepted: async () => { accepted = true; } });
+    await withText.prepareTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text: 'hi' })({ localId: 'voice-local-1', deliveryCommand: 'interrupt_and_send', onAccepted: async () => { accepted = true; } });
     expect(accepted).toBe(true);
     expect(admittedProviderText()).toContain('hi');
     expect(localVoiceAgentRpc.readRetainedRun()?.status).toBe('running');
     const withoutText = createLocalVoiceAdapter('local_direct', { contextUpdates: false, textTurns: false });
-    expect('sendTextTurn' in withoutText).toBe(false);
+    expect('prepareTextTurn' in withoutText).toBe(false);
   });
 
   it('retains actual acceptance before a later response transport failure', async () => {
@@ -89,9 +131,7 @@ describe('createLocalVoiceAdapter', () => {
       if (!fallback) throw new Error('Missing daemon transport responder');
       return fallback(request);
     });
-    await expect(adapter.sendTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      conversationSessionId: 'voice-home-session', text: 'keep this prompt', localId: 'voice-local-accepted',
-      deliveryCommand: 'interrupt_and_send', onAccepted: async () => { accepted = true; } })).rejects.toThrow(responseFailure);
+    await expect(adapter.prepareTextTurn?.({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'voice-home-session', text: 'keep this prompt' })({ localId: 'voice-local-accepted', deliveryCommand: 'interrupt_and_send', onAccepted: async () => { accepted = true; } })).rejects.toThrow(responseFailure);
     expect(accepted).toBe(true);
     expect(acceptedBeforeFailure).toBe(true);
     expect(adapter.getSnapshot()).toMatchObject({ errorMessage: 'send_failed', mode: 'idle' });

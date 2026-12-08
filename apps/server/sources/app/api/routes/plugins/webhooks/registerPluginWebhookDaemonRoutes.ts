@@ -1,8 +1,10 @@
 import { z } from "zod/mini";
 
-import { PluginWebhookClaimRequestV1Schema, PluginWebhookClaimResultV1Schema, PluginWebhookCompleteRequestV1Schema, PluginWebhookFailRequestV1Schema, PluginWebhookRenewRequestV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema, type PluginWebhookClaimRequestV1, type PluginWebhookClaimResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, PluginWebhookAutomationReplyReceiptRequestV1Schema, PluginWebhookClaimRequestV1Schema, PluginWebhookClaimResultV1Schema, PluginWebhookCompleteRequestV1Schema, PluginWebhookFailRequestV1Schema, PluginWebhookRenewRequestV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema, type PluginWebhookClaimRequestV1, type PluginWebhookClaimResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema, PluginWebhookEndpointConvergeTargetInputV1Schema, PluginWebhookEndpointConvergeTargetResultV1Schema, PluginWebhookPluginSurfaceActionHttpPathsV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadInputV1Schema, PluginWebhookHeartbeatReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PLUGIN_WEBHOOK_HEARTBEAT_MANAGE_PATH_V1, PluginWebhookHeartbeatManageInputV1Schema, PluginWebhookHeartbeatManageResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { authenticateCurrentPluginMaterializationCallerV1 } from "@/app/plugins/availability/callerMaterialization";
@@ -11,12 +13,14 @@ import {
     type VerifiedPluginInstallationPublisher,
 } from "@/app/plugins/installations/publisherProof";
 import { createPluginWebhookEndpointActionsV1 } from "@/app/plugins/webhooks/endpointActions";
+import { PluginWebhookEndpointStoreError } from "@/app/plugins/webhooks/endpointStore";
 import {
-    claimPluginWebhookDeliveryWithBoundedWaitV1,
+    claimPluginWebhookDeliveryV1,
     completePluginWebhookDeliveryV1,
     failPluginWebhookDeliveryV1,
     renewPluginWebhookDeliveryV1,
 } from "@/app/plugins/webhooks/claimStore";
+import { recordPluginWebhookAutomationReply } from "@/app/plugins/webhooks/automationCustody";
 import type { Fastify } from "../../../types";
 
 const DeliveryParamsSchema = z.strictObject({
@@ -53,12 +57,15 @@ type AuthenticatePluginCallerV1 = (params: Readonly<{
 const webhookEndpointActions = createPluginWebhookEndpointActionsV1();
 
 type RouteDependencies = Readonly<{
-    claim: typeof claimPluginWebhookDeliveryWithBoundedWaitV1;
+    claim: typeof claimPluginWebhookDeliveryV1;
     renew: typeof renewPluginWebhookDeliveryV1;
     complete: typeof completePluginWebhookDeliveryV1;
     fail: typeof failPluginWebhookDeliveryV1;
     checkCorrespondence: typeof webhookEndpointActions.checkCorrespondence;
     convergeTarget: typeof webhookEndpointActions.convergeTarget;
+    ensureHeartbeat?: typeof webhookEndpointActions.ensureHeartbeat;
+    readHeartbeat?: typeof webhookEndpointActions.readHeartbeat;
+    manageHeartbeat?: typeof webhookEndpointActions.manageHeartbeat;
     authenticateCaller: AuthenticatePluginCallerV1;
     verifyPublisher: typeof verifyPluginInstallationPublisherHeader;
 }>;
@@ -75,18 +82,18 @@ const authenticateCurrentPluginCallerV1: AuthenticatePluginCallerV1 = (params) =
 );
 
 const DEFAULT_DEPENDENCIES: RouteDependencies = {
-    claim: claimPluginWebhookDeliveryWithBoundedWaitV1,
+    claim: claimPluginWebhookDeliveryV1,
     renew: renewPluginWebhookDeliveryV1,
     complete: completePluginWebhookDeliveryV1,
     fail: failPluginWebhookDeliveryV1,
     checkCorrespondence: webhookEndpointActions.checkCorrespondence,
     convergeTarget: webhookEndpointActions.convergeTarget,
+    ensureHeartbeat: webhookEndpointActions.ensureHeartbeat,
+    readHeartbeat: webhookEndpointActions.readHeartbeat,
+    manageHeartbeat: webhookEndpointActions.manageHeartbeat,
     authenticateCaller: authenticateCurrentPluginCallerV1,
     verifyPublisher: verifyPluginInstallationPublisherHeader,
 };
-
-/** Per-request cancellation for the parked claim long poll. */
-const claimAbortControllers = new WeakMap<object, AbortController>();
 
 function noStore(reply: { header(name: string, value: string): unknown }): void {
     reply.header("Cache-Control", "no-store");
@@ -95,35 +102,36 @@ function noStore(reply: { header(name: string, value: string): unknown }): void 
 type DaemonWebhookTargetV1 = Extract<PluginWebhookClaimResultV1, { kind: "delivery" }>["target"];
 type DaemonWebhookMachineInstallationV1 = PluginWebhookClaimRequestV1["machine"];
 
-async function authenticateMachineInstallationV1<TPublisher extends VerifiedPluginInstallationPublisher>(params: Readonly<{
+type AuthenticateWebhookPublisherInput = Readonly<{
     accountId: string;
-    request: Readonly<{
-        method?: string;
-        url: string;
-        headers?: Record<string, string | string[] | undefined>;
-        body?: unknown;
-    }>;
-    machineId: DaemonWebhookMachineInstallationV1["machineId"] | DaemonWebhookTargetV1["materialization"]["machineId"];
-    machineInstallationId: DaemonWebhookMachineInstallationV1["machineInstallationId"] | DaemonWebhookTargetV1["machineInstallationId"];
-    verifyPublisher: (params: Parameters<typeof verifyPluginInstallationPublisherHeader>[0]) => Promise<TPublisher | null>;
-}>): Promise<TPublisher | null> {
+    request: Parameters<RouteDependencies["verifyPublisher"]>[0]["request"];
+    verifyPublisher: RouteDependencies["verifyPublisher"];
+}>;
+
+async function authenticateWebhookPublisherV1(params: AuthenticateWebhookPublisherInput & Readonly<{
+    path: string;
+}>): Promise<VerifiedPluginInstallationPublisher | null> {
     try {
-        const publisher = await params.verifyPublisher({
+        return await params.verifyPublisher({
             accountId: params.accountId,
             request: params.request,
-            path: params.request.url,
+            path: params.path,
             required: true,
         });
-        if (
-            publisher?.machineId === params.machineId
-            && publisher.installationId === params.machineInstallationId
-        ) {
-            return publisher;
-        }
     } catch {
         // Authentication failures are deliberately indistinguishable at this boundary.
+        return null;
     }
-    return null;
+}
+
+async function authenticateMachineInstallationV1(params: AuthenticateWebhookPublisherInput & Readonly<{
+    request: Readonly<{ url: string }>;
+    machineId: DaemonWebhookMachineInstallationV1["machineId"] | DaemonWebhookTargetV1["materialization"]["machineId"];
+    machineInstallationId: DaemonWebhookMachineInstallationV1["machineInstallationId"] | DaemonWebhookTargetV1["machineInstallationId"];
+}>): Promise<VerifiedPluginInstallationPublisher | null> {
+    const publisher = await authenticateWebhookPublisherV1({ ...params, path: params.request.url });
+    return publisher?.machineId === params.machineId && publisher.installationId === params.machineInstallationId
+        ? publisher : null;
 }
 
 export function registerPluginWebhookDaemonRoutes(
@@ -147,17 +155,7 @@ export function registerPluginWebhookDaemonRoutes(
         request: Parameters<RouteDependencies["verifyPublisher"]>[0]["request"];
         caller: Readonly<{ pluginId: string; machineId: string; materializationId: string }>;
     }>): Promise<AuthenticatedPluginCallerV1 | "unauthenticated" | "unavailable"> => {
-        let publisher: Awaited<ReturnType<RouteDependencies["verifyPublisher"]>>;
-        try {
-            publisher = await dependencies.verifyPublisher({
-                accountId: params.accountId,
-                request: params.request,
-                path: params.path,
-                required: true,
-            });
-        } catch {
-            return "unauthenticated";
-        }
+        const publisher = await authenticateWebhookPublisherV1({ ...params, verifyPublisher: dependencies.verifyPublisher });
         if (!publisher || params.caller.machineId !== publisher.machineId) return "unauthenticated";
         const caller = await dependencies.authenticateCaller({
             accountId: params.accountId,
@@ -166,6 +164,69 @@ export function registerPluginWebhookDaemonRoutes(
         });
         return caller ?? "unavailable";
     };
+
+    app.post(PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, {
+        preHandler: authenticatedWebhookPreHandler,
+        schema: {
+            querystring: EmptyQuerySchema,
+            body: z.strictObject({ caller: PluginMachineMaterializationRefV1Schema, input: PluginWebhookEndpointEnsureInputV1Schema }),
+            response: { 200: z.union([PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadResultV1Schema]), 401: z.null() },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const caller = await admitPluginSurfaceEndpointCaller({ path: PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1,
+            accountId: request.userId, request, caller: request.body.caller });
+        if (caller === "unauthenticated") return reply.code(401).send(null);
+        if (caller === "unavailable") return reply.send({ kind: "unavailable", code: "endpoint_unavailable" });
+        // Endpoint creation is a host effect for this exact observation host.
+        const target = request.body.input.targetMaterialization;
+        if (target.machineId !== request.body.caller.machineId || target.materializationId !== request.body.caller.materializationId
+            || target.pluginId !== caller.pluginId) return reply.send({ kind: "unavailable", code: "endpoint_unavailable" });
+        try {
+            return reply.send(await (dependencies.ensureHeartbeat ?? webhookEndpointActions.ensureHeartbeat)({
+                accountId: request.userId, callerPluginId: caller.pluginId, input: request.body.input,
+            }));
+        } catch (error) {
+            if (!(error instanceof PluginWebhookEndpointStoreError)) throw error;
+            return reply.send({ kind: "unavailable", code: "endpoint_unavailable" });
+        }
+    });
+
+    app.post(PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, {
+        preHandler: authenticatedWebhookPreHandler,
+        schema: {
+            querystring: EmptyQuerySchema,
+            body: z.strictObject({ caller: PluginMachineMaterializationRefV1Schema, input: PluginWebhookHeartbeatReadInputV1Schema }),
+            response: { 200: PluginWebhookHeartbeatReadResultV1Schema, 401: z.null() },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const caller = await admitPluginSurfaceEndpointCaller({ path: PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1,
+            accountId: request.userId, request, caller: request.body.caller });
+        if (caller === "unauthenticated") return reply.code(401).send(null);
+        if (caller === "unavailable") return reply.send({ kind: "unavailable", code: "endpoint_unavailable" });
+        return reply.send(await (dependencies.readHeartbeat ?? webhookEndpointActions.readHeartbeat)({
+            accountId: request.userId, caller: request.body.caller, input: request.body.input,
+        }));
+    });
+
+    app.post(PLUGIN_WEBHOOK_HEARTBEAT_MANAGE_PATH_V1, {
+        preHandler: authenticatedWebhookPreHandler,
+        schema: {
+            querystring: EmptyQuerySchema,
+            body: z.strictObject({ caller: PluginMachineMaterializationRefV1Schema, input: PluginWebhookHeartbeatManageInputV1Schema }),
+            response: { 200: PluginWebhookHeartbeatManageResultV1Schema, 401: z.null() },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const caller = await admitPluginSurfaceEndpointCaller({ path: PLUGIN_WEBHOOK_HEARTBEAT_MANAGE_PATH_V1,
+            accountId: request.userId, request, caller: request.body.caller });
+        if (caller === 'unauthenticated') return reply.code(401).send(null);
+        if (caller === 'unavailable') return reply.send({ kind: 'unavailable', code: 'endpoint_unavailable' });
+        return reply.send(await (dependencies.manageHeartbeat ?? webhookEndpointActions.manageHeartbeat)({
+            accountId: request.userId, caller: request.body.caller, input: request.body.input,
+        }));
+    });
 
     app.post(CHECK_CORRESPONDENCE_PATH, {
         preHandler: authenticatedWebhookPreHandler,
@@ -227,28 +288,6 @@ export function registerPluginWebhookDaemonRoutes(
 
     app.post("/v1/daemon/plugins/webhooks/claim", {
         preHandler: authenticatedWebhookPreHandler,
-        onRequest: async (request, reply) => {
-            const controller = new AbortController();
-            claimAbortControllers.set(request, controller);
-            const cleanup = () => {
-                reply.raw.removeListener("close", onClose);
-                reply.raw.removeListener("finish", cleanup);
-                claimAbortControllers.delete(request);
-            };
-            const onClose = () => {
-                // A fully uploaded long poll disconnects on the response side;
-                // Fastify's request-abort hook only covers an interrupted body.
-                if (!reply.raw.writableFinished) {
-                    controller.abort(new Error("plugin_webhook_claim_client_aborted"));
-                }
-                cleanup();
-            };
-            reply.raw.once("close", onClose);
-            reply.raw.once("finish", cleanup);
-        },
-        onRequestAbort: async (request) => {
-            claimAbortControllers.get(request)?.abort(new Error("plugin_webhook_claim_client_aborted"));
-        },
         schema: {
             body: PluginWebhookClaimRequestV1Schema,
             response: { 200: PluginWebhookClaimResultV1Schema, 401: z.null() },
@@ -266,14 +305,36 @@ export function registerPluginWebhookDaemonRoutes(
             verifyPublisher: dependencies.verifyPublisher,
         });
         if (!publisher) return reply.code(401).send(null);
-        const signal = claimAbortControllers.get(request)?.signal;
-        // The parked window is the claim owner's fixed implementation
-        // constant; the route carries no policy input except the disconnect
-        // abort signal.
+        // Answers at once: nothing is parked. An empty claim names the
+        // installation's own next deadline; new work arrives as the Machine wake.
         return await reply.send(await dependencies.claim(
             { accountId: request.userId, machine: request.body.machine },
-            signal ? { signal } : {},
         ));
+    });
+
+    app.post(PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, {
+        preHandler: authenticatedWebhookPreHandler,
+        schema: {
+            body: PluginWebhookAutomationReplyReceiptRequestV1Schema,
+            response: { 200: z.null(), 401: z.null() },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const publisher = await authenticateWebhookPublisherV1({
+            accountId: request.userId,
+            request,
+            path: PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1,
+            verifyPublisher: dependencies.verifyPublisher,
+        });
+        if (!publisher) return reply.code(401).send(null);
+        await recordPluginWebhookAutomationReply({
+            accountId: request.userId,
+            machineId: publisher.machineId,
+            machineInstallationId: publisher.installationId,
+            runId: request.body.runId,
+            handoffId: request.body.handoffId,
+        });
+        return reply.send(null);
     });
 
     app.post("/v1/daemon/plugins/webhooks/:deliveryId/renew", {

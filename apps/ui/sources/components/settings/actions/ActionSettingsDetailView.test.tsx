@@ -14,8 +14,8 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 import {
-    createMachineAdministrationTargetSelectionFixture,
     createMachineAdministrationTargetSelectionMock,
     installMachineAdministrationTargetSelectionBoundary,
 } from '@/dev/testkit/mocks/machineAdministrationTargetSelection';
@@ -26,16 +26,17 @@ const capture = vi.hoisted(() => ({
     itemListsWithSearchHeader: 0,
     itemGroupsWithSearchHeader: 0,
     renderOrder: [] as string[],
-    rawPolicy: { v: 1, allowEnvironmentVariables: false, allowCrossMachine: false } as unknown,
+    rawPolicy: { v: 1, allowEnvironmentVariables: false, machineReach: { kind: 'own_machine' } } as unknown,
     rawAllowLists: { v: 1, allowedRoleIds: null, allowedAgentTargetKeys: null } as unknown,
     stackOptions: null as Record<string, unknown> | null,
     windowWidth: 800,
     routeActionId: 'review.start',
+    routerPush: null as null | { mock: { calls: unknown[][] } },
     reset() {
         this.itemListsWithSearchHeader = 0;
         this.itemGroupsWithSearchHeader = 0;
         this.renderOrder = [];
-        this.rawPolicy = { v: 1, allowEnvironmentVariables: false, allowCrossMachine: false };
+        this.rawPolicy = { v: 1, allowEnvironmentVariables: false, machineReach: { kind: 'own_machine' } };
         this.rawAllowLists = { v: 1, allowedRoleIds: null, allowedAgentTargetKeys: null };
         this.stackOptions = null;
         this.windowWidth = 800;
@@ -110,6 +111,7 @@ vi.mock('expo-router', async () => {
             params: () => ({ actionId: capture.routeActionId }),
             stackOptionsCapture,
         });
+        capture.routerPush = routerMock.spies.push;
         const StackScreen = routerMock.module.Stack.Screen;
         return {
             ...routerMock.module,
@@ -155,7 +157,7 @@ afterEach(async () => {
 await loadSyncSingletonForTests();
 await import('./ActionSettingsDetailView');
 const { Item } = await import("@/components/ui/lists/Item");
-const { SearchHeader } = await import("@/components/ui/forms/SearchHeader");
+const { CompactSearchField } = await import("@/components/ui/forms/CompactSearchField");
 const { Switch } = await import("@/components/ui/forms/Switch");
 const { DropdownMenu } = await import("@/components/ui/forms/dropdown/DropdownMenu");
 const { SegmentedTabBar } = await import("@/components/ui/navigation/SegmentedTabBar");
@@ -191,8 +193,8 @@ describe('ActionSettingsDetailView', () => {
     it('admits host capture approval changes under Off, Ask and Allowed only for the selected plugin', async () => {
         daemonProjection.byMachineId = {
             'machine-a': { phase: 'ready', inputs: { pluginProjectionById: {
-                'acme.viewer': { pluginId: 'acme.viewer', title: 'My viewer', actions: [] },
-                'acme.other': { pluginId: 'acme.other', title: 'Other viewer', actions: [] },
+                'acme.viewer': { pluginId: 'acme.viewer', title: 'My viewer', actions: [], resources: [] },
+                'acme.other': { pluginId: 'acme.other', title: 'Other viewer', actions: [], resources: [] },
             } } },
         };
         administrationTargetSelection.controller.select('machine-a');
@@ -235,20 +237,43 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived).toEqual(['acme.retained']));
     });
 
+    // QA-B E9: before the profile's own row is read, the page must not show the Account's values as the profile's.
+    it('holds a profile target\'s rows in place until its profile is read, without editable controls', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="review.start"
+            target={{ kind: 'profile', id: 'unread-profile' }} />);
+        expect(screen.findByTestId('settings-actions:action:review.start:profile-read')).not.toBeNull();
+        expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:cli')).toBe(false);
+        expect(renderedProps(SegmentedTabBar).some((bar) => bar.testIDPrefix?.startsWith('settings-actions:action:review.start:target:'))).toBe(false);
+        await screen.unmount();
+    });
+
+    // QA-B E13: a hookable Action hosts the shared Automations section, its Workflows facts inside it.
+    it('hosts the shared Automations section for a hookable Action, keeping its facts in it', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="machines.storage.trash.move" />);
+        const section = screen.findByTestId('subject-triggers');
+        expect(section).not.toBeNull();
+        expect(section!.findAll((node) => node.props?.testID === 'settings-actions:action:machines.storage.trash.move:fact:automations').length)
+            .toBeGreaterThan(0);
+        expect(screen.findByTestId('subject-triggers-add')).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('renders approval-capable targets as mode tabs and ordinary placements as switches', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
 
         const screen = await renderScreen(<ActionSettingsDetailContent actionId="review.start" />);
 
-        expect(administrationSelectionCalls).toContainEqual({
+        expect(administrationSelectionCalls).not.toContainEqual({
             selectionKey: 'actions.settings',
             options: undefined,
         });
         // The page opens on the action itself (entity header with its on/off switch); the surface
         // filter sits between the header and the surfaces, outside any section sheet.
-        expect(renderedProps(SearchHeader)).toHaveLength(1);
+        expect(renderedProps(CompactSearchField)).toHaveLength(1);
         const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
-        expect(screen.findAllByType(ItemGroup).some(group => group.findAllByType(SearchHeader).length > 0)).toBe(false);
+        expect(screen.findAllByType(ItemGroup).some(group => group.findAllByType(CompactSearchField).length > 0)).toBe(false);
         expect(await screen.findByTestId('settings-actions:action:review.start:summary')).toBeTruthy();
         const summarySwitch = renderedProps(Switch).find((switchProps) =>
             switchProps.testID === 'settings-actions:action:review.start:enabled',
@@ -283,25 +308,6 @@ describe('ActionSettingsDetailView', () => {
             item.testID === 'settings-actions:action:review.start:target:command_palette',
         );
         expect(commandPaletteSwitch?.accessibilityLabel).toBe(commandPaletteRow?.title);
-    });
-
-    it('renders a declared non-waivable Action without an Allowed or Default choice', async () => {
-        const actionId = 'workflow.trigger.add';
-        const spec = getActionSpec(actionId);
-        const descriptor = Object.getOwnPropertyDescriptor(spec, 'approvalPolicy')!;
-        Object.defineProperty(spec, 'approvalPolicy', { ...descriptor, value: { ...spec.approvalPolicy, nonWaivable: true } });
-        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
-            ...account.persistedSettings.actionsSettingsV1,
-            approvalWaivedSurfaces: { [actionId]: ['agent'] },
-        } }));
-        try {
-            const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
-            await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
-            const agentMode = renderedProps(SegmentedTabBar).find(bar =>
-                bar.testIDPrefix === `settings-actions:action:${actionId}:target:agent:mode`);
-            expect(agentMode?.activeTabId).toBe('ask_first');
-            expect((agentMode?.tabs as Array<{ id: string }>).map(tab => tab.id)).toEqual(['off', 'ask_first']);
-        } finally { Object.defineProperty(spec, 'approvalPolicy', descriptor); }
     });
 
     it('renders dangerous Agent confirmation as the inherited default with explicit overrides', async () => {
@@ -375,6 +381,91 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findByTestId(`${prefix}:useDefault`)).not.toBeNull();
     });
 
+    it('keeps permission-changing Actions on Ask even when a saved waiver requests Allowed', async () => {
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            approvalWaivedSurfaces: { ...account.persistedSettings.actionsSettingsV1.approvalWaivedSurfaces,
+                'machines.agentIsolation.set': ['agent'], 'widgets.item.rename': ['mcp'] },
+        } }));
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="machines.agentIsolation.set" />);
+        const notice = 'settings-actions:action:machines.agentIsolation.set:target:agent:loosening';
+        // Permission-changing Actions require a person regardless of saved waivers (ISSUE1060 contract 6).
+        expect(screen.findByTestId(notice)).toBeNull();
+        expect(screen.findByTestId('settings-actions:action:machines.agentIsolation.set:target:agent:mode:ask_first')
+            ?.props.accessibilityState.checked).toBe(true);
+        expect(screen.findByTestId('settings-actions:action:machines.agentIsolation.set:target:agent:useDefault')).toBeNull();
+        expect(account.settingsWrites).toEqual([]);
+
+        // An ordinary Action set to Allowed carries no warning.
+        await screen.update(<ActionSettingsDetailContent key="ordinary" actionId="widgets.item.rename" />);
+        expect(screen.findByTestId('settings-actions:action:widgets.item.rename:target:mcp:mode:allowed')
+            ?.props.accessibilityState.checked).toBe(true);
+        expect(screen.findByTestId('settings-actions:action:widgets.item.rename:target:mcp:loosening')).toBeNull();
+    });
+
+    it('edits per-Machine agent preferences through the policy owner for an Action that declares Machine scope', async () => {
+        const actionId = 'session.spawn_new';
+        const prefix = `settings-actions:action:${actionId}:machines`;
+        const scopedRows = () => account.persistedSettings.actionsSettingsV1.scopedApprovalPreferences ?? [];
+        administrationTargetSelection.controller.setMachines([
+            { machineId: 'shop-prod', displayName: 'shop-prod' },
+            { machineId: 'vps-1', displayName: 'vps-1' },
+        ]);
+        const shopProd = { actionId, scope: { kind: 'machine', machineId: 'shop-prod' } as const,
+            approvalRequiredSurfaces: ['agent' as const], approvalWaivedSurfaces: [] };
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            scopedApprovalPreferences: [shopProd, { actionId, scope: { kind: 'machine', machineId: 'retired-box' },
+                approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] }],
+        } }));
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+
+        expect(screen.findByTestId(`${prefix}:machine:shop-prod:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
+        // A Machine no longer on the Account keeps only an explicit removal.
+        expect(screen.findByTestId(`${prefix}:machine:retired-box:mode:allowed`)).toBeNull();
+        await screen.pressByTestIdAsync(`${prefix}:machine:retired-box:remove`);
+        await vi.waitFor(() => expect(scopedRows()).toEqual([shopProd]));
+
+        // Add machine shows a Default row that follows the setting above and writes nothing yet.
+        const addMenu = renderedProps(DropdownMenu).find(menu => menu.testID === `${prefix}:add`);
+        expect((addMenu?.items as Array<{ id: string }>).map(item => item.id)).toEqual(['vps-1']);
+        await React.act(async () => { (addMenu?.onSelect as (id: string) => void)('vps-1'); });
+        expect(screen.findByTestId(`${prefix}:machine:vps-1:mode:default`)?.props.accessibilityState.checked).toBe(true);
+        expect(scopedRows()).toEqual([shopProd]);
+
+        await screen.pressByTestIdAsync(`${prefix}:machine:vps-1:mode:allowed`);
+        await vi.waitFor(() => expect(scopedRows()).toEqual([shopProd, { actionId, scope: { kind: 'machine', machineId: 'vps-1' },
+            approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] }]));
+        // A fresh mount reads the saved choice through the canonical policy owner.
+        await screen.update(<ActionSettingsDetailContent key="readback" actionId={actionId} />);
+        expect(screen.findByTestId(`${prefix}:machine:vps-1:mode:allowed`)?.props.accessibilityState.checked).toBe(true);
+        await screen.pressByTestIdAsync(`${prefix}:machine:vps-1:mode:default`);
+        await vi.waitFor(() => expect(scopedRows()).toEqual([shopProd]));
+        // The stored row is gone, so after a fresh mount only the Machine with its own setting remains.
+        await screen.update(<ActionSettingsDetailContent key="after-revert" actionId={actionId} />);
+        expect(screen.findByTestId(`${prefix}:machine:vps-1:mode:default`)).toBeNull();
+
+        await screen.pressByTestIdAsync(`${prefix}:machine:shop-prod:mode:default`);
+        await vi.waitFor(() => expect(scopedRows()).toEqual([]));
+        expect(account.persistedSettings.actionsSettingsV1.approvalWaivedSurfaces).toEqual({
+            'actions.policy.set': ['ui'], 'settings.set': ['ui'] });
+
+        // An Action without a declared Machine scope has no per-Machine section.
+        await screen.update(<ActionSettingsDetailContent key="unscoped" actionId="widgets.item.rename" />);
+        expect(screen.findByTestId('settings-actions:action:widgets.item.rename:machines:add')).toBeNull();
+    });
+
+    it.each(['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.message.send'])(
+        'offers Machine approval preferences for projected Machine scope on %s', async (actionId) => {
+            const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+            const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+
+            expect(screen.findByTestId(`settings-actions:action:${actionId}:machines:others`)).not.toBeNull();
+        },
+    );
+
     it('renders tool exposure controls for eligible tool-backed integration surfaces', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
 
@@ -444,7 +535,7 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions['review.start']?.toolExposureModes?.agent).toBeUndefined());
     });
 
-    it('renders and persists session-agent spawn policy toggles for Create session', async () => {
+    it('renders and persists the shared agent-start policy toggles on Create session', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
 
         await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
@@ -459,7 +550,7 @@ describe('ActionSettingsDetailView', () => {
         expect(typeof onDirectoryToggleChange).toBe('function');
         await React.act(async () => { (onDirectoryToggleChange as (next: boolean) => void)(false); });
         await vi.waitFor(() => expect(account.persistedSettings.sessionAgentSpawnPolicyV1).toMatchObject({
-            allowCustomDirectory: false, allowCrossMachine: false, allowEnvironmentVariables: false,
+            allowCustomDirectory: false, machineReach: { kind: 'own_machine' }, allowEnvironmentVariables: false,
         }));
         const written = account.persistedSettings.sessionAgentSpawnPolicyV1;
         expect(written).not.toHaveProperty('allowedRoleIds');
@@ -478,8 +569,56 @@ describe('ActionSettingsDetailView', () => {
         expect(environmentToggle?.value).toBe(false);
         await React.act(async () => { (environmentToggle?.onValueChange as (next: boolean) => void)(true); });
         await vi.waitFor(() => expect(account.persistedSettings.sessionAgentSpawnPolicyV1).toMatchObject({
-            allowEnvironmentVariables: true, allowCrossMachine: false,
+            allowEnvironmentVariables: true, machineReach: { kind: 'own_machine' },
         }));
+    });
+
+    it('chooses where agents can start work and edits its chosen machines through the setting Action', async () => {
+        administrationTargetSelection.controller.setMachines([
+            { machineId: 'shop-prod', displayName: 'shop-prod' },
+            { machineId: 'vps-1', displayName: 'vps-1' },
+        ]);
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
+        const prefix = 'settings-actions:session-spawn-policy:machineReach';
+        const reach = () => account.persistedSettings.sessionAgentSpawnPolicyV1.machineReach;
+        const addMenu = () => renderedProps(DropdownMenu).find(menu => menu.testID === `${prefix}:machines:add`);
+
+        // The stored rule reads back as the chosen segment; only a list shows Machines.
+        expect(screen.findByTestId(`${prefix}:choice:own_machine`)?.props.accessibilityState.checked).toBe(true);
+        expect(addMenu()).toBeUndefined();
+
+        // Chosen machines starts empty: agents can start nowhere until the person adds one.
+        await screen.pressByTestIdAsync(`${prefix}:choice:machines`);
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'machines', machineIds: [] }));
+        await vi.waitFor(() => expect((addMenu()?.items as Array<{ id: string }>).map(item => item.id)).toEqual(['shop-prod', 'vps-1']));
+        await React.act(async () => { (addMenu()?.onSelect as (id: string) => void)('vps-1'); });
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'machines', machineIds: ['vps-1'] }));
+        expect((addMenu()?.items as Array<{ id: string }>).map(item => item.id)).toEqual(['shop-prod']);
+
+        await screen.pressByTestIdAsync(`${prefix}:machines:machine:vps-1:remove`);
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'machines', machineIds: [] }));
+        await screen.pressByTestIdAsync(`${prefix}:choice:any`);
+        await vi.waitFor(() => expect(reach()).toEqual({ kind: 'any' }));
+        await vi.waitFor(() => expect(addMenu()).toBeUndefined());
+        // One field changes; every neighbouring restriction stays as it was.
+        expect(account.persistedSettings.sessionAgentSpawnPolicyV1.allowEnvironmentVariables).toBe(false);
+    });
+
+    it('leads every other agent-start Action to the one agent-start policy instead of repeating it', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        for (const actionId of ['execution.run.start', 'subagents.delegate.start', 'review.start'] as const) {
+            const screen = await renderScreen(<ActionSettingsDetailContent key={actionId} actionId={actionId} />);
+            expect(renderedProps(Switch).some(props => props.testID === 'settings-actions:session-spawn-policy:allowCustomDirectory')).toBe(false);
+            expect(screen.findByTestId('settings-actions:agent-start-rules')).not.toBeNull();
+        }
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="subagents.delegate.start" />);
+        await screen.pressByTestIdAsync('settings-actions:agent-start-rules');
+        expect(capture.routerPush?.mock.calls.map(call => call[0])).toContain('/settings/actions/session.spawn_new');
+
+        // An Action that starts no agent work carries neither.
+        await screen.update(<ActionSettingsDetailContent key="unrelated" actionId="widgets.item.rename" />);
+        expect(screen.findByTestId('settings-actions:agent-start-rules')).toBeNull();
     });
 
     it('writes engine allow-lists only to their separate Account setting', async () => {
@@ -521,6 +660,17 @@ describe('ActionSettingsDetailView', () => {
         )).toBe(true);
     });
 
+    it('sets the Action\'s keyboard shortcut on its own page, showing the keys it has', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState(state => ({ settings: { ...state.settings,
+            keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'mod+alt+r' }] } } }));
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="review.start" />);
+        const row = renderedProps(Item).find(item => item.testID === 'settings-actions:action:review.start:shortcut');
+        expect(row?.onPress).toEqual(expect.any(Function));
+        expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut:keys').length).toBeGreaterThan(0);
+    });
+
     it('uses the action name as the route header title', async () => {
         const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
 
@@ -538,13 +688,14 @@ describe('ActionSettingsDetailView', () => {
                     pluginProjectionById: {
                         'happier.inspector': {
                             pluginId: 'happier.inspector',
+                            resources: [],
                             actions: [{
                                 id: 'self-check',
                                 title: 'Run Inspector self-check',
                                 description: 'Checks the Inspector plugin.',
                                 icon: null,
                                 surfaces: ['ui'],
-                                placementBindings: ['toolbar'],
+                                placementBindings: ['toolbar', 'detailsPanel'],
                             }],
                         },
                     },
@@ -565,9 +716,15 @@ describe('ActionSettingsDetailView', () => {
         expect(renderedProps(Item).some((item) => (
             item.testID === 'settings-actions:action:happier.inspector/actions/self-check:target:plugin'
         ))).toBe(true);
-        expect(renderedProps(Item).some((item) => (
+        const whereItAppears = renderedProps(Item).filter((item) => (
             item.testID === 'settings-actions:action:happier.inspector/actions/self-check:target:contextual_ui'
-        ))).toBe(true);
+        ));
+        // "Where it appears" names the contribution's declared bindings by their own names, never their ids.
+        const { t } = await import('@/text');
+        expect(whereItAppears.map((item) => item.subtitle)).toContain([
+            t('settingsActions.targets.contextual_ui.bindings.toolbar'),
+            t('settingsActions.targets.contextual_ui.bindings.detailsPanel'),
+        ].join(' · '));
         for (const targetId of ['api', 'plugin'] as const) {
             const target = renderedProps(Item).find((item) => (
                 item.testID === `settings-actions:action:happier.inspector/actions/self-check:target:${targetId}`
@@ -590,7 +747,7 @@ describe('ActionSettingsDetailView', () => {
         // so it stays UNSURFACED / non-configurable — a direct link must be rejected. (The browser
         // diagnostics interaction verbs, incl. `eval`, are now executor-backed and configurable, so
         // they are no longer the canonical non-configurable example.)
-        const { getActionSpec } = await import('@happier-dev/protocol');
+        const { getActionSpec} = await import('@happier-dev/protocol/actions/actionSpecs');
         capture.routeActionId = 'devices.simulator.input.orientation';
         const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
 
@@ -598,5 +755,39 @@ describe('ActionSettingsDetailView', () => {
 
         expect(capture.stackOptions?.headerTitle).not.toBe(getActionSpec('devices.simulator.input.orientation').title);
         expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:devices.simulator.input.orientation:summary')).toBe(false);
+    });
+
+    it('resolves the single Action entry in O(1) without scanning all catalog entries and mounts Machine chip only when projection is needed', async () => {
+        const entriesMod = await import('./buildActionSettingsEntries');
+        const fullBuildSpy = vi.spyOn(entriesMod, 'buildActionSettingsEntries');
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        try {
+            fullBuildSpy.mockClear();
+            administrationSelectionCalls.length = 0;
+            const hostScreen = await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
+            try {
+                expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:session.spawn_new:target:cli')).toBe(true);
+                expect(fullBuildSpy).not.toHaveBeenCalled();
+                expect(administrationSelectionCalls).not.toContainEqual({
+                    selectionKey: 'actions.settings',
+                    options: undefined,
+                });
+            } finally {
+                await hostScreen.unmount();
+            }
+
+            administrationSelectionCalls.length = 0;
+            const captureScreen = await renderScreen(<ActionSettingsDetailContent actionId="capture.view" />);
+            try {
+                expect(administrationSelectionCalls).toContainEqual({
+                    selectionKey: 'actions.settings',
+                    options: undefined,
+                });
+            } finally {
+                await captureScreen.unmount();
+            }
+        } finally {
+            fullBuildSpy.mockRestore();
+        }
     });
 });

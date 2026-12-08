@@ -7,17 +7,25 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMemoryDecisionHomeFixture } from '@/dev/testkit/harness/memoryDecisionHomeFixture';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
+import { memoryDocumentActions } from '@/sync/ops/promptLibrary/memoryDocuments';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 installDisconnectedServerSocketBoundary();
 
-const { SaveMemoryDecisionForm, seedMemoryDecisionFromMessage } = await import('./SaveMemoryDecisionSheet');
+const { SaveMemoryDecisionForm } = await import('./SaveMemoryDecisionSheet');
+const { seedMemoryDecisionFromMessage } = await import('./memoryDecisionSeed');
 afterEach(standardCleanup);
+
+/** The answer's first sentence is the decision; the person writes why (Reason starts empty). */
+const seedWithReason = (source: CoordinationMessageRefV1) => ({
+  ...seedMemoryDecisionFromMessage(source, 'Retry cap stays at 5. Backoff ran out too early.'),
+  reason: 'Backoff ran out too early.',
+});
 
 async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn()) {
   const source: CoordinationMessageRefV1 = { kind: 'discussion',
     discussion: { serverId: fixture.serverId, discussionId: 'discussion-1' }, messageId: 'committed-source' };
-  const seed = seedMemoryDecisionFromMessage(source, 'Retry cap stays at 5\nBackoff ran out too early.');
+  const seed = seedWithReason(source);
   const screen = await renderScreen(<SaveMemoryDecisionForm seed={seed} onClose={vi.fn()} onSaved={onSaved} />);
   return { screen, onSaved, source };
 }
@@ -28,6 +36,55 @@ async function save(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('Save as decision from a Discussion message', () => {
+  it('opens a code-only answer with the decision left to write and the answer quoted beneath (owner 03)', async () => {
+    const f = await createMemoryDecisionHomeFixture();
+    const source: CoordinationMessageRefV1 = { kind: 'discussion',
+      discussion: { serverId: f.serverId, discussionId: 'discussion-1' }, messageId: 'committed-source' };
+    const screen = await renderScreen(<SaveMemoryDecisionForm
+      seed={seedMemoryDecisionFromMessage(source, 'Result:\n```json\n{ "listPinned": false }\n```')}
+      onClose={vi.fn()} onSaved={vi.fn()} />);
+    try {
+      expect(screen.findByTestId('save-memory-decision.text')?.props.value).toBe('');
+      expect(screen.findByTestId('save-memory-decision.reason')?.props.value).toBe('');
+      expect(screen.findByTestId('save-memory-decision.source')).toBeTruthy();
+      const button = screen.find(node => node.props?.testID === 'save-memory-decision.save' && typeof node.props.action === 'function');
+      expect(button.props.disabled).toBe(true);
+    } finally { await screen.unmount(); await f.home.dispose(); }
+  });
+
+  it('opens the reviewed revision after a CAS conflict without losing the decision draft', async () => {
+    const f = await createMemoryDecisionHomeFixture();
+    const first = await mount(f);
+    await save(first.screen);
+    await first.screen.unmount();
+    const { screen } = await mount(f);
+    try {
+      await act(async () => { screen.changeTextByTestId('save-memory-decision.text', 'Retry cap stays at 6'); });
+      await save(screen);
+      expect(screen.findByTestId('save-memory-decision.duplicate')).toBeTruthy();
+      const row = f.home.boundary.list()[0];
+      if (!row) throw new Error('Missing saved memory');
+      const bodyVersion = row.bodyVersion;
+      if (bodyVersion === undefined) throw new Error('Missing saved memory body revision');
+      const body = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
+      f.home.boundary.beforeNextUpdate(async () => {
+        expect(await memoryDocumentActions.update({ ref: { kind: 'doc', serverId: f.serverId, artifactId: row.id },
+          serverId: f.serverId, accountId: row.ownerAccountId, isCurrent: () => true,
+          expectedRevision: { headerVersion: row.headerVersion, bodyVersion } },
+        { factId: body.index[0]!.id, text: 'Concurrent decision' })).toMatchObject({ ok: true });
+      });
+      await save(screen);
+      expect(screen.findByTestId('save-memory-decision.conflict'), screen.getTextContent()).toBeTruthy();
+      const { Modal } = await import('@/modal');
+      vi.spyOn(Modal, 'show').mockReturnValue('decision-history');
+      await screen.pressByTestIdAsync('save-memory-decision.conflict-action');
+      expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+        artifactId: row.id, compareFromBodyVersion: row.bodyVersion, canRestore: false,
+      }) }));
+      expect(screen.findByTestId('save-memory-decision.text')?.props.value).toBe('Retry cap stays at 6');
+    } finally { await screen.unmount(); await f.home.dispose(); }
+  });
+
   it('saves into the person’s own memory with the exact Discussion message as its source', async () => {
     const f = await createMemoryDecisionHomeFixture();
     const { screen, onSaved, source } = await mount(f);
@@ -80,6 +137,93 @@ describe('Save as decision from a Discussion message', () => {
         expect(after.index[0]).toMatchObject({ supersedes: before.index[0]!.id, decision: { sourceMessageRef: source } });
         expect(after.topics.find(topic => topic.title === 'archive')?.facts).toContainEqual(before.index[0]);
       } finally { await reopened.screen.unmount(); }
+    } finally { await f.home.dispose(); }
+  });
+
+  it('opens the saved fact a duplicate review names, then Back keeps the typed decision and chosen effect', async () => {
+    const f = await createMemoryDecisionHomeFixture();
+    const { screen, onSaved } = await mount(f);
+    try {
+      await save(screen);
+      const saved = f.home.boundary.list()[0];
+      if (!saved) throw new Error('Missing persisted initial decision');
+      const before = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(saved.id)!));
+      const existing = before.index[0]!;
+      await screen.unmount();
+      const reopened = await mount(f, onSaved);
+      const press = async (testID: string) => {
+        const node = reopened.screen.find(entry => entry.props?.testID === testID && typeof entry.props.onPress === 'function');
+        await act(async () => { node.props.onPress(); });
+      };
+      try {
+        await save(reopened.screen);
+        await act(async () => { reopened.screen.changeTextByTestId('save-memory-decision.text', 'Retry cap stays at 6'); });
+        await press('save-memory-decision.duplicate.choice:replace');
+        await press(`save-memory-decision.duplicate.candidate.${existing.id}.view`);
+        // The saved fact opens in the same sheet, in place of the comparison and fields.
+        expect(reopened.screen.findByTestId('save-memory-decision.savedFact')).toBeTruthy();
+        await press('save-memory-decision.savedFact.back');
+        expect(reopened.screen.findByTestId('save-memory-decision.savedFact')).toBeNull();
+        expect(reopened.screen.findByTestId('save-memory-decision.text')?.props.value).toBe('Retry cap stays at 6');
+        await save(reopened.screen);
+        const after = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(saved.id)!));
+        // Replace, as chosen before looking: the old decision is history, the new one supersedes it.
+        expect(after.index).toHaveLength(1);
+        expect(after.index[0]).toMatchObject({ text: 'Retry cap stays at 6', supersedes: existing.id });
+      } finally { await reopened.screen.unmount(); }
+    } finally { await f.home.dispose(); }
+  });
+
+  it('distinguishes a failed saved-fact read from a successfully read fact that left the comparison', async () => {
+    let readUnavailable = false;
+    let rejectedArtifactRead = false;
+    let savedArtifactId = '';
+    const f = await createMemoryDecisionHomeFixture({
+      // HTTP is the boundary: the real memory Action, document reader and status publication stay active.
+      handleRequest: async (path, init) => {
+        if (!readUnavailable || path !== `/v1/artifacts/${savedArtifactId}` || (init?.method ?? 'GET') !== 'GET') return null;
+        rejectedArtifactRead = true;
+        return Response.json({ error: 'offline' }, { status: 503 });
+      },
+    });
+    const first = await mount(f);
+    try {
+      await save(first.screen);
+      const saved = f.home.boundary.list()[0];
+      if (!saved || saved.bodyVersion === undefined) throw new Error('Missing saved decision');
+      savedArtifactId = saved.id;
+      const before = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(saved.id)!));
+      const existing = before.index[0]!;
+      await first.screen.unmount();
+      const { screen } = await mount(f);
+      try {
+        await save(screen);
+        const openFact = () => screen.pressByTestIdAsync(`save-memory-decision.duplicate.candidate.${existing.id}.view`);
+        // Control: the same comparison opens its actual persisted fact before the transport fails.
+        await openFact();
+        await vi.waitFor(() => expect(screen.findByTestId('save-memory-decision.savedFact.saved')).toBeTruthy());
+        await screen.pressByTestIdAsync('save-memory-decision.savedFact.back');
+
+        readUnavailable = true;
+        await openFact();
+        await vi.waitFor(() => expect(rejectedArtifactRead).toBe(true));
+        // Let the real artifact transport exhaust its existing retry sequence before judging the settled read.
+        await vi.waitFor(() => expect(screen.findByTestId('save-memory-decision.savedFact.loading')).toBeNull(), { timeout: 10_000 });
+        expect(screen.findByTestId('save-memory-decision.savedFact.missing')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('save-memory-decision.savedFact.unavailable')).toBeTruthy());
+        readUnavailable = false;
+        await screen.pressByTestIdAsync('save-memory-decision.savedFact.unavailable-action');
+        await vi.waitFor(() => expect(screen.findByTestId('save-memory-decision.savedFact.saved')).toBeTruthy());
+        expect(screen.findByTestId('save-memory-decision.savedFact.unavailable')).toBeNull();
+        await screen.pressByTestIdAsync('save-memory-decision.savedFact.back');
+
+        expect(await memoryDocumentActions.forget({ ref: { kind: 'doc', serverId: f.serverId, artifactId: saved.id },
+          serverId: f.serverId, accountId: saved.ownerAccountId, isCurrent: () => true,
+          expectedRevision: { headerVersion: saved.headerVersion, bodyVersion: saved.bodyVersion } }, existing.id)).toMatchObject({ ok: true });
+        await openFact();
+        await vi.waitFor(() => expect(screen.findByTestId('save-memory-decision.savedFact.missing')).toBeTruthy());
+        expect(screen.findByTestId('save-memory-decision.savedFact.unavailable')).toBeNull();
+      } finally { await screen.unmount(); }
     } finally { await f.home.dispose(); }
   });
 
@@ -148,7 +292,7 @@ describe('Session-owned Save-to default', () => {
     const source: CoordinationMessageRefV1 = { kind: 'session',
       session: { serverId: f.serverId, sessionId: f.session.id }, messageId: 'committed-source' };
     const screen = await renderScreen(<SaveMemoryDecisionForm
-      seed={seedMemoryDecisionFromMessage(source, 'Retry cap stays at 5\nBackoff ran out too early.')}
+      seed={seedWithReason(source)}
       onClose={vi.fn()} onSaved={vi.fn()} />);
     try {
       await vi.waitFor(() => expect(screen.findByTestId(`save-memory-decision.target:project:${f.serverId}:payments`)).toBeTruthy());
@@ -174,7 +318,7 @@ describe('Session-owned Save-to default', () => {
     const source: CoordinationMessageRefV1 = { kind: 'session',
       session: { serverId: f.serverId, sessionId: f.session.id }, messageId: 'committed-source' };
     const screen = await renderScreen(<SaveMemoryDecisionForm
-      seed={seedMemoryDecisionFromMessage(source, 'Retry cap stays at 5\nBackoff ran out too early.')}
+      seed={seedWithReason(source)}
       onClose={vi.fn()} onSaved={vi.fn()} />);
     try {
       const payments = `save-memory-decision.target:project:${f.serverId}:payments`;
@@ -205,7 +349,7 @@ describe('Session-owned Save-to default', () => {
       session: { serverId: f.serverId, sessionId: f.session.id }, messageId: 'committed-source' };
     const onSaved = vi.fn();
     const screen = await renderScreen(<SaveMemoryDecisionForm
-      seed={seedMemoryDecisionFromMessage(source, 'Retry cap stays at 5\nBackoff ran out too early.')}
+      seed={seedWithReason(source)}
       onClose={vi.fn()} onSaved={onSaved} />);
     try {
       const onlyMe = 'save-memory-decision.target:account';
@@ -243,7 +387,7 @@ describe('Session-owned Save-to default', () => {
         session: { serverId: f.serverId, sessionId: f.session.id }, messageId: 'committed-source' };
       const onSaved = vi.fn();
       const screen = await renderScreen(<SaveMemoryDecisionForm
-        seed={seedMemoryDecisionFromMessage(source, 'Retry cap stays at 5\nBackoff ran out too early.')}
+        seed={seedWithReason(source)}
         onClose={vi.fn()} onSaved={onSaved} />);
       try {
         await vi.waitFor(() => expect(screen.findByTestId('save-memory-decision.target')).toBeTruthy());

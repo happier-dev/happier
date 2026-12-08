@@ -4,6 +4,7 @@ import {
 } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
 import {
@@ -14,6 +15,7 @@ import {
 } from "./prepareLayout1SessionCreate";
 
 const ACCOUNT_ENCRYPTION_CURRENTNESS_SELECTION = {
+    id: true,
     status: true,
     publicKey: true,
     encryptionMode: true,
@@ -21,8 +23,13 @@ const ACCOUNT_ENCRYPTION_CURRENTNESS_SELECTION = {
     contentPublicKeySig: true,
 } as const;
 
+export type SessionCreatorOwnerAccountRow = Prisma.AccountGetPayload<{
+    select: typeof ACCOUNT_ENCRYPTION_CURRENTNESS_SELECTION;
+}>;
+
 export type SessionCreatorCurrentnessResult =
-    | AccountEncryptionCurrentnessResult
+    | (Extract<AccountEncryptionCurrentnessResult, { status: "ready" }> & Readonly<{ ownerAccount: SessionCreatorOwnerAccountRow }>)
+    | Exclude<AccountEncryptionCurrentnessResult, { status: "ready" }>
     | Readonly<{ status: "inactive" }>;
 
 export type Layout1SessionCreateInvariants =
@@ -30,6 +37,7 @@ export type Layout1SessionCreateInvariants =
         ok: true;
         accountEncryptionMode: "e2ee" | "plain";
         effectiveEncryptionMode: "e2ee" | "plain";
+        ownerAccount: SessionCreatorOwnerAccountRow;
     }>
     | Readonly<{ ok: false; rejection: Layout1SessionCreateRejection }>;
 
@@ -49,7 +57,8 @@ export async function readSessionCreatorCurrentness(
     });
     if (!account) return null;
     if (!isActiveHomeAccountStatus(account.status)) return { status: "inactive" };
-    return deriveAccountEncryptionCurrentnessFromRow(account);
+    const derived = deriveAccountEncryptionCurrentnessFromRow(account);
+    return derived.status === "ready" ? { ...derived, ownerAccount: account } : derived;
 }
 
 /**
@@ -89,5 +98,5 @@ export async function ensureLayout1SessionCreateInvariantsInTx(
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
 
-    return { ok: true, accountEncryptionMode, effectiveEncryptionMode };
+    return { ok: true, accountEncryptionMode, effectiveEncryptionMode, ownerAccount: currentness.ownerAccount };
 }

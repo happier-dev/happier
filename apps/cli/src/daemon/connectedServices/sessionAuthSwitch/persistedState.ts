@@ -1,12 +1,13 @@
+import { resolveFailedFirstLaunchAccountSwitch } from '@/session/agentTransition/failedFirstLaunch';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
-import { resolveAgentIdFromSessionMetadata, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata, resolveAgentNativeTranscriptPathFromSessionMetadata, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { readConnectedServiceBindingsOrEmpty } from "@/daemon/connectedServices/sessionAuthSwitch/credentialApplicationState";
 import { readConnectedServiceMaterializationIdentityFromMetadata } from "@/daemon/connectedServices/materialization/identity";
@@ -40,6 +41,7 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
       typeof updateSessionMetadataWithRetry
     >[0]['credentials'];
     sessionId: string;
+    signal?: AbortSignal;
   }>,
 ): Promise<Readonly<{ metadata: Record<string, unknown> | null; archivedAt: unknown }>> {
   const token = input.token.trim();
@@ -48,8 +50,9 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
     fetchSessionByIdCompat({ reason: 'session-control',
       token,
       sessionId: input.sessionId,
+      signal: input.signal,
     }),
-    fetchAccountEncryptionCurrentness({ token }),
+    readAccountEncryptionCurrentnessForRead({ token, signal: input.signal }),
   ]);
   if (!rawSession) return { metadata: null, archivedAt: undefined };
   const metadata = tryReadSessionMetadataRecord({
@@ -68,6 +71,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
     >[0]['credentials'];
     sessionId: string;
     currentMachineId: string;
+    signal?: AbortSignal;
   }>,
 ): Promise<Readonly<{
   /** Absent when the Session declares no Agent this daemon has installed. */
@@ -89,13 +93,15 @@ export async function resolveInactiveConnectedServiceSessionContext(
    */
   candidatePersistedSessionFile?: string;
   metadata?: Record<string, unknown> | null;
+  failedFirstLaunch?: 'retry_original_transition';
 }> | null> {
   const [rawSession, accountEncryptionCurrentness] = await Promise.all([
     fetchSessionByIdCompat({ reason: 'session-control',
       token: input.token,
       sessionId: input.sessionId,
+      signal: input.signal,
     }),
-    fetchAccountEncryptionCurrentness({ token: input.token }),
+    readAccountEncryptionCurrentnessForRead({ token: input.token, signal: input.signal }),
   ]);
   const metadata = rawSession
     ? tryReadSessionMetadataRecord({
@@ -104,7 +110,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
         accountEncryptionMode: accountEncryptionCurrentness.mode,
       })
     : null;
-  if (!metadata) return null;
+  if (!rawSession || !metadata) return null;
   const agentId = resolveCatalogAgentId(
     resolveAgentIdFromSessionMetadata(metadata),
   );
@@ -113,6 +119,9 @@ export async function resolveInactiveConnectedServiceSessionContext(
   const vendorResumeId = agentId
     ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata)
     : null;
+  const candidatePersistedSessionFile = agentId
+    ? resolveAgentNativeTranscriptPathFromSessionMetadata(agentId, metadata)
+    : null;
   const cwd = resolveSessionMachineWorkspacePath({
     metadata,
     currentMachineId: input.currentMachineId,
@@ -120,6 +129,14 @@ export async function resolveInactiveConnectedServiceSessionContext(
   });
   return {
     agentId,
+    failedFirstLaunch: agentId ? await resolveFailedFirstLaunchAccountSwitch({
+      token: input.token,
+      sessionId: input.sessionId,
+      agentId,
+      active: rawSession.active,
+      metadataVersion: rawSession.metadataVersion,
+      pendingVersion: rawSession.pendingVersion,
+    }) : undefined,
     metadata,
     connectedServices: readConnectedServiceBindingsOrEmpty(
       metadata.connectedServices,
@@ -128,6 +145,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
       ? { connectedServiceMaterializationIdentityV1: materializationIdentity }
       : {}),
     ...(vendorResumeId ? { vendorResumeId } : {}),
+    ...(candidatePersistedSessionFile ? { candidatePersistedSessionFile } : {}),
     ...(cwd ? { cwd } : {}),
   };
 }

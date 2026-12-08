@@ -13,14 +13,15 @@ import type { CustomProviderTemplateV1 } from '@happier-dev/protocol/providers/c
 import type { ProviderConnectionRefreshScope } from './useProviderConnections';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { ProviderTargetIntent } from './targetMachine';
 
 type ProviderConnectionMutationResult = Awaited<ReturnType<typeof MutateProviderConnection>> | null;
 type ProviderConnectionExecutionTarget = Readonly<{ machineId: string; serverId: string }>;
 type ProviderConnectionMutationScope = {
-    resolveTarget: () => ProviderConnectionExecutionTarget | null;
+    resolveTarget: (intent?: ProviderTargetIntent) => ProviderConnectionExecutionTarget | null;
     machineRevision: number;
     refresh: (scope?: ProviderConnectionRefreshScope) => Promise<void>;
-    mutate: ReturnType<typeof useProviderActionClient>['mutateProviderConnection'];
     readonly serverId: string | null;
     readonly accountLifetime: ActiveServerAccountScopeLifetime | null;
     readonly revision: number;
@@ -43,7 +44,7 @@ function isDeclinedApproval(caught: unknown): boolean {
  * machine authorization.
  */
 export function useProviderConnectionMutation(input: Readonly<{
-    resolveTarget: () => ProviderConnectionExecutionTarget | null;
+    resolveTarget: (intent?: ProviderTargetIntent) => ProviderConnectionExecutionTarget | null;
     serverId?: string | null;
     initiatingLifetime?: ServerAccountScopeLifetime | null;
     refresh: (scope?: ProviderConnectionRefreshScope) => Promise<void>;
@@ -61,7 +62,6 @@ export function useProviderConnectionMutation(input: Readonly<{
     const activeScope = React.useRef<ProviderConnectionMutationScope>({
         resolveTarget: input.resolveTarget,
         refresh: input.refresh,
-        mutate: mutateProviderConnection,
         serverId: capturedServerId,
         accountLifetime,
         revision: 0,
@@ -82,7 +82,6 @@ export function useProviderConnectionMutation(input: Readonly<{
         activeScope.current = {
             resolveTarget: input.resolveTarget,
             refresh: input.refresh,
-            mutate: mutateProviderConnection,
             serverId: capturedServerId,
             accountLifetime,
             revision: activeScope.current.revision + 1,
@@ -96,7 +95,6 @@ export function useProviderConnectionMutation(input: Readonly<{
         // Callback refreshes do not retire an admitted Account operation. Keep
         // current presentation callbacks without dropping its approval result.
         activeScope.current.refresh = input.refresh;
-        activeScope.current.mutate = mutateProviderConnection;
     }
     // Account writes keep their Home/Account scope as machines change. Machine
     // writes must still be decided by this render's resolver: the target owner rebuilds the resolver
@@ -144,6 +142,7 @@ export function useProviderConnectionMutation(input: Readonly<{
     const run = React.useCallback((
         request: Parameters<typeof MutateProviderConnection>[0]['request'],
         key = `${request.action}:${request.connectionId}`,
+        options?: Pick<UiActionOperation, 'confirmed'>,
     ): Promise<ProviderConnectionMutationResult> => {
         const scope = boundScope;
         let parsedRequest: typeof request;
@@ -165,14 +164,14 @@ export function useProviderConnectionMutation(input: Readonly<{
                     key,
                     error: nextError,
                     ...providerRetryRecoveryForError(nextError, async () => {
-                        await run(request, key);
+                        await run(request, key, options);
                     }),
                 });
             }
             return Promise.resolve(null);
         }
         const pendingKey = requiresMachine ? stableJsonStringify([boundMachineRevision, key]) : key;
-        const requestKey = stableJsonStringify([scope.revision, pendingKey, parsedRequest]);
+        const requestKey = stableJsonStringify([scope.revision, pendingKey, parsedRequest, options?.confirmed === true]);
         const existing = inFlightByRequestKey.current.get(requestKey);
         if (existing?.promise) return existing.promise;
         const isCurrentScope = () => activeScope.current === scope && (scope.accountLifetime?.isCurrent() ?? true)
@@ -197,9 +196,10 @@ export function useProviderConnectionMutation(input: Readonly<{
                 // Re-resolve the canonical target immediately before the write.
                 // A rendered snapshot, or a request a modal delayed, may name a
                 // machine the user has since moved away from.
-                const target = requiresMachine ? boundResolveTarget() : null;
+                const target = requiresMachine ? boundResolveTarget(parsedRequest.action === 'setEnabled' ? 'provider-grant' : undefined) : null;
                 if (!(scope.accountLifetime?.isCurrent() ?? true)
-                    || requiresMachine && (scope.machineRevision !== boundMachineRevision || !target || target.machineId !== parsedRequest.machineId)) {
+                    || requiresMachine && (activeScope.current !== scope || scope.machineRevision !== boundMachineRevision
+                        || target && target.machineId !== parsedRequest.machineId)) {
                     // The user asked for this write, so the refusal is reported
                     // even when the selection has already moved on: a silently
                     // dropped destructive action is indistinguishable from one
@@ -207,10 +207,19 @@ export function useProviderConnectionMutation(input: Readonly<{
                     setFailure({ key, error: createProviderErrorV1('provider_authorization_changed', errorContext) });
                     return null;
                 }
+                if (requiresMachine && !target) {
+                    const error = createProviderErrorV1('provider_machine_unavailable', errorContext);
+                    setFailure({ ...failureScope, key, error, ...providerRetryRecoveryForError(error, async () => {
+                        await run(parsedRequest, key, options);
+                    }) });
+                    return null;
+                }
                 let result: Awaited<ReturnType<typeof mutateProviderConnection>>;
                 try {
-                    result = await scope.mutate({ serverId: target?.serverId ?? scope.serverId, request: parsedRequest },
-                        operation.controller ? { signal: operation.controller.signal } : undefined);
+                    // Keep the credential-bound client that authored this callback.
+                    // A peer Account replacement must not lend its new client to an old draft.
+                    result = await mutateProviderConnection({ serverId: target?.serverId ?? scope.serverId, request: parsedRequest },
+                        { ...options, ...(operation.controller ? { signal: operation.controller.signal } : {}) });
                 } catch (caught) {
                     if (!isCurrentScope()) return null;
                     // A rejected or canceled approval is the person's own decision: nothing ran, nothing failed.
@@ -230,7 +239,7 @@ export function useProviderConnectionMutation(input: Readonly<{
                         key,
                         error: nextError,
                         ...providerRetryRecoveryForError(nextError, async () => {
-                            await run(parsedRequest, key);
+                            await run(parsedRequest, key, options);
                         }),
                     });
                     return null;
@@ -242,20 +251,22 @@ export function useProviderConnectionMutation(input: Readonly<{
                         key,
                         error: result.error,
                         ...providerRetryRecoveryForError(result.error, async () => {
-                            await run(parsedRequest, key);
+                            await run(parsedRequest, key, options);
                         }),
                     });
                     return result;
                 }
-                // The Account writer has already published the acknowledged row.
-                // Machine/runtime presentation revalidation has its own recovery.
-                fireAndForget(scope.refresh(requiresMachine ? 'machine' : 'account'), {
-                    onError: caught => {
-                        if (!isCurrentScope()) return;
-                        const refreshError = providerErrorFromRpcFailure(caught, errorContext);
-                        setFailure({ ...failureScope, key, error: refreshError, retry: () => scope.refresh(requiresMachine ? 'machine' : 'account') });
-                    },
-                });
+                // Account receipts already publish the committed catalog and revision.
+                // Machine mutations also change runtime/discovery facts owned by the reader.
+                if (requiresMachine) {
+                    fireAndForget(scope.refresh('machine'), {
+                        onError: caught => {
+                            if (!isCurrentScope()) return;
+                            const refreshError = providerErrorFromRpcFailure(caught, errorContext);
+                            setFailure({ ...failureScope, key, error: refreshError, retry: () => scope.refresh('machine') });
+                        },
+                    });
+                }
                 return result;
             } finally {
                 if (inFlightByRequestKey.current.get(requestKey) === operation) {
@@ -265,7 +276,7 @@ export function useProviderConnectionMutation(input: Readonly<{
             }
         })();
         return operation.promise;
-    }, [boundScope, boundMachineRevision, boundResolveTarget, updatePending]);
+    }, [boundScope, boundMachineRevision, boundResolveTarget, mutateProviderConnection, updatePending]);
     const isPending = React.useCallback((key: string): boolean => (
         pending.scope === activeScope.current && ((pending.countByKey.get(key) ?? 0) > 0
             || (pending.countByKey.get(stableJsonStringify([activeScope.current.machineRevision, key])) ?? 0) > 0)

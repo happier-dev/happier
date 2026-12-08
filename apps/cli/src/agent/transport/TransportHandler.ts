@@ -12,6 +12,7 @@
  */
 
 import type { AgentMessage } from '../core';
+import type { AgentAcpRuntimeDefinition, AgentAcpToolNameResolver } from '@happier-dev/plugin-sdk/agents/runtime';
 
 /**
  * Tool name pattern for extraction from toolCallId
@@ -37,6 +38,8 @@ export interface StderrContext {
  * Context for tool name detection heuristics
  */
 export interface ToolNameContext {
+  /** Original transport identity for the plugin codec before semantic inference or caching. */
+  nativeToolName?: string;
   /** Whether the recent prompt contained change_title instruction */
   recentPromptHadChangeTitle: boolean;
   /** Number of tool calls since last prompt */
@@ -131,25 +134,16 @@ export interface TransportHandler {
   getToolPatterns(): ToolPattern[];
 
   /**
-   * Check if a tool is an "investigation" tool that needs longer timeout.
+   * Check if a tool is an "investigation" tool.
    *
    * Investigation tools (like codebase_investigator) can run for minutes
-   * and need special timeout handling.
+   * and retain their investigation classification while active.
    *
    * @param toolCallId - The tool call ID
    * @param toolKind - The tool kind/type
    * @returns true if this is an investigation tool
    */
   isInvestigationTool?(toolCallId: string, toolKind?: string): boolean;
-
-  /**
-   * Get timeout for a specific tool call.
-   *
-   * @param toolCallId - The tool call ID
-   * @param toolKind - The tool kind/type
-   * @returns Timeout in milliseconds, or null to disable the watchdog
-   */
-  getToolCallTimeout?(toolCallId: string, toolKind?: string): number | null;
 
   /**
    * Extract tool name from toolCallId.
@@ -181,7 +175,7 @@ export interface TransportHandler {
     toolCallId: string,
     input: Record<string, unknown>,
     context: ToolNameContext
-  ): string;
+  ): NonNullable<ReturnType<AgentAcpToolNameResolver>>;
 
   /**
    * Optional provider hook for debug logging terminal tool update payloads.
@@ -281,6 +275,8 @@ export interface TransportHandler {
 
   /** Session-owned native permission answers must not mutate or cancel a foreground turn. */
   getPermissionRequestScope?(): 'session' | 'turn';
+
+  projectPlanReview?: NonNullable<AgentAcpRuntimeDefinition['permissions']>['projectPlanReview'];
 
   /**
    * Optional provider hook to sanitize a `tool_call` / `tool_call_update` before the generic

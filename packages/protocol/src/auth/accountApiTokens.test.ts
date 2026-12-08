@@ -17,7 +17,120 @@ import {
 const CREDENTIAL_ID = '2c67deea-5ae7-4706-9ad6-b5b992df1cba';
 const PAT = `hap_v1_${CREDENTIAL_ID}_${'A'.repeat(43)}`;
 
+function plainStoredLabel(value: string) {
+  return { content: { t: 'plain' as const, v: value }, recipients: [] };
+}
+
+function plainReadLabel(value: string) {
+  return { content: { t: 'plain' as const, v: value }, recipientEnvelope: null };
+}
+
 describe('API token encryption credentials', () => {
+  it('admits a sealed full-content reissue on direct HTTP only', () => {
+    const request = {
+      tokenId: CREDENTIAL_ID,
+      label: plainStoredLabel('Direct SDK'),
+      encryption: {
+        access: {
+          v: 2,
+          serverIdentityId: 'srv_home',
+          contentPublicKey: encodeBase64(new Uint8Array(32), 'base64'),
+          accountXWingPublicKey: encodeBase64(new Uint8Array(1216), 'base64url'),
+          wrappedContentMaterial: encodeBase64(new Uint8Array(104), 'base64url'),
+        },
+      },
+    };
+    expect(tokens.AccountApiTokensCreateHttpInputV1Schema.safeParse(request).success).toBe(true);
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(request).success).toBe(false);
+  });
+
+  it('carries private labels as stored writes and reader-only projections', () => {
+    const stored = { content: { t: 'plain' as const, v: 'Staging CI' }, recipients: [] };
+    const read = { content: stored.content, recipientEnvelope: null };
+    const input = { tokenId: CREDENTIAL_ID, label: stored };
+    const summary = {
+      tokenId: CREDENTIAL_ID,
+      label: read,
+      displayPrefix: 'hap_v1_2c67deea',
+      createdAt: '2026-08-22T12:00:00.000Z',
+      lastUsedAt: null,
+      expiresAt: null,
+      hasEncryptionAccess: false,
+      hasUnattendedTeamAccess: false,
+      grant: API_TOKEN_FULL_GRANT_V1,
+      parentTokenId: null,
+      activeChildCount: 0,
+      embedConfig: null,
+    };
+
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(input).success).toBe(true);
+    const authored = { ...input, label: 'Staging CI' };
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(authored).success).toBe(true);
+    expect(tokens.AccountApiTokensUpdateActionInputV1Schema.safeParse(authored).success).toBe(true);
+    expect(tokens.AccountApiTokensCreateHttpInputV1Schema.safeParse(authored).success).toBe(false);
+    expect(tokens.AccountApiTokensUpdateHttpInputV1Schema.safeParse(authored).success).toBe(false);
+    expect(tokens.AccountApiTokenSummaryV1Schema.safeParse(summary).success).toBe(true);
+    expect(tokens.AccountApiTokenSummaryV1Schema.safeParse({ ...summary, label: stored }).success).toBe(false);
+  });
+
+  it('admits deployment Automatic or Ask intent without accepting caller-authored consent', () => {
+    const grant = { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
+      targets: { sessions: [], machines: [], environments: ['staging'] },
+    };
+    const deployment = { serverId: 'srv_home', environmentId: 'staging', deployApproval: 'automatic' };
+    const create = { tokenId: CREDENTIAL_ID, label: plainStoredLabel('Staging CI'), grant, deployment };
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(create).success).toBe(true);
+    expect(tokens.AccountApiTokensUpdateActionInputV1Schema.safeParse({ tokenId: CREDENTIAL_ID,
+      deployment: { ...deployment, deployApproval: 'ask' },
+    }).success).toBe(true);
+    for (const invalid of [
+      { ...create, deployment: { ...deployment, approvedBy: { accountId: 'person' } } },
+      { ...create, deployment: { ...deployment, approval: { steps: [] } } },
+      { ...create, deployment: { ...deployment, sha: 'a'.repeat(40) } },
+      { ...create, deploymentApproval: { input: { serverId: 'srv_home', environmentId: 'staging' } } },
+      { ...create, grant: { ...grant, deploymentApproval: {
+        input: { serverId: 'srv_home', environmentId: 'staging' },
+      } } },
+    ]) expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(invalid).success).toBe(false);
+  });
+  it('carries Automatic only in a narrow Environment grant, with no private consent transport', () => {
+    const grant = { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
+      targets: { sessions: [], machines: [], environments: ['staging'] },
+      deployApproval: 'automatic',
+    };
+    const create = { tokenId: CREDENTIAL_ID, label: plainStoredLabel('Staging CI'), grant };
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.parse(create).grant).toEqual(grant);
+    for (const changed of [
+      { ...grant, actions: null }, { ...grant, approve: true },
+      { ...grant, targets: null },
+      { ...grant, targets: { ...grant.targets, environments: ['staging', 'production'] } },
+      { ...grant, targets: { ...grant.targets, machines: ['machine'] } },
+    ]) expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse({ ...create, grant: changed }).success).toBe(false);
+    expect(tokens.AccountApiTokensCreateHttpInputV1Schema.safeParse({ ...create, deploymentConsent: null }).success).toBe(false);
+    expect(tokens.AccountApiTokensUpdateHttpInputV1Schema.safeParse({ tokenId: CREDENTIAL_ID,
+      deployment: { serverId: 'srv_home', environmentId: 'staging', deployApproval: 'ask' },
+      deploymentConsent: null,
+    }).success).toBe(false);
+  });
+  it('requests delegated summaries explicitly without accepting an Account selector or false completeness', () => {
+    expect(tokens.AccountApiTokensListActionInputV1Schema.parse({})).toEqual({});
+    expect(tokens.AccountApiTokensListActionInputV1Schema.parse({ includeChildren: true })).toEqual({ includeChildren: true });
+    expect(tokens.AccountApiTokensListActionInputV1Schema.parse({ tokenId: CREDENTIAL_ID })).toEqual({ tokenId: CREDENTIAL_ID });
+    for (const input of [{ includeChildren: false }, { includeChildren: true, accountId: 'foreign' }, { tokenId: 'not-a-uuid' }]) {
+      expect(tokens.AccountApiTokensListActionInputV1Schema.safeParse(input).success).toBe(false);
+    }
+  });
+  it('admits deliberate unattended Team reapproval without caller-authored evidence or bearer disclosure', () => {
+    const input = { tokenId: CREDENTIAL_ID, authorizeUnattendedTeamAccess: true };
+    expect(tokens.AccountApiTokensUpdateActionInputV1Schema.parse(input)).toEqual(input);
+    expect(tokens.AccountApiTokensUpdateActionInputV1Schema.safeParse({ tokenId: CREDENTIAL_ID }).success).toBe(false);
+    expect(tokens.AccountApiTokensUpdateActionInputV1Schema.safeParse({ ...input, authorizeUnattendedTeamAccess: false }).success).toBe(false);
+    expect(tokens.AccountApiTokensUpdateActionInputV1Schema.safeParse({
+      ...input, authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+    }).success).toBe(false);
+  });
   it('requires persisted Account mode on scoped self without inferring it from credential material', () => {
     const self = { accountId: 'a', credentialId: CREDENTIAL_ID, parentTokenId: null,
       expiresAt: null, grant: API_TOKEN_FULL_GRANT_V1, embedConfig: null };
@@ -52,7 +165,7 @@ describe('API token encryption credentials', () => {
   it('admits only atomic UUIDv4 creation and fixed-size wrapping records', () => {
     const input = {
       tokenId: CREDENTIAL_ID,
-      label: 'SDK',
+      label: plainStoredLabel('SDK'),
       authorizeUnattendedTeamAccess: true,
       encryption: {
         access: { v: 1, serverIdentityId: payload.serverIdentityId,
@@ -75,7 +188,7 @@ describe('API token encryption credentials', () => {
   it('uses one strict list projection with required capability metadata', () => {
     const summary = {
       tokenId: CREDENTIAL_ID,
-      label: 'SDK',
+      label: plainReadLabel('SDK'),
       displayPrefix: 'hap_v1_2c67deea',
       createdAt: '2026-08-22T12:00:00.000Z',
       lastUsedAt: null,
@@ -90,6 +203,18 @@ describe('API token encryption credentials', () => {
     expect(tokens.AccountApiTokensListActionInputV1Schema.parse({})).toEqual({});
     const observation = tokens.projectAccountApiTokenCreationObservation({ apiToken: summary, token: PAT });
     expect(tokens.projectAccountApiTokenCreationObservation(observation)).toEqual({ apiToken: summary });
+    const legacy = { ...summary, label: 'SDK' };
+    const legacyRead = { apiToken: { ...summary, label: { ...plainReadLabel('SDK'), legacyPlaintext: true } } };
+    expect(tokens.projectAccountApiTokenCreationObservation({ apiToken: legacy })).toEqual(legacyRead);
+    expect(tokens.projectAccountApiTokenCreationObservation(legacyRead)).toEqual(legacyRead);
+    expect(tokens.projectAccountApiTokenCreationObservation({ apiToken: legacy, token: PAT })).toEqual(legacyRead);
+    expect(() => tokens.projectAccountApiTokenCreationObservation({ apiToken: legacy, privateVendorField: true })).toThrow();
+    expect(() => tokens.projectAccountApiTokenCreationObservation({ apiToken: { ...legacy, privateVendorField: true } })).toThrow();
+    expect(() => tokens.projectAccountApiTokenCreationObservation({ apiToken: legacy, token: 'invalid' })).toThrow();
+    expect(() => tokens.projectAccountApiTokenCreationObservation({ apiToken: legacy,
+      token: PAT.replace(CREDENTIAL_ID, '11111111-1111-4111-8111-111111111111') })).toThrow();
+    expect(() => tokens.projectAccountApiTokenCreationObservation({ apiToken: { ...legacy,
+      label: '{"content":{"t":"encrypted","c":"not-base64"},"recipients":[]}' } })).toThrow();
     expect(tokens.AccountApiTokensListActionInputV1Schema.safeParse({ includeEncryptionAccess: true }).success).toBe(false);
     expect(tokens.AccountApiTokensListActionOutputV1Schema.parse({ tokens: [summary] })).toEqual({ tokens: [summary] });
     expect(tokens.AccountApiTokensListActionOutputV1Schema.safeParse({ tokens: [{ ...summary, hasEncryptionAccess: undefined }] }).success).toBe(false);
@@ -113,6 +238,7 @@ describe('API token encryption credentials', () => {
     for (const error of [
       'database_transaction_conflict_exhausted',
       'database_connection_unavailable',
+      'database_transaction_timeout',
     ]) {
       expect(tokens.AccountApiTokensServerErrorV1Schema.parse({ error, statusCode: 503 }))
         .toEqual({ error, statusCode: 503 });
@@ -128,7 +254,7 @@ describe('auth/accountApiTokens PAT introspection', () => {
   it('uses a truthful non-secret display prefix from the minted bearer format', () => {
     expect(AccountApiTokenSummaryV1Schema.parse({
       tokenId: CREDENTIAL_ID,
-      label: 'Build automation',
+      label: plainReadLabel('Build automation'),
       displayPrefix: 'hap_v1_2c67deea',
       grant: API_TOKEN_FULL_GRANT_V1,
       parentTokenId: null,
@@ -143,7 +269,7 @@ describe('auth/accountApiTokens PAT introspection', () => {
 
     expect(AccountApiTokenSummaryV1Schema.safeParse({
       tokenId: CREDENTIAL_ID,
-      label: 'Build automation',
+      label: plainReadLabel('Build automation'),
       displayPrefix: 'hap_2c67deea',
       createdAt: '2026-08-22T12:00:00.000Z',
       lastUsedAt: null,

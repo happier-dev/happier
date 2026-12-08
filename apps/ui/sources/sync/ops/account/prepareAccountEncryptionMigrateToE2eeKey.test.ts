@@ -4,7 +4,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import {
     computeAccountEncryptionMigrateKeyFingerprintV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 import {
     prepareAccountEncryptionMigrateToE2eeKey,
@@ -47,11 +47,31 @@ describe('prepareAccountEncryptionMigrateToE2eeKey', () => {
         expect(prepared.credentials).toBe(credentials);
     });
 
+    it('uses an entered recovery key to prove retained bindings from a content-key device', async () => {
+        const recoverySecret = new Uint8Array(32).fill(4);
+        const publicKey = (await import('@/auth/flows/challenge')).deriveAccountSigningPublicKey(recoverySecret);
+        const binding = await (await import('@/auth/oauth/contentKeyBinding')).buildContentKeyBinding(recoverySecret);
+        const credentials = {
+            token: 'token',
+            encryption: { publicKey: binding.contentPublicKey, machineKey: 'test-machine-key' },
+            custody: 'historical' as const,
+        };
+        const prepared = await prepareAccountEncryptionMigrateToE2eeKey({
+            credentials,
+            recoverySecret,
+            expectedSigningKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+            expectedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(binding.contentPublicKey)),
+        });
+        expect(prepared.credentials).toBe(credentials);
+        expect(prepared.keyProof.contentPublicKey).toBe(binding.contentPublicKey);
+        expect(prepared.requiresExternalAuthProof).toBe(false);
+    });
+
     it('requires restore for token-only credentials when a signing key is retained', async () => {
         await expect(prepareAccountEncryptionMigrateToE2eeKey({
             credentials: { token: 'token' },
             expectedSigningKeyFingerprint: 'aemk1_retained-signing',
-            expectedContentKeyFingerprint: null,
+            expectedContentKeyFingerprint: 'aemk1_retained-content',
         })).rejects.toMatchObject({
             code: 'restore_required',
             status: 400,
@@ -62,7 +82,7 @@ describe('prepareAccountEncryptionMigrateToE2eeKey', () => {
         await expect(prepareAccountEncryptionMigrateToE2eeKey({
             credentials: legacyCredentials(5),
             expectedSigningKeyFingerprint: 'aemk1_different-signing',
-            expectedContentKeyFingerprint: null,
+            expectedContentKeyFingerprint: 'aemk1_different-content',
         })).rejects.toMatchObject({
             code: 'restore_required',
             status: 400,

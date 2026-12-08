@@ -14,19 +14,26 @@ export type TriggerEventGroup = Readonly<{
 }>;
 
 /** I4-W §Handoff glyphs: turn end, session start and archive; the attention event uses the hand. */
-const LIFECYCLE_GLYPHS = {
+export const TRIGGER_LIFECYCLE_GLYPHS = {
+    turnStarts: 'play',
     turnEnds: 'arrows-clockwise',
     needsYou: 'hand',
     sessionStarts: 'play',
     sessionArchived: 'archive',
 } as const satisfies Record<SessionLifecycleKind, IconName>;
 
-export function resolveTriggerEventGroup(trigger: TriggerSummarySource): TriggerEventGroup {
-    const title = formatTriggerSummary(trigger);
+/** The relation glyph of an Action trigger: before (into the Action) and after (out of it); every trigger list draws it. */
+export const ACTION_PHASE_GLYPHS = { before: 'sign-in', after: 'sign-out' } as const satisfies Record<'before' | 'after', IconName>;
+
+export function resolveTriggerEventGroup(trigger: TriggerSummarySource, title = formatTriggerSummary(trigger)): TriggerEventGroup {
     switch (trigger.kind) {
+        case 'action':
+            if (!('phase' in trigger)) return { id: 'action:consent', glyph: 'play', title };
+            return { id: `action:${JSON.stringify([trigger.phase, trigger.actionIds, trigger.mode, trigger.onFailure])}`,
+                glyph: ACTION_PHASE_GLYPHS[trigger.phase], title };
         case 'sessionLifecycle': {
             const kind = readSessionLifecycleKind(trigger.events);
-            return { id: `lifecycle:${kind}`, glyph: LIFECYCLE_GLYPHS[kind], title };
+            return { id: `lifecycle:${kind}`, glyph: TRIGGER_LIFECYCLE_GLYPHS[kind], title };
         }
         case 'schedule':
             return { id: `schedule:${title}`, glyph: 'clock', title };

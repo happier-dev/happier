@@ -1,6 +1,6 @@
 import { MachineTransferSendEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { readMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { readMachineAvailabilityStates } from '@/app/machines/machineStateGuards';
 import { Server, Socket } from 'socket.io';
 
 import {
@@ -11,6 +11,15 @@ import {
 const MACHINE_TRANSFER_MAX_BYTES_ERROR = 'Server-routed machine transfer exceeds the configured max-bytes limit';
 const MACHINE_TRANSFER_MAX_ACTIVE_TRANSFERS_ERROR =
   'Server-routed machine transfer exceeds the configured active-transfer limit';
+
+// Transfers admitted once at open/first-frame skip per-chunk DB availability queries;
+// revocation/replacement disconnects the machine-scoped socket and clears active keys.
+const admittedMachineTransfers = new Set<string>();
+
+function buildAdmittedTransferKey(identity: TransferRelayLogicalIdentity): string {
+  const participants = [...identity.participants].sort();
+  return JSON.stringify([identity.userId, participants[0], participants[1], identity.transferId]);
+}
 
 type MachineTransferScopeKey = string;
 
@@ -103,6 +112,7 @@ export function machineTransferHandler(
   )
     ? Math.floor(ctx.serverRoutedTransferMaxActiveTransfersPerSocket)
     : 128;
+  const socketAdmittedTransferKeys = new Set<string>();
 
   socket.on(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, async (raw: unknown) => {
     const sourceMachineId = typeof (socket.data as any)?.machineId === 'string' ? (socket.data as any).machineId : '';
@@ -124,32 +134,52 @@ export function machineTransferHandler(
       return;
     }
 
-    const sourceState = await readMachineAvailabilityState({ accountId: userId, machineId: sourceMachineId });
-    if (sourceState === 'revoked' || sourceState === 'replaced' || sourceState === 'missing') {
-      socket.emit(SOCKET_RPC_EVENTS.ERROR, {
-        type: 'machine-transfer',
-        error: sourceState === 'replaced' ? 'Machine replaced' : 'Machine unavailable',
-      });
-      return;
-    }
+    const transferId = parsed.data.envelope.transferId;
+    const targetMachineId = parsed.data.targetMachineId;
+    const logicalIdentity = buildMachineTransferLogicalIdentity({
+      userId,
+      sourceMachineId,
+      targetMachineId,
+      transferId,
+    });
+    const admittedKey = buildAdmittedTransferKey(logicalIdentity);
 
-    const targetState = await readMachineAvailabilityState({ accountId: userId, machineId: parsed.data.targetMachineId });
-    if (targetState === 'revoked' || targetState === 'replaced' || targetState === 'missing') {
-      socket.emit(SOCKET_RPC_EVENTS.ERROR, {
-        type: 'machine-transfer',
-        error: targetState === 'replaced' ? 'Machine replaced' : 'Machine unavailable',
+    if (!admittedMachineTransfers.has(admittedKey)) {
+      const states = await readMachineAvailabilityStates({
+        accountId: userId,
+        machineIds: [sourceMachineId, targetMachineId],
       });
-      return;
+      const sourceState = states.get(sourceMachineId) ?? 'missing';
+      const targetState = states.get(targetMachineId) ?? 'missing';
+      const unavailableState = sourceState !== 'available' ? sourceState : targetState;
+      if (unavailableState !== 'available') {
+        if (parsed.data.envelope.kind === 'open') {
+          // The requester settles by transfer id. Only its socket receives this
+          // refusal, since the peer was never admitted to the transfer.
+          socket.emit(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
+            sourceMachineId: targetMachineId,
+            targetMachineId: sourceMachineId,
+            envelope: { kind: 'abort', transferId, reason: 'transport_unavailable' },
+          });
+        }
+        socket.emit(SOCKET_RPC_EVENTS.ERROR, {
+          type: 'machine-transfer',
+          error: unavailableState === 'replaced' ? 'Machine replaced' : 'Machine unavailable',
+        });
+        return;
+      }
     }
 
     if (ctx.serverRoutedTransferEnabled === false) {
+      admittedMachineTransfers.delete(admittedKey);
+      socketAdmittedTransferKeys.delete(admittedKey);
       emitMachineTransferAbort({
         io: ctx.io,
         userId,
         deliverToMachineId: sourceMachineId,
-        sourceMachineId: parsed.data.targetMachineId,
+        sourceMachineId: targetMachineId,
         targetMachineId: sourceMachineId,
-        transferId: parsed.data.envelope.transferId,
+        transferId,
         reason: 'Server-routed machine transfer is disabled on this server',
       });
       socket.emit(SOCKET_RPC_EVENTS.ERROR, {
@@ -162,17 +192,11 @@ export function machineTransferHandler(
     const payloadSizeBytes = parsed.data.envelope.kind === 'chunk'
       ? getServerRoutedChunkPayloadSizeBytes(parsed.data.envelope)
       : null;
-    const transferId = parsed.data.envelope.transferId;
-    const targetMachineId = parsed.data.targetMachineId;
     const scopeKey = buildMachineTransferScopeKey({ userId, sourceMachineId });
-    const logicalIdentity = buildMachineTransferLogicalIdentity({
-      userId,
-      sourceMachineId,
-      targetMachineId,
-      transferId,
-    });
     const sourceParticipantKey = `machine:${sourceMachineId}`;
     const onParticipantDisconnect = () => {
+      admittedMachineTransfers.delete(admittedKey);
+      socketAdmittedTransferKeys.delete(admittedKey);
       emitMachineTransferAbort({
         io: ctx.io,
         userId,
@@ -185,6 +209,8 @@ export function machineTransferHandler(
     };
 
     if (parsed.data.envelope.kind === 'finish' || parsed.data.envelope.kind === 'abort') {
+      admittedMachineTransfers.delete(admittedKey);
+      socketAdmittedTransferKeys.delete(admittedKey);
       transferRelayLifecycle.terminateTransfer(logicalIdentity);
     } else if (parsed.data.envelope.kind === 'open' || parsed.data.envelope.kind === 'chunk') {
       if (parsed.data.envelope.kind === 'chunk' && payloadSizeBytes === null) {
@@ -235,6 +261,8 @@ export function machineTransferHandler(
       }
 
       if (lifecycleResult.kind === 'max-bytes-exceeded') {
+        admittedMachineTransfers.delete(admittedKey);
+        socketAdmittedTransferKeys.delete(admittedKey);
         emitMachineTransferAbort({
           io: ctx.io,
           userId,
@@ -250,6 +278,8 @@ export function machineTransferHandler(
         });
         return;
       }
+      admittedMachineTransfers.add(admittedKey);
+      socketAdmittedTransferKeys.add(admittedKey);
     } else {
       transferRelayLifecycle.observeTransferFrame({
         identity: logicalIdentity,
@@ -269,6 +299,10 @@ export function machineTransferHandler(
   });
 
   socket.on('disconnect', () => {
+    for (const key of socketAdmittedTransferKeys) {
+      admittedMachineTransfers.delete(key);
+    }
+    socketAdmittedTransferKeys.clear();
     transferRelayLifecycle.disconnectSocket(socket.id);
   });
 }

@@ -1,9 +1,21 @@
-import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol';
-import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+
+export type ExecutionRunPublicStateUpdateOptions =
+  | Readonly<{ alreadyRetained: true }>
+  | Readonly<{ transcriptSettled: ExecutionRunBackendController }>;
+
+export type NotifyExecutionRunPublicStateUpdate = (runId: string, options?: ExecutionRunPublicStateUpdateOptions) => void;
+
+export function readBackendExecutionRunTurnInFlight(controller: ExecutionRunBackendController): boolean | undefined {
+  return controller.runtimeId ? controller.turnInFlight || controller.initialInputPending === true
+    || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined;
+}
 
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
@@ -12,8 +24,7 @@ export function projectExecutionRunPublicState(
   voiceTurnInFlight?: boolean,
 ): ExecutionRunPublicState {
   const turnInFlight = controller?.kind === 'backend'
-    ? controller.runtimeId ? controller.turnInFlight || controller.initialInputPending === true
-      || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined
+    ? readBackendExecutionRunTurnInFlight(controller)
     : controller?.kind === 'voice_agent' ? voiceTurnInFlight : undefined;
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
@@ -26,14 +37,27 @@ export function projectExecutionRunPublicState(
     teamCredentialModel: run.launch?.teamCredentialModel,
     connectedServices: run.launch?.connectedServicesSelection,
   });
+  const sideQuestionMeta = run.intent === 'side_question' && run.structuredMeta?.kind === 'side_question.v1'
+    ? readRecord(run.structuredMeta.payload)
+    : undefined;
+  const contextMode = ExecutionRunPublicStateSchema.shape.sideQuestionContextMode.safeParse(sideQuestionMeta?.contextMode);
+  const effectiveModel = ExecutionRunPublicStateSchema.shape.sideQuestionEffectiveModelId.safeParse(
+    run.intent === 'side_question' ? run.effectiveEngine?.modelId ?? sideQuestionMeta?.modelId : undefined,
+  );
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
     backendTarget: run.backendTarget, ...(run.display ? { display: run.display } : {}),
     ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+    ...(run.profileId ? { profileId: run.profileId } : {}),
+    ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
+    ...(run.promoted === undefined ? {} : { promoted: run.promoted }),
+    ...(contextMode.success && contextMode.data !== undefined ? { sideQuestionContextMode: contextMode.data } : {}),
+    ...(effectiveModel.success && effectiveModel.data !== undefined ? { sideQuestionEffectiveModelId: effectiveModel.data } : {}),
     permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
+    approvalProfileId: run.approvalProfileId ?? null,
     status: run.status, lifecycle: resolveExecutionRunLifecycle(run, controller).projection,
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
@@ -43,4 +67,20 @@ export function projectExecutionRunPublicState(
     startedAtMs: run.startedAtMs, ...(run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}),
     ...(run.finishedAtMs !== undefined ? { finishedAtMs: run.finishedAtMs } : {}), ...(run.error ? { error: run.error } : {}),
   });
+}
+
+function projectInputTurnWitness({ result: _result, error: _error, ...witness }: ExecutionRunInputTurnV1) {
+  return witness;
+}
+
+/** Clear Session socket frames use the Protocol owner's non-content error projection. */
+export function projectExecutionRunSessionUpdateState(run: ExecutionRunPublicState): ExecutionRunSessionUpdateState {
+  const { inputTurns, error, profileId: _profileId, profileSourceCustody: _profileSourceCustody, ...state } = run;
+  return { ...state,
+    ...(error ? { error: ExecutionRunSessionUpdateStateSchema.shape.error.parse(error) } : {}),
+    ...(inputTurns ? { inputTurns: {
+      occurrenceId: inputTurns.occurrenceId,
+      ...(inputTurns.current ? { current: projectInputTurnWitness(inputTurns.current) } : {}),
+      ...(inputTurns.last ? { last: projectInputTurnWitness(inputTurns.last) } : {}),
+    } } : {}) };
 }

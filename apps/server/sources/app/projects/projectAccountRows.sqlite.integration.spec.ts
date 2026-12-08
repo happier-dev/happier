@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -28,6 +29,66 @@ describe('Project Account rows (SQLite integration)', () => {
     }, 120_000);
     afterEach(async () => { await db.account.deleteMany(); });
     afterAll(async () => { await harness?.close(); });
+
+    it('conditionally lists the authorized projection while preserving legacy full reads', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const list = (payload: object) => app.inject({ method: 'POST', url: '/v1/account/project-rows/list', headers, payload });
+            const write = (expectedRevision: number | 'absent') => app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers,
+                payload: { mutations: [mutation(graphKey, expectedRevision, { relationships: [] })], expectedRefs: [], topologyChange: false } });
+            expect((await write('absent')).json()).toMatchObject({ status: 'updated' });
+
+            const full = await list({});
+            expect(full.json()).toMatchObject({ status: 'listed', rows: [{ key: graphKey, revision: 0 }] });
+            expect(full.headers.etag).toEqual(expect.any(String));
+            const validator = full.headers.etag;
+            const reads: unknown[] = [];
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'UserKVStore' && request.action === 'findMany') reads.push(request.args);
+            } });
+            try {
+                const unchanged = await list({ validator });
+                expect(unchanged.statusCode).toBe(204);
+                expect(unchanged.body).toBe('');
+                expect(reads).toHaveLength(1);
+                expect(reads[0]).toMatchObject({ select: { key: true, version: true } });
+                expect(reads[0]).not.toMatchObject({ select: { value: true } });
+            } finally { stop(); }
+            expect((await list({})).json()).toEqual(full.json());
+
+            const differentSelection = await list({ kinds: ['workspace-ref'], validator });
+            expect(differentSelection.statusCode).toBe(200);
+            expect(differentSelection.json()).toMatchObject({ status: 'listed', rows: [] });
+
+            expect((await write(0)).json()).toMatchObject({ status: 'updated' });
+            const changed = await list({ validator });
+            expect(changed.statusCode).toBe(200);
+            expect(changed.headers.etag).not.toBe(validator);
+            expect(changed.json()).toMatchObject({ status: 'listed', rows: [{ key: graphKey, revision: 1 }] });
+        });
+    });
+
+    it('requires the graph to replace an admitted managed checkout controller at the same path', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const key = refKey('managed-checkout');
+        const original = { v: 2, kind: 'managed', id: key.id, serverId: key.serverId, managedId: 'managed-workspace',
+            controller: { machineId: 'controller', installationId: 'accepted-installation' }, rootPath: '/work/repo', createdAtMs: 1 };
+        const replacement = { ...original, controller: { ...original.controller, installationId: 'different-installation' } };
+        await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
+            const send = async (operation: string, payload: unknown) => (await app.inject({
+                method: 'POST', url: `/v1/account/project-rows/${operation}`, headers: { 'x-test-user-id': account.id }, payload,
+            })).json();
+            expect(await send('mutate', { expectedRefs: [], topologyChange: true, mutations: [
+                mutation(key, 'absent', original), mutation(graphKey, 'absent', { relationships: [] }),
+            ] })).toMatchObject({ status: 'updated' });
+            expect(await send('mutate', { expectedRefs: [], topologyChange: false,
+                mutations: [mutation(key, 0, replacement)] })).toEqual({ status: 'graph-required' });
+            expect(await send('read', { key })).toMatchObject({ status: 'present', row: { revision: 0, content: plain(key, original) } });
+            expect(await send('mutate', { expectedRefs: [], topologyChange: false,
+                mutations: [mutation(key, 0, { ...original, label: 'Renamed' })] })).toMatchObject({ status: 'updated' });
+        });
+    });
 
     it('records an exact checkout authoring relation once, opts in disclosure, preserves edits and clears on Forget', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -234,5 +295,33 @@ describe('Project Account rows (SQLite integration)', () => {
         expect(after.settings).toEqual(before.settings);
         expect(after.settingsVersion).toBe(before.settingsVersion);
         expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it('keeps pinned services as one row a reader lists only by asking for it, so an older default census never sees it', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const services = { kind: 'services-organization', serverId: 'home-a' } as const;
+        await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
+            const post = async (operation: string, payload: unknown) => (await app.inject({ method: 'POST', url: `/v1/account/project-rows/${operation}`,
+                headers: { 'x-test-user-id': account.id }, payload })).json();
+            expect(await post('mutate', { mutations: [mutation(services, 'absent', { pinnedEnvironmentIds: ['env-a'] }),
+                mutation(refKey('a'), 'absent', refValue('a')), mutation(graphKey, 'absent', { relationships: [] })],
+            expectedRefs: [], topologyChange: true })).toMatchObject({ status: 'updated' });
+            const kinds = (rows: { key: { kind: string } }[]) => rows.map(row => row.key.kind).sort();
+            expect(kinds((await post('list', {})).rows)).toEqual(['relationship-graph', 'workspace-ref']);
+            const asked = await post('list', { kinds: ['workspace-ref', 'relationship-graph', 'project-organization', 'services-organization'], serverId: 'home-a' });
+            expect(kinds(asked.rows)).toEqual(['relationship-graph', 'services-organization', 'workspace-ref']);
+            expect(asked.rows.find((row: { key: { kind: string } }) => row.key.kind === 'services-organization'))
+                .toMatchObject({ content: { t: 'plain', v: { value: { pinnedEnvironmentIds: ['env-a'] } } } });
+        });
+        // An encryption-mode migration re-seals every row the Account holds: pinned services are never left behind.
+        const { migrateProjectAccountRowsForAccountModeInTx } = await import('./projectAccountRowsEncryptionMigration');
+        const { inTx } = await import('@/storage/inTx');
+        const item = (key: ProjectAccountRowKeyV1, value: unknown) => ({ key, expectedRevision: 0, content: plain(key, value) });
+        const projectItems = [item(refKey('a'), refValue('a')), item(graphKey, { relationships: [] })];
+        await expect(inTx(tx => migrateProjectAccountRowsForAccountModeInTx(tx, { accountId: account.id, toMode: 'plain',
+            directive: { items: projectItems } as never }))).resolves.toEqual({ status: 'migration_incomplete' });
+        await expect(inTx(tx => migrateProjectAccountRowsForAccountModeInTx(tx, { accountId: account.id, toMode: 'plain',
+            directive: { items: [...projectItems, item(services, { pinnedEnvironmentIds: ['env-a'] })] } as never })))
+            .resolves.toMatchObject({ status: 'applied', rows: expect.arrayContaining([expect.objectContaining({ key: services, revision: 1 })]) });
     });
 });

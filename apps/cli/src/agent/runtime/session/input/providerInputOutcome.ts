@@ -1,5 +1,5 @@
-import type { ProviderBoundModelRef } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isPreDispatchInputRejectionCodeV1, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 
 type NativeInputAcceptedEvent = Extract<
     AgentSessionRuntimeEvent,
@@ -47,9 +47,9 @@ export type RuntimeExactProviderInputOutcome =
     }>)
     | (RuntimeExactProviderInputOutcomeBase & Readonly<{
         type: 'input-rejected-before-provider';
-        reason: 'provider_unavailable_before_acceptance' | 'host_retired_before_dispatch';
+        reason: 'provider_unavailable_before_acceptance' | 'host_retired_before_dispatch' | PreDispatchInputRejectionCodeV1;
         diagnostic: NativeInputRejectedEvent['diagnostic'];
-        retryable: true;
+        retryable: boolean;
         retireLocalCustodyAfterDurableBlock: true;
     }>);
 
@@ -66,6 +66,7 @@ export type SessionProviderInputOutcomeIdentity = Readonly<{
 
 export type SessionProviderInputRejectedBeforeEffectReason =
     | 'provider_rejected_before_acceptance'
+    | PreDispatchInputRejectionCodeV1
     | 'terminal_composer_draft'
     | 'runtime_config_blocked'
     | 'provider_unavailable_before_acceptance'
@@ -85,7 +86,8 @@ export function isReversibleSessionProviderInputBlockReason(
 function readSessionProviderInputRejectedBeforeEffectReason(
     value: unknown,
 ): SessionProviderInputRejectedBeforeEffectReason {
-    return value === 'terminal_composer_draft'
+    return isPreDispatchInputRejectionCodeV1(value)
+        || value === 'terminal_composer_draft'
         || value === 'runtime_config_blocked'
         || value === 'provider_unavailable_before_acceptance'
         || value === 'host_retired_before_dispatch'
@@ -107,10 +109,6 @@ export type SessionProviderInputOutcome =
         providerTurnId?: string;
         providerDeliveryKind?: RuntimeAcceptedOutcome['delivery']['kind'];
         acceptedAtMs?: number;
-        appliedModel?: Readonly<{
-            provider: string;
-            selection: ProviderBoundModelRef;
-        }>;
     }>)
     | (SessionProviderInputOutcomeIdentity & Readonly<{
         kind: 'rejected_before_effect';
@@ -355,15 +353,11 @@ export function normalizeHostProviderInputOutcome(
  */
 export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
     getTarget(): SessionProviderInputOutcomeTarget;
-    takeAppliedModel?(localId: string): Readonly<{
-        provider: string;
-        selection: ProviderBoundModelRef;
-    }> | null;
-    discardAppliedModel?(localId: string): void;
     /** Exact retained inputs actually represented by this host-prepared dispatch. */
-    readRepresentedPendingInputs?(localId: string): readonly SessionProviderInputOutcomeIdentity[];
+    readRepresentedPendingInputs?(localId: string): readonly RepresentedProviderInput[];
     observeAcceptedEffect?(localId: string, pendingSettlement?: Promise<void>): void;
     discardAcceptedEffect?(localId: string): void;
+    releaseRejectedBeforeProviderPromptIdentity?(target: SessionProviderInputOutcomeTarget, identity: SessionProviderInputOutcomeIdentity): void;
 }>): (outcome: HostProviderInputOutcomeEvidence) => void {
     const decisiveOutcomeBySessionAndLocalId = new Map<
         string,
@@ -405,17 +399,14 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
             outcome.kind === 'rejected_before_effect'
             && isSessionProviderInputOutcomeTerminal(outcome)
         ) {
-            params.discardAppliedModel?.(outcome.localId);
             params.discardAcceptedEffect?.(outcome.localId);
         }
         if (outcome.kind === 'accepted') {
-            const appliedModel = params.takeAppliedModel?.(outcome.localId) ?? null;
             let settlement: void | Promise<boolean | void>;
             try {
-                const accepted = appliedModel ? { ...outcome, appliedModel } : outcome;
                 settlement = precedingSettlement
-                    ? precedingSettlement.then(() => target.observeProviderInputSettlement(accepted))
-                    : target.observeProviderInputSettlement(accepted);
+                    ? precedingSettlement.then(() => target.observeProviderInputSettlement(outcome))
+                    : target.observeProviderInputSettlement(outcome);
             } catch (error) {
                 params.observeAcceptedEffect?.(outcome.localId);
                 throw error;
@@ -431,7 +422,14 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
             else params.observeAcceptedEffect?.(outcome.localId);
             return pendingSettlement;
         }
-        target.observeProviderInputSettlement(outcome);
+        const settlement = target.observeProviderInputSettlement(outcome);
+        if (outcome.kind === 'rejected_before_effect' && settlement) {
+            void settlement.then((retired) => {
+                // Pending alone decides whether the durable block retired local custody.
+                // Release the queue's remembered identity so an explicit Send now can return it.
+                if (retired === true) params.releaseRejectedBeforeProviderPromptIdentity?.(target, outcome);
+            }, () => undefined);
+        }
         return undefined;
     };
 
@@ -448,20 +446,30 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
                 - (right.userMessageSeq ?? Number.MAX_SAFE_INTEGER));
         const seen = new Set([outcome.localId]);
         let precedingSettlement: Promise<void> | undefined;
-        for (const input of represented) {
-            if (seen.has(input.localId)) continue;
+        const settleRepresented = (input: RepresentedProviderInput) => {
+            if (seen.has(input.localId)) return;
             seen.add(input.localId);
             precedingSettlement = observeNormalized({ ...outcome, ...input,
                 userMessageSeqs: input.userMessageSeqs }, target, precedingSettlement) ?? precedingSettlement;
+        };
+        for (const input of represented) {
+            if (!input.settleAfterPrimary) settleRepresented(input);
         }
-        observeNormalized(outcome, target, precedingSettlement);
+        // Another Follow wake is FIFO work, even when the same native input
+        // represented it. Its primary must retire before the companion settles.
+        precedingSettlement = observeNormalized(outcome, target, precedingSettlement) ?? precedingSettlement;
+        for (const input of represented) {
+            if (input.settleAfterPrimary) settleRepresented(input);
+        }
     };
 }
+
+type RepresentedProviderInput = SessionProviderInputOutcomeIdentity & Readonly<{ settleAfterPrimary?: true }>;
 
 export type RegisterProviderAcceptedEffect = (
     localId: string,
     onAccepted: ((pendingSettlement?: Promise<void>) => void) | null,
-    representedInputs?: readonly SessionProviderInputOutcomeIdentity[],
+    representedInputs?: readonly RepresentedProviderInput[],
 ) => void;
 
 /** The Session host's single exact-input effect registry and outcome binding. */
@@ -475,7 +483,7 @@ export function createSessionProviderInputOutcomeBinding(params: Omit<
 }> {
     const acceptedEffects = new Map<string, {
         effects: Array<(pendingSettlement?: Promise<void>) => void>;
-        representedInputs: readonly SessionProviderInputOutcomeIdentity[];
+        representedInputs: readonly RepresentedProviderInput[];
     }>();
     const registerProviderAcceptedEffect: RegisterProviderAcceptedEffect = (localId, onAccepted, representedInputs) => {
         if (!onAccepted && !representedInputs?.length) {

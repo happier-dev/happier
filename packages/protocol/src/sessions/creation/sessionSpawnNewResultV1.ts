@@ -1,11 +1,13 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { ActionFailureCauseV1Schema, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { TerminalHostUnavailableSpawnErrorDetailSchema } from '../spawnSession.js';
 
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../messages/sessionInputAdmissionRejectionV1.js';
-import { SessionAccessErrorCodeV1Schema } from '../access/sessionAccessOperationsV1.js';
+import { SessionAccessErrorCodeV1Schema } from '../access/sessionAccessErrorCodeV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import {
   SESSION_ORGANIZATION_MAX_ASSIGNMENTS_PER_MUTATION,
 } from '../organization/constants.js';
@@ -14,8 +16,9 @@ import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { SessionFollowSourceKeyPreparationResultV1Schema } from '../follow/sessionFollowSourceKeyPreparationV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
-import { SessionSpawnLaunchErrorV1Schema } from '../spawnSession.js';
-import { ActionOperationAddressV1Schema } from '../../actions/specs/actionOperations.js';
+import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
+import { SPAWN_SESSION_ERROR_CODES } from './spawnSessionErrorCode.js';
+import { ActionOperationAddressV1Schema } from '../../actions/operations/addressV1.js';
 import {
   SessionCreationOpaqueIdV1Schema,
   SessionExecutionTargetV1Schema,
@@ -78,6 +81,14 @@ export type SessionSpawnNewInitialInputDispositionV1 = z.infer<
 export const SessionForkFilesNotCopiedV1Schema = lazyZodSchema(() => z.strictObject({ reason: z.literal('cross_machine') }));
 export type SessionForkFilesNotCopiedV1 = z.infer<typeof SessionForkFilesNotCopiedV1Schema>;
 
+/** An optional CLI update never changes the successful Session birth settlement. */
+export const SessionAgentUpdateNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  agentId: z.string().check(z.trim(), z.minLength(1)),
+  status: z.enum(['pending', 'failed']),
+  requestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export type SessionAgentUpdateNoticeV1 = z.infer<typeof SessionAgentUpdateNoticeV1Schema>;
+
 const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
   z.enum([
     'invalid_input',
@@ -94,11 +105,17 @@ const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
     'cancelled',
     'spawn_failed',
     'agent_cli_missing',
+    'agent_cli_not_ready',
     'agent_signed_out',
+    SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING,
+    SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
   ]),
   SessionAccessErrorCodeV1Schema,
 ]));
 export type SessionSpawnNewErrorCodeV1 = z.infer<typeof SessionSpawnNewErrorCodeV1Schema>;
+
+/** The guest reconnected and its lookup found no committed birth for the pending start. */
+export const SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH = 'daemon_reconnected_before_session_birth_confirmed';
 
 /** Content-free predicates; diagnostic facts never supply target or caller authority. */
 export const SessionSpawnNewIncompatibleTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -138,6 +155,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     attestedContext: z.optional(SessionAttestedContextV1Schema),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
     sourceKeyPreparation: z.optional(SessionFollowSourceKeyPreparationResultV1Schema),
+    agentUpdate: z.optional(SessionAgentUpdateNoticeV1Schema),
   }),
   z.strictObject({
     type: z.literal('pending'),
@@ -145,11 +163,21 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     outcome: z.enum(['accepted', 'unknown']),
     /** Existing receiving-host operation; observation never starts another create. */
     operation: z.optional(ActionOperationAddressV1Schema),
-  }),
+    /** Committed/attached proof for an opted-in observer, never input acceptance or native readiness. */
+    sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  }).check(z.refine(value => value.sessionId === undefined || value.outcome === 'accepted', {
+    path: ['sessionId'], message: 'Committed Session proof requires an accepted receipt.',
+  })),
   z.strictObject({
     type: z.literal('error'),
     code: SessionSpawnNewErrorCodeV1Schema,
     retryable: z.boolean(),
+    /** The Session committed for this launch, even if its runner did not start. */
+    sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+    /** Content-free lower-layer cause, retaining its original admission phase. */
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    /** Explicit producer evidence; absence says nothing about attempted effects. */
+    effectAttempted: z.optional(z.boolean()),
     agentId: z.optional(z.string().check(z.refine((value) => value.trim().length > 0))),
     providerError: z.optional(ProviderErrorV1Schema),
     terminalHostError: z.optional(TerminalHostUnavailableSpawnErrorDetailSchema),
@@ -159,8 +187,13 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     if (value.incompatibleTarget && (value.code !== 'incompatible_target' || value.retryable)) {
       context.addIssue({ code: 'custom', path: ['incompatibleTarget'], message: 'Incompatibility predicates require a non-retryable incompatible target.' });
     }
-    if (value.launchError && value.code !== 'spawn_failed' && value.code !== 'agent_signed_out') {
+    const policyRefusal = value.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING
+      || value.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD;
+    if (value.launchError && value.code !== 'spawn_failed' && value.code !== 'agent_signed_out' && !policyRefusal) {
       context.addIssue({ code: "custom", path: ['launchError'], message: 'Launch causes accompany spawn failures or signed-out Agent recovery only.' });
+    }
+    if (policyRefusal && (value.retryable || value.launchError?.code !== value.code || !value.launchError.policyPath)) {
+      context.addIssue({ code: 'custom', path: ['launchError'], message: 'Policy refusal requires a matching non-retryable launch cause and policy path.' });
     }
     if (value.launchError && value.code === 'agent_signed_out' && value.launchError.code !== value.code) {
       context.addIssue({ code: 'custom', path: ['launchError'], message: 'Agent recovery must match the signed-out refusal.' });
@@ -168,7 +201,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     if (value.terminalHostError && (value.code !== 'incompatible_target' || value.retryable)) {
       context.addIssue({ code: "custom", path: ['terminalHostError'], message: 'Terminal host setup failures require a non-retryable incompatible target.' });
     }
-    const agentPrecondition = value.code === 'agent_cli_missing' || value.code === 'agent_signed_out';
+    const agentPrecondition = value.code === 'agent_cli_missing' || value.code === 'agent_cli_not_ready' || value.code === 'agent_signed_out';
     if (agentPrecondition !== (value.agentId !== undefined)) {
       context.addIssue({ code: "custom", path: ['agentId'], message: 'Agent identity is required only for an Agent precondition failure.' });
     }
@@ -208,6 +241,10 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     retryable: z.literal(false),
     details: OperationUpdateRequiredV1Schema,
   }),
+  z.extend(SessionTeamCredentialBindingMutationRejectionV1Schema, {
+    type: z.literal('error'),
+    retryable: z.literal(false),
+  }),
 ]));
 export type SessionSpawnNewResultV1 = z.infer<typeof SessionSpawnNewResultV1Schema>;
 
@@ -216,6 +253,7 @@ export const SessionSpawnNewActionResultV1Schema = lazyZodSchema(() => z.union([
   SessionSpawnNewResultV1Schema._zod.def.options[1],
   SessionSpawnNewResultV1Schema._zod.def.options[2],
   SessionSpawnNewResultV1Schema._zod.def.options[3],
+  SessionSpawnNewResultV1Schema._zod.def.options[4],
 ]));
 export type SessionSpawnNewActionResultV1 = z.infer<typeof SessionSpawnNewActionResultV1Schema>;
 
@@ -231,4 +269,37 @@ export function readSessionSpawnNewActionResultV1(result: SessionSpawnNewActionR
   return { ...result, organizationPlacement: {
     folderId: result.organizationPlacement.sectionId, tagIds: result.organizationPlacement.tagIds,
   } };
+}
+
+/** Canonical Action failure projection for a closed Session creation refusal. */
+export function projectSessionSpawnNewRefusalFailureV1(
+  refusal: Extract<SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1, { type: 'error' }>,
+): Extract<ActionExecuteResult, { ok: false }> {
+  const launchError = 'launchError' in refusal ? refusal.launchError : undefined;
+  const { agentIsolationRefusal, connectionPhase, failureCause: runtimeCause, spawnFailure } = launchError ?? {};
+  const specificLaunchCode = launchError && launchError.code.toLowerCase() !== refusal.code
+    ? launchError.code : undefined;
+  const failureCause: ActionFailureCauseV1 | undefined =
+    ('failureCause' in refusal ? refusal.failureCause : undefined) ?? runtimeCause?.actionCause
+    ?? (launchError && (specificLaunchCode || agentIsolationRefusal || runtimeCause || connectionPhase || spawnFailure)
+      ? {
+        phase: agentIsolationRefusal ? `agent_isolation.${agentIsolationRefusal.phase}`
+          : runtimeCause ? `session.launch.${runtimeCause.phase}`
+          : connectionPhase ? `session.launch.${connectionPhase.replaceAll('-', '_')}` : 'session.launch',
+        errorClass: 'Error',
+        errorCode: specificLaunchCode ?? runtimeCause?.code ?? launchError.code,
+        httpStatus: runtimeCause?.httpStatus ?? launchError.currentnessFailure?.statusCode ?? null,
+        ...(spawnFailure?.errno ? { nativeErrorCode: spawnFailure.errno } : {}),
+        ...(agentIsolationRefusal ? { nativeErrorReason: agentIsolationRefusal.reason }
+          : spawnFailure?.reason ? { nativeErrorReason: spawnFailure.reason } : {}),
+      } : undefined);
+  return {
+    ok: false,
+    errorCode: refusal.code,
+    error: launchError?.message ?? refusal.code,
+    details: refusal,
+    ...(failureCause ? { failureCause } : {}),
+    ...('effectAttempted' in refusal && refusal.effectAttempted !== undefined
+      ? { effectAttempted: refusal.effectAttempted } : {}),
+  };
 }

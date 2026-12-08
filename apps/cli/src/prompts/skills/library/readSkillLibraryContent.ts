@@ -9,7 +9,14 @@ import { readCompleteSkillLibraryInventoryV1 } from '@happier-dev/protocol/promp
 
 export type SkillLibraryContent = Readonly<{ item: SkillLibraryItemV1; body: PromptBundleBodyV1 }>;
 export type SkillArtifactStore = Pick<ReturnType<typeof createCredentialedAccountArtifactStore>, 'list' | 'read'>
-  & Partial<Pick<ReturnType<typeof createCredentialedAccountArtifactStore>, 'readBodies'>>;
+  & Partial<Pick<ReturnType<typeof createCredentialedAccountArtifactStore>, 'readBodies' | 'readMany'>>;
+
+let cachedFirstPartySkillDigests: readonly string[] | null = null;
+function getFirstPartySkillDigests(): readonly string[] {
+  cachedFirstPartySkillDigests ??= FIRST_PARTY_SKILLS_V1.map(stub =>
+    computePromptBundleDigestV1({ v: 1, entries: [...stub.files], createdAtMs: 0, updatedAtMs: 0 }));
+  return cachedFirstPartySkillDigests;
+}
 
 /** Opened Artifact bodies retain their canonical bundle validation and digest owner. */
 export function readSkillArtifactContent(artifact: Pick<AccountArtifact, 'artifactId' | 'header' | 'body' | 'updatedAt'>): SkillLibraryContent | null {
@@ -40,7 +47,7 @@ export async function readSkillLibraryDigests(credentials: StoredCredentials): P
       if (!content) return null;
       digests.push(content.digest);
     }
-    for (const stub of FIRST_PARTY_SKILLS_V1) digests.push(computePromptBundleDigestV1({ v: 1, entries: [...stub.files], createdAtMs: 0, updatedAtMs: 0 }));
+    digests.push(...getFirstPartySkillDigests());
     return digests;
   } catch { return null; }
 }

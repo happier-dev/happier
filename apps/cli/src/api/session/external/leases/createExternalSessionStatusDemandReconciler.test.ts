@@ -423,4 +423,35 @@ describe('createExternalSessionStatusDemandReconciler', () => {
             'refreshCurrentDemand',
         ]);
     });
+
+    it('validates multiple demanded entries concurrently in one wave rather than serially', async () => {
+        let inFlight = 0;
+        let maxConcurrency = 0;
+        let releaseBarrier!: () => void;
+        const barrier = new Promise<void>((resolve) => {
+            releaseBarrier = resolve;
+        });
+        const onDemandChanges = vi.fn(async () => {});
+        const reconciler = createExternalSessionStatusDemandReconciler({
+            isCurrentLink: async () => {
+                inFlight += 1;
+                maxConcurrency = Math.max(maxConcurrency, inFlight);
+                if (inFlight >= 2) releaseBarrier();
+                await Promise.race([
+                    barrier,
+                    new Promise<void>((resolve) => setTimeout(resolve, 100)),
+                ]);
+                inFlight -= 1;
+                return true;
+            },
+            onDemandChanges,
+        });
+
+        await expect(reconciler.accept(replace('client-1', 1, [
+            { sessionId: 'session-1', linkGeneration: 'generation-1', demand: 'visible' },
+            { sessionId: 'session-2', linkGeneration: 'generation-1', demand: 'visible' },
+        ]))).resolves.toEqual({ state: 'applied', admittedEntries: 2 });
+        expect(maxConcurrency).toBeGreaterThanOrEqual(2);
+        expect(onDemandChanges).toHaveBeenCalledTimes(1);
+    });
 });

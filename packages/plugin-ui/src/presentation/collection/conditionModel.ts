@@ -2,6 +2,8 @@ import type {
     EntityFilterEvaluatorV1, EntityFilterFieldKindV1, EntityFilterRegistryV1, EntityFilterConditionOperatorV1,
 } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { HappierIconName } from '../content/Icon.js';
+import type { HappierMarkColor } from '../semantics.js';
 
 export type CollectionConditionValueOption = Readonly<{
     /** Choice identity. For a group, apply `values`, never this presentation key. */
@@ -12,6 +14,10 @@ export type CollectionConditionValueOption = Readonly<{
     disabled?: boolean;
     /** Frequency in the list's already-held ordinary corpus; absent when local facts are unavailable. */
     count?: number;
+    /** The value's own mark in the filter menu: a glyph, a colour (a label), or a person's face. */
+    icon?: HappierIconName;
+    swatch?: HappierMarkColor;
+    person?: string;
 }>;
 /** A presented value list's demand. Labels, checked state and counts do not change that demand. */
 export type CollectionConditionValueCountRequest = Readonly<{
@@ -25,15 +31,26 @@ export type CollectionConditionValueCounts = Readonly<{
 }>;
 export type CollectionConditionBindings = Readonly<{
     evaluator?: EntityFilterEvaluatorV1;
-    fields?: Readonly<Record<string, Readonly<{ label?: string; valueOptions?: readonly CollectionConditionValueOption[] }>>>;
+    /** Each field's declaration in this list: its words, its glyph in the filter menu, and its choices. */
+    fields?: Readonly<Record<string, Readonly<{
+        label?: string;
+        icon?: HappierIconName;
+        valueOptions?: readonly CollectionConditionValueOption[];
+        /** Its choices are still arriving: the menu keeps the last-known ones and says so in one quiet row. */
+        valuesLoading?: boolean;
+    }>>>;
     valueCounts?: CollectionConditionValueCounts;
 }>;
 export type CollectionConditionField = Readonly<{
     id: string;
     label: string;
+    /** The field's glyph, from its declaration: the menu draws it beside the property and its token. */
+    icon?: HappierIconName;
     kind: EntityFilterFieldKindV1;
     operators: readonly EntityFilterConditionOperatorV1[];
     valueOptions: readonly CollectionConditionValueOption[];
+    /** Choices still arriving (see {@link CollectionConditionBindings}). */
+    valuesLoading?: boolean;
 }>;
 export type CollectionCondition = Readonly<{
     fieldId: string;
@@ -74,6 +91,41 @@ export function collectionConditionOptionValues(option: CollectionConditionValue
 /** A choice is picked when every value it stands for is in the condition. */
 export function isCollectionConditionOptionPicked(values: readonly JsonValue[], option: CollectionConditionValueOption): boolean {
     return collectionConditionOptionValues(option).every(value => includesJsonValue(values, value));
+}
+
+type CollectionQuickChoiceModel = Readonly<{ rows: readonly CollectionConditionRow[]; availableFields?: readonly CollectionConditionField[] }>;
+
+/** What a choice stands for in its condition: itself, or the registry's whole group (a Work status is several states). */
+export function collectionConditionChoiceValues(model: CollectionQuickChoiceModel, fieldId: string, value: JsonValue): readonly JsonValue[] {
+    const field = model.availableFields?.find(candidate => candidate.id === fieldId)
+        ?? model.rows.find(candidate => candidate.fieldId === fieldId)?.field;
+    const option = field?.valueOptions.find(candidate => sameJsonValue(candidate.value, value));
+    return option ? collectionConditionOptionValues(option) : [value];
+}
+
+/** Whether a choice is on: the field's "is" condition holds everything it stands for. */
+export function isCollectionConditionChoiceOn(model: CollectionQuickChoiceModel, fieldId: string, value: JsonValue): boolean {
+    const row = model.rows.find(candidate => candidate.fieldId === fieldId && candidate.operator === 'is');
+    return row !== undefined && collectionConditionChoiceValues(model, fieldId, value).every(item => includesJsonValue(row.values, item));
+}
+
+/**
+ * One choice's one-press edit (a filter chip): off when the field's "is" condition holds it, otherwise added to that
+ * condition. A set keeps its other values; the last value removes the row.
+ */
+export function toggleCollectionConditionValue(model: CollectionQuickChoiceModel, fieldId: string, value: JsonValue): CollectionConditionEdit {
+    const values = collectionConditionChoiceValues(model, fieldId, value);
+    const row = model.rows.find(candidate => candidate.fieldId === fieldId && candidate.operator === 'is');
+    if (!row) return { type: 'add', condition: { fieldId, operator: 'is', values } };
+    if (!isCollectionConditionChoiceOn(model, fieldId, value)) {
+        // A set gathers its choices; any other field holds one, so the press replaces it.
+        if (row.field && row.field.kind !== 'set') return { type: 'change', rowId: row.id, condition: { fieldId, operator: 'is', values } };
+        const added = values.filter(item => !includesJsonValue(row.values, item));
+        return { type: 'change', rowId: row.id, condition: { fieldId, operator: 'is', values: [...row.values, ...added] } };
+    }
+    const rest = row.values.filter(candidate => !includesJsonValue(values, candidate));
+    return rest.length === 0 ? { type: 'remove', rowId: row.id }
+        : { type: 'change', rowId: row.id, condition: { fieldId, operator: 'is', values: rest } };
 }
 
 /** Isolated option predicates, compiled once per demand through the registry's selection owner. */
@@ -170,6 +222,8 @@ export function conditionModelFromFilter<Filter, Facts>(
         const counts = bindings.valueCounts?.fieldId === descriptor.id ? bindings.valueCounts.options : undefined;
         const field: CollectionConditionField = {
             id: descriptor.id, label: presentation?.label ?? descriptor.id, kind: descriptor.kind,
+            ...(presentation?.icon === undefined ? {} : { icon: presentation.icon }),
+            ...(presentation?.valuesLoading === true ? { valuesLoading: true } : {}),
             operators: descriptor.conditions?.operators ?? [],
             valueOptions: counts ? canonicalOptions.map(option => {
                 const count = counts.find(candidate => sameJsonValue(candidate.value, option.value))?.count;
@@ -178,7 +232,8 @@ export function conditionModelFromFilter<Filter, Facts>(
         };
         const available = Boolean(descriptor.conditions && descriptor.evaluators.includes(bindings.evaluator ?? 'list'));
         if (available) availableFields.push(field);
-        if (!descriptor.isActive(filter)) continue;
+        // The field owner decides what narrows under this evaluator (a list skips an empty or opaque selection).
+        if (!descriptor.isActive(filter) || !descriptor.compile(filter, bindings.evaluator ?? 'list')) continue;
         // Stored future selections must stay visible. Only the owner can admit their values.
         let conditions: ReturnType<NonNullable<typeof descriptor.conditions>['project']> | undefined = undefined;
         try { conditions = descriptor.conditions?.project(filter); } catch { conditions = undefined; }

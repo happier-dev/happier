@@ -114,20 +114,6 @@ export type PluginExecSystemToolGrantRecord = Readonly<{
     expiresAt: number | null;
 }>;
 
-export type PluginExecAgentCliGrantRecord = Readonly<{
-    kind: 'agent-cli';
-    grantId: string;
-    agentId: string;
-    source: string;
-    resolvedPath: string;
-    executablePath: string;
-    expiresAt: number | null;
-}>;
-
-export type PluginExecExecutableGrantRecord =
-    | PluginExecSystemToolGrantRecord
-    | PluginExecAgentCliGrantRecord;
-
 export type ResolvedSystemToolLaunch = Readonly<{
     grant: PluginExecSystemToolGrantRecord;
     launch: ExecBinaryLaunchInputV1;

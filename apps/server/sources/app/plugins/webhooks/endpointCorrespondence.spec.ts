@@ -36,6 +36,7 @@ function endpointRow(overrides: Record<string, unknown> = {}) {
         enabled: true,
         revokedAt: null,
         providerConfirmedAt: new Date("2026-08-23T00:00:00.000Z"),
+        telegramStatusNoticeBinding: null,
         route: { enabled: true, revokedAt: null },
         ...overrides,
     };
@@ -75,7 +76,8 @@ describe("plugin webhook endpoint correspondence", () => {
             serverIdentityId: "server-1",
             accountId: "account-1",
             input: accountEndpointInput,
-        })).resolves.toEqual({ kind: "ready", webhookEndpointId: endpointId, revision: 2 });
+        })).resolves.toEqual({ kind: "ready", webhookEndpointId: endpointId, revision: 2, readiness: "ready",
+            contribution, targetMaterialization: target, sourceInstanceId: "source-1" });
         expect(mocks.endpointFindFirst).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
                 id: endpointId,
@@ -164,7 +166,8 @@ describe("plugin webhook endpoint correspondence", () => {
             serverIdentityId: "server-1",
             accountId: "account-1",
             input: accountEndpointInput,
-        })).resolves.toEqual({ kind: "ready", webhookEndpointId: endpointId, revision: 2 });
+        })).resolves.toEqual({ kind: "ready", webhookEndpointId: endpointId, revision: 2, readiness: "providerConfirmationRequired",
+            contribution, targetMaterialization: target, sourceInstanceId: "source-1" });
     });
 
     it("derives attachment from the one binding-availability projection, not a query predicate", async () => {

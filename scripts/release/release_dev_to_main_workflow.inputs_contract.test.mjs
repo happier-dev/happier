@@ -21,7 +21,7 @@ test('release workflow uses compact grouped inputs', async () => {
   }
 
   assert.equal(inputs.checks_profile, undefined, 'the public release profile owns its checks mapping');
-  assert.deepEqual(inputs.validation_profile.options, ['auto', 'integrated', 'stable']);
+  assert.deepEqual(inputs.validation_profile.options, ['auto', 'integrated', 'stable', 'hotfix']);
   assert.equal(inputs.validation_profile.default, 'auto');
   assert.equal(inputs.release_message, undefined, 'release notes come from the exact candidate changelog projection');
   assert.equal(inputs.public_sdk_release_approval.type, 'string');
@@ -51,24 +51,25 @@ test('release workflow uses compact grouped inputs', async () => {
   }
 
   const { parsed: channel } = await loadWorkflow('release-channel.yml');
-  const dispatch = channel.jobs.release_preflight.steps.find((step) => step?.id === 'dispatch');
+  const dispatch = channel.jobs.plan.steps.find((step) => step?.id === 'dispatch');
   assert.equal(dispatch.env.PUBLIC_SDK_RELEASE_APPROVAL, '${{ inputs.public_sdk_release_approval }}');
-  assert.equal(channel.jobs.release_preflight.outputs.sdk_auth_readiness, '${{ steps.dispatch.outputs.sdk_auth_readiness }}');
+  assert.equal(channel.jobs.plan.outputs.sdk_auth_readiness, '${{ steps.dispatch.outputs.sdk_auth_readiness }}');
   assert.equal(
-    channel.jobs.release_admission.steps.at(-1).env.SDK_AUTH_READINESS,
-    '${{ needs.release_preflight.outputs.sdk_auth_readiness }}',
+    channel.jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs')).env.SDK_AUTH_READINESS,
+    '${{ needs.plan.outputs.sdk_auth_readiness }}',
   );
 });
 
 test('release workflow resolves the public profile internally before CI and planning', async () => {
   const { raw, parsed } = await loadWorkflow('release-channel.yml');
-  const resolver = parsed.jobs.resolve_validation_profile;
-  const resolverStep = resolver?.steps?.find((step) => step?.id === 'resolve');
+  const resolver = parsed.jobs.plan;
+  const resolverStep = resolver?.steps?.find((step) => step?.id === 'profile');
 
   assert.ok(resolver, 'workflow dispatch must resolve profile ownership before callers can schedule checks');
-  assert.deepEqual(resolver.needs, ['release_actor_guard']);
-  assert.equal(resolver.outputs.profile, '${{ steps.resolve.outputs.profile }}');
-  assert.equal(resolver.outputs.checks_profile, '${{ steps.resolve.outputs.checks_profile }}');
+  assert.equal(parsed.jobs.resolve_validation_profile, undefined);
+  assert.ok(resolver.steps.indexOf(resolverStep) < resolver.steps.findIndex(step => step.id === 'dispatch'));
+  assert.equal(resolver.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
+  assert.equal(resolver.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
   assert.equal(resolverStep?.env?.VALIDATION_PROFILE, '${{ inputs.validation_profile }}');
   assert.match(
     resolverStep?.run ?? '',
@@ -76,11 +77,8 @@ test('release workflow resolves the public profile internally before CI and plan
   );
   assert.doesNotMatch(resolverStep?.run ?? '', /CHECKS_PROFILE/);
 
-  assert.deepEqual(parsed.jobs.release_preflight.needs, ['resolve_validation_profile']);
-  assert.equal(parsed.jobs.release_preflight.if, "${{ needs.resolve_validation_profile.result == 'success' }}");
-  assert.ok(parsed.jobs.plan.needs.includes('resolve_validation_profile'));
-  assert.equal(parsed.jobs.plan.outputs.validation_profile, '${{ needs.resolve_validation_profile.outputs.profile }}');
-  assert.equal(parsed.jobs.plan.outputs.checks_profile, '${{ needs.resolve_validation_profile.outputs.checks_profile }}');
+  assert.equal(parsed.jobs.plan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
+  assert.equal(parsed.jobs.plan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
   assert.doesNotMatch(raw, /inputs\.checks_profile/, 'no workflow path may retain a caller-selected checks profile');
 });
 
@@ -89,7 +87,7 @@ test('release workflow derives promotion inputs from confirm and uses compact de
   const promoteMain = parsed.jobs.promote_main;
 
   assert.match(raw, /CONFIRM:\s*\$\{\{ inputs\.confirm \}\}/, 'confirm should cross the workflow boundary as environment data');
-  assert.match(promoteMain.with.source, /inputs\.confirm/, 'confirm should select the production source branch');
+  assert.equal(promoteMain.with.source, '${{ needs.plan.outputs.source_ref }}', 'canonical preflight resolves the production source branch from confirm');
   assert.match(promoteMain.with.mode, /inputs\.confirm/, 'confirm should select the production promotion mode');
   assert.match(promoteMain.with.confirm, /inputs\.confirm/, 'confirm should select the promotion confirmation text');
   assert.doesNotMatch(raw, /confirm="\$\{\{ inputs\.confirm \}\}"/, 'workflow input must not be interpolated into shell source');
@@ -105,8 +103,8 @@ test('release workflow derives promotion inputs from confirm and uses compact de
   assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',website,'\)/);
   assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',docs,'\)/);
 
-  assert.equal(parsed.jobs.deploy_ui.with.desktop_mode, '${{ needs.deploy_plan.outputs.deploy_ui_desktop_mode }}');
-  assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_desktop_mode), /inputs\.desktop_mode/);
+  assert.equal(parsed.jobs.deploy_ui.with.desktop_mode, '${{ needs.plan.outputs.deploy_ui_desktop_mode }}');
+  assert.match(String(parsed.jobs.plan.outputs.deploy_ui_desktop_mode), /inputs\.desktop_mode/);
   assert.doesNotMatch(raw, /desktop_build:\s*\$\{\{ inputs\.desktop_mode != 'none' \}\}/);
   assert.doesNotMatch(raw, /desktop_publish_release:\s*\$\{\{ inputs\.desktop_mode == 'build_and_publish' \}\}/);
   assert.doesNotMatch(raw, /expo_builder:\s*eas_cloud/);

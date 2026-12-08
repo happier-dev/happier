@@ -1,22 +1,51 @@
-import { chmod, copyFile, cp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { chmod, copyFile, cp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readCachedFileDigest } from '../../apps/stack/scripts/utils/fs/cached_file_digest.mjs';
 import { createHash } from 'node:crypto';
-import { resolveDependencyInstallRoot, withDependencyConsumption } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { readDependencyPublicationState, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, waitForDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
+import { buildInputDependencyIdentityMatches } from '../../packages/cli-common/sourceRuntimeDependencies.mjs';
+import cliDistBuildManifest from '../../packages/cli-common/cliDistBuildManifest.cjs';
+import { packageNameOfSpecifier, readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
+export { buildInputDependencyIdentityMatches } from '../../packages/cli-common/sourceRuntimeDependencies.mjs';
 
-/**
- * Captures link external packages to the installed tree. Hold its existing
- * mutation custody through the entire finite consumption, not just mounting.
- * @template T
- * @param {{ sourceDir: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal }} input
- * @param {(env: NodeJS.ProcessEnv) => Promise<T>} consume
- */
-export async function withBuildInputDependencies({ sourceDir, env = process.env, signal }, consume) {
-  return await withDependencyConsumption({ installDir: resolveDependencyInstallRoot(sourceDir), env, signal }, consume);
+export async function readBuildInputDependencies({ sourceDir, env = process.env, component }) {
+  return await readDependencyPublicationState({ installDir: resolveDependencyInstallRoot(sourceDir), env, component });
 }
 
-/** Identity of an admitted input view, distinct from any emitted-code digest. */
-export async function readBuildInputIdentity({ sourceDir, files, options = [] }) {
+/** Reject a result that consumed an install while its writer was running. */
+export async function assertBuildInputDependencies({ sourceDir, env = process.env, state, component }) {
+  const current = await readBuildInputDependencies({ sourceDir, env, component });
+  if (!buildInputDependencyIdentityMatches(state, current) || state.generation !== current.generation) {
+    throw new BuildInputDriftError('[build] dependencies changed while producing the artifact; discard it and rerun the phase');
+  }
+}
+
+/**
+ * Captures link external packages to the installed tree. Wait for an active
+ * writer at startup, then check dependency publication without holding readers.
+ * @template T
+ * @param {{ sourceDir: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal, component?: string }} input
+ * @param {(env: NodeJS.ProcessEnv, publication: { state: Awaited<ReturnType<typeof readDependencyPublicationState>>, assertCurrent: () => Promise<void> }) => Promise<T>} consume
+ */
+export async function withBuildInputDependencies({ sourceDir, env = process.env, signal, component }, consume) {
+  const installDir = resolveDependencyInstallRoot(sourceDir);
+  await waitForDependencyRefresh({ installDir, env, signal });
+  const state = await readBuildInputDependencies({ sourceDir, env, component });
+  let checkedAtPublication = false;
+  const assertCurrent = async () => {
+    await assertBuildInputDependencies({ sourceDir, env, state, component });
+    checkedAtPublication = true;
+  };
+  const result = await consume(env, { state, assertCurrent });
+  if (!checkedAtPublication) await assertCurrent();
+  return result;
+}
+
+/** Identity of an admitted input view, distinct from any emitted-code digest.
+ * `directoryEntries` adds each directory's member names, for observers whose
+ * inputs include directory membership (additions/removals that change resolution). */
+export async function readBuildInputIdentity({ sourceDir, files, options = [], directoryEntries = false }) {
   const hash = createHash('sha256').update(JSON.stringify(options));
   for (const path of [...new Set(files)].sort()) {
     const absolute = join(sourceDir, path);
@@ -27,6 +56,13 @@ export async function readBuildInputIdentity({ sourceDir, files, options = [] })
     hash.update(JSON.stringify([path, info ? String(info.mode) : null]));
     if (info?.isFile()) hash.update(await readCachedFileDigest(absolute, info));
     else if (info?.isSymbolicLink()) hash.update(await readlink(absolute));
+    else if (directoryEntries && info?.isDirectory()) {
+      const entries = await readdir(absolute).catch(error => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+        throw error;
+      });
+      hash.update(JSON.stringify(entries?.sort() ?? null));
+    }
   }
   return hash.digest('hex');
 }
@@ -106,7 +142,8 @@ export async function captureBuildInputFiles({ sourceDir, captureDir, readPaths 
     await rm(join(captureDir, path), { recursive: true, force: true }).catch(error => { if (error.code !== 'ENOTDIR') throw error; });
     await copy(path);
   }
-  return { files: [...currentPaths].filter(path => copied.has(path)).sort(), rereadPaths };
+  return { files: [...currentPaths].filter(path => copied.has(path)).sort(), rereadPaths,
+    capturedAt: new Date().toISOString() };
 }
 
 /**
@@ -114,6 +151,29 @@ export async function captureBuildInputFiles({ sourceDir, captureDir, readPaths 
  * linked modules/task-state directories; its mutable journal must stay local.
  * @param {{ sourceModules: string, targetModules: string, excludedNames?: string[] }} input
  */
+/** Remove the links mountInstalledNodeModules made from `sourceModules` (physical
+ * captured entries stay), so a later mount can bind the target to another installation. */
+export async function unmountInstalledNodeModules({ sourceModules, targetModules }) {
+  const installedModules = await realpath(sourceModules).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (installedModules === null) return;
+  const entries = await readdir(targetModules, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    const target = join(targetModules, entry.name);
+    if (entry.isSymbolicLink()) {
+      const link = resolve(dirname(target), await readlink(target));
+      if (link === installedModules || link.startsWith(`${installedModules}${sep}`)) await rm(target, { force: true });
+    } else if (entry.isDirectory()) {
+      await unmountInstalledNodeModules({ sourceModules: join(installedModules, entry.name), targetModules: target });
+    }
+  }
+}
+
 export async function mountInstalledNodeModules({ sourceModules, targetModules, excludedNames = [] }) {
   await mkdir(targetModules, { recursive: true });
   // A capture may replace a source workspace alias with its captured sources.
@@ -127,39 +187,96 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
     if (error.code === 'ENOENT') return [];
     throw error;
   });
+  // Readiness authenticates the install's own input tree. Copying it into a
+  // capture can trigger pnpm refresh there when the captured inputs differ.
+  const readinessMarker = basename(resolveDependencyRefreshMarkerPath(dirname(installedModules)));
   for (const entry of entries) {
-    if (entry.name === '.pnpm-task-run-state-v1' || excludedNames.includes(entry.name)) continue;
+    if (entry.name === '.pnpm-task-run-state-v1' || entry.name === readinessMarker || excludedNames.includes(entry.name)) continue;
     const source = join(installedModules, entry.name);
     const target = join(targetModules, entry.name);
     const info = entry.isSymbolicLink() ? await stat(source) : entry;
-    if (info.isDirectory()) await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
-    // Files such as .modules.yaml need no shared writes or Windows symlink privilege.
-    else await copyFile(source, target);
+    const captured = await lstat(target).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (captured?.isFile() && info.isDirectory()) {
+      await unlink(target);
+    } else if (captured) {
+      // Preserve physical captured package inputs, while filling the remaining
+      // scope from installed tools. Never recurse through an installed link.
+      if (captured.isDirectory() && info.isDirectory()) {
+        await mountInstalledNodeModules({ sourceModules: source, targetModules: target });
+      }
+      continue;
+    }
+    if (info.isDirectory()) {
+      await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
+    } else if (entry.isSymbolicLink() && basename(targetModules) === '.bin') {
+      // The executable can import relative to its installed package. A copy
+      // would make Node resolve those imports from the captured .bin directory.
+      await symlink(source, target, 'file');
+    } else {
+      // Keep mutable metadata files such as .modules.yaml private.
+      await copyFile(source, target);
+    }
   }
 }
 
 /**
- * Reuse installed external tools, but resolve first-party packages inside the
- * capture. Publishers must never write through a link into live node_modules.
- * @param {{ sourceDir: string, captureDir: string, workspaceDirs: string[] }} input
+ * Reuse installed tools, resolving captured first-party packages inside the
+ * capture and tooling-only workspaces through their existing source owners.
+ * Publishers must never write through a link into live node_modules.
+ * @param {{ sourceDir: string, captureDir: string, workspaceDirs: string[], capturedFiles?: string[], capturedOnly?: boolean, modulesViewDir?: string }} input
  */
-export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs }) {
+export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, capturedFiles = [], capturedOnly = false, modulesViewDir = captureDir }) {
   const workspaces = new Map();
   for (const dir of workspaceDirs) {
     const capturedDir = join(captureDir, dir);
     const metadata = JSON.parse(await readFile(join(capturedDir, 'package.json'), 'utf8'));
-    if (typeof metadata.name === 'string' && metadata.name.startsWith('@happier-dev/')) workspaces.set(metadata.name, capturedDir);
+    if (typeof metadata.name === 'string' && metadata.name.startsWith('@happier-dev/')) {
+      workspaces.set(metadata.name, capturedOnly ? await realpath(capturedDir) : capturedDir);
+    }
   }
+  // Copied build tooling has workspace imports beyond the package build graph.
+  // Reuse its installed source owners, just like other unrelated workspaces;
+  // captured packages always take precedence over those live tooling links.
+  if (!capturedOnly && capturedFiles.length) {
+    const packages = await readWorkspacePackages(sourceDir);
+    for (const file of capturedFiles) {
+      if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+      const path = join(captureDir, file);
+      if (!(await lstat(path)).isFile()) continue;
+      for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(await readFile(path, 'utf8'))) {
+        const name = packageNameOfSpecifier(specifier);
+        if (name.startsWith('@happier-dev/') && !workspaces.has(name) && packages.has(name)) {
+          workspaces.set(name, packages.get(name).root);
+        }
+      }
+    }
+  }
+  // The checkout's root contains mutable links to the published generation.
+  // Mount the selected installed tree directly so file-map consumers can follow
+  // captured links without watching the checkout's intermediate node_modules.
+  const generation = readCurrentDependencyGeneration(sourceDir);
+  const installedRoot = generation ? join(resolveDependencyGenerationContainer(sourceDir), generation) : sourceDir;
   for (const dir of ['', ...workspaceDirs]) {
-    const sourceModules = join(sourceDir, dir, 'node_modules');
-    const modules = join(captureDir, dir, 'node_modules');
-    await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames: ['@happier-dev'] });
+    const sourceModules = join(installedRoot, dir, 'node_modules');
+    const modules = join(modulesViewDir, dir, 'node_modules');
+    // Compiler and runner caches are writes owned by the capture.
+    const excludedNames = capturedOnly ? ['@happier-dev', '.cache', '.vite', '.vite-temp'] : ['@happier-dev'];
+    await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames });
     await mkdir(join(modules, '@happier-dev'), { recursive: true });
-    const installedWorkspaces = await readdir(join(sourceModules, '@happier-dev')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    const installedWorkspaces = capturedOnly ? [] : await readdir(join(sourceModules, '@happier-dev')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     for (const name of installedWorkspaces) if (!workspaces.has(`@happier-dev/${name}`)) {
       await symlink(join(sourceModules, '@happier-dev', name), join(modules, '@happier-dev', name), process.platform === 'win32' ? 'junction' : 'dir');
     }
-    for (const [name, capturedDir] of workspaces) await symlink(capturedDir, join(modules, name), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const [name, capturedDir] of workspaces) {
+      const target = join(modules, name);
+      // Generation can temporarily remove borrowed tool links, while the
+      // separately mounted captured workspace aliases remain in place.
+      if (capturedOnly && await realpath(target).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error)) === capturedDir) continue;
+      await symlink(capturedDir, target, process.platform === 'win32' ? 'junction' : 'dir');
+    }
   }
 }
 
@@ -194,12 +311,12 @@ export function isTerminalBuildFailure(error) {
 
 /** Preserve terminal phase failures through the generator's existing IPC. */
 /** @param {unknown} error */
-export function serializeTerminalBuildFailure(error) {
-  if (!isTerminalBuildFailure(error)) return null;
+export function serializeTerminalBuildFailure(error, { includeRetryableDrift = false } = {}) {
+  if (!isTerminalBuildFailure(error) && !(includeRetryableDrift && error instanceof BuildInputDriftError)) return null;
   return { buildFailure: {
     code: error instanceof BuildInputDriftError ? 'BUILD_INPUTS_CHANGED' : 'WORKSPACE_PACKAGE_BUILD_FAILED',
     message: error.message,
-    ...(error instanceof BuildInputDriftError ? { trailingPassExhausted: true } : {}),
+    ...(error instanceof BuildInputDriftError ? { trailingPassExhausted: error.trailingPassExhausted } : {}),
   } };
 }
 
@@ -210,8 +327,8 @@ export function readTerminalBuildFailure(value) {
   if (!failure || typeof failure !== 'object' || !('message' in failure) || typeof failure.message !== 'string'
     || !('code' in failure)) throw new Error('Invalid private build failure result');
   if (failure.code === 'WORKSPACE_PACKAGE_BUILD_FAILED') return new WorkspacePackageBuildError(new Error(failure.message));
-  if (failure.code === 'BUILD_INPUTS_CHANGED' && 'trailingPassExhausted' in failure && failure.trailingPassExhausted === true) {
-    return new BuildInputDriftError(failure.message, { trailingPassExhausted: true });
+  if (failure.code === 'BUILD_INPUTS_CHANGED' && 'trailingPassExhausted' in failure && typeof failure.trailingPassExhausted === 'boolean') {
+    return new BuildInputDriftError(failure.message, { trailingPassExhausted: failure.trailingPassExhausted });
   }
   throw new Error('Invalid private build failure result');
 }

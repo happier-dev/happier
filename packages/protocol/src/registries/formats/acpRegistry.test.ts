@@ -20,7 +20,7 @@ describe('ACP Registry through the registered host reader', () => {
     if (!('pages' in response)) throw new Error('Missing list');
     const items = response.pages.flatMap(page => page.items).map(item => RegistryItemSummaryV1Schema.parse(item));
     expect(items.find(item => item.itemId === 'goose')).toMatchObject({ agentDistribution: { kind: 'archive', platforms: {
-      'linux-x64': 'archive_type_unsupported', 'win32-x64': 'supported',
+      'linux-x64': 'supported', 'win32-x64': 'supported',
     } } });
     expect(items.find(item => item.itemId === 'junie')).toMatchObject({ agentDistribution: { kind: 'archive', platforms: {
       'linux-x64': 'supported', 'darwin-arm64': 'supported',
@@ -37,6 +37,14 @@ describe('ACP Registry through the registered host reader', () => {
           .toEqual(resolveAcpPlatformFitV1(read.item.payload.agent.distributions, machine));
       }
     }
+  });
+  it('declares its icons monochrome, as the registry admits only currentColor icons', async () => {
+    // agentclientprotocol/registry CONTRIBUTING "Icon Validation": fill/stroke only currentColor, none or inherit.
+    const response = await context().host.execute('registries.items.list', { kind: 'agent', sourceIds: ['builtin:acp-registry'] });
+    if (!('pages' in response)) throw new Error('Missing list');
+    const items = response.pages.flatMap(page => page.items).map(item => RegistryItemSummaryV1Schema.parse(item));
+    expect(items.find(item => item.itemId === 'claude-acp')).toMatchObject({
+      iconUrl: 'https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg', iconMonochrome: true });
   });
   it('lists, detects and reads pinned live records through strict consumer schemas', async () => {
     const { host, http } = context();

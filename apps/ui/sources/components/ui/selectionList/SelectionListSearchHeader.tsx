@@ -14,6 +14,10 @@ import type { SelectionListTextEllipsizeMode } from './_types';
 
 const IS_WEB = Platform.OS === 'web';
 
+/** RN-web passes `textOverflow` to the DOM input; React Native's TextStyle has no such field. */
+type WebPlaceholderOverflowStyle = Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }>;
+const WEB_PLACEHOLDER_OVERFLOW: WebPlaceholderOverflowStyle = { textOverflow: 'ellipsis' };
+
 /**
  * RUX-10 — Web-only TextStyle augmentation.
  *
@@ -66,6 +70,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.base,
+    },
+    // Trailing controls (close, a filter) stand side by side on the field's line, the head row's icon-button rhythm.
+    rightAdornment: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
     },
     leadingSlot: {
         marginRight: theme.space.s8,
@@ -123,6 +133,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: Platform.select({ ios: 20, default: 22 }),
         color: theme.colors.input.text,
         paddingVertical: 0,
+        // A placeholder longer than the field (Search's beside its scope chip on a phone) ends in an ellipsis
+        // instead of being cut mid-word; native single-line inputs already do this.
+        ...(IS_WEB ? WEB_PLACEHOLDER_OVERFLOW : null),
     },
     /**
      * Standard native/web input: an opaque, flexing TextInput with no visual
@@ -191,6 +204,7 @@ export type SelectionListSearchHeaderProps = Readonly<{
             isComposing?: boolean;
             metaKey?: boolean;
             ctrlKey?: boolean;
+            altKey?: boolean;
             shiftKey?: boolean;
             preventDefault?: () => void;
             stopPropagation?: () => void;
@@ -198,6 +212,7 @@ export type SelectionListSearchHeaderProps = Readonly<{
                 isComposing?: boolean;
                 metaKey?: boolean;
                 ctrlKey?: boolean;
+                altKey?: boolean;
                 shiftKey?: boolean;
             };
         },
@@ -367,6 +382,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                 isComposing: event.isComposing,
                 metaKey: event.metaKey,
                 ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
                 shiftKey: event.shiftKey,
                 preventDefault: () => event.preventDefault(),
                 stopPropagation: () => event.stopPropagation(),
@@ -375,11 +391,13 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                     isComposing: event.isComposing,
                     metaKey: event.metaKey,
                     ctrlKey: event.ctrlKey,
+                    altKey: event.altKey,
                     shiftKey: event.shiftKey,
                 } as TextInputKeyPressEventData & {
                     isComposing?: boolean;
                     metaKey?: boolean;
                     ctrlKey?: boolean;
+                    altKey?: boolean;
                     shiftKey?: boolean;
                 },
             };
@@ -497,7 +515,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                     {props.inputSuffix}
                 </View>
             ) : null}
-            {props.rightAdornment != null ? <View>{props.rightAdornment}</View> : null}
+            {props.rightAdornment != null ? <View style={styles.rightAdornment}>{props.rightAdornment}</View> : null}
         </Animated.View>
     );
 }

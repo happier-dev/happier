@@ -12,6 +12,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { HAPPIER_VISUAL_ACTION_GUIDANCE, HAPPIER_VISUAL_AUTHORING_GUIDANCE, HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 
 import {
   resolveAgentCompositionPromptText,
@@ -23,6 +24,36 @@ import {
 // @ts-expect-error The catalog owner must supply delivery; omission cannot imply native MCP.
 const missingToolDelivery: ResolveEffectiveCodingPromptArgs = { settings: {}, profileId: null };
 void missingToolDelivery;
+
+describe('compaction prompt delivery', () => {
+  it('uses the delivered native alias and omits advice when delivery or Action availability cannot support it', async () => {
+    const settings = {
+      codingPromptBehaviorV1: { sessionCompactionNudge: true },
+      actionsSettingsV1: { v: 1, actions: { 'session.compact': { toolExposureModes: { agent: 'direct' } } } },
+    };
+    const sessionMetadata = { agentRuntimeCapabilitiesV1: { sessionCapabilities: {
+      sessionListing: 'unsupported', sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      sessionRollback: { conversation: 'unsupported' }, compaction: { events: true, manual: true },
+    } } };
+    const base = { settings, sessionMetadata, profileId: null, memoryRecallGuidanceEnabled: false };
+    for (const [toolDelivery, name] of [['native_mcp', 'mcp__happier__session_compact'], ['native_extension', 'session_compact']] as const) {
+      const result = await resolveEffectiveCodingPromptPlan({ ...base, toolDelivery });
+      expect(result.text).toContain(`call \`${name}\`.`);
+      expect(result.text.match(/In long sessions,/g)).toHaveLength(1);
+      expect(result.text).toContain('change_title');
+    }
+    for (const toolDelivery of ['shell_bridge', 'unsupported'] as const) {
+      expect((await resolveEffectiveCodingPromptPlan({ ...base, toolDelivery,
+        toolDeliverySessionId: 'session', toolDeliveryDirectory: '/repo' })).text).not.toContain('In long sessions,');
+    }
+    expect((await resolveEffectiveCodingPromptPlan({ ...base, toolDelivery: 'native_mcp', settings: {
+      ...settings, actionsSettingsV1: { v: 1, actions: { 'session.compact': { enabled: false } } },
+    } })).text).not.toContain('In long sessions,');
+    expect((await resolveEffectiveCodingPromptPlan({ ...base, toolDelivery: 'native_mcp', settings: {
+      ...settings, actionsSettingsV1: { v: 1, actions: { 'session.compact': { toolExposureModes: { agent: 'discoverable_only' } } } },
+    } })).text).not.toContain('In long sessions,');
+  });
+});
 
 function createPromptDocArtifactRecord(params: Readonly<{
   artifactId: string; markdown: string; recipientPublicKey: Uint8Array;
@@ -49,6 +80,102 @@ function createCredentials(): DataKeyCredentials {
 }
 
 describe('resolveEffectiveCodingPromptText', () => {
+  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('omits unavailable built-in tool guidance through %s', async toolDelivery => {
+    const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, settings: {}, profileId: null,
+      toolDeliverySessionId: 'restricted-session', toolDeliveryDirectory: '/repo', memoryRecallGuidanceEnabled: true,
+      sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } });
+    expect(result.text).not.toContain('change_title');
+    expect(result.text).not.toContain('memory_search');
+    expect(result.text).not.toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).not.toContain('action_execute');
+    expect(result.text).toContain('Linked workspace files');
+  });
+
+  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('preserves an existing title under initial policy through %s', async toolDelivery => {
+    const args = { settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } }, profileId: null,
+      sessionMetadata: { summary: { text: 'Original task', updatedAt: 1 } }, toolDelivery,
+      toolDeliverySessionId: 'continued-session', toolDeliveryDirectory: '/repo', memoryRecallGuidanceEnabled: false };
+    const continued = await resolveEffectiveCodingPromptPlan(args);
+    expect(continued.text).not.toContain('change_title');
+    expect(continued.text).toContain('Linked workspace files');
+    // Prompt policy must not disable the tool preference used for explicit renames.
+    expect(continued.codingPromptBehavior.sessionTitleUpdates).toBe('initial');
+    expect((await resolveEffectiveCodingPromptPlan({ ...args,
+      sessionMetadata: { summary: { text: '  ', updatedAt: 1 } },
+    })).text).toContain('change_title');
+    expect((await resolveEffectiveCodingPromptPlan({ ...args,
+      settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' } },
+    })).text).toContain('change_title');
+  });
+
+  it.each(['native_mcp', 'native_extension', 'shell_bridge'] as const)('delivers the shared visual Action guide once through %s', async toolDelivery => {
+    const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, settings: {}, profileId: null,
+      memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
+    // Assert prompt delivery from the real composition owner, independent of the guide's wording.
+    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
+    expect(result.text.indexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_AUTHORING_GUIDANCE));
+    expect(result.text.indexOf(HAPPIER_VISUAL_ACTION_GUIDANCE)).toBe(result.text.lastIndexOf(HAPPIER_VISUAL_ACTION_GUIDANCE));
+    expect(result.text).toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
+  });
+
+  it.each(['native_mcp', 'shell_bridge'] as const)('keeps visual mechanics but drops the when-to-show triggers when visual suggestions are off through %s', async toolDelivery => {
+    const result = await resolveEffectiveCodingPromptPlan({ toolDelivery, profileId: null,
+      settings: { codingPromptBehaviorV1: { visualSuggestions: false } },
+      memoryRecallGuidanceEnabled: false, toolDeliverySessionId: 'visual-session', toolDeliveryDirectory: '/repo' });
+    expect(result.text).toContain(HAPPIER_VISUAL_ACTION_GUIDANCE);
+    expect(result.text).toContain(HAPPIER_VISUAL_AUTHORING_GUIDANCE);
+    expect(result.text).not.toContain(HAPPIER_VISUAL_SUGGESTION_GUIDANCE);
+  });
+
+  it('keeps default visual guidance within the pre-regression first-request size', async () => {
+    const { text } = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {},
+      profileId: null, agentId: 'claude', memoryRecallGuidanceEnabled: false });
+    const visual = text.match(/(?:^|\n)(## Showing visuals\n[\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
+    expect(visual).toContain('session.board.item.upsert');
+    expect(visual).toContain('happier-toggle');
+    expect(visual).toContain('action_spec_get');
+    expect(visual).toContain('agent_html_network_off');
+    // The 2026-11-17 ADEMark Claude replay's corresponding prompt section was 3,549 characters.
+    expect(visual.length).toBeLessThanOrEqual(3549);
+  });
+
+  it('composes Session status and decision request guidance from the Account switches', async () => {
+    const text = async (codingPromptBehaviorV1: Record<string, unknown>) => (await resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', profileId: null, agentId: 'claude', settings: { codingPromptBehaviorV1 },
+      memoryRecallGuidanceEnabled: false })).text;
+    const defaults = await text({});
+    expect(defaults).toContain('## Session status');
+    expect(defaults).toContain('## Ask for a decision');
+    const off = await text({ sessionStatusGuidance: false, decisionRequests: false });
+    expect(off).not.toContain('## Session status');
+    expect(off).not.toContain('## Ask for a decision');
+    expect(off).toContain('## Plan steps');
+  });
+
+  it.each(['claude', 'grok'])('omits plan steps for %s when the Account turned plan guidance off', async agentId => {
+    const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', profileId: null, agentId,
+      settings: { codingPromptBehaviorV1: { planStepsGuidance: false } }, memoryRecallGuidanceEnabled: false });
+    expect(result.text).not.toContain('## Plan steps');
+  });
+
+  it('asks each Agent to keep its plan through the source its manifest declares, never two plans', async () => {
+    const plan = (agentId: string, extra: Readonly<{ disableTodos?: boolean }> = {}) => resolveEffectiveCodingPromptPlan({
+      toolDelivery: 'native_mcp', settings: {}, profileId: null, memoryRecallGuidanceEnabled: false, agentId, ...extra,
+    });
+    // Claude declares a native todo source: keep that plan, never a second Happier checklist.
+    const claude = (await plan('claude')).text;
+    expect(claude).toContain('## Plan steps');
+    expect(claude).toContain('keep your own plan or todo list current');
+    expect(claude).not.toContain('session_tasks_set');
+    // Grok declares goals only: the Happier checklist is the plan.
+    const grok = (await plan('grok')).text;
+    expect(grok).toContain('## Plan steps');
+    expect(grok).toContain('session_tasks_set');
+    // Todos disabled for the Session: no plan guidance at all.
+    expect((await plan('claude', { disableTodos: true })).text).not.toContain('## Plan steps');
+  });
+
   it('keeps unreproducible prepared plugin plans inspectable in a native user echo', async () => {
     const result = await resolveEffectiveCodingPromptPlan({ toolDelivery: 'native_mcp', settings: {}, profileId: null,
       memoryRecallGuidanceEnabled: false,
@@ -148,7 +275,8 @@ describe('resolveEffectiveCodingPromptText', () => {
       profileId: profile.id, profileCatalog, baseOverride: null, memoryRecallGuidanceEnabled: false,
       toolDelivery: 'native_mcp' } satisfies ResolveEffectiveCodingPromptArgs;
     const plan = await resolveEffectiveCodingPromptPlan(args);
-    expect(plan.codingPromptBehavior).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled' });
+    expect(plan.codingPromptBehavior).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false,
+      planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
   });
 
   it('composes the first child prompt from its complete spawn role snapshot rather than changed Account instructions', async () => {
@@ -766,5 +894,31 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
     });
 
     expect(out).toContain('# Session title');
+  });
+
+  it('lists deferred MCP servers in the system prompt only when codeMode bootstrap is active', async () => {
+    const withDeferred = await resolveEffectiveCodingPromptText({
+      credentials: createCredentials(),
+      settings: {},
+      profileId: null,
+      executionRunsFeatureEnabled: false,
+      toolDelivery: 'native_mcp',
+      codeMode: { bootstrap: true, scriptRunner: false, onDemandServers: ['github', 'linear'] },
+      readArtifact: async () => null,
+    });
+    expect(withDeferred).toContain('Use `tools_search`');
+    expect(withDeferred).toContain('Deferred MCP servers: github, linear.');
+
+    const withoutBootstrap = await resolveEffectiveCodingPromptText({
+      credentials: createCredentials(),
+      settings: {},
+      profileId: null,
+      executionRunsFeatureEnabled: false,
+      toolDelivery: 'native_mcp',
+      codeMode: { bootstrap: false, scriptRunner: false },
+      readArtifact: async () => null,
+    });
+    expect(withoutBootstrap).not.toContain('tools_search');
+    expect(withoutBootstrap).not.toContain('Deferred MCP servers');
   });
 });

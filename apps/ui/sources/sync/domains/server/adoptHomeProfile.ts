@@ -1,4 +1,4 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { AuthCredentials, HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
 import {
     getHomeCredentialsUnderMutationAuthority,
     removeHomeCredentialsUnderMutationAuthority,
@@ -18,6 +18,7 @@ type HomeProfileAdoptionInput = Parameters<typeof adoptHomeProfile>[0];
 
 export type AdoptHomeProfileWithCredentialsInput = HomeProfileAdoptionInput & Readonly<{
     credentials: AuthCredentials;
+    expectedCredentials?: AuthCredentials;
     shouldCancel?: () => boolean;
 }>;
 
@@ -34,11 +35,16 @@ export type HomeProfileCredentialRollbackOutcome =
 export class HomeProfileAdoptionPartialCommitError extends Error {
     readonly code = 'home_profile_adoption_partial_commit' as const;
 
+    get canRetry(): boolean {
+        return this.rollbackOutcome.kind === 'failed';
+    }
+
     constructor(
         readonly adoptionError: unknown,
         readonly canonicalServerUrl: string,
         readonly serverIdentityId: string,
         readonly rollbackOutcome: Exclude<HomeProfileCredentialRollbackOutcome, { kind: 'succeeded' }>,
+        readonly completeCredentialWrite?: HomeCredentialWriteRollback['complete'],
     ) {
         super('Home credential was stored, but profile adoption did not complete');
         this.name = 'HomeProfileAdoptionPartialCommitError';
@@ -109,9 +115,9 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
 ): Promise<ServerProfile | null> {
     const identity = target.serverIdentityId;
     const existing = identity ? getServerProfileById(identity) : null;
-    const fromCanonicalServerUrl = existing
-        ? existing.canonicalServerUrl ?? existing.serverUrl
-        : null;
+    // Credential admission follows the established serverUrl, including retained
+    // profiles whose canonical metadata still names a different address.
+    const fromCanonicalServerUrl = existing?.serverUrl ?? null;
     const toCanonicalServerUrl = target.canonicalServerUrl;
     if (
         !identity
@@ -123,14 +129,15 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
         return null;
     }
 
-    // Until the profile moves, the old canonical URL is the only URL that the
+    // Until the profile moves, the established URL is the only URL that the
     // identity owner accepts. Write the newly issued credential there; its
     // stable-identity primary key remains valid after the URL changes.
     const credentialWrite = await setHomeCredentialsWithRollbackUnderMutationAuthority(
         authority,
         fromCanonicalServerUrl,
-        { serverId: identity },
+        { serverId: identity, expectedCredentials: input.expectedCredentials },
         input.credentials,
+        'after_profile_commit',
     );
     if (!credentialWrite) throw new Error('Unable to store Home credentials');
 
@@ -156,6 +163,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
                 fromCanonicalServerUrl,
                 identity,
                 { kind: 'failed', error: rollbackError },
+                credentialWrite.complete,
             );
         }
         throw adoptionError;
@@ -183,6 +191,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
                 fromCanonicalServerUrl,
                 identity,
                 { kind: 'failed', error: rollbackError },
+                credentialWrite.complete,
             );
         }
         throw declinedMigration;
@@ -202,6 +211,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
             profile,
         );
     }
+    await credentialWrite.complete?.(toCanonicalServerUrl);
 
     // Cleanup targets the obsolete URL scope only. A Home that now occupies that URL
     // owns its own credentials, so the obsolete slot is left to its owner instead.
@@ -240,12 +250,33 @@ export async function adoptHomeProfileWithCredentials(
     );
 }
 
+/** Finish the profile half of the same adoption while its credential still owns the target slot. */
+export async function finalizeRetainedHomeProfileAdoption(
+    input: AdoptHomeProfileWithCredentialsInput,
+    failure: HomeProfileAdoptionPartialCommitError,
+): Promise<ServerProfile | null> {
+    if (!failure.canRetry || input.descriptor.homeServerIdentityId !== failure.serverIdentityId) return null;
+    const { credentials, shouldCancel, ...adoption } = input;
+    return await withHomeMutationAuthority(undefined, async (authority) => {
+        const retained = await getHomeCredentialsUnderMutationAuthority(
+            authority,
+            failure.canonicalServerUrl,
+            { serverId: failure.serverIdentityId },
+        );
+        if (retained?.token !== credentials.token || shouldCancel?.()) return null;
+        const profile = await adoptHomeProfileUnderMutationAuthority(adoption, authority);
+        await failure.completeCredentialWrite?.(profile.serverUrl);
+        return profile;
+    });
+}
+
 async function adoptHomeProfileWithCredentialsUnderAuthority(
     input: AdoptHomeProfileWithCredentialsInput,
     authority: HomeMutationAuthority,
 ): Promise<ServerProfile> {
     const adoption = {
         descriptor: input.descriptor,
+        ...(input.addressSelection ? { addressSelection: input.addressSelection } : {}),
         source: input.source,
         ...(input.preserveUserLabel !== undefined
             ? { preserveUserLabel: input.preserveUserLabel }
@@ -288,16 +319,18 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
     const credentialWrite = await setHomeCredentialsWithRollbackUnderMutationAuthority(
         authority,
         target.canonicalServerUrl,
-        { serverId: target.serverIdentityId },
+        { serverId: target.serverIdentityId, expectedCredentials: input.expectedCredentials },
         input.credentials,
+        'after_profile_commit',
     );
     if (!credentialWrite) {
         throw new Error('Unable to store Home credentials');
     }
 
+    let profile: ServerProfile;
     try {
         if (input.shouldCancel?.()) throw new Error('Home credential adoption cancelled');
-        return await adoptHomeProfileUnderMutationAuthority(adoption, authority);
+        profile = await adoptHomeProfileUnderMutationAuthority(adoption, authority);
     } catch (adoptionError) {
         let rollbackApplied: boolean;
         try {
@@ -308,6 +341,7 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
                 target.canonicalServerUrl,
                 target.serverIdentityId,
                 { kind: 'failed', error: rollbackError },
+                credentialWrite.complete,
             );
         }
         if (!rollbackApplied) {
@@ -320,4 +354,6 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
         }
         throw adoptionError;
     }
+    await credentialWrite.complete?.(profile.serverUrl);
+    return profile;
 }

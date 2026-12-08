@@ -1,0 +1,149 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+
+const listWorkflowRunsMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/sync/domains/workflows/workflowRunListActions', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/workflows/workflowRunListActions')>();
+    return {
+        ...actual,
+        listWorkflowRuns: (...args: unknown[]) => listWorkflowRunsMock(...args),
+    };
+});
+
+import { refreshWorkflowRunWindowChanges } from './workflowRunWindowChanges';
+
+function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+function createLifetime(isCurrent = () => true): ServerAccountScopeLifetime {
+    return {
+        scope: { serverId: 'server-1', accountId: 'account-1' },
+        isCurrent,
+        onRetire: () => ({ dispose: () => {} }),
+    } as unknown as ServerAccountScopeLifetime;
+}
+
+describe('refreshWorkflowRunWindowChanges', () => {
+    beforeEach(() => {
+        listWorkflowRunsMock.mockReset();
+        storage.setState({
+            workflowRunListWindows: {},
+            workflowRunsById: {},
+        });
+    });
+
+    it('batches changed sources and publishes them with separately selected Run bodies', async () => {
+        const lifetime = createLifetime();
+        const storeId = workflowRunListWindowStoreKey('all', lifetime.scope);
+        const existingRun = createWorkflowRunSummaryFixture({
+            id: 'run-existing',
+            sourceArtifactId: 'src-a',
+            createdAt: '2026-09-08T10:00:00.000Z',
+        });
+        storage.setState({
+            workflowRunListWindows: {
+                [storeId]: {
+                    windowId: storeId,
+                    runIds: [existingRun.id],
+                    nextCursor: null,
+                    frontier: null,
+                    sourceArtifactIdsByRunId: { [existingRun.id]: 'src-a' },
+                } as never,
+            },
+            workflowRunsById: {},
+        });
+
+        const firstSelectionDeferred = createDeferred<{
+            runs: ReturnType<typeof createWorkflowRunSummaryFixture>[];
+            metadataByRunId: Record<string, null>;
+            nextCursor?: string;
+        }>();
+        const secondSelectionDeferred = createDeferred<{
+            runs: ReturnType<typeof createWorkflowRunSummaryFixture>[];
+            metadataByRunId: Record<string, null>;
+            nextCursor?: string;
+        }>();
+        listWorkflowRunsMock.mockImplementation((input: { filter: { runIds?: readonly string[] } }) =>
+            input.filter.runIds ? firstSelectionDeferred.promise : secondSelectionDeferred.promise);
+
+        const controller = new AbortController();
+        const refreshPromise = refreshWorkflowRunWindowChanges(
+            'all',
+            { summaryCurrent: false, runIds: ['run-1'], sourceArtifactIds: ['src-a', 'src-b'] },
+            lifetime,
+            controller.signal,
+        );
+
+        expect(listWorkflowRunsMock.mock.calls.map(([input]) => input.filter)).toEqual([
+            { runIds: ['run-1'] }, { sourceArtifactIds: ['src-a', 'src-b'] },
+        ]);
+
+        const run1 = createWorkflowRunSummaryFixture({ id: 'run-1', createdAt: '2026-09-08T10:03:00.000Z' });
+        const runA = createWorkflowRunSummaryFixture({ id: 'run-a', sourceArtifactId: 'src-a', createdAt: '2026-09-08T10:02:00.000Z' });
+        const runB = createWorkflowRunSummaryFixture({ id: 'run-b', sourceArtifactId: 'src-b', createdAt: '2026-09-08T10:01:00.000Z' });
+
+        const runIds = [run1.id, runA.id, runB.id];
+        const publications: string[][] = [];
+        const unsubscribe = storage.subscribe(state => {
+            publications.push(Object.values(state.workflowRunsById).map(row => row.id));
+        }, { workflowRunsById: runIds.map(id => workflowRunStoreKey(id, lifetime.scope)) });
+        try {
+            secondSelectionDeferred.resolve({ runs: [runA, runB], metadataByRunId: { [runA.id]: null, [runB.id]: null } });
+            firstSelectionDeferred.resolve({ runs: [run1], metadataByRunId: { [run1.id]: null } });
+
+            await expect(refreshPromise).resolves.toBe('changed');
+            expect(publications).toEqual([runIds]);
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it('propagates listWorkflowRuns errors and does not upsert partial batches on failure', async () => {
+        const lifetime = createLifetime();
+        const storeId = workflowRunListWindowStoreKey('all', lifetime.scope);
+        const existingRun = createWorkflowRunSummaryFixture({ id: 'run-existing', sourceArtifactId: 'src-a' });
+        const existingRow = workflowRunRowFromSummary(existingRun, null);
+        storage.setState({
+            workflowRunListWindows: {
+                [storeId]: {
+                    windowId: storeId,
+                    runIds: [existingRow.id],
+                    nextCursor: null,
+                    frontier: null,
+                    sourceArtifactIdsByRunId: { [existingRow.id]: 'src-a' },
+                } as never,
+            },
+            workflowRunsById: {},
+        });
+
+        listWorkflowRunsMock.mockImplementation((input: { filter: { sourceArtifactIds?: readonly string[] } }) => {
+            if (input.filter.sourceArtifactIds) {
+                return Promise.reject(new Error('selection_failed'));
+            }
+            return Promise.resolve({
+                runs: [createWorkflowRunSummaryFixture({ id: 'run-b', sourceArtifactId: 'src-b' })],
+                metadataByRunId: { 'run-b': null },
+            });
+        });
+
+        const controller = new AbortController();
+        await expect(refreshWorkflowRunWindowChanges(
+            'all',
+            { summaryCurrent: false, runIds: ['run-b'], sourceArtifactIds: ['src-a', 'src-b'] },
+            lifetime,
+            controller.signal,
+        )).rejects.toThrow('selection_failed');
+        expect(storage.getState().workflowRunsById).toEqual({});
+    });
+});

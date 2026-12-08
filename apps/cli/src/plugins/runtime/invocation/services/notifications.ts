@@ -1,21 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import { AccountNoticeItemTypeV1Schema, AccountNoticePageV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { resolvePluginLocalizedStringV2Text as localizedFallback } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { createPluginContributionIdentity, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { AccountNoticeActivityV1Schema, AccountNoticeInvestigationV1Schema, AccountNoticeItemTypeV1Schema, PluginNoticePageV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ReviewAttentionV1Schema } from '@happier-dev/protocol/reviews/reviewAttentionV1';
 import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import {
-    isPluginError,
-    PluginError,
-    type Disposable,
-    type JsonValue,
-    type PluginApi,
-} from '@happier-dev/plugin-sdk';
-import {
-    type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { Disposable, JsonValue, PluginApi, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import {
     type NotificationPreferences as PluginNotificationPreferences,
+    type NotificationAttachment,
     type NotificationsService as PluginNotificationsService,
 } from '@happier-dev/plugin-sdk/notifications';
 
@@ -53,14 +50,32 @@ export type PluginNotificationSenderBinding = Readonly<{
     send(request: PluginNotificationSendRequest, signal: AbortSignal): unknown | Promise<unknown>;
 }>;
 
+export type PluginNativeNotificationRequest = Readonly<{
+    pluginNotification?: PluginNotificationPushContextV1;
+    title: string;
+    body?: string;
+    type?: 'decision' | 'approval' | 'blocked' | 'update' | 'mention';
+    eventId: string;
+    data?: JsonValue;
+    notice?: Readonly<{ artifactId: string; itemId: string; page?: Readonly<{ pageId: string; subPath?: string }> }>;
+}>;
+
 export type StablePluginNotificationsHost = Readonly<{
     categories: readonly NotificationCategoryDeclaration[];
     channels: readonly ResolvedNotificationChannelContribution[];
+    readFailedActivationPluginIds?(): ReadonlySet<string>;
     activateChannel(ref: PluginContributionRef): Promise<void>;
     readChannel(ref: PluginContributionRef, seed?: PluginInvocationServicesSeed): PluginNotificationSenderBinding | null;
     readAttentionPolicy?(): unknown;
+    sendNative?(seed: PluginInvocationServicesSeed, request: PluginNativeNotificationRequest, signal: AbortSignal): Promise<Readonly<{
+        attemptedChannels: number; deliveredChannels: number;
+        unavailableCode?: 'notification_channel_catalog_unavailable';
+    }>>;
     resolveNoticeArtifacts?(seed: PluginInvocationServicesSeed): Promise<Readonly<{
-        accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'writeNotice'>;
+        accountId: string; store: Readonly<{
+            writeNotice(input: Omit<Parameters<ReturnType<typeof createAccountArtifactStore>['writeNotice']>[0], 'page'>
+                & Readonly<{ page?: ReturnType<typeof PluginNoticePageV1Schema.parse> }>): ReturnType<ReturnType<typeof createAccountArtifactStore>['writeNotice']>;
+        }>;
     }> | null>;
     preferencePolicy?: Readonly<{
         read(params: Readonly<{
@@ -93,10 +108,6 @@ type OperationRecord = Readonly<{
 
 function notificationError(code: string, message: string, retryable = false): PluginError {
     return new PluginError({ code, message, ...(retryable ? { retryable: true } : {}) });
-}
-
-function localizedFallback(value: string | Readonly<{ fallback: string }>): string {
-    return typeof value === 'string' ? value : value.fallback;
 }
 
 function resolveRef(ownerPluginId: string, reference: NotificationContributionReference): QualifiedRef {
@@ -205,41 +216,79 @@ function readChannelIds(value: unknown): readonly string[] | undefined {
     return Object.freeze([...value]);
 }
 
+function readNotificationAttachments(value: unknown): readonly NotificationAttachment[] | undefined {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value)) throw notificationError('plugin_notification_invalid_request', 'Notification attachments are invalid');
+    return Object.freeze(value.map((attachment) => {
+        if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)
+            || typeof attachment.filename !== 'string' || !attachment.filename
+            || typeof attachment.mime !== 'string' || !attachment.mime
+            || (attachment.cid !== undefined && (typeof attachment.cid !== 'string' || !attachment.cid))
+            || /[\r\n\x00]/u.test(attachment.filename)
+            || /[\r\n\x00]/u.test(attachment.mime)
+            || (attachment.cid !== undefined && /[\r\n\x00]/u.test(attachment.cid))
+            || !(attachment.bytes instanceof Uint8Array)) {
+            throw notificationError('plugin_notification_invalid_request', 'Notification attachment is invalid');
+        }
+        return Object.freeze({ ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+            filename: attachment.filename, mime: attachment.mime, bytes: Uint8Array.from(attachment.bytes) });
+    }));
+}
+
 function readRequest(request: Parameters<PluginNotificationsService['send']>[0]): Readonly<{
     clientRequestId: string;
     categoryId: string;
     title: string;
     body?: string;
+    html?: string;
+    attachments?: readonly Readonly<{ cid?: string; filename: string; mime: string; bytes: Uint8Array }>[];
     channelIds?: readonly string[];
     data?: JsonValue;
+    buttonInputs?: Readonly<Record<string, JsonValue>>;
     itemId?: string;
     type?: 'decision' | 'approval' | 'blocked' | 'update' | 'mention';
     page?: Readonly<{ pageId: string; subPath?: string }>;
     resolved?: boolean;
+    healthPhase?: 'open' | 'recovered';
+    investigation?: Parameters<PluginNotificationsService['send']>[0]['investigation'];
+    reviewAttention?: Parameters<PluginNotificationsService['send']>[0]['reviewAttention'];
+    noticeActivity?: Parameters<PluginNotificationsService['send']>[0]['noticeActivity'];
 }> {
     try {
         if (!request || typeof request !== 'object' || Array.isArray(request)) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request is invalid');
         }
-        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'channelIds', 'data', 'itemId', 'type', 'page', 'resolved']);
+        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'html', 'attachments', 'channelIds', 'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase', 'investigation', 'reviewAttention', 'noticeActivity']);
         if (Object.keys(request).some((key) => !allowedKeys.has(key))) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request contains unknown fields');
         }
-        const { clientRequestId, categoryId, title, body } = request;
+        const { clientRequestId, categoryId, title, body, html } = request;
+        const attachments = readNotificationAttachments(request.attachments);
         const channelIds = readChannelIds(request.channelIds);
         const rawData = request.data;
-        const { itemId, resolved } = request;
+        const buttonInputs = request.buttonInputs === undefined ? undefined : clonePluginPlainData(request.buttonInputs, {
+            path: 'notification button inputs', invalid: message => notificationError('plugin_notification_invalid_request', message),
+        });
+        if (buttonInputs !== undefined && (!buttonInputs || typeof buttonInputs !== 'object' || Array.isArray(buttonInputs))) {
+            throw notificationError('plugin_notification_invalid_request', 'Notification button inputs must be an object');
+        }
+        const { itemId, resolved, healthPhase } = request;
         const itemType = request.type === undefined ? undefined : AccountNoticeItemTypeV1Schema.parse(request.type);
-        const itemPage = request.page === undefined ? undefined : AccountNoticePageV1Schema.parse(request.page);
+        const itemPage = request.page === undefined ? undefined : PluginNoticePageV1Schema.parse(request.page);
+        const investigation = request.investigation === undefined ? undefined : AccountNoticeInvestigationV1Schema.parse(request.investigation);
+        const reviewAttention = request.reviewAttention === undefined ? undefined : ReviewAttentionV1Schema.parse(request.reviewAttention);
+        const noticeActivity = request.noticeActivity === undefined ? undefined : AccountNoticeActivityV1Schema.parse(request.noticeActivity);
         if (typeof clientRequestId !== 'string'
             || clientRequestId.length < 1
             || typeof categoryId !== 'string'
             || typeof title !== 'string'
             || title.length < 1
             || (body !== undefined && typeof body !== 'string')
+            || (html !== undefined && typeof html !== 'string')
             || (itemId !== undefined && (typeof itemId !== 'string' || itemId.trim().length === 0))
             || (resolved !== undefined && typeof resolved !== 'boolean')
-            || (itemId === undefined && (itemType !== undefined || itemPage !== undefined || resolved !== undefined))) {
+            || (healthPhase !== undefined && healthPhase !== 'open' && healthPhase !== 'recovered')
+            || (itemId === undefined && (itemPage !== undefined || resolved !== undefined || healthPhase !== undefined || investigation !== undefined || reviewAttention !== undefined || noticeActivity !== undefined))) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request is invalid');
         }
         const data = rawData === undefined
@@ -253,10 +302,18 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
             categoryId,
             title,
             ...(body === undefined ? {} : { body }),
+            ...(html === undefined ? {} : { html }),
+            ...(attachments === undefined ? {} : { attachments }),
             ...(channelIds === undefined ? {} : { channelIds }),
             ...(data === undefined ? {} : { data }),
+            ...(buttonInputs === undefined ? {} : { buttonInputs }),
+            ...(itemType === undefined ? {} : { type: itemType }),
             ...(itemId === undefined ? {} : { itemId, type: itemType ?? 'update', resolved: resolved ?? false }),
             ...(itemPage === undefined ? {} : { page: Object.freeze(itemPage) }),
+            ...(healthPhase === undefined ? {} : { healthPhase }),
+            ...(investigation === undefined ? {} : { investigation }),
+            ...(reviewAttention === undefined ? {} : { reviewAttention }),
+            ...(noticeActivity === undefined ? {} : { noticeActivity }),
         });
     } catch (error) {
         if (isPluginError(error)) throw error;
@@ -368,12 +425,16 @@ export type StablePluginNotificationsOwner = Readonly<{
         value: string;
         label: string;
         kind: ResolvedNotificationChannelContribution['definition']['kind'];
+        destinationSetup?: QualifiedRef;
     }>[]>;
     sendHostNotification(request: Readonly<{
         channelId: string;
         title: string;
         body?: string;
+        html?: string;
+        attachments?: readonly NotificationAttachment[];
         data?: unknown;
+        destination?: unknown;
         /** Host Account custody is rechecked after plugin activation, before delivery. */
         beforeSend?: () => void | Promise<void>;
     }>): Promise<boolean>;
@@ -424,23 +485,34 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
 
     return Object.freeze({
         async availableHostChannels() {
+            const failedActivationPluginIds = host.readFailedActivationPluginIds?.();
             const items: Readonly<{
                 value: string;
                 label: string;
                 kind: ResolvedNotificationChannelContribution['definition']['kind'];
+                destinationSetup?: QualifiedRef;
             }>[] = [];
+            const pluginIds = new Map<string, string>();
             for (const channel of host.channels) {
                 const ref = hostChannelRef(channel);
-                if (!ref) continue;
+                if (!ref || failedActivationPluginIds?.has(ref.pluginId)) continue;
                 const binding = host.readChannel(ref);
                 if (binding && !await isSenderBindingCurrent(binding)) continue;
+                const destinationSetup = PluginContributionIdentityV1Schema.safeParse(channel.definition.metadata?.destinationSetup);
+                pluginIds.set(qualifiedKey(ref), ref.pluginId);
                 items.push(Object.freeze({
                     value: qualifiedKey(ref),
-                    label: `${localizedFallback(channel.definition.title)} (${ref.pluginId})`,
+                    label: localizedFallback(channel.definition.title),
                     kind: channel.definition.kind,
+                    ...(destinationSetup.success ? { destinationSetup: destinationSetup.data } : {}),
                 }));
             }
-            return Object.freeze(items.sort((left, right) => left.value.localeCompare(right.value)));
+            // A destination reads by its declared title. Only titles two channels share are told apart by their plugin.
+            const titleCounts = new Map<string, number>();
+            for (const item of items) titleCounts.set(item.label, (titleCounts.get(item.label) ?? 0) + 1);
+            return Object.freeze(items.map((item) => (titleCounts.get(item.label) ?? 0) > 1
+                ? Object.freeze({ ...item, label: `${item.label} (${pluginIds.get(item.value)})` }) : item)
+                .sort((left, right) => left.value.localeCompare(right.value)));
         },
         async sendHostNotification(request) {
             const channel = host.channels.find((entry) => entry.pluginId
@@ -452,6 +524,11 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 path: 'notification data',
                 invalid: (message) => notificationError('plugin_notification_invalid_request', message),
             }) as JsonValue;
+            const destination = request.destination === undefined ? undefined : clonePluginPlainData(request.destination, {
+                path: 'notification destination',
+                invalid: (message) => notificationError('plugin_notification_invalid_request', message),
+            }) as JsonValue;
+            const attachments = readNotificationAttachments(request.attachments);
             const clientRequestId = randomUUID();
             const deliveryId = `notification_${clientRequestId}`;
             const signal = available.binding.retirementSignal ?? new AbortController().signal;
@@ -460,13 +537,21 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 const result = await waitForNotificationSender(available.binding, Object.freeze({
                     clientRequestId, deliveryId, channelId: request.channelId, title: request.title,
                     ...(request.body === undefined ? {} : { body: request.body }),
+                    ...(request.html === undefined ? {} : { html: request.html }),
+                    ...(attachments === undefined ? {} : { attachments }),
                     ...(data === undefined ? {} : { data }),
+                    ...(destination === undefined ? {} : { destination }),
                 }), signal);
-                return result !== NOTIFICATION_SENDER_RETIRED
-                    && !signal.aborted
-                    && await isSenderBindingCurrent(available.binding)
-                    && readSenderResult(result, deliveryId, request.channelId).status === 'accepted';
-            } catch {
+                if (result === NOTIFICATION_SENDER_RETIRED || signal.aborted
+                    || !await isSenderBindingCurrent(available.binding)) return false;
+                const delivery = readSenderResult(result, deliveryId, request.channelId);
+                if (delivery.status !== 'accepted') {
+                    throw new PluginError({ code: delivery.code,
+                        ...(delivery.status === 'failed' ? { retryable: delivery.retryable } : {}) });
+                }
+                return true;
+            } catch (error) {
+                if (isPluginError(error)) throw error;
                 return false;
             }
         },
@@ -617,16 +702,32 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 ensureCurrent(seed);
                 const request = readRequest(rawRequest);
                 const category = ensureCategory(request.categoryId);
+                if (request.buttonInputs && Object.keys(request.buttonInputs).some(id =>
+                    !category.definition.buttons?.some(button => button.id === id && button.effect.kind === 'action'))) {
+                    throw notificationError('plugin_notification_invalid_request', 'Notification input must name a declared Action button');
+                }
                 const selected = resolveSelectedChannels(category, request.channelIds);
                 const normalizedRequest: JsonValue = Object.freeze({
                     clientRequestId: request.clientRequestId,
                     categoryId: request.categoryId,
                     title: request.title,
                     ...(request.body === undefined ? {} : { body: request.body }),
+                    ...(request.html === undefined ? {} : { html: request.html }),
+                    ...(request.attachments === undefined ? {} : { attachments: request.attachments.map(attachment => ({
+                        ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                        filename: attachment.filename, mime: attachment.mime, bytesBase64: Buffer.from(attachment.bytes).toString('base64'),
+                    })) }),
+                    nativeDefault: request.channelIds === undefined,
                     channelIds: Object.freeze(selected.map((entry) => entry.key)),
                     ...(request.data === undefined ? {} : { data: request.data }),
+                    ...(request.buttonInputs === undefined ? {} : { buttonInputs: request.buttonInputs }),
+                    ...(request.type === undefined ? {} : { type: request.type }),
                     ...(request.itemId === undefined ? {} : { itemId: request.itemId, type: request.type!, resolved: request.resolved! }),
                     ...(request.page === undefined ? {} : { page: request.page }),
+                    ...(request.healthPhase === undefined ? {} : { healthPhase: request.healthPhase }),
+                    ...(request.investigation === undefined ? {} : { investigation: request.investigation }),
+                    ...(request.reviewAttention === undefined ? {} : { reviewAttention: request.reviewAttention }),
+                    ...(request.noticeActivity === undefined ? {} : { noticeActivity: request.noticeActivity }),
                 });
                 const requestFingerprint = fingerprint(normalizedRequest);
                 const key = operationKey(seed, request.categoryId, request.clientRequestId);
@@ -636,7 +737,8 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                         throw notificationError('plugin_notification_request_conflict', 'Notification request id was already bound to different content');
                     }
                     const result = await waitForOperationResult(existing.result, options?.signal);
-                    return Object.freeze({ deliveries: result.deliveries, replayed: true });
+                    return Object.freeze({ deliveries: result.deliveries, replayed: true,
+                        ...(result.notice ? { notice: Object.freeze({ ...result.notice, changed: false, opened: false }) } : {}) });
                 }
                 if (options?.signal?.aborted) throw notificationWaitAborted(false);
 
@@ -645,6 +747,9 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     : seed.signal;
                 const result = (async (): Promise<PluginNotificationBatchResult> => {
                     const deliveries: PluginNotificationDeliveryResult[] = [];
+                    let notice: PluginNativeNotificationRequest['notice'];
+                    let acknowledgement: PluginNotificationBatchResult['notice'];
+                    let noticePushWorthy: boolean | undefined;
                     const eventReference = category.definition.eventIds?.[0] ?? category.definition.id;
                     const event = typeof eventReference === 'string' ? eventReference : qualifiedKey(eventReference);
                     const attentionDecision = (channel: string) => resolveAttentionDeliveryPolicyDecision({
@@ -656,14 +761,57 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                         ensureCurrent(seed, operationSignal);
                         if (!artifacts) throw notificationError('plugin_notification_inbox_unavailable', 'Private Account notice custody is unavailable');
                         // Notice custody is independent of attention-channel eligibility.
-                        await artifacts.store.writeNotice({ accountId: artifacts.accountId,
+                        const persisted = await artifacts.store.writeNotice({ accountId: artifacts.accountId,
                             source: { kind: 'plugin', pluginId: seed.plugin.id, itemId: request.itemId },
                             type: request.type ?? 'update', title: request.title, resolved: request.resolved === true,
                             ...(request.body === undefined ? {} : { body: request.body }),
                             ...(request.page === undefined ? {} : { page: request.page }),
+                            ...(request.healthPhase === undefined ? {} : { healthPhase: request.healthPhase }),
+                            ...(request.investigation === undefined ? {} : { investigation: request.investigation }),
+                            ...(request.reviewAttention === undefined ? {} : { reviewAttention: request.reviewAttention }),
+                            ...(request.noticeActivity === undefined ? {} : { noticeActivity: request.noticeActivity }),
                             signal: operationSignal, beforeWrite: () => ensureCurrent(seed, operationSignal) });
+                        ensureCurrent(seed, operationSignal);
+                        noticePushWorthy = persisted.pushWorthy;
+                        if (persisted.revision) acknowledgement = Object.freeze({ artifactId: persisted.artifactId,
+                            changed: persisted.changed, opened: persisted.opened === true });
+                        notice = { artifactId: persisted.artifactId, itemId: request.itemId, ...(request.page ? { page: request.page } : {}) };
                     }
-                    if (request.resolved) return Object.freeze({ deliveries: Object.freeze(deliveries), replayed: false });
+                    if (request.itemId !== undefined && noticePushWorthy !== true) {
+                        return Object.freeze({ deliveries: Object.freeze(deliveries), replayed: false,
+                            ...(acknowledgement ? { notice: acknowledgement } : {}) });
+                    }
+                    // Explicit channel selection stays explicit. Default sends join
+                    // the host's configured native channel; plugin channels remain
+                    // contributed transports, not another native push owner.
+                    if (request.channelIds === undefined && host.sendNative && attentionDecision('expo_push').delivery !== 'suppress') {
+                        const deliveryId = `notification_${fingerprint(`${key}\u0000expo_push`)}`;
+                        ensureCurrent(seed, operationSignal);
+                        try {
+                            const native = await host.sendNative(seed, {
+                                title: request.title, eventId: event,
+                                ...(category.definition.buttons?.length ? { pluginNotification: {
+                                    pluginId: seed.plugin.id, categoryId: category.definition.id,
+                                    occurrenceId: seed.occurrenceId, clientRequestId: request.clientRequestId,
+                                    ...(request.buttonInputs ? { buttonInputs: request.buttonInputs } : {}),
+                                } } : {}),
+                                ...(request.body === undefined ? {} : { body: request.body }),
+                                ...(request.type === undefined ? {} : { type: request.type }),
+                                ...(request.data === undefined ? {} : { data: request.data }),
+                                ...(notice ? { notice } : {}),
+                            }, operationSignal);
+                            const failureCode = native.unavailableCode ?? (native.attemptedChannels > 0 && native.deliveredChannels === 0
+                                ? 'plugin_notification_native_unavailable' : undefined);
+                            if (failureCode || native.deliveredChannels > 0) deliveries.push(Object.freeze({ deliveryId, channelId: 'expo_push',
+                                ...(operationSignal.aborted || !seed.isOccurrenceCurrent()
+                                    ? { status: 'outcomeUnknown' as const, code: 'plugin_notification_outcome_unknown' }
+                                    : failureCode ? { status: 'failed' as const, code: failureCode, retryable: true }
+                                        : { status: 'accepted' as const, evidence: 'provider' as const }) }));
+                        } catch {
+                            deliveries.push(Object.freeze({ deliveryId, channelId: 'expo_push', status: 'outcomeUnknown',
+                                code: 'plugin_notification_outcome_unknown' }));
+                        }
+                    }
                     for (const selectedChannel of selected) {
                         const deliveryId = `notification_${fingerprint(`${key}\u0000${selectedChannel.key}`)}`;
                         const availability = readAvailability(selectedChannel.channel);
@@ -730,6 +878,8 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                             channelId: selectedChannel.key,
                             title: request.title,
                             ...(request.body === undefined ? {} : { body: request.body }),
+                            ...(request.html === undefined ? {} : { html: request.html }),
+                            ...(request.attachments === undefined ? {} : { attachments: request.attachments }),
                             ...(request.data === undefined ? {} : { data: request.data }),
                         });
                         try {
@@ -750,7 +900,8 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                             }));
                         }
                     }
-                    return Object.freeze({ deliveries: Object.freeze(deliveries), replayed: false });
+                    return Object.freeze({ deliveries: Object.freeze(deliveries), replayed: false,
+                        ...(acknowledgement ? { notice: acknowledgement } : {}) });
                 })();
                 operations.set(key, Object.freeze({ fingerprint: requestFingerprint, result }));
                 return await waitForOperationResult(result, options?.signal);

@@ -7,8 +7,10 @@ import {
   useHunkReviewController,
   type HunkReviewActionTarget,
 } from '@/components/workspaces/scm/review/hunkReview/useHunkReviewController';
+import { useCapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
 import type { ReviewKeyboardController } from '@/components/workspaces/scm/review/hunkReview/useReviewKeyboard';
 import { useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import type { CapturedFileReviewContext } from '@/utils/url/sessionFileDeepLink';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -19,10 +21,14 @@ import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspa
 import { askAboutRanges, type AskSelectionTargetContext } from '@/components/ui/code/selection/askAboutRanges';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import { useAskSessionReveal } from '@/components/ui/code/selection/useAskSessionReveal';
+import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
+import { fileBaseOfReviewSource } from '@/components/workspaces/scm/review/reviewSource';
 import {
   useFileChangesScope,
   type FileChangesScopeView,
 } from './useFileChangesScope';
+import { fixedDiffHunkNumbering } from '@/components/ui/code/diff/hunks/diffHunkNumbering';
 
 export type FileChangesScopeKind = 'turn' | 'session' | 'workingTree';
 
@@ -33,6 +39,9 @@ export type FileChangesReviewParams = Readonly<{
   filePath: string;
   /** The live snapshot diff the page already reads (Uncommitted). */
   liveDiff: string | null;
+  /** The existing file read owner decides whether a missing diff is pending, empty or failed. */
+  liveDiffLoading?: boolean;
+  liveDiffError?: string | null;
   /** The open file's actual working-snapshot status, for comparison Discard eligibility. */
   liveEntry?: Pick<ScmWorkingEntry, 'path' | 'kind' | 'hasIncludedDelta'> | null;
   refreshLiveDiff: () => void;
@@ -41,10 +50,13 @@ export type FileChangesReviewParams = Readonly<{
   view?: FileChangesScopeView;
   onChangesScopeChange: (scope: FileChangesScope) => void;
   initialChanges?: SessionScmReviewComparison;
+  review?: CapturedFileReviewContext;
+  /** Immutable evidence pages retain their opened comparison and offer no checkout mutations. */
+  readOnly?: boolean;
   active: boolean;
   /** The Session's Agent display name, for copy that names it. */
   agentName?: string | null;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, rootPath?: string) => void;
   /** The project the page belongs to; without a Session, other files open in it. */
   workspaceRefId?: string | null;
   /** The File page's same destination context used by selection Ask without a Session. */
@@ -93,32 +105,48 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     view: params.view,
     onChangesScopeChange: params.onChangesScopeChange,
     initialChanges: params.initialChanges,
+    readOnly: params.readOnly,
     latestTurnId,
+    filePath: resolveMachineAbsolutePath({ ...scope, requestPath: filePath, pathKind: 'workspace_entry' }),
     refreshLiveDiff: params.refreshLiveDiff,
   });
   const current = changes.current;
   const captured = changes.comparison;
-  const capturedFile =
-    captured?.inventory.files.find((file) => file.path === filePath) ?? null;
+  const live = changes.live;
+  const capturedPath = captured ? resolvePathRelativeToRoot({
+    path: resolveMachineAbsolutePath({ ...scope, requestPath: filePath, pathKind: 'workspace_entry' }),
+    root: captured.repository.rootPath,
+    preservePathSpelling: true,
+  }) : null;
+  const reviewPath = live ? filePath : capturedPath ?? filePath;
+  const reviewRoot = fileBaseOfReviewSource(live ? null : captured, scope.rootPath);
+  const reviewScope = React.useMemo(() => ({ ...scope, rootPath: reviewRoot }), [scope, reviewRoot]);
+  const capturedFileByPath = useCapturedFileByPath(captured);
+  const capturedFile = capturedPath ? capturedFileByPath?.get(capturedPath) ?? null : null;
   const capturedDiff =
     capturedFile?.evidence.state === 'available'
       ? capturedFile.evidence.unifiedDiff
       : null;
-  const live = current.kind === 'workingTree';
   const unifiedDiff = live ? params.liveDiff : capturedDiff;
   const turnId = changes.turnId;
   const turnNumber = useSessionTurnNumber(sessionId, scope.serverId, turnId);
   const machineName = reachability.machineName;
 
+  const capturedUnavailableReason = captured?.inventory.state === 'unavailable'
+    ? captured.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')
+    : null;
+  const error = live ? params.liveDiffError ?? null : capturedUnavailableReason ?? changes.error;
   const status: 'loading' | 'error' | 'empty' | 'ready' = live
-    ? params.liveDiff === null
-      ? 'loading'
-      : params.liveDiff
-        ? 'ready'
-        : 'empty'
+    ? params.liveDiff
+      ? 'ready'
+      : error
+        ? 'error'
+        : (params.liveDiffLoading ?? params.liveDiff === null)
+          ? 'loading'
+          : 'empty'
     : changes.loading && !captured
       ? 'loading'
-      : changes.error && !captured
+      : capturedUnavailableReason || (changes.error && !captured)
         ? 'error'
         : capturedDiff
           ? 'ready'
@@ -135,8 +163,8 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   });
   const { target, refresh, sessionTarget, remember, retireUndo, undo, undoAvailable, discardDisabledReason } = hunkDiscard;
   const messages = React.useMemo(() => hunkDiscard.messagesFor(filePath), [hunkDiscard.messagesFor, filePath]);
-  const readCurrentText = React.useMemo(() => hunkDiscard.readCurrentTextFor(filePath), [hunkDiscard.readCurrentTextFor, filePath]);
-  React.useEffect(() => retireUndo, [retireUndo, target, filePath]);
+  // Refused/awaiting scope commands keep Undo; retire only when the applied comparison changes.
+  React.useEffect(() => retireUndo, [retireUndo, target, filePath, current.kind, current.kind === 'turn' ? current.turnId : null]);
   const onDiscard = hunkDiscard.discard;
 
   // Ask about this change (`/`, row): the one Ask owner builds an anchored draft over the change's lines.
@@ -145,14 +173,14 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     const range = rangeOfReviewUnit(hunkTarget);
     const deletion = !hunkTarget.unit.hunk.lines.some(line => line.kind === 'add');
     await askAboutRanges({
-      workspaceScope: scope,
+      workspaceScope: reviewScope,
       sessionTarget: sessionId ? { sessionId, revealSessionColumn } : null,
       targetContext: params.getAskTargetContext?.(),
       filePath: hunkTarget.path, source: 'diff', savedText: unifiedDiff,
       lines: buildCodeLinesFromUnifiedDiff({ unifiedDiff, hideFilePrelude: true }),
       ranges: [{ startLine: range.rangeStart, endLine: range.rangeEnd, side: deletion ? 'before' : 'after' }],
     });
-  }, [sessionId, unifiedDiff, scope, revealSessionColumn, params.getAskTargetContext]);
+  }, [sessionId, unifiedDiff, reviewScope, revealSessionColumn, params.getAskTargetContext]);
 
   const liveFiles = React.useMemo(
     () => live && params.changedPaths ? buildFileChangesLiveFiles(params.changedPaths, filePath, unifiedDiff ?? '') : undefined,
@@ -161,36 +189,46 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   const workspaceRefId = params.workspaceRefId?.trim() || null;
   const liveEntries = React.useMemo(() => live && params.liveEntry ? [params.liveEntry] : undefined, [live, params.liveEntry]);
   const controller = useHunkReviewController({
+    active: params.active,
+    capturedFileByPath,
     liveFiles,
     liveEntries,
     source:
       live || !captured
         ? { kind: 'live', root: scope.rootPath }
         : { kind: 'captured', comparison: captured },
-    path: filePath,
+    path: reviewPath,
     unifiedDiff: unifiedDiff ?? '',
     contentHash: params.contentHash ?? null,
     host,
     serverId: scope.serverId,
-    onDiscard,
+    ...(changes.readOnly ? {} : { onDiscard }),
+    writeUnavailableReason: reachability.unreachable ? t('walkthrough.notice.offlineA11y') : null,
     ...(sessionId || params.getAskTargetContext ? { onAsk } : {}),
     onOutOfDate: changes.refresh,
     discardDisabledReason,
     undo: undoAvailable ? undo : undefined,
     onReviewAction: retireUndo,
     onNavigate: (cursor) => {
-      if (cursor.path === filePath) return;
-      if (params.onOpenFile) { params.onOpenFile(cursor.path); return; }
+      if (cursor.path === reviewPath) return;
+      const rootPath = reviewRoot;
+      if (params.onOpenFile) { params.onOpenFile(cursor.path, rootPath); return; }
+      if (params.readOnly && params.initialChanges) {
+        void opener.openCaptured({ scope: reviewScope, path: cursor.path, comparison: params.initialChanges,
+          ...(params.review ? { review: params.review } : {}),
+          ...(sessionId ? { comparisonSessionId: sessionId } : {}) });
+        return;
+      }
       if (sessionId) void opener.open({ kind: 'session', sessionId, serverId: scope.serverId, path: cursor.path },
-        { view: 'changes', changesScope: current, intent: 'preview' });
+        { ...(rootPath ? { rootPath } : {}), view: 'changes', changesScope: current, intent: 'preview' });
       else if (workspaceRefId) void opener.open({ kind: 'project', workspaceRefId, serverId: scope.serverId,
-        machineId: scope.machineId, rootPath: scope.rootPath, path: cursor.path },
+        machineId: scope.machineId, rootPath: reviewScope.rootPath, path: cursor.path },
         { view: 'changes', changesScope: current, intent: 'preview' });
     },
   });
   // The File page numbers changes within this file, as its review line counts them.
   const hunks = React.useMemo(
-    () => ({ ...controller.hunks, numberOffset: 0, numberTotal: controller.strip.total }),
+    () => ({ ...controller.hunks, numbering: fixedDiffHunkNumbering(0, controller.strip.total) }),
     [controller.hunks, controller.strip.total],
   );
 
@@ -199,13 +237,12 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   const restore = useFileChangesActions({
     target,
     messages,
-    readCurrentText,
     refresh,
     sessionTarget,
-    filePath,
+    filePath: reviewPath,
     selector: changes.selector,
     comparison: captured,
-    changed,
+    changed: changed && !changes.readOnly,
     expectedHash: params.contentHash ?? null,
     deleted: capturedFile?.changeKind === 'deleted',
     hasUnsavedEdits: params.hasUnsavedEdits ?? (() => false),
@@ -242,23 +279,24 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
 
   const scopeTabs = React.useMemo(() => {
     const tabs: { id: FileChangesScopeKind; label: string }[] = [];
+    if (params.readOnly) return tabs;
     if (sessionId && turnId)
       tabs.push({ id: 'turn', label: t('hunkReview.scopeTurn') });
     if (sessionId)
       tabs.push({ id: 'session', label: t('hunkReview.scopeSession') });
     tabs.push({ id: 'workingTree', label: t('hunkReview.scopeUncommitted') });
     return tabs;
-  }, [sessionId, turnId]);
+  }, [sessionId, turnId, params.readOnly]);
   const selectScope = React.useCallback(
     (id: FileChangesScopeKind) => {
-      retireUndo();
+      if (params.readOnly) return;
       if (id === 'turn') {
         if (turnId) changes.setScope({ kind: 'turn', turnId });
         return;
       }
       changes.setScope({ kind: id });
     },
-    [changes.setScope, turnId, retireUndo],
+    [changes.setScope, turnId, params.readOnly],
   );
 
   return {
@@ -268,7 +306,8 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     selectScope,
     turnNumber,
     status,
-    error: changes.error,
+    error,
+    ...(changes.failure ? { failure: changes.failure } : {}),
     unifiedDiff,
     capturedFile,
     comparison: captured,

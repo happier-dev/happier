@@ -1,11 +1,21 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createDeferred, renderScreen as renderBaseScreen } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { AuthProvider } from '@/auth/context/AuthContext';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+installDisconnectedServerSocketBoundary();
+async function renderScreen(element: React.ReactElement) {
+    return renderBaseScreen(<AuthProvider initialCredentials={null}>{element}</AuthProvider>);
+}
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
-import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, digestAccountDirectoryCredentialToken } from '@/auth/storage/tokenStorage';
 import {
     adoptHomeProfile,
     listServerProfiles,
@@ -27,13 +37,14 @@ import { ENROLLMENT_POLL_IDLE_DELAY_MS } from '@/auth/enrollment/enrollmentPolli
 import { router } from 'expo-router';
 import { Linking } from 'react-native';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import {
+    ACCOUNT_DIRECTORY_ERROR_CODES_V1,
+    ACCOUNT_DIRECTORY_PREFERRED_HOME_HTTP_PATH_V1,
+    buildAccountDirectoryHomeHttpPathV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
 
 installTokenStorageWebPlatformMocks();
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('@/sync/http/client', () => ({
-    createServerFetchAtEndpoint: (options: { endpointUrl: string }) => (path: string, init?: RequestInit) => boundary.request(options.endpointUrl, path, init),
-    serverFetch: (path: string, init?: RequestInit) => boundary.request('ambient', path, init),
-}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -42,15 +53,11 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Account Service settings do not render streaming markdown'); },
 }));
-// No AuthProvider is mounted; an opened Home refreshes auth through this owner.
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ refreshFromActiveServer: async () => {} }),
-}));
 
 import { AccountServiceSettingsSection } from './AccountServiceSettingsSection';
 
 /** Non-secret binding to the Account credential a continuation was created under. */
-const ACCOUNT_CREDENTIAL_TOKEN_DIGEST = 'C0jknAf55a-WIBFlxj8xId4cq00hoNQDzcbt4__9tlM';
+let accountCredentialTokenDigest: string;
 
 describe('Account Service settings continuation composition', () => {
     let fixture: ReturnType<typeof createDirectoryHttpFixture>;
@@ -59,13 +66,19 @@ describe('Account Service settings continuation composition', () => {
     beforeEach(async () => {
         restore = installLocalStorageMock().restore;
         fixture = createDirectoryHttpFixture();
+        accountCredentialTokenDigest = await digestAccountDirectoryCredentialToken(fixture.directoryToken);
         boundary.request.mockImplementation(fixture.request);
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            return boundary.request(url.origin, url.pathname + url.search, init);
+        });
         await setAccountServiceEndpoint({ url: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId, source: 'user' });
-        await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }, { token: 'directory-token' });
+        await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }, { token: fixture.directoryToken });
     });
     afterEach(async () => {
         await screen?.unmount();
         screen = undefined;
+        vi.unstubAllGlobals();
         await cancelPendingDirectoryHomeEnrollment();
         await TokenStorage.removeCredentialsForServerUrl(fixture.home.canonicalServerUrl, {
             serverId: fixture.home.homeServerIdentityId,
@@ -81,6 +94,32 @@ describe('Account Service settings continuation composition', () => {
         await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull());
         expect(fixture.state.calls.some(({ path }) => path.includes('login-assertion') || path === '/v1/auth/home-login')).toBe(false);
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
+    });
+
+    it('shows a sign-in service fixed by organization policy as managed, with no way to change it', async () => {
+        // Native startup hands the policy to the renderer through the web runtime config.
+        vi.stubGlobal('isTauri', true);
+        if (typeof document === 'undefined') vi.stubGlobal('document', {});
+        if (typeof window === 'undefined') vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+        const runtime = window as unknown as { __HAPPIER_WEB_RUNTIME_CONFIG__?: unknown };
+        runtime.__HAPPIER_WEB_RUNTIME_CONFIG__ = { organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example Co',
+            accountService: { url: fixture.service.endpointUrl, locked: true } }) };
+        try {
+            screen = await renderScreen(<ListPresentationProvider value="page"><AccountServiceSettingsSection /></ListPresentationProvider>);
+            // A desktop host keeps the saved sign-in in its secure storage, which this renderer test
+            // has no host for: the section settles on that trouble state, whose header and notice
+            // would otherwise both offer "Change service".
+            await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-custody')
+                ?? screen?.findByTestId('settings-account-service-identity')).not.toBeNull());
+            expect(screen.findByTestId('organization-policy-accountService')).not.toBeNull();
+            expect(screen.findByTestId('settings-account-service-change-service')).toBeNull();
+            expect(screen.findByTestId('settings-account-service-notice-change')).toBeNull();
+            const menuActions = screen.findAllByType(ItemRowActions).flatMap((node) => node.props.actions.map((action: { id: string }) => action.id));
+            expect(menuActions).not.toContain('settings-account-service-change');
+        } finally {
+            delete runtime.__HAPPIER_WEB_RUNTIME_CONFIG__;
+            vi.unstubAllGlobals();
+        }
     });
 
     it('changes the sign-in service in place, saving it only on "Use"', async () => {
@@ -152,7 +191,7 @@ describe('Account Service settings continuation composition', () => {
         // The previous service's sign-in stays on this device.
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({
             endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId,
-        })).toEqual({ token: 'directory-token' });
+        })).toEqual({ token: fixture.directoryToken });
     });
 
     it('shows who is signed in, from the account service', async () => {
@@ -219,7 +258,7 @@ describe('Account Service settings continuation composition', () => {
         fixture.state.me = { ...fixture.state.me, displayName: null, avatar: null, linkedAuthenticationMethods: [] };
         screen = await renderScreen(<AccountServiceSettingsSection />);
         const identity = () => screen!.findAll((node) => node.props?.testID === 'settings-account-service-identity' && 'title' in node.props)[0];
-        await vi.waitFor(() => expect(identity()?.props.subtitle).toBeTruthy());
+        await vi.waitFor(() => expect(identity()?.props.title).toBe(t('settingsAccount.accountServiceSignedIn')));
 
         expect(identity()?.props.title).toBe(t('settingsAccount.accountServiceSignedIn'));
         expect(screen.findAllByType(Avatar)).toHaveLength(0);
@@ -250,8 +289,7 @@ describe('Account Service settings continuation composition', () => {
 
         const text = screen.getTextContent();
         expect(text).toContain('Acme Accounts');
-        // The default service is one choice among others, named once; nothing else implies it.
-        expect(text.split('Happier Cloud')).toHaveLength(2);
+        expect(screen.findByTestId('settings-account-service-chooser')).not.toBeNull();
         expect(text).not.toMatch(/Happier account/);
     });
 
@@ -367,12 +405,18 @@ describe('Account Service settings continuation composition', () => {
         await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, { serverId: 'srv_home_c' });
     });
 
-    it('offers the advertised ways in, the first OAuth sign-in first, and leaves for the provider directly', async () => {
+    it.each(['existing', 'tauri'] as const)('offers the advertised ways in, the first OAuth sign-in first, and opens the provider on %s', async (host) => {
         await TokenStorage.accountDirectoryAuthCredentials.logout({
             endpoint: fixture.service.endpointUrl,
             serverIdentityId: fixture.service.serverIdentityId,
         });
         const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        if (host === 'tauri') {
+            onTestFinished(installWebLockManagerMock().restore);
+            vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+            vi.stubGlobal('HTMLElement', class {});
+            vi.stubGlobal('window', { location: { assign: openURL } });
+        }
         boundary.request.mockImplementation(async (requestEndpoint: string, path: string, init?: RequestInit) => {
             if (path === '/v1/auth/entry') {
                 return new Response(JSON.stringify({
@@ -391,6 +435,7 @@ describe('Account Service settings continuation composition', () => {
                     endpointUrl: fixture.service.endpointUrl, endpointServerIdentityId: fixture.service.serverIdentityId,
                     canonicalServerUrl: fixture.service.canonicalServerUrl,
                     expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                    ...(host === 'tauri' ? { desktopAttemptId: 'settings-attempt' } : {}),
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }
             return fixture.request(requestEndpoint, path, init);
@@ -405,10 +450,19 @@ describe('Account Service settings continuation composition', () => {
         expect(button('settings-account-service-method-key_challenge-login-keyed')?.props.display).toBe('secondary');
         expect(screen.findByTestId('settings-account-service-method-key_challenge-provision-keyed')).not.toBeNull();
 
-        await act(async () => {
-            await screen!.findByTestId('settings-account-service-method-github-login-keyless')!.props.onPress();
-        });
-        await vi.waitFor(() => expect(openURL).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?client_id=happier'));
+        await screen.pressByTestIdAsync('settings-account-service-method-github-login-keyless');
+        if (host === 'tauri') {
+            await vi.waitFor(() => expect(boundary.request.mock.calls.some(([, path]) =>
+                String(path).startsWith('/v1/auth/external/github/params?') && String(path).includes('desktopCallbackScheme=happier'))).toBe(true));
+            await vi.waitFor(() => expect(screen?.findByTestId('oauth-browser-wait-title')).toBeTruthy());
+            const target = { endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({ desktopAttemptId: 'settings-attempt' });
+            await screen.pressByTestIdAsync('oauth-browser-wait-back');
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+            expect(screen.findByTestId('settings-account-service-method-github-login-keyless')).toBeTruthy();
+        } else {
+            await vi.waitFor(() => expect(openURL).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?client_id=happier'));
+        }
         expect(router.push).not.toHaveBeenCalled();
         openURL.mockRestore();
     });
@@ -437,7 +491,7 @@ describe('Account Service settings continuation composition', () => {
                 if (path === '/v1/auth/email/prelogin') return json({ v: 1, kind: 'plain_password' });
                 if (path === '/v1/auth/email/login') {
                     return body?.password === 'correct password with spaces'
-                        ? json({ token: 'directory-token' })
+                        ? json({ token: fixture.directoryToken })
                         : json({ error: 'authentication_failed' }, 401);
                 }
                 return json({ accepted: true });
@@ -472,7 +526,7 @@ describe('Account Service settings continuation composition', () => {
             email: 'person@example.test', credentialTarget: 'account_directory',
         });
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }))
-            .toEqual({ token: 'directory-token' });
+            .toEqual({ token: fixture.directoryToken });
         expect(router.push).not.toHaveBeenCalled();
     });
 
@@ -541,7 +595,7 @@ describe('Account Service settings continuation composition', () => {
     it('automatically resumes a visible exact pending enrollment through the shared scheduler', async () => {
         const { service } = fixture;
         const input = { service,
-            credentialTokenDigest: ACCOUNT_CREDENTIAL_TOKEN_DIGEST,
+            credentialTokenDigest: accountCredentialTokenDigest,
             session: new AccountDirectorySession({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId }, { capability: service.capability }),
             intent: { kind: 'enroll' as const, homeServerIdentityId: fixture.home.homeServerIdentityId },
         };
@@ -555,7 +609,98 @@ describe('Account Service settings continuation composition', () => {
         expect(screen.findByTestId('settings-account-service-material-srv_home_b')).not.toBeNull();
         expect(await TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual({ token: fixture.token });
         expect(fixture.state.calls.filter(({ path }) => path.includes('login-assertion'))).toHaveLength(1);
-        expect(fixture.state.calls.some(({ endpoint }) => endpoint === 'ambient')).toBe(false);
+        expect(fixture.state.calls.find(({ path }) => path.includes('login-assertion'))?.endpoint).toBe(fixture.service.endpointUrl);
+    });
+
+    it.each([
+        { actionId: 'set-preferred', status: 404, code: ACCOUNT_DIRECTORY_ERROR_CODES_V1.directoryUnavailable,
+            message: 'settingsAccount.accountServicePreferredHomeMissing' },
+        { actionId: 'remove', status: 401, code: ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken,
+            message: 'settingsAccount.accountServiceReconnectDescription' },
+        { actionId: 'remove', status: 503, code: ACCOUNT_DIRECTORY_ERROR_CODES_V1.directoryUnavailable,
+            message: 'errors.scmOutcomeUnknown' },
+    ] as const)('shows the Directory refusal for $actionId at status $status', async ({ actionId, status, code, message }) => {
+        onTestFinished(() => {
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.alertAsync).mockClear();
+        });
+        fixture.state.preferredHomeServerIdentityId = null;
+        fixture.state.homes = fixture.state.homes.map(home => ({ ...home, preferred: false }));
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            const isMutation = actionId === 'set-preferred'
+                ? path === ACCOUNT_DIRECTORY_PREFERRED_HOME_HTTP_PATH_V1 && init?.method === 'PATCH'
+                : path === buildAccountDirectoryHomeHttpPathV1(fixture.home.homeServerIdentityId) && init?.method === 'DELETE';
+            if (isMutation) return Response.json({ error: code }, { status });
+            return fixture.request(endpoint, path, init);
+        });
+        if (actionId === 'remove') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const rowId = 'settings-account-service-home-srv_home_b';
+        await vi.waitFor(() => expect(screen?.findByTestId(rowId)).not.toBeNull());
+        const rowAction = screen.findAllByType(ItemRowActions)
+            .flatMap((node) => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+            .find((action) => action.id === `${rowId}-${actionId}`);
+        if (!rowAction?.onPress) throw new Error('Expected the linked Home row action');
+        await act(async () => { rowAction.onPress?.(); });
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'), t(message)));
+    });
+
+    it('asks for Home sign-in when the unlink credential is gone at confirmation', async () => {
+        onTestFinished(() => {
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.alertAsync).mockClear();
+        });
+        const profile = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory' });
+        const scope = { serverId: fixture.home.homeServerIdentityId };
+        await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, scope, { token: fixture.token });
+        vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
+            await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, scope);
+            return true;
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-home-srv_home_b-link')).not.toBeNull());
+        const unlink = screen.findAllByType(ItemRowActions)
+            .flatMap(node => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+            .find(action => action.id === 'settings-account-service-home-srv_home_b-unlink');
+        if (!unlink?.onPress) throw new Error('Expected the unlink action beside remove');
+        await act(async () => { unlink.onPress?.(); });
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+            t('common.error'), t('server.homes.signInAgainTitle', { name: fixture.home.label }),
+        ));
+        expect(boundary.request.mock.calls.some(([, path, init]) =>
+            path.startsWith('/v1/account/directory-links/') && init?.method === 'DELETE')).toBe(false);
+    });
+
+    it('drops a late Home unlink refusal after Account Service sign-out', async () => {
+        const profile = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory' });
+        await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: fixture.home.homeServerIdentityId }, { token: fixture.token });
+        const started = createDeferred<void>();
+        const refusal = createDeferred<Response>();
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (path.startsWith('/v1/account/directory-links/') && init?.method === 'DELETE') {
+                started.resolve();
+                return refusal.promise;
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        vi.mocked(Modal.alertAsync).mockClear();
+        onTestFinished(() => { vi.mocked(Modal.confirm).mockClear(); vi.mocked(Modal.alertAsync).mockClear(); });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const rowAction = (id: string) => screen!.findAllByType(ItemRowActions)
+            .flatMap(node => node.props.actions as ReadonlyArray<{ id: string; onPress?: () => void }>)
+            .find(action => action.id === id)?.onPress;
+        const unlink = 'settings-account-service-home-srv_home_b-unlink';
+        const signOut = 'settings-account-service-disconnect';
+        try {
+            await vi.waitFor(() => expect(rowAction(unlink)).toBeDefined());
+            await act(async () => { rowAction(unlink)!(); await started.promise; });
+            await act(async () => { rowAction(signOut)!(); });
+            await vi.waitFor(() => expect(rowAction(signOut)).toBeUndefined());
+        } finally {
+            await act(async () => { refusal.resolve(Response.json({}, { status: 401 })); });
+        }
+        expect(Modal.alertAsync).not.toHaveBeenCalled();
     });
 
     it('stops delegated sign-in on the Home with that Home\'s own credential and no Account Service write', async () => {

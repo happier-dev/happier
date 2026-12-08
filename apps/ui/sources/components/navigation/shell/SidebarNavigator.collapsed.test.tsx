@@ -1,7 +1,8 @@
+import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import React from 'react';
 import 'fake-indexeddb/auto';
 import { JSDOM } from 'jsdom';
-import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
@@ -9,6 +10,7 @@ import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHel
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
@@ -38,7 +40,7 @@ installNavigationShellCommonModuleMocks({
         View: (props: any) => React.createElement('View', props, props.children),
         Pressable: (props: any) => React.createElement('Pressable', props, props.children),
         PanResponder: {
-            create: () => ({ panHandlers: {} }),
+            create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }),
         },
         Dimensions: {
             get: () => ({
@@ -76,10 +78,19 @@ installNavigationShellCommonModuleMocks({
     storage: importOriginal => importOriginal(),
 });
 
+// Only the Expo native view is substituted; fold normalization and context remain real.
+const restoreFoldModule = installOptionalNativeModuleForTests('HappierWindowFoldMetrics', {});
+afterAll(restoreFoldModule);
+hoistedState.mockPlatformOS = 'ios';
+const { WindowFoldMetricsProvider } = await import('@/utils/platform/useWindowFoldMetrics');
+hoistedState.mockPlatformOS = 'web';
+
 // Install the OS/transport boundaries before any real owner can import React Native.
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { SIDEBAR_DOCK_MIN_WIDTH_PX } = await import('./sidebarSizing');
+const { APP_RAIL_WIDTH_PX } = await import('./appRail/appRailMetrics');
 const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
 const initialStorage = storage.getState();
 
@@ -89,13 +100,13 @@ const mockLocalSettingsStore = (() => {
       return storage.getState().localSettings.sidebarCollapsed;
     },
     get sidebarWidthPx() {
-      return storage.getState().localSettings.sidebarWidthPx;
+      return readPaneGeometry('sidebarWidthPx');
     },
     setSidebarCollapsed(next: boolean) {
       storage.getState().applyLocalSettings({ sidebarCollapsed: next }, { source: 'ui' });
     },
     setSidebarWidthPx(next: number) {
-      storage.getState().applyLocalSettings({ sidebarWidthPx: next }, { source: 'ui' });
+      writePaneGeometry('sidebarWidthPx', next);
     },
     subscribe(listener: () => void) {
       return storage.subscribe(listener);
@@ -122,6 +133,12 @@ vi.mock('./SidebarIcons', () => ({
 
 function getSidebar(tree: renderer.ReactTestRenderer) {
   return tree.root.findByProps({ testID: 'navigation-sidebar' });
+}
+
+/** A column the shell retains (Sessions) stays mounted while hidden; presented means laid out and visible. */
+function columnPresented(tree: renderer.ReactTestRenderer): boolean {
+  return tree.root.findAllByProps({ testID: 'navigation-sidebar' }).some((node) => ![node.props.style].flat(Infinity as 1)
+    .some((style: { display?: string } | null | undefined) => style?.display === 'none'));
 }
 
 /** The column's laid-out width (its style is the column's own style plus the measured width). */
@@ -152,6 +169,83 @@ function installResizePointerBoundary() {
 }
 
 describe('SidebarNavigator (collapsed sidebar)', () => {
+  it('does not save a fold width when the crease appears during an active resize', async () => {
+    hoistedState.mockPlatformOS = 'ios';
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { ResizableDockedPane } = await import('@/components/ui/panels/ResizableDockedPane');
+    const screen = await renderScreen(<WindowFoldMetricsProvider><SidebarNavigator /></WindowFoldMetricsProvider>);
+    const handle = getResizableSidebarPane(screen.tree).findByProps({ accessibilityRole: 'adjustable' });
+    await act(async () => { handle.props.onPanResponderGrant(); });
+    await act(async () => { handle.props.onPanResponderMove({}, { dx: 80, dy: 0 }); });
+    const release = handle.props.onPanResponderRelease;
+    await act(async () => {
+      screen.tree.findByType('HappierWindowFoldMetrics').props.onMetricsChange({
+        nativeEvent: { width: 1000, height: 800, divisions: [{ x: 500, y: 0, width: 0, height: 800 }] },
+      });
+    });
+    expect(widthOf(screen.tree.findByType(ResizableDockedPane).findAllByType('View')[0]!)).toBe(500 - APP_RAIL_WIDTH_PX);
+    await act(async () => { release(); });
+    expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
+    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
+  });
+
+  it('aligns the rail and expanded column to native crease updates without changing the preferred width', async () => {
+    hoistedState.mockPlatformOS = 'ios';
+    const { HorizontalSafeAreaProvider } = await import('@/components/navigation/safeArea/HorizontalSafeArea');
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+    const { ResizableDockedPane } = await import('@/components/ui/panels/ResizableDockedPane');
+    const screen = await renderScreen(
+      <WindowFoldMetricsProvider>
+        <HorizontalSafeAreaProvider value={{ left: 84, right: 0, padded: true }}>
+          <SidebarNavigator />
+        </HorizontalSafeAreaProvider>
+      </WindowFoldMetricsProvider>,
+    );
+    const emitCrease = async (x: number | null) => {
+      await act(async () => {
+        screen.tree.findByType('HappierWindowFoldMetrics').props.onMetricsChange({
+          nativeEvent: { width: 1000, height: 800, divisions: x === null ? [] : [{ x, y: 0, width: 0, height: 800 }] },
+        });
+      });
+    };
+    for (const x of [500, 530]) {
+      await emitCrease(x);
+      const width = x - 84 - APP_RAIL_WIDTH_PX;
+      expect(widthOf(getSidebar(screen.tree))).toBe(width);
+      expect(screen.tree.findByType(AppShellMaterialFrame).props.leftOffsetPx + 84).toBe(x);
+      const pane = screen.tree.findByType(ResizableDockedPane);
+      expect(pane.props.minWidthPx).toBe(width);
+      expect(pane.props.maxWidthPx).toBe(width);
+      expect(pane.findAllByProps({ accessibilityRole: 'adjustable' })).toHaveLength(0);
+      expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
+    }
+    // An invalid crease restores the preference and the existing resize interaction.
+    await emitCrease(84 + APP_RAIL_WIDTH_PX + SIDEBAR_DOCK_MIN_WIDTH_PX - 1);
+    expect(widthOf(getSidebar(screen.tree))).toBe(320);
+    expect(getResizableSidebarPane(screen.tree).findAllByProps({ accessibilityRole: 'adjustable' })).not.toHaveLength(0);
+    await emitCrease(null);
+    expect(widthOf(getSidebar(screen.tree))).toBe(320);
+    expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
+  });
+
+  it.each(['collapsed', 'absent'] as const)('keeps rail-only geometry when the navigation column is %s during a fold', async (state) => {
+    hoistedState.mockPlatformOS = 'ios';
+    if (state === 'collapsed') mockLocalSettingsStore.setSidebarCollapsed(true);
+    else hoistedState.mockPathname = '/search';
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+    const screen = await renderScreen(<WindowFoldMetricsProvider><SidebarNavigator /></WindowFoldMetricsProvider>);
+    await act(async () => {
+      screen.tree.findByType('HappierWindowFoldMetrics').props.onMetricsChange({
+        nativeEvent: { width: 1000, height: 800, divisions: [{ x: 500, y: 0, width: 0, height: 800 }] },
+      });
+    });
+    expect(screen.findByTestId('navigation-sidebar')).toBeNull();
+    expect(screen.tree.findByType(AppShellMaterialFrame).props.leftOffsetPx).toBe(APP_RAIL_WIDTH_PX);
+    expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
+  });
+
   it('runs the sidebar keyboard command through the same admitted toggle', async () => {
     const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
     const { SidebarNavigator } = await import('./SidebarNavigator');
@@ -173,8 +267,8 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     // Shared-handle DOM tests own dblclick delivery; exercise this consumer's real reset binding.
     const handle = getResizableSidebarPane(screen.tree).find(node => typeof node.props.interactionProps?.onDoubleClick === 'function');
     await act(async () => { handle.props.interactionProps.onDoubleClick(); });
-    expect(mockLocalSettingsStore.sidebarWidthPx).toBe(272);
-    expect(widthOf(getSidebar(screen.tree))).toBe(272);
+    expect(mockLocalSettingsStore.sidebarWidthPx).toBe(HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX);
+    expect(widthOf(getSidebar(screen.tree))).toBe(HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX);
   });
 
   it('keeps literal pixel preferences across window changes and clamps only the rendered width', async () => {
@@ -257,23 +351,6 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     }
   });
 
-  it('preserves the navigator while onboarding owns and releases the viewport', async () => {
-    const { SidebarNavigator } = await import('./SidebarNavigator');
-    const { Stack } = await import('expo-router');
-    const { beginOnboardingJourneySession, endOnboardingJourneySession } = await import('@/components/onboarding/tour/state/journeySession');
-    const screen = await renderScreen(<SidebarNavigator />);
-    const navigator = screen.tree.findByType(Stack);
-    try {
-      await act(async () => { beginOnboardingJourneySession(); });
-      expect(screen.tree.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
-      expect(screen.tree.findByType(Stack) === navigator).toBe(true);
-    } finally {
-      await act(async () => { endOnboardingJourneySession(); });
-    }
-    expect(screen.findByTestId('navigation-sidebar')).toBeTruthy();
-    expect(screen.tree.findByType(Stack) === navigator).toBe(true);
-  });
-
   it('keeps public setup routes free of sidebar chrome', async () => {
     hoistedState.mockPathname = '/setup';
     hoistedState.mockSegments = ['(app)', 'setup'];
@@ -284,10 +361,10 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     expect(screen.tree.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
   });
 
-  it('keeps the dedicated activity overlay transparent and free of sidebar chrome', async () => {
+  it.each(['activity-overlay', 'pet-overlay', 'capture', 'capture-selection'])('keeps the dedicated %s presenter transparent and free of sidebar chrome', async route => {
     vi.stubGlobal('isTauri', true);
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
-    vi.stubGlobal('window', { location: { href: 'http://localhost/desktop/activity-overlay' } });
+    vi.stubGlobal('window', { location: { href: `http://localhost/desktop/${route}` } });
     const addEventListener = vi.fn();
     vi.stubGlobal('document', { addEventListener, removeEventListener: vi.fn() });
     const { SidebarNavigator } = await import('./SidebarNavigator');
@@ -296,9 +373,12 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     const screen = await renderScreen(<SidebarNavigator />);
     expect(screen.tree.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
     expect(screen.tree.findByType(Stack).props.screenOptions.contentStyle.backgroundColor).toBe('transparent');
-    const surface = screen.findByTestId('desktop-main-content-drag-surface');
-    expect(surface).toBeTruthy();
-    expect(StyleSheet.flatten(surface?.props.style)?.backgroundColor).toBeUndefined();
+    // Stack is empty in this harness: every painted host here belongs to the window backing.
+    const backgrounds = screen.tree.findAll(node => typeof node.type === 'string').flatMap(node => {
+      const color = StyleSheet.flatten(node.props.style)?.backgroundColor;
+      return color && color !== 'transparent' ? [color] : [];
+    });
+    expect(backgrounds).toEqual([]);
     expect(addEventListener).not.toHaveBeenCalledWith('mousedown', expect.any(Function), true);
   });
 
@@ -419,7 +499,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     await act(async () => { pointer('pointerup', 0); });
 
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
-    expect(tree.root.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
+    expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
     expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
     await tree.pressByTestIdAsync('app-shell-column-toggle');
@@ -452,7 +532,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       await tree.pressByTestIdAsync('app-shell-column-toggle');
     });
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
-    expect(tree.root.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
+    expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
 
     await act(async () => {

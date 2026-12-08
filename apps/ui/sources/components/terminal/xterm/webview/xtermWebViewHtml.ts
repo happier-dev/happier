@@ -2,6 +2,7 @@ import { XTERM_WEBVIEW_BUNDLE_JS, XTERM_WEBVIEW_CSS } from './xtermWebViewAssets
 import { XTERM_READABILITY_OPTIONS } from '../readability';
 import { registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from '../cursorAppearance';
 import { createXtermFindEngine, type XtermFindColors } from '../findEngine';
+import { reconcileTerminalFindSnapshot } from '../../embedded/terminalFindSnapshot';
 import {
     buildTerminalRendererInteractionContract,
     type TerminalRendererInteractionContract,
@@ -88,6 +89,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
       };
       const INTERACTION_POLICY = ${interactionContractJson};
       const createXtermFindEngine = ${createXtermFindEngine.toString()};
+      const reconcileTerminalFindSnapshot = ${reconcileTerminalFindSnapshot.toString()};
       const resolveXtermCursorAppearance = ${resolveXtermCursorAppearance.toString()};
       const registerXtermReadOnlyCursorPolicy = ${registerXtermReadOnlyCursorPolicy.toString()};
       let readOnly = DEFAULT_CONFIG.readOnly;
@@ -273,6 +275,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
       let lastCols = 0;
       let lastRows = 0;
       let pendingWrites = [];
+      let pendingWritesHead = 0;
       let isWriting = false;
       let replayWritesInFlight = 0;
       let readyFitAttemptCount = 0;
@@ -280,47 +283,96 @@ export function buildXtermWebViewHtml(params: Readonly<{
       let pendingFitFrame = 0;
       let pendingFitKind = null;
 
+      function dequeuePendingWrite() {
+        if (pendingWritesHead >= pendingWrites.length) return null;
+        const item = pendingWrites[pendingWritesHead];
+        pendingWritesHead += 1;
+        if (pendingWritesHead >= pendingWrites.length) {
+          pendingWrites = [];
+          pendingWritesHead = 0;
+        } else if (pendingWritesHead >= 64 && pendingWritesHead * 2 >= pendingWrites.length) {
+          pendingWrites = pendingWrites.slice(pendingWritesHead);
+          pendingWritesHead = 0;
+        }
+        return item;
+      }
+
+      function dequeueCoalescedBatch() {
+        const first = dequeuePendingWrite();
+        if (!first) return null;
+        if (pendingWritesHead >= pendingWrites.length) {
+          return first.kind === 'bytes'
+            ? { kind: 'bytes', bytes: first.bytes, intent: first.intent, acks: [first] }
+            : { kind: 'text', data: first.data, intent: first.intent, acks: null };
+        }
+        const batch = [first];
+        while (pendingWritesHead < pendingWrites.length) {
+          const candidate = pendingWrites[pendingWritesHead];
+          if (candidate.kind !== first.kind || candidate.intent !== first.intent) break;
+          dequeuePendingWrite();
+          batch.push(candidate);
+        }
+        if (batch.length === 1) {
+          return first.kind === 'bytes'
+            ? { kind: 'bytes', bytes: first.bytes, intent: first.intent, acks: [first] }
+            : { kind: 'text', data: first.data, intent: first.intent, acks: null };
+        }
+        if (first.kind === 'text') {
+          const parts = new Array(batch.length);
+          for (let i = 0; i < batch.length; i += 1) parts[i] = batch[i].data;
+          return { kind: 'text', data: parts.join(''), intent: first.intent, acks: null };
+        }
+        let totalLength = 0;
+        for (let i = 0; i < batch.length; i += 1) totalLength += batch[i].bytes.byteLength;
+        const merged = new Uint8Array(totalLength);
+        let offset = 0;
+        for (let i = 0; i < batch.length; i += 1) {
+          merged.set(batch[i].bytes, offset);
+          offset += batch[i].bytes.byteLength;
+        }
+        return { kind: 'bytes', bytes: merged, intent: first.intent, acks: batch };
+      }
+
       function scheduleWriteFlush() {
         if (!term) return;
-        if (pendingWrites.length === 0) return;
+        if (pendingWritesHead >= pendingWrites.length) return;
         if (isWriting) return;
 
-        const chunk = pendingWrites.shift();
-        if (!chunk) return;
+        const batch = dequeueCoalescedBatch();
+        if (!batch) return;
         isWriting = true;
-        const replay = chunk.intent === 'replay';
+        const replay = batch.intent === 'replay';
         if (replay) replayWritesInFlight += 1;
 
         const onWritten = () => {
           if (replay) replayWritesInFlight -= 1;
           isWriting = false;
-          if (chunk.kind === 'bytes') {
-            sendEnvelope({
-              v: 1,
-              type: 'writeComplete',
-              payload: {
-                terminalId: chunk.terminalId,
-                seq: chunk.seq,
-                byteOffset: chunk.byteOffset,
-                byteLength: chunk.byteLength,
-                ackedByteOffset: chunk.byteOffset + chunk.byteLength,
-                writeGeneration: chunk.writeGeneration,
-              }
-            });
-          }
-          if (pendingWrites.length > 0) {
-            if (typeof requestAnimationFrame === 'function') {
-              requestAnimationFrame(() => scheduleWriteFlush());
-            } else {
-              setTimeout(() => scheduleWriteFlush(), 0);
+          if (batch.acks) {
+            for (let i = 0; i < batch.acks.length; i += 1) {
+              const ack = batch.acks[i];
+              sendEnvelope({
+                v: 1,
+                type: 'writeComplete',
+                payload: {
+                  terminalId: ack.terminalId,
+                  seq: ack.seq,
+                  byteOffset: ack.byteOffset,
+                  byteLength: ack.byteLength,
+                  ackedByteOffset: ack.byteOffset + ack.byteLength,
+                  writeGeneration: ack.writeGeneration,
+                }
+              });
             }
+          }
+          if (pendingWritesHead < pendingWrites.length) {
+            scheduleWriteFlush();
           }
         };
 
-        if (chunk.kind === 'bytes') {
-          term.write(chunk.bytes, onWritten);
+        if (batch.kind === 'bytes') {
+          term.write(batch.bytes, onWritten);
         } else {
-          term.write(chunk.data, onWritten);
+          term.write(batch.data, onWritten);
         }
       }
 
@@ -467,6 +519,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
       function clearTerminal() {
         if (!term) return;
         pendingWrites = [];
+        pendingWritesHead = 0;
         isWriting = false;
         try {
           term.clear();
@@ -595,7 +648,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
         if (mod.SearchAddon && DEFAULT_CONFIG.theme.findColors) {
           const search = new mod.SearchAddon();
           term.loadAddon(search);
-          find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors);
+          find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors, reconcileTerminalFindSnapshot);
           find.subscribe(() => {
             const snapshot = find.getSnapshot();
             sendEnvelope({ v: 1, type: 'find.results', payload: { revision: findRevision, status: snapshot.status, retainedLines: snapshot.retainedLines } });

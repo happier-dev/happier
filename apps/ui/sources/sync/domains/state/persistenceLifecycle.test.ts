@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 
 const legacy = vi.hoisted(() => new Map<string, string>());
 vi.mock('react-native-mmkv', () => ({
@@ -20,6 +20,7 @@ describe('clearPersistence storage lifecycle', () => {
         legacy.clear();
         vi.resetModules();
         vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.stubGlobal('IDBKeyRange', IDBKeyRange);
         platform = (await import('react-native')).Platform;
         originalPlatform = platform.OS;
     });
@@ -38,6 +39,32 @@ describe('clearPersistence storage lifecycle', () => {
         const completion = clearPersistence();
         expect(legacy.size).toBe(0);
         await completion;
+    });
+
+    it('measures native MMKV reads and writes with counts enabled without recording data', async () => {
+        Object.defineProperty(platform, 'OS', { configurable: true, value: 'ios' });
+        const { getPersistenceStorage } = await import('./persistenceStorage');
+        const { syncPerformanceTelemetry } = await import('@/sync/runtime/syncPerformanceTelemetry');
+        const storage = getPersistenceStorage();
+        storage.set('private-key', '秘密');
+        expect(storage.getString('private-key')).toBe('秘密');
+        expect(syncPerformanceTelemetry.snapshot().events).toEqual([]);
+
+        syncPerformanceTelemetry.configure({ enabled: true });
+        try {
+            storage.set('private-key', '秘密');
+            expect(storage.getString('private-key')).toBe('秘密');
+            for (const operation of ['read', 'write']) {
+                expect(syncPerformanceTelemetry.snapshot().events.find(event =>
+                    event.name === `sync.storage.mmkv.${operation}`)).toMatchObject({
+                    count: 1, totalMs: expect.any(Number), fields: { codeUnits: 2 },
+                });
+            }
+            expect(JSON.stringify(syncPerformanceTelemetry.snapshot())).not.toMatch(/private-key|秘密/);
+        } finally {
+            syncPerformanceTelemetry.reset();
+            syncPerformanceTelemetry.configure({ enabled: false });
+        }
     });
 
     it('clears durable browser records and pending draft writes before completing', async () => {

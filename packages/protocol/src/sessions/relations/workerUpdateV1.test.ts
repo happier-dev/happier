@@ -90,7 +90,7 @@ describe('WorkerUpdateV1', () => {
     const referenceBytes = JSON.stringify(deliverables).length;
     expect(SessionUpdatePostInputV1Schema.safeParse({ summary: 'x'.repeat(8_000 - referenceBytes), deliverables }).success).toBe(true);
     expect(SessionUpdatePostInputV1Schema.safeParse({ summary: 'x'.repeat(8_000), deliverables }).success).toBe(false);
-    expect(WorkerUpdateV1Schema.safeParse({ ...sessionUpdate, result: 'x'.repeat(8_000), deliverables }).success).toBe(false);
+    expect(WorkerUpdateV1Schema.safeParse({ ...sessionUpdate, result: 'x'.repeat(8_000), deliverables }).success).toBe(true);
     const rendered = renderWorkerUpdatePromptBlockV1(WorkerUpdateV1Schema.parse({ ...sessionUpdate, deliverables }));
     expect(rendered).toContain('docs/result.md');
     expect(rendered).toContain('document-1');
@@ -111,6 +111,25 @@ describe('WorkerUpdateV1', () => {
     ]) {
       expect(WorkerUpdateV1Schema.safeParse(update).success).toBe(false);
     }
+  });
+
+  it('carries check evidence and handoff notes without accepting embedded bodies', () => {
+    const deliverables = [
+      { kind: 'check_outcome', name: 'Typecheck', outcome: 'passed' },
+      { kind: 'pull_request', url: 'https://example.test/org/repo/pull/12' },
+      { kind: 'screenshot', artifactId: 'browser-shot' },
+      { kind: 'preview_url', url: 'https://preview.example.test/' },
+    ];
+    const notes = { deviations: 'The optional provider was unavailable.', nextStep: 'Review the preview.' };
+    const report = { summary: 'Ready for review', deliverables, ...notes };
+    expect(SessionUpdatePostInputV1Schema.parse(report)).toEqual(report);
+    expect(TranscriptRawAgentEventV1Schema.parse({ type: 'worker-report', ...report })).toEqual({ type: 'worker-report', ...report });
+    const update = WorkerUpdateV1Schema.parse({ ...sessionUpdate, deliverables, ...notes });
+    expect(update).toMatchObject({ deliverables, ...notes });
+    expect(renderWorkerUpdatePromptBlockV1(update)).toContain(notes.nextStep);
+    expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [{ ...deliverables[2], body: 'image bytes' }] }).success).toBe(false);
+    expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [{ kind: 'preview_url', url: 'javascript:alert(1)' }] }).success).toBe(false);
+    expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, nextStep: 'x'.repeat(8_000) }).success).toBe(false);
   });
 
   it('accepts each worker owner vocabulary and rejects states from another owner', () => {
@@ -141,13 +160,14 @@ describe('WorkerUpdateV1', () => {
     expect(WorkerUpdateV1Schema.safeParse({ ...sessionUpdate, engine: { ...engine, permissionMode: 'bypassPermissions' } }).success).toBe(false);
   });
 
-  it('accepts the released result bound exactly and refuses oversized data', () => {
+  it('preserves complete native results beyond the authored completion-summary bound', () => {
     expect(WorkerUpdateV1Schema.safeParse({ ...sessionUpdate, result: '' }).success).toBe(true);
     expect(WorkerUpdateV1Schema.safeParse({ ...sessionUpdate, result: 'x'.repeat(8_000) }).success).toBe(true);
-    expect(WorkerUpdateV1Schema.safeParse({ ...sessionUpdate, result: 'x'.repeat(8_001) }).success).toBe(false);
+    const result = 'Native final answer é😀'.repeat(1_000);
+    expect(WorkerUpdateV1Schema.parse({ ...sessionUpdate, result }).result).toBe(result);
   });
 
-  it('preserves a headline-only update when the producer suppresses duplicate result data', () => {
+  it('preserves a headline-only update when the source has no result text', () => {
     const { result: duplicateResult, ...headlineOnly } = sessionUpdate;
     expect(WorkerUpdateV1Schema.parse(headlineOnly)).toEqual(headlineOnly);
     const rendered = renderWorkerUpdatePromptBlockV1(WorkerUpdateV1Schema.parse(headlineOnly));

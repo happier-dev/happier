@@ -23,6 +23,15 @@ describe('Updates Action parity', () => {
     }
   });
 
+  it('exposes an exact remote CLI update without the answering Updates view', () => {
+    const id = ActionIdSchema.parse('machines.cli.updateRemote');
+    const spec = getActionSpec(id);
+    expect(spec.executionPlacement).toBe('machine');
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true });
+    expect(spec.inputSchema.parse({ machineId: 'studio' })).toEqual({ machineId: 'studio' });
+    expect(spec.inputSchema.safeParse({ machineId: 'studio', channel: 'unreviewed' }).success).toBe(false);
+  });
+
   it('requires canonical UI confirmation for CLI and batch updates', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1 });
     for (const rawId of ['machines.cli.update', 'updates.batch.start']) {

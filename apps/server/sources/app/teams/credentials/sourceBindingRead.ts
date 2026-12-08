@@ -16,3 +16,8 @@ export function readTeamCredentialSourceBinding(value: string):
         return { success: false, reason: 'invalid_json' };
     }
 }
+
+/** Borrowing is limited to brokered single-account sources. */
+export function readTeamCredentialPoolMemberService(source: TeamCredentialSourceBindingV1 | null) {
+    return source?.kind === 'connected_account' ? source.target.account.service : null;
+}

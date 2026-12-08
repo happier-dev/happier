@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-
-// Genuine boundary: the Account row sync engine that reads rows back from the Home.
-const refreshProjectAccountRows = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('@/sync/sync', () => ({ sync: { refreshProjectAccountRows } }));
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 
 import {
     disableWorkspaceSyncRelationshipAction,
@@ -19,6 +17,19 @@ const status = {
 };
 
 describe('workspace Sync relationship Action adapters', () => {
+    it('preserves a thrown owner refusal through the relationship presenter', async () => {
+        const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+            requestId: 'sync-refusal', effectAttempted: false,
+            failureCause: { phase: 'workspace.sync.disable', errorClass: 'HttpStatusError', errorCode: 'machine_manage_required', httpStatus: 403 } });
+        const result = await disableWorkspaceSyncRelationshipAction(input, null, async () => { throw createActionExecuteFailureError(failure); });
+        expect(result).toEqual(failure);
+        const presentation = presentWorkspaceSyncFailure(result);
+        expect(presentation?.technicalDetails).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'requestId', value: failure.requestId }),
+            expect.objectContaining({ key: 'causePhase', value: failure.failureCause!.phase }),
+            expect.objectContaining({ key: 'causeCode', value: failure.failureCause!.errorCode }),
+        ]));
+    });
     it.each([
         ['workspace.sync.relationship.disable', disableWorkspaceSyncRelationshipAction,
             { v: 1 as const, relationshipId: 'relationship-a', enabled: false as const }],
@@ -45,25 +56,4 @@ describe('workspace Sync relationship Action adapters', () => {
         });
     });
 
-    it.each([
-        ['disable', disableWorkspaceSyncRelationshipAction, { v: 1 as const, relationshipId: 'relationship-a', enabled: false as const }],
-        ['enable', enableWorkspaceSyncRelationshipAction, { v: 1 as const, relationshipId: 'relationship-a', enabled: true as const }],
-        ['terminate', terminateWorkspaceSyncRelationship, { v: 1 as const, relationshipId: 'relationship-a', terminated: true as const }],
-    ] as const)('reads the Account rows back after a settled %s so the list drops or updates the link', async (_name, run, output) => {
-        refreshProjectAccountRows.mockClear();
-        await run(input, null, async () => ({ ok: true as const, result: output }));
-        expect(refreshProjectAccountRows).toHaveBeenCalledOnce();
-    });
-
-    it('does not read rows back after a refused lifecycle Action or a flush, and keeps the Action outcome if the read fails', async () => {
-        refreshProjectAccountRows.mockClear();
-        await terminateWorkspaceSyncRelationship(input, null, async () => ({ ok: false as const, errorCode: 'target_bootstrap_required', error: 'refused' }));
-        await flushWorkspaceSyncRelationshipAction(input, null, async () => ({ ok: true as const, result: { v: 1, relationshipId: 'relationship-a', status } }));
-        expect(refreshProjectAccountRows).not.toHaveBeenCalled();
-
-        refreshProjectAccountRows.mockRejectedValueOnce(new Error('rows unavailable'));
-        await expect(terminateWorkspaceSyncRelationship(input, null, async () => ({
-            ok: true as const, result: { v: 1, relationshipId: 'relationship-a', terminated: true },
-        }))).resolves.toMatchObject({ ok: true });
-    });
 });

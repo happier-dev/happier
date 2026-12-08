@@ -32,6 +32,176 @@ source.
 
 ## Everyday target and contributor authors
 
+### Managed database targets in 0.3 development source
+
+Use a `deploymentTargets` contribution with `role: 'data'` and a
+`dataV1.database` declaration for a database already linked to a Deployment
+Environment. The declaration pairs the engine ID with a
+`DeploymentTargetDatabaseRuntimeV1` from `@happier-dev/plugin-sdk`.
+`listTargets` discovers databases under the admitted link. `open` receives the
+selected database, placement, and authorized read or write class, and returns
+the descriptor and a connection with `execute` and `close` methods.
+
+Use the invocation context's admitted credential services for that selection.
+For a direct write connection, read the deployment's bound `write` data role
+through `context.services.secrets.readDataRole` and use the daemon database
+engine service when it is available. Read access can use a restricted provider
+endpoint or the bound read-only login. Adapters that support setting up a direct
+read-only login can implement `readRoleEndpoint` to return the selected provider
+endpoint without credentials. Keep connection URLs and provider credentials out
+of descriptors and Action results.
+
+A managed adapter can return a descriptor during discovery and open a native
+connection only for the exact selected database. In this example,
+`listProviderDatabases` and `readProviderConnectionString` are functions your
+provider implements using the admitted preparation and invocation context.
+
+```ts
+import { PluginError, type DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
+import {
+  DatabaseDescriptorV1Schema,
+  DatabaseTargetsListResultV1Schema,
+  type DatabaseDescriptorV1,
+  type DatabaseManagedDeploymentTargetV1,
+} from '@happier-dev/plugin-sdk/database';
+
+function describe(
+  target: DatabaseManagedDeploymentTargetV1,
+  placement: DatabaseDescriptorV1['placement'],
+) {
+  return DatabaseDescriptorV1Schema.parse({
+    target,
+    label: target.database,
+    engine: 'postgresql',
+    origin: { label: 'Acme database' },
+    placement,
+    capabilities: [{ operation: 'statement.run', available: true }],
+  });
+}
+
+const runtime: DeploymentTargetDatabaseRuntimeV1 = {
+  async listTargets({ preparation, target, placement }, context) {
+    const databases = await listProviderDatabases(preparation, context);
+    return DatabaseTargetsListResultV1Schema.parse({
+      targets: databases.map(database => describe({ ...target, database }, placement)),
+      completeness: { complete: true },
+    });
+  },
+  async open({ preparation, target, access, placement }, context) {
+    const engines = context.services.databaseEngines;
+    if (!engines) throw new PluginError({ code: 'plugin_service_unavailable' });
+    const descriptor = describe(target, placement);
+    const connectionString = await readProviderConnectionString(preparation, target, access, context);
+    const connection = await engines.open('postgresql', { connectionString, access, signal: context.signal });
+    return { descriptor, connection };
+  },
+};
+```
+
+Set `dataV1.database` to `{ engineId: 'postgresql', runtime }` in your
+[data target declaration](/plugins/manifest/contributions#deployment-target-declarations-03-development-source).
+The Environment must link that exact contribution and have the provider
+custody required by the host. A link to another contribution or Environment
+does not select this adapter. The declaration by itself grants no connection or
+write access. Use matching 0.3 development components and inspect the installed
+[SDK API surface](/plugins/api/surface) before using this preview contribution.
+
+### Database insight source declarations in 0.3 development source
+
+The Workbench discovers enabled sources at its Insight contribution point.
+Bind `list` and `detail` to safe Actions in your own plugin. Declare all five
+surfaces on both Actions (`plugin`, `ui`, `cli`, `agent`, and `mcp`). If a
+surface is missing, the host reports `action_surface_mismatch` and omits the
+source from Workbench. Both Actions receive the selected database target.
+Detail also receives the record key
+returned by List. Use the full target to look up evidence and scope record keys
+to the same target, so a key from one database cannot retrieve a neighbor's
+finding. Incomplete or expired evidence should retain its typed failure.
+
+```ts
+import {
+  DATABASE_INSIGHT_SOURCES_POINT_REF_V1 as point,
+  DatabaseInsightSourceDescriptorV1ProtocolSchema,
+  DatabaseInsightSourceOperationSchemasV1 as insight,
+} from '@happier-dev/plugin-sdk/database';
+
+// Include this entry in definePlugin alongside the two bound Actions and
+// the declared finding-changes Resource. IDs below are local to the plugin.
+const contributesTo = {
+  [point.pluginId]: {
+    [point.pointId]: {
+      checks: {
+        protocol: point.protocol,
+        descriptor: DatabaseInsightSourceDescriptorV1ProtocolSchema.parse({
+          displayName: 'Acme checks',
+          targetKinds: ['managed_deployment'],
+          evidenceSchema: {
+            type: 'object',
+            properties: { records: { type: 'integer', minimum: 0 } },
+            required: ['records'],
+            additionalProperties: false,
+          },
+          changeResourceRef: { pluginId: 'acme.database-checks', localId: 'finding-changes' },
+        }),
+        operations: { list: 'findings-list', detail: 'findings-detail' },
+      },
+    },
+  },
+} as const;
+
+const listInput = insight.listInput;
+const detailInput = insight.detailInput;
+```
+
+Use `listInput` and `detailInput` as the corresponding Action input schemas.
+Parse the source's result with `insight.listResult` or `insight.detailResult`
+before returning it. List returns display summaries and source-local keys.
+Detail resolves one key under the same target and supplies evidence for the
+Workbench brief. The Resource identifies a source change. Keep findings in the
+source's own evidence store and let the finite Actions read them.
+
+On matching 0.3 development builds, declare `changeResourceRef` as a dynamic
+Resource with daemon execution and `scope: 'surface'`. In
+`createProducer({ context })`, narrow `context` to its surface arm and parse
+`context.launchInput` with the List input schema. Observe committed changes
+for that database target. Call `invalidate` when its evidence changes and
+dispose the observer when the host closes the demand. Workbench uses one watch
+to refresh the list and any open finding. Keep the finding payload in the
+finite Action result. Sources with static Resources use manual Refresh for the
+same reads.
+
+### Machine access descriptors in 0.3 development source
+
+The development SDK exports `defineAccessProviderSchemas` and descriptor types
+from `@happier-dev/plugin-sdk/access-providers`. Declare non-secret configuration
+and purpose-bound credential references in `accessProviders`; use the shared
+schema builder for the ordinary plugin Actions named by that descriptor.
+Machine Inspect and Configure use the host's installed descriptor selection and
+reviewed parent Action. A plugin does not create its own child authorization.
+
+For signed-in Home Relay access, declare the `homeRelay` target and the
+`inspect`, `configure` and `disable` roles. The person selects the enrolled
+hosting Machine in Home Reach. The host supplies the reviewed route to the
+roles. Return `needsAuth` and an HTTPS `authorizationUrl` if the person needs
+to approve access with the provider. The initial Relay install uses the built-in
+bootstrap catalog before an Account and daemon occurrence exist.
+
+Native membership belongs in the descriptor's finite `membership.join` and
+`membership.leave` Machine recipes. Configure runs those programs through the
+reviewed root setup interpreter, rather than running a join command as the
+daemon user. The join recipe receives a protected root-only credential-file
+path; do not put the key in configuration, Action results or review text.
+If Inspect receives `membershipIntent`, it can return the selected native
+profile ID and non-secret flags in `facts.membership`. Join and leave recipes
+can branch on those flags with an `includes` condition on `membership.flags`.
+
+This is an unreleased development contract, not a statement that every built-in
+network adapter or the Home setup UI uses it. The maintained
+[`access-provider author fixture`](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-sdk/fixtures/external-targeted-packages/target/src/accessProvider.ts)
+demonstrates the public descriptor/schema imports and deliberately returns
+`native_adapter_unavailable`; it is not an operational network adapter. Consult
+the [generated API surface](/plugins/api/surface) for the installed SDK's exports.
+
 ### Email transports in 0.3 development source
 
 The Email Channels plugin owns MIME parsing, sender authentication, thread
@@ -72,6 +242,133 @@ Accept only the host-stamped `happier.channel.email` caller. The target selects
 an admitted contribution through the existing platform service and executes
 the original opaque operation handle; transports need no private registration
 or routing API. The first-party IMAP/SMTP transport uses this same contract.
+
+### Issue Watch options in 0.3 development source
+
+A PRs & Issues source can offer Issue Watch setup by declaring `issueWatch` in
+its `TriageSourcesContributionProtocolV1` descriptor. Use `publication: 'scan'`
+when the source scans a connected account for transitions or `publication:
+'commit'` when an Account-data source publishes transitions as it commits them.
+Omit `issueWatch` if your source offers neither.
+
+```ts
+import {
+  createTriageIssueEventSetupInputHintsV1,
+  createTriageIssueWatchOptionsV1,
+} from '@happier-dev/triage-sources/runtime';
+
+const source = { pluginId: 'example.tracker', localId: 'tracker' };
+const issueWatch = { publication: 'scan' } as const;
+const options = createTriageIssueWatchOptionsV1(source);
+const inputHints = createTriageIssueEventSetupInputHintsV1(source, issueWatch);
+```
+
+Use the same `issueWatch` value in the source descriptor and your setup Action.
+Register `options.inputTypes` and `options.resources` on your plugin, then set
+`inputHints` on the setup Action. The registered options use Triage's Account
+Actions to read active instances of the admitted source and configured
+investigations for that source. The setup Action resolves the selected instance
+before saving the Watch.
+
+### Task kinds and creation places in 0.3 development source
+
+Declare the task kind and what people may set when creating or editing it in
+the source descriptor. Declare the source's scope labels and provider-side sort
+fields at the same point. Bind `listScopeUnits` to supply the source's available
+scopes for selection. Use `initialStatuses` for choices offered on create and
+`transitions` for changes to existing tasks. Keep source-native IDs stable.
+
+```ts
+import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
+
+const { operations } = TriageSourcesContributionProtocolV1;
+export const sourceContribution = TriageSourcesContributionProtocolV1.contribute({
+  descriptor: {
+    v: 1, displayName: 'Example Tracker', purpose: 'tracker-api',
+    scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
+    sortFields: ['created', 'updated'],
+    kinds: [{
+      id: 'ticket', workflowSubject: 'issue', displayName: 'Ticket',
+      pluralDisplayName: 'Tickets', task: true,
+      taskCapabilities: {
+        createFields: ['title', 'body', 'projectId'],
+        editFields: ['title', 'body'],
+        initialStatuses: [{ id: 'open', label: 'Open', state: { presentation: 'active' } }],
+        transitions: [{ id: 'done', label: 'Done', state: { presentation: 'resolved' } }],
+      },
+    }],
+  },
+  operations: {
+    listInstances: operations.listInstances.bind('tracker/list-instances'),
+    scan: operations.scan.bind('tracker/scan'),
+    get: operations.get.bind('tracker/get'),
+    listScopeUnits: operations.listScopeUnits.bind('tracker/list-scope-units'),
+    listCreationPlaces: operations.listCreationPlaces.bind('tracker/list-places'),
+    create: operations.create.bind('tracker/create-task'),
+    edit: operations.edit.bind('tracker/edit-task'),
+    transition: operations.transition.bind('tracker/transition-task'),
+  },
+});
+```
+
+Implement the named Actions with the corresponding public operation schemas.
+`listCreationPlaces` receives the configured instance, optional search `query`,
+and an optional `cursor`. Return a `page` of places with `status: 'complete'`
+when the provider read succeeded, and include `nextCursor` while more places
+remain. To make a parent selection lead to a more specific place, return a
+`childScopeId`. Triage sends that value back as `scopeId` when it reads children.
+Return each writable place's `kindId`, creation `fields` and optional opaque
+`placeId`. Triage passes the selected operands to the `create` role. Authorize the
+actual write in that Action using the current configured instance and place.
+
+### PRs & Issues agent actions in 0.3 development source
+
+A plugin can add an agent action, such as "Investigate this issue", to the action
+buttons PRs & Issues shows on an item. Contribute to `happier.triage` at
+`agent-actions` with `TriageAgentActionsContributionProtocolV1` from
+`@happier-dev/triage-protocol/v1`. The protocol is a declaration only, so pass
+`operations: {}`:
+
+```ts
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { TriageAgentActionsContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
+
+export const { manifest, activate } = definePlugin({
+  id: 'example.tracker',
+  version: '1.0.0',
+  entrypoints: { daemon: './dist/index.js' },
+  contributesTo: {
+    'happier.triage': {
+      'agent-actions': {
+        'triage-issue': TriageAgentActionsContributionProtocolV1.contribute({
+          descriptor: {
+            label: 'Investigate this issue',
+            appliesTo: ['issue'],
+            workspaceMode: 'repository',
+            launchMode: 'review',
+            instruction: 'Reproduce this issue, label it, and propose the smallest fix.',
+          },
+          operations: {},
+        }),
+      },
+    },
+  },
+});
+```
+
+`appliesTo` names the item kinds the action is offered on: `issue`,
+`pullRequest`, `errorIssue`, `other`, `deploymentReceipt` or
+`deploymentEnvironment`. `workspaceMode` is `reference_only` (read the item) or
+`repository` (work in the project). `launchMode` is `start` (run in the
+background) or `review` (open the prefilled composer first). `instruction` is the
+task text the agent receives until the person picks a Prompt Library entry.
+
+The action's id is `<your plugin id>/<local id>`, so it never collides with
+another plugin's. It starts through the same flow as the built-in actions, and
+agents can list and run it through the same catalog Actions. People edit it in
+PRs & Issues settings like any other action. If your plugin is disabled or
+removed, an action nobody edited disappears. One someone edited stays theirs and
+shows as unavailable until the plugin is back.
 
 ### Channels provider bindings
 
@@ -337,6 +634,9 @@ contribution or surface exists, reconstruct a handle from ids, or keep an old
 handle as a fallback.
 
 ## Trust and ownership
+
+For private notice evidence and its investigation handoff, see
+[private host-health evidence](/plugins/services/notifications#private-host-health-evidence).
 
 Cross-plugin protocol schemas, bounds, role typing, and exact-occurrence
 currentness make interoperability deterministic. They do not sandbox a plugin

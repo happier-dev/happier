@@ -34,9 +34,9 @@ describe('workflow final output accessibility', () => {
         const onChange = vi.fn();
         const screen = await renderScreen(<WorkflowFinalOutputEditor draft={draft} onChange={onChange} testIDPrefix="output" />);
         const select = () => screen.root.findByType(DropdownMenu);
-        const itemTrigger = select().props.itemTrigger;
-        if (!itemTrigger) throw new Error('Expected labelled final-output trigger');
-        expect(itemTrigger.title).toBeTruthy();
+        // One field select named by the Result row's label (label-in-name), saying what is chosen.
+        expect(screen.findByTestId('output-final-output-trigger')?.props.accessibilityLabel)
+            .toBe('workflows.finalOutput.reports: workflows.finalOutput.none');
         expect(select().props.selectedId).toBe('none');
         const blockId = draft.blocks[0]!.id;
         await act(async () => select().props.onSelect(`result:${blockId}`));
@@ -52,6 +52,54 @@ describe('workflow final output accessibility', () => {
         expect(onChange).toHaveBeenLastCalledWith(finalOutput);
         await act(async () => select().props.onSelect('none'));
         expect(onChange).toHaveBeenLastCalledWith(null);
+    });
+
+    it('lists Nothing with its mark, then the step results under one group (lab round 1116c sent-v-result)', async () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'anatomy', name: 'Review' });
+        const screen = await renderScreen(<WorkflowFinalOutputEditor draft={draft} onChange={vi.fn()} testIDPrefix="output" />);
+        // The group's title is drawn, not only its rows grouped (seen missing live, 11-18 final frames).
+        expect(screen.root.findByType(DropdownMenu).props.showCategoryTitles).toBe(true);
+        const items = screen.root.findByType(DropdownMenu).props.items as ReadonlyArray<{ id: string; icon?: unknown; category?: string }>;
+        // WF-ACCEPT-1118 item 6: "Nothing ×", then a "Step results" group, as in Steps and the Sentence clause.
+        expect(items[0]).toMatchObject({ id: 'none' });
+        expect(items[0]!.icon).toBeDefined();
+        expect(items[0]!.category).toBeUndefined();
+        const results = items.filter((item) => item.id.startsWith('result:'));
+        expect(results.length).toBeGreaterThan(0);
+        expect(results.every((item) => item.category === 'workflows.input.stepResults' && item.icon !== undefined)).toBe(true);
+    });
+
+    // WF-ACCEPT-1118B item 4 (lab round 1116c sent-v-result): the chosen result's footer reads "Field · The whole result",
+    // and the menu keeps its own content width in Steps as in the Sentence clause (not the page row's width).
+    it('names the chosen result\'s footer "Field" and sizes the menu to its content in both presentations', async () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'footer', name: 'Review' });
+        const blockId = draft.blocks[0]!.id;
+        const chosen = { ...draft, finalOutput: { kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [] } };
+        for (const presentation of ['field', 'chip'] as const) {
+            const screen = await renderScreen(<WorkflowFinalOutputEditor draft={chosen} onChange={vi.fn()} presentation={presentation} testIDPrefix="output" />);
+            const select = screen.root.findByType(DropdownMenu);
+            expect(select.props.matchTriggerWidth).toBe(false);
+            await act(async () => select.props.onOpenChange(true));
+            expect(screen.getTextContent()).toContain('workflows.page.inspector.resultFields.field');
+            expect(screen.getTextContent()).not.toContain('workflows.finalOutput.fieldPath');
+            expect(screen.findByTestId('output-final-output-path')?.props.placeholder).toBe('workflows.finalOutput.wholeResult');
+            await screen.unmount();
+        }
+    });
+
+    // WF-ACCEPT-1119 item 9 (lab round 1116 page-proposed Result row): the chosen value reads as the document's ↵ reference
+    // token inside the field select, as the prompt and Message rows draw it; "Nothing" stays plain words.
+    it('draws the chosen result as the reference token inside its field select, and Nothing as words', async () => {
+        const { WorkflowValueReferenceToken } = await import('./WorkflowStepDataEditor');
+        const draft = createWorkflowEditorDraft({ draftId: 'token', name: 'Review' });
+        const blockId = draft.blocks[0]!.id;
+        const finalOutput = { kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [] };
+        const screen = await renderScreen(<WorkflowFinalOutputEditor draft={{ ...draft, finalOutput }} onChange={vi.fn()} testIDPrefix="output" />);
+        const trigger = screen.findByTestId('output-final-output-trigger')!;
+        expect(trigger.findAllByType(WorkflowValueReferenceToken)).toHaveLength(1);
+        await screen.update(<WorkflowFinalOutputEditor draft={draft} onChange={vi.fn()} testIDPrefix="output" />);
+        expect(screen.findByTestId('output-final-output-trigger')!.findAllByType(WorkflowValueReferenceToken)).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('workflows.finalOutput.none');
     });
 
     it('keeps an unavailable authored producer visible without rewriting it', async () => {

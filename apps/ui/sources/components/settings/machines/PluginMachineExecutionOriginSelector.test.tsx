@@ -2,13 +2,13 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
+import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import type {
     ServerScopedMachineGroup,
     ServerScopedMachinePresentation,
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type {
@@ -18,6 +18,7 @@ import type {
 import type { PluginMachineExecutionOriginSelectionV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 
 import { installNewSessionComponentsCommonModuleMocks } from '../../sessions/new/components/newSessionComponentsTestHelpers';
+import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from './pluginMachineExecutionChipFit';
 
 type PresentedOrigin = ServerScopedMachinePresentation & Readonly<{
     candidate: PluginMachineExecutionOriginCandidateV1;
@@ -264,7 +265,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
             testID: 'plugin.origin.current',
             title: 'machine.unlistedMachine',
             subtitle: expect.stringContaining('common.version 1.0.0'),
-            detail: 'common.change',
+            showChevron: true,
             selected: true,
         }));
         expect(capturedPickerProps).toHaveLength(0);
@@ -291,7 +292,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
             testID: 'plugin.origin.current',
             title: 'common.warning',
             subtitle: 'settingsPlugins.targetSelection.differentVersions',
-            detail: 'common.change',
+            showChevron: true,
             selected: false,
         }));
         await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
@@ -398,7 +399,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
             testID: 'plugin.origin.current',
             title: 'common.warning',
             subtitle: 'settingsPlugins.executionOriginReleaseContentConflict',
-            detail: 'common.change',
+            showChevron: true,
             selected: false,
         }));
         await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
@@ -482,4 +483,87 @@ describe('PluginMachineExecutionOriginSelector', () => {
 
         expect(capturedGroupTitleProps).toContainEqual({ title: 'settingsProviders.detail.targetMachine' });
     });
+});
+
+
+// A destination row is its value plus a chevron (lab cplugins G2); a row whose plugin no Machine can run explains
+// why and offers nothing to change (Providers ORCH 2026-12-05).
+it('draws the section row as value and chevron, and as an inert reason when no Machine can run the plugin', async () => {
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const origin: PluginMachineExecutionOriginV1 = { serverIdentityId: 'srv_one',
+        materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
+    const selected = selection({ candidates: [machine], state: { kind: 'selected', candidate: machine, origin, selectionSource: 'auto' } });
+    capturedItemProps.length = 0;
+    const first = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={selected.value} testIDPrefix="origin" />);
+    const chooseRow = capturedItemProps.filter((item) => item.testID === 'origin.current').at(-1);
+    expect(chooseRow).toMatchObject({ showChevron: true, mode: 'interactive' });
+    expect(chooseRow?.detail).toBeUndefined();
+    await first.unmount();
+
+    const unavailable = selection({ candidates: [machine],
+        state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    capturedItemProps.length = 0;
+    const second = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={unavailable.value} testIDPrefix="origin" />);
+    const reasonRow = capturedItemProps.filter((item) => item.testID === 'origin.current').at(-1);
+    expect(reasonRow).toMatchObject({ title: 'settingsPlugins.surfaces.runOnNoneAvailable', showChevron: false, mode: 'info' });
+    expect(reasonRow?.subtitle).toBeTruthy();
+    expect(reasonRow?.detail).toBeUndefined();
+    expect(reasonRow?.onPress).toBeUndefined();
+    await second.unmount();
+});
+
+it('keeps an unavailable chip as the Run-on control while the body owns the failure sentence', async () => {
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const fixture = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
+    const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
+    expect(filter).toBeDefined();
+    expect(filter?.valueLabel ?? null).toBeNull();
+    expect(filter?.label).toBeTruthy();
+    await screen.unmount();
+});
+
+it('puts an attention chip on a rail when Auto has no eligible Machine', async () => {
+    const fixture = selection({ candidates: [], state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['offline'] } });
+    const publishLeading = vi.fn();
+    const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={{ rail: true, publishLeading }}>
+        <PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipFitContext.Provider>);
+    const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
+    expect(filter?.presence).toBe('attention');
+    expect(filter?.valueLabel).toBeTruthy();
+    await screen.unmount();
+});
+
+it('publishes the selected Auto Machine as a rail menu row and opens the same chooser from it', () => withPopoverWebGlobals(async () => {
+    const machine = candidate({ machineId: 'rail-menu-machine', materializationId: 'mat-a', version: '1.0.0' });
+    const origin: PluginMachineExecutionOriginV1 = { serverIdentityId: 'srv_one',
+        materializationRef: { machineId: 'rail-menu-machine', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
+    const fixture = selection({ candidates: [machine],
+        state: { kind: 'selected', candidate: machine, origin, selectionSource: 'auto' } });
+    const machineCandidates = [{ target: { serverIdentityId: origin.serverIdentityId, machineId: 'rail-menu-machine' },
+        displayName: 'Studio', serverLabel: 'Home', availability: 'online' as const, observation: 'live' as const, observedAt: 1 }];
+    const publishLeading = vi.fn<Extract<PluginMachineExecutionChipFit, { rail: true }>['publishLeading']>();
+    const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={{ rail: true, publishLeading }}>
+        <PluginMachineExecutionOriginSelectorView selection={fixture.value} machineCandidates={machineCandidates} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipFitContext.Provider>);
+    const action = publishLeading.mock.lastCall?.[0];
+    expect(action?.item).toMatchObject({ label: 'settingsPlugins.surfaces.runOnMenu',
+        meta: 'Studio · settingsPlugins.surfaces.runOnAuto ›' });
+    const filter = () => screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
+    expect(filter()).toBeUndefined();
+    const anchor = { current: { getBoundingClientRect: () => ({ left: 100, top: 100, width: 40, height: 40 }) } };
+    await act(async () => { action?.onSelect(anchor); });
+    expect(filter()?.open).toBe(true);
+    expect(screen.root.findAll(node => node.props.externalAnchor === anchor)).not.toHaveLength(0);
+    await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 320 }); });
+    expect(screen.getTextContent()).toContain('machines.destinations.yours');
+    await screen.unmount();
+}));
+
+it('draws no Run-on chip while there is no Machine to name or choose', async () => {
+    const fixture = selection({ candidates: [], state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['offline'] } });
+    const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
+    expect(screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')).toHaveLength(0);
+    await screen.unmount();
 });

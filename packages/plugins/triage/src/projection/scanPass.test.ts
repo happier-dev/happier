@@ -1,6 +1,7 @@
-import { TriageConfiguredSourceInstanceV1Schema, type TriageScanResultV1 } from '@happier-dev/triage-protocol/v1';
+import { MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1, TriageConfiguredSourceInstanceV1Schema, type TriageListSortV1, type TriageScanResultV1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createBoundedInvocation } from '@happier-dev/triage-sources/runtime';
 
 import {
     testkitLocator,
@@ -131,7 +132,287 @@ function completedPage(entryId: string): TriageScanResultV1 {
     } as unknown as TriageScanResultV1;
 }
 
+
+function orderedLane(sourceInstanceId: string, values: readonly number[], calls: number[], sort: TriageListSortV1 = { field: 'created', direction: 'asc' }): TriageScanLaneV1 {
+    return { ...answeringLane({ sourceInstanceId, declaredKindIds: ['issue'], scan: async input => {
+        const offset = input.page.kind === 'initial' ? 0 : Number(input.page.continuation.token);
+        const limit = input.page.kind === 'initial' ? input.page.limit : calls[0]!;
+        calls.push(limit);
+        const observations = values.slice(offset, offset + limit).map(value => ({
+            ...presentObservation('issue', String(value).padStart(5, '0')),
+            snapshot: testkitSnapshot({ createdAtMs: value }), sourceUpdatedAtMs: value, nativeRevision: `revision-${value}`,
+        }));
+        return offset + limit >= values.length
+            ? { kind: 'complete', evidence: WALK_FINISHED, observations }
+            : { kind: 'page', evidence: { kind: 'partial', reason: 'more-pages' }, observations,
+                continuation: { v: 1, token: String(offset + limit) } };
+    } }), sort };
+}
+
+describe('cross-source field order', () => {
+    it.each(['configuration', 'binding'] as const)('rejects a retained buffer after the configured %s changes under the same instance id', async change => {
+        const firstCalls: number[] = [];
+        const secondCalls: number[] = [];
+        const sources = [orderedLane(INSTANCE_ID, [1, 3], firstCalls), orderedLane(OTHER_INSTANCE_ID, [2, 4], secondCalls)];
+        const first = await runTriageScanPass({ lanes: sources, pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        const next = sources.map(lane => ({ ...lane,
+            configured: TriageConfiguredSourceInstanceV1Schema.parse({ ...lane.configured,
+                ...(change === 'configuration' ? { configuration: { v: 1, token: 'changed-routing-token' } }
+                    : { binding: { purpose: 'triage-source', account: { service: { pluginId: SOURCE.pluginId, localId: 'accounts' }, accountId: 'other-account' } } }) }),
+            retained: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.retained,
+            resume: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.continuation }));
+        const pass = await runTriageScanPass({ lanes: next, pageLimit: 2, observationBudget: 1, nowMs: () => 2000 });
+        expect(pass.observations).toEqual([]);
+        expect(pass.lanes.map(lane => lane.health)).toEqual(Array.from({ length: 2 }, () => ({
+            kind: 'failed', failure: { class: 'unsupportedContract', code: 'triage/invalidSortContinuation' },
+        })));
+        expect(pass.stopped).toEqual([]);
+        expect(firstCalls).toEqual([2]);
+        expect(secondCalls).toEqual([2]);
+    });
+
+    it('discards earlier retained rows from a lane whose native refill violates the page contract', async () => {
+        const original = orderedLane(INSTANCE_ID, [1, 3, 5, 7], []);
+        const sources = [{ ...original, scan: async (request, options) => request.page.kind === 'continuation'
+            ? { kind: 'complete' as const, evidence: WALK_FINISHED, observations: [presentObservation('undeclared', 'bad')] }
+            : original.scan(request, options) } satisfies TriageScanLaneV1, orderedLane(OTHER_INSTANCE_ID, [2, 4, 6, 8], [])];
+        const first = await runTriageScanPass({ lanes: sources, pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        const next = sources.map(lane => ({ ...lane,
+            retained: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.retained,
+            resume: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.continuation }));
+        const second = await runTriageScanPass({ lanes: next, pageLimit: 2, observationBudget: 4, nowMs: () => 2000 });
+        expect(second.observations.map(item => item.entryRef.entryId)).toEqual(['00002']);
+        expect(second.lanes[0]?.health).toMatchObject({ kind: 'failed', failure: { class: 'unsupportedContract', code: 'triage/undeclaredKind' } });
+        expect(second.stopped).toEqual([]);
+    });
+
+    it('retains an ordinary 28-row source page within the canonical allocation without draining its 10,000-row inventory', async () => {
+        const firstCalls: number[] = [];
+        const secondCalls: number[] = [];
+        const sources = [orderedLane(INSTANCE_ID, Array.from({ length: 10_000 }, (_, index) => index), firstCalls),
+            orderedLane(OTHER_INSTANCE_ID, Array.from({ length: 10_000 }, (_, index) => index + 10_000), secondCalls)];
+        const first = await runTriageScanPass({ lanes: sources, pageLimit: 28, observationBudget: 56, nowMs: () => 1000 });
+        expect(first.observations.map(item => item.entryRef.entryId)).toEqual(Array.from({ length: 28 }, (_, index) => String(index).padStart(5, '0')));
+        expect(first.stopped).toHaveLength(2);
+        const next = sources.map(lane => ({ ...lane,
+            retained: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.retained,
+            resume: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.continuation }));
+        const second = await runTriageScanPass({ lanes: next, pageLimit: 28, observationBudget: 56, nowMs: () => 2000 });
+        expect(second.observations.map(item => item.entryRef.entryId)).toEqual(Array.from({ length: 28 }, (_, index) => String(index + 28).padStart(5, '0')));
+        expect(firstCalls).toEqual([28, 28]);
+        expect(secondCalls).toEqual([28]);
+        expect(second.stopped).toHaveLength(2);
+    });
+
+    it('keeps the already merged prefix when cancellation settles a subsequent native body', async () => {
+        const controller = new AbortController();
+        const original = orderedLane(INSTANCE_ID, [1, 3, 5, 7], []);
+        const sources = [{ ...original, scan: async (request, options) => {
+            expect(options?.signal).toBe(controller.signal);
+            const page = await original.scan(request, options);
+            if (request.page.kind === 'continuation') controller.abort();
+            return page;
+        } } satisfies TriageScanLaneV1, orderedLane(OTHER_INSTANCE_ID, [2, 4, 6, 8], [])];
+        const first = await runTriageScanPass({ lanes: sources, pageLimit: 2, observationBudget: 1, nowMs: () => 1000, signal: controller.signal });
+        const next = sources.map(lane => ({ ...lane,
+            retained: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.retained,
+            resume: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.continuation }));
+        const second = await runTriageScanPass({ lanes: next, pageLimit: 2, observationBudget: 4, nowMs: () => 2000, signal: controller.signal });
+        expect(second.observations.map(item => item.entryRef.entryId)).toEqual(['00002', '00003']);
+        expect(second.stopped).toEqual([]);
+    });
+
+    it('keeps the original observation clock and native currentness when replaying retained source rows', async () => {
+        const calls: number[] = [];
+        const sources = [orderedLane(INSTANCE_ID, [1, 3], calls), orderedLane(OTHER_INSTANCE_ID, [2, 4], [])];
+        const first = await runTriageScanPass({ lanes: sources, pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        const next = sources.map(lane => ({ ...lane,
+            retained: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.retained,
+            resume: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.continuation }));
+        const second = await runTriageScanPass({ lanes: next, pageLimit: 2, observationBudget: 1, nowMs: () => 2000 });
+        expect(second.observations.map(item => item.entryRef.entryId)).toEqual(['00002']);
+        expect(second.observations[0]?.observedAtMs).toBe(1000);
+        expect(second.observations[0]?.outcome).toMatchObject({ nativeRevision: 'revision-2' });
+        expect(calls).toEqual([2]);
+    });
+
+    it.each(['updated', 'created', 'status', 'repository', 'due'] as const)('orders %s in both directions with missing values last and ascending stable ids', async field => {
+        for (const direction of ['asc', 'desc'] as const) {
+            const sort = { field, direction };
+            const observation = (id: string, value?: number) => ({
+                ...presentObservation('issue', id),
+                snapshot: testkitSnapshot({ createdAtMs: field === 'created' ? value : undefined,
+                    scopeLabel: field === 'repository' ? (value === 1 ? 'alpha' : 'zeta') : 'scope',
+                    state: { presentation: 'active', ...(field === 'status' && value === undefined ? {} : { nativeLabel: value === 1 ? 'alpha' : 'zeta' }) },
+                    dueDate: field === 'due' && value !== undefined ? `2026-11-${value === 1 ? '01' : '02'}` : undefined }),
+                ...(field === 'updated' && value !== undefined ? { sourceUpdatedAtMs: value } : {}),
+            });
+            const left = [observation('b', 1), observation('d', 2)];
+            const right = [observation('a', 1), observation('c', 2)];
+            if (direction === 'desc') { left.reverse(); right.reverse(); }
+            // scopeLabel is required, so repository has no missing-value arm.
+            if (field !== 'repository') right.push(observation('missing'));
+            const lanes = [[INSTANCE_ID, left], [OTHER_INSTANCE_ID, right]] as const;
+            const pass = await runTriageScanPass({ lanes: lanes.map(([sourceInstanceId, observations]) => ({
+                ...answeringLane({ sourceInstanceId, declaredKindIds: ['issue'], scan: async () => ({ kind: 'complete', evidence: WALK_FINISHED, observations }) }), sort,
+            })), pageLimit: 5, observationBudget: 5, nowMs: () => 1000 });
+            const expected = direction === 'asc' ? ['a', 'b', 'c', 'd'] : ['c', 'd', 'a', 'b'];
+            expect(pass.observations.map(item => item.entryRef.entryId)).toEqual(field === 'repository' ? expected : [...expected, 'missing']);
+        }
+    });
+
+    it('does not resume other lanes after a non-exhausted source ends exactly at the output boundary', async () => {
+        const pass = await runTriageScanPass({ lanes: [
+            { ...answeringLane({ sourceInstanceId: INSTANCE_ID, declaredKindIds: ['issue'], scan: async () => ({
+                kind: 'complete', evidence: { kind: 'partial', reason: 'provider-ceiling' },
+                observations: [{ ...presentObservation('issue', 'first'), snapshot: testkitSnapshot({ createdAtMs: 1 }) }],
+            }) }), sort: { field: 'created', direction: 'asc' } },
+            orderedLane(OTHER_INSTANCE_ID, [2, 3], []),
+        ], pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        expect(pass.observations.map(item => item.entryRef.entryId)).toEqual(['first']);
+        expect(pass.lanes[0]?.exhausted).toBe(false);
+        expect(pass.stopped).toEqual([]);
+    });
+
+    it('retains structured rows beyond the former serialized token allocation', async () => {
+        const pass = await runTriageScanPass({ lanes: [orderedLane(INSTANCE_ID, [1, 2], []),
+            { ...answeringLane({ sourceInstanceId: OTHER_INSTANCE_ID, declaredKindIds: ['issue'], scan: async () => ({
+                kind: 'complete', evidence: { kind: 'partial', reason: 'native-partial', omittedItemCount: 1,
+                    failure: { class: 'transient', code: 'native_omission' } },
+                observations: [{ ...presentObservation('issue', 'large'), snapshot: testkitSnapshot({ createdAtMs: 3,
+                    labels: ['x'.repeat(MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1 + 1)] }) }],
+            }) }), sort: { field: 'created', direction: 'asc' } }],
+            pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        expect(pass.observations.map(item => item.entryRef.entryId)).toEqual(['00001']);
+        expect(pass.lanes[1]).toMatchObject({ exhausted: false, health: { kind: 'partial', reason: 'native-partial',
+            omittedItemCount: 1, failure: { class: 'transient', code: 'native_omission' } } });
+        expect(pass.stopped).toHaveLength(2);
+        expect(pass.stopped[1]?.retained?.page.observations[0]).toMatchObject({ snapshot: { labels: ['x'.repeat(MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1 + 1)] } });
+    });
+
+    it('rejects a retained buffer resumed with a different field order', async () => {
+        const original = [orderedLane(INSTANCE_ID, [1, 3], []), orderedLane(OTHER_INSTANCE_ID, [2, 4], [])];
+        const first = await runTriageScanPass({ lanes: original, pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        const resumed = original.map(lane => ({ ...lane, sort: { field: 'created', direction: 'desc' } as const,
+            retained: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.retained,
+            resume: first.stopped.find(stop => stop.sourceInstanceId === lane.sourceInstanceId)?.continuation }));
+        const pass = await runTriageScanPass({ lanes: resumed, pageLimit: 2, observationBudget: 1, nowMs: () => 1000 });
+        expect(pass.observations).toEqual([]);
+        expect(pass.lanes.every(lane => lane.health.kind === 'failed')).toBe(true);
+        expect(pass.stopped).toEqual([]);
+    });
+
+    it('merges source heads before cutting each page and resumes every unconsumed row', async () => {
+        const firstCalls: number[] = [];
+        const secondCalls: number[] = [];
+        const lanes = [orderedLane(INSTANCE_ID, [1, 3, 5, 7], firstCalls),
+            orderedLane(OTHER_INSTANCE_ID, [2, 4, 6, 8], secondCalls)];
+        const seen: string[] = [];
+        let next = lanes;
+        for (let index = 0; index < 10; index += 1) {
+            const pass = await runTriageScanPass({ lanes: next, pageLimit: 3, observationBudget: 3, nowMs: () => 1000 });
+            seen.push(...pass.observations.map(item => item.entryRef.entryId));
+            expect(pass.observations.length).toBeLessThanOrEqual(3);
+            if (pass.stopped.length === 0) break;
+            next = lanes.flatMap(lane => {
+                const stop = pass.stopped.find(item => item.sourceInstanceId === lane.sourceInstanceId);
+                return stop === undefined ? [] : [{ ...lane, resume: stop.continuation, retained: stop.retained, pageLimit: stop.pageLimit }];
+            });
+        }
+        expect(seen).toEqual(['00001', '00002', '00003', '00004', '00005', '00006', '00007', '00008']);
+        expect(firstCalls).toEqual([3, 3]);
+        expect(secondCalls).toEqual([3, 3]);
+    });
+
+    it('fetches at most one bounded native page per source with 10,000 available rows', async () => {
+        const firstCalls: number[] = [];
+        const secondCalls: number[] = [];
+        const pass = await runTriageScanPass({
+            lanes: [orderedLane(INSTANCE_ID, Array.from({ length: 10_000 }, (_, index) => index * 2), firstCalls),
+                orderedLane(OTHER_INSTANCE_ID, Array.from({ length: 10_000 }, (_, index) => index * 2 + 1), secondCalls)],
+            pageLimit: 2, observationBudget: 4, nowMs: () => 1000,
+        });
+        // The next unknown A head can precede B's remaining head: keep that row for the next transport page.
+        expect(pass.observations.map(item => item.entryRef.entryId)).toEqual(['00000', '00001', '00002']);
+        expect(firstCalls).toEqual([2]);
+        expect(secondCalls).toEqual([2]);
+        expect([...firstCalls, ...secondCalls].reduce((total, count) => total + count, 0)).toBe(4);
+        expect(pass.stopped).toHaveLength(2);
+    });
+
+    it('does not emit another source head when an unavailable source has unknown order', async () => {
+        const pass = await runTriageScanPass({ lanes: [orderedLane(INSTANCE_ID, [2, 3], []),
+            { ...answeringLane({ sourceInstanceId: OTHER_INSTANCE_ID, declaredKindIds: ['issue'], scan: async () => {
+                throw new PluginError({ code: 'source_read_refused', retryable: true, message: 'private' });
+            } }), sort: { field: 'created', direction: 'asc' } }],
+            pageLimit: 2, observationBudget: 2, nowMs: () => 1000 });
+        expect(pass.observations).toEqual([]);
+        expect(pass.lanes.find(lane => lane.sourceInstanceId === OTHER_INSTANCE_ID)?.health)
+            .toMatchObject({ kind: 'unavailable', error: { code: 'source_read_refused' } });
+        expect(pass.stopped).toEqual([]);
+    });
+});
+
 describe('one materialization pass', () => {
+    it.each([
+        { observationBudget: 1, rowCount: 10 },
+        { observationBudget: 4, rowCount: 2 },
+    ])('admits one native minimum page with a smaller $observationBudget-row share', async ({ observationBudget, rowCount }) => {
+        const submitted: number[] = [];
+        const source = {
+            ...answeringLane({ sourceInstanceId: INSTANCE_ID, declaredKindIds: ['issue'], scan: async input => {
+                if (input.page.kind !== 'initial') throw new Error('The native page must remain explicit continuation demand');
+                submitted.push(input.page.limit);
+                return { kind: 'page', observations: Array.from({ length: rowCount }, (_, index) => presentObservation('issue', String(index))),
+                    evidence: { kind: 'partial', reason: 'more-pages' }, continuation: { v: 1, token: 'native-next' } };
+            } }),
+            minimumScanPageSize: 10,
+        };
+        const result = await runTriageScanPass({ lanes: [source], pageLimit: observationBudget,
+            observationBudget, nowMs: () => 1000 });
+
+        expect(submitted).toEqual([10]);
+        expect(result.observations).toHaveLength(rowCount);
+        expect(result.lanes[0]).toMatchObject({ exhausted: false, health: { kind: 'partial' } });
+        expect(result.stopped).toEqual([{ sourceInstanceId: INSTANCE_ID, pageLimit: 10,
+            continuation: { v: 1, token: 'native-next' } }]);
+    });
+
+    it('spends one source page for text search and keeps its continuation as partial', async () => {
+        const calls: string[] = [];
+        const source = { ...answeringLane({ sourceInstanceId: INSTANCE_ID, declaredKindIds: ['issue'], scan: async input => {
+            calls.push('query' in input && typeof input.query === 'string' ? input.query : '');
+            return { kind: 'page', observations: [presentObservation('issue', 'match')],
+                evidence: { kind: 'partial', reason: 'more-pages' }, continuation: { v: 1, token: `next-${calls.length}` } };
+        } }), query: 'needle' };
+        const result = await runTriageScanPass({ lanes: [source], pageLimit: 8, observationBudget: 8, nowMs: () => 1_000 });
+        expect(calls).toEqual(['needle']);
+        expect(result.lanes[0]).toMatchObject({ exhausted: false, health: { kind: 'partial' } });
+        expect(result.stopped).toMatchObject([{ sourceInstanceId: INSTANCE_ID, continuation: { token: 'next-1' } }]);
+        expect(result.observations).toHaveLength(1);
+    });
+
+    it('walks advancing pages without scheduling an aggregate yield timer', async () => {
+        const timer = vi.spyOn(globalThis, 'setTimeout');
+        try {
+            const pass = await runTriageScanPass({
+                lanes: [lane({ sourceInstanceId: INSTANCE_ID, declaredKindIds: ['issue'], pages: [
+                    { kind: 'page', evidence: { kind: 'partial', reason: 'pageLimit' },
+                        observations: [presentObservation('issue', 'one')], continuation: { v: 1, token: 'two' } },
+                    { kind: 'page', evidence: { kind: 'partial', reason: 'pageLimit' },
+                        observations: [presentObservation('issue', 'two')], continuation: { v: 1, token: 'three' } },
+                    { kind: 'complete', evidence: WALK_FINISHED, observations: [presentObservation('issue', 'three')] },
+                ] })],
+                pageLimit: 1, observationBudget: 3, nowMs: () => 1000,
+            });
+            expect(pass.observations.map(item => item.entryRef.entryId)).toEqual(['one', 'two', 'three']);
+            expect(pass.lanes[0]?.exhausted).toBe(true);
+            expect(timer).not.toHaveBeenCalled();
+        } finally {
+            timer.mockRestore();
+        }
+    });
+
     it('walks past non-selected kinds before spending the result row budget', async () => {
         const mixed = positionalLane({
             sourceInstanceId: INSTANCE_ID,
@@ -171,6 +452,9 @@ describe('one materialization pass', () => {
     it.each([
         { error: new PluginError({ code: 'source_read_refused', retryable: true, message: 'private exception' }),
             expected: { code: 'source_read_refused', retryable: true } },
+        { error: new PluginError({ code: 'source_read_refused', retryable: true, message: 'private exception',
+            details: { requestId: 'source-read-request' } }),
+            expected: { code: 'source_read_refused', retryable: true, requestId: 'source-read-request' } },
         // Ordinary separately bundled SDK errors share the public contract, not a constructor.
         { error: Object.assign(new Error('private exception'), {
             name: 'PluginError', code: 'external_source_refused', retryable: false,
@@ -258,39 +542,6 @@ describe('one materialization pass', () => {
         expect(pass.lanes[0]?.exhausted).toBe(true);
     });
 
-    it('lets the absolute deadline settle an infinite prompt advancing walk', async () => {
-        let calls = 0;
-        const pass = await runTriageScanPass({
-            lanes: [answeringLane({
-                sourceInstanceId: INSTANCE_ID,
-                declaredKindIds: ['pull-request'],
-                scan: async () => {
-                    calls += 1;
-                    return {
-                        kind: 'page',
-                        evidence: { kind: 'partial', reason: 'undecodable-items', omittedItemCount: 4 },
-                        observations: [],
-                        continuation: { v: 1, token: `next-${calls}` },
-                    } as unknown as TriageScanResultV1;
-                },
-            })],
-            pageLimit: 16,
-            observationBudget: 64,
-            nowMs: () => 1_000,
-            passDeadlineMs: 10,
-        });
-
-        expect(pass.observations).toEqual([]);
-        expect(pass.lanes[0]?.health).toEqual({
-            kind: 'failed',
-            failure: {
-                class: 'transient',
-                code: 'triage/scanPassDeadline',
-                detail: expect.any(String),
-            },
-        });
-        expect(pass.lanes[0]?.exhausted).toBe(false);
-    });
 
     it('drops every earlier page of the lane that later broke the contract', async () => {
         const pass = await runTriageScanPass({
@@ -525,6 +776,85 @@ describe('one materialization pass', () => {
         expect(pass.stopped).toEqual([]);
     });
 
+    it('keeps caller cancellation through body completion and adopts no late page', async () => {
+        const controller = new AbortController();
+        let completeBody!: (page: TriageScanResultV1) => void;
+        let providerSignal: AbortSignal | undefined;
+        const pending = runTriageScanPass({
+            lanes: [answeringLane({
+                sourceInstanceId: INSTANCE_ID,
+                declaredKindIds: ['pull-request'],
+                // The transport already has headers; cancellation happens while
+                // its body is held, and the body may still settle afterwards.
+                scan: (_input, options) => {
+                    providerSignal = options?.signal;
+                    return new Promise((resolve) => { completeBody = resolve; });
+                },
+            })],
+            signal: controller.signal,
+            pageLimit: 1, observationBudget: 4, nowMs: () => 1_000,
+        });
+        expect(providerSignal?.aborted).toBe(false);
+        controller.abort();
+        expect(providerSignal?.aborted).toBe(true);
+        completeBody(completedPage('late-body'));
+        const pass = await pending;
+        expect(pass.observations).toEqual([]);
+        expect(pass.lanes[0]?.exhausted).toBe(false);
+        expect(pass.stopped).toEqual([]);
+    });
+
+    it.each(['caller cancellation', 'caller deadline'] as const)(
+        'retains admitted pages when %s stops an unanswered continuation', async interruption => {
+            vi.useFakeTimers();
+            const caller = new AbortController();
+            const timeoutMs = 25;
+            const invocation = createBoundedInvocation({ callerSignal: caller.signal,
+                ...(interruption === 'caller deadline' ? { timeoutMs } : {}),
+            });
+            const continuationStarted = Promise.withResolvers<void>();
+            const requests: string[] = [];
+            const pending = runTriageScanPass({
+                lanes: [answeringLane({
+                    sourceInstanceId: INSTANCE_ID, declaredKindIds: ['pull-request'],
+                    scan: async (input, options) => {
+                        if (input.page.kind === 'initial') {
+                            requests.push('initial');
+                            return {
+                                kind: 'page', evidence: { kind: 'partial', reason: 'pageLimit' },
+                                observations: [presentObservation('pull-request', 'retained')],
+                                continuation: { v: 1, token: 'opaque-next-page' },
+                            };
+                        }
+                        requests.push(input.page.continuation.token);
+                        return new Promise<TriageScanResultV1>((_resolve, reject) => {
+                            options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+                            continuationStarted.resolve();
+                        });
+                    },
+                })],
+                signal: invocation.signal,
+                pageLimit: 1, observationBudget: 4, nowMs: () => 1_000,
+            });
+            try {
+                await continuationStarted.promise;
+                if (interruption === 'caller deadline') {
+                    await vi.advanceTimersByTimeAsync(timeoutMs);
+                    expect(invocation.signal.reason).toMatchObject({ name: 'TimeoutError' });
+                } else caller.abort();
+                const pass = await pending;
+                expect(requests).toEqual(['initial', 'opaque-next-page']);
+                expect(pass.observations.map(observation => observation.entryRef.entryId)).toEqual(['retained']);
+                expect(pass.lanes[0]?.exhausted).toBe(false);
+                expect(pass.stopped).toEqual([]);
+            } finally {
+                caller.abort();
+                invocation.dispose();
+                vi.useRealTimers();
+            }
+        },
+    );
+
     it('ends the rotation rather than the lane when the observation budget runs out', async () => {
         const pass = await runTriageScanPass({
             lanes: [lane({
@@ -545,20 +875,11 @@ describe('one materialization pass', () => {
     });
 
     /**
-     * The budget is a rotation stop, and a caller may not read it as a ceiling
-     * on how many observations come back.
-     *
-     * It is checked before a lane is asked for a page and never while a page is
-     * adopted, because a page is adopted whole or not at all. A source that
-     * answers short — the ordinary shape when a lane spends its native page on
-     * a scope that holds fewer rows — is therefore asked again while the pass
-     * is one observation under budget, and returns a whole page more. The
-     * ceiling is `observationBudget - 1 + pageLimit`.
-     *
-     * The mounted store's neutral read (`listWindowStore.ts#scanInputFor`)
-     * depends on exactly this: it is why the aggregate fold really does cut the
-     * pass's rows, and why the `order` that read names decides which of them
-     * the mount retains.
+     * Capacity is reserved before asking for a whole page, never while the
+     * answer is adopted. A short page releases unused capacity, but that does
+     * not authorize fetching a later atomic page whose limit cannot fit.
+     * Its frontier remains explicit Load More demand, so no provider cursor
+     * advances past rows the aggregate result cannot carry.
      */
     it('leaves a page behind its frontier when the remaining budget cannot carry it whole', async () => {
         const shortPage = (page: number): TriageScanResultV1 => ({
@@ -626,168 +947,6 @@ describe('one materialization pass', () => {
         expect(pass.observations.map((observation) => observation.entryRef.entryId)).toEqual(['21', '22']);
         expect(pass.lanes.map((entry) => entry.health.kind)).toEqual(['failed', 'walkFinished']);
     });
-    /**
-     * `CONTRACT.md` §5.2 and `PLAN.md` `REQ-13`. A source that neither answers
-     * nor fails is the one outcome the classification never covered: without an
-     * owner-local deadline the pass simply never settles, so the list Action
-     * behind it never returns and every other connection's rows are held
-     * hostage by one unanswered page.
-     */
-    it('settles an unanswered page as a classified transient failure and keeps the rows it already had', async () => {
-        const signals: AbortSignal[] = [];
-        let asked = 0;
-        const pass = await runTriageScanPass({
-            lanes: [
-                answeringLane({
-                    sourceInstanceId: INSTANCE_ID,
-                    declaredKindIds: ['pull-request'],
-                    scan: async (_scanInput, options) => {
-                        if (options?.signal) signals.push(options.signal);
-                        asked += 1;
-                        if (asked === 1) {
-                            return {
-                                kind: 'page',
-                                evidence: { kind: 'partial', reason: 'pageLimit' },
-                                observations: [presentObservation('pull-request', '17')],
-                                continuation: { v: 1, token: 'next' },
-                            } as unknown as TriageScanResultV1;
-                        }
-                        // The provider never answers this one.
-                        return await new Promise<TriageScanResultV1>(() => {});
-                    },
-                }),
-                lane({
-                    sourceInstanceId: OTHER_INSTANCE_ID,
-                    declaredKindIds: ['pull-request'],
-                    pages: [completedPage('21')],
-                }),
-            ],
-            pageLimit: 4,
-            observationBudget: 64,
-            nowMs: () => 1_000,
-            passDeadlineMs: 5,
-        });
-
-        expect(pass.lanes[0]?.health).toEqual({
-            kind: 'failed',
-            failure: {
-                // `transient` is what the shared pacing policy treats as a
-                // provider that is busy rather than a user-actionable refusal,
-                // so a later view or manual Refresh retries after a bounded
-                // backoff instead of being parked.
-                class: 'transient',
-                code: 'triage/scanPassDeadline',
-                detail: expect.any(String),
-            },
-        });
-        // An unanswered lane never claims a settled end of its walk.
-        expect(pass.lanes[0]?.exhausted).toBe(false);
-        // A deadline is not a contract violation: the page this lane already
-        // gave stays, and so does every other lane's.
-        expect(pass.observations.map((observation) => observation.entryRef.entryId))
-            .toEqual(['17', '21']);
-        // We stopped waiting, so the provider work stops too — otherwise the
-        // pass that replaces this one starts a second walk beside a first that
-        // is still running.
-        expect(signals.at(-1)?.aborted).toBe(true);
-    });
-
-    it('applies nothing a timed-out page returns while the pass is still running', async () => {
-        let settleLate: ((result: TriageScanResultV1) => void) | undefined;
-        let slowSignal: AbortSignal | undefined;
-        const pass = await runTriageScanPass({
-            lanes: [
-                answeringLane({
-                    sourceInstanceId: INSTANCE_ID,
-                    declaredKindIds: ['pull-request'],
-                    // Never answers before the deadline.
-                    scan: async (_input, options) => await new Promise<TriageScanResultV1>((resolve) => {
-                        slowSignal = options?.signal;
-                        settleLate = resolve;
-                    }),
-                }),
-                answeringLane({
-                    sourceInstanceId: OTHER_INSTANCE_ID,
-                    declaredKindIds: ['pull-request'],
-                    scan: async () => {
-                        // Lanes now start independently. Release the abandoned
-                        // answer only after its real deadline signal fires.
-                        await new Promise<void>((resolve) => {
-                            if (slowSignal?.aborted) resolve();
-                            else slowSignal?.addEventListener('abort', () => resolve(), { once: true });
-                        });
-                        // The abandoned lane answers now, while the pass is
-                        // still walking this one.
-                        settleLate?.(completedPage('late'));
-                        return completedPage('21');
-                    },
-                }),
-            ],
-            pageLimit: 4,
-            observationBudget: 64,
-            nowMs: () => 1_000,
-            passDeadlineMs: 5,
-        });
-
-        expect(pass.observations.map((observation) => observation.entryRef.entryId)).toEqual(['21']);
-        expect(pass.lanes[0]?.health).toMatchObject({ kind: 'failed', failure: { class: 'transient' } });
-        expect(pass.lanes[0]?.exhausted).toBe(false);
-    });
-
-    it('spends one absolute deadline across the whole pass instead of restarting it for each page', async () => {
-        vi.useFakeTimers();
-        try {
-            let call = 0;
-            const signals: AbortSignal[] = [];
-            const startedAt = performance.now();
-            const pending = runTriageScanPass({
-                lanes: [answeringLane({
-                    sourceInstanceId: INSTANCE_ID,
-                    declaredKindIds: ['pull-request'],
-                    scan: async (_scanInput, options) => {
-                        if (options?.signal) signals.push(options.signal);
-                        call += 1;
-                        if (call === 1) {
-                            await new Promise<void>((resolve) => setTimeout(resolve, 8));
-                            return {
-                                kind: 'page',
-                                evidence: { kind: 'partial', reason: 'pageLimit' },
-                                observations: [presentObservation('pull-request', '17')],
-                                continuation: { v: 1, token: 'next' },
-                            } as unknown as TriageScanResultV1;
-                        }
-                        return await new Promise<TriageScanResultV1>(() => {});
-                    },
-                })],
-                pageLimit: 4,
-                observationBudget: 64,
-                nowMs: () => 1_000,
-                passDeadlineMs: 12,
-            });
-
-            // Page one spends eight of the lane's twelve milliseconds. The
-            // unanswered continuation receives only the four that remain.
-            await vi.advanceTimersByTimeAsync(8);
-            // Run the deliberate between-pages macrotask without also advancing
-            // the second page's remaining four-millisecond deadline.
-            await vi.advanceTimersToNextTimerAsync();
-            expect(call).toBe(2);
-            const elapsedBeforeSecondPage = performance.now() - startedAt;
-            await vi.advanceTimersByTimeAsync(12 - elapsedBeforeSecondPage);
-            const pass = await pending;
-
-            expect(performance.now() - startedAt).toBe(12);
-            expect(pass.observations.map((observation) => observation.entryRef.entryId)).toEqual(['17']);
-            expect(pass.lanes[0]?.health).toMatchObject({
-                kind: 'failed',
-                failure: { class: 'transient', code: 'triage/scanPassDeadline' },
-            });
-            expect(new Set(signals).size).toBe(1);
-            expect(signals[0]?.aborted).toBe(true);
-        } finally {
-            vi.useRealTimers();
-        }
-    }, 1_000);
 
     /**
      * `CONTRACT.md` §5.1. The published schema can only enforce the global
@@ -1042,10 +1201,6 @@ describe('one materialization pass', () => {
             pageLimit: 16,
             observationBudget: 64,
             nowMs: () => 1_000,
-            // The wrong implementation eventually exits only by spending this
-            // wall-clock deadline; the continuation comparison must settle it
-            // structurally on the first repeated page.
-            passDeadlineMs: 20,
         });
 
         expect(pass.lanes[0]?.health).toMatchObject({

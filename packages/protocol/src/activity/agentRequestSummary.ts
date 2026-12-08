@@ -1,4 +1,8 @@
 import { extractShellCommand, stripShellCommandPreludeForDisplay } from './shellCommand.js';
+import { isShellToolNameAlias } from '../tools/v2/aliases.js';
+import { resolveToolMutationClassification } from '../tools/toolMutationClassification.js';
+import { StructuredQuestionSelectionConstraintsV1Schema } from '../tools/structuredQuestionAnswersV1.js';
+import { SessionQuestionContextV1Schema } from '../sessions/permissions/questionV1.js';
 import {
   SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION,
   SESSION_PERMISSION_REMOTE_SUMMARY_MAX_QUESTIONS,
@@ -6,8 +10,6 @@ import {
 
 export type AgentRequestKind = 'permission' | 'user_action';
 const LEGACY_USER_ACTION_TOOLS = new Set<string>([
-  'AskUserQuestion',
-  'ask_user_question',
   'ExitPlanMode',
   'exit_plan_mode',
   'AcpHistoryImport',
@@ -19,9 +21,10 @@ function normalizeAgentRequestKind(rawKind: unknown): AgentRequestKind | null {
   return null;
 }
 
-export function resolveAgentRequestKind(params: Readonly<{ toolName: string; requestKind?: unknown }>): AgentRequestKind {
+export function resolveAgentRequestKind(params: Readonly<{ toolName: string; requestKind?: unknown; questionV1?: unknown }>): AgentRequestKind {
   const normalized = normalizeAgentRequestKind(params.requestKind);
   if (normalized) return normalized;
+  if (isStructuredAgentQuestion(params)) return 'user_action';
 
   // Back-compat / defensive fallback: older agents may not publish requestKind, so we infer using
   // the existing "custom UI tool" list (these should never render a generic permission prompt).
@@ -58,16 +61,29 @@ export type AgentRequestQuestionSummary = Readonly<{
   selection: AgentRequestQuestionSelection;
   required: boolean;
   allowCustom: boolean;
+  minSelections?: number;
+  maxSelections?: number;
+  allowNote?: boolean;
   choices: readonly AgentRequestQuestionChoiceSummary[];
   freeformDescription?: string;
   freeformPlaceholder?: string;
+  freeformMultiline?: boolean;
+  freeformInitialValue?: string;
+  freeformAllowEmpty?: boolean;
 }>;
 
 export type AgentRequestSemanticSummary = Readonly<{
   kind: AgentRequestKind;
   rawToolName: string;
+  /** Normalized tool name: classification only, never shown. */
   normalizedToolLabel: string;
+  /**
+   * The name every surface shows for the tool: the host's resolved label (an Action's title,
+   * a readable MCP name) when it passed one, else the normalized name.
+   */
+  toolLabel: string;
   permissionTitle: string | null;
+  permissionAction: 'run_command' | 'change_files' | 'access_file' | 'use_tool';
   shellCommand: string | null;
   filePath: string | null;
   firstQuestionText: string | null;
@@ -75,9 +91,31 @@ export type AgentRequestSemanticSummary = Readonly<{
   questions: readonly AgentRequestQuestionSummary[];
 }>;
 
+/** How a host phrases a permission request summary in its own language. */
+export type PermissionRequestSummaryLabels = Readonly<{
+  required: (tool: string) => string;
+  requiredWithoutDetails: (tool: string) => string;
+  run: (command: string) => string;
+  read: (path: string) => string;
+  write: (path: string) => string;
+  edit: (path: string) => string;
+}>;
+
+const defaultPermissionSummaryLabels: PermissionRequestSummaryLabels = {
+  required: tool => `Permission required: ${tool}`,
+  requiredWithoutDetails: tool => `Permission required: ${tool} (details unavailable)`,
+  run: command => `Run: ${command}`,
+  read: path => `Read: ${path}`,
+  write: path => `Write: ${path}`,
+  edit: path => `Edit: ${path}`,
+};
+
 type FormatPermissionRequestSummaryParams = Readonly<{
   toolName: string;
   toolInput: unknown;
+  /** The host's display name for the tool (see `AgentRequestSemanticSummary.toolLabel`). */
+  toolLabel?: string | null;
+  labels?: Partial<PermissionRequestSummaryLabels>;
 }>;
 
 type ClassifyPermissionRequestRiskParams = Readonly<{
@@ -108,6 +146,13 @@ function normalizeToolLabel(toolName: string): string {
 export function isAskUserQuestionToolName(toolName: string): boolean {
   const normalized = toolName.trim().toLowerCase();
   return normalized === 'askuserquestion' || normalized === 'ask_user_question';
+}
+
+export function isStructuredAgentQuestion(params: Readonly<{ toolName: string; requestKind?: unknown; questionV1?: unknown }>): boolean {
+  if (params.requestKind === 'permission') return false;
+  return params.questionV1 === undefined
+    ? isAskUserQuestionToolName(params.toolName)
+    : SessionQuestionContextV1Schema.safeParse(params.questionV1).success;
 }
 
 function extractFirstPathFromArray(
@@ -157,10 +202,8 @@ function extractFilePathLike(input: unknown): string | null {
 }
 
 function extractQuestionSummaries(
-  toolName: string,
   toolInput: unknown,
 ): readonly AgentRequestQuestionSummary[] {
-  if (!isAskUserQuestionToolName(toolName)) return [];
   const obj = asRecord(toolInput);
   const questions = Array.isArray(obj?.questions) ? obj.questions : [];
   const summaries: AgentRequestQuestionSummary[] = [];
@@ -197,6 +240,12 @@ function extractQuestionSummaries(
         ? 'multiple'
         : 'single';
     const freeform = asRecord(record?.freeform);
+    const constraints = StructuredQuestionSelectionConstraintsV1Schema.safeParse({
+      ...(record?.minSelections === undefined ? {} : { minSelections: record.minSelections }),
+      ...(record?.maxSelections === undefined ? {} : { maxSelections: record.maxSelections }),
+    });
+    if (!constraints.success) continue;
+    if (selection !== 'multiple' && (constraints.data.minSelections !== undefined || constraints.data.maxSelections !== undefined)) continue;
     const hasExplicitFreeform = freeform !== null || record?.freeform === true || record?.allowCustom === true;
     summaries.push(Object.freeze({
       answerKey: firstString(record?.id) ?? text,
@@ -206,8 +255,13 @@ function extractQuestionSummaries(
       required: record?.required !== false,
       allowCustom: selection === 'text' || choices.length === 0 || hasExplicitFreeform,
       choices: Object.freeze(choices),
+      ...constraints.data,
+      ...(record?.allowNote === true ? { allowNote: true } : {}),
       ...(firstString(freeform?.description) ? { freeformDescription: firstString(freeform?.description)! } : {}),
       ...(firstString(freeform?.placeholder) ? { freeformPlaceholder: firstString(freeform?.placeholder)! } : {}),
+      ...(typeof freeform?.multiline === 'boolean' ? { freeformMultiline: freeform.multiline } : {}),
+      ...(typeof freeform?.initialValue === 'string' ? { freeformInitialValue: freeform.initialValue } : {}),
+      ...(typeof freeform?.allowEmpty === 'boolean' ? { freeformAllowEmpty: freeform.allowEmpty } : {}),
     }));
   }
   return Object.freeze(summaries);
@@ -232,22 +286,46 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   kind: AgentRequestKind;
   toolName: string;
   toolInput: unknown;
+  questionV1?: unknown;
+  /** The host's display name for the tool; this owner has no Action catalog or translations. */
+  toolLabel?: string | null;
 }>): AgentRequestSemanticSummary {
   const obj = asRecord(params.toolInput);
   const permission = asRecord(obj?.permission);
-  const questions = extractQuestionSummaries(params.toolName, params.toolInput);
+  const questions = isStructuredAgentQuestion({ ...params, requestKind: params.kind })
+    ? extractQuestionSummaries(params.toolInput) : [];
+  const shellCommand = extractShellCommand(params.toolInput);
+  const filePath = extractFilePathLike(params.toolInput);
+  const mutation = resolveToolMutationClassification(params.toolName);
+  const permissionAction = mutation === 'opaque_executor' || isShellToolNameAlias(params.toolName.trim()) || shellCommand ? 'run_command'
+    : mutation === 'patch' || mutation === 'single_path' || mutation === 'path_pair' ? 'change_files'
+      : filePath ? 'access_file' : 'use_tool';
 
+  const normalizedToolLabel = normalizeToolLabel(params.toolName);
   return {
     kind: params.kind,
     rawToolName: params.toolName,
-    normalizedToolLabel: normalizeToolLabel(params.toolName),
+    normalizedToolLabel,
+    toolLabel: params.toolLabel?.trim() || normalizedToolLabel,
     permissionTitle: firstString(permission?.title) ?? firstString(obj?.title) ?? null,
-    shellCommand: extractShellCommand(params.toolInput),
-    filePath: extractFilePathLike(params.toolInput),
+    permissionAction,
+    shellCommand,
+    filePath,
     firstQuestionText: questions[0]?.question ?? null,
     questionCount: questions.length,
     questions,
   };
+}
+
+/** The short question shown before opening a pending request's full details. */
+export function formatAgentRequestAskHeadline(summary: AgentRequestSemanticSummary): string | null {
+  if (summary.kind === 'user_action') return summary.firstQuestionText;
+  const title = summary.permissionTitle;
+  if (title?.endsWith('?')) return title;
+  if (title) return `Allow ${title}?`;
+  if (summary.shellCommand) return `Allow running ${summary.shellCommand}?`;
+  if (summary.filePath) return `Allow access to ${summary.filePath}?`;
+  return `Allow ${summary.toolLabel}?`;
 }
 
 export function classifyPermissionRequestRisk(
@@ -275,12 +353,19 @@ export function classifyPermissionRequestRisk(
   return 'high';
 }
 
-export function formatPermissionRequestSummary(params: FormatPermissionRequestSummaryParams): string {
+/**
+ * What a permission request asks, as a verb and its subject ("Run: …", "Edit: <path>"), or the
+ * agent's own permission title. Null when only the generic "Permission required" line applies, so a
+ * host keeps its own name for the tool. The one decision behind the summary line and a card title.
+ */
+export function formatPermissionRequestHeadline(params: FormatPermissionRequestSummaryParams): string | null {
   const summary = buildAgentRequestSemanticSummary({
     kind: 'permission',
     toolName: params.toolName,
     toolInput: params.toolInput,
+    toolLabel: params.toolLabel,
   });
+  const labels = { ...defaultPermissionSummaryLabels, ...params.labels };
   const lower = summary.normalizedToolLabel.toLowerCase();
 
   if (summary.permissionTitle) {
@@ -288,20 +373,29 @@ export function formatPermissionRequestSummary(params: FormatPermissionRequestSu
   }
 
   if (summary.shellCommand && (lower === 'bash' || lower === 'execute' || lower === 'shell')) {
-    return `Run: ${summary.shellCommand}`;
+    return labels.run(summary.shellCommand);
   }
 
   if (summary.filePath && (lower === 'read' || lower === 'write' || lower === 'edit' || lower === 'multiedit')) {
-    const verb = lower === 'read' ? 'Read' : lower === 'write' ? 'Write' : 'Edit';
-    return `${verb}: ${summary.filePath}`;
+    const verb = lower === 'read' ? labels.read : lower === 'write' ? labels.write : labels.edit;
+    return verb(summary.filePath);
   }
 
+  return null;
+}
+
+export function formatPermissionRequestSummary(params: FormatPermissionRequestSummaryParams): string {
+  const headline = formatPermissionRequestHeadline(params);
+  if (headline) return headline;
+
+  const labels = { ...defaultPermissionSummaryLabels, ...params.labels };
+  const toolLabel = params.toolLabel?.trim() || normalizeToolLabel(params.toolName);
   const obj = asRecord(params.toolInput);
   if (!obj || Object.keys(obj).length === 0) {
-    return `Permission required: ${summary.normalizedToolLabel} (details unavailable)`;
+    return labels.requiredWithoutDetails(toolLabel);
   }
 
-  return `Permission required: ${summary.normalizedToolLabel}`;
+  return labels.required(toolLabel);
 }
 
 export function extractFirstUserActionQuestion(toolName: string, toolInput: unknown): string | null {

@@ -1,4 +1,5 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type {
   VoiceRealtimeConnection,
@@ -183,6 +184,7 @@ function createEventQueue<T>(input: Readonly<{
 }>): Readonly<{
   publish: (event: T) => void;
   finish: (failure?: Error) => void;
+  failure: () => Error | null;
   events: (signal: AbortSignal) => AsyncIterable<T>;
 }> {
   const queue: T[] = [];
@@ -249,7 +251,7 @@ function createEventQueue<T>(input: Readonly<{
     },
   });
 
-  return Object.freeze({ publish, finish, events });
+  return Object.freeze({ publish, finish, failure: () => terminalFailure, events });
 }
 
 function createConnection(input: Readonly<{
@@ -279,14 +281,18 @@ function createConnection(input: Readonly<{
 
   const close = async (reason: VoiceConnectionCloseReason): Promise<void> => {
     if (closePromise) return await closePromise;
-    terminalSendFailure ??= reason.code === 'error' && reason.detail
+    const hostedStop = reason.code === 'remote_close' && isHostedVoiceConversationStopCause(reason.detail)
+      ? connectionError(reason.detail)
+      : undefined;
+    terminalSendFailure ??= hostedStop ?? (reason.code === 'error' && reason.detail
       ? connectionError(reason.detail)
       : reason.code === 'aborted'
         ? abortError()
-        : connectionError('voice_connection_not_open');
+        : connectionError('voice_connection_not_open'));
     currentState = 'closed';
     lifecycleController.abort();
-    controlQueue.finish();
+    // Close discards queued control frames, including a terminal error frame.
+    controlQueue.finish(hostedStop);
     transportQueue.finish();
     closePromise = (async () => {
       pcmTerminalSubscription?.remove();
@@ -384,6 +390,8 @@ function createConnection(input: Readonly<{
         if (lifecycleController.signal.aborted || isClosed()) throw abortError();
         currentState = 'open';
       } catch (error) {
+        const terminal = controlQueue.failure();
+        if (terminal) throw terminal;
         await close({ code: signal.aborted ? 'aborted' : 'error' });
         throw error;
       } finally {

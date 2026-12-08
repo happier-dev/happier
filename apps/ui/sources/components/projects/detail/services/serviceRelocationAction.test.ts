@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildApprovalRequestArtifactHeaderV1, type ApprovalRequestV2 } from '@happier-dev/protocol';
+import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { executeServiceRelocationAction } from './serviceRelocationAction';
 
 const request = ProjectServiceRelocateInputV1Schema.parse({
-  workspace: { serverId: 'home-1', refId: 'checkout' }, serviceName: 'web', requestId: 'move-1',
+  workspace: { serverId: 'home-1', refId: 'checkout' }, sourceMachineId: 'source', serviceName: 'web', requestId: 'move-1',
   currentTarget: { kind: 'managed_service', machineId: 'source', managedServiceId: 'instance' },
   destination: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
   desiredPlacement: { workspace: { serverId: 'home-1', refId: 'checkout' }, serviceName: 'web',
@@ -39,4 +40,23 @@ describe('Service Move Action result custody', () => {
     expect(await pending).toEqual({ status: 'accepted', operation });
     expect(execute).toHaveBeenCalledTimes(1);
   });
+});
+
+it('SV-C08 retains the typed relocation cause for the existing local service presenter', async () => {
+  const failureCause = { phase: 'relocation.prepare', errorClass: 'Error', errorCode: 'native_check_unavailable', httpStatus: null };
+  const result = await executeServiceRelocationAction({ execute: async () => ({ ok: false,
+    errorCode: 'action_failed', error: 'foreign diagnostic prose', requestId: request.requestId,
+    effectAttempted: false, failureCause }), request,
+    context: { surface: 'ui', serverId: 'home-1' },
+    admission: { expectedAccountId: 'account-1', onApprovalPending: () => {} } });
+  const { readLocalServiceActionOutcome, describeLocalServiceActionFailure } = await import('@/components/sessions/localServices/localServiceActionOutcome');
+  const outcome = readLocalServiceActionOutcome(result);
+  if (outcome.kind !== 'failed') throw new Error('Expected relocation failure');
+  const { t } = await import('@/text');
+  const presentation = describeLocalServiceActionFailure(outcome);
+  expect(presentation.body).toBe(t('errors.machineNativeCheckUnavailable'));
+  expect(presentation.details.join('\n')).toContain(request.requestId);
+  expect(presentation.details.join('\n')).toContain('relocation.prepare');
+  expect(presentation.details.join('\n')).toContain('false');
+  expect(presentation.details.join('\n')).not.toContain('foreign diagnostic prose');
 });

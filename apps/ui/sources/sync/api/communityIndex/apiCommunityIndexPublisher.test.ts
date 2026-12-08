@@ -1,0 +1,242 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
+
+import {
+  serveActionHomes,
+  type ServedHomeRequest,
+} from '@/dev/testkit/harness/actionHomesHttpHarness';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+
+const {
+  appealCommunityListing,
+  publishCommunityListing,
+  readMyCommunityListings,
+  reportCommunityListing,
+  updateCommunityListingMetadata,
+  withdrawCommunityListing,
+} = await import('./apiCommunityIndexPublisher');
+
+const accountId = 'account-publisher';
+const pack: CommunityIndexPublishInputV1 = {
+  slug: 'line-icons',
+  kind: 'asset',
+  title: 'Line icons',
+  summary: 'Twelve calm line icons.',
+  markdownDescription: '## About\nTwelve icons.',
+  galleryKeys: [],
+  tags: ['icons'],
+  cover: null,
+  category: null,
+  license: 'CC BY 4.0',
+  publisherByline: 'Mika Tanaka',
+  version: '3',
+  payload: {
+    kind: 'asset',
+    version: '3',
+    itemType: 'icon',
+    items: [
+      {
+        id: 'a',
+        label: 'Arrow',
+        mediaType: 'image/png',
+        contentBase64: 'AAAA',
+      },
+    ],
+  },
+};
+const listing = {
+  id: 'listing-1',
+  slug: 'line-icons',
+  kind: 'asset',
+  status: 'restricted',
+  restrictionReason: 'Includes a trademark',
+  title: 'Line icons',
+  summary: 'Twelve calm line icons.',
+  markdownDescription: '',
+  galleryKeys: [],
+  tags: [],
+  cover: null,
+  category: null,
+  license: 'CC BY 4.0',
+  publisherByline: 'Mika Tanaka',
+  versions: [{ version: '3', changelog: null, createdAt: 1 }],
+  reportCount: 2,
+} as const;
+
+let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
+afterEach(async () => {
+  await served?.dispose();
+  served = null;
+});
+
+async function serve(
+  route: (request: ServedHomeRequest) => Response | undefined,
+  settings?: Readonly<Record<string, unknown>>,
+) {
+  served = await serveActionHomes({
+    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true, settings }],
+    route,
+  });
+  return { serverId: served.homes.home!.id, accountId };
+}
+
+describe('Community Index publisher client', () => {
+  it('respects disabled Store publishing before sending public content', async () => {
+    const seen: ServedHomeRequest[] = [];
+    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({
+      v: 1, actions: { [COMMUNITY_INDEX_ACTION_IDS_V1.publish]: { enabled: false } },
+    });
+    const scope = await serve((request) => {
+      if (request.path !== '/v1/community-index/listings') return undefined;
+      seen.push(request);
+      return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+    }, { actionsSettingsV1 });
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const storage = getStorage();
+    await storage.getState().activateSettingsScope(scope);
+    storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1 } }));
+
+    try {
+      await expect(publishCommunityListing(scope, pack)).resolves.toMatchObject({ ok: false, code: 'action' });
+      expect(seen).toEqual([]);
+    } finally {
+      storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
+    }
+  });
+
+  it('publishes the confirmed listing as the signed-in Account and returns its address', async () => {
+    const seen: ServedHomeRequest[] = [];
+    const scope = await serve((request) => {
+      if (request.path !== '/v1/community-index/listings') return undefined;
+      seen.push(request);
+      return Response.json(
+        { slug: 'line-icons', version: '3' },
+        { status: 201 },
+      );
+    });
+
+    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+      ok: true,
+      value: { slug: 'line-icons', version: '3' },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: 'POST', accountId, body: pack });
+  });
+
+  it('passes each typed refusal through unchanged', async () => {
+    const answers = [
+      Response.json({ error: 'slug_taken' }, { status: 409 }),
+      Response.json({ error: 'byline_changed' }, { status: 409 }),
+      Response.json(
+        {
+          error: 'quota_exceeded',
+          budget: 'account',
+          limitBytes: 500,
+          usedBytes: 480,
+        },
+        { status: 413 },
+      ),
+      Response.json({ status: 'not_found' }, { status: 404 }),
+    ];
+    const scope = await serve((request) =>
+      request.path === '/v1/community-index/listings'
+        ? answers.shift()
+        : undefined,
+    );
+
+    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+      ok: false,
+      code: 'slug_taken',
+    });
+    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+      ok: false,
+      code: 'byline_changed',
+    });
+    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+      ok: false,
+      code: 'quota_exceeded',
+      quota: {
+        error: 'quota_exceeded',
+        budget: 'account',
+        limitBytes: 500,
+        usedBytes: 480,
+      },
+    });
+    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+      ok: false,
+      code: 'not_found',
+    });
+  });
+
+  it('preserves the publisher appeal refusal from the Home Action', async () => {
+    const scope = await serve(request => request.path.endsWith('/appeal')
+      ? Response.json({ error: 'community_index_not_found' }, { status: 404 }) : undefined);
+    await expect(appealCommunityListing(scope, 'line-icons', 'Appeal details')).resolves.toEqual({
+      ok: false, code: 'community_index_not_found',
+    });
+  });
+
+  it('reads My listings and manages one listing through its own routes', async () => {
+    const seen: ServedHomeRequest[] = [];
+    const scope = await serve((request) => {
+      if (!request.path.startsWith('/v1/community-index/')) return undefined;
+      seen.push(request);
+      if (request.path === '/v1/community-index/mine')
+        return Response.json({ listings: [listing] });
+      if (request.path.endsWith('/appeal'))
+        return Response.json({ id: 'report-9' }, { status: 201 });
+      if (request.path.endsWith('/reports'))
+        return Response.json({ id: 'report-10' }, { status: 201 });
+      return Response.json({ slug: 'line-icons' });
+    });
+
+    await expect(readMyCommunityListings(scope)).resolves.toEqual({
+      ok: true,
+      value: { listings: [listing] },
+    });
+    await expect(
+      updateCommunityListingMetadata(scope, 'line-icons', {
+        summary: 'New words.',
+      }),
+    ).resolves.toEqual({ ok: true, value: { slug: 'line-icons' } });
+    await expect(
+      withdrawCommunityListing(scope, 'line-icons'),
+    ).resolves.toEqual({ ok: true, value: { slug: 'line-icons' } });
+    await expect(
+      appealCommunityListing(scope, 'line-icons', 'The mark is my own.'),
+    ).resolves.toEqual({ ok: true, value: { id: 'report-9' } });
+    await expect(
+      reportCommunityListing(scope, 'line-icons', {
+        kind: 'malware',
+        details: 'Bundles a script.',
+      }),
+    ).resolves.toEqual({ ok: true, value: { id: 'report-10' } });
+
+    expect(
+      seen.map((request) => [request.method, request.path, request.body]),
+    ).toEqual([
+      ['GET', '/v1/community-index/mine', undefined],
+      [
+        'PATCH',
+        '/v1/community-index/listings/line-icons',
+        { summary: 'New words.' },
+      ],
+      ['DELETE', '/v1/community-index/listings/line-icons/withdraw', {}],
+      [
+        'POST',
+        '/v1/community-index/listings/line-icons/appeal',
+        { details: 'The mark is my own.' },
+      ],
+      [
+        'POST',
+        '/v1/community-index/listings/line-icons/reports',
+        { kind: 'malware', details: 'Bundles a script.' },
+      ],
+    ]);
+  });
+});

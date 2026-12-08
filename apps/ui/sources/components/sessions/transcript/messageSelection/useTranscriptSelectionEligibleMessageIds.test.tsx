@@ -333,4 +333,45 @@ describe('useTranscriptSelectionEligibleMessageIds', () => {
             storage.setState(previousState);
         }
     });
+
+    // On a big Account, every other Session's message traffic must not re-scan this transcript.
+    it('does not rescan the transcript when another session receives messages', async () => {
+        const previousState = storage.getState();
+        try {
+            let kindReads = 0;
+            const counted = (entry: Message): Message => {
+                const { kind, ...rest } = entry as Message & { kind: Message['kind'] };
+                return Object.defineProperty({ ...rest }, 'kind', {
+                    enumerable: true,
+                    get: () => { kindReads += 1; return kind; },
+                }) as Message;
+            };
+            writeSessionMessages(Array.from({ length: 50 }, (_, index) =>
+                counted(message({ id: `m${index}`, kind: index % 2 === 0 ? 'user-text' : 'agent-text', text: `t${index}` }))));
+            const hook = await renderHook(
+                () => useTranscriptSelectionEligibleMessageIds('s1', { enabled: true, metadata: null }),
+                { flushOptions: { cycles: 1, turns: 4 } },
+            );
+            expect(hook.getCurrent()).toHaveLength(50);
+
+            kindReads = 0;
+            await act(async () => {
+                for (let index = 0; index < 5; index += 1) {
+                    storage.setState((state) => ({
+                        ...state,
+                        sessionMessages: {
+                            ...state.sessionMessages,
+                            s2: { isLoaded: true, messageIdsOldestFirst: [`o${index}`], messagesById: {},
+                                messagesMap: {}, messagesVersion: index } as never,
+                        },
+                    }));
+                }
+            });
+            expect(kindReads).toBe(0);
+            expect(hook.getCurrent()).toHaveLength(50);
+            await hook.unmount();
+        } finally {
+            storage.setState(previousState);
+        }
+    });
 });

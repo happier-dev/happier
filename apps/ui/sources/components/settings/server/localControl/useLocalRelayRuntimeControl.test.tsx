@@ -509,6 +509,8 @@ describe('useLocalRelayRuntimeControl Personal Home operations', () => {
         const harness = createScriptedRunnerHarness();
         const { getCurrent } = await renderHook(() => useLocalRelayRuntimeControl({ runner: harness.runner }));
 
+        const statusReads = () => harness.startedSpecs.filter(({ kind }) => kind === 'relay.runtime.status.v1').length;
+        const initialStatusReads = statusReads();
         const backup = await harness.start(() => getCurrent().backupPersonalHome({ outputPath: ' /tmp/home-backup.tar ' }));
         expect(backup.taskId).toContain('relay.runtime.personal_home.backup.v1');
         await harness.settle(backup, true, { data: BACKUP_RESULT_DATA });
@@ -531,9 +533,12 @@ describe('useLocalRelayRuntimeControl Personal Home operations', () => {
             },
         });
 
-        const kindsAfter = harness.startedSpecs.map((spec) => spec.kind);
-        expect(kindsAfter).toContain('relay.runtime.personal_home.inspect.v1');
-        expect(kindsAfter.filter((kind) => kind === 'relay.runtime.status.v1').length).toBeGreaterThanOrEqual(2);
+        const inspectionTask = harness.startedTaskIds.find((id) => id.endsWith('relay.runtime.personal_home.inspect.v1'));
+        expect(inspectionTask).toBeDefined();
+        await act(async () => harness.listeners.get(inspectionTask!)?.onResult({
+            protocolVersion: 1, taskId: inspectionTask, ok: true, data: {},
+        }));
+        expect(statusReads() - initialStatusReads).toBe(1);
     });
 
     it('backs up to the canonical default destination when no path was chosen', async () => {

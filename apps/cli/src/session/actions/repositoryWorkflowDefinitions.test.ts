@@ -1,0 +1,192 @@
+import axios from 'axios';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
+import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
+import { createRepositoryWorkflowDefinitions } from './repositoryWorkflowDefinitions';
+
+const path = '.happier/workflows/review.yaml';
+const workflow = `repo:${path}`;
+const project = { serverId: 'home', projectId: 'project' };
+const digest = (content: string) => createHash('sha256').update(content).digest('hex');
+const document = (text: string) => `kind: happier.workflow\nversion: 1\ndefinition:\n  version: 1\n  blocks:\n    - kind: wait\n      id: review\n      document: {text: ${text}, references: [], attachments: []}\n`;
+const initial = document('Before review');
+const changed = document('After edit');
+const roots: string[] = [];
+
+async function fixture() {
+  const rootPath = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
+  roots.push(rootPath);
+  await mkdir(join(rootPath, '.happier/workflows'), { recursive: true });
+  await writeFile(join(rootPath, path), initial);
+  const rows = new Map<string, unknown>();
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body: { content?: unknown }, options) => {
+    const bearer = String(options?.headers?.Authorization);
+    if (String(url).endsWith('/read')) return { status: 200, data: rows.has(bearer)
+      ? { status: 'present', revision: 1, content: rows.get(bearer) } : { status: 'absent' } };
+    rows.set(bearer, body.content);
+    return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
+  });
+  const executeFilesystem = ({ actionId, input, context }: Parameters<Parameters<typeof createRepositoryWorkflowDefinitions>[0]['executeFilesystem']>[0]) =>
+    executeConfiguredFilesystemEffect({ workingDirectory: rootPath,
+      accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal);
+  const open = (token: string, context: ActionExecutorContext) => createRepositoryWorkflowDefinitions({
+    context, project, rootPath, executeFilesystem,
+    trust: createProjectSetupTrustClient({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
+  });
+  return { open, rootPath, rows };
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+
+describe('repository Workflow save', () => {
+  const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  it('opens a legacy cleanup read-only and upgrades its position only on explicit save', async () => {
+    const { open, rootPath } = await fixture();
+    const legacy = `${initial}    - kind: wait\n      id: cleanup\n      runWhen: always\n      document: {text: Clean, references: [], attachments: []}\n    - kind: wait\n      id: next\n      document: {text: Continue, references: [], attachments: []}\n`;
+    const absolutePath = join(rootPath, path);
+    await writeFile(absolutePath, legacy);
+    const owner = open('author', person);
+    await expect(owner.getEditable(workflow)).resolves.toMatchObject({
+      digest: digest(legacy), yaml: legacy, editability: { kind: 'read_only', issue: { code: 'legacy_run_when_requires_save' } },
+    });
+    expect(await readFile(absolutePath, 'utf8')).toBe(legacy);
+    await expect(owner.get(workflow)).resolves.toMatchObject({ document: { definition: { blocks: [
+      { id: 'review' }, { id: 'cleanup', runWhen: 'always' }, { id: 'next' },
+    ] } } });
+
+    await owner.update({ workflow, expectedHash: digest(legacy), yaml: legacy });
+    const upgraded = await owner.getEditable(workflow);
+    expect(upgraded.editability).toBeUndefined();
+    expect(upgraded.document.definition.blocks).toMatchObject([
+      { kind: 'group', body: [{ id: 'review' }], always: [{ id: 'cleanup' }] }, { id: 'next' },
+    ]);
+    expect(await readFile(absolutePath, 'utf8')).not.toContain('runWhen');
+  });
+
+  it.each(['agent', 'mcp'] as const)('leaves %s-written bytes for review even with existing person approval', async surface => {
+    const { open, rootPath, rows } = await fixture();
+    const delegated: ActionExecutorContext = { surface, authority: 'account_automation',
+      presentUserApproval: { actionId: 'workflow.definition.update', requestId: 'request', inputDigest: 'verified', decidingAccountId: 'requester' } };
+    await expect(open('requester', delegated).update({ workflow, expectedHash: digest(initial), yaml: changed }))
+      .resolves.toMatchObject({ consent: 'review_required', digest: digest(changed) });
+    expect(await readFile(join(rootPath, path), 'utf8')).toBe(changed);
+    expect(rows.size).toBe(0);
+    await expect(open('requester', person).get(workflow)).resolves.toMatchObject({ consent: 'review_required', digest: digest(changed) });
+  });
+
+  it('trusts the guarded write receipt for its author and leaves the peer requiring review', async () => {
+    const { open, rows } = await fixture();
+    await expect(open('author', person).update({ workflow, expectedHash: digest(initial), yaml: changed }))
+      .resolves.toMatchObject({ consent: 'trusted', digest: digest(changed) });
+    expect(rows.get('Bearer author')).toEqual({ t: 'plain', v: { project, digestsByPath: { [path]: digest(changed) } } });
+    await expect(open('author', person).get(workflow)).resolves.toMatchObject({ consent: 'trusted' });
+    await expect(open('peer', person).get(workflow)).resolves.toMatchObject({ consent: 'review_required' });
+  });
+
+  it('preserves the writer conflict and grants no trust for a stale save', async () => {
+    const { open, rootPath, rows } = await fixture();
+    await writeFile(join(rootPath, path), document('Concurrent checkout edit'));
+    await expect(open('author', person).update({ workflow, expectedHash: digest(initial), yaml: changed }))
+      .rejects.toMatchObject({ code: 'currentness_conflict', details: { errorCode: 'hash_mismatch' } });
+    expect(rows.size).toBe(0);
+    expect(await readFile(join(rootPath, path), 'utf8')).toBe(document('Concurrent checkout edit'));
+  });
+
+  it('keeps unchanged trusted bytes and preserves the writer’s missing-file conflict', async () => {
+    const { open, rootPath } = await fixture();
+    const absolutePath = join(rootPath, path);
+    const yamlWithByteOrderMark = `\uFEFF${changed}`;
+    await open('author', person).update({ workflow, expectedHash: digest(initial), yaml: yamlWithByteOrderMark });
+    const saved = await open('author', person).get(workflow);
+    expect(saved.yaml).toBe(yamlWithByteOrderMark);
+    const unchanged = { workflow, expectedHash: saved.digest, yaml: saved.yaml };
+    const earlier = new Date('2001-01-01T00:00:00Z');
+    await utimes(absolutePath, earlier, earlier);
+
+    await expect(open('author', person).update(unchanged)).resolves.toMatchObject({ consent: 'trusted' });
+    expect((await stat(absolutePath)).mtime).toEqual(earlier);
+
+    await rm(absolutePath);
+    await expect(open('author', person).update(unchanged))
+      .rejects.toMatchObject({ code: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
+  });
+
+  it('reads repository workflow files concurrently during list while preserving order and per-file refusal', async () => {
+    const { rootPath } = await fixture();
+    const names = Array.from({ length: 12 }, (_, idx) => `wf-${String(idx).padStart(2, '0')}.yaml`);
+    await Promise.all(names.map((name, idx) => writeFile(
+      join(rootPath, '.happier/workflows', name),
+      idx === 4 ? 'not: [valid: yaml' : document(`Workflow ${idx}`),
+    )));
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const repo = createRepositoryWorkflowDefinitions({
+      rootPath,
+      project,
+      trust: createProjectSetupTrustClient({ credentials: { token: 'author', encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
+      context: person,
+      executeFilesystem: async ({ actionId, input }) => {
+        if (actionId === 'daemon.filesystem.listDirectory') {
+          return {
+            success: true,
+            entries: names.map(name => ({ name, type: 'file' as const })),
+            truncated: false,
+          };
+        }
+        if (actionId === 'daemon.filesystem.readFile') {
+          const targetPath = (input as { path: string }).path;
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            if (targetPath.endsWith('wf-07.yaml')) {
+              return { success: false, error: 'Permission denied', errorCode: 'EACCES' };
+            }
+            const content = await readFile(join(rootPath, targetPath));
+            return { success: true, content: content.toString('base64') };
+          } finally {
+            inFlight -= 1;
+          }
+        }
+        throw new Error(`Unexpected actionId: ${actionId}`);
+      },
+    });
+
+    const listed = await repo.list();
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(listed.entries.map(e => e.path)).toEqual(names.map(name => `.happier/workflows/${name}`));
+    expect(listed.entries[4]?.status).toBe('invalid');
+    expect(listed.entries[7]).toMatchObject({ status: 'unavailable', errorCode: 'EACCES' });
+    expect(listed.entries[0]?.status).toBe('available');
+  });
+
+  it('refuses invalid YAML and invalid UTF-8 in get() and returns the strict DTO for valid files', async () => {
+    const { open, rootPath } = await fixture();
+    const valid = await open('author', person).get(workflow);
+    expect(WorkflowRepositoryDefinitionGetResultV1Schema.parse(valid)).toEqual(valid);
+
+    await writeFile(join(rootPath, path), 'not: [valid: yaml');
+    await expect(open('author', person).get(workflow)).rejects.toMatchObject({
+      code: 'invalid_input',
+      details: { code: 'workflow_document_invalid_yaml', yaml: 'not: [valid: yaml' },
+    });
+
+    await writeFile(join(rootPath, path), Buffer.from([0xff, 0xfe]));
+    await expect(open('author', person).get(workflow)).rejects.toMatchObject({
+      code: 'invalid_input',
+      details: { code: 'workflow_document_invalid_yaml', issues: [] },
+    });
+  });
+});

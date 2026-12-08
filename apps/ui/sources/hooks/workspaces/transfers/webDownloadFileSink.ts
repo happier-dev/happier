@@ -106,13 +106,14 @@ export async function removeWebDownloadFileCustody(custody: WebDownloadFileCusto
 }
 
 export async function createWebDownloadFileSink(input: Readonly<{
-    expectedSizeBytes: number;
-    maxBytes: number;
+    expectedSizeBytes?: number;
+    /** Remote transfers supply their admitted maximum. Locally generated files may omit it. */
+    maxBytes?: number;
     /** Sensitive executable packages must not fall back to whole-file memory custody. */
     requireFileBacked?: boolean;
 }>): Promise<WebDownloadFileSink> {
-    const expectedSizeBytes = normalizeByteLimit(input.expectedSizeBytes);
-    const maxBytes = normalizeByteLimit(input.maxBytes);
+    const expectedSizeBytes = normalizeByteLimit(input.expectedSizeBytes ?? 0);
+    const maxBytes = input.maxBytes === undefined ? Infinity : normalizeByteLimit(input.maxBytes);
     assertWithinLimit(expectedSizeBytes, maxBytes);
 
     const opfsRoot = await tryGetOpfsRoot();

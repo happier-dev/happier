@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: { OS: 'web' } });
+});
+
 import { createSyncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
 import { createJsThreadLagTelemetry } from './jsThreadLagTelemetry';
@@ -171,5 +176,67 @@ describe('createJsThreadLagTelemetry', () => {
                 },
             }),
         ]);
+    });
+
+    it('pauses sampling and flush timers while hidden and resumes without counting hidden time as lag', async () => {
+        let nowMs = 0;
+        let visibilityState: DocumentVisibilityState = 'visible';
+        const listeners = new Set<() => void>();
+        const prevDocument = (globalThis as { document?: unknown }).document;
+        (globalThis as { document?: unknown }).document = {
+            get visibilityState() { return visibilityState; },
+            addEventListener: (event: string, listener: () => void) => {
+                if (event === 'visibilitychange') listeners.add(listener);
+            },
+            removeEventListener: (event: string, listener: () => void) => {
+                if (event === 'visibilitychange') listeners.delete(listener);
+            },
+        };
+        const emitVisibility = (next: DocumentVisibilityState) => {
+            visibilityState = next;
+            for (const listener of [...listeners]) listener();
+        };
+
+        try {
+            const telemetry = createSyncPerformanceTelemetry({ enabled: true });
+            const lagTelemetry = createJsThreadLagTelemetry({
+                telemetry,
+                now: () => nowMs,
+                sampleIntervalMs: 50,
+                flushIntervalMs: 1_000,
+                thresholdMs: 25,
+                maxSamples: 16,
+            });
+
+            expect(lagTelemetry.start()).toBe(true);
+            nowMs = 55;
+            await vi.advanceTimersByTimeAsync(50);
+            expect(lagTelemetry.snapshot().count).toBe(1);
+
+            // Hiding the document clears both the 50ms sampler and 30s flush timers -> 0 ticks while hidden.
+            emitVisibility('hidden');
+            expect(vi.getTimerCount()).toBe(0);
+            nowMs = 60_055;
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(lagTelemetry.snapshot().count).toBe(1);
+
+            // Returning to visible realigns expectedAtMs so the 60s hidden period is not recorded as lag.
+            emitVisibility('visible');
+            expect(vi.getTimerCount()).toBeGreaterThan(0);
+            nowMs = 60_110;
+            await vi.advanceTimersByTimeAsync(50);
+            expect(lagTelemetry.snapshot()).toMatchObject({
+                count: 2,
+                maxMs: 5,
+                thresholdExceededCount: 0,
+                lastSampleAtMs: 60_110,
+            });
+
+            lagTelemetry.stop();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(listeners.size).toBe(0);
+        } finally {
+            (globalThis as { document?: unknown }).document = prevDocument;
+        }
     });
 });

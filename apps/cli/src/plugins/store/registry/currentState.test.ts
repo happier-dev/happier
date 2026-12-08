@@ -31,15 +31,22 @@ import { readPluginRegistryCommitRecord } from './commitRecord';
 import { PREDECESSOR_PLUGIN_REGISTRY_COMMIT_RECORD_BYTES } from './currentState.testkit';
 import {
   createPluginRegistryStateStore,
+  readCurrentPluginRegistryEnablement,
   type CommitPluginRegistryInstallationInput,
   type PreparedPluginRegistryRuntime,
   type PluginRegistryRuntimeLifecycle,
 } from './currentState';
 import {
+  persistInstallationStateRevision,
   prepareOwnedImmutablePluginGeneration,
   readInstallationStateRevision,
 } from './generationStore';
 import { derivePluginInstallReviewPrincipalDigest } from '../../daemon/installReviewPrincipal';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 const TEST_RUNTIME_LIFECYCLE: PluginRegistryRuntimeLifecycle = Object.freeze({
   prepare: async () => Object.freeze({
@@ -124,6 +131,25 @@ async function createRevisionTaggedRuntimeRegistry(): Promise<ResolvedExecutable
 }
 
 describe('PluginRegistryStateStore', () => {
+  it('reuses unchanged committed catalog data and observes the current bundled enablement', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-current-enablement-'));
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle: TEST_RUNTIME_LIFECYCLE });
+    const read = () => readCurrentPluginRegistryEnablement(store.paths);
+    const pluginId = 'happier.scm.forge.github';
+    try {
+      expect(await read()).toBeNull();
+      await store.setEnabledWithResult(pluginId, false);
+      const disabled = await read();
+      expect(disabled?.bundledPluginEnabledById[pluginId]).toBe(false);
+      expect((await read())?.state).toBe(disabled?.state);
+
+      await store.setEnabledWithResult(pluginId, true);
+      expect((await read())?.bundledPluginEnabledById[pluginId]).toBeUndefined();
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('ignores retired health keys without retaining a dynamic migration reader or rewriting the retained revision', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-empty-bootstrap-migration-'));
     const store = createPluginRegistryStateStore({
@@ -171,6 +197,14 @@ describe('PluginRegistryStateStore', () => {
 
     await expect(store.initialize()).resolves.toEqual(predecessorRevision.runtimeCatalog);
 
+    // Once startup surfaces have reconciled, initialization needs only the
+    // current snapshot. Reconciliation must follow a newly observed commit.
+    const pointerReads = () => vi.mocked(readFile).mock.calls
+      .filter(([path]) => path === store.paths.registryCurrentFilePath).length;
+    const previousReads = pointerReads();
+    await expect(store.initialize()).resolves.toEqual(predecessorRevision.runtimeCatalog);
+    expect(pointerReads() - previousReads).toBe(1);
+
     const current = await readPluginRegistryCommitRecord(store.paths);
     expect(current).toMatchObject({
       revision: 0,
@@ -181,6 +215,35 @@ describe('PluginRegistryStateStore', () => {
     await expect(readFile(predecessorRevisionPath, 'utf8')).resolves.toBe(
       JSON.stringify(predecessorRevision),
     );
+  });
+
+  it('reads an empty predecessor catalog without reconciling it as installation authority', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-predecessor-state-zero-'));
+    const apply = vi.fn(async () => {});
+    const onReconciliationPending = vi.fn();
+    const store = createPluginRegistryStateStore({ happyHomeDir, onReconciliationPending,
+      reconciliationSurfaces: [{ name: 'predecessor-test', apply }] });
+    const runtimeCatalog = PluginStateFileV1Schema.parse({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins: {} });
+    try {
+      const installationState = await persistInstallationStateRevision({ paths: store.paths, state: {
+        t: 'happier_plugin_installations_v1', schemaVersion: 1, revisionId: 'state-0', createdAtMs: 1,
+        plugins: {}, rollbackRetention: [], runtimeCatalog,
+      } });
+      await mkdir(store.paths.stateDir, { recursive: true });
+      await writeFile(store.paths.registryCurrentFilePath, JSON.stringify({
+        t: 'happier_plugin_registry_commit_v1', schemaVersion: 1, revision: 0,
+        transactionId: 'predecessor-state-zero', baseRevision: null, installationState,
+        pluginOccurrenceIds: {}, createdAtMs: 1, creator: { pid: 7, instanceId: 'daemon-predecessor' },
+      }));
+
+      await expect(store.initialize()).resolves.toEqual(runtimeCatalog);
+      expect(apply).not.toHaveBeenCalled();
+      expect(onReconciliationPending).toHaveBeenCalledWith(expect.objectContaining({
+        operation: 'startup', pendingSurfaces: ['reconciliation'],
+      }));
+    } finally {
+      await rm(happyHomeDir, { recursive: true });
+    }
   });
 
   it('adopts the supplied immutable candidate and never re-materializes the reviewed source', async () => {
@@ -332,7 +395,7 @@ describe('PluginRegistryStateStore', () => {
           resources: [],
         },
       }),
-    };
+    } satisfies NonNullable<TestPluginRegistryInstallationInput['availability']>;
 
     await expect(installPreparedCandidate(store, {
       pluginId,
@@ -549,7 +612,7 @@ describe('PluginRegistryStateStore', () => {
     events.length = 0;
     onApplied.mockClear();
 
-    await expect(store.setEnabledWithResult(pluginId, false)).resolves.toMatchObject({
+    await expect(store.uninstallWithResult(pluginId)).resolves.toMatchObject({
       transaction: {
         status: 'outcomeUnknown',
         phase: 'adoption',
@@ -561,6 +624,101 @@ describe('PluginRegistryStateStore', () => {
     ]);
     expect(onApplied).not.toHaveBeenCalled();
     await expect(readPluginRegistryCommitRecord(store.paths)).resolves.toMatchObject({ revision: 2 });
+  });
+
+  it('lets running Sessions finish when the user disables their own plugin, and new Sessions see it disabled', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-disable-retains-'));
+    const pluginId = 'acme.disable-retains';
+    const pluginRoot = join(happyHomeDir, pluginId);
+    const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
+    await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+    await writeFile(join(pluginRoot, 'daemon.mjs'), 'export function activate() {}\n', 'utf8');
+    await writeFile(manifestPath, JSON.stringify(createPluginManifestV2Fixture({
+      id: pluginId,
+      entrypoints: { daemon: './daemon.mjs' },
+    })), 'utf8');
+    const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
+    const trust = createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 });
+    const catalogRecord = PluginStateFileV1Schema.parse({
+      t: 'happier_plugin_state_v1',
+      schemaVersion: 1,
+      plugins: {
+        [pluginId]: {
+          source: {
+            kind: 'path',
+            locator: pluginRoot,
+            trustPolicy: 'local_trusted',
+            installPolicy: 'link',
+            resolvedPath: pluginRoot,
+            manifestPath,
+          },
+          compatibility: { status: 'compatible', diagnostics: [] },
+          install: { mode: 'link', manifestVersion: '1.0.0', trust, updatePolicy: 'allowed' },
+          state: { enabled: true },
+        },
+      },
+    }).plugins[pluginId]!;
+    const events: string[] = [];
+    const runtimeLifecycle: PluginRegistryRuntimeLifecycle = {
+      async prepare(candidate): Promise<PreparedPluginRegistryRuntime> {
+        const prepared: PreparedPluginRegistryRuntime & Readonly<{
+          notifyDurableRunningSessionDisposition(record: Readonly<{ revision: number }>): void;
+        }> = Object.freeze({
+          abort: async () => undefined,
+          notifyDurableRunningSessionDisposition(record) {
+            events.push(`notify:${record.revision}:${candidate.runningSessionDisposition}`);
+          },
+          async adopt(record) {
+            events.push(`adopt:${record.revision}:${candidate.runningSessionDisposition}`);
+            if (candidate.runningSessionDisposition === 'revokeRunningSessions') {
+              throw new Error('fixture adoption unavailable');
+            }
+          },
+        });
+        return prepared;
+      },
+    };
+    const onApplied = vi.fn();
+    const store = createPluginRegistryStateStore({
+      happyHomeDir,
+      runtimeLifecycle,
+      onApplied,
+    });
+    await installPreparedCandidate(store, {
+      pluginId,
+      sourceRootPath: pluginRoot,
+      manifestRelativePath: '.happier-plugin/plugin.json',
+      catalogRecord,
+      trust,
+      updatePolicy: 'allowed',
+      optionalAccess: [],
+    });
+    events.length = 0;
+    onApplied.mockClear();
+    const before = await readPluginRegistryCommitRecord(store.paths);
+    if (!before) throw new Error('Expected installed commit');
+    const fenceBefore = (await readInstallationStateRevision({
+      paths: store.paths, reference: before.installationState, commit: before,
+    })).hardRevocationRevisions?.[pluginId];
+
+    await expect(store.setEnabledWithResult(pluginId, false)).resolves.toMatchObject({
+      transaction: { status: 'committed' },
+    });
+    // Running Sessions keep their admitted plugin generation: no revoke, no fence advance.
+    expect(events).toEqual([
+      'notify:2:retainRunningSessions',
+      'adopt:2:retainRunningSessions',
+    ]);
+    const after = await readPluginRegistryCommitRecord(store.paths);
+    if (!after) throw new Error('Expected disable commit');
+    const afterState = await readInstallationStateRevision({
+      paths: store.paths, reference: after.installationState, commit: after,
+    });
+    expect(afterState.hardRevocationRevisions?.[pluginId]).toBe(fenceBefore);
+    // New Sessions are admitted from this catalog, where the plugin is now disabled.
+    await expect(store.read()).resolves.toMatchObject({
+      plugins: { [pluginId]: { state: { enabled: false } } },
+    });
   });
 
   it('advances the hard-revocation fence across repeated integrity failures without resetting it on replacement', async () => {
@@ -799,7 +957,7 @@ describe('PluginRegistryStateStore', () => {
     await expect(readPluginRegistryCommitRecord(store.paths)).resolves.toBeNull();
   });
 
-  it('does not publish an install when daemon runtime preparation rejects the candidate', async () => {
+  it('preserves a typed daemon runtime preparation failure without publishing the install', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-runtime-prepare-reject-'));
     const pluginRoot = join(happyHomeDir, 'rejected-plugin');
     await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
@@ -842,7 +1000,8 @@ describe('PluginRegistryStateStore', () => {
         prepare: async (candidate) => {
           preparedCandidates += 1;
           expect(candidate.changedPluginIds).toEqual(['acme.rejected.plugin']);
-          throw new Error('registration graph rejected');
+          await readFile(join(pluginRoot, 'missing-runtime-output.mjs'));
+          throw new Error('Expected the missing runtime output read to fail');
         },
       },
     });
@@ -855,7 +1014,7 @@ describe('PluginRegistryStateStore', () => {
       trust,
       updatePolicy: 'allowed',
       optionalAccess: [],
-    })).rejects.toThrow('registration graph rejected');
+    })).rejects.toMatchObject({ code: 'ENOENT' });
 
     expect(preparedCandidates).toBe(1);
     await expect(readPluginRegistryCommitRecord(store.paths)).resolves.toMatchObject({
@@ -878,7 +1037,7 @@ describe('PluginRegistryStateStore', () => {
           version: '1.0.0',
           displayName: pluginId,
           description: 'Rebase rejection fixture',
-          engines: { happier: '^0.2.0' },
+          engines: { happier: '^0.3.0' },
           runtime: { apiVersion: 1 },
           entrypoints: { daemon: './daemon.mjs' },
           hostAccess: { required: [], optional: [] },
@@ -978,7 +1137,7 @@ describe('PluginRegistryStateStore', () => {
       version: '1.0.0',
       displayName: 'Imported plugin',
       description: 'Verified predecessor import fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { daemon: './daemon.mjs' },
       hostAccess: { required: [], optional: [] },
       contributes: {},
@@ -1127,9 +1286,7 @@ describe('PluginRegistryStateStore', () => {
       releasePublications: [],
       materializations: [{ pluginId, sourceClass: 'localPath', portableRelease: false }],
     });
-    if (!replacesArchive) {
-      expect((await store.readSnapshot()).pluginOccurrenceIds).toEqual({});
-    }
+    expect((await store.readSnapshot()).pluginOccurrenceIds).toEqual({});
 
     const restarted = createPluginRegistryStateStore({
       happyHomeDir,
@@ -1137,6 +1294,7 @@ describe('PluginRegistryStateStore', () => {
     });
     await expect(restarted.readSnapshot()).resolves.toMatchObject({
       revision: replacesArchive ? 2 : 1,
+      pluginOccurrenceIds: {},
       state: {
         plugins: {
           [pluginId]: expect.objectContaining({
@@ -1196,7 +1354,7 @@ describe('PluginRegistryStateStore', () => {
     });
   });
 
-  it('publishes install, update, rollback, and uninstall through one committed generation map while preserving plugin data', async () => {
+  it('publishes install, update, rollback, and uninstall while recovering generation retirement after authentication and response loss', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-install-lifecycle-'));
     const pluginRoot = join(happyHomeDir, 'author-plugin');
     const manifestDir = join(pluginRoot, '.happier-plugin');
@@ -1206,10 +1364,11 @@ describe('PluginRegistryStateStore', () => {
 
     const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
     const trust = createPluginTrustRecord({ pluginId: 'acme.registry.plugin', distribution, approvedAtMs: 1 });
-    const readCredentials = vi.fn(async () => ({
+    let authenticated = true;
+    const readCredentials = vi.fn(async () => authenticated ? ({
       token: 'account-token',
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
-    }));
+    }) : null);
     const retireGeneration = vi.fn(async (_retirement: Readonly<{
       token: string;
       pluginId: string;
@@ -1374,10 +1533,55 @@ describe('PluginRegistryStateStore', () => {
     const unrelatedGenerationStatePath = join(store.paths.generationsDir, '.unrelated-state', 'keep.txt');
     await mkdir(join(store.paths.generationsDir, '.unrelated-state'), { recursive: true });
     await writeFile(unrelatedGenerationStatePath, 'preserve exactly', 'utf8');
-    await store.uninstall('acme.registry.plugin');
+    authenticated = false;
+    await expect(store.uninstallWithResult('acme.registry.plugin')).resolves.toMatchObject({
+      transaction: { status: 'committed', pendingSurfaces: ['reconciliation'] },
+    });
     expect((await store.read()).plugins).toEqual({});
     expect(readCredentials).toHaveBeenCalled();
-    expect(retireGeneration.mock.calls.map(([retirement]) => retirement)
+    expect(retireGeneration).not.toHaveBeenCalled();
+    for (const immutableGenerationId of [firstGenerationId, secondGenerationId]) {
+      await expect(readFile(join(store.paths.generationsDir, immutableGenerationId, 'daemon.mjs')))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(store.paths.generationsDir, `.retiring-${immutableGenerationId}`, 'daemon.mjs')))
+        .resolves.toBeInstanceOf(Buffer);
+    }
+
+    authenticated = true;
+    retireGeneration.mockRejectedValueOnce(new Error('response lost'));
+    const onReconciliationPending = vi.fn();
+    const restartedStore = createPluginRegistryStateStore({
+      happyHomeDir,
+      generationCustodyRetirement: { readCredentials, retireGeneration },
+      onReconciliationPending,
+    });
+    await expect(restartedStore.initialize()).resolves.toMatchObject({ plugins: {} });
+    expect(onReconciliationPending).toHaveBeenLastCalledWith({
+      operation: 'startup',
+      pendingSurfaces: ['reconciliation'],
+      message: expect.stringContaining('generationCleanup'),
+    });
+    const pendingGenerationId = retireGeneration.mock.calls[0]![0].immutableGenerationId;
+    await expect(readFile(join(store.paths.generationsDir, `.retiring-${pendingGenerationId}`, 'daemon.mjs')))
+      .resolves.toBeInstanceOf(Buffer);
+
+    onReconciliationPending.mockClear();
+    await expect(createPluginRegistryStateStore({
+      happyHomeDir,
+      generationCustodyRetirement: { readCredentials, retireGeneration },
+      onReconciliationPending,
+    }).initialize()).resolves.toMatchObject({ plugins: {} });
+    expect(onReconciliationPending).not.toHaveBeenCalled();
+    for (const immutableGenerationId of [firstGenerationId, secondGenerationId]) {
+      await expect(readFile(join(store.paths.generationsDir, `.retiring-${immutableGenerationId}`, 'daemon.mjs')))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(store.paths.generationsDir, `.retired-${immutableGenerationId}.v1.json`), 'utf8'))
+        .resolves.toBeTruthy();
+    }
+    expect([...new Map(retireGeneration.mock.calls.map(([retirement]) => [
+      retirement.immutableGenerationId,
+      retirement,
+    ])).values()]
       .sort((left, right) => left.immutableGenerationId.localeCompare(right.immutableGenerationId))).toEqual(
       [firstGenerationId, secondGenerationId]
         .sort()

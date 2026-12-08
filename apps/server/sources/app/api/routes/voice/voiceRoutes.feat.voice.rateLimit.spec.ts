@@ -13,14 +13,14 @@ const dbMocks = createDbMocks({
 } as const);
 const dbTransaction = createDbTransactionMock(() => dbMocks.db);
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: dbTransaction.wrapDb(dbMocks.db),
 }));
-// Registration uses the database fixture, so loading generated Prisma metadata is unnecessary.
-installPrismaModuleMock({
+installPrismaModuleMock(async () => ({
+    ...await vi.importActual<typeof import("@/storage/prisma")>("@/storage/prisma"),
     getDbProviderFromEnv: () => "sqlite",
     isPrismaErrorCode: () => false,
     withSqliteReadSnapshot: dbTransaction.readSnapshot,
-});
+}));
 
 // Rate-limit options read current env when each app registers the shared routes.
 const { voiceRoutes } = await import("./voiceRoutes");
@@ -48,7 +48,7 @@ describe("voiceRoutes (rate limit)", () => {
         dbMocks.db.voiceSessionLease.findMany.mockResolvedValue([{ id: "lease_1" }]);
         dbMocks.db.voiceSessionLease.delete.mockResolvedValue({});
         await auth.init();
-        accountToken = await auth.createToken("user-1", undefined, { kind: "account", authority: "present_user" });
+        accountToken = await auth.createToken("user-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     });
 
     afterEach(() => {
@@ -57,7 +57,7 @@ describe("voiceRoutes (rate limit)", () => {
 
     it("composes one Fastify request limiter for both mint aliases and disables their automatic route limiters", async () => {
         const app = createFakeRouteApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
 
         const tokenRoute = getRouteEntry(app, "POST", "/v1/voice/token").opts;
         const leaseMintRoute = getRouteEntry(app, "POST", "/v1/voice/lease/mint").opts;
@@ -85,7 +85,7 @@ describe("voiceRoutes (rate limit)", () => {
 
     it("registers /v1/voice/session/complete with a per-user rate limit by default", async () => {
         const app = createFakeRouteApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
 
         const sessionStart = getRouteEntry(app, "POST", "/v1/voice/session/start").opts;
         const opts = getRouteEntry(app, "POST", "/v1/voice/session/complete").opts;
@@ -119,7 +119,7 @@ describe("voiceRoutes (rate limit)", () => {
         });
 
         const app = createFakeRouteApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
 
         const rateLimitOptions = app.rateLimit.mock.calls[0]?.[0];
         expect(await rateLimitOptions?.keyGenerator?.({ headers: { authorization: `Bearer ${accountToken}` }, ip: "203.0.113.9" })).toBe(
@@ -139,7 +139,7 @@ describe("voiceRoutes (rate limit)", () => {
         });
 
         const app = createFakeRouteApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
 
         expect(app.rateLimit).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -160,7 +160,7 @@ describe("voiceRoutes (rate limit)", () => {
         });
 
         const app = createFakeRouteApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
 
         expect(app.rateLimit).not.toHaveBeenCalled();
         expect(getRouteEntry(app, "POST", "/v1/voice/token").opts.onRequest).toBeUndefined();

@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { SOURCE_CONDITION, createWorkspaceSourceResolver, readWorkspacePackages } from '../sourceRuntimeEntries.mjs';
+import { createAsciiLegalCommentsPlugin } from './asciiLegalComments.mjs';
 
 function readArg(name) {
   const prefix = `${name}=`;
@@ -15,6 +16,15 @@ function readArg(name) {
   const index = process.argv.indexOf(name);
   return index >= 0 ? String(process.argv[index + 1] ?? '') : '';
 }
+
+const defines = Object.fromEntries(process.argv.slice(2)
+  .filter(value => value.startsWith('--define='))
+  .map(value => {
+    const definition = value.slice('--define='.length);
+    const separator = definition.indexOf('=');
+    if (separator < 1) throw new Error(`Invalid compile definition: ${value}`);
+    return [definition.slice(0, separator), definition.slice(separator + 1)];
+  }));
 
 const entrypointArg = readArg('--entrypoint');
 const outfileArg = readArg('--outfile');
@@ -37,16 +47,23 @@ const requireFromProject = createRequire(pathToFileURL(join(repoRoot, 'apps/serv
 
 const result = await Bun.build({
   entrypoints: [entrypoint],
+  define: { __HAPPIER_GUEST_CLI_SOURCE__: JSON.stringify('public-release'),
+    __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify('publicdev'), ...defines,
+    __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: 'false' },
   conditions: [SOURCE_CONDITION],
   external,
   compile: {
     ...DEFAULT_BUN_COMPILE_OPTIONS,
+    // The server loads its generated Prisma clients from the payload beside the executable, and
+    // their runtime requires the exports-only `@prisma/client-runtime-utils`; standalone Bun
+    // resolves package entry points only with package.json autoload (as the CLI binary does).
+    autoloadPackageJson: true,
     target,
     outfile,
     ...(process.argv.includes('--no-compile-autoload-bunfig') ? { autoloadBunfig: false }
       : process.argv.includes('--compile-autoload-bunfig') ? { autoloadBunfig: true } : {}),
   },
-  plugins: [createWorkspaceSourceResolver({ workspacePackages, requireFromProject, externalPackages: [] }), {
+  plugins: [createWorkspaceSourceResolver({ workspacePackages, requireFromProject, externalPackages: [] }), createAsciiLegalCommentsPlugin(), {
     name: 'load-packaged-sharp-addon',
     setup(build) {
       // Sharp's public CJS entry uses static native imports. Its ESM entry uses

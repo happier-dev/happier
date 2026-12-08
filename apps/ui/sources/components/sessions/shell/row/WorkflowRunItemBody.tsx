@@ -1,73 +1,102 @@
 import * as React from 'react';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
-import { Pressable, useWindowDimensions, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { describeWorkflowRunState, isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
+import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { describeWorkflowRunDestinationProgress, describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { workStatusGlyphColor, workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
-import { getStorage, useWorkflowRun, useServerScopedMachine } from '@/sync/domains/state/storage';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
+import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
+import { CollectionRequestPeek } from '@/components/ui/lists/collection/CollectionRequestPeek';
+import type { CollectionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
+import { getStorage, useStorage, useWorkflowRun, useUser } from '@/sync/domains/state/storage';
+import { resolveEditedByLabel } from '@/components/workflows/run/workflowEditedBy';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createWorkflowRunListRowRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
+import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { Item } from '@/components/ui/lists/Item';
+import { useBareSectionRowEdge, useListPresentation } from '@/components/ui/lists/listPresentation';
+import { useSectionRowBleedStyle } from '@/components/ui/lists/bareRowBleed';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
-import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { normalizeSessionListActiveColorMode, resolveSessionRowTitleColorRole, sessionRowTitleInk, type SessionListActiveColorModeV1 } from './sessionRowTitleColorRole';
 
-import { SESSION_LIST_ROW_CORNER_RADIUS, type SessionListRowDensity } from '../resolveSessionListDensityViewState';
+import { resolveCollectionRowDensity, type SessionListRowDensity } from '../resolveSessionListDensityViewState';
+import { isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionRowIdentityMetrics, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { SESSION_LIST_SHEET_INSET_PX } from '../sessionListStyles';
-import {
-    SessionListRowPresentation, SessionListRowSubtitle, SessionListRowTitle, useReadableNativePhoneMinimalRow,
-} from './SessionListRowPresentation';
+import { CollectionRowContent, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
 
 export type WorkflowRunItemProps = Readonly<{
     kind: 'workflow_run';
     runId: string;
     serverId: string;
+    /** Addressed History retains its editor's Home rather than reading the focused Home. */
+    accountLifetime?: ServerAccountScopeLifetime | null;
     dataActive?: boolean;
     density?: SessionListRowDensity;
     selected?: boolean;
-    isFirst?: boolean;
-    isLast?: boolean;
-    isSingle?: boolean;
-    folderDepth?: number;
     reportsDepth?: number;
+    /** Tree steps from the Sessions list's folders (`resolveSessionListTreeLevel`), before any report step. */
+    treeLevel?: number;
     /** Opened habit History only; collection/trigger summary rows never request result bodies. */
     includeResult?: boolean;
+    /** History supplies captured-Home people for its admitted rows. */
+    sourceProfile?: Parameters<typeof resolveEditedByLabel>[0]['profile'];
+    /** A row of Workflow History: the only place the viewer's own save reads "Edited by you". */
+    inTriggerHistory?: boolean;
+    /** History's heading already states how this Run ended (a spent one-time trigger): the row repeats neither
+     * its outcome sentence nor why its title could not be read (R12 M12). */
+    outcomeStated?: boolean;
     /** Work-pane configuration rows use the same Item anatomy as Triggers. */
     presentation?: 'list' | 'work';
     /** Writes-here rows retain their destination, separately from the Run's origin. */
     destinationSessionId?: string;
     /** What names a Run whose own title cannot be read: the trigger or workflow it belongs to. */
     fallbackName?: string;
+    /** The Account's `session.list.statusWords`: a one-line list row's state word beside its glyph. */
+    statusWords?: boolean;
+    /** The list's `sessionListActiveColorMode`, read once by the list for every row. */
+    activeColorMode?: SessionListActiveColorModeV1;
+    /**
+     * The list mixes Runs with Sessions, so the Run glyph tells this row apart. A Runs-only list leaves it out
+     * and the name starts on the list's edge (LIST-ICONS-1108).
+     */
+    kindMark?: boolean;
 }>;
 
 const styles = StyleSheet.create((theme) => ({
-    sheet: { marginHorizontal: SESSION_LIST_SHEET_INSET_PX },
-    tail: { marginBottom: theme.space.s12 },
-    context: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    // The column's gutter: a Run row lies flat on the plane beside its Session siblings (lab `clflat`).
+    row: { marginHorizontal: SESSION_LIST_SHEET_INSET_PX },
+    // Among a bare page section's rows (a trigger's History) the Run is one of those rows: flat and full-bleed,
+    // its words on their text edge, rather than a column's sheet in its gutter.
+    bareSectionRow: { paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, borderRadius: 0 },
+    context: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minWidth: 0 },
+    contextText: { flexShrink: 1, minWidth: 0 },
     status: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexShrink: 1, minWidth: 0 },
     statusWord: { flexShrink: 1, minWidth: 0 },
-    guide: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.default },
+    // The same quiet rail a Session report sits on (`SessionItem` `reportsConnector`).
+    guide: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle },
 }));
 
 /** Only the age leaf observes the existing shared clock; hidden rows keep a frozen snapshot. */
@@ -76,13 +105,14 @@ function WorkflowRunRowAge(props: Readonly<{
 }>) {
     const frozenNow = React.useRef(Date.now());
     const age = useWorkRelativeTime(props.timestamp, props.dataActive ? undefined : frozenNow.current);
-    return <SessionListRowSubtitle testID={`workflow-run-row:${props.runId}:age`}
-        density={props.density} readableNativePhoneMinimal={props.readablePhone} textScale={props.textScale}>{age}</SessionListRowSubtitle>;
+    return <CollectionRowLine testID={`workflow-run-row:${props.runId}:age`}
+        density={resolveCollectionRowDensity(props.density)} touchCompact={props.readablePhone} textScale={props.textScale}>{age}</CollectionRowLine>;
 }
 
 /** Read status is local; the selected result and its producer remain in the Account's sole Run body. */
 function useOpenedWorkflowRunResult(input: Readonly<{
     runId: string; scopeKey: string | null; enabled: boolean; row: WorkflowRunRow | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
     const identity = `${input.scopeKey ?? ''}\u0000${input.runId}`;
     const [attempt, setAttempt] = React.useState(0);
@@ -90,21 +120,21 @@ function useOpenedWorkflowRunResult(input: Readonly<{
     const revision = input.row?.summary?.revision;
     React.useEffect(() => {
         if (!input.enabled) return;
-        const lifetime = captureActiveServerAccountScopeLifetime();
+        const lifetime = input.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : input.accountLifetime;
         if (!lifetime || serverAccountScopeKeySuffix(lifetime.scope) !== input.scopeKey) return;
         let cancelled = false;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         setRead({ identity, status: 'pending' });
-        void workflowRunDetailActions.getRun(input.runId, controller.signal).then(detail => {
+        void createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(input.runId, controller.signal).then(detail => {
             if (cancelled || !lifetime.isCurrent()) return;
-            publishOpenedWorkflowRunDetail(detail);
+            publishOpenedWorkflowRunDetail(detail, lifetime.scope);
             setRead({ identity, status: 'loaded' });
         }).catch(() => {
             if (!cancelled && lifetime.isCurrent()) setRead({ identity, status: 'failed' });
         });
         return () => { cancelled = true; controller.abort(); retirement.dispose(); };
-    }, [attempt, identity, input.enabled, input.runId, input.scopeKey, revision]);
+    }, [attempt, identity, input.accountLifetime, input.enabled, input.runId, input.scopeKey, revision]);
     const retry = React.useCallback(() => setAttempt(value => value + 1), []);
     const status = read?.identity === identity ? read.status : 'pending';
     const detail = input.row?.detail;
@@ -115,126 +145,182 @@ function useOpenedWorkflowRunResult(input: Readonly<{
     return { status, text, retry };
 }
 
-/** The Run arm of SessionItem: the same sheet anatomy, with an exact, demand-bound reader. */
+/** The Run arm of SessionItem: the same flat row anatomy, with an exact, demand-bound reader. */
 export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactElement | null {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const { fontScale } = useWindowDimensions();
-    const scope = getStorage()((state) => state.profileScope);
+    // The app's text size, as a Session row reads it (SessionItem): the window's own scale is 1 on web.
+    const uiFontScale = useLocalSetting('uiFontScale');
+    const fontScale = typeof uiFontScale === 'number' ? uiFontScale : 1;
+    const bareSectionRow = useBareSectionRowEdge();
+    // Among a bare section's rows it reaches out by their bleed, so its mark stands where theirs do.
+    const sectionRowBleed = useSectionRowBleedStyle();
+    const pageRow = useListPresentation() === 'page';
+    // A page row's status follows the page row rule: it stays beside the name while the name keeps its label
+    // column, and moves beneath it on a narrow row (a phone at a large text size). Only page rows measure.
+    const [rowWidthPx, setRowWidthPx] = React.useState<number | null>(null);
+    const [statusWidthPx, setStatusWidthPx] = React.useState<number | null>(null);
+    const onRowLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
+        const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+        if (width !== null) setRowWidthPx(current => current === width ? current : width);
+    }, []);
+    const onStatusLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
+        const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+        if (width !== null) setStatusWidthPx(current => current === width ? current : width);
+    }, []);
+    const activeScope = useStorage((state) => props.accountLifetime === undefined ? state.profileScope : null);
+    const scope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
     const inScope = scope !== null && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId);
     const dataActive = props.dataActive !== false && inScope;
-    const live = useWorkflowRun(props.runId, { enabled: dataActive });
+    const live = useWorkflowRun(props.runId, { enabled: dataActive, scope });
     const retained = React.useRef<Readonly<{ scopeKey: string | null; serverId: string; runId: string; row: WorkflowRunRow | null }> | null>(null);
     if (dataActive || retained.current === null || retained.current.scopeKey !== scopeKey
         || retained.current.serverId !== props.serverId || retained.current.runId !== props.runId) {
         retained.current = { scopeKey, serverId: props.serverId, runId: props.runId,
-            row: inScope ? live ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(props.runId)] ?? null : null };
+            row: inScope ? live ?? getStorage().getState().workflowRunsById[workflowRunStoreKey(props.runId, scope)] ?? null : null };
     }
     // A hidden surface retains its body, never another Account's body.
     const row = inScope && retained.current.scopeKey === scopeKey ? retained.current.row : null;
     const summary = row?.summary;
-    const machine = useServerScopedMachine(dataActive ? props.serverId : '', dataActive ? summary?.machineId ?? '' : '');
-    const observedMachines = React.useMemo(() => machine ? [machine] : [], [machine]);
-    const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    useMachineReachabilityRevision(dataActive && machine !== null);
-    const machineReachability = machine ? resolveMachineReachability(inScope ? scope : null, machine, presenceNowMs) : 'unknown';
-    const machineReachable = machineReachability === 'unknown' ? undefined : machineReachability === 'reachable';
-    const machineName = getMachineDisplayName(machine);
-    const resultEnabled = props.includeResult === true && dataActive && summary != null
+    const runRoute = row ? createWorkflowRunListRowRoute(row, props.serverId) : createWorkflowRunRoute(props.runId, props.serverId);
+    const cachedSourceProfile = useUser(props.sourceProfile === undefined && summary?.sourceSavedBy?.kind === 'person' ? summary.sourceSavedBy.accountId : '');
+    const editedBy = resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId: scope?.accountId,
+        viewerOwnSave: props.inTriggerHistory === true ? 'you' : 'omit',
+        // History compares revisions (an edit); any other Run row names who set it up.
+        wording: props.inTriggerHistory === true ? 'edited' : 'setUp',
+        profile: props.sourceProfile === undefined ? cachedSourceProfile : props.sourceProfile });
+    const held = summary?.heldStep;
+    // This row's request peek is for Workflow reviews. Child permissions are decided in the Session.
+    const heldInvocationId = held?.kind === 'child_session_permission' ? undefined : held?.invocationId;
+    const requestRef = React.useMemo<CollectionRequestRef | null>(() => heldInvocationId ? {
+        kind: 'workflow_hold', serverId: props.serverId, runId: props.runId, invocationRecordId: heldInvocationId,
+    } : null, [heldInvocationId, props.runId, props.serverId]);
+    // The row reads the Machine's name and reachability only: a heartbeat that keeps presence re-renders nothing.
+    const machinePresence = useMachinePresenceSummary(props.serverId, dataActive ? summary?.machineId ?? '' : '', props.accountLifetime);
+    const machineReachable = machinePresence.reachability === 'unknown' ? undefined : machinePresence.reachability === 'reachable';
+    const machineName = machinePresence.name;
+    const resultEnabled = props.includeResult === true && dataActive && summary != null && summary.state !== 'missed'
         && isTerminalWorkflowRunState(summary.state);
-    const result = useOpenedWorkflowRunResult({ runId: props.runId, scopeKey, enabled: resultEnabled, row });
-    const readablePhone = useReadableNativePhoneMinimalRow(props.density === 'minimal');
+    const result = useOpenedWorkflowRunResult({ runId: props.runId, scopeKey, enabled: resultEnabled, row, accountLifetime: props.accountLifetime });
+    const readablePhone = useTouchCompactRow(props.density === 'minimal');
+    const [hovered, setHovered] = React.useState(false);
     if (!summary) return null;
     const density = props.density ?? 'default';
+    const rowDensity = resolveCollectionRowDensity(density);
+    // The Run's glyph takes the row's own mark size (a Session row's agent mark), so in a folder both kinds of row share
+    // one icon slot and edge (owner, 2026-12-01); a larger density's avatar-sized mark does not grow a line glyph past md.
+    const runMarkPx = Math.min(resolveHappierCollectionRowIdentityMetrics(rowDensity, readablePhone).markSize, ICON_SIZE.md);
     // A Run is always named: its own title, else the trigger or workflow it belongs to. Why the title
     // could not be read is a quiet part of the line beneath, never the name.
     const displayName = resolveWorkflowRunDisplayName(row.metadata);
     const name = displayName.kind === 'name' ? displayName.value
         : props.fallbackName ?? formatWorkflowRunDisplayName({ kind: 'unknown' });
     const unreadable = displayName.kind === 'unavailable' ? formatWorkflowRunDisplayName(displayName) : null;
-    const lifecycle = describeWorkflowRunState(summary.state, {
-        inAttentionWindow: summary.attentionRequired === true, workflowCustodyState: summary.workflowCustodyState,
-        machineReachable, machineName,
-    });
-    const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: {
-        state: summary.state, word: lifecycle.label, inAttentionWindow: summary.attentionRequired === true,
-        workflowCustodyState: summary.workflowCustodyState,
-        machineReachable, machineName,
-    } });
+    const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary, { machineReachable, machineName }) });
     const word = status.word;
     const destinationProgress = props.destinationSessionId
-        ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId) : [];
+        ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId, name) : [];
     const starterLabel = summary.startedBy === 'trigger' ? t('workflows.list.startedByTrigger')
         : summary.startedBy === 'agent' ? t('workflows.list.startedByAgent') : null;
     // A Writes-here row leads with the step that writes into this Session, then the Run's aggregate
     // progress; when the Run began is not what this row is for. Without a known destination step the
     // work row keeps its start time, so it never reads bare.
-    const context = [...destinationProgress,
+    const runProblem = props.outcomeStated === true ? null : resolveWorkflowRunProblemPresentation(summary);
+    const context = [runProblem?.message, ...destinationProgress,
         props.presentation === 'work' && destinationProgress.length === 0 ? formatAsOfTime(Date.parse(summary.createdAt)) : null,
         describeWorkflowRunProgress(summary.stepProgress),
-        props.presentation !== 'work' ? starterLabel : null, unreadable].filter(Boolean).join(' · ');
+        props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');
+    // A Run without a final output keeps its own status line; "No final output selected" is the editor's phrase.
     const resultLine = !resultEnabled ? null : result.text
-        ?? t(result.status === 'failed' ? 'workflows.contentUnavailable'
-            : result.status === 'pending' ? 'common.loading' : 'workflows.finalOutput.none');
-    const depth = (props.folderDepth ?? 0) + (props.reportsDepth ?? 0);
+        ?? (result.status === 'failed' ? t('workflows.contentUnavailable')
+            : result.status === 'pending' ? t('common.loading') : null);
+    const depth = props.reportsDepth ?? 0;
+    // At the list's one-line density a Run reads as a Session row does (calm ruling 2026-11-01): its name, then
+    // the calm row mark (or its age), the word only when the person asked for status words, the one decider
+    // Session rows follow. Progress, origin, the word and an unreadable title stay in the spoken label and the
+    // Run's page.
+    const oneLine = rowDensity === 'compact';
+    const statusBeneath = pageRow && !oneLine
+        && isHappierPageRowAccessoryStacked({ kind: 'operation', rowWidthPx, accessoryWidthPx: statusWidthPx });
+    // A narrow page row (every phone sheet, or a status moved beneath) wraps its name and context rather than
+    // ellipsizing them, so they read whole beside a short status such as an age (QA-LAYOUT H1).
+    const narrowRow = statusBeneath || (pageRow && !oneLine && isHappierPageRowNarrow(rowWidthPx));
+    const narrowTitleLines = narrowRow ? 3 : undefined;
+    const narrowContextLines = narrowRow ? 4 : undefined;
+    const showWord = !oneLine || props.statusWords === true;
+    const rowMark = resolveWorkStatusRowMark(status);
+    // Who edited the occurrence is its own fact: a detailed row has room for a third line, so attribution takes
+    // it and a long progress or result line never clips it. Tighter rows keep it on the context line.
+    const attributionLine = rowDensity === 'detailed' ? editedBy : null;
+    const contextLine = oneLine && resultLine === null ? null
+        : [resultLine ?? (oneLine ? null : context || null), attributionLine === null ? editedBy : null].filter(Boolean).join(' · ') || null;
+    const statusContent = <View style={styles.status}>
+        {props.presentation === 'work'
+            ? <WorkStatusGlyph status={status} testIDSuffix={`workflow-run-${props.runId}`} animationEnabled={dataActive} />
+            : <WorkStatusRowMark status={status} testIDSuffix={`workflow-run-${props.runId}`} animationEnabled={dataActive} />}
+        {(props.presentation === 'work' || (showWord && (props.statusWords === true || status.bucket !== 'working' || status.tone !== 'neutral')))
+            ? <CollectionRowLine density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
+                style={[styles.statusWord, workStatusWordStyle(status.tone)]}>{word}</CollectionRowLine> : null}
+    </View>;
+    const statusControl = requestRef ? <CollectionRequestPeek request={requestRef} presented={dataActive}
+        description={name} testID={`workflow-run-request-peek:${props.runId}`}>{statusContent}</CollectionRequestPeek> : statusContent;
     if (props.presentation === 'work') return (
         <Item testID={`workflow-run-row:${props.runId}`}
-            title={name} subtitle={[resultLine ?? context, starterLabel].filter(Boolean).join(' · ')}
-            icon={<Icon name={WORKER_KIND_GLYPHS.workflow_run} />}
-            rightElement={<View style={styles.status}>
-                {lifecycle.marker.kind === 'activity'
-                    ? <ActivitySpinner size={ICON_SIZE.xs} animationEnabled={dataActive} color={workStatusGlyphColor(theme.colors, status.tone)} />
-                    : null}
-                <SessionListRowSubtitle density={density} textScale={fontScale} style={[styles.statusWord, workStatusWordStyle(status.tone)]}>{word}</SessionListRowSubtitle>
-            </View>}
+            rowRole="item"
+            title={name} subtitle={[resultLine ?? context, starterLabel, editedBy].filter(Boolean).join(' · ')}
+            // A Run writing into this Session leads with the inbound glyph, the way a trigger row leads with its
+            // event, so the Session's Triggers section tells what writes here from what starts here (owner 0936 #14).
+            icon={<Icon name={props.destinationSessionId ? 'sign-in' : WORKER_KIND_GLYPHS.workflow_run} />}
+            rightElement={statusControl}
+            rightElementOutsidePressable={requestRef !== null}
             showChevron={false}
-            accessibilityLabel={[name, word, context, starterLabel].filter(Boolean).join('. ')}
-            onPress={() => router.push(createWorkflowRunRoute(props.runId, props.serverId) as never)} />
+            accessibilityLabel={[name, word, context, starterLabel, editedBy].filter(Boolean).join('. ')}
+            onPress={() => router.push(runRoute as never)} />
     );
-    return <GlassSurface testID={`workflow-run-sheet:${props.runId}`} surfaceGroup="card" nested finishRole={null}
-        solidColor={theme.colors.surface.base} style={[styles.sheet, {
-        overflow: 'hidden',
-        borderTopLeftRadius: props.isFirst || props.isSingle ? SESSION_LIST_ROW_CORNER_RADIUS : 0,
-        borderTopRightRadius: props.isFirst || props.isSingle ? SESSION_LIST_ROW_CORNER_RADIUS : 0,
-        borderBottomLeftRadius: props.isLast || props.isSingle ? SESSION_LIST_ROW_CORNER_RADIUS : 0,
-        borderBottomRightRadius: props.isLast || props.isSingle ? SESSION_LIST_ROW_CORNER_RADIUS : 0,
-    }, props.isLast || props.isSingle ? styles.tail : null,
-        depth > 0 ? { paddingLeft: depth * 12 } : null]}>
+    const indentSteps = Math.max(Math.trunc(props.treeLevel ?? 0), 0) + depth;
+    return <View testID={`workflow-run-sheet:${props.runId}`} style={[bareSectionRow ? sectionRowBleed : styles.row, indentSteps > 0 ? { paddingLeft: indentSteps * resolveHappierCollectionTreeChildIndentPx() } : null]}>
         <View style={depth > 0 ? styles.guide : null}>
-            <SessionListRowPresentation density={density} readableNativePhoneMinimal={readablePhone} textScale={fontScale} first={props.isFirst || props.isSingle}
-                last={props.isLast || props.isSingle} selected={props.selected}
-                identity={<Icon name={WORKER_KIND_GLYPHS.workflow_run} size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-                // A Run is named work, so its title reads in primary ink, as a live Session's does.
-                title={<SessionListRowTitle density={density} readableNativePhoneMinimal={readablePhone} textScale={fontScale}
-                    emphasized={props.selected} color={theme.colors.text.primary}>{name}</SessionListRowTitle>}
-                trailingProps={{ testID: `workflow-run-row:${props.runId}:status` }}
-                trailing={summary.state === 'succeeded' && status.tone === 'neutral' ? <WorkflowRunRowAge
+            <CollectionRowContent density={rowDensity} touchCompact={readablePhone} sidebar={!pageRow} textScale={fontScale}
+                selected={props.selected} hovered={hovered} style={bareSectionRow ? styles.bareSectionRow : undefined}
+                trailingBeneath={statusBeneath} wraps={narrowRow} onLayout={pageRow && !oneLine ? onRowLayout : undefined}
+                identity={props.kindMark === true ? <Icon name={WORKER_KIND_GLYPHS.workflow_run} size={runMarkPx} color={theme.colors.text.secondary} /> : undefined}
+                // A Run's title takes the ink a Session row in the same state takes: primary while it runs or
+                // asks, quiet once it has stopped.
+                title={<CollectionRowTitle density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
+                    numberOfLines={narrowTitleLines}
+                    emphasis={props.selected ? 'semiBold' : undefined} color={sessionRowTitleInk(theme.colors, resolveSessionRowTitleColorRole({
+                        mode: normalizeSessionListActiveColorMode(props.activeColorMode), selected: props.selected === true,
+                        isSessionActive: !isTerminalWorkflowRunState(summary.state), status,
+                        titleTone: status.tone !== 'neutral' ? 'emphasized' : isTerminalWorkflowRunState(summary.state) ? 'quiet' : 'normal',
+                    }))}>{name}</CollectionRowTitle>}
+                // Only the inline status reports its natural width; beneath, it keeps the last one.
+                trailingProps={{ testID: `workflow-run-row:${props.runId}:status`,
+                    onLayout: pageRow && !oneLine && !statusBeneath ? onStatusLayout : undefined }}
+                trailing={!requestRef && rowMark === 'none' && (summary.state === 'succeeded' || !(showWord && word)) ? <WorkflowRunRowAge
                     runId={props.runId} timestamp={Date.parse(summary.finishedAt ?? summary.updatedAt)}
-                    dataActive={dataActive} density={density} readablePhone={readablePhone} textScale={fontScale} /> : <View style={styles.status}>
-                    {lifecycle.marker.kind === 'activity'
-                        ? <ActivitySpinner size={ICON_SIZE.xs} animationEnabled={dataActive} color={workStatusGlyphColor(theme.colors, status.tone)} />
-                        : <Icon name={lifecycle.marker.icon} size={ICON_SIZE.xs} color={workStatusGlyphColor(theme.colors, status.tone)} />}
-                    {lifecycle.marker.kind !== 'activity' || status.tone !== 'neutral'
-                        ? <SessionListRowSubtitle density={density} readableNativePhoneMinimal={readablePhone} textScale={fontScale} style={[styles.statusWord, workStatusWordStyle(status.tone)]}>{word}</SessionListRowSubtitle> : null}
-                </View>}
-                renderContainer={(content, style) => <WorkspaceDestinationRow href={createWorkflowRunRoute(props.runId, props.serverId)} style={style}>
+                    dataActive={dataActive} density={density} readablePhone={readablePhone} textScale={fontScale} /> : statusControl}
+                renderContainer={(content, style) => <WorkspaceDestinationRow href={runRoute} style={style}>
                     <Pressable style={style} testID={`workflow-run-row:${props.runId}`}
+                    onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
                     accessibilityRole="button" accessibilityState={{ selected: props.selected === true }}
-                    accessibilityLabel={[name, word, context, starterLabel].filter(Boolean).join('. ')}
-                    onPress={() => router.push(createWorkflowRunRoute(props.runId, props.serverId) as never)}>{content}</Pressable>
+                    accessibilityLabel={[name, word, context, editedBy].filter(Boolean).join('. ')}
+                    onPress={() => router.push(runRoute as never)}>{content}</Pressable>
                 </WorkspaceDestinationRow>}>
-                {context || starterLabel || resultLine !== null ? <View style={styles.context}>
-                    {summary.startedBy === 'trigger' || summary.startedBy === 'agent'
+                {contextLine !== null || (!oneLine && starterLabel) ? <View style={styles.context}>
+                    {!oneLine && (summary.startedBy === 'trigger' || summary.startedBy === 'agent')
                         ? <Icon name={summary.startedBy === 'trigger' ? 'lightning' : 'robot'} size={ICON_SIZE.xs}
                             color={theme.colors.text.tertiary} /> : null}
-                    {resultLine !== null || context ? <SessionListRowSubtitle density={density} readableNativePhoneMinimal={readablePhone} textScale={fontScale}>
-                        {resultLine ?? context}</SessionListRowSubtitle> : null}
+                    {contextLine !== null ? <CollectionRowLine density={rowDensity} touchCompact={readablePhone} textScale={fontScale} style={styles.contextText}
+                        numberOfLines={narrowContextLines}>
+                        {contextLine}</CollectionRowLine> : null}
                     {resultEnabled && result.status === 'failed' ? <ToolbarButton
                         testID={`workflow-run-result:${props.runId}:retry`} label={t('workflows.retry')}
                         onPress={event => { event?.stopPropagation(); result.retry(); }} /> : null}
                 </View> : null}
-            </SessionListRowPresentation>
+                {attributionLine !== null ? <CollectionRowLine testID={`workflow-run-row:${props.runId}:edited-by`}
+                    density={rowDensity} touchCompact={readablePhone} textScale={fontScale}>{attributionLine}</CollectionRowLine> : null}
+            </CollectionRowContent>
         </View>
-    </GlassSurface>;
+    </View>;
 }

@@ -5,7 +5,7 @@ import {
     projectExternalSessionOperationSharedPresentationV1,
     type ExternalSessionOperationProgressV1,
     type ExternalSessionOperationSharedPresentationV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/operationV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -138,6 +138,34 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         await standardCleanup();
     });
 
+    it.each([true, false])('uses completed presentation after private state compaction (machine online: %s)', async (machineOnline) => {
+        const presentation = createPresentation({ status: 'completed', phase: 'publishing' });
+        machineExternalSessionOperationStatusSpy.mockResolvedValue({ ok: false,
+            error: { code: 'invalid_state', message: 'Settled operation has no private recovery state.' } });
+        const hook = await renderOwnerHydration({ isExactOwner: true, machineOnline,
+            presentation });
+        await flushHookEffects();
+        expect(hook.getCurrent().status).toBe('ready');
+        expect(hook.getCurrent().progress).toBeNull();
+        expect(machineExternalSessionOperationStatusSpy).not.toHaveBeenCalled();
+        await expect(hook.getCurrent().checkAgain()).resolves.toBe(false);
+    });
+
+    it('settles a cancelled receipt without recovery progress or another status read', async () => {
+        const presentation = createPresentation({ status: 'cancelled' });
+        machineExternalSessionOperationStatusSpy.mockResolvedValue({
+            ok: true,
+            operation: { sessionId: 'session-1', operationId: presentation.operationId, revision: presentation.revision },
+            presentation,
+        });
+        const hook = await renderOwnerHydration({ isExactOwner: true, machineOnline: true, presentation });
+        await flushHookEffects();
+
+        expect(hook.getCurrent().status).toBe('ready');
+        expect(hook.getCurrent().progress).toBeNull();
+        expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('loads complete progress once per mounted exact key without rerender polling', async () => {
         const progress4 = createProgress();
         const progress5 = createProgress({ revision: 5, phase: 'staging' });
@@ -264,7 +292,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
             const changed = createSameIdentityPresentationChange(field);
 
             await act(async () => {
-                hook.getCurrent().onActionResult(changed.progress);
+                hook.getCurrent().onActionResult(changed.presentation);
             });
 
             expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(1);
@@ -722,7 +750,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         });
 
         await act(async () => {
-            hook.getCurrent().onActionResult(actionProgress);
+            hook.getCurrent().onActionResult(projectExternalSessionOperationSharedPresentationV1(actionProgress));
         });
         expect(hook.getCurrent().progress).toEqual(initialProgress);
         expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(2);
@@ -745,7 +773,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         });
 
         await act(async () => {
-            hook.getCurrent().onActionResult(createProgress({ revision: 5 }));
+            hook.getCurrent().onActionResult(projectExternalSessionOperationSharedPresentationV1(createProgress({ revision: 5 })));
         });
         expect(hook.getCurrent().progress).toEqual(initialProgress);
         expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(1);
@@ -775,7 +803,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         });
 
         await act(async () => {
-            hook.getCurrent().onActionResult(createProgress({ updatedAtMs: 1_700_000_000_001 }));
+            hook.getCurrent().onActionResult(projectExternalSessionOperationSharedPresentationV1(createProgress({ updatedAtMs: 1_700_000_000_001 })));
         });
         expect(hook.getCurrent().progress).toEqual(initialProgress);
 

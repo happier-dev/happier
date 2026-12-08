@@ -39,6 +39,8 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
   machineId: string;
   transport: MachineDataKeyEnvelopeTransportV1;
   ownerPreparation?: MachineDataKeyOwnerPreparationV1;
+  /** Automatic delivery receives another Account wake when an empty worklist gains recipients. */
+  settleOnEmptyFirstPage?: true;
   resolveTransferableDataKey: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
   decodeStoredContent: (key: Uint8Array, content: string) => Promise<unknown>;
   isScopeCurrent: () => boolean;
@@ -54,10 +56,11 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
       if (machine.id !== params.machineId || isMachineRetiredForKeyPreparationV1(machine)) {
         return { kind: 'unavailable', code: 'machine_unavailable' };
       }
-      // Historical owners can read a genuinely absent envelope, while the recipient census
-      // requires a current key holder. C40 must establish that key before asking for recipients.
+      // The custodian lifecycle owns both legacy keys and Account-mode conversion.
+      // A plain Account's locked historical projection still needs that owner
+      // before the mode-aware recipient census can admit it.
       // Foreign Manage holders never convert: their delivered tuple remains census-owned.
-      if (machine.access?.custodian.accountId === owner.accountId && machine.access.resourceMode === 'e2ee') {
+      if (machine.access?.custodian.accountId === owner.accountId) {
         await owner.prepareContentKey();
         if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
       }
@@ -86,6 +89,7 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
     let incompatible = false;
     let invalidBinding = false;
     const result = await runSessionDataKeyPreparationPass<Recipient, MachineRecipientKeyEnvelopeInputV1>({
+      settleOnEmptyFirstPage: params.settleOnEmptyFirstPage,
       fetchPage: async cursor => {
         const page = initial ? basis : await params.transport.fetchPage(cursor);
         initial = false;

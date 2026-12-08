@@ -8,7 +8,6 @@ type LocalExtensionContributionMap = Readonly<Record<string, readonly LocalExten
 const SUPPORTED_CONTRIBUTION_FAMILIES = new Set<string>([
     'actions',
     'agents',
-    'commands',
     'connectedAccountDescriptors',
     'events',
     'executionRunProfiles',
@@ -25,9 +24,8 @@ const SUPPORTED_CONTRIBUTION_FAMILIES = new Set<string>([
     'sessionHeaderActions',
     'settings',
     'systemTools',
-    'tools',
     'ui',
-    'voiceModelPacks',
+    'modelPacks',
     'voiceProviders',
 ] satisfies readonly (keyof PluginContributesV2)[]);
 
@@ -87,7 +85,7 @@ export function createLocalExtensionPackageManifest(params: Readonly<{
         displayName: params.displayName ?? params.pluginId,
         description: params.description ?? `Local extension fixture for ${params.pluginId}`,
         engines: {
-            happier: '^0.2.0',
+            happier: '^0.3.0',
         },
         uses: inferredCapabilities,
         entrypoints: {
@@ -109,8 +107,6 @@ export function createLocalExtensionPackageManifest(params: Readonly<{
 type ExtensionRuntimeCapability =
     | 'agents'
     | 'actions'
-    | 'tools'
-    | 'commands'
     | 'hooks'
     | 'resources'
     | 'settings'
@@ -137,8 +133,6 @@ function inferRuntimeCapabilitiesFromContributes(
 
     if ((contributes.agents?.length ?? 0) > 0) capabilities.add('agents');
     if ((contributes.actions?.length ?? 0) > 0) capabilities.add('actions');
-    if ((contributes.tools?.length ?? 0) > 0) capabilities.add('tools');
-    if ((contributes.commands?.length ?? 0) > 0) capabilities.add('commands');
     if ((contributes.hooks?.length ?? 0) > 0) capabilities.add('hooks');
     if ((contributes.resources?.length ?? 0) > 0) capabilities.add('resources');
     if ((contributes.settings?.length ?? 0) > 0) capabilities.add('settings');
@@ -395,7 +389,7 @@ export async function writeActivatedActionExecutionPluginFixture(params: Readonl
         displayName: 'Activated Action Execution Fixture',
         description: 'Registers a daemon-executed action during activation for core e2e validation',
         engines: {
-            happier: '^0.2.0',
+            happier: '^0.3.0',
         },
         uses: ['actions'],
         entrypoints: {
@@ -462,7 +456,7 @@ export async function writeRuntimeProjectionPluginFixture(params: Readonly<{
         displayName: 'Runtime Projection Fixture',
         description: 'Registers runtime actions, resources, and typed settings for projection validation',
         engines: {
-            happier: '^0.2.0',
+            happier: '^0.3.0',
         },
         uses: ['actions', 'resources', 'settings'],
         entrypoints: {
@@ -551,7 +545,7 @@ export async function writeReloadableActivationPluginFixture(params: Readonly<{
         displayName: 'Reloadable Activation Fixture',
         description: 'Exercises activation, disposal, and reload for core e2e validation',
         engines: {
-            happier: '^0.2.0',
+            happier: '^0.3.0',
         },
         uses: ['actions'],
         entrypoints: {
@@ -612,7 +606,7 @@ export async function writeBrokenActivationPluginFixture(params: Readonly<{
         displayName: 'Broken Activation Fixture',
         description: 'Exercises last-known-good reload failure behavior',
         engines: {
-            happier: '^0.2.0',
+            happier: '^0.3.0',
         },
         uses: ['actions'],
         entrypoints: {

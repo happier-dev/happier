@@ -1,60 +1,36 @@
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
-import { StatusDot } from '@/components/ui/status/StatusDot';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 
-import { formatMachineAgentStatus } from './machineAgentCopy';
+import { formatMachineAgentLastKnown, formatMachineAgentStatus } from './machineAgentCopy';
 import type { MachineAgentStatus } from './machineAgentPresentation';
 
 /**
- * The one status line of an agent row or card. Healthy states are quiet text; only trouble carries a
- * dot and a tone (needs sign-in, failed); work in progress (installing, checking, waiting for sign-in)
- * leads with a small spinner.
+ * The one status line of an agent row or card: the shared row status line over the agent's status.
+ * Work in progress (installing, checking, waiting for sign-in) leads with a spinner. Where the host already says the
+ * machine is offline once, an offline row keeps only what it last reported ("Last seen signed in"), or nothing.
  */
 export const MachineAgentStatusLine = React.memo(function MachineAgentStatusLine(props: Readonly<{
     status: MachineAgentStatus;
     testID?: string;
     /** Cards allow two lines; rows keep one. */
     numberOfLines?: number;
+    /** The host says once that the machine is offline (a section line, an "N offline machines" row). */
+    machineOfflineSaid?: boolean;
 }>) {
-    const { theme } = useUnistyles();
     const { status } = props;
-    const text = formatMachineAgentStatus(status);
+    const text = status.kind === 'offline' && props.machineOfflineSaid
+        ? formatMachineAgentLastKnown(status)
+        : formatMachineAgentStatus(status);
+    if (text === null) return null;
     const busy = status.kind === 'installing' || status.kind === 'checking' || status.kind === 'waitingForSignIn';
-    const toneColor = status.tone === 'warn'
-        ? theme.colors.state.warning.foreground
-        : status.tone === 'bad'
-            ? theme.colors.state.danger.foreground
-            : theme.colors.text.secondary;
     return (
-        <View testID={props.testID} style={styles.line} accessible accessibilityLabel={text}>
-            {busy ? <ActivitySpinner size={12} color={theme.colors.text.tertiary} style={styles.spinner} /> : null}
-            {status.tone !== 'quiet' ? <StatusDot size={6} color={toneColor} /> : null}
-            <Text style={[styles.text, { color: toneColor }]} numberOfLines={props.numberOfLines ?? 1}>{text}</Text>
-        </View>
+        <RowStatusLine
+            testID={props.testID}
+            text={text}
+            tone={status.tone}
+            busy={busy}
+            numberOfLines={props.numberOfLines}
+        />
     );
 });
-
-const styles = StyleSheet.create(() => ({
-    line: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        minWidth: 0,
-    },
-    spinner: {
-        width: 12,
-        height: 12,
-    },
-    text: {
-        ...Typography.default(),
-        ...happierPageTextMetrics('rowDescription'),
-        flexShrink: 1,
-        fontVariant: ['tabular-nums'],
-    },
-}));

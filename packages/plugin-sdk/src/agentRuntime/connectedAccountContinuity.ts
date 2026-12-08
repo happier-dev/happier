@@ -8,6 +8,7 @@ import type {
 import type { ConnectedServiceCredentialRecordV1 } from '../connectedAccounts.js';
 import type { JsonValue } from '../identity.js';
 import type { AgentAccountUsageSnapshot } from './accountUsage.js';
+import type { AgentPreflightSessionControlsProbeContextV1 } from './registration.js';
 import type {
   AgentSessionRuntimeAuthApplyResult,
   RuntimeDescriptorV1,
@@ -51,6 +52,8 @@ export type AgentConnectedAccountRuntimeFailureClassificationV1 = Readonly<{
   providerLimitId?: string | null;
   sourceProviderAccountId?: string | null;
   sourceProviderOrganizationId?: string | null;
+  /** Provider evidence for the failed request; null is unproven, absence is predecessor evidence. */
+  providerReportedOrganizationId?: string | null;
   sourceAccountLabel?: string | null;
   failingAccessTokenFingerprint?: string | null;
   expectedCredentialRevision?: AgentConnectedAccountCredentialRevisionV1 | null;
@@ -270,7 +273,7 @@ export type AgentConnectedAccountRuntimeAuthAdapterV1 = Readonly<{
   verifyProviderOutcome?(
     input: AgentConnectedAccountProviderOutcomeInputV1,
   ): Promise<AgentConnectedAccountProviderOutcomeVerificationResultV1>;
-  probeQuota(
+  probeQuota?(
     input: AgentConnectedAccountRuntimeAuthUsageInputV1,
   ): Promise<AgentConnectedAccountRuntimeAuthAdapterResultV1>;
   refreshActiveProfile(
@@ -283,6 +286,8 @@ export type AgentConnectedAccountResumeFileCandidateV1 = Readonly<{
   nativeSessionId: string | null;
   /** Declared state-entry name, not an absolute path or native filesystem capability. */
   stateEntryPath?: string;
+  /** POSIX path within the declared state-entry root, for native layout correlation. */
+  relativePath?: string;
 }>;
 
 export type AgentConnectedAccountResumeFileLookupV1 = Readonly<{
@@ -291,6 +296,8 @@ export type AgentConnectedAccountResumeFileLookupV1 = Readonly<{
     paths: readonly Readonly<{ path: string; kind: 'file' | 'json_object' | 'directory' }>[];
   }>): Promise<Readonly<{ found: boolean }>>;
   findDeclaredCandidate(input: Readonly<{
+    /** False requests filename evidence only; nativeSessionId is null. Defaults to true. */
+    includeNativeSessionId?: boolean;
     matchesCandidate(candidate: AgentConnectedAccountResumeFileCandidateV1): boolean;
   }>): Promise<Readonly<{ found: boolean }>>;
 }>;
@@ -305,10 +312,19 @@ export type AgentConnectedAccountResumeReachabilityInputV1 = Readonly<{
    * custody never cross this boundary.
    */
   sessionFiles: AgentConnectedAccountResumeFileLookupV1;
+  /** Protocol-only inspection in the already-prepared native launch environment.
+   * Absent for file adoption/import: native reachability never authorizes copying.
+   */
+  nativeInspection?: Readonly<{
+    /** The session's admitted working directory, supplied by the host resume request. */
+    cwd: string;
+    withDeclaredJsonRpcClient: AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient'];
+  }>;
 }>;
 
 export type AgentConnectedAccountResumeReachabilityResultV1 =
-  | Readonly<{ ok: true }>
+  | Readonly<{ ok: true; proof?: never }>
+  | Readonly<{ ok: true; proof: 'native_session' }>
   | Readonly<{ ok: false; reason: string }>;
 
 /** Pure native fixed-file adoption; the host retains every filesystem operation. */
@@ -329,4 +345,6 @@ export type AgentConnectedAccountContinuityV1 = Readonly<{
   verifyResumeReachable?: (
     input: AgentConnectedAccountResumeReachabilityInputV1,
   ) => Promise<AgentConnectedAccountResumeReachabilityResultV1>;
+  /** Evict reconstructible data from this Agent's stopped native home under the host-owned materialization identity root. */
+  sanitizeRetainedMaterializedHome?: (identityRoot: string) => Promise<void>;
 }>;

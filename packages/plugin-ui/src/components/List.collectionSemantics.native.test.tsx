@@ -83,6 +83,7 @@ import { List } from './List.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { createListMultiSelectionStore, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { ContextMenu } from './Overlay.js';
+import { Text } from 'react-native';
 
 type Entry = Readonly<{ id: string; label: string }>;
 
@@ -158,7 +159,34 @@ function gridRowFrames(): readonly Record<string, unknown>[] {
 }
 
 describe('plugin-ui selectable List collection semantics on native', () => {
-  it('gives the collection its native row count', () => {
+  it('retains mounted grid row bodies when independent accessories arrive and leave', () => {
+    const context = createSurfaceContext();
+    let mounts = 0;
+    let unmounts = 0;
+    function Body(props: Readonly<{ label: string }>) {
+      React.useEffect(() => { mounts += 1; return () => { unmounts += 1; }; }, []);
+      return <Text>{props.label}</Text>;
+    }
+    const tree = (withAccessory: boolean, label: string) => (
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <List accessibilityLabel="Repositories" accessibilityPattern="grid" items={entries}
+          keyForItem={item => item.id} selection={{ selectedKey: 'a', onSelectedKeyChange: () => undefined }}
+          renderItem={item => <List.Item title={item.label}
+            accessory={withAccessory ? <Text>Review</Text> : undefined}>
+            <Body label={label} />
+          </List.Item>} />
+      </PluginUiProvider>
+    );
+    act(() => { renderer = create(tree(false, 'Retained draft')); });
+    expect(mounts).toBe(entries.length);
+    act(() => { renderer!.update(tree(true, 'Updated draft')); });
+    act(() => { renderer!.update(tree(false, 'Updated draft')); });
+    expect(mounts).toBe(entries.length);
+    expect(unmounts).toBe(0);
+    expect(renderer!.root.findAllByType(Body).map(node => node.props.label)).toEqual(entries.map(() => 'Updated draft'));
+  });
+
+  it('supplies the complete Android collection metadata when TalkBack inspects the list', () => {
     renderSelectableList();
 
     // `role="listbox"` is a React Native Web alias; Android reads
@@ -168,6 +196,7 @@ describe('plugin-ui selectable List collection semantics on native', () => {
     expect(frame('FlatList', 'repositories').accessibilityCollection).toEqual({
       rowCount: entries.length,
       columnCount: 1,
+      hierarchical: false,
     });
   });
 
@@ -292,5 +321,17 @@ describe('plugin-ui selectable List collection semantics on native', () => {
       columnSpan: 1,
       heading: false,
     });
+  });
+
+  // React Native's View turns `tabIndex` into `focusable` (`!tabIndex`), and only a focusable Android view carries the
+  // click listener that Enter, Space and the D-pad centre fire. Android Tab still reaches a non-focusable row through
+  // `accessible`, so a roving `-1` left every row but the stop reachable and inert (DBW rail, 12-02).
+  it('keeps every enabled row activatable by Android Enter, Space and D-pad centre, not only the roving stop', () => {
+    renderSelectableList();
+    for (const id of ['a', 'b', 'c']) {
+      const row = frame('Pressable', `row-${id}`);
+      const focusable = row.tabIndex !== undefined ? !row.tabIndex : row.focusable !== false;
+      expect({ id, focusable }).toEqual({ id, focusable: true });
+    }
   });
 });

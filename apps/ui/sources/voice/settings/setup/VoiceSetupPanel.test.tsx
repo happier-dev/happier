@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { Text } from '@/components/ui/text/Text';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { t } from '@/text';
 
@@ -44,6 +45,7 @@ function model(input: Readonly<{
         serviceTiles: [],
         readiness: null,
         tryLive: false,
+        canStart: facts.canTry,
         shortcutLabel: null,
     };
 }
@@ -73,8 +75,7 @@ describe('VoiceSetupPanel', () => {
         screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, false, false] })} actions={handlers} />);
 
         expect(screen.findByTestId('voice-setup.step.readiness.recover')).toBeNull();
-        expect(screen.findByTestId('voice-setup.step.first_turn.try')).toBeNull();
-        expect(screen.findByTestId('setup.caption')).not.toBeNull();
+        expect(screen.findByTestId('voice-setup.step.first_turn.phrase')).toBeNull();
         screen.pressByTestId('voice-setup.step.microphone.allow');
         expect(handlers.onAllowMicrophone).toHaveBeenCalledTimes(1);
         expect(handlers.onTry).not.toHaveBeenCalled();
@@ -90,6 +91,23 @@ describe('VoiceSetupPanel', () => {
         screen.pressByTestId('voice-setup.step.microphone.openSettings');
         expect(handlers.onOpenSystemSettings).toHaveBeenCalledTimes(1);
         expect(handlers.onAllowMicrophone).not.toHaveBeenCalled();
+    });
+
+    it('marks a site-blocked microphone as needing you and checks again through the permission request', async () => {
+        // A browser has no system settings to open: the producer passes no settings action.
+        const handlers = { ...actions(), onOpenSystemSettings: null };
+        screen = await renderScreen(
+            <VoiceSetupPanel testID="setup" model={model({ done: [true, true, false, false], microphone: 'denied' })} actions={handlers} />,
+        );
+
+        // The blocked step is drawn in the rail's attention mood (lab TS: warning tone), not a neutral numeral.
+        const rail = screen.find((node) => Array.isArray(node.props?.steps) && typeof node.props?.renderStateGlyph === 'function');
+        expect(rail.props.steps.find((step: { key: string }) => step.key === 'microphone')?.state).toBe('waiting');
+        const text = screen.getTextContent();
+        expect(text).toContain(t('voiceMoments.setupMicrophoneDeniedDetailSite'));
+        expect(text).not.toContain(t('voiceMoments.setupMicrophoneDeniedDetail'));
+        screen.pressByTestId('voice-setup.step.microphone.checkAgain');
+        expect(handlers.onAllowMicrophone).toHaveBeenCalledTimes(1);
     });
 
     it('says a missing microphone plainly and checks again on press, instead of an Allow that does nothing', async () => {
@@ -108,14 +126,34 @@ describe('VoiceSetupPanel', () => {
     it('sends a service that is not ready to its recovery and only then offers Try', async () => {
         const handlers = actions();
         screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, false, true, false] })} actions={handlers} />);
-        expect(screen.findByTestId('voice-setup.step.first_turn.try')).toBeNull();
+        expect(screen.findByTestId('voice-setup.step.first_turn.phrase')).toBeNull();
         screen.pressByTestId('voice-setup.step.readiness.recover');
         expect(handlers.onRecover).toHaveBeenCalledTimes(1);
         await screen.unmount();
 
         screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, true, false] })} actions={handlers} />);
-        screen.pressByTestId('voice-setup.step.first_turn.try');
+        // The phrase card is the action: one press target, no second "Try it" beside the step's title.
+        screen.pressByTestId('voice-setup.step.first_turn.phrase');
         expect(handlers.onTry).toHaveBeenCalledTimes(1);
+    });
+
+    it('names where the speech models live once the service is ready on a machine', async () => {
+        const facts = { ...model({ done: [true, true, false, false] }), speechModelsMachine: 'devbox' };
+        screen = await renderScreen(<VoiceSetupPanel testID="setup" model={facts} actions={actions()} />);
+
+        expect(screen.getTextContent()).toContain(t('voiceMoments.setupReadinessDoneOnMachine', { machine: 'devbox' }));
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupReadinessDone'));
+    });
+
+    it('can be left at every step with Not now, and the ready state closes through Done instead', async () => {
+        const handlers = actions();
+        screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [false, false, false, false] })} actions={handlers} />);
+        screen.pressByTestId('setup.notNow');
+        expect(handlers.onClose).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, true, true] })} actions={handlers} />);
+        expect(screen.findByTestId('setup.notNow')).toBeNull();
     });
 
     it('ends on the ready state, whose Done is the only way forward', async () => {
@@ -123,9 +161,58 @@ describe('VoiceSetupPanel', () => {
         screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, true, true] })} actions={handlers} />);
 
         expect(screen.findByTestId('setup.steps')).toBeNull();
-        // One message per state: the title already says Voice is ready, so the planet carries no caption.
-        expect(screen.findByTestId('setup.caption')).toBeNull();
         screen.pressByTestId('setup.done');
         expect(handlers.onDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers the phrase to say before Try, with nothing lit until it is really heard', async () => {
+        screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, true, false] })} actions={actions()} />);
+
+        expect(screen.findByTestId('voice-setup.step.first_turn.phrase')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('voiceMoments.setupTryPhrase'));
+        expect(screen.findByTestId('voice-setup.step.first_turn.phrase.heard')).toBeNull();
+    });
+
+    it('stays on the Try step while the call runs, says the call is already the conversation, and is ready only once it ends', async () => {
+        const handlers = actions();
+        // The first reply completes setup while the call is still live (lab T1): no "Voice is ready" over a live call.
+        const live = { ...model({ done: [true, true, true, true] }), tryLive: true };
+        screen = await renderScreen(
+            <VoiceSetupPanel testID="setup" model={live} actions={handlers} renderTry={<Text>live try</Text>} />,
+        );
+        expect(screen.getTextContent()).toContain('live try');
+        expect(screen.getTextContent()).toContain(t('voiceMoments.setupTryTitle'));
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupDoneTitle'));
+        // Once talking, "Nothing is sent until you speak" is no longer true.
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupFooterNote'));
+        expect(screen.getTextContent()).toContain(t('voiceMoments.setupInCallNote'));
+        expect(screen.findByTestId('setup.notNow')).toBeNull();
+        screen.pressByTestId('setup.done');
+        expect(handlers.onDone).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        // Before the first reply, Done only closes the card: the call goes on in the conversation.
+        const talking = { ...model({ done: [true, true, true, false] }), tryLive: true };
+        screen = await renderScreen(
+            <VoiceSetupPanel testID="setup" model={talking} actions={handlers} renderTry={<Text>live try</Text>} />,
+        );
+        expect(screen.getTextContent()).toContain('live try');
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupFooterNote'));
+        screen.pressByTestId('setup.done');
+        expect(handlers.onClose).toHaveBeenCalledTimes(1);
+        expect(handlers.onDone).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        screen = await renderScreen(
+            <VoiceSetupPanel testID="setup" model={model({ done: [true, true, true, true] })} actions={handlers} renderTry={<Text>live try</Text>} />,
+        );
+        expect(screen.getTextContent()).toContain(t('voiceMoments.setupDoneTitle'));
+        expect(screen.getTextContent()).not.toContain('live try');
+    });
+
+    it('says how to start once: the ready description, not a repeated Tap chip', async () => {
+        screen = await renderScreen(<VoiceSetupPanel testID="setup" model={model({ done: [true, true, true, true] })} actions={actions()} />);
+        expect(screen.getTextContent()).toContain(t('voiceMoments.setupDoneBody'));
+        expect(screen.getTextContent()).not.toContain(t('voiceMoments.setupGestureStartEnd'));
     });
 });

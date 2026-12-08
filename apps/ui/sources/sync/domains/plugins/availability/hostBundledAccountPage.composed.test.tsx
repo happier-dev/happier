@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import * as canonicalDigest from '@happier-dev/protocol/crypto/canonicalDigest';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
-import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { createPluginAccountAvailabilityReaderStore } from './reader';
@@ -13,9 +16,18 @@ import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProvid
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const packaged = vi.hoisted(() => ({
+    declarationRead: null as Promise<void> | null,
+    declarationLoads: [] as string[],
+    accountExecutableBytes: null as Promise<void> | null,
+    accountExecutableReads: 0,
     bytes: new TextEncoder().encode(`
 const React = require("react");
 const { defineUiSurface, usePluginHostApi, useSurfaceContext, TargetedSurface } = require("@happier-dev/plugin-ui");
@@ -52,8 +64,31 @@ function AccountPage() {
 }
 module.exports.renderSurface = defineUiSurface(function() {
     const context = useSurfaceContext();
+    if (context.target?.kind === "deploymentEnvironment") return React.createElement(EnvironmentPage, { target: context.target });
     return React.createElement(context.mount && context.mount.kind === "embedded" ? AccountDetail : AccountPage);
 });
+function EnvironmentPage({ target }) {
+    const host = usePluginHostApi();
+    const { useLivePluginResource } = require("@happier-dev/plugin-ui");
+    const reference = { hostRead: "deployments.environments.list", input: {
+        serverId: target.serverId, projectSourceId: target.projectSourceId, environmentIds: [target.environmentId]
+    } };
+    const { resource } = useLivePluginResource(reference);
+    const [result, setResult] = React.useState(null);
+    return React.createElement("Text", { testID: "test-deployment-plugin-page" },
+        JSON.stringify(target),
+        React.createElement("Text", { testID: "test-deployment-resource-state" }, resource.subscription),
+        React.createElement("Text", { testID: "test-deployment-plugin-action", onPress: async () => {
+            try {
+                const action = await host.executeAction("read", {});
+                const response = await host.readResource(reference);
+                const data = JSON.parse(new TextDecoder().decode(response.bytes));
+                setResult({ action, environmentIds: data.items.map(item => item.environment.id) });
+            }
+            catch (error) { setResult({ code: error.code }); }
+        } }, "Read"),
+        result && React.createElement("Text", { testID: "test-deployment-plugin-result" }, JSON.stringify(result)));
+}
 function AccountDetail() {
     const hostApi = usePluginHostApi();
     const [result, setResult] = React.useState(null);
@@ -78,7 +113,7 @@ function AccountDetail() {
 }
 module.exports.activate = function(api) { api.actions.register("read", async (_input, context) => ({
     surface: context.surface, caller: context.caller ? context.caller.kind : null
-})); api.actions.register("nested", async (_input, context) => {
+}), { observeRead(_input, invalidate) { invalidate(); return { dispose() {} }; } }); api.actions.register("nested", async (_input, context) => {
     try { return await context.services.actions.execute({ pluginId: "acme.provider-source", localId: "list" }, {}); }
     catch (error) { return { code: error.code }; }
 }); api.actions.register("nested-local", async (_input, context) => {
@@ -108,8 +143,8 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     } });
     const authored = definePlugin({ id: 'happier.fixture', version: '1.0.0', displayName: 'Fixture',
         contributionPoints: { sources: sourceProtocol.point() },
-        actions: { read: { title: 'Read Account', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
-            execution: { target: 'account', account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
+        actions: { read: { title: 'Read Account', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', readOnly: true,
+            execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             nested: { title: 'Read source', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
                 execution: { target: 'account', account: { artifactId: 'account-actions', exportName: 'activate' } }, run: async () => null },
             'nested-local': { title: 'Read local source', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
@@ -123,8 +158,12 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
             wait: { title: 'Local wait', scopes: ['global'], surfaces: ['plugin'], placementBindings: [], dangerLevel: 'safe',
                 execution: { target: 'daemon' }, run: async () => null } },
         ui: { renderers: [{ id: 'account', kind: 'reactNative', artifact: 'account', requiredHostMethods: ['readStoredImage', 'executeAction'] },
-            { id: 'account-detail', kind: 'reactNative', artifact: 'account', requiredHostMethods: ['executeAction'] }],
-            views: [{ id: 'account-page', container: 'appPage', target: { kind: 'app' }, renderer: 'account', title: 'Account page' }] },
+            { id: 'account-detail', kind: 'reactNative', artifact: 'account', requiredHostMethods: ['executeAction'] },
+            { id: 'environment', kind: 'reactNative', artifact: 'account', requiredHostMethods: ['executeAction', 'readResource', 'watchResource'] }],
+            views: [
+                { id: 'account-page', container: 'appPage', target: { kind: 'app' }, renderer: 'account', title: 'Account page' },
+                { id: 'environment-page', container: 'appPage', target: { kind: 'deploymentEnvironment' }, renderer: 'environment', title: 'Environment details' },
+            ] },
         contributesTo: { 'happier.fixture': { sources: { personal: sourceProtocol.contribute({
             operations: {},
             surfaces: { detail: { renderer: 'account-detail' } },
@@ -149,12 +188,23 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         declaredExecution: { daemonActions: true, contributionPoints: true } };
     const pointlessManifest = PluginPortableReleaseManifestV1Schema.parse({ ...manifest, id: 'happier.pointless-fixture',
         contributes: { ...manifest.contributes, pluginContributionPoints: [], targetedPluginContributions: [],
-            ui: { ...manifest.contributes.ui, views: [{ id: 'machine-page', container: 'rightSidebarTab',
-                target: { kind: 'app' }, renderer: 'account', title: 'Current Machine page' }] } } });
+            ui: { ...manifest.contributes.ui, renderers: [...manifest.contributes.ui.renderers,
+                { id: 'home-glance', kind: 'declarative', root: { kind: 'text', text: 'Home status' } }],
+                views: [{ id: 'machine-page', container: 'rightSidebarTab',
+                    target: { kind: 'app' }, renderer: 'account', title: 'Current Machine page' },
+                { id: 'home-glance', container: 'widget', target: { kind: 'app' }, renderer: 'home-glance',
+                    sizeDeclaration: { sizes: ['small'], defaultSize: 'small' }, title: 'Home status' }] } } });
     const pointlessDeclaration = { ...uiDeclaration, pluginId: pointlessManifest.id, normalizedManifest: pointlessManifest,
         entriesById: projectPluginPortableUiDeclarationsV1(pointlessManifest, [artifactGraph, accountGraph]),
         declaredExecution: { daemonActions: true, contributionPoints: false } };
-    return { BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [uiDeclaration, pointlessDeclaration],
+    return { BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [uiDeclaration, pointlessDeclaration].map(declaration => ({
+        ...declaration, normalizedManifest: undefined, presentationManifest: declaration.normalizedManifest,
+        loadDeclaration: async () => {
+            packaged.declarationLoads.push(declaration.pluginId);
+            await packaged.declarationRead;
+            return declaration;
+        },
+    })),
         BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [artifactGraph, accountGraph].map((graph, index) => ({
         pluginId: manifest.id, releaseVersion: manifest.version, artifactId: graph.artifactId, tier: graph.tier,
         digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: index + 1 }],
@@ -163,16 +213,26 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: index + 1 }],
     }))), BUNDLED_PLUGIN_BRAND_MARKS: [] };
 });
-vi.mock('expo-asset', () => ({ Asset: { fromModule: () => ({
-    localUri: 'file:///test-app/entry.cjs.bundle', downloadAsync: async () => undefined,
+vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: number) => ({
+    localUri: `file:///test-app/${asset}/entry.cjs.bundle`, downloadAsync: async () => undefined,
 }) } }));
 vi.mock('expo-file-system', () => ({ File: class {
+    constructor(private readonly uri: string) {}
     exists = true;
-    bytes = async () => packaged.bytes;
+    bytes = async () => {
+        if (this.uri === 'file:///test-app/2/entry.cjs.bundle') {
+            packaged.accountExecutableReads++;
+            await packaged.accountExecutableBytes;
+        }
+        return packaged.bytes;
+    };
 } }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    const artifacts = createPluginArtifactTransferBoundary(input => packaged.machineRpc(input));
     return createServerScopedMachineRpcBoundaryMock(async input => {
+        if (artifacts.handles(input.method)) return artifacts.request(input);
         const result = packaged.machineRpc(input);
         if (result !== undefined) return result;
         throw new Error('No daemon is reachable');
@@ -186,7 +246,8 @@ const { PluginSurfaceHost, PluginSurfacePlacementHost } = await import('@/compon
 const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
 const { PluginAppPageScreen } = await import('@/components/appShell/plugins/PluginAppPageScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('./projection');
+const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection, failPluginAccountAvailabilityProjection,
+    readPluginAccountAvailability } = await import('./projection');
 const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS, BUNDLED_PLUGIN_UI_APP_DECLARATIONS } = await import('./generatedBundledPluginUiArtifacts');
 const { PluginMachineMaterializationV1Schema } = await import('@happier-dev/protocol/plugins/availability');
 const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
@@ -204,7 +265,402 @@ const enabledPluginFeatures = createRootLayoutFeaturesResponse({ features: { plu
     enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } },
 } } });
 
+beforeAll(async () => {
+    // Each bundle's Metro requires share the real, platform-adapted Vitest modules.
+    const require = createRequire(import.meta.url);
+    const ui = await loadVitestModuleForNodeRequire(pathToFileURL(require.resolve('@happier-dev/plugin-ui')),
+        () => import('@happier-dev/plugin-ui'));
+    try {
+        const hostApi = await loadVitestModuleForNodeRequire(pathToFileURL(require.resolve('@happier-dev/plugin-ui/hostApi')),
+            () => import('@happier-dev/plugin-ui/hostApi'));
+        return () => { hostApi.dispose(); ui.dispose(); };
+    } catch (error) {
+        ui.dispose();
+        throw error;
+    }
+});
+
+async function serveInstalledEnvironmentPlugin(pluginId: string, serverId: string, machineId: string) {
+    const { manifest: deployManifest } = await import('@happier-dev/plugins-deploy-vercel/manifest');
+    const { PluginProjectionV2Schema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema } =
+        await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } =
+        await import('@happier-dev/protocol/plugins/ui');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const installId = 'environment-plugin-install';
+    const sourceCustody = { kind: 'development' as const, registeredRootId: 'environment-plugin-source' };
+    const origin = { serverIdentityId: serverId, sourceRef: { machineId, pluginId, sourceCustody } };
+    const bundle = new TextEncoder().encode(new TextDecoder().decode(packaged.bytes)
+        .replace('test-deployment-plugin-page', 'installed-deployment-plugin-page'));
+    const relativePath = 'react-native/deploy-details/entry.cjs.bundle';
+    const graph = PluginUiArtifactsManifestEntryV2Schema.parse({
+        artifactId: 'deploy-details', tier: 'reactNative', entry: relativePath,
+        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes: bundle }]),
+        files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bundle), byteSize: bundle.byteLength }],
+        builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0',
+    });
+    // Keep the deploy-target role schemas from the public authoring manifest. Supply the installed
+    // author's own package identity, view and renderer instead of constructing a host placement.
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({ ...deployManifest, id: pluginId,
+        contributes: { ...deployManifest.contributes, ui: {
+            views: [{ id: 'environment-page', title: 'Installed deployment details', container: 'appPage',
+                target: { kind: 'deploymentEnvironment' }, renderer: 'deploy-details-native' }],
+            renderers: [{ id: 'deploy-details-native', kind: 'reactNative', artifact: 'deploy-details',
+                requiredHostMethods: ['readResource', 'watchResource'] }],
+        } },
+    });
+    const declaredUiEntries = projectPluginPortableUiDeclarationsV1(manifest, [graph]);
+    const materialization = PluginMachineMaterializationV1Schema.parse({
+        pluginId, version: manifest.version, machineId, serverIdentityId: serverId, materializationId: installId,
+        sourceClass: 'localPath', portableRelease: false, enabled: true, trustState: 'trusted', observedAt: 1,
+        uiArtifacts: [], declaredManifest: manifest, declaredUiEntries,
+    });
+    const wire = PluginProjectionV2Schema.parse({
+        v: 2, generation: 1,
+        installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Installed deployment fixture',
+            version: manifest.version, enabled: true, source: { kind: 'localPath', locator: sourceCustody.registeredRootId },
+            occurrenceId: installId, executionOrigin: origin, sourceCustody, declaresContributionPoints: false } },
+        familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(
+            Object.entries(declaredUiEntries).map(([id, entry]) => [id, {
+                ...entry, occurrenceId: installId, executionOrigin: origin,
+                ...(entry.contributionKind === 'reactNativeBundle' ? { artifactSelectionOwner: 'daemonProjection' } : {}),
+            }]),
+        ) } },
+    });
+    const withdrawn = PluginProjectionV2Schema.parse({ v: 2, generation: 2, familiesById: {} });
+    let installed = true;
+    packaged.machineRpc.mockImplementation(request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: installed ? wire : withdrawn };
+        }
+        if (request.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
+            const query = DaemonPluginUiArtifactBytesReadRequestSchema.parse(request.payload);
+            expect(query).toMatchObject({ machineId, cacheIdentity: { artifactDigest: graph.digest } });
+            return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
+                ok: true, artifactFamily: 'reactNative', cacheIdentity: { artifactDigest: graph.digest },
+                artifact: { artifactKind: 'reactNativeBundle', digest: graph.digest, format: 'plainJs', byteSize: bundle.byteLength },
+                files: graph.files.map(file => ({ ...file, bytesBase64: encodeBase64(bundle) })),
+            });
+        }
+    });
+    return { materialization, withdraw: () => { installed = false; } };
+}
+
+// Read the cold declaration before the mounted Environment fixtures warm the bundled declaration cache.
+it('presents a retryable declaration read failure on a cold Account route and admits the declaration on Retry', async () => {
+    const read = createDeferred<void>();
+    packaged.declarationRead = read.promise;
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    const scope = storage.getState().profileScope!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider>
+        <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
+    </AppShellPluginUiProjectionProvider></AppPaneProvider>);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(
+            'plugin-surface-unavailable-diagnostic-plugin_ui_declaration_pending',
+        )).toBeTruthy());
+        await act(async () => read.reject(Object.assign(new Error('Bundle fetch unavailable'), { code: 'ERR_NETWORK' })));
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-plugin_ui_artifact_invalid')).toBeNull();
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-artifact_source_unavailable')).toBeTruthy();
+        });
+        packaged.declarationRead = null;
+        await act(async () => { screen.pressByTestId('plugin-surface-unavailable-action'); });
+        const reader = readPluginAccountAvailability(scope);
+        await waitForHomeGovernance(() => {
+            expect(reader.readCurrentAccountExecution('happier.fixture')).toMatchObject({ kind: 'available' });
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-artifact_source_unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-plugin_ui_declaration_pending')).toBeNull();
+        });
+    } finally {
+        read.resolve(undefined);
+        await screen.unmount();
+    }
+});
+
+it('does not fetch an execution declaration for a Home glance or a hidden Account surface', async () => {
+    const pluginId = 'happier.pointless-fixture';
+    const read = createDeferred<void>();
+    packaged.declarationLoads.length = 0;
+    packaged.declarationRead = read.promise;
+    const requests: (readonly string[] | undefined)[] = [];
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page',
+        httpAnswers: {
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
+                select: input => {
+                    const body = PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(input);
+                    requests.push(body.pluginIds);
+                    return { body: { availabilityCursor: 1, snapshots: [], releases: [], inventoryComplete: true } };
+                },
+            },
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`]: {
+                body: { availabilityCursor: 1, pluginIds: [], intentReads: [{ pluginId, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+                    release: null, packageAssets: [], uiArtifacts: [],
+                } }], failedPluginIds: [], nextCursor: null },
+            },
+        },
+    });
+    const scope = storage.getState().profileScope!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(item => item.pluginId === pluginId)!;
+    const machineProjection = normalizePluginInstalledUiDeclarations(declaration.entriesById);
+    const glance = machineProjection.surfacePlacementsById[`surfacePlacement:${pluginId}:home-glance`]!;
+    const reader = readPluginAccountAvailability(scope);
+    expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({
+        kind: 'unavailable', code: 'plugin_ui_declaration_pending',
+    });
+    const accountProjection = reader.readAccountUiProjection()!;
+    const accountPlacement = accountProjection.surfacePlacementsById[`surfacePlacement:${pluginId}:machine-page`]!;
+    let presentAccountSurface!: () => void;
+    function Home() {
+        const [presented, setPresented] = React.useState(false);
+        presentAccountSurface = () => setPresented(true);
+        return <>
+            <PluginSurfacePlacementHost placement={glance} pluginUiProjection={machineProjection}
+                inlineMount={{ role: 'widget', presentation: 'content' }}
+                machineId={null} serverId={scope.serverId} platform="web" />
+            <PluginSurfaceFocusEligibilityProvider active={presented}>
+                <PluginSurfacePlacementHost placement={accountPlacement} pluginUiProjection={accountProjection}
+                    machineId={null} serverId={scope.serverId} platform="web" />
+            </PluginSurfaceFocusEligibilityProvider>
+        </>;
+    }
+    const screen = await renderWithAppProviders(<AppPaneProvider><Home /></AppPaneProvider>);
+    try {
+        await flushHookEffects();
+        expect(packaged.declarationLoads).toEqual([]);
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('Home status');
+        await waitForHomeGovernance(() => expect(requests).toEqual([[pluginId]]));
+        await act(async () => { presentAccountSurface(); });
+        await waitForHomeGovernance(() => expect(packaged.declarationLoads).toEqual([pluginId]));
+        await act(async () => { read.resolve(undefined); });
+        await waitForHomeGovernance(() => expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({ kind: 'available' }));
+        expect(packaged.declarationLoads).toEqual([pluginId]);
+        expect(requests).toEqual([[pluginId]]);
+    } finally {
+        packaged.declarationRead = null;
+        read.resolve(undefined);
+        await screen.unmount();
+    }
+});
+
+it.each(['platform', 'machine-context', 'machine'] as const)('mounts an admitted %s Environment page and retires demand on close or withdrawal', async placement => {
+    const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } =
+        await import('@happier-dev/deployment-protocol/v1');
+    const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
+    const { DeploymentEnvironmentDetail } = await import('@/components/projects/deployments/DeploymentEnvironmentDetail');
+    const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+    const pluginId = placement === 'machine' ? 'acme.machine-deploy' : 'happier.deploy.vercel';
+    const machineId = 'target-machine';
+    const serverId = 'srv_bundled_account_page';
+    const features = (nativeRendererEnabled: boolean) => createRootLayoutFeaturesResponse({ features: {
+        plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true },
+            reactNativeBundles: { enabled: nativeRendererEnabled } } },
+        machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+    } });
+    await account.restore({ machines: placement === 'platform' ? [] : [
+        createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }),
+    ], features: features(true), serverIdentityId: serverId });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the fixture Account to own this read');
+    const scope = lifetime.scope;
+    const installed = placement === 'machine' ? await serveInstalledEnvironmentPlugin(pluginId, serverId, machineId) : null;
+    const disabledIntent = (availabilityCursor: number) => ({ pluginId: 'happier.fixture',
+        response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor,
+            hostingCapability: { enabled: false }, intent: { pluginId: 'happier.fixture', desiredVersion: null,
+                enabled: false, offlineUiHosting: 'enabled', writableCollections: [], revision: 'environment-uninstalled' },
+            release: null, uiArtifacts: [], packageAssets: [] }) });
+    const publishAvailability = (availabilityCursor: number, active: boolean) => {
+        const materializations = installed && active ? [installed.materialization] : [];
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor,
+            intentReads: installed || !active ? [disabledIntent(availabilityCursor)] : [], materializations,
+            snapshots: installed ? [{ serverIdentityId: serverId, machineId, materializations }] : [],
+        } });
+    };
+    publishAvailability(1, true);
+    // The page's own plugin deploys this Environment: an Environment page belongs only where its plugin is linked.
+    const runtime = createDeploymentTargetLinkHeaderV1({
+        source: { kind: 'plugin', contribution: { pluginId: installed ? pluginId : 'happier.fixture', localId: 'runtime' } },
+        targetKind: 'vercel',
+        machines: [], members: [], state: 'configured', activeDeploymentId: undefined,
+        ...(placement !== 'platform' ? { machineId, installationId: 'target-installation' } : {}),
+    });
+    const detail = createDeploymentEnvironmentDetailV1({
+        environment: createDeploymentEnvironmentHeaderV1({ id: runtime.environmentId, serverId: scope.serverId, runtimeTargetLinkId: runtime.id }),
+        targetLinks: [],
+    });
+    const { id, projectSourceId, controllerMachineId, contentArtifactId } = detail.environment;
+    const artifacts = await captureLazyActionAccountContext(scope.serverId);
+    try {
+        await artifacts.createArtifactDocument({
+            artifactId: contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+            body: JSON.stringify(detail.content),
+        });
+        await artifacts.createArtifactDocument({
+            artifactId: runtime.contentArtifactId,
+            header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Configured Vercel target' },
+            body: '{}',
+        });
+    } finally { artifacts.dispose(); }
+    let admit = true;
+    account.home.answer(scope.serverId, `GET /v1/deployments/environments/${id}`, { select: () => ({ body: admit
+        ? { ok: true, environment: detail.environment, targetLinks: [runtime] }
+        : { ok: false, error: 'deployment_access_denied' } }) });
+    // A Machine or Compose Environment no plugin deploys: no plugin's Environment page (R20-D7).
+    account.home.answer(scope.serverId, 'GET /v1/deployments/environments/unlinked', {
+        body: { ok: true, environment: { ...detail.environment, id: 'unlinked', runtimeTargetLinkId: undefined }, targetLinks: [] },
+    });
+    account.home.answer(scope.serverId, 'GET /v1/deployments/environments/foreign', {
+        body: { ok: true, environment: detail.environment, targetLinks: [] },
+    });
+    for (const [environmentId, addressMismatch] of [
+        ['foreign-source', { projectSourceId: 'other-source' }],
+        ['foreign-home', { serverId: 'other-home' }],
+    ] as const) {
+        account.home.answer(scope.serverId, `GET /v1/deployments/environments/${environmentId}`, {
+            body: { ok: true, environment: { ...detail.environment, id: environmentId, ...addressMismatch }, targetLinks: [] },
+        });
+    }
+    account.home.answer(scope.serverId, 'GET /v1/deployments/environments', {
+        select: (_input, request) => {
+            const selected = new URL(request.url).searchParams.getAll('environmentIds').includes(id);
+            return { body: { ok: true, nextCursor: null, items: selected ? [detail.environment] : [],
+                runtimeTargetLinks: selected ? [runtime] : [] } };
+        },
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { ...scope, projectSourceId },
+        transport: createDeploymentReadTransport(lifetime) });
+    const navigation = { push: vi.fn<(href: import('expo-router').Href) => void>(), replace: () => {}, back: () => {} };
+    const pathname = `/deployments/${projectSourceId}`;
+    const render = (environmentId: string, visible = true, pageParams: Record<string, string> = {}) => <AppPaneProvider><AppShellPluginUiProjectionProvider><AccountNoticeInvestigationBoundary>
+        <DestinationInstanceContext.Provider value={{ tabId: 'environment', pathname, focused: visible, visible,
+            isFocused: () => visible, navigation, ref: { kind: 'route',
+                params: { ...pageParams, projectSourceId, serverId: scope.serverId, deploymentEnvironment: environmentId } } }}>
+            <DeploymentEnvironmentDetail controller={controller} environmentId={environmentId}
+                demand={{ mounted: true, visible, focused: visible }} accountId={scope.accountId}
+                serverId={scope.serverId} phone={false} deploy={null} review={{ pendingId: null, open() {}, request() {} }}
+                lifetime={lifetime} onOpenReceipt={() => {}} />
+        </DestinationInstanceContext.Provider>
+    </AccountNoticeInvestigationBoundary></AppShellPluginUiProjectionProvider></AppPaneProvider>;
+    const screen = await renderScreen(render(id));
+    const pageTestId = installed ? 'installed-deployment-plugin-page' : 'test-deployment-plugin-page';
+    const pagePluginId = installed ? pluginId : 'happier.fixture';
+    try {
+        const target = { kind: 'deploymentEnvironment', serverId: scope.serverId, projectSourceId, environmentId: id, controllerMachineId,
+            ...(placement !== 'platform' ? { machineId: runtime.machineId } : {}) };
+        await waitForHomeGovernance(() => {
+            const failures = screen.findAll(node => typeof node.props.diagnosticCode === 'string')
+                .map(node => node.props.diagnosticCode);
+            const methods = packaged.machineRpc.mock.calls.map(([request]) => request.method);
+            expect(screen.findByTestId(pageTestId), JSON.stringify({ failures, methods, text: screen.getTextContent() })).toBeTruthy();
+        });
+        expect(screen.getTextContent()).toContain(JSON.stringify(target));
+        if (!installed) {
+            await screen.pressByTestIdAsync('test-deployment-plugin-action');
+            await waitForHomeGovernance(() => expect(JSON.parse(screen.findByTestId('test-deployment-plugin-result')!.props.children))
+                .toEqual({ action: { surface: 'ui', caller: 'plugin' }, environmentIds: [id] }));
+        }
+        const expandButton = `environment-plugin-page-expand:plugin:${pagePluginId}:environment-page`;
+        await screen.pressByTestIdAsync(expandButton);
+        const expanded = new URL(String(navigation.push.mock.calls[0]?.[0]), 'https://app.example.test');
+        expect(expanded.pathname).toBe(pathname);
+        expect(Object.fromEntries(expanded.searchParams)).toMatchObject({ serverId: scope.serverId, deploymentEnvironment: id,
+            deploymentPlugin: pagePluginId, deploymentPluginPage: 'environment-page' });
+        await screen.update(render(id, true, Object.fromEntries(expanded.searchParams)));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify(target)));
+        expect(screen.findByTestId(expandButton)).toBeNull();
+        const countResourceReads = () => account.home.requests.filter(request =>
+            request.path.startsWith('/v1/deployments/environments?') && new URLSearchParams(request.path.split('?')[1]).has('environmentIds')).length;
+        await screen.update(render(id));
+        expect(screen.findByTestId(expandButton)).toBeTruthy();
+        await screen.update(render(id, true, Object.fromEntries(expanded.searchParams)));
+        const mountedRead = async () => {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('test-deployment-resource-state')?.props.children).toBe('live'));
+            const store = screen.tree.root.findByType(PluginReactNativeSurface).props.privateHostBindings?.resourceStore;
+            if (!store) throw new Error('Expected the mounted Environment Resource store');
+            const entry = store.getEntry({ hostRead: 'deployments.environments.list', input: {
+                serverId: scope.serverId, projectSourceId, environmentIds: [id],
+            } });
+            expect(entry.getSnapshot().subscription).toBe('live');
+            return entry;
+        };
+        const expandedRead = await mountedRead();
+        const invalidate = () => act(async () => { publishHomeAccountChange(scope.serverId); });
+        const beforeWake = countResourceReads();
+        await invalidate();
+        await waitForHomeGovernance(() => expect(countResourceReads()).toBeGreaterThan(beforeWake));
+        await screen.update(render(id, false));
+        expect(screen.findByTestId(pageTestId)).toBeNull();
+        expect(['ended', 'unsupported']).toContain(expandedRead.getSnapshot().subscription);
+        const assertIdle = async () => {
+            const before = countResourceReads();
+            await invalidate();
+            await flushHookEffects();
+            expect(countResourceReads()).toBe(before);
+        };
+        await assertIdle();
+        await screen.update(render('unlinked'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.header')).toBeTruthy());
+        await flushHookEffects();
+        expect(screen.findByTestId(pageTestId)).toBeNull();
+        expect(screen.findByTestId(expandButton)).toBeNull();
+        for (const refused of ['foreign', 'foreign-source', 'foreign-home']) {
+            await screen.update(render(refused, true, Object.fromEntries(expanded.searchParams)));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.state')).toBeTruthy());
+            expect(screen.findByTestId(pageTestId)).toBeNull();
+            await assertIdle();
+        }
+        await screen.update(render(id));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(pageTestId)).toBeTruthy());
+        await act(async () => account.publishFeatures(serverId, features(false)));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(pageTestId)).toBeNull());
+        await assertIdle();
+        await act(async () => account.publishFeatures(serverId, features(true)));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(pageTestId)).toBeTruthy());
+        admit = false;
+        await act(async () => controller.invalidate({ environmentId: id, projectSourceId }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.state')).toBeTruthy());
+        expect(screen.findByTestId(pageTestId)).toBeNull();
+        admit = true;
+        await act(async () => controller.invalidate({ environmentId: id, projectSourceId }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(pageTestId)).toBeTruthy());
+        const withdrawnRead = await mountedRead();
+        await act(async () => {
+            if (installed) {
+                installed.withdraw();
+                publishMachineContributionRegistryProjectionInvalidation({ serverId: scope.serverId, machineId }, 'authority');
+            }
+            publishAvailability(2, false);
+        });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(pageTestId)).toBeNull());
+        expect(['ended', 'unsupported']).toContain(withdrawnRead.getSnapshot().subscription);
+        await assertIdle();
+    } finally {
+        await screen.unmount();
+        controller.retire();
+    }
+});
+
 afterEach(async () => {
+    packaged.declarationRead = null;
+    packaged.accountExecutableBytes = null;
+    packaged.accountExecutableReads = 0;
     packaged.machineRpc.mockReset();
     clearPluginAccountAvailabilityProjection();
     await account.reset();
@@ -305,7 +761,7 @@ it('reuses bundled digests through current mounted admission while checking ever
     const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
     const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
     const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
-    const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution('happier.fixture');
+    const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution('happier.fixture');
     if (selected.kind !== 'available') throw new Error('Expected bundled Account admission');
     const digests = vi.spyOn(crypto, 'computeCanonicalDomainSeparatedHexDigest');
     const selections = vi.spyOn(owner, 'resolvePluginAccountExecutionSelectionV1');
@@ -388,7 +844,7 @@ it('reuses prepared Account target semantics across unchanged mounted contributi
     const { readPluginAccountAvailability, retirePluginAccountAvailabilityProjection } = await import('./projection');
     const { readMountedAccountTargetedContributions } = await import('@/components/plugins/surfaces/mountedAccountTargetedContributions');
     const availability = readPluginAccountAvailability(lifetime.scope);
-    const selected = availability.readCurrentAccountExecution('happier.fixture');
+    const selected = await availability.ensureCurrentAccountExecution('happier.fixture');
     if (selected.kind !== 'available') throw new Error('Expected current Account target');
     const read = () => readMountedAccountTargetedContributions({ pluginId: 'happier.fixture',
         origin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
@@ -400,6 +856,51 @@ it('reuses prepared Account target semantics across unchanged mounted contributi
     expect(schemaParses).not.toHaveBeenCalled();
     retirePluginAccountAvailabilityProjection(['happier.fixture']);
     await expect(read()).rejects.toMatchObject({ code: 'plugin_action_generation_retired' });
+});
+
+it('keeps its bundled self-detail through late development target-custody publication', async () => {
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_self_detail_custody' });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const { readPluginAccountAvailability } = await import('./projection');
+    const { readMountedAccountTargetedContributions } = await import('@/components/plugins/surfaces/mountedAccountTargetedContributions');
+    const { prepareTargetedSurfaceMounts } = await import('@/components/plugins/surfaces/mountedTargetedContributions');
+    const { readTargetedPluginSurfaceReactMountRequest } = await import('@/components/plugins/surfaces/TargetedPluginSurfaceHost');
+    const { DaemonPluginTargetedSourceDeclarationV1Schema, DaemonPluginUiTargetedContributionsReadRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { RPC_METHODS} = await import('@happier-dev/protocol/rpc/methods');
+    const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution('happier.fixture');
+    if (selected.kind !== 'available' || selected.sourceCustody.kind !== 'bundled_first_party') throw new Error('Expected bundled Account source');
+    const machineCustody = { kind: 'development' as const, registeredRootId: 'external-development-root' };
+    const declaration = DaemonPluginTargetedSourceDeclarationV1Schema.parse({
+        occurrenceId: 'machine-target-current', sourceCustody: machineCustody,
+        manifest: { id: selected.manifest.id, contributes: { actions: selected.manifest.contributes.actions,
+            pluginContributionPoints: selected.manifest.contributes.pluginContributionPoints,
+            targetedPluginContributions: selected.manifest.contributes.targetedPluginContributions,
+            ui: { renderers: selected.manifest.contributes.ui.renderers } } },
+    });
+    packaged.machineRpc.mockImplementation(request => {
+        if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) throw new Error('Unexpected Machine RPC');
+        const query = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.payload);
+        if (query.readMode !== 'sourceDeclarations') throw new Error('An Account child must not borrow a Machine mount');
+        return { status: 'sourceDeclarations', pluginId: selected.manifest.id, sourceDeclarations: [declaration] };
+    });
+    const read = (withMachine: boolean) => readMountedAccountTargetedContributions({
+        pluginId: selected.manifest.id, origin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+        accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: lifetime.isCurrent,
+        ...(withMachine ? { machine: { machineId: 'selected-machine', serverId: lifetime.scope.serverId } } : {}),
+    });
+    for (const withMachine of [false, true]) {
+        const published = await read(withMachine);
+        expect(published.targetedContributions.target.sourceCustody).toEqual(withMachine ? machineCustody : selected.sourceCustody);
+        const surface = published.targetedContributions.points[0]!.protocols[0]!.contributions[0]!.surfaces[0]!;
+        expect(surface.contributor.sourceCustody).toEqual(selected.sourceCustody);
+        const request = readTargetedPluginSurfaceReactMountRequest({ presentation: { surface, input: { id: 'personal' } },
+            target: published.targetedContributions.target, mounts: prepareTargetedSurfaceMounts(published.targetedSurfaceMounts) });
+        expect(request, 'the exact rematch must retain the Account child after Machine custody arrives').not.toBeNull();
+        expect(request?.mount.mount.accountExecutionOrigin?.sourceCustody).toEqual(selected.sourceCustody);
+    }
 });
 
 it.each([
@@ -421,9 +922,9 @@ it.each([
     const { readMountedAccountTargetedContributions } = await import('@/components/plugins/surfaces/mountedAccountTargetedContributions');
     const { prepareTargetedSurfaceMounts } = await import('@/components/plugins/surfaces/mountedTargetedContributions');
     const { readTargetedPluginSurfaceReactMountRequest } = await import('@/components/plugins/surfaces/TargetedPluginSurfaceHost');
-    const { PluginProjectedActionV2Schema, RPC_METHODS } = await import('@happier-dev/protocol');
+    const [{ PluginProjectedActionV2Schema}, { RPC_METHODS}] = await Promise.all([import('@happier-dev/protocol/daemon/contributionRegistryProjection'), import('@happier-dev/protocol/rpc/methods')]);
     const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
-    const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution('happier.fixture');
+    const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution('happier.fixture');
     if (selected.kind !== 'available' || selected.sourceCustody.kind !== 'bundled_first_party') throw new Error('Expected admitted Account bundle');
     const origin = { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody };
     const projected = await readMountedAccountTargetedContributions({ pluginId: 'happier.fixture', origin,
@@ -439,7 +940,7 @@ it.each([
         authorization: { generation: { targetGeneration: 'provider-current', desiredGeneration: 'provider-current', appliedGeneration: 'provider-current' },
             resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } });
     const pluginProjectionV2 = { v: 2 as const, generation: 1, installedPackagesById: {}, agentsById: {},
-        actionsById: { 'acme.provider-source/list': provider }, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {} };
+        actionsById: { 'acme.provider-source/list': provider }, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {} };
     const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
     const { createInstalledPluginUiProjectionPublication } = await import('@/sync/domains/plugins/ui/projectionUnion');
     const { createPluginActionInputSelectionFactsPublication } = await import('@/components/plugins/surfaces/pluginActionInputSelectionFacts');
@@ -467,7 +968,7 @@ it.each([
         <PluginSurfaceHost targetedMount={{ request, physicalTarget: { kind: 'app' }, parentLifetime: lifetime,
             pluginProjectionV2, pluginProjectionById: inputs.pluginProjectionById, pluginUiProjection, actionInputSelectionFactsKey,
             runtimeComposerAttachmentsById: inputs.pluginUiProjection.composerAttachmentsById,
-            daemonProjectionReady: withMachine, isExecutionOriginCurrent: () => transportCurrent }}
+            isExecutionOriginCurrent: () => transportCurrent }}
             machineId={withMachine ? machineId : null} serverId={lifetime.scope.serverId} platform="web" projectionInteractionEnabled />
     </AppShellPluginUiProjectionProvider>);
     try {
@@ -529,17 +1030,127 @@ it.each([false, true])('invokes an Account Action from the real mounted Account 
     } finally { await screen.unmount(); }
 });
 
+it('waits for lazy Account registration from a physical page with its own routed credential lifetime', async () => {
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_lazy_account_page' });
+    let releaseBytes!: () => void;
+    packaged.accountExecutableBytes = new Promise<void>(resolve => { releaseBytes = resolve; });
+    const scope = storage.getState().profileScope!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const screen = await renderWithAppProviders(<AppPaneProvider><AppShellPluginUiProjectionProvider>
+        <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
+    </AppShellPluginUiProjectionProvider></AppPaneProvider>);
+    try {
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.tree.root.findAllByProps({ testID: 'account-page-invoke' })).toHaveLength(1);
+        });
+        const action = readCurrentAppShellPluginUiProjection()!.actionsById['happier.fixture/read']!;
+        expect(resolvePluginUiClientActionRegistration({ action, platform: 'web' })).not.toBeNull();
+        expect(packaged.accountExecutableReads).toBe(0);
+        let read!: Promise<void>;
+        await act(async () => {
+            read = screen.tree.root.findByProps({ testID: 'account-page-invoke' }).props.onPress();
+        });
+        expect(screen.tree.root.findAllByProps({ testID: 'account-page-result' }),
+            'a mounted read must remain pending until its exact registration commits').toHaveLength(0);
+        await act(async () => { releaseBytes(); await read; });
+        expect(screen.tree.root.findByProps({ testID: 'account-page-result' }).props.children)
+            .toBe(JSON.stringify({ surface: 'ui', caller: 'plugin' }));
+        expect(packaged.accountExecutableReads).toBe(1);
+        expect(packaged.machineRpc).not.toHaveBeenCalled();
+    } finally { releaseBytes(); await screen.unmount(); }
+});
+
+it.each(['admitted', 'cancelled', 'refused', 'retired'] as const)('settles one cold Session observer from real lazy Account registration (%s)', async settlement => {
+    const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { CurrentUiContextActionHost } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+    const { observeCurrentUiContextContributedAction } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_cold_session_observer' });
+    const credentials = await TokenStorage.getCredentials();
+    let releaseBytes!: () => void;
+    let refuseBytes!: (error: Error) => void;
+    packaged.accountExecutableBytes = new Promise<void>((resolve, reject) => { releaseBytes = resolve; refuseBytes = reject; });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const screen = await renderWithAppProviders(<InjectedAuthProvider credentials={credentials}><MainAppTabStateProvider><AppPaneProvider><AppShellPluginUiProjectionProvider>
+        <CurrentUiContextProvider><CurrentUiContextActionHost />
+            <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
+        </CurrentUiContextProvider>
+    </AppShellPluginUiProjectionProvider></AppPaneProvider></MainAppTabStateProvider></InjectedAuthProvider>);
+    const controller = new AbortController();
+    const invalidations = vi.fn();
+    let attachment: Awaited<ReturnType<typeof observeCurrentUiContextContributedAction>> | undefined;
+    try {
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.tree.root.findAllByProps({ testID: 'account-page-invoke' })).toHaveLength(1);
+        });
+        const action = readCurrentAppShellPluginUiProjection()!.actionsById['happier.fixture/read']!;
+        expect(action).toBeDefined();
+        expect(readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true })?.actionsById['happier.fixture/read']).toBe(action);
+        expect(resolvePluginUiClientActionRegistration({ action, platform: 'web' })).not.toBeNull();
+        expect(packaged.accountExecutableReads).toBe(0);
+        const results: unknown[] = [];
+        const request = {
+            action: { pluginId: 'happier.fixture', localId: 'read' }, input: {}, defaultSessionId: 'cold-session',
+            signal: controller.signal, isCurrent: lifetime.isCurrent, invalidate: invalidations,
+        };
+        const hostAction = { execute: createFrontDoorActionExecute(), context: {
+            surface: 'ui' as const, ...lifetime.scope, expectedAccountId: lifetime.scope.accountId, defaultSessionId: 'cold-session',
+        } };
+        await expect(observeCurrentUiContextContributedAction({ ...request,
+            action: { pluginId: 'happier.fixture', localId: 'absent' } }, hostAction))
+            .rejects.toMatchObject({ code: 'contributed_action_unavailable', retryable: false });
+        const observing = observeCurrentUiContextContributedAction(request, hostAction);
+        void observing.then(value => { attachment = value; results.push('attached'); }, error => { results.push(error); });
+        await flushHookEffects();
+        expect(results, 'declared Account Action with pending executable bytes must not be terminal absence').toEqual([]);
+        if (settlement === 'admitted') {
+            await act(async () => { releaseBytes(); await observing; });
+            expect(results).toEqual(['attached']);
+            expect(invalidations).toHaveBeenCalledTimes(1);
+        } else {
+            await act(async () => {
+                if (settlement === 'cancelled') controller.abort();
+                else if (settlement === 'retired') retireActiveServerAccountScopeLifetime();
+                else refuseBytes(new Error('Account artifact boundary refused'));
+                await expect(observing).rejects.toMatchObject({ code: settlement === 'refused'
+                    ? 'artifact_source_unavailable' : 'plugin_action_generation_retired', retryable: false });
+            });
+            expect(attachment).toBeUndefined();
+            expect(invalidations).not.toHaveBeenCalled();
+            await act(async () => { releaseBytes(); });
+            expect(invalidations).not.toHaveBeenCalled();
+        }
+        expect(packaged.machineRpc).not.toHaveBeenCalled();
+        await attachment?.dispose();
+    } finally { controller.abort(); releaseBytes(); await attachment?.dispose(); await screen.unmount(); }
+});
+
 it('uses the current Machine action map on a pointless physical surface while retaining Account callees', async () => {
     const pluginId = 'happier.pointless-fixture';
     const machineId = 'current-pointless-machine';
-    await account.restore({ machines: [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })],
-        features: enabledPluginFeatures, serverIdentityId: 'srv_pointless_machine' });
+    await account.restore({ machines: [createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState })],
+        features: createRootLayoutFeaturesResponse({ features: {
+            plugins: enabledPluginFeatures.features.plugins,
+            machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+        } }),
+        serverIdentityId: 'srv_pointless_machine' });
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
         availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
     } });
     const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === pluginId)!;
-    const { PluginProjectionV2Schema, RPC_METHODS } = await import('@happier-dev/protocol');
+    const [{ PluginProjectionV2Schema}, { RPC_METHODS}] = await Promise.all([import('@happier-dev/protocol/daemon/contributionRegistryProjection'), import('@happier-dev/protocol/rpc/methods')]);
     const { DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema,
         DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema,
     } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
@@ -578,7 +1189,7 @@ it('uses the current Machine action map on a pointless physical surface while re
     const invocations: ReturnType<typeof DaemonPluginStructuredMessageActionExecuteRequestSchema.parse>[] = [];
     packaged.machineRpc.mockImplementation(request => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection: wire };
-        if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_ARTIFACT_BYTES_READ) {
+        if (request.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
             const query = DaemonPluginUiArtifactBytesReadRequestSchema.parse(request.payload);
             expect(query.machineId).toBe(machineId);
             const graph = BUNDLED_PLUGIN_UI_APP_ARTIFACTS.find(row => row.pluginId === pluginId
@@ -655,6 +1266,45 @@ it('mounts the admitted Account source detail from the real Account page without
     } finally { await screen.unmount(); }
 });
 
+it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_response'] as const)(
+'retries failed Account availability from an open page through the shared unavailable action (%s)', async (code) => {
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    clearPluginAccountAvailabilityProjection();
+    failPluginAccountAvailabilityProjection({ scope: storage.getState().profileScope!, code });
+    const screen = await renderWithAppProviders(<AppPaneProvider><AppShellPluginUiProjectionProvider>
+        <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
+    </AppShellPluginUiProjectionProvider></AppPaneProvider>);
+    try {
+        const action = screen.tree.root.findAllByProps({ testID: 'plugin-app-page-unavailable-action' })
+            .find(node => typeof node.props.onPress === 'function');
+        expect(action).toBeDefined();
+        await act(async () => { action!.props.onPress(); });
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.tree.root.findAllByProps({ testID: 'host-bundled-account-page' }), JSON.stringify(screen.tree.toJSON())).toHaveLength(1);
+        });
+    } finally { await screen.unmount(); }
+});
+
+it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_response'] as const)(
+'preserves the acquisition refusal for a retained Machine page instead of reporting missing host methods (%s)', async (code) => {
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    const projection = normalizePluginInstalledUiDeclarations(BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!.entriesById);
+    const placement = projection.surfacePlacementsById['surfacePlacement:happier.fixture:account-page']!;
+    clearPluginAccountAvailabilityProjection();
+    failPluginAccountAvailabilityProjection({ scope: storage.getState().profileScope!, code });
+    const screen = await renderWithAppProviders(<PluginSurfacePlacementHost placement={{ ...placement,
+        hostSupplies: [], renderer: { ...placement.renderer, requiredHostMethods: ['executeAction', 'publishCurrentUiContext'] },
+    }} pluginUiProjection={projection} machineId={null} serverId={null} platform="web" projectionInteractionEnabled={false} />);
+    try {
+        await flushHookEffects();
+        expect(screen.tree.root.findAllByProps({ reasonCode: code }).length, JSON.stringify(screen.tree.toJSON())).toBeGreaterThan(0);
+        expect(screen.tree.root.findAllByProps({ reasonCode: 'required_host_methods_unavailable' })).toHaveLength(0);
+        expect(screen.tree.root.findAllByProps({ testID: 'plugin-surface-unavailable-action' })
+            .some(node => typeof node.props.onPress === 'function')).toBe(true);
+    } finally { await screen.unmount(); }
+});
+
 it('recovers an already-open page as Account binding and Availability hydrate without remounting the route', async () => {
     clearPluginAccountAvailabilityProjection();
     const screen = await renderWithAppProviders(<AppPaneProvider><AppShellPluginUiProjectionProvider>
@@ -697,7 +1347,7 @@ it('opens a private plugin Inbox notice through the existing admitted plugin pag
     const notice = createAccountNoticeArtifactFixture({ ownerAccountId: scope.accountId,
         header: { source: { kind: 'plugin', pluginId: 'happier.fixture', itemId: 'review' }, page: { pageId: 'account-page' } },
     });
-    storage.setState({ artifacts: { [notice.id]: notice }, isDataReady: true });
+    account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture(notice, scope.accountId));
     const { InboxModelProvider } = await import('@/hooks/inbox/useInboxModel');
     const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
     const screen = await renderWithAppProviders(<AppPaneProvider><AppShellPluginUiProjectionProvider>
@@ -752,21 +1402,82 @@ it('admits a direct RN surface from its target Home while the active Account Hom
     } finally { await screen.unmount(); source.dispose(); }
 });
 
+it.each(['bundledSource', 'materialization', 'retainedMetadata', 'automaticDevelopment'] as const)('mounts current app bytes from a retained bundled Machine renderer graph (%s)', async (shape) => {
+    const machineId = 'bundled-renderer-machine';
+    await account.restore({ machines: [createMachineFixture({ id: machineId })], features: enabledPluginFeatures,
+        serverIdentityId: 'srv_bundled_renderer' });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const origin = PluginMachineExecutionOriginV1Schema.parse(shape === 'materialization'
+        ? { serverIdentityId: 'srv_bundled_renderer', materializationRef: {
+            machineId, pluginId: 'happier.pointless-fixture', materializationId: 'retained-install' } }
+        : { serverIdentityId: 'srv_bundled_renderer', sourceRef: {
+        machineId, pluginId: 'happier.pointless-fixture', sourceCustody: shape === 'automaticDevelopment'
+            ? { kind: 'development', registeredRootId: 'retained-source-root' }
+            : { kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'retained-daemon-build' } },
+    } });
+    const current = normalizePluginInstalledUiDeclarations(BUNDLED_PLUGIN_UI_APP_DECLARATIONS[1]!.entriesById);
+    const retainedDigest = `sha256:${'f'.repeat(64)}`;
+    const projection = { ...current, generation: 2, installedPackagesById: {
+        'happier.pointless-fixture': { id: 'happier.pointless-fixture', displayName: 'Fixture', version: '1.0.0', enabled: true,
+            source: { kind: 'bundled' as const }, declaresContributionPoints: false,
+            sourceCustody: 'sourceRef' in origin ? origin.sourceRef.sourceCustody
+                : { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'retained-daemon-build' } },
+            occurrenceId: 'retained-machine-occurrence', executionOrigin: origin },
+    }, reactNativeBundlesById: Object.fromEntries(
+        Object.entries(current.reactNativeBundlesById).map(([id, entry]) => [id, { ...entry,
+            artifactSelectionOwner: shape === 'retainedMetadata' ? undefined : 'daemonProjection',
+            generatedOwnerKind: shape === 'retainedMetadata' ? undefined : entry.generatedOwnerKind,
+            occurrenceId: 'retained-machine-occurrence', executionOrigin: origin,
+            artifactGraph: { ...PluginUiArtifactsManifestEntryV2Schema.parse(entry.artifactGraph), digest: retainedDigest },
+            runtime: { state: 'loadable', decision: { state: 'load', reason: 'compatible', diagnostics: [] },
+                loadPolicy: { source: 'installedArtifact' }, cacheKey: retainedDigest, cacheIdentity: { artifactDigest: retainedDigest } },
+        }])) };
+    const placement = { ...current.surfacePlacementsById['surfacePlacement:happier.pointless-fixture:machine-page']!,
+        occurrenceId: 'retained-machine-occurrence', executionOrigin: origin };
+    const source = createInstalledPluginUiReactNativeRuntimeProjectionSource();
+    source.update({ projection, accountLifetime: lifetime, isCurrent: lifetime.isCurrent });
+    const screen = await renderWithAppProviders(<PluginSurfacePlacementHost placement={placement}
+        pluginUiProjection={projection} machineId={machineId} serverId={lifetime.scope.serverId} platform="web"
+        projectionInteractionEnabled />);
+    try {
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.tree.root.findAllByProps({ testID: 'host-bundled-account-page' }), JSON.stringify(screen.tree.toJSON())).toHaveLength(1);
+        });
+    } finally { await screen.unmount(); source.dispose(); }
+});
+
 it('renders a cold bundled Account page with shared state across navigation chrome changes and no daemon calls', async () => {
+    const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { resolvePluginPageLaunchAuthorities } = await import('@/components/plugins/pages/pluginPageNavigation');
+    const { resolvePluginPages } = await import('@/components/plugins/pages/pluginPages');
     await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    const credentials = await TokenStorage.getCredentials();
     packaged.machineRpc.mockClear();
     const scope = storage.getState().profileScope!;
     replacePluginAccountAvailabilityProjection({ scope, snapshot: {
         availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
     } });
     function Page() {
-        const shell = useAppShellPluginUiProjection();
+        const shell = useAppShellPluginUiProjection(value => value);
         const placement = shell.pluginUiProjection?.surfacePlacementsById['surfacePlacement:happier.fixture:account-page'];
-        return placement ? <PluginSurfacePlacementHost placement={placement} pluginUiProjection={shell.pluginUiProjection}
+        return placement ? <PluginSurfacePlacementHost placement={{ ...placement,
+            renderer: { ...placement.renderer, requiredHostMethods: ['executeAction', 'publishCurrentUiContext'] },
+        }} pluginUiProjection={shell.pluginUiProjection}
             machineId={null} serverId={null} platform="web" projectionInteractionEnabled={shell.interactionEnabled} /> : null;
     }
     const renderPage = (showsBack: boolean) => <NavigationTitleChromeProvider showsTitle={showsBack} showsBack={showsBack}>
-        <AppShellPluginUiProjectionProvider><Page /></AppShellPluginUiProjectionProvider>
+        <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><AppShellPluginUiProjectionProvider>
+                <CurrentUiContextProvider><Page /></CurrentUiContextProvider>
+            </AppShellPluginUiProjectionProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>
     </NavigationTitleChromeProvider>;
     const reactErrors = vi.spyOn(console, 'error');
     const screen = await renderWithAppProviders(renderPage(false));
@@ -780,6 +1491,21 @@ it('renders a cold bundled Account page with shared state across navigation chro
         expect(admission.kind).toBe('available');
         expect(screen.tree.root.findByType(PluginSurfacePlacementHost).props.placement.occurrenceId)
             .toBe(admission.kind === 'available' ? admission.custodyId : undefined);
+        // Producer -> consumer contract: the real bundled Account projection
+        // that this physical renderer admitted must also admit page ingress.
+        // A Machine supply is not the Account renderer's launch identity.
+        const projection = readCurrentAppShellPluginUiProjection();
+        const placement = projection?.surfacePlacementsById['surfacePlacement:happier.fixture:account-page'];
+        if (!placement) throw new Error('Expected published bundled Account page');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const launchAuthorities = resolvePluginPageLaunchAuthorities({
+            pages: resolvePluginPages({ target: { kind: 'app' }, placements: [placement] }), accountLifetime,
+        });
+        expect(launchAuthorities.get('plugin:happier.fixture:account-page')).toMatchObject({
+            serverId: scope.serverId, machineId: null, accountLifetime,
+            occurrenceId: admission.kind === 'available' ? admission.custodyId : undefined,
+            executionOrigin: null,
+        });
         const mountedContent = screen.tree.root.findByProps({ testID: 'host-bundled-shared-scope-ready' });
         for (const showsBack of [true, false]) {
             await expect(screen.update(renderPage(showsBack))).resolves.toBeUndefined();
@@ -847,7 +1573,7 @@ it('keeps the Account page usable when its optional contribution points belong t
     const executionOrigin = { serverIdentityId: 'srv_bundled_account_page',
         sourceRef: { machineId, pluginId: 'happier.fixture', sourceCustody } };
     const runtime = normalizePluginUiProjection({ v: 2, generation: 1, agentsById: {}, actionsById: {},
-        toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+        resourcesById: {}, settingsById: {}, diagnostics: [],
         installedPackagesById: { 'happier.fixture': { id: 'happier.fixture', displayName: 'Fixture', version: '1.0.0',
             enabled: true, source: { kind: 'localPath', locator: 'fixture-source' }, occurrenceId: 'fixture-occurrence',
             sourceCustody, executionOrigin,
@@ -859,7 +1585,7 @@ it('keeps the Account page usable when its optional contribution points belong t
     const offline = unionPluginUiProjections([{ machineId, serverId: account.serverId,
         serverIdentityId: 'srv_bundled_account_page', projection: runtime, phase: 'retainedOffline', interactionEnabled: false }]);
     function Page() {
-        const shell = useAppShellPluginUiProjection();
+        const shell = useAppShellPluginUiProjection(value => value);
         const projection = mergeInstalledPluginUiProjections(shell.pluginUiProjection ? [shell.pluginUiProjection] : [], offline.pluginUiProjection);
         const placement = projection?.surfacePlacementsById['surfacePlacement:happier.fixture:account-page'];
         if (placement) expect(projection?.installedPackagesById['happier.fixture']?.declaresContributionPoints).toBe(true);

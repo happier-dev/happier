@@ -25,6 +25,7 @@ export function createAuthoringMemoryCipher(options: Readonly<{
         seal: (key, value) => options.mode === 'plain'
             ? { t: 'plain', v: assertAuthoringMemoryValueForKeyV1(key, value) }
             : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1,
                 material: material(),
                 payload: AuthoringMemoryPrivatePayloadV1Schema.parse({ key, value }),

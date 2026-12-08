@@ -146,7 +146,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
         : null;
     const review = operation.snapshot.setupReview ?? null;
     // Setup runs on the actual target the operation was admitted to.
-    const { machineName, sharedRunAs } = useProjectSetupMachine(
+    const { machineName, sharedRunAs, sharedTrustDetail } = useProjectSetupMachine(
       attachment?.serverId ?? null,
       attachment?.machineId ?? null,
     );
@@ -159,7 +159,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
     const lifetime = React.useMemo(() => new AbortController(), [scope.serverId, scope.accountId]);
     React.useEffect(() => () => lifetime.abort(), [lifetime]);
     const approval = useActionApprovalContinuation({ scopeKey: JSON.stringify([scope, testID]),
-      serverId: scope.serverId, onExecuted: () => {}, openOnRequest: true });
+      serverId: scope.serverId, onExecuted: () => {} });
 
     const allow = React.useCallback(async () => {
       const workspace = attachment?.sourceWorkspace;
@@ -268,6 +268,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
           reviewedEffect={review.reviewedEffect}
           machineName={machineName}
           sharedRunAs={sharedRunAs}
+          sharedTrustDetail={sharedTrustDetail}
         />
         <ProjectSetupScopeChoice testID={testID} scope={decision} onChange={setDecision} />
       </ApprovalPromptChrome>

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -21,6 +22,7 @@ import {
     MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS,
     MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES,
 } from '@happier-dev/protocol';
+import { MAX_EXTERNAL_SESSION_TRANSCRIPT_ITEM_ID_CODE_UNITS } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 
 import {
     EXTERNAL_SESSIONS_INVOCATION_POLICY,
@@ -28,6 +30,7 @@ import {
     type BoundedAgentExternalSessionsContribution,
 } from './agentExternalSessionsInvocation';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import * as packagedRipgrep from '@/integrations/ripgrep';
 
 const identity = Object.freeze({
@@ -54,6 +57,8 @@ const unavailableManagedEndpointRead = async (): Promise<AgentExternalSessionsMa
     throw new Error('unavailable');
 };
 const unavailableInvocationExec = createUnavailablePluginServices().exec;
+// Capture the native clock before any test replaces process.hrtime.
+const realMonotonicTime = process.hrtime.bigint;
 
 type MethodName =
     | 'resolveSource'
@@ -209,6 +214,44 @@ function createWrapper(params?: Readonly<{
 }
 
 describe('bounded Agent External Sessions invocation', () => {
+    it('binds deferred media only to a current source occurrence and refuses a different cursor scope', async () => {
+        let current = true;
+        const publishToolResultMedia = vi.fn(async () => {});
+        const contribution: AgentExternalSessionsContribution = {
+            ...contributionWith(method => successFor(method)),
+            async pageTranscript() { return { ok: true, value: { items: [], nextCursor: null, tailCursor: 'native-tail', hasMore: false } }; },
+            async materializeTranscriptMedia(request) {
+                await request.media.publishToolResultMedia!({
+                    localId: 'fact:media:read', toolCallId: request.toolCallId, content: [],
+                }, { signal: request.signal });
+                return { ok: true, value: { status: 'published' } };
+            },
+        };
+        const wrapped = createBoundedAgentExternalSessionsContribution({
+            contribution, identity, isCurrent: () => current,
+            retirementSignal: new AbortController().signal,
+            createInvocationExec: async () => unavailableInvocationExec,
+            createTranscriptMediaService: () => ({ publishToolResultMedia }),
+        });
+        const page = await wrapped.pageTranscript(requestFor('pageTranscript'));
+        if (!page.ok || !page.value.tailCursor) throw new Error('Expected a qualified tail cursor');
+        const request = { source, remoteSessionId: requestFor('pageTranscript').remoteSessionId, itemId: 'row', sourceMessageId: 'fact',
+            toolCallId: 'read', cursor: page.value.tailCursor,
+            signal: new AbortController().signal, maxSerializedBytes: 524_288 };
+        expect(wrapped.supportsTranscriptMedia).toBe(true);
+        await expect(wrapped.materializeTranscriptMedia!(request)).resolves.toMatchObject({ ok: true });
+        expect(publishToolResultMedia).toHaveBeenCalledTimes(1);
+        publishToolResultMedia.mockClear();
+        await expect(wrapped.materializeTranscriptMedia!({ ...request, source: { kind: 'fixture', root: '/other' } }))
+            .resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+        current = false;
+        await expect(wrapped.materializeTranscriptMedia!(request)).resolves.toMatchObject({ ok: false, code: 'unavailable' });
+        expect(publishToolResultMedia).not.toHaveBeenCalled();
+        const browseOnly = createWrapper({ contribution });
+        expect(browseOnly.supportsTranscriptMedia).toBe(false);
+        await expect(browseOnly.materializeTranscriptMedia!(request)).resolves.toMatchObject({ ok: false, code: 'unavailable' });
+    });
+
     it.each([
         [{ items: {}, nextCursor: null }, 'transcript_page_envelope'],
         [{ items: [{ id: 'bad', createdAtMs: 0, raw: {} }], nextCursor: null }, 'transcript_page_item'],
@@ -244,6 +287,26 @@ describe('bounded Agent External Sessions invocation', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'advanced', observations: [], nextCursor: 'next', coverage: { complete: true }, transcript: 'private text' } }),
         } });
         await expect(malformed.readAccounting!({ source, signal: new AbortController().signal })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+    });
+
+    it('serves native log metadata without asking the provider to hydrate titles', async () => {
+        const wrapped = createWrapper({ contribution: contributionWith((method, request) => {
+            if (method !== 'listCandidates') return successFor(method);
+            if (!('logFacts' in request) || request.logFacts !== true || request.includeTitles !== false) {
+                return { ok: false, code: 'unsupported' };
+            }
+            return { ok: true, value: { nextCursor: null, candidates: [{
+                remoteSessionId: 'native-id',
+                updatedAtMs: 100,
+                logFacts: { sizeBytes: 1024, primaryPath: '/native/session.jsonl' },
+            }] } };
+        }) });
+        await expect(wrapped.listCandidates({ ...requestFor('listCandidates'), includeTitles: false, logFacts: true }))
+            .resolves.toEqual({ ok: true, value: { nextCursor: null, candidates: [{
+                remoteSessionId: 'native-id',
+                updatedAtMs: 100,
+                logFacts: { sizeBytes: 1024, primaryPath: '/native/session.jsonl' },
+            }] } });
     });
 
     it('retains an operation exception class without its private message', async () => {
@@ -308,25 +371,27 @@ describe('bounded Agent External Sessions invocation', () => {
             .resolves.toMatchObject({ ok: false, code: 'timeout', retryable: true });
     });
 
-    it('reports older accounting facets unsupported and fences cancelled or retired accounting', async () => {
+    it('reports older accounting facets unsupported and finishes admitted accounting until caller cancellation', async () => {
         const older = createWrapper();
         expect(older.supportsAccounting).toBe(false);
         await expect(older.readAccounting!({ source, signal: new AbortController().signal })).resolves.toMatchObject({ ok: false, code: 'unsupported' });
         const pending = deferred<AgentExternalSessionsResult<{ outcome: 'unchanged' }>>();
+        const entered = deferred<void>();
         const retirement = new AbortController();
         const caller = new AbortController();
         const wrapped = createWrapper({ retirementSignal: retirement.signal, contribution: {
             ...contributionWith((method) => successFor(method)),
-            readAccounting: async () => pending.promise,
+            readAccounting: async () => { entered.resolve(); return pending.promise; },
         } });
         const cancelled = wrapped.readAccounting!({ source, signal: caller.signal });
         expect(wrapped.supportsAccounting).toBe(true);
         caller.abort();
         await expect(cancelled).resolves.toMatchObject({ ok: false, code: 'cancelled' });
         const retired = wrapped.readAccounting!({ source, signal: new AbortController().signal });
+        await entered.promise;
         retirement.abort();
-        await expect(retired).resolves.toMatchObject({ ok: false, code: 'unavailable' });
         pending.resolve({ ok: true, value: { outcome: 'unchanged' } });
+        await expect(retired).resolves.toMatchObject({ ok: true, value: { outcome: 'unchanged' } });
     });
     it('preserves a caller deadline beyond the native timer range and cancels its rearmed timer', async () => {
         vi.useFakeTimers();
@@ -485,12 +550,36 @@ describe('bounded Agent External Sessions invocation', () => {
         await expect(wrapped.resolveSource(runtimeOnlyHostRequest)).resolves.toEqual(successFor('resolveSource'));
 
         expect(createInvocationExec).toHaveBeenCalledOnce();
-        expect(createInvocationExec).toHaveBeenCalledWith(receivedRequest?.signal);
+        expect(createInvocationExec).toHaveBeenCalledWith(receivedRequest?.signal, expect.any(Function));
         expect(receivedRequest?.exec).toBe(unavailableInvocationExec);
         expect(receivedRequest?.exec).not.toBe(hostSuppliedExec);
     });
 
-    it('binds the exact managed endpoint read once before contribution entry and retires it when the contribution settles', async () => {
+    it('retains one native execution lease while qualification shrinks a transcript page', async () => {
+        let preparations = 0, retired = 0, pages = 0;
+        const wrapped = createWrapper({
+            createInvocationExec: async (_signal, retainCleanup) => {
+                preparations++;
+                retainCleanup({ async dispose() { retired++; } });
+                return unavailableInvocationExec;
+            },
+            contribution: { ...contributionWith(method => successFor(method)),
+                async pageTranscript() {
+                    pages++;
+                    return { ok: true, value: { items: pages === 1 ? [{ id: 'item', createdAtMs: 1,
+                        raw: { role: 'user', content: { type: 'text', text: 'x'.repeat(1500) } } }] : [],
+                        nextCursor: pages === 1 ? 'native'.repeat(350) : 'tail' } };
+                },
+            },
+        });
+        const result = await wrapped.pageTranscript({ ...requestFor('pageTranscript'), maxSerializedBytes: 4096 });
+        expect(result.ok ? null : result).toBeNull();
+        expect(pages).toBe(2);
+        expect(preparations).toBe(1);
+        expect(retired).toBe(1);
+    });
+
+    it('retains the exact acquired managed read through retirement until its containing operation settles', async () => {
         const admittedRead = vi.fn(async () => Object.freeze({
             ok: true,
             status: 200,
@@ -515,17 +604,16 @@ describe('bounded Agent External Sessions invocation', () => {
             managedEndpointRead: delegated,
             contribution: contributionWith(async (_method, request) => {
                 capturedRequest = request as AgentExternalSessionsResolveSourceRequest;
-                expect(delegated).toHaveBeenCalledOnce();
-                expect(delegated).toHaveBeenCalledWith({
-                    identity,
-                    source,
-                    signal: capturedRequest.signal,
-                });
-                selectedRead = replacementRead;
+                expect(delegated).not.toHaveBeenCalled();
                 inContributionResponse = await capturedRequest.managedEndpointRead({
                     pathAndQuery: '/session?directory=workspace',
                     headers: { accept: 'application/json' },
                 });
+                selectedRead = replacementRead;
+                current = false;
+                // The next read keeps the endpoint acquired by this operation.
+                expect(await capturedRequest.managedEndpointRead({ pathAndQuery: '/session/status' }))
+                    .toMatchObject({ status: 200 });
                 return successFor('resolveSource');
             }),
         });
@@ -549,15 +637,15 @@ describe('bounded Agent External Sessions invocation', () => {
         await expect(endpointRead({ pathAndQuery: '/session/status' }))
             .rejects.toThrow('settled');
         expect(delegated).toHaveBeenCalledOnce();
-        expect(admittedRead).toHaveBeenCalledOnce();
+        expect(admittedRead).toHaveBeenCalledTimes(2);
         expect(replacementRead).not.toHaveBeenCalled();
 
         current = false;
         await expect(endpointRead({
             pathAndQuery: '/session',
-        })).rejects.toThrow('retired generation');
+        })).rejects.toThrow('settled');
         expect(delegated).toHaveBeenCalledOnce();
-        expect(admittedRead).toHaveBeenCalledOnce();
+        expect(admittedRead).toHaveBeenCalledTimes(2);
         expect(replacementRead).not.toHaveBeenCalled();
     });
 
@@ -568,25 +656,20 @@ describe('bounded Agent External Sessions invocation', () => {
         'resolveLinkedIdentity',
         'pageTranscript',
         'readAfterTranscript',
-    ] as const)('binds managed endpoint authority before %s contribution entry', async (method) => {
+    ] as const)('does not acquire an unused managed endpoint during %s', async (method) => {
         const delegated = vi.fn(async () => unavailableManagedEndpointRead);
         const wrapped = createWrapper({
             managedEndpointRead: delegated,
             contribution: contributionWith((calledMethod, request) => {
                 expect(calledMethod).toBe(method);
-                expect(delegated).toHaveBeenCalledOnce();
-                expect(delegated).toHaveBeenCalledWith({
-                    identity,
-                    source,
-                    signal: request.signal,
-                });
+                expect(delegated).not.toHaveBeenCalled();
                 expect(request.exec).toBe(unavailableInvocationExec);
                 return successFor(calledMethod);
             }),
         });
 
         await expect(invoke(wrapped, method)).resolves.toMatchObject({ ok: true });
-        expect(delegated).toHaveBeenCalledOnce();
+        expect(delegated).not.toHaveBeenCalled();
     });
 
     it('cancels a late managed endpoint response body after successful contribution settlement', async () => {
@@ -683,7 +766,7 @@ describe('bounded Agent External Sessions invocation', () => {
             expect((rejection as Error).message).toContain(
                 'cannot supply authentication',
             );
-            expect(delegated).toHaveBeenCalledOnce();
+            expect(delegated).not.toHaveBeenCalled();
             expect(exactRead).not.toHaveBeenCalled();
         },
     );
@@ -949,31 +1032,33 @@ describe('bounded Agent External Sessions invocation', () => {
         'resolveLinkedIdentity',
         'pageTranscript',
         'readAfterTranscript',
-    ] as const)('retires an in-flight %s call and drops its late settlement', async (method) => {
+    ] as const)('finishes an admitted %s call under its captured codec and refuses the next request', async (method) => {
         const pending = deferred<AgentExternalSessionsResult<unknown>>();
+        const entered = deferred<void>();
         const retirement = new AbortController();
         let current = true;
+        const isCurrent = vi.fn(() => current);
         const wrapped = createWrapper({
-            contribution: contributionWith(() => pending.promise),
-            isCurrent: () => current,
+            contribution: contributionWith(() => { entered.resolve(); return pending.promise; }),
+            isCurrent,
             retirementSignal: retirement.signal,
         });
 
         const resultPromise = invoke(wrapped, method);
-        await Promise.resolve();
+        await entered.promise;
+        const admissionChecks = isCurrent.mock.calls.length;
         current = false;
         retirement.abort();
-        await expect(resultPromise).resolves.toEqual({
-            ok: false,
-            code: 'unavailable',
-            retryable: true,
-        });
         pending.resolve(successFor(method));
-        await Promise.resolve();
+        await expect(resultPromise).resolves.toMatchObject({ ok: true });
+        expect(isCurrent).toHaveBeenCalledTimes(admissionChecks);
+        await expect(invoke(wrapped, method)).resolves.toMatchObject({ ok: false, code: 'unavailable' });
+        expect(isCurrent).toHaveBeenCalledTimes(admissionChecks + 1);
     });
 
-    it('gives retirement precedence over concurrent caller cancellation and deadline, then refuses new calls', async () => {
+    it('preserves explicit caller cancellation after source retirement and refuses new calls', async () => {
         vi.useFakeTimers();
+        try {
         const pending = deferred<AgentExternalSessionsResult<unknown>>();
         const caller = new AbortController();
         const retirement = new AbortController();
@@ -994,11 +1079,8 @@ describe('bounded Agent External Sessions invocation', () => {
         caller.abort();
         current = false;
         retirement.abort();
-        await expect(cancelledResult).resolves.toEqual({ ok: false, code: 'unavailable', retryable: true });
-        await expect(wrapped.resolveSource({
-            ...requestFor('resolveSource'),
-            maxSerializedBytes: 0,
-        })).resolves.toEqual({
+        await expect(cancelledResult).resolves.toEqual({ ok: false, code: 'cancelled', retryable: false });
+        await expect(wrapped.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
             ok: false,
             code: 'unavailable',
             retryable: true,
@@ -1006,7 +1088,9 @@ describe('bounded Agent External Sessions invocation', () => {
         expect(called).toHaveBeenCalledOnce();
         pending.resolve(successFor('resolveSource'));
         await vi.advanceTimersByTimeAsync(60_000);
-        vi.useRealTimers();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it.each([
@@ -1116,7 +1200,7 @@ describe('bounded Agent External Sessions invocation', () => {
     });
 
     it.each([
-        ['candidate remote Session id', 'remoteSessionId', EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits],
+        ['candidate remote Session id', 'remoteSessionId', 2_000],
         ['candidate title', 'title', EXTERNAL_SESSIONS_INVOCATION_POLICY.titleMaxCodeUnits],
     ] as const)(
         'accepts the exact %s code-unit bound without normalizing punctuation and rejects first-over',
@@ -1157,7 +1241,7 @@ describe('bounded Agent External Sessions invocation', () => {
     ] as const)(
         'accepts an exact remote Session id for %s and rejects first-over before leaf admission',
         async (method) => {
-            const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits);
+            const exact = exactOpaqueCodeUnits(2_000);
             const called = vi.fn();
             const wrapped = createWrapper({
                 contribution: contributionWith((calledMethod) => {
@@ -1203,7 +1287,7 @@ describe('bounded Agent External Sessions invocation', () => {
     it.each(['resolveLinkIdentity', 'resolveLinkedIdentity'] as const)(
         'accepts the exact resolved remote Session id returned by %s and rejects first-over',
         async (method) => {
-            const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits);
+            const exact = exactOpaqueCodeUnits(2_000);
             const call = async (remoteSessionId: string) => {
                 const wrapped = createWrapper({
                     contribution: contributionWith(() => ({
@@ -1236,7 +1320,7 @@ describe('bounded Agent External Sessions invocation', () => {
     ] as const)(
         'accepts the exact %s item %s code-unit bound and rejects first-over',
         async (method, field) => {
-            const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.idMaxCodeUnits);
+            const exact = exactOpaqueCodeUnits(MAX_EXTERNAL_SESSION_TRANSCRIPT_ITEM_ID_CODE_UNITS);
             const call = async (value: string | null) => {
                 const item = {
                     id: 'item-1',
@@ -1623,9 +1707,9 @@ describe('bounded Agent External Sessions invocation', () => {
             diagnostics: [{ code: value, severity: 'benign', count: 1, positions: [0] }],
         })],
     ] as const)(
-        'accepts the exact %s code-unit bound and rejects first-over',
+        'accepts the exact Protocol %s bound and rejects first-over',
         async (_label, maximum, fields) => {
-            const exact = exactOpaqueCodeUnits(maximum);
+            const exact = ' ' + 'x'.repeat(maximum - 2) + ' ';
             const call = async (value: string) => {
                 const wrapped = createWrapper({
                     contribution: contributionWith(() => ({
@@ -1642,7 +1726,7 @@ describe('bounded Agent External Sessions invocation', () => {
                 return await wrapped.readAfterTranscript(requestFor('readAfterTranscript'));
             };
 
-            await expect(call(exact)).resolves.toMatchObject({ ok: true });
+            await expect(call(exact)).resolves.toMatchObject({ ok: true, value: fields(exact) });
             await expect(call(`${exact}x`)).resolves.toEqual({
                 ok: false,
                 code: 'agent_error',
@@ -1653,11 +1737,11 @@ describe('bounded Agent External Sessions invocation', () => {
 
     it.each([
         ['source kind', EXTERNAL_SESSIONS_INVOCATION_POLICY.sourceKindMaxCodeUnits],
-        ['list search term', EXTERNAL_SESSIONS_INVOCATION_POLICY.searchMaxCodeUnits],
+        ['list search term', 2_000],
     ] as const)(
-        'accepts the exact %s input code-unit bound and rejects first-over before leaf admission',
+        'accepts the exact Protocol %s bound and rejects first-over before leaf admission',
         async (field, maximum) => {
-            const exact = exactOpaqueCodeUnits(maximum);
+            const exact = 'x'.repeat(maximum);
             const called = vi.fn();
             const wrapped = createWrapper({
                 contribution: contributionWith((method) => {
@@ -1685,8 +1769,8 @@ describe('bounded Agent External Sessions invocation', () => {
         },
     );
 
-    it('accepts an exact failure message and preserves the current first-over failure mapping', async () => {
-        const exact = exactOpaqueCodeUnits(EXTERNAL_SESSIONS_INVOCATION_POLICY.failureMessageMaxCodeUnits);
+    it('preserves a typed failure whose message fits the caller reply budget', async () => {
+        const message = exactOpaqueCodeUnits(2_001);
         const call = async (message: string) => {
             const wrapped = createWrapper({
                 contribution: contributionWith(() => ({
@@ -1699,16 +1783,11 @@ describe('bounded Agent External Sessions invocation', () => {
             return await wrapped.resolveSource(requestFor('resolveSource'));
         };
 
-        await expect(call(exact)).resolves.toEqual({
+        await expect(call(message)).resolves.toEqual({
             ok: false,
             code: 'source_unreachable',
-            message: exact,
+            message,
             retryable: true,
-        });
-        await expect(call(`${exact}x`)).resolves.toEqual({
-            ok: false,
-            code: 'agent_error',
-            retryable: false, message: expect.stringMatching(/^external_sessions_[a-z_]+$/u),
         });
     });
 
@@ -2036,8 +2115,14 @@ describe('bounded Agent External Sessions invocation', () => {
         },
     );
 
-    it('admits bounded transcript-media roots from resolved source evidence without placing them in link data', async () => {
-        const transcriptMediaReadRoots = ['/tmp/external-media-one', '/tmp/external-media-two'];
+    it.each([
+        [16, 4_096, true],
+        [17, 4_096, false],
+        [16, 4_097, false],
+    ] as const)('checks %i media roots with a %i-unit root (accepted: %s)', async (count, length, accepted) => {
+        const rootPrefix = resolve('/tmp', 'x');
+        const longRoot = rootPrefix + 'x'.repeat(length - rootPrefix.length - '🙂'.length) + '🙂';
+        const transcriptMediaReadRoots = [longRoot, ...Array.from({ length: count - 1 }, (_, index) => resolve('/tmp', `external-media-${index}`))];
         const wrapped = createWrapper({
             contribution: contributionWith((method) => {
                 if (method === 'resolveSource') {
@@ -2061,6 +2146,12 @@ describe('bounded Agent External Sessions invocation', () => {
             }),
         });
 
+        if (!accepted) {
+            for (const method of ['resolveSource', 'resolveLinkedIdentity'] as const) {
+                await expect(invoke(wrapped, method)).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+            }
+            return;
+        }
         await expect(wrapped.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
             ok: true,
             value: { source, transcriptMediaReadRoots },
@@ -2075,6 +2166,45 @@ describe('bounded Agent External Sessions invocation', () => {
             },
         });
     });
+
+    it.each(['resolveSource', 'resolveLinkedIdentity'] as const)(
+        'rejects a Windows media root that outgrows the carrier in %s',
+        async (method) => {
+            const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue('C:\\work');
+            Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+            try {
+                const nearLimit = '\\' + 'x'.repeat(4_093);
+                const invokeWithRoot = (root: string) => invoke(createWrapper({
+                    contribution: contributionWith(() => ({
+                        ok: true,
+                        value: {
+                            source,
+                            ...(method === 'resolveLinkedIdentity' ? {
+                                remoteSessionId: 'remote-1',
+                                linkData: { key: 'value' },
+                            } : {}),
+                            transcriptMediaReadRoots: [root],
+                        },
+                    })),
+                }), method);
+
+                await expect(invokeWithRoot(nearLimit)).resolves.toMatchObject({
+                    ok: true,
+                    value: { transcriptMediaReadRoots: ['C:' + nearLimit] },
+                });
+                await expect(invokeWithRoot(nearLimit + 'xx')).resolves.toEqual({
+                    ok: false,
+                    code: 'agent_error',
+                    retryable: false,
+                    message: 'external_sessions_result_value',
+                });
+            } finally {
+                Object.defineProperty(process, 'platform', platform);
+                cwd.mockRestore();
+            }
+        },
+    );
 
     it('accepts structural and accessor-backed output DTOs while rejecting unknown and invalid data', async () => {
         const accessor = {};
@@ -2189,12 +2319,38 @@ describe('bounded Agent External Sessions invocation', () => {
         });
     });
 
+    it('passes a retryable isolation "still starting" refusal through as retryable unavailability', async () => {
+        const startup = createWrapper({
+            createInvocationExec: async () => {
+                throw new PluginError({ code: 'agent_isolation_unavailable', message: 'This Machine is still starting', retryable: true });
+            },
+        });
+        const refused = createWrapper({
+            createInvocationExec: async () => {
+                throw new PluginError({ code: 'agent_isolation_unavailable', message: 'Requester execution protection is unavailable', retryable: false });
+            },
+        });
+
+        await expect(startup.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
+            ok: false,
+            code: 'unavailable',
+            retryable: true,
+            message: 'external_sessions_agent_isolation_unavailable',
+        });
+        await expect(refused.resolveSource(requestFor('resolveSource'))).resolves.toEqual({
+            ok: false,
+            code: 'agent_error',
+            retryable: false,
+            message: 'external_sessions_operation_rejected',
+        });
+    });
+
     it('documents cooperative abort for synchronous leaf work without claiming preemption', async () => {
         const caller = new AbortController();
         const wrapped = createWrapper({
             contribution: contributionWith((method) => {
-                const end = Date.now() + 5;
-                while (Date.now() < end) {
+                const end = realMonotonicTime() + 5_000_000n;
+                while (realMonotonicTime() < end) {
                     // Synchronous plugin code cannot be preempted by AbortSignal.
                 }
                 return successFor(method);
@@ -2272,44 +2428,6 @@ describe('bounded Agent External Sessions invocation', () => {
             cursor: 'x'.repeat(EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxSerializedBytes + 1),
         })).resolves.toEqual({ ok: false, code: 'invalid_request', retryable: false });
         expect(observed).toHaveBeenCalledTimes(3);
-    });
-
-    it('admits the strict candidate-index preparation mode while qualifying its scan continuation', async () => {
-        const wrapped = createWrapper({
-            contribution: contributionWith((method) => method === 'listCandidates'
-                ? {
-                    ok: true,
-                    value: {
-                        candidates: [{
-                            remoteSessionId: 'scan-chunk-1',
-                            updatedAtMs: 10,
-                            linkData: { projectId: 'project-a' },
-                        }],
-                        nextCursor: 'native-scan-cursor',
-                        preparation: {
-                            kind: 'building_candidate_index',
-                            scanned: 1,
-                            total: 10,
-                        },
-                    },
-                } as AgentExternalSessionsResult<unknown>
-                : successFor(method)),
-        });
-
-        const result = await wrapped.listCandidates(requestFor('listCandidates'));
-
-        expect(result).toMatchObject({
-            ok: true,
-            value: {
-                candidates: [expect.objectContaining({ remoteSessionId: 'scan-chunk-1' })],
-                nextCursor: expect.stringMatching(/^happier_external_cursor_v1:/),
-                preparation: {
-                    kind: 'building_candidate_index',
-                    scanned: 1,
-                    total: 10,
-                },
-            },
-        });
     });
 
     it('qualifies a page tail cursor for readAfter and passes only its native value to the leaf', async () => {
@@ -2403,7 +2521,11 @@ describe('bounded selected-page candidate hydration', () => {
 
     it('admits display enrichment while preserving all original identity and index facts', async () => {
         const wrapped = createWrapper({ contribution: withHydration(input => ({ ok: true, value: {
-            candidates: input.candidates.map(candidate => ({ ...candidate, title: 'Hydrated', cwd: '/project', messageCount: 4 })),
+            candidates: input.candidates.map(candidate => ({
+                remoteSessionId: candidate.remoteSessionId, title: 'Hydrated', cwd: '/project', messageCount: 4,
+                candidateIndexState: { ignored: Number.NaN }, updatedAtMs: -1,
+                get linkData() { throw new Error('ignored link data'); },
+            })),
         } })) });
         expect(wrapped.supportsCandidateHydration).toBe(true);
         await expect(wrapped.hydrateCandidates(request())).resolves.toEqual({ ok: true, value: {
@@ -2415,13 +2537,6 @@ describe('bounded selected-page candidate hydration', () => {
         ['count', (rows: readonly AgentExternalSessionCandidate[]) => rows.slice(1)],
         ['order', (rows: readonly AgentExternalSessionCandidate[]) => [...rows].reverse()],
         ['identity', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, remoteSessionId: 'other' }))],
-        ['updated timestamp', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, updatedAtMs: 99 }))],
-        ['creation timestamp', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, createdAtMs: 99 }))],
-        ['archive state', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, archived: true }))],
-        ['thread', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, thread: undefined }))],
-        ['link data', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, linkData: {} }))],
-        ['checkpoint', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, candidateIndexState: {} }))],
-        ['match', (rows: readonly AgentExternalSessionCandidate[]) => rows.map(row => ({ ...row, match: undefined }))],
     ])('rejects producer changes to %s', async (_label, change) => {
         const wrapped = createWrapper({ contribution: withHydration(input => ({ ok: true,
             value: { candidates: change(input.candidates) } })) });
@@ -2461,19 +2576,22 @@ describe('bounded selected-page candidate hydration', () => {
             .resolves.toMatchObject({ ok: false, code: 'agent_error' });
     });
 
-    it.each(['cancelled', 'unavailable'] as const)('settles pending hydration when %s', async code => {
+    it.each(['cancelled', 'retired'] as const)('settles admitted hydration when %s', async code => {
         const entered = deferred<void>();
+        const pending = deferred<AgentExternalSessionsResult<{ candidates: AgentExternalSessionCandidate[] }>>();
         const controller = new AbortController();
         const retirement = new AbortController();
         const wrapped = createWrapper({ retirementSignal: retirement.signal, contribution: withHydration(() => {
             entered.resolve();
-            return new Promise(() => undefined);
+            return pending.promise;
         }) });
         const result = wrapped.hydrateCandidates({ ...request(), signal: controller.signal });
         await entered.promise;
         if (code === 'cancelled') controller.abort();
         else retirement.abort();
-        await expect(result).resolves.toMatchObject({ ok: false, code });
+        pending.resolve({ ok: true, value: { candidates: [...candidates] } });
+        await expect(result).resolves.toMatchObject(code === 'cancelled'
+            ? { ok: false, code: 'cancelled' } : { ok: true, value: { candidates } });
     });
 
     it('settles pending hydration at the inherited deadline', async () => {

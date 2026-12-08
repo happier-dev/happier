@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { BackendTargetRefV2Schema } from '../backends/targets/backendTargetRefV2.js';
-import { ProviderBoundModelRefSchema } from '../providers/selection/v1.js';
+import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { ScmCommitPlanApplicationSchema } from './diffSummaryCommitPlan.js';
@@ -12,14 +12,16 @@ import {
   ScmDiffSummarySourceSchema,
   ScmReviewExplanationTargetsSchema,
   ScmDiffSummaryOutputLanguageSchema,
+  ScmDiffSummaryModelSelectorSchema,
 } from './diffSummary.js';
 
 export const ScmDiffSummaryGeneratorSelectionSchema = lazyZodSchema(() => z.strictObject({ backendTarget: BackendTargetRefV2Schema,
   investigateSurroundingFiles: z.optional(z.boolean()),
   outputLanguage: z.optional(ScmDiffSummaryOutputLanguageSchema),
   modelId: z.optional(z.string().check(z.minLength(1))), profileId: z.optional(z.string().check(z.minLength(1))),
-  modelSelection: z.optional(ProviderBoundModelRefSchema),
+  modelSelection: z.optional(SessionModelRefSchema),
   connectedServices: z.optional(z.nullable(ConnectedServiceBindingsV2Schema)),
+  sessionConfigOptionOverrides: ScmDiffSummaryModelSelectorSchema.shape.sessionConfigOptionOverrides,
 }));
 export type ScmDiffSummaryGeneratorSelection = z.infer<typeof ScmDiffSummaryGeneratorSelectionSchema>;
 /** Presentation facts stamped by the revisioned result owner, never by the model. */
@@ -58,8 +60,14 @@ export const ScmDiffSummaryResultRevisionHintSchema = lazyZodSchema(() => z.stri
   resultId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative()),
 }));
 export type ScmDiffSummaryResultRevisionHint = z.infer<typeof ScmDiffSummaryResultRevisionHintSchema>;
-export const ScmDiffSummaryMachineResultUpdateSchema = lazyZodSchema(() => z.strictObject({
+/** Private publisher transport; the authorization never enters the reader's ephemeral hint. */
+export const ScmDiffSummaryResultPublisherHintSchema = lazyZodSchema(() => z.strictObject({
   ...ScmDiffSummaryResultRevisionHintSchema.shape,
+  executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
+}));
+export type ScmDiffSummaryResultPublisherHint = z.infer<typeof ScmDiffSummaryResultPublisherHintSchema>;
+export const ScmDiffSummaryMachineResultUpdateSchema = lazyZodSchema(() => z.strictObject({
+  ...ScmDiffSummaryResultPublisherHintSchema.shape,
   machineId: z.string().check(z.minLength(1)), installationId: z.string().check(z.minLength(1)),
 }));
 export const ScmDiffSummaryResultUpdateEphemeralSchema = lazyZodSchema(() => z.strictObject({

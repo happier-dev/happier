@@ -30,6 +30,8 @@ export type ServiceRow = Readonly<{
     scheme: 'http' | 'https' | 'unknown' | null;
     host: string | null; // "localhost" / "127.0.0.1" / null
     workspaceLabel: string | null; // cwd / workspace path
+    /** Shown when the name and command alone cannot identify this row. */
+    distinguishingWorkspaceLabel?: string | null;
     processLabel: string | null; // redacted command preview
     /** Human identity/address facts projected by the inventory or launch target. */
     serviceLabel?: string | null;
@@ -115,26 +117,27 @@ function resolveStatus(target: LocalServiceLaunchTarget, inventoryRow: LocalServ
     }
 }
 
+/** Whether this target's Services row reads Starting (the row's own status decision). */
+export function isLocalServiceStarting(target: LocalServiceLaunchTarget): boolean {
+    return resolveStatus(target, undefined) === 'starting';
+}
+
+/** Whether this target's Services row offers Start (the same decision the row's primary action makes). */
+export function canStartLocalService(target: LocalServiceLaunchTarget): boolean {
+    return resolvePrimaryAction(target)?.kind === 'start';
+}
+
 function resolvePrimaryAction(target: LocalServiceLaunchTarget): ServiceRow['primaryAction'] {
     if (target.state === 'stale') return null;
     if (target.unavailableReason === 'project_service_binding_pending') return null;
     if (target.unavailableReason === 'project_service_binding_unavailable') return null;
     if (hasUncertainLocalServiceNativeCustodyV1(target)) return null;
-    // An unaccepted package is presentation only, not a Session terminal command.
-    if (target.source === 'package_script' && !(target.workspace && target.declaration)) return null;
     // A target with private-preview registration is an Open intent. The shared action
     // owner registers it before admitting the returned browser target and access URL.
     const openTarget = resolveLocalServiceOpenableTarget(target);
     if (openTarget) {
         return { kind: 'open', openTarget };
     }
-    // A qualified declaration offers review, not executable feed authority. The
-    // launcher resolves current accepted facts and policy before admitting Start.
-    const declarationCanBeReviewed = (target.source === 'package_script' || target.source === 'managed_service')
-        && target.workspace && target.declaration
-        && (target.serviceState === undefined || target.serviceState === 'stopped' || target.serviceState === 'failed')
-        && target.state !== 'starting';
-    if (declarationCanBeReviewed) return { kind: 'start', target };
     if (target.actions.includes('start')) {
         return { kind: 'start', target };
     }
@@ -378,7 +381,7 @@ export function buildLocalServiceRows(input: Readonly<{
             portLabel,
             scheme: readScheme(inventoryRow),
             host: readHost(inventoryRow),
-            workspaceLabel: readWorkspaceLabel(inventoryRow) ?? readString(target.cwd),
+            workspaceLabel: readWorkspaceLabel(inventoryRow) ?? readString(target.cwd) ?? target.workspace?.rootPath ?? null,
             processLabel,
             serviceLabel: readString(isRecord(inventoryRow?.presentation) ? inventoryRow.presentation.displayName : null)
                 ?? readString(isRecord(inventoryRow?.classification) ? inventoryRow.classification.displayName : null)
@@ -403,6 +406,12 @@ export function buildLocalServiceRows(input: Readonly<{
         return { row, index, kind: inventoryRow?.address.kind ?? null, port: inventoryRow?.port ?? null, listenerKey };
     });
     const rows = dedupeLocalBindings(mapped);
+    const identityCounts = new Map<string, number>();
+    const identity = (row: ServiceRow) => JSON.stringify([row.title, row.processLabel]);
+    for (const { row } of rows) {
+        const key = identity(row);
+        identityCounts.set(key, (identityCounts.get(key) ?? 0) + 1);
+    }
 
     return rows
         .sort((a, b) => {
@@ -412,7 +421,8 @@ export function buildLocalServiceRows(input: Readonly<{
             if (runDelta !== 0) return runDelta;
             return a.index - b.index;
         })
-        .map((entry) => entry.row);
+        .map(({ row }) => (identityCounts.get(identity(row)) ?? 0) > 1
+            ? { ...row, distinguishingWorkspaceLabel: row.workspaceLabel } : row);
 }
 
 /**
@@ -421,7 +431,7 @@ export function buildLocalServiceRows(input: Readonly<{
  */
 export function selectLocalServiceRowForInventoryEntry(
     rows: readonly ServiceRow[],
-    entry: Readonly<{ inventoryEntryId: string; port: number }>,
+    entry: Readonly<{ inventoryEntryId?: string; port: number }>,
 ): ServiceRow | null {
     return rows.find((row) => inventoryIdFromTarget(row.target) === entry.inventoryEntryId)
         ?? rows.find((row) => row.target.source === 'inventory_entry' && row.portLabel === `:${entry.port}`)
@@ -456,14 +466,14 @@ export function selectRunningOpenTargetOnPort(
 
 /**
  * The pane's sections, by what the user can do with a row (session-tabs lab S): what is running here,
- * what can be started (a launcher target with a start action), what else runs on the machine, and
+ * what failed to start, what can be started (a launcher target with a start action), what else runs on the machine, and
  * Happier's own listeners. A row that is neither running nor startable (a dead system listener, a
  * script the launcher refuses) has nothing to offer and is not shown (`null`). Derived from the ranking
  * band, status and primary action — never a second ranking.
  */
-export type ServiceRowSection = 'running' | 'ready' | 'elsewhere' | 'happier';
+export type ServiceRowSection = 'running' | 'failed' | 'ready' | 'elsewhere' | 'happier';
 
-const SECTION_ORDER: readonly ServiceRowSection[] = ['running', 'ready', 'elsewhere', 'happier'];
+const SECTION_ORDER: readonly ServiceRowSection[] = ['running', 'failed', 'ready', 'elsewhere', 'happier'];
 
 export function resolveServiceRowSection(row: ServiceRow): ServiceRowSection | null {
     // Happier's own listeners are one quiet group, closed by default, and never "running here".
@@ -475,7 +485,9 @@ export function resolveServiceRowSection(row: ServiceRow): ServiceRowSection | n
     }
     // A Project declaration keeps its row even when it cannot start right now: it says why and
     // offers nothing it can't do, instead of disappearing (plan 22 §2).
-    return row.primaryAction?.kind === 'start' || row.target.declaration ? 'ready' : null;
+    if (row.primaryAction?.kind !== 'start' && !row.target.declaration) return null;
+    // A failed start is not "ready to start": it sits by itself, with its output one press away.
+    return row.status === 'failed' ? 'failed' : 'ready';
 }
 
 /** The ranked rows split into non-empty sections, keeping the ranking order inside each. */

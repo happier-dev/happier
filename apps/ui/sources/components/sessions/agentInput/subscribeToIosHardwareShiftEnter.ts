@@ -19,11 +19,13 @@ export type NativeHardwareKeyboardEvent = Readonly<{
 type HappierHardwareKeyboardShortcutsModule = {
     addListener: {
         (eventName: 'hardwareKey', listener: (event: NativeHardwareKeyboardEvent) => void): { remove(): void };
-        (eventName: 'shiftEnter', listener: () => void): { remove(): void };
+        (eventName: 'shiftEnter' | 'hardwareKeyboardPresenceChanged', listener: () => void): { remove(): void };
     };
+    hasPhysicalKeyboard?: () => boolean | null;
     setHardwareKeyEventsEnabled?: (enabled: boolean) => void;
     setHardwareKeyConsumableEventSignatures?: (signatures: readonly string[]) => void;
     setShiftEnterEnabled?: (enabled: boolean) => void;
+    releaseFocusForward?: (reactTag: number) => Promise<boolean>;
 };
 
 let activeHardwareKeySubscriptions = 0;
@@ -32,6 +34,27 @@ function readNativeModule(): HappierHardwareKeyboardShortcutsModule | null {
     return Platform.OS === 'ios' || Platform.OS === 'android'
         ? (requireOptionalNativeModule('HappierHardwareKeyboardShortcuts') as HappierHardwareKeyboardShortcutsModule | null)
         : null;
+}
+
+/** Leave an embedded editor using Android's existing physical focus order. Requires a native build. */
+export function releaseNativeFocusForward(reactTag: number): void {
+    if (Platform.OS === 'android') void readNativeModule()?.releaseFocusForward?.(reactTag);
+}
+
+export function readHardwareKeyboardShortcutDelivery(): boolean {
+    if (Platform.OS !== 'android') return true;
+    const nativeModule = readNativeModule();
+    if (!nativeModule?.setHardwareKeyEventsEnabled) return false;
+    // Existing Android binaries can deliver shortcuts before exposing keyboard presence.
+    return nativeModule.hasPhysicalKeyboard?.() !== false;
+}
+
+export function subscribeToHardwareKeyboardPresence(listener: () => void): () => void {
+    const nativeModule = Platform.OS === 'android' ? readNativeModule() : null;
+    const subscription = nativeModule?.hasPhysicalKeyboard
+        ? nativeModule.addListener('hardwareKeyboardPresenceChanged', listener)
+        : null;
+    return () => subscription?.remove();
 }
 
 function setHardwareKeyEventsEnabled(nativeModule: HappierHardwareKeyboardShortcutsModule, enabled: boolean): void {

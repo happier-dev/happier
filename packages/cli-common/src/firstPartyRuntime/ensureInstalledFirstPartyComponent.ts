@@ -20,23 +20,26 @@ const pendingInstalls = new Map<string, Promise<void>>();
 /**
  * Canonical acquisition path for an internal first-party component payload.
  * Callers provide the immutable desired version and an owner-specific payload
- * validator; concurrent callers share one download/install attempt.
+ * validator; concurrent callers share one download/install attempt. Each
+ * caller receives its own validation of the selected installed payload.
  */
-export async function ensureInstalledFirstPartyComponent(params: Readonly<{
+export async function ensureInstalledFirstPartyComponent<Validation>(params: Readonly<{
   componentId: FirstPartyComponentId;
   channel: PublicReleaseRingId;
   versionId: string;
   exactVersion?: boolean;
   processEnv?: NodeJS.ProcessEnv;
-  validatePayload(payloadRoot: string): unknown;
-}>, overrides: Partial<EnsureInstalledFirstPartyComponentDependencies> = {}): Promise<InstalledFirstPartyComponentPaths> {
+  validatePayload(payloadRoot: string): Validation;
+}>, overrides: Partial<EnsureInstalledFirstPartyComponentDependencies> = {}): Promise<InstalledFirstPartyComponentPaths & Readonly<{
+  validatedPayload: Readonly<{ root: string; result: Awaited<Validation> }>;
+}>> {
   const deps: EnsureInstalledFirstPartyComponentDependencies = {
     preparePayload: prepareFirstPartyComponentPayloadFromGitHubRelease,
     installPayload: installVersionedPayload,
     resolveInstalled: resolveInstalledFirstPartyComponentPaths,
     ...overrides,
   };
-  const resolveAndValidate = async (): Promise<InstalledFirstPartyComponentPaths> => {
+  const resolveAndValidate = async () => {
     const installed = deps.resolveInstalled({
       componentId: params.componentId,
       releaseRing: params.channel,
@@ -45,8 +48,10 @@ export async function ensureInstalledFirstPartyComponent(params: Readonly<{
     const payloadRoot = params.exactVersion
       ? resolveFirstPartyVersionInstallPath(params)
       : installed.resolvedCurrentPath ?? installed.currentPath;
-    await params.validatePayload(payloadRoot);
-    return installed;
+    return {
+      ...installed,
+      validatedPayload: { root: payloadRoot, result: await params.validatePayload(payloadRoot) },
+    };
   };
 
   try {

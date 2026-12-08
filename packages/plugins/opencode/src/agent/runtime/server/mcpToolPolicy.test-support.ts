@@ -9,7 +9,8 @@ import { createAgentLaunchObserver, type AgentLaunchObserverBoundaries } from '.
 import type { AgentMcpToolPolicyContractInput, AgentMcpToolPolicyInvocation } from '@happier-dev/plugin-sdk/testing';
 import { createMcpToolPolicyFixture } from '@/agent/permissions/testkit/mcpToolPolicyFixture';
 import { createOpenCodeAgentRuntime } from '../nativeRuntime.js';
-import { buildOpenCodeSessionMcpProjection, sanitizeOpenCodeMcpName } from './mcpRegistration.js';
+import { sanitizeOpenCodeStyleMcpName as sanitizeOpenCodeMcpName } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { PLUGIN_MANIFEST } from '../../../manifest.js';
 import { buildOpenCodeManagedLaunchEnvironment } from './spawnSpec.js';
 import type { AcpMcpPolicyVendorBoundary } from '@/agent/acp/testkit/mcpToolPolicyHarness';

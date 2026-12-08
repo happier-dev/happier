@@ -1,0 +1,34 @@
+{
+  "basis": "Triage My Tasks (/plugins/happier.triage/triage/tasks%2Cmine) on a warm authenticated document with built-in internal Tasks, pins, saved views, and configured sources; static code-split chunks and host-owned plugin bootstrap excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "builtin-internal-tasks",
+      "consumer": "Triage My Tasks list (readPassInternalTaskList / tasks.internal.list)",
+      "reason": "feature",
+      "why": "Read the Account's internal tasks and batched label-colors + todo.index KV keys once per pass.",
+      "http": [
+        { "endpoint": "GET /v1/tasks", "count": 1, "bytes": 8192 },
+        { "endpoint": "POST /v1/kv/bulk", "count": 1, "bytes": 2048 }
+      ]
+    },
+    {
+      "id": "corpus-collections",
+      "consumer": "Triage shell source roster and pinned entries (source-instances, user-marks)",
+      "reason": "feature",
+      "why": "Read active configured source instances and pinned entries once on route open.",
+      "http": [
+        { "endpoint": "POST /v1/plugins/data/query", "count": 2, "bytes": 12288 }
+      ]
+    },
+    {
+      "id": "durable-views-and-actions",
+      "consumer": "Triage saved views and configured actions (accountDurableState)",
+      "reason": "feature",
+      "why": "Read Account-scoped saved views and triage actions once per Account lifetime.",
+      "http": [
+        { "endpoint": "GET /v1/account/plugin-storage/happier.triage", "count": 1, "bytes": 8192 }
+      ]
+    }
+  ]
+}

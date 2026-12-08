@@ -2,7 +2,7 @@ import * as React from 'react';
 import type {
     TeamAcceptedAuthenticationV1,
     TeamAuthenticationPolicyV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/auth/entry';
 import {
     TeamErrorV1Schema,
     type TeamAdmissionModeApplicabilityV1,
@@ -28,7 +28,8 @@ import { teamAdmissionModeSegmentLabel, teamAdmissionModeConsequence } from '../
 import { identityConnectionDiscriminator } from './identityAdministrationPresentation';
 import { TEAM_AUTHENTICATION_SETTINGS } from './teamAuthenticationSettings';
 
-const ADMISSION_MODES: readonly TeamAdmissionModeV1[] = Object.freeze([
+/** Every admission mode, in the order its segments stand (the held row before the Team is known draws the same). */
+export const ADMISSION_MODES: readonly TeamAdmissionModeV1[] = Object.freeze([
     'invite_only',
     'provisioned',
     'jit',
@@ -390,6 +391,10 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                         title={t('teams.authentication.policy.admissionRow')}
                         subtitleLines={0}
                         accessoryLayout="stacked"
+                        // One decision, one description: the chosen mode's consequence. What a blocked mode
+                        // needs is said where it is added (the connections and directory sections' lines and
+                        // the "Add connection" menu), and each blocked segment announces its own reason.
+                        reasonsInRow={false}
                         options={ADMISSION_MODES.map((mode) => {
                             const availability = admissionModeApplicability?.modes[mode] ?? null;
                             return {

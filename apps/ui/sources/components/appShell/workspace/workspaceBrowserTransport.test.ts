@@ -1,5 +1,8 @@
+/** @vitest-environment jsdom */
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkspaceBrowserTransport } from './workspaceBrowserTransport';
+import { createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
+import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
+import { expandAgentRoutingIdAliases } from '@happier-dev/agents/runtime/identity/routing';
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
 import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
@@ -21,6 +24,98 @@ vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
 });
 
 describe('workspace browser URL transport', () => {
+    it('retains admitted Settings URLs through Expo parent mirrors and permits real navigation away', () => {
+        window.history.replaceState({ id: 'initial' }, '', '/settings/agents');
+        installWorkspaceBrowserHistory();
+        const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
+        let layout = createWorkspaceState({ id: 'A', target: { kind: 'settings', params: {} }, pinned: false, preview: false });
+        let id = 0;
+        const href = () => window.location.pathname + window.location.search + window.location.hash;
+        const transport = createWorkspaceBrowserTransport({
+            history: window.history, getHref: href, createId: () => `mirror:${++id}`,
+            // React Navigation's observed createMemoryHistory.replace shape.
+            mirror: () => window.history.replaceState({ id: window.history.state.id }, '', '/'),
+            accept: (url, entry, position) => adapter.acceptUrl(url, entry, position),
+        });
+        const adapter = createWorkspaceNavigationAdapter({
+            getCatalog: () => catalog, getState: () => layout,
+            dispatch: action => { layout = reduceWorkspaceState(layout, action); },
+            transport, createId: () => `tab:${++id}`, onChange: () => {},
+        });
+        adapter.initialize(href());
+        const qualifiedId = expandAgentRoutingIdAliases(['claude']).find(value => value !== 'claude')!;
+        const destinations = [
+            `/settings/agents/${encodeURIComponent(qualifiedId)}`,
+            createAgentSettingsRoute({ agentId: qualifiedId, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }).replace('/(app)', ''),
+            '/settings/appearance', '/settings/providers', '/settings/agents/custom',
+        ];
+        try {
+            for (const destination of destinations) {
+                expect(adapter.openHref(destination)).toBe(true);
+                expect(href()).toBe(destination);
+                // Later asynchronous useLinking publications must obey the same owner.
+                window.history.replaceState({ id: window.history.state.id }, '', '/');
+                expect(href()).toBe(destination);
+            }
+            expect(adapter.openHref('/not-a-workspace-destination')).toBe(false);
+            expect(adapter.openHref('/plugins/not-installed/private')).toBe(false);
+            expect(href()).toBe(destinations.at(-1));
+            // An unadmitted entry does not acquire retention or block Expo's fallback.
+            transport.enterHref('/not-a-workspace-destination', false);
+            expect(href()).toBe('/');
+            expect(adapter.openHref('/')).toBe(true);
+            expect(href()).toBe('/');
+            window.history.pushState({ id: 'reloaded-detail' }, '', destinations[0]);
+            expect(transport.acceptPopState(window.history.state)).toBe(true);
+            expect(href()).toBe(destinations[0]);
+        } finally {
+            transport.enterHref('/', true);
+        }
+    });
+    it('enables Forward after pushing a detail and returning with Previous', () => {
+        const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
+        let layout = createWorkspaceState({ id: 'A', target: { kind: 'session', params: { id: 'A1' } }, pinned: false, preview: false });
+        const entries: Array<{ state: unknown; href: string }> = [{ state: { id: 'initial' }, href: '/session/A1' }];
+        let position = 0;
+        let id = 0;
+        const browser = {
+            get state() { return entries[position].state; },
+            pushState(state: unknown, _title: string, href?: string | URL | null) {
+                entries.splice(position + 1);
+                entries.push({ state, href: String(href) });
+                position++;
+            },
+            replaceState(state: unknown, _title: string, href?: string | URL | null) {
+                entries[position] = { state, href: href ? String(href) : entries[position].href };
+            },
+            go(delta: number) {
+                if (position + delta < 0 || position + delta >= entries.length) return;
+                position += delta;
+                transport.acceptPopState(browser.state);
+            },
+        };
+        const stopTracking = trackBrowserHistoryNavigation(browser, () => {});
+        const transport = createWorkspaceBrowserTransport({
+            history: browser, getHref: () => entries[position].href, createId: () => `browser:${++id}`,
+            mirror: href => browser.replaceState({ id: (browser.state as { id: string }).id }, '', href),
+            accept: (href, entry, index) => adapter.acceptUrl(href, entry, index),
+        });
+        const adapter = createWorkspaceNavigationAdapter({
+            getCatalog: () => catalog, getState: () => layout,
+            dispatch: action => { layout = reduceWorkspaceState(layout, action); },
+            transport, createId: () => `tab:${++id}`, onChange: () => {},
+        });
+        try {
+            adapter.initialize('/session/A1');
+            adapter.openHref('/session/A2');
+            expect(adapter.canGoForward).toBe(false);
+            adapter.step(-1);
+            expect(entries[position].href).toBe('/session/A1');
+            expect(adapter.canGoForward).toBe(true);
+            adapter.step(1);
+            expect(entries[position].href).toBe('/session/A2');
+        } finally { stopTracking(); }
+    });
     it.each([false, true])('pops retained entries after reload and restores guarded Forward without replacing them (dirty before readmission=%s)', async dirtyBeforeReadmission => {
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
         const entries: Array<{ state: unknown; href: string }> = [{ state: { id: 'initial' }, href: '/session/A1' }];
@@ -160,6 +255,8 @@ describe('workspace browser URL transport', () => {
             id: 'plugin:acme.notes:notes', pluginId: 'acme.notes', descriptorId: 'notes', localId: 'notes',
             label: 'Notes', icon: 'note', order: 40, disabledReason: null,
             placement: {} as NonNullable<Parameters<typeof resolveCompactAppDestinations>[0]['pages'][number]>['placement'],
+            target: { kind: 'app' },
+            visible: true,
             routePath: '/plugins/acme.notes/notes',
         }] });
         let layout = createWorkspaceState({ id: 'A', target: { kind: 'session', params: { id: 'A1', serverId: 'home-a' } }, pinned: false, preview: false });

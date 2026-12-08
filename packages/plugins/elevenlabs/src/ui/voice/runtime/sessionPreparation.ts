@@ -160,10 +160,11 @@ export function createElevenLabsSessionPreparationService(deps: Readonly<{
         failure: { reason: 'realtime_authentication_required' },
       };
     }
-    if (response.reason === 'subscription_required' || response.reason === 'quota_exceeded') {
+    if (response.reason === 'quota_exceeded') {
+      deps.alert('common.error', 'errors.voiceSessionLimitExpired');
       return {
         kind: 'declined',
-        failure: { reason: `realtime_${response.reason}` },
+        failure: { reason: 'realtime_quota_exceeded' },
       };
     }
     deps.alert('common.error', 'errors.voiceServiceUnavailable');

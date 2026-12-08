@@ -2,7 +2,7 @@ import type { CommandDispatchPolicy, CommandSurfaceDescriptorInput } from '@/age
 import type { CommandHandler } from './commandRegistry';
 import { FIRST_CLASS_SESSION_COMMANDS } from './firstClassSessionCommands';
 import { SESSION_RESUME_HELP_LABEL } from './commands/session/shared/sessionCommandLabels';
-import type { ResolvedCommandContribution } from '@/plugins/projection/registry/types';
+import type { PluginCommandActionMetadata } from './pluginCommandMetadata';
 import type { ContributionAvailabilityDecision } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { findCliCommandPathConflicts, type CliCommandPathClaim } from './commandPathClaims';
 
@@ -51,6 +51,8 @@ const handleNotifyCliCommand = lazyCommandHandler(async () => (await import('./c
 const handlePluginsCliCommand = lazyCommandHandler(async () => (await import('./commands/plugins')).handlePluginsCliCommand);
 const handleProfilesCliCommand = lazyCommandHandler(async () => (await import('./commands/profiles')).handleProfilesCliCommand);
 const handleAgentsCliCommand = lazyCommandHandler(async () => (await import('./commands/agents')).handleAgentsCliCommand);
+const handleAgentLaunchCliCommand = lazyCommandHandler(async () => (await import('./commands/agentLaunch')).handleAgentLaunchCliCommand);
+const handleSessionHostCliCommand = lazyCommandHandler(async () => (await import('./commands/sessionHost')).handleSessionHostCliCommand);
 const handleProvidersCliCommand = lazyCommandHandler(async () => (await import('./commands/providers')).handleProvidersCliCommand);
 const handleRelayCliCommand = lazyCommandHandler(async () => (await import('./commands/relay')).handleRelayCliCommand);
 const handleResumeCliCommand = lazyCommandHandler(async () => (await import('./commands/resume')).handleResumeCliCommand);
@@ -111,10 +113,8 @@ const handlePluginsHelp = lazyCommandHandler(async () => async (context) => {
     await (await import('./commands/pluginSettingsHelp')).printPluginSettingsHelp(context.args);
     return;
   }
-  const [{ renderPluginHelp }, { BUNDLED_CLI_HELP_FACTS }] = await Promise.all([
-    import('./commands/pluginsHelp'), import('@/plugins/projection/registry/sources/generatedBundledCliHelpFacts'),
-  ]);
-  console.log(renderPluginHelp(BUNDLED_CLI_HELP_FACTS.scaffoldUiModes));
+  const { renderPluginHelp } = await import('./commands/pluginsHelp');
+  console.log(renderPluginHelp());
 });
 const handleHomeHelp = lazyCommandHandler(async () => async () => (await import('./commands/home/help')).showHomeHelp());
 const handleMachinesHelp = lazyCommandHandler(async () => async () => (await import('./commands/machinesHelp')).showHelp());
@@ -274,7 +274,7 @@ export type AgentCommandMetadata = Readonly<{
 export type BundledPluginCommandMetadata = Readonly<{
   pluginId: string;
   agents: readonly AgentCommandMetadata[];
-  commands: readonly (ResolvedCommandContribution & Readonly<{ availability: ContributionAvailabilityDecision }>)[];
+  actions: readonly (PluginCommandActionMetadata & Readonly<{ availability: ContributionAvailabilityDecision }>)[];
 }>;
 
 /** The shared Agent-root admission for executable dispatch and cold help. */
@@ -345,6 +345,8 @@ const firstClassSessionCommandRegistryEntries: Readonly<Record<string, StaticCom
 );
 
 export const staticCommandDescriptors: Readonly<Record<string, StaticCommandDescriptor>> = {
+  'agent-launch': { handler: handleAgentLaunchCliCommand, surface: { allowTmux: false } },
+  'session-host': { handler: handleSessionHostCliCommand, surface: { allowTmux: false } },
   browser: { handler: handleBrowserCliCommand, helpSubcommand: true, help: handleBrowserHelp, surface: { rootHelpLabel: 'happier browser', rootHelpDescription: 'Browser Actions and managed Chromium sandbox setup', allowTmux: false } },
   setup: { handler: handleSetupCliCommand, helpSubcommand: true, help: handleSetupHelp, surface: { rootHelpLabel: 'happier setup', rootHelpDescription: 'Connect this computer to an existing Home', allowTmux: false } },
   auth: { handler: handleAuthCliCommand, helpSubcommand: true, help: handleAuthHelp, surface: { rootHelpLabel: 'happier auth', rootHelpDescription: 'Manage authentication', allowTmux: false } },

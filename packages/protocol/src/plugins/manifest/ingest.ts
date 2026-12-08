@@ -3,7 +3,7 @@ import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '../contributions/catalog.js';
 import { readPluginSettingSecretCustody } from '../contributions/settings.js';
 import { isDynamicPluginResourceContributionV2 } from '../contributions/v2.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
+import { PluginContributionLocalIdSchema, buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../contributionIdentity.js';
 import { pluginNetworkOriginPolicyAdmitsOrigin } from '../networkHostSuffix.js';
 import {
   isPluginDeclarativeDocumentContentTypeV1,
@@ -21,14 +21,23 @@ import {
   PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
   PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '../../automations/automationEventHistoryGapResetActionV1.js';
+import { embedProtocolJsonSchema } from '../actions/protocolComposableSchema.js';
+import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '../../automations/automationEventSetupResultV1.js';
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
-import type { core } from 'zod/mini';
+import { isPortableRelativePath } from '../../filesystem/portablePathSegment.js';
+import type { core } from '../../zodRuntimePolicy.js';
+import { normalizeStoredPluginContributionFamilies, skipInvalidPluginContributions } from './contributionAdmission.js';
+
+/** An upstream source exclusion, safe to project without authored values or credentials. */
+export type PluginUnavailableSourceDiagnostic = Readonly<{ pluginId: string; code: string }>;
 
 export type PluginManifestIngestionDiagnostic = Readonly<{
   code:
     | 'plugin_manifest_invalid_json'
     | 'plugin_manifest_invalid'
+    | 'plugin_contribution_skipped'
+    | 'plugin_optional_reference_unavailable'
     | 'plugin_manifest_duplicate_contribution_id'
     | 'plugin_manifest_invalid_contribution_id'
     | 'plugin_manifest_dangling_reference'
@@ -37,10 +46,14 @@ export type PluginManifestIngestionDiagnostic = Readonly<{
     | 'plugin_manifest_wrong_scope_agent_setting_reference';
   path?: readonly (string | number)[];
   message: string;
+  pluginId?: string;
+  contributionId?: string;
+  reason?: PluginManifestIngestionDiagnostic['code'];
+  unavailableSource?: PluginUnavailableSourceDiagnostic;
 }>;
 
 export type PluginManifestIngestionResult =
-  | Readonly<{ ok: true; manifest: ParsedPluginManifestV2 }>
+  | Readonly<{ ok: true; manifest: ParsedPluginManifestV2; diagnostics?: readonly PluginManifestIngestionDiagnostic[] }>
   | Readonly<{ ok: false; diagnostics: readonly PluginManifestIngestionDiagnostic[] }>;
 
 /**
@@ -51,21 +64,26 @@ export type PluginManifestIngestionResult =
  * reading `message` alone.
  */
 export function formatPluginManifestIngestionDiagnostic(
-  diagnostic: PluginManifestIngestionDiagnostic,
+  diagnostic: Omit<PluginManifestIngestionDiagnostic, 'code'> & Readonly<{ code: string }>,
 ): string {
   const path = diagnostic.path && diagnostic.path.length > 0 ? `${diagnostic.path.join('.')}: ` : '';
   return `${path}${diagnostic.message}`;
 }
 
 export function formatPluginManifestIngestionDiagnostics(
-  diagnostics: readonly PluginManifestIngestionDiagnostic[],
+  diagnostics: readonly (Omit<PluginManifestIngestionDiagnostic, 'code'> & Readonly<{ code: string }>)[],
 ): string {
   return diagnostics.map(formatPluginManifestIngestionDiagnostic).join('; ');
 }
 
-export type PluginManifestSetReferenceResolutionResult =
+type PluginManifestSetReferenceDiagnostic = PluginManifestIngestionDiagnostic & Readonly<{ pluginId: string }>;
+export type PluginManifestSetReferenceResolutionResult = (
   | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; diagnostics: readonly PluginManifestIngestionDiagnostic[] }>;
+  | Readonly<{ ok: false; diagnostics: readonly PluginManifestSetReferenceDiagnostic[] }>
+) & Readonly<{
+  unavailableReferences?: readonly PluginManifestSetReferenceDiagnostic[];
+  unavailablePlugins?: readonly PluginUnavailableSourceDiagnostic[];
+}>;
 
 // Private parser-recursion fail-safe, not an author-visible manifest quota.
 const PLUGIN_MANIFEST_SCHEMA_STACK_SAFETY_DEPTH = 1_024;
@@ -436,21 +454,21 @@ function readHostAccessReferenceCandidates(manifest: ParsedPluginManifestV2): re
 
 function readReferenceDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
   const contributes = manifest.contributes as Readonly<Record<string, unknown>>;
-  const idsByFamily = new Map<string, Set<string>>();
+  const idsByFamily = new Map<string, Map<string, Readonly<Record<string, unknown>>>>();
   const allLocalIds = new Set<string>();
-  idsByFamily.set('manifest.hostAccess', new Set([
+  idsByFamily.set('manifest.hostAccess', new Map([
     ...manifest.hostAccess.required.map((request) => request.id),
     ...manifest.hostAccess.optional.map((request) => request.id),
-  ]));
+  ].map(id => [id, {}])));
   for (const catalogEntry of PLUGIN_CONTRIBUTION_CATALOG_V2) {
     const family = catalogEntry.manifestKey;
     const value = catalogEntry.readEntries(contributes);
-    const ids = new Set<string>();
+    const ids = new Map<string, Readonly<Record<string, unknown>>>();
     for (const entry of value) {
       if (entry && typeof entry === 'object' && catalogEntry.identityField !== null
         && typeof (entry as Readonly<Record<string, unknown>>)[catalogEntry.identityField] === 'string') {
         const id = (entry as Readonly<Record<string, string>>)[catalogEntry.identityField];
-        ids.add(id);
+        ids.set(id, entry as Readonly<Record<string, unknown>>);
         allLocalIds.add(id);
       }
     }
@@ -480,11 +498,13 @@ function readReferenceDiagnostics(manifest: ParsedPluginManifestV2): PluginManif
           if (structured.pluginId !== manifest.id) continue;
           if (candidate.allowQualifiedSamePlugin === true) {
             const localId = structured.localId;
-            if (typeof localId === 'string' && targetFamilies.some((family) => idsByFamily.get(family)?.has(localId))) {
+            if (typeof localId === 'string' && targetFamilies.some((family) => idsByFamily.get(family)?.has(localId)
+              && (candidate.revision === undefined || idsByFamily.get(family)?.get(localId)?.revision === candidate.revision))) {
               continue;
             }
             diagnostics.push({
               code: typeof localId === 'string' && allLocalIds.has(localId)
+                && !targetFamilies.some(family => idsByFamily.get(family)?.has(localId))
                 ? 'plugin_manifest_wrong_family_reference'
                 : 'plugin_manifest_dangling_reference',
               path: ['contributes', ...catalogEntry.manifestKey.split('.'), index, ...candidate.path],
@@ -617,7 +637,8 @@ function readEventAutomationSetupActionDiagnostics(
       source.sourceContractVersion,
       source.sourceConfigSchema,
     );
-    if (hasExactCanonicalJsonSchema(action.resultSchema, expectedResultSchema)) {
+    if (hasExactCanonicalJsonSchema(action.resultSchema, expectedResultSchema)
+      || hasCanonicalSetupResultWithReadonlyPreview(action, expectedResultSchema)) {
       return;
     }
     diagnostics.push({
@@ -627,6 +648,25 @@ function readEventAutomationSetupActionDiagnostics(
     });
   });
   return diagnostics;
+}
+
+/** Preview is disjoint from the strict Save result consumed by Event enrollment. */
+function hasCanonicalSetupResultWithReadonlyPreview(
+  action: ParsedPluginManifestV2['contributes']['actions'][number], expected: PluginJsonSchemaV2,
+): boolean {
+  if (!hasExactCanonicalJsonSchema(action.readOnly, { op: 'eq', path: 'mode', value: 'preview' })) return false;
+  const schema = action.resultSchema;
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false;
+  const branches = schema.oneOf;
+  if (!Array.isArray(branches) || branches.length !== 2) return false;
+  const saveIndex = branches.findIndex((branch, index) => hasExactCanonicalJsonSchema(branch, embedProtocolJsonSchema(expected, ['oneOf', index])));
+  if (saveIndex < 0) return false;
+  const preview = branches[1 - saveIndex];
+  if (!preview || typeof preview !== 'object' || Array.isArray(preview)
+    || preview.type !== 'object' || preview.additionalProperties !== false
+    || !Array.isArray(preview.required) || !preview.required.includes('mode')) return false;
+  const mode = preview.properties?.mode;
+  return mode !== null && typeof mode === 'object' && !Array.isArray(mode) && mode.const === 'preview';
 }
 
 function hasExactCanonicalJsonSchema(actual: unknown, expected: unknown): boolean {
@@ -710,6 +750,26 @@ function readDynamicResourceHostAccessDiagnostics(
   return diagnostics;
 }
 
+function readTranslationResourceDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
+  if (manifest.contributes.ui.translations.length === 0) return [];
+  const resourcesById = new Map(manifest.contributes.resources.map(resource => [resource.id, resource] as const));
+  return manifest.contributes.ui.translations.flatMap((translation, index) => {
+    if (!('resourceId' in translation)) return [];
+    const resource = resourcesById.get(translation.resourceId);
+    // The catalog owns missing and wrong-family Resource reference diagnostics.
+    if (!resource) return [];
+    if (!isDynamicPluginResourceContributionV2(resource)
+      && resource.kind === 'asset'
+      && resource.contentType === 'application/json'
+      && isPortableRelativePath(resource.path)) return [];
+    return [{
+      code: 'plugin_manifest_invalid' as const,
+      path: ['contributes', 'ui', 'translations', index, 'resourceId'],
+      message: 'Translation Resources must be packaged JSON assets with a confined portable relative path.',
+    }];
+  });
+}
+
 /**
  * Openable-content bindings are host-custodied workspace-file viewer mounts.
  * The details destination persists only the qualified destination identity, so
@@ -721,6 +781,7 @@ function readOpenableContentViewerDestinationDiagnostics(
   const viewsById = new Map(manifest.contributes.ui.views.map((view) => [view.id, view]));
   const diagnostics: PluginManifestIngestionDiagnostic[] = [];
   manifest.contributes.openableContentViewers.forEach((viewer, viewerIndex) => {
+    if (!('destination' in viewer)) return;
     const destination = viewsById.get(viewer.destination);
     // Generic reference diagnostics own absent and wrong-family destinations.
     if (!destination) return;
@@ -921,14 +982,17 @@ function readRightSidebarCountResourceDiagnostics(manifest: ParsedPluginManifest
   const resourcesById = new Map(manifest.contributes.resources.map(resource => [resource.id, resource]));
   const diagnostics: PluginManifestIngestionDiagnostic[] = [];
   manifest.contributes.ui.views.forEach((view, index) => {
-    if (view.container !== 'rightSidebarTab' || view.countResourceId === undefined) return;
-    const resource = resourcesById.get(view.countResourceId);
+    if (view.container !== 'rightSidebarTab' && !(view.container === 'appPage' && view.target.kind === 'project')) return;
+    const resourceId = view.counts?.resourceId ?? view.countResourceId;
+    if (resourceId === undefined) return;
+    const resource = resourcesById.get(resourceId);
     // The catalog owns dangling and wrong-family reference diagnostics.
     if (!resource) return;
     if (!isDynamicPluginResourceContributionV2(resource) || resource.contentType !== 'application/json'
       || resource.scope === 'session' && view.target.kind !== 'session') {
-      diagnostics.push({ code: 'plugin_manifest_invalid', path: ['contributes', 'ui', 'views', index, 'countResourceId'],
-        message: `Right-sidebar count '${view.countResourceId}' must reference a dynamic JSON Resource with a compatible target scope.` });
+      diagnostics.push({ code: 'plugin_manifest_invalid', path: ['contributes', 'ui', 'views', index,
+        ...(view.counts ? ['counts', 'resourceId'] : ['countResourceId'])],
+        message: `Destination count '${resourceId}' must reference a dynamic JSON Resource with a compatible target scope.` });
     }
   });
   return diagnostics;
@@ -980,7 +1044,7 @@ function readBrandIconDiagnostics(
   return [];
 }
 
-function readVoiceModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
+function readModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
   const covered: string[] = [];
   const coveredHostSuffixes: string[] = [];
   for (const request of [...manifest.hostAccess.required, ...manifest.hostAccess.optional]) {
@@ -990,7 +1054,7 @@ function readVoiceModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): 
       if (target.kind === 'httpsHostSuffix') coveredHostSuffixes.push(target.hostSuffix);
     }
   }
-  const packs = manifest.contributes.voiceModelPacks;
+  const packs = manifest.contributes.modelPacks;
   const diagnostics: PluginManifestIngestionDiagnostic[] = [];
   packs.forEach((pack, packIndex) => {
     const urls: Array<{ value: unknown; path: readonly (string | number)[] }> = [
@@ -1013,18 +1077,74 @@ function readVoiceModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): 
         hostSuffixes: coveredHostSuffixes,
       }, origin)) diagnostics.push({
         code: 'plugin_manifest_dangling_reference',
-        path: ['contributes', 'voiceModelPacks', packIndex, ...candidate.path],
-        message: `Voice model-pack HTTPS origin '${origin}' is not covered by hostAccess.network.`,
+        path: ['contributes', 'modelPacks', packIndex, ...candidate.path],
+        message: `Model-pack HTTPS origin '${origin}' is not covered by hostAccess.network.`,
       });
     }
   });
   return diagnostics;
 }
 
-export function ingestPluginManifestV2(input: unknown): PluginManifestIngestionResult {
+/** Field identity is plugin-qualified; a mark never borrows a field from another entity. */
+function readListExtensionFieldDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
+  const fields = new Map<string, string>();
+  const diagnostics: PluginManifestIngestionDiagnostic[] = [];
+  manifest.contributes.ui.listExtensions?.forEach((extension, extensionIndex) => {
+    extension.filterFields?.forEach((field, fieldIndex) => {
+      const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: field.id });
+      if (fields.has(key)) diagnostics.push({ code: 'plugin_manifest_duplicate_contribution_id',
+        path: ['contributes', 'ui', 'listExtensions', extensionIndex, 'filterFields', fieldIndex, 'id'],
+        message: `List field '${key}' is already declared.`,
+      });
+      else fields.set(key, extension.entity);
+    });
+  });
+  manifest.contributes.ui.listExtensions?.forEach((extension, index) => {
+    if (!extension.rowMark) return;
+    const reference = extension.rowMark.fieldId;
+    const identity = parseQualifiedPluginContributionKey(reference)
+      ?? (PluginContributionLocalIdSchema.safeParse(reference).success ? { pluginId: manifest.id, localId: reference } : null);
+    const entity = identity ? fields.get(buildQualifiedPluginContributionKey(identity)) : undefined;
+    if (entity === extension.entity) return;
+    diagnostics.push({ code: entity === undefined ? 'plugin_manifest_dangling_reference' : 'plugin_manifest_wrong_family_reference',
+      path: ['contributes', 'ui', 'listExtensions', index, 'rowMark', 'fieldId'],
+      message: `Row mark '${reference}' must reference a declared field for '${extension.entity}'.`,
+    });
+  });
+  return diagnostics;
+}
+
+function readAgentCliSystemToolDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
+  const toolIds = new Set(manifest.contributes.systemTools.map(tool => tool.id));
+  return manifest.contributes.agents.flatMap((agent, index) => {
+    const binding = agent.catalog?.agentCliSystemTool;
+    if (!binding) return [];
+    const path = ['contributes', 'agents', index, 'catalog', 'agentCliSystemTool'];
+    const diagnostics: PluginManifestIngestionDiagnostic[] = [];
+    if (!toolIds.has(binding.toolId)) diagnostics.push({ code: 'plugin_manifest_invalid', path,
+      message: `Agent '${agent.id}' CLI system-tool binding '${binding.toolId}' names no declared system tool` });
+    if (!agent.cli) diagnostics.push({ code: 'plugin_manifest_invalid', path,
+      message: `Agent '${agent.id}' CLI system-tool binding requires declared CLI metadata` });
+    return diagnostics;
+  });
+}
+
+type PluginManifestIngestionOptions = Readonly<{
+  /** Authoring stays strict. Host load withdraws failed contributions as units. */
+  mode?: 'author' | 'load';
+  referenceManifests?: readonly ParsedPluginManifestV2[];
+  unavailablePlugins?: readonly PluginUnavailableSourceDiagnostic[];
+}>;
+
+export function ingestPluginManifestV2(input: unknown, options: PluginManifestIngestionOptions = {}): PluginManifestIngestionResult {
   const decoded = readJsonInput(input);
   if (!decoded.ok) return decoded.result;
-  if (!isSafeForPluginManifestSchemaValidation(decoded.value)) {
+  return admitDecodedPluginManifestV2(decoded.value, options);
+}
+
+/** Shared schema/semantic owner after transport decoding, preserving admitted schema leaves. */
+export function admitDecodedPluginManifestV2(input: unknown, options: PluginManifestIngestionOptions = {}): PluginManifestIngestionResult {
+  if (!isSafeForPluginManifestSchemaValidation(input)) {
     return {
       ok: false,
       diagnostics: [{
@@ -1033,7 +1153,19 @@ export function ingestPluginManifestV2(input: unknown): PluginManifestIngestionR
       }],
     };
   }
-  const parsed = PluginManifestV2Schema.safeParse(decoded.value);
+  const skipped: PluginManifestIngestionDiagnostic[] = [];
+  let candidate = options.mode === 'load' ? normalizeStoredPluginContributionFamilies(input) : input;
+  // Each retry removes at least one declaration. Settle dependency chains
+  // iteratively rather than growing the JavaScript call stack with the graph.
+  while (true) {
+  let parsed = PluginManifestV2Schema.safeParse(candidate);
+  while (!parsed.success && options.mode === 'load') {
+    const withdrawn = skipInvalidPluginContributions(candidate, readSchemaDiagnostics(parsed.error.issues));
+    if (!withdrawn) break;
+    skipped.push(...withdrawn.diagnostics);
+    candidate = withdrawn.input;
+    parsed = PluginManifestV2Schema.safeParse(candidate);
+  }
   if (!parsed.success) {
     return {
       ok: false,
@@ -1041,10 +1173,10 @@ export function ingestPluginManifestV2(input: unknown): PluginManifestIngestionR
     };
   }
   let manifest = parsed.data;
-  const decodedMetadata = decoded.value !== null
-    && typeof decoded.value === 'object'
-    && Object.hasOwn(decoded.value, 'metadata')
-    ? Reflect.get(decoded.value, 'metadata')
+  const decodedMetadata = input !== null
+    && typeof input === 'object'
+    && Object.hasOwn(input, 'metadata')
+    ? Reflect.get(input, 'metadata')
     : undefined;
   if (
     decodedMetadata !== null
@@ -1062,14 +1194,17 @@ export function ingestPluginManifestV2(input: unknown): PluginManifestIngestionR
     manifest = { ...manifest, metadata };
   }
   const semanticDiagnostics = [
+    ...readAgentCliSystemToolDiagnostics(manifest),
     ...readContributionIds(manifest.contributes as Readonly<Record<string, unknown>>),
     ...readSettingsFieldIdentityDiagnostics(manifest),
+    ...readListExtensionFieldDiagnostics(manifest),
     ...readAgentUiSettingReferenceDiagnostics(manifest),
     ...readReferenceDiagnostics(manifest),
     ...readAgentInlineSurfaceDiagnostics(manifest),
     ...readEventAutomationSetupActionDiagnostics(manifest),
     ...readEventAutomationHistoryGapResetActionDiagnostics(manifest),
     ...readDynamicResourceHostAccessDiagnostics(manifest),
+    ...readTranslationResourceDiagnostics(manifest),
     ...readOpenableContentViewerDestinationDiagnostics(manifest),
     ...readDeclarativeDocumentSourceDiagnostics(manifest),
     ...readTranscriptActivityDiagnostics(manifest),
@@ -1077,37 +1212,92 @@ export function ingestPluginManifestV2(input: unknown): PluginManifestIngestionR
     ...readComposerControlStateResourceDiagnostics(manifest),
     ...readRightSidebarCountResourceDiagnostics(manifest),
     ...readBrandIconDiagnostics(manifest),
-    ...readVoiceModelPackOriginDiagnostics(manifest),
+    ...readModelPackOriginDiagnostics(manifest),
+    ...(options.referenceManifests ? (() => {
+      const resolution = resolvePluginManifestSetReferencesV2([
+        ...options.referenceManifests.filter(reference => reference.id !== manifest.id), manifest,
+      ], new Set([manifest.id]), { unavailablePlugins: options.unavailablePlugins });
+      return [...(resolution.ok ? [] : resolution.diagnostics), ...(resolution.unavailableReferences ?? [])]
+        .filter(diagnostic => diagnostic.pluginId === manifest.id);
+    })() : []),
   ];
+  if (semanticDiagnostics.length > 0 && options.mode === 'load') {
+    const withdrawn = skipInvalidPluginContributions(manifest, semanticDiagnostics);
+    if (withdrawn) {
+      skipped.push(...withdrawn.diagnostics);
+      candidate = withdrawn.input;
+      continue;
+    }
+  }
   return semanticDiagnostics.length > 0
     ? { ok: false, diagnostics: semanticDiagnostics }
-    : { ok: true, manifest };
+    : { ok: true, manifest, ...(skipped.length ? { diagnostics: skipped } : {}) };
+  }
+}
+
+/**
+ * Plugin ids a manifest's qualified contribution references target, read from the
+ * same candidates the set resolver validates. A narrow admission uses it to load the
+ * exact reference closure instead of every bundled manifest.
+ */
+export function readPluginManifestReferencedPluginIdsV2(manifest: ParsedPluginManifestV2): ReadonlySet<string> {
+  const pluginIds = new Set<string>();
+  const add = (reference: unknown) => {
+    if (!reference || typeof reference !== 'object' || Array.isArray(reference)) return;
+    const pluginId = (reference as Readonly<{ pluginId?: unknown }>).pluginId;
+    if (typeof pluginId === 'string' && pluginId !== manifest.id) pluginIds.add(pluginId);
+  };
+  for (const entry of PLUGIN_CONTRIBUTION_CATALOG_V2) {
+    for (const value of entry.readEntries(manifest.contributes as Readonly<Record<string, unknown>>)) {
+      if (!value || typeof value !== 'object') continue;
+      for (const candidate of entry.extractReferences(value as Readonly<Record<string, unknown>>)) add(candidate.reference);
+    }
+  }
+  for (const candidate of readHostAccessReferenceCandidates(manifest)) add(candidate.reference);
+  return pluginIds;
 }
 
 export function resolvePluginManifestSetReferencesV2(
   manifests: readonly ParsedPluginManifestV2[],
+  affectedPluginIds?: ReadonlySet<string>,
+  options?: Readonly<{
+    /**
+     * Declarations whose single-manifest semantics the build publisher already
+     * admitted (bundled `admission: 'build'`). Their intra-manifest checks are
+     * deterministic in the manifest alone, so only set-level references are
+     * resolved for them here; their deferred Action schemas stay unread.
+     */
+    declarationAdmittedPluginIds?: ReadonlySet<string>;
+    unavailablePlugins?: readonly PluginUnavailableSourceDiagnostic[];
+  }>,
 ): PluginManifestSetReferenceResolutionResult {
-  const index = new Map<string, Map<string, Set<string>>>();
+  const unavailablePlugins = new Map((options?.unavailablePlugins ?? []).map(source => [source.pluginId, source]));
+  const index = new Map<string, Map<string, Map<string, Readonly<Record<string, unknown>>>>>();
   for (const manifest of manifests) {
-    const families = new Map<string, Set<string>>();
+    const families = new Map<string, Map<string, Readonly<Record<string, unknown>>>>();
     for (const entry of PLUGIN_CONTRIBUTION_CATALOG_V2) {
-      const ids = new Set<string>();
+      const ids = new Map<string, Readonly<Record<string, unknown>>>();
       for (const value of entry.readEntries(manifest.contributes as Readonly<Record<string, unknown>>)) {
         if (!value || typeof value !== 'object' || entry.identityField === null) continue;
         const id = (value as Readonly<Record<string, unknown>>)[entry.identityField];
-        if (typeof id === 'string') ids.add(id);
+        if (typeof id === 'string') ids.set(id, value as Readonly<Record<string, unknown>>);
       }
       families.set(entry.manifestKey, ids);
     }
     index.set(manifest.id, families);
   }
 
-  const diagnostics: PluginManifestIngestionDiagnostic[] = manifests.flatMap(
-    readOpenableContentViewerDestinationDiagnostics,
+  const affectedManifests = (affectedPluginIds ? manifests.filter(manifest => affectedPluginIds.has(manifest.id)) : manifests)
+    .filter(manifest => options?.declarationAdmittedPluginIds?.has(manifest.id) !== true);
+  const diagnostics: (PluginManifestIngestionDiagnostic & Readonly<{ pluginId: string }>)[] = affectedManifests.flatMap(
+    manifest => [
+      ...readOpenableContentViewerDestinationDiagnostics(manifest),
+      ...readAgentInlineSurfaceDiagnostics(manifest),
+      ...readEventAutomationSetupActionDiagnostics(manifest),
+      ...readEventAutomationHistoryGapResetActionDiagnostics(manifest),
+    ].map(diagnostic => ({ ...diagnostic, pluginId: manifest.id })),
   );
-  diagnostics.push(...manifests.flatMap(readAgentInlineSurfaceDiagnostics));
-  diagnostics.push(...manifests.flatMap(readEventAutomationSetupActionDiagnostics));
-  diagnostics.push(...manifests.flatMap(readEventAutomationHistoryGapResetActionDiagnostics));
+  const unavailableReferences: PluginManifestSetReferenceDiagnostic[] = [];
   for (const manifest of manifests) {
     for (const entry of PLUGIN_CONTRIBUTION_CATALOG_V2) {
       entry.readEntries(manifest.contributes as Readonly<Record<string, unknown>>).forEach((value, contributionIndex) => {
@@ -1118,8 +1308,10 @@ export function resolvePluginManifestSetReferencesV2(
           if (typeof reference.pluginId !== 'string' || typeof reference.localId !== 'string') continue;
           const targetPluginId = reference.pluginId;
           const targetLocalId = reference.localId;
+          if (affectedPluginIds && !affectedPluginIds.has(manifest.id) && !affectedPluginIds.has(targetPluginId)) continue;
           if (candidate.allowQualifiedCrossPlugin === false && targetPluginId !== manifest.id) {
             diagnostics.push({
+              pluginId: manifest.id,
               code: 'plugin_manifest_dangling_reference',
               path: ['contributes', ...entry.manifestKey.split('.'), contributionIndex, ...candidate.path],
               message: 'This declarative Action reference must use a same-plugin local id string.',
@@ -1128,15 +1320,25 @@ export function resolvePluginManifestSetReferencesV2(
           }
           const targetFamilyIndex = index.get(targetPluginId);
           const targetFamilies = candidate.targetFamilies ?? [candidate.targetFamily];
+          if (!targetFamilyIndex && !unavailablePlugins.has(targetPluginId)) {
+            unavailablePlugins.set(targetPluginId, { pluginId: targetPluginId, code: 'plugin_source_missing' });
+          }
           const foundInTarget = targetFamilies.some((targetFamily) => (
             targetFamilyIndex?.get(targetFamily)?.has(targetLocalId) === true
+              && (candidate.revision === undefined || targetFamilyIndex?.get(targetFamily)?.get(targetLocalId)?.revision === candidate.revision)
           ));
           if (foundInTarget) continue;
           const foundElsewhere = targetFamilyIndex
             ? [...targetFamilyIndex.values()].some((ids) => ids.has(targetLocalId))
             : false;
-          diagnostics.push({
-            code: foundElsewhere ? 'plugin_manifest_wrong_family_reference' : 'plugin_manifest_dangling_reference',
+          const reason = foundElsewhere && !targetFamilies.some(family => targetFamilyIndex?.get(family)?.has(targetLocalId))
+            ? 'plugin_manifest_wrong_family_reference' as const : 'plugin_manifest_dangling_reference' as const;
+          const contributionId = entry.identityField ? (value as Readonly<Record<string, unknown>>)[entry.identityField] : undefined;
+          (candidate.optionalEntryPath ? unavailableReferences : diagnostics).push({
+            pluginId: manifest.id,
+            code: candidate.optionalEntryPath ? 'plugin_optional_reference_unavailable' : reason,
+            ...(candidate.optionalEntryPath ? { reason, ...(typeof contributionId === 'string' ? { contributionId } : {}) } : {}),
+            ...(!targetFamilyIndex ? { unavailableSource: unavailablePlugins.get(targetPluginId)! } : {}),
             path: ['contributes', ...entry.manifestKey.split('.'), contributionIndex, ...candidate.path],
             message: `${manifest.id} references missing ${targetFamilies.join(' or ')} contribution ${targetPluginId}/${targetLocalId}.`,
           });
@@ -1149,6 +1351,7 @@ export function resolvePluginManifestSetReferencesV2(
       if (typeof reference.pluginId !== 'string' || typeof reference.localId !== 'string') continue;
       const targetPluginId = reference.pluginId;
       const targetLocalId = reference.localId;
+      if (affectedPluginIds && !affectedPluginIds.has(manifest.id) && !affectedPluginIds.has(targetPluginId)) continue;
       const targetFamilies = index.get(targetPluginId);
       const foundInTarget = targetFamilies?.get(candidate.targetFamily)?.has(targetLocalId) === true;
       if (foundInTarget) continue;
@@ -1156,11 +1359,16 @@ export function resolvePluginManifestSetReferencesV2(
         ? [...targetFamilies.values()].some((ids) => ids.has(targetLocalId))
         : false;
       diagnostics.push({
+        pluginId: manifest.id,
         code: foundElsewhere ? 'plugin_manifest_wrong_family_reference' : 'plugin_manifest_dangling_reference',
         path: candidate.path,
         message: `${manifest.id} references missing ${candidate.targetFamily} contribution ${targetPluginId}/${targetLocalId}.`,
       });
     }
   }
-  return diagnostics.length > 0 ? { ok: false, diagnostics } : { ok: true };
+  const optional = {
+    ...(unavailableReferences.length ? { unavailableReferences } : {}),
+    ...(unavailablePlugins.size ? { unavailablePlugins: [...unavailablePlugins.values()] } : {}),
+  };
+  return diagnostics.length > 0 ? { ok: false, diagnostics, ...optional } : { ok: true, ...optional };
 }

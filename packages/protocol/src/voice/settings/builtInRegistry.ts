@@ -1,9 +1,12 @@
+import { HAPPIER_HOSTED_VOICE_CONTRIBUTION, HAPPIER_HOSTED_VOICE_SELECTION } from './hostedConversation.js';
+import { createExternalVoiceProviderSettingsDescriptor } from './externalProviderSettings.js';
+import { projectVoiceProviderDeclarationRegistryBase } from './providerRegistry.js';
 import { VoiceLocalConversationSchema } from './localConversation.js';
 import { VoiceLocalDirectSchema } from './localDirect.js';
 import type { VoiceProviderSettingsProjection, VoiceSettingsRegistryEntry } from './providerRegistry.js';
 import type { SessionVoiceDeclarationV1 } from '../../sessions/instructions/sessionVoicePreferenceV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 export const BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID = 'happier.voice.builtin/local-neural';
 /** Only the existing Kokoro voice is Session-selectable; engine/model/speed remain Account settings. */
@@ -31,6 +34,15 @@ const entries = {
         requirements: ['server_feature', 'runtime', 'model', 'execution_machine', 'endpoint', 'credential'], supportedPlatforms: platforms,
         selectionOptions: [{ id: 'local', modeId: null, order: 0, titleKey: 'settingsVoice.mode.local', subtitleKey: 'settingsVoice.mode.localSubtitle' }],
         projectSettings: (envelope: Readonly<{ schemaVersion: number; config: unknown }> | null) => projectVersionOneSettings(envelope, VoiceLocalConversationSchema),
+    },
+    hosted_realtime_bridge: {
+        ...HAPPIER_HOSTED_VOICE_CONTRIBUTION,
+        kind: 'voice.conversation-provider.v1',
+        ...projectVoiceProviderDeclarationRegistryBase({
+            declaration: HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration,
+            providerSettings: createExternalVoiceProviderSettingsDescriptor(HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration.settings),
+            selectionOptions: [HAPPIER_HOSTED_VOICE_SELECTION],
+        }),
     },
     // Compatibility-only adapter: no released picker offers a separate direct-session selection.
     local_direct: { kind: 'voice.conversation-provider.v1', providerId: 'local_direct',

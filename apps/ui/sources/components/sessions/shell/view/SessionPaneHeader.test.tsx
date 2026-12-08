@@ -57,16 +57,21 @@ const safeAreaState = vi.hoisted(() => ({
     initial: { insets: { top: 0, bottom: 0, left: 0, right: 0 } },
 }));
 
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => safeAreaState.insets,
-    initialWindowMetrics: safeAreaState.initial,
-}));
+vi.mock('react-native-safe-area-context', async () => {
+    const React = await import('react');
+    return {
+        useSafeAreaInsets: () => safeAreaState.insets,
+        SafeAreaInsetsContext: React.createContext(safeAreaState.insets),
+        initialWindowMetrics: safeAreaState.initial,
+    };
+});
 
 vi.mock('@react-navigation/native', () => createReactNavigationNativeMock({
     navigation: { goBack: vi.fn() },
 }));
 
-vi.mock('expo-router', () => createExpoRouterMock().module);
+const taskPagePush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', () => createExpoRouterMock({ router: { push: taskPagePush } }).module);
 
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/utils/platform/responsive')>()),
@@ -77,13 +82,6 @@ vi.mock('@expo/vector-icons', async () => createExpoVectorIconsMock());
 
 vi.mock('@/components/ui/avatar/Avatar', () => ({
     Avatar: (props: any) => React.createElement('Avatar', props),
-}));
-
-// Every Typography role resolves to no font styling; modules pulled in through the storage and list
-// chain use roles beyond `default` at import time.
-vi.mock('@/constants/Typography', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/constants/Typography')>()),
-    Typography: new Proxy({}, { get: () => () => ({}) }),
 }));
 
 vi.mock('@/components/ui/layout/layout', async (importOriginal) => {
@@ -145,27 +143,26 @@ describe('SessionPaneHeader', () => {
         expect(screen.findAllByTestId('session-header-avatar')).toHaveLength(0);
     });
 
-    it('gives the role chip its compact form when the whole chip and the title no longer fit', async () => {
-        // A role chip cut to "O…" beside a cut title reads broken: the chip is whole or it is its mark.
+    it('puts the role chip on the facts line, compact while the band runs short', async () => {
+        // The title row holds the mark and the title only; the role is a badge on the line beneath (owner, 2026-12-01).
+        // A role chip cut to "O…" reads broken: when the band compacts its controls, the chip is its mark.
         const { SessionHeaderTitleAccessoryCompactContext } = await import('./sessionHeaderTitleCompact');
         function Accessory() {
             const compact = React.useContext(SessionHeaderTitleAccessoryCompactContext);
             return React.createElement('Text', null, compact ? 'MARK' : 'Orchestrator');
         }
-        const screen = await renderScreen(<SessionPaneHeader title="Payments v2 rollout" titleAccessory={<Accessory />} />);
+        const screen = await renderScreen(<SessionPaneHeader title="Payments v2 rollout" subtitle="payments-api" titleAccessory={<Accessory />} rightElement={React.createElement('Text', null, 'Important')} />);
+        expect(screen.findHostByTestId('session-header-title-row')!.findAll((node) => node.props.children === 'Orchestrator')).toHaveLength(0);
+        expect(screen.findHostByTestId('session-header-metadata')!.findAll((node) => node.props.children === 'Orchestrator').length).toBeGreaterThan(0);
         const layout = async (testID: string, width: number) => {
             await act(async () => {
                 screen.findHostByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
             });
         };
-        await layout('session-header-title-accessory', 110);
-        await layout('session-header-title-measure', 150);
-        await layout('session-header-title-row', 400);
-        expect(screen.getTextContent()).toContain('Orchestrator');
-        await layout('session-header-title-row', 220);
+        await layout('session-header.actions', 180);
+        await layout('session-header.root', 320);
         expect(screen.getTextContent()).toContain('MARK');
-        expect(screen.getTextContent()).not.toContain('Orchestrator');
-        await layout('session-header-title-row', 400);
+        await layout('session-header.root', 900);
         expect(screen.getTextContent()).toContain('Orchestrator');
     });
 
@@ -189,7 +186,7 @@ describe('SessionPaneHeader', () => {
         expect(screen.getTextContent()).toContain('2 need you');
     });
 
-    it('keeps a phone navigation band: Back below the status bar, badges beside the title', async () => {
+    it('keeps a phone navigation band: Back below the status bar, with session metadata', async () => {
         safeAreaState.initial.insets.top = 22;
         const onBack = vi.fn();
         const screen = await renderScreen(<SessionPaneHeader title="Title" badges={['Direct']} onBackPress={onBack} />);
@@ -199,6 +196,229 @@ describe('SessionPaneHeader', () => {
         const band = screen.findHostByTestId('session-header')!;
         const flat = ([] as unknown[]).concat(band.props.style ?? []).flat(Infinity) as Array<Record<string, unknown> | null>;
         expect(flat.some((style) => style?.paddingTop === 22)).toBe(true);
+    });
+
+    it('keeps storage and host metadata below the session title alongside its subtitle', async () => {
+        const badges = ['Direct', 'Claude · workstation-with-a-very-long-hostname'];
+        const screen = await renderScreen(<SessionPaneHeader title="Investigate the session header"
+            badges={badges} subtitle="~/projects/happier" onBackPress={() => {}} />);
+        const titleRow = screen.findHostByTestId('session-header-title-row')!;
+        for (const badge of badges) {
+            expect(titleRow.findAll((node) => String(node.type) === 'Text' && node.props.children === badge)).toHaveLength(0);
+        }
+        const metadata = screen.findHostByTestId('session-header-metadata')!;
+        expect(metadata).toBeTruthy();
+        const text = screen.getTextContent();
+        expect(text.indexOf('~/projects/happier')).toBeLessThan(text.indexOf('Direct'));
+        for (const [index, badge] of badges.entries()) {
+            const label = screen.findHostByTestId(`session-header-badge:${index}:label`)!;
+            expect(label.props.numberOfLines).toBe(1);
+            expect(screen.findHostByTestId(`session-header-badge:${index}`)?.props.accessibilityLabel).toBe(badge);
+        }
+        expect(metadata.findAll((node) => node.props.testID === 'session-header-subtitle').length).toBeGreaterThan(0);
+    });
+
+    type LinkedTaskFixture = Readonly<{
+        sessionId: string;
+        serverId: string;
+        key: string;
+        pluginId: string;
+        taskSession: Readonly<{ sessionId: string; scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope }>;
+        setItem: ReturnType<typeof import('@/dev/testkit/fixtures/workItemsPlugin').createExternalWorkItemsPluginFixture>['setItem'];
+        present: (header: React.ReactElement) => React.ReactElement;
+        /** Live link discoveries the source's own runtime answered. */
+        discoveries: () => number;
+        /** Another plugin's client executable commits beside this source's unchanged registration. */
+        registerUnrelatedPlugin: () => Promise<void>;
+    }>;
+
+    /** One Task linked to the presented Session and one linked elsewhere, through the installed Work Items owner. */
+    async function withLinkedTaskFixture(run: (fixture: LinkedTaskFixture) => Promise<void>) {
+        platformState.os = 'web';
+        const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+        const { buildWorkBoardItemKeyV1 } = await import('@happier-dev/protocol/boards/workBoardV1');
+        const { createExternalWorkItemsPluginFixture, createWorkItemsAccountFixture } = await import('@/dev/testkit/fixtures/workItemsPlugin');
+        const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const appShell = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { SessionSurfacePresenceProvider } = await import('../sessionSurfacePresence');
+        const sessionId = 'linked-session';
+        const serverId = 'home';
+        const controller = new AbortController();
+        const { accountLifetime } = createWorkItemsAccountFixture(serverId, controller.signal);
+        const fixture = createExternalWorkItemsPluginFixture({
+            linked: { title: 'Reconcile invoices', category: 'started', linkedSessions: [{ serverId, sessionId }],
+                page: { pageId: 'tasks', subPath: 'selected/invoices' } },
+            unrelated: { title: 'Unrelated task', category: 'started', linkedSessions: [{ serverId, sessionId: 'other-session' }],
+                page: { pageId: 'tasks', subPath: 'selected/other' } },
+        });
+        const { id: pluginId, version: pluginVersion } = fixture.plugin.manifest;
+        const findLinked = vi.spyOn(fixture.runtime, 'findLinked');
+        const contributes = PluginContributesV2Schema.parse(fixture.plugin.manifest.contributes);
+        const target = { ...fixture.client, platform: 'web' as const };
+        const executionOrigin = { serverIdentityId: 'srv_header_work', materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
+        const occurrenceId = 'current';
+        const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId,
+            definition: contributes.workItems[0]!, executionOrigin };
+        // The Account registry publication and the installed artifact bytes are the test boundaries.
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
+        const snapshot: import('@/components/appShell/plugins/AppShellPluginUiProjection').AppShellPluginUiProjectionValue = {
+            pluginUiProjection: projection, accountLifetime, interactionEnabled: true, pluginBrowserProjection: null,
+            phase: 'current', machineId: 'machine', serverId, platform: 'web', clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        };
+        const spy = vi.spyOn(appShell, 'useAppShellPluginUiProjection').mockImplementation(((selector?: (value: typeof snapshot) => unknown) =>
+            selector ? selector(snapshot) : snapshot) as typeof appShell.useAppShellPluginUiProjection);
+        const composition = getInstalledPluginUiClientExecutableComposition();
+        const cache = createPluginReactNativeBundleCache();
+        const identity = { pluginId, contributionId: 'work-items', artifactId: target.artifactId, platform: target.platform,
+            artifactDigest: `sha256:${'a'.repeat(64)}` as const };
+        cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
+        const activation = { pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId,
+            hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
+            moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
+            backend: { backendId: 'commonJs' as const, available: true, async loadInstalledBundle() { return fixture.activateClient; } },
+        };
+        const registerUnrelatedPlugin = async () => {
+            const other = createExternalWorkItemsPluginFixture({});
+            const otherManifest = { ...other.plugin.manifest, id: 'com.acme.other-work' };
+            const otherOrigin = { ...executionOrigin, materializationRef: { ...executionOrigin.materializationRef, pluginId: otherManifest.id } };
+            const otherIdentity = { ...identity, pluginId: otherManifest.id, artifactDigest: `sha256:${'b'.repeat(64)}` as const };
+            cache.putInstalledArtifact({ identity: otherIdentity, format: 'plainJs', bytes: new Uint8Array([0]) });
+            expect(await composition.reconcile([activation, { ...activation, pluginId: otherManifest.id,
+                executionOrigin: otherOrigin, identity: otherIdentity,
+                backend: { backendId: 'commonJs' as const, available: true, async loadInstalledBundle() { return other.activateClient; } },
+            }])).toMatchObject([{ result: { ok: true } }, { result: { ok: true } }]);
+        };
+        try {
+            expect(await composition.reconcile([activation])).toMatchObject([{ result: { ok: true } }]);
+            await run({
+                sessionId, serverId, pluginId, setItem: fixture.setItem, discoveries: () => findLinked.mock.calls.length,
+                registerUnrelatedPlugin,
+                key: buildWorkBoardItemKeyV1({ kind: 'task', pluginId, qualifiedId: { serverId, id: 'linked' } }),
+                taskSession: { sessionId, scope: accountLifetime.scope },
+                present: header => <SessionSurfacePresenceProvider sessionId={sessionId} focusedOverride visibleOverride
+                    sceneActive routeAnchorOverride={null} presentedWhileVisible>{header}</SessionSurfacePresenceProvider>,
+            });
+        } finally {
+            spy.mockRestore();
+            controller.abort();
+            await composition.unload();
+            taskPagePush.mockClear();
+        }
+    }
+
+    it('opens the source-owned page for a task linked to the presented Session', async () => {
+        const { SessionViewLiveStatusPaneHeader } = await import('./SessionViewLiveStatusPaneHeader');
+        await withLinkedTaskFixture(async ({ key, pluginId, setItem, taskSession, present }) => {
+            const screen = await renderScreen(present(
+                <SessionViewLiveStatusPaneHeader title="Investigate invoices" subtitle="~/work" taskSession={taskSession} />));
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reconcile invoices'));
+                expect(screen.getTextContent()).not.toContain('Unrelated task');
+                await screen.pressByTestIdAsync(`session-header-task-chip:${key}`);
+                expect(taskPagePush).toHaveBeenCalledWith(`/plugins/${pluginId}/tasks/selected/invoices`);
+                await act(async () => setItem('linked', { title: 'Reconcile invoices', category: 'started', linkedSessions: [] }));
+                await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Reconcile invoices'));
+            } finally { await screen.unmount(); }
+        });
+    });
+
+    it('keeps its one live link read when another plugin registers beside the unchanged source', async () => {
+        const { SessionViewLiveStatusPaneHeader } = await import('./SessionViewLiveStatusPaneHeader');
+        const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        await withLinkedTaskFixture(async ({ taskSession, present, discoveries, registerUnrelatedPlugin }) => {
+            const screen = await renderScreen(present(
+                <SessionViewLiveStatusPaneHeader title="Investigate invoices" subtitle="~/work" taskSession={taskSession} />));
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reconcile invoices'));
+                expect(discoveries()).toBe(1);
+                const revision = getInstalledPluginUiClientExecutableComposition().revision();
+                await act(async () => { await registerUnrelatedPlugin(); });
+                expect(getInstalledPluginUiClientExecutableComposition().revision()).toBeGreaterThan(revision);
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+                expect(screen.getTextContent()).toContain('Reconcile invoices');
+                expect(discoveries()).toBe(1);
+            } finally { await screen.unmount(); }
+        });
+    });
+
+    // Owner rulings (UI refinements delta 12, then its 600 px follow-up): the header folds by its own measured
+    // row, not the viewport. When the Task chip would take more of the title column than it leaves, it becomes
+    // one ⋯ row opening the same page; a 600 px desktop pane and a 390 px phone take the same path.
+    it('folds linked Tasks into the header overflow when its measured column is short and keeps the chip when it fits', async () => {
+        const { SessionViewLiveStatusPaneHeader } = await import('./SessionViewLiveStatusPaneHeader');
+        const { resolveSessionViewHeaderProps } = await import('./resolveSessionViewHeaderProps');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { t } = await import('@/text');
+        const { withPopoverWebGlobals } = await import('@/dev/testkit');
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        try { await withLinkedTaskFixture(async ({ sessionId, serverId, key, pluginId, taskSession, present }) => {
+            const session = createSessionFixture({ id: sessionId, serverId, metadata: { path: '/tmp/invoices', host: 'test-host' } });
+            const headerAt = (windowWidth: number) => resolveSessionViewHeaderProps({
+                isDataReady: true, session, sessionId, paneScopeId: 'pane-1', windowWidth, taskSession,
+                sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
+                sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,
+                sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false,
+                workSummary: { outstanding: 1, needsYou: 1, stalled: 0, sessions: 1, runs: 0 },
+                navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false,
+                router: { push: () => {}, navigate: () => {} }, actionIconColor: '#000', headerTintColor: '#000',
+                statusErrorColor: '#f00', externalSessionRuntime: null,
+            });
+            const taskRowId = `header.task:${key}`;
+            const chipID = `session-header-task-chip:${key}`;
+            // The layout boundary: what the browser measured for the title column and the chip's own width.
+            const layout = async (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string, width: number) => {
+                await act(async () => {
+                    for (const node of screen.findAllByTestId(testID)) node.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 20 } } });
+                });
+            };
+            const renderMeasured = async (windowWidth: number, columnPx: number) => {
+                const screen = await renderScreen(present(<SessionViewLiveStatusPaneHeader {...headerAt(windowWidth)} />));
+                await vi.waitFor(() => expect(screen.findAllByTestId(chipID).length).toBeGreaterThan(0));
+                await layout(screen, 'session-header-task-links', 246);
+                await layout(screen, 'session-header-title-row', columnPx);
+                return screen;
+            };
+            const openMenuRows = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+                await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
+                return () => screen.findByType(DropdownMenu).props.items as ReadonlyArray<{ id: string; title: string }>;
+            };
+            const expectFolded = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+                expect(screen.findAllByTestId(chipID)).toHaveLength(0);
+                const rows = await openMenuRows(screen);
+                await vi.waitFor(() => expect(rows().find(row => row.id === taskRowId)?.title)
+                    .toBe(`${t('boards.kinds.task')} · Reconcile invoices`));
+                expect(rows().filter(row => row.id.startsWith('header.task:'))).toHaveLength(1);
+                return rows;
+            };
+
+            // A 600 px desktop window whose Session pane leaves the title column no room beside its actions.
+            const pane = await renderMeasured(600, 0);
+            try {
+                await expectFolded(pane);
+                await act(async () => { pane.findByType(DropdownMenu).props.onSelect(taskRowId); });
+                await vi.waitFor(() => expect(taskPagePush).toHaveBeenCalledWith(`/plugins/${pluginId}/tasks/selected/invoices`));
+            } finally { await pane.unmount(); }
+
+            const phone = await renderMeasured(390, 192);
+            try { await expectFolded(phone); } finally { await phone.unmount(); }
+
+            const wide = await renderMeasured(1440, 545);
+            try {
+                expect(wide.findAllByTestId(chipID).length).toBeGreaterThan(0);
+                const rows = await openMenuRows(wide);
+                expect(rows().length).toBeGreaterThan(0);
+                expect(rows().some(row => row.id.startsWith('header.task:'))).toBe(false);
+                // The column narrowing later (a pane resize) folds the chip it already measured; widening unfolds it.
+                await layout(wide, 'session-header-title-row', 300);
+                await expectFolded(wide);
+                await layout(wide, 'session-header-title-row', 545);
+                expect(wide.findAllByTestId(chipID).length).toBeGreaterThan(0);
+            } finally { await wide.unmount(); }
+        }); } finally { restorePopoverGlobals(); }
     });
 
     it('suppresses session-scoped testIDs when the session screen is hidden', async () => {
@@ -249,19 +469,23 @@ describe('SessionPaneHeader', () => {
         expect(input()?.props.value).toBe('Fix the modal remount');
     });
 
-    it('keeps the title\'s hit area from covering the lineage breadcrumb stacked flush above it', async () => {
+    it('reads the origin under the title, after the folder, and keeps the title\'s hit area off it', async () => {
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
-            <SessionPaneHeader title="Worker" lineage={React.createElement('Text', null, 'Lead')}
+            <SessionPaneHeader title="Worker" subtitle="Home folder" lineage={React.createElement('Text', { testID: 'lineage' }, 'Lead')}
                 rename={{ sessionId: 'session-without-home', serverId: null }} />
         </HappierUiPlatformProvider>);
+        // Owner 11-15: the origin belongs below the title with the folder label, never above it.
+        const metadata = screen.findHostByTestId('session-header-metadata')!;
+        expect(metadata.findAll((node) => node.props.testID === 'lineage').length).toBeGreaterThan(0);
+        expect(metadata.findAll((node) => node.props.testID === 'session-header-subtitle').length).toBeGreaterThan(0);
         await act(async () => {
             screen.findHostByTestId('session-header-title')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 120, height: 20 } } });
         });
         const slop = screen.findHostByTestId('session-header-title')!.props.hitSlop as Record<'top' | 'bottom', number>;
-        // The breadcrumb sits flush against the title, so the title takes none of that side; below it nothing competes.
-        expect(slop.top).toBe(0);
-        expect(slop.bottom).toBeGreaterThan(0);
+        // The origin sits flush under the title, so the title takes none of that side; above it nothing competes.
+        expect(slop.bottom).toBe(0);
+        expect(slop.top).toBeGreaterThan(0);
     });
 
     it('shows the title as plain text where it cannot be renamed', async () => {

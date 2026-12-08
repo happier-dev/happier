@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { buildStackFixtureEnv } from '../../testkit/core/env_scope.mjs';
 import { sanitizeStackTestRunnerEnv } from './test_env.mjs';
 
 test('sanitizeStackTestRunnerEnv removes live stack and server scope from inherited env', () => {
@@ -128,4 +129,24 @@ test('sanitizeStackTestRunnerEnv preserves sanitizer-owned isolation across nest
   assert.equal(nested.HAPPIER_STACK_REPO_DIR, '/workspace/happier');
   assert.equal(nested.HOME, join(root, 'user'));
   assert.equal(nested.USERPROFILE, join(root, 'user'));
+});
+
+test('fixture env strips the Session CLI and server identity as well as Stack identity', () => {
+  const env = buildStackFixtureEnv({
+    stripStackEnv: true,
+    baseEnv: {
+      HAPPIER_STACK_STACK: 'host',
+      HAPPIER_HOME_DIR: '/host/cli',
+      HAPPIER_SERVER_URL: 'http://127.0.0.1:4567',
+      HAPPIER_LOCAL_SERVER_URL: 'http://127.0.0.1:4567',
+      HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'host-daemon',
+      PATH: '/bin',
+    },
+  });
+  assert.equal(env.HAPPIER_STACK_STACK, undefined);
+  assert.equal(env.HAPPIER_HOME_DIR, undefined);
+  assert.equal(env.HAPPIER_SERVER_URL, undefined);
+  assert.equal(env.HAPPIER_LOCAL_SERVER_URL, undefined);
+  assert.equal(env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID, undefined);
+  assert.equal(env.PATH, '/bin');
 });

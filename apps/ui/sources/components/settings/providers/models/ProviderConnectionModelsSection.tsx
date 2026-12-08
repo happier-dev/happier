@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -13,7 +13,8 @@ import { ProviderModelManager } from '@/providers/models/ProviderModelManager';
 import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
 import { ProviderManualModelsField } from '../ProviderManualModelsField';
-import { ProviderReasoningEffortChips } from '../ProviderReasoningEffortField';
+import { ProviderReasoningEffortField } from '../ProviderReasoningEffortField';
+import { ProviderModelContextWindowField } from '../ProviderModelContextWindowField';
 import type { ProviderConnectionModelsSectionState } from './useProviderConnectionModelsSection';
 
 /**
@@ -67,10 +68,10 @@ export function ProviderConnectionModelsPage(props: Readonly<{
                     isOpen={models.editorOpen}
                     onOpenChange={models.onEditorOpenChange}
                     title={t('settingsProviders.models.add')}
-                    // Editing one model's tiers replaces the add row with just its form.
+                    // Editing one model replaces the add row with just its form, named in the help line.
                     {...(models.editingModel ? { trigger: null } : { subtitle: t('settingsProviders.models.addDescription') })}
                     helpText={models.editorError ?? (models.editingModel
-                        ? t('settingsProviders.models.editEffortHelp', { model: models.editingModel.name ?? models.editingModel.id })
+                        ? t('settingsProviders.models.generationHelp', { model: models.editingModel.name ?? models.editingModel.id })
                         : t('settingsProviders.models.addHelp'))}
                     onCancel={() => models.onEditorOpenChange(false)}
                     onSave={models.onSaveManualEditor}
@@ -81,24 +82,35 @@ export function ProviderConnectionModelsPage(props: Readonly<{
                     saveLabel={models.editingModel ? t('common.save') : t('settingsProviders.models.add')}
                     autoFocusRef={models.editingModel ? undefined : models.manualModelsRef}
                 >
-                    {models.editingModel ? (
-                        <ProviderReasoningEffortChips
-                            testID="provider-manual-model-effort"
-                            levels={models.manualEffortLevels}
-                            disabled={models.savingManualModels}
-                            onChange={models.onManualEffortLevelsChange}
-                        />
-                    ) : (
-                        <ProviderManualModelsField
-                            ref={models.manualModelsRef}
-                            value={models.manualModelText}
+                    {/* One column of equal fields: the model IDs (when adding), reasoning effort, context window. */}
+                    <View style={styles.editorFields}>
+                        {models.editingModel ? (
+                            <ProviderReasoningEffortField
+                                testID="provider-manual-model-effort"
+                                description={t('settingsProviders.models.reasoningEffortModelDescription')}
+                                levels={models.manualEffortLevels}
+                                disabled={models.savingManualModels}
+                                onChange={models.onManualEffortLevelsChange}
+                            />
+                        ) : (
+                            <ProviderManualModelsField
+                                ref={models.manualModelsRef}
+                                value={models.manualModelText}
+                                editable={!models.savingManualModels}
+                                errorText={models.editorError}
+                                onChangeText={models.onManualModelTextChange}
+                                reasoningEffortLevels={models.manualEffortLevels}
+                                onReasoningEffortLevelsChange={models.onManualEffortLevelsChange}
+                            />
+                        )}
+                        <ProviderModelContextWindowField
+                            value={models.manualContextWindowText}
                             editable={!models.savingManualModels}
-                            errorText={models.editorError}
-                            onChangeText={models.onManualModelTextChange}
-                            reasoningEffortLevels={models.manualEffortLevels}
-                            onReasoningEffortLevelsChange={models.onManualEffortLevelsChange}
+                            error={models.contextWindowError}
+                            onChangeText={models.onManualContextWindowTextChange}
+                            onSubmitEditing={models.onSaveManualEditor}
                         />
-                    )}
+                    </View>
                 </InlineAddExpander>
             ) : models.manualModelPolicy === 'catalog-only' ? (
                 <Item
@@ -239,3 +251,10 @@ function OutputAllowanceEditor(props: Readonly<{
         </InlineAddExpander>
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // The editor's fields stand one section step apart, under the help line.
+    editorFields: {
+        gap: theme.space.s16,
+    },
+}));

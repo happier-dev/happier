@@ -7,6 +7,8 @@ vi.unmock('./iconRegistryHuge.generated');
 const { readIconSvgMarkup, readIconSvgCssUrl } =
   await import('./iconSvgMarkup');
 const { setIconFamily, getIconFamily } = await import('./iconFamily');
+const { preloadPhosphorIconRegistry } = await import('./resolvePhosphorIconGlyph');
+await preloadPhosphorIconRegistry();
 
 const CHIP_GLYPHS = [
   'file',

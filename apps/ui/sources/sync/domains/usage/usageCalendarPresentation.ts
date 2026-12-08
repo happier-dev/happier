@@ -1,11 +1,13 @@
 import { resolveUsageBucketBounds, resolveUsageCalendarDateStart } from '@happier-dev/protocol/usage/usageCalendar';
-import { type UsageAnalyticsCoverage, type UsageAnalyticsGranularity, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol';
+import { resolveUsageAccountingCalendarPeriod } from '@happier-dev/protocol/usage/usageAgentCalendar';
+import { type UsageAnalyticsCoverage, type UsageAnalyticsGranularity, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageQueryPeriod, type UsageQuery, type UsageRelativePeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getPreferredLanguage, t } from '@/text';
 import { formatUsageCalendarDate as formatSharedUsageCalendarDate, formatUsageCalendarRange }
     from '@happier-dev/protocol/usage/usageFormatting';
+import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
 /** Shared presentation semantics from the admitted query: fixed offsets and exclusive ends. */
 export type UsageCalendarRange = Readonly<{
@@ -15,9 +17,20 @@ export type UsageCalendarRange = Readonly<{
     timeZoneOffsetMinutes: number;
 }>;
 
-/** An open range is drawn only as far as the producer witnessed it, never up to the viewer's clock. */
+/**
+ * How many days a calendar of this range draws as one strip of day cells; a range longer than a month draws the week
+ * grid instead (`undefined`). The settled calendar and the room its first read holds both ask here.
+ */
+export function resolveUsageCalendarStripDays(range: Readonly<{ startMs: number; endMs: number; timeZoneOffsetMinutes: number }>): number | undefined {
+    const days = Math.max(0, Math.round((resolveUsageBucketBounds('day', range.endMs - 1, range.timeZoneOffsetMinutes).bucketStartMs
+        - resolveUsageBucketBounds('day', range.startMs, range.timeZoneOffsetMinutes).bucketStartMs) / 86_400_000) + 1);
+    return days <= USAGE_CALENDAR_STRIP_MAX_DAYS ? days : undefined;
+}
+const USAGE_CALENDAR_STRIP_MAX_DAYS = 30;
+
+/** Current calendars carry their admitted range; older replies retain their witnessed endpoint. */
 export function resolveUsageShownCalendarRange(query: UsageQuery, coverage?: UsageAnalyticsCoverage,
-    accounting?: UsageAnalyticsQueryResponse): UsageCalendarRange | null {
+    accounting?: UsageAnalyticsQueryResponse, observationRange?: UsageQueryResultSlice['accountingObservationRange']): UsageCalendarRange | null {
     // Older open-ended responses already witness their last observation/day. Source freshness
     // can be older than those observations and the viewer clock cannot extend retained facts.
     let firstObserved: number | undefined;
@@ -26,7 +39,9 @@ export function resolveUsageShownCalendarRange(query: UsageQuery, coverage?: Usa
         firstObserved = firstObserved === undefined ? startMs : Math.min(firstObserved, startMs);
         witnessedEnd = witnessedEnd === undefined ? endMs : Math.max(witnessedEnd, endMs);
     };
-    for (const row of accounting?.contributions ?? []) witness(row.observedAtMs, row.observedAtMs + 1);
+    const observed = accounting?.summary?.observationRange ?? observationRange;
+    if (observed) witness(observed.startMs, observed.endMs);
+    else for (const row of accounting?.contributions ?? []) witness(row.observedAtMs, row.observedAtMs + 1);
     // Full bucket bounds are only a fallback for older readers without observation timestamps.
     if (witnessedEnd === undefined) {
         for (const bucket of accounting?.series ?? []) witness(bucket.bucketStartMs, bucket.bucketEndMs);
@@ -35,19 +50,23 @@ export function resolveUsageShownCalendarRange(query: UsageQuery, coverage?: Usa
             witness(startMs, startMs + 86_400_000);
         }
     }
-    const endMs = query.period.endMs ?? coverage?.range.endMs ?? witnessedEnd;
+    const carried = accounting?.summary?.accountingCalendar?.value;
+    const endMs = query.period.endMs ?? carried?.period.endMs ?? coverage?.range.endMs ?? witnessedEnd;
     if (endMs === undefined) return null;
     const relativeName = 'relative' in query.period ? query.period.relative : undefined;
     const relative = relativeName !== undefined ? resolveUsageQueryPeriod(query, endMs - 1) : null;
-    // All time shows retained history; an explicitly pinned epoch start stays exact.
-    const startMs = relativeName === 'all' ? firstObserved
-        : relative?.startMs ?? query.period.startMs ?? coverage?.range.startMs;
-    return { ...(startMs !== undefined ? { startMs } : {}), endMs,
+    const period = resolveUsageAccountingCalendarPeriod({
+        period: { startMs: relative?.startMs ?? query.period.startMs, endMs }, accounting,
+        timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, observationStartMs: firstObserved,
+    });
+    return { ...period,
         granularity: query.granularity, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes };
 }
 
 /** Missing counts are zero only where the producer proves complete accounting for that interval. */
-export function usageMissingBucketValue(startMs: number, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage): 0 | null {
+export function usageMissingBucketValue(startMs: number, range: UsageCalendarRange, coverage?: UsageAnalyticsCoverage,
+    recordedBucketStarts?: ReadonlySet<number>): 0 | null {
+    if (recordedBucketStarts?.has(startMs)) return 0;
     if (coverage?.range.complete !== true) return null;
     const endMs = resolveUsageBucketBounds(range.granularity, startMs, range.timeZoneOffsetMinutes).bucketEndMs;
     const countedStart = Math.max(startMs, range.startMs ?? startMs);
@@ -62,13 +81,30 @@ export function formatUsageCalendarDate(timestampMs: number, timeZoneOffsetMinut
     return formatSharedUsageCalendarDate(timestampMs, timeZoneOffsetMinutes, options, locales ?? getPreferredLanguage(), formatWithCachedDateTimeFormatter);
 }
 
+export function formatUsageWeeklyBucketLabel(startMs: number, range: UsageCalendarRange): string {
+    const { bucketEndMs } = resolveUsageBucketBounds('week', startMs, range.timeZoneOffsetMinutes);
+    const from = Math.max(startMs, range.startMs ?? startMs);
+    const end = Math.min(bucketEndMs, range.endMs);
+    const label = (ms: number) => formatUsageCalendarDate(ms, range.timeZoneOffsetMinutes, { month: 'short', day: 'numeric' });
+    return from < end && (from > startMs || end < bucketEndMs)
+        ? t('usage.board.charts.partialWeek', { from: label(from), to: label(end - 1) }) : label(startMs);
+}
+
 /** Observation clocks use the viewer's local calendar, not the queried accounting bucket offset. */
+function isUsageObservationOnCurrentDay(timestampMs: number, nowMs: number): boolean {
+    return new Date(timestampMs).toDateString() === new Date(nowMs).toDateString();
+}
+
+export function isUsageObservationFromEarlierDay(timestampMs: number, nowMs = Date.now()): boolean {
+    return timestampMs < nowMs && !isUsageObservationOnCurrentDay(timestampMs, nowMs);
+}
+
 export function formatUsageObservedAt(timestampMs: number, nowMs = Date.now(), locales?: Intl.LocalesArgument): string {
-    const observed = new Date(timestampMs);
-    const now = new Date(nowMs);
-    const today = observed.getFullYear() === now.getFullYear() && observed.getMonth() === now.getMonth() && observed.getDate() === now.getDate();
+    const today = isUsageObservationOnCurrentDay(timestampMs, nowMs);
+    // The date joins an earlier day's time; the year only another year's (acceptance 11-22 #27).
+    const thisYear = new Date(timestampMs).getFullYear() === new Date(nowMs).getFullYear();
     return formatWithCachedDateTimeFormatter(timestampMs, locales ?? getPreferredLanguage(), { hour: 'numeric', minute: '2-digit',
-        ...(!today ? { year: 'numeric', month: 'short', day: 'numeric' } as const : {}) });
+        ...(!today ? { month: 'short', day: 'numeric', ...(thisYear ? {} : { year: 'numeric' }) } as const : {}) });
 }
 
 /** Exact selected dates; a named rolling preset cannot be recovered from a range's duration. */

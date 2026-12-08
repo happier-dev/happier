@@ -1,13 +1,28 @@
 import * as React from 'react';
 import * as Clipboard from 'expo-clipboard';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { JsonValue, WorkflowProgressEnvelopeV1, WorkflowResultContract } from '@happier-dev/protocol';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ModalProvider } from '@/modal';
-import { WorkflowReviewCard, type WorkflowReviewCardProps } from './WorkflowReviewCard';
+import { t } from '@/text';
+import { WorkflowReviewCard, WorkflowReviewValue, type WorkflowReviewCardProps, type WorkflowReviewDraft } from './WorkflowReviewCard';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
+
+const resultList = vi.hoisted(() => ({ boundary: null as import('@/dev/testkit/mocks/legendList').CapturingLegendListMockState | null }));
+vi.mock('@legendapp/list/react-native', async original => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    const mock = createCapturingLegendListMock({ original: await original<Record<string, unknown>>(), renderItems: true, renderItemLimit: 5 });
+    resultList.boundary = mock.state;
+    return mock.module;
+});
 
 const retireCards: Array<() => Promise<void>> = [];
+beforeEach(() => {
+    installBrowserClipboardBoundary(async text => { await Clipboard.setStringAsync(text); });
+});
 afterEach(async () => {
     for (const retire of retireCards.splice(0)) await retire();
     await standardCleanup();
@@ -47,8 +62,10 @@ function progress(overrides: Partial<WorkflowProgressEnvelopeV1> = {}): Workflow
 async function mount(extra: Partial<WorkflowReviewCardProps> = {}) {
     const onComplete = vi.fn(async () => {});
     let publish!: (value: WorkflowProgressEnvelopeV1, revision: string) => void;
+    let currentDraft: WorkflowReviewDraft | undefined;
     function Host() {
-        const [draft, onChangeDraft] = React.useState<{ text: string; contentRevision: string }>();
+        const [draft, onChangeDraft] = React.useState<WorkflowReviewDraft>();
+        currentDraft = draft;
         const [publication, setPublication] = React.useState({ progress: extra.progress ?? progress(), revision: extra.contentRevision ?? '7' });
         const [reading, onChangeReading] = React.useState(() => extra.reading
             ?? { value: publication.progress.result, revision: publication.revision });
@@ -59,7 +76,7 @@ async function mount(extra: Partial<WorkflowReviewCardProps> = {}) {
     }
     const screen = await renderScreen(<Host />, { wrapper: ReviewCardProvider });
     retireCards.push(() => screen.update(<></>));
-    return { screen, onComplete,
+    return { screen, onComplete, readDraft: () => currentDraft,
         publish: async (value: WorkflowProgressEnvelopeV1, revision: string) => { await act(async () => publish(value, revision)); } };
 }
 async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, id: string, value: string) {
@@ -67,6 +84,149 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, id: 
 }
 
 describe('WorkflowReviewCard', () => {
+    it('opens the exact wait resource and requires the authored note before accepting the selected choice', async () => {
+        const intent = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' } as const;
+        const onOpenWaitResource = vi.fn(async () => true);
+        const { screen, onComplete } = await mount({ waitForYou: true, contract: undefined, onOpenWaitResource,
+            progress: progress({ blockKind: 'wait', result: undefined, wait: {
+                waitKind: 'Deploy approval', links: [{ label: 'Pull request', intent }],
+                choices: [{ id: 'hold', label: 'Hold', description: 'Leave the preview in place', requireNote: true }],
+            } }) });
+        expect(screen.getTextContent()).toContain('Deploy approval');
+        expect(screen.getTextContent()).toContain('Leave the preview in place');
+        await screen.pressByTestIdAsync('review-wait-link-0');
+        expect(onOpenWaitResource).toHaveBeenCalledWith(intent);
+        await screen.pressByTestIdAsync('review-wait-choice-hold');
+        expect(screen.findHostByTestId('review-use')?.props.accessibilityState?.disabled).toBe(true);
+        await changeText(screen, 'review-wait-note', '  Retest on Monday  ');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: 'hold', note: 'Retest on Monday' });
+        await screen.pressByTestIdAsync('review-wait-withdraw');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'withdraw', expectedContentRevision: '7' });
+    });
+
+    it('lets the shared viewport mount result rows while preserving the entire list for inspection and copy', async () => {
+        const values = Array.from({ length: 500 }, (_, i) => `Result ${i}`);
+        const { screen } = await mount({ contract: undefined, progress: progress({ result: values }), readOnly: true });
+        expect(resultList.boundary?.props?.data).toHaveLength(500);
+        expect(screen.findHostByTestId('review-value-0')).toBeTruthy();
+        expect(screen.findHostByTestId('review-value-499')).toBeNull();
+        await screen.pressByTestIdAsync('review-copy');
+        expect(Clipboard.setStringAsync).toHaveBeenCalledWith(JSON.stringify(values, null, 2));
+    });
+    it('retains intermediate decimal text in the invocation draft across a remount', async () => {
+        const numeric: WorkflowResultContract = { kind: 'json', schema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] } };
+        const { screen, readDraft, onComplete } = await mount({ contract: numeric, progress: progress({ result: { amount: 0 } }), waitForYou: true });
+        await changeText(screen, 'review-field-amount', '1');
+        await changeText(screen, 'review-field-amount', '1.');
+        expect(screen.findByTestId('review-field-amount')?.props.value).toBe('1.');
+        const draft = readDraft();
+        const remounted = await mount({ contract: numeric, draft, progress: progress({ result: { amount: 0 } }), waitForYou: true });
+        expect(remounted.screen.findByTestId('review-field-amount')?.props.value).toBe('1.');
+        await changeText(screen, 'review-field-amount', '1.5');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: { amount: 1.5 } });
+    });
+    it('answers an authored List and boolean through labelled fields while retaining exact array values', async () => {
+        const { screen, onComplete } = await mount({ waitForYou: true, progress: progress({ result: { names: [], approved: false } }),
+            contract: { kind: 'json', schema: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' }, title: 'Names' }, approved: { type: 'boolean' } }, required: ['names', 'approved'] } } });
+        expect(screen.findByTestId('review-editor')).toBeNull();
+        expect(screen.findByTestId('review-field-names')?.props.accessibilityLabel).toBe('Names');
+        await changeText(screen, 'review-field-names', '["Cedar","Maple"]');
+        await screen.pressByTestIdAsync('review-field-approved:true');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: { names: ['Cedar', 'Maple'], approved: true } });
+    });
+    it('reads a for-each result as one row per item, never as raw JSON with internal keys', async () => {
+        const value = [
+            { index: 0, status: 'completed', results: { answer: 'Cedar is ready' } },
+            { index: 1, status: 'completed', results: { answer: 'Maple is ready' } },
+        ];
+        const { screen } = await mount({ progress: progress({ blockKind: 'loop', result: value }), contract: undefined, readOnly: true });
+        const read = screen.getTextContent();
+        expect(read.includes('Cedar is ready')).toBe(true);
+        expect(read.includes('Maple is ready')).toBe(true);
+        for (const internal of ['"index"', 'status', 'results', '{', '[']) expect(read.includes(internal)).toBe(false);
+        expect(screen.findHostByTestId('review-value-0')).toBeTruthy();
+        expect(screen.findHostByTestId('review-value-1')).toBeTruthy();
+    });
+    it('reads object fields by their human names and nested values as words', async () => {
+        const screen = await renderScreen(<WorkflowReviewValue value={{ releaseTitle: 'Happier 0.3', counts: { fixed: 491, reopened: 9 } }}
+            contract={undefined} testIDPrefix="result" />);
+        const read = screen.getTextContent();
+        expect(read.includes('releaseTitle')).toBe(false);
+        expect(read.includes('Release')).toBe(true);
+        expect(read.includes('Fixed: 491')).toBe(true);
+        expect(read.includes('{')).toBe(false);
+    });
+    it('reads an empty list as None, bare or paged, never as its serialization or its cursor', async () => {
+        for (const value of [[], { items: [], cursor: null }]) {
+            const screen = await renderScreen(<WorkflowReviewValue value={value} contract={undefined}
+                testIDPrefix="result" />);
+            const read = screen.getTextContent();
+            expect(read).toContain(t('workflows.page.inspector.none'));
+            expect(read.includes('[]')).toBe(false);
+            expect(read.toLowerCase().includes('cursor')).toBe(false);
+        }
+    });
+    it('reads authored input without disclosing provider rendering or resolved context values', async () => {
+        const authored = { document: { text: 'Authored objective @source today', displayText: 'Authored objective @source today',
+            references: [{ kind: 'external.reference', ref: 'external:identity-only', token: '@source', label: 'Source reference' }], attachments: [] },
+            renderedText: 'provider-only-envelope', input: [{ privateContext: 'resolved-only-context' }] };
+        const screen = await renderScreen(<WorkflowReviewValue value={authored} contract={undefined} testIDPrefix="input" />);
+        const visible = screen.getTextContent();
+        expect(visible.includes('Authored objective')).toBe(true);
+        expect(visible.includes(authored.renderedText)).toBe(false);
+        expect(visible.includes('resolved-only-context')).toBe(false);
+        expect(visible.includes('privateContext')).toBe(false);
+        expect(visible.includes('Source reference')).toBe(true);
+        expect(visible.includes('external:identity-only')).toBe(false);
+    });
+    it('reads an authored input as one document with its references as inline chips, not separate rows', async () => {
+        const authored = { document: { text: 'Compare with @source before answering', references: [
+            { kind: 'external.reference', ref: 'external:identity-only', token: '@source', label: 'Source reference' }], attachments: [] },
+            input: [] };
+        const screen = await renderScreen(<WorkflowReviewValue value={authored} contract={undefined} testIDPrefix="input" />);
+        const document = screen.findHostByTestId('agent-input-document-preview-text');
+        expect(document).toBeTruthy();
+        const read = screen.getTextContent();
+        // One document: the chip label replaces its token inside the sentence.
+        expect(read.indexOf('Compare with')).toBeLessThan(read.indexOf('Source reference'));
+        expect(read.indexOf('Source reference')).toBeLessThan(read.indexOf('before answering'));
+        expect(read.includes('@source')).toBe(false);
+        expect(screen.findHostByTestId('input-value-input-0')).toBeFalsy();
+    });
+    it('leads with the result and one decision; Edit and Discuss are quiet words, Generate states its consequence (07 §Hold card, audit F9)', async () => {
+        const { screen } = await mount({ onDiscuss: () => {} });
+        const text = screen.getTextContent();
+        expect(text).toContain('workflows.review.generateBody');
+        expect(text).not.toContain('workflows.review.discussBody');
+        expect(text).toContain('workflows.review.generate');
+        expect(screen.findByTestId('review-state')).toBeTruthy();
+        expect(screen.findByTestId('review-copy')).toBeTruthy();
+        expect(screen.findByTestId('review-show-full')).toBeTruthy();
+        const quiet = screen.findByTestId('review-quiet-actions')!;
+        for (const testID of ['review-edit', 'review-discuss']) {
+            expect(quiet.findAll((node) => node.props.testID === testID).length).toBeGreaterThan(0);
+        }
+        expect(quiet.findAll((node) => node.props.testID === 'review-generate')).toHaveLength(0);
+        expect(screen.findByTestId('review-generate')).not.toBeNull();
+        const order = screen.getTextContent();
+        expect(order.indexOf('Published')).toBeLessThan(order.indexOf('workflows.review.useResult'));
+        expect(order.indexOf('workflows.review.useResult')).toBeLessThan(order.indexOf('workflows.review.generate'));
+    });
+    it('heads a held value with its source and Copy, or, with no source, with the Result header as a settled one (FIN-DESIGN-ACCEPT-4 B)', async () => {
+        const sourceless = await mount();
+        // No empty band over the value: Copy and Expand join the Result header, one result anatomy.
+        expect(sourceless.screen.findByTestId('review-value-head')).toBeFalsy();
+        expect(sourceless.screen.getTextContent()).toContain('workflows.review.title');
+        expect(sourceless.screen.findByTestId('review-copy')).toBeTruthy();
+        await sourceless.screen.update(<></>);
+        const sourced = await mount({ resultSourceLabel: 'Answered by Ana' });
+        expect(sourced.screen.findByTestId('review-value-head')).toBeTruthy();
+        expect(sourced.screen.getTextContent()).toContain('Answered by Ana');
+        expect(sourced.screen.getTextContent()).not.toContain('workflows.review.title');
+    });
     it('reads declared result fields in schema order while keeping undeclared output values', async () => {
         const { screen } = await mount({ contract: { kind: 'json', schema: { type: 'object', properties: {
             version: { type: 'string', title: 'Version' }, summary: { type: 'string', title: 'Summary' },
@@ -74,9 +234,10 @@ describe('WorkflowReviewCard', () => {
         const text = screen.getTextContent();
         expect(text).toContain('Version');
         expect(text).toContain('Summary');
-        expect(text).toContain('extra');
+        // An undeclared value keeps its row under its human name (FIN-DESIGN-REVIEW H2: no raw keys).
+        expect(text).toContain('Extra');
         expect(text.indexOf('Version')).toBeLessThan(text.indexOf('Summary'));
-        expect(text.indexOf('Summary')).toBeLessThan(text.indexOf('extra'));
+        expect(text.indexOf('Summary')).toBeLessThan(text.indexOf('Extra'));
         expect(text).toContain('Retained');
     });
     it('retains fieldless Wait Continue while exact evidence is unconfirmed without treating edit access as revoked', async () => {
@@ -87,23 +248,28 @@ describe('WorkflowReviewCard', () => {
         expect(onComplete).not.toHaveBeenCalled();
         expect(screen.findAllHostsByTestId('review-editor')).toHaveLength(0);
     });
-    it('keeps the draft and exact reading until an explicit newer-value choice', async () => {
-        const { screen, onComplete, publish } = await mount();
+    it('keeps the revision 8 draft against publication 9 after Keep, then warns for revision 10', async () => {
+        const { screen, onComplete, publish } = await mount({ contentRevision: '8' });
         await screen.pressByTestIdAsync('review-edit');
         await changeText(screen, 'review-field-summary', 'My edits');
         const editor = screen.findByTestId('review-field-summary');
-        await publish(progress({ result: { summary: 'Newer', approved: true } }), '8');
+        await publish(progress({ result: { summary: 'Newer', approved: true } }), '9');
         expect(screen.findByTestId('review-field-summary')?.props.value).toBe('My edits');
         expect(screen.findByTestId('review-field-summary')).toBe(editor);
         await screen.pressByTestIdAsync('review-keep-edits');
+        expect(screen.findByTestId('review-newer')).toBeNull();
         await screen.pressByTestIdAsync('review-use');
-        expect(onComplete).toHaveBeenLastCalledWith({ mode: 'use_result', expectedContentRevision: '7',
+        expect(onComplete).toHaveBeenLastCalledWith({ mode: 'use_result', expectedContentRevision: '9',
             value: { summary: 'My edits', approved: false, retained: { exact: [1, 2] } } });
-        await publish(progress({ result: { summary: 'Latest', approved: true } }), '9');
+        await publish(progress({ result: { summary: 'Latest', approved: true } }), '10');
+        expect(screen.findByTestId('review-newer')).not.toBeNull();
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenLastCalledWith({ mode: 'use_result', expectedContentRevision: '9',
+            value: { summary: 'My edits', approved: false, retained: { exact: [1, 2] } } });
         await screen.pressByTestIdAsync('review-use-newer');
         expect(screen.findByTestId('review-field-summary')).toBeNull();
         await screen.pressByTestIdAsync('review-use');
-        expect(onComplete).toHaveBeenLastCalledWith({ mode: 'use_result', expectedContentRevision: '9' });
+        expect(onComplete).toHaveBeenLastCalledWith({ mode: 'use_result', expectedContentRevision: '10' });
         expect(screen.getTextContent()).toContain('Latest');
     });
     it('preserves an invalid raw buffer when inspecting and keeping a newer result', async () => {
@@ -121,7 +287,9 @@ describe('WorkflowReviewCard', () => {
         const value: JsonValue = kind === 'text' ? long : kind === 'plan' ? { document: long, proposal: { name: 'Keep me' } } : { summary: long, approved: false };
         const { screen, publish, onComplete } = await mount({ progress: progress({ result: value }),
             contract: kind === 'text' ? { kind: 'text' } : { kind: 'json', schema: { type: 'object' } } });
-        const preview = screen.findByTestId('review-preview-scroll');
+        // The canonical web list adapts content size from recycler state; exercise the
+        // neutral viewport contract here, whose backend event adaptation has its own tests.
+        const preview = kind === 'object' ? screen.findByType(VirtualizedList as never) : screen.findByTestId('review-preview-scroll');
         expect(preview).not.toBeNull();
         const maxHeight = preview?.props.style.maxHeight;
         expect(maxHeight).toBeGreaterThan(0);
@@ -238,7 +406,8 @@ describe('WorkflowReviewCard', () => {
         expect(screen.findByTestId('review-newer')).not.toBeNull();
         expect(screen.findByTestId('review-field-summary')?.props.value).toBe('Local edit');
         await changeText(screen, 'review-field-summary', 'Still local');
-        expect(onChangeDraft).toHaveBeenLastCalledWith({ text: JSON.stringify({ summary: 'Still local', approved: true }, null, 2), contentRevision: '7' });
+        expect(onChangeDraft).toHaveBeenLastCalledWith({ text: JSON.stringify({ summary: 'Still local', approved: true }, null, 2), contentRevision: '7',
+            editedAt: expect.any(Number), rawTextValues: { summary: 'Still local' } });
         await screen.pressByTestIdAsync('review-use');
         expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value: { summary: 'Local edit', approved: true } });
     });
@@ -328,6 +497,67 @@ describe('WorkflowReviewCard', () => {
         await screen.pressByTestIdAsync('review-generate');
         expect(onComplete).toHaveBeenCalledWith({ mode: 'generate', expectedContentRevision: '7' });
     });
+    it('offers Stop for an in-flight generation through its owning session interrupt', async () => {
+        const onStopGeneration = vi.fn(async () => {});
+        const { screen } = await mount({ lifecycle: 'running', generation: { attempt: '1', onStop: onStopGeneration },
+            progress: progress() });
+        await screen.pressByTestIdAsync('review-stop-generation');
+        expect(onStopGeneration).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('review-use')).toBeNull();
+    });
+    it('keeps the Open PR disagreement on the existing Wait decision and Stop paths', async () => {
+        const stop = vi.fn();
+        const { screen, onComplete } = await mount({ waitForYou: true, contract: undefined,
+            waitIdentity: { title: 'Second opinion disagreed', prompt: 'Review these risks',
+                primaryLabel: 'Open the pull request anyway', consequence: 'Open pull request runs next.',
+                previousResult: { value: { risks: 'Missing rollback evidence' }, contract: undefined },
+                onStop: stop, stopConsequence: 'No pull request is opened.' },
+            progress: progress({ blockKind: 'wait', result: undefined }) });
+        expect(screen.getTextContent()).toContain('Missing rollback evidence');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7' });
+        await screen.pressByTestIdAsync('review-stop-wait');
+        expect(stop).toHaveBeenCalledOnce();
+    });
+    it('claims nothing was edited when Edit opens the field and the value is unchanged (§2.3 item 8)', async () => {
+        const { screen } = await mount();
+        await screen.pressByTestIdAsync('review-edit');
+        expect(screen.findByTestId('review-field-summary')).not.toBeNull();
+        expect(screen.findByTestId('review-draft-provenance')).toBeNull();
+        await changeText(screen, 'review-field-summary', 'A real change');
+        expect(screen.findByTestId('review-draft-provenance')).not.toBeNull();
+    });
+    it('renders a text answer through the Markdown owner, never as raw pipes', async () => {
+        const screen = await renderScreen(<WorkflowReviewValue value={'| File | Size |\n| --- | --- |\n| a | 1 |'} contract={undefined} testIDPrefix="answer" />);
+        const text = screen.getTextContent();
+        expect(text).toContain('File');
+        expect(text).not.toContain('---');
+    });
+    it('lets a person read the agent version without replacing their unpublished edits', async () => {
+        const { screen, readDraft } = await mount();
+        await screen.pressByTestIdAsync('review-edit');
+        await changeText(screen, 'review-field-summary', 'My unpublished answer');
+        expect(readDraft()?.editedAt).toEqual(expect.any(Number));
+        expect(screen.findByTestId('review-draft-provenance')).not.toBeNull();
+        const editedAt = readDraft()?.editedAt;
+        await screen.pressByTestIdAsync('review-show-agent-version');
+        expect(screen.findByTestId('review-field-summary')?.props.value).toBe('My unpublished answer');
+        expect(readDraft()?.editedAt).toBe(editedAt);
+        expect(screen.findByTestId('review-full-value')).not.toBeNull();
+    });
+    it('reads an agent publication after keeping edits to an initially empty human Wait', async () => {
+        const { screen, readDraft, publish } = await mount({ waitForYou: true,
+            progress: progress({ blockKind: 'wait', result: undefined }) });
+        await changeText(screen, 'review-field-summary', 'My unpublished answer');
+        const editedAt = readDraft()?.editedAt;
+        await publish(progress({ blockKind: 'wait', result: { summary: 'Agent publication', approved: true } }), '8');
+        await screen.pressByTestIdAsync('review-keep-edits');
+        await screen.pressByTestIdAsync('review-show-agent-version');
+        expect(screen.getTextContent()).toContain('Agent publication');
+        expect(screen.findByTestId('review-field-summary')?.props.value).toBe('My unpublished answer');
+        expect(readDraft()?.editedAt).toBe(editedAt);
+        expect(screen.findByTestId('review-full-value')).not.toBeNull();
+    });
     it('uses raw JSON for advanced schemas without dropping undeclared fields', async () => {
         const { screen, onComplete } = await mount({ contract: { kind: 'json', schema: {
             type: 'object', allOf: [{ required: ['nested'] }], properties: { nested: { type: 'object' } },
@@ -364,5 +594,11 @@ describe('WorkflowReviewCard', () => {
         expect(primary).not.toBeNull();
         expect(scroll).not.toBeNull();
         expect(scroll?.findAll((node) => node.props.testID === 'review-primary')).toHaveLength(0);
+    });
+    it('scrolls one thing in the pane: the value and its facts, while the decision stays reachable (owner 09.16.46)', async () => {
+        const { screen } = await mount({ primaryActionPlacement: 'footer', belowResult: <></> });
+        expect(screen.findByTestId('review-scroll')).not.toBeNull();
+        // A second bounded scroller inside the first would clip the value with nothing to reach it.
+        expect(screen.findByTestId('review-preview-scroll')?.props.style).not.toEqual(expect.objectContaining({ maxHeight: expect.any(Number) }));
     });
 });

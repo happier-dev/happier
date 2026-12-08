@@ -1,4 +1,4 @@
-import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginError, type PluginCancellationOptions, type PluginError } from '@happier-dev/plugin-sdk';
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryLocatorV1, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -7,7 +7,7 @@ import { putCorpusRowOnce } from '../corpus/collections/putRowOnce.js';
 import { fromCorpusStoredRow } from '../corpus/collections/rowCodec.js';
 import type { CorpusSessionLinkRowV1 } from '../corpus/collections/rows.js';
 import { deriveSessionLinkEntryTag, deriveSessionLinkTag } from '../corpus/identity/tags.js';
-import { findTriageEntrySessionLinkV1 } from './readEntrySessionLinks.js';
+import { findTriageEntrySessionLinkRecordByTagV1 } from './readEntrySessionLinks.js';
 
 /**
  * The one writer that creates a `session-links` row, and the one writer that
@@ -41,7 +41,7 @@ import { findTriageEntrySessionLinkV1 } from './readEntrySessionLinks.js';
 export type TriageLinkEntryToSessionResultV1 =
     | Readonly<{ status: 'linked'; linkTag: string }>
     /** The storage boundary refused or lost the write; the caller retries only the link. */
-    | Readonly<{ status: 'failed' }>;
+    | Readonly<{ status: 'failed'; failure?: PluginError }>;
 
 type LinkCollections = Pick<CorpusCollectionsV1, 'sessionLinks'>;
 
@@ -92,11 +92,11 @@ export async function linkEntryToSession(
 ): Promise<TriageLinkEntryToSessionResultV1> {
     try {
         return await writeEntrySessionLink(input);
-    } catch {
+    } catch (error) {
         // The Collection store is a network-backed boundary. A refused or lost
         // write leaves the relationship uncommitted, and the caller retries
         // only this phase — it never respawns or rematerializes.
-        return { status: 'failed' };
+        return { status: 'failed', ...(isPluginError(error) ? { failure: error } : {}) };
     }
 }
 
@@ -105,18 +105,24 @@ async function writeEntrySessionLink(
 ): Promise<TriageLinkEntryToSessionResultV1> {
     const { collections, entryRef, sessionId, nowMs } = input;
     const options = input.signal ? { signal: input.signal } : undefined;
-    const linkTag = await deriveSessionLinkTag(collections.sessionLinks, entryRef, sessionId, options);
+    const [linkTag, entryTag] = await Promise.all([
+        deriveSessionLinkTag(collections.sessionLinks, entryRef, sessionId, options),
+        deriveSessionLinkEntryTag(collections.sessionLinks, entryRef, options),
+    ]);
 
     // An existing link is the same committed relationship. It keeps its
     // original `linkedAtMs` and any retargeted current `entryRef` a merge
     // reconciliation already wrote.
-    if (await readLiveLink(collections, linkTag, options)) return { status: 'linked', linkTag };
-    const retained = await findTriageEntrySessionLinkV1(collections.sessionLinks, { entryRef, sessionId }, options);
-    if (retained !== null) return { status: 'linked', linkTag: retained.linkTag };
+    const [existing, retained] = await Promise.all([
+        readLiveLink(collections, linkTag, options),
+        findTriageEntrySessionLinkRecordByTagV1(collections.sessionLinks, { entryTag, sessionId }, options),
+    ]);
+    if (existing !== null) return { status: 'linked', linkTag };
+    if (retained !== null) return { status: 'linked', linkTag: retained.value.linkTag };
 
     const row: CorpusSessionLinkRowV1 = {
         linkTag,
-        entryTag: await deriveSessionLinkEntryTag(collections.sessionLinks, entryRef, options),
+        entryTag,
         sessionId,
         linkedAtMs: nowMs,
         entryRef,
@@ -150,7 +156,7 @@ export type TriageUnlinkEntryFromSessionResultV1 =
     /** Another writer moved the row's revision; the surface re-reads. */
     | Readonly<{ status: 'conflict'; linkTag: string }>
     /** The storage boundary refused or lost the delete; the caller retries. */
-    | Readonly<{ status: 'failed' }>;
+    | Readonly<{ status: 'failed'; failure?: PluginError }>;
 
 export type TriageUnlinkEntryFromSessionInputV1 = Readonly<{
     collections: LinkCollections;
@@ -192,10 +198,15 @@ export async function unlinkEntryFromSession(
         );
         let existing = await readLiveLink(collections, linkTag, options);
         if (existing === null) {
-            const retained = await findTriageEntrySessionLinkV1(collections.sessionLinks, { entryRef, sessionId }, options);
+            const entryTag = await deriveSessionLinkEntryTag(collections.sessionLinks, entryRef, options);
+            const retained = await findTriageEntrySessionLinkRecordByTagV1(
+                collections.sessionLinks,
+                { entryTag, sessionId },
+                options,
+            );
             if (retained !== null) {
-                linkTag = retained.linkTag;
-                existing = await readLiveLink(collections, linkTag, options);
+                linkTag = retained.value.linkTag;
+                existing = { revision: retained.revision, value: retained.value };
             }
         }
         // An already absent link is an idempotent success: a second press, or a
@@ -213,9 +224,9 @@ export async function unlinkEntryFromSession(
             throw error;
         }
         return { status: 'unlinked', linkTag };
-    } catch {
+    } catch (error) {
         // The Collection store is a network-backed boundary. A refused or lost
         // delete leaves the relationship exactly as it was.
-        return { status: 'failed' };
+        return { status: 'failed', ...(isPluginError(error) ? { failure: error } : {}) };
     }
 }

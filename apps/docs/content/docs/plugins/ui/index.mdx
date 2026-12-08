@@ -11,10 +11,83 @@ Happier has three public Plugin UI models. Choose the narrowest one that fits th
 
 React Native plugin code is trusted package code and runs in the client realm; it is not a sandbox.
 
+In 0.3 development source, `CapabilityAddBody` places the selected item's single
+primary action below its identity and purpose. Supply the action descriptor through
+`detailFooter` and render `CapabilityAddDetailAction` once at that position in
+`renderDetail`. The [configuration recipe](/plugins/ui/configuration-pages) shows
+the shared Add body and its input modes.
+
 For a full Project destination in 0.3 development source, use the existing
 `appPage` family with a Project target. The
 [Project page recipe](/plugins/ui/configuration-pages#project-pages) covers
 accepted context, the shared host DetailsPane and local page navigation.
+
+## Session skills in development
+
+In **0.3 development source**, a Session contribution uses the existing
+`rightSidebarTab` placement and `target: { kind: 'session' }`. The mounted
+surface context supplies the Session identity; placement and navigation remain
+with the host. There is no separate Bot rail contribution family.
+
+The maintained public-authoring companion's `session-skill-reference` view
+demonstrates this slot with a typed `skills.read` host Action and
+`HappierSavedSkillCard` from `@happier-dev/plugin-ui`. The component
+takes semantic text and action controls and performs no reads or mutations.
+The example reads only when requested and explicitly leaves runtime application
+unknown. A successful read or save is not proof that the running Agent loaded
+the skill.
+
+The generated [host Actions](/plugins/api/host-actions) include selected
+`skills.list({ skillIds })` reads and acknowledged `skills.create` summaries.
+Use the existing Actions for capabilities and reach changes. A live surface may
+route those controls through its mounted host; immutable transcript snapshots
+retain their supported presentation profile and cannot gain live resources or
+mutation controls by embedding a shared card.
+
+## Machine pages in development
+
+In **0.3 development source**, declare a full Machine destination with
+`placement: 'appPage'` and `target: { kind: 'machine' }` through
+`defineUiSurfaceDefinition`. The existing Surface Registry admits it into the
+Machine page catalog. This is an unreleased source contract; check the installed
+SDK and host before depending on it.
+
+The mounted `useSurfaceContext().target` (or `await hostApi.context()` in hosted
+code) carries `{ kind: 'machine', serverId, machineId }`. Both routing ids are
+required. When known, the same target also carries `homeId` (the verified Home
+identity, not a device-local profile id) and `installationId` from the addressed
+Machine's current enrollment. Missing facts stay absent; do not substitute the
+plugin's execution Machine or invent an installation. Read these host-supplied
+facts instead of parsing a route or choosing another Machine from a global
+inventory. The authored target optionally names
+`serverIdPath` and `machineIdPath` for launch-input bindings; those path names
+are not mounted identity values.
+
+Use `target: { kind: 'services' }` only for a `servicesPanel`. A Services panel
+does not become a Machine page by carrying the same ids. A retired, conflicting
+or unavailable contribution cannot keep mounting through a second registry or
+fallback target. Ordinary Actions and Resources keep their own authorization,
+currentness and cancellation checks; a page target grants no native control.
+Contributed plugin Actions still execute at the plugin's selected execution
+origin. For a controller-addressed host Action such as
+`machines.provisioners.check`, explicitly pass this target's `homeId` and
+`controller: { machineId, installationId }`; if those facts are absent, keep that
+operation unavailable. Opening a Machine page does not relocate the plugin.
+
+To open Happier's existing managed-Machine configuration draft from this page,
+call `hostApi.openManagedMachineConfiguration({ provisioner: { pluginId, localId } }, { signal })`.
+Check `hostApi.version().methods` for `openManagedMachineConfiguration` when
+supporting an older host. Only a current admitted Machine mount with known Home
+and installation facts offers this method. Happier validates the current Account
+and exact provisioner, and supplies this Machine as the controller. Opening the
+draft creates no Machine and performs no native acquisition; the existing final
+review and Action admission still apply. A retired mount or unavailable
+provisioner refuses the handoff.
+
+The [Machine page example](/plugins/examples/action-resource-ui-plugin#add-a-machine-page-in-development)
+uses only public SDK and Plugin UI imports. Universal service inventory,
+controls and logs stay with Happier's Services owners; a plugin page can present
+its integration-specific facts without creating another service model.
 
 ## Hosted web scaffold and availability
 
@@ -142,6 +215,30 @@ occurrence; without it, execution is unavailable. Approval follows the shared
 Action settings, not an invented UI caller identity. These are unreleased 0.3
 contracts: rebuild the Action artifact with the matching host and SDK.
 
+### Choose a Review composition (0.3 development)
+
+Use the shared Review composer when the person needs to choose reviewers, steps,
+options and credentials before your Action continues:
+
+```ts
+const selection = await ui.selectActionInput({
+  hostAction: { action: 'review.start', projection: 'composition' },
+  sessionId,
+  serverId,
+  draft: { instructions: 'Review the selected change' },
+});
+if (selection.kind === 'reviewComposition') {
+  // Retain the complete input for your existing Review start Action.
+  const reviewInput = selection.input;
+}
+```
+
+The seed may be incomplete; the returned input satisfies the canonical Review
+start contract, including mixed Agent and person reviewers and authored steps.
+Choosing it starts no Review and does not resume the Session. Closing the composer
+returns cancellation. Use `projection: 'executionRunLaunch'` when you need only
+credential selection; that projection keeps its existing execution-target admission.
+
 ## Open an editable authoring draft (development)
 
 In current **0.3 development** source, `session.authoring.open` opens the
@@ -197,6 +294,79 @@ The host owns Account and mount currentness, attachment admission and navigation
 authors do not supply currentness flags or destination callbacks. See the
 generated [host Action reference](/plugins/api/host-actions#sessionauthoringopen)
 for the current input and outcome contracts.
+
+
+### Pick a file from the mounted checkout (0.3 development)
+
+Installed plugins can call `host.pickWorkspaceFile()` on Project, Session,
+and Services surfaces with a checkout. Happier opens its file browser at the
+checkout already associated with the surface. This method is available in
+semantic Host API 1.3. Check the advertised method before opening the browser
+when your plugin supports earlier hosts.
+
+```ts
+import type { PluginUiHostApi, PickWorkspaceFileResult } from '@happier-dev/plugin-sdk/ui';
+
+async function chooseFile(
+  host: PluginUiHostApi,
+  signal: AbortSignal,
+  setRelativePath: (path: string) => void,
+  offerManualPath: (reason: 'unsupported_method' | Extract<PickWorkspaceFileResult, { kind: 'unavailable' }>['reason']) => void,
+) {
+  if (!host.version().methods.includes('pickWorkspaceFile')) {
+    offerManualPath('unsupported_method');
+    return;
+  }
+  const choice = await host.pickWorkspaceFile({ signal });
+  if (signal.aborted) return;
+  if (choice.kind === 'picked') setRelativePath(choice.relativePath);
+  if (choice.kind === 'unavailable') offerManualPath(choice.reason);
+}
+```
+
+The mount supplies the checkout. Invoke the picker from a button and abort its
+request when the surface closes. `picked` returns a checkout-relative path that
+you can put in a draft for the person to review. `cancelled` leaves the draft
+alone. An unavailable checkout or an out-of-checkout selection returns
+`checkout_unavailable` or `outside_checkout`. Pass the chosen path to your
+ordinary Action when the person confirms it. The picker supplies neither file
+contents nor permission to perform the Action.
+
+### Name the Session creation review (development)
+
+In unreleased 0.3, pass `creationReview: { title, body }` to
+`host.openNewSession(seed)` to describe the press that opened the draft. The
+host keeps this copy with the draft on the current device and shows it if
+Session creation requires confirmation. The native review shows the creation
+effects and uses its usual confirmation verb. Describe what the person will
+create from the draft.
+
+### Run an Action after creating the Session (development)
+
+In unreleased 0.3, mounted plugins can include one `postCreateAction` in
+`host.openNewSession(seed)`. Supply a qualified `action` with `pluginId` and
+`localId`, an `input` JSON object, and the `sessionIdPath` where the Action
+expects the created Session ID. Use a path such as `sessionId` or
+`target.sessionId`.
+
+The person creates the Session from the editable draft. Once the host receives
+the Session ID, it fills the input path and makes one attempt through normal
+Action admission under the seeding contribution's Account automation authority.
+The host identifies that contribution from the mounted surface or client Action.
+Existing confirmation rules apply. If the Session is created in a different Account, the host drops
+the intent and shows a post-create notice. Clearing the draft also clears
+the intent. For ordinary Machine creation, the host attempts the Action before
+automatically opening the Session or starting another draft. The notice includes
+the typed cause and request ID if the Action is refused. If the host
+loses the create acknowledgement, it skips the Action. Use matching 0.3
+development versions of the SDK and host for this field.
+
+In unreleased 0.3, an Account Action with `execution.invokingUi: true` can
+declare an `execution.agentInvokingUi.when` input predicate. A matching
+Session Agent invocation asks the live App on the same Account to run the
+Action with its mounted UI. Triage uses this for explicit compose requests.
+The person reviews and submits the resulting editable New Session draft.
+If the App is unavailable, the Action returns a typed client error.
 
 ## Approval for a direct UI write (development)
 
@@ -288,6 +458,12 @@ remains trusted executable code.
 Declare the view's `container`, `target`, and `renderer` in
 `definePlugin(...)`; the host registry decides whether that exact pair can be
 mounted. The generated `appPage` + `app` view is the portable starting point.
+In unreleased 0.3 development source, `appPage` + `deploymentEnvironment`
+embeds a contributed page after Data in Environment Overview. People can
+expand it in the same Environment. The host mounts supported renderers from
+the current Environment read and releases the mount when it closes or access
+is withdrawn. See [Environment pages](/plugins/ui/configuration-pages#environment-pages).
+
 In 0.3 development source, an `appPage` may also declare an optional `description`,
 either a literal or `{ key, fallback }`, just like its title. The host resolves it
 from the declaration for the identity header while the executable surface loads.
@@ -300,7 +476,8 @@ the host does not strip unknown declaration fields or execute a bundle to infer 
 An `appPage` whose loaded page draws a Collection toolbar that leads with the page's name (instead of a page
 header) declares `headerStyle: 'toolbar'`. The host then says the page's identity as that same toolbar row while
 the surface loads, in the page's full content area with the table's rows, so nothing changes width or shape when the
-surface arrives. Omit it for a page header (the default).
+surface arrives. On a phone the host draws that page's name as a large title above the toolbar,
+as Happier's Inbox does, so the toolbar row leaves it out. Omit it for a page header (the default).
 
 From an admitted surface, request another declared view through the one host
 dispatcher rather than a local router:
@@ -324,9 +501,21 @@ function OpenDetails({ reviewId }: { reviewId: string }) {
 }
 ```
 
-A `subPath` is only a location inside that plugin's `appPage`; it is ignored by
-non-page destinations such as `rightSidebarTab`. Do not construct host routes,
+A `subPath` is only a location inside that plugin's `appPage`; non-page
+destinations such as `rightSidebarTab` reject it. Do not construct host routes,
 choose another plugin's namespace, or add a local fallback destination.
+
+In unreleased 0.3 development builds, request a desktop window with
+`hostApi.openSurface('review-detail', undefined, { presentation: 'window', subPath: 'recent' })`.
+The matching host uses the same destination and window Action as the app. You can
+also pass `presentation="window"` to plugin-ui's `Action.OpenSurface`. Omit the
+option for ordinary placement. A host or destination without support rejects
+with `unsupported_method`; it never silently changes the requested presentation.
+
+Moving or reopening a surface restores its existing persisted state. Launch input
+is one-shot, so a new window or relaunch uses the existing restoration fallback
+rather than a copied input or component state. Dirty work that is not persisted
+uses the host's existing Save/Discard/Keep guard. There is no checkpoint hook.
 
 In the current development build, an app page can read
 `useSurfaceContext().page?.columnVisible` to see whether its host-provided
@@ -367,27 +556,49 @@ permission: every invocation still revalidates authority.
 
 ### Changing your own page's location
 
-`openSurface` selects a destination and adds a history entry. When your own page
-changes what it is showing — a filter, an order, a selected row — that is a
-location change, not a destination selection, so use `replacePageLocation`
-instead. It replaces the current entry, so Back still leaves the page rather
-than walking your page's interaction trail, and it resolves with the location
-the host settled on, which is the one you render.
+In **0.3 development source**, use `replacePageLocation` for your page's own
+filters, order and selected detail. Filter and order changes replace the current
+entry. Opening a detail whose `backLocation` is the current list adds one history entry; changing the
+selection within that detail replaces it. Back returns to the list, and Forward
+restores the detail. Render the location the host settles on.
 
 ```tsx
 const settled = await hostApi.replacePageLocation(`reviews/${reviewId}`, {
-  // The one page-internal step the next system Back returns to. Omit it and
-  // Back leaves the page as usual.
+  // Opening this detail preserves the current list in ordinary host history.
   backLocation: 'reviews',
 });
 ```
 
-The host consumes at most one Back with `backLocation` and then yields, and a
-step equal to the location being replaced to is ignored rather than consuming a
-press that would visibly do nothing. Any navigation your page did not perform
-itself retires the step. `replacePageLocation` is advertised only on a full-page
-destination; check `hostApi.version().methods` before relying on it, and never
-reach for browser history or a local router instead.
+A `backLocation` equal to the selected location declares no detail step.
+`replacePageLocation` is advertised
+only on a full-page destination; check `hostApi.version().methods` before relying
+on it, and use the host API for page navigation.
+
+### Protecting unsaved edits (development)
+
+In **0.3 development source**, an `appPage` plugin can declare its mount's dirty
+state with `await hostApi.setUnsavedChanges(isDirty)`. Check
+`hostApi.version().methods` for `setUnsavedChanges`; it is unavailable outside a
+page. Native and hosted surfaces share this contract. Publish `true` when edits
+become unsaved and `false` after a successful save. The host stores only that
+boolean, not the notes or a durable draft.
+
+Back, page close, opening another page and a changed `replacePageLocation` use Happier's existing
+**Keep editing / Discard** confirmation. Before changing a selected editor's
+target, await the location replacement and render its returned `subPath`:
+**Keep editing** returns the current location, so retain the current editor and
+its text. Updating only `backLocation` at the same location needs no departure.
+Browser tab/window unload uses the browser's own confirmation. Account or
+credential retirement clears private state immediately without asking; this
+declaration cannot prolong that authority or supply a navigation-blocking callback.
+
+For a **React Native/RNW** editor that stays mounted while its layout expands
+into a full page, pass `preserveUnsavedChanges: true` with `backLocation` to
+`replacePageLocation`. The layout change and its history Back step then keep the
+dirty fact armed; a later page close still asks. Use this only when the same
+editor and its text continue, including through Back. Hosted document replacement
+cannot retain that editor and refuses this option; use the ordinary guarded
+replacement there.
 
 The current registry admits every declared UI binding on web/desktop and
 native tablet. On native phone, it admits only `appPage`/`app`,
@@ -559,9 +770,12 @@ loaded-platform certification.
 In current development source, `WidgetGlanceRow` is the row Happier's own
 widgets draw inside a body: a mark, a name with an optional short `tag`, an
 optional quiet `fact` beneath (`factTone="attention"` when it needs the person),
-and one `trailing` element. Give it `onPress` when the row leads somewhere; leave
+and one `trailing` element. With `tagSentence` the tag continues the name as one
+sentence (`5 files not committed · 3 included`) that wraps instead of shortening it. Give it `onPress` when the row leads somewhere; leave
 it out when the row carries its own control. `variant="fact"` draws a quiet
-one-line statement instead of a named thing. `DiffStat` draws lines added and
+one-line statement instead of a named thing. `variant="state"` says what is (or
+isn't) there, such as "No Environments in this Project": its title and fact wrap
+to a second line instead of losing their end. `DiffStat` draws lines added and
 removed (`+53 −5`) in the host's version-control inks and leaves out a side that
 is zero; pass `locale` to format the counts in the language your surface renders.
 Where only text fits (a `List.Item` `detail` or a metadata value),
@@ -729,6 +943,36 @@ reads and release watches when the host marks their surface inactive. They keep
 the last ready snapshot, ignore late callbacks, and re-read when activity resumes.
 Providers without a host activity fact keep their existing live behavior.
 
+In 0.3 development source, `SessionStateV1.hasExplicitStopHold` is `true` when
+the Session has a recorded explicit Stop hold. Use it to show the held state
+before confirming a Send. With an ordinary process exit or an unavailable hold
+record, the field is absent.
+
+In 0.3 development source, title-only readers can skip transcript activity and
+select just the title. Keep the selector stable across renders:
+
+```tsx
+const selectTitle = (session: SessionStateV1) => session.title;
+
+function LinkedSessionTitle({ sessionId }: { sessionId: string }) {
+  const read = useSessionState(sessionId, { includeActivity: false, select: selectTitle });
+  return <Text value={read.state ?? 'Linked Session'} />;
+}
+```
+
+Import `SessionStateV1` from `@happier-dev/plugin-sdk/ui`, and `Text` and
+`useSessionState` from `@happier-dev/plugin-ui`. The same option works with
+`useSessionStates` and the host's `readSession` and `watchSession` methods.
+`includeActivity: false` omits `latestActivity` and transcript-only invalidations;
+omitting it preserves full activity demand.
+
+The hooks distinguish a successful `null` snapshot (`status: 'missing'`) from
+a failed read (`status: 'unavailable'`). Keep a missing Session's relationship
+visible, but do not offer Retry as though its activity read had failed.
+For failed reads, `retryable: false` preserves an explicit non-retryable refusal.
+Set readers expose `refresh()` for an explicit recovery attempt; they never
+start a retry loop. A refused watch still allows a one-shot snapshot read.
+
 `state.agent`, when present, contains the catalog's `agentId` and `displayName`,
 not the Session title. Its optional `brand.pluginId` targets the public
 `<BrandMark pluginId={state.agent.brand.pluginId} />` renderer. Keep generic
@@ -751,16 +995,17 @@ at its normal text size.
 
 | Host method | What it does |
 |---|---|
-| `readSession(sessionId)` | Returns the Session's current state, or `null` when this Account cannot reach it. |
+| `readSession(sessionId)` | Returns the Session's current state, or `null` for confirmed absence or denied access. A failed hydration rejects with its error code and retryability; it does not imply that the Session is missing. |
 | `watchSession(sessionId, listener)` | Subscribes to changes. It uses the same acknowledged-async setup and bounded `invalidated` signal as `watchResource`. After each `invalidated` event, re-read with `readSession`. An `error` event means the Session became unreachable. |
 | `respondToSessionPermission({ sessionId, requestId, answer })` | Answers one pending permission request with `allowOnce`, `allowForSession` or `deny`. |
 
 ```tsx
-import { Button, usePluginHostApi, useSessionState } from '@happier-dev/plugin-ui';
+import { Button, Text, usePluginHostApi, useSessionState } from '@happier-dev/plugin-ui';
 
 function AgentStep({ sessionId }: { sessionId: string }) {
   const host = usePluginHostApi();
   const { status, state } = useSessionState(sessionId);
+  if (status === 'missing') return <Text value="Linked Session unavailable" />;
   const request = state?.pendingPermissions[0];
   if (status !== 'ready' || !request) return null;
   // request.summary / request.command say what it wants to run;
@@ -823,7 +1068,10 @@ mounted `respondToSessionPermission` method.
 A Session publishes its review findings as Review comments. To read them for a
 linked Session, call the `reviews.comments.list` host Action with that
 `sessionId`, or use `useReviewCommentProposalsForEntry` for proposed comments
-linked to one entry. Tests can install `readSession`, `watchSession` and
+linked to one entry. This reader fetches one candidate page per linked Session;
+render its optional `loadMore` callback as an explicit continuation (or retry
+after `status: 'failed'`). A page can contain no matching proposals and still
+offer continuation. Tests can install `readSession`, `watchSession` and
 `respondToSessionPermission` handlers in `@happier-dev/plugin-sdk/testing`, and
 emit a watch signal with `invalidateSession`.
 
@@ -940,6 +1188,35 @@ does not immediately propose the PR again. Handle `conflict` by re-reading and
 does not prove a write succeeded. A created PR becomes a Session-derived
 candidate only after it is linked to that Session. Keep the writer, resolver
 and storage private to Triage; callers submit intent and render the resolved read.
+
+### Initial task status (development)
+
+In **0.3 development source**, a task source can advertise the states its
+create Action accepts through `taskCapabilities.initialStatuses`:
+
+```ts
+import { TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
+
+const descriptor = TriageSourceDescriptorV1Schema.parse({
+  v: 1, purpose: 'example-tasks', displayName: 'Example tasks',
+  kinds: [{ id: 'task', workflowSubject: 'issue', task: true,
+    taskCapabilities: { createFields: ['title'], initialStatuses: [
+      { id: 'planned', label: 'Planned', isDefault: true, state: { presentation: 'active', stage: 'backlog' } },
+    ] },
+  }],
+});
+```
+
+The draft offers that catalog and submits the chosen id as optional
+`initialStatusId` beside `fields` in the source's create input. Omission keeps
+your existing default. Optional `isDefault: true` marks that default's catalog
+entry; omit the marker when the source cannot identify its default. The marker
+describes creation and does not select a status or change the create handler.
+Apply the requested state in the same creation or
+return a refusal; never silently ignore it. Omit the catalog when creation
+cannot choose a status, and refuse an explicit status before writing. These
+closed V1 inputs require matching development source and do not change the
+separate transition Action or the stored task format.
 
 ## Accessibility, currentness, and offline behavior
 

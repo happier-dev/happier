@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
+import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { useAtmosphereSendSignal } from '@/components/atmosphere/atmosphereStage';
@@ -21,6 +22,7 @@ import { ContainedPageScopeProvider } from '@/components/ui/lists/listPresentati
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PathSelectionList } from '@/components/sessions/new/components/PathSelectionList';
+import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { NewSessionModelSelectionContent } from '@/components/sessions/new/components/NewSessionModelSelectionContent';
 import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { AdaptiveSelectionSection } from '@/components/ui/selection/AdaptiveSelectionSection';
@@ -31,7 +33,10 @@ import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { isProfileCompatibleWithAgent, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
-import { getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
+import { describeNativeSandbox } from '@/sync/domains/permissions/describeEffectivePermissionMode';
+import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import type { SecretSatisfactionResult } from '@/utils/secrets/secretSatisfaction';
 import type { CLIAvailability } from '@/agents/machineAgents/machineAgentCliAvailability';
 import { getAgentCore, isBundledAgentId, resolveBundledAgentIdFromContributionIdentity, type AgentId } from '@/agents/catalog/catalog';
@@ -50,10 +55,11 @@ import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
 import { buildNewSessionProfileSelectionPopover } from '@/components/sessions/new/components/buildNewSessionProfileSelectionPopover';
 import { NewSessionProfilesBrowserContent } from '@/components/sessions/new/components/NewSessionProfilesBrowserContent';
 import type {
-    AcpConfigOptionOverridesV1,
-    ProviderErrorV1,
-    SessionModelSelectionV1,
-} from '@happier-dev/protocol';
+    AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type {
+    ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { createPersonalSessionModelSelection, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 import { useNewSessionAttachmentsController } from '@/components/sessions/new/attachments/useNewSessionAttachmentsController';
@@ -85,15 +91,21 @@ import type { SessionModelPickerExperimentalConfirmationController } from '@/com
 import {
     NewSessionLaunchPendingPreview,
 } from '@/components/sessions/new/components/NewSessionLaunchPendingPreview';
+import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
+import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
+import { NewSessionCreationReviewLine } from '@/components/sessions/new/components/NewSessionCreationReviewLine';
 import { NewSessionLaunchApprovalNotice, type NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import {
     useNewSessionPromptValue,
     type NewSessionPromptStore,
 } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
-import type { NewSessionComposerDocument } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
+import {
+    isNewSessionComposerEditable,
+    type NewSessionComposerDocument,
+} from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
@@ -151,6 +163,8 @@ export interface NewSessionWizardAgentProps {
     selectedBackendEntry?: ResolvedBackendCatalogEntry | null;
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: React.ComponentProps<typeof AgentInput>['modelOptionsOverrideProbe'];
+    onModelPickerOpenChange?: (open: boolean) => void;
+    onAgentPickerVisibilityChange?: React.ComponentProps<typeof AgentInput>['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: React.ComponentProps<typeof AgentInput>['modelPickerPresentation'];
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     setFavoriteModelSelections?: (favorites: FavoriteModelSelectionV1[]) => void;
@@ -159,32 +173,45 @@ export interface NewSessionWizardAgentProps {
     acpSessionModeId?: string | null;
     setAcpSessionModeId?: (modeId: string | null) => void;
     acpConfigOptions?: React.ComponentProps<typeof AgentInput>['acpConfigOptionsOverride'];
+    acpModelConfigOptionId?: React.ComponentProps<typeof AgentInput>['acpModelConfigOptionIdOverride'];
     acpConfigOptionsProbe?: React.ComponentProps<typeof AgentInput>['acpConfigOptionsOverrideProbe'];
     acpConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null;
     setAcpConfigOptionOverride?: (configId: string, value: string) => void;
     modelMode: ModelMode | undefined;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     setModelMode: (mode: ModelMode) => void;
-    setModelSelection?: (selection: SessionModelSelectionV1 | null) => void;
+    setModelSelection?: (selection: SessionModelSelection | null, binding?: QualifiedConnectedAccountPurposeBindingV1) => void;
+    modelSourceBrowse?: React.ComponentProps<typeof NewSessionModelSelectionContent>['sourceBrowse'];
+    modelCatalogConnectedServices?: React.ComponentProps<typeof NewSessionModelSelectionContent>['connectedServices'];
+    selectedProviderModelGroups?: readonly SessionModelProjectionGroup[];
     providerModelGroups?: readonly SessionModelProjectionGroup[];
     declarationContext?: React.ComponentProps<typeof NewSessionModelSelectionContent>['declarationContext'];
     teamCredentialResources?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialResources'];
+    teamCredentialDisplayNames?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialDisplayNames'];
     teamNameById?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamNameById'];
     homeNameByTeamId?: React.ComponentProps<typeof NewSessionModelSelectionContent>['homeNameByTeamId'];
-    currentTeamCredentialResourceKeys?: React.ComponentProps<typeof NewSessionModelSelectionContent>['currentTeamCredentialResourceKeys'];
+    teamCredentialResourceStatusByKey?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialResourceStatusByKey'];
+    teamCredentialCatalogCondition?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialCatalogCondition'];
     teamCredentialServerId?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialServerId'];
     selectedTeamCredentialModel?: React.ComponentProps<typeof NewSessionModelSelectionContent>['selectedTeamCredentialModel'];
     onSelectTeamCredentialModel?: React.ComponentProps<typeof NewSessionModelSelectionContent>['onSelectTeamCredentialModel'];
     providerModelProjectionAuthoritative?: boolean;
+    providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: ProviderErrorV1 | null;
     providerModelProjectionFailures?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionFailures'];
     retryProviderModelProjection?: (() => Promise<void> | void) | null;
+    providerModelProjectionApproval?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionApproval'];
     providerCurrentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
     experimentalModelConfirmation?: SessionModelPickerExperimentalConfirmationController;
     selectedIndicatorColor: string;
     profileMap: Map<string, AIBackendProfile>;
     permissionMode: PermissionMode;
+    nativeSandbox?: React.ComponentProps<typeof AgentInput>['nativeSandbox'];
+    permissionModeLock?: OrganizationPolicyLock | null;
+    allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
+    /** The source word for an inherited permission mode, shown on the selected permission row only. */
+    permissionModeAttribution?: string | null;
     handlePermissionModeChange: (mode: PermissionMode) => void;
     installableDepInstallers?: InstallableDepInstallerProps[];
 }
@@ -210,7 +237,6 @@ export interface NewSessionWizardMachineProps {
     setSelectedPath: (path: string) => void;
     setDraftSelectedPath?: (path: string) => void;
     favoriteMachines: ReadonlyArray<string>;
-    setFavoriteMachines: (ids: string[]) => void;
     selectedPath: string;
     recentPaths: ReadonlyArray<string>;
     usePathPickerSearch: boolean;
@@ -227,6 +253,7 @@ export interface NewSessionWizardFooterProps {
     composerFileScope?: React.ComponentProps<typeof AgentInput>['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
+    newSessionAfterSendMode?: React.ComponentProps<typeof AgentInput>['newSessionAfterSendMode'];
     /** Registers this footer's Send as the Temporary-computer replacement owner. */
     registerTemporaryComputerReplacementLaunch?: (send: () => void) => () => void;
     canCreate: boolean;
@@ -237,12 +264,20 @@ export interface NewSessionWizardFooterProps {
     providerLaunchError?: ProviderErrorV1 | null;
     retryProviderLaunch?: () => void;
     launchApproval?: NewSessionLaunchApprovalNoticeState | null;
+    /** Canonical selected Team/account disclosure for the existing Send/Run inline review. */
+    creationReviewSummary?: string | null;
+    /** The requester's own folders on someone else's machine (MEMBER-WORKSPACE): read state and its hint. */
+    onReviewCredentialVisibility?: () => void;
+    requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
     submitAccessibilityLabel?: React.ComponentProps<typeof AgentInput>['submitAccessibilityLabel'];
     emptyAutocompleteKinds: React.ComponentProps<typeof AgentInput>['autocompleteKinds'];
     emptyAutocompleteSuggestions: React.ComponentProps<typeof AgentInput>['autocompleteSuggestions'];
     connectionStatus?: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    /** The one-off machine this draft is creating, drawn directly above the composer. */
+    managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
+    composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
     composerBottomContent?: React.ReactNode;
     statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];
     machinePopover?: React.ComponentProps<typeof AgentInput>['machinePopover'];
@@ -461,24 +496,34 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         modelSelection,
         setModelMode,
         setModelSelection,
+        modelSourceBrowse,
+        modelCatalogConnectedServices,
+        selectedProviderModelGroups,
         providerModelGroups,
         teamCredentialResources,
+        teamCredentialDisplayNames,
         teamNameById,
         homeNameByTeamId,
-        currentTeamCredentialResourceKeys,
+        teamCredentialResourceStatusByKey,
+        teamCredentialCatalogCondition,
         teamCredentialServerId,
         selectedTeamCredentialModel,
         onSelectTeamCredentialModel,
         providerModelProjectionAuthoritative,
+        providerModelProjectionResolving,
         providerModelProjectionError,
         providerModelProjectionFailures,
         retryProviderModelProjection,
+        providerModelProjectionApproval,
         providerCurrentSelectionRecovery,
         hiddenNativeModelKeys,
         experimentalModelConfirmation,
         selectedIndicatorColor,
         profileMap,
         permissionMode,
+        permissionModeLock,
+        allowedPermissionModes,
+        permissionModeAttribution,
         handlePermissionModeChange,
         installableDepInstallers,
     } = props.agent;
@@ -503,14 +548,17 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         favoriteDirectories,
         setFavoriteDirectories,
     } = props.machine;
-    const reachabilityRevision = useMachineReachabilityRevision();
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const scopesByServerId = useServerCredentialAccountScopeBindings((machineGroups ?? [{ serverId }]).map(group => group.serverId));
+    const reachabilityRevision = useMachineReachabilityRevision(true, [...scopesByServerId.values()].map(binding => binding.scope));
     const selectedMachineIsOffline = React.useMemo(() => {
         if (!selectedMachine) return false;
         return resolveMachineReachability(scope, selectedMachine) === 'unreachable';
     }, [reachabilityRevision, selectedMachine, scope]);
+    const selectedMachineManagedPresence = useMachineManagedPresence(serverId, selectedMachine);
+    const selectedMachineAbsentWord = selectedMachineManagedPresence?.offline?.state === 'resource_absent'
+        ? selectedMachineManagedPresence.offline.word : null;
     const selectedMachineHomeDir = selectedMachine?.metadata?.homeDir || '/home';
     const favoriteDirectoryKeys = React.useMemo(() => new Set(
         favoriteDirectories.map((path) =>
@@ -556,7 +604,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         [agentPickerOptions],
     );
     const legacyBackendOptions = React.useMemo(() => getAgentPickerOptions(enabledAgentIds), [enabledAgentIds]);
-    const backendOptionCount = canonicalBackendPickerOptions.length > 0
+    const backendOptionCount = agentPickerOptions !== undefined
         ? canonicalBackendPickerOptions.length
         : legacyBackendOptions.length;
     const backendPresentation = resolveWizardAdaptivePresentation(
@@ -608,7 +656,9 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.paths,
         pathVisibleRowCount >= WIZARD_AUTO_DROPDOWN_MIN_VISIBLE_ROWS ? 'compact' : 'expanded',
     );
-    const permissionOptions = React.useMemo(() => getPermissionModeOptionsForAgentType(agentType), [agentType]);
+    const permissionOptions = React.useMemo(() => restrictPermissionModeOptions(
+        getPermissionModeOptionsForAgentType(agentType), allowedPermissionModes,
+    ), [agentType, allowedPermissionModes]);
     const permissionPresentation = resolveWizardAdaptivePresentation(
         sectionPresentation.permissions,
         permissionOptions.length > 6 ? 'compact' : 'expanded',
@@ -712,6 +762,9 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         retry={props.footer.retryProviderLaunch}
                                     />
                                     <NewSessionLaunchApprovalNotice approval={props.footer.launchApproval} />
+                                    <NewSessionRequesterFolderHint isolation={props.footer.requesterIsolation} />
+                                    <NewSessionCreationReviewLine summary={props.footer.creationReviewSummary}
+                                        onReviewCredentialVisibility={props.footer.onReviewCredentialVisibility} />
                                     {/*
                                       * Resolved upstream by
                                       * `resolveNewSessionLaunchPresentation`. The Wizard
@@ -729,6 +782,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         {props.footer.composerDocument?.beforeComposer}
                                         {props.footer.composerTopContent}
                                         <NewSessionWizardComposerInput
+                                        statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} /> : undefined}
                                         composerReservedHeight={12 + newSessionBottomPadding}
                                         promptStore={promptStore}
                                         onChangeText={setSessionPrompt}
@@ -736,8 +790,10 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         onStructuredInputMentionsChange={props.footer.composerDocument?.onStructuredInputMentionsChange}
                                         onComposerFocusChange={onComposerFocusChange}
                                         onComposerFocusRequestChange={props.footer.composerDocument?.onComposerFocusRequestChange}
+                                        onComposerBlurRequestChange={props.footer.composerDocument?.onComposerBlurRequestChange}
                                         onPromptPickerOpenRequestChange={props.footer.composerDocument?.onPromptPickerOpenRequestChange}
                                         composerRef={props.footer.composerDocument?.ref}
+                                        statusRegions={props.footer.composerDocument?.statusRegions}
                                         composerReferenceHost={props.footer.composerReferenceHost}
                                         composerFileScope={props.footer.composerFileScope}
                                         onComposerActionBarLayoutChange={props.footer.composerDocument?.onComposerActionBarLayoutChange}
@@ -745,8 +801,12 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         composerDecorations={props.footer.composerDocument?.composerDecorations ?? []}
                                         composerInputLock={props.footer.composerDocument?.composerInputLock ?? null}
                                         onSend={handleSend}
+                                        newSessionAfterSendMode={props.footer.newSessionAfterSendMode}
                                         isSendDisabled={!canCreate || (props.footer.composerDocument?.composerInputLock ?? null) !== null}
-                                        disabled={props.footer.composerDocument?.composerInputLock?.mode === 'editAndSubmit'}
+                                        disabled={!isNewSessionComposerEditable({
+                                            isSubmitting: isCreating,
+                                            inputLock: props.footer.composerDocument?.composerInputLock,
+                                        })}
                                         isSending={isCreating}
                                         submitAccessibilityLabel={props.footer.submitAccessibilityLabel}
                                         placeholder={t('session.inputPlaceholder')}
@@ -766,8 +826,15 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         agentPickerSelectedOptionId={props.agent.agentPickerSelectedOptionId}
                                         onAgentPickerSelect={props.agent.onAgentPickerSelect}
                                         agentPickerProbe={props.agent.agentPickerProbe}
+                                        onAgentPickerVisibilityChange={props.agent.onAgentPickerVisibilityChange}
+                                        openModelPickerRequestKey={props.footer.composerPickerRequest?.kind === 'model' ? props.footer.composerPickerRequest.key : undefined}
+                                        openPathPickerRequestKey={props.footer.composerPickerRequest?.kind === 'folder' ? props.footer.composerPickerRequest.key : undefined}
+                                        openMachinePickerRequestKey={props.footer.composerPickerRequest?.kind === 'machine' ? props.footer.composerPickerRequest.key : undefined}
                                         permissionMode={permissionMode}
-                                        onPermissionModeChange={handlePermissionModeChange}
+                                        nativeSandbox={props.agent.nativeSandbox}
+                                        allowedPermissionModes={allowedPermissionModes}
+                                        onPermissionModeChange={permissionModeLock ? undefined : handlePermissionModeChange}
+                                        permissionModeAttribution={permissionModeAttribution}
                                         onPermissionClick={handleAgentInputPermissionClick}
                                         modelMode={modelMode}
                                         modelPickerPresentation={props.agent.modelPickerPresentation}
@@ -783,6 +850,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 : undefined
                                         }
                                         acpConfigOptionsOverride={props.agent.acpConfigOptions}
+                                        acpModelConfigOptionIdOverride={props.agent.acpModelConfigOptionId}
                                         acpConfigOptionsOverrideProbe={props.agent.acpConfigOptionsProbe}
                                         acpConfigOptionOverridesOverride={props.agent.acpConfigOptionOverrides ?? null}
                                         onAcpConfigOptionChange={props.agent.setAcpConfigOptionOverride}
@@ -936,14 +1004,14 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 const disabledReason = !compatible
                                                     ? t('newSession.aiBackendNotCompatibleWithSelectedProfile')
                                                     : !selectable
-                                                        ? t('newSession.aiBackendCliNotDetectedOnMachine', { cli: t(option.titleKey) })
+                                                        ? t('newSession.aiBackendCliNotDetectedOnMachine', { cli: option.title })
                                                         : null;
 
                                                 return {
                                                     id: option.agentId,
                                                     key: option.agentId,
                                                     testID: `new-session-agent:${option.agentId}`,
-                                                    title: t(option.titleKey),
+                                                    title: option.title,
                                                     subtitle: t(option.subtitleKey),
                                                     leftElement: renderIconNode(option.iconName as any, 24, theme.colors.text.secondary),
                                                     dropdownIcon: renderIconNode(option.iconName as any, 20, theme.colors.text.secondary),
@@ -960,7 +1028,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     },
                                                 };
                                             });
-                                            const backendRows = canonicalBackendRows.length > 0 ? canonicalBackendRows : legacyBackendRows;
+                                            const backendRows = agentPickerOptions !== undefined ? canonicalBackendRows : legacyBackendRows;
                                             const selectedBackendRow = backendRows.find((row) => row.isSelected) ?? null;
                                             const dropdownItems: DropdownMenuItem[] = backendRows.map((row) => ({
                                                 id: row.id,
@@ -1063,7 +1131,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 ) : undefined}
                                             >
                                                 <NewSessionModelSelectionContent
-                                                    modelDiscoveryFailed={modelOptionsProbe?.failed}
+                                                    onOpenChange={props.agent.onModelPickerOpenChange}
+                                                    modelOptionsProbe={modelOptionsProbe}
                                                     presentation={modelPresentation}
                                                     modelOptions={modelOptions}
                                                     selectedModelId={modelMode}
@@ -1074,28 +1143,33 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     favoriteModelSelections={favoriteModelSelections}
                                                     onFavoriteModelSelectionsChange={setFavoriteModelSelections}
                                                     providerGroups={providerModelGroups}
+                                                    selectedProviderGroups={selectedProviderModelGroups}
+                                                    sourceBrowse={modelSourceBrowse}
+                                                    connectedServices={modelCatalogConnectedServices}
                                                     declarationContext={props.agent.declarationContext}
                                                     teamCredentialResources={teamCredentialResources}
+                                                    teamCredentialDisplayNames={teamCredentialDisplayNames}
                                                     teamNameById={teamNameById}
                                                     homeNameByTeamId={homeNameByTeamId}
-                                                    currentTeamCredentialResourceKeys={currentTeamCredentialResourceKeys}
+                                                    teamCredentialResourceStatusByKey={teamCredentialResourceStatusByKey}
+                                                    teamCredentialCatalogCondition={teamCredentialCatalogCondition}
                                                     teamCredentialServerId={teamCredentialServerId}
                                                     selectedTeamCredentialModel={selectedTeamCredentialModel}
                                                     onSelectTeamCredentialModel={onSelectTeamCredentialModel}
                                                     providerProjectionAuthoritative={providerModelProjectionAuthoritative === true}
+                                                    providerProjectionResolving={providerModelProjectionResolving}
                                                     providerProjectionError={providerModelProjectionError}
                                                     providerProjectionFailures={providerModelProjectionFailures}
                                                     retryProviderProjection={retryProviderModelProjection}
+                                                    providerProjectionApproval={providerModelProjectionApproval}
                                                     currentSelectionRecovery={providerCurrentSelectionRecovery}
                                                     hiddenNativeModelKeys={hiddenNativeModelKeys}
                                                     experimentalConfirmation={experimentalModelConfirmation}
                                                     onSelectModel={setModelMode}
-                                                    onSelectSelection={setModelSelection ? (ref) => {
-                                                        setModelSelection(ref ? {
-                                                            v: 1,
-                                                            updatedAt: Date.now(),
-                                                            ref,
-                                                        } : null);
+                                                    onSelectSelection={setModelSelection ? (ref, binding) => {
+                                                        const selection = ref ? createPersonalSessionModelSelection(ref, Date.now()) : null;
+                                                        if (binding) setModelSelection(selection, binding);
+                                                        else setModelSelection(selection);
                                                     } : undefined}
                                                 />
                                             </ItemGroup>
@@ -1122,10 +1196,10 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 />
                                             ) : undefined}
                                         >
-                                            {selectedMachineIsOffline ? (
+                                            {selectedMachineAbsentWord || selectedMachineIsOffline ? (
                                                 <Item
-                                                    title={t('newSession.machineOfflineInlineTitle')}
-                                                    subtitle={t('newSession.machineOfflineInlineBody')}
+                                                    title={selectedMachineAbsentWord ?? t('newSession.machineOfflineInlineTitle')}
+                                                    subtitle={selectedMachineAbsentWord ? undefined : t('newSession.machineOfflineInlineBody')}
                                                     leftElement={renderIconNode('warning', 20, warningForegroundColor)}
                                                     showChevron={false}
                                                 />
@@ -1195,15 +1269,22 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                 <View onLayout={registerWizardSectionOffset('permission')}>
                                     <ItemGroup
                                         title={t('newSession.wizardSection.permission')}
-                                        description={t('newSession.selectPermissionModeDescription')}
+                                        description={[t('newSession.selectPermissionModeDescription'),
+                                            describeNativeSandbox(props.agent.nativeSandbox)].filter(Boolean).join(' · ')}
                                     >
-                                        <AdaptiveSelectionSection
+                                        {permissionModeLock ? <Item
+                                            testID="new-session-managed-permission"
+                                            title={getPermissionModeLabelForAgentType(agentType, permissionMode)}
+                                            subtitle={<OrganizationPolicyManagedLine lock={permissionModeLock} />}
+                                            showChevron={false}
+                                        /> : <AdaptiveSelectionSection
                                             presentation={permissionPresentation}
                                             expandedContent={permissionOptions.map((option, index, array) => (
                                                 <Item
                                                     key={option.value}
                                                     title={option.label}
                                                     subtitle={option.description}
+                                                    detail={permissionMode === option.value ? permissionModeAttribution ?? undefined : undefined}
                                                     rightElement={renderSelectedMark(permissionMode === option.value)}
                                                     onPress={() => handlePermissionModeChange(option.value)}
                                                     showChevron={false}
@@ -1225,7 +1306,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     onSelect={(id) => handlePermissionModeChange(id as PermissionMode)}
                                                 />
                                             )}
-                                        />
+                                        />}
                                     </ItemGroup>
                                 </View>
                         </View>

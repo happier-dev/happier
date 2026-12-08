@@ -27,6 +27,22 @@ await import('../AppPaneProvider');
 await import('./DetailsPaneHost');
 
 describe('destination details presentation continuity', () => {
+    it('reserves the desktop rail for a detail companion even without App-wide sidebar tabs', async () => {
+        const { DetailsPaneHost } = await import('./DetailsPaneHost');
+        const { AppPaneProvider } = await import('../AppPaneProvider');
+        const render = (open: boolean) => <AppPaneProvider><DetailsPaneHost
+            main={<div />}
+            details={open ? { content: <div /> } : null}
+            onCloseDetails={() => {}}
+        /></AppPaneProvider>;
+        const screen = await renderScreen(render(false));
+        expect(screen.findByTestId('pane-action-rail-column')).toBeNull();
+        await screen.update(render(true));
+        expect(screen.findByTestId('pane-action-rail-column')).not.toBeNull();
+        host.width = 390;
+        await screen.update(render(true));
+        expect(screen.findByTestId('pane-action-rail-column')).toBeNull();
+    });
     it('preserves an ordinary host hidden main column and action rail without destination-owned content', async () => {
         const { PaneColumnsHost } = await import('../PaneColumnsHost');
         setPanelsEnabled(false);
@@ -76,6 +92,44 @@ describe('destination details presentation continuity', () => {
                 expect(screen.findByTestId('multi-pane-details-docked')).not.toBeNull();
             }
         }
+    });
+
+    it('heads a details pane retained at full width with Back and no Open as page, and a pane beside the page with Close', async () => {
+        const { DetailsPaneHost } = await import('./DetailsPaneHost');
+        const { AppPaneProvider } = await import('../AppPaneProvider');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { DetailsPaneOpenAsPageButton } = await import('@happier-dev/plugin-ui/components');
+        const closes: string[] = [];
+        // The drawn button, not the public component element that carries the same testID.
+        const openAsPage = () => screen.root.findAll((node) => typeof node.type === 'string' && node.props.testID === 'listing.openAsPage')[0] ?? null;
+        const tree = () => <AppPaneProvider><DetailsPaneHost
+            testID="listing"
+            main={<div />}
+            details={{ header: { title: 'Theme', actions: <CorePluginUiPresentationScope>
+                <DetailsPaneOpenAsPageButton testID="listing.openAsPage" accessibilityLabel="Open as page" onPress={() => {}} />
+            </CorePluginUiPresentationScope> }, content: <div /> }}
+            onCloseDetails={() => { closes.push('closed'); }}
+        /></AppPaneProvider>;
+        const screen = await renderScreen(tree());
+        for (const [width, enabled] of [[390, true], [1440, false], [1440, true]] as const) {
+            host.width = width;
+            await act(async () => { setPanelsEnabled(enabled); });
+            await screen.update(tree());
+            const back = screen.findByTestId('listing.header.back');
+            const close = screen.findByTestId('listing.header.close');
+            if (width === 390 || !enabled) {
+                expect(back, `${width}/${enabled}: the full-width pane leads with Back`).not.toBeNull();
+                expect(close, `${width}/${enabled}: no second way out beside Back`).toBeNull();
+                expect(openAsPage(), `${width}/${enabled}: already a full page`).toBeNull();
+                await act(async () => { back!.props.onPress(); });
+            } else {
+                expect(back).toBeNull();
+                expect(close).not.toBeNull();
+                expect(openAsPage()).not.toBeNull();
+                await act(async () => { close!.props.onPress(); });
+            }
+        }
+        expect(closes, 'Back and Close both close the same detail').toHaveLength(3);
     });
 
     it('does not admit right or bottom auxiliary content into the destination-only presentation', async () => {

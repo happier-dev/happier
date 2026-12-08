@@ -1,10 +1,10 @@
 import * as React from 'react';
 
-import { storage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sync } from '@/sync/sync';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
+import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import { resolveVoiceProviderIdForBindingScope } from '@/voice/settings/resolveVoiceProviderId';
 import { getVoiceAdapterRegistry, resolveVoiceAdapterContextChannel } from '@/voice/session/voiceAdapterRegistry';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
@@ -23,9 +23,9 @@ export function useAccountVoiceFollowReadiness(input: Readonly<{
     const session = useSession(input.sessionId, input.serverId);
     const activeScope = useActiveServerAccountScope();
     const voice = useSetting('voice');
-    const voiceSettings = voiceSettingsParse(voice);
+    const voiceSettings = React.useMemo(() => voiceSettingsParse(voice), [voice]);
     const snapshot = useVoiceSessionSnapshot();
-    const executionMachine = useVoiceExecutionMachinePresentation();
+    const executionMachineId = useVoiceExecutionMachineId();
     const [, setRegistryRevision] = React.useState(0);
 
     React.useEffect(() => getVoiceAdapterRegistry().subscribe?.(() => {
@@ -38,8 +38,8 @@ export function useAccountVoiceFollowReadiness(input: Readonly<{
     const contextScope = adapterId
         ? resolveVoiceAdapterContextChannel(adapterId, voiceSettings)?.hostAuthoredContext ?? null
         : null;
-    const machine = storage((state) => executionMachine.machineId
-        ? resolveMachineForActiveServerFromState(state, executionMachine.machineId)
+    const machine = useStorage((state) => executionMachineId
+        ? resolveMachineForActiveServerFromState(state, executionMachineId)
         : null);
     const scopeCurrent = activeScope !== null
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, input.serverId);

@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   historyIsBrowsing: vi.fn(),
   historyHasRetainedSession: vi.fn(),
   historyPause: vi.fn(),
+  historyHookArgs: [] as Array<Readonly<{ scope: string; sessionId: string | null }>>,
 
   suggestionMoveUp: vi.fn(),
   suggestionMoveDown: vi.fn(),
@@ -123,15 +124,19 @@ vi.mock('@/components/tools/shell/permissions/PermissionFooter', () => ({
 }));
 
 vi.mock('@/hooks/session/useUserMessageHistory', () => ({
-  useUserMessageHistory: () => ({
-    moveUp: (...args: any[]) => mocks.historyMoveUp(...args),
-    moveDown: (...args: any[]) => mocks.historyMoveDown(...args),
-    reset: (...args: any[]) => mocks.historyReset(...args),
-    warmup: (...args: any[]) => mocks.historyWarmup(...args),
-    isBrowsing: (...args: any[]) => mocks.historyIsBrowsing(...args),
-    hasRetainedSession: (...args: any[]) => mocks.historyHasRetainedSession(...args),
-    pause: (...args: any[]) => mocks.historyPause(...args),
-  }),
+  useUserMessageHistory: (opts: Readonly<{ scope: string; sessionId: string | null }>) => {
+    mocks.historyHookArgs.push({ scope: opts.scope, sessionId: opts.sessionId });
+    return {
+      moveUp: (...args: any[]) => mocks.historyMoveUp(...args),
+      moveDown: (...args: any[]) => mocks.historyMoveDown(...args),
+      reset: (...args: any[]) => mocks.historyReset(...args),
+      warmup: (...args: any[]) => mocks.historyWarmup(...args),
+      isBrowsing: (...args: any[]) => mocks.historyIsBrowsing(...args),
+      hasRetainedSession: (...args: any[]) => mocks.historyHasRetainedSession(...args),
+      readPosition: () => null,
+      pause: (...args: any[]) => mocks.historyPause(...args),
+    };
+  },
 }));
 
 vi.mock('@/agents/catalog/catalog', () => ({
@@ -150,6 +155,7 @@ vi.mock('@/sync/domains/models/modelOptions', () => ({
             ?? options?.find?.((option: any) => option.value === String(effectiveModelId ?? '').replace(/\[[^\]]*\]$/u, ''))
             ?? null,
   getModelOptionsForSession: () => [{ value: 'default', label: 'Default' }],
+  resolveSessionModelLabel: (_agentType: unknown, _metadata: unknown, modelId: unknown) => (modelId === 'default' ? 'Default' : null),
   supportsFreeformModelSelectionForSession: () => false,
 }));
 
@@ -288,6 +294,46 @@ describe('AgentInput (history navigation)', () => {
       keyboardShortcutOverridesV1: {},
       keyboardShortcutDisabledCommandIdsV1: [],
     };
+  });
+
+  it('recalls prompts across Sessions in a new-session composer, which has no Session of its own', async () => {
+    const { AgentInput } = await import('./AgentInput');
+    const screen = await renderScreen(
+      React.createElement(AgentInput, {
+        value: '',
+        placeholder: 'p',
+        onChangeText: mocks.onChangeText,
+        onSend: mocks.onSend,
+        autocompleteKinds: [],
+        autocompleteSuggestions: async () => [],
+      }),
+    );
+
+    expect(mocks.historyHookArgs.at(-1)).toEqual({ scope: 'global', sessionId: null });
+    await screen.unmount();
+  });
+
+  it('sends the other way round on the new-session send key', async () => {
+    const { AgentInput } = await import('./AgentInput');
+    const screen = await renderScreen(
+      React.createElement(AgentInput, {
+        value: 'first prompt',
+        placeholder: 'p',
+        onChangeText: mocks.onChangeText,
+        onSend: mocks.onSend,
+        newSessionAfterSendMode: 'open',
+        autocompleteKinds: [],
+        autocompleteSuggestions: async () => [],
+      }),
+    );
+    const input = screen.root.findByProps({ testID: 'new-session-composer-input' });
+
+    await act(async () => {
+      expect(input.props.onKeyPress({ key: 'Enter', metaKey: true, shiftKey: true, platformOS: 'web', webPlatform: 'MacIntel' })).toBe(true);
+    });
+
+    expect(mocks.onSend).toHaveBeenCalledWith(expect.objectContaining({ afterSend: 'startAnother' }));
+    await screen.unmount();
   });
 
   it('sends on Enter when there are sendable attachments (web enter-to-send)', async () => {
@@ -873,12 +919,15 @@ describe('AgentInput (history navigation)', () => {
     expect(mocks.onChangeText).not.toHaveBeenCalledWith('');
   });
 
-  it('preserves an explicitly rebound queue command', async () => {
-    localSettingState.values.keyboardShortcutOverridesV1 = { 'composer.sendPending': [{ binding: 'Alt+Enter' }] };
+  it('preserves an explicitly rebound Mod queue command', async () => {
+    localSettingState.values.keyboardShortcutOverridesV1 = { 'composer.sendPending': [{ binding: 'Mod+Alt+Enter' }] };
     const { AgentInput } = await import('./AgentInput');
     const screen = await renderScreen(<AgentInput sessionId="s1" value="draft" placeholder="p"
       onChangeText={mocks.onChangeText} onSend={mocks.onSend} autocompleteKinds={[]} autocompleteSuggestions={async () => []} />);
     await act(async () => { findMultiTextInput(screen).props.onKeyPress?.({ key: 'Enter', altKey: true,
+      platformOS: 'web', webPlatform: 'MacIntel' }); });
+    expect(mocks.onSend).not.toHaveBeenCalled();
+    await act(async () => { findMultiTextInput(screen).props.onKeyPress?.({ key: 'Enter', altKey: true, metaKey: true,
       platformOS: 'web', webPlatform: 'MacIntel' }); });
     expect(mocks.onSend).toHaveBeenCalledExactlyOnceWith({ deliveryIntent: 'server_pending' });
     await screen.unmount();
@@ -985,35 +1034,33 @@ describe('AgentInput (history navigation)', () => {
     expect(onPermissionModeChange).not.toHaveBeenCalled();
   });
 
-  it('does not cycle permission mode when keyboard shortcuts V2 is disabled', async () => {
-    localSettingState.values.keyboardShortcutsV2Enabled = false;
-    const onPermissionModeChange = vi.fn();
+  it('does not let history replace the text of a disabled composer', async () => {
+    mocks.historyMoveUp.mockReturnValue('previous message');
+
     const { AgentInput } = await import('./AgentInput');
-    const screen = await renderScreen(
-      <AgentInput
-        sessionId="s1"
-        value="draft"
-        onChangeText={mocks.onChangeText}
-        placeholder="p"
-        onSend={mocks.onSend}
-        autocompleteKinds={[]}
-        autocompleteSuggestions={async () => []}
-        isSendDisabled={false}
-        disabled={false}
-        showAbortButton={false}
-        onPermissionModeChange={onPermissionModeChange}
-      />
-    );
+    const screen = await renderScreen(<AgentInput
+          value="locked prompt"
+          onChangeText={mocks.onChangeText}
+          placeholder="p"
+          onSend={mocks.onSend}
+          autocompleteKinds={[]}
+          autocompleteSuggestions={async () => []}
+          sessionId="s1"
+          metadata={null}
+          disabled
+          showAbortButton={false}
+        />);
 
     const input = findMultiTextInput(screen);
-
-    let handled: any = null;
     await act(async () => {
-      handled = input.props.onKeyPress?.({ key: 'Tab', code: 'Tab', shiftKey: true });
+      input.props.onStateChange?.({ text: 'locked prompt', selection: { start: 0, end: 0 } });
     });
 
-    expect(handled).toBe(false);
-    expect(onPermissionModeChange).not.toHaveBeenCalled();
+    await act(async () => {
+      input.props.onKeyPress?.({ key: 'ArrowUp', shiftKey: false });
+    });
+
+    expect(mocks.onChangeText).not.toHaveBeenCalledWith('previous message');
   });
 
   it('intercepts ArrowUp at start-of-input on web and applies history text', async () => {
@@ -1047,6 +1094,36 @@ describe('AgentInput (history navigation)', () => {
     expect(handled).toBe(true);
     expect(mocks.historyMoveUp).toHaveBeenCalledWith('draft');
     expect(mocks.onChangeText).toHaveBeenCalledWith('previous message');
+  });
+
+  it('leaves Mod+ArrowUp to the transcript message cursor instead of recalling history', async () => {
+    mocks.historyMoveUp.mockReturnValue('previous message');
+
+    const { AgentInput } = await import('./AgentInput');
+    const screen = await renderScreen(<AgentInput
+          value=""
+          onChangeText={mocks.onChangeText}
+          placeholder="p"
+          onSend={mocks.onSend}
+          autocompleteKinds={[]}
+          autocompleteSuggestions={async () => []}
+          sessionId="s1"
+          metadata={null}
+          disabled={false}
+          showAbortButton={false}
+        />);
+
+    const input = findMultiTextInput(screen);
+    let handled: any = null;
+    await act(async () => {
+      handled = input.props.onKeyPress?.({ key: 'ArrowUp', metaKey: true, inputState: { text: '', selection: { start: 0, end: 0 } } });
+    });
+    expect(handled).toBe(false);
+    await act(async () => {
+      handled = input.props.onKeyPress?.({ key: 'ArrowUp', ctrlKey: true, inputState: { text: '', selection: { start: 0, end: 0 } } });
+    });
+    expect(handled).toBe(false);
+    expect(mocks.historyMoveUp).not.toHaveBeenCalled();
   });
 
   it('uses live key event selection so ArrowUp at the real input start enters history immediately', async () => {

@@ -1,10 +1,28 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createTypecheckDiagnosticRun, typecheckDiagnosticFailureIdentifier } from './typecheckDiagnostics.mjs';
+import { createTypecheckDiagnosticRun, isCompleteTypecheckDiagnosticResult, typecheckDiagnosticFailureIdentifier, typecheckFailureDetail } from './typecheckDiagnostics.mjs';
+
+test('a partition stopped before semantic checking cannot publish a completed baseline', async t => {
+  const f = await fixture(t);
+  for (const stdout of [
+    "error TS6053: File 'removed.config.ts' not found.\n",
+    'input.ts(1,1): error TS1490: File appears to be binary.\n',
+    'input.ts(1,1): error TS1005: Expected expression.\n',
+  ]) {
+    const result = { status: 1, signal: null, stdout, stderr: '' };
+    assert.equal(isCompleteTypecheckDiagnosticResult(result), false);
+    assert.deepEqual(await f.finish(stdout, 1), []);
+  }
+  assert.equal(isCompleteTypecheckDiagnosticResult({ status: 2, stdout: compilerDiagnostic, stderr: '' }), true);
+  assert.equal(isCompleteTypecheckDiagnosticResult({ status: 1, stdout: compilerDiagnostic, stderr: '' }), true);
+  assert.equal(isCompleteTypecheckDiagnosticResult({ status: 1,
+    stdout: 'input.ts(1,1): error TS2883: The inferred type exceeds the maximum length.\n', stderr: '' }), true);
+});
 
 // Captured on windows2-linux, 2026-10-24, through the shared compiler selector:
 // tsrs and @typescript/native both exited 2 for `const value: number = "wrong";`.
@@ -44,6 +62,9 @@ test('diagnostics delta retains full verdict, then attributes staged, unstaged a
   await writeFile(join(f.cwd, 'other.ts'), 'export const other = 2;\n');
   await writeFile(join(f.cwd, 'new.ts'), 'export const created = 2;\n');
   const next = await f.finish(compilerDiagnostic
+    // The lane contract compares file:line:code, so a shifted column on
+    // an existing diagnostic is neither a second location nor a new error.
+    + compilerDiagnostic.replace('input.ts(1,7)', 'input.ts(1,9)')
     + compilerDiagnostic.replace('input.ts(1,7)', 'input.ts(2,7)')
     + compilerDiagnostic.replace('input.ts', 'other.ts')
     + compilerDiagnostic.replace('input.ts', 'new.ts'));
@@ -68,6 +89,22 @@ test('incomplete and signalled runs preserve the previous full baseline', async 
   assert.equal(await readFile(initial[0].path, 'utf8'), before);
   assert.deepEqual(await f.finish('compiler crashed', 1), []);
   assert.equal(await readFile(initial[0].path, 'utf8'), before);
+});
+
+test('explicit location collection uses complete compiler results without reading or advancing an automatic baseline', async t => {
+  const f = await fixture(t);
+  const initial = await f.finish(compilerDiagnostic);
+  const before = await readFile(initial[0].path, 'utf8');
+  const run = await createTypecheckDiagnosticRun(f.options);
+  run.record(f.project, { stdout: compilerDiagnostic.replace('input.ts', 'other.ts'), stderr: '', status: 2, signal: null });
+  // Explicit collection must not scan Git's dirty inventory to attribute paths.
+  await rm(join(f.root, '.git'), { recursive: true });
+  assert.deepEqual(await run.publish({ locationsOnly: true }), [{ package: 'apps/sample',
+    globalDiagnostics: 0, globalDiagnosticDetails: [], locations: ['apps/sample/other.ts:1:TS2322'] }]);
+  assert.equal(await readFile(initial[0].path, 'utf8'), before);
+  const interrupted = await createTypecheckDiagnosticRun(f.options);
+  interrupted.record(f.project, { stdout: compilerDiagnostic, stderr: '', status: null, signal: 'SIGTERM' });
+  assert.deepEqual(await interrupted.publish({ locationsOnly: true }), []);
 });
 
 test('a UI-sized untracked inventory publishes without truncation', async t => {
@@ -129,7 +166,7 @@ for (const local of ['missing', 'malformed', 'different projects', 'matching']) 
     assert.equal(report.baselineSource, local === 'matching' ? 'local' : `reference ${referencePath}`);
     assert.equal(report.newInTouchedPaths, local === 'matching' ? 1 : 0);
     assert.equal(await readFile(reference, 'utf8'), JSON.stringify(snapshot), 'reference is read-only');
-    assert.deepEqual(JSON.parse(await readFile(localPath, 'utf8')), snapshot);
+    assert.deepEqual(JSON.parse(await readFile(localPath, 'utf8')), { ...snapshot, globalDiagnosticDetails: [] });
   });
 }
 
@@ -160,13 +197,48 @@ test('multiple compiler projects publish one full snapshot and deduplicate share
   assert.equal(reports[0].total, 1);
 });
 
+test('emitting source partitions retain authored diagnostic identities and the full dependency verdict', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.cwd, 'tsconfig.source.json'), JSON.stringify({
+    compilerOptions: { noEmit: false, emitDeclarationOnly: true, declaration: true }, files: ['input.ts'],
+  }));
+  const project = { project: 'node_modules/.cache/tsc/tsconfig.source.json', authoredProject: 'tsconfig.source.json',
+    authoredArgs: ['-p', 'tsconfig.source.json'] };
+  const run = await createTypecheckDiagnosticRun({ ...f.options, projects: [project] });
+  assert.equal(run.enabled, true);
+  run.record(project, { stdout: compilerDiagnostic + compilerDiagnostic.replace('input.ts', '../../packages/dependency/source.ts'), status: 2 });
+  const [report] = await run.publish();
+  assert.equal(report.total, 2);
+  const snapshot = JSON.parse(await readFile(report.path, 'utf8'));
+  assert.deepEqual(snapshot.projects, ['apps/sample/tsconfig.source.json']);
+  assert.ok(snapshot.diagnosticsByPath['packages/dependency/source.ts']);
+});
+
 test('global diagnostics remain visible; non-typecheck commands cannot replace a baseline', async t => {
   const f = await fixture(t);
-  assert.equal((await f.finish('error TS18003: No inputs were found.\n'))[0].globalDiagnostics, 1);
+  const [report] = await f.finish('error TS18003: No inputs were found.\n');
+  assert.equal(report.globalDiagnostics, 1);
+  assert.deepEqual(report.globalDiagnosticDetails, [{ code: 18003, message: 'No inputs were found.' }]);
+  assert.deepEqual(JSON.parse(await readFile(report.path, 'utf8')).globalDiagnosticDetails, report.globalDiagnosticDetails);
   for (const args of [['--watch', '--noEmit'], ['--version'], ['--noEmit', 'input.ts'], ['--noEmit', 'false', '-p', 'tsconfig.json']]) {
     const project = { project: 'tsconfig.json', authoredArgs: args };
     const run = await createTypecheckDiagnosticRun({ ...f.options, projects: [project] });
     run.record(project, { stdout: compilerDiagnostic, status: 2 });
     assert.deepEqual(await run.publish(), []);
   }
+});
+
+test('a preparation failure without a code is identified by its exit, signal or class and keeps its message', () => {
+  const worker = Object.assign(new Error('Dependency declaration preparation failed'), { exitCode: 7, signal: null });
+  assert.equal(typecheckDiagnosticFailureIdentifier(worker, 'declaration-preparation'), 'declaration-preparation:EXIT_7');
+  const interrupted = Object.assign(new Error('Dependency declaration emission interrupted'), { signal: 'SIGTERM' });
+  assert.equal(typecheckDiagnosticFailureIdentifier(interrupted, 'declaration-preparation'), 'declaration-preparation:SIGTERM');
+  assert.equal(typecheckDiagnosticFailureIdentifier(new TypeError('x is not iterable'), 'declaration-preparation'),
+    'declaration-preparation:TypeError');
+  const cause = Object.assign(new Error('pnpm refused'), { stderr: `${'noise\n'.repeat(50)}ERR_PNPM_X lockfile\n` });
+  const detail = typecheckFailureDetail(new Error('Missing TypeScript declaration owner for a.ts', { cause }));
+  assert.equal(detail.message, 'Missing TypeScript declaration owner for a.ts');
+  assert.match(detail.at, /typecheckDiagnostics\.test\.mjs/u);
+  assert.equal(detail.causes[0].message, 'pnpm refused');
+  assert.match(detail.causes[0].stderrTail.at(-1), /ERR_PNPM_X lockfile/u);
 });

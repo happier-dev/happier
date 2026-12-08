@@ -82,6 +82,8 @@ export type HappierItemBehaviorInput = HappierItemSemanticInput & Readonly<{
   showNavigationAccessory?: boolean;
   keepNavigationAccessoryWithAccessory?: boolean;
   showDivider?: boolean;
+  /** The row draws two or more lines (a subtitle or described content under its title). */
+  multiline?: boolean;
 }>;
 
 export type HappierItemBehavior = Readonly<{
@@ -137,7 +139,9 @@ export function resolveHappierItemBehavior(input: HappierItemBehaviorInput): Hap
     interactive: input.hasPrimaryAction,
     secondaryActionsEnabled: enabled && input.hasSecondaryActions === true,
     density: input.density ?? 'comfortable',
-    dividerVisible: input.showDivider === true,
+    // One list-row rule for every row, sheets included (owner 2026-11-17 23:52Z, DESIGN.md 2026-11-15): only a row of
+    // two or more lines is ruled; a one-line row parts from the next by its height, whatever its group asks.
+    dividerVisible: input.showDivider === true && input.multiline === true,
     selectionVisible: (input.selected === true || input.focused === true)
       && (input.selectableItemCount ?? 2) > 1,
     accessoryPlacement: hasAccessory && input.accessoryOutsidePressable === true ? 'outside' : 'inside',
@@ -167,7 +171,11 @@ export type HappierRovingEntry = Readonly<{ disabled: boolean }>;
  * first selectable entry so the widget stays reachable with one Tab press.
  */
 export function resolveHappierRovingTabStop(input: Readonly<{
-  entries: readonly HappierRovingEntry[];
+  /**
+   * The entries in order, or, for a collection whose entries are all selectable (a Collection's navigation keys, a
+   * column's mounted rows), just how many there are, so the caller builds no per-render inventory.
+   */
+  entries: readonly HappierRovingEntry[] | Readonly<{ selectableCount: number }>;
   /**
    * The collection's current roving choice, or -1 when it has none.
    *
@@ -178,9 +186,15 @@ export function resolveHappierRovingTabStop(input: Readonly<{
    */
   selectedIndex: number;
 }>): number | null {
-  const selected = input.entries[input.selectedIndex];
+  const entries = input.entries;
+  if ('selectableCount' in entries) {
+    const count = entries.selectableCount;
+    if (input.selectedIndex >= 0 && input.selectedIndex < count) return input.selectedIndex;
+    return count > 0 ? 0 : null;
+  }
+  const selected = entries[input.selectedIndex];
   if (selected !== undefined && !selected.disabled) return input.selectedIndex;
-  const first = input.entries.findIndex((entry) => !entry.disabled);
+  const first = entries.findIndex((entry) => !entry.disabled);
   return first >= 0 ? first : null;
 }
 
@@ -205,6 +219,8 @@ export function resolveHappierRovingSelection(input: Readonly<{
    * focus always sits on a row leaves this off and claims nothing from an entry it does not know.
    */
   enterFromNone?: boolean;
+  /** A physical viewport target supplied by the collection's positioning adapter. */
+  pageTargetIndex?: number;
 }>): number | null {
   const enabled = input.entries.flatMap((entry, index) => entry.disabled ? [] : [index]);
   if (enabled.length === 0) return null;
@@ -221,6 +237,15 @@ export function resolveHappierRovingSelection(input: Readonly<{
   if (input.key === ' ' || input.key === 'Spacebar') return input.currentIndex;
   if (input.key === 'Home') return enabled[0] ?? null;
   if (input.key === 'End') return enabled.at(-1) ?? null;
+  if (input.key === 'PageDown' || input.key === 'PageUp') {
+    if (input.pageTargetIndex === undefined) return null;
+    const target = Math.max(0, Math.min(input.entries.length - 1, input.pageTargetIndex));
+    const direction = input.key === 'PageDown' ? 1 : -1;
+    for (let index = target; index >= 0 && index < input.entries.length; index += direction) {
+      if (input.entries[index]?.disabled !== true) return index;
+    }
+    return (direction === 1 ? enabled.at(-1) : enabled[0]) ?? null;
+  }
   const key = input.listNavigationKeys === true && (input.key === 'j' || input.key === 'k')
     ? input.key === 'j' ? 'ArrowDown' : 'ArrowUp'
     : input.key;

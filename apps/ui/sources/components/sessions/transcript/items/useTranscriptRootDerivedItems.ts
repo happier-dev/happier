@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { buildChatListItems, buildChatListItemsCached } from '@/components/sessions/chatListItems';
+import { projectPendingTranscriptItems } from './projectPendingTranscriptItems';
 import { insertForkDividersIntoTranscriptItems, type ForkDividerTranscriptItem } from '@/components/sessions/transcript/forkContext/insertForkDividersIntoTranscriptItems';
 import { sync } from '@/sync/sync';
 import type { Message } from "@happier-dev/session-core/messages";
-import { buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import { buildTranscriptTurnsCached, type TranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
+import type { TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import {
     foldWorkflowOriginRuns,
     groupWorkflowTranscriptTurns,
@@ -11,6 +13,7 @@ import {
     readWorkflowTurnProvenance,
 } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import type { ForkAwareMessageDescriptors } from '@/components/sessions/transcript/forkContext/buildForkAwareMessageDescriptors';
@@ -18,7 +21,7 @@ import type { ForkedTranscriptSnapshot } from '@/sync/domains/sessionFork/forked
 import type {
     ExternalSessionOperationProgressV1,
     ExternalSessionOperationSharedPresentationV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/operationV1';
 import {
     measureTranscriptDerivation,
 } from '@/components/sessions/transcript/items/measureDerivation';
@@ -40,13 +43,13 @@ import {
 type BuildChatListItemsOptions = Parameters<typeof buildChatListItems>[0];
 
 export function useTranscriptRootDerivedItems(params: Readonly<{
-    actionDrafts: NonNullable<BuildChatListItemsOptions['actionDrafts']>;
     discardedPendingMessages: NonNullable<BuildChatListItemsOptions['discardedMessages']>;
     fork: ForkedTranscriptSnapshot | null;
     forkAwareMessageDescriptors: ForkAwareMessageDescriptors | null;
     forkedTranscriptEnabled: boolean;
     groupToolCalls: boolean;
     groupingMode: 'linear' | 'turns';
+    hasWorkflowPrompt?: boolean;
     messageIdsOldestFirst: readonly string[];
     messagesById: Record<string, Message>;
     pendingMessages: BuildChatListItemsOptions['pendingMessages'];
@@ -65,16 +68,19 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     sessionTurns: readonly SessionTurnV1[] | null;
     /** The Session's origin Runs; a turn-end firing that wrote no turn folds where it fired. */
     triggerRuns: readonly WorkflowRunSummaryV1[];
-    toolCallsGroupStrategy: 'all_tools_in_turn' | 'consecutive_tools';
+    workflowRunStarts?: TranscriptWorkflowRunStarts;
+    toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
+    /** The Session's started plan steps, grouped by `by_plan_step`. */
+    planSteps?: TranscriptPlanSteps | null;
 }>) {
     const {
-        actionDrafts,
         discardedPendingMessages,
         fork,
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         groupToolCalls,
         groupingMode,
+        hasWorkflowPrompt,
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
@@ -88,7 +94,9 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         sessionId,
         sessionTurns,
         triggerRuns,
+        workflowRunStarts,
         toolCallsGroupStrategy,
+        planSteps,
     } = params;
     const syncTuning = sync.getSyncTuning();
     const derivedItemsCacheMaxSessions = resolveTranscriptDerivedItemsCacheMaxSessions(
@@ -105,8 +113,8 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         derivedItemsCacheMaxSessions,
     );
     const needsTurns = React.useMemo(() => groupingMode === 'turns'
-        || messageIdsOldestFirst.some((id) => readWorkflowTurnProvenance(messagesById[id]) !== null),
-    [groupingMode, messageIdsOldestFirst, messagesById]);
+        || (hasWorkflowPrompt ?? messageIdsOldestFirst.some(id => readWorkflowTurnProvenance(messagesById[id]) !== null)),
+    [groupingMode, hasWorkflowPrompt, messageIdsOldestFirst, messagesById]);
     const turnsCache = React.useMemo(() => {
         if (!needsTurns) return null;
         return measureTranscriptDerivation('ui.sessions.transcript.derived.turns', () => ({
@@ -126,9 +134,12 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 forkBoundaryBeforeMessageIds: forkAwareMessageDescriptors?.forkBoundaryBeforeMessageIds,
                 forkBoundarySignature: forkAwareMessageDescriptors?.forkBoundarySignature,
                 forkMetadataByMessageId: forkAwareMessageDescriptors?.metadataByMessageId,
+                workflowRunStarts,
+                planSteps,
             });
         });
     }, [
+        planSteps,
         derivedItemsCacheEntry.turnsCache,
         discardedPendingMessages,
         forkAwareMessageDescriptors,
@@ -138,6 +149,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messagesById,
         pendingMessages,
         toolCallsGroupStrategy,
+        workflowRunStarts,
     ]);
 
     React.useEffect(() => {
@@ -162,7 +174,6 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     const linearCache = React.useMemo(() => {
         if (groupingMode === 'turns') return null;
         return measureTranscriptDerivation('ui.sessions.transcript.derived.linearItems', () => ({
-            actionDraftCount: actionDrafts.length,
             cacheProvided: derivedItemsCacheEntry.linearItemsCache ? 1 : 0,
             discardedPendingCount: discardedPendingMessages?.length ?? 0,
             forked: forkAwareMessageDescriptors ? 1 : 0,
@@ -178,15 +189,14 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 pendingMessages,
                 discardedMessages: discardedPendingMessages,
                 pendingUserActionRequests,
-                actionDrafts,
                 groupConsecutiveToolCalls: groupToolCalls,
                 forkBoundaryBeforeMessageIds: forkAwareMessageDescriptors?.forkBoundaryBeforeMessageIds,
                 forkBoundarySignature: forkAwareMessageDescriptors?.forkBoundarySignature,
                 forkMetadataByMessageId: forkAwareMessageDescriptors?.metadataByMessageId,
+                workflowRunStarts,
             });
         });
     }, [
-        actionDrafts,
         derivedItemsCacheEntry.linearItemsCache,
         discardedPendingMessages,
         forkAwareMessageDescriptors,
@@ -196,6 +206,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messagesById,
         pendingMessages,
         pendingUserActionRequests,
+        workflowRunStarts,
     ]);
 
     React.useEffect(() => {
@@ -206,13 +217,19 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     }, [derivedItemsCacheMaxSessions, groupingMode, linearCache, sessionId]);
 
     const turnItems = React.useMemo(() => groupingMode !== 'turns' ? [] : foldWorkflowOriginRuns(
-        (turnsCache?.turns ?? []).map((turn) => ({ kind: 'turn' as const, id: turn.id, turn })),
+        projectPendingTranscriptItems({
+            items: (turnsCache?.turns ?? []).map((turn) => ({ kind: 'turn' as const, id: turn.id, turn })),
+            messageIdsOldestFirst,
+            messagesById,
+            pendingMessages,
+            discardedMessages: discardedPendingMessages,
+            pendingUserActionRequests,
+        }),
         workflowOriginRunMembership,
-    ) as ForkDividerTranscriptItem[], [groupingMode, turnsCache?.turns, workflowOriginRunMembership]);
+    ) as ForkDividerTranscriptItem[], [discardedPendingMessages, groupingMode, messageIdsOldestFirst, messagesById, pendingMessages, pendingUserActionRequests, turnsCache?.turns, workflowOriginRunMembership]);
 
     const groupedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
         return measureTranscriptDerivation('ui.sessions.transcript.derived.groupedItems', () => ({
-            actionDraftCount: actionDrafts.length,
             forked: forkedTranscriptEnabled && fork ? 1 : 0,
             messageCount: messageIdsOldestFirst.length,
             modeTurns: groupingMode === 'turns' ? 1 : 0,
@@ -226,7 +243,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                     pendingMessages,
                     discardedMessages: discardedPendingMessages,
                     pendingUserActionRequests,
-                    actionDrafts,
+                    workflowRunStarts,
                 });
                 const base = foldWorkflowOriginRuns(
                     turnsCache ? groupWorkflowTranscriptTurns(linearItems, turnsCache.turns, (id) => messagesById[id] ?? null) : linearItems,
@@ -255,16 +272,6 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 });
             }
 
-            const trailing = buildChatListItems({
-                messageIdsOldestFirst,
-                messagesById,
-                pendingMessages,
-                discardedMessages: discardedPendingMessages,
-                pendingUserActionRequests,
-                actionDrafts,
-                includeCommittedMessages: false,
-            });
-
             const operationItems = appendExternalSessionOperationTranscriptItem(
                 [],
                 {
@@ -276,8 +283,8 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                     dismissed: externalSessionOperationDismissal,
                 },
             ) as ForkDividerTranscriptItem[];
-            const base: ForkDividerTranscriptItem[] = trailing.length === 0 && operationItems.length === 0
-                ? turnItems : [...turnItems, ...trailing, ...operationItems];
+            const base: ForkDividerTranscriptItem[] = operationItems.length === 0
+                ? turnItems : [...turnItems, ...operationItems];
             const withForkDividers = !forkedTranscriptEnabled || !fork
                 ? base
                 : insertForkDividersIntoTranscriptItems({ items: base, fork, sourceWindowComplete: true }) as ChatTranscriptListItem[];
@@ -290,7 +297,6 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
             });
         });
     }, [
-        actionDrafts,
         discardedPendingMessages,
         externalSessionOperationDismissal,
         externalSessionOperationPresentation,

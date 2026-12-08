@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { getThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
+import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
 
 import { en } from './translations/en';
 import { ru } from './translations/ru';
@@ -13,12 +16,24 @@ import { zhHans } from './translations/zh-Hans';
 import { zhHant } from './translations/zh-Hant';
 import { ja } from './translations/ja';
 
-import { SUPPORTED_LANGUAGE_CODES } from './_all';
-import { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations.generated';
+import { SUPPORTED_LANGUAGE_CODES, type SupportedLanguage } from './_all';
+import { BUNDLED_PLUGIN_TRANSLATIONS as englishBundle } from './bundledPluginTranslations/en.generated';
+import { loadLocaleBundle } from './localeBundleLoaders';
+import { registriesTranslations } from './translations/registriesTranslations';
 
 import { auditTranslations, findMissingKeys, flattenTranslationLeaves } from '../../tools/i18n/translationAudit';
 
+async function loadPluginBundles(): Promise<ReadonlyMap<SupportedLanguage, Readonly<Record<string, string | undefined>>>> {
+    return new Map(await Promise.all(SUPPORTED_LANGUAGE_CODES.map(async locale => [
+        locale, locale === 'en' ? englishBundle : (await loadLocaleBundle(locale)).plugins,
+    ] as const)));
+}
+
 const IGNORED_UNTRANSLATED_KEYS = new Set([
+    // An example email address (the reserved example.com domain) reads the same in every language.
+    'settingsPlugins.webhookAdministration.allowedSenders.emailPlaceholder',
+    'settingsVoice.pages.conversations.hostedModeTitle',
+    'settingsVoice.pages.dictation.hostedTitle',
     // Widget Add popover: the formats a new widget is written in (Markdown, HTML) and the Plugins page.
     'widgetAdd.noteSubtitle',
     'widgetAdd.interactiveViewSubtitle',
@@ -120,6 +135,12 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     // "password" is the ordinary Italian word for it; "parola d'ordine" is not
     // what anyone types into a credential form.
     it: new Set([
+        // Project readiness: Controller is the established Italian deployment term.
+        'projects.readiness.controller',
+        // The publisher uses the established Italian developer terms.
+        'settingsPlugins.publish.repository', 'settingsPlugins.publish.branch',
+        // Store is the ordinary app-distribution loanword, already used in “Apri aggiornamento store”.
+        'settingsPlugins.surfaces.storeTitle',
         // "In Happier" uses the product name and the same preposition in Italian.
         'externalSessions.browseContentInHappier',
         // Widget/Board cognates and the product surface Home.
@@ -174,6 +195,10 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settingsSourceControl.page.generator.agentTitle',
     ]),
     pt: new Set([
+        // Project readiness and deployment data: Backups is the Portuguese noun the deployment copy already uses.
+        'projects.readiness.backups', 'projects.deployments.dataBackups',
+        // Branch is the established Portuguese source-control term.
+        'settingsPlugins.publish.branch',
         // Widget/Board nouns used unchanged in Portuguese.
         'widgetAdd.areaProjectTitle',
         'boards.widgets.group',
@@ -201,6 +226,10 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settingsProvidersCollection.endpointsTitle',
     ]),
     fr: new Set([
+        // Project readiness: "Secrets" is also the French plural noun.
+        'projects.readiness.secrets',
+        // These publisher labels are ordinary French cognates.
+        'settingsPlugins.publish.description', 'settingsPlugins.publish.version', 'settingsPlugins.publish.publicationMode',
         // French cognates for coding Agents and the conversations browser.
         'settingsPlugins.surfaces.kinds.agent',
         'externalSessions.browseConversations',
@@ -295,13 +324,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'browserShell.devtools.section.info',
         'browserShell.devtools.section.performance',
         'browserShell.devtools.title',
-        'browserShell.profile.mode.plugin',
-        'browserShell.profile.mode.session',
-        'browserShell.profile.modeLabel',
-        'browserShell.profile.permissions.prompt',
-        'browserShell.profile.permissionsLabel',
-        'browserShell.profile.storage.plugin',
-        'browserShell.profile.storage.session',
         'bugReports.composer.diagnostics.title',
         'bugReports.composer.environment.deploymentType.cloud',
         'commandPalette.pets.category',
@@ -380,7 +402,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'memorySearchSettings.embeddings.provider.title',
         'memorySearchSettings.indexMode.triggerTitle',
         'memorySearchSettings.machine.title',
-        'newSession.checkout.actionsSectionTitle',
         'newSession.ghCliBanner.title',
         'newSession.sessionType.simple',
         'newSession.sessionType.worktree',
@@ -432,7 +453,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settings.acpCatalogFieldDescription',
         'settings.machines',
         'settings.mcpServersBindingTargetMachineTitle',
-        'settings.mcpServersDetectedDirectoryPlaceholder',
         'settings.mcpServersDetectedMachineTitle',
         'settings.mcpServersEditorBindings',
         'settings.mcpServersEditorRemote',
@@ -573,6 +593,12 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     // German noun is spelled. A key here is a decision, not a gap — translating one would make
     // the UI read worse, not better.
     de: new Set([
+        // Project readiness and deployment data: Backups and Controller are the German nouns used across deployments.
+        'projects.readiness.backups', 'projects.readiness.controller', 'projects.deployments.dataBackups',
+        // These publisher labels are German cognates and developer terms.
+        'settingsPlugins.publish.name', 'settingsPlugins.publish.version', 'settingsPlugins.publish.repository', 'settingsPlugins.publish.branch',
+        // Store is the ordinary app-distribution loanword, already used in Store-Update and Store-Veröffentlichung.
+        'settingsPlugins.surfaces.storeTitle',
         // "In Happier" uses the product name and the same preposition in German.
         'externalSessions.browseContentInHappier',
         // "Text in" is also the ordinary German wording for the scoped search chip.
@@ -622,7 +648,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         // source-control vocabulary).
         'settingsAppearance.themeProfiles.themeName',
         'settingsKeyboard.groupApp', 'settingsKeyboard.groupBrowser',
-        'settingsNotifications.sounds.accountDefaultShort',
         'settingsSourceControl.page.commits.title',
         'settingsSourceControl.page.generator.agentTitle',
         // "Server" is the German noun (MCP settings section title).
@@ -660,11 +685,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'browserShell.devtools.section.info',
         'browserShell.devtools.section.performance',
         'browserShell.origin.simulator',
-        'browserShell.profile.mode.plugin',
-        'browserShell.profile.mode.session',
-        'browserShell.profile.permissions.prompt',
-        'browserShell.profile.storage.plugin',
-        'browserShell.profile.storage.session',
         'browserSurface.title',
         'bugReports.composer.environment.deploymentType.cloud',
         'bugReports.composer.environment.deploymentType.enterprise',
@@ -798,7 +818,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settings.featuresTitle',
         'settings.localRelayRuntime.statusTitle',
         'settings.localTailscale.statusTitle',
-        'settings.mcpServersDetectedDirectoryPlaceholder',
         'settings.mcpServersEditorBindings',
         'settings.mcpServersEditorRemote',
         'settings.mcpServersEditorStdio',
@@ -828,7 +847,6 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settingsActions.families.plugins.title',
         'settingsActions.families.session.title',
         'settingsActions.families.simulator.title',
-        'settingsActions.sections.voice',
         'settingsActions.spawnPolicy.permissionCeiling.options.plan.title',
         'settingsActions.spawnPolicy.permissionCeiling.options.yolo.title',
         'settingsActions.targets.voice.title',
@@ -1025,6 +1043,10 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settingsProvidersCollection.endpointsTitle',
     ]),
     ca: new Set([
+        // Project readiness: "Secrets" is also the Catalan plural noun.
+        'projects.readiness.secrets',
+        // Major is the canonical semantic-version term in Catalan.
+        'settingsPlugins.publish.major',
         // Agent is the ordinary localized noun for an executable coding Agent.
         'settingsPlugins.surfaces.kinds.agent',
         // "Context" is also the Catalan noun.
@@ -1107,9 +1129,8 @@ const SAMPLED_FUNCTION_TRANSLATIONS: Readonly<Record<string, readonly unknown[]>
     'connectedServicesSettings.sharingSummary': [{ config: 'CONFIG', state: 'STATE' }],
     'connectedServicesSettings.emptyNoServiceOnMachine': [{ machine: 'MACHINE' }],
     'connectedServicesSettings.usedBy': [{ names: 'Claude Code' }],
-    'connectedServicesSettings.signedOutBy': [{ service: 'ChatGPT' }],
     'connectedServicesSettings.inviteTitle': [{ names: 'Gemini' }],
-    'connectedServicesSettings.setupServicePurpose': [{ agents: 'Codex', service: 'ChatGPT' }],
+    'connectedServicesSettings.setupServicePurpose': [{ agents: 'Codex' }],
     'connectedServicesSettings.detailSignedOutTitle': [{ service: 'ChatGPT' }],
     'connectedServicesSettings.nearLimitBodyWithReset': [{ time: '13:05' }],
     'settingsProviders.models.invalidModelIds': [{ ids: 'bad-id' }],
@@ -1165,6 +1186,7 @@ const EXTERNAL_SESSION_FUNCTION_TRANSLATIONS: Readonly<Record<string, readonly u
     'externalSessions.browseSearchIncomplete': [{ count: 12 }],
     'externalSessions.browseSourceCodexConnectedServices': [{ service: 'SERVICE_MARKER' }],
     'externalSessions.browseIndexingProgress': [{ scanned: 12, total: 20 }],
+    'externalSessions.browseIndexingScanned': [{ scanned: 12 }],
 };
 
 const EXTERNAL_SESSION_NEIGHBORING_STRING_KEYS = [
@@ -1216,6 +1238,58 @@ function callSampledTranslation(value: unknown, args: readonly unknown[]): strin
 }
 
 describe('i18n integrity', () => {
+    it('resolves every surface registry label in all public locale roots', () => {
+        for (const surface of getThemeSurfaceReference()) {
+            for (const [code, root] of Object.entries({ en, ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+                const label = readTranslationLeaf(root, surface.labelKey);
+                expect(typeof label, `${code}: ${surface.id}`).toBe('string');
+                expect(label, `${code}: ${surface.id}`).not.toBe('');
+            }
+        }
+    });
+    it('resolves every canonical Action family title at each public locale root', () => {
+        for (const family of Object.keys(ACTION_ID_FAMILIES_V1) as ActionIdFamilyV1[]) {
+            const key = actionIdFamilyTitleKey(family);
+            for (const [code, root] of Object.entries({ en, ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+                const label = readTranslationLeaf(root, key);
+                expect(typeof label, `${code}: ${key}`).toBe('string');
+                expect(label, `${code}: ${key}`).not.toBe('');
+            }
+        }
+    });
+    it('resolves theme registry copy and its Apply action in every supported locale', () => {
+        for (const [code, root] of Object.entries({ en, ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            expect(readTranslationLeaf(root, 'common.apply'), code).toBeTypeOf('string');
+        }
+        for (const [code, registry] of Object.entries(registriesTranslations)) {
+            for (const count of [1, 2, 5]) {
+                const label = registry.itemCount({ kind: 'theme', count });
+                expect(label, code).not.toContain('undefined');
+                expect(label, code).toMatch(/\S/);
+                expect(registry.add.found({ kind: 'theme', count }), code).not.toContain('undefined');
+            }
+            expect(registry.view.purpose({ kind: 'theme' }), code).not.toContain('undefined');
+        }
+    });
+    it('localizes the share-only River and Galaxy geometry captions in every supported locale', () => {
+        const english = en.usage.board.charts;
+        for (const [code, root] of Object.entries({ ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            for (const key of ['riverShareCaption', 'galaxyCaption'] as const) {
+                const caption = root.usage.board.charts[key];
+                expect.soft(caption, `${code}: ${key}`).toBeTypeOf('string');
+                expect.soft(caption, `${code}: ${key}`).not.toBe(english[key]);
+            }
+        }
+    });
+    it('provides the desktop window Action family label in every supported locale', () => {
+        const english = readTranslationLeaf(en, 'actionFamilies.desktop_windows');
+        expect(typeof english).toBe('string');
+        for (const [code, root] of Object.entries({ ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            const label = readTranslationLeaf(root, 'actionFamilies.desktop_windows');
+            expect(typeof label, code).toBe('string');
+            expect(label, code).not.toBe(english);
+        }
+    });
     it('does not expose locale-only leaves through shared spreads or composition', () => {
         const englishKeys = new Set(flattenTranslationLeaves(en).map(({ key }) => key));
         const locales = [
@@ -1591,7 +1665,8 @@ describe('i18n integrity', () => {
      * made it possible was a single provider-level key shared by both roles. Requiring the two
      * values to differ in every locale is what a re-merged disclosure cannot satisfy.
      */
-    it('keeps plugin-owned voice processing disclosures complete and role-distinct in every locale', () => {
+    it('keeps plugin-owned voice processing disclosures complete and role-distinct in every locale', async () => {
+        const pluginBundles = await loadPluginBundles();
         const rolePairs = [
             {
                 stt: 'settingsVoice.realtimeProviders.google.sttPrivacyDisclosure',
@@ -1610,7 +1685,7 @@ describe('i18n integrity', () => {
                     : [`host tree keeps a competing copy of ${key}`]
             ))),
             ...SUPPORTED_LANGUAGE_CODES.flatMap((code) => {
-                const bundle = BUNDLED_PLUGIN_TRANSLATIONS[code] as Readonly<Record<string, string>> | undefined;
+                const bundle = pluginBundles.get(code);
                 const sttValue = bundle?.[stt];
                 const ttsValue = bundle?.[tts];
                 if (typeof sttValue !== 'string' || sttValue.trim().length === 0) {
@@ -1630,7 +1705,6 @@ describe('i18n integrity', () => {
         // English is the one locale whose wording can be asserted directly, and it is where a
         // re-merge would show first: transcription copy must not promise speech synthesis, and
         // speech copy must not promise that microphone audio is transmitted.
-        const englishBundle = BUNDLED_PLUGIN_TRANSLATIONS.en as Readonly<Record<string, string>>;
         const googleStt = englishBundle['settingsVoice.realtimeProviders.google.sttPrivacyDisclosure'] ?? '';
         const googleTts = englishBundle['settingsVoice.realtimeProviders.google.ttsPrivacyDisclosure'] ?? '';
         expect(googleStt).toMatch(/transcription/iu);
@@ -1646,12 +1720,10 @@ describe('i18n integrity', () => {
         expect(compatTts).not.toMatch(/audio for transcription/iu);
     });
 
-    it('keeps every shipped plugin bundle complete across supported locales', () => {
-        const englishBundle = BUNDLED_PLUGIN_TRANSLATIONS.en as Readonly<Record<string, string>>;
+    it('keeps every shipped plugin bundle complete across supported locales', async () => {
+        const pluginBundles = await loadPluginBundles();
         const missing = SUPPORTED_LANGUAGE_CODES.flatMap((code) => {
-            const bundle = BUNDLED_PLUGIN_TRANSLATIONS[
-                code as keyof typeof BUNDLED_PLUGIN_TRANSLATIONS
-            ] as Readonly<Record<string, string>> | undefined;
+            const bundle = pluginBundles.get(code);
             return Object.keys(englishBundle).flatMap((key) => {
                 const value = bundle?.[key];
                 return typeof value === 'string' && value.trim().length > 0
@@ -1663,7 +1735,8 @@ describe('i18n integrity', () => {
         expect(missing).toEqual([]);
     });
 
-    it('actually localizes shipped plugin Agent subtitles instead of repeating English', () => {
+    it('actually localizes shipped plugin Agent subtitles instead of repeating English', async () => {
+        const pluginBundles = await loadPluginBundles();
         // FX, Droid and Kimi each shipped one English `messages` object mapped over
         // every locale. That passes a completeness check while showing English to
         // every non-English user, so completeness alone cannot be the only gate.
@@ -1672,7 +1745,6 @@ describe('i18n integrity', () => {
         // asserts the one key family that always carries translatable prose: the
         // experimental subtitle. A bundle that is genuinely localized produces more
         // than one distinct value across the supported locales.
-        const englishBundle = BUNDLED_PLUGIN_TRANSLATIONS.en as Readonly<Record<string, string>>;
         const subtitleKeys = Object.keys(englishBundle)
             .filter((key) => /^profiles\.aiBackend\..*SubtitleExperimental$/u.test(key));
 
@@ -1680,9 +1752,7 @@ describe('i18n integrity', () => {
 
         const untranslated = subtitleKeys.flatMap((key) => {
             const values = new Set(SUPPORTED_LANGUAGE_CODES.map((code) => (
-                (BUNDLED_PLUGIN_TRANSLATIONS[
-                    code as keyof typeof BUNDLED_PLUGIN_TRANSLATIONS
-                ] as Readonly<Record<string, string>> | undefined)?.[key]
+                pluginBundles.get(code)?.[key]
             )));
             return values.size > 1 ? [] : [key];
         });
@@ -1863,7 +1933,7 @@ describe('i18n integrity', () => {
         const untranslated = Object.values(auditTranslations({ en, locales }))
             .flatMap((report) => report.untranslatedStrings)
             .filter((entry) => entry.key.startsWith('settingsPlugins.'))
-            .filter((entry) => !IGNORED_UNTRANSLATED_KEYS_BY_LOCALE[entry.locale]?.has(entry.key));
+            .filter((entry) => !IGNORED_UNTRANSLATED_KEYS.has(entry.key) && !IGNORED_UNTRANSLATED_KEYS_BY_LOCALE[entry.locale]?.has(entry.key));
 
         expect(mismatches).toEqual([]);
         expect(untranslated).toEqual([]);
@@ -2194,4 +2264,50 @@ describe('i18n integrity', () => {
 
         expect(missing).toEqual([]);
     });
+});
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+
+
+it('resolves literal translation call-site keys to English leaves', () => {
+    const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+    const files: string[] = [];
+    function collect(dir: string): void {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const file = join(dir, entry.name);
+            if (entry.isDirectory()) collect(file);
+            else if (/\.[cm]?[jt]sx?$/.test(file)) files.push(file);
+        }
+    }
+    collect(join(repo, 'apps/ui/sources'));
+    for (const plugin of readdirSync(join(repo, 'packages/plugins'), { withFileTypes: true })) {
+        if (!plugin.isDirectory()) continue;
+        const src = join(repo, 'packages/plugins', plugin.name, 'src');
+        try {
+            if (readdirSync(src).includes('ui')) collect(join(src, 'ui'));
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+    }
+    const english = new Set(flattenTranslationLeaves(en).map(({ key }) => key));
+    for (const key of Object.keys(englishBundle)) english.add(key);
+    const missing = new Set<string>();
+    for (const file of files.sort()) {
+        const text = readFileSync(file, 'utf8');
+        if (!/\bt\s*\(/.test(text)) continue;
+        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+        function visit(node: ts.Node): void {
+            if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 't'
+                && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
+                const key = node.arguments[0].text;
+                if (!english.has(key)) missing.add(`${relative(repo, file).split('\\').join('/')}:${key}`);
+            }
+            ts.forEachChild(node, visit);
+        }
+        visit(source);
+    }
+    expect([...missing].sort()).toEqual([]);
 });

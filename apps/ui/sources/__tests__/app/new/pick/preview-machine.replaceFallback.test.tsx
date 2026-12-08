@@ -1,3 +1,4 @@
+import { applyPickerFixtureSettings } from './testHarness';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -12,7 +13,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import type { BackendTargetRefV2 } from '@happier-dev/protocol';
+import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -61,7 +62,7 @@ const previewMachine = createMachineFixture({
     activeAt: Date.now(),
 });
 
-const picker = installPickerCommonModuleMocks({
+const picker = await installPickerCommonModuleMocks({
     reactNative: async () =>
         (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }),
     reactNavigationNative: async () => ({
@@ -144,10 +145,50 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
         }));
     }
 
+    it('opens resolved shared Machine names beneath one offline fold per ownership section', async () => {
+        await prepareAcpCatalog();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        await applyPickerFixtureSettings(settingsParse(settingsState.current));
+        const serverId = getActiveServerId();
+        const named = ['owned-1', 'owned-2', 'shared-1', 'shared-2'].map((id, index) => createMachineFixture({
+            id, active: false, activeAt: 0, storageMode: 'plain',
+            metadata: { ...previewMachine.metadata!, displayName: id },
+            ...(index >= 2 ? { isShared: true, access: { custodian: { accountId: 'qa-c', displayName: 'qa-c' },
+                role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}),
+        }));
+        // Cold shells have no availability verdict until their content is opened.
+        storage.getState().applyMachines(named.map(machine => ({ ...machine, metadata: null, availability: undefined })), true, { sourceServerId: serverId });
+        publishMachineActivityForTest(named);
+        storage.setState({ machineListByServerId: { [serverId]: named.map(machine => ({ ...machine, metadata: null, availability: undefined })) }, machineListStatusByServerId: { [serverId]: 'loading' } });
+        const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const screen = await renderScreen(<PreviewMachinePickerScreen />);
+        await awaitRenderedCatalog();
+        const coldSections = screen.findByType(SelectionList).props.rootStep.sections as readonly import('@/components/ui/selectionList').SelectionListSectionDescriptor[];
+        const coldMachineRows = coldSections.flatMap(section => section.kind === 'static' ? section.options : [])
+            .filter(option => named.some(machine => machine.id === option.id));
+        expect(coldMachineRows).toEqual([]);
+        await act(async () => {
+            storage.setState({ machineListByServerId: { [serverId]: named }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        });
+        const sections = () => screen.findByType(SelectionList).props.rootStep.sections;
+        const folds = () => sections().flatMap((section: import('@/components/ui/selectionList').SelectionListSectionDescriptor) =>
+            section.kind === 'static' ? section.options.filter(option => option.id.startsWith('offline:')) : []);
+        expect(folds().map((fold: { id: string }) => fold.id)).toEqual(['offline:all', 'offline:shared:qa-c']);
+        for (const fold of folds()) await act(async () => { fold.onSelect(); });
+        const options = sections().flatMap((section: import('@/components/ui/selectionList').SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : []);
+        for (const machine of named) expect(options.find((option: { id: string }) => option.id === machine.id)?.label)
+            .toBe(machine.metadata?.displayName ?? machine.metadata?.host);
+        expect(folds()).toHaveLength(2);
+        await screen.unmount();
+    });
+
     it('preserves the new-session context when the preview machine picker has to replace back to /new', async () => {
         await prepareAcpCatalog();
         const { storage } = await import('@/sync/domains/state/storageStore');
-        storage.getState().applySettingsLocal(settingsParse(settingsState.current));
+        await applyPickerFixtureSettings(settingsParse(settingsState.current));
         storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
 
@@ -189,7 +230,7 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
             spawnServerId: 'srv_picker_2',
         };
         const { storage } = await import('@/sync/domains/state/storageStore');
-        storage.getState().applySettingsLocal(settingsParse(settingsState.current));
+        await applyPickerFixtureSettings(settingsParse(settingsState.current));
         storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
 
@@ -245,7 +286,7 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
             spawnServerId: 'srv_picker_2',
         };
         const { storage } = await import('@/sync/domains/state/storageStore');
-        storage.getState().applySettingsLocal(settingsParse(settingsState.current));
+        await applyPickerFixtureSettings(settingsParse(settingsState.current));
         storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
 
@@ -287,7 +328,7 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
             spawnServerId: 'srv_picker_2',
         };
         const { storage } = await import('@/sync/domains/state/storageStore');
-        storage.getState().applySettingsLocal(settingsParse(settingsState.current));
+        await applyPickerFixtureSettings(settingsParse(settingsState.current));
         storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
 
@@ -329,7 +370,7 @@ describe('PreviewMachinePickerScreen replace fallback', () => {
         };
         machineContributionRegistryProjectionDescribe.mockResolvedValue(createDiscoveredPluginBackendDescribeResult());
         const { storage } = await import('@/sync/domains/state/storageStore');
-        storage.getState().applySettingsLocal(settingsParse(settingsState.current));
+        await applyPickerFixtureSettings(settingsParse(settingsState.current));
         storage.getState().applyMachines([previewMachine], true, { sourceServerId: 'srv_picker_2' });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;
 

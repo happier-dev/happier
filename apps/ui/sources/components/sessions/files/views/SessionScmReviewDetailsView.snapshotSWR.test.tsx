@@ -1,7 +1,12 @@
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ReviewCommentCreateRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentWorkspaceV1Schema, matchesReviewCommentListFilters, type ReviewCommentV1, type PluginPermissionGrantV1, type WorkspaceRefV1 } from '@happier-dev/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReviewCommentCreateRequestV1Schema, ReviewCommentWorkspaceV1Schema, type ReviewCommentV1} from '@happier-dev/protocol/reviews/comments/v1';
+import { ReviewCommentListRequestV1Schema} from '@happier-dev/protocol/reviews/comments/actions';
+import { matchesReviewCommentListFilters} from '@happier-dev/protocol/reviews/comments/queries';
+import { type PluginPermissionGrantV1} from '@happier-dev/protocol/plugins/permissions/grants';
+import { type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { flushHookEffects, standardCleanup, applyProjectAccountRowsFixture, invokeTestInstanceHandler } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from './sessionFilesViewTestkit';
@@ -21,7 +26,8 @@ let requests: Array<{ path: string; method: string; accountId: string | null }> 
 let pane: AppPaneScopeApi;
 let pendingSnapshotResponses: Array<() => void> = [];
 const tabKey = 'scmReview:working';
-beforeAll(prepareSessionFilesViewTestkit);
+await prepareSessionFilesViewTestkit();
+const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
 beforeEach(async () => {
     standardCleanup();
     servedReviewComments = [];
@@ -78,7 +84,6 @@ afterEach(async () => {
 });
 
 async function render(tick = 0) {
-    const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     function Probe() { pane = useAppPaneScope('session:s1'); return null; }
     const element = (nextTick: number) => <React.Fragment><Probe /><Tick tick={nextTick} /><SessionScmReviewDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" /></React.Fragment>;
@@ -99,8 +104,6 @@ function scrollTop() { return (pane.scopeState?.details.tabState[tabKey] as { sc
 describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
     it('creates a Session-scoped comment without a counter and lists it from the Project workspace scope', async () => {
         enableReviewComments();
-        const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         const { ReviewCommentsSessionSurface } = await import('@/components/reviews/ReviewCommentsSessionSurface');
         const screen = await render();
         const surfaceProps = screen.tree.root.findByType(ReviewCommentsSessionSurface).props as React.ComponentProps<typeof ReviewCommentsSessionSurface>;
@@ -115,7 +118,7 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         expect(response).toMatchObject({ comment: { body: 'Visible from the Project host.' } });
         expect(response).not.toHaveProperty('comment.projectId');
         const projectPanel = await fixture.render(<ReviewCommentsSessionSurface
-            workspaceId="wr_stable" workspace={surfaceProps.workspace} execute={surfaceProps.execute}
+            scope={surfaceProps.scope} workspaceId="wr_stable" workspace={surfaceProps.workspace} execute={surfaceProps.execute}
         />);
         expect(projectPanel.getTextContent()).toContain('Visible from the Project host.');
         const listRequest = homeRequests.filter(request => request.path === '/v1/reviews/comments' && request.method === 'GET').at(-1);
@@ -123,72 +126,24 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         expect(JSON.parse(listRequest?.url.searchParams.get('workspace') ?? 'null')).toEqual({ machineId: 'm1', path: '/tmp/repo' });
     });
 
-    it('refuses a Session comment write when confirmation is declined', async () => {
+    it('creates the person’s reversible Session comment without confirmation by default', async () => {
         enableReviewComments();
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
         const { ReviewCommentsSessionSurface } = await import('@/components/reviews/ReviewCommentsSessionSurface');
         const screen = await render();
         const surface = screen.tree.root.findByType(ReviewCommentsSessionSurface).props as React.ComponentProps<typeof ReviewCommentsSessionSurface>;
-        await expect(surface.execute('reviews.comments.create', {
+        // Canonical policy: packages/protocol/src/actions/actionApprovalPolicy.ts#requiresDefaultApprovalFloor.
+        // Host present_user reversible UI intent is direct; explicit Actions Settings still win.
+        const confirm = vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
+        const response = await surface.execute('reviews.comments.create', {
             workspace: surface.workspace, sessionId: surface.sessionId,
             anchor: { kind: 'file', filePath: 'src/a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
-            body: 'Do not persist this declined comment.', clientMutationId: 'session-declined',
-        })).rejects.toMatchObject({ code: 'approval_canceled' });
-        expect(homeRequests.filter(request => request.path === '/v1/reviews/comments' && request.method === 'POST')).toEqual([]);
-        expect(servedReviewComments).toEqual([]);
-    });
-
-    it('finds a Project grant after counter reassignment and refuses another checkout or a missing ref', async () => {
-        enableReviewComments();
-        const sessionMetadata = fixture.session.metadata;
-        if (!sessionMetadata) throw new Error('Expected the fixture Session workspace metadata');
-        const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
-        const workspaceRef: WorkspaceRefV1 = {
-            id: 'wr_stable', serverId: fixture.home.id, machineId: 'm1', rootPath: '/tmp/repo',
-            label: null, createdAtMs: 1, lastOpenedAtMs: null,
-        };
-        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [workspaceRef] });
-        servedGrants = [{
-            v: 1, id: 'grant-project', accountId: 'alice', grantedByUserId: 'alice',
-            pluginId: 'review-coderabbit', capability: 'reviews.comments.write.direct',
-            targetScope: { kind: 'project', projectId: workspaceRef.id }, authoritySource: { kind: 'bundled' },
-            subject: { kind: 'general' }, status: 'active', grantedAt: 1, createdAt: 1, updatedAt: 1,
-        }];
-        const firstCounter = projectManager.getProjectForSession('s1')?.id;
-        const { ReviewCommentsSessionSurface } = await import('@/components/reviews/ReviewCommentsSessionSurface');
-        const screen = await render();
-        expect(screen.tree.root.findByType(ReviewCommentsSessionSurface).props.permissionGrantError).toBeNull();
-        // With nothing unresolved, review comments are a row of the Files menu: no band above the bar, no bar action.
-        expect(screen.findHostByTestId('review-comments-session-header')).toBeNull();
-        expect(screen.findHostByTestId('review-comments-session-trigger')).toBeNull();
-        const commentsRow = (await reviewProps(screen)).comparisonChrome?.menuSections?.find((section) => section.id === 'review-comments');
-        expect(commentsRow?.items.map((item) => item.testID)).toEqual(['review-comments-session-menu']);
-        await act(async () => { commentsRow?.onSelect('toggle'); });
-        await screen.update(0);
-        // Open, the bar carries the disclosure so the panel can be closed where it was opened from.
-        expect(screen.findHostByTestId('review-comments-session-trigger')).not.toBeNull();
-        expect(screen.findHostByTestId('review-comments-session-direct-write-grant-grant-project')).not.toBeNull();
-        expect(homeRequests.find(request => request.path === '/v1/plugins/permissions/grants/list')?.body).toMatchObject({
-            targetScope: { kind: 'project', projectId: 'wr_stable' },
+            body: 'Persist this reversible comment directly.', clientMutationId: 'session-direct',
         });
-        projectManager.clear();
-        projectManager.addSession({ ...fixture.session, id: 'other', metadata: { ...sessionMetadata, path: '/tmp/other' } }, { serverId: fixture.home.id });
-        projectManager.addSession(fixture.session, { serverId: fixture.home.id });
-        expect(projectManager.getProjectForSession('s1')?.id).not.toBe(firstCounter);
-        await screen.update(1);
-        expect(screen.findHostByTestId('review-comments-session-direct-write-grant-grant-project')).not.toBeNull();
-        const otherRef = { ...workspaceRef, id: 'wr_other', rootPath: '/tmp/other' };
-        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [workspaceRef, otherRef] });
-        const otherCheckoutSession = { ...fixture.session, metadata: { ...sessionMetadata, path: '/tmp/other' } };
-        await act(async () => { fixture.storage.getState().applySessions([otherCheckoutSession]); });
-        await screen.update(2);
-        expect(screen.findHostByTestId('review-comments-session-direct-write-grant-grant-project')).toBeNull();
-        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [] });
-        const requestCount = homeRequests.filter(request => request.path === '/v1/plugins/permissions/grants/list').length;
-        await screen.update(3);
-        expect(screen.findHostByTestId('review-comments-session-direct-write-grant-grant-project')).toBeNull();
-        expect(homeRequests.filter(request => request.path === '/v1/plugins/permissions/grants/list')).toHaveLength(requestCount);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(response).toMatchObject({ comment: { body: 'Persist this reversible comment directly.' } });
+        expect(homeRequests.filter(request => request.path === '/v1/reviews/comments' && request.method === 'POST')).toHaveLength(1);
+        expect(servedReviewComments).toEqual([expect.objectContaining({ body: 'Persist this reversible comment directly.' })]);
     });
 
     it('registers the mounted review surface as a realtime SCM transcript consumer', async () => {
@@ -247,8 +202,8 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         const project = fixture.storage.getState().getProjectForSession('s1', fixture.home.id);
         expect(Boolean(project)).toBe(hasProject);
         expect(surface).not.toHaveProperty('projectId');
-        expect(surface).toEqual(expect.objectContaining({ scope: { serverId: fixture.home.id, accountId: 'alice' }, workspace: { machineId: 'm1', path: '/tmp/repo' }, sessionId: 's1',
-            directWriteGrants: [], pendingDirectWriteGrantRequests: [], header: 'external', open: false, testID: 'review-comments-session', execute: expect.any(Function) }));
+        expect(surface).toEqual(expect.objectContaining({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(fixture.home.id), accountId: 'alice' }, workspace: { machineId: 'm1', path: '/tmp/repo' }, sessionId: 's1',
+            header: 'external', open: false, testID: 'review-comments-session', execute: expect.any(Function) }));
         expect(screen.getTextContent()).not.toContain('Durable session review comment.');
         await expect(surface.execute('reviews.comments.list', { workspace: surface.workspace, includeHistory: true })).resolves.toEqual({
             items: [expect.objectContaining({ body: 'Durable session review comment.' })], cursor: null,

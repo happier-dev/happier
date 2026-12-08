@@ -1,14 +1,16 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { serverFetch } from '@/sync/http/client';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { HappyError } from '@/utils/errors/errors';
-import { CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationResponseSchema, SessionFolderAssignmentListResponseSchema, SetSessionFolderAssignmentResponseSchema, SetSessionPinResponseSchema, SetSessionTagAssignmentsResponseSchema, UpsertSessionOrganizationLabelResponseSchema, type CreateOrUpdateSessionOrganizationFolderRequest, type CreateOrUpdateSessionOrganizationFolderResponse, type CreateOrUpdateSessionOrganizationTagRequest, type CreateOrUpdateSessionOrganizationTagResponse, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationLabelResponse, type DeleteSessionOrganizationTagRequest, type DeleteSessionOrganizationTagResponse, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsRequest, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type ReorderSessionOrganizationResponse, type SessionFolderAssignmentListResponse, type SetSessionFolderAssignmentRequest, type SetSessionFolderAssignmentResponse, type SetSessionPinRequest, type SetSessionPinResponse, type SetSessionTagAssignmentsRequest, type SetSessionTagAssignmentsResponse, type UpsertSessionOrganizationLabelRequest, type UpsertSessionOrganizationLabelResponse } from '@happier-dev/protocol/sessions/organization/mutations';
+import { CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationResponseSchema, SessionFolderAssignmentListResponseSchema, SetSessionFolderAssignmentResponseSchema, SetSessionPinResponseSchema, SetSessionTagAssignmentsResponseSchema, UpsertSessionOrganizationLabelResponseSchema, type CreateOrUpdateSessionOrganizationFolderRequest, type CreateOrUpdateSessionOrganizationFolderResponse, type CreateOrUpdateSessionOrganizationTagRequest, type CreateOrUpdateSessionOrganizationTagResponse, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationLabelResponse, type DeleteSessionOrganizationTagRequest, type DeleteSessionOrganizationTagResponse, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsRequest, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type ReorderSessionOrganizationResponse, type SessionFolderAssignmentListResponse, type SetSessionFolderAssignmentRequest, type SetSessionFolderAssignmentResponse, type SetSessionPinRequest, type SetSessionPinResponse, type MutateSessionTagAssignmentsRequest, type SetSessionTagAssignmentsResponse, type UpsertSessionOrganizationLabelRequest, type UpsertSessionOrganizationLabelResponse } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS, SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, type SessionOrganizationSnapshotRequest, type SessionOrganizationSnapshotResponse } from '@happier-dev/protocol/sessions/organization/snapshot';
-import { SetSessionAttentionStandingResponseSchema, type SetSessionAttentionStandingRequest, type SetSessionAttentionStandingResponse } from '@happier-dev/protocol/sessions/organization/standings';
+import { SESSION_ATTENTION_CHANGED, SetSessionAttentionStandingResponseSchema, type SetSessionAttentionStandingRequest, type SetSessionAttentionStandingResponse } from '@happier-dev/protocol/sessions/organization/standings';
 import type { z } from 'zod/mini';
 import { SetSessionPinRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema, type SetSessionAppearanceRequest, type SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
 
 const SESSION_ORGANIZATION_ROUTE = '/v2/session-organization';
 
@@ -127,7 +129,7 @@ function appendArrayParam(params: URLSearchParams, key: string, values: readonly
     }
 }
 
-function buildSnapshotQuery(request: Partial<SessionOrganizationSnapshotRequest> | undefined): string {
+export function buildSessionOrganizationSnapshotQuery(request: Partial<SessionOrganizationSnapshotRequest> | undefined): string {
     request ??= {};
     SessionOrganizationSnapshotRequestSchema.parse(request);
     const params = new URLSearchParams();
@@ -135,11 +137,14 @@ function buildSnapshotQuery(request: Partial<SessionOrganizationSnapshotRequest>
     appendBooleanParam(params, 'includeFolders', request.includeFolders);
     appendBooleanParam(params, 'includeTags', request.includeTags);
     appendBooleanParam(params, 'includeLabels', request.includeLabels);
+    appendBooleanParam(params, 'includeSessionAppearances', request.includeSessionAppearances);
     appendBooleanParam(params, 'includeAllFolderAssignments', request.includeAllFolderAssignments);
     appendBooleanParam(params, 'includeAllTagAssignments', request.includeAllTagAssignments);
     appendBooleanParam(params, 'includeAttentionStandings', request.includeAttentionStandings);
     appendBooleanParam(params, 'includeAttentionReminderTimes', request.includeAttentionReminderTimes);
     appendArrayParam(params, 'assignmentSessionIds', request.assignmentSessionIds);
+    appendArrayParam(params, 'assignmentEntityIds', request.assignmentEntityIds);
+    if (request.entityKind !== undefined) params.set('entityKind', request.entityKind);
     appendArrayParam(params, 'folderIds', request.folderIds);
     appendArrayParam(params, 'tagIds', request.tagIds);
     if (request.orderScopes && request.orderScopes.length > 0) {
@@ -161,7 +166,7 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
         credentials: params.credentials,
         serverUrl: params.serverUrl,
         requestAtEndpoint: params.requestAtEndpoint,
-        path: `${SESSION_ORGANIZATION_ROUTE}${buildSnapshotQuery(params.request)}`,
+        path: `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery(params.request)}`,
         init: { headers: authHeaders(params.credentials) },
     });
     const raw = await readJsonBody(response);
@@ -219,15 +224,35 @@ export async function setSessionPin(params: Readonly<{
     return parseJsonResponse(response, SetSessionPinResponseSchema, 'Failed to set session pin');
 }
 
+export async function setSessionAppearance(params: Readonly<{
+    credentials: AuthCredentials;
+    serverUrl?: string;
+    requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
+    sessionId: string;
+    request: SetSessionAppearanceRequest;
+}>): Promise<SetSessionAppearanceResponse> {
+    const request = SetSessionAppearanceRequestSchema.parse(params.request);
+    const response = await fetchSessionOrganizationRoute({
+        credentials: params.credentials,
+        serverUrl: params.serverUrl,
+        requestAtEndpoint: params.requestAtEndpoint,
+        path: `${SESSION_ORGANIZATION_ROUTE}/appearances/${encodeURIComponent(params.sessionId)}`,
+        init: { method: 'PUT', headers: authHeaders(params.credentials), body: JSON.stringify(request) },
+    });
+    return parseJsonResponse(response, SetSessionAppearanceResponseSchema, 'Failed to set session appearance');
+}
+
 export async function setSessionAttentionStanding(params: Readonly<{
     credentials: AuthCredentials;
     serverUrl?: string;
+    requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     sessionId: string;
     request: SetSessionAttentionStandingRequest;
 }>): Promise<SetSessionAttentionStandingResponse> {
     const response = await fetchSessionOrganizationRoute({
         credentials: params.credentials,
         serverUrl: params.serverUrl,
+        requestAtEndpoint: params.requestAtEndpoint,
         path: `${SESSION_ORGANIZATION_ROUTE}/attention-standings/${encodeURIComponent(params.sessionId)}`,
         init: {
             method: 'PUT',
@@ -235,6 +260,14 @@ export async function setSessionAttentionStanding(params: Readonly<{
             body: JSON.stringify(params.request),
         },
     });
+    if (response.status === 409) {
+        const raw = await readJsonBody(response);
+        const error = readErrorMessage(raw, 'Failed to set session attention standing');
+        throw new HappyError(error, false, {
+            status: response.status,
+            ...(error === SESSION_ATTENTION_CHANGED ? { code: SESSION_ATTENTION_CHANGED } : {}),
+        });
+    }
     return parseJsonResponse(response, SetSessionAttentionStandingResponseSchema, 'Failed to set session attention standing');
 }
 
@@ -298,13 +331,21 @@ export async function deleteSessionOrganizationFolder(params: Readonly<{
     return parseJsonResponse(response, DeleteSessionOrganizationFolderResponseSchema, 'Failed to delete session folder');
 }
 
-export async function setSessionFolderAssignment(params: Readonly<{
+type FolderAssignmentTransport = Readonly<{
     credentials: AuthCredentials;
     serverUrl?: string;
     requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     sessionId: string;
     request: SetSessionFolderAssignmentRequest;
-}>): Promise<SetSessionFolderAssignmentResponse> {
+}>;
+
+export function setSessionFolderAssignment(params: FolderAssignmentTransport & Readonly<{
+    request: SetSessionFolderAssignmentRequest & { entityKind?: 'session' };
+}>): Promise<SetSessionFolderAssignmentResponse>;
+export function setSessionFolderAssignment(params: FolderAssignmentTransport & Readonly<{
+    request: SetSessionFolderAssignmentRequest & { entityKind: 'workflow' };
+}>): Promise<z.infer<typeof SetWorkflowFolderAssignmentResponseV1Schema>>;
+export async function setSessionFolderAssignment(params: FolderAssignmentTransport) {
     const response = await fetchSessionOrganizationRoute({
         credentials: params.credentials,
         serverUrl: params.serverUrl,
@@ -316,6 +357,9 @@ export async function setSessionFolderAssignment(params: Readonly<{
             body: JSON.stringify(params.request),
         },
     });
+    if (params.request.entityKind === 'workflow') {
+        return parseJsonResponse(response, SetWorkflowFolderAssignmentResponseV1Schema, 'Failed to set Workflow folder assignment');
+    }
     return parseJsonResponse(response, SetSessionFolderAssignmentResponseSchema, 'Failed to set session folder assignment');
 }
 
@@ -349,7 +393,7 @@ export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<
         const response = await fetchSessionOrganizationRoute({
             credentials: params.credentials,
             serverUrl: params.serverUrl,
-            path: `${SESSION_ORGANIZATION_ROUTE}${buildSnapshotQuery({
+            path: `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery({
                 includeFolders: false,
                 includeTags: false,
                 includeLabels: false,
@@ -413,12 +457,14 @@ export async function deleteSessionOrganizationTag(params: Readonly<{
 export async function setSessionTagAssignments(params: Readonly<{
     credentials: AuthCredentials;
     serverUrl?: string;
+    requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     sessionId: string;
-    request: SetSessionTagAssignmentsRequest;
+    request: MutateSessionTagAssignmentsRequest;
 }>): Promise<SetSessionTagAssignmentsResponse> {
     const response = await fetchSessionOrganizationRoute({
         credentials: params.credentials,
         serverUrl: params.serverUrl,
+        requestAtEndpoint: params.requestAtEndpoint,
         path: `${SESSION_ORGANIZATION_ROUTE}/tag-assignments/${encodeURIComponent(params.sessionId)}`,
         init: {
             method: 'PUT',
@@ -432,11 +478,13 @@ export async function setSessionTagAssignments(params: Readonly<{
 export async function upsertSessionOrganizationLabel(params: Readonly<{
     credentials: AuthCredentials;
     serverUrl?: string;
+    requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     request: UpsertSessionOrganizationLabelRequest;
 }>): Promise<UpsertSessionOrganizationLabelResponse> {
     const response = await fetchSessionOrganizationRoute({
         credentials: params.credentials,
         serverUrl: params.serverUrl,
+        requestAtEndpoint: params.requestAtEndpoint,
         path: `${SESSION_ORGANIZATION_ROUTE}/labels`,
         init: {
             method: 'POST',
@@ -450,11 +498,13 @@ export async function upsertSessionOrganizationLabel(params: Readonly<{
 export async function deleteSessionOrganizationLabel(params: Readonly<{
     credentials: AuthCredentials;
     serverUrl?: string;
+    requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     request: DeleteSessionOrganizationLabelRequest;
 }>): Promise<DeleteSessionOrganizationLabelResponse> {
     const response = await fetchSessionOrganizationRoute({
         credentials: params.credentials,
         serverUrl: params.serverUrl,
+        requestAtEndpoint: params.requestAtEndpoint,
         path: `${SESSION_ORGANIZATION_ROUTE}/labels`,
         init: {
             method: 'DELETE',

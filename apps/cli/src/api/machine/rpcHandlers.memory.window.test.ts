@@ -80,6 +80,7 @@ describe('rpcHandlers.memory (window retrieval)', () => {
     } as unknown as RpcHandlerManager; // Test boundary: this registration helper only reads registerHandler.
     const memoryWorker: MemoryWorkerHandle = {
       stop: () => {},
+      waitForReady: async () => {},
       reloadSettings: async () => {},
       clearIndex: async () => {},
       ensureUpToDate: async () => {},
@@ -176,6 +177,7 @@ describe('rpcHandlers.memory (window retrieval)', () => {
           sessionListPageLimit: 50,
         },
       }),
+      borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
       getTier1DbPath: () => null,
       getDeepDbPath: () => null,
     };

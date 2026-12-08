@@ -1,6 +1,6 @@
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { ConnectedServiceAuthGroupMemberStateV1Schema, ConnectedServiceAuthGroupPolicyV1Schema, ConnectedServiceAuthGroupStateV1Schema, type ConnectedServiceAuthGroupStateV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import type { ConnectedAccountDirectExportContractV1, ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { ConnectedServiceAuthGroupMemberStateV1Schema, ConnectedServiceAuthGroupPolicyV2Schema, parseConnectedServiceAuthGroupPolicy, type ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupStateV4Schema, qualifiedConnectedAccountGroupMemberSelectorKeyV4, type QualifiedConnectedAccountGroupMemberSelectorV4, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { clearConnectedServiceAuthGroupMemberRuntimeBlockers, readConnectedServiceManualActiveProfileRuntimeBlocker } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { Prisma } from "@prisma/client";
@@ -9,6 +9,8 @@ import { isDeepStrictEqual } from "node:util";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireAccountCredentialSourceTeamAdmissionInTx } from "@/app/teams/teamChanges";
+import { resolveTeamCredentialEntitlementInTx } from "@/app/teams/credentials/resourceAccess";
+import { readTeamCredentialPoolMemberService, readTeamCredentialSourceBinding } from "@/app/teams/credentials/sourceBindingRead";
 import {
     isPrismaErrorCode,
 } from "@/storage/prisma";
@@ -36,6 +38,7 @@ type QualifiedGroupRow = Readonly<{
     policyJson: string;
     activeProfileId: string | null;
     activeConnectedAccountId: string | null;
+    activeTeamCredentialMemberKey?: string | null;
     generation: number;
     runtimeStateRevision: number;
     stateJson: string | null;
@@ -43,12 +46,14 @@ type QualifiedGroupRow = Readonly<{
     updatedAt: Date;
     members: ReadonlyArray<Readonly<{
         id?: string;
-        credentialId?: string;
+        credentialId?: string | null;
+        teamCredentialResourceId?: string | null;
+        teamCredentialResource?: Readonly<{ teamId: string }> | null;
         profileId?: string | null;
         accountId: string;
         qualifiedServiceDigest: string;
         qualifiedGroupDigest: string;
-        qualifiedIdentityDigest: string;
+        qualifiedIdentityDigest: string | null;
         priority: number;
         enabled: boolean;
         stateJson: string | null;
@@ -65,9 +70,47 @@ type QualifiedGroupRow = Readonly<{
             metadata?: unknown;
             configurationRevision?: string | null;
             authenticationModeId?: string;
-        }>;
+        }> | null;
     }>>;
 }>;
+
+type GroupMemberSelector = QualifiedConnectedAccountGroupMemberSelectorV4;
+type TeamCredentialPoolSource = Readonly<{ teamId: string; resourceId: string }>;
+
+function matchesGroupMember(member: QualifiedGroupRow["members"][number], source: GroupMemberSelector): boolean {
+    return "memberKey" in source
+        ? member.id === source.memberKey && member.teamCredentialResourceId != null
+        : member.credential?.connectedAccountId === source.connectedAccountId;
+}
+
+function readGroupActiveSelection(row: Pick<
+    QualifiedGroupRow, "activeConnectedAccountId" | "activeTeamCredentialMemberKey" | "members"
+>): GroupMemberSelector | null {
+    if (row.activeTeamCredentialMemberKey != null) {
+        const source = { memberKey: row.activeTeamCredentialMemberKey };
+        const member = row.members.find(candidate => matchesGroupMember(candidate, source));
+        // Team resource withdrawal cascades the borrowed member. A stale
+        // pointer then denotes a pool without an active source.
+        if (!member) return null;
+        if (!member.enabled || row.activeConnectedAccountId !== null) {
+            throw new Error("Qualified Connected Account group active shared member is inconsistent");
+        }
+        return source;
+    }
+    return row.activeConnectedAccountId === null ? null : { connectedAccountId: row.activeConnectedAccountId };
+}
+
+function readGroupMemberSelection(member: QualifiedGroupStoredRow["members"][number]): GroupMemberSelector {
+    return member.credential ? { connectedAccountId: member.credential.connectedAccountId } : { memberKey: member.id };
+}
+
+type GroupActiveSince = NonNullable<ReturnType<typeof QualifiedConnectedAccountGroupStateV4Schema.parse>["activeSince"]>;
+
+function activeSinceMatchesSelection(since: GroupActiveSince, selection: GroupMemberSelector): boolean {
+    return "memberKey" in since
+        ? "memberKey" in selection && since.memberKey === selection.memberKey
+        : "connectedAccountId" in selection && since.accountId === selection.connectedAccountId;
+}
 
 function parseStoredJson<T>(
     schema: Readonly<{ parse(value: unknown): T }>,
@@ -87,11 +130,34 @@ export function toQualifiedConnectedAccountGroup(
     const groupDigest =
         createQualifiedConnectedAccountGroupDigest(groupRef);
     const members = row.members.map((member) => {
+        if (member.accountId !== row.accountId || member.qualifiedServiceDigest !== serviceDigest) {
+            throw new Error("Qualified Connected Account group member service mismatch");
+        }
+        if (member.qualifiedGroupDigest !== groupDigest) {
+            throw new Error("Qualified Connected Account group member identity mismatch");
+        }
+        const details = {
+            v: 1 as const,
+            priority: member.priority,
+            enabled: member.enabled,
+            state: parseStoredJson(ConnectedServiceAuthGroupMemberStateV1Schema, member.stateJson),
+            createdAt: member.createdAt.getTime(),
+            updatedAt: member.updatedAt.getTime(),
+        };
         const credential = member.credential;
+        if (member.teamCredentialResourceId != null) {
+            if (credential || member.qualifiedIdentityDigest !== null || !member.id || !member.teamCredentialResource) {
+                throw new Error("Qualified Connected Account group shared member identity mismatch");
+            }
+            return {
+                ...details,
+                memberKey: member.id,
+                teamCredential: { teamId: member.teamCredentialResource.teamId, resourceId: member.teamCredentialResourceId },
+            };
+        }
         if (
-            member.accountId !== row.accountId
+            !credential
             || credential.accountId !== row.accountId
-            || member.qualifiedServiceDigest !== serviceDigest
             || credential.qualifiedServiceDigest !== serviceDigest
             || credential.servicePluginId !== service.pluginId
             || credential.serviceLocalId !== service.localId
@@ -101,9 +167,7 @@ export function toQualifiedConnectedAccountGroup(
             );
         }
         if (
-            member.qualifiedGroupDigest !== groupDigest
-            || member.qualifiedIdentityDigest
-                !== credential.qualifiedIdentityDigest
+            member.qualifiedIdentityDigest !== credential.qualifiedIdentityDigest
         ) {
             throw new Error(
                 "Qualified Connected Account group member identity mismatch",
@@ -121,46 +185,24 @@ export function toQualifiedConnectedAccountGroup(
                 "Qualified Connected Account group member credential mismatch",
             );
         }
-        return {
-            v: 1 as const,
-            connectedAccountId: credential.connectedAccountId,
-            priority: member.priority,
-            enabled: member.enabled,
-            state: parseStoredJson(
-                ConnectedServiceAuthGroupMemberStateV1Schema,
-                member.stateJson,
-            ),
-            createdAt: member.createdAt.getTime(),
-            updatedAt: member.updatedAt.getTime(),
-        };
+        return { ...details, connectedAccountId: credential.connectedAccountId };
     });
-    if (
-        row.activeConnectedAccountId !== null
-        && !members.some((member) =>
-            member.connectedAccountId === row.activeConnectedAccountId
-            && member.enabled)
-    ) {
-        throw new Error(
-            "Qualified Connected Account group active account is not an enabled member",
-        );
+    const active = readGroupActiveSelection(row);
+    if (active && "connectedAccountId" in active
+        && !members.some(member => member.connectedAccountId === active.connectedAccountId && member.enabled)) {
+        throw new Error("Qualified Connected Account group active account is not an enabled member");
     }
-    const state = parseStoredJson(
-        ConnectedServiceAuthGroupStateV1Schema,
-        row.stateJson,
-    );
-    const activeSince = state.activeSince?.accountId === row.activeConnectedAccountId
-        ? state.activeSince
-        : null;
+    const state = parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, row.stateJson);
+    const activeSince = state.activeSince && active && activeSinceMatchesSelection(state.activeSince, active)
+        ? state.activeSince : null;
     return QualifiedConnectedAccountGroupV4Schema.parse({
         v: 1,
         ref: groupRef,
         incarnation: row.id,
         displayName: row.displayName,
-        policy: parseStoredJson(
-            ConnectedServiceAuthGroupPolicyV1Schema,
-            row.policyJson,
-        ),
+        policy: parseConnectedServiceAuthGroupPolicy(JSON.parse(row.policyJson)),
         activeConnectedAccountId: row.activeConnectedAccountId,
+        ...(active && "memberKey" in active ? { activeTeamCredentialMemberKey: active.memberKey } : {}),
         generation: row.generation,
         runtimeStateRevision: row.runtimeStateRevision,
         state: {
@@ -207,6 +249,7 @@ async function listQualifiedConnectedAccountGroupsByFilter(
                     { id: "asc" },
                 ],
                 include: {
+                    teamCredentialResource: { select: { teamId: true } },
                     credential: {
                         select: {
                             accountId: true,
@@ -272,6 +315,7 @@ const qualifiedGroupInclude = {
             { id: "asc" as const },
         ],
         include: {
+            teamCredentialResource: { select: { teamId: true } },
             credential: {
                 select: {
                     accountId: true,
@@ -339,75 +383,63 @@ export type QualifiedConnectedAccountGroupSourceSnapshot = Readonly<{
     incarnation: string;
     generation: number;
     runtimeStateRevision: number;
-    members: readonly Readonly<{
-        account: Readonly<{
-            service: QualifiedConnectedAccountServiceRef;
-            accountId: string;
-        }>;
+    activeConnectedAccountId: string | null;
+    activeTeamCredentialMemberKey?: string;
+    quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1;
+    members: readonly QualifiedConnectedAccountGroupSourceMember[];
+}>;
+
+type QualifiedConnectedAccountGroupSourceMember = Readonly<{
+    priority: number;
+    enabled: boolean;
+} & (
+    { memberKey: string; teamCredential: TeamCredentialPoolSource }
+    | {
+        account: Readonly<{ service: QualifiedConnectedAccountServiceRef; accountId: string }>;
         credentialIncarnation: string;
         credentialRevision: string | null;
         configurationRevision: string | null;
         authenticationModeId: string;
-        directExportContract:
-            | typeof CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1
-            | null;
+        status: ReturnType<typeof resolveQualifiedConnectedAccountStoredMetadata>["status"];
+        directExportContract: ConnectedAccountDirectExportContractV1 | null;
+        directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
         contributionContractVersion: string | null;
-        priority: number;
-        enabled: boolean;
-    }>[];
-}>;
+    }
+)>;
 
 function projectQualifiedConnectedAccountGroupSourceSnapshot(
     current: QualifiedGroupStoredRow,
 ): QualifiedConnectedAccountGroupSourceSnapshot {
     const projected = toQualifiedConnectedAccountGroup(current);
-    const credentialIncarnationByAccountId = new Map(
-        current.members.map((member) => [
-            member.credential.connectedAccountId,
-            member.credential.id,
-        ]),
-    );
     return Object.freeze({
         incarnation: current.id,
         generation: projected.generation,
         runtimeStateRevision: projected.runtimeStateRevision,
-        members: Object.freeze(projected.members.map((member) => {
-            const storedMember = current.members.find(candidate => (
-                candidate.credential.connectedAccountId
-                    === member.connectedAccountId
-            ));
-            const credentialIncarnation = credentialIncarnationByAccountId.get(
-                member.connectedAccountId,
-            );
-            if (
-                !credentialIncarnation
-                || !storedMember
-                || typeof storedMember.credential.authenticationModeId !== "string"
-            ) {
-                throw new Error(
-                    "Qualified Connected Account group member credential identity is missing",
-                );
+        activeConnectedAccountId: projected.activeConnectedAccountId,
+        ...(projected.activeTeamCredentialMemberKey !== undefined
+            ? { activeTeamCredentialMemberKey: projected.activeTeamCredentialMemberKey }
+            : {}),
+        ...(projected.policy.quotaLimitSelection ? { quotaLimitSelection: projected.policy.quotaLimitSelection } : {}),
+        members: Object.freeze(projected.members.map((member, index) => {
+            const { priority, enabled } = member;
+            if ("teamCredential" in member) {
+                return Object.freeze({ teamCredential: Object.freeze(member.teamCredential), memberKey: member.memberKey, priority, enabled });
             }
-            const sourceMetadata = resolveQualifiedConnectedAccountStoredMetadata({
-                rowId: credentialIncarnation,
-                metadata: storedMember.credential.metadata,
-            });
+            // Projection preserves row order and already validated its membership identity.
+            const credential = current.members[index]!.credential!;
+            const sourceMetadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: credential.id, metadata: credential.metadata });
             return Object.freeze({
-                account: Object.freeze({
-                    service: Object.freeze({ ...projected.ref.service }),
-                    accountId: member.connectedAccountId,
-                }),
-                credentialIncarnation,
+                account: Object.freeze({ service: Object.freeze({ ...projected.ref.service }), accountId: member.connectedAccountId }),
+                credentialIncarnation: credential.id,
                 credentialRevision: sourceMetadata.credentialRevision,
-                configurationRevision:
-                    storedMember.credential.configurationRevision ?? null,
-                authenticationModeId:
-                    storedMember.credential.authenticationModeId,
+                configurationRevision: credential.configurationRevision ?? null,
+                authenticationModeId: credential.authenticationModeId,
+                status: sourceMetadata.status,
                 directExportContract: sourceMetadata.directExportContract,
-                contributionContractVersion:
-                    sourceMetadata.contributionContractVersion,
-                priority: member.priority,
-                enabled: member.enabled,
+                ...(sourceMetadata.directExportFailure ? { directExportFailure: sourceMetadata.directExportFailure } : {}),
+                contributionContractVersion: sourceMetadata.contributionContractVersion,
+                priority,
+                enabled,
             });
         })),
     });
@@ -617,6 +649,37 @@ function encodeStoredState(
 }
 
 /** The group row owns active-member identity, switch provenance and its clock in one write. */
+function encodeQualifiedGroupStateForSelection(input: Readonly<{
+    currentStateJson: string | null;
+    nextState?: unknown;
+    previous: GroupMemberSelector | null;
+    next: GroupMemberSelector | null;
+    nowMs?: number;
+    switchReason?: string;
+}>): string {
+    const previousState = parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, input.currentStateJson);
+    const nextState = QualifiedConnectedAccountGroupStateV4Schema.parse(input.nextState ?? previousState);
+    const { previous, next } = input;
+    const changed = previous === null || next === null ? previous !== next
+        : qualifiedConnectedAccountGroupMemberSelectorKeyV4(previous) !== qualifiedConnectedAccountGroupMemberSelectorKeyV4(next);
+    let activeSince: GroupActiveSince | undefined;
+    if (next !== null) {
+        if (changed) {
+            const atMs = input.nowMs ?? Date.now();
+            activeSince = "memberKey" in next ? { memberKey: next.memberKey, atMs }
+                : { accountId: next.connectedAccountId, atMs };
+        } else if (previousState.activeSince && activeSinceMatchesSelection(previousState.activeSince, next)) {
+            activeSince = previousState.activeSince;
+        }
+    }
+    return encodeStoredState(QualifiedConnectedAccountGroupStateV4Schema, {
+        ...nextState,
+        lastSwitchReason: input.switchReason ?? (changed ? "manual" : previousState.lastSwitchReason ?? nextState.lastSwitchReason),
+        activeSince,
+        lastSwitchAt: activeSince?.atMs,
+    });
+}
+
 export function encodeQualifiedGroupStateForActiveAccount(input: Readonly<{
     currentStateJson: string | null;
     nextState?: unknown;
@@ -625,28 +688,26 @@ export function encodeQualifiedGroupStateForActiveAccount(input: Readonly<{
     nowMs?: number;
     switchReason?: string;
 }>): string {
-    const previous = parseStoredJson(
-        ConnectedServiceAuthGroupStateV1Schema,
-        input.currentStateJson,
-    );
-    const next: ConnectedServiceAuthGroupStateV1 =
-        ConnectedServiceAuthGroupStateV1Schema.parse(input.nextState ?? previous);
-    const activeSince = input.nextActiveAccountId === null
-        ? null
-        : input.nextActiveAccountId !== input.previousActiveAccountId
-            ? { accountId: input.nextActiveAccountId, atMs: input.nowMs ?? Date.now() }
-            : previous.activeSince?.accountId === input.nextActiveAccountId
-                ? previous.activeSince
-                : null;
-    return encodeStoredState(ConnectedServiceAuthGroupStateV1Schema, {
-        ...next,
-        lastSwitchReason: input.switchReason
-            ?? (input.nextActiveAccountId !== input.previousActiveAccountId
-                ? "manual"
-                : previous.lastSwitchReason ?? next.lastSwitchReason),
-        activeSince: activeSince ?? undefined,
-        lastSwitchAt: activeSince?.atMs,
+    return encodeQualifiedGroupStateForSelection({
+        ...input,
+        previous: input.previousActiveAccountId === null ? null : { connectedAccountId: input.previousActiveAccountId },
+        next: input.nextActiveAccountId === null ? null : { connectedAccountId: input.nextActiveAccountId },
     });
+}
+
+export function encodeQualifiedGroupActiveMemberData(input: Readonly<{
+    currentStateJson: string | null;
+    previous: GroupMemberSelector | null;
+    next: GroupMemberSelector | null;
+    legacyProfileId?: string | null;
+    switchReason?: string;
+}>) {
+    return {
+        activeConnectedAccountId: input.next && "connectedAccountId" in input.next ? input.next.connectedAccountId : null,
+        activeTeamCredentialMemberKey: input.next && "memberKey" in input.next ? input.next.memberKey : null,
+        activeProfileId: input.legacyProfileId ?? null,
+        stateJson: encodeQualifiedGroupStateForSelection(input),
+    };
 }
 
 async function finishQualifiedGroupMutation(
@@ -726,20 +787,25 @@ export async function createQualifiedConnectedAccountGroup(
         const credentials = new Map<string, Awaited<ReturnType<
             typeof tx.serviceAccountToken.findUnique
         >>>();
-        for (const member of initialMembers) {
-            const qualifiedIdentityDigest =
-                createQualifiedConnectedAccountIdentityDigest({
-                    service: parsed.service,
-                    accountId: member.connectedAccountId,
-                });
-            const credential = await tx.serviceAccountToken.findUnique({
+        const digestsByMemberId = new Map(initialMembers.map((member) => [
+            member.connectedAccountId,
+            createQualifiedConnectedAccountIdentityDigest({
+                service: parsed.service,
+                accountId: member.connectedAccountId,
+            }),
+        ]));
+        const fetchedCredentials = initialMembers.length === 0
+            ? []
+            : await tx.serviceAccountToken.findMany({
                 where: {
-                    accountId_qualifiedIdentityDigest: {
-                        accountId: params.accountId,
-                        qualifiedIdentityDigest,
-                    },
+                    accountId: params.accountId,
+                    qualifiedIdentityDigest: { in: [...new Set(digestsByMemberId.values())] },
                 },
             });
+        const credentialByDigest = new Map(fetchedCredentials.map((row) => [row.qualifiedIdentityDigest, row]));
+        for (const member of initialMembers) {
+            const qualifiedIdentityDigest = digestsByMemberId.get(member.connectedAccountId)!;
+            const credential = credentialByDigest.get(qualifiedIdentityDigest) ?? null;
             if (
                 !credential
                 || credential.servicePluginId !== parsed.service.pluginId
@@ -782,8 +848,8 @@ export async function createQualifiedConnectedAccountGroup(
                 groupId: parsed.group.groupId,
                 displayName: parsed.group.displayName ?? null,
                 policyJson: encodeStoredState(
-                    ConnectedServiceAuthGroupPolicyV1Schema,
-                    parsed.group.policy ?? {},
+                    ConnectedServiceAuthGroupPolicyV2Schema,
+                    parsed.group.policy,
                 ),
                 stateJson: encodeQualifiedGroupStateForActiveAccount({
                     currentStateJson: null,
@@ -888,44 +954,38 @@ export async function patchQualifiedConnectedAccountGroup(
         const nextPolicyJson = patch.policy === undefined
             ? null
             : encodeStoredState(
-                ConnectedServiceAuthGroupPolicyV1Schema,
+                ConnectedServiceAuthGroupPolicyV2Schema,
                 {
                     // Feature-masked readers omit the reset opt-in; an unrelated
                     // policy edit must preserve that saved choice.
-                    ...parseStoredJson(ConnectedServiceAuthGroupPolicyV1Schema, current.policyJson),
+                    ...parseConnectedServiceAuthGroupPolicy(JSON.parse(current.policyJson)),
                     ...patch.policy,
                 },
             );
-        const nextStateJson = patch.state === undefined && !(
-            params.activeConnectedAccountId !== undefined
-            && params.activeConnectedAccountId !== current.activeConnectedAccountId
-        )
-            ? null
-            : encodeQualifiedGroupStateForActiveAccount({
+        const active = readGroupActiveSelection(current);
+        const nextActive = params.activeConnectedAccountId === undefined ? active
+            : params.activeConnectedAccountId === null ? null : { connectedAccountId: params.activeConnectedAccountId };
+        const activeAccountChanged = params.activeConnectedAccountId !== undefined
+            && (params.activeConnectedAccountId !== current.activeConnectedAccountId
+                || current.activeTeamCredentialMemberKey !== null);
+        const nextStateJson = patch.state === undefined && !activeAccountChanged ? null
+            : encodeQualifiedGroupStateForSelection({
                 currentStateJson: current.stateJson,
                 nextState: patch.state,
-                previousActiveAccountId: current.activeConnectedAccountId,
-                nextActiveAccountId: params.activeConnectedAccountId === undefined
-                    ? current.activeConnectedAccountId
-                    : params.activeConnectedAccountId,
+                previous: active,
+                next: nextActive,
             });
-        const runtimeStateChanged = nextStateJson !== null
-            && nextStateJson !== current.stateJson;
-        const activeAccountChanged =
-            params.activeConnectedAccountId !== undefined
-            && params.activeConnectedAccountId
-                !== current.activeConnectedAccountId;
+        const runtimeStateChanged = nextStateJson !== null && nextStateJson !== current.stateJson;
         if (
             params.activeConnectedAccountId !== undefined
             && params.activeConnectedAccountId !== null
         ) {
             const activeMember = current.members.find((member) =>
-                member.credential.connectedAccountId
-                    === params.activeConnectedAccountId);
+                member.credential?.connectedAccountId === params.activeConnectedAccountId);
             if (!activeMember) return { status: "member_not_found" };
             if (!activeMember.enabled) return { status: "member_disabled" };
             if (
-                typeof activeMember.credential.id !== "string"
+                !activeMember.credential
                 || resolveQualifiedConnectedAccountStoredMetadata({
                     rowId: activeMember.credential.id,
                     metadata: activeMember.credential.metadata,
@@ -977,6 +1037,7 @@ export async function patchQualifiedConnectedAccountGroup(
                     ? {
                         activeConnectedAccountId:
                             params.activeConnectedAccountId,
+                        activeTeamCredentialMemberKey: null,
                         activeProfileId: current.vendor === null
                             ? null
                             : params.activeConnectedAccountId,
@@ -1158,29 +1219,26 @@ export async function patchQualifiedConnectedAccountGroupRuntimeState(
                 runtimeStateRevision: current.runtimeStateRevision,
             };
         }
-        const membersByConnectedAccountId = new Map(
-            current.members.map((member) => [
-                member.credential.connectedAccountId,
-                member,
-            ]),
-        );
-        if (patch.runtimeState.memberStates.some((member) =>
-            !membersByConnectedAccountId.has(member.connectedAccountId))) {
+        const membersBySelection = new Map(current.members.map(member => [
+            qualifiedConnectedAccountGroupMemberSelectorKeyV4(readGroupMemberSelection(member)), member,
+        ]));
+        if (patch.runtimeState.memberStates.some(member => !membersBySelection.has(qualifiedConnectedAccountGroupMemberSelectorKeyV4(member)))) {
             return { status: "member_not_found" };
         }
+        const active = readGroupActiveSelection(current);
         const nextStateJson = patch.runtimeState.state === undefined ? current.stateJson
-            : encodeQualifiedGroupStateForActiveAccount({
+            : encodeQualifiedGroupStateForSelection({
                 currentStateJson: current.stateJson,
                 nextState: patch.runtimeState.state,
-                previousActiveAccountId: current.activeConnectedAccountId,
-                nextActiveAccountId: current.activeConnectedAccountId,
+                previous: active,
+                next: active,
             });
         if (isDeepStrictEqual(
-            parseStoredJson(ConnectedServiceAuthGroupStateV1Schema, nextStateJson),
-            parseStoredJson(ConnectedServiceAuthGroupStateV1Schema, current.stateJson),
+            parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, nextStateJson),
+            parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, current.stateJson),
         ) && patch.runtimeState.memberStates.every(member => isDeepStrictEqual(
             member.state,
-            parseStoredJson(ConnectedServiceAuthGroupMemberStateV1Schema, membersByConnectedAccountId.get(member.connectedAccountId)!.stateJson),
+            parseStoredJson(ConnectedServiceAuthGroupMemberStateV1Schema, membersBySelection.get(qualifiedConnectedAccountGroupMemberSelectorKeyV4(member))!.stateJson),
         ))) {
             return { status: "written", group: toQualifiedConnectedAccountGroup(current) };
         }
@@ -1232,7 +1290,7 @@ export async function patchQualifiedConnectedAccountGroupRuntimeState(
         }
         for (const member of patch.runtimeState.memberStates) {
             const stored =
-                membersByConnectedAccountId.get(member.connectedAccountId);
+                membersBySelection.get(qualifiedConnectedAccountGroupMemberSelectorKeyV4(member));
             if (!stored) return { status: "member_not_found" };
             await tx.connectedServiceAuthGroupMember.update({
                 where: { id: stored.id },
@@ -1252,6 +1310,25 @@ export async function patchQualifiedConnectedAccountGroupRuntimeState(
     });
 }
 
+async function admitBorrowedGroupMemberInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    service: QualifiedConnectedAccountServiceRef;
+    source: TeamCredentialPoolSource;
+}>): Promise<boolean> {
+    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
+        accountId: input.accountId, resourceId: input.source.resourceId,
+    });
+    if (!entitlement.ok || !entitlement.mayBroker) return false;
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: input.source.resourceId, teamId: input.source.teamId, revision: entitlement.resourceRevision },
+        select: { sourceBindingJson: true },
+    });
+    if (!resource) return false;
+    const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
+    const upstream = readTeamCredentialPoolMemberService(source.success ? source.data : null);
+    return upstream?.pluginId === input.service.pluginId && upstream.localId === input.service.localId;
+}
+
 async function mutateQualifiedGroupMember(
     params: Readonly<{
         accountId: string;
@@ -1261,10 +1338,9 @@ async function mutateQualifiedGroupMember(
         activateWhenGroupHasNoLegacyActiveAccount?: boolean;
     }>,
 ): Promise<QualifiedConnectedAccountGroupMutationResult> {
-    const mutation =
-        QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(
-            params.mutation,
-        );
+    const mutation = params.operation === "create"
+        ? QualifiedConnectedAccountGroupMemberAddV4Schema.parse(params.mutation)
+        : QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(params.mutation);
     try {
         return await inTx(async (tx) => {
             await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: params.accountId, intent: 'content' });
@@ -1294,89 +1370,77 @@ async function mutateQualifiedGroupMember(
                     runtimeStateRevision: current.runtimeStateRevision,
                 };
             }
-            const existing = current.members.find((member) =>
-                member.credential.connectedAccountId
-                    === mutation.connectedAccountId);
+            const existing = current.members.find(member => "teamCredential" in mutation
+                ? member.teamCredentialResourceId === mutation.teamCredential.resourceId
+                    && member.teamCredentialResource?.teamId === mutation.teamCredential.teamId
+                : matchesGroupMember(member, mutation));
             if (params.operation === "create" && existing) {
                 return { status: "already_exists" };
             }
             if (params.operation === "update" && !existing) {
                 return { status: "member_not_found" };
             }
-            if (mutation.state !== undefined
-                && mutation.expectedRuntimeStateRevision === undefined) {
-                return {
-                    status: "superseded",
-                    runtimeStateRevision: current.runtimeStateRevision,
-                };
+            if (mutation.state !== undefined && mutation.expectedRuntimeStateRevision === undefined) {
+                return { status: "superseded", runtimeStateRevision: current.runtimeStateRevision };
             }
+            let createdActive: GroupMemberSelector | null = null;
             let createdMemberLegacyProfileId: string | null = null;
             if (params.operation === "create") {
-                const qualifiedIdentityDigest =
-                    createQualifiedConnectedAccountIdentityDigest({
-                        service: mutation.group.service,
-                        accountId: mutation.connectedAccountId,
+                const details = {
+                    groupDbId: current.id,
+                    accountId: params.accountId,
+                    qualifiedServiceDigest: current.qualifiedServiceDigest,
+                    qualifiedGroupDigest: current.qualifiedGroupDigest,
+                    priority: mutation.priority ?? 100,
+                    enabled: mutation.enabled ?? true,
+                    stateJson: encodeStoredState(ConnectedServiceAuthGroupMemberStateV1Schema, mutation.state ?? {}),
+                };
+                if ("teamCredential" in mutation) {
+                    if (!await admitBorrowedGroupMemberInTx(tx, {
+                        accountId: params.accountId, service: mutation.group.service, source: mutation.teamCredential,
+                    })) return { status: "member_not_found" };
+                    const created = await tx.connectedServiceAuthGroupMember.create({
+                        data: { ...details, teamCredentialResourceId: mutation.teamCredential.resourceId },
+                        select: { id: true },
                     });
-                const credential = await tx.serviceAccountToken.findUnique({
-                    where: {
-                        accountId_qualifiedIdentityDigest: {
-                            accountId: params.accountId,
-                            qualifiedIdentityDigest,
+                    createdActive = { memberKey: created.id };
+                } else if ("connectedAccountId" in mutation) {
+                    const qualifiedIdentityDigest = createQualifiedConnectedAccountIdentityDigest({
+                        service: mutation.group.service, accountId: mutation.connectedAccountId,
+                    });
+                    const credential = await tx.serviceAccountToken.findUnique({
+                        where: { accountId_qualifiedIdentityDigest: { accountId: params.accountId, qualifiedIdentityDigest } },
+                    });
+                    if (!credential || credential.qualifiedServiceDigest !== current.qualifiedServiceDigest) {
+                        return { status: "member_not_found" };
+                    }
+                    if (resolveQualifiedConnectedAccountStoredMetadata({ rowId: credential.id, metadata: credential.metadata })
+                        .revisionSemantics === "legacy_unfenced") {
+                        return { status: "source_superseded" };
+                    }
+                    createdMemberLegacyProfileId = credential.profileId;
+                    await tx.connectedServiceAuthGroupMember.create({
+                        data: {
+                            ...details,
+                            credentialId: credential.id,
+                            qualifiedIdentityDigest: credential.qualifiedIdentityDigest,
+                            vendor: current.vendor,
+                            groupId: current.vendor === null ? null : current.groupId,
+                            profileId: current.vendor === null ? null : credential.profileId,
                         },
-                    },
-                });
-                if (
-                    !credential
-                    || credential.qualifiedServiceDigest
-                        !== current.qualifiedServiceDigest
-                ) {
-                    return { status: "member_not_found" };
+                    });
+                    createdActive = { connectedAccountId: mutation.connectedAccountId };
                 }
-                if (
-                    resolveQualifiedConnectedAccountStoredMetadata({
-                        rowId: credential.id,
-                        metadata: credential.metadata,
-                    }).revisionSemantics === "legacy_unfenced"
-                ) {
-                    return { status: "source_superseded" };
-                }
-                createdMemberLegacyProfileId = credential.profileId;
-                await tx.connectedServiceAuthGroupMember.create({
-                    data: {
-                        groupDbId: current.id,
-                        accountId: params.accountId,
-                        credentialId: credential.id,
-                        qualifiedServiceDigest:
-                            current.qualifiedServiceDigest,
-                        qualifiedGroupDigest: current.qualifiedGroupDigest,
-                        qualifiedIdentityDigest:
-                            credential.qualifiedIdentityDigest,
-                        vendor: current.vendor,
-                        groupId: current.vendor === null
-                            ? null
-                            : current.groupId,
-                        profileId: current.vendor === null
-                            ? null
-                            : credential.profileId,
-                        priority: mutation.priority ?? 100,
-                        enabled: mutation.enabled ?? true,
-                        stateJson: encodeStoredState(
-                            ConnectedServiceAuthGroupMemberStateV1Schema,
-                            mutation.state ?? {},
-                        ),
-                    },
-                });
             }
-            const shouldReplaceActiveAccount =
-                params.operation === "update"
+            const active = readGroupActiveSelection(current);
+            const shouldReplaceActiveAccount = params.operation === "update"
                 && existing !== undefined
                 && mutation.enabled === false
-                && current.activeConnectedAccountId
-                    === mutation.connectedAccountId;
-            const shouldSetInitialActiveAccount =
-                params.operation === "create"
+                && active !== null && matchesGroupMember(existing, active);
+            const shouldSetInitialActiveAccount = params.operation === "create"
                 && params.activateWhenGroupHasNoLegacyActiveAccount === true
                 && current.activeProfileId === null
+                && current.activeTeamCredentialMemberKey === null
                 && mutation.enabled !== false;
             const fallbackActiveMember = shouldReplaceActiveAccount
                 ? current.members.find((candidate) =>
@@ -1438,37 +1502,20 @@ async function mutateQualifiedGroupMember(
                 data: {
                     generation: { increment: 1 },
                     ...(shouldReplaceActiveAccount
-                        ? {
-                            activeConnectedAccountId:
-                                fallbackActiveMember?.credential
-                                    .connectedAccountId ?? null,
-                            activeProfileId:
-                                current.vendor === null
-                                    ? null
-                                    : fallbackActiveMember?.credential
-                                        .profileId ?? null,
-                            stateJson: encodeQualifiedGroupStateForActiveAccount({
-                                currentStateJson: current.stateJson,
-                                previousActiveAccountId: current.activeConnectedAccountId,
-                                nextActiveAccountId: fallbackActiveMember?.credential
-                                    .connectedAccountId ?? null,
-                            }),
-                        }
+                        ? encodeQualifiedGroupActiveMemberData({
+                            currentStateJson: current.stateJson,
+                            previous: active,
+                            next: fallbackActiveMember ? readGroupMemberSelection(fallbackActiveMember) : null,
+                            legacyProfileId: current.vendor === null ? null : fallbackActiveMember?.credential?.profileId,
+                        })
                         : {}),
                     ...(shouldSetInitialActiveAccount
-                        ? {
-                            activeConnectedAccountId:
-                                mutation.connectedAccountId,
-                            activeProfileId:
-                                current.vendor === null
-                                    ? null
-                                    : createdMemberLegacyProfileId,
-                            stateJson: encodeQualifiedGroupStateForActiveAccount({
-                                currentStateJson: current.stateJson,
-                                previousActiveAccountId: current.activeConnectedAccountId,
-                                nextActiveAccountId: mutation.connectedAccountId,
-                            }),
-                        }
+                        ? encodeQualifiedGroupActiveMemberData({
+                            currentStateJson: current.stateJson,
+                            previous: active,
+                            next: createdActive,
+                            legacyProfileId: current.vendor === null ? null : createdMemberLegacyProfileId,
+                        })
                         : {}),
                     ...(mutation.state !== undefined
                         ? { runtimeStateRevision: { increment: 1 } }
@@ -1586,26 +1633,22 @@ export async function deleteQualifiedConnectedAccountGroupMember(
                     runtimeStateRevision: current.runtimeStateRevision,
                 };
             }
-            const member = current.members.find((candidate) =>
-                candidate.credential.connectedAccountId
-                    === mutation.connectedAccountId);
+            const member = current.members.find(candidate => matchesGroupMember(candidate, mutation));
             if (!member) return { status: "member_not_found" };
-            const fallback = current.members.find((candidate) =>
-                candidate.id !== member.id && candidate.enabled);
-            await tx.connectedServiceAuthGroupMember.delete({
-                where: { id: member.id },
-            });
-            await tx.connectedServiceUsageSource.deleteMany({
-                where: {
-                    accountId: params.accountId,
-                    credentialId: member.credentialId,
-                    bindingKind: "group_member",
-                    groupId: current.groupId,
-                },
-            });
-            const wasActive =
-                current.activeConnectedAccountId
-                    === mutation.connectedAccountId;
+            const fallback = current.members.find(candidate => candidate.id !== member.id && candidate.enabled);
+            await tx.connectedServiceAuthGroupMember.delete({ where: { id: member.id } });
+            if (member.credentialId !== null) {
+                await tx.connectedServiceUsageSource.deleteMany({
+                    where: {
+                        accountId: params.accountId,
+                        credentialId: member.credentialId,
+                        bindingKind: "group_member",
+                        groupId: current.groupId,
+                    },
+                });
+            }
+            const active = readGroupActiveSelection(current);
+            const wasActive = active !== null && matchesGroupMember(member, active);
             const updated =
                 await tx.connectedServiceAuthGroup.updateMany({
                     where: {
@@ -1617,22 +1660,12 @@ export async function deleteQualifiedConnectedAccountGroupMember(
                     data: {
                         generation: { increment: 1 },
                         ...(wasActive
-                            ? {
-                                activeConnectedAccountId:
-                                    fallback?.credential
-                                        .connectedAccountId ?? null,
-                                activeProfileId:
-                                    current.vendor === null
-                                        ? null
-                                        : fallback?.credential.profileId
-                                            ?? null,
-                                stateJson: encodeQualifiedGroupStateForActiveAccount({
-                                    currentStateJson: current.stateJson,
-                                    previousActiveAccountId: current.activeConnectedAccountId,
-                                    nextActiveAccountId: fallback?.credential
-                                        .connectedAccountId ?? null,
-                                }),
-                            }
+                            ? encodeQualifiedGroupActiveMemberData({
+                                currentStateJson: current.stateJson,
+                                previous: active,
+                                next: fallback ? readGroupMemberSelection(fallback) : null,
+                                legacyProfileId: current.vendor === null ? null : fallback?.credential?.profileId,
+                            })
                             : {}),
                     },
                 });
@@ -1698,11 +1731,10 @@ export async function setQualifiedConnectedAccountGroupActiveAccount(
                 runtimeStateRevision: current.runtimeStateRevision,
             };
         }
+        const active = readGroupActiveSelection(current);
         if (mutation.expectedSource !== undefined) {
-            const sourceMember = current.members.find((candidate) =>
-                candidate.credential.connectedAccountId
-                    === current.activeConnectedAccountId);
-            const sourceCredential = sourceMember?.credential;
+            const sourceMember = active && current.members.find(candidate => matchesGroupMember(candidate, active));
+            const sourceCredential = sourceMember ? sourceMember.credential : null;
             if (
                 current.activeConnectedAccountId
                     !== mutation.expectedSource.connectedAccountId
@@ -1719,14 +1751,11 @@ export async function setQualifiedConnectedAccountGroupActiveAccount(
                 return { status: "source_superseded" };
             }
         }
-        const member = current.members.find((candidate) =>
-            candidate.credential.connectedAccountId
-                === mutation.connectedAccountId);
+        const member = current.members.find(candidate => matchesGroupMember(candidate, mutation));
         if (!member) return { status: "member_not_found" };
         if (!member.enabled) return { status: "member_disabled" };
         if (
-            typeof member.credential.id !== "string"
-            || resolveQualifiedConnectedAccountStoredMetadata({
+            member.credential && resolveQualifiedConnectedAccountStoredMetadata({
                 rowId: member.credential.id,
                 metadata: member.credential.metadata,
             }).revisionSemantics === "legacy_unfenced"
@@ -1757,17 +1786,13 @@ export async function setQualifiedConnectedAccountGroupActiveAccount(
                 runtimeStateRevision: current.runtimeStateRevision,
             },
             data: {
-                activeConnectedAccountId: mutation.connectedAccountId,
-                stateJson: encodeQualifiedGroupStateForActiveAccount({
+                ...encodeQualifiedGroupActiveMemberData({
                     currentStateJson: current.stateJson,
-                    previousActiveAccountId: current.activeConnectedAccountId,
-                    nextActiveAccountId: mutation.connectedAccountId,
+                    previous: active,
+                    next: mutation,
+                    legacyProfileId: current.vendor === null ? null : member.credential?.profileId,
                     switchReason: mutation.switchReason ?? "manual",
                 }),
-                activeProfileId:
-                    current.vendor === null
-                        ? null
-                        : member.credential.profileId,
                 generation: { increment: 1 },
             },
         });

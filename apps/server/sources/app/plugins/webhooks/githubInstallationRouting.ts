@@ -17,7 +17,7 @@ const INSTALLATION_ID_PATTERN_V1 = /^[1-9][0-9]{0,19}$/u;
  * `malformedInstallation` rather than routing the wrong installation.
  */
 export function extractVerifiedGitHubInstallationIdV1(rawBody: Uint8Array):
-    | Readonly<{ ok: true; installationId: string }>
+    | Readonly<{ ok: true; installationId: string; uninstall?: true }>
     | Readonly<{ ok: false; code: "malformedPayload" | "malformedInstallation" }> {
     if (rawBody.byteLength > PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1) {
         return { ok: false, code: "malformedPayload" };
@@ -37,7 +37,8 @@ export function extractVerifiedGitHubInstallationIdV1(rawBody: Uint8Array):
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         return { ok: false, code: "malformedInstallation" };
     }
-    const installation = (parsed as Readonly<Record<string, unknown>>).installation;
+    const body = parsed as Readonly<Record<string, unknown>>;
+    const installation = body.installation;
     if (typeof installation !== "object" || installation === null || Array.isArray(installation)) {
         return { ok: false, code: "malformedInstallation" };
     }
@@ -46,7 +47,17 @@ export function extractVerifiedGitHubInstallationIdV1(rawBody: Uint8Array):
         return { ok: false, code: "malformedInstallation" };
     }
     const token = String(id);
+    // GitHub signs the payload, not the event header. Other deleted events
+    // include the deleted resource and must not be interpreted as uninstall.
+    const uninstall = body.action === "deleted"
+        && typeof body.sender === "object" && body.sender !== null
+        && (body.repositories === undefined || Array.isArray(body.repositories))
+        && (body.requester === undefined || body.requester === null)
+        && Object.keys(body).every((key) => (
+            key === "action" || key === "installation" || key === "sender"
+            || key === "repositories" || key === "requester" || key === "enterprise" || key === "organization"
+        ));
     return INSTALLATION_ID_PATTERN_V1.test(token)
-        ? { ok: true, installationId: token }
+        ? { ok: true, installationId: token, ...(uninstall ? { uninstall: true } : {}) }
         : { ok: false, code: "malformedInstallation" };
 }

@@ -7,6 +7,7 @@ import {
 import type { SecretStringV1 } from '../../crypto/settingsSecretStringSchemasV1.js';
 import {
   ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES,
+  inspectAccountSettingJsonStructuralBounds,
   inspectAccountSettingValueBounds,
 } from './catalog/accountSettingBounds.js';
 import {
@@ -59,14 +60,16 @@ import {
   type ConnectedAccountServiceConfigurationEntryV1,
 } from './connectedAccountServiceConfigurationsV1.js';
 import { StoredProfileRecordV1Schema, type ProfileRecordV1 } from '../../profiles/profileRecordSchemaV1.js';
-import { resolveProfileCatalogAuthorityV1, removeTransferredProfileSourcesV1, listTransferredProfileIdsV1, readEffectiveProfileSecretBindingsV1 } from '../../profiles/read.js';
+import { resolveProfileCatalogAuthorityV1, removeTransferredProfileSourcesV1, listTransferredProfileIdsV1, readEffectiveProfileSecretBindingsV1, readAiLaunchProfileCollection } from '../../profiles/read.js';
+import { getBuiltInBackendProfile } from '../../profiles/builtInBackendProfiles.js';
+import { connectedEntitySubjectKeyV1 } from '../../connect/connectedAccountPresentationSchemasV1.js';
 import type { ProfileTransferControlV1 } from '../../profiles/profileTransferSchemaV1.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
 import { readLaunchProfileArtifactForReferenceCensusV1, LaunchProfileArtifactReferenceV1Schema } from '../../launchProfiles/launchProfileArtifactV1.js';
 import type { ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ProfileCatalogRecordV1 } from '../../profiles/profileCatalogV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { readRemoteHostCatalogRecordV1, type RemoteHostRecordV1 } from '../../remoteHosts/remoteHostRecordV1.js';
 import { AcpCatalogRecordV1Schema, listAcpCatalogSavedSecretRefsV1, rewriteAcpCatalogSavedSecretRefsV1, type AcpCatalogRecordV1 } from '../../acp/catalog/catalogRowsV1.js';
 import { ProviderConnectionsCatalogV1Schema, listProviderConnectionsCatalogSavedSecretRefsV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1, type ProviderConnectionsCatalogV1 } from '../../providers/connections/connectionRowsV1.js';
@@ -76,6 +79,10 @@ import { ValueRefV1Schema, listValueRefSavedSecretRefsV1 } from '../../valueRefs
 import { NotificationChannelCatalogRecordV1Schema, type NotificationChannelCatalogRecordV1 } from './notificationChannelSchemasV1.js';
 import { listNotificationChannelSavedSecretReferenceSlotsV1, rewriteNotificationChannelSavedSecretRefsV1 } from './notificationChannelRecordV1.js';
 import { RegistrySourcesRecordV1Schema, type RegistrySourcesRecordV1 } from '../../registries/registrySourcesV1.js';
+import type { AccountSettingsSavedSecretReference, AccountSettingsSavedSecretReferenceOwner } from './savedSecretReferenceV1.js';
+
+export { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference,
+  type AccountSettingsSavedSecretReferenceOwner } from './savedSecretReferenceV1.js';
 
 export { CONNECTED_ACCOUNT_SERVICE_CONFIGURATIONS_SETTINGS_KEY } from './connectedAccountServiceConfigurationsV1.js';
 
@@ -86,26 +93,13 @@ const VOICE_SETTINGS_KEYS = ['voice', 'voiceSettingsV1'] as const;
 const MCP_SETTINGS_KEY = 'mcpServersSettingsV1';
 const ACP_SETTINGS_KEY = 'acpCatalogSettingsV1';
 export const PLUGIN_SECRET_BINDINGS_SETTINGS_KEY = 'pluginSecretBindingsV1';
-const MAX_PLUGIN_SECRET_BINDINGS = 256;
-const MAX_PLUGIN_SECRET_BINDINGS_BYTES = 64 * 1024;
-export type AccountSettingsSavedSecretReferenceOwner =
-  | 'profile'
-  | 'provider'
-  | 'voice'
-  | 'mcp'
-  | 'acp'
-  | 'plugin'
-  | 'connectedAccountConfiguration'
-  | 'remoteHost'
-  | 'notificationChannel'
-  | 'registrySource'
-  | 'unknown';
-
-export type AccountSettingsSavedSecretReference = Readonly<{
-  owner: AccountSettingsSavedSecretReferenceOwner;
-  path: string;
-}>;
-
+/** Roots whose values or validity the reference census reads even without a recognized carrier. */
+export const SAVED_SECRET_REFERENCE_SETTINGS_KEYS_V1 = Object.freeze([
+  'profiles', PROFILE_BINDINGS_KEY, PROVIDER_SETTINGS_KEY, ...VOICE_SETTINGS_KEYS,
+  MCP_SETTINGS_KEY, ACP_SETTINGS_KEY, PLUGIN_SECRET_BINDINGS_SETTINGS_KEY,
+  CONNECTED_ACCOUNT_SERVICE_CONFIGURATIONS_SETTINGS_KEY,
+]);
+const savedSecretReferenceSettingsKeys = new Set<string>(SAVED_SECRET_REFERENCE_SETTINGS_KEYS_V1);
 export {
   SAVED_SECRET_REF_MAX_LENGTH_V1,
   SHARED_SAVED_SECRET_REF_V1_PREFIX,
@@ -150,6 +144,12 @@ export type SavedSecretReferenceCatalogsV1 = Readonly<{
   connectedPurposes?: ConnectedPurposeCatalogV1 | null;
   notificationChannels?: NotificationChannelCatalogRecordV1 | null;
   registrySources?: RegistrySourcesRecordV1 | null;
+  /** Connected Accounts whose key is held by Saved Secret records (the profile's server-visible ids). */
+  connectedAccountCredentials?: readonly Readonly<{
+    account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
+    displayName?: string;
+    savedSecretResourceIds: readonly string[];
+  }>[];
 }>;
 
 export type SavedSecretClassifiedSourceCatalogsV1 = Omit<SavedSecretReferenceCatalogsV1, 'profileRecords'> & Readonly<{
@@ -333,9 +333,7 @@ export function promoteLegacyVoiceSavedSecretReferenceV1(
       const binding = VoiceCredentialBindingV1Schema.parse({ contribution, credentialSlotId: origin.candidate.slotId,
         credentialSource: { kind: 'savedSecret' }, credentialBindings: {
           ...(Object.keys(byMachineId).length > 0 ? { byMachineId } : {}),
-        }, ...(origin.binding?.approvedRecipientContractDigest === undefined ? {} : {
-          approvedRecipientContractDigest: origin.binding.approvedRecipientContractDigest,
-        }) });
+        } });
       nextSettings = { ...nextSettings, voiceSettingsV1: { ...state.root,
         credentialBindings: [...state.credentialBindings, binding] } };
       state = readVoiceCredentialTarget(nextSettings, target);
@@ -479,7 +477,6 @@ export type AccountSettingsSavedSecretMutation =
       expectedSecretId: string | null;
       expectedSecretUpdatedAt: number | null;
       secret: SavedSecret;
-      approvedRecipientContractDigest?: string;
     }>
   | Readonly<{
       /**
@@ -492,14 +489,6 @@ export type AccountSettingsSavedSecretMutation =
       expectedSecretId: string | null;
       expectedSecretUpdatedAt: number | null;
       secretId: string;
-      approvedRecipientContractDigest?: string;
-    }>
-  | Readonly<{
-      kind: 'approveVoiceCredentialRecipientContract';
-      target: VoiceCredentialSecretTarget;
-      expectedSecretId: string;
-      expectedSecretUpdatedAt: number;
-      approvedRecipientContractDigest: string;
     }>
   | Readonly<{
       kind: 'removeVoiceCredentialSecret';
@@ -512,7 +501,8 @@ export type AccountSettingsSavedSecretMutation =
       target: PluginAccountSecretBindingTarget;
       expectedSecretId: string | null;
       expectedSecretUpdatedAt: number | null;
-      secret: SavedSecret;
+      /** Already-created resource; this mutation never accepts secret material. */
+      secretId: string;
     }>
   | Readonly<{
       kind: 'bindPluginSecret';
@@ -565,7 +555,6 @@ export type AccountSettingsVoiceCredentialSecretResolution = Readonly<{
     secretId: string;
     source: 'account' | 'machine_override';
   }> | null;
-  approvedRecipientContractDigest: string | null;
 }>;
 
 export type VoiceCredentialSourceSelection =
@@ -616,8 +605,6 @@ export type AccountSettingsVoiceCredentialSourceResolution = Readonly<{
     secretId: string;
     source: 'account' | 'machine_override';
   }> | null;
-  /** The recipient contract the user approved for this target, when recorded. */
-  approvedRecipientContractDigest: string | null;
 }>;
 
 export class AccountSettingsSavedSecretMutationError extends Error {
@@ -872,20 +859,15 @@ function readPluginAccountSecretBindings(
   if (!root) {
     pluginSecretBindingError('Plugin SavedSecret bindings are invalid');
   }
-  const entries = Object.entries(root);
-  if (entries.length > MAX_PLUGIN_SECRET_BINDINGS) {
-    pluginSecretBindingError('Plugin SavedSecret bindings exceed the entry limit');
+  // Account Settings owns the root's structural limits and document budget.
+  // A separate aggregate byte limit would reject otherwise valid bindings.
+  if (inspectAccountSettingJsonStructuralBounds(root)) {
+    pluginSecretBindingError('Plugin SavedSecret bindings exceed Account Settings structural limits');
   }
-  const bindings = Object.fromEntries(entries.map(([key, value]) => [
+  const bindings = Object.fromEntries(Object.entries(root).map(([key, value]) => [
     key,
     parsePluginAccountSecretBinding(key, value),
   ])) as Record<string, PluginAccountSecretBinding>;
-  if (
-    new TextEncoder().encode(canonicalPluginSecretBindingsJson(bindings)).byteLength
-      > MAX_PLUGIN_SECRET_BINDINGS_BYTES
-  ) {
-    pluginSecretBindingError('Plugin SavedSecret bindings exceed the byte limit');
-  }
   return Object.freeze(bindings);
 }
 
@@ -894,8 +876,9 @@ function withPluginAccountSecretBindings(
   bindings: Readonly<Record<string, PluginAccountSecretBinding>>,
 ): Readonly<Record<string, unknown>> {
   if (Object.keys(bindings).length === 0) {
-    const { [PLUGIN_SECRET_BINDINGS_SETTINGS_KEY]: _removed, ...withoutBindings } = settings;
-    return Object.freeze(withoutBindings);
+    // Settings callback writes preserve omitted roots for forward compatibility.
+    // An explicit empty dictionary clears the last binding on that path too.
+    return Object.freeze({ ...settings, [PLUGIN_SECRET_BINDINGS_SETTINGS_KEY]: Object.freeze({}) });
   }
   // Re-parse through the strict bounded reader before committing the root.
   const canonical = JSON.parse(canonicalPluginSecretBindingsJson(bindings)) as Record<
@@ -990,7 +973,7 @@ function removeUnreferencedBindingCreatedSecret(input: Readonly<{
   binding: PluginAccountSecretBinding | null;
   catalogs?: SavedSecretReferenceCatalogsV1;
 }>): readonly SavedSecret[] {
-  if (!input.binding?.createdForBinding) return input.secrets;
+  if (!input.binding?.createdForBinding || isStrictSharedSavedSecretRefV1(input.binding.savedSecretId)) return input.secrets;
   const stillReferenced = listAccountSettingsSavedSecretReferences(
     input.settings,
     input.binding.savedSecretId,
@@ -999,6 +982,26 @@ function removeUnreferencedBindingCreatedSecret(input: Readonly<{
   return stillReferenced
     ? input.secrets
     : input.secrets.filter((secret) => secret.id !== input.binding!.savedSecretId);
+}
+
+/** Candidates only: the resource owner rechecks its complete live reference census before deletion. */
+export function listUnreferencedPluginCreatedSecretResources(
+  before: Readonly<Record<string, unknown>>,
+  after: Readonly<Record<string, unknown>>,
+  census?: Readonly<{ resources: readonly Readonly<{
+    ref: string;
+    createdByPlugin?: Readonly<{ pluginId: string; secretId: string }>;
+    deploymentReferenceState?: 'referenced' | 'unreferenced' | 'unavailable';
+  }>[] }>,
+): readonly string[] {
+  const resources = new Map(census?.resources.map(resource => [resource.ref, resource]));
+  return [...new Set([...Object.values(readPluginAccountSecretBindings(before))
+    .filter(binding => binding.createdForBinding && isStrictSharedSavedSecretRefV1(binding.savedSecretId))
+    .map(binding => binding.savedSecretId), ...[...resources.values()]
+    .filter(resource => resource.createdByPlugin && isStrictSharedSavedSecretRefV1(resource.ref))
+    .map(resource => resource.ref)])]
+    .filter(ref => (!census || resources.get(ref)?.deploymentReferenceState === 'unreferenced')
+      && listAccountSettingsSavedSecretReferences(after, ref).length === 0);
 }
 
 /**
@@ -1329,10 +1332,19 @@ function parseQualifiedVoiceCredentialTarget(
   });
 }
 
+// Earlier development Settings can still carry this retired field. Keep the
+// remaining fields subject to the strict reference parser.
+function omitRetiredVoiceCredentialApproval(candidate: unknown): unknown {
+  const record = ownRecord(candidate);
+  if (!record || !Object.hasOwn(record, 'approvedRecipientContractDigest')) return candidate;
+  const { approvedRecipientContractDigest: _retired, ...binding } = record;
+  return binding;
+}
+
 function parseCanonicalVoiceCredentialBinding(
   candidate: unknown,
 ): VoiceCredentialBindingV1 {
-  const parsed = VoiceCredentialBindingV1Schema.safeParse(candidate);
+  const parsed = VoiceCredentialBindingV1Schema.safeParse(omitRetiredVoiceCredentialApproval(candidate));
   if (!parsed.success) {
     throw new AccountSettingsSavedSecretMutationError(
       'saved_secret_reference_invalid',
@@ -1345,7 +1357,7 @@ function parseCanonicalVoiceCredentialBinding(
 function parseVoiceCredentialBindingForReferenceEnumeration(
   candidate: unknown,
 ): Readonly<Record<string, unknown>> {
-  const legacy = LegacyVoiceCredentialBindingV1Schema.safeParse(candidate);
+  const legacy = LegacyVoiceCredentialBindingV1Schema.safeParse(omitRetiredVoiceCredentialApproval(candidate));
   return legacy.success
     ? legacy.data
     : parseCanonicalVoiceCredentialBinding(candidate);
@@ -1414,6 +1426,20 @@ function readVoiceCredentialTarget(
   });
 }
 
+/** Metadata-only inventory for one declared Voice credential slot across Account and Machines. */
+export function listAccountSettingsVoiceCredentialSecretRefs(
+  settings: Readonly<Record<string, unknown>>,
+  target: Readonly<{ contribution: PluginContributionIdentityV1; credentialSlotId: string }>,
+): readonly string[] {
+  const state = readVoiceCredentialTarget(settings, { ...target, machineId: null });
+  const bindings = ownRecord(state.binding?.credentialBindings);
+  const account = ownRecord(bindings?.account);
+  const byMachineId = ownRecord(bindings?.byMachineId);
+  const references = [account?.[target.credentialSlotId],
+    ...Object.values(byMachineId ?? {}).map(slots => ownRecord(slots)?.[target.credentialSlotId])];
+  return Object.freeze([...new Set(references.filter((reference): reference is string => typeof reference === 'string'))]);
+}
+
 function readSelectedVoiceCredentialSlotReference(
   binding: Readonly<Record<string, unknown>> | null,
   credentialSlotId: string,
@@ -1451,13 +1477,7 @@ export function resolveAccountSettingsVoiceCredentialSecret(
     )
     ? candidate
     : null;
-  const digest = state.binding?.approvedRecipientContractDigest;
-  return Object.freeze({
-    exactSecretId: state.exactSecretId,
-    reference,
-    approvedRecipientContractDigest:
-      typeof digest === 'string' ? digest : null,
-  });
+  return Object.freeze({ exactSecretId: state.exactSecretId, reference });
 }
 
 function writeVoiceCredentialTarget(input: Readonly<{
@@ -1465,17 +1485,7 @@ function writeVoiceCredentialTarget(input: Readonly<{
   target: VoiceCredentialTarget;
   state: VoiceCredentialTargetState;
   secretId: string | null;
-  approvedRecipientContractDigest?: string;
 }>): Readonly<Record<string, unknown>> {
-  if (
-    !VoiceCredentialBindingV1Schema.shape.approvedRecipientContractDigest
-      .safeParse(input.approvedRecipientContractDigest).success
-  ) {
-    throw new AccountSettingsSavedSecretMutationError(
-      'saved_secret_invalid',
-      'Voice credential recipient contract digest is invalid',
-    );
-  }
   const existingSlotBindings = ownRecord(input.state.binding?.credentialBindings) ?? {};
   const account = { ...(ownRecord(existingSlotBindings.account) ?? {}) };
   const byMachineId = { ...(ownRecord(existingSlotBindings.byMachineId) ?? {}) };
@@ -1515,12 +1525,6 @@ function writeVoiceCredentialTarget(input: Readonly<{
     credentialSource: input.state.binding?.credentialSource
       ?? { kind: 'none' },
     credentialBindings: nextSlotBindings,
-    ...(input.approvedRecipientContractDigest === undefined
-      ? {}
-      : {
-          approvedRecipientContractDigest:
-            input.approvedRecipientContractDigest,
-        }),
   };
   if (input.state.bindingIndex >= 0) {
     credentialBindings[input.state.bindingIndex] = nextBinding;
@@ -1920,8 +1924,6 @@ export function resolveAccountSettingsVoiceCredentialSource(
     readQualifiedPurposeBindings(settings, catalogs),
     identity.purpose,
   );
-  const rawDigest = state.binding?.approvedRecipientContractDigest;
-  const approvedRecipientContractDigest = typeof rawDigest === 'string' ? rawDigest : null;
   if (source.kind === 'connectedAccount') {
     if (!purposeBinding) {
       throw new AccountSettingsSavedSecretMutationError(
@@ -1936,7 +1938,6 @@ export function resolveAccountSettingsVoiceCredentialSource(
       }),
       binding: purposeBinding,
       savedSecret: null,
-      approvedRecipientContractDigest,
     });
   }
   if (purposeBinding) {
@@ -1950,7 +1951,6 @@ export function resolveAccountSettingsVoiceCredentialSource(
       selection: Object.freeze({ kind: 'none' }),
       binding: null,
       savedSecret: null,
-      approvedRecipientContractDigest,
     });
   }
   if (source.kind !== 'savedSecret') {
@@ -1975,7 +1975,6 @@ export function resolveAccountSettingsVoiceCredentialSource(
     selection: Object.freeze({ kind: 'savedSecret' }),
     binding: null,
     savedSecret,
-    approvedRecipientContractDigest,
   });
 }
 
@@ -2292,6 +2291,15 @@ function collectUnknownSavedSecretReferences(
   }
 }
 
+/** Preserve raw census inputs and their identities without subscribing consumers to unrelated preferences. */
+export function selectSavedSecretReferenceSettingsV1(
+  settings: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  return Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
+    savedSecretReferenceSettingsKeys.has(key)
+    || listSavedSecretReferenceCarrierPathsV1({ [key]: value }).length > 0));
+}
+
 function readReachedProfileArtifact(artifactId: string, catalogs?: SavedSecretReferenceCatalogsV1) {
   const resource = catalogs?.artifactsById?.get(artifactId);
   const artifact = resource && resource.artifactId === artifactId
@@ -2339,8 +2347,12 @@ export function listSavedSecretReferenceCatalogRefsV1(catalogs: SavedSecretRefer
   for (const record of catalogs.profileRecords) {
     if (!StoredProfileRecordV1Schema.safeParse(record).success || ids.has(record.id)) invalidReferenceRoot('Profile SavedSecret reference inventory is invalid');
     ids.add(record.id);
+    const profile = record.definition.kind === 'artifact'
+      ? readReachedProfileArtifact(record.definition.artifactId, catalogs).profile : record.definition.profile;
+    const referrer = { kind: 'profile' as const, id: record.id, displayName: profile.name };
     for (const [fieldId, secretId] of Object.entries(readEffectiveProfileSavedSecretBindings(record, catalogs))) {
-      output.push(Object.freeze({ owner: 'profile', path: `profileRows${pathSegment(record.id)}.secretBindings${pathSegment(fieldId)}`, secretId }));
+      output.push(Object.freeze({ owner: 'profile', path: `profileRows${pathSegment(record.id)}.secretBindings${pathSegment(fieldId)}`,
+        referrer, secretId }));
     }
   }
   if (catalogs.remoteHostRecords !== undefined && catalogs.remoteHostRecords !== null) {
@@ -2349,6 +2361,18 @@ export function listSavedSecretReferenceCatalogRefsV1(catalogs: SavedSecretRefer
     for (const host of inventory.hosts) for (const slot of ['passwordSecretRef', 'identityPrivateKeySecretRef'] as const) {
       const secretId = host.ssh[slot];
       if (typeof secretId === 'string') output.push(Object.freeze({ owner: 'remoteHost', path: `remoteHostRows${pathSegment(host.id)}.ssh.${slot}`, secretId }));
+    }
+  }
+  for (const credential of catalogs.connectedAccountCredentials ?? []) {
+    const { service, accountId } = credential.account;
+    const referrer = { kind: 'connectedAccountCredential' as const,
+      id: connectedEntitySubjectKeyV1({ kind: 'account', account: credential.account }),
+      ...(credential.displayName ? { displayName: credential.displayName } : {}) };
+    for (const resourceId of credential.savedSecretResourceIds) {
+      output.push(Object.freeze({ owner: 'connectedAccountCredential',
+        path: `connectedAccountCredentials${pathSegment(service.pluginId)}${pathSegment(service.localId)}${pathSegment(accountId)}`,
+        referrer,
+        secretId: formatSharedSavedSecretRefV1(resourceId) }));
     }
   }
   if (catalogs.notificationChannels !== undefined && catalogs.notificationChannels !== null) {
@@ -2393,14 +2417,14 @@ export function listSavedSecretReferenceCatalogRefsV1(catalogs: SavedSecretRefer
 }
 
 function readRawProfileArtifactDefaults(settings: Readonly<Record<string, unknown>>, catalogs?: SavedSecretReferenceCatalogsV1) {
-  const output: Array<Readonly<{ profileId: string; bindings: Readonly<Record<string, string>> }>> = [];
+  const output: Array<Readonly<{ profileId: string; displayName: string; bindings: Readonly<Record<string, string>> }>> = [];
   if (!Array.isArray(settings.profiles)) return output;
   const referenceSchema = createStoredReadSchema(LaunchProfileArtifactReferenceV1Schema);
   for (const source of settings.profiles) {
     const reference = referenceSchema.safeParse(source);
     if (!reference.success) continue;
     const artifact = readReachedProfileArtifact(reference.data.artifactId, catalogs);
-    output.push({ profileId: artifact.profile.id, bindings: artifact.secretBindings });
+    output.push({ profileId: artifact.profile.id, displayName: artifact.profile.name, bindings: artifact.secretBindings });
   }
   return output;
 }
@@ -2416,14 +2440,19 @@ export function listAccountSettingsSavedSecretReferences(
   const output: AccountSettingsSavedSecretReference[] = [];
   const profiles = ownRecord(settings[PROFILE_BINDINGS_KEY]);
   if (profiles) {
+    const names = new Map(readAiLaunchProfileCollection(settings.profiles,
+      { artifactsById: catalogs?.artifactsById ?? new Map() }).entries.flatMap(entry =>
+      entry.kind === 'opaque' ? [] : [[entry.profile.id, entry.profile.name] as const]));
     for (const [profileId, rawBindings] of Object.entries(profiles)) {
       const bindings = ownRecord(rawBindings);
       if (!bindings) continue;
       for (const [fieldId, candidate] of Object.entries(bindings)) {
         if (candidate === secretId) {
+          const displayName = names.get(profileId) ?? getBuiltInBackendProfile(profileId)?.name;
           output.push(Object.freeze({
             owner: 'profile',
             path: `${PROFILE_BINDINGS_KEY}${pathSegment(profileId)}${pathSegment(fieldId)}`,
+            referrer: { kind: 'profile' as const, id: profileId, ...(displayName ? { displayName } : {}) },
           }));
         }
       }
@@ -2433,7 +2462,8 @@ export function listAccountSettingsSavedSecretReferences(
     const overrides = ownRecord(profiles?.[artifact.profileId]);
     for (const [fieldId, reference] of Object.entries(artifact.bindings)) {
       if (reference === secretId && !Object.hasOwn(overrides ?? {}, fieldId)) {
-        output.push(Object.freeze({ owner: 'profile', path: `${PROFILE_BINDINGS_KEY}${pathSegment(artifact.profileId)}${pathSegment(fieldId)}` }));
+        output.push(Object.freeze({ owner: 'profile', path: `${PROFILE_BINDINGS_KEY}${pathSegment(artifact.profileId)}${pathSegment(fieldId)}`,
+          referrer: { kind: 'profile' as const, id: artifact.profileId, displayName: artifact.displayName } }));
       }
     }
   }
@@ -2445,7 +2475,10 @@ export function listAccountSettingsSavedSecretReferences(
   collectConnectedAccountReferences(settings, secretId, output);
   if (catalogs) {
     for (const reference of listSavedSecretReferenceCatalogRefsV1(catalogs)) {
-      if (reference.secretId === secretId) output.push(Object.freeze({ owner: reference.owner, path: reference.path }));
+      if (reference.secretId === secretId) {
+        output.push(Object.freeze({ owner: reference.owner, path: reference.path,
+          ...(reference.referrer ? { referrer: reference.referrer } : {}) }));
+      }
     }
   }
   collectUnknownSavedSecretReferences(settings, secretId, output);
@@ -3078,7 +3111,6 @@ function applySavedSecretMutation(
     && mutationKind !== 'delete'
     && mutationKind !== 'replaceVoiceCredentialSecret'
     && mutationKind !== 'bindVoiceCredentialSavedSecret'
-    && mutationKind !== 'approveVoiceCredentialRecipientContract'
     && mutationKind !== 'removeVoiceCredentialSecret'
     && mutationKind !== 'replacePluginSecret'
     && mutationKind !== 'bindPluginSecret'
@@ -3113,17 +3145,10 @@ function applySavedSecretMutation(
     });
   }
   if (mutation.kind === 'replacePluginSecret') {
-    const replacementSecret = SavedSecretSchema.safeParse(mutation.secret);
-    if (!replacementSecret.success) {
+    if (!isStrictSharedSavedSecretRefV1(mutation.secretId)) {
       throw new AccountSettingsSavedSecretMutationError(
         'saved_secret_invalid',
         'Plugin SavedSecret replacement is invalid',
-      );
-    }
-    if (secrets.some((candidate) => candidate.id === replacementSecret.data.id)) {
-      throw new AccountSettingsSavedSecretMutationError(
-        'saved_secret_conflict',
-        'Plugin SavedSecret identity already exists',
       );
     }
     const targetState = readPluginAccountSecretBindingTarget(settings, mutation.target);
@@ -3140,7 +3165,7 @@ function applySavedSecretMutation(
         pluginId: targetState.target.pluginId,
         custody: 'account',
         localId: targetState.target.localId,
-        savedSecretId: replacementSecret.data.id,
+        savedSecretId: mutation.secretId,
         createdForBinding: true,
       }),
     });
@@ -3153,7 +3178,7 @@ function applySavedSecretMutation(
     return Object.freeze({
       settings: Object.freeze({
         ...rebound,
-        secrets: Object.freeze([mutation.secret, ...retained]),
+        ...(retained === secrets ? {} : { secrets: Object.freeze(retained) }),
       }),
     });
   }
@@ -3203,7 +3228,7 @@ function applySavedSecretMutation(
     return Object.freeze({
       settings: Object.freeze({
         ...rebound,
-        secrets: Object.freeze(retained),
+        ...(retained === secrets ? {} : { secrets: Object.freeze(retained) }),
       }),
     });
   }
@@ -3229,7 +3254,7 @@ function applySavedSecretMutation(
     return Object.freeze({
       settings: Object.freeze({
         ...unbound,
-        secrets: Object.freeze(retained),
+        ...(retained === secrets ? {} : { secrets: Object.freeze(retained) }),
       }),
     });
   }
@@ -3246,12 +3271,7 @@ function applySavedSecretMutation(
       target: targetState.target,
       binding: null,
     });
-    return Object.freeze({
-      settings: Object.freeze({
-        ...unbound,
-        secrets: Object.freeze(secrets),
-      }),
-    });
+    return Object.freeze({ settings: unbound });
   }
   if (mutation.kind === 'replaceVoiceCredentialSecret') {
     const replacementSecret = SavedSecretSchema.safeParse(mutation.secret);
@@ -3284,12 +3304,6 @@ function applySavedSecretMutation(
       target: mutation.target,
       state: targetState,
       secretId: replacementSecret.data.id,
-      ...(mutation.approvedRecipientContractDigest === undefined
-        ? {}
-        : {
-            approvedRecipientContractDigest:
-              mutation.approvedRecipientContractDigest,
-          }),
     });
     const keepPrevious = mutation.expectedSecretId !== null
       && listAccountSettingsSavedSecretReferences(
@@ -3336,12 +3350,6 @@ function applySavedSecretMutation(
       target: mutation.target,
       state: targetState,
       secretId: mutation.secretId,
-      ...(mutation.approvedRecipientContractDigest === undefined
-        ? {}
-        : {
-            approvedRecipientContractDigest:
-              mutation.approvedRecipientContractDigest,
-          }),
     });
     // The previously bound record is left in place: it is a user-curated
     // SavedSecret the account still owns, not a slot-local value this binding
@@ -3350,45 +3358,6 @@ function applySavedSecretMutation(
     return Object.freeze({
       settings: Object.freeze({
         ...bound,
-        secrets: Object.freeze([...secrets]),
-      }),
-    });
-  }
-  if (mutation.kind === 'approveVoiceCredentialRecipientContract') {
-    if (
-      !VoiceCredentialBindingV1Schema.shape.approvedRecipientContractDigest
-        .safeParse(mutation.approvedRecipientContractDigest).success
-    ) {
-      throw new AccountSettingsSavedSecretMutationError(
-        'saved_secret_invalid',
-        'Voice credential recipient contract digest is invalid',
-      );
-    }
-    const targetState = readVoiceCredentialTarget(settings, mutation.target);
-    if (targetState.exactSecretId !== mutation.expectedSecretId) {
-      throw new AccountSettingsSavedSecretMutationError(
-        'saved_secret_conflict',
-        'Target-local Voice credential changed',
-      );
-    }
-    if (!isStrictSharedSavedSecretRefV1(mutation.expectedSecretId)) {
-      findSecret(
-        secrets,
-        mutation.expectedSecretId,
-        mutation.expectedSecretUpdatedAt,
-      );
-    }
-    const approved = writeVoiceCredentialTarget({
-      settings,
-      target: mutation.target,
-      state: targetState,
-      secretId: mutation.expectedSecretId,
-      approvedRecipientContractDigest:
-        mutation.approvedRecipientContractDigest,
-    });
-    return Object.freeze({
-      settings: Object.freeze({
-        ...approved,
         secrets: Object.freeze([...secrets]),
       }),
     });

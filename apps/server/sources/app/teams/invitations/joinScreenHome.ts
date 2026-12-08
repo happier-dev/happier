@@ -1,7 +1,7 @@
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import {
     resolveConfiguredCanonicalServerUrl,
-    resolveEffectiveWebappUrl,
+    resolveEffectiveWebappBaseUrl,
 } from "@/app/serverUrls/effectiveServerUrls";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
@@ -37,6 +37,14 @@ export function resolveJoinScreenStorageMode(
 }
 
 /**
+ * The name the Home's owner gave it, the one its features publish as `homePresentation`; null while it has none.
+ * Surfaces with a client (the account plan's Always-On offer) name an unnamed Home themselves, never by its host.
+ */
+export function resolvePublishedHomeDisplayName(env: NodeJS.ProcessEnv): string | null {
+    return env.HAPPIER_HOME_DISPLAY_NAME?.trim() || null;
+}
+
+/**
  * The Home's published name.
  *
  * The name its owner gave it (the same one its features publish as `homePresentation`) leads. Until
@@ -46,7 +54,7 @@ export function resolveJoinScreenStorageMode(
  * identity.
  */
 export function resolveJoinScreenHomeDisplayName(env: NodeJS.ProcessEnv): string | null {
-    const named = env.HAPPIER_HOME_DISPLAY_NAME?.trim();
+    const named = resolvePublishedHomeDisplayName(env);
     if (named) return named;
     const canonical = resolveConfiguredCanonicalServerUrl(env);
     if (!canonical) return null;
@@ -105,8 +113,9 @@ export async function resolveTeamJoinLinkTarget(
     homeTarget: string | null;
     serverId: string | null;
 }>> {
-    const applicationOrigin = resolveEffectiveWebappUrl(env) ?? null;
-    if (!applicationOrigin || !continuityStore) {
+    // The web app the Home reports in Reach, its default included: one answer for where links open.
+    const applicationOrigin = resolveEffectiveWebappBaseUrl(env);
+    if (!continuityStore) {
         return { applicationOrigin: null, homeTarget: null, serverId: null };
     }
     let descriptor: HomeConnectionDescriptorV1 | undefined;

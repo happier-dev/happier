@@ -1,8 +1,9 @@
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { randomBytes } from 'node:crypto';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import tweetnacl from 'tweetnacl';
-import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { sealTerminalProvisioningV3Response, type TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeCredentialDestinationV1 } from '@happier-dev/protocol';
@@ -19,7 +20,7 @@ import {
   fetchServerFeaturesSnapshot,
   observeServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
-import { resolveTerminalProvisioningMaterial, type TerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
+import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 
 export class TokenOnlyTerminalApprovalUpgradeRequiredError extends Error {
   readonly code = 'TOKEN_ONLY_TERMINAL_APPROVAL_UPGRADE_REQUIRED' as const;
@@ -193,15 +194,15 @@ function encodePublicKeyBase64(pk: Uint8Array): string {
  * The material kind actually sealed, always matching the canonical
  * `TerminalProvisioningV2Response` discriminant — never a caller-supplied flag.
  */
-export type SealedProvisioningResponseKind = 'tokenOnly' | 'dataKey';
+export type SealedProvisioningResponseKind = TerminalProvisioningV2Response['type'];
 
-function sealProvisioningMaterial(params: Readonly<{
+async function sealProvisioningMaterial(params: Readonly<{
   recipientPublicKey: Uint8Array;
   creds: StoredCredentials;
   currentness: AccountEncryptionCurrentnessResponse;
   pairing: TerminalPairingAuthentication;
   supportsTokenOnly: boolean;
-}>): Readonly<{ kind: SealedProvisioningResponseKind; response: string }> {
+}>): Promise<Readonly<{ kind: SealedProvisioningResponseKind; response: string }>> {
   const v3Context = {
     terminalEphemeralPublicKey: params.recipientPublicKey,
     pairingSecret: params.pairing.secret,
@@ -211,32 +212,28 @@ function sealProvisioningMaterial(params: Readonly<{
   } as const;
 
   // The authenticated Account mode selects the material; requester support is admission only.
-  let material: TerminalProvisioningMaterial;
+  let material: TerminalProvisioningV2Response;
   try {
-    material = resolveTerminalProvisioningMaterial(params.creds, params.currentness);
-  } catch {
+    material = await resolveTerminalProvisioningMaterial(params.creds, params.currentness);
+  } catch (error) {
+    if (error instanceof PairingContentRelinkRequiredError) throw error;
     throw new TerminalProvisioningMaterialInvalidError();
   }
 
-  if (material.kind === 'tokenOnly') {
-    // A token-only credential provisions token-only material. The requester
-    // capability flag is admission only — it can refuse the approval but
-    // never selects or downgrades the material.
-    if (!params.supportsTokenOnly) {
-      throw new TokenOnlyTerminalApprovalUpgradeRequiredError();
-    }
-    return {
-      kind: 'tokenOnly',
-      response: Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload(v3Context)).toString('base64'),
-    };
+  if (material.type === 'tokenOnly' && !params.supportsTokenOnly) {
+    throw new TokenOnlyTerminalApprovalUpgradeRequiredError();
   }
 
-  return {
-    kind: 'dataKey',
-    response: Buffer.from(
-      sealTerminalProvisioningV3Payload({ ...v3Context, contentPrivateKey: material.contentPrivateKey }),
-    ).toString('base64'),
-  };
+  try {
+    return {
+      kind: material.type,
+      response: Buffer.from(sealTerminalProvisioningV3Response(v3Context, material)).toString('base64'),
+    };
+  } finally {
+    if (material.type === 'rotatedContent' && params.creds.encryption?.type === 'legacy') {
+      material.contentRoot.fill(0);
+    }
+  }
 }
 
 export async function approveTerminalAuthRequest(params: Readonly<{
@@ -244,6 +241,8 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   pairing?: unknown;
   supportsTokenOnly?: boolean;
   target?: ResolvedHomeTarget;
+  /** Finite admitted Account custody, separate from the ambient terminal sign-in. */
+  accountCredentials?: StoredCredentials;
   /** Explicit operator consent to copy this credential's current qualifying evidence. */
   authorizeUnattendedTeamAccess?: boolean;
   signal?: AbortSignal;
@@ -251,9 +250,14 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   params.signal?.throwIfAborted();
   const recipientPk = decodePublicKey(params.publicKey);
   const targetCredentials = params.target
-    ? await resolveCredentialsForApprovalTarget(params.target, params.signal)
+    ? params.accountCredentials ? {
+        credentials: params.accountCredentials,
+        observedHomeServerIdentityId: null,
+        credentialDestination: params.target.descriptor
+          ? createHomeCredentialDestinationV1(params.target.descriptor) : null,
+      } : await resolveCredentialsForApprovalTarget(params.target, params.signal)
     : null;
-  const creds = params.target ? targetCredentials?.credentials ?? null : await readStoredCredentials();
+  const creds = params.target ? targetCredentials?.credentials ?? null : params.accountCredentials ?? await readStoredCredentials();
   if (!creds) {
     throw new Error('Not authenticated. Run `happier auth login` first.');
   }
@@ -286,7 +290,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
         throw new Error('The selected Home carrier is not authorized by the saved Home descriptor. No approval was sent.');
       }
       const snapshot = await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, token: creds.token, ...(params.signal ? { signal: params.signal } : {}) });
-      verifyTerminalAuthEnrollmentRuntime({ target: params.target, runtime: acquired.runtime, snapshot });
+      verifyTerminalAuthEnrollmentRuntime({ target: params.target, runtime: acquired.runtime, snapshot, phase: 'controller_approval' });
     }
     if (params.target?.authority === 'manual_url' && targetCredentials?.observedHomeServerIdentityId) {
       const authenticatedSnapshot = await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, token: creds.token, ...(params.signal ? { signal: params.signal } : {}) });
@@ -299,10 +303,11 @@ export async function approveTerminalAuthRequest(params: Readonly<{
       token: creds.token, serverBaseUrl: runtimeOrigin, allowCredentialRecovery: false,
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    const material = sealProvisioningMaterial({
+    const material = await sealProvisioningMaterial({
       recipientPublicKey: recipientPk, creds, currentness,
       pairing, supportsTokenOnly: params.supportsTokenOnly === true,
     });
+    params.signal?.throwIfAborted();
     try {
       await axios.post(
         `${runtimeOrigin}/v1/auth/response`,

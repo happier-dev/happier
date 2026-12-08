@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SeoGrowthTab, type SeoGrowthProps } from './Growth.js';
+import { growthView, type SeoGrowthFilters } from './model.js';
+import { REPORT } from './fixtures.testSupport.js';
+import { mountSeo, type MountedSeo } from './mount.testSupport.js';
+
+let mounted: MountedSeo | undefined;
+afterEach(async () => {
+  await mounted?.dispose();
+  mounted = undefined;
+});
+
+const METRICS = {
+  'codebase search tool': { volume: 2_900, difficulty: 41 },
+  'search github repos by meaning': { volume: 720, difficulty: 33 },
+  'sourcegraph alternative': { volume: 1_600, difficulty: 62 },
+};
+
+function props(
+  over: Partial<SeoGrowthProps> = {},
+  filters: SeoGrowthFilters = { minImpressions: 1_000, maxDifficulty: null },
+): SeoGrowthProps {
+  return {
+    tab: 'opportunities',
+    onTabChange: vi.fn(),
+    search: '',
+    onSearchChange: vi.fn(),
+    filters,
+    onFiltersChange: vi.fn(),
+    view: growthView(REPORT, { filters, baseUrl: 'https://fathom.dev/' }),
+    keywordSource: null,
+    queries: [],
+    searchPages: [],
+    crawledPages: [],
+    onOptimize: vi.fn(),
+    onOpenPage: vi.fn(),
+    playbooks: {
+      siteName: 'fathom.dev',
+      context: {
+        path: '.agents/product-marketing.md',
+        where: 'in fathom-web · updated Nov 26',
+      },
+      sources: [
+        { id: 'built-in', title: 'Built-in', count: 4 },
+        { id: 'marketing-playbooks', title: 'Editorial playbooks', count: 26 },
+      ],
+      total: 61,
+      source: null,
+      onSourceChange: vi.fn(),
+      search: '',
+      onSearchChange: vi.fn(),
+      items: [
+        {
+          id: 'seo-growth',
+          itemId: 'seo-growth',
+          sourceId: 'built-in',
+          skillId: 'seo-growth',
+          title: 'Fix what the audit found',
+          description: 'Turn the 3 critical issues into one pull request',
+          sourceTitle: 'Built-in',
+        },
+        {
+          id: 'seo-schema',
+          itemId: 'seo-schema',
+          sourceId: 'marketing-playbooks',
+          skillId: null,
+          title: 'Structured data',
+          description: 'Add Product and FAQ markup where pages qualify',
+          sourceTitle: 'Editorial playbooks',
+        },
+      ],
+      loading: false,
+      installing: null,
+      addingUrl: false,
+      onRun: vi.fn(),
+      onInstall: vi.fn(),
+      onAddUrl: vi.fn(),
+      onEditContext: vi.fn(),
+    },
+    ...over,
+  };
+}
+
+describe('Growth opportunities', () => {
+  it('reads the three opportunity sections under the applied filter tokens', async () => {
+    mounted = await mountSeo(() => <SeoGrowthTab {...props()} />);
+    const text = mounted.text();
+    for (const fact of [
+      'Opportunities',
+      'Queries',
+      'Search pages',
+      'Crawled pages',
+      'Position',
+      '4–20',
+      'Impressions',
+      'Over 1,000',
+      'Close to page one',
+      'codebase search tool',
+      'Seen but rarely clicked',
+      '/blog/grep-is-not-enough',
+      '0.4% CTR',
+      'Live but not found',
+      '/integrations/jira',
+    ]) {
+      expect(text).toContain(fact);
+    }
+    // Without DataForSEO there is no difficulty to filter by.
+    expect(text).not.toContain('Difficulty');
+  });
+
+  it('removes a token by its own ×, widening the list', async () => {
+    const p = props();
+    mounted = await mountSeo(() => <SeoGrowthTab {...p} />);
+    await mounted.pressByName('Remove Impressions');
+    expect(p.onFiltersChange).toHaveBeenCalledWith({
+      minImpressions: null,
+      maxDifficulty: null,
+    });
+  });
+
+  it('adds volume, difficulty and the Difficulty token when DataForSEO is present', async () => {
+    const filters = { minImpressions: 1_000, maxDifficulty: 40 };
+    mounted = await mountSeo(() => (
+      <SeoGrowthTab
+        {...props(
+          {
+            keywordSource: 'DataForSEO',
+            view: growthView(REPORT, { filters, keywordMetrics: METRICS }),
+          },
+          filters,
+        )}
+      />
+    ));
+    mounted.measure('seo-close-to-page-one:stage', 1200);
+    const text = mounted.text();
+    for (const fact of [
+      'Difficulty',
+      'Easy, under 40',
+      'search github repos by meaning',
+      '720/mo',
+      'Volume and difficulty from DataForSEO',
+    ]) {
+      expect(text).toContain(fact);
+    }
+    expect(text).not.toContain('codebase search tool');
+  });
+});
+
+describe('Playbooks', () => {
+  it('lists the product context, the sources and each playbook with Run with agent or Install', async () => {
+    const p = props();
+    mounted = await mountSeo(() => <SeoGrowthTab {...p} />);
+    const text = mounted.text();
+    for (const fact of [
+      'Playbooks',
+      '.agents/product-marketing.md',
+      'All',
+      '61',
+      'Editorial playbooks',
+      '26',
+      'Fix what the audit found',
+      'seo-growth',
+      'Installed',
+      'Structured data',
+    ]) {
+      expect(text).toContain(fact);
+    }
+    await mounted.pressByName('Run Fix what the audit found with agent');
+    expect(p.playbooks.onRun).toHaveBeenCalledWith(p.playbooks.items[0]);
+    await mounted.pressByName('Install Structured data');
+    expect(p.playbooks.onInstall).toHaveBeenCalledWith(p.playbooks.items[1]);
+    await mounted.pressByName('Add URL');
+    expect(p.playbooks.onAddUrl).toHaveBeenCalledTimes(1);
+    await mounted.pressByName('Edit with agent');
+    expect(p.playbooks.onEditContext).toHaveBeenCalledTimes(1);
+    await mounted.pressByName('Editorial playbooks 26');
+    expect(p.playbooks.onSourceChange).toHaveBeenCalledWith(
+      'marketing-playbooks',
+    );
+  });
+});

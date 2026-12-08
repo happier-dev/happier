@@ -1,6 +1,10 @@
+import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 export { readProjectSetupConsentHoldV1 as readWorkflowProjectSetupConsentHold } from '@happier-dev/protocol/actions/projectActionFamily';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import {
@@ -11,6 +15,8 @@ import {
   type WaitForSessionInputReplyResult,
 } from '@/session/services/sendSessionMessage';
 import type { SessionMessageModelSelectionInput } from '@/session/services/resolveSessionMessageModel';
+import { containsTranscriptSecretMask } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
@@ -27,8 +33,21 @@ export type WorkflowSessionInputObservation = (
   | Readonly<{ kind: 'completed'; result: string; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; message: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; usage?: SessionInputUsageV1 }>
-  | Readonly<{ kind: 'needs_attention'; code: 'session_input_result_unavailable'; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
 ) & Readonly<{ replyOutcome?: SessionMessageReplyOutcomeV1 }>;
+
+/**
+ * A Session step's result is read from the stored reply, which the transcript writer masked. When that
+ * text no longer decodes and carries the masker's marker, the cause is the masking, not the authored contract.
+ */
+export function readWorkflowSessionReplyFailureCode(storedReply: unknown, fallback: string): string {
+  return typeof storedReply === 'string' && containsTranscriptSecretMask(storedReply)
+    ? WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE : fallback;
+}
+
+export function workflowRuntimeFailureKind(issue: SessionRuntimeIssueV1 | undefined): 'failed' | 'needs_attention' {
+  return issue?.source === 'usage_limit' ? 'needs_attention' : 'failed';
+}
 
 /** Classifies the exact Session outcome; cancellation custody stays with its caller. */
 export function classifyWorkflowSessionInputResult(
@@ -44,7 +63,11 @@ export function classifyWorkflowSessionInputResult(
           return { kind: 'completed', result: '', ...reply };
         case 'terminal_no_result': return { kind: 'needs_attention', code: 'session_input_result_unavailable', ...reply };
         case 'cancelled': return { kind: 'cancelled', ...reply };
-        case 'failed': return { kind: 'failed', code: 'session_input_failed', message: 'The requested session failed.', ...reply };
+        case 'failed': {
+          const runtimeIssueV1 = 'runtimeIssueV1' in outcome ? sanitizeSessionRuntimeIssueV1(outcome.runtimeIssueV1) : null;
+          return { kind: workflowRuntimeFailureKind(runtimeIssueV1 ?? undefined), code: 'session_input_failed', message: 'The requested session failed.',
+            ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...reply };
+        }
         case 'declined': return { kind: 'failed', code: 'session_input_declined', message: 'The requested session declined.', ...reply };
         case 'answer': return { kind: 'needs_attention', code: 'session_input_result_unavailable', ...reply };
       }
@@ -61,7 +84,7 @@ export function classifyWorkflowSessionInputResult(
       ...(result.usage ? { usage: result.usage } : {}),
     };
     case 'failed': return {
-      kind: 'failed', code: 'session_input_failed', message: result.message,
+      kind: workflowRuntimeFailureKind(result.runtimeIssueV1), code: 'session_input_failed', message: result.message,
       ...reply,
       ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}),
       ...(result.usage ? { usage: result.usage } : {}),
@@ -77,7 +100,8 @@ export function classifyWorkflowSessionInputResult(
 export type WorkflowDetachedExecutionRunObservation =
   | Readonly<{ kind: 'pending' }>
   | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue }>
-  | Readonly<{ kind: 'failed'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1 }>
+  | Readonly<{ kind: 'failed'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
+  | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string }>
   | Readonly<{ kind: 'outcome_uncertain'; code: string }>;
 
@@ -138,33 +162,6 @@ export async function stopWorkflowPendingExecutionRunInput(params: Readonly<{
   return observed;
 }
 
-/**
- * Sends one workflow-authored turn through the canonical detached Run API.
- * The workflow local id and execution-owned result contract cross together;
- * this adapter owns neither provider delivery nor result decoding.
- */
-export async function sendWorkflowDetachedExecutionRunInput(params: Readonly<{
-  runId: string;
-  text: string;
-  localInputId: string;
-  resultContract: ExecutionRunResultContractV1;
-  send: (request: Readonly<{
-    runId: string;
-    message: string;
-    delivery: 'prompt';
-    localInputId: string;
-    resultContract: ExecutionRunResultContractV1;
-  }>) => Promise<Readonly<{ ok: boolean; errorCode?: string; error?: string }>>;
-}>): Promise<Readonly<{ ok: boolean; errorCode?: string; error?: string }>> {
-  return await params.send({
-    runId: params.runId,
-    message: params.text,
-    delivery: 'prompt',
-    localInputId: params.localInputId,
-    resultContract: params.resultContract,
-  });
-}
-
 /** Current/last turn correspondence belongs to the native observation owner. */
 export function resolveWorkflowDetachedExecutionRunInputTurn(
   run: ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run'],
@@ -212,11 +209,19 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   // custody. This is not a claim that the provider process has exited.
   if (turn.state === 'cancelled') return { kind: 'cancelled', code: 'execution_run_input_cancelled' };
   if (turn.state === 'failed') {
+    const error = turn.error ?? response.run.error;
+    const teamRefusal = error?.details && SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+      code: error.code, reason: error.details.reason,
+    });
     return {
-      kind: 'failed',
-      code: response.run.error?.code ?? 'execution_run_input_failed',
-      ...(response.run.error?.message ? { message: response.run.error.message } : {}),
-      ...(response.run.error?.runtimeIssueV1 ? { runtimeIssueV1: response.run.error.runtimeIssueV1 } : {}),
+      kind: workflowRuntimeFailureKind(error?.runtimeIssueV1),
+      code: error?.code ?? 'execution_run_input_failed',
+      ...(error?.message ? { message: error.message } : {}),
+      ...(error?.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),
+      ...(teamRefusal?.success ? { failureCause: {
+        phase: 'execution.run.start', errorClass: 'Error', errorCode: teamRefusal.data.code,
+        nativeErrorReason: teamRefusal.data.reason, httpStatus: null,
+      } satisfies ActionFailureCauseV1 } : {}),
     };
   }
   if (!turn.result) {
@@ -305,6 +310,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
       : {}),
   };
   const result = await sendSessionMessage({
+    explicitMessageSend: true,
     credentials: params.credentials,
     idOrPrefix: params.sessionId,
     message: params.text,
@@ -327,7 +333,7 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
     machineAdmissionTransport: params.machineAdmissionTransport,
     ...(params.signal ? { signal: params.signal } : {}),
   });
-  return result.admissionResult
+  return (!result.ok && result.settlementResult?.status === 'held' ? result.settlementResult : result.admissionResult)
     ?? { status: 'outcomeUnknown', localId, code: 'session_input_admission_result_missing' };
 }
 
@@ -336,13 +342,20 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   localId: string;
+  /** Read current state for recovery without expiring the reply obligation. */
+  snapshotAtMs?: number;
   deadlineMs?: number;
   timeoutAfterInputMs?: number;
+  /** Physical cancellation custody is independent of original reply publication. */
+  observeReply?: boolean;
   beforeInputObservation?: () => Promise<void>;
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   signal?: AbortSignal;
 }>): Promise<WaitForSessionInputReplyResult> {
-  const observation: SessionInputResultObservationV1 = params.deadlineMs === undefined
+  const observation: SessionInputResultObservationV1 = params.snapshotAtMs !== undefined
+    ? { kind: 'snapshot', atMs: params.snapshotAtMs }
+    : params.deadlineMs === undefined
     ? params.timeoutAfterInputMs === undefined ? { kind: 'no_deadline' }
       : { kind: 'after_input', timeoutMs: params.timeoutAfterInputMs }
     : { kind: 'absolute_deadline', deadlineMs: params.deadlineMs };
@@ -350,10 +363,11 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     credentials: params.credentials,
     idOrPrefix: params.sessionId,
     localId: params.localId,
-    observeReply: true,
+    observeReply: params.observeReply !== false,
     observation,
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
+    ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
 }

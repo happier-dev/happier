@@ -2,25 +2,35 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import type { ConnectedServiceSessionSelection } from '@happier-dev/agents';
+import type { SelectionListOption } from '@/components/ui/selectionList';
+import { buildNewSessionConnectedServicesSelectionListModel, createConnectServiceOptionId } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 
 import type { MachineAgent, MachineAgentSignInSession } from '@/agents/machineAgents/machineAgentTypes';
-import { SetupSteps, setupStepTestID, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
+import type { SetupStep, SetupStepState } from '@/components/ui/setupBlocks/SetupSteps';
+import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
+import { projectReportedSteps } from '@/components/systemTasks/planChecklist/projectReportedSteps';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
+import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
-import { presentAgentInstallJobFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
-import { resolveAgentSetupPhase, type AgentSetupPhase } from './machineAgentPresentation';
+import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
+import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
+import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { canPerformMachineAgentAction, isMachineAgentInstalledBySetup, resolveAgentSetupPhase, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
+import { formatMachineAgentExecutionState, formatMachineAgentStatus } from './machineAgentCopy';
 
-/** How the agent will sign in: one of the connected services it accepts, or its own login on the machine. */
-export type AgentSignInChoice = Readonly<{ kind: 'service'; serviceId: string }> | Readonly<{ kind: 'native' }>;
+/** Exact choices from the connected-account chooser, or the Agent's own login. */
+export type AgentSignInChoice = Readonly<{ kind: 'service'; serviceId: string; serviceTitle: string; option: SelectionListOption }> | Readonly<{ kind: 'native' }>;
 
 export type AgentSetupFormHandlers = Readonly<{
     onInstall: () => void;
@@ -28,7 +38,7 @@ export type AgentSetupFormHandlers = Readonly<{
     onRetry: () => void;
     onCheckAgain: () => void;
     onOpenGuide: (url: string) => void;
-    onUseService: (serviceId: string) => void;
+    onUseService: (serviceId: string, selection: ConnectedServiceSessionSelection & { source: 'connected' }) => void;
     onConnectService: (serviceId: string) => void;
     onOpenNativeSignIn: () => void;
     onShowTerminal: () => void;
@@ -40,6 +50,7 @@ export type AgentSetupFormHandlers = Readonly<{
 
 export type AgentSetupFormViewProps = Readonly<{
     agent: MachineAgent;
+    canManage?: boolean;
     machineName: string;
     /** `full`: the machine's Agents section and Settings → Agents. `compact`: the engine popover and Home. */
     layout: 'full' | 'compact';
@@ -51,43 +62,113 @@ export type AgentSetupFormViewProps = Readonly<{
 // A choice's description (account, reach) needs this much to read whole; narrower panels list the choices one per line.
 const SIGN_IN_TILE_MIN_WIDTH = 200;
 
-/** The sign-in choices in the order the form offers them: connected services first (recommended), then the machine's own login. */
-export function resolveAgentSignInChoices(agent: MachineAgent): readonly AgentSignInChoice[] {
-    const services = agent.signIn.connectedServices.map((service): AgentSignInChoice => ({ kind: 'service', serviceId: service.serviceId }));
+/** Reuse the chooser's account/pool rows and availability; setup only adapts their actions. */
+export function resolveAgentSignInChoices(agent: MachineAgent, handlers: AgentSetupFormHandlers): readonly AgentSignInChoice[] {
+    const services = agent.signIn.connectedServices.flatMap((service): AgentSignInChoice[] => {
+        const model = buildNewSessionConnectedServicesSelectionListModel({
+            supportedServiceIds: [service.serviceId],
+            profileOptionsByServiceId: { [service.serviceId]: (service.profiles ?? []).filter(profile => profile.healthy).map(profile => ({
+                profileId: profile.profileId, label: profile.profileLabel, providerEmail: profile.providerEmail, status: 'connected',
+            })) },
+            groupOptionsByServiceId: { [service.serviceId]: [...service.groups ?? []] },
+            bindingsByServiceId: {}, includeNativeAuthOption: false, allowDefaultProfileFallback: false,
+            setBindingForService: (serviceId, binding) => {
+                if (binding.source === 'connected') handlers.onUseService(serviceId, binding);
+            },
+            onOpenSettings: handlers.onConnectService,
+            translate: t, resolveServiceTitle: () => service.title,
+            renderRowIcon: () => null, renderBrowseMark: () => null, renderSettingsIcon: () => null,
+        });
+        return model.rootStep.sections.flatMap(section => section.kind === 'static'
+            ? section.options.map(option => ({ kind: 'service' as const, serviceId: service.serviceId, serviceTitle: service.title, option })) : []);
+    });
     return agent.signIn.nativeLogin === 'terminal' ? [...services, { kind: 'native' }] : services;
 }
 
-function choiceKey(choice: AgentSignInChoice): string {
-    return choice.kind === 'native' ? 'native' : `service:${choice.serviceId}`;
+/** An account already connected to the Account is the way to sign in; otherwise the Agent's own login, then Connect. */
+function resolveDefaultSignInChoice(choices: readonly AgentSignInChoice[]): AgentSignInChoice | undefined {
+    return choices.find((choice) => choice.kind === 'service' && !choice.option.disabled
+            && choice.option.id !== createConnectServiceOptionId(choice.serviceId))
+        ?? choices.find((choice) => choice.kind === 'native')
+        ?? choices.find((choice) => choice.kind === 'service' && !choice.option.disabled);
 }
 
-/** The install as a plan before anything runs: the agent, each part it still needs, a check, then sign-in. */
-function buildInstallPlan(agent: MachineAgent, testIDPrefix: string): SetupStep[] {
-    const planned = (key: string, title: string): SetupStep => ({ key, title, state: 'upcoming', testID: setupStepTestID(testIDPrefix, key) });
+function choiceKey(choice: AgentSignInChoice): string {
+    return choice.kind === 'native' ? 'native' : choice.option.id;
+}
+
+type JobStep = NonNullable<MachineAgent['job']>['steps'][number];
+
+function stepState(step: JobStep | undefined, cancelledStepId: string | undefined): SetupStepState {
+    if (step && step.stepId === cancelledStepId) return 'cancelled';
+    return step?.state === 'running' || step?.state === 'done' || step?.state === 'failed' ? step.state : 'upcoming';
+}
+
+function aggregateState(steps: readonly JobStep[], cancelledStepId: string | undefined): SetupStepState {
+    const states = steps.map((step) => stepState(step, cancelledStepId));
+    if (states.includes('failed')) return 'failed';
+    if (states.includes('cancelled')) return 'cancelled';
+    if (states.includes('running')) return 'running';
+    return states.length > 0 && states.every((state) => state === 'done') ? 'done' : 'upcoming';
+}
+
+function bytesDetail(step: JobStep | undefined): string | null {
+    return step?.state === 'running' && step.bytesDone !== null && step.bytesTotal
+        ? t('machineAgents.progress', { done: formatHappierDataBytes(step.bytesDone, { kind: 'storage' }), total: formatHappierDataBytes(step.bytesTotal, { kind: 'storage' }) })
+        : null;
+}
+
+/**
+ * The one step list of a setup, from the plan before anything runs to sign-in: install the agent, each
+ * part it still needs, check that it runs, sign in. The rows never change; the daemon install job drives
+ * their states live (its CLI step, its dependency steps, its verify step), and `signIn` says where the
+ * last row stands.
+ */
+function buildSetupSteps(agent: MachineAgent, signIn: SetupStepState): SetupStep[] {
+    const job = agent.job?.intent === 'install' ? agent.job : null;
+    const succeeded = job?.outcome?.kind === 'succeeded';
+    const cancelledStepId = job?.outcome?.kind === 'failed' && job.outcome.code === 'cancelled' ? job.outcome.stepId : undefined;
+    const cliStepId = buildAgentInstallJobCliStepId(agent);
+    const cliStep = job?.steps.find((step) => step.stepId === cliStepId);
+    const verifyStep = job?.steps.find((step) => step.stepId === AGENT_INSTALL_JOB_VERIFY_STEP_ID);
+    const dependencySteps = job?.steps.filter((step) => step !== cliStep && step !== verifyStep) ?? [];
+    const plannedDependencies = agent.dependencies.filter((dependency) => !dependency.installed);
+    const row = (key: string, title: string, state: SetupStepState, detail?: string | null): SetupStep => ({
+        key, title, state, ...(detail ? { detail } : {}),
+    });
+    // Both sources carry the part's declared title (a noun); the step names what it does with it.
+    const download = (what: string) => t('machineAgents.stepDownload', { what });
+    const dependencyRows = plannedDependencies.length > 0
+        ? plannedDependencies.map((dependency) => row(dependency.key, download(dependency.title),
+            succeeded ? 'done' : aggregateState(dependencySteps, cancelledStepId), bytesDetail(dependencySteps.find((step) => step.state === 'running'))))
+        : dependencySteps.map((step) => row(step.stepId, download(step.label), succeeded ? 'done' : stepState(step, cancelledStepId), bytesDetail(step)));
     return [
-        planned('agent', t('machineAgents.installAgent', { agent: agent.title })),
-        ...agent.dependencies
-            .filter((dependency) => !dependency.installed)
-            .map((dependency) => planned(dependency.key, dependency.title)),
-        planned('check', t('machineAgents.stepCheck')),
-        planned('signIn', t('machineAgents.stepSignIn')),
+        row('agent', t('machineAgents.installAgent', { agent: agent.title }), succeeded ? 'done' : stepState(cliStep, cancelledStepId), bytesDetail(cliStep)),
+        ...dependencyRows,
+        row('check', t('machineAgents.stepCheck'), succeeded ? 'done' : stepState(verifyStep, cancelledStepId)),
+        row('signIn', t('machineAgents.stepSignIn'), signIn),
     ];
 }
 
-function buildJobSteps(agent: MachineAgent, testIDPrefix: string): SetupStep[] {
-    return (agent.job?.steps ?? []).map((step) => {
-        const state = step.state === 'running' || step.state === 'done' || step.state === 'failed' ? step.state : 'upcoming';
-        const detail = step.state === 'running' && step.bytesDone !== null && step.bytesTotal
-            ? t('machineAgents.progress', { done: formatHappierDataBytes(step.bytesDone, { kind: 'storage' }), total: formatHappierDataBytes(step.bytesTotal, { kind: 'storage' }) })
-            : null;
-        return {
-            key: step.stepId,
-            title: step.label,
-            state,
-            ...(detail ? { detail } : {}),
-            testID: setupStepTestID(testIDPrefix, step.stepId, state),
-        };
-    });
+/** The steps, in the checklist's own card. */
+function Steps(props: Readonly<{ agent: MachineAgent; signIn: SetupStepState; testID: string }>) {
+    const checklist = React.useMemo(() => projectReportedSteps(buildSetupSteps(props.agent, props.signIn)),
+        [props.agent, props.signIn]);
+    return <PlanChecklistCard testID={`${props.testID}.steps`} phase="execute" {...checklist} />;
+}
+
+function installLead(agent: MachineAgent, machine: string): string {
+    const lead = agent.install.mode === 'vendor_recipe'
+        ? t('machineAgents.installLeadVendor', { agent: agent.title, machine })
+        : t('machineAgents.installLeadManaged', { agent: agent.title, machine });
+    const missing = agent.dependencies.filter((dependency) => !dependency.installed);
+    const also = missing.length > 0
+        ? ` ${t('machineAgents.installAlsoDownloads', {
+            what: missing.map((dependency) => dependency.title).join(', ')
+                + (agent.install.sizeBytes ? ` (${formatHappierDataBytes(agent.install.sizeBytes, { kind: 'storage' })})` : ''),
+        })}`
+        : '';
+    return `${lead}${also} ${t('machineAgents.installThenSignIn')}`;
 }
 
 /**
@@ -112,26 +193,23 @@ export const AgentSetupFormView = React.memo(function AgentSetupFormView(props: 
 
 function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetupPhase; compact: boolean }>) {
     const { agent, handlers, machineName: machine, compact, testID } = props;
+    // Installed by this setup: the step list carries the flow on into sign-in.
+    const installedHere = isMachineAgentInstalledBySetup(agent);
+    const canAct = (kind: Parameters<typeof canPerformMachineAgentAction>[1]) => canPerformMachineAgentAction(agent, kind, props.canManage !== false);
+    if (agent.job?.readFailure && !agent.job.outcome) {
+        const failure = presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(agent.job.readFailure));
+        return <AttentionBanner testID={`${testID}.failure`} title={failure.title} description={failure.body}
+            action={canAct('retry') ? { label: t('machineAgents.actionRetry'), onPress: handlers.onRetry, testID: `${testID}.retry` } : undefined} announce="alert" />;
+    }
     switch (props.phase) {
-        case 'install': {
-            const lead = agent.install.mode === 'vendor_recipe'
-                ? t('machineAgents.installLeadVendor', { agent: agent.title, machine })
-                : t('machineAgents.installLeadManaged', { agent: agent.title, machine });
-            const missing = agent.dependencies.filter((dependency) => !dependency.installed);
-            const also = missing.length > 0
-                ? ` ${t('machineAgents.installAlsoDownloads', {
-                    what: missing.map((dependency) => dependency.title).join(', ')
-                        + (agent.install.sizeBytes ? ` (${formatHappierDataBytes(agent.install.sizeBytes, { kind: 'storage' })})` : ''),
-                })}`
-                : '';
+        case 'install':
             return (
                 <>
-                    <Lead text={`${lead}${also} ${t('machineAgents.installThenSignIn')}`} />
-                    <View style={styles.plan}>
-                        <SetupSteps variant="checklist" steps={buildInstallPlan(agent, `${testID}.plan`)} />
-                    </View>
+                    <Lead text={installLead(agent, machine)} />
+                    <Steps agent={agent} signIn="upcoming" testID={testID} />
                     <Actions>
-                        <RoundButton testID={`${testID}.install`} size="small" title={t('machineAgents.installAgent', { agent: agent.title })} onPress={handlers.onInstall} />
+                        {/* The pane is the review of what this installs and where: its press is the confirmation. */}
+                        {canAct('install') ? <RoundButton testID={`${testID}.install`} size="small" title={t('machineAgents.installAgent', { agent: agent.title })} onPress={handlers.onInstall} /> : null}
                         {!compact && agent.install.guideUrl ? (
                             <RoundButton testID={`${testID}.installMyself`} size="small" display="secondary" title={t('machineAgents.installMyself')} onPress={() => handlers.onOpenGuide(agent.install.guideUrl!)} />
                         ) : null}
@@ -142,7 +220,6 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
                     </Actions>
                 </>
             );
-        }
         case 'manualInstall':
             return (
                 <>
@@ -158,45 +235,55 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
         case 'installing':
             return (
                 <>
-                    <View style={styles.plan}>
-                        <SetupSteps variant="checklist" steps={buildJobSteps(agent, `${testID}.job`)} />
-                    </View>
+                    <Lead text={installLead(agent, machine)} />
+                    <Steps agent={agent} signIn="upcoming" testID={testID} />
                     {agent.job?.logLine ? <Text style={styles.log} numberOfLines={1}>{agent.job.logLine}</Text> : null}
                     <Actions>
                         <Text style={styles.quiet}>{t('machineAgents.closeNote', { machine })}</Text>
                         <View style={styles.grow} />
-                        <RoundButton testID={`${testID}.cancel`} size="small" display="inverted" title={t('machineAgents.actionCancel')} onPress={handlers.onCancelInstall} />
+                        {canAct('cancel') ? <RoundButton testID={`${testID}.cancel`} size="small" display="inverted" title={t('machineAgents.actionCancel')} onPress={handlers.onCancelInstall} /> : null}
                     </Actions>
                 </>
             );
         case 'installFailed': {
             const outcome = agent.job?.outcome?.kind === 'failed' ? agent.job.outcome : null;
-            const failure = outcome ? presentAgentInstallJobFailure(outcome) : null;
-            const guideUrl = failure?.recovery.guideUrl ?? agent.install.guideUrl;
+            const guideUrl = outcome?.guideUrl ?? agent.install.guideUrl;
+            const failure = outcome ? presentAgentInstallJobFailure({ ...outcome, guideUrl: guideUrl ?? undefined }) : null;
             return (
                 <>
-                    {agent.job && agent.job.steps.length > 0 ? (
-                        <View style={styles.plan}>
-                            <SetupSteps variant="checklist" steps={buildJobSteps(agent, `${testID}.job`)} />
-                        </View>
+                    {agent.job?.intent === 'install' ? (
+                        <>
+                            <Lead text={installLead(agent, machine)} />
+                            <Steps agent={agent} signIn="upcoming" testID={testID} />
+                        </>
                     ) : null}
                     <AttentionBanner
                         testID={`${testID}.failure`}
                         title={failure?.title ?? t('machineAgents.unknown')}
-                        description={[failure?.code === 'rate_limited' ? failure.body : outcome?.message ?? failure?.body, t('machineAgents.failedKept')].filter(Boolean).join(' ')}
+                        description={failure?.body}
                         action={failure?.recovery.kind === 'guide' && guideUrl
                             ? { label: failure.recovery.label, onPress: () => handlers.onOpenGuide(guideUrl), testID: `${testID}.failure.guide` }
-                            : { label: failure?.recovery.label ?? t('machineAgents.actionRetry'), onPress: handlers.onRetry, testID: `${testID}.retry` }}
+                            : failure?.recovery.kind === 'chooseAgent'
+                                ? handlers.onSetUpAnother
+                                    ? { label: failure.recovery.label, onPress: handlers.onSetUpAnother, testID: `${testID}.chooseAgent` }
+                                    : undefined
+                            : canAct('retry') ? { label: failure?.recovery.label ?? t('machineAgents.actionRetry'), onPress: handlers.onRetry, testID: `${testID}.retry` } : undefined}
                         announce="alert"
                     />
                 </>
             );
         }
         case 'signIn':
-            return <SignInChoices {...props} />;
+            return (
+                <>
+                    {installedHere ? <Steps agent={agent} signIn="current" testID={testID} /> : null}
+                    <SignInChoices {...props} />
+                </>
+            );
         case 'waitingForSignIn':
             return (
                 <>
+                    {installedHere ? <Steps agent={agent} signIn="running" testID={testID} /> : null}
                     <Lead text={t('machineAgents.waitingLead', { agent: agent.title, machine })} />
                     <Actions>
                         <RoundButton testID={`${testID}.showTerminal`} size="small" display="secondary" title={t('machineAgents.actionShowTerminal')} onPress={handlers.onShowTerminal} />
@@ -224,16 +311,21 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
         case 'unsupported':
             return <Lead text={t('machineAgents.unsupportedLead', { agent: agent.title, machine })} />;
         case 'checking':
+            // Just installed here: the Machine is reading its sign-in, which is the last step running.
+            if (installedHere) return <Steps agent={agent} signIn="running" testID={testID} />;
             return <SurfaceStateCard testID={`${testID}.checking`} size="line" kind="loading" title={t('machineAgents.checking')} />;
         case 'unknown':
             return (
+                <>
+                {installedHere ? <Steps agent={agent} signIn="upcoming" testID={testID} /> : null}
                 <SurfaceStateCard
                     testID={`${testID}.unknown`}
                     size="line"
                     kind="unavailable"
-                    title={t('machineAgents.unknown')}
+                    title={formatMachineAgentStatus(resolveMachineAgentStatus(agent, props.session))}
                     action={{ label: t('machineAgents.checkAgain'), onPress: handlers.onCheckAgain }}
                 />
+                </>
             );
     }
 }
@@ -255,7 +347,7 @@ function describeSignedIn(agent: MachineAgent): string | null {
 function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetupPhase; compact: boolean }>) {
     const { agent, handlers, testID } = props;
     const [changing, setChanging] = React.useState(false);
-    const canChange = resolveAgentSignInChoices(agent).length > 0;
+    const canChange = agent.signIn.connectedServices.length > 0 || agent.signIn.nativeLogin === 'terminal';
     if (changing) {
         return (
             <View style={styles.changing}>
@@ -274,7 +366,7 @@ function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: Agent
                 <Item
                     testID={`${testID}.signInRow`}
                     title={t('machineAgents.setupSignInTitle')}
-                    subtitle={describeSignedIn(agent) ?? t('machineAgents.signedInHere')}
+                    subtitle={describeSignedIn(agent) ?? formatMachineAgentExecutionState('ready')}
                     rightElement={canChange ? (
                         <RoundButton testID={`${testID}.changeSignIn`} size="small" display="secondary" title={t('machineAgents.setupChangeSignIn')} onPress={() => setChanging(true)} />
                     ) : undefined}
@@ -306,15 +398,14 @@ function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: Agent
 
 function SignInChoices(props: AgentSetupFormViewProps & Readonly<{ compact: boolean }>) {
     const { agent, handlers, machineName: machine, testID } = props;
-    const choices = resolveAgentSignInChoices(agent);
+    const choices = resolveAgentSignInChoices(agent, handlers);
     const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
-    const selected = choices.find((choice) => choiceKey(choice) === selectedKey) ?? choices[0] ?? null;
-    if (!selected) {
+    const selected = choices.find((choice) => choiceKey(choice) === selectedKey)
+        ?? (selectedKey === null ? resolveDefaultSignInChoice(choices) : null) ?? null;
+    if (choices.length === 0) {
         return <Lead text={t('machineAgents.noNativeLogin', { agent: agent.title })} />;
     }
-    const serviceOf = (serviceId: string) => agent.signIn.connectedServices.find((service) => service.serviceId === serviceId) ?? null;
-    const selectedService = selected.kind === 'service' ? serviceOf(selected.serviceId) : null;
-    const options = choices.map((choice, index) => {
+    const options = choices.map((choice) => {
         if (choice.kind === 'native') {
             return {
                 id: 'native',
@@ -324,31 +415,28 @@ function SignInChoices(props: AgentSetupFormViewProps & Readonly<{ compact: bool
                 testID: `${testID}.way.native`,
             };
         }
-        const service = serviceOf(choice.serviceId);
+        // Tiles from several services sit together here, so "connect one" names its service ("Kimi · No account connected").
+        const connect = choice.option.id === createConnectServiceOptionId(choice.serviceId);
         return {
             id: choiceKey(choice),
-            title: t('machineAgents.useService', { service: service?.title ?? choice.serviceId }),
-            subtitle: service?.connected && service.profileLabel
-                ? t('machineAgents.serviceConnected', { profile: service.profileLabel })
-                : t('machineAgents.serviceNotConnected'),
-            icon: 'link' as const,
-            badge: index === 0 ? t('machineAgents.recommended') : undefined,
-            testID: `${testID}.way.${choice.serviceId}`,
+            title: connect ? choice.serviceTitle : choice.option.label,
+            subtitle: connect ? choice.option.label : choice.option.subtitle,
+            // `serviceId` is the qualified service key: its exact identity selects the service's own mark.
+            mark: <ConnectedServiceMark legacyServiceId={choice.serviceId} service={parseQualifiedPluginContributionKey(choice.serviceId)} size="inline" />,
+            disabled: choice.option.disabled,
+            testID: `${testID}.way.${choice.option.id}`,
         };
     });
-    const primary = selected.kind === 'native'
+    const primary = selected?.kind === 'native'
         ? { title: t('machineAgents.openSignInTerminal'), onPress: handlers.onOpenNativeSignIn, id: 'openTerminal' }
-        : selectedService?.connected && selectedService.healthy
-            ? { title: t('machineAgents.useThisAccount'), onPress: () => handlers.onUseService(selected.serviceId), id: 'useService' }
-            : { title: t('machineAgents.connect'), onPress: () => handlers.onConnectService(selected.serviceId), id: 'connectService' };
+        : selected?.kind === 'service'
+            ? { title: selected.option.id === createConnectServiceOptionId(selected.serviceId)
+                ? t('machineAgents.connect') : t('machineAgents.useConnectedAccount', { account: selected.option.label }),
+                onPress: () => { selected.option.onSelect?.(); },
+                id: selected.option.id === createConnectServiceOptionId(selected.serviceId) ? 'connectService' : 'useService' }
+            : { title: t('machineAgents.useThisAccount'), onPress: () => {}, id: 'useService' };
     return (
         <>
-            {agent.installed && agent.version && agent.job?.outcome?.kind === 'succeeded' ? (
-                <SuccessLine
-                    title={t('machineAgents.installedLine', { agent: agent.title, version: agent.version })}
-                    detail={t('machineAgents.nowSignIn')}
-                />
-            ) : null}
             <SelectionTiles
                 variant="card"
                 selectionMode="single"
@@ -358,12 +446,12 @@ function SignInChoices(props: AgentSetupFormViewProps & Readonly<{ compact: bool
                 minimumColumns={1}
                 minimumTileWidth={SIGN_IN_TILE_MIN_WIDTH}
                 options={options}
-                value={choiceKey(selected)}
+                value={selected ? choiceKey(selected) : null}
                 onChange={(next) => { if (next) setSelectedKey(next); }}
             />
             {agent.signIn.nativeLogin === 'unsupported' ? <Lead text={t('machineAgents.noNativeLogin', { agent: agent.title })} /> : null}
             <Actions>
-                <RoundButton testID={`${testID}.${primary.id}`} size="small" title={primary.title} onPress={primary.onPress} />
+                <RoundButton testID={`${testID}.${primary.id}`} size="small" title={primary.title} onPress={primary.onPress} disabled={!selected || (selected.kind === 'service' && selected.option.disabled)} />
             </Actions>
         </>
     );
@@ -412,13 +500,6 @@ const styles = StyleSheet.create((theme) => ({
         ...happierPageTextMetrics('rowDescription'),
         color: theme.colors.text.secondary,
         maxWidth: 560,
-    },
-    plan: {
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        overflow: 'hidden',
-        paddingHorizontal: theme.space.s12,
     },
     log: {
         ...Typography.mono(),

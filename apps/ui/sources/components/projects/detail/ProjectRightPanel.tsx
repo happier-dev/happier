@@ -1,7 +1,14 @@
+import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
+import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
+import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import { useOptionalProjectPageCatalog } from '@/components/projects/navigation/useProjectPageCatalog';
 import { ProjectGitActionRailBadge, ProjectGitActionRailTooltip } from './ProjectGitActionRailBadge';
+import type { RailBadgeSignalRenderer } from '@/components/navigation/shell/appRail/AppRailBadge';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -32,21 +39,22 @@ import {
 import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/PluginReactNativeUnavailable';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { getPreferredLanguage, t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServicesOpenInBrowser } from '@/components/sessions/localServices/useServicesOpenInBrowser';
 import { ProjectRightPanelBrowserView } from './browser/ProjectRightPanelBrowserView';
 import { ProjectRightPanelServicesView } from './services/ProjectRightPanelServicesView';
-import { ProjectScriptsBody } from '@/components/projects/projectSetup/ProjectScriptsBody';
+import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { ProjectWidgetsPane } from './ProjectOverviewWidgets';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { ProjectBrowseFilesSurface } from './surfaces/ProjectBrowseFilesSurface';
+import { ProjectFilesPaneSurface } from './surfaces/ProjectBrowseFilesSurface';
+import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { ProjectGitSurface } from './surfaces/ProjectGitSurface';
 import { ProjectTerminalSurface } from './surfaces/ProjectTerminalSurface';
 import { useProjectSurfaceActions } from './useProjectSurfaceActions';
@@ -56,14 +64,20 @@ import {
     selectPluginRightSidebarTabPlacements,
 } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { resolveTouchTargetFloorPx } from '@/components/ui/interactiveTargetSize';
-import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ProjectPageV1 } from './projectRouteState';
 import { useActiveServerAccountScope, useProjectAccountRows } from '@/sync/domains/state/storage';
 import { resolveProjectTerminalScope } from './projectTerminalScope';
 import { CheckoutReachabilityLine, CheckoutReachabilityScope } from '@/components/workspaces/reachability/checkoutReachability';
+import { ManagedWorkspaceStartOfferedBeside } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { CodeIntelligencePaneTab } from '@/components/workspaces/files/intelligence/CodeIntelligencePaneTab';
 import { useCodeIntelligencePaneProducer } from '@/components/workspaces/files/intelligence/codeIntelligencePaneStore';
+import { useRightSidebarContentFacts } from '@/components/appShell/rightSidebar/useRightSidebarContentFacts';
+import { useLocalServiceInventoryHasRunningServices } from '@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount';
+import { useProjectContext } from '@/components/projects/useProjectContext';
+import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
+import { resolveSessionTerminalDockLocation } from '@/components/sessions/terminal/useSessionTerminalAvailability';
+import { openEmbeddedToolInDockLocation, toggleEmbeddedTerminalInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
 
 type ProjectRightTabId = string;
 
@@ -71,6 +85,22 @@ const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
     pluginId: '',
     localId: '',
 });
+
+const PROJECT_RIGHT_PANEL_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'resourcesById',
+] as const);
+const PROJECT_RIGHT_PANEL_PLUGIN_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'actionsById',
+    'resourcesById',
+] as const);
+const PROJECT_RIGHT_PANEL_BROWSER_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
 
 export type ProjectRightPanelProps = Readonly<{
     workspaceRef: WorkspaceRefV1;
@@ -85,7 +115,6 @@ export type ProjectRightPanelProps = Readonly<{
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface.base,
         minHeight: 0,
         minWidth: 0,
         borderTopWidth: Platform.select({ ios: 0.33, default: 1 }),
@@ -97,7 +126,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s8,
         borderBottomWidth: Platform.select({ ios: 0.33, default: 1 }),
         borderBottomColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.inset,
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s10,
@@ -114,29 +142,58 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
+    const catalog = useOptionalProjectPageCatalog();
     const deviceType = useDeviceType();
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, scope => ({
+        isOpen: scope?.right?.isOpen,
+        activeTabId: scope?.right?.activeTabId,
+        selectedDestination: scope?.right?.selectedDestination,
+        bottomTerminalActive: scope?.bottom.isOpen === true && scope.bottom.activeTabId === 'terminal',
+        rightTerminalActive: scope?.right.isOpen === true && scope.right.activeTabId === 'terminal',
+    }));
     const scopeState = pane.scopeState;
-    const workspaceScope = React.useMemo((): WorkspaceScopeBase => ({
-        serverId: props.workspaceRef.serverId,
-        machineId: props.workspaceRef.machineId,
-        rootPath: props.activeRootPath,
-    }), [props.activeRootPath, props.workspaceRef.machineId, props.workspaceRef.serverId]);
+    const dockLocation = resolveSessionTerminalDockLocation(deviceType);
+    const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
+    const { bottomTerminalActive, rightTerminalActive } = scopeState;
+    const terminal = React.useMemo(() => ({
+        available: true,
+        dockLocation,
+        active: dockLocation === 'bottom' ? bottomTerminalActive : rightTerminalActive && !rightPaneHiddenByDetails,
+        onPress: () => {
+            toggleEmbeddedTerminalInDockLocation({ pane, dockLocation, bottomTerminalActive, rightTerminalActive,
+                rightPaneHiddenByDetails: rightPaneHiddenByDetails === true });
+        },
+    }), [bottomTerminalActive, dockLocation, pane, rightPaneHiddenByDetails, rightTerminalActive]);
     const controller = useProjectSurfaceController({
         scopeId: props.scopeId,
         workspaceRef: props.workspaceRef,
         activeRootPath: props.activeRootPath,
         activeWorktreeId: props.activeWorktreeId,
     });
+    const { workspaceScope } = controller;
+    const activeCheckout = useProjectAccountWorkspaceRef((workspaceScope.workspace ?? controller.checkoutWorkspace)?.workspaceId ?? null, props.workspaceRef.serverId);
+    const projectContext = useProjectContext({ serverId: props.workspaceRef.serverId, projectRef: props.workspaceRef, activeCheckout });
     const viewerScope = useActiveServerAccountScope(props.workspaceRef.serverId);
     const projectRowsStatus = useProjectAccountRows()?.status;
-    const terminalTabAvailable = React.useMemo(() => controller.checkoutWorkspace !== null
+    const checkoutTerminalAvailable = React.useMemo(() => controller.checkoutWorkspace !== null
         && resolveProjectTerminalScope(props.scopeId, controller.checkoutWorkspace) !== null,
     [controller.checkoutWorkspace, projectRowsStatus, props.scopeId, viewerScope]);
+    const terminalTabAvailable = terminal.available && checkoutTerminalAvailable;
 
+    const pluginTabSelected = scopeState.selectedDestination?.kind === 'plugin'
+        || scopeState.activeTabId?.startsWith('plugin:') === true;
+    const browserTabSelected = !pluginTabSelected && (
+        scopeState.activeTabId === 'browser'
+        || (scopeState.selectedDestination?.kind === 'builtin' && scopeState.selectedDestination.id === 'browser')
+    );
     const pluginProjection = useScopedPluginUiProjection({
         machineId: props.workspaceRef.machineId,
         serverId: props.workspaceRef.serverId,
+        sections: browserTabSelected
+            ? PROJECT_RIGHT_PANEL_BROWSER_PROJECTION_SECTIONS
+            : pluginTabSelected
+                ? PROJECT_RIGHT_PANEL_PLUGIN_PROJECTION_SECTIONS
+                : PROJECT_RIGHT_PANEL_PROJECTION_SECTIONS,
     });
     const pluginRightSidebarPlacements = React.useMemo(() => (
         pluginProjection.pluginUiProjection
@@ -144,50 +201,50 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
             : []
     ), [pluginProjection.pluginUiProjection]);
     const pluginLocale = getPreferredLanguage();
-    const localizePluginText = React.useMemo(
-        () => createPluginLocalizedTextResolver({
+    const localizePluginText = usePluginLocalizedTextResolver({
             projection: pluginProjection.pluginUiProjection,
             locale: pluginLocale,
-        }),
-        [pluginLocale, pluginProjection.pluginUiProjection],
-    );
+    });
     const runtimeAdmission = React.useMemo(() => Object.freeze({
         platform: pluginProjection.platform,
         formFactor: resolvePluginUiRuntimeFormFactor({ deviceType }),
     }), [deviceType, pluginProjection.platform]);
-    const appTabInputs = useAppRightSidebarTabInputs();
+    const appTabInputs = useAppRightSidebarTabInputs(props.workspaceRef.serverId);
     const codeIntelligenceAvailable = useCodeIntelligencePaneProducer(props.scopeId) !== null;
-    const rightPanelTabs = React.useMemo(() => resolveProjectRightSidebarTabs({
+    const rightPanelTabs = React.useMemo(() => catalog?.items.flatMap(item => item.companion ? [item.companion] : []) ?? resolveProjectRightSidebarTabs({
         ...appTabInputs,
         codeIntelligenceAvailable,
         terminalTabAvailable,
         activePage: props.activePage,
         presentation: deviceType === 'phone' ? 'mobile' : 'desktop',
         pluginPlacements: pluginRightSidebarPlacements,
+        policyContext: projectContext.policyContext,
         runtimeAdmission,
         localize: localizePluginText,
     }), [
+        catalog?.items,
         appTabInputs,
         codeIntelligenceAvailable,
         terminalTabAvailable,
         deviceType,
         localizePluginText,
         pluginRightSidebarPlacements,
+        projectContext.policyContext,
         props.activePage,
         runtimeAdmission,
     ]);
     const launcherTabs = React.useMemo(() => rightPanelTabs.filter(tab => !tab.hiddenInLauncher), [rightPanelTabs]);
     const availableTabIds = React.useMemo(() => new Set(rightPanelTabs.map((tab) => tab.id)), [rightPanelTabs]);
     const rightTabSelection = React.useMemo(() => resolveRightSidebarTabSelection<ProjectRightTabId>({
-        activeTabId: scopeState?.right.activeTabId,
-        selectedDestination: scopeState?.right.selectedDestination,
+        activeTabId: scopeState.activeTabId,
+        selectedDestination: scopeState.selectedDestination,
         tabs: rightPanelTabs,
         projectionPhase: pluginProjection.phase,
     }), [
         pluginProjection.phase,
         rightPanelTabs,
-        scopeState?.right.activeTabId,
-        scopeState?.right.selectedDestination,
+        scopeState.activeTabId,
+        scopeState.selectedDestination,
     ]);
     const activeTab = rightTabSelection.kind === 'available'
         ? rightTabSelection.tab.id
@@ -196,8 +253,8 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         && rightTabSelection.tab.owner === 'plugin'
         ? rightTabSelection.tab.placement
         : null;
-    const activeInstanceKey = scopeState?.right.selectedDestination?.kind === 'plugin'
-        ? scopeState.right.selectedDestination.instanceKey
+    const activeInstanceKey = scopeState.selectedDestination?.kind === 'plugin'
+        ? scopeState.selectedDestination.instanceKey
         : undefined;
     const accountLifetime = pluginProjection.accountLifetime;
     const [paneLaunchStore] = React.useState(createPluginSurfacePaneLaunchStore);
@@ -228,6 +285,10 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         if (!tab || tab.disabledReason) {
             return;
         }
+        if (tab.id === 'terminal') {
+            terminal.onPress();
+            return;
+        }
         if (tab.owner === 'plugin') {
             pane.selectRightDestination({
                 kind: 'plugin',
@@ -238,7 +299,7 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         }
         setActiveTab(tabId);
         paneLaunchStore.retire();
-    }, [pane, paneLaunchStore, rightPanelTabs, setActiveTab]);
+    }, [pane, paneLaunchStore, rightPanelTabs, setActiveTab, terminal]);
     React.useEffect(() => {
         const retirement = accountLifetime?.onRetire(() => {
             paneLaunchStore.retire();
@@ -259,6 +320,7 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
     }, [pane, paneLaunchStore]);
     const targetNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
     const fallbackNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
+        projection: pluginProjection.pluginUiProjection,
         placements: pluginProjection.pluginUiProjection
             ? selectPluginDestinationSurfacePlacements(pluginProjection.pluginUiProjection)
             : [],
@@ -266,6 +328,7 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
         accountLifetime,
         scopedLaunchFacts,
         runtimeAdmission,
+        policyContext: projectContext.policyContext,
     });
     const navigationBinding = targetNavigationBinding ?? fallbackNavigationBinding;
     const sidebarOwner = React.useMemo(() => ({
@@ -277,9 +340,18 @@ function useProjectRightSidebarModel(props: ProjectRightPanelProps) {
     const pluginBinding = React.useMemo<BoundPluginSurfaceBinding>(() => ({ openSurface }), [openSurface]);
 
     return {
-        pane, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
+        pane, catalog, scopeId: props.scopeId, projectId: projectContext.target?.checkout?.id, projectContext, workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
-        activePaneLaunch, pluginBinding, selectTab, setActiveTab, checkoutWorkspace: controller.checkoutWorkspace,
+        activePaneLaunch, pluginBinding, selectTab, terminal, setActiveTab, checkoutWorkspace: controller.checkoutWorkspace,
+    };
+}
+
+/** Standalone pane specimens borrow the same admitted registry; mounted Projects lend their catalog owner. */
+function readProjectRightSidebarColumn(model: ReturnType<typeof useProjectRightSidebarModel>): ShellColumnActionOwner {
+    return model.catalog?.readColumn('side') ?? {
+        present: true, visible: model.pane.scopeState.isOpen === true, available: true,
+        tabs: model.rightPanelTabs.map(tab => tab.id), selectTab: model.selectTab,
+        setVisible: visible => { if (visible) model.pane.openRight(); else model.pane.closeRight(); },
     };
 }
 
@@ -287,6 +359,11 @@ const ProjectRightSidebarContext = React.createContext<ReturnType<typeof useProj
 
 export function ProjectRightSidebarProvider(props: React.PropsWithChildren<ProjectRightPanelProps>): React.ReactElement {
     const model = useProjectRightSidebarModel(props);
+    const executeNavigation = useMountedScopeActionCommand(model.pluginProjection.accountLifetime?.scope ?? null);
+    const selectKeyboardTab = React.useCallback((tab: string) => executeNavigation('shell.column.set',
+        { column: 'side', visible: true, tab }, { kind: 'shell.column', column: 'side',
+            read: () => readProjectRightSidebarColumn(model) }), [executeNavigation, model]);
+    useRightSidebarKeyboardCommands(model.rightPanelTabs, selectKeyboardTab);
     // The Project page and this pane each head their column with the checkout's reachability line; surfaces beneath inherit it.
     return <ProjectRightSidebarContext.Provider value={model}>
         <CheckoutReachabilityScope scope={model.workspaceScope}>{props.children}</CheckoutReachabilityScope>
@@ -296,7 +373,19 @@ export function ProjectRightSidebarProvider(props: React.PropsWithChildren<Proje
 export function ProjectRightSidebarRail(): React.ReactElement | null {
     const model = React.useContext(ProjectRightSidebarContext);
     const hiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
+    const runningServices = useLocalServiceInventoryHasRunningServices({
+        serverId: model?.workspaceScope.serverId ?? '', machineId: model?.workspaceScope.machineId ?? null, enabled: false,
+    });
+    const contentFacts = useRightSidebarContentFacts({ scopeId: model?.scopeId ?? '', runningServices });
+    const executeNavigation = useMountedScopeActionCommand(model?.pluginProjection.accountLifetime?.scope ?? null);
     if (!model) return null;
+    const readSide = (): ShellColumnActionOwner => {
+        const owner = readProjectRightSidebarColumn(model);
+        return { ...owner, selectTab: id => {
+            if (hiddenByDetails) model.pane.closeDetails();
+            owner.selectTab?.(id);
+        } };
+    };
     return (
         <RightSidebarActionRail
             surfaceId="workspaceRail"
@@ -305,12 +394,42 @@ export function ProjectRightSidebarRail(): React.ReactElement | null {
             actions={model.launcherTabs.map((tab) => ({
                 id: tab.id,
                 label: getRightSidebarTabLabel(tab),
+                shortcutCommandId: sessionPanelKeyboardCommands.find(command => command.tabId === tab.id)?.id,
                 icon: tab.icon,
+                group: tab.owner === 'builtin' ? tab.railGroup : 'plugins',
+                defaultPlacement: tab.defaultPlacement ?? (tab.owner === 'plugin' ? 'overflow' : undefined),
+                allowedPlacements: tab.allowedPlacements,
+                pluginCount: tab.owner === 'plugin' ? { tab, runtime: {
+                    pluginUiProjection: model.pluginProjection.pluginUiProjection,
+                    machineId: model.pluginProjection.machineId, serverId: model.pluginProjection.serverId,
+                    accountLifetime: model.pluginProjection.accountLifetime,
+                    interactionEnabled: model.pluginProjection.phase === 'current' && model.pluginProjection.interactionEnabled === true,
+                }, projectId: model.projectId, ...(tab.placement.binding.targetKind === 'project' && model.projectContext.target
+                    ? { target: model.projectContext.target } : {}),
+                    mountInstanceKey: model.activeTab === tab.id ? model.activeInstanceKey : undefined,
+                    launchInput: model.activeTab === tab.id && tab.placement.binding.targetKind !== 'app' ? model.activePaneLaunch?.input : undefined,
+                } : undefined,
+                hasContent: !hiddenByDetails && model.pane.scopeState.isOpen === true && model.activeTab === tab.id
+                    ? true : tab.owner === 'builtin' ? tab.readContent?.(contentFacts) : null,
                 badge: tab.id === 'git' ? <ProjectGitActionRailBadge scope={model.workspaceScope} /> : undefined,
+                renderBadgeSignal: tab.id === 'git' ? (renderSignal: RailBadgeSignalRenderer) => <ProjectGitActionRailBadge scope={model.workspaceScope} renderSignal={renderSignal} /> : undefined,
                 tooltipContent: tab.id === 'git' ? <ProjectGitActionRailTooltip scope={model.workspaceScope} /> : undefined,
-                active: !hiddenByDetails && model.pane.scopeState?.right.isOpen === true && model.activeTab === tab.id,
+                active: tab.id === 'terminal' ? model.terminal.active
+                    : !hiddenByDetails && model.pane.scopeState.isOpen === true && model.activeTab === tab.id,
                 disabled: Boolean(tab.disabledReason),
-                onPress: () => toggleRightSidebarTab(model.pane, tab.id, model.activeTab, model.selectTab, hiddenByDetails),
+                onPress: () => {
+                    if (tab.id === 'terminal') {
+                        model.terminal.onPress();
+                        return;
+                    }
+                    if (tab.id === 'browser') {
+                        openEmbeddedToolInDockLocation({ pane: model.pane, tool: 'browser' });
+                        return;
+                    }
+                    const visible = Boolean(hiddenByDetails) || model.pane.scopeState.isOpen !== true || model.activeTab !== tab.id;
+                    void executeNavigation('shell.column.set', { column: 'side', visible, ...(visible ? { tab: tab.id } : {}) },
+                        { kind: 'shell.column', column: 'side', read: readSide });
+                },
             }))}
         />
     );
@@ -340,6 +459,7 @@ const ProjectRightPanelServicesSurface = React.memo((props: Readonly<{
     return (
         <React.Suspense fallback={<PaneLoadingFallback />}>
             <ProjectRightPanelServicesView
+                outputScopeId={props.scopeId}
                 machineId={props.workspaceRef.machineId}
                 workspaceRefId={props.workspaceRef.id}
                 serverId={props.workspaceRef.serverId}
@@ -354,13 +474,17 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
     model: ReturnType<typeof useProjectRightSidebarModel>;
 }>): React.ReactElement {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const materialColor = useHappierMaterialColorResolver();
     const insets = useChromeSafeAreaInsets();
     const hasActionRail = usePaneActionRail();
+    const executeNavigation = useMountedScopeActionCommand(props.model.pluginProjection.accountLifetime?.scope ?? null);
     const {
         workspaceScope, deviceType, pluginProjection, runtimeAdmission, rightPanelTabs, launcherTabs,
         availableTabIds, rightTabSelection, activeTab, activeInstanceKey,
-        activePaneLaunch, pluginBinding, selectTab, setActiveTab, checkoutWorkspace,
+        activePaneLaunch, pluginBinding, setActiveTab, checkoutWorkspace,
     } = props.model;
+    const scriptsWorkspace = checkoutWorkspace ? resolveProjectScriptsWorkspace(checkoutWorkspace) : null;
     const {
         openFileInDetails,
         openFileInDetailsPinned,
@@ -376,13 +500,15 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
         onRevealInFilesTreeNavigate: () => setActiveTab('files'),
     });
     return (
-        <View testID="project-right-panel-root" style={styles.container}>
-            {!hasActionRail ? <View style={[styles.header, { paddingTop: 10 + insets.top }]}>
+        <PaneHeaderSlotProvider>
+        <View testID="project-right-panel-root" style={[styles.container, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}>
+            {!hasActionRail ? <View style={[styles.header, { paddingTop: 10 + insets.top, backgroundColor: materialColor(theme.colors.surface.inset, 'transparent') }]}>
                 <View style={styles.tabBarContainer}>
                     <RightSidebarIconTabBar
                         tabs={launcherTabs}
                         activeTabId={activeTab ?? ''}
-                        onSelectTab={selectTab}
+                        onSelectTab={id => { void executeNavigation('shell.column.set', { column: 'side', visible: true, tab: id },
+                            { kind: 'shell.column', column: 'side', read: () => readProjectRightSidebarColumn(props.model) }); }}
                         testIDPrefix="project-rightpanel-tab"
                     />
                 </View>
@@ -393,13 +519,13 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                         accessibilityLabel={t('common.close')}
                         variant="plain"
                         size={36}
-                        minimumInteractiveTargetSize={resolveTouchTargetFloorPx() ?? undefined}
                         iconName="x"
                         iconSize={16}
                     />
                 ) : null}
             </View> : null}
             <RightSidebarPaneHeader
+                scopeId={props.scopeId}
                 tabs={rightPanelTabs}
                 activeTabId={activeTab}
                 onClose={deviceType === 'phone' ? props.onRequestClose ?? props.model.pane.closeRight : undefined}
@@ -408,7 +534,9 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
             {/* The page's line spans only its own column, and a phone pane covers it: the pane says it under its header too. */}
             <CheckoutReachabilityLine scope={workspaceScope} testID="project-rightpanel-reachability" />
             <View style={styles.body}>
-                <SurfaceStateSizeProvider size={deviceType === 'phone' ? 'phone' : 'pane'}>
+                {/* Beside the Code page, which says a stopped workspace once with Start, the pane's line leaves Start to it (lab project-stopped). */}
+                <ManagedWorkspaceStartOfferedBeside offered={props.activePage === 'code' && deviceType !== 'phone'}>
+                <SurfaceStateSizeProvider size={deviceType === 'phone' ? 'phone' : 'pane'}><SidePaneBodyProvider>
                 {rightTabSelection.kind === 'unresolved' ? (
                     <PaneLoadingFallback />
                 ) : rightTabSelection.kind === 'unavailable' ? (
@@ -419,9 +547,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                         <React.Suspense fallback={<PaneLoadingFallback />}>
                             <ProjectGitSurface
                         scopeId={props.scopeId}
-                                serverId={props.workspaceRef.serverId}
-                                machineId={props.workspaceRef.machineId}
-                                rootPath={props.activeRootPath}
+                                {...workspaceScope}
                                 onOpenFile={openFileInDetails}
                                 onOpenFilePinned={openFileInDetailsPinned}
                                 onOpenReviewAllChanges={openReviewAllChanges}
@@ -435,14 +561,16 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                     </RetainedPanelSurface>
                     <RetainedPanelSurface isActive={activeTab === 'files'} testID="project-rightpanel-surface-files">
                         <React.Suspense fallback={<PaneLoadingFallback />}>
-                            <ProjectBrowseFilesSurface
-                                workspaceRef={props.workspaceRef}
-                                activeWorktreeId={props.activeWorktreeId}
-                        scopeId={props.scopeId}
-                                scope={workspaceScope}
-                                onOpenFile={openFileInDetails}
-                                onOpenFilePinned={openFileInDetailsPinned}
-                            />
+                            {/* What the tree publishes (its live line and +) lands on this tab's pane header. */}
+                            <PaneHeaderSlotScope slotKey="files">
+                                <ProjectFilesPaneSurface
+                                    workspaceRef={props.workspaceRef}
+                                    scopeId={props.scopeId}
+                                    scope={workspaceScope}
+                                    onOpenFile={openFileInDetails}
+                                    onOpenFilePinned={openFileInDetailsPinned}
+                                />
+                            </PaneHeaderSlotScope>
                         </React.Suspense>
                     </RetainedPanelSurface>
                     {availableTabIds.has('problems') ? (
@@ -458,7 +586,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                     {availableTabIds.has('scripts') ? (
                         <RetainedPanelSurface isActive={activeTab === 'scripts'} testID="project-rightpanel-surface-scripts">
                             <React.Suspense fallback={<PaneLoadingFallback />}>
-                                {checkoutWorkspace ? <ProjectScriptsBody workspace={checkoutWorkspace} presentation="rail" testID="project-rightpanel-scripts" outputScopeId={props.scopeId} />
+                                {scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} presentation="rail" testID="project-rightpanel-scripts" outputScopeId={props.scopeId} />
                                     : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} testID="project-rightpanel-scripts-unavailable" />}
                             </React.Suspense>
                         </RetainedPanelSurface>
@@ -471,12 +599,12 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                             </React.Suspense>
                         </RetainedPanelSurface>
                     ) : null}
-                    {availableTabIds.has('terminal') ? (
+                    {availableTabIds.has('terminal') && props.model.terminal.dockLocation === 'sidebar' ? (
                         <RetainedPanelSurface isActive={activeTab === 'terminal'} testID="project-rightpanel-surface-terminal">
                             <React.Suspense fallback={<PaneLoadingFallback />}>
                                 <ProjectTerminalSurface scopeId={props.scopeId} workspaceRefId={props.workspaceRef.id}
-                                    serverId={props.workspaceRef.serverId} machineId={props.workspaceRef.machineId}
-                                    rootPath={props.activeRootPath} workspace={checkoutWorkspace} />
+                                    serverId={props.workspaceRef.serverId} machineId={workspaceScope.machineId}
+                                    rootPath={props.activeRootPath} workspace={checkoutWorkspace} presentation="right" />
                             </React.Suspense>
                         </RetainedPanelSurface>
                     ) : null}
@@ -520,7 +648,9 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                                         placement={tab.placement}
                                         machineId={pluginProjection.machineId}
                                         serverId={pluginProjection.serverId}
-                                        projectId={props.workspaceRef.id}
+                                        projectId={props.model.projectContext.target?.checkout?.id}
+                                        projectContext={props.model.projectContext}
+                                        policyContext={props.model.projectContext.policyContext}
                                         pluginUiProjection={pluginProjection.pluginUiProjection}
                                         projectionInteractionEnabled={pluginProjection.phase === 'current'
                                             && pluginProjection.interactionEnabled === true}
@@ -535,8 +665,10 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                         ))}
                     </View>
                 )}
-                </SurfaceStateSizeProvider>
+                </SidePaneBodyProvider></SurfaceStateSizeProvider>
+                </ManagedWorkspaceStartOfferedBeside>
             </View>
         </View>
+        </PaneHeaderSlotProvider>
     );
 }

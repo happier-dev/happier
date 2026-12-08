@@ -1,10 +1,12 @@
 import { isActionDirectToolExposedOn } from '@happier-dev/protocol/actions/actionToolExposure';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { getDefaultActionToolExposureMode, isActionToolExposureSurface, resolveActionSurfaceAvailability, resolveActionToolExposureModeForSurface } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
+import { findActionSpec, getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
+import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ActionId, ActionSurfaceAvailability, ActionSurfaces, ActionsSettingsV1 } from '@happier-dev/protocol';
+import { SESSION_TOOLS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -21,7 +23,12 @@ import {
 import type { HappierBuiltInToolDefinition } from './types';
 
 type ActionEnabledPredicate = (id: ActionId) => boolean;
-export type HappierBuiltInToolSurface = 'mcp' | 'cli' | 'agent';
+const sessionToolsBootstrapActionIds: ReadonlySet<string> = new Set(SESSION_TOOLS_ACTION_IDS_V1);
+export function isSessionToolsBootstrapAction(id: string): boolean {
+  return sessionToolsBootstrapActionIds.has(id);
+}
+
+export type HappierBuiltInToolSurface = 'mcp' | 'cli' | 'agent' | 'voice';
 
 type ActionToolEntry = Readonly<{
   id: string;
@@ -39,6 +46,7 @@ type ActionToolEntry = Readonly<{
   promptSnippet?: string;
   promptGuidelines?: readonly string[];
   availability?: unknown;
+  toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'];
   provenance: ResolvedContributionProvenance;
 }>;
 
@@ -53,25 +61,36 @@ type ActionToolCatalogAvailability = ActionSurfaceAvailability & Readonly<{
   provenance: ResolvedContributionProvenance | 'unknown';
 }>;
 
-const BUILT_IN_ACTION_TOOL_ENTRIES = Object.freeze(
-  listActionSpecs()
-    .map((spec) => ({
-      id: String(spec.id),
-      toolName: String(spec.bindings?.mcpToolName ?? '').trim(),
+// The name-to-id lookup needs only declared bindings. Full tool projections
+// resolve schemas for the same bindings when a caller actually needs them.
+const readBuiltInActionToolIds = memoizeActionSpecValue(() => {
+  const byToolName = new Map<string, ActionId>();
+  for (const [toolName, id] of listActionSpecMcpToolBindings()) {
+    if (!byToolName.has(toolName)) byToolName.set(toolName, id);
+  }
+  return byToolName;
+});
+
+const readBuiltInActionTools = memoizeActionSpecValue(() => {
+  const entries = Object.freeze(Array.from(readBuiltInActionToolIds(), ([toolName, id]) => {
+    const spec = getActionSpec(id);
+    return {
+      id,
+      toolName,
       surfaces: spec.surfaces,
       title: spec.title,
       description: spec.description ?? spec.title,
-      inputSchema: spec.inputSchema,
+      inputSchema: spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema,
       ...(spec.examples ? { examples: spec.examples } : {}),
-      ...(spec.contextualDefaults ? { contextualDefaults: spec.contextualDefaults } : {}),
+      // Built-in tools bind contextual defaults from their own spec on demand.
       provenance: 'first_party' as const,
-    }))
-    .filter((entry) => entry.toolName.length > 0),
-);
-const BUILT_IN_ACTION_SPECS_BY_ID = new Map(
-  listActionSpecs().map((spec) => [String(spec.id), spec] as const),
-);
-const BUILT_IN_ACTION_TOOL_CATALOG = indexActionToolEntries(BUILT_IN_ACTION_TOOL_ENTRIES);
+    };
+  }));
+  return {
+    entries,
+    catalog: indexActionToolEntries(entries),
+  };
+});
 
 const MANUAL_TOOL_EQUIVALENT_ACTION_IDS = new Map<string, ActionId>([
   ['change_title', 'session.title.set'],
@@ -115,12 +134,13 @@ function isAuthorizedPluginToolContribution(
 }
 
 function toToolSurfaces(
-  surfaces: readonly ('mcp' | 'cli' | 'agent')[],
+  surfaces: readonly HappierBuiltInToolSurface[],
 ): Readonly<Record<HappierBuiltInToolSurface, boolean>> {
   return Object.freeze({
     mcp: surfaces.includes('mcp'),
     cli: surfaces.includes('cli'),
     agent: surfaces.includes('agent'),
+    voice: surfaces.includes('voice'),
   });
 }
 
@@ -141,6 +161,7 @@ function toPluginToolEntry(tool: ProjectedPluginToolCatalogEntry): ActionToolEnt
     ...(tool.promptSnippet === undefined ? {} : { promptSnippet: tool.promptSnippet }),
     ...(tool.promptGuidelines === undefined ? {} : { promptGuidelines: tool.promptGuidelines }),
     ...(tool.availability === undefined ? {} : { availability: tool.availability }),
+    ...(tool.toolExposure === undefined ? {} : { toolExposure: tool.toolExposure }),
     provenance: 'external',
   };
 }
@@ -156,20 +177,45 @@ function indexActionToolEntries(entries: readonly ActionToolEntry[]): ActionTool
   return { entries: Object.freeze([...byToolName.values()]), byId, byToolName };
 }
 
+function readPluginToolCatalog(params?: Readonly<{
+  registry?: ResolvedContributionRegistry;
+  pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
+}>): readonly ProjectedPluginToolCatalogEntry[] {
+  if (params?.pluginToolCatalog !== undefined) return params.pluginToolCatalog;
+  const activeRegistry = resolveCurrentRuntimeRegistry();
+  return activeRegistry && (!params?.registry || activeRegistry.contributes === params.registry)
+    ? projectExecutablePluginToolCatalog(activeRegistry)
+    : [];
+}
+
+const cachedCatalogByPluginToolCatalog = new WeakMap<readonly ProjectedPluginToolCatalogEntry[], ActionToolCatalog>();
+
 export function createActionToolCatalog(params?: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): ActionToolCatalog {
-  const activeRegistry = resolveCurrentRuntimeRegistry();
-  const pluginToolCatalog = params?.pluginToolCatalog
-    ?? (activeRegistry && (!params?.registry || activeRegistry.contributes === params.registry)
-      ? projectExecutablePluginToolCatalog(activeRegistry)
-      : []);
-  if (pluginToolCatalog.length === 0) return BUILT_IN_ACTION_TOOL_CATALOG;
-  return indexActionToolEntries([
-    ...BUILT_IN_ACTION_TOOL_ENTRIES,
+  const explicitCatalog = params?.pluginToolCatalog;
+  if (explicitCatalog !== undefined) {
+    if (explicitCatalog.length === 0) return readBuiltInActionTools().catalog;
+    const cached = cachedCatalogByPluginToolCatalog.get(explicitCatalog);
+    if (cached) return cached;
+    const built = indexActionToolEntries([
+      ...readBuiltInActionTools().entries,
+      ...explicitCatalog.map(toPluginToolEntry),
+    ]);
+    cachedCatalogByPluginToolCatalog.set(explicitCatalog, built);
+    return built;
+  }
+  const pluginToolCatalog = readPluginToolCatalog(params);
+  if (pluginToolCatalog.length === 0) return readBuiltInActionTools().catalog;
+  const cached = cachedCatalogByPluginToolCatalog.get(pluginToolCatalog);
+  if (cached) return cached;
+  const built = indexActionToolEntries([
+    ...readBuiltInActionTools().entries,
     ...pluginToolCatalog.map(toPluginToolEntry),
   ]);
+  cachedCatalogByPluginToolCatalog.set(pluginToolCatalog, built);
+  return built;
 }
 
 function getActionToolEntryById(actionId: string, params?: Readonly<{
@@ -201,14 +247,15 @@ function resolvePluginActionSettings(
   actionId: string,
   surface: HappierBuiltInToolSurface,
   settings: ActionsSettingsV1 | null | undefined,
+  toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'],
 ): Readonly<{
   enabled: boolean;
   settingsState: ActionToolCatalogAvailability['settingsState'];
+  defaultToolExposureMode: 'direct' | 'discoverable_only';
   effectiveToolExposureMode: 'direct' | 'discoverable_only';
 }> {
   const identity = parseQualifiedPluginActionId(actionId);
   const settingsActionId = identity ? formatQualifiedPluginActionId(identity) : null;
-  const override = settingsActionId ? settings?.actions[settingsActionId] : undefined;
   const enabled = settingsActionId !== null && (
     !settings
     || isActionEnabledByActionsSettings(settingsActionId, settings, { surface })
@@ -222,7 +269,8 @@ function resolvePluginActionSettings(
         : settingsActionId && isApprovalRequiredByActionsSettings(settingsActionId, settings, { surface })
           ? 'approval_required'
           : 'enabled',
-    effectiveToolExposureMode: override?.toolExposureModes?.[surface] ?? 'direct',
+    defaultToolExposureMode: getDefaultActionToolExposureMode({ id: actionId, toolExposure }, surface),
+    effectiveToolExposureMode: resolveActionToolExposureModeForSurface({ id: actionId, toolExposure }, surface, settings),
   };
 }
 
@@ -233,6 +281,7 @@ export function resolveDiscoveredPluginActionAvailability(params: Readonly<{
   surface: HappierBuiltInToolSurface;
   actionsSettings?: ActionsSettingsV1 | null;
   provenance?: ResolvedContributionProvenance;
+  toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'];
 }>): ActionToolCatalogAvailability {
   const { actionId, surface } = params;
   const availableSurfaces = getActionAvailableSurfaces(params.surfaces);
@@ -240,20 +289,20 @@ export function resolveDiscoveredPluginActionAvailability(params: Readonly<{
   if (params.surfaces[surface] !== true) return {
     available: false, reason: 'unsupported_surface', actionId, surface, availableSurfaces, provenance,
   };
-  const settings = resolvePluginActionSettings(actionId, surface, params.actionsSettings);
+  const settings = resolvePluginActionSettings(actionId, surface, params.actionsSettings, params.toolExposure);
   return {
     available: settings.enabled,
     reason: settings.enabled ? 'available' : 'disabled_by_settings',
     actionId, surface, availableSurfaces, provenance,
     settingsState: settings.settingsState,
-    defaultToolExposureMode: 'direct',
+    defaultToolExposureMode: settings.defaultToolExposureMode,
     effectiveToolExposureMode: settings.effectiveToolExposureMode,
   };
 }
 
 export function resolveActionToolCatalogAvailability(params: Readonly<{
   actionId: ActionId | string;
-  /** Select the declared binding when one Action contributes several tools. */
+  /** Select the Action's optional named-tool presentation. */
   toolName?: string;
   surface?: HappierBuiltInToolSurface;
   isActionEnabled?: ActionEnabledPredicate;
@@ -265,7 +314,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
 }>, catalog?: ActionToolCatalog): ActionToolCatalogAvailability {
   const surface = params.surface ?? 'agent';
   const actionId = String(params.actionId);
-  const builtInSpec = BUILT_IN_ACTION_SPECS_BY_ID.get(actionId);
+  const builtInSpec = findActionSpec(actionId);
   if (builtInSpec) {
     return {
       ...resolveActionSurfaceAvailability({
@@ -290,6 +339,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
     return resolveDiscoveredPluginActionAvailability({
       actionId, surface, actionsSettings: params.actionsSettings,
       surfaces: { ...projectedTool.surfaces, ui: false, voice: false, rpc: false, api: false, plugin: false },
+      toolExposure: projectedTool.toolExposure,
     });
   }
 
@@ -338,6 +388,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
   const availability = resolveDiscoveredPluginActionAvailability({
     actionId, surface, actionsSettings: params.actionsSettings,
     surfaces: pluginAction.definition.surfaces, provenance: pluginAction.provenance,
+    toolExposure: pluginAction.definition.toolExposure,
   });
   if (!availability.available) return availability;
   if (params.requireToolBinding && !getActionToolEntryById(actionId, {
@@ -345,13 +396,12 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
     pluginToolCatalog: params.pluginToolCatalog,
   }, catalog)) {
     return {
+      ...availability,
       available: false,
       reason: 'missing_tool_binding',
       actionId,
       surface,
       availableSurfaces,
-      defaultToolExposureMode: 'direct',
-      effectiveToolExposureMode: 'direct',
       provenance: pluginAction.provenance,
     };
   }
@@ -377,7 +427,14 @@ export function getActionToolIdForToolName(
   }>,
   catalog?: ActionToolCatalog,
 ): string | null {
-  return (catalog ?? createActionToolCatalog(params)).byToolName.get(toolName)?.id ?? null;
+  if (catalog) return catalog.byToolName.get(toolName)?.id ?? null;
+  const builtInId = readBuiltInActionToolIds().get(toolName);
+  if (builtInId) return builtInId;
+  const pluginToolCatalog = readPluginToolCatalog(params);
+  if (pluginToolCatalog.length === 0) return null;
+  const cached = cachedCatalogByPluginToolCatalog.get(pluginToolCatalog);
+  if (cached) return cached.byToolName.get(toolName)?.id ?? null;
+  return pluginToolCatalog.find((tool) => tool.name === toolName)?.actionId ?? null;
 }
 
 export function getEquivalentActionIdForBuiltInTool(
@@ -441,7 +498,7 @@ export function isActionDirectToolAvailableOnToolSurface(params: Readonly<{
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>, catalog?: ActionToolCatalog): boolean {
   const surface = params.surface ?? 'agent';
-  const builtInSpec = BUILT_IN_ACTION_SPECS_BY_ID.get(String(params.actionId));
+  const builtInSpec = findActionSpec(String(params.actionId));
   if (builtInSpec) {
     const ordinarilyExposed = isActionDirectToolExposedOn(builtInSpec, surface, {
       settings: params.actionsSettings ?? null,
@@ -524,7 +581,9 @@ export function isDirectManualToolAvailable(params: Readonly<{
 }>, catalog?: ActionToolCatalog): boolean {
   const surface = params.surface ?? 'agent';
   if (DIRECT_MANUAL_TOOL_NAMES.has(params.toolName)) {
-    const explicitMode = params.actionsSettings?.actions?.[params.actionId as ActionId]?.toolExposureModes?.[surface];
+    const explicitMode = isActionToolExposureSurface(surface)
+      ? params.actionsSettings?.actions?.[params.actionId as ActionId]?.toolExposureModes?.[surface]
+      : undefined;
     if (explicitMode === 'discoverable_only') return false;
     return isActionAvailableOnToolSurface({
       actionId: params.actionId,

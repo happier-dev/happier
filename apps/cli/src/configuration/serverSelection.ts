@@ -1,11 +1,14 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
-import { DEFAULT_HAPPIER_CLOUD_SERVER_URL } from '@happier-dev/cli-common/happierCloud';
+import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
+import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
+import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
 type PersistedServerProfile = Readonly<{
   id: string;
@@ -21,8 +24,7 @@ type PersistedServerSettings = Readonly<{
 
 export function readActiveServerFromSettingsFile(path: string): PersistedServerSettings | null {
   try {
-    if (!existsSync(path)) return null;
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    const { raw } = readSettingsFileSnapshotSync(path);
     if (!raw || typeof raw !== 'object') return null;
     const schemaVersion = Number((raw as any).schemaVersion ?? 0);
     if (!Number.isFinite(schemaVersion) || schemaVersion < 5) return null;
@@ -71,8 +73,20 @@ function normalizeServerUrl(url: string): string {
   return String(url ?? '').trim().replace(/\/+$/, '');
 }
 
-export function resolveServerProfileApiUrl(profile: Readonly<{ serverUrl: string; localServerUrl?: string }>): string {
-  return normalizeServerUrl(profile.localServerUrl ?? '') || normalizeServerUrl(profile.serverUrl);
+export function resolveServerProfileApiUrl(
+  profile: Readonly<{ serverUrl: string; localServerUrl?: string | null }>,
+  target?: Pick<ResolvedHomeTarget, 'canonicalAuthUrl' | 'applicationUrl'>,
+): string {
+  const localServerUrl = normalizeServerUrl(profile.localServerUrl ?? '');
+  // A same-Home forward changes reachability, never descriptor authority or
+  // the credential audience. A route saved for another canonical URL cannot follow it.
+  if (target) {
+    return localServerUrl
+      && createServerUrlComparableKey(profile.serverUrl) === createServerUrlComparableKey(target.canonicalAuthUrl)
+      ? localServerUrl
+      : normalizeServerUrl(target.applicationUrl);
+  }
+  return localServerUrl || normalizeServerUrl(profile.serverUrl);
 }
 
 function safeCreateComparableServerUrlKey(url: string | null | undefined): string {
@@ -93,8 +107,22 @@ export function resolveServerSelection(params: Readonly<{
   envActiveServerId: string | null;
   persisted: PersistedServerSettings | null;
   serversDir: string;
+  organizationPolicy?: OrganizationPolicyLoadResult;
+  buildDefaultProfile?: BuildDefaultProfile;
 }>): Readonly<{ activeServerId: string; serverUrl: string; apiServerUrl: string; webappUrl: string }> {
-  const DEFAULT_WEBAPP_URL = 'https://cloud.happier.dev';
+  const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
+  const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
+  const defaultHome = policyHome ?? buildDefaultProfile.home;
+  if (policyHome?.locked) {
+    const comparableKey = createServerUrlComparableKey(policyHome.url);
+    const matchingProfile = Object.values(params.persisted?.servers ?? {}).find((profile) => safeCreateComparableServerUrlKey(profile.serverUrl) === comparableKey);
+    return {
+      activeServerId: matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url),
+      serverUrl: policyHome.url,
+      apiServerUrl: policyHome.url,
+      webappUrl: resolveDefaultWebappUrl(policyHome.url, buildDefaultProfile),
+    };
+  }
   const resolveActiveServerId = (fallbackId: string): string =>
     sanitizeServerIdForFilesystem(params.envActiveServerId ?? fallbackId, 'cloud');
 
@@ -202,14 +230,8 @@ export function resolveServerSelection(params: Readonly<{
     if (!webappUrl) {
       if (persistedMatch?.webappUrl) {
         webappUrl = persistedMatch.webappUrl;
-      } else if (envCanonicalServerUrl === DEFAULT_HAPPIER_CLOUD_SERVER_URL) {
-        webappUrl = DEFAULT_WEBAPP_URL;
       } else {
-        try {
-          webappUrl = new URL(envCanonicalServerUrl).origin;
-        } catch {
-          webappUrl = DEFAULT_WEBAPP_URL;
-        }
+        webappUrl = resolveDefaultWebappUrl(envCanonicalServerUrl, buildDefaultProfile);
       }
     }
     const activeServerId = sanitizeServerIdForFilesystem(
@@ -234,9 +256,9 @@ export function resolveServerSelection(params: Readonly<{
   }
 
   return {
-    activeServerId: resolveActiveServerId('cloud'),
-    serverUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
-    apiServerUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
-    webappUrl: DEFAULT_WEBAPP_URL,
+    activeServerId: resolveActiveServerId(defaultHome ? deriveServerIdFromUrl(defaultHome.url) : ''),
+    serverUrl: defaultHome?.url ?? '',
+    apiServerUrl: defaultHome?.url ?? '',
+    webappUrl: normalizeUrl(params.envWebappUrl) ?? resolveDefaultWebappUrl(defaultHome?.url ?? '', buildDefaultProfile),
   };
 }

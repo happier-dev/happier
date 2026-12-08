@@ -1,10 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
+import {
+  WorkflowCheckpointEnvelopeV1Schema,
+  WorkflowFinalResultV1Schema,
+  WorkflowProgressEnvelopeV1Schema,
+} from './workflowProgressV1.js';
 import { deriveWorkflowPlanRunIdV1 } from './workflowInvocationIdentityV1.js';
 import { parseWorkflowDocumentV1, parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from './workflowDocumentV1.js';
 import {
@@ -12,6 +22,8 @@ import {
   openWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1,
+  openWorkflowProgressSnapshotV1,
+  prepareWorkflowDestinationPublicationV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1,
@@ -59,6 +71,89 @@ const finalResultBinding = {
 };
 
 describe('Workflow stored Account content', () => {
+  it('opens exact encrypted destination deltas across restart and rejects missing, swapped or rolled-back rows', () => {
+    let nonce = 0;
+    const sealMode = { mode: 'e2ee' as const, runDataKey,
+      randomBytes: (length: number) => new Uint8Array(length).fill(++nonce) };
+    const binding = { ...progressBinding, recordId: 'root' };
+    const initial = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+      blockKind: 'root', logicalInvocationRecordId: 'root', attempt: '0',
+      stepProgress: { completed: 0, total: 2, destinations: [
+        { sourceKey: '$root', blockId: 'first', sessionIds: ['private-session'] },
+        { sourceKey: '$root', blockId: 'second', sessionIds: [] },
+      ] },
+    });
+    const publish = (progress: typeof initial, previous?: typeof initial) => {
+      const publication = prepareWorkflowDestinationPublicationV1({
+        ...sealMode, accountId: binding.accountId, runId: binding.runId, progress, previous,
+      });
+      return { ...publication, envelope: sealWorkflowProgressStoredEnvelopeV1({ ...sealMode, binding, progress: publication.progress }) };
+    };
+    const open = (envelope: unknown, destinationEnvelopes: unknown) =>
+      openWorkflowProgressSnapshotV1({ ...sealMode, binding, envelope, destinationEnvelopes });
+    const seed = publish(initial);
+    const original = seed.destinationWrites.map(write => write.contentEnvelope);
+    const prior = open(seed.envelope, original);
+    if (prior.kind !== 'available') throw new Error(prior.kind);
+    const [first, second] = prior.content.stepProgress!.destinations!;
+    const next = { ...first, observation: { recordId: 'leaf', sequence: '1', attempt: '0', contentRevision: '2',
+      lifecycle: 'completed' as const } };
+    const updated = publish({ ...prior.content, stepProgress: { completed: 1, total: 2, destinations: [next, second] } }, prior.content);
+    expect(updated.destinationWrites.map(write => write.ordinal)).toEqual([0]);
+    const merged = [updated.destinationWrites[0]!.contentEnvelope, original[1]!];
+    expect(JSON.stringify([seed.envelope, updated.envelope, merged])).not.toContain('private-session');
+    expect(open(updated.envelope, merged)).toMatchObject({ kind: 'available', content: {
+      stepProgress: { completed: 1, destinations: [next, second] },
+    } });
+    expect(open(updated.envelope, original)).toEqual({ kind: 'contentInvalid' });
+    expect(open(updated.envelope, merged.slice(0, 1))).toEqual({ kind: 'contentInvalid' });
+    expect(open(updated.envelope, [...merged].reverse())).toEqual({ kind: 'bindingMismatch' });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('round-trips accepted Runs above the Automation envelope ceiling (%s)', (mode) => {
+    const definition = { ...createDeepWorkflowDefinition(0),
+      inputs: [{ name: 'payload', valueType: 'string' as const, required: true }] };
+    const payload = 'é'.repeat(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES / 2);
+    const acceptedSnapshot = { startedBy: 'user' as const, authoredDefinition: definition, definition,
+      workDepth: 0, metadata: null, materializedLeaves: [], frozenChildren: {}, inputs: { payload }, machineId: 'machine-1',
+      executionTarget: { kind: 'session' as const },
+      workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+      source: { kind: 'inline' as const }, origin: { kind: 'direct' as const },
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } };
+    const envelope = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ binding: acceptedBinding, acceptedSnapshot,
+      ...(mode === 'plain' ? { mode } : { mode, runDataKey, randomBytes }) });
+    const serialized = serializeWorkflowStoredContentEnvelopeV1(envelope);
+    expect(new TextEncoder().encode(serialized).byteLength).toBeGreaterThan(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES);
+    const stored = parseWorkflowStoredContentEnvelopeV1(serialized);
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode, binding: acceptedBinding, envelope: stored, runDataKey });
+    expect(opened).toMatchObject({ kind: 'available', content: { inputs: { payload } } });
+  });
+  it('refuses unknown approved-operation restrictions instead of opening exact unbound consent', () => {
+    const definition = createDeepWorkflowDefinition(0);
+    const approvedOperation = { parent: { actionId: 'workflow.trigger.add', input: {} },
+      approvedBy: { accountId: 'owner' }, steps: [{ actionId: 'deployments.deploy',
+        input: { serverId: 'home', environmentId: 'staging', targetLinkId: 'link' } }] };
+    const acceptedSnapshot = { startedBy: 'user' as const, authoredDefinition: definition, definition,
+      workDepth: 0, metadata: null, materializedLeaves: [], frozenChildren: {}, inputs: {}, machineId: 'machine-1',
+      executionTarget: { kind: 'session' as const },
+      workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+      source: { kind: 'inline' as const }, origin: { kind: 'direct' as const },
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+      approvedOperation };
+    const envelope = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: acceptedBinding, acceptedSnapshot });
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: acceptedBinding, envelope }))
+      .toMatchObject({ kind: 'available', content: { approvedOperation } });
+    for (const restricted of [
+      { ...approvedOperation, effectRestriction: { requiresFreshApproval: true } },
+      { ...approvedOperation, steps: [{ ...approvedOperation.steps[0], effectRestriction: { requiresFreshApproval: true } }] },
+    ]) {
+      expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: acceptedBinding,
+        envelope: { t: 'plain', v: { v: 2, binding: acceptedBinding,
+          content: { ...acceptedSnapshot, approvedOperation: restricted } } } }))
+        .toEqual({ kind: 'payloadInvalid' });
+    }
+  });
   it('retains declared result field order through workflow JSON interchange', () => {
     const document = { kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], defaults: createDeepWorkflowDefinition(0).defaults,
       blocks: [{ kind: 'step', id: 'gather', document: { text: 'Gather changes', references: [], attachments: [] }, input: [],
@@ -137,7 +232,7 @@ describe('Workflow stored Account content', () => {
       .toEqual({ kind: 'bindingMismatch' });
     expect(openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: checkpointBinding,
       envelope: { ...envelope, v: { ...envelope.v, content: { ...envelope.v.content, rootRecordId: null } } } }))
-      .toEqual({ kind: 'contentInvalid' });
+      .toEqual({ kind: 'payloadInvalid' });
     const nonCanonicalCheckpoint = { ...checkpoint, frontier: { ...checkpoint.frontier, extra: true } };
     expect(() => sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: checkpointBinding,
       checkpoint: nonCanonicalCheckpoint }))
@@ -159,7 +254,7 @@ describe('Workflow stored Account content', () => {
       nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
     expect(openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: checkpointBinding,
       envelope: { t: 'plain', v: { v: 1, binding: checkpointBinding, content: checkpoint } },
-    })).toEqual({ kind: 'contentInvalid' });
+    })).toEqual({ kind: 'payloadInvalid' });
     const envelope = sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: checkpointBinding, checkpoint });
     expect(openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: checkpointBinding, envelope }))
       .toEqual({ kind: 'available', content: checkpoint });
@@ -195,6 +290,7 @@ describe('Workflow stored Account content', () => {
   });
   it('refuses pre-cut Account-derived workflow ciphertext without fallback', () => {
     const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'workflow_checkpoint', material, randomBytes,
       payload: { v: 1, binding: checkpointBinding, content: {
         kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'row-1', nextSequence: '1',
@@ -227,11 +323,12 @@ describe('Workflow stored Account content', () => {
       expect(sameStrictJsonValue(opened.content.definition, definition)).toBe(true);
     }
   });
-  it('round-trips every canonical purpose in plain and E2EE modes', () => {
+  it.each(['plain', 'e2ee'] as const)('admits every canonical purpose once per stored open (%s)', (mode) => {
     const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'step' as const,
       id: 'step-1', document: { text: 'Do it', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } }] };
     const fixtures = [
       {
+        schema: WorkflowAcceptedSnapshotV1Schema,
         seal: (mode: 'plain' | 'e2ee') => sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
           binding: acceptedBinding,
           acceptedSnapshot: {
@@ -253,6 +350,7 @@ describe('Workflow stored Account content', () => {
         }),
       },
       {
+        schema: WorkflowProgressEnvelopeV1Schema,
         seal: (mode: 'plain' | 'e2ee') => sealWorkflowProgressStoredEnvelopeV1({
           binding: progressBinding,
           progress: {
@@ -269,6 +367,7 @@ describe('Workflow stored Account content', () => {
         }),
       },
       {
+        schema: WorkflowCheckpointEnvelopeV1Schema,
         seal: (mode: 'plain' | 'e2ee') => sealWorkflowCheckpointStoredEnvelopeV1({
           binding: checkpointBinding,
           checkpoint: {
@@ -284,6 +383,7 @@ describe('Workflow stored Account content', () => {
         }),
       },
       {
+        schema: WorkflowFinalResultV1Schema,
         seal: (mode: 'plain' | 'e2ee') => sealWorkflowFinalResultStoredEnvelopeV1({
           binding: finalResultBinding,
           finalResult: {
@@ -300,9 +400,59 @@ describe('Workflow stored Account content', () => {
     ];
 
     for (const fixture of fixtures) {
-      expect(fixture.open('plain', fixture.seal('plain')).kind).toBe('available');
-      expect(fixture.open('e2ee', fixture.seal('e2ee')).kind).toBe('available');
+      const envelope = parseWorkflowStoredContentEnvelopeV1(serializeWorkflowStoredContentEnvelopeV1(fixture.seal(mode)));
+      // Observe the real parser without replacing any internal admission logic.
+      const admissions = vi.spyOn(createStoredReadSchema(fixture.schema)._zod, 'run');
+      try {
+        expect(fixture.open(mode, envelope).kind).toBe('available');
+        expect(admissions).toHaveBeenCalledTimes(1);
+      } finally {
+        admissions.mockRestore();
+      }
     }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('refuses a public opener mis-wired to another admitted purpose (%s)', (mode) => {
+    const envelope = sealWorkflowCheckpointStoredEnvelopeV1({
+      binding: checkpointBinding,
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'row-1', nextSequence: '1',
+        frontier: { nextBlockOrdinal: 1, paused: false } },
+      ...(mode === 'plain' ? { mode } : { mode, runDataKey, randomBytes }),
+    });
+    // JavaScript/foreign callers can mis-bind despite the TypeScript signature.
+    for (const open of [openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
+      openWorkflowFinalResultStoredEnvelopeV1]) {
+      expect(Reflect.apply(open, undefined, [{ mode, binding: checkpointBinding, envelope, runDataKey }]))
+        .toEqual({ kind: 'contentInvalid' });
+    }
+    const finalEnvelope = sealWorkflowFinalResultStoredEnvelopeV1({
+      binding: finalResultBinding,
+      finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'done' },
+        producerInvocation: { recordId: 'row-1' } },
+      ...(mode === 'plain' ? { mode } : { mode, runDataKey, randomBytes }),
+    });
+    expect(Reflect.apply(openWorkflowCheckpointStoredEnvelopeV1, undefined,
+      [{ mode, binding: finalResultBinding, envelope: finalEnvelope, runDataKey }]))
+      .toEqual({ kind: 'contentInvalid' });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('refuses malformed content inside an untrusted stored payload (%s)', (mode) => {
+    const valid = sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: checkpointBinding,
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'row-1', nextSequence: '1',
+        frontier: { nextBlockOrdinal: 1, paused: false } } });
+    if (valid.t !== 'plain' || typeof valid.v !== 'object' || valid.v === null || Array.isArray(valid.v)) {
+      throw new Error('Expected plain payload');
+    }
+    const content = { kind: 'happier.workflow-checkpoint.v1', rootRecordId: null, nextSequence: '1',
+      frontier: { nextBlockOrdinal: 1, paused: false } };
+    const payload = { ...valid.v, content };
+    // Corrupt storage must bypass the canonical writer, which rejects this content.
+    const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
+    const ciphertext = tweetnacl.secretbox(new TextEncoder().encode(JSON.stringify(payload)), nonce, runDataKey);
+    const envelope = mode === 'plain' ? { t: 'plain', v: payload }
+      : { t: 'encrypted', c: `wfr1:${encodeBase64(new Uint8Array([...nonce, ...ciphertext]))}` };
+    expect(openWorkflowCheckpointStoredEnvelopeV1({ mode, binding: checkpointBinding, envelope, runDataKey }))
+      .toEqual({ kind: 'payloadInvalid' });
   });
 
   it('fails a private accepted metadata open closed with the wrong E2EE material', () => {
@@ -393,9 +543,99 @@ describe('Workflow stored Account content', () => {
     })).toEqual({ kind: 'bindingMismatch' });
     expect(openWorkflowFinalResultStoredEnvelopeV1({
       mode: 'e2ee', runDataKey, envelope: encryptedProgress, binding: finalResultBinding,
-    })).toEqual({ kind: 'contentInvalid' });
+    })).toEqual({ kind: 'payloadInvalid' });
     expect(validateWorkflowStoredEnvelopeOuterForModeV1({
       mode: 'plain', envelope: encryptedProgress, binding: progressBinding,
     })).toEqual({ kind: 'modeMismatch' });
+  });
+
+  it('publishes only exact changedDestinationOrdinals while preserving authenticated digest and full fallback without prior digest', () => {
+    const destinations = [0, 1, 2, 3].map((idx) => ({
+      sourceKey: '$root',
+      blockId: `step-${idx}`,
+      sessionIds: [],
+    }));
+    const initialProgress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: '$root', scope: [] },
+      blockKind: 'root',
+      attempt: '0',
+      logicalInvocationRecordId: 'row-1',
+      stepProgress: { completed: 0, skipped: 0, total: 4, destinations },
+    });
+    // Without prior destinationSnapshotDigest, changedDestinationOrdinals is ignored and all 4 ordinals publish.
+    const initial = prepareWorkflowDestinationPublicationV1({
+      accountId: progressBinding.accountId,
+      runId: progressBinding.runId,
+      mode: 'plain',
+      progress: initialProgress,
+      changedDestinationOrdinals: [2],
+    });
+    expect(initial.destinationWrites.map((w) => w.ordinal)).toEqual([0, 1, 2, 3]);
+    const previousWithDestinations = {
+      ...initial.progress,
+      stepProgress: initialProgress.stepProgress,
+    };
+
+    // With empty changedDestinationOrdinals and matching prior digest, 0 writes and digest is reused.
+    const unchanged = prepareWorkflowDestinationPublicationV1({
+      accountId: progressBinding.accountId,
+      runId: progressBinding.runId,
+      mode: 'plain',
+      progress: {
+        ...initialProgress,
+        stepProgress: { ...initialProgress.stepProgress!, completed: 1 },
+      },
+      previous: previousWithDestinations,
+      changedDestinationOrdinals: [],
+    });
+    expect(unchanged.destinationWrites).toEqual([]);
+    expect(unchanged.progress.destinationSnapshotDigest).toBe(initial.progress.destinationSnapshotDigest);
+
+    // Updating ordinal 2 with changedDestinationOrdinals: [2] seals only ordinal 2 and produces a valid snapshot digest.
+    const updatedDestinations = destinations.map((d, idx) => (idx === 2
+      ? {
+        ...d,
+        observation: {
+          recordId: 'inv-2',
+          sequence: '3',
+          attempt: '0',
+          contentRevision: '1',
+          lifecycle: 'running' as const,
+          blockKind: 'step' as const,
+        },
+      }
+      : d));
+    const delta = prepareWorkflowDestinationPublicationV1({
+      accountId: progressBinding.accountId,
+      runId: progressBinding.runId,
+      mode: 'plain',
+      progress: {
+        ...initialProgress,
+        stepProgress: { ...initialProgress.stepProgress!, destinations: updatedDestinations },
+      },
+      previous: previousWithDestinations,
+      changedDestinationOrdinals: [2],
+    });
+    expect(delta.destinationWrites.map((w) => w.ordinal)).toEqual([2]);
+    expect(delta.progress.destinationSnapshotDigest).not.toBe(initial.progress.destinationSnapshotDigest);
+
+    const destinationEnvelopes = initial.destinationWrites.map((w) => w.contentEnvelope);
+    destinationEnvelopes[2] = delta.destinationWrites[0]!.contentEnvelope;
+    const rootEnvelope = sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain',
+      binding: progressBinding,
+      progress: delta.progress,
+    });
+    const opened = openWorkflowProgressSnapshotV1({
+      mode: 'plain',
+      binding: progressBinding,
+      envelope: rootEnvelope,
+      destinationEnvelopes,
+    });
+    expect(opened.kind).toBe('available');
+    if (opened.kind === 'available') {
+      expect(opened.content.stepProgress?.destinations?.[2]?.observation?.lifecycle).toBe('running');
+    }
   });
 });

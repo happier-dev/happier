@@ -8,7 +8,7 @@ import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/pro
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
-import { installSessionPaneRuntimeTestHarness } from '../sessionPaneRuntimeTestHarness';
+import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
 
 installSessionDetailsPanelCommonModuleMocks({
     text: async () => {
@@ -19,6 +19,7 @@ installSessionDetailsPanelCommonModuleMocks({
 
 import { SessionResumeProvider } from '@/components/sessions/model/SessionResumeContext';
 import { useSessionResumeRequestListener } from '@/components/sessions/model/sessionResumeRequests';
+await prepareSessionPaneRuntimeForTests();
 const runtime = installSessionPaneRuntimeTestHarness();
 function createSnapshot(isRepo = true): ScmWorkingSnapshot {
     return {
@@ -44,7 +45,7 @@ async function render(children?: React.ReactNode) {
     const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
     storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshot(), runtime.serverId);
     const screen = await renderScreen(<runtime.Wrapper>{children}<SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" /></runtime.Wrapper>);
-    await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false, activeAt: Date.now() })], true, { sourceServerId: runtime.serverId }));
+    await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })], true, { sourceServerId: runtime.serverId }));
     return screen;
 }
 describe('SessionRightPanelGitView (inactive session resume)', () => {
@@ -73,9 +74,24 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
         const screen = await renderScreen(<runtime.Wrapper><SessionResumeProvider onResumeSession={resume}>
             <SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" />
         </SessionResumeProvider></runtime.Wrapper>);
-        await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false, activeAt: Date.now() })], true, { sourceServerId: runtime.serverId }));
+        await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })], true, { sourceServerId: runtime.serverId }));
         await screen.pressByTestIdAsync('session-rightpanel-git-paused-action');
         expect(resume).toHaveBeenCalled();
+    });
+
+    it('says the Machine is offline with Retry, instead of loading without end, when no snapshot can arrive', async () => {
+        const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
+        const lastHeartbeat = Date.now();
+        // An inactive heartbeat stays reachable during the presence owner's grace: move only the clock.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(lastHeartbeat + 24 * 60 * 60 * 1000);
+            await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false,
+                activeAt: lastHeartbeat, seq: 2, updatedAt: Date.now() })], true, { sourceServerId: runtime.serverId }));
+            const screen = await renderScreen(<runtime.Wrapper><SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" /></runtime.Wrapper>);
+            expect(screen.findHostByTestId('session-rightpanel-git-loading')).toBeNull();
+            expect(screen.findHostByTestId('session-rightpanel-git-unreachable')).not.toBeNull();
+        } finally { vi.useRealTimers(); }
     });
 
     it('does not borrow a legacy project path when the exact Home workspace is absent', async () => {

@@ -1,6 +1,8 @@
 import { createSessionAccessActionChip } from '@/components/sessions/agentInput/definitions/createSessionAccessActionChip';
 import * as React from 'react';
-import type { ActionId, SessionInitialTriggerV1, WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol';
+import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
+import type { SessionInitialTriggerV1} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 
 import type { AgentId } from '@/agents/catalog/catalog';
 import {
@@ -40,7 +42,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
      */
     selectedMachineId: string | null;
     connectedServicesAuthChip?: AgentInputExtraActionChip | null;
-    seededPlacementActionChip?: AgentInputExtraActionChip | null;
+    multiProviderPoolChip?: AgentInputExtraActionChip | null;
     showAutomationActionChips: boolean;
     showInitialTriggers?: boolean;
     initialTriggers?: SessionInitialTriggerV1[];
@@ -129,6 +131,7 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         if (params.connectedServicesAuthChip) {
             chips.push(params.connectedServicesAuthChip);
         }
+        if (params.multiProviderPoolChip) chips.push(params.multiProviderPoolChip);
         if (params.checkoutActionChip) {
             chips.push(params.checkoutActionChip);
         }
@@ -137,9 +140,6 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
             chips.push(automationActionChip);
         }
         if (triggersActionChip) chips.push(triggersActionChip);
-        if (params.seededPlacementActionChip) {
-            chips.push(params.seededPlacementActionChip);
-        }
         if (serverPickerActionChip) {
             chips.push(serverPickerActionChip);
         }
@@ -169,9 +169,9 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         params.agentOptionState,
         params.checkoutActionChip,
         params.connectedServicesAuthChip,
+        params.multiProviderPoolChip,
         params.capabilitiesChip,
         params.organizationPlacementActionChips,
-        params.seededPlacementActionChip,
         params.onActionShortcutPress,
         params.selectedMachineId,
         params.selectedMachineIsWindows,

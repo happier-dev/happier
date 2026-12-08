@@ -6,7 +6,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
-import { presentHomeAuditEvent } from './homeAuditPresentation';
+import { isHomeBillingEvent, presentHomeAuditEvent, presentHomeBillingLedgerEvent } from './homeAuditPresentation';
 
 const profile = { name: 'Alex', firstName: null, lastName: null, username: 'alex', avatarUrl: null };
 const base = {
@@ -43,5 +43,54 @@ describe('public-profile administration activity', () => {
                 { label: 'homeGovernance.activity.fieldNotice', from: 'homeGovernance.activity.valueEmpty', to: 'Choose a different username.' },
             ],
         });
+    });
+});
+
+describe('billing administration activity', () => {
+    const billing = (action: string, summary: Record<string, unknown>) =>
+        HomeAdministrationEventV1Schema.parse({ ...base, action, summary });
+
+    it('reads a plan change on Activity and in the Billing timeline from the one presenter', () => {
+        const event = billing('billing.plan.set', { planId: 'plus', reason: 'Asked by email', subscriptionId: 'sub-1', effectiveAt: 'renewal' });
+        expect(presentHomeAuditEvent(event)).toMatchObject({
+            verb: 'homeGovernance.billing.timeline.planSetActivity',
+            area: 'homeGovernance.billing.timeline.area',
+            changes: [{ label: 'homeGovernance.billing.timeline.fieldNote', to: 'Asked by email' }],
+        });
+        expect(isHomeBillingEvent(event)).toBe(true);
+        if (!isHomeBillingEvent(event)) return;
+        expect(presentHomeBillingLedgerEvent(event)).toMatchObject({
+            id: 'event-1',
+            glyph: 'arrows-down-up',
+            title: 'homeGovernance.billing.timeline.planSet',
+            detail: [
+                'homeGovernance.billing.timeline.polarAtRenewal',
+                'homeGovernance.billing.timeline.by',
+                'homeGovernance.billing.timeline.quoted',
+            ].join(' · '),
+            amount: null,
+        });
+    });
+
+    it('tells a grant ended from a subscription cancelled, with the refund as Polar answered', () => {
+        const cancelled = billing('billing.plan.cancel', { revoked: 0, subscriptionId: 'sub-1', timing: 'now', refundStatus: 'refused' });
+        const ended = billing('billing.plan.cancel', { revoked: 1 });
+        if (!isHomeBillingEvent(cancelled) || !isHomeBillingEvent(ended)) throw new Error('billing events');
+        expect(presentHomeBillingLedgerEvent(cancelled)).toMatchObject({
+            title: 'homeGovernance.billing.timeline.planCancelled',
+            detail: expect.stringContaining('homeGovernance.billing.timeline.refundRefused'),
+        });
+        expect(presentHomeBillingLedgerEvent(ended).title).toBe('homeGovernance.billing.timeline.grantEnded');
+    });
+
+    it('signs a credit correction and keeps other events out of the billing timeline', () => {
+        const removed = billing('billing.credits.adjust', { meter: 'sandbox_credits', amount: -2000, key: 'k-1' });
+        if (!isHomeBillingEvent(removed)) throw new Error('billing event');
+        expect(presentHomeBillingLedgerEvent(removed)).toMatchObject({
+            title: 'homeGovernance.billing.timeline.creditsRemoved',
+            amount: '−homeGovernance.billing.timeline.hours',
+        });
+        const role = HomeAdministrationEventV1Schema.parse({ ...base, action: 'account.role.set', summary: { from: 'member', to: 'admin' } });
+        expect(isHomeBillingEvent(role)).toBe(false);
     });
 });

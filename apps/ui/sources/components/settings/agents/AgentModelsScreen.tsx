@@ -28,7 +28,7 @@ import {
     buildProviderModelVisibilityChanges,
     type ProviderModelManagerSourceGrouping,
 } from '@/providers/models/ProviderModelManager';
-import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
+import { useProviderDefaultModelSelections } from '@/providers/hooks/useProviderSettings';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { providerDeclarationContext, readProviderConnectionPickerKind } from '@/providers/catalog/accountProviderDeclarations';
@@ -39,7 +39,8 @@ import {
 } from '@/providers/connection/recovery';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
-import { useAgentAdministrationCatalog } from './collection/useAgentAdministrationCatalog';
+import { useAgentAdministrationCatalog, type AgentAdministrationCatalog } from './collection/useAgentAdministrationCatalog';
+import { presentMachineAdministrationTargetState } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { View } from 'react-native';
@@ -47,7 +48,7 @@ import { happierPageTextMetrics, resolveHappierIconSize } from '@happier-dev/plu
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { useCurrentFavoriteModelSelectionsV1Mutable } from '@/sync/store/hooks';
-import { getFavoriteModelRef, toggleFavoriteModelSelection } from '@/sync/domains/models/favoriteModelSelections';
+import { getV1FavoriteModelRefs, toggleFavoriteModelSelection } from '@/sync/domains/models/favoriteModelSelections';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
 import { t } from '@/text';
@@ -59,10 +60,13 @@ function AgentSourceVisibility(props: Readonly<{
     connectionId: string;
     kind: ProviderModelPickerSourceKind;
     serverId: string | null;
+    selectedOverride: boolean | null;
     readOnly: boolean;
     onStateChange: (connectionId: string, error: unknown, reviewCurrentState: () => Promise<void>) => void;
 }>) {
-    const visibility = useProviderModelPickerVisibility(props.connectionId, { kind: props.kind, serverId: props.serverId });
+    const visibility = useProviderModelPickerVisibility(props.connectionId, {
+        kind: props.kind, serverId: props.serverId, selectedOverride: props.selectedOverride,
+    });
     const error = visibility?.error ?? null;
     const reviewCurrentState = visibility?.reviewCurrentState;
     React.useEffect(() => {
@@ -85,14 +89,35 @@ function AgentSourceVisibility(props: Readonly<{
     );
 }
 
-export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Readonly<{
+type AgentModelsScreenProps = Readonly<{
     agentTargetKey: string;
     runtimeAgentId: string | null;
+}>;
+
+export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: AgentModelsScreenProps) {
+    const focused = useIsFocused();
+    const administration = useAgentAdministrationCatalog({ loadProjection: focused });
+    if (administration.unavailableTarget) {
+        const { title, detail } = presentMachineAdministrationTargetState(administration.unavailableTarget);
+        return (
+            <ItemList>
+                <SettingsPageHeader testID="settings.agents.models.header" />
+                <ItemGroup>
+                    <Item testID="agent-models.target-unavailable" mode="info" title={title} subtitle={detail} subtitleLines={0} />
+                </ItemGroup>
+            </ItemList>
+        );
+    }
+    return <AgentModelsContent {...props} administration={administration} focused={focused} />;
+});
+
+function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
+    administration: AgentAdministrationCatalog;
+    focused: boolean;
 }>) {
     const router = useRouter();
-    const focused = useIsFocused();
+    const { administration, focused } = props;
     const enabled = useFeatureEnabled('providers');
-    const administration = useAgentAdministrationCatalog({ loadProjection: focused });
     const declarationProjection = administration.declarationProjection ?? null;
     const administrationTargetSelection = administration.targetSelection;
     const executionTarget = administration.executionTarget;
@@ -106,7 +131,7 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Re
     const serverId = administration.projectionScope?.serverId
         ?? (administrationTargetSelection.selectedTarget === null ? accountScope?.serverId ?? null : null);
     const { mutateProviderModelSettings, setProviderDefaultModelSelection } = useProviderActionClient(serverId);
-    const providerCatalog = useProviderCatalogForServer(serverId);
+    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: focused && enabled });
     const modelConnectionIds = React.useMemo(() => providerCatalog?.data?.connections.map(connection => connection.id) ?? [],
         [providerCatalog?.data?.connections]);
     const resolveCurrentExecutionTarget = React.useCallback(() => {
@@ -131,13 +156,13 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Re
     );
     const providerSettings = settingsAccess.settings;
     const modelVisibilityByRef = providerCatalog?.data?.modelVisibilityByRef ?? providerSettings.modelVisibilityByRef;
-    const defaultSelection = useProviderSettingsForServer(serverId).defaultsByAgentTargetKey[props.agentTargetKey] ?? null;
     const [favorites, setFavorites] = useCurrentFavoriteModelSelectionsV1Mutable();
     // Favorites are Account settings: they are read and written only for the Account's own Home.
     const favoritesInScope = Boolean(accountScope && serverId
         && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId));
+    const defaultSelection = useProviderDefaultModelSelections(favoritesInScope ? accountScope : null)[props.agentTargetKey] ?? null;
     const favoriteRefs = React.useMemo(() => favoritesInScope
-        ? favorites.map(getFavoriteModelRef).filter(ref => ref.agentTargetKey === props.agentTargetKey)
+        ? getV1FavoriteModelRefs(favorites).filter(ref => ref.agentTargetKey === props.agentTargetKey)
         : [], [favorites, favoritesInScope, props.agentTargetKey]);
     const agentEntry = administration.agentEntries.find(entry => entry.backendTargetKey === props.agentTargetKey) ?? null;
     const agentTitle = agentEntry?.title ?? null;
@@ -207,11 +232,15 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Re
             icon={icon} size={markSize} color={theme.colors.text.secondary} />;
     }, [declarationContext, markSize, providerSettings.connections, theme.colors.text.secondary]);
     const renderSourceAccessory = React.useCallback((connectionId: string) => {
-        const kind = readProviderConnectionPickerKind(providerSettings.connections.find(item => item.id === connectionId)?.source, declarationContext);
-        return kind
-            ? <AgentSourceVisibility connectionId={connectionId} kind={kind} serverId={serverId} readOnly={!settingsAccess.writable} onStateChange={handleSourceVisibilityState} />
+        const connection = providerSettings.connections.find(item => item.id === connectionId);
+        const kind = readProviderConnectionPickerKind(connection?.source, declarationContext);
+        return connection && kind
+            ? <AgentSourceVisibility connectionId={connection.id} kind={kind} serverId={serverId}
+                selectedOverride={providerCatalog?.data?.modelPickerVisibilityByConnectionId?.[connection.id] ?? null}
+                readOnly={!settingsAccess.writable} onStateChange={handleSourceVisibilityState} />
             : null;
-    }, [declarationContext, handleSourceVisibilityState, providerSettings.connections, serverId, settingsAccess.writable]);
+    }, [declarationContext, handleSourceVisibilityState, providerCatalog?.data?.modelPickerVisibilityByConnectionId,
+        providerSettings.connections, serverId, settingsAccess.writable]);
     const reviewCurrentState = React.useCallback(async (): Promise<void> => {
         if (!accountLifetime?.isCurrent() || !serverId
             || !areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, serverId)) return;
@@ -510,7 +539,7 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Re
             }}
         />
     );
-});
+}
 
 const styles = StyleSheet.create((theme) => ({
     headerText: {

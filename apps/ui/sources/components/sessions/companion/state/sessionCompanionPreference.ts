@@ -71,12 +71,14 @@ const sessionCompanionItemRefSchema = SessionCompanionPresentationItemRefV1Store
 
 const sessionCompanionPreferenceV1Schema = z.object({
     v: z.literal(1),
-    visible: z.boolean(),
-    collapsed: z.boolean(),
+    visible: z._default(z.boolean(), false),
+    collapsed: z._default(z.boolean(), false),
     edge: z.enum(['leading', 'trailing']),
     density: z.enum(['compact', 'comfortable']),
     items: z.array(sessionCompanionItemRefSchema),
 });
+
+const sessionCompanionAuthoredPreferenceV1Schema = z.omit(sessionCompanionPreferenceV1Schema, { visible: true, collapsed: true });
 
 /**
  * Entries are admitted independently. One corrupt Session preference must not
@@ -87,12 +89,12 @@ export const SessionCompanionPreferencesV1Schema = z.catch((<I extends z.core.$Z
         if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
         const admitted: Record<string, unknown> = {};
         for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-            if (sessionCompanionPreferenceV1Schema.safeParse(entry).success) {
+            if (sessionCompanionAuthoredPreferenceV1Schema.safeParse(entry).success) {
                 admitted[key] = entry;
             }
         }
         return admitted;
-    }), z.record(z.string(), sessionCompanionPreferenceV1Schema)), {});
+    }), z.record(z.string(), sessionCompanionAuthoredPreferenceV1Schema)), {});
 
 export type SessionCompanionPreferencesV1 = z.infer<typeof SessionCompanionPreferencesV1Schema>;
 
@@ -182,7 +184,7 @@ function withItems(
 
 /**
  * Show the Companion. An explicitly requested item is added when absent; a bare
- * `show()` seeds the built-in Session Summary only when nothing is selected yet.
+ * `show()` seeds the default composition only when nothing is selected yet.
  */
 export function showSessionCompanion(
     preference: SessionCompanionPreferenceV1,
@@ -194,7 +196,14 @@ export function showSessionCompanion(
     return withItems(base, DEFAULT_SHOWN_COMPANION_ITEMS);
 }
 
-const DEFAULT_SHOWN_COMPANION_ITEMS = Object.freeze([SESSION_SUMMARY_COMPANION_ITEM]);
+/**
+ * What a bare Show reveals (lab crows B, owner 2026-11-08): the status block, then the row sections. Each is
+ * a built-in Companion widget, hideable and reorderable like any other; widgets the person adds follow.
+ */
+const DEFAULT_SHOWN_COMPANION_ITEMS: readonly SessionCompanionItemRefV1[] = Object.freeze([
+    SESSION_SUMMARY_COMPANION_ITEM,
+    ...(['environment', 'running', 'usage', 'links'] as const).map((id): SessionCompanionItemRefV1 => Object.freeze({ kind: 'builtin', id })),
+]);
 
 /** The header previews the same default content a bare Show will reveal. */
 export function resolveSessionCompanionItemCount(input: Readonly<{ visible: boolean; itemCount: number }>): number {

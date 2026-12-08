@@ -1,23 +1,25 @@
-import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from './sessionArchiveLifecycle';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { resolveSessionArchiveAddress } from '@/sync/domains/session/listing/sessionArchiveState';
+import { sessionUnarchiveWithServerScope } from './sessionArchive';
+import { t } from '@/text';
 /**
  * Session operations for remote procedure calls
  */
 
 import { apiSocket } from '../api/session/apiSocket';
-import { resolveSessionExplicitControlIntent, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { buildSessionStopHoldV1, resolveSessionAutoResumeAdmissionV1, writeSessionExplicitStopV1ToMetadata, type SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { Platform } from 'react-native';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { publishDisplayTitleToMetadata } from '@/sync/state/displayTitlePublish';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createRpcCallError, isRpcMethodNotAvailableError, readRpcErrorCode as readSessionRpcErrorCode } from '../runtime/rpcErrors';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertRpcResponseWithSuccess } from '../runtime/assertRpcResponseWithSuccess';
 import { buildResumeHappySessionRpcParams, ResumeSessionInputValidationError, type ResumeHappySessionRpcParams } from '../domains/session/resume/resumeSessionPayload';
 import { resolveTerminalSpawnOptions } from '../domains/settings/terminalSettings';
 import { readAccountSettingsForScope } from '../domains/state/accountSettingsPersistence';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '../domains/session/spawn/spawnSessionRpcTimeout';
 import { storage } from '../domains/state/storage';
+import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readMachineDaemonCliVersionForServerScope } from '../domains/machines/readMachineDaemonCliVersionForServerScope';
@@ -25,12 +27,8 @@ import { nowServerMs } from '../runtime/time';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { emitSessionMetadataUpdateWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
-import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
-import type {
-    ServerAccountRequestAuthority,
-} from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { createServerRequestForResolvedServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { sessionRpcWithPreferredSessionScope } from '@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSessionScope';
 import {
     sessionRpcWithServerAccountScope,
@@ -38,35 +36,46 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { prepareAccountSettingsForDaemonSpawnIfNeeded } from './accountSettingsDaemonSpawnPreparation';
 import type {
-    ActionExecutorContext,
-    BackendTargetRefV1,
+    ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import type {
+    BackendTargetRefV1} from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import type {
     CheckpointCodeRollbackRequest,
-    CheckpointCodeRollbackResult,
-    LlmTaskRunnerConfigV1,
-    SessionAttachMetadataIdentityPolicy,
-    SessionAuthoringValueV1,
-    SessionInitialGoalRequestV1,
-    SessionModelSelectionV1,
+    CheckpointCodeRollbackResult} from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
+import type {
+    LlmTaskRunnerChoiceV1} from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import type {
+    SessionAttachMetadataIdentityPolicy} from '@happier-dev/protocol/sessions/attach/metadataIdentityPolicy';
+import type {
+    SessionAuthoringValueV1} from '@happier-dev/protocol/sessions/authoring/index';
+import type {
+    SessionInitialGoalRequestV1} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import type {
     SessionPermissionRespondRpcParamsV1,
-    SessionUserActionAnswerRpcParamsV1,
+    SessionUserActionAnswerRpcParamsV1} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type {
     SessionForkPoint,
     SessionForkRpcResult,
-    SessionForkStrategy,
+    SessionForkStrategy} from '@happier-dev/protocol/sessions/fork';
+import type {
     SessionRollbackRpcResult,
-    SessionRollbackTarget,
+    SessionRollbackTarget} from '@happier-dev/protocol/sessions/rollback';
+import type {
     SpawnSessionExecutionAuthorization,
     SpawnSessionResult,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/spawnSession';
 import { CheckpointCodeRollbackResultSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
 import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionRollbackRpcResultSchema } from '@happier-dev/protocol/sessions/rollback';
 import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
-import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
-import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol';
+import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizeSpawnSessionResult } from './_shared';
+import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync/engine/settings/accountSettingsSpawnPreparationError';
 import { isSocketIoAckTimeoutError, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { readRpcFailureCode } from './actions/rpcFailureCode';
@@ -90,7 +99,10 @@ import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
-import { createManagedMachineActionClient } from '@/sync/api/machines/managedMachineActions';
+import { log } from '@/log';
+import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 export {
     sessionScmBranchCheckout,
@@ -208,10 +220,14 @@ interface SessionRipgrepResponse {
 }
 
 // Response types for spawn session
-// Resume's in-process callers can retain the typed transport refusal without
+// Resume's in-process callers retain a typed launch or transport refusal without
 // changing the established spawn wire envelope or exposing private error prose.
 export type ResumeSessionResult = Exclude<SpawnSessionResult, { type: 'error' }>
-    | (Extract<SpawnSessionResult, { type: 'error' }> & Readonly<{ rpcErrorCode?: string }>);
+    | (Omit<Extract<SpawnSessionResult, { type: 'error' }>, 'errorCode'> & Readonly<{
+        errorCode: Extract<SpawnSessionResult, { type: 'error' }>['errorCode'] | 'plugin_disabled';
+        rpcErrorCode?: string;
+        failureCause?: ActionExecuteFailure['failureCause'];
+    }>);
 /** Local pending-input projection, not a daemon spawn acknowledgement. */
 export type PendingInputRuntimeEnsureResult = ResumeSessionResult | Readonly<{ type: 'pending' }>;
 
@@ -226,9 +242,9 @@ export interface ResumeSessionOptions {
     /** The directory where the session was running */
     directory: string;
     /** Canonical manifest-qualified Agent to resume. */
-    agentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
+    agentTarget?: import('@happier-dev/protocol/agents/executionTargetV1').AgentExecutionTargetV1;
     /** Released configured-ACP/daemon compatibility target. */
-    backendTarget?: import('@happier-dev/protocol').BackendTargetRefV2Input;
+    backendTarget?: import('@happier-dev/protocol/backends/targets/backendTargetRefV2').BackendTargetRefV2Input;
     /** Optional vendor resume id (e.g. Claude/Codex session id). */
     resume?: string;
     environmentVariables?: Record<string, string>;
@@ -240,6 +256,8 @@ export interface ResumeSessionOptions {
     serverId?: string;
     /** Exact route credential lifetime; fences daemon admission and forbids ambient Account fallback. */
     accountLifetime?: ServerAccountScopeLifetime;
+    /** Original Action's reviewed child port; never serialized into the spawn RPC. */
+    actionContext?: ActionExecutorContext;
     /** The originating surface may stop waiting without undoing an admitted resume. */
     signal?: AbortSignal;
     /** Host-private accepted-input authority; never serialized into the spawn RPC. */
@@ -251,8 +269,8 @@ export interface ResumeSessionOptions {
     permissionMode?: PermissionMode;
     permissionModeUpdatedAt?: number;
     /** Optional explicit target-bound model selection. Omission means keep the persisted session intent. */
-    modelSelection?: SessionModelSelectionV1;
-    runtimeDescriptorV1?: import('@happier-dev/protocol').RuntimeDescriptorV1;
+    modelSelection?: SessionModelSelection;
+    runtimeDescriptorV1?: import('@happier-dev/protocol/sessions/metadata/runtime-descriptor').RuntimeDescriptorV1;
     /**
      * Transcript cursor to use when the resume request is caused by a just-committed
      * wake message. The daemon should catch up after this seq so that prompt is
@@ -456,6 +474,7 @@ async function runResumeSession(
         const retirementSubscription = exactAccountLifetime?.onRetire(() => retirementAbort?.abort());
         const cancellation = mergeAbortSignals([retirementAbort?.signal, options.signal]);
         let result: unknown;
+        let actionFailure: ActionExecuteFailure | undefined;
         try {
             const execution = await (async () => {
                 const account = await captureLazyActionAccountContext(serverId ?? getActiveServerSnapshot().serverId, cancellation.signal);
@@ -471,8 +490,13 @@ async function runResumeSession(
                     });
                 } finally { account.dispose(); }
             })();
-            result = execution ? execution.ok ? execution.result : {
+            if (execution && !execution.ok) actionFailure = execution;
+            // session.open owns the Action's opened outcome; its result is not
+            // a raw spawn RPC response with a type discriminator.
+            result = execution ? execution.ok ? { type: 'success', sessionId } : {
                 type: 'error', errorCode: execution.errorCode, errorMessage: execution.error,
+                errorDetail: execution.details && typeof execution.details === 'object'
+                    ? normalizeSpawnSessionErrorDetail(Reflect.get(execution.details, 'errorDetail')) : undefined,
             } : await machineRpcWithServerScope<unknown, ResumeHappySessionRpcParams>({
                 machineId,
                 method: providerSafeRpcRequired
@@ -529,6 +553,15 @@ async function runResumeSession(
                         };
             }
         }
+        const resumedAgentTarget = params.agentTarget ?? params.backendTarget;
+        if (exactAccountLifetime && resumedAgentTarget && normalizedResult.type === 'error') {
+            await refreshMachineAgentsAfterLaunchRefusal({
+                accountLifetime: exactAccountLifetime, machineId, target: resumedAgentTarget,
+                failureCode: normalizedResult.errorDetail?.kind === 'launch_error'
+                    ? normalizedResult.errorDetail.code : normalizedResult.errorCode,
+                signal: options.signal,
+            });
+        }
         if (shouldPresentAsResuming && canProjectResumePresentation()) {
             if (normalizedResult.type === 'error') {
                 storage.getState().clearSessionResuming(sessionId);
@@ -536,7 +569,19 @@ async function runResumeSession(
                 storage.getState().armSessionResumingFallback(sessionId);
             }
         }
-        return normalizedResult;
+        if (normalizedResult.type !== 'error') return normalizedResult;
+        if (normalizedResult.errorDetail?.kind === 'launch_error' && normalizedResult.errorDetail.code === 'plugin_disabled') {
+            return { ...normalizedResult, errorCode: 'plugin_disabled' };
+        }
+        // Lifecycle decisions consume the spawn envelope. Action callers consume the owner's refusal.
+        const detail = normalizedResult.errorDetail;
+        const failureCause = actionFailure?.failureCause ?? (detail?.kind === 'launch_error' ? detail.failureCause?.actionCause : undefined);
+        const detailCode = readSpawnSessionRefusalCode(detail);
+        const actionErrorCode = actionFailure?.errorCode;
+        const refusalCode = actionErrorCode && actionErrorCode !== 'resume_failed' ? actionErrorCode : detailCode ?? actionErrorCode;
+        return { ...normalizedResult,
+            ...(refusalCode && refusalCode !== normalizedResult.errorCode ? { rpcErrorCode: refusalCode } : {}),
+            ...(failureCause ? { failureCause } : {}) };
     } catch (error) {
         if (shouldPresentAsResuming && canProjectResumePresentation()) {
             storage.getState().clearSessionResuming(options.sessionId);
@@ -612,10 +657,10 @@ export async function ensureSessionRuntimeForPendingInput(
     const activation = options.pendingActivationAuthorization;
     const target = activation?.managedWakeTargetV1;
     if (target) {
-        // A protected Session reference selects the native read. Ambient Machine
-        // metadata and a desired Start are neither enrollment nor running facts.
+        // The admitted Pending target selects the exact public Machine projection.
+        // Home owns native qualification; scoped presence owns guest reachability.
         const serverId = options.accountLifetime?.scope.serverId ?? options.serverId;
-        if (!serverId || options.accountLifetime?.isCurrent() === false
+        if (!serverId || options.accountLifetime?.isCurrent() === false || activation.status !== 'waiting'
             || target.origin.kind !== 'session-input' || target.origin.session.sessionId !== options.sessionId
             || target.origin.session.homeId !== target.homeId || target.enrolledMachineId !== options.machineId
             || target.origin.pendingRequestId !== activation.requestId || target.origin.requestedAt !== activation.requestedAt) {
@@ -625,23 +670,35 @@ export async function ensureSessionRuntimeForPendingInput(
         try {
             if (account.serverIdentityId !== target.homeId
                 || (options.accountLifetime && !areServerAccountScopesEqual(account.accountLifetime.scope, options.accountLifetime.scope))) return { type: 'pending' };
-            const managed = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get', {
-                homeId: target.homeId, managedId: target.managedId,
-            });
+            if (!target.controller) {
+                const port = options.actionContext?.hostReviewedChild;
+                const child = port?.preparedChildren?.find(candidate => {
+                    if (candidate.action !== 'machines.managed.power.set' || candidate.role !== 'managed-wake') return false;
+                    const input = ManagedMachineActionInputSchemasV1['machines.managed.power.set'].safeParse(candidate.input);
+                    return input.success && input.data.homeId === target.homeId && input.data.managedId === target.managedId;
+                });
+                if (port && child) {
+                    // Enqueue/ACK and the protected pending target precede this
+                    // exact already-reviewed child. Never rebuild its operand.
+                    const wake = await port.invoke(child);
+                    if (!wake.ok) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+                        rpcErrorCode: wake.errorCode, errorMessage: wake.errorCode };
+                }
+            }
             account.assertCurrent();
-            const observed = managed.observation;
-            if (options.accountLifetime?.isCurrent() === false || managed.id !== target.managedId
-                || managed.homeId !== target.homeId || managed.enrolledMachineId !== target.enrolledMachineId
-                || managed.creationState !== 'active' || managed.allocation === 'confirmed-absent'
-                || activation.status !== 'waiting' || observed?.availability !== 'present'
-                || observed.power !== 'running' || observed.storage === 'lost' || observed.daemon !== 'connected') return { type: 'pending' };
+            const guest = resolveServerScopedMachine(storage.getState(), account.serverId, target.enrolledMachineId);
+            if (options.accountLifetime?.isCurrent() === false || !guest
+                || guest.managedMachineRef?.homeId !== target.homeId || guest.managedMachineRef.managedId !== target.managedId
+                || guest.managedInputRuntime?.nativeReady !== true
+                || !isMachineReachable(account.accountLifetime.scope, guest)) return { type: 'pending' };
         } catch {
-            // Missing/unknown native observations leave accepted custody intact.
+            // An unavailable projection leaves accepted Pending input waiting.
             // Server/controller wake and guest activation retain their owners.
             return { type: 'pending' };
         } finally { account.dispose(); }
     }
-    return await runResumeSession(options, 'ensure_pending_consumer');
+    const result = await runResumeSession(options, 'ensure_pending_consumer');
+    return result.type === 'error' && isSessionSpawnBrokerUnavailable(result) ? { type: 'pending' } : result;
 }
 
 export type ForkSessionOptions = Readonly<{
@@ -650,7 +707,7 @@ export type ForkSessionOptions = Readonly<{
     parentSessionId: string;
     forkPoint: SessionForkPoint;
     strategy?: SessionForkStrategy;
-    replaySummaryRunner?: LlmTaskRunnerConfigV1;
+    replaySummaryRunner?: LlmTaskRunnerChoiceV1;
     replayMaxSeedChars?: number;
     /**
      * Stable idempotency key for one user-visible fork attempt. Retries of the
@@ -661,7 +718,11 @@ export type ForkSessionOptions = Readonly<{
     requestId?: string;
 }>;
 
-export async function forkSession(options: ForkSessionOptions): Promise<SessionForkRpcResult> {
+/** A fork result, or the signed transport's typed refusal kept whole (code, cause, request id). */
+export type ForkSessionResult = SessionForkRpcResult | ActionExecuteFailure
+    | (Extract<SessionForkRpcResult, { ok: false }> & Pick<ActionExecuteFailure, 'failureCause'>);
+
+export async function forkSession(options: ForkSessionOptions): Promise<ForkSessionResult> {
     const serverId = typeof options.serverId === 'string' ? options.serverId.trim() : null;
     const parentTarget = readMachineControlTargetForSession(options.parentSessionId);
     const explicitMachineId = typeof options.machineId === 'string' ? options.machineId.trim() : '';
@@ -695,6 +756,28 @@ export async function forkSession(options: ForkSessionOptions): Promise<SessionF
             : { state: 'unknown' },
     });
     try {
+        // The same owner decision Session resume makes: another person's Machine takes the signed
+        // original-Account session.fork, which Home admits as the requester's own work; its raw fork
+        // RPCs stay custodian-only. An own Machine keeps the incumbent RPC below (null).
+        const account = await captureLazyActionAccountContext(serverId ?? getActiveServerSnapshot().serverId);
+        const execution = await (async () => {
+            try {
+                return await executeOriginalAccountMachineAction({ account, actionId: 'session.fork',
+                    requestId: options.requestId?.trim() || randomUUID(), machineId, foreignTargetOnly: true,
+                    timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
+                    input: { sessionId: options.parentSessionId, serverId: account.serverId, forkPoint: options.forkPoint,
+                        ...(options.strategy ? { strategy: options.strategy } : {}),
+                        ...(options.replaySummaryRunner ? { replaySummaryRunner: options.replaySummaryRunner } : {}),
+                        ...(options.replayMaxSeedChars !== undefined ? { replayMaxSeedChars: options.replayMaxSeedChars } : {}),
+                        ...(options.requestId?.trim() ? { requestId: options.requestId } : {}) } });
+            } finally { account.dispose(); }
+        })();
+        if (execution) {
+            if (!execution.ok) return execution;
+            const parsed = SessionForkRpcResultSchema.safeParse(execution.result);
+            return parsed.success ? parsed.data
+                : { ok: false, errorCode: 'UNEXPECTED', errorMessage: 'Unsupported fork response from daemon' };
+        }
         const raw = await machineRpcWithServerScope<unknown, unknown>({
             machineId,
             method: providerSafeRpcRequired
@@ -732,21 +815,24 @@ export async function forkSession(options: ForkSessionOptions): Promise<SessionF
         ) {
             return {
                 ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-                errorMessage:
-                    `Daemon RPC is not available (RPC method not available). ` +
-                    `The daemon may be stopped, still starting, or not connected to the server.`,
+                errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+                errorMessage: 'Daemon RPC method not available',
+                effectAttempted: false,
             };
         }
         // Preserve setup failures only when the transport proves this attempt
         // was not sent. An issued fork still requires lineage reconciliation.
-        const setupErrorCode = readRpcRequestDisposition(error) === 'notSent'
+        const notSent = readRpcRequestDisposition(error) === 'notSent';
+        const setupErrorCode = notSent
             ? readSessionRpcErrorCode(error) ?? (isMachineRpcTimeoutError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : undefined)
             : undefined;
         return {
             ok: false,
-            errorCode: setupErrorCode ?? 'UNEXPECTED',
+            errorCode: setupErrorCode ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
             errorMessage: error instanceof Error ? error.message : 'Failed to fork session',
+            ...(notSent ? { effectAttempted: false as const } : {}),
+            // Home's typed refusal phase reaches the person's Technical details.
+            ...(isRpcError(error) && error.failureCause ? { failureCause: error.failureCause } : {}),
         };
     }
 }
@@ -991,64 +1077,56 @@ function applySessionThinkingDecisionRecovery(
     if (!areServerProfileIdentifiersEquivalent(serverId, getActiveServerSnapshot().serverId)) return;
     const session = storage.getState().sessions[sessionId];
     storage.getState().clearSessionOptimisticThinking(sessionId);
-    storage.getState().clearSessionThinkingGrace(sessionId);
     if (!session || session.thinking !== true) return;
-    storage.getState().applySessions([{ ...session, thinking: false, updatedAt: nowServerMs() }]);
+    storage.getState().applySessions([{ ...session, thinking: false, updatedAt: nowServerMs() }], 'projection');
 }
 
-export async function sessionAbort(sessionId: string, options?: Readonly<{ serverId?: string; signal?: AbortSignal }>): Promise<void> {
+export async function sessionAbort(sessionId: string, options?: Readonly<{ serverId?: string; signal?: AbortSignal }>): Promise<unknown> {
     const recoveryScope = getActiveServerAccountScope();
     const serverId = options?.serverId ?? resolvePreferredServerIdForSessionId(sessionId)
         ?? getActiveServerSnapshot().serverId;
+    let acknowledgement: unknown;
     try {
-        await sessionRpcWithPreferredSessionScope<void, { reason: string }>({
+        acknowledgement = await sessionRpcWithPreferredSessionScope<unknown, { reason: string }>({
             sessionId,
             ...(options?.serverId !== undefined ? { serverId: options.serverId } : {}),
             method: 'abort',
             ...(options?.signal ? { signal: options.signal } : {}),
             payload: {
-            reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.`
+                reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.`
             },
         });
-    } catch (e) {
-        const errorCode = readSessionRpcErrorCode(e);
-        if (
-            e instanceof Error
-            && (
-                isRpcMethodNotAvailableError(e)
-            )
-        ) {
-            // Session RPCs are unavailable when no agent process is attached (inactive/resumable).
-            // Treat abort as a no-op in that case.
-            return;
+    } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        const errorCode = readSessionRpcErrorCode(error);
+        if (errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
+            return { ok: false, errorCode, error: error.message };
         }
-        if (
-            e instanceof Error
-            && (
-                errorCode === 'scoped_session_encryption_unavailable'
-                || errorCode === 'session_encryption_not_found'
-            )
-        ) {
-            // Scoped session RPC encryption can be unavailable when the provider is already detached.
-            // Abort is best-effort; do not block follow-up user actions (e.g. sending pending messages).
-        } else {
-            throw e;
+        if (errorCode !== 'scoped_session_encryption_unavailable' && errorCode !== 'session_encryption_not_found') {
+            throw error;
         }
+        // The provider may already be detached. Keep local recovery best-effort
+        // but let the Action report that the abort could not be delivered.
+        acknowledgement = { ok: false, errorCode, error: error.message };
     }
 
-    // The caller's Account lifetime can retire after an authoritative reply.
-    if (options?.signal?.aborted) return;
-
-    // Best-effort recovery belongs only to the Account and Home captured before issuance.
-    applySessionThinkingDecisionRecovery(sessionId, recoveryScope, serverId);
+    if (!options?.signal?.aborted) {
+        // Best-effort recovery belongs only to the Account and Home captured before issuance.
+        applySessionThinkingDecisionRecovery(sessionId, recoveryScope, serverId);
+    }
+    return acknowledgement;
 }
+
+/** Omits per approval variant, so `approved` keeps its discriminant instead of collapsing to `boolean | undefined`. */
+export type SessionPermissionResponseParams<Omitted extends string> = SessionPermissionRespondRpcParamsV1 extends infer Params
+    ? Params extends unknown ? Omit<Params, Omitted> : never : never;
 
 /**
  * Respond to one Session permission request, including the composed Stop action.
  */
 export async function sessionRespondToPermission(
     sessionId: string,
-    params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>,
+    params: SessionPermissionResponseParams<'answers'>,
     options?: Readonly<{ serverId?: string; signal?: AbortSignal; onIssued?: () => void }>,
 ): Promise<void> {
     if (params.decision !== 'abort') {
@@ -1082,7 +1160,7 @@ type ScopedSessionPermissionResponseOptions = Readonly<{
 /** Respond to an exact notification request without rebinding its turn to mounted UI state. */
 export async function sessionRespondToPermissionWithServerAccountScope(
     sessionId: string,
-    params: Omit<SessionPermissionRespondRpcParamsV1, 'answers' | 'decision' | 'turnId'> & Readonly<{
+    params: SessionPermissionResponseParams<'answers' | 'decision' | 'turnId'> & Readonly<{
         turnId: string;
         decision?: Exclude<SessionPermissionRespondRpcParamsV1['decision'], 'abort'>;
     }>,
@@ -1095,9 +1173,10 @@ export async function sessionRespondToPermissionWithServerAccountScope(
 }
 
 function assertSessionInteractionResponseApplied(result: unknown): void {
-    // The receiver's established success result is void. A structured success is
-    // also accepted; transport delivery alone cannot admit an invalid result.
-    if (result === undefined) return;
+    // The receiver's established success result is void. Plain Socket.IO ACKs
+    // serialize its positional undefined as null; E2EE retains undefined inside
+    // the response envelope. Structured success is also accepted.
+    if (result === undefined || result === null) return;
     if (result && typeof result === 'object' && 'ok' in result) {
         if (result.ok === true) return;
         if (result.ok === false && 'errorCode' in result
@@ -1113,7 +1192,7 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
 
 async function sendSessionPermissionResponse(
     sessionId: string,
-    params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>,
+    params: SessionPermissionResponseParams<'answers'>,
     options?: Readonly<{ serverId?: string; signal?: AbortSignal; onIssued?: () => void }> | ScopedSessionPermissionResponseOptions,
 ): Promise<void> {
     const exactScope = options && 'scope' in options ? options : null;
@@ -1238,16 +1317,37 @@ export async function sessionAllowWithAnswers(
 export async function sessionRespondToUserAction(
     sessionId: string,
     params: SessionUserActionAnswerRpcParamsV1,
-    options?: Readonly<{ serverId?: string; signal?: AbortSignal; onIssued?: () => void }>,
+    options?: Readonly<{ serverId?: string; signal?: AbortSignal; scope?: ServerAccountScope;
+        networkMode?: 'background-task'; onIssued?: () => void }>,
 ): Promise<unknown> {
-    const result = await sessionRpcWithPreferredSessionScope<unknown, SessionUserActionAnswerRpcParamsV1>({
+    const serverId = options?.serverId ?? (options?.scope ? undefined : resolvePreferredServerIdForSessionId(sessionId));
+    if (!options?.scope) {
+        const activeServerId = getActiveServerSnapshot().serverId;
+        const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId ?? activeServerId, activeServerId);
+        const admission = resolveSessionAutoResumeAdmissionV1({
+            metadata: session?.metadata,
+            archivedAt: session?.archivedAt,
+            authorityAvailable: session !== null,
+            machineAvailable: true,
+        });
+        if (admission === 'archived') {
+            throw createRpcCallError({ error: 'session_archived', errorCode: 'session_archived' });
+        }
+    }
+    const request = {
         sessionId,
-        ...(options?.serverId !== undefined ? { serverId: options.serverId } : {}),
         method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
         payload: 'disposition' in params ? params : { ...params, answeringClientCategory: readAnsweringClientCategory() },
-    });
+    };
+    const result = options?.scope
+        ? await sessionRpcWithServerAccountScope<unknown, SessionUserActionAnswerRpcParamsV1>({
+            ...request, scope: options.scope, networkMode: options.networkMode,
+        })
+        : await sessionRpcWithPreferredSessionScope<unknown, SessionUserActionAnswerRpcParamsV1>({
+            ...request, ...(serverId !== undefined ? { serverId } : {}),
+        });
     assertSessionInteractionResponseApplied(result);
     return result;
 }
@@ -1399,6 +1499,8 @@ export async function sessionReadLogTail(
 }
 
 export type SessionStopResponse = SessionStopResult & Readonly<{
+    ok?: false;
+    errorCode?: string;
     success: boolean;
     message?: string;
     code?: import('./sessionStopContract').SessionStopResponseCode;
@@ -1412,26 +1514,30 @@ export type SessionStopResponse = SessionStopResult & Readonly<{
  * Compatibility fallback: ask the runner to terminate via session RPC.
  * If neither lifecycle owner is reachable, report unavailable control without changing reachability.
  */
-export async function sessionStop(sessionId: string): Promise<SessionStopResponse> {
+export async function sessionStop(sessionId: string, stopIntent: SessionStopIntent): Promise<SessionStopResponse> {
     return await sessionStopWithServerScope(sessionId, {
         serverId: resolvePreferredServerIdForSessionId(sessionId),
+        stopIntent,
     });
 }
 
 export async function sessionStopWithServerScope(
     sessionId: string,
-    opts?: Omit<Parameters<typeof stopSessionUsingCanonicalStrategy>[0], 'sessionId'> & Readonly<{
+    opts: Omit<Parameters<typeof stopSessionUsingCanonicalStrategy>[0], 'sessionId'> & Readonly<{
+        stopIntent: SessionStopIntent;
         actionContext?: ActionExecutorContext;
     }>,
 ): Promise<SessionStopResponse> {
     let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     let stopResult: Awaited<ReturnType<typeof stopSessionUsingCanonicalStrategy>>;
+    let holdFailure: SessionMetadataMutationFailureCodeV1 | undefined;
     try {
-        const intent = resolveSessionExplicitControlIntent({ rawSession: { id: sessionId }, actionContext: opts?.actionContext });
-        if (intent === 'unauthorized' || intent === 'self_stop_forbidden') throw new Error('Explicit Stop caller unavailable');
+        const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, actionContext: opts.actionContext,
+            stopIntent: opts.stopIntent, requestId: randomUUID(), requestedAtMs: nowServerMs() });
+        if (hold.kind === 'refused') throw new Error('Explicit Stop caller unavailable');
         let scope = opts?.scope;
         let isCurrent = opts?.isCurrent;
-        if (intent !== 'automatic') {
+        if (hold.kind === 'hold') {
             const serverId = opts?.serverId ?? scope?.serverId ?? resolvePreferredServerIdForSessionId(sessionId)
                 ?? getActiveServerSnapshot().serverId;
             if (!scope) {
@@ -1445,16 +1551,15 @@ export async function sessionStopWithServerScope(
                 if (!accountLifetime.isCurrent()) throw new Error('Session Account authority retired before Stop');
             };
             assertCurrent();
-            const stop = { v: 1, cause: 'explicit_stop', requestId: randomUUID(), requestedAtMs: nowServerMs(),
-                ...(intent === 'manager' && opts?.actionContext?.actionCaller?.kind === 'session'
-                    ? { managerSessionId: opts.actionContext.actionCaller.sessionId } : {}),
-            } as const;
-            // The UI owns Account credentials; restricted runners only receive
-            // the existing physical Stop after the owner tuple acknowledges it.
+            // The UI owns the hold write. Physical Stop remains independently
+            // authorized by its existing lifecycle owner even if this write fails.
             await getSyncSingleton().patchSessionMetadataWithRetry(sessionId,
-                metadata => writeSessionExplicitStopV1ToMetadata(metadata, stop), {
+                metadata => writeSessionExplicitStopV1ToMetadata(metadata, hold.stop), {
                     serverId, accountLifetime,
                     shouldContinue: () => !opts?.signal?.aborted && accountLifetime.isCurrent(),
+                }).catch(error => {
+                    holdFailure = readSessionMetadataMutationFailureCodeV1(error);
+                    log.log(`[SESSION STOP] Stop hold not recorded (${holdFailure})`);
                 });
             assertCurrent();
         }
@@ -1464,15 +1569,25 @@ export async function sessionStopWithServerScope(
         });
     } catch (error) {
         return { sessionId, stopped: false, success: false, code: 'session_stop_control_unavailable',
+            ...(holdFailure ? { holdRecorded: false, holdFailure } : {}),
             message: error instanceof Error ? error.message : 'Session Stop control unavailable' };
     } finally {
         accountContext?.dispose();
     }
-    const confirmation: SessionStopResult = stopResult.success
+    let confirmation: SessionStopResult = stopResult.success
         ? stopResult.stopOutcome
             ? { sessionId, stopped: false, stopOutcome: stopResult.stopOutcome }
             : { sessionId, stopped: true }
-        : { sessionId, stopped: false };
+        : { sessionId, stopped: false,
+            ...(stopResult.reason === 'failed' ? {
+                ...(stopResult.failureCause ? { failureCause: stopResult.failureCause } : {}),
+                ...(stopResult.effectAttempted !== undefined ? { effectAttempted: stopResult.effectAttempted } : {}),
+                ...(stopResult.processFailure ? { processFailure: stopResult.processFailure } : {}),
+            } : {}) };
+    if (holdFailure) confirmation = { ...confirmation, holdRecorded: false, holdFailure };
+    if (holdFailure) {
+        return { ...confirmation, success: false, code: holdFailure, message: t('sessionInfo.stopSessionHoldFailed') };
+    }
     if (stopResult.success) {
         return { ...confirmation, success: true };
     }
@@ -1501,194 +1616,11 @@ export async function sessionStopWithServerScope(
         };
     }
 
-    return { ...confirmation, success: false, message: stopResult.message, code: 'session_stop_failed' };
+    return { ...confirmation, success: false, message: stopResult.message, code: 'session_stop_failed',
+        ...(stopResult.errorCode ? { ok: false, errorCode: stopResult.errorCode } as const : {}) };
 }
 
-export interface SessionArchiveResponse {
-    success: boolean;
-    archivedAt?: number | null;
-    message?: string;
-    code?: string;
-}
-
-const SESSION_ACTIVE_ARCHIVE_MESSAGE = 'Cannot archive an active session';
-
-type ArchiveRequestParams = Readonly<{
-    sessionId: string;
-    serverId?: string | null;
-    action: 'archive' | 'unarchive';
-    signal?: AbortSignal;
-}>;
-type ArchiveRequestResult<T> = Readonly<{ response: T; address: SessionAddress; release: () => Promise<void> }>;
-function archiveRequestWithContext(params: ArchiveRequestParams): Promise<ArchiveRequestResult<Response>>;
-function archiveRequestWithContext<T>(params: ArchiveRequestParams, consumeResponse: (response: Response) => Promise<T>): Promise<ArchiveRequestResult<T>>;
-async function archiveRequestWithContext<T>(params: ArchiveRequestParams, consumeResponse?: (response: Response) => Promise<T>): Promise<ArchiveRequestResult<Response | T>> {
-    const address = resolveSessionArchiveAddress({
-        serverId: params.serverId ?? resolvePreferredServerIdForSessionId(params.sessionId) ?? getActiveServerSnapshot().serverId,
-        sessionId: params.sessionId,
-    });
-    if (!address) throw new Error('Archive requires an exact Home-qualified Session');
-    const context = await resolveServerAccountRequestContext({ serverId: address.serverId, signal: params.signal });
-    const path = `/v2/sessions/${params.sessionId}/${params.action}`;
-
-    try {
-        throwIfAborted(params.signal);
-        const request = createServerRequestForResolvedServerScope({
-            context,
-            activeRequest: apiSocket.request.bind(apiSocket),
-        });
-        const init = { method: 'POST', ...(params.signal ? { signal: params.signal } : {}) };
-        const response = consumeResponse ? await request(path, init, undefined, consumeResponse)
-            : await request(path, init);
-        return {
-            response,
-            address,
-            release: context.scope === 'scoped' ? (context.release ?? (async () => undefined)) : async () => undefined,
-        };
-    } catch (error) {
-        if (context.scope === 'scoped') await context.release?.();
-        throw error;
-    }
-}
-
-async function applyArchivedAtToLocalSession(capturedAddress: SessionAddress, archivedAt: number | null): Promise<void> {
-    const address = resolveSessionArchiveAddress(capturedAddress);
-    if (!address) return;
-    const updatedAt = nowServerMs();
-    storage.getState().applyServerScopedSessionListRowPatches(address.serverId, [
-        { sessionId: address.sessionId, patch: { archivedAt, updatedAt } },
-    ]);
-    const state = storage.getState();
-    const session = state.sessions[address.sessionId];
-    if (!session || !areServerProfileIdentifiersEquivalent(address.serverId, getActiveServerSnapshot().serverId)
-        || (session.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, address.serverId))) return;
-    state.applySessions([{ ...session, archivedAt, updatedAt }]);
-}
-
-export async function sessionArchiveWithServerScope(
-    sessionId: string,
-    opts?: Readonly<{ serverId?: string | null; signal?: AbortSignal }>,
-): Promise<SessionArchiveResponse> {
-    try {
-        return await withSessionArchiveDeadline(opts?.signal, async signal => {
-            const request = await archiveRequestWithContext({ sessionId, serverId: opts?.serverId ?? null, action: 'archive', signal }, async (response): Promise<SessionArchiveResponse> => {
-                if (!response.ok) {
-                    const message = await response.text().catch(() => '');
-                    throwIfAborted(signal);
-                    if (response.status === 409) return { success: false, message: SESSION_ACTIVE_ARCHIVE_MESSAGE, code: 'session_active' };
-                    return { success: false, message: message || 'Failed to archive session' };
-                }
-                const json: unknown = await response.json().catch(() => null);
-                throwIfAborted(signal);
-                const archivedAt = json && typeof json === 'object' && 'archivedAt' in json && typeof json.archivedAt === 'number'
-                    ? json.archivedAt : null;
-                return { success: true, archivedAt };
-            });
-            try {
-                throwIfAborted(signal);
-                if (request.response.success) await applyArchivedAtToLocalSession(request.address, request.response.archivedAt ?? null);
-                return request.response;
-            } finally { await request.release(); }
-        });
-    } catch (error) {
-        if (error instanceof SessionArchiveTimeoutError) return { success: false, code: 'session_archive_timeout' };
-        return { success: false, message: error instanceof Error ? error.message : 'Unknown error' };
-    }
-}
-
-export async function sessionUnarchiveWithServerScope(
-    sessionId: string,
-    opts?: Readonly<{ serverId?: string | null }>,
-): Promise<SessionArchiveResponse> {
-    try {
-        const request = await archiveRequestWithContext({ sessionId, serverId: opts?.serverId ?? null, action: 'unarchive' });
-        try {
-        const { response } = request;
-        if (!response.ok) {
-            const message = await response.text().catch(() => '');
-            return { success: false, message: message || 'Failed to unarchive session' };
-        }
-        await response.json().catch(() => null);
-        await applyArchivedAtToLocalSession(request.address, null);
-        return { success: true, archivedAt: null };
-        } finally {
-            await request.release();
-        }
-    } catch (error) {
-        return { success: false, message: error instanceof Error ? error.message : 'Unknown error' };
-    }
-}
-
-/**
- * Why a session delete failed, when the server said something the caller can act on.
- *
- * - `session_absent`: the server answered 404 — the session is gone, or was never
- *   owned by this Account. Nothing further will ever delete it, so a caller holding
- *   local state for that exact id may safely retire it.
- * - `session_active`: the Session must be stopped before deletion. The Session and
- *   its local state remain live.
- * - `session_delete_conflict`: the server answered 409 — it found the session but
- *   lost the delete condition to a concurrent write. The session still exists and
- *   the same delete can be retried; local state must be kept.
- *
- * Absent is deliberately not folded into the generic failure: collapsing the two
- * either strands decrypted local rows for a session the server no longer has, or
- * discards live rows on a transient conflict.
- */
-export type SessionDeleteFailureCode = 'session_absent' | 'session_active' | 'session_delete_conflict';
-
-export type SessionDeleteResult = Readonly<{
-    success: boolean;
-    message?: string;
-    code?: SessionDeleteFailureCode;
-}>;
-
-function isSessionDeleteFailureCode(value: string): value is SessionDeleteFailureCode {
-    return value === 'session_absent' || value === 'session_active' || value === 'session_delete_conflict';
-}
-
-/**
- * Internal Voice-history cleanup uses its already-bound Account authority.
- * User-command deletion is admitted by the canonical session.delete Action.
- */
-async function readSessionDeleteFailure(response: Response): Promise<SessionDeleteResult> {
-    const error = await response.text().catch(() => '');
-    let payload: unknown = null;
-    try {
-        payload = JSON.parse(error);
-    } catch {
-        // The message remains useful, but an unstructured body cannot prove a typed refusal.
-    }
-    const refusal = readHomeDomainActionErrorV1(payload);
-    const code = refusal && isSessionDeleteFailureCode(refusal.code) ? refusal.code : undefined;
-    return {
-        success: false,
-        message: error || 'Failed to delete session',
-        ...(code ? { code } : null),
-    };
-}
-
-export async function sessionDeleteWithServerAccountAuthority(
-    sessionId: string,
-    authority: Pick<ServerAccountRequestAuthority, 'request'>,
-): Promise<SessionDeleteResult> {
-    try {
-        const response = await authority.request(
-            `/v1/sessions/${encodeURIComponent(sessionId)}`,
-            { method: 'DELETE' },
-        );
-        if (response.ok) {
-            await response.json().catch(() => null);
-            return { success: true };
-        }
-        return await readSessionDeleteFailure(response);
-    } catch (error) {
-        return {
-            success: false,
-            message: error instanceof Error ? error.message : 'Unknown error',
-        };
-    }
-}
+export { sessionArchiveWithServerScope, sessionUnarchiveWithServerScope, type SessionArchiveResponse } from './sessionArchive';
 
 // Session rename types
 interface SessionRenameRequest {

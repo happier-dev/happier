@@ -1,11 +1,17 @@
 import type {
     LocalServicePublicExposureV1,
     LocalServicePublicPolicyV1,
-    LocalServicePublicPreviewSnapshotV1,
+    LocalServicePublicPreviewSnapshotV1} from '@happier-dev/protocol/local/services/public/v1';
+import type {
     LocalServicePreviewDiagnosticV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
 
 import { readLocalServicePreviewDiagnostics } from '../preview/diagnostics';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+
+export type LocalServiceTemporaryAddressOffer = NonNullable<LocalServicePublicPreviewSnapshotV1['temporaryOffers']>[number];
+
+const NO_TEMPORARY_OFFERS: readonly LocalServiceTemporaryAddressOffer[] = Object.freeze([]);
 
 export type LocalServicePublicPreviewState = Readonly<{
     machineId: string | null;
@@ -14,6 +20,7 @@ export type LocalServicePublicPreviewState = Readonly<{
     generatedAt: number | null;
     refreshState: 'idle' | 'refreshing' | 'error';
     policy: LocalServicePublicPolicyV1 | null;
+    temporaryOffers: readonly LocalServiceTemporaryAddressOffer[];
     exposureIds: readonly string[];
     exposuresById: ReadonlyMap<string, LocalServicePublicExposureV1>;
     diagnostics: readonly LocalServicePreviewDiagnosticV1[];
@@ -38,6 +45,7 @@ export function createLocalServicePublicPreviewState(): LocalServicePublicPrevie
         generatedAt: null,
         refreshState: 'idle',
         policy: null,
+        temporaryOffers: NO_TEMPORARY_OFFERS,
         exposureIds: [],
         exposuresById: new Map(),
         diagnostics: [],
@@ -96,16 +104,31 @@ export function applyLocalServicePublicPreviewSnapshot(
                 : exposure,
         );
     }
+    const sameIds = state.exposureIds.length === exposureIds.length
+        && exposureIds.every((id, index) => id === state.exposureIds[index]);
+    const sameRows = sameIds && exposureIds.every(id => exposuresById.get(id) === state.exposuresById.get(id));
+    const normalizedDiagnostics = readLocalServicePreviewDiagnostics(snapshot.diagnostics);
+    const diagnostics = JSON.stringify(state.diagnostics) === JSON.stringify(normalizedDiagnostics)
+        ? state.diagnostics : normalizedDiagnostics;
+    const policy = JSON.stringify(state.policy) === JSON.stringify(snapshot.policy) ? state.policy : snapshot.policy;
+    const temporaryOffers = retainDeep(state.temporaryOffers, snapshot.temporaryOffers ?? NO_TEMPORARY_OFFERS);
+    const sessionId = snapshot.sessionId ?? null;
+    const previewId = snapshot.previewId ?? null;
+    if (state.machineId === snapshot.machineId && state.sessionId === sessionId && state.previewId === previewId
+        && state.generatedAt === snapshot.generatedAt && state.refreshState === snapshot.refreshState
+        && sameRows && policy === state.policy && temporaryOffers === state.temporaryOffers
+        && diagnostics === state.diagnostics) return state;
     return {
         machineId: snapshot.machineId,
-        sessionId: snapshot.sessionId ?? null,
-        previewId: snapshot.previewId ?? null,
+        sessionId,
+        previewId,
         generatedAt: snapshot.generatedAt,
         refreshState: snapshot.refreshState,
-        policy: snapshot.policy,
-        exposureIds,
-        exposuresById,
-        diagnostics: readLocalServicePreviewDiagnostics(snapshot.diagnostics),
+        policy,
+        temporaryOffers,
+        exposureIds: sameIds ? state.exposureIds : exposureIds,
+        exposuresById: sameRows ? state.exposuresById : exposuresById,
+        diagnostics,
     };
 }
 

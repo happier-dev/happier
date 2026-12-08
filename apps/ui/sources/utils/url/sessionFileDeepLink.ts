@@ -1,9 +1,12 @@
+import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { isLineContentHash } from '@/utils/text/lineContentHash';
 import { resolveProjectCockpitRouteFromPathname, resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { WorkspaceFileOpenInputSchema, type WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { fileChangesComparisonOfScope } from '@/components/workspaces/files/file/changes/fileChangesScope';
 import { serializeScmReviewTarget } from './scmReviewTargetUrl';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 
 type ExpoLocalSearchParams = Readonly<Record<string, unknown>>;
 
@@ -12,6 +15,7 @@ export const FILE_TARGET_ANCHOR_PARAM_KEYS = ['source', 'anchor', 'line', 'start
 
 export type SearchFileTarget = Readonly<{
     path: string;
+    rootPath?: string;
     anchor?: FileTargetAnchor;
     anchorSource?: ReviewCommentSource;
     column?: number;
@@ -26,7 +30,33 @@ function firstString(value: unknown): string | null {
     return null;
 }
 
-export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'blame'> & { openAs?: 'preview' | 'pinned' }>;
+export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'blame' | 'rootPath'> & { openAs?: 'preview' | 'pinned' }>;
+
+export type CapturedFileReviewContext = Readonly<{ reviewId: string; roundOrdinal: number }>;
+
+export function readCapturedFileReviewContext(params: Readonly<Record<string, unknown>>): CapturedFileReviewContext | undefined {
+    const reviewId = ReviewCommentCreateRequestV1Schema.shape.reviewId.safeParse(firstString(params.reviewId));
+    const roundOrdinal = ReviewCommentCreateRequestV1Schema.shape.roundOrdinal.safeParse(Number(firstString(params.reviewRound)));
+    return reviewId.success && typeof reviewId.data === 'string' && roundOrdinal.success && typeof roundOrdinal.data === 'number'
+        ? { reviewId: reviewId.data, roundOrdinal: roundOrdinal.data } : undefined;
+}
+
+export type CapturedWorkspaceFileTarget = Readonly<{
+    scope: WorkspaceScopeBase;
+    path: string;
+    comparison: SessionScmReviewComparison;
+    comparisonSessionId?: string;
+    review?: CapturedFileReviewContext;
+}>;
+
+/** Machine-owned evidence has a File page even when no Session or Project owns the checkout. */
+export function buildCapturedWorkspaceFileLink(input: CapturedWorkspaceFileTarget): string {
+    const query = new URLSearchParams({ serverId: input.scope.serverId, machineId: input.scope.machineId,
+        rootPath: input.scope.rootPath, path: input.path, fileView: 'changes',
+        ...serializeScmReviewTarget({ comparison: input.comparison, evidenceSessionId: input.comparisonSessionId }),
+        ...(input.review ? { reviewId: input.review.reviewId, reviewRound: String(input.review.roundOrdinal) } : {}) });
+    return `/files/captured?${query}`;
+}
 
 /** URL launch fields share the Action's view validator; unknown intent stays absent. */
 export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkView {
@@ -35,7 +65,9 @@ export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkVie
     const mode = WorkspaceFileOpenInputSchema.shape.view.safeParse(firstString(record.fileView) ?? undefined);
     const blame = typeof record.blame === 'boolean' ? record.blame : firstString(record.blame);
     const openAs = firstString(record.fileOpenAs);
+    const rootPath = WorkspaceFileOpenInputSchema.shape.rootPath.safeParse(firstString(record.rootPath) ?? undefined);
     return {
+        ...(rootPath.success && rootPath.data ? { rootPath: rootPath.data } : {}),
         ...(mode.success && mode.data ? { view: mode.data } : {}),
         ...(typeof blame === 'boolean' ? { blame } : blame === '1' || blame === '0' ? { blame: blame === '1' } : {}),
         ...(openAs === 'preview' || openAs === 'pinned' ? { openAs } : {}),
@@ -70,6 +102,7 @@ export function buildSessionFileDeepLink(params: {
 /** Canonical file links address the retained File page in either workspace host. */
 export function buildWorkspaceFileLink(input: WorkspaceFileOpenInput): string {
     const extra: Record<string, string> = {
+        ...(input.rootPath ? { rootPath: input.rootPath } : {}),
         ...(input.changesScope ? serializeScmReviewTarget({ comparison: fileChangesComparisonOfScope(input.changesScope) }) : {}),
         ...(input.view ? { fileView: input.view } : {}),
         ...(input.blame === undefined ? {} : { blame: input.blame ? '1' : '0' }),
@@ -85,7 +118,7 @@ export function buildWorkspaceFileLink(input: WorkspaceFileOpenInput): string {
         return `/session/${encodeURIComponent(input.target.sessionId)}?${query}`;
     }
     return resolveProjectRoutePathForSurface({ workspaceRefId: input.target.workspaceRefId,
-        serverId: input.target.serverId, surface: 'code', rawActiveRootPath: input.target.rootPath,
+        serverId: input.target.serverId, surface: 'code', rawActiveRootPath: input.rootPath ?? input.target.rootPath,
         routeParams: { initialFile: input.path, ...(input.anchor ? serializeFileTargetAnchor(input.anchor, source) : {}), ...extra },
     });
 }
@@ -122,7 +155,9 @@ export function parseSearchFileTarget(query: string): SearchFileTarget | null {
         if (((session && (url.pathname.endsWith('/file') || url.searchParams.get('details') === 'file')) || project) && path) {
             const parsed = parseSessionFileDeepLinkAnchor({ ...Object.fromEntries(url.searchParams), path });
             const serverId = url.searchParams.get('serverId');
+            const { rootPath } = readWorkspaceFileLinkView(Object.fromEntries(url.searchParams));
             return { path, ...(parsed ? { anchor: parsed.anchor } : {}),
+                ...(rootPath ? { rootPath } : {}),
                 ...(parsed?.source === 'diff' ? { anchorSource: parsed.source } : {}),
                 ...(session ? { sessionId: decodeURIComponent(session[1]) } : {}),
                 ...(project ? { workspaceRefId: project.workspaceRefId } : {}),

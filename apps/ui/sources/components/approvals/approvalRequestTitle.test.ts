@@ -1,8 +1,79 @@
 import { describe, expect, it } from 'vitest';
 
+import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectApprovalReviewInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+
+import { t } from '@/text';
+import { readActionApprovalSubject } from './actionApprovalPresentation';
+import { readActionApprovalReview } from './actionApprovalReview';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 
 describe('resolveApprovalRequestTitle', () => {
+    it('identifies incoming Channel messages by public provenance without revealing routing or message content', () => {
+        const actionArgs = { discussionId: 'private-discussion-id', localId: 'private-binding-delivery-id',
+            content: { v: 1, parts: [{ t: 'text', text: 'Private incoming body' }],
+                externalSource: { kind: 'channel', providerPluginId: 'example.mail',
+                    conversationDisplayName: 'Billing thread', senderDisplayName: 'Jordan' } } };
+        const input = { actionId: 'discussion.post', actionArgs, storedTitle: 'Post a discussion message',
+            incomingDiscussionNames: { providerPluginId: 'example.mail', providerName: 'Email', ownerName: 'Channel owner' } };
+        const result = resolveApprovalRequestTitle(input);
+        for (const name of ['Incoming message', 'Email', 'Channel owner', 'Billing thread']) expect(result.title).toContain(name);
+        for (const value of ['private-discussion-id', 'private-binding-delivery-id', 'example.mail', 'Private incoming body']) expect(result.title).not.toContain(value);
+        expect(result.actionTitle).toBeNull();
+        expect(resolveApprovalRequestTitle({ ...input, storedTitle: 'Review billing before posting' }).title).toBe('Review billing before posting');
+        const unnamed = resolveApprovalRequestTitle({ ...input, incomingDiscussionNames: undefined });
+        expect(unnamed.title).toContain('Incoming message');
+        expect(unnamed.title).toContain('Billing thread');
+        expect(unnamed.title).not.toContain('example.mail');
+        const unreadableProvenance = resolveApprovalRequestTitle({ ...input, actionArgs: { ...actionArgs,
+            content: { ...actionArgs.content, externalSource: { ...actionArgs.content.externalSource, conversationDisplayName: undefined } } } });
+        expect(unreadableProvenance.title).toBe('Post a discussion message');
+        const unrelatedNames = resolveApprovalRequestTitle({ ...input,
+            incomingDiscussionNames: { providerPluginId: 'example.other', providerName: 'Another integration', ownerName: 'Another owner' } });
+        expect(unrelatedNames.title).toContain('Billing thread');
+        expect(unrelatedNames.title).not.toContain('Another');
+        const ordinary = resolveApprovalRequestTitle({ ...input, actionArgs: { discussionId: 'private-discussion-id',
+            content: { v: 1, parts: [{ t: 'text', text: 'Ordinary authored message' }] } } });
+        expect(ordinary.title).toBe('Post a discussion message');
+    });
+    it('recognizes a stored generated installation title with punctuation instead of repeating its Action', () => {
+        const spec = getActionSpec('machines.managed.bootstrap.respond');
+        const result = resolveApprovalRequestTitle({ actionId: spec.id, storedTitle: `${spec.title}.` });
+        expect(result.title).toBe(spec.title);
+        expect(result.actionTitle).toBeNull();
+    });
+    it.each([
+        ['a Store install', { machineId: 'm', source: { kind: 'marketplace', sourceId: 'store', pluginId: 'acme.tools', version: '1.2.0' } }, 'acme.tools'],
+        ['an installed plugin', { machineId: 'm', source: { kind: 'installed', pluginId: 'acme.tools' } }, 'acme.tools'],
+        ['a local folder', { machineId: 'm', kind: 'path', path: '/workspace/reviewed-plugin/' }, 'reviewed-plugin'],
+        ['a Windows folder', { machineId: 'm', kind: 'path', path: 'C:\\plugins\\reviewed-plugin' }, 'reviewed-plugin'],
+        ['an npm package', { machineId: 'm', kind: 'npm', path: '@acme/tools' }, '@acme/tools'],
+    ])('names a generated plugin install after what it installs: %s, before a review is evaluated', (_label, actionArgs, name) => {
+        const spec = getActionSpec('plugins.install');
+        const result = resolveApprovalRequestTitle({ actionId: spec.id, actionArgs, storedTitle: `${spec.title}.` });
+        expect(result.title.endsWith(`\u00b7 ${name}`)).toBe(true);
+        expect(result.actionTitle).toBeNull();
+    });
+    it('keeps a plugin install request\'s own authored sentence', () => {
+        const result = resolveApprovalRequestTitle({ actionId: 'plugins.install', storedTitle: 'Install reviewed plugin',
+            actionArgs: { machineId: 'm', kind: 'path', path: '/workspace/reviewed-plugin' } });
+        expect(result.title).toBe('Install reviewed plugin');
+    });
+    it('names a Create approval after its reviewed machine instead of the routing Home', () => {
+        const actionArgs = { selection: { kind: 'one-off', homeId: 'home', launch: {
+            provider: { pluginId: 'custom.machine', localId: 'vm' }, schemaVersion: 1, name: 'Build box', choices: {},
+        }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } };
+        const spec = getActionSpec('machines.managed.acquire');
+        for (const [status, args] of [['open', actionArgs], ['executed', projectApprovalReviewInput(spec, actionArgs)]] as const) {
+            const title = resolveApprovalRequestTitle({ storedTitle: null, actionId: spec.id, actionArgs: args, status, subject: 'This Home' }).title;
+            expect(title).toContain('Build box');
+            expect(title).not.toContain('This Home');
+        }
+    });
     const args = { controllerMachineId: 'machine-1', relationshipId: 'relationship_1' };
 
     it('titles a request by its Action when the stored first line only restates the request\'s own summary', () => {
@@ -32,5 +103,72 @@ describe('resolveApprovalRequestTitle', () => {
         ] as const) {
             expect(resolveApprovalRequestTitle({ storedTitle: summary, actionId, actionArgs: { requestId: 'r', target, action } }).title).toBe(title);
         }
+    });
+    it('names a plugin Update by what it does, in its title and its decision, and a first install as an install', () => {
+        const review = createPluginInstallationReviewFixture({ pluginId: 'acme.storage', displayName: 'Acme Storage', version: '1.1.0' });
+        const request = (pendingReview: Record<string, unknown>) => ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' }, actionId: 'plugins.install',
+            actionArgs: { source: { kind: 'installed', pluginId: 'acme.storage' } }, summary: 'Install plugin',
+            executionOriginV1: { v: 1, authority: 'present_user', caller: { kind: 'host' }, requestId: 'plugin-change',
+                surface: 'ui', serverId: 'home', actionId: 'plugins.install' },
+            preview: { actionId: 'plugins.install', pluginInstall: { permissionsDisclosure: 'daemonEvaluated', pendingReview: {
+                kind: 'reviewRequired', reviewKind: 'installation', pendingChangeId: 'pending', review, ...pendingReview } } },
+        });
+        const update = request({ reason: 'authorityExpansion', currentVersion: '1.0.0', authorityExpansion: ['requiredHostAccess'] });
+        const install = request({ reason: 'firstInstall', currentVersion: null, authorityExpansion: [] });
+        const titleOf = (approval: typeof update) => resolveApprovalRequestTitle({ storedTitle: approval.summary,
+            actionId: approval.actionId, actionArgs: approval.actionArgs, preview: approval.preview }).title;
+        expect(titleOf(update)).toBe('Update plugin · Acme Storage');
+        expect(readActionApprovalReview(update).approveVerb).toBe('Update');
+        expect(titleOf(install)).toBe('Install plugin · Acme Storage');
+        expect(readActionApprovalReview(install).approveVerb).toBe('Install');
+    });
+
+    it('does not name the subject by the value the request sets', () => {
+        // A renamed Session already carries its new title: naming it by that title would say the value twice.
+        const actionArgs = { sessionId: 'session-1', title: 'Review the storefront guide' };
+        const renamed = resolveApprovalRequestTitle({ storedTitle: null, actionId: 'session.title.set', actionArgs,
+            subject: 'Review the storefront guide' });
+        expect(renamed.title).not.toContain('Review the storefront guide');
+        const named = resolveApprovalRequestTitle({ storedTitle: null, actionId: 'session.title.set', actionArgs,
+            subject: 'Billing cleanup' });
+        expect(named.title).toContain('Billing cleanup');
+    });
+
+    it('R17-BACKUP-APPROVAL-FACTS: titles backup configure test/save/init approvals and resolves their approve verb & Saved Secret subject', () => {
+        const savedSecretRef = formatSharedSavedSecretRefV1('backup-repo-pass');
+        const makeRequest = (intent: 'test' | 'initializeAndSave' | 'save') => ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
+            actionId: 'deployments.backups.configure',
+            actionArgs: {
+                serverId: 'home', environmentId: 'env-1', expectedRevision: 1, intent,
+                configuration: { engine: 'restic', destination: { kind: 'localPath', path: '/srv/backups' },
+                    sources: { databases: true, volumes: [] } },
+                backupBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
+                    source: { kind: 'secret', ref: savedSecretRef, resourceRevision: 1 } }],
+            },
+            summary: 'Configure deployment backups',
+            executionOriginV1: { v: 1, authority: 'present_user', caller: { kind: 'host' }, requestId: `backup-${intent}`,
+                surface: 'ui', serverId: 'home', actionId: 'deployments.backups.configure' },
+        });
+        const testReq = makeRequest('test');
+        expect(resolveApprovalRequestTitle({ storedTitle: testReq.summary, actionId: testReq.actionId, actionArgs: testReq.actionArgs }).title)
+            .toBe(t('projects.deployments.review.decisionBackupTest'));
+        expect(readActionApprovalReview(testReq).approveVerb)
+            .toBe(t('projects.deployments.review.approveBackupTest'));
+        expect(readActionApprovalSubject({ actionId: testReq.actionId, actionArgs: testReq.actionArgs }))
+            .toEqual({ kind: 'savedSecret', id: savedSecretRef });
+
+        const initReq = makeRequest('initializeAndSave');
+        expect(resolveApprovalRequestTitle({ storedTitle: initReq.summary, actionId: initReq.actionId, actionArgs: initReq.actionArgs }).title)
+            .toBe(t('projects.deployments.review.decisionBackupInitialize'));
+        expect(readActionApprovalReview(initReq).approveVerb)
+            .toBe(t('projects.deployments.review.approveBackupInitialize'));
+
+        const saveReq = makeRequest('save');
+        expect(resolveApprovalRequestTitle({ storedTitle: saveReq.summary, actionId: saveReq.actionId, actionArgs: saveReq.actionArgs }).title)
+            .toBe(t('projects.deployments.review.decisionBackupSave'));
+        expect(readActionApprovalReview(saveReq).approveVerb)
+            .toBe(t('projects.deployments.review.approveBackupSave'));
     });
 });

@@ -26,7 +26,6 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
-import { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
 
 /** Captured Home/Account transport shared by Profile hydration and typed Actions. */
 export function createCliProfileStore(input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>) {
@@ -55,21 +54,17 @@ export function createCliProfileStoreForOperation(input: Readonly<{
   };
   return createCapturedCliProfileStore({ credentials: context.credentials, serverHttpBaseUrl: context.serverHttpBaseUrl,
     operationContext: context,
-    signal: input.signal, assertCurrent, readSettingsVersion: () => context.readSnapshot()?.settingsVersion, verifyCurrent: async () => {
-      if (!await context.isCurrent()) throw Object.assign(new Error('Captured Profile Account retired'), { code: 'scope-retired' });
-    } });
+    signal: input.signal, assertCurrent, readSettingsVersion: () => context.readSnapshot()?.settingsVersion });
 }
 
 function createCapturedCliProfileStore(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
-  assertCurrent(): void; verifyCurrent?(): Promise<void>; readSettingsVersion?(): number | undefined;
+  assertCurrent(): void; readSettingsVersion?(): number | undefined;
 }>) {
   const base = input.serverHttpBaseUrl.replace(/\/+$/, '');
   const assertCurrent = input.assertCurrent;
   const verifyCurrent = async () => {
-    assertCurrent();
-    await input.verifyCurrent?.();
     assertCurrent();
   };
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
@@ -126,17 +121,19 @@ function createCapturedCliProfileStore(input: Readonly<{
           await verifyCurrent();
           return artifact;
         }),
-        writeRecord: async (record, expectedRevision) => runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
+        writeRecord: async (record, expectedRevision) => (async () => {
           const written = await store.writeRecord({ record, expectedRevision, operation: 'update' });
           return written.status === 'updated' ? { status: 'updated' as const, revision: written.revision }
             : { status: written.status === 'conflict' ? 'conflict' as const : 'unavailable' as const };
-        }),
+        })(),
       } } : {}),
       readSource: async () => {
-        captured.source = await readSourceSnapshot();
+        // The catalog's final Account and inventory checks fence this read.
+        // Explicit source baselines used for writes still admit fresh authority.
+        captured.source = await readSourceSnapshot(context);
         return captured.source.raw;
       } });
-    const admitted = await readStorageContext();
+    const admitted = await readStorageContext('identity');
     await verifyCurrent();
     const result: ProfileCatalogSnapshotV1 = admitted.mode !== context.mode
       ? { status: 'unavailable', reason: 'account-mode-mismatch' }
@@ -146,15 +143,15 @@ function createCapturedCliProfileStore(input: Readonly<{
     return { catalog: result, source: captured.source };
   };
   const readProfileCatalogCapture = async (migrateSkills = false) => {
-    // Loading can migrate skills; that callback leaves preparation before any
-    // write. Fresh admission still guards disclosure and downstream publication.
-    const captured = await runWithRequesterSessionCurrentnessCheckpoint(() => prepareProfileCatalogCapture(migrateSkills), { readOnly: true });
+    // Loading and migration retain this captured Account lifetime; each HTTP
+    // request is authorized by Home and source writes retain their exact CAS.
+    const captured = await prepareProfileCatalogCapture(migrateSkills);
     await verifyCurrent();
     return captured;
   };
   const readProfileCatalog = async (options?: Readonly<{ migrateSkills: true }>) => (await readProfileCatalogCapture(options?.migrateSkills)).catalog;
-  const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+  const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
+    const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -165,7 +162,7 @@ function createCapturedCliProfileStore(input: Readonly<{
   const sealSettingsCleanup = (source: Awaited<ReturnType<typeof readSourceSnapshot>>, raw: Readonly<Record<string, unknown>>) => ({
     expectedSettingsVersion: source.version,
     nextSettings: source.mode === 'plain' ? { t: 'plain' as const, v: raw } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: source.material, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: source.material, payload: raw,
         randomBytes: (length) => new Uint8Array(randomBytes(length)) }) },
   });
   const readCatalog = async () => {
@@ -187,7 +184,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     assertCurrent,
     readStorageContext,
     readProfileCatalog,
-    readSourceSnapshot,
+    readSourceSnapshot: () => readSourceSnapshot(),
     replaceSource: async (value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
       expectedProfileTransferRevision: number }>) => {
       const context = await readStorageContext();
@@ -273,7 +270,7 @@ function createCapturedCliProfileStore(input: Readonly<{
           }),
         }));
         const revisions = readSavedSecretRevisionsFromSnapshotV1(snapshot, sharedRefs,
-          { isCurrent: () => operationContext.readSnapshot() === snapshot });
+          { operationContext });
         if (revisions.status !== 'ready') throw Object.assign(new Error('Profile SavedSecret revisions are unavailable'), { code: 'invalid-reference' });
         savedSecretRevisions = [...new Map([...revisions.resourcesByRef.values()]
           .map(({ resourceId, revision }) => [resourceId, { resourceId, expectedRevision: revision }] as const)).values()];

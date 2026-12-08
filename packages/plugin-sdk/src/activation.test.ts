@@ -81,7 +81,7 @@ describe('plugin activation contract', () => {
             >
         >().toEqualTypeOf<'kind' | 'begin' | 'poll' | 'cancel' | 'reconcile'>();
         expectTypeOf<keyof PluginConnectedAccountRuntimeConfiguration>()
-            .toEqualTypeOf<'target' | 'revision' | 'values' | 'getSecret'>();
+            .toEqualTypeOf<'target' | 'revision' | 'values' | 'getSecret' | 'getPublicOAuthClient'>();
         expectTypeOf<RuntimePluginConnectedAccountRuntimeConfiguration>()
             .toEqualTypeOf<PluginConnectedAccountRuntimeConfiguration>();
         expectTypeOf<PluginConnectedAccountRuntimeConfiguration['target']['kind']>()
@@ -96,7 +96,7 @@ describe('plugin activation contract', () => {
             Extract<PluginConnectedAccountAuthenticationAttempt, { kind: 'reconnect' }>['account']
         >().toHaveProperty('accountId');
         expectTypeOf<PluginConnectedAccountAuthCompletionResult['status']>()
-            .toEqualTypeOf<'connected' | 'rejected' | 'unavailable' | 'outcomeUnknown'>();
+            .toEqualTypeOf<'connected' | 'rejected' | 'unavailable' | 'outcomeUnknown' | 'configurationRequired'>();
         expectTypeOf<PluginConnectedAccountConnectedResult['accountId']>()
             .toEqualTypeOf<string | undefined>();
         expectTypeOf<NonNullable<PluginConnectedAccountConnectedResult['providerIdentity']>>()
@@ -122,6 +122,8 @@ describe('plugin activation contract', () => {
             | 'readAfterTranscript'
             | 'readAccounting'
             | 'resolveManagedEndpointService'
+            | 'materializeTranscriptMedia'
+            | 'localHistory'
         >();
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('status');
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('follow');
@@ -205,6 +207,7 @@ describe('plugin activation contract', () => {
             | 'materialize'
             | 'materializeListedAccount'
             | 'requestSelection'
+            | 'resolveSelection'
             | 'watch'
         >();
         expectTypeOf<ConnectedAccountsService>().not.toHaveProperty('list');
@@ -212,7 +215,7 @@ describe('plugin activation contract', () => {
         expectTypeOf<ConnectedAccountsService>().not.toHaveProperty('reportFailure');
         expectTypeOf<ConnectedAccountsService>().not.toHaveProperty('refresh');
         expectTypeOf<keyof PluginConnectedAccountBindingSummary>().toEqualTypeOf<
-            'purpose' | 'service' | 'account' | 'target'
+            'purpose' | 'service' | 'account' | 'target' | 'credentialRevision' | 'configurationRevision' | 'group'
         >();
         expectTypeOf<PluginConnectedAccountBindingSummary['account']>()
             .toEqualTypeOf<PluginConnectedAccountRef>();
@@ -227,12 +230,12 @@ describe('plugin activation contract', () => {
         expectTypeOf<PluginConnectedAccountBindingSummary>().not.toHaveProperty('groupId');
         expectTypeOf<PluginConnectedAccountBindingSummary>().not.toHaveProperty('generation');
         expectTypeOf<PluginConnectedAccountBindingSummary>().not.toHaveProperty('revision');
-        expectTypeOf<keyof PluginConnectedAccountBindingEvent>().toEqualTypeOf<'kind'>();
+        expectTypeOf<keyof PluginConnectedAccountBindingEvent>().toEqualTypeOf<'kind' | 'authorityChanged'>();
         expectTypeOf<PluginConnectedAccountBindingEvent['kind']>().toEqualTypeOf<'resync'>();
         expectTypeOf<Parameters<ConnectedAccountsService['getBinding']>[0]>()
             .toEqualTypeOf<string>();
         expectTypeOf<Parameters<ConnectedAccountsService['getBinding']>[1]>()
-            .toEqualTypeOf<Readonly<{ signal?: AbortSignal }> | undefined>();
+            .toEqualTypeOf<Readonly<{ signal?: AbortSignal; observation?: true }> | undefined>();
         expectTypeOf<Parameters<ConnectedAccountsService['requestSelection']>[0]>()
             .toEqualTypeOf<Readonly<{ purpose: string; reason: string }>>();
         expectTypeOf<Parameters<ConnectedAccountsService['requestSelection']>[1]>()
@@ -262,10 +265,6 @@ describe('plugin activation contract', () => {
             .toEqualTypeOf<PluginConnectedAccountMaterializationKind>();
         expectTypeOf<keyof Extract<
             PluginConnectedAccountMaterializationRequest,
-            { kind: 'httpHeaders' }
-        >>().toEqualTypeOf<'kind' | 'origin' | 'headerNames'>();
-        expectTypeOf<keyof Extract<
-            PluginConnectedAccountMaterializationRequest,
             { kind: 'environment' }
         >>().toEqualTypeOf<'kind' | 'keys'>();
         expectTypeOf<keyof Extract<
@@ -275,7 +274,7 @@ describe('plugin activation contract', () => {
         expectTypeOf<keyof Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'httpHeaders' }
-        >>().toEqualTypeOf<'kind' | 'headers' | 'usageAccountScope'>();
+        >>().toEqualTypeOf<'kind' | 'headers' | 'usageAccountScope' | 'secretValues' | 'facts' | 'expiresAt'>();
         expectTypeOf<Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'httpHeaders' }
@@ -283,7 +282,7 @@ describe('plugin activation contract', () => {
         expectTypeOf<keyof Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'environment' }
-        >>().toEqualTypeOf<'kind' | 'env' | 'usageAccountScope'>();
+        >>().toEqualTypeOf<'kind' | 'env' | 'usageAccountScope' | 'secretValues'>();
         expectTypeOf<Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'environment' }
@@ -291,7 +290,7 @@ describe('plugin activation contract', () => {
         expectTypeOf<keyof Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'files' }
-        >>().toEqualTypeOf<'kind' | 'files' | 'usageAccountScope'>();
+        >>().toEqualTypeOf<'kind' | 'files' | 'usageAccountScope' | 'secretValues'>();
         expectTypeOf<Extract<
             PluginConnectedAccountMaterialization,
             { kind: 'files' }

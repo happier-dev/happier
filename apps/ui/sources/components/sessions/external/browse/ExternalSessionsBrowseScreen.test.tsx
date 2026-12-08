@@ -3,6 +3,7 @@ import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixture
 import * as React from 'react';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { resolveServerProfileForPortableIdentity, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { serveExternalSessionBrowseHome } from '@/dev/testkit/harness/externalSessionBrowseHome';
 import { act } from 'react-test-renderer';
@@ -11,20 +12,24 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     PluginProjectionV2Schema,
-    RPC_ERROR_CODES,
+    type PluginProjectionV2,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RpcError} from '@happier-dev/protocol/rpcErrors';
+import {
     type ExternalSessionCandidateV1,
     type ExternalSessionLinkEnsureResponse,
-    type ExternalSessionsCandidatesListResponse,
-    type PluginProjectionV2,
-} from '@happier-dev/protocol';
+    type ExternalSessionsCandidatesListResponse} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { createCapturingLegendListMock, createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen as renderScreenWithTestkit, standardCleanup } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
+import { en } from '@/text/translations/en';
 import { createUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { MachineMetadataSchema } from '@/sync/domains/state/storageTypes';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -110,6 +115,7 @@ const administrationTargetSelection = { controller: {
 const daemonProjectionState = vi.hoisted((): {
     current: {
         phase: 'loading' | 'ready' | 'unsupported' | 'error';
+        authorityChanged?: true;
         inputs: {
             mergedProviderProjectionById: Record<string, MergedProviderProjectionEntry>;
             mergedBackendProjectionById: Record<string, MergedBackendProjectionEntry>;
@@ -234,38 +240,39 @@ let machinesState: Array<{
 
 async function publishMachinesState(): Promise<void> {
     const { getStorage } = await import('@/sync/domains/state/storageStore');
-    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-    const metadata = createMachineFixture().metadata;
-    if (!metadata) throw new Error('The canonical unlocked machine fixture must supply metadata');
-    const machines = machinesState.map((machine) => createMachineFixture({
-        ...machine,
-        activeAt: machine.activeAt ?? Date.now(),
-        metadata: MachineMetadataSchema.parse({ ...metadata, ...machine.metadata }),
-    }));
-    const activeServerId = getActiveServerSnapshot().serverId;
-    // These are the two Home inventories represented by the Administration fixture.
-    // Legacy locked callers without a server id still use the real active Home.
-    getStorage().setState({
-        machines: Object.fromEntries(machines.filter(machine => machine.id === 'machine-1').map(machine => [machine.id, machine])),
-        machineListByServerId: {
-            ...(activeServerId ? { [activeServerId]: machines } : {}),
-            [serverA]: machines.filter((machine) => machine.id === 'machine-1'),
-            [serverB]: machines.filter((machine) => machine.id === 'machine-2'),
-        },
-        machineListStatusByServerId: {
-            ...(activeServerId ? { [activeServerId]: 'idle' as const } : {}),
-            [serverA]: 'idle', [serverB]: 'idle',
-        },
-    });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+    // Hydrate the actual served census: an unlocked display fixture alone omits
+    // the plaintext/key/access authority required by the active Home's RPC path.
+    // The inventory producer publishes ordered rows, keyed facts and presence together.
+    for (const serverIdentityId of [serverA, serverB]) {
+        const resolved = resolveServerProfileForPortableIdentity(serverIdentityId);
+        if (resolved.kind !== 'resolved') throw new Error('Expected one fixture Home for the machine census');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: serverIdentityId });
+        if (!credentials) throw new Error('Expected fixture Home credentials for the machine census');
+        await fetchAndApplyMachines({
+            credentials, encryption: null, machineDataKeys: new Map(), expectedAccountMode: 'plain',
+            sourceServerId: serverIdentityId, replace: true, throwOnError: true,
+            request: async (path, init) => {
+                const response = await httpHomes.request(new URL(path, resolved.profile.serverUrl).href, init);
+                if (!response) throw new Error(`Unhandled fixture machine census request: ${path}`);
+                return response;
+            },
+            applyMachines: (machines, replace) => getStorage().getState().applyMachines(machines, replace, { sourceServerId: serverIdentityId }),
+            onListComplete: () => getStorage().getState().markMachineListSettled(serverIdentityId),
+        });
+    }
 }
 
 function machineCensusRow(machineId: string, accountId: string) {
     const row = createPlainMachineRowFixture({ id: machineId, accountId });
     const machine = machinesState.find(machine => machine.id === machineId);
-    return machine ? { ...row, active: machine.active, activeAt: machine.activeAt ?? row.activeAt,
+    // Current Home serialization publishes protocol 1; inactive rows have no legacy heartbeat grace.
+    return MachinePublishedRowV1Schema.parse(machine ? { ...row, presenceProtocolVersion: 1,
+        active: machine.active, activeAt: machine.activeAt ?? row.activeAt,
         metadata: encodePlainMachineStoredContent(MachineMetadataSchema.parse({
         ...createMachineFixture().metadata, ...machine.metadata,
-    })) } : row;
+    })) } : { ...row, presenceProtocolVersion: 1 });
 }
 
 const expoRouterMock = createExpoRouterMock({
@@ -286,6 +293,8 @@ installNewSessionComponentsCommonModuleMocks({
         translate: (key: string, params?: Record<string, unknown>) => {
             if (key === 'agentInput.agent.codex') return 'Codex';
             if (key === 'externalSessions.browseSourceCodexUserHome') return 'My Codex home';
+            const age = Object.entries(en.time.compactAge).find(([unit]) => key === `time.compactAge.${unit}`)?.[1];
+            if (age && typeof params?.count === 'number') return age({ count: params.count });
             if (key === 'time.nowShort') return 'now';
             if (key === 'time.minutesAgoShort') return `${String(params?.count)}m ago`;
             if (key === 'time.hoursAgoShort') return `${String(params?.count)}h ago`;
@@ -313,7 +322,8 @@ const { module: capturedLegendList, state: legendListState } = createCapturingLe
 // is before `capturedLegendList` is initialized. Read the captured
 // implementation at render time instead, so the factory never touches the
 // binding during module collection.
-vi.mock('@legendapp/list/react-native', () => ({
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@legendapp/list/react-native')>(),
     LegendList: React.forwardRef<unknown, Record<string, unknown>>((props, ref) =>
         React.createElement(capturedLegendList.LegendList, { ...props, ref })),
 }));
@@ -343,7 +353,8 @@ const fixtureStorage = getFixtureStorage();
 const { clearMachineAdministrationTargetPreference, setMachineAdministrationTargetPreference, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } =
     await import('@/sync/domains/machines/administration/selectionPreferences');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-const { publishMachineContributionRegistryProjectionReconnect } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+const { publishMachineContributionRegistryProjectionInvalidation, publishMachineContributionRegistryProjectionRefresh } =
+    await import('@/sync/ops/machineContributionRegistryProjectionRevision');
 // This fixture drives the daemon's response and genuine invalidation producer;
 // the hook, cache, catalog adapter and authority fences all remain real.
 let projectionAnswer = daemonProjectionState.current;
@@ -357,7 +368,11 @@ Object.defineProperty(daemonProjectionState, 'current', {
             for (const resume of pendingProjectionReads) resume();
             pendingProjectionReads.clear();
         }
-        if (!wasLoading || next.phase === 'loading') publishMachineContributionRegistryProjectionReconnect();
+        if (next.authorityChanged) {
+            publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId: serverA }, 'authority');
+        } else if (!wasLoading || next.phase === 'loading') {
+            publishMachineContributionRegistryProjectionRefresh();
+        }
     },
 });
 async function readDaemonProjectionAnswer(): Promise<unknown> {
@@ -487,11 +502,15 @@ describe('ExternalSessionsBrowseScreen', () => {
                 body: AccountProfileSchema.parse({ id: accountId, ...profileMock }),
             });
             for (const machineId of ['machine-1', 'machine-2']) httpHomes.answer(profile.id, `/v1/machines/${machineId}`, {
-                select: () => ({ body: { machine: machineCensusRow(machineId, accountId) } }),
+                select: () => machinesState.some(machine => machine.id === machineId)
+                    ? { body: { machine: machineCensusRow(machineId, accountId) } }
+                    : { status: 404, body: { error: 'not_found' } },
             });
-            httpHomes.answer(profile.id, '/v1/machines', { select: () => ({ body: [machineCensusRow(
-                key === 'other' ? 'machine-2' : 'machine-1', accountId,
-            )] }) });
+            httpHomes.answer(profile.id, '/v1/machines', { select: () => {
+                const machineId = key === 'other' ? 'machine-2' : 'machine-1';
+                return { body: machinesState.some(machine => machine.id === machineId)
+                    ? [machineCensusRow(machineId, accountId)] : [] };
+            } });
             httpHomes.answer(profile.id, 'GET /v2/account/settings', { select: () => ({
                 body: { content: { t: 'plain', v: accountSettingsState.current }, version: 1 },
             }) });
@@ -664,7 +683,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(candidatesListSpy).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['unlocked', 'same-home-profile', 'foreign-home-profile'] as const)('offers source consent only for the successful Account Home (%s)', async (placement) => {
+    it.each(['unlocked', 'same-home-profile', 'foreign-home-profile', 'settings-action-policy'] as const)('offers source consent only for the successful Account Home (%s)', async (placement) => {
         httpHomes.answer(home.homes.focused!.id, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, {
             body: ConnectedPresentationRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
                 content: { t: 'plain', v: { v: 1, entries: [{ v: 1, label: 'Work Profile', subject: { kind: 'account',
@@ -695,13 +714,14 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
         const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
         const lockedHome = placement === 'foreign-home-profile' ? home.homes.other : home.homes.focused;
-        const screen = await renderScreen(<ExternalSessionsBrowseScreen
-            {...(placement === 'unlocked' ? {} : { lockScope: {
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="settings-locality" onRender={() => { commits++; }}><ExternalSessionsBrowseScreen
+            {...((placement === 'unlocked' || placement === 'settings-action-policy') ? {} : { lockScope: {
                 serverId: lockedHome!.id, machineId: placement === 'foreign-home-profile' ? 'machine-2' : 'machine-1',
                 providerId: 'codex' as const, source: { kind: 'codexHome' as const, home: 'connectedService' as const,
                     connectedServiceId: 'openai-codex', connectedServiceProfileId: 'work' },
             } })}
-        />);
+        /></React.Profiler>);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(candidatesListSpy).toHaveBeenCalled();
@@ -728,10 +748,55 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(autoLink?.title).toBe('externalSessions.browseAutoLinkTitle');
         expect(autoLink?.checked).toBe(false);
 
+        await flushHookEffects();
+        const before = commits;
+        const select = menu.props.onSelect;
+        let settingsReadVersion = 7;
+        httpHomes.answer(home.homes.focused!.id, 'GET /v2/account/settings', { select: () => ({
+            body: { content: { t: 'plain', v: accountSettingsState.current }, version: settingsReadVersion },
+        }) });
+        await act(async () => { fixtureStorage.getState().applySettings(fixtureStorage.getState().settings, 7); });
+        if (placement !== 'settings-action-policy') expect(commits).toBe(before);
+        const publishSettings = async () => {
+            const update = UpdateContainerSchema.parse({
+                id: `browse-settings-${settingsReadVersion}`, seq: settingsReadVersion, createdAt: settingsReadVersion,
+                body: { t: 'update-account', id: 'browse-account',
+                    settingsV2: { content: { t: 'plain', v: accountSettingsState.current }, version: settingsReadVersion },
+                    encryptionCurrentness: { mode: 'plain', version: settingsReadVersion, settingsVersion: settingsReadVersion,
+                        updatedAt: settingsReadVersion, signingKeyFingerprint: null, contentKeyFingerprint: null } },
+            });
+            await act(async () => {
+                for (const boundary of socketBoundaries()) {
+                    if (boundary.serverUrl === home.homes.focused!.serverUrl) boundary.trigger('update', update);
+                }
+            });
+            await vi.waitFor(() => expect(fixtureStorage.getState().settingsVersion).toBe(settingsReadVersion));
+        };
+        if (placement === 'settings-action-policy') {
+            settingsReadVersion = 8;
+            await act(async () => {
+                accountSettingsState.current = { ...accountSettingsState.current,
+                    actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
+                };
+
+            });
+            await publishSettings();
+            expect(fixtureStorage.getState().settings.actionsSettingsV1.actions['settings.set']?.disabledSurfaces).toContain('ui');
+            await act(async () => { await select('auto-link'); });
+            expect(settingsPostSpy).not.toHaveBeenCalled();
+            expect(accountSettingsState.current.externalSessionsSettingsV1).toBeUndefined();
+        }
+        settingsReadVersion = 9;
         await act(async () => {
-            await menu.props.onSelect('auto-link');
+            accountSettingsState.current = { ...accountSettingsState.current,
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+            };
+
         });
+        await publishSettings();
+        await act(async () => { await select('auto-link'); });
         await vi.waitFor(() => expect(settingsPostSpy).toHaveBeenCalledTimes(1));
+        expect(settingsPostSpy.mock.calls[0]?.[0]).toMatchObject({ expectedVersion: 9 });
         expect(linkEnsureSpy).not.toHaveBeenCalled();
         expect(accountSettingsState.current.externalSessionsSettingsV1).toEqual(
             expect.objectContaining({
@@ -871,6 +936,26 @@ describe('ExternalSessionsBrowseScreen', () => {
             expect(candidateDeleteSpy).not.toHaveBeenCalled();
         });
 
+        it('keeps OpenCode browsing read-only even when an older daemon advertises native deletion', async () => {
+            candidatesListSpy.mockResolvedValue({
+                ok: true,
+                candidates: [{ remoteSessionId: 'native-session-1', title: 'OpenCode Session', updatedAtMs: 1_700_000_000_000 }],
+                nextCursor: null,
+                capabilities: { deleteCandidate: true },
+            });
+            const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+            const screen = await renderScreen(<ExternalSessionsBrowseScreen
+                lockScope={{ serverId: serverA, machineId: 'machine-1', providerId: 'opencode', source: { kind: 'opencodeServer' } }}
+            />);
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('direct-session-candidate:native-session-1')).not.toBeNull();
+            });
+
+            expect(findCandidateActions(screen)).toBeUndefined();
+            expect(candidateDeleteSpy).not.toHaveBeenCalled();
+        });
+
         it('confirms, deletes the exact opaque id, and removes the row only after the Agent commits', async () => {
             candidatesListSpy.mockResolvedValue({
                 ok: true,
@@ -912,6 +997,84 @@ describe('ExternalSessionsBrowseScreen', () => {
                 { serverId: serverA },
             );
             expect(screen.findByTestId('direct-session-candidate: provider\nsession-1 ')).toBeNull();
+        });
+
+        it('keeps the Agent session when Account policy disables the confirmed delete Action', async () => {
+            candidatesListSpy.mockResolvedValue({
+                ok: true,
+                candidates: deletableCandidates,
+                nextCursor: null,
+                capabilities: { deleteCandidate: true },
+            });
+            accountSettingsState.current = { ...accountSettingsState.current,
+                actionsSettingsV1: { v: 1, actions: { 'sessions.external.candidate.delete': { disabledSurfaces: ['ui'] } } },
+            };
+            const update = UpdateContainerSchema.parse({
+                id: 'browse-delete-policy', seq: 2, createdAt: 2,
+                body: { t: 'update-account', id: 'browse-account',
+                    settingsV2: { content: { t: 'plain', v: accountSettingsState.current }, version: 2 },
+                    encryptionCurrentness: { mode: 'plain', version: 2, settingsVersion: 2,
+                        updatedAt: 2, signingKeyFingerprint: null, contentKeyFingerprint: null } },
+            });
+            await act(async () => {
+                for (const boundary of socketBoundaries()) {
+                    if (boundary.serverUrl === home.homes.focused!.serverUrl) boundary.trigger('update', update);
+                }
+            });
+            const { getStorage } = await import('@/sync/domains/state/storageStore');
+            await vi.waitFor(() => expect(getStorage().getState().settingsVersion).toBe(2));
+            const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+            const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(findCandidateActions(screen)).toBeDefined();
+            });
+            const actions = findCandidateActions(screen)?.props.actions as ReadonlyArray<Readonly<{
+                id: string;
+                onPress: () => void;
+            }>>;
+            await act(async () => {
+                actions.find(action => action.id === 'delete_agent_session')?.onPress();
+                await flushHookEffects();
+            });
+
+            expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
+            expect(candidateDeleteSpy).not.toHaveBeenCalled();
+            expect(screen.findByTestId('direct-session-candidate: provider\nsession-1 ')).not.toBeNull();
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'externalSessions.browseDeleteCandidateFailed');
+        });
+
+        it.each([
+            [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'newSession.daemonRpcUnavailableBody'],
+            [MACHINE_RPC_TIMEOUT_ERROR_CODE, 'externalSessions.browseAgentTimedOut'],
+        ])('retains the row and the transport diagnosis when deletion fails with %s', async (code, message) => {
+            candidatesListSpy.mockResolvedValue({
+                ok: true,
+                candidates: deletableCandidates,
+                nextCursor: null,
+                capabilities: { deleteCandidate: true },
+            });
+            candidateDeleteSpy.mockRejectedValue(code === MACHINE_RPC_TIMEOUT_ERROR_CODE
+                ? Object.assign(new Error(code), { code })
+                : new RpcError(code, code));
+            const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+            const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(findCandidateActions(screen)).toBeDefined();
+            });
+            const actions = findCandidateActions(screen)?.props.actions as ReadonlyArray<Readonly<{
+                id: string;
+                onPress: () => void;
+            }>>;
+            await act(async () => {
+                actions.find(action => action.id === 'delete_agent_session')?.onPress();
+                await flushHookEffects();
+            });
+
+            await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', message));
+            expect(screen.findByTestId('direct-session-candidate: provider\nsession-1 ')).not.toBeNull();
+            expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
         });
 
         it('deletes nothing when the user cancels the confirmation', async () => {
@@ -1301,6 +1464,35 @@ describe('ExternalSessionsBrowseScreen', () => {
         const statusPill = badgeChildren.find((child: any) => child?.type?.name === 'StatusPill');
         expect((statusPill as any)?.props?.label).toBe('status.workingExternally');
         expect((statusPill as any)?.props?.isPulsing).toBe(true);
+    });
+
+    it('muse.experience.pc10 lists once on open, once per page, and never after closing', async () => {
+        candidatesListSpy.mockResolvedValueOnce({ ok: true, candidates: [{
+            remoteSessionId: 'native-first', title: 'First native Session', updatedAtMs: 1_700_000_000_000,
+            activity: 'idle',
+        }], nextCursor: 'native-next-page' }).mockResolvedValueOnce({ ok: true, candidates: [{
+            remoteSessionId: 'native-second', title: 'Second native Session', updatedAtMs: 1_700_000_000_001,
+            activity: 'idle',
+        }], nextCursor: null });
+        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+        const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('direct-session-candidate:native-first')).not.toBeNull();
+        });
+        expect(candidatesListSpy).toHaveBeenCalledTimes(1);
+        await act(async () => { legendListState.props?.onEndReached?.(); });
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('direct-session-candidate:native-second')).not.toBeNull();
+        });
+        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
+        expect(candidatesListSpy).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'native-next-page' }),
+            expect.objectContaining({ requestId: expect.any(String) }));
+        await screen.unmount();
+        await act(async () => { fixtureStorage.setState({ lastSyncAt: Date.now() }); });
+        await flushHookEffects();
+        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
     });
 
     it('hides internal threads by default and reveals them, labelled with their parent, from the Sub-agent threads filter', async () => {
@@ -1789,8 +1981,8 @@ describe('ExternalSessionsBrowseScreen', () => {
         // The machine goes away while its rows stay on screen.
         await act(async () => {
             machinesState = [
-                { id: 'machine-1', active: false, activeAt: 0, metadata: { displayName: 'MacBook Pro', host: 'mbp.local' } },
-                { id: 'machine-2', active: false, activeAt: 0, metadata: { displayName: 'Linux Box', host: 'linux.local' } },
+                { id: 'machine-1', active: false, activeAt: Date.now(), metadata: { displayName: 'MacBook Pro', host: 'mbp.local' } },
+                { id: 'machine-2', active: false, activeAt: Date.now(), metadata: { displayName: 'Linux Box', host: 'linux.local' } },
             ];
             await publishMachinesState();
             screen.tree.update(<ExternalSessionsBrowseScreen />);
@@ -1876,94 +2068,6 @@ describe('ExternalSessionsBrowseScreen', () => {
         expectScopedSessionNavigation('happy-session-1', serverA);
     });
 
-    it('links a candidate the still-building index has already served', async () => {
-        const indexingContinuation = vi.fn(() => createDeferred<ExternalSessionsCandidatesListResponse>().promise);
-        candidatesListSpy
-            .mockResolvedValueOnce({
-                ok: true,
-                candidates: [
-                    {
-                        remoteSessionId: 'codex-session-1',
-                        title: 'Existing Codex Session',
-                        updatedAtMs: 1_700_000_000_000,
-                        activity: 'running',
-                        details: {
-                            path: '/tmp/worktree',
-                            source: { kind: 'codexHome', home: 'user', homePath: '/tmp/custom-home' },
-                        },
-                    },
-                ] as ExternalSessionCandidateV1[],
-                nextCursor: null,
-                preparation: { kind: 'building_candidate_index', scanned: 50, total: 5_000 },
-            })
-            .mockImplementation(indexingContinuation);
-        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
-        const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
-        await waitForHomeGovernance(async () => {
-            await flushHookEffects();
-            expect(indexingContinuation).toHaveBeenCalled();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
-        });
-
-        const servedCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
-        expect(servedCandidate).not.toBeNull();
-        expect(servedCandidate?.props.disabled).toBe(false);
-        expect(indexingContinuation).toHaveBeenCalled();
-
-        await screen.pressByTestIdAsync('direct-session-candidate:codex-session-1');
-
-        expect(linkEnsureSpy).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            agentId: 'codex',
-            remoteSessionId: 'codex-session-1',
-            titleHint: 'Existing Codex Session',
-            directoryHint: '/tmp/worktree',
-        }), { serverId: serverA });
-        expectScopedSessionNavigation('happy-session-1', serverA);
-    });
-
-    it('keeps a served candidate actionable after the index build is cancelled', async () => {
-        const indexingContinuation = vi.fn(() => createDeferred<ExternalSessionsCandidatesListResponse>().promise);
-        candidatesListSpy
-            .mockResolvedValueOnce({
-                ok: true,
-                candidates: [
-                    {
-                        remoteSessionId: 'codex-session-1',
-                        title: 'Existing Codex Session',
-                        updatedAtMs: 1_700_000_000_000,
-                        activity: 'running',
-                        details: { path: '/tmp/worktree' },
-                    },
-                ] as ExternalSessionCandidateV1[],
-                nextCursor: null,
-                preparation: { kind: 'building_candidate_index', scanned: 50, total: 5_000 },
-            })
-            .mockImplementation(indexingContinuation);
-        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
-        const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
-        await waitForHomeGovernance(async () => {
-            await flushHookEffects();
-            expect(indexingContinuation).toHaveBeenCalled();
-        });
-        expect(indexingContinuation).toHaveBeenCalled();
-
-        await screen.pressByTestIdAsync('direct-session-candidates:indexing:cancel');
-        await flushHookEffects();
-
-        const servedCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
-        expect(servedCandidate).not.toBeNull();
-        expect(servedCandidate?.props.disabled).toBe(false);
-
-        await screen.pressByTestIdAsync('direct-session-candidate:codex-session-1');
-
-        expect(linkEnsureSpy).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            agentId: 'codex',
-            remoteSessionId: 'codex-session-1',
-        }), { serverId: serverA });
-    });
-
     it('admits only one link submission before React commits the pending state', async () => {
         let resolveLink!: (value: Awaited<ReturnType<typeof linkEnsureSpy>>) => void;
         const pendingLink = new Promise<Awaited<ReturnType<typeof linkEnsureSpy>>>((resolve) => {
@@ -2009,14 +2113,10 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
         await screen.pressByTestIdAsync('direct-session-candidate:codex-session-1');
 
-        expect(modalAlertSpy).toHaveBeenCalledWith(
-            'common.error',
-            'externalSessions.browseAgentUnavailable',
-        );
-        expect(modalAlertSpy).not.toHaveBeenCalledWith(
-            expect.anything(),
-            expect.stringContaining('private daemon path and command'),
-        );
+        expect(modalAlertSpy.mock.calls.map(([title, message]) => [title, message])).toEqual([
+            ['common.error', 'externalSessions.browseAgentUnavailable'],
+        ]);
+        expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
     it('retains inert Agent and source choices while the selected machine projection refreshes', async () => {
@@ -2035,6 +2135,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         candidatesListSpy.mockClear();
         daemonProjectionState.current = {
             phase: 'loading',
+            authorityChanged: true,
             inputs: retainedInputs,
         };
 
@@ -2137,7 +2238,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         expectScopedSessionNavigation('happy-session-1', serverA);
     });
 
-    it('fences an in-flight candidate link when the selected machine changes', async () => {
+    it.each(['replacement', 'removed'] as const)('settles an in-flight candidate link when the selected machine is %s', async (transition) => {
         let resolveLink!: (value: ExternalSessionLinkEnsureResponse) => void;
         const linkPromise = new Promise<ExternalSessionLinkEnsureResponse>((resolve) => {
             resolveLink = resolve;
@@ -2159,16 +2260,27 @@ describe('ExternalSessionsBrowseScreen', () => {
         await waitForHomeGovernance(() => expect(linkEnsureSpy).toHaveBeenCalledTimes(1));
         expect(linkEnsureSpy).toHaveBeenCalledTimes(1);
 
-        await act(async () => {
-            administrationTargetSelection.controller.select('machine-2', serverB);
-        });
-        await waitForHomeGovernance(async () => {
-            await flushHookEffects();
-            expect(candidatesListSpy).toHaveBeenLastCalledWith(
-                expect.objectContaining({ machineId: 'machine-2' }),
-                expect.objectContaining({ serverId: serverB }),
-            );
-        });
+        if (transition === 'removed') {
+            await act(async () => {
+                await administrationTargetSelection.controller.setMachines([{ machineId: 'machine-2' }]);
+            });
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('direct-session-candidates:machine-gone')).not.toBeNull();
+                expect(modalAlertSpy).toHaveBeenCalledOnce();
+            });
+        } else {
+            await act(async () => {
+                administrationTargetSelection.controller.select('machine-2', serverB);
+            });
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(candidatesListSpy).toHaveBeenLastCalledWith(
+                    expect.objectContaining({ machineId: 'machine-2' }),
+                    expect.objectContaining({ serverId: serverB }),
+                );
+            });
+        }
 
         resolveLink({ ok: true, sessionId: 'stale-happy-session', created: true });
         await act(async () => {
@@ -2176,6 +2288,9 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
 
         expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(modalAlertSpy.mock.calls.map(([title, message]) => [title, message])).toEqual(
+            transition === 'removed' ? [['common.error', 'externalSessions.browseLinkFailed']] : [],
+        );
     });
 
     it('fences a candidate press captured before the scope changed', async () => {
@@ -2267,6 +2382,9 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
 
         const retainedInputs = daemonProjectionState.current.inputs;
+        const projectionReads = () => network.requests.filter(({ method, targetId }) =>
+            method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE && targetId === 'machine-1').length;
+        const readsBeforeRefresh = projectionReads();
         const onPress = screen.findByTestId('direct-session-candidate:codex-session-1')?.props.onPress;
         expect(typeof onPress).toBe('function');
 
@@ -2275,6 +2393,10 @@ describe('ExternalSessionsBrowseScreen', () => {
             inputs: retainedInputs,
         };
         await screen.update(<ExternalSessionsBrowseScreen onRequestClose={() => undefined} />);
+        await waitForHomeGovernance(() => {
+            expect(projectionReads()).toBeGreaterThan(readsBeforeRefresh);
+            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+        });
         daemonProjectionState.current = {
             phase: 'ready',
             inputs: retainedInputs,
@@ -2282,7 +2404,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         await screen.update(<ExternalSessionsBrowseScreen onRequestClose={() => undefined} />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(candidatesListSpy).toHaveBeenCalledTimes(2);
+            expect(candidatesListSpy).toHaveBeenCalledTimes(1);
             expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
         });
 
@@ -2305,6 +2427,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const retainedInputs = daemonProjectionState.current.inputs;
         daemonProjectionState.current = {
             phase: 'loading',
+            authorityChanged: true,
             inputs: retainedInputs,
         };
         await screen.update(<ExternalSessionsBrowseScreen onRequestClose={() => undefined} />);
@@ -2358,6 +2481,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const retainedInputs = daemonProjectionState.current.inputs;
         daemonProjectionState.current = {
             phase: 'loading',
+            authorityChanged: true,
             inputs: retainedInputs,
         };
         await screen.update(<ExternalSessionsBrowseScreen onRequestClose={() => undefined} />);
@@ -2551,6 +2675,7 @@ describe('ExternalSessionsBrowseScreen', () => {
             remoteSessionId: 'omp-session-1',
             titleHint: 'Existing oh-my-pi Session',
             directoryHint: '/tmp/omp-worktree',
+            sourceDates: { updatedAtMs: 1_700_000_000_000 },
             source: {
                 kind: 'ohMyPiAgentDir',
                 agentDir: '/tmp/omp-agent',

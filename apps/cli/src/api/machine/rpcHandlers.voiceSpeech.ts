@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { DAEMON_VOICE_SPEECH_INPUT_MAX_BYTES as VOICE_SPEECH_INPUT_MAX_BYTES, DAEMON_VOICE_SPEECH_OUTPUT_MAX_BYTES as VOICE_SPEECH_OUTPUT_MAX_BYTES, DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_MAX_BYTES as VOICE_SPEECH_TRANSFER_CHUNK_MAX_BYTES, DaemonVoiceSpeechCatalogRequestSchema, DaemonVoiceSpeechSettingsActionRequestSchema, DaemonVoiceSpeechSettingsActionResponseSchema, DaemonVoiceSpeechDownloadAbortRequestSchema, DaemonVoiceSpeechDownloadAbortResponseSchema, DaemonVoiceSpeechDownloadChunkRequestSchema, DaemonVoiceSpeechDownloadChunkResponseSchema, DaemonVoiceSpeechDownloadFinalizeRequestSchema, DaemonVoiceSpeechDownloadFinalizeResponseSchema, DaemonVoiceSpeechSynthesizeRequestSchema, DaemonVoiceSpeechSynthesizeResponseSchema, DaemonVoiceSpeechTranscribeUploadAbortRequestSchema, DaemonVoiceSpeechTranscribeUploadAbortResponseSchema, DaemonVoiceSpeechTranscribeUploadChunkRequestSchema, DaemonVoiceSpeechTranscribeUploadChunkResponseSchema, DaemonVoiceSpeechTranscribeUploadFinalizeRequestSchema, DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpeechTranscribeUploadInitRequestSchema, DaemonVoiceSpeechTranscribeUploadInitResponseSchema, DaemonVoiceSpeechTranscribeRequestSchema, DaemonVoiceSpeechTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
-import { VoiceProviderCatalogResponseSchema } from '@happier-dev/protocol/voice/providerOperations';
+import { VoiceProviderCatalogResponseSchema, VoiceProviderOperationErrorCodeSchema } from '@happier-dev/protocol/voice/providerOperations';
 import { VoiceProviderSettingsEnvelopeV1Schema } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import { VoiceProviderSettingsJsonValueV1Schema } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import { admitDeclaredSessionVoicePreferenceV1, readSessionVoiceSettingFieldV1,
@@ -50,7 +50,9 @@ import {
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import type { RegisteredSpeechProviderRuntime } from '@/plugins/runtime/lifecycle/contributions/targetVoiceSpeech';
+import { isProvenPreDispatchConnectionFailure } from '../client/classifyServerEndpointError';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
+import { createFinalizedUploadHold } from './finalizedUploadHold';
 import { readVoiceSpeechSettingsSnapshot } from './voiceSpeechSettings';
 
 type VoiceSpeechTargetRef = Readonly<{ pluginId: string; localId: string }>;
@@ -237,7 +239,7 @@ function resolveSpeechCredentialAccess(input: Readonly<{
 export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
   machineId?: string | null;
-  resolveSpeechRuntime?(target: VoiceSpeechTargetRef): Promise<VoiceSpeechRuntimeLease>;
+  resolveSpeechRuntime?(target: VoiceSpeechTargetRef, context?: RpcHandlerContext): Promise<VoiceSpeechRuntimeLease>;
   resolveRawCredentialDependencies?(): Promise<RawCredentialDependencies | null>;
 }>): MachineVoiceSpeechRpcRegistration {
   const ttlMs = Math.max(1_000, Math.trunc(configuration.filesTransferSessionTtlMs || 60_000));
@@ -245,16 +247,12 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     VOICE_SPEECH_TRANSFER_CHUNK_MAX_BYTES,
     Math.max(1, Math.trunc(configuration.filesTransferChunkBytes)),
   );
-  const uploadStore = new TransferSessionStore({ ttlMs });
-  const downloadStore = new TransferSessionStore({ ttlMs });
+  // Nothing else sweeps these stores, so each owns its sessions' deadline.
+  const uploadStore = new TransferSessionStore({ ttlMs, expiryTrigger: 'self' });
+  const downloadStore = new TransferSessionStore({ ttlMs, expiryTrigger: 'self' });
   const uploads = createTransferSessionLifecycle({ store: uploadStore, chunkSizeBytes });
   const downloads = createTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes });
-  const uploadMetadata = new Map<string, UploadMetadata>();
-  const finalizedUploads = new Map<string, FinalizedUpload>();
-  const finalizedUploadTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const downloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const downloadFiles = new Map<string, string>();
-  const outputFiles = new Set<string>();
+  const finalizedUploads = createFinalizedUploadHold<FinalizedUpload>(ttlMs);
   let outputRootPromise: Promise<string> | null = null;
   let disposed = false;
   const resolveRawCredentialDependencies: () => Promise<RawCredentialDependencies | null> =
@@ -264,7 +262,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       return Object.freeze({ credentials: storedCredentials });
     });
 
-  const resolveSpeechRuntime = params.resolveSpeechRuntime ?? (async (target: VoiceSpeechTargetRef): Promise<VoiceSpeechRuntimeLease> => {
+  const resolveSpeechRuntime = params.resolveSpeechRuntime ?? (async (target: VoiceSpeechTargetRef, context?: RpcHandlerContext): Promise<VoiceSpeechRuntimeLease> => {
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
     try {
       await lease.registry.activateContributionsOnDemand([{
@@ -283,6 +281,8 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       >();
       let readAccountSettingsSnapshot = getActiveAccountSettingsSnapshot;
       const credentialResolver = createVoiceCredentialResolver({ machineId: params.machineId ?? null,
+        ...(lease.registry.secretSources ? { secretSources: lease.registry.secretSources } : {}),
+        ...(context?.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
         getSnapshot: () => readAccountSettingsSnapshot() });
       const manifest = lease.registry.contributes.activationTargets.find((candidate) => (
         candidate.pluginId === target.pluginId
@@ -325,7 +325,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
         if (!readAccountSettingsSnapshot() && dependencies?.ensureAccountSettingsSnapshot) {
           await dependencies.ensureAccountSettingsSnapshot();
         } else if (!readAccountSettingsSnapshot() && dependencies?.credentials) {
-          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: dependencies.credentials });
+          await warmActiveAccountSettingsSnapshotBestEffort({ credentials: dependencies.credentials, notificationChannels: 'skip' });
         }
         await credentialResolver.prepareForOperation();
         if (!speech.isCurrent()) {
@@ -341,6 +341,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
               voiceProviders,
               provider: target,
               kind: 'speech',
+              realm: 'daemon',
               phase,
               credentialResolver,
               ...(connectedAccounts ? { connectedAccounts } : {}),
@@ -360,6 +361,8 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
                 throw Object.assign(new Error('provider_unavailable'), { code: 'provider_unavailable' });
               }
               rawCredentialMaterializers.set(phase, createDaemonPluginRawCredentialMaterializer({
+                ...(context?.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
+                ...(lease.registry.secretSources ? { secretSources: lease.registry.secretSources } : {}),
                 binding: {
                   manifest,
                   contribution: target,
@@ -457,37 +460,11 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
 
   const outputRoot = async () => outputRootPromise ??= Promise.resolve(createHappierTempDir({ purpose: 'voice-speech' }));
   const clearUpload = async (uploadId: string) => {
-    const timer = finalizedUploadTimers.get(uploadId);
-    if (timer) clearTimeout(timer);
-    finalizedUploadTimers.delete(uploadId);
-    const finalized = finalizedUploads.get(uploadId);
-    finalizedUploads.delete(uploadId);
-    uploadMetadata.delete(uploadId);
     await uploads.abortUploadTransferSession({ uploadId }).catch(() => undefined);
-    if (finalized) await rm(finalized.path, { force: true }).catch(() => undefined);
-  };
-  const scheduleUploadExpiry = (uploadId: string) => {
-    const existing = finalizedUploadTimers.get(uploadId);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => { void clearUpload(uploadId); }, ttlMs);
-    timer.unref?.();
-    finalizedUploadTimers.set(uploadId, timer);
+    await finalizedUploads.discard(uploadId);
   };
   const clearDownload = async (downloadId: string) => {
-    const timer = downloadTimers.get(downloadId);
-    if (timer) clearTimeout(timer);
-    downloadTimers.delete(downloadId);
     await downloads.abortDownloadTransferSession({ downloadId }).catch(() => undefined);
-    const filePath = downloadFiles.get(downloadId);
-    downloadFiles.delete(downloadId);
-    if (filePath) outputFiles.delete(filePath);
-  };
-  const scheduleDownloadExpiry = (downloadId: string) => {
-    const existing = downloadTimers.get(downloadId);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => { void clearDownload(downloadId); }, ttlMs);
-    timer.unref?.();
-    downloadTimers.set(downloadId, timer);
   };
   const runBounded = async <T>(
     operation: (signal: AbortSignal) => Promise<T>,
@@ -495,11 +472,8 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     transportSignal?: AbortSignal,
   ): Promise<T> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
-    timer.unref?.();
     const signal = AbortSignal.any([
       controller.signal,
-      lease.retirementSignal,
       ...(transportSignal ? [transportSignal] : []),
     ]);
     try {
@@ -511,12 +485,8 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       if (transportSignal?.aborted) {
         throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
       }
-      if (controller.signal.aborted) {
-        throw Object.assign(new Error('request_timeout'), { code: 'request_timeout' });
-      }
       throw error;
     } finally {
-      clearTimeout(timer);
       if (!controller.signal.aborted) controller.abort();
     }
   };
@@ -527,10 +497,9 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   const assertOperationMayPublish = (
     lease: VoiceSpeechRuntimeLease,
     signal: AbortSignal,
-    isOperationCurrent: (() => boolean) | undefined = undefined,
   ) => {
     throwIfTransportCancelled(signal);
-    if (!lease.isCurrent() || isOperationCurrent?.() === false) {
+    if (!lease.isCurrent()) {
       throw Object.assign(new Error('provider_unavailable'), { code: 'provider_unavailable' });
     }
   };
@@ -589,7 +558,6 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       return Object.freeze({
         correspondence,
         appliedVoice,
-        isCurrent,
         context: Object.freeze({
           credentials,
           settings: correspondence.settings,
@@ -629,17 +597,17 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   };
   const classify = (error: unknown) => {
     const code = (error as { code?: unknown } | null)?.code;
-    if (code === 'credential_unavailable' || code === 'plugin_voice_credential_access_unavailable') {
+    const providerCode = VoiceProviderOperationErrorCodeSchema.safeParse(code);
+    if (providerCode.success) return { ok: false as const, errorCode: providerCode.data };
+    if (code === 'plugin_voice_credential_access_unavailable') {
       return { ok: false as const, errorCode: 'credential_unavailable' as const };
     }
-    if (code === 'provider_unavailable' || code === 'plugin_final_generation_retired') {
+    if (code === 'plugin_final_generation_retired' || isProvenPreDispatchConnectionFailure(error)) {
       return { ok: false as const, errorCode: 'provider_unavailable' as const };
     }
     if (code === 'provider_settings_invalid') return { ok: false as const, errorCode: 'invalid_parameters' as const };
-    if (code === 'cancelled') return { ok: false as const, errorCode: 'cancelled' as const };
-    if (code === 'request_timeout') return { ok: false as const, errorCode: 'request_timeout' as const };
     if ((error as { name?: unknown } | null)?.name === 'AbortError') return { ok: false as const, errorCode: 'request_timeout' as const };
-    if (code === 'provider_response_invalid' || code === 'plugin_voice_provider_result_invalid') {
+    if (code === 'plugin_voice_provider_result_invalid') {
       return { ok: false as const, errorCode: 'provider_response_invalid' as const };
     }
     return { ok: false as const, errorCode: 'internal_error' as const };
@@ -659,7 +627,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     const { target, catalog } = parsed.data;
     let lease: VoiceSpeechRuntimeLease | null = null;
     try {
-      lease = await resolveSpeechRuntime(target);
+      lease = await resolveSpeechRuntime(target, context);
       if (
         !lease.runtime.catalog
         || !lease.contribution.catalogs?.some((declaration) => declaration.kind === catalog)
@@ -671,7 +639,9 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
           { catalog },
           operation.context,
         );
-        assertOperationMayPublish(lease!, signal, operation.isCurrent);
+        // The catalog is the receipt of the admitted finite read. New HTTP
+        // and credential acquisition still use the captured operation owner.
+        throwIfTransportCancelled(signal);
         const validated = VoiceProviderCatalogResponseSchema.safeParse({ ok: true, items: result });
         if (!validated.success) {
           throw Object.assign(new Error('provider_response_invalid'), { code: 'provider_response_invalid' });
@@ -693,7 +663,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     if (!parsed.success) return DaemonVoiceSpeechSettingsActionResponseSchema.parse(invalid);
     let lease: VoiceSpeechRuntimeLease | null = null;
     try {
-      lease = await resolveSpeechRuntime(parsed.data.target);
+      lease = await resolveSpeechRuntime(parsed.data.target, context);
       const declared = lease.contribution.settings.actions?.some(
         (action) => action.id === parsed.data.actionId,
       ) === true;
@@ -738,7 +708,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
             tools: Object.freeze([]),
           },
         );
-        assertOperationMayPublish(lease!, signal, isCurrent);
+        throwIfTransportCancelled(signal);
         const validated = DaemonVoiceSpeechSettingsActionResponseSchema.safeParse({
           ok: true,
           patch: result.patch,
@@ -764,13 +734,14 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
         target: {
           destPath: 'voice-speech-transcribe', destDisplayPath: 'voice-speech-transcribe',
           expectedSizeBytes: upload.sizeBytes, overwrite: true,
-          finalizeUpload: async ({ tempPath, sizeBytes }) => ({ success: true, path: tempPath, sizeBytes }),
+          finalizeUpload: async ({ tempPath, sizeBytes }) => ({
+            success: true, path: tempPath, sizeBytes,
+            result: { target, ...upload, path: tempPath, sizeBytes } satisfies FinalizedUpload,
+          }),
         },
         recipientSecretKeySeed: recipient.recipientSecretKeySeed,
         recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
-      uploadMetadata.set(session.uploadId, { target, ...upload });
-      scheduleUploadExpiry(session.uploadId);
       return DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse({
         success: true,
         uploadId: session.uploadId,
@@ -785,20 +756,17 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     const parsed = DaemonVoiceSpeechTranscribeUploadChunkRequestSchema.safeParse(raw);
     if (!parsed.success) return transferInvalid;
     const response = await uploads.writeUploadTransferChunk(parsed.data);
-    if (!response.success) return uploadMetadata.has(parsed.data.uploadId) ? transferFailure('transfer_failed') : transferFailure('transfer_not_found');
-    scheduleUploadExpiry(parsed.data.uploadId);
+    if (!response.success) return uploadStore.getUploadSession(parsed.data.uploadId) ? transferFailure('transfer_failed') : transferFailure('transfer_not_found');
     return DaemonVoiceSpeechTranscribeUploadChunkResponseSchema.parse({ success: true });
   });
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_FINALIZE, async (raw: unknown) => {
     const parsed = DaemonVoiceSpeechTranscribeUploadFinalizeRequestSchema.safeParse(raw);
     if (!parsed.success) return transferInvalid;
-    const metadata = uploadMetadata.get(parsed.data.uploadId);
-    if (!metadata) return transferFailure('transfer_not_found');
+    if (!uploadStore.getUploadSession(parsed.data.uploadId)) return transferFailure('transfer_not_found');
     const result = await uploads.finalizeUploadTransferSession(parsed.data);
-    if (!result.success) return transferFailure('transfer_failed');
-    uploadMetadata.delete(parsed.data.uploadId);
-    finalizedUploads.set(parsed.data.uploadId, { ...metadata, path: result.finalized.path, sizeBytes: result.finalized.sizeBytes });
-    scheduleUploadExpiry(parsed.data.uploadId);
+    const finalized = result.success ? result.finalized.result as FinalizedUpload | undefined : undefined;
+    if (!result.success || !finalized) return transferFailure('transfer_failed');
+    finalizedUploads.hold(parsed.data.uploadId, finalized);
     return DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema.parse({ success: true, uploadId: parsed.data.uploadId, sizeBytes: result.finalized.sizeBytes, sha256: result.sha256 });
   });
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_ABORT, async (raw: unknown) => {
@@ -817,7 +785,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     if (!parsed.success) return invalid;
     const { target, requestId, mimeType, uploadId } = parsed.data;
     try {
-      lease = await resolveSpeechRuntime(target);
+      lease = await resolveSpeechRuntime(target, context);
     } catch (error) {
       return classify(error);
     }
@@ -825,7 +793,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       await lease.release();
       return invalid;
     }
-    uploaded = finalizedUploads.get(uploadId);
+    uploaded = finalizedUploads.peek(uploadId);
     const maxInputBytes = Math.min(
       VOICE_SPEECH_INPUT_MAX_BYTES,
       lease.contribution.limits?.transcribe?.maxInputBytes ?? VOICE_SPEECH_INPUT_MAX_BYTES,
@@ -839,10 +807,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       await lease.release();
       return invalid;
     }
-    finalizedUploads.delete(uploadId);
-    const uploadTimer = finalizedUploadTimers.get(uploadId);
-    if (uploadTimer) clearTimeout(uploadTimer);
-    finalizedUploadTimers.delete(uploadId);
+    finalizedUploads.take(uploadId);
     try {
       const result = await runBounded(async (signal) => {
         const bytes = new Uint8Array(await readFile(uploaded!.path));
@@ -860,7 +825,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
           },
           operation.context,
         );
-        assertOperationMayPublish(lease!, signal, operation.isCurrent);
+        throwIfTransportCancelled(signal);
         return Object.freeze({ ok: true as const, ...validateTranscriptionResult(providerResult, requestId) });
       }, lease, context?.signal);
       return DaemonVoiceSpeechTranscribeResponseSchema.parse(result);
@@ -892,7 +857,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       return invalid;
     }
     try {
-      lease = await resolveSpeechRuntime(target);
+      lease = await resolveSpeechRuntime(target, context);
       if (!lease.runtime.synthesize) return invalid;
       return await runBounded(async (signal) => {
         assertOperationMayPublish(lease!, signal);
@@ -915,7 +880,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
           },
           operation.context,
         );
-        assertOperationMayPublish(lease!, signal, operation.isCurrent);
+        throwIfTransportCancelled(signal);
         const synthesized = validateAndCopySynthesisResult(
           providerResult,
           requestId,
@@ -925,19 +890,16 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
           ),
         );
         const root = await outputRoot();
-        assertOperationMayPublish(lease!, signal, operation.isCurrent);
+        throwIfTransportCancelled(signal);
         filePath = join(root, `${randomUUID()}.audio`);
         await writeFile(filePath, synthesized.bytes, { mode: 0o600, signal });
-        outputFiles.add(filePath);
-        assertOperationMayPublish(lease!, signal, operation.isCurrent);
+        throwIfTransportCancelled(signal);
         const session = await downloads.openDownloadTransferSession({
           source: { filePath, deleteFileOnClose: true, sizeBytes: synthesized.bytes.byteLength, name: 'voice-speech-audio' },
           recipientPublicKeyBase64,
         });
         downloadId = session.downloadId;
-        downloadFiles.set(session.downloadId, filePath);
-        scheduleDownloadExpiry(session.downloadId);
-        assertOperationMayPublish(lease!, signal, operation.isCurrent);
+        throwIfTransportCancelled(signal);
         return DaemonVoiceSpeechSynthesizeResponseSchema.parse(Object.freeze({
           ok: true as const, requestId, downloadId: session.downloadId,
           chunkSizeBytes: session.chunkSizeBytes, sizeBytes: synthesized.bytes.byteLength, mimeType: synthesized.mimeType,
@@ -947,7 +909,6 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     } catch (error) {
       if (downloadId) await clearDownload(downloadId);
       else if (filePath) {
-        outputFiles.delete(filePath);
         await rm(filePath, { force: true }).catch(() => undefined);
       }
       return classify(error);
@@ -959,7 +920,6 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     const response = await downloads.readDownloadTransferChunk(parsed.data);
     if (!response.success) return transferFailure('transfer_not_found');
     if (!('payloadBase64' in response)) return transferFailure('transfer_failed');
-    scheduleDownloadExpiry(parsed.data.downloadId);
     return DaemonVoiceSpeechDownloadChunkResponseSchema.parse(response);
   });
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_FINALIZE, async (raw: unknown) => {
@@ -979,15 +939,9 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   return Object.freeze({
     async dispose() {
       disposed = true;
-      for (const timer of finalizedUploadTimers.values()) clearTimeout(timer);
-      finalizedUploadTimers.clear();
-      for (const timer of downloadTimers.values()) clearTimeout(timer);
-      downloadTimers.clear();
-      for (const uploadId of [...finalizedUploads.keys()]) await clearUpload(uploadId);
+      await finalizedUploads.discardAll();
       await uploadStore.dispose();
       await downloadStore.dispose();
-      for (const path of outputFiles) await rm(path, { force: true }).catch(() => undefined);
-      outputFiles.clear();
       if (outputRootPromise) await removeHappierTempDirAsync(await outputRootPromise).catch(() => undefined);
     },
   });

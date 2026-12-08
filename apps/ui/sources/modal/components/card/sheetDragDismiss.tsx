@@ -1,11 +1,9 @@
 import * as React from 'react';
-import { Animated, PanResponder, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, PanResponder, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { t } from '@/text';
 
 /**
  * Drag to dismiss for the app's bottom sheet (`BaseModal placement="bottom"` + `ModalCardFrame
@@ -14,9 +12,22 @@ import { t } from '@/text';
  * gesture works. Escape, the scrim and Back keep closing it as before.
  */
 const SheetDismissContext = React.createContext<(() => void) | null>(null);
+const BottomSheetContext = React.createContext(false);
 
-export function SheetDismissProvider(props: Readonly<{ onDismiss: (() => void) | null; children: React.ReactNode }>): React.ReactElement {
-    return <SheetDismissContext.Provider value={props.onDismiss}>{props.children}</SheetDismissContext.Provider>;
+export function SheetDismissProvider(props: Readonly<{
+    isBottomSheet: boolean;
+    onDismiss: (() => void) | null;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    return (
+        <BottomSheetContext.Provider value={props.isBottomSheet}>
+            <SheetDismissContext.Provider value={props.onDismiss}>{props.children}</SheetDismissContext.Provider>
+        </BottomSheetContext.Provider>
+    );
+}
+
+export function useIsBottomSheet(): boolean {
+    return React.useContext(BottomSheetContext);
 }
 
 export function useSheetDismiss(): (() => void) | null {
@@ -48,7 +59,7 @@ export function useSheetDrag(onDismiss: (() => void) | null) {
     const height = React.useRef(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => { height.current = event.nativeEvent.layout.height; }, []);
     const handlers = React.useMemo(() => PanResponder.create({
-        // A tap belongs to the close button; take over only once the pointer starts a drag.
+        // Take over only once the pointer starts a drag; tapping the grabber does not dismiss.
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_event, gesture) => onDismiss !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx),
         onPanResponderMove: (_event, gesture) => { offset.setValue(Math.max(0, gesture.dy)); },
@@ -66,30 +77,52 @@ export function useSheetDrag(onDismiss: (() => void) | null) {
     return { offset, panHandlers: handlers.panHandlers, onLayout };
 }
 
-/** The grabber at the top of a dismissible sheet: where the drag starts, and its accessible close. */
+type SheetPanHandlers = ReturnType<typeof PanResponder.create>['panHandlers'];
+const SheetDragHandlersContext = React.createContext<SheetPanHandlers | null>(null);
+
+/** The dismissible sheet frame shares its drag with the zones inside it; outside one, zones are plain views. */
+export function SheetDragHandlersProvider(props: Readonly<{ panHandlers: SheetPanHandlers | null; children: React.ReactNode }>): React.ReactElement {
+    return <SheetDragHandlersContext.Provider value={props.panHandlers}>{props.children}</SheetDragHandlersContext.Provider>;
+}
+
+/** The presenting sheet frame's drag, for a retained body that carries it to the frame that now presents it. */
+export function useSheetDragHandlers(): SheetPanHandlers | null {
+    return React.useContext(SheetDragHandlersContext);
+}
+
+/**
+ * The sheet's top, where a finger takes it down as on the grabber: its band, or the own title of a body that
+ * leads with one (a reading sheet with no band). Only a mostly vertical drag is taken, so taps, the controls
+ * inside and sideways gestures keep working. Outside a dismissible sheet it is a plain view.
+ */
+export function SheetDragZone(props: Readonly<{ style?: StyleProp<ViewStyle>; testID?: string; children: React.ReactNode }>): React.ReactElement {
+    const panHandlers = useSheetDragHandlers();
+    return <View testID={props.testID} style={props.style} {...panHandlers}>{props.children}</View>;
+}
+
+// The grabber stands 6 from the sheet's top (deploy-flow-final f-*-390); the zone keeps its 17, so what sits under it
+// does not move.
+const GRABBER_PAD_TOP_PX = 6;
+const GRABBER_HEIGHT_PX = 5;
+const GRABBER_PAD_BOTTOM_PX = 6;
+/** The height the grabber's zone takes above a dismissible sheet's content, so a body sized to the sheet fits under it. */
+export const SHEET_GRABBER_ZONE_PX = GRABBER_PAD_TOP_PX + GRABBER_HEIGHT_PX + GRABBER_PAD_BOTTOM_PX;
+
+/** The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control. */
 export function SheetGrabber(props: Readonly<{
-    onDismiss: () => void;
-    panHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
+    panHandlers: SheetPanHandlers;
     testID?: string;
 }>): React.ReactElement {
     return (
         <View {...props.panHandlers}>
-            <HappierPressable
-                testID={props.testID}
-                style={styles.zone}
-                accessibilityRole="button"
-                accessibilityLabel={t('common.close')}
-                accessibilityActions={[{ name: 'activate', label: t('common.close') }]}
-                onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'activate') props.onDismiss(); }}
-                onPress={props.onDismiss}
-            >
+            <View testID={props.testID} style={styles.zone} accessible={false} aria-hidden importantForAccessibility="no-hide-descendants">
                 <View style={styles.grabber} />
-            </HappierPressable>
+            </View>
         </View>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
-    zone: { alignSelf: 'stretch', alignItems: 'center', paddingTop: theme.space.s8, paddingBottom: theme.space.s4 },
-    grabber: { width: 36, height: 5, borderRadius: 2.5, backgroundColor: theme.colors.border.strong },
+    zone: { alignSelf: 'stretch', alignItems: 'center', paddingTop: GRABBER_PAD_TOP_PX, paddingBottom: GRABBER_PAD_BOTTOM_PX },
+    grabber: { width: 36, height: GRABBER_HEIGHT_PX, borderRadius: 2.5, backgroundColor: theme.colors.border.strong },
 }));

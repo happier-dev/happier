@@ -1,7 +1,9 @@
 import { ProbedResourceCache, type ProbedResourceSnapshot } from '@happier-dev/protocol/common/probedResourceCache';
 import { MMKV } from 'react-native-mmkv';
 import type { RpcRequestDisposition } from '@happier-dev/sync-client';
+import type { CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 
 type PersistedEntry<T> = Readonly<{ updatedAt: number; value: T }>;
@@ -10,7 +12,9 @@ type PersistedState<T> = Readonly<{ version: number; entries: Record<string, Per
 export type ProbedResourceFailure = Readonly<{
     reason?: 'error' | 'not-supported' | 'outcomeUnknown';
     errorCode?: string;
+    retryable?: boolean;
     requestDisposition?: RpcRequestDisposition;
+    failureCause?: CapabilityInvokeFailure['failureCause'];
 }>;
 
 export class ProbedResourceError extends Error {
@@ -33,12 +37,16 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
     errorCooldownMs: number;
     normalizePersistedValue: (raw: unknown) => T | null;
     deleteOnPersistVersionMismatch?: boolean;
+    /** The owner's own entries beside this store; they leave with the same Account. */
+    onAccountRetired?: () => void;
 }>): Readonly<{
     getSnapshot: (key: string) => ProbedResourceSnapshot<T>;
     writeSuccess: (key: string, value: T, nowMs?: number) => void;
     writeError: (key: string, error: Error, nowMs?: number) => void;
     runDedupe: <R>(key: string, run: (signal: AbortSignal) => Promise<R>, signal?: AbortSignal) => Promise<R>;
     hasPending: (key: string) => boolean;
+    /** What this device kept, newest first. */
+    listRetained: () => ReadonlyArray<readonly [string, PersistedEntry<T>]>;
     resetForTests: () => void;
 }> {
     const cache = new ProbedResourceCache<T>({
@@ -48,9 +56,11 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
 
     const isWebRuntime = typeof window !== 'undefined' && typeof document !== 'undefined';
     const storageScope = isWebRuntime ? null : readStorageScopeFromEnv();
-    const storage = isWebRuntime
-        ? null
-        : (storageScope ? new MMKV({ id: scopedStorageId(params.cacheId, storageScope) }) : new MMKV());
+    let storage: MMKV | null = null;
+    function getStorage(): MMKV | null {
+        if (isWebRuntime) return null;
+        return (storage ??= (storageScope ? new MMKV({ id: scopedStorageId(params.cacheId, storageScope) }) : new MMKV()));
+    }
 
     let persistedState: PersistedState<T> | null = null;
     const inflight = new Map<string, { promise: Promise<unknown>; controller: AbortController; consumers: number }>();
@@ -64,7 +74,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             }
         }
         try {
-            return storage?.getString(params.persistKey) ?? null;
+            return getStorage()?.getString(params.persistKey) ?? null;
         } catch {
             return null;
         }
@@ -80,7 +90,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             return;
         }
         try {
-            storage?.set(params.persistKey, value);
+            getStorage()?.set(params.persistKey, value);
         } catch {
             // ignore
         }
@@ -96,7 +106,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             return;
         }
         try {
-            storage?.delete(params.persistKey);
+            getStorage()?.delete(params.persistKey);
         } catch {
             // ignore
         }
@@ -170,7 +180,21 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
         writePersistedString(JSON.stringify(next));
     }
 
-    ensureHydrated();
+    function clearEverything(): void {
+        for (const flight of inflight.values()) flight.controller.abort();
+        inflight.clear();
+        cache.clear();
+        persistedState = null;
+        deletePersistedString();
+    }
+
+    // Hydrate lazily on first read/write so importing probe caches never opens MMKV on cold boot.
+    // A probe key names a Machine, never an Account, and answers survive on this device.
+    subscribeHomeCredentialChange((_event, { accountLeft }) => {
+        if (!accountLeft) return;
+        clearEverything();
+        params.onAccountRetired?.();
+    });
 
     return {
         getSnapshot: (key: string) => {
@@ -187,6 +211,10 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             cache.setError(key, error, nowMs);
         },
         hasPending: (key) => inflight.has(key),
+        listRetained: () => {
+            ensureHydrated();
+            return Object.entries(persistedState?.entries ?? {});
+        },
         runDedupe: <R,>(key: string, run: (signal: AbortSignal) => Promise<R>, signal?: AbortSignal): Promise<R> => {
             ensureHydrated();
             const abortError = () => Object.assign(new Error('Probe consumer cancelled'), { name: 'AbortError' });
@@ -225,12 +253,6 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
                 );
             });
         },
-        resetForTests: () => {
-            for (const flight of inflight.values()) flight.controller.abort();
-            inflight.clear();
-            cache.clear();
-            persistedState = null;
-            deletePersistedString();
-        },
+        resetForTests: clearEverything,
     };
 }

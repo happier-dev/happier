@@ -210,7 +210,11 @@ test('prepared compiler partitions check every owner exactly once without a whol
   const complete: string[] = [];
   const ui: string[] = [];
   const host: string[] = [];
-  for (const [compilerPartition, executed] of [[undefined, complete], ['ui', ui], ['host', host]] as const) {
+  const cli: string[] = [];
+  const hostRest: string[] = [];
+  for (const [compilerPartition, executed] of [
+    [undefined, complete], ['ui', ui], ['host', host], ['cli', cli], ['host-rest', hostRest],
+  ] as const) {
     await runRootTypecheck({
       compilerOnly: true,
       preparedWorkspaces: true,
@@ -221,7 +225,9 @@ test('prepared compiler partitions check every owner exactly once without a whol
   assert.deepEqual(ui, ['apps/ui/tsconfig.json']);
   assert.deepEqual(host, complete.filter((id) => id !== 'apps/ui/tsconfig.json'));
   assert.equal(new Set([...ui, ...host]).size, complete.length);
-  assert.equal(ui.length + host.length, complete.length);
+  assert.deepEqual(cli, ['apps/cli/tsconfig.json']);
+  assert.deepEqual(hostRest, host.filter((id) => !cli.includes(id)));
+  assert.equal(ui.length + cli.length + hostRest.length, complete.length);
 });
 
 test('compiler partition selection is rejected outside compiler-only mode before execution', async () => {
@@ -241,7 +247,7 @@ test('public compiler entry refuses malformed partition selection instead of loa
     ], { encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /compiler partition must be ui or host/u);
+    assert.match(result.stderr, /compiler partition must be one of/u);
   }
 });
 

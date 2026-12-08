@@ -5,6 +5,17 @@ import type { TranscriptObservationMetadata } from "./transcriptObservationProve
 import type { TranscriptAccountActorMetadata } from "./transcriptAccountActor.js";
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+
+import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+
+export type McpAppToolResultReference = Readonly<{
+    appRef: string;
+    title: string;
+    input: JsonObject;
+    result: JsonObject;
+}>;
 
 export type ToolCall = {
     // Provider-side identifier for this tool call (e.g. ACP callId, Claude tool_use id).
@@ -20,7 +31,15 @@ export type ToolCall = {
     completedAt: number | null;
     description: string | null;
     result?: any;
+    mcpApp?: McpAppToolResultReference;
+    toolOutputAvailability?: SessionMessageToolOutputAvailability;
+    toolOutputMessageId?: string;
+    toolOutputUpdatedAt?: number;
     permission?: {
+        nativeChoices?: NativePermissionChoicesV1;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
+        /** The offered choice that was applied; its label is read from `nativeChoices`. */
+        nativeChoice?: NativePermissionChoiceAnswerV1;
         id: string;
         /** Exact request custody; never inferred from the Session's latest turn. */
         turnId?: string;

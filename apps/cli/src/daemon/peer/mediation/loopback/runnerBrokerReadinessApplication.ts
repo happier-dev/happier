@@ -1,5 +1,7 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import fastify, { type FastifyInstance } from 'fastify';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1, RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { RunnerBrokerReadinessRequestV1Schema } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
 import type { RunnerBrokerReadinessRequestV1, RunnerBrokerReadinessResponseV1 } from '@happier-dev/protocol/teams';
@@ -17,7 +19,7 @@ export type RunnerBrokerReadinessLocalCurrentnessCheck = (
     modelId: RunnerBrokerReadinessRequestV1['modelId'];
   }>,
   signal: AbortSignal,
-) => Promise<'available' | 'source_unavailable' | 'update_required'>;
+) => Promise<RunnerBrokerReadinessResponseV1['readiness']>;
 
 export function registerRunnerBrokerReadinessApplication(
   app: FastifyInstance,
@@ -49,7 +51,10 @@ export function registerRunnerBrokerReadinessApplication(
           },
           abort.signal,
         );
-        if (currentness !== 'available') response = { ...response, readiness: { kind: currentness } };
+        if (currentness.kind !== 'available') {
+          const failureCause = readActionOutputDiagnostic(currentness)?.failureCause;
+          response = { ...response, readiness: currentness, ...(failureCause ? { failureCause } : {}) };
+        }
       }
       abort.signal.throwIfAborted();
       return reply.code(200).send(response);
@@ -61,7 +66,8 @@ export function registerRunnerBrokerReadinessApplication(
         && homeStatus !== 429
         ? 403
         : 503;
-      return reply.code(status).send();
+      return reply.code(status).send({ failureCause: readActionOutputDiagnostic(error)?.failureCause
+        ?? projectActionFailureCauseV1(error, 'runner.broker_readiness') });
     } finally {
       request.raw.off('aborted', onClose);
     }

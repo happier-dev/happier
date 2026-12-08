@@ -1,4 +1,7 @@
+import { useSessionOrganizationEditors } from '@/components/sessions/organization/useSessionOrganizationEditors';
+import { createUiSessionPresenterCommand } from '@/components/sessions/actions/sessionMenuCommands';
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -8,7 +11,9 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -16,15 +21,17 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import {
   useWorkspaceRefs,
   storage,
+  useSessionSelector,
   useProfile,
   useSetting,
-  useSettings,
+  useActiveServerAccountScope,
   useSessionOrganizationProjection,
-  useMachineListByServerId,
+  useServerScopedMachine,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -33,18 +40,14 @@ import {
   useSessionStatus,
 } from '@/utils/sessions/sessionUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
-import {
-  isVersionSupported,
-  MINIMUM_CLI_VERSION,
-} from '@/utils/system/versionUtils';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { getAgentVendorResumeId } from '@/agents/runtime/resumeCapabilities';
-import { useSessionCollaborationDestinationAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useOpenSessionCollaboration } from '@/components/sessions/collaboration/useOpenSessionCollaboration';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   isSessionContentReadable,
   readSessionContentAvailability,
@@ -55,15 +58,16 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
 import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
-import { runSessionHandoffPickerFlow } from '@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow';
-import { resolveSessionHandoffSourceMachineId } from '@/sync/domains/sessionHandoff/resolveSessionHandoffSourceMachineId';
-import { resolveSessionHandoffUiAvailability } from '@/sync/domains/sessionHandoff/resolveSessionHandoffUiAvailability';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useSessionHandoffAction } from '@/sync/domains/sessionHandoff/useSessionHandoffAction';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
-import { useSessionHandoffSourceReachability } from '@/sync/domains/sessionHandoff/useSessionHandoffSourceReachability';
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
-import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { selectSessionViewShellSessionForRouteState, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { useSessionRuntimeStatusSource } from '@/components/sessions/shell/useSessionRuntimeStatusSource';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
@@ -71,6 +75,7 @@ import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import {
   resolveSessionActionDefaultBackend,
@@ -86,7 +91,7 @@ import {
 } from '@/components/sessions/work/SessionSetupSections';
 import { readSessionFollowHeaderPreset } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { sessionFollowPresetLabel } from '@/components/sessions/follow/SessionFollowHeaderChip';
-import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
+import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
   SESSION_ACTION_ARCHIVE_ID,
   SESSION_ACTION_DELETE_ID,
@@ -109,26 +114,12 @@ import { createSessionActionInfoItemProps } from '@/components/sessions/actions/
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { sessionSetManualReadStateWithServerScope } from '@/sync/ops/sessionReadState';
-import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { buildSessionAutomationsRouteHref, buildSessionDestinationRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
-import { openSessionFolderSelection } from '@/components/sessions/organization/SessionFolderSelection';
-import {
-  buildSessionFolderWorkspaceTargets,
-  normalizeSessionFolderWorkspaceRef,
-  normalizeSessionFolders,
-  type SessionFolderWorkspaceRefV1,
-  type SessionFolderMoveTarget,
-} from '@/sync/domains/session/folders';
-import {
-  requireSessionOrganizationMutationScope,
-  writeSessionOrganizationFolderAssignment,
-  writeSessionOrganizationTagLabels,
-  type SessionOrganizationMutationScope,
-} from '@/sync/ops/sessionOrganization';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
-import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
-import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
 import { resolveSessionAttentionStanding } from '@/sync/domains/session/organization/attentionStanding';
 import { useSessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -150,7 +141,11 @@ import {
   emitSessionResumeRequest,
   useSessionResumeRequestAvailable,
 } from '@/components/sessions/model/sessionResumeRequests';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import {
+  isSessionCliVersionBelowMinimum,
+  resolveSessionCliVersionNotice,
+} from '@/components/sessions/sessionRunner/sessionCliVersionNotice';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 
@@ -161,8 +156,20 @@ import {
   type SessionInfoContextAction,
 } from './SessionInfoIdentity';
 import { useSessionRetentionSummary } from './SessionRetentionNotice';
+import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import {
+  SessionInfoSectionSummaryProvider,
+  useSessionInfoSectionSummaryHost,
+} from './sessionInfoSectionSummaries';
 
 export type SessionInfoPresentation = 'pane' | 'route';
+
+/** A host's presentation is fixed for its lifetime, so the wrapper never changes type under mounted rows. */
+function SessionInfoSections(props: Readonly<{ presentation: SessionInfoPresentation; children?: React.ReactNode }>) {
+  return props.presentation === 'pane'
+    ? <SidePaneInspectorSections>{props.children}</SidePaneInspectorSections>
+    : <>{props.children}</>;
+}
 
 /**
  * The Session's Info, as one body for both hosts (P2 U2): the right-rail Info panel on desktop and
@@ -175,15 +182,18 @@ export type SessionInfoBodyProps = Readonly<{
   presentation: SessionInfoPresentation;
   /** Leaving the body after an effect that ends this Session's page (Delete; Stop on the route). */
   onRequestClose: () => void;
+  onOpenAutomations?: () => void;
 }>;
 
 export const SessionInfoBody = React.memo(function SessionInfoBody(
   props: SessionInfoBodyProps,
 ) {
-  const session = useSessionViewShellSession(
+  // Info shows the turn's status (working clock, bot mood, developer row): runtime facts read live, the rest
+  // from the shell Session.
+  const session = useSessionRuntimeStatusSource(useSessionViewShellSession(
     props.address.sessionId,
     props.address.serverId,
-  );
+  ));
   if (!session) {
     // A record the viewer no longer has (deleted, or access lost): one sized state, never another
     // Home's Session of the same id.
@@ -205,6 +215,7 @@ export const SessionInfoBody = React.memo(function SessionInfoBody(
         serverId={props.address.serverId}
         presentation={props.presentation}
         onRequestClose={props.onRequestClose}
+        onOpenAutomations={props.onOpenAutomations}
       />
     </View>
   );
@@ -218,81 +229,43 @@ function isSessionInfoContentUnavailable(session: Session): boolean {
   return !isSessionContentReadable(readSessionContentAvailability(session));
 }
 
-function resolveSessionInfoWorkspaceRef(
-  session: Session,
-  serverId: string | null,
-): SessionFolderWorkspaceRefV1 | null {
-  const metadata = isSessionInfoContentUnavailable(session)
-    ? null
-    : readSessionOwnerMetadataView(session);
-  if (!metadata || typeof metadata !== 'object') return null;
-  const record = metadata as Record<string, unknown>;
-  // A no-folder session lives in its machine's Chats scope for session folders.
-  if (readSessionDirectoryKind(metadata) === 'managed') {
-    return normalizeSessionFolderWorkspaceRef({
-      t: 'managedSessions',
-      serverId,
-      machineId: typeof record.machineId === 'string' ? record.machineId : null,
-    });
-  }
-  const rootPath = typeof record.path === 'string' ? record.path : null;
-  if (!rootPath) return null;
-  return normalizeSessionFolderWorkspaceRef({
-    t: 'workspaceScope',
-    serverId,
-    machineId: typeof record.machineId === 'string' ? record.machineId : null,
-    rootPath,
-  });
-}
-
-function buildSessionInfoMoveTargets(
-  params: Readonly<{
-    sessionFolders: unknown;
-    workspace: SessionFolderWorkspaceRefV1 | null;
-  }>,
-): SessionFolderMoveTarget[] {
-  if (!params.workspace) return [];
-  const normalized = normalizeSessionFolders(params.sessionFolders);
-  const targets: SessionFolderMoveTarget[] = [
-    {
-      id: 'session-info-move-folder:root',
-      folderId: null,
-      title: t('sessionsList.moveToWorkspaceRoot'),
-      depth: 0,
-      disabled: false,
-    },
-  ];
-  targets.push(
-    ...buildSessionFolderWorkspaceTargets({
-      folders: normalized,
-      workspace: params.workspace,
-    }).map<SessionFolderMoveTarget>((folder) => ({
-      ...folder,
-      id: `session-info-move-folder:${folder.folderId}`,
-      disabled: false,
-    })),
-  );
-  return targets;
-}
-
 function SessionInfoContent({
-  session,
+  session: shellSession,
   serverId: sessionServerId,
   presentation,
   onRequestClose,
+  onOpenAutomations,
 }: Readonly<{
   session: Session;
   serverId: string;
   presentation: SessionInfoPresentation;
   onRequestClose: () => void;
+  onOpenAutomations?: () => void;
 }>) {
+  // The shared shell deliberately retains its Session across read-state updates.
+  // Info consumes the viewer/cursor itself: never invalidate the whole shell or
+  // subscribe this detail surface to unrelated Sessions or transcript arrivals.
+  const readStateInputs = useSessionSelector(shellSession.id, sessionServerId, useShallow((session) => {
+    const current = session ?? shellSession;
+    return [current.viewer, current.lastViewedSessionSeq] as const;
+  }));
+  const session = React.useMemo(
+    () => selectSessionViewShellSessionForRouteState(storage.getState(), shellSession.id, sessionServerId) ?? shellSession,
+    [shellSession, sessionServerId, readStateInputs],
+  );
   const contentUnavailable = isSessionInfoContentUnavailable(session);
   const metadata = contentUnavailable
     ? null
     : readSessionOwnerMetadataView(session);
   const { theme } = useUnistyles();
   const router = useRouter();
+  const { cockpitEnabled } = useMobileWorkspaceExperienceState();
+  const openSessionSkills = React.useCallback(() => router.push(buildSessionDestinationRouteHref({
+    sessionId: session.id, serverId: sessionServerId, cockpitEnabled, surface: 'skills', rightTabId: 'skills',
+  }) as never), [router, session.id, sessionServerId, cockpitEnabled]);
   const sessionActions = useMountedActionExecution(sessionServerId);
+  const commandBridge = useCurrentUiContextCommandBridge();
+  const writeClipboard = useClipboardWrite(sessionServerId);
   const profile = useProfile();
   const sessionPluginAddress = useSessionAddressForSessionId(
     session.id,
@@ -314,10 +287,6 @@ function SessionInfoContent({
     serverId: sessionServerId,
   });
   const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
-  const sessionFoldersEnabled = useFeatureEnabled('sessions.folders', {
-    scopeKind: 'spawn',
-    serverId: sessionServerId,
-  });
   // Scoped to THIS Session's server, like the in-Session picker: the child is
   // created on that server, so an unrelated selected server must not decide
   // whether this conversation may continue with another Agent.
@@ -332,9 +301,8 @@ function SessionInfoContent({
   const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
   const actionsSettingsV1 = useSetting('actionsSettingsV1');
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;
-  const settings = useSettings();
+  const settings = useSettingsValues(['experiments', 'featureToggles']);
   const workspaceRefsV1 = useWorkspaceRefs();
-  const machineListByServerId = useMachineListByServerId();
   const workspaceDisplay = React.useMemo(
     () =>
       resolveSessionWorkspaceDisplayPresentation({
@@ -345,8 +313,7 @@ function SessionInfoContent({
     [metadata, sessionServerId, workspaceRefsV1],
   );
   const hideInactiveSessions = useSetting('hideInactiveSessions') === true;
-  const collaborationAdmitted =
-    useSessionCollaborationDestinationAdmitted(sessionServerId);
+  const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(sessionServerId);
   const collaborationTarget = React.useMemo(
     () => ({ serverId: sessionServerId, sessionId: session.id }),
     [session.id, sessionServerId],
@@ -361,13 +328,9 @@ function SessionInfoContent({
     replace: presentation === 'route',
     focusTarget: 'access',
   });
-  const automationsSupport = useAutomationsSupport();
-  const showAutomations = automationsSupport?.enabled !== false;
+  const showAutomations = useAutomationsSupport({ scopeKind: 'spawn', serverId: sessionServerId }).enabled;
   // Check if CLI version is outdated
-  const isCliOutdated = Boolean(
-    metadata?.version &&
-    !isVersionSupported(metadata.version, MINIMUM_CLI_VERSION),
-  );
+  const isCliOutdated = isSessionCliVersionBelowMinimum(metadata?.version);
   // A session whose Agent the presentation reader cannot name has no brand to
   // show. Substituting the product default would present it as Claude's.
   const agentId = readSessionPresentationAgentId(session);
@@ -381,6 +344,8 @@ function SessionInfoContent({
     return trimmed.length > 0 ? trimmed : null;
   }, [metadata]);
   const daemonMergedProjection = useDaemonMergedProjectionInputs({
+    // Agent capabilities and backend entries read Agent declarations only.
+    sections: DAEMON_AGENT_CATALOG_SECTIONS,
     machineId: daemonProjectionMachineId,
     serverId: sessionServerId,
   });
@@ -531,29 +496,25 @@ function SessionInfoContent({
     sessionServerId,
   );
   const reachableMachineId = reachableMachineTarget?.machineId ?? null;
-  const sourceMachineIdForHandoff = React.useMemo(
-    () =>
-      resolveSessionHandoffSourceMachineId({
-        reachableMachineId,
-        sessionMetadata: readSessionOwnerMetadataView(session) as any,
-      }),
-    [reachableMachineId, session],
-  );
-  const runtimeAvailability = useSessionHandoffSourceReachability({
+  const { availability: handoffAvailability, run: runHandoff } = useSessionHandoffAction({
+    sessionId: session.id,
+    session,
     serverId: sessionServerId,
-    sourceMachineId: sourceMachineIdForHandoff,
+    reachableMachineId,
+    sessionHandoffFeatureEnabled: sessionHandoffEnabled,
+    execute: executor.execute,
+    placement: 'session_info',
   });
-  const currentExecutionMachineId =
-    reachableMachineId ?? sourceMachineIdForHandoff;
+  const executionMachineDisplay = useSessionMachineDisplayIdentity(session.id, sessionServerId);
+  const currentExecutionMachineId = reachableMachineId ?? (executionMachineDisplay.machineId || null);
   const currentExecutionMachinePresence = useMachinePresenceSummary(
     sessionServerId,
     currentExecutionMachineId,
   );
-  const currentExecutionMachine = currentExecutionMachineId
-    ? (machineListByServerId[sessionServerId] ?? []).find(
-        (machine) => machine.id === currentExecutionMachineId,
-      )
-    : null;
+  const currentExecutionMachine = useServerScopedMachine(
+    sessionServerId,
+    currentExecutionMachineId,
+  );
   const currentExecutionMachineLabel = currentExecutionMachineId
     ? getSessionMachineLabel({
         machineId: currentExecutionMachineId,
@@ -561,15 +522,6 @@ function SessionInfoContent({
         session: { machineId: metadata?.machineId, host: metadata?.host },
       })
     : null;
-  const handoffAvailability = resolveSessionHandoffUiAvailability({
-    sessionId: session.id,
-    serverId: sessionServerId,
-    reachableMachineId,
-    session,
-    sessionHandoffFeatureEnabled: sessionHandoffEnabled,
-    serverSnapshot,
-    runtimeAvailability,
-  });
   const handoffSupported = handoffAvailability.available;
   // The empty Workspace sync section offers the one thing sync starts with: another machine for this folder.
   const workspaceSyncSource = workspaceDisplay.workspaceScope;
@@ -599,39 +551,45 @@ function SessionInfoContent({
   );
   const providerDisplayName = React.useMemo(
     () =>
-      core ? t(core.displayNameKey) : formatAgentLikeIdForDisplay(agentId),
-    [agentId, core],
+      formatAgentLikeIdForDisplay(agentId),
+    [agentId],
   );
 
-  const handleOpenSameSetup = React.useCallback(async () => {
-    const result = await sessionActions.execute('session.authoring.open', {
+  const handleOpenSameSetup = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => {
+    const input = {
       sourceSession: { serverId: sessionServerId, sessionId: session.id },
-    });
-    requireActionSuccess(result);
-    const opened = SessionAuthoringOpenResultV1Schema.parse(result.result);
-    if (opened.kind !== 'opened') throw new HappyError(t('errors.unknownError'), false,
-      { code: opened.reason });
-  }, [sessionActions.execute, session.id, sessionServerId]);
-  const [openingSameSetup, handleNewSessionSameSetup] = useHappyAction(handleOpenSameSetup);
+    };
+    const binding = sessionActions.binding;
+    if (!binding) return false;
+    // The authoring owner shows a refusal or a waiting approval; a command caller reads the boolean.
+    const opened = await openSessionAuthoringAction(input, binding, { executeAction: (_actionId, actionInput) => invocation
+      ? invocation.execute(sessionActions, 'session.authoring.open', actionInput)
+      : sessionActions.execute('session.authoring.open', actionInput) });
+    return opened.kind === 'opened';
+  }, [sessionActions.execute, sessionActions.executeForCaller, sessionActions.binding, session.id, sessionServerId]);
+  const [openingSameSetup, handleNewSessionSameSetup] = useHappyAction(async () => { await handleOpenSameSetup(); });
 
   // The route leaves for the Session, then the list; the panel's host decides where its pane goes.
-  const handleExitAfterSessionMutation = React.useCallback(() => {
-    if (presentation === 'pane') {
-      onRequestClose();
-      return;
-    }
-    safeRouterBack({
-      router,
-      fallbackHref: buildScopedSessionRouteHref({
-        sessionId: session.id,
-        serverId: sessionServerId,
-      }),
-    });
-    safeRouterBack({
-      router,
-      fallbackHref: '/',
-    });
-  }, [onRequestClose, presentation, router, session.id, sessionServerId]);
+  const handleExitAfterSessionMutation = useSessionActionNavigation({
+    sessionId: session.id, serverId: sessionServerId,
+    onNavigate: React.useCallback(() => {
+      if (presentation === 'pane') {
+        onRequestClose();
+        return;
+      }
+      safeRouterBack({
+        router,
+        fallbackHref: buildScopedSessionRouteHref({
+          sessionId: session.id,
+          serverId: sessionServerId,
+        }),
+      });
+      safeRouterBack({
+        router,
+        fallbackHref: '/',
+      });
+    }, [onRequestClose, presentation, router, session.id, sessionServerId]),
+  });
 
   const organizationProjection =
     useSessionOrganizationProjection(sessionServerId);
@@ -644,8 +602,6 @@ function SessionInfoContent({
     [organizationProjection, sessionServerId],
   );
   const pinnedSessionKeysV1 = organizationListViewState.pinnedSessionKeysV1;
-  const sessionTagsV1 = organizationListViewState.sessionTagsV1;
-  const sessionFoldersV1 = organizationListViewState.sessionFoldersV1;
   const sessionSettingsKey = sessionTagKey(sessionServerId, session.id);
   const isPinnedSession = pinnedSessionKeysV1.includes(sessionSettingsKey);
   const isArchivedSession = session.archivedAt != null;
@@ -702,14 +658,18 @@ function SessionInfoContent({
       sessionStatus.isConnected,
     ],
   );
-  const canStopSession =
-    sessionActionTarget.isActive && sessionActionTarget.canStop;
   const canArchiveSession = sessionActionTarget.canArchive;
   const archivePending = useSessionArchivePending(collaborationTarget);
+  const organizationEditors = useSessionOrganizationEditors({ target: sessionActionTarget,
+    sourceLabel: sessionName, projection: organizationProjection,
+    listView: organizationListViewState, actions: sessionActions });
+  const { tagMenuOpen, setTagMenuOpen, editingTags, tagMenuContent,
+    tagsDetail: sessionInfoTagDetail, currentSectionTitle, movingToFolder, performMoveToFolder } = organizationEditors;
   const visibleSessionActionIds = React.useMemo(() => {
     const actionIds = listVisibleSessionActionIds({
       target: sessionActionTarget,
       surface: 'sessionInfo',
+      organizationEditors,
     });
     return new Set(
       contentUnavailable
@@ -720,36 +680,9 @@ function SessionInfoContent({
           )
         : actionIds,
     );
-  }, [contentUnavailable, sessionActionTarget]);
+  }, [contentUnavailable, sessionActionTarget, organizationEditors.tagsAvailable, organizationEditors.foldersAvailable]);
   const canRenameSession = visibleSessionActionIds.has(
     SESSION_ACTION_RENAME_ID,
-  );
-  const sessionInfoTagEntries = sessionTagsV1[sessionSettingsKey] ?? [];
-  const sessionInfoTags = sessionInfoTagEntries.flatMap((tag) =>
-    tag.display.status === 'available' ? [tag.display.value] : [],
-  );
-  const sessionInfoTagIds = sessionInfoTagEntries.map((tag) => tag.tagId);
-  const sessionInfoTagLabelById = buildSessionOrganizationTagLabelById(
-    organizationProjection?.tagsById ?? {},
-  );
-  const sessionInfoTagDetail = sessionInfoTagEntries
-    .map((tag) =>
-      tag.display.status === 'available'
-        ? tag.display.value
-        : t('common.unavailable'),
-    )
-    .join(', ');
-  const getSessionOrganizationMutationScopeOrThrow = React.useCallback(
-    async (
-      serverIdRaw?: string | null,
-    ): Promise<SessionOrganizationMutationScope> => {
-      const serverId =
-        typeof serverIdRaw === 'string' && serverIdRaw.trim()
-          ? serverIdRaw.trim()
-          : sessionServerId;
-      return await requireSessionOrganizationMutationScope(serverId);
-    },
-    [sessionServerId],
   );
   const pinInfoItemProps = React.useMemo(
     () =>
@@ -819,15 +752,6 @@ function SessionInfoContent({
     () => resolveSessionAttentionStandingActionId(sessionActionTarget),
     [sessionActionTarget],
   );
-  const moveTargets = React.useMemo(
-    () =>
-      buildSessionInfoMoveTargets({
-        sessionFolders: sessionFoldersV1,
-        workspace: resolveSessionInfoWorkspaceRef(session, sessionServerId),
-      }),
-    [sessionServerId, session, sessionFoldersV1],
-  );
-
   const handleReadStateAction = React.useCallback(async () => {
     if (!readStateActionId) return;
     await executeSessionAction({
@@ -878,121 +802,6 @@ function SessionInfoContent({
   const [pinningSession, performTogglePinned] =
     useHappyAction(handleTogglePinned);
 
-  const [tagMenuOpen, setTagMenuOpen] = React.useState(false);
-  const [editingTags, setEditingTags] = React.useState(false);
-  const applySessionInfoTagLabels = React.useCallback(
-    async (nextTags: readonly string[]) => {
-      await executeSessionAction({
-        actionId: SESSION_ACTION_EDIT_TAGS_ID,
-        target: sessionActionTarget,
-        input: { tags: [...nextTags] },
-        context: {
-          operations: {
-            setTags: async (_sessionId, tags, opts) => {
-              const scope = await getSessionOrganizationMutationScopeOrThrow(
-                opts?.serverId ?? sessionServerId,
-              );
-              await writeSessionOrganizationTagLabels({
-                scope,
-                sessionId: session.id,
-                tags: [...tags],
-              });
-            },
-          },
-        },
-      });
-    },
-    [
-      sessionActions.execute,
-      getSessionOrganizationMutationScopeOrThrow,
-      sessionServerId,
-      session.id,
-      sessionActionTarget,
-    ],
-  );
-  const runSessionInfoTagUpdate = React.useCallback(
-    (nextTags: readonly string[]) => {
-      setEditingTags(true);
-      void applySessionInfoTagLabels(nextTags)
-        .catch((error) => {
-          Modal.alert(
-            t('common.error'),
-            error instanceof HappyError
-              ? error.message
-              : t('errors.unknownError'),
-          );
-        })
-        .finally(() => setEditingTags(false));
-    },
-    [applySessionInfoTagLabels],
-  );
-  const tagMenuContent = React.useMemo(
-    () =>
-      buildSessionTagsMenuContent({
-        tags: Object.entries(sessionInfoTagLabelById).map(([id, label]) => ({
-          id,
-          label,
-        })),
-        selectedTagIds: sessionInfoTagIds,
-        iconColor: theme.colors.text.secondary,
-        onToggle: (tagId) => {
-          const nextTagIds = sessionInfoTagIds.includes(tagId)
-            ? sessionInfoTagIds.filter((candidate) => candidate !== tagId)
-            : [...sessionInfoTagIds, tagId];
-          runSessionInfoTagUpdate(
-            nextTagIds.flatMap((id) => sessionInfoTagLabelById[id] ?? []),
-          );
-        },
-        onCreate: (label) =>
-          runSessionInfoTagUpdate([...sessionInfoTags, label]),
-      }),
-    [
-      runSessionInfoTagUpdate,
-      sessionInfoTagIds,
-      sessionInfoTagLabelById,
-      sessionInfoTags,
-      theme.colors.text.secondary,
-    ],
-  );
-
-  const handleMoveToFolder = React.useCallback(async () => {
-    if (!sessionFoldersEnabled || moveTargets.length === 0) return;
-    const selectedTarget = await openSessionFolderSelection({
-      sourceLabel: sessionName,
-      targets: moveTargets,
-    });
-    if (!selectedTarget) return;
-    const folderId = selectedTarget.folderId;
-    await executeSessionAction({
-      actionId: SESSION_ACTION_MOVE_TO_FOLDER_ID,
-      target: sessionActionTarget,
-      input: { folderId },
-      context: {
-        operations: {
-          moveToFolder: async (_target, input) => {
-            const scope =
-              await getSessionOrganizationMutationScopeOrThrow(sessionServerId);
-            await writeSessionOrganizationFolderAssignment({
-              scope,
-              sessionId: session.id,
-              folderId: input?.folderId ?? null,
-            });
-          },
-        },
-      },
-    });
-  }, [
-    getSessionOrganizationMutationScopeOrThrow,
-    moveTargets,
-    sessionServerId,
-    session.id,
-    sessionActionTarget,
-    sessionFoldersEnabled,
-    sessionName,
-  ]);
-  const [movingToFolder, performMoveToFolder] =
-    useHappyAction(handleMoveToFolder);
-
   const handleStopAndMaybeArchive = React.useCallback(async () => {
     await executeSessionAction({
       actionId: SESSION_ACTION_STOP_ID,
@@ -1020,14 +829,17 @@ function SessionInfoContent({
   }, [hideInactiveSessions, sessionActionTarget]);
   const [archivingSession, performArchive] = useHappyAction(handleArchive);
 
-  const handleUnarchive = React.useCallback(async () => {
+  const handleUnarchive = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => {
     await executeSessionAction({
       actionId: SESSION_ACTION_UNARCHIVE_ID,
       target: sessionActionTarget,
+      ...(invocation ? { context: { operations: { unarchiveSession: (sessionId: string, options?: { serverId?: string | null }) =>
+        executeSessionLifecycleAction('session.unarchive', sessionId, { ...options,
+          mountedCommand: { invocation, engine: sessionActions } }) } } } : {}),
     });
-  }, [sessionActionTarget]);
+  }, [sessionActionTarget, sessionActions.execute, sessionActions.executeForCaller, sessionActions.binding]);
   const [unarchivingSession, performUnarchive] =
-    useHappyAction(handleUnarchive);
+    useHappyAction(async () => { await handleUnarchive(); });
 
   // Resume belongs to the Session's own composer (its reachability, pending activation and folder
   // recovery): Info only asks it, and only while that exact Home's composer is listening.
@@ -1035,20 +847,20 @@ function SessionInfoContent({
     session.id,
     sessionServerId,
   );
-  const handleResume = React.useCallback(async () => {
-    await executeSessionAction({
+  const handleResume = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => {
+    return await executeSessionAction({
       actionId: SESSION_ACTION_RESUME_ID,
       target: sessionActionTarget,
       context: {
         operations: {
           resumeSession: async (sessionId: string) => {
-            await emitSessionResumeRequest(sessionId, sessionServerId);
+            return await emitSessionResumeRequest(sessionId, sessionServerId, invocation);
           },
         },
       },
     });
   }, [sessionActionTarget, sessionServerId]);
-  const [resumingSession, performResume] = useHappyAction(handleResume);
+  const [resumingSession, performResume] = useHappyAction(async () => { await handleResume(); });
   const openSessionToResume = React.useCallback(() => {
     router.push(
       buildScopedSessionRouteHref({
@@ -1062,6 +874,7 @@ function SessionInfoContent({
   // before any fork effect is issued, from every UI entry point.
   const performFork = React.useCallback(() => {
     openSessionForkStrategyFlow({
+      commandBridge,
       navigation: router,
       sessionId: session.id,
       forkSupportSource: session,
@@ -1071,7 +884,7 @@ function SessionInfoContent({
         readSessionOwnerMetadataView(session)?.machineId ??
         null,
       forkPoint: { type: 'latest' },
-      settings,
+      settings: storage.getState().settings,
       replayEnabled: sessionReplayEnabled,
       currentAgentCapabilities,
       executionRunsEnabled,
@@ -1090,6 +903,7 @@ function SessionInfoContent({
     });
   }, [
     agentSwitchingEnabled,
+    commandBridge,
     currentAgentCapabilities,
     executionRunsEnabled,
     reachableMachineId,
@@ -1101,20 +915,8 @@ function SessionInfoContent({
   ]);
 
   const handleHandoffAction = React.useCallback(async () => {
-    const res = await runSessionHandoffPickerFlow({
-      execute: executor.execute as any,
-      sessionId: session.id,
-      sourceMachineId: sourceMachineIdForHandoff,
-      serverId: sessionServerId,
-      placement: 'session_info',
-    });
-    if (!res?.ok) return;
-  }, [
-    executor.execute,
-    session.id,
-    sessionServerId,
-    sourceMachineIdForHandoff,
-  ]);
+    await runHandoff();
+  }, [runHandoff]);
   const [handingOffSession, performHandoff] =
     useHappyAction(handleHandoffAction);
 
@@ -1133,17 +935,18 @@ function SessionInfoContent({
   }, [performArchive]);
 
   const [deletingSession, performDelete] = useHappyAction(async (target: typeof sessionActionTarget) => {
-    await executeSessionAction({
+    const result = await executeSessionAction({
       actionId: SESSION_ACTION_DELETE_ID,
       target,
-      context: { presentUserConfirmation: { actionId: 'session.delete' } },
+      context: { confirmed: true },
     });
-    handleExitAfterSessionMutation();
+    if (result !== false) handleExitAfterSessionMutation();
   });
 
   const handleDeleteSession = React.useCallback(async () => {
     const deleteTarget = sessionActionTarget;
     const confirmed = await confirmSessionDelete({
+      target: deleteTarget,
       metadata,
       machineOnline: currentExecutionMachinePresence.reachability === 'unknown'
         ? null : currentExecutionMachinePresence.reachability === 'reachable',
@@ -1174,7 +977,6 @@ function SessionInfoContent({
     }
   });
 
-  const updateCommand = 'happier self update';
   const aiProviderTitle = resolveSessionActionDefaultBackendTitle({
     session,
     sessionActionDefaultBackendEntryTitle:
@@ -1183,6 +985,8 @@ function SessionInfoContent({
   });
   const identityMachineLabel =
     currentExecutionMachineLabel ?? metadata?.host ?? null;
+  // The one presentation of a CLI below the minimum, shared with the composer's notice (owner 11-16 F3).
+  const cliVersionNotice = resolveSessionCliVersionNotice({ version: metadata?.version, machineLabel: identityMachineLabel });
   const identityPath =
     metadata?.path && readSessionDirectoryKind(metadata) !== 'managed'
       ? formatSessionPath(metadata.path, metadata.homeDir)
@@ -1223,8 +1027,9 @@ function SessionInfoContent({
               : null
           : null;
 
+  // The shared action availability decides Stop, as it does for the header and list menus.
   const showStop =
-    sessionStatus.isConnected && canStopSession && stopInfoItemProps;
+    visibleSessionActionIds.has(SESSION_ACTION_STOP_ID) && stopInfoItemProps;
   const showArchive =
     !isArchivedSession && canArchiveSession && archiveInfoItemProps;
   const showUnarchive =
@@ -1237,8 +1042,7 @@ function SessionInfoContent({
     deleteInfoItemProps;
   const showPin = !isArchivedSession && Boolean(pinInfoItemProps);
   const showFolder =
-    sessionFoldersEnabled &&
-    moveTargets.length > 0 &&
+    visibleSessionActionIds.has(SESSION_ACTION_MOVE_TO_FOLDER_ID) &&
     Boolean(moveToFolderInfoItemProps);
   const retentionSummary = useSessionRetentionSummary(
     contentUnavailable ? null : sessionServerId,
@@ -1283,72 +1087,105 @@ function SessionInfoContent({
           },
         ]
       : [];
+  const openAllAutomations = React.useCallback(() => {
+    if (onOpenAutomations) onOpenAutomations();
+    else router.push(buildSessionAutomationsRouteHref({
+      sessionId: session.id, serverId: sessionServerId, cockpitEnabled,
+    }) as never);
+  }, [cockpitEnabled, onOpenAutomations, router, session.id, sessionServerId]);
+  const openRemotePermissions = React.useCallback(() => router.push(buildScopedSessionRouteHref({
+    sessionId: session.id, serverId: sessionServerId, suffix: '/permissions',
+  }) as never), [router, session.id, sessionServerId]);
 
+  const [paletteModalId, setPaletteModalId] = React.useState<string | null | undefined>(undefined);
   useCurrentUiContextLocalCommands(React.useMemo(() => contentUnavailable ? [] : [
-    { key: 'session.info.same-setup', title: t('sessionInfo.newSessionSameSetup'), invoke: handleOpenSameSetup },
+    createUiSessionPresenterCommand({ key: `session.action:${SESSION_ACTION_EDIT_TAGS_ID}`, title: t('sessionTags.editTagsLabel'), invoke: () => setTagMenuOpen(true) }),
+    ...(showFolder ? [createUiSessionPresenterCommand({ key: `session.action:${SESSION_ACTION_MOVE_TO_FOLDER_ID}`, title: t('sessionPages.info.section'), invoke: performMoveToFolder })] : []),
+    { key: 'session.info.skills', title: t('capabilities.skills.title'), invoke: openSessionSkills },
+    { key: 'session.info.same-setup', title: t('sessionInfo.newSessionSameSetup'),
+      setCommandPalettePresented: (_presented: boolean, modalId?: string | null) => setPaletteModalId(modalId),
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => handleOpenSameSetup(invocation) },
     ...(followEditor.enabled ? [{ key: 'session.info.follow', title: t('sessionPages.info.follow'), invoke: handleOpenFollow }] : []),
     ...(collaborationAdmitted ? [
       { key: 'session.info.people', title: t('sessionPages.info.people'), invoke: openSessionCollaboration },
       { key: 'session.info.sharing', title: t('sessionPages.info.sharing'), invoke: openSessionSharing },
     ] : []),
-    ...(showUnarchive ? [{ key: 'session.info.unarchive', title: t('sessionPages.info.unarchive'), invoke: handleUnarchive }] : []),
-    ...(contextAction?.id === 'resume' ? [{ key: 'session.info.resume', title: t('sessionPages.info.resume'), invoke: handleResume }] : []),
+    ...(showUnarchive ? [{ key: 'session.info.unarchive', title: t('sessionPages.info.unarchive'),
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => handleUnarchive(invocation) }] : []),
+    ...(contextAction?.id === 'resume' ? [{ key: 'session.info.resume', title: t('sessionPages.info.resume'),
+      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => handleResume(invocation) }] : []),
     ...(contextAction?.id === 'open-to-resume' ? [{ key: 'session.info.open-to-resume', title: t('sessionPages.info.openToResume'), invoke: openSessionToResume }] : []),
-  ], [collaborationAdmitted, contentUnavailable, contextAction?.id, followEditor.enabled,
+    ...(showAutomations ? [{ key: 'session.info.all-automations', title: t('sessionPages.info.allAutomations'), invoke: openAllAutomations }] : []),
+    ...(addMachineToWorkspace ? [{ key: 'session.info.another-machine', title: t('settings.addMachine'), invoke: addMachineToWorkspace }] : []),
+    ...(sessionActionTarget.isOwnedByCurrentUser ? [{ key: 'session.info.permissions', title: t('sessionRemotePermissionGrants.entryTitle'), invoke: openRemotePermissions }] : []),
+  ], [collaborationAdmitted, contentUnavailable, contextAction?.id, followEditor.enabled, openSessionSkills, showFolder, performMoveToFolder,
     handleOpenSameSetup, handleOpenFollow, openSessionCollaboration, openSessionSharing,
-    openSessionToResume, handleResume, handleUnarchive, showUnarchive]));
+    openSessionToResume, handleResume, handleUnarchive, showUnarchive, showAutomations,
+    addMachineToWorkspace, openAllAutomations, openRemotePermissions, sessionActionTarget.isOwnedByCurrentUser]), {
+      contextKey: sessionAddressKey({ sessionId: session.id, serverId: sessionServerId }), foregroundModalId: paletteModalId,
+    });
+
+  // I2min: a section its own mounted read proves empty folds into one "Add to this session" row; unknown
+  // keeps its slot. Pressing the row unfolds the real section in its place (its own add flow is there).
+  const summaryScope = useActiveServerAccountScope(sessionServerId);
+  const sectionSummaries = useSessionInfoSectionSummaryHost({ address: collaborationTarget, scope: summaryScope });
+  const [unfolded, setUnfolded] = React.useState<Readonly<{ anotherMachine?: true }>>({});
+  const foldAnotherMachine = !contentUnavailable && sectionSummaries.facts.anotherMachine === 'empty'
+    && !unfolded.anotherMachine;
+  const addAnotherMachine = React.useCallback(() => {
+    if (addMachineToWorkspace) addMachineToWorkspace();
+    else setUnfolded((current) => ({ ...current, anotherMachine: true }));
+  }, [addMachineToWorkspace]);
 
   return (
+    <SessionInfoSectionSummaryProvider value={sectionSummaries.host}>
     <ItemList style={{ paddingTop: 0 }}>
+      {/* In the side pane an inspector (lab csinfo I2): flat sections, small type, 36px rows. On its own
+          page (phones, direct links) a configuration page on sheets (phone-system-1109 p5-info). */}
+      <SessionInfoSections presentation={presentation}>
       <SessionInfoIdentity
         presentation={presentation}
         session={session}
         sessionName={sessionName}
         agentId={agentId}
         status={sessionStatus}
-        meta={[aiProviderTitle, currentModelName, identityMachineLabel].filter(
+        machineReachability={currentExecutionMachinePresence.reachability}
+        meta={[aiProviderTitle, currentModelName].filter(
           (fact): fact is string => Boolean(fact),
         )}
         titleEditor={routeTitleEditor}
+        machine={identityMachineLabel}
         path={identityPath}
-        agentMark={
-          agentId ? (
+        renderAgentMark={
+          agentId ? (sizePx) => (
             <SessionAgentCatalogIdentityIcon
               agentId={agentId}
               machineId={daemonProjectionMachineId}
               serverId={sessionServerId}
-              size={14}
+              size={sizePx}
               color={theme.colors.text.secondary}
             />
           ) : undefined
         }
         contextAction={contextAction}
+        botFace={readSessionBotFaceFacts(session, sessionServerId)?.face}
         menuActions={routeMenuActions}
         onClose={onRequestClose}
       />
 
       {/* What blocks use comes first: an outdated CLI, with the command to copy. */}
-      {!contentUnavailable && isCliOutdated ? (
+      {!contentUnavailable && cliVersionNotice ? (
         <ItemGroup surface="none">
           <SurfaceStateCard
             testID="session-info-cli-notice"
             kind="warning"
             layout="inline"
-            title={
-              identityMachineLabel
-                ? t('sessionPages.info.cliNoticeTitle', {
-                    machine: identityMachineLabel,
-                  })
-                : t('sessionInfo.cliVersionOutdated')
-            }
-            reason={t('sessionPages.info.cliNoticeReason', {
-              version: MINIMUM_CLI_VERSION,
-              command: updateCommand,
-            })}
+            title={cliVersionNotice.title}
+            reason={cliVersionNotice.reason}
             action={{
               label: t('common.copy'),
               onPress: () => {
-                void setClipboardStringSafe(updateCommand);
+                void writeClipboard(cliVersionNotice.command);
               },
             }}
           />
@@ -1359,23 +1196,8 @@ function SessionInfoContent({
       {!contentUnavailable ? (
         <SessionSetupSections session={session} serverId={sessionServerId} />
       ) : null}
-      {!contentUnavailable ? (
-        <SessionHabitsSection
-          sessionId={session.id}
-          serverId={sessionServerId}
-          onOpenAllAutomations={
-            showAutomations
-              ? () =>
-                  router.push(
-                    buildScopedSessionRouteHref({
-                      sessionId: session.id,
-                      serverId: sessionServerId,
-                      suffix: '/automations',
-                    }) as any,
-                  )
-              : undefined
-          }
-        />
+      {!contentUnavailable && showAutomations ? (
+        <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
       ) : null}
 
       {/* Organize: where this session shows up in your lists, and what reaches you about it. */}
@@ -1384,8 +1206,10 @@ function SessionInfoContent({
           {showFolder && moveToFolderInfoItemProps ? (
             <Item
               {...moveToFolderInfoItemProps}
+              title={t('sessionPages.info.section')}
               icon={<Icon name="folder" />}
               subtitle={undefined}
+              detail={currentSectionTitle ?? t('sessionPages.info.sectionNone')}
               onPress={performMoveToFolder}
               loading={movingToFolder}
             />
@@ -1423,7 +1247,6 @@ function SessionInfoContent({
               testID={pinInfoItemProps.testID}
               title={t('sessionPages.info.pinned')}
               icon={<Icon name="push-pin" />}
-              onPress={performTogglePinned}
               loading={pinningSession}
               showChevron={false}
               rightElement={
@@ -1455,7 +1278,6 @@ function SessionInfoContent({
               title={t('sessionPages.info.keepInNeedsYou')}
               subtitle={t('sessionPages.info.keepInNeedsYouSubtitle')}
               icon={<Icon name="tray" />}
-              onPress={performAttentionStandingAction}
               loading={updatingAttentionStanding}
               showChevron={false}
               rightElement={
@@ -1476,6 +1298,21 @@ function SessionInfoContent({
               showChevron={false}
               onPress={performReadStateAction}
               loading={updatingReadState}
+            />
+          ) : null}
+        </ItemGroup>
+      ) : null}
+
+      {foldAnotherMachine ? (
+        <ItemGroup testID="session-info-add-to" title={t('sessionPages.info.addToSessionTitle')}>
+          {foldAnotherMachine ? (
+            <Item
+              testID="session-info-add-to:another-machine"
+              title={t('sessionPages.info.anotherMachine')}
+              detail={t('sessionPages.info.anotherMachineDetail')}
+              icon={<Icon name="arrows-clockwise" />}
+              showChevron={false}
+              onPress={addAnotherMachine}
             />
           ) : null}
         </ItemGroup>
@@ -1530,7 +1367,7 @@ function SessionInfoContent({
               testID="session-info-collaboration"
               icon={<Icon name="users" />}
               title={t('sessionPages.info.people')}
-              onPress={openSessionCollaboration}
+              onPress={() => openSessionCollaboration()}
             />
           ) : null}
           {collaborationAdmitted ? (
@@ -1538,7 +1375,7 @@ function SessionInfoContent({
               testID="session-info-sharing"
               icon={<Icon name="share" />}
               title={t('sessionPages.info.sharing')}
-              onPress={openSessionSharing}
+              onPress={() => openSessionSharing()}
             />
           ) : null}
           {sessionActionTarget.isOwnedByCurrentUser ? (
@@ -1546,47 +1383,44 @@ function SessionInfoContent({
               testID="session-info-remote-permission-grants"
               icon={<Icon name="shield-check" />}
               title={t('sessionRemotePermissionGrants.entryTitle')}
-              onPress={() =>
-                router.push(
-                  buildScopedSessionRouteHref({
-                    sessionId: session.id,
-                    serverId: sessionServerId,
-                    suffix: '/permissions',
-                  }) as any,
-                )
-              }
+              onPress={openRemotePermissions}
             />
           ) : null}
         </ItemGroup>
       ) : null}
 
       {!contentUnavailable ? (
-        <WorkspaceSyncRelationshipList
-          workspaceRefId={workspaceDisplay.workspaceRefId}
-          onAddMachine={addMachineToWorkspace}
-        />
+        <View style={foldAnotherMachine ? stylesheet.folded : undefined}>
+          <WorkspaceSyncRelationshipList
+            workspaceRefId={workspaceDisplay.workspaceRefId}
+            onAddMachine={addMachineToWorkspace}
+          />
+        </View>
       ) : null}
 
+      {/* A plugin section is a section of this inspector: its loading, empty and error states are one line. */}
       {sessionInfoSections.map(({ section, policy }) => (
         <ItemGroup key={section.id} surface="none">
-          <PluginInlineSurfaceHost
-            placement={section.placement}
-            inlineMount={{
-              role: 'sessionInfoSection',
-              presentation: 'content',
-            }}
-            sessionId={session.id}
-            machineId={pluginRuntime.machineId}
-            serverId={pluginRuntime.serverId}
-            pluginUiProjection={pluginRuntime.pluginUiProjection}
-            platform={pluginRuntime.platform}
-            projectionInteractionEnabled={
-              pluginRuntime.phase === 'current' &&
-              pluginRuntime.interactionEnabled === true &&
-              policy.enabled
-            }
-            policyContext={pluginPolicyContext}
-          />
+          <SurfaceStateSizeProvider size="line">
+            <PluginInlineSurfaceHost
+              placement={section.placement}
+              inlineMount={{
+                role: 'sessionInfoSection',
+                presentation: 'content',
+              }}
+              sessionId={session.id}
+              machineId={pluginRuntime.machineId}
+              serverId={pluginRuntime.serverId}
+              pluginUiProjection={pluginRuntime.pluginUiProjection}
+              platform={pluginRuntime.platform}
+              projectionInteractionEnabled={
+                pluginRuntime.phase === 'current' &&
+                pluginRuntime.interactionEnabled === true &&
+                policy.enabled
+              }
+              policyContext={pluginPolicyContext}
+            />
+          </SurfaceStateSizeProvider>
         </ItemGroup>
       ))}
 
@@ -1608,7 +1442,6 @@ function SessionInfoContent({
           }
           executionMachineId={reachableMachineId}
           executionMachineLabel={currentExecutionMachineLabel}
-          machineList={machineListByServerId[sessionServerId] ?? undefined}
           showUsage
         />
       ) : null}
@@ -1619,7 +1452,6 @@ function SessionInfoContent({
           metadata={metadata}
           serverId={sessionServerId}
           providerDisplayName={providerDisplayName}
-          vendorResumeIdField={core?.resume.vendorResumeIdField}
           status={sessionStatus}
         />
       ) : null}
@@ -1694,7 +1526,9 @@ function SessionInfoContent({
           </View>
         </ItemGroup>
       ) : null}
+      </SessionInfoSections>
     </ItemList>
+    </SessionInfoSectionSummaryProvider>
   );
 }
 
@@ -1719,5 +1553,8 @@ const stylesheet = StyleSheet.create((theme) => ({
   // Pushes "Delete" to the far edge when the row fits, apart from the recoverable actions.
   leaveSpacer: {
     flexGrow: 1,
+  },
+  folded: {
+    display: 'none',
   },
 }));

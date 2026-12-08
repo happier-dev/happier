@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -9,17 +10,17 @@ import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
-import type { Settings } from '@/sync/domains/settings/settings';
-import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
-import type { SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
+import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { buildSessionAgentPickerOptions } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
+import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { resolveMachineAgentPickerPlacement, type MachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
-import { MachineAgentPickerMarker } from '@/components/machines/agents/MachineAgentPickerMarker';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { presentMachineAgentSetupRow, resolveMachineAgentSetupRow, type MachineAgentSetupRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import { buildNewSessionAgentPickerOptionInteractions } from './buildNewSessionAgentPickerOptionInteractions';
 import {
@@ -36,10 +37,12 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
+    machineAllowedAgentIds?: readonly string[];
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
     getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
+    selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
     selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
     selectedMachineId: string | null;
     capabilityServerId: string;
@@ -47,9 +50,8 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     selectedPath: string | null;
     selectedBackendTargetKey: string;
     selectedModelId: string;
-    selectedModelSelection?: SessionModelSelectionV1 | null;
+    selectedModelSelection?: NewSessionEngineOptionDetailProps['selectedModelSelection'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
-    readSettings: () => Settings;
     refreshProbe?: OptionPickerProbeState | null;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     favoriteBackendTargetKeys?: ReadonlyArray<string>;
@@ -65,6 +67,7 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
         valueId: string,
     ) => void;
     onToggleFavoriteModel?: (entry: ResolvedBackendCatalogEntry, model: FavoriteModelTogglePayload) => void;
+    onUpdateFavoriteModelReasoningEffort?: NewSessionEngineOptionDetailProps['onUpdateFavoriteModelReasoningEffort'];
     onToggleFavoriteBackendTarget?: (targetKey: string) => void;
     onRemoveFavoriteModelSelection?: (favorite: FavoriteModelSelectionV1) => void;
     onRememberAgentPickerView?: (view: NewSessionAgentPickerViewV1) => void;
@@ -78,9 +81,55 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     getBackendEntryMachineAgent?: (entry: ResolvedBackendCatalogEntry) => MachineAgent | null;
     /** The compact setup form for an agent that isn't ready here, shown in the right pane instead of its models. */
     renderMachineAgentSetup?: (entry: ResolvedBackendCatalogEntry, agent: MachineAgent) => React.ReactNode;
+    /** Install from the rail's download glyph, through the install Action and its own confirmation. */
+    installMachineAgent?: (agent: MachineAgent) => void;
+    canManageMachine?: boolean;
     /** The composer's machine name, for the rail group headings. */
     selectedMachineName?: string | null;
+    /**
+     * The composer machine's inventory status, from the one inventory owner (`useMachineAgents`). While it has no
+     * ready report, Agents are unready with no per-row reason; the open Agent's pane says why once.
+     */
+    machineAgentsStatus?: MachineAgentsSnapshot['status'];
 }>;
+
+type MachineAgentsPaneStatus = Readonly<{
+    modelSummary?: string;
+    refreshProbe?: OptionPickerProbeState | null;
+}>;
+
+/**
+ * Why the strip's Agents are unready when the machine has not given a ready report, said once in the open Agent's
+ * pane. The inventory owner's status is the only input; the per-entry `agent-not-ready` reason (the selection owner's
+ * classification) only decides whether any Agent is waiting on it. A read failure is the pane's one failure line, whose
+ * Retry is the caller's existing refresh (`refreshProbe`, which carries the inventory owner's refresh).
+ */
+function resolveMachineAgentsPaneStatus(params: Readonly<{
+    status: MachineAgentsSnapshot['status'] | undefined;
+    machineName: string | null | undefined;
+    anyAgentWaitingOnMachine: boolean;
+    refreshProbe: OptionPickerProbeState | null | undefined;
+}>): MachineAgentsPaneStatus | null {
+    if (!params.anyAgentWaitingOnMachine) return null;
+    switch (params.status) {
+        case undefined:
+        case 'ready':
+            return null;
+        case 'offline':
+            return { modelSummary: params.machineName
+                ? t('machineAgents.offlineNote', { machine: params.machineName })
+                : t('machineAgents.offlineUnknown') };
+        // `idle` is the instant before the open picker's demand starts the check: the same fact for the person.
+        case 'idle':
+        case 'loading':
+            return { modelSummary: t('machineAgents.checkingAgents') };
+        case 'error':
+            return { refreshProbe: mergeOptionPickerProbes([
+                params.refreshProbe,
+                { phase: 'idle', failed: true, refreshErrorMessage: t('machineAgents.unknown') },
+            ]) ?? null };
+    }
+}
 
 export type NewSessionAgentPickerOptionsState = Readonly<{
     agentPickerOptions?: ReadonlyArray<AgentInputChipPickerOption>;
@@ -103,8 +152,10 @@ function EngineFavoritePickerIcon(props: Readonly<{ favorite: boolean }>) {
 export function buildNewSessionAgentPickerOptions(
     params: BuildNewSessionAgentPickerOptionsParams,
 ): NewSessionAgentPickerOptionsState {
+    const allowedAgentIds = params.machineAllowedAgentIds && new Set(params.machineAllowedAgentIds.map(normalizeBundledAgentRoutingId));
     const sessionCapableBackendEntries = params.resolvedBackendEntries.filter((entry) => (
         entry.capabilities?.session?.supported !== false
+        && (!allowedAgentIds || allowedAgentIds.has(normalizeBundledAgentRoutingId(entry.agentId)))
     ));
     const {
         profileForAgentSelection,
@@ -120,11 +171,20 @@ export function buildNewSessionAgentPickerOptions(
     });
 
     const hasNonBuiltInBackend = sessionCapableBackendEntries.some((entry) => entry.kind !== 'builtInAgent');
-    if (sessionCapableBackendEntries.length <= 1 && !hasNonBuiltInBackend) {
+    if (!allowedAgentIds && sessionCapableBackendEntries.length <= 1 && !hasNonBuiltInBackend) {
         return {
             selectableBackendEntries,
         };
     }
+
+    const machineAgentsPaneStatus = resolveMachineAgentsPaneStatus({
+        status: params.machineAgentsStatus,
+        machineName: params.selectedMachineName,
+        anyAgentWaitingOnMachine: sessionCapableBackendEntries.some((entry) => (
+            params.getBackendEntryUnavailabilityReason?.(entry)?.startsWith('agent-not-ready:') === true
+        )),
+        refreshProbe: params.refreshProbe,
+    });
 
     const favoriteOption = params.onSelectFavoriteModel && params.onToggleFavoriteModel
         ? buildNewSessionFavoriteModelsPickerOption({
@@ -134,15 +194,16 @@ export function buildNewSessionAgentPickerOptions(
             selectedBackendTargetKey: params.selectedBackendTargetKey,
             selectedModelId: params.selectedModelId,
             selectedModelSelection: params.selectedModelSelection,
+            teamModels: params.teamModels,
             selectedConfigOverrides: params.selectedConfigOverrides,
             selectedMachineId: params.selectedMachineId,
             capabilityServerId: params.capabilityServerId,
             projectionCurrent: params.projectionCurrent,
             selectedPath: params.selectedPath,
-            readSettings: params.readSettings,
-            refreshProbe: params.refreshProbe,
+                refreshProbe: params.refreshProbe,
             onSelectFavoriteModel: params.onSelectFavoriteModel,
             onSelectFavoriteModelOptionValue: params.onSelectFavoriteModelOptionValue,
+            onUpdateFavoriteModelReasoningEffort: params.onUpdateFavoriteModelReasoningEffort,
             onToggleFavoriteModel: params.onToggleFavoriteModel,
             onRemoveFavoriteModelSelection: params.onRemoveFavoriteModelSelection,
             onRememberAgentPickerView: params.onRememberAgentPickerView,
@@ -162,16 +223,11 @@ export function buildNewSessionAgentPickerOptions(
             resolvePresentation: (entry) => {
                 const setup = resolveMachineAgentSetupOption(params, entry);
                 if (setup) {
-                    return {
-                        disabled: false,
-                        muted: setup.placement.group !== 'onMachine',
-                        ...(setup.placement.group === 'onMachine' ? {} : {
-                            section: setup.placement.group === 'notOnMachine'
-                                ? { id: 'notOnMachine', label: t('machineAgents.notOnMachineYet', { machine: params.selectedMachineName ?? '' }), rank: 1 }
-                                : { id: 'cantRun', label: t('machineAgents.cantRunOn', { machine: params.selectedMachineName ?? '' }), rank: 2 },
-                        }),
-                        statusMarker: <MachineAgentPickerMarker marker={setup.placement.marker} />,
-                    };
+                    return presentMachineAgentSetupRow(setup, {
+                        backendTargetKey: entry.backendTargetKey,
+                        installMachineAgent: params.installMachineAgent,
+                        canManageMachine: params.canManageMachine,
+                    });
                 }
                 const selectable = params.isBackendEntrySelectable(entry);
                 return resolveNewSessionAgentPickerOptionPresentation({
@@ -212,10 +268,10 @@ export function buildNewSessionAgentPickerOptions(
                 selectedMachineId: params.selectedMachineId,
                 capabilityServerId: params.capabilityServerId,
                 selectedPath: params.selectedPath,
-                readSettings: params.readSettings,
-                refreshProbe: params.refreshProbe,
+                        refreshProbe: params.refreshProbe,
                 favoriteModelSelections: params.favoriteModelSelections ?? [],
                 onToggleFavoriteModel: params.onToggleFavoriteModel,
+                onUpdateFavoriteModelReasoningEffort: params.onUpdateFavoriteModelReasoningEffort,
                 favoriteEngine: params.onToggleFavoriteBackendTarget ? {
                     favorite,
                     onToggle: () => {
@@ -230,7 +286,10 @@ export function buildNewSessionAgentPickerOptions(
                 experimentalConfirmation: params.experimentalConfirmation,
                 onRememberAgentPickerView: params.onRememberAgentPickerView,
                 getEngineSelectionForTargetKey: params.getEngineSelectionForTargetKey,
+                selectBackendTarget: params.selectBackendTarget,
                 selectEngineSelection: params.selectEngineSelection,
+                modelSummary: machineAgentsPaneStatus?.modelSummary,
+                ...(machineAgentsPaneStatus?.refreshProbe ? { refreshProbe: machineAgentsPaneStatus.refreshProbe } : {}),
                 });
             },
         }),
@@ -241,9 +300,7 @@ export function buildNewSessionAgentPickerOptions(
 function resolveMachineAgentSetupOption(
     params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'renderMachineAgentSetup' | 'isBackendEntrySelectable'>,
     entry: ResolvedBackendCatalogEntry,
-): Readonly<{ agent: MachineAgent; placement: MachineAgentPickerPlacement }> | null {
+): MachineAgentSetupRow | null {
     if (!params.renderMachineAgentSetup || params.isBackendEntrySelectable(entry)) return null;
-    const agent = params.getBackendEntryMachineAgent?.(entry) ?? null;
-    const placement = resolveMachineAgentPickerPlacement(agent);
-    return agent && placement.opensSetup ? { agent, placement } : null;
+    return resolveMachineAgentSetupRow(params.getBackendEntryMachineAgent?.(entry));
 }

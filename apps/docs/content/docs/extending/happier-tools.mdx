@@ -45,6 +45,33 @@ From the user point of view, this is one product surface:
 - preview what a session will get
 - see the resulting tool activity in the normal session transcript
 
+## Session messaging (0.3 development)
+
+In unreleased 0.3 source, Send shares information and Ask requests one answer
+through the same Action. Ask can wait inline or retain a later answer for its
+admitted source Session. A timeout ends observation without stopping accepted
+work. Answering or passing settles the original request; a returned answer
+does not ask for another acknowledgment. Use
+[CLI reply modes](/apps/cli-sessions#reply-modes-03-development) for scripting and
+[the host Action reference](/plugins/api/host-actions) for current input schemas.
+
+The app's **To** picker uses the same target resolver. **Matching** opens the
+Session list's shared filter editor and shows the current authorized selection.
+**Use these** becomes available when that preview is complete and nonempty;
+it keeps the filter in your draft. Sending resolves the current selection, and
+any required approval retains those exact Sessions. Choosing the filter alone
+sends nothing. Discussion selection includes executable Session participants,
+not people, and grants no access. An unavailable preview cannot be treated as
+an empty or complete group.
+
+Voice invokes the same operations after resolving names; see
+[Voice messaging](/voice#session-messages-in-development).
+
+In 0.3 development builds, an Agent with Happier Tools enabled can call
+`session.needs_you.raise` directly. Use `wait` when an answer is needed before
+work can continue. Use `continue` with an assumption when work can proceed.
+Supply the request ID when withdrawing a question that is no longer needed.
+
 ## Native MCP vs shell bridge
 
 Different providers accept tools in different ways.
@@ -84,6 +111,12 @@ The important user-facing result is the same:
 - MCP server configuration still happens in one place
 
 ## Built-in actions vs custom MCP tools
+
+In 0.3 development builds, both delivery paths honor the Session's effective
+[Read-only or Plan permission](/sessions/permissions#permission-modes) for Happier
+Actions. A call that would write fails with `permission_exceeds_ceiling`. Under
+Plan permission, the Agent can still switch the mode of its own Session, set
+that Session's goal, or clear it.
 
 Happier tools intentionally mix:
 
@@ -150,6 +183,13 @@ In the app, this lives under **Settings → Actions**.
 
 When an action is approval-gated, callers do not execute it immediately. Instead, Happier creates an approval request and surfaces it in **Inbox** for review and execution.
 
+For **Stop session** (`session.stop`), choose **Ask first** on each CLI or external
+MCP surface that should require approval, or **Off** to disable it there. Built-in
+session-agent tools use their own surface. An approved Stop terminates the Session
+runtime even during an active turn; interrupting the current turn is a separate
+operation. Action settings govern Happier Actions. Arbitrary shell commands and
+direct local daemon administration remain separate controls.
+
 In the development Workflow-trigger family, agent calls to `workflow.trigger.add`,
 `workflow.trigger.update` and `workflow.trigger.remove` always require an approval
 request. An agent-surface waiver cannot disable this Account-level trigger
@@ -169,7 +209,12 @@ User guide: [Inbox and approvals](/sessions/inbox-and-approvals)
 
 Happier no longer needs to stuff a huge fixed action catalog into every prompt.
 
-Instead, agents can discover actions on demand.
+Instead, Agents can discover Actions on demand. Search **Settings → Actions**
+to find the Actions you can configure in the app. In the CLI, use
+`happier actions search` to find an Action and `happier actions get` with its ID
+to see its typed inputs. In an MCP client connected to `happier mcp serve`,
+use `action_spec_search` and `action_spec_get` for the Actions available on that
+surface.
 
 The built-in discovery flow is:
 
@@ -179,6 +224,13 @@ The built-in discovery flow is:
 4. **Execute** the action with validated input
 
 This reduces prompt overload and keeps the available tool surface aligned with the real current runtime.
+
+In unreleased 0.3 development, an agent can use `settings.list` with a short
+phrase such as `{"query":"message timestamps"}` to find a preference from the
+app or a headless client. Use the returned `anchor` with `settings.get` or
+`settings.set`, and check `allowedValues` when present. A result marked
+`client_unavailable` requires a connected app for the indicated access.
+Settings changes follow the existing approval policy.
 
 This is the default posture for in-session agents and, in unreleased 0.3
 development, external MCP clients. Happier-managed review, plan, delegate, and

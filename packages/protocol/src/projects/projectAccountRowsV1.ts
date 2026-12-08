@@ -1,24 +1,40 @@
-import * as z from 'zod/mini';
+import * as z from '../zodRuntimePolicy.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
-import { WorkspaceRefV1WriteSchema } from '../workspaces/workspaceRefV1.js';
+import { ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV2MachineWriteSchema } from '../workspaces/workspaceRefV1.js';
 import { WorkspaceSyncRelationshipV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
+import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { ProjectAtmosphereSchema } from '../account/settings/homeAtmosphere.js';
+import { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
+import { ProjectSetupSelectionV1Schema, ProjectSetupContentRefV1Schema } from './projectSetupV1.js';
+import { ProjectSessionDefaultsV1Schema } from './projectSessionDefaultsV1.js';
+export { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 
 export const PROJECT_ACCOUNT_ROWS_ROUTE_V1 = '/v1/account/project-rows' as const;
+export const ProjectAccountRowInvalidParamsResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('invalid-params') }));
+export const ProjectAccountRowInternalErrorResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('internal') }));
 export const PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1 = '@happier/account/project-rows/v1/' as const;
 export const PROJECT_ACCOUNT_ROW_BLOB_KIND_V1 = 'project_account_row' as const;
 const IdSchema = lazyDefinition(() => z.string().check(z.minLength(1), z.refine(value => value === value.trim())));
 const RevisionSchema = lazyDefinition(() => z.int().check(z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)));
 export const ProjectAccountRowExpectedRevisionV1Schema = lazyDefinition(() => z.union([RevisionSchema, z.literal('absent')]));
-export const ProjectAccountWorkspaceRefKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('workspace-ref'), serverId: IdSchema, id: IdSchema }));
 export const ProjectAccountRelationshipGraphKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('relationship-graph') }));
 export const ProjectAccountOrganizationKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-organization'), serverId: IdSchema, projectKey: IdSchema }));
+/** The person's Services organization on one Home (its pinned services): one private row, outside Project rows. */
+export const ProjectAccountServicesOrganizationKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('services-organization'), serverId: IdSchema }));
+export const ProjectAccountSessionDefaultsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-session-defaults'), serverId: IdSchema, projectKey: IdSchema }));
 export const ProjectAccountRowKeyV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
     ProjectAccountWorkspaceRefKeyV1Schema, ProjectAccountRelationshipGraphKeyV1Schema, ProjectAccountOrganizationKeyV1Schema,
+    ProjectAccountServicesOrganizationKeyV1Schema, ProjectAccountSessionDefaultsKeyV1Schema,
 ]));
+/** Every row kind, for the Account's own whole-record work (an encryption-mode migration). */
+export const PROJECT_ACCOUNT_ROW_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization', 'services-organization', 'project-session-defaults'] as const;
+/** Project navigation includes Services organization, but never demanded Session choices. */
+export const PROJECT_ACCOUNT_ROW_CENSUS_LIST_KINDS_V1 = PROJECT_ACCOUNT_ROW_KINDS_V1.filter(kind => kind !== 'project-session-defaults');
+/** What a list without `kinds` returns: the Project census an older reader parses. Newer kinds are listed by asking. */
+export const PROJECT_ACCOUNT_ROW_DEFAULT_LIST_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization'] as const;
 export type ProjectAccountRowKeyV1 = z.infer<typeof ProjectAccountRowKeyV1Schema>;
 export const ProjectAccountRelationshipGraphV1Schema = lazyDefinition(() => z.strictObject({ relationships: z.array(WorkspaceSyncRelationshipV1Schema) }));
 export type ProjectAccountRelationshipGraphV1 = z.infer<typeof ProjectAccountRelationshipGraphV1Schema>;
@@ -26,15 +42,35 @@ export const ProjectAccountOrganizationV1Schema = lazyDefinition(() => z.strictO
     atmosphere: z.optional(z.union([z.literal('home'), ProjectAtmosphereSchema])),
     hidden: z.optional(z.boolean()), pinned: z.optional(z.boolean()),
     label: z.optional(z.string().check(z.minLength(1), z.refine(value => value === value.trim()))),
+    /** Native accounting display place, carried only inside an E2EE organization envelope. */
+    nativeUsageRootPath: z.optional(z.string().check(z.minLength(1))),
+    environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
+    setupSelection: z.optional(ProjectSetupSelectionV1Schema),
+    setupContent: z.optional(ProjectSetupContentRefV1Schema),
     promptStack: z.optional(z.array(z.strictObject({ ...PromptStackEntryV1Schema.shape,
         ref: z.strictObject({ ...PromptStackEntryV1Schema.shape.ref.shape }),
     }))),
 }));
 export type ProjectAccountOrganizationV1 = z.infer<typeof ProjectAccountOrganizationV1Schema>;
+export const ProjectAccountOrganizationActionViewV1Schema = lazyDefinition(() =>
+    z.omit(ProjectAccountOrganizationV1Schema, { nativeUsageRootPath: true }));
+
+export function projectProjectAccountOrganizationActionViewV1(value: ProjectAccountOrganizationV1):
+    z.infer<typeof ProjectAccountOrganizationActionViewV1Schema> {
+    const { nativeUsageRootPath: _nativeUsageRootPath, ...view } = value;
+    return view;
+}
+/** Pinned services, newest first: the Environments the person keeps at the top of the Services column. */
+export const ProjectAccountServicesOrganizationV1Schema = lazyDefinition(() => z.strictObject({
+    pinnedEnvironmentIds: z.array(IdSchema).check(z.refine(ids => new Set(ids).size === ids.length, 'Duplicate pinned Environment')),
+}));
+export type ProjectAccountServicesOrganizationV1 = z.infer<typeof ProjectAccountServicesOrganizationV1Schema>;
 /** Navigation recency lives in authoring memory, outside structural row revisions. */
 export const ProjectAccountWorkspaceRefV1Schema = lazyDefinition(() => {
-    const { lastOpenedAtMs: _lastOpenedAtMs, ...structuralFields } = WorkspaceRefV1WriteSchema.shape;
-    return z.strictObject({ ...structuralFields, label: z.optional(z.nullable(z.string().check(z.minLength(1)))) });
+    const { lastOpenedAtMs: _lastOpenedAtMs, ...machineFields } = WorkspaceRefV2MachineWriteSchema.shape;
+    const { lastOpenedAtMs: _managedLastOpenedAtMs, ...managedFields } = ManagedWorkspaceRefV2WriteSchema.shape;
+    const label = z.optional(z.nullable(z.string().check(z.minLength(1))));
+    return z.union([z.strictObject({ ...machineFields, label }), z.strictObject({ ...managedFields, label })]);
 });
 export type ProjectAccountWorkspaceRefV1 = z.infer<typeof ProjectAccountWorkspaceRefV1Schema>;
 export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
@@ -42,9 +78,11 @@ export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
         .check(z.refine(payload => payload.key.id === payload.value.id && payload.key.serverId === payload.value.serverId, 'Workspace row identity mismatch')),
     z.strictObject({ key: ProjectAccountRelationshipGraphKeyV1Schema, value: ProjectAccountRelationshipGraphV1Schema }),
     z.strictObject({ key: ProjectAccountOrganizationKeyV1Schema, value: ProjectAccountOrganizationV1Schema }),
+    z.strictObject({ key: ProjectAccountServicesOrganizationKeyV1Schema, value: ProjectAccountServicesOrganizationV1Schema }),
+    z.strictObject({ key: ProjectAccountSessionDefaultsKeyV1Schema, value: ProjectSessionDefaultsV1Schema }),
 ]));
 export type ProjectAccountRowPayloadV1 = z.infer<typeof ProjectAccountRowPayloadV1Schema>;
-export const StoredProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
+export const StoredProjectAccountRowPayloadV1Schema: typeof ProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
 function createProjectAccountRowContentSchema<Payload extends z.core.$ZodType>(payload: Payload) {
     return z.discriminatedUnion('t', [
         z.strictObject({ t: z.literal('plain'), v: payload }),
@@ -53,18 +91,27 @@ function createProjectAccountRowContentSchema<Payload extends z.core.$ZodType>(p
 }
 export const ProjectAccountRowContentV1Schema = lazyDefinition(() => createProjectAccountRowContentSchema(ProjectAccountRowPayloadV1Schema));
 export type ProjectAccountRowContentV1 = z.infer<typeof ProjectAccountRowContentV1Schema>;
-export const StoredProjectAccountRowContentV1Schema = createStoredReadSchema(ProjectAccountRowContentV1Schema);
+export const StoredProjectAccountRowContentV1Schema: typeof ProjectAccountRowContentV1Schema = createStoredReadSchema(ProjectAccountRowContentV1Schema);
 
 /** Opened private payloads must belong to the exact requested physical row. */
 export function assertProjectAccountRowPayloadBindingV1(key: ProjectAccountRowKeyV1, input: unknown): ProjectAccountRowPayloadV1 {
-    const payload = StoredProjectAccountRowPayloadV1Schema.parse(input);
-    if (buildProjectAccountRowPhysicalKeyV1(payload.key) !== buildProjectAccountRowPhysicalKeyV1(key)) {
+    return assertAdmittedProjectAccountRowPayloadBindingV1(key, StoredProjectAccountRowPayloadV1Schema.parse(input));
+}
+
+export function assertAdmittedProjectAccountRowPayloadBindingV1(
+    key: ProjectAccountRowKeyV1, payload: ProjectAccountRowPayloadV1,
+): ProjectAccountRowPayloadV1 {
+    if (formatProjectAccountRowPhysicalKeyV1(payload.key) !== buildProjectAccountRowPhysicalKeyV1(key)) {
         throw new Error('Project Account row identity mismatch');
     }
     return payload;
 }
 export function assertProjectAccountRowContentForModeV1(input: unknown, mode: 'plain' | 'e2ee'): ProjectAccountRowContentV1 {
-    const content = StoredProjectAccountRowContentV1Schema.parse(input);
+    return assertAdmittedProjectAccountRowContentForModeV1(StoredProjectAccountRowContentV1Schema.parse(input), mode);
+}
+export function assertAdmittedProjectAccountRowContentForModeV1(
+    content: ProjectAccountRowContentV1, mode: 'plain' | 'e2ee',
+): ProjectAccountRowContentV1 {
     if ((mode === 'plain' && content.t !== 'plain') || (mode === 'e2ee' && (content.t !== 'encrypted'
         || !isAccountScopedBlobCiphertextForKind({ kind: PROJECT_ACCOUNT_ROW_BLOB_KIND_V1, ciphertext: content.c })))) {
         throw new Error('Project Account row mode mismatch');
@@ -72,9 +119,14 @@ export function assertProjectAccountRowContentForModeV1(input: unknown, mode: 'p
     return content;
 }
 export function buildProjectAccountRowPhysicalKeyV1(input: ProjectAccountRowKeyV1): string {
-    const key = ProjectAccountRowKeyV1Schema.parse(input);
+    return formatProjectAccountRowPhysicalKeyV1(ProjectAccountRowKeyV1Schema.parse(input));
+}
+
+function formatProjectAccountRowPhysicalKeyV1(key: ProjectAccountRowKeyV1): string {
     if (key.kind === 'relationship-graph') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}graph`;
     if (key.kind === 'workspace-ref') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}ref/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.id)}`;
+    if (key.kind === 'services-organization') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}services/${encodeURIComponent(key.serverId)}`;
+    if (key.kind === 'project-session-defaults') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}session-defaults/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.projectKey)}`;
     return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}organization/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.projectKey)}`;
 }
 export function parseProjectAccountRowPhysicalKeyV1(physicalKey: string): ProjectAccountRowKeyV1 | null {
@@ -84,7 +136,9 @@ export function parseProjectAccountRowPhysicalKeyV1(physicalKey: string): Projec
     try {
         if (parts.length === 1 && parts[0] === 'graph') input = { kind: 'relationship-graph' };
         else if (parts.length === 3 && parts[0] === 'ref') input = { kind: 'workspace-ref', serverId: decodeURIComponent(parts[1]!), id: decodeURIComponent(parts[2]!) };
+        else if (parts.length === 2 && parts[0] === 'services') input = { kind: 'services-organization', serverId: decodeURIComponent(parts[1]!) };
         else if (parts.length === 3 && parts[0] === 'organization') input = { kind: 'project-organization', serverId: decodeURIComponent(parts[1]!), projectKey: decodeURIComponent(parts[2]!) };
+        else if (parts.length === 3 && parts[0] === 'session-defaults') input = { kind: 'project-session-defaults', serverId: decodeURIComponent(parts[1]!), projectKey: decodeURIComponent(parts[2]!) };
         else return null;
     } catch { return null; }
     const parsed = ProjectAccountRowKeyV1Schema.safeParse(input);
@@ -104,8 +158,9 @@ const ProjectAccountRowStoredReadV1Schema = lazyDefinition(() => z.strictObject(
 export const ProjectAccountRowReadRequestV1Schema = lazyDefinition(() => z.strictObject({ key: ProjectAccountRowKeyV1Schema,
     includeAuthoringSession: z.optional(z.literal(true)) }));
 export const ProjectAccountRowListRequestV1Schema = lazyDefinition(() => z.strictObject({
-    kinds: z.optional(z.array(z.enum(['workspace-ref', 'relationship-graph', 'project-organization']))), serverId: z.optional(IdSchema),
+    kinds: z.optional(z.array(z.enum(PROJECT_ACCOUNT_ROW_KINDS_V1))), serverId: z.optional(IdSchema),
     includeAuthoringSession: z.optional(z.literal(true)),
+    validator: z.optional(z.string().check(z.regex(/^W\/"project-rows-v1-[a-f0-9]{64}"$/))),
 }));
 export type ProjectAccountRowListRequestV1 = z.infer<typeof ProjectAccountRowListRequestV1Schema>;
 export const ProjectAccountRowMutationRequestV1Schema = lazyDefinition(() => z.strictObject({

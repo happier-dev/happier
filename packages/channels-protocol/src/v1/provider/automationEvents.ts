@@ -1,6 +1,7 @@
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import {
+    defineProtocolArray,
     defineProtocolLiteral,
     defineProtocolNumber,
     defineProtocolObject,
@@ -17,6 +18,18 @@ import {
 import {
     ConversationIngressAutomationEventCandidateV1ProtocolSchema,
 } from '../core/ingress.js';
+import { ConversationProviderConnectionKeyV1ProtocolSchema } from './connection.js';
+
+/** Current armed message sources, expressed only in the provider's native connection identity. */
+export const ConversationProviderMessageObservationSourcesInputV1Schema = defineProtocolObject({}, { policy: 'closed' });
+export const ConversationProviderMessageObservationSourcesResultV1Schema = defineProtocolObject({
+    providerConnectionKeys: defineProtocolArray(ConversationProviderConnectionKeyV1ProtocolSchema),
+}, { policy: 'closed' });
+export type ConversationProviderMessageObservationSourcesResultV1 = ReturnType<
+    typeof ConversationProviderMessageObservationSourcesResultV1Schema.parse
+>;
+export const ConversationProviderMessageObservationSourcesInputV1JsonSchema = /* @__PURE__ */ (() => ConversationProviderMessageObservationSourcesInputV1Schema.jsonSchema)();
+export const ConversationProviderMessageObservationSourcesResultV1JsonSchema = /* @__PURE__ */ (() => ConversationProviderMessageObservationSourcesResultV1Schema.jsonSchema)();
 
 const conversationOccurrenceIdV1 = defineProtocolUtf8String({
     maxUtf8Bytes: MAX_CONVERSATION_OCCURRENCE_ID_UTF8_BYTES,
@@ -52,7 +65,26 @@ export type ConversationProviderAutomationEventAdmitInputV1 = ReturnType<
     typeof ConversationProviderAutomationEventAdmitInputV1Schema.parse
 >;
 export const ConversationProviderAutomationEventAdmitInputV1JsonSchema: PluginJsonSchema =
-    ConversationProviderAutomationEventAdmitInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderAutomationEventAdmitInputV1Schema.jsonSchema)();
+
+type ConversationProviderAutomationEventObservationV1 =
+    ConversationProviderAutomationEventAdmitInputV1['candidate']
+    & Pick<ConversationProviderAutomationEventAdmitInputV1,
+        'occurrenceId' | 'occurredAt' | 'observationReceivedAt' | 'observedDelta'>;
+
+/** Project the provider Action input to the observation admitted by its transport. */
+export function parseConversationProviderAutomationEventObservationV1(
+    input: unknown,
+): ConversationProviderAutomationEventObservationV1 {
+    const request = ConversationProviderAutomationEventAdmitInputV1Schema.parse(input);
+    return {
+        ...request.candidate,
+        occurrenceId: request.occurrenceId,
+        occurredAt: request.occurredAt,
+        observationReceivedAt: request.observationReceivedAt,
+        observedDelta: request.observedDelta,
+    };
+}
 
 /** @internal Relative-only bounded settlement returned to Channels' checkpoint owner. */
 export const ConversationProviderAutomationEventAdmitResultV1ProtocolSchema = defineProtocolUnion([
@@ -66,4 +98,4 @@ export type ConversationProviderAutomationEventAdmitResultV1 = ReturnType<
     typeof ConversationProviderAutomationEventAdmitResultV1Schema.parse
 >;
 export const ConversationProviderAutomationEventAdmitResultV1JsonSchema: PluginJsonSchema =
-    ConversationProviderAutomationEventAdmitResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationProviderAutomationEventAdmitResultV1Schema.jsonSchema)();

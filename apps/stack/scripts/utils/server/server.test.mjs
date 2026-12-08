@@ -1,7 +1,13 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { waitForBackgroundStackReadiness } from '../../stack/run_script_with_stack_env.mjs';
 
 import {
   createServerReadinessDeadline,
@@ -217,6 +223,151 @@ test('waitForServerReady accepts an extended timeout for delayed healthy startup
   }
 });
 
+async function descriptorReadinessFixture(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-descriptor-readiness-' });
+  const serverId = 'stack_descriptor__id_default';
+  const url = 'http://127.0.0.1:41234';
+  const descriptor = { v: 1, homeServerIdentityId: 'srv_expected_home', revision: 2,
+    canonicalServerUrl: url, endpoints: [{ kind: 'https', url }] };
+  const token = randomUUID();
+  await mkdir(fixture.path('servers', serverId), { recursive: true });
+  await writeFile(fixture.path('servers', serverId, 'access.key'), JSON.stringify({ token }));
+  await writeFile(fixture.path('settings.json'), JSON.stringify({ schemaVersion: 6,
+    activeServerId: serverId, servers: { [serverId]: { id: serverId, serverUrl: url,
+      webappUrl: url, homeConnectionDescriptor: descriptor } } }));
+  return { url, descriptor, token, cliHomeDir: fixture.root, env: { HAPPIER_STACK_CLI_HOME_DIR: fixture.root,
+    HAPPIER_ACTIVE_SERVER_ID: serverId } };
+}
+
+for (const surface of ['server', 'background']) {
+test(`${surface} readiness holds endpoint refresh and daemon preflight until the authenticated expected Home descriptor is published`,
+  { timeout: 5_000 }, async t => {
+    const fixture = await descriptorReadinessFixture(t);
+    const phases = [];
+    let descriptorReads = 0;
+    let observeWaiting;
+    const waiting = new Promise(resolve => { observeWaiting = resolve; });
+    let publish;
+    const published = new Promise(resolve => { publish = resolve; });
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (String(url).endsWith('/health')) return Response.json({ status: 'ok', service: 'happier-server' });
+      assert.equal(new URL(url).pathname, '/v1/features/authenticated');
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.headers.Authorization, `Bearer ${fixture.token}`);
+      descriptorReads += 1;
+      if (descriptorReads === 1) return Response.json({ features: {}, capabilities: {} });
+      observeWaiting();
+      await published;
+      assert.deepEqual(phases, [], 'endpoint refresh and daemon preflight must still be held');
+      return Response.json({ features: {}, capabilities: { serverIdentity: {
+        serverIdentityId: fixture.descriptor.homeServerIdentityId } }, homeConnectionDescriptor: fixture.descriptor });
+    });
+    const pending = (surface === 'server'
+      ? waitForServerReady(fixture.url, { env: fixture.env, intervalMs: 0, signal: controller.signal })
+      : waitForBackgroundStackReadiness({ stackName: 'descriptor', scriptPath: 'run.mjs', args: ['--no-daemon'],
+        env: fixture.env, internalServerUrl: fixture.url, timeoutMs: 1_000 }))
+      .then(() => { phases.push('server_set', 'daemon_preflight'); });
+    try {
+      assert.equal(await Promise.race([pending.then(() => 'ready'), waiting.then(() => 'waiting')]), 'waiting');
+      assert.deepEqual(phases, []);
+    } finally {
+      publish();
+    }
+    await pending;
+    assert.deepEqual(phases, ['server_set', 'daemon_preflight']);
+    assert.equal(descriptorReads, 2, 'one fresh authenticated read per existing readiness attempt');
+  });
+}
+
+for (const surface of ['server', 'background']) {
+test(`${surface} readiness never admits an authenticated descriptor for a different Home`, async t => {
+  const fixture = await descriptorReadinessFixture(t);
+  const phases = [];
+  t.mock.method(globalThis, 'fetch', async url => String(url).endsWith('/health')
+    ? Response.json({ status: 'ok', service: 'happier-server' })
+    : Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_other_home' } },
+      homeConnectionDescriptor: { ...fixture.descriptor, homeServerIdentityId: 'srv_other_home' } }));
+  const starting = surface === 'server'
+    ? waitForServerReady(fixture.url, { env: fixture.env, intervalMs: 0, timeoutMs: 100 })
+    : waitForBackgroundStackReadiness({ stackName: 'descriptor', scriptPath: 'dev.mjs',
+      env: fixture.env, internalServerUrl: fixture.url, timeoutMs: 100 });
+  await assert.rejects(starting.then(() => { phases.push('server_set', 'daemon_preflight'); }), /Home.*identity|identity.*Home/i);
+  assert.deepEqual(phases, []);
+});
+}
+
+// A shared-database QA stack's own server mints a private Home identity (2129113c152), while the
+// stack's CLI profile still names the shared identity it established before. Reload activation
+// refused that transition (#176, L12 #161). Only the identity the stack's own server recorded is
+// admitted; any other identity change stays refused.
+for (const surface of ['server', 'background']) {
+for (const scenario of ['own-minted', 'unrecorded', 'other-recorded', 'not-consumer']) {
+test(`${surface} readiness on a shared-database stack: ${scenario} Home identity`, async t => {
+  const fixture = await descriptorReadinessFixture(t);
+  const dataDir = join(fixture.cliHomeDir, 'server-light');
+  const minted = 'srv_stack_own_minted';
+  if (scenario !== 'unrecorded') {
+    await mkdir(join(dataDir, 'runtime'), { recursive: true });
+    await writeFile(join(dataDir, 'runtime', 'server.identity'), `${scenario === 'other-recorded' ? 'srv_stack_other' : minted}\n`);
+  }
+  const env = { ...fixture.env, HAPPIER_SERVER_LIGHT_DATA_DIR: dataDir,
+    ...(scenario === 'not-consumer' ? {} : { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' }) };
+  t.mock.method(globalThis, 'fetch', async url => String(url).endsWith('/health')
+    ? Response.json({ status: 'ok', service: 'happier-server' })
+    : Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: minted } },
+      homeConnectionDescriptor: { ...fixture.descriptor, homeServerIdentityId: minted } }));
+  const starting = surface === 'server'
+    ? waitForServerReady(fixture.url, { env, intervalMs: 0, timeoutMs: 5_000 })
+    : waitForBackgroundStackReadiness({ stackName: 'descriptor', scriptPath: 'dev.mjs', args: ['--no-daemon'],
+      env, internalServerUrl: fixture.url, timeoutMs: 5_000 });
+  if (scenario === 'own-minted') assert.deepEqual(await starting, { status: 'ready',
+    homeIdentityRecordPath: join(dataDir, 'runtime', 'server.identity') });
+  else await assert.rejects(starting, /Home descriptor identity does not match the established Home/);
+});
+}
+}
+
+for (const status of [401, 403]) {
+for (const surface of ['server', 'background']) {
+test(`${surface} readiness leaves a signed-out local server running and reports sign-in-required after HTTP ${status}`, async t => {
+  const fixture = await descriptorReadinessFixture(t);
+  const paths = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path === '/v1/features/authenticated') return new Response(null, { status });
+    return Response.json({ status: 'ok', service: 'happier-server', features: {}, capabilities: {
+      serverIdentity: { serverIdentityId: fixture.descriptor.homeServerIdentityId } },
+      homeConnectionDescriptor: fixture.descriptor });
+  });
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.signalCode = null;
+  const result = surface === 'server'
+    ? await waitForServerReady(fixture.url, { env: fixture.env, childProcess: child })
+    : await waitForBackgroundStackReadiness({ stackName: 'descriptor', scriptPath: 'dev.mjs',
+      env: fixture.env, internalServerUrl: fixture.url, timeoutMs: 100,
+      isRunnerAlive: () => child.exitCode === null });
+  assert.deepEqual(result, { status: 'sign-in-required' });
+  assert.equal(child.exitCode, null, 'signed-out readiness must settle without a server startup failure');
+  assert.equal(child.listenerCount('exit'), 0);
+  assert.deepEqual(paths, ['/v1/features/authenticated'], 'sign-in-required settles without re-polls or unauthenticated fallback');
+});
+}
+}
+
+test('server readiness preserves its existing budget while an authenticated descriptor is withheld', async t => {
+  const fixture = await descriptorReadinessFixture(t);
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(new URL(url).pathname, '/v1/features/authenticated');
+    return Response.json({ features: {}, capabilities: {} });
+  });
+  await assert.rejects(waitForServerReady(fixture.url, { env: fixture.env, timeoutMs: 30, intervalMs: 1,
+    continueWhileChildAlive: false }), /Timed out waiting for server/);
+});
+
 test('waitForServerReady accepts generic ok health payloads for runtime startup readiness', async () => {
   const fixture = await listenServer((req, res) => {
     if (req.url === '/health') {
@@ -413,4 +564,52 @@ test('resolveServerReadyTimeoutMs prefers an explicit override and does not over
     resolveServerMigrationTimeoutMs({ env: { HAPPIER_STACK_SERVER_MIGRATION_TIMEOUT_MS: '86400001' } }),
     30 * 60_000,
   );
+});
+
+// ORCH-TOP 2026-11-18 16:32Z (#176d): after the shared-DB server minted its own Home identity, every
+// NAMED CLI identity's daemon restart refused (`home-profile identity_mismatch`): only the default
+// identity's start carried the record. Each identity's daemon start now proves the live server
+// publishes the stack's own recorded identity, with that identity's own profile and credential.
+test('every CLI identity of a shared-database stack (default and named) proves its own Home re-establishment', async t => {
+  const { proveStackHomeIdentityTransition } = await import('../stack/server_profile_reconciliation.mjs');
+  const { applyStackActiveServerScopeEnv } = await import('../auth/stable_scope_id.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'hstack-identities-home-' });
+  const stackEnv = { HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: 'qa',
+    HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'repo-dev' };
+  const stackBaseDir = fixture.path('stacks', 'qa');
+  const url = 'http://127.0.0.1:41236';
+  const descriptor = identity => ({ v: 1, homeServerIdentityId: identity, revision: 4, canonicalServerUrl: url,
+    endpoints: [{ kind: 'https', url }] });
+  const recordPath = join(stackBaseDir, 'server-light', 'runtime', 'server.identity');
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeFile(recordPath, 'srv_stack_minted\n');
+  const identities = [];
+  for (const identity of ['default', 'qa-sd-e', 'qa-sd-f']) {
+    const env = applyStackActiveServerScopeEnv({ env: stackEnv, stackName: 'qa', cliIdentity: identity });
+    const serverId = env.HAPPIER_ACTIVE_SERVER_ID;
+    const cliHomeDir = identity === 'default' ? join(stackBaseDir, 'cli') : join(stackBaseDir, 'cli-identities', identity);
+    await mkdir(join(cliHomeDir, 'servers', serverId), { recursive: true });
+    await writeFile(join(cliHomeDir, 'servers', serverId, 'access.key'), JSON.stringify({ token: `token-${identity}` }));
+    await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ schemaVersion: 6, activeServerId: serverId,
+      servers: { [serverId]: { id: serverId, serverUrl: url, webappUrl: url, homeConnectionDescriptor: descriptor('srv_shared_source') } } }));
+    identities.push({ identity, env, serverId, cliHomeDir });
+  }
+  let served = 'srv_stack_minted';
+  const tokens = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    tokens.push(options?.headers?.Authorization);
+    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: served } },
+      homeConnectionDescriptor: descriptor(served) });
+  });
+  const prove = ({ env, cliHomeDir, serverId }) => proveStackHomeIdentityTransition({ env, cliHomeDir, serverId,
+    serverUrl: url, timeoutMs: 60_000 });
+
+  for (const entry of identities) assert.equal(await prove(entry), recordPath, `${entry.identity} re-establishes on the record`);
+  assert.deepEqual(tokens, identities.map(({ identity }) => `Bearer token-${identity}`), 'each identity proves with its own credential');
+  // The incumbent server of a rolled-back reload still publishes the profiles' Home: nothing to re-establish.
+  served = 'srv_shared_source';
+  for (const entry of identities) assert.equal(await prove(entry), null);
+  // Any other Home stays refused.
+  served = 'srv_foreign_home';
+  await assert.rejects(prove(identities[2]), /does not match the established Home/);
 });

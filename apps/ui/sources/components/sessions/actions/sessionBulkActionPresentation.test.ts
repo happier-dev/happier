@@ -7,6 +7,14 @@ import {
 import { listSessionBulkActionDescriptors } from './sessionBulkActionPresentation';
 
 describe('listSessionBulkActionDescriptors', () => {
+    it('distinguishes tag mutation glyphs', () => {
+        const descriptors = listSessionBulkActionDescriptors({
+            targets: [{ key: 'tagged', sessionId: 'tagged', tags: ['urgent'] }], tagsEnabled: true, moveEnabled: false,
+        });
+        const glyphs = [SESSION_BULK_ACTION_IDS.tagsAdd, SESSION_BULK_ACTION_IDS.tagsRemove, SESSION_BULK_ACTION_IDS.tagsSet]
+            .map(id => descriptors.find(descriptor => descriptor.id === id)?.icon);
+        expect(new Set(glyphs).size).toBe(3);
+    });
     it('centralizes bulk action-bar presentation availability for mixed selected sessions', () => {
         const targets: SessionBulkActionTarget[] = [
             {
@@ -43,23 +51,21 @@ describe('listSessionBulkActionDescriptors', () => {
             SESSION_BULK_ACTION_IDS.stop,
             SESSION_BULK_ACTION_IDS.archive,
             SESSION_BULK_ACTION_IDS.unarchive,
-            SESSION_BULK_ACTION_IDS.markRead,
-            SESSION_BULK_ACTION_IDS.markUnread,
             SESSION_BULK_ACTION_IDS.pin,
             SESSION_BULK_ACTION_IDS.unpin,
             SESSION_BULK_ACTION_IDS.tagsAdd,
             SESSION_BULK_ACTION_IDS.tagsRemove,
             SESSION_BULK_ACTION_IDS.tagsSet,
             SESSION_BULK_ACTION_IDS.moveToFolder,
+            SESSION_BULK_ACTION_IDS.markRead,
+            SESSION_BULK_ACTION_IDS.markUnread,
         ]);
-        expect(descriptors.find((descriptor) => descriptor.id === SESSION_BULK_ACTION_IDS.stop)).toMatchObject({
-            requiresConfirmation: undefined,
-            destructive: true,
-        });
-        expect(descriptors.find((descriptor) => descriptor.id === SESSION_BULK_ACTION_IDS.archive)).toMatchObject({
-            requiresConfirmation: undefined,
-            destructive: true,
-        });
+        // Stop and Archive are undone with Resume and Unarchive: no confirmation, no danger emphasis.
+        for (const id of [SESSION_BULK_ACTION_IDS.stop, SESSION_BULK_ACTION_IDS.archive]) {
+            const descriptor = descriptors.find((candidate) => candidate.id === id);
+            expect(descriptor?.requiresConfirmation).toBeFalsy();
+            expect(descriptor?.destructive).toBeFalsy();
+        }
     });
 
     it('does not expose read-state actions when selected targets have no available read state', () => {

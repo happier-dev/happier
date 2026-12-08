@@ -2,6 +2,22 @@ import type * as React from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import type { PopoverAnchor, PopoverBackdropOptions, PopoverPlacement } from '@/components/ui/popover';
 
+/** A preview pane beside the list and the split geometry the host's content needs. */
+export type CommandMenuPreview = Readonly<{
+    /**
+     * `null` shows the list alone. A preview that comes and goes (with the window width) keeps this object and
+     * passes `null`: dropping it swaps the split for a plain list and remounts every row.
+     */
+    content: React.ReactNode | null;
+    /** The device-local width preference's key (`useCollectionRailWidth`). */
+    resizeKey: string;
+    /** Readable minima for each pane; the divider never takes a pane below its own. */
+    minListWidthPx: number;
+    minPreviewWidthPx: number;
+    /** The list's share of the width before anyone drags the divider. */
+    preferredListRatio: number;
+}>;
+
 /** A single row in the menu. */
 export type CommandMenuItem = Readonly<{
     id: string;
@@ -71,12 +87,18 @@ export type CommandMenuProps = Readonly<{
     leadingEmptyGroup?: Readonly<{ title: string; hint: string }>;
     /** Optional editable search and supplemental content, inside the same menu surface. */
     header?: React.ReactNode;
-    preview?: React.ReactNode;
+    /**
+     * The highlighted row in full, beside the list: the two share one resizable split whose list width is
+     * remembered on this device under `resizeKey`. `content: null` leaves the list alone in the frame.
+     */
+    preview?: CommandMenuPreview;
     footer?: React.ReactNode;
     /** Searchable menus allow their field/buttons to receive pointer focus. */
     preserveHostFocus?: boolean;
     /** Take the anchor's (composer's) width rather than the compact menu width. */
     matchAnchorWidth?: boolean;
+    /** This wide, centred on the anchor; the window's edges still bound it. */
+    centerOnAnchorMaxWidth?: number;
     /** Hold the full available height so the surface never resizes while its query narrows the rows. */
     fillHeight?: boolean;
     /** Where a held frame (`fillHeight`) seats its `emptyState`: a pane centres, a one-line state sits under the header. */

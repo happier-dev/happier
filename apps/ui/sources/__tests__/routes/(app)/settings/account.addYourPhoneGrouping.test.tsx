@@ -1,5 +1,12 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
+// viewport to window against, so the list renders every row, header and footer (as voice-history's route test does).
+vi.mock('@/components/ui/lists/virtualized', async (importOriginal) => {
+  const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  return { ...await importOriginal<Record<string, unknown>>(),
+    VirtualizedList: createCapturingLegendListMock({ renderItems: true }).module.LegendList };
+});
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -19,11 +26,17 @@ async function renderScreen(element: React.ReactElement) {
     return renderScreen(element);
 }
 
+async function openAddDeviceMenu(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await screen.pressByTestIdAsync('settings-account-add-device');
+    // Dropdown triggers wait one foreground frame for their anchor to settle.
+    await vi.waitFor(() => expect(screen.findAllByTestId('settings-account-add-device')
+        .some(node => node.props.expanded === true || node.props.accessibilityState?.expanded === true)).toBe(true));
+}
+
 let windowDimensions: { width: number; height: number } = { width: 1200, height: 800 };
 // What the page asked the modal boundary to show.
 const shownModals = vi.hoisted(() => [] as Array<{ props?: unknown }>);
 let runningOnMac = false;
-
 
 installSessionSettingsEntryModuleMocks({
     modalModule: async () => {
@@ -49,6 +62,11 @@ installSessionSettingsEntryModuleMocks({
         });
     },
 });
+
+// The React Native renderer has no viewport or positioned export portal. Menu
+// choices, selection and the route stay real while the host renders inline.
+vi.mock('@/components/ui/popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 vi.mock('expo-clipboard', () => ({
     setStringAsync: vi.fn(async () => {}),
@@ -112,6 +130,9 @@ vi.mock('@/components/settings/account/SettingsHistorySection', () => ({
     SettingsHistorySection: () => null,
 }));
 
+// Load the route once during collection, before individual render lifetimes begin.
+const { default: AccountScreen } = await import('@/app/(app)/settings/account');
+
 describe('Settings → Account (grouping)', () => {
     afterEach(() => {
         runningOnMac = false;
@@ -130,31 +151,31 @@ describe('Settings → Account (grouping)', () => {
             userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
             mediaDevices: { getUserMedia: async () => ({}) },
         } as any);
-        const { default: AccountScreen } = await import('@/app/(app)/settings/account');
         const screen = await renderScreen(<AccountScreen />);
+        expect(screen.findAllHostsByTestId('settings-account-add-your-phone')).toHaveLength(0);
+        await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
         expect(screen.findByTestId('settings-account-link-new-device')).toBeTruthy();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
 
-        screen.pressByTestId('settings-account-add-your-phone');
+        await screen.pressByTestIdAsync('settings-account-add-your-phone');
 
-        // The QR opens over the page (no tile here to grow in place); the page stays put.
-        expect(shownModals.map((config) => config.props)).toEqual([{ purpose: 'phone' }]);
+        // The QR opens over the Account page.
+        await vi.waitFor(() => expect(shownModals.map((config) => config.props)).toEqual([{ purpose: 'phone' }]));
         expect(sessionSettingsEntryState.routerPushSpy).not.toHaveBeenCalledWith('/settings/add-phone');
 
-        screen.pressByTestId('settings-account-add-home');
+        await openAddDeviceMenu(screen);
+        await screen.pressByTestIdAsync('settings-account-add-home');
 
-        expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith(
-            '/restore?entryIntent=add_home',
-        );
+        await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/restore?entryIntent=add_home'));
     });
 
     it('hides "Add your phone" on phone-sized web but keeps "Add another Home" without a camera', async () => {
         windowDimensions = { width: 360, height: 800 };
         vi.stubGlobal('navigator', { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)' } as any);
 
-        const { default: AccountScreen } = await import('@/app/(app)/settings/account');
         const screen = await renderScreen(<AccountScreen />);
+        await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeNull();
         expect(screen.findByTestId('settings-account-link-new-device')).toBeNull();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
@@ -164,17 +185,15 @@ describe('Settings → Account (grouping)', () => {
         windowDimensions = { width: 1200, height: 800 };
         vi.stubGlobal('navigator', { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' } as any);
 
-        const { default: AccountScreen } = await import('@/app/(app)/settings/account');
         const screen = await renderScreen(<AccountScreen />);
+        await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
         expect(screen.findByTestId('settings-account-link-new-device')).toBeNull();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
 
-        screen.pressByTestId('settings-account-add-home');
+        await screen.pressByTestIdAsync('settings-account-add-home');
 
-        expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith(
-            '/restore?entryIntent=add_home',
-        );
+        await vi.waitFor(() => expect(sessionSettingsEntryState.routerPushSpy).toHaveBeenCalledWith('/restore?entryIntent=add_home'));
     });
 
     it('keeps "Add another Home" reachable on macOS where the device scanner is never offered', async () => {
@@ -186,11 +205,31 @@ describe('Settings → Account (grouping)', () => {
             mediaDevices: { getUserMedia: async () => ({}) },
         } as any);
 
-        const { default: AccountScreen } = await import('@/app/(app)/settings/account');
         const screen = await renderScreen(<AccountScreen />);
+        await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
         expect(screen.findByTestId('settings-account-link-new-device')).toBeNull();
         expect(screen.findByTestId('settings-account-add-home')).toBeTruthy();
+    });
+
+    it('leaves out "Add another Home" while the organization policy fixes the Home', async () => {
+        windowDimensions = { width: 1200, height: 800 };
+        vi.stubGlobal('navigator', { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' } as any);
+        // Native startup hands the policy to the renderer through the web runtime config.
+        vi.stubGlobal('isTauri', true);
+        if (typeof document === 'undefined') vi.stubGlobal('document', {});
+        if (typeof window === 'undefined') vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+        const runtime = window as unknown as { __HAPPIER_WEB_RUNTIME_CONFIG__?: unknown };
+        runtime.__HAPPIER_WEB_RUNTIME_CONFIG__ = { organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example Co',
+            home: { url: 'https://home.example.test', locked: true } }) };
+        try {
+            const screen = await renderScreen(<AccountScreen />);
+            await openAddDeviceMenu(screen);
+            expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
+            expect(screen.findByTestId('settings-account-add-home')).toBeNull();
+        } finally {
+            delete runtime.__HAPPIER_WEB_RUNTIME_CONFIG__;
+        }
     });
 
     it('shows "Add your phone" on desktop-sized web even when the viewport is narrow', async () => {
@@ -198,8 +237,8 @@ describe('Settings → Account (grouping)', () => {
         vi.stubGlobal('navigator', { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' } as any);
         Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false }) });
 
-        const { default: AccountScreen } = await import('@/app/(app)/settings/account');
         const screen = await renderScreen(<AccountScreen />);
+        await openAddDeviceMenu(screen);
         expect(screen.findByTestId('settings-account-add-your-phone')).toBeTruthy();
     });
 });

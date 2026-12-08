@@ -3,13 +3,15 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { FilesystemCreateDirectoryInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemCreateDirectoryInputSchema, FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
     DaemonFilesystemListDirectoryRequestSchema,
+    type DaemonFilesystemListRootsResponse} from '@happier-dev/protocol/machines/fileBrowser';
+import {
     DaemonWorkspaceFileListRequestSchema,
-    type DaemonFilesystemListRootsResponse,
     type DaemonWorkspaceFileListResponse,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/workspaceFiles';
 import { storage } from '@/sync/domains/state/storage';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -27,9 +29,11 @@ import {
     PATH_BROWSER_CONFIRM_TEST_ID,
     PATH_BROWSER_CREATE_FOLDER_TEST_ID,
     PATH_BROWSER_MODAL_TEST_ID,
+    PATH_BROWSER_ROOT_ERROR_TEST_ID,
 } from './pathBrowserTestIds';
 import { flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { CustomModalChromeConfig, CustomModalInjectedProps } from '@/modal/types';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,6 +48,8 @@ function ChromeHost(props: Readonly<{ children: React.ReactElement<CustomModalIn
     return React.createElement(
         'ChromeHost',
         { testID: chrome?.testID, title: chrome?.title, subtitle: chrome?.subtitle },
+        // The card draws a node subtitle under the title, as `CustomModal` does.
+        React.isValidElement(chrome?.subtitle) ? chrome.subtitle : null,
         chrome?.actions,
         React.cloneElement(props.children, { setChrome }),
         chrome?.footer,
@@ -80,7 +86,7 @@ const listMachineFileBrowserDirectoryEntriesMock = vi.hoisted(() => vi.fn<(param
     ok: true;
     entries: Array<{ name: string; path: string; type: 'directory' | 'file' }>;
     truncated: boolean;
-} | { ok: false; error: string }>>(async (params: { directoryPath: string }) => {
+} | { ok: false; error: string; errorCode?: string }>>(async (params: { directoryPath: string }) => {
     if (params.directoryPath === '/') {
         return {
             ok: true as const,
@@ -194,13 +200,13 @@ vi.mock('@happier-dev/plugin-ui/presentation', async (importOriginal) => {
     };
 });
 
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
-    spies: {
-        prompt: (...args: any[]) => modalPromptMock(...args),
-        alert: (...args: any[]) => modalAlertMock(...args),
-        confirm: vi.fn(async () => false),
-    },
-}).module);
+// Radix's DOM focus/listener boundary has no real DOM in the mounted renderer.
+vi.mock('@/utils/web/radixCjs', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/utils/web/radixCjs')>();
+    const Inline = (props: React.PropsWithChildren) => props.children;
+    return { ...actual, requireRadixDismissableLayer: () => ({ Root: Inline, Branch: Inline }),
+        requireRadixFocusScope: () => ({ Root: Inline }) };
+});
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -237,13 +243,14 @@ const machineRequests = installSessionActionRpcBoundary(async (request, context)
                 return listMachineFileBrowserRootsMock({ machineId, serverId: home.serverId });
             case RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY: {
                 const payload = DaemonFilesystemListDirectoryRequestSchema.parse(request.params);
+                const path = typeof payload.path === 'string' ? payload.path : payload.path.directory;
                 const response = await listMachineFileBrowserDirectoryEntriesMock({
-                    directoryPath: payload.path,
+                    directoryPath: path,
                     includeFiles: payload.includeFiles,
                     machineId,
                     serverId: home.serverId,
                 });
-                return response.ok ? { ...response, path: payload.path } : response;
+                return response.ok ? { ...response, path } : response;
             }
             default:
                 throw Object.assign(new Error('Fixture daemon method is unavailable'), { code: 'RPC_METHOD_NOT_AVAILABLE' });
@@ -253,6 +260,7 @@ const machineRequests = installSessionActionRpcBoundary(async (request, context)
 // Present-user folder creation is an external Account Action (one admitted filesystem owner): the
 // Home mints its authorization and the daemon executes the decoded input. Only that daemon reply is replaced.
 const folderActionRequests: Array<Readonly<{ machineId: string; input: unknown }>> = [];
+const readActionRequests: Array<Readonly<{ actionId: string; input: unknown; requestId?: string; invocation: ExternalActionRequesterInvocationV1 }>> = [];
 
 const defaultDirectoryEntries = listMachineFileBrowserDirectoryEntriesMock.getMockImplementation()!;
 const defaultRoots = listMachineFileBrowserRootsMock.getMockImplementation()!;
@@ -270,7 +278,8 @@ async function setFolderActionPolicy(mode: 'off' | 'ask' | 'allowed') {
         v: 1,
         actions: mode === 'off' ? { [actionId]: { disabledSurfaces: ['ui'] } }
             : mode === 'ask' ? { [actionId]: { approvalRequiredSurfaces: ['ui'] } } : {},
-        approvalWaivedSurfaces: mode === 'allowed' ? { [actionId]: ['ui'] } : {},
+        approvalWaivedSurfaces: { ...Object.fromEntries(Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1).map(id => [id, ['ui', 'agent']])),
+            ...(mode === 'allowed' ? { [actionId]: ['ui'] } : {}) },
     }) };
     const version = (storage.getState().settingsVersion ?? 0) + 1;
     storage.getState().applySettingsForScope(scope, settings, version);
@@ -293,6 +302,34 @@ async function addPathHome(options: Readonly<{ serverUrl: string; name: string; 
                 { serverId: id, accountId: 'target-account', signal: context.signal ?? undefined });
         },
     });
+    for (const actionId of Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1)) {
+        const readAction = await createExternalActionAccountHttpBoundary({ serverUrl: options.serverUrl,
+            serverIdentityId: options.serverIdentityId, accountId: 'target-account', machineId: machine.id,
+            actionId, tokenEpoch: 0, requesterInvocation: 'required',
+            execute: async (input, context) => {
+                readActionRequests.push({ actionId, input, requestId: context.requestId, invocation: context.invocation });
+                if (actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots) {
+                    return listMachineFileBrowserRootsMock({ machineId: context.target.machineId, serverId: id });
+                }
+                if (actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles) {
+                    return machineWorkspaceFileListMock(context.target.machineId, DaemonWorkspaceFileListRequestSchema.parse(input),
+                        { serverId: id, accountId: 'target-account', signal: context.signal });
+                }
+                const payload = DaemonFilesystemListDirectoryRequestSchema.parse(input);
+                const path = typeof payload.path === 'string' ? payload.path : payload.path.directory;
+                const response = await listMachineFileBrowserDirectoryEntriesMock({ directoryPath: path,
+                    includeFiles: payload.includeFiles, machineId: context.target.machineId, serverId: id });
+                return response.ok ? { ...response, path } : response;
+            },
+        });
+        for (const path of [`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]) {
+            homes.answer(id, path, { select: async (_body, request) => {
+                const response = await readAction.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Unhandled browser read Action request');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+    }
     const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'target-account' }),
         installationPublicKey: folderAction.machine.installationPublicKey,
         metadata: encodePlainMachineStoredContent(machine.metadata) };
@@ -313,13 +350,18 @@ async function addPathHome(options: Readonly<{ serverUrl: string; name: string; 
 // Load the real component after the boundary factories are initialized, during
 // collection rather than inside a fake-timer test's execution budget.
 await loadSyncSingletonForTests();
+const { Modal: actualModal } = await import('@/modal/ModalManager');
+const realModalPrompt = actualModal.prompt.bind(actualModal);
+const realModalAlert = actualModal.alert.bind(actualModal);
+let restoreModalBoundary = () => {};
 const { MachinePathBrowserModal, MachinePathBrowserView } = await import('./MachinePathBrowserModal');
 
 describe('MachinePathBrowserModal', () => {
     afterEach(async () => {
         vi.useRealTimers();
-        platformOS.current = 'web';
         standardCleanup();
+        restoreModalBoundary();
+        restoreModalBoundary = () => {};
         try {
             await connection?.dispose(); connection = undefined;
             await homes.reset();
@@ -327,9 +369,12 @@ describe('MachinePathBrowserModal', () => {
         } finally {
             portal?.restore(); portal = undefined;
             browser?.restore(); browser = undefined;
+            platformOS.current = 'web';
         }
     });
-    beforeEach(async () => {
+    beforeEach(async (context) => {
+        // Device credentials must be written on the platform the mounted owner reads.
+        platformOS.current = context.task.name.includes('native') ? 'ios' : 'web';
         browser = await installBrowserRuntimeForTests({ url: 'https://path-browser-active.example.test' });
         portal = installReactDomPortalBoundaryForTests();
         await homes.reset();
@@ -355,11 +400,71 @@ describe('MachinePathBrowserModal', () => {
         machineCreateDirectoryMock.mockClear();
         machineRequests.length = 0;
         folderActionRequests.length = 0;
+        readActionRequests.length = 0;
         machineWorkspaceFileListMock.mockReset().mockResolvedValue({ ok: true, paths: [], truncated: false });
         modalPromptMock.mockReset().mockResolvedValue(null);
-        modalAlertMock.mockClear();
+        modalAlertMock.mockReset();
+        // Legacy cases replace only dialog presentation; the composed case delegates these to the real host.
+        const promptSpy = vi.spyOn(actualModal, 'prompt').mockImplementation((...args) => modalPromptMock(...args));
+        const alertSpy = vi.spyOn(actualModal, 'alert').mockImplementation((...args) => modalAlertMock(...args));
+        const confirmSpy = vi.spyOn(actualModal, 'confirm').mockResolvedValue(false);
+        restoreModalBoundary = () => { promptSpy.mockRestore(); alertSpy.mockRestore(); confirmSpy.mockRestore(); };
         itemRenderCounts.clear();
         await setFolderActionPolicy('allowed');
+    });
+
+    it('names the Machine it browses in its header, and offers another only to a caller that takes the choice (TL-A 22:47Z)', async () => {
+        const homeId = (await addPathHome({ serverUrl: 'https://path-browser-target.example.test', name: 'Studio Home', serverIdentityId: 'srv_path_machine_header' })).id;
+        const { clearCachedMachineFileBrowserRoots, clearCachedMachineFileBrowserEntries } = await import('@/sync/domains/input/machineFileBrowser');
+        clearCachedMachineFileBrowserRoots({ machineId: 'machine-1', serverId: homeId });
+        clearCachedMachineFileBrowserEntries({ machineId: 'machine-1', serverId: homeId });
+        const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
+        const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+        const current = storage.getState().machineListByServerId.srv_path_machine_header?.[0];
+        if (!current) throw new Error('Expected the path-browser Machine');
+        // The header names the Machine with New Session's Machine picker as a chip; its rows are that list's own.
+        const machineChip = (screen: Awaited<ReturnType<typeof renderInModalChrome>>) =>
+            screen.findAllByType(SelectionListFilterChip)[0]?.props.filter;
+        const machineField = (screen: Awaited<ReturnType<typeof renderInModalChrome>>) =>
+            screen.findAllByType(SessionMachineField)[0]?.props;
+
+        const alone = await renderInModalChrome(<MachinePathBrowserModal machineId={current.id} serverId={homeId}
+            selectionMode="directory" onResolve={vi.fn()} onClose={vi.fn()} />);
+        await flushHookEffects();
+        // Which Machine, by name, with a presence slot; one Machine is no choice.
+        expect(machineChip(alone)).toMatchObject({ valueLabel: expect.any(String), reservePresence: true });
+        expect(machineChip(alone)?.valueLabel).not.toBe('');
+        expect(machineField(alone)?.onSelectMachine).toBeUndefined();
+        expect(machineChip(alone)?.disabled).toBe(true);
+
+        const other = createMachineFixture({ id: 'machine-studio', active: false, activeAt: 0, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            metadata: { host: 'studio.test', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/s/.happier', homeDir: '/home/s', displayName: 'Studio' } });
+        await act(async () => {
+            storage.getState().applyMachines([current, { ...other, access: current.access }], true, { sourceServerId: homeId, sourceAccountId: 'target-account' });
+        });
+        const fixed = await renderInModalChrome(<MachinePathBrowserModal machineId={current.id} serverId={homeId}
+            selectionMode="directory" onResolve={vi.fn()} onClose={vi.fn()} />);
+        await flushHookEffects();
+        // A caller bound to one Machine (its storage page) shows it and offers no other.
+        expect(machineField(fixed)?.onSelectMachine).toBeUndefined();
+        expect(machineChip(fixed)?.disabled).toBe(true);
+
+        const onResolve = vi.fn();
+        const chooser = await renderInModalChrome(<MachinePathBrowserModal machineId={other.id} serverId={homeId}
+            selectionMode="directory" allowMachineChange onResolve={onResolve} onClose={vi.fn()} />);
+        await flushHookEffects();
+        expect(machineField(chooser)?.machineId).toBe(other.id);
+        expect(machineChip(chooser)).toMatchObject({ valueLabel: 'Studio', presence: 'offline' });
+        expect(machineChip(chooser)?.disabled).toBeFalsy();
+        await act(async () => { machineField(chooser)!.onSelectMachine!(current); });
+        await flushHookEffects();
+        // An offline Machine stays listed by the picker but cannot be chosen there (its own suite); the chosen one leads.
+        expect(machineField(chooser)?.machineId).toBe(current.id);
+        // The browser now reads the chosen Machine, and the picked folder comes back with it.
+        await waitForTestId(chooser, getPathBrowserToggleTestId('/'));
+        await chooser.pressByTestIdAsync(getPathBrowserRowTestId('/'));
+        await chooser.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/', current.id);
     });
 
     it('loads root children on the selected Home before confirming a folder, without selecting the disclosure target', async () => {
@@ -421,8 +526,326 @@ describe('MachinePathBrowserModal', () => {
                 serverId: targetHome.id,
             })],
         ]));
-        expect(onResolve).toHaveBeenCalledWith('/Users');
+        expect(onResolve).toHaveBeenCalledWith('/Users', 'machine-1');
         expect(onClose).toHaveBeenCalled();
+    });
+
+    it('prepares access to a workspace first, then picks a folder in its guest (lab browse-prep → tree)', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const workspace = { serverId: scope.serverId, managedId: 'attached',
+            controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/home/coder' } as const;
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async input => input.directoryPath === '/home/coder'
+            ? { ok: true, entries: [{ name: 'api', path: '/home/coder/api', type: 'directory' }], truncated: false }
+            : await defaultDirectoryEntries(input));
+        let settle: (value: { kind: 'ready'; workspace: typeof workspace }) => void = () => {};
+        const run = vi.fn(() => new Promise<{ kind: 'ready'; workspace: typeof workspace }>(resolve => { settle = resolve; }));
+        const onResolve = vi.fn();
+        const onPrepared = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" serverId={scope.serverId}
+            prepare={{ name: 'api-dev', serverId: scope.serverId, run }} onPrepared={onPrepared}
+            selectionMode="directory" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, 'path-browser-prepare');
+        expect(screen.getTextContent()).toContain('files.pane.serverFolderPreparing');
+        expect(listMachineFileBrowserDirectoryEntriesMock).not.toHaveBeenCalled();
+        await act(async () => settle({ kind: 'ready', workspace }));
+        await waitForTestId(screen, getPathBrowserRowTestId('/home/coder/api'));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/home/coder/api'));
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(onPrepared).toHaveBeenCalledWith({ v: 2, kind: 'managed', ...workspace });
+        expect(onResolve).toHaveBeenCalledWith('/home/coder/api', 'machine-1');
+    });
+
+    it('keeps a failed preparation in place with its reason and retries it on request (lab browse-prepFail)', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const run = vi.fn(async () => ({ kind: 'failed' as const, code: 'provider_unavailable', message: 'coder.example didn’t answer' }));
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" serverId={scope.serverId}
+            prepare={{ name: 'api-dev', serverId: scope.serverId, run }} selectionMode="directory" onResolve={vi.fn()} onClose={vi.fn()} />);
+        await waitForTestId(screen, 'path-browser-prepare-retry');
+        expect(screen.getTextContent()).toContain('files.pane.serverFolderPrepareFailed');
+        await screen.pressByTestIdAsync('path-browser-prepare-retry');
+        await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    });
+
+    it('says an unsupported server cannot be browsed this way and offers setting it up as a machine (lab browse-windows)', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const onSetUpAsMachine = vi.fn();
+        const onClose = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" serverId={scope.serverId}
+            prepare={{ name: 'win-build', serverId: scope.serverId, onSetUpAsMachine,
+                run: async () => ({ kind: 'unsupported_platform' as const }) }}
+            selectionMode="directory" onResolve={vi.fn()} onClose={onClose} />);
+        await waitForTestId(screen, 'path-browser-unsupported-platform-action');
+        await screen.pressByTestIdAsync('path-browser-unsupported-platform-action');
+        expect(onClose).toHaveBeenCalled();
+        expect(onSetUpAsMachine).toHaveBeenCalledOnce();
+        expect(listMachineFileBrowserDirectoryEntriesMock).not.toHaveBeenCalled();
+    });
+
+    it('picks a folder in the attached workspace before a Project reference exists', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, managedId: 'attached',
+            controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/guest' } as const;
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async input => input.directoryPath === '/guest'
+            ? { ok: true, entries: [{ name: 'repo', path: '/guest/repo', type: 'directory' }], truncated: false }
+            : await defaultDirectoryEntries(input));
+        const onResolve = vi.fn();
+        const attachment = { workspace };
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" serverId={scope.serverId}
+            {...attachment} selectionMode="directory" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserRowTestId('/guest/repo'));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/guest/repo'));
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/guest/repo', workspace.controller.machineId);
+        expect(listMachineFileBrowserRootsMock).not.toHaveBeenCalled();
+        expect(readActionRequests.filter(request => request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory))
+            .toEqual([expect.objectContaining({ input: expect.objectContaining({ path: { workspace, directory: '/guest' } }) })]);
+    });
+
+    it('draws a workspace chooser as folders under its open root row, with search alone (lab browse-tree)', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, managedId: 'attached',
+            controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/guest' } as const;
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async input => input.directoryPath === '/guest'
+            ? { ok: true, entries: [{ name: '.cache', path: '/guest/.cache', type: 'directory' },
+                { name: 'repo', path: '/guest/repo', type: 'directory' }], truncated: false }
+            : await defaultDirectoryEntries(input));
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" workspace={workspace}
+            selectionMode="directory" onResolve={vi.fn()} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserRowTestId('/guest/repo'));
+        expect(screen.findByTestId(getPathBrowserRowTestId('/guest'))).toBeTruthy();
+        expect(screen.findByTestId(getPathBrowserRowTestId('/guest/.cache'))).toBeFalsy();
+        expect(screen.findByTestId('path-browser-more')).toBeFalsy();
+        expect(screen.findByTestId('path-browser-search')).toBeTruthy();
+        // The guest tree cannot make folders here, so no New folder control is offered.
+        expect(screen.findByTestId(PATH_BROWSER_CREATE_FOLDER_TEST_ID)).toBeFalsy();
+    });
+
+    it('can select the attached root itself when the guest directory is empty', async () => {
+        const scope = await setFolderActionPolicy('allowed');
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, managedId: 'attached',
+            controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/guest' } as const;
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, entries: [], truncated: false });
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" workspace={workspace}
+            selectionMode="directory" onResolve={onResolve} onClose={vi.fn()} />);
+        await vi.waitFor(() => expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/guest', workspace.controller.machineId);
+    });
+
+    it('keeps a native agent directory retry behind browseDirectory Action policy', async () => {
+        platformOS.current = 'ios';
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const scope = await setFolderActionPolicy('allowed');
+        const settings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { [FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory]: { disabledSurfaces: ['agent'] } },
+            approvalWaivedSurfaces: { [FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory]: ['ui'],
+                [ACTION_ID_FAMILIES_V1.current_ui_context[1]]: ['ui'] },
+        }) };
+        const version = (storage.getState().settingsVersion ?? 0) + 1;
+        storage.getState().applySettingsForScope(scope, settings, version);
+        homes.answer(scope.serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version } });
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValueOnce({ ok: false, error: 'MACHINE_RPC_FAILED', errorCode: 'MACHINE_RPC_FAILED' });
+        const screen = await renderMountedCurrentUiContext(<MachinePathBrowserView machineId="machine-1"
+            rootDirectoryPath="/" currentUiContextCommandScope="test.read-browser" onPickPath={() => {}} />,
+        { withModalProvider: true });
+        const commands = () => readCurrentUiContextActionReader({ surface: 'agent' })?.readCurrentUiContext()?.commands ?? [];
+        const retry = () => commands().find(candidate => {
+            try { return JSON.parse(candidate.description ?? '{}').control === 'test.read-browser.retryRoot'; } catch { return false; }
+        });
+        await act(async () => { await vi.waitFor(() => expect(retry()).toBeTruthy()); });
+        const readsBeforeRetry = listMachineFileBrowserDirectoryEntriesMock.mock.calls.length;
+        const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+        await act(async () => {
+            await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], { commandId: retry()!.id }, {
+                surface: 'agent', authority: 'account_automation', expectedAccountId: 'target-account',
+                actionRequestId: 'native-browser-read-retry',
+            });
+            await flushHookEffects();
+        });
+        await act(async () => { await vi.waitFor(() => {
+            const settledError = screen.findAll(node => node.props.diagnosticCode
+                && node.props.diagnosticCode !== 'MACHINE_RPC_FAILED');
+            expect(screen.findByTestId(getPathBrowserRowTestId('/Users')) ?? settledError[0]).toBeTruthy();
+        }); });
+        expect(screen.findByTestId(getPathBrowserRowTestId('/Users'))).toBeNull();
+        expect(screen.findAll(node => node.props.diagnosticCode === 'action_disabled').length).toBeGreaterThan(0);
+        expect(listMachineFileBrowserDirectoryEntriesMock.mock.calls.length).toBe(readsBeforeRetry);
+        const { FileBrowserToolbarIconButton } = await import('@/components/ui/filesystemBrowser/FileBrowserToolbar');
+        const readsBeforeRefresh = readActionRequests.length;
+        await act(async () => {
+            const refresh = screen.findAllByTestId('path-browser-refresh')
+                .find(node => node.type === FileBrowserToolbarIconButton);
+            expect(refresh).toBeDefined();
+            expect(await refresh!.props.onPress()).toBe(true);
+        });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId(getPathBrowserRowTestId('/Users')),
+                JSON.stringify({ reads: readActionRequests, nativeRequests: machineRequests,
+                    diagnostics: screen.findAll(node => Boolean(node.props.diagnosticCode)).map(node => node.props.diagnosticCode) }),
+            ).toBeTruthy();
+        });
+        expect(readActionRequests.slice(readsBeforeRefresh)).toEqual(expect.arrayContaining([expect.objectContaining({
+            actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory,
+            invocation: expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
+        })]));
+        expect(machineRequests).toEqual([]);
+    });
+
+    it('preserves the native opening agent through initial admitted directory reads', async () => {
+        platformOS.current = 'ios';
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { openMachinePathBrowserModal } = await import('./openMachinePathBrowserModal');
+        const callerContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+            expectedAccountId: 'target-account', actionRequestId: 'native-browser-agent-open' };
+        function OpenBrowser() {
+            const Bridge = useCurrentUiContextCommandBridge();
+            useCurrentUiContextLocalCommands([{ key: 'browse', title: 'Browse initial directory',
+                invoke: (_input, context) => { void openMachinePathBrowserModal({ machineId: 'machine-1', initialPath: '/Users',
+                    currentUiContextCommandScope: 'test.initial-browser', commandBridge: Bridge, callerContext: context }); },
+            }]);
+            return null;
+        }
+        const screen = await renderMountedCurrentUiContext(<OpenBrowser />, { withModalProvider: true });
+        const command = await vi.waitFor(() => {
+            const descriptor = readCurrentUiContextActionReader({ surface: 'agent' })?.readCurrentUiContext()?.commands
+                .find(candidate => candidate.title === 'Browse initial directory');
+            expect(descriptor).toBeTruthy();
+            return descriptor!;
+        });
+        const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+        await act(async () => { expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], { commandId: command.id }, callerContext))
+            .toMatchObject({ ok: true }); });
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy'));
+        const initialReads = readActionRequests.filter(request => request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory);
+        expect(initialReads.length).toBeGreaterThan(0);
+        expect(initialReads).toEqual(expect.arrayContaining([expect.objectContaining({ input: expect.objectContaining({ path: '/Users' }) })]));
+        expect(new Set(initialReads.map(request => request.requestId)).size).toBe(initialReads.length);
+        for (const request of readActionRequests) {
+            expect(request.invocation).toMatchObject({ surface: 'agent', authority: 'account_automation' });
+        }
+        expect(machineRequests).toEqual([]);
+    });
+
+    it('shares mounted browser selection, disclosure, filters and confirmation between UI and agent commands', async () => {
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const confirmingContexts: ActionExecutorContext[] = [];
+        modalPromptMock.mockImplementation((...args: Parameters<typeof realModalPrompt>) => realModalPrompt(args[0], args[1], {
+            ...args[2],
+            onConfirmContext: context => {
+                confirmingContexts.push(context);
+                args[2]?.onConfirmContext?.(context);
+            },
+        }));
+        modalAlertMock.mockImplementation(realModalAlert);
+        const picked = vi.fn();
+        const screen = await renderMountedCurrentUiContext(<ChromeHost>
+            <MachinePathBrowserModal machineId="machine-1" currentUiContextCommandScope="test.browser" onResolve={picked} onClose={() => {}} />
+        </ChromeHost>, { withModalProvider: true });
+        const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+        let agentInvocationNumber = 0;
+        // Agent ingress supplies its operation identity; the app mints one only for its own UI/voice/plugin origins.
+        const agentContext = (): ActionExecutorContext => ({ surface: 'agent', authority: 'account_automation',
+            expectedAccountId: 'target-account', actionRequestId: `browser-agent-${++agentInvocationNumber}` });
+        const commands = () => readCurrentUiContextActionReader({ surface: 'agent' })?.readCurrentUiContext()?.commands ?? [];
+        const invoke = async (control: string, input?: { path?: string; value?: string; open?: boolean }) => {
+            const command = commands().find(candidate => {
+                try { return JSON.parse(candidate.description ?? '{}').control === `test.browser.${control}`; } catch { return false; }
+            });
+            expect(command, control).toBeTruthy();
+            let result: unknown;
+            await act(async () => { result = await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+                { commandId: command!.id, ...(input ? { input } : {}) }, agentContext()); });
+            return result;
+        };
+        expect(await invoke('confirm')).toMatchObject({ ok: false });
+        expect(picked).not.toHaveBeenCalled();
+        expect(await invoke('overflow', { open: true })).toMatchObject({ ok: true });
+        expect(await invoke('overflow')).toMatchObject({ ok: true, result: { open: true } });
+        expect(await invoke('overflow', { open: false })).toMatchObject({ ok: true });
+        await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/'));
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users'));
+        expect(await invoke('disclosure', { path: '/Users' })).toMatchObject({ ok: true });
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy'));
+        expect(await invoke('activate', { path: '/Users/leeroy' })).toMatchObject({ ok: true });
+        expect(await invoke('activate')).toMatchObject({ ok: true, result: { selectedPath: '/Users/leeroy' } });
+        expect(await invoke('contextMenu', { path: '/Users/leeroy' })).toMatchObject({ ok: true });
+        expect(await invoke('closeContextMenu')).toMatchObject({ ok: true });
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(false);
+        expect(await invoke('hidden')).toMatchObject({ ok: true });
+        expect(await invoke('search', { value: 'repo' })).toMatchObject({ ok: true });
+        expect(screen.findByTestId('path-browser-search')?.props.value).toBe('repo');
+        expect(await invoke('clearSearch')).toMatchObject({ ok: true });
+        expect(await invoke('activate', { path: '/not-rendered' })).toMatchObject({ ok: false });
+        expect(await invoke('confirm')).toMatchObject({ ok: true });
+        expect(picked).toHaveBeenCalledWith('/Users/leeroy', 'machine-1');
+        const scope = await setFolderActionPolicy('allowed');
+        const settings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { 'daemon.filesystem.createDirectory': { disabledSurfaces: ['agent'] } },
+            approvalWaivedSurfaces: { ...Object.fromEntries(Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1).map(id => [id, ['ui', 'agent']])),
+                'daemon.filesystem.createDirectory': ['ui'] },
+        }) };
+        const version = (storage.getState().settingsVersion ?? 0) + 1;
+        storage.getState().applySettingsForScope(scope, settings, version);
+        homes.answer(scope.serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version } });
+        await screen.pressByTestIdAsync(PATH_BROWSER_CREATE_FOLDER_TEST_ID);
+        await waitForTestId(screen, 'web-prompt-input');
+        const invokePrompt = async (title: string, input?: { value: string }) => {
+            const command = await vi.waitFor(() => {
+                const candidate = commands().find(command => command.title === title);
+                expect(candidate, title).toBeTruthy();
+                return candidate!;
+            });
+            await act(async () => { expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+                { commandId: command.id, ...(input ? { input } : {}) }, agentContext())).toMatchObject({ ok: true }); });
+        };
+        await invokePrompt('files.createFolderPromptTitle', { value: 'agent-folder' });
+        await invokePrompt('common.ok');
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        expect(machineCreateDirectoryMock).not.toHaveBeenCalled();
+        expect(modalAlertMock).toHaveBeenCalled();
+        await waitForTestId(screen, 'web-modal-button-0');
+        await invokePrompt('common.ok');
+
+        const allowedSettings = { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: {},
+            approvalWaivedSurfaces: { ...Object.fromEntries(Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1).map(id => [id, ['ui', 'agent']])),
+                'daemon.filesystem.createDirectory': ['ui', 'agent'] },
+        }) };
+        storage.getState().applySettingsForScope(scope, allowedSettings, version + 1);
+        homes.answer(scope.serverId, '/v2/account/settings', {
+            body: { content: { t: 'plain', v: allowedSettings }, version: version + 1 },
+        });
+        await screen.pressByTestIdAsync(PATH_BROWSER_CREATE_FOLDER_TEST_ID);
+        await waitForTestId(screen, 'web-prompt-input');
+        await invokePrompt('files.createFolderPromptTitle', { value: 'allowed-agent-folder' });
+        await invokePrompt('common.ok');
+        expect(confirmingContexts).toHaveLength(2);
+        expect(confirmingContexts.at(-1)).toMatchObject({ surface: 'agent', authority: 'account_automation',
+            expectedAccountId: 'target-account', actionRequestId: `browser-agent-${agentInvocationNumber}` });
+        expect(confirmingContexts.at(-1)?.signal?.aborted).not.toBe(true);
+        await act(async () => {
+            await vi.waitFor(() => {
+                expect(modalAlertMock.mock.calls.slice(1)).toEqual([]);
+                expect(folderActionRequests, JSON.stringify({ nativeRequests: machineRequests,
+                    alerts: modalAlertMock.mock.calls, confirmingActor: confirmingContexts.at(-1)?.surface,
+                    confirmingAuthority: confirmingContexts.at(-1)?.authority,
+                    hasOrdinaryChild: Boolean(confirmingContexts.at(-1)?.executeOrdinaryChildAction),
+                })).toContainEqual({ machineId: 'machine-1',
+                    input: expect.objectContaining({ path: '/Users/leeroy/allowed-agent-folder' }) });
+            });
+        });
+        expect(machineCreateDirectoryMock).toHaveBeenCalledWith('machine-1', '/Users/leeroy/allowed-agent-folder',
+            expect.objectContaining({ signal: expect.objectContaining({ aborted: false }) }));
     });
 
     it('shows a failed root-directory read as a retryable child error instead of an empty expanded root', async () => {
@@ -441,6 +864,29 @@ describe('MachinePathBrowserModal', () => {
         await screen.pressByTestIdAsync(`${getPathBrowserRowTestId('/')}-folder-error-action`);
         expect(await waitForTestId(screen, getPathBrowserRowTestId('/Users'))).not.toBeNull();
         expect(screen.findByTestId(`${getPathBrowserRowTestId('/')}-folder-error`)).toBeNull();
+    });
+
+    it('names one failure once: a failed root listing owns the error, its expanded folder repeats nothing', async () => {
+        listMachineFileBrowserRootsMock.mockResolvedValue({ ok: false, error: 'boom' } as never);
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: false, error: 'boom' });
+        // The initial path paints its chain at once, so the failed listing has rows under it, as on a real Machine.
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" initialPath="/Users/leeroy"
+            selectionMode="directory" onResolve={vi.fn()} onClose={vi.fn()} />);
+
+        await waitForTestId(screen, `${PATH_BROWSER_ROOT_ERROR_TEST_ID}-action`);
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        const text = screen.getTextContent();
+        expect(text.split('files.pane.rootErrorTitleUnnamed')).toHaveLength(2);
+        expect(text).not.toContain('files.repositoryFolderLoadFailed');
+        expect(screen.findByTestId(`${getPathBrowserRowTestId('/')}-folder-error`)).toBeNull();
+        // An unclassified cause adds no sentence of its own: "Operation failed" says nothing.
+        expect(text).not.toContain('errors.operationFailed');
+
+        listMachineFileBrowserRootsMock.mockResolvedValue({ ok: true, roots: [{ id: '/', label: '/', path: '/' }] } as never);
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(defaultDirectoryEntries);
+        await screen.pressByTestIdAsync(`${PATH_BROWSER_ROOT_ERROR_TEST_ID}-action`);
+        expect(await waitForTestId(screen, getPathBrowserRowTestId('/Users'))).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('files.pane.rootErrorTitleUnnamed');
     });
 
     it('uses tree arrow disclosure without selecting or picking the focused folder', async () => {
@@ -492,6 +938,30 @@ describe('MachinePathBrowserModal', () => {
             if (defaultEntries) listMachineFileBrowserDirectoryEntriesMock.mockImplementation(defaultEntries);
             if (defaultRoots) listMachineFileBrowserRootsMock.mockImplementation(defaultRoots);
         }
+    });
+
+    it('shows a rooted file selection relative to the checkout in the confirm footer', async () => {
+        const root = '/checkouts/billing';
+        const file = `${root}/data/Analytics.sqlite`;
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true,
+            entries: directoryPath === root
+                ? [{ name: 'data', path: `${root}/data`, type: 'directory' }]
+                : [{ name: 'Analytics.sqlite', path: file, type: 'file' }],
+            truncated: false,
+        }));
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1"
+            rootDirectoryPath={root} selectionMode="file" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId(`${root}/data`));
+        await screen.pressByTestIdAsync(getPathBrowserToggleTestId(`${root}/data`));
+        await waitForTestId(screen, getPathBrowserRowTestId(file));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId(file));
+
+        expect(screen.getTextContent()).toContain('data/Analytics.sqlite');
+        expect(screen.getTextContent()).not.toContain(file);
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith(file, 'machine-1');
     });
 
     it('supports a scoped popover view rooted at a specific directory without listing machine roots', async () => {
@@ -578,7 +1048,7 @@ describe('MachinePathBrowserModal', () => {
 
         expect(machineWorkspaceFileListMock).toHaveBeenCalledWith(
             'machine-1',
-            { rootPath: '/repo', query: 'readme', includeHidden: true, budgetMs: expect.any(Number) },
+            { rootPath: '/repo', query: 'readme', includeHidden: true, resultType: 'file', budgetMs: expect.any(Number) },
             expect.anything(),
         );
 
@@ -620,9 +1090,10 @@ describe('MachinePathBrowserModal', () => {
             truncated: false,
         });
 
+        // A folder search returns folder records, empty folders included (QA-BREADTH Q11).
         machineWorkspaceFileListMock.mockResolvedValueOnce({
             ok: true,
-            paths: ['leeroy/.ssh/config'],
+            paths: ['leeroy/.ssh/'],
             truncated: false,
         });
 
@@ -652,7 +1123,7 @@ describe('MachinePathBrowserModal', () => {
 
         expect(machineWorkspaceFileListMock).toHaveBeenCalledWith(
             'machine-1',
-            { rootPath: '/Users', query: 'ssh', includeHidden: true, budgetMs: expect.any(Number) },
+            { rootPath: '/Users', query: 'ssh', includeHidden: true, resultType: 'folder', budgetMs: expect.any(Number) },
             expect.anything(),
         );
 
@@ -702,7 +1173,7 @@ describe('MachinePathBrowserModal', () => {
         expect(confirmBefore?.props.disabled).toBe(false);
 
         await act(async () => {
-            screen.changeTextByTestId('path-browser-search', '/');
+            screen.changeTextByTestId('path-browser-search', 'needle');
         });
         await act(async () => {
             vi.advanceTimersByTime(200);
@@ -778,6 +1249,90 @@ describe('MachinePathBrowserModal', () => {
         expect(screen.findByTestId(getPathBrowserRowTestId('/Users'))).toBeTruthy();
     });
 
+    it('lists everything under the root when it opens on a folder inside it, not only the way to that folder', async () => {
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => input.directoryPath === '/'
+            ? { ok: true as const, entries: [{ name: 'Users', path: '/Users', type: 'directory' as const },
+                { name: 'var', path: '/var', type: 'directory' as const }], truncated: false }
+            : await defaultDirectoryEntries(input));
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" initialPath="/Users/leeroy"
+            onResolve={vi.fn()} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserRowTestId('/var'));
+        expect(screen.findByTestId(getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
+    });
+
+    it('goes to a typed or pasted absolute path, listing that folder by the typed name instead of searching for it', async () => {
+        const listing: Record<string, Array<{ name: string; path: string; type: 'directory' }>> = {
+            '/': [{ name: 'Users', path: '/Users', type: 'directory' }, { name: 'var', path: '/var', type: 'directory' }],
+            '/var': [{ name: 'tmp', path: '/var/tmp', type: 'directory' }, { name: 'log', path: '/var/log', type: 'directory' }],
+            '/var/tmp': [{ name: 'project', path: '/var/tmp/project', type: 'directory' }, { name: 'other', path: '/var/tmp/other', type: 'directory' }],
+        };
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => (
+            { ok: true as const, entries: listing[input.directoryPath] ?? [], truncated: false }));
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId('/'));
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', '/var/tmp/pro'); });
+        await waitForTestId(screen, getPathBrowserRowTestId('/var/tmp/project'));
+        expect(screen.findByTestId(getPathBrowserRowTestId('/var/tmp/other'))).toBeNull();
+        expect(screen.findByTestId(getPathBrowserRowTestId('/var/log'))).toBeNull();
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', '/var/tmp/project'); });
+        let confirm = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+        for (let index = 0; index < 8 && confirm?.props?.disabled !== false; index += 1) {
+            await flushHookEffects({ cycles: 1, turns: 1 });
+            confirm = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+        }
+        expect(confirm?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/var/tmp/project', 'machine-1');
+        expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
+    });
+
+    it('finds a typed path inside a capped folder by asking the Machine for that name (QA-BREADTH Q11)', async () => {
+        // `/tmp` has more entries than one listing carries; the typed folder is not in the first page.
+        const capped = Array.from({ length: 500 }, (_, index) => ({ name: `a-${index}`, path: `/tmp/a-${index}`, type: 'directory' as const }));
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => input.directoryPath === '/'
+            ? { ok: true as const, entries: [{ name: 'tmp', path: '/tmp', type: 'directory' as const }], truncated: false }
+            : input.directoryPath === '/tmp' ? { ok: true as const, entries: capped, truncated: true }
+                : { ok: true as const, entries: [], truncated: false });
+        machineWorkspaceFileListMock.mockResolvedValue({ ok: true, paths: ['p03-qab-join/', 'p03-qab-join2/'], truncated: false });
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId('/'));
+
+        await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/'));
+        await waitForTestId(screen, getPathBrowserToggleTestId('/tmp'));
+        await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/tmp'));
+        const incompleteId = getPathBrowserRowTestId('/tmp#truncated');
+        const firstEntryId = getPathBrowserRowTestId('/tmp/a-0');
+        await waitForTestId(screen, incompleteId);
+        await waitForTestId(screen, firstEntryId);
+        const rows = screen.findAll(node => node.props.testID === incompleteId || node.props.testID === firstEntryId);
+        expect(rows[0]?.props.testID).toBe(incompleteId);
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', '/tmp/p03-qab-join'); });
+        // The capped listing arrives, then the name lookup runs after the query's input debounce.
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 1, turns: 1 });
+            expect(screen.findByTestId(getPathBrowserRowTestId('/tmp/p03-qab-join'))).not.toBeNull();
+        }, { timeout: 3_000, interval: 50 });
+        expect(screen.findByTestId(getPathBrowserRowTestId('/tmp/p03-qab-join2'))).not.toBeNull();
+        expect(screen.findByTestId(getPathBrowserRowTestId('/tmp/a-1'))).toBeNull();
+        // One name lookup in the typed folder, not a walk below it.
+        expect(machineWorkspaceFileListMock).toHaveBeenCalledTimes(1);
+        expect(machineWorkspaceFileListMock.mock.calls[0]?.[1]).toMatchObject(
+            { rootPath: '/tmp', query: 'p03-qab-join', resultType: 'folder', maxDepth: 1 });
+
+        let confirm = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+        for (let index = 0; index < 8 && confirm?.props?.disabled !== false; index += 1) {
+            await flushHookEffects({ cycles: 1, turns: 1 });
+            confirm = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+        }
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/tmp/p03-qab-join', 'machine-1');
+    });
+
     it('pre-expands and preselects the current directory path so the user can navigate up or elsewhere', async () => {
         const onResolve = vi.fn();
 
@@ -805,7 +1360,7 @@ describe('MachinePathBrowserModal', () => {
 
         await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
 
-        expect(onResolve).toHaveBeenCalledWith('/Users/leeroy');
+        expect(onResolve).toHaveBeenCalledWith('/Users/leeroy', 'machine-1');
     });
 
     it('shows the selected path once, relative to the machine home', async () => {
@@ -831,13 +1386,19 @@ describe('MachinePathBrowserModal', () => {
                     initialPath="/Users/leeroy"
                     variant="modal"
                     interaction="confirm"
-                    setChrome={(next: unknown) => { chrome = next as { subtitle?: unknown }; }}
+                    setChrome={(next: unknown) => { chrome = next as { subtitle?: unknown; actions?: unknown }; }}
                     onPickPath={vi.fn()}
                     onRequestClose={vi.fn()}
                 />);
         for (let index = 0; index < 8; index += 1) await flushHookEffects({ cycles: 1, turns: 1 });
-        // The confirm footer carries the selection, so the title band does not repeat it.
-        expect(chrome).toEqual(expect.objectContaining({ subtitle: undefined }));
+        // The confirm footer carries the selection, so the title band does not repeat it: it names the Machine,
+        // on the title's own row beside the folder action, taking no line of its own.
+        const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+        const band = chrome as { subtitle?: unknown; actions?: unknown } | null;
+        expect(band?.subtitle).toBeUndefined();
+        const actions = React.isValidElement<{ children?: React.ReactNode }>(band?.actions)
+            ? React.Children.toArray(band.actions.props.children) : [];
+        expect(actions.map(child => React.isValidElement(child) ? child.type : null)).toContain(SessionMachineField);
     });
 
     it('shows the initial path chain while the root listing is still pending', async () => {
@@ -1028,6 +1589,7 @@ describe('MachinePathBrowserModal', () => {
 
         await screen.pressByTestIdAsync(PATH_BROWSER_CREATE_FOLDER_TEST_ID);
         await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(modalPromptMock).toHaveBeenCalledWith('files.createFolderPromptTitle', '/Users', expect.anything());
 
         if (mode === 'allowed') {
             await vi.waitFor(() => expect(folderActionRequests).toContainEqual(expect.objectContaining({
@@ -1041,7 +1603,9 @@ describe('MachinePathBrowserModal', () => {
             expect(machineRequests.some(request => request.method.endsWith(`:${RPC_METHODS.CREATE_DIRECTORY}`))).toBe(false);
             expect(folderActionRequests).toEqual([]);
             if (mode === 'ask') {
-                expect(homes.artifacts(scope.serverId).list()).toHaveLength(1);
+                // Own-UI Ask uses local confirmation; the declined review creates no Artifact.
+                expect(actualModal.confirm).toHaveBeenCalledTimes(1);
+                expect(homes.artifacts(scope.serverId).list()).toHaveLength(0);
             }
         }
     });
@@ -1106,7 +1670,7 @@ describe('MachinePathBrowserModal', () => {
         expect(confirmAfter?.props.disabled).toBe(true);
 
         await screen.pressByTestIdAsync('dropdown-option-create-folder');
-        // The real menu admits the action after its teardown frame, not after a fixed number of microtasks.
+        // Folder creation admits the menu command before it closes the current directory menu.
         await act(async () => {
             await vi.waitFor(() => expect(machineCreateDirectoryMock).toHaveBeenCalledWith(
                 'machine-1',

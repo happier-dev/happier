@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-    buildApprovalRequestArtifactHeaderV1,
-    encodePasswordCredentialFieldV1,
-    type AcpCatalogSettingsV1,
+    buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import {
+    encodePasswordCredentialFieldV1} from '@happier-dev/protocol/auth/accountPasswordCredential';
+import {
+    type AcpCatalogSettingsV1} from '@happier-dev/protocol/acp/catalog/settingsV1';
+import {
     type ApprovalRequest,
     type ApprovalRequestV2,
-} from '@happier-dev/protocol';
+    isHistoricalPublishApprovalRequestV2,
+} from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -17,6 +21,8 @@ import {
 import { AcpCatalogSettingsV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 import {
+    awaitActionApprovalResult,
+    type ActionApprovalResultCallbacks,
     createActionApprovalContinuation,
     createHomeActionApprovalContinuation,
 } from './actionApprovalContinuation';
@@ -24,10 +30,55 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema } from '@happier-dev/protocol/sessions/board/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createActionApprovalContinuationObserver } from './actionApprovalContinuation';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { ManagedMachineBirthResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { waitForDeferredActionResult } from './observeActionApprovalContinuation';
 
 await initializeRealAppRuntimeForTests();
+
+describe('awaitActionApprovalResult', () => {
+    it('rejects a pending read with its typed cancellation when the Account scope retires', async () => {
+        const controller = new AbortController();
+        const cancellation = Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+        const started = createDeferred<void>();
+        const rejected = vi.fn();
+        const settlement = awaitActionApprovalResult<unknown, object | null>({
+            signal: controller.signal,
+            execute: async () => { started.resolve(); return { approvalPending: true }; },
+            succeeded: () => null,
+            failed: code => { throw Object.assign(new Error(code), { code }); },
+            aborted: () => { throw cancellation; },
+        }).catch(rejected);
+        await started.promise;
+        controller.abort();
+        await Promise.resolve();
+        expect(rejected).toHaveBeenCalledWith(cancellation);
+        await settlement;
+    });
+
+    it.each(['immediate', 'approved'] as const)('settles a legal null managed birth source from %s execution', async mode => {
+        const birth = ManagedMachineBirthResultV1Schema.parse({ source: null });
+        const executed = createDeferred<ActionApprovalResultCallbacks<typeof birth>>();
+        const settlement = awaitActionApprovalResult<typeof birth, typeof birth.source>({
+            execute: async callbacks => {
+                executed.resolve(callbacks);
+                return mode === 'immediate' ? birth.source : { approvalPending: true };
+            },
+            succeeded: value => value.source,
+            failed: code => { throw new Error(code); },
+            aborted: () => { throw new Error('unexpected_abort'); },
+        });
+        const callbacks = await executed.promise;
+        if (mode === 'approved') callbacks.onApprovalSucceeded(birth);
+        await expect(settlement).resolves.toBeNull();
+    });
+});
 
 const actionId = 'teams.identity.connections.test.start' as const;
 const actionInput = {
@@ -99,7 +150,56 @@ function executedArtifact(overrides?: Readonly<{
     };
 }
 
+describe('exact deferred Action settlement', () => {
+    it('matches compact receipts to the originating input without retaining the operands', async () => {
+        const previous = executedArtifact();
+        const full = JSON.parse(previous.body) as ApprovalRequestV2;
+        const request = { ...settleApprovalRequestReplayInputs({ ...full, status: 'executing' }), status: 'executed' as const };
+        expect(request.actionArgs).toBeNull();
+        const receipt = { ...previous, body: JSON.stringify(request), header: buildApprovalRequestArtifactHeaderV1(request) };
+        for (const expectedInput of [actionInput, { ...actionInput, connectionId: 'other-connection' }]) {
+            const onSucceeded = vi.fn();
+            const onFailed = vi.fn();
+            const continuation = createActionApprovalContinuation({ artifactId: receipt.id, actionId,
+                scope: { serverId: 'home-1', accountId: 'account-1' }, expectedInput, onSucceeded, onFailed });
+            expect(await continuation.onExecuted(receipt)).toBe('consumed');
+            if (expectedInput === actionInput) {
+                expect(onSucceeded).toHaveBeenCalledWith(actionResult);
+                expect(onFailed).not.toHaveBeenCalled();
+            } else {
+                expect(onSucceeded).not.toHaveBeenCalled();
+                expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
+            }
+        }
+    });
+    it.each([true, false])('joins a Machine Apply receipt only for the admitted child request (%s)', async matchingRequest => {
+        const machineAction = 'machines.setup.apply';
+        const requestId = 'reviewed-machine-child';
+        const result = { operationId: 'accepted-machine-setup' };
+        const artifact = executedArtifact({ actionId: machineAction, actionArgs: {}, surface: 'cli',
+            requestedSurface: 'cli', requestId: matchingRequest ? requestId : 'different-machine-child', result });
+        const lifetime = { scope: { serverId: 'home-1', accountId: 'account-1' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }) };
+        const firstRead = createDeferred<void>();
+        let recorded: DecryptedArtifact | null = null;
+        const fetchArtifact = vi.fn(async () => { firstRead.resolve(); return recorded; });
+        const settlement = waitForDeferredActionResult({
+            result: { ok: true, result: { kind: 'approval_request_created', artifactId: artifact.id, actionId: machineAction } },
+            actionId: machineAction, requestId, lifetime, fetchArtifact,
+        });
+        await firstRead.promise;
+        recorded = artifact;
+        publishHomeAccountChange(lifetime.scope.serverId, [artifact.id]);
+        expect(await settlement).toEqual(matchingRequest ? { ok: true, result }
+            : { ok: false, errorCode: 'approval_binding_mismatch', error: 'approval_binding_mismatch' });
+        expect(fetchArtifact.mock.calls).toEqual([
+            [artifact.id, expect.any(AbortSignal)], [artifact.id, expect.any(AbortSignal)],
+        ]);
+    });
+});
+
 function failedArtifact(overrides?: Readonly<{
+    status?: 'failed' | 'outcome_unknown';
     actionId?: ApprovalRequestV2['actionId'];
     actionArgs?: unknown;
     accountId?: string;
@@ -111,7 +211,7 @@ function failedArtifact(overrides?: Readonly<{
     const requestActionId = overrides?.actionId ?? actionId;
     const request: ApprovalRequestV2 = {
         v: 2,
-        status: 'failed',
+        status: overrides?.status ?? 'failed',
         createdAtMs: 1,
         updatedAtMs: 2,
         createdBy: { surface: 'system' },
@@ -133,6 +233,7 @@ function failedArtifact(overrides?: Readonly<{
         execution: {
             executedAtMs: 2,
             ok: false,
+            ...(overrides?.status === 'outcome_unknown' ? { effectAttempted: true } : {}),
             errorCode: overrides?.errorCode ?? 'identity_provider_unavailable',
             error: overrides?.error ?? overrides?.errorCode ?? 'identity_provider_unavailable',
             ...(overrides && 'details' in overrides ? { details: overrides.details } : {}),
@@ -164,14 +265,17 @@ describe('createHomeActionApprovalContinuation', () => {
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             approvalsCreate: async ({ request }) => { recordedInput = request.actionArgs; return { artifactId: 'approval-1' }; },
         }));
-        const execution = await executor.execute(boardActionId, input, { surface: 'ui', authority: 'present_user', serverId: 'home-1',
+        // Explicit deferred requests produce receipts; a person's run-now UI press uses local confirmation.
+        const execution = await executor.execute('approval.request.create', {
+            actionId: boardActionId, actionArgs: input, summary: 'Save the Board note', createdBy: { surface: 'system' },
+        }, { surface: 'ui', authority: 'present_user', serverId: 'home-1',
             runtimeAccountId: 'account-1', actionRequestId: 'request-1',
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
                 actions: { [boardActionId]: { approvalRequiredSurfaces: ['ui'] } } }),
         });
-        expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { artifactId: 'approval-1' } });
         const admitted = SessionBoardItemUpsertInputV1Schema.parse(recordedInput);
-        expect(admitted.reviewedVisual).toBeDefined();
+        expect(admitted).toMatchObject(input);
         const result = SessionBoardMutationActionResultV1Schema.parse({ v: 1, serverId: 'home-1', sessionId: 'session-1',
             result: { operation: 'upsert_item', itemId: 'note-1', outcome: 'created',
                 itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ', layoutRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' },
@@ -193,10 +297,9 @@ describe('createHomeActionApprovalContinuation', () => {
             { ...input, item: { ...input.item, source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Other body' } } } } },
             { ...input, expectedItemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' },
             { ...input, placement: { ...input.placement, width: 'wide' } },
-            { ...admitted, reviewedVisual: { ...admitted.reviewedVisual, recordRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' } },
-            { ...admitted, reviewedVisual: { ...admitted.reviewedVisual, copySource: {
+            { ...admitted, copySource: {
                 serverId: 'home-1', sessionId: 'source-session', itemId: 'source', expectedItemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
-            } } },
+            } },
         ]) {
             const onSucceeded = vi.fn();
             const onFailed = vi.fn();
@@ -317,33 +420,43 @@ describe('createHomeActionApprovalContinuation', () => {
                     actions: { 'agents.acp.backends.upsert': { approvalRequiredSurfaces: ['ui'] } },
                 }),
             };
-            await expect(executor.execute('agents.acp.backends.upsert', input, context)).resolves.toMatchObject({
-                ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1' },
+            expect(computeActionInputApprovalDigestV1('agents.acp.backends.upsert', input)).toBe(
+                computeActionInputApprovalDigestV1('agents.acp.backends.upsert', JSON.parse(JSON.stringify(input))),
+            );
+            const created = await executor.execute('approval.request.create', {
+                actionId: 'agents.acp.backends.upsert', actionArgs: JSON.parse(JSON.stringify(input)),
+                summary: 'Save the ACP agent', createdBy: { surface: 'system' },
+            }, context);
+            expect(created.ok, created.ok ? undefined : created.errorCode).toBe(true);
+            expect(created).toMatchObject({
+                ok: true, result: { artifactId: 'approval-1' },
             });
             expect(catalog.backends).toEqual([]);
             if (admission !== 'current') {
                 const request = StoredApprovalRequestSchema.parse(storedRequest);
-                if (request.v !== 2) throw new Error('Expected a current approval origin');
+                if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request)) throw new Error('Expected a current approval origin');
                 persist({ ...request, executionOriginV1: { ...request.executionOriginV1,
                     ...(admission === 'account_changed' ? { accountId: 'another-account' } : { serverId: 'another-home' }),
                 } });
             }
-            await expect(executor.execute('approval.request.decide', { artifactId: 'approval-1', decision: 'approve' }, context))
-                .resolves.toMatchObject({ ok: true });
+            const decision = await executor.execute('approval.request.decide', { artifactId: 'approval-1', decision: 'approve' }, context);
             const request = StoredApprovalRequestSchema.parse(storedRequest);
+            if (admission !== 'current') {
+                expect(decision).toMatchObject({
+                    ok: false, errorCode: 'approval_stale', effectAttempted: false, details: { reason: admission },
+                });
+                expect(request).toMatchObject({ status: 'approved' });
+                expect(request.execution).toBeUndefined();
+                expect(catalogMutations).toBe(0);
+                expect(catalog.backends).toEqual([]);
+                return;
+            }
+            expect(decision).toMatchObject({ ok: true });
             const artifact: ReadableArtifact = { id: 'approval-1', title: null,
                 header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2, isDecrypted: true,
             };
             const terminal = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
-            if (admission !== 'current') {
-                expect(terminal).toMatchObject({ family: 'built_in', request: { status: 'failed', execution: {
-                    ok: false, errorCode: 'approval_stale', effectAttempted: false, details: { reason: admission },
-                } } });
-                expect(catalogMutations).toBe(0);
-                expect(catalog.backends).toEqual([]);
-                return;
-            }
             expect(terminal).toMatchObject({ family: 'built_in', request: { status: 'executed', execution: { ok: true } } });
             if (terminal?.family !== 'built_in') throw new Error('Invalid stored approval fixture');
             const result = AgentsAcpBackendsUpsertOutputV1Schema.parse(terminal.request.execution?.result);
@@ -352,9 +465,7 @@ describe('createHomeActionApprovalContinuation', () => {
             expect(terminal.request.actionArgs).toEqual({ backend: {
                 id: 'custom-agent', name: 'custom-agent', title: 'Custom agent', launch: { kind: 'command' as const, command: 'custom-agent', args: [] }, env: [],
             }, expectedRevision: 1 });
-            expect(terminal.request.preview).toMatchObject({ actionId: 'agents.acp.backends.upsert', actionArgs: {
-                backend: { env: [] }, expectedRevision: 1,
-            } });
+            expect(terminal.request).not.toHaveProperty('preview');
 
             const onSucceeded = vi.fn();
             const onFailed = vi.fn();
@@ -558,6 +669,23 @@ describe('createHomeActionApprovalContinuation', () => {
         expect(onFailed).toHaveBeenCalledWith('invalid_action_output');
     });
 
+    it('releases an unknown approval outcome through the mounted continuation without rerunning the Action', () => {
+        const onFailed = vi.fn();
+        const onSucceeded = vi.fn();
+        const continuation = createHomeActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' }, onSucceeded, onFailed });
+        const observer = createActionApprovalContinuationObserver({ onExecuted: vi.fn() });
+        observer.requestApproval(continuation);
+        observer.observeArtifact(failedArtifact({ status: 'outcome_unknown', errorCode: 'approval_execution_outcome_unknown' }));
+        observer.deliverSettlement();
+        expect(observer.getSnapshot().approval).toBeNull();
+        expect(onFailed).toHaveBeenCalledWith('approval_execution_outcome_unknown', {
+            ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown',
+        });
+        expect(onSucceeded).not.toHaveBeenCalled();
+        observer.dispose();
+    });
+
     it('preserves the exact failed execution code after validating the same Action binding', () => {
         const onFailed = vi.fn();
         const continuation = createHomeActionApprovalContinuation({
@@ -582,6 +710,98 @@ describe('createHomeActionApprovalContinuation', () => {
 });
 
 describe('createActionApprovalContinuation', () => {
+    it('joins a directly returned Voice receipt by its exact admitted request while retaining Artifact and Account binding', async () => {
+        const origin: ApprovalRequestV2['executionOriginV1'] = { v: 1, authority: 'account_automation', surface: 'voice',
+            caller: { kind: 'host' }, serverId: 'home-1', accountId: 'account-1', actionId, requestId: 'native-action-1' };
+        const onSucceeded = vi.fn();
+        const onFailed = vi.fn();
+        const create = () => createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' }, expectedRequestId: origin.requestId, onSucceeded, onFailed });
+        const artifact = (executionOrigin = origin, artifactId = 'approval-1') => executedArtifact({
+            artifactId, executionOrigin, requestedSurface: executionOrigin.surface,
+        });
+        expect(await create().onExecuted(artifact())).toBe('consumed');
+        expect(onSucceeded).toHaveBeenCalledWith(actionResult);
+        expect(onFailed).not.toHaveBeenCalled();
+        onSucceeded.mockClear();
+        expect(await create().onExecuted(artifact(origin, 'another-approval'))).toBe('ignored');
+        expect(onSucceeded).not.toHaveBeenCalled();
+        expect(onFailed).not.toHaveBeenCalled();
+        for (const changed of [{ ...origin, requestId: 'another-request' }, { ...origin, accountId: 'another-account' },
+            { ...origin, serverId: 'another-home' }]) {
+            onFailed.mockClear();
+            expect(await create().onExecuted(artifact(changed))).toBe('consumed');
+            expect(onSucceeded).not.toHaveBeenCalled();
+            expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
+        }
+        onFailed.mockClear();
+        await createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' }, expectedRequestId: origin.requestId,
+            expectedInput: {}, onSucceeded, onFailed }).onExecuted(artifact());
+        expect(onSucceeded).not.toHaveBeenCalled();
+        expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
+    });
+    it('binds the producer private Profile review even without a separate review schema', async () => {
+        const actionId = 'launch_profiles.save';
+        const input = { id: 'profile-a', expectedRevision: 4, profile: {
+            v: 2, id: 'profile-a', name: 'Reviewed draft', createdAt: 1, updatedAt: 2,
+        } };
+        let recorded: ApprovalRequest | undefined;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            approvalsCreate: async ({ request }) => { recorded = request; return { artifactId: 'approval-1' }; },
+        }));
+        expect(await executor.execute('approval.request.create', {
+            actionId, actionArgs: input, summary: 'Save the Profile', createdBy: { surface: 'system' },
+        }, {
+            surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
+            actionRequestId: 'request-1', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+                actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }),
+        })).toMatchObject({ ok: true, result: { artifactId: 'approval-1' } });
+        if (!recorded) throw new Error('Expected the real executor to produce an approval');
+        const result = { status: 'updated', id: input.id, revision: 5 };
+        const artifact = executedArtifact({ actionId, actionArgs: recorded.actionArgs, preview: recorded.preview, result });
+        const onSucceeded = vi.fn();
+        const onFailed = vi.fn();
+        await createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' }, expectedInput: input, onSucceeded, onFailed }).onExecuted(artifact);
+        expect(onFailed).not.toHaveBeenCalled();
+        expect(onSucceeded).toHaveBeenCalledWith(result);
+        for (const expectedInput of [
+            { ...input, expectedRevision: 3 },
+            { ...input, profile: { ...input.profile, name: 'Unreviewed draft' } },
+        ]) {
+            onSucceeded.mockClear(); onFailed.mockClear();
+            await createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+                scope: { serverId: 'home-1', accountId: 'account-1' }, expectedInput, onSucceeded, onFailed }).onExecuted(artifact);
+            expect(onSucceeded).not.toHaveBeenCalled();
+            expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
+        }
+    });
+    it.each(['legacy', 'dimensions'] as const)('reads a strict %s options approval through the same controller response reader', async format => {
+        const actionId = 'machines.provisioners.options';
+        const actionArgs = { homeId: 'home-1', controller: { machineId: 'host', installationId: 'installation' },
+            contribution: { pluginId: 'custom.compute', localId: 'vm' }, selectors: {} };
+        const dimensions = { size: [{ id: 'native', title: 'Native guest', assignments: [] }], image: [], location: [], network: [], duration: [] };
+        const result = format === 'legacy' ? { choices: [{ id: 'native', title: 'Native guest', launch: { cpu: 2 } }] }
+            : { base: { launch: { cpu: 2 } }, dimensions };
+        const onSucceeded = vi.fn();
+        const onFailed = vi.fn();
+        const continuation = createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' }, expectedInput: actionArgs, onSucceeded, onFailed });
+        expect(await continuation.onExecuted(executedArtifact({ actionId, actionArgs, result }))).toBe('consumed');
+        expect(onFailed).not.toHaveBeenCalled();
+        expect(onSucceeded).toHaveBeenCalledWith({ base: { launch: { cpu: 2 } }, dimensions });
+    });
+    it('refuses malformed legacy options in deferred approval instead of weakening output admission', async () => {
+        const actionId = 'machines.provisioners.options';
+        const onSucceeded = vi.fn();
+        const onFailed = vi.fn();
+        const continuation = createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
+            scope: { serverId: 'home-1', accountId: 'account-1' }, onSucceeded, onFailed });
+        await continuation.onExecuted(executedArtifact({ actionId, result: { choices: [{ id: 'native', title: 'Guest', launch: { cpu: 2 }, unexpected: true }] } }));
+        expect(onSucceeded).not.toHaveBeenCalled();
+        expect(onFailed).toHaveBeenCalledWith('invalid_action_output', { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
+    });
     it('does not report success for an executed worker policy conflict', async () => {
         const actionId = 'machines.worker.policy.set';
         const actionArgs = { serverId: 'home-1', machineId: 'worker', expectedMetadataVersion: 3,

@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
-
 import { DaemonVoiceClientAccountOperationRequestV1Schema, DaemonVoiceClientAccountOperationResponseV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
 import { deriveVoiceCredentialBindingIdentityV1 } from '@happier-dev/protocol/plugins/contributions/voice';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -69,7 +67,7 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
   const ensureAccountSettingsSnapshot = params.ensureAccountSettingsSnapshot ?? (async () => {
     const credentials = await readStoredCredentials();
     if (!credentials) return;
-    await warmActiveAccountSettingsSnapshotBestEffort({ credentials });
+    await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
   });
   params.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_VOICE_CLIENT_ACCOUNT_OPERATION,
@@ -129,15 +127,13 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
         const connectedAccounts = lease.registry.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
         if (!connectedAccounts) return failure(null);
         const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-        const isCredentialCurrent = () => {
+        const isAccountCurrent = () => {
           const current = getSnapshot();
           if (!current || getActiveAccountSettingsSnapshotLifetimeToken() !== snapshotLifetime) return false;
           if (capturedSnapshot.scopeKey === undefined || current.scopeKey === undefined) {
             if (current !== capturedSnapshot) return false;
           } else if (current.scopeKey !== capturedSnapshot.scopeKey) return false;
-          try {
-            return isDeepStrictEqual(before, credentialResolver.resolveSelectedAuthority(identity));
-          } catch { return false; }
+          return true;
         };
         const operationSignal = AbortSignal.any([signal, lifecycle.retirementSignal]);
         let httpFailure: ReturnType<typeof classifyVoiceProviderHttpFailure> = null;
@@ -145,11 +141,12 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
           voiceProviders: lease.registry.contributes.voiceProviders ?? [],
           provider: provider.identity,
           kind: 'conversation',
+          realm: request.data.platform,
           phase: request.data.phase,
           credentialResolver,
           connectedAccounts,
           isCurrent: lifecycle.isCurrent,
-          isCredentialCurrent,
+          isCredentialCurrent: isAccountCurrent,
           signal: operationSignal,
           transport: createGlobalFetchRuntime(),
           recordResponseDiagnostic: (diagnostic) => {
@@ -167,6 +164,7 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
           throw error;
         });
         signal.throwIfAborted();
+        if (!isAccountCurrent()) return failure(null);
         return DaemonVoiceClientAccountOperationResponseV1Schema.parse({
           ok: true,
           response: {

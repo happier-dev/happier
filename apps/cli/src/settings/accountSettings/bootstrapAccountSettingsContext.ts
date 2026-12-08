@@ -1,11 +1,15 @@
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { HttpStatusError } from '@/api/client/httpStatusError';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
+import { isAccountModeDowngradeUnverifiedError, waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 
 import type { AgentId } from '@happier-dev/agents';
+import { computeManagedConnectionBackoffMs, DEFAULT_MANAGED_CONNECTION_POLICY, readRetryLaterHints, type RetryLaterHints } from '@happier-dev/connection-supervisor';
+import { AxiosHeaders } from 'axios';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettings, AccountSettingsV2GetResponse, BackendTargetRefV1 } from '@happier-dev/protocol';
@@ -20,13 +24,15 @@ import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol
 import type { ConnectedPresentationCatalogSnapshotV1, ConnectedAcknowledgementsCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
-import type { Credentials, StoredCredentials } from '@/persistence';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountE2eeCustody, type Credentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { applyAccountSettingsToProcessEnv } from '@/settings/applyAccountSettingsToProcessEnv';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, type AccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import type {
   SavedSecretCatalogResourceInputV1,
   SavedSecretCatalogState,
@@ -42,10 +48,14 @@ import {
   writeAccountSettingsCacheAtomic,
 } from './accountSettingsCache';
 import {
+  captureAccountSettingsBootstrapIncumbent,
   commitActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
+  isFirstActiveAccountSettingsSnapshotPublication,
   resetActiveAccountSettingsSnapshotForTests,
+  sameAccountSettingsReadCustody,
+  type AccountSettingsReadCustody,
   type ActiveAccountSettingsSnapshot,
 } from './activeAccountSettingsSnapshot';
 import { resolveAccountSettingsHttpBaseUrl } from './resolveAccountSettingsHttpBaseUrl';
@@ -62,6 +72,7 @@ import { createAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from './accountSettingsRequestTimeout';
 import {
   isAccountSettingsEncryptionMaterialUnavailableError,
+  readCurrentAccountSettingsContentFingerprint,
   requireAccountSettingsEncryptionCredentials,
 } from './accountSettingsEncryptionMaterial';
 
@@ -74,10 +85,10 @@ export type AccountSettingsContext = Readonly<{
   rawSettings?: Readonly<Record<string, unknown>>;
   settingsVersion: number;
   loadedAtMs: number;
-  settingsSecretsReadKeys: readonly Uint8Array[];
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretCatalogState?: SavedSecretCatalogState;
   profileCatalog?: ProfileCatalogSnapshotV1;
+  approvalProfileCatalog?: readonly import('@happier-dev/protocol/actions/approvalProfiles').ReadableApprovalProfileV1[];
   providerConnectionsCatalog?: ProviderConnectionsCatalogSnapshotV1;
   promptLibraryCatalog?: PromptLibraryCatalogSnapshotV1;
   acpCatalog?: AcpCatalogSnapshotV1;
@@ -90,7 +101,7 @@ export type AccountSettingsContext = Readonly<{
   connectedAcknowledgementsCatalog?: ConnectedAcknowledgementsCatalogSnapshotV1;
   scopeKey?: string;
   whenRefreshed: Promise<AccountSettingsContext> | null;
-}>;
+}> & AccountSettingsReadCustody & AccountSettingsSecretReadCustody;
 
 type ApplyAccountSettingsV2UpdateDeps = Readonly<{
   resolveCachePath: (credentials: StoredCredentials) => string;
@@ -117,11 +128,15 @@ function createAccountSettingsScopeChangedError(
   message: string,
 ) {
   logger.infoFile('[accountSettings] Scope refused', { branch });
-  return Object.assign(createAccountSettingsLiveApplyError('ACCOUNT_SETTINGS_SCOPE_CHANGED', message), { branch });
+  const error = createAccountSettingsLiveApplyError('ACCOUNT_SETTINGS_SCOPE_CHANGED', message);
+  return Object.assign(error, { branch }, branch.startsWith('bootstrap_') ? {
+    failureCause: { code: error.code, phase: 'client_start', failureReason: 'account_changed', retryable: true },
+  } : {});
 }
 
 function isAccountSettingsContentUnavailableError(error: unknown): boolean {
-  if (isAccountSettingsEncryptionMaterialUnavailableError(error) || isAccountSettingsContentInvalidError(error)) return true;
+  if (isAccountSettingsEncryptionMaterialUnavailableError(error) || isAccountSettingsContentInvalidError(error)
+    || isAccountModeDowngradeUnverifiedError(error)) return true;
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
   return error.code === 'ACCOUNT_SETTINGS_DECRYPT_FAILED'
     || error.code === 'ACCOUNT_SETTINGS_SCOPE_CHANGED'
@@ -150,12 +165,15 @@ function readRawAccountSettingsObject(value: unknown): Readonly<Record<string, u
     : {};
 }
 
-class AccountSettingsV2RequestError extends HttpStatusError {
+export class AccountSettingsV2RequestError extends HttpStatusError {
   readonly status: number;
+  /** The server's `Retry-After`, honoured as the earliest next refresh. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(status: number) {
+  constructor(status: number, hints: RetryLaterHints = {}) {
     super(status, `Failed to fetch /v2/account/settings (${status})`);
     this.status = status;
+    this.retryAfterMs = hints.retryAfterMs;
   }
 }
 
@@ -170,7 +188,7 @@ async function requestAccountSettingsV2(
   const path = '/v2/account/settings';
   const authorizationHeaders = resolveAuthorizationHeaders?.({ method: 'GET', path })
     ?? (resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${credentials.token}` });
-  if (!authorizationHeaders) throw new Error('External Action authorization unavailable');
+  if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await axios.get(`${resolveAccountSettingsHttpBaseUrl()}/v2/account/settings`, {
     headers: {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -182,7 +200,8 @@ async function requestAccountSettingsV2(
     validateStatus: () => true,
   });
   if (response.status < 200 || response.status >= 300) {
-    throw new AccountSettingsV2RequestError(response.status);
+    throw new AccountSettingsV2RequestError(response.status,
+      readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])));
   }
   try {
     return AccountSettingsV2GetResponseSchema.parse(response.data);
@@ -194,27 +213,11 @@ async function requestAccountSettingsV2(
 function settingsKeyMaterialChangedDuringRead(
   activeAtStart: ActiveAccountSettingsSnapshot | null,
   active: ActiveAccountSettingsSnapshot | null,
-  settingsSecretsReadKeys: readonly Uint8Array[],
+  custody: AccountSettingsReadCustody,
 ): boolean {
   return active !== null && active !== activeAtStart
-    && (!activeAtStart || !isDeepStrictEqual(activeAtStart.settingsSecretsReadKeys, active.settingsSecretsReadKeys))
-    && !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys);
-}
-
-function isFirstSameScopePublication(params: Readonly<{
-  activeAtStart: ActiveAccountSettingsSnapshot | null;
-  active: ActiveAccountSettingsSnapshot | null;
-  activeLifetimeTokenAtStart: number;
-  activeLifetimeToken: number;
-  scopeKey: string;
-  settingsSecretsReadKeys: readonly Uint8Array[];
-}>): boolean {
-  // One entry from an empty incumbent is not retirement. A clear, different
-  // Account entry or key retirement advances the existing token further.
-  return params.activeAtStart === null
-    && params.activeLifetimeToken === params.activeLifetimeTokenAtStart + 1
-    && params.active?.scopeKey === params.scopeKey
-    && isDeepStrictEqual(params.active.settingsSecretsReadKeys, params.settingsSecretsReadKeys);
+    && (!activeAtStart || !sameAccountSettingsReadCustody(activeAtStart, active))
+    && !sameAccountSettingsReadCustody(active, custody);
 }
 
 function resolveLiveApplyDisposition(params: Readonly<{
@@ -224,8 +227,7 @@ function resolveLiveApplyDisposition(params: Readonly<{
   activeLifetimeTokenAtStart: number;
   scopeKey: string;
   settingsVersion: number;
-  settingsSecretsReadKeys: readonly Uint8Array[];
-}>): AccountSettingsContext | null {
+}> & AccountSettingsReadCustody): AccountSettingsContext | null {
   const {
     active,
     activeAtStart,
@@ -234,7 +236,7 @@ function resolveLiveApplyDisposition(params: Readonly<{
     scopeKey,
     settingsVersion,
   } = params;
-  if (activeLifetimeToken !== activeLifetimeTokenAtStart && !isFirstSameScopePublication(params)) {
+  if (activeLifetimeToken !== activeLifetimeTokenAtStart && !isFirstActiveAccountSettingsSnapshotPublication(params)) {
     throw createAccountSettingsScopeChangedError(
       'live_lifetime_before_commit',
       'The active account lifetime changed before the live settings update could be applied.',
@@ -242,9 +244,9 @@ function resolveLiveApplyDisposition(params: Readonly<{
   }
   if (!active) return null;
   const incompatibleIncumbent = active.scopeKey === scopeKey && active.settingsVersion >= settingsVersion
-    && !isDeepStrictEqual(active.settingsSecretsReadKeys, params.settingsSecretsReadKeys);
+    && !sameAccountSettingsReadCustody(active, params);
   if ((active.scopeKey && active.scopeKey !== scopeKey)
-    || settingsKeyMaterialChangedDuringRead(activeAtStart, active, params.settingsSecretsReadKeys)
+    || settingsKeyMaterialChangedDuringRead(activeAtStart, active, params)
     || incompatibleIncumbent) {
     throw createAccountSettingsScopeChangedError(
       'live_scope_before_commit',
@@ -279,13 +281,16 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   const nowMs = params.nowMs ?? Date.now();
   const resolveCachePath = params.deps?.resolveCachePath ?? resolveAccountSettingsCachePath;
   const decryptCiphertext = params.deps?.decryptCiphertext ?? (async ({ credentials, ciphertext }) => (
-    decryptAccountSettingsCiphertext({ credentials, ciphertext })
+    decryptAccountSettingsCiphertext({ credentials, ciphertext, source: 'trusted_stored_field' })
   ));
   const cachePath = resolveCachePath(params.credentials);
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
   const activeAtStart = getActiveAccountSettingsSnapshot();
   const activeLifetimeTokenAtStart = getActiveAccountSettingsSnapshotLifetimeToken();
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
+  const custody = {
+    ...readAccountSettingsSecretReadCustody(params.credentials),
+    settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(params.credentials),
+  };
   const reusableAtStart = params.publication === 'invocation' ? null : resolveLiveApplyDisposition({
     active: activeAtStart,
     activeAtStart,
@@ -293,7 +298,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     activeLifetimeTokenAtStart,
     scopeKey,
     settingsVersion: params.update.version,
-    settingsSecretsReadKeys,
+    ...custody,
   });
   if (reusableAtStart) return reusableAtStart;
 
@@ -304,6 +309,9 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   }
   let rawSettings: unknown = null;
   if (content?.t === 'plain') {
+    if (params.expectedAccountEncryptionMode === undefined) {
+      await admitCliReportedAccountMode('plain', params.credentials);
+    }
     rawSettings = content.v;
   } else if (content?.t === 'encrypted') {
     const encryptionCredentials = requireAccountSettingsEncryptionCredentials(params.credentials);
@@ -332,7 +340,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   if (params.publication === 'invocation') {
     return { source: 'network', settings, rawSettings: readRawAccountSettingsObject(rawSettings),
       settingsVersion: params.update.version, loadedAtMs: nowMs, scopeKey,
-      settingsSecretsReadKeys, whenRefreshed: null };
+      ...custody, whenRefreshed: null };
   }
   const reusableBeforeCommit = resolveLiveApplyDisposition({
     active: getActiveAccountSettingsSnapshot(),
@@ -341,7 +349,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     activeLifetimeTokenAtStart,
     scopeKey,
     settingsVersion: params.update.version,
-    settingsSecretsReadKeys,
+    ...custody,
   });
   if (reusableBeforeCommit) return reusableBeforeCommit;
 
@@ -351,17 +359,20 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     rawSettings: readRawAccountSettingsObject(rawSettings),
     settingsVersion: params.update.version,
     loadedAtMs: nowMs,
-    settingsSecretsReadKeys,
+    ...custody,
     scopeKey,
   });
   const committedContext = contextFromActiveSnapshot(committed.snapshot);
+  if (!sameAccountSettingsReadCustody(committed.snapshot, custody)) {
+    throw createAccountSettingsScopeChangedError('live_scope_before_commit', 'The current Account Settings require different encryption material.');
+  }
   if (!committed.didCommit) return committedContext;
 
   const committedLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const publication = { snapshot: committed.snapshot, lifetimeToken: committedLifetimeToken };
   if (!activeSnapshotPublicationIsCurrent(publication)) {
     const active = getActiveAccountSettingsSnapshot();
-    if (active?.scopeKey === scopeKey) return contextFromActiveSnapshot(active);
+    if (active?.scopeKey === scopeKey && sameAccountSettingsReadCustody(active, custody)) return contextFromActiveSnapshot(active);
     throw createAccountSettingsScopeChangedError(
       'live_side_effects_before',
       'The active account changed before the live settings update side effects could be applied.',
@@ -379,7 +390,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
     );
     return context;
   }
-  if (active?.scopeKey === scopeKey) return contextFromActiveSnapshot(active);
+  if (active?.scopeKey === scopeKey && sameAccountSettingsReadCustody(active, custody)) return contextFromActiveSnapshot(active);
   throw createAccountSettingsScopeChangedError(
     'live_side_effects_after',
     'The active account changed while the live settings update side effects were applied.',
@@ -443,17 +454,17 @@ const requesterSettingsReads = new Map<string, {
   readers: number;
 }>();
 
-function readAccountSettingsModeFromEnv(): 'auto' | 'never' {
-  const raw = typeof process.env.HAPPIER_ACCOUNT_SETTINGS_MODE === 'string'
-    ? process.env.HAPPIER_ACCOUNT_SETTINGS_MODE.trim().toLowerCase()
+function readAccountSettingsModeFromEnv(environment: NodeJS.ProcessEnv): 'auto' | 'never' {
+  const raw = typeof environment.HAPPIER_ACCOUNT_SETTINGS_MODE === 'string'
+    ? environment.HAPPIER_ACCOUNT_SETTINGS_MODE.trim().toLowerCase()
     : '';
   if (raw === 'never') return 'never';
   return 'auto';
 }
 
-function readTtlMsFromEnvOrDefault(): number {
-  const raw = typeof process.env.HAPPIER_ACCOUNT_SETTINGS_TTL_MS === 'string'
-    ? process.env.HAPPIER_ACCOUNT_SETTINGS_TTL_MS.trim()
+function readTtlMsFromEnvOrDefault(environment: NodeJS.ProcessEnv): number {
+  const raw = typeof environment.HAPPIER_ACCOUNT_SETTINGS_TTL_MS === 'string'
+    ? environment.HAPPIER_ACCOUNT_SETTINGS_TTL_MS.trim()
     : '';
   const parsed = raw ? Number(raw) : NaN;
   if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
@@ -484,7 +495,7 @@ function sameSettingsPublication(left: ActiveAccountSettingsSnapshot, right: Act
   // preference observation. They must not discard its existing freshness.
   return left.scopeKey === right.scopeKey && left.source === right.source
     && left.settingsVersion === right.settingsVersion && left.settings === right.settings
-    && left.rawSettings === right.rawSettings && left.settingsSecretsReadKeys === right.settingsSecretsReadKeys;
+    && left.rawSettings === right.rawSettings && sameAccountSettingsReadCustody(left, right);
 }
 
 function activeSnapshotPublicationIsCurrent(params: Readonly<{
@@ -512,8 +523,35 @@ function rememberInMemoryAccountSettingsContext(
     validatedAtMs: Math.max(previousValidation, validatedAtMs ?? context.loadedAtMs) }));
 }
 
+// A failed refresh keeps serving the cache, which stays stale, so without this
+// every caller re-read the server (a 502ing server saw ~1 read/s for hours).
+// Failures back off on the server reconnect policy; success, a forced refresh,
+// a required minimum version or a reconnect (reset) try the server at once.
+type RefreshBackoff = Readonly<{ consecutiveFailures: number; nextAttemptAtMs: number }>;
+const refreshBackoffByScopeKey = new Map<string, RefreshBackoff>();
+
+function recordRefreshFailure(scopeKey: string, nowMs: number, retryAfterMs?: number): RefreshBackoff {
+  const consecutiveFailures = (refreshBackoffByScopeKey.get(scopeKey)?.consecutiveFailures ?? 0) + 1;
+  const retryInMs = computeManagedConnectionBackoffMs({
+    attempt: consecutiveFailures,
+    minMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs,
+    maxMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMaxMs,
+    jitterRatio: DEFAULT_MANAGED_CONNECTION_POLICY.jitterRatio,
+  });
+  // The server's Retry-After is the earliest next read, as the server-features client honours it.
+  const backoff = { consecutiveFailures, nextAttemptAtMs: nowMs + Math.max(retryInMs, retryAfterMs ?? 0) };
+  refreshBackoffByScopeKey.set(scopeKey, backoff);
+  return backoff;
+}
+
+/** Reconnect boundary: the next Settings read tries the server at once. */
+export function resetAccountSettingsRefreshBackoff(): void {
+  refreshBackoffByScopeKey.clear();
+}
+
 export function resetInMemoryAccountSettingsContextForTests(): void {
   inMemoryByScopeKey.clear();
+  refreshBackoffByScopeKey.clear();
   resetActiveAccountSettingsSnapshotForTests();
 }
 
@@ -551,12 +589,17 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   ttlMs?: number;
   deps?: Partial<BootstrapDeps>;
 }>): Promise<AccountSettingsContext> {
+  const environment = sessionProcessEnvironment();
   const nowMs = typeof params.nowMs === 'number' ? params.nowMs : Date.now();
-  const ttlMs = typeof params.ttlMs === 'number' ? params.ttlMs : readTtlMsFromEnvOrDefault();
+  const ttlMs = typeof params.ttlMs === 'number' ? params.ttlMs : readTtlMsFromEnvOrDefault(environment);
+  const modeFromEnv = params.honorAccountSettingsModeEnv !== false ? readAccountSettingsModeFromEnv(environment) : 'auto';
   const refresh = params.refresh ?? 'auto';
   const mode = params.mode ?? 'blocking';
   const minSettingsVersion = normalizeAccountSettingsVersionHint(params.minSettingsVersion);
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
+  const custody = {
+    ...readAccountSettingsSecretReadCustody(params.credentials),
+    settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(params.credentials),
+  };
 
   // File-only phase facts deliberately exclude Account content, paths and errors.
   const bootstrapId = randomUUID();
@@ -600,7 +643,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
         }) ?? (params.resolveAuthorizationHeaders
           ? null
           : { Authorization: `Bearer ${credentials.token}` });
-        if (!fallbackAuthorizationHeaders) throw new Error('External Action authorization unavailable');
+        if (!fallbackAuthorizationHeaders) throw createExternalActionHeaderRefusalError();
         const response = await axios.get(`${resolveAccountSettingsHttpBaseUrl()}${path}`, {
           headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -619,7 +662,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       }
     }),
     decryptCiphertext: params.deps?.decryptCiphertext ?? (async ({ credentials, ciphertext }) => {
-      return decryptAccountSettingsCiphertext({ credentials, ciphertext });
+      return decryptAccountSettingsCiphertext({ credentials, ciphertext, source: 'trusted_stored_field' });
     }),
     applySideEffects: params.deps?.applySideEffects ?? (({ settings, agentId, backendTarget }) => {
       if (agentId || backendTarget) {
@@ -630,9 +673,17 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   };
 
   const cachePath = deps.resolveCachePath(params.credentials);
+  const requestOrigin = resolveAccountSettingsHttpBaseUrl();
+  // This disk projection is owned by the configured Home. An invocation may
+  // carry another verified origin while borrowing the same credential path.
+  const canReuseHomeProjection = params.publication !== 'invocation'
+    || requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl);
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
-  const activeAtBootstrapStart = getActiveAccountSettingsSnapshot();
-  const activeLifetimeTokenAtBootstrapStart = getActiveAccountSettingsSnapshotLifetimeToken();
+  const readIncumbent = captureAccountSettingsBootstrapIncumbent(params.publication === 'invocation' ? undefined : scopeKey);
+  const initialIncumbent = readIncumbent();
+  const incumbentUsesDifferentKeys = initialIncumbent.snapshot?.scopeKey === scopeKey
+    && initialIncumbent.snapshot !== getActiveAccountSettingsSnapshot()
+    && !sameAccountSettingsReadCustody(initialIncumbent.snapshot, custody);
   type PublishedAccountSettingsContext = Readonly<{
     context: AccountSettingsContext;
     didCommit: boolean;
@@ -642,7 +693,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   const currentPublicationForScope = (): PublishedAccountSettingsContext | null => {
     const active = getActiveAccountSettingsSnapshot();
     if (!active || active.scopeKey !== scopeKey
-      || settingsKeyMaterialChangedDuringRead(activeAtBootstrapStart, active, settingsSecretsReadKeys)) return null;
+      || !sameAccountSettingsReadCustody(active, custody)) return null;
     return {
       context: contextFromActiveSnapshot(active),
       didCommit: false,
@@ -681,19 +732,18 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     );
     return publication;
   };
-  const publishContext = (candidate: AccountSettingsContext): Readonly<{
-    context: AccountSettingsContext;
-    didCommit: boolean;
-    snapshot: NonNullable<ReturnType<typeof getActiveAccountSettingsSnapshot>>;
-    lifetimeToken: number;
-  }> => {
+  const publishContext = (
+    candidate: AccountSettingsContext,
+    start = initialIncumbent,
+    openedEncryptedNetworkContent = false,
+  ): PublishedAccountSettingsContext => {
     if (params.publication === 'invocation') {
       if (params.shouldCommit?.() === false) {
         throw createAccountSettingsLiveApplyError('ACCOUNT_SETTINGS_SOURCE_STALE', 'Requester policy admission is no longer current.');
       }
       const context = { ...candidate, scopeKey };
       return { context, didCommit: false, snapshot: context,
-        lifetimeToken: activeLifetimeTokenAtBootstrapStart };
+        lifetimeToken: start.lifetimeToken };
     }
     if (params.shouldCommit?.() === false) {
       throw createAccountSettingsLiveApplyError(
@@ -701,12 +751,13 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
         'The Account Settings publication lifetime ended before Settings bootstrap could be committed.',
       );
     }
-    const activeBeforeCommit = getActiveAccountSettingsSnapshot();
-    const lifetimeBeforeCommit = getActiveAccountSettingsSnapshotLifetimeToken();
-    const firstSameScopePublication = isFirstSameScopePublication({
+    const { snapshot: activeBeforeCommit, lifetimeToken: lifetimeBeforeCommit, lifetimeEpoch: epochBeforeCommit } = readIncumbent();
+    const { snapshot: activeAtBootstrapStart, lifetimeToken: activeLifetimeTokenAtBootstrapStart, lifetimeEpoch: epochAtBootstrapStart } = start;
+    const firstSameScopePublication = isFirstActiveAccountSettingsSnapshotPublication({
       activeAtStart: activeAtBootstrapStart, active: activeBeforeCommit,
       activeLifetimeTokenAtStart: activeLifetimeTokenAtBootstrapStart, activeLifetimeToken: lifetimeBeforeCommit,
-      scopeKey, settingsSecretsReadKeys,
+      activeLifetimeEpochAtStart: epochAtBootstrapStart, activeLifetimeEpoch: epochBeforeCommit,
+      scopeKey, ...custody,
     });
     if (lifetimeBeforeCommit !== activeLifetimeTokenAtBootstrapStart && !firstSameScopePublication) {
       const currentPublication = currentPublicationForScope();
@@ -727,7 +778,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       activeBeforeCommit !== activeAtBootstrapStart
       && ((activeBeforeCommit?.scopeKey !== scopeKey
           && (!activeBeforeCommit?.scopeKey || activeBeforeCommit.scopeKey !== activeAtBootstrapStart?.scopeKey))
-        || settingsKeyMaterialChangedDuringRead(activeAtBootstrapStart, activeBeforeCommit, settingsSecretsReadKeys))
+        || settingsKeyMaterialChangedDuringRead(activeAtBootstrapStart, activeBeforeCommit, custody))
     ) {
       throw createAccountSettingsScopeChangedError(
         'bootstrap_scope_before_commit',
@@ -740,9 +791,15 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       ...(candidate.rawSettings ? { rawSettings: candidate.rawSettings } : {}),
       settingsVersion: candidate.settingsVersion,
       loadedAtMs: candidate.loadedAtMs,
-      settingsSecretsReadKeys: candidate.settingsSecretsReadKeys,
+      ...custody,
       scopeKey,
-    });
+    }, openedEncryptedNetworkContent);
+    if (!sameAccountSettingsReadCustody(committed.snapshot, custody)) {
+      throw createAccountSettingsScopeChangedError(
+        'bootstrap_scope_before_commit',
+        'The current Account Settings require different encryption material.',
+      );
+    }
     const context = contextFromActiveSnapshot(committed.snapshot);
     if (!shouldTreatVersionAsFresh(context.settingsVersion, minSettingsVersion)) {
       throw new AccountSettingsStaleError();
@@ -755,8 +812,6 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     });
   };
 
-  const honorModeEnv = params.honorAccountSettingsModeEnv !== false;
-  const modeFromEnv = honorModeEnv ? readAccountSettingsModeFromEnv() : 'auto';
   if (modeFromEnv === 'never') {
     if (minSettingsVersion !== null && minSettingsVersion > 0) {
       throw new AccountSettingsStaleError();
@@ -768,7 +823,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rawSettings: {},
       settingsVersion: 0,
       loadedAtMs: nowMs,
-      settingsSecretsReadKeys,
+      ...custody,
       whenRefreshed: null,
     };
     return publishContext(ctx).context;
@@ -784,8 +839,9 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     : null;
   if (
     refresh === 'auto'
+    && canReuseHomeProjection
     && existing
-    && isDeepStrictEqual(existing.settingsSecretsReadKeys, settingsSecretsReadKeys)
+    && sameAccountSettingsReadCustody(existing, custody)
     && shouldTreatCacheAsFresh({ version: 2, cachedAt: inMemoryIsCurrent ? inMemory.validatedAtMs : existing.loadedAtMs,
       settingsContent: null, settingsVersion: existing.settingsVersion }, nowMs, ttlMs)
     && shouldTreatVersionAsFresh(existing.settingsVersion, minSettingsVersion)
@@ -802,11 +858,22 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       : applyPublicationSideEffects(currentPublication).context;
   }
 
-  const readCache = await observePhase('cache_read', () => deps.readCache(cachePath));
+  const readCache = canReuseHomeProjection && !incumbentUsesDifferentKeys
+    ? await observePhase('cache_read', () => deps.readCache(cachePath))
+    : null;
   const cache =
     readCache?.version === 2 && readCache.settingsContent?.t === 'plain'
       ? null
       : readCache;
+
+  const cacheContent: AccountSettingsContentEnvelope | null = cache?.version === 2
+    ? cache.settingsContent
+    : cache?.settingsCiphertext ? { t: 'encrypted', c: cache.settingsCiphertext } : null;
+  const { expectedAccountEncryptionMode } = params;
+  // Retained keys still open history. Only active custody permits reusing an
+  // encrypted projection as current Settings without Home.
+  const staleCache = cacheContent?.t === 'encrypted'
+    && (expectedAccountEncryptionMode === 'plain' || readAccountE2eeCustody(params.credentials) !== 'active');
 
   const parseFromContent = async (content: AccountSettingsContentEnvelope | null): Promise<Readonly<{
     rawSettings: Readonly<Record<string, unknown>>;
@@ -816,20 +883,22 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       // Reuse only the current Account owner's already-admitted projection.
       // Fresh HTTP/decryption and publication still run; changed raw content or
       // a different Account/Home scope must go through the canonical parser.
-      const active = getActiveAccountSettingsSnapshot();
+      const { snapshot: active } = readIncumbent();
       return active?.scopeKey === scopeKey && active.rawSettings !== undefined
+        && sameAccountSettingsReadCustody(active, custody)
         && isDeepStrictEqual(active.rawSettings, raw)
         ? active.settings
         : parseBootstrapAccountSettings(raw);
     };
-    if (content && params.expectedAccountEncryptionMode
-      && (params.expectedAccountEncryptionMode === 'plain' ? content.t !== 'plain' : content.t !== 'encrypted')) {
+    if (content && expectedAccountEncryptionMode
+      && (expectedAccountEncryptionMode === 'plain' ? content.t !== 'plain' : content.t !== 'encrypted')) {
       throw new AccountSettingsContentInvalidError(new Error('account_settings_mode_mismatch'));
     }
     if (!content) {
+      const rawSettings = {};
       return {
-        rawSettings: {},
-        settings: accountSettingsParse({}),
+        rawSettings,
+        settings: parseSettings(rawSettings),
       };
     }
     if (content.t === 'plain') {
@@ -856,14 +925,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     };
   };
 
-  const cacheContent: AccountSettingsContentEnvelope | null =
-    cache && (cache as any).version === 2
-      ? ((cache as any).settingsContent ?? null)
-      : (cache && (cache as any).settingsCiphertext
-        ? { t: 'encrypted', c: (cache as any).settingsCiphertext as string }
-        : null);
-
-  const useCache = async (): Promise<AccountSettingsContext> => {
+  const useCache = async (): Promise<PublishedAccountSettingsContext> => {
+    params.signal?.throwIfAborted();
     const parsed = await parseFromContent(cacheContent);
     const settingsVersion = cache?.settingsVersion ?? 0;
     const ctx: AccountSettingsContext = {
@@ -872,7 +935,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rawSettings: parsed.rawSettings,
       settingsVersion,
       loadedAtMs: nowMs,
-      settingsSecretsReadKeys,
+      ...custody,
       whenRefreshed: null,
     };
     const publication = publishContext(ctx);
@@ -881,7 +944,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rememberInMemoryAccountSettingsContext(scopeKey, publication.context, publication.lifetimeToken,
         publication.snapshot, cache.cachedAt);
     }
-    return publication.context;
+    return publication;
   };
 
   const fetchAndParse = async (signal?: AbortSignal): Promise<RequesterSettingsRead> => {
@@ -907,8 +970,9 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     }
     const readKey = createHash('sha256').update(JSON.stringify([
       scopeKey, resolveAccountSettingsHttpBaseUrl(), params.credentials.token,
-      settingsSecretsReadKeys.map(key => Buffer.from(key).toString('base64')),
-      params.expectedAccountEncryptionMode ?? null,
+      custody.settingsCurrentContentFingerprint ?? null,
+      custody.settingsSecretsReadKeys.map(key => Buffer.from(key).toString('base64')),
+      expectedAccountEncryptionMode ?? null,
     ])).digest('hex');
     let flight = requesterSettingsReads.get(readKey);
     if (!flight) {
@@ -930,9 +994,16 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     }
   };
 
-  const fetchAndPersist = async (): Promise<AccountSettingsContext> => {
+  const fetchAndPersist = async (start = initialIncumbent): Promise<AccountSettingsContext> => {
+    const isCurrentInvocationCacheScope = () => !params.signal?.aborted && params.shouldCommit?.() !== false
+      && requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl)
+      && deps.resolveCachePath(params.credentials) === cachePath;
     const { settingsContent, settingsVersion, parsed } = await (params.publication === 'invocation'
       ? readRequesterSettings() : fetchAndParse(params.signal));
+    // Admit against this caller's custody after any shared requester read.
+    if (settingsContent?.t === 'plain' && expectedAccountEncryptionMode === undefined) {
+      await admitCliReportedAccountMode('plain', params.credentials);
+    }
     params.signal?.throwIfAborted();
     const candidate: AccountSettingsContext = {
       source: 'network',
@@ -940,16 +1011,17 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       rawSettings: parsed.rawSettings,
       settingsVersion,
       loadedAtMs: nowMs,
-      settingsSecretsReadKeys,
+      ...custody,
       whenRefreshed: null,
     };
     if (!shouldTreatVersionAsFresh(candidate.settingsVersion, minSettingsVersion)) {
       throw new AccountSettingsStaleError();
     }
+    refreshBackoffByScopeKey.delete(scopeKey);
     const recordPublication = beginPhase('publication');
     let publication: ReturnType<typeof publishContext>;
     try {
-      publication = publishContext(candidate);
+      publication = publishContext(candidate, start, settingsContent?.t === 'encrypted');
       recordPublication('completed');
     } catch (error) {
       recordPublication('failed');
@@ -958,9 +1030,13 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     if (!publication.didCommit && publication.context.settingsVersion > candidate.settingsVersion) {
       return publication.context;
     }
-    if (params.publication === 'invocation') return publication.context;
-
-    if (settingsContent?.t !== 'plain') {
+    const isInvocation = params.publication === 'invocation';
+    // A routine refresh may renew the exact configured Home's encrypted disk cache.
+    // Forced policy reads and explicitly scoped authorization keep their own authority.
+    if (isInvocation
+      ? refresh === 'auto' && !params.resolveAuthorizationHeaders && settingsContent?.t === 'encrypted'
+        && isCurrentInvocationCacheScope()
+      : settingsContent?.t !== 'plain') {
       try {
         await observePhase('cache_write', () => deps.writeCache(cachePath, {
           version: 2,
@@ -968,15 +1044,22 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
           settingsContent,
           settingsVersion,
         }, {
-          shouldCommit: () => params.shouldCommit?.() !== false
+          shouldCommit: isInvocation ? isCurrentInvocationCacheScope : () => params.shouldCommit?.() !== false
             && activeSnapshotPublicationIsCurrent(publication),
         }));
       } catch (err) {
         logger.debug('[accountSettings] cache write failed; continuing without persistence', serializeAxiosErrorForLog(err));
       }
     }
+    if (isInvocation) {
+      params.signal?.throwIfAborted();
+      if (params.shouldCommit?.() === false) {
+        throw createAccountSettingsLiveApplyError('ACCOUNT_SETTINGS_SOURCE_STALE', 'Requester policy admission is no longer current.');
+      }
+      return publication.context;
+    }
     const activeAfterWrite = getActiveAccountSettingsSnapshot();
-    if (activeAfterWrite?.scopeKey === scopeKey) {
+    if (activeAfterWrite?.scopeKey === scopeKey && sameAccountSettingsReadCustody(activeAfterWrite, custody)) {
       const context = contextFromActiveSnapshot(activeAfterWrite);
       if (activeAfterWrite === publication.snapshot && activeAfterWrite.settingsVersion === settingsVersion
         && activeSnapshotPublicationIsCurrent(publication) && params.shouldCommit?.() !== false) {
@@ -994,40 +1077,53 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     ? shouldTreatCacheAsFresh(cache, nowMs, ttlMs) && shouldTreatVersionAsFresh(cache.settingsVersion, minSettingsVersion)
     : false;
   const shouldForceFetch = refresh === 'force';
-  const effectiveMode = minSettingsVersion !== null ? 'blocking' : mode;
+  const backoff = refreshBackoffByScopeKey.get(scopeKey);
+  const refreshBackedOff = !shouldForceFetch && minSettingsVersion === null
+    && backoff !== undefined && nowMs < backoff.nextAttemptAtMs;
+  const logRefreshFailure = (message: string, err: unknown) => {
+    const { consecutiveFailures, nextAttemptAtMs } = recordRefreshFailure(scopeKey, nowMs,
+      err instanceof AccountSettingsV2RequestError ? err.retryAfterMs : undefined);
+    logger.debug(message, { ...serializeAxiosErrorForLog(err), consecutiveFailures, retryInMs: nextAttemptAtMs - nowMs });
+  };
+  const effectiveMode = minSettingsVersion !== null || incumbentUsesDifferentKeys ? 'blocking' : mode;
 
-  if (effectiveMode === 'fast') {
-    const base = await useCache();
+  const cacheBeforeFetch = effectiveMode === 'fast'
+    || (!incumbentUsesDifferentKeys && ((!shouldForceFetch && cacheFresh) || refreshBackedOff));
+
+  if (effectiveMode === 'fast' && !staleCache) {
+    const basePublication = await useCache();
+    const base = basePublication.context;
     const needsRefresh = shouldForceFetch || !cacheFresh;
-    if (!needsRefresh) return base;
+    if (!needsRefresh || refreshBackedOff) return base;
 
     // Fire refresh immediately; expose promise for long-running processes.
-    const whenRefreshed = fetchAndPersist().catch(async (err) => {
+    // The cache publication establishes this Session's Account incumbent. Fence
+    // the later refresh against that publication's lifetime.
+    const whenRefreshed = fetchAndPersist(basePublication).catch(async (err) => {
       params.signal?.throwIfAborted();
       if (isClientE2eeRequiredError(err)) throw err;
       if (params.allowCacheFallback === false || minSettingsVersion !== null || isAccountSettingsContentUnavailableError(err)) {
         throw err;
       }
-      logger.debug('[accountSettings] background refresh failed; using cache', serializeAxiosErrorForLog(err));
+      logRefreshFailure('[accountSettings] background refresh failed; using cache', err);
       return base;
     });
     return { ...base, whenRefreshed };
   }
 
   // blocking mode
-  if (!shouldForceFetch && cacheFresh) {
-    return useCache();
-  }
+  if (cacheBeforeFetch && !staleCache) return (await useCache()).context;
 
   try {
     return await fetchAndPersist();
   } catch (err) {
     params.signal?.throwIfAborted();
     if (isClientE2eeRequiredError(err)) throw err;
-    if (params.allowCacheFallback === false || minSettingsVersion !== null || isAccountSettingsContentUnavailableError(err)) {
+    if (incumbentUsesDifferentKeys || params.allowCacheFallback === false || minSettingsVersion !== null
+      || isAccountSettingsContentUnavailableError(err) || staleCache) {
       throw err;
     }
-    logger.debug('[accountSettings] fetch failed; falling back to cache', serializeAxiosErrorForLog(err));
-    return useCache();
+    logRefreshFailure('[accountSettings] fetch failed; falling back to cache', err);
+    return (await useCache()).context;
   }
 }

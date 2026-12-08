@@ -1,6 +1,9 @@
-// English titles are copied verbatim from the first-party Action specs.
+import type { SessionVisualCopyApprovalSummaryInput } from '@happier-dev/protocol/actions/specs/definition';
+
+// Localized UI titles, including shorter labels for first-party Actions.
 const englishOptionLabels = {
     now: 'Now', afterIdle: 'After idle', start: 'Start', stop: 'Stop', suspend: 'Suspend', resume: 'Resume', delete: 'Delete',
+    external: 'Existing server', managedLocal: 'Gateway managed by Happier',
 };
 
 const en = {
@@ -9,6 +12,8 @@ const en = {
         reset: ({ name, kind }) => `Remove your changes to “${name}” (${kind}) and use its original settings.`,
     }),
     titles: {
+        machines_reboot: 'Reboot Machine',
+        machines_services_exec: 'Run a service command',
         workspace_files_link_get: 'Get workspace file link',
         code_definition_get: 'Go to definition',
         code_references_list: 'Find references',
@@ -90,7 +95,7 @@ const en = {
         session_work_get: "Read Session Work",
         inbox_get: "Read Inbox",
         inbox_mark_all_read: "Mark Inbox as read",
-        session_draft_delete: "Delete a New Session draft",
+        session_draft_delete: "Delete draft",
         session_draft_directory_set: "Set New Session draft directory",
         notifications_webhooks_list: "List notification webhooks",
         notifications_webhooks_add: "Add notification webhook",
@@ -141,6 +146,7 @@ const en = {
         ui_voice_global_dictation_finish: "Finish field Dictation",
         ui_voice_global_dictation_cancel: "Cancel field Dictation",
         ui_voice_global_dictation_dismiss: "Dismiss field Dictation failure",
+        ui_voice_global_dictation_retry: "Retry field Dictation",
         workflow_library_view_get: "Read Workflow Library view",
         workflow_library_view_set: "Change Workflow Library view",
         workflow_library_view_reset: "Reset Workflow Library view",
@@ -224,12 +230,12 @@ const en = {
         plugin_webhook_endpoint_credential_configure: "Configure webhook credential",
         plugin_webhook_endpoint_credential_rotate: "Rotate webhook credential",
         plugin_webhook_endpoint_credential_finishRotation: "Finish webhook credential rotation",
-        automation_event_sources_list: "List Automation Event sources",
-        automation_event_admit: "Admit Automation Event occurrence",
-        automation_event_source_status_report: "Report Automation Event source status",
-        automation_conversation_targets_list: "List Automation conversation targets",
-        automation_conversation_target_verify: "Verify Automation conversation target",
-        automation_conversation_admit: "Admit Automation conversation occurrence",
+        automation_event_sources_list: "List Workflow Event sources",
+        automation_event_admit: "Admit Workflow Event occurrence",
+        automation_event_source_status_report: "Report Workflow Event source status",
+        automation_conversation_targets_list: "List Workflow conversation targets",
+        automation_conversation_target_verify: "Verify Workflow conversation target",
+        automation_conversation_admit: "Admit Workflow conversation occurrence",
         reviews_comments_create: "Create review comment",
         reviews_comments_list: "List review comments",
         reviews_comments_get: "Get review comment",
@@ -251,16 +257,16 @@ const en = {
         computer_control_interrupt: "Interrupt computer input",
         computer_control_handBack: "Return computer control to the Session",
         computer_target_close: "Close computer target control",
-        browser_workspace_open: "Open browser target in workspace",
+        browser_workspace_open: "Open a page in the Browser",
         browser_sandbox_install: "Install managed browser sandbox permission",
         browser_control_takeControl: "Yield browser control to the human",
         browser_control_handBack: "Return browser control to the Session",
-        browser_view_open: "Open browser view",
+        browser_view_open: "Open a page in the Browser",
         browser_view_openExternal: "Open browser page in the system browser",
         browser_view_close: "Close browser view",
         browser_view_focus: "Focus browser view",
         browser_target_set: "Set browser target",
-        browser_navigate: "Navigate browser",
+        browser_navigate: "Go to a page in the Browser",
         browser_reload: "Reload browser",
         browser_goBack: "Go back in browser",
         browser_goForward: "Go forward in browser",
@@ -281,11 +287,6 @@ const en = {
         browser_context_captureConsoleSummary: "Capture browser console summary",
         browser_context_annotation_start: "Start browser annotation",
         browser_context_annotation_cancel: "Cancel browser annotation",
-        browser_context_annotation_captureRegion: "Capture browser annotation region",
-        browser_context_annotation_captureElement: "Capture browser annotation element",
-        browser_context_annotation_attachComment: "Attach browser annotation comment",
-        browser_context_annotation_attachStroke: "Attach browser annotation stroke",
-        browser_context_annotation_attachStyleIntent: "Attach browser annotation style intent",
         browser_context_annotation_attachDraft: "Attach browser annotation draft",
         browser_context_attachToComposer: "Attach browser context to composer",
         browser_context_attachToAgentTurn: "Attach browser context to agent turn",
@@ -310,7 +311,7 @@ const en = {
         browser_automation_focus: "Focus browser element",
         browser_automation_select: "Select browser option",
         browser_automation_setValue: "Set browser field value",
-        browser_automation_secret_fill: "Request confidential browser credential entry",
+        browser_automation_secret_fill: "Enter a credential in the browser",
         browser_automation_upload: "Upload files to browser input",
         browser_automation_drag: "Drag between browser elements",
         browser_recording_start: "Start browser recording",
@@ -343,7 +344,7 @@ const en = {
         peerMediation_observability_unsubscribe: "Unsubscribe from peer mediation observability",
         devices_simulator_list: "List simulator devices",
         devices_simulator_stream_keyframe: "Request simulator stream keyframe",
-        devices_simulator_stream_snapshot: "Request simulator stream snapshot",
+        devices_simulator_stream_snapshot: "Refresh frame",
         devices_simulator_stream_quality_set: "Set simulator stream quality",
         devices_simulator_stream_fps_set: "Set simulator stream frame rate",
         devices_simulator_stream_scale_set: "Set simulator stream scale",
@@ -398,6 +399,8 @@ const en = {
         account_name_set: "Set your name",
         account_username_set: "Set your username",
         account_signOut: "Sign out of this Home",
+        account_signIns_list: "Signed-in devices",
+        account_signIns_revoke: "Sign out",
         account_credentials_forgetAll: "Forget all credentials on this device",
         account_delete: "Delete your Account on this Home",
         home_identity_connections_list: "List Home identity connections",
@@ -572,12 +575,12 @@ const en = {
         teams_directory_sources_resume: "Resume Team directory source",
         teams_directory_sources_remove_preview: "Preview Team directory source removal",
         teams_directory_sources_remove: "Remove Team directory source",
-        secrets_shared_list: "List shared Saved Secrets",
-        secrets_shared_create: "Create shared Saved Secret",
+        secrets_shared_list: "List Saved Secrets",
+        secrets_shared_create: "Create Saved Secret",
         secrets_shared_promote: "Promote Saved Secret",
         secrets_shared_grants_set: "Update shared Saved Secret access",
-        secrets_shared_update: "Update shared Saved Secret",
-        secrets_shared_delete: "Delete shared Saved Secret",
+        secrets_shared_update: "Update Saved Secret",
+        secrets_shared_delete: "Delete Saved Secret",
         connectedServices_authentication_beginReconnect: "Reconnect account",
         connectedServices_authentication_continueConnect: "Continue account connection",
         connectedServices_authentication_submitManual: "Submit account credentials",
@@ -599,7 +602,7 @@ const en = {
         connectedServices_purposes_default_set: "Choose default connected account",
         connectedServices_pools_create: "Create connected-service pool",
         connectedServices_pools_patch: "Edit connected-service pool",
-        connectedServices_pools_delete: "Delete connected-service pool",
+        connectedServices_pools_delete: "Delete pool",
         connectedServices_pools_members_add: "Add connected-service pool member",
         connectedServices_pools_members_patch: "Edit connected-service pool member",
         connectedServices_pools_members_remove: "Remove connected-service pool member",
@@ -795,7 +798,7 @@ const en = {
         sessions_external_operation_retry: "Retry external session operation",
         sessions_external_operation_discard: "Discard external session operation",
         workflow_validate: "Validate workflow",
-        workflow_run_start: "Start workflow Run",
+        workflow_run_start: "Start workflow run",
         workflow_run_list: "List workflow Runs",
         workflow_run_summaries: "Summarize workflow Runs",
         workflow_run_get: "Get workflow Run",
@@ -821,7 +824,7 @@ const en = {
         workflow_trigger_add: "Add workflow trigger",
         workflow_trigger_update: "Update workflow trigger",
         workflow_trigger_remove: "Remove workflow trigger",
-        workflow_trigger_run_now: "Run saved Automation now",
+        workflow_trigger_run_now: "Run saved Workflow now",
         session_trigger_list: "List session triggers",
         session_trigger_add: "Add session trigger",
         session_trigger_update: "Update session trigger",
@@ -877,7 +880,6 @@ const en = {
         account_plugins_data_erase: "Erase Account plugin data",
         account_encryption_automationTemplates_recover: "Recover older automation templates",
         account_security_get: "View Account security",
-        account_security_terminalPresentUser_set: "Set terminal present-user policy",
         account_password_enroll: "Add a password",
         account_email_change_request: "Change sign-in email",
         account_apiTokens_list: "List API tokens",
@@ -886,7 +888,7 @@ const en = {
         action_spec_search: "Search action specs",
         action_spec_get: "Get action spec",
         action_options_resolve: "Resolve action options",
-        action_invoke: "Invoke contributed action",
+        action_invoke: "Run a plugin action",
         review_walkthrough: "Walk through review",
         review_explain_findings: "Explain review findings",
         subagents_delegate_start: "Start delegate run",
@@ -943,7 +945,7 @@ const en = {
         machines_list: "List machines",
         servers_list: "List servers",
         review_engines_list: "List review engines",
-        agents_backends_list: "List agent backends",
+        agents_backends_list: "List agents",
         machines_agents_list: "List agents on a machine",
         workspace_files_search: "Search text in workspace files",
         machines_agents_signIn_start: "Sign in to an agent",
@@ -962,6 +964,7 @@ const en = {
         sessions_spawn_mcp_servers_preview: "Preview spawn MCP servers",
         session_message_send: "Send a message to a session",
         session_turn_cancel: "Stop current turn",
+        session_compact: "Compact conversation",
         session_terminalComposer_clear: "Clear terminal composer",
         session_pending_markHandled: "Mark pending delivery handled",
         session_pending_dismiss: "Dismiss uncertain pending delivery",
@@ -975,7 +978,7 @@ const en = {
         session_board_get: "Read Session visuals",
         session_board_item_upsert: "Show or update a Session visual",
         session_board_item_remove: "Remove a Session visual",
-        session_board_layout_update: "Organize the Session Board",
+        session_board_layout_update: "Organize a session's board",
         session_discussion_list: "List Session discussions",
         session_discussion_get: "Read one Session discussion",
         session_discussion_read: "Read discussion messages",
@@ -1180,6 +1183,9 @@ const en = {
         scm_diffSummary_refine: "Refine change explanation",
         scm_diffSummary_addOutputs: "Add change explanation outputs",
         scm_diffSummary_discuss: "Discuss change explanation",
+        widgets_area_layout_delete: "Delete view",
+        account_public_profile_unpublish: "Unpublish your public profile",
+        account_public_profile_resume: "Resume your public profile",
         ui_command_palette_list: "List command palette entries",
         ui_command_palette_invoke: "Invoke a command palette entry",
         ui_find: "Find in the current surface",
@@ -1193,15 +1199,22 @@ export type ActionTitleTranslation = Readonly<Record<keyof typeof en.titles, str
 
 type RoleIdentity = Readonly<{ name: string; kind: string }>;
 type ActionCopyInput = Readonly<{ actionId: string; source: string; subject?: string | null; role?: RoleIdentity }>;
+type SessionVisualCopyTranslation = Readonly<{
+    destinations: Readonly<Record<SessionVisualCopyApprovalSummaryInput['destination'], string>>;
+    origins: (origins: string) => string;
+    open: string;
+}>;
 type ActionCopy = Readonly<{
     options: Readonly<Record<keyof typeof englishOptionLabels, string>>;
     title: (input: ActionCopyInput) => string;
     summary: (input: ActionCopyInput) => string;
+    sessionVisualCopySummary: (input: SessionVisualCopyApprovalSummaryInput) => string;
 }>;
 
-function copy(publicLink: Readonly<{ title?: string; named: (name: string) => string; summary?: string }>,
+export function copy(publicLink: Readonly<{ title?: string; named: (name: string) => string; summary?: string }>,
     roles: Readonly<{ change: (role: RoleIdentity) => string; reset: (role: RoleIdentity) => string }>,
-    options: ActionCopy['options'] = englishOptionLabels): ActionCopy {
+    options: ActionCopy['options'] = englishOptionLabels,
+    sessionVisualCopy?: SessionVisualCopyTranslation): ActionCopy {
     return {
         options,
         title: ({ actionId, source, subject }) => actionId === 'artifact.public_link.create'
@@ -1210,20 +1223,15 @@ function copy(publicLink: Readonly<{ title?: string; named: (name: string) => st
         summary: ({ actionId, source, role }) => role && actionId === 'roles.override.set' ? roles.change(role)
             : role && actionId === 'roles.override.reset' ? roles.reset(role)
             : actionId === 'artifact.public_link.create' ? publicLink.summary ?? source : source,
+        sessionVisualCopySummary: input => {
+            if (!sessionVisualCopy) return input.source;
+            const disclosure = input.network?.network === 'origins' ? sessionVisualCopy.origins(input.network.networkOrigins.join(', '))
+                : input.network?.network === 'open' ? sessionVisualCopy.open : '';
+            return [sessionVisualCopy.destinations[input.destination], disclosure].filter(Boolean).join(' ');
+        },
     };
 }
 
 export const actionPresentationTranslations = {
     en,
-    ca: copy({ title: 'Crea un enllaç públic al document', named: name => `Vols crear un enllaç públic per a «${name}»?`, summary: 'Qualsevol persona que tingui aquest enllaç podrà llegir el document.' }, { change: ({ name, kind }) => `Canvia «${name}» (${kind}) per a tota la teva feina.`, reset: ({ name, kind }) => `Elimina els teus canvis a «${name}» (${kind}) i fes servir la configuració original.` }, { now: 'Ara', afterIdle: 'Després d’estar inactiva', start: 'Inicia', stop: 'Atura', suspend: 'Suspèn', resume: 'Represa', delete: 'Elimina' }),
-    de: copy({ title: 'Öffentlichen Dokumentlink erstellen', named: name => `Öffentlichen Link für „${name}“ erstellen?`, summary: 'Jeder mit diesem Link kann das Dokument lesen.' }, { change: ({ name, kind }) => `„${name}“ (${kind}) für deine gesamte Arbeit ändern.`, reset: ({ name, kind }) => `Deine Änderungen an „${name}“ (${kind}) entfernen und die ursprünglichen Einstellungen verwenden.` }, { now: 'Jetzt', afterIdle: 'Nach Inaktivität', start: 'Starten', stop: 'Stoppen', suspend: 'Anhalten', resume: 'Fortsetzen', delete: 'Löschen' }),
-    es: copy({ title: 'Crear enlace público al documento', named: name => `¿Crear un enlace público para «${name}»?`, summary: 'Cualquier persona que tenga este enlace podrá leer el documento.' }, { change: ({ name, kind }) => `Cambiar «${name}» (${kind}) para todo tu trabajo.`, reset: ({ name, kind }) => `Eliminar tus cambios en «${name}» (${kind}) y usar su configuración original.` }, { now: 'Ahora', afterIdle: 'Tras la inactividad', start: 'Iniciar', stop: 'Detener', suspend: 'Suspender', resume: 'Reanudar', delete: 'Eliminar' }),
-    fr: copy({ title: 'Créer un lien public vers le document', named: name => `Créer un lien public pour « ${name} » ?`, summary: 'Toute personne disposant de ce lien pourra lire le document.' }, { change: ({ name, kind }) => `Modifier « ${name} » (${kind}) pour tout votre travail.`, reset: ({ name, kind }) => `Supprimer vos modifications de « ${name} » (${kind}) et utiliser ses réglages d’origine.` }, { now: 'Maintenant', afterIdle: 'Après inactivité', start: 'Démarrer', stop: 'Arrêter', suspend: 'Suspendre', resume: 'Reprendre', delete: 'Supprimer' }),
-    it: copy({ title: 'Crea un link pubblico al documento', named: name => `Creare un link pubblico per «${name}»?`, summary: 'Chiunque abbia questo link potrà leggere il documento.' }, { change: ({ name, kind }) => `Modifica «${name}» (${kind}) per tutto il tuo lavoro.`, reset: ({ name, kind }) => `Rimuovi le tue modifiche a «${name}» (${kind}) e usa le impostazioni originali.` }, { now: 'Ora', afterIdle: 'Dopo l’inattività', start: 'Avvia', stop: 'Arresta', suspend: 'Sospendi', resume: 'Riprendi', delete: 'Elimina' }),
-    ja: copy({ title: 'ドキュメントの公開リンクを作成', named: name => `「${name}」の公開リンクを作成しますか？`, summary: 'このリンクを知っている人は誰でもドキュメントを読めます。' }, { change: ({ name, kind }) => `「${name}」（${kind}）をすべての作業で変更します。`, reset: ({ name, kind }) => `「${name}」（${kind}）への変更を削除し、元の設定を使用します。` }, { now: '今すぐ', afterIdle: 'アイドル後', start: '開始', stop: '停止', suspend: '一時停止', resume: '再開', delete: '削除' }),
-    pl: copy({ title: 'Utwórz publiczny link do dokumentu', named: name => `Utworzyć publiczny link do „${name}”?`, summary: 'Każdy, kto ma ten link, będzie mógł przeczytać dokument.' }, { change: ({ name, kind }) => `Zmień „${name}” (${kind}) dla całej swojej pracy.`, reset: ({ name, kind }) => `Usuń swoje zmiany w „${name}” (${kind}) i użyj oryginalnych ustawień.` }, { now: 'Teraz', afterIdle: 'Po bezczynności', start: 'Uruchom', stop: 'Zatrzymaj', suspend: 'Wstrzymaj', resume: 'Wznów', delete: 'Usuń' }),
-    pt: copy({ title: 'Criar link público para o documento', named: name => `Criar um link público para «${name}»?`, summary: 'Qualquer pessoa com este link poderá ler o documento.' }, { change: ({ name, kind }) => `Alterar «${name}» (${kind}) para todo o seu trabalho.`, reset: ({ name, kind }) => `Remover as suas alterações a «${name}» (${kind}) e usar as definições originais.` }, { now: 'Agora', afterIdle: 'Após inatividade', start: 'Iniciar', stop: 'Parar', suspend: 'Suspender', resume: 'Retomar', delete: 'Eliminar' }),
-    ru: copy({ title: 'Создать общедоступную ссылку на документ', named: name => `Создать общедоступную ссылку на «${name}»?`, summary: 'Любой, у кого есть эта ссылка, сможет прочитать документ.' }, { change: ({ name, kind }) => `Изменить «${name}» (${kind}) для всей вашей работы.`, reset: ({ name, kind }) => `Удалить ваши изменения в «${name}» (${kind}) и использовать исходные настройки.` }, { now: 'Сейчас', afterIdle: 'После простоя', start: 'Запустить', stop: 'Остановить', suspend: 'Приостановить', resume: 'Возобновить', delete: 'Удалить' }),
-    zhHans: copy({ title: '创建文档公开链接', named: name => `为“${name}”创建公开链接？`, summary: '任何拥有此链接的人都可以阅读该文档。' }, { change: ({ name, kind }) => `为所有工作更改“${name}”（${kind}）。`, reset: ({ name, kind }) => `移除对“${name}”（${kind}）的更改并使用原始设置。` }, { now: '立即', afterIdle: '空闲后', start: '启动', stop: '停止', suspend: '挂起', resume: '恢复', delete: '删除' }),
-    zhHant: copy({ title: '建立文件公開連結', named: name => `為「${name}」建立公開連結？`, summary: '任何擁有此連結的人都可以閱讀該文件。' }, { change: ({ name, kind }) => `為所有工作變更「${name}」（${kind}）。`, reset: ({ name, kind }) => `移除對「${name}」（${kind}）的變更並使用原始設定。` }, { now: '立即', afterIdle: '閒置後', start: '啟動', stop: '停止', suspend: '暫停', resume: '恢復', delete: '刪除' }),
 } as const;

@@ -22,16 +22,23 @@ describe('extended-db container ownership', () => {
     }
   });
 
-  it('cleans up only the exact container returned by its own successful docker run', async () => {
+  it.each([
+    { db: 'postgres', keep: false },
+    { db: 'mysql', keep: false },
+    { db: 'postgres', keep: true },
+    { db: 'mysql', keep: true },
+  ])('cleans up only disposable $db containers and volumes (keep=$keep)', async ({ db, keep }) => {
     const id = 'a'.repeat(64);
     vi.mocked(spawnSync).mockImplementation((command, args) => ({
       status: 0, signal: null, pid: 1, output: [], stderr: '',
       stdout: command !== 'docker' ? '' : args?.[0] === 'run' ? id
         : args?.[0] === 'inspect' ? 'healthy' : args?.[0] === 'port' ? '127.0.0.1:54321' : '',
     }));
-    await runExtendedDbDockerScript.main(['node', 'runner', '--db', 'postgres', '--mode', 'contract', '--name', 'c31-owned']);
+    await runExtendedDbDockerScript.main(['node', 'runner', '--db', db, '--mode', 'contract', '--name', 'c31-owned', ...(keep ? ['--keep'] : [])]);
+    const contract = vi.mocked(spawnSync).mock.calls.find(([, args]) => Array.isArray(args) && args.includes('test:db-contract'));
+    expect(contract?.[2]?.env).toMatchObject({ HAPPIER_DB_CONTRACT_CONTAINER_ID: id });
     const removals = vi.mocked(spawnSync).mock.calls.filter(([command, args]) => command === 'docker' && args?.[0] === 'rm');
-    expect(removals.map(([, args]) => args)).toEqual([['rm', '-f', id]]);
+    expect(removals.map(([, args]) => args)).toEqual(keep ? [] : [['rm', '-f', '-v', id]]);
   });
 
   it('leaves an existing same-name container alone when docker run fails', async () => {
@@ -44,9 +51,83 @@ describe('extended-db container ownership', () => {
     expect(vi.mocked(spawnSync).mock.calls.filter(([command, args]) => command === 'docker' && args?.[0] === 'rm')
       .map(([, args]) => args)).toEqual([]);
   });
+
+  it('runs repeated server contract file selections against one disposable database', async () => {
+    const id = 'e'.repeat(64);
+    const files = [
+      'sources/app/teams/identity/teamIdentityConnectionLifecycle.dbcontract.spec.ts',
+      'sources/app/teams/memberships/memberAdministration.dbcontract.spec.ts',
+    ];
+    vi.mocked(spawnSync).mockImplementation((command, args) => ({
+      status: 0, signal: null, pid: 1, output: [], stderr: '',
+      stdout: command !== 'docker' ? '' : args?.[0] === 'run' ? id
+        : args?.[0] === 'inspect' ? 'healthy' : args?.[0] === 'port' ? '127.0.0.1:54321' : '',
+    }));
+    await runExtendedDbDockerScript.main(['node', 'runner', '--db', 'mysql', '--mode', 'contract',
+      ...files.flatMap(file => ['--contract-file', file])]);
+    const contract = vi.mocked(spawnSync).mock.calls.find(([, args]) => args?.includes('test:db-contract'));
+    expect(contract?.[1]).toEqual(['--filter', '@happier-dev/server', 'run', 'test:db-contract', ...files]);
+    expect(contract?.[2]?.env).toMatchObject({ HAPPIER_DB_PROVIDER: 'mysql', HAPPIER_DB_CONTRACT_CONTAINER_ID: id });
+  });
+
+  it.each([
+    ['suites/core-e2e/teamSetup.D.existingClones.slow.e2e.test.ts'],
+    ['suites/core-e2e/teamSetup.F.storage.slow.e2e.test.ts', 'suites/core-e2e/teamSetup.F.resources.slow.e2e.test.ts'],
+  ].map(files => ({ files })))('runs the selected composed files $files against one disposable database and cleans up only its container', async ({ files }) => {
+    const id = 'b'.repeat(64);
+    vi.mocked(spawnSync).mockImplementation((command, args) => ({
+      status: 0, signal: null, pid: 1, output: [], stderr: '',
+      stdout: command !== 'docker' ? '' : args?.[0] === 'run' ? id
+        : args?.[0] === 'inspect' ? 'healthy' : args?.[0] === 'port' ? '127.0.0.1:54321' : '',
+    }));
+    await runExtendedDbDockerScript.main(['node', 'runner', '--db', 'postgres', '--mode', 'e2e',
+      ...files.flatMap(file => ['--e2e-file', file])]);
+    const focused = vi.mocked(spawnSync).mock.calls.find(([, args]) => args?.includes(files[0]));
+    expect(focused?.[1]).toEqual(['--filter', '@happier-dev/tests', 'exec', 'node',
+      'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts', ...files]);
+    expect(focused?.[2]?.env).toMatchObject({
+      HAPPIER_E2E_DB_PROVIDER: 'postgres',
+      DATABASE_URL: 'postgresql://happier:happier@127.0.0.1:54321/happier?sslmode=disable',
+    });
+    const removals = vi.mocked(spawnSync).mock.calls.filter(([command, args]) => command === 'docker' && args?.[0] === 'rm');
+    expect(removals.map(([, args]) => args)).toEqual([['rm', '-f', '-v', id]]);
+  });
+
+  it('runs selected browser flows with disposable PostgreSQL through the existing Playwright owner', async () => {
+    const id = 'c'.repeat(64);
+    const file = 'suites/ui-e2e/automations.authoring.feat.automations.spec.ts';
+    vi.mocked(spawnSync).mockImplementation((command, args) => ({
+      status: 0, signal: null, pid: 1, output: [], stderr: '',
+      stdout: command !== 'docker' ? '' : args?.[0] === 'run' ? id
+        : args?.[0] === 'inspect' ? 'healthy' : args?.[0] === 'port' ? '127.0.0.1:54321' : '',
+    }));
+    await runExtendedDbDockerScript.main(['node', 'runner', '--db', 'postgres', '--mode', 'ui',
+      '--ui-file', file, '--ui-grep', 'P04\\.']);
+    const browser = vi.mocked(spawnSync).mock.calls.find(([, args]) => args?.includes(file));
+    expect(browser?.[1]).toEqual(['--filter', '@happier-dev/tests', 'exec', 'node',
+      'scripts/run-playwright-with-heartbeat.mjs', '--config', 'playwright.ui.config.mjs', file, '--grep', 'P04\\.']);
+    expect(browser?.[2]?.env).toMatchObject({ HAPPIER_E2E_DB_PROVIDER: 'postgres',
+      DATABASE_URL: 'postgresql://happier:happier@127.0.0.1:54321/happier?sslmode=disable' });
+    expect(vi.mocked(spawnSync).mock.calls.filter(([command, args]) => command === 'docker' && args?.[0] === 'rm')
+      .map(([, args]) => args)).toEqual([['rm', '-f', '-v', id]]);
+  });
 });
 
 describe('extended-db docker script args', () => {
+  it('rejects a contract-file selector in browser mode instead of running a different suite', () => {
+    expect(() => buildExtendedDbCommandPlan({ db: 'postgres', mode: 'ui', databaseUrl: 'postgresql://fixture',
+      contractFile: 'sources/app/automations/selected.postgres.dbcontract.spec.ts' }))
+      .toThrow(/contract file filter/);
+  });
+
+  it('loads selected browser suites from workspace source before their fixtures start', () => {
+    const steps = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'ui', databaseUrl: 'postgresql://fixture',
+      uiFile: 'suites/ui-e2e/automations.authoring.feat.automations.spec.ts', uiGrep: 'P04\\.',
+      env: { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', NODE_OPTIONS: '--enable-source-maps' } });
+    expect(steps.map(step => step.kind)).toEqual(['ui']);
+    expect(steps[0].env.NODE_OPTIONS).toMatch(/^--enable-source-maps --import file:.*\/packages\/cli-common\/registerSourceRuntime\.mjs$/);
+  });
+
   it('parses valid args', () => {
     const parsed = parseArgs([
       'node',

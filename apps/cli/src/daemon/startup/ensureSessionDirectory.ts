@@ -1,7 +1,9 @@
 import fs from 'fs/promises';
+import { constants } from 'node:fs';
 
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { projectWorkspaceSpawnFailure, SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import type { SessionWorkspaceFailureCodeV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export type EnsureSessionDirectoryResult =
   | { ok: true; directoryCreated: boolean }
@@ -14,10 +16,24 @@ export async function ensureSessionDirectory(opts: {
   directory: string;
   approvedNewDirectoryCreation: boolean;
 }): Promise<EnsureSessionDirectoryResult> {
+  const refuse = (code: SessionWorkspaceFailureCodeV1): EnsureSessionDirectoryResult => ({
+    ok: false, response: projectWorkspaceSpawnFailure(SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED, code),
+  });
   try {
-    await fs.access(opts.directory);
+    if (!(await fs.stat(opts.directory)).isDirectory()) {
+      return refuse('workspace_not_directory');
+    }
+    await fs.access(opts.directory, constants.X_OK);
     return { ok: true, directoryCreated: false };
-  } catch {
+  } catch (accessError: unknown) {
+    const code = (accessError as NodeJS.ErrnoException | undefined)?.code;
+    switch (code) {
+      case 'ENOENT': break;
+      case 'ENOTDIR': return refuse('workspace_not_directory');
+      case 'EACCES':
+      case 'EPERM': return refuse('workspace_access_denied');
+      default: return refuse('workspace_unavailable');
+    }
     if (!opts.approvedNewDirectoryCreation) {
       return {
         ok: false,
@@ -32,29 +48,15 @@ export async function ensureSessionDirectory(opts: {
       await fs.mkdir(opts.directory, { recursive: true });
       return { ok: true, directoryCreated: true };
     } catch (mkdirError: unknown) {
-      const error = mkdirError as { code?: string; message?: string };
-      let errorMessage = `Unable to create directory at '${opts.directory}'. `;
-
-      if (error.code === 'EACCES') {
-        errorMessage += "Permission denied. You don't have write access to create a folder at this location. Try using a different path or check your permissions.";
-      } else if (error.code === 'ENOTDIR') {
-        errorMessage += 'A file already exists at this path or in the parent path. Cannot create a directory here. Please choose a different location.';
-      } else if (error.code === 'ENOSPC') {
-        errorMessage += 'No space left on device. Your disk is full. Please free up some space and try again.';
-      } else if (error.code === 'EROFS') {
-        errorMessage += 'The file system is read-only. Cannot create directories here. Please choose a writable location.';
-      } else {
-        errorMessage += `System error: ${error.message || String(mkdirError)}. Please verify the path is valid and you have the necessary permissions.`;
+      switch ((mkdirError as NodeJS.ErrnoException | undefined)?.code) {
+        case 'EACCES':
+        case 'EPERM': return refuse('workspace_access_denied');
+        case 'EEXIST':
+        case 'ENOTDIR': return refuse('workspace_not_directory');
+        case 'ENOSPC': return refuse('workspace_disk_full');
+        case 'EROFS': return refuse('workspace_read_only');
+        default: return refuse('workspace_create_failed');
       }
-
-      return {
-        ok: false,
-        response: {
-          type: 'error',
-          errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-          errorMessage,
-        },
-      };
     }
   }
 }

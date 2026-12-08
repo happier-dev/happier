@@ -39,7 +39,8 @@ type CreateSessionItemRowViewModelInput = Readonly<{
     overrides?: Partial<Omit<SessionListRowViewModel, 'session'>>;
 }>;
 
-export type ModelBackedSessionItemTestProps = Omit<SessionItemProps, 'rowViewModel'> & Readonly<{
+export type ModelBackedSessionItemTestProps = Omit<SessionItemProps, 'rowViewModel'>
+    & Partial<Pick<SessionListRowViewModel, 'subtitleOverride' | 'subtitleEllipsizeMode' | 'secondaryLineMode'>> & Readonly<{
     rowViewModel?: SessionListRowViewModel;
     rowViewModelOverrides?: Partial<Omit<SessionListRowViewModel, 'session'>>;
 }>;
@@ -60,6 +61,7 @@ export function createSessionItemRowViewModel(
     const session = input.session as SessionListRenderableSession;
 
     return {
+        appearanceColor: null,
         groupKey: 'group:test',
         sessionKey,
         session,
@@ -69,14 +71,10 @@ export function createSessionItemRowViewModel(
         isIdentityLoading: false,
         nextRuntimeFreshnessAtMs: null,
         hasUnreadMessages: false,
-        activityTimeLabel: '',
-        workingIndicatorMode: 'spinner',
+        activityAt: null,
         identityDisplay: 'avatar',
         activeColorMode: 'activityAndAttention',
         hideInactiveSessions: false,
-        isFirst: true,
-        isLast: true,
-        isSingle: true,
         subtitleOverride: null,
         subtitleEllipsizeMode: 'head',
         pinned: false,
@@ -91,6 +89,7 @@ export function createSessionItemRowViewModel(
         attentionStandingEnabled: false,
         draft: null,
         guardState: null,
+        rowContext: null,
         ...input.overrides,
     };
 }
@@ -105,8 +104,6 @@ export function createModelBackedSessionItemTestComponent(
             rowViewModelOverrides,
             ...itemProps
         } = props;
-        const isFirst = itemProps.isFirst === true;
-        const isLast = itemProps.isLast === true;
         const defaultOverrides = options.resolveRowViewModelOverrides?.(props)
             ?? options.defaultRowViewModelOverrides
             ?? {};
@@ -117,9 +114,6 @@ export function createModelBackedSessionItemTestComponent(
                 session: itemProps.session,
                 serverId: itemProps.serverId,
                 overrides: {
-                    isFirst,
-                    isLast,
-                    isSingle: itemProps.isSingle ?? (isFirst && isLast),
                     subtitleOverride: itemProps.subtitleOverride ?? null,
                     subtitleEllipsizeMode: itemProps.subtitleEllipsizeMode ?? 'head',
                     pinned: itemProps.pinned === true,

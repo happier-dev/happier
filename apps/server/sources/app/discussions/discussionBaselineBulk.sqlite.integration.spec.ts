@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -59,7 +60,7 @@ describe("Discussion grant-entry baseline (SQLite)", () => {
             const readers = await Promise.all(Array.from({ length: readerCount }, () => db.account.create({
                 data: { publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true },
             })));
-            await db.discussionAccountGrant.createMany({ data: readers.map(reader => ({
+            await db.discussionGrant.createMany({ data: readers.map(reader => ({ principalKind: 'account',
                 discussionId: discussion.id, accountId: reader.id, accessLevel: "view", createdByAccountId: owner.id,
             })) });
             const observed = { count: 0 };
@@ -76,6 +77,7 @@ describe("Discussion grant-entry baseline (SQLite)", () => {
     it("baselines a new invitation at its own ceiling and preserves unread on retry", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const reader = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await makeShareEligibleForTest(owner.id, reader.id);
         const created = await createDiscussion({
             authentication, actorAccountId: owner.id,
             request: {

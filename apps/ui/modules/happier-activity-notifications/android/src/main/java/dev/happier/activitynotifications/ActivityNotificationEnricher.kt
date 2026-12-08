@@ -89,7 +89,7 @@ object ActivityNotificationEnricher {
     if (capabilities.opt("readTranscript") !is Boolean || !capabilities.getBoolean("readTranscript")) return null
     if (!isCurrentAssignment(session, alert)) return null
     val sessionMode = session.requiredString("encryptionMode") ?: return null
-    val contentKey = resolveContentKey(session, sessionMode, prepared) ?: return null
+    val contentKey = resolveContentKey(session, sessionMode, prepared, isOwner = access.opt("level") == "owner") ?: return null
 
     val title = openMetadataTitle(session, contentKey)
     if (effectivePreview != "include_preview" || !alert.canFetchMessagePreview) {
@@ -129,8 +129,7 @@ object ActivityNotificationEnricher {
     root: JSONObject,
     prepared: ActivityPreparedHomeContext,
   ): Boolean {
-    if (!root.hasExactly("mode", "version", "settingsVersion", "signingKeyFingerprint",
-        "contentKeyFingerprint", "updatedAt", "recipientEnvelopeReadiness")) return false
+    if (!root.has("signingKeyFingerprint") || !root.has("contentKeyFingerprint")) return false
     val mode = root.requiredString("mode") ?: return false
     if (root.exactLong("version") != prepared.accountEncryptionVersion || root.exactLong("updatedAt") == null) return false
     if (root.exactLong("settingsVersion") != prepared.settingsVersion) return false
@@ -154,15 +153,18 @@ object ActivityNotificationEnricher {
 
   // Empty string is the plain-mode marker; null always fails closed.
   private fun resolveContentKey(session: JSONObject, sessionMode: String,
-                                prepared: ActivityPreparedHomeContext): String? {
+                                prepared: ActivityPreparedHomeContext, isOwner: Boolean): String? {
     if (prepared.encryptionMode == "plain") {
       if (sessionMode != "plain" || !session.has("dataEncryptionKey") || !session.isNull("dataEncryptionKey")) return null
       return ""
     }
     if (prepared.encryptionMode !in setOf("e2ee", "legacy_e2ee") || sessionMode != "e2ee") return null
     val envelope = session.requiredString("dataEncryptionKey") ?: return null
-    val machineKey = prepared.machineKey ?: return null
-    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, machineKey)
+    // The extension can open predecessor member keys and the owner's SELF key.
+    // Shared OTHER envelopes have no opener in the extension.
+    val selfWrappingKey = prepared.sessionSelfWrappingKey.takeIf { isOwner }
+    if (prepared.machineKey == null && selfWrappingKey == null) return null
+    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, prepared.machineKey, selfWrappingKey)
   }
 
   private fun openContent(content: JSONObject, contentKey: String): JSONObject? {

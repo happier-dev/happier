@@ -1,3 +1,4 @@
+import { createBuiltinRelayAccessSelection as relaySelection } from '../../registry.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { tailscaleServeRelayAccessProvider } from './index.js';
@@ -22,6 +23,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
       authUrl: 'https://login.tailscale.com/a/example',
       dnsName: null,
       tailnetName: null,
+      magicDnsEnabled: null,
+      interfaceName: null,
+      sourceRanges: [],
       tailscaleIps: [],
       loggedIn: false,
       running: false,
@@ -29,7 +33,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     });
 
     await expect(
-      tailscaleServeRelayAccessProvider.status({ config: { providerId: 'tailscaleServe' }, ctx: { env: process.env, upstreamUrl: null } }),
+      tailscaleServeRelayAccessProvider.status({ config: relaySelection('tailscaleServe'), ctx: { env: process.env, upstreamUrl: null } }),
     ).resolves.toEqual({
       state: 'needs_auth',
       details: {
@@ -49,6 +53,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
       authUrl: null,
       dnsName: 'machine.tailnet.ts.net',
       tailnetName: 'tailnet.ts.net',
+      magicDnsEnabled: null,
+      interfaceName: null,
+      sourceRanges: [],
       tailscaleIps: ['100.64.0.10'],
       loggedIn: true,
       running: false,
@@ -56,7 +63,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     });
     vi.mocked(runTailscaleServeStatus).mockResolvedValue('https://machine.tailnet.ts.net\n|-- / proxy http://127.0.0.1:3005');
 
-    const res = await tailscaleServeRelayAccessProvider.status({ config: { providerId: 'tailscaleServe' }, ctx: { env: process.env, upstreamUrl: null } });
+    const res = await tailscaleServeRelayAccessProvider.status({ config: relaySelection('tailscaleServe'), ctx: { env: process.env, upstreamUrl: null } });
 
     expect(res.state).toBe('disabled');
     expect(res.shareUrl).toBeUndefined();
@@ -69,13 +76,16 @@ describe('tailscaleServeRelayAccessProvider', () => {
       authUrl: null,
       dnsName: null,
       tailnetName: null,
+      magicDnsEnabled: null,
+      interfaceName: null,
+      sourceRanges: [],
       tailscaleIps: [],
       loggedIn: false,
       running: false,
       daemonReachable: false,
     });
 
-    const res = await tailscaleServeRelayAccessProvider.status({ config: { providerId: 'tailscaleServe' }, ctx: { env: process.env, upstreamUrl: null } });
+    const res = await tailscaleServeRelayAccessProvider.status({ config: relaySelection('tailscaleServe'), ctx: { env: process.env, upstreamUrl: null } });
 
     expect(res.state).toBe('disabled');
     expect(res.shareUrl).toBeUndefined();
@@ -88,6 +98,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
       authUrl: null,
       dnsName: 'machine.tailnet.ts.net',
       tailnetName: 'tailnet.ts.net',
+      magicDnsEnabled: null,
+      interfaceName: null,
+      sourceRanges: [],
       tailscaleIps: [],
       loggedIn: true,
       running: true,
@@ -95,7 +108,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     });
     vi.mocked(runTailscaleServeStatus).mockResolvedValue('https://machine.tailnet.ts.net\n|-- / proxy http://127.0.0.1:3005');
 
-    const res = await tailscaleServeRelayAccessProvider.status({ config: { providerId: 'tailscaleServe' }, ctx: { env: process.env, upstreamUrl: null } });
+    const res = await tailscaleServeRelayAccessProvider.status({ config: relaySelection('tailscaleServe'), ctx: { env: process.env, upstreamUrl: null } });
     expect(res).toMatchObject({
       state: 'enabled',
       shareUrl: 'https://machine.tailnet.ts.net',
@@ -109,6 +122,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
       authUrl: null,
       dnsName: 'machine.tailnet.ts.net',
       tailnetName: 'tailnet.ts.net',
+      magicDnsEnabled: null,
+      interfaceName: null,
+      sourceRanges: [],
       tailscaleIps: [],
       loggedIn: true,
       running: true,
@@ -123,7 +139,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     ].join('\n'));
 
     const res = await tailscaleServeRelayAccessProvider.status({
-      config: { providerId: 'tailscaleServe' },
+      config: relaySelection('tailscaleServe'),
       ctx: { env: process.env, upstreamUrl: 'http://127.0.0.1:3005' },
     });
 
@@ -140,6 +156,9 @@ describe('tailscaleServeRelayAccessProvider', () => {
       authUrl: null,
       dnsName: 'machine.tailnet.ts.net',
       tailnetName: 'tailnet.ts.net',
+      magicDnsEnabled: null,
+      interfaceName: null,
+      sourceRanges: [],
       tailscaleIps: [],
       loggedIn: true,
       running: true,
@@ -148,7 +167,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     vi.mocked(runTailscaleServeStatus).mockResolvedValue('No serve config');
 
     await expect(
-      tailscaleServeRelayAccessProvider.status({ config: { providerId: 'tailscaleServe' }, ctx: { env: process.env, upstreamUrl: null } }),
+      tailscaleServeRelayAccessProvider.status({ config: relaySelection('tailscaleServe'), ctx: { env: process.env, upstreamUrl: null } }),
     ).resolves.toEqual({
       state: 'disabled',
     });
@@ -164,7 +183,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     });
 
     const ctx = { env: process.env, upstreamUrl: 'http://127.0.0.1:3005' };
-    const res = await tailscaleServeRelayAccessProvider.configure?.({ config: { providerId: 'tailscaleServe' }, ctx });
+    const res = await tailscaleServeRelayAccessProvider.configure?.({ config: relaySelection('tailscaleServe'), ctx });
     expect(runTailscaleServeEnable).toHaveBeenCalledTimes(1);
     expect(res).toEqual({
       state: 'enabled',
@@ -183,7 +202,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     ].join('\n'));
 
     const result = await tailscaleServeRelayAccessProvider.configure?.({
-      config: { providerId: 'tailscaleServe' },
+      config: relaySelection('tailscaleServe'),
       ctx: { env: process.env, upstreamUrl: 'http://127.0.0.1:3005' },
     });
 
@@ -203,7 +222,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
     vi.mocked(runTailscaleServeDisable).mockResolvedValue(undefined);
 
     await tailscaleServeRelayAccessProvider.disable?.({
-      config: { providerId: 'tailscaleServe' },
+      config: relaySelection('tailscaleServe'),
       ctx: { env: process.env, upstreamUrl: 'http://127.0.0.1:3005' },
     });
 

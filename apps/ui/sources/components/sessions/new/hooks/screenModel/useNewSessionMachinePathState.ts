@@ -1,25 +1,35 @@
+import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import * as React from 'react';
+import { readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type {
-    MachinePoolSelectionOriginV1,
-    SessionAuthoringExecutionTargetV2,
+    MachinePoolSelectionOriginV1} from '@happier-dev/protocol/machines/pools/v1';
+import type {
+    SessionAuthoringExecutionTargetV2} from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
+import type {
     SessionDirectoryIntentV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedSessionPlacementV1, type ResolvedManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
+import { resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { normalizeOptionalParam } from '@/profileRouteParams';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useServerScopedLaunchMachine } from '@/sync/store/hooks';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveDefaultDirectoryForMachine, resolveMachineHomeDirectory } from '@/utils/sessions/machineDefaultDirectory';
+import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
+import { useNewSessionDirectoryPreflight, type NewSessionDirectoryPreflight } from './useNewSessionDirectoryPreflight';
+import { useNewSessionIntent } from './useNewSessionIntent';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { useStableRecentPathsResolver, type RecentPathSessionsInput } from '@/utils/sessions/useStableRecentPathsForMachine';
 import { useNewSessionPlacementSessions } from './useNewSessionPlacementSessions';
+import { useNewSessionMachineDisplay } from './useNewSessionMachineDisplay';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { resolveManagedMachineArchiveChoiceAvailability, type ManagedMachineArchiveChoiceAvailability } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 
 type RecentMachinePathsList = Array<{ machineId: string; path: string }>;
 const NO_MACHINE_DEADLINES: readonly Machine[] = [];
@@ -44,6 +54,36 @@ export type NewSessionInitialPlacement = Readonly<{
     keepsPersistedTarget: boolean;
     machineId: string | null;
     path: string;
+}>;
+
+/**
+ * The draft's folder when it belongs on `machineId`. A folder persisted with a Machine belongs
+ * only to that Machine; a folder persisted with no target at all (a `currentTarget` seed) names
+ * the folder on whichever Machine New Session resolves, so it is never replaced by that
+ * Machine's recent folder.
+ */
+function readPersistedPathForMachine(input: Readonly<{
+    persistedExecutionTarget?: SessionAuthoringExecutionTargetV2 | null;
+    persistedMachineId?: unknown;
+    persistedPath?: unknown;
+}>, machineId: string | null): string {
+    if (!machineId) return '';
+    if (input.persistedExecutionTarget !== undefined && input.persistedExecutionTarget?.kind !== 'machine') return '';
+    const persistedMachineId = input.persistedExecutionTarget?.kind === 'machine'
+        ? input.persistedExecutionTarget.target.machineId
+        : normalizeMachineIdParam(input.persistedMachineId);
+    if (persistedMachineId && persistedMachineId !== machineId) return '';
+    return normalizePathParam(input.persistedPath);
+}
+
+type ProjectFilesSource = import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesSourceV1;
+
+export type NewSessionPlacementForPersistence = Readonly<{
+    placementExplicit?: boolean;
+    executionTarget: SessionAuthoringExecutionTargetV2 | null | undefined;
+    selectedMachineId: string | null;
+    managedMachineSelection: ManagedMachineSelectionDraft | null;
+    selectedPath: string;
 }>;
 
 /**
@@ -87,7 +127,7 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
     if (!path && keepsPersistedTarget && input.persistedExecutionTarget?.kind === 'temporary_computer') {
         path = persistedPath;
     } else if (!path) {
-        path = (machineId && persistedMachineId === machineId ? persistedPath : '')
+        path = readPersistedPathForMachine(input, machineId)
             || resolveDefaultDirectoryForMachine({
                 machineId,
                 machines: input.machines,
@@ -101,10 +141,13 @@ export function useNewSessionMachinePathState(params: Readonly<{
     /** Creation kind from the ordinary seeded draft; Bots start at home rather than a recent folder. */
     isBot?: boolean;
     serverId: string | null;
+    managedDefaults?: ManagedSessionDefaultsContext;
     persistedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
     /** Reviewed intent from a fresh picker return, distinct from retained paid recovery. */
     requestedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
     persistedExecutionTarget?: SessionAuthoringExecutionTargetV2 | null;
+    persistedPlacementExplicit?: boolean;
+    persistedProjectFilesSource?: ProjectFilesSource;
     /** Fresh one-shot handoff identity for an explicit rich picker target. */
     executionTargetRequestKey?: string | null;
     routeSelectionOrigin?: MachinePoolSelectionOriginV1;
@@ -128,15 +171,21 @@ export function useNewSessionMachinePathState(params: Readonly<{
     cacheScopeKey?: string | null;
 }>): Readonly<{
     executionTarget: SessionAuthoringExecutionTargetV2 | null;
+    projectFilesSource: ProjectFilesSource | undefined;
+    /** Autosave keeps authored choices so reopening can resolve current managed defaults. */
+    placementForPersistence: NewSessionPlacementForPersistence;
+    /** A preset must pass through the existing configurator before it has a reviewed creation receipt. */
+    managedPlacementPreset: Extract<ManagedSessionPlacementV1, { kind: 'preset' }> | null;
+    /** Which managed layer placed that preset, so the composer can say where the choice came from. */
+    managedPlacementSource: ResolvedManagedSessionDefaults['placement']['source'] | null;
     managedMachineSelection: ManagedMachineSelectionDraft | null;
-    managedMachineArchiveChoiceAvailability: ManagedMachineArchiveChoiceAvailability | null;
     setManagedMachineTarget: (draft: ManagedMachineSelectionDraft, serverId?: string) => void;
     /** Enrollment changes execution placement, not the reviewed recipe or authored folder. */
     adoptManagedMachineTarget: (machineId: string) => void;
-    setManagedMachineArchiveEffect: (effect: ManagedMachineSelectionDraft['archiveEffect']) => void;
     cancelManagedMachineTarget: () => void;
     selectedMachineId: string | null;
     selectedMachine: Machine | null;
+    selectedMachineDisplay: ReturnType<typeof useNewSessionMachineDisplay>;
     selectedMachineSentenceName: string | null;
     /**
      * The machine whose open Agent catalog this screen shows.
@@ -148,6 +197,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
      * owner the screen already uses for its default target.
      */
     agentCatalogMachineId: string | null;
+    /** The selected preset's catalog controller before a guest is enrolled. */
+    managedPresetCatalogControllerId: string | null;
     setSelectedMachineId: React.Dispatch<React.SetStateAction<string | null>>;
     setSelectedMachineTarget: (target: Readonly<{
         machineId: string | null;
@@ -166,6 +217,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
      * resolved yet). Folder-scoped features (checkout, file suggestions, MCP, SCM) read this.
      */
     selectedPath: string;
+    machineHomeDir: string;
+    ownIsolation: ReturnType<typeof useMachineOwnIsolationStatus>;
     /** The folder the draft remembers, kept while there is no folder so choosing it again restores it. */
     rememberedPath: string;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
@@ -180,6 +233,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
     setDraftSelectedPath: (path: string) => void;
     getRequestedPath: () => string;
     getBestPathForMachine: (machineId: string | null) => string;
+    directoryPreflight: NewSessionDirectoryPreflight;
+    managedWake: 'asleep' | 'starting' | undefined;
 }> {
     const { binding } = useServerCredentialAccountScopeBinding(params.serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
@@ -204,24 +259,11 @@ export function useNewSessionMachinePathState(params: Readonly<{
         })
     ), [readMachines, scope, recentMachinePaths]);
 
-    const getBestPathForMachine = React.useCallback((machineId: string | null): string => (
-        resolveDefaultDirectoryForMachine({
-            machineId,
-            machines: readMachines(),
-            recentPaths: params.isBot ? [] : resolveRecentPathsForMachine(machineId),
-        })
-    ), [params.isBot, readMachines, resolveRecentPathsForMachine]);
-
-    const getPersistedPathForMachine = React.useCallback((machineId: string | null): string => {
-        if (!machineId) return '';
-        const persistedMachineId = params.persistedExecutionTarget?.kind === 'machine'
-            ? params.persistedExecutionTarget.target.machineId
-            : normalizeMachineIdParam(params.persistedMachineId);
-        if (!persistedMachineId || persistedMachineId !== machineId) {
-            return '';
-        }
-        return normalizePathParam(params.persistedPath);
-    }, [params.persistedExecutionTarget, params.persistedMachineId, params.persistedPath]);
+    const getPersistedPathForMachine = React.useCallback((machineId: string | null): string => readPersistedPathForMachine({
+        persistedExecutionTarget: params.persistedExecutionTarget,
+        persistedMachineId: params.persistedMachineId,
+        persistedPath: params.persistedPath,
+    }, machineId), [params.persistedExecutionTarget, params.persistedMachineId, params.persistedPath]);
 
     const resolvePersistedMachineId = React.useCallback((): string | null => {
         const persistedMachineId = params.persistedExecutionTarget?.kind === 'machine'
@@ -272,7 +314,15 @@ export function useNewSessionMachinePathState(params: Readonly<{
         persistedMachineId: params.persistedMachineId,
         persistedPath: params.persistedPath,
     }));
-    const [executionTarget, setExecutionTarget] = React.useState<SessionAuthoringExecutionTargetV2 | null>(() => (
+    const hasUserSelectedMachineRef = React.useRef(Boolean(params.requestedManagedMachineSelection
+        || params.executionTargetRequestKey));
+    const hasCommittedExactTargetRef = React.useRef(
+        normalizeMachineIdParam(params.machineIdParam).length > 0
+        || normalizeMachineIdParam(params.persistedMachineId).length > 0
+        || params.persistedExecutionTarget != null
+        || Boolean(params.requestedManagedMachineSelection ?? params.persistedManagedMachineSelection),
+    );
+    const [authoredExecutionTarget, setExecutionTarget] = React.useState<SessionAuthoringExecutionTargetV2 | null>(() => (
         (params.requestedManagedMachineSelection || params.persistedManagedMachineSelection) && !normalizeMachineIdParam(params.machineIdParam)
             ? null : initialPlacement.keepsPersistedTarget
             ? params.persistedExecutionTarget ?? null
@@ -281,38 +331,77 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const [managedMachineSelectionState, setManagedMachineSelection] = React.useState<ManagedMachineSelectionDraft | null>(
         () => normalizeMachineIdParam(params.machineIdParam) ? null : params.requestedManagedMachineSelection ?? params.persistedManagedMachineSelection ?? null,
     );
-    const controllerSnapshot = useServerScopedMachine(params.serverId,
-        liveInventory ? managedMachineSelectionState?.receipt.controller.machineId ?? '' : '');
-    const resolveArchiveChoiceAvailability = React.useCallback((draft: ManagedMachineSelectionDraft) => (
-        resolveManagedMachineArchiveChoiceAvailability({ draft,
-            controller: readMachines().find(machine => machine.id === draft.receipt.controller.machineId) })
-    ), [readMachines]);
-    const managedMachineArchiveChoiceAvailability = React.useMemo(() => managedMachineSelectionState
-        ? resolveArchiveChoiceAvailability(managedMachineSelectionState) : null,
-    [controllerSnapshot, managedMachineSelectionState, resolveArchiveChoiceAvailability]);
-    // A foreign controller cannot host this Account's automatic rule. The paid
-    // recipe stays usable and Keep leaves manual power/delete authority intact.
-    const managedMachineSelection = React.useMemo(() => managedMachineSelectionState
-        && managedMachineSelectionState.archiveEffect !== 'keep'
-        && managedMachineArchiveChoiceAvailability?.reason === 'shared_unsupported'
-        ? { ...managedMachineSelectionState, archiveEffect: 'keep' as const } : managedMachineSelectionState,
-    [managedMachineSelectionState, managedMachineArchiveChoiceAvailability]);
+    const authoredPreset = managedMachineSelectionState?.selection.kind === 'preset'
+        ? managedMachineSelectionState.selection : null;
+    // Retained targets stay exact for hydration/recovery, but only choices made
+    // in this draft (including route/picker handoffs) outrank managed defaults.
+    const hasExplicitPlacement = params.persistedPlacementExplicit === true
+        || hasUserSelectedMachineRef.current || Boolean(normalizeMachineIdParam(params.machineIdParam));
+    // Placement is independent of the Agent target; the shared resolver owns every layer's precedence.
+    const placementDecision = React.useMemo(() => resolveManagedSessionDefaults({ ...params.managedDefaults, agentTargetKey: '',
+        explicitChoices: hasExplicitPlacement && authoredExecutionTarget?.kind === 'machine'
+            ? { placement: { kind: 'machine', target: authoredExecutionTarget.target } }
+            : hasExplicitPlacement && authoredPreset
+                ? { placement: { kind: 'preset', homeId: authoredPreset.homeId, presetId: authoredPreset.id } }
+                : undefined,
+    }).placement, [params.managedDefaults, hasExplicitPlacement, authoredExecutionTarget, authoredPreset]);
+    // Temporary computers and one-off reviewed configurations have no managed-default wire shape.
+    const preservesExplicitTarget = hasExplicitPlacement && placementDecision.lock === null
+        && authoredExecutionTarget?.kind !== 'machine' && authoredPreset === null;
+    // Destination availability explains an unavailable inherited choice. Inventory
+    // membership cannot select a different placement or defaults source.
+    const effectivePlacement = preservesExplicitTarget ? undefined : placementDecision.value;
+    const matchingReviewedPreset = effectivePlacement?.kind === 'preset'
+        && authoredPreset?.homeId === effectivePlacement.homeId && authoredPreset.id === effectivePlacement.presetId;
+    const executionTarget = effectivePlacement?.kind === 'machine'
+        ? authoredExecutionTarget?.kind === 'machine'
+            && authoredExecutionTarget.target.serverId === effectivePlacement.target.serverId
+            && authoredExecutionTarget.target.machineId === effectivePlacement.target.machineId
+            ? authoredExecutionTarget : { kind: 'machine' as const, target: effectivePlacement.target }
+        : effectivePlacement?.kind === 'preset' && !matchingReviewedPreset ? null : authoredExecutionTarget;
+    const managedPlacementPreset = effectivePlacement?.kind === 'preset' && !matchingReviewedPreset
+        ? effectivePlacement : null;
+    // Shared controllers carry the offered archive effect (110ac0acf7c); no Keep clamp applies.
+    const managedMachineSelection = effectivePlacement
+        && placementDecision.source !== 'explicit' && !matchingReviewedPreset ? null : managedMachineSelectionState;
     const managedSelectionServerRef = React.useRef(params.serverId);
     const selectedMachineId = executionTarget?.kind === 'machine' ? executionTarget.target.machineId : null;
-    const selectedMachineSnapshot = useServerScopedMachine(params.serverId, liveInventory ? selectedMachineId ?? '' : '');
-    const selectedMachine = liveInventory
+    // Machine ids, folders and catalogs are Home-scoped. Keep the qualified target while its Home's inputs are unavailable.
+    const selectedTargetInCurrentHome = executionTarget?.kind !== 'machine'
+        || areServerProfileIdentifiersEquivalent(executionTarget.target.serverId, params.serverId);
+    const scopedSelectedMachineId = selectedTargetInCurrentHome ? selectedMachineId : null;
+    const selectedMachineSnapshot = useServerScopedLaunchMachine(params.serverId, liveInventory ? scopedSelectedMachineId ?? '' : '');
+    const selectedMachine = !selectedTargetInCurrentHome ? null : liveInventory
         ? selectedMachineSnapshot && isMachineVisibleForSelection(selectedMachineSnapshot) ? selectedMachineSnapshot : null
         : readMachines().find(machine => machine.id === selectedMachineId) ?? null;
+    const isolationPolicy = readMachineAgentIsolationPolicyV1(selectedMachine?.metadata);
+    const destination = resolveMachineDestinationPurposeEligibility('session', undefined, selectedMachine ?? undefined, scope);
+    const managedWake = destination.eligible ? destination.managedWake : undefined;
+    const memberPlacement = isolationPolicy.status === 'ready' && resolveMachineAgentExecutionPlacementV1({
+        policy: isolationPolicy.policy, platform: selectedMachine?.metadata?.platform ?? '',
+    }) === 'member';
+    const ownIsolation = useMachineOwnIsolationStatus({ machineId: selectedMachineId, machine: selectedMachine, serverId: params.serverId,
+        enabled: selectedMachine?.isShared === true || memberPlacement });
+    const machineHomeDir = resolveMachineHomeDirectory({ machine: selectedMachine, ownStatus: ownIsolation.status });
+    const getBestPathForMachine = React.useCallback((machineId: string | null): string => (
+        resolveDefaultDirectoryForMachine({ machineId, machines: readMachines(),
+            recentPaths: params.isBot ? [] : resolveRecentPathsForMachine(machineId),
+            ownStatus: machineId === selectedMachineId ? ownIsolation.status : undefined,
+        })
+    ), [params.isBot, readMachines, resolveRecentPathsForMachine, selectedMachineId, ownIsolation.status]);
+    const selectedMachineDisplay = useNewSessionMachineDisplay(scope, scopedSelectedMachineId, selectedMachine);
     // A selected name can acquire a disambiguating suffix when another Machine
     // appears. Observe that one primitive, not the fleet objects, and schedule no
     // presence deadlines for a label which is independent of reachability.
     const readSelectedMachineSentenceName = React.useCallback(() => {
+        if (!selectedTargetInCurrentHome) return null;
         const machines = readMachines();
         const machine = machines.find(row => row.id === selectedMachineId);
+        if (selectedMachineDisplay?.metadata && !machine?.metadata) return getMachineSentenceName(selectedMachineDisplay);
         return machine ? getMachineSentenceName(machine, getMachineDisplayName(machine, machines)) : null;
-    }, [readMachines, selectedMachineId]);
-    const nameTargets = React.useMemo(() => liveInventory && selectedMachineId ? [{ serverId: params.serverId }] : [],
-        [liveInventory, params.serverId, selectedMachineId]);
+    }, [readMachines, selectedMachineId, selectedMachineDisplay, selectedTargetInCurrentHome]);
+    const nameTargets = React.useMemo(() => liveInventory && scopedSelectedMachineId ? [{ serverId: params.serverId }] : [],
+        [liveInventory, params.serverId, scopedSelectedMachineId]);
     const selectedMachineSentenceName = useMachinePresenceSnapshot(readNoMachineDeadlines, readSelectedMachineSentenceName, nameTargets);
     const executionTargetRef = React.useRef(executionTarget);
     executionTargetRef.current = executionTarget;
@@ -331,20 +420,19 @@ export function useNewSessionMachinePathState(params: Readonly<{
     }, [machineTarget, params.serverId]);
     const selectedMachineIdRef = React.useRef<string | null>(selectedMachineId);
     selectedMachineIdRef.current = selectedMachineId;
-    const hasUserSelectedMachineRef = React.useRef(Boolean(params.requestedManagedMachineSelection));
-    const hasCommittedExactTargetRef = React.useRef(
-        normalizeMachineIdParam(params.machineIdParam).length > 0
-        || normalizeMachineIdParam(params.persistedMachineId).length > 0
-        || params.persistedExecutionTarget != null
-        || Boolean(params.requestedManagedMachineSelection),
-    );
     // Observe the destination decision, through the existing Home-scoped presence
     // lifecycle. An authored target needs no automatic placement observation;
     // its admission owner keeps observing that exact Machine's availability.
-    const needsCatalogFallback = (managedMachineSelection !== null && selectedMachineId === null)
-        || executionTarget?.kind === 'temporary_computer';
+    const managedPresetCatalogControllerId = executionTarget === null && managedMachineSelection?.selection.kind === 'preset'
+        && params.serverId && getServerProfileById(params.serverId)?.serverIdentityId === managedMachineSelection.selection.homeId
+        ? (isDeferredManagedMachineAuthorPresetDraft(managedMachineSelection)
+            ? managedMachineSelection.presetOrigin.controller : managedMachineSelection.receipt.controller)?.machineId ?? null
+        : null;
+    const needsCatalogFallback = managedPresetCatalogControllerId === null
+        && (managedPlacementPreset !== null || (managedMachineSelection !== null && selectedMachineId === null)
+            || executionTarget?.kind === 'temporary_computer');
     const observesPreferredMachine = needsCatalogFallback
-        || (!hasCommittedExactTargetRef.current && !hasUserSelectedMachineRef.current);
+        || (!effectivePlacement && !hasCommittedExactTargetRef.current && !hasUserSelectedMachineRef.current);
     const readPlacementMachines = React.useCallback(() => observesPreferredMachine ? readMachines() : [],
         [observesPreferredMachine, readMachines]);
     const readPreferredMachine = React.useCallback(() => observesPreferredMachine
@@ -354,7 +442,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const placementPresenceTargets = React.useMemo(() => observesPreferredMachine ? [{ serverId: params.serverId }] : [],
         [observesPreferredMachine, params.serverId]);
     const preferredMachineId = useMachinePresenceSnapshot(readPlacementMachines, readPreferredMachine, placementPresenceTargets);
-    const agentCatalogMachineId = needsCatalogFallback ? preferredMachineId : selectedMachineId;
+    const agentCatalogMachineId = managedPresetCatalogControllerId ?? (needsCatalogFallback ? preferredMachineId : scopedSelectedMachineId);
     const lastAppliedPersistedMachineIdRef = React.useRef<string>('');
     const lastAppliedExecutionTargetRequestKeyRef = React.useRef<string | null>(
         params.executionTargetRequestKey ?? null,
@@ -381,10 +469,16 @@ export function useNewSessionMachinePathState(params: Readonly<{
             : initialPlacement.path
     ));
     const selectedPathDraftRef = React.useRef<string>(selectedPath);
+    const [retainedProjectFilesSource, setRetainedProjectFilesSource] = React.useState<ProjectFilesSource | undefined>(params.persistedProjectFilesSource);
+    const projectFilesSource = React.useMemo<ProjectFilesSource | undefined>(() => {
+        if (managedMachineSelection) return retainedProjectFilesSource;
+        return executionTarget?.kind === 'machine' && directoryKind === 'path' && selectedPath.trim()
+            ? { target: executionTarget.target, directory: selectedPath } : undefined;
+    }, [directoryKind, executionTarget, managedMachineSelection, retainedProjectFilesSource, selectedPath]);
     const hasUserEditedPathRef = React.useRef(Boolean(params.isBot && normalizePathParam(params.persistedPath)
         && formatPathRelativeToHome(normalizePathParam(params.persistedPath),
             readMachines().find(machine => machine.id === (initialPlacement.machineId
-                ?? managedMachineSelection?.receipt.controller.machineId))?.metadata?.homeDir) !== '~'));
+                ?? readManagedMachineSelectionReceipt(managedMachineSelection)?.controller?.machineId))?.metadata?.homeDir) !== '~'));
     // A not-yet-resolved default must observe the first history arrival. Once a
     // folder is committed, later history is read only when another is chosen.
     const unresolvedPlacementHistory = useNewSessionPlacementSessions(
@@ -397,6 +491,18 @@ export function useNewSessionMachinePathState(params: Readonly<{
         selectedPathDraftRef.current = nextPath;
         setSelectedPathState(nextPath);
     }, []);
+    const managedPlacementMachineKey = effectivePlacement?.kind === 'machine' && placementDecision.source !== 'explicit'
+        ? JSON.stringify([effectivePlacement.target.serverId, effectivePlacement.target.machineId]) : null;
+    const lastManagedPlacementMachineKeyRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!selectedTargetInCurrentHome) return;
+        const previousKey = lastManagedPlacementMachineKeyRef.current;
+        if (previousKey === managedPlacementMachineKey) return;
+        lastManagedPlacementMachineKeyRef.current = managedPlacementMachineKey;
+        if (!managedPlacementMachineKey && previousKey === null) return;
+        if (hasUserEditedPathRef.current || normalizePathParam(params.pathParam)) return;
+        applyCommittedSelectedPath(getBestPathForMachine(selectedMachineId));
+    }, [applyCommittedSelectedPath, getBestPathForMachine, managedPlacementMachineKey, params.pathParam, selectedMachineId, selectedTargetInCurrentHome]);
 
     /**
      * Is this selection a *qualified target change*?
@@ -427,20 +533,24 @@ export function useNewSessionMachinePathState(params: Readonly<{
         } else if (isQualifiedMachineTargetChange(target.machineId)) {
             // The owner supplies the default, and only for a real target change.
             hasUserEditedPathRef.current = false;
+            const directoryMachineId = placementDecision.lock ? selectedMachineIdRef.current : target.machineId;
             applyCommittedSelectedPath(
-                getPersistedPathForMachine(target.machineId) || getBestPathForMachine(target.machineId),
+                getPersistedPathForMachine(directoryMachineId) || getBestPathForMachine(directoryMachineId),
             );
         }
-        setExecutionTarget(() => {
-            hasCommittedExactTargetRef.current = target.machineId !== null;
-            return machineTarget(target.machineId, target.selectionOrigin ?? null);
-        });
+        const nextTarget = machineTarget(target.machineId, target.selectionOrigin ?? null);
+        // A folder choice in this same event must pin the newly authored target,
+        // before React renders the queued selection.
+        executionTargetRef.current = nextTarget;
+        hasCommittedExactTargetRef.current = target.machineId !== null;
+        setExecutionTarget(nextTarget);
     }, [
         applyCommittedSelectedPath,
         getBestPathForMachine,
         getPersistedPathForMachine,
         isQualifiedMachineTargetChange,
         machineTarget,
+        placementDecision.lock,
     ]);
 
     const setSelectedMachineId = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
@@ -468,9 +578,15 @@ export function useNewSessionMachinePathState(params: Readonly<{
         hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = true;
         managedSelectionServerRef.current = serverId ?? params.serverId;
+        if (!managedMachineSelection) {
+            const sourceTarget = executionTargetRef.current;
+            const directory = selectedPathDraftRef.current.trim() ? selectedPathDraftRef.current : selectedPath;
+            setRetainedProjectFilesSource(sourceTarget?.kind === 'machine' && directoryKindRef.current === 'path' && directory.trim()
+                ? { target: sourceTarget.target, directory } : undefined);
+        }
         setManagedMachineSelection(draft);
         setExecutionTarget(null);
-    }, [params.serverId]);
+    }, [managedMachineSelection, params.serverId, selectedPath]);
     const adoptManagedMachineTarget = React.useCallback((machineId: string) => {
         hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = true;
@@ -482,13 +598,6 @@ export function useNewSessionMachinePathState(params: Readonly<{
         }
         setExecutionTarget(machineTarget(machineId));
     }, [applyCommittedSelectedPath, getBestPathForMachine, machineTarget, params.isBot, params.pathParam]);
-    const setManagedMachineArchiveEffect = React.useCallback((archiveEffect: ManagedMachineSelectionDraft['archiveEffect']) => {
-        setManagedMachineSelection(current => {
-            if (!current || current.archiveEffect === archiveEffect) return current;
-            if (!resolveArchiveChoiceAvailability(current).supportedEffects.includes(archiveEffect)) return current;
-            return { ...current, archiveEffect };
-        });
-    }, [resolveArchiveChoiceAvailability]);
     const cancelManagedMachineTarget = React.useCallback(() => {
         hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = true;
@@ -503,9 +612,11 @@ export function useNewSessionMachinePathState(params: Readonly<{
 
     const setSelectedPath = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((next) => {
         hasUserEditedPathRef.current = true;
+        hasUserSelectedMachineRef.current = true;
         // Choosing a folder is choosing to have one.
         setDirectoryKindState('path');
         hasCommittedExactTargetRef.current = executionTargetRef.current !== null;
+        setExecutionTarget(executionTargetRef.current);
         setSelectedPathState((current) => {
             const resolved = typeof next === 'function' ? next(current) : next;
             selectedPathDraftRef.current = resolved;
@@ -515,20 +626,26 @@ export function useNewSessionMachinePathState(params: Readonly<{
 
     const setDraftSelectedPath = React.useCallback((path: string) => {
         hasUserEditedPathRef.current = true;
+        hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = executionTargetRef.current !== null;
+        setExecutionTarget(executionTargetRef.current);
         selectedPathDraftRef.current = path;
     }, []);
 
     const getRequestedPath = React.useCallback(() => {
+        if (!selectedTargetInCurrentHome) return '';
         // Blank picker text has not selected a replacement folder. Keep the
         // committed directory that the chip shows until another path is authored.
         return directoryKindRef.current === 'managed' ? ''
             : selectedPathDraftRef.current.trim() ? selectedPathDraftRef.current : selectedPath;
-    }, [selectedPath]);
+    }, [selectedPath, selectedTargetInCurrentHome]);
 
     const setDirectoryIntent = React.useCallback((intent: SessionDirectoryIntentV1) => {
         if (fixedDirectoryIntent) return;
         if (intent.kind === 'managed') {
+            hasUserSelectedMachineRef.current = true;
+            hasCommittedExactTargetRef.current = executionTargetRef.current !== null;
+            setExecutionTarget(executionTargetRef.current);
             setDirectoryKindState('managed');
             return;
         }
@@ -637,14 +754,14 @@ export function useNewSessionMachinePathState(params: Readonly<{
             hasCommittedExactTargetRef.current = true;
             setManagedMachineSelection(params.persistedManagedMachineSelection);
             setExecutionTarget(null);
-            if (!hasUserEditedPathRef.current) applyCommittedSelectedPath(normalizePathParam(params.persistedPath));
+            if (!hasUserEditedPathRef.current && !effectivePlacement) applyCommittedSelectedPath(normalizePathParam(params.persistedPath));
             return;
         }
 
         if (params.persistedExecutionTarget?.kind === 'temporary_computer') {
             hasCommittedExactTargetRef.current = true;
             setExecutionTarget(params.persistedExecutionTarget);
-            if (!hasUserEditedPathRef.current) {
+            if (!hasUserEditedPathRef.current && !effectivePlacement) {
                 applyCommittedSelectedPath(normalizePathParam(params.persistedPath));
             }
             return;
@@ -668,6 +785,9 @@ export function useNewSessionMachinePathState(params: Readonly<{
         }
 
         setSelectedMachineIdState(reconciledPersistedMachineId);
+        // The effective managed target already owns its default directory above.
+        // Restoring the fallback must not overwrite that target's folder.
+        if (effectivePlacement) return;
         hasUserEditedPathRef.current = false;
         applyCommittedSelectedPath(
             getPersistedPathForMachine(reconciledPersistedMachineId) || getBestPathForMachine(reconciledPersistedMachineId),
@@ -676,6 +796,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         applyCommittedSelectedPath,
         getBestPathForMachine,
         getPersistedPathForMachine,
+        effectivePlacement,
         params.machineIdParam,
         params.persistedExecutionTarget,
         params.persistedManagedMachineSelection,
@@ -687,6 +808,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     // Ensure a machine is pre-selected once machines have loaded (wizard expects this).
     React.useEffect(() => {
         if (executionTarget !== null || managedMachineSelection !== null) return;
+        if (managedPlacementPreset) return;
         if (hasUserSelectedMachineRef.current) return;
         if (readMachines().length === 0) return;
         if (normalizeMachineIdParam(params.machineIdParam)) return;
@@ -703,11 +825,12 @@ export function useNewSessionMachinePathState(params: Readonly<{
         setSelectedMachineIdState(machineIdToUse);
         hasUserEditedPathRef.current = false;
         applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
-    }, [applyCommittedSelectedPath, executionTarget, managedMachineSelection, getBestPathForMachine, getPersistedPathForMachine, readMachines, params.pathParam, params.persistedExecutionTarget, params.serverId, preferredMachineId, resolveMachineId, setSelectedMachineIdState]);
+    }, [applyCommittedSelectedPath, executionTarget, managedMachineSelection, managedPlacementPreset, getBestPathForMachine, getPersistedPathForMachine, readMachines, params.pathParam, params.persistedExecutionTarget, params.serverId, preferredMachineId, resolveMachineId, setSelectedMachineIdState]);
 
     // Keep selection valid when machine snapshots change (server/account switch, revoke, reconnect).
     React.useEffect(() => {
         if (selectedMachineId === null) return;
+        if (effectivePlacement) return;
         if (hasMachine(selectedMachineId)) return;
         if (hasCommittedExactTargetRef.current) return;
 
@@ -719,12 +842,13 @@ export function useNewSessionMachinePathState(params: Readonly<{
         setSelectedMachineIdState(machineIdToUse);
         hasUserEditedPathRef.current = false;
         applyCommittedSelectedPath(getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
-    }, [applyCommittedSelectedPath, getBestPathForMachine, getPersistedPathForMachine, hasMachine, resolveMachineId, selectedMachine, selectedMachineId]);
+    }, [applyCommittedSelectedPath, effectivePlacement, getBestPathForMachine, getPersistedPathForMachine, hasMachine, resolveMachineId, selectedMachine, selectedMachineId]);
 
     // An automatic default follows current reachability, including a machine that was
     // online earlier. Explicit user/route choices and authored directories stay exact.
     React.useEffect(() => {
         if (selectedMachineId === null) return;
+        if (effectivePlacement) return;
         if (hasCommittedExactTargetRef.current) return;
         if (hasUserSelectedMachineRef.current) return;
         if (normalizeMachineIdParam(params.machineIdParam)) return;
@@ -740,7 +864,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         const trimmedPath = normalizePathParam(params.pathParam);
         hasUserEditedPathRef.current = false;
         applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
-    }, [applyCommittedSelectedPath, getBestPathForMachine, getPersistedPathForMachine, params.machineIdParam, params.pathParam, preferredMachineId, resolveMachineId, selectedMachineId]);
+    }, [applyCommittedSelectedPath, effectivePlacement, getBestPathForMachine, getPersistedPathForMachine, params.machineIdParam, params.pathParam, preferredMachineId, resolveMachineId, selectedMachineId]);
 
     // Handle path route param from picker screens (main's navigation pattern)
     React.useEffect(() => {
@@ -760,6 +884,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
 
     React.useEffect(() => {
         // A fixed intent decides the directory; there is no default folder to resolve.
+        if (!selectedTargetInCurrentHome) return;
         if (fixedDirectoryIntent) return;
         if (!selectedMachineId) {
             return;
@@ -789,35 +914,71 @@ export function useNewSessionMachinePathState(params: Readonly<{
         }
 
         applyCommittedSelectedPath(bestPath);
-    }, [applyCommittedSelectedPath, fixedDirectoryIntent, getBestPathForMachine, getPersistedPathForMachine, params.pathParam, selectedMachine, selectedMachineId, selectedPath, unresolvedPlacementHistory]);
+    }, [applyCommittedSelectedPath, fixedDirectoryIntent, getBestPathForMachine, getPersistedPathForMachine, params.pathParam, selectedMachine, selectedMachineId, selectedPath, selectedTargetInCurrentHome, unresolvedPlacementHistory]);
 
-    const effectivePath = fixedDirectoryIntent
+    const effectivePath = !selectedTargetInCurrentHome ? '' : fixedDirectoryIntent
         ? (fixedDirectoryIntent.kind === 'path' ? fixedDirectoryIntent.path : '')
         : directoryKind === 'managed' ? '' : selectedPath;
     const directoryIntent = React.useMemo<SessionDirectoryIntentV1 | null>(() => {
+        if (!selectedTargetInCurrentHome) return null;
         if (fixedDirectoryIntent) return fixedDirectoryIntent;
         if (directoryKind === 'managed') return { kind: 'managed' };
         const path = selectedPath.trim();
         return path ? { kind: 'path', path } : null;
-    }, [directoryKind, fixedDirectoryIntent, selectedPath]);
+    }, [directoryKind, fixedDirectoryIntent, selectedPath, selectedTargetInCurrentHome]);
+    const scopedDirectoryPreflight = useNewSessionDirectoryPreflight({ machineId: scopedSelectedMachineId, binding,
+        // The accepted-input owner wakes first, then prepares/validates this exact directory.
+        enabled: !managedWake && memberPlacement && !ownIsolation.launchPreparable && directoryIntent?.kind === 'path',
+        requesterReady: ownIsolation.status?.protection === 'member_separated',
+        path: directoryIntent?.kind === 'path' ? directoryIntent.path : '',
+    });
+    // On the person's own Machine, Sessions the daemon hosts itself (not member-separated, not a Machine
+    // still waking) get a session host started while New Session is open on that Machine.
+    useNewSessionIntent({ machineId: scopedSelectedMachineId, binding,
+        enabled: selectedMachine !== null && selectedMachine.isShared !== true && !managedWake && !memberPlacement });
+    const directoryPreflight: NewSessionDirectoryPreflight = selectedTargetInCurrentHome
+        ? scopedDirectoryPreflight : { ready: false, code: 'unavailable' };
+
+    const hasAuthoredDirectory = hasUserEditedPathRef.current || Boolean(normalizePathParam(params.pathParam));
+    const hasRetainedPlacement = hasCommittedExactTargetRef.current || hasExplicitPlacement;
+    const placementForPersistence = React.useMemo<NewSessionPlacementForPersistence>(() => ({
+        ...(hasExplicitPlacement ? { placementExplicit: true } : {}),
+        executionTarget: hasRetainedPlacement ? authoredExecutionTarget : undefined,
+        selectedMachineId: hasRetainedPlacement && authoredExecutionTarget?.kind === 'machine'
+            ? authoredExecutionTarget.target.machineId : null,
+        managedMachineSelection: hasRetainedPlacement ? managedMachineSelectionState : null,
+        selectedPath: hasAuthoredDirectory ? selectedPath
+            : hasRetainedPlacement && authoredExecutionTarget?.kind === 'machine'
+                ? getPersistedPathForMachine(authoredExecutionTarget.target.machineId)
+                : hasRetainedPlacement && managedMachineSelectionState ? normalizePathParam(params.persistedPath) : '',
+    }), [authoredExecutionTarget, getPersistedPathForMachine, hasAuthoredDirectory, hasExplicitPlacement, hasRetainedPlacement,
+        managedMachineSelectionState, params.persistedPath, selectedPath]);
 
     return {
         executionTarget,
+        projectFilesSource,
+        placementForPersistence,
+        managedPlacementPreset,
+        managedPlacementSource: managedPlacementPreset ? placementDecision.source : null,
         managedMachineSelection,
-        managedMachineArchiveChoiceAvailability,
         setManagedMachineTarget,
         adoptManagedMachineTarget,
-        setManagedMachineArchiveEffect,
         cancelManagedMachineTarget,
         selectedMachineId,
         selectedMachine,
+        selectedMachineDisplay,
         selectedMachineSentenceName,
+        machineHomeDir,
+        ownIsolation,
+        directoryPreflight,
+        managedWake,
         agentCatalogMachineId,
+        managedPresetCatalogControllerId,
         setSelectedMachineId,
         setSelectedMachineTarget,
         setTemporaryComputerTarget,
         selectedPath: effectivePath,
-        rememberedPath: selectedPath,
+        rememberedPath: selectedTargetInCurrentHome ? selectedPath : '',
         directoryKind,
         directoryIntent,
         directoryIntentFixed: fixedDirectoryIntent !== null,

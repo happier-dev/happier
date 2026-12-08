@@ -24,3 +24,4 @@ export { downloadBulkPayloadViaDirectExportToDestination } from './plumbing/dire
 export { MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE,
     resolveMachineCarrierRoute } from './plumbing/machineCarrierHttpLease';
 export { copyPreparedFilesystemFile } from './plumbing/preparedFilesystemCopy';
+export { createBufferedTransferDestination } from './carriers/createBufferedTransferDestination';

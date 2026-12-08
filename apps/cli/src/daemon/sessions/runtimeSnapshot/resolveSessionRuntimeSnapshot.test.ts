@@ -4,6 +4,8 @@ import type { PermissionMode } from '@/api/types';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import type { ConnectedServiceBindingsV2, ProviderBoundModelRef, SessionCapabilitySelectionV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 type RuntimeSnapshotValue<T> = Readonly<{ value: T; updatedAt: number }>;
 
@@ -78,17 +80,52 @@ const persistedProviderBinding = {
 } as const;
 
 describe('resolveSessionRuntimeSnapshot', () => {
+  it.each([false, true])('recovers original secret selections from retained Session correspondence without replacing retained options (%s)', async retainedOptions => {
+    const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
+    const secretReferenceOverlay = { v: 1 as const, bindings: { TOKEN: { ref: 'original-secret' } } };
+    const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1,
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'secret-recovery' }),
+      recipe: { execution: { machineId: 'machine', directory: { kind: 'path', path: '/repo' } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: null, profileId: 'original-profile', secretReferenceOverlay, requestedPermissionMode: null,
+        agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
+        terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
+    });
+    const retainedOverlay = { v: 1 as const, bindings: { TOKEN: { ref: 'retained-secret' } } };
+    const recovered = resolveSessionRuntimeSnapshot({ resolutionMode: 'retained_live_process',
+      incomingOptions: { directory: '/repo', existingSessionId: 'session', ...(retainedOptions
+        ? { profileId: 'retained-profile', secretReferenceOverlay: retainedOverlay } : {}) },
+      persistedMetadata: { sessionCreationCorrespondenceV1: correspondence },
+    }).spawnOptions;
+    expect(recovered.profileId).toBe(retainedOptions ? 'retained-profile' : 'original-profile');
+    expect(recovered.secretReferenceOverlay).toEqual(retainedOptions ? retainedOverlay : secretReferenceOverlay);
+  });
+
+  it('restores the persisted launch profile for resume and preserves an explicit no-profile choice', async () => {
+    const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
+    const incomingOptions: SpawnSessionOptions = { directory: '/repo', existingSessionId: 'session' };
+    const persistedMetadata = { profileId: 'focused' };
+    expect(resolveSessionRuntimeSnapshot({ incomingOptions, persistedMetadata }).spawnOptions.profileId).toBe('focused');
+    expect(resolveSessionRuntimeSnapshot({ incomingOptions: { ...incomingOptions, profileId: '' }, persistedMetadata }).spawnOptions.profileId).toBe('');
+    expect(resolveSessionRuntimeSnapshot({ incomingOptions,
+      trackedSpawnOptions: { ...incomingOptions, profileId: 'tracked' },
+    }).spawnOptions.profileId).toBe('tracked');
+  });
+
   it('retains requester attribution only for the same Session and never retains request admission callbacks', async () => {
     const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
     const attribution = { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' };
     const incomingOptions: SpawnSessionOptions = { directory: '/repo', existingSessionId: 'session',
-      verifyRequesterMachineAdmissionCurrent: async () => true };
+      verifyRequesterMachineAdmissionCurrent: async () => true,
+      spawnActionContext: { actionRequestId: 'original-spawn-only' } };
     const trackedSpawnOptions: SpawnSessionOptions = { directory: '/repo', existingSessionId: 'session',
       requesterWorkAttributionV1: attribution };
     const recovered = resolveSessionRuntimeSnapshot({ incomingOptions, trackedSpawnOptions,
       persistedMetadata: { requesterWorkAttributionV1: { ...attribution, accountId: 'forged' } } }).spawnOptions;
     expect(recovered.requesterWorkAttributionV1).toEqual(attribution);
     expect(recovered.verifyRequesterMachineAdmissionCurrent).toBeUndefined();
+    expect(recovered.spawnActionContext).toBeUndefined();
     expect(resolveSessionRuntimeSnapshot({ incomingOptions,
       trackedSpawnOptions: { ...trackedSpawnOptions, existingSessionId: 'other-session' },
       persistedMetadata: { requesterWorkAttributionV1: attribution },
@@ -267,6 +304,35 @@ describe('resolveSessionRuntimeSnapshot', () => {
       permissionModeUpdatedAt: 510,
     });
     expect('initialTranscriptAfterSeq' in result.spawnOptions).toBe(false);
+  });
+
+  it('keeps one launch\'s admission hook and held-Agent token out of the durable respawn options', async () => {
+    const runtimeSnapshot = await loadRuntimeSnapshotModule();
+    expect(runtimeSnapshot).not.toBeNull();
+    if (!runtimeSnapshot) return;
+
+    // A Resume that reaches an already-running Session carries its own launch-scoped
+    // facts (the requester admission hook closes over that operation's temporary
+    // requester context). A later crash respawn must re-admit, not replay them.
+    let staleHookCalls = 0;
+    const result = runtimeSnapshot.resolveSessionRuntimeSnapshot({
+      resolutionMode: 'retained_live_process',
+      incomingOptions: {
+        directory: '/tmp/repo',
+        existingSessionId: 'session-1',
+        permissionMode: 'yolo',
+        beforeSessionRunnerLaunch: async () => { staleHookCalls += 1; return true; },
+        adoptSessionHolder: { socketPath: '/tmp/holder.sock', holderPid: 11, agentPid: 12 },
+        initialGoal: { v: 1, kind: 'set', objective: 'one-shot' } as unknown as SpawnSessionOptions['initialGoal'],
+      },
+      persistedMetadata: null,
+      trackedSpawnOptions: { directory: '/tmp/repo' },
+    });
+
+    const launchScoped = ['beforeSessionRunnerLaunch', 'adoptSessionHolder', 'initialGoal']
+      .filter(key => key in result.spawnOptions);
+    expect({ launchScoped, staleHookCalls, permissionMode: result.spawnOptions.permissionMode })
+      .toEqual({ launchScoped: [], staleHookCalls: 0, permissionMode: 'yolo' });
   });
 
   it('does not let undocumented bare metadata replace a canonical provider-bound selection', async () => {

@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 
@@ -34,7 +34,11 @@ import {
  * clock, theme and text owner, and decides which fact leads.
  */
 
-const MARK_SIZE = 30;
+/**
+ * A pane row's mark tile: the Agent mark is drawn at a little over half of it (`ExecutionRunAgentMark`), so this tile
+ * draws the column's 16 px glyph, centred in the row's 20 px glyph box (it overhangs the box evenly, unseen).
+ */
+const MARK_SIZE = 28;
 
 /** A running clock, re-rendering only itself once a second. */
 const ElapsedClock = React.memo((props: Readonly<{ startedAtMs: number; testID?: string }>) => {
@@ -109,6 +113,7 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
             liveIndicator={<ActivitySpinner size={9} color={theme.colors.text.secondary} />}
             facts={facts}
             trailingTime={trailingTime}
+            unread={presentation.unread}
             trailingState={trailingState}
             theme={workTheme}
             host={WORK_HOST}

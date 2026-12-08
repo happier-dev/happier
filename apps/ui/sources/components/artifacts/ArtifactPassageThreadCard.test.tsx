@@ -8,6 +8,9 @@ import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testk
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { DocPassageMarginThread } from './docPassageMargin';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
+import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit');
@@ -20,11 +23,13 @@ vi.mock('expo-router', async () => {
 
 const { createArtifactActionsClient } = await import('./artifactActionsClient');
 const { ArtifactPassageThreadCard } = await import('./ArtifactPassageThreadCard');
+const { ArtifactPassageThreadReply } = await import('./ArtifactPassageThreadReply');
 
 afterEach(() => standardCleanup());
 
 const ref = { kind: 'doc' as const, artifactId: 'runbook', serverId: 'home' };
-const firstPassage: DocPassageRefV1 = { ref, revision: { headerVersion: 1, bodyVersion: 2 }, range: { start: 0, end: 11 }, quote: 'Up to 5 tries' };
+const firstQuote = 'Up to 5 tries';
+const firstPassage: DocPassageRefV1 = { ref, revision: { headerVersion: 1, bodyVersion: 2 }, range: { start: 0, end: firstQuote.length }, quote: firstQuote };
 const laterPassage: DocPassageRefV1 = { ref, revision: { headerVersion: 1, bodyVersion: 5 }, range: { start: 4, end: 20 }, quote: 'Up to 3 attempts' };
 const root: DiscussionOpenedMessageV1 = {
   id: 'm1', discussionId: 'thread-1', seq: 1, authorAccountId: 'ben', accountActor: null, createdAt: 1,
@@ -36,7 +41,8 @@ const root: DiscussionOpenedMessageV1 = {
 const thread = (
   location: DocPassageMarginThread['location'], passage: DocPassageRefV1 = firstPassage,
 ): DocPassageMarginThread<DiscussionOpenedMessageV1> => ({ discussionId: 'thread-1', passage, original: firstPassage, location, root,
-  replies: [], proposal: null, acceptedProposal: null });
+  quote: passage.quote, quoteRevision: passage.revision,
+  replies: [], proposal: null, acceptedProposal: null, suggestion: null });
 
 async function mount(input: Readonly<{ thread: DocPassageMarginThread<DiscussionOpenedMessageV1>; attaching?: boolean }>) {
   const handlers = { onReattach: vi.fn(), onCancelReattach: vi.fn(), onOpenHistory: vi.fn() };
@@ -51,6 +57,35 @@ async function mount(input: Readonly<{ thread: DocPassageMarginThread<Discussion
 const id = 'artifact:passage-thread:thread-1';
 
 describe('ArtifactPassageThreadCard re-attachment', () => {
+  it('offers the originating Doc thread the same in-place review for its agent edit proposal as the Session', async () => {
+    const previousState = storage.getState();
+    const { Modal } = await import('@/modal');
+    vi.spyOn(Modal, 'show').mockReturnValue('doc-proposal-review');
+    try {
+      const approval = buildDiscussionRequesterApprovalArtifact({ serverId: 'home', discussionId: 'thread-1',
+        originMessageId: root.id, requesterAccountId: 'alice', actionId: 'doc.edit.propose' });
+      await act(async () => storage.setState({ isDataReady: true }));
+      const view = await mount({ thread: thread({ state: 'exact', range: firstPassage.range }) });
+      expect(view.screen.findByTestId('session-discussion-waiting-approval-review')).toBeNull();
+      await act(async () => storage.getState().applyArtifacts([approval]));
+      await view.screen.pressByTestIdAsync('session-discussion-waiting-approval-review');
+      expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+        props: expect.objectContaining({ artifactId: approval.id, serverId: 'home' }),
+      }));
+    } finally {
+      await act(async () => storage.setState(previousState));
+    }
+  });
+
+  it('keeps the same person avatar identity in the Doc root and latest reply as in the Discussion', async () => {
+    const source = thread({ state: 'exact', range: firstPassage.range });
+    const actor = { v: 1 as const, accountId: 'ben', profile: { firstName: null, lastName: null, username: null, name: 'Ben', avatarUrl: null } };
+    const message = { ...root, accountActor: actor };
+    const view = await mount({ thread: { ...source, root: message, replies: [{ ...message, id: 'reply', seq: 2 }] } });
+    const expected = resolveAccountActorPresentation({ ...actor, serverId: 'home' }, { serverId: 'home', accountId: 'alice' }).avatar;
+    expect(view.screen.findAllByType(Avatar).map(node => node.props.id)).toEqual([expected.id, expected.id]);
+  });
+
   it('renders typed Discussion mentions through the shared chips beside the Doc passage', async () => {
     const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
     const view = await mount({ thread: { ...source, root: { ...source.root, content: {
@@ -76,6 +111,23 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     expect(view.screen.getTextContent()).not.toContain('```');
   });
 
+  it('keeps a sent Session mention named beside its Doc passage even before that Session answers', async () => {
+    const previousState = storage.getState();
+    try {
+      const session = createSessionFixture({ id: 'runbook-agent', serverId: 'home', metadataLayoutVersion: 1,
+        metadata: { path: '', host: '' }, ownerMetadataView: { name: 'Support runbook', host: 'box', path: '/runbook' } });
+      await act(async () => storage.setState({ sessionListRowsByServerId: { home: { 'runbook-agent': buildSessionListRenderableFromSession(session) } } }));
+      const source = thread({ state: 'exact', range: firstPassage.range });
+      const view = await mount({ thread: { ...source, root: { ...source.root, content: {
+        v: 1, parts: [{ t: 'text', text: 'Ask ' }, { t: 'mention', participant: { kind: 'session', sessionId: 'runbook-agent' } }],
+      } } } });
+      expect(view.screen.findAllByType('EnrichedMarkdownText')[0]?.props.markdown)
+        .toBe('Ask [Support runbook](happier-ref:session:runbook-agent)');
+    } finally {
+      await act(async () => storage.setState(previousState));
+    }
+  });
+
   it('offers to attach a changed passage to new text, beside its revision, and asks for the selection while attaching', async () => {
     const view = await mount({ thread: thread({ state: 'detached' }) });
     expect(view.screen.findByTestId(`${id}.compare`)).not.toBeNull();
@@ -97,6 +149,20 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     expect(moved.screen.getTextContent()).toContain('Up to 3 attempts');
     expect(moved.screen.findByTestId(`${id}.earlier`)).not.toBeNull();
     expect(moved.screen.getTextContent()).toContain('Up to 5 tries');
+  });
+
+  it('opens the version of the displayed accepted quote after newer edits detach it', async () => {
+    const view = await mount({ thread: {
+      ...thread({ state: 'detached' }, laterPassage),
+      quote: laterPassage.quote,
+      quoteRevision: laterPassage.revision,
+    } });
+    const text = view.screen.getTextContent();
+    expect(text).toContain(laterPassage.quote);
+    expect(text).toContain(firstPassage.quote);
+    expect(text).not.toContain(`artifacts.browser.passage.changedReason(n=${laterPassage.revision.bodyVersion})`);
+    await view.screen.pressByTestIdAsync(`${id}.compare`);
+    expect(view.onOpenHistory).toHaveBeenCalledWith(laterPassage.revision.bodyVersion);
   });
 
   it('names who suggested the edit on its card, since the margin shows the suggestion without its message byline', async () => {
@@ -122,7 +188,9 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     try {
       const agentSession = createSessionFixture({ id: 'runbook-agent', serverId: 'home', metadataLayoutVersion: 1,
         metadata: { path: '', host: '' }, ownerMetadataView: { name: 'Support runbook', host: 'box', path: '/runbook' } });
-      storage.setState({ sessionListRowsByServerId: { home: { 'runbook-agent': buildSessionListRenderableFromSession(agentSession) } } });
+      await act(async () => {
+        storage.setState({ sessionListRowsByServerId: { home: { 'runbook-agent': buildSessionListRenderableFromSession(agentSession) } } });
+      });
       const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
       const reply: DiscussionOpenedMessageV1 = {
         ...root, id: 'm2', seq: 2, createdAt: 2, authorAccountId: 'alice',
@@ -134,6 +202,74 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
       const line = view.screen.findByTestId(`${id}.reply`);
       const lineText = line!.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children).join(' ');
       expect(lineText).toContain('Support runbook');
-    } finally { storage.setState(previousState); }
+    } finally {
+      await act(async () => { storage.setState(previousState); });
+    }
+  });
+
+  it('draws an agent reply with the Agent\'s mark, never the face of the Account that runs it', async () => {
+    const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
+    const actor = { v: 1 as const, accountId: 'alice', profile: { firstName: null, lastName: null, username: null, name: 'QA owner', avatarUrl: null } };
+    const reply: DiscussionOpenedMessageV1 = {
+      ...root, id: 'm2', seq: 2, createdAt: 2, authorAccountId: 'alice', accountActor: actor,
+      producerV1: { kind: 'agent', sessionId: 'runbook-agent' } as DiscussionOpenedMessageV1['producerV1'],
+      messageRef: { ...root.messageRef, messageId: 'm2' }, replyTarget: { kind: 'message', messageId: 'm1' },
+      content: { v: 1, parts: [{ t: 'text', text: 'Updated.' }] },
+    };
+    const view = await mount({ thread: { ...source, replies: [reply] } });
+    const line = view.screen.findByTestId(`${id}.reply`)!;
+    expect(line.findAllByType(Avatar)).toHaveLength(0);
+    expect(line.findAll((node) => node.props?.testID === `${id}.reply.face-agent`).length).toBeGreaterThan(0);
+  });
+
+  it('opens the reply composer after the thread\'s outcome card, never between the message and its outcome', async () => {
+    const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
+    const proposal: DiscussionOpenedMessageV1 = {
+      ...root, id: 'm2', seq: 2, createdAt: 2,
+      messageRef: { ...root.messageRef, messageId: 'm2' }, replyTarget: { kind: 'message', messageId: 'm1' },
+      content: { kind: 'doc_edit_proposal', proposal: {
+        target: firstPassage, baseRevision: firstPassage.revision, before: firstPassage.quote, after: 'Up to 3 attempts', reason: 'Budget changed.',
+      } },
+    };
+    const screen = await renderScreen(
+      <ArtifactPassageThreadCard thread={{ ...source, replies: [proposal], proposal }} focused attaching={false}
+        client={createArtifactActionsClient({ serverId: 'home', accountId: 'alice' }, vi.fn() as never)}
+        docRead={{ status: 'loading' }} mountThread={() => () => {}} viewerAccountId="alice"
+        onFocus={() => {}} onOpen={() => {}} onReattach={vi.fn()} onCancelReattach={vi.fn()} onOpenHistory={vi.fn()} />,
+    );
+    // The composer mounts last in the card (it draws nothing here without a postable Discussion, so its mount is the fact).
+    const order = screen.findAll((node) => node.type === ArtifactPassageThreadReply
+      || (typeof node.type === 'string' && node.props?.testID === `${id}.proposal`)).map((node) => node.type === ArtifactPassageThreadReply ? 'composer' : 'proposal');
+    expect(order[0]).toBe('proposal');
+    expect(order.at(-1)).toBe('composer');
+  });
+
+  it('names an agent suggestion by its Session on the proposal card, not as the Account that runs it', async () => {
+    const previousState = storage.getState();
+    try {
+      const agentSession = createSessionFixture({ id: 'runbook-agent', serverId: 'home', metadataLayoutVersion: 1,
+        metadata: { path: '', host: '' }, ownerMetadataView: { name: 'Support runbook', host: 'box', path: '/runbook' } });
+      await act(async () => {
+        storage.setState({ sessionListRowsByServerId: { home: { 'runbook-agent': buildSessionListRenderableFromSession(agentSession) } } });
+      });
+      const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
+      const proposal: DiscussionOpenedMessageV1 = {
+        ...root, id: 'm2', seq: 2, createdAt: 2, authorAccountId: 'alice',
+        accountActor: { accountId: 'alice', profile: { name: 'QA owner' } } as DiscussionOpenedMessageV1['accountActor'],
+        producerV1: { kind: 'agent', sessionId: 'runbook-agent' } as DiscussionOpenedMessageV1['producerV1'],
+        messageRef: { ...root.messageRef, messageId: 'm2' }, replyTarget: { kind: 'message', messageId: 'm1' },
+        content: { kind: 'doc_edit_proposal', proposal: {
+          target: firstPassage, baseRevision: firstPassage.revision, before: firstPassage.quote,
+          after: 'Up to 3 attempts', reason: 'Budget changed.',
+        } },
+      };
+      const view = await mount({ thread: { ...source, replies: [proposal], proposal } });
+      const card = view.screen.findByTestId(`${id}.proposal`);
+      const cardText = card!.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children).join(' ');
+      expect(cardText).toContain('Support runbook');
+      expect(cardText).not.toContain('QA owner');
+    } finally {
+      await act(async () => { storage.setState(previousState); });
+    }
   });
 });

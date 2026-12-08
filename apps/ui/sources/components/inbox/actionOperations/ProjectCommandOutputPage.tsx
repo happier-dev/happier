@@ -10,13 +10,15 @@ import {
   RunClock,
   RunGlyph,
 } from '@/components/projects/projectSetup/ProjectRunMarks';
-import { presentProjectRun } from '@/components/projects/projectSetup/projectScriptPresentation';
+import { presentProjectRun, projectRunStatusTone } from '@/components/projects/projectSetup/projectScriptPresentation';
+import { rowStatusToneColors } from '@/components/ui/status/RowStatusLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -98,12 +100,9 @@ export const ProjectCommandOutputPage = React.memo(
 
     const stopping = stop.pending || stop.stopRequested;
     const status = stopping ? t('projects.scripts.run.stopping') : presentation.text;
-    const statusColor =
-      presentation.tone === 'danger'
-        ? theme.colors.status.error
-        : presentation.tone === 'attention'
-          ? theme.colors.state.attention.foreground
-          : theme.colors.text.primary;
+    // The page's own status line reads larger than a row's, but its trouble inks are the row status line's.
+    const statusTone = projectRunStatusTone(presentation.tone);
+    const statusColor = statusTone === 'quiet' ? theme.colors.text.primary : rowStatusToneColors(theme)[statusTone];
     const canStop =
       presentation.live && operation?.snapshot.cancellation === 'supported';
     const onOutputLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -119,6 +118,13 @@ export const ProjectCommandOutputPage = React.memo(
         </View>
       );
     }
+    const emptyOutput = isActionOperationTerminal(operation.snapshot.state) ? (
+      <View style={styles.empty}>
+        <SurfaceStateCard size="line" kind="empty" title={t('tools.fullView.noOutput')}
+          testID="project-command-output-page.noOutput" />
+      </View>
+    ) : null;
+
     return (
       <View style={styles.page} testID="project-command-output-page.body">
         <View
@@ -147,13 +153,12 @@ export const ProjectCommandOutputPage = React.memo(
           </Text>
         ) : null}
         <View style={styles.output} onLayout={onOutputLayout}>
-          {/* Before a terminal exists the status line already says what the run is doing (queued,
-              copying, preparing); only a settled run with nothing to read says so here. */}
-          {operation && outputHeight && attachment?.terminalId ? (
+          {attachment?.terminalId ? (outputHeight ? (
             <ProjectCommandOutputFrame>
               <ProjectCommandOutputPane
                 operation={operation}
                 ownerStatesExit
+                emptyOutput={emptyOutput}
                 title={props.name}
                 height={outputHeight}
                 presentation="page"
@@ -165,12 +170,7 @@ export const ProjectCommandOutputPage = React.memo(
                 }
               />
             </ProjectCommandOutputFrame>
-          ) : operation && !presentation.live ? (
-            <View style={styles.empty}>
-              <SurfaceStateCard size="line" kind="empty" title={t('projects.scripts.output.empty')}
-                testID="project-command-output-page.noOutput" />
-            </View>
-          ) : null}
+          ) : null) : emptyOutput}
         </View>
         {canStop ? (
           <View style={styles.footer}>

@@ -1,18 +1,21 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { AcpConfigOptionOverridesV1Schema } from './metadata/metadataOverridesV1.js';
 import { isSessionAgentTransitionDividerLocalId } from './agentTransitionDivider.js';
 import { PendingLocalIdSchema } from './pending/pendingLocalId.js';
 import { SessionUserMessageSendRequestSchema } from './userMessageRpc.js';
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
+import { SessionSpawnLaunchErrorV1Schema } from './creation/sessionSpawnLaunchErrorV1.js';
+import { SessionModelRefSchema } from '../providers/selection/v2.js';
+import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 
 /**
- * Same-Session cross-Agent continuation — the frozen shared contract.
+ * Same-Session cross-Agent continuation — the current shared contract.
  *
- * Both trees implement THIS shape. The outer request/result is closed and
- * versioned; the nested user input reuses the already-canonical user-message
- * schema so no second message vocabulary exists.
+ * The with-input request retains the predecessor shape; the 0.3 Account Action
+ * also admits settings-only cutover. The outer request/result is closed and
+ * versioned; any nested user input reuses the canonical user-message schema.
  *
  * Machine RPC:      session.agentTransition
  * Inspection RPC:   session.continuation.inspect
@@ -60,6 +63,8 @@ import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 export const SessionAgentTransitionSelectionV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     agentId: AgentIdV1Schema,
+    /** Canonical model source; flat fields remain readable for retained V1 intents. */
+    modelSelection: z.optional(SessionModelRefSchema),
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     /**
      * Model-provider connection. Accepted only where the receiving tree and the
@@ -70,6 +75,9 @@ export const SessionAgentTransitionSelectionV1Schema = lazyZodSchema(() => z.str
     providerConnectionId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128)))),
     acpSessionModeId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128)))),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
+    connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
+    /** Explicitly select a leg from the protected pool pinned to this Session. */
+    multiProviderPoolLegIndex: z.optional(z.number().check(z.int(), z.nonnegative())),
   }).check(z.superRefine((selection, ctx) => {
     if (selection.providerConnectionId == null) return;
     if (typeof selection.modelId === 'string' && selection.modelId.length > 0) return;
@@ -86,10 +94,10 @@ export type SessionAgentTransitionSelectionV1 = z.infer<typeof SessionAgentTrans
  * ------------------------------------------------------------------------- */
 
 /**
- * The exact user input carried by the transition. It is the canonical
- * user-message request with `localId` promoted from optional to REQUIRED: that
- * localId is the transition's dedupe identity, divider correlation key, and
- * draft compare-clear key, so it can never be absent.
+ * The exact user input, when the transition carries a message. Its `localId`
+ * remains required for dedupe, divider correlation and draft compare-clear.
+ * Settings-only transitions omit the whole input and use the admitted Action
+ * request identity for correlation instead.
  *
  * `safeExtend` (not `extend`) retains the canonical sanitizer and refinement.
  * The transition then closes its own mutation boundary; forward-compatible
@@ -118,7 +126,7 @@ export const SessionAgentTransitionRequestV1Schema = lazyZodSchema(() => z.stric
      */
     expectedCurrentAgentId: AgentIdV1Schema,
     selection: SessionAgentTransitionSelectionV1Schema,
-    input: SessionAgentTransitionInputV1Schema,
+    input: z.optional(SessionAgentTransitionInputV1Schema),
   }));
 export type SessionAgentTransitionRequestV1 = z.infer<typeof SessionAgentTransitionRequestV1Schema>;
 
@@ -233,6 +241,7 @@ export type SessionAgentTransitionErrorCodeV1 =
 
 const SessionAgentTransitionAcceptedResultV1Schema = lazyZodSchema(() => z.strictObject({
     type: z.literal('accepted'),
+    /** Input localId when present; admitted Action request id for settings-only cutover. */
     localId: PendingLocalIdSchema,
   }));
 
@@ -245,6 +254,7 @@ const SessionAgentTransitionRejectedResultV1Schema = lazyZodSchema(() => z.stric
      * `partially_applied` or `outcome_unknown` instead.
      */
     sourceEffect: z.literal('none'),
+    errorDetail: z.optional(SessionSpawnLaunchErrorV1Schema),
   }));
 
 /**
@@ -270,6 +280,7 @@ const SessionAgentTransitionPartiallyAppliedResultV1Schema = lazyZodSchema(() =>
       localId: PendingLocalIdSchema,
       applied: z.literal('current_view_committed'),
       code: SessionAgentTransitionCurrentViewCommittedCodeV1Schema,
+      errorDetail: z.optional(SessionSpawnLaunchErrorV1Schema),
     }),
 ]));
 
@@ -289,9 +300,9 @@ const SessionAgentTransitionOutcomeUnknownResultV1Schema = lazyZodSchema(() => z
   }));
 
 /**
- * `accepted` means the target current view and divider committed AND the exact
- * localId received canonical message admission. It does not claim provider
- * acceptance.
+ * `accepted` means the target current view and divider committed. When input
+ * is supplied, its exact localId also received canonical message admission;
+ * settings-only cutover admits no message. It does not claim provider acceptance.
  */
 export const SessionAgentTransitionResultV1Schema = lazyZodSchema(() => z.union([
   SessionAgentTransitionAcceptedResultV1Schema,
@@ -370,11 +381,11 @@ export type SessionContinuationInspectionBatchResultV1 =
 export type SessionContinuationMachinePresenceV1 = 'online' | 'offline' | 'unknown';
 
 export const SessionContinuationUnavailablePresentationV1Schema = lazyZodSchema(() => z.enum([
-  /** Daemon is reachable but predates the operation. */
+  /** Reserved for positively established version incompatibility. */
   'update_cli',
   /** The machine is not reachable at all. */
   'machine_offline',
-  /** Reachability is unknown, so the cause genuinely cannot be narrowed. */
+  /** Inspection failed without establishing a target refusal or version mismatch. */
   'update_or_reconnect',
   'unsupported_session',
   'target_unavailable',
@@ -384,10 +395,10 @@ export type SessionContinuationUnavailablePresentationV1 =
 
 /**
  * The transport collapses "old daemon" and "machine unreachable" into one
- * METHOD_NOT_AVAILABLE, so the RPC alone cannot tell them apart. The CLIENT can,
- * by combining the inspection reason with the machine-presence fact it already
- * holds. This is the one owner of that composition — UI surfaces consume it
- * rather than each re-deriving the three-way branch.
+ * METHOD_NOT_AVAILABLE. Online presence does not prove that RPC discovery reached
+ * the daemon, so neither input establishes an obsolete CLI version. This owner
+ * reports only the offline fact or the inconclusive read; consumers do not infer
+ * a version requirement from transport failure.
  */
 export function resolveSessionContinuationUnavailablePresentationV1(
   params: Readonly<{
@@ -398,7 +409,6 @@ export function resolveSessionContinuationUnavailablePresentationV1(
   if (params.reason === 'unsupported_session') return 'unsupported_session';
   if (params.reason === 'target_unavailable') return 'target_unavailable';
   if (params.machinePresence === 'offline') return 'machine_offline';
-  if (params.machinePresence === 'online') return 'update_cli';
   return 'update_or_reconnect';
 }
 

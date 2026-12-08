@@ -2,17 +2,14 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
-    deriveHomeQrBindingKeyV2,
     deriveHomeQrRendezvousVerifierV2,
-    sealTerminalProvisioningV3Payload,
-    sealTerminalProvisioningV3TokenOnlyPayload,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderHook } from '@/dev/testkit';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 
 installTokenStorageWebPlatformMocks();
 
@@ -207,31 +204,19 @@ describe('requester-displayed Home QR role composition', () => {
             },
         });
 
-        if (!('requesterPublicKeyBase64Url' in ready.invite)) throw new Error('Expected requester-displayed invite');
-        const requesterPublicKey = decodeBase64(ready.invite.requesterPublicKeyBase64Url, 'base64url');
+        if (ready.invite.direction !== 'requester_displays' || scannerStatus.ok === false || scannerStatus.data.state !== 'requested') {
+            throw new Error('Expected the Home-admitted requester key');
+        }
         const token = materialKind === 'tokenOnly' ? 'home-b-token' : 'home-b-data-key-token';
         const dataKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
-        const sealedMaterial = materialKind === 'tokenOnly'
-            ? sealTerminalProvisioningV3TokenOnlyPayload({
-                terminalEphemeralPublicKey: requesterPublicKey,
-                pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-                createdAtMs: ready.invite.issuedAtMs,
-                expiresAtMs: ready.invite.expiresAtMs,
-                randomBytes: tweetnacl.randomBytes,
-            })
-            : sealTerminalProvisioningV3Payload({
-                contentPrivateKey: dataKey,
-                terminalEphemeralPublicKey: requesterPublicKey,
-                pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-                createdAtMs: ready.invite.issuedAtMs,
-                expiresAtMs: ready.invite.expiresAtMs,
-                randomBytes: tweetnacl.randomBytes,
-            });
-        authorizedResponse = {
-            state: 'authorized',
-            tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), requesterPublicKey)),
-            response: encodeBase64(sealedMaterial),
-        };
+        authorizedResponse = await makeAuthorizedHomeQrResponseForTests(
+            ready.invite,
+            scannerStatus.data.requestedPublicKey,
+            token,
+            materialKind === 'tokenOnly'
+                ? { type: 'tokenOnly' }
+                : { type: 'dataKey', key: dataKey, contentRoot: new Uint8Array(32).fill(91) },
+        );
 
         await act(async () => {
             await vi.advanceTimersByTimeAsync(1_000);
@@ -247,6 +232,7 @@ describe('requester-displayed Home QR role composition', () => {
                 token,
                 encryption: {
                     machineKey: encodeBase64(dataKey),
+                    contentRoot: encodeBase64(new Uint8Array(32).fill(91)),
                     publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(dataKey).publicKey),
                 },
             });

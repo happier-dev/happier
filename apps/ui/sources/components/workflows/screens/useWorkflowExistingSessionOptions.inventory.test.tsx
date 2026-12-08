@@ -43,7 +43,7 @@ async function encryptedSessionFixture(id: string, accountId: string, progressBy
     const [metadata] = await cipher.encrypt([JSON.parse(plain.metadata)]);
     const record = SessionCurrentProjectionRecordV1Schema.parse({ ...plain, encryptionMode: 'e2ee',
         metadata: encodeBase64(metadata!, 'base64'),
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64'),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
             ownerMetadata: { ...plain.ownerMetadata.v, ...(progressBytes ? { cursors: { externalSessionAttentionV1: {
                 v: 1 as const, observedProgressToken: 'p'.repeat(progressBytes),
@@ -78,7 +78,7 @@ async function publishOrdinaryEncryptedSessionRows(params: Readonly<{
         serverId: params.serverId, credentials: params.fixture.credentials, accountCurrentness: params.fixture.currentness,
         encryption: params.fixture.encryption, sessionDataKeys: new Map(),
         source: { kind: 'query', body: { v: 1, storage: 'active', includeInactive: true,
-            scope: 'my_work', attention: 'any', audiences: [], tagIds: [] }, allowV1Fallback: false },
+            scope: 'my_work', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } }, allowV1Fallback: false },
         requiredHydrationSessionIds: params.requiredHydrationSessionIds ?? [], awaitSessionListHydration: true,
         sessionListMaxPages: 1, sessionListEagerHydrationCount: 0, sessionListBackgroundHydrationMaxRows: 0,
         request: (path, init) => homes!.fetch(new URL(path, homes!.homes.a!.serverUrl), init),
@@ -315,6 +315,8 @@ it.each([1, 0] as const)('reuses already-admitted plain list continuation facts 
         await waitForHomeGovernance(() => expect(hook.getCurrent().sessionOptionsStatus).toBe('ready'));
         expect(hook.getCurrent().existingSessions).toEqual(records.map((record, index) => ({
             sessionId: record.id, machineId: 'machine-a', label: `Admitted ${index}`,
+            // The Agent a row presents publicly, which a layout-1 owner's execution flavor does not decide.
+            ...(layout === 1 ? { agentId: 'codex', contextLabel: 'Codex · host-a' } : { agentId: 'claude', contextLabel: 'Claude · host-a' }),
         })));
         const rendersBeforePreferences = optionRenders;
         await act(async () => {
@@ -734,7 +736,7 @@ it.skipIf(process.env.HAPPIER_DIAG181_BENCHMARK !== '1')('profiles 1000 encrypte
     const { record, credentials, currentness, encryption, key } = await encryptedSessionFixture('diag181-encrypted', 'diag181-benchmark', 14000);
     const { encodeBase64 } = await import('@/encryption/base64');
     const records = await Promise.all(Array.from({ length: 1000 }, async (_, index) => ({ ...record, id: `diag181-${index}`,
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64') })));
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64') })));
     let responseAt = 0;
     let responseBytes = 0;
     homes = await serveWorkflowHomes({ homes: [{ key: 'a', serverUrl: 'https://diag181-benchmark.test',
@@ -955,7 +957,8 @@ it('offers a layout-1 Session from its admitted owner view without publishing a 
     // The demanded metadata inventory admits its compact identity projection,
     // without hydrating a full Session entity or replacing exact detail admission.
     expect(storage.getState().sessionListRowsByServerId[serverId]?.[c.id]).toMatchObject({ metadata: { machineId: 'machine-a' }, metadataLayoutVersion: 1 });
-    expect(hook.getCurrent().existingSessions).toEqual([{ sessionId: c.id, machineId: 'machine-a', label: c.id }]);
+    expect(hook.getCurrent().existingSessions).toEqual([{ sessionId: c.id, machineId: 'machine-a', label: c.id,
+        agentId: 'claude', contextLabel: 'Claude · host-a' }]);
     expect(storage.getState().sessions[c.id]).toBeUndefined();
     // List display identity is not exact selected-Session authority: selection
     // still reads and admits the private owner/native continuation facts.
@@ -1038,9 +1041,9 @@ it('waits for paged inventory across bootstrap publications, then refreshes mate
     await hook.rerender({ enabled: true });
     await waitForHomeGovernance(() => expect(homes!.requests.some(request => request.url.searchParams.get('cursor') === 'next')).toBe(true));
     // Normal bootstrap page producer and real scoped store; no internal row fabrication.
-    const publishBootstrap = async (records: typeof c[]) => {
+    const publishBootstrap = async (records: typeof c[], priorityHydrationSessionIds?: readonly string[]) => {
         await act(async () => { await fetchAndApplySessions({ serverId, credentials: auth, encryption,
-            sessionDataKeys: new Map(), sessionListMaxPages: 1,
+            sessionDataKeys: new Map(), sessionListMaxPages: 1, priorityHydrationSessionIds,
             request: createCompactSessionListFetchBoundary(async (path, init) => new URL(path, homes!.homes.a!.serverUrl).pathname === '/v2/sessions'
                 ? Response.json({ sessions: records, nextCursor: null, hasNext: false })
                 : homes!.fetch(new URL(path, homes!.homes.a!.serverUrl), init)),
@@ -1076,7 +1079,9 @@ it('waits for paged inventory across bootstrap publications, then refreshes mate
         expect(hook.getCurrent().existingSessions.map(option => option.sessionId)).toContain(c.id);
         await act(async () => { storage.getState().clearSessionListRowsForServerScope(serverId); });
         expect(hook.getCurrent().existingSessions).toEqual([]);
-        await publishBootstrap([c]);
+        // An ordinary compact page without a display sidecar needs display demand
+        // after the scoped rows have been cleared.
+        await publishBootstrap([c], [c.id]);
         await waitForHomeGovernance(() => expect(hook.getCurrent().existingSessions.map(option => option.sessionId)).toEqual([c.id]));
         detailedRead = createDeferred<void>();
         holdDetail = true;
@@ -1147,11 +1152,11 @@ it('lists paged compact Sessions without offering hidden, archived, ineligible o
     expect(homes.requests.some(request => request.home === 'a' && request.path === '/v2/sessions')).toBe(false);
     await hook.rerender({ enabled: true });
     await waitForHomeGovernance(() => expect(hook.getCurrent().existingSessions.some(option => option.sessionId === c.id)).toBe(true));
-    // Cold compact rows need one document read to establish private eligibility.
+    // The compact inventory already rules out hidden and archived Sessions.
     expect(batch.componentRequests.filter(request => request.path === `/v2/sessions/${hidden.id}`
-        || archived.some(row => request.path === `/v2/sessions/${row.id}`))).toHaveLength(archived.length + 1);
+        || archived.some(row => request.path === `/v2/sessions/${row.id}`))).toEqual([]);
     expect(hook.getCurrent().existingSessions).toEqual([
-        { sessionId: c.id, machineId: 'machine-a', label: 'Session C' },
+        { sessionId: c.id, machineId: 'machine-a', label: 'Session C', agentId: 'claude', contextLabel: 'Claude · host-a' },
     ]);
     expect(storage.getState().sessions[c.id]).toBeUndefined();
     await waitForHomeGovernance(() => expect(hook.getCurrent().sessionOptionsStatus).toBe('ready'));

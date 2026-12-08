@@ -60,6 +60,18 @@ When the session is currently read, Happier shows **Mark as unread**.
 
 When the session is currently unread, Happier shows **Mark as read**.
 
+In unreleased 0.3 development, keyboard triage follows the highlighted row while
+the session list has focus. If rows are selected, it acts on each selected session.
+Toggle read/unread uses each session's own current read state. Settle, Snooze and
+Archive use the same Action executor as the session menus; Snooze opens the Action
+input form for the reminder time. A failed row keeps its own failure cause while
+the other selected sessions can still succeed.
+
+Inbox offers the same commands for eligible highlighted items and advances after
+a successful Settle, Snooze or Archive. Canceling the reminder form or a failed
+action keeps the current item. Commands that do not apply to an item are unavailable.
+See [Keyboard shortcuts](/apps/keyboard-shortcuts) for defaults and rebinding.
+
 ## What Mark as unread does
 
 Use **Mark as unread** when you want a session to stay in your attention flow.
@@ -97,6 +109,8 @@ You will find it with the other session actions, alongside **Mark as unread**. S
 
 A kept session shows **kept in attention** as its status line, so it stays distinguishable from a session that is in the attention area because it is unread, ready, or waiting on you. Kept sessions also sort after those, so a session that genuinely needs you still comes first.
 
+In 0.3 development builds, a kept session that has yet to start its first turn stays in its usual list position while its runtime is unknown or idle and manual standing is its only attention reason. Its row still says **kept in attention**.
+
 Your choice is stored per session on the server, so it follows you across devices and browser windows for the same account.
 
 ### Turning the attention area on
@@ -105,7 +119,7 @@ The attention area itself comes from **Settings → Session → Sessions needing
 
 ### Choosing the default
 
-**Settings → Session → Keep sessions in Needs attention** decides what happens to sessions you have not made a choice about:
+**Settings → Session → Keep sessions in Needs you** decides what happens to sessions you have not made a choice about:
 
 - **off** (the default): sessions leave the attention area as soon as they no longer need you, and you keep the ones you care about one at a time
 - **on**: every session stays in the attention area until you remove it, which turns the area into a list you clear by hand
@@ -163,9 +177,9 @@ This avoids the common problem where marking the current item unread is instantl
 
 In 0.3 development, Sessions open in workspace tabs and splits. Each visible pane has its own viewing activation.
 
-The read state is still global for the session. If one pane marks a session unread, that pane keeps its own focused unread hold. A different focused pane for the same session can still count as a new read intent and mark the session read.
+Panes on the same signed-in account share that account's read state for the session. If one pane marks a session unread, that pane keeps its own focused unread hold. A different focused pane for the same session can still count as a new read intent and mark the session read.
 
-This matches the product model: panes can have separate focus, but a session has one shared read state.
+Each pane tracks focus independently. Each account tracks its own read position.
 
 ## Closing, reopening, and direct links
 
@@ -185,9 +199,9 @@ Pending queued messages do not by themselves make a session unread. They use the
 
 ## Multi-device and multi-Relay behavior
 
-Read state belongs to the session on the Relay, so it syncs across devices and browser windows for the same account and Relay.
+Your account's read state for a session syncs across its devices and browser windows on the same Relay.
 
-If you mark a session unread on one device, other connected views receive that update. If another active device then opens or views the same session, that device may mark the session read again because read state is session-wide, not per-device.
+If you mark a session unread on one device, other views signed in to your account receive that update. Opening the session on another device can mark it read for your account again. Other accounts keep their own read state.
 
 In multi-Relay setups, read state is scoped to the Relay/account that owns the session. Changing read state on one Relay does not affect an unrelated account on another Relay.
 

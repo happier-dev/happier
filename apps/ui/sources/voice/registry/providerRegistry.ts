@@ -1,8 +1,8 @@
 import { isVoiceProviderSettingsProjectionCurrent, projectVoiceProviderSettings, projectVoiceProviderDeclarationRegistryBase, type VoiceProviderSettingsProjection, type VoiceProviderSelectionOption } from '@happier-dev/protocol/voice/settings/providerRegistry';
 export { isVoiceProviderSettingsProjectionCurrent, projectVoiceProviderSettings, projectVoiceProviderDeclarationRequirements, projectVoiceProviderDeclarationRegistryBase, createDeclaredSettingsProjector, type VoiceProviderSettingsProjection, type VoiceProviderSelectionOption } from '@happier-dev/protocol/voice/settings/providerRegistry';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createRecipientContractDigestV1, normalizeRecipientContractV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
-import { VoiceProviderContributionSchema, type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
+import { normalizeRecipientContractV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
+import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import type { VoiceReadinessRequirement, VoiceReadinessRole, VoiceRuntimePlatform } from '@happier-dev/protocol/voice/realtime/capabilities';
 import type { VoiceServiceMark } from '@happier-dev/plugin-sdk/voice';
 
@@ -60,6 +60,8 @@ type VoiceUiRuntimeContributionBase = Readonly<{
     titleKey: string;
     disclosureKey: string;
     facts?: NonNullable<ExternalVoiceProviderSettingsDescriptor['privacyFacts']>;
+    /** The engine runs on the person's own hardware (device or Voice computer): audio never leaves it. */
+    localProcessing?: boolean;
   }>>>>;
 }>;
 
@@ -98,11 +100,39 @@ export type VoiceProviderRegistryEntry = VoiceUiRuntimeContribution & Readonly<{
     scope: 'account';
     kind: 'apiKey';
     recipientContract: RecipientContractV1;
-    recipientContractDigest: string;
   }>;
   /** Declarative, non-secret settings validated by the provider declaration. */
   providerSettings?: ExternalVoiceProviderSettingsDescriptor;
 }>;
+
+/** Declaration-only discovery is independent of executable provider activation. */
+export function projectExternalConversationVoiceDescriptor(input: Readonly<{
+  pluginId: string;
+  declaration: Extract<VoiceProviderContribution, Readonly<{ kind: 'conversation' }>>;
+  recipientContract: RecipientContractV1 | null;
+  providerSettings?: ExternalVoiceProviderSettingsDescriptor;
+}>): VoiceProviderRegistryEntry {
+  const { declaration } = input;
+  const providerId = buildQualifiedPluginContributionKey(createPluginContributionIdentity({
+    pluginId: input.pluginId, localId: declaration.id,
+  }));
+  const providerSettings = input.providerSettings ?? createExternalVoiceProviderSettingsDescriptor(declaration.settings);
+  const accountCredentialSlot = projectVoiceProviderAccountCredentialSlot(declaration, input.recipientContract);
+  return Object.freeze({
+    pluginId: input.pluginId, providerId, settingsSectionId: providerId,
+    kind: 'voice.conversation-provider.v1' as const,
+    ...projectVoiceProviderDeclarationRegistryBase({ declaration, providerSettings,
+      selectionOptions: Object.freeze([Object.freeze({
+        id: 'default', modeId: 'default', order: 10_000,
+        titleKey: typeof declaration.title === 'string' ? declaration.title : declaration.title.fallback,
+        subtitleKey: '', configPatch: providerSettings.defaultConfig,
+      })]),
+    }),
+    declaration,
+    ...(accountCredentialSlot ? { accountCredentialSlot } : {}),
+    source: Object.freeze({ kind: 'external' as const, pluginId: input.pluginId, localId: declaration.id }),
+  });
+}
 
 export type VoiceProviderRegistry = Readonly<{
   get: (providerId: string) => VoiceProviderRegistryEntry | null;
@@ -116,14 +146,18 @@ export function projectVoiceProviderCredentialReadiness(
   envelope: Readonly<{ schemaVersion: number; config: unknown }> | null,
   context: VoiceProviderCredentialReadinessContext,
 ): VoiceProviderCredentialReadinessProjection | null {
-  if (entry.kind !== 'voice.conversation-provider.v1') return null;
+  if (entry.kind !== 'voice.conversation-provider.v1' && entry.kind !== 'voice.speech-engine.v1') return null;
   const credentials = entry.declaration?.credentials;
-  if (!credentials || credentials.requirement.kind === 'optional') return null;
+  if (!credentials || credentials.requirement.kind === 'optional'
+    && (entry.kind === 'voice.conversation-provider.v1' || context.sourceSelection?.kind === 'none')) return null;
   try {
     if (credentials.requirement.kind === 'when_setting_equals') {
       const owner = entry.providerSettings;
       const config = owner?.parseStoredConfig(envelope?.config ?? owner.defaultConfig);
-      if (!config || (config as Readonly<Record<string, unknown>>)[credentials.requirement.settingId]
+      if (!config || envelope && envelope.schemaVersion !== owner?.schemaVersion) {
+        return { status: 'unknown', detailKey: 'voice.readiness.credential_unknown' };
+      }
+      if ((config as Readonly<Record<string, unknown>>)[credentials.requirement.settingId]
         !== credentials.requirement.value) return null;
     }
     if (!context.sourceSelection) {
@@ -185,7 +219,6 @@ export function projectVoiceProviderAccountCredentialSlot(
     scope: 'account' as const,
     kind: 'apiKey' as const,
     recipientContract: normalizedRecipientContract,
-    recipientContractDigest: createRecipientContractDigestV1(normalizedRecipientContract),
   });
 }
 
@@ -218,7 +251,8 @@ function normalizeBundledContribution(
   raw: BundledVoiceManifestContribution,
   presentation: VoiceProviderPresentation,
 ): VoiceProviderRegistryEntry {
-  const declaration = VoiceProviderContributionSchema.parse(raw.declaration);
+  // Generated in admitted form (see the generator's declaration test); not re-admitted at startup.
+  const declaration = raw.declaration;
   const providerId = buildQualifiedPluginContributionKey(createPluginContributionIdentity({
     pluginId: raw.pluginId,
     localId: declaration.id,

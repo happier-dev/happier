@@ -1,29 +1,25 @@
-import { Linking } from 'react-native';
+import { useReportIssueAction } from './useReportIssueAction';
+import { useOpenExternalUrl } from '@/hooks/ui/useOpenExternalUrl';
 import * as React from 'react';
+import { HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
-import Constants from 'expo-constants';
+import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useEntitlement, useLocalSetting } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { trackPaywallButtonClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/ui/useMultiClick';
 import { t } from '@/text';
-import { canRequestReview } from '@/utils/system/requestReview';
-import { resolveSupportUsAction } from '@/components/settings/supportUsBehavior';
-import { recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
-import type { FeatureId } from '@happier-dev/protocol';
+import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
-import { SettingsBelowFoldSections } from '@/components/settings/SettingsBelowFoldSections';
+import { SettingsBelowFoldSections, SettingsCatalogGroups } from '@/components/settings/SettingsBelowFoldSections';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
 import { HubIdentityHeader } from '@/components/hub/HubIdentityHeader';
-import { HubAttentionSection } from '@/components/hub/HubAttentionSection';
+import { SettingsAttentionSection } from '@/components/hub/HubAttentionSection';
 import { HubSetupSection } from '@/components/hub/HubSetupSection';
 import { HubSecuritySection } from '@/components/hub/HubSecuritySection';
 import { HubQuickSettingsSection } from '@/components/hub/HubQuickSettingsSection';
@@ -34,19 +30,17 @@ import { SettingsPageSearch } from '@/components/settings/shell/SettingsPageSear
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 
-const DEFER_BELOW_FOLD_SETTINGS_SECTIONS_DELAY_MS = 0;
-const DEFER_BELOW_FOLD_SETTINGS_STAGE_DELAY_MS = 16;
+/** Every below-fold section (`SettingsBelowFoldSections` reveals stages 1–4). */
+const BELOW_FOLD_SETTINGS_COMPLETE_STAGE = 4;
 
 export const SettingsView = React.memo(function SettingsView() {
     const router = useRouter();
-    const appVersion = Constants.expoConfig?.version || '1.0.0';
+    const runtime = readCurrentAppRuntimeInfo();
+    const appVersion = runtime.nativeApplicationVersion ?? runtime.appVersion ?? t('common.unknown');
     const railVisible = useSettingsRailVisible();
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const writeSetting = useSettingActionWriter();
-    const voiceEntitlement = useEntitlement('voice');
-    const isPro = __DEV__ || voiceEntitlement;
     const showChangelog = getFeatureBuildPolicyDecision('app.ui.changelog' as const satisfies FeatureId) !== 'deny';
-    const [showRateUs, setShowRateUs] = React.useState(false);
     const automationsSupport = useAutomationsSupport();
     const showAutomations = automationsSupport?.discoverable !== false;
     const automationsNeedLocalEnablement = automationsSupport?.blockedBy === 'local_policy';
@@ -64,100 +58,18 @@ export const SettingsView = React.memo(function SettingsView() {
     const showHiddenSettingsButtons = devModeEnabled;
     const [belowFoldSettingsStage, setBelowFoldSettingsStage] = React.useState(0);
 
-    useFocusEffect(
-        React.useCallback(() => {
-            fireAndForget(sync.refreshMachinesThrottled({ staleMs: 30_000 }), { tag: 'SettingsView.refreshMachinesThrottled' });
-        }, [])
-    );
+    // Above-the-fold content paints first; the rest arrives in one deferred commit.
+    React.useEffect(() => runAfterInteractionsWithFallback(() => {
+        setBelowFoldSettingsStage(BELOW_FOLD_SETTINGS_COMPLETE_STAGE);
+    }), []);
 
-    React.useEffect(() => {
-        if (belowFoldSettingsStage >= 4) return undefined;
+    const [, handleGitHub] = useOpenExternalUrl('https://github.com/happier-dev/happier');
 
-        const nextStage = belowFoldSettingsStage + 1;
-        const delayMs = belowFoldSettingsStage === 0
-            ? DEFER_BELOW_FOLD_SETTINGS_SECTIONS_DELAY_MS
-            : DEFER_BELOW_FOLD_SETTINGS_STAGE_DELAY_MS;
-        let cancelStageTimer: (() => void) | undefined;
-
-        const scheduleNextStage = () => {
-            const timer = setTimeout(() => {
-                setBelowFoldSettingsStage((currentStage) => Math.max(currentStage, nextStage));
-            }, delayMs);
-            cancelStageTimer = () => clearTimeout(timer);
-        };
-
-        if (belowFoldSettingsStage === 0) {
-            const cancelInteractions = runAfterInteractionsWithFallback(scheduleNextStage);
-            return () => {
-                cancelStageTimer?.();
-                cancelInteractions();
-            };
-        }
-
-        scheduleNextStage();
-        return () => {
-            cancelStageTimer?.();
-        };
-    }, [belowFoldSettingsStage]);
-
-    React.useEffect(() => {
-        let cancelled = false;
-
-        const refreshRateUsAvailability = async () => {
-            let available = false;
-            try {
-                available = await canRequestReview();
-            } catch {
-                available = false;
-            }
-            if (!cancelled) {
-                setShowRateUs(available);
-            }
-        };
-
-        void refreshRateUsAvailability();
-
-        return () => {
-            cancelled = true;
-        };
-    }, []);
-
-    const handleGitHub = async () => {
-        const url = 'https://github.com/happier-dev/happier';
-        const supported = await Linking.canOpenURL(url);
-        if (supported) {
-            await Linking.openURL(url);
-        }
-    };
-
-    const handleReportIssue = async () => {
-        recordBugReportUserAction('settings.report_issue_open');
-        const overrideUrl = String(process.env.EXPO_PUBLIC_HAPPIER_REPORT_ISSUE_URL ?? '').trim();
-        if (overrideUrl.length > 0) {
-            const supported = await Linking.canOpenURL(overrideUrl);
-            if (supported) {
-                await Linking.openURL(overrideUrl);
-                return;
-            }
-        }
-        pushRoute(SETTINGS_ROUTES.reportIssue);
-    };
+    const [, handleReportIssue] = useReportIssueAction(() => pushRoute(SETTINGS_ROUTES.reportIssue));
 
     const handleSubscribe = async () => {
         trackPaywallButtonClicked();
-        const result = await sync.presentPaywall();
-        if (!result.success) {
-            Modal.alert(t('common.error'), result.error || t('errors.unknownError'));
-        }
-    };
-
-    const handleSupportUs = async () => {
-        const action = resolveSupportUsAction({ isPro });
-        if (action === 'github') {
-            await handleGitHub();
-            return;
-        }
-        await handleSubscribe();
+        navigateCatalogRoute(SETTINGS_ROUTES.plan);
     };
 
     // Use the multi-click hook for version clicks
@@ -177,17 +89,33 @@ export const SettingsView = React.memo(function SettingsView() {
 
     // Unfinished entries stay behind developer mode.
     const supportUs = showHiddenSettingsButtons ? {
-        subtitle: isPro ? t('settings.supportUsSubtitlePro') : t('settings.supportUsSubtitle'),
-        onPress: () => { void handleSupportUs(); },
+        subtitle: t('settings.supportUsSubtitle'),
+        onPress: () => { void handleSubscribe(); },
     } : null;
 
+    const belowFoldProps = {
+        appVersion,
+        automationsNeedLocalEnablement,
+        devModeEnabled,
+        handleGitHub,
+        handleReportIssue,
+        handleVersionClick,
+        onNavigate: navigateCatalogRoute,
+        router,
+        showAutomations,
+        showChangelog,
+        stage: belowFoldSettingsStage,
+        supportUs,
+    };
     const overview = (
         <>
-            {/* The lighter hub (lab H1): the same hub sections as the app home, in one column, without
-                the greeting and start box, setup as a checklist with its progress. Every section drops
-                out when it has nothing to say. */}
+            {/* The lighter hub (lab H1): the app home's sections, in one column, without the greeting and
+                start box; attention keeps what setup repairs, setup is a checklist with its progress. Every
+                section drops out when it has nothing to say. */}
             <HubIdentityHeader />
-            <HubAttentionSection />
+            <SettingsAttentionSection folded={!railVisible} />
+            {/* Without the rail the Settings pages lead, right under what needs you (owner 11-06, as in 0.2). */}
+            {railVisible ? null : <SettingsCatalogGroups {...belowFoldProps} />}
             <HubSetupSection presentation="checklist" />
             {/* Machines and Usage: Home's own widgets at their defaults, so both hubs show one thing. */}
             <OverviewMachinesSection testID="settings-overview-machines-section" />
@@ -195,29 +123,12 @@ export const SettingsView = React.memo(function SettingsView() {
             <HubSecuritySection />
             <HubQuickSettingsSection />
 
-            <SettingsBelowFoldSections
-                appVersion={appVersion}
-                automationsNeedLocalEnablement={automationsNeedLocalEnablement}
-                devModeEnabled={devModeEnabled}
-                handleGitHub={handleGitHub}
-                handleReportIssue={handleReportIssue}
-                handleVersionClick={handleVersionClick}
-                onNavigate={navigateCatalogRoute}
-                router={router}
-                showCatalogGroups={!railVisible}
-                showAutomations={showAutomations}
-                showChangelog={showChangelog}
-                showRateUs={showRateUs}
-                stage={belowFoldSettingsStage}
-                supportUs={supportUs}
-            />
+            <SettingsBelowFoldSections {...belowFoldProps} />
         </>
     );
 
-    return (
-        <ItemList style={{ paddingTop: 0 }}>
-            {/* The rail carries search where it is shown; otherwise the page does (phones). */}
-            {railVisible ? overview : <SettingsPageSearch>{overview}</SettingsPageSearch>}
-        </ItemList>
-    );
+    // The rail carries search where it is shown; otherwise the page does (phones) and owns its scroller.
+    return <HappierThemeSurfaceScope enabled={false}>{railVisible
+        ? <ItemList style={{ paddingTop: 0 }}>{overview}</ItemList>
+        : <SettingsPageSearch>{overview}</SettingsPageSearch>}</HappierThemeSurfaceScope>;
 });

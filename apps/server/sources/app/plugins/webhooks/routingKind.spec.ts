@@ -52,31 +52,34 @@ describe("plugin webhook routing-kind owner", () => {
     it("keeps contribution setup kinds on their own routing kind", () => {
         expect(isContributionSetupCompatibleWithRoutingKindV1({
             contributionRoutingKind: "accountEndpoint",
+            verifierKind: "github_hmac_sha256_v1",
             setupKind: "accountEndpointV1",
         })).toBe(true);
         expect(isContributionSetupCompatibleWithRoutingKindV1({
             contributionRoutingKind: "providerInstallation",
+            verifierKind: "github_hmac_sha256_v1",
             setupKind: "githubSharedInstallationV1",
         })).toBe(true);
         expect(isContributionSetupCompatibleWithRoutingKindV1({
             contributionRoutingKind: "accountEndpoint",
+            verifierKind: "github_hmac_sha256_v1",
             setupKind: "githubSharedInstallationV1",
         })).toBe(false);
         expect(isContributionSetupCompatibleWithRoutingKindV1({
             contributionRoutingKind: "providerInstallation",
+            verifierKind: "github_hmac_sha256_v1",
             setupKind: "accountEndpointV1",
+        })).toBe(false);
+        expect(isContributionSetupCompatibleWithRoutingKindV1({
+            contributionRoutingKind: "providerInstallation",
+            verifierKind: "slack_events_hmac_v1",
+            setupKind: "slackSharedInstallationV1",
+        })).toBe(true);
+        expect(isContributionSetupCompatibleWithRoutingKindV1({
+            contributionRoutingKind: "providerInstallation",
+            verifierKind: "github_hmac_sha256_v1",
+            setupKind: "slackSharedInstallationV1",
         })).toBe(false);
     });
 
-    it("keeps the generic shared-installation seam usable without a production producer", () => {
-        // No production shared GitHub App exists in Preview. The seam stays
-        // usable because the routing owner still admits the generic
-        // `githubSharedInstallationV1` setup for `providerInstallation`
-        // contributions; only the producer remains deferred.
-        expect(isContributionSetupCompatibleWithRoutingKindV1({
-            contributionRoutingKind: "providerInstallation",
-            setupKind: "githubSharedInstallationV1",
-        })).toBe(true);
-        expect(requiresProviderInstallationIdV1("providerInstallation")).toBe(true);
-    });
 });

@@ -1,32 +1,38 @@
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
+import { buildSessionPermissionChoiceActionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PermissionAnswerUnconfirmedNotice } from './PermissionAnswerUnconfirmedNotice';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
-import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { SessionPermissionDecisionActorV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import React, { useRef, useState } from 'react';
-import { View, Platform } from 'react-native';
+import { View, Platform, type LayoutChangeEvent } from 'react-native';
+import { HappierBodyEdgeContext, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { getPermissionFooterCopy } from '@/agents/catalog/permissionUiCopy';
 import {
-    answerSessionPermission,
     resolveSessionPermissionAnswerPolicy,
     resolveSessionPermissionBehavior,
-    supportsSessionPermissionRule,
     supportsSessionPermissionPersistence,
-    type SessionPermissionAnswer,
 } from '@/sync/ops/sessionPermissionAnswers';
 import { parseParenIdentifier } from "@happier-dev/session-core/tools";
 import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { PermissionDecisionButton } from './PermissionDecisionButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { PermissionFooterOfferedChoices } from './PermissionFooterOfferedChoices';
+import { useMountedPermissionDecision } from '@/components/sessions/composer/sessionPermissionComposer';
+import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
+import { PermissionFooterCatalogChoice } from './PermissionFooterCatalogChoice';
+import { isOfferedPermissionChoice } from './offeredChoiceLayout';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     clearPermissionAnswerUnconfirmed,
     isPermissionAnswerUnconfirmed,
@@ -49,6 +55,9 @@ type PermissionFooterProps = PromptResponseOrigin & {
         id: string;
         turnId?: string;
         source?: string;
+        nativeChoices?: NativePermissionChoicesV1;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
+        permissionOwnerLabel?: string;
         status: "pending" | "approved" | "denied" | "canceled";
         reason?: string;
         mode?: string;
@@ -119,6 +128,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s6,
+    },
+    buttonContainerStacked: {
+        flexDirection: 'column',
+        flexWrap: 'nowrap',
+        alignItems: 'flex-start',
+        gap: theme.space.s2,
     },
     // The decisions stay visible but visibly withheld while an answer is unconfirmed.
     buttonContainerWithheld: {
@@ -237,24 +252,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     loadingIndicatorAllowRule: {
         color: theme.colors.text.primary,
     },
-    actionError: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s6,
-        alignSelf: 'flex-start',
-        maxWidth: '100%',
-        paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s6,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.state.danger.border,
-        backgroundColor: theme.colors.state.danger.background,
-    },
-    actionErrorText: {
-        color: theme.colors.state.danger.foreground,
-        fontSize: 12,
-        flexShrink: 1,
-    },
     iconApproved: {
         color: theme.colors.permissionButton.allow.text,
     },
@@ -263,7 +260,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export const PermissionFooter: React.FC<PermissionFooterProps> = ({
+export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo(({
     permission,
     sessionId: sessionIdProp,
     executionRun,
@@ -280,11 +277,21 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
-    const agentState = source.useAgentState();
+    const requestPending = permission.status === 'pending';
+    const loadedRequest = source.useAgentStateSelection(
+        React.useCallback(
+            (state) => state?.requests?.[permission.id] ?? null,
+            [permission.id],
+        ),
+    );
+    const projectedRequest = source.usePendingPermissionRequest
+        ? source.usePendingPermissionRequest(requestPending && executionRun === undefined ? permission.id : null)
+        : source.usePendingRequests().permissionRequests.find(request => request.id === permission.id) ?? null;
     // A loaded request supersedes a retained transcript projection, including
     // clearing its source. Otherwise keep the request's projected scope.
-    const loadedRequest = agentState?.requests?.[permission.id];
     const requestSource = loadedRequest ? loadedRequest.source : permission.source;
+    const nativeChoices = projectedRequest ? projectedRequest.nativeChoices : loadedRequest ? loadedRequest.nativeChoices : permission.nativeChoices;
+    const nativeChoiceAvailability = projectedRequest?.nativeChoiceAvailability ?? permission.nativeChoiceAvailability;
     const onceOnlyApproval = executionRun === undefined
         && !supportsSessionPermissionPersistence(requestSource);
     const actions = source.actions;
@@ -294,13 +301,19 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     disabledReason = disabledReason ?? (executionRun === undefined ? interaction.permissionDisabledReason : undefined);
     const styles = stylesheet;
     const historicalAgentId = useHistoricalTranscriptAgentId();
-    const accountScopeResolution = useServerCredentialAccountScopeResolution(serverId);
-    const accountScope = serverId === undefined ? undefined
-        : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
     // The catalog write targets the request's Home; a tray card may leave `serverId` to the transcript source.
+    // When `serverId` is defined, both accountScope and catalogScope resolve the exact same Home scope.
     const catalogScopeResolution = useServerCredentialAccountScopeResolution(serverId ?? source.serverId ?? undefined);
     const catalogScope = catalogScopeResolution.kind === 'bound' ? catalogScopeResolution.scope : null;
+    const accountScope = serverId === undefined ? undefined : catalogScope;
     const alignedButtonStyle = alignFirstButtonToStart ? styles.buttonAlignedToStart : null;
+    // The shared narrow-row rule: where the decisions cannot share one line (a popover, a phone), they
+    // stack one per line in their order instead of wrapping into staggered rows.
+    const [stacked, setStacked] = useState(false);
+    const onDecisionsLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const next = isHappierPageRowNarrow(event.nativeEvent.layout.width);
+        setStacked((current) => (current === next ? current : next));
+    }, []);
     // The Session transport below is reachable only when no Execution Run owns
     // the request: that origin renders its own two decisions and never reads
     // or answers a Session.
@@ -308,9 +321,15 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const projectedTurnId = typeof permission.turnId === 'string' && permission.turnId.trim().length > 0
         ? permission.turnId.trim()
         : undefined;
+    const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
+        executionRun === undefined && source.kind === 'app' ? sessionId : null,
+        canApprovePermissions && permission.status === 'pending' && projectedTurnId
+            ? { requestId: permission.id, turnId: projectedTurnId } : null,
+    );
+    const denyLabel = hasRedirectDraft && !redirectsDraft ? t('agentInput.permissionRedirect.declineOnly') : t('common.no');
     const requestIdentity: PermissionRequestIdentity = {
         originId: executionRun === undefined ? `session:${sessionId}` : `executionRun:${executionRun.executionRunId}`,
-        serverId,
+        serverId: serverId ?? source.serverId ?? undefined,
         permissionId: permission.id,
         ...(projectedTurnId ? { turnId: projectedTurnId } : {}),
     };
@@ -321,6 +340,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const [storedLoadingForSessionPrefix, setLoadingForSessionPrefix] = useState(false);
     const [storedLoadingForSessionCommandName, setLoadingForSessionCommandName] = useState(false);
     const [storedLoadingExecPolicy, setLoadingExecPolicy] = useState(false);
+    const [storedLoadingChoiceId, setLoadingChoiceId] = useState<string | null>(null);
     const [storedActionFailure, setStoredActionFailure] = useState<PermissionActionFailureDisplay | null>(null);
     const permissionActionInFlight = useRef<PermissionActionInFlight | null>(null);
     const isMounted = useRef(true);
@@ -350,7 +370,6 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     }, []);
 
     // The request settling is what ends the unconfirmed state; a new request id has its own key.
-    const requestPending = permission.status === 'pending';
     React.useEffect(() => {
         if (!requestPending) clearPermissionAnswerUnconfirmed(requestKey);
     }, [requestPending, requestKey]);
@@ -363,20 +382,11 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const agentId = permission.status === 'pending'
         ? liveAgentId
         : (historicalAgentId ?? liveAgentId);
-    // An installed Agent's footer copy and behavior both come from its own
-    // descriptor, bundled or not; each owner already falls back to a neutral
-    // default for one that ships none, so the footer always renders and a
-    // pending request is always answerable.
-    //
-    // The read is scoped to the machine that owns this Session. An installed
-    // Agent's descriptor is a per-machine fact, and two machines can hold
-    // different versions of it: without the machine, a request on machine B
-    // could be answered with machine A's stop handling, permission-update or
-    // exec-policy behavior. Bundled behavior is local/static; projected external
-    // behavior therefore requires an owning machine and otherwise fails closed.
+    // Stored occurrences without offered choices use frozen predecessor
+    // response semantics. Live occurrences render their producer's choices;
+    // current descriptors do not decide those answers.
     const permissionBehavior = resolveSessionPermissionBehavior({ agentId, metadata, accountScope });
     const copy = getPermissionFooterCopy(permissionBehavior?.promptProtocol);
-    const permissionFooterBehavior = permissionBehavior?.footer;
     // The primary Allow once / Always for this session / Deny decisions share
     // one answer owner with the plugin UI Host API, so both mean the same
     // provider decision.
@@ -384,20 +394,31 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         permissionBehavior,
         suggestions: permission?.suggestions,
     });
+    const showingNativeDecisions = requestPending || nativeChoices === undefined;
+    const choices = resolveSessionPermissionChoices({ toolName, toolInput, source: requestSource,
+        nativeChoices, nativeChoiceAvailability: showingNativeDecisions ? nativeChoiceAvailability : undefined,
+        suggestions: permission.suggestions, permissionBehavior,
+        mcpTool: executionRun === undefined ? permission.mcpTool : undefined,
+        canWriteCatalog: showingNativeDecisions ? canApprovePermissions && catalogScope !== null : undefined });
+    const hasChoice = (id: typeof choices[number]['id']) => choices.some(choice => choice.id === id);
     const isCodexDecision = answerPolicy.protocol === 'codexDecision';
-    const shouldUsePermissionUpdates = answerPolicy.usePermissionUpdates;
-    const answerThroughSession = (answer: SessionPermissionAnswer) => answerSessionPermission({
-        requestId: permission.id,
-        ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
-        ...(requestSource !== undefined ? { source: requestSource } : {}),
-        toolName,
-        answer,
-        policy: answerPolicy,
-        respondToPermission: async (params) => { if (actions) await actions.respondToPermission(params); },
-    });
+    const submitPermissionChoice = async (choiceId: typeof choices[number]['id'], feedback?: string) => {
+        const choice = choices.find(candidate => candidate.id === choiceId);
+        if (!choice) return;
+        const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, feedback);
+        if (executionRun !== undefined && nativeChoice) {
+            await executionRun.respond?.({ requestId: permission.id, nativeChoice });
+            return;
+        }
+        await actions?.respondToPermission({
+            id: permission.id,
+            ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
+            ...choice.response,
+            ...(nativeChoice ? { nativeChoice } : {}),
+        });
+    };
     // MCP tools named by the catalog get the one choice that outlives the session (P8 U8.5, lab xa A).
-    const mcpIdentity = executionRun === undefined && !onceOnlyApproval && permission.mcpTool && permission.mcpTool.server !== 'happier'
-        ? permission.mcpTool : null;
+    const mcpIdentity = hasChoice('mcp_always_allow') ? permission.mcpTool : null;
     const alwaysAllowNode = mcpIdentity ? (
         <McpAlwaysAllowDecision
             requestId={permission.id}
@@ -408,7 +429,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
             canWriteCatalog={canApprovePermissions}
             pending={permission.status === 'pending'}
             answerForSession={async () => {
-                await answerThroughSession('allowForSession');
+                await submitPermissionChoice('always_allow');
                 markTranscriptPromptAnswered(source, permission.id);
             }}
             renderDecision={(decision) => (
@@ -427,15 +448,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
             )}
         />
     ) : null;
-    const execPolicyCommand = (() => {
-        const proposedAmendment = toolInput?.proposedExecpolicyAmendment ?? toolInput?.proposed_execpolicy_amendment;
-        if (Array.isArray(proposedAmendment)) {
-            return proposedAmendment.filter((part: unknown): part is string => typeof part === 'string' && part.length > 0);
-        }
-        return [];
-    })();
-    const canApproveExecPolicy = !onceOnlyApproval && permissionFooterBehavior?.supportsExecPolicyAmendment === true && execPolicyCommand.length > 0;
-    const shouldHandleStopWithoutSessionAbort = permissionFooterBehavior?.stopHandling === 'denyOnly';
+    const canApproveExecPolicy = hasChoice('allow_execpolicy');
 
     if (disabledReason === 'inactive') {
         return null;
@@ -447,13 +460,12 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     }
 
     if (!canApprovePermissions && permission.status === 'pending') {
-        const summary = formatPermissionRequestSummary({ toolName, toolInput });
         const disabledMessage =
             resolvePermissionDisabledMessage(disabledReason);
         return (
             <View style={{ marginTop: theme.space.s8, paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s12 }}>
                 <View style={{
-                    backgroundColor: theme.colors.surface.elevated,
+                    backgroundColor: glassContentFill(theme.colors.surface.elevated, theme.colors, { nested: true }),
                     borderRadius: 10,
                     borderWidth: 1,
                     borderColor: theme.colors.border.default,
@@ -466,9 +478,6 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                     <Text style={{ color: theme.colors.text.secondary }}>
                         {disabledMessage}
                     </Text>
-                    <Text style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
-                        {summary}
-                    </Text>
                 </View>
             </View>
         );
@@ -478,6 +487,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         action: PermissionActionFailureKind,
         setLoading: (loading: boolean) => void,
         operation: () => Promise<void>,
+        propagateFailure = false,
     ) => {
         if (!canApprovePermissions || (executionRun === undefined && actions === null)) return;
         if (isSamePermissionRequest(permissionActionInFlight.current?.requestIdentity ?? null, requestIdentity)) {
@@ -505,7 +515,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         } catch (error) {
             // The response may already be applied when its result was lost: withhold both decisions
             // for this request, even if the footer that sent it is gone, instead of inviting a blind resend.
-            if (readPermissionActionDisposition(error) === 'outcomeUnknown') markPermissionAnswerUnconfirmed(requestKey);
+            const disposition = readPermissionActionDisposition(error);
+            if (disposition === 'demoUnavailable') {
+                if (propagateFailure) throw error;
+                if (isMounted.current) presentDemoUnavailableNotice();
+                return;
+            }
+            if (disposition === 'outcomeUnknown') markPermissionAnswerUnconfirmed(requestKey, error);
             if (isMounted.current && permissionActionInFlight.current?.token === token) {
                 setStoredActionFailure((previousDisplay) => ({
                     requestIdentity,
@@ -522,6 +538,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                 // Keep the sanitized operational record, but do not project stale failure UI.
                 recordPermissionActionFailure(action, error, null);
             }
+            if (propagateFailure) throw error;
         } finally {
             if (permissionActionInFlight.current?.token === token) {
                 permissionActionInFlight.current = null;
@@ -543,22 +560,14 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                 await executionRun.respond?.({ requestId: permission.id, approved: true });
                 return;
             }
-            await answerThroughSession('allowOnce');
+            await submitPermissionChoice('allow');
         });
     };
 
     const handleApproveAllEdits = async () => {
-        if (onceOnlyApproval) return;
-        if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession) return;
-
+        if (permission.status !== 'pending' || isCurrentRequestLoading || !hasChoice('allow_all_edits')) return;
         await runPermissionAction('approve_all_edits', setLoadingAllEdits, async () => {
-            await actions?.respondToPermission({
-                id: permission.id, approved: true, mode: 'acceptEdits',
-                ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
-                ...(shouldUsePermissionUpdates ? {
-                    updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
-                } : {}),
-            });
+            await submitPermissionChoice('allow_all_edits');
         });
     };
 
@@ -567,93 +576,37 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || loadingForSessionPrefix || !toolName) return;
 
         await runPermissionAction('approve_for_session', setLoadingForSession, async () => {
-            await answerThroughSession('allowForSession');
+            await submitPermissionChoice('always_allow');
         });
     };
 
     const handleApproveForSessionSubcommand = async () => {
-        if (onceOnlyApproval) return;
-        if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || loadingForSessionPrefix || loadingForSessionCommandName || !toolName) return;
-
-        const command = extractShellCommand(toolInput);
-        const lower = toolName.toLowerCase();
-        if (!command || !(lower === 'bash' || lower === 'execute' || lower === 'shell')) return;
-
-        if (!isBroadShellGrantEligible(command)) return;
-        const parts = command.trim().split(/\s+/).filter(Boolean);
-        const cmd = parts[0];
-        const sub = parts[1];
-        const canUseSubcommand =
-            Boolean(cmd) &&
-            Boolean(sub) &&
-            !sub.startsWith('-') &&
-            // Only offer subcommand-level approvals for common subcommand CLIs.
-            ['git', 'npm', 'yarn', 'pnpm', 'cargo', 'docker', 'kubectl', 'gh', 'brew'].includes(cmd);
-        if (!canUseSubcommand) return;
-
+        if (permission.status !== 'pending' || isCurrentRequestLoading || !hasChoice('allow_subcommand')) return;
         await runPermissionAction('approve_for_session_subcommand', setLoadingForSessionPrefix, async () => {
-            const toolIdentifier = `${toolName}(${cmd} ${sub}:*)`;
-            if (shouldUsePermissionUpdates) {
-                const parsed = parseParenIdentifier(toolIdentifier);
-                const rules = [
-                    parsed
-                        ? { toolName: parsed.name, ...(parsed.spec ? { ruleContent: parsed.spec } : {}) }
-                        : { toolName: toolIdentifier },
-                ];
-                await actions?.respondToPermission({
-                    id: permission.id, approved: true,
-                    allowedTools: [toolIdentifier],
-                    updatedPermissions: [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }],
-                    ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
-                });
-            } else {
-                await actions?.respondToPermission({ id: permission.id, approved: true, allowedTools: [toolIdentifier], ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}) });
-            }
+            await submitPermissionChoice('allow_subcommand');
         });
     };
 
     const handleApproveForSessionCommandName = async () => {
-        if (onceOnlyApproval) return;
-        if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || loadingForSessionPrefix || loadingForSessionCommandName || !toolName) return;
-
-        const command = extractShellCommand(toolInput);
-        const lower = toolName.toLowerCase();
-        if (!command || !(lower === 'bash' || lower === 'execute' || lower === 'shell')) return;
-
-        if (!isBroadShellGrantEligible(command)) return;
-        const first = command.trim().split(/\s+/).filter(Boolean)[0];
-        if (!first) return;
-
+        if (permission.status !== 'pending' || isCurrentRequestLoading || !hasChoice('allow_command')) return;
         await runPermissionAction('approve_for_session_command', setLoadingForSessionCommandName, async () => {
-            const toolIdentifier = `${toolName}(${first}:*)`;
-            if (shouldUsePermissionUpdates) {
-                const parsed = parseParenIdentifier(toolIdentifier);
-                const rules = [
-                    parsed
-                        ? { toolName: parsed.name, ...(parsed.spec ? { ruleContent: parsed.spec } : {}) }
-                        : { toolName: toolIdentifier },
-                ];
-                await actions?.respondToPermission({
-                    id: permission.id, approved: true,
-                    allowedTools: [toolIdentifier],
-                    updatedPermissions: [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }],
-                    ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
-                });
-            } else {
-                await actions?.respondToPermission({ id: permission.id, approved: true, allowedTools: [toolIdentifier], ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}) });
-            }
+            await submitPermissionChoice('allow_command');
         });
     };
 
     const handleDeny = async () => {
         if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || executionRunAnswerPending) return;
+        if (redirectTarget && redirectsDraft && !answerUnconfirmedForRequest) {
+            mountedComposer?.redirect([redirectTarget]);
+            return;
+        }
 
         await runPermissionAction('deny', (loading) => setLoadingButton(loading ? 'deny' : null), async () => {
             if (executionRun !== undefined) {
                 await executionRun.respond?.({ requestId: permission.id, approved: false });
                 return;
             }
-            await answerThroughSession('deny');
+            await submitPermissionChoice('deny');
         });
     };
 
@@ -661,7 +614,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession) return;
 
         await runPermissionAction('stop', (loading) => setLoadingButton(loading ? 'abort' : null), async () => {
-            await actions?.respondToPermission({ id: permission.id, approved: false, decision: 'abort', ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}) });
+            await submitPermissionChoice('stop');
         });
     };
     
@@ -669,7 +622,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         if (permission.status !== 'pending' || loadingButton !== null || loadingForSession || loadingExecPolicy) return;
         
         await runPermissionAction('approve', (loading) => setLoadingButton(loading ? 'allow' : null), async () => {
-            await answerThroughSession('allowOnce');
+            await submitPermissionChoice('allow');
         });
     };
     
@@ -678,29 +631,14 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         if (permission.status !== 'pending' || loadingButton !== null || loadingForSession || loadingExecPolicy) return;
         
         await runPermissionAction('approve_for_session', setLoadingForSession, async () => {
-            await answerThroughSession('allowForSession');
+            await submitPermissionChoice('always_allow');
         });
     };
 
     const handleDecisionApproveExecPolicy = async () => {
-        if (permission.status !== 'pending' || loadingButton !== null || loadingForSession || loadingExecPolicy || !canApproveExecPolicy) return;
-
+        if (permission.status !== 'pending' || isCurrentRequestLoading || !hasChoice('allow_execpolicy')) return;
         await runPermissionAction('approve_execpolicy', setLoadingExecPolicy, async () => {
-            await actions?.respondToPermission({
-                id: permission.id, approved: true, decision: 'approved_execpolicy_amendment',
-                execPolicyAmendment: { command: execPolicyCommand },
-                ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
-            });
-        });
-    };
-    
-    // Shared by both prompt protocols: an Agent whose descriptor declares
-    // `stopHandling: 'denyOnly'` stops the tool call without aborting the run.
-    const handleStopWithoutSessionAbort = async () => {
-        if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || loadingExecPolicy) return;
-        
-        await runPermissionAction('stop', (loading) => setLoadingButton(loading ? 'abort' : null), async () => {
-            await actions?.respondToPermission({ id: permission.id, approved: false, decision: 'denied', ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}) });
+            await submitPermissionChoice('allow_execpolicy');
         });
     };
 
@@ -719,12 +657,6 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
 
     const shellToolNames = new Set(['bash', 'execute', 'shell']);
 
-    const isBroadShellGrantEligible = (command: string): boolean => {
-        const trimmed = command.trim();
-        if (!trimmed) return false;
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed) || /^unset(?:\s|$)/.test(trimmed)) return false;
-        return !/[;&|<>`\r\n]/.test(trimmed) && !trimmed.includes('$(');
-    };
 
     const matchesPrefix = (command: string, prefix: string): boolean => {
         if (!command || !prefix) return false;
@@ -854,38 +786,37 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
             testIDPrefix="permission-footer"
         />
     ) : actionFailure && isPending ? (
-        <View
-            testID="permission-footer.action-error"
-            accessibilityRole="alert"
-            style={styles.actionError}
-        >
-            <Icon name="warning-circle" size={14} color={theme.colors.state.danger.foreground} />
-            <Text style={styles.actionErrorText}>
-                {t('errors.operationFailed')} {t('errors.tryAgain')}
-            </Text>
-        </View>
+        // The footer draws its own edge (its answer buttons), so the line's glyph stands on it.
+        <HappierBodyEdgeContext.Provider value>
+            <SurfaceStateCard
+                testID="permission-footer.action-error"
+                kind="error"
+                size="line"
+                accessibilitySemantics="alert"
+                title={`${t('errors.operationFailed')} ${t('errors.tryAgain')}`}
+            />
+        </HappierBodyEdgeContext.Provider>
     ) : null;
 
     if (isApproved && permission.decisionActor?.kind === 'approvalReviewer') {
         return (
-            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+            <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 <Text testID="permission-footer.approvalReviewer">{t('roles.delegation.approvedByReviewer')}</Text>
             </View>
         );
     }
 
-    // An Execution Run settles a permission with one Boolean decision; the
-    // Session-only grants, exec-policy amendments and stop have no equivalent
-    // there, so only the neutral pair is offered.
-    if (executionRun !== undefined) {
+    // Historical Run requests keep their Boolean response; native offers use
+    // the same offered-choice presenter and their exact Run response target.
+    if (executionRun !== undefined && nativeChoices === undefined) {
         const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || executionRunAnswerPending;
         const decisions = [
             { key: 'allow', onPress: handleApprove, label: t('common.yes'), pendingStyle: styles.buttonTextAllow, spinnerColor: styles.loadingIndicatorAllow.color },
-            { key: 'deny', onPress: handleDeny, label: t('common.no'), pendingStyle: styles.buttonTextDeny, spinnerColor: styles.loadingIndicatorDeny.color },
+            { key: 'deny', onPress: handleDeny, label: denyLabel, pendingStyle: styles.buttonTextDeny, spinnerColor: styles.loadingIndicatorDeny.color },
         ] as const;
         return (
-            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <View style={[styles.buttonContainer, answerUnconfirmed && styles.buttonContainerWithheld]}>
+            <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                     {decisions.map((decision) => (
                         <PermissionDecisionButton
                             key={decision.key}
@@ -923,14 +854,67 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         );
     }
 
+    // Offered native choices (lab mb B) use the shared resolver's presentation order.
+    if (nativeChoices !== undefined) {
+        // In the composer's tray the composer is where feedback is written, so a narrow row says the refusal's
+        // short word; a redirect keeps its own explicit label (No / Decline only) at every width.
+        const offeredChoices = choices.filter(isOfferedPermissionChoice).map(choice => redirectTarget?.choice.id === choice.id && hasRedirectDraft
+            ? { ...choice, label: denyLabel, compactLabel: denyLabel }
+            : mountedComposer && choice.allowsFeedback && getSessionPermissionChoiceKind(choice) === 'deny'
+                ? { ...choice, compactLabel: t('common.no') } : choice);
+        const loadingChoiceId = isCurrentRequestLoading ? storedLoadingChoiceId : null;
+        const handleChoose = (choiceId: string, feedback?: string) => {
+            const choice = offeredChoices.find(candidate => candidate.id === choiceId);
+            if (!choice || !isPending || isCurrentRequestLoading || choice.availability?.allowed === false) return;
+            if (redirectTarget?.choice.id === choiceId && redirectsDraft && !answerUnconfirmedForRequest) {
+                mountedComposer?.redirect([redirectTarget]);
+                return;
+            }
+            const kind = getSessionPermissionChoiceKind(choice);
+            void runPermissionAction(kind, (loading) => setLoadingChoiceId(loading ? choiceId : null),
+                () => submitPermissionChoice(choiceId, feedback));
+        };
+        const choicesProps: React.ComponentProps<typeof PermissionFooterOfferedChoices> = {
+            choices: offeredChoices,
+            permissionOwnerLabel: projectedRequest?.permissionOwnerLabel ?? permission.permissionOwnerLabel,
+            primaryId: selectPrimaryPermissionChoice(offeredChoices),
+            disabled: !isPending || answerUnconfirmed || isCurrentRequestLoading,
+            busyChoiceId: loadingChoiceId,
+            feedbackPlacement: mountedComposer ? 'mounted' : 'noComposer',
+            onChoose: handleChoose,
+            primaryRef: primaryAnswerRef,
+            requestLabel: formatPermissionRequestDisplayHeadline({ toolName, toolInput, metadata: metadata ?? null }),
+        };
+        const catalogChoice = offeredChoices.find((choice): choice is typeof choice & Required<Pick<typeof choice, 'catalog' | 'followUp'>> =>
+            choice.catalog !== undefined && choice.followUp !== undefined);
+        const catalogConsent = catalogChoice ? <PermissionFooterCatalogChoice
+            choice={catalogChoice} requestId={permission.id} turnId={projectedTurnId}
+            scope={catalogScope} canWriteCatalog={canApprovePermissions} pending={isPending}
+            choicesProps={choicesProps}
+            answer={(feedback) => runPermissionAction(getSessionPermissionChoiceKind(catalogChoice),
+                (loading) => setLoadingChoiceId(loading ? catalogChoice.id : null),
+                () => submitPermissionChoice(catalogChoice.id, feedback), true)}
+        /> : null;
+        if (!isPending) return isApproved ? catalogConsent : null;
+
+        return (
+            <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
+                    {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}
+                </View>
+                {actionFailureNode}
+            </View>
+        );
+    }
+
     // Do not borrow a bundled Agent's approval semantics when the current
     // Agent did not publish a recognized prompt protocol. A single explicit
     // denial keeps the request answerable without granting any authority.
     if (copy.protocol === 'unavailable') {
         const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null;
         return (
-            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <View style={[styles.buttonContainer, answerUnconfirmed && styles.buttonContainerWithheld]}>
+            <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                     <PermissionDecisionButton
                         testID="permission-footer.deny"
                         ref={primaryAnswerRef}
@@ -966,7 +950,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                                     numberOfLines={1}
                                     ellipsizeMode="tail"
                                 >
-                                    {t(copy.denyKey)}
+                                    {hasRedirectDraft ? denyLabel : t(copy.denyKey)}
                                 </Text>
                             </View>
                         )}
@@ -981,8 +965,8 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     if (copy.protocol === 'codexDecision') {
         const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || loadingForSession || loadingExecPolicy;
         return (
-            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <View style={[styles.buttonContainer, answerUnconfirmed && styles.buttonContainerWithheld]}>
+            <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                     {/* Decision protocol: Yes button */}
                     <PermissionDecisionButton
                         testID="permission-footer.allow"
@@ -1063,7 +1047,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                     {alwaysAllowNode}
 
                     {/* Decision protocol: Yes, and don't ask for a session button */}
-                    {!onceOnlyApproval && (
+                    {hasChoice('always_allow') && (
                     <PermissionDecisionButton
                         testID="permission-footer.allow-for-session"
                         accessibilityRole="button"
@@ -1135,7 +1119,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                                     numberOfLines={1}
                                     ellipsizeMode="tail"
                                 >
-                                    {t('common.no')}
+                                    {denyLabel}
                                 </Text>
                             </View>
                         )}
@@ -1157,7 +1141,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                             isCodexAborted && styles.buttonSelected,
                             (isCodexApproved || isCodexApprovedForSession || isCodexApprovedExecPolicy) && styles.buttonInactive
                         ]}
-                        onPress={shouldHandleStopWithoutSessionAbort ? handleStopWithoutSessionAbort : handleStop}
+                        onPress={handleStop}
                         disabled={actionsDisabled}
                         activeOpacity={isPending ? 0.7 : 1}
                     >
@@ -1184,23 +1168,11 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     }
 
     // Render rule-update buttons for the non-decision protocol.
-    const showAllowForSessionSubcommand = !onceOnlyApproval && isShellTool && typeof commandForShell === 'string' && (() => {
-        if (!isBroadShellGrantEligible(commandForShell)) return false;
-        const parts = commandForShell.trim().split(/\s+/).filter(Boolean);
-        const cmd = parts[0];
-        const sub = parts[1];
-        return Boolean(cmd) && Boolean(sub) && !String(sub).startsWith('-') && ['git', 'npm', 'yarn', 'pnpm', 'cargo', 'docker', 'kubectl', 'gh', 'brew'].includes(String(cmd));
-    })();
-    const showAllowForSessionCommandName =
-        !onceOnlyApproval && isShellTool
-        && typeof commandForShell === 'string'
-        && isBroadShellGrantEligible(commandForShell)
-        && Boolean(commandForShell.trim().split(/\s+/).filter(Boolean)[0]);
     const primaryActionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || loadingAllEdits || loadingForSession;
     const ruleActionsDisabled = primaryActionsDisabled || loadingForSessionPrefix || loadingForSessionCommandName;
     return (
-        <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-            <View style={[styles.buttonContainer, answerUnconfirmed && styles.buttonContainerWithheld]}>
+        <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+            <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
                 <PermissionDecisionButton
                     testID="permission-footer.allow"
                     ref={primaryAnswerRef}
@@ -1239,8 +1211,9 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                 </PermissionDecisionButton>
 
                 {/* Allow All Edits button - only show for edit/write tools */}
-                {!onceOnlyApproval && (toolName === 'Edit' || toolName === 'MultiEdit' || toolName === 'Write' || toolName === 'NotebookEdit') && (
+                {hasChoice('allow_all_edits') && (
                     <PermissionDecisionButton
+                        testID="permission-footer.allow-all-edits"
                         accessibilityRole="button"
                         accessibilityState={{
                             disabled: primaryActionsDisabled,
@@ -1277,8 +1250,9 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                 )}
 
                 {/* Allow for session button - only show for non-edit, non-exit-plan tools */}
-                {!onceOnlyApproval && supportsSessionPermissionRule(toolName) && (
+                {hasChoice('always_allow') && (
                     <PermissionDecisionButton
+                        testID="permission-footer.allow-for-session"
                         accessibilityRole="button"
                         accessibilityState={{
                             disabled: ruleActionsDisabled,
@@ -1317,7 +1291,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                 {alwaysAllowNode}
 
                 {/* Allow subcommand for session (shell tools only) */}
-                {toolName && toolName !== 'Edit' && toolName !== 'MultiEdit' && toolName !== 'Write' && toolName !== 'NotebookEdit' && toolName !== 'exit_plan_mode' && toolName !== 'ExitPlanMode' && showAllowForSessionSubcommand && (
+                {hasChoice('allow_subcommand') && (
                     <PermissionDecisionButton
                         accessibilityRole="button"
                         accessibilityState={{
@@ -1360,7 +1334,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                 )}
 
                 {/* Allow command name for session (shell tools only) */}
-                {toolName && toolName !== 'Edit' && toolName !== 'MultiEdit' && toolName !== 'Write' && toolName !== 'NotebookEdit' && toolName !== 'exit_plan_mode' && toolName !== 'ExitPlanMode' && showAllowForSessionCommandName && (
+                {hasChoice('allow_command') && (
                     <PermissionDecisionButton
                         accessibilityRole="button"
                         accessibilityState={{
@@ -1431,7 +1405,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                                 numberOfLines={1}
                                 ellipsizeMode="tail"
                             >
-                                {t('common.no')}
+                                {denyLabel}
                             </Text>
                         </View>
                     )}
@@ -1452,7 +1426,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
                         isStopped && styles.buttonSelected,
                         (isApproved || isDeniedViaNo) && styles.buttonInactive,
                     ]}
-                    onPress={shouldHandleStopWithoutSessionAbort ? handleStopWithoutSessionAbort : handleStop}
+                    onPress={handleStop}
                     disabled={primaryActionsDisabled}
                     activeOpacity={isPending ? 0.7 : 1}
                 >
@@ -1480,4 +1454,4 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
             {actionFailureNode}
         </View>
     );
-};
+});

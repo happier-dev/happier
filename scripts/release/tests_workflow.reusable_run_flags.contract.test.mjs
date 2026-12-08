@@ -1,3 +1,4 @@
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -7,6 +8,69 @@ import YAML from 'yaml';
 import { withoutV03GateSkip } from './testsWorkflowTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
+
+test('reusable release validations isolate artifacts while retaining canonical source CI evidence', async () => {
+  const read = async (name) => YAML.parse(await readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+  const workflow = await read('tests');
+  assert.equal(workflow.on.workflow_call.inputs.artifact_namespace?.default, '', 'ordinary source CI retains its public artifact names');
+  assert.match(workflow.concurrency.group, /inputs\.artifact_namespace/, 'sibling validations must not replace pending invocations');
+  const uploads = [];
+  const downloads = [];
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    // The v0.3 source gate and its artifact consumers never run in explicit reusable calls.
+    if (id === 'gate' || id.startsWith('gate-')) continue;
+    for (const step of job.steps ?? []) {
+      if (!/upload-artifact|download-artifact|download-ci-cli-build/.test(step.uses ?? '')) continue;
+      assert.match(step.with.name, /inputs\.artifact_namespace/, `${step.name} must isolate repeated reusable invocations`);
+      (step.uses.includes('upload-artifact') ? uploads : downloads).push(step.with.name);
+    }
+  }
+  assert.match(workflow.jobs['gate-prepare'].if, /!inputs\.select_jobs_explicitly/);
+  assert.ok(uploads.some((name) => name.endsWith('ci-lane-summary')));
+  for (const name of downloads) assert.ok(uploads.includes(name), `download has no matching producer: ${name}`);
+  const verification = await read('release-verify');
+  const namespace = verification.jobs.verify.with.artifact_namespace;
+  assert.match(namespace, /inputs\.channel/);
+  for (const key of Object.keys(verification.on.workflow_call.inputs).filter((key) => /^candidate_.*_version$/.test(key))) {
+    assert.ok(namespace.includes(`inputs.${key}`), `${key} must distinguish sibling product verifications`);
+  }
+  const source = await read('release-source-validation');
+  assert.equal(source.jobs.platform.with.artifact_namespace, 'source-platform');
+  const render = (template, inputs) => template.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => {
+    if (expression.startsWith('github.')) {
+      const github = { workflow: 'Combined release', event_name: 'workflow_dispatch', ref: 'refs/heads/dev' };
+      assert.ok(expression.slice(7) in github, `Unsupported GitHub fixture field: ${expression}`);
+      return github[expression.slice(7)];
+    }
+    const optional = expression.match(/^inputs\.artifact_namespace != '' && (format\(.*\)) \|\| ''$/);
+    if (optional && !inputs.artifact_namespace) return '';
+    const format = (optional?.[1] ?? expression).match(/^format\('([^']*)', (inputs\.[a-z_]+(?:, inputs\.[a-z_]+)*)\)$/);
+    assert.ok(format, `Unsupported workflow format expression: ${expression}`);
+    const values = format[2].split(', ').map((field) => {
+      assert.ok(field.slice(7) in inputs, `Missing fixture input: ${field}`);
+      return inputs[field.slice(7)];
+    });
+    return format[1].replace(/\{(\d+)\}/g, (_, index) => {
+      assert.ok(Number(index) < values.length, `Missing format argument: ${index}`);
+      return values[Number(index)];
+    });
+  });
+  const versionInputs = Object.keys(verification.on.workflow_call.inputs).filter((key) => /^candidate_.*_version$/.test(key));
+  const namespaces = ['', source.jobs.platform.with.artifact_namespace];
+  for (const channel of ['preview', 'production']) {
+    for (const product of versionInputs) {
+      const inputs = Object.fromEntries(versionInputs.map((key) => [key, key === product ? '1.2.3' : '']));
+      namespaces.push(render(namespace, { ...inputs, channel }));
+    }
+  }
+  const summaryName = uploads.find((name) => name.endsWith('ci-lane-summary'));
+  const renderedNames = namespaces.map((artifact_namespace) => render(summaryName, { artifact_namespace }));
+  assert.equal(renderedNames[0], 'ci-lane-summary', 'ordinary source CI keeps its canonical summary');
+  assert.equal(new Set(renderedNames).size, namespaces.length, 'every channel/product invocation needs a distinct artifact name');
+  const renderedGroups = namespaces.map((artifact_namespace) => render(workflow.concurrency.group, { artifact_namespace }));
+  assert.equal(new Set(renderedGroups).size, namespaces.length, 'every channel/product invocation needs a distinct concurrency group');
+
+});
 
 async function readWorkflow(path) {
   return readFile(new URL(path, root), 'utf8');
@@ -21,31 +85,20 @@ function evaluateWorkflowExpression(expression, context) {
   return Function(`return (${body});`)();
 }
 
-test('push runs keep their complete verdict; only superseded pull request runs stop', async () => {
+test('busy-branch pushes supersede source CI while main and release calls finish', async () => {
   const parsed = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
   assert.equal(
     parsed?.concurrency?.group,
-    'tests-${{ github.workflow }}-${{ github.ref }}',
+    // The event keeps a scheduled run and a push to the same ref from replacing each other's pending run.
+    "tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}",
     'the reusable tests workflow must not share its caller concurrency group and cancel the caller',
   );
   const cancels = (event_name, ref_name) => evaluateWorkflowExpression(parsed.concurrency['cancel-in-progress'], { event_name, ref_name });
 
-  // Every exact-SHA push verdict consumer names its branch: nightly through
-  // --source-branch, release source validation through the dispatch's sourceRef.
-  const nightly = await readWorkflow('.github/workflows/nightly-dev.yml');
-  const dispatch = await readWorkflow('scripts/pipeline/release/validate-release-dispatch.mjs');
-  const consumed = new Set([
-    ...[...nightly.matchAll(/--source-branch (\w[\w.-]*)/gu)].map((match) => match[1]),
-    ...[...dispatch.matchAll(/sourceRef = '([^']+)'/gu)].map((match) => match[1]),
-  ]);
-  assert.deepEqual([...consumed].sort(), ['dev', 'preview']);
-  for (const branch of consumed) {
-    assert.equal(cancels('push', branch), false, `a later ${branch} push must not discard the consumed exact-SHA verdict`);
+  for (const branch of parsed.on.push.branches.map(branch => branch.includes('*') ? 'hotfix/0.3.1' : branch)) {
+    assert.equal(cancels('push', branch), branch === 'dev' || branch === 'v0.3');
   }
-  for (const branch of parsed.on.push.branches.filter((branch) => !consumed.has(branch))) {
-    assert.equal(cancels('push', branch), false, `${branch} push runs keep their complete verdict`);
-  }
-  assert.equal(cancels('push', 'v0.3'), false, 'v0.3 pushes arrive faster than a run lasts; cancelling would leave no completed verdict');
+  assert.equal(cancels('workflow_call', 'v0.3'), false);
   assert.equal(cancels('pull_request', '42/merge'), true);
   assert.equal(cancels('workflow_dispatch', 'v0.3'), false, 'a focused manual dispatch is never cancelled by the push policy');
 });
@@ -131,9 +184,21 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
     ['release_actor_guard', 'run_providers'],
     ['providers', 'run_providers'],
   ]) {
+    if (job === 'providers' || job === 'release_actor_guard') {
+      for (const atom of ['inputs.select_jobs_explicitly', `inputs.${input}`]) {
+        assert.ok(everyTruthyPathRequires(parsed.jobs[job].if, value => value === atom), `${job} must require ${atom}`);
+      }
+      continue;
+    }
+
     assert.equal(
       withoutV03GateSkip(parsed?.jobs?.[job]?.if),
-      `\${{ inputs.select_jobs_explicitly && inputs.${input} }}`,
+      job === 'self-host-schtasks-e2e'
+        ? "${{ (inputs.select_jobs_explicitly && inputs.run_self_host_schtasks) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_self_host_schtasks == 'true') }}"
+        : job === 'e2e-core-slow'
+          // This workflow's own nightly schedule runs the full journeys; a scheduled caller selects explicitly.
+          ? "${{ (inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule') }}"
+          : `\${{ inputs.select_jobs_explicitly && inputs.${input} }}`,
       `${job} must honor explicit reusable inputs even when GitHub preserves the caller event`,
     );
   }
@@ -203,5 +268,17 @@ test('native Windows service tests run on ordinary source CI while installer cer
   for (const step of job.steps.filter((step) => ['Prepare release validation workspaces', 'Run unified installer smoke'].includes(step.name))) {
     assert.match(step.if, /github\.base_ref == 'v0\.3'/);
     assert.match(step.if, /inputs\.select_jobs_explicitly/);
+  }
+});
+
+
+test('performance and release workflows preserve in-progress work', async () => {
+  const performance = YAML.parse(await readWorkflow('.github/workflows/performance.yml'));
+  for (const branch of ['dev', 'v0.3', 'main']) {
+    assert.equal(evaluateWorkflowExpression(performance.concurrency['cancel-in-progress'], { event_name: 'push', ref_name: branch }), false);
+  }
+  for (const name of ['release.yml', 'release-channel.yml']) {
+    const release = YAML.parse(await readWorkflow(`.github/workflows/${name}`));
+    assert.equal(release.concurrency['cancel-in-progress'], false);
   }
 });

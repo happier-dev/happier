@@ -1,6 +1,16 @@
 import type { VoiceAdapterId } from '@/voice/session/types';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+
+/** Projection of this attempt's admitted selection and initialized Run, authored by execution. */
+export type VoiceAgentRuntimeProjection = Readonly<{
+    serverId: string;
+    machineId: string | null;
+    backendTarget: BackendTargetRefV1;
+    ready: boolean;
+}>;
 
 export type VoiceMachineErrorKind = import('@happier-dev/protocol/voice/attemptPresentation').VoiceAttemptFailureKind;
 
@@ -16,11 +26,20 @@ export type VoiceMachineErrorPresentation =
 export type VoiceMachineError = Readonly<{
     kind: VoiceMachineErrorKind;
     reason: string;
+    /** Producer-authored operation diagnosis, distinct from the presentation policy phase. */
+    failureCause?: import('@/voice/runtime/voiceRuntimeFailureCode').VoiceRuntimeFailureCause;
+    effectAttempted?: boolean;
+    /** Sanitized provider prose admitted by the shared error-copy owner. */
+    providerMessage?: string;
+    providerError?: import('@happier-dev/protocol/providers/errors').ProviderErrorV1;
+    usageLimit?: Pick<import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunTurnStreamEventError,
+        'usageLimitRecovery' | 'usageLimitResetAtMs'>;
     phase: VoiceMachineErrorPhase;
     retryPolicy: VoiceMachineRetryPolicy;
     recoveryAction: VoiceMachineRecoveryAction;
     presentation: VoiceMachineErrorPresentation;
     recoverable: boolean;
+    uxDiagnostic?: ConnectedServiceUxDiagnosticV1;
 }>;
 
 export type VoiceConversationRuntimeState =
@@ -55,13 +74,15 @@ export type VoiceConversationRuntimeSnapshot = Readonly<{
     state: VoiceConversationRuntimeState;
     /** True only while the owning realtime controller is replacing its connection. */
     reconnecting: boolean;
-    /** True only while that controller has a scheduled reconnect slot to advance. */
+    /** The owning realtime controller admits Retry throughout reconnecting. */
     reconnectRetryAvailable?: boolean;
     micMuted: boolean;
     /** Teardown began without a connected runtime projection (startup, failure or disconnect). */
     endingBeforeConnect?: boolean;
     /** Speech application accepted by this attempt; pending preferences never write it. */
     inUseVoice?: VoiceConversationInUseVoice;
+    hostedLeaseWarningMinutes?: number;
     preparedInstructionsFor?: SessionAddress;
+    agentRuntime?: VoiceAgentRuntimeProjection;
     error: VoiceMachineError | null;
 }>;

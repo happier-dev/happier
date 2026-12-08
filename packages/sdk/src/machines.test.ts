@@ -9,6 +9,8 @@ describe('shared Machine protected Action material', () => {
   const actorMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(17) };
   const machineKey = new Uint8Array(32).fill(23);
   const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'machine',
+    suite: 'legacy',
     dataKey: machineKey,
     recipientPublicKey: deriveBoxPublicKeyFromSeed(actorMaterial.machineKey),
     randomBytes: (length) => new Uint8Array(length).fill(31),
@@ -76,6 +78,8 @@ describe('shared Machine protected Action material', () => {
     expect(resolve(null)).toEqual({ kind: 'unavailable' });
     expect(resolve(recipientEnvelope, 'key_pending')).toEqual({ kind: 'unavailable' });
     const otherEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine',
+      suite: 'legacy',
       dataKey: machineKey,
       recipientPublicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(5)),
       randomBytes: (length) => new Uint8Array(length).fill(29),

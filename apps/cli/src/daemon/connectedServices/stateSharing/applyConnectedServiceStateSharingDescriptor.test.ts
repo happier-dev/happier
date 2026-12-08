@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
@@ -10,6 +10,7 @@ import { parse, stringify } from 'smol-toml';
 import { codexStateSharingDescriptor } from '../../../../../../packages/plugins/codex/src/agent/auth/services/state/sharing/descriptor';
 import { reconcileCodexSharedJsonlState } from '../../../../../../packages/plugins/codex/src/agent/auth/services/home/sync/fixedJsonlState';
 import { verifyResumeReachableCodex } from '../../../../../../packages/plugins/codex/src/agent/auth/services/runtime/control/verifyResumeReachable';
+import { AGENT_STATE_SHARING_DESCRIPTOR } from '../../../../../../packages/plugins/claude/src/agent/definition';
 import { claudeAuthStateSharingDescriptor } from '../../../../../../packages/plugins/claude/src/agent/auth/services/stateSharing';
 import { verifyDeclaredResumeFileReachability } from './verifyDeclaredResumeFileReachability';
 
@@ -44,6 +45,95 @@ function createDescriptor(params: Readonly<{
 }
 
 describe('applyConnectedServiceStateSharingDescriptor', () => {
+  it('projects selected authentication and removes competing credential overrides without changing source settings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-selected-auth-config-'));
+    const sourceRoot = join(root, 'native');
+    const targetRoot = join(root, 'selected');
+    try {
+      await mkdir(sourceRoot);
+      const source = stringify({ theme: 'dark', auth: { preferred_method: 'api_key', auth_provider_command: 'fake-command', keep: 'native' },
+        models: { first: { api_key: 'fake-key', env_key: 'FAKE_AMBIENT', max_tokens: 123 }, second: { api_key: 'fake-other', name: 'other' } } });
+      await writeFile(join(sourceRoot, 'config.toml'), source);
+      await applyConnectedServiceStateSharingDescriptor({
+        descriptor: { ...createDescriptor({ configEntries: [{ path: 'config.toml', mode: 'force_copied' }] }),
+          transforms: [{ entry: 'config.toml', kind: 'rewrite_toml', spec: { setStringValues: {},
+            removeKeyPaths: [['auth', 'auth_provider_command'], ['models', '*', 'api_key'], ['models', '*', 'env_key']],
+            setStringValuesFromEnvironment: [{ path: ['auth', 'preferred_method'], environmentKey: 'FAKE_SELECTED_MODE',
+              values: { subscription: 'oidc', 'api-key': 'api_key' } }],
+          } }] },
+        nativeSourceContext: { sourceRoot, sourceEnv: {} },
+        target: { targetMaterializedRoot: targetRoot, targetMaterializedEnv: { FAKE_SELECTED_MODE: 'subscription' } },
+        configMode: 'copied', requestedStateMode: 'isolated', effectiveStateMode: 'isolated', cwd: root,
+      });
+      expect(parse(await readFile(join(targetRoot, 'config.toml'), 'utf8'))).toEqual({ theme: 'dark',
+        auth: { preferred_method: 'oidc', keep: 'native' }, models: { first: { max_tokens: 123 }, second: { name: 'other' } } });
+      expect(await readFile(join(sourceRoot, 'config.toml'), 'utf8')).toBe(source);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('keeps transformed native config parents private without changing source directory permissions', async () => {
+    if (process.platform === 'win32') return; // POSIX privacy bits have no Windows ACL meaning.
+    const root = await mkdtemp(join(tmpdir(), 'happier-private-transformed-config-'));
+    const sourceRoot = join(root, 'native');
+    const targetRoot = join(root, 'selected');
+    try {
+      await mkdir(join(sourceRoot, '.fx'), { recursive: true, mode: 0o755 });
+      const sourceMode = (await lstat(join(sourceRoot, '.fx'))).mode & 0o777;
+      await writeFile(join(sourceRoot, '.fx/settings.json'), '{"theme":"retained"}');
+      const input = {
+        descriptor: createDescriptor({ configEntries: [{ path: '.fx/settings.json', mode: 'force_copied' }] }),
+        nativeSourceContext: { sourceRoot, sourceEnv: {} },
+        target: { targetMaterializedRoot: targetRoot, targetMaterializedEnv: {} },
+        configMode: 'copied' as const, requestedStateMode: 'isolated' as const, effectiveStateMode: 'isolated' as const, cwd: root,
+        copyTransformByEntry: { '.fx/settings.json': (content: string) => JSON.stringify({ ...JSON.parse(content), provider: 'selected' }) },
+      };
+      const first = await applyConnectedServiceStateSharingDescriptor(input);
+      expect(JSON.parse(await readFile(join(targetRoot, '.fx/settings.json'), 'utf8'))).toEqual({ theme: 'retained', provider: 'selected' });
+      expect((await lstat(join(targetRoot, '.fx'))).mode & 0o777).toBe(0o700);
+      expect((await lstat(join(targetRoot, '.fx/settings.json'))).mode & 0o777).toBe(0o600);
+      // An unchanged replay must repair a parent retained from an older copy.
+      await chmod(join(targetRoot, '.fx'), 0o755);
+      await applyConnectedServiceStateSharingDescriptor({ ...input, existingManifest: first.manifest });
+      expect((await lstat(join(targetRoot, '.fx'))).mode & 0o777).toBe(0o700);
+      expect((await lstat(join(sourceRoot, '.fx'))).mode & 0o777).toBe(sourceMode);
+      expect(await readFile(join(sourceRoot, '.fx/settings.json'), 'utf8')).toBe('{"theme":"retained"}');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('honors the declared Claude fallback native-home override before the platform default', () => {
+    const homeDir = join(tmpdir(), 'claude-native-home-default');
+    const native = join(tmpdir(), 'claude-native-home-custom');
+    expect(resolveConnectedServiceNativeHomeRoot({
+      nativeHome: AGENT_STATE_SHARING_DESCRIPTOR.nativeHome,
+      sourceEnvironment: { HAPPIER_CLAUDE_CONFIG_DIR: native }, homeDir,
+    })).toBe(native);
+    expect(resolveConnectedServiceNativeHomeRoot({
+      nativeHome: AGENT_STATE_SHARING_DESCRIPTOR.nativeHome,
+      sourceEnvironment: { HAPPIER_CLAUDE_CONFIG_DIR: native, CLAUDE_CONFIG_DIR: homeDir }, homeDir,
+    })).toBe(homeDir);
+  });
+
+  it('preserves the configured native source home through a shared account materialization and rematerialization', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-native-source-'));
+    const sourceRoot = join(root, 'custom-native');
+    const targetRoot = join(root, 'account');
+    try {
+      await mkdir(join(sourceRoot, 'projects'), { recursive: true });
+      const result = await applyConnectedServiceStateSharingDescriptor({
+        descriptor: { ...AGENT_STATE_SHARING_DESCRIPTOR, providerId: 'claude' },
+        nativeSourceContext: { sourceRoot, sourceEnv: { CLAUDE_CONFIG_DIR: sourceRoot } },
+        target: { targetMaterializedRoot: targetRoot, targetMaterializedEnv: {} },
+        configMode: 'isolated', requestedStateMode: 'shared', effectiveStateMode: 'shared', cwd: root,
+      });
+      expect(await realpath(join(targetRoot, 'projects'))).toBe(await realpath(join(sourceRoot, 'projects')));
+      expect(result.envOverrides.HAPPIER_CLAUDE_NATIVE_CONFIG_DIR).toBe(sourceRoot);
+      expect(resolveConnectedServiceNativeHomeRoot({
+        nativeHome: AGENT_STATE_SHARING_DESCRIPTOR.nativeHome,
+        sourceEnvironment: { ...result.envOverrides, CLAUDE_CONFIG_DIR: targetRoot }, homeDir: root,
+      })).toBe(sourceRoot);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each(['shared', 'isolated'] as const)('recovers late native writes from displaced sessions before %s replacement', async (replacementMode) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-displaced-rollout-'));
     const sourceRoot = join(root, 'native');
@@ -276,11 +366,14 @@ describe('applyConnectedServiceStateSharingDescriptor', () => {
   });
 
 
-  it.each(['shared', 'isolated'] as const)('prepares declared missing history directories only for effective shared state: %s', async (stateMode) => {
+  it.each([
+    { stateMode: 'shared', kind: 'directory' }, { stateMode: 'isolated', kind: 'directory' },
+    { stateMode: 'shared', kind: 'file' }, { stateMode: 'isolated', kind: 'file' },
+  ] as const)('prepares declared missing history $kind only for effective $stateMode state', async ({ stateMode, kind }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-first-shared-state-'));
     const sourceRoot = join(root, 'native');
     const targetRoot = join(root, 'private');
-    const entries = [{ path: 'antigravity-acp/conversations', mode: 'linked', createIfMissing: 'directory' }] as const;
+    const entries = [{ path: 'antigravity-acp/conversations', mode: 'linked', createIfMissing: kind }] as const;
     try {
       await applyConnectedServiceStateSharingDescriptor({
         descriptor: { ...createDescriptor({ stateEntries: entries }), state: {
@@ -494,6 +587,10 @@ describe('applyConnectedServiceStateSharingDescriptor', () => {
 
   it('resolves native Agent homes from the declared environment key or its home-relative default', () => {
     expect(resolveConnectedServiceNativeHomeRoot({
+      nativeHome: { environmentKey: 'HOME', defaultRelativePath: '.' },
+      sourceEnvironment: {}, homeDir: '/users/example',
+    })).toBe('/users/example');
+    expect(resolveConnectedServiceNativeHomeRoot({
       nativeHome: {
         environmentKey: 'CODEX_HOME',
         defaultRelativePath: '.codex',
@@ -576,6 +673,30 @@ describe('applyConnectedServiceStateSharingDescriptor', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('materializes a declared real directory without sharing its symlinked source', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-real-state-directory-'));
+    const sourceRoot = join(root, 'source');
+    const targetRoot = join(root, 'target');
+    try {
+      const sessionEntry = '.fx/sessions';
+      await mkdir(join(sourceRoot, sessionEntry), { recursive: true });
+      await writeFile(join(sourceRoot, sessionEntry, 'session.json'), '{\"id\":\"fx\"}\n');
+      const result = await applyConnectedServiceStateSharingDescriptor({
+        descriptor: createDescriptor({
+          stateEntries: [{ path: sessionEntry, mode: 'linked', createIfMissing: 'directory', requiresRealDirectory: true }],
+        }),
+        nativeSourceContext: { sourceRoot, sourceEnv: {} },
+        target: { targetMaterializedRoot: targetRoot, targetMaterializedEnv: {} },
+        configMode: 'isolated', requestedStateMode: 'shared', effectiveStateMode: 'shared', cwd: root,
+      });
+
+      expect((await lstat(join(targetRoot, sessionEntry))).isSymbolicLink()).toBe(false);
+      await expect(readFile(join(targetRoot, sessionEntry, 'session.json'), 'utf8')).resolves.toBe('{\"id\":\"fx\"}\n');
+      expect(result.linkedStateEntries).toEqual([]);
+      expect(result.manifest.stateEntries).toEqual([sessionEntry]);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('fails fast in dev builds when native source root is nested under target root', async () => {

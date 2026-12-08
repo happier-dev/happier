@@ -1,23 +1,31 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHash, randomBytes as nodeRandomBytes, randomUUID } from 'node:crypto';
-import axios, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import axios from '@/api/client/credentialAxios';
+import { type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import tweetnacl from 'tweetnacl';
 
 import { createReviewCommentPrincipalSigningInputV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionIdV1Schema, ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
-import { buildReviewCommentPlainMutationTransportInputV1, ReviewCommentMutationActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/content';
-import { executeReviewCommentTransportV1 } from '@happier-dev/protocol/reviews/comments/transport';
+import { buildReviewCommentPlainMutationTransportInputV1, ReviewCommentMutationActionIdV1Schema, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
+import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, type ReviewCommentCreateBatchTransportResultV1, type ReviewCommentCreateBatchItemV1, type ReviewCommentCreateBatchExecutorV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
-import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1, AccountScopedCryptoMaterial } from '@happier-dev/protocol';
+import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
-import { createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { createConnectedServiceCredentialApi, type AccountEncryptionModeReadOptions } from '@/api/client/connectedServiceCredentialApi';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { readSettings, type StoredCredentials } from '@/persistence';
+import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 
 export type ReviewCommentActionExecutionOptions = Readonly<{
     signal?: AbortSignal;
@@ -26,11 +34,14 @@ export type ReviewCommentActionExecutionOptions = Readonly<{
 
 type ReviewCommentAccountEncryptionMode = 'plain' | 'e2ee' | 'unknown';
 
-export type ReviewCommentActionExecutor = (
+export type ReviewCommentCreateBatchItem = ReviewCommentCreateBatchItemV1;
+export type ReviewCommentActionExecutor = ((
     actionId: ReviewCommentActionIdV1,
     input: unknown,
     options?: ReviewCommentActionExecutionOptions,
-) => Promise<unknown>;
+) => Promise<unknown>) & {
+    createBatch?: ReviewCommentCreateBatchExecutorV1;
+};
 
 type JsonRecord = Record<string, unknown>;
 type ReviewCommentHttpMethod = 'get' | 'post' | 'patch';
@@ -59,14 +70,6 @@ function resolveAccountIdFromToken(token: string): string {
     const accountId = readAccountIdFromToken(token);
     if (!accountId) throw new Error('review_comment_account_identity_unavailable');
     return accountId;
-}
-
-function resolveAccountScopedMaterial(credentials: StoredCredentials): AccountScopedCryptoMaterial | null {
-    if (!credentials.encryption) return null;
-    if (credentials.encryption.type === 'legacy') {
-        return { type: 'legacy', secret: credentials.encryption.secret };
-    }
-    return { type: 'dataKey', machineKey: credentials.encryption.machineKey };
 }
 
 function isReviewCommentMutationAction(
@@ -175,12 +178,19 @@ function createReviewCommentPrincipalBodyHash(body: unknown): string {
         .digest('base64url');
 }
 
-async function resolveDefaultPrincipalSigningContext(): Promise<ReviewCommentPrincipalSigningContext> {
-    const [settings, identity] = await Promise.all([
-        readSettings(),
+function assertReviewCommentLogicalIntent(input: JsonRecord, principal: ReviewCommentPrincipalHeaderV1 | undefined): void {
+    if (principal?.currentIntent && principal.currentIntent.effectBodySha256Base64Url
+        !== createReviewCommentPrincipalBodyHash(omitKeys(input, ['eventEnvelope']))) {
+        throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'review_comment_permission_denied', error: 'review_comment_permission_denied' });
+    }
+}
+
+export async function resolveCliReviewCommentPrincipalSigningContext(admittedMachineId?: string): Promise<ReviewCommentPrincipalSigningContext> {
+    const [machineId, identity] = await Promise.all([
+        admittedMachineId ?? readActiveMachineId(),
         readOrCreateInstallationIdentity(),
     ]);
-    const machineId = typeof settings?.machineId === 'string' ? settings.machineId.trim() : '';
     if (!machineId) {
         throw new Error('review_comment_principal_machine_identity_required');
     }
@@ -197,7 +207,7 @@ async function signedReviewCommentPrincipalHeader(params: Readonly<{
     resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
     assertPrincipalCurrent?: (principal: ReviewCommentPrincipalHeaderV1) => void | Promise<void>;
 }>): Promise<ReviewCommentPrincipalHeaderV1> {
-    const signingContext = await (params.resolvePrincipalSigningContext ?? resolveDefaultPrincipalSigningContext)();
+    const signingContext = await (params.resolvePrincipalSigningContext ?? resolveCliReviewCommentPrincipalSigningContext)();
     await params.assertPrincipalCurrent?.(params.principal);
     const proof = {
         v: 1 as const,
@@ -242,18 +252,6 @@ async function encodeReviewCommentPrincipalHeader(params: Readonly<{
         .toString('base64url');
 }
 
-function readServerErrorCode(data: unknown): string | undefined {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        return undefined;
-    }
-    const record = data as JsonRecord;
-    return typeof record.error === 'string'
-        ? record.error
-        : typeof record.code === 'string'
-            ? record.code
-            : undefined;
-}
-
 function readServerErrorMessage(data: unknown, status: number): string {
     if (data && typeof data === 'object' && !Array.isArray(data)) {
         const message = (data as JsonRecord).message;
@@ -266,10 +264,18 @@ function readServerErrorMessage(data: unknown, status: number): string {
 
 function throwForReviewCommentHttpStatus(response: AxiosResponse<unknown>): never {
     const status = response.status;
-    const errorCode = isAuthenticationStatus(status)
-        ? 'not_authenticated'
-        : readServerErrorCode(response.data) ?? 'review_comment_request_failed';
-    throw createHttpStatusError(status, readServerErrorMessage(response.data, status), errorCode);
+    const message = readServerErrorMessage(response.data, status);
+    const error = isAuthenticationStatus(status)
+        ? createAuthenticationHttpStatusError(status, message, response.data)
+        : createHttpStatusError(status, message, readServerRefusalCode(response.data) ?? 'review_comment_request_failed');
+    const payload = response.data && typeof response.data === 'object' && !Array.isArray(response.data)
+        ? response.data as JsonRecord : {};
+    const refusal = readActionFailureEnvelope(response.data) ?? readActionFailureEnvelope({
+        ...payload, ok: false, errorCode: error.code!, error: payload.error ?? error.message,
+    })!;
+    throw Object.assign(error, {
+        cause: createActionExecuteFailureError(refusal),
+    });
 }
 
 async function executeReviewCommentHttpRequest(params: Readonly<{
@@ -301,20 +307,6 @@ async function executeReviewCommentHttpRequest(params: Readonly<{
     return response.data;
 }
 
-function readFailureCode(error: unknown): string {
-    if (error && typeof error === 'object' && !Array.isArray(error)) {
-        const code = (error as JsonRecord).code;
-        if (typeof code === 'string' && code.trim().length > 0) {
-            return code;
-        }
-    }
-    return 'review_comment_request_failed';
-}
-
-function readFailureMessage(error: unknown): string {
-    return error instanceof Error ? error.message : readFailureCode(error);
-}
-
 export function createCliReviewCommentActionExecutorFromCredentials(
     params: Readonly<{
         credentials: StoredCredentials;
@@ -334,44 +326,90 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         const mode = await readMode({ usage: 'fresh-authority', ...(signal ? { signal } : {}) });
         const code = mode === 'unknown' ? 'review_comment_encryption_mode_unavailable'
             : mode !== expected ? 'review_comment_encryption_mode_mismatch' : null;
-        if (code) throw Object.assign(new Error(code), { code });
+        if (code) throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
     };
-    return async (actionId, input, options) => {
+    const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
+        const held = await createCredentialedAccountArtifactStore(params.credentials).readForUpdate(reviewId,
+            { prepareRecipients: false, includeSharedAudience: false,
+                ...(options?.signal ? { signal: options.signal } : {}) });
+        if (!held) throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'review_comment_encryption_material_unavailable', error: 'review_comment_encryption_material_unavailable',
+        });
+        const binding = { artifactId: reviewId, expectedRevision: held.artifact.revision };
+        return { reviewId, mode: held.storageMode,
+            open: async content => held.openAssociatedContent({ ...binding, content }),
+            seal: async value => held.sealAssociatedContent({ ...binding, value }),
+            commitment: (purpose, canonicalInput) => held.associatedContentCommitment(
+                REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
+        };
+    };
+    const execute: ReviewCommentActionExecutor = async (actionId, input, options) => {
         const parsedActionId = ReviewCommentActionIdV1Schema.parse(actionId);
         const parsedInput = asRecord(ReviewCommentActionInputSchemasV1[parsedActionId].parse(input));
         if (parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list'
             || isReviewCommentMutationAction(parsedActionId)) {
-            const mode = await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-            if (mode === 'unknown') throw new Error('review_comment_encryption_mode_unavailable');
-            if (mode === 'e2ee' || parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list') {
+            const originalPrincipal = options?.principal;
+            const assertLogicalIntent = (context: Pick<ReviewCommentTransportContextV1, 'resource' | 'mode'>) => {
+                if (context.resource || context.mode === 'e2ee') assertReviewCommentLogicalIntent(parsedInput, originalPrincipal);
+            };
+            const requestTransport = async (request: ReviewCommentTransportRequestV1, writeMode?: 'plain' | 'e2ee') => {
+                const principal = originalPrincipal?.currentIntent && request.contentCommitment
+                    ? { ...originalPrincipal, currentIntent: { ...originalPrincipal.currentIntent,
+                        effectBodySha256Base64Url: request.contentCommitment } }
+                    : originalPrincipal;
+                const principalHeader = principal ? await encodeReviewCommentPrincipalHeader({
+                    principal, request,
+                    ...(params.resolvePrincipalSigningContext ? { resolvePrincipalSigningContext: params.resolvePrincipalSigningContext } : {}),
+                    assertPrincipalCurrent: async () => { if (originalPrincipal) await params.assertPrincipalCurrent?.(originalPrincipal); },
+                }) : undefined;
+                if (writeMode) await assertWriteMode(writeMode, options?.signal);
+                return executeReviewCommentHttpRequest({ credentials: params.credentials, request,
+                    ...(principalHeader ? { principalHeader } : {}), ...(options?.signal ? { signal: options.signal } : {}) });
+            };
+            const reviewId = typeof parsedInput.reviewId === 'string' ? parsedInput.reviewId : undefined;
+            if ((parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list') && !reviewId) {
+                const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
+                const shared = {
+                    input: parsedInput,
+                    randomBytes: params.randomBytes ?? ((length: number) => nodeRandomBytes(length)),
+                    request: requestTransport,
+                    resolveContext: async (boundReviewId: string | undefined) => {
+                        const existing = contexts.get(boundReviewId);
+                        if (existing) return existing;
+                        const pending = (async () => {
+                            const resource = boundReviewId ? await readResource(boundReviewId, options) : undefined;
+                            const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
+                            if (mode === 'unknown') throw createActionExecuteFailureError({ ok: false,
+                                errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
+                            const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
+                            const context = resource ? { accountId, mode, material: null, resource }
+                                : { accountId, mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials) };
+                            assertLogicalIntent(context);
+                            return context;
+                        })();
+                        contexts.set(boundReviewId, pending);
+                        return pending;
+                    },
+                };
+                return parsedActionId === 'reviews.comments.get'
+                    ? executeReviewCommentTransportV1({ actionId: 'reviews.comments.get', ...shared })
+                    : executeReviewCommentTransportV1({ actionId: 'reviews.comments.list', ...shared });
+            }
+            const resource = reviewId ? await readResource(reviewId, options) : undefined;
+            const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
+            if (mode === 'unknown') throw createActionExecuteFailureError({ ok: false,
+                errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
+            if (resource || mode === 'e2ee' || parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list') {
                 const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
-                const originalPrincipal = options?.principal;
-                if (mode === 'e2ee' && originalPrincipal?.currentIntent
-                    && originalPrincipal.currentIntent.effectBodySha256Base64Url !== createReviewCommentPrincipalBodyHash(omitKeys(parsedInput, ['eventEnvelope']))) {
-                    throw Object.assign(new Error('review_comment_permission_denied'), { code: 'review_comment_permission_denied' });
-                }
+                assertLogicalIntent({ resource, mode });
                 return executeReviewCommentTransportV1({
                     actionId: parsedActionId, input: parsedInput,
-                    context: { accountId, mode, material: mode === 'plain' ? null : resolveAccountScopedMaterial(params.credentials) },
+                    context: resource ? { accountId, mode, material: null, resource }
+                        : { accountId, mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials) },
                     actor: originalPrincipal?.actor ?? { kind: 'user', userId: accountId },
                     randomBytes: params.randomBytes ?? ((length) => nodeRandomBytes(length)),
-                    request: async (request) => {
-                        const principal = originalPrincipal?.currentIntent && request.contentCommitment
-                            ? { ...originalPrincipal, currentIntent: { ...originalPrincipal.currentIntent,
-                                effectBodySha256Base64Url: request.contentCommitment } }
-                            : originalPrincipal;
-                        const principalHeader = principal ? await encodeReviewCommentPrincipalHeader({
-                            principal, request,
-                            ...(params.resolvePrincipalSigningContext ? { resolvePrincipalSigningContext: params.resolvePrincipalSigningContext } : {}),
-                            assertPrincipalCurrent: async () => { if (originalPrincipal) await params.assertPrincipalCurrent?.(originalPrincipal); },
-                        }) : undefined;
-                        if (originalPrincipal) await params.assertPrincipalCurrent?.(originalPrincipal);
-                        if (request.path === '/v1/reviews/comments/mutations/commit') {
-                            await assertWriteMode(mode, options?.signal);
-                        }
-                        return executeReviewCommentHttpRequest({ credentials: params.credentials, request,
-                            ...(principalHeader ? { principalHeader } : {}), ...(options?.signal ? { signal: options.signal } : {}) });
-                    },
+                    request: request => requestTransport(request,
+                        !resource && request.path === '/v1/reviews/comments/mutations/commit' ? mode : undefined),
                 });
             }
         }
@@ -379,10 +417,11 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         let publicationContext: ReviewCommentPublicationCryptoContextV1 | null = null;
         if (parsedActionId === 'reviews.comments.claimPublicationDispatch') {
             const mode = await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-            if (mode === 'unknown') throw new Error('review_comment_encryption_mode_unavailable');
+            if (mode === 'unknown') throw createActionExecuteFailureError({ ok: false,
+                errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
             publicationContext = {
                 accountId: (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token),
-                mode, material: mode === 'plain' ? null : resolveAccountScopedMaterial(params.credentials),
+                mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials),
             };
             requestInput = asRecord(buildReviewCommentPublicationTransportRequestV1({
                 input: parsedInput as ReviewCommentClaimPublicationDispatchRequestV1,
@@ -414,9 +453,6 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                     : {}),
             })
             : undefined;
-        if (options?.principal) {
-            await params.assertPrincipalCurrent?.(options.principal);
-        }
         if (publicationContext || isReviewCommentMutationAction(parsedActionId)) {
             await assertWriteMode(publicationContext?.mode ?? 'plain', options?.signal);
         }
@@ -431,6 +467,94 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         });
         return ReviewCommentActionOutputSchemasV1[parsedActionId].parse(output);
     };
+    execute.createBatch = async (items, options) => {
+        if (!items.length) return [];
+        let signingContext: Promise<ReviewCommentPrincipalSigningContext> | undefined;
+        const resolvePrincipalSigningContext = () => signingContext ??= (
+            params.resolvePrincipalSigningContext ?? resolveCliReviewCommentPrincipalSigningContext)();
+        const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
+        const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
+        const results: ReviewCommentCreateBatchTransportResultV1[] = [];
+        const resolved: Array<{ index: number; input: JsonRecord; context: ReviewCommentTransportContextV1; actor: ReviewCommentPrincipalHeaderV1['actor'] }> = [];
+        for (const [index, item] of items.entries()) {
+            try {
+                // Verify the logical intent before its keyed commitment replaces the body hash.
+                assertReviewCommentLogicalIntent(asRecord(item.input), item.principal);
+                const reviewId = item.input.reviewId;
+                let context = contexts.get(reviewId);
+                if (!context) {
+                    context = (async () => {
+                        const resource = reviewId ? await readResource(reviewId, options) : undefined;
+                        const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
+                        if (mode === 'unknown') throw Object.assign(new Error('review_comment_encryption_mode_unavailable'),
+                            { code: 'review_comment_encryption_mode_unavailable' });
+                        return { accountId, mode, material: resource || mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials),
+                            ...(resource ? { resource } : {}) };
+                    })();
+                    contexts.set(reviewId, context);
+                }
+                resolved.push({ index, input: asRecord(item.input), context: await context,
+                    actor: item.principal?.actor ?? { kind: 'user' as const, userId: accountId } });
+            } catch (error) { results[index] = { ok: false, ...normalizeActionExecutorThrownError(error) }; }
+        }
+        const batchResults = await executeReviewCommentCreateBatchTransportV1({ items: resolved,
+            randomBytes: params.randomBytes ?? (length => nodeRandomBytes(length)),
+            request: async batch => {
+                const currentness = new Map<string, Promise<void>>();
+                const assertPrincipalCurrent = async (principal: ReviewCommentPrincipalHeaderV1) => {
+                    const intent = principal.currentIntent;
+                    if (!intent) {
+                        await params.assertPrincipalCurrent?.(principal);
+                        return;
+                    }
+                    const { effectBodySha256Base64Url: _effect, ...admittedIntent } = intent;
+                    const key = stringifyReviewCommentPrincipalCanonicalJsonV1(intent.kind === 'execution_run_host_action'
+                        ? [intent.kind, intent.pluginId, intent.sourceCustody]
+                        : [principal.actor, principal.workflowScope, admittedIntent]);
+                    let pending = currentness.get(key);
+                    if (!pending) {
+                        pending = Promise.resolve().then(() => params.assertPrincipalCurrent?.(principal));
+                        currentness.set(key, pending);
+                    }
+                    await pending;
+                };
+                const signed = await Promise.all(batch.items.map(async request => {
+                    try {
+                        const principal = items[resolved[request.itemIndex]!.index]!.principal;
+                        const rebound = principal?.currentIntent && request.contentCommitment
+                            ? { ...principal, currentIntent: { ...principal.currentIntent, effectBodySha256Base64Url: request.contentCommitment } } : principal;
+                        const principalHeader = rebound ? await encodeReviewCommentPrincipalHeader({ principal: rebound, request,
+                            resolvePrincipalSigningContext,
+                            assertPrincipalCurrent: async () => { if (principal) await assertPrincipalCurrent(principal); },
+                        }) : undefined;
+                        return { ok: true as const, value: { input: request.body, ...(principalHeader ? { principalHeader } : {}) } };
+                    } catch (error) {
+                        return { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+                    }
+                }));
+                const batchItems = signed.flatMap(result => result.ok ? [result.value] : []);
+                if (!batchItems.length) return { items: signed };
+                if (batch.path.endsWith('/commitBatch') && resolved.some(item => !item.context.resource)) {
+                    const mode = resolved.find(item => !item.context.resource)!.context.mode;
+                    await assertWriteMode(mode, options?.signal);
+                }
+                const response = await executeReviewCommentHttpRequest({ credentials: params.credentials,
+                    request: { method: 'post', path: batch.path, body: { items: batchItems } },
+                    ...(options?.signal ? { signal: options.signal } : {}) });
+                if (signed.every(result => result.ok)) return response;
+                const responseItems = asRecord(response).items;
+                if (!Array.isArray(responseItems) || responseItems.length !== batchItems.length) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'review_comment_content_binding_mismatch',
+                        error: 'Review comment batch response does not match its signed requests' });
+                }
+                let responseIndex = 0;
+                return { items: signed.map(result => result.ok ? responseItems[responseIndex++] : result) };
+            },
+        });
+        batchResults.forEach((result, index) => { results[resolved[index]!.index] = result; });
+        return results;
+    };
+    return execute;
 }
 
 export function createCliReviewCommentRpcActionExecutorFromCredentials(
@@ -459,8 +583,7 @@ export function createCliReviewCommentRpcActionExecutorFromCredentials(
             } catch (error) {
                 return {
                     ok: false,
-                    errorCode: readFailureCode(error),
-                    error: readFailureMessage(error),
+                    ...normalizeActionExecutorThrownError(error),
                 };
             }
         },

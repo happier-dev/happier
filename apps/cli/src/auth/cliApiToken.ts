@@ -1,5 +1,6 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 
 import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from './cliApiTokenEnvironment';
 export { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV, stripCliApiTokenEnvironment, takeCliApiTokenEnvironment } from './cliApiTokenEnvironment';
@@ -55,13 +56,13 @@ function resolveInvocationCredential(env: NodeJS.ProcessEnv): string | null {
 }
 
 /** Generic credential readers and HTTP transports receive only the bearer. */
-export function resolveCliApiToken(env: NodeJS.ProcessEnv = process.env): string | null {
+export function resolveCliApiToken(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string | null {
   const credential = resolveInvocationCredential(env);
   return credential === null ? null : parseAccountApiTokenCredentialV1(credential)?.bearer ?? credential;
 }
 
 /** Only the in-process SDK may consume the matching invocation's local secret. */
-export function resolveCliApiTokenForSdk(bearer: string, env: NodeJS.ProcessEnv = process.env): string {
+export function resolveCliApiTokenForSdk(bearer: string, env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string {
   const credential = resolveInvocationCredential(env);
   return credential !== null && parseAccountApiTokenCredentialV1(credential)?.bearer === bearer
     ? credential
@@ -75,7 +76,7 @@ export function resolveCliApiTokenForSdk(bearer: string, env: NodeJS.ProcessEnv 
  * their local wrapping secret never crosses a child boundary.
  */
 export function buildCliApiTokenContinuationEnvironment(
-  environment: NodeJS.ProcessEnv = process.env,
+  environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): Record<string, string> {
   const credential = resolveInvocationCredential(environment);
   if (credential === null) return {};
@@ -109,38 +110,22 @@ export function takePrefixCliApiTokenFlag(args: readonly string[]): Readonly<{
   return null;
 }
 
-const SENSITIVE_CLI_VALUE_FLAGS = new Set([
-  '--api-token',
-  '--password',
-  '--current-password',
-  '--new-password',
-  '--key',
-  '--recovery-key',
-  '--token',
-  '--invitation-token',
-  '--verification-token',
-  '--reauth-proof-json',
-]);
+/** One declaration of secret CLI flags and their supported stdin aliases. */
+export const SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS = Object.freeze([
+  { flag: '--api-token' },
+  { flag: '--password', stdinField: 'password' },
+  { flag: '--current-password', stdinField: 'currentPassword' },
+  { flag: '--new-password', stdinField: 'newPassword' },
+  { flag: '--key', stdinField: 'recoveryKey' },
+  { flag: '--recovery-key' },
+  { flag: '--token', stdinField: 'resetToken' },
+  { flag: '--invitation-token', stdinField: 'invitationToken' },
+  { flag: '--verification-token', stdinField: 'verificationToken' },
+  { flag: '--reauth-proof-json' },
+] as const);
+export const SENSITIVE_CLI_VALUE_FLAG_NAMES = Object.freeze(SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS.map(({ flag }) => flag));
+const SENSITIVE_CLI_VALUE_FLAGS: ReadonlySet<string> = new Set(SENSITIVE_CLI_VALUE_FLAG_NAMES);
 
-/** Redacts secret-bearing CLI compatibility spellings before argv reaches logs or command contexts. */
-export function redactCliApiTokenArgv(argv: readonly string[]): string[] {
-  const redacted: string[] = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const value = String(argv[index] ?? '');
-    if (SENSITIVE_CLI_VALUE_FLAGS.has(value)) {
-      redacted.push(value);
-      if (index + 1 < argv.length) {
-        redacted.push('<redacted>');
-        index += 1;
-      }
-      continue;
-    }
-    const equals = value.indexOf('=');
-    if (equals > 0 && SENSITIVE_CLI_VALUE_FLAGS.has(value.slice(0, equals))) {
-      redacted.push(`${value.slice(0, equals)}=<redacted>`);
-      continue;
-    }
-    redacted.push(value);
-  }
-  return redacted;
+export function isSensitiveCliValueFlag(flag: string): boolean {
+  return SENSITIVE_CLI_VALUE_FLAGS.has(flag);
 }

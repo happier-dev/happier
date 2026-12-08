@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Linking, View } from 'react-native';
+import { View } from 'react-native';
 import {
   UsageAgentMoons,
   UsageAroundThePeriod,
@@ -13,8 +13,10 @@ import {
   UsageWeeksSkyline,
 } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
-import type { UsageBodyProps } from './usageBodyKit';
-import { useUsageChartHost } from './usageChartHost';
+import { type UsageBodyProps, joinUsageCaption, useUsageCardCaptionFacts } from './usageBodyKit';
+import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { usageActiveDayBasis, useUsageChartHost } from './usageChartHost';
+import type { UsageCalendarArtStyle } from './usageRhythmStyle';
 import {
   usageAtmosphereLabels,
   usageCalendarLabels,
@@ -28,7 +30,7 @@ import { projectUsagePlanetFamilyModels } from './usageChartModels';
 import {
   UsageChartPending,
   UsageOrbitBody,
-  useStyleCaption,
+  useRhythmStyleName,
 } from './UsageChartStyleBodies';
 
 /**
@@ -36,32 +38,8 @@ import {
  * feeds the shared bodies with the app's Agent identities, Brand planet and wording.
  */
 
-export type UsageCalendarArtStyle =
-  | 'ninetyPlanets'
-  | 'streakThread'
-  | 'weeksSkyline'
-  | 'daysOnSurface'
-  | 'ringedStreaks'
-  | 'aroundPeriod';
-export const USAGE_CALENDAR_ART_STYLES: readonly UsageCalendarArtStyle[] = [
-  'ninetyPlanets',
-  'streakThread',
-  'weeksSkyline',
-  'daysOnSurface',
-  'ringedStreaks',
-  'aroundPeriod',
-];
-export function isUsageCalendarArtStyle(
-  style: string | undefined,
-): style is UsageCalendarArtStyle {
-  return (
-    style !== undefined &&
-    (USAGE_CALENDAR_ART_STYLES as readonly string[]).includes(style)
-  );
-}
-
 /** The Style's own name, shared with its option in the Style input. */
-const CALENDAR_STYLE_NAME = {
+export const CALENDAR_STYLE_NAME = {
   ninetyPlanets: 'usage.board.charts.inputPlanets',
   streakThread: 'usage.board.charts.inputThread',
   weeksSkyline: 'usage.board.charts.inputSkyline',
@@ -81,10 +59,17 @@ function usePlanetFamilyModels(props: UsageBodyProps) {
   );
 }
 
+/** The frame names the period these portraits draw; their own labels carry the figures. */
+function usePeriodCaption(props: UsageBodyProps) {
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
+}
+
 function Pending(props: UsageBodyProps) {
   return (
     <UsageChartPending
       slice={props.slice}
+      onRetry={props.model.refresh}
       testID={props.testID}
       title={t('usage.board.charts.needsDataTitle')}
       reason={t('usage.board.charts.needsCalendarReason')}
@@ -97,7 +82,9 @@ export function UsageCalendarArtStyleBody(
   props: UsageBodyProps & Readonly<{ style: UsageCalendarArtStyle }>,
 ) {
   const styleName = t(CALENDAR_STYLE_NAME[props.style]);
-  useStyleCaption(styleName);
+  // Its lit days and streaks count days with recorded usage, unlike Sky's measure (W2).
+  const { period: shownPeriod } = useUsageCardCaptionFacts(props.query);
+  useRhythmStyleName(styleName, joinUsageCaption(shownPeriod, usageActiveDayBasis('usage')) || null);
   const host = useUsageChartHost(props.serverId);
   const models = usePlanetFamilyModels(props);
   if (!models) return <Pending {...props} />;
@@ -159,6 +146,8 @@ export function UsageCalendarArtStyleBody(
 export function UsageMoonsBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const models = usePlanetFamilyModels(props);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, models?.moons.agents.length ? usageActiveDayBasis('usage') : null));
   if (!models) return <Pending {...props} />;
   const agents = models.moons.agents.flatMap((member) =>
     member.agentId === null ? [] : [host.agent(member.agentId)],
@@ -179,13 +168,12 @@ export function UsageMoonsBody(props: UsageBodyProps) {
 
 export function UsageMachinesBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  const models = usePlanetFamilyModels(props);
-  if (!models) return <Pending {...props} />;
+  usePeriodCaption(props);
   return (
     <UsageMachines
       theme={host.theme}
       paint={host.paint}
-      model={models.machines}
+      model={{ kinds: null, coverage: { status: 'unavailable', method: 'unknown' } }}
       renderPlanet={host.renderPlanet}
       labels={usageMachinesLabels()}
       label={t('usage.widgets.usage_machines')}
@@ -196,10 +184,8 @@ export function UsageMachinesBody(props: UsageBodyProps) {
 
 export function UsageProjectsBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
+  usePeriodCaption(props);
   const models = usePlanetFamilyModels(props);
-  const open = React.useCallback((url: string) => {
-    void Linking.openURL(url);
-  }, []);
   if (!models) return <Pending {...props} />;
   return (
     <UsageProjects
@@ -207,7 +193,6 @@ export function UsageProjectsBody(props: UsageBodyProps) {
       paint={host.paint}
       model={models.projects}
       labels={usageProjectsLabels()}
-      onOpen={open}
       label={t('usage.widgets.usage_projects')}
       testID={`${props.testID}.projects`}
     />
@@ -216,6 +201,7 @@ export function UsageProjectsBody(props: UsageBodyProps) {
 
 export function UsageAtmosphereBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
+  usePeriodCaption(props);
   const models = usePlanetFamilyModels(props);
   if (!models?.atmosphere) return <Pending {...props} />;
   return (

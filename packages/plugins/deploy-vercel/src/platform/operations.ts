@@ -1,0 +1,472 @@
+import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { projectDeploymentTargetHttpFailureV1, projectPluginFailureText } from '@happier-dev/plugin-sdk';
+import type {
+  DeploymentTargetDeployInputV1, DeploymentTargetUploadDeployInputV1, DeploymentTargetProviderIdentityV1,
+  DeploymentTargetRepositoryAccessV1,
+  DeploymentTargetRoleFailureV1, DeploymentTargetRoleResultV1,
+} from '@happier-dev/plugin-sdk';
+import type { HttpMethod, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
+import { projectVercelDeploymentAddresses } from './addresses.js';
+import type { VercelEnvironment, VercelSelection } from './selection.js';
+
+const origin = 'https://api.vercel.com';
+export const githubAppGrantUrl = 'https://github.com/apps/vercel/installations/new';
+type Repository = DeploymentTargetRepositoryAccessV1['repository'];
+type ProjectCoordinates = Pick<DeploymentTargetProviderIdentityV1, 'providerAccountId' | 'providerResourceId'>;
+type Selection = Readonly<{
+  providerIdentity: ProjectCoordinates;
+  providerEnvironment: VercelEnvironment;
+  repository: Repository;
+  sourceMethod?: (DeploymentTargetDeployInputV1 | DeploymentTargetUploadDeployInputV1)['sourceMethod'];
+}>;
+type ObservationInput = Readonly<{ providerIdentity: DeploymentTargetProviderIdentityV1; providerDeploymentId?: string }>;
+export type VercelPlatformContext = Readonly<{
+  http: Pick<HttpService, 'request'>;
+  signal: AbortSignal;
+  now(): number;
+}>;
+export type VercelAccountIo = Readonly<{
+  signal: AbortSignal;
+  services: Readonly<{ http?: VercelPlatformContext['http'] }>;
+  now?(): number;
+}>;
+
+export function vercelAccountIo(context: VercelAccountIo): VercelPlatformContext {
+  if (!context.services.http) throw new PluginError({ code: 'client_required' });
+  return { http: context.services.http, signal: context.signal, now: context.now ?? Date.now };
+}
+export type VercelProjectPreparation = Readonly<{
+  providerIdentity: DeploymentTargetProviderIdentityV1;
+  providerEnvironment: VercelEnvironment;
+  repositoryAccess?: DeploymentTargetRepositoryAccessV1;
+  projectName: string;
+  reviewNotice?: string;
+  gitSource?: VercelGitSource;
+  gitBranch?: string;
+}>;
+type Outcome = DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1;
+type VercelRequestOperation = readonly [intent: 'read' | 'write', method: HttpMethod];
+type Phase = DeploymentTargetRoleFailureV1['phase'];
+
+function failure(code: DeploymentTargetRoleFailureV1['code'], phase: Phase,
+  cause?: Readonly<{ error: unknown } | { status: number }>): DeploymentTargetRoleFailureV1 {
+  const result: DeploymentTargetRoleFailureV1 = { v: 1, code, phase, retryable: false };
+  const transportFailure = cause && 'error' in cause;
+  const diagnosed = code === 'deployment_unavailable' ? withActionFailureDiagnostic(result, { phase: `deployment.vercel.${phase}`,
+    causeKind: transportFailure ? 'native_failure' : 'not_found', error: transportFailure ? cause.error : undefined }) : result;
+  if (cause) Object.defineProperty(diagnosed, 'failureCause', {
+    value: projectActionFailureCauseV1('error' in cause ? cause.error : { name: 'Error', status: cause.status },
+      `deployment.provider.${phase}`),
+  });
+  return diagnosed;
+}
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+type VercelGitSource = NonNullable<NonNullable<DeploymentTargetDeployInputV1['preparedNative']>['gitSource']>;
+
+export const vercelGitIntegrations = [
+  { kind: 'github', deployment: 'https://github.com' },
+  { kind: 'gitlab', deployment: 'https://gitlab.com' },
+  { kind: 'bitbucket', deployment: 'https://bitbucket.org' },
+] as const;
+
+/** Vercel supports the public hosted forges; self-managed hosts remain upload-only. */
+export function supportsVercelGitRepository(repository: Repository): boolean {
+  return vercelGitIntegrations.some(provider => provider.kind === repository.kind && provider.deployment === repository.deployment);
+}
+
+/** Vercel Account Authentication owns GitLab/Bitbucket login connection grants.
+ * https://vercel.com/docs/accounts#login-methods-and-connections
+ */
+export function vercelGitGrantUrl(kind: Repository['kind']): string {
+  return kind === 'github' ? githubAppGrantUrl : 'https://vercel.com/account/settings/authentication';
+}
+
+/** One reader for the documented POST /v11/projects and GET /v9/projects link union.
+ * https://openapi.vercel.sh (2026-11-16). Match URL paths, never human display names.
+ */
+export function readVercelGitLink(link: unknown, repository: Repository)
+  : Readonly<{ repo: string; repoId: string; gitSource: VercelGitSource }> | null {
+  if (!record(link) || link.type !== repository.kind) return null;
+  if (link.type === 'github' && text(link.org) && text(link.repo)
+    && (text(link.repoId) || typeof link.repoId === 'number' && Number.isSafeInteger(link.repoId))
+    && `${link.org}/${link.repo}`.toLowerCase() === repository.repository) {
+    const repoId = String(link.repoId);
+    return { repo: link.repo, repoId, gitSource: { type: 'github', repoId } };
+  }
+  if (link.type === 'gitlab' && text(link.projectUrl) && text(link.projectId)) {
+    let url: URL;
+    try { url = new URL(link.projectUrl); } catch { return null; }
+    if (url.origin !== repository.deployment || url.pathname.slice(1).toLowerCase() !== repository.repository) return null;
+    return { repo: repository.repository.slice(repository.repository.lastIndexOf('/') + 1), repoId: link.projectId,
+      gitSource: { type: 'gitlab', projectId: link.projectId } };
+  }
+  if (link.type === 'bitbucket' && text(link.owner) && text(link.slug) && text(link.uuid) && text(link.workspaceUuid)
+    && `${link.owner}/${link.slug}`.toLowerCase() === repository.repository) {
+    return { repo: link.slug, repoId: link.uuid,
+      gitSource: { type: 'bitbucket', repoUuid: link.uuid, workspaceUuid: link.workspaceUuid } };
+  }
+  return null;
+}
+
+/** Options consume partial drafts; preparation consumes the admitted native-or-complete selection. */
+export function readVercelProjectCoordinates(input: Readonly<{ providerIdentity: ProjectCoordinates }>
+  | Readonly<{ providerAccountId: string; projectId: string }>): ProjectCoordinates;
+export function readVercelProjectCoordinates(input: Readonly<Record<string, unknown>>)
+  : Readonly<{ providerAccountId: unknown; providerResourceId: unknown }>;
+export function readVercelProjectCoordinates(input: Readonly<Record<string, unknown>>) {
+  const identity = record(input.providerIdentity) ? input.providerIdentity : undefined;
+  return { providerAccountId: identity ? identity.providerAccountId : input.providerAccountId,
+    providerResourceId: identity ? identity.providerResourceId : input.projectId };
+}
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+function body(response: HttpResponse): unknown {
+  try { return JSON.parse(new TextDecoder().decode(response.body)); } catch { return null; }
+}
+function endpoint(path: string, accountId: string) {
+  const url = new URL(path, origin);
+  // Vercel's teamId query is a Team scope; personal projects use the token's User scope.
+  if (accountId.startsWith('team_')) url.searchParams.set('teamId', accountId);
+  return url.href;
+}
+
+async function send(context: VercelPlatformContext, url: string, operation: VercelRequestOperation,
+  content?: Readonly<{ headers: Readonly<Record<string, string>>; body: Uint8Array }>, phase?: Phase | 'branch', repositoryKind: Repository['kind'] = 'github') {
+  context.signal.throwIfAborted();
+  const [intent, method] = operation;
+  let response: HttpResponse;
+  try {
+    response = await context.http.request({ url, method, redirect: 'error',
+      credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'deploy.manage', origin, method,
+        headerNames: ['authorization'] },
+      ...content,
+    }, { signal: context.signal });
+  } catch (error) {
+    throw projectDeploymentTargetHttpFailureV1(error, intent, phase ?? 'send');
+  }
+  // A received response remains evidence even if cancellation arrives with it.
+  const value = response.status < 200 || response.status >= 300 ? body(response) : null;
+  const nativeError = record(value) && record(value.error) ? value.error : undefined;
+  // A server error after dispatch can describe the response failure even when the effect committed.
+  const uncertainWrite = intent === 'write' && response.status >= 500;
+  if (uncertainWrite || nativeError) {
+    // Vercel owns repository access and the one-time provider connection grant.
+    const needsGitAccess = !uncertainWrite && (nativeError?.action === 'Install GitHub App'
+      || nativeError?.action === 'Add a Login Connection' || nativeError?.code === 'repo_not_found');
+    throw withActionFailureDiagnostic(new PluginError({ code: uncertainWrite ? 'outcome_unknown' : needsGitAccess ? 'needsGitAccess'
+      : response.status === 401 || response.status === 403 ? 'deployment_access_denied'
+      : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', retryable: false,
+      ...(phase === 'send' && !uncertainWrite && text(nativeError?.message)
+        ? { message: projectPluginFailureText(new Error(nativeError.message)) } : {}),
+      details: { ...(phase === undefined ? {} : { phase }),
+        ...(needsGitAccess ? { reason: repositoryKind === 'github' ? 'vercel_github_app_required' : 'vercel_git_connection_required', grantUrl: vercelGitGrantUrl(repositoryKind) } : {}) },
+      failureCause: { phase: phase === undefined ? 'deployment.provider' : `deployment.provider.${phase}`, errorClass: 'Error',
+        errorCode: text(nativeError?.code) ? nativeError.code : null, httpStatus: response.status } }), { phase: `deployment.vercel.provider.${phase ?? 'request'}`, causeKind: response.status === 404 ? 'not_found' : response.status === 401 || response.status === 403 ? 'access_denied' : 'native_failure' });
+  }
+  return response;
+}
+export { endpoint as vercelEndpoint, send as vercelRequest };
+
+/** A lost deployment or traffic reply leaves the effect uncertain. Retain the observed cause for the Action adapter. */
+export async function sendVercelDeploymentMutation(context: VercelPlatformContext, url: string,
+  content?: Parameters<typeof send>[3], repositoryKind?: Repository['kind']): Promise<HttpResponse | DeploymentTargetRoleFailureV1> {
+  try { return await send(context, url, ['write', 'POST'], content, 'send', repositoryKind); }
+  catch (error) {
+    if (isPluginError(error) && error.code !== 'outcome_unknown') throw error;
+    return failure('outcome_unknown', 'send', { error });
+  }
+}
+
+export function requestVercelDeployment(providerIdentity: ProjectCoordinates, id: string, context: VercelPlatformContext) {
+  return send(context, endpoint(`/v13/deployments/${encodeURIComponent(id)}`, providerIdentity.providerAccountId), ['read', 'GET']);
+}
+function rejected(response: HttpResponse, phase: Phase): DeploymentTargetRoleFailureV1 | null {
+  if (response.status >= 200 && response.status < 300) return null;
+  return failure(response.status === 401 || response.status === 403 ? 'deployment_access_denied'
+    : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', phase, { status: response.status });
+}
+
+function scope(environment: VercelSelection): string {
+  switch (environment.kind) {
+    case 'production': return 'production';
+    case 'preview': return environment.gitBranch === undefined ? 'preview' : `preview:${JSON.stringify(environment.gitBranch)}`;
+    case 'custom': return `custom:${JSON.stringify(environment.id)}`;
+  }
+}
+
+/**
+ * Exact existing-project inspection; no link or receipt persistence occurs here.
+ * Primary contract, checked 2026-10-30:
+ * https://vercel.com/docs/rest-api/projects/find-a-project-by-id-or-name
+ * The documented link union identifies the selected provider repository.
+ */
+export async function prepareVercelProject(input: Selection, context: VercelPlatformContext)
+  : Promise<VercelProjectPreparation | DeploymentTargetRoleFailureV1> {
+  context.signal.throwIfAborted();
+  let environment = input.providerEnvironment.selection;
+  if (input.sourceMethod !== 'upload' && !supportsVercelGitRepository(input.repository)) {
+    return failure('unsupported_action', 'link');
+  }
+  let response: HttpResponse;
+  try { response = await send(context, endpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}`,
+    input.providerIdentity.providerAccountId), ['read', 'GET'], undefined, 'link', input.repository.kind); }
+  catch (error) {
+    if (isPluginError(error)) throw error;
+    context.signal.throwIfAborted();
+    return failure('deployment_unavailable', 'link', { error });
+  }
+  const denied = rejected(response, 'link');
+  if (denied) return denied;
+  const project = body(response);
+  if (!record(project) || !text(project.id) || !text(project.accountId) || !text(project.name)) {
+    return failure('provider_response_invalid', 'link');
+  }
+  if (project.id !== input.providerIdentity.providerResourceId || project.accountId !== input.providerIdentity.providerAccountId) {
+    return failure('deployment_conflict', 'link');
+  }
+  const link = project.link;
+  // The project's configured production branch cannot be reviewed as Preview.
+  // Decide during Inspect, before either Git or uploaded-source work is admitted.
+  if (environment.kind === 'preview' && environment.gitBranch && record(link)
+    && environment.gitBranch === link.productionBranch) {
+    throw new PluginError({ code: 'unsupported_action', retryable: false,
+      message: `Preview branch "${environment.gitBranch}" is the Vercel project's production branch. Choose Production or a different Preview branch.`,
+      details: { phase: 'link', reason: 'preview_branch_is_production', gitBranch: environment.gitBranch,
+        productionBranch: environment.gitBranch } });
+  }
+  let productionRead: Promise<HttpResponse> | undefined;
+  if (environment.kind === 'preview') {
+    // Vercel assigns Production when no prior Production deployment exists.
+    // A filtered existence read is enough; no history or pagination is needed.
+    // https://github.com/vercel/vercel/blob/main/packages/cli/src/util/deploy/process-deployment.ts
+    const url = new URL(endpoint('/v7/deployments', project.accountId));
+    url.searchParams.set('projectId', project.id);
+    url.searchParams.set('target', 'production');
+    url.searchParams.set('limit', '1');
+    productionRead = send(context, url.href, ['read', 'GET']);
+  }
+  const linked = input.sourceMethod === 'upload' ? null : readVercelGitLink(link, input.repository);
+  let repositoryRead: Promise<[PromiseSettledResult<HttpResponse>]> | undefined;
+  if (linked) {
+    const url = new URL(endpoint('/v1/integrations/search-repo', project.accountId));
+    url.searchParams.set('provider', input.repository.kind);
+    // Vercel searches repository names; owner/repo can return an empty list.
+    // Qualify the identity using the namespace and repository id below.
+    url.searchParams.set('query', linked.repo);
+    // This read is independent of the Production check. Observe rejection now,
+    // even when the Production result settles Inspect before we consume it.
+    repositoryRead = Promise.allSettled([send(context, url.href, ['read', 'GET'], undefined, 'link', input.repository.kind)] as const);
+  }
+  let reviewNotice: string | undefined;
+  if (productionRead) {
+    let production: HttpResponse;
+    try { production = await productionRead; }
+    catch (error) {
+      if (isPluginError(error)) throw error;
+      context.signal.throwIfAborted();
+      return failure('deployment_unavailable', 'link', { error });
+    }
+    const deniedProduction = rejected(production, 'link');
+    if (deniedProduction) return deniedProduction;
+    const result = body(production);
+    if (!record(result) || !Array.isArray(result.deployments)
+      || result.deployments.some(deployment => !record(deployment) || !text(deployment.uid) || deployment.target !== 'production')) {
+      return failure('provider_response_invalid', 'link');
+    }
+    if (result.deployments.length === 0) {
+      environment = { kind: 'production' };
+      reviewNotice = "Vercel will make this the project's first Production deployment.";
+    }
+  }
+  const identity = { providerAccountId: project.accountId, providerResourceId: project.id, providerEnvironment: scope(environment) };
+  // Upload is admitted against Happier's exact Source, independently of the provider's Git integration.
+  if (input.sourceMethod === 'upload') {
+    reviewNotice = [reviewNotice, 'Vercel builds uploaded source remotely; the controller only materializes and uploads the reviewed files.']
+      .filter(Boolean).join(' ');
+    return { providerIdentity: identity, providerEnvironment: { kind: 'native', selection: environment }, projectName: project.name, reviewNotice };
+  }
+  let ready = false;
+  if (linked && repositoryRead) {
+    const [settled] = await repositoryRead;
+    if (settled.status === 'rejected') {
+      if (isPluginError(settled.reason)) throw settled.reason;
+      context.signal.throwIfAborted();
+      return failure('deployment_unavailable', 'link', { error: settled.reason });
+    }
+    const access = settled.value;
+    const deniedAccess = rejected(access, 'link');
+    if (deniedAccess) return deniedAccess;
+    const result = body(access);
+    if (!record(result)) return failure('provider_response_invalid', 'link');
+    if (record(result.error) && result.error.code === 'installation_not_found') ready = false;
+    else if (!Array.isArray(result.repos)) return failure('provider_response_invalid', 'link');
+    else ready = result.repos.some(repo => record(repo) && String(repo.id) === linked.repoId
+      && repo.provider === input.repository.kind && text(repo.namespace) && text(repo.slug)
+      && `${repo.namespace}/${repo.slug}`.toLowerCase() === input.repository.repository);
+  }
+  return { providerIdentity: identity,
+    providerEnvironment: { kind: 'native', selection: environment }, projectName: project.name,
+    ...(reviewNotice ? { reviewNotice } : {}),
+    // The provider owns its connection grant; a Vercel team id is not a forge scope.
+    repositoryAccess: ready ? { status: 'ready', repository: input.repository }
+      : { status: 'needsGitAccess', repository: input.repository,
+        grantUrl: vercelGitGrantUrl(input.repository.kind) },
+    ...(ready && linked ? { gitSource: linked.gitSource,
+      ...(record(link) && text(link.productionBranch) ? { gitBranch: link.productionBranch } : {}) } : {}),
+  };
+}
+
+function observation(response: HttpResponse, context: VercelPlatformContext, phase: Phase,
+  expected: Readonly<{ id?: string; project?: string; environment: string; promotion?: boolean }>): Outcome {
+  const denied = rejected(response, phase);
+  if (denied) return denied;
+  const value = body(response);
+  if (!record(value) || !text(value.id)) return failure(phase === 'send' ? 'outcome_unknown' : 'provider_response_invalid', phase);
+  if (expected.id !== undefined && value.id !== expected.id
+    || expected.project !== undefined && value.projectId !== undefined && value.projectId !== expected.project) {
+    return failure('provider_response_invalid', phase);
+  }
+  const production = value.target === 'production' || (value.target === undefined && expected.environment === 'production');
+  let state: DeploymentTargetRoleResultV1['state'];
+  switch (value.readyState) {
+    case 'QUEUED': state = 'queued'; break;
+    case 'INITIALIZING': case 'BUILDING': state = 'running'; break;
+    case 'READY':
+      if (expected.promotion && (value.target !== 'production' || !record(value.meta) || value.meta.action !== 'promote')) {
+        state = 'outcome_unknown';
+      } else if (production && value.aliasError != null) {
+        // The build is ready, but Vercel failed to assign its serving aliases.
+        state = 'failed';
+      } else if (production && value.aliasAssigned === false) {
+        state = 'running';
+      } else if (expected.promotion && (value.projectId !== expected.project
+        || (value.aliasAssigned !== true && typeof value.aliasAssigned !== 'number'))) {
+        state = 'outcome_unknown';
+      } else state = 'succeeded';
+      break;
+    case 'ERROR': case 'BLOCKED': state = 'failed'; break;
+    case 'CANCELED': state = 'cancelled'; break;
+    default: state = 'outcome_unknown';
+  }
+  return { v: 1, state, providerDeploymentId: value.id, observedAtMs: context.now(),
+    ...projectVercelDeploymentAddresses(value, production) };
+}
+
+/** One finite exact-id read; the host operation/demand owner decides when to observe. */
+export async function observeVercelDeployment(input: ObservationInput, context: VercelPlatformContext,
+  options?: Readonly<{ promotion: true }>): Promise<Outcome> {
+  context.signal.throwIfAborted();
+  if (!input.providerDeploymentId) return failure('outcome_unknown', 'observe');
+  try {
+    return observation(await requestVercelDeployment(input.providerIdentity, input.providerDeploymentId, context),
+      context, 'observe', { id: input.providerDeploymentId, project: input.providerIdentity.providerResourceId,
+        environment: input.providerIdentity.providerEnvironment, ...options });
+  } catch (error) {
+    if (isPluginError(error)) throw error;
+    context.signal.throwIfAborted();
+    return failure('deployment_unavailable', 'observe', { error });
+  }
+}
+
+/**
+ * https://vercel.com/docs/rest-api/deployments/create-a-new-deployment
+ * POST v13 starts a remote build; acceptance is not successful settlement.
+ * Retained ids recover by GET. Transport ambiguity never replays the POST.
+ */
+export async function deployVercelCommit(input: VercelProjectPreparation & Pick<DeploymentTargetDeployInputV1, 'sourceIntent'>
+  & Readonly<{ providerDeploymentId?: string }>, context: VercelPlatformContext): Promise<Outcome> {
+  context.signal.throwIfAborted();
+  if (input.providerDeploymentId) return observeVercelDeployment(input, context);
+  if (input.sourceIntent.kind !== 'repository' && input.sourceIntent.kind !== 'repositoryRef') {
+    return failure('unsupported_action', 'source');
+  }
+  // Connect/Check again owns repository inspection. Consume its admitted facts;
+  // the provider request itself decides current write permissions.
+  if (input.repositoryAccess?.status !== 'ready' || !input.gitSource) return failure('needsGitAccess', 'source');
+  const previewBranch = input.providerEnvironment.selection.kind === 'preview' ? input.providerEnvironment.selection.gitBranch : undefined;
+  const source = input.sourceIntent;
+  const sha = source.kind === 'repository' ? source.sha : source.commitSha;
+  const ref = source.kind === 'repository' ? previewBranch ?? sha
+    : source.branch ?? previewBranch ?? sha ?? input.gitBranch;
+  if (!ref || (source.kind === 'repositoryRef' && previewBranch && source.branch && source.branch !== previewBranch)) {
+    return failure('unsupported_action', 'source');
+  }
+  return createVercelDeployment(input, { gitSource: { ...input.gitSource, ref, ...(sha ? { sha } : {}) } }, context, input.gitSource.type);
+}
+
+export type VercelUploadedFile = Readonly<{ file: string; sha: string; size: number; mode: number }>;
+type UploadSelection = Pick<VercelProjectPreparation, 'providerIdentity' | 'providerEnvironment' | 'projectName'>;
+
+/** Raw bytes and file modes follow the REST upload contract and official Vercel client. */
+export async function uploadVercelSourceFile(bytes: Uint8Array, sha: string,
+  accountId: string, context: VercelPlatformContext): Promise<DeploymentTargetRoleFailureV1 | null> {
+  try {
+    return rejected(await send(context, endpoint('/v2/files', accountId), ['write', 'POST'], {
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength), 'x-vercel-digest': sha },
+      body: bytes,
+    }), 'source');
+  } catch (error) {
+    if (isPluginError(error)) throw error;
+    context.signal.throwIfAborted();
+    return failure('provider_request_failed', 'source');
+  }
+}
+
+/** The files arm starts a remote build and shares Git deployment normalization/recovery. */
+export async function deployVercelFiles(input: UploadSelection & Readonly<{
+  files: readonly VercelUploadedFile[]; sha: string;
+}>, context: VercelPlatformContext): Promise<Outcome> {
+  // commitRef preserves Vercel's branch-specific Preview environment selection
+  // for non-Git uploads; it never asks Vercel to fetch or move the reviewed SHA.
+  const branch = input.providerEnvironment.selection.kind === 'preview' ? input.providerEnvironment.selection.gitBranch : undefined;
+  return createVercelDeployment(input, { files: input.files,
+    gitMetadata: { commitSha: input.sha, ...(branch ? { commitRef: branch } : {}) } }, context);
+}
+
+export async function createVercelDeployment(input: UploadSelection, source: Readonly<Record<string, unknown>>, context: VercelPlatformContext,
+  repositoryKind?: Repository['kind']): Promise<Outcome> {
+  const environment = input.providerEnvironment.selection;
+  const target = environment.kind === 'production' ? { target: 'production' }
+    : environment.kind === 'custom' ? { customEnvironmentSlugOrId: environment.id } : {};
+  // A project's first deployment otherwise needs explicit projectSettings (400 missing_project_settings).
+  // Vercel's documented opt-in keeps its framework auto-detection, as the Vercel CLI does with --yes.
+  const url = new URL(endpoint('/v13/deployments', input.providerIdentity.providerAccountId));
+  url.searchParams.set('skipAutoDetectionConfirmation', '1');
+  const response = await sendVercelDeploymentMutation(context, url.href,
+    { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify({
+      name: input.projectName, project: input.providerIdentity.providerResourceId, ...target,
+      ...source,
+    })) }, repositoryKind);
+  if ('code' in response) return response;
+  return observation(response, context, 'send', { project: input.providerIdentity.providerResourceId,
+    environment: input.providerIdentity.providerEnvironment });
+}
+
+/**
+ * https://vercel.com/docs/rest-api/deployments/cancel-a-deployment
+ * PATCH v12 returns CANCELED, or 400 when already terminal. An exact read
+ * reconciles that terminal response or response loss; no cancel retry occurs.
+ */
+export async function cancelVercelDeployment(input: ObservationInput, context: VercelPlatformContext): Promise<Outcome> {
+  context.signal.throwIfAborted();
+  if (!input.providerDeploymentId) return failure('outcome_unknown', 'cancel');
+  let response: HttpResponse;
+  try {
+    response = await send(context, endpoint(`/v12/deployments/${encodeURIComponent(input.providerDeploymentId)}/cancel`,
+      input.providerIdentity.providerAccountId), ['write', 'PATCH'], undefined, 'cancel');
+  } catch (error) {
+    if (isPluginError(error)) {
+      // Vercel's documented terminal-400 is reconciled by the existing exact read.
+      if (error.data.failureCause?.httpStatus === 400) return observeVercelDeployment(input, context);
+      throw error;
+    }
+    if (context.signal.aborted) return failure('outcome_unknown', 'cancel');
+    return observeVercelDeployment(input, context);
+  }
+  if (response.status === 400) return observeVercelDeployment(input, context);
+  return observation(response, context, 'cancel', { id: input.providerDeploymentId, environment: input.providerIdentity.providerEnvironment });
+}

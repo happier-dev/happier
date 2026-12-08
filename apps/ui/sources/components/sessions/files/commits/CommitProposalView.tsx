@@ -76,7 +76,9 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     const insets = useSafeAreaInsets();
     const phone = props.layout === 'phone';
     const { proposal, actions } = props;
-    // One keyed root child retains registration/cancellation state as partial groups become usable.
+    // Writing, the row rides on the state card; once groups arrive it is a keyed root child that stays mounted as
+    // more groups become usable. Crossing from writing to the first groups remounts it: its armed state is the
+    // Follow owner's and is read back, and only an in-flight toggle's spinner is lost.
     const notify = props.isGenerating && props.notify
         ? <View key="notify" testID="commit-proposal-notify" style={styles.startPicker}>{props.notify}</View> : null;
     const hookEvidence = useCommitHookEvidence(proposal?.outcome?.kind === 'hookChanged' ? proposal.outcome : null, actions.readHookDiff);
@@ -147,9 +149,12 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
                     <SurfaceStateCard testID="commit-proposal-restoring" kind="loading" title={t('common.loading')} />
                 ) : props.phase === 'unavailable' ? (
                     <SurfaceStateCard testID="commit-proposal-unavailable" kind="error" title={t('common.requestFailed')}
+                        reason={props.error ?? undefined}
                         action={props.onRetryRestore ? { label: t('common.retry'), onPress: props.onRetryRestore } : undefined} />
                 ) : props.phase === 'writing' ? (
-                    <SurfaceStateCard testID="commit-proposal-writing" kind="loading" title={t('commitProposal.none.writing')} />
+                    // Notify me sits with the state it qualifies, as on every other Notify me host.
+                    <SurfaceStateCard testID="commit-proposal-writing" kind="loading" title={t('commitProposal.none.writing')}
+                        actionFooter={notify} />
                 ) : (
                     <SurfaceStateCard
                         testID="commit-proposal-none"
@@ -166,7 +171,7 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
                         actionFooter={props.start?.options}
                     />
                 )}
-                {notify}
+                {props.phase === 'writing' ? null : notify}
             </View>
         );
     }
@@ -387,7 +392,7 @@ export const CommitGroupCard = React.memo(function CommitGroupCard(props: Readon
     const onLayoutY = props.onLayoutY;
     const meta = (() => {
         switch (group.state) {
-            case 'landed': return group.landedSha ? <LandedMeta sha={group.landedSha} rewritten={group.rewrittenMessage !== null} committedAtMs={group.committedAtMs} signed={group.signed} /> : null;
+            case 'landed': return group.landedSha ? <LandedMeta sha={group.landedSha} committedAtMs={group.committedAtMs} signed={group.signed} /> : null;
             case 'writing': return <GroupMetaText>{t('commitProposal.state.writing')}</GroupMetaText>;
             case 'waiting': return <GroupMetaText>{t('commitProposal.state.waiting')}</GroupMetaText>;
             case 'paused': {
@@ -473,7 +478,7 @@ function FooterBar(props: Readonly<{ phone: boolean; bottomInset: number; childr
 }
 
 const styles = StyleSheet.create((theme) => ({
-    root: { flex: 1, minHeight: 0, backgroundColor: theme.colors.surface.base },
+    root: { flex: 1, minHeight: 0 },
     scroll: { flex: 1 },
     content: { paddingHorizontal: theme.space.s40, paddingTop: 28, paddingBottom: theme.space.s40 },
     contentPhone: { paddingHorizontal: 14, paddingTop: 18 },
@@ -484,7 +489,7 @@ const styles = StyleSheet.create((theme) => ({
     subtitle: { marginTop: theme.space.s4, ...Typography.variant('reading'), color: theme.colors.text.secondary },
     subtitleSmall: { marginTop: theme.space.s2, ...Typography.variant('reading'),  color: theme.colors.text.secondary,  },
     failureNotice: { marginBottom: theme.space.s12 },
-    error: { marginBottom: theme.space.s12, ...Typography.variant('body'),  color: theme.colors.state.danger.foreground,  },
+    error: { marginBottom: theme.space.s12, ...Typography.variant('body'),  color: theme.colors.state.danger.textForeground,  },
     outcome: { marginBottom: 14 },
     groups: { gap: 14 },
     cardFocused: { borderColor: theme.colors.state.active.border },
@@ -497,7 +502,6 @@ const styles = StyleSheet.create((theme) => ({
     footer: {
         borderTopWidth: StyleSheet.hairlineWidth,
         borderTopColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
         paddingHorizontal: theme.space.s40,
         paddingVertical: theme.space.s12,
     },
@@ -505,7 +509,7 @@ const styles = StyleSheet.create((theme) => ({
     footerInnerPhone: { maxWidth: undefined },
     footerText: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: theme.colors.text.secondary, ...Typography.default() },
     footerStrong: { color: theme.colors.text.primary, ...Typography.default('semiBold') },
-    footerWarning: { color: theme.colors.state.warning.foreground },
+    footerWarning: { color: theme.colors.state.warning.textForeground },
     pbar: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -514,7 +518,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s12,
         borderTopWidth: StyleSheet.hairlineWidth,
         borderTopColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
     },
     grow: { flex: 1 },
 }));

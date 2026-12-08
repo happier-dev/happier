@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("@/storage/inTx", () => ({
+    inReadSnapshot: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
     inTx: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
 }));
 vi.mock("./credentialCipher", () => ({

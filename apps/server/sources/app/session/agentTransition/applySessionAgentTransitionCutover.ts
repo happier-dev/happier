@@ -1,5 +1,8 @@
-import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { isSessionAgentTransitionDividerLocalId, readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import type { SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import type { UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import {
     createSessionMessage,
@@ -50,6 +53,7 @@ import {
 export type SessionAgentTransitionDividerWriteV1 = {
     localId: string;
     content: PrismaJson.SessionMessageContent;
+    usageTimingV1?: UsageTimingBoundsV1 | null;
 };
 
 export type ApplySessionAgentTransitionCutoverParams =
@@ -77,6 +81,42 @@ type SuccessfulCreateSessionMessageResult = Extract<
     CreateSessionMessageResult,
     { ok: true }
 >;
+
+/** Both cutovers append through this owner. The route/model arm keeps its active publisher. */
+export async function appendSessionTransitionDivider(params: Readonly<{
+    actorUserId: string;
+    sessionId: string;
+    divider: SessionAgentTransitionDividerWriteV1;
+    transitionPublisher?: SessionMetadataPublisherPreconditionV1;
+}>): Promise<CreateSessionMessageResult> {
+    if (!isSessionAgentTransitionDividerLocalId(params.divider.localId)) {
+        return { ok: false, error: "invalid-params" };
+    }
+    if (params.transitionPublisher) {
+        const envelope = SessionStoredMessageContentSchema.safeParse(params.divider.content);
+        if (!envelope.success) return { ok: false, error: "invalid-params" };
+        if (envelope.data.t === "plain") {
+            const record = TranscriptRawRecordV1Schema.safeParse(envelope.data.v);
+            if (!record.success || record.data.role !== "agent" || record.data.content.type !== "event"
+                || record.data.content.id !== params.divider.localId
+                || readSessionTransitionDivider({ localId: params.divider.localId, event: record.data.content.data })?.v !== 2) {
+                return { ok: false, error: "invalid-params" };
+            }
+        }
+    }
+    return await createSessionMessage({
+        inputAdmission: "transcriptOnly",
+        actorUserId: params.actorUserId,
+        sessionId: params.sessionId,
+        content: params.divider.content,
+        usageTimingV1: params.divider.usageTimingV1,
+        localId: params.divider.localId,
+        localIdConflictPolicy: "identical-or-conflict",
+        messageRole: "event",
+        trustedAttentionImpact: SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT,
+        transitionPublisher: params.transitionPublisher,
+    });
+}
 
 export type ApplySessionAgentTransitionCutoverResult =
     | {
@@ -142,16 +182,7 @@ export async function applySessionAgentTransitionCutover(
     // not a persisted column, so the divider is truly no-attention only because
     // the shared `agentEventAttentionImpact` owner recognizes the
     // `sessionAgentTransitionV1` sidecar on every re-read.
-    const written = await createSessionMessage({
-        inputAdmission: "transcriptOnly",
-        actorUserId: params.actorUserId,
-        sessionId: params.sessionId,
-        content: params.divider.content,
-        localId: params.divider.localId,
-        localIdConflictPolicy: "identical-or-conflict",
-        messageRole: "event",
-        trustedAttentionImpact: SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT,
-    });
+    const written = await appendSessionTransitionDivider(params);
     if (!written.ok) {
         return {
             ok: false,

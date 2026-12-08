@@ -17,7 +17,10 @@ test('resolveEasBuildProfileEnv: internaldev includes profile env and inherited 
   const env = resolveEasBuildProfileEnv({ easJsonPath, profileId: 'internaldev' });
 
   // From base profile (inherited via extends)
-  assert.equal(env.EXPO_PUBLIC_HAPPY_SERVER_URL, 'https://api.happier.dev');
+  const profile = JSON.parse(env.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON);
+  assert.equal(profile.accountService.url, 'https://api.happier.dev');
+  assert.equal(profile.home.url, 'https://api.happier.dev');
+  assert.equal(profile.personalHome.value, 'offer');
   assert.equal(env.HAPPIER_UI_VENDOR_WEB_ASSETS, '0');
 
   // From internaldev profile
@@ -25,4 +28,16 @@ test('resolveEasBuildProfileEnv: internaldev includes profile env and inherited 
   assert.equal(env.EXPO_UPDATES_CHANNEL, 'internaldev');
   assert.equal(env.HAPPIER_EXPO_USE_NATIVE_DEBUG, 'true');
   assert.equal(env.EX_UPDATES_NATIVE_DEBUG, '1');
+});
+
+test('only alpha mobile builds inject the alpha release channel into Expo bundles', () => {
+  const easJsonPath = path.join(resolveRepoRoot(), 'apps', 'ui', 'eas.json');
+  for (const profileId of ['alpha', 'alpha-apk']) {
+    const env = resolveEasBuildProfileEnv({ easJsonPath, profileId });
+    assert.equal(env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL, 'alpha', profileId);
+  }
+  for (const profileId of ['production', 'preview', 'internaldev']) {
+    const env = resolveEasBuildProfileEnv({ easJsonPath, profileId });
+    assert.equal(env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL, undefined, profileId);
+  }
 });

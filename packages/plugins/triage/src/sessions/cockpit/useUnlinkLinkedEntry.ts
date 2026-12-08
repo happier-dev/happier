@@ -1,26 +1,18 @@
 import * as React from 'react';
-import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { resolveTriageSourceSessionRelationsV1, resolveTriageSourceDescriptorV1 } from '../../ui/detail/sourceSurface.js';
-
-import { useTriageDurableAccount } from '../../ui/durable/accountDurableState.js';
+import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { presentTriageMountedUiActionFailure } from '../../ui/mountedActions.js';
 import {
     createActionTriageUnlinkTransport,
-    createDirectTriageUnlinkTransport,
     type TriageUnlinkLinkedEntryV1,
 } from './unlinkLinkedEntry.js';
 
 /** Both ends of a relationship use the same admitted removal and authoritative reread. */
 export function useTriageUnlinkLinkedEntry(onRefresh: () => void | Promise<void>) {
     const host = usePluginHostApi();
-    const durable = useTriageDurableAccount();
-    const { targetedContributions } = useSurfaceContext();
+    const text = usePluginTranslation();
     const transport = React.useMemo(
-        () => durable.collections
-            ? createDirectTriageUnlinkTransport(durable.collections, host,
-                (entryRef) => resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source) === null
-                    ? undefined : resolveTriageSourceSessionRelationsV1(targetedContributions, entryRef.source, 'linkSession'))
-            : createActionTriageUnlinkTransport(host),
-        [durable.collections, host, targetedContributions],
+        () => createActionTriageUnlinkTransport(host),
+        [host],
     );
     const [phase, setPhase] = React.useState<'idle' | 'removing' | 'failed'>('idle');
     const unlink = React.useCallback(async (target: TriageUnlinkLinkedEntryV1) => {
@@ -39,9 +31,10 @@ export function useTriageUnlinkLinkedEntry(onRefresh: () => void | Promise<void>
             // A conflict also requires a reread; it never authorizes a forced delete.
             await onRefresh();
             setPhase('idle');
-        } catch {
+        } catch (error) {
             setPhase('failed');
+            await presentTriageMountedUiActionFailure(host, error, text);
         }
-    }, [onRefresh, phase, transport]);
+    }, [host, onRefresh, phase, text, transport]);
     return { phase, unlink };
 }

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -7,22 +7,46 @@ import {
   computeCanonicalDomainSeparatedDigest,
   encodeCanonicalLengthDelimited,
 } from '../crypto/canonicalDigest.js';
-import { BOX_BUNDLE_MIN_BYTES } from '../crypto/boxBundleFormat.js';
+import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
+import { XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeHomeEnrollmentTokenOtherEnvelope } from '../crypto/homeEnrollmentTokenOther.js';
 import {
   normalizeServerIdentityIdCapability,
   SERVER_IDENTITY_ID_PATTERN,
 } from '../features/payload/capabilities/serverIdentityCapabilities.js';
-import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
+import { ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES, HomeApplicationOriginV1Schema } from './homeApplicationOriginV1.js';
 import {
   IrohEndpointDescriptorV1Schema,
   IrohEndpointIdV1Schema,
+  IrohRelayUrlsV1Schema,
 } from '../connectivity/iroh/endpointDescriptorV1.js';
+import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema } from '../crypto/privateLabelSchemaV1.js';
 
+import {
+  ACCOUNT_DIRECTORY_MAX_ENDPOINTS,
+  ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES,
+  HomeConnectionDescriptorV1Schema,
+  HomeConnectionEndpointV1Schema,
+  StoredHomeConnectionDescriptorV1Schema,
+  type HomeConnectionDescriptorV1,
+  type HomeConnectionEndpointV1,
+} from './homeConnectionDescriptorV1.js';
+export {
+  ACCOUNT_DIRECTORY_MAX_ENDPOINTS,
+  ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES,
+  HomeConnectionDescriptorV1Schema,
+  HomeConnectionEndpointV1Schema,
+  StoredHomeConnectionDescriptorV1Schema,
+  type HomeConnectionDescriptorV1,
+  type HomeConnectionEndpointV1,
+} from './homeConnectionDescriptorV1.js';
 export {
   IrohEndpointDescriptorV1Schema,
+  IrohRelayUrlsV1Schema,
   parseIrohEndpointDescriptorV1,
   type IrohEndpointDescriptorV1,
 } from '../connectivity/iroh/endpointDescriptorV1.js';
+export { ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES, HomeApplicationOriginV1Schema, type HomeApplicationOriginV1 } from './homeApplicationOriginV1.js';
 export { AccountDirectoryCapabilitiesSchema } from '../features/payload/capabilities/accountDirectoryCapabilities.js';
 export type { AccountDirectoryCapabilities } from '../features/payload/capabilities/accountDirectoryCapabilities.js';
 
@@ -70,10 +94,7 @@ export const ACCOUNT_DIRECTORY_ASSERTION_MAX_LIFETIME_MS = 5 * 60 * 1000;
 /** Redemption may apply this bounded skew; schema validation remains clock-independent. */
 export const ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS = 30 * 1000;
 
-export const ACCOUNT_DIRECTORY_MAX_ENDPOINTS = 16;
-export const ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES = 128;
 export const ACCOUNT_DIRECTORY_MAX_ID_UTF8_BYTES = 256;
-export const ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES = 512;
 /** Existing ordinary Home-token boundary shared with direct enrollment. */
 export const ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES = 4_096;
 const UTF8_ENCODER = new TextEncoder();
@@ -100,31 +121,9 @@ export const ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES =
  * encoded base64url length is derived by `strictEncodedBytes`, not a second limit.
  */
 export const ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES =
-  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES;
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + XWING_BOX_V1_OVERHEAD_BYTES;
 
 const HEX_SHA256_PATTERN = /^[0-9a-f]{64}$/u;
-/**
- * Application endpoint policy for Home enrollment and canonical Home URLs.
- * Account Service endpoint parsing is a separate client-owned contract.
- */
-export const HomeApplicationOriginV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES), z.superRefine((value, context) => {
-    if (UTF8_ENCODER.encode(value).byteLength > ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES) {
-      context.addIssue({ code: "custom", message: 'URL exceeds its UTF-8 byte limit' });
-    }
-    try {
-      const parsed = new URL(value);
-      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname))) {
-        context.addIssue({ code: "custom", message: 'Home application URL must use HTTPS or loopback HTTP' });
-      }
-      if (parsed.username || parsed.password || value.includes('?') || value.includes('#')) {
-        context.addIssue({ code: "custom", message: 'Home application URL must not contain credentials, a query, or a fragment' });
-      }
-    } catch {
-      context.addIssue({ code: "custom", message: 'URL must be absolute' });
-    }
-  })));
-export type HomeApplicationOriginV1 = z.infer<typeof HomeApplicationOriginV1Schema>;
-
 const ServerIdentityIdSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeServerIdentityIdCapability), z.string().check(z.trim(), z.minLength(1), z.maxLength(64), z.regex(SERVER_IDENTITY_ID_PATTERN))));
 
 const BoundedIdentifierSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(ACCOUNT_DIRECTORY_MAX_ID_UTF8_BYTES), z.superRefine((value, context) => {
@@ -161,46 +160,25 @@ function strictEncodedBytes(
   }, `must be canonical ${variant} and contain a valid bounded byte payload`));
 }
 
-const ClientBoxPublicKeyBase64Schema = strictEncodedBytes('base64', 32, 32);
+const ClientBoxPublicKeyBase64Schema = lazyZodSchema(() => z.union([
+  strictEncodedBytes('base64', BOX_BUNDLE_PUBLIC_KEY_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES),
+  strictEncodedBytes('base64', XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES),
+]));
 const PublicKeyBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
 const SignatureBase64UrlSchema = strictEncodedBytes('base64url', 64, 64);
 const Sha256DigestBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
-const SealedHomeTokenBase64UrlSchema = strictEncodedBytes(
+const SealedBoxBundleHomeTokenBase64UrlSchema = strictEncodedBytes(
   'base64url',
   undefined,
-  ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES,
+  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES,
 );
+const SealedOtherHomeTokenBase64UrlSchema = lazyZodSchema(() => z.string().check(z.refine(
+  (value) => decodeHomeEnrollmentTokenOtherEnvelope(value, 'base64url', ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) !== null,
+  'Expected a canonical X-Wing Home token envelope',
+)));
 
 const PositiveRevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)));
 const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
-
-// The Iroh endpoint sub-descriptor is owned by the shared connectivity module
-// (`connectivity/iroh/endpointDescriptorV1.ts`) and re-exported above; the
-// union variant below composes it without redefining the wire shape.
-const HttpsEndpointDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('https'),
-  url: HomeApplicationOriginV1Schema,
-}));
-
-export const HomeConnectionEndpointV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  HttpsEndpointDescriptorV1Schema,
-  // Extend keeps the canonical schema's strict/unknown-field rejection while
-  // adding the outer endpoint-union discriminant.
-  z.extend(IrohEndpointDescriptorV1Schema, { kind: z.literal('iroh') }),
-]));
-export type HomeConnectionEndpointV1 = z.infer<typeof HomeConnectionEndpointV1Schema>;
-
-export const HomeConnectionDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  homeServerIdentityId: ServerIdentityIdSchema,
-  canonicalServerUrl: HomeApplicationOriginV1Schema,
-  revision: PositiveRevisionSchema,
-  endpoints: z.array(HomeConnectionEndpointV1Schema).check(z.minLength(1), z.maxLength(ACCOUNT_DIRECTORY_MAX_ENDPOINTS)),
-}));
-export type HomeConnectionDescriptorV1 = z.infer<typeof HomeConnectionDescriptorV1Schema>;
-
-/** Device-persisted read projection only; live descriptor admission remains strict. */
-export const StoredHomeConnectionDescriptorV1Schema = createStoredReadSchema(HomeConnectionDescriptorV1Schema);
 
 function normalizeHomeApplicationOriginV1(value: string): string {
   return new URL(HomeApplicationOriginV1Schema.parse(value)).toString().replace(/\/+$/u, '');
@@ -342,7 +320,7 @@ export const AccountDirectoryHomeEntryV1Schema = lazyZodSchema(() => z.strictObj
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
   canonicalServerUrl: HomeApplicationOriginV1Schema,
-  label: LabelSchema,
+  label: z.nullable(PrivateLabelReadV1Schema),
   connectionDescriptor: HomeConnectionDescriptorV1Schema,
   createdAtMs: TimestampMsSchema,
   updatedAtMs: TimestampMsSchema,
@@ -350,9 +328,12 @@ export const AccountDirectoryHomeEntryV1Schema = lazyZodSchema(() => z.strictObj
 }).check(z.superRefine(validateDescriptorIdentityAndUrl)));
 export type AccountDirectoryHomeEntryV1 = z.infer<typeof AccountDirectoryHomeEntryV1Schema>;
 
+/** The client-owned plaintext input bound before a Home label is sealed. */
+export const AccountDirectoryHomeLabelV1Schema = LabelSchema;
+
 export const AccountDirectoryHomePutRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  label: LabelSchema,
+  label: PrivateLabelStoredV1Schema,
   connectionDescriptor: HomeConnectionDescriptorV1Schema,
 }));
 export type AccountDirectoryHomePutRequestV1 = z.infer<typeof AccountDirectoryHomePutRequestV1Schema>;
@@ -418,6 +399,8 @@ export type AccountDirectoryLinkedAuthenticationMethodV1 = z.infer<typeof Accoun
 export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   accountId: BoundedIdentifierSchema,
+  /** Persisted Account mode is the authority for private-label sealing. */
+  encryptionMode: z.enum(['plain', 'e2ee']),
   displayName: z.nullable(LabelSchema),
   avatar: z.nullable(z.string().check(z.trim(), z.maxLength(ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES), z.url())),
   linkedAuthenticationMethods: z.array(AccountDirectoryLinkedAuthenticationMethodV1Schema).check(z.maxLength(32)),
@@ -529,6 +512,10 @@ export function createHomeLoginRequesterFingerprintV1(
   return digest.match(/.{1,4}/gu)!.join('-');
 }
 
+export function getHomeLoginAdmissionId(assertion: HomeLoginAssertionV1, approvalId?: string): string {
+  return approvalId ?? assertion.signatureBase64Url;
+}
+
 export const HomeLoginRedemptionRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   assertion: HomeLoginAssertionV1Schema,
@@ -537,31 +524,46 @@ export const HomeLoginRedemptionRequestV1Schema = lazyZodSchema(() => z.strictOb
 export type HomeLoginRedemptionRequestV1 = z.infer<typeof HomeLoginRedemptionRequestV1Schema>;
 
 /**
- * Locked five-field V1 success shape. `expiresAtMs` bounds assertion redemption;
+ * The exact Home reports the admitted Account separately from the token.
+ * `expiresAtMs` bounds assertion redemption;
  * it is not the expiry of the durable ordinary Home token inside the sealed envelope.
  * The sealed plaintext is exactly `HomeLoginCredentialPayloadV1`: `{ token }`.
  */
-export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+const HomeLoginRedemptionResponseV1CommonShape = {
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
-  sealedHomeTokenBase64Url: SealedHomeTokenBase64UrlSchema,
   issuedAtMs: TimestampMsSchema,
   expiresAtMs: TimestampMsSchema,
-}).check(z.superRefine((value, context) => {
+} as const;
+export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ...HomeLoginRedemptionResponseV1CommonShape,
+    sealedHomeTokenBase64Url: SealedBoxBundleHomeTokenBase64UrlSchema,
+  }),
+  z.strictObject({
+    ...HomeLoginRedemptionResponseV1CommonShape,
+    homeAccountId: BoundedIdentifierSchema,
+    sealedHomeTokenBase64Url: SealedOtherHomeTokenBase64UrlSchema,
+  }),
+]).check(z.superRefine((value, context) => {
   if (value.expiresAtMs <= value.issuedAtMs) {
     context.addIssue({ code: "custom", path: ['expiresAtMs'], message: 'Redemption validity expiry must be after issuance' });
   }
 })));
 export type HomeLoginRedemptionResponseV1 = z.infer<typeof HomeLoginRedemptionResponseV1Schema>;
 
-export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.strictObject({
+const HomeLoginRedemptionApprovalV1CommonShape = {
   v: z.literal(1),
   outcome: z.literal('approval_required'),
   homeServerIdentityId: ServerIdentityIdSchema,
   approvalId: BoundedIdentifierSchema,
   deviceLabel: z.nullable(LabelSchema),
   expiresAtMs: TimestampMsSchema,
-}));
+} as const;
+export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject(HomeLoginRedemptionApprovalV1CommonShape),
+  z.strictObject({ ...HomeLoginRedemptionApprovalV1CommonShape, homeAccountId: BoundedIdentifierSchema }),
+]));
 export type HomeLoginRedemptionApprovalRequiredV1 = z.infer<typeof HomeLoginRedemptionApprovalRequiredV1Schema>;
 
 export const HomeLoginRedemptionResultV1Schema = lazyZodSchema(() => z.union([
@@ -619,6 +621,7 @@ export const ACCOUNT_DIRECTORY_ERROR_CODES_V1 = {
   assertionClockSkew: 'assertion_clock_skew',
   directoryLinkNotFound: 'directory_link_not_found',
   descriptorRevisionConflict: 'descriptor_revision_conflict',
+  labelModeMismatch: 'label_mode_mismatch',
   approvalRequired: 'approval_required',
   approvalRejected: 'approval_rejected',
   approvalExpired: 'approval_expired',
@@ -643,6 +646,7 @@ export const AccountDirectoryErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   ACCOUNT_DIRECTORY_ERROR_CODES_V1.assertionClockSkew,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1.directoryLinkNotFound,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1.descriptorRevisionConflict,
+  ACCOUNT_DIRECTORY_ERROR_CODES_V1.labelModeMismatch,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1.approvalRequired,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1.approvalRejected,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1.approvalExpired,

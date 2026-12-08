@@ -60,7 +60,9 @@ test('current web tokens produce usable opt-in light/dark CSS and real font face
       name.startsWith('--product-'),
     ),
   );
-  // Labs pick faces by weight like the app: in-between lab weights snap to the nearest shipped face, ties to the lighter.
+  // Labs render in a browser, so they draw the faces the web app draws (bundledFonts.ts): upright Inter from the
+  // variable file, each face declared at its weight so the descriptor clamps the rendered weight and an in-between
+  // lab weight matches the nearest face. Mono keeps its static faces, picked by weight range.
   const faceFor = (face, weight) =>
     [
       ...css.matchAll(
@@ -70,24 +72,27 @@ test('current web tokens produce usable opt-in light/dark CSS and real font face
       ([, family, , min, max]) =>
         family === face && weight >= Number(min) && weight <= Number(max),
     )?.[2];
+  const uprightFaces = (face) =>
+    [
+      ...css.matchAll(
+        /@font-face \{ font-family: "([^"]+)"; src: url\("[^"]*\/([\w-]+)\.ttf"\)[^}]*font-weight: ([\d ]+);(?! font-style)/g,
+      ),
+    ]
+      .filter(([, family]) => family === face)
+      .map(([, , file, weight]) => `${file}@${weight}`);
   const defaultFace = light.match(/--product-type-face-default: "([^"]+)";/)[1];
   const monoFace = light.match(/--product-type-face-mono: "([^"]+)";/)[1];
-  assert.deepEqual(
-    [1, 400, 450, 451, 500, 550, 560, 640, 1000].map((weight) =>
-      faceFor(defaultFace, weight),
-    ),
-    [
-      'Inter-Regular',
-      'Inter-Regular',
-      'Inter-Regular',
-      'Inter-Medium',
-      'Inter-Medium',
-      'Inter-Medium',
-      'Inter-SemiBold',
-      'Inter-SemiBold',
-      'Inter-SemiBold',
-    ],
-  );
+  assert.deepEqual(uprightFaces(defaultFace), [
+    'InterVariable@450',
+    'InterVariable@500',
+    'InterVariable@600',
+  ]);
+  for (const [family, weight] of [
+    ['Inter-Regular', 450],
+    ['Inter-Medium', 500],
+    ['Inter-SemiBold', 600],
+  ])
+    assert.deepEqual(uprightFaces(family), [`InterVariable@${weight}`]);
   assert.deepEqual(
     [400, 500, 501, 600].map((weight) => faceFor(monoFace, weight)),
     [

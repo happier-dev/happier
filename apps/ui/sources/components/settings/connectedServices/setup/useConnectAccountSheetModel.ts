@@ -1,0 +1,71 @@
+import * as React from 'react';
+import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
+import { buildConnectedServiceSetupCatalog } from './buildConnectedServiceSetupCatalog';
+import { useConnectedAccountPurposeSetup } from './useConnectedAccountPurposeSetup';
+import { resolveConnectSheetOpening, resolveConnectSheetTarget } from './connectSheetOpening';
+import type { ConnectedServiceSetupTarget } from './ConnectedServiceSetupPanel';
+import type { ConnectSheetAccountRequest, ConnectSheetAccountResult } from './ConnectedServiceSetupModal';
+import type { MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
+
+/** Account inventory, purpose admission and returned selection belong to their existing owners. */
+export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
+    onResult: (result: ConnectSheetAccountResult) => void) {
+    const viewer = useActiveServerAccountScope();
+    const close = React.useCallback(() => onResult({ kind: 'dismissed' }), [onResult]);
+    const selectedTarget = React.useMemo(() => request.account ? { kind: 'account' as const, account: request.account } : null, [request.account]);
+    const settle = React.useCallback((account: QualifiedConnectedAccountRef, kind: 'selected' | 'connected', facts?: ConnectedAccountSetupFacts) =>
+        onResult({ kind, account, ...facts }), [onResult]);
+    const purposeSetup = useConnectedAccountPurposeSetup({ request: request.purposeRequest ?? null,
+        selectedTarget, onClose: close,
+        ...(request.purposeSettlement === 'resourceDefault' ? { onSettled: settle } : { onSelected: settle }) });
+    const [chosenTarget, setTarget] = React.useState<ConnectedServiceSetupTarget>(() => {
+        if (!request.service) return { kind: 'catalog' };
+        const serviceKey = buildQualifiedPluginContributionKey(request.service);
+        return request.intent === 'reconnect' && request.account
+            ? { kind: 'reconnect', serviceKey, accountId: request.account.accountId } : { kind: 'service', serviceKey };
+    });
+    const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
+        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);
+    // A chosen service is the shown one, so its machine demand is read before the catalog resolves the target.
+    const chosenNeedsMachine = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) && machineDemand.required;
+    const { indexModel, targetSelection } = useConnectedServicesIndex({
+        agents: chosenNeedsMachine || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry: purposeSetup.registry,
+        targetSelection: request.targetSelection, initialMachineTarget: request.initialMachineTarget, machineChoices: true,
+        serviceKey: chosenTarget.kind === 'catalog' ? undefined : chosenTarget.serviceKey });
+    const catalog = React.useMemo(() => purposeSetup.filterCatalog(buildConnectedServiceSetupCatalog(indexModel)),
+        [indexModel, request.purposeRequest, purposeSetup.declaration]);
+    // One way to connect opens its form directly; the catalog is for a real choice.
+    const target = React.useMemo(() => resolveConnectSheetTarget(chosenTarget, catalog), [chosenTarget, catalog]);
+    const demandKey = JSON.stringify([viewer, target]);
+    const machineRequired = machineDemand?.key === demandKey ? machineDemand.required : false;
+    const machineAvailability = machineDemand?.key === demandKey ? machineDemand.availability : undefined;
+    const onMachineRequirementChange = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => setMachineDemand(current =>
+        current?.key === demandKey && current.required === required && current.availability === availability
+            ? current : { key: demandKey, required, availability }), [demandKey]);
+    const selectedService = React.useMemo(() => target.kind === 'catalog' ? null : parseQualifiedPluginContributionKey(target.serviceKey), [target]);
+    const services = React.useMemo(() => selectedService ? [selectedService]
+        : request.service ? [request.service] : purposeSetup.declaration?.serviceRefs,
+        [selectedService, request.service, purposeSetup.declaration]);
+    const savedAccounts = useProfile(profile => profile.connectedAccountsV4.filter(account => !services || services.some(service =>
+        service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId)), ['connectedAccountsV4']);
+    const opening = resolveConnectSheetOpening(selectedService ? { ...request, service: selectedService } : request,
+        { accounts: savedAccounts, services });
+    const onSelected = (account: QualifiedConnectedAccountRef) => {
+        if (request.purposeRequest) void purposeSetup.select({ kind: 'account', account });
+        else onResult({ kind: 'selected', account });
+    };
+    const onConnected = (account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => {
+        if (request.purposeRequest) purposeSetup.onConnected(account, facts);
+        else onResult({ kind: 'connected', account, ...facts });
+    };
+    return { initialMode: opening.initialMode, offerSaved: opening.offerSaved, preselected: typeof opening.preselected === 'object' ? opening.preselected : null,
+        savedAccounts, catalog, target, setTarget, onSelected, onConnected, close, purposeSetup, machineRequired, machineAvailability, targetSelection, onMachineRequirementChange,
+        loading: purposeSetup.loading,
+        unavailableReason: request.scope !== undefined && !areServerAccountScopesEqual(request.scope, viewer)
+            ? 'account_scope_mismatch' as const : purposeSetup.unavailableReason };
+}

@@ -78,7 +78,7 @@ type EnsureCliSharedDepsBuiltOptions = CliDistBuildLockOptions & {
     env?: NodeJS.ProcessEnv;
     stdoutPath: string;
     stderrPath: string;
-    timeoutMs?: number;
+    timeoutMs?: number | null;
   }) => Promise<void>;
 };
 
@@ -86,6 +86,7 @@ type EnsureCliDistBuiltOptions = CliDistBuildLockOptions & {
   allowRebuild?: boolean;
   skipDistIntegrityCheck?: boolean;
   skipSourceFreshnessCheck?: boolean;
+  requireCompatibleNamedImports?: boolean;
   waitForAvailabilityMs?: number;
   repoRoot?: string;
   buildTimeoutMs?: number;
@@ -96,7 +97,7 @@ type EnsureCliDistBuiltOptions = CliDistBuildLockOptions & {
     env?: NodeJS.ProcessEnv;
     stdoutPath: string;
     stderrPath: string;
-    timeoutMs?: number;
+    timeoutMs?: number | null;
   }) => Promise<void>;
 };
 
@@ -879,7 +880,9 @@ export async function ensureCliSharedDepsBuilt(
         env: { ...process.env, ...params.env, CI: '1' },
         stdoutPath: resolve(params.testDir, 'cli.buildShared.stdout.log'),
         stderrPath: resolve(params.testDir, 'cli.buildShared.stderr.log'),
-        timeoutMs: options.buildTimeoutMs ?? DEFAULT_CLI_DIST_BUILD_TIMEOUT_MS,
+        // The publisher owns readiness and may wait for admission or workspace locks.
+        // Do not cut that operation short with a harness wall-clock deadline.
+        timeoutMs: options.buildTimeoutMs ?? null,
       });
       const sourceFreshnessAfterBuild = readCliSharedDepsSourceFreshnessSignature(rootDir);
 
@@ -916,19 +919,21 @@ export async function ensureCliSharedDepsBuilt(
 
 export async function ensureCliSourceDevSharedDepsCurrent(
   params: { testDir: string; env: NodeJS.ProcessEnv },
-  options: Pick<EnsureCliSharedDepsBuiltOptions, 'repoRoot' | 'runCommand' | 'buildTimeoutMs'> = {},
+  options: Pick<EnsureCliSharedDepsBuiltOptions, 'repoRoot' | 'runCommand' | 'buildTimeoutMs'> & { prepare?: true } = {},
 ): Promise<void> {
   mkdirSync(params.testDir, { recursive: true });
   const rootDir = options.repoRoot ?? repoRootDir();
   const runCommand = options.runCommand ?? runLoggedCommand;
   await runCommand({
     command: process.execPath,
-    args: [resolve(rootDir, 'apps', 'cli', 'scripts', 'syncSharedDepsForDev.mjs'), '--check'],
+    args: [resolve(rootDir, 'apps', 'cli', 'scripts', 'syncSharedDepsForDev.mjs'),
+      ...(options.prepare ? [] : ['--check'])],
     cwd: resolve(rootDir, 'apps', 'cli'),
     env: { ...process.env, ...params.env, CI: '1' },
     stdoutPath: resolve(params.testDir, 'cli.sourceDevSharedDepsCheck.stdout.log'),
     stderrPath: resolve(params.testDir, 'cli.sourceDevSharedDepsCheck.stderr.log'),
-    timeoutMs: options.buildTimeoutMs ?? DEFAULT_CLI_DIST_BUILD_TIMEOUT_MS,
+    // Publication owns completion, including time spent queued for resources.
+    timeoutMs: options.prepare ? null : options.buildTimeoutMs ?? DEFAULT_CLI_DIST_BUILD_TIMEOUT_MS,
   });
 }
 
@@ -1006,13 +1011,10 @@ export async function ensureCliDistBuilt(
       rootDir,
       skipDistIntegrityCheck,
       skipSourceFreshnessCheck,
+      requireCompatibleNamedImports: options.requireCompatibleNamedImports,
     });
     return reusableDir ? resolveCliDistEntrypoint(reusableDir) : null;
   };
-  const shouldRebuild = (): boolean => {
-    return resolveReusableEntrypoint() === null;
-  };
-
   const reusableEntrypoint = resolveReusableEntrypoint();
   if (reusableEntrypoint) {
     return reusableEntrypoint;
@@ -1069,9 +1071,8 @@ export async function ensureCliDistBuilt(
         timeoutMs: options.buildTimeoutMs ?? DEFAULT_CLI_DIST_BUILD_TIMEOUT_MS,
       });
 
-      if (!shouldRebuild()) {
-        return entrypoint;
-      }
+      const rebuiltEntrypoint = resolveReusableEntrypoint();
+      if (rebuiltEntrypoint) return rebuiltEntrypoint;
 
       if (attempt === maxAttempts) {
         const missing = findMissingDistChunkImports(distDir);
@@ -1081,7 +1082,7 @@ export async function ensureCliDistBuilt(
         if (missing.length > 0) {
           throw new Error(`CLI dist build missing chunk imports: ${missing.join(', ')}`);
         }
-        if (isHealthyCliDist(distDir)) {
+        if (!options.requireCompatibleNamedImports && isHealthyCliDist(distDir)) {
           return entrypoint;
         }
         throw new Error('CLI dist rebuild required after maximum retry attempts');
@@ -1146,6 +1147,7 @@ function resolveExistingCliDistDir(params: {
   rootDir: string;
   skipDistIntegrityCheck: boolean;
   skipSourceFreshnessCheck: boolean;
+  requireCompatibleNamedImports?: boolean;
 }): string | null {
   const candidates = [resolveCliDistDir(params.rootDir), resolveCliBackupDistDir(params.rootDir)];
   for (const dir of candidates) {
@@ -1155,6 +1157,10 @@ function resolveExistingCliDistDir(params: {
     if (!params.skipSourceFreshnessCheck && isBuildDirectoryStale({ sourcePaths: resolveCliDistSourcePaths(params.rootDir), outputDir: dir })) {
       continue;
     }
+    if (params.requireCompatibleNamedImports && !hasCliDistFirstPartyNamedImportCompatibility({
+      distDir: dir,
+      nodeModulesDir: resolve(params.rootDir, 'apps', 'cli', 'node_modules'),
+    })) continue;
     return dir;
   }
   return null;
@@ -1205,19 +1211,15 @@ export async function ensureCliDistSnapshotEntrypoint(
       && hasCliDistSnapshotNodeModulesHealth(rootDir, dir)
       && hasCliDistSnapshotFirstPartyNamedImportCompatibility(dir);
   };
-  const isReadyReusableSnapshot = (dir: string): boolean => {
-    const distDir = resolve(dir, 'dist');
-    if (!isHealthyCliDist(distDir) || !snapshotHasReadyMarker(dir)) {
-      return false;
-    }
-    if (options.skipSourceFreshnessCheck ?? false) {
-      return true;
-    }
-    return !isCliDistSnapshotStale({
+  const snapshotFreshnessAllowsReuse = (dir: string, distDir: string): boolean =>
+    options.skipSourceFreshnessCheck === true || !isCliDistSnapshotStale({
       rootDir,
       snapshotDir: dir,
       snapshotDistDir: distDir,
     });
+  const isReadyReusableSnapshot = (dir: string): boolean => {
+    const distDir = resolve(dir, 'dist');
+    return isHealthyCliDist(distDir) && snapshotHasReadyMarker(dir) && snapshotFreshnessAllowsReuse(dir, distDir);
   };
   const ensureSnapshotScaffolding = (dir: string): void => {
     ensureSnapshotProjectFile(dir, rootDir, 'package.json');
@@ -1297,43 +1299,19 @@ export async function ensureCliDistSnapshotEntrypoint(
     let retryCleanupSnapshotDir: string | null = null;
     // Ensure dist is available first. We intentionally do this outside the snapshot lock to avoid
     // re-entering the same lock from ensureCliDistBuilt.
-    await ensureCliDistBuilt(params, { ...options, repoRoot: rootDir, lockPath: distLockPath });
+    const sourceEntrypoint = await ensureCliDistBuilt(params, {
+      ...options, repoRoot: rootDir, lockPath: distLockPath, requireCompatibleNamedImports: true,
+    });
 
     try {
       return await withCliDistBuildLock(
         async () => {
-          const shouldIgnoreSnapshotFreshness = options.skipSourceFreshnessCheck ?? false;
-          const isSnapshotStale = (distDir: string): boolean => {
-            if (shouldIgnoreSnapshotFreshness) return false;
-            return isCliDistSnapshotStale({
-              rootDir,
-              snapshotDir: options.snapshotDir,
-              snapshotDistDir: distDir,
-            });
-          };
-
-          const snapshotIsReusable = (dir: string): boolean => {
-            const distDir = resolve(dir, 'dist');
-            return isHealthyCliDist(distDir) && !isSnapshotStale(distDir);
-          };
-
-          const snapshotIsReadyButStale = (dir: string): boolean => {
-            const distDir = resolve(dir, 'dist');
-            return existsSync(dir)
-              && snapshotReadyMarkerExists(dir)
-              && isHealthyCliDist(distDir)
-              && (
-                !hasCliDistSnapshotFirstPartyNamedImportCompatibility(dir)
-                || isSnapshotStale(distDir)
-              );
-          };
-
           const resolveReplacementSnapshotDir = (): string => {
             return `${options.snapshotDir}-${process.pid}-${Date.now()}-${attempt}`;
           };
 
           const markSnapshotReady = (dir: string): void => {
-            if (snapshotHasReadyMarker(dir)) return;
+            if (snapshotReadyMarkerExists(dir)) return;
             try {
               writeFileSync(
                 resolve(dir, '.cli-dist-snapshot.ready.json'),
@@ -1343,25 +1321,6 @@ export async function ensureCliDistSnapshotEntrypoint(
             } catch {
               // Best-effort only.
             }
-          };
-
-          const resolveSnapshotSourceDistDir = (): string => {
-            const distDir = resolveExistingCliDistDir({
-              rootDir,
-              skipDistIntegrityCheck: options.skipDistIntegrityCheck ?? false,
-              skipSourceFreshnessCheck: options.skipSourceFreshnessCheck ?? false,
-            });
-            if (distDir) {
-              return distDir;
-            }
-
-            const canonicalDistDir = resolveCliDistDir(rootDir);
-            const missing = findMissingDistChunkImports(canonicalDistDir);
-            throw new Error(
-              missing.length > 0
-                ? `Refusing to snapshot an incomplete CLI dist (missing chunk imports): ${missing.join(', ')}`
-                : `Refusing to snapshot an incomplete CLI dist (missing index.mjs): ${resolveCliDistEntrypoint(canonicalDistDir)}`,
-            );
           };
 
           const materializeSnapshot = async (targetSnapshotDir: string, distDir: string): Promise<string> => {
@@ -1401,35 +1360,27 @@ export async function ensureCliDistSnapshotEntrypoint(
             return targetSnapshotEntrypoint;
           };
 
-          if (snapshotIsReusable(options.snapshotDir) && snapshotHasReadyMarker(options.snapshotDir)) {
-            // Fast path: keep daemon startups cheap during slow E2E lanes.
-            // Still reconcile runtime deps so stale snapshots self-heal when bundled dependency shapes change.
+          const hasReadyMarker = snapshotReadyMarkerExists(options.snapshotDir);
+          const hasHealthyDist = isHealthyCliDist(snapshotDistDir);
+          if (hasHealthyDist && snapshotFreshnessAllowsReuse(options.snapshotDir, snapshotDistDir)
+            && (!hasReadyMarker || hasCliDistSnapshotFirstPartyNamedImportCompatibility(options.snapshotDir))) {
             ensureSnapshotNodeModules(options.snapshotDir);
-            ensureSnapshotScaffolding(options.snapshotDir);
-            return snapshotEntrypoint;
+            // A previous materialization may have copied every chunk and rejected its package exports.
+            // Certify a markerless snapshot against the dependency closure it will actually load.
+            if (hasReadyMarker || hasCliDistSnapshotFirstPartyNamedImportCompatibility(options.snapshotDir)) {
+              ensureSnapshotScaffolding(options.snapshotDir);
+              markSnapshotReady(options.snapshotDir);
+              return snapshotEntrypoint;
+            }
           }
 
-          if (snapshotIsReadyButStale(options.snapshotDir)) {
+          if (hasReadyMarker && hasHealthyDist) {
             const replacementEntrypoint = findReusableReplacementSnapshotEntrypoint();
             if (replacementEntrypoint) return replacementEntrypoint;
-            const distDir = resolveSnapshotSourceDistDir();
-            return await materializeSnapshot(resolveReplacementSnapshotDir(), distDir);
+            return await materializeSnapshot(resolveReplacementSnapshotDir(), dirname(sourceEntrypoint));
           }
 
-          // If a previous run left a partial snapshot behind, self-heal instead of failing closed.
-          if (existsSync(options.snapshotDir) && !snapshotIsReusable(options.snapshotDir)) {
-            rmSync(options.snapshotDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-          }
-
-          if (snapshotIsReusable(options.snapshotDir)) {
-            ensureSnapshotNodeModules(options.snapshotDir);
-            ensureSnapshotScaffolding(options.snapshotDir);
-            markSnapshotReady(options.snapshotDir);
-            return snapshotEntrypoint;
-          }
-
-          const distDir = resolveSnapshotSourceDistDir();
-          return await materializeSnapshot(options.snapshotDir, distDir);
+          return await materializeSnapshot(options.snapshotDir, dirname(sourceEntrypoint));
         },
         {
           lockPath: snapshotLockPath,

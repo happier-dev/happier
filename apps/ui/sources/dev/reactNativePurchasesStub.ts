@@ -20,11 +20,14 @@ const Purchases = {
         entitlements: { all: {} },
         originalAppUserId: 'test',
         requestDate: '2024-01-01T00:00:00.000Z',
+        managementURL: null,
     }),
     getOfferings: async () => ({ current: null, all: {} }),
     getProducts: async () => [],
     purchaseStoreProduct: async () => ({ customerInfo: await Purchases.getCustomerInfo() }),
-    syncPurchases: async () => {},
+    purchasePackage: async () => ({ customerInfo: await Purchases.getCustomerInfo() }),
+    logIn: async () => ({ created: false, customerInfo: await Purchases.getCustomerInfo() }),
+    restorePurchases: async () => Purchases.getCustomerInfo(),
     setLogLevel: () => {},
 };
 

@@ -18,6 +18,7 @@ import type {
     PluginEventAutomationHistoryGapResetActionResultV1 as CanonicalPluginEventAutomationHistoryGapResetActionResultV1,
 } from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import * as publicEvents from './events/index.js';
+import { definePlugin } from './definePlugin.js';
 import type {
     EventSubscriptionTarget,
     EventsService,
@@ -42,6 +43,7 @@ import type {
     PluginEventSourceConnectionStatusV1,
 } from './events/index.js';
 import type { PluginInvocationContext } from './invocation.js';
+import { PluginError } from './errors.js';
 
 function sourceDefinition(triggerId: string) {
     return {
@@ -67,6 +69,59 @@ function sourceDefinition(triggerId: string) {
 }
 
 describe('EventsService contract', () => {
+    it('settles a typed admission refusal with its safe cause instead of losing it', async () => {
+        const reports: unknown[] = [];
+        const context = {
+            signal: new AbortController().signal,
+            services: { actions: { async execute(actionId: string, input: unknown) {
+                if (actionId === 'automation.event.sources.list') return {
+                    kind: 'page', revision: '1', definitions: [sourceDefinition('trigger-1')], nextCursor: null,
+                };
+                if (actionId === 'automation.event.admit') throw new PluginError({
+                    code: 'verification_purpose', retryable: false,
+                    message: 'Private admission diagnostic', details: { private: 'never-publish' },
+                });
+                if (actionId === 'automation.event.source.status.report') { reports.push(input); return {}; }
+                throw new Error(`Unexpected Action ${actionId}`);
+            } } },
+        } as unknown as PluginInvocationContext;
+        await expect(publicEvents.admitCheckpointedPluginEventObservationV1({
+            eventRef: sourceDefinition('trigger-1').eventRef, sourceInstanceId: 'source:trigger-1',
+            sourceContractVersion: 1, occurrenceId: 'occurrence-1', occurredAt: 1,
+            observationReceivedAt: 1, observedDelta: 1, payload: {},
+        }, context)).resolves.toEqual({ kind: 'unsettled', failure: { code: 'verification_purpose', retryable: false } });
+        expect(reports).toContainEqual(expect.objectContaining({ kind: 'source', state: 'attention',
+            code: 'verification_purpose', nextRetryAt: null, observedDelta: 1, admittedDelta: 0 }));
+        expect(JSON.stringify(reports)).not.toContain('Private admission diagnostic');
+        expect(JSON.stringify(reports)).not.toContain('never-publish');
+    });
+
+    it('retains an author-declared durable-push webhook reference through the public manifest', () => {
+        const sourceConfigSchema = { type: 'object' as const, additionalProperties: false, properties: {
+            delivery: { type: 'object' as const, additionalProperties: false, properties: { endpointId: { type: 'string' as const } } },
+        } };
+        const plugin = definePlugin({ id: 'com.example.events', version: '1.0.0',
+            actions: {
+                setup: { title: 'Set up source', execution: { target: 'daemon' }, surfaces: ['plugin'], dangerLevel: 'safe',
+                    resultSchema: publicEvents.createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema),
+                    run: async () => null },
+                receive: { title: 'Receive delivery', execution: { target: 'daemon' }, surfaces: ['plugin'], dangerLevel: 'safe', run: async () => null },
+            },
+            webhooks: { delivery: { title: 'Delivery', verifier: { kind: 'github_hmac_sha256_v1', routing: 'accountEndpoint' }, handlerAction: { localId: 'receive' } } },
+            events: { changed: { declaration: { kind: 'event', title: 'Changed', payloadSchema: { type: 'object' },
+                automation: { v: 1, eligible: true, source: { sourceContractVersion: 1,
+                    supportedObservationTransports: ['checkpointedPull', 'durablePush'], sourceConfigSchema,
+                    webhookContributionRef: { pluginId: 'com.example.events', localId: 'delivery' },
+                    setupActionRef: { pluginId: 'com.example.events', localId: 'setup' },
+                } },
+            } } },
+        });
+        expect(plugin.manifest.contributes.events?.[0]).toMatchObject({ automation: { source: {
+            webhookContributionRef: { pluginId: 'com.example.events', localId: 'delivery' },
+            supportedObservationTransports: ['checkpointedPull', 'durablePush'],
+        } } });
+    });
+
     it('keeps typed plugin and Host Event namespaces distinct', () => {
         expectTypeOf<keyof EventsService>().toEqualTypeOf<'plugin' | 'host'>();
         expectTypeOf<'@happier/runtime/turn-complete'>().toMatchTypeOf<HostEventId>();
@@ -293,6 +348,44 @@ describe('EventsService contract', () => {
         expect(actionIds).toEqual(['automation.event.sources.list']);
     });
 
+    it('publishes checkpointed pull status only for a source with a matching definition', async () => {
+        const definition = sourceDefinition('trigger-1');
+        const reports: unknown[] = [];
+        let armed = false;
+        let admissions = 0;
+        const context = {
+            signal: new AbortController().signal,
+            services: { actions: { async execute(actionId: string, input: unknown) {
+                if (actionId === 'automation.event.sources.list') return {
+                    kind: 'page', revision: armed ? '2' : '1', definitions: armed ? [definition] : [], nextCursor: null,
+                };
+                if (actionId === 'automation.event.admit') {
+                    admissions++;
+                    return { results: [{ kind: 'admitted', runId: 'run-1', checkpointSafe: true }] };
+                }
+                if (actionId === 'automation.event.source.status.report') { reports.push(input); return {}; }
+                throw new Error(`Unexpected Action ${actionId}`);
+            } } },
+        } as unknown as PluginInvocationContext;
+        const observe = (occurrenceId: string) => publicEvents.admitCheckpointedPluginEventObservationV1({
+            eventRef: definition.eventRef, sourceInstanceId: definition.sourceInstanceId, sourceContractVersion: 1,
+            occurrenceId, occurredAt: 1, observationReceivedAt: 1, observedDelta: 1, payload: {},
+        }, context);
+
+        await expect(observe('unarmed-1')).resolves.toEqual({ kind: 'checkpointSafe' });
+        await expect(observe('unarmed-2')).resolves.toEqual({ kind: 'checkpointSafe' });
+        expect(admissions).toBe(0);
+        expect(reports).toHaveLength(0);
+
+        armed = true;
+        await expect(observe('armed')).resolves.toMatchObject({ kind: 'checkpointSafe' });
+        expect(admissions).toBe(1);
+        expect(reports).toEqual([
+            expect.objectContaining({ kind: 'catalogReconciliation', state: 'current', adoptedRevision: '2' }),
+            expect.objectContaining({ kind: 'source', triggerId: definition.triggerId, admittedDelta: 1 }),
+        ]);
+    });
+
     it('keeps an observation unsettled when host Action policy defers admission for approval', async () => {
         const reports: unknown[] = [];
         const context = {
@@ -334,11 +427,11 @@ describe('EventsService contract', () => {
             observationReceivedAt: 1,
             observedDelta: 1,
             payload: {},
-        }, context)).resolves.toEqual({ kind: 'unsettled' });
+        }, context)).resolves.toEqual({ kind: 'unsettled', failure: { code: 'admissionUnavailable' } });
         expect(reports).toContainEqual(expect.objectContaining({
             kind: 'source',
             triggerId: 'trigger-1',
-            state: 'backingOff',
+            state: 'attention',
             code: 'admissionUnavailable',
             observedDelta: 1,
             admittedDelta: 0,
@@ -460,5 +553,101 @@ describe('EventsService contract', () => {
             .toEqualTypeOf<CanonicalPluginEventAutomationHistoryGapResetActionInputV1>();
         expectTypeOf<PluginEventAutomationHistoryGapResetActionResultV1>()
             .toEqualTypeOf<CanonicalPluginEventAutomationHistoryGapResetActionResultV1>();
+    });
+
+    it('queries a pair of exact sources in one catalog call and skips building payload when empty', async () => {
+        const listRequests: unknown[] = [];
+        const admitRequests: unknown[] = [];
+        const reports: unknown[] = [];
+        let matchedDefinitions: ReturnType<typeof sourceDefinition>[] = [];
+        let buildCount = 0;
+
+        const context = {
+            signal: new AbortController().signal,
+            services: {
+                actions: {
+                    async execute(actionId: string, input: unknown) {
+                        if (actionId === 'automation.event.sources.list') {
+                            listRequests.push(input);
+                            return { kind: 'page', revision: '9', definitions: matchedDefinitions, nextCursor: null };
+                        }
+                        if (actionId === 'automation.event.admit') {
+                            admitRequests.push(input);
+                            return {
+                                results: matchedDefinitions.map((_, index) => ({
+                                    kind: 'admitted',
+                                    runId: `run-${index + 1}`,
+                                    checkpointSafe: true,
+                                })),
+                            };
+                        }
+                        if (actionId === 'automation.event.source.status.report') {
+                            reports.push(input);
+                            return {};
+                        }
+                        throw new Error(`Unexpected Action ${actionId}`);
+                    },
+                },
+            },
+        } as unknown as PluginInvocationContext;
+
+        const eventRef = { pluginId: 'com.example.events', localId: 'message-received' };
+        const buildObservation = () => {
+            buildCount += 1;
+            return {
+                occurrenceId: 'occurrence-1',
+                occurredAt: 100,
+                observationReceivedAt: 101,
+                observedDelta: 1 as const,
+                payload: { built: true },
+            };
+        };
+
+        await expect(publicEvents.admitCheckpointedPluginEventObservationForSourcesV1({
+            eventRef,
+            sourceInstanceIds: ['source:machine', 'source:database', 'source:machine'],
+            sourceContractVersion: 2,
+            buildObservation,
+        }, context)).resolves.toEqual({ kind: 'checkpointSafe' });
+
+        expect(listRequests).toEqual([{
+            transport: { kind: 'checkpointedPull' },
+            source: {
+                eventRef,
+                sourceInstanceIds: ['source:machine', 'source:database'],
+                sourceContractVersion: 2,
+            },
+        }]);
+        expect(buildCount).toBe(0);
+        expect(admitRequests).toHaveLength(0);
+        expect(reports).toHaveLength(0);
+
+        const machineDef = { ...sourceDefinition('trigger-machine'), sourceInstanceId: 'source:machine', sourceContractVersion: 2 };
+        const dbDef = { ...sourceDefinition('trigger-db'), sourceInstanceId: 'source:database', sourceContractVersion: 2 };
+        matchedDefinitions = [machineDef, dbDef];
+
+        const disposition = await publicEvents.admitCheckpointedPluginEventObservationForSourcesV1({
+            eventRef,
+            sourceInstanceIds: ['source:machine', 'source:database'],
+            sourceContractVersion: 2,
+            buildObservation,
+        }, context);
+
+        expect(disposition.kind).toBe('checkpointSafe');
+        expect(disposition.admissions?.map(entry => entry.observation.sourceInstanceId)).toEqual([
+            'source:machine',
+            'source:database',
+        ]);
+        expect(listRequests).toHaveLength(2);
+        expect(buildCount).toBe(1);
+        expect(admitRequests).toEqual([expect.objectContaining({
+            eventRef,
+            occurrenceId: 'occurrence-1',
+            payload: { built: true },
+            definitions: [
+                expect.objectContaining({ triggerId: 'trigger-machine' }),
+                expect.objectContaining({ triggerId: 'trigger-db' }),
+            ],
+        })]);
     });
 });

@@ -1,20 +1,19 @@
-import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { readDiscussionGrantAudienceForTeamsInTx, reconcileDiscussionGrantAudienceForTeamsInTx } from "@/app/discussions/accessService";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readTeamCredentialSourceBinding } from './credentials/sourceBindingRead';
+import { hasTeamCredentialNonBrokeredRoute } from './credentials/resourceDeliveryRead';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { resolveTeamViewableAccountIdsInTx } from "./viewer";
 
 /**
  * The stable coalescing identity for Team invalidation.
  *
- * New clients branch on this entity ID and reload the exact Home's Team
- * projection; older clients keep their existing broad `account` refresh and
- * still advance their cursor safely. That is the whole realtime design: no Team
- * `ChangeKind`, socket room, roster push stream, or hint schema is introduced,
- * because a wake plus the canonical HTTP projection already tells a client
- * everything a snapshot would have.
+ * Point readers can use the single-Team cursor-relative hint. Home-wide
+ * readers and older clients continue to consume this same Account change.
  */
 export const TEAM_CHANGE_ENTITY_ID = TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1;
 
@@ -68,8 +67,14 @@ export async function publishTeamCredentialBrokerConsumersChangedInTx(
 /** Pure complete recipient census for the Team publisher and its resource effects. */
 export async function readTeamChangePublicationAudienceInTx(
     tx: Tx,
-    input: Readonly<{ teamIds: readonly string[]; additionalAccountIds?: readonly string[]; excludeAccountIds?: readonly string[] }>,
+    input: Readonly<{
+        teamIds: readonly string[];
+        additionalAccountIds?: readonly string[];
+        excludeAccountIds?: readonly string[];
+        discussions?: 'unchanged';
+    }>,
 ): Promise<readonly string[]> {
+    if (input.discussions === 'unchanged') return readTeamsChangedAudienceInTx(tx, input);
     const [teamAccountIds, discussionAccountIds] = await Promise.all([
         readTeamsChangedAudienceInTx(tx, input),
         readDiscussionGrantAudienceForTeamsInTx(tx, input),
@@ -77,21 +82,51 @@ export async function readTeamChangePublicationAudienceInTx(
     return [...new Set([...teamAccountIds, ...discussionAccountIds])].sort();
 }
 
+/**
+ * `discussions: 'unchanged'` is for publishers whose mutation cannot change
+ * Team or Group membership, so Team-granted Discussion audiences stay as they
+ * are. This includes changes to credentials, branding, and pending invitations.
+ * Reconciling there re-published every Team-granted Discussion on each write.
+ */
 async function publishTeamsChangedInTx(
     tx: Tx,
     input: Readonly<{ teamIds: readonly string[]; additionalAccountIds?: readonly string[]; excludeAccountIds?: readonly string[] }>,
+    options: Readonly<{
+        entityId?: typeof TEAM_CHANGE_ENTITY_ID | typeof TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1;
+        discussions: 'reconcile' | 'unchanged';
+    }> = { discussions: 'reconcile' },
 ): Promise<number> {
     const teamIds = [...new Set(input.teamIds)].sort();
     if (teamIds.length === 0) return 0;
-    await reconcileDiscussionGrantAudienceForTeamsInTx(tx, { teamIds, additionalAccountIds: input.additionalAccountIds });
+    const entityId = options.entityId ?? TEAM_CHANGE_ENTITY_ID;
+    if (options.discussions === 'reconcile') {
+        await reconcileDiscussionGrantAudienceForTeamsInTx(tx, { teamIds, additionalAccountIds: input.additionalAccountIds });
+    }
     const recipients = await readTeamsChangedAudienceInTx(tx, { ...input, teamIds });
     beforeAccountChangePublication(tx, recipients, async () => {
         const current = await readTeamsChangedAudienceInTx(tx, { ...input, teamIds });
         assertAccountChangePublicationAudienceInTx(tx, current);
     });
+    if (entityId === TEAM_CHANGE_ENTITY_ID && teamIds.length === 1) {
+        const viewable = await resolveTeamViewableAccountIdsInTx(tx, { teamId: teamIds[0], accountIds: recipients });
+        const preciseRecipients = recipients.filter(accountId => viewable.has(accountId));
+        const coarseRecipients = recipients.filter(accountId => !viewable.has(accountId));
+        let count = 0;
+        if (preciseRecipients.length > 0) {
+            count += (await markAccountProjectionChanges(tx, "account", new Map([[entityId, preciseRecipients]]),
+                { teamId: teamIds[0], previousCursor: null })).length;
+        }
+        if (coarseRecipients.length > 0) {
+            count += (await markAccountsChanged(tx, {
+                accountIds: coarseRecipients,
+                entityId,
+            })).length;
+        }
+        return count;
+    }
     return (await markAccountsChanged(tx, {
         accountIds: recipients,
-        entityId: TEAM_CHANGE_ENTITY_ID,
+        entityId,
     })).length;
 }
 
@@ -138,13 +173,25 @@ export async function publishTeamChangedInTx(
         teamId: string;
         additionalAccountIds?: readonly string[];
         excludeAccountIds?: readonly string[];
+        discussions?: 'unchanged';
     }>,
 ): Promise<number> {
     return await publishTeamsChangedInTx(tx, {
         teamIds: [input.teamId],
         additionalAccountIds: input.additionalAccountIds,
         excludeAccountIds: input.excludeAccountIds,
-    });
+    }, { discussions: input.discussions ?? 'reconcile' });
+}
+
+/** Material delivery changes recipient currentness and administration readiness,
+ * including on the custodian's other clients, but cannot change source authority.
+ * Keep the canonical Team audience while avoiding source-census feedback. */
+export async function publishTeamCredentialMaterialChangedInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string }>,
+): Promise<number> {
+    return await publishTeamsChangedInTx(tx, { teamIds: [input.teamId] },
+        { entityId: TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, discussions: 'unchanged' });
 }
 
 /**
@@ -164,11 +211,19 @@ export async function publishAccountTeamMembershipsChangedInTx(
         accountId: string;
         additionalAccountIds?: readonly string[];
         excludeAccountIds?: readonly string[];
+        accountErasing?: boolean;
     }>,
 ): Promise<number> {
-    const teamIds = await readAccountTeamIdsInTx(tx, input.accountId);
+    const memberships = await tx.teamMembership.findMany({
+        where: { accountId: input.accountId }, select: { teamId: true, status: true },
+    });
+    if (input.accountErasing) {
+        for (const { teamId, status } of memberships) {
+            if (status === "active") scheduleTeamSeatSyncInTx(tx, teamId);
+        }
+    }
     return await publishTeamsChangedInTx(tx, {
-        teamIds,
+        teamIds: memberships.map(({ teamId }) => teamId),
         additionalAccountIds: input.additionalAccountIds,
         excludeAccountIds: input.excludeAccountIds,
     });
@@ -189,31 +244,56 @@ export async function readAccountTeamMembershipsChangeAudienceInTx(
 }
 
 /**
- * Invalidates Team credential projections whose readiness depends on a source
- * Account's Connected Account or Pool state. Source mutation stays owned by the
- * connected-service repository; this owner only expands its current resource
- * references into the ordinary Team-change audience.
+ * What a Connected Account source write changed, as the source owner observed it.
+ *
+ * - `source`: the source identity Team resolution reads (lifetime, status,
+ *   export contract and failure, configuration) may have changed.
+ * - `credential_rotation`: only the credential content and its revision
+ *   changed, as on a healthy token refresh. Brokered delivery keeps using the
+ *   custodian's credential and stays ready; only direct material, whose source
+ *   version embeds the revision, becomes stale.
  */
-export async function publishAccountCredentialSourceTeamsChangedInTx(
+export type AccountCredentialSourceChange = 'source' | 'credential_rotation';
+
+/**
+ * Resolves the current readers of the affected credential sources. The
+ * Connected Account publisher uses the same service fact for these readers
+ * and the custodian. A source write cannot change Team membership.
+ */
+export async function readAccountCredentialSourceWakeRecipientsInTx(
     tx: Tx,
-    input: Readonly<{ accountId: string; service?: QualifiedConnectedAccountServiceRef }>,
-): Promise<number> {
-    const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId, input.service);
-    return await publishTeamsChangedInTx(tx, {
-        teamIds,
-        // Departed custodians retain their source administration projection.
-        additionalAccountIds: [input.accountId],
+    input: Readonly<{ accountId: string; service?: QualifiedConnectedAccountServiceRef; change: AccountCredentialSourceChange }>,
+): Promise<readonly string[]> {
+    const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId, input.service, input.change);
+    if (!teamIds.length) return [];
+    const audience = { teamIds, additionalAccountIds: [input.accountId] };
+    const recipients = await readTeamsChangedAudienceInTx(tx, audience);
+    beforeAccountChangePublication(tx, recipients, async () => {
+        assertAccountChangePublicationAudienceInTx(tx, await readTeamsChangedAudienceInTx(tx, audience));
     });
+    return recipients;
 }
 
 async function readAccountCredentialSourceTeamIdsInTx(
     tx: Tx, accountId: string, service?: QualifiedConnectedAccountServiceRef,
+    change: AccountCredentialSourceChange = 'source',
 ): Promise<readonly string[]> {
+    const rotation = change === 'credential_rotation';
     const resources = await tx.teamCredentialResource.findMany({
         where: { custodianAccountId: accountId },
-        select: { teamId: true, sourceBindingJson: service !== undefined },
+        select: {
+            teamId: true, sourceBindingJson: service !== undefined,
+            directSourceVersionsJson: rotation, allMembersDeliveryMode: rotation,
+            groupGrants: rotation ? { select: { deliveryMode: true } } : false,
+            memberGrants: rotation ? { select: { deliveryMode: true } } : false,
+        },
     });
-    const affected = service ? resources.filter(resource => {
+    // A rotation reaches only resources that read the revision: a published
+    // direct source version, or a grant that may still publish one.
+    const revisionReaders = rotation ? resources.filter(resource => resource.directSourceVersionsJson != null
+        || hasTeamCredentialNonBrokeredRoute({ allMembersDeliveryMode: resource.allMembersDeliveryMode ?? null,
+            groupGrants: resource.groupGrants ?? [], memberGrants: resource.memberGrants ?? [] })) : resources;
+    const affected = service ? revisionReaders.filter(resource => {
         const parsed = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         // A corrupt binding cannot establish irrelevance. Preserve the wake
         // that lets current admission withdraw any previously issued material.
@@ -222,16 +302,19 @@ async function readAccountCredentialSourceTeamIdsInTx(
         if (source.kind === 'provider_connection') return false;
         const sourceService = source.kind === 'connected_account' ? source.target.account.service : source.target.service;
         return sourceService.pluginId === service.pluginId && sourceService.localId === service.localId;
-    }) : resources;
+    }) : revisionReaders;
     return [...new Set(affected.map(({ teamId }) => teamId))].sort();
 }
 
-/** Complete live publication recipients of credential-source changes. */
+/** Complete live publication recipients of credential-source changes: the
+ * Team audience of every source the Account custodies (no Discussion arm). */
 export async function readAccountCredentialSourceTeamAdmissionAccountIdsInTx(
     tx: Tx, input: Readonly<{ accountId: string }>,
 ): Promise<readonly string[]> {
     const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId);
-    const accountIds = await readTeamChangePublicationAudienceInTx(tx, { teamIds, additionalAccountIds: [input.accountId] });
+    const accountIds = await readTeamChangePublicationAudienceInTx(tx, {
+        teamIds, additionalAccountIds: [input.accountId], discussions: 'unchanged',
+    });
     return [...new Set([input.accountId, ...accountIds])].sort();
 }
 

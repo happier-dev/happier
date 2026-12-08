@@ -31,7 +31,9 @@ export function resolveChipRailCutEdges(input: Readonly<{
     if (last.right > viewportWidth - END_OVERFLOW_TOLERANCE_PX) {
         const cutIndex = items.findIndex((item) => item.right > viewportWidth - END_INDICATOR_ROOM_PX);
         const previous = cutIndex > 0 ? items[cutIndex - 1] : undefined;
-        if (previous && previous.left >= 0) {
+        // Hiding a chip that is mostly in view would leave a gap and bury a real control: only a sliver goes.
+        const blankPx = viewportWidth - END_INDICATOR_ROOM_PX - (items[cutIndex]?.left ?? viewportWidth);
+        if (previous && previous.left >= 0 && blankPx <= END_INDICATOR_ROOM_PX) {
             end = { solidUntilPx: previous.right, clearFromPx: items[cutIndex]!.left };
         }
     }
@@ -41,10 +43,32 @@ export function resolveChipRailCutEdges(input: Readonly<{
         const inViewIndex = items.findIndex((item) => item.right > 0);
         const cut = inViewIndex >= 0 ? items[inViewIndex] : undefined;
         const next = inViewIndex >= 0 ? items[inViewIndex + 1] : undefined;
-        if (cut && cut.left < 0 && next && next.left >= 0) {
+        if (cut && cut.left < 0 && cut.right <= END_INDICATOR_ROOM_PX && next && next.left >= 0) {
             start = { clearUntilPx: cut.right, solidFromPx: next.left };
         }
     }
 
     return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
+}
+
+/**
+ * Where a scrolled rail comes to rest (native snap offsets): each chip seated just past the leading
+ * indicator's room, so a resting rail never leaves a chip that is mostly in view under the leading cut
+ * (the mask would hide all of it and leave a void). `items` are in content coordinates; offsets past the
+ * scroll range are dropped, since the range's own end is a rest point.
+ */
+export function resolveChipRailSnapOffsets(input: Readonly<{
+    viewportWidth: number;
+    contentWidth: number;
+    items: ReadonlyArray<ChipRailItemEdge>;
+}>): number[] {
+    const maxScroll = input.contentWidth - input.viewportWidth;
+    if (maxScroll <= 0) return [];
+    const offsets = [0];
+    for (const item of input.items.slice(1)) {
+        const offset = Math.round(item.left - END_INDICATOR_ROOM_PX);
+        if (offset >= maxScroll) break;
+        if (offset > offsets[offsets.length - 1]!) offsets.push(offset);
+    }
+    return offsets;
 }

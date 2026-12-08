@@ -3,15 +3,17 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
-import { resolveProviderConnectionForMachine } from '@/providers/registry';
+import { resolveProviderConnectionForMachine, resolveProviderConnectionSecurityFingerprintMatch } from '@/providers/registry';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveManagedProviderPurposeBindingSnapshot, type ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import type { ProviderConnectionRegistryReader } from './providerConnectionSource';
 import { createAccountConnectionModelProjectionRequest, projectProviderBrokerApplication } from './applicationProjection';
 import { acquireBrokerSourceOperation } from './brokerSourceOperationAcquisition';
+import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ProviderBrokerAccountConnectionAccess } from './daemonProviderBrokerRuntime';
 
 /** An ended consumer releases only the custody already named by its signed
@@ -60,12 +62,12 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
   (request: AccountConnectionManagedConsumerRequest & Readonly<{ signal: AbortSignal }>) => Promise<ProviderBrokerAccountConnectionAccess | null> {
   return async ({ signal, ...payload }) => {
     const captured = input.getAccountSettingsSnapshot();
-    if (!captured?.scopeKey || captured.scopeKey !== input.expectedAccountSettingsScopeKey
-      || !await input.admitConsumer(payload, signal)) return null;
+    if (!captured?.scopeKey || captured.scopeKey !== input.expectedAccountSettingsScopeKey) return null;
     const scopeKey = captured.scopeKey;
+    if (signal.aborted || !await input.admitConsumer(payload, signal)) return null;
     const catalog = captured.providerConnectionsCatalog?.status === 'ready'
       ? captured.providerConnectionsCatalog : await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey });
-    if (catalog.status !== 'ready') return null;
+    if (catalog.status !== 'ready') return preserveBrokerSourceHealthFailure(createProviderCatalogAdmissionError(catalog));
     const readSource = async () => await input.withRegistry(async registry => {
       const snapshot = input.getAccountSettingsSnapshot();
       if (!snapshot || snapshot.scopeKey !== scopeKey || snapshot.scopeKey !== input.expectedAccountSettingsScopeKey) return null;
@@ -79,8 +81,9 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
       const record = resolved.record;
       const targetMachineId = record.connection.gatewayPlacement?.kind === 'machine'
         ? record.connection.gatewayPlacement.machineId : payload.consumerMachineId;
+      const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, payload.source.expectedConnectionSecurityFingerprint);
       if (!record.authorization.authorized || record.deployment.kind !== 'managedLocal'
-        || record.connectionSecurityFingerprint !== payload.source.expectedConnectionSecurityFingerprint
+        || !sourceFingerprint.matches
         || record.deployment.managedRuntime.sharing !== 'connectionMachine'
         || record.source.kind !== 'contribution' || targetMachineId !== input.machineId) return null;
       const application = projectProviderBrokerApplication({ connection: record, agentTargetKey: payload.application.agentTargetKey,
@@ -99,10 +102,11 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
       return {
         identity: record.deployment.implementationIdentity,
         contributionKey: record.source.contributionKey,
-        securityFingerprint: record.connectionSecurityFingerprint,
+        securityFingerprint: sourceFingerprint.fingerprints.connectionSecurityFingerprint,
         grantFingerprint: record.authorization.grantFingerprint,
         purposeBindings,
         purposeBasis,
+        sourceEnvelopeTransport: record.deployment.managedRuntime.sourceEnvelopeTransport,
       };
     });
     const source = await readSource();
@@ -114,10 +118,12 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
       application: payload.application, refreshPolicy: 'current_only',
       connectionId: payload.source.connectionId, expectedConnectionSecurityFingerprint: source.securityFingerprint,
     }));
-    if (projection.status !== 'success' || projection.agentTargetKey !== payload.application.agentTargetKey
+    if (projection.status === 'error') return preserveBrokerSourceHealthFailure(projection.error);
+    if (projection.agentTargetKey !== payload.application.agentTargetKey
       || !projection.groups.some(group => group.connectionId === payload.source.connectionId
       && group.authorization.authorized
       && group.sourceAuthority?.connectionSecurityFingerprint === source.securityFingerprint
+      && group.sourceAuthority.provider !== undefined
       && pluginJsonValuesEqual(group.sourceAuthority.provider.identity, source.identity)
       && group.rows.some(row => row.compatibility.result.status !== 'incompatible'
         && !row.catalog.stale && row.application !== undefined
@@ -132,24 +138,29 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
     const opened = await acquireBrokerSourceOperation({
       custody: input.custody, identity: source.identity, contributionKey: source.contributionKey,
       endpointTemplateId: payload.application.endpointTemplateId, purposeBindings: source.purposeBindings,
+      sourceEnvelopeTransport: source.sourceEnvelopeTransport,
       operationClaim: { kind: 'providerBroker', operation: payload.consumer },
       sharedGateway: { homeId: input.homeId, accountId: input.accountId, connectionId: payload.source.connectionId,
         machineId: input.machineId, consumerId: JSON.stringify(payload.consumer) },
-      isSourceCurrent, revalidateOperationAuthorization: async currentSignal => await input.admitConsumer(payload, currentSignal),
-      retainedCurrentnessScope: {
-        facts: ['teams', 'provider-connections', 'saved-secrets', 'connected-services', 'connected-catalog'],
-        connectedServiceRefs: source.purposeBindings.bindings.map(binding => (
-          binding.target.kind === 'account' ? binding.target.account.service : binding.target.service
-        )),
-      },
+      isSourceCurrent,
       callerSignal: signal,
     });
-    if (!opened || 'unavailable' in opened) return null;
+    if (!opened) return null;
+    if ('unavailable' in opened) throw new ProviderBrokerApplicationFailureError({
+      ok: false, reasonCode: 'source_unavailable', sourceOpenFailureReason: opened.unavailable,
+      ...(opened.failureCause ? { failureCause: opened.failureCause } : {}),
+    });
     return {
       access: opened.projection.access,
       revalidate: async (currentSignal = signal) => {
-        if (currentSignal.aborted || !await input.admitConsumer(payload, currentSignal)) return false;
-        return await opened.revalidateAuthorization(currentSignal);
+        if (currentSignal.aborted || input.getAccountSettingsSnapshot()?.scopeKey !== scopeKey
+          || !opened.isAuthorizationCurrent()) return false;
+        // The Home checks only whether this signed Session/Run is still active.
+        // It does not re-evaluate source or model authority for admitted work.
+        // Unknown Home liveness refuses this request without withdrawing custody.
+        const active = await input.admitConsumer(payload, currentSignal);
+        if (currentSignal.aborted) return false;
+        return active && opened.isAuthorizationCurrent();
       },
       cleanup: async () => await opened.projection.cleanup(),
       retire: async () => { await opened.retire(); await opened.projection.cleanup(); },

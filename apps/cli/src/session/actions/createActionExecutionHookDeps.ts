@@ -4,7 +4,9 @@ import type {
   ActionExecutorDeps,
   PluginJsonValueV2,
 } from '@happier-dev/protocol';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { clonePluginPlainData } from '@/plugins/runtime/plainData';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import {
@@ -107,8 +109,11 @@ export function createActionExecutionHookDeps(): Pick<
   return Object.freeze({
     interceptActionExecution: async (request) => {
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
-      if (!lease) return { status: 'continue' as const, input: request.input };
+      if (!lease) return { status: 'unchanged' as const };
       try {
+        if (!hasActionHookConsumer(lease.registry, 'action.execute.before')) {
+          return { status: 'unchanged' as const };
+        }
         let payload: ActionExecuteBeforeHookPayload;
         try {
           payload = buildBeforePayload(request);
@@ -125,16 +130,43 @@ export function createActionExecutionHookDeps(): Pick<
       }
     },
     observeActionExecution: async (observation) => {
+      let actionMachineId: string | undefined;
+      if (observation.actionId === REVIEW_START_ACTION_ID_V1) {
+        // The installed plugin runtime resolves sources through the daemon's
+        // Account. A foreign requester may run the Review here without sharing
+        // its settled receipt with the custodian's plugins.
+        const { machineAdmission, externalActionExecutionAuthorization, externalActionTarget,
+          executionRunTargetMachineId, defaultSessionMachineId } = observation.context;
+        if (!hasInstalledRuntimeAccountCustody(machineAdmission, externalActionExecutionAuthorization)) return;
+        // A provider read can return from the Account runtime to the Machine that admitted the Review.
+        actionMachineId = (machineAdmission?.machineId
+          ?? (externalActionTarget?.kind === 'machine' ? externalActionTarget.machineId : undefined)
+          ?? executionRunTargetMachineId ?? defaultSessionMachineId) ?? undefined;
+      }
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
       if (!lease) return;
       try {
+        if (!hasActionHookConsumer(lease.registry, 'action.execute.after')) return;
         await observeActionExecutionThroughRuntimeRegistry({
           runtimeRegistry: lease.registry,
           payload: buildAfterPayload(observation),
+          ...(actionMachineId === undefined ? {} : { actionMachineId }),
+          ...(observation.context.signal ? { signal: observation.context.signal } : {}),
         });
       } finally {
         await lease.release();
       }
     },
   });
+}
+
+function hasActionHookConsumer(
+  registry: NonNullable<ReturnType<typeof tryAcquireAuthoritativePluginRuntimeRegistryLease>>['registry'],
+  hookId: 'action.execute.before' | 'action.execute.after',
+): boolean {
+  // Declared hooks may still need on-demand activation. Dispatch retains the
+  // authoritative filter matching, activation and failure decisions.
+  return Boolean(registry.hookHandlersByHookId.get(hookId)?.length)
+    || registry.contributes.activationTargets.some(target =>
+      target.manifest.contributes.hooks.some(hook => hook.on === hookId));
 }

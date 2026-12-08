@@ -1,4 +1,5 @@
-import type { ProviderErrorV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { presentProviderError, type ProviderErrorPresentation } from '@/providers/connection/errorPresentation';
@@ -27,6 +28,9 @@ export function presentSessionProviderBinding(input: Readonly<{
     const common = { providerName: snapshot.providerName, connectionName: snapshot.connectionName };
     const error = input.error ?? (input.status && 'error' in input.status && input.status.error.action === 'retry'
         ? input.status.error : null);
+    if (error?.action === 'review_and_restart') {
+        return { launchLabel, banner: { kind: 'changed', action: 'restart', ...common } };
+    }
     if (error) {
         return { launchLabel, banner: { kind: 'status-error', action: 'retry', ...common,
             errorPresentation: presentProviderError(error) } };

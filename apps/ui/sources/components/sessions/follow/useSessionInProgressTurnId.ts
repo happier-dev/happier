@@ -1,5 +1,5 @@
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 
 /**
@@ -9,7 +9,7 @@ import { useActiveServerAccountScope } from '@/sync/store/hooks';
 export function useSessionInProgressTurnId(address: Readonly<{ serverId: string; sessionId: string }>): string | null {
     const scope = useActiveServerAccountScope();
     const active = Boolean(scope && areServerProfileIdentifiersEquivalent(address.serverId, scope.serverId));
-    return getStorage()((state) => {
+    return useStorage((state) => {
         if (!active) return null;
         const session = state.sessions[address.sessionId];
         return session?.latestTurnStatus === 'in_progress' ? session.latestTurnId ?? null : null;

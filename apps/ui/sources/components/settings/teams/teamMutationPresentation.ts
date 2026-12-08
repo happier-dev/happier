@@ -1,8 +1,10 @@
-import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { TeamErrorV1Schema, isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
 
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /**
@@ -24,11 +26,21 @@ export function teamReadFailureLabel(failure: HomeDomainFailure<string> | Scoped
     // failure; the Action front door's own copy says so and where to turn it back on.
     if (isActionTurnedOffErrorCode(failure.code)) return t('actionConfirmations.turnedOffReadMessage');
     if (failure.kind === 'unreachable') return t('teams.unavailable.offline');
+    if (failure.code === 'team_authentication_required') return t('session.access.authenticationRequired');
+    if (failure.code === 'invalid_team_input') return t('homeGovernance.invalidRead');
+    if (failure.code === 'invalid_team_cursor') return t('teams.errors.listCursorExpired');
+    const refusal = teamRefusalLabel({ ...failure, code: failure.code ?? null });
+    if (refusal) return refusal;
+    if (failure.kind === 'forbidden') return t('errors.permissionDenied');
     if (failure.kind === 'unknown' || failure.kind === 'invalid') return t('teams.errors.loadFailed');
-    return teamMutationFailureLabel({ ...failure, code: failure.code ?? null });
+    return teamFailureKindLabel(failure.kind);
 }
 
-export type TeamReadFailureRetry = Readonly<{ onPress: () => void; testIDPrefix?: string }>;
+export type TeamReadFailureRetry = Readonly<{
+    onPress: () => void;
+    testIDPrefix?: string;
+    reloadsFirstPage?: true;
+}>;
 
 /**
  * The one way forward a failed Team read offers: the repair route for an Action turned off in
@@ -47,7 +59,14 @@ export function teamReadFailureAction(
             testID: retry.testIDPrefix ? `${retry.testIDPrefix}-open-actions-settings` : undefined,
         };
     }
-    if (!failure.retryable) return undefined;
+    if (failure.code === 'invalid_team_cursor' && retry.reloadsFirstPage) {
+        return {
+            label: t('common.refresh'),
+            onPress: retry.onPress,
+            testID: retry.testIDPrefix ? `${retry.testIDPrefix}-reload` : undefined,
+        };
+    }
+    if (!failure.retryable || failure.code === 'team_authentication_unavailable') return undefined;
     return {
         label: t('teams.unavailable.retry'),
         onPress: retry.onPress,
@@ -55,7 +74,35 @@ export function teamReadFailureAction(
     };
 }
 
-export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, context?: 'authentication_policy'): string {
+type TeamMutationContext = 'authentication_policy' | 'policy' | 'details' | 'seat';
+
+export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | null {
+    if (isActionApprovalDeclinedErrorCode(failure.code)) return null;
+    return teamFailureLabel(failure, context);
+}
+
+function teamFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string {
+    return teamRefusalLabel(failure, context) ?? teamFailureKindLabel(failure.kind);
+}
+
+function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | undefined {
+    // Team routes refuse a released 0.2 sign-in; signing in again is the fix, not the person's role.
+    if (isTeamLegacyCredentialRefusalV1(failure.code, failure.details)) return t('teams.errors.signInOutdated');
+    // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
+    if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
+    switch (failure.code) {
+        case 'team_not_found': return t('teams.errors.notFound');
+        case 'teams_unavailable': return t('teams.unavailable.disabled');
+        case 'team_authentication_unavailable': return t('teams.credentials.externalApi.authenticationUnavailable');
+        case 'team_archived': return t('teams.errors.archived');
+        case 'team_member_limit_reached': return t('teams.seats.memberLimit');
+        case 'team_seats_required': return t('teams.seats.freeLimit');
+        case 'checkout_unavailable':
+        case 'checkout_open_failed':
+        case 'provider_unavailable': return t('teams.seats.checkoutFailed');
+        case 'group_archived': return t('teams.groups.archivedReadOnly');
+    }
+    if (failure.code === 'managed_default_machine_not_member_usable') return t('teams.settings.memberDefaults.machineNotMemberUsable');
     if (failure.code === 'team_authentication_required') return context === 'authentication_policy'
         ? t('teams.authentication.policy.authenticationRequired')
         : t('teams.errors.authenticationRequired');
@@ -65,7 +112,13 @@ export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, con
     // Admission and every new ownership require an active Account (L01/01 :337);
     // the pickers cannot know it, so the Home's typed refusal says it.
     if (failure.code === 'account_ineligible') return t('teams.members.accountInactive');
-    switch (failure.kind) {
+    if (context === 'policy' && failure.code === 'invalid_team_input') return t('teams.errors.policySaveFailed');
+    if (context === 'details' && failure.code === 'invalid_team_input') return t('teams.errors.invalidTeamDetails');
+    return undefined;
+}
+
+function teamFailureKindLabel(kind: HomeDomainFailure<string>['kind']): string {
+    switch (kind) {
         case 'outcome_unknown':
             return t('teams.errors.outcomeUnknown');
         case 'unreachable':
@@ -81,5 +134,50 @@ export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, con
             return t('teams.errors.conflict');
         default:
             return t('teams.errors.generic');
+    }
+}
+
+/** Present the Home's refusal for either an immediate or an approved creation. */
+export function presentTeamCreateFailure(failure: HomeDomainFailure<string>): Readonly<{
+    message: string | null;
+    ownerRecovery?: 'show_picker' | 'choose_another';
+}> {
+    switch (failure.code) {
+        case 'invalid_team_input': {
+            const body = TeamErrorV1Schema.safeParse(failure.details).data;
+            const details = body?.error === failure.code ? body.details : undefined;
+            if (!details || !('field' in details)) return { message: t('teams.errors.invalidTeamDetails') };
+            switch (details.field) {
+                case 'name':
+                    return { message: details.reason === 'control_characters'
+                        ? t('teams.errors.invalidNameCharacters') : t('teams.errors.invalidName') };
+                case 'description':
+                    return { message: details.reason === 'control_characters'
+                        ? t('teams.errors.invalidDescriptionCharacters') : t('teams.errors.invalidDescription') };
+                case 'initialOwnerAccountId':
+                    if (details.reason === 'required') {
+                        return { message: t('teams.create.initialOwnerRequired'), ownerRecovery: 'show_picker' };
+                    }
+                    if (details.reason === 'account_not_found') {
+                        return { message: t('homeGovernance.errorAccountNotFound'), ownerRecovery: 'choose_another' };
+                    }
+                    if (details.reason === 'account_ineligible') {
+                        return { message: t('teams.create.initialOwnerIneligible'), ownerRecovery: 'choose_another' };
+                    }
+                    return { message: t('teams.errors.invalidTeamDetails') };
+            }
+        }
+        case 'team_conflict':
+            return { message: t('teams.errors.createRequestConflict') };
+        case 'teams_unavailable':
+            return { message: t('teams.unavailable.disabled') };
+        case 'team_authentication_unavailable':
+            return { message: t('teams.credentials.externalApi.authenticationUnavailable') };
+        case 'team_forbidden':
+            return { message: resolveActionExecutionFailureMessage(
+                { ok: false, errorCode: failure.code, details: failure.details }, teamFailureLabel(failure),
+            ) };
+        default:
+            return { message: failure.kind === 'outcome_unknown' ? t('teams.create.outcomeUnknown') : teamMutationFailureLabel(failure) };
     }
 }

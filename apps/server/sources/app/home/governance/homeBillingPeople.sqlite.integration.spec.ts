@@ -1,0 +1,63 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+
+import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { listHomeBillingPeopleInTx } from "./homeGovernanceService";
+
+let harness: LightSqliteHarness;
+
+beforeAll(async () => {
+    harness = await createLightSqliteHarness({
+        tempDirPrefix: "happier-home-billing-people-",
+        initAuth: false,
+        initEncrypt: false,
+        initFiles: false,
+    });
+    await db.account.createMany({ data: [
+        { id: "owner", publicKey: "billing-owner", homeRole: "owner", plan: "free", name: "Owner" },
+        { id: "admin", publicKey: "billing-admin", homeRole: "admin", plan: "pro", planSource: "polar", name: "Admin" },
+        { id: "pro-a", publicKey: "billing-pro-a", plan: "pro", planSource: "manual", name: "Alpha" },
+        { id: "pro-b", publicKey: "billing-pro-b", plan: "pro", planSource: "manual", name: "Beta" },
+        { id: "free", publicKey: "billing-free", plan: "free", name: "Gamma" },
+    ] });
+});
+afterAll(async () => { if (harness) await harness.close(); });
+
+describe("Home billing People", () => {
+    it("applies plan and source before the cursor and refuses an administrator", async () => {
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const first = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: "owner", filter: { planId: "pro", source: "manual" }, limit: 1, env, now,
+        }));
+        expect(first).toMatchObject({ status: "ok", result: { items: [{ accountId: "pro-a" }] } });
+        if (first.status !== "ok") throw new Error("owner listing refused");
+        expect(first.result.nextCursor).not.toBeNull();
+        const next = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: "owner", filter: { planId: "pro", source: "manual" },
+            cursor: first.result.nextCursor, limit: 1, env, now,
+        }));
+        expect(next).toMatchObject({ status: "ok", result: { items: [{ accountId: "pro-b" }], nextCursor: null } });
+        expect(await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: "admin", filter: { planId: "pro" }, env, now,
+        }))).toEqual({ status: "rejected", code: "home_governance_forbidden" });
+    });
+
+    it("names each person and projects only the asked page of people", async () => {
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const page = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: "owner", filter: { accountIds: ["free", "admin", "missing"] }, env, now,
+        }));
+        expect(page).toMatchObject({ status: "ok", result: { nextCursor: null, items: [
+            { accountId: "admin", planId: "pro", source: "polar", homeRole: "admin", status: "active",
+                profile: { name: "Admin" } },
+            { accountId: "free", planId: null, source: null, homeRole: "member", status: "active",
+                profile: { name: "Gamma" } },
+        ] } });
+        if (page.status !== "ok") throw new Error("owner listing refused");
+        expect(page.result.items).toHaveLength(2);
+    });
+});

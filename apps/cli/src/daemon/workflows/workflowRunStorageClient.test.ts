@@ -5,14 +5,29 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationMan
 import * as currentMachineInstallation from '@/daemon/identity/currentMachineInstallation';
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }));
-vi.mock('axios', () => ({ default: { post } }));
+vi.mock('axios', () => ({ default: { defaults: {}, post } }));
 
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { captureServerHttpBaseUrl, publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 describe('workflow Run storage client', () => {
-  beforeEach(() => post.mockReset());
+  beforeEach(() => { post.mockReset(); });
+
+  it('follows an explicit live Home binding when its carrier is replaced', async () => {
+    let release = publishServerHttpRuntimeOrigin('https://first-home.test', 'https');
+    const readHome = captureServerHttpBaseUrl();
+    const client = createWorkflowRunStorageClient({ token: 'token', get serverHttpBaseUrl() { return readHome(); } });
+    post.mockResolvedValue({ data: null });
+    try {
+      await client.execute({ operation: 'get', runId: 'run-1' });
+      release();
+      release = publishServerHttpRuntimeOrigin('https://next-home.test', 'https');
+      await client.execute({ operation: 'get', runId: 'run-1' });
+      expect(post.mock.calls.map(call => new URL(call[0]).origin)).toEqual(['https://first-home.test', 'https://next-home.test']);
+    } finally { release(); }
+  });
 
   it('notifies Follow after storage commits a terminal, attention or progress Workflow revision', async () => {
     const transport = await import('../controlHttp');
@@ -25,22 +40,48 @@ describe('workflow Run storage client', () => {
       createPublisherHeader: async () => 'signed-publisher' });
     try {
       await client.execute({ operation: 'transition', runId: committed.id });
-      expect(hint.mock.calls).toContainEqual(['/session-activity-changed', { sessionId: committed.origin.originSessionId,
+      expect(hint.mock.calls.map(([path, body]) => [path, body])).toContainEqual(['/session-activity-changed', { sessionId: committed.origin.originSessionId,
         followOccurrence: { original: { source: { kind: 'workflow_run', runId: committed.id }, revision: 4 }, event: { kind: 'finished' } },
       }]);
       hint.mockClear();
       post.mockResolvedValueOnce({ data: { ...committed, state: 'running' } });
       await client.execute({ operation: 'transition', runId: committed.id });
-      expect(hint.mock.calls).toContainEqual(['/session-activity-changed', { sessionId: committed.origin.originSessionId,
+      expect(hint.mock.calls.map(([path, body]) => [path, body])).toContainEqual(['/session-activity-changed', { sessionId: committed.origin.originSessionId,
         followOccurrence: { original: { source: { kind: 'workflow_run', runId: committed.id }, revision: 4 }, event: { kind: 'update_posted' } },
       }]);
       hint.mockClear();
       post.mockResolvedValueOnce({ data: { ...committed, state: 'running', attentionRequired: true } });
       await client.execute({ operation: 'transition', runId: committed.id });
-      expect(hint.mock.calls).toContainEqual(['/session-activity-changed', { sessionId: committed.origin.originSessionId,
+      expect(hint.mock.calls.map(([path, body]) => [path, body])).toContainEqual(['/session-activity-changed', { sessionId: committed.origin.originSessionId,
         followOccurrence: { original: { source: { kind: 'workflow_run', runId: committed.id }, revision: 4 },
           event: { kind: 'needs_you', type: 'decision' } },
       }]);
+      expect(post).toHaveBeenCalledTimes(3);
+      expect(hint).toHaveBeenCalledTimes(1);
+    } finally { hint.mockRestore(); }
+  });
+
+  it('notifies Follow for an acknowledged terminal frontier using its exact Run revision', async () => {
+    const transport = await import('../controlHttp');
+    const hint = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
+    const client = createWorkflowRunStorageClient({ token: 'token', machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-publisher' });
+    const operation = { operation: 'invocations.fact', runId: 'workflow-follow',
+      frontier: { expectedParentRevision: 4, checkpointEnvelope: 'checkpoint' } } as const;
+    const date = '2026-11-28T00:00:00.000Z';
+    const fact = { id: 'leaf', runId: operation.runId, sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
+      attempt: '0', contentRevision: '2', lifecycle: 'completed', createdAt: date, updatedAt: date, parentRevision: 5 };
+    const originSessionId = 'c111111111111111111111111';
+    try {
+      post.mockResolvedValueOnce({ data: fact });
+      await client.execute(operation);
+      expect(hint).not.toHaveBeenCalled();
+      post.mockResolvedValueOnce({ data: { ...fact, frontierCommitted: { originSessionId, attentionRequired: false } } });
+      await client.execute(operation);
+      expect(hint.mock.calls.map(([path, body]) => [path, body])).toEqual([['/session-activity-changed', { sessionId: originSessionId,
+        followOccurrence: { original: { source: { kind: 'workflow_run', runId: operation.runId }, revision: 5 },
+          event: { kind: 'update_posted' } },
+      }]]);
     } finally { hint.mockRestore(); }
   });
 
@@ -58,7 +99,7 @@ describe('workflow Run storage client', () => {
     expect(post.mock.calls[0]?.[2].headers).not.toHaveProperty('x-happier-plugin-installation-manifest-publisher');
   });
 
-  it('reads missing attention from the current source and preserves a committed transition if that read is unavailable', async () => {
+  it('leaves absent transition attention to Account-change delivery without a repair read or a guessed Follow hint', async () => {
     const transport = await import('../controlHttp');
     const hint = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
     const boundary = createWorkflowRunStorageTestkit({ runId: 'workflow-follow', machineId: 'machine-1',
@@ -67,15 +108,24 @@ describe('workflow Run storage client', () => {
     const client = createWorkflowRunStorageClient({ token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
       createPublisherHeader: async () => 'signed-publisher' });
     try {
-      post.mockResolvedValueOnce({ data: mutation }).mockResolvedValueOnce({ data: { run: { ...mutation, attentionRequired: true } } });
+      post.mockResolvedValue({ data: mutation });
       await expect(client.execute({ operation: 'transition', runId: mutation.id })).resolves.toEqual(mutation);
-      expect(hint.mock.calls).toContainEqual(['/session-activity-changed', { sessionId: null,
-        followOccurrence: { original: { source: { kind: 'workflow_run', runId: mutation.id }, revision: 4 },
-          event: { kind: 'needs_you', type: 'decision' } },
-      }]);
-      hint.mockClear();
-      post.mockResolvedValueOnce({ data: mutation }).mockRejectedValueOnce(new Error('source unavailable'));
-      await expect(client.execute({ operation: 'transition', runId: mutation.id })).resolves.toEqual(mutation);
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(hint).not.toHaveBeenCalled();
+    } finally { hint.mockRestore(); }
+  });
+
+  it('validates transition workflowCustodyState against the canonical schema before notifying Follow', async () => {
+    const transport = await import('../controlHttp');
+    const hint = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
+    const boundary = createWorkflowRunStorageTestkit({ runId: 'workflow-follow', machineId: 'machine-1',
+      origin: { kind: 'direct', originSessionId: 'c111111111111111111111111' }, state: 'succeeded' });
+    const invalidCustody = { ...boundary.run(), revision: 4, workflowCustodyState: 'active' };
+    const client = createWorkflowRunStorageClient({ token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => 'signed-publisher' });
+    try {
+      post.mockResolvedValueOnce({ data: invalidCustody });
+      await expect(client.execute({ operation: 'transition', runId: invalidCustody.id })).resolves.toEqual(invalidCustody);
       expect(hint).not.toHaveBeenCalled();
     } finally { hint.mockRestore(); }
   });
@@ -127,7 +177,7 @@ describe('workflow Run storage client', () => {
     }
   });
 
-  it.each(['get', 'list', 'invocations.list', 'pause', 'cancel', 'delete'] as const)(
+  it.each(['get', 'list', 'invocations.list', 'invocations.recover', 'pause', 'cancel', 'delete'] as const)(
     'executes Account %s without a machine or publisher authority', async (operation) => {
       post.mockResolvedValue({ data: { available: true } });
       const createPublisherHeader = vi.fn(async () => { throw new Error('publisher unavailable'); });
@@ -141,7 +191,7 @@ describe('workflow Run storage client', () => {
     },
   );
 
-  it.each(['initialize', 'invocations.recover'] as const)('refuses executor %s without its exact publisher before sending', async (operation) => {
+  it.each(['initialize', 'invocations.fact'] as const)('refuses executor %s without its exact publisher before sending', async (operation) => {
     const client = createWorkflowRunStorageClient({ token: 'token', serverHttpBaseUrl: 'https://home.test' });
     await expect(client.execute({ operation, runId: 'run-1' }))
       .rejects.toMatchObject({ code: 'target_unavailable' });
@@ -165,6 +215,52 @@ describe('workflow Run storage client', () => {
     );
     expect(post.mock.calls[0]?.[1]).not.toHaveProperty('publisherMachineId');
     expect(post.mock.calls[0]?.[2].headers).not.toHaveProperty('x-happier-plugin-installation-manifest-publisher');
+  });
+
+  it.each(['get', 'invocations.fact'] as const)('lets a valid slow %s request finish beyond thirty seconds', async operation => {
+    vi.useFakeTimers();
+    let entered!: () => void;
+    const sending = new Promise<void>(resolve => { entered = resolve; });
+    // HTTP is the boundary: model its response and configured transport deadline,
+    // rather than asserting a particular Axios option without exercising it.
+    post.mockImplementation((_url, _body, options: { timeout?: number }) => new Promise((resolve, reject) => {
+      const response = setTimeout(() => { clearTimeout(deadline); resolve({ data: { saved: true } }); }, 30_001);
+      const deadline = options.timeout ? setTimeout(() => {
+        clearTimeout(response);
+        reject(Object.assign(new Error('transport deadline'), { code: 'ECONNABORTED' }));
+      }, options.timeout) : undefined;
+      entered();
+    }));
+    try {
+      const client = createWorkflowRunStorageClient({ token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+        createPublisherHeader: async () => 'signed-publisher' });
+      const response = client.execute({ operation, runId: 'run-1' }).then(
+        value => ({ outcome: 'resolved', value }),
+        error => ({ outcome: 'rejected', error }),
+      );
+      await sending;
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await response).toEqual({ outcome: 'resolved', value: { saved: true } });
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['get', 'initialize'] as const)('cancels an in-flight %s without replaying the aborted request', async operation => {
+    const controller = new AbortController();
+    let entered!: () => void;
+    const sending = new Promise<void>(resolve => { entered = resolve; });
+    post.mockImplementation((_url, _body, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { code: 'ERR_CANCELED' })), { once: true });
+      entered();
+    }));
+    const client = createWorkflowRunStorageClient({ token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => 'signed-publisher' });
+    const response = expect(client.execute({ operation, runId: 'run-1' }, { signal: controller.signal }))
+      .rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await sending;
+    controller.abort();
+    await response;
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('rejoins an ambiguous initialize with the byte-identical request only', async () => {
@@ -247,5 +343,182 @@ describe('workflow Run storage client', () => {
     })).resolves.toMatchObject({ disposition: 'existing' });
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[0]![1]).toEqual(post.mock.calls[1]![1]);
+  });
+
+  it('resolves publisher proof and authorization headers concurrently', async () => {
+    post.mockResolvedValueOnce({ data: { disposition: 'existing' } });
+    let publisherInFlight = false;
+    let authStartedWhilePublisherInFlight = false;
+    let resolveAuthStarted!: () => void;
+    const authStarted = new Promise<void>(resolve => { resolveAuthStarted = resolve; });
+
+    const client = createWorkflowRunStorageClient({
+      token: 'token',
+      machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => {
+        publisherInFlight = true;
+        try {
+          await Promise.race([
+            authStarted,
+            new Promise<void>(resolve => setTimeout(resolve, 150)),
+          ]);
+        } finally {
+          publisherInFlight = false;
+        }
+        return 'signed-publisher';
+      },
+      resolveAuthorizationHeaders: async () => {
+        if (publisherInFlight) authStartedWhilePublisherInFlight = true;
+        resolveAuthStarted();
+        return { Authorization: 'Bearer concurrent-token' };
+      },
+    });
+
+    await expect(client.execute({
+      operation: 'initialize',
+      runId: 'run-1',
+      expectedRevision: 1,
+      checkpointEnvelope: 'checkpoint-1',
+    })).resolves.toEqual({ disposition: 'existing' });
+    expect(authStartedWhilePublisherInFlight).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]![2]?.headers).toMatchObject({
+      Authorization: 'Bearer concurrent-token',
+    });
+  });
+
+  it('retries exact get without includeUsage when an older Home returns 400 invalid-params and re-signs publisher proofs', async () => {
+    const createPublisherHeader = vi.fn(async ({ body }: { body: Record<string, unknown> }) =>
+      body.includeUsage === undefined ? 'signed-legacy' : 'signed-with-usage');
+    post.mockRejectedValueOnce({ response: { status: 400, data: { error: 'invalid-params' } } });
+    post.mockResolvedValueOnce({ data: { run: { id: 'run-1' } } });
+    const client = createWorkflowRunStorageClient({
+      token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test', createPublisherHeader,
+    });
+    await expect(client.execute({ operation: 'get', runId: 'run-1', includeUsage: true }, { publisherMachineId: 'machine-1' }))
+      .resolves.toEqual({ run: { id: 'run-1' } });
+    expect(post.mock.calls.map(call => call[1])).toEqual([
+      { operation: 'get', runId: 'run-1', includeUsage: true, publisherMachineId: 'machine-1' },
+      { operation: 'get', runId: 'run-1', publisherMachineId: 'machine-1' },
+    ]);
+    expect(post.mock.calls.map(call => call[2]?.headers?.[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])).toEqual([
+      'signed-with-usage',
+      'signed-legacy',
+    ]);
+
+    post.mockClear();
+    post.mockRejectedValueOnce(Object.assign(new Error('invalid-params'), { response: { status: 400, data: { error: 'invalid-params' } } }));
+    await expect(client.execute({ operation: 'get', runId: 'run-1' }))
+      .rejects.toMatchObject({ response: { status: 400 } });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses progress-only workflow-run account-change wakes when suppressProgressOnly is enabled while preserving reconnect, coalesced, attention, summary, and legacy wakes', async () => {
+    const accountChanges = await import('@/api/observeAccountChanges');
+    let capturedOpts: Parameters<typeof accountChanges.observeAccountChanges>[0] | undefined;
+    let capturedHandlers: Parameters<typeof accountChanges.observeAccountChanges>[1] | undefined;
+    const spy = vi.spyOn(accountChanges, 'observeAccountChanges').mockImplementation((opts, handlers) => {
+      capturedOpts = opts;
+      capturedHandlers = handlers;
+      return { dispose: async () => {} };
+    });
+    try {
+      const client = createWorkflowRunStorageClient({ token: 'token', serverHttpBaseUrl: 'https://home.test' });
+      const wakes: number[] = [];
+      const obs = client.observeChanges('run-1', () => { wakes.push(wakes.length + 1); }, () => {}, { suppressProgressOnly: true });
+      expect(capturedOpts).toMatchObject({ accountChangeRows: ['account'] });
+
+      // 1. Initial connect / reconnect -> always wakes (and resets cursor baseline).
+      capturedHandlers?.onChange(undefined);
+      expect(wakes).toHaveLength(1);
+
+      // 2. Run-level initialize (summary !== null) -> wakes and records lastSeenCursor=10.
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 9, page: {
+            nextCursor: 10,
+            changes: [{ cursor: 10, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 10,
+              hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: true, previousCursor: null } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(2);
+
+      // 3. Intermediate step progress writes (summary: null, attentionChanged: false, previousCursor <= lastSeenCursor) -> 0 wakes!
+      for (let cursor = 11; cursor <= 20; cursor += 1) {
+        capturedHandlers?.onChange({
+          t: 'account-change',
+          changeKinds: ['account'],
+          entityIds: ['workflow-run:run-1'],
+          rows: {
+            v: 1, after: cursor - 1, page: {
+              nextCursor: cursor,
+              changes: [{ cursor, kind: 'account', entityId: 'workflow-run:run-1', changedAt: cursor,
+                hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: cursor - 1 } } }],
+            },
+          },
+        });
+      }
+      expect(wakes).toHaveLength(2);
+
+      // 4. Coalesced progress-only write whose previousCursor > lastSeenCursor -> must wake (fail open).
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 24, page: {
+            nextCursor: 25,
+            changes: [{ cursor: 25, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 25,
+              hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 23 } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(3);
+
+      // 5. Attention entered -> wakes immediately.
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 25, page: {
+            nextCursor: 26,
+            changes: [{ cursor: 26, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 26,
+              hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: 25 } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(4);
+
+      // 6. Legacy server wake without pushed rows -> wakes (fail open).
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+      });
+      expect(wakes).toHaveLength(5);
+
+      // 7. Terminal transition (summary !== null) -> wakes immediately.
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 26, page: {
+            nextCursor: 27,
+            changes: [{ cursor: 27, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 27,
+              hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: true, previousCursor: 26 } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(6);
+
+      await obs.dispose();
+    } finally { spy.mockRestore(); }
   });
 });

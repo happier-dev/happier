@@ -1,6 +1,6 @@
+import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { describe, expect, it } from 'vitest';
 
-import { AGENTS_CORE } from '@happier-dev/agents';
 import { connectedServiceProfileKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
@@ -129,6 +129,20 @@ describe('connectedServicesNewSessionBindings', () => {
         });
         expect(JSON.stringify(result)).not.toContain('accountId');
         expect(JSON.stringify(result)).not.toContain('custodian');
+    });
+
+    it('strips applied member evidence from retained group selections before an outward write', () => {
+        const serviceId = 'happier.connect.linear/linear';
+        expect(buildConnectedServicesBindingsPayload({
+            supportedConnectedServiceIds: [], connectedServiceProfileOptionsByServiceId: {},
+            connectedServicesBindingsByServiceId: { [serviceId]: {
+                source: 'connected', selection: 'group', groupId: 'team',
+                profileId: 'fallback', appliedProfileId: 'actual-member',
+            } },
+            defaultProfileByServiceId: {}, emitWhenAllNative: true,
+        })).toEqual({ v: 2, bindingsByServiceId: { [serviceId]: {
+            source: 'connected', selection: 'group', groupId: 'team', profileId: 'fallback',
+        } } });
     });
 
     it('preserves valid authored qualified bindings that are no longer declared', () => {
@@ -347,7 +361,7 @@ describe('connectedServicesNewSessionBindings', () => {
                     activeProfileId: 'primary',
                     memberProfileIds: ['primary', 'backup'],
                     enabledMemberCount: 2,
-                    autoSwitch: false,
+                    autoSwitch: null,
                     status: 'ready',
                 },
             ],
@@ -385,14 +399,14 @@ describe('connectedServicesNewSessionBindings', () => {
                     activeProfileId: 'primary',
                     memberProfileIds: ['primary', 'backup'],
                     enabledMemberCount: 2,
-                    autoSwitch: false,
+                    autoSwitch: null,
                     status: 'exhausted',
                 },
             ],
         });
     });
 
-    it('keeps OpenCode Claude subscription OAuth profiles connected when the manifest supports OAuth', () => {
+    it('keeps Claude subscription token and OAuth profiles connected in the legacy Account projection', () => {
         const result = buildConnectedServiceProfileOptionsByServiceId({
             accountProfileConnectedServicesV2: [{
                 serviceId: 'claude-subscription',
@@ -411,7 +425,7 @@ describe('connectedServicesNewSessionBindings', () => {
                     },
                 ],
             }],
-            supportedConnectedServiceIds: AGENTS_CORE.opencode.connectedServices?.supportedServiceIds ?? [],
+            supportedConnectedServiceIds: ['claude-subscription'],
             labelsByKey: { [connectedServiceProfileKey({ serviceId: 'claude-subscription',
                 profileId: 'claude-pro-oauth' })]: 'Personal subscription' },
         });
@@ -433,12 +447,8 @@ describe('connectedServicesNewSessionBindings', () => {
 });
 
 describe('composeConnectedServiceTeamCredentialBindingIntents', () => {
-    it('turns the Agent page Team purpose default into the New Session Team slot binding at the current revision', async () => {
-        const {
-            projectAgentConnectedAccountPurposeDefaultsToSessionBindings,
-            resolveAgentConnectedAccountPurposeDefaults,
-            writeAgentConnectedAccountPurposeDefault,
-        } = await import('@happier-dev/protocol');
+    it.each(['available', 'limit_reached'] as const)('turns the Agent page Direct Team default into the current Session slot when broker readiness is %s', async readinessKind => {
+        const { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults, writeAgentConnectedAccountPurposeDefault} = await import('@happier-dev/protocol/account/settings/connected-services');
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('./connectedServicesNewSessionBindings');
         const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' } as const;
         const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' } as const;
@@ -451,22 +461,20 @@ describe('composeConnectedServiceTeamCredentialBindingIntents', () => {
         };
         // The Agent page writes through the one default-authentication owner.
         const settings = writeAgentConnectedAccountPurposeDefault({
-            settings: {},
-            agentId: 'claude',
             consumer,
-            declarations,
             purpose: 'primary',
             target: null,
             teamResource: { teamId: 'team-acme', selection },
         });
         const bindings = projectAgentConnectedAccountPurposeDefaultsToSessionBindings(
-            resolveAgentConnectedAccountPurposeDefaults({ settings, purposeBindings: settings.connectedAccountPurposeBindingsV1,
-                agentId: 'claude', consumer, declarations }),
+            resolveAgentConnectedAccountPurposeDefaults({ purposeBindings: settings.connectedAccountPurposeBindingsV1,
+                consumer, declarations }),
         );
         expect(bindings).not.toBeNull();
         const resource = {
-            id: 'resource-acme', teamId: 'team-acme', displayName: 'Acme', resourceRevision: 5,
-            readiness: { kind: 'available' as const }, recoveryAction: null,
+            id: 'resource-acme', teamId: 'team-acme', displayName: { content: { t: 'plain', v: 'Acme' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 5,
+            readiness: readinessKind === 'available' ? { kind: 'available' as const }
+                : { kind: 'limit_reached' as const, metric: 'inference_requests' as const, resetsAtUtc: '2026-11-18T00:00:00Z' }, recoveryAction: null,
             mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current' as const,
             sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
             connectedServiceSelections: [selection],
@@ -479,6 +487,7 @@ describe('composeConnectedServiceTeamCredentialBindingIntents', () => {
             v: 1,
             slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose: 'primary' } },
             resourceId: 'resource-acme',
+            teamId: 'team-acme',
             expectedResourceRevision: 5,
             deliveryMode: 'direct',
         }]);

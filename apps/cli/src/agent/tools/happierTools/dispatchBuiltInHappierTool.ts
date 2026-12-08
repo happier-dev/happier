@@ -5,6 +5,7 @@ import {
   type ApprovalRequestOriginV1,
   type ResolvedActionOption,
 } from '@happier-dev/protocol';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
   getActionToolIdForToolName,
   getEquivalentActionIdForBuiltInTool,
@@ -19,7 +20,6 @@ import {
   changeTitleToolInputSchema,
   normalizeExecutionRunStartToolInput,
 } from './manualToolContracts';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 
 type DispatchDeps = Readonly<{
@@ -35,7 +35,7 @@ type DispatchDeps = Readonly<{
   executeActionByToolName: (
     toolName: string,
     args: unknown,
-    defaultSessionId: string,
+    defaultSessionId: string | undefined,
     options?: Readonly<{
       approvalOrigin?: ApprovalRequestOriginV1 | null;
       actionRequestId?: string | null;
@@ -80,7 +80,7 @@ function ok(result: unknown): HappierBuiltInToolDispatchResult {
   return { ok: true, result };
 }
 
-function err(errorCode: string, error: string, details?: unknown): HappierBuiltInToolDispatchResult {
+function err(errorCode: string, error: string, details?: unknown): Extract<HappierBuiltInToolDispatchResult, { ok: false }> {
   return {
     ok: false,
     errorCode,
@@ -89,12 +89,16 @@ function err(errorCode: string, error: string, details?: unknown): HappierBuiltI
   };
 }
 
+export function unknownBuiltInHappierToolFailure(toolName: string): Extract<HappierBuiltInToolDispatchResult, { ok: false }> {
+  return err('unknown_tool', `Unknown built-in Happier tool: ${toolName}`);
+}
+
 function normalizeChangeTitleResult(result: unknown): HappierBuiltInToolDispatchResult {
   if (typeof result !== 'object' || result === null) {
     return ok(result);
   }
 
-  const changeTitleResult = result as { success?: unknown; errorCode?: unknown; error?: unknown };
+  const changeTitleResult = result as { success?: unknown; errorCode?: unknown; error?: unknown; details?: unknown };
   if (changeTitleResult.success !== false) {
     return ok(result);
   }
@@ -105,16 +109,17 @@ function normalizeChangeTitleResult(result: unknown): HappierBuiltInToolDispatch
   const errorCode = typeof changeTitleResult.errorCode === 'string' && changeTitleResult.errorCode.trim()
     ? changeTitleResult.errorCode
     : 'change_title_failed';
-  return err(errorCode, errorMessage);
+  return err(errorCode, errorMessage, changeTitleResult.details);
 }
 
 export async function dispatchBuiltInHappierTool(params: Readonly<{
   toolName: string;
   args: unknown;
-  sessionId: string;
+  sessionId?: string;
   sessionMachineId?: string | null;
   sessionRootPath?: string | null;
-  surface?: 'mcp' | 'cli' | 'agent';
+  sessionWorkspace?: WorkspaceAddressV1 | null;
+  surface?: import('./actionToolCatalog').HappierBuiltInToolSurface;
   actionsSettings?: ActionsSettingsV1 | null;
   getActionsSettings?: (() => ActionsSettingsV1 | null) | null;
   approvalOrigin?: ApprovalRequestOriginV1 | null;
@@ -167,7 +172,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
       requiredDirectActionIds: params.requiredDirectActionIds,
     });
     if (!isDirectToolAvailable) {
-      return err('unknown_tool', `Unknown built-in Happier tool: ${params.toolName}`);
+      return unknownBuiltInHappierToolFailure(params.toolName);
     }
   }
 
@@ -191,11 +196,12 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
       registry: params.registry,
       pluginToolCatalog: params.pluginToolCatalog,
     })) {
-      return err('unknown_tool', `Unknown built-in Happier tool: ${params.toolName}`);
+      return unknownBuiltInHappierToolFailure(params.toolName);
     }
   }
 
   if (params.toolName === 'change_title') {
+    if (!params.sessionId) return err('session_not_selected', 'A Session is required to change its title');
     const parsed = changeTitleToolInputSchema.safeParse(params.args ?? {});
     if (!parsed.success) return actionInputValidationFailure(parsed.error);
     return normalizeChangeTitleResult(await params.deps.changeTitle(
@@ -228,6 +234,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
             defaultSessionId: params.sessionId,
             defaultSessionMachineId: params.sessionMachineId,
             defaultSessionRootPath: params.sessionRootPath,
+            defaultSessionWorkspace: params.sessionWorkspace,
           },
           registry: params.registry,
           pluginToolCatalog: params.pluginToolCatalog,
@@ -263,12 +270,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
   if (params.toolName === 'action_execute') {
     const parsed = actionExecuteToolInputSchema.safeParse(params.args ?? {});
     if (!parsed.success) return actionInputValidationFailure(parsed.error);
-    // Qualified Actions are admitted by the bridge's current Action discovery
-    // owner, independently of whether they declare a named Tool.
-    if (!parseQualifiedPluginActionId(parsed.data.actionId)) {
-      const availability = resolveAvailability(parsed.data.actionId);
-      if (!availability.available) return actionDisabled(availability);
-    }
+    // The bridge's current Action discovery owner admits the named or qualified target.
     return await params.deps.executeActionByToolName(
       'action_execute',
       {
@@ -290,5 +292,5 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
     );
   }
 
-  return err('unknown_tool', `Unknown built-in Happier tool: ${params.toolName}`);
+  return unknownBuiltInHappierToolFailure(params.toolName);
 }

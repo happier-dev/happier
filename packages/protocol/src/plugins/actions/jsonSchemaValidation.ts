@@ -9,17 +9,21 @@
  * and keep AJV out of their module graph.
  */
 import type { ErrorObject } from 'ajv';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
 import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
+import { jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 
 import type { PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
+import type { PluginJsonSchemaValueIssue } from './jsonSchemaValidationIssue.js';
+export type { PluginJsonSchemaValueIssue } from './jsonSchemaValidationIssue.js';
 import {
   isValidPluginJsonSchemaValue,
   normalizePluginJsonSchema,
   cloneStrictPluginJsonValue,
   pluginJsonValuesEqual,
+  embedProtocolJsonSchema,
   type PluginJsonSchemaValidator,
   type ProtocolJsonValue,
 } from './protocolComposableSchema.js';
@@ -94,8 +98,11 @@ export function compilePluginJsonSchema(schema: object): PluginJsonSchemaValidat
   return preparePluginJsonSchema(schema).validate;
 }
 
-export type PluginJsonSchemaValueIssue = Readonly<{ pointer: string; message: string }>;
-
+/**
+ * One refused value. `pointer` is where in the value, so it can name a key the value's author wrote; `schemaPath` and
+ * `keyword` are where in the schema, the contract's own words. A record that must not keep a producer's text (a run's
+ * refused result) keeps the schema side only.
+ */
 /** Projects the most recent AJV validation errors without exposing AJV in the public validator type. */
 export function describePluginJsonSchemaValueIssues(
   validate: PluginJsonSchemaValidator,
@@ -109,7 +116,8 @@ export function describePluginJsonSchemaValueIssues(
         ? error.params.additionalProperty
         : undefined;
     const suffix = typeof property === 'string' ? `/${property.replace(/~/g, '~0').replace(/\//g, '~1')}` : '';
-    return { pointer: `${error.instancePath}${suffix}`, message: error.message ?? error.keyword };
+    return { pointer: `${error.instancePath}${suffix}`, schemaPath: error.schemaPath, keyword: error.keyword,
+      message: error.message ?? error.keyword };
   });
 }
 
@@ -128,6 +136,7 @@ export function createPluginJsonSchemaZodValueAdapter(schema: object) {
   return createPluginJsonSchemaZodAdapter(schema, z.unknown(), false) as z.ZodMiniType<ProtocolJsonValue>;
 }
 
+/** Whether a schema fragment carries a document-local `$ref` anywhere in its schema tree. */
 function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: object, root: Schema, objectRoot: boolean) {
   const prepared = preparePluginJsonSchema(schema);
   const { jsonSchema: normalized, validate } = prepared;
@@ -149,6 +158,12 @@ function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: 
   };
   return defineStoredReadProjection(adapter, () => {
     const branchValidators = new WeakMap<object, PluginJsonSchemaValidator>();
+    // A trial arm is a fragment of this document. Keep every local reference
+    // rooted in the original document, including pointers outside $defs.
+    // Only an arm that refers into the document needs that root: a
+    // self-contained arm compiles alone, so a large contract (Channels'
+    // channel-state is 545 KB) is not re-processed by every union trial.
+    let referenceRoot: PluginJsonSchemaV2 | undefined;
     const matches = (branch: PluginJsonSchemaV2, value: unknown): boolean => {
       let validator = branchValidators.get(branch);
       if (!validator) {
@@ -163,10 +178,12 @@ function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: 
             }
           }
         }
-        validator = compilePluginJsonSchema({ ...branch,
-          ...(normalized.definitions ? { definitions: normalized.definitions } : {}),
-          ...(normalized.$defs ? { $defs: normalized.$defs } : {}),
-        });
+        // Both fragments are already admitted. Use the canonical compiler
+        // directly rather than cloning/re-admitting the whole root per arm.
+        validator = compileProtocolJsonSchema(jsonSchemaContainsReference(branch) ? {
+          $defs: { storedReadRoot: referenceRoot ??= embedProtocolJsonSchema(normalized, ['$defs', 'storedReadRoot']) },
+          allOf: [embedProtocolJsonSchema(branch, ['$defs', 'storedReadRoot'])],
+        } : branch, 'draft-07');
         branchValidators.set(branch, validator);
       }
       return isValidPluginJsonSchemaValue(validator, value);
@@ -174,8 +191,8 @@ function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: 
     const reference = (pointer: string): PluginJsonSchemaV2 => {
       let node: unknown = normalized;
       for (const segment of pointer.slice(2).split('/').filter(() => pointer !== '#')) {
-        if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('Invalid stored schema reference');
-        node = (node as Record<string, unknown>)[segment.replace(/~1/g, '/').replace(/~0/g, '~')];
+        if (!node || typeof node !== 'object') throw new Error('Invalid stored schema reference');
+        node = Reflect.get(node, segment.replace(/~1/g, '/').replace(/~0/g, '~'));
       }
       if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('Invalid stored schema reference');
       return node as PluginJsonSchemaV2;
@@ -222,8 +239,15 @@ function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: 
       // shared root properties could otherwise synthesize a valid empty arm.
       if (unmatchedUnion) return value;
       if (Array.isArray(value)) {
-        const items = members.flatMap((member) => member.items ? [member.items] : []);
-        return items.length ? value.map((item) => project({ allOf: items }, item, retainUnionFields)) : value;
+        return value.map((item, index) => {
+          const schemas = members.flatMap((member) => {
+            const child = Array.isArray(member.items)
+              ? member.items[index] ?? (typeof member.additionalItems === 'object' ? member.additionalItems : undefined)
+              : member.items;
+            return child ? [child] : [];
+          });
+          return schemas.length ? project({ allOf: schemas }, item, retainUnionFields) : item;
+        });
       }
       if (!value || typeof value !== 'object') return value;
       const objectMembers = members.filter((member) => member.type === 'object' || member.properties);

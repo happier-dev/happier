@@ -1,7 +1,8 @@
-import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentCliSessionCommandPluginSettingsV1, AgentConnectedAccountResumeReachabilityInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
+import type { ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 
 export type PreflightSessionControlsProbeFailureCacheStrategy = 'cooldown' | 'retry';
 export type PreflightSessionControlsProbeKind = 'models' | 'modes' | 'configOptions' | 'passiveRealtimeSetup' | 'catalogs';
@@ -12,11 +13,16 @@ export type PreflightSessionControlsProbeParams = Readonly<{
   runtimeKindOverride?: string;
   probeKind?: PreflightSessionControlsProbeKind;
   bypassCache?: boolean;
+  includeConfiguredDefaultModel?: boolean;
   cwd: string;
   timeoutMs: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
   env?: NodeJS.ProcessEnv;
+  /** Host-only materialization, requested by native acquisition rather than static callbacks. */
+  acquireEnvironment?: (signal?: AbortSignal) => Promise<NodeJS.ProcessEnv>;
+  commandArgsSuffix?: readonly string[];
   signal?: AbortSignal;
   /** The containing preflight operation owns this deadline; direct callers retain the local budget. */
   deadlineSignal?: AbortSignal;
@@ -30,7 +36,14 @@ export type PreflightSessionControlsProbeParams = Readonly<{
  * The probe functions return raw payloads (best-effort). Callers must normalize/validate.
  */
 export type PreflightSessionControlsProbeAdapter = Readonly<{
+  /** Borrow the containing operation's cancellation and the existing declared process owner. */
+  withNativeInspection?<T>(
+    params: Pick<PreflightSessionControlsProbeParams, 'cwd' | 'env' | 'acquireEnvironment' | 'signal' | 'runtimeDescriptorV1'>,
+    /** The resume-reachability native inspection the SDK declares: the admitted cwd plus the declared JSON-RPC owner. */
+    inspect: (context: NonNullable<AgentConnectedAccountResumeReachabilityInputV1['nativeInspection']>) => Promise<T>,
+  ): Promise<T>;
   failureCacheStrategy?: PreflightSessionControlsProbeFailureCacheStrategy;
+  observesConfiguredDefaultModel?: true;
   probeCatalogsRaw?: (params: PreflightSessionControlsProbeParams) => Promise<unknown>;
   probeModelsRaw?: (params: PreflightSessionControlsProbeParams) => Promise<unknown | null>;
   probeModesRaw?: (params: PreflightSessionControlsProbeParams) => Promise<unknown | null>;

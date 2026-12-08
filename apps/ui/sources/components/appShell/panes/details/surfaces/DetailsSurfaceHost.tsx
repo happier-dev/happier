@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { DetailsSurfaceTabLifetimeScope } from '../workspace/detailsTabLifetime';
 import type { DetailsTabState } from '../workspace/detailsWorkspaceTypes';
 import { DetailsSurfaceFallback } from './DetailsSurfaceFallback';
 import {
@@ -50,7 +51,14 @@ function DetailsSurfaceRendererContent(props: Readonly<{
         : <>{surface}</>;
 }
 
-export function DetailsSurfaceHost(props: Readonly<{
+/**
+ * Memoized: the Details panels rebuild this element on every pane, store and presentation commit, while a tab's
+ * page (a file's header and body) only changes with its tab, scope, renderers or callbacks.
+ */
+export const DetailsSurfaceHost = React.memo(function DetailsSurfaceHost(props: Readonly<{
+    paneScopeId: string;
+    /** Synthetic empty-group content is owned by the empty group, not a stored tab. */
+    emptyState?: boolean;
     tab: DetailsTabState;
     scope: DetailsSurfaceScopeV1;
     region: DetailsSurfaceRegionV1;
@@ -86,8 +94,10 @@ export function DetailsSurfaceHost(props: Readonly<{
     }
 
     return (
-        <DetailsSurfaceRenderBoundary key={`${descriptor.surfaceId}:${renderer.id}`}>
-            <DetailsSurfaceRendererContent renderer={renderer} input={renderInput} />
-        </DetailsSurfaceRenderBoundary>
+        <DetailsSurfaceTabLifetimeScope scopeId={props.paneScopeId} tabKey={props.emptyState ? null : props.tab.key}>
+            <DetailsSurfaceRenderBoundary key={`${descriptor.surfaceId}:${renderer.id}`}>
+                <DetailsSurfaceRendererContent renderer={renderer} input={renderInput} />
+            </DetailsSurfaceRenderBoundary>
+        </DetailsSurfaceTabLifetimeScope>
     );
-}
+});

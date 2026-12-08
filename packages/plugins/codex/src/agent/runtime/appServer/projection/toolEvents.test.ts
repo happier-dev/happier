@@ -1,8 +1,161 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createCodexAppServerToolEventProjector, projectCodexAppServerToolEventsFromNotification } from './toolEvents.js';
 
 describe('projectCodexAppServerToolEventsFromNotification', () => {
+  it('settles a yielded Script with its wait output and nested native calls', () => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (method: string, item?: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: true,
+    });
+    const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
+    const input = 'const a = await tools.exec_command({cmd:"pwd"}); text(a.stdout.trim());';
+    const events = [
+      ...raw({ type: 'custom_tool_call', call_id: 'exec', name: 'exec', input }),
+      ...raw({ type: 'custom_tool_call_output', call_id: 'exec', output: 'Script running with cell ID 3' }),
+      ...raw({ type: 'function_call', call_id: 'wait', name: 'wait', arguments: '{"cell_id":"3"}' }),
+      ...project('item/completed', { id: 'command', type: 'commandExecution', command: 'pwd', aggregatedOutput: '/work\n' }),
+      ...raw({ type: 'function_call_output', call_id: 'wait', output: 'Script completed\n/work' }),
+      ...project('turn/completed'),
+    ];
+    expect(events).toMatchObject([
+      { type: 'tool-call', callId: 'exec', name: 'Script', input: { code: input, cellId: '3', language: 'javascript', origin: 'native' } },
+      { type: 'tool-call', callId: 'command', name: 'Bash', sidechainId: 'exec' },
+      { type: 'tool-result', callId: 'command', sidechainId: 'exec' },
+      { type: 'tool-result', callId: 'exec', output: { output: 'Script completed\n/work' } },
+    ]);
+  });
+
+  it.each([
+    { code: 'text(6 * 7);', native: false, only: true, names: ['Script'] },
+    { code: 'await tools.exec_command({cmd:"pwd"});', native: true, only: true, names: ['Bash'] },
+    { code: 'await tools.exec_command({cmd:"pwd"});', native: true, only: false, names: ['Script', 'Bash'] },
+    { code: 'const result = await tools.exec_command({cmd:"pwd"}); result.stdout.trim();', native: true, only: true, names: ['Script', 'Bash'] },
+  ])('projects $code using the model tool mode', ({ code, native, only, names }) => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (method: string, item?: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: only,
+    });
+    const events = [
+      ...project('rawResponseItem/completed', { type: 'custom_tool_call', call_id: 'exec', name: 'exec', input: code }),
+      ...(native ? project('item/completed', { id: 'command', type: 'commandExecution', command: 'pwd', exitCode: 0 }) : []),
+      ...project('rawResponseItem/completed', { type: 'custom_tool_call_output', call_id: 'exec', output: native ? 'Script completed' : 'Script completed\n42' }),
+      ...project('turn/completed'),
+    ];
+    expect(events.flatMap(event => event.type === 'tool-call' ? [event.name] : [])).toEqual(names);
+  });
+
+  it.each([
+    { status: 'completed', codeModeOnly: true, settled: true, output: '', names: ['Bash'] },
+    { status: 'completed', codeModeOnly: false, settled: true, output: '', names: ['Bash'] },
+    { status: 'failed', codeModeOnly: true, settled: true, output: '', names: ['Bash', 'Script'] },
+    { status: 'completed', codeModeOnly: true, settled: false, output: '', names: ['Bash', 'Script'] },
+    { status: 'completed', codeModeOnly: true, settled: true, output: '\nextra script output', names: ['Bash', 'Script'] },
+  ])('preserves a yielded command-output relay according to $status and its native result ($names)', ({
+    status, codeModeOnly, settled, output, names,
+  }) => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (method: string, notificationParams: object) => projector.project({
+      method, scopeId: 'turn', notificationParams, codeModeOnly,
+    });
+    const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', { item });
+    const command = { id: 'command', type: 'commandExecution', command: 'pwd' };
+    const events = [
+      ...raw({ type: 'custom_tool_call', call_id: 'exec', name: 'exec', input: 'const response = await tools.exec_command({cmd:"pwd"}); text(response.output);' }),
+      ...project('item/started', { item: command }),
+      ...raw({ type: 'custom_tool_call_output', call_id: 'exec', output: `Script running with cell ID 3${output}` }),
+      ...(settled ? project('item/completed', { item: { ...command, exitCode: 0, aggregatedOutput: '/work\n' } }) : []),
+      ...project('turn/completed', { turn: { status } }),
+    ];
+    expect(events.flatMap(event => event.type === 'tool-call' ? [event.name] : []).sort()).toEqual(names);
+    if (names.length === 1) {
+      expect(events).toMatchObject([
+        { type: 'tool-call', callId: 'command', sidechainId: null },
+        { type: 'tool-result', callId: 'command', sidechainId: null, output: { aggregatedOutput: '/work\n', exitCode: 0 } },
+      ]);
+    }
+    if (output) {
+      expect(events).toContainEqual(expect.objectContaining({ type: 'tool-result', callId: 'exec', output: { output: `Script running with cell ID 3${output}` } }));
+    }
+    if (!settled) {
+      expect(projector.project({
+        method: 'item/completed', scopeId: 'turn', lateResultOnly: true,
+        notificationParams: { item: { ...command, exitCode: 0, aggregatedOutput: '/work\n' } },
+      })).toMatchObject([{ type: 'tool-result', callId: 'command', sidechainId: null }]);
+    }
+  });
+
+  it('parents each call across exec and wait without retaining a second top-level copy', () => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (method: string, item?: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: true,
+    });
+    const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
+    const children = (start: number) => Array.from({ length: 10 }, (_, idx) => {
+      const callId = `command-${start + idx}`;
+      return project('item/completed', { id: callId, type: 'commandExecution', command: 'pwd', exitCode: 0 });
+    }).flat();
+    const events = [
+      ...raw({ type: 'custom_tool_call', call_id: 'exec', name: 'exec', input: 'for (let i = 0; i < 20; i++) await tools.exec_command({cmd:"pwd"});' }),
+      ...children(0),
+      ...raw({ type: 'custom_tool_call_output', call_id: 'exec', output: 'Script running with cell ID 3' }),
+      ...raw({ type: 'function_call', call_id: 'wait', name: 'wait', arguments: '{"cell_id":"3"}' }),
+      ...children(10),
+      ...raw({ type: 'function_call_output', call_id: 'wait', output: 'Script completed' }),
+      ...project('turn/completed'),
+    ];
+    expect(events.filter(event => event.callId === 'exec')).toMatchObject([
+      { type: 'tool-call', name: 'Script' },
+      { type: 'tool-result' },
+    ]);
+    expect(events.filter(event => event.sidechainId === 'exec')).toHaveLength(40);
+    expect(events.filter(event => event.callId !== 'exec')).toHaveLength(40);
+  });
+
+  it('flushes completed non-yielding Script before the next script and streams passThrough inner calls live before turn/completed', () => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (method: string, item?: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn', notificationParams: { item }, codeModeOnly: true,
+    });
+    const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
+
+    // 1. Non-yielding multi-line script completes immediately on custom_tool_call_output (before turn/completed).
+    expect(raw({ type: 'custom_tool_call', call_id: 'exec-1', name: 'exec', input: 'text(6 * 7);' })).toEqual([]);
+    const firstDone = raw({ type: 'custom_tool_call_output', call_id: 'exec-1', output: 'Script completed\n42' });
+    expect(firstDone).toMatchObject([
+      { type: 'tool-call', callId: 'exec-1', name: 'Script' },
+      { type: 'tool-result', callId: 'exec-1', output: { output: 'Script completed\n42' } },
+    ]);
+
+    // 2. Single-call passThrough script emits its inner tool-call immediately on item/started so live approvals render.
+    expect(raw({ type: 'custom_tool_call', call_id: 'exec-2', name: 'exec', input: 'await tools.exec_command({cmd:"pwd"});' })).toEqual([]);
+    const liveInner = project('item/started', { id: 'cmd-live', type: 'commandExecution', command: 'pwd' });
+    expect(liveInner).toMatchObject([{ type: 'tool-call', callId: 'cmd-live', name: 'Bash', sidechainId: null }]);
+    const liveResult = project('item/completed', { id: 'cmd-live', type: 'commandExecution', command: 'pwd', exitCode: 0 });
+    expect(liveResult).toMatchObject([{ type: 'tool-result', callId: 'cmd-live', sidechainId: null }]);
+    expect(raw({ type: 'custom_tool_call_output', call_id: 'exec-2', output: 'Script completed' })).toEqual([]);
+    expect(project('turn/completed')).toEqual([]);
+  });
+
+  it.each([
+    { id: 'activity', type: 'subAgentActivity', kind: 'interacted', agentThreadId: 'child' },
+    { id: 'collab', type: 'collabAgentToolCall', tool: 'send_input', status: 'completed', agentsStates: { child: { status: 'running' } } },
+    { id: 'dynamic', type: 'dynamicToolCall', tool: 'lookup', arguments: { query: 'facts' }, contentItems: [{ type: 'text', text: 'found' }], success: false },
+  ])('projects native $type through the shared history and live owner', item => {
+    const projected = projectCodexAppServerToolEventsFromNotification({ method: 'item/completed', notificationParams: { item } });
+    expect(projected).toMatchObject([
+      { type: 'tool-call', callId: item.id, name: item.type === 'subAgentActivity' ? item.type : item.tool },
+      { type: 'tool-result', callId: item.id },
+    ]);
+    const scoped = createCodexAppServerToolEventProjector();
+    const notify = (method: string) => scoped.project({ scopeId: 'turn', method, notificationParams: { item } });
+    expect(notify('item/started')).toEqual([projected[0]]);
+    expect(notify('item/completed')).toEqual([projected[1]]);
+    expect(notify('item/completed')).toEqual([]);
+    if (item.type === 'dynamicToolCall') expect(projected[1]).toMatchObject({ isError: true, output: { contentItems: item.contentItems } });
+    if (item.type === 'subAgentActivity') expect(projected[0]).toMatchObject({ input: { kind: item.kind, agentThreadId: item.agentThreadId } });
+  });
+
   // Shapes generated by codex-cli 0.162.1 app-server generate-ts.
   it('projects native web searches, image views and sleeps through history and scoped live events', () => {
     const action = { type: 'search', query: 'fused kernels', queries: ['fused kernels'] };
@@ -302,5 +455,98 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
         sidechainId: null,
       },
     ]);
+  });
+
+  it('pre-inverts mcpServerKeys once across repeated mcp__* notifications without JSON.stringify keys', () => {
+    const mcpServerKeys = new Map([
+      ['happier', 'happier'],
+      ['docs', 'happier__docs'],
+    ]);
+    const iterSpy = vi.spyOn(mcpServerKeys, Symbol.iterator);
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const projector = createCodexAppServerToolEventProjector({ mcpServerKeys });
+      for (let i = 0; i < 5; i += 1) {
+        const started = projector.project({
+          method: 'item/started',
+          scopeId: 'turn-1',
+          mcpServerKeys,
+          notificationParams: {
+            item: { id: `mcp-${i}`, type: 'mcpToolCall', server: 'happier__docs', tool: 'read', arguments: {} },
+          },
+        });
+        expect(started).toMatchObject([{ type: 'tool-call', callId: `mcp-${i}`, name: 'mcp__docs__read' }]);
+        const completed = projector.project({
+          method: 'item/completed',
+          scopeId: 'turn-1',
+          mcpServerKeys,
+          notificationParams: {
+            item: { id: `mcp-${i}`, type: 'mcpToolCall', server: 'happier__docs', tool: 'read', result: { Ok: 'ok' } },
+          },
+        });
+        expect(completed).toMatchObject([{ type: 'tool-result', callId: `mcp-${i}`, output: 'ok' }]);
+      }
+      projector.project({ method: 'turn/completed', scopeId: 'turn-1', notificationParams: {} });
+
+      expect(iterSpy).toHaveBeenCalledTimes(1);
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      iterSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('retires settled turn deduplication state while preserving late results for unfinished calls only', () => {
+    const projector = createCodexAppServerToolEventProjector();
+
+    // Settled call in turn-1: duplicate late completion must not re-emit.
+    expect(projector.project({
+      method: 'item/started',
+      scopeId: 'turn-1',
+      notificationParams: { item: { id: 'done-1', type: 'commandExecution', command: 'pwd' } },
+    })).toHaveLength(1);
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-1',
+      notificationParams: { item: { id: 'done-1', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toHaveLength(1);
+    expect(projector.project({ method: 'turn/completed', scopeId: 'turn-1', notificationParams: {} })).toEqual([]);
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-1',
+      lateResultOnly: true,
+      notificationParams: { item: { id: 'done-1', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toEqual([]);
+
+    // Unfinished child call inside a script when turn-2 interrupts: late result emits once with script sidechainId.
+    expect(projector.project({
+      method: 'rawResponseItem/completed',
+      scopeId: 'turn-2',
+      codeModeOnly: true,
+      notificationParams: { item: { type: 'custom_tool_call', call_id: 'exec-1', name: 'exec', input: 'const a = await tools.exec_command({cmd:"pwd"}); text(a);' } },
+    })).toEqual([]);
+    expect(projector.project({
+      method: 'item/started',
+      scopeId: 'turn-2',
+      codeModeOnly: true,
+      notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd' } },
+    })).toMatchObject([
+      { type: 'tool-call', callId: 'exec-1', name: 'Script' },
+      { type: 'tool-call', callId: 'late-child', name: 'Bash', sidechainId: 'exec-1' },
+    ]);
+    expect(projector.project({ method: 'turn/interrupted', scopeId: 'turn-2', notificationParams: {} })).toEqual([]);
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-2',
+      lateResultOnly: true,
+      notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toMatchObject([{ type: 'tool-result', callId: 'late-child', sidechainId: 'exec-1' }]);
+    // Second duplicate late completion must not re-emit.
+    expect(projector.project({
+      method: 'item/completed',
+      scopeId: 'turn-2',
+      lateResultOnly: true,
+      notificationParams: { item: { id: 'late-child', type: 'commandExecution', command: 'pwd', exitCode: 0 } },
+    })).toEqual([]);
   });
 });

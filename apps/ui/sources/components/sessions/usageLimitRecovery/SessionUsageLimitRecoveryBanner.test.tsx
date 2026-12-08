@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNative';
 import { AppState } from 'react-native';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -20,25 +22,121 @@ vi.mock('@hugeicons/react-native', () => ({
 import { SessionUsageLimitRecoveryBanner } from './SessionUsageLimitRecoveryBanner';
 
 describe('overload recovery countdown', () => {
+    const appState = createReactNativeAppStateEmitter();
     let restoreAppState: (() => void) | null = null;
-    afterEach(() => { restoreAppState?.(); vi.useRealTimers(); });
+    beforeAll(() => { restoreAppState = appState.install(AppState); });
+    afterAll(() => { restoreAppState?.(); });
+    afterEach(async () => { await act(async () => { appState.emit('active'); }); vi.useRealTimers(); });
+    it('shows the typed quota cause and reset, opens account recovery, and discloses the request ID only under Details', async () => {
+        const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'codex', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',
+            failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'UsageLimitExceeded',
+                requestId: 'req-session-quota-fixture', retryable: false },
+            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: 1_794_056_400_000,
+                retryAfterMs: null, connectedService: { serviceId: 'openai-codex', profileId: 'exhausted-profile', groupId: null } },
+        });
+        const openAccountSwitcher = vi.fn();
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit" body="Wait and resume" runtimeIssue={runtimeIssue} onUseAnotherAccount={openAccountSwitcher} />);
+        expect(screen.getTextContent()).toContain('resets');
+        expect(screen.getTextContent()).not.toContain('req-session-quota-fixture');
+        await act(async () => { screen.pressByTestId('recovery-switch-account'); });
+        expect(openAccountSwitcher).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('recovery-details-toggle')?.props.accessibilityState).toMatchObject({ expanded: false });
+        await act(async () => { screen.pressByTestId('recovery-details-toggle'); });
+        expect(screen.getTextContent()).toContain('req-session-quota-fixture');
+        expect(screen.getTextContent()).toContain('UsageLimitExceeded');
+        expect(screen.findByTestId('recovery-details-code')?.props.selectable).toBe(true);
+        await act(async () => { screen.tree.update(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit" body="Switch accounts" runtimeIssue={runtimeIssue}
+            actionTestID="recovery-primary" actionLabel="Switch account now" onActionPress={vi.fn()}
+            accountRecoveryIsPrimary onUseAnotherAccount={openAccountSwitcher} />); });
+        expect(screen.findByTestId('recovery-switch-account')).toBeNull();
+        await act(async () => { screen.pressByTestId('recovery-primary'); });
+        expect(openAccountSwitcher).toHaveBeenCalledTimes(2);
+    });
+    it('keeps one primary and one secondary action, and names the account and its reset in the description', async () => {
+        const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'codex', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',
+            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: 1_794_056_400_000,
+                retryAfterMs: null, connectedService: { serviceId: 'openai-codex', profileId: 'exhausted-profile', groupId: null } },
+        });
+        const hide = { key: 'hide', testID: 'recovery-hide', label: 'Hide', accessibilityLabel: 'Hide', variant: 'quiet' as const, onPress: vi.fn() };
+        const candidates = [
+            { key: 'check_now', testID: 'recovery-checkNow', label: 'Check limit now', accessibilityLabel: 'Check limit now', onPress: vi.fn() },
+            { key: 'remember', testID: 'recovery-remember', label: 'Always wait and resume', accessibilityLabel: 'Always wait and resume', onPress: vi.fn() },
+        ];
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue} accountLabel="Leeroy Brun"
+            actionTestID="recovery-primary" actionLabel="Resume when limit resets" onActionPress={vi.fn()}
+            secondaryActions={[hide, ...candidates]} onUseAnotherAccount={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('Leeroy Brun');
+        expect(screen.getTextContent()).toContain('resets');
+        expect(screen.findByTestId('recovery-hide')).not.toBeNull();
+        expect(screen.findByTestId('recovery-switch-account')).not.toBeNull();
+        expect(screen.findByTestId('recovery-checkNow')).toBeNull();
+        expect(screen.findByTestId('recovery-remember')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('usage_limit');
+        await act(async () => { screen.tree.update(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue}
+            actionTestID="recovery-primary" actionLabel="Resume when limit resets" onActionPress={vi.fn()}
+            secondaryActions={[hide, ...candidates]} />); });
+        expect(screen.findByTestId('recovery-checkNow')).not.toBeNull();
+        expect(screen.findByTestId('recovery-remember')).toBeNull();
+    });
+    it('offers the Session\'s account recovery itself and does not repeat a generic runtime preview', async () => {
+        const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'claude', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Session runtime failed',
+            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs: 1_794_056_400_000, retryAfterMs: null },
+        });
+        const openAccountSwitcher = vi.fn();
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue}
+            deliveryRecovery="choose_account" onUseAnotherAccount={openAccountSwitcher} />);
+        expect(screen.getTextContent()).not.toContain('Session runtime failed');
+        await act(async () => { screen.pressByTestId('recovery-switch-account'); });
+        expect(openAccountSwitcher).toHaveBeenCalledOnce();
+    });
+    it('opens the account picker on terminal pool exhaustion even when the Settings link is unavailable', async () => {
+        const openAccountSwitcher = vi.fn();
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Provider pool exhausted" body="Choose another provider" hasPinnedPool
+            onUseAnotherAccount={openAccountSwitcher} />);
+        await act(async () => { screen.pressByTestId('recovery-switch-account'); });
+        expect(openAccountSwitcher).toHaveBeenCalledOnce();
+    });
+    it('renders the quota retry time and a live duration together, then returns to wait copy', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="quota" title="Usage limit"
+            body="Waiting for quota" quotaRetryAtMs={Date.now() + 2_000} />);
+        expect(screen.getTextContent()).toContain('(2 s)');
+        await act(async () => { vi.advanceTimersByTime(1_000); });
+        expect(screen.getTextContent()).toContain('(1 s)');
+        await act(async () => { vi.advanceTimersByTime(1_000); });
+        expect(screen.getTextContent()).toContain('Waiting for quota');
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('updates only the banner leaf and removes its timer when no scheduled retry remains', async () => {
         vi.useFakeTimers();
-        vi.setSystemTime(1_700_000_000_000);
-        const appState = createReactNativeAppStateEmitter();
-        restoreAppState = appState.install(AppState);
+        vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));
         let parentRenders = 0;
+        const unfocused = { get: () => false, subscribe: () => () => {} };
         function Parent({ deadline, focused = true }: { deadline: number | null; focused?: boolean }) {
             parentRenders += 1;
             return <SessionUsageLimitRecoveryBanner testID="recovery" title="Model overloaded" body="Waiting"
-                surfaceFocused={focused} temporaryThrottle={{ nextCheckAtMs: deadline, attemptCount: 2 }} />;
+                {...(focused ? {} : { surfaceFocus: unfocused })} temporaryThrottle={{ nextCheckAtMs: deadline, attemptCount: 2 }} />;
         }
         const screen = await renderScreen(<Parent deadline={Date.now() + 12_000} />);
         expect(screen.getTextContent()).toContain('12 seconds');
         expect(screen.getTextContent()).toContain('attempt 3');
         const parentBeforeTick = parentRenders;
-        await act(async () => { vi.advanceTimersByTime(3_000); });
-        expect(screen.getTextContent()).toContain('9 seconds');
+        await act(async () => { vi.advanceTimersByTime(1_000); });
+        expect(screen.getTextContent()).toContain('11 seconds');
         expect(parentRenders).toBe(parentBeforeTick);
         await act(async () => { appState.emit('background'); });
         expect(vi.getTimerCount()).toBe(0);

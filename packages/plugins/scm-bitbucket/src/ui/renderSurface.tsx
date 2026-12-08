@@ -22,14 +22,16 @@
  */
 
 import * as React from 'react';
+import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
 import {
   Action,
   Badge,
   Banner,
   Button,
   Divider,
-  DiffViewer,
   EmptyState,
   ErrorState,
   Item,
@@ -39,7 +41,6 @@ import {
   Metadata,
   Row,
   Screen,
-  ScrollArea,
   Stack,
   Status,
   Tabs,
@@ -47,6 +48,7 @@ import {
   defineUiSurface,
   usePluginTranslation,
   useSurfaceContext,
+  useTabPanelActivity,
   type MetadataEntry,
 } from '@happier-dev/plugin-ui';
 import {
@@ -78,6 +80,14 @@ import {
 } from '../triage/source/detail.js';
 
 import {
+  TriageSourcePartialReadBanner,
+  TriageChangedFileDiff,
+  TriageChangedFilesList,
+  TriageChangedFilesLoading,
+  indexTriageRawDiffFilesV1,
+  type TriageChangedFileV1,
+  type TriageRawDiffFilesV1,
+  TriageSourceReadFailureDetails,
   TriageActivityTimeline,
   TriageDetailPanel,
   TriageDetailStory,
@@ -85,6 +95,10 @@ import {
   TriageDetailChecks,
   type TriageActivityEventV1,
   type TriageActivityKindV1,
+  useTriagePageRefresh,
+  useTriageSourcePanelIntentV1,
+  useTriageSourcePanelPagingV1,
+  type TriageSourcePanelCommandV1,
 } from '@happier-dev/triage-sources/ui';
 import {
   BitbucketCommentResolutionControls,
@@ -117,18 +131,8 @@ function PageFailureBanner({
   state,
 }: Readonly<{ state: BitbucketPagedStateV1<unknown> }>): React.ReactElement | null {
   const text = usePluginTranslation();
-  if (state.failure === null) return null;
-  return (
-    <Banner
-      tone="warning"
-      title="Showing what was read so far"
-      titleKey="plugins.bitbucket.ui.partial"
-      description={failureDescription(
-        state.failure,
-        text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.'), text,
-      )}
-    />
-  );
+  return <TriageSourcePartialReadBanner failure={state.failure}
+    readFailed={text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.')} />;
 }
 
 /** The footer every paged panel shares: what was read, and how to ask for more. */
@@ -149,16 +153,18 @@ function PagedFooter({
   loadMoreTitle?: string;
   loadMoreTitleKey?: string;
   onLoadMore?: () => void;
-  onRefresh: () => void;
-  refreshLabel: string;
-  refreshLabelKey: string;
-  summary: string;
-  summaryKey: string;
-  summaryValues: Readonly<Record<string, string | number>>;
+  /** Absent where the Activity stream owns the re-read (`TriageActivityTimeline` `refresh`). */
+  onRefresh?: () => void;
+  refreshLabel?: string;
+  refreshLabelKey?: string;
+  /** Absent where the section header already carries the count. */
+  summary?: string;
+  summaryKey?: string;
+  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   return (
     <Stack gap="small">
-      <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />
+      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
       {state.omittedRowCount === 0 ? null : (
         <Text
           variant="micro"
@@ -187,15 +193,17 @@ function PagedFooter({
           />
         )
         : null}
-      <Row gap="small">
-        <Action.Refresh
-          onRefresh={onRefresh}
-          disabled={state.pending}
-          variant="plain"
-          accessibilityLabel={refreshLabel}
-          accessibilityLabelKey={refreshLabelKey}
-        />
-      </Row>
+      {onRefresh === undefined ? null : (
+        <Row gap="small">
+          <Action.Refresh
+            onRefresh={onRefresh}
+            disabled={state.pending}
+            variant="plain"
+            {...(refreshLabel === undefined ? {} : { accessibilityLabel: refreshLabel })}
+            {...(refreshLabelKey === undefined ? {} : { accessibilityLabelKey: refreshLabelKey })}
+          />
+        </Row>
+      )}
     </Stack>
   );
 }
@@ -258,8 +266,8 @@ function BitbucketStoryChanges({ input }: Readonly<{ input: TriageDetailSurfaceI
   return <TriageDetailChangeSummary rows={state.kind === 'ready' ? rows : []}
     more={state.canLoadMore || state.incomplete !== null}>
     {state.kind === 'idle' || state.kind === 'loading' ? <LoadingState title="Reading changed files" titleKey="plugins.bitbucket.ui.readingDiff" />
-      : state.kind === 'unavailable' ? <ErrorState title="The diff is unavailable" titleKey="plugins.bitbucket.ui.diffUnavailable"
-        description={failureDescription(state.failure, text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.'), text)} />
+      : state.kind === 'unavailable' ? <><ErrorState title="The diff is unavailable" titleKey="plugins.bitbucket.ui.diffUnavailable"
+        description={failureDescription(state.failure, text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.'), text)} /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
       : <PageFailureBanner state={state} />}
   </TriageDetailChangeSummary>;
 }
@@ -307,16 +315,8 @@ function OverviewPanel({
       <TriageDetailStory kind={withWrites ? undefined : 'ask'}
         changes={withWrites ? null : <BitbucketStoryChanges input={input} />}
         checks={withWrites ? null : <BitbucketStoryChecks input={input} />}>
-        {controller.failure === null ? null : (
-          <Banner
-            tone="warning"
-            title={text('plugins.bitbucket.ui.partial', 'Showing what was read so far')}
-            description={failureDescription(
-              controller.failure,
-              text('plugins.bitbucket.ui.overviewRefreshFailed', 'Bitbucket could not refresh this overview.'), text,
-            )}
-          />
-        )}
+        <TriageSourcePartialReadBanner failure={controller.failure}
+          readFailed={text('plugins.bitbucket.ui.overviewRefreshFailed', 'Bitbucket could not refresh this overview.')} />
         {!(overview.projectionTruncated || overviewResult?.descriptionTruncated) ? null : (
           <Banner
             tone="neutral"
@@ -395,78 +395,132 @@ function OverviewPanel({
 
 /* ------------------------------------------------------------------------ Diff */
 
+/** What Bitbucket's diffstat status says about a file, in words; a plain modification needs none. */
+function diffstatNote(text: ReturnType<typeof usePluginTranslation>, row: BitbucketProjectedDiffstatRowV1): string | undefined {
+  switch (row.status) {
+    case 'modified': return undefined;
+    case 'added': return text('plugins.bitbucket.ui.files.added', 'Added');
+    case 'removed': return text('plugins.bitbucket.ui.files.deleted', 'Deleted');
+    case 'renamed': return text('plugins.bitbucket.ui.files.renamed', 'Renamed');
+    // A status this build does not know is shown as Bitbucket names it rather than hidden.
+    default: return row.status;
+  }
+}
+
+/** The pull request's own diff page, at this file. */
+function bitbucketFileWebUrl(pullRequestUrl: string | undefined, path: string): string | undefined {
+  return pullRequestUrl === undefined ? undefined : `${pullRequestUrl.replace(/\/+$/, '')}/diff#chg-${encodeURI(path)}`;
+}
+
+/** The Diff read's raw text, as each open file reads its own part of it. */
+const BitbucketFilesDiffContext = React.createContext<TriageRawDiffFilesV1 | null>(null);
+
+function BitbucketFileBody({ path }: Readonly<{ path: string }>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const diff = React.useContext(BitbucketFilesDiffContext);
+  if (diff === null) return null;
+  return <TriageChangedFileDiff path={path} diff={diff} labels={{
+    shortened: text('plugins.bitbucket.ui.fileDiffShortened', 'This diff is too long to show here. The rest is on Bitbucket.'),
+    none: text('plugins.bitbucket.ui.fileDiffNone', 'Bitbucket has no diff for this file.'),
+  }} />;
+}
+
+const renderBitbucketFileBody = (row: TriageChangedFileV1): React.ReactNode => <BitbucketFileBody path={row.path} />;
+
 function DiffPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
   const text = usePluginTranslation();
   const controller = useBitbucketDiff(input);
-  const { state } = controller;
+  const { state, raw } = controller;
+  useTriageDetailFilesCount(state);
+  const { active } = useTabPanelActivity();
+  const [focusPath, setFocusPath] = React.useState<string | null>(null);
+  // The page's one refresh re-reads this diff; the panel draws no refresh of its own.
+  useTriagePageRefresh(controller.refresh);
+  // Leaving Files closes its open file.
+  React.useEffect(() => { if (!active) setFocusPath(null); }, [active]);
+  const loadMore = useTriageSourcePanelPagingV1('files', text('plugins.bitbucket.ui.showMoreFiles', 'Show more changed files'),
+    state.canLoadMore, state.pending, controller.loadMore);
+  // The diffstat and the raw diff arrive in one read: a file opens onto its part of that text, never a second read.
+  const files = React.useMemo(() => raw?.kind !== 'available' ? null : indexTriageRawDiffFilesV1(
+    splitUnifiedDiffByFile(raw.text).map((diff) => ({ diff, paths: parseScmPatchPaths(diff) })), raw.truncated), [raw]);
+  const pullRequestUrl = input.observation.locator.webUrl;
+  const sections = React.useMemo(() => [{ key: 'files', title: '', data: state.rows.map((row) => {
+    const note = diffstatNote(text, row);
+    const webUrl = bitbucketFileWebUrl(pullRequestUrl, row.path);
+    return {
+      path: row.path,
+      lines: { additions: row.linesAdded, deletions: row.linesRemoved },
+      diffAvailable: files !== null,
+      ...(note === undefined ? {} : { note }),
+      ...(webUrl === undefined ? {} : { webUrl }),
+    };
+  }) }], [state.rows, text, pullRequestUrl, files]);
+
   if (state.kind === 'idle' || state.kind === 'loading') {
-    return <LoadingState title="Reading this diff from Bitbucket" titleKey="plugins.bitbucket.ui.readingDiff" />;
+    return <TriageChangedFilesLoading title="Reading this diff from Bitbucket" titleKey="plugins.bitbucket.ui.readingDiff"
+      progress={false} />;
   }
   if (state.kind === 'unavailable') {
     return (
-      <ErrorState
+      <><ErrorState
         title="The diff is unavailable"
         titleKey="plugins.bitbucket.ui.diffUnavailable"
         description={failureDescription(
           state.failure,
           text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.'), text,
         )}
-      />
+      /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
+    );
+  }
+  const header = (
+    <Stack gap="small">
+      <PageFailureBanner state={state} />
+      {raw?.kind !== 'tooLarge' ? null : (
+        <Banner
+          tone="warning"
+          title="This diff is too large for Bitbucket to return"
+          titleKey="plugins.bitbucket.ui.diffTooLarge"
+          description="The pull request remains available; open it in Bitbucket for the full diff."
+          descriptionKey="plugins.bitbucket.ui.diffTooLarge.description"
+        />
+      )}
+    </Stack>
+  );
+  if (state.rows.length === 0) {
+    return (
+      <Stack gap="large">
+        {header}
+        <EmptyState
+          title="No changed files"
+          titleKey="plugins.bitbucket.ui.noFiles"
+          description="Bitbucket reports that this pull request changes no files."
+          descriptionKey="plugins.bitbucket.ui.noFiles.description"
+        />
+      </Stack>
     );
   }
   return (
-    <ScrollArea>
-      <Stack gap="large">
-        <PageFailureBanner state={state} />
-        {controller.raw?.kind !== 'tooLarge' ? null : (
-          <Banner
-            tone="warning"
-            title="This diff is too large for Bitbucket to return"
-            titleKey="plugins.bitbucket.ui.diffTooLarge"
-            description="The pull request remains available; open it in Bitbucket for the full diff."
-            descriptionKey="plugins.bitbucket.ui.diffTooLarge.description"
+    <BitbucketFilesDiffContext.Provider value={files}>
+      <TriageChangedFilesList
+        accessibilityLabel="Files this pull request changes"
+        accessibilityLabelKey="plugins.bitbucket.ui.filesLabel"
+        sections={sections}
+        focusPath={focusPath}
+        onFocusPath={setFocusPath}
+        active={active}
+        viewed={null}
+        renderBody={renderBitbucketFileBody}
+        header={header}
+        endContent={(
+          <PagedFooter
+            state={state}
+            loadMoreTitle="Show more changed files"
+            loadMoreTitleKey="plugins.bitbucket.ui.showMoreFiles"
+            onLoadMore={loadMore}
           />
         )}
-        {controller.raw?.kind !== 'available' ? null : (
-          <Stack gap="small">
-            {controller.raw.truncated ? (
-              <Banner
-                tone="neutral"
-                title="The raw diff was shortened"
-                titleKey="plugins.bitbucket.ui.rawDiffShortened"
-                description="The returned prefix fits Happier's Action-result boundary."
-                descriptionKey="plugins.bitbucket.ui.rawDiffShortened.description"
-              />
-            ) : null}
-            <DiffViewer
-              unifiedDiff={controller.raw.text}
-              label={text('plugins.bitbucket.ui.tabs.diff', 'Diff')}
-              testID="bitbucket-pull-request-diff"
-            />
-          </Stack>
-        )}
-        <Metadata
-          title="Changed files"
-          titleKey="plugins.bitbucket.ui.changedFiles"
-          entries={state.rows.map((row: BitbucketProjectedDiffstatRowV1) => ({
-            label: row.path,
-            value: `${row.status} · +${String(row.linesAdded)} −${String(row.linesRemoved)}`,
-          }))}
-        />
-        <PagedFooter
-          state={state}
-          loadMoreTitle="Show more changed files"
-          loadMoreTitleKey="plugins.bitbucket.ui.showMoreFiles"
-          onLoadMore={controller.loadMore}
-          onRefresh={controller.refresh}
-          refreshLabel="Re-read this diff from Bitbucket"
-          refreshLabelKey="plugins.bitbucket.ui.rereadDiff"
-          summary={`${String(state.rows.length)} changed file(s) read.`}
-          summaryKey="plugins.bitbucket.ui.diffFilesRead"
-          summaryValues={{ count: state.rows.length }}
-        />
-      </Stack>
-    </ScrollArea>
+      />
+    </BitbucketFilesDiffContext.Provider>
   );
 }
 
@@ -509,20 +563,22 @@ function BuildsPanel({
   const text = usePluginTranslation();
   const controller = useBitbucketBuilds(input);
   const { rollup, state } = controller;
+  const loadMore = useTriageSourcePanelPagingV1('builds', text('plugins.bitbucket.ui.showMoreBuilds', 'Show more builds'),
+    state.canLoadMore, state.pending, controller.loadMore);
 
   if (state.kind === 'idle' || state.kind === 'loading') {
     return <LoadingState title="Reading the builds from Bitbucket" titleKey="plugins.bitbucket.ui.readingBuilds" />;
   }
   if (state.kind === 'unavailable') {
     return (
-      <ErrorState
+      <><ErrorState
         title="The builds are unavailable"
         titleKey="plugins.bitbucket.ui.buildsUnavailable"
         description={failureDescription(
           state.failure,
           text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.'), text,
         )}
-      />
+      /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
     );
   }
 
@@ -573,7 +629,7 @@ function BuildsPanel({
           state={state}
           loadMoreTitle="Show more builds"
           loadMoreTitleKey="plugins.bitbucket.ui.showMoreBuilds"
-          onLoadMore={controller.loadMore}
+          onLoadMore={loadMore}
           onRefresh={controller.refresh}
           refreshLabel="Re-read the builds from Bitbucket"
           refreshLabelKey="plugins.bitbucket.ui.rereadBuilds"
@@ -666,6 +722,9 @@ function ActivityStreamPanel({
     }
     return groups;
   }, [commentRows]);
+  const expandReplies = React.useCallback((parentId: string) => {
+    setExpandedParents(previous => new Set([...previous, parentId]));
+  }, []);
   const visibleComments = React.useMemo(() => {
     const precedingVisibility = new Map<string, boolean>();
     // Keep provider order, including when a later page brings another reply. Missing
@@ -683,6 +742,17 @@ function ActivityStreamPanel({
     });
   }, [commentRows, expandedParents, replyGroups]);
 
+  const replyCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => visibleComments
+    .filter(row => (replyGroups.get(row.id)?.length ?? 0) > 1 && !expandedParents.has(row.id))
+    .map(row => ({ title: text('plugins.bitbucket.ui.showReturnedReplies', 'Show returned replies'),
+      operation: { kind: 'setSourceItemExpanded', list: 'comment-replies', itemId: row.id, expanded: true } })),
+  [expandedParents, replyGroups, text, visibleComments]);
+  useTriageSourcePanelIntentV1({ kind: 'setSourceItemExpanded', list: 'comment-replies' }, async operation => {
+    if (operation.kind !== 'setSourceItemExpanded' || !operation.expanded
+      || !replyCommands.some(command => command.operation.kind === 'setSourceItemExpanded' && command.operation.itemId === operation.itemId)) return { status: 'unavailable' };
+    expandReplies(operation.itemId);
+    return { status: 'applied' };
+  }, replyCommands);
   const events = React.useMemo((): readonly TriageActivityEventV1[] => {
     const readComments = new Set(commentRows.map((row) => `comment:${row.id}`));
     const activityEvents = activity.state.rows
@@ -723,29 +793,20 @@ function ActivityStreamPanel({
               title="Show returned replies"
               titleKey="plugins.bitbucket.ui.showReturnedReplies"
               variant="plain"
-              onPress={() => setExpandedParents((previous) => new Set([...previous, row.id]))}
+              onPress={() => expandReplies(row.id)}
             />
           ) : null}
         </Stack>
       ),
     }));
     return [...activityEvents, ...commentEvents];
-  }, [activity.state.rows, commentRows, expandedParents, input, replyGroups, text, visibleComments]);
+  }, [activity.state.rows, commentRows, expandedParents, expandReplies, input, replyGroups, text, visibleComments]);
 
   const settling = (state: BitbucketPagedStateV1<unknown>) => state.kind === 'idle' || state.kind === 'loading';
   if (settling(activity.state) || settling(comments.state)) {
     return <LoadingState title="Reading this activity from Bitbucket" titleKey="plugins.bitbucket.ui.readingActivity" />;
   }
   const readFailed = text('plugins.bitbucket.ui.readFailed', 'Bitbucket could not complete this read.');
-  if (activity.state.kind === 'unavailable' && comments.state.kind === 'unavailable') {
-    return (
-      <ErrorState
-        title="The activity is unavailable"
-        titleKey="plugins.bitbucket.ui.activityUnavailable"
-        description={failureDescription(activity.state.failure, readFailed, text)}
-      />
-    );
-  }
   return (
     <TriageActivityTimeline
       events={events}
@@ -756,32 +817,32 @@ function ActivityStreamPanel({
       header={(
         <Stack gap="small">
           {activity.state.kind === 'unavailable' ? (
-            <Banner
+            <><Banner
               tone="warning"
               title="The activity is unavailable"
               titleKey="plugins.bitbucket.ui.activityUnavailable"
               description={failureDescription(activity.state.failure, readFailed, text)}
-            />
+            /><TriageSourceReadFailureDetails failures={[activity.state.failure]} /></>
           ) : <PageFailureBanner state={activity.state} />}
           {comments.state.kind === 'unavailable' ? (
-            <Banner
+            <><Banner
               tone="warning"
               title="The comments are unavailable"
               titleKey="plugins.bitbucket.ui.commentsUnavailable"
               description={failureDescription(comments.state.failure, readFailed, text)}
-            />
+            /><TriageSourceReadFailureDetails failures={[comments.state.failure]} /></>
           ) : <PageFailureBanner state={comments.state} />}
           <BitbucketReviewCommentReplyControls input={input} comments={commentRows} />
         </Stack>
       )}
-      empty={(
+      empty={activity.state.kind === 'ready' && comments.state.kind === 'ready' ? (
         <EmptyState
           title="No recorded activity"
           titleKey="plugins.bitbucket.ui.noActivity"
           description="Bitbucket has recorded nothing on this pull request yet."
           descriptionKey="plugins.bitbucket.ui.noActivity.description"
         />
-      )}
+      ) : null}
       continuations={[
         ...(activity.state.kind === 'ready' && activity.state.canLoadMore ? [{
           key: 'activity',
@@ -800,14 +861,18 @@ function ActivityStreamPanel({
           onLoadMore: comments.loadMore,
         }] : []),
       ]}
+      // One re-read of both collections the stream merges, beside the stream's own paging.
+      refresh={{
+        label: text('plugins.bitbucket.ui.rereadActivity', 'Re-read this activity from Bitbucket'),
+        pending: (activity.state.kind === 'ready' && activity.state.pending)
+          || (comments.state.kind === 'ready' && comments.state.pending),
+        onRefresh: () => { activity.refresh(); comments.refresh(); },
+      }}
       footer={(
         <Stack gap="small">
           {activity.state.kind === 'ready' ? (
             <PagedFooter
               state={activity.state}
-              onRefresh={activity.refresh}
-              refreshLabel="Re-read this activity from Bitbucket"
-              refreshLabelKey="plugins.bitbucket.ui.rereadActivity"
               summary={`${String(activity.state.rows.length)} entry/entries read.`}
               summaryKey="plugins.bitbucket.ui.entriesRead"
               summaryValues={{ count: activity.state.rows.length }}
@@ -816,9 +881,6 @@ function ActivityStreamPanel({
           {comments.state.kind === 'ready' ? (
             <PagedFooter
               state={comments.state}
-              onRefresh={comments.refresh}
-              refreshLabel="Re-read the comments from Bitbucket"
-              refreshLabelKey="plugins.bitbucket.ui.rereadComments"
               summary={`${String(comments.state.rows.length)} comment(s) read.`}
               summaryKey="plugins.bitbucket.ui.commentsRead"
               summaryValues={{ count: comments.state.rows.length }}
@@ -855,6 +917,7 @@ function BitbucketDetailBody({
     return (
       <Screen safeArea>
         <TriageDetailPanel
+          scrollOwner={input.panelScrollOwner}
           panel={input.panel}
           ariaLabel={text('plugins.bitbucket.ui.detailLabel', 'Bitbucket pull request detail')}
           retention={Object.fromEntries(BITBUCKET_DETAIL_TABS_V1

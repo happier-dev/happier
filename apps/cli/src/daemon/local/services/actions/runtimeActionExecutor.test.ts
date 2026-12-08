@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { assertActionOutputContract } from '@/testkit/actionOutputContract';
-import type { RpcHandler } from '@/api/rpc/types';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { assertActionOutputContract, withActionOutputContract } from '@/testkit/actionOutputContract';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -12,7 +14,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 
-import { FeaturesResponseSchema, REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { ACTION_ID_FAMILIES_V1, FeaturesResponseSchema, REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
 import type {
     DaemonLocalServiceLauncherStartResponseV1,
     LocalServiceActionResultV1,
@@ -27,6 +29,9 @@ import { createLocalServiceActionRoutes } from './routes';
 import { createLocalServicesDaemonFeatureGate, type LocalServicesDaemonFeatureGateId } from '../featureGate';
 import type { NormalizedLocalServiceInventorySnapshot } from '../inventory/scanner';
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
+import { createLocalServiceLauncherFeed } from '../launch/feed';
+import { createLocalServiceLauncherHistoryStore } from '../launch/leaves';
+import { createLocalServiceLauncherRoutes } from '../launch/routes';
 import { createLocalServicePreviewRegistry, registerLocalServicePreview } from '../preview/registry';
 import { createLocalServicePreviewRoutes } from '../preview/routes';
 import { createLocalServicePublicPreviewServerRoutes } from '../public/routes';
@@ -64,6 +69,30 @@ async function gateWith(overrides: Partial<Record<LocalServicesDaemonFeatureGate
 }
 const enabledFeatureGate = await gateWith();
 
+it.each([
+    { actionId: 'localServices.preview.openOrCreate', input: { machineId: 'machine_1', managedServiceId: 'private-preview' } },
+    { actionId: 'localServices.preview.revoke', input: { machineId: 'machine_1', previewId: 'private-preview' } },
+] as const)('retains the preview admission cause through $actionId and public Action settlement', async ({ actionId, input }) => {
+    const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+    const routes = createLocalServicePreviewRoutes({ machineId: 'machine_1', accountId: 'account_1',
+        registry: createLocalServicePreviewRegistry() });
+    const ownerExecute = createLocalServicesDaemonRuntimeActionExecutor({ routes: { previewRoutes: routes }, featureGate: enabledFeatureGate });
+    // The same real routes accept an owner request before the admitted foreign request refuses.
+    await expect(ownerExecute(runtimeArgs({ actionId: 'localServices.preview.revoke',
+        input: { machineId: 'machine_1', previewId: 'private-preview' } }))).resolves.toMatchObject({ protocolVersion: 1 });
+    const ingress: RpcHandlerContext = { signal: new AbortController().signal, machineAdmission: {
+        actorAccountId: 'foreign-viewer', custodianAccountId: 'account_1', machineId: 'machine_1',
+        installationId: 'installation_1', role: 'use', encryptionMode: 'plain' } };
+    const execute = createLocalServicesDaemonRuntimeActionExecutor({ routes: { previewRoutes: routes },
+        featureGate: enabledFeatureGate, ingress });
+    const raw = await execute(runtimeArgs({ actionId, input }));
+    if (!isActionExecuteFailure(raw)) throw new Error('Expected a preview admission refusal');
+    const refusal = settleActionOutput(actionId, raw, 'preview-request');
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'requester_credentials_unavailable', requestId: 'preview-request',
+        failureCause: { phase: 'service.preview.requester_credentials', errorClass: 'Error', errorCode: null, httpStatus: null } });
+});
+
+
 it.each([403, 503])('preserves a public exposure audit refusal through real HTTP routes and Action dispatch (HTTP %s)', async (status) => {
     const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
     const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', http: {
@@ -83,23 +112,25 @@ it.each([403, 503])('preserves a public exposure audit refusal through real HTTP
         details: { reasonCode: 'audit_sink_unavailable', httpStatus: status } });
 });
 
-it('does not report creation refusal when creation succeeded and its status read failed', async () => {
+it('returns the created share without needing a subsequent status read', async () => {
     const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
     const statusError = new AxiosError('Status refused', undefined, undefined, undefined, {
         data: { error: 'public_preview_denied', reasonCode: 'session_not_authorized' }, status: 403,
         statusText: 'Refused', headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() },
     });
+    const post = vi.fn(async (url: string) => {
+        if (url.endsWith('/status')) throw statusError;
+        return { data: { exposure: publicExposure } };
+    });
     const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', http: {
-        async post(url) {
-            if (url.endsWith('/status')) throw statusError;
-            return { data: { exposure: publicExposure } };
-        }, async delete() { throw new Error('unexpected delete'); },
+        post, async delete() { throw new Error('unexpected delete'); },
     } });
     const execute = createLocalServicesDaemonRuntimeActionExecutor({ routes: { publicPreviewRoutes: routes }, featureGate: enabledFeatureGate });
     await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.create', input: {
         machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'secret_link', ttlMs: 600_000,
         confirmation: { acknowledged: true },
-    } }))).rejects.toBe(statusError);
+    }, context: { surface: 'ui' } }))).resolves.toMatchObject({ exposure: publicExposure });
+    expect(post).toHaveBeenCalledOnce();
 });
 
 const inventorySnapshot: NormalizedLocalServiceInventorySnapshot = {
@@ -188,6 +219,37 @@ const publicPreviewSnapshot: LocalServicePublicPreviewSnapshotV1 = {
 };
 
 describe('daemon local-services runtime action executor', () => {
+    // Success contracts live at runtimeActionExecutor.outputContract.test.ts. Keep these
+    // managed-lifecycle refusals: their real process producers are excluded from that seam.
+    const managedProducerIds = [
+        ...ACTION_ID_FAMILIES_V1.local_services_launcher.filter(id => id === 'localServices.launcher.start'),
+        ...ACTION_ID_FAMILIES_V1.local_services_actions.filter(id =>
+            id === 'localServices.actions.stopManaged' || id === 'localServices.actions.restartManaged'),
+    ];
+    it.each(managedProducerIds)('preserves the declared managed-lifecycle denial for %s', async actionId => {
+        const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const { registry: inventoryRegistry, routes: actionRoutes } = createObservedActionRoutes();
+        inventoryRegistry.replaceSnapshot({ ...inventoryRegistry.getSnapshot(), entries: inventoryRegistry.getSnapshot().entries.map(entry => ({
+            ...entry, classification: { kind: 'vite', signals: ['command:vite'] },
+            endpoint: { scheme: 'http' as const, host: '127.0.0.1', port: 5173, probeState: 'ready' as const, probedAt: 2_000 },
+        })) });
+        const previewRegistry = createLocalServicePreviewRegistry();
+        const feed = createLocalServiceLauncherFeed({ machineId: 'machine_1', accountId: 'account_1', inventoryRegistry, previewRegistry });
+        const target = (await feed.getSnapshot()).targets.find(candidate => candidate.sourceClass?.kind === 'inventory_entry');
+        if (!target) throw new Error('Expected the actual classified inventory launcher target');
+        const history = createLocalServiceLauncherHistoryStore();
+        const launcherRoutes = createLocalServiceLauncherRoutes({ feed, history });
+        const execute = withActionOutputContract(createLocalServicesDaemonRuntimeActionExecutor({ featureGate: enabledFeatureGate,
+            routes: { launcherRoutes, actionRoutes } }));
+        const managedTarget = { kind: 'managed_service', managedServiceId: 'missing_service', machineId: 'machine_1' };
+        const input = actionId === 'localServices.launcher.start'
+            ? { machineId: 'machine_1', sessionId: 'session_1', targetId: target.id }
+            : { requestId: `contract_${actionId}`, action: actionId === 'localServices.actions.stopManaged' ? 'stop_managed' : 'restart_managed',
+                target: managedTarget, force: false, confirmationNonce: 'fixture-confirmation' };
+        const output = await execute(runtimeArgs({ actionId, input: getActionSpec(actionId).inputSchema.parse(input), context: { surface: 'ui' } }));
+        expect(output).toMatchObject({ status: 'denied' });
+    });
+
     it('opens and revokes the actual source-qualified preview through Actions without retargeting an inventory entry', async () => {
         const { createLocalServicesDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
         const owner = createManagedServicesOwner({
@@ -198,7 +260,7 @@ describe('daemon local-services runtime action executor', () => {
         const workspace = { id: 'workspace_1', serverId: 'home', machineId: 'machine_1', rootPath: process.cwd(), createdAtMs: 1 };
         const declaration = { workspaceRefId: workspace.id, selection: { kind: 'manifest' as const, name: 'web' } };
         let stopped = false;
-        const handle = await owner.superviseProject({ workspace, declaration, cwd: workspace.rootPath,
+        const handle = await owner.superviseProject({ kind: 'workspace', workspace, declaration, cwd: workspace.rootPath,
             serviceId: 'web', specIdentity: 'web', isCurrent: () => true,
             requester: { serverId: 'home', accountId: 'starter', machineId: 'machine_1', installationId: 'installation' },
             processSpec: { mode: { kind: 'native',
@@ -213,7 +275,7 @@ describe('daemon local-services runtime action executor', () => {
             const serviceTarget = { kind: 'managed_service' as const, machineId: 'machine_1', managedServiceId: handle.instanceId,
                 workspaceId: workspace.id, cwd: workspace.rootPath, declaration };
             const registered = registerLocalServicePreview(registry, {
-                previewId: 'actual-preview', machineId: 'machine_1', owner: { kind: 'user', id: 'starter' }, serviceTarget,
+                previewId: handle.instanceId, machineId: 'machine_1', owner: { kind: 'user', id: 'starter' }, serviceTarget,
                 target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
                 display: { title: 'Web', addressLabel: 'localhost:5173' }, originMode: 'host',
             });
@@ -232,16 +294,36 @@ describe('daemon local-services runtime action executor', () => {
             const opened = await execute(runtimeArgs({ actionId: 'localServices.actions.openPreview', input: {
                 requestId: 'open-managed-service', action: 'open_preview', target: serviceTarget }, context: { defaultSessionId: 'invoking-session' } }));
             assertActionOutputContract('localServices.actions.openPreview', opened);
-            expect(opened).toMatchObject({ status: 'existing', preview: { previewId: 'actual-preview',
+            expect(opened).toMatchObject({ status: 'existing', preview: { previewId: handle.instanceId,
                 accessUrl: 'https://actual-preview.example.test/?previewToken=current', resource: { serviceTarget } } });
+            const settings = normalizeActionsSettingsV1({ v: 1,
+                approvalWaivedSurfaces: { 'localServices.preview.openOrCreate': ['agent'] } });
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute: execute,
+                readActionsSettings: () => settings });
+            const bridge = createActionToolExecutorBridge({ executor, surface: 'agent', actionsSettings: settings,
+                defaultSessionMachineId: 'machine_1' });
+            for (const selector of ['launchTargetId', 'managedServiceId']) {
+                const agentReopen = await bridge.executeActionByToolName('action_execute', {
+                    actionId: 'localServices.preview.openOrCreate',
+                    input: { machineId: 'machine_1', [selector]: handle.instanceId },
+                }, 'invoking-session');
+                if (!agentReopen.ok) throw new Error(`Managed agent preview reopen failed: ${agentReopen.errorCode}`);
+                expect(agentReopen).toMatchObject({ ok: true, result: { status: 'existing',
+                    preview: { previewId: handle.instanceId, resource: { owner: { kind: 'user', id: 'starter' }, serviceTarget } } } });
+            }
+            const wrongSession = await bridge.executeActionByToolName('action_execute', {
+                actionId: 'localServices.preview.openOrCreate',
+                input: { machineId: 'machine_1', launchTargetId: handle.instanceId, sessionId: 'invoking-session' },
+            }, 'invoking-session');
+            expect(wrongSession).toMatchObject({ ok: false, errorCode: 'preview_session_mismatch' });
             const wrong = await execute(runtimeArgs({ actionId: 'localServices.preview.revoke', input: {
-                machineId: 'machine_1', previewId: 'actual-preview', serviceTarget: { ...serviceTarget, managedServiceId: 'another-instance' } } }));
+                machineId: 'machine_1', previewId: handle.instanceId, serviceTarget: { ...serviceTarget, managedServiceId: 'another-instance' } } }));
             expect(wrong).toMatchObject({ ok: false });
-            expect(registry.previewsById.has('actual-preview')).toBe(true);
+            expect(registry.previewsById.has(handle.instanceId)).toBe(true);
             const revoked = await execute(runtimeArgs({ actionId: 'localServices.preview.revoke', input: {
-                machineId: 'machine_1', previewId: 'actual-preview', serviceTarget } }));
-            expect(revoked).toMatchObject({ revoked: true, previewId: 'actual-preview' });
-            expect(registry.previewsById.has('actual-preview')).toBe(false);
+                machineId: 'machine_1', previewId: handle.instanceId, serviceTarget } }));
+            expect(revoked).toMatchObject({ revoked: true, previewId: handle.instanceId });
+            expect(registry.previewsById.has(handle.instanceId)).toBe(false);
         } finally { await handle.stop(); await owner.dispose(); }
     });
     it('opens the requested inventory listener and Session through real private-preview registration', async () => {
@@ -277,9 +359,9 @@ describe('daemon local-services runtime action executor', () => {
             routes: { previewRoutes, actionRoutes: createLocalServiceActionRoutes({ machineId: 'machine_1', inventoryRegistry }) },
         });
         const settings = normalizeActionsSettingsV1({ v: 1,
-            approvalWaivedSurfaces: { 'localServices.actions.openPreview': ['rpc'] } });
+            approvalWaivedSurfaces: { 'localServices.actions.openPreview': ['rpc'], 'localServices.preview.openOrCreate': ['agent'] } });
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute: execute,
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, settings, context) });
+            readActionsSettings: () => settings });
         // Registration is the RPC boundary; each registered handler validates its own request schema.
         const handlers = new Map<string, RpcHandler>();
         registerDaemonLocalServicesMachineRpcHandlers({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
@@ -310,6 +392,17 @@ describe('daemon local-services runtime action executor', () => {
         expect(parsedReuse.status).toBe('existing');
         expect(parsedReuse.preview.previewId).toBe(snapshot.resources[0]?.previewId);
         expect(parsedReuse.snapshot.resources).toHaveLength(1);
+        // Inventory registration still inherits the invoking Session, while its
+        // output traverses the public Action's strict terminal parser.
+        const bridge = createActionToolExecutorBridge({ executor, surface: 'agent', actionsSettings: settings,
+            defaultSessionMachineId: 'machine_1' });
+        const reopened = await bridge.executeActionByToolName('action_execute', {
+            actionId: 'localServices.preview.openOrCreate', input: { machineId: 'machine_1', inventoryEntryId: 'entry_1' },
+        }, 'session_1');
+        if (!reopened.ok) throw new Error(`Agent preview reopen failed: ${reopened.errorCode}`);
+        expect(reopened).toMatchObject({ ok: true, result: { status: 'existing',
+            preview: { previewId: parsedReuse.preview.previewId, resource: { sessionId: 'session_1', owner: { kind: 'session', id: 'session_1' } } },
+            snapshot: { resources: snapshot.resources } } });
         const aggregate = handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE);
         await expect(aggregate!({ requestId: 'aggregate-open', action: 'open_preview',
             target: { kind: 'inventory_entry', inventoryEntryId: 'entry_1', machineId: 'machine_1', sessionId: 'session_1' } })).rejects.toThrow();
@@ -318,7 +411,7 @@ describe('daemon local-services runtime action executor', () => {
             actionId: 'localServices.preview.openOrCreate',
             input: { machineId: 'machine_1', sessionId: 'session_1', targetId: 'nope' },
         }))).toEqual({
-            ok: false, errorCode: 'runtime_action_disabled',
+            ok: false, errorCode: 'unknown_inventory_entry',
             error: 'runtime_action_disabled:localServices:preview_unknown_inventory_entry',
         });
         expect((await previewRoutes.getSnapshot()).resources).toEqual(snapshot.resources);
@@ -524,7 +617,7 @@ describe('daemon local-services runtime action executor', () => {
                 },
                 async delete() {
                     currentExposure = { ...currentExposure, state: 'revoked', revokedAt: 3_100 };
-                    return { data: { ok: true } };
+                    return { data: { snapshot: { ...publicPreviewSnapshot, exposures: [currentExposure] } } };
                 },
             } });
         const execute = mod.createLocalServicesDaemonRuntimeActionExecutor({
@@ -583,6 +676,31 @@ describe('daemon local-services runtime action executor', () => {
             actionId: 'localServices.publicPreview.copyUrl',
             input: revokeRequest,
         }))).rejects.toThrow('local_services_public_preview_exposure_unavailable');
+    });
+
+    it('forwards an agent people share with its audience to the Home create route', async () => {
+        const mod = await import('./runtimeActionExecutor');
+        const audience = [{ kind: 'account' as const, accountId: 'account_b' }, { kind: 'team' as const, teamId: 'team_1' }];
+        const peopleExposure = { ...publicExposure, mode: 'people' as const, audience };
+        const publicPreviewRoutes = {
+            getStatus: vi.fn(), revokeExposure: vi.fn(), copyUrl: vi.fn(),
+            createExposure: vi.fn(async () => ({ protocolVersion: 1 as const, exposure: peopleExposure })),
+        };
+        const execute = mod.createLocalServicesDaemonRuntimeActionExecutor({
+            featureGate: enabledFeatureGate,
+            routes: { publicPreviewRoutes } as never,
+        });
+        const request = { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', mode: 'people' as const,
+            audience, ttlMs: 600_000, confirmation: { acknowledged: true as const } };
+        await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.create', input: request,
+            context: { surface: 'agent' } }))).resolves.toMatchObject({ exposure: { mode: 'people', audience } });
+        expect(publicPreviewRoutes.createExposure).toHaveBeenCalledWith(expect.objectContaining({ mode: 'people', audience }), undefined);
+
+        // A people share with nobody named is not a request the daemon forwards.
+        publicPreviewRoutes.createExposure.mockClear();
+        await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.create',
+            input: { ...request, audience: [] }, context: { surface: 'agent' } }))).resolves.toMatchObject({ ok: false });
+        expect(publicPreviewRoutes.createExposure).not.toHaveBeenCalled();
     });
 
     it('redacts public-preview status URLs for agent-surface egress', async () => {
@@ -761,7 +879,7 @@ describe('daemon local-services runtime action executor', () => {
         });
         let settings = normalizeActionsSettingsV1({ v: 1 });
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute: execute,
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, settings, context) });
+            readActionsSettings: () => settings });
         const request = {
                 machineId: 'machine_1',
                 sessionId: 'session_1',
@@ -795,7 +913,7 @@ describe('daemon local-services runtime action executor', () => {
         const settings = normalizeActionsSettingsV1({ v: 1,
             approvalWaivedSurfaces: { 'localServices.actions.terminateDetected': ['cli'] } });
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute: execute,
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, settings, context) });
+            readActionsSettings: () => settings });
         const result = await executor.execute('localServices.actions.terminateDetected', {
             requestId: 'waived-process-control', action: 'terminate_detected', force: false,
             target: { kind: 'inventory_entry', inventoryEntryId: 'entry_1', machineId: 'machine_1' },

@@ -10,7 +10,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import { t } from '@/text';
 
 import { mcpServerConflictFields } from './mcpServerConflictFields';
@@ -33,7 +33,7 @@ export type McpServerConflict = Readonly<{
 export const McpServerConflictReview = React.memo(function McpServerConflictReview(props: Readonly<{
   conflict: McpServerConflict;
   draftServer: McpServerCatalogEntryV1;
-  secrets: readonly SavedSecret[];
+  secrets: readonly SavedSecretName[];
 }>) {
   const { conflict, draftServer, secrets } = props;
   const reviewing = conflict.phase === 'reviewing';

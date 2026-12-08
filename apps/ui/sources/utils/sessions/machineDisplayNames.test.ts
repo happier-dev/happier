@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { t } from '@/text';
 
-import { describeMachineLockedReason, getMachineDisplayName, getMachineSentenceName, getSettledMachineDisplayName, getSessionMachineLabel, readMachineName, resolveMachineDisplayNames } from './machineDisplayNames';
+import { describeMachineLockedReason, getMachineDisplayName, getMachineDisplayNameParts, getMachineSentenceName, getSettledMachineDisplayName, getSessionMachineLabel, readMachineName, resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from './machineDisplayNames';
 
 const m = (id: string, displayName?: string, host?: string) => ({ id, metadata: { displayName, host } });
 
 describe('getMachineDisplayName', () => {
+    it('uses the managed name ahead of a generated host while preserving explicit renames and unreadable states', () => {
+        expect(getMachineDisplayName({ ...m('guest', undefined, 'lima-generated'), managedName: 'Build guest' })).toBe('Build guest');
+        expect(getMachineDisplayName({ ...m('guest', 'Renamed guest', 'lima-generated'), managedName: 'Build guest' })).toBe('Renamed guest');
+        expect(getMachineDisplayName({ ...m('guest', undefined, 'lima-generated'), availability: { kind: 'locked' }, managedName: 'Build guest' }))
+            .toBe(t('machine.lockedMachine'));
+    });
     it('names a machine by its display name, else its host', () => {
         expect(getMachineDisplayName(m('a-1', 'Studio', 'studio.local'))).toBe('Studio');
         expect(getMachineDisplayName(m('b-2', undefined, 'devbox'))).toBe('devbox');
@@ -39,6 +45,27 @@ describe('getMachineDisplayName', () => {
         }, inventory)).toBe(t('machine.lockedMachine'));
         expect(getMachineDisplayName({ id: 'machine-1', metadata: null }, inventory))
             .toBe(t('common.loading'));
+    });
+});
+
+describe('getMachineDisplayNameParts', () => {
+    it('passes the shared Machine custodian name to the canonical resolver', () => {
+        const left = { id: 'aaaa1111', metadata: { displayName: 'Build', host: 'build.local' },
+            access: { custodian: { displayName: 'Alice' } } };
+        const right = { id: 'bbbb2222', metadata: { displayName: 'Build', host: 'build.local' },
+            access: { custodian: { displayName: 'Bob' } } };
+        expect(getMachineDisplayNameParts(left, [left, right])).toEqual({ name: 'Build', hint: 'Alice' });
+        expect(getMachineDisplayNameParts(right, [left, right])).toEqual({ name: 'Build', hint: 'Bob' });
+    });
+    it('keeps the telling suffix apart from a same-named machine\'s name, so a chip can shorten only the name', () => {
+        const left = { id: 'aaaa1111', metadata: { displayName: 'NLDW3-5-36-33', host: 'NLDW3-5-36-33' } };
+        const right = { id: 'bbbb2222', metadata: { displayName: 'NLDW3-5-36-33', host: 'NLDW3-5-36-33' } };
+        const parts = getMachineDisplayNameParts(left, [left, right]);
+        expect(parts.name).toBe('NLDW3-5-36-33');
+        expect(parts.hint).toBeTruthy();
+        // One owner: the formatted name is exactly these two parts.
+        expect(getMachineDisplayName(left, [left, right])).toBe(`${parts.name} · ${parts.hint}`);
+        expect(getMachineDisplayNameParts(left).hint).toBeNull();
     });
 });
 
@@ -83,6 +110,29 @@ describe('resolveMachineDisplayNames', () => {
         expect(byId.get('0c1d2e3f-9999-4000-8000')).toMatch(/^lima-happier-fresh · 0c1d/);
     });
 
+    it('tells same-named managed machines apart by a short id, never by their generated provider host', () => {
+        const guest = (id: string, host: string) => ({ ...m(id, undefined, host), managedName: 's0-guest-1101' });
+        const names = resolveMachineDisplayNames([
+            guest('c7911a7d-73f1-4657', 'lima-happier-10u6rgabqole5cz3nu8tma4h7kearwad94ocpx49ccn8gbw26x'),
+            guest('5b02aa10-1111-4000', 'lima-happier-8z2kq0v7x1m4p9t3r6w5y0b2n8c4d7e1f3g6h9j2k5l8m1'),
+        ]);
+        expect(names.get('c7911a7d-73f1-4657')).toMatch(/^s0-guest-1101 · c791/);
+        expect(names.get('5b02aa10-1111-4000')).toMatch(/^s0-guest-1101 · 5b02/);
+    });
+
+    it('tells a recipient\'s same-named managed machines apart by a short id, from the Home\'s managed reference alone', () => {
+        // A grantee holds no managed record (so no managedName); the Home still marks the row as managed.
+        const shared = (id: string, managedId: string, host: string) => ({
+            ...m(id, 'Lima', host), managedMachineRef: { homeId: 'home-c', managedId },
+        });
+        const names = resolveMachineDisplayNames([
+            shared('ff69a1d2-73f1-4657', 'managed-1', 'lima-happier-1yg6fg39bu23qngcdbf6spjwtkr0q654d69k66pdg61gtnupuq'),
+            shared('0b3c9e11-1111-4000', 'managed-2', 'lima-happier-8z2kq0v7x1m4p9t3r6w5y0b2n8c4d7e1f3g6h9j2k5l8m1'),
+        ]);
+        expect(names.get('ff69a1d2-73f1-4657')).toBe('Lima · ff69');
+        expect(names.get('0b3c9e11-1111-4000')).toBe('Lima · 0b3c');
+    });
+
     it('compares names regardless of case and leaves unique names untouched', () => {
         const names = resolveMachineDisplayNames([m('a-1', 'Studio'), m('b-2', 'studio'), m('c-3', 'Laptop')]);
         expect(names.get('a-1')).not.toBe('Studio');
@@ -98,6 +148,40 @@ describe('resolveMachineDisplayNames', () => {
         const pair = resolveMachineDisplayNames([m('f98b860d-63e0'), m('0c1d2e3f-9999')]);
         expect(pair.get('f98b860d-63e0')).toBe(`${unnamed} · f98b`);
         expect(pair.get('0c1d2e3f-9999')).toBe(`${unnamed} · 0c1d`);
+    });
+});
+
+describe('resolveSettledMachineDisplayNames', () => {
+    it('visits each Machine once when filtering qualified names, retaining settled names and hydration changes', () => {
+        // Match the audit's 1,000-Machine workload; count source reads rather than elapsed time.
+        let idReads = 0;
+        let metadataReads = 0;
+        const machines = Array.from({ length: 1_000 }, (_, index) => ({
+            get id() { idReads += 1; return `machine-${index}`; },
+            get metadata() { metadataReads += 1; return { displayName: `Build ${index}` }; },
+        }));
+        const names = resolveMachineDisplayNames(machines);
+        idReads = 0;
+        metadataReads = 0;
+
+        const settled = resolveSettledMachineDisplayNames(machines, names);
+
+        expect(settled).toEqual(names);
+        expect(idReads).toBeLessThanOrEqual(machines.length);
+        expect(metadataReads).toBeLessThanOrEqual(machines.length);
+
+        const pending = { id: 'pending', metadata: null };
+        const ready = m('ready', 'Build', 'mac.local');
+        const peer = m('peer', 'Build', 'linux.local');
+        const locked = { id: 'locked', metadata: null, availability: { kind: 'locked' } };
+        const inventory = [pending, ready, peer, locked];
+        const qualified = resolveMachineDisplayNames(inventory);
+        const before = resolveSettledMachineDisplayNames(inventory, qualified);
+        expect([...before]).toEqual([...qualified].filter(([id]) => id !== pending.id));
+        expect(qualified.has(pending.id)).toBe(true);
+        expect(resolveSettledMachineDisplayNames([m(pending.id, 'Now ready'), ready, peer, locked]).get(pending.id))
+            .toBe('Now ready');
+        expect(resolveSettledMachineDisplayNames([]).size).toBe(0);
     });
 });
 
@@ -143,6 +227,17 @@ describe('describeMachineLockedReason', () => {
         expect(describeMachineLockedReason({ id: 'a-1', metadata: null, availability: { kind: 'locked' } })).toBe(t('machine.lockedReason.unreadable'));
     });
 
+    it('says what happened to a shared machine and who can fix it, never as a key problem', () => {
+        const keyReasons = [t('machine.lockedReason.missingKey'), t('machine.lockedReason.unopenable'),
+            t('machine.lockedReason.unreadable'), t('machines.destinations.pendingKey')];
+        const reasons = (['content_unpublished', 'custodian_only', 'daemon_upgrade_required'] as const)
+            .map(reason => describeMachineLockedReason(lockedFor(reason)));
+        expect(reasons).toEqual([t('machine.lockedReason.unpublished'), t('machine.lockedReason.custodianOnly'),
+            t('machine.lockedReason.upgradeRequired')]);
+        expect(new Set(reasons).size).toBe(3);
+        for (const reason of reasons) expect(keyReasons).not.toContain(reason);
+    });
+
     it('has no reason for a readable machine', () => {
         expect(describeMachineLockedReason(m('a-1', 'Studio'))).toBeNull();
     });
@@ -170,6 +265,19 @@ describe('getMachineSentenceName', () => {
         expect(name.replaceAll('\u2060', '')).toBe('NLDW3-5-36-33');
         expect(name).toBe('NLDW3-\u20605-\u206036-\u206033');
         expect(getMachineSentenceName(m('a-2', 'Studio Mac'))).toBe('Studio Mac');
+    });
+
+    it('puts the telling suffix in brackets inside a sentence, never a list separator', async () => {
+        // DESIGN-ACCEPT-152 fix 29 (#46): "your access to NLDW4-5-40-40 · ru2-kit6-owner was withdrawn".
+        const { registerMachineNameInventory } = await import('./machineDisplayNames');
+        const left = { id: 'aaaa1111', metadata: { displayName: 'Build', host: 'build.local' }, access: { custodian: { displayName: 'Alice' } } };
+        const right = { id: 'bbbb2222', metadata: { displayName: 'Build', host: 'build.local' }, access: { custodian: { displayName: 'Bob' } } };
+        registerMachineNameInventory(() => ({ 'home-a': [left, right] }));
+        try {
+            expect(getMachineSentenceName(left)).toBe('Build (Alice)');
+        } finally {
+            registerMachineNameInventory(null);
+        }
     });
 });
 
@@ -212,5 +320,44 @@ describe('getSessionMachineLabel', () => {
     it('calls an unlisted machine with no known host by what it is, not by its id', () => {
         expect(getSessionMachineLabel({ machineId: SESSION_MACHINE, machine: null, session: { machineId: SESSION_MACHINE, host: ' ' } }))
             .toBe(t('machine.unlistedMachine'));
+    });
+});
+
+// QA-RERUN-1113 R2-4/R3-3: every Machine name tells same-named Machines apart, as the Machine list does,
+// whether or not the caller holds the Home's inventory.
+describe('getMachineDisplayName without a caller inventory', () => {
+    it('qualifies a same-named Machine from the registered Home lists, and leaves a unique name alone', async () => {
+        const { registerMachineNameInventory } = await import('./machineDisplayNames');
+        const first = { id: '2e0f09b5-aaaa', metadata: { displayName: 'NLDW6-3-11-20', host: 'nldw6' } };
+        const second = { id: '87520e99-bbbb', metadata: { displayName: 'NLDW6-3-11-20', host: 'nldw6' } };
+        const unique = { id: 'c0ffee00-cccc', metadata: { displayName: 'Studio', host: 'studio' } };
+        const lists = { 'home-a': [first, second, unique] };
+        registerMachineNameInventory(() => lists);
+        try {
+            const listed = resolveMachineDisplayNames([first, second, unique]);
+            expect(getMachineDisplayName(first)).toBe(listed.get(first.id));
+            expect(getMachineDisplayName(second)).toBe(listed.get(second.id));
+            expect(getMachineDisplayName(first)).not.toBe(getMachineDisplayName(second));
+            expect(getMachineDisplayName(unique)).toBe('Studio');
+            // A caller's own inventory still decides when it passes one.
+            expect(getMachineDisplayName(first, [first])).toBe('NLDW6-3-11-20');
+        } finally {
+            registerMachineNameInventory(null);
+        }
+    });
+});
+
+describe('a machine whose details are still hydrating', () => {
+    it('keeps its last-known name, and says its name is pending only when none was ever known', async () => {
+        const { isMachineDisplayNamePending } = await import('./machineDisplayNames');
+        const named = { id: 'hydrating-known', metadata: { displayName: 'devbox', host: 'devbox.local' } };
+        expect(getMachineDisplayName(named)).toBe('devbox');
+        const rehydrating = { id: 'hydrating-known', metadata: null };
+        expect(getMachineDisplayName(rehydrating)).toBe('devbox');
+        expect(getSettledMachineDisplayName(rehydrating)).toBe('devbox');
+        expect(isMachineDisplayNamePending(rehydrating)).toBe(false);
+        const unknown = { id: 'hydrating-never-named', metadata: null };
+        expect(isMachineDisplayNamePending(unknown)).toBe(true);
+        expect(getSettledMachineDisplayName(unknown)).toBeNull();
     });
 });

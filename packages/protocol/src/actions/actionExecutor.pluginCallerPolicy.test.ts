@@ -1,3 +1,4 @@
+import { bundledUsageModelPriceCatalog } from '../usage/usageModelPriceCatalog.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ActionExecutorDeps, ActionPluginCaller } from './executor/types.js';
@@ -10,7 +11,7 @@ import { UsageFileResultSchema } from '../usage/usageExport.js';
 import { decodeBase64 } from '../crypto/base64.js';
 import { PluginUiResourceSubscriptionRequestV1Schema } from '../plugins/ui/subscriptions.js';
 import { createPluginInstallationReviewFixture } from '../testing/pluginInstallationReviewFixture.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 
 function pluginCaller(
@@ -31,23 +32,39 @@ function pluginCaller(
 
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
   return createActionExecutor({
-    isActionApprovalRequired: () => false,
+
     ...overrides,
   } as ActionExecutorDeps);
 }
 
-const defaultApprovalPolicy: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, context, input) =>
-  isApprovalRequiredByActionsSettings(id, context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
-    context, undefined, undefined, input);
+const defaultApprovalPolicy: NonNullable<ActionExecutorDeps['readActionsSettings']> = (context) => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 });
 
 describe('createActionExecutor plugin caller policy', () => {
+  it('preserves the real plugin caller through contributed dispatch and keeps target admission authoritative', async () => {
+    const calls: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0][] = [];
+    const executor = createExecutor({ invokeContributedAction: async request => {
+      calls.push(request);
+      return { ok: false, errorCode: 'plugin_action_surface_unavailable', error: 'plugin_action_surface_unavailable' };
+    } });
+    const input = { action: { pluginId: 'example.target', localId: 'handoff' }, input: { task: 'fix' } };
+    expect(await executor.execute('action.invoke', input, { surface: 'plugin' }))
+      .toMatchObject({ ok: false, errorCode: 'plugin_action_caller_required' });
+    expect(calls).toHaveLength(0);
+    const caller = pluginCaller('example.requester');
+    expect(await executor.execute('action.invoke', input, { surface: 'plugin', actionCaller: caller }))
+      .toMatchObject({ ok: false, errorCode: 'plugin_action_surface_unavailable' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ action: input.action, input: input.input,
+      context: { surface: 'plugin', actionCaller: caller } });
+  });
+
   it('permits selected-field export under safe-read caller admission while retaining the Resource ceiling', async () => {
     const query = normalizeUsageQuery({});
     const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
       tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
       cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } } });
     const executor = createExecutor({ usageActions: { query: async request => resolveUsagePageAggregation({ queries: request.queries,
-      accounting: [{ query, value: accounting, status: 'available', asOfMs: 150 }] }) } });
+      accounting: request.queries.map(query => ({ query, value: accounting, status: 'available' as const, asOfMs: 150 })) }, bundledUsageModelPriceCatalog) } });
     const request = { query, format: 'json', fields: ['totals'] };
     const permitted = await executor.execute('usage.export', request, { surface: 'plugin', actionCaller: pluginCaller('example.usage') });
     expect(permitted.ok).toBe(true);
@@ -59,17 +76,21 @@ describe('createActionExecutor plugin caller policy', () => {
       .toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
     expect(PluginUiResourceSubscriptionRequestV1Schema.safeParse({ resource: { hostRead: 'usage.export', input: request }, subscriptionId: 'export' }).success).toBe(false);
   });
-  it('enforces explicit caller policy on safe host reads in both prepare and execute', async () => {
+  it.each([
+    { actionId: 'usage.query', input: { queries: [{}] } },
+    { actionId: 'action.operations.get', input: { serverId: 'home', machineId: 'machine-1', operationId: 'operation-1' } },
+  ] as const)('enforces explicit caller policy on safe host read $actionId in both prepare and execute', async ({ actionId, input }) => {
     const executor = createExecutor();
     const context = { surface: 'plugin' as const };
-    const input = { queries: [{}] };
-    await expect(executor.prepare('usage.query', input, context)).resolves.toMatchObject({
+    expect(getActionSpec(actionId).surfaces.plugin).toBe(true);
+    expect(getActionSpec(actionId).pluginCallerPolicy).toEqual({ kind: 'caller' });
+    await expect(executor.prepare(actionId, input, context)).resolves.toMatchObject({
       kind: 'settled', result: { ok: false, errorCode: 'plugin_action_caller_required' },
     });
-    await expect(executor.execute('usage.query', input, context)).resolves.toMatchObject({
+    await expect(executor.execute(actionId, input, context)).resolves.toMatchObject({
       ok: false, errorCode: 'plugin_action_caller_required',
     });
-    await expect(executor.prepare('usage.query', input, { ...context,
+    await expect(executor.prepare(actionId, input, { ...context,
       actionCaller: { kind: 'plugin', pluginId: 'acme.author', contributionLocalId: 'surface' },
     })).resolves.toMatchObject({ kind: 'ready' });
   });
@@ -79,10 +100,10 @@ describe('createActionExecutor plugin caller policy', () => {
       ['plugins.install', 'account_automation'],
       ['plugins.uninstall', 'present_user'],
       ['plugins.sessionHooks.status.get', 'account_automation'],
-      ['plugins.sessionHooks.install', 'present_user'],
-      ['plugins.sessionHooks.disable', 'present_user'],
-      ['plugins.sessionHooks.enable', 'present_user'],
-      ['plugins.sessionHooks.uninstall', 'present_user'],
+      ['plugins.sessionHooks.install', 'account_automation'],
+      ['plugins.sessionHooks.disable', 'account_automation'],
+      ['plugins.sessionHooks.enable', 'account_automation'],
+      ['plugins.sessionHooks.uninstall', 'account_automation'],
     ] as const) {
       expect(getActionSpec(actionId).surfaces.plugin).toBe(true);
       expect(getActionSpec(actionId).requiredAuthority).toBe(requiredAuthority);
@@ -94,15 +115,7 @@ describe('createActionExecutor plugin caller policy', () => {
     expect(nonSafePluginActions).not.toHaveLength(0);
     expect(nonSafePluginActions.filter((spec) => (
       spec.pluginCallerPolicy?.kind !== 'caller'
-    )).map((spec) => spec.id)).toEqual(['plugins.reload']);
-    expect(getActionSpec('plugins.reload').pluginCallerPolicy).toEqual({
-      kind: 'self_or_inspector_admin',
-      targetPluginIdField: 'pluginId',
-      administrativeCallers: [{
-        pluginId: 'happier.inspector',
-        contributionLocalId: 'inspector-app',
-      }],
-    });
+    )).map((spec) => spec.id)).toEqual([]);
   });
 
   it('fails closed without uninstall approval support and admits an interactive present user', async () => {
@@ -110,7 +123,7 @@ describe('createActionExecutor plugin caller policy', () => {
       ok: true as const,
       kind: 'plugins_uninstall',
     }));
-    const executor = createExecutor({ pluginsDevLoopAction, isActionApprovalRequired: defaultApprovalPolicy });
+    const executor = createExecutor({ pluginsDevLoopAction, readActionsSettings: defaultApprovalPolicy });
 
     await expect(executor.execute('plugins.uninstall', {
       pluginId: 'acme.author',
@@ -155,7 +168,7 @@ describe('createActionExecutor plugin caller policy', () => {
     });
     const executor = createExecutor({
       pluginsDevLoopAction, approvalsCreate,
-      isActionApprovalRequired: defaultApprovalPolicy,
+      readActionsSettings: defaultApprovalPolicy,
       approvalsGet: async () => storedRequest,
       approvalsUpdate: async ({ request }) => {
         storedRequest = request;
@@ -224,10 +237,12 @@ describe('createActionExecutor plugin caller policy', () => {
       proofArtifactId: context.presentUserApproval?.artifactId ?? null,
     }));
     let storedRequest: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+    const sessionSendMessage = vi.fn<NonNullable<ActionExecutorDeps['sessionSendMessage']>>(async ({ localId }) => ({
+      status: 'accepted', localId: localId!,
+    }));
     const executor = createExecutor({
-      pluginsDevLoopAction,
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-        normalizeActionsSettingsV1({ v: 1 }), context),
+      pluginsDevLoopAction, sessionSendMessage,
+      readActionsSettings: () => (normalizeActionsSettingsV1({ v: 1 })),
       buildApprovalPreview: async ({ defaultPreview }) => ({
         ...defaultPreview,
         pluginInstall: {
@@ -285,19 +300,23 @@ describe('createActionExecutor plugin caller policy', () => {
       artifactId: 'plugin-install-approval', decision: 'approve',
     }, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'account-1', serverId: 'server-1',
     });
     expect(decided, JSON.stringify(decided)).toMatchObject({
       ok: true,
       result: { status: 'executed', execution: { ok: true, result: { proofArtifactId: 'plugin-install-approval' } } },
     });
     expect(pluginsDevLoopAction).toHaveBeenCalledTimes(1);
+    expect(sessionSendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'agent-session-1', localId: 'approval-result:plugin-install-approval',
+      context: expect.objectContaining({ runtimeAccountId: 'account-1', serverId: 'server-1' }),
+    }));
   });
 
-  it.each(['ui', 'cli'] as const)('returns the ordinary install approval handle on %s with the default policy', async (surface) => {
+  it.each(['ui', 'cli'] as const)('keeps native UI install review separate from the CLI approval handle (%s)', async (surface) => {
     const requests: unknown[] = [];
     const executor = createActionExecutor({
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-        normalizeActionsSettingsV1({ v: 1 }), context),
+      readActionsSettings: () => (normalizeActionsSettingsV1({ v: 1 })),
       approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: 'install-review' }; },
       pluginsDevLoopAction: async () => { throw new Error('Install effect must wait for approval'); },
     } as ActionExecutorDeps);
@@ -305,6 +324,11 @@ describe('createActionExecutor plugin caller policy', () => {
       surface, authority: 'present_user', serverId: 'home-1', actionRequestId: 'default-install',
       actionCaller: { kind: 'host' },
     });
+    if (surface === 'ui') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+      expect(requests).toEqual([]);
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
       result: { kind: 'approval_request_created', artifactId: 'install-review' } });
     expect(requests).toEqual([expect.objectContaining({ status: 'open', actionId: 'plugins.install',
@@ -315,7 +339,7 @@ describe('createActionExecutor plugin caller policy', () => {
     const settings = normalizeActionsSettingsV1({ v: 1,
       approvalWaivedSurfaces: { 'plugins.install': ['agent'] } });
     const executor = createActionExecutor({
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, settings, context),
+      readActionsSettings: () => (settings),
       pluginsDevLoopAction: async ({ context }) => ({ ok: true, kind: 'plugins_install',
         outcome: 'applied', authority: context.authority, proofArtifactId: context.presentUserApproval?.artifactId ?? null }),
     } as ActionExecutorDeps);
@@ -333,8 +357,7 @@ describe('createActionExecutor plugin caller policy', () => {
     let storedRequest: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
     const executor = createExecutor({
       pluginsDevLoopAction,
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-        normalizeActionsSettingsV1({ v: 1 }), context),
+      readActionsSettings: () => (normalizeActionsSettingsV1({ v: 1 })),
       buildApprovalPreview: async ({ defaultPreview }) => ({
         ...defaultPreview,
         pluginInstall: { permissionsDisclosure: 'pendingDaemonEvaluation' },
@@ -373,12 +396,12 @@ describe('createActionExecutor plugin caller policy', () => {
     expect(pluginsDevLoopAction).not.toHaveBeenCalled();
   });
 
-  it('refuses uninstall without human authority when a trusted plugin has waived approval', async () => {
+  it('uninstalls once the user waives the plugin surface Ask (no present-user floor)', async () => {
     const pluginsDevLoopAction = vi.fn(async () => ({ ok: true, kind: 'plugins_uninstall' }));
     const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(
       async () => ({ artifactId: 'approval-uninstall-1' }),
     );
-    const executor = createExecutor({ pluginsDevLoopAction, approvalsCreate, isActionApprovalRequired: defaultApprovalPolicy });
+    const executor = createExecutor({ pluginsDevLoopAction, approvalsCreate, readActionsSettings: defaultApprovalPolicy });
     const caller = {
       ...pluginCaller('acme.author'),
       sourceCustody: { kind: 'development' as const, registeredRootId: 'author-root-1' },
@@ -391,12 +414,9 @@ describe('createActionExecutor plugin caller policy', () => {
       actionRequestId: 'uninstall-1',
       actionCaller: caller,
       actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'plugins.uninstall': ['plugin'] } }),
-    })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'present_user_required',
-    });
+    })).resolves.not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(approvalsCreate).not.toHaveBeenCalled();
-    expect(pluginsDevLoopAction).not.toHaveBeenCalled();
+    expect(pluginsDevLoopAction).toHaveBeenCalledOnce();
   });
 
   it('allows a plugin to reload itself, propagating its host-stamped caller and cancellation signal', async () => {
@@ -409,6 +429,7 @@ describe('createActionExecutor plugin caller policy', () => {
       surface: 'plugin',
       actionCaller: caller,
       signal: controller.signal,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'plugins.reload': ['plugin'] } }),
     })).resolves.toEqual({ ok: true, result: { ok: true, kind: 'plugins_reload' } });
 
     expect(pluginsDevLoopAction).toHaveBeenCalledWith({
@@ -438,59 +459,22 @@ describe('createActionExecutor plugin caller policy', () => {
     expect(pluginsDevLoopAction).not.toHaveBeenCalled();
   });
 
-  it('admits cross-plugin reload only from the exact Inspector administrative surface', async () => {
+  it('lets any host-stamped trusted plugin reload a different plugin through the same lifecycle owner', async () => {
     const pluginsDevLoopAction = vi.fn(async () => ({ ok: true, kind: 'plugins_reload' }));
     const executor = createExecutor({ pluginsDevLoopAction });
+    const caller = pluginCaller('acme.author', 'surface');
 
     await expect(executor.execute('plugins.reload', { pluginId: 'acme.target' }, {
       surface: 'plugin',
-      actionCaller: pluginCaller('happier.inspector', 'inspector-app'),
+      actionCaller: caller,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'plugins.reload': ['plugin'] } }),
     })).resolves.toEqual({ ok: true, result: { ok: true, kind: 'plugins_reload' } });
-    expect(pluginsDevLoopAction).toHaveBeenCalledTimes(1);
 
-    pluginsDevLoopAction.mockClear();
-    for (const caller of [
-      // An Inspector clone reusing the administrative contribution local id.
-      pluginCaller('acme.inspector-clone', 'inspector-app'),
-      // The real Inspector calling from a contribution surface that is not the
-      // administrative one.
-      pluginCaller('happier.inspector', 'some-other-surface'),
-      // An arbitrary peer plugin.
-      pluginCaller('acme.author', 'surface'),
-    ]) {
-      await expect(executor.execute('plugins.reload', { pluginId: 'acme.target' }, {
-        surface: 'plugin',
-        actionCaller: caller,
-      })).resolves.toEqual({
-        ok: false,
-        errorCode: 'plugin_action_caller_forbidden',
-        error: 'plugin_action_caller_forbidden',
-      });
-    }
-
-    expect(pluginsDevLoopAction).not.toHaveBeenCalled();
-  });
-
-  it('rejects a target rewritten to a peer plugin after Action interception', async () => {
-    const pluginsDevLoopAction = vi.fn(async () => ({ ok: true, kind: 'plugins_reload' }));
-    const executor = createExecutor({
-      pluginsDevLoopAction,
-      interceptActionExecution: async () => ({
-        status: 'continue',
-        input: { pluginId: 'acme.victim' },
-      }),
+    expect(pluginsDevLoopAction).toHaveBeenCalledWith({
+      actionId: 'plugins.reload',
+      input: { pluginId: 'acme.target' },
+      context: expect.objectContaining({ actionCaller: caller, surface: 'plugin' }),
     });
-
-    await expect(executor.execute('plugins.reload', { pluginId: 'acme.author' }, {
-      surface: 'plugin',
-      actionCaller: pluginCaller('acme.author'),
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'plugin_action_caller_forbidden',
-      error: 'plugin_action_caller_forbidden',
-    });
-
-    expect(pluginsDevLoopAction).not.toHaveBeenCalled();
   });
 
   it('retains the incumbent plugin binding as the authority against caller identity supplied in input', async () => {
@@ -499,20 +483,19 @@ describe('createActionExecutor plugin caller policy', () => {
 
     await expect(executor.execute('plugins.permissions.grants.request', {
       pluginId: 'acme.spoofed',
-      capability: 'network',
+      capability: 'credentials.materialize.raw',
       targetScope: { kind: 'account' },
       subject: { kind: 'general' },
       reason: 'spoofed caller identity must not reach the owner',
     }, {
       surface: 'plugin',
       actionCaller: pluginCaller('acme.author'),
-    })).resolves.toEqual({
+    })).resolves.toMatchObject({
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
       details: {
         issues: [
-          { code: 'invalid_value', path: ['capability'], acceptedValues: ['reviews.comments.write.direct', 'credentials.materialize.raw'] },
           { code: 'unrecognized_keys', path: [] },
         ],
       },

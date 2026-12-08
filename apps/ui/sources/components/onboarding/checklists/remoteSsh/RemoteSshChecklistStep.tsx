@@ -2,16 +2,20 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text/Text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { Modal } from '@/modal';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import type { SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields';
 import { useRemoteSshBootstrapTask, type RemoteSshBootstrapFormState } from '@/components/systemTasks/remoteSshBootstrap/useRemoteSshBootstrapTask';
+import type { input as SchemaInput } from 'zod';
+import type { PersonalHomeCreateInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
+import type { PersonalHomeSshDraftSecrets } from '@/components/personalHome/bootstrap/personalHomeCreateAction';
 import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import type { PlanChecklistItem } from '@/components/systemTasks/planChecklist';
-import { usePlanChecklistController } from '@/components/systemTasks/planChecklist';
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { usePlanChecklistController } from '@/components/systemTasks/planChecklist/usePlanChecklistController';
+import type { ValueFieldSelectItem } from '@/components/ui/forms/ValueFieldSelect';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -30,7 +34,9 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { applyConfiguredSshHostSuggestionToDraft, createDefaultSshCredentialsDraft, isSshCredentialsDraftReady, parseSshPortNumber } from '@/components/ssh/sshCredentialsDraft';
 import { filterConfiguredSshHostSuggestions, type SshConfiguredHostSuggestion } from '@/components/ssh/filterConfiguredSshHostSuggestions';
 import { useConfiguredSshHostSuggestions } from '@/components/ssh/useConfiguredSshHostSuggestions';
-import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
+import { SshConfiguredHostPicker, SshHostChip } from '@/components/ssh/SshConfiguredHostPicker';
+import { useWideStepColumn } from '@/components/onboarding/unauthShell/stepBack';
+import { resolveRemoteRelayCompletionUrl } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 
 import { buildRemoteSshChecklistItems } from './buildRemoteSshChecklistItems';
 import { mapRemoteSshTaskToChecklistExecution } from './mapRemoteSshTaskToChecklistExecution';
@@ -38,12 +44,15 @@ import { getRemoteSshChecklistCopy } from './copy';
 import type { RemoteSshChecklistMode, RemoteSshChecklistPhase } from './types';
 import { remoteSshChecklistStyles } from './styles';
 import { RemoteSshChecklistPromptCard } from './RemoteSshChecklistPromptCard';
+import { useSshHostKeyTrustSheet } from '@/components/ssh/SshHostKeyTrustSheet';
 import { RemoteSshChecklistCredentialsPhase } from './RemoteSshChecklistCredentialsPhase';
 import { RemoteSshChecklistPlanPhase } from './RemoteSshChecklistPlanPhase';
 import { RemoteSshChecklistExecutionPhase } from './RemoteSshChecklistExecutionPhase';
 import { RemoteSshChecklistCompletePhase } from './RemoteSshChecklistCompletePhase';
 import { resolveRemoteSshBootstrapFormState, buildRemoteSshBootstrapFormStateFromSshConfig } from './resolveRemoteSshBootstrapFormState';
 import { persistRemoteHostAfterRemoteSshCompletion } from './persistRemoteHostAfterRemoteSshCompletion';
+
+type PersonalHomeSshInput = Extract<SchemaInput<typeof PersonalHomeCreateInputSchema>, { method: 'ssh' }>;
 
 const SAVED_REMOTE_HOST_NEW_ID = '__new__';
 const EMPTY_REMOTE_HOSTS: readonly RemoteHost[] = [];
@@ -100,23 +109,6 @@ function toPlanChecklistItem(
     };
 }
 
-function resolveRemoteRelayCompletionUrl(params: Readonly<{
-    publicRelayUrl?: string | null;
-    relayRuntimeUrl?: string | null;
-}>): string | null {
-    const publicRelayUrl = typeof params.publicRelayUrl === 'string' ? params.publicRelayUrl.trim() : '';
-    if (publicRelayUrl.length > 0 && !isLoopbackServerUrl(publicRelayUrl)) {
-        return publicRelayUrl;
-    }
-
-    const relayRuntimeUrl = typeof params.relayRuntimeUrl === 'string' ? params.relayRuntimeUrl.trim() : '';
-    if (relayRuntimeUrl.length > 0 && !isLoopbackServerUrl(relayRuntimeUrl)) {
-        return relayRuntimeUrl;
-    }
-
-    return null;
-}
-
 function buildRelayAccessTargetFromResolvedFormState(params: Readonly<{
     sshUsername: string;
     sshHost: string;
@@ -165,6 +157,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
     publicRelayUrl?: string;
     initialDraft?: Partial<SshCredentialsDraft>;
     initialInstallRelayRuntime?: boolean;
+    startPersonalHome?: (input: PersonalHomeSshInput, secrets: PersonalHomeSshDraftSecrets) => Promise<string>;
     runner?: SystemTaskRunner;
     onWizardPrimaryChange?: (state: Readonly<{ label: string; disabled: boolean; onPress: (() => void) | (() => Promise<void>) }> | null) => void;
     onWizardBackChange?: (state: Readonly<{ hidden?: boolean; label?: React.ReactNode; onPress?: () => void }> | null) => void;
@@ -179,10 +172,18 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         mode: RemoteSshChecklistMode;
     }>) => void;
     onCancel?: () => void;
+    /**
+     * A host that draws the step's head (the Add a Home sheet) takes each phase's title and subtitle here, and the phases
+     * draw none; null while the step is still on its first form (credentials), which the host's own head names.
+     */
+    onHeadingChange?: (heading: Readonly<{ title: string; subtitle: string }> | null) => void;
 }>) {
+    // The step's title ("Create a Personal Home on a remote machine") reads on one line in the wide step column.
+    useWideStepColumn();
     const styles = remoteSshChecklistStyles;
     const copy = React.useMemo(() => getRemoteSshChecklistCopy(props.mode), [props.mode]);
     const [phase, setPhase] = React.useState<RemoteSshChecklistPhase>('credentials');
+    const [credentialEntryChosen, setCredentialEntryChosen] = React.useState(props.initialDraft != null);
     const supportedAuthModes = props.runner?.mode === 'native'
         ? (['keyfile', 'password'] as const)
         : undefined;
@@ -191,10 +192,10 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         ...(props.initialDraft ?? {}),
     }));
     const hostScope = useActiveServerAccountScope();
+    const writeClipboard = useClipboardWrite(hostScope);
     const hostCatalog = useRemoteHostCatalogSnapshot(hostScope);
     const catalogHosts = hostCatalog?.data ?? EMPTY_REMOTE_HOSTS;
     const runner = props.runner ?? getSystemTasksRunner();
-    const [hostPickerOpen, setHostPickerOpen] = React.useState(false);
     const [selectedSavedRemoteHostId, setSelectedSavedRemoteHostId] = React.useState<string>(SAVED_REMOTE_HOST_NEW_ID);
     const savedDraftRef = React.useRef<SshCredentialsDraft>(draft);
     const completionHandledRef = React.useRef(false);
@@ -236,6 +237,8 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         suggestions: configuredHostSuggestions.suggestions,
         remoteHosts: usableRemoteHosts,
     }), [configuredHostSuggestions.suggestions, usableRemoteHosts]);
+    const hasConfiguredHosts = filteredConfiguredHostSuggestions.length > 0;
+    const choosingHost = !credentialEntryChosen && (hasConfiguredHosts || configuredHostSuggestions.loading);
 
     const [saveHost, setSaveHost] = React.useState(false);
     const saveHostInitializedRef = React.useRef(false);
@@ -259,7 +262,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         }
     }, [draft.authMode]);
 
-    const remoteHostItems = React.useMemo((): DropdownMenuItem[] => ([
+    const remoteHostItems = React.useMemo((): ValueFieldSelectItem[] => ([
         { id: SAVED_REMOTE_HOST_NEW_ID, title: t('setupOnboarding.remoteHosts.newHostOption') },
         ...usableRemoteHosts.map((host) => ({
             id: host.id,
@@ -285,7 +288,6 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
     }, []);
 
     const handleSelectSavedRemoteHostId = React.useCallback((itemId: string) => {
-        setHostPickerOpen(false);
         if (itemId === SAVED_REMOTE_HOST_NEW_ID) {
             setSelectedSavedRemoteHostId(SAVED_REMOTE_HOST_NEW_ID);
             setDraft(savedDraftRef.current);
@@ -304,7 +306,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
     }, [draft, selectedSavedRemoteHostId, usableRemoteHosts]);
 
     const handleSelectConfiguredHostSuggestion = React.useCallback((suggestion: SshConfiguredHostSuggestion) => {
-        setHostPickerOpen(false);
+        setCredentialEntryChosen(true);
         setSelectedSavedRemoteHostId(SAVED_REMOTE_HOST_NEW_ID);
         setDraft((current) => {
             const next = applyConfiguredSshHostSuggestionToDraft(current, suggestion);
@@ -315,6 +317,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
 
     const {
         activeTaskSnapshot,
+        adoptTask,
         answerPasswordPrompt,
         cancel,
         completedMachineId,
@@ -390,15 +393,40 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         installRelayRuntime: selectedIds.includes('install_relay_runtime'),
     }), []);
 
+    const { startPersonalHome } = props;
+    const startAdmittedPersonalHome = React.useCallback(async () => {
+        if (!startPersonalHome) throw new Error('action_account_scope_changed');
+        let input: PersonalHomeSshInput;
+        if (usingSavedHost) {
+            const revision = runContextRef.current?.expectedRevision;
+            if (typeof revision !== 'number') throw new Error('remote_host_catalog_unavailable');
+            input = { method: 'ssh', savedHostId: selectedSavedHost.id, expectedHostRevision: revision };
+        } else {
+            const username = draft.username.trim();
+            const port = parseSshPortNumber(draft.port.trim());
+            const identityFilePath = draft.identityFilePath.trim();
+            input = {
+                method: 'ssh', host: draft.host.trim(), authMode: draft.authMode,
+                ...(username ? { username } : {}), ...(port !== null ? { port } : {}),
+                ...(identityFilePath ? { identityFilePath } : {}),
+            };
+        }
+        return startPersonalHome(input, { password: draft.password, privateKey: privateKeyMaterialDraft });
+    }, [draft, privateKeyMaterialDraft, selectedSavedHost, startPersonalHome, usingSavedHost]);
+
     const runExecutionPlan = React.useCallback(async (
         plan: RemoteSshChecklistExecutionPlan,
         _publishSnapshot: (snapshot: SystemTaskRunState | null) => void,
     ) => {
+        if (startPersonalHome) {
+            adoptTask(await startAdmittedPersonalHome());
+            return;
+        }
         await runWithRemoteSshFormStateForExecution(plan.installRelayRuntime, async (formState, startSpec) => {
             completionRelayAccessTargetRef.current = buildRelayAccessTargetFromResolvedFormState({ ...formState, addressOnly: true });
             await start(formState, startSpec);
         });
-    }, [runWithRemoteSshFormStateForExecution, start]);
+    }, [adoptTask, runWithRemoteSshFormStateForExecution, start, startAdmittedPersonalHome, startPersonalHome]);
 
     const mapExecutionSnapshotToRowState = React.useCallback((
         snapshot: SystemTaskRunState | null,
@@ -437,22 +465,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         }
         checklist.publishSnapshot(activeTaskSnapshot);
     }, [activeTaskSnapshot, checklist.publishSnapshot, phase]);
-    const relayRuntimeResult = React.useMemo(() => {
-        if (!activeTaskSnapshot?.result?.ok) {
-            return null;
-        }
-        const relayRuntime = (activeTaskSnapshot.result.data as {
-            relayRuntime?: { relayUrl?: unknown };
-        } | undefined)?.relayRuntime;
-        const relayUrl = typeof relayRuntime?.relayUrl === 'string' ? relayRuntime.relayUrl.trim() : '';
-        return relayUrl.length > 0 ? relayUrl : null;
-    }, [activeTaskSnapshot]);
-    const completionRelayUrl = React.useMemo(() => {
-        return resolveRemoteRelayCompletionUrl({
-            publicRelayUrl: props.publicRelayUrl,
-            relayRuntimeUrl: relayRuntimeResult,
-        });
-    }, [props.publicRelayUrl, relayRuntimeResult]);
+    const completionRelayUrl = resolveRemoteRelayCompletionUrl(activeTaskSnapshot?.result, props.publicRelayUrl);
 
     React.useEffect(() => {
         if (phase !== 'execution') {
@@ -528,7 +541,6 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         privateKeyMaterialDraft,
         props.mode,
         props.onCompleted,
-        relayRuntimeResult,
         completionRelayUrl,
         remoteHostsManagementEnabled,
         remoteHostsSecretMaterialEnabled,
@@ -581,7 +593,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                     await answerPasswordPrompt(formState);
                     return;
                 }
-                await continueAfterPrompt(formState, startSpec);
+                await continueAfterPrompt(formState, startPersonalHome ? startAdmittedPersonalHome : startSpec);
             });
         } catch (error) {
             setStartErrorMessage(error instanceof Error ? error.message : t('setupOnboarding.remoteSshChecklist.continueFailed'));
@@ -592,6 +604,8 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         installRelayRuntimeSelected,
         prompt,
         runWithRemoteSshFormStateForExecution,
+        startAdmittedPersonalHome,
+        startPersonalHome,
     ]);
 
     const handleCopyDiagnostics = React.useCallback(async (itemId: string): Promise<boolean> => {
@@ -610,15 +624,22 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
             execution.error?.message ? `Error: ${execution.error.message}` : null,
         ].filter((line): line is string => Boolean(line && line.trim().length > 0));
 
-        const copied = await setClipboardStringSafe(lines.join('\n'));
+        const copied = await writeClipboard(lines.join('\n'));
         if (!copied) {
             await Modal.alert(t('common.error'), t('textSelection.failedToCopy'));
             return false;
         }
         return true;
-    }, [checklist.executionById, items, props.mode]);
+    }, [checklist.executionById, items, props.mode, writeClipboard]);
 
-    const promptBlock = prompt ? (
+    // A server's host key is asked in the one trust sheet (lab af-ssh Kp), never inline: Trust continues
+    // setup with that key, and backing out stops it, as the footer's Cancel did.
+    const hostKeyPrompt = prompt && (prompt.kind === 'ssh.trustHost' || prompt.kind === 'ssh.replaceHostKey') ? prompt : null;
+    useSshHostKeyTrustSheet(hostKeyPrompt ? { host: hostKeyPrompt.host, keyType: hostKeyPrompt.keyType,
+        fingerprint: hostKeyPrompt.fingerprint, existingFingerprint: hostKeyPrompt.existingFingerprint } : null,
+    (trusted) => { if (trusted) void handleContinueAfterPrompt(); else dismissPrompt(); });
+
+    const promptBlock = prompt && !hostKeyPrompt ? (
         <RemoteSshChecklistPromptCard
             testID={props.testID ? `${props.testID}-prompt-password` : 'remote-ssh-checklist-prompt-password'}
             prompt={prompt}
@@ -637,7 +658,9 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
 
     React.useEffect(() => {
         if (phase === 'credentials') {
-            props.onWizardBackChange?.(null);
+            props.onWizardBackChange?.(!choosingHost && hasConfiguredHosts
+                ? { onPress: () => setCredentialEntryChosen(false) }
+                : null);
             props.onWizardSkipChange?.(null);
 
             const credentialsReady = selectedSavedRemoteHostId !== SAVED_REMOTE_HOST_NEW_ID
@@ -645,7 +668,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 : isSshCredentialsDraftReady(draft);
             props.onWizardPrimaryChange?.({
                 label: t('common.continue'),
-                disabled: !credentialsReady,
+                disabled: choosingHost || !credentialsReady,
                 onPress: () => setPhase('plan'),
             });
             return;
@@ -679,7 +702,8 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
 
         // execution
         props.onWizardBackChange?.({ hidden: true });
-        if (prompt) {
+        // A host key is answered in its sheet; the footer only waits.
+        if (prompt && prompt.kind !== 'ssh.trustHost' && prompt.kind !== 'ssh.replaceHostKey') {
             props.onWizardSkipChange?.({
                 hidden: false,
                 // Declining either setup decision stops setup, so it is a
@@ -704,11 +728,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                     ? t('settings.machineSetupRemotePromptApproveAction')
                     : prompt.kind === 'releaseChannel.switchDefaultForSetup'
                         ? t('common.continue')
-                    : prompt.kind === 'daemon.replaceRemoteBackgroundServices'
-                        ? t('settings.machineSetupRemotePromptReplaceServicesAction')
-                    : prompt.kind === 'ssh.replaceHostKey'
-                        ? t('settings.machineSetupRemotePromptReplaceAction')
-                        : t('settings.machineSetupRemotePromptTrustAction');
+                    : t('settings.machineSetupRemotePromptReplaceServicesAction');
             const passwordRequired = prompt.kind === 'ssh.password' && draft.password.trim().length === 0;
             props.onWizardPrimaryChange?.({
                 label: primaryLabel,
@@ -742,9 +762,11 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         activeTaskSnapshot?.result,
         checklist.canContinue,
         checklist.retry,
+        choosingHost,
         declinePrompt,
         dismissPrompt,
         draft,
+        hasConfiguredHosts,
         handleContinueAfterPrompt,
         handleStartExecution,
         isStarting,
@@ -763,6 +785,21 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         props.onWizardSkipChange?.(null);
     }, [props.onWizardBackChange, props.onWizardPrimaryChange, props.onWizardSkipChange]);
 
+    // The phase drawn below, as its heading: the complete phase only once the run succeeded, else the run's.
+    const shownPhase = phase === 'complete' && !activeTaskSnapshot?.result?.ok ? 'execution' : phase;
+    const heading = shownPhase === 'credentials' ? null
+        : shownPhase === 'plan' ? { title: copy.planTitle, subtitle: copy.planSubtitle }
+            : shownPhase === 'execution' ? { title: copy.executionTitle, subtitle: copy.executionSubtitle }
+                : { title: copy.completeTitle, subtitle: completionRelayUrl ? `${copy.completeSubtitle} ${completionRelayUrl}` : copy.completeSubtitle };
+    const { onHeadingChange } = props;
+    const showHeading = onHeadingChange === undefined;
+    const headingTitle = heading?.title ?? null;
+    const headingSubtitle = heading?.subtitle ?? '';
+    React.useLayoutEffect(() => {
+        onHeadingChange?.(headingTitle === null ? null : { title: headingTitle, subtitle: headingSubtitle });
+    }, [headingSubtitle, headingTitle, onHeadingChange]);
+    React.useLayoutEffect(() => (onHeadingChange ? () => onHeadingChange(null) : undefined), [onHeadingChange]);
+
     if (phase === 'complete' && activeTaskSnapshot?.result?.ok) {
         return (
             <RemoteSshChecklistCompletePhase
@@ -771,8 +808,25 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 planItems={planItems}
                 selectedIds={checklist.selectedIds}
                 completionRelayUrl={completionRelayUrl}
+                showHeading={showHeading}
             />
         );
+    }
+
+    if (phase === 'credentials' && choosingHost) {
+        const testID = props.testID ?? 'remote-ssh-checklist';
+        return <View testID={props.testID} style={styles.root}>
+            <SshConfiguredHostPicker
+                presentation="suggestions"
+                testID={`${testID}-configured-host-picker`}
+                {...configuredHostSuggestions}
+                suggestions={filteredConfiguredHostSuggestions}
+                onRefresh={configuredHostSuggestions.refresh}
+                onSelectSuggestion={handleSelectConfiguredHostSuggestion}
+                trailingChip={<SshHostChip testID={`${testID}-new-host`} iconName="plus"
+                    title={t('setupOnboarding.remoteHosts.newHostOption')} onPress={() => setCredentialEntryChosen(true)} />}
+            />
+        </View>;
     }
 
     if (phase === 'credentials') {
@@ -781,21 +835,10 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 testID={props.testID}
                 copy={copy}
                 remoteHostsCount={usableRemoteHosts.length}
-                hostPickerOpen={hostPickerOpen}
-                onChangeHostPickerOpen={setHostPickerOpen}
                 hostPickerItems={remoteHostItems}
                 selectedHostPickerId={selectedSavedRemoteHostId}
                 onSelectHostPickerId={handleSelectSavedRemoteHostId}
                 usingSavedHost={usingSavedHost}
-                configuredHostSuggestions={{
-                    suggestions: filteredConfiguredHostSuggestions,
-                    loading: configuredHostSuggestions.loading,
-                    refreshing: configuredHostSuggestions.refreshing,
-                    unsupported: configuredHostSuggestions.unsupported,
-                    error: configuredHostSuggestions.error,
-                }}
-                onRefreshConfiguredHostSuggestions={configuredHostSuggestions.refresh}
-                onSelectConfiguredHostSuggestion={handleSelectConfiguredHostSuggestion}
                 draft={draft}
                 onChangeDraft={(next) => {
                     savedDraftRef.current = next;
@@ -825,6 +868,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 onToggleItem={checklist.toggleItem}
                 onToggleExpanded={checklist.toggleExpanded}
                 startErrorMessage={startErrorMessage}
+                showHeading={showHeading}
             />
         );
     }
@@ -842,6 +886,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
             promptBlock={promptBlock}
             startErrorMessage={startErrorMessage}
             activeTaskSnapshot={activeTaskSnapshot}
+            showHeading={showHeading}
         />
     );
 });

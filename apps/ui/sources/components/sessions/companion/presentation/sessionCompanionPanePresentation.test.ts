@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { appPaneReduce, createAppPaneState, type AppPaneAction } from '@/components/appShell/panes/model/appPaneReducer';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
+import { detailsTabCommandResult } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 
 import { createSessionCompanionPanePresentation } from './sessionCompanionPanePresentation';
@@ -21,7 +22,10 @@ function createHarness() {
         readPane: () => ({
             scopeState: { ...state.scopes[scopeId], details: buildDetailsWorkspaceStateView(state.scopes[scopeId].details) },
             openDetailsTab: (tab) => dispatch({ type: 'openDetailsTab', scopeId, tab, openAs: 'pinned' }),
-            setActiveDetailsTab: tabKey => dispatch({ type: 'setActiveDetailsTab', scopeId, tabKey }),
+            setActiveDetailsTab: tabKey => {
+                dispatch({ type: 'setActiveDetailsTab', scopeId, tabKey });
+                return detailsTabCommandResult(state, scopeId, tabKey);
+            },
             closeDetails: () => dispatch({ type: 'closeDetails', scopeId }),
             closeDetailsTab: tabKey => dispatch({ type: 'closeDetailsTab', scopeId, tabKey }),
             focusDetailsGroup: groupId => dispatch({ type: 'focusDetailsGroup', scopeId, groupId }),

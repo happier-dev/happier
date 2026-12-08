@@ -13,11 +13,13 @@ export const INSTALLER_PUBLISH_SPECS = [
   { source: 'install.sh', targets: ['install.sh', 'install'] },
   { source: 'install.sh', targets: ['install-preview.sh', 'install-preview'], transform: 'preview-default-channel' },
   { source: 'install.sh', targets: ['install-dev.sh', 'install-dev'], transform: 'publicdev-default-channel' },
+  { source: 'install.sh', targets: ['install-alpha.sh', 'install-alpha'], transform: 'alpha-default-channel' },
   { source: 'install-server', targets: ['install-server'] },
   { source: 'install-server.sh', targets: ['install-server.sh'] },
   { source: 'install.ps1', targets: ['install.ps1'] },
   { source: 'install.ps1', targets: ['install-preview.ps1'], transform: 'preview-default-channel' },
   { source: 'install.ps1', targets: ['install-dev.ps1'], transform: 'publicdev-default-channel' },
+  { source: 'install.ps1', targets: ['install-alpha.ps1'], transform: 'alpha-default-channel' },
   { source: 'happier-release.pub', targets: ['happier-release.pub'] },
 ];
 
@@ -32,22 +34,18 @@ export function resolvePublishedInstallerAsset({ platform, channel }) {
     throw new Error(`Unsupported installer release channel: ${channel}`);
   }
 
-  const installerBase =
-    normalizedChannel === 'stable'
-      ? 'install'
-      : normalizedChannel === 'preview'
-        ? 'install-preview'
-        : 'install-dev';
+  const suffix = resolveRollingReleaseTagSuffix(normalizedChannel);
+  const installerBase = normalizedChannel === 'stable' ? 'install' : `install-${suffix}`;
 
   return {
-    tag: `cli-${resolveRollingReleaseTagSuffix(normalizedChannel)}`,
+    tag: `cli-${suffix}`,
     installer: platform === 'win32' ? `${installerBase}.ps1` : `${installerBase}.sh`,
   };
 }
 
 /**
  * @param {string} tag
- * @returns {'stable' | 'preview' | 'publicdev'}
+ * @returns {'stable' | 'preview' | 'publicdev' | 'alpha'}
  */
 export function resolvePublishedInstallerChannelForTag(tag) {
   const value = String(tag ?? '').trim();
@@ -62,6 +60,9 @@ export function resolvePublishedInstallerChannelForTag(tag) {
   }
   if (value === 'cli-dev' || /^cli-v\d+\.\d+\.\d+-dev\./.test(value)) {
     return 'publicdev';
+  }
+  if (value === 'cli-alpha' || /^cli-v\d+\.\d+\.\d+-alpha\./.test(value)) {
+    return 'alpha';
   }
   throw new Error(`Unsupported installer release tag: ${value}`);
 }
@@ -81,15 +82,12 @@ export function resolvePublishedInstallerAssetForTag({ platform, tag }) {
 export function applyInstallerPublishTransform(contents, transform) {
   if (!transform) return contents;
   const raw = contents.toString('utf8');
-  if (transform === 'preview-default-channel') {
-    const shellUpdated = raw.replaceAll('HAPPIER_CHANNEL:-stable', 'HAPPIER_CHANNEL:-preview');
-    const ps1Updated = replacePowerShellDefaultChannel(shellUpdated, 'preview');
-    return Buffer.from(ps1Updated, 'utf8');
-  }
-  if (transform === 'publicdev-default-channel') {
-    const shellUpdated = raw.replaceAll('HAPPIER_CHANNEL:-stable', 'HAPPIER_CHANNEL:-dev');
-    const ps1Updated = replacePowerShellDefaultChannel(shellUpdated, 'dev');
-    return Buffer.from(ps1Updated, 'utf8');
-  }
-  throw new Error(`[release] unknown installer transform: ${transform}`);
+  const channel = {
+    'preview-default-channel': 'preview',
+    'publicdev-default-channel': 'dev',
+    'alpha-default-channel': 'alpha',
+  }[transform];
+  if (!channel) throw new Error(`[release] unknown installer transform: ${transform}`);
+  const shellUpdated = raw.replaceAll('HAPPIER_CHANNEL:-stable', `HAPPIER_CHANNEL:-${channel}`);
+  return Buffer.from(replacePowerShellDefaultChannel(shellUpdated, channel), 'utf8');
 }

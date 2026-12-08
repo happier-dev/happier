@@ -4,6 +4,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createHomeCredentialDestinationDigestV1, encodeBase64, type HomeLoginAssertionV1 } from '@happier-dev/protocol';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
@@ -49,7 +50,7 @@ it.each([false, true])('prepares file continuity outside token issuance and reje
         endpoints: [{ kind: 'https' as const, url: origin }],
     };
     const issuer = tweetnacl.sign.keyPair();
-    const client = tweetnacl.box.keyPair();
+    const client = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
     const account = await db.account.create({ data: { publicKey: randomUUID() }, select: { id: true } });
     const issuerId = `srv_${randomUUID()}`;
     const keyId = createHash('sha256').update(issuer.publicKey).digest('hex');
@@ -144,6 +145,7 @@ it.each([false, true])('prepares file continuity outside token issuance and reje
         try {
             if (request) await request;
             await app.close();
+            await db.artifact.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });
         } finally {
             db.$transaction = actualTransaction;

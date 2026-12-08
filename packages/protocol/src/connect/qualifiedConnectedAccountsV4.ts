@@ -1,14 +1,18 @@
+import { ConnectedAccountDirectExportProjectionV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+
+export const PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH = '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch';
+
+/** A listed scope that the saved credential cannot enter needs a fresh sign-in. */
+export const CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT = 'scope_switch_requires_reconnect';
+export { ConnectedAccountAccessModeV1Schema, type ConnectedAccountAccessModeV1 } from './connectedAccountAccessModeV1.js';
+import { z } from '../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
-import {
-  CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
-} from './pluginConnectedAccountAuthenticationV2.js';
 import {
   ConnectedServiceAuthGroupIdSchema,
   ConnectedServiceCredentialHealthV1Schema,
@@ -41,7 +45,6 @@ import {
   QualifiedConnectedAccountConfigurationRevisionV4Schema,
   QualifiedConnectedAccountCredentialMetadataV4Schema,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
-  QualifiedConnectedAccountModeIdV4Schema,
   QualifiedConnectedAccountPresentationMetadataV4Schema,
   QualifiedConnectedAccountProfileV4Schema,
   QualifiedConnectedAccountProviderIdentityV4Schema,
@@ -50,6 +53,7 @@ import {
 } from './qualifiedConnectedAccountProjectionsV4.js';
 
 export {
+  QualifiedConnectedAccountAuthenticationProvenanceV4Schema,
   QualifiedConnectedServiceUsageSourceV4Schema,
   QualifiedProviderAccountUsageRecordResponseV4Schema,
   QualifiedConnectedAccountConfigurationSnapshotV4Schema,
@@ -57,6 +61,10 @@ export {
   QualifiedConnectedAccountCredentialMetadataV4Schema,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountGroupMemberV4Schema,
+  isOwnedQualifiedConnectedAccountGroupMemberV4,
+  type QualifiedConnectedAccountGroupMemberV4,
+  type QualifiedConnectedAccountGroupMemberSelectorV4,
+  qualifiedConnectedAccountGroupMemberSelectorKeyV4,
   QualifiedConnectedAccountGroupIncarnationV4Schema,
   QualifiedConnectedAccountGroupRefSchema,
   QualifiedConnectedAccountGroupV4Schema,
@@ -79,8 +87,6 @@ export {
 
 const RevisionSchema =
   QualifiedConnectedAccountConfigurationRevisionV4Schema;
-const ModeIdSchema = QualifiedConnectedAccountModeIdV4Schema;
-const ModeIdZodSchema = asProtocolZod(ModeIdSchema);
 const ServiceRefZodSchema = asProtocolZod(QualifiedConnectedAccountServiceRefSchema);
 
 export const CONNECTED_ACCOUNT_V4_PROTOCOL_VERSION = 4 as const;
@@ -110,10 +116,10 @@ export const QUALIFIED_CONNECTED_ACCOUNT_V4_ROUTES = Object.freeze([
   ['GET', '/v4/connect/qualified/provider-account-usage/sources/resolve'],
   ['POST', '/v4/connect/qualified/provider-account-usage'],
   ['GET', '/v4/connect/qualified/provider-account-usage/history'],
-  ['HEAD', '/v4/connect/qualified/provider-account-usage/history'],
   ['PUT', '/v4/connect/qualified/provider-account-usage/history'],
-  // Automatic HEAD aliases of GET routes are not census entries.
-  ['GET', '/v4/connect/qualified/provider-account-usage/history/document'],
+  ['GET', '/v4/connect/qualified/provider-account-usage/day-summaries'],
+  ['POST', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH],
+  ['PUT', '/v4/connect/qualified/provider-account-usage/day-summaries'],
   ['GET', '/v4/connect/qualified/provider-account-usage/record'],
   ['DELETE', '/v4/connect/qualified/provider-account-usage/record'],
   ['POST', '/v4/connect/qualified/provider-account-usage/record/refresh'],
@@ -124,44 +130,24 @@ export const QualifiedConnectedAccountConfigurationPatchV4Schema = lazyZodSchema
   expectedConfigurationRevision: z.nullable(RevisionSchema),
   expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema,
   replacementContentEnvelope: StoredJsonContentEnvelopeSchema,
+  scopeChange: z.optional(z.strictObject({
+    selectedScopeId: z.string().check(z.minLength(1)),
+    organizationId: QualifiedConnectedAccountProviderIdentityV4Schema.shape.organizationId,
+    displayName: QualifiedConnectedAccountCredentialMetadataV4Schema.shape.displayName,
+  })),
 }));
 
 export const QualifiedConnectedAccountListQueryV4Schema = lazyZodSchema(() => z.strictObject({
   service: ServiceRefZodSchema,
 }));
 
-const QualifiedConnectedAccountCredentialMutationCommonV4Shape = {
-  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
-  authenticationModeId: ModeIdZodSchema,
-  content: StoredJsonContentEnvelopeSchema,
-  metadata: QualifiedConnectedAccountCredentialMetadataV4Schema,
-  directExportContract: z.optional(z.nullable(z.literal(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1))),
-  contributionContractVersion: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
-  reconnect: z.optional(z.strictObject({
-    allowProviderIdentityChange: z._default(z.optional(z.boolean()), false),
-  })),
-  refreshLeaseOwnerId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-} as const;
-
-export const QualifiedConnectedAccountCredentialCreateV4Schema = lazyZodSchema(() => z.strictObject({
-  ...QualifiedConnectedAccountCredentialMutationCommonV4Shape,
-  expectedCredentialRevision: z.null(),
-  initialConfiguration: z.optional(z.strictObject({
-    expectedConfigurationRevision: z.null(),
-    replacementContentEnvelope: StoredJsonContentEnvelopeSchema,
-  })),
-}));
-
-export const QualifiedConnectedAccountCredentialUpdateV4Schema = lazyZodSchema(() => z.strictObject({
-  ...QualifiedConnectedAccountCredentialMutationCommonV4Shape,
-  expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema,
-  expectedConfigurationRevision: z.nullable(RevisionSchema),
-}));
-
-export const QualifiedConnectedAccountCredentialMutationV4Schema = lazyZodSchema(() => z.union([
+export {
   QualifiedConnectedAccountCredentialCreateV4Schema,
   QualifiedConnectedAccountCredentialUpdateV4Schema,
-]));
+  QualifiedConnectedAccountCredentialMutationV4Schema,
+  QualifiedConnectedAccountCredentialWriteV4Schema,
+  QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
+} from './qualifiedConnectedAccountCredentialMutationV4.js';
 
 export const QualifiedConnectedAccountCredentialReadV4Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
@@ -180,13 +166,6 @@ export const QualifiedConnectedAccountCredentialDeleteResponseV4Schema = lazyZod
   QualifiedConnectedAccountSuccessV4Schema,
   z.strictObject({ status: z.literal('ready') }),
 ]));
-
-export const QualifiedConnectedAccountCredentialMutationSuccessV4Schema =
-  lazyZodSchema(() => z.strictObject({
-    success: z.literal(true),
-    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
-    configurationRevision: z.nullable(RevisionSchema),
-  }));
 
 export const QualifiedConnectedAccountCredentialMutationSupersededV4Schema =
   lazyZodSchema(() => z.strictObject({
@@ -218,16 +197,33 @@ export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(()
   z.strictObject({
     error: z.literal('connect_credential_referenced_by_group'),
   }),
+  /** The credential's key is held by its Saved Secret record; rotate that record instead. */
+  z.strictObject({
+    error: z.literal('connect_credential_saved_secret_held'),
+  }),
+  z.strictObject({ error: z.literal('connect_credential_saved_secret_reference_invalid') }),
   QualifiedConnectedAccountCredentialMutationSupersededV4Schema,
 ]));
 
-export const QualifiedConnectedAccountCredentialHealthPatchV4Schema = lazyZodSchema(() => z.strictObject({
-  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
-  expectedCredentialRevision:
-    ConnectedServiceCredentialRevisionV1Schema,
-  expectedConfigurationRevision: z.nullable(RevisionSchema),
-  health: ConnectedServiceCredentialHealthV1Schema,
-}));
+export const QualifiedConnectedAccountCredentialHealthPatchV4Schema = lazyZodSchema(() => {
+  const basis = {
+    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    expectedConfigurationRevision: z.nullable(RevisionSchema),
+    health: ConnectedServiceCredentialHealthV1Schema,
+  };
+  return z.union([
+    z.strictObject({
+      ...basis,
+      expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+      exportProjection: z.optional(ConnectedAccountDirectExportProjectionV1Schema),
+    }),
+    z.strictObject({
+      ...basis,
+      expectedCredentialRevision: z.null(),
+      expectedLegacyCiphertext: z.string().check(z.minLength(1)),
+    }).check(z.refine(patch => patch.health.status === 'needs_reauth' && patch.health.reconnectRequired)),
+  ]);
+});
 
 export const QualifiedConnectedAccountRefreshLeaseV4Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
@@ -240,6 +236,9 @@ export const QualifiedConnectedAccountRefreshLeaseV4Schema = lazyZodSchema(() =>
 export const QualifiedConnectedAccountQuotaQueryV4Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
 }));
+export const QualifiedConnectedAccountQuotaNotFoundV4Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['connect_quotas_not_found', 'no_usage_observed']),
+}));
 
 export {
   QualifiedConnectedAccountGroupListQueryV4Schema,
@@ -247,6 +246,7 @@ export {
   QualifiedConnectedAccountGroupQueryV4Schema,
   QualifiedConnectedAccountGroupPatchV4Schema,
   QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema,
+  QualifiedConnectedAccountGroupMemberAddV4Schema,
   QualifiedConnectedAccountGroupMemberMutationV4Schema,
   QualifiedConnectedAccountGroupMemberDeleteV4Schema,
   QualifiedConnectedAccountGroupActiveAccountV4Schema,
@@ -288,6 +288,15 @@ export const QualifiedProviderAccountUsageRecordQueryV4Schema = lazyZodSchema(()
 export const QualifiedProviderAccountUsageReadErrorV4Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('provider_account_usage_storage_mode_mismatch'),
 }));
+
+export const QualifiedProviderAccountUsageOwnershipErrorV4Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('ownership_unproven'),
+}));
+
+export const QualifiedProviderAccountUsageReadFailureV4Schema = lazyZodSchema(() => z.union([
+  QualifiedProviderAccountUsageReadErrorV4Schema,
+  QualifiedProviderAccountUsageOwnershipErrorV4Schema,
+]));
 
 export const QualifiedConnectedAccountSuccessV4Schema = lazyZodSchema(() => z.strictObject({
   success: z.literal(true),

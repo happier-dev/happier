@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -17,7 +17,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createTriageSourceSettingsSurface,
-  createTriageSourceSettingsSurfaceForTesting,
   type TriageSourceSettingsDraftEditorPropsV1,
 } from './surface.js';
 
@@ -41,6 +40,7 @@ import {
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PLUGIN_ID = 'example.tracker';
+const SOURCE_LOCAL_ID = 'tracker';
 const LIST_INSTANCES_LOCAL_ACTION_ID = 'triage-list-instances-v1';
 const SOURCE_DISPLAY_NAME = 'Example Tracker';
 const CONNECTED_ACCOUNT_SERVICE_LOCAL_ID = 'tracker-account';
@@ -49,6 +49,7 @@ const INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 
 const renderSurface = createTriageSourceSettingsSurface({
   pluginId: PLUGIN_ID,
+  sourceLocalId: SOURCE_LOCAL_ID,
   listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
   connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
   connectedAccountPurpose: PURPOSE,
@@ -228,11 +229,71 @@ async function removeRow(page: PluginUiTestkit, title: string): Promise<void> {
   });
 }
 
+it('keeps a source-authored plugin id and cause without inventing a Request ID', async () => {
+  const page = await mountSettings(createHarness({ discovery: { kind: 'failed', failure: {
+    class: 'unsupportedContract', code: 'plugin_manifest_invalid', detail: `${PLUGIN_ID}: Plugin manifest is invalid.`,
+  } } }));
+  await pressControl(page, 'Details');
+  await expect(page.getByText('plugin_manifest_invalid')).resolves.toBeDefined();
+  await expect(page.getByText(`${PLUGIN_ID}: Plugin manifest is invalid.`)).resolves.toBeDefined();
+  await expect(page.queryByText('Request ID')).resolves.toBeUndefined();
+});
+
+it.each(['plugin_manifest_invalid', 'credential_reconnect_required'])(
+  'discloses source availability cause %s through existing Details', async (code) => {
+    const page = await mountSettings(createHarness({ discovery: async () => {
+      throw new PluginError({ code, message: 'Source cannot be read', retryable: false,
+        details: { requestId: 'availability-read-17' } });
+    } }));
+    await pressControl(page, 'Details');
+    await expect(page.getByText(`${code} retryable=false`)).resolves.toBeDefined();
+    await expect(page.getByText('availability-read-17')).resolves.toBeDefined();
+  });
+
+it('shows the mounted execution refusal when a Machine cannot answer discovery', async () => {
+  const reason = 'Add a machine to run this operation.';
+  const code = 'host_api_method_unavailable:executeAction';
+  const page = await mountSettings(createHarness({ discovery: async () => {
+    throw new PluginError({ code: 'unavailable', message: reason, retryable: false,
+      diagnostics: [{ code, severity: 'error' }], details: { requestId: 'discovery-read-17' } });
+  } }));
+  await expect(page.getByText(reason)).resolves.toBeDefined();
+  await pressControl(page, 'Details');
+  await expect(page.getByText(`${code} retryable=false`)).resolves.toBeDefined();
+  await expect(page.getByText('discovery-read-17')).resolves.toBeDefined();
+});
+
+it('shows the no-Machine reason when mounted discovery cannot reach its target', async () => {
+  const page = await mountSettings(createHarness({ discovery: async () => {
+    throw new PluginError({ code: 'unavailable', retryable: false,
+      diagnostics: [{ code: 'target_unavailable', severity: 'error' }] });
+  } }));
+  await expect(page.getByText('No machine answered this read.')).resolves.toBeDefined();
+  await pressControl(page, 'Details');
+  await expect(page.getByText('target_unavailable retryable=false')).resolves.toBeDefined();
+});
+
 afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
 describe('the mounted PRs & Issues source settings page', () => {
+  it('enumerates Account source candidates without a Machine and refreshes through the same Action', async () => {
+    let discoveryReads = 0;
+    const harness = createHarness({ discovery: async () => {
+      discoveryReads += 1;
+      return { kind: 'complete', candidates: [candidate('Account repository')], failures: [] };
+    } });
+    const page = await mountSettings(harness, {}, renderSurface, createSurfaceContextFixture({
+      requesterExecutionReady: true, machineConnectionPending: false, machineExecutionReady: false,
+    }));
+    await expect(page.getByRole('button', { name: 'Add Account repository to PRs & Issues' })).resolves.toBeDefined();
+    expect(discoveryReads).toBe(1);
+    await pressControl(page, 'Refresh');
+    expect(discoveryReads).toBe(2);
+    expect(harness.administrations()).toEqual([]);
+  });
+
   it('defers configured reads and Refresh until its requester is admitted independently of Machine discovery', async () => {
     let configuredReads = 0;
     const harness = createHarness({ discovery: { kind: 'complete', candidates: [], failures: [] },
@@ -258,7 +319,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     expect(configuredReads).toBe(1);
   });
 
-  it('defers Machine discovery while the host is pending, keeps Account reads independent, and reacquires on readmission', async () => {
+  it('dispatches discovery without a Machine, ignores Machine churn, and reacquires on requester readmission', async () => {
     let discoveryReads = 0;
     const harness = createHarness({
       discovery: async () => {
@@ -267,28 +328,29 @@ describe('the mounted PRs & Issues source settings page', () => {
       },
       configured: { kind: 'read', status: 'complete', instances: [configuredRecord('Already configured', 'active')] },
     });
-    const pending = createSurfaceContextFixture({ machineConnectionPending: true, machineExecutionReady: false });
-    const ready = createSurfaceContextFixture({ machineConnectionPending: false, machineExecutionReady: true });
-    const page = await mountSettings(harness, {}, renderSurface, pending);
+    const ready = createSurfaceContextFixture({ requesterExecutionReady: true, machineConnectionPending: false, machineExecutionReady: false });
+    const pending = createSurfaceContextFixture({ requesterExecutionReady: false, machineConnectionPending: false, machineExecutionReady: false });
+    const page = await mountSettings(harness, {}, renderSurface, ready);
 
     await expect(page.getByText('Already configured')).resolves.toBeDefined();
-    expect(discoveryReads).toBe(0);
-    // A settled Machine-less Account renderer is still not admitted to run
-    // discovery. Loading ending is not evidence of execution readiness.
-    await act(async () => { await page.updateSurface(createSurfaceContextFixture({
-      machineConnectionPending: false, machineExecutionReady: false,
-    })); });
-    expect(discoveryReads).toBe(0);
-    await pressControl(page, 'Refresh');
-    expect(discoveryReads).toBe(0);
-    await act(async () => { await page.updateSurface(ready); });
     await expect(page.getByRole('button', { name: 'Add Workspace 1 to PRs & Issues' })).resolves.toBeDefined();
+    expect(discoveryReads).toBe(1);
+    // Machine presence cannot preempt or repeat the Action owner's placement.
+    await act(async () => { await page.updateSurface(createSurfaceContextFixture({
+      requesterExecutionReady: true, machineConnectionPending: true, machineExecutionReady: false,
+    })); });
+    await act(async () => { await page.updateSurface(createSurfaceContextFixture({
+      requesterExecutionReady: true, machineConnectionPending: false, machineExecutionReady: true,
+    })); });
     await act(async () => { await page.updateSurface(ready); });
     expect(discoveryReads).toBe(1);
-    await act(async () => { await page.updateSurface(pending); });
-    expect(discoveryReads).toBe(1);
-    await act(async () => { await page.updateSurface(ready); });
+    await pressControl(page, 'Refresh');
     await expect(page.getByRole('button', { name: 'Add Workspace 2 to PRs & Issues' })).resolves.toBeDefined();
+    expect(discoveryReads).toBe(2);
+    await act(async () => { await page.updateSurface(pending); });
+    expect(discoveryReads).toBe(2);
+    await act(async () => { await page.updateSurface(ready); });
+    await expect(page.getByRole('button', { name: 'Add Workspace 3 to PRs & Issues' })).resolves.toBeDefined();
     expect(harness.administrations()).toEqual([]);
   });
 
@@ -304,7 +366,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     const page = await mountSettings(harness, {}, renderSurface, ready);
     expect(oldSignal?.aborted).toBe(false);
     try {
-      await act(async () => { await page.updateSurface(createSurfaceContextFixture({ machineConnectionPending: true, machineExecutionReady: false })); });
+      await act(async () => { await page.updateSurface(createSurfaceContextFixture({ requesterExecutionReady: false, machineConnectionPending: true, machineExecutionReady: false })); });
       expect(oldSignal?.aborted).toBe(true);
       await act(async () => { await page.updateSurface(ready); });
       await expect(page.getByRole('button', { name: 'Add Current workspace to PRs & Issues' })).resolves.toBeDefined();
@@ -323,6 +385,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     const oldRead = new Promise<JsonValue>((resolve) => { releaseOldRead = resolve; });
     const surface = createTriageSourceSettingsSurface({
       pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
       connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
       connectedAccountPurpose: PURPOSE, sourceDisplayName: SOURCE_DISPLAY_NAME,
       DraftFields: ({ draft, busy, onChange }) => <Button title="Choose another workspace" disabled={busy}
@@ -363,7 +426,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     await act(async () => { await page.press(await page.getByRole('checkbox', { name: 'Third team' })); });
     await act(async () => { await page.press(await page.getByRole('checkbox', { name: 'Fourth team' })); });
     await pressControl(page, 'Save selection');
-    expect(harness.administrations()).toMatchObject([{ kind: 'create', draft: {
+    expect(harness.administrations()).toMatchObject([{ kind: 'create', source: { pluginId: PLUGIN_ID, localId: SOURCE_LOCAL_ID }, draft: {
       configuration: { token: JSON.stringify({ v: 1, selection: { kind: 'selected', unitIds: ['unit-3', 'unit-4'] } }) },
       localInstanceKey: 'Other workspace', binding: binding('account-1'),
     } }]);
@@ -373,6 +436,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     const nextPage = new Promise<JsonValue>((resolve) => { releaseNextPage = resolve; });
     const surface = createTriageSourceSettingsSurface({
       pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
       connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
       connectedAccountPurpose: PURPOSE, sourceDisplayName: SOURCE_DISPLAY_NAME,
       scopeSelection: {
@@ -418,6 +482,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     const nativeDraft = { v: 1, binding: nativeBinding, localInstanceKey: 'native-scope', keyStability: 'stable', configuration: { v: 1, token: 'scope:native' }, locator: { v: 1, displayLabel: 'local-user' } };
     const surface = createTriageSourceSettingsSurface({
       pluginId: PLUGIN_ID, listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
       connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID, connectedAccountPurpose: PURPOSE, sourceDisplayName: SOURCE_DISPLAY_NAME,
       nativeLoginLabel: { key: 'example.nativeLogin', fallback: 'Use this machine’s CLI login' },
       nativeAuthenticationFailureLabel: { key: 'example.nativeRepair', fallback: 'Sign in on this machine.' },
@@ -426,7 +491,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     const page = await mountSettings(harness, { 'example.nativeLogin': 'Translated machine login', 'example.nativeRepair': 'Translated native repair' }, surface);
     await expect(page.getByText('Translated native repair')).resolves.toBeDefined();
     await pressControl(page, 'Add Translated machine login to PRs & Issues');
-    expect(harness.administrations()).toEqual([{ v: 1, kind: 'create', draft: nativeDraft }]);
+    expect(harness.administrations()).toEqual([{ v: 1, kind: 'create', source: { pluginId: PLUGIN_ID, localId: SOURCE_LOCAL_ID }, draft: nativeDraft }]);
     await expect(page.queryByRole('button', { name: 'Reconnect' })).resolves.toBeUndefined();
     expect(harness.connectedAccountsRequests).toEqual([]);
   });
@@ -452,6 +517,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     });
     const configurableSurface = createTriageSourceSettingsSurface({
       pluginId: PLUGIN_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
       listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
       connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
       connectedAccountPurpose: PURPOSE,
@@ -484,6 +550,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     expect(harness.administrations()).toEqual([
       expect.objectContaining({
         kind: 'create',
+        source: { pluginId: PLUGIN_ID, localId: SOURCE_LOCAL_ID },
         draft: expect.objectContaining({ localInstanceKey: 'acme/api-configured' }),
       }),
     ]);
@@ -499,6 +566,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     };
     const configurableSurface = createTriageSourceSettingsSurface({
       pluginId: PLUGIN_ID,
+      sourceLocalId: SOURCE_LOCAL_ID,
       listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
       connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
       connectedAccountPurpose: PURPOSE,
@@ -548,6 +616,9 @@ describe('the mounted PRs & Issues source settings page', () => {
     });
     expect(harness.recorded.map((entry) => entry.action))
       .toContainEqual({ ...TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 });
+    expect(harness.recorded.find((entry) => (
+      (entry.action as Readonly<{ localId?: string }>).localId === TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId
+    ))?.input).toEqual({ v: 1, source: { pluginId: PLUGIN_ID, localId: SOURCE_LOCAL_ID } });
   });
 
   it('lists what this source can reach and configures the one the user chose', async () => {
@@ -567,6 +638,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     expect(administrations[0]).toMatchObject({
       v: 1,
       kind: 'create',
+      source: { pluginId: PLUGIN_ID, localId: SOURCE_LOCAL_ID },
       draft: { binding: binding('account-1'), localInstanceKey: 'acme/api' },
     });
     await expect(page.getByText('Added to PRs & Issues.'))
@@ -702,7 +774,7 @@ describe('the mounted PRs & Issues source settings page', () => {
         status: 'complete',
         instances: [configuredRecord('acme/api', 'retired')],
       },
-      administration: [{ kind: 'currentnessConflict' }],
+      administration: [{ kind: 'conflict' }],
     });
     const page = await mountSettings(harness);
 
@@ -711,7 +783,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     // A refused press says nothing about what the row is. Recording it as
     // knowledge would drop the row back to Add and lose the only control that can
     // bring the user's own configuration back.
-    await expect(page.getByText('Something changed while this was saving. Try again.'))
+    await expect(page.getByText('You removed this earlier. This page cannot bring it back yet.'))
       .resolves.toBeDefined();
     await expect(page.getByRole('button', { name: 'Restore acme/api to PRs & Issues' }))
       .resolves.toBeDefined();
@@ -806,11 +878,11 @@ describe('the mounted PRs & Issues source settings page', () => {
   it('says it could not read what is configured instead of silently offering Add', async () => {
     const harness = createHarness({
       discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
-      configured: { kind: 'currentnessConflict' },
+      configured: { kind: 'unexpected-result' },
     });
     const page = await mountSettings(harness);
 
-    await expect(page.getByText('This page read while something was changing'))
+    await expect(page.getByText('This version cannot read what is configured'))
       .resolves.toBeDefined();
     // Add stays available — the target refuses a duplicate safely — but the page
     // never implies that nothing is configured.
@@ -940,7 +1012,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     await expect(page.queryByText(`No ${SOURCE_DISPLAY_NAME} scopes to add`)).resolves.toBeUndefined();
   });
 
-  it('settles an unanswered source discovery at the Triage deadline and ignores its late answer', async () => {
+  it('cancels held discovery when the host withdraws it and ignores its late answer', async () => {
     let sourceSignal: AbortSignal | undefined;
     let resolveLate: ((result: JsonValue) => void) | undefined;
     const harness = createHarness({
@@ -949,19 +1021,12 @@ describe('the mounted PRs & Issues source settings page', () => {
         resolveLate = resolve;
       }),
     });
-    const deadlineSurface = createTriageSourceSettingsSurfaceForTesting({
-      pluginId: PLUGIN_ID,
-      listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
-      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
-      connectedAccountPurpose: PURPOSE,
-      sourceDisplayName: SOURCE_DISPLAY_NAME,
-    }, {
-      discoveryDeadlineMs: 5,
-    });
-    const page = await mountSettings(harness, {}, deadlineSurface);
-
-    await vi.waitFor(async () => {
-      expect(await page.queryByText('This read did not finish')).toBeDefined();
+    const page = await mountSettings(harness);
+    expect(sourceSignal?.aborted).toBe(false);
+    await act(async () => {
+      await page.updateSurface(createSurfaceContextFixture({
+        requesterExecutionReady: false, machineConnectionPending: true, machineExecutionReady: false,
+      }));
     });
     expect(sourceSignal?.aborted).toBe(true);
 
@@ -973,7 +1038,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     await expect(page.queryByText('acme/api')).resolves.toBeUndefined();
   });
 
-  it('tells the user a source the host no longer admits cannot be configured', async () => {
+  it('keeps a legacy unclassified refusal neutral about admission', async () => {
     const harness = createHarness({
       discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
       administration: [{ kind: 'invalidCaller' }],
@@ -983,7 +1048,27 @@ describe('the mounted PRs & Issues source settings page', () => {
     await pressControl(page, 'Add acme/api to PRs & Issues');
 
     await expect(page.getByText(
-      `${SOURCE_DISPLAY_NAME} is no longer an admitted PRs & Issues source on this account.`,
+      'The source change was refused. Open Details for the reason.',
     )).resolves.toBeDefined();
+  });
+});
+
+
+describe('source administration refusal disclosure', () => {
+  it.each([
+    ['sourceAdministrationPurposeMismatch', 'The draft purpose does not match the admitted source.'],
+    ['sourceAdministrationInstanceNotOwned', 'This source does not own the configured instance.'],
+  ])('shows %s using the shared Details disclosure', async (code, detail) => {
+    const harness = createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
+      administration: [{ kind: 'invalidCaller', failure: { class: 'permission', code, detail, requestId: 'request-admin-123' } }],
+    });
+    const page = await mountSettings(harness);
+    await pressControl(page, 'Add acme/api to PRs & Issues');
+    await pressControl(page, 'Details');
+    await expect(page.getByText('Code')).resolves.toBeDefined();
+    await expect(page.getByText(code)).resolves.toBeDefined();
+    await expect(page.getByText('Request ID')).resolves.toBeDefined();
+    await expect(page.getByText('request-admin-123')).resolves.toBeDefined();
   });
 });

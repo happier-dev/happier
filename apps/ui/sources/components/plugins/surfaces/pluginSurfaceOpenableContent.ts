@@ -1,5 +1,5 @@
 import {
-    DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1,
+    HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
     OpenableContentReadRequestV1Schema,
     OpenableContentReadResultV1Schema,
     OpenableContentRefV1Schema,
@@ -13,14 +13,20 @@ import {
 } from '@happier-dev/protocol/plugins/openableContent';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
+    PluginUiHostApiSurfaceTargetV1,
     PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { randomUUID } from '@/platform/randomUUID';
-import { isBinaryContent, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { isBinaryContent, isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     workspaceReadFile,
     workspaceStatFile,
@@ -34,18 +40,47 @@ import type {
 import { createPluginSurfaceHostApiError } from './createPluginSurfaceHostApi';
 
 /**
- * The only private host binding a selected workspace-file viewer receives.
- * `ref` is freshly generated at the host and the target/path stay in this
- * closure; no renderer, SDK method, or transport is given a path-shaped value.
+ * The host owns the selected workspace file for the lifetime of the mount.
+ * Public Openable Content methods and launch input use only the opaque ref.
  */
 export type PluginSurfaceOpenableContentBinding = Readonly<{
     ref: OpenableContentRefV1;
+    workspaceFile?: Readonly<{ target: WorkspaceFileSystemTarget; path: string }>;
     stat: (options?: PluginSurfaceHostApiRequestOptions) => Promise<OpenableContentStatResultV1>;
     read: (
         request: OpenableContentReadRequestV1,
         options?: PluginSurfaceHostApiRequestOptions,
     ) => Promise<OpenableContentReadResultV1>;
 }>;
+
+/** Project the exact staged Worktree file to the incumbent Database Workbench mount. */
+export function readMountedDatabaseWorkbenchOpenableTarget(input: Readonly<{
+    pluginId: string;
+    target?: PluginUiHostApiSurfaceTargetV1;
+    account?: ServerAccountScope;
+    binding?: PluginSurfaceOpenableContentBinding;
+}>): DatabaseWorktreeTargetV1 | undefined {
+    const file = input.binding?.workspaceFile;
+    const account = input.account;
+    const target = input.target;
+    if (input.pluginId !== DATABASE_PLUGIN_ID_V1 || !file || !account
+        || (target?.kind !== 'project' && target?.kind !== 'session')) return undefined;
+    const project = target.kind === 'project' ? target : target.project;
+    const checkout = project?.checkout;
+    const installationId = target.installationId ?? project?.installationId;
+    if (!project || !checkout || !installationId) return undefined;
+    const workspace = workspaceAddressFromRefV2(checkout);
+    const fileTarget = file.target;
+    if (workspace.kind === 'managed' || fileTarget.kind === 'managed'
+        || workspace.machineId !== fileTarget.machineId
+        || !areServerProfileIdentifiersEquivalent(workspace.serverId, account.serverId)
+        || (fileTarget.serverId && !areServerProfileIdentifiersEquivalent(workspace.serverId, fileTarget.serverId))
+        || normalizeWorkspaceRootPathV1(workspace.rootPath) !== normalizeWorkspaceRootPathV1(fileTarget.rootPath)) return undefined;
+    return {
+        kind: 'worktree', accountId: account.accountId, projectKey: project.projectKey, installationId, workspace,
+        source: { kind: 'sqlite_file', path: file.path, readOnly: true },
+    };
+}
 
 const CANCELLED = Symbol('openable-content-cancelled');
 
@@ -111,13 +146,12 @@ type OpenableContentKind = Readonly<{
  *
  * The daemon transfer refuses a file larger than the ceiling it is given, so a
  * cheap prefix probe does not exist: a probe reads the whole file or nothing.
- * `DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1` is therefore the honest bound — the
- * canonical default an openable read already delivers, so classification never
- * moves more bytes than the read it describes. Above it an undecided filename
- * cannot honestly select a text or binary viewer, so stat reports the existing
- * unsupported outcome.
+ * Use the public hard maximum so classification can admit every file an
+ * explicit read may request. The default read budget belongs to each read,
+ * not viewer selection. Above the hard maximum an undecided filename cannot
+ * be classified within the openable-content contract.
  */
-const CONTENT_CLASSIFICATION_PROBE_MAX_BYTES = DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1;
+const CONTENT_CLASSIFICATION_PROBE_MAX_BYTES = HARD_OPENABLE_CONTENT_MAX_BYTES_V1;
 
 /**
  * The canonical classifier supplies kind and MIME. Text candidates still need
@@ -131,7 +165,7 @@ export function deriveWorkspaceFileOpenableContentKind(filePath: string, head?: 
     if (viewer.kind === 'image' || viewer.kind === 'svg') {
         return { contentClass: 'image', mimeType: viewer.mimeType, ...withExtension };
     }
-    if (viewer.kind !== 'code' && viewer.kind !== 'markdown') {
+    if (!isTextReadableFileViewerKind(viewer.kind)) {
         return { contentClass: 'binary', mimeType: viewer.mimeType, ...withExtension };
     }
     return { contentClass: 'text', mimeType: viewer.mimeType, ...withExtension };
@@ -185,12 +219,13 @@ function revisionFromWorkspaceStat(
 
 type WorkspaceOpenableContentMetadata =
   | Readonly<{ status: 'ready'; sizeBytes: number; revision: string }>
-  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
+  | Exclude<OpenableContentStatResultV1, { status: 'ready' }>;
 
 /**
  * Host-owned metadata plus the canonical file-content digest. The digest is
  * opt-in at STAT_FILE so ordinary workspace browsing keeps its cheap path;
- * this revision-backed viewer refuses daemons that cannot provide it.
+ * an over-limit stat has no readable revision. Within the limit this owner
+ * requires the digest before issuing a readable revision.
  */
 async function statWorkspaceFileMetadata(input: Readonly<{
     target: WorkspaceFileSystemTarget;
@@ -220,6 +255,7 @@ async function statWorkspaceFileMetadata(input: Readonly<{
         }
 
         const sizeBytes = Math.floor(result.sizeBytes);
+        if (sizeBytes > HARD_OPENABLE_CONTENT_MAX_BYTES_V1) return { status: 'tooLarge', sizeBytes };
         const contentHash = typeof result.contentHash === 'string'
             && /^[0-9a-f]{64}$/iu.test(result.contentHash)
             ? result.contentHash.toLowerCase()
@@ -258,6 +294,7 @@ async function classifyWorkspaceOpenableContent(input: Readonly<{
     const probe = await awaitCancellable(
         workspaceReadFile(input.target, input.filePath, {
             maxBytes: CONTENT_CLASSIFICATION_PROBE_MAX_BYTES,
+            knownSizeBytes: input.sizeBytes,
             ...(input.signal ? { signal: input.signal } : {}),
         }),
         input.signal,
@@ -375,6 +412,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             const readResult = await awaitCancellable(
                 workspaceReadFile(input.target, filePath, {
                     maxBytes: request.maxBytes,
+                    knownSizeBytes: readyBefore.sizeBytes,
                     ...(signal ? { signal } : {}),
                 }),
                 signal,
@@ -422,7 +460,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         }
     };
 
-    return Object.freeze({ ref, stat, read });
+    return Object.freeze({ ref, workspaceFile: Object.freeze({ target: input.target, path: filePath }), stat, read });
 }
 
 /**

@@ -1,11 +1,12 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkspaceSyncConflictInspectRpcResultV1Schema } from '@happier-dev/protocol';
+import { WorkspaceSyncConflictInspectRpcResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createCapturingLegendListMock, pressTestInstance, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createWorkspaceSyncHarness } from '@/dev/testkit/harness/workspaceSyncHarness';
+import { createWorkspaceSyncHarness, createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
 import { createWorkspaceSyncStatusWatchBoundary } from '@/dev/testkit/harness/workspaceSyncStatusWatchBoundary';
 
 const statusWatches = createWorkspaceSyncStatusWatchBoundary();
@@ -32,7 +33,10 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { confirm: confirmResolution } }).module;
 });
-vi.mock('@legendapp/list/react-native', () => capturedLegendList);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@legendapp/list/react-native', async importOriginal => ({
+    ...await importOriginal<typeof import('@legendapp/list/react-native')>(), ...capturedLegendList,
+}));
 const workspace = createWorkspaceSyncHarness(request => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH
     ? statusWatches.watch({ ...(request.payload as Readonly<{ sinceRevision?: number }>), signal: request.signal })
     : machineRpc(request));
@@ -92,8 +96,8 @@ describe('workspace conflict comparison', () => {
             alphaPath: '/hub', betaPath: '/spoke', mode: 'keep_both_in_sync' as const,
             endpointStates: { alpha: null, beta: null }, conflictCount: 1, lastCycleObservedAtMs: cycle,
         }];
-        machineRpc.mockImplementation(async (input: { method: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: currentStatuses() };
+        machineRpc.mockImplementation(async (input: { machineId: string; method: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture(currentStatuses(), input.machineId);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
                 status: 'page', relationshipId: 'link-1', totalCount: 1, nextCursor: null, conflicts: [conflict(currentPath)],
             };
@@ -118,13 +122,13 @@ describe('workspace conflict comparison', () => {
                 visibility = 'hidden';
                 document.dispatchEvent(new Event('visibilitychange'));
             });
-            const readsWhileVisible = machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST).length;
+            const readsWhileVisible = machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST).length;
             expect(statusWatches.parkedCount()).toBe(0);
             currentPath = 'returned.txt';
             cycle = 3;
             statusWatches.publish(currentStatuses());
             await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
-            expect(machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST)).toHaveLength(readsWhileVisible);
+            expect(machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST)).toHaveLength(readsWhileVisible);
             await act(async () => {
                 visibility = 'visible';
                 document.dispatchEvent(new Event('visibilitychange'));
@@ -140,7 +144,7 @@ describe('workspace conflict comparison', () => {
         let resolutionSignal: AbortSignal | undefined;
         machineRpc.mockImplementation(async (input: { method: string; signal: AbortSignal;
             payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
                 status: 'page', relationshipId: 'link-1', totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt')],
             };
@@ -170,7 +174,7 @@ describe('workspace conflict comparison', () => {
         includeThirdEndpoint = true;
         await workspace.seedProject({ includeThirdEndpoint });
         machineRpc.mockImplementation(async (input: { method: string; payload: { path?: string; relationshipId?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
                 const relationshipId = input.payload.relationshipId ?? 'link-1';
                 return { status: 'page', relationshipId, totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt', relationshipId)] };
@@ -230,7 +234,7 @@ describe('workspace conflict comparison', () => {
         await workspace.seedProject({ machineDisplayNames });
         let refreshed = false;
         machineRpc.mockImplementation(async (input: { method: string; payload: { cursor?: string; path?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
                 return input.payload.cursor
                     ? { status: 'page', relationshipId: 'link-1', totalCount: 2, nextCursor: null, conflicts: [conflict('second.txt')] }
@@ -273,12 +277,12 @@ describe('workspace conflict comparison', () => {
 
         const pane = screen.find((node) => typeof node.props.onLayout === 'function');
         await act(async () => { pane.props.onLayout({ nativeEvent: { layout: { width: 1000 } } }); });
-        expect(Object.assign({}, ...legendListState.props.style)).toMatchObject({ width: 320 });
+        expect(StyleSheet.flatten(legendListState.props.style)).toMatchObject({ width: 320 });
         expect(screen.getTextContent()).toContain('first.txt');
         expect(screen.getTextContent()).toContain('second.txt');
         expect(screen.getTextContent()).toContain('workspaceSync.review.comparison');
         await act(async () => { pane.props.onLayout({ nativeEvent: { layout: { width: 600 } } }); });
-        expect(Object.assign({}, ...legendListState.props.style)).toMatchObject({ display: 'none' });
+        expect(StyleSheet.flatten(legendListState.props.style)).toMatchObject({ display: 'none' });
         const useVersion = screen.find((node) => node.props.title === 'workspaceSync.review.useNamedVersion');
         expect(screen.getTextContent()).toContain(machineDisplayNames['machine-a']);
         expect(useVersion.props.accessibilityLabel).toBe('workspaceSync.review.useNamedVersion');
@@ -307,7 +311,7 @@ describe('workspace conflict comparison', () => {
         vi.stubGlobal('cancelAnimationFrame', vi.fn());
         const back = screen.find((node) => node.props.accessibilityLabel === 'common.back' && typeof node.props.onPress === 'function');
         act(() => { pressTestInstance(back, 'return to conflict paths'); });
-        expect(Object.assign({}, ...legendListState.props.style)).not.toMatchObject({ display: 'none' });
+        expect(StyleSheet.flatten(legendListState.props.style)).not.toMatchObject({ display: 'none' });
         expect(legendListState.refHandle.scrollToOffset).toHaveBeenCalledWith({ offset: 200, animated: false });
         expect(requestFrame).not.toHaveBeenCalled();
         await act(async () => { scrollCompletion.current?.(); });
@@ -315,9 +319,26 @@ describe('workspace conflict comparison', () => {
         await screen.unmount();
     });
 
+    it('names a link whose status read failed the way its row does, never as still checking', async () => {
+        machineRpc.mockImplementation(async (input: { method: string }) => {
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) throw new Error('controller unreachable');
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
+                return { status: 'page', relationshipId: 'link-1', totalCount: 0, nextCursor: null, conflicts: [] };
+            }
+            throw new Error(`Unexpected RPC ${input.method}`);
+        });
+        const screen = await renderScreen(<WorkspaceSyncConflictDetailsView resource={{
+            kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId,
+        }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workspaceSync.state.controllerUnavailable'));
+        expect(screen.getTextContent()).not.toContain('workspaceSync.state.loading');
+        await screen.unmount();
+    });
+
     it('does not present observations from the previous controller when the active scope changes', async () => {
         machineRpc.mockImplementation(async (input: { method: string; machineId: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
                 return { status: 'page', relationshipId: 'link-1', totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt')] };
             }
@@ -343,7 +364,7 @@ describe('workspace conflict comparison', () => {
         let pageReads = 0;
         const refreshCompletion: { current?: (value: unknown) => void } = {};
         machineRpc.mockImplementation(async (input: { method: string }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
                 pageReads += 1;
                 return pageReads === 1
@@ -375,7 +396,7 @@ describe('workspace conflict comparison', () => {
         includeThirdEndpoint = true;
         await workspace.seedProject({ includeThirdEndpoint });
         machineRpc.mockImplementation(async (input: { method: string; payload: { relationshipId?: string; path?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
                 const relationshipId = input.payload.relationshipId ?? 'link-1';
                 return { status: 'page', relationshipId, totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt', relationshipId)] };
@@ -450,8 +471,8 @@ describe('workspace conflict comparison', () => {
     it('keeps a failed review visible until an explicit successful reinspection permits a new choice', async () => {
         let holdReinspection = false;
         const reinspectionCompletion: { current?: (value: unknown) => void } = {};
-        machineRpc.mockImplementation(async (input: { method: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
-            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [] };
+        machineRpc.mockImplementation(async (input: { machineId: string; method: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
             if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
                 return { status: 'page', relationshipId: 'link-1', totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt')] };
             }
@@ -470,30 +491,187 @@ describe('workspace conflict comparison', () => {
         await vi.waitFor(() => expect(screen.find((node) => node.props.title === 'workspaceSync.review.useNamedVersion').props.disabled).toBe(false));
         confirmResolution.mockResolvedValueOnce(true);
         await pressTestInstanceAsync(screen.find((node) => node.props.title === 'workspaceSync.review.useNamedVersion'), 'submit reviewed version');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.operationFailed'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.requestFailed'));
         expect(machineRpc.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toHaveLength(1);
         expect(screen.findAll((node) => node.props.title === 'workspaceSync.review.useNamedVersion')).toHaveLength(0);
         expect(screen.getTextContent()).toContain('one');
         holdReinspection = true;
         const inspectAgain = screen.find((node) => node.props.title === 'workspaceSync.review.inspectCurrentVersions');
         await pressTestInstanceAsync(inspectAgain, 'inspect current versions');
-        expect(screen.getTextContent()).toContain('errors.operationFailed');
+        expect(screen.getTextContent()).toContain('common.requestFailed');
         expect(screen.findAll((node) => node.props.title === 'workspaceSync.review.useNamedVersion')).toHaveLength(0);
         await act(async () => { reinspectionCompletion.current?.(inspection('first.txt')); });
-        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('errors.operationFailed'));
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('common.requestFailed'));
         expect(screen.find((node) => node.props.title === 'workspaceSync.review.useNamedVersion').props.disabled).toBe(false);
         expect(machineRpc.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toHaveLength(1);
         holdReinspection = false;
         confirmResolution.mockResolvedValueOnce(true);
         await pressTestInstanceAsync(screen.find((node) => node.props.title === 'workspaceSync.review.useNamedVersion'), 'submit another reviewed version');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.operationFailed'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.requestFailed'));
         expect(machineRpc.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toHaveLength(2);
         await screen.update(<WorkspaceSyncConflictDetailsView resource={{
             kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'other-hub', workspaceRefId: 'other-ref',
             controllerMachineId: 'machine-z', serverId: workspace.serverId, initialPath: 'first.txt',
         }} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('workspaceSync.review.versions'));
-        expect(screen.getTextContent()).not.toContain('errors.operationFailed');
+        expect(screen.getTextContent()).not.toContain('common.requestFailed');
         await screen.unmount();
     });
+    // The first lifecycle case installs the app-lifetime document watch before any mounted context.
+    it('publishes modal close through the mounted owner using the shell close handler', async () => {
+        const { Modal } = await import('@/modal');
+        const { openWorkspaceSyncConflictDetails } = await import('./openWorkspaceSyncRelationshipDetails');
+        const { publishAppliedActiveServerSnapshot, getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot({ serverId: workspace.serverId, serverUrl: 'https://workspace-sync.test', generation: 0 });
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
+        openWorkspaceSyncConflictDetails({ kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'missing',
+            workspaceRefId: 'missing', controllerMachineId: 'machine-a', serverId: workspace.serverId });
+        const config = vi.mocked(Modal.show).mock.lastCall![0];
+        const onClose = vi.fn();
+        const screen = await renderMountedCurrentUiContext(<><Observe />{React.createElement(config.component, { ...config.props, onClose })}</>);
+        const current = reader!;
+        try {
+            expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['common.close']);
+            const row = current.readCurrentUiContext()!.commands[0]!;
+            const resolved = current.resolveCurrentUiCommand(row.id)!;
+            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            expect(onClose).toHaveBeenCalledTimes(1);
+            await screen.update(<Observe />);
+            expect(current.resolveCurrentUiCommand(row.id)).toBeNull();
+        } finally { await screen.unmount(); publishAppliedActiveServerSnapshot(previousApplied, previousAvailable); }
+    });
+
+    it('publishes the complete conflict draft inventory and withdraws detail commands on back', async () => {
+        await workspace.seedProject({ includeThirdEndpoint: true });
+        machineRpc.mockImplementation(async (input: { method: string; payload: { path?: string; relationshipId?: string; preview?: { workspaceRefId: string } } }) => {
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
+                status: 'page', relationshipId: input.payload.relationshipId ?? 'link-1', totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt')],
+            };
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) {
+                const pair = inspection(input.payload.path ?? 'first.txt', input.payload.preview?.workspaceRefId);
+                const third = { ...alpha, digest: 'c'.repeat(40) };
+                return { ...pair, endpoints: [...pair.endpoints, { workspaceRefId: 'third', outcome: 'observed', observation: third, selections: [] }],
+                    versions: [...pair.versions, { endpointWorkspaceRefIds: ['third'], entry: third }] };
+            }
+            throw new Error(`Unexpected RPC ${input.method}`);
+        });
+        const { publishAppliedActiveServerSnapshot, getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot({ serverId: workspace.serverId, serverUrl: 'https://workspace-sync.test', generation: 0 });
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const { createCommittedFiberRenderCounter, readTestRendererRoot } = await import('@/dev/testkit/performance/committedFiberCounts');
+        const counter = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const resource = { kind: 'workspaceSyncConflicts' as const, hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId, initialPath: 'first.txt' };
+        const tree = (unrelated: string) => <React.Profiler id="conflicts" onRender={() => { if (readRoot) counter.onCommitRoot(readRoot()); }}>
+            <Observe /><span>{unrelated}</span><WorkspaceSyncConflictDetailsView resource={resource} /></React.Profiler>;
+        const { Item } = await import('@/components/ui/lists/Item');
+        const baseline = await renderScreen(tree('without publication'));
+        readRoot = readTestRendererRoot(baseline.tree.root);
+        try {
+            await vi.waitFor(() => expect(baseline.getTextContent()).toContain('workspaceSync.review.comparison'));
+            counter.start();
+            await baseline.update(tree('unrelated without publication'));
+            counter.stop();
+            expect(counter.read().rendersFor(Item)).toBe(0);
+            console.info('Conflict choice-row baseline unrelated-update renders:', counter.read().rendersFor(Item));
+        } finally { await baseline.unmount(); }
+        readRoot = undefined;
+        const screen = await renderMountedCurrentUiContext(tree('before'));
+        readRoot = readTestRendererRoot(screen.tree.root);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('workspaceSync.review.comparison'));
+            counter.start();
+            await screen.update(tree('after'));
+            counter.stop();
+            expect(counter.read().rendersFor(WorkspaceSyncConflictDetailsView)).toBe(0);
+            expect(counter.read().rendersFor(Item)).toBe(0);
+            console.info('Conflict choice-row published unrelated-update renders:', counter.read().rendersFor(Item));
+            const current = reader!;
+            expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual([
+                'common.back', 'workspaceSync.review.versions: machine-a · /hub', 'workspaceSync.review.versions: machine-b · /spoke', 'workspaceSync.review.versions: machine-c · /third',
+                'workspaceSync.review.compareNamedVersion', 'workspaceSync.review.compareNamedVersion',
+                'workspaceSync.review.chooseTargets: machine-b · /spoke', 'workspaceSync.review.chooseTargets: machine-c · /third',
+                'workspaceSync.review.askAgent',
+            ]);
+            const invoke = async (title: string, match = 0) => {
+                const row = current.readCurrentUiContext()!.commands.filter(command => command.title === title)[match]!;
+                const command = current.resolveCurrentUiCommand(row.id)!;
+                if (command.command.kind !== 'hostLocal') throw new Error('expected_local');
+                await act(async () => { await command.command.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } }); });
+            };
+            const radios = () => screen.findAll(node => typeof node.type === 'string' && node.props.role === 'radio');
+            await invoke('workspaceSync.review.versions: machine-b · /spoke');
+            expect(radios().map(row => row.props['aria-checked'])).toEqual([false, true, false]);
+            await pressTestInstanceAsync(radios()[0]!);
+            expect(radios().map(row => row.props['aria-checked'])).toEqual([true, false, false]);
+            await invoke('workspaceSync.review.compareNamedVersion', 1);
+            expect(screen.findAll(node => node.props?.title === 'machine-c · /third' && node.props.mode === 'info').length).toBeGreaterThan(0);
+            await pressTestInstanceAsync(screen.findAll(node => node.props?.title === 'workspaceSync.review.compareNamedVersion' && typeof node.props.onPress === 'function')[0]!);
+            expect(screen.findAll(node => node.props?.title === 'machine-c · /third' && node.props.mode === 'info')).toHaveLength(0);
+            const checkboxes = () => screen.findAll(node => typeof node.type === 'string' && node.props.role === 'checkbox');
+            const selected = checkboxes()[0]!.props['aria-checked'];
+            await invoke('workspaceSync.review.chooseTargets: machine-b · /spoke');
+            expect(checkboxes()[0]!.props['aria-checked']).toBe(!selected);
+            await pressTestInstanceAsync(checkboxes()[0]!);
+            expect(checkboxes()[0]!.props['aria-checked']).toBe(selected);
+            const { router } = await import('expo-router');
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
+            vi.mocked(router.push).mockClear();
+            // Browser startup prepares durable drafts before an authoring control can open one.
+            const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+            await prepareSessionDraftPersistenceStorage();
+            await invoke('workspaceSync.review.askAgent');
+            await vi.waitFor(() => expect(router.push).toHaveBeenCalledOnce(), { timeout: 10_000 });
+            const opened = vi.mocked(router.push).mock.lastCall![0];
+            if (typeof opened !== 'object' || !opened.params || typeof opened.params.draftId !== 'string') throw new Error('expected_authored_draft');
+            expect(opened.pathname).toBe('/new');
+            const scope = { serverId: workspace.serverId, accountId: workspace.accountId };
+            expect(readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })).toMatchObject({
+                selectedMachineId: 'machine-a', selectedPath: '/hub',
+            });
+            expect(createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: opened.params.draftId } }).read().document.text)
+                .toBe('workspaceSync.review.askAgentPrompt');
+            await pressTestInstanceAsync(screen.findAll(node => node.props?.title === 'workspaceSync.review.askAgent' && typeof node.props.onPress === 'function')[0]!);
+            await vi.waitFor(() => expect(router.push).toHaveBeenCalledTimes(2));
+            const pressed = vi.mocked(router.push).mock.lastCall![0];
+            if (typeof pressed !== 'object' || !pressed.params || typeof pressed.params.draftId !== 'string') throw new Error('expected_pressed_draft');
+            expect(readNewSessionDraftFromRepository({ scope, draftId: pressed.params.draftId })).toMatchObject({
+                selectedMachineId: 'machine-a', selectedPath: '/hub',
+            });
+            expect(createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: pressed.params.draftId } }).read().document.text)
+                .toBe('workspaceSync.review.askAgentPrompt');
+            expect(machineRpc.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toHaveLength(0);
+            const address = current.readCurrentUiContext()!.commands[0]!.id;
+            const resolved = current.resolveCurrentUiCommand(address)!;
+            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            expect(current.readCurrentUiContext()!.commands).toEqual([]);
+            expect(current.resolveCurrentUiCommand(address)).toBeNull();
+            await pressTestInstanceAsync(screen.find(node => node.props?.title === 'first.txt' && typeof node.props.onPress === 'function'));
+            await vi.waitFor(() => expect(current.readCurrentUiContext()!.commands.length).toBeGreaterThan(0));
+            await pressTestInstanceAsync(screen.find(node => node.props?.accessibilityLabel === 'common.back' && typeof node.props.onPress === 'function'));
+            expect(current.readCurrentUiContext()!.commands).toEqual([]);
+            await pressTestInstanceAsync(screen.find(node => node.props?.title === 'first.txt' && typeof node.props.onPress === 'function'));
+            await vi.waitFor(() => expect(current.readCurrentUiContext()!.commands.length).toBeGreaterThan(0));
+            const retiredAddresses = current.readCurrentUiContext()!.commands.map(command => command.id);
+            await screen.update(<Observe />);
+            expect(current.readCurrentUiContext()!.commands).toEqual([]);
+            for (const retiredAddress of retiredAddresses) expect(current.resolveCurrentUiCommand(retiredAddress)).toBeNull();
+        } finally { await screen.unmount(); publishAppliedActiveServerSnapshot(previousApplied, previousAvailable); }
+    });
+
 });

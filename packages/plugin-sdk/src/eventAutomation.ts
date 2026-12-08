@@ -1,5 +1,9 @@
-import { AutomationEventAdmitResultV1Schema, AutomationEventSourcesListResultV1Schema, isAutomationEventSourcesListPageProgressingV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventAdmitResultV1Schema, AutomationEventSourcesListResultV1Schema, isAutomationEventSourcesListPageProgressingV1, normalizeAutomationEventSourcesListSourceInstanceIdsV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import { ActionApprovalRequestCreatedResultSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { PluginActionInputById, PluginActionResultById } from './actions/index.js';
+import type { AutomationSubjectContextV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { JsonValue, PluginContributionRef } from './identity.js';
 import type { PluginInvocationContext } from './invocation.js';
 import { projectProtocolValue } from './protocol/projectProtocolValue.js';
@@ -12,6 +16,13 @@ import { projectProtocolValue } from './protocol/projectProtocolValue.js';
  * canonical owner instead of restating the check locally.
  */
 export { isAutomationEventSourcesListPageProgressingV1 };
+
+/** Keep only producer codes or the canonical content-free exception class. */
+export function readPluginEventFailureV1(error: unknown): NonNullable<PluginEventDispositionV1['failure']> {
+    return { code: readActionErrorCodeV1(error)
+        ?? readUnexpectedActionErrorDiagnosticV1(error).errorClass.replace(/^\$/u, ''),
+        ...(isPluginError(error) ? { retryable: error.retryable } : {}) };
+}
 
 type SourcesListResult = PluginActionResultById['automation.event.sources.list'];
 type SourceDefinition = Extract<SourcesListResult, Readonly<{ kind: 'page' }>>['definitions'][number];
@@ -32,6 +43,11 @@ export type PluginEventObservationScopeV1 = Readonly<{
     kind: 'socket';
 }>;
 
+/** Internal admission scope; public socket/pull observation contracts stay unchanged. */
+export type PluginEventAdmissionScope = Extract<
+    PluginActionInputById['automation.event.source.status.report'], { kind: 'catalogReconciliation' }
+>['scope'];
+
 export type PluginEventObservationV1 = Readonly<{
     eventRef: PluginContributionRef;
     sourceInstanceId: string;
@@ -42,10 +58,50 @@ export type PluginEventObservationV1 = Readonly<{
     /** One only for the first durable observation attempt; retries report zero. */
     observedDelta: 0 | 1;
     payload: JsonValue;
+    /** Already-admitted factual identities projected once by the native source owner. */
+    subjectContexts?: readonly AutomationSubjectContextV1[];
+    /** The accepted native operation's retained Workflow cause, never inferred from a person actor. */
+    originRunId?: string;
+}>;
+
+/**
+ * Occurrence evidence produced only after an exact source query finds at least
+ * one matching trigger definition.
+ */
+export type PluginEventObservationEvidenceV1 = Omit<
+    PluginEventObservationV1,
+    'eventRef' | 'sourceInstanceId' | 'sourceContractVersion'
+>;
+
+/**
+ * Multi-source observation input that queries all addressed exact sources in
+ * one revision-stable catalog read and skips building/parsing the event payload
+ * when no triggers match.
+ */
+export type PluginEventMultiSourceObservationV1 = Readonly<{
+    eventRef: PluginContributionRef;
+    sourceInstanceIds: readonly string[];
+    sourceContractVersion: number;
+    /** Provider selection uses the current definition's own source configuration. */
+    selectDefinition?: (definition: SourceDefinition) => boolean;
+    buildObservation: (definitions: readonly SourceDefinition[]) => PluginEventObservationEvidenceV1 | Promise<PluginEventObservationEvidenceV1>;
 }>;
 
 export type PluginEventDispositionV1 = Readonly<{
     kind: 'checkpointSafe' | 'unsettled';
+    /** Content-free admission failure; absent retryability means it was not classified. */
+    failure?: Readonly<{ code: string; retryable?: boolean }>;
+    /**
+     * Exact server outcomes, not an inference from checkpoint safety. A skipped
+     * occurrence may be safe to checkpoint without admitting any execution.
+     * Absent metadata from an older caller never proves admission.
+     */
+    admissions?: readonly Readonly<{
+        observation: Pick<PluginEventObservationV1, 'eventRef' | 'sourceInstanceId' | 'sourceContractVersion' | 'occurrenceId'>;
+        scope: Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'catalogReconciliation' }>['scope'];
+        definition: PluginActionInputById['automation.event.admit']['definitions'][number];
+        result: PluginActionResultById['automation.event.admit']['results'][number];
+    }>[];
 }>;
 
 /**
@@ -68,14 +124,21 @@ export type PluginEventSourceConnectionStatusProjectionV1 = Readonly<{
     status: PluginEventSourceConnectionStatusV1;
 }>;
 
-type CurrentSourceCatalog = Readonly<{
+export type CurrentSourceCatalog = Readonly<{
     revision: string;
     definitions: readonly SourceDefinition[];
 }>;
 
-async function readCurrentSourceDefinitions(
+async function readCurrentSourceDefinitionsInternal(
     context: PluginInvocationContext,
-    scope: PluginEventObservationScopeV1,
+    scope: Readonly<{
+        kind: 'checkpointedPull' | 'socket' | 'durablePush';
+        source?: PluginActionInputById['automation.event.sources.list']['source'];
+    }>,
+    knownCatalog: CurrentSourceCatalog | undefined,
+    onObservedRevision: ((revision: string, definitions: readonly SourceDefinition[]) => Promise<void>) | undefined,
+    catalogRefresh: PluginActionInputById['automation.event.sources.list']['catalogRefresh'] | undefined,
+    rethrowNonRetryable: boolean,
 ): Promise<CurrentSourceCatalog | null> {
     const definitions: SourceDefinition[] = [];
     const seenCursors = new Set<string>();
@@ -84,8 +147,10 @@ async function readCurrentSourceDefinitions(
     for (;;) {
         context.signal.throwIfAborted();
         const request: PluginActionInputById['automation.event.sources.list'] = {
-            transport: scope,
-            ...(cursor === undefined ? {} : { cursor }),
+            transport: { kind: scope.kind },
+            ...(scope.source === undefined ? {} : { source: scope.source }),
+            ...(cursor === undefined && catalogRefresh !== undefined ? { catalogRefresh } : {}),
+            ...(cursor === undefined ? knownCatalog === undefined ? {} : { knownRevision: knownCatalog.revision } : { cursor }),
         };
         let result: unknown;
         try {
@@ -95,11 +160,19 @@ async function readCurrentSourceDefinitions(
                 { signal: context.signal },
             );
         } catch (error) {
-            if (context.signal.aborted) throw error;
+            if (context.signal.aborted || (rethrowNonRetryable && isPluginError(error) && error.data.retryable === false)) throw error;
             return null;
         }
         context.signal.throwIfAborted();
         const canonicalResult = AutomationEventSourcesListResultV1Schema.safeParse(result);
+        if (canonicalResult.success) {
+            const page = canonicalResult.data;
+            await onObservedRevision?.(page.kind === 'cursorStale' ? page.currentRevision : page.revision,
+                page.kind === 'page' ? page.definitions : knownCatalog?.definitions ?? []);
+        }
+        if (canonicalResult.success && canonicalResult.data.kind === 'unchanged') {
+            return knownCatalog?.revision === canonicalResult.data.revision ? knownCatalog : null;
+        }
         if (
             !canonicalResult.success
             || canonicalResult.data.kind !== 'page'
@@ -120,25 +193,68 @@ async function readCurrentSourceDefinitions(
     }
 }
 
+export async function readCurrentSourceDefinitions(
+    context: PluginInvocationContext,
+    scope: Readonly<{
+        kind: 'checkpointedPull' | 'socket' | 'durablePush';
+        source?: PluginActionInputById['automation.event.sources.list']['source'];
+    }>,
+    knownCatalog?: CurrentSourceCatalog,
+    onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
+    catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+): Promise<CurrentSourceCatalog | null> {
+    return readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, false);
+}
+
+/** Internal observer reader: preserves explicit non-retryable host PluginErrors so the observer parks instead of retrying. */
+export async function readCurrentSourceDefinitionsForObserver(
+    context: PluginInvocationContext,
+    scope: Readonly<{
+        kind: 'checkpointedPull' | 'socket' | 'durablePush';
+        source?: PluginActionInputById['automation.event.sources.list']['source'];
+    }>,
+    knownCatalog?: CurrentSourceCatalog,
+    onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
+    catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+): Promise<CurrentSourceCatalog | null> {
+    return readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, true);
+}
+
+export async function reportPluginEventSourceStatus(
+    context: PluginInvocationContext,
+    input: PluginActionInputById['automation.event.source.status.report'],
+): Promise<boolean> {
+    try {
+        await context.services.actions.execute('automation.event.source.status.report', input, { signal: context.signal });
+        context.signal.throwIfAborted();
+        return true;
+    } catch (error) {
+        if (context.signal.aborted) throw error;
+        return false;
+    }
+}
+
+export async function reportPluginEventSourceCatalogStatus(
+    context: PluginInvocationContext,
+    input: Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'catalogReconciliation' }>,
+): Promise<void> {
+    await reportPluginEventSourceStatus(context, input);
+}
+
 async function reportCurrentSourceCatalog(
     context: PluginInvocationContext,
     revision: string,
-    scope: PluginEventObservationScopeV1,
+    scope: PluginEventAdmissionScope,
 ): Promise<void> {
-    try {
-        await context.services.actions.execute('automation.event.source.status.report', {
-            kind: 'catalogReconciliation',
-            scope,
-            observedRevision: revision,
-            adoptedRevision: revision,
-            state: 'current',
-            scanStartedAt: null,
-            nextRetryAt: null,
-        }, { signal: context.signal });
-        context.signal.throwIfAborted();
-    } catch (error) {
-        if (context.signal.aborted) throw error;
-    }
+    await reportPluginEventSourceCatalogStatus(context, {
+        kind: 'catalogReconciliation',
+        scope,
+        observedRevision: revision,
+        adoptedRevision: revision,
+        state: 'current',
+        scanStartedAt: null,
+        nextRetryAt: null,
+    });
 }
 
 export function projectPluginEventAdmissionSourceStatusV1(input: Readonly<{
@@ -149,6 +265,7 @@ export function projectPluginEventAdmissionSourceStatusV1(input: Readonly<{
     result: PluginActionResultById['automation.event.admit']['results'][number] | undefined;
     observationReceivedAt: number;
     observedDelta: 0 | 1;
+    failure?: PluginEventDispositionV1['failure'];
 }>): Extract<
     PluginActionInputById['automation.event.source.status.report'],
     Readonly<{ kind: 'source' }>
@@ -160,7 +277,7 @@ export function projectPluginEventAdmissionSourceStatusV1(input: Readonly<{
             ? { state: 'attention' as const, code: 'definitionStale' as const }
             : input.result?.kind === 'blocked' && input.result.reason === 'capacity'
                 ? { state: 'backingOff' as const, code: 'capacityBlocked' as const }
-                : { state: 'backingOff' as const, code: 'admissionUnavailable' as const };
+                : { state: 'attention' as const, code: input.failure?.code ?? 'admissionUnavailable' };
     return {
         kind: 'source',
         automationId: input.definition.automationId,
@@ -185,23 +302,18 @@ async function reportAdmissionStatuses(input: Readonly<{
     results: readonly AdmitItemResult[];
     observationReceivedAt: number;
     observedDelta: 0 | 1;
+    failure?: PluginEventDispositionV1['failure'];
 }>): Promise<void> {
     for (let index = 0; index < input.definitions.length; index += 1) {
-        try {
-            await input.context.services.actions.execute(
-                'automation.event.source.status.report',
-                projectPluginEventAdmissionSourceStatusV1({
+        await reportPluginEventSourceStatus(input.context,
+            projectPluginEventAdmissionSourceStatusV1({
                     definition: input.definitions[index]!,
                     result: input.results[index],
                     observationReceivedAt: input.observationReceivedAt,
                     observedDelta: input.observedDelta,
-                }),
-                { signal: input.context.signal },
-            );
-            input.context.signal.throwIfAborted();
-        } catch (error) {
-            if (input.context.signal.aborted) throw error;
-        }
+                    ...(input.failure === undefined ? {} : { failure: input.failure }),
+            }),
+        );
     }
 }
 
@@ -236,16 +348,7 @@ async function reportConnectionStatuses(input: Readonly<{
     status: PluginEventSourceConnectionStatusV1;
 }>): Promise<void> {
     for (const definition of input.definitions) {
-        try {
-            await input.context.services.actions.execute(
-                'automation.event.source.status.report',
-                sourceStatusForConnection({ definition, status: input.status }),
-                { signal: input.context.signal },
-            );
-            input.context.signal.throwIfAborted();
-        } catch (error) {
-            if (input.context.signal.aborted) throw error;
-        }
+        await reportPluginEventSourceStatus(input.context, sourceStatusForConnection({ definition, status: input.status }));
     }
 }
 
@@ -277,35 +380,88 @@ export async function projectPluginEventSourceConnectionStatusV1(
     });
 }
 
-/**
- * Shared admission core: resolves one observation against a complete,
- * revision-stable source scan under one observation-transport scope and
- * invokes canonical host admission. Status reporting is observational:
- * failures never change the disposition, while cancellation always propagates.
- * The caller owns the transport truthfulness of its declared source.
- */
-async function admitPluginEventObservationUnderScopeV1(
+/** Admit one host-verified durable delivery through the same source/admission owner. */
+export function admitDurablePushPluginEventObservationV1(
     observation: PluginEventObservationV1,
     context: PluginInvocationContext,
-    scope: PluginEventObservationScopeV1,
+    webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
 ): Promise<PluginEventDispositionV1> {
-    const catalog = await readCurrentSourceDefinitions(context, scope);
-    if (catalog === null) return { kind: 'unsettled' };
-    await reportCurrentSourceCatalog(context, catalog.revision, scope);
-    const matchingDefinitions = catalog.definitions.filter((definition) => (
-        definition.eventRef.pluginId === observation.eventRef.pluginId
-        && definition.eventRef.localId === observation.eventRef.localId
-        && definition.sourceInstanceId === observation.sourceInstanceId
-        && definition.sourceContractVersion === observation.sourceContractVersion
+    return admitPluginEventObservationUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
+}
+
+/** One current source scan and admission for a provider delivery whose match depends on source configuration. */
+export function admitDurablePushPluginEventObservationForSourcesV1(
+    observation: PluginEventMultiSourceObservationV1,
+    context: PluginInvocationContext,
+    webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
+): Promise<PluginEventDispositionV1> {
+    return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
+}
+
+async function admitPluginEventObservationForSourcesUnderScopeV1(
+    input: PluginEventMultiSourceObservationV1,
+    context: PluginInvocationContext,
+    scope: PluginEventAdmissionScope,
+    selectedDefinitions?: readonly SourceDefinition[],
+    options: Readonly<{ reportCatalogCurrent?: boolean; checkpointOnOccurrenceConflict?: true }> = {},
+): Promise<PluginEventDispositionV1> {
+    const sourceInstanceIds = normalizeAutomationEventSourcesListSourceInstanceIdsV1({
+        sourceInstanceIds: input.sourceInstanceIds,
+    });
+    if (sourceInstanceIds.length === 0) return { kind: 'checkpointSafe' };
+
+    let definitions = selectedDefinitions;
+    if (definitions === undefined) {
+        const source: NonNullable<PluginActionInputById['automation.event.sources.list']['source']> =
+            sourceInstanceIds.length === 1
+                ? {
+                    eventRef: input.eventRef,
+                    sourceInstanceId: sourceInstanceIds[0]!,
+                    sourceContractVersion: input.sourceContractVersion,
+                }
+                : {
+                    eventRef: input.eventRef,
+                    sourceInstanceIds: [...sourceInstanceIds],
+                    sourceContractVersion: input.sourceContractVersion,
+                };
+        const catalog = await readCurrentSourceDefinitions(context, {
+            kind: scope.kind,
+            source,
+        });
+        if (catalog === null) return { kind: 'unsettled' };
+        // A one-shot pull only observes its exact source(s). A retained watcher
+        // publishes its own catalog reconciliation across the whole scope.
+        if (options.reportCatalogCurrent !== false && (scope.kind !== 'checkpointedPull' || catalog.definitions.length > 0)) {
+            await reportCurrentSourceCatalog(context, catalog.revision, scope);
+        }
+        definitions = catalog.definitions;
+    }
+    const sourceInstanceIdSet = new Set(sourceInstanceIds);
+    // A supplied discovery snapshot needs selection; the source query already selected at its owner.
+    const scopedDefinitions = selectedDefinitions === undefined ? definitions : definitions.filter((definition) => (
+        definition.eventRef.pluginId === input.eventRef.pluginId
+        && definition.eventRef.localId === input.eventRef.localId
+        && sourceInstanceIdSet.has(definition.sourceInstanceId)
+        && definition.sourceContractVersion === input.sourceContractVersion
+        && definition.observationTransport.kind === scope.kind
+        && (scope.kind !== 'durablePush' || (definition.observationTransport.kind === 'durablePush'
+            && definition.observationTransport.webhookEndpointId === scope.webhookEndpointId))
     ));
+    const matchingDefinitions = input.selectDefinition
+        ? scopedDefinitions.filter(input.selectDefinition) : scopedDefinitions;
     if (matchingDefinitions.length === 0) return { kind: 'checkpointSafe' };
 
+    const evidence = await input.buildObservation(matchingDefinitions);
+    context.signal.throwIfAborted();
+
     const admission: PluginActionInputById['automation.event.admit'] = {
-        eventRef: observation.eventRef,
-        occurrenceId: observation.occurrenceId,
-        occurredAt: observation.occurredAt,
-        observationReceivedAt: observation.observationReceivedAt,
-        payload: observation.payload,
+        eventRef: input.eventRef,
+        occurrenceId: evidence.occurrenceId,
+        occurredAt: evidence.occurredAt,
+        observationReceivedAt: evidence.observationReceivedAt,
+        payload: evidence.payload,
+        ...(evidence.subjectContexts === undefined ? {} : { subjectContexts: [...evidence.subjectContexts] }),
+        ...(evidence.originRunId === undefined ? {} : { originRunId: evidence.originRunId }),
         definitions: matchingDefinitions.map((definition) => ({
             automationId: definition.automationId,
             triggerId: definition.triggerId,
@@ -314,6 +470,7 @@ async function admitPluginEventObservationUnderScopeV1(
         })),
     };
     let admitted: PluginActionResultById['automation.event.admit'] | null = null;
+    let failure: PluginEventDispositionV1['failure'];
     try {
         const result = await context.services.actions.execute(
             'automation.event.admit',
@@ -323,30 +480,81 @@ async function admitPluginEventObservationUnderScopeV1(
         context.signal.throwIfAborted();
         const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
         if (parsed.success) admitted = projectProtocolValue<PluginActionResultById['automation.event.admit']>(parsed.data);
+        else if (!ActionApprovalRequestCreatedResultSchema.safeParse(result).success) {
+            failure = readPluginEventFailureV1(parsed.error);
+        }
     } catch (error) {
         if (context.signal.aborted) throw error;
+        failure = readPluginEventFailureV1(error);
     }
     if (admitted === null) {
+        failure ??= { code: 'admissionUnavailable' };
         await reportAdmissionStatuses({
             context,
             definitions: matchingDefinitions,
             results: [],
-            observationReceivedAt: observation.observationReceivedAt,
-            observedDelta: observation.observedDelta,
+            observationReceivedAt: evidence.observationReceivedAt,
+            observedDelta: evidence.observedDelta,
+            failure,
         });
-        return { kind: 'unsettled' };
+        return { kind: 'unsettled', failure };
     }
     await reportAdmissionStatuses({
         context,
         definitions: matchingDefinitions,
         results: admitted.results,
-        observationReceivedAt: observation.observationReceivedAt,
-        observedDelta: observation.observedDelta,
+        observationReceivedAt: evidence.observationReceivedAt,
+        observedDelta: evidence.observedDelta,
     });
-    return admitted.results.length === matchingDefinitions.length
-        && admitted.results.every((result) => result.checkpointSafe)
-        ? { kind: 'checkpointSafe' }
-        : { kind: 'unsettled' };
+    const admissions = admission.definitions.flatMap((definition, index) => {
+        const result = admitted.results[index];
+        return result === undefined ? [] : [{
+            observation: {
+                eventRef: input.eventRef,
+                sourceInstanceId: matchingDefinitions[index]!.sourceInstanceId,
+                sourceContractVersion: input.sourceContractVersion,
+                occurrenceId: evidence.occurrenceId,
+            },
+            scope,
+            definition,
+            result,
+        }];
+    });
+    return {
+        kind: admitted.results.length === matchingDefinitions.length && admitted.results.every(result => result.checkpointSafe || (
+            options.checkpointOnOccurrenceConflict && result.kind === 'blocked' && result.reason === 'occurrenceConflict'
+        ))
+            ? 'checkpointSafe' : 'unsettled',
+        admissions,
+    };
+}
+
+/**
+ * Shared admission core: resolves one observation against a complete,
+ * revision-stable exact-source query under one observation-transport scope and
+ * invokes canonical host admission. Status reporting is observational:
+ * failures never change the disposition, while cancellation always propagates.
+ * The caller owns the transport truthfulness of its declared source.
+ */
+export async function admitPluginEventObservationUnderScopeV1(
+    observation: PluginEventObservationV1,
+    context: PluginInvocationContext,
+    scope: PluginEventAdmissionScope,
+    selectedDefinitions?: readonly SourceDefinition[],
+    options: Readonly<{ reportCatalogCurrent?: boolean; checkpointOnOccurrenceConflict?: true }> = {},
+): Promise<PluginEventDispositionV1> {
+    return admitPluginEventObservationForSourcesUnderScopeV1(
+        {
+            eventRef: observation.eventRef,
+            sourceInstanceIds: [observation.sourceInstanceId],
+            sourceContractVersion: observation.sourceContractVersion,
+            buildObservation: () => observation,
+        },
+        context,
+        scope,
+        selectedDefinitions,
+        options,
+    );
 }
 
 /**
@@ -359,6 +567,19 @@ export async function admitCheckpointedPluginEventObservationV1(
     context: PluginInvocationContext,
 ): Promise<PluginEventDispositionV1> {
     return admitPluginEventObservationUnderScopeV1(observation, context, { kind: 'checkpointedPull' });
+}
+
+/**
+ * Admits one `checkpointedPull` observation addressing one or more exact
+ * source instance IDs in a single revision-stable catalog query. When no
+ * triggers match any of the addressed sources, `buildObservation` is not
+ * invoked so payload construction and schema parsing are skipped completely.
+ */
+export async function admitCheckpointedPluginEventObservationForSourcesV1(
+    input: PluginEventMultiSourceObservationV1,
+    context: PluginInvocationContext,
+): Promise<PluginEventDispositionV1> {
+    return admitPluginEventObservationForSourcesUnderScopeV1(input, context, { kind: 'checkpointedPull' });
 }
 
 /**

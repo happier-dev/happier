@@ -1,0 +1,692 @@
+import { PET_IMPORT_ACTION_ID_V1 } from '../../actions/actionIdsPetsV1.js';
+import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '../../pets/constants.js';
+import { describe, expect, it } from 'vitest';
+import { createAccountWorkflowTriggerActions } from '../../actions/executor/workflowTriggerAccountHost.js';
+import { applyBotMemoryUpkeepDefaultV1 } from '../../workflows/builtins/examples.js';
+import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
+import { createActionExecutor } from '../../actions/actionExecutor.js';
+import { createActionAutomationPortV1 } from '../../actions/executor/actionAutomationAdmission.js';
+import { createWorkBoardArtifactBoundary } from '../../boards/workBoardArtifactV1.testkit.js';
+import { createPromptDocInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '../../prompts/library/promptLibraryActionOperations.js';
+import { writeSessionContextIntentV1ToMetadata } from '../../sessions/context/sessionContextV1.js';
+import { createBotTemplateActionExecuteV1 } from './botTemplateOperations.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
+import { projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from './botTemplateV1.js';
+import { createSkillActionExecuteV1 } from '../../prompts/library/skills/skillActionOperations.js';
+import type { SkillRulesActionPortV1 } from '../../prompts/library/skillRulesActionsV1.js';
+import { setSessionCapabilityV1 } from '../../actions/executor/sessionCapabilities.js';
+import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
+import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
+import { computeActionInputApprovalDigestV1 } from '../../actions/decisionAuthority.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
+import { isApprovalRequiredByActionsSettings } from '../../actions/actionApprovalPolicy.js';
+import { createMcpServerActionExecuteV1 } from '../../mcp/servers/serverActionsV1.js';
+import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '../../mcp/servers/serverCatalogV1.js';
+import type { McpServerCatalogV1 } from '../../mcp/servers/serverRowsV1.js';
+import type { SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { ActionOperationGetV1ResponseSchema } from '../../actions/operations/v1.js';
+import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
+
+const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
+const baseId = '7e23f798-230a-42f3-931f-e38b20736333';
+const sessionId = 'cm00000000000000000000001';
+const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
+  content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
+    memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] }, firstTask: 'Review my change' } };
+
+function fixture(carried = false, operations = false, observeCommit = false, failSkillWrite: boolean | 'typed' = false, setup = false, report = false, awaiting = false,
+  executionContext: Partial<ActionExecutorContext> = {},
+  copy?: { catalog: { value: McpServerCatalogV1; revision: number }; baseId: string; sessionId: string },
+  softwareAuthorizationUnavailable = false,
+  softwareBoundary: Pick<ActionExecutorDeps, 'machineSetupApply' | 'actionOperationAction' | 'presentUserActionConfirmation' | 'clientActionExecute'> = {}, authored?: { content: unknown; memoryUpkeepEnabled: boolean }) {
+  const instanceBaseId = copy?.baseId ?? baseId;
+  const instanceSessionId = copy?.sessionId ?? sessionId;
+  let selectedRelease: BotTemplateReleaseV1 = carried ? { ...release, content: { ...release.content,
+    memoryRules: [{ key: 'style', text: 'Prefer small changes.' }],
+    skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
+      { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=', contentKind: 'utf8' },
+      { path: 'images/example.bin', contentBase64: 'AAH//g==', contentKind: 'binary', unixMode: 0o755 },
+    ] }],
+  } } : release;
+  if (setup) selectedRelease = { ...selectedRelease, content: { ...selectedRelease.content, needs: {
+    software: [{ key: 'git', requirement: 'required', name: 'Git', purpose: 'Review changes', skipConsequence: '', recipe: { pluginId: 'test.tools', recipeId: 'git', revision: '1' } }],
+    connectedAccounts: [{ key: 'github', requirement: 'required', name: 'GitHub', purpose: 'Read pull requests', skipConsequence: '', serviceId: 'github' }],
+    mcpServers: [{ key: 'docs', requirement: 'required', name: 'Docs', purpose: 'Read documentation', skipConsequence: '', definition: {
+      name: 'docs', transport: 'http', env: {}, remote: { url: { baseUrl: { kind: 'literal', value: 'https://example.com/mcp' }, query: [] }, headers: { Authorization: { kind: 'input', key: 'token' } } },
+      inputs: [{ key: 'token', label: 'Token', purpose: 'Authenticate', secret: true, required: true }],
+    } }],
+  } } };
+  selectedRelease = { ...selectedRelease, content: { ...selectedRelease.content, ...readRecord(authored?.content) } };
+  // Session and Artifact persistence, plus actual process launch, are the only boundaries here.
+  const boundary = createWorkBoardArtifactBoundary();
+  const envelope = { v: 1 as const, state: 'released' as const, release: selectedRelease };
+  boundary.rows.set(releaseId, { artifactId: releaseId, header: projectBotTemplateArtifactHeaderV1(envelope),
+    body: JSON.stringify(envelope), revision: { headerVersion: 1, bodyVersion: 1 }, access: 'view', shared: true });
+  const docs = new Map<string, PromptLibraryStoredArtifact>();
+  let metadata: Record<string, unknown> = {};
+  let revision = 0;
+  let births = 0;
+  let launches = 0;
+  let spawnContext: ActionExecutorContext | undefined;
+  let birthInput: unknown;
+  let admittedWorkflows: SessionInitialTriggerAdmissionV1[] = [];
+  let onboarding: unknown;
+  const catalogState = copy?.catalog ?? { value: { v: 1 as const, servers: [], bindings: [] } satisfies McpServerCatalogV1, revision: 0 };
+  const events: string[] = [];
+  const confirmations: Parameters<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>[0][] = [];
+  const machineSetupPlan: NonNullable<ActionExecutorDeps['machineSetupPlan']> = async ({ input }) => {
+    if (softwareAuthorizationUnavailable) return { ok: false, errorCode: 'software_setup_transport_unavailable', error: 'Setup Plan transport unavailable' };
+    events.push('software-plan');
+    const source = { kind: 'direct' as const, setup: { items: [{ kind: 'softwareRecipe' as const,
+      selection: { ref: { pluginId: 'test.tools', recipeId: 'git', revision: '1' }, inputs: {} } }] } };
+    return { desiredRevision: 0, sources: input.sources ?? [source], exclusions: [], support: [], recipePlans: [] };
+  };
+  let approval: ApprovalRequest | null = null;
+  const store: PromptLibraryArtifactStore = {
+    read: async id => docs.get(id) ?? null,
+    create: async input => { const artifactId = `doc-${docs.size + 1}`;
+      docs.set(artifactId, { id: artifactId, header: input.header, body: input.body,
+        ...(input.savedBy ? { savedBy: input.savedBy } : {}), owned: true, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } });
+      events.push(docs.size === 1 ? 'instructions-created' : 'content-created');
+      return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, acknowledgedBody: input.body };
+    },
+    update: async () => { throw new Error('Unexpected document update'); },
+  };
+  const skillRules: SkillRulesActionPortV1 = { serverId: 'home', assertCurrent: () => {},
+    ruleWriteContext: () => ({ nowMs: 1, newId: () => 'rule' }), listSkills: async () => [],
+    readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: { key: 'skill-rules', value: { v: 1, rules: [] } }, revision: 1 }], tombstones: [], diagnostics: [] } }),
+    writeRecord: async () => { throw new Error('Template skill must never acquire global reach'); },
+  };
+  const execute = createBotTemplateActionExecuteV1({ artifacts: boundary.forAccount('recipient'),
+    randomId: () => instanceBaseId, readSourceDraftRef: async () => null, writeSourceDraftRef: async () => {}, grant: async () => {},
+    recipient: {
+      readSession: async () => ({ metadata, revision }),
+      writeInstance: async (_ref, instance) => { metadata = { ...metadata, work: { ...metadata.work as object, templateInstance: instance } }; revision++; events.push('instance-written'); },
+      ...(report ? { reportAcceptedVersion: async (input: { artifactId: string; copyId: string; acceptedVersion: string }) => {
+        expect(input).toEqual({ artifactId: releaseId, copyId: instanceSessionId, acceptedVersion: '1.0.0' });
+        events.push('reported'); throw new Error('Author status transport unavailable');
+      } } : {}),
+    },
+  });
+  const executor = createActionExecutor({ botTemplateAction: execute,
+    actionAutomations: createActionAutomationPortV1({
+      accountId: 'recipient',
+      seed: async () => ({ v: 1, rows: [] }),
+      settle: async () => {},
+    }),
+    mcpServerAction: createMcpServerActionExecuteV1({
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => ({ status: 'present', revision: catalogState.revision, content: { t: 'plain', v: catalogState.value } }) }),
+      mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog: catalogState.value, revision: catalogState.revision, change, scope: null,
+        writeCatalog: async candidate => { if (candidate.expectedRevision !== catalogState.revision || expectedRevision !== catalogState.revision) return { status: 'conflict', revision: catalogState.revision };
+          catalogState.value = candidate.catalog; return { status: 'updated', revision: ++catalogState.revision, cursor: catalogState.revision }; } }),
+      machine: async () => { throw new Error('Template MCP import never starts code'); },
+    }),
+    sessionCapabilities: {
+      readSession: async () => ({ metadata, sessionRunning: false, agent: { vendorResume: 'supported', skillsLiveReload: 'supported' }, launchRestart: 'automatic' }),
+      resolveItem: async ({ id }) => id,
+      writeMetadata: async ({ update }) => { metadata = readRecord(update(metadata)); revision++; return 'updated'; },
+    },
+    isApprovalExecutionOriginCurrent: async () => true,
+    approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'copy-approval' }; },
+    approvalsGet: async () => approval && structuredClone(approval),
+    approvalsUpdate: async ({ request }) => {
+      if (!approval) throw new Error('Missing copy approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(approval, next);
+      if (!transition.ok) return transition;
+      approval = next;
+      return { ok: true };
+    },
+    ...(operations ? { runActionOperation: async (request: Parameters<NonNullable<import('../../actions/executor/types.js').ActionExecutorDeps['runActionOperation']>>[0]) => {
+      events.push(`operation:${request.actionId}`); return request.execute(request.context);
+    } } : {}),
+    prepareBotTemplateInstantiation: request => execute.prepareInstantiation(request),
+    machineSetupPlan,
+    machineSetupApply: async () => { events.push('software-apply'); return { operationId: 'install-git' }; },
+    actionOperationAction: async () => {
+      events.push('software-completed');
+      return ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: {
+        version: 1, operationId: 'install-git', revision: 2, actionId: 'machines.setup.apply', state: 'succeeded',
+        scope: { accountId: 'recipient', machineId: 'machine' }, title: 'Install Git', createdAt: 1, startedAt: 1,
+        settledAt: 2, cancellation: 'supported',
+      } });
+    },
+    ...softwareBoundary,
+    // Native review is a UI boundary; keep policy, preparation and replay real.
+    presentUserActionConfirmation: async request => {
+      confirmations.push(request);
+      return softwareBoundary.presentUserActionConfirmation ? softwareBoundary.presentUserActionConfirmation(request) : true;
+    },
+    promptDocCreate: input => createPromptDocInLibrary({ store, request: input }),
+    memoryLibrary: { serverId: 'home', store, randomId: () => 'seed-fact',
+      readSession: async () => ({ metadata, revision }),
+      readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'recipient', access: 'owner', grants: [] }, publicShares: null }),
+    },
+    skillActionExecute: ({ actionId, input, context }) => createSkillActionExecuteV1({ store, skillRules,
+      randomId: () => 'rule', savedBy: artifactSavedByFromActionContextV1(context),
+      includeInSession: (sid, id) => setSessionCapabilityV1({ request: { sessionId: sid, kind: 'skill', id, state: 'on' }, context,
+        port: { readSession: async () => ({ metadata, sessionRunning: false,
+          agent: { vendorResume: 'supported', skillsLiveReload: 'supported' }, launchRestart: 'automatic' }),
+          resolveItem: async () => id, writeMetadata: async ({ update }) => {
+            if (failSkillWrite === 'typed') throw Object.assign(new Error('Session persistence unavailable'), { code: 'session_unavailable' });
+            if (failSkillWrite) return 'conflict';
+            metadata = readRecord(update(metadata)); revision++; return 'updated';
+          } } }),
+    })(actionId, input, { surface: context.surface ?? null, invocationServices: context.invocationServices }, context.signal),
+    sessionStateFieldSet: async write => { if (write.fieldId !== 'intent.context') throw new Error('Unexpected field');
+      if (write.expectedMetadataRevision !== undefined && write.expectedMetadataRevision !== revision) {
+        return { ok: false, errorCode: 'revision_conflict', error: 'revision_conflict' };
+      }
+      metadata = writeSessionContextIntentV1ToMetadata(metadata, write.value); revision++; events.push('instructions-attached'); return { ok: true, version: revision }; },
+    sessionSpawnNew: async (input, continuation) => {
+      spawnContext = input.context;
+      birthInput = input;
+      onboarding = continuation?.hostOnboarding;
+      if (setup) {
+        expect(continuation?.machineSetup).toBeUndefined();
+        expect(continuation?.machineSetupPlanInput).toBeUndefined();
+        expect(input.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
+          'happier.scm.forge.github/github-account': { source: 'connected', profileId: 'recipient-profile' },
+        } });
+      }
+      const disposition = births ? 'rejoined' as const : 'created' as const;
+      if (!births) {
+        if (authored && input.initialTriggers?.length) {
+          let nextId = 0;
+          const noEarlyWrite = async (): Promise<never> => { throw new Error('Workflow admission must commit with birth'); };
+          const workflows = createAccountWorkflowTriggerActions({
+            resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+            randomBytes: length => new Uint8Array(length).fill(3), newId: () => `initial-${++nextId}`,
+            resolveWorkflow: noEarlyWrite,
+            automations: { list: noEarlyWrite, listDetails: noEarlyWrite, get: noEarlyWrite, create: noEarlyWrite,
+              reconcile: noEarlyWrite, delete: noEarlyWrite },
+          });
+          admittedWorkflows = await workflows.prepareSessionInitialTriggers({
+            initialTriggers: applyBotMemoryUpkeepDefaultV1(input.initialTriggers, authored.memoryUpkeepEnabled),
+            project: { machineId: 'machine', directory: '/repo' }, preparedFinalSessionId: instanceSessionId,
+            caller: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'portable-home' },
+          });
+        }
+        births++;
+        metadata = { bot: input.identity?.bot, createdAsBot: input.identity?.createdAsBot,
+          ...(input.identity?.botFace ? { botFace: input.identity.botFace } : {}), summary: { text: input.title } };
+        events.push('birth');
+      }
+      try { await continuation?.beforeLaunch({ sessionId: instanceSessionId, disposition, metadataRevision: revision }); }
+      catch (error) {
+        if (!failSkillWrite) throw error;
+        // The ordinary creation adapter projects a failed callback to a typed launch result.
+        return { type: 'error', code: 'spawn_failed', retryable: true };
+      }
+      expect(metadata).toMatchObject({ bot: { kind: 'bot' }, createdAsBot: true,
+        work: { templateInstance: { acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: instanceBaseId } } } });
+      expect(continuation?.hostOnboarding).toEqual({ templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
+      expect(input.permissionMode).toBe(actionInput.creation.permissionMode);
+      if (observeCommit) expect(input.observeSessionCommit).toBeUndefined();
+      if (!awaiting) { launches++; events.push('launch'); }
+      return { type: 'success', disposition, sessionId: instanceSessionId, executionTarget: input.executionTarget,
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: awaiting ? { status: 'accepted', localId: 'host-onboarding' } : { status: 'notRequested' } };
+    },
+  }, { confirmUiDefault: true });
+  const actionInput = { source: { kind: 'artifact', serverId: 'home', artifactId: releaseId }, expectedVersion: '1.0.0',
+    ...(setup ? { setup: { software: [{ key: 'git', selection: { action: 'install', inputs: {} } }],
+      accounts: [{ key: 'github', selection: { action: 'connect', binding: { source: 'connected', selection: 'profile', profileId: 'recipient-profile' } } }],
+      mcpServers: [{ key: 'docs', selection: { action: 'bind', inputs: { token: { t: 'savedSecret', secretId: 'recipient-secret' } } } }] } } : {}),
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, creation: { creationKey: 'template-copy-1',
+      ...(observeCommit ? { observeSessionCommit: true as const } : {}),
+      executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default' } };
+  // The designed Create dispatch records the exact completed native confirmation.
+  const executionContextFor = (confirmed = true) => ({ surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'recipient',
+    actionCaller: { kind: 'host' }, actionRequestId: 'copy-request', ...(confirmed ? { presentUserConfirmation: {
+      actionId: 'template.instantiate', inputDigest: computeActionInputApprovalDigestV1('template.instantiate', actionInput),
+      accountId: 'recipient', serverId: 'home', requestId: 'copy-request', target: null,
+    } } : {}),
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+      ...(!confirmed ? { actions: { 'template.instantiate': { approvalRequiredSurfaces: ['ui'] } } } : {}) }), ...executionContext } satisfies ActionExecutorContext);
+  const run = (confirmed = true, prepared = false) => {
+    const context = executionContextFor(confirmed);
+    return prepared ? executor.prepare('template.instantiate', actionInput, context).then(result => result.kind === 'ready'
+      ? result.invocation.run() : result.result) : executor.execute('template.instantiate', actionInput, context);
+  };
+  const decide = (decision: 'approve' | 'reject') => executor.execute('approval.request.decide', { artifactId: 'copy-approval', decision }, {
+    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
+    runtimeAccountId: 'recipient', actionRequestId: 'reject-copy', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+  });
+  return { run, prepare: () => execute.prepareInstantiation({ input: actionInput, context: executionContextFor(),
+    invokeChild: child => {
+      if (typeof child.action !== 'string') throw new Error('Unexpected contributed preparation');
+      return executor.execute(child.action, child.input, executionContextFor());
+    } }), reject: () => decide('reject'), approve: () => decide('approve'),
+    approval: () => approval, confirmations, selectedRelease, input: actionInput, events, docs, boundary, catalog: () => catalogState.value, metadata: () => metadata, counts: () => ({ births, launches }), spawnContext: () => spawnContext, birthInput: () => birthInput, onboarding: () => onboarding, admittedWorkflows: () => admittedWorkflows };
+}
+
+describe('template instantiation through ordinary creation', () => {
+  it.each([undefined, 'authored-copy-key'])('keeps an agent Copy creation identity through approval and replay (%s)', async creationKey => {
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const f = fixture(false, false, false, false, false, false, false, {
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: 'parent',
+      callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: 'parent', sourceTurnId: 'turn', via: 'action' },
+      agentStartContext: { caller, baseline: { machineId: 'machine', directory: '~', configuration: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
+    });
+    Reflect.deleteProperty(f.input, 'expectedRevision');
+    for (const field of ['creationKey', 'executionTarget', 'agentTarget', 'permissionMode']) Reflect.deleteProperty(f.input.creation, field);
+    Object.assign(f.input.creation, { directory: { kind: 'path', path: '~' }, ...(creationKey ? { creationKey } : {}) });
+    const result = await f.run(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.approval()).toMatchObject({ actionArgs: { creation: {
+      creationKey: creationKey ?? 'action-request:copy-request',
+      executionTarget: { serverId: 'home', machineId: 'machine' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    } } });
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    await f.approve();
+    expect(f.approval(), JSON.stringify(f.approval()?.execution)).toMatchObject({ execution: { ok: true } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('accepts native review of an unchanged received release after the host binds its omitted revision', async () => {
+    const f = fixture();
+    Reflect.deleteProperty(f.input, 'expectedRevision');
+    const result = await f.run(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.confirmations).toMatchObject([{ actionId: 'template.instantiate', input: { expectedRevision: { headerVersion: 1, bodyVersion: 1 } } }]);
+    expect(f.approval()).toBeNull();
+  });
+  it('keeps the admitted native review content when the shared release changes after review', async () => {
+    const f = fixture(false, false, false, false, false, false, false, {}, undefined, false, {
+      presentUserActionConfirmation: async () => {
+        const stored = f.boundary.rows.get(releaseId)!;
+        f.boundary.rows.set(releaseId, { ...stored, revision: { headerVersion: 2, bodyVersion: 2 },
+          body: JSON.stringify({ v: 1, state: 'released', release: { ...f.selectedRelease,
+            content: { ...f.selectedRelease.content, instructions: { markdown: 'Changed after review.' } } } }) });
+        return true;
+      },
+    });
+    Reflect.deleteProperty(f.input, 'expectedRevision');
+    const result = await f.run(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(JSON.parse(f.docs.get('doc-1')!.body!)).toMatchObject({ markdown: release.content.instructions.markdown });
+    expect(f.metadata()).toMatchObject({ work: { templateInstance: {
+      acceptedVersion: release.version, acceptedBase: { serverId: 'home', artifactId: baseId },
+    } } });
+    expect(JSON.parse(f.boundary.rows.get(baseId)!.body!)).toMatchObject({ release });
+    expect(f.confirmations).toMatchObject([{ actionId: 'template.instantiate', input: { expectedRevision: { headerVersion: 1, bodyVersion: 1 } } }]);
+    expect(f.approval()).toBeNull();
+  });
+  it('declines an ordinary required Plan review before native planning or Copy effects', async () => {
+    const f = fixture(false, false, false, false, true, false, false, {
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'machines.setup.plan': { approvalRequiredSurfaces: ['ui'] } } }),
+    }, undefined, false, { presentUserActionConfirmation: async () => false });
+    const result = await f.run();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(f.confirmations).toMatchObject([{ actionId: 'machines.setup.plan' }]);
+    expect(f.approval()).toBeNull();
+    expect(f.events).toEqual([]);
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+  });
+  it.each(['machines.setup.plan', 'machines.setup.apply'] as const)('refuses software Copy before parent effects when its token lacks %s', async missing => {
+    const f = fixture(false, false, false, false, true, false, false, {
+      externalActionCredential: { accountId: 'recipient', principalId: 'pat', credentialId: 'credential',
+        grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids:
+          ['template.instantiate', 'machines.setup.plan', 'machines.setup.apply'].filter(id => id !== missing) } } },
+    });
+    expect(await f.run()).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      details: { reason: 'action_not_granted', actionId: missing } });
+    expect(f.events).toEqual(missing === 'machines.setup.plan' ? [] : ['software-plan']);
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.docs.size).toBe(0);
+    expect(f.approval()).toBeNull();
+  });
+  it.each(['account', 'full-token', 'scoped-token'] as const)('retains software Copy preparation for %s', async credential => {
+    const f = fixture(false, false, false, false, true, false, false, credential === 'account' ? {} : {
+      externalActionCredential: { accountId: 'recipient', principalId: 'pat', credentialId: 'credential', grant: credential === 'full-token' ? API_TOKEN_FULL_GRANT_V1
+          : { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['template.instantiate', 'machines.setup.plan', 'machines.setup.apply'] } } },
+    });
+    expect(await f.prepare()).toMatchObject({ approvalPreview: { softwarePlan: { recipePlans: [] } } });
+    expect(f.events).toEqual(['software-plan']);
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+  });
+  it('retains scoped Copy preparation without software', async () => {
+    const f = fixture(false, false, false, false, false, false, false, {
+      externalActionCredential: { accountId: 'recipient', principalId: 'pat', credentialId: 'credential',
+        grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['template.instantiate'] } } },
+    });
+    expect(await f.prepare()).toMatchObject({ approvalPreview: { release: { version: '1.0.0' } } });
+    expect(f.events).toEqual([]);
+  });
+  it.each([false, true])('retains the ordinary host context and completed parent review for birth children (prepared=%s)', async prepared => {
+    const signal = new AbortController().signal;
+    const f = fixture(false, false, false, false, false, false, false,
+      { signal, externalActionTarget: { kind: 'machine', machineId: 'machine' } });
+    expect(await f.run(true, prepared)).toMatchObject({ ok: true });
+    expect(f.spawnContext()?.externalActionTarget).toEqual({ kind: 'machine', machineId: 'machine' });
+    expect(f.spawnContext()?.signal).toBe(signal);
+    expect(f.approval()).toBeNull();
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.spawnContext()?.runtimeAccountId).toBe('recipient');
+  });
+  it.each([true, false])('rejects invalid %s override/released art before the ordinary birth', async override => {
+    const f = fixture();
+    const face = { shape: { v: 1, fill: ['M0 0 H90 V90 Z'], mouth: [45, 46, 0.8] } };
+    if (override) Object.assign(f.input, { face });
+    else {
+      const row = f.boundary.rows.get(releaseId)!;
+      const artifact = { v: 1 as const, state: 'released' as const, release: { ...release, content: {
+        ...release.content, identity: { ...release.content.identity, face },
+      } } };
+      f.boundary.rows.set(releaseId, { ...row, header: row.header, body: JSON.stringify(artifact) });
+    }
+    expect(await f.run()).toMatchObject({ ok: false });
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+  });
+
+  it('normalizes an explicit copy face at admission before ordinary birth', async () => {
+    const f = fixture();
+    Object.assign(f.input, { face: { shape: { v: 1, fill: ['M20 0 L100 0 L100 80 L20 80 Z'], mouth: [60, 46, 0.8] } } });
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.metadata().botFace).toMatchObject({ shape: { mouth: [45, 46, 0.8] } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('carries a generated outline from the released template into the independent Bot birth', async () => {
+    const f = fixture();
+    const face = { body: 'tall', shape: { v: 1, fill: ['M 5 15 L 85 15 L 85 85 L 5 85 Z'],
+      mouth: [45, 55, 0.8], origin: 'surprise' } } satisfies SessionBotFaceV1;
+    const row = f.boundary.rows.get(releaseId);
+    if (!row) throw new Error('Missing template release fixture');
+    const artifact = { v: 1 as const, state: 'released' as const, release: { ...release, content: {
+      ...release.content, identity: { ...release.content.identity, face },
+    } } };
+    f.boundary.rows.set(releaseId, { ...row, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) });
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.metadata().botFace).toEqual(face);
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('rewrites the birth face to the recipient pet returned by the import Action', async () => {
+    let imports = 0;
+    const pet = { accountPetId: 'recipient-capy', packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1,
+      manifest: { id: 'capy', displayName: 'Capy', description: 'A companion', spritesheetPath: 'spritesheet.webp' },
+      spritesheetAssetRef: { assetId: 'sheet', digest: 'sha256:a', sizeBytes: 3, mediaType: 'image/webp' as const },
+      digest: 'sha256:a', sizeBytes: 3, createdAt: 1, updatedAt: 1,
+      origin: { kind: 'registry' as const, sourceId: 'codex-pets', itemId: 'capy' } };
+    const f = fixture(false, false, false, false, false, false, false, {}, undefined, false, {
+      // The import executes in a client process; stub its delivery, keeping Action admission real.
+      clientActionExecute: async request => {
+        if (request.actionId !== PET_IMPORT_ACTION_ID_V1) return request.execute();
+        imports++; return { ok: true, result: { pet } };
+      },
+    });
+    const row = f.boundary.rows.get(releaseId)!;
+    const artifact = { v: 1 as const, state: 'released' as const, release: { ...release, content: {
+      ...release.content, identity: { ...release.content.identity, face: { seed: 'fallback' } },
+      pet: { name: 'Capy', source: pet.origin },
+    } } };
+    f.boundary.rows.set(releaseId, { ...row, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) });
+    const result = await f.run();
+    expect(result).toMatchObject({ ok: true, result: { petOutcome: { kind: 'added', pet } } });
+    expect(f.metadata().botFace).toEqual({ seed: 'fallback', pet: {
+      kind: 'accountPet', accountPetId: pet.accountPetId, origin: pet.origin, displayName: 'Capy',
+    } });
+    expect(imports).toBe(1);
+  });
+
+  it.each([true, false])('imports the selected template pet once and uses fallback on refusal (selected=%s)', async selected => {
+    let imports = 0;
+    const f = fixture(false, false, false, false, false, false, false, {}, undefined, false, {
+      // The client delivery boundary returns the Account service's typed refusal.
+      clientActionExecute: async request => {
+        if (request.actionId !== PET_IMPORT_ACTION_ID_V1) return request.execute();
+        imports++; return { ok: false, errorCode: 'quota_exceeded', error: 'Full' };
+      },
+    });
+    const row = f.boundary.rows.get(releaseId)!;
+    const artifact = { v: 1 as const, state: 'released' as const, release: { ...release, content: {
+      ...release.content, identity: { ...release.content.identity, face: { seed: 'fallback' } },
+      pet: { name: 'Capy', source: { kind: 'registry', sourceId: 'codex-pets', itemId: 'capy' } },
+    } } };
+    f.boundary.rows.set(releaseId, { ...row, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) });
+    Object.assign(f.input, { setup: { software: [], accounts: [], mcpServers: [], pet: selected } });
+    expect(await f.run()).toMatchObject(selected
+      ? { ok: true, result: { petOutcome: { kind: 'library_full', errorCode: 'quota_exceeded' } } }
+      : { ok: true });
+    expect(f.metadata().botFace).toEqual({ seed: 'fallback' });
+    expect(imports).toBe(selected ? 1 : 0);
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('refuses raw launch environment before finite recipient birth or content writes', async () => {
+    const f = fixture();
+    Object.assign(f.input.creation, { environmentVariables: { API_TOKEN: 'local-only-value' } });
+    expect(await f.run()).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.docs.size).toBe(0);
+  });
+
+  it('makes a second independent Bot copy in the same recipient MCP catalog', async () => {
+    const catalog: { value: McpServerCatalogV1; revision: number } = { value: { v: 1, servers: [], bindings: [] }, revision: 0 };
+    const first = fixture(false, false, false, false, true, false, false, {},
+      { catalog, baseId, sessionId });
+    const secondId = 'ae23f798-230a-42f3-931f-e38b20736333';
+    const second = fixture(false, false, false, false, true, false, false, {},
+      { catalog, baseId: secondId, sessionId: 'cm00000000000000000000002' });
+    expect(await first.run()).toMatchObject({ ok: true });
+    const copied = await second.run();
+    expect(copied, JSON.stringify(copied)).toMatchObject({ ok: true });
+    expect(catalog.value.servers.map(entry => entry.id)).toEqual([baseId, secondId]);
+    expect(new Set(catalog.value.servers.map(entry => entry.name)).size).toBe(2);
+    expect(catalog.value.bindings).toEqual([]);
+    expect(readSessionCapabilitySelectionFromMetadataV1(first.metadata()).mcp?.forceIncludeServerIds).toEqual([baseId]);
+    expect(readSessionCapabilitySelectionFromMetadataV1(second.metadata()).mcp?.forceIncludeServerIds).toEqual([secondId]);
+  });
+  it('respects the ordinary host cancellation before the first birth or content effect', async () => {
+    const stopped = new AbortController(); stopped.abort();
+    const f = fixture(false, false, false, false, true, false, false, { signal: stopped.signal });
+    expect(await f.run()).toMatchObject({ ok: false });
+    expect(f.events).toEqual([]);
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.docs.size).toBe(0);
+  });
+  it('reports accepted version only after successful launch and ignores status transport failure', async () => {
+    const f = fixture(false, false, false, false, false, true);
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.events.slice(-2)).toEqual(['launch', 'reported']);
+    const failed = fixture(true, false, false, true, false, true);
+    expect(await failed.run()).toMatchObject({ ok: false });
+    expect(failed.events).not.toContain('reported');
+  });
+  it('does not report Pending onboarding admission as completed setup and launch', async () => {
+    const f = fixture(false, false, false, false, false, true, true);
+    expect(await f.run()).toMatchObject({ ok: true, result: { type: 'success', initialInput: { status: 'accepted' } } });
+    expect(f.counts()).toEqual({ births: 1, launches: 0 });
+    expect(f.events).not.toContain('reported');
+  });
+  it.each(['failed', 'succeeded'] as const)('runs ordinary software setup after birth and content before instance settlement and Agent launch (%s)', async outcome => {
+    let settle: ((state: 'failed' | 'succeeded') => void) | undefined;
+    let enter: (() => void) | undefined;
+    let entered = new Promise<void>(resolve => { enter = resolve; });
+    let terminal = new Promise<'failed' | 'succeeded'>(resolve => { settle = resolve; });
+    const f = fixture(false, false, false, false, true, false, false, {}, undefined, false, {
+      actionOperationAction: async () => {
+        enter!();
+        const state = await terminal;
+        return ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: {
+          version: 1, operationId: 'install-git', revision: 2, actionId: 'machines.setup.apply', state,
+          scope: { accountId: 'recipient', machineId: 'machine' }, title: 'Install Git', createdAt: 1, startedAt: 1,
+          settledAt: 2, cancellation: 'supported',
+          ...(state === 'failed' ? { error: { errorCode: 'package_install_failed', error: 'Package install failed' } } : {}),
+        } });
+      },
+    });
+    // Isolate the native software retry from the separately covered MCP import.
+    const row = f.boundary.rows.get(releaseId)!;
+    const softwareRelease = { ...f.selectedRelease, content: { ...f.selectedRelease.content,
+      needs: { ...f.selectedRelease.content.needs, mcpServers: [] } } };
+    const envelope = { v: 1 as const, state: 'released' as const, release: softwareRelease };
+    f.boundary.rows.set(releaseId, { ...row, header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope) });
+    f.input.setup!.mcpServers = [];
+    const pending = f.run();
+    await Promise.race([entered, pending.then(result => { throw new Error(`Copy settled before setup: ${JSON.stringify(result)}`); })]);
+    expect(f.counts()).toEqual({ births: 1, launches: 0 });
+    expect(f.docs.size).toBe(1);
+    expect(f.metadata()).not.toHaveProperty('work.templateInstance');
+    expect(f.boundary.rows.has(baseId)).toBe(false);
+    settle!(outcome);
+    if (outcome === 'failed') {
+      expect(await pending).toMatchObject({ ok: false, errorCode: 'package_install_failed', details: { sessionId } });
+      expect(f.counts()).toEqual({ births: 1, launches: 0 });
+      expect(f.metadata()).not.toHaveProperty('work.templateInstance');
+      expect(f.boundary.rows.has(baseId)).toBe(false);
+      entered = new Promise(resolve => { enter = resolve; });
+      terminal = new Promise(resolve => { settle = resolve; });
+      const retry = f.run();
+      await Promise.race([entered, retry.then(result => { throw new Error(`Retry skipped setup: ${JSON.stringify(result)}`); })]);
+      expect(f.counts()).toEqual({ births: 1, launches: 0 });
+      expect(f.metadata()).not.toHaveProperty('work.templateInstance');
+      settle!('succeeded');
+      expect(await retry).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId } });
+      expect(f.counts()).toEqual({ births: 1, launches: 1 });
+      return;
+    }
+    expect(await pending).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.events.indexOf('software-apply')).toBeGreaterThan(f.events.indexOf('instructions-attached'));
+    expect(f.events.indexOf('software-apply')).toBeLessThan(f.events.indexOf('instance-written'));
+  });
+  it('carries the recipient Connect selection through ordinary creation', async () => {
+    const f = fixture(false, false, false, false, true);
+    const result = await f.run();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.catalog()).toMatchObject({ bindings: [], servers: [{ remote: { headers: { Authorization: { t: 'savedSecret', secretId: 'recipient-secret' } } } }] });
+    expect(readSessionCapabilitySelectionFromMetadataV1(f.metadata()).mcp?.forceIncludeServerIds).toEqual([baseId]);
+    expect(f.metadata()).toMatchObject({ work: { templateInstance: { mcpServerIds: { docs: baseId } } } });
+  });
+  it.each([true, false])('settles ordinary software Plan transport failure before birth only for software copies (software=%s)', async software => {
+    const f = fixture(false, false, false, false, software, false, false, {}, undefined, true);
+    expect(await f.run()).toMatchObject(software
+      ? { ok: false, errorCode: 'software_setup_transport_unavailable' }
+      : { ok: true });
+    expect(f.counts()).toEqual(software ? { births: 0, launches: 0 } : { births: 1, launches: 1 });
+  });
+  it('seeds real Bot memory and binary skill content with recipient inclusion and instantiator attribution before launch', async () => {
+    const f = fixture(true);
+    const result = await f.run();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.metadata()).toMatchObject({ work: { templateInstance: { skillIds: { guide: 'doc-3' }, follow: true } } });
+    expect(f.docs.get('doc-2')?.body).toContain('Prefer small changes.');
+    expect(f.docs.get('doc-3')).toMatchObject({ savedBy: { kind: 'person', accountId: 'recipient' } });
+    expect(JSON.parse(f.docs.get('doc-3')!.body!)).toMatchObject({ entries: [
+      { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=' },
+      { path: 'images/example.bin', contentBase64: 'AAH//g==', contentKind: 'binary', unixMode: 0o755 },
+    ] });
+    expect(readSessionCapabilitySelectionFromMetadataV1(f.metadata()).skills.forceIncludeSkillIds).toEqual(['doc-3']);
+    expect(f.metadata()).toMatchObject({ work: { promptStack: [
+      { id: 'session.instructions', ref: { artifactId: 'doc-1' } },
+      { id: 'session.memory', ref: { artifactId: 'doc-2' } },
+    ] } });
+    expect(f.boundary.reads).toEqual([releaseId]);
+  });
+  it('runs the captured composition under the existing parent operation before its first birth effect', async () => {
+    const f = fixture(false, true);
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.events.filter(event => event === 'operation:template.instantiate')).toHaveLength(1);
+    expect(f.events.indexOf('operation:template.instantiate')).toBeLessThan(f.events.indexOf('birth'));
+  });
+  it('awaits composition and launch instead of publishing the child-only early Session observation', async () => {
+    const f = fixture(false, false, true);
+    const result = await f.run();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+  it.each([true, 'typed'] as const)('preserves the Session inclusion cause before launch (failure=%s)', async failure => {
+    const f = fixture(true, false, false, failure);
+    expect(await f.run()).toMatchObject({ ok: false, errorCode: failure === 'typed' ? 'session_unavailable' : 'conflict',
+      details: { sessionId, resourceIds: failure === 'typed' ? ['doc-1', 'doc-2'] : ['doc-1', 'doc-2', 'doc-3'] } });
+    expect(f.counts()).toEqual({ births: 1, launches: 0 });
+    expect(f.docs.has('doc-3')).toBe(true);
+    expect(f.metadata()).not.toHaveProperty('work.templateInstance');
+    expect(f.boundary.rows.has(baseId)).toBe(false);
+  });
+  it('commits recipient content and base before real launch, under one addressed source admission', async () => {
+    const f = fixture();
+    expect(await f.run()).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
+    expect(f.boundary.reads).toEqual([releaseId]);
+    expect(f.events).toEqual(['birth', 'instructions-created', 'instructions-attached', 'instance-written', 'launch']);
+    expect(JSON.parse(f.docs.get('doc-1')!.body!)).toMatchObject({ markdown: release.content.instructions.markdown });
+    expect(JSON.parse(f.boundary.rows.get(baseId)!.body!)).toEqual({ v: 1, state: 'released', release });
+  });
+  it('rejects a changed release before birth or content writes', async () => {
+    const f = fixture(); f.input.expectedVersion = '2.0.0';
+    expect(await f.run()).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.events).toEqual([]);
+  });
+  it.each([false, true])('reviews the complete release and ordinary software plan before declining without birth (software=%s)', async software => {
+    expect(isApprovalRequiredByActionsSettings('template.instantiate', ActionsSettingsV1Schema.parse({ v: 1 }),
+      { surface: 'agent', authority: 'account_automation' })).toBe(true);
+    const f = fixture(true, false, false, false, software, false, false, {}, undefined, false,
+      { presentUserActionConfirmation: async () => false });
+    const result = await f.run(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(f.confirmations).toMatchObject([{ actionId: 'template.instantiate', preview: { hostReviewedContent: { release: f.selectedRelease } } }]);
+    if (software) expect(f.confirmations).toMatchObject([{ preview: { hostReviewedContent: { softwarePlan: {
+      desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: {
+        ref: { pluginId: 'test.tools', recipeId: 'git', revision: '1' }, inputs: {},
+      } }] } }], recipePlans: [],
+    } } } }]);
+    expect(f.approval()).toBeNull();
+    expect(f.counts()).toEqual({ births: 0, launches: 0 });
+    expect(f.docs.size).toBe(0);
+    expect(f.events).toEqual(software ? ['software-plan'] : []);
+    expect(f.boundary.rows.has(baseId)).toBe(false);
+    expect(f.boundary.reads).toEqual([releaseId]);
+  });
+});
+
+it.each([false, true])('births a Bot with unresolved source needs, paused Workflows, and display-only example (memory upkeep setting %s)', async memoryUpkeepEnabled => {
+  const needs = { ...release.content.needs, channels: [{
+    key: 'support', name: 'Support conversation', providerKinds: ['discord', 'telegram'],
+    requirement: 'optional', purpose: 'Answer questions', skipConsequence: 'No external questions',
+  }] };
+  const workedExample = { request: 'Example request that must stay on the template page',
+    reply: 'Example reply that must stay on the template page' };
+  const pausedWorkflows = [{ key: 'weekly', title: 'Weekly review', kind: 'inline',
+    definition: { version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'notice',
+      actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Review the week' } } }] },
+    trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: null } },
+  }, { key: 'memory-upkeep', kind: 'memoryUpkeep' }, {
+    key: 'fix-ci', kind: 'sourceBound', title: 'Fix a failed check',
+    source: { name: 'pull request', trigger: { kind: 'ciFailed' } },
+    definition: { version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'notice',
+      actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Review the failed check' } } }] },
+  }];
+  const f = fixture(false, false, false, false, false, false, false, {}, undefined, false, {}, { content: { needs, workedExample, pausedWorkflows }, memoryUpkeepEnabled });
+  const result = await f.run(false);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+  expect(f.metadata()).toMatchObject({ bot: { kind: 'bot' }, work: { templateInstance: { channelNeeds: needs.channels, sourceWorkflowNeeds: [pausedWorkflows[2]] } } });
+  expect(f.birthInput()).toMatchObject({ initialTriggers: [
+    { target: { kind: 'inline', definition: pausedWorkflows[0]?.definition }, trigger: { enabled: false } },
+    { target: { kind: 'inline' }, trigger: { kind: 'schedule', enabled: false } },
+  ] });
+  expect(f.birthInput()).not.toHaveProperty('initialInput');
+  expect(f.admittedWorkflows().map(automation => automation.triggers.map(trigger => trigger.trigger.enabled)))
+    .toEqual([[false], [memoryUpkeepEnabled]]);
+  expect(f.confirmations).toMatchObject([{ preview: { hostReviewedContent: { release: { content: { needs, workedExample, pausedWorkflows } } } } }]);
+  expect(f.birthInput()).toHaveProperty('initialTriggers.length', 2);
+  expect(f.onboarding()).toEqual({ templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
+  expect(JSON.parse(f.boundary.rows.get(baseId)!.body as string)).toMatchObject({ release: { content: { workedExample } } });
+});

@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
-
-vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), isAxiosError: () => false } }));
+import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
+import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { evaluateWorkflowCondition } from './input';
+import type { WorkflowCondition, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 const sessionId = 'c123456789012345678901234';
 const credentials = { token: 'token', encryption: null } as const;
@@ -11,9 +15,72 @@ const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
 let goal: Record<string, unknown>;
 
 describe('production workflow session context', () => {
+  it('reads each demanded source once per condition and observes new facts next evaluation', async () => {
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    const runtime = { inputs: {}, resolveResult: async () => null,
+      resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }), ...reader };
+    const usage = { kind: 'session_context_field', field: 'usage.tokensUsed' } as const;
+    const budget = { kind: 'session_context_field', field: 'goal.tokenBudget' } as const;
+    const condition: WorkflowCondition = { kind: 'all', conditions: [
+      { kind: 'exists', value: usage }, { kind: 'exists', value: budget },
+      { kind: 'compare', operator: 'gte', left: usage, right: budget },
+    ] };
+    expect(await evaluateWorkflowCondition(condition, runtime)).toBe(false);
+    const sessionReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
+      !String(url).endsWith('/currentness'));
+    expect(sessionReads()).toHaveLength(1);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    goal.tokenBudget = 2;
+    expect(await evaluateWorkflowCondition(condition, runtime)).toBe(true);
+    expect(sessionReads()).toHaveLength(2);
+    expect(axios.post).toHaveBeenCalledTimes(2);
+    vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { v: 1,
+      totals: { eventCount: 1, tokens: { ...tokens, total: 1 }, cost } } });
+    expect(await evaluateWorkflowCondition(condition, runtime)).toBe(false);
+    expect(sessionReads()).toHaveLength(3);
+    expect(axios.post).toHaveBeenCalledTimes(3);
+    vi.mocked(axios.post).mockClear();
+    expect(await evaluateWorkflowCondition({ kind: 'exists', value: budget }, runtime)).toBe(true);
+    expect(axios.post).not.toHaveBeenCalled();
+    vi.mocked(axios.get).mockClear();
+    expect(await evaluateWorkflowCondition({ kind: 'any', conditions: [
+      { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
+      condition,
+    ] }, runtime)).toBe(true);
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  it('shares demanded Session sources across stop arms through the coordinator', async () => {
+    goal.tokenBudget = 2;
+    const budget = { kind: 'session_context_field', field: 'goal.tokenBudget' } as const;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+      blocks: [{ kind: 'loop', id: 'rounds', body: [{ kind: 'step', id: 'work',
+        document: { text: 'work', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+        execution: { conversation: { kind: 'fresh' } } }], repetition: { kind: 'until', maxIterations: 2,
+        stopWhen: { kind: 'any', conditions: [
+          { kind: 'compare', operator: 'eq', left: budget, right: { kind: 'literal', value: 0 } },
+          { kind: 'compare', operator: 'gte', left: { kind: 'session_context_field', field: 'usage.tokensUsed' }, right: budget },
+        ] } } }],
+    };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({ store,
+      sessionContext: createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId }),
+      executeStep: async params => { await params.beforeInputAdmission(); return { kind: 'completed', result: 'worked' }; },
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
+    });
+    await expect(coordinator.run({ runId: 'session-sources', definition, inputs: {}, originSessionId: sessionId,
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    })).resolves.toEqual({ state: 'succeeded' });
+    expect([...store.records.values()].find(row => row.blockId === 'rounds' && !row.frame)?.container?.closing)
+      .toMatchObject({ outcome: { kind: 'stop_condition', arm: 1 } });
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => !String(url).endsWith('/currentness'))).toHaveLength(1);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
-    vi.mocked(axios.get).mockReset();
-    vi.mocked(axios.post).mockReset();
+    vi.spyOn(axios, 'get');
+    vi.spyOn(axios, 'post');
     goal = { id: 'goal', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship', updatedAt: 10,
       tokenBudget: 50, tokensUsed: 9999, startedAt: 5, createdAt: 1 };
     vi.mocked(axios.get).mockImplementation(async (url) => {
@@ -49,6 +116,68 @@ describe('production workflow session context', () => {
     await expect(reader.resolveSessionContextField('goal.tokenBudget')).resolves.toBe(50);
   });
 
+  it('keeps scoped usage and the goal when a Judge drops the over-budget transcript and records its decision', async () => {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (String(url).includes('/messages')) return { status: 200, data: { messages: [{
+        id: 'old', seq: 1, createdAt: 1, messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text',
+          text: 'x'.repeat(MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES + 1) } } },
+      }], hasMore: false } };
+      return get(url, config);
+    });
+    const body: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'step' }> = {
+      kind: 'step', id: 'work', document: { text: 'work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } },
+    };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+      blocks: [{ kind: 'loop', id: 'rounds', body: [body], repetition: {
+        kind: 'evaluate', maxIterations: 2, history: 'none', evaluator: { ...body, id: 'judge',
+          input: [{ kind: 'session_context', recentTurns: 1 }], result: { kind: 'decision', decisions: ['continue', 'done', 'stuck'] } },
+      } }],
+    };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const expectedContext = expect.objectContaining({
+      goal: expect.objectContaining({ title: 'Ship', tokenBudget: 50 }),
+      usage: { kind: 'accounted', tokensUsed: 3 }, turns: [], truncated: true,
+    });
+    const coordinator = createTestWorkflowCoordinator({ store,
+      sessionContext: createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId }),
+      // Simulate the external Judge only after the real context reader and materializer prepare its input.
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        if (params.step.id !== 'judge') return { kind: 'completed', result: 'worked' };
+        expect(params.input.values).toContainEqual(expectedContext);
+        return { kind: 'completed', resultEncoding: 'typed', result: { decision: 'done', reason: 'target met' },
+          usage: { inputTokens: 8, outputTokens: 3 } };
+      },
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
+    });
+    await expect(coordinator.run({ runId: 'judge-context', definition, inputs: {}, originSessionId: sessionId,
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    })).resolves.toEqual({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === 'judge')).toMatchObject({ lifecycle: 'completed',
+      input: { input: expect.arrayContaining([expectedContext]) }, usage: { inputTokens: 8, outputTokens: 3 } });
+    expect([...store.records.values()].find(row => row.blockId === 'rounds' && !row.frame)?.container?.closing)
+      .toMatchObject({ outcome: { kind: 'decision', value: 'done', reason: 'target met' } });
+  });
+
+  it.each([
+    { name: 'parts-only', usageTokens: { ...createEmptyUsageTokens(), input: 4, output: 2 }, expected: 6 },
+    { name: 'mixed reported and parts-only', usageTokens: addUsageMeasuredTokens(tokens,
+      { ...createEmptyUsageTokens(), input: 4, output: 2 }), expected: 9 },
+    { name: 'measured zero', usageTokens: { ...createEmptyUsageTokens(), input: 0 }, expected: 0 },
+  ])('accounts for $name usage in context and demanded fields', async ({ usageTokens, expected }) => {
+    vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { v: 1,
+      totals: { eventCount: 1, tokens: usageTokens, cost } } });
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    await expect(reader.resolveSessionContext(0)).resolves.toMatchObject({
+      usage: { kind: 'accounted', tokensUsed: expected },
+    });
+    await expect(reader.resolveSessionContextField('usage.tokensUsed')).resolves.toBe(expected);
+  });
+
   it('retains a committed tool-only turn without inventing transcript text', async () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
@@ -59,17 +188,48 @@ describe('production workflow session context', () => {
       .resolveSessionContext(1)).resolves.toMatchObject({ turns: [{ initiator: 'workflow', text: '' }], truncated: false });
   });
 
-  it('selects the most recent committed turns and returns them oldest first', async () => {
+  it('admits transport once for a context read spanning multiple transcript pages', async () => {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    let pages = 0;
+    const totalMessages = SESSION_TRANSCRIPT_GET_MAX_LIMIT + 1;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/turns')) {
+        return { status: 200, data: { v: 1, sessionId, updatedAt: totalMessages + 1, turns: [
+          { turnId: 'turn-1', initiator: 'workflow', status: 'completed', startedAt: 1, updatedAt: totalMessages + 1,
+            transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: totalMessages } },
+        ] } };
+      }
+      if (String(url).includes('/messages')) {
+        pages++;
+        const query = new URL(String(url)).searchParams;
+        const before = Number(query.get('beforeSeq') ?? totalMessages + 1);
+        const limit = Number(query.get('limit') ?? SESSION_TRANSCRIPT_GET_MAX_LIMIT);
+        const seqs = Array.from({ length: Math.min(limit, before - 1) }, (_, i) => before - i - 1);
+        const hasMore = seqs[seqs.length - 1] > 1;
+        return { status: 200, data: { messages: seqs.map(seq => ({ id: `row-${seq}`, seq, createdAt: seq,
+          messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: `text-${seq}` } } } })),
+          hasMore, nextBeforeSeq: hasMore ? seqs[seqs.length - 1] : null } };
+      }
+      return get(url, config);
+    });
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    const context = await reader.resolveSessionContext(1);
+    expect(pages).toBe(Math.ceil(totalMessages / 100));
+    expect(context.turns[0]?.text.startsWith('text-1\n\ntext-2\n\ntext-3')).toBe(true);
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption/currentness'))).toHaveLength(1);
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => !String(url).includes('/messages')
+      && !String(url).endsWith('/turns') && !String(url).endsWith('/currentness'))).toHaveLength(1);
+  });
+
+  it('joins the owner-selected recent committed turns in their published order', async () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
       if (String(url).endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 6, turns: [
-        { turnId: 'active', initiator: 'user', status: 'in_progress', startedAt: 5, updatedAt: 6,
-          transcriptAnchors: { startSeqInclusive: 5, endSeqInclusive: null } },
-        { turnId: 'new', initiator: 'workflow', status: 'completed', startedAt: 3, updatedAt: 4,
-          transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 3 } },
         { turnId: 'old', initiator: 'user', status: 'completed', startedAt: 1, updatedAt: 2,
           transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 1 } },
-      ] } };
+        { turnId: 'new', initiator: 'workflow', status: 'completed', startedAt: 3, updatedAt: 4,
+          transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 3 } },
+      ].slice(-Number(config?.params?.recentCommittedTurns)) } };
       return get(url, config);
     });
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
@@ -77,6 +237,32 @@ describe('production workflow session context', () => {
     await expect(reader.resolveSessionContext(2)).resolves.toMatchObject({ turns: [
       { initiator: 'user', text: 'old' }, { initiator: 'workflow', text: 'new' },
     ] });
+  });
+
+  it.each([3, 300])('downloads only demanded recent committed turns from a %i-turn history', async historySize => {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    let deliveredTurns = 0;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/turns')) {
+        const all = Array.from({ length: historySize }, (_, i) => ({ turnId: `turn-${i}`, initiator: 'workflow',
+          status: 'completed', startedAt: i, updatedAt: i,
+          transcriptAnchors: { startSeqInclusive: i + 1, endSeqInclusive: i + 1 } }));
+        const demanded = config?.params?.recentCommittedTurns;
+        const turns = typeof demanded === 'number' ? all.slice(-demanded) : all;
+        deliveredTurns += turns.length;
+        return { status: 200, data: { v: 1, sessionId, updatedAt: historySize, turns } };
+      }
+      if (String(url).includes('/messages')) return { status: 200, data: { messages: [historySize, historySize - 1].map(seq => ({
+        id: `row-${seq}`, seq, createdAt: seq, messageRole: 'agent',
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: `text-${seq}` } } },
+      })), hasMore: false } };
+      return get(url, config);
+    });
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    const value = await reader.resolveSessionContext(2);
+    expect(value.turns).toEqual([historySize - 1, historySize].map(seq => ({ initiator: 'workflow', text: `text-${seq}` })));
+    expect(deliveredTurns).toBe(2);
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/turns'))).toHaveLength(1);
   });
 
   it('fails preparation for unknown committed turn facts or an origin on a different Machine', async () => {
@@ -98,6 +284,8 @@ describe('production workflow session context', () => {
   it('distinguishes no usage and missing goal times from a failed usage read', async () => {
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { v: 1, totals: { eventCount: 0, tokens: { ...tokens, total: 0 }, cost } } });
+    await expect(reader.resolveSessionContext(0)).resolves.toMatchObject({ usage: { kind: 'unavailable' }, turns: [] });
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { v: 1, totals: { eventCount: 1, tokens: createEmptyUsageTokens(), cost } } });
     await expect(reader.resolveSessionContext(0)).resolves.toMatchObject({ usage: { kind: 'unavailable' }, turns: [] });
     delete goal.startedAt;
     delete goal.createdAt;

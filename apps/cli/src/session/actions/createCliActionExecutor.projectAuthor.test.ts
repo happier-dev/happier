@@ -140,7 +140,10 @@ function serviceControl(action: 'stop_managed' | 'restart_managed') {
     const request = LocalServiceActionRequestV1Schema.parse({ requestId: `author-${action}`, action, target: { kind: 'managed_service' as const,
         machineId: workspace.machineId, managedServiceId: 'actual-instance', cwd: workspace.rootPath,
         declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'manifest' as const, name: 'web' } } } });
-    return { ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) };
+    if (request.target.kind !== 'managed_service') throw new Error('Expected a managed service target');
+    const { cwd, declaration } = request.target;
+    if (!cwd || !declaration) throw new Error('Expected a project service declaration and working directory');
+    return { ...request, target: { ...request.target, cwd, declaration }, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) };
 }
 
 describe('public Project author Actions through the real CLI host', () => {
@@ -203,7 +206,8 @@ describe('public Project author Actions through the real CLI host', () => {
             const current = recovered.lease.captureNativeServiceLifecycle(instance, { root });
             if (current.kind !== 'ready') throw new Error(current.code);
             releases.push(current.release);
-            expect(await current.lifecycle.stop({ ...instance, nativeResourceId: 'another-resource' })).toEqual({ status: 'unsupported' });
+            await expect(current.lifecycle.stop({ ...instance, nativeResourceId: 'another-resource' }))
+                .rejects.toMatchObject({ code: 'native_adapter_reference_mismatch' });
             expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual({ phase: 'running' });
             expect(await current.lifecycle.inspect(instance)).toMatchObject({ phase: 'running' });
             expect(await current.lifecycle.stop(instance)).toEqual({ status: 'stopped' });

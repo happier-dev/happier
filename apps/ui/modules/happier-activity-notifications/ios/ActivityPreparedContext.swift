@@ -13,6 +13,7 @@ struct ActivityPreparedHomeContext: Equatable {
   let registrationId: String
   let pushToken: String
   let previewCeiling: String
+  let sessionSelfWrappingKey: String?
 }
 
 enum ActivityPreparedContext {
@@ -41,20 +42,34 @@ enum ActivityPreparedContext {
             let previewCeiling = requiredString(row["previewCeiling"]),
             ["status_only", "title_only", "include_preview"].contains(previewCeiling) else { return nil }
       let machineKey: String?
+      var sessionSelfWrappingKey: String?
       if encryptionMode == "plain" {
         guard exactKeys(credential, ["token", "encryptionMode"]) else { return nil }
         machineKey = nil
       } else if encryptionMode == "legacy_e2ee" || encryptionMode == "e2ee" {
-        guard exactKeys(credential, ["token", "encryptionMode", "machineKey"]),
-              let preparedMachineKey = requiredString(credential["machineKey"]) else { return nil }
-        machineKey = preparedMachineKey
+        var keys: Set<String> = ["token", "encryptionMode"]
+        if credential["machineKey"] != nil {
+          keys.insert("machineKey")
+          guard let text = requiredString(credential["machineKey"]) else { return nil }
+          machineKey = text
+        } else {
+          machineKey = nil
+        }
+        if credential["sessionSelfWrappingKey"] != nil {
+          keys.insert("sessionSelfWrappingKey")
+          guard let text = requiredString(credential["sessionSelfWrappingKey"]),
+                let bytes = Data(base64Encoded: text), bytes.count == 32, bytes.base64EncodedString() == text else { return nil }
+          sessionSelfWrappingKey = text
+        }
+        guard exactKeys(credential, keys), machineKey != nil || sessionSelfWrappingKey != nil else { return nil }
       } else { return nil }
       let identity = serverId + "\u{0}" + accountId
       guard seen.insert(identity).inserted else { return nil }
       homes.append(ActivityPreparedHomeContext(serverId: serverId, apiEndpoint: endpoint, accountId: accountId,
         token: token, encryptionMode: encryptionMode, machineKey: machineKey, settingsVersion: settingsVersion,
         accountEncryptionVersion: accountEncryptionVersion,
-        registrationId: registrationId, pushToken: pushToken, previewCeiling: previewCeiling))
+        registrationId: registrationId, pushToken: pushToken, previewCeiling: previewCeiling,
+        sessionSelfWrappingKey: sessionSelfWrappingKey))
     }
     return homes
   }
@@ -125,6 +140,7 @@ enum ActivityPreparedContext {
   private static func credentialObject(_ home: ActivityPreparedHomeContext) -> [String: Any] {
     var credential: [String: Any] = ["token": home.token, "encryptionMode": home.encryptionMode]
     if let machineKey = home.machineKey { credential["machineKey"] = machineKey }
+    if let sessionSelfWrappingKey = home.sessionSelfWrappingKey { credential["sessionSelfWrappingKey"] = sessionSelfWrappingKey }
     return credential
   }
 

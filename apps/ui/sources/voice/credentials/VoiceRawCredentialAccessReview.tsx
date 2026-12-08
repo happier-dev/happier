@@ -3,10 +3,12 @@ import { View } from 'react-native';
 
 import type {
   DaemonVoiceClientRawCredentialAuthorizationV1,
-  DaemonVoiceClientRawCredentialReviewV1,
-  PluginContributionIdentityV1,
+  DaemonVoiceClientRawCredentialReviewV1} from '@happier-dev/protocol/daemon/voiceCredentials';
+import type {
+  PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
   VoiceRawCredentialGrantDeclaration,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/voice';
 
 import { PluginPermissionGrantSheet } from '@/components/plugins/permissions/PluginPermissionGrantSheet';
 import { Item } from '@/components/ui/lists/Item';
@@ -31,6 +33,7 @@ import {
   rawCredentialAuthorizationClient,
   type RawCredentialAuthorizationClient,
 } from './rawCredentialAuthorizationClient';
+import type { projectVoiceCredentialAccessReviewRequirement } from './credentialReadiness';
 
 type AuthorizationInspection = Readonly<{
   authorization: DaemonVoiceClientRawCredentialAuthorizationV1;
@@ -40,6 +43,7 @@ type AuthorizationInspection = Readonly<{
 export type VoiceRawCredentialAccessReviewProps = Readonly<{
   contribution: PluginContributionIdentityV1;
   rawGrant: VoiceRawCredentialGrantDeclaration;
+  grantRequirement?: ReturnType<typeof projectVoiceCredentialAccessReviewRequirement>;
   client?: Pick<RawCredentialAuthorizationClient, 'inspect' | 'request'>;
   actions?: PluginPermissionGrantActions;
   testID?: string;
@@ -138,7 +142,7 @@ export function createVoiceRawCredentialReviewDetailRows(
 export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessReviewProps) {
   const client = props.client ?? rawCredentialAuthorizationClient;
   const scope = useActiveServerAccountScope();
-  const { executeValue } = useMountedActionExecution(scope, { openOnRequest: true });
+  const { executeValue } = useMountedActionExecution(scope);
   const defaultActions = React.useMemo(() => createPluginPermissionGrantActions({
     execute: executeValue,
   }), [executeValue]);
@@ -150,11 +154,13 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
   const purposes = React.useSyncExternalStore(subscribeConnectedAccountCatalogSnapshots, readPurposes, readPurposes);
   const readSavedSecrets = React.useCallback(() => getSavedSecretCatalogSnapshot(scope), [scope]);
   const savedSecrets = React.useSyncExternalStore(subscribeSavedSecretCatalogSnapshots, readSavedSecrets, readSavedSecrets);
+  const linked = props.grantRequirement === 'linked';
   const [inspection, setInspection] = React.useState<AuthorizationInspection | null>(null);
   const [unavailable, setUnavailable] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
 
   const inspect = React.useCallback(async (signal?: AbortSignal): Promise<AuthorizationInspection | null> => {
+    if (linked) return null;
     try {
       const response = await client.inspect(props.contribution, props.rawGrant, signal);
       const next = Object.freeze({
@@ -170,7 +176,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
       setUnavailable(true);
       return null;
     }
-  }, [client, props.contribution, props.rawGrant]);
+  }, [client, linked, props.contribution, props.rawGrant]);
 
   // The selected credential and target determine authorization. Whole-document
   // CAS revisions include unrelated preferences; the credential owners provide
@@ -181,7 +187,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
     return () => controller.abort();
   }, [inspect, scope, voice, voiceSettingsV1, secrets, purposes, savedSecrets]);
 
-  const listInput = React.useMemo(() => inspection ? ({
+  const listInput = React.useMemo(() => !linked && inspection && inspection.authorization.grantRequirement !== 'linked' ? ({
     pluginId: inspection.authorization.pluginId,
     capability: inspection.authorization.capability,
     targetScope: inspection.authorization.targetScope,
@@ -189,26 +195,17 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
     includeRevoked: false,
     includeResolvedRequests: false,
     limit: 200,
-  } as const) : null, [inspection]);
+  } as const) : null, [inspection, linked]);
   const permissionGrants = usePluginPermissionGrants({
     actions,
-    enabled: inspection !== null,
+    enabled: listInput !== null,
     listInput,
   });
-  /**
-   * Grants and requests are listed Account-wide so the management surfaces can
-   * show every device's approval. This surface is not one of those: it acts for
-   * the one selected daemon, so it must read, decide and revoke only the row
-   * that daemon's own installation approved. Taking the first Account-wide
-   * match would let one machine's approval read as this machine's, and would
-   * revoke another device's grant.
-   */
   const authorityIdentity = React.useMemo(() => inspection ? ({
     pluginId: inspection.authorization.pluginId,
     capability: inspection.authorization.capability,
     targetScope: inspection.authorization.targetScope,
     subject: inspection.authorization.subject,
-    authoritySource: inspection.authorization.authoritySource,
   } as const) : null, [inspection]);
   const activeGrant = React.useMemo(() => authorityIdentity
     ? selectPluginPermissionGrants(permissionGrants.state, authorityIdentity)[0] ?? null
@@ -286,6 +283,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
     await decide();
   }, [inspect, inspection]);
 
+  if (linked || inspection?.authorization.grantRequirement === 'linked') return null;
   const details = inspection ? createVoiceRawCredentialReviewDetailRows(inspection) : [];
   return (
     <View>
@@ -301,7 +299,6 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
             : t('settingsVoice.externalCredentials.reviewRequired')}
         loading={!unavailable && (!inspection || !grantStateReady || busy)}
         disabled={unavailable || !inspection || !grantStateReady || busy}
-        destructive={isGranted}
         onPress={onPress}
       />
       {inspection && pendingRequest ? (

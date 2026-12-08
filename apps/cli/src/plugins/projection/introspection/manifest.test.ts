@@ -131,7 +131,7 @@ describe('manifest contribution introspection', () => {
           icon: 'search',
           triggers: ['$'],
         }],
-        voiceModelPacks: [],
+        modelPacks: [],
       },
     });
 

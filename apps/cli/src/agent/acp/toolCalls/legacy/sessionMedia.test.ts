@@ -1,3 +1,5 @@
+import { serialize } from 'node:v8';
+
 import { describe, expect, it } from 'vitest';
 
 import type { AgentMessage } from '@/agent/core';
@@ -5,6 +7,35 @@ import { AcpToolCallAccumulator } from '../AcpToolCallAccumulator';
 import { LegacyAcpSessionMediaPublisher } from './sessionMedia';
 
 describe('LegacyAcpSessionMediaPublisher', () => {
+    it('retains a compact fingerprint per media revision across a long Session', () => {
+        let mediaEvents = 0;
+        const publisher = new LegacyAcpSessionMediaPublisher((message) => {
+            if (message.type === 'event' && message.name === 'session_media') mediaEvents += 1;
+        });
+        const bytes = Buffer.alloc(32 * 1024);
+        bytes.set([0xff, 0xd8, 0xff]);
+        const image = (data: string) => [{ type: 'image', data, mimeType: 'image/jpeg' }];
+        const media = image(bytes.toString('base64'));
+        bytes[3] = 1;
+        const revisedMedia = image(bytes.toString('base64'));
+        const result = (index: number) => ({
+            sessionId: 'session', turnId: 'turn', sidechainId: null, toolCallId: `image-${index}`,
+            localId: `result-${index}`, callLocalId: `call-${index}`, toolName: 'capture',
+            status: 'completed' as const, isError: false, observedAtMs: index,
+        });
+        for (let index = 0; index < 256; index += 1) publisher.publish(result(index), media, null);
+        publisher.publish(result(0), media, null);
+        publisher.publish(result(0), revisedMedia, null);
+        publisher.publish(result(0), revisedMedia, null);
+        publisher.publish(result(0), media, null);
+
+        expect(mediaEvents).toBe(257);
+        expect(publisher.size).toBe(257);
+        const retainedBytes = serialize(publisher['publishedFingerprints']).byteLength;
+        console.info(`NA-12 media revisions=${publisher.size} retained serialized bytes=${retainedBytes}`);
+        expect(retainedBytes).toBeLessThanOrEqual(257 * 72);
+    });
+
     it('deduplicates all published media until the owning session resets', () => {
         const messages: AgentMessage[] = [];
         const publisher = new LegacyAcpSessionMediaPublisher((message) => messages.push(message));

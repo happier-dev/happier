@@ -7,10 +7,10 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionMessageRefV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { db } from '@/storage/db';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
-import { auth } from '@/app/auth/auth';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
@@ -18,7 +18,7 @@ import { inTx } from '@/storage/inTx';
 import { createArtifactTx } from './artifactWriteService';
 import { createSessionMessageFromPending } from '@/app/session/pending/pendingMessageTranscriptCommit';
 import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
-import { inviteDiscussionParticipant, removeDiscussionParticipant } from '@/app/discussions/accessService';
+import { removeDiscussionParticipant } from '@/app/discussions/accessService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { createArtifactHttpMutation, updateArtifactHttpMutation } from './artifactMutationHttpResponse';
@@ -79,11 +79,11 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
         const writer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const original = await source(owner.id);
         const other = await source(owner.id);
-        const grant = await db.sessionShare.create({ data: { sessionId: original.session.id, sharedByUserId: owner.id,
-            sharedWithUserId: writer.id, accessLevel: 'view' } });
+        const grant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: original.session.id, createdByAccountId: owner.id,
+            accountId: writer.id, accessLevel: 'view' } });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             for (const ref of [{ ...original.ref, messageId: other.message.id }, original.ref]) {
-                if (ref.messageId === original.ref.messageId) await db.sessionShare.delete({ where: { id: grant.id } });
+                if (ref.messageId === original.ref.messageId) await db.sessionGrant.delete({ where: { principalKind: 'account', id: grant.id } });
                 const id = randomUUID();
                 const response = await app.inject({ method: 'POST', url: memoryDecisionCreateUrl, headers: { ...protocolHeaders, 'x-test-user-id': writer.id },
                     payload: { id, header: plain({ kind: 'memory_doc.v1' }), body: plain({ body: 'decision' }),
@@ -100,7 +100,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const original = await source(owner.id);
         const memory = await artifact(owner.id);
-        await db.artifactAccountGrant.create({ data: { artifactId: memory.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: memory.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const write = () => app.inject({ method: 'POST', url: `/v1/artifacts/${memory.id}/memory-decision`, headers: { ...protocolHeaders, 'x-test-user-id': owner.id },
                 payload: { body: plain({ body: 'decision' }), expectedBodyVersion: 1, memoryDecisionSource: original.ref } });
@@ -108,7 +108,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             expect(denied.statusCode, denied.body).toBe(403);
             expect(denied.json()).toEqual({ error: 'memory_decision_disclosure_denied' });
             expect(await db.artifact.findUnique({ where: { id: memory.id }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
-            await db.sessionShare.create({ data: { sessionId: original.session.id, sharedByUserId: owner.id, sharedWithUserId: reader.id, accessLevel: 'view' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: original.session.id, createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
             const publication = await db.publicSessionShare.create({ data: { artifactId: memory.id,
                 tokenHash: randomBytes(32), createdByUserId: owner.id } });
             const publicDenied = await write();
@@ -125,6 +125,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
     it('saves exact Discussion sources and denies wrong, revoked and broader-audience sources without writes', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, reader.id);
         const authentication = createPresentUserSessionAccessAuthentication();
         const docOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const sourceDoc = await inTx(tx => createArtifactTx(tx, { actorUserId: docOwner.id, artifactId: randomUUID(),
@@ -134,7 +135,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
         if (!sourceDoc.ok) throw new Error(sourceDoc.error);
         const doc = { ref: { kind: 'doc' as const, serverId: 'test-home', artifactId: sourceDoc.artifact.id },
             revision: { headerVersion: sourceDoc.artifact.headerVersion, bodyVersion: sourceDoc.artifact.bodyVersion } };
-        for (const accountId of [owner.id, reader.id]) await db.artifactAccountGrant.create({ data: {
+        for (const accountId of [owner.id, reader.id]) await db.artifactGrant.create({ data: { principalKind: 'account' as const,
             artifactId: doc.ref.artifactId, accountId, accessLevel: 'view', createdByAccountId: docOwner.id,
         } });
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
@@ -181,7 +182,13 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             expect(unanchored.statusCode, unanchored.body).toBe(200);
             expect(await db.artifact.findUnique({ where: { id: unanchoredId }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
 
-            await db.artifactAccountGrant.create({ data: { artifactId: memory.id, accountId: reader.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: memory.id, accountId: reader.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+            // A new passage thread already includes the Doc's readers, so the reader is a source participant.
+            // Only an Account outside the Discussion makes this Memory's audience broader than its source.
+            expect(await db.discussionGrant.findFirst({ where: { discussionId, principalKind: 'account', accountId: reader.id },
+                select: { id: true } })).not.toBeNull();
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: memory.id, accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id } });
             const update = (actorAccountId: string, ref = memoryDecisionSource, expectedBodyVersion = 1) => app.inject({ method: 'POST', url: `/v1/artifacts/${memory.id}/memory-decision`,
                 headers: { ...protocolHeaders, 'x-test-user-id': actorAccountId },
                 payload: { body: plain({ body: 'decision' }), expectedBodyVersion, memoryDecisionSource: ref } });
@@ -189,10 +196,9 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             expect(broader.statusCode, broader.body).toBe(403);
             expect(broader.json()).toEqual({ error: 'memory_decision_disclosure_denied' });
             expect(await db.artifact.findUnique({ where: { id: memory.id }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
-            expect(await inviteDiscussionParticipant({ actorAccountId: owner.id, discussionId, authentication,
-                request: { participant: { kind: 'account', accountId: reader.id } } })).toMatchObject({ ok: true });
+            await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: memory.id, accountId: outsider.id } } });
             // The saver still reads the Doc; only the other Memory/Discussion member loses its source grant.
-            await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
+            await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
             const beforeDenied = await db.artifact.findUniqueOrThrow({ where: { id: memory.id } });
             for (const ref of [memoryDecisionSource, inheritedSource]) {
                 const docDenied = await update(owner.id, ref);
@@ -200,7 +206,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
                 expect(docDenied.json()).toEqual({ error: 'memory_decision_disclosure_denied' });
                 expect(await db.artifact.findUniqueOrThrow({ where: { id: memory.id } })).toEqual(beforeDenied);
             }
-            await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId, accountId: reader.id,
+            await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: reader.id,
                 accessLevel: 'view', createdByAccountId: docOwner.id } });
             const shared = await update(reader.id);
             expect(shared.statusCode, shared.body).toBe(200);
@@ -208,7 +214,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             const inherited = await update(owner.id, inheritedSource, 2);
             expect(inherited.statusCode, inherited.body).toBe(200);
             expect(await db.artifact.findUnique({ where: { id: memory.id }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 3 });
-            await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: owner.id } } });
+            await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: owner.id } } });
             const sourceRevokedId = randomUUID();
             const sourceRevoked = await app.inject({ method: 'POST', url: memoryDecisionCreateUrl,
                 headers: { ...protocolHeaders, 'x-test-user-id': owner.id }, payload: { id: sourceRevokedId,
@@ -236,7 +242,7 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
         const id = randomUUID();
         const header = privacyKit.encodeBase64(new TextEncoder().encode('opaque-header'));
         const body = privacyKit.encodeBase64(new TextEncoder().encode('opaque-decision-body'));
-        const dataEncryptionKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const dataEncryptionKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })));
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: memoryDecisionCreateUrl, headers: { ...protocolHeaders, 'x-test-user-id': owner.id },
@@ -251,9 +257,8 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const original = await source(owner.id);
         const memory = await artifact(owner.id);
-        await db.artifactAccountGrant.create({ data: { artifactId: memory.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const socket = Object.assign(createAuthenticatedFakeSocket(), { handshake: { auth: { token } }, disconnect: vi.fn() });
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: memory.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const socket = createAuthenticatedFakeSocket({ data: { userId: owner.id, authTokenKind: 'account' } });
         artifactUpdateHandler(owner.id, socket as unknown as Socket);
         const payload = { artifactId: memory.id, body: { data: plain({ body: 'decision' }), expectedVersion: 1 }, memoryDecisionSource: original.ref };
         const denied = vi.fn();

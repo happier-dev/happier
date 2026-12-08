@@ -1,11 +1,16 @@
+import { setupDiscordNotificationDestination, sendDiscordNotification } from './discordActions.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
+  ConversationProviderConnectionsInvalidatedV1Schema,
   ConversationProvidersContributionProtocolV1,
 } from '@happier-dev/channels-protocol/v1';
 
@@ -17,12 +22,15 @@ import {
   DISCORD_CHANNEL_ACTION_IDS,
   DISCORD_GATEWAY_BACKGROUND_SERVICE_ID,
   DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID,
+  DISCORD_HOME_GATEWAY_ACTION_ID,
+  DISCORD_HOME_GATEWAY_WEBHOOK_ID,
   DISCORD_PLUGIN_ID,
 } from './discordPluginConstants.js';
 import {
   deliverDiscordMessage,
   fetchDiscordAttachment,
   resolveDiscordEndpoint,
+  resolveDiscordPrincipal,
   setupDiscordChannels,
   testDiscordConnection,
   DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA,
@@ -33,6 +41,7 @@ import {
 } from './discordGatewaySupervisor.js';
 import {
   DISCORD_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
+  DISCORD_AUTOMATION_MESSAGE_SOURCES_ACTION_ID,
   DISCORD_AUTOMATION_MESSAGE_EVENT_ID,
   DISCORD_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
   DISCORD_AUTOMATION_MESSAGE_SOURCE_CONFIG_SCHEMA,
@@ -43,19 +52,22 @@ import {
   DISCORD_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
   DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
   setupDiscordAutomationMessageSource,
+  readDiscordMessageObservationSources,
 } from './discordAutomationEvent.js';
 import { admitDiscordAutomationEvent } from './discordAutomationEventAdmission.js';
-import { DISCORD_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+import { receiveDiscordHomeGatewayDelivery } from './homeGatewayWebhookAction.js';
+
 
 const discordProviderProtocol = ConversationProvidersContributionProtocolV1;
 const discordProviderOperations = discordProviderProtocol.operations;
 
 const connectionTestOperation = discordProviderOperations.connectionTest;
 const endpointResolveOperation = discordProviderOperations.endpointResolve;
+const principalResolveOperation = discordProviderOperations.principalResolve;
 const messageDeliverOperation = discordProviderOperations.messageDeliver;
 const attachmentFetchOperation = discordProviderOperations.attachmentFetch;
-const connectionStopOperation = discordProviderOperations.connectionStop;
 const automationEventAdmitOperation = discordProviderOperations.automationEventAdmit;
+const messageObservationSourcesOperation = discordProviderOperations.messageObservationSources;
 
 /**
  * The setup handler reads the same declaration, so the manifest the host
@@ -81,12 +93,11 @@ const DISCORD_GATEWAY_WORKER_ATTEMPT_INPUT_SCHEMA = {
 
 type DiscordGatewayActivationBindings = Readonly<{
   run: DiscordGatewaySupervisor['run'];
-  invalidateConnections(): void;
+  invalidateConnections: DiscordGatewaySupervisor['invalidateConnections'];
   runWorkerAttempt: (
     input: unknown,
     context: Parameters<DiscordGatewaySupervisor['runWorkerAttempt']>[1],
   ) => Promise<void>;
-  stop: DiscordGatewaySupervisor['stop'];
   setup(): () => Promise<void>;
 }>;
 
@@ -106,8 +117,8 @@ function createDiscordGatewayActivationBindings(): DiscordGatewayActivationBindi
   };
 
   return Object.freeze({
-    invalidateConnections() {
-      currentSupervisor?.invalidateConnections();
+    invalidateConnections(connectionId) {
+      currentSupervisor?.invalidateConnections(connectionId);
     },
     async run(context) {
       await requireCurrentSupervisor().run(context);
@@ -117,9 +128,6 @@ function createDiscordGatewayActivationBindings(): DiscordGatewayActivationBindi
         ConversationProviderConnectionReconciliationSnapshotV1Schema.parse(input),
         context,
       );
-    },
-    async stop(input, context) {
-      return await requireCurrentSupervisor().stop(input, context);
     },
     setup() {
       if (currentSupervisor !== null) {
@@ -146,9 +154,8 @@ function createDiscordPlugin() {
   version: '0.0.0',
   displayName: 'Discord Channels',
   description: 'Connects Discord conversations to Happier Channels.',
-  engines: { happier: '^0.0.0' },
-  runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  activation: { events: [], configuration: { accountCollections: [{ pluginId: 'happier.channels', collectionId: 'channel-state' }] } },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   brand: { iconResourceId: DISCORD_BRAND_RESOURCE_ID },
   hostAccess: {
     required: [
@@ -200,9 +207,34 @@ function createDiscordPlugin() {
       path: 'assets/brand.png',
       contentType: 'image/png',
     },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
   ui: {
-    translations: DISCORD_UI_TRANSLATION_BUNDLES,
+    translations: [
+      { locale: "en", resourceId: "i18n-en" },
+      { locale: "de", resourceId: "i18n-de" },
+      { locale: "ru", resourceId: "i18n-ru" },
+      { locale: "pl", resourceId: "i18n-pl" },
+      { locale: "es", resourceId: "i18n-es" },
+      { locale: "fr", resourceId: "i18n-fr" },
+      { locale: "it", resourceId: "i18n-it" },
+      { locale: "pt", resourceId: "i18n-pt" },
+      { locale: "ca", resourceId: "i18n-ca" },
+      { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+      { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+      { locale: "ja", resourceId: "i18n-ja" },
+    ],
   },
   connectedAccountDescriptors: {
     [DISCORD_BOT_CONNECTED_ACCOUNT_ID]: {
@@ -215,6 +247,12 @@ function createDiscordPlugin() {
             {
               id: 'bot-token',
               kind: 'manual',
+              setup: {
+                url: 'https://discord.com/developers/applications',
+                checklist: ['Create or select an application in the [Discord Developer Portal] and open its Bot settings.', 'Copy its bot token; if it is no longer visible, Reset Token creates a replacement and invalidates the old token.', 'Paste the bot token here.'],
+                createKeyTitle: 'Open Discord applications',
+              },
+              credentialOrigin: 'authentication',
               directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
               title: 'Bot token',
               outcomeReconciliation: 'none',
@@ -234,7 +272,36 @@ function createDiscordPlugin() {
       runtime: discordConnectedAccountRuntime,
     },
   },
+  notificationChannels: { alerts: { declaration: { title: 'Discord', kind: 'plugin', metadata: { destinationSetup: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendDiscordNotification } },
+  webhooks: {
+    [DISCORD_HOME_GATEWAY_WEBHOOK_ID]: {
+      title: 'Home Discord Gateway',
+      verifier: { kind: DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, routing: 'providerInstallation' },
+      handlerAction: { localId: DISCORD_HOME_GATEWAY_ACTION_ID },
+    },
+  },
   actions: {
+    [DISCORD_HOME_GATEWAY_ACTION_ID]: {
+      title: 'Receive a Home Discord Gateway message',
+      surfaces: ['plugin'],
+      dangerLevel: 'writesRemote',
+      inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+      run: receiveDiscordHomeGatewayDelivery,
+    },
+    [DISCORD_CHANNEL_ACTION_IDS.notificationSetup]: {
+      title: 'Choose Discord notification destination',
+      surfaces: discordProviderOperations.notificationDestinationSetup.declaration.surfaces,
+      dangerLevel: discordProviderOperations.notificationDestinationSetup.declaration.dangerLevel,
+      inputSchema: discordProviderOperations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
+      resultSchema: discordProviderOperations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
+      // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
+      inputHints: { description: 'Find the Discord channel Happier sends notifications to.', submitLabel: 'Search',
+        fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+          { path: 'query', title: 'Channel', description: 'A channel your bot can post in.', placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+      hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
+      run: setupDiscordNotificationDestination,
+    },
     [DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID]: {
       title: 'Run Discord Gateway worker attempt',
       description: 'Runs one Discord Gateway worker attempt.',
@@ -248,9 +315,11 @@ function createDiscordPlugin() {
       run: gatewayActivationBindings.runWorkerAttempt,
     },
     [DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
-      title: 'Watch a Discord channel for Automations',
-      description: 'Resolves a Discord channel to immutable source facts for an Automation Event.',
-      surfaces: ['plugin'],
+      title: 'Watch a Discord channel for Workflows',
+      description: 'Resolves a Discord channel to immutable source facts for a Workflow Event.',
+      surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
+      dangerLevel: 'safe',
+      readOnly: true,
       inputSchema: DISCORD_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
       inputHints: DISCORD_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS,
       resultSchema: DISCORD_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
@@ -262,13 +331,21 @@ function createDiscordPlugin() {
       run: setupDiscordAutomationMessageSource,
     },
     [DISCORD_AUTOMATION_MESSAGE_ADMIT_ACTION_ID]: {
-      title: 'Admit Discord Automation Event',
-      description: 'Admits one frozen Discord Automation Event obligation through the current source definitions.',
+      title: 'Admit Discord Workflow Event',
+      description: 'Admits one frozen Discord Workflow Event obligation through the current source definitions.',
       surfaces: automationEventAdmitOperation.declaration.surfaces,
       dangerLevel: automationEventAdmitOperation.declaration.dangerLevel,
       inputSchema: automationEventAdmitOperation.declaration.input.schema.jsonSchema,
       resultSchema: automationEventAdmitOperation.declaration.resultSchema.jsonSchema,
       run: admitDiscordAutomationEvent,
+    },
+    [DISCORD_AUTOMATION_MESSAGE_SOURCES_ACTION_ID]: {
+      title: 'Read armed Discord message sources',
+      surfaces: messageObservationSourcesOperation.declaration.surfaces,
+      dangerLevel: messageObservationSourcesOperation.declaration.dangerLevel,
+      inputSchema: messageObservationSourcesOperation.declaration.input.schema.jsonSchema,
+      resultSchema: messageObservationSourcesOperation.declaration.resultSchema.jsonSchema,
+      run: readDiscordMessageObservationSources,
     },
     [DISCORD_CHANNEL_ACTION_IDS.setup]: {
       title: 'Set up Discord Channels',
@@ -331,6 +408,16 @@ function createDiscordPlugin() {
       }],
       run: resolveDiscordEndpoint,
     },
+    [DISCORD_CHANNEL_ACTION_IDS.principalResolve]: {
+      title: 'Resolve Discord member',
+      surfaces: principalResolveOperation.declaration.surfaces,
+      dangerLevel: principalResolveOperation.declaration.dangerLevel,
+      inputSchema: principalResolveOperation.declaration.input.schema.jsonSchema,
+      resultSchema: principalResolveOperation.declaration.resultSchema.jsonSchema,
+      hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: DISCORD_BOT_CREDENTIAL_PURPOSE }],
+      run: resolveDiscordPrincipal,
+    },
     [DISCORD_CHANNEL_ACTION_IDS.messageDeliver]: {
       title: 'Deliver Discord message',
       description: 'Delivers a message to the selected Discord destination.',
@@ -345,16 +432,6 @@ function createDiscordPlugin() {
       }],
       run: deliverDiscordMessage,
     },
-    [DISCORD_CHANNEL_ACTION_IDS.connectionStop]: {
-      title: 'Stop Discord Gateway connection',
-      description: 'Stops the selected Discord Gateway connection.',
-      surfaces: connectionStopOperation.declaration.surfaces,
-      dangerLevel: connectionStopOperation.declaration.dangerLevel,
-      inputSchema: connectionStopOperation.declaration.input.schema.jsonSchema,
-      resultSchema: connectionStopOperation.declaration.resultSchema.jsonSchema,
-      hostAccess: ['discord-gateway', 'discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
-      run: gatewayActivationBindings.stop,
-    },
     [DISCORD_CHANNEL_ACTION_IDS.attachmentFetch]: {
       title: 'Fetch Discord attachments',
       description: 'Fetches native files for an admitted Discord message at Session materialization.',
@@ -368,15 +445,22 @@ function createDiscordPlugin() {
     },
   },
   events: {
-    'connections-invalidated-v1': {
+    [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
       declaration: {
         kind: 'subscription',
         target: {
           kind: 'plugin',
-          event: { pluginId: 'happier.channels', localId: 'connections-invalidated-v1' },
+          event: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1 },
         },
       },
-      handler: gatewayActivationBindings.invalidateConnections,
+      handler: (payload, context) => {
+        const parsed = ConversationProviderConnectionsInvalidatedV1Schema.safeParse(payload);
+        if (!parsed.success) return;
+        const target = parsed.data.connection;
+        if (target !== undefined && target.providerPluginId !== DISCORD_PLUGIN_ID) return;
+        context.services.logger.info('[Discord Gateway] Connections invalidated', { phase: 'connectionsInvalidated' });
+        gatewayActivationBindings.invalidateConnections(target?.connectionId);
+      },
     },
     [DISCORD_AUTOMATION_MESSAGE_EVENT_ID]: {
       declaration: {
@@ -404,6 +488,9 @@ function createDiscordPlugin() {
       },
     },
   },
+  // Machine roles (P03-MACHINE-ROLES §4.4): the gateway supervisor is part of Work intake.
+  machineRoles: { intake: { title: 'Discord Channels', description: 'Discord gateway ingress on this Machine.', partOf: 'intake',
+    backgroundServices: [DISCORD_GATEWAY_BACKGROUND_SERVICE_ID] } },
   backgroundServices: [{
     declaration: {
       id: DISCORD_GATEWAY_BACKGROUND_SERVICE_ID,
@@ -418,14 +505,16 @@ function createDiscordPlugin() {
           descriptor: { v: 1, displayName: 'Discord' },
           operations: {
             setup: discordProviderOperations.setup.bind(DISCORD_CHANNEL_ACTION_IDS.setup),
-            connectionTest: discordProviderOperations.connectionTest.bind(DISCORD_CHANNEL_ACTION_IDS.connectionTest),
+            notificationDestinationSetup: discordProviderOperations.notificationDestinationSetup.bind(DISCORD_CHANNEL_ACTION_IDS.notificationSetup),
+      connectionTest: discordProviderOperations.connectionTest.bind(DISCORD_CHANNEL_ACTION_IDS.connectionTest),
             endpointResolve: discordProviderOperations.endpointResolve.bind(DISCORD_CHANNEL_ACTION_IDS.endpointResolve),
+            principalResolve: discordProviderOperations.principalResolve.bind(DISCORD_CHANNEL_ACTION_IDS.principalResolve),
             automationEventAdmit: discordProviderOperations.automationEventAdmit.bind(
               DISCORD_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
             ),
+            messageObservationSources: messageObservationSourcesOperation.bind(DISCORD_AUTOMATION_MESSAGE_SOURCES_ACTION_ID),
             messageDeliver: discordProviderOperations.messageDeliver.bind(DISCORD_CHANNEL_ACTION_IDS.messageDeliver),
             attachmentFetch: attachmentFetchOperation.bind(DISCORD_CHANNEL_ACTION_IDS.attachmentFetch),
-            connectionStop: discordProviderOperations.connectionStop.bind(DISCORD_CHANNEL_ACTION_IDS.connectionStop),
           },
         }),
       },

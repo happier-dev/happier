@@ -1,10 +1,43 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createArtifactAccessActionsV1 } from './artifactAccessActions.js';
+import { normalizeActionExecutorThrownError, settleActionOutput } from './resultProjection.js';
 import type { ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactAccessGrantRowV1 } from '../../artifacts/artifactAccessV1.js';
 import { createWorkBoardV1 } from '../../boards/workBoardV1.js';
 import { buildWorkBoardArtifactHeaderV1 } from '../../boards/workBoardArtifactV1.js';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, WidgetAreaLayoutV1Schema } from '../../widgets/widgetSurfaceArtifactV1.js';
+
+it('lists the authenticated grant roster without reading private Artifact content', async () => {
+  let bodyReads = 0;
+  let available = true;
+  const listed = { artifactId: 'workflow', ownerAccountId: 'owner', access: 'owner' as const, grants: [] };
+  const owner = createArtifactAccessActionsV1({
+    read: async () => {
+      bodyReads++;
+      throw Object.assign(new Error('artifact_read_unavailable'), { code: 'artifact_read_unavailable' });
+    },
+    transport: {
+      list: async () => {
+        if (!available) throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
+        return listed;
+      },
+      set: async () => { throw new Error('unexpected mutation'); },
+      remove: async () => { throw new Error('unexpected mutation'); },
+    },
+  });
+  await expect(owner({ actionId: 'artifact.access.grants.list', input: { artifactId: listed.artifactId } }))
+    .resolves.toEqual(listed);
+  available = false;
+  let failure: unknown;
+  try {
+    await owner({ actionId: 'artifact.access.grants.list', input: { artifactId: listed.artifactId } });
+  } catch (error) { failure = error; }
+  expect(failure).toMatchObject({ code: 'artifact_access_forbidden' });
+  expect(settleActionOutput('artifact.access.grants.list', {
+    ok: false, ...normalizeActionExecutorThrownError(failure),
+  })).toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+  expect(bodyReads).toBe(0);
+});
 
 const input = { artifactId: 'workflow', principal: { kind: 'team' as const, teamId: 'team' }, accessLevel: 'edit' as const };
 const resource = { artifactId: 'workflow', access: 'owner' as const,

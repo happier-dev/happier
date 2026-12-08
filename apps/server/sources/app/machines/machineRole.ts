@@ -1,0 +1,198 @@
+import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import type { Prisma } from '@prisma/client';
+import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import { projectResourceGrantRows, iterateResourceGrantPrincipalAccountIdsFromFacts } from '@/app/teams/resourceGrantAccess';
+import { machineGrantRelationsSelect } from './machineGrantRelationsSelect';
+export { machineGrantRelationsSelect } from './machineGrantRelationsSelect';
+import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
+import { isEffectiveTeamGroupMembership } from '@/app/teams/groups/effectiveGroupMembership';
+import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import type { Tx } from '@/storage/inTx';
+import { inheritManagedControllerRole } from './managed/managedRole';
+import type { MachineAdmissionFacts as MachineAdmissionStorageFacts } from './machineAccess';
+type MachineAdmissionFacts = MachineAdmissionStorageFacts & ReturnType<typeof projectResourceGrantRows<MachineAdmissionStorageFacts['grants'][number]>>;
+
+// Bulk role maps need current permission facts, not Machine content or key material.
+export const MACHINE_PERMISSION_FACTS_SELECT = {
+    id: true, kind: true, accountId: true, installationId: true,
+    managedResource: { select: { custodianAccountId: true, controllerMachineId: true } },
+    account: { select: { status: true } },
+    ...machineGrantRelationsSelect(),
+} as const;
+type MachinePermissionRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_PERMISSION_FACTS_SELECT }>;
+type MachinePermissionFacts = MachinePermissionRow & ReturnType<typeof projectResourceGrantRows<MachinePermissionRow['grants'][number]>>;
+
+export function buildMachineActorPermissionFactsSelect(actorAccountId: string) {
+    return { ...MACHINE_PERMISSION_FACTS_SELECT, ...machineGrantRelationsSelect(actorAccountId) } as const;
+}
+
+/** Bulk permission facts and controller closure shared by roles and access-source effects. */
+export async function readMachineRoleGraphForMachinesInTx(tx: Tx, machineIds: readonly string[], accountIds: readonly string[]): Promise<Map<string, MachinePermissionFacts>> {
+    const byId = new Map<string, MachinePermissionFacts>();
+    const actorAccountId = accountIds.length === 1 ? accountIds[0] : undefined;
+    const select = actorAccountId === undefined ? MACHINE_PERMISSION_FACTS_SELECT : buildMachineActorPermissionFactsSelect(actorAccountId);
+    // Nine relation-projection bindings, including managedResource;
+    // singleton reads add three actor predicates.
+    for (const ids of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 1, fixedBindings: actorAccountId === undefined ? 9 : 12 })) {
+        const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: withMachineContentSelect(select) }).then(decodeMachineStoredContent);
+        for (const row of rows) byId.set(row.id, { ...row, ...projectResourceGrantRows(row.grants) });
+    }
+    return readMachineRoleGraphInTx(tx, [...byId.values()], accountIds);
+}
+
+export type Contribution = Readonly<{
+    principal: PrincipalRefV1;
+    level: 'view' | 'admin';
+    /** Team and Account names remain server-readable; Group names do not. */
+    displayName: string | null;
+    /** Opaque stored Group label, projected only by the recipient-facing roster. */
+    groupNameSerialized?: string;
+    accountIds: readonly string[];
+}>;
+
+export function contributions(row: MachinePermissionFacts | MachineAdmissionFacts): Contribution[] {
+    return [
+        ...row.accountGrants.map(grant => ({ principal: { kind: 'account' as const, accountId: grant.accountId }, level: grant.accessLevel,
+            displayName: resolveAccountDisplayLabelV1('name' in grant.account ? grant.account : {}),
+            accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'account', accountId: grant.accountId,
+                active: grant.account.status === 'active' })] })),
+        ...row.teamGrants.map(grant => ({ principal: { kind: 'team' as const, teamId: grant.teamId }, level: grant.accessLevel,
+            displayName: 'name' in grant.team ? grant.team.name : null,
+            accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'team', memberships: grant.team.memberships.map(member => ({
+                accountId: member.accountId, role: member.role, effective: isEffectiveTeamMembership({
+                    accountStatus: member.account.status, membershipStatus: member.status, teamArchivedAt: grant.team.archivedAt,
+                }),
+            })) })] })),
+        ...row.groupGrants.map(grant => ({ principal: { kind: 'group' as const, teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId }, level: grant.accessLevel,
+            displayName: null, groupNameSerialized: 'name' in grant.teamGroup ? grant.teamGroup.name : undefined,
+            accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'group', memberships: grant.teamGroup.memberships.map(({ teamMembership: member }) => ({
+                accountId: member.accountId, effective: isEffectiveTeamGroupMembership({
+                    accountStatus: member.account.status, membershipStatus: member.status,
+                    teamArchivedAt: grant.teamGroup.team.archivedAt, groupArchivedAt: grant.teamGroup.archivedAt,
+                }),
+            })) })] })),
+    ];
+}
+export function readMachineCustodianRole(row: Pick<MachinePermissionFacts, 'accountId' | 'account'>,
+    actorAccountId: string): 'manage' | null {
+    return row.accountId === actorAccountId && row.account.status === 'active' ? 'manage' : null;
+}
+
+function directRole(row: MachinePermissionFacts, actorAccountId: string, sources?: readonly Contribution[]): MachineAccessRoleV1 | null {
+    if (row.accountId === actorAccountId) return readMachineCustodianRole(row, actorAccountId);
+    if (row.kind !== 'persistent') return null;
+    let role: MachineAccessRoleV1 | null = null;
+    for (const source of sources ?? contributions(row)) if (source.accountIds.includes(actorAccountId)) {
+        if (source.level === 'admin') return 'manage';
+        role = 'use';
+    }
+    return role;
+}
+
+/** Acquire the controller closure in sets. Repeated/cyclic references are read once. */
+export async function readMachineRoleGraphInTx(tx: Tx, machines: readonly MachinePermissionFacts[], accountIds: readonly string[]) {
+    const graph = new Map(machines.map(row => [row.id, row]));
+    const visited = new Set(graph.keys());
+    let pending = machines.flatMap(row => row.managedResource?.controllerMachineId ? [row.managedResource.controllerMachineId] : []);
+    while (pending.length > 0) {
+        const ids = [...new Set(pending)].filter(id => !visited.has(id));
+        if (ids.length === 0) break;
+        for (const id of ids) visited.add(id);
+        pending = [];
+        const select = accountIds.length === 1 ? buildMachineActorPermissionFactsSelect(accountIds[0]) : MACHINE_PERMISSION_FACTS_SELECT;
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: accountIds.length === 1 ? 12 : 9 })) {
+            const rows = await tx.machine.findMany({ where: { id: { in: [...chunk] } }, select: withMachineContentSelect(select) }).then(decodeMachineStoredContent);
+            for (const row of rows) {
+                graph.set(row.id, { ...row, ...projectResourceGrantRows(row.grants) });
+                if (row.managedResource?.controllerMachineId) pending.push(row.managedResource.controllerMachineId);
+            }
+        }
+    }
+    return graph;
+}
+
+/** Least fixed point: only actual owner/guest grants seed Manage, including in cycles. */
+export function projectMachineRoles(graph: ReadonlyMap<string, MachinePermissionFacts>, accountIds: readonly string[],
+    overrides?: ReadonlyMap<string, readonly Contribution[]>): Map<string, Map<string, MachineAccessRoleV1 | null>> {
+    const roles = new Map([...graph].map(([id, row]) => {
+        const sources = overrides?.get(id) ?? contributions(row);
+        return [id, new Map(accountIds.map(accountId => [accountId, directRole(row, accountId, sources)]))];
+    }));
+    return inheritMachineRoles(graph, roles, accountIds);
+}
+
+/** Workload authority is the Team grant itself, never one member's personal grant. */
+export function projectMachineTeamRoles(graph: ReadonlyMap<string, MachinePermissionFacts>, teamId: string): Map<string, MachineAccessRoleV1 | null> {
+    const roles = new Map([...graph].map(([id, row]) => {
+        const grant = row.kind === 'persistent' ? row.teamGrants.find(candidate => candidate.teamId === teamId
+            && candidate.team.archivedAt === null) : undefined;
+        const role: MachineAccessRoleV1 | null = grant ? grant.accessLevel === 'admin' ? 'manage' : 'use' : null;
+        return [id, new Map([[teamId, role]])];
+    }));
+    return new Map([...inheritMachineRoles(graph, roles, [teamId])].map(([id, map]) => [id, map.get(teamId) ?? null]));
+}
+
+function inheritMachineRoles(graph: ReadonlyMap<string, MachinePermissionFacts>,
+    roles: Map<string, Map<string, MachineAccessRoleV1 | null>>, accountIds: readonly string[]) {
+    const children = new Map<string, string[]>();
+    const pending: Array<Readonly<{ machineId: string; accountId: string }>> = [];
+    for (const [id, row] of graph) {
+        const controller = row.managedResource?.controllerMachineId;
+        if (controller && row.kind === 'persistent') {
+            const siblings = children.get(controller) ?? [];
+            siblings.push(id);
+            children.set(controller, siblings);
+        }
+        for (const accountId of accountIds) if (roles.get(id)?.get(accountId) === 'manage') pending.push({ machineId: id, accountId });
+    }
+    for (let index = 0; index < pending.length; index += 1) {
+        const { machineId, accountId } = pending[index];
+        for (const id of children.get(machineId) ?? []) {
+            const current = roles.get(id)!.get(accountId) ?? null;
+            const role = inheritManagedControllerRole(roles.get(machineId)?.get(accountId) ?? null, current);
+            if (role === current) continue;
+            roles.get(id)!.set(accountId, role);
+            pending.push({ machineId: id, accountId });
+        }
+    }
+    return roles;
+}
+
+/** Every stored controller → enrolled guest edge reachable from `machineIds`, read once per level. */
+export async function readManagedGuestEdgesInTx(tx: Tx, machineIds: readonly string[]): Promise<Map<string, string[]>> {
+    const guestsByController = new Map<string, string[]>();
+    const visited = new Set(machineIds);
+    let pending = [...visited];
+    while (pending.length > 0) {
+        const next: string[] = [];
+        // SQLite's Prisma query binds its default LIMIT and OFFSET.
+        for (const ids of portableQueryChunks({ values: pending, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const guests = await tx.managedMachine.findMany({ where: { controllerMachineId: { in: [...ids] }, enrolledMachineId: { not: null } },
+                select: { controllerMachineId: true, enrolledMachineId: true } });
+            for (const guest of guests) {
+                if (!guest.enrolledMachineId) continue;
+                guestsByController.set(guest.controllerMachineId, [...(guestsByController.get(guest.controllerMachineId) ?? []), guest.enrolledMachineId]);
+                if (!visited.has(guest.enrolledMachineId)) { visited.add(guest.enrolledMachineId); next.push(guest.enrolledMachineId); }
+            }
+        }
+        pending = next;
+    }
+    return guestsByController;
+}
+
+/** The Machines reachable from `machineIds` through already-read controller edges. */
+export function closeOverManagedGuests(machineIds: readonly string[], guestsByController: ReadonlyMap<string, readonly string[]>): string[] {
+    const result = new Set(machineIds);
+    const pending = [...result];
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+        for (const guest of guestsByController.get(id) ?? []) if (!result.has(guest)) { result.add(guest); pending.push(guest); }
+    }
+    return [...result].sort();
+}
+
+/** Candidate discovery and grant/membership effects follow the same stored controller edges. */
+export async function expandMachineIdsWithManagedGuestsInTx(tx: Tx, machineIds: readonly string[]): Promise<string[]> {
+    return closeOverManagedGuests(machineIds, await readManagedGuestEdgesInTx(tx, machineIds));
+}

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { WorkflowProgressEnvelopeV1Schema, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol';
+import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { createWorkflowRunReleaseScene } from '@/dev/testkit/render/workflowRunDesignScene';
+import { createWorkflowDiscussionRoundFixture } from '../../../../../../packages/protocol/testkit/workflowDiscussionRound';
 
 import {
     createWorkflowInvocationIndexFixture,
@@ -19,10 +20,20 @@ import {
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 
 import { t } from '@/text';
+import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
 import {
     canOfferWorkflowInvocationReattach,
     describeWorkflowInvocationCause,
+    describeWorkflowRunFailedStep,
+    describeWorkflowSetupOutcome,
+    formatWorkflowRunOriginLabel,
     formatWorkflowRunOutcomeLabel,
     formatWorkflowRunOutcomeSentence,
     formatWorkflowRunOutcomeLine,
@@ -33,9 +44,106 @@ import {
     projectWorkflowRunFailure,
     selectWorkflowRunFailureInvocation,
     formatWorkflowRunFailureCauseLine,
+    selectWorkflowRunApprovalPresentation,
 } from './workflowRunDetailPresentation';
 
+it.each(['discussion.invite', 'plugin:external/check'])('FIX250 presents each retained %s approval once, leaving publication custody in F2', actionId => {
+    const waiting = ['first', 'second'].map(id => createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_approval' }));
+    const requests = ['approval-a', 'approval-b', 'publication'].map(artifactId => ({ artifactId,
+        href: buildApprovalHref(artifactId, 'server-a', createWorkflowRunRoute('run-1', 'server-a')) }));
+    const progressByInvocationId = new Map(waiting.map((invocation, index) => [invocation.id,
+        WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'analyze', scope: [] },
+            execution: { kind: 'action', actionId, actionRequestId: `request-${index}`, localInputId: `input-${index}`, input: {},
+                output: ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created',
+                    artifactId: requests[index]!.artifactId, actionId: actionId === 'discussion.invite' ? actionId : 'action.invoke' }) },
+        })]));
+    const selected = selectWorkflowRunApprovalPresentation({ requests, waitingInvocations: waiting, progressByInvocationId });
+    expect([...selected.byInvocationId]).toEqual([[waiting[0]!.id, requests[0]], [waiting[1]!.id, requests[1]]]);
+    expect(selected.unassigned).toEqual([requests[2]]);
+    expect(selected.byInvocationId.size + selected.unassigned.length).toBe(requests.length);
+    expect(selectWorkflowRunApprovalPresentation({ requests, waitingInvocations: waiting }).unassigned).toEqual(requests);
+    expect(selectWorkflowRunApprovalPresentation({ requests,
+        waitingInvocations: waiting.map(row => ({ ...row, lifecycle: 'completed' })), progressByInvocationId }).unassigned).toEqual(requests);
+});
+
 describe('managed workflow Run presentation', () => {
+    it('names a Session start from its typed trigger cause in the Run header', () => {
+        const origin = WorkflowRunOriginV1Schema.parse({
+            kind: 'automation', automationId: 'automation-1',
+            cause: {
+                kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: 'trigger-1', triggerRevision: 0,
+                occurrenceKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', occurredAt: 1_700_000_000_000,
+                evidence: { event: 'sessionStarted', sourceSessionId: 'session-1', policy: { kind: 'everyMatch' } },
+            },
+        });
+
+        expect(formatWorkflowRunOriginLabel(origin)).toContain(t('automations.pluralEditor.lifecycleEvent.sessionStarted'));
+    });
+
+    it('shows why preparation failed on the invocation and on the Run before invocation data arrives', () => {
+        const code = 'workflow_step_preparation_failed';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'work', scope: [] }, reason: { code } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        const runProblem = resolveWorkflowRunProblemPresentation(run);
+        expect(runProblem).toMatchObject({ code, message: 'Happier couldn’t prepare this step. No input was sent to the agent.' });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: runProblem?.message });
+    });
+
+    it('explains a database Action permission refusal before and after its failed step loads', () => {
+        const code = 'deployment_access_denied';
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'read-selected-database', scope: [] }, reason: {
+                code, failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: code, httpStatus: 403 },
+            } });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        expect({
+            runReason: resolveWorkflowRunProblemPresentation(run)?.message,
+            stepReason: failure && formatWorkflowRunFailureCauseLine(failure),
+        }).toEqual({ runReason: t('errors.permissionDenied'), stepReason: t('errors.permissionDenied') });
+        expect(failure?.recovery.failureCause).toMatchObject({ code, diagnostics: { errorCode: code } });
+    });
+
+    it.each(['agent_signed_out', 'agent_cli_missing'])('shows the typed %s start refusal and offers another agent', code => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'work', scope: [] }, reason: { code: 'spawn_failed',
+                failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: t(
+            code === 'agent_signed_out' ? 'session.collaboration.readiness.cause.agentSignIn' : 'session.collaboration.readiness.cause.agentNotInstalled',
+            { agent: t('newSession.wizardSection.agent') }) });
+        expect(recovery.canRunWithAnotherAgent).toBe(true);
+    });
+    it('names the Machine a recorded unreachable-Machine failure could not reach, never "the daemon on this machine"', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        // machine_offline is a closed Provider code; its Provider presenter words it before this generic reading.
+        for (const code of ['machine_unavailable', 'machine_socket_unavailable']) {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+                invocationPath: { blockId: 'close-preview', scope: [] },
+                reason: { code, message: "The target Machine was offline; Retry when it's back." } });
+            // The recorded code decides the cause; current contact only supplies the name, offline or back.
+            for (const reachable of [false, true]) {
+                expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null,
+                    machine: { name: 'MacBook Pro', reachable } }).failureCause, `${code}:${reachable}`).toMatchObject({
+                    kind: 'reported_failure', headline: t('workflows.recovery.machineUnreachable', { machine: 'MacBook Pro' }) });
+            }
+            expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+                .toMatchObject({ kind: 'reported_failure', headline: t('errors.daemonUnavailableBody') });
+        }
+    });
     it('never assigns a failure cause from later Machine reachability (R5 03:42–04:58 / 10:28)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', finishedAt: '2026-10-19T04:58:00.000Z' });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', createdAt: '2026-10-19T03:42:00.000Z',
@@ -45,7 +153,7 @@ describe('managed workflow Run presentation', () => {
             machine: { name: 'Review box', reachable: false, lastSeenAt } });
         expect(recovery.failureCause).toEqual({ kind: 'cause_not_recorded' });
         expect(recovery.unavailableMachine).toEqual({ name: 'Review box', lastSeenAt });
-        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, step: null, recovery }))
+        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle, step: null, recovery }))
             .toBe(t('workflows.recovery.causeNotRecorded'));
         const online = projectWorkflowInvocationRecovery({ run, invocation, progress: null, machineHomeDirectory: null,
             machine: { name: 'Review box', reachable: true, lastSeenAt } });
@@ -66,6 +174,16 @@ describe('managed workflow Run presentation', () => {
         expect(selectWorkflowRunFailureInvocation({ invocations: [loaded], structure, firstFailedInvocationId: null })).toBeNull();
         expect(selectWorkflowRunFailureInvocation({ invocations: [loaded], structure, firstFailedInvocationId: 'off-page' })).toBeNull();
     });
+    it('keeps interrupted structural attention discoverable without counting it as a failed step', () => {
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', parentRecordId: null, lifecycle: 'needs_attention' });
+        const completed = createWorkflowInvocationIndexFixture({ id: 'done', parentRecordId: root.id, lifecycle: 'completed' });
+        const structure = new Map([[root.id, { invocationId: root.id, nodeId: null, blockId: '$root',
+            isFrame: true, occurrence: [], coverageKind: 'structural' as const }]]);
+        expect(selectWorkflowRunFailureInvocation({ invocations: [root, completed], structure,
+            firstFailedInvocationId: null, runState: 'interrupted' })).toBe(root);
+        expect(selectWorkflowRunFailureInvocation({ invocations: [root, completed], structure,
+            firstFailedInvocationId: null, runState: 'cancelled' })).toBeNull();
+    });
     it.each([1_900_000_000_000, null])('projects the reachable Z16 design fixture with its reported reset (%s)', resetAtMs => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
         const scene = createWorkflowRunReleaseScene({ runId: run.id, rootId: 'root', holdId: 'hold', failed: true, usageLimitResetAtMs: resetAtMs });
@@ -75,15 +193,17 @@ describe('managed workflow Run presentation', () => {
             progressByInvocationId: new Map(scene.rows.flatMap(row => row.progress ? [[row.index.id, row.progress] as const] : [])) });
         const presentation = projectWorkflowRunFailure({ run, invocation: failed.index, progress: failed.progress,
             structure, projection: projectWorkflowFlow(scene.definition), machineHomeDirectory: null });
-        expect(presentation).toMatchObject({ invocationId: failed.index.id, step: { name: 'Publish summary', ordinal: '7' },
+        expect(presentation).toMatchObject({ invocationId: failed.index.id, invocationLifecycle: 'failed', step: { name: 'Publish summary', ordinal: '7' },
             recovery: { canReattach: false, canRetrySameConversation: false, canRetryFreshAgent: false,
                 failureCause: { kind: 'reported_failure', message: 'Usage limit reached', runtimeIssue: { usageLimit: { resetAtMs } } } } });
         if (resetAtMs === null) expect(presentation?.recovery.failureCause).toMatchObject({ reset: null });
-        // The page's one cause line: the step's number, the provider's words, and only a reported reset.
+        // The page's one cause line: the provider's words and only a reported reset. The outcome above it
+        // already names the step by its number (WAVE-ACCEPT-1118D c1), so the line does not repeat it.
         const line = formatWorkflowRunFailureCauseLine(presentation!);
         const reset = presentation?.recovery.failureCause?.kind === 'reported_failure' ? presentation.recovery.failureCause.reset : null;
-        expect(line).toBe(resetAtMs === null ? `${t('workflows.run.stepNumber', { ordinal: '7' })} · Usage limit reached`
-            : `${t('workflows.run.stepNumber', { ordinal: '7' })} · Usage limit reached · ${reset}`);
+        expect(line).toBe(resetAtMs === null ? 'Usage limit reached' : `Usage limit reached · ${reset}`);
+        expect(describeWorkflowRunFailedStep(presentation!.step))
+            .toEqual({ reference: t('workflows.run.stepNumber', { ordinal: '7' }), title: 'Publish summary' });
         if (resetAtMs !== null) expect(reset).toBeTruthy();
         expect(projectWorkflowRunFailure({ run: { ...run, id: 'another-run' }, invocation: failed.index, progress: failed.progress,
             structure, projection: projectWorkflowFlow(scene.definition), machineHomeDirectory: null })).toBeNull();
@@ -118,6 +238,33 @@ describe('managed workflow Run presentation', () => {
         expect(presentation.failureCause).toMatchObject({ kind: 'reported_failure', message: 'Usage limit reached',
             runtimeIssue: progress.reason?.runtimeIssueV1,
             ...(resetAtMs === null ? { reset: null } : { reset: expect.stringContaining('2030') }) });
+    });
+    it.each([1_900_000_000_001, null, 1_900_000_000_000])('withholds quota-bound continuations until the reported reset (%s)', resetAtMs => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            recovery: { conversation: 'fresh_agent', input: { kind: 'original' } },
+            reason: { code: 'session_input_target_update_required', message: 'Agent step was interrupted', runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 100,
+                sanitizedPreview: 'Usage limit reached',
+                usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+            } } });
+        const params = { run: createWorkflowRunSummaryFixture({ state: 'interrupted' }), invocation, progress,
+            machineHomeDirectory: null, nowMs: 1_900_000_000_000,
+            recoveryAvailability: { reattach: unavailable, restoreWorkspace: unavailable,
+                retry: { kind: 'available' as const, causalInvocationIds: [invocation.id] },
+                continueSameConversation: { kind: 'available' as const }, continueFreshAgent: { kind: 'available' as const } } };
+        const presentation = projectWorkflowInvocationRecovery(params);
+        const resetElapsed = resetAtMs === params.nowMs;
+        expect(presentation).toMatchObject({ canRetrySameConversation: resetElapsed,
+            canRetryFreshAgent: resetElapsed, canContinuePrepared: resetElapsed,
+            usageLimitWait: resetElapsed ? null : t('workflows.recovery.usageLimitWait'),
+            failureCause: { kind: 'reported_failure', headline: 'Usage limit reached' } });
+        // Elapsed reset only removes UI suppression; the Action owner still decides admission.
+        expect(projectWorkflowInvocationRecovery({ ...params, recoveryAvailability: {
+            ...params.recoveryAvailability, retry: unavailable, continueFreshAgent: unavailable,
+        } }).canRetryFreshAgent).toBe(false);
     });
     it('keeps every persisted outcome stable across competing Machine observations', () => {
         const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
@@ -157,6 +304,7 @@ describe('managed workflow Run presentation', () => {
         ['ETIMEDOUT', 'connect ETIMEDOUT 10.0.0.4:443', 'workflows.recovery.agentTimedOut'],
         ['ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:3013', 'workflows.recovery.agentUnreachable'],
         ['ECONNRESET', 'socket hang up', 'workflows.recovery.agentConnectionLost'],
+        [WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE, 'schema_mismatch', 'workflows.recovery.replySecretMasked'],
     ] as const)('says a recorded %s in words on the cause line and keeps the raw message for step detail', (code, message, key) => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted' });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
@@ -165,18 +313,142 @@ describe('managed workflow Run presentation', () => {
             reason: { code, message } });
         const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message, headline: t(key) });
-        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, step: { name: 'Draft', ordinal: '1' }, recovery }))
-            .toBe(`${t('workflows.run.stepNumber', { ordinal: '1' })} · ${t(key)}`);
+        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle, step: { name: 'Draft', ordinal: '1' }, recovery }))
+            .toBe(t(key));
         // An unrecognized code keeps the message its producer recorded.
         const other = projectWorkflowInvocationRecovery({ run, invocation, machineHomeDirectory: null,
             progress: { ...progress, reason: { code: 'agent_failed', message: 'Agent exited before producing a result' } } });
         expect(other.failureCause).toMatchObject({ headline: 'Agent exited before producing a result' });
     });
-    it('keeps Stop pending until physical custody settles, even after the parent is cancelled', () => {
+    it.each([
+        ['approval_rejected', 'workflows.recovery.publicationDeclined'],
+        ['approval_canceled', 'workflows.recovery.publicationWithdrawn'],
+        ['discussion_post_denied', 'workflows.recovery.publicationRefused'],
+        ['workflow_discussion_publication_unavailable', 'workflows.recovery.publicationUnavailable'],
+    ] as const)('says a Run-level %s publication failure in words, never the producer\'s prose', (code, key) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const producer = 'Producer prose about a Discussion return.';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'root',
+            invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code, message: producer } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: producer, headline: t(key) });
+        // A step's typed Discussion refusal uses that owner's sentence; raw prose remains technical detail.
+        const step = projectWorkflowInvocationRecovery({ run, invocation, machineHomeDirectory: null,
+            progress: { ...progress, blockKind: 'step', invocationPath: { blockId: 'a', scope: [] } } });
+        expect(step.failureCause).toMatchObject({ code, message: producer,
+            headline: code === 'discussion_post_denied' ? t('session.collaboration.discussion.postDenied')
+                : code === 'approval_canceled' ? t('voiceSurface.actionCanceled') : producer });
+    });
+    it('presents a retained native startup failure through the Session cause owner', () => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const message = 'Agent runner exited before native Session startup completed';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'a', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code: 'agent_startup_failed', message } });
+        const recovery = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
+            invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: 'agent_startup_failed', message,
+            headline: t('session.startFailure.cause.agent_startup_failed') });
+    });
+    it.each(['direct', 'wrapped', 'typed'] as const)('localizes a machine reload startup refusal while retaining its technical cause (%s)', shape => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const code = 'SOURCE_RUNTIME_RELOAD_REQUIRED';
+        const message = shape === 'typed' ? 'Agent could not start' : code;
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code: shape === 'direct' ? code : 'launch_failed', message,
+                ...(shape === 'typed' ? { failureCause: { phase: 'workflow.agent.start', errorClass: 'Error', errorCode: code, httpStatus: null } } : {}) } });
+        const recovery = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: shape === 'direct' ? code : 'launch_failed', message,
+            headline: t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED') });
+        expect(recovery.repairGuidance).toBe(t('workflows.recovery.reloadSourceRuntime'));
+        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle,
+            step: null, recovery })).not.toContain(code);
+    });
+    it.each(['client_required', 'secret_save_client_required', 'secret_use_client_required'] as const)(
+        'explains the finite signed-in-device failure %s without a retained message', code => {
+            const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+            const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'action',
+                invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+                reason: { code } });
+            const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+            expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: null,
+                headline: expect.any(String) });
+            expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle,
+                step: null, recovery })).not.toBeNull();
+        });
+
+    it.each([undefined, 'FUTURE_STARTUP_REFUSAL'])('leaves an unmapped startup code in technical facts, not the outcome (%s)', message => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const code = 'FUTURE_STARTUP_REFUSAL';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code, ...(message ? { message } : {}) } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: message ?? null, headline: null });
+        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle,
+            step: null, recovery })).toBeNull();
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: summarizeWorkflowInvocationCoverage([invocation], {
+            kindsByInvocationId: new Map([[invocation.id, 'executable']]), historyComplete: true,
+        }) }))
+            .toBe(t('workflows.run.nothingFinishedSentence'));
+    });
+    it.each([
+        ['session_input_target_update_required', 'session.pendingMessages.admissionRejected.targetUpdateRequired'],
+        ['unmapped_recorded_failure', null],
+    ] as const)('retains the recorded %s cause without leaking an unmapped code', (code, key) => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code } });
+        const recovery = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
+            invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: null,
+            headline: key === null ? null : t(key) });
+    });
+    it('keeps an unknown startup issue and its request identity in technical facts without heading the pane with its code', () => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const code = 'FUTURE_STARTUP_REFUSAL';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code: 'session_start_refused', runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', code,
+                occurredAt: 100, sanitizedPreview: code,
+                failureCause: { phase: 'client_start', failureReason: 'unknown', requestId: 'startup-request-1' },
+            } } });
+        const recovery = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: 'session_start_refused',
+            headline: t('errors.agentStoppedWithError'), runtimeIssue: progress.reason!.runtimeIssueV1 });
+        expect(recovery.failureCause?.kind === 'reported_failure' && recovery.failureCause.message)
+            .toContain('startup-request-1');
+    });
+    it.each([
+        ['native_check_unsupported', 'errors.machineNativeCheckUnsupported'],
+        ['native_check_unavailable', 'errors.machineNativeCheckUnavailable'],
+        ['native_effect_failed', 'errors.machineNativeEffectFailed'],
+        ['native_protocol_invalid', 'errors.machineNativeProtocolInvalid'],
+    ] as const)('heads a %s Setup failure in words and keeps the code for Technical details', (code, key) => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        for (const message of [undefined, code]) {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'action',
+                invocationPath: { blockId: 'setup-0', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+                reason: { code, ...(message ? { message } : {}) } });
+            const recovery = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+                invocation, progress, machineHomeDirectory: null });
+            expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: message ?? null, headline: t(key) });
+        }
+    });
+    it('keeps the canonical cancelled outcome separate from pending physical custody', () => {
         const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 5 }, coverage: 'complete' as const, knownFailure: false };
         const run = createWorkflowRunSummaryFixture({ state: 'cancelled', workflowCustodyState: 'pending', stepProgress: { completed: 1, total: 5 } });
-        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.stopping'));
-        expect(formatWorkflowRunOutcomeLabel({ state: run.state, workflowCustodyState: run.workflowCustodyState, coverage })).toBe(t('workflows.run.stopping'));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.runState.cancelled'));
+        expect(formatWorkflowRunOutcomeLabel({ state: run.state, workflowCustodyState: run.workflowCustodyState, coverage })).toBe(t('workflows.runState.cancelled'));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, workflowCustodyState: 'settled' }, coverage })).toBe(t('workflows.run.stoppedCount', { completed: 1, total: 5 }));
     });
     it('describes the persisted conversation refusal through the one problem owner', () => {
@@ -190,9 +462,33 @@ describe('managed workflow Run presentation', () => {
     });
     it('uses authored progress rather than repeated runtime attempts for completion counts', () => {
         const coverage = { observedLeafCounts: { completed: 7, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
-        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 3, total: 3 } });
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 3, skipped: 0, total: 3 } });
         expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.completedCount', { count: 3 }));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: null }, coverage })).toBe(t('workflows.runState.succeeded'));
+    });
+    it('keeps retained terminal progress neutral when skipped steps were not recorded', () => {
+        const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 2, total: 2 } });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: true }))
+            .toBe(t('workflows.runState.succeeded'));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: { ...coverage, knownFailure: true } }))
+            .toBe(t('workflows.runState.completed_with_failures'));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: { ...coverage, coverage: 'partial' } }))
+            .toBe(t('workflows.runState.succeeded'));
+    });
+    it('distinguishes intentionally skipped authored steps from unfinished work only after successful settlement', () => {
+        const coverage = { observedLeafCounts: { completed: 7, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 2, skipped: 1, total: 4 } });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage }))
+            .toBe(t('workflows.run.completedRestNotNeeded', { completed: 2 }));
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 2, total: 4 } }, coverage }))
+            .toBe(t('workflows.runState.succeeded'));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false }))
+            .toBe(t('workflows.runState.succeeded'));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: { ...coverage, knownFailure: true } }))
+            .toBe(t('workflows.runState.completed_with_failures'));
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, state: 'running' }, coverage }))
+            .toBe(t('workflows.runState.running'));
     });
     it('says how far a stopped Run got rather than the bare state word (DESIGN-15 R9)', () => {
         const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
@@ -202,12 +498,55 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false })).toBe(t('workflows.run.stoppedCount', { completed: 1, total: 5 }));
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: null }, coverage })).toBe(t('workflows.runState.cancelled'));
     });
+    it('says a stopped Run’s failed steps rather than how few finished (FIN-DESIGN-ACCEPT-9 X4)', () => {
+        const failedOne = { observedLeafCounts: { completed: 0, failed: 1, attention: 0 }, coverage: 'complete' as const, knownFailure: true };
+        const run = createWorkflowRunSummaryFixture({ state: 'cancelled', workflowCustodyState: 'settled', stepProgress: { completed: 0, total: 1 } });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: failedOne })).toBe(t('workflows.run.stoppedFailedCount', { count: 1 }));
+        expect(t('workflows.run.stoppedFailedCount', { count: 1 })).toBe('1 step failed.');
+        expect(t('workflows.run.stoppedFailedCount', { count: 2 })).toBe('2 steps failed.');
+        // A partly loaded history cannot count every failure: the server's progress stays the statement.
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: { ...failedOne, coverage: 'partial' } }))
+            .toBe(t('workflows.run.stoppedCount', { completed: 0, total: 1 }));
+    });
+    it('says which items of a loop finished when a Run stopped inside it', () => {
+        const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const run = createWorkflowRunSummaryFixture({ state: 'cancelled', workflowCustodyState: 'settled',
+            stepProgress: { completed: 0, skipped: 0, total: 4, currentLoop: { completed: 1, total: 2 } } });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.stoppedCountWithItems',
+            { completed: 0, total: 4, itemsCompleted: 1, itemsTotal: 2 }));
+        // No item finished: the step count alone is the whole truth.
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 0, total: 4, currentLoop: { completed: 0, total: 2 } } }, coverage }))
+            .toBe(t('workflows.run.stoppedCount', { completed: 0, total: 4 }));
+    });
     it('describes a claimed continuation and an accepted Stop from their current facts', () => {
         const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
         const run = createWorkflowRunSummaryFixture({ state: 'claimed' });
         expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.runState.running'));
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, cancelRequested: true })).toBe(t('workflows.run.stopping'));
         expect(formatWorkflowRunOutcomeLabel({ state: 'claimed', coverage, cancelRequested: true })).toBe(t('workflows.run.stopping'));
+    });
+    it('uses the classified managed state in the Run headline without hiding terminal or attention outcomes', () => {
+        const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const machineStatus = resolveManagedMachineWorkStatus({ online: false, nativeState: 'asleep' });
+        const context = { coverage, machineReachable: false, machineStatus };
+        expect(formatWorkflowRunOutcomeLabel({ ...context, state: 'running' })).toBe(t('managedPower.asleep'));
+        expect(formatWorkflowRunOutcomeLabel({ ...context, state: 'running', cancelRequested: true })).toBe(t('managedPower.asleep'));
+        expect(formatWorkflowRunOutcomeLabel({ ...context, state: 'succeeded' })).toBe(t('workflows.runState.succeeded'));
+        expect(formatWorkflowRunOutcomeLabel({ ...context, state: 'claimed', inAttentionWindow: true, waitingOnlyForYou: false }))
+            .toBe(t('workflows.runState.waiting_for_review'));
+    });
+    // R12 M3 (FIN ruling): the headline says a queued Run waits for its Machine only when presence says it is offline.
+    it('says a queued Run waits for its offline Machine, and nothing about it when online, unknown or running', () => {
+        const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const machineName = 'nl-build-3';
+        expect(formatWorkflowRunOutcomeLabel({ state: 'queued', coverage, machineReachable: false, machineName }))
+            .toBe(t('workflows.run.waitsForMachineOnline', { machine: machineName }));
+        expect(formatWorkflowRunOutcomeLabel({ state: 'queued', coverage, machineReachable: true, machineName }))
+            .toBe(t('workflows.runState.queued'));
+        expect(formatWorkflowRunOutcomeLabel({ state: 'queued', coverage, machineName }))
+            .toBe(t('workflows.runState.queued'));
+        expect(formatWorkflowRunOutcomeLabel({ state: 'running', coverage, machineReachable: false, machineName }))
+            .toBe(t('workflows.runState.running'));
     });
     it('names only live independent lanes and their frozen join, without promising advancement while paused or failed', () => {
         const step = (id: string, name: string) => ({ kind: 'step', id, name,
@@ -242,16 +581,66 @@ describe('managed workflow Run presentation', () => {
         const noLiveWork = stopped.map(row => row.id === 'check' ? { ...row, lifecycle: 'waiting_for_approval' as const } : row);
         expect(formatWorkflowRunConsequenceSentence({ ...params, invocations: noLiveWork })).toBeNull();
     });
+    it('names a numbered failed step by its number and keeps its title for its own line (WAVE-ACCEPT-1118D c1)', () => {
+        // A long or truncated title never runs into "didn't finish": the sentence carries the number only.
+        const title = 'Reply with QA_INBOX_B_PRIVATE_CHILD_1116 only. Do not call tools, read files or delegate.';
+        expect(describeWorkflowRunFailedStep({ name: title, ordinal: '1' }))
+            .toEqual({ reference: t('workflows.run.stepNumber', { ordinal: '1' }), title });
+        // A step the Map does not number is named by its title alone, with no second line repeating it.
+        expect(describeWorkflowRunFailedStep({ name: 'For each issue', ordinal: null })).toEqual({ reference: 'For each issue', title: null });
+        expect(describeWorkflowRunFailedStep(null)).toBeNull();
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const nothingDone = { observedLeafCounts: { completed: 0, failed: 1, attention: 0 }, coverage: 'complete', knownFailure: true } as const;
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage: nothingDone, historyComplete: true,
+            failure: { step: describeWorkflowRunFailedStep({ name: title, ordinal: '1' })!.reference, lifecycle: 'failed' } }))
+            .toBe('Step 1 didn’t finish.');
+    });
     it('names the failed step and retained work without an attention row or complete history', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed' });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false,
             failure: { step: 'Publish summary' },
-        })).toBe('Publish summary failed. Completed work is kept.');
+        })).toBe('Publish summary didn’t finish. Completed work is kept.');
         expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe('Completed work is kept.');
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, state: 'cancelled', workflowCustodyState: 'settled' }, coverage,
             failure: { step: 'Publish summary' },
         })).toBe(t('workflows.runState.cancelled'));
+    });
+    it('says completed work is kept only when a step finished (offline Run whose only step failed)', () => {
+        const nothingDone = { observedLeafCounts: { completed: 0, failed: 1, attention: 0 }, coverage: 'complete', knownFailure: true } as const;
+        const someDone = { ...nothingDone, observedLeafCounts: { completed: 2, failed: 1, attention: 0 } } as const;
+        for (const state of ['failed', 'interrupted'] as const) {
+            const run = createWorkflowRunSummaryFixture({ state });
+            const failure = { step: 'Close preview', lifecycle: 'failed' as const };
+            expect(formatWorkflowRunOutcomeSentence({ run, coverage: nothingDone, historyComplete: true, failure }), state)
+                .toBe(t('workflows.run.failedStepOnlySentence', { step: 'Close preview' }));
+            expect(formatWorkflowRunOutcomeSentence({ run, coverage: nothingDone, historyComplete: true }), state)
+                .toBe(t('workflows.run.nothingFinishedSentence'));
+            expect(formatWorkflowRunOutcomeSentence({ run, coverage: someDone, historyComplete: true, failure }), state)
+                .toBe('Close preview didn’t finish. Completed work is kept.');
+        }
+        const interrupted = createWorkflowRunSummaryFixture({ state: 'interrupted' });
+        expect(formatWorkflowRunOutcomeSentence({ run: interrupted, coverage: nothingDone, historyComplete: true,
+            failure: { step: 'For each issue' } })).toBe(t('workflows.run.interruptedStepOnlySentence', { step: 'For each issue' }));
+    });
+    it('says what an interrupted Run stopped on and that finished work is retained, never the bare word (H3)', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted' });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, failure: { step: 'For each issue' } }))
+            .toBe(t('workflows.run.interruptedStepSentence', { step: 'For each issue' }));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.interruptedSentence'));
+    });
+    it('retains an interrupted aggregate while naming the known failed child as failed', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', workflowCustodyState: 'pending' });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        const word = formatWorkflowRunOutcomeLabel({ state: run.state, workflowCustodyState: run.workflowCustodyState, coverage });
+        expect(word).toBe(t('workflows.runState.interrupted'));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage,
+            failure: { step: 'Check the release summary', lifecycle: 'failed' },
+        })).toBe('Check the release summary didn’t finish. Completed work is kept.');
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage,
+            failure: { step: 'Check the release summary', lifecycle: 'outcome_uncertain' },
+        })).toBe(t('workflows.run.interruptedStepSentence', { step: 'Check the release summary' }));
     });
     it('offers an explicit engine replacement only for a stopped unavailable step with settled custody', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
@@ -529,16 +918,57 @@ describe('managed workflow Run presentation', () => {
         })).toMatchObject({ canRetrySameConversation: false, canRetryFreshAgent: false });
     });
 
-    /**
-     * The real `workflow.run.invocations.get` answers a failed Action, or an interrupted root, If or loop
-     * frame, with Retry available and both Agent-conversation choices `recovery_not_prepared`. Retry for
-     * these is an ordinary repeat of the original input, never a conversation choice (RV-FIX208-A1).
-     */
+    // RV-FIX208 / FIX212: persistence is the only substituted boundary. Get and Retry use the
+    // same Protocol owner as production, so an offered recovery must be accepted by that owner.
+    it.each(['original-action', 'inherited-after-root', 'inherited-after-IF', 'root', 'IF', 'loop'] as const)
+    ('offers an accepted producer Retry for %s without preparing an Agent conversation', async scenario => {
+        const f = await createWorkflowDiscussionRoundFixture('projector-in-if');
+        let selectedId = f.rounds[2]!.complete;
+        f.row(selectedId).index.lifecycle = 'pending';
+        if (scenario === 'inherited-after-root') await f.retry(f.currentRoot());
+        else if (scenario === 'inherited-after-IF') await f.retry(f.row(selectedId).index.parentRecordId!);
+        else if (scenario === 'root') selectedId = await f.retry(f.currentRoot());
+        else if (scenario === 'IF') selectedId = await f.retry(f.row(selectedId).index.parentRecordId!);
+        else if (scenario === 'loop') selectedId = await f.retry(f.rounds[2]!.frame);
+        else selectedId = await f.retry(selectedId);
+        f.row(selectedId).index.lifecycle = scenario === 'root' ? 'needs_attention' : 'failed';
+        f.seal(f.row(selectedId));
+        f.interrupt();
+
+        const { invocation } = await f.inspect(selectedId);
+        const availability = invocation.recoveryAvailability;
+        expect(availability?.retry.kind).toBe('available');
+        if (availability?.retry.kind !== 'available') throw new Error('Expected the producer to offer Retry');
+        expect(availability.continueSameConversation).toMatchObject({ kind: 'unavailable', reason: 'recovery_not_prepared' });
+        expect(availability.continueFreshAgent).toMatchObject({ kind: 'unavailable', reason: 'recovery_not_prepared' });
+        const presentation = projectWorkflowInvocationRecovery({
+            run: f.run, invocation: invocation.index, progress: invocation.progress,
+            recoveryAvailability: availability, machineHomeDirectory: null,
+        });
+        expect(presentation).toMatchObject({
+            canRetry: true, canRetrySameConversation: false, canRetryFreshAgent: false,
+            retryCausalInvocationIds: availability.retry.causalInvocationIds,
+        });
+        // The conversation spelling matters even for a non-step: same-conversation is refused.
+        await expect(f.requestRetry(selectedId, presentation.retryCausalInvocationIds, 'same_conversation'))
+            .rejects.toMatchObject({ code: 'ineligible_state' });
+        const accepted = await f.requestRetry(selectedId, presentation.retryCausalInvocationIds, 'fresh_agent');
+        expect(accepted.disposition).toBe('accepted');
+        const replacement = (await f.inspect(accepted.invocation.id)).invocation;
+        expect(replacement.progress?.blockKind).toBe(invocation.progress?.blockKind);
+        expect(replacement.progress?.blockKind).not.toBe('step');
+        expect(replacement.progress?.recovery).toBeUndefined();
+        expect(projectWorkflowInvocationRecovery({ run: f.run, invocation: replacement.index,
+            progress: replacement.progress, recoveryAvailability: replacement.recoveryAvailability,
+            machineHomeDirectory: null })).toMatchObject({ canRetrySameConversation: false, canRetryFreshAgent: false });
+        f.interrupt();
+        expect((await f.inspect(selectedId)).invocation.recoveryAvailability?.retry)
+            .toMatchObject({ kind: 'unavailable', reason: 'invocation_not_recoverable' });
+        await expect(f.requestRetry(selectedId, [accepted.invocation.id], 'fresh_agent'))
+            .rejects.toMatchObject({ code: 'ineligible_state' });
+    });
+
     it.each([
-        ['a failed Action', 'action', 'failed'],
-        ['an interrupted root', 'root', 'needs_attention'],
-        ['an interrupted If frame', 'if', 'failed'],
-        ['an interrupted loop frame', 'loop', 'failed'],
         ['a failed workflow call', 'workflow', 'failed'],
     ] as const)('offers a plain Retry for %s with the returned causal set and no conversation choice', (_label, blockKind, lifecycle) => {
         const notPrepared = { kind: 'unavailable' as const, reason: 'recovery_not_prepared' as const };
@@ -548,7 +978,7 @@ describe('managed workflow Run presentation', () => {
             invocation: createWorkflowInvocationIndexFixture({ id: 'selected', lifecycle }),
             progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind, attempt: '0', logicalInvocationRecordId: 'selected',
-                invocationPath: { blockId: blockKind === 'root' ? '$root' : 'projector', scope: [] },
+                invocationPath: { blockId: 'projector', scope: [] },
             }),
             recoveryAvailability: {
                 reattach: { kind: 'unavailable', reason: 'invocation_not_recoverable' },
@@ -926,20 +1356,44 @@ describe('managed workflow Run presentation', () => {
         })).toBe(formatWorkflowRunOutcomeSentence({ run: done, coverage }));
     });
 
-    it('uses the Wait detail sentence for the default step name without repeating the state', () => {
+    it('keeps an unloaded parked hold a full neutral sentence until its kind is known (07 §6.1)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review' });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe('This run is waiting for you.');
+    });
+
+    it('names exact running work and distinguishes parked result review from a Wait-for-you hold (07 §6.1)', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review' });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, state: 'running' }, coverage,
+            runningStep: 'Write changelog · Item 2',
+        })).toBe('Write changelog · Item 2 is running.');
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, attention: {
+            step: 'Check the release', waitForYou: false,
+        } })).toBe('Nothing else can run until you review.');
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, attention: {
+            step: 'Check the release', waitForYou: false, reviewCount: 2,
+        } })).toBe('Nothing else can run until you review. 2 results need review.');
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, attention: {
             step: t('workflows.page.blocks.waitTitle'), waitForYou: true,
         } })).toBe(t('workflows.review.waitBody'));
-        // The parked Run's word already says it waits ("Waiting for you —"), so the sentence only names the step.
+        // The held occurrence keeps a full sentence when all other work is parked.
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, attention: {
             step: 'Check the release', waitForYou: true,
-        } })).toBe(t('workflows.run.attentionParkedSentence', { step: 'Check the release' }));
+        } })).toBe(t('workflows.run.attentionWaitSentence', { step: 'Check the release' }));
         // A Run still working elsewhere leads with "Running", so the sentence says what waits (lab run-A).
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, state: 'running' }, coverage, attention: {
             step: 'Write changelog', waitForYou: false,
         } })).toBe(t('workflows.run.attentionReviewSentence', { step: 'Write changelog' }));
+    });
+
+    it('names an approval hold as waiting for approval, not for review', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running' });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        // A participant invitation or Action approval is decided in its request, not reviewed as a result.
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, attention: {
+            step: 'Fresh opinions', waitForYou: false, waitsForApproval: true,
+        } })).toBe(t('workflows.run.attentionApprovalSentence', { step: 'Fresh opinions' }));
     });
 
     it('says only that a parked Run waits until its held step is known (DESIGN-16 D10)', () => {
@@ -947,8 +1401,21 @@ describe('managed workflow Run presentation', () => {
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
         const word = formatWorkflowRunOutcomeLabel({ state: run.state, coverage, inAttentionWindow: false });
         const line = formatWorkflowRunOutcomeLine({ word, sentence: formatWorkflowRunOutcomeSentence({ run, coverage, attention: null }) });
-        // One idea once, with no step to name yet: never "Waiting for your review — Needs you".
-        expect(line).toBe(t('workflows.review.waitTitle'));
+        // The kind of hold stays unknown, while the Run still has a full sentence.
+        expect(line).toBe(t('workflows.run.outcomeLine', {
+            word: t('workflows.review.waitTitle'), sentence: t('workflows.run.waitingSentence'),
+        }));
+    });
+
+    it('reads a running Run whose step is unknown as the word alone (owner R2, 2026-11-15)', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running' });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: true });
+        const word = formatWorkflowRunOutcomeLabel({ state: run.state, coverage });
+        expect(formatWorkflowRunOutcomeLine({ word, sentence: formatWorkflowRunOutcomeSentence({ run, coverage, attention: null }) }))
+            .toBe(word);
+        // A known step keeps its sentence.
+        expect(formatWorkflowRunOutcomeLine({ word, sentence: formatWorkflowRunOutcomeSentence({ run, coverage, runningStep: 'Check the fix' }) }))
+            .toBe(t('workflows.run.outcomeLine', { word, sentence: t('workflows.run.runningStepSentence', { step: 'Check the fix' }) }));
     });
 
     it('presents a claimed Run with a known hold through attention while preserving terminal parent authority', () => {
@@ -960,7 +1427,7 @@ describe('managed workflow Run presentation', () => {
             .toBe(t('workflows.review.waitTitle'));
         expect(formatWorkflowRunOutcomeSentence({ run: createWorkflowRunSummaryFixture({ state: 'claimed' }),
             coverage, attention: { step: 'Check the release', waitForYou: true } }))
-            .toBe(t('workflows.run.attentionParkedSentence', { step: 'Check the release' }));
+            .toBe(t('workflows.run.attentionWaitSentence', { step: 'Check the release' }));
         expect(formatWorkflowRunOutcomeLabel({ state: 'claimed', coverage: {
             ...coverage, observedLeafCounts: { completed: 1, failed: 0, attention: 0 },
         } })).toBe(t('workflows.runState.running'));
@@ -978,5 +1445,74 @@ describe('managed workflow Run presentation', () => {
             .toBe(t('workflows.runState.running'));
         expect(formatWorkflowRunOutcomeLabel({ state: 'succeeded', coverage, inAttentionWindow: true }))
             .toBe(t('workflows.runState.succeeded'));
+    });
+});
+
+describe('describeWorkflowSetupOutcome', () => {
+    const homeId = 'srv_home';
+    const machineId = 'machine-1';
+    // The frozen Setup action's literal input, in the shape a Bot template software install freezes.
+    function setupBlock(packages: readonly Readonly<{ name: string; version?: string }>[]) {
+        const steps = [{ id: 'package-apt', kind: 'package', manager: 'apt', state: 'present', packages }];
+        const selection = { ref: { pluginId: 'happier.machine.recipes', recipeId: 'install-package', revision: '1' },
+            inputs: { package: { manager: 'apt', apt: { name: packages[0]!.name } } } };
+        const target = { homeId, machineId,
+            sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection }] } }],
+            desiredRevision: 1,
+            recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: { v: 1,
+                basis: { kind: 'setup', machineId, desiredRevision: 1, selection },
+                steps,
+                nativeFacts: [{ stepId: 'package-apt', status: 'drifted', facts: { manager: 'apt', architecture: 'amd64',
+                    packages: packages.map((item) => ({ manager: 'apt', name: item.name, present: false })), unresolvedPackages: [] } }],
+                planDigest: '5313b242a64b9a2e163657fb87a31a2a0165aa384fa9f45068b541871078f4a7' } }],
+            exclusions: [] };
+        return { id: 'setup-0', kind: 'action' as const, actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, input: {
+            homeId: { kind: 'literal' as const, value: homeId },
+            machineId: { kind: 'literal' as const, value: machineId },
+            targets: { kind: 'literal' as const, value: [target] },
+        } };
+    }
+
+    it('names the one package a finished Setup installed, and where', () => {
+        const outcome = describeWorkflowSetupOutcome({ blocks: [setupBlock([{ name: 'sl', version: '5.02' }])],
+            machine: { id: machineId, name: 'NLDW3' } });
+        expect(outcome?.label).toBe(t('workflows.run.setupInstalledOne', { name: 'sl 5.02', machine: 'NLDW3' }));
+        expect(outcome?.packages).toEqual(['sl 5.02']);
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 1, skipped: 0, total: 1 } });
+        const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, setup: outcome }))
+            .toBe(t('workflows.run.setupInstalledSentence', { summary: outcome!.label }));
+    });
+
+    it('counts several packages and lists them', () => {
+        const outcome = describeWorkflowSetupOutcome({ blocks: [setupBlock([{ name: 'ripgrep' }, { name: 'fd-find' }, { name: 'jq' }])],
+            machine: { id: machineId, name: 'NLDW3' } });
+        expect(outcome?.label).toBe(t('workflows.run.setupInstalledMany', { count: 3, machine: 'NLDW3' }));
+        expect(outcome?.packages).toEqual(['ripgrep', 'fd-find', 'jq']);
+    });
+
+    it('says nothing it cannot read from the frozen input', () => {
+        const bound = setupBlock([{ name: 'sl' }]);
+        expect(describeWorkflowSetupOutcome({ blocks: [{ ...bound, input: { ...bound.input,
+            targets: { kind: 'input', name: 'targets' } } }], machine: null })).toBeNull();
+        expect(describeWorkflowSetupOutcome({ blocks: [], machine: null })).toBeNull();
+    });
+});
+
+describe('failure remedies', () => {
+    it('reads the typed admin-access-disabled refusal as a Machine setting to change before running again', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = (code: string) => WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', invocationPath: { blockId: 'setup-0', scope: [] }, attempt: '0',
+            logicalInvocationRecordId: invocation.id, reason: { code,
+                message: 'Machine administrator access is disabled. Configure administrator access on this Machine, then review and retry.' } });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress: progress('mode_none'), machineHomeDirectory: null })
+            .remedy).toBe('configure_admin_access');
+        // A prerequisite this Machine can't support fails the same way unchanged: its setup is the way forward.
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress: progress('native_check_unsupported'),
+            machineHomeDirectory: null }).remedy).toBe('review_machine_setup');
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress: progress('native_effect_failed'),
+            machineHomeDirectory: null }).remedy).toBeNull();
     });
 });

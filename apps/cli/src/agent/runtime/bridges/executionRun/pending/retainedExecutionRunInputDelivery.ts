@@ -1,7 +1,7 @@
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -17,11 +17,30 @@ import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/a
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { projectExecutionRunWorkflowInputAcceptance } from '../executionRunWorkflowObservation';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 
 import type {
     ExecutionRunPendingInputDelivery,
     ExecutionRunRuntimeDeliveryOutcome,
 } from './executionRunPendingInputConsumer';
+
+/** The same text projection is used for actual delivery and its prepared reservation. */
+export function renderRetainedExecutionRunInputPrompt(
+    params: Parameters<typeof renderSessionInputContextPromptV1>[0] & Readonly<{ profileContext?: string }>,
+): string {
+    const { profileContext, ...context } = params;
+    return [profileContext, renderSessionInputContextPromptV1(context)].filter(Boolean).join('\n\n');
+}
+
+export function readRetainedExecutionRunInputTextReservation(
+    params: Omit<Parameters<typeof renderRetainedExecutionRunInputPrompt>[0], 'transformedUserText'>,
+): number {
+    // A real scalar keeps the renderer's context-to-user separator present.
+    // Remove only that scalar, leaving the exact rendered envelope reservation.
+    let scalars = 0;
+    for (const _character of renderRetainedExecutionRunInputPrompt({ ...params, transformedUserText: 'a' })) scalars += 1;
+    return scalars - 1;
+}
 
 export type RetainedExecutionRunInputDelivery = Readonly<{
     delivery: ExecutionRunPendingInputDelivery;
@@ -37,6 +56,7 @@ export type RetainedExecutionRunInputDelivery = Readonly<{
 
 export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runId: string;
+    agentId?: string;
     controller: ExecutionRunBackendController;
     onInputTurnUpdated?: () => void;
     onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number }>) => Promise<void>;
@@ -87,6 +107,7 @@ export function createRetainedExecutionRunInputDelivery(
         controller.turnCount += 1;
         controller.turnInFlight = true;
         controller.buffer = '';
+        controller.turnResultContract = undefined;
         controller.sidechainStreamBuffer = '';
         controller.sidechainStreamKey = '';
     };
@@ -112,13 +133,16 @@ export function createRetainedExecutionRunInputDelivery(
             beginTurn(event.turnId);
             options.onInputTurnUpdated?.();
         } else if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') {
+            const acceptedInput = controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn : undefined;
             // Earlier model deltas can still be queued behind input acceptance on this barrier.
             if (event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete) {
                 const completed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
-                    inputIds: controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn.inputIds : undefined };
-                controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+                    inputIds: acceptedInput?.inputIds };
+                const publication = appendExecutionRunControllerHostBarrier(
                     controller, () => options.onTurnComplete!({ ...completed, rawText: controller.buffer }), options.onInputTurnUpdated,
                 );
+                controller.pendingHostBarrier = publication;
+                if (acceptedInput) controller.hostCompletionPublication = { turnId: event.turnId, publication };
             }
             if (event.kind === 'turn-failed' && activeTurnId === event.turnId && options.onTurnFailed) {
                 const failed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
@@ -132,6 +156,9 @@ export function createRetainedExecutionRunInputDelivery(
                 controller.lastInputTurn = {
                     ...controller.currentInputTurn,
                     state: event.kind === 'turn-complete' ? 'completed' : event.kind === 'turn-failed' ? 'failed' : 'cancelled',
+                    ...(event.kind === 'turn-failed' ? { error: projectExecutionRunError(
+                        createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId },
+                    ) } : {}),
                 };
                 controller.currentInputTurn = undefined;
             }
@@ -279,14 +306,19 @@ export function createRetainedExecutionRunInputDelivery(
 
         const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
+        const authority = readSessionInputAuthority(input.meta, 'stored');
+        const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;
         const runtimeInput = {
-            text: renderSessionInputContextPromptV1({
-                provenanceBlock: renderSessionInputContextBlockV1({ provenance }),
+            text: renderRetainedExecutionRunInputPrompt({
+                inputProvenance: provenance,
+                returnedAnswer,
+                provenanceBlock: renderSessionInputContextBlockV1({ provenance, returnedAnswer }),
                 ...resolved.promptContext,
                 ...(sessionRunContext ? { sessionRunContext } : {}),
-                transformedUserText: profileContext ? `${profileContext}\n\n${input.content.text}` : input.content.text,
+                ...(profileContext ? { profileContext } : {}),
+                transformedUserText: input.content.text,
             }),
             ...(resolved.structuredInput
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }

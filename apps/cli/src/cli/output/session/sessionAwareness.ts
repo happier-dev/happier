@@ -1,8 +1,10 @@
 import { z } from 'zod/mini';
 import { isAgentStateRequestCoveredByCompletedRequests, resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
+import { readSessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readSessionTerminalControlServiceabilityStateV1 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { resolveAwarenessCurrentnessV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
@@ -50,8 +52,6 @@ const AgentStatePendingEvidenceSchema = z.looseObject({
   })),
   completedRequests: z.nullish(z.record(z.string(), z.unknown())),
 });
-
-const requestCoverageOptions = resolveAgentStateRequestCoverageOptions({ kind: 'localPermissionBridge' });
 
 /**
  * The whole Account currentness response travels together on purpose: the mode and the recipient
@@ -110,6 +110,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     && row.pendingUserActionRequestCount !== undefined;
 
   const parsedAgentState = AgentStatePendingEvidenceSchema.safeParse(params.agentState?.value);
+  const requestCoverageOptions = resolveAgentStateRequestCoverageOptions({ metadata });
   const useAgentState = parsedAgentState.success && params.agentState
     && ((row.pendingPermissionRequestCount === undefined && row.pendingUserActionRequestCount === undefined)
       || params.agentState.observedAtMs > (readNumber(row.pendingRequestObservedAt) ?? 0));
@@ -131,6 +132,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     meaningfulActivityAtMs: readNumber(row.meaningfulActivityAt),
   } as const;
   const runtime = {
+    workStatus: readSessionRuntimeWorkStatusV1(params.agentState?.value),
     presence,
     active,
     lastObservedAtMs: readNumber(row.activeAt),
@@ -138,6 +140,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     thinkingAtMs: readNumber(row.thinkingAt),
     activityState: row.runtimeActivityState ?? null,
     activityActiveCount: readNumber(row.runtimeActivityActiveCount),
+    scheduledWake: row.runtimeActivityScheduledWake,
     controlServiceability: controlServiceability === 'unknown' ? null : controlServiceability,
   } as const;
   const updatedAtMs = readNumber(row.updatedAt);
@@ -155,6 +158,9 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     ...(row.managedSessions !== undefined ? { managedSessions: row.managedSessions } : {}),
     ...(row.pendingReviewRuns !== undefined ? { pendingReviewRuns: row.pendingReviewRuns } : {}),
     title: readText(summary?.text) ?? readText(metadata?.name),
+    ...readSessionAuthoredDisplayV1(metadata?.work),
+    turnRetry: metadata?.sessionTurnProgressV1,
+    viewerUnread: row.viewer?.attention.reasons.includes('unread'),
     runtimeIssue: row.lastRuntimeIssue,
     usageLimitRecovery: readSessionUsageLimitRecoveryFromMetadata(metadata),
     lifecycle,
@@ -192,6 +198,14 @@ export function projectCliSessionAwarenessV1(
   params: CliSessionAwarenessParams,
 ): SessionAwarenessProjectionV1 {
   return projectSessionAwarenessV1(buildCliSessionAwarenessInputV1(params));
+}
+
+/** Consume the same metadata admission as the enclosing finite facts preparation. */
+export function projectCliSessionAwarenessFromPresentationV1(
+  params: Pick<CliSessionAwarenessParams, 'row' | 'nowMs' | 'agentState'>,
+  presentation: SessionPresentationContent,
+): SessionAwarenessProjectionV1 {
+  return projectSessionAwarenessV1(buildCliSessionAwarenessInputFromPresentationV1(params, presentation));
 }
 
 export function projectCliSessionAwarenessFromMaterialV1(params: Readonly<{

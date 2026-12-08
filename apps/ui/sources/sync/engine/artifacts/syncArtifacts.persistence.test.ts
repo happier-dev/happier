@@ -8,7 +8,8 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resetMmkvStoresForTests } from '@/dev/reactNativeMmkvStub';
 import { CurrentCursorResponseSchema, ChangesResponseSchema } from '@happier-dev/protocol/changes';
 import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ApprovalRequestV1Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 // Load the real graph before the shared per-test reachability reset. Cold source
@@ -48,7 +49,8 @@ async function load(request: (path: string, init?: RequestInit) => Promise<Respo
             throwIfAborted(controller.signal);
             let startedWith = store.getState().artifacts;
             const inventory = fetchAndApplyArtifactsList({ credentials: options.credentials ?? { token: 'test-bearer' },
-                encryption: null, artifactDataKeys: new Map(), inventoryScope: options.scope ?? scope,
+                encryption: null, artifactDataKeys: new Map(), serverId: (options.scope ?? scope).serverId,
+                inventoryScope: options.scope ?? scope,
                 request, signal: controller.signal, kinds: options.kinds,
                 inventoryReadStartedWith: startedWith,
                 hydrateArtifacts: rows => { store.getState().applyArtifacts(rows); startedWith = store.getState().artifacts; },
@@ -451,18 +453,24 @@ describe('device-persisted Artifact inventory through the real writer and store'
         expect(Object.keys(next.store.getState().artifacts)).toEqual(['retained']);
     });
 
-    it('falls back to a full listing only when the retained cursor is gone', async () => {
+    it.each(['cursor_gone', 'cursor_rewound'] as const)('reports a full listing when retained coverage is lost (%s)', async reason => {
         await seed();
+        const warnings = vi.spyOn(console, 'warn');
         const paths: string[] = [];
-        const next = await load(async path => {
-            paths.push(path);
-            if (path.startsWith('/v2/changes')) return json({ error: 'cursor-gone', currentCursor: 30 }, 410);
-            if (path === '/v2/cursor') return currentCursor(30);
-            return json([head('replacement')]);
-        });
-        await next.completion;
-        expect(Object.keys(next.store.getState().artifacts)).toEqual(['replacement']);
-        expect(paths.some(path => path.startsWith('/v1/artifacts?'))).toBe(true);
+        try {
+            const next = await load(async path => {
+                paths.push(path);
+                if (path.startsWith('/v2/changes')) return json({ error: 'cursor-gone', currentCursor: 30 }, 410);
+                if (path === '/v2/cursor') return currentCursor(reason === 'cursor_gone' ? 30 : 0);
+                return json([head('replacement')]);
+            });
+            await next.completion;
+            expect(Object.keys(next.store.getState().artifacts)).toEqual(['replacement']);
+            expect(paths.some(path => path.startsWith('/v1/artifacts?'))).toBe(true);
+            expect(warnings).toHaveBeenCalledWith(expect.any(String), { owner: 'artifact-inventory', reason });
+        } finally {
+            warnings.mockRestore();
+        }
     });
 
     it.each(['account', 'home', 'key', 'credential'] as const)('isolates persisted inventory on %s changes', async change => {

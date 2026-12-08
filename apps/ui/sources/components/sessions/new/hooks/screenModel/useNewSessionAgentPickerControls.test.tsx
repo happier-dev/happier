@@ -5,11 +5,18 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScreenModelTestHelpers';
 
-import { useNewSessionAgentPickerControls } from './useNewSessionAgentPickerControls';
+import { useNewSessionAgentPickerControls as useActualNewSessionAgentPickerControls } from './useNewSessionAgentPickerControls';
+import { useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
+
+function useNewSessionAgentPickerControls(params: Omit<Parameters<typeof useActualNewSessionAgentPickerControls >[0], 'engineSelectionState'>
+    & Partial<Pick<Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0], 'modelSelectionIsExplicit'>>) {
+    const engineSelectionState = useNewSessionAgentPickerEngineSelectionState({ modelSelectionIsExplicit: true, ...params });
+    return useActualNewSessionAgentPickerControls({ ...params, engineSelectionState });
+}
 import { useNewSessionAgentAuthoringOptionsState } from './useNewSessionAgentAuthoringOptionsState';
 import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -17,7 +24,11 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { t } from '@/text';
 import type { AgentId } from '@/agents/catalog/catalog';
 import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteModelSelections';
-import { SessionModelSelectionV1Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import { SessionModelSelectionV1Schema} from '@happier-dev/protocol/providers/selection/v1';
+import { type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
+import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 
 function favoriteModel(backendTargetKey: string, modelId: string, extra: Record<string, unknown> = {}) {
     return FavoriteModelSelectionV1Schema.parse({ backendTargetKey, modelId, ...extra });
@@ -27,13 +38,12 @@ const modalMockState = vi.hoisted(() => ({
     alert: vi.fn(),
 }));
 
-/**
- * `@/text` deliberately keeps the canonical testkit translation mock. This file
- * imports the hook eagerly, so `@/text` resolves before the installer body runs
- * and any per-file `text` override here would be silently inert; the shared
- * default is what production actually reads. Its convention serializes a
- * parameterized key as `key(param=value)` — see sources/dev/testkit/runtime/textRuntime.ts.
- */
+// Hoist the shared translation boundary before fixtures can import the runtime text module.
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
+
 installNewSessionScreenModelCommonModuleMocks({
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -50,30 +60,6 @@ vi.mock('@/agents/registry/AgentIcon', () => ({
 vi.mock('@/agents/registry/registryUi', () => ({
     getAgentPickerIconScale: () => 1,
 }));
-
-vi.mock('@/agents/registry/registryUiBehavior', async () => {
-    const { createRegistryUiBehaviorModuleMock } = await import('@/dev/testkit/mocks/registryUiBehavior');
-    return createRegistryUiBehaviorModuleMock({
-        resolveAgentUiBehavior: () => ({
-            permissions: {
-                footer: {
-                    usePermissionUpdates: false,
-                    forceReadOnlyAfterStop: true,
-                    supportsExecPolicyAmendment: false,
-                    stopHandling: 'denyAndAbortRun',
-                },
-            },
-            newSession: {
-                supportsTranscriptStorageMode: () => false,
-            },
-        }),
-        resolveAgentUiBehaviorFromFlavor: () => null,
-        buildResumeCapabilityOptionsFromUiState: (opts) => ({ accountSettings: opts.settings }),
-        buildNewSessionOptionsFromUiState: () => null,
-        getNewSessionAgentInputExtraActionChips: () => undefined,
-        buildSpawnEnvironmentVariablesFromUiState: (opts) => opts.environmentVariables,
-    });
-});
 
 vi.mock('@/components/sessions/new/components/NewSessionEngineOptionDetail', () => ({
     NewSessionEngineOptionDetail: (props: Record<string, unknown>) => React.createElement('NewSessionEngineOptionDetail', props),
@@ -149,17 +135,101 @@ function createPluginBackendEntry(
 }
 
 describe('useNewSessionAgentPickerControls', () => {
+    it('keeps picker rows across Machine-driven parent renders and dispatches to the current draft', async () => {
+        const previous = storage.getState();
+        const entry = createBuiltInBackendEntry('claude', 'Claude', null);
+        const other = createBuiltInBackendEntry('codex', 'Codex', null);
+        const select = vi.fn();
+        const params = {
+            useProfiles: false, selectedProfileId: null, profileMap: new Map(),
+            resolvedBackendEntries: [entry, other], getCompatibleProfileBackendEntries: () => [],
+            isBackendEntrySelectable: () => true, selectedBackendEntry: entry,
+            selectedBackendTargetKey: entry.backendTargetKey, setBackendTarget: vi.fn(),
+            modelMode: 'default' as const, setModelMode: vi.fn(), acpSessionModeId: null, setAcpSessionModeId: vi.fn(),
+            sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: vi.fn(),
+            selectedMachineId: null, capabilityServerId: 'server-1', selectedPath: '/repo', projectionCurrent: true,
+        };
+        const getEngineSelectionForTargetKey = () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} });
+        const hook = await renderHook(() => {
+            const machines = storage(state => state.machines);
+            return useActualNewSessionAgentPickerControls({
+                ...params,
+                engineSelectionState: {
+                    getEngineSelectionForTargetKey,
+                    selectBackendTarget: target => select(Object.keys(machines).length, target.backendTargetKey),
+                    selectEngineSelection: () => {},
+                },
+            });
+        });
+        try {
+            const offered = new Set([hook.getCurrent().agentPickerOptions]);
+            for (let index = 0; index < 5; index++) {
+                const machine = createMachineFixture({ id: `picker-unrelated-${index}` });
+                await act(async () => storage.setState(state => ({ machines: { ...state.machines, [machine.id]: machine } })));
+                offered.add(hook.getCurrent().agentPickerOptions);
+            }
+            await act(async () => hook.getCurrent().handleAgentPickerSelect(other.backendTargetKey));
+            expect(select).toHaveBeenLastCalledWith(Object.keys(previous.machines).length + 5, other.backendTargetKey);
+            expect(offered.size - 1).toBe(0);
+        } finally {
+            await hook.unmount();
+            storage.setState({ machines: previous.machines });
+        }
+    });
+
+    it.each(['use', 'manage'] as const)('offers composer installs only with Manage access, starting at %s', async (initialRole) => {
+        const previous = storage.getState();
+        const entry = createBuiltInBackendEntry('claude', 'Claude', null);
+        const facts = MachineAgentInventoryItemSchema.parse({
+            agentId: 'claude', title: 'Claude', installed: false, version: null, latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'login_terminal' },
+            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+        });
+        const agent = projectMachineAgent({ agentId: 'claude', title: 'Claude', facts, checking: false,
+            stale: false, connectedServices: [], job: null, installedCheckedAt: 1 });
+        const publish = (role: 'use' | 'manage' | null) => {
+            const machine = role ? createMachineFixture({ id: 'shared-machine', isShared: true,
+                access: { role, resourceMode: 'plain', accessState: 'ready', custodian: { accountId: 'owner', displayName: 'Owner' } } }) : null;
+            storage.setState({
+                machineListByServerId: { 'server-1': machine ? [machine] : [] },
+                machineRecordsByServerId: { 'server-1': machine ? { [machine.id]: machine } : {} },
+            });
+        };
+        publish(initialRole);
+        const hook = await renderHook(() => useNewSessionAgentPickerControls({
+            useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+            resolvedBackendEntries: [entry, createBuiltInBackendEntry('codex', 'Codex', null)], getCompatibleProfileBackendEntries: () => [],
+            isBackendEntrySelectable: () => false, selectedBackendEntry: entry,
+            selectedBackendTargetKey: entry.backendTargetKey, setBackendTarget: vi.fn(),
+            modelMode: 'default', setModelMode: vi.fn(), acpSessionModeId: null, setAcpSessionModeId: vi.fn(),
+            sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: vi.fn(),
+            selectedMachineId: 'shared-machine', capabilityServerId: 'server-1', selectedPath: '/repo',
+            getBackendEntryMachineAgent: () => agent, machineAgentsStatus: 'ready',
+        }));
+        try {
+            const option = () => hook.getCurrent().agentPickerOptions?.find(value => value.id === entry.backendTargetKey);
+            expect(option()).toBeDefined();
+            expect(Boolean(option()?.statusAction)).toBe(initialRole === 'manage');
+            for (const role of ['manage', 'use', null] as const) {
+                await act(async () => publish(role));
+                expect(Boolean(option()?.statusAction)).toBe(role === 'manage');
+            }
+        } finally {
+            await hook.unmount();
+            storage.setState({ machineListByServerId: previous.machineListByServerId,
+                machineRecordsByServerId: previous.machineRecordsByServerId });
+        }
+    });
+
     afterEach(() => {
         vi.clearAllMocks();
     });
 
-    it('retains local picker intent across Account echoes and reads current full Settings only in mounted details', async () => {
+    it('retains local picker intent across Account echoes and subscribes mounted details to their Agent keys', async () => {
         const previous = storage.getState().settings;
-        storage.setState({ settings: { ...settingsDefaults, experiments: false,
-            lastNewSessionAgentPickerViewV1: { kind: 'favoriteModels' } } });
+        storage.setState({ settings: { ...settingsDefaults, experiments: false } });
         const claude = createBuiltInBackendEntry('claude', 'Claude', null);
         const codex = createBuiltInBackendEntry('codex', 'Codex', null);
-        const readSettings = vi.fn(() => storage.getState().settings);
         let commits = 0;
         const hook = await renderHook(() => {
             React.useLayoutEffect(() => { commits++; });
@@ -173,7 +243,7 @@ describe('useNewSessionAgentPickerControls', () => {
                 modelMode: 'default', setModelMode: vi.fn(), acpSessionModeId: null, setAcpSessionModeId: vi.fn(),
                 sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: vi.fn(),
                 selectedMachineId: null, capabilityServerId: 'server-1', selectedPath: '/repo',
-                readSettings,
+                initialAgentPickerView: { kind: 'favoriteModels' },
                 favoriteModelSelections: [favoriteModel(codex.backendTargetKey, 'gpt-5.4', { builtInAgentId: 'codex' })],
                 setFavoriteModelSelections: vi.fn(),
             });
@@ -181,22 +251,21 @@ describe('useNewSessionAgentPickerControls', () => {
         let detail: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             expect(hook.getCurrent().agentPickerSelectedOptionId).toBe('favorite-models');
-            const seededReads = readSettings.mock.calls.length;
             await act(async () => hook.getCurrent().handleAgentPickerSelect(codex.backendTargetKey));
             const before = commits;
-            await act(async () => storage.setState({ settings: { ...storage.getState().settings, experiments: true,
-                lastNewSessionAgentPickerViewV1: { kind: 'favoriteModels' } } }));
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings, experiments: true } }));
             expect(commits).toBe(before);
             expect(hook.getCurrent().agentPickerSelectedOptionId).toBe(codex.backendTargetKey);
-            expect(readSettings.mock.calls.length).toBe(seededReads);
             const renderDetail = hook.getCurrent().agentPickerOptions?.find(option => option.id === 'favorite-models')?.renderDetailContent;
             if (!renderDetail) throw new Error('Missing favorite detail');
             detail = await renderScreen(<>{renderDetail({ onRequestClose: vi.fn() })}</>);
-            expect(detail.tree.root.findByType('NewSessionFavoriteModelsDetail').props.settings).toBe(storage.getState().settings);
+            const selectedSettings = detail.tree.root.findByType('NewSessionFavoriteModelsDetail').props.settings;
+            expect(selectedSettings).toEqual({ codexBackendMode: undefined });
             const openedAt = commits;
             await act(async () => storage.setState({ settings: { ...storage.getState().settings, experiments: false } }));
-            expect(detail.tree.root.findByType('NewSessionFavoriteModelsDetail').props.settings).toBe(storage.getState().settings);
-            expect(readSettings.mock.results.at(-1)?.value).toBe(storage.getState().settings);
+            expect(detail.tree.root.findByType('NewSessionFavoriteModelsDetail').props.settings).toBe(selectedSettings);
+            await act(async () => storage.setState({ settings: settingsParse({ ...storage.getState().settings, codexBackendMode: 'acp' }) }));
+            expect(detail.tree.root.findByType('NewSessionFavoriteModelsDetail').props.settings).toEqual({ codexBackendMode: 'acp' });
             expect(commits).toBe(openedAt);
         } finally {
             await detail?.unmount(); await hook.unmount(); storage.setState({ settings: previous });
@@ -231,7 +300,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         expect(modalMockState.alert).not.toHaveBeenCalled();
@@ -244,7 +312,7 @@ describe('useNewSessionAgentPickerControls', () => {
             subtitle: option.subtitle ?? null,
         }))).toEqual([
             { id: claudeEntry.backendTargetKey, disabled: false, muted: false, deferRenderDetailContent: true, subtitle: null },
-            { id: codexEntry.backendTargetKey, disabled: true, muted: true, deferRenderDetailContent: true, subtitle: 'newSession.aiBackendNotCompatibleWithSelectedProfile' },
+            { id: codexEntry.backendTargetKey, disabled: true, muted: true, deferRenderDetailContent: true, subtitle: t('newSession.aiBackendNotCompatibleWithSelectedProfile') },
         ]);
     });
 
@@ -274,7 +342,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
             favoriteBackendTargetKeys: [codexEntry.backendTargetKey],
             setFavoriteBackendTargetKeys,
         }));
@@ -331,7 +398,7 @@ describe('useNewSessionAgentPickerControls', () => {
                 favoriteModel(codexEntry.backendTargetKey, 'gpt-5.4', { builtInAgentId: 'codex' }),
             ],
             setFavoriteModelSelections: vi.fn(),
-            readSettings: () => ({ ...settingsDefaults, lastNewSessionAgentPickerViewV1: { kind: 'favoriteModels' } }),
+            initialAgentPickerView: { kind: 'favoriteModels' },
             onRememberAgentPickerView,
         }));
 
@@ -375,7 +442,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
             favoriteModelSelections: [
                 favoriteModel(codexEntry.backendTargetKey, 'gpt-5.4', { builtInAgentId: 'codex' }),
             ],
@@ -387,7 +453,7 @@ describe('useNewSessionAgentPickerControls', () => {
             claudeEntry.backendTargetKey,
             codexEntry.backendTargetKey,
         ]);
-        expect(hook.getCurrent().agentPickerOptions?.[0]?.label).toBe('profiles.groups.favorites');
+        expect(hook.getCurrent().agentPickerOptions?.[0]?.label).toBe(t('profiles.groups.favorites'));
         expect(hook.getCurrent().agentPickerOptions?.[0]?.closeOnSelectImmediate).toBe(false);
         expect(hook.getCurrent().agentPickerOptions?.[0]?.deferRenderDetailContent).toBe(true);
         expect(hook.getCurrent().agentPickerOptions?.[0]?.deferredDetailContentCacheKey).toBe('new-session-favorite-models:server-1:machine-1:/repo');
@@ -418,7 +484,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
             favoriteModelSelections: [
                 favoriteModel(codexEntry.backendTargetKey, 'gpt-5.5', {
                     catalogAgentId: 'codex',
@@ -506,7 +571,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
             favoriteModelSelections: [{ selection: providerSelection }],
             setFavoriteModelSelections: vi.fn(),
         }));
@@ -527,6 +591,7 @@ describe('useNewSessionAgentPickerControls', () => {
     });
 
     it.each(['model', 'control'] as const)('retires Team source before publishing an explicit favorite %s choice', async (choice) => {
+        const setFavoriteModelSelections = vi.fn();
         const codex = createBuiltInBackendEntry('codex', 'Codex', null);
         const claude = createBuiltInBackendEntry('claude', 'Claude', null);
         const nativeSelection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
@@ -548,6 +613,7 @@ describe('useNewSessionAgentPickerControls', () => {
                 isBackendEntrySelectable: () => true, selectedBackendEntry: codex,
                 selectedBackendTargetKey: formatBackendTargetKeyV2(backendTarget), setBackendTarget,
                 modelMode: authoring.modelMode, modelSelection: authoring.modelSelection,
+                modelSelectionIsExplicit: authoring.modelSelectionForPersistence !== undefined,
                 setModelMode: authoring.setModelMode, acpSessionModeId: authoring.acpSessionModeId,
                 setAcpSessionModeId: authoring.setAcpSessionModeId,
                 sessionConfigOptionOverrides: authoring.sessionConfigOptionOverrides,
@@ -556,7 +622,8 @@ describe('useNewSessionAgentPickerControls', () => {
                 canRetainModelSelection: () => source.current === null,
                 onRememberEngineSelection: (_target, selection) => setRemembered(selection.modelSelection),
                 selectedMachineId: 'machine-1', capabilityServerId: 'server-1', selectedPath: '/repo',
-                readSettings: () => settingsDefaults, favoriteModelSelections: [{ selection: nativeSelection }],
+                favoriteModelSelections: [{ selection: nativeSelection, reasoningEffort: 'high' }],
+                setFavoriteModelSelections,
                 teamModels: { selectedTeamCredentialModel: selectedTeam, onSelectOtherModel: () => {
                     source.current = null;
                     setSelectedTeam(null);
@@ -576,7 +643,14 @@ describe('useNewSessionAgentPickerControls', () => {
             expect(hook.getCurrent().selectedTeam).toBeNull();
             expect(hook.getCurrent().authoring.modelSelection?.ref).toEqual(nativeSelection.ref);
             expect(hook.getCurrent().remembered?.ref).toEqual(nativeSelection.ref);
-            if (choice === 'control') expect(hook.getCurrent().authoring.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('low');
+            expect(setFavoriteModelSelections).not.toHaveBeenCalled();
+            if (choice === 'control') {
+                expect(hook.getCurrent().authoring.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('low');
+                await act(async () => detail.props.onUpdateFavoriteModelReasoningEffort?.(nativeSelection.ref, 'low'));
+                expect(setFavoriteModelSelections).toHaveBeenCalledExactlyOnceWith([
+                    { selection: nativeSelection, reasoningEffort: 'low' },
+                ]);
+            }
         } finally { await hook.unmount(); }
     });
 
@@ -607,7 +681,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
             favoriteModelSelections: [
                 favoriteModel(codexEntry.backendTargetKey, 'gpt-5.4', {
                     catalogAgentId: 'codex',
@@ -651,7 +724,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         const options = hook.getCurrent().agentPickerOptions ?? [];
@@ -706,7 +778,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         expect(hook.getCurrent().agentPickerOptions?.map((option) => option.id) ?? []).not.toContain(
@@ -738,7 +809,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         expect(hook.getCurrent().agentPickerOptions?.map((option) => option.id)).toEqual([configuredEntry.backendTargetKey]);
@@ -774,7 +844,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         const detailElement = hook.getCurrent().agentPickerOptions?.[0]
@@ -808,7 +877,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         hook.getCurrent().handleAgentClick();
@@ -840,9 +908,9 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => ({ ...settingsDefaults, lastNewSessionAgentPickerViewV1: {
+            initialAgentPickerView: {
                 kind: 'backend', backendTargetKey: claudeEntry.backendTargetKey,
-            } }),
+            },
         }));
 
         expect(hook.getCurrent().agentPickerSelectedOptionId).toBe(codexEntry.backendTargetKey);
@@ -878,7 +946,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
             refreshProbe,
             onRememberEngineSelection,
         }));
@@ -965,7 +1032,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         const codexOption = hook.getCurrent().agentPickerOptions?.find((option) => option.id === codexEntry.backendTargetKey);
@@ -997,7 +1063,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         const codexOption = hook.getCurrent().agentPickerOptions?.find((option) => option.id === codexEntry.backendTargetKey);
@@ -1036,7 +1101,6 @@ describe('useNewSessionAgentPickerControls', () => {
             selectedMachineId: 'machine-1',
             capabilityServerId: 'server-1',
             selectedPath: '/repo',
-            readSettings: () => settingsDefaults,
         }));
 
         const codexOption = hook.getCurrent().agentPickerOptions?.find((option) => option.id === codexEntry.backendTargetKey);
@@ -1069,6 +1133,63 @@ describe('useNewSessionAgentPickerControls', () => {
                 },
             },
         }));
+    });
+
+    it.each([
+        { late: false, rail: false }, { late: true, rail: false },
+        { late: false, rail: true }, { late: true, rail: true },
+    ])('keeps a destination Agent model inherited with late Team context=$late and rail=$rail until a model is chosen', async ({ late, rail }) => {
+        const claude = createBuiltInBackendEntry('claude', 'Claude', null);
+        const codex = createBuiltInBackendEntry('codex', 'Codex', null);
+        const selection = { v: 2 as const, updatedAt: 1, ref: {
+            source: 'team_resource' as const, teamId: 'team-a', resourceId: 'resource-a',
+            expectedResourceRevision: 0, deliveryMode: 'brokered' as const,
+            agentTargetKey: codex.backendTargetKey, modelId: 'gpt-6.1-sol',
+        } };
+        const hook = await renderHook(({ configured }) => {
+            const [target, setBackendTarget] = React.useState<PersistedBackendTargetRefV2>(claude.backendTarget);
+            const entry = formatBackendTargetKeyV2(target) === codex.backendTargetKey ? codex : claude;
+            if (!entry.catalogAgentId) throw new Error("Expected a catalog-backed Agent in the fixture");
+            const authoring = useNewSessionAgentAuthoringOptionsState({
+                agentType: entry.catalogAgentId, backendTargetKey: entry.backendTargetKey,
+                hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+                managedDefaults: configured ? { teamDefaults: { team: { modelByAgentTargetKey: {
+                    [codex.backendTargetKey]: selection,
+                } }, groups: {} } } : undefined,
+            });
+            const picker = useNewSessionAgentPickerControls({
+                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                resolvedBackendEntries: [claude, codex], getCompatibleProfileBackendEntries: () => [],
+                isBackendEntrySelectable: () => true, selectedBackendEntry: entry,
+                selectedBackendTargetKey: entry.backendTargetKey, setBackendTarget,
+                modelMode: authoring.modelMode, modelSelection: authoring.modelSelection,
+                setModelMode: authoring.setModelMode, acpSessionModeId: authoring.acpSessionModeId,
+                setAcpSessionModeId: authoring.setAcpSessionModeId,
+                sessionConfigOptionOverrides: authoring.sessionConfigOptionOverrides,
+                setSessionConfigOptionOverrides: authoring.setSessionConfigOptionOverrides,
+                setEngineSelectionForBackendTarget: authoring.setEngineSelectionForBackendTarget,
+                selectedMachineId: 'machine-1', capabilityServerId: 'server-1', selectedPath: '/repo',
+            });
+            return { authoring, picker };
+        }, { initialProps: { configured: !late } });
+        try {
+            const select = (key: string) => {
+                if (rail) hook.getCurrent().picker.agentPickerOptions?.find(option => option.id === key)?.onSelectImmediate?.();
+                else hook.getCurrent().picker.handleAgentPickerSelect(key);
+            };
+            await act(async () => select(codex.backendTargetKey));
+            if (late) await hook.rerender({ configured: true });
+            expect(hook.getCurrent().authoring.modelMode).toBe('gpt-6.1-sol');
+            expect(hook.getCurrent().authoring.modelSelectionV2).toEqual(selection);
+            expect(hook.getCurrent().authoring.modelSelectionForPersistence).toBeUndefined();
+            await act(async () => hook.getCurrent().authoring.setModelMode('default'));
+            expect(hook.getCurrent().authoring.modelMode).toBe('default');
+            expect(hook.getCurrent().authoring.modelSelectionForPersistence).toBeNull();
+            await act(async () => select(claude.backendTargetKey));
+            await act(async () => select(codex.backendTargetKey));
+            expect(hook.getCurrent().authoring.modelMode).toBe('default');
+            expect(hook.getCurrent().authoring.modelSelectionForPersistence).toBeNull();
+        } finally { await hook.unmount(); }
     });
 
     it('propagates destination backend detail selections through target-scoped authoring state', async () => {
@@ -1111,8 +1232,7 @@ describe('useNewSessionAgentPickerControls', () => {
                 selectedMachineId: 'machine-1',
                 capabilityServerId: 'server-1',
                 selectedPath: '/repo',
-                readSettings: () => settingsDefaults,
-            });
+                });
 
             return {
                 selectedEntry,

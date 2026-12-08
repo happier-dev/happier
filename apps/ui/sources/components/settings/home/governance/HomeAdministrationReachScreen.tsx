@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierMiddleEllipsisText } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -13,7 +14,6 @@ import type {
 
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
-import { LocalRelayAccessControlSection } from '@/components/settings/server/localControl/LocalRelayAccessControlSection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -30,32 +30,29 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useHomeSettingsWithCompanion } from '@/hooks/home/useHomeSettingsWithCompanion';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { Modal } from '@/modal';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import {
-    getHomeReachability,
-    readHomeSettingsInvalidFailure,
     setHomeIrohMode,
     setHomeSettings,
 } from '@/sync/ops/home/homeGovernanceOperations';
-import { findPersonalHomeBootstrapCompletedProfile, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
-import { useHomeRuntimeExecutor, type HomeRuntimeExecutor } from '../runtime/homeRuntimeExecutor';
+import { HomeRelayManageSection } from './HomeRelayManageSection';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import { HomeSettingFieldRow, type HomeSettingStage } from './HomeSettingFieldRow';
 import { buildHomeSettingWrite, type HomeSettingDraftValue } from './homeSettingDraft';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeAdministrationPoliciesPath } from './homeAdministrationRoutes';
-import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
+import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGovernanceLabels';
 import { HOME_REACH_SETTINGS } from './homeReachSettings';
 import {
     hostAccessMethodLabel,
     publicAddressCaption,
     reachAddressHost,
     reachCanRetireIroh,
-    reachWrappableHost,
     resolveReachExposure,
     type ReachExposure,
 } from './homeReachPresentation';
@@ -67,7 +64,6 @@ const RELAY_POLICY_KEY = SERVER_CONFIG.HAPPIER_IROH_RELAY_POLICY.key;
 const RELAY_URLS_KEY = SERVER_CONFIG.HAPPIER_IROH_RELAY_URLS.key;
 const LOADING: ItemLoadState = Object.freeze({ kind: 'loading' as const });
 
-const readReachability = (scope: ServerAccountScope) => getHomeReachability({ scope });
 
 function entryFor(settings: HomeSettingsProjectionV1 | null, key: string): HomeSettingEntryV1 | undefined {
     return settings?.entries.find((entry) => entry.key === key);
@@ -126,20 +122,6 @@ function irohStateCaption(reach: HomeReachabilityV1): string {
     }
 }
 
-function hostingMachineLabel(executor: HomeRuntimeExecutor): string {
-    switch (executor.kind) {
-        case 'hosting_desktop':
-            return t('homeGovernance.reach.thisComputer');
-        case 'remote_host':
-        case 'connected_machine':
-            return executor.hostName;
-        case 'elsewhere':
-            return executor.hostName ?? t('homeGovernance.reach.homeServer');
-        case 'deployment':
-            return t('homeGovernance.reach.homeServer');
-    }
-}
-
 /**
  * Reach B (lab `hcReach-B`): how a new device reaches this Home, drawn from the same facts as the
  * rows below — devices → the public address → the server, plus direct connections when on.
@@ -166,9 +148,12 @@ const ReachPathDiagram = React.memo(function ReachPathDiagram(props: Readonly<{
                     {arrow}
                     <View testID="home-reach-diagram-address-node" style={[styles.node, styles.addressNode]}>
                         <Icon name="globe" color={theme.colors.text.secondary} />
-                        <Text testID="home-reach-diagram-address" style={[Typography.variant('label', 'semiBold'), styles.center, { color: theme.colors.text.primary }]}>
-                            {host ? reachWrappableHost(host) : t('homeGovernance.reach.noAddress')}
-                        </Text>
+                        {/* One line: a long address gives up its middle, never its port to a second line. */}
+                        <HappierMiddleEllipsisText
+                            testID="home-reach-diagram-address"
+                            value={host ?? t('homeGovernance.reach.noAddress')}
+                            style={[Typography.variant('label', 'semiBold'), styles.center, styles.addressLine, { color: theme.colors.text.primary }]}
+                        />
                         <Text style={[Typography.variant('meta'), styles.center, { color: theme.colors.text.secondary }]}>{props.addressCaption}</Text>
                     </View>
                     {arrow}
@@ -333,12 +318,9 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     const { capabilities } = context.projection;
     const canView = capabilities.viewAdministration;
     const isOwner = capabilities.manageHomeSettings;
-    const reads = useHomeSettingsWithCompanion(context.scope, canView, readReachability);
+    const reads = useHomeSettingsWithCompanion(context.scope, canView, homeReachabilityRead);
     const features = useServerFeaturesSnapshotForServerId(context.scope.serverId, { enabled: canView });
-    const executor = useHomeRuntimeExecutor(
-        context.scope.serverId,
-        features.status === 'ready' ? features.features.capabilities.serverRelease?.flavor ?? null : null,
-    );
+    const deploymentManaged = features.status === 'ready' && features.features.capabilities.serverRelease?.flavor === 'full';
     const [irohBusy, setIrohBusy] = React.useState(false);
     const [publicLinksBusy, setPublicLinksBusy] = React.useState(false);
     const [publicLinksFailure, setPublicLinksFailure] = React.useState<string | null>(null);
@@ -371,7 +353,7 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
             reads.reload();
             return t('homeGovernance.reach.conflict');
         }
-        const invalid = readHomeSettingsInvalidFailure(outcome.failure);
+        const invalid = homeSettingsFieldFailure(outcome.failure);
         if (invalid) return invalid.reason === 'out_of_bounds' ? t('homeGovernance.reach.httpsRequired') : t('homeGovernance.reach.invalidAddress');
         return homeGovernanceFailureNotice(outcome.failure).body;
     }, [context, reads]);
@@ -426,11 +408,12 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     }, [writeSetting]);
 
     const setIroh = React.useCallback(async (enabled: boolean) => {
+        const credential = context.credentialLifetime && readServerAccountScopeOwnerLifetime(context.credentialLifetime);
         setIrohBusy(true);
         try {
             const outcome = await setHomeIrohMode({ scope: context.scope, mode: enabled ? 'enabled' : 'disabled' });
             if (outcome.kind === 'succeeded') {
-                reads.adoptCompanion(outcome.value);
+                if (credential?.isCurrent()) reads.adoptCompanion(outcome.value);
                 return;
             }
             if (outcome.kind === 'approval_pending') {
@@ -438,9 +421,7 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
                 return;
             }
             if (isActionApprovalDeclinedErrorCode(outcome.failure.code)) return;
-            const notice = outcome.failure.code === 'home_iroh_needs_public_address'
-                ? { title: t('homeGovernance.reach.irohNeedsAddressTitle'), body: t('homeGovernance.reach.irohNeedsAddressBody') }
-                : homeGovernanceFailureNotice(outcome.failure);
+            const notice = homeGovernanceFailureNotice(outcome.failure);
             await Modal.alertAsync(notice.title, notice.body);
             reads.reload();
         } finally {
@@ -457,16 +438,21 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
         );
     }
     const reach = reads.companion;
+    const failedReads = [reads.failure, reads.companionFailure].filter((failure) => failure !== null);
+    const readFailureReason = [...new Set(failedReads.map((failure) => homeGovernanceFailureNotice(failure, { effect: 'read' }).body))].join('\n');
+    // Both observations use the same reload, regardless of which failure needs it.
+    const retryRead = failedReads.some((failure) => failure.retryable)
+        ? { testID: 'home-reach-retry', label: t('homeGovernance.retry'), onPress: () => { void reads.reload(); } }
+        : undefined;
     if (!reach || !reads.settings) {
-        const loadFailure = reads.failure ?? reads.companionFailure;
-        if (loadFailure) {
+        if (readFailureReason) {
             return (
                 <SurfaceStateCard
                     testID="home-reach-error"
                     kind="error"
                     title={t('homeGovernance.reach.loadFailed')}
-                    reason={homeGovernanceFailureNotice(loadFailure, { effect: 'read' }).body}
-                    action={{ testID: 'home-reach-retry', label: t('homeGovernance.retry'), onPress: reads.reload }}
+                    reason={readFailureReason}
+                    action={retryRead}
                 />
             );
         }
@@ -493,8 +479,6 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     const relayCustomCount = Array.isArray(relayUrlsEntry?.value) ? relayUrlsEntry.value.length : 0;
     const relayPolicy = relayEntry?.value === 'disabled' ? 'disabled' : 'automatic';
     const relayPending = relayEntry?.applied?.pending === true;
-    const locallyHosted = executor.kind === 'hosting_desktop' ? findPersonalHomeBootstrapCompletedProfile(listServerProfiles()) : null;
-    const readFailure = reads.failure ?? reads.companionFailure;
     const relayRow = {
         testID: 'home-reach-relay',
         title: t('homeGovernance.reach.relay'),
@@ -507,20 +491,20 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
 
     return (
         <>
-            {readFailure ? (
+            {readFailureReason ? (
                 <SurfaceFreshnessLine
                     testID="home-reach-refresh-error"
                     tone="warning"
-                    reason={homeGovernanceFailureNotice(readFailure, { effect: 'read' }).body}
+                    reason={readFailureReason}
                     busy={reads.loading || reads.companionLoading}
-                    action={{ label: t('homeGovernance.retry'), onPress: reads.reload }}
+                    action={retryRead}
                 />
             ) : null}
             <ExposureBanner exposure={exposure} onOpenPolicies={() => router.push(homeAdministrationPoliciesPath(context.scope.serverId))} />
             <ReachPathDiagram
                 reach={reach}
                 homeName={context.homeName}
-                machineLabel={hostingMachineLabel(executor)}
+                machineLabel={t('homeGovernance.reach.homeServer')}
                 addressCaption={diagramAddressCaption(reach)}
             />
 
@@ -553,13 +537,11 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
                     <Item
                         testID="home-reach-access-method"
                         title={t('homeGovernance.reach.accessMethod')}
-                        subtitle={accessMethodCaption(executor)}
+                        subtitle={deploymentManaged ? t('homeGovernance.reach.accessMethodDeployment') : undefined}
                         subtitleLines={0}
                         detail={reach.hostAccess ? hostAccessMethodLabel(reach.hostAccess.method) : undefined}
-                        showChevron={executor.kind === 'remote_host'}
-                        {...(executor.kind === 'remote_host'
-                            ? { onPress: () => router.push(`/settings/remote-hosts/${encodeURIComponent(executor.host.id)}`) }
-                            : { mode: 'info' as const })}
+                        showChevron={false}
+                        mode="info"
                     />
                 </SettingAnchor>
             </ItemGroup>
@@ -583,8 +565,8 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
                 </ItemGroup>
             ) : null}
 
-            {executor.kind === 'hosting_desktop' && isOwner ? (
-                <LocalRelayAccessControlSection upstreamUrl={locallyHosted?.serverUrl ?? null} actionScope={context.scope} />
+            {!deploymentManaged && isOwner ? (
+                <HomeRelayManageSection key={JSON.stringify(context.scope)} serverId={context.scope.serverId} disabled={disabled} />
             ) : null}
 
             <ItemGroup title={t('homeGovernance.reach.directConnections')} description={t('homeGovernance.reach.directConnectionsDescription')}>
@@ -657,22 +639,6 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     );
 });
 
-function accessMethodCaption(executor: HomeRuntimeExecutor): string {
-    switch (executor.kind) {
-        case 'hosting_desktop':
-            return t('homeGovernance.reach.accessMethodHere');
-        case 'remote_host':
-            return t('homeGovernance.reach.accessMethodRemoteHost', { host: executor.hostName });
-        case 'connected_machine':
-        case 'elsewhere':
-            return executor.hostName
-                ? t('homeGovernance.reach.accessMethodElsewhereNamed', { host: executor.hostName })
-                : t('homeGovernance.reach.accessMethodElsewhere');
-        case 'deployment':
-            return t('homeGovernance.reach.accessMethodDeployment');
-    }
-}
-
 /**
  * How this Home is reached (plan §3.2, decision B, lab `hcReach-B`): the path a new device takes,
  * the addresses with where each comes from, the host-side access method run by its executor, and
@@ -719,6 +685,9 @@ const styles = StyleSheet.create(() => ({
     },
     center: {
         textAlign: 'center',
+    },
+    addressLine: {
+        maxWidth: '100%',
     },
     editor: {
         flexDirection: 'row',

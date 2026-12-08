@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_IDS } from '@happier-dev/protocol';
+import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
 
 import { t } from '@/text';
 import { getTranslationValue } from '@/text/i18n';
 import { SUPPORTED_LANGUAGE_CODES } from '@/text/_all';
+import { preloadLocaleBundle } from '@/text/localeBundlesSync';
 
 import {
     SESSION_ACTION_ARCHIVE_ID,
+    SESSION_ACTION_COORDINATOR_STOP_ID,
     SESSION_ACTION_DELETE_ID,
     SESSION_ACTION_EDIT_TAGS_ID,
     SESSION_ACTION_MARK_READ_ID,
@@ -35,9 +37,15 @@ function toolCallsTarget(input: Readonly<{ bot: boolean; override: boolean | nul
 }
 
 describe('session action presentation', () => {
-    it('marks destructive Session operations so a menu can draw them in danger ink and place them last', () => {
-        expect(createSessionActionDropdownItem({ actionId: SESSION_ACTION_ARCHIVE_ID, iconColor: '#000' })?.destructive).toBe(true);
-        expect(createSessionActionDropdownItem({ actionId: SESSION_ACTION_RENAME_ID, iconColor: '#000' })?.destructive).toBeUndefined();
+    it('draws only an irreversible Session operation in danger ink; operations a person can undo stay neutral', () => {
+        const destructive = (actionId: Parameters<typeof createSessionActionDropdownItem>[0]['actionId']) =>
+            createSessionActionDropdownItem({ actionId, iconColor: '#000' })?.destructive;
+        expect(destructive(SESSION_ACTION_DELETE_ID)).toBe(true);
+        // Archive (Unarchive), Stop (Resume) and Stop managing (Make coordinator) are undone in one press.
+        expect(destructive(SESSION_ACTION_ARCHIVE_ID)).toBeUndefined();
+        expect(destructive(SESSION_ACTION_STOP_ID)).toBeUndefined();
+        expect(destructive(SESSION_ACTION_COORDINATOR_STOP_ID)).toBeUndefined();
+        expect(destructive(SESSION_ACTION_RENAME_ID)).toBeUndefined();
     });
 
     it('states where a Session\'s tool-call visibility comes from and offers Use default only over its own choice', () => {
@@ -60,8 +68,9 @@ describe('session action presentation', () => {
             .toMatchObject({ checked: false, subtitle: t('bots.menu.toolsOffHere') });
     });
 
-    it('resolves tool visibility action labels without replacing the transcript group label in any locale', () => {
+    it('resolves tool visibility action labels without replacing the transcript group label in any locale', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await preloadLocaleBundle(language);
             expect(typeof getTranslationValue('session.toolCalls', language)).toBe('string');
             for (const actionId of [SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID]) {
                 const metadata = getSessionActionMetadata(actionId);
@@ -75,15 +84,15 @@ describe('session action presentation', () => {
             }
         }
     });
-    it('discloses deferred cleanup for an offline managed session without exposing its private path', () => {
+    it('discloses retained files for an offline managed session without exposing its private path', () => {
         const input = {
             defaultWarning: 'delete session',
-            offlineManagedWarning: 'cleanup waits for reconnect',
+            offlineManagedWarning: t('sessionDirectoryRecovery.offlineDelete', { machine: 'Work computer' }),
             machineOnline: false,
         };
         const metadata = { path: '/private/session-root', sessionDirectoryV1: { v: 1, kind: 'managed' } };
         const warning = resolveSessionDeleteWarning({ ...input, metadata });
-        expect(warning).toBe('delete session\n\ncleanup waits for reconnect');
+        expect(warning).toBe('delete session\n\nIts private folder on Work computer will stay until you remove it from Storage.');
         expect(warning).not.toContain(metadata.path);
         expect(resolveSessionDeleteWarning({ ...input, metadata: {} })).toBe(input.defaultWarning);
         expect(resolveSessionDeleteWarning({ ...input, metadata, machineOnline: true })).toBe(input.defaultWarning);

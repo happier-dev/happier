@@ -20,8 +20,7 @@ export type CurrentGlobalExternalSessionsPublicAccess = Readonly<
        * ratified operation mapping is enforced against these scopes:
        * `capabilities`, `list`, `readTranscript`, and `followTranscript`
        * require a scope granting Session `read`; `attach` and `takeover`
-       * require Session `control`. An empty list means no applicable scope
-       * grants anything.
+       * require Session `control`.
        *
        * Host-context restrictions (machine identity, project identity) are
        * resolved by the router before the scopes arrive here; see
@@ -30,7 +29,7 @@ export type CurrentGlobalExternalSessionsPublicAccess = Readonly<
       scopes: readonly PluginSessionAccessScope[];
     }
   | { status: 'denied' }
-  | { status: 'unavailable' }
+  | { status: 'unavailable'; code?: 'plugin_session_scope_unavailable' }
 >;
 
 /**

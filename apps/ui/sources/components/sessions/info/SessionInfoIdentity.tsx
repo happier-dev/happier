@@ -1,20 +1,26 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { Avatar } from '@/components/ui/avatar/Avatar';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import type { IconName } from '@/components/ui/icons/Icon';
+import { SessionElapsedClock } from '@/components/sessions/companion/summary/SessionSummaryStatusLine';
+import { SessionAvatar } from '@/components/sessions/bots/face/SessionAvatar';
+import { SharedBotPetOffer } from '@/components/sessions/bots/SharedBotPetOffer';
+import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderTextEditor } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { readSessionTurnStartedAtMs } from '@/sync/domains/session/awareness/useSessionAwareness';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import {
-  getSessionAvatarId,
   type SessionStatus,
 } from '@/utils/sessions/sessionUtils';
 
@@ -35,9 +41,11 @@ type MenuAction = Readonly<{
 }>;
 
 /**
- * Who this Session is, at the top of Info. In the panel, the Session header right above already
- * names it, so the body opens on its live line (status, then agent · machine · folder) and the one
- * contextual action; the route shows the full identity — mark, title and the same lines.
+ * Who this Session is, at the top of Info, in two lines: the live one (status · Agent · model) and
+ * where it runs (machine · folder, in mono). In the panel, the Session header right above already
+ * names it, so the body opens on those lines with the one contextual action beside the status. The
+ * route shows the full identity through the page header: the Agent's mark in the header's mark slot,
+ * the title, the same two lines, then the action under them (phone lab p5 "Session Info", D15).
  */
 export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
   props: Readonly<{
@@ -46,27 +54,40 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
     sessionName: string;
     agentId: string | null;
     status: SessionStatus;
+    machineReachability: SessionMachineReachability;
+    /** What runs it, after the status: Agent, model. */
     meta: readonly string[];
+    /** Where it runs: the machine, then the folder. */
+    machine: string | null;
     path: string | null;
-    /** The Agent's own mark, leading the meta line (no tile behind it). */
-    agentMark?: React.ReactNode;
+    /** The Agent's own mark at the given glyph size (no tile behind it): the route header's mark. */
+    renderAgentMark?: (sizePx: number) => React.ReactNode;
     contextAction: SessionInfoContextAction | null;
+    /** A Bot's face: a shared Bot wearing a catalog pet the viewer lacks offers "Add <pet>" under where it runs (PET-SHARE). */
+    botFace?: SessionBotFaceV1 | null;
     menuActions: readonly MenuAction[];
     /** The route's in-place rename of the title. */
     titleEditor?: PageHeaderTextEditor;
     onClose: () => void;
   }>,
 ) {
+  const { theme } = useUnistyles();
+  // The one next step, quiet beside the status it answers (lab csinfo I2min "Resume"): the pane's small
+  // labelled action, never a call-to-action slab.
   const action = props.contextAction ? (
-    <RoundButton
+    <ToolbarButton
       testID={`session-info-context-action:${props.contextAction.id}`}
-      size="small"
-      display="secondary"
-      title={props.contextAction.label}
+      label={props.contextAction.label}
+      icon={<Icon name={props.contextAction.icon} size={12} color={theme.colors.text.primary} />}
       onPress={props.contextAction.onPress}
-      loading={props.contextAction.loading}
+      // In the pane the place line sits right under the button (nothing is free below it); the free space is
+      // above, the pane header band's lower air. On the route it closes the header: the section gap is below.
+      hitReach={props.presentation === 'route' ? { top: 0, bottom: theme.space.s12 } : { top: theme.space.s12, bottom: 0 }}
+      busy={props.contextAction.loading}
+      disabled={props.contextAction.loading}
     />
   ) : null;
+  const turnStartedAtMs = readSessionTurnStartedAtMs(props.session);
   const statusLine = (
     <View style={styles.statusLine}>
       <StatusDot
@@ -79,25 +100,28 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
         style={[styles.statusText, { color: props.status.statusColor }]}
         numberOfLines={1}
       >
-        {props.status.statusText}
+        {props.status.state === 'ready' && props.machineReachability === 'unreachable'
+          ? t('sessionAgentActivity.roster.machineOfflineUnnamed')
+          : props.status.statusText}
       </Text>
+      {/* While a turn runs, how long it has (lab csinfo I2 "Working · 4 min"): the one shared clock. */}
+      {turnStartedAtMs !== null ? (
+        <>
+          <Text style={styles.statusElapsed} aria-hidden>·</Text>
+          <SessionElapsedClock sinceMs={turnStartedAtMs} testID="session-info-status-elapsed" style={styles.statusElapsed} />
+        </>
+      ) : null}
+      {props.meta.length > 0 ? (
+        <Text testID="session-info-facts" style={[styles.statusElapsed, styles.fact]} numberOfLines={1}>
+          {`· ${props.meta.join(' · ')}`}
+        </Text>
+      ) : null}
     </View>
   );
-  const metaLine =
-    props.meta.length > 0 || props.path ? (
-      <View style={styles.metaRow}>
-      {props.agentMark ? <View style={styles.metaMark}>{props.agentMark}</View> : null}
-      <Text testID="session-info-meta" style={[styles.meta, styles.metaText]}>
-        {props.meta.join(' · ')}
-        {props.path ? (
-          <>
-            {props.meta.length > 0 ? ' · ' : ''}
-            <Text style={[styles.meta, styles.mono]}>{props.path}</Text>
-          </>
-        ) : null}
-      </Text>
-      </View>
-    ) : null;
+  const place = [props.machine, props.path].filter((part): part is string => Boolean(part));
+  const placeLine = place.length > 0 ? (
+    <Text testID="session-info-meta" style={[styles.meta, styles.mono]}>{place.join(' · ')}</Text>
+  ) : null;
 
   if (props.presentation === 'route') {
     return (
@@ -111,21 +135,27 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
         }}
         title={props.sessionName}
         titleEditor={props.titleEditor}
+        // The mark and the menu hang from the title's first line, however many lines the name takes.
+        actionsLayout="hang"
         leading={
-          <Avatar
-            id={getSessionAvatarId(props.session)}
-            size={48}
-            monochrome={!props.status.isConnected}
-            flavor={props.agentId}
-          />
+          <PageHeaderMarkSlot testID="session-info-mark">
+            {props.renderAgentMark?.(HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx) ?? (
+              <SessionAvatar
+                session={props.session}
+                serverId={props.session.serverId}
+                size={HAPPIER_PAGE_METRICS.pageHeaderMarkSlotPx}
+                monochrome={!props.status.isConnected}
+                flavor={props.agentId}
+              />
+            )}
+          </PageHeaderMarkSlot>
         }
         details={
           <View style={styles.routeDetails}>
-            <View style={styles.statusRow}>
-              {statusLine}
-              {action}
-            </View>
-            {metaLine}
+            {statusLine}
+            {placeLine}
+            <SharedBotPetOffer face={props.botFace} />
+            {action ? <View style={styles.routeAction}>{action}</View> : null}
           </View>
         }
         actions={
@@ -141,20 +171,36 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
   }
 
   return (
-    <ItemGroup surface="none" testID="session-info-identity">
+    <ItemGroup surface="none" header="none" testID="session-info-identity" style={styles.identityGroup}>
       <View style={styles.statusRow}>
         {statusLine}
         {action}
       </View>
-      {metaLine}
+      {placeLine}
+      <SharedBotPetOffer face={props.botFace} style={styles.paneOffer} />
     </ItemGroup>
   );
 });
 
 const styles = StyleSheet.create((theme) => ({
+  // The pane's header band sits right above and already ends in its own air: the live line (held at the
+  // control's height for its action) starts at the band's edge, so the identity reads as the header's
+  // continuation rather than a block of its own.
+  identityGroup: {
+    paddingBottom: theme.space.s4,
+  },
+  // The header already puts its line gap above the details; the lines keep that same gap between them.
   routeDetails: {
-    gap: theme.space.s4,
-    marginTop: theme.space.s4,
+    gap: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx,
+  },
+  // The offer is its own beat under the place line, like the route's action.
+  paneOffer: {
+    marginTop: theme.space.s8,
+  },
+  // The action closes the identity: its own beat under the place line, on the title's edge.
+  routeAction: {
+    flexDirection: 'row',
+    marginTop: theme.space.s8,
   },
   statusRow: {
     flexDirection: 'row',
@@ -167,22 +213,20 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.space.s8,
+    gap: theme.space.s6,
   },
   statusText: {
     ...Typography.variant('body', 'medium'),
     flexShrink: 1,
   },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s6,
+  statusElapsed: {
+    ...Typography.variant('body'),
+    ...Typography.tabular(),
+    color: theme.colors.text.secondary,
   },
-  metaMark: {
-    paddingTop: theme.space.s2,
-  },
-  metaText: {
-    flex: 1,
+  // A long model name gives way before the status does.
+  fact: {
+    flexShrink: 1,
     minWidth: 0,
   },
   meta: {

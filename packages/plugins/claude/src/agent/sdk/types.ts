@@ -1,6 +1,7 @@
-import type { ClaudeSettingSourceV2 } from '@happier-dev/plugin-sdk/first-party/claude';
+import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ClaudeRemoteAdvancedOptions } from '../../protocol/remoteSettings.js';
+import type { PluginJsonSchemaV2 } from '@happier-dev/plugin-sdk/actions';
 
 export interface SDKMessage {
     type: string;
@@ -68,6 +69,7 @@ export interface SDKResultMessage extends SDKMessage {
     type: 'result';
     subtype: 'success' | 'error_max_turns' | 'error_during_execution';
     result?: string;
+    structured_output?: unknown;
     num_turns: number;
     total_cost_usd: number;
     duration_ms: number;
@@ -91,7 +93,10 @@ export type PermissionResult =
 export interface CanCallToolCallback {
     (toolName: string, input: unknown, options: {
         requestId?: string;
+        toolUseId?: string;
+        agentId?: string;
         signal: AbortSignal;
+        requireExplicitApproval?: true;
     }): Promise<PermissionResult>;
 }
 
@@ -102,6 +107,7 @@ export interface GetOAuthTokenCallback {
 export type QueryPrompt = string | AsyncIterable<SDKMessage>;
 
 export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
+    outputFormat?: Readonly<{ type: 'json_schema'; schema: PluginJsonSchemaV2 }>;
     allowedTools?: readonly string[];
     unlistedTools?: 'ask' | 'deny';
     abort?: AbortSignal;
@@ -121,10 +127,15 @@ export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
     permissionMode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto';
     continue?: boolean;
     resume?: string;
+    forkSession?: boolean;
     strictMcpConfig?: boolean;
     settingSources?: readonly ClaudeSettingSourceV2[];
     canCallTool?: CanCallToolCallback;
     getOAuthToken?: GetOAuthTokenCallback;
+    /** Await the admitted host Turn witness at native UserPromptSubmit, before generation. */
+    beforePromptGeneration?: (options: Readonly<{ signal: AbortSignal }>) => Promise<void>;
+    /** Native lifecycle observation on the owned child's stdio control channel. */
+    onSessionHook?: (input: Readonly<Record<string, unknown>>, options: Readonly<{ signal: AbortSignal }>) => Promise<void>;
     settingsPath?: string;
     /**
      * Inline JSON for the single `--settings` overlay (e.g. `'{"ultracode":true}'`).

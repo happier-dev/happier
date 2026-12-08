@@ -44,6 +44,11 @@ export function homeAdministrationTeamsPath(serverId: string): `/settings/home/$
     return `${homeAdministrationOverviewPath(serverId)}/teams`;
 }
 
+/** What new sessions of this Home's members start with: the Machine and per-Agent defaults. */
+export function homeAdministrationMemberDefaultsPath(serverId: string): `/settings/home/${string}/teams/member-defaults` {
+    return `${homeAdministrationTeamsPath(serverId)}/member-defaults`;
+}
+
 export function homeAdministrationPoliciesPath(serverId: string): `/settings/home/${string}/policies` {
     return `${homeAdministrationOverviewPath(serverId)}/policies`;
 }
@@ -81,6 +86,25 @@ export function homeAdministrationServerSettingsPath(serverId: string): `/settin
 /** Who changed what on this Home, and when: the administration audit trail. */
 export function homeAdministrationActivityPath(serverId: string): `/settings/home/${string}/activity` {
     return `${homeAdministrationOverviewPath(serverId)}/activity`;
+}
+
+/** People whose Happier Cloud billing needs a look (owners only): duplicate charges, past due, recovery, grace. */
+export function homeAdministrationBillingPath(serverId: string): `/settings/home/${string}/billing` {
+    return `${homeAdministrationOverviewPath(serverId)}/billing`;
+}
+
+/** The limits each plan of a Home that sells plans includes, and the one place its owner changes them (owners only). */
+export function homeAdministrationPlansPath(serverId: string): `/settings/home/${string}/plans` {
+    return `${homeAdministrationOverviewPath(serverId)}/plans`;
+}
+
+/** What a Happier Cloud Home earned, what it cost to run and what is left, one month at a time (owners only). */
+export function homeAdministrationEconomicsPath(serverId: string): `/settings/home/${string}/economics` {
+    return `${homeAdministrationOverviewPath(serverId)}/economics`;
+}
+
+export function homeAdministrationUsagePath(serverId: string): `/settings/home/${string}/usage` {
+    return `${homeAdministrationOverviewPath(serverId)}/usage`;
 }
 
 /** The audit trail narrowed to events about one person (`home.audit.list{targetId}`). */

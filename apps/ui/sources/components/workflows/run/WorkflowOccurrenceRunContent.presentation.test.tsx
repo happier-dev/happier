@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    AutomationOccurrenceKeyV1Schema,
-    AutomationRunCauseSchema,
-    materializeAutomationRunExecutionRecipeV1,
-} from '@happier-dev/protocol';
+    AutomationOccurrenceKeyV1Schema} from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import {
+    AutomationRunCauseSchema} from '@happier-dev/protocol/automations/run-cause';
+import {
+    AutomationRunPluginEventTriggerEvidenceV1Schema, materializeAutomationRunExecutionRecipeV1,
+} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { buildHomeMonitorIncidentPayloadV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { setPreferredLanguageFromSettings, t } from '@/text';
@@ -17,7 +21,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    return createUnistylesMock();
+    return createUnistylesMock({ theme: { colors: { state: { danger: { textForeground: '#b00020' } } } } });
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -64,7 +68,7 @@ function newSessionTarget(directory: Readonly<{ kind: 'path'; path: string }> | 
     return materialized.target;
 }
 
-function lifecycleCause(event: 'parentTurnCompleted' | 'sessionStarted' | 'sessionArchived') {
+function lifecycleCause(event: 'parentTurnStarted' | 'parentTurnCompleted' | 'sessionStarted' | 'sessionArchived') {
     const cause = AutomationRunCauseSchema.parse({
         kind: 'trigger',
         triggerId: 'trigger-1',
@@ -75,7 +79,7 @@ function lifecycleCause(event: 'parentTurnCompleted' | 'sessionStarted' | 'sessi
         evidence: {
             event,
             sourceSessionId: 'session-1',
-            ...(event === 'parentTurnCompleted' ? { sourceTurnId: 'turn-1' } : {}),
+            ...(event === 'parentTurnCompleted' || event === 'parentTurnStarted' ? { sourceTurnId: 'turn-1' } : {}),
             policy: { kind: 'everyMatch' },
         },
     });
@@ -84,8 +88,27 @@ function lifecycleCause(event: 'parentTurnCompleted' | 'sessionStarted' | 'sessi
 }
 
 describe('frozen Run detail presentation', () => {
+    it('offers the reviewed Docker cleanup on a Home-authored Machine incident', async () => {
+        const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+            v: 1, kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.daemonOffline,
+            sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurrenceId: '1:100',
+            occurredAt: 100, sourceInstanceId: 'monitor', sourceContractVersion: 1 as const, observationReceivedAt: 100,
+            payload: buildHomeMonitorIncidentPayloadV1({ kind: 'daemon_offline', target: { machineId: 'machine-1' },
+                intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 }, 'failed'),
+            filter: { version: null, result: 'matched' },
+        });
+        const screen = await renderScreen(<presentation.AutomationRunDetailEvidenceItems evidence={evidence} accountLifetime={{
+            scope: { serverId: 'server-1', accountId: 'account-1' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        }} />);
+        expect(screen.findByTestId('automation-run-monitor-remediation')).toBeTruthy();
+    });
+    it('identifies a contributed Action target in retained Run detail', () => {
+        expect(presentation.formatRunTarget({ kind: 'contributedAction',
+            action: { pluginId: 'com.example.jobs', localId: 'refresh' }, input: { project: 'demo' } }))
+            .toBe('com.example.jobs/refresh');
+    });
     it('offers authoring from exact retained event evidence without inventing a second activity feed', async () => {
-        const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
         const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
             v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'acme.github', localId: 'issue-opened' },
             sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurrenceId: 'github-delivery-1',
@@ -107,6 +130,11 @@ describe('frozen Run detail presentation', () => {
                 machineId: 'machine-1',
                 directory: t('session.folderless.privateToSession'),
             }));
+    });
+
+    it('gives a turn-start occurrence its own event label', async () => {
+        const screen = await renderScreen(<presentation.AutomationRunLifecycleCauseItems cause={lifecycleCause('parentTurnStarted')} />);
+        expect(screen.getTextContent()).toContain(t('workflows.triggers.kind.turnStarts'));
     });
 
     it.each(['parentTurnCompleted', 'sessionStarted', 'sessionArchived'] as const)(

@@ -11,7 +11,7 @@ export type NormalizedClaudeUsageLimitDetails = Readonly<{
   resetAtMs: number | null;
   retryAfterMs: number | null;
   limitCategory?: 'usage_limit' | 'rate_limit' | 'capacity';
-  quotaScope: 'account' | 'provider';
+  quotaScope: 'account' | 'organization' | 'provider' | 'unknown';
   recoverability: 'wait';
   providerLimitId?: string;
   planType: string | null;
@@ -31,7 +31,31 @@ export type NormalizedClaudeRuntimeRateLimitMeter = Readonly<{
   utilizationPct: number | null;
   resetsAtMs: number | null;
   source: 'runtimeSignal';
+  /** Claude extra usage observed in-band: provider credits that keep serving spent windows. */
+  credits?: Readonly<{ exhausted: boolean }>;
 }>;
+
+/** One request's measured windows, reconciled with the rejected allowance. */
+export function resolveClaudeRuntimeQuotaWindows(
+  details: Readonly<{ providerLimitId?: string; limitCategory?: string; utilization?: number | null; resetAtMs: number | null }>,
+  observedWindows: readonly NormalizedClaudeRuntimeRateLimitMeter[],
+) {
+  const primaryMeterId = details.providerLimitId ?? details.limitCategory ?? 'usage_limit';
+  if (details.limitCategory === 'rate_limit' && !details.providerLimitId) {
+    return { primaryMeterId, utilization: null, resetAtMs: null, windows: [...observedWindows] };
+  }
+  const measured = observedWindows.find(meter => meter.meterId === primaryMeterId);
+  const utilization = measured?.utilizationPct ?? details.utilization ?? null;
+  const resetAtMs = details.resetAtMs ?? measured?.resetsAtMs ?? null;
+  const primary: NormalizedClaudeRuntimeRateLimitMeter = {
+    meterId: primaryMeterId, label: measured?.label ?? resolveConnectedServiceQuotaMeterLabel(primaryMeterId),
+    utilizationPct: utilization, resetsAtMs: resetAtMs, source: 'runtimeSignal',
+  };
+  const windows = measured
+    ? observedWindows.map(meter => meter.meterId === primaryMeterId ? { ...meter, ...primary } : meter)
+    : [primary, ...observedWindows];
+  return { primaryMeterId, utilization, resetAtMs, windows };
+}
 
 export type NormalizedClaudeRuntimeRateLimitsObservation =
   | Readonly<{ status: 'not_loaded' }>
@@ -84,7 +108,7 @@ function buildRuntimeRateLimitMeter(
 ): NormalizedClaudeRuntimeRateLimitMeter | null {
   const record = isRecord(raw) ? raw : null;
   if (!record) return null;
-  const utilizationPct = readUtilization(record.utilization ?? record.usedPercent ?? record.used_percent);
+  const utilizationPct = readUtilization(record.used_percentage ?? record.utilization ?? record.usedPercent ?? record.used_percent);
   const resetsAtMs = readTimestampMs(record.resetsAt ?? record.resets_at ?? record.resetAt ?? record.reset_at);
   if (utilizationPct === null && resetsAtMs === null) return null;
   return {
@@ -115,14 +139,33 @@ function readSdkRateLimitObservation(value: unknown): NormalizedClaudeRuntimeRat
     return [{ meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId), utilizationPct,
       resetsAtMs: readTimestampMs(raw.resetsAt), source: 'runtimeSignal' as const }];
   });
-  if (meters.length > 0) return { status: 'loaded_data', meters };
+  const extraUsage = readSdkExtraUsageMeter(info);
+  if (meters.length > 0) return { status: 'loaded_data', meters: extraUsage ? [...meters, extraUsage] : meters };
   const meterId = readString(info.rateLimitType ?? info.rate_limit_type);
   const utilizationPct = readSdkUtilizationPercent(info.utilization, false);
   if (meterId && utilizationPct !== null) {
-    return { status: 'loaded_data', meters: [{ meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId), utilizationPct,
-      resetsAtMs: readTimestampMs(info.resetsAt ?? info.resets_at), source: 'runtimeSignal' }] };
+    const window: NormalizedClaudeRuntimeRateLimitMeter = { meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId),
+      utilizationPct, resetsAtMs: readTimestampMs(info.resetsAt ?? info.resets_at), source: 'runtimeSignal' };
+    return { status: 'loaded_data', meters: extraUsage ? [window, extraUsage] : [window] };
   }
   return null;
+}
+
+/**
+ * The event's overage status is the in-band form of the usage endpoint's `extra_usage` credit
+ * meter, so a spent window that extra usage keeps serving is not read as an exhausted account.
+ */
+function readSdkExtraUsageMeter(info: Record<string, unknown>): NormalizedClaudeRuntimeRateLimitMeter | null {
+  const status = normalizeOverageStatus(info.overageStatus ?? info.overage_status);
+  if (status === 'unknown') return null;
+  return {
+    meterId: 'extra_usage',
+    label: 'Extra usage',
+    utilizationPct: null,
+    resetsAtMs: readTimestampMs(info.overageResetsAt ?? info.overage_resets_at),
+    source: 'runtimeSignal',
+    credits: { exhausted: status === 'rejected' },
+  };
 }
 
 export function mapClaudeRuntimeRateLimitsToUsageObservation(
@@ -220,7 +263,7 @@ function containsRateLimitEvidence(value: unknown): boolean {
 }
 
 function containsUsageLimitEvidence(value: unknown): boolean {
-  return containsClaudeFailureText(value, /usage\s+limit|limit\s+reached/iu);
+  return containsClaudeFailureText(value, /usage\s+limit|limit\s+reached|\b(?:weekly|daily)\s+limit\b|\byou(?:'ve| have)?\s+(?:hit|reached)\s+your\s+limit\b/iu);
 }
 
 function containsTransientThrottleEvidence(value: unknown): boolean {
@@ -241,6 +284,19 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
     }
   }
   return undefined;
+}
+
+// Anthropic API 429s whose `error.details.error_code` names an organization spend cap
+// (anthropic-sdk-typescript@554d74b2 src/core/error-classes.ts:295-296, resources/shared.ts:204-221).
+// No retry-after is sent; the cap lifts only when the organization's spend allows it again.
+const ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES = new Set(['enforced_spend_limit_reached', 'contract_spend_limit_reached']);
+
+function hasOrganizationSpendLimitCode(records: readonly Record<string, unknown>[]): boolean {
+  return records.some((record) => [record, isRecord(record.error) ? record.error : null].some((source) => {
+    const details = isRecord(source?.details) ? source.details : null;
+    const code = readString(details?.error_code ?? details?.errorCode);
+    return code !== null && ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES.has(code);
+  }));
 }
 
 function readSyntheticResetAtMs(records: readonly Record<string, unknown>[]): number | null {
@@ -279,21 +335,14 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
     'statusCode',
     'status_code',
   ]));
-  const hasRateLimitEvidence = records.some(containsRateLimitEvidence);
-  const hasDeclaredUsageLimit = records.some((source) => source.apiError === 'usage_limit_reached');
-  const hasUsageLimitEvidence = hasDeclaredUsageLimit || records.some(containsUsageLimitEvidence);
-  const hasTransientThrottleEvidence = records.some(containsTransientThrottleEvidence);
-  const hasProviderCapacityEvidence = status === 529 || records.some(containsProviderCapacityEvidence);
   const hasCompatibleStatus = status === null || status === 429 || status === 529;
-  const isAssistantApiError =
+  if (!hasCompatibleStatus) return null;
+
+  const canBeAssistantApiError =
     (record.type === 'assistant' || record.type === 'assistant_response')
-    && record.isApiErrorMessage === true
-    && (hasRateLimitEvidence || hasUsageLimitEvidence || hasTransientThrottleEvidence || hasProviderCapacityEvidence || status === 429)
-    && hasCompatibleStatus;
-  const isResultApiError =
+    && (record.isApiErrorMessage === true || readString(record.error) !== null);
+  const canBeResultApiError =
     (record.type === 'result' || knownProviderFailure)
-    && hasCompatibleStatus
-    && (status === 429 || hasRateLimitEvidence || hasUsageLimitEvidence || hasTransientThrottleEvidence || hasProviderCapacityEvidence)
     && (
       status === 429
       || status === 529
@@ -301,7 +350,27 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
       || knownProviderFailure
       || readString(record.subtype)?.includes('error') === true
     );
-  const isStructuredCapacityError = hasProviderCapacityEvidence && status === 529;
+  const canBeStructuredCapacityError = status === 529;
+  // Short-circuit before recursive regex tree walks when no error precondition can succeed.
+  if (!canBeAssistantApiError && !canBeResultApiError && !canBeStructuredCapacityError) return null;
+
+  const hasRateLimitEvidence = records.some(containsRateLimitEvidence);
+  const organizationSpendLimit = hasOrganizationSpendLimitCode(records);
+  const hasDeclaredUsageLimit = organizationSpendLimit || records.some((source) => source.apiError === 'usage_limit_reached');
+  const hasTransientThrottleEvidence = records.some(containsTransientThrottleEvidence);
+  const hasProviderCapacityEvidence = status === 529 || records.some(containsProviderCapacityEvidence);
+  const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded' : readSyntheticProviderLimitId(records);
+  const hasUsageLimitEvidence = hasDeclaredUsageLimit || records.some(containsUsageLimitEvidence)
+    || (!hasProviderCapacityEvidence && !hasTransientThrottleEvidence && providerLimitId !== undefined);
+  const hasAnyLimitEvidence =
+    status === 429
+    || hasRateLimitEvidence
+    || hasUsageLimitEvidence
+    || hasTransientThrottleEvidence
+    || hasProviderCapacityEvidence;
+  const isAssistantApiError = canBeAssistantApiError && hasAnyLimitEvidence;
+  const isResultApiError = canBeResultApiError && hasAnyLimitEvidence;
+  const isStructuredCapacityError = canBeStructuredCapacityError && hasProviderCapacityEvidence;
   if (!isAssistantApiError && !isResultApiError && !isStructuredCapacityError) return null;
 
   const timing = parseClaudeUsageLimitReset({
@@ -312,11 +381,10 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
     },
     nowMs: Date.now(),
   });
-  const resetAtMs = readSyntheticResetAtMs(records) ?? timing.resetAtMs;
+  const resetAtMs = readSyntheticResetAtMs(records)
+    ?? readClaudeAnthropicHeaderResetAtMs(readHeaders(record) ?? {})
+    ?? (hasUsageLimitEvidence ? timing.resetAtMs : null);
   const retryAfterMs = readSyntheticRetryAfterMs(records) ?? timing.retryAfterMs;
-  const providerLimitId = hasProviderCapacityEvidence
-    ? 'server_overloaded'
-    : readSyntheticProviderLimitId(records);
 
   return {
     v: 1,
@@ -329,30 +397,51 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
         : hasUsageLimitEvidence
           ? { limitCategory: 'usage_limit' as const }
           : {}),
-    quotaScope: hasProviderCapacityEvidence || hasTransientThrottleEvidence ? 'provider' : 'account',
+    quotaScope: hasProviderCapacityEvidence || hasTransientThrottleEvidence
+      ? 'provider' : organizationSpendLimit ? 'organization' : hasUsageLimitEvidence ? 'account' : 'unknown',
     recoverability: 'wait',
     ...(providerLimitId ? { providerLimitId } : {}),
     planType: null,
-    utilization: readUtilization(readFirstField(records, ['utilization', 'usedPercent', 'used_percent'])),
+    utilization: hasUsageLimitEvidence
+      ? readUtilization(readFirstField(records, ['utilization', 'usedPercent', 'used_percent'])) : null,
     overage: null,
     action: null,
     connectedService: null,
   };
 }
 
+const NON_FAILURE_SDK_MESSAGE_TYPES = new Set([
+  'stream_event',
+  'user',
+  'system',
+  'progress',
+  'attachment',
+  'tool_progress',
+  'tool_use_summary',
+  'auth_status',
+]);
+
 // Known provider failures (including StopFailure) use the same evidence parser as
 // SDK API-error records, without inventing a quota-window ID from an error class.
 export function mapClaudeProviderFailureToUsageDetails(evidence: unknown): NormalizedClaudeUsageLimitDetails | null {
-  if (isRecord(evidence) && (
-    evidence.type === 'rate_limit_event'
-    || evidence.type === 'assistant'
-    || evidence.type === 'assistant_response'
-    || evidence.type === 'result'
-  )) {
-    return mapClaudeRateLimitEventToUsageDetails(evidence);
+  if (isRecord(evidence)) {
+    const type = evidence.type;
+    if (typeof type === 'string' && NON_FAILURE_SDK_MESSAGE_TYPES.has(type)) {
+      return null;
+    }
+    if (
+      type === 'rate_limit_event'
+      || type === 'assistant'
+      || type === 'assistant_response'
+      || type === 'result'
+    ) {
+      const usage = mapClaudeRateLimitEventToUsageDetails(evidence);
+      return usage ? { ...usage, limitCategory: usage.limitCategory ?? 'rate_limit' } : null;
+    }
   }
-  return mapSyntheticClaudeApiErrorToUsageDetails(isRecord(evidence) ? evidence : { error: evidence }, true)
+  const usage = mapSyntheticClaudeApiErrorToUsageDetails(isRecord(evidence) ? evidence : { error: evidence }, true)
     ?? mapClaudeHeadersToUsageDetails(evidence);
+  return usage ? { ...usage, limitCategory: usage.limitCategory ?? 'rate_limit' } : null;
 }
 
 function mapClaudeHeadersToUsageDetails(value: unknown): NormalizedClaudeUsageLimitDetails | null {
@@ -360,14 +449,13 @@ function mapClaudeHeadersToUsageDetails(value: unknown): NormalizedClaudeUsageLi
   if (!headers) return null;
   const timing = parseClaudeUsageLimitReset({ headers, body: value, nowMs: Date.now() });
   const resetAtMs =
-    readClaudeAnthropicHeaderResetAtMs(headers)
-    ?? timing.resetAtMs;
+    readClaudeAnthropicHeaderResetAtMs(headers);
   if (timing.retryAfterMs === null && resetAtMs === null) return null;
   return {
     v: 1,
     resetAtMs,
     retryAfterMs: timing.retryAfterMs,
-    quotaScope: 'account',
+    quotaScope: 'unknown',
     recoverability: 'wait',
     planType: null,
     utilization: null,
@@ -397,12 +485,18 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
   const overageStatus = normalizeOverageStatus(overageStatusRaw);
   const overageResetAtMs = readTimestampMs(info.overageResetsAt ?? info.overage_resets_at);
   const overageDisabledReason = readString(info.overageDisabledReason ?? info.overage_disabled_reason);
+  // SDKRateLimitInfo (agent SDK 0.3.332): the window id is optional and `errorCode: 'credits_required'`
+  // names a credit depletion on its own; `limitScope` names a shared budget (e.g. a team's `group_pool`),
+  // which is not this member account's own allowance.
+  const creditsRequired = readString(info.errorCode ?? info.error_code) === 'credits_required';
+  const sharedBudget = readString(info.limitScope ?? info.limit_scope) !== null;
 
   return {
     v: 1,
     resetAtMs: readTimestampMs(info.resetsAt ?? info.resets_at) ?? limitedWindow?.resetsAtMs ?? null,
     retryAfterMs: null,
-    quotaScope: 'account',
+    limitCategory: rateLimitType || creditsRequired ? 'usage_limit' : 'rate_limit',
+    quotaScope: rateLimitType && !sharedBudget ? 'account' : 'unknown',
     recoverability: 'wait',
     ...(rateLimitType ? { providerLimitId: rateLimitType } : {}),
     planType: null,

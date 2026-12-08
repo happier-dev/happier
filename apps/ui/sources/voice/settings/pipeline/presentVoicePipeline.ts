@@ -1,14 +1,14 @@
 import type { IconName } from '@/components/ui/icons/Icon';
-import { findLanguageByCode } from '@/constants/Languages';
-import { t } from '@/text';
+import { getLanguageDisplayNameForCode } from '@/constants/Languages';
+import { getPreferredLanguage, t } from '@/text';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceSettingsPipeline, VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
 
 import type { VoiceReadinessTone } from './VoiceReadinessGlyph';
-import { resolveVoiceProviderReadinessPresentation } from '../panels/voiceProviderReadinessPresentation';
+import { isVoiceReadinessCouldNotCheck, resolveVoiceProviderReadinessPresentation } from '../panels/voiceProviderReadinessPresentation';
 
 /** Resolves the dynamic keys a readiness fact carries (its reason and recovery action). */
-type Translate = (key: string, params?: { service: string }) => string;
+type Translate = (key: string, params?: { service: string; machine?: string }) => string;
 
 export type VoicePipelineStepPresentation = Readonly<{
     key: string;
@@ -24,6 +24,7 @@ export type VoicePipelineStepPresentation = Readonly<{
         recoveryAction: VoiceRoleReadiness['recoveryAction'] | null;
         actionLabel: string | null;
         progress: number | null;
+        selectedAgent?: VoiceRoleReadiness['selectedAgent'];
     }> | null;
 }>;
 
@@ -46,10 +47,12 @@ function roleLabel(role: VoiceSettingsPipelineStep['roles'][number]): string {
 }
 
 /**
- * How one role's readiness reads on the card. Waiting on something outside the person's hands (a
- * computer offline, a feature its Home owner controls) is Shadow; a real install is the working
- * cell; anything the person can fix needs them. Unknown is not ready and not a failure: the step
- * says it has not been checked.
+ * How one role's readiness reads, the same on every Voice page (DESIGN.md "One attention colour").
+ * Voice is an optional capability, so a step that is not set up yet — chosen or not — reads quietly,
+ * `needs_setup`: its word and its action, never the attention amber, which belongs to an attempt the
+ * person made that cannot run (the presence owns that). Waiting on something outside the person's
+ * hands (a chosen computer offline, a feature its Home owner controls) is `waiting`; a real install is
+ * the working cell; a step that cannot work here is `blocked`. Unknown has not been checked.
  */
 export function resolveVoiceReadinessTone(readiness: VoiceRoleReadiness | null): VoiceReadinessTone | null {
     if (!readiness) return null;
@@ -65,15 +68,31 @@ export function resolveVoiceReadinessTone(readiness: VoiceRoleReadiness | null):
             if (readiness.code.endsWith('_unknown')) return 'unknown';
             return readiness.code === 'server_feature_disabled'
                 ? 'waiting'
-                : 'needs_you';
+                : 'needs_setup';
         case 'incompatible':
+            return readiness.code.startsWith('execution_machine_') ? 'waiting' : 'blocked';
         case 'needs_setup':
         default:
-            return readiness.code.startsWith('execution_machine_') ? 'waiting' : 'needs_you';
+            // No machine chosen yet is setup; only a chosen one that went away is waiting outside.
+            return readiness.code.startsWith('execution_machine_') && readiness.code !== 'execution_machine_missing'
+                ? 'waiting'
+                : 'needs_setup';
     }
 }
 
-function resolveWhere(step: VoiceSettingsPipelineStep): Readonly<{ text: string; icon: IconName }> {
+/** A readiness tone in one short word (a card's status, an engine row's tag); unknown has no word. */
+export function resolveVoiceReadinessWord(tone: VoiceReadinessTone | null): string | null {
+    switch (tone) {
+        case 'ready': return t('settingsVoice.pages.pipeline.ready');
+        case 'needs_setup': return t('voice.readiness.short.needsSetup');
+        case 'blocked': return t('settingsVoice.pages.pipeline.needsYou');
+        case 'working': return t('settingsVoice.pages.pipeline.working');
+        case 'waiting': return t('settingsVoice.pages.pipeline.waiting');
+        default: return null;
+    }
+}
+
+export function resolveVoicePipelineWhere(step: VoiceSettingsPipelineStep): Readonly<{ text: string; icon: IconName }> {
     switch (step.placement.kind) {
         case 'machine':
             return {
@@ -94,7 +113,8 @@ function resolveWhere(step: VoiceSettingsPipelineStep): Readonly<{ text: string;
             return {
                 text: t('settingsVoice.pages.pipeline.messageLanguage', {
                     language: step.placement.language
-                        ? findLanguageByCode(step.placement.language)?.name ?? step.placement.language
+                        // A base tag ("fr") is named like a full one ("fr-FR"): by the language owner.
+                        ? getLanguageDisplayNameForCode(step.placement.language, getPreferredLanguage())
                         : t('settingsVoice.pages.pipeline.languageAutomatic'),
                 }),
                 icon: 'translate',
@@ -105,16 +125,18 @@ function resolveWhere(step: VoiceSettingsPipelineStep): Readonly<{ text: string;
     }
 }
 
-function presentReadiness(readiness: VoiceRoleReadiness, translate: Translate, progress: number | null, service: string): VoicePipelineStepPresentation['readiness'] {
+
+function presentReadiness(readiness: VoiceRoleReadiness, translate: Translate, progress: number | null, service: string, machineName?: string): VoicePipelineStepPresentation['readiness'] {
     const tone = resolveVoiceReadinessTone(readiness);
-    if (!tone || tone === 'ready' || tone === 'unknown') return null;
-    const copy = resolveVoiceProviderReadinessPresentation(readiness, translate, service);
+    if (!tone || tone === 'ready' || (tone === 'unknown' && !isVoiceReadinessCouldNotCheck(readiness))) return null;
+    const copy = resolveVoiceProviderReadinessPresentation(readiness, translate, service, { machineName });
     return {
-        tone,
+        tone: tone === 'unknown' ? 'waiting' : tone,
         message: copy.summary,
         recoveryAction: readiness.recoveryAction === 'none' ? null : readiness.recoveryAction,
         actionLabel: copy.action,
         progress: tone === 'working' ? progress : null,
+        selectedAgent: readiness.code === 'agent_signed_out' || readiness.code.startsWith('runtime_') ? readiness.selectedAgent : undefined,
     };
 }
 
@@ -125,7 +147,7 @@ export function presentVoicePipeline(
     serviceTitle?: string,
 ): VoicePipelinePresentation {
     const steps = pipeline.steps.map((step, index): VoicePipelineStepPresentation => {
-        const where = resolveWhere(step);
+        const where = resolveVoicePipelineWhere(step);
         const progress = step.progress && step.progress.total > 0
             ? Math.max(0, Math.min(1, step.progress.done / step.progress.total))
             : null;
@@ -137,26 +159,47 @@ export function presentVoicePipeline(
             name: step.engine.title,
             where: where.text,
             whereIcon: where.icon,
-            readiness: step.readiness ? presentReadiness(step.readiness, translate, progress, step.engine.title) : null,
+            readiness: step.readiness ? presentReadiness(step.readiness, translate, progress, step.engine.title,
+                step.placement.kind === 'machine' ? step.placement.machineName : undefined) : null,
         };
     });
-    const serviceFact = cardReadiness ? presentReadiness(cardReadiness, translate, null, serviceTitle ?? pipeline.steps[0]?.engine.title ?? t('voicePresence.title')) : null;
+    // Borrow only the step's display context; the service keeps its own readiness and remedy.
+    const serviceStep = cardReadiness ? pipeline.steps.find(step => step.readiness?.code === cardReadiness.code
+        && step.readiness.providerId === cardReadiness.providerId && step.readiness.reasonKey === cardReadiness.reasonKey) : undefined;
+    const serviceFact = cardReadiness ? presentReadiness(cardReadiness, translate, null,
+        serviceStep?.engine.title ?? serviceTitle ?? pipeline.steps[0]?.engine.title ?? t('voicePresence.title'),
+        serviceStep?.placement.kind === 'machine' ? serviceStep.placement.machineName : undefined) : null;
+    const needYou = steps.filter((step) => step.readiness?.tone === 'blocked').length;
+    const toSetUp = steps.some((step) => step.readiness?.tone === 'needs_setup');
+    // One cause, one line: when every step says the same thing (their one machine is offline), the card
+    // says it once and the steps stay quiet.
+    const stepFacts = steps.map((step) => step.readiness);
+    const shared = stepFacts.length > 1 && stepFacts.every((fact) => fact && fact.progress === null
+        && fact.message === stepFacts[0]!.message && fact.recoveryAction === stepFacts[0]!.recoveryAction) ? stepFacts[0]! : null;
+    const shownSteps = shared ? steps.map((step) => ({ ...step, readiness: null })) : steps;
     // One message per state: a step that already says the service's fact keeps it, the card line is not repeated.
-    const card = serviceFact && steps.some((step) => step.readiness?.message === serviceFact.message
-        && step.readiness.recoveryAction === serviceFact.recoveryAction) ? null : serviceFact;
-    const needYou = steps.filter((step) => step.readiness?.tone === 'needs_you' || step.readiness?.tone === 'blocked').length;
-    const overall = resolveVoiceReadinessTone(cardReadiness ?? pipeline.readiness);
-    const tone: VoiceReadinessTone = needYou > 0 ? 'needs_you' : overall ?? 'unknown';
-    const statusWord = serviceFact
-        ? serviceFact.tone === 'needs_you' || serviceFact.tone === 'blocked'
-            ? t('settingsVoice.pages.pipeline.needsYou')
-            : serviceFact.tone === 'working'
-                ? t('settingsVoice.pages.pipeline.working')
-                : t('settingsVoice.pages.pipeline.waiting')
+    const card = shared ?? (serviceFact && steps.some((step) => step.readiness?.message === serviceFact.message
+        && step.readiness.recoveryAction === serviceFact.recoveryAction) ? null : serviceFact);
+    const overallReadiness = cardReadiness ?? pipeline.readiness;
+    const overall = resolveVoiceReadinessTone(overallReadiness);
+    const activity = overallReadiness ? resolveVoiceProviderReadinessPresentation(overallReadiness, translate,
+        serviceTitle, { resolving: pipeline.credentialResolving === true }) : null;
+    const tone: VoiceReadinessTone = activity?.checking ? 'working' : needYou > 0 || overall === 'blocked'
+        ? 'blocked' : toSetUp ? 'needs_setup' : overall ?? 'unknown';
+    // Every fact still open is a check that could not complete: the page says that once, not "Needs setup".
+    const open = [overallReadiness, ...pipeline.steps.map((step) => step.readiness)]
+        .filter((fact): fact is VoiceRoleReadiness => Boolean(fact) && fact!.status !== 'ready');
+    const couldNotCheck = open.length > 0 && open.every(isVoiceReadinessCouldNotCheck);
+    const statusWord = activity?.checking ? activity.summary
+        : couldNotCheck ? t('voice.readiness.short.cantCheck')
+        : serviceFact
+        ? resolveVoiceReadinessWord(serviceFact.tone)!
         : needYou > 1
         ? t('settingsVoice.pages.pipeline.stepsNeedYou', { count: needYou })
         : needYou === 1
             ? t('settingsVoice.pages.pipeline.oneStepNeedsYou')
+            : toSetUp
+            ? t('voice.readiness.short.needsSetup')
             : overall === 'ready'
                 ? t('settingsVoice.pages.pipeline.ready')
                 : overall === 'working'
@@ -164,5 +207,5 @@ export function presentVoicePipeline(
                     : overall === 'waiting'
                         ? t('settingsVoice.pages.pipeline.waiting')
                         : t('settingsVoice.pages.pipeline.notChecked');
-    return { tone, statusWord, steps, card };
+    return { tone, statusWord, steps: shownSteps, card };
 }

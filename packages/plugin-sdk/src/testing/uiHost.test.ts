@@ -6,10 +6,13 @@ import ts from 'typescript';
 import { DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol';
 import {
     PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1,
+    PLUGIN_UI_HOST_API_BASE_VERSION_V1,
     PLUGIN_UI_HOST_API_VERSION_V1,
     PLUGIN_UI_HOST_METHODS_V1,
     PluginUiHostApiWireEnvelopeV1Schema,
     PluginUiTargetedContributionsV1Schema,
+    type PluginUiActionControlRequestV1,
+    type PluginUiActionControlEventV1,
 } from '@happier-dev/protocol/plugins/ui';
 import {
     PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
@@ -17,9 +20,10 @@ import {
 } from '@happier-dev/protocol/plugins/ui/client';
 
 import { isPluginError, PluginError } from '../errors.js';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { definePlugin } from '../definePlugin.js';
-import type { ComposerContentHandleV1, ComposerSnapshotV1 } from '../ui/hostApi.js';
+import type { ComposerContentHandleV1, ComposerSnapshotV1, OpenConnectedAccountsResult } from '../ui/hostApi.js';
 import {
     createPluginUiTestkit,
     createSurfaceContextFixture,
@@ -47,6 +51,320 @@ const identity = {
 const initialSurface = createSurfaceContextFixture();
 const firstDigest = `sha256:${'1'.repeat(64)}`;
 const secondDigest = `sha256:${'2'.repeat(64)}`;
+
+it('round-trips Artifact presence through the negotiated hosted client and retires the watch', async () => {
+    const release = vi.fn();
+    const location = { kind: 'artifact' as const, artifactId: 'design-a' };
+    const withdrawal = { v: 1 as const, artifactId: location.artifactId, state: 'withdrawn' as const, observedAt: 1, viewers: [] };
+    let update: (() => void) | undefined;
+    const fixture = await createPluginUiTestkit({
+        identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' },
+        surfaceContext: initialSurface,
+        adapter: createSemanticAdapter().adapter,
+        handlers: {
+            watchPresence: ({ request, publish }) => {
+                expect(request.location).toEqual(location);
+                update = () => publish(withdrawal);
+                return { dispose: release };
+            },
+        },
+    });
+    try {
+        const observed = vi.fn();
+        const subscription = await fixture.context.hostApi.watchPresence(location, observed);
+        update?.();
+        expect(observed).toHaveBeenCalledWith(withdrawal);
+        subscription.dispose();
+        expect(release).toHaveBeenCalledTimes(1);
+        update?.();
+        expect(observed).toHaveBeenCalledTimes(1);
+    } finally {
+        await fixture.retire('presence-test-complete');
+    }
+});
+
+it('delivers Current UI Action results through the negotiated fixture until disposal', async () => {
+    const event = { action: 'demo/apply', input: { value: 1 }, result: { saved: true } };
+    const release = vi.fn();
+    let publishResult: (() => void) | undefined;
+    const options = {
+        identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' } satisfies AuthorSurface,
+        surfaceContext: initialSurface,
+        adapter: createSemanticAdapter().adapter,
+    };
+    const fixture = await createPluginUiTestkit({ ...options, handlers: {
+        watchCurrentUiAction: ({ publish }) => {
+            publishResult = () => publish(event);
+            return { dispose: release };
+        },
+    } });
+    const unsupported = await createPluginUiTestkit(options);
+    try {
+        const api = fixture.context.hostApi;
+        const unsupportedApi = unsupported.context.hostApi;
+        const observed = vi.fn();
+        expect(api.version().methods).toContain('watchCurrentUiAction');
+        expect(unsupportedApi.version().methods).not.toContain('watchCurrentUiAction');
+        if (!api.watchCurrentUiAction || !unsupportedApi.watchCurrentUiAction) throw new Error('Missing fixture client method');
+        await expect(unsupportedApi.watchCurrentUiAction(observed)).rejects.toMatchObject({ code: 'unsupported_method' });
+        const subscription = await api.watchCurrentUiAction(observed);
+        publishResult?.();
+        expect(observed.mock.calls).toEqual([[event]]);
+        subscription.dispose();
+        publishResult?.();
+        expect(observed.mock.calls).toEqual([[event]]);
+        expect(release).toHaveBeenCalledOnce();
+    } finally {
+        await Promise.all([fixture.retire('test-complete'), unsupported.retire('test-complete')]);
+    }
+});
+
+it('round-trips device drafts through the negotiated fixture transport and refuses absent support', async () => {
+    const values = new Map<string, import('../identity.js').JsonValue>();
+    const options = { identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' as const }, surfaceContext: initialSurface,
+        adapter: createSemanticAdapter().adapter };
+    const fixture = await createPluginUiTestkit({ ...options, handlers: { deviceState(request) {
+        if (request.operation === 'write') values.set(request.key, request.value);
+        if (request.operation === 'remove') values.delete(request.key);
+        return { status: 'ready', value: values.get(request.key) ?? null };
+    } } });
+    try {
+        expect(fixture.context.hostApi.version().apiVersion).toBe(PLUGIN_UI_HOST_API_VERSION_V1);
+        expect(fixture.context.hostApi.version().methods).toContain('deviceState');
+        const value = { sql: 'select $1', history: [{ sql: 'select 1' }] };
+        await expect(fixture.context.hostApi.deviceState({ operation: 'read', key: 'draft' })).resolves.toEqual({ status: 'ready', value: null });
+        await fixture.context.hostApi.deviceState({ operation: 'write', key: 'draft', value });
+        await expect(fixture.context.hostApi.deviceState({ operation: 'read', key: 'draft' })).resolves.toEqual({ status: 'ready', value });
+        await fixture.context.hostApi.deviceState({ operation: 'remove', key: 'draft' });
+        await expect(fixture.context.hostApi.deviceState({ operation: 'read', key: 'draft' })).resolves.toEqual({ status: 'ready', value: null });
+    } finally { await fixture.dispose(); }
+    for (const apiRange of [undefined, '1.0.0', '1.1.0']) {
+        const unsupported = await createPluginUiTestkit({ ...options, ...(apiRange ? { apiRange, handlers: {
+            deviceState: () => ({ status: 'ready' as const, value: null }),
+        } } : {}) });
+        try {
+            expect(unsupported.context.hostApi.version().methods).not.toContain('deviceState');
+            await expect(unsupported.context.hostApi.deviceState({ operation: 'read', key: 'draft' }))
+                .rejects.toMatchObject({ code: 'unsupported_method' });
+        } finally { await unsupported.dispose(); }
+    }
+});
+
+
+it('presents Action failures through the installed fixture host and SDK transport', async () => {
+    const failure = { ok: false as const, errorCode: 'unavailable', requestId: 'request-42', details: { retryable: true } };
+    const presentation = { reason: 'Service unavailable', nextStep: 'Try again', technicalDetails: [
+        { key: 'requestId', label: 'Request ID', value: 'request-42' },
+    ] };
+    const received: unknown[] = [];
+    const fixture = await createPluginUiTestkit({ identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' }, surface: { kind: 'author-surface' },
+        surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { presentActionFailure: async (input: Readonly<{ failure: unknown; signal: AbortSignal }>) => {
+            received.push(input.failure);
+            return presentation;
+        } },
+    });
+    try {
+        expect(fixture.context.hostApi.version().methods).toContain('presentActionFailure');
+        await expect(fixture.context.hostApi.presentActionFailure!(failure)).resolves.toEqual(presentation);
+        expect(received).toEqual([failure]);
+        await expect(fixture.context.hostApi.presentActionFailure!({ ...failure, details: { invalid: () => undefined } }))
+            .rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(received).toEqual([failure]);
+    } finally { await fixture.dispose(); }
+});
+
+it('returns Connect account references through the real fixture host and SDK client', async () => {
+    let result: OpenConnectedAccountsResult = { kind: 'selected', account: {
+        service: { pluginId: 'com.acme.source', localId: 'account' }, accountId: 'work',
+    } };
+    const fixture = await createPluginUiTestkit({ identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' }, surface: { kind: 'author-surface' },
+        surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { openConnectedAccounts: async () => result },
+    });
+    try {
+        await expect(fixture.context.hostApi.openConnectedAccounts()).resolves.toEqual(result);
+        result = { kind: 'dismissed' };
+        await expect(fixture.context.hostApi.openConnectedAccounts()).resolves.toEqual(result);
+        result = undefined;
+        await expect(fixture.context.hostApi.openConnectedAccounts()).resolves.toBeUndefined();
+    } finally { await fixture.dispose(); }
+});
+
+it('advertises typed resource opening only with its installed host boundary', async () => {
+    const received: unknown[] = [];
+    const create = (installed: boolean) => createPluginUiTestkit({ identity,
+        authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' }, surface: { kind: 'author-surface' },
+        surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: installed ? { openResource: async (input: Readonly<{ resource: unknown; signal: AbortSignal }>) => {
+            received.push(input.resource);
+        } } : {},
+    });
+    const resource = { kind: 'ciRun' as const, url: 'https://forge.example/acme/repo/actions/runs/42' };
+    const absent = await create(false);
+    try {
+        expect(absent.context.hostApi.version().methods).not.toContain('openResource');
+        await expect(absent.context.hostApi.openResource(resource)).rejects.toMatchObject({ code: 'unsupported_method' });
+    } finally { await absent.dispose(); }
+    const installed = await create(true);
+    try {
+        await installed.context.hostApi.openResource(resource);
+        expect(received).toEqual([resource]);
+        await expect(installed.context.hostApi.openResource({ ...resource, kind: 'repository' } as never))
+            .rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(received).toEqual([resource]);
+    } finally { await installed.dispose(); }
+});
+
+it('routes a host Action control through its installed testkit boundary and retires event delivery', async () => {
+    let publish: ((event: PluginUiActionControlEventV1) => void) | undefined;
+    let hostSignal: AbortSignal | undefined;
+    let releases = 0;
+    const requests: PluginUiActionControlRequestV1[] = [];
+    const execution = { ok: false as const, errorCode: 'action_outcome_unknown', error: 'Acceptance unknown', details: { operationId: 'original' } };
+    const fixture = await createPluginUiTestkit({ identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' }, surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { actionControl(input: Readonly<{ request: PluginUiActionControlRequestV1;
+            publish(event: PluginUiActionControlEventV1): void; signal: AbortSignal }>) {
+            requests.push(input.request);
+            if (input.request.kind === 'bind') {
+                publish = input.publish; hostSignal = input.signal;
+                return { dispose() { releases += 1; } };
+            }
+            if (input.request.kind === 'prepared') input.publish({ kind: 'settled', requestId: input.request.requestId, execution });
+        } },
+    });
+    const prepare = vi.fn(() => ({ input: { freshlyReviewed: true } }));
+    const onSettled = vi.fn();
+    try {
+        const control = await fixture.context.hostApi.actionControl({ action: 'projects.compute.exec', presentation: { title: 'Run' } }, { prepare, onSettled });
+        expect(fixture.context.hostApi.version().methods).toContain('actionControl');
+        expect(prepare).not.toHaveBeenCalled();
+        publish?.({ kind: 'prepare', requestId: 'physical-press' });
+        await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(execution));
+        expect(requests).toContainEqual(expect.objectContaining({ kind: 'prepared', requestId: 'physical-press',
+            preparation: { input: { freshlyReviewed: true } } }));
+        await control.update({ title: 'Run again', disabled: true });
+        expect(requests.at(-1)).toMatchObject({ kind: 'update', presentation: { title: 'Run again', disabled: true } });
+        await control.dispose();
+        await vi.waitFor(() => expect(releases).toBe(1));
+        expect(hostSignal?.aborted).toBe(true);
+        publish?.({ kind: 'prepare', requestId: 'late-press' });
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(onSettled).toHaveBeenCalledTimes(1);
+    } finally { await fixture.dispose(); }
+    expect(releases).toBe(1);
+});
+
+it('aborts testkit Action preparation on retirement and never forwards late input', async () => {
+    let publish: ((event: PluginUiActionControlEventV1) => void) | undefined;
+    let finish: ((value: { input: string }) => void) | undefined;
+    let preparationSignal: AbortSignal | undefined;
+    const requests: PluginUiActionControlRequestV1[] = [];
+    const fixture = await createPluginUiTestkit({ identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' }, surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { actionControl(input: Readonly<{ request: PluginUiActionControlRequestV1;
+            publish(event: PluginUiActionControlEventV1): void; signal: AbortSignal }>) {
+            requests.push(input.request); publish = input.publish;
+        } },
+    });
+    const control = await fixture.context.hostApi.actionControl({ action: 'projects.compute.exec', presentation: { title: 'Run' } }, {
+        prepare(options) { preparationSignal = options.signal; return new Promise<{ input: string }>(resolve => { finish = resolve; }); }, onSettled() {},
+    });
+    publish?.({ kind: 'prepare', requestId: 'pending-press' });
+    expect(preparationSignal?.aborted).toBe(false);
+    await fixture.dispose();
+    expect(preparationSignal?.aborted).toBe(true);
+    finish?.({ input: 'late' });
+    await Promise.resolve();
+    expect(requests.map(request => request.kind)).toEqual(['bind']);
+    await control.dispose();
+});
+
+it('retires a late Action control admission exactly once after caller cancellation', async () => {
+    let finish: ((value: { dispose(): void }) => void) | undefined;
+    let hostSignal: AbortSignal | undefined;
+    let releases = 0;
+    const fixture = await createPluginUiTestkit({ identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' }, surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { actionControl(input: Readonly<{ request: PluginUiActionControlRequestV1;
+            publish(event: PluginUiActionControlEventV1): void; signal: AbortSignal }>) {
+            hostSignal = input.signal;
+            return new Promise<{ dispose(): void }>(resolve => { finish = resolve; });
+        } },
+    });
+    const cancellation = new AbortController();
+    try {
+        const pending = fixture.context.hostApi.actionControl({ action: 'projects.compute.exec', presentation: { title: 'Run' } }, {
+            prepare: () => null, onSettled() {},
+        }, { signal: cancellation.signal });
+        await vi.waitFor(() => expect(hostSignal).toBeDefined());
+        cancellation.abort();
+        await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+        expect(hostSignal?.aborted).toBe(true);
+        finish?.({ dispose() { releases += 1; } });
+        await vi.waitFor(() => expect(releases).toBe(1));
+    } finally { await fixture.dispose(); }
+    expect(releases).toBe(1);
+});
+
+it('delivers page declarations and withdrawal through the installed host transport', async () => {
+    const declarations: unknown[] = [];
+    const fixture = await createPluginUiTestkit({ identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' }, surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { setPageNavigation: ({ navigation }) => { declarations.push(navigation); } },
+    });
+    try {
+        const descriptor = { pageKind: { pluginId: 'com.acme.fixture', localId: 'entry' }, value: 'overview',
+            items: [{ value: 'overview', title: 'Overview', kind: 'page' as const, phonePlacement: 'bar' as const }] };
+        expect(fixture.context.hostApi.version().methods).toContain('setPageNavigation');
+        await fixture.context.hostApi.setPageNavigation(descriptor);
+        await fixture.context.hostApi.setPageNavigation(null);
+        expect(declarations).toEqual([descriptor, null]);
+    } finally { await fixture.dispose(); }
+});
+
+it('refuses a dirty declaration when the mounted host has no page guard', async () => {
+    const fixture = await createPluginUiTestkit({ identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' }, surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter });
+    try {
+        expect(fixture.context.hostApi.version().methods).not.toContain('setUnsavedChanges');
+        expect(fixture.context.hostApi.version().methods).not.toContain('setPageNavigation');
+        await expect(fixture.context.hostApi.setPageNavigation(null)).rejects.toMatchObject({ code: 'unsupported_method' });
+        await expect(fixture.context.hostApi.setUnsavedChanges(true)).rejects.toMatchObject({ code: 'unsupported_method' });
+    } finally { await fixture.dispose(); }
+});
+
+it('carries exact-purpose authority retirement through the external UI testkit without resource bytes or a credential digest', async () => {
+    const authority = { readAuthority: { consumer: { pluginId: 'com.acme.fixture', localId: 'read-ci' }, purpose: 'github', input: {} } };
+    let watchedSignal: AbortSignal | undefined;
+    const fixture = await createPluginUiTestkit({ identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+        surface: { kind: 'author-surface' }, surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+        handlers: { watchResource: ({ resource, signal }) => {
+            expect(resource).toEqual(authority); watchedSignal = signal; return {};
+        } },
+    });
+    try {
+        const events: unknown[] = [];
+        const subscription = await fixture.context.hostApi.watchResource(authority, event => events.push(event));
+        expect(subscription).not.toHaveProperty('admittedDigest');
+        fixture.retireReadAuthority({ readAuthority: { ...authority.readAuthority, purpose: 'unrelated' } });
+        expect(events).toEqual([]);
+        fixture.retireReadAuthority(authority);
+        expect(events).toEqual([expect.objectContaining({ kind: 'error', code: 'expired_resource' })]);
+        expect(watchedSignal?.aborted).toBe(true);
+        fixture.retireReadAuthority(authority);
+        expect(events).toHaveLength(1);
+        await subscription.dispose();
+    } finally { await fixture.dispose(); }
+});
 
 function targetedSurfaceAdmissionFixture(input: Readonly<{
     targetGeneration?: string;
@@ -245,6 +563,19 @@ function createMutableSemanticAdapter(initialNodes: readonly PluginUiSemanticAda
 }
 
 describe('readPluginUiTestkitTargetedSurfaceAdmission', () => {
+    it('preserves embedded role data larger than a navigation input while rejecting malformed JSON', () => {
+        const fixture = targetedSurfaceAdmissionFixture();
+        const read = (launchInput: unknown) => readPluginUiTestkitTargetedSurfaceAdmission({
+            mounts: [fixture.mount], target: fixture.target, surface: fixture.surface,
+            launchInput, contributorManifest: targetedSurfaceContributorManifest(fixture.surface.contributor.pluginId),
+        });
+        const input = { entryId: 'Complete typed source content.\n'.repeat(1_000) };
+        expect(read(input)?.input).toEqual(input);
+        const cyclic: Record<string, unknown> = {};
+        cyclic.self = cyclic;
+        for (const malformed of [cyclic, new Date(), { entryId: Number.NaN }]) expect(read(malformed)).toBeNull();
+    });
+
     it('projects one exact strict cold admission and changes only its lifecycle key across generations', () => {
         const first = targetedSurfaceAdmissionFixture();
         const admission = readPluginUiTestkitTargetedSurfaceAdmission({
@@ -374,6 +705,41 @@ describe('readPluginUiTestkitTargetedSurfaceAdmission', () => {
 });
 
 describe('createPluginUiTestkit', () => {
+    it.each([true, false])('round-trips real Action refusal evidence through the host serializer (notStarted=%s)', async marked => {
+        const fixture = await createPluginUiTestkit({ identity,
+            authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' }, surface: { kind: 'author-surface' },
+            surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
+            handlers: { executeAction: () => { throw marked
+                ? createPluginActionHandlerNotStartedError({ code: 'permission_denied' })
+                : new PluginError({ code: 'permission_denied' }); } },
+        });
+        try {
+            let thrown: unknown;
+            try { await fixture.context.hostApi.executeAction('discussion.read', { discussionId: 'discussion-1', throughSeq: 0 }); }
+            catch (error) { thrown = error; }
+            expect(thrown).toMatchObject({ code: 'permission_denied' });
+            if (marked) expect(thrown).toMatchObject({ actionHandlerInvocation: 'notStarted', data: { actionHandlerInvocation: 'notStarted' } });
+            else expect(thrown).not.toHaveProperty('actionHandlerInvocation');
+        } finally { await fixture.dispose(); }
+    });
+
+    it('serves typed unavailable Machine names until an exact fixture read is provided', async () => {
+        const options = { identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+            surface: { kind: 'author-surface' as const }, surfaceContext: initialSurface,
+            adapter: createSemanticAdapter().adapter };
+        const request = { serverId: 'home', machineId: 'machine' };
+        const unavailable = await createPluginUiTestkit(options);
+        try {
+            await expect(unavailable.context.hostApi.readMachineDisplayName(request)).resolves.toEqual({ status: 'unavailable' });
+        } finally { await unavailable.dispose(); }
+        const available = await createPluginUiTestkit({ ...options, handlers: {
+            readMachineDisplayName: ({ request: target }) => target.serverId === request.serverId && target.machineId === request.machineId
+                ? { status: 'ready', displayName: 'Studio' } : { status: 'unavailable' },
+        } });
+        try {
+            await expect(available.context.hostApi.readMachineDisplayName(request)).resolves.toEqual({ status: 'ready', displayName: 'Studio' });
+        } finally { await available.dispose(); }
+    });
     it('keeps public UI testkit option signatures independently nameable', async () => {
         const sourceText = await readFile(new URL('./uiHost.ts', import.meta.url), 'utf8');
         const sourceFile = ts.createSourceFile(
@@ -431,8 +797,8 @@ describe('createPluginUiTestkit', () => {
 
         expect(policy.initializer.type.getText(sourceFile))
             .toBe('Readonly<Record<(typeof PLUGIN_UI_HOST_METHODS_V1)[number], PluginUiTestkitHostMethodPolicy>>');
-        expect(policyObject.properties.map((property) => property.name?.getText(sourceFile)))
-            .toEqual([...PLUGIN_UI_HOST_METHODS_V1]);
+        expect(policyObject.properties.map((property) => property.name?.getText(sourceFile)).sort())
+            .toEqual([...PLUGIN_UI_HOST_METHODS_V1].sort());
 
         const probeFileName = 'fixture-host-method-policy-probe.ts';
         const probeSource = [
@@ -461,6 +827,25 @@ describe('createPluginUiTestkit', () => {
             .toEqual(expect.arrayContaining([expect.stringContaining('newCanonicalMethod')]));
     });
 
+    it('offers exact input reveal only with its installed host boundary and keeps opaque lookup IDs', async () => {
+        const revealSessionInput = vi.fn(async () => undefined);
+        const options = { identity, authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+            surface: { kind: 'author-surface' as const }, surfaceContext: initialSurface,
+            adapter: createSemanticAdapter().adapter };
+        const fixture = await createPluginUiTestkit({ ...options, handlers: { revealSessionInput } });
+        try {
+            const request = { sessionId: 'exact-session', localId: '  opaque/input  ' };
+            await fixture.context.hostApi.revealSessionInput(request);
+            expect(revealSessionInput).toHaveBeenCalledWith({ request, signal: expect.any(AbortSignal) });
+        } finally { await fixture.dispose(); }
+        const unsupported = await createPluginUiTestkit(options);
+        try {
+            expect(unsupported.context.hostApi.version().methods).not.toContain('revealSessionInput');
+            await expect(unsupported.context.hostApi.revealSessionInput({ sessionId: 'exact-session', localId: 'exact-input' }))
+                .rejects.toMatchObject({ code: 'unsupported_method' });
+        } finally { await unsupported.dispose(); }
+    });
+
     it('accepts the browser-safe client negotiation envelope at the fixture ingress', () => {
         const clientEnvelope = PluginUiHostApiClientWireEnvelopeV1Schema.parse({
             wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
@@ -482,7 +867,7 @@ describe('createPluginUiTestkit', () => {
                 adapter: createSemanticAdapter().adapter,
                 apiRange,
             });
-            expect(fixture.context.hostApi.version().apiVersion).toBe(PLUGIN_UI_HOST_API_VERSION_V1);
+            expect(fixture.context.hostApi.version().apiVersion).toBe(PLUGIN_UI_HOST_API_BASE_VERSION_V1);
             await fixture.dispose();
         }
 
@@ -1004,6 +1389,27 @@ describe('createPluginUiTestkit', () => {
         await fixture.dispose();
     });
 
+    it('lets an external plugin open the existing Event editor only when the host installs it', async () => {
+        const seed = { eventRef: { pluginId: 'com.acme.source', localId: 'review' }, monitoringMachineId: 'machine',
+            connectedAccount: { service: { pluginId: 'com.acme.source', localId: 'account' }, accountId: 'work' },
+            setupInput: { repository: 'acme/widgets' } };
+        const opened = vi.fn();
+        const createFixture = (installed: boolean) => createPluginUiTestkit({
+            identity, authorPlugin: { id: 'com.acme.external', version: '1.0.0' },
+            surface: { kind: 'author-surface' }, surfaceContext: initialSurface,
+            adapter: createSemanticAdapter().adapter,
+            handlers: installed ? { openAutomationEvent: async ({ request }) => { opened(request); } } : {},
+        });
+        const unavailable = await createFixture(false);
+        await expect(unavailable.context.hostApi.openAutomationEvent(seed)).rejects.toMatchObject({ code: 'unsupported_method' });
+        expect(opened).not.toHaveBeenCalled();
+        await unavailable.dispose();
+        const available = await createFixture(true);
+        await expect(available.context.hostApi.openAutomationEvent(seed)).resolves.toBeUndefined();
+        expect(opened).toHaveBeenCalledExactlyOnceWith(seed);
+        await available.dispose();
+    });
+
     it('routes canonical Connected Accounts navigation through the supplied host boundary', async () => {
         const controller = new AbortController();
         const openConnectedAccounts = vi.fn(async ({ request, signal }) => {
@@ -1066,6 +1472,7 @@ describe('createPluginUiTestkit', () => {
             },
         };
         const opened = vi.fn(async () => undefined);
+        const watched = vi.fn(async () => ({ digest: firstDigest }));
         const fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-19', mountNonce: 'fixture-mount-19' },
             authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
@@ -1075,6 +1482,7 @@ describe('createPluginUiTestkit', () => {
             handlers: {
                 selectActionInput: async () => result,
                 openNewSession: opened,
+                watchResource: watched,
             },
         });
 
@@ -1093,6 +1501,18 @@ describe('createPluginUiTestkit', () => {
         const selected = await fixture.context.hostApi.selectActionInput({ operation });
         expect(selected.kind).toBe('submitted');
         if (selected.kind !== 'submitted') throw new Error('expected submitted preparation');
+        const sourceResource = { pluginId: 'com.acme.scm', localId: 'changes' } as const;
+        const sourceWatch = await fixture.context.hostApi.watchResource(sourceResource, () => undefined, {
+            input: selected.input, selectedActionInput: { operation, result: structuredClone(selected) },
+        });
+        expect(watched).toHaveBeenCalledWith(expect.objectContaining({
+            resource: sourceResource, input: selected.input, selectedActionInput: { operation, result: selected },
+        }));
+        await expect(fixture.context.hostApi.watchResource(sourceResource, () => undefined, {
+            selectedActionInput: { operation, result: { ...selected, input: { repository: 'tampered' } } },
+        })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(watched).toHaveBeenCalledOnce();
+        sourceWatch.dispose();
         await expect(fixture.context.hostApi.openNewSession(
             { checkoutIntent: 'preparedReviewWorkspace', prompt: 'Counterfeit the preparation' },
             {
@@ -1188,6 +1608,7 @@ describe('createPluginUiTestkit', () => {
 
     it('mounts a strict public context and routes real public host operations through supplied boundaries', async () => {
         const semantic = createSemanticAdapter();
+        const resourceInputs: unknown[] = [];
         let resource = {
             contentType: 'application/json',
             digest: firstDigest,
@@ -1220,20 +1641,25 @@ describe('createPluginUiTestkit', () => {
                     expect(signal.aborted).toBe(false);
                     return { kind: 'cancelled' };
                 },
-                readResource: async ({ resource: requested }) => {
+                readResource: async ({ resource: requested, input }) => {
                     calls.push(`resource:${typeof requested === 'string' ? requested : 'hostRead' in requested ? requested.hostRead : requested.localId}`);
+                    resourceInputs.push(input);
                     return resource;
                 },
                 watchResource: ({ resource: requested, signal }) => {
-                    calls.push(`watch:${typeof requested === 'string' ? requested : 'hostRead' in requested ? requested.hostRead : requested.localId}`);
+                    calls.push(`watch:${typeof requested === 'string' ? requested : 'hostRead' in requested ? requested.hostRead
+                        : 'readAuthority' in requested ? requested.readAuthority.consumer.localId : requested.localId}`);
                     expect(signal.aborted).toBe(false);
                     return { digest: firstDigest };
                 },
-                openSurface: async ({ view, input, subPath, instanceKey }) => {
-                    calls.push(`open:${typeof view === 'string' ? view : view.localId}:${subPath ?? ''}:${instanceKey ?? ''}:${JSON.stringify(input)}`);
+                openSurface: async ({ view, input, subPath, instanceKey, presentation }) => {
+                    calls.push(`open:${typeof view === 'string' ? view : view.localId}:${subPath ?? ''}:${instanceKey ?? ''}:${presentation ?? ''}:${JSON.stringify(input)}`);
                 },
-                replacePageLocation: async ({ subPath, backLocation }) => {
-                    calls.push(`replace:${subPath}:${backLocation ?? ''}`);
+                setUnsavedChanges: async ({ isDirty }) => {
+                    calls.push(`dirty:${isDirty}`);
+                },
+                replacePageLocation: async ({ subPath, backLocation, preserveUnsavedChanges, view }) => {
+                    calls.push(`replace:${subPath}:${backLocation ?? ''}:${preserveUnsavedChanges}:${view ?? ''}`);
                     return subPath;
                 },
                 notify: async ({ message }) => { calls.push(`notify:${message}`); },
@@ -1279,14 +1705,22 @@ describe('createPluginUiTestkit', () => {
                 action: { pluginId: 'com.acme.provider', localId: 'setup' },
             },
         })).resolves.toEqual({ kind: 'cancelled' });
-        await expect(fixture.context.hostApi.readResource('review'))
+        await expect(fixture.context.hostApi.readResource('review', { input: { reviewId: 'review-7' } }))
             .resolves.toMatchObject({ contentType: 'application/json', digest: firstDigest, bytes: new Uint8Array([1, 2, 3]) });
+        expect(resourceInputs).toEqual([{ reviewId: 'review-7' }]);
         await fixture.context.hostApi.openSurface('review-detail', { reviewId: 'review-7' }, {
             subPath: 'details',
             instanceKey: 'review-7',
         });
+        await fixture.context.hostApi.openSurface('review-detail', { reviewId: 'review-8' }, { presentation: 'window' });
+        await fixture.context.hostApi.setUnsavedChanges(true);
+        await fixture.context.hostApi.setUnsavedChanges(false);
+        expect(calls).toContain('dirty:true');
+        expect(calls).toContain('dirty:false');
         await expect(fixture.context.hostApi.replacePageLocation('/details/7/', {
             backLocation: '/details/',
+            preserveUnsavedChanges: true,
+            view: 'review-detail',
         })).resolves.toEqual({ subPath: 'details/7' });
         await fixture.context.hostApi.notify('Review saved');
         await expect(fixture.context.hostApi.confirm('Publish review?')).resolves.toBe(true);
@@ -1302,7 +1736,7 @@ describe('createPluginUiTestkit', () => {
         await expect(fixture.context.hostApi.readClipboard()).resolves.toBe('copied review');
         await fixture.context.hostApi.writeClipboard('review link');
         await fixture.context.hostApi.openExternalLink('https://example.test/reviews/7');
-        expect(calls).toContain('replace:details/7:details');
+        expect(calls).toContain('replace:details/7:details:true:review-detail');
 
         const contextUpdates: string[] = [];
         const contextSubscription = await fixture.context.hostApi.watchContext((context) => {
@@ -1348,7 +1782,8 @@ describe('createPluginUiTestkit', () => {
             'select:setup',
             'resource:review',
             'watch:review',
-            'open:review-detail:details:review-7:{"reviewId":"review-7"}',
+            'open:review-detail:details:review-7::{"reviewId":"review-7"}',
+            'open:review-detail:::window:{"reviewId":"review-8"}',
             'notify:Review saved',
             'confirm:Publish review?',
             'diagnostic:fixture.ready',
@@ -1541,6 +1976,9 @@ describe('createPluginUiTestkit', () => {
                     const refusal = new PluginError({
                         code: 'denied',
                         message: 'The host did not admit the Review details panel.',
+                        details: { requestId: 'fixture-request-refusal' },
+                        failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null },
+                        remediation: { kind: 'openSettings', path: '/settings/accounts' },
                         diagnostics: [{ code: 'destination_not_admitted', severity: 'error' }],
                     });
                     throw refusal;
@@ -1557,6 +1995,9 @@ describe('createPluginUiTestkit', () => {
                 name: 'PluginError',
                 code: 'denied',
                 message: 'The host did not admit the Review details panel.',
+                details: { requestId: 'fixture-request-refusal' },
+                data: { failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null } },
+                remediation: { kind: 'openSettings', path: '/settings/accounts' },
                 retryable: false,
                 diagnostics: [{ code: 'destination_not_admitted', severity: 'error' }],
             });

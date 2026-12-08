@@ -32,6 +32,18 @@ function lifetime(): ServerAccountScopeLifetime & { retire(): void } {
 describe('searchWorkspaceFileContents', () => {
     beforeEach(() => { rpc.call.mockReset(); });
 
+    it('searches the admitted managed filesystem instead of the controller root', async () => {
+        const workspace = { v: 2 as const, serverId: scope.serverId, kind: 'managed' as const, workspaceId: 'project', managedId: 'guest',
+            controller: { machineId: scope.machineId, installationId: 'installation' }, rootPath: scope.rootPath };
+        const files = [{ path: 'src/a.ts', matches: [{ line: 1, column16: 1, length16: 6, text: 'needle', before: [], after: [] }] }];
+        rpc.call.mockResolvedValue({ ok: true, files, hasMore: false, coverage: 'complete' });
+        await expect(searchWorkspaceFileContents({ scope: { ...scope, workspace }, accountLifetime: lifetime(), query: 'needle' }))
+            .resolves.toEqual({ items: files, hasMore: false, coverage: 'complete' });
+        expect(rpc.call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            method: 'daemon.workspaceFiles.search.v1', payload: expect.objectContaining({ query: 'needle', workspace }),
+        }));
+    });
+
     it('requests the displayed two context lines from the exact Home and Account without rewriting query text', async () => {
         const files = [{ path: 'src/a.ts', matches: [{ line: 4, column16: 4, length16: 6, text: 'é😀needle', before: ['before'], after: ['after'] }] }];
         rpc.call.mockResolvedValue({ ok: true, files, hasMore: true, coverage: 'partial' });
@@ -47,9 +59,11 @@ describe('searchWorkspaceFileContents', () => {
             .resolves.toEqual({ items: files, hasMore: false, coverage: 'partial' });
     });
 
-    it('keeps old-daemon, invalid-pattern, and transport failures distinct from a complete empty search', async () => {
+    it('keeps missing-listener, unsupported-method, invalid-pattern, and transport failures distinct from a complete empty search', async () => {
         const input = { scope, accountLifetime: lifetime(), query: 'needle' };
         rpc.call.mockRejectedValueOnce(Object.assign(new Error('Unavailable method'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
+        await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'target_unavailable' });
+        rpc.call.mockRejectedValueOnce(Object.assign(new Error('Missing method'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
         await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'update_required' });
         rpc.call.mockResolvedValueOnce({ ok: false, code: 'invalid_pattern' });
         await expect(searchWorkspaceFileContents(input)).resolves.toMatchObject({ coverage: 'unavailable', error: 'invalid_pattern' });

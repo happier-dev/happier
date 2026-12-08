@@ -1,19 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
+import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import { listWorkflowBlockOrdinalsV1 } from './workflowStepLabel.js';
 import type { WorkflowStep, WorkflowDefinitionV1 } from './workflowV1.js';
-import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
 
 describe('workflow destination presentation', () => {
-  it('projects a review Session context default and an explicit target without falling back from malformed input', () => {
-    const definition = REVIEW_AND_CONVERGE_WORKFLOW_V1;
+  it('projects typed Action Session inputs and frozen targets without falling back from malformed input', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [
+      { name: 'reviewSession', valueType: 'json', required: true, inputType: { hostType: 'session' }, defaultFrom: 'origin_session' },
+      { name: 'unrelatedSession', valueType: 'json', required: false, inputType: { hostType: 'session' } },
+    ], blocks: [{ kind: 'action', id: 'comments', actionId: 'reviews.comments.list',
+      input: { sessionId: { kind: 'input', name: 'reviewSession', path: ['sessionId'] } } }] });
     expect(deriveWorkflowDestinationsV1({ definition, originSessionId: 'origin' }).targetSessionIds).toEqual(['origin']);
     expect(deriveWorkflowDestinationsV1({ definition, originSessionId: 'origin',
       inputs: { reviewSession: { serverId: 'home', sessionId: 'review-target' } } }).targetSessionIds).toEqual(['review-target']);
     expect(deriveWorkflowDestinationsV1({ definition, originSessionId: 'origin', inputs: { reviewSession: null } }).targetSessionIds).toEqual([]);
     expect(deriveWorkflowDestinationsV1({ definition }).targetSessionIds).toEqual([]);
+    expect(deriveWorkflowDestinationsV1({ definition, materializedLeaves: [{ sourceKey: '$root', blockId: 'comments',
+      kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' },
+      sessionAuthorityBindings: [{ inputName: 'reviewSession', targets: [{ address: { serverId: 'home', sessionId: 'frozen' }, machineId: 'machine' }] },
+        { inputName: 'unrelatedSession', targets: [{ address: { serverId: 'home', sessionId: 'unrelated' }, machineId: 'machine' }] }],
+    }] }).targetSessionIds).toEqual(['frozen']);
   });
+  it('projects the admitted explicit Review roster without treating other Action bindings as Review destinations', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+      { kind: 'action', id: 'review', actionId: 'review.start', input: {} },
+      { kind: 'action', id: 'comments', actionId: 'reviews.comments.list', input: {} },
+    ] });
+    expect(deriveWorkflowDestinationsV1({ definition, materializedLeaves: definition.blocks.map(block => ({
+      sourceKey: '$root', blockId: block.id, kind: 'action' as const, actionId: block.kind === 'action' ? block.actionId : undefined,
+      selection: {}, authoredWorkspace: { kind: 'inherit' as const }, executionTarget: { kind: 'detached_run' as const },
+      sessionAuthorityBindings: [{ targets: [{ address: { serverId: 'home', sessionId: block.id }, machineId: 'machine' }] }],
+    })) }).targetSessionIds).toEqual(['review']);
+  });
+
   it('carries canonical visible ordinals across containers without changing the Session relation', () => {
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
       defaults: { conversation: { kind: 'existing_session', sessionId: 'destination', machineId: 'machine-one' } },
@@ -58,5 +78,43 @@ describe('workflow destination presentation', () => {
       authoredWorkspace: { kind: 'inherit' as const }, executionTarget: { kind: 'session' as const },
     })) });
     expect(accepted).toEqual(authored);
+  });
+
+  it('NDP-07f: resolves sibling unresolved child workflow references concurrently', async () => {
+    const childIds = ['child-a', 'child-b', 'child-c'];
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {},
+      blocks: childIds.map(id => ({ kind: 'workflow', id: `call-${id}`, workflowRef: `plugin:happier.acme/${id}`, input: {} })),
+    });
+    const leaf = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { conversation: { kind: 'existing_session', sessionId: 'sess-1', machineId: 'machine-1' } },
+      blocks: [{ kind: 'step', id: 'work', document: { text: 'Do work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    let scheduledDrain = false;
+    const scheduleDrain = () => {
+      if (scheduledDrain) return;
+      scheduledDrain = true;
+      queueMicrotask(() => {
+        scheduledDrain = false;
+        for (const resolve of resolvers.splice(0)) resolve();
+      });
+    };
+    const read = async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => {
+        resolvers.push(resolve);
+        scheduleDrain();
+      });
+      inFlight -= 1;
+      return leaf;
+    };
+    const result = await resolveWorkflowDestinationsV1({ definition }, read);
+    expect(result.unresolvedWorkflowRefs).toEqual([]);
+    expect(maxInFlight).toBe(childIds.length);
   });
 });

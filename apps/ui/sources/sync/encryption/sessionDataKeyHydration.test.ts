@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import {
     createSessionDataKeyHydrationPlan,
@@ -10,11 +10,8 @@ import {
 } from './sessionDataKeyHydration';
 
 /**
- * Envelope opens must reach the crypto routing layer as ONE batch.
- *
- * Routing declines the native worker below `minPayloadBytes` (512) and below `minBatchSize`, so a
- * per-session call would silently run every curve25519 open on the JS thread even on a build whose
- * native worker is present and healthy. Batching is what makes the native path reachable at all.
+ * Envelope opens reach the crypto routing layer as a single batch to amortize
+ * dispatch overhead while preserving the Session-to-key mapping.
  */
 function createEncryption(
     decryptEncryptionKeys: SessionDataKeyHydrationEncryption['decryptEncryptionKeys'],
@@ -214,7 +211,7 @@ describe('sessionDataKeyHydration present-envelope failures', () => {
 
         expect(decryptEncryptionKeys).toHaveBeenCalledWith(
             ['envelope-current'],
-            {},
+            { dataKeyPurpose: 'session' },
         );
         expect(result.states.get('keyless')).toBe('unopenable_envelope');
         expect(sessionDataKeys.has('keyless')).toBe(false);

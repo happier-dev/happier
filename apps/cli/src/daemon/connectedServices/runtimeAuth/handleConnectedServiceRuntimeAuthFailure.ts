@@ -39,7 +39,8 @@ export function readConnectedServiceRuntimeAuthFailureSourceBinding(target: Conn
         generation: binding.groupGeneration, credentialRevision: binding.credentialRevision } : null;
 }
 
-type SwitchCoordinatorLike = Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'switchAfterClassifiedFailure'>;
+type SwitchCoordinatorLike = Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'switchAfterClassifiedFailure'>
+    & Partial<Pick<ConnectedServiceAuthGroupSwitchCoordinator, 'confirmMemberQuotaExhausted'>>;
 type TemporaryThrottleRecoveryLike = Readonly<{
     enable(input: Readonly<{
         sessionId: string;
@@ -207,19 +208,20 @@ function buildTemporaryThrottleIssueFingerprint(input: Readonly<{
 
 export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     sessionId?: string;
+    signal?: AbortSignal;
     scope?: ConnectedServiceRecoveryScope;
     selection: RuntimeSelection | null;
     classification: ConnectedServiceRuntimeFailureClassification | null;
-    switchesThisTurn: number;
-    sessionSwitchesThisHour?: number;
+    switchesThisTurn?: number;
     allowCurrentProfileRetry?: boolean;
     expectedFailureSource?: Parameters<SwitchCoordinatorLike['switchAfterClassifiedFailure']>[0]['expectedFailureSource'];
-    switchCoordinator: SwitchCoordinatorLike;
+    switchCoordinator: SwitchCoordinatorLike | null;
     temporaryThrottleRecovery?: TemporaryThrottleRecoveryLike | null;
 }>): Promise<
     | Readonly<{ status: 'not_classified' }>
     | Readonly<{ status: 'not_group_selection' }>
     | Readonly<{ status: 'selection_mismatch' }>
+    | Readonly<{ status: 'switch_coordinator_unavailable'; blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' }>
     | RuntimeRecoveryActionRequired
     | RuntimeTemporaryRetryArmed
     | RuntimeTemporaryRetryUnavailable
@@ -228,27 +230,46 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         result: Awaited<ReturnType<SwitchCoordinatorLike['switchAfterClassifiedFailure']>>;
     }>
 > {
-    if (!input.classification) return { status: 'not_classified' };
+    let classification = input.classification;
+    if (!classification) return { status: 'not_classified' };
+    const selection = input.selection;
+    if (classification.pendingQuotaScope === 'account' && selection?.kind === 'group'
+        && classification.serviceId === selection.serviceId && classification.groupId === selection.groupId
+        && classification.profileId === selection.activeProfileId
+        && input.switchCoordinator?.confirmMemberQuotaExhausted) {
+        const confirmation = await input.switchCoordinator.confirmMemberQuotaExhausted({
+            serviceId: selection.serviceId,
+            groupId: selection.groupId,
+            profileId: selection.activeProfileId,
+            reason: classification.kind,
+            ...(input.signal ? { signal: input.signal } : {}),
+        });
+        if (confirmation === 'exhausted') {
+            const { pendingQuotaScope, ...confirmed } = classification;
+            classification = { ...confirmed, quotaScope: pendingQuotaScope };
+        }
+    }
     const recoveryDecision = decideConnectedServiceRecovery({
         actor: 'automatic',
-        issue: input.classification,
+        issue: classification,
         selection: input.selection,
     });
+    if (recoveryDecision.action === 'no_op') return { status: 'not_classified' };
     if (recoveryDecision.action === 'temporary_retry') {
         const profileId = readTemporaryThrottleProfileId({
             selection: input.selection,
-            classification: input.classification,
+            classification,
         });
         const groupId = readTemporaryThrottleGroupId({
             selection: input.selection,
-            classification: input.classification,
+            classification,
         });
-        const retryAfterMs = input.classification.retryAfterMs ?? null;
-        const resetAtMs = input.classification.resetsAtMs;
+        const retryAfterMs = classification.retryAfterMs ?? null;
+        const resetAtMs = classification.resetsAtMs;
         const recoveryKey = input.scope ? connectedServiceRecoveryScopeKey(input.scope) : input.sessionId;
         if (!recoveryKey) {
             return temporaryRetryUnavailable({
-                serviceId: input.classification.serviceId,
+                serviceId: classification.serviceId,
                 profileId,
                 groupId,
                 retryAfterMs,
@@ -259,7 +280,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         if (!input.temporaryThrottleRecovery) {
             return temporaryRetryUnavailable({
                 sessionId: input.sessionId,
-                serviceId: input.classification.serviceId,
+                serviceId: classification.serviceId,
                 profileId,
                 groupId,
                 retryAfterMs,
@@ -270,12 +291,12 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         const recovery = await input.temporaryThrottleRecovery.enable({
             sessionId: recoveryKey,
             ...(input.scope ? { scope: input.scope } : {}),
-            serviceId: input.classification.serviceId,
+            serviceId: classification.serviceId,
             profileId,
             groupId,
             issueFingerprint: buildTemporaryThrottleIssueFingerprint({
-                kind: input.classification.kind,
-                serviceId: input.classification.serviceId,
+                kind: classification.kind,
+                serviceId: classification.serviceId,
                 profileId,
                 groupId,
             }),
@@ -285,7 +306,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         if (recovery.status === 'unsupported') {
             return temporaryRetryUnavailable({
                 sessionId: input.sessionId,
-                serviceId: input.classification.serviceId,
+                serviceId: classification.serviceId,
                 profileId,
                 groupId,
                 retryAfterMs,
@@ -296,7 +317,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         return {
             status: 'temporary_retry_armed',
             sessionId: input.sessionId ?? '',
-            serviceId: input.classification.serviceId,
+            serviceId: classification.serviceId,
             profileId,
             groupId,
             attemptCount: recovery.attemptCount,
@@ -309,7 +330,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     }
     const actionRequired = mapRecoveryDecisionToActionRequired({
         decision: recoveryDecision,
-        classification: input.classification,
+        classification,
     });
     if (
         actionRequired
@@ -322,27 +343,28 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     }
     if (!input.selection || input.selection.kind !== 'group') return { status: 'not_group_selection' };
     if (
-        input.selection.serviceId !== input.classification.serviceId
-        || input.selection.groupId !== input.classification.groupId
+        input.selection.serviceId !== classification.serviceId
+        || input.selection.groupId !== classification.groupId
     ) {
         return { status: 'selection_mismatch' };
     }
 
+    if (!input.switchCoordinator) {
+        return { status: 'switch_coordinator_unavailable', blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' };
+    }
     const result = await input.switchCoordinator.switchAfterClassifiedFailure({
         ...(input.scope?.kind !== 'run' && input.sessionId ? { sessionId: input.sessionId } : {}),
         serviceId: input.selection.serviceId,
         groupId: input.selection.groupId,
-        reason: input.classification.kind,
-        observedProfileId: input.classification.profileId ?? input.selection.activeProfileId,
-        retryAfterMs: input.classification.retryAfterMs,
-        resetsAtMs: input.classification.resetsAtMs,
-        limitCategory: input.classification.limitCategory,
-        quotaScope: input.classification.quotaScope,
-        providerLimitId: input.classification.providerLimitId,
-        action: input.classification.action,
-        planType: input.classification.planType,
-        switchesThisTurn: input.switchesThisTurn,
-        sessionSwitchesThisHour: input.sessionSwitchesThisHour,
+        reason: classification.kind,
+        observedProfileId: classification.profileId,
+        retryAfterMs: classification.retryAfterMs,
+        resetsAtMs: classification.resetsAtMs,
+        limitCategory: classification.limitCategory,
+        quotaScope: classification.quotaScope,
+        providerLimitId: classification.providerLimitId,
+        action: classification.action,
+        planType: classification.planType,
         ...(input.expectedFailureSource ? { expectedFailureSource: input.expectedFailureSource } : {}),
         ...(input.allowCurrentProfileRetry === undefined
             ? {}
@@ -356,14 +378,14 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     scope: Extract<ConnectedServiceRecoveryScope, { kind: 'run' }>;
     selection: RuntimeSelection;
     classification: ConnectedServiceRuntimeFailureClassification;
-    switchesThisTurn: number;
-    sessionSwitchesThisHour?: number;
+    switchesThisTurn?: number;
     switchCoordinator: SwitchCoordinatorLike;
     temporaryThrottleScheduler: Pick<ConnectedServiceTemporaryThrottleRetryScheduler, 'waitForRecovery' | 'enable'>;
     continuation: ConnectedServiceTemporaryThrottleContinuationIntent;
     signal: AbortSignal;
     isCurrent(): boolean;
     nowMs(): number;
+    onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;
     refreshCredential?: () => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 }>): Promise<Readonly<{ status: 'continue'; input: string; rematerialize: boolean }> | Readonly<{ status: 'failed'; reason: string }>> {
     if (!input.isCurrent() || input.signal.aborted) return { status: 'failed', reason: 'runtime_recovery_stale' };
@@ -377,7 +399,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
         ...schedulerInput(timing), sessionId: connectedServiceRecoveryScopeKey(input.scope),
     });
     const wait = async (timing: Parameters<typeof schedulerInput>[0]) => {
-        const outcome = await input.temporaryThrottleScheduler.waitForRecovery(schedulerInput(timing), input.signal);
+        const outcome = await input.temporaryThrottleScheduler.waitForRecovery(schedulerInput(timing), input.signal, input.onRecoveryWaiting);
         return outcome.status === 'resumed' && input.isCurrent() && !input.signal.aborted;
     };
     let rematerialize = false;
@@ -396,6 +418,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
                 }) : await arm(timing) },
             });
             const disposition = resolveRuntimeAuthRecoveryResultDisposition({ result,
+                classificationProfileId: input.classification.profileId,
                 classificationFailureKind: input.classification.kind, classificationResetsAtMs: input.classification.resetsAtMs,
                 nowMs: input.nowMs() });
             if (disposition?.kind === 'durable_wait') {

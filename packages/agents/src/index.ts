@@ -7,6 +7,13 @@ export const CANONICAL_AGENTS_CORE = CANONICAL_AGENTS_CORE_FROM_MANIFEST;
 export const CANONICAL_AGENT_MODEL_CONFIG = CANONICAL_AGENT_MODEL_CONFIG_FROM_MODELS;
 export const CANONICAL_AGENT_CLI_RUNTIME_SPECS = CANONICAL_AGENT_CLI_RUNTIME_SPECS_FROM_RUNTIME;
 export { readReleasedOutputNonTranscriptRecordTypes } from './definitions/releasedOutputTranscriptRecordReader.js';
+export {
+  areSameAgentRoutingIdentity,
+  indexAgentRoutingIdsByContributionIdentity,
+  readAgentRoutingIdForContributionIdentity,
+  resolveAgentRoutingId,
+  type AgentRoutingIdentityEntry,
+} from './agentRoutingIdentity.js';
 
 export { isNonSteerablePromptPayload, parseSpecialCommand } from '@happier-dev/protocol/sessions/messages/special-commands';
 
@@ -88,6 +95,7 @@ export {
 } from './connectedServices/usageProviderOwnership.js';
 export {
   buildConnectedServiceAccountGroupOptionsByServiceId,
+  applyProjectedCredentialKindRestrictions,
   buildConnectedServiceProfileOptionsByServiceId,
   connectedServiceProfileKey,
   isConnectedServiceProfileOptionSelectable,
@@ -118,7 +126,6 @@ export {
   readAgentStateRequestCompletedAt,
   resolveAgentStateRequestCoverageOptions,
   type AgentStateRequestCoverageOptions,
-  type AgentStateRequestCoverageOptionsKind,
   type AgentStateRequestCoverageRecord,
 } from './runtime/agentStateRequestCoverage.js';
 export type {
@@ -169,8 +176,12 @@ export type {
   TerminalSpecialKey,
 } from './runtime/terminal/control.js';
 export { resolveAgentIdFromFlavor, resolveCanonicalAgentIdFromFlavor } from './resolveAgentIdFromFlavor.js';
+export * from './session/controls/configOptionSchema.js';
+export * from './session/controls/configOptionsControl.js';
 export {
+  normalizeBundledAgentRoutingId,
   resolveAgentIdFromSessionMetadata,
+  resolveBundledAgentIdFromContributionIdentity,
   resolveAgentExecutionTargetFromSessionMetadata,
   resolveDeclaredAgentIdFromSessionMetadata,
   resolveSessionMetadataAgentIdentity,
@@ -202,6 +213,7 @@ export {
 } from './localCli.js';
 export {
   isAgentCliAuthBackgroundCheckSafe,
+  buildMachineDetailsCapabilitiesDetectRequest,
 } from './auth.js';
 export {
   ACP_AGENT_CLI_TRANSPORT_TIMEOUTS,
@@ -227,6 +239,8 @@ export {
   CANONICAL_AGENT_SESSION_MODES,
   getAgentSessionModeDescriptor,
   getAgentSessionModesKind,
+  resolveSessionAgentModeId,
+  resolveSessionModeKind,
   type AgentSessionModeDescriptor,
   type AgentSessionModeSemantics,
   type AgentSessionModeSource,
@@ -258,13 +272,10 @@ export {
 export {
     isPermissionIntent,
     isPermissionMode,
-    type PermissionModeGroupId,
     parsePermissionIntentAlias,
     parsePermissionModeAlias,
-    resolvePermissionModeGroupForAgent,
-    resolvePermissionModeGroupForSessionModeDescriptor,
     normalizePermissionModeForAgent,
-    normalizePermissionModeForGroup,
+    normalizePermissionModeForSessionDescriptor,
     resolveProviderNativePermissionModeForAgent,
     resolveLatestPermissionIntent,
     type ProviderNativePermissionMode,
@@ -312,6 +323,7 @@ export {
   isProviderBoundSessionMetadata,
   resolveAmbientProviderConnectionForModelIntent,
   resolveModelSelectionIntentFromSessionMetadata,
+  resolveSessionModelSelectionFromMetadata,
   readSessionModelSelectionV2FromMetadata,
   resolveMetadataStringOverrideV1,
   resolvePermissionIntentFromSessionMetadata,
@@ -354,6 +366,9 @@ export {
 export {
   UNSUPPORTED_AGENT_SESSION_CAPABILITIES,
   evaluateAgentSessionCapabilitySupport,
+  evaluateAgentSessionCompactionCapability,
+  evaluateAgentSessionCompactionAvailability,
+  readEffectiveAgentSessionCompactionCapability,
   getAgentSessionCapabilities,
   getAgentSessionCapability,
   isAgentSessionCapabilitySupported,
@@ -361,6 +376,12 @@ export {
   readRuntimeCapabilitiesForSession,
   type AgentSessionCapabilityKey,
 } from './session/controls/sessionCapabilities.js';
+export {
+  evaluateNativeForkEligibility,
+  type NativeForkEligibility,
+  type NativeForkRoute,
+  type NativeForkUnavailableReason,
+} from './session/controls/nativeForkEligibility.js';
 export {
   catchUpTranscriptSourceWindow,
   readInitialTranscriptSourceWindow,
@@ -397,9 +418,7 @@ export {
   resolveAgentRuntimeControlSurfaceForSession,
 } from './session/controls/runtimeControlSurface.js';
 export {
-  RUNTIME_CHECKPOINT_TOOL_PROTOCOLS_V1,
-  resolveRuntimeCheckpointToolProtocol,
-  type RuntimeCheckpointToolProtocolV1,
+  type RuntimeCheckpointToolSourceV1,
 } from './session/controls/checkpoints.js';
 export {
   LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY,
@@ -421,12 +440,15 @@ export {
   type VendorResumeEligibilityReasonCode,
   type VendorResumeLinkedSessionCurrentAgent,
 } from './session/controls/vendorResumePolicy.js';
+export { deriveLinkFromHostedMetadata } from './session/controls/deriveLinkFromHostedMetadata.js';
 export {
   evaluateExistingSessionAutomationEligibility,
   type ExistingSessionAutomationEligibility,
   type ExistingSessionAutomationEligibilityReasonCode,
 } from './session/controls/existingSessionAutomationPolicy.js';
 export {
+  VENDOR_HANDOFF_UNSUPPORTED,
+  readDeclaredVendorHandoffRefusal,
   resolveVendorHandoffIdFromSessionMetadata,
   evaluateVendorHandoffEligibility,
   type VendorHandoffEligibility,
@@ -439,7 +461,6 @@ export {
   fitHappierReplaySeedWithinTotalBudget,
   measureHappierReplayDialogLineChars,
   planHappierReplayTranscriptCharBudget,
-  HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS,
   type HappierReplayContinuity,
   type HappierReplayDialogItem,
   type HappierReplayFrameParams,
@@ -578,7 +599,10 @@ export type {
   SessionMcpElicitRequestV1,
   SessionMcpElicitResultV1,
   SessionMcpServiceV1,
+  NativePermissionChoicesV1,
+  NativePermissionChoiceAnswerV1,
   SessionPermissionDecisionRequestV1,
+  SessionPermissionChoicesProducerV1,
   SessionPermissionDecisionResultV1,
   SessionPermissionDecisionV1,
   SessionPermissionFollowUpPromptDeliveryV1,
@@ -606,6 +630,7 @@ export type {
 } from './runtime/session/scopedServices.js';
 export {
   isRuntimeConfigUpdateOutcomeApplied,
+  isRuntimeConfigUpdateOutcomeDeferred,
   type RuntimeConfigUpdateOutcomeV1,
 } from './runtime/session/runtimeConfigUpdateOutcome.js';
 export {

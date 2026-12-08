@@ -51,6 +51,37 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     expect(parseAutomationStoredWorkflowDefinitionRecipeV2(serialized.serialized)).toEqual(serialized);
   });
 
+  it('retains saved Session placement in the private Automation workspace', () => {
+    const sessionPlacement = { kind: 'preset' as const, homeId: 'home-1', presetId: 'preset-1' };
+    const selected = { ...recipe, workflow: { ...recipe.workflow,
+      v: { ...recipe.workflow.v, workspace: { ...recipe.workflow.v.workspace, sessionPlacement } } } };
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2(selected);
+    expect(serialized.kind).toBe('available');
+    if (serialized.kind !== 'available') throw new Error('expected saved placement');
+    expect(parseAutomationStoredWorkflowDefinitionRecipeV2(serialized.serialized)).toMatchObject({
+      kind: 'available', recipe: { workflow: { v: { workspace: { sessionPlacement } } } },
+    });
+  });
+
+  it('keeps a new Automation display label inside the existing private workflow payload', () => {
+    const labelled = {
+      ...recipe,
+      workflow: {
+        ...recipe.workflow,
+        v: {
+          ...recipe.workflow.v,
+          display: { name: 'Nightly release review', description: 'Review the release branch every night' },
+        },
+      },
+    };
+
+    expect(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse(labelled)).toEqual(labelled);
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2(labelled);
+    expect(serialized.kind).toBe('available');
+    if (serialized.kind !== 'available') throw new Error('expected labelled recipe');
+    expect(parseAutomationStoredWorkflowDefinitionRecipeV2(serialized.serialized)).toEqual(serialized);
+  });
+
   it('is accepted by the existing Automation definition writer contract', () => {
     expect(AutomationDefinitionCreateRequestSchema.safeParse({
       automationId: 'automation-1',
@@ -60,6 +91,17 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       assignments: [{ machineId: 'machine-1' }],
       triggers: [],
     }).success).toBe(true);
+  });
+
+  it('retains private deployment trigger routing without granting approval', () => {
+    const configured = { ...recipe, workflow: { ...recipe.workflow,
+      v: { ...recipe.workflow.v, deploymentTriggers: [{ triggerId: 'push-staging',
+        branch: 'refs/heads/main', paths: ['services/**', '!services/docs/**'] }] } } };
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2(configured);
+    expect(serialized.kind).toBe('available');
+    if (serialized.kind !== 'available') throw new Error('expected private deployment routing');
+    expect(parseAutomationStoredWorkflowDefinitionRecipeV2(serialized.serialized)).toEqual(serialized);
+    expect(serialized.recipe.workflow).toEqual(configured.workflow);
   });
 
   it('reads unknown recipe and inline-definition fields while canonical inputs stay strict', () => {

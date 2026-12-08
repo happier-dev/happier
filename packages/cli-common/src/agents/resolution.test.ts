@@ -17,9 +17,65 @@ import {
   resolveAgentCliCommand,
   resolveAgentCliCommandForRuntime,
   resolveAgentCliManagedCommandPath,
+  resolveAgentCliManagedCommandPathForRuntime,
 } from './resolution';
 
+describe('Agent CLI alternative executable identity', () => {
+  it.skipIf(process.platform === 'win32')('rejects an unrelated agent and accepts the vendor alias to cursor-agent', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cursor-executable-identity-'));
+    const bin = join(root, 'bin');
+    const vendor = join(root, 'vendor', 'cursor-agent');
+    const alias = join(bin, 'agent');
+    const runtime = { id: 'cursor', title: 'Cursor', binaryName: 'cursor-agent',
+      alternativeBinaryNames: ['agent'], sourcePreferenceDefault: 'system-first',
+      managedInstall: null, manualInstallKind: 'none', manualInstallRecipes: null,
+      acceptsJavaScriptFileOverride: false } satisfies AgentCliRuntimeDescriptor;
+    const resolve = () => resolveAgentCliCommandForRuntime(runtime, { processEnv: { HOME: root, PATH: bin } });
+    try {
+      mkdirSync(bin, { recursive: true });
+      // A real executable boundary: this must never be invoked to identify it.
+      writeFileSync(alias, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      expect(resolve()).toBeNull();
+      rmSync(alias);
+      mkdirSync(dirname(vendor), { recursive: true });
+      writeFileSync(vendor, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      symlinkSync(vendor, alias);
+      expect(resolve()).toEqual({ source: 'system', command: alias });
+      writeFileSync(join(bin, 'cursor-agent'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      expect(resolve()).toEqual({ source: 'system', command: join(bin, 'cursor-agent') });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+
+it.skipIf(process.platform === 'win32')('member selection prefers local user and managed code before explicitly shared managed code', () => {
+  const root = mkdtempSync(join(tmpdir(), 'member-resolution-roots-'));
+  const home = join(root, 'member');
+  const env = { HOME: home, HAPPIER_HOME_DIR: join(home, '.happier'), PATH: join(root, 'owner-bin'),
+    HAPPIER_FIXTURE_PATH: join(root, 'owner-bin', 'fixture') };
+  const runtime: AgentCliRuntimeDescriptor = { id: 'fixture', title: 'Fixture', binaryName: 'fixture',
+    knownUserBinDirSuffixes: ['.local/bin'], sourcePreferenceDefault: 'managed-first',
+    manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+    managedInstall: { kind: 'github_release_binary', githubRepo: 'fixture/fixture', binaryName: 'fixture' } };
+  const sharedRoot = join(root, 'shared');
+  const shared = resolveAgentCliManagedCommandPathForRuntime(runtime, { processEnv: { HAPPIER_MANAGED_TOOLS_ROOT: sharedRoot } });
+  const local = resolveAgentCliManagedCommandPathForRuntime(runtime, { processEnv: env });
+  const vendor = join(home, '.local/bin/fixture');
+  const install = (path: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, '#!/bin/sh\nexit 0\n', { mode: 0o755 }); };
+  const resolve = () => resolveAgentCliCommandForRuntime(runtime, { processEnv: env, sourcePolicy: 'member', memberSharedManagedToolsRoot: sharedRoot });
+  try {
+    install(env.HAPPIER_FIXTURE_PATH);
+    expect(resolve()).toBeNull();
+    install(shared);
+    expect(resolve()).toEqual({ source: 'managed', command: shared, readOnly: true });
+    expect(resolveAgentCliCommandForRuntime(runtime, { processEnv: env, sourcePolicy: 'managed_only', memberSharedManagedToolsRoot: sharedRoot })).toBeNull();
+    install(local);
+    expect(resolve()?.command).toBe(local);
+    install(vendor);
+    expect(resolve()?.command).toBe(vendor);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('readBackendCliSourcePreference', () => {
   it('prefers target-keyed preferences from the env map', () => {
@@ -62,6 +118,15 @@ describe('readBackendCliSourcePreference', () => {
 });
 
 describe('resolveAgentCliManagedCommandPath', () => {
+  it('uses the selected external tools root without moving the first-party CLI payload', () => {
+    const home = join(tmpdir(), 'custodian-private');
+    const tools = join(tmpdir(), 'machine-code', 'tools');
+    expect(resolveManagedToolsRoot({ HAPPIER_HOME_DIR: home,
+      HAPPIER_MANAGED_TOOLS_ROOT: tools })).toBe(tools);
+    expect(managedUvInstallDir({ HAPPIER_HOME_DIR: home,
+      HAPPIER_MANAGED_TOOLS_ROOT: tools })).toBe(join(tools, 'uv'));
+  });
+
   it.each([undefined, '   '])('preserves the personal tools layout without a configured payload (%s)', (override) => {
     const home = join(tmpdir(), 'personal-happier');
     expect(resolveManagedToolsRoot({ HAPPIER_HOME_DIR: home, HAPPIER_FIRST_PARTY_INSTALL_HOME: override }))
@@ -188,6 +253,25 @@ describe('resolveAgentCliCommand', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('resolves Windows relative override commands against the supplied working directory', () => {
+    if (!originalPlatformDescriptor) throw new Error('Expected configurable process.platform');
+    const root = mkdtempSync(join(tmpdir(), 'agent-windows-relative-override-'));
+    const cwd = join(root, 'session');
+    const bin = join(cwd, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const executable = join(bin, 'codex.cmd');
+    writeFileSync(executable, '@echo off\r\n');
+    Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'win32' });
+    try {
+      for (const override of ['bin/codex', 'codex']) {
+        const resolved = resolveAgentCliCommand('codex', { cwd, processEnv: {
+          NODE_ENV: 'test', HOME: root, USERPROFILE: root, PATH: 'bin', PATHEXT: '.CMD', HAPPIER_CODEX_PATH: override,
+        } });
+        expect.soft(resolved).toEqual({ source: 'override', command: executable });
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('expands ~ and resolves agent CLI override shims on Windows', () => {

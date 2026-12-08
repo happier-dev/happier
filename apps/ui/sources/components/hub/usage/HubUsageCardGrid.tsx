@@ -1,8 +1,10 @@
 import * as React from 'react';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import type { ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import { CardGrid } from '@/components/ui/cardGrid/CardGrid';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
@@ -17,6 +19,7 @@ import { Typography } from '@/constants/Typography';
 import type { ConnectedServiceAccountNeedingSignIn } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
+import { formatConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 import {
     presentConnectedAccountNames,
     type ConnectedAccountNamePresentation,
@@ -57,7 +60,8 @@ export const HubUsageCardGrid = React.memo(function HubUsageCardGrid(props: Read
     const names = React.useMemo(() => presentConnectedAccountNames([...props.entries, ...facts.accountsNeedingSignIn].map((input) => ({
         key: input.key,
         serviceTitle: input.serviceLabel,
-        displayName: input.accountLabel ?? ('profileLabel' in input ? input.profileLabel : null) ?? null,
+        userLabel: input.profileLabel,
+        providerDisplayName: input.accountLabel,
         email: input.accountEmail ?? null,
         accountId: input.accountId ?? null,
         presentIdentity: present,
@@ -100,11 +104,12 @@ const HubUsageCard = React.memo(function HubUsageCard(props: Readonly<{
     const { theme } = useUnistyles();
     const { entry } = props;
     const identity = identityOf(props.name, entry);
+    const service = parseQualifiedPluginContributionKey(entry.serviceGroupKey);
     const now = Date.now();
     return (
         <SurfaceCard testID={`hub-usage.${entry.key}`} padding="sm" fill>
             <View style={stylesheet.identity}>
-                <ConnectedServiceMark legacyServiceId={entry.legacyServiceId ?? null} size="card" />
+                <ConnectedServiceMark service={service} legacyServiceId={entry.legacyServiceId ?? null} size="card" />
                 <View style={stylesheet.identityText}>
                     <ConnectedAccountIdentityText value={identity.title} style={stylesheet.service} numberOfLines={1} />
                     {identity.qualifier ? <ConnectedAccountIdentityText value={identity.qualifier} style={stylesheet.qualifier} numberOfLines={1} /> : null}
@@ -125,16 +130,17 @@ const HubUsageCard = React.memo(function HubUsageCard(props: Readonly<{
                             layout="stacked"
                             label={meter.label}
                             remainingPct={meter.remainingPct}
+                            amount={formatConnectedServiceQuotaReportedAmount(meter.reportedAmount)}
+                            estimated={meter.status === 'estimated'}
                             resetsAt={meter.resetsAt}
                             tone={resolveQuotaTone(meter.remainingPct)}
-                            now={now}
                         />
                     ))}
                 </UsageMeterStack>
                 <AccountUsageResetsLine
                     testID={`hub-usage.${entry.key}:resets`}
                     recoveryCredits={props.recoveryCredits}
-                    legacyServiceId={entry.legacyServiceId ?? null}
+                    serviceId={service ? entry.serviceGroupKey ?? null : entry.legacyServiceId ?? null}
                     accountId={entry.accountId ?? null}
                     snapshotFetchedAtMs={entry.fetchedAt ?? null}
                     now={now}
@@ -157,7 +163,7 @@ const HubSignedOutCard = React.memo(function HubSignedOutCard(props: Readonly<{
     return (
         <SurfaceCard testID={`hub-usage.${account.key}:signed-out`} padding="sm" fill>
             <View style={stylesheet.identity}>
-                <ConnectedServiceMark legacyServiceId={account.legacyServiceId ?? null} size="card" />
+                <ConnectedServiceMark service={account.ref.service} legacyServiceId={account.legacyServiceId ?? null} size="card" />
                 <View style={stylesheet.identityText}>
                     <ConnectedAccountIdentityText value={identity.title} style={stylesheet.service} numberOfLines={1} />
                     {identity.qualifier ? <ConnectedAccountIdentityText value={identity.qualifier} style={stylesheet.qualifier} numberOfLines={1} /> : null}
@@ -166,7 +172,7 @@ const HubSignedOutCard = React.memo(function HubSignedOutCard(props: Readonly<{
             <View style={stylesheet.signedOutLine}>
                 <Icon name="warning" size={ICON_SIZE.xs} color={theme.colors.state.warning.foreground} />
                 <Text style={stylesheet.signedOutText} numberOfLines={2}>
-                    {t('connectedServicesSettings.signedOutBy', { service: account.serviceLabel })}
+                    {presentConnectedAccountSignedOut().state}
                 </Text>
             </View>
             {props.onSignInAgain ? (
@@ -175,7 +181,7 @@ const HubSignedOutCard = React.memo(function HubSignedOutCard(props: Readonly<{
                         testID={`hub-usage.${account.key}:sign-in-again`}
                         size="small"
                         display="default"
-                        title={t('connectedServicesSettings.signInAgain')}
+                        title={presentConnectedAccountSignedOut().action}
                         onPress={() => props.onSignInAgain?.(account)}
                     />
                 </View>
@@ -230,7 +236,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default(),
         flex: 1,
         ...happierPageTextMetrics('meta'),
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
     },
     signedOutAction: {
         flexDirection: 'row',

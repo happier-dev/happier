@@ -6,7 +6,7 @@ import type { AttachmentsUploadConfig, sessionAttachmentsUploadFile } from '@/sy
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { AttachmentDraft } from './attachmentDraftModel';
 import { captureSessionMessageAttachmentDrafts, recordAttachmentTargetUploadCheckpoint,
-    uploadSessionMessageAttachmentDrafts } from './uploadSessionMessageAttachmentDrafts';
+    uploadSessionMessageAttachmentDrafts as uploadDrafts } from './uploadSessionMessageAttachmentDrafts';
 import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, writeSessionAttachmentDrafts } from './sessionAttachmentDraftStore';
 import type { AttachmentTargetUploadedDraftCheckpoint } from './uploadAttachmentDraftsToSession';
 import { createTransferFinalizeRecovery, settleTransferFinalizeRecovery } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery';
@@ -28,6 +28,10 @@ const config: AttachmentsUploadConfig = {
 const target: ExactSessionMachineTargetIdentity = { serverId: 'home-a', accountId: 'account-a', sessionId: 'target-a' };
 const executionTarget = { serverId: 'home-a', machineId: 'machine-a' };
 const handle: SessionAttachmentHandleV1 = { v: 1, sessionId: target.sessionId, id: 'issued-a' };
+// These transfer/retry contracts inspect issued selections; the uploader also returns their media descriptors.
+async function uploadSessionMessageAttachmentDrafts(...args: Parameters<typeof uploadDrafts>) {
+    return (await uploadDrafts(...args))?.map(attachment => attachment.attachmentHandle) ?? null;
+}
 function draft(id = 'draft-a'): AttachmentDraft {
     return { id, status: 'uploaded', source: { kind: 'memory', name: `${id}.txt`, bytes: new Uint8Array([1, 2]) },
         uploadedPath: '/source/private.txt', uploadedSizeBytes: 99, sha256: 'source-checkpoint',
@@ -41,6 +45,17 @@ function uploader() {
 
 describe('uploadSessionMessageAttachmentDrafts', () => {
     beforeEach(() => { modalShow.mockReset(); });
+
+    it('retains a missing-source refusal through invocation capture and never uploads empty bytes', async () => {
+        const uploadFile = uploader();
+        const missing: AttachmentDraft = { id: 'missing', status: 'error', errorCode: 'attachment_source_missing',
+            error: 'Please re-attach the missing source.',
+            source: { kind: 'memory', name: 'Capture.png', mimeType: 'image/png', bytes: new Uint8Array(),
+                savedFile: { kind: 'capture', captureRef: 'deleted-file', content: 'source' } } };
+        expect(await uploadDrafts({ target, executionTarget, drafts: [missing], config,
+            messageLocalId: 'message-a', isCurrent: () => true, uploadFile })).toBeNull();
+        expect(uploadFile).not.toHaveBeenCalled();
+    });
 
     it('reuses an issued checkpoint only for the exact qualified leaf and message attempt after source draft remount', async () => {
         const scope = { serverId: 'source-home', accountId: 'source-account', sessionId: 'source-session', occurrenceId: 'main' };

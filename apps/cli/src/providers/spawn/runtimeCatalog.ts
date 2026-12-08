@@ -1,10 +1,11 @@
+import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionRequestV1, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createAccountConnectionModelProjectionRequest } from '../broker/applicationProjection';
-import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol/providers/contributions';
+import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import type { ProviderCatalogFingerprintV1, ProviderModelDescriptorV1, ProviderModelLoadStateV1, ProviderObservationAuthorizationFingerprintV1, ProviderRuntimeStateFileV1, ProviderSettingsV1, QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 
@@ -14,6 +15,7 @@ import {
   resolveProviderConnectionForMachine,
   type ProviderContributionRegistryView,
   type ProviderEndpointDnsEvidence,
+  type ResolvedProviderConnectionRecord,
 } from '../registry';
 import {
   resolveProviderProbeAuthorization,
@@ -26,7 +28,8 @@ import {
 } from '../managed/resolvePurposeBindingSnapshot';
 import { createProviderCatalogRefreshFingerprint } from '../probe/catalog';
 import { isRemoteProviderGatewayPlacement } from '../managed/gatewayPlacement';
-import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretCatalogResourceInputV1, SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
 
 export type ProviderRuntimeCatalogModelObservation = Readonly<{
   model: ProviderModelDescriptorV1;
@@ -44,6 +47,7 @@ export type ProviderRuntimeCatalogSelectionObservation = Readonly<{
 export type ProviderRuntimeModelProjectionReader = (
   request: DaemonProviderModelProjectionRequestV1,
   signal: AbortSignal,
+  admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission,
 ) => Promise<DaemonProviderModelProjectionResponseV1>;
 
 type SelectProviderRuntimeCatalogModelInput = Readonly<{
@@ -113,6 +117,7 @@ type ResolveProviderRuntimeCatalogModelInput = Readonly<{
   machineId: string;
   accountSettings: unknown;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
+  savedSecretMaterializer: SavedSecretMaterializerV1;
   providerSettings: ProviderSettingsV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
@@ -125,10 +130,53 @@ type ResolveProviderRuntimeCatalogModelInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
+async function readProviderRuntimeCatalogSelectionProjection(
+  input: ResolveProviderRuntimeCatalogModelInput,
+  record: ResolvedProviderConnectionRecord,
+  machineId: string,
+): Promise<ProviderRuntimeCatalogSelectionObservation | null> {
+  const connectionId = record.connectionId;
+  const unavailable = () => createProviderErrorV1('provider_endpoint_unavailable', { connectionId, machineId });
+  if (!input.readModelProjection || !input.signal) throw unavailable();
+  input.signal.throwIfAborted();
+  // The source Machine owns catalog membership and currentness. The selected worker's
+  // outer spawn authorization chooses its Agent application/compatibility.
+  const response = DaemonProviderModelProjectionResponseV1Schema.parse(await input.readModelProjection(
+    { ...createAccountConnectionModelProjectionRequest({ machineId,
+      connectionId: record.connectionId, expectedConnectionSecurityFingerprint: record.connectionSecurityFingerprint,
+      agentTargetKey: input.selection.ref.agentTargetKey, refreshPolicy: 'current_only' }), sourceCatalog: true }, input.signal,
+  ));
+  input.signal.throwIfAborted();
+  if (response.status === 'error') throw response.error;
+  if (response.agentTargetKey !== input.selection.ref.agentTargetKey) throw unavailable();
+  const group = response.groups.find(candidate => candidate.connectionId === connectionId
+    && (record.source.kind !== 'contribution' || (candidate.sourceAuthority?.connectionSecurityFingerprint === record.connectionSecurityFingerprint
+      && candidate.sourceAuthority.provider !== undefined
+      && pluginJsonValuesEqual(candidate.sourceAuthority.provider.identity, { pluginId: record.source.pluginId, localId: record.source.definition.id }))));
+  if (!group) throw unavailable();
+  if (!group.authorization.authorized) throw group.authorization.error;
+  const requestedIds = new Set([input.selection.ref.modelId, ...(input.additionalModelIds ?? [])]);
+  const selected = group.rows.filter(row => requestedIds.has(row.ref.modelId));
+  const primary = selected.find(row => row.ref.modelId === input.selection.ref.modelId);
+  if (!primary && record.deployment.kind === 'managedLocal') {
+    throw createProviderErrorV1('provider_model_not_found', { connectionId, machineId });
+  }
+  for (const row of selected) {
+    if (row.ref.agentTargetKey !== input.selection.ref.agentTargetKey || readSessionModelRefProviderConnectionId(row.ref) !== connectionId
+      || row.descriptor.id !== row.ref.modelId || record.deployment.kind === 'managedLocal' && row.catalog.stale) throw unavailable();
+  }
+  return {
+    model: primary ? ProviderModelDescriptorV1Schema.parse(primary.descriptor) : null,
+    loadState: primary?.loadState ?? 'unknown',
+    ...(input.additionalModelIds ? { additionalModels: selected.filter(row => input.additionalModelIds!.includes(row.ref.modelId))
+      .map(row => ProviderModelDescriptorV1Schema.parse(row.descriptor)) } : {}),
+  };
+}
+
 export async function resolveProviderRuntimeCatalogSelectionObservation(
   input: ResolveProviderRuntimeCatalogModelInput,
 ): Promise<ProviderRuntimeCatalogSelectionObservation | null> {
-  const connectionId = input.selection.ref.providerConnectionId;
+  const connectionId = readSessionModelSelectionProviderConnectionId(input.selection);
   if (connectionId === null) return null;
   const resolution = resolveProviderConnectionForMachine({
     connectionId,
@@ -167,9 +215,10 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
         (candidate) => candidate.id === endpointTemplateId,
       ));
     const contributionManagedRuntime = contribution?.definition.managedRuntime
-      ? resolveProviderManagedRuntimeDeclarationV1({
+      ? resolveProviderManagedRuntimeFromContributionV1({
           implementationIdentity: contribution.identity,
-          managedRuntime: contribution.definition.managedRuntime,
+          definition: { ...contribution.definition, managedRuntime: contribution.definition.managedRuntime },
+          connectedAccountDeclarations: contribution.connectedAccountDeclarations,
         })
       : null;
     if (
@@ -206,9 +255,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
             resolveBindingIntent: input.resolveManagedPurposeBindingIntent,
           });
       } catch (error) {
-        const failure = providerManagedPurposeBindingError(error, { connectionId, machineId: input.machineId });
-        if (failure.retryable) throw failure;
-        return null;
+        throw providerManagedPurposeBindingError(error, { connectionId, machineId: input.machineId });
       }
     }
     const placement = record.connection.gatewayPlacement;
@@ -216,37 +263,11 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
       const unavailable = () => createProviderErrorV1('provider_endpoint_unavailable', {
         connectionId, machineId: placement.machineId,
       });
-      if (managedDeployment.managedRuntime.sharing !== 'connectionMachine'
-        || !input.readModelProjection || !input.signal) throw unavailable();
-      input.signal.throwIfAborted();
-      // The hub owns source membership and currentness. The selected worker's
-      // outer spawn authorization chooses its Agent application/compatibility.
-      const response = DaemonProviderModelProjectionResponseV1Schema.parse(await input.readModelProjection(
-        { ...createAccountConnectionModelProjectionRequest({ machineId: placement.machineId,
-          connectionId: record.connectionId, expectedConnectionSecurityFingerprint: record.connectionSecurityFingerprint,
-          agentTargetKey: input.selection.ref.agentTargetKey, refreshPolicy: 'current_only' }), sourceCatalog: true }, input.signal,
-      ));
-      input.signal.throwIfAborted();
-      if (response.status === 'error') throw response.error;
-      if (response.agentTargetKey !== input.selection.ref.agentTargetKey) throw unavailable();
-      const group = response.groups.find(candidate => candidate.connectionId === connectionId
-        && candidate.sourceAuthority?.connectionSecurityFingerprint === record.connectionSecurityFingerprint
-        && pluginJsonValuesEqual(candidate.sourceAuthority.provider.identity, managedDeployment.implementationIdentity));
-      if (!group) throw unavailable();
-      if (!group.authorization.authorized) throw group.authorization.error;
-      const requestedIds = new Set([input.selection.ref.modelId, ...(input.additionalModelIds ?? [])]);
-      const selected = group.rows.filter(row => requestedIds.has(row.ref.modelId));
-      const primary = selected.find(row => row.ref.modelId === input.selection.ref.modelId);
-      if (!primary) throw createProviderErrorV1('provider_model_not_found', { connectionId, machineId: placement.machineId });
-      for (const row of selected) {
-        if (row.ref.agentTargetKey !== input.selection.ref.agentTargetKey || row.ref.providerConnectionId !== connectionId
-          || row.descriptor.id !== row.ref.modelId || row.catalog.stale) throw unavailable();
-      }
-      return {
-        model: ProviderModelDescriptorV1Schema.parse(primary.descriptor), loadState: primary.loadState,
-        ...(input.additionalModelIds ? { additionalModels: selected.filter(row => input.additionalModelIds!.includes(row.ref.modelId))
-          .map(row => ProviderModelDescriptorV1Schema.parse(row.descriptor)) } : {}),
-      };
+      if (managedDeployment.managedRuntime.sharing !== 'connectionMachine') throw unavailable();
+      return readProviderRuntimeCatalogSelectionProjection(input, record, placement.machineId);
+    }
+    if (input.readModelProjection) {
+      return readProviderRuntimeCatalogSelectionProjection(input, record, input.machineId);
     }
     const managedSources = endpointTemplates.map((endpointTemplate) => ({
       implementationIdentity: managedDeployment.implementationIdentity,
@@ -295,6 +316,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
         managedPurposeBindingSnapshot: purposeBindings,
         accountSettings: input.accountSettings,
         savedSecretResources: input.savedSecretResources,
+        savedSecretMaterializer: input.savedSecretMaterializer,
         providerSettings: input.providerSettings,
         registry: input.registry,
         dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
@@ -316,6 +338,9 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
     });
   }
 
+  // Account-scoped source projection owns probe facts even when this launch's
+  // requester Home has no local observation. Keep adapter compatibility local.
+  if (input.readModelProjection) return readProviderRuntimeCatalogSelectionProjection(input, record, input.machineId);
   if (!input.runtimeStateStore) return null;
   const requestFingerprints = catalog.probes.map((probe) => {
     const endpoint = record.endpoints.find((candidate) => candidate.endpointTemplateId === probe.endpointTemplateId);
@@ -355,6 +380,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
       },
       accountSettings: input.accountSettings,
       savedSecretResources: input.savedSecretResources,
+      savedSecretMaterializer: input.savedSecretMaterializer,
       providerSettings: input.providerSettings,
       registry: input.registry,
       dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,

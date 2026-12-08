@@ -2,6 +2,11 @@ import {
     getAppliedActiveServerSnapshot,
     isAppliedActiveServerRuntimeAvailable,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { homeAccountCredentialScope, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/homeAccountChange';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -19,6 +24,60 @@ type MutableActiveServerAccountScopeLifetime = ActiveServerAccountScopeLifetime 
 };
 
 let activeLifetime: MutableActiveServerAccountScopeLifetime | null = null;
+
+/** A separate display value inside the scope owner. It cannot satisfy a live lifetime. */
+export type LocalAccountPresentation = Readonly<{
+    target: AppliedActiveServerSnapshot;
+    settingsScope: ServerAccountScope;
+    profileScope: ServerAccountScope;
+    settings: Pick<Settings, 'tabBarSize' | 'tabBarShowLabels'>;
+    profile: Readonly<{ id: string; avatarThumbhash?: string; displayName?: string | null }>;
+}>;
+
+let localPresentation: LocalAccountPresentation | null = null;
+let stopLocalPresentation: (() => void) | null = null;
+const localPresentationListeners = new Set<() => void>();
+
+function isSameTarget(a: AppliedActiveServerSnapshot, b: AppliedActiveServerSnapshot): boolean {
+    return a.serverId === b.serverId && a.serverUrl === b.serverUrl && a.generation === b.generation;
+}
+
+export function readLocalAccountPresentation(): LocalAccountPresentation | null {
+    return localPresentation;
+}
+
+export function subscribeLocalAccountPresentation(listener: () => void): () => void {
+    localPresentationListeners.add(listener);
+    return () => { localPresentationListeners.delete(listener); };
+}
+
+export function retireLocalAccountPresentation(target?: AppliedActiveServerSnapshot): void {
+    if (!localPresentation || (target && !isSameTarget(target, localPresentation.target))) return;
+    localPresentation = null;
+    stopLocalPresentation?.();
+    stopLocalPresentation = null;
+    for (const listener of localPresentationListeners) listener();
+}
+
+export function activateLocalAccountPresentation(presentation: LocalAccountPresentation, credentials: AuthCredentials): void {
+    const { target, profileScope } = presentation;
+    if (!isSameTarget(target, getActiveServerSnapshot()) || isAppliedActiveServerRuntimeAvailable()
+        || !areServerAccountScopesEqual(profileScope, homeAccountCredentialScope(target.serverId, credentials.token))
+        || !areServerAccountScopesEqual(profileScope, presentation.settingsScope)) return;
+    stopLocalPresentation?.();
+    const credentialKey = resolveAuthCredentialsScopeKey(credentials);
+    const unsubscribeHome = subscribeActiveServer(next => {
+        if (!isSameTarget(target, next)) retireLocalAccountPresentation(target);
+    });
+    const unsubscribeCredentials = subscribeHomeCredentialMutations(event => {
+        if (!areServerProfileIdentifiersEquivalent(event.serverId, target.serverId)) return;
+        if (event.credentials && resolveAuthCredentialsScopeKey(event.credentials) === credentialKey) return;
+        retireLocalAccountPresentation(target);
+    });
+    stopLocalPresentation = () => { unsubscribeHome(); unsubscribeCredentials(); };
+    localPresentation = presentation;
+    for (const listener of localPresentationListeners) listener();
+}
 
 const NOOP_DISPOSABLE = Object.freeze({ dispose(): void {} });
 

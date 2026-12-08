@@ -2,11 +2,13 @@ import * as React from 'react';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { SystemTaskEvent } from '@happier-dev/protocol';
+import type { SystemTaskEvent } from '@happier-dev/protocol/system/tasks/spec';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { SystemTaskRunState } from './types';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -104,10 +106,12 @@ function createSnapshot(overrides: Partial<SystemTaskRunState> = {}): SystemTask
     };
 }
 
+// Load the real graph during collection, after boundary installation, rather than inside a test's action budget.
+const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
+
 describe('SystemTaskProgressCard checklist rendering', () => {
     it('renders checklist rows for observed steps and tags earlier ones as done', async () => {
         isDesktopHostMock.mockReturnValue(false);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
 
         const events: readonly SystemTaskEvent[] = [
             {
@@ -138,7 +142,7 @@ describe('SystemTaskProgressCard checklist rendering', () => {
             }),
         );
 
-        const prepareRow = screen.findByTestId('system-task-progress-checklist-step-done-prepare');
+        const prepareRow = screen.findByTestId('system-task-progress-checklist-step-row-prepare');
         expect(prepareRow).not.toBeNull();
         if (!prepareRow) {
             throw new Error('Missing prepare checklist row');
@@ -146,7 +150,7 @@ describe('SystemTaskProgressCard checklist rendering', () => {
         expect(textUnder(prepareRow)).toContain('settings.systemTaskStepPrepare');
         expect(textUnder(prepareRow)).toContain('Preparing task');
 
-        const installRow = screen.findByTestId('system-task-progress-checklist-step-running-install-runtime');
+        const installRow = screen.findByTestId('system-task-progress-checklist-step-row-install.runtime');
         expect(installRow).not.toBeNull();
         if (!installRow) {
             throw new Error('Missing install checklist row');
@@ -155,9 +159,23 @@ describe('SystemTaskProgressCard checklist rendering', () => {
         expect(textUnder(installRow)).toContain('Installing runtime');
     });
 
+    it('marks the step waiting on the person as Needs you, once, instead of a running label', async () => {
+        isDesktopHostMock.mockReturnValue(false);
+        const screen = await renderScreen(React.createElement(SystemTaskProgressCard, {
+            snapshot: createSnapshot({ awaitingInput: true, currentStepId: 'install.runtime', events: [{
+                protocolVersion: 1, taskId: 'task_1', tsMs: 200, type: 'progress', stepId: 'install.runtime', message: 'Installing runtime',
+            }] }),
+        }));
+        const row = screen.findByTestId('system-task-progress-checklist-step-row-install.runtime');
+        expect(row).not.toBeNull();
+        expect(textUnder(row!)).toContain('inbox.needsYou');
+        expect(textUnder(row!)).not.toContain('common.running');
+        expect(textUnder(row!)).not.toContain('settings.machineSetupTaskWaitingForInput');
+        await screen.unmount();
+    });
+
     it('supports a checklist-only variant without the verbose status rows', async () => {
         isDesktopHostMock.mockReturnValue(false);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
 
         const events: readonly SystemTaskEvent[] = [
             {
@@ -189,13 +207,41 @@ describe('SystemTaskProgressCard checklist rendering', () => {
         expect(screen.findByTestId('system-task-step-label')).toBeNull();
         expect(screen.findByTestId('system-task-message')).toBeNull();
 
-        const checklistRow = screen.findByTestId('system-task-progress-checklist-step-running-install-runtime');
+        const checklistRow = screen.findByTestId('system-task-progress-checklist-step-row-install.runtime');
         expect(checklistRow).not.toBeNull();
+    });
+
+    it('lets the checklist say the state: no status, current-step or latest-update rows above observed steps', async () => {
+        isDesktopHostMock.mockReturnValue(false);
+        const events: readonly SystemTaskEvent[] = [
+            { protocolVersion: 1, taskId: 'task_1', tsMs: 100, type: 'started', stepId: 'prepare', message: 'Preparing task' },
+            { protocolVersion: 1, taskId: 'task_1', tsMs: 200, type: 'progress', stepId: 'install.runtime', message: 'Installing runtime' },
+        ];
+        const screen = await renderScreen(React.createElement(SystemTaskProgressCard, { snapshot: createSnapshot({ events }) }));
+        expect(screen.findByTestId('system-task-progress-status-running')).toBeNull();
+        const summaryTitles = ['settings.systemTaskCurrentStepLabel', 'settings.systemTaskLatestUpdateLabel'];
+        expect(screen.tree.findAll((node) => summaryTitles.includes(node.props?.title as string))).toHaveLength(0);
+        expect(screen.findByTestId('system-task-progress-checklist-step-row-install.runtime')).not.toBeNull();
+        await screen.unmount();
+    });
+
+    it('still names why a run with observed steps failed', async () => {
+        isDesktopHostMock.mockReturnValue(false);
+        const events: readonly SystemTaskEvent[] = [
+            { protocolVersion: 1, taskId: 'task_1', tsMs: 100, type: 'started', stepId: 'install.runtime', message: 'Installing runtime' },
+        ];
+        const screen = await renderScreen(React.createElement(SystemTaskProgressCard, {
+            snapshot: createSnapshot({ events, status: 'failed', latestMessage: 'Disk is full' }),
+        }));
+        const head = screen.findByTestId('system-task-progress-status-failed');
+        // Says what failed, then why: never a bare "Error".
+        expect(head?.props.title).toBe('settings.systemTaskStepDidNotFinish');
+        expect(head?.props.subtitle).toBe('Disk is full');
+        await screen.unmount();
     });
 
     it('falls back to the raw step id when no translation key is registered', async () => {
         isDesktopHostMock.mockReturnValue(false);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
 
         const events: readonly SystemTaskEvent[] = [
             {
@@ -219,7 +265,7 @@ describe('SystemTaskProgressCard checklist rendering', () => {
             }),
         );
 
-        const row = screen.findByTestId('system-task-progress-checklist-step-running-unknown-step-id');
+        const row = screen.findByTestId('system-task-progress-checklist-step-row-unknown.step.id');
         expect(row).not.toBeNull();
         if (!row) {
             throw new Error('Missing unknown step checklist row');
@@ -231,7 +277,6 @@ describe('SystemTaskProgressCard checklist rendering', () => {
         await home.addHome({ name: 'Signed-out native draft', serverUrl: 'https://checklist-logs.fixture.test', accountId: null });
         isDesktopHostMock.mockReturnValue(true);
         invokeDesktopHostMock.mockResolvedValueOnce(undefined);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
         const screen = await renderScreen(React.createElement(SystemTaskProgressCard, { snapshot: createSnapshot() }));
 
         await waitForHomeGovernance(() => expect(screen.findAllByTestId('system-task-progress-open-logs').some(node => node.props.disabled === false)).toBe(true));
@@ -244,17 +289,22 @@ describe('SystemTaskProgressCard checklist rendering', () => {
 
     it('allows the caller to omit the group title by passing title=null', async () => {
         isDesktopHostMock.mockReturnValue(false);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
 
         const screen = await renderScreen(React.createElement(SystemTaskProgressCard, { snapshot: createSnapshot(), title: null }));
         const group = screen.tree.findByType('ItemGroup' as any);
         expect(group.props.title).toBeUndefined();
     });
 
-    it('renders an open action for URL prompts and opens the provided URL', async () => {
+    it.each(['https://login.tailscale.com/a/example', 'http://localhost:8080/approve'])('admits the explicit HTTP prompt before opening %s', async url => {
         isDesktopHostMock.mockReturnValue(false);
-        openUrlMock.mockResolvedValueOnce(undefined);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
+        openUrlMock.mockClear();
+        const opened = vi.fn();
+        vi.stubGlobal('open', opened);
+        const restoreAuth = installSignedOutAuthForTest();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previousSettings = storage.getState().settings;
+        storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'links.openExternal': { enabled: false } } }) } }));
 
         const screen = await renderScreen(React.createElement(SystemTaskProgressCard, {
             snapshot: createSnapshot({
@@ -268,23 +318,52 @@ describe('SystemTaskProgressCard checklist rendering', () => {
                     message: 'Complete sign-in',
                     data: {
                         kind: 'needsUserAction.openUrl',
-                        url: 'https://login.tailscale.com/a/example',
+                        url,
                     },
                 }],
             }),
         }));
 
-        const action = screen.findByTestId('system-task-progress-prompt-action');
-        expect(action?.props?.title).toBe('common.open');
+        try {
+            expect(screen.findByTestId('system-task-progress-prompt-action')?.props.title).toBe('common.open');
+            await screen.pressByTestIdAsync('system-task-progress-prompt-action');
+            expect(openUrlMock).not.toHaveBeenCalled();
+            expect(opened).not.toHaveBeenCalled();
+            storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
+            await screen.pressByTestIdAsync('system-task-progress-prompt-action');
+            expect(opened).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer');
+            expect(openUrlMock).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            storage.setState({ settings: previousSettings });
+            restoreAuth();
+            vi.unstubAllGlobals();
+        }
+    });
 
-        await screen.pressByTestIdAsync('system-task-progress-prompt-action');
-
-        expect(openUrlMock).toHaveBeenCalledWith('https://login.tailscale.com/a/example');
+    it('keeps an explicit non-HTTP prompt on its platform path', async () => {
+        isDesktopHostMock.mockReturnValue(false);
+        openUrlMock.mockClear();
+        const restoreAuth = installSignedOutAuthForTest();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previousSettings = storage.getState().settings;
+        storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'links.openExternal': { enabled: false } } }) } }));
+        const screen = await renderScreen(<SystemTaskProgressCard snapshot={createSnapshot({ awaitingInput: true,
+            events: [{ protocolVersion: 1, taskId: 'task_1', tsMs: 100, type: 'prompt',
+                data: { kind: 'needsUserAction.openUrl', url: 'tailscale://login' } }] })} />);
+        try {
+            await screen.pressByTestIdAsync('system-task-progress-prompt-action');
+            expect(openUrlMock).toHaveBeenCalledExactlyOnceWith('tailscale://login');
+        } finally {
+            await screen.unmount();
+            storage.setState({ settings: previousSettings });
+            restoreAuth();
+        }
     });
 
     it('uses the tailscale-specific install label for install prompts', async () => {
         isDesktopHostMock.mockReturnValue(false);
-        const { SystemTaskProgressCard } = await import('./SystemTaskProgressCard');
 
         const screen = await renderScreen(React.createElement(SystemTaskProgressCard, {
             snapshot: createSnapshot({

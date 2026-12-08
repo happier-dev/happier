@@ -9,8 +9,11 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContention.testkit';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import type { Tx } from '@/storage/inTx';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { inTx, type Tx } from '@/storage/inTx';
 import { kvMutate } from '@/app/kv/kvMutate';
+import { eventRouter } from '@/app/events/eventRouter';
+import { acquireDiscussionMutationAccountsInTx } from './access';
 import { createDiscussion } from './mutations';
 import { archiveDiscussion } from './mutations';
 import { renameDiscussion } from './mutations';
@@ -63,11 +66,41 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
         } };
     }
 
+    it('reads the Discussion audience only at discovery and after locking for an ordinary post', async () => {
+        const current = await fixture();
+        const phases: string[] = [];
+        try {
+            await inTx(async tx => {
+                const observed = new Proxy(tx, { get(inner, property, receiver) {
+                    if (property === 'discussion') return new Proxy(inner.discussion, { get(delegate, method, delegateReceiver) {
+                        const query = Reflect.get(delegate, method, delegateReceiver);
+                        if (method !== 'findUnique') return query;
+                        return (args: Parameters<typeof tx.discussion.findUnique>[0]) => {
+                            if (args.where.id === current.discussionId && args.select?.ownerAccountId) phases.push('audience');
+                            return Reflect.apply(query, delegate, [args]);
+                        };
+                    } });
+                    if (property !== '$queryRawUnsafe') return Reflect.get(inner, property, receiver);
+                    return (sql: string, ...args: unknown[]) => {
+                        if (/FROM "Discussion".*FOR NO KEY UPDATE/.test(sql)) phases.push('discussion-lock');
+                        return inner.$queryRawUnsafe(sql, ...args);
+                    };
+                } });
+                await acquireDiscussionMutationAccountsInTx(observed, { discussionId: current.discussionId,
+                    actorAccountId: current.owner.id, includeParticipantSessions: true, append: {} });
+            });
+            expect(phases).toEqual(['audience', 'discussion-lock', 'audience']);
+        } finally {
+            await current.close();
+        }
+    });
+
     it('appends after a same-Account publisher commits between discovery and Account admission without conflict retries', async () => {
         const current = await fixture();
         const maxRetries = process.env.HAPPIER_DB_TX_MAX_RETRIES;
         process.env.HAPPIER_DB_TX_MAX_RETRIES = '0';
         const original = db.$transaction;
+        const emitUpdate = vi.spyOn(eventRouter, 'emitUpdate');
         let publishingPeer = false;
         let published = false;
         let attempts = 0;
@@ -109,10 +142,30 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
             expect(response.statusCode, response.body).toBe(200);
             const posted = DiscussionPostResponseV1Schema.parse(response.json());
             expect(posted).toMatchObject({ messageSeq: 2, message: { localId: payload.localId, seq: 2 } });
+            const change = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId: current.owner.id, kind: 'discussion', entityId: current.discussionId } },
+            });
+            expect(change.hint).toMatchObject({ messageChanges: { latestSeq: posted.message.seq, append: true } });
+            expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
+                userId: current.owner.id,
+                payload: expect.objectContaining({ discussionAppend: { discussionId: current.discussionId, seq: 2 } }),
+            }));
             expect(await db.account.findUniqueOrThrow({ where: { id: current.owner.id } })).toMatchObject({ seq: current.initialCursor + 2 });
             expect(attempts).toBe(1);
+            db.$transaction = original;
+            const next = await current.app.inject({ method: 'POST',
+                url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', current.discussionId),
+                payload: { ...payload, localId: randomUUID() } });
+            expect(next.statusCode, next.body).toBe(200);
+            const latestAppend = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId: current.owner.id, kind: 'discussion', entityId: current.discussionId } },
+            });
+            expect(latestAppend.hint).toMatchObject({ messageChanges: {
+                latestSeq: 3, append: true, previousResourceCursor: change.cursor, previous: [],
+            } });
         } finally {
             db.$transaction = original;
+            emitUpdate.mockRestore();
             if (maxRetries === undefined) delete process.env.HAPPIER_DB_TX_MAX_RETRIES;
             else process.env.HAPPIER_DB_TX_MAX_RETRIES = maxRetries;
             await current.close();
@@ -259,6 +312,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
     it.each(['archive', 'revoke'] as const)('rechecks %s committed while an append waits for its Discussion parent', async change => {
         const current = await fixture();
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(current.owner.id, reader.id);
         expect(await setDiscussionGrant({ authentication, actorAccountId: current.owner.id, discussionId: current.discussionId,
             request: { principal: { kind: 'account', accountId: reader.id }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
         current.setActor(reader.id);
@@ -291,8 +345,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
             const response = await current.app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', current.discussionId),
                 payload: { localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Must stay unsent' }] } }, mentionedAccountIds: [] } });
             expect(changed).toBe(true);
-            expect(response.statusCode, response.body).toBe(change === 'archive' ? 409 : 403);
-            expect(response.json()).toEqual({ error: change === 'archive' ? 'discussion_archived' : 'discussion_post_denied' });
+            expect(response.statusCode, response.body).toBe(change === 'archive' ? 409 : 400);
+            expect(response.json()).toEqual({ error: change === 'archive' ? 'discussion_archived' : 'discussion_publication_context_unavailable' });
             expect(await db.discussionMessage.count({ where: { discussionId: current.discussionId } })).toBe(1);
             expect(await db.discussion.findUniqueOrThrow({ where: { id: current.discussionId } })).toMatchObject({ messageSeq: 1 });
         } finally { db.$transaction = original; await current.close(); await db.account.delete({ where: { id: reader.id } }); }
@@ -379,7 +433,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
                                 // A real committed grant appears after preparation,
                                 // before Account admission. It must trigger whole-
                                 // attempt replay, never late lower-id acquisition.
-                                await db.discussionAccountGrant.create({ data: { discussionId: current.discussionId,
+                                await db.discussionGrant.create({ data: { principalKind: 'account', discussionId: current.discussionId,
                                     accountId: recipient.id, accessLevel: 'view', createdByAccountId: current.owner.id } });
                             });
                         };

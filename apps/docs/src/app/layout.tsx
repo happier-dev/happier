@@ -4,7 +4,7 @@ import { Analytics, AnalyticsNotice } from '../analytics/client';
 import './global.css';
 import localFont from 'next/font/local';
 import type { Metadata } from 'next';
-import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site';
+import { IS_NEXT_DEPLOYMENT, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site';
 
 /**
  * The root layout had no `metadata` export at all — so no `metadataBase`, so
@@ -24,6 +24,7 @@ export const metadata: Metadata = {
   },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
+  ...(IS_NEXT_DEPLOYMENT ? { robots: { index: false } } : {}),
   openGraph: {
     type: 'website',
     siteName: SITE_NAME,

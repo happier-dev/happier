@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { TransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 
@@ -46,7 +48,8 @@ function defaultScreenshotTarget(input: Readonly<{
 }>): BrowserContextSessionMediaTarget {
     return {
         sessionId: input.browserSessionId,
-        messageLocalId: `browser_context_${input.viewId}_${input.navigationGeneration}`,
+        // View identities contain URLs; media buckets require one filesystem path component.
+        messageLocalId: `browser_context_${createHash('sha256').update(JSON.stringify([input.viewId, input.navigationGeneration])).digest('hex')}`,
     };
 }
 
@@ -76,7 +79,12 @@ export function createSidecarCdpBrowserContextSource(
 
     return createCdpBrowserContextSource({
         transport: input.contextCapture.transport,
-        resolveView: (view) => input.contextCapture.resolvePageHandle(view),
+        resolveView: (view) => {
+            const handle = input.contextCapture.resolvePageHandle(view);
+            if (!handle) return null;
+            const profile = input.contextCapture.resolveProfile?.(view);
+            return { ...handle, ...(profile ? { profileId: profile.profileId } : {}) };
+        },
         screenshotMediaWriter,
         ...(input.readFocusedCredentialTarget ? { readFocusedCredentialTarget: input.readFocusedCredentialTarget } : {}),
         ...(input.resolveInputControl ? { resolveInputControl: input.resolveInputControl } : {}),

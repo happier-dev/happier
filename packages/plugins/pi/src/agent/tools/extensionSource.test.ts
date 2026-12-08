@@ -1,22 +1,87 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildPiHappierToolsExtensionSource,
+  PI_ASSISTANT_USAGE_RECORD_TYPE,
   PI_HAPPIER_TOOLS_CONFIG_FLAG,
 } from './extensionSource.js';
 import { preparePiHappierToolsExtension } from './assets.js';
 
 describe('Pi Happier tools extension', () => {
+  it('inherits the admitted private context reference into the bridge child while preserving call JSON and cwd', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-inherited-context-'));
+    // Generated native ESM is outside Vitest's module graph; observe its real OS adapter.
+    const nativeChildProcess = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process');
+    const spawnBoundary = vi.spyOn(nativeChildProcess, 'spawn');
+    syncBuiltinESMExports();
+    const contextFile = join(root, '.happier', 'session-mcp.json');
+    vi.stubEnv('HAPPIER_SESSION_MCP_CONTEXT_FILE', contextFile);
+    vi.stubEnv('HAPPIER_SESSION_MCP_SOCKET', undefined);
+    vi.stubEnv('HAPPIER_SESSION_MCP_BEARER', undefined);
+    const prepared = await preparePiHappierToolsExtension({ config: {
+      v: 1, sessionId: 'owning-session', directory: root, systemPrompt: '',
+      tools: [{ name: 'session_transcript_get', title: 'Read transcript', description: 'Read the owning Session',
+        inputSchema: { type: 'object', properties: {} } }],
+      launch: {
+        executablePath: process.execPath,
+        // The external process boundary observes the actual generated extension's child env/argv.
+        argsPrefix: ['-e', `
+          const output = { contextFile: process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE,
+            cwd: process.cwd(), args: process.argv.slice(1),
+            hasRawBinding: Boolean(process.env.HAPPIER_SESSION_MCP_SOCKET || process.env.HAPPIER_SESSION_MCP_BEARER) };
+          process.stdout.write(JSON.stringify({ ok: true, data: { output } }) + "\\n");
+        `, '--'],
+      },
+    } });
+    try {
+      const extension = await import(pathToFileURL(prepared.extensionPath).href);
+      const handlers = new Map<string, (event: unknown) => unknown>();
+      const tools: Array<Readonly<{ execute: (...args: unknown[]) => Promise<Readonly<{
+        content: readonly Readonly<{ text: string }>[];
+      }>> }>> = [];
+      extension.default({ registerFlag() {}, getFlag: () => prepared.configPath,
+        registerTool(tool: (typeof tools)[number]) { tools.push(tool); },
+        on(name: string, handler: (event: unknown) => unknown) { handlers.set(name, handler); },
+      });
+      await handlers.get('session_start')?.({});
+      const input = { sessionId: 'owning-session', limit: 12 };
+      const result = await tools[0]!.execute('native-call-1', input, undefined, undefined, { cwd: root });
+      expect(JSON.parse(result.content[0]!.text)).toEqual({ contextFile, cwd: root, hasRawBinding: false,
+        args: ['--tool', 'session_transcript_get', '--args-json', JSON.stringify(input),
+          '--tool-call-id', 'native-call-1', '--json'],
+      });
+      expect(JSON.parse(readFileSync(prepared.configPath, 'utf8')).launch.env).toBeUndefined();
+      expect(spawnBoundary.mock.calls[0]?.[2]?.windowsHide).toBe(true);
+    } finally {
+      await prepared.dispose();
+      spawnBoundary.mockRestore();
+      syncBuiltinESMExports();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['0.81.0', '0.82.1'])('observes input before discovered user handlers through the real Pi %s loader', async (version) => {
     const pi = version === '0.81.0' ? await import('pi-coding-agent-0810') : await import('pi-coding-agent-0821');
     const root = mkdtempSync(join(tmpdir(), 'happier-pi-input-loader-'));
     const agentDir = join(root, 'agent');
     const prepared = await preparePiHappierToolsExtension({ directory: root });
     let session: Awaited<ReturnType<typeof pi.createAgentSession>>['session'] | undefined;
+    const usageRecords: unknown[] = [];
+    const writeSync = fs.writeSync;
+    const usageBoundary = vi.spyOn(fs, 'writeSync').mockImplementation((...args) => {
+      const [fd, data] = args;
+      if (fd === 1 && typeof data === 'string' && data.startsWith(`{"type":"${PI_ASSISTANT_USAGE_RECORD_TYPE}"`)) {
+        usageRecords.push(JSON.parse(data));
+        return Buffer.byteLength(data);
+      }
+      return Reflect.apply(writeSync, fs, args);
+    });
     try {
       const userExtensionPath = join(agentDir, 'extensions', 'user.js');
       mkdirSync(join(agentDir, 'extensions'), { recursive: true });
@@ -67,9 +132,21 @@ describe('Pi Happier tools extension', () => {
       ]);
       expect(events).toEqual(['input', 'input']);
       await session.sendUserMessage('transform me');
+      const sessionManager = session.sessionManager;
+      const assistantEntries = sessionManager.getEntries().filter(entry =>
+        entry.type === 'message' && entry.message.role === 'assistant');
+      expect(assistantEntries).toHaveLength(3);
+      expect(usageRecords).toEqual(assistantEntries.map(entry => expect.objectContaining({
+        type: PI_ASSISTANT_USAGE_RECORD_TYPE,
+        nativeSessionId: sessionManager.getSessionId(),
+        inferenceId: entry.id,
+        model: model.id,
+        usage: expect.objectContaining({ totalTokens: 0 }),
+      })));
       expect(observations.at(-1)).toEqual({ type: 'happy-pi-user-input', text: 'transform me' });
       expect(events).toEqual(['input', 'input', 'input', 'start', 'transformed by discovered extension']);
     } finally {
+      usageBoundary.mockRestore();
       session?.dispose();
       await prepared.dispose();
       rmSync(root, { recursive: true, force: true });
@@ -200,7 +277,6 @@ describe('Pi Happier tools extension', () => {
     expect(source).not.toContain('memory_search');
     expect(source).not.toContain('change_title');
     expect(source).not.toContain('TIMEOUT_MS');
-    expect(source).toContain('BRIDGE_OUTPUT_MAX_BYTES');
   });
 
   it('rejects malformed host manifests instead of partially registering them', async () => {
@@ -237,12 +313,11 @@ describe('Pi Happier tools extension', () => {
     }
   });
 
-  it('bounds oversized native tool results before returning them to Pi', async () => {
+  it.each(['stdout bytes', 'stdout lines', 'stderr bytes', 'stderr lines'])('preserves successful usage results beyond old %s cutoff with model truncation', async (overflow) => {
     const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-bounds-test-'));
     try {
       const extensionPath = join(root, 'extension.mjs');
       const configPath = join(root, 'config.json');
-      const payload = '😀'.repeat(20 * 1024);
       writeFileSync(extensionPath, buildPiHappierToolsExtensionSource());
       writeFileSync(configPath, JSON.stringify({
         v: 1,
@@ -257,7 +332,15 @@ describe('Pi Happier tools extension', () => {
         }],
         launch: {
           executablePath: process.execPath,
-          argsPrefix: ['-e', `process.stdout.write(JSON.stringify({ ok: true, data: { output: ${JSON.stringify(payload)} } }) + "\\n")`, '--'],
+          argsPrefix: ['-e', `
+            const overflow = ${JSON.stringify(overflow)};
+            const output = { totals: { tokens: { total: 121994962 } },
+              sessionEvidence: '😀'.repeat(overflow === 'stdout bytes' ? 300 * 1024 : 20 * 1024) };
+            if (overflow === 'stdout lines') process.stdout.write('diagnostic\\n'.repeat(4001));
+            if (overflow.startsWith('stderr')) process.stderr.write(
+              overflow === 'stderr bytes' ? 'x'.repeat(2 * 1024 * 1024) : 'diagnostic\\n'.repeat(4001));
+            process.stdout.write(JSON.stringify({ ok: true, data: { output } }) + "\\n");
+          `, '--'],
         },
       }));
       const module = await import(`${pathToFileURL(extensionPath).href}?${Math.random()}`);
@@ -286,13 +369,14 @@ describe('Pi Happier tools extension', () => {
       expect(Buffer.byteLength(result?.content[0]?.text ?? '', 'utf8')).toBeLessThanOrEqual(50 * 1024);
       expect(result?.content[0]?.text).not.toContain('�');
       expect(result?.content[0]?.text).toContain('[Happier tool output truncated');
-      expect(JSON.stringify(result?.details ?? {})).not.toContain(payload);
+      expect(result?.content[0]?.text).toContain('121994962');
+      expect(Buffer.byteLength(JSON.stringify(result?.details ?? {}), 'utf8')).toBeLessThan(51 * 1024);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('terminates a bridge process that stays alive after exceeding the transport limit', async () => {
+  it('cancels a bridge process that stays alive after emitting large output', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-transport-limit-test-'));
     try {
       const extensionPath = join(root, 'extension.mjs');
@@ -333,7 +417,7 @@ describe('Pi Happier tools extension', () => {
       const abortTimer = setTimeout(() => controller.abort(), 500);
       try {
         await expect(tools[0]?.execute('call-1', {}, controller.signal, undefined, { cwd: root }))
-          .rejects.toThrow('bridge_output_limit');
+          .rejects.toThrow('bridge_cancelled');
       } finally {
         clearTimeout(abortTimer);
       }
@@ -342,7 +426,7 @@ describe('Pi Happier tools extension', () => {
     }
   });
 
-  it('throws when the Happier bridge returns a failed tool envelope', async () => {
+  it('throws the Happier bridge refusal with its request id', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-error-test-'));
     try {
       const extensionPath = join(root, 'extension.mjs');
@@ -361,7 +445,7 @@ describe('Pi Happier tools extension', () => {
         }],
         launch: {
           executablePath: process.execPath,
-          argsPrefix: ['-e', 'process.stdout.write(JSON.stringify({ ok: false, error: { code: "action_failed", message: "expected failure" } }) + "\\n")', '--'],
+          argsPrefix: ['-e', 'process.stdout.write(JSON.stringify({ ok: false, error: { code: "action_failed", message: "expected failure", requestId: "diagnostic-action" } }) + "\\n")', '--'],
         },
       }));
       const module = await import(`${pathToFileURL(extensionPath).href}?${Math.random()}`);
@@ -382,7 +466,7 @@ describe('Pi Happier tools extension', () => {
       for (const handler of handlers.get('session_start') ?? []) await handler({});
 
       await expect(tools[0]?.execute('call-1', {}, undefined, undefined, { cwd: root }))
-        .rejects.toThrow('action_failed');
+        .rejects.toThrow(/action_failed.*diagnostic-action/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -407,7 +491,7 @@ describe('Pi Happier tools extension', () => {
         }],
         launch: {
           executablePath: process.execPath,
-          argsPrefix: ['-e', 'process.stderr.write("deterministic bridge diagnostic"); process.exit(7)', '--'],
+          argsPrefix: ['-e', 'process.stderr.write("x".repeat(2 * 1024 * 1024) + "deterministic bridge diagnostic", () => process.exit(7))', '--'],
         },
       }));
       const module = await import(`${pathToFileURL(extensionPath).href}?${Math.random()}`);

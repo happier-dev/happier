@@ -5,39 +5,35 @@ import { requestSessionStop } from './requestSessionStop';
 import { isSessionActiveArchiveError, setSessionArchivedStateById } from './sessionArchivedStateById';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
+import { readSessionStopConfirmationFailure } from '@happier-dev/protocol/actions/executor/session/stopConfirmation';
+import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 
 export { setSessionArchivedStateById } from './sessionArchivedStateById';
 
-export async function archiveSessionByIdBestEffort(params: Readonly<{ token: string; sessionId: string }>): Promise<void> {
-  try {
-    await setSessionArchivedStateById({
-      token: params.token,
-      sessionId: params.sessionId,
-      archived: true,
-    });
-  } catch {
-    // Best-effort only.
-  }
-}
-
 export async function setSessionArchivedState(params: Readonly<{
   credentials: StoredCredentials;
-  idOrPrefix: string;
   archived: boolean;
   originRunId?: string;
   signal?: AbortSignal;
   externalAction?: Parameters<typeof requestSessionStop>[0]['externalAction'];
   resolveAuthorizationHeaders?: Parameters<typeof requestSessionStop>[0]['resolveAuthorizationHeaders'];
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-}>): Promise<
-  | Readonly<{ ok: true; sessionId: string; archivedAt: number | null }>
+} & (
+  | { sessionId: string; idOrPrefix?: never }
+  | { idOrPrefix: string; sessionId?: never }
+)>): Promise<
+  | Readonly<{ ok: true; sessionId: string; archivedAt: number | null; stopOutcome?: SessionStopOutcome }>
   | Extract<Awaited<ReturnType<typeof requestSessionStop>>, { ok: false }>
 > {
   const actionId = params.archived ? 'session.archive' : 'session.unarchive';
   const signal = params.signal ?? params.externalAction?.context.signal;
   signal?.throwIfAborted();
   const rootRequestId = params.externalAction?.context.actionRequestId;
-  const resolved = await runTracedExternalActionStage(actionId, rootRequestId, 'session_archive.resolve_session', () => resolveSessionIdOrPrefix({
+  // Action admission has already resolved exact members. Only selector callers
+  // expand prefixes; archive authorization and active-session Stop remain below.
+  const resolved = params.sessionId !== undefined ? { ok: true as const, sessionId: params.sessionId }
+    : await runTracedExternalActionStage(actionId, rootRequestId, 'session_archive.resolve_session', () => resolveSessionIdOrPrefix({
+    reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     ...(signal ? { signal } : {}),
@@ -71,17 +67,26 @@ export async function setSessionArchivedState(params: Readonly<{
       credentials: params.credentials,
       idOrPrefix: resolved.sessionId,
       stopIntent: 'lifecycle_control',
+      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(signal ? { signal } : {}),
-      ...(params.externalAction ? { externalAction: { ...params.externalAction, effectActionId: 'session.stop' } } : {}),
+      ...(params.externalAction ? { externalAction: { ...params.externalAction, effectActionId: 'session.stop',
+        context: { ...params.externalAction.context,
+          ...(params.externalAction.context.externalActionExecutionAuthorization?.binding.actionId === 'session.sections.archive'
+            ? { externalActionTarget: { kind: 'session' as const, sessionId: resolved.sessionId } } : {}) } } } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     });
     if (!stopResult.ok) {
       return stopResult;
     }
+    if ('effectAttempted' in stopResult && stopResult.effectAttempted === false) {
+      const refusal = readSessionStopConfirmationFailure(resolved.sessionId, stopResult);
+      if (refusal) return { ...refusal, code: refusal.errorCode };
+    }
 
     result = await archiveSessionOnceInactive({
       token: params.credentials.token,
       sessionId: resolved.sessionId,
+      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(params.originRunId !== undefined ? { originRunId: params.originRunId } : {}),
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -91,6 +96,6 @@ export async function setSessionArchivedState(params: Readonly<{
   return {
     ok: true,
     sessionId: resolved.sessionId,
-    archivedAt: result.archivedAt,
+    ...result,
   };
 }

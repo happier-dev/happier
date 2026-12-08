@@ -105,6 +105,19 @@ async function renderCustomModal(config: Omit<CustomModalConfig<any>, 'id'>, onC
 }
 
 describe('CustomModal', () => {
+    it('keeps a page shown in a dialog in charge of its own title and actions, not the route behind it', async () => {
+        const { NavigationTitleChromeProvider, useNavigationTitleChromeShowsTitle, useNavigationTitleChromePublisher } = await import('@/components/ui/layout/navigationTitleChrome');
+        const seen: Array<readonly [boolean, boolean]> = [];
+        function PageInDialog(props: CustomModalInjectedProps) {
+            seen.push([useNavigationTitleChromeShowsTitle(), useNavigationTitleChromePublisher() !== null]);
+            return React.createElement('PageInDialog', props);
+        }
+        const { CustomModal } = await import('./CustomModal');
+        await renderScreen(React.createElement(NavigationTitleChromeProvider, { showsTitle: true, publisher: { setTitle: vi.fn() },
+            children: React.createElement(CustomModal, { config: { id: 'page-dialog', type: 'custom', component: PageInDialog, props: {} }, onClose: vi.fn(), visible: true }) }));
+        expect(seen.at(-1)).toEqual([false, false]);
+    });
+
     it('gives a stage fullscreen custody without card chrome or competing modal motion', async () => {
         const onClose = vi.fn();
         const focusReturnRef = { current: { focus: vi.fn() } };
@@ -124,6 +137,39 @@ describe('CustomModal', () => {
         act(() => base.props.onClose());
         expect(onClose).toHaveBeenCalledOnce();
     });
+    // F-U5-UI live: Work + → Run a workflow → pick opened the phone Start sheet while the picker row (about to
+    // unmount) still held focus; Escape then had no eligible return target and focus fell to BODY. The launch
+    // button held focus when the sheet activated, so card chrome falls back to that control, as stage does.
+    it('falls back to the control focused at activation when a card’s captured opener is gone', async () => {
+        const focusReturnRef = { current: { focus: vi.fn(), isConnected: false } };
+        const screen = await renderCustomModal({
+            type: 'custom', component: RawModal, props: { label: 'start' }, focusReturnRef,
+            chrome: { kind: 'card', header: 'none', scrollHost: 'body', bodyScroll: 'none', dimensions: { size: 'lg' }, phonePresentation: 'sheet' },
+        }, vi.fn());
+        expect(screen.findByType(BaseModal).props.focusReturnFallback).toBe('activation-time');
+    });
+
+    it('returns to the chrome it opened with when a step retires its own', async () => {
+        function SteppedChromeModal(props: CustomModalInjectedProps & Readonly<{ label: string }>) {
+            React.useEffect(() => {
+                props.setChrome?.({ kind: 'card', footer: React.createElement('StepFooter') });
+                return () => props.setChrome?.(null);
+            }, [props.setChrome]);
+            return React.createElement('SteppedChromeModal', props);
+        }
+        const screen = await renderCustomModal({
+            type: 'custom', component: SteppedChromeModal,
+            props: { label: 'x' },
+            chrome: { kind: 'card', title: 'Configured title', dimensions: { size: 'md' } },
+        });
+        expect(screen.findByType(ModalCardFrame).props.title).toBe('Configured title');
+        await act(async () => { screen.findByType(SteppedChromeModal).props.setChrome?.(null); });
+        // The sheet's next step publishes over the configured chrome, not over nothing.
+        await act(async () => { screen.findByType(SteppedChromeModal).props.setChrome?.({ kind: 'card', footer: React.createElement('NextStepFooter') }); });
+        expect(screen.findByType(ModalCardFrame).props.title).toBe('Configured title');
+        expect(screen.findByType(ModalCardFrame).props.dimensions?.size).toBe('md');
+    });
+
     it('preserves the raw rendering path when no chrome is requested', async () => {
         const screen = await renderCustomModal({
             type: 'custom',
@@ -135,6 +181,19 @@ describe('CustomModal', () => {
         expect(screen.findAllByType(ModalCardHeader)).toHaveLength(0);
         expect(screen.findByType('RawModal' as any).props.label).toBe('raw');
         expect(typeof screen.findByType('RawModal' as any).props.onClose).toBe('function');
+    });
+
+    it('keeps content and shared close available through an ordinary wrapping bridge', async () => {
+        const onClose = vi.fn();
+        const Bridge = ({ children }: Readonly<{ children: React.ReactNode }>) => children;
+        const screen = await renderCustomModal({
+            type: 'custom', component: RawModal, props: { label: 'wrapped' }, commandBridge: Bridge,
+            chrome: { kind: 'card', title: 'Wrapped modal' },
+        }, onClose);
+
+        expect(screen.findByType(RawModal).props.label).toBe('wrapped');
+        act(() => screen.findByType(BaseModal).props.onClose());
+        expect(onClose).toHaveBeenCalledOnce();
     });
 
     it('wraps chrome-backed modals in ModalCardFrame and closes through the shared handler', async () => {
@@ -487,5 +546,93 @@ describe('CustomModal', () => {
         expect(onRequestClose).toHaveBeenCalledTimes(1);
         expect(legacyOnRequestClose).toHaveBeenCalledTimes(0);
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('causes zero extra CustomModal renders and setChrome publications when child state changes leave chrome unchanged', async () => {
+        const { CustomModal } = await import('./CustomModal');
+        const { useEventCallback } = await import('@/hooks/ui/useEventCallback');
+        let modalCommits = 0;
+        let childSetText: ((next: string) => void) | null = null;
+        let capturedSetChrome: CustomModalInjectedProps['setChrome'] | undefined;
+        let capturedFooter: React.ReactElement | null = null;
+        const publishedChromes: Array<unknown> = [];
+        const submitted: string[] = [];
+
+        function KeystrokeSheet(props: CustomModalInjectedProps) {
+            const [text, setText] = React.useState('a');
+            childSetText = setText;
+            capturedSetChrome = props.setChrome;
+            const onSubmit = useEventCallback(() => {
+                submitted.push(text);
+            });
+            const disabled = text.length === 0;
+            const footer = React.useMemo(
+                () => React.createElement('SheetFooter', { disabled, onPress: onSubmit }),
+                [disabled, onSubmit],
+            );
+            capturedFooter = footer;
+            const wrappedSetChrome = React.useCallback((next: Parameters<NonNullable<CustomModalInjectedProps['setChrome']>>[0]) => {
+                publishedChromes.push(next);
+                props.setChrome?.(next);
+            }, [props.setChrome]);
+            // Intentionally pass an inline object literal to verify useModalCardChrome deduplicates equal chrome.
+            useModalCardChrome(wrappedSetChrome, { kind: 'card', title: 'Form', footer });
+            return React.createElement('KeystrokeSheet', { text });
+        }
+
+        const screen = await renderScreen(
+            React.createElement(
+                React.Profiler,
+                {
+                    id: 'custom-modal',
+                    onRender: () => {
+                        modalCommits += 1;
+                    },
+                },
+                React.createElement(CustomModal, {
+                    config: {
+                        id: 'render-count-modal',
+                        type: 'custom',
+                        component: KeystrokeSheet,
+                        props: {},
+                        chrome: { kind: 'card', title: 'Form' },
+                    },
+                    onClose: vi.fn(),
+                    visible: true,
+                }),
+            ),
+        );
+
+        const initialPublishCount = publishedChromes.length;
+        expect(initialPublishCount).toBe(1);
+        expect(screen.findByType(ModalCardFrame).props.title).toBe('Form');
+
+        // Reset commit counter after mount + initial footer publish settle.
+        modalCommits = 0;
+
+        // Simulate 5 keystrokes that keep disabled=false and leave chrome unchanged.
+        for (const nextText of ['ab', 'abc', 'abcd', 'abcde', 'abcdef']) {
+            await act(async () => {
+                childSetText?.(nextText);
+            });
+        }
+
+        // Unchanged chrome must not republish through useModalCardChrome.
+        expect(publishedChromes.length).toBe(initialPublishCount);
+        // Directly calling setChrome with structurally equal chrome must not re-render CustomModal.
+        const commitsAfterKeystrokes = modalCommits;
+        for (let i = 0; i < 5; i += 1) {
+            await act(async () => {
+                capturedSetChrome?.({ kind: 'card', title: 'Form', footer: capturedFooter });
+            });
+        }
+        expect(modalCommits).toBe(commitsAfterKeystrokes);
+
+        // Pressing the memoized footer still invokes the latest state via useEventCallback.
+        const footerElement = screen.findByType(ModalCardFrame).props.footer as React.ReactElement<{ onPress: () => void }>;
+        act(() => {
+            footerElement.props.onPress();
+        });
+        expect(submitted).toEqual(['abcdef']);
     });
 });

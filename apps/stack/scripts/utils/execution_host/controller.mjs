@@ -11,6 +11,7 @@ const HOST_ONLY_COMMANDS = new Set([
   'uninstall',
   'mobile',
   'mobile-dev-client',
+  'perf', // Keep CDP endpoints and sample paths on the caller's host.
   'eas',
   'tailscale',
   'service',

@@ -7,7 +7,7 @@ import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerS
 import { BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION, BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID, readSessionVoiceSettingFieldV1, type SessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { VoiceProviderSettingsJsonValueV1Schema, type VoiceProviderSettingsJsonValueV1 } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import {
   getExternalVoiceProviderRegistrationsRevision,
   subscribeExternalVoiceProviderRegistrations,
@@ -112,7 +112,7 @@ export function useBundledConversationProviderSettings(voice: VoiceSettings): Re
   const resolved = React.useMemo(() => owner ? resolveRealtimeProviderConfig(owner, envelope) : null, [envelope, owner]);
   const config = resolved?.status === 'ready' ? resolved.config : null;
   const machineId = useVoiceExecutionMachineId();
-  const scope = storage(state => state.settingsScope);
+  const scope = useStorage(state => state.settingsScope);
   const sessionChoice = React.useMemo<ConversationSessionVoiceChoice | null>(() => {
     if (!providerId) return null;
     const local = providerId === 'local_conversation' ? readLocalConversationVoiceSettings(voice)
@@ -138,16 +138,16 @@ export function useBundledConversationProviderSettings(voice: VoiceSettings): Re
         config: VoiceProviderSettingsJsonValueV1Schema.parse(speechConfig),
         targetKey: JSON.stringify([tts.provider, entry?.providerSettings?.schemaVersion ?? voice.providers[tts.provider]?.schemaVersion,
           readCatalogConfig(tts.provider, speechConfig), readCatalogCredentialBindings(voice, tts.provider),
-          machineId, scope, registrationsRevision]),
+          machineId, scope]),
         catalogAvailable: Boolean(entry && declaration) };
     }
     const entry = registry.get(providerId);
     const declaration = entry && entry.kind !== 'voice.turn-support.v1' ? entry.declaration ?? null : null;
     return { providerId, providerTitleKey: resolveSelectedVoiceProviderTitleKey(voice, registry),
       declaration, config: VoiceProviderSettingsJsonValueV1Schema.parse(config ?? {}),
-      catalogAvailable: Boolean(bundledUi?.client), targetKey: JSON.stringify([providerId, owner?.schemaVersion ?? envelope?.schemaVersion,
+      catalogAvailable: Boolean(declaration && readSessionVoiceSettingFieldV1(declaration)), targetKey: JSON.stringify([providerId, owner?.schemaVersion ?? envelope?.schemaVersion,
         config ? readCatalogConfig(providerId, config) : envelope, readCatalogCredentialBindings(voice, providerId),
-        machineId, scope, registrationsRevision]) };
+        machineId, scope]) };
   }, [bundledUi, config, envelope, machineId, owner, providerId, registrationsRevision, scope, voice]);
   return { providerId, bundledUi, descriptor, owner, resolved, config, sessionChoice };
 }

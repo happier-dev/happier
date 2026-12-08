@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import tweetnacl from 'tweetnacl';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -136,7 +136,7 @@ export function sealNotificationChannelCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, material: input.material,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 export type NotificationChannelCatalogUnavailableReasonV1 = 'loading' | 'account-not-found' | 'account-inconsistent' | 'account-mode-mismatch'

@@ -1,3 +1,5 @@
+import { recordFailureCause } from '@/diagnostics/recordFailureCause';
+import { logger } from '@/ui/logger';
 import {
   MachineAccessLossCustodyRequestV1Schema,
   MachineAccessLossCustodyResponseV1Schema,
@@ -10,13 +12,16 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
+import type { AgentIsolationMemberOperations } from '../agentIsolation/createAgentIsolationMemberOperations';
 
-export type CleanupRequesterMachineSessions = (input: Readonly<{
+export type CleanupRequesterMachineTerminals = (input: Readonly<{
   requesterAccountId: string;
   machineId: string;
   installationId: string;
-  /** Host-bound to this exact frozen custody request; never transported or caller supplied. */
-  verifyCurrentMachineAdmission: () => Promise<boolean>;
+  remainingRole?: 'use';
+  signal: AbortSignal;
+  /** Local installation custody, never transported or caller supplied. */
+  isCurrentInstallation: () => boolean;
 }>) => Promise<MachineAccessLossCustodyResponseV1>;
 
 /**
@@ -28,42 +33,60 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
   serverId: string;
   machineId: string;
   readLiveWorkInventory?: () => Promise<LiveWorkInventoryV1>;
+  readRequesterMachineResourceAccountIds?: () => readonly string[];
   resolveInstallationId: () => string | null;
-  cleanupRequesterMachineSessions: CleanupRequesterMachineSessions;
-  cleanupRequesterMachineActionOperations?: CleanupRequesterMachineSessions;
-  cleanupRequesterMachineServices?: CleanupRequesterMachineSessions;
-  cleanupRequesterMachineTerminals?: CleanupRequesterMachineSessions;
+  cleanupRequesterMachineTerminals?: CleanupRequesterMachineTerminals;
+  /** Computer selections hold this Machine's display open-endedly, like a terminal;
+   * they end with the access that admitted them (full loss or Manage narrowed to Use). */
+  releaseRequesterComputerSelections?: CleanupRequesterMachineTerminals;
+  /** Same P11 owner for admitted retirement and retained-binding reconciliation. */
+  memberOperations?: AgentIsolationMemberOperations;
+  /** Open-ended host resources close on access loss, before member retirement
+   * waits for already-admitted finite work to finish. */
+  cleanupRequesterMachineResources?: CleanupRequesterMachineTerminals;
+  /** Full loss ends that person's Sessions here at their natural boundary (idle at once,
+   * a running turn when it finishes); Use narrowing never reaches it. */
+  endRequesterSessions?: (input: Readonly<{ requesterAccountId: string; machineId: string;
+    installationId: string; signal: AbortSignal }>) => Promise<MachineAccessLossCustodyResponseV1>;
 }>): void {
   rpc.registerHandler(RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS, async (raw: unknown, context) => {
     const forbidden = { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
     if (!isSocketRpcMachineAccessLossServerOriginAuthorizationContext(context?.authorization)) return forbidden;
     const request = MachineAccessLossCustodyRequestV1Schema.safeParse(raw);
     const admission = SocketRpcMachineAdmissionContextV1Schema.safeParse(context?.machineAdmission);
-    if (!request.success || !admission.success || !context?.verifyMachineAdmissionCurrent) return forbidden;
-    const verifyMachineAdmissionCurrent = context.verifyMachineAdmissionCurrent;
+    if (!request.success || !admission.success || !context) return forbidden;
     const custody = admission.data;
+    const isCurrentInstallation = () => custody.installationId === options.resolveInstallationId();
     try {
       if (context.signal.aborted
         || custody.actorAccountId !== custody.custodianAccountId
         || custody.machineId !== options.machineId
-        || custody.installationId !== options.resolveInstallationId()
-        || !await verifyMachineAdmissionCurrent()
-        || custody.installationId !== options.resolveInstallationId()
-        || context.signal.aborted) return forbidden;
-    } catch { return forbidden; }
+        || !isCurrentInstallation()) return forbidden;
+    } catch (error) { return recordFailureCause(error, 'machine_access_loss.admission', forbidden); }
 
     try {
-      const stillCurrent = async () => !context.signal.aborted
-        && custody.installationId === options.resolveInstallationId()
-        && await verifyMachineAdmissionCurrent()
-        && custody.installationId === options.resolveInstallationId()
-        && !context.signal.aborted;
+      const stillCurrent = () => !context.signal.aborted && isCurrentInstallation();
+      // The Home records only `cleanup_incomplete`; name the unsettled phase here (closed codes only).
+      const incomplete = (phase: 'terminals' | 'selections' | 'currentness' | 'resources' | 'sessions' | 'members') => {
+        logger.warn('[DAEMON RUN] Machine access-loss cleanup incomplete', { phase });
+        return { kind: 'incomplete' as const };
+      };
       if ('kind' in request.data) {
         if (!options.readLiveWorkInventory) return { kind: 'incomplete' as const };
-        const inventory = await options.readLiveWorkInventory();
-        const accountIds = new Set<string>();
+        // Capture the retained target before either read can yield. An admitted
+        // census completes on that pin; replacement refuses the next request.
+        const [retained, inventory] = await Promise.all([
+          options.memberOperations?.readProvisionedRequesterAccounts({ rpcContext: context }),
+          options.readLiveWorkInventory(),
+        ]);
+        const accountIds = new Set(options.readRequesterMachineResourceAccountIds?.() ?? []);
         let coverage = inventory.coverage;
+        if (retained) {
+          for (const accountId of retained.accountIds) accountIds.add(accountId);
+          if (retained.coverage !== 'complete') coverage = 'unknown';
+        }
         for (const item of inventory.items) {
+          if (item.category === 'service' && item.serviceIdentity?.kind === 'deployment') continue;
           // A settled Session item is a still-hosted idle runtime, not a dead process.
           if (item.state === 'settled' && item.category !== 'session') continue;
           const attribution = item.attribution;
@@ -74,27 +97,49 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
           }
           accountIds.add(attribution.accountId);
         }
-        if (!await stillCurrent()) return { kind: 'incomplete' as const };
+        if (context.signal.aborted) return { kind: 'incomplete' as const };
         return { kind: 'requesters', accountIds: [...accountIds], coverage } satisfies MachineAccessLossRequesterCensusResponseV1;
       }
       const input = Object.freeze({
         requesterAccountId: request.data.subjectAccountId,
         machineId: custody.machineId,
         installationId: custody.installationId,
-        verifyCurrentMachineAdmission: verifyMachineAdmissionCurrent,
+        ...(request.data.remainingRole ? { remainingRole: request.data.remainingRole } : {}),
+        signal: context.signal,
+        isCurrentInstallation,
       });
-      const outcomes = await Promise.allSettled([
-        options.cleanupRequesterMachineSessions(input),
-        ...(options.cleanupRequesterMachineActionOperations ? [options.cleanupRequesterMachineActionOperations(input)] : []),
-        ...(options.cleanupRequesterMachineServices ? [options.cleanupRequesterMachineServices(input)] : []),
-        ...(options.cleanupRequesterMachineTerminals ? [options.cleanupRequesterMachineTerminals(input)] : []),
+      // Open-ended interactive work closes on loss. Admitted finite work stays
+      // with its incumbent owner and is awaited by the same member operation.
+      const settled = { kind: 'settled' as const };
+      const [terminalOutcome, selectionOutcome] = await Promise.all([
+        options.cleanupRequesterMachineTerminals ? options.cleanupRequesterMachineTerminals(input) : settled,
+        options.releaseRequesterComputerSelections ? options.releaseRequesterComputerSelections(input) : settled,
       ]);
-      const settled = outcomes.every(outcome => {
-        if (outcome.status !== 'fulfilled') return false;
-        const parsed = MachineAccessLossCustodyResponseV1Schema.safeParse(outcome.value);
-        return parsed.success && parsed.data.kind === 'settled';
-      });
-      return { kind: settled && await stillCurrent() ? 'settled' as const : 'incomplete' as const };
-    } catch { return { kind: 'incomplete' as const }; }
+      const terminal = MachineAccessLossCustodyResponseV1Schema.safeParse(terminalOutcome);
+      const selections = MachineAccessLossCustodyResponseV1Schema.safeParse(selectionOutcome);
+      if (!terminal.success || terminal.data.kind !== 'settled') return incomplete('terminals');
+      if (!selections.success || selections.data.kind !== 'settled') return incomplete('selections');
+      if (!stillCurrent()) return incomplete('currentness');
+      // Use retains Project/Session execution and its member identity. Only the
+      // Machine terminal owner consumes this narrower withdrawal.
+      if (request.data.remainingRole === 'use') return terminal.data;
+      const cleanupOwnedWork = async (): Promise<MachineAccessLossCustodyResponseV1> => {
+        if (!options.cleanupRequesterMachineResources || !stillCurrent()) return { kind: 'incomplete' };
+        const result = MachineAccessLossCustodyResponseV1Schema.safeParse(await options.cleanupRequesterMachineResources(input));
+        return { kind: result.success && result.data.kind === 'settled' && stillCurrent() ? 'settled' : 'incomplete' };
+      };
+      const resources = await cleanupOwnedWork();
+      // Sessions end before member retirement, which waits for their exit.
+      const sessions = options.endRequesterSessions
+        ? MachineAccessLossCustodyResponseV1Schema.safeParse(await options.endRequesterSessions(input)) : null;
+      if (sessions && (!sessions.success || sessions.data.kind !== 'settled')) return incomplete('sessions');
+      const outcome = options.memberOperations
+        ? await options.memberOperations.retire({ accountId: input.requesterAccountId,
+          rpcContext: context, isCurrentInstallation, cleanupOwnedWork: async () => resources })
+        : options.cleanupRequesterMachineResources ? resources : terminal.data;
+      const parsed = MachineAccessLossCustodyResponseV1Schema.safeParse(outcome);
+      if (!parsed.success || parsed.data.kind !== 'settled') return incomplete(options.memberOperations ? 'members' : 'resources');
+      return stillCurrent() ? { kind: 'settled' as const } : incomplete('currentness');
+    } catch (error) { return recordFailureCause(error, 'machine_access_loss.cleanup', { kind: 'incomplete' as const }); }
   });
 }

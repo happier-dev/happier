@@ -1,14 +1,18 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { SESSION_MESSAGE_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
+let observationSocket: EventEmitter;
 vi.mock('@/api/session/sockets', () => ({
   createSessionScopedSocketConnection: () => {
     const socket = Object.assign(new EventEmitter(), {
       connected: false, connect: () => {}, disconnect: () => {}, close: () => {},
     });
+    observationSocket = socket;
     return { socket, transport: createSocketTransportAdapter(socket) };
   },
 }));
@@ -99,6 +103,7 @@ describe('waitForSessionInputResult', () => {
 
   async function arrange(params: Readonly<{
     rowsAfterInput: () => readonly unknown[];
+    beforeReadInput?: () => Promise<void>;
   }>) {
     const inputRow = {
       id: 'input-row',
@@ -131,11 +136,17 @@ describe('waitForSessionInputResult', () => {
       } };
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
         createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true, metadata: '{}' }) } };
-      if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: inputRow } };
+      if (url.includes('/messages/by-local-id/')) {
+        await params.beforeReadInput?.();
+        return { status: 200, data: { message: inputRow } };
+      }
       // These retained inputs predate the Turn ledger. A current empty ledger
       // would authoritatively mean that this input has not begun a turn yet.
       if (url.endsWith('/turns')) return { status: 404, data: { error: 'Not found' } };
-      if (url.includes('/messages?')) return { status: 200, data: { messages: rows() } };
+      if (url.includes('/messages?')) {
+        if (new URL(url).searchParams.get('scope') !== 'main') return { status: 400, data: {} };
+        return { status: 200, data: { hasMore: false, messages: rows() } };
+      }
       throw new Error(`Unexpected result HTTP read: ${url}`);
     });
     const httpPost = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Result observation cannot dispatch input'));
@@ -171,17 +182,35 @@ describe('waitForSessionInputResult', () => {
     return {
       wait,
       waitWithObservation,
+      inputRow,
       httpGet,
       httpPost,
     };
   }
 
   it('observes without an authored deadline instead of normalizing omission to one millisecond', async () => {
+    let releaseInput!: () => void;
+    const inputHeld = new Promise<void>(resolve => { releaseInput = resolve; });
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
     const { waitWithObservation, httpGet } = await arrange({
       rowsAfterInput: () => [rawAssistantText('completed without a workflow deadline'), rawLifecycle('task_complete')],
+      beforeReadInput: async () => { markReadStarted(); await inputHeld; },
     });
-
-    await expect(waitWithObservation({ kind: 'no_deadline' })).resolves.toEqual({
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    let settled = false;
+    const pending = waitWithObservation({ kind: 'no_deadline' }).then(result => { settled = true; return result; });
+    try {
+      await readStarted;
+      // Cross the specific former one-millisecond cutoff while the HTTP read is held.
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toBe(false);
+    } finally {
+      releaseInput();
+      await pending;
+    }
+    await expect(pending).resolves.toEqual({
       ok: true,
       sessionId,
       localId: 'automation:run:run-1',
@@ -256,10 +285,145 @@ describe('waitForSessionInputResult', () => {
     } : previousGet(url, config));
     const observed = await waitForSessionInputResult({ credentials: { token: 'token', encryption: null }, serverId: session.serverId,
       idOrPrefix: sessionId, localId: 'automation:run:run-1', observeReply: true,
+      ...(status === 'answer' ? { scope: 'user' as const } : {}),
       observation: { kind: 'absolute_deadline', deadlineMs: Date.now() } });
+    if (status === 'unfulfilled') {
+      expect(observed).toEqual({ ok: false, code: 'session_reply_timeout' });
+      return;
+    }
     expect(observed).toMatchObject({ ok: true, result: status === 'none' || status === 'answer'
       ? { kind: 'final_text', text: 'exact answer', messageRef: resultMessageRef(1) } : { kind: 'pending' } });
+    if (status === 'none') {
+      expect(observed).toMatchObject({ replyObservation: 'no_obligation' });
+      expect(observed).not.toHaveProperty('replyOutcome');
+    }
     if (status === 'answer') expect(observed).toMatchObject({ replyOutcome: outcome });
+  });
+
+  it('rechecks delivery on the exact input hint and ignores other messages', async () => {
+    const { httpGet, inputRow, waitWithObservation } = await arrange({
+      rowsAfterInput: () => [rawAssistantText('answer'), rawLifecycle('task_complete')],
+    });
+    const read = httpGet.getMockImplementation()!;
+    const firstInputRead = createDeferred<void>();
+    let reads = 0;
+    let materialized = false;
+    httpGet.mockImplementation(async (url, config) => {
+      if (!url.includes('/messages/by-local-id/')) return read(url, config);
+      reads += 1;
+      firstInputRead.resolve();
+      if (materialized) return read(url, config);
+      return { status: 404, data: { error: 'not_found' } };
+    });
+    const pushInputHint = (localId: string, sequence: number) => observationSocket.emit('update', {
+      id: `input-observation-${sequence}`, seq: sequence, createdAt: sequence,
+      body: { t: 'new-message', sid: sessionId, delivery: 'hint', message: {
+        id: `message-${sequence}`, localId, seq: sequence, createdAt: sequence, updatedAt: sequence,
+        attentionImpact: SESSION_MESSAGE_USER_ATTENTION_IMPACT,
+      } },
+    });
+    const cancellation = new AbortController();
+    const waiting = waitWithObservation({ kind: 'absolute_deadline', deadlineMs: Date.now() + 1_000 }, cancellation.signal);
+    try {
+      await firstInputRead.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      pushInputHint('unrelated-input', 10);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(reads).toBe(1);
+      materialized = true;
+      pushInputHint(inputRow.localId, 11);
+      await expect(waiting).resolves.toMatchObject({
+        ok: true, inputMessageRef, result: { kind: 'final_text', text: 'answer' },
+      });
+    } finally {
+      cancellation.abort();
+      await waiting;
+    }
+  });
+
+  it('rejoins original reply custody after native Workflow completion', async () => {
+    const localId = 'automation:run:run-1';
+    const { httpGet } = await arrange({ rowsAfterInput: () => [rawAssistantText('answer')] });
+    const previousGet = httpGet.getMockImplementation()!;
+    const outcome = { kind: 'answer' as const, result: { sessionId, messageId: 'row-1' } };
+    let committed = false;
+    let replyReads = 0;
+    const completionRead = createDeferred<void>();
+    httpGet.mockImplementation(async (url, config) => {
+      if (url.endsWith('/reply')) {
+        if (++replyReads === 2) completionRead.resolve();
+        return { status: 200, data: { v: 1, status: 'available', progress: {
+          v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn-1',
+          ...(committed ? { outcome } : {}),
+        } } };
+      }
+      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 102, turns: [{
+        turnId: 'turn-1', status: 'completed', startedAt: 100, updatedAt: 102, initiator: 'workflow', workDepth: 1,
+        transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], finalAssistantMessageSeq: 8, endSeqInclusive: 8 },
+      }] } };
+      return previousGet(url, config);
+    });
+    const waiting = waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+      serverId: session.serverId, idOrPrefix: sessionId, localId, observeReply: true,
+      observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 1000 } });
+    await completionRead.promise;
+    committed = true;
+    observationSocket.emit('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
+    const observed = await waiting;
+    expect(observed.ok && observed.result.kind).toBe('final_text');
+    expect(observed.ok && observed.replyOutcome).toEqual(outcome);
+  });
+
+  it('returns the fulfilled exact Run reply from its own sidechain', async () => {
+    const { httpGet, inputRow } = await arrange({ rowsAfterInput: () => [] });
+    const previousGet = httpGet.getMockImplementation()!;
+    const outcome = { kind: 'answer' as const, result: { sessionId, messageId: 'run-answer' } };
+    httpGet.mockImplementation(async (url, config) => {
+      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+        v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'run-turn', outcome,
+      } } };
+      if (url.includes('/messages/by-local-id/')) {
+        return { status: 200, data: { message: { ...inputRow, sidechainId: 'run-sidechain' } } };
+      }
+      if (url.includes('/messages?') && new URL(url).searchParams.get('sidechainId') === 'run-sidechain') {
+        return { status: 200, data: { hasMore: false, messages: [{
+          id: 'run-answer', localId: 'native-answer', seq: 8, createdAt: 101, updatedAt: 101, sidechainId: 'run-sidechain',
+          content: { t: 'plain', v: rawAssistantText('Exact answer') },
+        }] } };
+      }
+      return previousGet(url, config);
+    });
+    const observed = await waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+      serverId: session.serverId, idOrPrefix: sessionId, localId: 'automation:run:run-1', observeReply: true,
+      observation: { kind: 'snapshot', atMs: Date.now() } });
+    expect(observed.ok && observed.result.kind).toBe('final_text');
+    expect(observed.ok && observed.replyOutcome).toEqual(outcome);
+  });
+
+  it('returns a typed refusal for the accepted Run Ask with no Home outcome', async () => {
+    const { httpGet, inputRow } = await arrange({ rowsAfterInput: () => [] });
+    const previousGet = httpGet.getMockImplementation()!;
+    const localId = 'automation:run:run-1';
+    httpGet.mockImplementation(async (url, config) => {
+      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+        v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'run-turn',
+      } } };
+      if (url.includes('/messages/by-local-id/')) {
+        const message = inputRow;
+        return { status: 200, data: { message: url.endsWith(encodeURIComponent('run-turn:task_complete'))
+          ? { ...message, id: 'run-terminal', seq: 8, messageRole: 'event', localId: 'run-turn:task_complete', sidechainId: 'run-sidechain',
+            content: { t: 'plain', v: { ...rawLifecycle('task_complete'), meta: {
+              happierExecutionRunInputTurnV1: { turnId: 'run-turn', inputIds: [localId], state: 'completed' },
+              happierExecutionRunReplyRefusalsV1: { [localId]: { v: 1, ok: false, error: 'conflict' } },
+            } } } }
+          : { ...message, sidechainId: 'run-sidechain' } } };
+      }
+      return previousGet(url, config);
+    });
+    const observed = await waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+      serverId: session.serverId, idOrPrefix: sessionId, localId, observeReply: true,
+      observation: { kind: 'snapshot', atMs: Date.now() } });
+    expect(observed).toEqual({ ok: false, code: 'conflict' });
   });
 
   it('returns owner-reported turn usage with the exact completed input', async () => {
@@ -456,6 +620,28 @@ describe('waitForSessionInputResult', () => {
       localId: 'automation:run:run-1',
       inputMessageRef,
       result: { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' },
+    });
+  });
+
+  it('carries the typed runtime cause of a retained transcript failure, not arbitrary transcript fields', async () => {
+    const runtimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit_reached', source: 'usage_limit',
+      occurredAt: 101, agentId: 'codex', sanitizedPreview: 'Usage limit reached',
+      failureCause: { phase: 'turn', failureReason: 'usage_limit', retryable: false },
+    } as const;
+    const { wait } = await arrange({ rowsAfterInput: () => [{
+      role: 'agent',
+      content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'Codex turn failed: Usage limit reached' } },
+      meta: { source: 'runtime', runtimeIssueCode: runtimeIssueV1.code, runtimeIssueSource: runtimeIssueV1.source,
+        runtimeIssueV1: { ...runtimeIssueV1, nativeProviderText: 'raw provider body' } },
+    }] });
+
+    await expect(wait()).resolves.toEqual({
+      ok: true,
+      sessionId,
+      localId: 'automation:run:run-1',
+      inputMessageRef,
+      result: { kind: 'failed', message: 'Current turn failed: Codex turn failed: Usage limit reached', runtimeIssueV1 },
     });
   });
 

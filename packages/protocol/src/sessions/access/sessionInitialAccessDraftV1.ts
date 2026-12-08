@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { SessionGrantIntentV1Schema, SessionGrantMutationV1Schema } from './sessionAccessGrantV1.js';
 
@@ -32,3 +32,11 @@ export const SessionInitialAccessMaterializedV1Schema = lazyZodSchema(() => z.st
   grants: z.array(SessionGrantMutationV1Schema),
 }).check(z.superRefine(enforceUniqueSubjects)));
 export type SessionInitialAccessMaterializedV1 = z.infer<typeof SessionInitialAccessMaterializedV1Schema>;
+
+/** Any explicit grants or Team context need the initial audience delivery path. */
+export function hasSessionInitialAccessAudienceV1(input: Readonly<{
+  initialAccess?: SessionInitialAccessDraftV1;
+  primaryTeamId?: string | null;
+}>): boolean {
+  return input.primaryTeamId != null || (input.initialAccess?.grants.length ?? 0) > 0;
+}

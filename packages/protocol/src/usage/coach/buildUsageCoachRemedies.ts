@@ -26,11 +26,22 @@ export function buildUsageCoachRemedies(input: Readonly<{
     serverId: string;
     accountId?: string;
 }>): UsageCoachAdmittedRemedy[] {
+    if (!input.findings.some(finding => finding.currentness === 'current')) return [];
+    const sessionsById = new Map<string, UsageCoachRemedySession[]>();
+    for (const session of input.sessions) {
+        const matches = sessionsById.get(session.id);
+        if (matches) matches.push(session); else sessionsById.set(session.id, [session]);
+    }
+    const compositionById = new Map<string, number[]>();
+    for (const [index, row] of input.composition.entries()) {
+        const matches = compositionById.get(row.evidenceId);
+        if (matches) matches.push(index); else compositionById.set(row.evidenceId, [index]);
+    }
     const proposals: UsageCoachAdmittedRemedy[] = [];
     for (const finding of input.findings) {
         if (finding.currentness === 'current' && finding.detectorId === 'model_misfit' && finding.modelComparison && input.accountId) {
             const observed = finding.modelComparison;
-            const targets = input.sessions.filter(session => session.id === observed.sessionId && session.serverId === input.serverId);
+            const targets = (sessionsById.get(observed.sessionId) ?? []).filter(session => session.serverId === input.serverId);
             const session = targets.length === 1 ? targets[0] : undefined;
             if (!session || session.active !== false || session.access?.capabilities.submitAgentInput !== true) continue;
             const metadata = session.ownerMetadata;
@@ -61,7 +72,7 @@ export function buildUsageCoachRemedies(input: Readonly<{
             if (!records.length || records.length !== evidenceIds.length
                 || new Set(records.map(row => row.evidenceId)).size !== records.length
                 || records.some(row => row.v !== 2 || row.coverage !== 'complete')) continue;
-            const sources = [...new Set(records.map(row => row.sessionId))].map(id => input.sessions.filter(session => session.id === id));
+            const sources = [...new Set(records.map(row => row.sessionId))].map(id => sessionsById.get(id) ?? []);
             if (sources.some(sessions => sessions.length !== 1 || sessions[0]!.serverId !== input.serverId
                 || sessions[0]!.access?.capabilities.submitAgentInput !== true)) continue;
             const bindingIds = [...new Set(records.flatMap(row => row.bindings.map(binding => binding.bindingId)))];
@@ -87,11 +98,12 @@ export function buildUsageCoachRemedies(input: Readonly<{
         if (finding.currentness !== 'current' || !['duplicated_instructions', 'context_bloat'].includes(finding.detectorId)) continue;
         const evidenceIds = [...new Set(finding.evidence.map(ref => ref.id))];
         if (finding.evidence.some(ref => ref.kind !== 'composition')) continue;
-        const records = input.composition.filter(row => evidenceIds.includes(row.evidenceId));
+        const records = [...new Set(evidenceIds)].flatMap(id => compositionById.get(id) ?? [])
+            .sort((a, b) => a - b).map(index => input.composition[index]!);
         if (records.length !== evidenceIds.length || new Set(records.map(row => row.evidenceId)).size !== records.length) continue;
         const sessionIds = new Set(records.map(row => row.sessionId));
         if (sessionIds.size !== 1) continue;
-        const sessions = input.sessions.filter(session => session.id === records[0]?.sessionId);
+        const sessions = sessionsById.get(records[0]?.sessionId ?? '') ?? [];
         if (sessions.length !== 1) continue;
         const session = sessions[0]!;
         if (session.serverId !== input.serverId || session.access?.capabilities.submitAgentInput !== true) continue;

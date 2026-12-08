@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import {
@@ -6,12 +7,31 @@ import {
     type AutomationDefinitionCreateRequest,
 } from "@happier-dev/protocol";
 
+import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import {
+    AccountPqEnrollmentMutationResponseV1Schema,
+    computeAccountPqEnrollmentPredecessorInstallationId,
+    createAccountPqEnrollmentSigningInput,
+    createAccountPqPossessionSigningInput,
+    verifyAccountPqEnrollmentV1,
+} from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openXWingBoxV1, sealXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { AccountEncryptionCurrentnessResponseSchema } from "@happier-dev/protocol/account/encryptionMode";
+import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
 import { admitAccountContentKey } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import type { AccountPqEnrollmentMutationRequestV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerConnectedServiceCredentialRoutesV2 } from "../connect/connectedServicesV2/registerConnectedServiceCredentialRoutesV2";
@@ -29,6 +49,12 @@ import {
     PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX,
     PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX,
 } from "@/app/kv/accountScopedKv";
+
+const writerSelection = vi.hoisted(() => ({ enabled: true }));
+// Select the deployment's source control. The route and its transaction remain real.
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
 
 function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
     let resolve!: () => void;
@@ -362,6 +388,176 @@ describe("accountRoutes (encryption mode integration)", () => {
         );
     });
 
+    it("holds both enrollment operations before coordinated writer activation", async () => {
+        const { publicKey, contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding();
+        const account = await db.account.create({ data: {
+            publicKey, encryptionMode: "e2ee", contentPublicKey, contentPublicKeySig,
+        } });
+        writerSelection.enabled = false;
+        try {
+            await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
+                const payloads: AccountPqEnrollmentMutationRequestV1[] = [
+                    { operation: "prepare_pq_enrollment" },
+                    { operation: "enroll_pq", mlDsa65Pk: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES), "base64url"),
+                        xWingDraft11Pk: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), "base64url"),
+                        incumbentSignature: encodeBase64(new Uint8Array(64), "base64url"),
+                        possessionSignature: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES), "base64url") },
+                ];
+                for (const payload of payloads) {
+                    const response = await app.inject({
+                        method: "PATCH", url: "/v1/account/encryption",
+                        headers: { "x-test-user-id": account.id }, payload,
+                    });
+                    expect(response.statusCode, response.body).toBe(404);
+                    expect(response.json()).toEqual({ error: "not_found" });
+                }
+            });
+        } finally {
+            writerSelection.enabled = true;
+        }
+        expect(await db.account.findUniqueOrThrow({
+            where: { id: account.id }, select: { pqSigningPublicKey: true },
+        })).toEqual({ pqSigningPublicKey: null });
+    });
+
+    it("prepares enrollment for the authenticated E2EE Account without changing its keys", async () => {
+        const { publicKey, contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding();
+        const account = await db.account.create({ data: {
+            publicKey, encryptionMode: "e2ee", contentPublicKey, contentPublicKeySig,
+        } });
+        const homeId = await getOrCreateServerIdentityId();
+        await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
+            const response = await app.inject({
+                method: "PATCH", url: "/v1/account/encryption",
+                headers: { "x-test-user-id": account.id },
+                payload: { operation: "prepare_pq_enrollment" },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                status: "ready", homeId, accountId: account.id,
+                ed25519Pk: encodeBase64(Buffer.from(publicKey, "hex"), "base64url"),
+                predecessorInstallations: [],
+            });
+            expect(await db.account.findUniqueOrThrow({
+                where: { id: account.id }, select: { pqSigningPublicKey: true },
+            })).toEqual({ pqSigningPublicKey: null });
+        });
+    });
+
+    it.each(["empty", "unbound-offline-reader"] as const)(
+        "admits the Account binding once and evaluates the switch for reader set %s",
+        async readerSet => {
+            const incumbent = tweetnacl.sign.keyPair();
+            const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+            const publicKey = Buffer.from(incumbent.publicKey).toString("hex");
+            const account = await db.account.create({ data: {
+                publicKey, encryptionMode: "e2ee", contentPublicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
+            } });
+            if (readerSet === "unbound-offline-reader") {
+                await db.machine.create({ data: {
+                    id: `unbound-${account.id}`,
+                    accountId: account.id,
+                    metadata: "opaque-predecessor-metadata",
+                    active: false,
+                    installationKeyIsPredecessor: true,
+                } });
+            }
+            const seed = new Uint8Array(32).fill(91);
+            const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), "base64url");
+            const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(92));
+            const xWingDraft11Pk = encodeBase64(recipient.publicKey, "base64url");
+            await getOrCreateServerIdentityId();
+            await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
+                const requestEnrollment = (payload: AccountPqEnrollmentMutationRequestV1) => app.inject({
+                    method: "PATCH",
+                    url: "/v1/account/encryption",
+                    headers: { "x-test-user-id": account.id },
+                    payload,
+                });
+                const submit = async (payload: AccountPqEnrollmentMutationRequestV1) => {
+                    const response = await requestEnrollment(payload);
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AccountPqEnrollmentMutationResponseV1Schema.parse(response.json());
+                };
+                const prepare = await submit({ operation: "prepare_pq_enrollment" });
+                expect(prepare).toMatchObject({ status: "ready", accountId: account.id,
+                    ed25519Pk: encodeBase64(incumbent.publicKey, "base64url"), predecessorInstallations: [] });
+                if (prepare.status !== "ready") throw new Error("Expected enrollment preparation");
+                const { homeId, accountId, ed25519Pk, predecessorInstallations } = prepare;
+                const binding = { homeId, accountId, ed25519Pk, predecessorInstallations, v: 1 as const, mlDsa65Pk, xWingDraft11Pk };
+                const signEnrollment = async (signedBinding: typeof binding) => ({
+                    operation: "enroll_pq" as const, mlDsa65Pk, xWingDraft11Pk,
+                    incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(signedBinding), incumbent.secretKey), "base64url"),
+                    possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(signedBinding), seed, randomBytes), "base64url"),
+                });
+                const payload = await signEnrollment(binding);
+                const altered = new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(2);
+                const changedCohort = await signEnrollment({
+                    ...binding,
+                    predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId("retired-machine", incumbent.publicKey)],
+                });
+                const differentHome = await signEnrollment({ ...binding, homeId: "srv_other_home" });
+                for (const invalid of [changedCohort, differentHome, { ...payload, xWingDraft11Pk: encodeBase64(altered, "base64url") }]) {
+                    const refused = await requestEnrollment(invalid);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toEqual({ error: "account_pq_enrollment_conflict" });
+                }
+                const admitted = await submit(payload);
+                expect(admitted).toMatchObject({ status: "enrolled", enrollment: { binding } });
+                const readSwitch = async () => (await db.account.findUniqueOrThrow({
+                    where: { id: account.id }, select: { accountScopedWriteV2At: true },
+                })).accountScopedWriteV2At;
+                const switched = await readSwitch();
+                expect(switched).toEqual(readerSet === "empty" ? expect.any(Date) : null);
+                const replayed = await inTx(async tx => {
+                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
+                    return completeAccountContentRootUpgradeInTx(tx, account.id);
+                });
+                expect(replayed).toBe(false);
+                expect(await readSwitch()).toEqual(switched);
+                expect(await submit(payload)).toEqual(admitted);
+                expect(await submit({ operation: "prepare_pq_enrollment" })).toEqual(admitted);
+                expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { publicKey: true } })).toEqual({ publicKey });
+
+                const readRecipient = () => inTx(tx => readAccountPqRecipientEnrollmentInTx(tx, account.id));
+                const stageAuthorization = await app.inject({
+                    method: "POST",
+                    url: "/v1/account/encryption/migrate/transition/authorize",
+                    headers: { "x-test-user-id": accountId },
+                    payload: {
+                        transitionId: "00000000-0000-4000-8000-000000000001",
+                        authorization: { kind: "present_user_confirmation" },
+                    },
+                });
+                expect(stageAuthorization.statusCode, stageAuthorization.body).toBe(400);
+                expect(stageAuthorization.json()).toEqual({ error: "migration_too_large" });
+                expect(await db.accountEncryptionTransition.count({ where: { accountId } })).toBe(0);
+                const ready = await readRecipient();
+                const checked = await verifyAccountPqEnrollmentV1(ready, { homeId, accountId, ed25519Pk });
+                expect(checked).not.toBeNull();
+                if (!checked) throw new Error("Expected an independently verified recipient binding");
+                expect(await verifyAccountPqEnrollmentV1(ready, {
+                    homeId, accountId, ed25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, "base64url"),
+                })).toBeNull();
+                const kem = await loadXWingDraft11();
+                const context = new TextEncoder().encode(accountId);
+                const plaintext = new Uint8Array(32).fill(93);
+                const envelope = await sealXWingBoxV1({
+                    plaintext, recipientPublicKey: decodeBase64(checked.binding.xWingDraft11Pk, "base64url"),
+                    purpose: "daemon-root", context, kem, randomBytes: tweetnacl.randomBytes,
+                });
+                expect(await openXWingBoxV1({ envelope, recipient, purpose: "daemon-root", context, kem })).toEqual(plaintext);
+
+                await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
+                expect(await readRecipient()).toBeNull();
+                const retired = await requestEnrollment({ operation: "prepare_pq_enrollment" });
+                expect(retired.statusCode, retired.body).toBe(409);
+                expect(retired.json()).toEqual({ error: "account_pq_enrollment_conflict" });
+            });
+        },
+    );
+
     it("GET /v1/account/encryption/currentness returns the Account sequence and retained key fingerprints", async () => {
         const binding = createSignedAccountContentBinding();
         const account = await db.account.create({
@@ -565,6 +761,28 @@ describe("accountRoutes (encryption mode integration)", () => {
             },
             select: { cursor: true },
         })).resolves.toEqual({ cursor: account.seq + 1 });
+    });
+
+    it("sends the subscribed socket the same key-free currentness as HTTP", async () => {
+        const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
+            select: { id: true },
+        });
+        const delivered: unknown[] = [];
+        await publishAccountEncryptionCurrentnessToSocket(account.id, {
+            connected: true,
+            emit: (_event, payload) => { delivered.push(payload); },
+        });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const current = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
+                headers: { 'x-test-user-id': account.id } });
+            expect(current.statusCode).toBe(200);
+            expect(delivered).toHaveLength(1);
+            const update = UpdateContainerSchema.parse(delivered[0]);
+            expect(update.body).toMatchObject({ t: 'update-account', id: account.id,
+                encryptionCurrentness: current.json() });
+            expect(update.body).not.toHaveProperty('contentPublicKey');
+        });
     });
 
     it("pushes committed encryption currentness to the exact Account user and machine channels", async () => {
@@ -1018,6 +1236,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 await db.userKVStore.create({ data: {
                     accountId, key: "@happier/account/authoring-memory/v1/lastUsedProfile",
                     value: new TextEncoder().encode(JSON.stringify({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                        writeRule: 'predecessor',
                         kind: "authoring_memory", material: { type: "legacy", secret: new Uint8Array(32).fill(31) },
                         payload: { key: "lastUsedProfile", value: "profile-a" },
                         randomBytes: (length) => new Uint8Array(length),

@@ -2,14 +2,15 @@
 
 import { cloneElement, type ReactElement } from 'react';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi, PluginUiResourceReference, RenderContext, ResourceContent, ResourceSubscriptionEvent, SelectActionInputResult, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
+  CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1,
   ConversationBindingReadResultV1Schema,
-  DEFAULT_CONVERSATION_OBSERVATION_AGE_MS,
 } from '@happier-dev/channels-protocol/v1';
 import {
   createPluginUiTestkit,
@@ -21,6 +22,7 @@ import {
   type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -48,6 +50,8 @@ import { renderSurface } from './renderSurface.js';
 import { formatConversationTime } from './conversationRows.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createSessionCandidatePageFixture } from '../testkit/sessionCandidatePageFixture.js';
+import { MemoryCollection } from '../testkit/memoryCollection.js';
+import { withChannelStateSessionIdentity } from '../collectionMigrations.js';
 
 import { assertChannelsTestCollectionQueryLimit } from '../testkit/collectionQueryBound.js';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -67,9 +71,9 @@ const PAIRING_RESOURCE = {
   localId: 'pairing-v1',
 } as const;
 
-function resourceFixtureLocalId(resource: PluginUiResourceReference): string {
+function resourceFixtureLocalId(resource: PluginUiResourceReference | Parameters<PluginUiHostApi['watchResource']>[0]): string {
   if (typeof resource === 'string') return resource;
-  if ('hostRead' in resource) throw new Error(`Unexpected host read: ${resource.hostRead}`);
+  if (!('localId' in resource)) throw new Error('Expected a plugin Resource reference');
   return resource.localId;
 }
 
@@ -135,6 +139,84 @@ function providerSetupRemediationOperationSnapshot() {
 
 const providerSetupRemediationOperation = providerSetupRemediationOperationSnapshot();
 
+it('resolves a notification destination picker through the current provider without sending or saving', async () => {
+  const operation = { ...providerSetupOperationSnapshot(), role: 'notificationDestinationSetup',
+    action: { pluginId: providerContributor().pluginId, localId: 'notification-destination-setup' } } as const;
+  const destination = { connectionId: 'connection-1', endpoint: { kind: 'shared', audience: 'shared', id: 'room-1', label: 'Deploy alerts' } } as const;
+  const settleEphemeralInput = vi.fn(async () => {});
+  const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+    expect(request.action).toEqual(operation.action);
+    return { kind: 'resolved', destinations: [destination] };
+  });
+  const selectActionInput = vi.fn(async () => ({ kind: 'submitted' as const, action: operation.action,
+    input: { connectionId: 'connection-1', query: 'deploys' },
+    selection: { target: { pluginId: 'happier.channels', sourceCustody: { kind: 'development' as const, registeredRootId: 'channels-target-root-a' } },
+      point: operation.point, contributor: providerPortableContributor() },
+    connectedAccount: { kind: 'none' as const }, presentation: { connectedAccountLabel: null, machineDisplayName: null } }));
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'notification-destination-select', mountNonce: 'notification-destination-select' },
+    authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' },
+      targetedContributions: { target: { pluginId: 'happier.channels', occurrenceId: 'channels-target-occurrence-a',
+        sourceCustody: { kind: 'development', registeredRootId: 'channels-target-root-a' } },
+        points: [{ pointId: operation.point.pointId, protocols: [{ protocol: providerProtocol(), contributions: [{
+          contributor: providerContributor(), protocol: providerProtocol(), operations: [operation], surfaces: [],
+        }] }] }] } }),
+    launchInput: { inputType: { pluginId: 'happier.channels', localId: 'notification-destination' }, semantic: 'notificationDestination',
+      value: { channelId: 'com.example.conversation-provider/alerts' } }, adapter: createChannelsSemanticAdapter(),
+    handlers: { settleEphemeralInput, executeAction, selectActionInput, readResource: bindingResourceReader() },
+  });
+  try {
+    expect(executeAction).not.toHaveBeenCalled();
+    await fixture.press(await fixture.findByRole('button', { name: 'Example conversation' }));
+    await fixture.press(await fixture.findByRole('button', { name: 'Deploy alerts' }));
+    expect(settleEphemeralInput).toHaveBeenCalledWith(expect.objectContaining({ settlement: { kind: 'completed',
+      input: { channelId: 'com.example.conversation-provider/alerts', destination } } }));
+    expect(executeAction).toHaveBeenCalledTimes(1);
+  } finally { await fixture.dispose(); }
+});
+
+it('selects a configured channel in the notification destination picker without a provider setup operation', async () => {
+  const settleEphemeralInput = vi.fn(async () => {});
+  const executeAction = vi.fn(async () => { throw new Error('An existing channel needs no provider setup'); });
+  const context = createChannelsSurfaceContext();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'notification-channel-select', mountNonce: 'notification-channel-select' },
+    authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+    surfaceContext: { ...context, mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' } },
+    launchInput: { inputType: { pluginId: 'happier.channels', localId: 'notification-destination' },
+      semantic: 'notificationDestination', value: { channelId: 'expo_push' } },
+    adapter: createChannelsSemanticAdapter(),
+    handlers: { settleEphemeralInput, executeAction, readResource: bindingResourceReader() },
+  });
+  try {
+    expect(settleEphemeralInput).not.toHaveBeenCalled();
+    await fixture.press(await fixture.getByRole('button', { name: 'Use channel' }));
+    expect(settleEphemeralInput).toHaveBeenCalledWith(expect.objectContaining({ settlement: {
+      kind: 'completed', input: { channelId: 'expo_push' },
+    } }));
+    expect(executeAction).not.toHaveBeenCalled();
+  } finally { await fixture.dispose(); }
+});
+
+it('cancels a notification destination picker without changing connections or sending', async () => {
+  const settleEphemeralInput = vi.fn(async () => {});
+  const executeAction = vi.fn(async () => { throw new Error('Cancel must not execute an Action'); });
+  const context = createChannelsSurfaceContext();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'notification-destination-cancel', mountNonce: 'notification-destination-cancel' },
+    authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+    surfaceContext: { ...context, mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' } },
+    launchInput: {}, adapter: createChannelsSemanticAdapter(),
+    handlers: { settleEphemeralInput, executeAction, readResource: bindingResourceReader() },
+  });
+  try {
+    await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+    expect(settleEphemeralInput).toHaveBeenCalledWith(expect.objectContaining({ settlement: { kind: 'cancelled' } }));
+    expect(executeAction).not.toHaveBeenCalled();
+  } finally { await fixture.dispose(); }
+});
+
 function jsonResource(value: unknown, digestDigit: string): ResourceContent {
   return {
     contentType: 'application/json',
@@ -187,7 +269,6 @@ function connectionsResourceForTransport(selectedTransport: 'checkpointedPull' |
       integrationPrincipalLabel: 'Example conversation',
       enabled: true,
       deletionState: 'none',
-      maximumObservationAgeMs: 60_000,
       attention: {
         historyGap: null,
         pollFailure: null,
@@ -225,7 +306,6 @@ const connectionsResourceWithoutSharedAllMessages: ResourceContent = jsonResourc
     sharedEndpointInputModes: ['directMentionsOnly', 'addressedMessages'],
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       pollFailure: null,
@@ -258,7 +338,6 @@ function connectionsResourceWithProviderReadiness(input: Readonly<{
       integrationPrincipalLabel: 'Example conversation',
       enabled: true,
       deletionState: 'none',
-      maximumObservationAgeMs: 60_000,
       attention: {
         historyGap: null,
         providerReadiness: {
@@ -293,7 +372,6 @@ function connectionsResourceWithIngressConflict(): ResourceContent {
       integrationPrincipalLabel: 'Example conversation',
       enabled: true,
       deletionState: 'none',
-      maximumObservationAgeMs: 60_000,
       attention: {
         historyGap: null,
         providerReadiness: null,
@@ -337,7 +415,6 @@ function connectionsResourceWithHistoryGap(input: Readonly<{
       integrationPrincipalLabel: 'Example conversation',
       enabled: true,
       deletionState: 'none',
-      maximumObservationAgeMs: 60_000,
       attention: {
         historyGap: {
           reportedAt: input.reportedAt,
@@ -376,7 +453,6 @@ const pausedAndPollBlockedConnectionsResource = jsonResource({
     integrationPrincipalLabel: 'Example conversation',
     enabled: false,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       providerReadiness: null,
@@ -413,7 +489,6 @@ const pausedHealthyConnectionsResource = jsonResource({
     integrationPrincipalLabel: 'Example conversation',
     enabled: false,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       providerReadiness: null,
@@ -444,7 +519,6 @@ const oldTransportStopUnconfirmedConnectionsResource = jsonResource({
     integrationPrincipalLabel: 'Example conversation',
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       pollFailure: null,
@@ -473,7 +547,6 @@ const endpointRetargetOwedConnectionsResource = jsonResource({
     integrationPrincipalLabel: 'Example conversation',
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       pollFailure: null,
@@ -502,7 +575,6 @@ const acceptedPossibleLossConnectionsResource = jsonResource({
     integrationPrincipalLabel: 'Example conversation',
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       pollFailure: null,
@@ -679,6 +751,7 @@ const emptyDataClient: PluginUiDataClient = {
   openCollectionQuery: async () => {
     throw new Error('This mounted provider-setup test does not open generic Account queries.');
   },
+  async watchAccountData() { return { dispose() {} }; },
   // This surface never reaches Account KV or Settings; the truthful
   // unavailable scope fails loudly if that ever changes.
   accountKv: createUnavailablePluginUiAccountKv(),
@@ -718,6 +791,19 @@ async function pressByTestId(testID: string): Promise<void> {
   const element = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
   expect(element, `Expected mounted control ${testID}`).not.toBeNull();
   await act(async () => { element?.click(); });
+}
+
+async function selectConversationRows(testID: string): Promise<void> {
+  await vi.waitFor(() => expect(document.querySelector(`[data-testid="${testID}"]`), document.body.textContent ?? '').not.toBeNull());
+  const row = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+  await act(async () => {
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+  });
+  await act(async () => {
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  await vi.waitFor(() => expect(document.body.textContent).toContain('2 selected'));
 }
 
 /** A delivery decision is folded under its custody row until the owner opens it. */
@@ -854,7 +940,7 @@ async function openBindingEndpointSelection(
 ): Promise<void> {
   await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
   await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
-  await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+  await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
   await fixture.press(await fixture.getByRole('button', { name: candidateLabel }));
 }
 
@@ -969,6 +1055,7 @@ function offlineBindingRow() {
       v: 1,
       'connection-id': 'connection-1',
       'binding-id': 'binding-1',
+      'session-id': 'session-1',
       'created-at': 1_000,
       'updated-at': 1_000,
       payload: {
@@ -1045,13 +1132,13 @@ function offlineAmbiguousDeliveryRow() {
         },
         content: { text: 'Ambiguous delivery body.' },
         deliveryKey: 'delivery-offline-ambiguous',
-        mentionPolicy: 'none',
+
         linkPreviewPolicy: 'default',
         replyContext: null,
         state: 'outcomeUnknown',
         attemptCount: 1,
         attemptId: null,
-        startedAt: null,
+
         providerMessageIds: [],
         failedChunk: null,
         archiveRecovery: null,
@@ -1061,9 +1148,9 @@ function offlineAmbiguousDeliveryRow() {
 }
 
 function createOfflineChannelStateFixture() {
-  const rows = new Map<string, OfflineChannelStateRow>(
-    [offlineConnectionRow(), offlineBindingRow()].map((row) => [row.rowId, row] as const),
-  );
+  const collection = new MemoryCollection<OfflineChannelStateRow['value']>();
+  const rows = collection.rows;
+  for (const row of [offlineConnectionRow(), offlineBindingRow()]) rows.set(row.rowId, row);
   const batches: readonly Readonly<Record<string, unknown>>[][] = [];
   const mutableBatches = batches as Readonly<Record<string, unknown>>[][];
   const stateCollection = {
@@ -1077,13 +1164,8 @@ function createOfflineChannelStateFixture() {
       }
       return rows.get(rowId) ?? null;
     },
-    async query(request: Readonly<{ index: string; prefix?: readonly string[]; limit?: number }>) {
-      assertChannelsTestCollectionQueryLimit(request.limit);
-      if (request.index !== 'by-kind') return { rows: [], changeCursor: 1 };
-      const matching = [...rows.values()]
-        .filter((row) => row.value['record-kind'] === request.prefix?.[0])
-        .sort((left, right) => left.rowId.localeCompare(right.rowId));
-      return { rows: matching, changeCursor: 1 };
+    async query(request: Readonly<{ index: string; prefix?: readonly string[]; limit: number }>) {
+      return collection.query(request);
     },
     /** Set to make exactly the next single-row read throw, then clear. */
     failNextGetWith: undefined as PluginError | undefined,
@@ -1124,22 +1206,37 @@ function createOfflineChannelStateFixture() {
     async query(request: Readonly<{
       index: string;
       prefix?: readonly unknown[];
+      prefixes?: readonly (readonly unknown[])[];
       range?: Readonly<{ lower?: unknown; upper?: unknown }>;
+      order?: 'asc' | 'desc';
       limit?: number;
     }>) {
       assertChannelsTestCollectionQueryLimit(request.limit);
       if (request.index !== CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention
-        && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
+        && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
+        && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) {
         return { rows: [], changeCursor: 1 };
       }
       const matching = [...deliveryRows.values()]
-        .filter((row) => row.value['connection-id'] === request.prefix?.[0]
-          && (request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
-            || (row.value.attention === true
-              && request.range?.lower === true
-              && request.range?.upper === true)))
-        .sort((left, right) => left.rowId.localeCompare(right.rowId));
-      return { rows: matching, changeCursor: 1 };
+        .filter((row) => (request.prefixes ?? [request.prefix]).some(prefix => row.value['connection-id'] === prefix?.[0]
+          && (request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt
+            ? (prefix?.[1] === undefined || (row.value['binding-id'] ?? null) === prefix[1])
+            : request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
+              ? (prefix?.[1] === undefined || (row.value['binding-id'] ?? null) === prefix[1])
+                && (prefix?.[2] === undefined || row.value.attention === prefix[2])
+              : (row.value.attention === true
+                // The attention owner uses a full prefix; the resolution page
+                // selects the same scalar with an equality range.
+                && (prefix?.[1] === true
+                  || (request.range?.lower === true && request.range?.upper === true))))))
+        .sort((left, right) => {
+          const comparison = request.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt
+            ? Number(left.value['updated-at']) - Number(right.value['updated-at'])
+              || left.rowId.localeCompare(right.rowId)
+            : left.rowId.localeCompare(right.rowId);
+          return request.order === 'desc' ? -comparison : comparison;
+        });
+      return { rows: request.limit === undefined ? matching : matching.slice(0, request.limit), changeCursor: 1 };
     },
     async put(value: Record<string, unknown>, request: Readonly<{ expectedRevision: number | 'absent' }>) {
       const rowId = String(value.id);
@@ -1170,6 +1267,111 @@ function createOfflineChannelStateFixture() {
 }
 
 describe('Channels mounted provider setup recovery', () => {
+  describe.each(['setup', 'transfer'] as const)('%s selector', (journey) => {
+  it.each([
+    { code: 'stale_surface', diagnostic: 'action_retired', state: 'stale', message: undefined },
+    { code: 'stale_surface', diagnostic: 'host_retired', state: 'stale', message: undefined },
+    { code: 'unavailable', diagnostic: 'host_unavailable', state: 'unavailable', message: 'The provider input schema could not be read.' },
+    { code: 'unavailable', diagnostic: 'connected_account_ambiguous', state: 'unavailable', message: 'Choose a Connected Account for this provider.' },
+    { code: 'invalid_payload', diagnostic: 'invalid_draft', state: 'invalid', message: 'The provider setup input is invalid.' },
+    { code: 'invalid_payload', diagnostic: 'select_action_input_result_invalid', state: 'invalid', message: undefined },
+    { code: 'ui_host_unavailable', diagnostic: 'host_unavailable', state: 'unavailable', message: undefined },
+  ] as const)('preserves the setup selector refusal $code / $diagnostic as $state, with explicit recovery', async ({ code, diagnostic, state, message }) => {
+    const selectActionInput = vi.fn(async () => {
+      if (selectActionInput.mock.calls.length === 1) {
+        throw new PluginError({ code, ...(message === undefined ? {} : { message }),
+          diagnostics: [{ code: diagnostic, severity: 'error' }] });
+      }
+      return { kind: 'cancelled' as const };
+    });
+    const executeAction = vi.fn(async () => {
+      throw new Error('A refused input selection must not prepare or create a connection.');
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'selector-refusal', mountNonce: 'selector-refusal' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { selectActionInput, executeAction, readResource: bindingResourceReader() },
+    });
+    try {
+      if (journey === 'transfer') {
+        await pressButtonWithAccessibleLabelFragment('Example conversation');
+        await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
+      }
+      await fixture.press(await fixture.getByRole('button', { name: journey === 'setup'
+        ? 'Set up Integration provider' : 'Transfer with Integration provider' }));
+      const selector = `[data-testid="channels-${journey === 'setup' ? 'provider-setup' : 'connection-transfer'}-selection-${state}"]`;
+      await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+      expect(document.querySelector(selector)?.textContent?.includes('no longer current')).toBe(state === 'stale' && journey === 'setup');
+      if (message !== undefined) expect(document.querySelector(selector)?.textContent).toContain(message);
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.querySelector(selector)?.textContent).toContain(code);
+      expect(document.querySelector(selector)?.textContent).toContain(diagnostic);
+      expect(selectActionInput).toHaveBeenCalledTimes(1);
+      expect(executeAction).not.toHaveBeenCalled();
+      if (state !== 'stale') {
+        await fixture.press(await fixture.getByRole('button', { name: 'Retry' }));
+        await vi.waitFor(() => expect(selectActionInput).toHaveBeenCalledTimes(2));
+        expect(document.querySelector(selector)).toBeNull();
+        expect(executeAction).not.toHaveBeenCalled();
+      }
+    } finally { await fixture.dispose(); }
+  });
+  });
+
+  it.each([
+    { code: 'plugin_resource_context_unavailable', diagnostic: 'plugin_resource_context_unavailable', message: 'Resource context is unavailable.' },
+    { code: 'unavailable', diagnostic: 'host_unavailable', message: 'The selected machine could not read connections.' },
+    { code: 'invalid_payload', diagnostic: 'plugin_resource_result_invalid', message: 'The connection Resource returned invalid data.' },
+  ])('preserves the connection Resource refusal $code / $diagnostic and retries the read', async ({ code, diagnostic, message }) => {
+    let refused = true;
+    const readResource = bindingResourceReader();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'connection-refusal', mountNonce: 'connection-refusal' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { readResource: async (input) => {
+        if (resourceFixtureLocalId(input.resource) === CONNECTIONS_RESOURCE.localId && refused) {
+          throw new PluginError({ code, message, diagnostics: [{ code: diagnostic, severity: 'error' }] });
+        }
+        return readResource(input);
+      } },
+    });
+    try {
+      const selector = '[data-testid="channels-connections-error"]';
+      await vi.waitFor(() => expect(document.querySelector(selector)?.textContent).toContain(message));
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.querySelector(selector)?.textContent).toContain(code);
+      expect(document.querySelector(selector)?.textContent).toContain(diagnostic);
+      expect(document.querySelector(selector)?.textContent).not.toContain('no longer current');
+      refused = false;
+      await pressByTestId('channels-connections-retry');
+      await vi.waitFor(() => expect(document.querySelector(selector)).toBeNull());
+      expect(document.querySelector('[data-testid="channels-connections-list"]')).not.toBeNull();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('presents an invalid connection Resource by its parser reason, not a transport refusal', async () => {
+    const readResource = bindingResourceReader();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'connection-invalid', mountNonce: 'connection-invalid' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { readResource: async (input) => resourceFixtureLocalId(input.resource) === CONNECTIONS_RESOURCE.localId
+        ? jsonResource({ connections: [{}] }, 'f') : readResource(input) },
+    });
+    try {
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connections-error"]')?.textContent)
+        .toContain('The connection Resource contains an invalid connection.'));
+    } finally { await fixture.dispose(); }
+  });
+
   it('names an installed provider by its admitted descriptor in the setup picker', async () => {
     const surfaceContext = createChannelsSurfaceContext();
     Object.assign(surfaceContext.targetedContributions!.points[0]!.protocols[0]!.contributions[0]!, {
@@ -1644,9 +1846,6 @@ describe('Channels mounted provider setup recovery', () => {
         providerSetupInput: submittedProviderSetup.input,
         credentialRef,
         selectedTransport: 'socket',
-        // Setup seeds the Channels domain freshness default, not the smallest
-        // value an owner is allowed to configure.
-        maximumObservationAgeMs: DEFAULT_CONVERSATION_OBSERVATION_AGE_MS,
       });
       expect(createRequest?.selectedActionInput).toEqual(selectedActionInput);
       // Prepare may reuse the exact selected settlement. Create is the one
@@ -1819,6 +2018,7 @@ describe('Channels mounted provider setup recovery', () => {
         expect(input.endpointContinuation).toEqual({
           connectionId: 'connection-durable-1',
           webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+          registrationSecret: 'secret-shown-once',
         });
         endpointContinuationCalls += 1;
         if (endpointContinuationCalls === 1) {
@@ -2262,7 +2462,7 @@ describe('Channels mounted provider setup recovery', () => {
 });
 
 describe('Channels mounted ingress attention recovery', () => {
-  it('renders a redacted occurrence conflict without exposing a retry action', async () => {
+  it('omits retained occurrence conflict attention without exposing a retry action', async () => {
     const censusId = 'C'.repeat(43);
     const attentionQuery = vi.fn(async () => ({
       changeCursor: 0,
@@ -2283,6 +2483,7 @@ describe('Channels mounted ingress attention recovery', () => {
       nextCursor: undefined,
     }));
     const attentionDataClient: PluginUiDataClient = {
+      ...emptyDataClient,
       collection: <TDefinition extends PluginAccountCollectionDefinition>() => (({
         get: async () => null,
         put: async () => { throw new Error('This mounted ingress-conflict test does not write Account data.'); },
@@ -2292,12 +2493,6 @@ describe('Channels mounted ingress attention recovery', () => {
         // The Data boundary is generic over the caller's definition; this fixture
         // supplies the one Channel state Collection the surface reads.
       }) as unknown as PluginUiAccountCollectionForDefinition<TDefinition>),
-      openCollectionQuery: async () => {
-        throw new Error('This mounted ingress-conflict test does not open generic Account queries.');
-      },
-      // This surface never reaches Account KV or Settings; the truthful
-      // unavailable scope fails loudly if that ever changes.
-      accountKv: createUnavailablePluginUiAccountKv(),
     };
     const executeAction = vi.fn(async () => {
       throw new Error('An occurrence conflict must not expose a recovery Action.');
@@ -2316,7 +2511,7 @@ describe('Channels mounted ingress attention recovery', () => {
     });
 
     try {
-      await expect(fixture.getByText('An incoming occurrence has contradictory evidence.')).resolves.toBeDefined();
+      await expect(fixture.queryByText('An incoming occurrence has contradictory evidence.')).resolves.toBeUndefined();
       expect(document.querySelector(`[data-testid="channels-ingress-attention-retry-${censusId}"]`)).toBeNull();
       expect(executeAction).not.toHaveBeenCalled();
     } finally {
@@ -2417,7 +2612,7 @@ describe('Channels mounted ingress attention recovery', () => {
               },
             },
           },
-          ...(['actorUnattributable', 'actorNotAllowed', 'botSenderDisabled'] as const).map((reason, index) => {
+          ...(['actorUnattributable', 'actorNotAllowed', 'botSenderDisabled', 'repositoryWriteAccessUnknown'] as const).map((reason, index) => {
             const id = String(index).repeat(43);
             return { rowId: id, revision: 1, value: {
               id, 'record-kind': 'ingress-obligation', v: 1,
@@ -2437,6 +2632,7 @@ describe('Channels mounted ingress attention recovery', () => {
       };
     });
     const attentionDataClient: PluginUiDataClient = {
+      ...emptyDataClient,
       collection: <TDefinition extends PluginAccountCollectionDefinition>() => (({
         get: async () => null,
         put: async () => { throw new Error('This mounted ingress-attention test does not write Account data.'); },
@@ -2446,12 +2642,6 @@ describe('Channels mounted ingress attention recovery', () => {
         // The Data boundary is generic over the caller's definition; this fixture
         // supplies the one Channel state Collection the surface reads.
       }) as unknown as PluginUiAccountCollectionForDefinition<TDefinition>),
-      openCollectionQuery: async () => {
-        throw new Error('This mounted ingress-attention test does not open generic Account queries.');
-      },
-      // This surface never reaches Account KV or Settings; the truthful
-      // unavailable scope fails loudly if that ever changes.
-      accountKv: createUnavailablePluginUiAccountKv(),
     };
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
       if (action !== CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressRetry) {
@@ -2493,7 +2683,10 @@ describe('Channels mounted ingress attention recovery', () => {
       await expect(fixture.getByText('Dropped because the sender could not be verified.')).resolves.toBeDefined();
       await expect(fixture.getByText('Dropped because the sender is not allowed.')).resolves.toBeDefined();
       await expect(fixture.getByText('Dropped because automated senders are not allowed.')).resolves.toBeDefined();
-      await expect(fixture.getByText('An incoming message was not accepted.')).resolves.toBeDefined();
+      const connection = document.querySelector('[data-testid="channels-connection-connection-1"]');
+      expect(connection?.textContent).toContain('Check that the watching GitHub account has write access');
+      const terminalRow = document.querySelector(`[data-testid="channels-ingress-attention-${terminalObligationId}"]`);
+      expect(terminalRow?.textContent).toContain('An incoming message was not accepted.');
       expect(document.body.textContent).not.toContain('private-occurrence');
       await expect(fixture.getByText(
         'An incoming message is waiting for its connection or target to be reachable again.',
@@ -2520,6 +2713,8 @@ describe('Channels mounted ingress attention recovery', () => {
       });
       await vi.waitFor(() => {
         expect(attentionQuery).toHaveBeenCalledTimes(2);
+        expect(document.querySelector('[data-testid="channels-connection-connection-1"]')?.textContent)
+          .not.toContain('Check that the watching GitHub account has write access');
         expect(document.querySelector(`[data-testid="channels-ingress-attention-retry-${blockedObligationId}"]`))
           .toBeNull();
       });
@@ -2680,7 +2875,7 @@ describe('Channels mounted binding creation', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
       await expectBindingCreateStage(fixture, { title: 'Choose a conversation', hasBack: false });
       await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await fixture.press(await fixture.getByRole('button', { name: bindingEndpointCandidate.label }));
       await expectBindingCreateStage(fixture, { title: 'Choose an allowed sender', hasBack: true });
 
@@ -2782,7 +2977,7 @@ describe('Channels mounted binding creation', () => {
       expect(document.querySelector('[data-testid="channels-binding-create-open"]')).toBeNull();
 
       await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await fixture.press(await fixture.getByRole('button', { name: bindingEndpointCandidate.label }));
       const principalHeading = headingFor('Choose an allowed sender');
       expect(principalHeading).toBeDefined();
@@ -2904,7 +3099,7 @@ describe('Channels mounted binding creation', () => {
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
       await enterTextByTestId('channels-binding-create-endpoint-query', endpointSelection.query);
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: 'binding/resolve-v1',
@@ -3162,7 +3357,7 @@ describe('Channels mounted binding creation', () => {
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
       await enterTextByTestId('channels-binding-create-endpoint-query', endpointSelection.query);
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: 'binding/resolve-v1',
@@ -3306,7 +3501,7 @@ describe('Channels mounted binding creation', () => {
     }
   });
 
-  it('expires a pairing challenge locally and announces the transition exactly once', async () => {
+  it('pauses the pairing countdown while hidden and announces expiry once when shown again', async () => {
     // The daemon owns real expiry, but nothing rereads the pairing Resource on
     // its own. Without a local transition the token, link, and deep link stay
     // on screen forever behind a countdown frozen at 0m 00s.
@@ -3316,10 +3511,10 @@ describe('Channels mounted binding creation', () => {
       challenges: [{
         challengeId: 'pairing-challenge',
         connectionId: 'connection-1',
-        expectedConnectionRevision: 1,
+
         pairingRequestId: 'pairing-request-fixture',
-        expiresAt: 1_040,
-        attemptsRemaining: 5,
+        expiresAt: 6_040,
+
         destinationLabel: 'Project room',
         proofEndpoint: bindingSharedProofEndpoint,
         manualToken: 'ABCDEFGH',
@@ -3341,8 +3536,8 @@ describe('Channels mounted binding creation', () => {
           kind: 'created',
           generationId: 'pairing-generation',
           challengeId: 'pairing-challenge',
-          expiresAt: 1_040,
-          attemptsRemaining: 5,
+          expiresAt: 6_040,
+
           destinationLabel: 'Project room',
           proofEndpoint: bindingSharedProofEndpoint,
           manualToken: 'ABCDEFGH',
@@ -3351,11 +3546,13 @@ describe('Channels mounted binding creation', () => {
       }
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
     });
+    const surfaceContext = createChannelsSurfaceContext();
+    let presented = true;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-88', mountNonce: 'fixture-mount-88' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
+      surface: (context: RenderContext) => renderSurface({ ...context, activity: { active: presented } }),
+      surfaceContext,
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -3379,7 +3576,20 @@ describe('Channels mounted binding creation', () => {
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review binding' }));
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Expires in'));
+      presented = false;
+      await fixture.updateSurface(surfaceContext);
+      const runCountdownTick = vi.spyOn(Date, 'now');
+      try {
+        await act(async () => { vi.advanceTimersByTime(6_000); });
+        expect(runCountdownTick).toHaveBeenCalledTimes(0);
+      } finally {
+        runCountdownTick.mockRestore();
+      }
+      presented = true;
+      await fixture.updateSurface(surfaceContext);
       await vi.waitFor(() => {
         // The person chose a shared conversation. The challenge carries that
         // conversation as the destination and, by default, as the one place
@@ -3412,10 +3622,11 @@ describe('Channels mounted binding creation', () => {
       expect(announcement.textContent).toContain('Pairing expired');
     } finally {
       await fixture.dispose();
+      vi.useRealTimers();
     }
   });
 
-  it('uses pairing only when principal resolution is explicitly unsupported', async () => {
+  it.each([false, true])('uses pairing only when principal resolution is explicitly unsupported and reports enabled=%s', async (enabled) => {
     const copiedValues: string[] = [];
     const openedLinks: string[] = [];
     let pairingReads = 0;
@@ -3444,7 +3655,7 @@ describe('Channels mounted binding creation', () => {
       linkPreviewPolicy: 'suppress',
       senderFeedback: 'off',
       authorityEpoch: 1,
-      enabled: false,
+      enabled,
       deletionState: 'none',
       createdAt: 1,
       updatedAt: 1,
@@ -3456,10 +3667,10 @@ describe('Channels mounted binding creation', () => {
       challenges: [{
         challengeId: 'pairing-challenge',
         connectionId: 'connection-1',
-        expectedConnectionRevision: 1,
+
         pairingRequestId: 'pairing-request-fixture',
         expiresAt: 601_000,
-        attemptsRemaining: 5,
+
         destinationLabel: 'Project room',
         manualToken: 'ABCDEFGH',
         deepLinkUrl: 'https://example.test/pair?token=ABCDEFGH',
@@ -3474,7 +3685,7 @@ describe('Channels mounted binding creation', () => {
         challengeId: 'pairing-challenge',
         proposalId: 'pairing-proposal',
         connectionId: 'connection-1',
-        expectedConnectionRevision: 1,
+
         expiresAt: 601_000,
         endpointLabel: 'Ada',
         proofEndpoint: bindingDirectEndpointCandidate,
@@ -3490,7 +3701,7 @@ describe('Channels mounted binding creation', () => {
         challengeId: 'pairing-challenge',
         proposalId: 'pairing-proposal',
         connectionId: 'connection-1',
-        expectedConnectionRevision: 1,
+
         expiresAt: 601_000,
         endpointLabel: 'Ada',
         proofEndpoint: bindingDirectEndpointCandidate,
@@ -3516,7 +3727,7 @@ describe('Channels mounted binding creation', () => {
           generationId: 'pairing-generation',
           challengeId: 'pairing-challenge',
           expiresAt: 601_000,
-          attemptsRemaining: 5,
+
           destinationLabel: 'Project room',
           manualToken: 'ABCDEFGH',
           deepLinkUrl: 'https://example.test/pair?token=ABCDEFGH',
@@ -3684,7 +3895,7 @@ describe('Channels mounted binding creation', () => {
             generationId: 'pairing-generation',
             proposalId: 'pairing-proposal',
             connectionId: 'connection-1',
-            expectedConnectionRevision: 1,
+
             finalizeIdempotencyKey: 'pairing-proposal',
           },
         }));
@@ -3701,23 +3912,26 @@ describe('Channels mounted binding creation', () => {
       await vi.waitFor(() => {
         expect(finalizeAttempts).toBe(2);
       });
-      // Finalizing proves the conversation; it does not start delivering. The
-      // canonical Action saved this binding disabled, so a bare "Pairing
-      // completed" would promise a live conversation that is actually paused.
+      // Completion consumes the binding returned by the mutation owner; a
+      // retained paused result and a newly enabled private DM stay distinct.
       await expect(fixture.getByText(
-        'Conversation paired. The binding is saved paused until you review and enable it.',
+        enabled
+          ? 'Conversation paired and enabled.'
+          : 'Conversation paired. The binding is saved paused until you review and enable it.',
       )).resolves.toBeDefined();
       expect(document.body.textContent).not.toContain('Pairing completed');
+      const reviewLabel = enabled ? 'Review conversation' : 'Review and enable';
       await expect(
-        fixture.getByRole('button', { name: 'Review and enable' }),
+        fixture.getByRole('button', { name: reviewLabel }),
       ).resolves.toBeDefined();
 
       // Reviewing continues in the existing binding editor on the Channels
       // page — the single owner of reviewing and enabling a saved binding —
-      // opened for the exact binding id the finalize Action returned.
-      await fixture.press(await fixture.getByRole('button', { name: 'Review and enable' }));
+      // opened for the exact binding id the finalize Action returned, and
+      // marked just linked so the page then ends on its first message.
+      await fixture.press(await fixture.getByRole('button', { name: reviewLabel }));
       await vi.waitFor(() => {
-        expect(openedSurfaces).toEqual([['conversations', 'binding-pairing/edit']]);
+        expect(openedSurfaces).toEqual([['conversations', 'binding-pairing/edit/new']]);
       });
       expect(bindingReadIds).toEqual([]);
     } finally {
@@ -3742,10 +3956,10 @@ describe('Channels mounted binding creation', () => {
       challenges: [{
         challengeId: 'pairing-challenge',
         connectionId: 'connection-1',
-        expectedConnectionRevision: 1,
+
         pairingRequestId,
         expiresAt: 601_000,
-        attemptsRemaining: 5,
+
         destinationLabel: 'Project room',
         manualToken: 'ABCDEFGH',
         deepLinkUrl: null,
@@ -3826,10 +4040,11 @@ describe('Channels mounted binding creation', () => {
     }
   });
 
-  it('recovers an unknown pairing create through the challenge carrying its own request id', async () => {
+  it.each(['success', 'failedThenRetry'] as const)('recovers an unknown pairing create through the challenge carrying its own request id (%s)', async (refreshOutcome) => {
     let pairingReads = 0;
     let sentPairingRequestId: string | undefined;
     let resolvePairingRefresh: ((value: ResourceContent) => void) | undefined;
+    let rejectPairingRefresh: ((error: Error) => void) | undefined;
     const pairingEmptyResource = jsonResource({
       generationId: 'pairing-generation',
       observedAt: 1,
@@ -3842,10 +4057,10 @@ describe('Channels mounted binding creation', () => {
       challenges: [{
         challengeId: 'pairing-challenge',
         connectionId: 'connection-1',
-        expectedConnectionRevision: 1,
+
         pairingRequestId,
         expiresAt: 601_000,
-        attemptsRemaining: 5,
+
         destinationLabel: 'Project room',
         manualToken: 'ABCDEFGH',
         deepLinkUrl: null,
@@ -3883,8 +4098,9 @@ describe('Channels mounted binding creation', () => {
           if (localId === PAIRING_RESOURCE.localId) {
             pairingReads += 1;
             if (pairingReads === 1) return pairingEmptyResource;
-            return await new Promise<ResourceContent>((resolve) => {
+            return await new Promise<ResourceContent>((resolve, reject) => {
               resolvePairingRefresh = resolve;
+              rejectPairingRefresh = reject;
             });
           }
           throw new Error(`Unexpected Resource: ${localId}`);
@@ -3904,10 +4120,22 @@ describe('Channels mounted binding creation', () => {
         expect(resolvePairingRefresh).toBeTypeOf('function');
         if (sentPairingRequestId === undefined) throw new Error('The create request id was not captured yet.');
       });
+      await expect(fixture.getByText('Could not confirm the pairing change')).resolves.toBeDefined();
+      await expect(fixture.queryByText('ABCDEFGH')).resolves.toBeUndefined();
+      if (refreshOutcome === 'failedThenRetry') {
+        await act(async () => {
+          rejectPairingRefresh?.(new PluginError({ code: 'unavailable', message: 'Pairing refresh is unavailable.' }));
+        });
+        await expect(fixture.getByText('Could not confirm the pairing change')).resolves.toBeDefined();
+        await expect(fixture.queryByText('ABCDEFGH')).resolves.toBeUndefined();
+        await fixture.press(await fixture.getByRole('button', { name: 'Refresh pairing status' }));
+        await vi.waitFor(() => expect(pairingReads).toBe(3));
+      }
       await act(async () => {
         resolvePairingRefresh?.(pairingChallengeResourceFor(sentPairingRequestId!));
       });
       await expect(fixture.getByText('ABCDEFGH')).resolves.toBeDefined();
+      await expect(fixture.queryByText('Could not confirm the pairing change')).resolves.toBeUndefined();
     } finally {
       await fixture.dispose();
     }
@@ -3923,10 +4151,10 @@ describe('Channels mounted binding creation', () => {
           challenges: [{
             challengeId: 'pairing-challenge',
             connectionId: 'connection-1',
-            expectedConnectionRevision: 1,
+
             pairingRequestId: 'pairing-request-fixture',
             expiresAt: 601_000,
-            attemptsRemaining: 5,
+
             destinationLabel: 'Project room',
             proofEndpoint: bindingSharedProofEndpoint,
             manualToken: 'ABCDEFGH',
@@ -3946,7 +4174,7 @@ describe('Channels mounted binding creation', () => {
             challengeId: 'pairing-challenge',
             proposalId: 'pairing-proposal',
             connectionId: 'connection-1',
-            expectedConnectionRevision: 1,
+
             expiresAt: 601_000,
             endpointLabel: 'Project room',
             proofEndpoint: bindingSharedProofEndpoint,
@@ -3972,7 +4200,7 @@ describe('Channels mounted binding creation', () => {
             generationId: 'pairing-generation',
             challengeId: 'pairing-challenge',
             expiresAt: 601_000,
-            attemptsRemaining: 5,
+
             destinationLabel: 'Project room',
             proofEndpoint: bindingSharedProofEndpoint,
             manualToken: 'ABCDEFGH',
@@ -4045,7 +4273,7 @@ describe('Channels mounted binding creation', () => {
     const renderedQrPayloads: string[] = [];
     const sharedChallenge = {
       expiresAt: 601_000,
-      attemptsRemaining: 5,
+
       destinationLabel: 'Project room',
       proofEndpoint: topicCandidate,
       manualToken: 'ABCDEFGH',
@@ -4096,7 +4324,7 @@ describe('Channels mounted binding creation', () => {
               challenges: [{
                 challengeId: 'pairing-challenge',
                 connectionId: 'connection-1',
-                expectedConnectionRevision: 1,
+
                 pairingRequestId: 'pairing-request-fixture',
                 ...sharedChallenge,
               }],
@@ -4220,7 +4448,7 @@ describe('Channels mounted binding creation', () => {
           generationId: 'pairing-generation',
           challengeId: 'pairing-challenge',
           expiresAt: 601_000,
-          attemptsRemaining: 5,
+
           destinationLabel: 'Project room',
           manualToken: 'ABCDEFGH',
           deepLinkUrl: 'https://example.test/pair?token=ABCDEFGH',
@@ -4246,10 +4474,10 @@ describe('Channels mounted binding creation', () => {
               challenges: [{
                 challengeId: 'pairing-challenge',
                 connectionId: 'connection-1',
-                expectedConnectionRevision: 1,
+
                 pairingRequestId: 'pairing-request-fixture',
                 expiresAt: 601_000,
-                attemptsRemaining: 5,
+
                 destinationLabel: 'Project room',
                 manualToken: 'ABCDEFGH',
                 deepLinkUrl: 'https://example.test/pair?token=ABCDEFGH',
@@ -4348,7 +4576,7 @@ describe('Channels mounted binding creation', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Review binding' }));
         await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
         await expect(fixture.getByText(refusal.title)).resolves.toBeDefined();
-        expect(document.body.textContent).not.toContain('Could not create the binding');
+        expect(document.body.textContent).not.toContain('Couldn’t link this conversation');
       } finally {
         await fixture.dispose();
       }
@@ -4359,7 +4587,7 @@ describe('Channels mounted binding creation', () => {
     const settlements = [
       {
         result: { kind: 'unavailable', reason: 'providerUnavailable' } as const,
-        expectedTitle: 'Binding setup is unavailable',
+        expectedTitle: 'The bot couldn’t look this up',
       },
       {
         result: { kind: 'stale' } as const,
@@ -4401,6 +4629,238 @@ describe('Channels mounted binding creation', () => {
       } finally {
         await fixture.dispose();
       }
+    }
+  });
+
+  it('lets the link step choose a bot by its health, provider mark and a detail that tells same-named bots apart (CH-FIRST-CONTACT F2/F4)', async () => {
+    const connectionRow = (connectionId: string, label: string, readiness?: 'providerCredentialInvalid') => ({
+      connectionId,
+      revision: 1,
+      authorityEpoch: 1,
+      providerPluginId: providerSetupOperation.contributor.pluginId,
+      selectedMachineId: 'machine-1',
+      selectedTransport: 'checkpointedPull',
+      integrationPrincipalLabel: label,
+      enabled: true,
+      deletionState: 'none',
+      attention: {
+        historyGap: null,
+        ...(readiness === undefined ? {} : { providerReadiness: { code: readiness } }),
+        pollFailure: null,
+        bestEffortBeforeDurableAdmission: false,
+        oldTransportStopUnconfirmed: false,
+        endpointRetargetOwed: false,
+        acceptedPossibleLoss: false,
+        outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false },
+      },
+    });
+    const connections = jsonResource({ connections: [
+      connectionRow('connection-aaaa1111', 'leeroybrun'),
+      connectionRow('connection-bbbb2222', 'leeroybrun', 'providerCredentialInvalid'),
+      connectionRow('connection-cccc3333', 'Happier QA Bot'),
+    ] }, '7');
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-ch-f2', mountNonce: 'fixture-mount-ch-f2' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction: async ({ action }) => { throw new Error(`Unexpected mounted Action: ${String(action)}`); },
+        readResource: async ({ resource }) => {
+          const localId = resourceFixtureLocalId(resource);
+          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
+          if (localId === CONNECTIONS_RESOURCE.localId) return connections;
+          throw new Error(`Unexpected Resource: ${localId}`);
+        },
+      },
+    });
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="channels-binding-create-connection-${id}"]`);
+
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
+      await vi.waitFor(() => expect(row('connection-aaaa1111')).not.toBeNull());
+      // The broken bot carries the same health fact the bot's settings show.
+      expect(document.querySelector('[data-testid="channels-binding-create-connection-status-connection-bbbb2222"]')?.textContent)
+        .toContain('Connected Account credential needs attention');
+      expect(document.querySelector('[data-testid="channels-binding-create-connection-status-connection-aaaa1111"]')).toBeNull();
+      // Every row carries its provider's mark.
+      for (const id of ['connection-aaaa1111', 'connection-bbbb2222', 'connection-cccc3333']) {
+        expect(document.querySelector(`[data-testid="channels-binding-create-connection-brand-${id}"]`)).not.toBeNull();
+      }
+      // Two bots with one name and provider each say which one they are; a unique name says nothing more.
+      expect(row('connection-aaaa1111')?.textContent).toContain('aaaa1111');
+      expect(row('connection-bbbb2222')?.textContent).toContain('bbbb2222');
+      expect(row('connection-cccc3333')?.textContent).not.toContain('cccc3333');
+
+      await pressByTestId('channels-binding-create-connection-connection-bbbb2222');
+      const attention = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-connection-attention"]');
+      expect(attention?.textContent).toContain('Connected Account credential needs attention');
+      await fixture.press(await fixture.getByRole('button', { name: 'Manage bot' }));
+      // The repair is the bot's own settings row, opened where it stands.
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="channels-connection-connection-bbbb2222"]')?.getAttribute('aria-expanded')).toBe('true');
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('says in plain words what a failed search and a failed link mean, each with its own message (CH-FIRST-CONTACT F2/F2b)', async () => {
+    let failSearch = true;
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
+        if (failSearch) throw new Error('provider did not answer');
+        return (input as Readonly<{ kind?: unknown }>).kind === 'endpoint'
+          ? { kind: 'endpointCandidates', candidates: [bindingEndpointCandidate] }
+          : { kind: 'principalCandidates', candidates: [bindingPrincipalCandidate] };
+      }
+      if (action === 'session.list') {
+        return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate) throw new Error('writer did not answer');
+      throw new Error(`Unexpected mounted Action: ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-ch-f2b', mountNonce: 'fixture-mount-ch-f2b' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: bindingResourceReader(),
+      },
+    });
+    const banner = () => document.querySelector<HTMLElement>('[data-testid="channels-binding-create-feedback"]')?.textContent ?? '';
+
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
+      await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
+      await vi.waitFor(() => expect(banner()).toContain('The bot couldn’t look this up'));
+      expect(banner()).not.toMatch(/binding|endpoint/i);
+      // The next step is real: the bot's own settings.
+      await expect(fixture.getByRole('button', { name: 'Manage bot' })).resolves.toBeDefined();
+
+      failSearch = false;
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
+      await fixture.press(await fixture.getByRole('button', { name: bindingEndpointCandidate.label }));
+      await selectPrincipalAndOpenTarget(fixture);
+      await fixture.press(await fixture.getByRole('button', { name: 'Project review' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Review binding' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
+      await vi.waitFor(() => expect(banner()).toContain('Couldn’t link this conversation'));
+      expect(banner()).not.toContain('The bot couldn’t look this up');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('opens the link step on a healthy bot, says one thing when a broken bot cannot search, and hands that bot to Settings (CH-FIRST-CONTACT G2/G3/G5)', async () => {
+    const connectionRow = (connectionId: string, label: string, notDelivered: boolean) => ({
+      connectionId,
+      revision: 1,
+      authorityEpoch: 1,
+      providerPluginId: providerSetupOperation.contributor.pluginId,
+      selectedMachineId: 'machine-1',
+      selectedTransport: 'checkpointedPull',
+      integrationPrincipalLabel: label,
+      enabled: true,
+      deletionState: 'none',
+      attention: {
+        historyGap: null,
+        pollFailure: null,
+        bestEffortBeforeDurableAdmission: false,
+        oldTransportStopUnconfirmed: false,
+        endpointRetargetOwed: false,
+        acceptedPossibleLoss: false,
+        outwardDelivery: { retryDue: false, notDelivered, partial: false, outcomeUnknown: false },
+      },
+    });
+    // The bot that needs you sorts first; the healthy one is later in the list.
+    const connections = jsonResource({ connections: [
+      connectionRow('connection-tele1111', 'Happier QA Bot', true),
+      connectionRow('connection-disc2222', 'Happier QA Bot', false),
+    ] }, '8');
+    const openedSurfaces: (readonly [string, string])[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-ch-g', mountNonce: 'fixture-mount-ch-g' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'link',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction: async ({ action }) => {
+          if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) throw new Error('provider did not answer');
+          throw new Error(`Unexpected mounted Action: ${String(action)}`);
+        },
+        readResource: async ({ resource }) => {
+          const localId = resourceFixtureLocalId(resource);
+          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
+          if (localId === CONNECTIONS_RESOURCE.localId) return connections;
+          throw new Error(`Unexpected Resource: ${localId}`);
+        },
+        openSurface: ({ view, subPath }) => {
+          openedSurfaces.push([typeof view === 'string' ? view : view.localId, subPath ?? '']);
+        },
+      },
+    });
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="channels-binding-create-connection-${id}"]`);
+    const byTestId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+    try {
+      await vi.waitFor(() => expect(row('connection-disc2222')).not.toBeNull());
+      // G3: the healthy bot is chosen even though the broken one is listed first.
+      await vi.waitFor(() => expect(row('connection-disc2222')?.getAttribute('aria-checked')).toBe('true'));
+      expect(row('connection-tele1111')?.getAttribute('aria-checked')).toBe('false');
+
+      await pressByTestId('channels-binding-create-connection-connection-tele1111');
+      await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
+      // G5: one message, not two stacked banners: the failed lookup names the bot's own problem.
+      await vi.waitFor(() => expect(byTestId('channels-binding-create-feedback')?.textContent).toContain('The bot couldn’t look this up'));
+      expect(byTestId('channels-binding-create-feedback')?.textContent).toContain('Delivery was not sent');
+      expect(byTestId('channels-binding-create-connection-attention')).toBeNull();
+      // It sits with the field it answers, above the step's Cancel.
+      const feedback = byTestId('channels-binding-create-feedback')!;
+      const cancel = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]'))
+        .find((element) => element.textContent?.trim() === 'Cancel');
+      expect(cancel).toBeDefined();
+      expect(feedback.compareDocumentPosition(cancel!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      // G2: Manage bot opens Settings on that bot.
+      await fixture.press(await fixture.getByRole('button', { name: 'Manage bot' }));
+      expect(openedSurfaces).toEqual([['connections', 'bots/connection-tele1111']]);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('opens Settings with the bot a handoff names already expanded (CH-FIRST-CONTACT G2)', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-ch-g2', mountNonce: 'fixture-mount-ch-g2' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      subPath: 'bots/connection-1',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction: async ({ action }) => { throw new Error(`Unexpected mounted Action: ${String(action)}`); },
+        readResource: bindingResourceReader(),
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="channels-connection-connection-1"]')?.getAttribute('aria-expanded')).toBe('true');
+      });
+    } finally {
+      await fixture.dispose();
     }
   });
 
@@ -4447,7 +4907,7 @@ describe('Channels mounted binding creation', () => {
       try {
         await fixture.press(await fixture.getByRole('button', { name: 'Add binding' }));
         await enterTextByTestId('channels-binding-create-endpoint-query', 'Project room');
-        await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
         await vi.waitFor(() => {
           for (const text of settlement.expected) expect(document.body.textContent).toContain(text);
         });
@@ -4525,7 +4985,7 @@ describe('Channels mounted binding creation', () => {
       if (action === 'session.list') {
         return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
       }
-      if (action === 'automation.conversation.targets.list') {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
         if ((input as Readonly<{ cursor?: unknown }>).cursor === undefined) {
           return {
             items: [{
@@ -4578,17 +5038,17 @@ describe('Channels mounted binding creation', () => {
           input: { view: 'awareness', limit: 100 },
         }));
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Show Automations' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100 },
         }));
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Show more Automations' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Show more Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100, cursor: 'automation-1' },
         }));
       });
@@ -4609,11 +5069,11 @@ describe('Channels mounted binding creation', () => {
       const summary = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-summary"]');
       expect(summary?.textContent).toContain('What an allowed sender starts');
       expect(summary?.textContent).toContain(
-        'A message from the allowed sender starts this Automation, which runs its configured workflow.',
+        'A message from the allowed sender starts this Workflow, which runs its configured workflow.',
       );
       expect(summary?.textContent).toContain('Delegated authority');
       expect(summary?.textContent).toContain(
-        'The Automation runs unattended with the permissions, tools, and outward effects its own definition grants.',
+        'The Workflow runs unattended with the permissions, tools, and outward effects its own definition grants.',
       );
 
       await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
@@ -4632,7 +5092,7 @@ describe('Channels mounted binding creation', () => {
           }),
         }));
       });
-      await expect(fixture.getByText('This Automation cannot return a final result')).resolves.toBeDefined();
+      await expect(fixture.getByText('This Workflow cannot return a final result')).resolves.toBeDefined();
       expect(document.body.textContent).not.toContain('The selected target is no longer available');
       expect(executeAction.mock.calls.map(([request]) => request.action)).not.toContain(
         'automation.conversation.target.verify',
@@ -4676,7 +5136,7 @@ describe('Channels mounted binding creation', () => {
         }
         return createSessionCandidatePageFixture({ sessions: [], nextCursor: null });
       }
-      if (action === 'automation.conversation.targets.list') {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
         const cursor = (input as Readonly<{ cursor?: unknown }>).cursor;
         if (cursor === undefined) {
           return {
@@ -4726,17 +5186,17 @@ describe('Channels mounted binding creation', () => {
       await enterTextByTestId('channels-binding-target-search', 'Session 2-99');
       await expect(fixture.getByRole('button', { name: 'Session 2-99' })).resolves.toBeDefined();
       await enterTextByTestId('channels-binding-target-search', '');
-      await fixture.press(await fixture.getByRole('button', { name: 'Show Automations' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100 },
         }));
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Show more Automations' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Show more Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: 'automation.conversation.targets.list',
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList,
           input: { limit: 100, cursor: 'page-1' },
         }));
       });
@@ -4806,7 +5266,7 @@ describe('Channels mounted binding creation', () => {
       if (action === 'session.list') {
         return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
       }
-      if (action === 'automation.conversation.targets.list') {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
         return {
           items: [{
             automationId: 'automation-2',
@@ -4858,7 +5318,7 @@ describe('Channels mounted binding creation', () => {
           input: { view: 'awareness', limit: 100 },
         }));
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Show Automations' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Build report' }));
       await expect(fixture.getByRole('radio', {
         name: 'Final result',
@@ -5083,6 +5543,132 @@ describe('Channels mounted binding creation', () => {
 });
 
 describe('Channels mounted binding editor', () => {
+  it.each(['create', 'retarget'] as const)('selects a paged Discussion and confirms its exact replies-only target (%s)', async flow => {
+    const discussion = {
+      id: 'discussion-selected', ownerAccountId: 'account-owner', encryptionMode: 'plain',
+      anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+      title: 'Release decisions', latestMessage: {
+        id: 'message-1', localId: null, seq: 1, authorAccountId: null, accountActor: null, producerV1: null, createdAt: 1,
+      },
+      messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+      recentAuthorAccountIds: [], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+        askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    } satisfies PluginActionResultById['discussion.list']['discussions'][number];
+    const retained = offlineBindingRow();
+    const mutationInputs: unknown[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) return {
+        kind: 'ready', revision: 1, binding: {
+          ...retained.value.payload, v: 1, id: 'binding-1', connectionId: 'connection-1',
+          createdAt: retained.value['created-at'], updatedAt: retained.value['updated-at'],
+        },
+      };
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) return (input as Readonly<{ kind?: unknown }>).kind === 'endpoint'
+        ? { kind: 'endpointCandidates', candidates: [bindingEndpointCandidate] }
+        : { kind: 'principalCandidates', candidates: [bindingPrincipalCandidate] };
+      if (action === 'session.list') return createSessionCandidatePageFixture({ sessions: [], nextCursor: null });
+      if (action === 'discussion.list') {
+        const cursor = (input as Readonly<{ cursor?: string }>).cursor;
+        expect(input).toEqual(cursor === undefined ? { state: 'active' } : { state: 'active', cursor: 'more-discussions' });
+        return { v: 1, serverId: 'home', discussions: cursor === undefined ? [] : [discussion],
+          nextCursor: cursor === undefined ? 'more-discussions' : null, incomplete: false };
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate || action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate) {
+        mutationInputs.push(input);
+        return { kind: action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate ? 'created' : 'updated',
+          bindingId: 'binding-1', revision: 2, authorityEpoch: 4 };
+      }
+      throw new Error(`Unexpected Action ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `discussion-selection-${flow}`, mountNonce: `discussion-selection-${flow}` },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: flow === 'create' ? createChannelsSurfaceContext() : createChannelsPageSurfaceContext(),
+      ...(flow === 'retarget' ? { subPath: 'binding-1/edit' } : {}),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { executeAction, readResource: bindingResourceReader() },
+    });
+    try {
+      if (flow === 'create') {
+        await openBindingEndpointSelection(fixture);
+        await selectPrincipalAndOpenTarget(fixture);
+      } else {
+        await fixture.press(await fixture.getByRole('button', { name: 'Change target' }));
+      }
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Discussions' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Show more Discussions' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Release decisions' }));
+      await expect(fixture.queryByText('Workflow result delivery')).resolves.toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: flow === 'create' ? 'Review binding' : 'Review changes' }));
+      await expect(fixture.getByText('Replies only')).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: flow === 'create' ? 'Link conversation' : 'Save binding' }));
+      await vi.waitFor(() => expect(mutationInputs).toEqual([expect.objectContaining({ target: {
+        kind: 'discussion', discussionId: 'discussion-selected', policy: { deliveryMode: 'repliesOnly' },
+      } })]));
+      expect(mutationInputs[0]).not.toHaveProperty('audienceSelection');
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each(['online', 'offline'] as const)('reads and saves a Discussion policy without changing its target or sender audience (%s)', async mode => {
+    const account = createOfflineChannelStateFixture();
+    const retained = offlineBindingRow();
+    const target = { kind: 'discussion' as const, discussionId: 'discussion-1', policy: { deliveryMode: 'repliesOnly' as const } };
+    account.collection.rows.set('binding-1', { ...retained, value: withChannelStateSessionIdentity({
+      ...retained.value, payload: { ...retained.value.payload, target, enabled: true },
+    }, target) });
+    const detail = ConversationBindingReadResultV1Schema.parse({ kind: 'ready', revision: mode === 'online' ? 1 : retained.revision, binding: {
+      ...retained.value.payload, target, enabled: true, v: 1, id: 'binding-1', connectionId: 'connection-1',
+      createdAt: retained.value['created-at'], updatedAt: retained.value['updated-at'],
+    } });
+    const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) return detail;
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate) {
+        return { kind: 'updated', bindingId: 'binding-1', revision: 2, authorityEpoch: 4 };
+      }
+      throw new Error(`Unexpected Action ${String(action)}`);
+    });
+    // Every offline policy write crosses host admission, including narrowing.
+    // Its IPC settlement is the boundary; host policy tests own the decision.
+    const admitAction = vi.fn(async () => true);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `discussion-editor-${mode}`, mountNonce: `discussion-editor-${mode}` },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(), subPath: 'binding-1/edit',
+      adapter: createChannelsSemanticAdapter(mode === 'offline' ? account.dataClient : emptyDataClient),
+      handlers: mode === 'online' ? { executeAction, readResource: bindingResourceReader() } : { admitAction },
+    });
+    try {
+      // The offline page names this target in both its retained overview and
+      // editor summary; the online editor has one exact-detail target label.
+      if (mode === 'online') await expect(fixture.getByText('Discussion: discussion-1')).resolves.toBeDefined();
+      await expect(fixture.queryByText('Workflow result delivery')).resolves.toBeUndefined();
+      await expect(fixture.queryByText('Workflow target changes need your selected machine')).resolves.toBeUndefined();
+      await fixture.press(await fixture.getByRole('switch', { name: 'Enable this binding' }));
+      if (mode === 'online') await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
+      if (mode === 'online') {
+        await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
+          input: expect.objectContaining({ bindingId: 'binding-1', enabled: false }),
+        })));
+        const update = executeAction.mock.calls.find(([request]) => request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate)?.[0].input;
+        expect(update).not.toHaveProperty('target');
+        expect(update).not.toHaveProperty('audienceSelection');
+      } else {
+        await vi.waitFor(() => expect(account.collection.batches).toHaveLength(1));
+        expect(admitAction).toHaveBeenCalledWith(expect.objectContaining({
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
+          input: expect.objectContaining({ bindingId: 'binding-1', expectedRevision: retained.revision, enabled: false }),
+        }));
+        expect(account.collection.rows.get('binding-1')?.value.payload).toEqual(expect.objectContaining({
+          target, enabled: false, allowedPrincipalIds: retained.value.payload.allowedPrincipalIds,
+        }));
+        expect(executeAction).not.toHaveBeenCalled();
+      }
+    } finally { await fixture.dispose(); }
+  });
+
   it('keeps automation-association results out of the binding editor', async () => {
     const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (action !== CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
@@ -5287,7 +5873,6 @@ describe('Channels mounted binding editor', () => {
         integrationPrincipalLabel: 'Foreign integration',
         enabled: true,
         deletionState: 'none',
-        maximumObservationAgeMs: 60_000,
         attention: {
           historyGap: null,
           pollFailure: null,
@@ -5364,7 +5949,7 @@ describe('Channels mounted binding editor', () => {
         name: 'Re-resolve conversation and allowed senders',
       }));
       await enterTextByAccessibleLabel('Conversation search', 'fork pull request');
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await fixture.press(await fixture.getByRole('button', { name: externalEndpoint.label }));
       await fixture.press(await fixture.getByRole('button', { name: 'Back' }));
       expect(Array.from(document.querySelectorAll<HTMLInputElement>('input')).find((candidate) => (
@@ -5550,7 +6135,7 @@ describe('Channels mounted binding editor', () => {
         name: 'Re-resolve conversation and allowed senders',
       }));
       await enterTextByAccessibleLabel('Conversation search', 'fork pull request');
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await fixture.press(await fixture.getByRole('button', { name: externalEndpoint.label }));
       await enterTextByAccessibleLabel('People search', 'reviewer');
       await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
@@ -5758,7 +6343,7 @@ describe('Channels mounted binding editor', () => {
     }
   });
 
-  it('reports a Session policy clamp only from the authoritative post-update detail reread', async () => {
+  it('retains the owner-selected Session permission ceiling across a target change and authoritative reread', async () => {
     const initialBinding = {
       v: 1,
       id: 'binding-1',
@@ -5798,7 +6383,7 @@ describe('Channels mounted binding editor', () => {
         sessionId: 'session-current-8',
         policy: {
           deliveryMode: 'mirrorSession' as const,
-          permissionCeiling: 'read-only',
+          permissionCeiling: 'safe-yolo',
           approvals: { kind: 'off' as const },
           newSession: { kind: 'off' as const },
         },
@@ -5861,7 +6446,8 @@ describe('Channels mounted binding editor', () => {
           },
         })]);
       });
-      await expect(fixture.getByText('Saved policy was clamped')).resolves.toBeDefined();
+      expect(bindingReadCount).toBeGreaterThan(1);
+      expect(document.body.textContent).not.toContain('Saved policy was clamped');
     } finally {
       await fixture.dispose();
     }
@@ -6352,6 +6938,92 @@ describe('Channels thread router conversation', () => {
     },
   };
 
+  it('batches 20 RouterThreadRow binding reads into 2 total RPCs (router + 1 batch read)', async () => {
+    const twentyThreads = Array.from({ length: 20 }, (_, index) => ({
+      bindingId: `thread-${index + 1}`,
+      parentBindingId: 'router-1',
+      revision: 1,
+      connectionId: 'connection-1',
+      endpoint: { audience: 'shared' as const, label: `Subject ${index + 1}` },
+      target: { kind: 'session' as const, summary: `session-thread-${index + 1}`, sessionId: `session-thread-${index + 1}` },
+      inputMode: 'allAllowedMessages' as const,
+      deliveryMode: 'repliesOnly' as const,
+      approval: { kind: 'off' as const },
+      enabled: true,
+      deletionState: 'none' as const,
+    }));
+    const twentyResource = jsonResource({
+      bindings: [{
+        bindingId: 'router-1',
+        revision: 1,
+        connectionId: 'connection-1',
+        endpoint: { audience: 'direct', label: 'wilson@batiplus.ch' },
+        target: { kind: 'threadRouter', summary: 'threadRouter' },
+        inputMode: 'allAllowedMessages',
+        deliveryMode: 'none',
+        approval: { kind: 'notApplicable' },
+        enabled: true,
+        deletionState: 'none',
+      }, ...twentyThreads],
+    }, 'c');
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
+        return ConversationBindingReadResultV1Schema.parse({ kind: 'ready', revision: 1, binding: routerBinding });
+      }
+      if (action === 'binding/batch-read-v1') {
+        const ids = (input as Readonly<{ bindingIds: readonly string[] }>).bindingIds;
+        return {
+          kind: 'ready',
+          bindings: Object.fromEntries(ids.map((id) => [
+            id,
+            ConversationBindingReadResultV1Schema.parse({
+              kind: 'ready',
+              revision: 1,
+              binding: {
+                ...routerBinding,
+                id,
+                endpoint: { kind: 'thread' as const, audience: 'shared' as const, id: `${id}@batiplus.ch`, label: `Full ${id}` },
+                target: { kind: 'session' as const, sessionId: `session-${id}`, policy: routerBinding.target.routes[0]!.policy },
+                allowedPrincipalIds: ['anna@batiplus.ch'],
+              },
+            }),
+          ])),
+        };
+      }
+      throw new Error(`Unexpected mounted Action: ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-router-batch-20', mountNonce: 'fixture-router-batch-20' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'router-1',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: bindingResourceReader(() => twentyResource),
+        readSession: () => null,
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        const actions = executeAction.mock.calls.map(([call]) => call.action);
+        expect(actions).toEqual(expect.arrayContaining([
+          CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead,
+          'binding/batch-read-v1',
+        ]));
+      });
+      const actions = executeAction.mock.calls.map(([call]) => call.action);
+      expect(actions).toHaveLength(2);
+      await vi.waitFor(async () => {
+        await expect(fixture.getByText('Full thread-1')).resolves.toBeDefined();
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('shows the routes and started threads, and saves a reordered route list through the guarded update', async () => {
     const readReply = ConversationBindingReadResultV1Schema.parse({
       kind: 'ready', revision: 1, binding: routerBinding,
@@ -6721,12 +7393,15 @@ describe('Channels thread router conversation', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('seeds the current route recipe through the host selector and saves its strict edited settlement', async () => {
+  it('shows a split Team model and preserves it when editing a route recipe through the host selector', async () => {
     type ServerStartDraft = Extract<SelectActionInputResult, { kind: 'serverStartDraft' }>['draft'];
     const recipe = {
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
       directory: { kind: 'path', path: '/srv/wilson/intake' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, teamId: 'team-a', resourceId: 'resource-a',
+        expectedResourceRevision: 2, deliveryMode: 'brokered',
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-route-model' } }],
       profileId: 'intake', allowedTools: ['mcp__wilson-intake__*'], unlistedTools: 'deny',
       organizationPlacement: { folderId: 'intake', tagIds: ['email'] },
       capabilitySelection: { mcp: { v: 1, managedServersEnabled: false,
@@ -6764,6 +7439,7 @@ describe('Channels thread router conversation', () => {
     try {
       await vi.waitFor(async () => {
         await expect(fixture.getByText('1. People in sales, forwarded mail')).resolves.toBeDefined();
+        expect(document.body.textContent).toContain('team-route-model · intake');
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Edit binding' }));
       await vi.waitFor(async () => {
@@ -7026,7 +7702,6 @@ describe('Channels connection policy editing across a source change', () => {
   function connectionsResourceAtRevision(input: Readonly<{
     revision: number;
     enabled: boolean;
-    maximumObservationAgeMs: number;
     digestDigit: string;
   }>): ResourceContent {
     return jsonResource({
@@ -7040,7 +7715,6 @@ describe('Channels connection policy editing across a source change', () => {
         integrationPrincipalLabel: 'Example conversation',
         enabled: input.enabled,
         deletionState: 'none',
-        maximumObservationAgeMs: input.maximumObservationAgeMs,
         attention: {
           historyGap: null,
           pollFailure: null,
@@ -7059,8 +7733,6 @@ describe('Channels connection policy editing across a source change', () => {
     }, input.digestDigit);
   }
 
-  const editedObservationAge = '5 minutes';
-
   it('keeps an in-progress policy edit when the connection changes elsewhere and locks saving until an explicit reload', async () => {
     // A background reread used to silently rebase the draft: the edit the
     // person was typing vanished with no notice, and Save would then have
@@ -7068,7 +7740,6 @@ describe('Channels connection policy editing across a source change', () => {
     let current = connectionsResourceAtRevision({
       revision: 1,
       enabled: true,
-      maximumObservationAgeMs: 60_000,
       digestDigit: 'b',
     });
     const executeAction = vi.fn(async () => {
@@ -7079,7 +7750,6 @@ describe('Channels connection policy editing across a source change', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      // The observation-age field opens its choices through the host popover, which the testkit draws only with overlays.
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -7095,21 +7765,18 @@ describe('Channels connection policy editing across a source change', () => {
 
     try {
       await pressByTestId('channels-connection-connection-1');
-      await chooseFieldOption('Maximum observation age', editedObservationAge);
+      await pressByTestId('channels-connection-enabled');
       expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
 
       // Another writer advances the connection while the edit is open.
       current = connectionsResourceAtRevision({
         revision: 2,
-        enabled: false,
-        maximumObservationAgeMs: 120_000,
+        enabled: true,
         digestDigit: 'c',
       });
       await pressByTestId('channels-detail-resource-refresh');
 
-      await expect(fixture.getByRole('button', {
-        name: `Maximum observation age: ${editedObservationAge}`,
-      })).resolves.toBeDefined();
+      expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked')).toBe('false');
       const notice = document.querySelector<HTMLElement>('[data-testid="channels-connection-source-changed"]');
       expect(notice).not.toBeNull();
       const save = document.querySelector<HTMLElement>('[data-testid="channels-connection-save"]');
@@ -7123,9 +7790,7 @@ describe('Channels connection policy editing across a source change', () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
       });
-      await expect(fixture.getByRole('button', {
-        name: 'Maximum observation age: 2 minutes',
-      })).resolves.toBeDefined();
+      expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked')).toBe('true');
       expect(document.querySelector('[data-testid="channels-connection-save"]')?.getAttribute('aria-disabled'))
         .not.toBe('true');
     } finally {
@@ -7140,14 +7805,12 @@ describe('Channels connection policy editing across a source change', () => {
     let current = connectionsResourceAtRevision({
       revision: 1,
       enabled: true,
-      maximumObservationAgeMs: 60_000,
       digestDigit: 'b',
     });
-    const executeAction = vi.fn(async () => {
+    const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput) => {
       current = connectionsResourceAtRevision({
         revision: 2,
-        enabled: true,
-        maximumObservationAgeMs: 5 * 60_000,
+        enabled: false,
         digestDigit: 'c',
       });
       return { kind: 'ready' as const, connectionId: 'connection-1', revision: 2, authorityEpoch: 1 };
@@ -7157,7 +7820,6 @@ describe('Channels connection policy editing across a source change', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      // The observation-age field opens its choices through the host popover, which the testkit draws only with overlays.
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -7173,10 +7835,14 @@ describe('Channels connection policy editing across a source change', () => {
 
     try {
       await pressByTestId('channels-connection-connection-1');
-      await chooseFieldOption('Maximum observation age', editedObservationAge);
+      await pressByTestId('channels-connection-enabled');
       await pressByTestId('channels-connection-save');
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledTimes(1);
+      });
+      // Owner ruling 2026-10-29: provider-derived dedupe replaces the connection age policy.
+      expect(executeAction.mock.calls[0]?.[0].input).toEqual({
+        connectionId: 'connection-1', expectedRevision: 1, enabled: false,
       });
 
       await vi.waitFor(() => {
@@ -7196,7 +7862,6 @@ describe('Channels connection policy editing across a source change', () => {
     let current = connectionsResourceAtRevision({
       revision: 1,
       enabled: true,
-      maximumObservationAgeMs: 60_000,
       digestDigit: 'b',
     });
     const fixture = await createPluginUiTestkit({
@@ -7204,7 +7869,6 @@ describe('Channels connection policy editing across a source change', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
-      // The observation-age field opens its choices through the host popover, which the testkit draws only with overlays.
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -7224,16 +7888,13 @@ describe('Channels connection policy editing across a source change', () => {
       await pressByTestId('channels-connection-connection-1');
       current = connectionsResourceAtRevision({
         revision: 2,
-        enabled: true,
-        maximumObservationAgeMs: 120_000,
+        enabled: false,
         digestDigit: 'c',
       });
       await pressByTestId('channels-detail-resource-refresh');
 
       expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
-      await expect(fixture.getByRole('button', {
-        name: 'Maximum observation age: 2 minutes',
-      })).resolves.toBeDefined();
+      expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked')).toBe('false');
       expect(document.querySelector('[data-testid="channels-connection-save"]')?.getAttribute('aria-disabled'))
         .not.toBe('true');
     } finally {
@@ -7271,13 +7932,13 @@ describe('Channels connection lifecycle actions', () => {
     try {
       await pressByTestId('channels-connection-connection-1');
       expect(document.querySelector('[data-testid="channels-poll-blocked-disclosure"]')?.textContent)
-        .toContain('Reload the integration on the selected machine, then retry polling.');
+        .toContain('Reload the integration on the selected machine, then retry.');
       await fixture.press(await fixture.getByRole('button', { name: 'Test connection' }));
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-connection-retest-error"]')?.textContent)
           .toContain('Reload the integration on the selected machine, then try again.');
       });
-      await fixture.press(await fixture.getByRole('button', { name: 'Retry polling' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Retry connection' }));
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-poll-retry-error"]')?.textContent)
           .toContain('Reload the integration on the selected machine, then try again.');
@@ -7287,10 +7948,10 @@ describe('Channels connection lifecycle actions', () => {
     }
   });
 
-  it('makes an occurrence conflict terminal over an older blocked poll and leaves deletion as the available exit', async () => {
+  it('ignores a retained occurrence latch and leaves real blocked-poll recovery available', async () => {
     const resource = connectionsResourceWithIngressConflict();
     const executeAction = vi.fn(async () => {
-      throw new Error('A terminal occurrence conflict must not offer a polling recovery Action.');
+      throw new Error('This presentation test does not execute the available recovery Action.');
     });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-117', mountNonce: 'fixture-mount-117' },
@@ -7311,10 +7972,10 @@ describe('Channels connection lifecycle actions', () => {
     });
 
     try {
-      await expect(fixture.getByText('Incoming occurrence conflict needs attention')).resolves.toBeDefined();
+      await expect(fixture.queryByText('Incoming occurrence conflict needs attention')).resolves.toBeUndefined();
       await pressByTestId('channels-connection-connection-1');
-      expect(document.querySelector('[data-testid="channels-ingress-occurrence-conflict-disclosure"]')).not.toBeNull();
-      await expect(fixture.queryByRole('button', { name: 'Retry polling' })).resolves.toBeUndefined();
+      expect(document.querySelector('[data-testid="channels-ingress-occurrence-conflict-disclosure"]')).toBeNull();
+      await expect(fixture.getByRole('button', { name: 'Retry connection' })).resolves.toBeDefined();
       await expect(fixture.getByRole('button', { name: 'Delete connection' })).resolves.toBeDefined();
       expect(executeAction).not.toHaveBeenCalled();
     } finally {
@@ -7402,8 +8063,6 @@ describe('Channels connection lifecycle actions', () => {
         action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionRetest,
         input: {
           connectionId: 'connection-1',
-          expectedRevision: 1,
-          authorityEpoch: 1,
         },
       }));
       await vi.waitFor(() => {
@@ -7430,7 +8089,6 @@ describe('Channels connection lifecycle actions', () => {
         integrationPrincipalLabel: 'Example conversation',
         enabled: true,
         deletionState: 'none',
-        maximumObservationAgeMs: 60_000,
         attention: {
           historyGap: null,
           pollFailure: null,
@@ -7534,7 +8192,6 @@ describe('Channels connection lifecycle actions', () => {
       expect(request.input).toEqual({
         connectionId: 'connection-1',
         expectedRevision: 1,
-        expectedAuthorityEpoch: 1,
         providerSelection: submittedProviderSetup.selection,
         providerSetupInput: submittedProviderSetup.input,
         credentialRef,
@@ -7753,7 +8410,8 @@ describe('Channels connection lifecycle actions', () => {
         return {
           webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
           publicUrl: 'https://example.test/webhooks/channels',
-          readiness: 'ready',
+          readiness: 'providerConfirmationRequired',
+          oneTimeGeneratedSecret: 'transfer-token',
           revision: 1,
         };
       }
@@ -7826,7 +8484,7 @@ describe('Channels connection lifecycle actions', () => {
         request.input as Readonly<{ endpointContinuation?: unknown }>
       ).endpointContinuation)).toEqual([
         undefined,
-        { connectionId: 'connection-1', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw' },
+        { connectionId: 'connection-1', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', registrationSecret: 'transfer-token' },
       ]);
       expect(transferRequests.map((request) => request.selectedActionInput))
         .toEqual([selectedActionInput, selectedActionInput]);
@@ -8157,7 +8815,7 @@ describe('Channels connection lifecycle actions', () => {
     }
   });
 
-  it('accepts a history baseline through the shared Action and rereads the cleared gap', async () => {
+  it.each(['connection', 'conversation'] as const)('dismisses an informational history notice on the %s through the shared Action and rereads the cleared gap', async (surface) => {
     const firstGap = connectionsResourceWithHistoryGap({
       revision: 4,
       authorityEpoch: 2,
@@ -8166,7 +8824,7 @@ describe('Channels connection lifecycle actions', () => {
       digestDigit: 'e',
     });
     let connectionReads = 0;
-    let baselineAccepted = false;
+    let noticeDismissed = false;
     const focusTarget = vi.fn((target: unknown): boolean => {
       const focus = (target as Readonly<{ focus?: () => void }> | null)?.focus;
       if (typeof focus !== 'function') return false;
@@ -8181,11 +8839,11 @@ describe('Channels connection lifecycle actions', () => {
       renderIcon: () => null,
     } satisfies PluginUiPresentationHost;
     const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
-      expect(request.action).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamBaselineAccept);
+      expect(request.action).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss);
       expect(request.input).toEqual({ connectionId: 'connection-1', expectedRevision: 4 });
-      baselineAccepted = true;
+      noticeDismissed = true;
       return {
-        kind: 'updated',
+        kind: 'noticeDismissed',
         connectionId: 'connection-1',
         revision: 5,
         authorityEpoch: 2,
@@ -8195,7 +8853,8 @@ describe('Channels connection lifecycle actions', () => {
       identity: { instanceId: 'fixture-instance-128', mountNonce: 'fixture-mount-128' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
+      surfaceContext: surface === 'conversation' ? createChannelsPageSurfaceContext() : createChannelsSurfaceContext(),
+      ...(surface === 'conversation' ? { subPath: 'binding-1' } : {}),
       adapter: createChannelsSemanticAdapter(emptyDataClient, presentationHost),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -8205,7 +8864,7 @@ describe('Channels connection lifecycle actions', () => {
           if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
           if (localId === CONNECTIONS_RESOURCE.localId) {
             connectionReads += 1;
-            return baselineAccepted ? connectionsResource : firstGap;
+            return noticeDismissed ? connectionsResource : firstGap;
           }
           throw new Error(`Unexpected Resource: ${localId}`);
         },
@@ -8213,13 +8872,17 @@ describe('Channels connection lifecycle actions', () => {
     });
 
     try {
-      await pressButtonWithAccessibleLabelFragment('Example conversation');
-      await fixture.press(await fixture.getByRole('button', { name: 'Accept new history baseline' }));
+      if (surface === 'connection') await pressButtonWithAccessibleLabelFragment('Example conversation');
+      expect(document.querySelector('[data-testid="channels-history-gap-disclosure"]')?.getAttribute('role')).toBe('status');
+      expect(document.querySelectorAll('[data-testid="channels-history-gap-disclosure"]')).toHaveLength(1);
+      expect(document.querySelector('[data-testid="channels-history-gap-disclosure"]')?.textContent)
+        .toContain('Older messages may not have been imported');
+      await pressByTestId('channels-history-gap-notice-dismiss');
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledTimes(1);
         expect(connectionReads).toBeGreaterThanOrEqual(2);
       });
-      await expect(fixture.queryByRole('button', { name: 'Accept new history baseline' })).resolves.toBeUndefined();
+      expect(document.querySelector('[data-testid="channels-history-gap-notice-dismiss"]')).toBeNull();
       expect(document.querySelector('[data-testid="channels-history-gap-disclosure"]')).toBeNull();
     } finally {
       await fixture.dispose();
@@ -8237,7 +8900,7 @@ describe('Channels connection lifecycle actions', () => {
     // The surface catches a rejected Action, so an assertion inside this mock could
     // never fail the test. The dispatched revision is asserted from the recorded call.
     const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput) => (
-      { kind: 'updated', connectionId: 'connection-1', revision: 6, authorityEpoch: 3 }
+      { kind: 'noticeDismissed', connectionId: 'connection-1', revision: 6, authorityEpoch: 3 }
     ));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-129', mountNonce: 'fixture-mount-129' },
@@ -8269,10 +8932,10 @@ describe('Channels connection lifecycle actions', () => {
       await pressByTestId('channels-detail-resource-refresh');
       expect(executeAction).not.toHaveBeenCalled();
 
-      await fixture.press(await fixture.getByRole('button', { name: 'Accept new history baseline' }));
+      await pressByTestId('channels-history-gap-notice-dismiss');
       await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
       expect(executeAction.mock.calls[0]?.[0].action)
-        .toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamBaselineAccept);
+        .toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss);
       expect(executeAction.mock.calls[0]?.[0].input)
         .toEqual({ connectionId: 'connection-1', expectedRevision: 5 });
     } finally {
@@ -8280,7 +8943,7 @@ describe('Channels connection lifecycle actions', () => {
     }
   });
 
-  it('locks an unknown history-baseline outcome until a fresh Resource reread clears the observed gap', async () => {
+  it('locks an unknown notice-dismissal outcome until a fresh Resource reread clears the observed gap', async () => {
     const firstGap = connectionsResourceWithHistoryGap({
       revision: 4,
       authorityEpoch: 2,
@@ -8289,11 +8952,11 @@ describe('Channels connection lifecycle actions', () => {
       digestDigit: 'e',
     });
     let connectionReads = 0;
-    let baselineOutcomeUnknown = false;
+    let dismissalOutcomeUnknown = false;
     let resolveReread: ((value: ResourceContent) => void) | undefined;
     const executeAction = vi.fn(async () => {
-      baselineOutcomeUnknown = true;
-      throw new PluginError({ code: 'timeout', message: 'The baseline acceptance may have reached the provider.' });
+      dismissalOutcomeUnknown = true;
+      throw new PluginError({ code: 'timeout', message: 'The notice dismissal may have reached the owner.' });
     });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-130', mountNonce: 'fixture-mount-130' },
@@ -8309,7 +8972,7 @@ describe('Channels connection lifecycle actions', () => {
           if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
           if (localId === CONNECTIONS_RESOURCE.localId) {
             connectionReads += 1;
-            if (!baselineOutcomeUnknown) return firstGap;
+            if (!dismissalOutcomeUnknown) return firstGap;
             return await new Promise<ResourceContent>((resolve) => {
               resolveReread = resolve;
             });
@@ -8321,15 +8984,15 @@ describe('Channels connection lifecycle actions', () => {
 
     try {
       await pressButtonWithAccessibleLabelFragment('Example conversation');
-      await fixture.press(await fixture.getByRole('button', { name: 'Accept new history baseline' }));
-      await expect(fixture.getByText('Could not confirm the history baseline request')).resolves.toBeDefined();
+      await pressByTestId('channels-history-gap-notice-dismiss');
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-history-gap-notice-outcome-unknown"]')).not.toBeNull());
       await expect(fixture.findByRole('button', {
-        name: 'Accept new history baseline',
+        name: 'Dismiss notice',
         state: { disabled: true },
       })).resolves.toBeDefined();
 
       const readsBeforeReconcile = connectionReads;
-      await pressByTestId('channels-history-gap-baseline-outcome-unknown-reconcile');
+      await pressByTestId('channels-history-gap-notice-outcome-unknown-reconcile');
       await vi.waitFor(() => {
         expect(connectionReads).toBeGreaterThan(readsBeforeReconcile);
         expect(resolveReread).toBeTypeOf('function');
@@ -8339,7 +9002,7 @@ describe('Channels connection lifecycle actions', () => {
       await act(async () => {
         resolveReread?.(connectionsResource);
       });
-      await expect(fixture.queryByRole('button', { name: 'Accept new history baseline' })).resolves.toBeUndefined();
+      expect(document.querySelector('[data-testid="channels-history-gap-notice-dismiss"]')).toBeNull();
       expect(document.querySelector('[data-testid="channels-history-gap-disclosure"]')).toBeNull();
       expect(executeAction).toHaveBeenCalledTimes(1);
     } finally {
@@ -8347,15 +9010,19 @@ describe('Channels connection lifecycle actions', () => {
     }
   });
 
-  it('offers explicit accept-loss abandonment while an old transport stop is unconfirmed', async () => {
+  it.each([
+    [oldTransportStopUnconfirmedConnectionsResource, 1],
+    [endpointRetargetOwedConnectionsResource, 1],
+    [acceptedPossibleLossConnectionsResource, 2],
+  ])('allows direct deletion without a stop-custody or accept-loss journey (%#)', async (connections, expectedRevision) => {
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
-      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon) {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {
         return {
-          kind: 'rejoined',
+          kind: 'deleteFinalizing',
           connectionId: 'connection-1',
           revision: 2,
           authorityEpoch: 2,
-          acceptedPossibleLoss: true,
+          acceptedPossibleLoss: false,
         };
       }
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
@@ -8372,7 +9039,7 @@ describe('Channels connection lifecycle actions', () => {
         readResource: async ({ resource }) => {
           const localId = resourceFixtureLocalId(resource);
           if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
-          if (localId === CONNECTIONS_RESOURCE.localId) return oldTransportStopUnconfirmedConnectionsResource;
+          if (localId === CONNECTIONS_RESOURCE.localId) return connections;
           throw new Error(`Unexpected Resource: ${localId}`);
         },
       },
@@ -8381,119 +9048,9 @@ describe('Channels connection lifecycle actions', () => {
     try {
       await pressButtonWithAccessibleLabelFragment('Example conversation');
 
-      expect(document.querySelector('[data-testid="channels-old-transport-stop-unconfirmed"]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="channels-connection-delete"]')).toBeNull();
-      await pressByTestId('channels-connection-accept-loss');
-
-      await vi.waitFor(() => {
-        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon,
-          input: {
-            connectionId: 'connection-1',
-            expectedRevision: 1,
-          },
-        }));
-      });
-    } finally {
-      await fixture.dispose();
-    }
-  });
-
-  it('offers endpoint repair instead of accept-loss while a durable-push target move is owed', async () => {
-    const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
-      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon) {
-        return {
-          kind: 'rejoined',
-          connectionId: 'connection-1',
-          revision: 2,
-          authorityEpoch: 1,
-          acceptedPossibleLoss: false,
-        };
-      }
-      throw new Error(`Unexpected mounted Action: ${String(action)}`);
-    });
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'fixture-instance-132', mountNonce: 'fixture-mount-132' },
-      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(),
-      handlers: {
-        selectActionInput: async () => ({ kind: 'cancelled' as const }),
-        executeAction,
-        readResource: async ({ resource }) => {
-          const localId = resourceFixtureLocalId(resource);
-          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
-          if (localId === CONNECTIONS_RESOURCE.localId) return endpointRetargetOwedConnectionsResource;
-          throw new Error(`Unexpected Resource: ${localId}`);
-        },
-      },
-    });
-
-    try {
-      await pressButtonWithAccessibleLabelFragment('Example conversation');
-
-      // Nothing was lost: the Account endpoint is still deliverable and only
-      // needs to be moved, so this must not be presented as a stop that may
-      // never be confirmed or as a loss the owner has to accept.
-      expect(document.querySelector('[data-testid="channels-connection-endpoint-retarget-owed"]')).not.toBeNull();
       expect(document.querySelector('[data-testid="channels-old-transport-stop-unconfirmed"]')).toBeNull();
-      expect(document.querySelector('[data-testid="channels-connection-accept-loss"]')).toBeNull();
-      // Deleting the connection drops the endpoint reference entirely, so it
-      // stays available and this state is never a dead end.
-      expect(document.querySelector('[data-testid="channels-connection-delete"]')).not.toBeNull();
-
-      // Repair is not destructive, so it runs without a loss confirmation.
-      await pressByTestId('channels-connection-repair-endpoint');
-      await vi.waitFor(() => {
-        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
-          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon,
-          input: {
-            connectionId: 'connection-1',
-            expectedRevision: 1,
-          },
-        }));
-      });
-    } finally {
-      await fixture.dispose();
-    }
-  });
-
-  it('keeps accepted-loss disclosure, hides repeat abandonment, and permits the next delete operation', async () => {
-    const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput) => {
-      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {
-        return {
-          kind: 'deletePending',
-          connectionId: 'connection-1',
-          revision: 3,
-          authorityEpoch: 3,
-          acceptedPossibleLoss: false,
-        };
-      }
-      throw new Error(`Unexpected mounted Action: ${String(action)}`);
-    });
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'fixture-instance-133', mountNonce: 'fixture-mount-133' },
-      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(),
-      handlers: {
-        selectActionInput: async () => ({ kind: 'cancelled' as const }),
-        executeAction,
-        readResource: async ({ resource }) => {
-          const localId = resourceFixtureLocalId(resource);
-          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
-          if (localId === CONNECTIONS_RESOURCE.localId) return acceptedPossibleLossConnectionsResource;
-          throw new Error(`Unexpected Resource: ${localId}`);
-        },
-      },
-    });
-
-    try {
-      await pressButtonWithAccessibleLabelFragment('Example conversation');
-
-      expect(document.querySelector('[data-testid="channels-old-transport-stop-unconfirmed"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="channels-connection-endpoint-retarget-owed"]')).toBeNull();
+      expect(document.querySelector('[data-testid="channels-connection-repair-endpoint"]')).toBeNull();
       expect(document.querySelector('[data-testid="channels-connection-accept-loss"]')).toBeNull();
       expect(document.querySelector('[data-testid="channels-connection-delete"]')).not.toBeNull();
       await pressByTestId('channels-connection-delete');
@@ -8503,7 +9060,7 @@ describe('Channels connection lifecycle actions', () => {
           action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete,
           input: {
             connectionId: 'connection-1',
-            expectedRevision: 2,
+            expectedRevision,
           },
         }));
       });
@@ -8511,9 +9068,98 @@ describe('Channels connection lifecycle actions', () => {
       await fixture.dispose();
     }
   });
+
+
 });
 
 describe('Channels offline Account-local binding policy', () => {
+  const machineRecoveryReason = 'Connect the selected machine to continue.';
+  const offlineMachinePresentation = {
+    renderIcon: () => null,
+    readMachineResourceRecovery: () => ({ description: machineRecoveryReason }),
+  } satisfies PluginUiPresentationHost;
+  const readOfflineMachineResource = async () => {
+    throw new Error('The offline Machine cannot read Resources');
+  };
+
+  describe.each([
+    { operation: 'connection', action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate },
+    { operation: 'binding', action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled },
+    { operation: 'accept', action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve },
+    { operation: 'discard', action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve },
+  ] as const)('$operation admission', ({ operation, action }) => {
+    it.each(['Off', 'Ask', 'Allow'] as const)('honors the host %s decision before an offline Collection write', async policy => {
+      const account = createOfflineChannelStateFixture();
+      const ambiguous = offlineAmbiguousDeliveryRow();
+      if (operation === 'accept' || operation === 'discard') account.deliveries.rows.set(ambiguous.rowId, ambiguous);
+      let answer: ((admitted: boolean) => void) | undefined;
+      // Admission crosses the host IPC boundary. Saved-policy evaluation stays
+      // with the real host; this surface consumes its refusal/approval result.
+      const admitAction = vi.fn<NonNullable<PluginUiTestkitHostHandlers['admitAction']>>(async () => {
+        if (policy === 'Off') throw new PluginError({ code: 'action_disabled' });
+        if (policy === 'Ask') return await new Promise<boolean>(resolve => { answer = resolve; });
+        return true;
+      });
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'channels-offline-admission', mountNonce: 'channels-offline-admission' },
+        authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+        surface: renderSurface,
+        surfaceContext: operation === 'binding' ? createChannelsPageSurfaceContext() : createChannelsSurfaceContext(),
+        ...(operation === 'binding' ? { subPath: 'binding-1' } : {}),
+        adapter: createChannelsSemanticAdapter(account.dataClient),
+        handlers: { admitAction },
+      });
+      const row = () => operation === 'connection'
+        ? account.collection.rows.get('connection-1')
+        : operation === 'binding'
+          ? account.collection.rows.get('binding-1')
+          : account.deliveries.rows.get(ambiguous.rowId);
+      const originalRevision = row()?.revision;
+      const submit = async () => {
+        if (operation === 'connection') {
+          await pressByTestId('channels-connection-save');
+        } else if (operation === 'binding') {
+          await fixture.press(await fixture.findByRole('button', { name: 'Turn on' }));
+        } else {
+          await pressByTestId(`channels-delivery-resolution-${operation}-${OFFLINE_AMBIGUOUS_CUSTODY_ID}`);
+        }
+      };
+      try {
+        if (operation === 'connection') {
+          await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-connection-1"]')).not.toBeNull());
+          await pressByTestId('channels-connection-connection-1');
+          await pressByTestId('channels-connection-enabled');
+        } else if (operation !== 'binding') {
+          await pressButtonWithAccessibleLabelFragment('Example conversation');
+          await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-delivery-resolution-controls"]')).not.toBeNull());
+          await openDeliveryDecision(OFFLINE_AMBIGUOUS_CUSTODY_ID);
+        }
+        await submit();
+        if (policy !== 'Allow') {
+          expect(row()?.revision).toBe(originalRevision);
+          expect(account.collection.batches).toHaveLength(0);
+        }
+        await vi.waitFor(() => expect(admitAction).toHaveBeenCalledWith(expect.objectContaining({ action })));
+        if (policy === 'Ask') {
+          await act(async () => { answer?.(false); });
+          expect(row()?.revision).toBe(originalRevision);
+          await submit();
+          await vi.waitFor(() => expect(admitAction).toHaveBeenCalledTimes(2));
+          expect(row()?.revision).toBe(originalRevision);
+          await act(async () => { answer?.(true); });
+        }
+        if (policy !== 'Off') {
+          await vi.waitFor(() => expect(row()?.revision).toBe((originalRevision ?? 0) + 1));
+          expect(row()?.value.payload).toMatchObject(operation === 'connection'
+            ? { enabled: false }
+            : operation === 'binding'
+              ? { enabled: true }
+              : { state: 'resolved', outcome: operation === 'accept' ? 'accepted' : 'discarded' });
+        }
+      } finally { await fixture.dispose(); }
+    });
+  });
+
   it('does not present an unread Resource as retained binding details after its first read fails', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-unread', mountNonce: 'channels-unread' },
@@ -8533,33 +9179,122 @@ describe('Channels offline Account-local binding policy', () => {
   it.each([false, true])('explains unavailable linking and keeps Account conversations reachable (Resource method installed: %s)', async (resourceMethodInstalled) => {
     const account = createOfflineChannelStateFixture();
     const openedSurfaces: string[] = [];
-    const unavailableMessage = 'NLDW6-3-11-20 · f759 is unavailable for this operation.';
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-offline-link', mountNonce: 'channels-offline-link' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsPageSurfaceContext(),
+      surfaceContext: { ...createChannelsPageSurfaceContext(), machineExecutionReady: false },
       subPath: 'link',
-      adapter: createChannelsSemanticAdapter(account.dataClient),
+      adapter: createChannelsSemanticAdapter(account.dataClient, offlineMachinePresentation),
       handlers: {
-        ...(resourceMethodInstalled ? { readResource: async () => {
-          throw new PluginError({ code: 'unavailable', message: unavailableMessage, retryable: false,
-            diagnostics: [{ code: 'host_api_method_unavailable:readResource', severity: 'error' }] });
-        } } : {}),
+        ...(resourceMethodInstalled ? { readResource: readOfflineMachineResource } : {}),
         openSurface: ({ subPath }) => { openedSurfaces.push(subPath ?? ''); },
       },
     });
     try {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-link-unavailable"]')).not.toBeNull());
-      if (resourceMethodInstalled) await expect(fixture.getByText(unavailableMessage)).resolves.toBeDefined();
+      if (resourceMethodInstalled) await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Show all conversations' }));
       expect(openedSurfaces).toEqual(['']);
       expect(account.collection.batches).toHaveLength(0);
     } finally { await fixture.dispose(); }
   });
 
-  it('edits the Account-decidable binding policy through the shared transition and CAS owner without a daemon', async () => {
+  it('shows the Machine refusal on the empty Channels page in place of Connect a bot', async () => {
+    const addMachine = vi.fn();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'channels-offline-empty', mountNonce: 'channels-offline-empty' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(emptyDataClient, {
+        ...offlineMachinePresentation,
+        readMachineResourceRecovery: () => ({
+          description: machineRecoveryReason,
+          action: { label: 'Add a machine', onPress: addMachine },
+        }),
+      }),
+      handlers: { readResource: readOfflineMachineResource },
+    });
+    try {
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-page-no-bots"]')).not.toBeNull());
+      expect(document.querySelector('[data-testid="channels-page-connect-bot"]')).toBeNull();
+      await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Add a machine' }));
+      expect(addMachine).toHaveBeenCalledOnce();
+    } finally { await fixture.dispose(); }
+  });
+
+  // Settings → Connections is where "Connect a bot" lands. Without its Machine the page keeps its identity and says
+  // why no bot can be added here, instead of an empty list with no way forward (DESIGN-LAB-COMPARE-1129).
+  it('names the page and explains why a bot cannot be added while the Machine is unavailable', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'channels-offline-connect', mountNonce: 'channels-offline-connect' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: { ...createChannelsSurfaceContext(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(emptyDataClient, offlineMachinePresentation),
+      handlers: { readResource: readOfflineMachineResource },
+    });
+    try {
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-unavailable"]')).not.toBeNull());
+      expect(document.querySelector('[data-testid="channels-settings-header"]')).not.toBeNull();
+      await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    { enabled: false, narrowing: false },
+    { enabled: true, narrowing: false },
+    { enabled: true, narrowing: true },
+  ])('saves host-admitted Account policy without a second local confirmation (enabled: $enabled, narrowing: $narrowing)', async ({ enabled, narrowing }) => {
     const account = createOfflineChannelStateFixture();
+    const retained = offlineBindingRow();
+    account.collection.rows.set('binding-1', {
+      ...retained,
+      value: { ...retained.value, payload: { ...retained.value.payload, enabled } },
+    });
+    // Host admission is the IPC boundary. This fixture supplies its settled
+    // answer; the host owner's tests decide whether that answer needs a dialog.
+    const admitAction = vi.fn(async () => true);
+    const confirm = vi.fn(async () => false);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'channels-local-policy-admission', mountNonce: 'channels-local-policy-admission' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'binding-1',
+      adapter: createChannelsSemanticAdapter(account.dataClient, undefined, { overlays: true }),
+      handlers: { admitAction, confirm },
+    });
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Edit binding' }));
+      if (narrowing) await chooseFieldOption('Incoming messages', 'Direct mentions only');
+      else await fixture.press(await fixture.getByRole('radio', {
+        name: 'Eligible refusals', state: { checked: false },
+      }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
+      await vi.waitFor(() => expect(account.collection.rows.get('binding-1')?.revision).toBe(6));
+      expect(confirm).not.toHaveBeenCalled();
+      expect(admitAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
+        input: expect.objectContaining({
+          bindingId: 'binding-1', expectedRevision: 5, enabled,
+          inputMode: narrowing ? 'directMentionsOnly' : 'allAllowedMessages',
+          senderFeedback: narrowing ? 'off' : 'eligibleRefusals',
+        }),
+      }));
+      expect(account.collection.batches).toHaveLength(1);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('admits widening Account-local policy through the host before the shared transition and CAS owner', async () => {
+    const account = createOfflineChannelStateFixture();
+    const retained = offlineBindingRow();
+    account.collection.rows.set('binding-1', {
+      ...retained,
+      value: { ...retained.value, payload: { ...retained.value.payload, enabled: true } },
+    });
     const decisions: unknown[] = [];
     let answer: ((accepted: boolean) => void) | undefined;
     const fixture = await createPluginUiTestkit({
@@ -8570,7 +9305,7 @@ describe('Channels offline Account-local binding policy', () => {
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(account.dataClient, undefined, { overlays: true }),
       handlers: {
-        confirm: async request => {
+        admitAction: async request => {
           decisions.push(request);
           return await new Promise<boolean>(resolve => { answer = resolve; });
         },
@@ -8581,7 +9316,7 @@ describe('Channels offline Account-local binding policy', () => {
     try {
       // Proves the cold-offline read path reached the canonical Account rows
       // before any assertion about what the surface offers to edit.
-      await expect(fixture.getByRole('button', { name: 'Turn on' })).resolves.toBeDefined();
+      await expect(fixture.getByRole('button', { name: 'Edit binding' })).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Edit binding' }));
       await chooseFieldOption('Incoming messages', 'Direct mentions only');
       await fixture.press(await fixture.getByRole('radio', {
@@ -8594,6 +9329,10 @@ describe('Channels offline Account-local binding policy', () => {
       }));
       await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
       await vi.waitFor(() => expect(decisions).toHaveLength(1));
+      expect(decisions[0]).toMatchObject({
+        action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
+        input: { bindingId: 'binding-1', expectedRevision: 5, enabled: true, allowBotSenders: true },
+      });
       expect(account.collection.batches).toHaveLength(0);
       await act(async () => { answer?.(false); });
       expect(account.collection.batches).toHaveLength(0);
@@ -8611,7 +9350,7 @@ describe('Channels offline Account-local binding policy', () => {
         // The shared transition owns the epoch: sender feedback alone never
         // advances it, the input-mode and bot-sender changes do exactly once.
         authorityEpoch: 2,
-        enabled: false,
+        enabled: true,
       });
       expect(document.querySelector('[data-testid="channels-binding-saved-pending-machine-reconciliation"]'))
         .not.toBeNull();
@@ -8637,6 +9376,7 @@ describe('Channels offline Account-local binding policy', () => {
       surfaceContext: createChannelsSurfaceContext(),
       adapter: createChannelsSemanticAdapter(account.dataClient),
       handlers: {
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -8651,7 +9391,7 @@ describe('Channels offline Account-local binding policy', () => {
 
       await vi.waitFor(() => {
         expect(account.deliveries.rows.get(OFFLINE_AMBIGUOUS_CUSTODY_ID)?.value.payload)
-          .toMatchObject({ state: 'resolvedDiscarded' });
+          .toMatchObject({ state: 'resolved', outcome: 'discarded' });
       });
       expect(account.deliveries.rows.get(OFFLINE_AMBIGUOUS_CUSTODY_ID)?.revision).toBe(4);
     } finally {
@@ -8659,7 +9399,7 @@ describe('Channels offline Account-local binding policy', () => {
     }
   });
 
-  it('recovers an archived-destination delivery through the retained provider evidence', async () => {
+  it('shows the archived destination without offering to resend retained delivery', async () => {
     const account = createOfflineChannelStateFixture();
     const recoverable = offlineArchiveRecoverableDeliveryRow();
     account.deliveries.rows.set(recoverable.rowId, recoverable);
@@ -8680,19 +9420,14 @@ describe('Channels offline Account-local binding policy', () => {
       await vi.waitFor(() => {
         expect(document.querySelector(
           `[data-testid="channels-delivery-resolution-retry-${OFFLINE_AMBIGUOUS_CUSTODY_ID}"]`,
-        )).not.toBeNull();
+        )).toBeNull();
       });
       // The two terminal settlements are for a possible external effect; an
       // authoritative no-effect refusal must not offer them.
       expect(document.querySelector(
         `[data-testid="channels-delivery-resolution-accept-${OFFLINE_AMBIGUOUS_CUSTODY_ID}"]`,
       )).toBeNull();
-      await pressByTestId(`channels-delivery-resolution-retry-${OFFLINE_AMBIGUOUS_CUSTODY_ID}`);
-
-      await vi.waitFor(() => {
-        expect(account.deliveries.rows.get(OFFLINE_AMBIGUOUS_CUSTODY_ID)?.value.payload)
-          .toMatchObject({ state: 'ready', attemptCount: 0 });
-      });
+      expect(account.deliveries.rows.get(OFFLINE_AMBIGUOUS_CUSTODY_ID)).toEqual(recoverable);
     } finally {
       await fixture.dispose();
     }
@@ -8738,7 +9473,7 @@ describe('Channels offline Account-local binding policy', () => {
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(account.dataClient),
       handlers: {
-        confirm: async () => true,
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -8809,7 +9544,7 @@ describe('Channels offline Account-local binding policy', () => {
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(account.dataClient),
       handlers: {
-        confirm: async () => true,
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -8860,7 +9595,7 @@ describe('Channels offline Account-local binding policy', () => {
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(account.dataClient, undefined, { overlays: true }),
       handlers: {
-        confirm: async () => true,
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -8914,7 +9649,7 @@ describe('Channels offline Account-local binding policy', () => {
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(account.dataClient, undefined, { overlays: true }),
       handlers: {
-        confirm: async () => true,
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -9015,7 +9750,7 @@ describe('Channels offline Account-local sender revocation', () => {
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(account.dataClient),
       handlers: {
-        confirm: async () => true,
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -9116,16 +9851,20 @@ describe('Channels Session destination', () => {
     sessionConversations: ResourceContent | 'unavailable',
     openSurface?: (view: unknown) => Promise<void>,
     executeAction?: PluginUiHostApi['executeAction'],
+    launchInput?: RenderContext['launchInput'],
+    presentActionFailure?: PluginUiHostApi['presentActionFailure'],
   ) {
     const surface = createSessionConversationsContext('session-under-test');
     const baseHostApi = createHostApiStub(surface);
     const hostApi = createHostApiStub(surface, {
       version: () => ({
         ...baseHostApi.version(),
-        methods: ['readResource', 'openSurface', ...(executeAction === undefined ? [] : ['executeAction' as const])],
+        methods: ['readResource', 'openSurface', ...(executeAction === undefined ? [] : ['executeAction' as const]),
+          ...(presentActionFailure === undefined ? [] : ['presentActionFailure' as const])],
       }),
       ...(openSurface === undefined ? {} : { openSurface: openSurface as never }),
       ...(executeAction === undefined ? {} : { executeAction }),
+      ...(presentActionFailure === undefined ? {} : { presentActionFailure }),
       readResource: async (resource) => {
         const localId = resourceFixtureLocalId(resource);
         if (localId === 'session-conversations-v1') {
@@ -9146,10 +9885,28 @@ describe('Channels Session destination', () => {
       surface,
       hostApi,
       signal: new AbortController().signal,
+      launchInput,
     } satisfies RenderContext);
     const entry = renderSurface(context) as ReactElement<{ dataClient?: PluginUiDataClient }>;
     return await mountThroughReactNativeWebAsync(cloneElement(entry, { dataClient: emptyDataClient }));
   }
+
+  it('lets the Connections inspector scroll the conversation rows and their expanded details', async () => {
+    const mount = await mountSessionDestination(
+      sessionConversationsResource, undefined, undefined, CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
+    );
+    try {
+      await vi.waitFor(() => expect(mount.container.textContent).toContain('Example conversation'));
+      const row = mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation:binding-session-1"]')!;
+      await act(async () => { row.click(); });
+      expect(mount.container.textContent).toContain('Direct mentions only');
+      for (let node = row.parentElement; node && node !== mount.container; node = node.parentElement) {
+        expect(getComputedStyle(node).overflowY).not.toMatch(/auto|scroll/);
+      }
+    } finally {
+      mount.unmount();
+    }
+  });
 
   it('keeps the Session conversation unchanged and quiet on host confirmation decline, but shows authorization denial', async () => {
     const refusals = [
@@ -9157,16 +9914,20 @@ describe('Channels Session destination', () => {
       Object.assign(new Error('denied'), { code: 'denied', diagnostics: ['plugin_action_scope_denied'] }),
     ];
     const executeAction = vi.fn(async () => { throw refusals.shift(); });
-    const mount = await mountSessionDestination(sessionConversationsResource, undefined, executeAction);
+    const presentActionFailure = vi.fn<NonNullable<PluginUiHostApi['presentActionFailure']>>(async () => ({
+      reason: 'Conversation access denied.', nextStep: null, technicalDetails: [],
+    }));
+    const mount = await mountSessionDestination(sessionConversationsResource, undefined, executeAction, undefined, presentActionFailure);
     try {
       await vi.waitFor(() => expect(mount.container.querySelector('[data-testid="channels-session-conversation:binding-session-1"]')).not.toBeNull());
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation:binding-session-1"]')?.click(); });
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation-unlink:binding-session-1"]')?.click(); });
       await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
-      expect(mount.container.textContent).not.toContain('That didn’t go through');
+      expect(presentActionFailure).not.toHaveBeenCalled();
       expect(mount.container.querySelector('[data-testid="channels-session-conversation:binding-session-1"]')).not.toBeNull();
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation-unlink:binding-session-1"]')?.click(); });
-      await vi.waitFor(() => expect(mount.container.textContent).toContain('That didn’t go through'));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'denied' }), expect.anything()));
+      expect(mount.container.textContent).toContain('Conversation access denied.');
     } finally { mount.unmount(); }
   });
 
@@ -9265,7 +10026,7 @@ describe('Channels Session destination', () => {
       watchResource: async (resource, listener) => {
         const localId = resourceFixtureLocalId(resource);
         if (localId === 'session-conversations-v1') deliver = listener;
-        return { dispose: () => {} };
+        return { subscriptionId: localId === 'session-conversations-v1' ? 'sub-1' : localId, dispose() {} };
       },
     });
     const context = Object.freeze({
@@ -9476,18 +10237,22 @@ describe('Channels Session tab (round 2)', () => {
     deletionState: 'none',
     ...overrides,
   });
-  const botConnections = (() => {
+  const botConnectionsList = (() => {
     const decoded = JSON.parse(new TextDecoder().decode(connectionsResource.bytes)) as { connections: Record<string, unknown>[] };
-    return jsonResource({
-      connections: decoded.connections.map((connection) => ({ ...connection, integrationPrincipalLabel: '@happier_ops_bot' })),
-    }, 'c');
+    return decoded.connections.map((connection) => ({ ...connection, integrationPrincipalLabel: '@happier_ops_bot' }));
   })();
+  const withSessionConnections = (resource: ResourceContent): ResourceContent => {
+    const decoded = JSON.parse(new TextDecoder().decode(resource.bytes)) as Record<string, unknown>;
+    if ('connections' in decoded) return resource;
+    return { ...resource, bytes: new TextEncoder().encode(JSON.stringify({ ...decoded, connections: botConnectionsList })) };
+  };
   const threeConversations = jsonResource({
     bindings: [
       sessionBinding({ bindingId: 'binding-need', endpoint: { audience: 'direct', label: 'Leeroy Brun' } }),
       sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
       sessionBinding({ bindingId: 'binding-paused', endpoint: { audience: 'shared', label: 'Ops on-call' }, enabled: false }),
     ],
+    connections: botConnectionsList,
     attention: [
       { bindingId: 'binding-need', reason: 'providerCredentialInvalid' },
       { bindingId: 'binding-paused', reason: 'bindingDisabled' },
@@ -9497,35 +10262,102 @@ describe('Channels Session tab (round 2)', () => {
   async function mountSessionTab(input: Readonly<{
     conversations: ResourceContent;
     executeAction?: (input: PluginUiTestkitExecuteActionInput) => JsonValue | Promise<JsonValue>;
+    presentActionFailure?: NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>;
     opened?: (readonly [string, string])[];
     readConversations?: () => ResourceContent | Promise<ResourceContent>;
+    confirm?: NonNullable<PluginUiTestkitHostHandlers['confirm']>;
+    inInspector?: boolean;
   }>) {
     return await createPluginUiTestkit({
       identity: { instanceId: 'fixture-session-tab', mountNonce: 'fixture-session-tab' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: sessionTabSurface(),
+      ...(input.inInspector ? { launchInput: CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT } : {}),
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { paneHeader: true, overlays: true }),
       handlers: {
+        ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
         ...(input.executeAction === undefined ? {} : { executeAction: input.executeAction }),
+        ...(input.presentActionFailure === undefined ? {} : { presentActionFailure: input.presentActionFailure }),
         openSurface: ({ view, subPath }) => {
           input.opened?.push([typeof view === 'string' ? view : view.localId, subPath ?? '']);
         },
         readResource: async ({ resource }) => {
           const localId = resourceFixtureLocalId(resource);
-          if (localId === 'session-conversations-v1') return input.readConversations?.() ?? input.conversations;
-          if (localId === CONNECTIONS_RESOURCE.localId) return botConnections;
+          if (localId === 'session-conversations-v1') {
+            const resolved = await (input.readConversations?.() ?? input.conversations);
+            return withSessionConnections(resolved);
+          }
           throw new Error(`Unexpected Resource: ${localId}`);
         },
       },
     });
   }
 
+  it.each([false, true])('selects across Session groups and preserves a typed per-row pause failure (inspector=%s)', async (inInspector) => {
+    const conversations = jsonResource({ bindings: [
+      sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
+      sessionBinding({ bindingId: 'binding-paused', enabled: false, endpoint: { audience: 'shared', label: 'Ops on-call' } }),
+    ] }, 'b');
+    const executeAction = vi.fn(async ({ input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-paused') {
+        throw new PluginError({ code: 'channels_binding_set_enabled_conflict', details: { requestId: 'bulk-row-conflict', effectAttempted: false } });
+      }
+      return { kind: 'updated' };
+    });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({
+      reason: 'This conversation changed.', nextStep: null, technicalDetails: [],
+    }));
+    const fixture = await mountSessionTab({ conversations, executeAction, presentActionFailure, inInspector });
+    try {
+      await selectConversationRows('channels-session-conversation:binding-live');
+      expect(document.querySelectorAll('[data-testid="channels-binding-selection-actions"]')).toHaveLength(1);
+      await fixture.press(await fixture.getByRole('button', { name: 'Pause selected' }));
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+      expect(executeAction.mock.calls.map(([request]) => request.input)).toEqual([
+        { bindingId: 'binding-live', expectedRevision: 3, enabled: false },
+        { bindingId: 'binding-paused', expectedRevision: 3, enabled: false },
+      ]);
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ errorCode: 'channels_binding_set_enabled_conflict', requestId: 'bulk-row-conflict', effectAttempted: false }),
+      })));
+      await expect(fixture.getByText('This conversation changed.')).resolves.toBeDefined();
+      expect(document.querySelector('[data-testid="channels-binding-selection-result-binding-paused"]')?.textContent).toContain('Ops on-call');
+      expect(document.body.textContent).toContain('1 completed');
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    ['Resume selected', true], ['Unlink selected', true], ['Unlink selected', false],
+  ] as const)('runs the embedded %s selection with count confirmation=%s', async (verb, confirmed) => {
+    const conversations = jsonResource({ bindings: [
+      sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
+      sessionBinding({ bindingId: 'binding-paused', enabled: false, endpoint: { audience: 'shared', label: 'Ops on-call' } }),
+    ] }, 'b');
+    const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => ({ kind: 'updated' }));
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>(async () => confirmed);
+    const fixture = await mountSessionTab({ conversations, executeAction, confirm });
+    try {
+      await selectConversationRows('channels-session-conversation:binding-live');
+      await fixture.press(await fixture.getByRole('button', { name: verb }));
+      if (verb === 'Unlink selected') await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('2') })));
+      if (!confirmed) { expect(executeAction).not.toHaveBeenCalled(); return; }
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+      expect(executeAction.mock.calls.map(([request]) => ({ action: request.action, input: request.input }))).toEqual([
+        { action: verb === 'Unlink selected' ? CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete : CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+          input: { bindingId: 'binding-live', expectedRevision: 3, ...(verb === 'Unlink selected' ? {} : { enabled: true }) } },
+        { action: verb === 'Unlink selected' ? CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete : CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+          input: { bindingId: 'binding-paused', expectedRevision: 3, ...(verb === 'Unlink selected' ? {} : { enabled: true }) } },
+      ]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('groups the conversations as Needs you, Live and Paused, each row naming its bot, and says the cause once', async () => {
     const fixture = await mountSessionTab({ conversations: threeConversations });
     try {
       await expect(fixture.findByRole('button', { name: 'happier-dev' })).resolves.toBeDefined();
       await expect(fixture.getByText('Needs you')).resolves.toBeDefined();
+      await expect(fixture.getByText('1 needs you · 3 conversations')).resolves.toBeDefined();
       await expect(fixture.getByText('Live')).resolves.toBeDefined();
       await expect(fixture.getByText('Paused')).resolves.toBeDefined();
       await expect(fixture.getByText('Connected Account credential needs attention')).resolves.toBeDefined();
@@ -9580,11 +10412,44 @@ describe('Channels Session tab (round 2)', () => {
     }
   });
 
+  it.each([
+    ['Pause', 'channels_binding_set_enabled_conflict'],
+    ['Unlink happier-dev', 'channels_binding_delete_conflict'],
+  ])('passes the typed %s refusal to the Action presenter and refreshes without repeating the write', async (button, code) => {
+    const requestId = 'channels-binding-conflict';
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+    const executeAction = vi.fn(async () => {
+      throw new PluginError({ code, failureCause, details: { requestId, effectAttempted: false } });
+    });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({
+      reason: 'The conversation changed.', nextStep: null, technicalDetails: [
+        { key: 'requestId', label: 'Request ID', value: requestId },
+      ],
+    }));
+    const readConversations = vi.fn(() => threeConversations);
+    const fixture = await mountSessionTab({ conversations: threeConversations, executeAction, presentActionFailure, readConversations });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'happier-dev' }));
+      await fixture.press(await fixture.getByRole('button', { name: button }));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ errorCode: code, requestId, effectAttempted: false, failureCause }),
+      })));
+      await vi.waitFor(async () => {
+        await expect(fixture.getByText('The conversation changed.')).resolves.toBeDefined();
+      });
+      const reads = readConversations.mock.calls.length;
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      await vi.waitFor(() => expect(readConversations.mock.calls.length).toBeGreaterThan(reads));
+      expect(executeAction).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('resumes a paused conversation and submits unlink to the shared Action policy without a local confirm', async () => {
     const executeAction = vi.fn(async () => ({}) as JsonValue);
     const fixture = await mountSessionTab({ conversations: threeConversations, executeAction });
     try {
-      await fixture.press(await fixture.findByRole('button', { name: 'Ops on-call' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Resume' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -9593,6 +10458,7 @@ describe('Channels Session tab (round 2)', () => {
         }));
       });
 
+      await fixture.press(await fixture.findByRole('button', { name: 'Ops on-call' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Unlink Ops on-call' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -9615,7 +10481,8 @@ describe('Channels Session tab (round 2)', () => {
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'happier-dev' }));
       await expect(fixture.getByText('Last reply')).resolves.toBeDefined();
-      const expected = new Intl.DateTimeFormat(sessionTabSurface().locale, { hour: '2-digit', minute: '2-digit' }).format(atMs);
+      // The row's time is the conversation time owner's: the locale's own hour form ("9:22", never a padded "09:22").
+      const expected = formatConversationTime(atMs, sessionTabSurface().locale);
       expect(document.body.textContent?.match(/Last reply.{0,24}/u)?.[0]).toContain(expected);
     } finally {
       await fixture.dispose();
@@ -9627,7 +10494,8 @@ describe('Channels Session tab (round 2)', () => {
     const fixture = await mountSessionTab({ conversations: threeConversations, opened });
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Link a conversation' }));
-      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/connection-1']));
+      // The Session the "+" was pressed in travels with the journey, so it is not chosen twice.
+      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/connection-1/session/session-under-test']));
     } finally {
       await fixture.dispose();
     }
@@ -9642,7 +10510,7 @@ describe('Channels Session tab (round 2)', () => {
       // The header "+" and the empty state's primary: the add sits in the same place before and after the first link.
       expect(links.length).toBe(2);
       await fixture.press(links[links.length - 1]!);
-      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/connection-1']));
+      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/connection-1/session/session-under-test']));
     } finally {
       await fixture.dispose();
     }
@@ -9744,7 +10612,6 @@ describe('Channels collapsed row identity', () => {
       integrationPrincipalLabel: 'Team bot',
       enabled: true,
       deletionState: 'none',
-      maximumObservationAgeMs: 60_000,
       attention: {
         historyGap: null,
         pollFailure: null,
@@ -9768,7 +10635,6 @@ describe('Channels collapsed row identity', () => {
       selectedTransport: 'checkpointedPull',
       enabled: true,
       deletionState: 'none',
-      maximumObservationAgeMs: 60_000,
       attention: {
         historyGap: null,
         pollFailure: null,
@@ -9824,6 +10690,71 @@ describe('Channels collapsed row identity', () => {
       };
     });
   }
+
+  it('windows the phone index and reads Session activity for mounted conversations', async () => {
+    // READY204 has 119 bindings, 46 of which are index rows. The remaining
+    // bindings are router children, which the index already excludes.
+    const entries = Array.from({ length: 119 }, (_, index) => {
+      const key = String(index).padStart(3, '0');
+      return {
+        bindingId: `binding-window-${key}`, revision: 1, connectionId: 'connection-1',
+        ...(index < 46 ? {} : { parentBindingId: 'binding-window-000' }),
+        endpoint: { audience: 'direct', label: `Conversation ${key}` },
+        target: { kind: 'session', summary: 'Session', sessionId: `session-window-${key}` },
+        inputMode: 'allAllowedMessages', deliveryMode: 'repliesOnly', approval: { kind: 'off' },
+        enabled: true, deletionState: 'none',
+      };
+    });
+    const viewport = { top: 0, bottom: 390 };
+    const sessionReads: string[] = [];
+    let reply = 'Initial reply';
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-index-window', mountNonce: 'phone-index-window' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: '',
+      adapter: createChannelsSemanticAdapter(emptyDataClient, {
+        ...focusTransferPresentationHost(),
+        createScrollActivityTracker: () => ({
+          onScroll() {}, onLayout() {}, onContentSizeChange() {},
+          subscribe: () => () => {},
+          getWindow: () => viewport,
+          measureSpan: async () => ({ top: 0 }),
+          invalidateLayout() {}, getLayoutRevision: () => 0,
+        }),
+      }),
+      handlers: {
+        readResource: bindingResourceReader(() => jsonResource({ bindings: entries }, '8')),
+        watchSession: () => {},
+        readSession: ({ sessionId }) => {
+          sessionReads.push(sessionId);
+          return {
+            sessionId, lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
+            workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' },
+            latestActivity: { kind: 'ready', text: sessionId === 'session-window-000' ? reply : 'Other reply', createdAt: 1000 },
+          };
+        },
+      },
+    });
+    try {
+      const firstRow = () => collapsedRowByIdentity('channels-page-row-binding-window-000');
+      await vi.waitFor(async () => { expect((await firstRow()).text).toContain('Initial reply'); });
+      const mounted = document.querySelectorAll('[data-testid^="channels-page-row-binding-window-"]');
+      const windowRowLimit = Math.floor(viewport.bottom / HAPPIER_PAGE_METRICS.rowMinHeightPx) + 1;
+      expect(mounted.length, 'mounted phone rows').toBeLessThanOrEqual(windowRowLimit);
+      expect(new Set(sessionReads).size, 'Sessions read by the phone index').toBe(mounted.length);
+      expect(document.querySelector('[data-testid="channels-page-row-binding-window-045"]')).toBeNull();
+      reply = 'Updated reply';
+      sessionReads.length = 0;
+      await act(async () => { fixture.invalidateSession('session-window-000', `sha256:${'a'.repeat(64)}`); });
+      await vi.waitFor(async () => { expect((await firstRow()).text).toContain('Updated reply'); });
+      expect(sessionReads).toEqual(['session-window-000']);
+      expect(document.querySelector('[data-testid="channels-page-bots"]')).not.toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
+  });
 
   it('names each linked conversation by its endpoint label or short identity, and its page by its bot', async () => {
     const mountAt = async (subPath: string, instance: string) => await createPluginUiTestkit({
@@ -10020,6 +10951,7 @@ describe('Channels collapsed row identity', () => {
       surfaceContext: createChannelsSurfaceContext(),
       adapter: createChannelsSemanticAdapter(account.dataClient),
       handlers: {
+        admitAction: async () => true,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
       },
     });
@@ -10043,7 +10975,8 @@ describe('Channels collapsed row identity', () => {
       await pressByTestId(`channels-delivery-resolution-accept-${OFFLINE_AMBIGUOUS_CUSTODY_ID}`);
       await vi.waitFor(() => {
         expect(account.deliveries.rows.get(OFFLINE_AMBIGUOUS_CUSTODY_ID)?.value.payload).toMatchObject({
-          state: 'resolvedAccepted',
+          state: 'resolved',
+          outcome: 'accepted',
           endpoint: { kind: 'direct', id: 'chat-1' },
         });
       });
@@ -10281,7 +11214,6 @@ describe('Channels first connection continuation', () => {
         integrationPrincipalLabel: 'Example conversation',
         enabled: true,
         deletionState: 'none',
-        maximumObservationAgeMs: 60_000,
         attention: {
           historyGap: null,
           providerReadiness: null,
@@ -10367,7 +11299,7 @@ describe('Channels first connection continuation', () => {
       // the incumbent binding journey opens with the new connection selected
       // and no second connection mutation is dispatched.
       await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
-      await fixture.press(await fixture.getByRole('button', { name: 'Search endpoints' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve,
@@ -10488,7 +11420,7 @@ describe('Channels page (the one owner of linked conversations)', () => {
       await vi.waitFor(async () => { await hidden.fixture.getByText('Example conversation'); });
       // The bot's one cause reads as it does beside the column: one label, not the cause's own words.
       expect(document.body.textContent).toContain('Bot needs you');
-      expect(document.body.textContent).not.toContain('Polling needs attention');
+      expect(document.body.textContent).not.toContain('Connection needs attention');
     } finally {
       await hidden.fixture.dispose();
     }
@@ -10503,6 +11435,8 @@ describe('Channels page (the one owner of linked conversations)', () => {
     readResource?: NonNullable<PluginUiTestkitHostHandlers['readResource']>;
     executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue>;
     surfaceContext?: ReturnType<typeof createChannelsSurfaceContext>;
+    confirm?: NonNullable<PluginUiTestkitHostHandlers['confirm']>;
+    presentActionFailure?: NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>;
   }>) {
     const openedSurfaces: (readonly [string, string])[] = [];
     const fixture = await createPluginUiTestkit({
@@ -10513,6 +11447,8 @@ describe('Channels page (the one owner of linked conversations)', () => {
       subPath: input.subPath,
       adapter: createChannelsSemanticAdapter(),
       handlers: {
+        ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
+        ...(input.presentActionFailure === undefined ? {} : { presentActionFailure: input.presentActionFailure }),
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
         executeAction: input.executeAction ?? (async ({ action }) => {
           throw new Error(`Unexpected mounted Action: ${String(action)}`);
@@ -10530,6 +11466,93 @@ describe('Channels page (the one owner of linked conversations)', () => {
     });
     return { fixture, openedSurfaces };
   }
+
+  it.each(['Pause selected', 'Resume selected', 'Unlink selected'])('runs %s for the selected standalone conversations through existing Actions', async (verb) => {
+    const bindings = jsonResource({ bindings: ['Alpha', 'Beta', 'Retiring'].map((label, index) => ({
+      bindingId: `binding-${index + 1}`, revision: index + 3, connectionId: 'connection-1',
+      endpoint: { audience: 'shared', label }, target: { kind: 'session', summary: 'session-7' },
+      inputMode: 'addressedMessages', deliveryMode: 'repliesOnly', approval: { kind: 'off' },
+      enabled: index === 0, deletionState: index === 2 ? 'finalizingDelete' : 'none',
+    })) }, 'b');
+    const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => ({ kind: 'updated' }));
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>(async () => true);
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, confirm,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      expect(document.querySelectorAll('[data-testid="channels-binding-selection-actions"]')).toHaveLength(1);
+      expect(executeAction).not.toHaveBeenCalled();
+      await fixture.press(await fixture.getByRole('button', { name: verb }));
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+      for (const [index, request] of executeAction.mock.calls.entries()) {
+        expect(request[0]).toMatchObject({
+          action: verb === 'Unlink selected' ? CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete : CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+          input: { bindingId: `binding-${index + 1}`, expectedRevision: index + 3,
+            ...(verb === 'Unlink selected' ? {} : { enabled: verb === 'Resume selected' }) },
+        });
+      }
+      if (verb === 'Unlink selected') expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('2') }));
+      else expect(confirm).not.toHaveBeenCalled();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('does not unlink any selected conversation when the count confirmation is declined', async () => {
+    const decoded = JSON.parse(new TextDecoder().decode(bindingsResource.bytes)) as { bindings: Record<string, unknown>[] };
+    const bindings = jsonResource({ bindings: [decoded.bindings[0], { ...decoded.bindings[0], bindingId: 'binding-2' }] }, 'd');
+    const executeAction = vi.fn(async (): Promise<JsonValue> => ({}));
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>(async () => false);
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, confirm,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      await fixture.press(await fixture.getByRole('button', { name: 'Unlink selected' }));
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      expect(executeAction).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('2 selected');
+    } finally { await fixture.dispose(); }
+  });
+
+  it('presents a typed count-confirmation failure without dispatching an unlink', async () => {
+    const decoded = JSON.parse(new TextDecoder().decode(bindingsResource.bytes)) as { bindings: Record<string, unknown>[] };
+    const bindings = jsonResource({ bindings: [decoded.bindings[0], { ...decoded.bindings[0], bindingId: 'binding-2' }] }, 'd');
+    const executeAction = vi.fn(async (): Promise<JsonValue> => ({}));
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({ reason: 'Confirmation is unavailable.', nextStep: null, technicalDetails: [] }));
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, presentActionFailure,
+      confirm: async () => { throw new PluginError({ code: 'ui_host_unavailable' }); },
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      await fixture.press(await fixture.getByRole('button', { name: 'Unlink selected' }));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'ui_host_unavailable' }) })));
+      expect(executeAction).not.toHaveBeenCalled();
+      await expect(fixture.getByText('Confirmation is unavailable.')).resolves.toBeDefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps a standalone mixed unknown outcome on its named row until an explicit fresh read', async () => {
+    const decoded = JSON.parse(new TextDecoder().decode(bindingsResource.bytes)) as { bindings: Record<string, unknown>[] };
+    const bindings = jsonResource({ bindings: [decoded.bindings[0], { ...decoded.bindings[0], bindingId: 'binding-2', endpoint: { audience: 'shared', label: 'Ops on-call' } }] }, 'd');
+    const executeAction = vi.fn(async ({ input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-2') {
+        throw new PluginError({ code: 'timeout', details: { requestId: 'bulk-unknown' } });
+      }
+      return { kind: 'updated' };
+    });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({ reason: 'Check this conversation before changing it again.', nextStep: null, technicalDetails: [] }));
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, presentActionFailure,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      await fixture.press(await fixture.getByRole('button', { name: 'Pause selected' }));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'timeout', requestId: 'bulk-unknown' }) })));
+      expect(document.querySelector('[data-testid="channels-binding-selection-result-binding-2"]')?.textContent).toContain('Ops on-call');
+      expect(document.querySelector('[data-testid="channels-binding-outcome-unknown"]')).toBeNull();
+      await expect(fixture.getByRole('button', { name: 'Resume selected', state: { disabled: true } })).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      await vi.waitFor(async () => { expect((await fixture.getByRole('button', { name: 'Resume selected' })).state?.disabled).not.toBe(true); });
+      expect(executeAction).toHaveBeenCalledTimes(2);
+    } finally { await fixture.dispose(); }
+  });
 
   it('keeps bots and linking in Settings and sends every linked conversation to Channels', async () => {
     const { fixture, openedSurfaces } = await mountPage({ subPath: '', surfaceContext: createChannelsSurfaceContext() });
@@ -10565,6 +11588,20 @@ describe('Channels page (the one owner of linked conversations)', () => {
       expect(linked).not.toBeNull();
       // The page's identity (its connections) comes before what depends on them.
       expect(connections!.compareDocumentPosition(linked!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('reaches bot setup from the conversation list when the column is hidden', async () => {
+    const { fixture, openedSurfaces } = await mountPage({
+      subPath: '',
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } },
+    });
+    try {
+      await vi.waitFor(async () => { await fixture.getByText('Example conversation'); });
+      await fixture.press(await fixture.getByRole('button', { name: 'Bots & connections' }));
+      expect(opened(openedSurfaces)).toEqual(['connections:']);
     } finally {
       await fixture.dispose();
     }
@@ -10642,6 +11679,7 @@ describe('Channels page (the one owner of linked conversations)', () => {
       }],
     }, 'd');
     const readSessionIds: string[] = [];
+    const activityDemands: (boolean | undefined)[] = [];
     const opened: unknown[] = [];
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-target-session', mountNonce: 'fixture-target-session' },
@@ -10660,8 +11698,9 @@ describe('Channels page (the one owner of linked conversations)', () => {
           throw new Error(`Unexpected mounted Action: ${String(action)}`);
         },
         readResource: bindingResourceReader(() => bindings),
-        readSession: ({ sessionId: requested }) => {
+        readSession: ({ sessionId: requested, includeActivity }) => {
           readSessionIds.push(requested);
+          activityDemands.push(includeActivity);
           return requested === sessionId
             ? { sessionId, title: 'Chantier Morges', lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
               workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' } }
@@ -10674,6 +11713,7 @@ describe('Channels page (the one owner of linked conversations)', () => {
         await expect(fixture.getByText('Chantier Morges')).resolves.toBeDefined();
       });
       expect(readSessionIds).toContain(sessionId);
+      expect(activityDemands).toEqual([false]);
       await fixture.press(await fixture.getByRole('button', { name: 'Open session' }));
       await vi.waitFor(() => {
         expect(opened).toEqual([{ sessionId }]);
@@ -10702,12 +11742,282 @@ describe('Channels page (the one owner of linked conversations)', () => {
     }
   });
 
+  it('connects a bot inside the link journey, keeps the Session it started from, and ends on the first message (CH-FIRST-CONTACT)', async () => {
+    const sessionId = 'session-chantier-morges';
+    const submittedProviderSetup = {
+      kind: 'submitted' as const,
+      action: providerSetupOperation.action,
+      input: { repository: 'happier-dev/happier' },
+      selection: {
+        target: {
+          pluginId: 'happier.channels',
+          sourceCustody: { kind: 'development', registeredRootId: 'channels-target-root-a' } as const,
+        },
+        point: providerSetupOperation.point,
+        contributor: providerPortableContributor(),
+      },
+      connectedAccount: { kind: 'none' as const },
+      presentation: { connectedAccountLabel: null, machineDisplayName: null },
+    };
+    const endpointCandidate = { kind: 'direct' as const, audience: 'direct' as const, id: 'direct-ada', label: 'Ada direct' };
+    const principalSelection = { query: 'ada', selected: [{ id: 'principal-ada', kind: 'human' as const }] };
+    const createdBinding = {
+      v: 1, id: 'binding-created', connectionId: 'connection-1', endpoint: endpointCandidate,
+      target: { kind: 'session' as const, sessionId, policy: {
+        deliveryMode: 'mirrorSession' as const, permissionCeiling: 'read-only',
+        approvals: { kind: 'off' as const }, newSession: { kind: 'off' as const },
+      } },
+      allowedPrincipalIds: ['principal-ada'], allowBotSenders: false, inputMode: 'allAllowedMessages' as const,
+      inboundDebounceMs: 750, linkPreviewPolicy: 'suppress' as const, senderFeedback: 'off' as const,
+      authorityEpoch: 2, enabled: true, deletionState: 'none' as const, createdAt: 1, updatedAt: 1,
+    };
+    const createdBindingsResource = jsonResource({
+      bindings: [{
+        bindingId: 'binding-created', revision: 1, connectionId: 'connection-1',
+        endpoint: { audience: 'direct', label: 'Ada direct' },
+        target: { kind: 'session', summary: 'Chantier Morges', sessionId },
+        inputMode: 'allAllowedMessages', deliveryMode: 'mirrorSession', approval: { kind: 'off' },
+        enabled: true, deletionState: 'none',
+      }],
+    }, 'e');
+    let connectionCreated = false;
+    let bindingCreated = false;
+    const replaced: string[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
+        return {
+          kind: 'ready', supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull',
+          overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
+        };
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate) {
+        connectionCreated = true;
+        return { kind: 'created', connectionId: 'connection-1' };
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
+        return (input as { kind?: unknown }).kind === 'endpoint'
+          ? { kind: 'endpointCandidates', candidates: [endpointCandidate] }
+          : { kind: 'principalCandidates', candidates: [{ id: 'principal-ada', kind: 'human', label: 'Ada' }] };
+      }
+      if (action === 'session.list') {
+        return createSessionCandidatePageFixture({ sessions: [{ id: 'session-other', title: 'Other work' }], nextCursor: null });
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate) {
+        bindingCreated = true;
+        return { kind: 'created', binding: createdBinding };
+      }
+      throw new Error(`Unexpected mounted Action: ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-first-contact', mountNonce: 'fixture-first-contact' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: `link/session/${sessionId}`,
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => submittedProviderSetup,
+        executeAction,
+        readResource: readerForCreated(),
+        readSession: ({ sessionId: requested }) => (requested === sessionId
+          ? { sessionId, title: 'Chantier Morges', lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
+            workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' } }
+          : null),
+        replacePageLocation: ({ subPath }) => {
+          replaced.push(subPath);
+          return subPath;
+        },
+      },
+    });
+    function readerForCreated(): NonNullable<PluginUiTestkitHostHandlers['readResource']> {
+      return async (request) => readerFor(
+        bindingCreated ? createdBindingsResource : noBindingsResource,
+        connectionCreated ? connectionsResource : noConnectionsResource,
+      )(request);
+    }
+    try {
+      // No bot yet: the link journey itself connects one rather than ending on a sentence.
+      await vi.waitFor(async () => { await fixture.getByText('Choose the chat that should talk to Chantier Morges.'); });
+      await expect(fixture.queryByText('Create an active conversation connection before adding a binding.')).resolves.toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Create connection' }));
+
+      // The new bot continues straight into choosing the chat, without a second press.
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="channels-binding-create-endpoint-query"]')).not.toBeNull();
+      });
+      await enterTextByTestId('channels-binding-create-endpoint-query', 'ada-direct');
+      await fixture.press(await fixture.getByRole('button', { name: 'Search conversations' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Ada direct' }));
+      await enterTextByTestId('channels-binding-create-principal-query', principalSelection.query);
+      await fixture.press(await fixture.getByRole('button', { name: 'Search people' }));
+      await fixture.press(await fixture.findByRole('checkbox', { name: 'Ada: principal-ada', state: { checked: false } }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Continue' }));
+
+      // The Session is kept: the target step is not asked again.
+      await fixture.press(await fixture.findByRole('button', { name: 'Review binding' }));
+      const summary = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-summary"]');
+      expect(summary?.textContent).toContain('Chantier Morges');
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
+      await vi.waitFor(() => {
+        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+          action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+          input: expect.objectContaining({ connectionId: 'connection-1', target: expect.objectContaining({ kind: 'session', sessionId }) }),
+        }));
+      });
+      await vi.waitFor(() => { expect(replaced).toContain('binding-created/new'); });
+
+      // The page ends on the one remaining step: a first message, said where it is sent.
+      await fixture.updatePageLocation('binding-created/new');
+      await vi.waitFor(async () => { await fixture.getByText('Send a first message'); });
+      expect(document.body.textContent).toContain('Send Example conversation a message to check that it arrives.');
+      await fixture.press(await fixture.getByRole('button', { name: 'Done' }));
+      expect(replaced[replaced.length - 1]).toBe('binding-created');
+      expect(executeAction.mock.calls.filter(([request]) => (
+        request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate
+      ))).toHaveLength(1);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('says so when the location names a conversation that is no longer linked', async () => {
     const { fixture, openedSurfaces } = await mountPage({ subPath: 'binding-gone' });
     try {
       await vi.waitFor(async () => { await fixture.getByText('This conversation is no longer linked'); });
       await fixture.press(await fixture.getByRole('button', { name: 'Show all conversations' }));
       expect(opened(openedSurfaces)).toEqual(['conversations:']);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('chunks router child binding batch reads at 100 instead of falling back to N sequential single reads', async () => {
+    const childCount = 105;
+    const routerBinding = {
+      v: 1 as const,
+      id: 'router-large',
+      connectionId: 'connection-1',
+      endpoint: { kind: 'direct' as const, audience: 'direct' as const, id: 'router-large@batiplus.ch', label: 'router-large@batiplus.ch' },
+      target: {
+        kind: 'threadRouter' as const,
+        principalGroups: [],
+        routes: [],
+      },
+      allowedPrincipalIds: [],
+      allowBotSenders: false,
+      inputMode: 'allAllowedMessages' as const,
+      inboundDebounceMs: 0,
+      linkPreviewPolicy: 'suppress' as const,
+      senderFeedback: 'off' as const,
+      authorityEpoch: 1,
+      enabled: true,
+      deletionState: 'none' as const,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const childBindings = Array.from({ length: childCount }, (_, index) => ({
+      bindingId: `thread-${index}`,
+      parentBindingId: 'router-large',
+      revision: 1,
+      connectionId: 'connection-1',
+      endpoint: { audience: 'shared' as const, label: `Thread ${index}` },
+      target: { kind: 'session' as const, summary: `Session ${index}`, sessionId: `session-thread-${index}` },
+      inputMode: 'allAllowedMessages' as const,
+      deliveryMode: 'repliesOnly' as const,
+      approval: { kind: 'off' as const },
+      enabled: true,
+      deletionState: 'none' as const,
+    }));
+    const resource = jsonResource({
+      bindings: [
+        {
+          bindingId: 'router-large',
+          revision: 1,
+          connectionId: 'connection-1',
+          endpoint: { audience: 'direct', label: 'router-large@batiplus.ch' },
+          target: { kind: 'threadRouter', summary: 'threadRouter' },
+          inputMode: 'allAllowedMessages',
+          deliveryMode: 'none',
+          approval: { kind: 'notApplicable' },
+          enabled: true,
+          deletionState: 'none',
+        },
+        ...childBindings,
+      ],
+    }, '1');
+    const batchCalls: number[] = [];
+    const singleCalls: string[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === 'binding/batch-read-v1') {
+        const ids = (input as Readonly<{ bindingIds: readonly string[] }>).bindingIds;
+        batchCalls.push(ids.length);
+        if (ids.length > 100) {
+          throw new PluginError({ code: 'invalid_input', message: 'maxItems: 100', retryable: false });
+        }
+        const bindings: Record<string, unknown> = {};
+        for (const id of ids) {
+          bindings[id] = ConversationBindingReadResultV1Schema.parse({
+            kind: 'ready',
+            revision: 1,
+            binding: {
+              ...routerBinding,
+              id,
+              endpoint: { kind: 'thread' as const, audience: 'shared' as const, id: `${id}@batiplus.ch`, label: `Full ${id}` },
+              target: {
+                kind: 'session' as const,
+                sessionId: `session-${id}`,
+                policy: { deliveryMode: 'repliesOnly' as const, permissionCeiling: 'read-only' as const, approvals: { kind: 'off' as const }, newSession: { kind: 'off' as const } },
+              },
+              allowedPrincipalIds: ['anna@batiplus.ch'],
+            },
+          });
+        }
+        return { kind: 'ready', bindings } as JsonValue;
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
+        const bindingId = (input as Readonly<{ bindingId: string }>).bindingId;
+        singleCalls.push(bindingId);
+        return ConversationBindingReadResultV1Schema.parse({
+          kind: 'ready',
+          revision: 1,
+          binding: bindingId === 'router-large'
+            ? routerBinding
+            : {
+              ...routerBinding,
+              id: bindingId,
+              endpoint: { kind: 'thread' as const, audience: 'shared' as const, id: `${bindingId}@batiplus.ch`, label: `Full ${bindingId}` },
+              target: {
+                kind: 'session' as const,
+                sessionId: `session-${bindingId}`,
+                policy: { deliveryMode: 'repliesOnly' as const, permissionCeiling: 'read-only' as const, approvals: { kind: 'off' as const }, newSession: { kind: 'off' as const } },
+              },
+              allowedPrincipalIds: ['anna@batiplus.ch'],
+            },
+        });
+      }
+      throw new Error(`Unexpected Action: ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-router-large', mountNonce: 'fixture-router-large' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'router-large',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: bindingResourceReader(() => resource),
+        readSession: () => null,
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(batchCalls.length).toBeGreaterThanOrEqual(2);
+      });
+      expect(batchCalls).toEqual([100, 5]);
+      expect(singleCalls).toEqual(['router-large']);
     } finally {
       await fixture.dispose();
     }

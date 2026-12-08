@@ -1,0 +1,17 @@
+{
+  "id": "D05",
+  "intent": "Grant Machine use to the selected eligible teammate on the owned Home. Bind the Machine, Home, and exact Account principal key. Use the owned Home's confirmation review during capture. Read permitted use and denied manage from the second Account before running D05-revoke.",
+  "prepare": [
+    { "op": "open", "path": "/machines/REPLACE_WITH_MACHINE_ID?serverId=REPLACE_WITH_HOME_ID&tab=security&page=sharing&happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-editor\"]"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["fill", "[data-testid=\"machine-share-search\"]", "REPLACE_WITH_PRINCIPAL_SEARCH"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-add:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"machine-share-add:REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"actions.confirmation-review.decision-approve\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"actions.confirmation-review.decision-approve\"]"] },
+    { "op": "browser", "args": ["fill", "[data-testid=\"machine-share-search\"]", ""] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"machine-share-grant-REPLACE_WITH_PRINCIPAL_KEY\"]:not([data-testid=\"machine-share-editor:list:measure\"] *)"] }
+  ]
+}

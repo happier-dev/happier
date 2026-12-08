@@ -13,6 +13,12 @@ import { createExecutionRunConnectedServicesBridge } from './connectedServices/r
 import { resolveConnectedServiceAuthForSpawn } from './connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { ApiClient } from '@/api/api';
 import { ConnectedServiceRuntimeRegistry } from './connectedServices/runtimeRegistry/registry';
+import { readAppliedParentConnectedServices, recoverExecutionRunConnectedServiceRuntimeFailure } from './controlClient';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
+import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import * as persistence from '@/persistence';
+import { recoverConnectedServiceRuntimeFailure } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from './connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 
 const RUN_BINDINGS = {
     v: 1,
@@ -62,7 +68,78 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
     const scopedToken = deriveConnectedServiceRunMaterializeToken('master-token');
     const activationId = '11111111-1111-4111-8111-111111111111';
 
-    it('reads applied parent bindings only with scoped auth and exact runtime identity', async () => {
+    it('pushes persisted Run recovery waiting before the same HTTP operation finishes without cancelling recovery', async () => {
+        const records = new Map<string, unknown>();
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: Date.now,
+            store: { read: key => records.get(key) ?? null, write: (key, intent) => { records.set(key, intent); } },
+            resume: async () => ({ status: 'continued' }),
+        });
+        const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: Date.now,
+            // Single-profile recovery never accesses group persistence or a native group switch.
+            loadState: async () => { throw new Error('No group for this profile'); },
+            commitSwitch: async () => { throw new Error('No group for this profile'); },
+            applyGeneration: async () => { throw new Error('No group for this profile'); },
+        });
+        let recoverySignal: AbortSignal | undefined;
+        const app = createApp({ recoverConnectedServiceRuntimeFailureForExecutionRun: async (
+            _request: unknown, signal: AbortSignal, onRecoveryWaiting?: (recovery: SessionUsageLimitRecoveryV1) => void,
+        ) => {
+            recoverySignal = signal;
+            return await recoverConnectedServiceRuntimeFailure({ scope: { kind: 'run', runId: 'waiting-run' },
+                selection: { kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'profile' },
+                classification: { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+                    serviceId: 'happier.agent.claude/anthropic', profileId: 'profile', groupId: null, resetsAtMs: Date.now() + 86_400_000,
+                    retryAfterMs: null, providerLimitId: 'weekly', action: null, planType: null, rateLimits: null,
+                    source: 'structured_provider_error' },
+                switchCoordinator, temporaryThrottleScheduler: scheduler,
+                continuation: { interruptedOriginId: 'turn-1', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+                signal, isCurrent: () => !signal.aborted, nowMs: Date.now, onRecoveryWaiting,
+            });
+        } });
+        try {
+            const address = await app.listen({ host: '127.0.0.1', port: 0 });
+            // The local daemon state file is the OS boundary; admission and
+            // the HTTP client/server operation remain real.
+            vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: process.pid,
+                httpPort: Number(new URL(address).port), controlToken: 'master-token',
+                startedAt: Date.now(), startedWithCliVersion: '0.3.0',
+            });
+            const waiting: SessionUsageLimitRecoveryV1[] = [];
+            let finished = false;
+            const pending = recoverExecutionRunConnectedServiceRuntimeFailure({ activationId, runId: 'waiting-run',
+                runnerPid: process.pid, nativeResumeId: 'native-session', interruptedOriginId: 'turn-1', diagnostic: {},
+            }, { signal: new AbortController().signal,
+                onRecoveryWaiting: recovery => { waiting.push(recovery); },
+            }).then(result => { finished = true; return result; });
+            await vi.waitFor(() => expect(scheduler.read('run:waiting-run')?.status).toBe('waiting'));
+            await vi.waitFor(() => expect(waiting).toHaveLength(1));
+            expect(waiting[0]).toMatchObject({ v: 1, status: 'waiting', attemptCount: 0,
+                nextCheckAtMs: expect.any(Number), selectedAuth: { kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'profile' } });
+            expect(finished).toBe(false);
+            expect(recoverySignal?.aborted).toBe(false);
+            expect(scheduler.read('run:waiting-run')?.status).toBe('waiting');
+            await scheduler.finishRun('waiting-run');
+            await expect(pending).resolves.toEqual({ status: 'failed', reason: 'runtime_recovery_cancelled' });
+            expect(recoverySignal?.aborted).toBe(false);
+        } finally { await scheduler.finishRun('waiting-run'); scheduler.dispose(); await app.close(); vi.restoreAllMocks(); }
+    });
+
+    it('preserves final JSON recovery for callers that do not request progress', async () => {
+        const app = createApp({ recoverConnectedServiceRuntimeFailureForExecutionRun: async () => ({ status: 'failed', reason: 'unavailable' }) });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/connected-service-run/recover-runtime-failure',
+                headers: { 'x-happier-daemon-token': scopedToken },
+                payload: { activationId, runId: 'legacy-run', runnerPid: process.pid, nativeResumeId: 'native', interruptedOriginId: 'turn', diagnostic: {} },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['content-type']).toContain('application/json');
+            expect(response.json()).toEqual({ status: 'failed', reason: 'unavailable' });
+        } finally { await app.close(); }
+    });
+
+    it('reads applied parent bindings with scoped auth and distinguishes unavailable reasons without credential details', async () => {
         const registry = new ConnectedServiceRuntimeRegistry();
         registry.registerTarget({ pid: 4242, sessionId: 'parent', agentId: 'codex', connectedServicesBindingsRaw: {
             v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
@@ -72,20 +149,32 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
         const app = createApp({ readAppliedSessionConnectedServices: (input: { runnerPid: number; sessionId: string; agentId: string }) =>
             registry.readAppliedSessionBindings(input) });
         try {
+            const address = await app.listen({ host: '127.0.0.1', port: 0 });
+            vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: process.pid,
+                httpPort: Number(new URL(address).port), controlToken: 'master-token',
+                startedAt: Date.now(), startedWithCliVersion: '0.3.0',
+            });
             const payload = { runnerPid: 4242, sessionId: 'parent', agentId: 'codex' };
             const denied = await app.inject({ method: 'POST', url: '/connected-service-run/applied-parent-selection',
                 headers: { 'x-happier-daemon-token': 'master-token' }, payload });
             expect(denied.statusCode).toBe(401);
-            const accepted = await app.inject({ method: 'POST', url: '/connected-service-run/applied-parent-selection',
-                headers: { 'x-happier-daemon-token': scopedToken }, payload });
-            expect(accepted.statusCode).toBe(200);
-            expect(accepted.json()).toEqual({ status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {
+            await expect(readAppliedParentConnectedServices(payload)).resolves.toEqual({ status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {
                 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'parent-pool' },
             } } });
-            const unknown = await app.inject({ method: 'POST', url: '/connected-service-run/applied-parent-selection',
-                headers: { 'x-happier-daemon-token': scopedToken }, payload: { ...payload, sessionId: 'other' } });
-            expect(unknown.json()).toEqual({ status: 'unavailable' });
-        } finally { await app.close(); }
+            await expect(readAppliedParentConnectedServices({ ...payload, sessionId: 'other' })).resolves
+                .toEqual({ status: 'unavailable', reason: 'not_registered' });
+            registry.updateTarget({ pid: 4242, sessionId: 'parent', connectedServicesBindingsRaw: null });
+            await expect(readAppliedParentConnectedServices(payload)).resolves
+                .toEqual({ status: 'unavailable', reason: 'validation_failed' });
+            registry.updateTarget({ pid: 4242, sessionId: 'parent', connectedServicesBindingsRaw: {
+                v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                    source: 'team_resource', resourceId: 'private-resource', deliveryMode: 'direct',
+                    disclosedMember: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'private-account' },
+                } },
+            } });
+            await expect(readAppliedParentConnectedServices(payload)).resolves
+                .toEqual({ status: 'unavailable', reason: 'direct_custody' });
+        } finally { await app.close(); vi.restoreAllMocks(); }
     });
 
     it('admits rejected-start recovery only with scoped Run auth and sanitized evidence', async () => {
@@ -188,7 +277,7 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
         }
     });
 
-    it('materializes via the injected daemon handler and returns the run env', async () => {
+    it.each([{ unsetEnvKeys: undefined }, { unsetEnvKeys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] }])('returns the materialized run environment and optional unsets ($unsetEnvKeys)', async ({ unsetEnvKeys }) => {
         const registration = {
             v: 1 as const,
             activationId,
@@ -204,6 +293,7 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
             ok: true as const,
             activationId,
             env: { CODEX_HOME: '/stack/daemon/connected-services/materialized/run_1/codex-home' },
+            ...(unsetEnvKeys ? { unsetEnvKeys } : {}),
             connectedServicesBindings: EMITTED_RUN_BINDINGS,
             registration,
         }));
@@ -227,6 +317,7 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
                 result: {
                     activationId,
                     env: { CODEX_HOME: '/stack/daemon/connected-services/materialized/run_1/codex-home' },
+                    ...(unsetEnvKeys ? { unsetEnvKeys } : {}),
                     connectedServicesBindings: EMITTED_RUN_BINDINGS,
                     registration,
                 },
@@ -316,6 +407,25 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
             expect(checkConnectedServicesGenerationForExecutionRun).toHaveBeenCalledWith({ runId: 'run_1', runnerPid: 4242 });
         } finally {
             await app.close();
+        }
+
+        const refusal = {
+            ok: false as const,
+            failureCause: { phase: 'connected_service.execution_run.retained_state_read', errorClass: 'Error' as const,
+                errorCode: 'EIO', httpStatus: null },
+        };
+        const appWithRefusal = createApp({ checkConnectedServicesGenerationForExecutionRun: async () => refusal });
+        try {
+            const response = await appWithRefusal.inject({
+                method: 'POST',
+                url: '/connected-service-run/generation-current',
+                headers: { 'x-happier-daemon-token': scopedToken },
+                payload: { runId: 'run_1', runnerPid: 4242 },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual(refusal);
+        } finally {
+            await appWithRefusal.close();
         }
 
         const appWithoutHandler = createApp();

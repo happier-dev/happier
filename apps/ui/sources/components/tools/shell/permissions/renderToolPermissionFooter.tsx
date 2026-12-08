@@ -1,0 +1,31 @@
+import type { ComponentProps } from 'react';
+import type { ToolCall } from '@happier-dev/session-core/messages';
+import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { Text } from '@/components/ui/text/Text';
+import { PermissionFooter } from './PermissionFooter';
+
+type ToolPermissionFooterInput = Pick<ComponentProps<typeof PermissionFooter>,
+    'toolName' | 'serverId' | 'messageId' | 'metadata' | 'canApprovePermissions' | 'disabledReason'> & Readonly<{
+    tool: ToolCall;
+    sessionId?: string | null;
+    showPrompt: boolean;
+}>;
+
+/** The pending prompt may live elsewhere. Its recorded response belongs on the tool. */
+export function renderToolPermissionFooter({ tool, sessionId, showPrompt, ...props }: ToolPermissionFooterInput) {
+    const permission = tool.permission;
+    if (!permission || !sessionId) return null;
+
+    const { nativeChoice, nativeChoices } = permission;
+    if (permission.status === 'denied' && nativeChoice?.feedback) {
+        return <Text selectable variant="body" testID="tool-permission-feedback">{nativeChoice.feedback}</Text>;
+    }
+    const hasCatalogReceipt = permission.status === 'approved' && permission.mcpTool !== undefined && nativeChoice !== undefined
+        && nativeChoices?.requirementId === nativeChoice.requirementId
+        && nativeChoices.choices.some(choice => choice.id === nativeChoice.choiceId && choice.followUp !== undefined);
+    if (!hasCatalogReceipt && !(showPrompt && shouldShowGenericPermissionPromptForRequest({
+        toolName: tool.name, requestKind: permission.kind,
+    }))) return null;
+
+    return <PermissionFooter {...props} permission={permission} sessionId={sessionId} toolInput={tool.input} />;
+}

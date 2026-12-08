@@ -1,4 +1,27 @@
-import type { VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
+import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
+import { isHostedVoiceStopCause, isHostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+
+/** The daemon owns retry scheduling; a provider reset alone promises no automatic retry. */
+export function presentVoiceUsageLimitMessage(usageLimit: VoiceMachineError['usageLimit']): string {
+    const title = t('session.usageLimitRecovery.banner.title');
+    const retryAtMs = usageLimit?.usageLimitRecovery?.nextCheckAtMs;
+    const resetAtMs = usageLimit?.usageLimitResetAtMs ?? usageLimit?.usageLimitRecovery?.resetAtMs;
+    const notice = retryAtMs != null
+        ? t('session.usageLimitRecovery.banner.retryAt', { time: formatMoment(retryAtMs, Date.now()) })
+        : resetAtMs != null ? t('message.agentQuotaWait', { time: formatMoment(resetAtMs, Date.now()) }) : null;
+    return notice ? `${title} ${notice}` : title;
+}
+
+/** Only a typed Agent turn failure admits provider prose into the shared presenter. */
+export function readSafeVoiceProviderFailureMessage(reason: string, cause: unknown): string | undefined {
+    const message = readLegacyExecutionRunFailureMessage(reason, cause);
+    return message ? redactVoicePathLikeString(message).trim() || undefined : undefined;
+}
 
 export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
     mic_permission_denied: 'settingsVoice.local.machineErrors.mic_permission_denied',
@@ -29,7 +52,29 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
  * raw reason code or transport text is never shown.
  */
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
+    voice_balance_depleted: 'settingsVoice.pages.conversations.balanceDepleted',
+    voice_lease_expired: 'errors.voiceSessionLimitExpired',
+    voice_capture_recovered: 'voice.readiness.voice_capture_recovered',
+    empty_transcript: 'voiceAssistant.dictationNoSpeech',
+    audio_user_gesture_required: 'settingsVoice.local.machineErrors.audio_user_gesture_required',
+    voice_agent_target_session_inactive: 'settingsVoice.local.machineErrors.target_session_inactive',
+    voice_agent_target_session_offline: 'settingsVoice.local.machineErrors.target_session_offline',
+    voice_agent_target_machine_offline: 'voice.readiness.execution_machine_incompatible',
+    execution_machine_incompatible: 'voice.readiness.execution_machine_incompatible',
+    execution_machine_missing: 'voice.readiness.execution_machine_missing',
+    execution_machine_unknown: 'voice.readiness.execution_machine_unknown',
+    usage_limit: 'session.usageLimitRecovery.banner.title',
+    scoped_session_encryption_unavailable: 'session.sharing.failedToDecrypt',
+    session_encryption_not_found: 'session.sharing.failedToDecrypt',
+    daemon_streaming_stt_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     voice_previous_session_stop_failed: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
+    voice_agent_selection_unavailable: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
+    voice_provider_agent_unavailable: 'settingsVoice.local.machineErrors.provider_agent_unavailable',
+    voice_agent_startup_instructions_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
+    execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
+    [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',
+    provider_response_invalid: 'settingsVoice.local.machineErrors.provider_response_invalid',
+    source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
 } as const;
 
 export type VoiceMachineErrorTranslationKey =
@@ -47,14 +92,22 @@ export function resolveVoiceMachineErrorTranslationKey(
     kind: VoiceMachineErrorKind,
     reason?: string,
 ): VoiceMachineErrorTranslationKey {
-    if (kind === 'service_temporarily_unavailable' && isVoiceMachineErrorReasonWithCopy(reason)) {
-        return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[reason];
+    // Capture retains the public error code; Send retains the safe message.
+    const copyReason = reason?.toLowerCase();
+    if (kind === 'provider_error' && isHostedVoiceTtsStopCause(copyReason)) return VOICE_MACHINE_ERROR_TRANSLATION_KEYS.tts_failed;
+    if ((kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
+        || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
+        || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
+        || (kind === 'provider_error' && (copyReason === 'empty_transcript' || copyReason === 'daemon_streaming_stt_runtime_unavailable' || copyReason === 'usage_limit'
+            || copyReason === SERVER_UNREACHABLE_ERROR_CODE
+            || copyReason === 'provider_response_invalid' || copyReason === 'source_runtime_reload_required'
+            || isHostedVoiceStopCause(copyReason))))
+        && isVoiceMachineErrorReasonWithCopy(copyReason)) {
+        return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
     }
     switch (kind) {
         case 'mic_permission_revoked':
             return VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_permission_denied;
-        case 'reconnect_exhausted':
-            return VOICE_MACHINE_ERROR_TRANSLATION_KEYS.transport_disconnect;
         default:
             return VOICE_MACHINE_ERROR_TRANSLATION_KEYS[kind];
     }

@@ -1,0 +1,125 @@
+import { randomBytes } from 'node:crypto';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import axios from 'axios';
+import { afterEach, expect, it, vi } from 'vitest';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { createProjectSessionRuntimeFixture } from '../testkit/projectSessionRuntimeFixture';
+import { readHostAccountExecutionIdentity } from '../agentIsolation/agentIsolationAccountCustody';
+import { createRequesterSessionCredentialCustody } from './requesterSessionCredentials';
+import { captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountOperationContextForHost } from './ordinaryRequesterSessionAccountCustody';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+
+it.each([
+  'owner', 'guestUse', 'foreignSession', 'foreignAccount', 'foreignHome', 'retainedBirth',
+  'ambientOtherAccount', 'legacyHome', 'outdatedSnapshot', 'rotatedSettings',
+] as const)(
+  'qualifies captured ordinary Session custody and Account context (%s)', async scenario => {
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    let homeSettingsVersion = 0;
+    const contentRoot = randomBytes(32);
+    const recoveryLocator = randomBytes(32);
+    const rotated = { ...credentials, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator } } as const;
+    const material = { type: 'contentRoot', contentRoot } as const;
+    const policy = { accountScopedWriteV2At: 1, randomBytes };
+    const nested = encryptSecretStringForAccount('synthetic-ready', { material, ...policy });
+    const currentSettingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, ...policy, writeRule: resolveAccountScopedWriteRule(policy),
+      payload: { secrets: [{ id: 'terminal_current', name: 'Current', kind: 'token', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: nested } }] } }) } as const;
+    let rotatedCurrentness: Readonly<{ signingKeyFingerprint: string; rotatedContentKeyFingerprint: string }> | undefined;
+
+    const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile', serverUrl: 'https://session-home.test',
+      homeServerIdentityId: 'srv_canonical-owner-home', credentials: { ...credentials },
+      readAdditionalHttpResponse: async url => {
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+          mode: rotatedCurrentness ? 'e2ee' : 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          ...rotatedCurrentness,
+          ...(scenario === 'legacyHome' ? {} : { settingsVersion: homeSettingsVersion }),
+        } };
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: {
+          content: rotatedCurrentness ? currentSettingsContent : { t: 'plain', v: {} }, version: homeSettingsVersion,
+        } };
+      },
+      ...(scenario === 'guestUse' ? { machineAccess: { custodianAccountId: 'company', role: 'use' as const } } : {}) });
+    const attribution = fixture.bootstrap.attribution;
+    const homeServerIdentityId = fixture.bootstrap.homeServerIdentityId!;
+    const identity = await readHostAccountExecutionIdentity({ credentials, catalogCredentials: credentials,
+      kind: 'agent', machineId: attribution.machineId, hostHomeServerIdentityId: homeServerIdentityId,
+      serverHttpBaseUrl: fixture.bootstrap.serverHttpBaseUrl, isCurrent: fixture.isHomeCurrent });
+    expect(identity).toMatchObject({ kind: 'isolated', separationRequired: scenario === 'guestUse' });
+    if (identity.kind !== 'isolated') throw new Error('Authenticated host Account unavailable');
+    const session = await fetchSessionById({ token: credentials.token, sessionId: scenario === 'foreignSession'
+      ? 'different-session' : 'ordinary-session', serverUrl: fixture.bootstrap.serverHttpBaseUrl,
+      reason: 'requester-binding' });
+    if (!session) throw new Error('Captured Session unavailable');
+    if (scenario === 'retainedBirth') await createRequesterSessionCredentialCustody({ happyHomeDir: fixture.directory,
+      sessionId: 'ordinary-session', attribution, credentials: { ...credentials } });
+    const captured = { session, homeServerIdentityId: scenario === 'foreignHome' ? 'other-home' : homeServerIdentityId,
+      hostAccountAgent: { accountId: scenario === 'foreignAccount' ? 'other-account' : identity.requester.accountId,
+        custodianAccountId: scenario === 'guestUse' ? 'company' : attribution.accountId, machineId: identity.requester.machineId,
+        installationId: identity.requester.installationId } };
+    const reads = vi.mocked(axios.get).mock.calls.length;
+    const input = { happyHomeDir: fixture.directory,
+      serverId: attribution.serverId, serverHttpBaseUrl: fixture.bootstrap.serverHttpBaseUrl,
+      sessionId: 'ordinary-session', machineId: attribution.machineId,
+      hostHomeServerIdentityId: homeServerIdentityId, sessionCustodianAccountId: captured.hostAccountAgent.custodianAccountId,
+      credentials, attribution, isCurrent: fixture.isHomeCurrent,
+      captured,
+    };
+    const custody = await readOrdinaryRequesterSessionAccountCustodyForHost(input);
+    const needsPrivateSettings = scenario === 'ambientOtherAccount' || scenario === 'legacyHome' || scenario === 'outdatedSnapshot';
+    const ordinaryOwner = scenario === 'owner' || scenario === 'rotatedSettings' || needsPrivateSettings;
+    if (ordinaryOwner) expect(custody?.attribution).toEqual(attribution);
+    else expect(custody).toBeNull();
+    expect(vi.mocked(axios.get).mock.calls.length - reads).toBe(0);
+    if (scenario === 'owner') {
+      await writeStoredCredentialsForServerId(attribution.serverId, credentials);
+      const admitted = await captureOrdinaryRequesterSessionAccountCustodyForHost(input);
+      expect(admitted).not.toBeNull();
+      await writeStoredCredentialsForServerId(attribution.serverId, { ...credentials, token: `${credentials.token}-renewed` });
+      expect(await admitted!.isCurrent()).toBe(true);
+    }
+    const snapshot = fixture.bootstrap.accountSettingsContext;
+    setActiveAccountSettingsSnapshot({ ...snapshot, ...(scenario === 'ambientOtherAccount' ? { scopeKey: 'another-account' } : {}) });
+    if (scenario === 'outdatedSnapshot') homeSettingsVersion += 1;
+    const settingsReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => /\/v[12]\/account\/settings$/u.test(String(url))).length;
+    if (scenario === 'rotatedSettings') {
+      rotatedCurrentness = {
+        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)),
+      };
+      homeSettingsVersion++;
+      await bootstrapAccountSettingsContext({ credentials: rotated, mode: 'blocking', refresh: 'force',
+        expectedAccountEncryptionMode: 'e2ee', minSettingsVersion: homeSettingsVersion });
+      const beforeSettings = settingsReads();
+      const operation = await readOrdinaryRequesterSessionAccountOperationContextForHost({ ...input, credentials: rotated });
+      const operationSnapshot = operation?.readSnapshot();
+      if (!operation || !operationSnapshot) throw new Error('Current ordinary Settings custody was refused.');
+      expect(createSavedSecretMaterializerFromSnapshotV1(operationSnapshot, { operationContext: operation }).resolve('terminal_current'))
+        .toMatchObject({ status: 'ready', value: 'synthetic-ready', source: 'personal' });
+      expect(settingsReads()).toBe(beforeSettings);
+      operation.withdrawCatalog();
+      return;
+    }
+    const beforeSettings = settingsReads();
+    const operation = await readOrdinaryRequesterSessionAccountOperationContextForHost(input);
+    if (ordinaryOwner) {
+      expect(operation?.credentials.token).toBe(credentials.token);
+      expect(operation?.readSnapshot()?.scopeKey).toBe(snapshot.scopeKey);
+      expect(operation?.readSnapshot()?.settingsVersion).toBe(homeSettingsVersion);
+      expect(operation?.machineAdmission).toMatchObject({ actorAccountId: attribution.accountId, custodianAccountId: attribution.accountId });
+      operation?.withdrawCatalog();
+    } else expect(operation).toBeNull();
+    // The thin attachment path can borrow ready Settings from its exact Home.
+    // Missing currentness evidence or a foreign incumbent requires a private snapshot.
+    expect(settingsReads() - beforeSettings).toBe(needsPrivateSettings ? 1 : 0);
+  });

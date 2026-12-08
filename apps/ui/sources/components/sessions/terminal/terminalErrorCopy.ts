@@ -1,14 +1,18 @@
-import type { TranslationKey } from '@/text';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { t, type TranslationKey } from '@/text';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export type TerminalErrorCopy = Readonly<{
     bodyKey: TranslationKey;
 }>;
 
 const COPY_BY_ERROR_CODE: Record<string, TerminalErrorCopy> = {
+    machine_manage_required: { bodyKey: 'toolView.actionOutcome.cause.machineManageRequired' },
     terminal_forbidden: { bodyKey: 'machines.terminals.denied' },
     terminal_access_denied: { bodyKey: 'machines.terminals.denied' },
     access_denied: { bodyKey: 'machines.terminals.denied' },
     terminal_unavailable: { bodyKey: 'machines.terminals.unavailable' },
+    terminal_byte_stream_unavailable: { bodyKey: 'machines.terminals.unavailable' },
     outcome_unknown: { bodyKey: 'machines.terminals.openUnknown' },
     terminal_missing_machine_target: { bodyKey: 'terminalEmbedded.errors.missingMachineTarget' },
     terminal_rpc_target_unavailable: { bodyKey: 'terminalEmbedded.errors.rpcTargetUnavailable' },
@@ -18,6 +22,7 @@ const COPY_BY_ERROR_CODE: Record<string, TerminalErrorCopy> = {
     terminal_cwd_denied: { bodyKey: 'terminalEmbedded.errors.cwdDenied' },
     terminal_spawn_failed: { bodyKey: 'terminalEmbedded.errors.spawnFailed' },
     terminal_invalid_request: { bodyKey: 'terminalEmbedded.errors.invalidRequest' },
+    cli_update_required: { bodyKey: 'deps.ui.notAvailableUpdateCli' },
     project_requester_credentials_unavailable: { bodyKey: 'terminalEmbedded.errors.projectRequesterCredentialsUnavailable' },
     project_workspace_changed: { bodyKey: 'terminalEmbedded.errors.projectWorkspaceChanged' },
     project_workspace_unavailable: { bodyKey: 'terminalEmbedded.errors.projectWorkspaceUnavailable' },
@@ -39,4 +44,11 @@ export function resolveTerminalErrorCopy(errorCode: string | null): TerminalErro
     const code = typeof errorCode === 'string' ? errorCode.trim() : '';
     if (!code) return null;
     return COPY_BY_ERROR_CODE[code] ?? null;
+}
+
+/** Shell availability and admission keep the terminal owner's reason, including Action-level refusals. */
+export function resolveTerminalFailureMessage(failure: ActionExecuteFailure): string {
+    const copy = resolveTerminalErrorCopy(resolveTerminalAdmissionErrorCode(failure));
+    const fallback = t('machines.terminals.unavailable');
+    return copy ? t(copy.bodyKey) : resolveActionExecutionFailureMessage(failure, fallback, { closedCodesOnly: true }) ?? fallback;
 }

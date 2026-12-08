@@ -3,11 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+  type ApprovalRequest,
   type PluginPermissionGrantRequestV1,
   type PluginPermissionGrantV1,
 } from '@happier-dev/protocol';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import { createPluginPermissionGrantActionExecutor } from './pluginPermissionGrantActionExecutor';
 
@@ -71,6 +78,73 @@ describe('createPluginPermissionGrantActionExecutor', () => {
   beforeEach(() => {
     vi.mocked(axios.post).mockReset();
     vi.mocked(createDefaultPluginInstallationPublisherHeader).mockReset();
+  });
+
+  it('resumes a nested plugin grant request with its admitted materialization', async () => {
+    const requestGrant = vi.fn(async () => ({ pendingRequest: pendingRequest('request-1') }));
+    const verifyMaterialization = vi.fn(async () => true);
+    const pluginPermissionGrantAction = createPluginPermissionGrantActionExecutor({
+      credentials,
+      transport: { list: vi.fn(), request: requestGrant, mutate: vi.fn() },
+      revalidateCallerMaterialization: verifyMaterialization,
+    });
+    let stored: ApprovalRequest | null = null;
+    const artifactStore = {
+      approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
+        stored = StoredApprovalRequestSchema.parse(JSON.parse(JSON.stringify(request)));
+        return { artifactId: 'grant-approval' };
+      },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
+        stored = StoredApprovalRequestSchema.parse(JSON.parse(JSON.stringify(request)));
+        return { ok: true as const };
+      },
+    };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(), ...artifactStore, pluginPermissionGrantAction,
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const origin = { serverId: 'profile-1', serverIdentityId: 'home-1', runtimeAccountId: 'account-1' };
+    const caller: ActionExecutorContext = {
+      ...origin, surface: 'plugin', authority: 'account_automation', actionRequestId: 'grant-request',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'plugins.permissions.grants.request': { approvalRequiredSurfaces: ['plugin'] },
+      } }),
+      actionCaller: {
+        kind: 'plugin', pluginId: callerMaterialization.pluginId, contributionLocalId: 'voice',
+        sourceCustody: { kind: 'development', registeredRootId: 'voice-root' },
+        materialization: callerMaterialization,
+      },
+    };
+    const admission = await executor.execute('plugins.permissions.grants.request', {
+      capability: 'reviews.comments.write.direct', targetScope: { kind: 'account' },
+      subject: { kind: 'general' }, reason: 'Reach the declared service',
+    }, caller);
+    expect(admission, JSON.stringify(admission)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const pending = await artifactStore.approvalsGet();
+    if (!pending) throw new Error('Expected the stored grant approval');
+    const publicRequest = ApprovalRequestPublicReadSchema.parse(projectApprovalRequestForPublicRead(pending));
+    expect(publicRequest).not.toHaveProperty('executionOriginV1.pluginPermissionGrantCallerMaterializationV1');
+    if (publicRequest.v !== 2) throw new Error('Expected the V2 grant approval');
+    expect(ApprovalRequestPublicReadSchema.safeParse({
+      ...publicRequest,
+      executionOriginV1: {
+        ...publicRequest.executionOriginV1,
+        pluginPermissionGrantCallerMaterializationV1: callerMaterialization,
+      },
+    }).success).toBe(false);
+    expect(requestGrant).not.toHaveBeenCalled();
+    const registryChecksAtAdmission = verifyMaterialization.mock.calls.length;
+    const decision = await executor.execute('approval.request.decide', {
+      artifactId: 'grant-approval', decision: 'approve',
+    }, { ...origin, surface: 'ui', authority: 'present_user', actionRequestId: 'person-approves' });
+    expect(await artifactStore.approvalsGet(), JSON.stringify({ decision, registryChecksAtAdmission,
+      registryChecksAfterApproval: verifyMaterialization.mock.calls.length })).toMatchObject({ executionOriginV1: {
+      accountId: origin.runtimeAccountId, pluginPermissionGrantCallerMaterializationV1: callerMaterialization,
+    } });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(verifyMaterialization).toHaveBeenCalledTimes(registryChecksAtAdmission);
+    expect(requestGrant).toHaveBeenCalledWith(expect.objectContaining({ caller: callerMaterialization }), {});
   });
 
   it.each(['request', 'revoke'] as const)('accepts a late authoritative %s result beyond session-control timing', async (operation) => {
@@ -230,6 +304,25 @@ describe('createPluginPermissionGrantActionExecutor', () => {
       error: 'plugin_permission_grant_caller_materialization_unavailable',
     });
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('refuses another Account’s plugin materialization before sending a grant request', async () => {
+    const request = vi.fn();
+    const otherAccountMaterialization = { ...callerMaterialization, machineId: 'other-accounts-machine' };
+    const execute = createPluginPermissionGrantActionExecutor({
+      credentials,
+      transport: { list: vi.fn(), request, mutate: vi.fn() },
+      // The registry supplies only the exact current reference for this Account’s Machine.
+      revalidateCallerMaterialization: async ref => ref.machineId === callerMaterialization.machineId,
+    });
+    await expect(execute({
+      actionId: 'plugins.permissions.grants.request',
+      input: { pluginId: callerMaterialization.pluginId, capability: 'reviews.comments.write.direct',
+        targetScope: { kind: 'account' }, subject: { kind: 'general' },
+        requester: { kind: 'plugin', pluginId: callerMaterialization.pluginId }, reason: 'Reach the declared service' },
+      caller: { kind: 'plugin', pluginId: callerMaterialization.pluginId, materialization: otherAccountMaterialization },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_permission_grant_caller_materialization_unavailable' });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('refuses a plugin caller whose stamped materialization names another plugin', async () => {

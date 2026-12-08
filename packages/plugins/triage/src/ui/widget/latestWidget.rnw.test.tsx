@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
+import * as React from 'react';
 import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
-import { derivePluginClientContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginClientTestkit, PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { RenderSurface, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
+import { defineUiSurface, WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
@@ -24,21 +24,26 @@ import {
 import { TriageListEntriesInputV1Schema } from '../../actions/listEntriesProtocol.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../../corpus/collections/rowCodec.js';
-import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
+import { createTestkitCorpusCollections, selectTestkitConfiguredSources } from '../../corpus/testkit/corpusCollections.test-support.js';
 import {
     testkitLocator,
     testkitSnapshot,
     testkitViewer,
 } from '../../corpus/testkit/observations.test-support.js';
 import { createTriageEphemeralSharedScopeOriginFixture } from '../window/ephemeralSharedScope.test-support.js';
-import { renderSurface as renderLatestWidget } from './latestWidget.js';
+import { renderSurface as renderLatestWidget, TriageLatestWidget } from './latestWidget.js';
 import { renderSurface as renderTasksWidget } from './tasksWidget.js';
 import * as mountedUiActionArtifact from '../../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
+import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { TriageMountedUiInputV1Schema, TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
+import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 
 /**
- * **New in PRs & Issues** on Home.
+ * **New for you** on Home.
  *
  * Home builds the widget only while it is focused and on screen, so the widget unmounts every
  * time the reader opens a page. The contract pinned here is what makes that cheap and calm: the
@@ -52,7 +57,12 @@ const SOURCE = Object.freeze({ pluginId: 'happier.example.source', localId: 'exa
 const INSTANCE = '11111111-1111-4111-8111-111111111111';
 const TITLE = 'Replace the duplicated normalizer';
 
-function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {}) {
+function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {}, withPersonal = false,
+    failing: Readonly<{ now: boolean }> = { now: false }, morePullRequests = 0,
+    /** The first pull request's own facts, as its source reports them. */
+    pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean }> = {},
+    /** The source is set up for the person (an Account-data instance, as Reviews is) and lists no row yet. */
+    setupFree = false) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     control.sourceInstances.seed(toCorpusStoredValue({
         instanceTag: `a${'0'.repeat(42)}`,
@@ -78,22 +88,44 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
             v: 1,
             purpose: 'triage-source',
             displayName: 'Example forge',
+            ...(setupFree ? { purpose: 'reviews', accountDataInstance: REVIEW_ACCOUNT_DATA_INSTANCE_V1 } : {}),
             kinds: [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' },
                 ...(withTasks ? [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true }] : [])],
         },
         operations: { listInstances: {}, scan: { role: 'scan' }, get: {} },
         surfaces: { detail: {} },
     } as unknown as TriageAdmittedSourceV1];
-    const executeScan: TriageAdmittedOperationExecutorV1 = async () => ({
+    const personalScan: object = { role: 'personal-scan' };
+    if (withPersonal) admitted.push({ ...admitted[0]!,
+        contributor: { ...admitted[0]!.contributor, pluginId: INTERNAL_TASK_SOURCE_V1.pluginId,
+            contributionId: INTERNAL_TASK_SOURCE_V1.localId },
+        descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+        operations: { ...admitted[0]!.operations, scan: personalScan },
+    } as unknown as TriageAdmittedSourceV1);
+    const executeScan: TriageAdmittedOperationExecutorV1 = async operation => failing.now && operation !== personalScan ? {
+        kind: 'failed', failure: { class: 'transient', code: 'provider-busy' },
+    } satisfies TriageScanResultV1 : operation === personalScan ? {
+        kind: 'complete', evidence: { kind: 'walkFinished' },
+        observations: Array.from({ length: 6 }, (_, index) => ({ kind: 'present',
+            localRef: internalTaskLocalRefV1(`personal-${index}`), locator: testkitLocator(),
+            snapshot: testkitSnapshot({ title: `Personal task ${index}` }),
+            viewer: testkitViewer({ involvement: ['assignee'] }), sourceUpdatedAtMs: 4_000 + index,
+        })),
+    } : setupFree ? { kind: 'complete', observations: [], evidence: { kind: 'walkFinished' } } satisfies TriageScanResultV1 : ({
         kind: 'complete',
         observations: [{
             kind: 'present',
             localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
             locator: testkitLocator(),
-            snapshot: testkitSnapshot({ title: TITLE }),
-            viewer: testkitViewer(),
-            sourceUpdatedAtMs: 3_000,
-        }, ...(withTasks ? [true, false].map((mine, index) => ({
+            snapshot: testkitSnapshot({ title: TITLE, ...pullRequest.snapshot }),
+            viewer: testkitViewer(pullRequest.needsYou ? { involvement: ['reviewRequested'] } : {}),
+            sourceUpdatedAtMs: pullRequest.sourceUpdatedAtMs ?? 3_000,
+        }, ...Array.from({ length: morePullRequests }, (_, index) => ({
+            kind: 'present' as const,
+            localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: `${20 + index}` },
+            locator: testkitLocator(), snapshot: testkitSnapshot({ title: `Pull request ${index}` }),
+            viewer: testkitViewer(pullRequest.needsYou ? { involvement: ['reviewRequested'] } : {}), sourceUpdatedAtMs: 2_000 + index,
+        })), ...(withTasks ? [true, false].map((mine, index) => ({
             kind: 'present' as const,
             localRef: { kindId: 'issue', collisionScope: 'example/repository', entryId: `issue-${index}` },
             locator: testkitLocator(), snapshot: { ...testkitSnapshot({ title: mine ? 'My assigned task' : 'Someone else’s task' }), ...(mine ? mineFacts : {}) },
@@ -112,11 +144,15 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
             }] }],
         } satisfies PluginUiTargetedContributionsV1,
         reads: 0,
-        executeAction(input: unknown) {
+        async executeAction(input: unknown) {
             this.reads += 1;
-            return listTriageEntries(TriageListEntriesInputV1Schema.parse(input), {
+            const parsed = TriageListEntriesInputV1Schema.parse(input);
+            // Enumerate exactly the source contributions this harness admits.
+            return listTriageEntries({ ...parsed, sources: parsed.sources.kind === 'allConfigured'
+                ? await selectTestkitConfiguredSources([INSTANCE,
+                    ...(withPersonal ? [INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId] : [])], collections.sourceInstances) : parsed.sources }, {
                 sourceInstances: collections.sourceInstances,
-                readAdmittedSources: async () => admitted,
+                readSourceSnapshot: async () => ({ contributions: admitted }),
                 executeScan,
                 nowMs: () => Date.now(),
             });
@@ -125,12 +161,18 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
 }
 
 const mounted: PluginUiTestkit[] = [];
+const opened: unknown[] = [];
+const navigationFailures: unknown[] = [];
+const navigationNotifications: string[] = [];
+const clients: PluginClientTestkit[] = [];
 
 async function mountWidget(
     scope: ReturnType<typeof createTriageEphemeralSharedScopeOriginFixture>,
     executeAction: (input: unknown) => Promise<unknown>,
     publishCurrentUiContext?: (enrichment: unknown) => void,
-    options: Readonly<{ surface?: RenderSurface; targetedContributions?: PluginUiTargetedContributionsV1 }> = {},
+    options: Readonly<{ navigationFailure?: PluginError; surface?: RenderSurface; targetedContributions?: PluginUiTargetedContributionsV1; frameHeader?: boolean;
+        /** The host's own facts about this mount's Run on Machine (its offline band speaks when it cannot answer). */
+        machine?: Readonly<{ machineExecutionReady: boolean; machineConnectionPending?: boolean }> }> = {},
 ): Promise<PluginUiTestkit> {
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -138,14 +180,21 @@ async function mountWidget(
             identity: { instanceId: 'fixture-latest-widget', mountNonce: `mount-${mounted.length}` },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             surface: options.surface ?? renderLatestWidget,
-            surfaceContext: createSurfaceContextFixture(options.targetedContributions === undefined ? {} : {
-                targetedContributions: options.targetedContributions,
+            surfaceContext: createSurfaceContextFixture({
+                ...(options.targetedContributions === undefined ? {} : { targetedContributions: options.targetedContributions }),
+                ...options.machine,
             }),
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope.forExecutionOrigin('fixture') }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope.forExecutionOrigin('fixture'),
+                ...(options.frameHeader === true ? { paneHeader: true } : {}) }),
             handlers: {
                 publishCurrentUiContext: ({ enrichment }) => { publishCurrentUiContext?.(enrichment); },
                 executeAction: async ({ input }) => await executeAction(input),
-                openSurface: () => undefined,
+                openSurface: ({ view }) => { opened.push(view); if (options.navigationFailure) throw options.navigationFailure; },
+                presentActionFailure: async ({ failure }) => { navigationFailures.push(failure); return { reason: 'Cannot open', nextStep: 'Try again', technicalDetails: [
+                    { key: 'code', label: 'Code', value: failure.errorCode },
+                    { key: 'requestId', label: 'Request ID', value: failure.requestId ?? '' },
+                ] }; },
+                notify: async ({ message }) => { navigationNotifications.push(message); },
             },
         });
     });
@@ -155,10 +204,193 @@ async function mountWidget(
 
 afterEach(async () => {
     vi.useRealTimers();
+    opened.splice(0);
+    navigationFailures.splice(0);
+    navigationNotifications.splice(0);
     for (const fixture of mounted.splice(0)) await fixture.dispose();
+    for (const client of clients.splice(0)) await client.dispose();
 });
 
-describe('the New in PRs & Issues widget', () => {
+describe('the New for you widget', () => {
+    it('presents a linked row navigation refusal with its Code and Request ID', async () => {
+        const harness = createListHarness();
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input), undefined,
+            { targetedContributions: harness.targetedContributions,
+                navigationFailure: new PluginError({ code: 'destination_unavailable', details: { requestId: 'widget-open-17' } }) });
+        await vi.waitFor(() => widget.getByText(TITLE));
+        await act(async () => {
+            const row = (await widget.getAllByRole('button')).find(target => target.name?.includes(TITLE));
+            if (row === undefined) throw new Error('The linked entry row button was not found');
+            await widget.press(row);
+        });
+        await vi.waitFor(() => expect(navigationNotifications.join(' ')).toContain('widget-open-17'));
+        expect(navigationFailures).toEqual([expect.objectContaining({ errorCode: 'destination_unavailable', requestId: 'widget-open-17' })]);
+        expect(navigationNotifications.join(' ')).toContain('destination_unavailable');
+        expect(navigationNotifications.join(' ')).toContain('widget-open-17');
+    });
+    it('shows personal tasks while an external source waits, then names its refusal beside those rows', async () => {
+        const harness = createListHarness(false, {}, true);
+        let release = (): void => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), async input => {
+            const parsed = TriageListEntriesInputV1Schema.parse(input);
+            // Hold/refuse the source's Action transport, keeping the real
+            // mounted store, aggregate and internal-task projection beneath it.
+            if (parsed.sources.kind === 'selected' && parsed.sources.sourceInstances.map(source => source.sourceInstanceId).includes(INSTANCE)) {
+                await held;
+                throw new PluginError({ code: 'unavailable', retryable: true });
+            }
+            return harness.executeAction(input);
+        }, undefined, { surface: renderTasksWidget, targetedContributions: harness.targetedContributions });
+        try {
+            await vi.waitFor(() => widget.getByText('Personal task 5'));
+            await expect(widget.queryByText('Loading the latest entries')).resolves.toBeUndefined();
+        } finally {
+            release();
+        }
+        await vi.waitFor(() => widget.getByText('Example forge · example/repository could not be read'));
+        await expect(widget.getByText('Personal task 5')).resolves.toBeDefined();
+    });
+
+    it('fills the PR glance from its own view even when newer personal tasks exceed the glance size', async () => {
+        const harness = createListHarness(false, {}, true);
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input));
+        await vi.waitFor(() => widget.getByText(TITLE));
+        await expect(widget.queryByText('Personal task 5')).resolves.toBeUndefined();
+    });
+    it('offers source setup when only the built-in task source exists', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => listTriageEntries(
+            TriageListEntriesInputV1Schema.parse(input), { sourceInstances: collections.sourceInstances,
+                readSourceSnapshot: async () => ({ contributions: [] }), executeScan: async () => { throw new Error('No source should be scanned'); },
+                nowMs: () => 3_000,
+            }));
+        await expect(widget.getByText('No sources connected yet')).resolves.toBeDefined();
+        // The one next step is named for what it does, and leads to the page's own source tiles.
+        await act(async () => { await widget.press(await widget.getByRole('button', { name: 'Connect a source' })); });
+        expect(opened).toEqual([{ ...TRIAGE_ENTRY_DETAIL_DESTINATION_V1 }]);
+    });
+    it('keeps the first step while only a setup-free source is configured and lists no row, as the page does (QB-63)', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 0, {}, true);
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input), undefined,
+            { targetedContributions: harness.targetedContributions });
+        await vi.waitFor(() => widget.getByText('No sources connected yet'));
+    });
+    it('says the host\'s one line, not a second first step, when no Machine can run it and no source is set up (owner 1111)', async () => {
+        // A fresh Account: no Machine and no source. The host's line (add a machine) is the first step; the card does
+        // not draw "Connect a source" beneath it as a second cause.
+        const { collections } = createTestkitCorpusCollections();
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => listTriageEntries(
+            TriageListEntriesInputV1Schema.parse(input), { sourceInstances: collections.sourceInstances,
+                readSourceSnapshot: async () => ({ contributions: [] }), executeScan: async () => { throw new Error('No source should be scanned'); },
+                nowMs: () => 3_000,
+            }), undefined, { machine: { machineExecutionReady: false } });
+        await expect(widget.getByText('The latest entries could not be read')).resolves.toBeDefined();
+        await expect(widget.queryByText('No sources connected yet')).resolves.toBeUndefined();
+        await expect(widget.queryByRole('button', { name: 'Connect a source' })).resolves.toBeUndefined();
+    });
+    it('names the source it could not read instead of claiming nothing is new', async () => {
+        const harness = createListHarness(false, {}, false, { now: true });
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input));
+        await vi.waitFor(() => widget.getByText('Example forge · example/repository could not be read'));
+        await expect(widget.queryByText('Nothing new right now')).resolves.toBeUndefined();
+    });
+    it('keeps the last rows and says, in one line under them, which source failed', async () => {
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const failing = { now: false };
+        const harness = createListHarness(false, {}, false, failing);
+        const first = await mountWidget(scope, input => harness.executeAction(input));
+        await vi.waitFor(() => first.getByText(TITLE));
+        await first.dispose();
+        mounted.splice(mounted.indexOf(first), 1);
+        failing.now = true;
+        const second = await mountWidget(scope, input => harness.executeAction(input));
+        await vi.waitFor(() => second.getByText('Example forge · example/repository could not be read'));
+        await expect(second.getByText(TITLE)).resolves.toBeDefined();
+    });
+    it('leaves the outage to the host\'s line while its Machine cannot answer: the last rows, no second cause line', async () => {
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const failing = { now: false };
+        const harness = createListHarness(false, {}, false, failing);
+        const first = await mountWidget(scope, input => harness.executeAction(input));
+        await vi.waitFor(() => first.getByText(TITLE));
+        await first.dispose();
+        mounted.splice(mounted.indexOf(first), 1);
+        failing.now = true;
+        let settled = 0;
+        const second = await mountWidget(scope, async input => { try { return await harness.executeAction(input); } finally { settled += 1; } },
+            undefined, { machine: { machineExecutionReady: false } });
+        await vi.waitFor(() => second.getByText(TITLE));
+        // Same read failure as the test above, but the host already says its Machine is out: one voice for one cause.
+        await vi.waitFor(() => expect(settled).toBeGreaterThan(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        await expect(second.queryByText('Example forge · example/repository could not be read')).resolves.toBeUndefined();
+        await expect(second.queryByText('Some sources could not be read')).resolves.toBeUndefined();
+    });
+    it('says no second failure under the host\'s outage line when no rows could be read', async () => {
+        const harness = createListHarness(false, {}, false, { now: true });
+        let settled = 0;
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(),
+            async input => { try { return await harness.executeAction(input); } finally { settled += 1; } },
+            undefined, { machine: { machineExecutionReady: false } });
+        await vi.waitFor(() => expect(settled).toBeGreaterThan(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        await expect(widget.queryByText('Example forge · example/repository could not be read')).resolves.toBeUndefined();
+        await expect(widget.queryByText('Nothing new right now')).resolves.toBeUndefined();
+        // Nothing is cached for this card: its one line is a failure state, which claims the host's offline
+        // sentence and Retry where the host offers them (here, no host notice: its own words).
+        await expect(widget.getByText('The latest entries could not be read')).resolves.toBeDefined();
+    });
+    it('draws no loading rows under the host\'s outage line when nothing loaded, but keeps them while it connects', async () => {
+        const never = new Promise<never>(() => {});
+        const out = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), async () => await never, undefined,
+            { machine: { machineExecutionReady: false } });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        await expect(out.queryByRole('progressbar', { name: 'Loading the latest entries' })).resolves.toBeUndefined();
+        await expect(out.getByText('The latest entries could not be read')).resolves.toBeDefined();
+        const connecting = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), async () => await never, undefined,
+            { machine: { machineExecutionReady: false, machineConnectionPending: true } });
+        await vi.waitFor(() => connecting.getByRole('progressbar', { name: 'Loading the latest entries' }));
+    });
+    it.each(['small', 'medium', 'wide'] as const)('uses the frame size to present shared rows at %s', async (size) => {
+        // Give Collection the same roomy box in all cases: the frame's footprint must choose the rail on small and medium.
+        const measure = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1100);
+        try {
+            const wide = size === 'wide';
+            const harness = createListHarness(false, {}, false, { now: false }, 0, {
+                snapshot: { designation: '#17' }, needsYou: true,
+                sourceUpdatedAtMs: Date.now() - 2 * 60 * 60 * 1000,
+            });
+            const presentation = { size, footprint: { columns: 2, columnSpan: wide ? 2 : 1, rowSpan: 1,
+                height: 'compact' as const, width: wide ? 'full' as const : 'half' as const } };
+            const surface = defineUiSurface(() => <WidgetPresentationProvider value={presentation}><TriageLatestWidget /></WidgetPresentationProvider>);
+            const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+                undefined, { surface, targetedContributions: harness.targetedContributions });
+            await vi.waitFor(() => widget.getByText(TITLE));
+            await expect(widget.getByText('2h')).resolves.toBeDefined();
+            await expect(widget.getByText('Review requested')).resolves.toBeDefined();
+            // Collection marks its static headers aria-hidden on web. Inspect the rendered columns.
+            const rows = document.querySelector('[data-testid="triage-latest-widget.rows"]');
+            expect(rows).not.toBeNull();
+            const labels = Array.from(rows!.querySelectorAll('*'), element => element.textContent);
+            for (const label of ['Entry', 'Where', 'Why it’s here', 'Age']) {
+                expect(labels.includes(label), label).toBe(wide);
+            }
+            expect(labels).not.toContain('Signal');
+        } finally {
+            measure.mockRestore();
+        }
+    });
+    it('publishes the attention count with the frame footer and leaves the header quiet', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 4, { needsYou: true });
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+            undefined, { frameHeader: true });
+        await vi.waitFor(() => widget.getByText(TITLE));
+        const footer = await widget.getByRole('link', { name: '5 need you · Open PRs & Issues' });
+        expect(document.querySelector('[aria-label="Pane header"]')?.textContent).not.toMatch(/5 needs? you/);
+        await act(async () => { await widget.press(footer); });
+        expect(opened).toEqual([TRIAGE_ENTRY_DETAIL_DESTINATION_V1]);
+    });
     it('uses the shared window for My tasks without showing PRs or uninvolved tasks', async () => {
         const harness = createListHarness(true);
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input),
@@ -167,15 +399,86 @@ describe('the New in PRs & Issues widget', () => {
         await expect(widget.getByText(TITLE)).rejects.toBeDefined();
         await expect(widget.getByText('Someone else’s task')).rejects.toBeDefined();
     });
+    it('shows only the whole rows its frame has room for, never a row cut at the card foot', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 5);
+        // A medium card declares four body rows (two per grid row); the page holds the rest.
+        const medium = { size: 'medium' as const, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular' as const, width: 'half' as const } };
+        const surface = defineUiSurface(() => <WidgetPresentationProvider value={medium}><TriageLatestWidget /></WidgetPresentationProvider>);
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input), undefined, { surface });
+        const titles = [TITLE, ...[0, 1, 2, 3, 4].map((index) => `Pull request ${index}`)];
+        const shownRows = async () => (await Promise.all(titles.map((title) => widget.queryByText(title)))).filter(Boolean).length;
+        await vi.waitFor(async () => expect(await shownRows()).toBeGreaterThan(0));
+        expect(await shownRows()).toBe(4);
+    });
+    it('gives up a row for its one degraded line, so the line that names the failed source is never cut off', async () => {
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const failing = { now: false };
+        const harness = createListHarness(false, {}, false, failing, 5);
+        const medium = { size: 'medium' as const, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular' as const, width: 'half' as const } };
+        const surface = defineUiSurface(() => <WidgetPresentationProvider value={medium}><TriageLatestWidget /></WidgetPresentationProvider>);
+        const titles = [TITLE, ...[0, 1, 2, 3, 4].map((index) => `Pull request ${index}`)];
+        const first = await mountWidget(scope, (input) => harness.executeAction(input), undefined, { surface });
+        await vi.waitFor(() => first.getByText(TITLE));
+        await first.dispose();
+        mounted.splice(mounted.indexOf(first), 1);
+        failing.now = true;
+        const second = await mountWidget(scope, (input) => harness.executeAction(input), undefined, { surface });
+        await vi.waitFor(() => second.getByText('Example forge · example/repository could not be read'));
+        const shownRows = async () => (await Promise.all(titles.map((title) => second.queryByText(title)))).filter(Boolean).length;
+        expect(await shownRows()).toBe(3);
+    });
+    it('names the part of the plugin each widget comes from in its frame, not the whole plugin', async () => {
+        const harness = createListHarness(true);
+        const tasks = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input),
+            undefined, { surface: renderTasksWidget, targetedContributions: harness.targetedContributions, frameHeader: true });
+        await vi.waitFor(() => tasks.getByText('My assigned task'));
+        // The frame header (a sibling of the body): "My tasks · Tasks", with its plus (lab `tasks-widget`).
+        await expect(tasks.getByRole('group', { name: 'Pane header' })).resolves.toBeDefined();
+        expect(document.querySelector('[aria-label="Pane header"]')?.textContent).toContain('Tasks');
+        await expect(tasks.getByRole('button', { name: 'New task' })).resolves.toBeDefined();
+        const noAttention = createListHarness();
+        const latest = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => noAttention.executeAction(input),
+            undefined, { targetedContributions: noAttention.targetedContributions, frameHeader: true });
+        await vi.waitFor(() => latest.getByText(TITLE));
+        await expect(latest.getByRole('link', { name: 'Open PRs & Issues' })).resolves.toBeDefined();
+    });
     it('says an overdue task as its one loud fact, ahead of a blocker', async () => {
         const blocker = { source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: 'issue-9' };
-        const harness = createListHarness(true, { dueDate: '2000-01-03', relations: { blockedBy: [blocker] } });
+        // Six newer personal tasks fill the prefix; urgency must select this overdue source task first.
+        const harness = createListHarness(true, { dueDate: '2000-01-03', relations: { blockedBy: [blocker] } }, true);
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input),
             undefined, { surface: renderTasksWidget, targetedContributions: harness.targetedContributions });
         await vi.waitFor(() => widget.getByText('My assigned task'));
         // The date is the reader's locale's ("3 Jan", "Jan 3"); the blocker is not said beside it.
         expect(document.body.textContent).toMatch(/Overdue · /);
         expect(document.body.textContent).not.toContain('Blocked');
+    });
+    it('leaves a task that is already done off My tasks', async () => {
+        // My tasks is the most pressing work (lab `tasks-widget`); Done lives behind the page's collapsed band.
+        const harness = createListHarness(true, { state: { presentation: 'resolved', nativeLabel: 'Done' } });
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input),
+            undefined, { surface: renderTasksWidget, targetedContributions: harness.targetedContributions });
+        // Settled either way: the row, or the widget's own empty line.
+        await vi.waitFor(() => expect(document.body.textContent).toMatch(/My assigned task|No tasks here/));
+        await expect(widget.queryByText('My assigned task')).resolves.toBeUndefined();
+    });
+    it('stays quiet about an old but healthy list, as the page does', async () => {
+        // Age alone is not a failure: the page's warning is failure-only (`ui/shell/windowState.ts`), and My tasks
+        // reads the same rule rather than its own age threshold.
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const harness = createListHarness(true);
+        const options = { surface: renderTasksWidget, targetedContributions: harness.targetedContributions };
+        const first = await mountWidget(scope, (input) => harness.executeAction(input), undefined, options);
+        await vi.waitFor(() => first.getByText('My assigned task'));
+        await first.dispose();
+        mounted.splice(mounted.indexOf(first), 1);
+
+        // A minute later the reader is back on Home; the retained window is old and its revalidation is in flight.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 60_000);
+        const second = await mountWidget(scope, () => new Promise<never>(() => {}), undefined, options);
+        expect(await second.queryByText('My assigned task')).toBeDefined();
+        await expect(second.queryByText('Showing the last known list')).resolves.toBeUndefined();
     });
     it('retries a failed first demand through the addressed mounted refresh owner', async () => {
         const scope = createTriageEphemeralSharedScopeOriginFixture();
@@ -194,16 +497,10 @@ describe('the New in PRs & Issues widget', () => {
         const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === 'ui/mounted-v1');
         if (declaration?.execution.target !== 'client') throw new Error('Missing mounted client Action');
         const target = { ...declaration.execution.client, platform: 'web' as const };
-        const registrationScope = createPluginRegistrationScope({ pluginId: PLUGIN_MANIFEST.id,
-            target: { realm: 'client', ...target },
-            rights: derivePluginClientContributionRegistrationRights(PLUGIN_MANIFEST.contributes, target) });
-        const activate: unknown = Reflect.get(mountedUiActionArtifact, target.exportName);
-        if (typeof activate !== 'function') throw new Error('Missing declared activation');
-        await Reflect.apply(activate, undefined, [registrationScope.api]);
-        const registration = registrationScope.commit().find(entry => entry.family === 'actions' && entry.localId === declaration.id);
-        if (registration?.family !== 'actions') throw new Error('Missing registered mounted Action');
-        // The declaration's exact client target proves this opaque SDK capture's realm.
-        const handler = registration.value as unknown as ReturnType<typeof mountedUiActionArtifact.createTriageMountedUiActionHandler>;
+        const client = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, target, activate: mountedUiActionArtifact.activate });
+        clients.push(client);
+        const handler = client.registration('actions', declaration.id);
+        if (!handler) throw new Error('Missing registered mounted Action');
         const invoke = async (mountId: string) => {
             const input = TriageMountedUiInputV1Schema.parse({ mountId, operation: { kind: 'refresh' } });
             let result;

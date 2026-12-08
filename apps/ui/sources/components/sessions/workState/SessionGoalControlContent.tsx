@@ -49,6 +49,8 @@ export function SessionGoalControlContent(props: Readonly<{
         agentLabel: string;
         keepGoing: SessionKeepGoingTrigger;
     }> | null;
+    /** The control that opened the card already names the goal's state ("Goal blocked"): the header says only "Goal". */
+    statusShownByAnchor?: boolean;
 }>) {
     const { theme } = useUnistyles();
     // Capability-driven action visibility (provider-agnostic). Goal-item capabilities win; otherwise
@@ -176,9 +178,11 @@ export function SessionGoalControlContent(props: Readonly<{
                         <Text style={[styles.title, { color: theme.colors.text.primary }]}>
                             {t('session.workState.goal.title')}
                         </Text>
-                        <Text style={[styles.statusText, { color: theme.colors.text.tertiary }]} numberOfLines={1}>
-                            {statusText}
-                        </Text>
+                        {props.statusShownByAnchor === true ? null : (
+                            <Text style={[styles.statusText, { color: theme.colors.text.tertiary }]} numberOfLines={1}>
+                                {statusText}
+                            </Text>
+                        )}
                     </View>
                     <View style={styles.headerActions}>
                         {editing ? (
@@ -255,7 +259,7 @@ export function SessionGoalControlContent(props: Readonly<{
                             {t('session.workState.goal.setTitle')}
                         </Text>
                         <Text style={[styles.setSubtitle, { color: theme.colors.text.secondary }]}>
-                            {t('session.workState.goal.setSubtitle')}
+                            {t(props.continuation?.nativeGoalOwner ? 'session.workState.goal.setSubtitleStarts' : 'session.workState.goal.setSubtitle')}
                         </Text>
                     </View>
                 </View>
@@ -438,15 +442,25 @@ export const SessionGoalValueRow = React.memo(function SessionGoalValueRow(props
         [metadata],
     );
     if (!props.entry.available) return null;
-    const value = goal ? t(resolveGoalStatusLabelKey(goal)) : t('goalControl.row.notSet');
+    return <SessionGoalValueItem goal={goal} entry={props.entry} testID={props.testID} />;
+});
+
+/** The Goal row as drawn from one goal (the Session's, or a `/dev/work-sections?scene=states` fixture). */
+export function SessionGoalValueItem(props: Readonly<{
+    goal: SessionWorkStateItem | null;
+    entry: SessionGoalControlEntry;
+    testID?: string;
+}>) {
+    const rowRef = React.useRef<View>(null);
+    const value = props.goal ? t(resolveGoalStatusLabelKey(props.goal)) : t('goalControl.row.notSet');
     return (
         <Item
             testID={props.testID ?? 'session-goal.value'}
             title={t('session.workState.goal.title')}
             detail={value}
-            density="compact"
             accessibilityLabel={`${t('session.workState.goal.title')}, ${value}`}
-            onPress={props.entry.open}
+            pressableRef={rowRef}
+            onPress={() => props.entry.open(rowRef)}
         />
     );
-});
+}

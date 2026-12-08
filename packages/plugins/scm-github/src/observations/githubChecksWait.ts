@@ -1,4 +1,5 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/plugin-sdk/events';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_CHECKS_SNAPSHOT_SCHEMA } from '../githubAutomationEvents.js';
 import { requireGithubAccountStorage } from '../requiredAccountStorage.js';
@@ -69,10 +70,14 @@ export async function waitGithubChecksSource(input: unknown, context: PluginInvo
       if (context.signal.aborted) return result('cancelled');
       if (deadlineReached) return result('observation_timeout');
       if (!row || row.rowId !== raw.sourceId || !isGithubAutomationEventCheckpointRowV1(row.value) || !isGithubChecksEvent(row.value['event-local-id'])) return result('target_unavailable');
-      const source = await readCurrentGithubAutomationEventSource({ context: observationContext, selector: {
-        automationId: row.value['automation-id'], triggerId: row.value['trigger-id'], sourceSelectorId: row.value['source-selector-id'],
+      const selector = PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse({
+        automationId: row.value['automation-id'],
+        triggerId: row.value['trigger-id'],
+        sourceSelectorId: row.value['source-selector-id'],
         triggerRevision: row.value.payload.lastEvaluatedTriggerRevision,
-      } });
+      });
+      if (!selector.success) return result('target_unavailable');
+      const source = await readCurrentGithubAutomationEventSource({ context: observationContext, selector: selector.data });
       if (context.signal.aborted) return result('cancelled');
       if (deadlineReached) return result('observation_timeout');
       if (!source || source.definition.eventRef.localId !== row.value['event-local-id']

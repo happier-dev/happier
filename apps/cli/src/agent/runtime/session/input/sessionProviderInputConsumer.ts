@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
+import { countMaterializablePendingRows, type PendingQueueState } from '@/api/session/pendingQueueState';
 import { isSessionPendingQueueHoldBlockingPendingDrain } from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol';
@@ -30,11 +31,8 @@ import type {
 import type {
   MaterializeNextPendingOptions,
   MaterializeNextPendingResult,
-  PendingMaterializationDiagnosticPhase,
   RuntimeActivitySnapshotTail,
 } from '@/api/session/sessionClientPort';
-
-const PENDING_INPUT_SLOW_PHASE_DIAGNOSTIC_MS = 30_000;
 
 type WakeWinner =
   | { kind: 'queue'; hasMessages: boolean; refreshBeforeReturn?: boolean }
@@ -53,6 +51,7 @@ export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
   messageQueue: MessageQueue2<Mode, Message>;
   session: SessionProviderInputConsumerSession;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
+  readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
   onMetadataUpdate?: ((abortSignal: AbortSignal) => void | Promise<void>) | null;
   reconcileWhenEmpty?: PendingMaterializationReconcileWhenEmpty;
@@ -61,7 +60,6 @@ export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
   /** @deprecated Wake polling is disabled; provider input wakes only from canonical queue/metadata events. */
   metadataWaitRetryBackoffMs?: number;
   refreshBeforeQueuedBatch?: boolean;
-  pendingDrainMaxPopPerWake?: number;
   /** Host-private, non-queued input source used by centralized runtime owners. */
   takeContextOnlyInput?: ((abortSignal: AbortSignal) => Promise<MessageBatch<Mode, Message> | null>) | null;
   /** Remains ready for an unobserved source change until the corresponding take observes it. */
@@ -71,7 +69,6 @@ export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
 export function createSessionProviderPendingDrainAdapter(
   session: SessionProviderInputConsumerSession,
   defaults?: Readonly<{
-    maxPopPerWake?: number;
     pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
     afterDrain?: () => Promise<void>;
     waitForInputChange?: (abortSignal: AbortSignal) => Promise<boolean>;
@@ -81,7 +78,6 @@ export function createSessionProviderPendingDrainAdapter(
     const result = await drainPendingMessages(
       withDefaultDrainOptions(
         session,
-        defaults?.maxPopPerWake,
         defaults?.pendingQueueDeliveryTiming,
         undefined,
         options,
@@ -157,14 +153,8 @@ async function materializeWithRuntimeActivityTail(
   options: ReturnType<typeof buildMaterializeOptions>,
   abortSignal: AbortSignal,
 ): Promise<MaterializeNextPendingResult> {
-  const first = await observePendingInputPhase(
-    'materialize',
-    async (onDiagnosticPhase) => await session.materializeNextPendingMessageSafely?.({
-      ...options,
-      onDiagnosticPhase,
-    })
-      ?? { type: 'retryable_transport' as const },
-  );
+  const first = await session.materializeNextPendingMessageSafely?.(options)
+    ?? { type: 'retryable_transport' as const };
   if (
     options.deliveryTiming !== 'after_runtime_idle'
     || first.type !== 'deferred'
@@ -176,14 +166,10 @@ async function materializeWithRuntimeActivityTail(
     if (!tail) return first;
     const committedRevision = readExactIdleRuntimeActivityRevision(tail);
     if (committedRevision !== undefined) {
-      return await observePendingInputPhase(
-        'materialize_runtime_tail_retry',
-        async (onDiagnosticPhase) => await session.materializeNextPendingMessageSafely?.({
-          ...options,
-          expectedRuntimeActivityRevision: committedRevision,
-          onDiagnosticPhase,
-        }) ?? { type: 'retryable_transport' as const },
-      );
+      return await session.materializeNextPendingMessageSafely?.({
+        ...options,
+        expectedRuntimeActivityRevision: committedRevision,
+      }) ?? { type: 'retryable_transport' as const };
     }
     if (tail.custody === null || !session.waitForRuntimeActivitySnapshotTailChange) return first;
     if (!await session.waitForRuntimeActivitySnapshotTailChange(tail.sequence, abortSignal)) return first;
@@ -201,13 +187,13 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let deferredContextOnlyWaitingForChange = false;
   let contextOnlyPreparation: Promise<PromiseSettledResult<MessageBatch<Mode, Message> | null>> | null = null;
   let releasedInputBatch: MessageBatch<Mode, Message> | null = null;
-  const liveWorkListeners = new Set<() => void>();
+  const liveWorkListeners = new Set<(activity: SessionInputLiveWork | undefined) => void>();
   let liveWorkObservation: AbortController | null = null;
   let unsubscribeQueueLiveWork: (() => void) | null = null;
   let unsubscribeSubagentLiveWork: (() => void) | null = null;
   let settledAt: number | undefined;
   let observedUnsettled = false;
-  let priorLiveWorkNotification: string | null = null;
+  let priorLiveWorkSignature: string | null = null;
   const notifyLiveWorkChanged = (): void => {
     if (liveWorkListeners.size === 0) {
       // Retire an unobserved custody edge without querying Activity on the input path.
@@ -215,10 +201,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       observedUnsettled = true;
       return;
     }
-    const signature = readLiveWorkNotificationSignature();
-    if (signature === priorLiveWorkNotification) return;
-    priorLiveWorkNotification = signature;
-    for (const listener of liveWorkListeners) listener();
+    const tail = opts.session.readRuntimeActivitySnapshotTail?.();
+    const activity = readLiveWorkFacts(readLiveWorkInput(opts.session.getPendingQueueState?.()), tail);
+    const signature = readLiveWorkNotificationSignature(tail, activity);
+    if (signature === priorLiveWorkSignature) return;
+    priorLiveWorkSignature = signature;
+    const currentPending = opts.session.getCurrentPendingQueueStateForLiveWork?.();
+    const report = currentPending !== undefined && readLiveWorkInput(currentPending) === activity.input ? activity : undefined;
+    for (const listener of liveWorkListeners) listener(report);
   };
   const admissionKey = (scope: ProviderInputActionRequiredDisposition) =>
     `${scope.reason}\u0000${scope.serviceId}\u0000${scope.groupId}`;
@@ -245,14 +235,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     || releasedInputBatch !== null || deferredContextOnlyBatch !== null
     || contextOnlyPreparation !== null
     || activeProviderInputDispatches > 0 || activePendingMaterializationCustodies > 0;
-  const readSessionLiveState = (): SessionInputLiveWork['session'] => {
-    const tail = opts.session.readRuntimeActivitySnapshotTail?.();
-    return tail && readExactIdleRuntimeActivityRevision(tail) !== undefined
+  const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
+    // Held (blocked) rows wait for their person.
+    hasAcceptedInputCustody() || (pending && countMaterializablePendingRows(pending) > 0)
+      ? 'active' : pending?.known ? 'settled' : 'unknown';
+  const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
+    const session = tail && readExactIdleRuntimeActivityRevision(tail) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
         || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
-  };
-  const readLiveWorkFacts = (input: SessionInputLiveWork['input']): SessionInputLiveWork => {
-    const session = readSessionLiveState();
     const nativeState = opts.session.readNativeRuntimeActivitySnapshot?.().state;
     const nativeRuntimeActivity = nativeState === 'idle' ? 'settled' : nativeState ?? 'unknown';
     const metadata = opts.session.getMetadataSnapshot?.();
@@ -280,7 +270,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       || sharedFlags.hasPendingPermissionRequests || sharedFlags.hasPendingUserActionRequests ? 'active'
       : !record || agentState == null || confirmations?.success === false ? 'unknown' : 'settled';
     if (session === 'settled' && input === 'settled' && agents === 'settled' && attention === 'settled') {
-      const observedAt = opts.session.readRuntimeActivitySnapshotTail?.().settlement?.committedProjection.observedAt;
+      const observedAt = tail?.settlement?.committedProjection.observedAt;
       if (typeof observedAt === 'number' && Number.isSafeInteger(observedAt) && observedAt >= 0) {
         settledAt = Math.max(settledAt ?? observedAt, observedAt, observedUnsettled ? Date.now() : 0);
         observedUnsettled = false;
@@ -294,14 +284,13 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     }
     return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount, ...(settledAt !== undefined ? { settledAt } : {}) };
   };
-  const readLiveWorkNotificationSignature = (): string => {
-    const pending = opts.session.getPendingQueueState?.();
+  const readLiveWorkNotificationSignature = (tail: RuntimeActivitySnapshotTail | undefined, observedActivity?: SessionInputLiveWork): string => {
     // `settledAt` is re-stamped with the clock by any read that could not prove a settled fact
     // (an observer's own re-read), so it is not a change. The host's committed settlement time is.
-    const { settledAt: _restamped, ...facts } = readLiveWorkFacts(hasAcceptedInputCustody() || (pending?.known && pending.pendingCount > 0)
-      ? 'active' : pending?.known ? 'settled' : 'unknown');
+    const { settledAt: _restamped, ...facts } = observedActivity
+      ?? readLiveWorkFacts(readLiveWorkInput(opts.session.getPendingQueueState?.()), tail);
     return JSON.stringify({ ...facts,
-      settlementObservedAt: opts.session.readRuntimeActivitySnapshotTail?.().settlement?.committedProjection.observedAt });
+      settlementObservedAt: tail?.settlement?.committedProjection.observedAt });
   };
 
   const runPendingMaterializationExclusive = async <Value>(
@@ -322,7 +311,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       notifyLiveWorkChanged();
     }
     try {
-      await observePendingInputPhase('pending_materialization_turn', async () => await previousTurn.catch(() => undefined));
+      await previousTurn.catch(() => undefined);
       return await operation();
     } finally {
       activePendingMaterializationTurns -= 1;
@@ -362,7 +351,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   const waitUntilAdmitted = async (abortSignal: AbortSignal): Promise<boolean> => {
     while (readAdmission()) {
-      if (!await observePendingInputPhase('input_admission', async () => await waitForAdmissionChange(abortSignal))) return false;
+      if (!await waitForAdmissionChange(abortSignal)) return false;
     }
     return true;
   };
@@ -501,7 +490,6 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       const callerShouldContinue = drainOpts?.shouldContinue;
       const result = await drainPendingMessages(withDefaultDrainOptions(
         opts.session,
-        opts.pendingDrainMaxPopPerWake,
         opts.resolvePendingQueueDeliveryTiming?.() ?? opts.pendingQueueDeliveryTiming,
         opts.resolvePendingQueueDeliveryTiming,
         {
@@ -518,28 +506,29 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   };
 
   return {
+    notifyInputReadinessChanged: notifyAdmissionChanged,
     async readLiveWork(): Promise<SessionInputLiveWork> {
-      let pendingKnown = false;
-      let pendingActive = false;
+      let pending: PendingQueueState | undefined;
       try {
-        if (opts.session.readPendingQueueStateForLiveWork) {
-          const pending = await opts.session.readPendingQueueStateForLiveWork();
-          pendingKnown = pending.known;
-          pendingActive = pending.known && pending.pendingCount > 0;
-        }
+        pending = await opts.session.readPendingQueueStateForLiveWork?.();
       } catch {
         // An old empty observation cannot prove current Pending settlement.
       }
-      const input = hasAcceptedInputCustody() || pendingActive
-        ? 'active' : pendingKnown ? 'settled' : 'unknown';
-      return readLiveWorkFacts(input);
+      const tail = opts.session.readRuntimeActivitySnapshotTail?.();
+      const activity = readLiveWorkFacts(readLiveWorkInput(pending), tail);
+      if (contextOnlyPreparation !== null && liveWorkListeners.size > 0) {
+        // An observer can read an unannounced preparation as busy. Remember that
+        // observation so even an empty result publishes the settlement it needs.
+        priorLiveWorkSignature = readLiveWorkNotificationSignature(tail, activity);
+      }
+      return activity;
     },
     subscribeLiveWork(listener) {
       liveWorkListeners.add(listener);
       if (liveWorkObservation === null) {
         const controller = new AbortController();
         liveWorkObservation = controller;
-        priorLiveWorkNotification = readLiveWorkNotificationSignature();
+        priorLiveWorkSignature = readLiveWorkNotificationSignature(opts.session.readRuntimeActivitySnapshotTail?.());
         unsubscribeQueueLiveWork = opts.messageQueue.subscribeChanges(batch => {
           // Transfer custody synchronously with queue removal, before any asynchronous fresh read.
           if (batch) releasedInputBatch = batch;
@@ -568,7 +557,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           unsubscribeQueueLiveWork = null;
           unsubscribeSubagentLiveWork?.();
           unsubscribeSubagentLiveWork = null;
-          priorLiveWorkNotification = null;
+          priorLiveWorkSignature = null;
         }
       };
     },
@@ -684,11 +673,18 @@ export function createSessionProviderInputConsumer<Mode, Message>(
             // A take can acquire context custody before its asynchronous preparation
             // finishes. Keep that one operation across user-input wakes and waits.
             if (contextOnlyPreparation === null) {
-              contextOnlyPreparation = observePendingInputPhase('context_only',
-                async () => await opts.takeContextOnlyInput?.(signal) ?? null).then(
+              const preparation = (async () => await opts.takeContextOnlyInput?.(signal) ?? null)().then(
                 value => ({ status: 'fulfilled' as const, value }),
                 reason => ({ status: 'rejected' as const, reason }),
               );
+              contextOnlyPreparation = preparation;
+              // An empty take holds nothing once it settles, even when no pass retains it
+              // (a pass parked behind held Pending rows never reaches the context path).
+              void preparation.then((result) => {
+                if (contextOnlyPreparation !== preparation || result.status !== 'fulfilled' || result.value !== null) return;
+                contextOnlyPreparation = null;
+                notifyLiveWorkChanged();
+              });
               // No notification here: a context invalidation can yield an empty take,
               // which is not work. Readers still see the in-flight
               // preparation as busy; the retained result below is the edge observers are told about.
@@ -1027,7 +1023,19 @@ async function returnBatch<Mode, Message>(
 async function collectQueuedBatch<Mode, Message>(
   opts: WaitForNextInputOptions<Mode, Message>,
 ): Promise<MessageBatch<Mode, Message> | null> {
-  await observePendingInputPhase('queued_input_preparation', async () => await opts.beforeCollectQueuedBatch?.());
+  await opts.beforeCollectQueuedBatch?.();
+  if (opts.readQueuedFollowWakeLocalIds) {
+    const pending = opts.session.getPendingQueueState?.();
+    const queuedAtIntake = pending ? countMaterializablePendingRows(pending) : 0;
+    let previousWakeCount = 0;
+    // Home counts waiting rows here. Wakes already in the local queue have left that count.
+    for (let remaining = queuedAtIntake; remaining > 0 && !opts.abortSignal.aborted; remaining--) {
+      const ids = opts.readQueuedFollowWakeLocalIds();
+      if (ids.length <= previousWakeCount) break;
+      previousWakeCount = ids.length;
+      await materializePendingMessage(opts, ids);
+    }
+  }
   if (opts.messageQueue.size() <= 0) {
     return null;
   }
@@ -1057,23 +1065,28 @@ function logInputConsumerMaterializationDecision(opts: Readonly<{
 
 async function materializePendingMessage<Mode, Message>(
   opts: WaitForNextInputOptions<Mode, Message>,
+  retainedFollowWakeLocalIds?: readonly string[],
 ): Promise<number | null> {
   return await opts.runPendingMaterializationExclusive(async () => {
-    if (opts.abortSignal.aborted || !opts.isAdmitted() || opts.hasLocalInputCustody()) return null;
+    const hasPredecessor = () => {
+      if (retainedFollowWakeLocalIds === undefined) return opts.hasLocalInputCustody();
+      const currentIds = opts.readQueuedFollowWakeLocalIds?.();
+      return retainedFollowWakeLocalIds.some((localId, index) => currentIds?.[index] !== localId);
+    };
+    if (opts.abortSignal.aborted || !opts.isAdmitted() || hasPredecessor()) return null;
     if (isSessionPendingDrainBlocked(opts.session)) return null;
-    if ((await observePendingInputPhase('pending_handoff', async () => await (opts.beforePendingMaterialize?.() ?? true))) !== true) return null;
-    if (!opts.isAdmitted() || opts.hasLocalInputCustody()) return null;
-    if ((await reconcilePendingProviderInputCustodyBeforeMaterialization(opts.session)) !== true) return null;
-    if (opts.abortSignal.aborted || !opts.isAdmitted() || opts.hasLocalInputCustody()) return null;
+    if ((await (opts.beforePendingMaterialize?.() ?? true)) !== true) return null;
+    if (!opts.isAdmitted() || hasPredecessor()) return null;
+    if ((await reconcilePendingProviderInputCustodyBeforeMaterialization(opts.session, retainedFollowWakeLocalIds)) !== true) return null;
+    if (opts.abortSignal.aborted || !opts.isAdmitted() || hasPredecessor()) return null;
 
     let result: MaterializeNextPendingResult;
     const reconcileWhenEmpty = opts.reconcileWhenEmpty ?? 'throttled';
     const deliveryTiming = opts.resolvePendingQueueDeliveryTiming?.() ?? opts.pendingQueueDeliveryTiming;
     try {
-      result = await materializeWithRuntimeActivityTail(opts.session, buildMaterializeOptions(
-          reconcileWhenEmpty,
-          deliveryTiming,
-        ), opts.abortSignal);
+      result = await materializeWithRuntimeActivityTail(opts.session, {
+        ...buildMaterializeOptions(reconcileWhenEmpty, deliveryTiming), retainedFollowWakeLocalIds,
+      }, opts.abortSignal);
     } catch (error) {
       if (error instanceof PendingQueueMaterializationAuthError) throw error;
       if (readAuthenticationStatus(error) !== null) {
@@ -1099,7 +1112,6 @@ async function materializePendingMessage<Mode, Message>(
 
 function withDefaultDrainOptions(
   session: SessionProviderInputConsumerSession,
-  defaultMaxPopPerWake: number | undefined,
   defaultPendingQueueDeliveryTiming: SessionPendingQueueDeliveryTiming | undefined,
   resolvePendingQueueDeliveryTiming: (() => SessionPendingQueueDeliveryTiming) | undefined,
   drainOpts: DrainPendingOptions | undefined,
@@ -1111,7 +1123,6 @@ function withDefaultDrainOptions(
   return {
     ...(drainOpts ?? {}),
     session,
-    maxPopPerWake: drainOpts?.maxPopPerWake ?? defaultMaxPopPerWake,
     pendingQueueDeliveryTiming: defaultPendingQueueDeliveryTiming ?? 'after_foreground_ready',
     ...(resolvePendingQueueDeliveryTiming ? { resolvePendingQueueDeliveryTiming } : {}),
   };
@@ -1145,6 +1156,10 @@ async function drainPendingMessages(
     }
 
     if ((await (opts.session.shouldAttemptPendingMaterialization?.() ?? true)) !== true) {
+      const currentPending = opts.session.getCurrentPendingQueueStateForLiveWork?.();
+      if (currentPending?.known && currentPending.pendingCount === 0) {
+        return { materialized: 0, stoppedReason: 'materialization_blocked' };
+      }
       await opts.session.reconcilePendingQueueState?.({ force: true });
       if (opts.abortSignal?.aborted) {
         return { materialized: 0, stoppedReason: 'aborted' };
@@ -1166,20 +1181,18 @@ async function drainPendingMessages(
   }
 }
 
+/** The claim path: both callers claim next, so custody statuses ride on the claim reply. */
 async function reconcilePendingProviderInputCustodyBeforeMaterialization(
   session: SessionProviderInputConsumerSession,
+  retainedFollowWakeLocalIds?: readonly string[],
 ): Promise<boolean> {
-  return await observePendingInputPhase('pending_provider_custody',
-    async () => await (session.reconcilePendingProviderInputCustodyBeforeMaterialization?.() ?? true));
+  return await (session.reconcilePendingProviderInputCustodyBeforeMaterialization?.({ beforeClaim: true, retainedFollowWakeLocalIds }) ?? true);
 }
 
 function isSessionPendingDrainBlocked(session: SessionProviderInputConsumerSession): boolean {
-  if (!session.getMetadataSnapshot) {
-    return false;
-  }
-  const metadata = session.getMetadataSnapshot();
-  return isSessionPendingQueueHoldBlockingPendingDrain(metadata)
-    || readSessionExplicitStopV1FromMetadata(metadata) !== null;
+  const metadata = session.getMetadataSnapshot?.();
+  return isSessionPendingQueueHoldBlockingPendingDrain(metadata, session.getPendingMessageEditHoldIds?.() ?? null)
+    || (session.getMetadataSnapshot !== undefined && readSessionExplicitStopV1FromMetadata(metadata) !== null);
 }
 
 async function materializeNextPendingForDrain(
@@ -1206,7 +1219,7 @@ async function materializeNextPendingForDrain(
         deliveryTiming,
         result,
       });
-      if (result.type === 'materialized') return { materialized: 1, stoppedReason: 'max_pop_per_wake' };
+      if (result.type === 'materialized') return { materialized: 1, stoppedReason: 'materialized' };
       if (result.type === 'auth_failure') {
         logTerminalAuthDrainStop(opts, null);
         return { materialized: 0, stoppedReason: 'auth_failure' };
@@ -1303,10 +1316,7 @@ async function callMetadataUpdate(
     releaseAbort = () => abortSignal.removeEventListener('abort', onAbort);
   });
   const reconciled = Promise.resolve()
-    .then(async () => await observePendingInputPhase(
-      'metadata_reconcile',
-      async () => await onMetadataUpdate(abortSignal),
-    ))
+    .then(async () => await onMetadataUpdate(abortSignal))
     .then(
       () => 'reconciled' as const,
       () => 'failed' as const,
@@ -1316,63 +1326,5 @@ async function callMetadataUpdate(
     await Promise.race([reconciled, aborted]);
   } finally {
     releaseAbort?.();
-  }
-}
-
-type PendingInputConsumerDiagnosticPhase =
-  | 'materialize'
-  | 'materialize_runtime_tail_retry'
-  | 'metadata_reconcile'
-  | 'pending_materialization_turn'
-  | 'input_admission'
-  | 'queued_input_preparation'
-  | 'pending_handoff'
-  | 'pending_provider_custody'
-  | 'context_only'
-  | PendingMaterializationDiagnosticPhase;
-
-async function observePendingInputPhase<T>(
-  initialPhase: PendingInputConsumerDiagnosticPhase,
-  operation: (onPhase: (phase: PendingMaterializationDiagnosticPhase) => void) => Promise<T>,
-): Promise<T> {
-  let phase = initialPhase;
-  let startedAt = Date.now();
-  let slowDiagnosticEmitted = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const finishPhase = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    if (slowDiagnosticEmitted) {
-      logger.infoFile('[pendingQueue] input consumer slow phase settled', {
-        elapsedMs: Date.now() - startedAt,
-        phase,
-      });
-    }
-  };
-  const startPhase = () => {
-    startedAt = Date.now();
-    slowDiagnosticEmitted = false;
-    timer = setTimeout(() => {
-      slowDiagnosticEmitted = true;
-      logger.infoFile('[pendingQueue] input consumer phase remains unsettled', {
-        elapsedMs: Date.now() - startedAt,
-        phase,
-      });
-    }, PENDING_INPUT_SLOW_PHASE_DIAGNOSTIC_MS);
-    timer.unref?.();
-  };
-  const onPhase = (nextPhase: PendingMaterializationDiagnosticPhase) => {
-    if (nextPhase === phase) return;
-    finishPhase();
-    phase = nextPhase;
-    startPhase();
-  };
-
-  startPhase();
-  try {
-    return await operation(onPhase);
-  } finally {
-    finishPhase();
   }
 }

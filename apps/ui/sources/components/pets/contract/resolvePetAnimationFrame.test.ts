@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     PET_ANIMATION_ROWS_V1,
     PET_ATLAS_V1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/pets/constants';
 
 import { PET_IDLE_DURATION_MULTIPLIER } from '@/components/pets/animation/petAnimationPlaybackConfig';
 import { resolvePetAnimationFrame } from './resolvePetAnimationFrame';
@@ -49,7 +49,7 @@ describe('resolvePetAnimationFrame', () => {
         });
     });
 
-    it('freezes animation on the requested state frame zero when reduced motion is enabled', () => {
+    it('uses the canonical running still frame when reduced motion is enabled (R11)', () => {
         expect(resolvePetAnimationFrame({
             state: 'running',
             elapsedMs: 10_000,
@@ -57,7 +57,7 @@ describe('resolvePetAnimationFrame', () => {
         })).toMatchObject({
             state: 'running',
             row: 7,
-            frame: 0,
+            frame: 1,
         });
     });
 });

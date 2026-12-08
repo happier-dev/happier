@@ -1,102 +1,34 @@
-import { randomUUID } from 'node:crypto';
-
 import chalk from 'chalk';
 
-import type { ActionExecuteResult } from '@happier-dev/protocol';
-import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
+import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
-import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
-import {
-  normalizeActionExecuteResult,
-  unwrapCliActionSuccessPayload,
-} from '@/cli/commands/session/shared/normalizeActionExecuteResult';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
-import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import {
-  readStoredCredentials,
-  readStoredCredentialsForServerId,
-  type StoredCredentials,
-} from '@/persistence';
-import { getServerProfile, type ServerProfile } from '@/server/serverProfiles';
-import {
-  createServerUrlServerFeaturesSnapshotStore,
-  type ServerFeaturesSnapshotStore,
-} from '@/features/serverFeaturesSnapshotStore';
-import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { projectRequesterSessionCredentialDisclosure } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
-import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-
-import type { CompiledActionCliCommand } from './compiledCommands';
-import { renderActionCliCommandHelp } from './commandHelp';
-import {
-  actionCliEnvelopeKind,
-  loadActionCliPresentation,
-  type ActionCliFailure,
-  type ActionCliPresentationContext,
-} from './commandPresentation';
+import type { CompiledActionCliCommand } from './compileSingleCommand';
+import { renderActionCliCommandHelp } from './singleCommandHelp';
+import { actionCliEnvelopeKind, loadActionCliPresentation } from './commandPresentation';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
   ACTION_CLI_MACHINE_ID_FLAG,
+  ACTION_CLI_SERVER_ID_FLAG,
   ACTION_CLI_WHOLE_INPUT_FLAG,
   actionCliCommandInputArgv,
-  composeActionCliInput,
   describeActionCliCommandFlags,
   parseActionCliInput,
 } from './parseCommandInput';
-import {
-  ACTION_CLI_SERVER_ID_FLAG,
-  readActionCliServerId,
-  resolveActionCliCredentialTarget,
-  type ActionCliFixedServerTarget,
-} from './actionServerTarget';
-import {
-  isPrivateSecretCliWrite, needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput, SavedSecretsInputFailure, SavedSecretsInputReadApproval,
-} from './adapters/savedSecretsInput';
+import type {
+  ActionCliExecutionDeps,
+  ActionCliWorkspaceResolutionResult,
+  resolveDefaultCliWorkspaceForCwd as ResolveDefaultCliWorkspaceForCwdFn,
+} from './executeCommandRuntime';
 
-type Executor = Pick<
-  ReturnType<typeof createCliActionExecutorFromCredentials>,
-  'execute' | 'resolveSessionTarget'
->;
-type ExecutorParams = Parameters<typeof createCliActionExecutorFromCredentials>[0];
+export type { ActionCliExecutionDeps, ActionCliWorkspaceResolutionResult };
 
-export type ActionCliExecutionDeps = Readonly<{
-  readCredentialsFn: () => Promise<StoredCredentials | null>;
-  readCredentialsForServerIdFn: (serverId: string) => Promise<StoredCredentials | null>;
-  getServerProfileFn: (serverId: string) => Promise<ServerProfile>;
-  createServerFeaturesSnapshotStoreFn: (params: Readonly<{
-    serverUrl: string;
-    token: string;
-  }>) => ServerFeaturesSnapshotStore;
-  createExecutorFn: (params: ExecutorParams) => Executor | Promise<Executor>;
-}>;
-
-const DEFAULT_DEPS: ActionCliExecutionDeps = {
-  readCredentialsFn: readStoredCredentials,
-  readCredentialsForServerIdFn: readStoredCredentialsForServerId,
-  getServerProfileFn: getServerProfile,
-  createServerFeaturesSnapshotStoreFn: createServerUrlServerFeaturesSnapshotStore,
-  createExecutorFn: async (params) => (
-    await import('@/session/actions/createCliActionExecutorFromCredentials')
-  ).createCliActionExecutorFromCredentials(params),
-};
-
-/** CLI confidentiality consent precedes private custody; target Action approval remains separate. */
-export async function confirmCliRequesterCredentialDisclosure(
-  disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure>,
-  options: Readonly<{ json?: boolean; signal?: AbortSignal }> = {},
-): Promise<boolean> {
-  if (options.json || options.signal?.aborted || !isInteractiveTerminal()) return false;
-  const custodian = disclosure.custodian?.displayName?.trim() || disclosure.custodian?.accountId;
-  return await promptConfirmYesNo(
-    `Machine ${disclosure.machineId}${custodian ? ` (owned by ${custodian})` : ''} will receive your full Happier sign-in and can use it to access your Account. `
-    + 'Its owner and anyone with terminal or agent access can read local files, output and sign-ins used by work there. '
-    + 'Allow this sign-in to be shared for this action?',
-    { default: 'no', ...(options.signal ? { signal: options.signal } : {}) },
-  );
+export async function resolveDefaultCliWorkspaceForCwd(
+  params: Parameters<typeof ResolveDefaultCliWorkspaceForCwdFn>[0],
+): Promise<ActionCliWorkspaceResolutionResult> {
+  const { resolveDefaultCliWorkspaceForCwd: resolveRuntime } = await import('./executeCommandRuntime');
+  return await resolveRuntime(params);
 }
 
 /**
@@ -109,7 +41,7 @@ function isHelpRequest(argv: readonly string[]): boolean {
   return hasFlagBeforeTerminator(argv, new Set(ACTION_CLI_HELP_FLAGS));
 }
 
-function hasFlagBeforeTerminator(argv: readonly string[], flags: ReadonlySet<string>): boolean {
+export function hasFlagBeforeTerminator(argv: readonly string[], flags: ReadonlySet<string>): boolean {
   for (const token of argv) {
     if (token === '--') return false;
     const name = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
@@ -150,13 +82,11 @@ export function readTransportMachineId(command: CompiledActionCliCommand, argv: 
   return selected;
 }
 
-function requestSignalForCommand(
-  command: CompiledActionCliCommand,
-  callerSignal: AbortSignal | undefined,
-): AbortSignal | undefined {
-  if (command.requestTimeout !== 'session_control') return callerSignal;
-  const deadline = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
-  return callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
+export function commandTransportValueFlags(command: CompiledActionCliCommand): readonly string[] {
+  return [
+    ...(command.routesByTransportMachineId ? [...command.transportMachineIdFlags, ...command.transportProjectTargetFlags] : []),
+    ...(command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : []),
+  ];
 }
 
 /**
@@ -168,9 +98,7 @@ export function stripTransportTokens(
   command: CompiledActionCliCommand,
   tokens: readonly string[],
 ): readonly string[] {
-  const transportValueFlags: readonly string[] = command.routesByTransportMachineId
-    ? [...command.transportMachineIdFlags, ...(command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : [])]
-    : command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : [];
+  const transportValueFlags = commandTransportValueFlags(command);
   const kept: string[] = [];
   let positionalOnly = false;
   for (let index = 0; index < tokens.length; index += 1) {
@@ -188,52 +116,47 @@ export function stripTransportTokens(
   return kept;
 }
 
-async function reportFailure(params: Readonly<{
+async function resolveEnvelopeKind(command: CompiledActionCliCommand): Promise<string> {
+  const presentation = await loadActionCliPresentation(command.actionId);
+  return presentation?.envelopeKind?.(command) ?? actionCliEnvelopeKind(command.path);
+}
+
+async function reportParseFailure(params: Readonly<{
+  command: CompiledActionCliCommand;
   json: boolean;
-  kind: string;
-  failure: ActionCliFailure;
-  extraFields: Readonly<Record<string, unknown>> | null;
-  humanSuffix: string | null;
-  unexpected: boolean;
+  code: string;
+  message: string;
   help: string | null;
 }>): Promise<void> {
   if (params.json) {
+    const kind = await resolveEnvelopeKind(params.command);
     await printJsonEnvelope(
       {
         ok: false,
-        kind: params.kind,
+        kind,
         error: {
-          code: params.failure.errorCode,
-          ...(params.extraFields ?? {}),
-          ...(params.failure.candidates ? { candidates: params.failure.candidates } : {}),
-          ...(params.failure.errorMessage ? { message: params.failure.errorMessage } : {}),
-          ...(params.failure.details !== undefined ? { details: params.failure.details } : {}),
-          ...(params.failure.goalControlFailure ? { goalControlFailure: params.failure.goalControlFailure } : {}),
+          code: params.code,
+          ...(params.message ? { message: params.message } : {}),
         },
       },
-      { exitCode: params.unexpected ? 2 : 1 },
+      { exitCode: 1 },
     );
     return;
   }
-  const message = [params.failure.errorMessage ?? params.failure.errorCode, params.humanSuffix]
-    .filter((part): part is string => Boolean(part))
-    .join(' ');
-  console.error(chalk.red('Error:'), message);
-  if (params.failure.candidates?.length) {
-    console.error(`Candidates: ${params.failure.candidates.join(', ')}`);
-  }
+  console.error(chalk.red('Error:'), params.message || params.code);
   if (params.help) console.error(params.help);
-  process.exitCode = params.unexpected ? 2 : 1;
+  process.exitCode = 1;
 }
 
 /**
  * Runs one compiled friendly Action command end to end: parse, bind, canonical
  * validation, invocation, presentation.
  *
- * Friendly input is validated before authentication. Inputs that require live
- * secret custody or authenticated metadata are prepared with that same executor
- * and validated canonically before invocation. The command's presenter only
- * sees an already executed canonical result.
+ * Friendly input is validated before loading runtime execution modules or
+ * authenticating. Inputs that require live secret custody or authenticated
+ * metadata are prepared with that same executor and validated canonically
+ * before invocation. The command's presenter only sees an already executed
+ * canonical result.
  */
 export async function runCompiledActionCliCommand(params: Readonly<{
   command: CompiledActionCliCommand;
@@ -248,335 +171,63 @@ export async function runCompiledActionCliCommand(params: Readonly<{
 }>): Promise<void> {
   const { command } = params;
   const json = hasFlagBeforeTerminator(params.argv, new Set([ACTION_CLI_JSON_OUTPUT_FLAG]));
-  const presentation = await loadActionCliPresentation(command.actionId);
-  const kind = presentation?.envelopeKind?.(command) ?? actionCliEnvelopeKind(command.path);
-  const help = renderActionCliCommandHelp(command);
+  let cachedHelp: string | null = null;
+  const getHelp = (): string => {
+    cachedHelp ??= renderActionCliCommandHelp(command);
+    return cachedHelp;
+  };
 
   if (isHelpRequest(params.argv)) {
+    const help = getHelp();
     if (json) {
+      const kind = await resolveEnvelopeKind(command);
       await printJsonEnvelope({ ok: true, kind, data: { help } });
       return;
     }
     console.log(help);
     return;
   }
-  if (isPrivateSecretCliWrite(command.actionId) && hasFlagBeforeTerminator(
-    actionCliCommandInputArgv(command, params.argv), new Set([ACTION_CLI_WHOLE_INPUT_FLAG]),
-  )) {
-    await reportFailure({ json, kind, failure: { errorCode: 'invalid_arguments',
-      errorMessage: 'Secret values are read from stdin or a hidden prompt. --input-json is unavailable for this command.' },
-      extraFields: null, humanSuffix: null, unexpected: false, help: json ? null : help });
-    return;
-  }
 
-  const parsed = parseActionCliInput(
-    command,
-    stripTransportTokens(command, actionCliCommandInputArgv(command, params.argv)),
-  );
-  if (!parsed.ok) {
-    await reportFailure({
-      json,
-      kind,
-      failure: { errorCode: parsed.code, errorMessage: isPrivateSecretCliWrite(command.actionId)
-        ? 'Invalid secret arguments. Values are read from stdin or a hidden prompt.' : parsed.message },
-      extraFields: null,
-      humanSuffix: null,
-      unexpected: false,
-      help: json ? null : help,
-    });
-    return;
-  }
-
-  const invocationId = randomUUID();
-  const prepareInput = needsSavedSecretsInputPreparation(command.actionId);
-  const composed = composeActionCliInput({
-    parsed,
-    canonicalSchema: prepareInput ? command.callerSchema : command.spec.inputSchema,
-    wholeInputSchema: command.wholeInputSchema,
-    callerSchema: command.callerSchema,
-    bindInput: command.spec.cli?.bindInput,
-    context: {
-      actionId: command.actionId,
-      invocationId,
-      commandPath: command.path,
-      output: json ? 'json' : 'human',
-    },
-  });
-  if (!composed.ok) {
-    await reportFailure({
-      json,
-      kind,
-      failure: { errorCode: composed.code, errorMessage: composed.message },
-      extraFields: null,
-      humanSuffix: null,
-      unexpected: false,
-      help: json ? null : help,
-    });
-    return;
-  }
-  let input = composed.input;
-  const callerInput = composed.callerInput;
-  let context: ActionCliPresentationContext = { command, json, input, callerInput };
-
-  const deps: ActionCliExecutionDeps = { ...DEFAULT_DEPS, ...params.deps };
-  let credentials: StoredCredentials | null;
-  let fixedServer: ActionCliFixedServerTarget | null = null;
-  let serverIdentityId: string | undefined;
-  let machineId: string | null;
-  try {
-    machineId = readTransportMachineId(command, params.argv);
-    const requestedServerId = readActionCliServerId(params.argv, command.acceptsServerId);
-    if (command.requiresServerId && requestedServerId === null) {
-      throw Object.assign(
-        new Error(`Option ${ACTION_CLI_SERVER_ID_FLAG} is required for this Home-scoped command.`),
-        { code: 'invalid_arguments' },
-      );
-    }
-    ({ credentials, fixedServer, serverIdentityId } = await resolveActionCliCredentialTarget({
-      requestedServerId,
-      requireServerIdentityId: command.requiresServerId,
-      deps,
-    }));
-  } catch (error) {
-    const mapped = mapUnknownErrorToControlError(error);
-    await reportFailure({
-      json,
-      kind,
-      failure: { errorCode: mapped.code, ...(mapped.message ? { errorMessage: mapped.message } : {}) },
-      extraFields: null,
-      humanSuffix: null,
-      unexpected: mapped.unexpected,
-      help: mapped.code === 'invalid_arguments' && !json ? help : null,
-    });
-    return;
-  }
-  if (!credentials) {
-    await reportFailure({
-      json,
-      kind,
-      failure: {
-        errorCode: 'not_authenticated',
-        errorMessage: 'Not authenticated. Run "happier auth login" first.',
-      },
-      extraFields: presentation?.failureFields?.({ errorCode: 'not_authenticated' }, context) ?? null,
-      humanSuffix: null,
-      unexpected: false,
-      help: null,
-    });
-    return;
-  }
-
-  const observation = command.binding.observation ? new AbortController() : null;
-  const onInterrupt = () => observation?.abort();
-  if (observation) process.on('SIGINT', onInterrupt);
-  const callerSignal = observation
-    ? params.signal ? AbortSignal.any([params.signal, observation.signal]) : observation.signal
-    : params.signal;
-  const requestSignal = requestSignalForCommand(command, callerSignal);
-  let result: ActionExecuteResult;
-  try {
-    const serverFeaturesStore = deps.createServerFeaturesSnapshotStoreFn({
-      serverUrl: fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl(),
-      token: credentials.token,
-    });
-    let serverFeaturesSnapshotPromise: ReturnType<ServerFeaturesSnapshotStore['refresh']> | null = null;
-    const resolveServerFeaturesSnapshot = () => {
-      serverFeaturesSnapshotPromise ??= serverFeaturesStore.refresh();
-      return serverFeaturesSnapshotPromise;
-    };
-    const executorOptions = {
-      credentials,
-      ...(serverIdentityId ? { serverIdentityId } : {}),
-      onRequesterSessionCredentialDisclosure: (disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure>) =>
-        confirmCliRequesterCredentialDisclosure(disclosure, { json, ...(requestSignal ? { signal: requestSignal } : {}) }),
-      readCredentials: fixedServer
-        ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
-        : deps.readCredentialsFn,
-      resolveServerFeaturesSnapshot,
-      ...(machineId !== null ? { machineId } : {}),
-      // Discovery reads the daemon's contributed registry, and client-placed
-      // commands reach the answering mounted owner through that same ingress.
-      // The CLI compiler owns argv/help/completion, not client-side state.
-      ...(command.actionId === 'action.spec.search'
-        || command.actionId === 'action.spec.get'
-        || resolveActionExecutionPlacementForInput(command.spec, input) === 'client'
-        ? { externalActionClient: true as const }
-        : {}),
-    };
-    const executor = await deps.createExecutorFn(fixedServer
-      ? { ...executorOptions, ...fixedServer }
-      : executorOptions);
-    // Friendly Session commands accept ids, tags and unambiguous prefixes. Do
-    // that resolution once at the CLI transport boundary so execution and the
-    // typed presenter both receive the immutable Session id. The Action binder
-    // stays pure and cannot accidentally become another Session resolver.
-    if (typeof input.sessionId === 'string') {
-      const resolved = await executor.resolveSessionTarget(input.sessionId);
-      if (!resolved.ok) {
-        await reportFailure({
-          json,
-          kind,
-          failure: {
-            errorCode: resolved.code,
-            ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
-          },
-          extraFields: null,
-          humanSuffix: null,
-          unexpected: false,
-          help: null,
-        });
-        return;
-      }
-      input = Object.freeze({ ...input, sessionId: resolved.sessionId });
-      context = { command, json, input, callerInput };
-    }
-    let bridgeSessionId: string | undefined;
-    if (params.agentBridgeSessionId) {
-      const resolved = await executor.resolveSessionTarget(params.agentBridgeSessionId);
-      if (!resolved.ok) throw Object.assign(new Error(resolved.code), { code: resolved.code });
-      bridgeSessionId = resolved.sessionId;
-    }
-    if (prepareInput) {
-      input = await prepareSavedSecretsCliInput({ actionId: command.actionId, input, signal: requestSignal,
-        execute: (actionId, readInput) => executor.execute(actionId, readInput, {
-          surface: bridgeSessionId ? 'agent' : 'cli', actionRequestId: randomUUID(),
-          defaultSessionId: bridgeSessionId ?? null,
-          ...(requestSignal ? { signal: requestSignal } : {}),
-          ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
-          ...(serverIdentityId ? { serverIdentityId } : {}),
-        }),
-      });
-      const validated = command.spec.inputSchema.safeParse(input);
-      if (!validated.success) throw new SavedSecretsInputFailure({ errorCode: 'invalid_arguments', errorMessage: 'Invalid prepared Action input.' });
-      input = validated.data as Readonly<Record<string, unknown>>;
-      context = { command, json, input, callerInput };
-    }
-    result = await executor.execute(command.actionId, input, {
-      surface: bridgeSessionId ? 'agent' : 'cli',
-      actionRequestId: invocationId,
-      defaultSessionId: bridgeSessionId ?? (typeof input.sessionId === 'string' ? input.sessionId : null),
-      ...(requestSignal ? { signal: requestSignal } : {}),
-      ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
-      ...(serverIdentityId ? { serverIdentityId } : {}),
-      // An Account Action's explicit execution Machine is exact routing, not
-      // the credentialed factory's automatic administration preference.
-      ...(machineId !== null && resolveActionExecutionPlacementForInput(command.spec, input) === 'account'
-        ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}),
-      ...(command.binding.observation === 'changes' ? {
-        onWaitSnapshot: async (snapshot: unknown) => writeJsonStdout({
-          kind, target: input.target, condition: input.condition, snapshot,
-        }),
-      } : {}),
-    });
-  } catch (error) {
-    if (error instanceof SavedSecretsInputReadApproval) {
-      await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result, executionPlacement: 'account' });
-      return;
-    }
-    if (error instanceof SavedSecretsInputFailure) {
-      await reportFailure({ json, kind, failure: error.failure, extraFields: null, humanSuffix: null,
-        unexpected: false, help: null });
-      return;
-    }
-    const mapped = mapUnknownErrorToControlError(error);
-    await reportFailure({
-      json,
-      kind,
-      failure: { errorCode: mapped.code, ...(mapped.message ? { errorMessage: mapped.message } : {}) },
-      extraFields: presentation?.failureFields?.({ errorCode: mapped.code }, context) ?? null,
-      humanSuffix: null,
-      unexpected: mapped.unexpected,
-      help: null,
-    });
-    return;
-  } finally {
-    if (observation) process.removeListener('SIGINT', onInterrupt);
-  }
-
-  const payload = result.ok ? unwrapCliActionSuccessPayload(result.result) : undefined;
-  if (result.ok) {
-    if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: payload,
-      executionPlacement: resolveActionExecutionPlacementForInput(command.spec, input) })) return;
-    // The Action succeeded; its outcome union may still report a pending or
-    // refused operation. Classify that canonical payload before generic nested
-    // failure normalization discards the domain-specific receipt.
-    const classified = presentation?.classifyResult?.(payload, context) ?? null;
-    if (classified) {
-      await reportFailure({
+  const inputTokens = stripTransportTokens(command, actionCliCommandInputArgv(command, params.argv));
+  if (personalSavedSecretResourceMutationActionIdV1(command.spec.id)) {
+    const { secretCliArgumentError } = await import('./adapters/savedSecretsInput');
+    const secretError = secretCliArgumentError(command.spec, command, inputTokens);
+    if (secretError) {
+      await reportParseFailure({
+        command,
         json,
-        kind,
-        failure: classified,
-        extraFields: presentation?.failureFields?.(classified, context) ?? null,
-        humanSuffix: presentation?.describeFailure?.(classified, context) ?? null,
-        unexpected: false,
-        help: null,
+        code: 'invalid_arguments',
+        message: secretError,
+        help: json ? null : getHelp(),
       });
       return;
     }
   }
 
-  const normalized = normalizeActionExecuteResult(result);
-  if (!normalized.ok) {
-    const failure: ActionCliFailure = {
-      errorCode: normalized.errorCode,
-      ...(normalized.errorMessage ? { errorMessage: normalized.errorMessage } : {}),
-      ...(normalized.candidates ? { candidates: normalized.candidates } : {}),
-      ...(normalized.details !== undefined ? { details: normalized.details } : {}),
-      ...(normalized.goalControlFailure ? { goalControlFailure: normalized.goalControlFailure } : {}),
-    };
-    await reportFailure({
+  const parsed = parseActionCliInput(command, inputTokens);
+  if (!parsed.ok) {
+    await reportParseFailure({
+      command,
       json,
-      kind,
-      failure,
-      extraFields: presentation?.failureFields?.(failure, context) ?? null,
-      humanSuffix: presentation?.describeFailure?.(failure, context) ?? null,
-      unexpected: false,
-      help: null,
+      code: parsed.code,
+      message: parsed.message,
+      help: json ? null : getHelp(),
     });
     return;
   }
 
-  if (params.consumeSuccess) {
-    try {
-      if (await params.consumeSuccess(payload)) return;
-    } catch (error) {
-      const mapped = mapUnknownErrorToControlError(error);
-      await reportFailure({ json, kind,
-        failure: { errorCode: mapped.code, ...(mapped.message ? { errorMessage: mapped.message } : {}) },
-        extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
-      return;
-    }
-  }
-  if (presentation?.presentSuccess) {
-    try {
-      if (await presentation.presentSuccess(payload, context)) return;
-    } catch {
-      // Presentation is deliberately downstream of the completed Action. A
-      // stale or stricter friendly presenter must never reinterpret or replay
-      // a successful effect. JSON retains the canonical success payload. Human
-      // output cannot safely dump an unexpected payload, so report only the
-      // local presentation failure and deliberately discard both the payload
-      // and the thrown value (which may contain secrets).
-      if (!json) {
-        await reportFailure({
-          json: false,
-          kind,
-          failure: { errorCode: 'presentation_failed' },
-          extraFields: null,
-          humanSuffix: 'The Action completed, but its result could not be displayed.',
-          unexpected: true,
-          help: null,
-        });
-        return;
-      }
-    }
-  }
-
-  if (json) {
-    await printJsonEnvelope({ ok: true, kind, data: payload });
-    return;
-  }
-  await writeJsonStdout(payload, { pretty: true });
+  const { runParsedActionCliCommand } = await import('./executeCommandRuntime');
+  await runParsedActionCliCommand({
+    command,
+    argv: params.argv,
+    json,
+    parsed,
+    getHelp,
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.deps ? { deps: params.deps } : {}),
+    ...(params.consumeSuccess ? { consumeSuccess: params.consumeSuccess } : {}),
+    ...(params.agentBridgeSessionId !== undefined ? { agentBridgeSessionId: params.agentBridgeSessionId } : {}),
+  });
 }
 
 /**
@@ -592,6 +243,7 @@ export function describeCompiledActionCliCommandArgvPolicy(command: CompiledActi
     booleanFlags: Object.freeze([ACTION_CLI_JSON_OUTPUT_FLAG, ...ACTION_CLI_HELP_FLAGS, ...flags.booleanFlags]),
     valueFlags: Object.freeze([
       ...command.transportMachineIdFlags,
+      ...command.transportProjectTargetFlags,
       ...(command.acceptsServerId ? [SERVER_TRANSPORT_VALUE_FLAG] : []),
       ACTION_CLI_WHOLE_INPUT_FLAG,
       ...flags.valueFlags,

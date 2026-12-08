@@ -1,9 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { SessionManagerV1Schema, SessionManagedSessionsV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionOriginKindV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionDiscussionParticipantV1Schema } from '../creation/sessionDiscussionParticipantV1.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
+import { SessionStatusProgressV1Schema, SessionTaskProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
+import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
+import { SessionRuntimeScheduledWakeOutcomeSchema } from '../runtime/activity/sessionRuntimeActivity.js';
 
 import {
   SessionWorkStateItemKindV1Schema,
@@ -24,6 +27,16 @@ import {
  * user content, so they are omitted whenever the caller could not open the Session's content.
  */
 export const SESSION_AWARENESS_PROJECTION_VERSION_V1 = 1 as const;
+
+/** Optional presentation detail; unknown details leave the generic runtime state usable. */
+export const SessionRuntimeWorkStatusV1Schema = lazyZodSchema(() => z.literal('waiting_for_startup_lock'));
+export type SessionRuntimeWorkStatusV1 = z.infer<typeof SessionRuntimeWorkStatusV1Schema>;
+
+export function readSessionRuntimeWorkStatusV1(agentState: unknown): SessionRuntimeWorkStatusV1 | null {
+  if (!agentState || typeof agentState !== 'object') return null;
+  const status = SessionRuntimeWorkStatusV1Schema.safeParse(Reflect.get(agentState, 'workStatus'));
+  return status.success ? status.data : null;
+}
 
 /** Whole-Session lifecycle, independent of whether its runtime process is reachable. */
 export const SessionAwarenessLifecycleV1Schema = lazyZodSchema(() => z.enum([
@@ -184,12 +197,26 @@ export const SessionAwarenessProjectionV1Schema = lazyZodSchema(() => z.strictOb
     origin: z.optional(SessionAwarenessOriginV1Schema),
     title: z.optional(z.string().check(z.minLength(1))),
     statusReason: z.optional(z.string()),
+    nowLine: z.optional(z.string()),
+    nowLineKind: z.optional(z.enum(['note', 'task', 'goal'])),
+    statusReasonSetAt: z.optional(z.number().check(z.int(), z.positive())),
+    staleSinceObservationAtMs: z.optional(z.number().check(z.int(), z.positive())),
+    turnRetry: z.optional(z.pick(SessionTurnProgressV1Schema, { attempt: true, reason: true })),
+    progress: z.optional(z.strictObject({
+      ...SessionStatusProgressV1Schema.shape,
+      dim: z.boolean(),
+      complete: z.boolean(),
+    })),
     lifecycle: SessionAwarenessLifecycleV1Schema,
     processTerminalState: z.optional(z.literal('stopped')),
+    scheduledWakeOutcome: z.optional(SessionRuntimeScheduledWakeOutcomeSchema),
     runtime: SessionAwarenessRuntimeV1Schema,
+    workStatus: z.optional(SessionRuntimeWorkStatusV1Schema),
     freshness: SessionAwarenessFreshnessV1Schema,
     operational: SessionAwarenessOperationalV1Schema,
     currentWork: z.optional(SessionAwarenessWorkHeadlineV1Schema),
+    taskProgress: z.optional(SessionTaskProgressV1Schema),
+    runningWorkCount: z.optional(z.number().check(z.int(), z.positive())),
     lineage: z.optional(SessionAwarenessLineageV1Schema),
     workspace: z.optional(SessionAwarenessWorkspaceV1Schema),
     encryption: SessionAwarenessEncryptionV1Schema,

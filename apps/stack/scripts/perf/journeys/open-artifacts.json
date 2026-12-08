@@ -1,0 +1,12 @@
+{
+  "id": "open-artifacts",
+  "intent": "Open the Artifacts library on a signed-in disposable Account and wait for its collection.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/artifacts?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"artifacts:collection:stage\"]"] }
+  ]
+}

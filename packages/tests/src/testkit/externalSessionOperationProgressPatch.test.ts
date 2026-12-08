@@ -18,6 +18,7 @@ function recordedSessionPatch(body: unknown): RecordedHttpProxyRequest {
     headers: { 'content-type': 'application/json' },
     startedAtMs: 1,
     endedAtMs: 2,
+    clientPort: null,
     statusCode: 200,
     upgraded: false,
     error: null,
@@ -244,7 +245,6 @@ describe('readImportingMaterializeProgressPatch', () => {
       durableIdempotencyKey: 'materialize-restart-receipt',
       idempotencyIntentDigest: 'a'.repeat(64),
       terminalAtMs: 1_000,
-      expiresAtMs: 1_000 + 24 * 60 * 60 * 1_000,
     } as const;
 
     expect(readExternalSessionOperationTerminalReceipt(receipt)).toEqual({
@@ -258,16 +258,31 @@ describe('readImportingMaterializeProgressPatch', () => {
     })).toThrow('strict minimal terminal receipt');
     expect(() => readExternalSessionOperationTerminalReceipt({
       ...receipt,
-      expiresAtMs: receipt.expiresAtMs + 1,
+      expiresAtMs: 2_000,
     })).toThrow('strict minimal terminal receipt');
-    expect(() => readExternalSessionOperationTerminalReceipt({
-      ...receipt,
+    const { idempotencyIntentDigest: _digest, ...receiptWithoutDigest } = receipt;
+    const receiptWithAuthorIntent = {
+      ...receiptWithoutDigest,
       authorIntent: {
         v: 1,
         surface: 'plugin',
         kind: 'materialize',
-        sessionId: 'different-session',
+        sessionId,
         targetStorageMode: 'external-linked',
+      },
+    };
+    expect(readExternalSessionOperationTerminalReceipt(receiptWithAuthorIntent)).toEqual({
+      reference,
+      presentation,
+      persistedKeys: Object.keys(receiptWithAuthorIntent).sort(),
+    });
+    expect(() => readExternalSessionOperationTerminalReceipt(receiptWithoutDigest))
+      .toThrow('strict minimal terminal receipt');
+    expect(() => readExternalSessionOperationTerminalReceipt({
+      ...receiptWithAuthorIntent,
+      authorIntent: {
+        ...receiptWithAuthorIntent.authorIntent,
+        sessionId: 'different-session',
       },
     })).toThrow('strict minimal terminal receipt');
   });

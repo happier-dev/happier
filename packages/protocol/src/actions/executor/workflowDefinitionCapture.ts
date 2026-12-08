@@ -3,7 +3,7 @@ import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '../../discussions/actions.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { captureWorkflowDiscussionV1, WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
-import { WorkflowRunGetResultV1Schema, WorkflowActionInputSchemasV1 } from '../../workflows/actionsV1.js';
+import { WorkflowRunGetResultV1Schema } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readDiscussionAttachmentPayloadsV1 } from '../../discussions/content.js';
 
@@ -52,7 +52,7 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
     draft = captured;
   } else if (runIds.size === 1) {
     const runId = [...runIds][0]!;
-    const raw = await deps.workflowAction({ actionId: 'workflow.run.get', input: { runId }, context,
+    const raw = await deps.workflowAction({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context,
       ...(context.signal ? { signal: context.signal } : {}) });
     const failure = readActionFailureEnvelope(raw);
     if (failure) return failure;
@@ -68,6 +68,7 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
       ...('revision' in source && source.revision ? { revision: source.revision } : {}),
       ...('ref' in source ? { ref: source.ref, version: source.version } : {}),
       ...('automationId' in source ? { automationId: source.automationId } : {}),
+      ...(source.kind === 'repo' ? { ref: source.workflow } : {}),
     };
     draft = { status: 'ready' as const, name: request.name ?? run.data.acceptedContext.metadata?.title ?? 'Untitled pattern',
       definition: run.data.authoredDefinition, steps: captured.steps,
@@ -83,12 +84,6 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
       unresolved: [{ messageId: selected[0]!.id, reason: 'ambiguous_workflow' }] };
   }
   if (draft.definition && !validateWorkflowDefinition(draft.definition).valid) return unavailable();
-  // Canonical family validation also enforces host Workflow availability before disclosure.
-  const validation = await deps.workflowAction({ actionId: 'workflow.validate',
-    input: WorkflowActionInputSchemasV1['workflow.validate'].parse({ definition: draft.definition ?? { blocks: ['Review the capture selection'] } }), context,
-    ...(context.signal ? { signal: context.signal } : {}) });
-  const failure = readActionFailureEnvelope(validation);
-  if (failure) return failure;
   context.signal?.throwIfAborted();
   return WorkflowDefinitionCaptureResultV1Schema.parse(draft);
 }

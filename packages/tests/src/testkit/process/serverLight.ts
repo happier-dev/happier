@@ -1,7 +1,8 @@
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { randomInt } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { createHash, randomInt } from 'node:crypto';
 import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -10,15 +11,19 @@ import {
   resolveServerLightSqliteDatabaseUrlOptionsFromEnv,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 
+import { areRequestedPrismaOutputsCurrent, type BuildDbProvider } from '../../../../../apps/server/scripts/generateClients';
 import { repoRootDir } from '../paths';
+import { shouldSkipServerSharedDepsBuild } from './providerSourcePreparation.mjs';
+import type { EnvOverrides } from '../env';
 import { runLoggedCommand, spawnLoggedProcess, type SpawnedProcess } from './spawnProcess';
 import { terminateProcessTreeByPid } from './processTree';
 import { waitForOkHealth } from '../http';
 import { pnpmCommand } from './commands';
 import { resolveServerAppWorkspaceName } from './serverWorkspaceName';
-import { createServerLightTemplateCacheKey, prepareCachedDataDir } from './serverLightTemplateCache';
-import { resolveTsxImportHookSpecifier } from './tsxImportHook';
+import { createServerLightTemplateCacheKey, prepareCachedDataDir, resolveServerLightTemplateCacheRoot as resolveTemplateCacheRoot } from './serverLightTemplateCache.mjs';
+import { withWorkspaceSourceRuntime } from './tsxImportHook';
 import { withTestProcessLease } from './testProcessLease';
+import { prepareDisposableTestDatabase } from '../../../scripts/disposableTestDatabase.mjs';
 import {
   inspectOwnedProcess,
   registerProcessOwnershipLease,
@@ -281,6 +286,10 @@ export type StartedServer = {
   baseUrl: string;
   port: number;
   dataDir: string;
+  /** The connection selected by this fixture, including disposable database isolation. */
+  databaseUrl?: string;
+  /** Source guest payload prepared for this Home and available on the fixture controller. */
+  guestCliPayloadRoot?: string;
   proc: SpawnedProcess;
   stop: () => Promise<void>;
 };
@@ -290,7 +299,7 @@ export type ServerStartLaunchSpec = Readonly<{
   command: string;
   args: string[];
   cwd: string;
-  env?: NodeJS.ProcessEnv;
+  env?: EnvOverrides;
 }>;
 
 let sharedDepsBuildPromise: Promise<void> | null = null;
@@ -312,7 +321,7 @@ export function resolveServerLightDatabaseUrlEnv(params: {
   dbProvider: TestDbProvider;
   generatedSqliteUrl: string;
   explicitDatabaseUrl?: string;
-}): NodeJS.ProcessEnv {
+}): EnvOverrides {
   const explicitDatabaseUrl = params.explicitDatabaseUrl?.trim();
   if (params.dbProvider === 'sqlite') {
     return {
@@ -348,7 +357,7 @@ function resolveServerWorkspaceDir(rootDir: string): string {
 }
 
 function resolveServerTsconfigPath(rootDir: string): string {
-  return resolve(resolveServerWorkspaceDir(rootDir), 'tsconfig.json');
+  return resolve(resolveServerWorkspaceDir(rootDir), 'tsconfig.exec.json');
 }
 
 function resolveServerSharedDepsOutputPaths(rootDir: string): string[] {
@@ -373,212 +382,24 @@ export async function withServerSharedDepsBuildLock<T>(
   },
 ): Promise<T> {
   const lockPath = options?.lockPath ?? resolve(repoRootDir(), '.project', 'tmp', 'server-shared-deps-build.lock');
-  const timeoutMs = options?.timeoutMs ?? 240_000;
+  // Waiters wait while a live, heartbeating holder builds (the build itself has no harness
+  // deadline); a dead holder's lease goes stale and is reclaimed.
   return await withTestProcessLease(async () => await fn(), {
     lockPath,
-    timeoutMs,
+    timeoutMs: options?.timeoutMs ?? Number.POSITIVE_INFINITY,
     pollIntervalMs: options?.pollIntervalMs,
-    staleAfterMs: options?.staleAfterMs ?? timeoutMs,
+    staleAfterMs: options?.staleAfterMs ?? 240_000,
     errorLabel: 'server shared deps build lock',
   });
 }
 
-function resolveServerGenerateProvidersSourcePaths(rootDir: string): Readonly<{
-  postgresSchema: string;
-  sqliteSchema: string;
-  mysqlSchema: string;
-}> {
-  const serverDir = resolveServerWorkspaceDir(rootDir);
-  return {
-    postgresSchema: resolve(serverDir, 'prisma', 'schema.prisma'),
-    sqliteSchema: resolve(serverDir, 'prisma', 'sqlite', 'schema.prisma'),
-    mysqlSchema: resolve(serverDir, 'prisma', 'mysql', 'schema.prisma'),
-  };
-}
-
-function resolveServerGenerateProvidersOutputPaths(rootDir: string): Readonly<{
-  postgresDefault: string;
-  postgresSchema: string;
-  sqliteIndex: string;
-  sqliteSchema: string;
-  mysqlIndex: string;
-  mysqlSchema: string;
-}> {
-  const serverDir = resolveServerWorkspaceDir(rootDir);
-  return {
-    postgresDefault: resolve(rootDir, 'node_modules', '.prisma', 'client', 'default.js'),
-    postgresSchema: resolve(rootDir, 'node_modules', '.prisma', 'client', 'schema.prisma'),
-    sqliteIndex: resolve(serverDir, 'generated', 'sqlite-client', 'index.js'),
-    sqliteSchema: resolve(serverDir, 'generated', 'sqlite-client', 'schema.prisma'),
-    mysqlIndex: resolve(serverDir, 'generated', 'mysql-client', 'index.js'),
-    mysqlSchema: resolve(serverDir, 'generated', 'mysql-client', 'schema.prisma'),
-  };
-}
-
-function readFileIfExists(filePath: string): string | null {
-  try {
-    return readFileSync(filePath, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-function splitPrismaSchemaLineTokens(line: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let depth = 0;
-  let quote: string | null = null;
-  let escaped = false;
-
-  const pushCurrent = () => {
-    if (current.length > 0) {
-      tokens.push(current);
-      current = "";
-    }
-  };
-
-  for (const char of line) {
-    if (quote) {
-      current += char;
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (char === quote) quote = null;
-      continue;
-    }
-
-    if (char === "\"" || char === "'") {
-      quote = char;
-      current += char;
-      continue;
-    }
-
-    if (char === "(" || char === "[" || char === "{") {
-      depth += 1;
-      current += char;
-      continue;
-    }
-
-    if (char === ")" || char === "]" || char === "}") {
-      depth = Math.max(0, depth - 1);
-      current += char;
-      continue;
-    }
-
-    if (/\s/.test(char) && depth === 0) {
-      pushCurrent();
-      continue;
-    }
-
-    current += char;
-  }
-
-  pushCurrent();
-  return tokens;
-}
-
-function normalizePrismaFieldAttributeOrder(line: string): string {
-  const tokens = splitPrismaSchemaLineTokens(line);
-  if (tokens.length < 4) return line;
-  const attributes = tokens.slice(2);
-  if (!attributes.every((token) => token.startsWith("@") && !token.startsWith("@@"))) {
-    return line;
-  }
-  return [...tokens.slice(0, 2), ...[...attributes].sort()].join(" ");
-}
-
-function normalizePrismaModelAttributeOrder(lines: string[]): string[] {
-  const result: string[] = [];
-  let pendingModelAttributes: string[][] = [];
-  const flush = () => {
-    if (pendingModelAttributes.length === 0) return;
-    pendingModelAttributes.sort((left, right) => left.at(-1)!.localeCompare(right.at(-1)!));
-    result.push(...pendingModelAttributes.flat());
-    pendingModelAttributes = [];
-  };
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    if (line === "" && pendingModelAttributes.length > 0) {
-      continue;
-    }
-    if (line.startsWith("@@")) {
-      pendingModelAttributes.push([line]);
-      continue;
-    }
-    if (line.startsWith("///")) {
-      const documentedAttribute = [line];
-      let nextIndex = index + 1;
-      while (nextIndex < lines.length && lines[nextIndex]!.startsWith("///")) {
-        documentedAttribute.push(lines[nextIndex]!);
-        nextIndex += 1;
-      }
-      if (nextIndex < lines.length && lines[nextIndex]!.startsWith("@@")) {
-        documentedAttribute.push(lines[nextIndex]!);
-        pendingModelAttributes.push(documentedAttribute);
-        index = nextIndex;
-        continue;
-      }
-    }
-    flush();
-    result.push(line);
-  }
-  flush();
-  return result;
-}
-
-function normalizeGeneratedSchemaForFreshnessCheck(input: string): string {
-  const normalizedLines = input
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => normalizePrismaFieldAttributeOrder(line.trim().replace(/\s+/g, ' ')));
-
-  return normalizePrismaModelAttributeOrder(normalizedLines)
-    .join('\n')
-    .trim();
-}
-
-export function hasServerGeneratedProviderOutputs(rootDir: string, provider: TestDbProvider): boolean {
-  const sourcePaths = resolveServerGenerateProvidersSourcePaths(rootDir);
-  const outputPaths = resolveServerGenerateProvidersOutputPaths(rootDir);
-  if (
-    !existsSync(outputPaths.postgresDefault)
-  ) {
-    return false;
-  }
-  if (provider === 'sqlite' && !existsSync(outputPaths.sqliteIndex)) {
-    return false;
-  }
-  if (provider === 'mysql' && !existsSync(outputPaths.mysqlIndex)) {
-    return false;
-  }
-
-  const postgresSource = readFileIfExists(sourcePaths.postgresSchema);
-  const postgresGenerated = readFileIfExists(outputPaths.postgresSchema);
-  if (!postgresSource || !postgresGenerated) {
-    return false;
-  }
-  const sqliteRequired = provider === 'sqlite';
-  const mysqlRequired = provider === 'mysql';
-  const sqliteSource = sqliteRequired ? readFileIfExists(sourcePaths.sqliteSchema) : null;
-  const mysqlSource = mysqlRequired ? readFileIfExists(sourcePaths.mysqlSchema) : null;
-  const sqliteGenerated = sqliteRequired ? readFileIfExists(outputPaths.sqliteSchema) : null;
-  const mysqlGenerated = mysqlRequired ? readFileIfExists(outputPaths.mysqlSchema) : null;
-  if (sqliteRequired && (!sqliteSource || !sqliteGenerated)) {
-    return false;
-  }
-  if (mysqlRequired && (!mysqlSource || !mysqlGenerated)) {
-    return false;
-  }
-
-  return normalizeGeneratedSchemaForFreshnessCheck(postgresSource) === normalizeGeneratedSchemaForFreshnessCheck(postgresGenerated)
-    && (!sqliteRequired || normalizeGeneratedSchemaForFreshnessCheck(sqliteSource!) === normalizeGeneratedSchemaForFreshnessCheck(sqliteGenerated!))
-    && (!mysqlRequired || normalizeGeneratedSchemaForFreshnessCheck(mysqlSource!) === normalizeGeneratedSchemaForFreshnessCheck(mysqlGenerated!));
+export async function hasServerGeneratedProviderOutputs(rootDir: string, provider: TestDbProvider): Promise<boolean> {
+  // The generator owns freshness, including Prisma's formatting and source stamps.
+  return areRequestedPrismaOutputsCurrent({
+    serverRoot: resolveServerWorkspaceDir(rootDir),
+    providers: new Set<BuildDbProvider>(provider === 'sqlite' ? ['postgres', 'sqlite']
+      : provider === 'mysql' ? ['postgres', 'mysql'] : ['postgres']),
+  });
 }
 
 function resolveServerSourceEntrypoint(params: { rootDir: string; provider: TestDbProvider }): string {
@@ -612,16 +433,12 @@ export function resolveServerStartLaunchSpec(params: {
       throw new Error(`Server source entrypoint missing for test launch: ${sourceEntrypoint}`);
     }
 
-    const tsxHookSpecifier = resolveTsxImportHookSpecifier();
-    if (!tsxHookSpecifier) {
-      throw new Error('tsx import hook is required for server source entrypoint mode but could not be resolved');
-    }
-
     return {
       command: process.execPath,
-      args: ['--import', tsxHookSpecifier, sourceEntrypoint],
+      args: [sourceEntrypoint],
       cwd: resolveServerWorkspaceDir(rootDir),
       env: {
+        NODE_OPTIONS: withWorkspaceSourceRuntime(params.env, rootDir).NODE_OPTIONS,
         TSX_TSCONFIG_PATH: resolveServerTsconfigPath(rootDir),
       },
     };
@@ -641,18 +458,7 @@ export function resolveSharedDepsBuildArgs(): string[] {
   return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'build:shared'];
 }
 
-export function shouldSkipServerSharedDepsBuild(env: NodeJS.ProcessEnv): boolean {
-  const raw = (
-    env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD ??
-    env.HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD ??
-    ''
-  )
-    .toString()
-    .trim()
-    .toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'y';
-}
-
+export { shouldSkipServerSharedDepsBuild };
 export function resolveMigrateCommandArgs(provider: TestDbProvider): string[] {
   if (provider === 'sqlite') {
     return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'migrate:sqlite:deploy'];
@@ -663,7 +469,7 @@ export function resolveMigrateCommandArgs(provider: TestDbProvider): string[] {
   if (provider === 'mysql') {
     return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'migrate:mysql:deploy'];
   }
-  return ['--filter', resolveServerAppWorkspaceName(), 'exec', 'prisma', 'migrate', 'deploy'];
+  return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'migrate:full:deploy'];
 }
 
 function supportsServerLightTemplateCache(provider: TestDbProvider): provider is 'sqlite' | 'pglite' {
@@ -671,8 +477,7 @@ function supportsServerLightTemplateCache(provider: TestDbProvider): provider is
 }
 
 export function resolveServerLightTemplateCacheRoot(rootDir: string = repoRootDir()): string {
-  const configuredDir = process.env.HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR?.trim();
-  return configuredDir ? resolve(configuredDir) : resolve(rootDir, '.project', 'cache', 'e2e', 'server-light');
+  return resolveTemplateCacheRoot(rootDir);
 }
 
 async function runServerMigrationCommand(params: {
@@ -780,6 +585,20 @@ async function prepareServerLightDataDir(params: {
   });
 }
 
+/**
+ * Once per test run (the Vitest and Playwright global setups): build the server's shared workspace
+ * dependencies through the canonical builder, then let every server start in the run skip it.
+ * Workers inherit the skip through the environment. Before, each server start (one per test file)
+ * re-ran the builder: a pnpm build invocation per file, and on shared hosts a package-dist
+ * admission wait per file.
+ */
+export async function prepareServerSharedDepsForRun(params: { testDir: string; env: NodeJS.ProcessEnv }): Promise<void> {
+  if (shouldSkipServerSharedDepsBuild(params.env)) return;
+  mkdirSync(params.testDir, { recursive: true });
+  await ensureServerSharedDepsBuilt(params);
+  process.env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD = '1';
+}
+
 async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJS.ProcessEnv }): Promise<void> {
   if (shouldSkipServerSharedDepsBuild(params.env)) return;
   const rootDir = repoRootDir();
@@ -797,7 +616,9 @@ async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJ
       env: { ...params.env, CI: '1' },
       stdoutPath: resolve(params.testDir, 'server.sharedDeps.stdout.log'),
       stderrPath: resolve(params.testDir, 'server.sharedDeps.stderr.log'),
-      timeoutMs: 240_000,
+      // The publisher owns readiness and may wait for admission or workspace locks, as the CLI
+      // shared-deps build does: a 240 s harness deadline failed every UI spec on shared hosts.
+      timeoutMs: null,
     });
 
     if (!hasServerSharedDepsOutputs(rootDir)) {
@@ -826,17 +647,17 @@ export function shouldSkipServerGenerateProviders(env: NodeJS.ProcessEnv): boole
 
 export async function ensureServerGeneratedProviderOutputs(params: Readonly<{
   dbProvider: TestDbProvider;
-  hasOutputs: (provider: TestDbProvider) => boolean;
+  hasOutputs: (provider: TestDbProvider) => boolean | Promise<boolean>;
   generate: (provider: TestDbProvider) => Promise<void>;
 }>): Promise<void> {
-  while (!params.hasOutputs(params.dbProvider)) {
+  while (!await params.hasOutputs(params.dbProvider)) {
     if (sharedGenerateProvidersPromise) {
       await sharedGenerateProvidersPromise;
       continue;
     }
 
-    const generation = params.generate(params.dbProvider).then(() => {
-      if (!params.hasOutputs(params.dbProvider)) {
+    const generation = params.generate(params.dbProvider).then(async () => {
+      if (!await params.hasOutputs(params.dbProvider)) {
         throw new Error(`Generated server provider outputs missing or stale after generate:providers: ${repoRootDir()}`);
       }
     });
@@ -878,7 +699,9 @@ async function ensureServerGeneratedProviders(params: { testDir: string; env: No
 }
 export async function startServerLight(params: {
   testDir: string;
-  extraEnv?: NodeJS.ProcessEnv;
+  /** Source-loaded process fixtures can share their caller's startup budget. */
+  startupTimeoutMs?: number;
+  extraEnv?: EnvOverrides;
   dbProvider?: TestDbProvider;
   dataDirMode?: 'fresh' | 'reuse-existing';
   preserveExistingDataDir?: boolean;
@@ -913,6 +736,8 @@ export async function startServerLight(params: {
     CI: '1',
     // Avoid global port conflicts during test runs.
     METRICS_ENABLED: 'false',
+    // Test servers are not self-hosted installs; never reach the instance heartbeat endpoint.
+    HAPPIER_INSTANCE_PING: '0',
     // Core E2E assumes a fresh auth key can always mint an account token unless a test explicitly disables it.
     AUTH_ANONYMOUS_SIGNUP_ENABLED: mergedEnv.AUTH_ANONYMOUS_SIGNUP_ENABLED ?? 'true',
     // Core E2E suite expects public file storage to work without extra services (Minio/S3).
@@ -937,7 +762,7 @@ export async function startServerLight(params: {
     dbPath: join(dataDir, 'happier-server-light.sqlite'),
   });
   const explicitSqliteDatabaseUrl = params.extraEnv?.DATABASE_URL?.toString().trim();
-  const databaseUrlForExternalProvider = mergedEnv.DATABASE_URL?.toString().trim();
+  let databaseUrlForExternalProvider = mergedEnv.DATABASE_URL?.toString().trim();
   if ((dbProvider === 'postgres' || dbProvider === 'mysql') && !databaseUrlForExternalProvider) {
     throw new Error(`Missing DATABASE_URL for HAPPIER_E2E_DB_PROVIDER or HAPPY_E2E_DB_PROVIDER=${dbProvider}`);
   }
@@ -961,6 +786,15 @@ export async function startServerLight(params: {
     (params.dataDirMode === 'reuse-existing' || params.preserveExistingDataDir === true)
     && existsSync(dataDir)
     && readdirSync(dataDir).length > 0;
+  if ((dbProvider === 'postgres' || dbProvider === 'mysql') && databaseUrlForExternalProvider) {
+    // A data directory is the existing fixture identity across server restarts.
+    // PostgreSQL identifiers allow 63 bytes: the prefix leaves 47 hex bytes.
+    const databaseName = `happier_fixture_${createHash('sha256').update(dataDir).digest('hex').slice(0, 47)}`;
+    databaseUrlForExternalProvider = prepareDisposableTestDatabase({ databaseName, dbProvider,
+      sourceDatabaseUrl: databaseUrlForExternalProvider, reuseExisting: shouldReuseExistingDataDir, env: mergedEnv,
+    }) ?? databaseUrlForExternalProvider;
+    baseEnv.DATABASE_URL = databaseUrlForExternalProvider;
+  }
   if (!shouldReuseExistingDataDir) {
     await prepareServerLightDataDir({
       rootDir: repoRootDir(),
@@ -971,6 +805,28 @@ export async function startServerLight(params: {
       sqliteUrl,
       databaseUrlForExternalProvider,
     });
+  }
+
+  let preparedSourceLaunch: ServerStartLaunchSpec | undefined;
+  if (shouldUseServerSourceEntrypoint(baseEnv) && baseEnv.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+    const rootDir = repoRootDir();
+    const [producer, launcher] = await Promise.all([
+      import(/* @vite-ignore */ pathToFileURL(resolve(rootDir, 'apps/stack/scripts/build/build_source_runtime.mjs')).href),
+      import(/* @vite-ignore */ pathToFileURL(resolve(rootDir, 'apps/stack/scripts/runtime/launch/resolveServerRuntimeLaunchSpec.mjs')).href),
+    ]);
+    // Stack's JavaScript producer owns this untyped boundary and the archive metadata.
+    const built: Readonly<{ entrypoint: string; serverDir: string; env: NodeJS.ProcessEnv }> = await producer.buildSourceRuntimeBundle({
+      repoDir: rootDir,
+      outputDir: join(params.testDir, 'source-runtime'),
+      component: 'server',
+      serverComponent: dbProvider === 'postgres' || dbProvider === 'mysql' ? 'happier-server' : 'happier-server-light',
+      dbProvider,
+      env: baseEnv,
+    });
+    const launch: Omit<ServerStartLaunchSpec, 'cwd'> = launcher.resolveServerRuntimeLaunchSpec({
+      sourceRuntimeLaunch: built, migrationsEnabled: false, env: baseEnv,
+    });
+    preparedSourceLaunch = { ...launch, cwd: built.serverDir };
   }
 
   const pinnedPort = params.port;
@@ -1004,10 +860,13 @@ export async function startServerLight(params: {
       ...baseEnv,
       PORT: String(port),
       PUBLIC_URL: baseUrl,
+      // Key-challenge auth (terminal sign-in) is bound to the canonical Home
+      // origin and answers 503 without one; a test server is its own origin.
+      HAPPIER_CANONICAL_SERVER_URL: params.extraEnv?.HAPPIER_CANONICAL_SERVER_URL ?? baseUrl,
       ...databaseUrlEnv,
     };
 
-    const launchSpec = resolveServerStartLaunchSpec({
+    const launchSpec = preparedSourceLaunch ?? resolveServerStartLaunchSpec({
       provider: dbProvider,
       env,
     });
@@ -1073,15 +932,18 @@ export async function startServerLight(params: {
     });
 
     try {
-      await Promise.race([waitForOkHealth(baseUrl, { timeoutMs: 90_000 }), exitedEarly]);
+      await Promise.race([waitForOkHealth(baseUrl, { timeoutMs: params.startupTimeoutMs ?? 90_000 }), exitedEarly]);
 
       removeTailListeners();
       if (exitHandler) proc.child.off('exit', exitHandler);
 
+      const guestCliPayloadRoot = preparedSourceLaunch?.env?.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT;
       return {
         baseUrl,
         port,
         dataDir,
+        ...(env.DATABASE_URL ? { databaseUrl: env.DATABASE_URL } : {}),
+        ...(guestCliPayloadRoot ? { guestCliPayloadRoot } : {}),
         proc,
         stop: async () => {
           await proc.stop();

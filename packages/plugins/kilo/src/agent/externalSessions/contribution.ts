@@ -33,6 +33,7 @@ function parseFrontier(raw: string, root: string, session: string): Frontier | n
     ? { v: 1, source: String(value.source), session, count: Number(value.count), hash: value.hash } : null;
 }
 function fits(value: unknown, bytes: number): boolean { return isAgentExternalSessionsResultWithinByteBudget(ok(value), bytes); }
+const diagnostics = [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }];
 
 export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = process.env): AgentExternalSessionsContribution {
   const resolveIdentity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
@@ -71,7 +72,7 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
         return { items: items.slice(start, end), hasMore: more,
           nextCursor: more ? encode(frontier(store.root, session.id, items.slice(0, request.direction === 'older' ? start : end))) : null,
           tailCursor: encode(frontier(store.root, session.id, items.slice(0, end))),
-          ...(projection.partial ? { truncated: true, diagnostics: [{ code: 'unsupported_record', severity: 'required', count: 1, positions: [] }] } : {}) };
+          ...(projection.partial ? { truncated: true, diagnostics } : {}) };
       };
       while (!fits(build(), request.maxSerializedBytes)) {
         if (end - start <= 1) throw new KiloStoreError('agent_error');
@@ -89,7 +90,7 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
       if (!previous) return { outcome: 'gap_or_cursor_expired' as const };
       const projection = await readTranscript(store, session, request.signal);
       const items = projection.items;
-      if (projection.partial) return { outcome: 'read_failed' as const };
+      if (projection.partial) return { outcome: 'read_failed' as const, diagnostics };
       if (previous.count > items.length || fingerprint(items.slice(0, previous.count)) !== previous.hash) return { outcome: 'source_replaced' as const };
       if (previous.count === items.length) return { outcome: 'already_current' as const };
       let end = Math.min(items.length, previous.count + request.maxItems);

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
   PET_CANONICAL_SPRITESHEET_PATHS_V1,
@@ -22,6 +22,7 @@ export const PetPackageManifestV1Schema = lazyZodSchema(() => z.looseObject({
     displayName: z.string().check(z.minLength(1), z.maxLength(200)),
     description: z.string().check(z.minLength(1), z.maxLength(2000)),
     spritesheetPath: PetManifestSpritesheetPathV1Schema,
+    spriteVersionNumber: z.optional(z.union([z.literal(1), z.literal(2)])),
   }));
 
 export type PetPackageManifestV1 = z.infer<typeof PetPackageManifestV1Schema>;

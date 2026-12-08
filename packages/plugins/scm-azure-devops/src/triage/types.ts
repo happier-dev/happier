@@ -4,6 +4,8 @@ import type {
   QualifiedConnectedAccountRef,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+
 import type { AzureDevOpsResource } from './apiVersions.js';
 
 /* -------------------------------------------------------------------------- */
@@ -52,7 +54,7 @@ export type AzureDevOpsOriginResult =
 export type AzureDevOpsRoute =
   | Readonly<{ resource: Extract<AzureDevOpsResource, 'connectionData'> }>
   | Readonly<{ resource: Extract<AzureDevOpsResource, 'projects'> }>
-  | Readonly<{ resource: Extract<AzureDevOpsResource, 'repositories'>; project: string }>
+  | Readonly<{ resource: Extract<AzureDevOpsResource, 'repositories'>; project: string; repositoryId?: string }>
   | Readonly<{
     resource: Extract<AzureDevOpsResource, 'pullRequests'>;
     project: string;
@@ -62,8 +64,8 @@ export type AzureDevOpsRoute =
     resource: Extract<AzureDevOpsResource, 'pullRequest'>;
     /**
      * Optional, deliberately. Locator-authorized `get`, detail, and review-workspace preparation
-     * route through the source's project/repository locator, while retained mutation routes carry
-     * an already validated immutable repository GUID with no project segment.
+     * route through the source's project/repository locator. Cold `get` and mutations address
+     * the validated immutable repository GUID with no project segment.
      */
     project?: string;
     repositoryId: string;
@@ -150,10 +152,8 @@ export type AzureDevOpsRoute =
  * absolute deadline: only the mapping using the injected clock turns it into one.
  */
 export type AzureDevOpsRateLimitEvidence = Readonly<{
-  /** `Retry-After` expressed as delta-seconds. */
-  retryAfterSeconds: number | null;
-  /** `Retry-After` expressed as an HTTP-date, already absolute. */
-  retryAfterAtEpochMs: number | null;
+  /** Raw `Retry-After` header value, if present. */
+  retryAfter: string | null;
   /** `X-RateLimit-Reset` — Unix epoch **seconds**. */
   resetEpochSeconds: number | null;
   /** Diagnostic only. Never authorizes a wait or a persisted limiter. */
@@ -195,6 +195,9 @@ export type AzureDevOpsFailureClass =
 
 export type AzureDevOpsFailure = Readonly<{
   class: AzureDevOpsFailureClass;
+  /** Host refusal identity, preserved independently of provider transport classification. */
+  code?: string;
+  requestId?: string;
   status: number | null;
   /** Bounded, non-secret provider detail. Never carries a credential or a full body. */
   detail: string;
@@ -284,7 +287,7 @@ export type AzureDevOpsListedAccountMaterializer = Readonly<{
 
 export type AzureDevOpsAuthorizationResult =
   | Readonly<{ ok: true; authorization: AzureDevOpsAuthorization }>
-  | Readonly<{ ok: false; failure: AzureDevOpsFailure }>;
+  | Readonly<{ ok: false; failure: AzureDevOpsFailure | TriageSourceFailureV1 }>;
 
 /* -------------------------------------------------------------------------- */
 /* Decoded provider rows                                                       */

@@ -1,0 +1,38 @@
+{
+  "id": "dbw-insights-worker",
+  "intent": "Open Workbench Insights so the statement-statistics worker reads, then wait for its bounded rendered result: a statement row, or the typed unavailable state where the engine has no statement statistics (SQLite answers unsupported). Bind REPLACE_WITH_INSIGHTS_PATH to the exact mounted Machine or Environment Workbench path ending in /insights, in a per-run copy passed with --journey.",
+  "prepare": [
+    {
+      "op": "open",
+      "path": "/?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "[data-testid=\"app-rail\"]"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "eval",
+        "(() => { if ([\"REPLACE_WITH_INSIGHTS_PATH\"].some(id => id.includes('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable fixture address before capture'); return true; })()"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "open",
+      "path": "/REPLACE_WITH_INSIGHTS_PATH?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "Array.from(document.querySelectorAll('[data-testid^=\"database-insights-statement:\"], [data-testid=\"database-insights-unavailable\"]')).some(element => element.getClientRects().length > 0)"
+      ]
+    }
+  ]
+}

@@ -252,13 +252,17 @@ describe('listExecutionRuns', () => {
         });
     });
 
-    it('reapplies request filters after merging marker-backed runs into rpc results', async () => {
+    it('answers a live list from the Run owner alone, without reading local Run markers', async () => {
+        // The Session runner owns the Session's Runs (live and retained) and
+        // writes the markers itself; markers are the unavailable-owner fallback.
         callSessionRpc.mockResolvedValueOnce({
-            runs: [createRun({ runId: 'run-primary-succeeded', status: 'succeeded', startedAtMs: 10 })],
+            runs: [
+                createRun({ runId: 'run-primary-succeeded', status: 'succeeded', startedAtMs: 10 }),
+                createRun({ runId: 'run-primary-running', status: 'running', startedAtMs: 20 }),
+            ],
         });
-        listExecutionRunMarkers.mockResolvedValueOnce([
-            createMarker({ runId: 'run-marker-running', status: 'running', startedAtMs: 20 }),
-            createMarker({ runId: 'run-marker-succeeded', status: 'succeeded', startedAtMs: 30 }),
+        listExecutionRunMarkers.mockResolvedValue([
+            createMarker({ runId: 'run-marker-running', status: 'running', startedAtMs: 15 }),
         ]);
 
         const result = await listExecutionRuns({
@@ -269,10 +273,11 @@ describe('listExecutionRuns', () => {
             request: { status: 'running', limit: 1 },
         });
 
+        expect(listExecutionRunMarkers).toHaveBeenCalledTimes(0);
         expect(result).toEqual({
             ok: true,
             data: {
-                runs: [createRun({ runId: 'run-marker-running', status: 'running', startedAtMs: 20 })],
+                runs: [createRun({ runId: 'run-primary-running', status: 'running', startedAtMs: 20 })],
             },
         });
     });
@@ -323,7 +328,7 @@ describe('listExecutionRuns', () => {
         // there are no runs.
         expect(result).toEqual({
             ok: false,
-            code: 'execution_run_protocol_unsupported',
+            code: 'execution_run_target_unavailable',
             message: 'RPC method not available',
         });
     });
@@ -404,7 +409,7 @@ describe('listExecutionRuns', () => {
         // there are no runs.
         expect(result).toEqual({
             ok: false,
-            code: 'execution_run_protocol_unsupported',
+            code: 'execution_run_target_unavailable',
             message: 'RPC method not available',
         });
     });
@@ -576,7 +581,7 @@ describe('listExecutionRuns', () => {
         });
     });
 
-    it('reports protocol unsupported when the rpc method is unavailable and bounded recovery finds no runs', async () => {
+    it('reports target unavailable when the rpc method is unavailable and bounded recovery finds no runs', async () => {
         callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
         listExecutionRunMarkers.mockResolvedValueOnce([]);
         readRawSessionHistoryRows.mockResolvedValueOnce([]);
@@ -591,7 +596,7 @@ describe('listExecutionRuns', () => {
 
         expect(result).toEqual({
             ok: false,
-            code: 'execution_run_protocol_unsupported',
+            code: 'execution_run_target_unavailable',
             message: 'RPC method not available',
         });
     });
@@ -882,6 +887,13 @@ describe('listExecutionRuns', () => {
 });
 
 describe('normalizeExecutionRunRpcPayload', () => {
+    it('preserves the released 0.2 nested-run start refusal from its Session RPC', () => {
+        expect(normalizeExecutionRunRpcPayload({
+            ok: false, error: 'Run depth exceeded', errorCode: 'run_depth_exceeded',
+        }, { executionRunStart: true })).toMatchObject({
+            ok: false, code: 'run_depth_exceeded', message: 'Run depth exceeded',
+        });
+    });
     it('unwraps successful service envelopes without adding another data layer', () => {
         expect(
             normalizeExecutionRunRpcPayload({
@@ -1197,7 +1209,7 @@ describe('startExecutionRun', () => {
             request: {},
         })).resolves.toEqual({
             ok: false,
-            code: 'execution_run_not_allowed',
+            code: 'execution_run_target_unavailable',
             message: 'Execution run start unavailable',
             details: { executionRunStart: { v: 1, runCreation } },
         });
@@ -1462,7 +1474,7 @@ describe('getExecutionRun', () => {
         });
     });
 
-    it('reports protocol unsupported when the get rpc method is unavailable and bounded recovery finds no run', async () => {
+    it('reports target unavailable when the get rpc method is unavailable and bounded recovery finds no run', async () => {
         callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
         listExecutionRunMarkers.mockResolvedValueOnce([]);
         readRawSessionHistoryRows.mockResolvedValueOnce([]);
@@ -1477,7 +1489,7 @@ describe('getExecutionRun', () => {
 
         expect(result).toEqual({
             ok: false,
-            code: 'execution_run_protocol_unsupported',
+            code: 'execution_run_target_unavailable',
             message: 'RPC method not available',
         });
     });
@@ -1490,7 +1502,7 @@ describe('execution run control fallback', () => {
         readRawSessionHistoryRows.mockReset();
     });
 
-    it('returns not found when stop rpc is unavailable and no fallback run exists', async () => {
+    it('preserves target unavailability without inferring Run absence from local history', async () => {
         callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
         listExecutionRunMarkers.mockResolvedValueOnce([]);
         readRawSessionHistoryRows.mockResolvedValueOnce([]);
@@ -1505,9 +1517,11 @@ describe('execution run control fallback', () => {
 
         expect(result).toEqual({
             ok: false,
-            code: 'execution_run_not_found',
-            message: 'Execution run not found',
+            code: 'execution_run_target_unavailable',
+            message: 'RPC method not available',
         });
+        expect(listExecutionRunMarkers).not.toHaveBeenCalled();
+        expect(readRawSessionHistoryRows).not.toHaveBeenCalled();
     });
 
     it('rejects released attached send before any RPC or history lookup', async () => {
@@ -1539,6 +1553,44 @@ describe('effectful execution-run controls', () => {
     beforeEach(() => {
         callSessionRpc.mockReset();
         callSessionRpc.mockResolvedValue({ ok: true });
+    });
+
+    it('preserves the admitted child choice when rowless ensure-or-start refuses to create a run', async () => {
+        const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+        const childChoice = projectExecutionRunChildChoiceV1({
+            agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: backendTarget.agentId }),
+            parentRouteCompatibility: 'incompatible',
+        });
+        const executionRunStart = { v: 1, runCreation: 'noRunCreated' } as const;
+        callSessionRpc.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'execution_run_child_choice_required',
+            details: { executionRunStart, childChoice, ignored: 'unrecognized detail' },
+        });
+
+        await expect(ensureOrStartExecutionRun({
+            token: 'token',
+            sessionId: 'sess-1',
+            mode: 'plain',
+            ctx: null,
+            request: {
+                runId: null,
+                resume: false,
+                start: {
+                    intent: 'delegate',
+                    backendTarget,
+                    instructions: 'Delegate to a different Agent.',
+                    permissionMode: 'read_only',
+                    retentionPolicy: 'ephemeral',
+                    runClass: 'bounded',
+                    ioMode: 'request_response',
+                },
+            },
+        })).resolves.toEqual({
+            ok: false,
+            code: 'execution_run_child_choice_required',
+            details: { executionRunStart, childChoice },
+        });
     });
 
     it.each([

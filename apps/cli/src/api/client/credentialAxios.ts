@@ -1,30 +1,131 @@
-import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios';
-import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY } from '@happier-dev/cli-common/homeTarget';
-import { readHttpStatus } from './httpStatusError';
+import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
+import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY, CredentialRequestRedirectError,
+  resolveCredentialRequestRedirect } from '@happier-dev/cli-common/homeTarget';
+import { createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
+import { readSignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
+import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 
-function refuseRedirects(config: AxiosRequestConfig | undefined): AxiosRequestConfig {
-  return {
+import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
+import { cliRequestOrigin } from './requestOrigin';
+
+const privateActionProofHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER]);
+
+function carriesExecutionAuthorization(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
+  installAxiosProxySupport({ axios, env: process.env });
+  const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
+    ? undefined : encodeRequestOrigin(cliRequestOrigin());
+  let executionProof: 'header' | 'body' | false | undefined;
+  let requestUrl: string | undefined;
+  let method = config?.method ?? client.defaults.method ?? 'GET';
+  let hasSecretBody = config?.data != null;
+  const beforeRedirect = config?.beforeRedirect ?? client.defaults.beforeRedirect;
+  const transforms = config?.transformRequest ?? client.defaults.transformRequest;
+  const frameAuthorization: AxiosRequestTransformer = function (data, headers) {
+    if (attribution && !headers.has(REQUEST_ORIGIN_HEADER)) headers.set(REQUEST_ORIGIN_HEADER, attribution);
+    const logicalMethod = (this.method ?? 'get').toLowerCase();
+    executionProof = carriesExecutionAuthorization(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) ? 'header' : false;
+    if (!['get', 'post', 'put', 'patch', 'delete'].includes(logicalMethod)) return data;
+    const frame = encodeExternalActionHttpBodyV1(Object.fromEntries(
+      EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.map(header => [header, headers.get(header)])), data);
+    if (frame === null) return data;
+    if (executionProof) executionProof = 'body';
+    for (const header of EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1) headers.delete(header);
+    if (logicalMethod === 'get') {
+      // Signing has already bound the logical GET. POST carries its proofs through ordinary HTTP parsers.
+      this.method = 'post';
+      method = 'POST';
+    }
+    headers.set(EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, logicalMethod === 'get' ? EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 : 'v1');
+    headers.setContentType('application/json', true);
+    hasSecretBody = true;
+    return frame;
+  };
+  const scopedConfig: AxiosRequestConfig = {
     ...config,
-    maxRedirects: CREDENTIAL_REQUEST_REDIRECT_POLICY.maxRedirects,
+    transformRequest: [frameAuthorization, ...(Array.isArray(transforms) ? transforms : transforms ? [transforms] : [])],
+    maxRedirects: Math.min(config?.maxRedirects ?? client.defaults.maxRedirects ?? CREDENTIAL_REQUEST_REDIRECT_POLICY.maxRedirects,
+      CREDENTIAL_REQUEST_REDIRECT_POLICY.maxRedirects),
     fetchOptions: { ...config?.fetchOptions, redirect: CREDENTIAL_REQUEST_REDIRECT_POLICY.redirect },
+    beforeRedirect(options, response) {
+      beforeRedirect?.(options, response);
+      // Axios owns this untyped native-options boundary; normalize its headers immediately.
+      const rawHeaders: unknown = options.headers;
+      const headers = typeof rawHeaders === 'object' && rawHeaders !== null
+        ? Object.fromEntries(Object.entries(rawHeaders).map(([name, value]) => [name, String(value)])) : {};
+      const next = resolveCredentialRequestRedirect({ requestUrl: requestUrl ?? client.getUri(config), status: response.statusCode,
+        location: response.headers.location ?? null, method, headers, hasSecretBody,
+        privateCredentialHeaderNames: privateActionProofHeaders });
+      if (!next) return;
+      options.headers = next.headers;
+      if (next.crossOrigin) options.auth = undefined;
+      requestUrl = next.url;
+      method = next.method;
+      hasSecretBody &&= !next.dropBody;
+      if (next.crossOrigin || (next.dropBody && executionProof === 'body')) executionProof = false;
+    },
+  };
+  return {
+    config: scopedConfig,
+    settle: (response: Promise<AxiosResponse<unknown>>) => settle(response, () => {
+      const signed = executionProof === undefined
+        ? Object.entries(config?.headers ?? {}).some(([name, value]) =>
+          name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
+        : executionProof !== false;
+      return signed ? requestUrl ?? client.getUri(config) : undefined;
+    }),
   };
 }
 
-async function settle(response: Promise<AxiosResponse<unknown>>): Promise<AxiosResponse<unknown>> {
-  try {
-    const result = await response;
-    assertCredentialRequestRedirectAllowed(result.status);
-    return result;
-  } catch (error) {
-    // Both Axios validateStatus branches must produce the same secret-free error.
-    const status = readHttpStatus(error);
-    if (status !== null) assertCredentialRequestRedirectAllowed(status);
-    throw error;
+function assertCredentialResponseAllowed(status: number, payload: unknown, readSignedRequestUrl: () => string | undefined): void {
+  assertCredentialRequestRedirectAllowed(status);
+  if (status === 431) throw createHttpStatusError(status, 'request_headers_too_large', 'request_headers_too_large');
+  if (isAuthenticationStatus(status)) {
+    const signedRequestUrl = readSignedRequestUrl();
+    if (signedRequestUrl !== undefined) {
+      const refusal = readSignedHomeAuthorizationHttpError(status, payload, signedRequestUrl);
+      if (refusal) throw refusal;
+    }
   }
 }
 
-const bodyMethods = new Set(['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm']);
-const readMethods = new Set(['get', 'delete', 'head', 'options']);
+async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined): Promise<AxiosResponse<unknown>> {
+  let result: AxiosResponse<unknown>;
+  try {
+    result = await response;
+  } catch (error) {
+    // follow-redirects/Axios wrap hook failures; expose only the closed policy error.
+    for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
+      if (cause instanceof CredentialRequestRedirectError) throw cause;
+    }
+    // Both Axios validateStatus branches must produce the same secret-free error.
+    const status = readHttpStatus(error);
+    if (status !== null) {
+      const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
+      const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
+      assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
+    }
+    throw error;
+  }
+  assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
+  return result;
+}
+
+const bodyMethodNames = ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm'] as const;
+const readMethodNames = ['get', 'delete', 'head', 'options'] as const;
+type AxiosMethodName = typeof bodyMethodNames[number] | typeof readMethodNames[number];
+const bodyMethods = new Set<string>(bodyMethodNames);
+const readMethods = new Set<string>(readMethodNames);
+
+function isAxiosMethodName(key: PropertyKey): key is AxiosMethodName {
+  return typeof key === 'string' && (bodyMethods.has(key) || readMethods.has(key));
+}
 
 /** Preserve the Axios API and its existing proxy/authority interceptors at one boundary. */
 function credentialClient<T extends AxiosInstance>(client: T): T {
@@ -34,7 +135,8 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
     const config = typeof first === 'string'
       ? { ...(second as AxiosRequestConfig | undefined), url: first }
       : first as AxiosRequestConfig;
-    return settle(client.request(refuseRedirects(config)));
+    const scoped = scopeRequest(client, config);
+    return scoped.settle(client.request(scoped.config));
   };
   return new Proxy(client, {
     apply(_target, _receiver, args: unknown[]) { return request(args); },
@@ -43,14 +145,20 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
       let method: unknown;
       if (key === 'request') method = (...args: unknown[]) => request(args);
       else if (key === 'create') method = (config?: AxiosRequestConfig) => credentialClient(
-        Reflect.apply(Reflect.get(target, key), target, [refuseRedirects(config)]) as AxiosInstance,
+        Reflect.apply(Reflect.get(target, key), target, [config]) as AxiosInstance,
       );
-      else if (typeof key === 'string' && (bodyMethods.has(key) || readMethods.has(key))) {
+      else if (isAxiosMethodName(key)) {
         method = (...args: unknown[]) => {
           const configIndex = bodyMethods.has(key) ? 2 : 1;
-          args[configIndex] = refuseRedirects(args[configIndex] as AxiosRequestConfig | undefined);
+          const scoped = scopeRequest(client, {
+            ...(args[configIndex] as AxiosRequestConfig | undefined),
+            url: String(args[0]), method: key.replace('Form', ''),
+            ...(bodyMethods.has(key) ? { data: args[1] } : {}),
+          });
+          args[configIndex] = scoped.config;
           // Axios owns these public method signatures; the decorator changes only config.
-          return settle(Reflect.apply(Reflect.get(target, key), target, args) as Promise<AxiosResponse<unknown>>);
+          const instance: AxiosInstance = target;
+          return scoped.settle(Reflect.apply(Reflect.get(instance, key), target, args) as Promise<AxiosResponse<unknown>>);
         };
       } else return Reflect.get(target, key, receiver);
       methods.set(key, method);

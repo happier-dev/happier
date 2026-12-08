@@ -1,17 +1,20 @@
-import { RPC_ERROR_CODES, RPC_METHODS, type WorkspaceStatFileRequestV1 } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, type WorkspaceStatFileRequestV1, type WorkspaceStatFileRequestV2 } from '@happier-dev/protocol/rpc';
+import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
+import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 
 import { uploadBulkPayloadFromFileViaMachineCarrier } from '../plumbing/uploadBulkPayloadFromFileViaMachineCarrier';
 import type { TransferFinalizeRecoveryFailure } from '../plumbing/directTransferFinalizeRecovery';
 import { resolveMachineCarrierRoute } from '../plumbing/machineCarrierHttpLease';
-import { downloadBulkPayloadViaDirectExportToDestination } from '../plumbing/directTransferExportDownload';
+import { downloadBulkPayloadViaDirectExportToDestination, releasePreparedDirectTransferExport } from '../plumbing/directTransferExportDownload';
 import { captureFilesystemTransferAccountScope } from '../plumbing/filesystemTransferAccountScope';
 
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
 import { createWorkspaceFileTransferRpcCaller } from './workspaceFileTransferRpcCaller';
 
-type WorkspaceRpcFailure = Readonly<{ success: false; error: string; errorCode?: string }>;
+type WorkspaceRpcFailure = Readonly<{ success: false; error: string; errorCode?: string; details?: FilesystemEffectFailureDetailsV1 }>;
 type TransferFailureResponse = Readonly<{ success: false; error: string; errorCode?: string }>;
 type TransferFileReader = Readonly<{
     sizeBytes: number;
@@ -24,7 +27,7 @@ type TransferFileDestination = Readonly<{
     cleanup?: (() => Promise<void>) | null;
 }>;
 
-type WorkspaceStatFileRequest = WorkspaceStatFileRequestV1;
+type WorkspaceStatFileRequest = WorkspaceStatFileRequestV1 | WorkspaceStatFileRequestV2;
 
 type WorkspaceStatFileResponse =
     | Readonly<{
@@ -80,6 +83,7 @@ export async function callDaemonWorkspaceStatFileRpc(params: Readonly<{
     serverId?: string | null;
     rootPath: string;
     agentRootPath?: string | null;
+    workspace?: WorkspaceStatFileRequestV2['workspace'];
     request: Readonly<{ path: string }>;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
@@ -90,11 +94,12 @@ export async function callDaemonWorkspaceStatFileRpc(params: Readonly<{
         ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
     });
 
+    const file = {
+        path: resolveAbsoluteWorkspacePath({ rootPath: params.rootPath, agentRootPath: params.agentRootPath, requestPath: params.request.path }),
+        ...(params.includeContentHash ? { includeContentHash: true } : {}),
+    };
     return await transferClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
-        request: {
-            path: resolveAbsoluteWorkspacePath({ rootPath: params.rootPath, agentRootPath: params.agentRootPath, requestPath: params.request.path }),
-            ...(params.includeContentHash ? { includeContentHash: true } : {}),
-        },
+        request: params.workspace ? { workspace: params.workspace, file } : { rootPath: params.rootPath, ...file },
         machineMethod: RPC_METHODS.STAT_FILE,
         timeoutMs: params.timeoutMs ?? null,
         ...(params.signal ? { signal: params.signal } : {}),
@@ -187,12 +192,15 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         ...(params.confinedToWorkingDirectory ? { confinedToWorkingDirectory: true } : {}),
     } as const;
 
-    if (params.signal?.aborted) {
-        if (params.preparedExport) return await downloadBulkPayloadViaDirectExportToDestination({
+    const envelopeFormat = params.preparedExport ? selectTransferEnvelopeFormat({ protectedWrite: true }) : undefined;
+    if (params.preparedExport && (envelopeFormat === 'chunk_envelope_v1' || params.signal?.aborted)) {
+        return await downloadBulkPayloadViaDirectExportToDestination({
             machineId: params.machineId, serverId: params.serverId, request: directExportRequest,
             preparedExport: params.preparedExport, releasePreparedExport: true,
-            destination: params.destination, signal: params.signal,
+            destination: params.destination, signal: params.signal, envelopeFormat,
         });
+    }
+    if (params.signal?.aborted) {
         await params.destination.cleanup();
         return { ok: false, error: 'Download canceled' };
     }
@@ -210,6 +218,11 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
             return { ok: false, error: error instanceof Error ? error.message : 'Download Account custody is unavailable', errorCode: 'action_account_scope_changed' };
         }
         if (machineRoute.kind === 'unavailable') {
+            if (params.preparedExport) {
+                await releasePreparedDirectTransferExport({
+                    machineId: params.machineId, serverId: captured.serverId, transferId: params.preparedExport.transferId,
+                });
+            }
             await params.destination.cleanup();
             return { ok: false, error: machineRoute.error, errorCode: machineRoute.errorCode };
         }
@@ -222,6 +235,7 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
             request: directExportRequest,
             destination: params.destination,
             ...(params.preparedExport ? { preparedExport: params.preparedExport, releasePreparedExport: true } : {}),
+            envelopeFormat,
             callAdmittedAction: params.callAdmittedAction,
             onInit: params.onInit ?? null,
             signal: captured.signal,
@@ -247,7 +261,10 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
 }
 
 export async function downloadDaemonWorkspaceFileToDestination(params: Parameters<typeof downloadWorkspaceFileToDestination>[0]) {
-    return await downloadWorkspaceFileToDestination(params);
+    // The Action receipt is only admission; keep connectivity through the byte phases.
+    const releaseRequestLease = userRequestLeaseOwner.acquire();
+    try { return await downloadWorkspaceFileToDestination(params); }
+    finally { releaseRequestLease(); }
 }
 
 export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
@@ -260,6 +277,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     signal?: AbortSignal | null;
     callAdmittedAction?: Parameters<typeof downloadBulkPayloadViaDirectExportToDestination>[0]['callAdmittedAction'];
 }>): Promise<Readonly<{ ok: true; contentBase64: string }> | Readonly<{ ok: false; error: string; errorCode?: string }>> {
+    const releaseRequestLease = userRequestLeaseOwner.acquire();
     let account: Awaited<ReturnType<typeof captureFilesystemTransferAccountScope>> | undefined;
     try {
     account = await captureFilesystemTransferAccountScope(params.serverId, params.signal);
@@ -271,7 +289,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     });
     const absolutePath = resolveAbsoluteWorkspacePath({ rootPath: params.rootPath, agentRootPath: params.agentRootPath, requestPath: params.path });
     const stat = await statClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
-        request: { path: absolutePath },
+        request: { rootPath: params.rootPath, path: absolutePath },
         machineMethod: RPC_METHODS.STAT_FILE,
         signal: account.signal,
     });
@@ -328,5 +346,8 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     return directExportResult;
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : 'Download Account custody is unavailable', errorCode: 'action_account_scope_changed' };
-    } finally { account?.dispose(); }
+    } finally {
+        try { account?.dispose(); }
+        finally { releaseRequestLease(); }
+    }
 }

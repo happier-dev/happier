@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import tweetnacl from 'tweetnacl';
 import { expect, vi } from 'vitest';
-import { ProviderConnectionIdSchema, type AgentSessionRuntimeEventV1 } from '@happier-dev/protocol';
+import type { AgentSessionRuntimeEventV1, ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderBrokerRouteGrantSigningInputV2, type SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { IROH_MACHINE_ADMISSION_PATH, IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
@@ -43,6 +43,115 @@ import type { DisposableCodexAppServerClient } from '../../../../../packages/plu
 type Fixture = Awaited<ReturnType<typeof createManagedRunLaunchFixture>>;
 type Body = Parameters<NonNullable<RuntimeTranscriptProjectionSession['enqueueAgentMessageCommitted']>>[1];
 
+/** Controlled vendor catalog and inference endpoints for Account-authenticated Gateway turns. */
+export async function startGatewayMessagesUpstream(input: Readonly<{ modelId: string; answer: string }>) {
+  const requests: Array<{
+    method: string | undefined;
+    pathAndQuery: string;
+    rawHeaders: string[];
+    body: unknown;
+  }> = [];
+  let resolveCancelledStream!: () => void;
+  const cancelledStream = new Promise<void>(resolve => { resolveCancelledStream = resolve; });
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const method = request.method;
+    const pathAndQuery = request.url ?? '/';
+    const path = new URL(pathAndQuery, 'http://localhost').pathname;
+    const rawBody = Buffer.concat(chunks).toString();
+    let body: unknown;
+    try { body = rawBody ? JSON.parse(rawBody) : null; }
+    catch { response.writeHead(400).end(); return; }
+    requests.push({ method, pathAndQuery, rawHeaders: request.rawHeaders, body });
+    if (method === 'GET' && path.endsWith('/v1/models')) {
+      const models = path === '/codex/v1/models'
+        ? { models: [{ slug: input.modelId, display_name: 'Gateway Codex', supported_reasoning_levels: [] }] }
+        : { object: 'list', data: [{ id: input.modelId, type: 'language', name: 'Gateway Claude', tags: ['tool-use'] }] };
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(models));
+      return;
+    }
+    if (method === 'POST' && (path === '/codex/v1/responses' || path === '/coding-agent/v1/chat/completions')) {
+      const responses = path === '/codex/v1/responses';
+      if (!body || typeof body !== 'object' || !('model' in body) || body.model !== input.modelId
+        || !('stream' in body) || body.stream !== true || !(responses ? 'input' in body : 'messages' in body)) {
+        response.writeHead(400).end();
+        return;
+      }
+      const event = responses ? { type: 'response.output_text.delta', delta: input.answer }
+        : { object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: input.answer } }] };
+      response.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify(event)}\n\n`);
+      return;
+    }
+    if (
+      method !== 'POST' || path !== '/claude-code/v1/messages'
+      || !body || typeof body !== 'object' || !('model' in body) || body.model !== input.modelId
+      || !('stream' in body) || body.stream !== true || !('max_tokens' in body) || body.max_tokens !== 32
+      || !('messages' in body) || !Array.isArray(body.messages) || body.messages.length !== 1
+      || body.messages[0]?.role !== 'user' || typeof body.messages[0]?.content !== 'string'
+    ) {
+      response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+        type: 'error', error: { type: 'invalid_request_error', message: 'Expected streaming Claude Messages input' },
+      }));
+      return;
+    }
+    const echoedCredential = request.headers.authorization;
+    const text = body.messages[0].content;
+    if (text === 'vendor invalid auth' || text === 'vendor billing refusal') {
+      const status = text === 'vendor invalid auth' ? 401 : 403;
+      response.writeHead(status, { 'content-type': 'application/json',
+        ...(typeof echoedCredential === 'string' ? { 'x-upstream-echo': echoedCredential } : {}),
+      }).end(JSON.stringify({ type: 'error', error: {
+        type: status === 401 ? 'authentication_error' : 'no_providers_available',
+        message: status === 401
+          ? `${text}: ${echoedCredential}`
+          : `This model is unavailable on the AI Gateway free tier. Request credential: ${echoedCredential}`,
+      } }));
+      return;
+    }
+    const emit = (event: Record<string, unknown>) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    response.writeHead(200, {
+      'content-type': 'text/event-stream',
+      ...(typeof echoedCredential === 'string' ? { 'x-upstream-echo': echoedCredential } : {}),
+    });
+    emit({ type: 'message_start', message: { id: 'msg_gateway_fixture', type: 'message', role: 'assistant',
+      content: [], model: input.modelId, stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+    emit({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+    emit({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: input.answer } });
+    if (text === 'cancel while streaming') {
+      response.once('close', resolveCancelledStream);
+      return;
+    }
+    const echoedCompanion = request.headers['x-vercel-ai-gateway-team'];
+    if (typeof echoedCredential === 'string' && typeof echoedCompanion === 'string') {
+      const type = 'content_block_delta';
+      const split = Math.floor(echoedCredential.length / 2);
+      const event = JSON.stringify({ type, index: 0, delta: { type: 'text_delta', text: `${echoedCredential} ${echoedCompanion}` } });
+      const cut = event.indexOf(echoedCredential) + split;
+      response.write(`event: ${type}\ndata: ${event.slice(0, cut)}`);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      response.write(`${event.slice(cut)}\n\n`);
+    }
+    emit({ type: 'content_block_stop', index: 0 });
+    emit({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } });
+    emit({ type: 'message_stop' });
+    response.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing controlled Gateway upstream');
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    requests,
+    cancelledStream,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}
+
 /** Controlled upstream, behind the existing installed OS gateway fixture.
  * HTTP and durable credential materialization are system boundaries. Purpose
  * leases, subject authentication and request-auth lookup all run for real. */
@@ -61,9 +170,9 @@ export async function startGatewayJourneyUpstream() {
       if (!input.subject.bindingAuthority) throw new Error('Missing real purpose lease');
       return input.subject.bindingAuthority.resolveCurrentBinding(input);
     },
-    materializeBearer: input => {
+    materializeHeaders: input => {
       if (!input.subject.bindingAuthority) throw new Error('Missing real purpose lease');
-      return input.subject.bindingAuthority.materializeBearer(input);
+      return input.subject.bindingAuthority.materializeHeaders(input);
     }, refreshAfterAuthFailure: unexpected, reportQuotaFailure: unexpected,
   });
   const emit = (response: ServerResponse, event: Record<string, unknown>) => response.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -136,7 +245,9 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
   const project = createRuntimeTranscriptProjector();
   let projection = Promise.resolve();
   let nextTurn = 0;
+  const nativeObservers = new Set<Parameters<DisposableCodexAppServerClient['onNativeEvent']>[0]>();
   const notify = async (method: string, params: Record<string, unknown>) => {
+    for (const observer of nativeObservers) observer(method, params, Date.now());
     const handler = handlers.get(method);
     if (!handler) throw new Error(`Missing native notification ${method}`);
     await handler(params);
@@ -216,6 +327,7 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
     },
     notify: async () => {}, registerRequestHandler: () => () => {},
     registerNotificationHandler: (method, handler) => { handlers.set(method, handler); return () => handlers.delete(method); },
+    onNativeEvent: observer => { nativeObservers.add(observer); return () => { nativeObservers.delete(observer); }; },
     onExit: () => () => {}, dispose: async () => {},
   };
   const runtime = createCodexAppServerRuntime({ happierSessionId: sessionId, directory: '/fixture',
@@ -308,7 +420,7 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
     async send(text: string) {
       const terminals = events.filter(event => ['turn-complete', 'turn-cancelled', 'turn-failed'].includes(event.kind)).length;
       const admitted = await native.send({ inputIds: [`${sessionId}-${sends.length}`], input: { text }, delivery: { kind: 'newTurn', turnId: `host-${sends.length}` } });
-      expect(admitted, `${sessionId}: ${text}`).toMatchObject({ status: 'admitted' });
+      expect(admitted, `${sessionId}: ${text}: ${JSON.stringify(admitted)}`).toMatchObject({ status: 'admitted' });
       const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
       return async () => {
         await completion;
@@ -323,25 +435,27 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
 export async function exerciseGatewayStreamJourney(input: Readonly<{
   fixture: Fixture;
   upstream: Awaited<ReturnType<typeof startGatewayJourneyUpstream>>;
+  bindingBasis: ProviderRuntimeBindingBasisV1;
   snapshot(): ActiveAccountSettingsSnapshot;
   hubModels: ReturnType<typeof createRuntimeProviderModelManagementServices>;
   peerId: string;
   setEnabled(enabled: boolean): Promise<unknown>;
   deliverPending(send: (text: string) => Promise<void>): Promise<void>;
 }>) {
-  const { fixture, upstream, peerId } = input;
+  const { fixture, upstream, peerId, bindingBasis } = input;
   const gateway = fixture.gateway!;
   const signal = new AbortController().signal;
   const declaration = fixture.contributes.providersByContributionKey.get(`${gateway.identity.pluginId}/${gateway.identity.localId}`)!.definition;
   const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, controller: gateway.controller });
-  const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: gateway.identity, endpointTemplateId: 'api', protocol: 'openai-responses' as const };
-  const resolved = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId: fixture.machineId,
-    providerSettings: readProviderSettingsForCli(input.snapshot()).settings, registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map() });
-  if (resolved.status !== 'resolved' || resolved.record.deployment.kind !== 'managedLocal') throw new Error('Expected exact managed hub');
-  const source = { kind: 'account_connection' as const, connectionId: ProviderConnectionIdSchema.parse('run-gateway'),
-    expectedConnectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
-    expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({ implementationIdentity: gateway.identity,
-      managedRuntime: declaration.managedRuntime!, purposeBindings: resolved.record.deployment.purposeBindingIntents }) };
+  const { deployment } = bindingBasis;
+  if (deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed hub');
+  const application = { agentTargetKey: bindingBasis.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
+    endpointTemplateId: bindingBasis.endpoint.endpointTemplateId, protocol: bindingBasis.endpoint.protocol };
+  const source = { kind: 'account_connection' as const, connectionId: bindingBasis.connectionId,
+    expectedConnectionSecurityFingerprint: bindingBasis.credentialAuthorization.connectionSecurityFingerprint,
+    expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
+      implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
+      purposeBindings: deployment.purposeBindings }) };
   const current = (machineId: string) => {
     const value = resolveProviderConnectionForMachine({ connectionId: source.connectionId, machineId,
       providerSettings: readProviderSettingsForCli(input.snapshot()).settings, registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map() });
@@ -460,8 +574,15 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     expect(first.native.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
     await (await survivor.native.send('after-cancel'))();
     expect([...survivor.native.stored.values()]).toContainEqual({ type: 'message', message: 'SENTINEL:after-cancel' });
+    // Cancelling an outstanding exchange marks the child unavailable. The
+    // survivor's next request opens one replacement with its admitted claim.
+    const recoveredPid = Number(await readFile(processFile, 'utf8'));
+    expect(recoveredPid).not.toBe(originalPid);
+    expect(await waitForProcessExit(originalPid, { timeoutMs: 0 })).toBe(true);
+    const recoveredStarts = [...baselineStarts, String(recoveredPid)];
+    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual(recoveredStarts);
     await first.native.close(); await first.endpoint.cleanup(); await first.access.retire();
-    expect(process.kill(originalPid, 0)).toBe(true);
+    expect(await waitForProcessExit(recoveredPid, { timeoutMs: 0 })).toBe(false);
     await (await survivor.native.send('after-close'))();
     expect([...survivor.native.stored.values()]).toContainEqual({ type: 'message', message: 'SENTINEL:after-close' });
 
@@ -469,15 +590,15 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     await vi.waitFor(() => expect(upstream.held.has('hold:outage')).toBe(true));
     await vi.waitFor(() => expect([...survivor.native.stored.values()])
       .toContainEqual({ type: 'message', message: 'unfinished prefix' }));
-    process.kill(originalPid, 'SIGTERM');
-    expect(await waitForProcessExit(originalPid)).toBe(true);
+    process.kill(recoveredPid, 'SIGTERM');
+    expect(await waitForProcessExit(recoveredPid)).toBe(true);
     await interrupted();
     expect([...survivor.native.stored.values()].filter(body => body.type === 'message' && body.message === 'unfinished prefix')).toEqual([]);
     expect([...survivor.native.stored.values()].filter(body => body.type === 'message' && body.message === 'Interrupted answer settled')).toHaveLength(1);
     await input.deliverPending(async text => { await (await survivor.native.send(text))(); });
     const replacementPid = Number(await readFile(processFile, 'utf8'));
-    expect(replacementPid).not.toBe(originalPid);
-    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual([...baselineStarts, String(replacementPid)]);
+    expect(replacementPid).not.toBe(recoveredPid);
+    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual([...recoveredStarts, String(replacementPid)]);
     expect(upstream.effects.filter(text => text === 'hold:outage')).toHaveLength(1);
     expect(upstream.effects.filter(text => text === 'pending-fresh')).toHaveLength(1);
     expect(survivor.native.sends.filter(text => text === 'pending-fresh')).toHaveLength(1);

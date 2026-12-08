@@ -4,7 +4,7 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -57,7 +57,7 @@ function CurrentSessionRequest(props: Props & Readonly<{ loading: boolean; retry
     const metadata = source.useMetadata();
     const interaction = source.useInteraction();
     const activeServerId = useActiveServerSnapshot().serverId;
-    const session = storage(React.useCallback((state: StorageState) => selectHomeQualifiedSession(state,
+    const session = useStorage(React.useCallback((state: StorageState) => selectHomeQualifiedSession(state,
         props.request.sessionId, props.request.serverId, activeServerId), [activeServerId, props.request.serverId, props.request.sessionId]));
     if (!session) return props.children({ kind: props.loading ? 'loading' : 'unavailable', retry: props.retry });
     if (session.access?.capabilities.readTranscript !== true

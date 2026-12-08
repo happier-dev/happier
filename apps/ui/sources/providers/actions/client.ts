@@ -1,22 +1,27 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { safeParse, type z } from 'zod/mini';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1,
     PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
     DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ProviderActionPendingApprovalError } from './ProviderActionPendingApprovalError';
+export { ProviderActionPendingApprovalError } from './ProviderActionPendingApprovalError';
 export { providerErrorFromRpcFailure } from '@/providers/rpc/client';
 
 type IncumbentClient = typeof import('@/providers/rpc/client');
 type InvocationScope = Readonly<{ serverId: string | null; accountId?: string; signal?: AbortSignal; onDispatched?: () => void }>;
-export type ProviderActionApprovalOptions = Readonly<{
+export type ProviderActionApprovalOptions = Pick<UiActionOperation, 'confirmed'> & Pick<ActionExecutorContext, 'interactivePresentation'> & Readonly<{
     scope: ServerAccountScope;
     signal: AbortSignal;
     onApprovalPending: (registration: ActionApprovalRegistration) => void;
@@ -25,14 +30,6 @@ export type ProviderActionApprovalOptions = Readonly<{
 }>;
 type ProviderActionMethod<Name extends keyof IncumbentClient> = IncumbentClient[Name] extends (input: infer Input) => Promise<infer Output>
     ? (input: Input, approval?: ProviderActionApprovalOptions) => Promise<Output> : never;
-
-/** A queued approval is neither a transport failure nor a completed Provider mutation. */
-export class ProviderActionPendingApprovalError extends Error {
-    readonly code = 'approval_request_created';
-    constructor(readonly approval: z.output<typeof ActionApprovalRequestCreatedResultSchema>) {
-        super('approval_request_created');
-    }
-}
 
 async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input: unknown,
     schema: TSchema, scope: InvocationScope, approvalOptions?: ProviderActionApprovalOptions,
@@ -46,7 +43,7 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
     try {
         // The dispatch owner preserves acknowledged mutations after Account retirement.
         // Only the deferred Artifact follower may race the caller's local interest.
-        const result = await createDefaultActionExecutor({ onProviderRpcDispatched: scope.onDispatched,
+        const executor = createDefaultActionExecutor({ onProviderRpcDispatched: scope.onDispatched,
             ...(approvalOptions?.retainInvocationSignal && signal ? {
                 hostActionApprovalLifetime: { actionId, signal, surface: 'ui' as const },
                 // The blocking executor owns the result; this registration only
@@ -56,8 +53,10 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
                     onExecuted: async () => 'consumed',
                 }),
             } : {}),
-        }).execute(actionId, input, {
+        });
+        const result = await (approvalOptions?.confirmed ? executor.executeConfirmed : executor.execute)(actionId, input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            ...(approvalOptions?.interactivePresentation ? { interactivePresentation: approvalOptions.interactivePresentation } : {}),
             ...(scope.serverId || approvalOptions?.scope.serverId ? { serverId: scope.serverId ?? approvalOptions?.scope.serverId } : {}),
             ...(scope.accountId || approvalOptions?.scope.accountId ? { expectedAccountId: scope.accountId ?? approvalOptions?.scope.accountId } : {}),
             ...(signal ? { signal } : {}),
@@ -75,7 +74,10 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
         throw getActionSpec(actionId).sideEffectClass === 'read'
             ? createProviderErrorV1('provider_rpc_response_invalid') : parsed.error;
     } catch (caught) {
+        // A declined approval is the person's decision, not a Provider failure: its code survives for the caller.
         if (getActionSpec(actionId).sideEffectClass !== 'read'
+            || (caught as { code?: unknown } | null)?.code === 'action_interactive_review_required'
+            || isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)
             || caught instanceof ProviderActionPendingApprovalError
             || ProviderErrorV1Schema.safeParse(caught).success) throw caught;
         throw providerErrorFromRpcFailure(caught);
@@ -83,9 +85,10 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
         merged.dispose();
     }
 }
-function actionFailure(result: Readonly<{ error: string; errorCode: string; details?: unknown }>): unknown {
-        const provider = ProviderErrorV1Schema.safeParse(result.details);
-        return provider.success ? provider.data : Object.assign(new Error(result.error), { code: result.errorCode, details: result.details });
+function actionFailure(result: ActionExecuteFailure): unknown {
+    const provider = ProviderErrorV1Schema.safeParse(result.details);
+    return provider.success ? providerErrorFromRpcFailure(result)
+        : createActionExecuteFailureError(result);
 }
 
 // UI callers supply schema inputs; the Action executor owns parsing and branded output.
@@ -104,6 +107,14 @@ export const probeProviderConnection: ProviderActionMethod<'probeProviderConnect
     const { serverId, ...request } = input;
     return invoke('providers.probe', request, outputs['providers.probe'], { serverId }, approval);
 };
+export const refreshProviderConnectionUsage = async (
+    input: ProviderActionInput<'providers.usage.refresh'> & InvocationScope,
+    approval?: ProviderActionApprovalOptions,
+) => {
+    const { serverId, signal, accountId, onDispatched, ...request } = input;
+    return invoke('providers.usage.refresh', request, outputs['providers.usage.refresh'],
+        { serverId, signal, accountId, onDispatched }, approval);
+};
 export const probeProviderDraft: ProviderActionMethod<'probeProviderDraft'> = async (input, approval) => {
     const { serverId, ...request } = input;
     return invoke('providers.probe', { kind: 'draft', ...request }, outputs['providers.probe'], { serverId }, approval);
@@ -111,7 +122,20 @@ export const probeProviderDraft: ProviderActionMethod<'probeProviderDraft'> = as
 export const describeProviderModels = async (input: ProviderActionInput<'providers.models.projection' | 'providers.models.refresh'> & Readonly<{ serverId: string | null }>, approval?: ProviderActionApprovalOptions) => {
     const { serverId, ...request } = input;
     const id = input.forceRefresh ? 'providers.models.refresh' : 'providers.models.projection';
-    return invoke(id, request, outputs[id], { serverId }, approval);
+    const result = await invoke(id, request, outputs[id], { serverId }, approval);
+    if (result.status === 'success') {
+        if ('connectionId' in result) throw createProviderErrorV1('provider_rpc_response_invalid');
+        if ('teamCredentialResources' in input && input.teamCredentialResources !== undefined && result.teamCredentialResources === undefined) {
+            throw createProviderErrorV1('provider_rpc_response_invalid', { ...(input.machineId ? { machineId: input.machineId } : {}) });
+        }
+    }
+    return result;
+};
+export const refreshProviderConnectionModels = async (input: Readonly<{ machineId: string; connectionId: string; serverId: string | null }>, approval?: ProviderActionApprovalOptions) => {
+    const { serverId, ...request } = input;
+    const result = await invoke('providers.models.refresh', { ...request, forceRefresh: true }, outputs['providers.models.refresh'], { serverId }, approval);
+    if (result.status === 'success' && !('connectionId' in result)) throw createProviderErrorV1('provider_rpc_response_invalid');
+    return result;
 };
 export const describeProviderConnectionModels = async (input: ProviderActionInput<'providers.models.list'> & Readonly<{ serverId: string | null }>, approval?: ProviderActionApprovalOptions) => {
     const { serverId, ...request } = input;

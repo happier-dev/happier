@@ -2,23 +2,27 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol';
+import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
 
-installSessionHandoffCommonModuleMocks({ storage: async importOriginal => importOriginal() });
+installSessionHandoffCommonModuleMocks({
+    storage: async importOriginal => importOriginal(),
+    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
+});
 vi.doUnmock('@/components/ui/text/Text');
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 let home: Awaited<ReturnType<typeof network.addHome>>;
+let commandConnection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
 const { renderScreen, standardCleanup } = await import('@/dev/testkit');
 beforeEach(async () => {
     home = await network.addHome('https://handoff-progress.example.test', 'account-1');
     network.resetRequests();
     network.respond(ACTION_OPERATION_RPC_METHODS_V1.cancel, { kind: 'requested' });
 });
-afterEach(() => standardCleanup());
+afterEach(async () => { await standardCleanup(); await commandConnection?.dispose(); commandConnection = undefined; });
 afterAll(() => network.dispose());
 
 function findProgressIndicators(screen: Awaited<ReturnType<typeof renderScreen>>) {
@@ -33,6 +37,181 @@ async function expandProgressDetails(screen: Awaited<ReturnType<typeof renderScr
 }
 
 describe('SessionHandoffProgressModal', () => {
+    it('publishes the complete recovery navigation inventory and retires addresses', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        commandConnection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId: home.accountId, request: network.request });
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const close = vi.fn();
+        const conflicts = vi.fn();
+        const screen = await renderMountedCurrentUiContext(<><Observe /><SessionHandoffProgressModal
+            onClose={close} setChrome={vi.fn()} onOpenConflicts={conflicts}
+            requestFailure={{ ok: false, errorCode: 'workspace_sync_conflicts', error: 'Blocked' }} /></>);
+        const current = reader!;
+        const inventory = () => current.readCurrentUiContext()!.commands;
+        expect(inventory().map(command => command.title)).toEqual(['workspaceSync.conflictsTitle', 'common.details']);
+        const detailsAddress = inventory()[1]!.id;
+        const invoke = async (address: string) => {
+            const resolved = current.resolveCurrentUiCommand(address)!;
+            const resolvedLocalCommand = resolved.command;
+            if (resolvedLocalCommand.kind !== 'hostLocal') throw new Error('Expected local command');
+            await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+        };
+        await invoke(detailsAddress);
+        expect(screen.findByTestId('session-handoff-failure-technical-details')).toBeTruthy();
+        await screen.pressByTestIdAsync('session-handoff-progress-details-toggle');
+        expect(screen.findByTestId('session-handoff-progress-details-toggle')!.props.accessibilityState.expanded).toBe(false);
+        await invoke(inventory()[0]!.id);
+        expect(conflicts).toHaveBeenCalledWith(null);
+        await screen.update(<><Observe /><SessionHandoffProgressModal onClose={close} setChrome={vi.fn()} onRetry={vi.fn()}
+            requestFailure={{ ok: false, error: 'controller_unavailable', errorCode: 'controller_unavailable' }}
+            machineCreation={{ name: 'Draft', progress: { kind: 'failed', code: 'controller_unavailable' } }} /></>);
+        expect(inventory().map(command => command.title)).toEqual(['common.details', 'sessionHandoff.failure.chooseAnotherMachine']);
+        await invoke(inventory()[1]!.id);
+        expect(close).toHaveBeenCalledOnce();
+        await screen.update(<Observe />);
+        expect(inventory()).toEqual([]);
+        expect(current.resolveCurrentUiCommand(detailsAddress)).toBeNull();
+    });
+    it('shows the destination Provider refusal alongside source recovery', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal
+            onClose={vi.fn()}
+            setChrome={vi.fn()}
+            status={{ handoffId: 'handoff-1', status: 'awaiting_recovery', phase: 'resuming', recoveryActions: [] }}
+            requestFailure={{ ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'provider_not_enabled_on_machine' }}
+        />);
+
+        const status = screen.findByTestId('session-handoff-progress-status');
+        expect(status?.props.accessibilityLabel).toContain('settingsProviders.errors.notEnabledOnMachineDescription');
+        expect(status?.props.accessibilityLabel).toContain('sessionHandoff.recovery.messageAfterSourceStop');
+    });
+
+    it.each([
+        ['agent_cli_missing', 'session.collaboration.readiness.cause.agentNotInstalled', undefined],
+        ['requester_session_custody_unavailable', 'session.startFailure.cause.requester_session_custody_unavailable',
+            'requester_session_custody_account_mismatch'],
+    ] as const)('shows the typed target resume refusal %s in the failed handoff receipt', async (code, messageKey, nativeErrorReason) => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const operation = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'handoff-resume-operation', requestId: 'handoff-request', revision: 3,
+            actionId: 'session.handoff', state: 'failed', scope: { accountId: 'account-1', machineId: 'source-machine' },
+            title: 'Handoff session', createdAt: 1, startedAt: 1, settledAt: 3, cancellation: 'unsupported',
+            progress: { kind: 'phase', phase: 'resuming_target', label: 'Resuming target session' },
+            error: {
+                errorCode: 'SPAWN_VALIDATION_FAILED', error: 'SPAWN_VALIDATION_FAILED',
+                handoffRecovery: { kind: 'session_handoff_source_stopped' },
+                failureCause: { phase: 'session.handoff.resume', errorClass: 'Error', errorCode: code, httpStatus: null,
+                    ...(nativeErrorReason ? { nativeErrorReason } : {}) },
+            },
+        });
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()} operation={operation} />);
+        const status = screen.findByTestId('session-handoff-progress-status');
+        expect(status?.props.accessibilityLabel).toContain(messageKey);
+        expect(status?.props.accessibilityLabel).toContain('sessionHandoff.recovery.messageAfterSourceStop');
+        await expandProgressDetails(screen);
+        expect(screen.getTextContent()).toContain(code);
+        if (nativeErrorReason) expect(screen.getTextContent()).toContain(nativeErrorReason);
+    });
+
+    it('shows how to recover when the receiving Machine requires a sandbox preset', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            requestFailure={{ ok: false, error: 'target refuses handoff', errorCode: 'handoff_target_requires_sandbox_preset' }} />);
+        // The test text boundary returns translation keys, as every other copy check here asserts.
+        expect(screen.getTextContent()).toContain('sessionHandoff.failure.targetRequiresSandboxPreset');
+    });
+
+    it('says the carried cause of a refused handoff and keeps its code and phase under Details', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            requestFailure={{ ok: false, error: 'Request failed', errorCode: 'RPC_FORBIDDEN',
+                failureCause: { phase: 'workspace_sync.relationship_owner.select', errorClass: 'Error',
+                    errorCode: 'workspace_sync_requester_link_unavailable', httpStatus: null } }} />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('workspaceSync.error.requesterLinkUnavailable');
+        expect(screen.getTextContent()).not.toContain('sessionHandoff.failure.message');
+        await expandProgressDetails(screen);
+        const details = screen.findByTestId('session-handoff-failure-technical-details');
+        expect(details).toBeTruthy();
+        expect(screen.getTextContent()).toContain('workspace_sync_requester_link_unavailable');
+        expect(screen.getTextContent()).toContain('workspace_sync.relationship_owner.select');
+    });
+
+    it('explains a Home refusal to copy from a shared source without asking to reconnect the destination', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            requestFailure={{ ok: false, error: 'Peer mediation route grant is unavailable', errorCode: 'peer_unavailable',
+                failureCause: { phase: 'rpc.handler', errorClass: 'RpcError',
+                    errorCode: 'peer_unavailable', httpStatus: null, nativeErrorReason: 'route_unavailable' } }} />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('workspaceSync.error.seedFromSharedMachineRefused');
+        await expandProgressDetails(screen);
+        expect(screen.getTextContent()).toContain('route_unavailable');
+    });
+
+    it.each([
+        ['target', 'workspaceSync.error.ownFolderOnly', true],
+        ['another-target', 'workspaceSync.error.needsAttention', false],
+    ] as const)('shows the proposed private folder for Machine %s only when the Target authored it there', async (reviewMachineId, statusKey, showDestination) => {
+        const { executeSessionHandoffAction } = await import('@/sync/domains/sessionHandoff/executeSessionHandoffAction');
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const requestFailure = await executeSessionHandoffAction({ sessionId: 'source', targetMachineId: 'target', context: { surface: 'ui' },
+            execute: async () => ({ ok: false, error: 'Private checkout is unavailable', errorCode: 'workspace_private_checkout_review_required',
+                failureCause: { phase: 'session.handoff.workspace_capture', errorClass: 'Error', errorCode: 'workspace_private_checkout_review_required',
+                    httpStatus: null, nativeErrorReason: 'workspace_private_checkout_review_required' },
+                details: { kind: 'refused', code: 'workspace_private_checkout_review_required', destinationReview: {
+                    accountId: 'member', serverId: 'home-1', machineId: reviewMachineId,
+                    destinationParentPath: '/member/workspaces', destinationDirectoryName: 'project',
+                } } }) });
+        if (requestFailure.ok) throw new Error('Expected the Target’s refusal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            serverId="home-1" targetMachineId="target" requestFailure={requestFailure} />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain(statusKey);
+        await expandProgressDetails(screen);
+        const details = screen.getTextContent();
+        expect(details.includes('workspaceSync.endpoint.destination(label=/member/workspaces/project)')).toBe(showDestination);
+        expect(details).toContain('workspace_private_checkout_review_required');
+    });
+
+    it('shows that a typed source refusal makes handoff unavailable for the Agent', async () => {
+        const { executeSessionHandoffAction } = await import('@/sync/domains/sessionHandoff/executeSessionHandoffAction');
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const requestFailure = await executeSessionHandoffAction({ sessionId: 'source', targetMachineId: 'target',
+            context: { surface: 'ui' }, execute: async () => ({
+                ok: false, errorCode: 'handoff_unsupported', error: 'This Agent does not support handoff.',
+                effectAttempted: false,
+                failureCause: { phase: 'session_handoff.source_export', errorClass: 'Error',
+                    errorCode: 'handoff_unsupported', httpStatus: null },
+            }) });
+        if (requestFailure.ok) throw new Error('Expected the source refusal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            requestFailure={requestFailure} />);
+        expect(screen.getTextContent()).toContain('session.actionMenu.handoffUnavailable.agentUnsupported');
+        expect(screen.getTextContent()).not.toContain('sessionHandoff.failure.message');
+    });
+
+    it('says nothing moved when the new machine was not created, and offers another machine or Retry', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const setChrome = vi.fn();
+        const onClose = vi.fn();
+        const onRetry = vi.fn();
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={onClose} setChrome={setChrome} onRetry={onRetry}
+            machineCreation={{ name: 'Boat · Node 22', progress: { kind: 'failed', code: 'controller_unavailable' } }}
+            requestFailure={{ ok: false, error: 'controller_unavailable', errorCode: 'controller_unavailable' }} />);
+        expect(screen.getTextContent()).toContain('sessionHandoff.failure.nothingMoved');
+        const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer);
+        await footer.pressByTestIdAsync('session-handoff-progress-retry');
+        expect(onRetry).toHaveBeenCalledTimes(1);
+        await footer.pressByTestIdAsync('session-handoff-progress-choose-another');
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it('offers the blocked link from validated request-local failure without redispatching on return', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const onOpenConflicts = vi.fn();
@@ -177,7 +356,7 @@ describe('SessionHandoffProgressModal', () => {
         await screen.pressByTestIdAsync('session-handoff-progress-details-toggle');
 
         expect(screen.getTextContent()).toContain('Packaging session state');
-        expect(screen.getTextContent()).toContain('1.02 KB / 4.1 KB');
+        expect(screen.getTextContent()).toContain('1.02\u00A0KB / 4.1\u00A0KB');
         expect(screen.findHostByTestId('session-handoff-progress-details-toggle')?.props.accessibilityState?.expanded).toBe(true);
     });
 
@@ -344,7 +523,7 @@ describe('SessionHandoffProgressModal', () => {
     });
 
     it('renders a full checkpoint timeline that matches the protocol checkpoint enum', async () => {
-        const { SessionHandoffProgressCheckpointSchema } = await import('@happier-dev/protocol');
+        const { SessionHandoffProgressCheckpointSchema} = await import('@happier-dev/protocol/sessions/control/handoff/handoffStatus');
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
 
         const screen = await renderScreen(
@@ -452,7 +631,7 @@ describe('SessionHandoffProgressModal', () => {
         expect(textContent).toContain('+3');
         expect(textContent).toContain('~2');
         expect(textContent).toContain('-1');
-        expect(textContent).toContain('2.05 KB');
+        expect(textContent).toContain('2.05\u00A0KB');
         expect(screen.findByTestId('session-handoff-progress-bar')?.props.accessibilityValue)
             .toEqual({ min: 0, max: 100, now: 50 });
         expect(textContent).toContain('README.md');

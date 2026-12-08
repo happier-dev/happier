@@ -1,15 +1,18 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
+import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { z } from 'zod/mini';
 import { z as zMini } from 'zod/mini';
 import { BackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PluginExecutionRunProfileContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
-import { AgentSessionRunnerBindingV1Schema } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { AgentExecutionRunRunnerBindingV1Schema } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { AgentRuntimeDaemonSessionDescriptorV1Schema } from './agentRuntimeRunnerProtocol';
 import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
 import { ExecutionRunScmCommitMessageInputV1Schema, ExecutionRunScmCommitMessageScopeV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ScmWorkingSnapshotSchema, ScmCommitOidSchema, ScmCommitExpectedRefSchema, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
-import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
@@ -17,14 +20,28 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { AgentProbeModelSchema } from '@happier-dev/protocol/capabilities';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { TeamCredentialProviderModelSelectionV1Schema, TeamCredentialRequestProtocolKindV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 
-const StrictBackendTargetRefV2Schema = zMini.pipe(
+export const ExecutionRunNativeRequesterIdentitySchema = z.strictObject({
+  kind: z.literal('isolated'),
+  requester: asHostProtocolZod(RequesterWorkAttributionV1Schema),
+  separationRequired: z.boolean(),
+});
+export type ExecutionRunNativeRequesterIdentity = z.infer<typeof ExecutionRunNativeRequesterIdentitySchema>;
+
+const StrictBackendTargetRefV2Schema = lazyZodSchema(() => zMini.pipe(
   zMini.strictObject(BackendTargetRefV2Schema.shape),
   BackendTargetRefV2Schema,
-);
+));
 
 const ProviderLaunchRequestShape = {
-  selection: asHostProtocolZod(ProviderBoundModelRefSchema),
+  runnerAgentTarget: z.optional(asHostProtocolZod(AgentExecutionTargetV1Schema)),
+  backgroundTaskDirect: z.optional(z.union([z.literal(true), z.literal('voice_auto')])),
+  selection: z.optional(asHostProtocolZod(PersonalSessionModelRefSchema)),
+  teamCredentialModel: z.optional(asHostProtocolZod(TeamCredentialProviderModelSelectionV1Schema)),
+  sessionConfigOptionOverrides: z.optional(asHostProtocolZod(AcpConfigOptionOverridesV1Schema)),
   backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema),
   agentId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), controllerOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   expectedAccountSettingsScopeKey: z.string().check(z.minLength(1)),
@@ -36,9 +53,13 @@ const ProviderLaunchRefusalShape = {
 
 // Host-private optional operations. Older daemons reject unknown operations;
 // that refusal cannot be interpreted as an empty executable snapshot.
-export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = [
+export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() => [
   z.strictObject({ kind: z.literal('execution_run.snapshot.acquire_v1'),
-    backendTarget: z.optional(asHostProtocolZod(StrictBackendTargetRefV2Schema)) }),
+    backendTarget: z.optional(asHostProtocolZod(StrictBackendTargetRefV2Schema)),
+    runnerAgentTarget: z.optional(asHostProtocolZod(AgentExecutionTargetV1Schema)),
+    // The authenticated host runner carries its admitted Agent identity, without
+    // Account credentials or person break-glass. Null records withheld custody.
+    nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)) }),
   z.strictObject({ kind: z.literal('execution_run.snapshot.release_v1'), snapshotId: z.uuid() }),
   z.strictObject({ kind: z.literal('execution_run.native_offered_model.read_v1'),
     backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema), modelId: z.string().check(z.minLength(1)),
@@ -54,16 +75,21 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = [
     scope: z.optional(asHostProtocolZod(ExecutionRunScmCommitMessageScopeV1Schema)),
   }),
   z.strictObject({ kind: z.literal('execution_run.scm_commit_target.capture_v1'), cwd: z.string().check(z.minLength(1)) }),
+  // Compatibility acknowledgement for surviving older Session runners; launch
+  // authorization belongs exclusively to execution_run.provider.prepare_v1.
   z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidate_v1') }),
+  z.strictObject({ kind: z.literal('execution_run.provider.generate_background_task_v1'), prompt: z.string() }),
   z.strictObject({ kind: z.literal('execution_run.provider.release_v1') }),
-] as const;
+] as const);
 
 export const RunnerExecutionRunSnapshotV1Schema = z.strictObject({
   kind: z.literal('execution_run.snapshot'), snapshotId: z.uuid(),
   agent: z.optional(z.strictObject({ descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
-    binding: AgentSessionRunnerBindingV1Schema })),
+    binding: AgentExecutionRunRunnerBindingV1Schema })),
+  runnerAgent: z.optional(z.strictObject({ backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema), descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
+    binding: AgentExecutionRunRunnerBindingV1Schema })),
   profiles: z.array(z.strictObject({ pluginId: z.string().check(z.minLength(1)),
     sourceCustody: asHostProtocolZod(PluginSourceCustodyV1Schema),
     definition: asHostProtocolZod(PluginExecutionRunProfileContributionV2Schema) })),
@@ -83,12 +109,25 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
   z.strictObject({ kind: z.literal('execution_run.provider.admitted'), ...ProviderLaunchRefusalShape }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepared'),
     ok: z.literal(true),
+    backgroundTaskGeneration: z.optional(z.literal(true)),
+    voiceStreamingEndpoint: z.optional(z.strictObject({
+      endpointUrl: z.string(), credentialHeader: z.string(), credentialValue: z.string(), modelId: z.string(),
+      route: z.strictObject({ kind: asHostProtocolZod(TeamCredentialRequestProtocolKindV1Schema), path: z.string(),
+        backgroundTaskOutputTokenBudget: z.optional(z.number()) }),
+      modelSettings: z.optional(z.strictObject({ maxTokens: z.optional(z.nullable(z.number())),
+        temperature: z.optional(z.nullable(z.number())) })),
+    })),
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
-    providerBinding: asHostProtocolZod(AgentSessionProviderBindingV1Schema),
+    providerBinding: z.optional(asHostProtocolZod(AgentSessionProviderBindingV1Schema)),
     additionalRedactionValues: z.array(z.string().check(z.minLength(1))),
   }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepared'), ...ProviderLaunchRefusalShape }),
+  z.strictObject({ kind: z.literal('execution_run.provider.background_task_result'), result: z.discriminatedUnion('ok', [
+    z.strictObject({ ok: z.literal(true), text: z.string() }),
+    z.strictObject({ ok: z.literal(false), code: z.string().check(z.minLength(1)),
+      providerError: z.optional(asHostProtocolZod(ProviderErrorV1Schema)) }),
+  ]) }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidated'), result: z.discriminatedUnion('ok', [
     z.strictObject({ ok: z.literal(true) }),
     z.strictObject({ ok: z.literal(false), error: asHostProtocolZod(ProviderErrorV1Schema) }),

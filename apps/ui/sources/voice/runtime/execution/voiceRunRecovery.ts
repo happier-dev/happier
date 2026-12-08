@@ -1,11 +1,12 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import { resolveVoiceAgentRunBackendId } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { isVoiceAgentNotFoundError } from '@/voice/agent/voiceAgentErrorGuards';
 import { readPersistedVoiceConversationRuntimeState } from '@/voice/binding/voiceConversationBindingPersistence';
-import { readVoiceAgentRunMetadataFromSession } from '@/voice/persistence/voiceAgentRunMetadata';
 import {
   sessionExecutionRunGet,
   sessionExecutionRunList,
@@ -19,7 +20,6 @@ import { reconcileUnavailableVoiceRunStop, VoiceRunStopUnconfirmedError } from '
 import {
   clearVoiceAgentRunMetadata,
   persistVoiceAgentRunMetadata,
-  resolveVoiceRunMetadataSessionId,
 } from '@/voice/agent/voiceAgentRunState';
 
 export function createVoiceRunRecovery(
@@ -28,8 +28,9 @@ export function createVoiceRunRecovery(
     voiceAgentBySessionId: Map<string, VoiceAgentHandle>;
     voiceAgentInitBySessionId: Map<string, Promise<VoiceAgentHandle>>;
     voiceAttemptExplicitContextBySessionId: Map<string, string[]>;
-    deferredTargetSessionContextBySessionId: Map<string, string | null>;
+    deferredTargetSessionContextBySessionId: Map<string, (() => string) | null>;
     latestAutomaticUiContextBySessionId: Map<string, string>;
+    onHandleChanged?: (sessionId: string, handle: VoiceAgentHandle | undefined) => void;
   }>,
 ): Readonly<{
   appendAttemptContextUpdate: (sessionId: string, update: string) => void;
@@ -39,6 +40,7 @@ export function createVoiceRunRecovery(
   getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
   isActive: (sessionId: string) => boolean;
   resetCachedHandle: (sessionId: string) => void;
+  releaseCachedState: (sessionId: string) => void;
   prepareStop: (
     sessionId: string,
     beforeStop?: () => Promise<void>,
@@ -65,12 +67,26 @@ export function createVoiceRunRecovery(
         handle.accountLifetime.isCurrent()
       ) {
         args.voiceAgentBySessionId.set(sessionId, handle);
+        args.onHandleChanged?.(sessionId, handle);
       }
       return handle;
     } finally {
       if (args.voiceAgentInitBySessionId.get(sessionId) === init)
         args.voiceAgentInitBySessionId.delete(sessionId);
     }
+  };
+
+  const resetCachedHandle = (sessionId: string): void => {
+    args.voiceAgentBySessionId.delete(sessionId);
+    args.onHandleChanged?.(sessionId, undefined);
+  };
+
+  const releaseCachedState = (sessionId: string): void => {
+    args.voiceAgentInitBySessionId.delete(sessionId);
+    resetCachedHandle(sessionId);
+    args.voiceAttemptExplicitContextBySessionId.delete(sessionId);
+    args.deferredTargetSessionContextBySessionId.delete(sessionId);
+    args.latestAutomaticUiContextBySessionId.delete(sessionId);
   };
 
   const commit = async (sessionId: string): Promise<string> => {
@@ -116,7 +132,7 @@ export function createVoiceRunRecovery(
       if (!isVoiceAgentNotFoundError(error)) {
         throw error;
       }
-      args.voiceAgentBySessionId.delete(sessionId);
+      resetCachedHandle(sessionId);
       return await commitWithHandle();
     }
   };
@@ -127,24 +143,15 @@ export function createVoiceRunRecovery(
     reason?: 'continued_elsewhere',
   ) => {
     const admittedLifetime = captureActiveServerAccountScopeLifetime();
+    const existingHandle = args.voiceAgentBySessionId.get(sessionId) ?? null;
     const persistedRuntimeState = readPersistedVoiceConversationRuntimeState({
       managedSessionId: sessionId,
+      conversationSessionId: existingHandle?.rpcSessionId,
     });
-    const metadataSessionId =
-      persistedRuntimeState?.metadataSessionId ??
-      resolveVoiceRunMetadataSessionId(sessionId, 'daemon');
-    const persistedRunMeta =
-      persistedRuntimeState?.runMetadata ??
-      (metadataSessionId
-        ? readVoiceAgentRunMetadataFromSession({ sessionId: metadataSessionId })
-        : null);
-    const existingHandle = args.voiceAgentBySessionId.get(sessionId) ?? null;
+    const metadataSessionId = persistedRuntimeState?.metadataSessionId ?? null;
+    const persistedRunMeta = persistedRuntimeState?.runMetadata ?? null;
     const pendingInit = args.voiceAgentInitBySessionId.get(sessionId) ?? null;
-    args.voiceAgentInitBySessionId.delete(sessionId);
-    args.voiceAgentBySessionId.delete(sessionId);
-    args.voiceAttemptExplicitContextBySessionId.delete(sessionId);
-    args.deferredTargetSessionContextBySessionId.delete(sessionId);
-    args.latestAutomaticUiContextBySessionId.delete(sessionId);
+    releaseCachedState(sessionId);
     const run = async (signal?: AbortSignal): Promise<void> => {
       const caller = createAbortRacer(signal);
       caller.throwIfAborted();
@@ -163,6 +170,12 @@ export function createVoiceRunRecovery(
 
       const accountLifetime = handle?.accountLifetime ?? admittedLifetime;
       if (!accountLifetime) return;
+      // Authoritative Session retirement removed this client's exact carrier.
+      // Settle local custody without reopening its encrypted RPC.
+      const carrierSessionId = handle?.rpcSessionId ?? metadataSessionId ?? sessionId;
+      if (accountLifetime.isCurrent() && isSessionRetiredForServer(
+        storage.getState().deletedSessionIds, carrierSessionId, accountLifetime.scope.serverId,
+      )) return;
       const runOptions = { scope: accountLifetime.scope, signal };
       let unconfirmedStop: VoiceRunStopUnconfirmedError | null = null;
       // Unavailability must retain its exact recovery fact even for an
@@ -220,59 +233,65 @@ export function createVoiceRunRecovery(
           : (persistedRunMeta?.backendId ?? null),
       );
 
-      if (handle) {
-        try {
-          await handle.client.stop({
-            sessionId: handle.rpcSessionId,
-            voiceAgentId: handle.voiceAgentId,
-            signal,
-          });
-        } catch (error) {
-          await reconcileStopFailure(error, handle.rpcSessionId, handle.voiceAgentId);
+      const stopPrimaryRun = async (): Promise<void> => {
+        if (handle) {
+          try {
+            await handle.client.stop({
+              sessionId: handle.rpcSessionId,
+              voiceAgentId: handle.voiceAgentId,
+              signal,
+            });
+          } catch (error) {
+            await reconcileStopFailure(error, handle.rpcSessionId, handle.voiceAgentId);
+          }
+        } else if (persistedRunMeta?.runId) {
+          await stopRun(fallbackRpcSessionId, persistedRunMeta.runId);
         }
-      } else if (persistedRunMeta?.runId) {
-        await stopRun(fallbackRpcSessionId, persistedRunMeta.runId);
-      }
-
-      if (daemonBackendId) {
-        // A failed inventory cannot prove that all matching Runs are gone
-        // from the state of the already-stopped primary Run alone.
-        const inventoryFailure = (error: unknown): undefined => {
-          caller.throwIfAborted();
-          if (!accountLifetime.isCurrent()) throw error;
-          // Retained-read fallback can report admission_unavailable after the
-          // live target is lost. Preserve other cleanup/cancellation barriers
-          // and their codes; no inventory failure proves an empty inventory.
-          const code = readRpcErrorCode(error);
-          if (code !== 'target_unavailable' && code !== 'admission_unavailable') throw error;
-          unconfirmedStop ??= new VoiceRunStopUnconfirmedError(daemonRpcSessionId, null, error);
-          return undefined;
-        };
-        const listed = await sessionExecutionRunList(daemonRpcSessionId, {}, runOptions).catch(inventoryFailure);
-        if (listed && !('runs' in listed)) {
-          inventoryFailure(createRpcCallError({ error: listed.error, errorCode: listed.errorCode }));
+      };
+      const cleanupOtherRuns = async (): Promise<void> => {
+        if (daemonBackendId) {
+          // The exact primary Run owns the Stop result. Other matching Runs are
+          // best-effort cleanup; a failed sweep does not undo that result.
+          const inventoryFailure = (error: unknown): undefined => {
+            caller.throwIfAborted();
+            console.warn('[voiceRunRecovery] Additional Voice Run cleanup could not be confirmed', {
+              errorCode: readRpcErrorCode(error),
+            });
+            return undefined;
+          };
+          const listed = await sessionExecutionRunList(daemonRpcSessionId, {}, runOptions).catch(inventoryFailure);
+          if (listed && !('runs' in listed)) {
+            inventoryFailure(createRpcCallError({ error: listed.error, errorCode: listed.errorCode }));
+          }
+          const runs = listed && 'runs' in listed ? listed.runs : [];
+          const matchingRunIds: string[] = Array.from(
+            new Set(
+              runs
+                .filter(
+                  (run) =>
+                    run.intent === 'voice_agent' &&
+                    run.status === 'running' &&
+                    // The exact primary Stop is reconciled separately; this
+                    // sweep stops only other Runs, never retries the primary.
+                    run.runId !== (handle?.voiceAgentId ?? persistedRunMeta?.runId) &&
+                    resolveVoiceAgentRunBackendId(run.backendTarget) ===
+                      daemonBackendId,
+                )
+                .map((run) => run.runId),
+            ),
+          );
+          for (const runId of matchingRunIds) {
+            const stopped = await sessionExecutionRunStop(daemonRpcSessionId, { runId }, runOptions).catch(inventoryFailure);
+            if (stopped?.ok === false) inventoryFailure(createRpcCallError({ error: stopped.error, errorCode: stopped.errorCode }));
+          }
         }
-        const runs = listed && 'runs' in listed ? listed.runs : [];
-        const matchingRunIds: string[] = Array.from(
-          new Set(
-            runs
-              .filter(
-                (run) =>
-                  run.intent === 'voice_agent' &&
-                  run.status === 'running' &&
-                  // The primary Stop was already reconciled above; inventory
-                  // cleanup is a sweep of the remaining Runs, never a retry.
-                  run.runId !== (handle?.voiceAgentId ?? persistedRunMeta?.runId) &&
-                  resolveVoiceAgentRunBackendId(run.backendTarget) ===
-                    daemonBackendId,
-              )
-              .map((run) => run.runId),
-          ),
-        );
-        for (const runId of matchingRunIds) {
-          await stopRun(daemonRpcSessionId, runId);
-        }
-      }
+      };
+      // Inventory excludes the exact primary Run, so its request need not
+      // wait for that Stop acknowledgment. Join both before final settlement;
+      // an early rejection must neither detach cleanup nor go unobserved.
+      const [primaryStop, otherRunsCleanup] = await Promise.allSettled([stopPrimaryRun(), cleanupOtherRuns()]);
+      if (primaryStop.status === 'rejected') throw primaryStop.reason;
+      if (otherRunsCleanup.status === 'rejected') throw otherRunsCleanup.reason;
       // One unresolved Stop never prevents cleanup of the other observed Runs.
       // Preserve the exact retained pointer and report uncertainty after the sweep.
       if (unconfirmedStop) throw unconfirmedStop;
@@ -321,9 +340,8 @@ export function createVoiceRunRecovery(
     },
     getVoiceAgentHandle,
     isActive: (sessionId: string) => args.voiceAgentBySessionId.has(sessionId),
-    resetCachedHandle: (sessionId: string) => {
-      args.voiceAgentBySessionId.delete(sessionId);
-    },
+    resetCachedHandle,
+    releaseCachedState,
     prepareStop,
   };
 }

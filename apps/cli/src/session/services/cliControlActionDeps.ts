@@ -1,24 +1,26 @@
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { autonomousExchangePath, readAutonomousExchangeStatus, mutateAutonomousExchangeControl } from '@/api/sessionAutonomousExchangeTransport';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
 import type { setSessionMode } from '@/session/services/setSessionMode';
-import { buildSessionRunnerRuntimeRefreshRequestV1, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
-import { SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { buildSessionRunnerRuntimeRefreshRequestV1, projectSessionRunnerReadFailureV1, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
+import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
+import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
+import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
-type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionExchangePrepare' | 'sessionExchangeControl' | 'sessionTurnCancel' | 'sessionRuntimeRefresh' | 'sessionStop' | 'sessionControlSwitch' | 'sessionModeSet'>;
+type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionExchangePrepare' | 'sessionExchangeControl' | 'sessionTurnCancel' | 'sessionCompact' | 'sessionRuntimeRefresh' | 'sessionStop' | 'sessionControlSwitch' | 'sessionModeSet' | 'sessionConnectedServicesAuthSet' | 'sessionConnectedServicesAuthOptions' | 'sessionConfigOptionSet' | 'sessionConfigOptionChoices'>;
 
 export function createCliControlActionDeps(
   params: CliActionDepsParams,
@@ -36,6 +38,32 @@ export function createCliControlActionDeps(
   }>,
 ): FamilyActionDeps {
   return {
+    sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => callMachineAction({
+      machineId, ...(serverId ? { serverId } : {}), request, context, authority: context.authority,
+      method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, effectActionId: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+      exactMachine: true, signal: context.signal, authorization: { kind: 'session.write', sessionId: request.sessionId },
+    }),
+    sessionConfigOptionChoices: async ({ machineId, serverId, sessionId }, context) => callMachineAction({
+      machineId, ...(serverId ? { serverId } : {}), request: { sessionId }, context, authority: context.authority,
+      method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, effectActionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
+      exactMachine: true, signal: context.signal, authorization: { kind: 'session.read', sessionId },
+    }),
+    sessionConnectedServicesAuthSet: async ({ machineId, serverId, ...request }, context) => callMachineAction({
+      machineId, ...(serverId ? { serverId } : {}),
+      method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH,
+      // The daemon settles the switch at the Session's turn boundary. Keep caller cancellation.
+      timeoutMs: null,
+      request, context, authority: context.authority, effectActionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
+      exactMachine: true, ...(context.signal ? { signal: context.signal } : {}),
+      authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId: request.sessionId },
+    }),
+    sessionConnectedServicesAuthOptions: async ({ machineId, serverId, sessionId }, context) => callMachineAction({
+      machineId, ...(serverId ? { serverId } : {}),
+      method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
+      request: { sessionId }, context, authority: context.authority, effectActionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, exactMachine: true,
+      ...(context.signal ? { signal: context.signal } : {}),
+      authorization: { kind: 'session.read', sessionId },
+    }),
 
     sessionExchangePrepare: async ({ sessionId, originInputLocalId, context, serverId, signal }) => {
       const homeServerId = params.serverId ?? configuration.activeServerId;
@@ -78,6 +106,44 @@ export function createCliControlActionDeps(
         : { ok: false, errorCode: 'exchange_unavailable', error: 'exchange_unavailable' };
     },
 
+    sessionCompact: async ({ sessionId, serverId, instructions, context, signal: callerSignal }) => withProjectHome(async () => {
+      if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const signal = callerSignal ?? context.signal;
+      const homeServerId = params.serverId ?? configuration.activeServerId;
+      const { isServerProfileHomeIdentity } = await import('@/server/serverProfiles');
+      if ((serverId && !await isServerProfileHomeIdentity(homeServerId, serverId))
+        || (context.serverId && !await isServerProfileHomeIdentity(homeServerId, context.serverId))) {
+        return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+      }
+      const externalRequest = context.externalActionCredential !== undefined
+        || context.externalActionExecutionAuthorization !== undefined;
+      if (externalRequest && (!params.externalActionMachineRequestPrivateKey
+        || !params.externalActionMachineInstallationId
+        || !resolveServerRequestHeaders(context, 'session.compact', { method: 'GET', path: '/v1/account/encryption/currentness' }))) {
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      }
+      const transport = await resolveTransportForSession(sessionId, signal,
+        externalRequest ? { context, actionId: 'session.compact' } : undefined);
+      if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code,
+        ...(transport.candidates ? { candidates: transport.candidates } : {}) };
+      try {
+        const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
+        return await callSessionRpc({ ...transport, token: params.credentials.token, sessionId: transport.sessionId,
+          method: `${transport.sessionId}:${SESSION_RPC_METHODS.SESSION_COMPACT}`,
+          request: { ...(instructions !== undefined ? { instructions } : {}) },
+          ...(context.authority !== 'present_user' ? { authorityCeiling: 'account_automation' as const } : {}),
+          ...((context.externalActionCredential || context.externalActionExecutionAuthorization)
+            && params.externalActionMachineRequestPrivateKey && params.externalActionMachineInstallationId
+            ? { externalAction: { context, effectActionId: 'session.compact',
+              installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey } } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      } catch (error) {
+        const errorCode = readRpcErrorCode(error) ?? 'session_rpc_failed';
+        return { ok: false, errorCode, error: errorCode };
+      }
+    }),
+
     sessionTurnCancel: async ({ sessionId, serverId, context, signal: callerSignal }) => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -119,7 +185,7 @@ export function createCliControlActionDeps(
         }
         try {
           const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
-          const result = await callSessionRpc({
+          return await callSessionRpc({
             ...transport, token: credentials.token, sessionId: transport.sessionId,
             method: `${transport.sessionId}:abort`,
             request: { reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.` },
@@ -132,9 +198,6 @@ export function createCliControlActionDeps(
               } } : {}),
             ...(signal ? { signal } : {}),
           });
-          // The host's abort callback acknowledges delivery without a result.
-          // Project that receipt at the Action boundary, including encrypted RPC.
-          return result ?? { requested: true };
         } catch (error) {
           const errorCode = readRpcErrorCode(error) ?? 'session_rpc_failed';
           return { ok: false, errorCode, error: errorCode,
@@ -143,22 +206,36 @@ export function createCliControlActionDeps(
       });
     },
 
-    sessionRuntimeRefresh: async ({ sessionId, machineId, serverId, context, signal }) => {
+    sessionRuntimeRefresh: async ({ sessionId, machineId, serverId, mode, providerBindingSecurityChangeConfirmationV1, context, signal }) => {
       if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       const target = { machineId, serverId: serverId ?? context.serverId ?? params.serverId,
         context, effectActionId: 'session.runtime.refresh', exactMachine: true as const,
         ...(context.authority ? { authority: context.authority } : {}), ...(signal ? { signal } : {}) };
-      const rawState = await callMachineAction({ ...target,
-        method: RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET, request: { sessionId } });
-      const state = SessionRunnerRuntimeStateV1Schema.safeParse(rawState);
-      if (!state.success || state.data.sessionId !== sessionId || state.data.machineId !== machineId) {
-        return { ok: false, status: 'unsupported_daemon', sessionId, reasonCode: 'unsupported_daemon_version' };
+      let rawState: unknown;
+      try {
+        rawState = await callMachineAction({ ...target,
+          method: mode === 'force_current_cli' ? RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET
+            : RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET, request: { sessionId } });
+      } catch (error) {
+        signal?.throwIfAborted();
+        return projectSessionRunnerReadFailureV1(sessionId, error);
       }
-      const request = buildSessionRunnerRuntimeRefreshRequestV1(state.data);
+      const parsed = mode === 'force_current_cli' ? SessionRunnerRuntimeStatusV2Schema.safeParse(rawState)
+        : SessionRunnerRuntimeStateV1Schema.safeParse(rawState);
+      if (!parsed.success) return projectSessionRunnerReadFailureV1(sessionId, rawState);
+      const snapshot = 'state' in parsed.data ? parsed.data : null;
+      const state = readSessionRunnerRuntimeStateForRestartV1('state' in parsed.data ? parsed.data.state : parsed.data, { sessionId, machineId });
+      if ('ok' in state) return state;
+      const request = mode === 'force_current_cli'
+        ? buildSessionRunnerProviderBindingRestartRequestV2({ runtimeState: state,
+          runnerProcessIdentity: snapshot?.runnerProcessIdentity ?? null,
+          ...(providerBindingSecurityChangeConfirmationV1 ? { providerBindingSecurityChangeConfirmationV1 } : {}) })
+        : buildSessionRunnerRuntimeRefreshRequestV1(state);
       if ('ok' in request) return request;
       // The daemon's existing planned-restart lifecycle owns completion and deferral.
       const result = RestartSessionRunnerResultV1Schema.safeParse(await callMachineAction({ ...target,
-        method: RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, request, timeoutMs: null,
+        method: mode === 'force_current_cli' ? RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
+          : RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, request, timeoutMs: null,
         authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId },
       }));
       return result.success && result.data.sessionId === sessionId ? result.data
@@ -169,20 +246,22 @@ export function createCliControlActionDeps(
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
-      const { requestSessionStop } = await import("@/session/services/requestSessionStop");
+      const { requestSessionStop, resolveSessionStopEffectActionId } = await import("@/session/services/requestSessionStop");
+      const effectActionId = resolveSessionStopEffectActionId(context?.externalActionExecutionAuthorization?.binding.actionId);
       return await requestSessionStop({ credentials: params.credentials, idOrPrefix: sessionId, stopIntent,
+        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
         invokeMachineRpc: request => callMachineAction({ machineId: request.machineId, method: request.method,
           request: request.request, requestId: request.requestId, timeoutMs: request.timeoutMs,
           ...(request.authorization ? { authorization: request.authorization } : {}),
           ...(request.signal ? { signal: request.signal } : {}),
           ...(context ? { context, authority: context.authority, serverId: context.serverId ?? undefined } : {}),
-          effectActionId: 'session.stop',
+          effectActionId,
         }),
         ...(signal ? { signal } : {}),
         ...(context ? { actionContext: context } : {}),
-        resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.stop', request),
+        resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, effectActionId, request),
         ...(context?.externalActionExecutionAuthorization && params.externalActionMachineRequestPrivateKey
-          && params.externalActionMachineInstallationId ? { externalAction: { context, effectActionId: 'session.stop',
+          && params.externalActionMachineInstallationId ? { externalAction: { context, effectActionId,
             privateKey: params.externalActionMachineRequestPrivateKey, installationId: params.externalActionMachineInstallationId } } : {}),
       });
     },

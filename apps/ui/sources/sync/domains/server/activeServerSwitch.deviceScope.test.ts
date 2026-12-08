@@ -62,6 +62,22 @@ afterEach(async () => {
 });
 
 describe('activeServerSwitch device scope', () => {
+    it('switches a full secondary Home without changing the main device Home', async () => {
+        const originId = requireOrigin();
+        const secondaryId = await homes.addHome({ name: 'Secondary', serverUrl: 'https://focus-secondary.test', accountId: 'secondary-account', active: false });
+        vi.stubGlobal('isTauri', true);
+        browser!.reconfigureUrl('https://app.happier.dev/desktop/app-window');
+        const { resolveRoutineServerSelectionScope } = await import('./selection/serverSelectionScope');
+        try {
+            await expect(setActiveServerAndSwitch({ serverId: secondaryId, scope: resolveRoutineServerSelectionScope('web', true) })).resolves.toBe('switched');
+            expect(profiles.getDeviceDefaultServerId()).toBe(originId);
+            expect(profiles.getTabActiveServerId()).toBe(secondaryId);
+            expect(appliedServerId()).toBe(secondaryId);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it.each(['saved-profile', 'address'] as const)('promotes the current tab Home to the device Home through %s', async entry => {
         requireOrigin();
         const tabId = await homes.addHome({ name: 'Tab', serverUrl: 'https://focus-tab.test', accountId: 'tab-account', active: false });
@@ -79,7 +95,7 @@ describe('activeServerSwitch device scope', () => {
         expect(appliedServerId()).toBe(tabId);
     });
 
-    it('opens an adopted Home without changing the saved groups', async () => {
+    it('re-adopts a known Home without moving focus, then opens it without changing the saved groups', async () => {
         const originId = requireOrigin();
         const adoptedId = await homes.addHome({
             name: 'Adopted', serverUrl: 'https://focus-adopted.test', serverIdentityId: 'srv_adopted_home',
@@ -92,13 +108,59 @@ describe('activeServerSwitch device scope', () => {
             activeTargetId: originId,
         });
         const groupsBefore = profiles.loadHomeViewState()?.groups;
+        const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        const reconnected = await connectHomeAtAddress({
+            serverUrl: 'https://focus-adopted.test',
+            confirmInsecureHttp: async () => true,
+            confirmCanonicalUrl: async () => true,
+        });
+        expect(reconnected.kind).toBe('connected');
+        if (reconnected.kind !== 'connected') throw new Error('Expected the known Home to reconnect');
+        expect(reconnected.profile.id).toBe(adoptedId);
+        expect(profiles.getActiveServerId()).toBe(originId);
+        expect(appliedServerId()).toBe(originId);
 
-        await expect(setActiveServerAndSwitch({ serverId: adoptedId, scope: 'device' })).resolves.toBe('switched');
+        // Add a Home preserves focus; its explicit Open action owns the switch.
+        await expect(setActiveServerAndSwitch({ serverId: reconnected.profile.id, scope: 'device' })).resolves.toBe('switched');
 
         expect(profiles.getActiveServerId()).toBe('srv_adopted_home');
         expect(profiles.getDeviceDefaultServerId()).toBe(adoptedId);
         expect(profiles.loadHomeViewState()?.groups).toEqual(groupsBefore);
         expect(appliedServerId()).toBe('srv_adopted_home');
+    });
+
+    it('returns to an already signed-in Home through the shared Add Home completion', async () => {
+        requireOrigin();
+        const knownId = await homes.addHome({
+            name: 'Known', serverUrl: 'https://focus-known.test', serverIdentityId: 'srv_known_home',
+            accountId: 'known-account', active: false,
+        });
+        const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
+        await vi.waitFor(() => expect(readUsableHomeServerIds()).toContain('srv_known_home'));
+        const { renderHook } = await import('@/dev/testkit');
+        const { act } = await import('react-test-renderer');
+        const { useAddHomeFlow } = await import('@/components/homes/add/useAddHomeFlow');
+        const hook = await renderHook(() => useAddHomeFlow({
+            initialPath: 'direct', serviceStatus: 'not_offered',
+            serviceHostsHome: false, canSetUpServerHome: false,
+        }));
+        try {
+            const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+            const reconnected = await connectHomeAtAddress({
+                serverUrl: 'https://focus-known.test',
+                confirmInsecureHttp: async () => true,
+                confirmCanonicalUrl: async () => true,
+            });
+            expect(reconnected.kind).toBe('connected');
+            if (reconnected.kind !== 'connected') throw new Error('Expected the known Home to reconnect');
+            expect(reconnected.profile.id).toBe(knownId);
+            await act(async () => { await hook.getCurrent().homeConnected(reconnected.profile); });
+            expect(hook.getCurrent().completion?.kind).toBe('focused');
+            expect(profiles.getActiveServerId()).toBe('srv_known_home');
+            expect(appliedServerId()).toBe('srv_known_home');
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('does not switch when the target id aliases the active Home identity', async () => {

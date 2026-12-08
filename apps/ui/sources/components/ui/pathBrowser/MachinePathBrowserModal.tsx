@@ -1,6 +1,5 @@
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -10,8 +9,6 @@ import type { FilesystemBrowserNode } from '@/components/ui/filesystemBrowser/fi
 import { useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { useLazyDirectoryTree } from '@/hooks/ui/filesystem/useLazyDirectoryTree';
 import type { LazyDirectoryTreeLoadResult } from '@/hooks/ui/filesystem/lazyDirectoryTreeTypes';
@@ -36,25 +33,58 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { FilesystemBrowserToolbarChrome, type FilesystemBrowserToolbarAction } from '@/components/ui/filesystemBrowser/FilesystemBrowserToolbarChrome';
 
-import { PATH_BROWSER_CONFIRM_TEST_ID, PATH_BROWSER_CREATE_FOLDER_TEST_ID, PATH_BROWSER_MODAL_TEST_ID } from './pathBrowserTestIds';
+import { PATH_BROWSER_CONFIRM_TEST_ID, PATH_BROWSER_CREATE_FOLDER_TEST_ID, PATH_BROWSER_MODAL_TEST_ID, PATH_BROWSER_ROOT_ERROR_TEST_ID } from './pathBrowserTestIds';
 import { MachinePathBrowserListRow } from './MachinePathBrowserListRow';
+import {
+    PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX,
+    PATH_BROWSER_MODAL_WIDTH_PX,
+    PathBrowserModalFooter,
+} from './PathBrowserModalFooter';
+import { ManagedWorkspacePreparation, type ManagedWorkspacePreparationRequest, type PreparedManagedWorkspace } from './ManagedWorkspacePreparation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { isManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useMachinePathBrowserCommands } from './useMachinePathBrowserCommands';
+import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
+import { normalizeAbsoluteLocalPath, resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
+import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
 
 export type MachinePathBrowserModalProps = CustomModalInjectedProps & Readonly<{
+    currentUiContextCommandScope?: string;
+    callerContext?: ActionExecutorContext;
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
+    /** A workspace with no access yet: the chooser prepares it first, then browses what it settles to. */
+    prepare?: ManagedWorkspacePreparationRequest;
+    /** The prepared workspace, returned with the picked folder. */
+    onPrepared?: (workspace: ManagedWorkspaceLocatorV2) => void;
     serverId?: string | null;
+    rootDirectoryPath?: string;
     title?: string;
     initialPath?: string | null;
     includeFiles?: boolean;
     selectionMode?: 'directory' | 'file';
-    onResolve: (path: string | null) => void;
+    /** The caller takes the Machine back with the path, so the header offers the Home's other Machines. */
+    allowMachineChange?: boolean;
+    /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
+    onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
+    /** The picked path and the Machine it lives on (the one browsed when it was picked). */
+    onResolve: (path: string | null, machineId?: string) => void;
 }>;
 
 export type MachinePathBrowserViewProps = Readonly<{
+    currentUiContextCommandScope?: string;
+    callerContext?: ActionExecutorContext;
     machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
     serverId?: string | null;
     /**
      * When set, the browser is scoped to this absolute directory and will not list machine roots.
@@ -80,26 +110,50 @@ export type MachinePathBrowserViewProps = Readonly<{
     maxHeight?: number;
     /** Injected by `CustomModal`: the `modal` variant publishes its card chrome through it. */
     setChrome?: CustomModalInjectedProps['setChrome'];
+    /** Set when the caller takes another Machine: the header's Machine becomes a chooser. */
+    onMachineChange?: (machineId: string) => void;
+    /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
+    onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
+    /** Invoked if a reused managed workspace attachment fails its root listing with target/power unavailability. */
+    onReusedAttachmentUnavailable?: () => void;
     onPickPath: (path: string) => void;
     onRequestClose?: () => void;
 }>;
+
+/**
+ * Matches saved Project checkouts from the Projects list owner (`useWorkspaceRefs`) to browsed paths on the
+ * current machine or managed workspace (Owner Decision 5a: "Already a project · Open").
+ */
+export function findExistingProjectsByNormalizedPath(params: Readonly<{
+    workspaceRefs: readonly WorkspaceRefV1[];
+    serverId?: string | null;
+    machineId: string;
+    workspace?: ManagedWorkspaceLocatorV2;
+}>): ReadonlyMap<string, WorkspaceRefV1> {
+    const matches = new Map<string, WorkspaceRefV1>();
+    const targetServerId = params.workspace?.serverId ?? params.serverId ?? null;
+    for (const ref of params.workspaceRefs) {
+        if (params.workspace) {
+            if (!isManagedWorkspaceRefV2(ref)) continue;
+            if (!areServerProfileIdentifiersEquivalent(ref.serverId, params.workspace.serverId)) continue;
+            if (ref.managedId !== params.workspace.managedId) continue;
+        } else {
+            if (isManagedWorkspaceRefV2(ref)) continue;
+            if (ref.machineId !== params.machineId) continue;
+            if (!targetServerId || !areServerProfileIdentifiersEquivalent(ref.serverId, targetServerId)) continue;
+        }
+        const key = normalizeWorkspaceRootPathV1(ref.rootPath);
+        if (key && !matches.has(key)) {
+            matches.set(key, ref);
+        }
+    }
+    return matches;
+}
 
 const styles = StyleSheet.create((theme) => ({
     body: {
         flex: 1,
         minHeight: 0,
-    },
-    footer: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: theme.space.s10,
-    },
-    selectionText: {
-        flex: 1,
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
-
     },
     headerActionButton: {
         padding: theme.space.s2,
@@ -216,6 +270,18 @@ function buildInitialExpandedPathsWithinRoot(rootDirectoryPath: string, initialP
     return out;
 }
 
+/**
+ * A typed or pasted absolute path: the folder to list and the start of the name to keep in it
+ * (`/var/tmp/pro` → `/var/tmp`, `pro`; `/var/tmp/` → `/var/tmp`, ``). Null for a name search.
+ */
+function readTypedMachinePath(query: string): Readonly<{ directory: string; prefix: string }> | null {
+    const raw = query.trim();
+    if (!raw.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(raw)) return null;
+    const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+    const directory = normalizeAbsolutePath(raw.slice(0, cut + 1));
+    return directory ? { directory, prefix: raw.slice(cut + 1) } : null;
+}
+
 function buildInitialSelectionCandidates(path: string | null): string[] {
     return buildInitialExpandedPaths(path).slice().reverse();
 }
@@ -263,16 +329,20 @@ function toRootEntries(machineId: string, serverId?: string | null) {
 
 export function MachinePathBrowserView(props: MachinePathBrowserViewProps): React.ReactElement {
     const { theme } = useUnistyles();
+    const CommandBridge = useCurrentUiContextCommandBridge();
     const folderCaller = React.useMemo(() => new AbortController(), [props.machineId, props.serverId]);
     const browserListRef = React.useRef<VirtualizedListRef | null>(null);
     const lastScrolledSelectionRef = React.useRef<string | null>(null);
     const shouldAutoScrollInitialSelectionRef = React.useRef(false);
-    const rootDirectoryPath = React.useMemo(() => normalizeAbsolutePath(props.rootDirectoryPath ?? null) ?? '', [props.rootDirectoryPath]);
-    const usesRootsListing = rootDirectoryPath === '';
+    const workspace = props.workspace;
+    const rootInput = workspace?.rootPath ?? props.rootDirectoryPath ?? null;
+    const rootDirectoryPath = React.useMemo(() => normalizeAbsolutePath(rootInput) ?? '', [rootInput]);
+    const usesRootsListing = !workspace && rootDirectoryPath === '';
     const [searchQuery, setSearchQuery] = React.useState('');
-    const [showHidden, setShowHidden] = React.useState(true);
-    const [treeReloadNonce, setTreeReloadNonce] = React.useState(0);
-    const [deepSearchReloadNonce, setDeepSearchReloadNonce] = React.useState(0);
+    // A workspace chooser picks a folder to work in, so its dot-folders stay out of the way (remote workspaces lab).
+    const [showHidden, setShowHidden] = React.useState(() => !workspace);
+    const [treeRead, setTreeRead] = React.useState(() => ({ nonce: 0, callerContext: props.callerContext }));
+    const [queryRead, setQueryRead] = React.useState(() => ({ nonce: 0, callerContext: props.callerContext }));
     const initialPath = React.useMemo(() => normalizeAbsolutePath(props.initialPath ?? null), [props.initialPath]);
     const includeFiles = props.includeFiles === true || props.selectionMode === 'file';
     const selectionMode = props.selectionMode ?? 'directory';
@@ -281,18 +351,21 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     // A modal browser always renders inside the shared card: its title band, actions and footer are the
     // card chrome (`useModalCardChrome`), never a header of its own.
     const useCardChrome = variant === 'modal';
-    const enableContextMenu = variant === 'modal';
+    const enableContextMenu = !workspace && variant === 'modal';
     const initialExpandedPaths = React.useMemo(() => (
         usesRootsListing
             ? buildInitialExpandedPaths(initialPath)
-            : buildInitialExpandedPathsWithinRoot(rootDirectoryPath, initialPath)
-    ), [initialPath, rootDirectoryPath, usesRootsListing]);
+            : workspace
+                ? [rootDirectoryPath, ...buildInitialExpandedPathsWithinRoot(rootDirectoryPath, initialPath)]
+                : buildInitialExpandedPathsWithinRoot(rootDirectoryPath, initialPath)
+    ), [initialPath, rootDirectoryPath, usesRootsListing, workspace]);
+    // A workspace tree is drawn under its root path as its one root row, open, as a Machine's roots are.
+    const workspaceRootEntries = React.useMemo(() => (workspace && rootDirectoryPath !== '' ? [{
+        name: rootDirectoryPath, path: rootDirectoryPath, type: 'directory' as const, source: 'remote' as const,
+    }] : null), [rootDirectoryPath, workspace]);
     const initialSelectionCandidates = React.useMemo(() => initialExpandedPaths.slice().reverse(), [initialExpandedPaths]);
-    const [selectedPath, setSelectedPath] = React.useState<string | null>(null);
+    const [pickedPath, setSelectedPath] = React.useState<string | null>(null);
     const machineHomeDir = useServerScopedMachine(props.serverId, props.machineId)?.metadata?.homeDir ?? undefined;
-    // The selection is shown once: beside the confirm button when there is one, else under the title.
-    const selectedPathLabel = selectedPath ? formatPathRelativeToHome(selectedPath, machineHomeDir) : null;
-    const headerSelectedPathLabel = interaction === 'confirm' ? null : selectedPathLabel;
     const [expandedPaths, setExpandedPaths] = React.useState<string[]>(() => initialExpandedPaths);
     const shouldAutoSelectInitialPathRef = React.useRef(true);
     const [isCreatingFolder, setIsCreatingFolder] = React.useState(false);
@@ -301,6 +374,11 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         return () => folderCaller.abort();
     }, [folderCaller]);
     const contextMenuAnchorRef = React.useRef<View | null>(null);
+    const contextMenuAnchorsByPath = React.useRef(new Map<string, View>());
+    const trackContextMenuAnchor = React.useCallback((path: string, anchor: View | null) => {
+        if (anchor) contextMenuAnchorsByPath.current.set(path, anchor);
+        else contextMenuAnchorsByPath.current.delete(path);
+    }, []);
     const [contextMenuDirectoryPath, setContextMenuDirectoryPath] = React.useState<string | null>(null);
     const inlineLayoutStyle = React.useMemo(() => {
         const maxHeight = typeof props.maxHeight === 'number' && Number.isFinite(props.maxHeight)
@@ -312,8 +390,10 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         } as const;
     }, [props.maxHeight]);
 
+    const onReusedAttachmentUnavailable = props.onReusedAttachmentUnavailable;
     const getCachedEntries = React.useCallback((directoryPath: string) => {
-        if (usesRootsListing) {
+        if (workspace && directoryPath === '') return workspaceRootEntries;
+        if (!workspace && usesRootsListing) {
             const previewEntries = buildInitialPathPreviewEntries({
                 directoryPath,
                 initialExpandedPaths,
@@ -327,6 +407,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
         return getCachedMachineFileBrowserEntries({
             machineId: props.machineId,
+            workspace,
             serverId: props.serverId,
             directoryPath,
             includeFiles,
@@ -336,24 +417,28 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             type: entry.type,
             sizeBytes: entry.sizeBytes,
             modifiedMs: entry.modifiedMs,
+            source: 'remote' as const,
         })) ?? null;
-    }, [includeFiles, initialExpandedPaths, props.machineId, props.serverId, usesRootsListing]);
+    }, [includeFiles, initialExpandedPaths, props.machineId, props.serverId, usesRootsListing, workspace, workspaceRootEntries]);
 
     const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => {
-        if (usesRootsListing && directoryPath === '') {
+        if (workspace && directoryPath === '') return workspaceRootEntries ? { truncated: false } : null;
+        if (!workspace && usesRootsListing && directoryPath === '') {
             return { truncated: false };
         }
         return getCachedMachineFileBrowserDirectoryMetadata({
             machineId: props.machineId,
+            workspace,
             serverId: props.serverId,
             directoryPath,
             includeFiles,
         });
-    }, [includeFiles, props.machineId, props.serverId, usesRootsListing]);
+    }, [includeFiles, props.machineId, props.serverId, usesRootsListing, workspace, workspaceRootEntries]);
 
-    const loadDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal): Promise<LazyDirectoryTreeLoadResult> => {
+    const loadDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, callerContext?: ActionExecutorContext): Promise<LazyDirectoryTreeLoadResult> => {
+        if (workspaceRootEntries && directoryPath === '') return { ok: true, entries: workspaceRootEntries };
         if (usesRootsListing && directoryPath === '') {
-            const result = await listMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId, signal });
+            const result = await listMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId, signal, callerContext });
             if (!result.ok) return result;
             return {
                 ok: true,
@@ -367,12 +452,26 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
         const result = await listMachineFileBrowserDirectoryEntries({
             machineId: props.machineId,
+            workspace,
             directoryPath,
             includeFiles,
             serverId: props.serverId,
             signal,
+            callerContext,
         });
-        if (!result.ok) return result;
+        if (!result.ok) {
+            const refusalCode = result.errorCode ?? result.error;
+            if (
+                workspace
+                && directoryPath === rootDirectoryPath
+                && onReusedAttachmentUnavailable
+                && (refusalCode === 'target_unavailable' || refusalCode === 'managed_power_required')
+            ) {
+                clearCachedMachineFileBrowserEntries({ machineId: props.machineId, workspace, serverId: props.serverId });
+                onReusedAttachmentUnavailable();
+            }
+            return result;
+        }
         return {
             ok: true,
             entries: result.entries.map((entry) => ({
@@ -385,11 +484,12 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             })),
             truncated: result.truncated,
         };
-    }, [includeFiles, props.machineId, props.serverId, usesRootsListing]);
+    }, [includeFiles, onReusedAttachmentUnavailable, props.machineId, props.serverId, rootDirectoryPath, usesRootsListing, workspace, workspaceRootEntries]);
 
-    const warmDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal): Promise<LazyDirectoryTreeLoadResult> => {
+    const warmDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, callerContext?: ActionExecutorContext): Promise<LazyDirectoryTreeLoadResult> => {
+        if (workspaceRootEntries && directoryPath === '') return { ok: true, entries: workspaceRootEntries };
         if (usesRootsListing && directoryPath === '') {
-            const result = await warmMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId, signal });
+            const result = await warmMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId, signal, callerContext });
             if (!result.ok) return result;
             return {
                 ok: true,
@@ -403,10 +503,12 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
         const result = await warmMachineFileBrowserDirectoryCache({
             machineId: props.machineId,
+            workspace,
             directoryPath,
             includeFiles,
             serverId: props.serverId,
             signal,
+            callerContext,
         });
         if (!result.ok) return result;
         return {
@@ -421,28 +523,62 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             })),
             truncated: result.truncated,
         };
-    }, [includeFiles, props.machineId, props.serverId, usesRootsListing]);
+    }, [includeFiles, props.machineId, props.serverId, usesRootsListing, workspace, workspaceRootEntries]);
 
+    const treeScopeKey = JSON.stringify([props.machineId, props.serverId, workspace?.controller.installationId,
+        workspace?.managedId, includeFiles, rootDirectoryPath]);
     const {
         nodes: rawNodes,
+        rootLoaded,
         rootLoading,
         rootError,
         retryRoot,
         retryDirectory,
         toggleDirectory,
-    } = useLazyDirectoryTree({
-        scopeKey: `${props.machineId}:${props.serverId ?? ''}:${includeFiles ? 'all' : 'dirs'}:${rootDirectoryPath}`,
+    } = useLazyDirectoryTree<ActionExecutorContext>({
+        scopeKey: treeScopeKey,
         enabled: true,
-        rootDirectoryPath: usesRootsListing ? '' : rootDirectoryPath,
+        rootDirectoryPath: usesRootsListing || workspaceRootEntries ? '' : rootDirectoryPath,
         expandedPaths,
         onExpandedPathsChange: setExpandedPaths,
-        reloadToken: treeReloadNonce,
+        reloadToken: treeRead.nonce,
+        loadContext: treeRead.callerContext,
         getCachedEntries,
         getCachedDirectoryMetadata,
         loadDirectoryEntries,
         warmDirectoryEntries,
         warmChildDirectoriesLimit: 2,
     });
+
+    // Warm managed workspace reopen paints cached entries immediately while revalidating the
+    // workspace root in the background once (cold opens already load via expandedPaths).
+    const revalidatedWorkspaceRootRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!workspace || !workspaceRootEntries || rootDirectoryPath === '') return;
+        if (revalidatedWorkspaceRootRef.current === treeScopeKey) return;
+        revalidatedWorkspaceRootRef.current = treeScopeKey;
+        if (getCachedMachineFileBrowserEntries({
+            machineId: props.machineId,
+            workspace,
+            serverId: props.serverId,
+            directoryPath: rootDirectoryPath,
+            includeFiles,
+        }) !== null) {
+            void retryDirectory(rootDirectoryPath, treeRead.callerContext);
+        }
+    }, [includeFiles, props.machineId, props.serverId, retryDirectory, rootDirectoryPath, treeRead.callerContext, treeScopeKey, workspace, workspaceRootEntries]);
+
+    const canPickLoadedRoot = workspace && rootLoaded && !rootError && selectionMode === 'directory'
+        && (!initialPath || initialPath === rootDirectoryPath);
+    const selectedPath = pickedPath ?? (canPickLoadedRoot ? rootDirectoryPath : null);
+    // The selection is shown once: beside the confirm button when there is one, else under the title.
+    let selectedPathLabel: string | null = null;
+    if (selectedPath) {
+        selectedPathLabel = selectionMode === 'file' && rootDirectoryPath
+            ? resolvePathRelativeToRoot({ path: selectedPath, root: rootDirectoryPath, preservePathSpelling: true })
+            : formatPathRelativeToHome(selectedPath, workspace ? undefined : machineHomeDir);
+    }
+    const headerSelectedPathLabel = interaction === 'confirm' ? null : selectedPathLabel;
 
     const nodesByPath = React.useMemo(() => {
         return new Map(rawNodes.map((node) => [node.path, node] as const));
@@ -478,39 +614,64 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         return '';
     }, [nodesByPath, rootDirectoryPath, selectedPath]);
 
-    const deepSearchEnabled = deepSearchRootDirectoryPath !== '' && searchQuery.trim().length > 0;
+    const typedPath = React.useMemo(() => {
+        const parsed = readTypedMachinePath(searchQuery);
+        if (!parsed || !rootDirectoryPath) return parsed;
+        const directory = normalizeAbsoluteLocalPath(parsed.directory.replace(/\\/g, '/'));
+        return resolvePathRelativeToRoot({ path: directory, root: rootDirectoryPath }) === null
+            ? null : { ...parsed, directory: normalizeAbsolutePath(directory) ?? directory };
+    }, [rootDirectoryPath, searchQuery]);
+    const deepSearchEnabled = !workspace && typedPath === null && deepSearchRootDirectoryPath !== '' && searchQuery.trim().length > 0;
+    // A typed name in a folder whose listing is capped may sit past the first page: ask the Machine for
+    // that name among the folder's children instead of filtering the capped page (QA-BREADTH Q11).
+    const typedDirectoryCapped = typedPath !== null && rawNodes.some((node) => node.type === 'info'
+        && node.infoKind === 'truncated' && node.parentDirectoryPath === typedPath.directory);
+    const typedLookup = !workspace && typedPath !== null && typedPath.prefix !== '' && typedDirectoryCapped ? typedPath : null;
     const enableRowLongPressContextMenu = enableContextMenu && Platform.OS !== 'web';
 
     const activeServer = useActiveServerSnapshot(props.serverId == null);
     const deepSearchServerId = props.serverId ?? activeServer.serverId;
+    // The attached workspace's own name (the Project header chip's owner); null while it resolves.
+    const managedName = useManagedMachineName(workspace ? deepSearchServerId ?? null : null, workspace?.managedId ?? null);
+    const queryRootDirectoryPath = typedLookup ? typedLookup.directory : deepSearchRootDirectoryPath;
     const deepSearchScope = React.useMemo(() => ({
-        machineId: props.machineId, serverId: deepSearchServerId, rootPath: deepSearchRootDirectoryPath,
-    }), [props.machineId, deepSearchServerId, deepSearchRootDirectoryPath]);
+        machineId: props.machineId, serverId: deepSearchServerId, rootPath: queryRootDirectoryPath,
+    }), [props.machineId, deepSearchServerId, queryRootDirectoryPath]);
     const { binding: deepSearchAccountLifetime } = useServerCredentialAccountScopeBinding(deepSearchServerId);
     const deepSearch = useWorkspaceFileQuery({
-        scope: deepSearchScope, query: searchQuery,
-        enabled: deepSearchEnabled && deepSearchAccountLifetime?.isCurrent() === true, mode: 'glob',
+        scope: deepSearchScope, query: typedLookup ? typedLookup.prefix : searchQuery,
+        ...(typedLookup ? { maxDepth: 1 } : {}),
+        enabled: (deepSearchEnabled || typedLookup !== null) && deepSearchAccountLifetime?.isCurrent() === true, mode: 'glob',
         accountLifetime: deepSearchAccountLifetime ?? undefined,
         includeHidden: showHidden, resultType: selectionMode === 'file' ? 'file' : 'folder',
-        reloadToken: deepSearchReloadNonce,
+        reloadToken: queryRead.nonce,
+        callerContext: queryRead.callerContext,
     });
     const deepSearchLoading = deepSearch.isSearching;
     const deepSearchError = deepSearch.error
         ? deepSearch.error.errorCode === 'root_not_found' ? t('errors.workspaceFolderMissing')
             : deepSearch.error.errorCode === 'path_not_allowed' ? t('errors.permissionDenied')
-            : deepSearch.error.errorCode === 'method_unavailable' ? t('errors.daemonUnavailableBody')
+            : deepSearch.error.errorCode === 'target_unavailable' || deepSearch.error.errorCode === 'update_required' ? t('errors.daemonUnavailableBody')
                 : t('errors.searchFailed')
         : null;
     const deepSearchNodes = React.useMemo((): FilesystemBrowserNode[] => deepSearch.items.map((item) => {
         const relative = item.fullPath.replace(/\/+$/, '');
         return {
             type: item.fileType === 'file' ? 'file' : 'directory',
-            path: joinMachinePath(deepSearchRootDirectoryPath, relative),
+            path: joinMachinePath(queryRootDirectoryPath, relative),
             name: item.fileType === 'file' ? relative : item.fileName.replace(/\/+$/, ''),
             depth: 0, isExpanded: false, isLoadingChildren: false,
-            parentDirectoryPath: deepSearchRootDirectoryPath, source: 'remote',
+            parentDirectoryPath: queryRootDirectoryPath, source: 'remote',
         };
-    }), [deepSearch.items, deepSearchRootDirectoryPath]);
+    }), [deepSearch.items, queryRootDirectoryPath]);
+    // The typed folder's children the Machine found by name, placed in the tree under that folder.
+    const typedLookupNodes = React.useMemo((): FilesystemBrowserNode[] => {
+        if (!typedLookup) return [];
+        const prefix = typedLookup.prefix.toLowerCase();
+        const depth = (nodesByPath.get(typedLookup.directory)?.depth ?? 0) + 1;
+        return deepSearchNodes.filter((node) => !node.name.includes('/') && node.name.toLowerCase().startsWith(prefix)
+            && !nodesByPath.has(node.path)).map((node) => ({ ...node, depth }));
+    }, [deepSearchNodes, nodesByPath, typedLookup]);
 
     const nodes = React.useMemo(() => {
         if (deepSearchEnabled) {
@@ -531,6 +692,15 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             });
 
         if (!q) return base;
+        if (typedPath) {
+            // The way to the typed folder, then its children whose names start as typed.
+            const way = new Set(buildInitialExpandedPaths(typedPath.directory));
+            const prefix = typedPath.prefix.toLowerCase();
+            const typedNodes = base.filter((node) => (node.type === 'file' || node.type === 'directory')
+                ? way.has(node.path) || (node.parentDirectoryPath === typedPath.directory && node.name.toLowerCase().startsWith(prefix))
+                : node.parentDirectoryPath !== undefined && node.parentDirectoryPath !== null && way.has(node.parentDirectoryPath));
+            return typedLookupNodes.length > 0 ? [...typedNodes, ...typedLookupNodes] : typedNodes;
+        }
 
         const keep = new Set<string>();
         const addChain = (node: FilesystemBrowserNode) => {
@@ -558,15 +728,34 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             }
             return false;
         });
-    }, [deepSearchEnabled, deepSearchNodes, isHiddenByAncestors, nodesByPath, rawNodes, searchQuery, showHidden]);
+    }, [deepSearchEnabled, deepSearchNodes, isHiddenByAncestors, nodesByPath, rawNodes, searchQuery, showHidden, typedLookupNodes, typedPath]);
 
-    const refresh = React.useCallback(() => {
-        clearCachedMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId });
-        clearCachedMachineFileBrowserEntries({ machineId: props.machineId, serverId: props.serverId });
-        setTreeReloadNonce((n) => n + 1);
-        setDeepSearchReloadNonce((n) => n + 1);
-        void retryRoot();
-    }, [props.machineId, props.serverId, retryRoot]);
+    // Typing or pasting a path opens the folders on the way to it, and picks it once it is there.
+    React.useEffect(() => {
+        if (!typedPath) return;
+        const way = usesRootsListing
+            ? buildInitialExpandedPaths(typedPath.directory)
+            : buildInitialExpandedPathsWithinRoot(rootDirectoryPath, typedPath.directory);
+        const expandedWay = workspace ? [rootDirectoryPath, ...way] : way;
+        setExpandedPaths((current) => expandedWay.every((path) => current.includes(path)) ? current : [...new Set([...current, ...expandedWay])]);
+    }, [rootDirectoryPath, typedPath, usesRootsListing, workspace]);
+    const typedTarget = typedPath ? (typedPath.prefix ? joinMachinePath(typedPath.directory, typedPath.prefix) : typedPath.directory) : null;
+    const typedTargetNode = typedTarget
+        ? nodesByPath.get(typedTarget) ?? typedLookupNodes.find((node) => node.path === typedTarget) : undefined;
+    const typedTargetPickable = typedTargetNode !== undefined && typedTargetNode.source !== 'preview'
+        && typedTargetNode.type === (selectionMode === 'file' ? 'file' : 'directory');
+    React.useEffect(() => {
+        if (typedTarget && typedTargetPickable) setSelectedPath(typedTarget);
+    }, [typedTarget, typedTargetPickable]);
+
+    const refresh = React.useCallback((callerContext?: ActionExecutorContext) => {
+        if (!workspace) {
+            clearCachedMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId });
+        }
+        clearCachedMachineFileBrowserEntries({ machineId: props.machineId, workspace, serverId: props.serverId });
+        setTreeRead(previous => ({ nonce: previous.nonce + 1, callerContext }));
+        setQueryRead(previous => ({ nonce: previous.nonce + 1, callerContext }));
+    }, [props.machineId, props.serverId, workspace]);
 
     const collapseAll = React.useCallback(() => {
         setExpandedPaths([]);
@@ -674,6 +863,23 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         shouldAutoScrollInitialSelectionRef.current = false;
     }, [scrollSelectedPathIntoView, selectedNodeIndex, selectedPath]);
 
+    const workspaceRefs = useWorkspaceRefs();
+    const existingProjectsByPath = React.useMemo(() => {
+        if (!props.onOpenExistingProject) return null;
+        return findExistingProjectsByNormalizedPath({
+            workspaceRefs,
+            serverId: deepSearchServerId ?? props.serverId,
+            machineId: props.machineId,
+            workspace,
+        });
+    }, [deepSearchServerId, props.machineId, props.onOpenExistingProject, props.serverId, workspace, workspaceRefs]);
+
+    const selectedExistingProject = React.useMemo(() => {
+        if (!selectedPath || !existingProjectsByPath) return null;
+        const key = normalizeWorkspaceRootPathV1(selectedPath);
+        return key ? existingProjectsByPath.get(key) ?? null : null;
+    }, [existingProjectsByPath, selectedPath]);
+
     const handleClose = React.useCallback(() => {
         props.onRequestClose?.();
     }, [props.onRequestClose]);
@@ -681,8 +887,12 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     const handleConfirm = React.useCallback(() => {
         if (interaction !== 'confirm') return;
         if (!selectedPath) return;
+        if (selectedExistingProject && props.onOpenExistingProject) {
+            props.onOpenExistingProject(selectedExistingProject);
+            return;
+        }
         props.onPickPath(selectedPath);
-    }, [interaction, props.onPickPath, selectedPath]);
+    }, [interaction, props.onOpenExistingProject, props.onPickPath, selectedExistingProject, selectedPath]);
 
     const selectedDirectoryPath = React.useMemo(() => {
         if (!selectedPath) return null;
@@ -717,8 +927,9 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         props.onPickPath(path);
     }, [props.onPickPath]);
 
-    const toggleDirectoryPath = React.useCallback((path: string) => {
-        void toggleDirectory(path);
+    const toggleDirectoryPath = React.useCallback((path: string, callerContext?: ActionExecutorContext) => {
+        setTreeRead(previous => ({ ...previous, callerContext }));
+        void toggleDirectory(path, callerContext);
     }, [toggleDirectory]);
 
     const revealTreeIndex = React.useCallback((index: number) => {
@@ -726,12 +937,12 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }, []);
     const treeKeyboard = useFilesystemTreeKeyboard(nodes, revealTreeIndex);
 
-    const browserRetryRoot = React.useCallback(() => {
+    const browserRetryRoot = React.useCallback((callerContext?: ActionExecutorContext) => {
         if (deepSearchEnabled) {
-            setDeepSearchReloadNonce((n) => n + 1);
+            setQueryRead(previous => ({ nonce: previous.nonce + 1, callerContext }));
             return;
         }
-        return retryRoot();
+        return retryRoot(callerContext);
     }, [deepSearchEnabled, retryRoot]);
 
     const browserStyle = React.useMemo(() => ({ flex: 1, minHeight: 0 }), []);
@@ -739,47 +950,19 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         () => ({ paddingVertical: variant === 'modal' ? 16 : 0 }),
         [variant],
     );
-    const renderBrowserRow = React.useCallback(({ node, showDivider }: { node: FilesystemBrowserNode; showDivider: boolean }) => (
-        <MachinePathBrowserListRow
-            node={node}
-            showDivider={showDivider}
-            selected={
-                selectedPath === node.path
-                    && (selectionMode === 'file' ? node.type === 'file' : node.type === 'directory')
-            }
-            selectionMode={selectionMode}
-            interaction={interaction}
-            enableContextMenu={enableContextMenu}
-            enableRowLongPressContextMenu={enableRowLongPressContextMenu}
-            onToggleDirectory={toggleDirectoryPath}
-            onOpenContextMenu={openContextMenu}
-            onRetryDirectory={retryDirectory}
-            onSelectPath={selectPath}
-            onPickPathImmediately={pickPathImmediately}
-            getTreeRowProps={treeKeyboard.getRowProps}
-        />
-    ), [
-        enableContextMenu,
-        enableRowLongPressContextMenu,
-        interaction,
-        openContextMenu,
-        pickPathImmediately,
-        retryDirectory,
-        selectPath,
-        selectedPath,
-        selectionMode,
-        toggleDirectoryPath,
-        treeKeyboard.getRowProps,
-    ]);
-
-    const createFolderInDirectory = React.useCallback(async (directoryPath: string) => {
+    const createFolderInDirectory = React.useCallback(async (directoryPath: string, callerContext?: ActionExecutorContext) => {
         if (!enableContextMenu) return;
         if (!directoryPath) return;
         if (isCreatingFolder) return;
+        let confirmingContext = callerContext;
         const raw = await Modal.prompt(
             t('files.createFolderPromptTitle'),
             directoryPath,
-            { placeholder: t('promptLibrary.folderPlaceholder') },
+            { placeholder: t('promptLibrary.folderPlaceholder'),
+                ...(props.currentUiContextCommandScope === undefined ? {} : {
+                    commandBridge: CommandBridge,
+                    onConfirmContext: (context: ActionExecutorContext) => { confirmingContext = context; },
+                }) },
         );
         if (typeof raw !== 'string') return;
         if (folderCaller.signal.aborted) return;
@@ -794,17 +977,18 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                 machineId: props.machineId,
                 serverId: props.serverId,
                 rootPath: directoryPath,
-            }, nextDirectoryPath, { signal: folderCaller.signal });
+            }, nextDirectoryPath, { signal: folderCaller.signal, callerContext: confirmingContext });
             if (folderCaller.signal.aborted) return;
             if (!res.success) {
-                Modal.alert(t('common.error'), res.error || t('files.createFolderFailed'));
+                Modal.alert(t('common.error'), res.error || t('files.createFolderFailed'), undefined,
+                    props.currentUiContextCommandScope === undefined ? undefined : { commandBridge: CommandBridge });
                 return;
             }
 
             setExpandedPaths((prev) => prev.includes(directoryPath) ? prev : [...prev, directoryPath]);
             clearCachedMachineFileBrowserEntries({ machineId: props.machineId, directoryPath, serverId: props.serverId });
             clearCachedMachineFileBrowserEntries({ machineId: props.machineId, directoryPath: nextDirectoryPath, serverId: props.serverId });
-            void retryDirectory(directoryPath);
+            void retryDirectory(directoryPath, confirmingContext);
 
             shouldAutoSelectInitialPathRef.current = false;
             shouldAutoScrollInitialSelectionRef.current = true;
@@ -813,23 +997,95 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             closeContextMenu();
         } catch (error) {
             if (folderCaller.signal.aborted) return;
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('files.createFolderFailed'));
+            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('files.createFolderFailed'), undefined,
+                props.currentUiContextCommandScope === undefined ? undefined : { commandBridge: CommandBridge });
         } finally {
             if (!folderCaller.signal.aborted) setIsCreatingFolder(false);
         }
-    }, [closeContextMenu, enableContextMenu, folderCaller, isCreatingFolder, props.machineId, props.serverId, retryDirectory]);
+    }, [closeContextMenu, enableContextMenu, folderCaller, isCreatingFolder, props.machineId, props.serverId, retryDirectory,
+        props.currentUiContextCommandScope, CommandBridge]);
+
+    const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
+    const confirmDisabled = !selectedPath || Boolean(effectiveError);
+    const canCreateFolder = Boolean(selectedDirectoryPath) && !isCreatingFolder && enableContextMenu;
+    const canCollapse = expandedPaths.length > 0;
+    const toggleHidden = React.useCallback((callerContext?: ActionExecutorContext) => {
+        setQueryRead(previous => ({ ...previous, callerContext }));
+        setShowHidden(previous => !previous);
+    }, []);
+    const search = React.useCallback((value: string, callerContext?: ActionExecutorContext) => {
+        setTreeRead(previous => ({ ...previous, callerContext }));
+        setQueryRead(previous => ({ ...previous, callerContext }));
+        setSearchQuery(value);
+    }, []);
+    const invokeBrowserCommand = useMachinePathBrowserCommands({
+        scope: props.currentUiContextCommandScope, nodes, selectedPath, searchQuery, showHidden, selectionMode, interaction, modal: useCardChrome,
+        canConfirm: interaction === 'confirm' && !confirmDisabled, canCreateFolder, canClearSearch,
+        canCollapse, contextMenuDirectoryPath,
+        rootError: deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError,
+        searchError: deepSearchEnabled && nodes.length > 0 && !deepSearchLoading && Boolean(deepSearchError),
+        onSelectPath: selectPath, onPickPathImmediately: pickPathImmediately, onToggleDirectory: toggleDirectoryPath,
+        onOpenContextMenu: path => openContextMenu(path, props.currentUiContextCommandScope === undefined
+            ? contextMenuAnchorRef.current : contextMenuAnchorsByPath.current.get(path) ?? null),
+        onCloseContextMenu: closeContextMenu,
+        onSearch: search, onToggleHidden: toggleHidden, onRefresh: refresh, onCollapseAll: collapseAll,
+        onConfirm: handleConfirm, onClose: props.onRequestClose ? handleClose : undefined,
+        onCreateFolder: context => { if (selectedDirectoryPath) void createFolderInDirectory(selectedDirectoryPath, context); },
+        onContextCreateFolder: context => {
+            const directoryPath = contextMenuDirectoryPath;
+            if (!directoryPath) return;
+            closeContextMenu();
+            void createFolderInDirectory(directoryPath, context);
+        },
+        onRetryRoot: browserRetryRoot, onRetryDirectory: retryDirectory, onRetrySearch: context => {
+            setQueryRead(previous => ({ ...previous, callerContext: context }));
+            deepSearch.retry();
+        },
+    });
+    const activatePath = React.useCallback((path: string) => invokeBrowserCommand('activate', { path }), [invokeBrowserCommand]);
+    const disclosePath = React.useCallback((path: string) => invokeBrowserCommand('disclosure', { path }), [invokeBrowserCommand]);
+    const retryPath = React.useCallback((path: string) => invokeBrowserCommand('retryDirectory', { path }), [invokeBrowserCommand]);
+    const requestContextMenu = React.useCallback((path: string, anchor: View | null) => {
+        contextMenuAnchorRef.current = anchor;
+        invokeBrowserCommand('contextMenu', { path });
+    }, [invokeBrowserCommand]);
+    const renderBrowserRow = React.useCallback(({ node, showDivider }: { node: FilesystemBrowserNode; showDivider: boolean }) => {
+        const normalizedPath = existingProjectsByPath && node.type === 'directory'
+            ? normalizeWorkspaceRootPathV1(node.path)
+            : null;
+        const existingProject = normalizedPath && existingProjectsByPath
+            ? existingProjectsByPath.get(normalizedPath) ?? null
+            : null;
+        return (
+            <MachinePathBrowserListRow node={node} showDivider={showDivider}
+                selected={selectedPath === node.path && node.type === selectionMode}
+                existingProject={existingProject}
+                onOpenExistingProject={props.onOpenExistingProject}
+                enableContextMenu={enableContextMenu} enableRowLongPressContextMenu={enableRowLongPressContextMenu}
+                onToggleDirectory={disclosePath} onOpenContextMenu={requestContextMenu} onRetryDirectory={retryPath}
+                onContextMenuAnchorChange={props.currentUiContextCommandScope === undefined ? undefined : trackContextMenuAnchor}
+                onActivatePath={activatePath} getTreeRowProps={treeKeyboard.getRowProps} treeActivePath={treeKeyboard.activePath} />
+        );
+    }, [existingProjectsByPath, props.onOpenExistingProject, selectedPath, selectionMode, enableContextMenu, enableRowLongPressContextMenu, disclosePath, requestContextMenu,
+        retryPath, activatePath, treeKeyboard.getRowProps, treeKeyboard.activePath, props.currentUiContextCommandScope, trackContextMenuAnchor]);
 
     const chromeActions = React.useMemo(() => {
         if (!useCardChrome) return null;
+        // Where the folder lives is the first fact: the Machine being browsed sits on the title's row, at its
+        // trailing end beside the folder action, so it takes no line of its own (the shared header moves both
+        // beneath the title on a phone).
         return (
-            <Pressable
+            <>
+            {/* New Session's Machine picker as a chip; a browser that cannot move Machines only names it. */}
+            <SessionMachineField presentation="chip" testID={`${PATH_BROWSER_MODAL_TEST_ID}.machine`}
+                serverId={deepSearchServerId ?? ''} machineId={props.machineId} title={t('newSession.pathPicker.machine')}
+                {...(workspace ? { managedName } : {})}
+                {...(props.onMachineChange ? { onSelectMachine: (machine: Readonly<{ id: string }>) => props.onMachineChange?.(machine.id) } : {})} />
+            {/* A workspace's tree cannot make folders here, so it offers no New folder control. */}
+            {workspace ? null : <HappierPressable
                 testID={PATH_BROWSER_CREATE_FOLDER_TEST_ID}
-                onPress={() => {
-                    if (!selectedDirectoryPath) return;
-                    void createFolderInDirectory(selectedDirectoryPath);
-                }}
-                disabled={!selectedDirectoryPath || isCreatingFolder}
-                hitSlop={10}
+                onPress={() => invokeBrowserCommand('createFolder')}
+                disabled={!canCreateFolder}
                 style={({ pressed }) => ([
                     styles.headerActionButton,
                     { opacity: (!selectedDirectoryPath || isCreatingFolder) ? 0.4 : (pressed ? motionTokens.press.opacity : 1) },
@@ -838,63 +1094,56 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                 accessibilityLabel={t('files.createFolderA11y')}
             >
                 <Icon name="folder" size={16} color={theme.colors.chrome.header.foreground} />
-            </Pressable>
+            </HappierPressable>}
+            </>
         );
-    }, [createFolderInDirectory, isCreatingFolder, selectedDirectoryPath, styles.headerActionButton, theme.colors.chrome.header.foreground, useCardChrome]);
+    }, [invokeBrowserCommand, canCreateFolder, isCreatingFolder, props.machineId, props.onMachineChange, deepSearchServerId, selectedDirectoryPath, styles.headerActionButton, theme.colors.chrome.header.foreground, useCardChrome, workspace, managedName]);
 
     const chromeFooter = React.useMemo(() => {
         if (!useCardChrome || interaction !== 'confirm') return null;
-        const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
-        const confirmDisabled = !selectedPath || Boolean(effectiveError);
         return (
-            <View style={styles.footer}>
-                <Text numberOfLines={1} style={styles.selectionText}>
-                    {selectedPathLabel ?? ''}
-                </Text>
-                <RoundButton title={t('common.cancel')} size="normal" display="inverted" onPress={handleClose} />
+            <PathBrowserModalFooter label={selectedPathLabel}>
+                <RoundButton title={t('common.cancel')} size="normal" display="inverted" onPress={() => invokeBrowserCommand('close')} />
                 <RoundButton
                     testID={PATH_BROWSER_CONFIRM_TEST_ID}
-                    title={t('common.use')}
+                    title={selectedExistingProject ? t('common.open') : t('common.use')}
                     size="normal"
-                    onPress={handleConfirm}
+                    onPress={() => invokeBrowserCommand('confirm')}
                     disabled={confirmDisabled}
                 />
-            </View>
+            </PathBrowserModalFooter>
         );
     }, [
-        deepSearchEnabled,
-        deepSearchError,
-        handleClose,
-        handleConfirm,
         interaction,
-        rootError,
-        selectedPath,
+        selectedExistingProject,
         selectedPathLabel,
-        styles.footer,
-        styles.selectionText,
         useCardChrome,
+        invokeBrowserCommand,
+        confirmDisabled,
     ]);
 
     const chromeSetter = useCardChrome ? props.setChrome : undefined;
     const chrome = React.useMemo(() => ({
         kind: 'card' as const,
-        title: props.title ?? t('newSession.pathPicker.enterPathTitle'),
+        title: props.title ?? (selectionMode === 'file'
+            ? t('browserPresence.interaction.chooseFile')
+            : t('newSession.pathPicker.enterPathTitle')),
         subtitle: headerSelectedPathLabel ?? undefined,
         testID: PATH_BROWSER_MODAL_TEST_ID,
         actions: chromeActions,
         footer: chromeFooter,
         scrollHost: 'body' as const,
         dimensions: {
-            width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
+            width: PATH_BROWSER_MODAL_WIDTH_PX,
             maxHeightRatio: 0.96,
             size: 'lg' as const,
             viewportMargin: { horizontal: 12, vertical: 12 } as const,
         },
-    }), [chromeActions, chromeFooter, headerSelectedPathLabel, props.title]);
+    }), [chromeActions, chromeFooter, headerSelectedPathLabel, props.title, selectionMode]);
 
     useModalCardChrome(chromeSetter, chrome);
 
-    type ToolbarActionId = 'path-browser-filter' | 'path-browser-refresh' | 'path-browser-clear-search';
+    type ToolbarActionId = 'path-browser-filter' | 'path-browser-refresh';
 
     type ToolbarActionConfig = Readonly<{
         id: ToolbarActionId;
@@ -909,6 +1158,8 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }>;
 
     const toolbarActions = React.useMemo<ToolbarActionConfig[]>(() => {
+        // A workspace chooser only finds a folder: search alone, no file-browser tools (remote workspaces lab).
+        if (workspace) return [];
         const actions: ToolbarActionConfig[] = [
             {
                 id: 'path-browser-filter',
@@ -924,7 +1175,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                 menuIcon: 'funnel-simple',
                 accessibilityLabel: t('files.toolbar.hiddenFiles'),
                 selected: filterSelected,
-                onPress: () => setShowHidden((prev) => !prev),
+                onPress: () => invokeBrowserCommand('hidden'),
             },
             {
                 id: 'path-browser-refresh',
@@ -933,43 +1184,29 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                 icon: <Icon name="arrows-clockwise" size={16} color={theme.colors.text.secondary} />,
                 menuIcon: 'arrow-clockwise',
                 accessibilityLabel: t('common.refresh'),
-                onPress: refresh,
+                onPress: () => invokeBrowserCommand('refresh'),
             },
         ];
-
-        if (canClearSearch) {
-            actions.push({
-                id: 'path-browser-clear-search',
-                priority: 2,
-                order: 2,
-                icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
-                menuIcon: 'x',
-                accessibilityLabel: t('files.clearSearchA11y'),
-                onPress: () => setSearchQuery(''),
-            });
-        }
-
+        // Clearing the query is the search field's own control; the `clearSearch` command keeps its keyboard path.
         return actions;
-    }, [canClearSearch, filterSelected, refresh, theme.colors.text.link, theme.colors.text.secondary]);
+    }, [filterSelected, invokeBrowserCommand, theme.colors.text.link, theme.colors.text.secondary, workspace]);
 
     const buildOverflowItems = React.useCallback((hiddenActions: readonly FilesystemBrowserToolbarAction[]) => {
+        if (workspace) return [];
         const items: ItemAction[] = [
             {
                 id: 'path-browser-collapse-all',
                 title: t('files.repositoryCollapseAll'),
                 icon: 'arrows-in',
-                disabled: expandedPaths.length === 0,
-                onPress: collapseAll,
+                disabled: !canCollapse,
+                onPress: () => invokeBrowserCommand('collapseAll'),
             },
             {
                 id: 'path-browser-create-folder',
                 title: t('files.createFolderA11y'),
                 icon: 'folder',
-                disabled: !selectedDirectoryPath || isCreatingFolder,
-                onPress: () => {
-                    if (!selectedDirectoryPath) return;
-                    void createFolderInDirectory(selectedDirectoryPath);
-                },
+                disabled: !canCreateFolder,
+                onPress: () => invokeBrowserCommand('createFolder'),
             },
         ];
 
@@ -978,7 +1215,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                 id: 'path-browser-close',
                 title: t('common.close'),
                 icon: 'x',
-                onPress: () => props.onRequestClose?.(),
+                onPress: () => invokeBrowserCommand('close'),
             });
         }
 
@@ -993,42 +1230,45 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
 
         return items;
-    }, [collapseAll, createFolderInDirectory, expandedPaths.length, isCreatingFolder, props.onRequestClose, selectedDirectoryPath]);
+    }, [invokeBrowserCommand, canCollapse, canCreateFolder, props.onRequestClose, workspace]);
 
         return (
             <View
                 style={[
                     variant !== 'modal' ? inlineLayoutStyle : null,
-                    { flex: 1, minHeight: 0 },
+                    { flex: 1, minHeight: variant === 'modal' ? PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX : 0 },
                 ]}
             >
             <View style={styles.body}>
                 <FilesystemBrowserToolbarChrome
+                    currentUiContextCommandScope={props.currentUiContextCommandScope}
                     testID="path-browser-toolbar"
                     searchTestID="path-browser-search"
-                    searchPlaceholder={t('files.searchPlaceholder')}
+                    searchPlaceholder={workspace && managedName ? t('files.pane.serverFolderSearch', { workspace: managedName })
+                        : t('files.searchPlaceholder')}
                     searchValue={searchQuery}
-                    onSearchValueChange={setSearchQuery}
+                    onSearchValueChange={value => invokeBrowserCommand('search', { value })}
                     actions={toolbarActions}
                     buildOverflowItems={buildOverflowItems}
                     overflowTriggerTestID="path-browser-more"
                 />
 
-                {deepSearchEnabled && nodes.length > 0 ? (
+                {(deepSearchEnabled || typedLookup !== null) && nodes.length > 0 ? (
                     deepSearchLoading ? <SurfaceStateCard size="line" kind="loading" title={t('files.searching')} />
                         : deepSearchError ? <SurfaceStateCard testID="path-browser-search-error" size="line" kind="unavailable"
-                            title={deepSearchError} action={{ label: t('common.retry'), onPress: deepSearch.retry }} />
+                            title={deepSearchError} action={{ label: t('common.retry'), onPress: async () => { await invokeBrowserCommand('retrySearch'); } }} />
                         : deepSearch.hasMore ? <SurfaceStateCard testID="path-browser-search-incomplete" size="line" kind="warning"
                             title={t('universalSearch.moreResultsAvailable')} /> : null
                 ) : null}
                 <FilesystemBrowser
                     nodes={nodes}
                     treeRole
-                    extraData={treeKeyboard.activePath}
+                    errorTestID={PATH_BROWSER_ROOT_ERROR_TEST_ID}
+                    listHeaderTestID={PATH_BROWSER_ROOT_ERROR_TEST_ID}
                     rootLoading={deepSearchEnabled ? deepSearchLoading : rootLoading}
                     rootError={deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError}
                     rootErrorReason={deepSearchEnabled ? deepSearchError : undefined}
-                    retryRoot={browserRetryRoot}
+                    retryRoot={async () => { await invokeBrowserCommand('retryRoot'); }}
                     loadingLabel={t('common.loading')}
                     loadingLabelCentered={t('common.loading')}
                     inlineRetryLabel={t('common.retry')}
@@ -1039,11 +1279,14 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     listRef={browserListRef}
                     onScrollToIndexFailed={handleScrollToIndexFailed}
                     renderRow={renderBrowserRow}
+                    // The virtualized list redraws its rows only when its data or extraData change: the row
+                    // renderer changes with the picked folder and the keyboard's active row, so a pick shows at once.
+                    extraData={renderBrowserRow}
                 />
                 <DropdownMenu
                     open={enableContextMenu && contextMenuDirectoryPath != null}
                     onOpenChange={(next) => {
-                        if (!next) closeContextMenu();
+                        if (!next) invokeBrowserCommand('closeContextMenu');
                     }}
                     trigger={null}
                     popoverAnchorRef={contextMenuAnchorRef as React.RefObject<any>}
@@ -1056,17 +1299,15 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     rowKind="item"
                     itemRowProps={{ density: 'compact' }}
                     allowEmptySelection={true}
+                    closeOnSelect={false}
                     items={[{
                         id: 'create-folder',
                         title: t('files.createFolderA11y'),
                         icon: <Icon name="folder" size={16} color={theme.colors.text.primary} />,
                     }]}
                     onSelect={(itemId) => {
-                        const directoryPath = contextMenuDirectoryPath;
-                        if (!directoryPath) return;
                         if (itemId !== 'create-folder') return;
-                        closeContextMenu();
-                        void createFolderInDirectory(directoryPath);
+                        invokeBrowserCommand('contextCreateFolder');
                     }}
                 />
             </View>
@@ -1076,20 +1317,62 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
 }
 
 export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): React.ReactElement {
+    // The Machine being browsed; it changes only for a caller that takes the Machine back.
+    const [selectedMachineId, setMachineId] = React.useState(props.machineId);
+    const [prepared, setPrepared] = React.useState<Readonly<{ workspace: ManagedWorkspaceLocatorV2; reused: boolean }> | null>(null);
+    const [forceAcquire, setForceAcquire] = React.useState(false);
+    const onPrepared = props.onPrepared;
+    const handlePrepared = React.useCallback((workspace: PreparedManagedWorkspace, meta?: Readonly<{ reused?: boolean }>) => {
+        const locator: ManagedWorkspaceLocatorV2 = { v: 2, kind: 'managed', ...workspace };
+        onPrepared?.(locator);
+        setPrepared({ workspace: locator, reused: meta?.reused === true });
+    }, [onPrepared]);
+    const handleReusedAttachmentUnavailable = React.useCallback(() => {
+        setPrepared(null);
+        setForceAcquire(true);
+    }, []);
+    const workspace = props.workspace ?? prepared?.workspace ?? undefined;
+    const machineId = workspace?.controller.machineId ?? selectedMachineId;
     const handlePickPath = React.useCallback((path: string) => {
-        props.onResolve(path);
+        props.onResolve(path, machineId);
         props.onClose();
-    }, [props.onClose, props.onResolve]);
+    }, [machineId, props.onClose, props.onResolve]);
 
     const handleRequestClose = React.useCallback(() => {
         props.onResolve(null);
         props.onClose();
     }, [props.onClose, props.onResolve]);
 
+    const onOpenExistingProjectProp = props.onOpenExistingProject;
+    const handleOpenExistingProject = React.useMemo(
+        () =>
+            onOpenExistingProjectProp
+                ? (workspaceRef: WorkspaceRefV1) => {
+                      props.onResolve(null);
+                      props.onClose();
+                      onOpenExistingProjectProp(workspaceRef);
+                  }
+                : undefined,
+        [onOpenExistingProjectProp, props.onClose, props.onResolve],
+    );
+
+    if (props.prepare && !workspace) {
+        return <ManagedWorkspacePreparation request={props.prepare} title={props.title ?? t('files.pane.serverFolderTitle')}
+            setChrome={props.setChrome} forceAcquire={forceAcquire} onPrepared={handlePrepared} onCancel={handleRequestClose} />;
+    }
     return (
         <MachinePathBrowserView
-            machineId={props.machineId}
-            serverId={props.serverId}
+            // Another Machine is another tree: its listing, selection and search start over.
+            key={machineId}
+            currentUiContextCommandScope={props.currentUiContextCommandScope}
+            callerContext={props.callerContext}
+            machineId={machineId}
+            workspace={workspace}
+            onMachineChange={!workspace && props.allowMachineChange ? setMachineId : undefined}
+            onOpenExistingProject={handleOpenExistingProject}
+            onReusedAttachmentUnavailable={props.prepare && prepared?.reused && !forceAcquire ? handleReusedAttachmentUnavailable : undefined}
+            serverId={workspace?.serverId ?? props.serverId}
+            rootDirectoryPath={props.rootDirectoryPath}
             title={props.title}
             initialPath={props.initialPath}
             includeFiles={props.includeFiles}

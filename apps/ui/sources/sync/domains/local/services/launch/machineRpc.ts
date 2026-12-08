@@ -17,12 +17,17 @@ import {
     isRpcMethodNotFoundError,
 } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { DaemonLocalServiceInventoryWatchRequestV1Schema, DaemonLocalServiceInventoryLauncherWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+
+import { readLocalServiceRpcFailure } from '../rpcFailure';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 import {
     type LocalServiceLauncherSnapshotClientInput,
     type LocalServiceLauncherSnapshotClientResult,
+    type LocalServiceLauncherWatchClientInput,
+    type LocalServiceLauncherWatchClientResult,
 } from './api';
 import type {
     LocalServiceLauncherHistoryClearClientInput,
@@ -34,18 +39,40 @@ import type {
     LocalServiceLauncherStartClientResult,
 } from './types';
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function readRpcFailure(value: unknown): Extract<LocalServiceLauncherSnapshotClientResult, { ok: false }> | null {
+    const failure = readLocalServiceRpcFailure(value);
+    if (isRpcMethodNotFoundResult(value)) return { ok: false, reason: 'unavailable', ...failure };
+    return failure ? { ok: false, reason: 'request_failed', ...failure } : null;
 }
 
-function readRpcFailureReason(value: unknown): 'unavailable' | 'request_failed' | null {
-    if (isRpcMethodNotFoundResult(value)) {
-        return 'unavailable';
-    }
-    if (!isRecord(value)) {
-        return null;
-    }
-    return isRpcMethodNotAvailableError({ rpcErrorCode: value.errorCode }) ? 'request_failed' : null;
+/** Reuse the inventory watch, disclosing only the same projection as the launcher read. */
+export async function watchLocalServiceLauncherSnapshotViaMachineRpc(
+    input: LocalServiceLauncherWatchClientInput,
+): Promise<LocalServiceLauncherWatchClientResult> {
+    if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
+    try {
+        const payload = DaemonLocalServiceInventoryWatchRequestV1Schema.parse({ machineId: input.machineId,
+            launcherProjection: { targets: input.targets,
+                ...(input.worktreePorts ? { worktreePorts: input.worktreePorts } : {}), request: {
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(input.scope ? { scope: input.scope } : {}),
+                ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
+                ...(input.projection ? { projection: input.projection } : {}),
+            } },
+        });
+        const raw = await machineRpcWithServerScope<unknown, typeof payload>({ machineId: input.machineId,
+            serverId: input.serverId, accountId: input.accountId, method: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
+            payload, ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const failure = readRpcFailure(raw);
+        if (failure) return failure;
+        const parsed = DaemonLocalServiceInventoryLauncherWatchResponseV1Schema.safeParse(raw);
+        if (!parsed.success) return { ok: false, reason: 'invalid_response' };
+        if (!parsed.data.changed) return { ok: true, changed: false };
+        return parsed.data.snapshot.machineId === input.machineId
+            ? { ok: true, changed: true, snapshot: parsed.data.snapshot }
+            : { ok: false, reason: 'invalid_response' };
+    } catch (error) { return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) }; }
 }
 
 export async function fetchLocalServiceLauncherSnapshotViaMachineRpc(
@@ -72,15 +99,16 @@ export async function fetchLocalServiceLauncherSnapshotViaMachineRpc(
             method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
             payload,
         });
-        const failureReason = readRpcFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readRpcFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonLocalServiceLauncherSnapshotResponseV1Schema.safeParse(raw);
         if (!parsed.success || parsed.data.snapshot.machineId !== input.machineId) {
             return { ok: false, reason: 'invalid_response' };
         }
         return { ok: true, snapshot: parsed.data.snapshot };
     } catch (error) {
-        return { ok: false, reason: isRpcMethodNotFoundError(error) ? 'unavailable' : 'request_failed' };
+        return { ok: false, reason: isRpcMethodNotFoundError(error) ? 'unavailable' : 'request_failed',
+            ...readLocalServiceRpcFailure(error) };
     }
 }
 
@@ -113,8 +141,8 @@ export async function startLocalServiceLauncherTargetViaMachineRpc(
             operationTimeoutMs: null,
             ...(input.signal ? { signal: input.signal } : {}),
         });
-        const failureReason = readRpcFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readRpcFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(raw);
         if (
             !parsed.success
@@ -126,13 +154,13 @@ export async function startLocalServiceLauncherTargetViaMachineRpc(
         return { ok: true, response: parsed.data };
     } catch (error) {
         if (isRpcMethodNotFoundError(error)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(error) };
         }
-        if (isRpcMethodNotAvailableError(error)) return { ok: false, reason: 'request_failed' };
+        if (isRpcMethodNotAvailableError(error)) return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) };
         // A lost acknowledgement cannot prove that native preparation/start did
         // not happen. Only the transport's positive nonacceptance permits failure.
         return { ok: false, reason: dispatched && readRpcRequestDisposition(error) !== 'notSent'
-            ? 'outcome_unknown' : 'request_failed' };
+            ? 'outcome_unknown' : 'request_failed', ...readLocalServiceRpcFailure(error) };
     }
 }
 
@@ -159,17 +187,17 @@ export async function openLocalServiceLauncherPreviewViaMachineRpc(
             payload,
             signal: input.signal,
         });
-        const failureReason = readRpcFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readRpcFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonLocalServiceLauncherOpenPreviewResponseV1Schema.safeParse(raw);
         return parsed.success
             ? { ok: true, response: parsed.data }
             : { ok: false, reason: 'invalid_response' };
     } catch (error) {
         if (isRpcMethodNotFoundError(error)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(error) };
         }
-        return { ok: false, reason: 'request_failed' };
+        return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) };
     }
 }
 
@@ -192,17 +220,17 @@ export async function registerLocalServiceLauncherPreviewViaMachineRpc(
             payload,
             signal: input.signal,
         });
-        const failureReason = readRpcFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readRpcFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema.safeParse(raw);
         return parsed.success
             ? { ok: true, response: parsed.data }
             : { ok: false, reason: 'invalid_response' };
     } catch (error) {
         if (isRpcMethodNotFoundError(error)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(error) };
         }
-        return { ok: false, reason: 'request_failed' };
+        return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) };
     }
 }
 
@@ -228,16 +256,16 @@ export async function clearLocalServiceLauncherHistoryViaMachineRpc(
             ...(input.accountId ? { accountId: input.accountId } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
         });
-        const failureReason = readRpcFailureReason(raw);
-        if (failureReason) return { ok: false, reason: failureReason };
+        const failure = readRpcFailure(raw);
+        if (failure) return failure;
         const parsed = DaemonLocalServiceLauncherHistoryClearResponseV1Schema.safeParse(raw);
         return parsed.success
             ? { ok: true, response: parsed.data }
             : { ok: false, reason: 'invalid_response' };
     } catch (error) {
         if (isRpcMethodNotFoundError(error)) {
-            return { ok: false, reason: 'unavailable' };
+            return { ok: false, reason: 'unavailable', ...readLocalServiceRpcFailure(error) };
         }
-        return { ok: false, reason: 'request_failed' };
+        return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) };
     }
 }

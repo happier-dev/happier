@@ -1,14 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceTab } from './workspaceState';
 import { projectWorkspacePhoneTabs, resolvePhoneWorkspaceTabHref } from './workspacePhoneProjection';
-import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
+import { buildSessionCollaborationRouteHref } from '@/components/sessions/collaboration/useOpenSessionCollaboration';
+import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 import { parseWorkspaceLayout, serializeWorkspaceLayout } from './workspacePersistence';
+import { createSessionScmReviewDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import { buildActiveDetailsRouteParams } from '@/components/sessions/panes/url/sessionPaneUrlState';
 
 const tab = (id: string, kind: string): WorkspaceTab => ({ id, target: { kind, params: { id, serverId: 'home-a' } },
     pinned: false, preview: false });
 
 describe('workspace phone projection', () => {
-    it.each(['info', 'follow', 'permissions', 'runs', 'triggers', 'automations', 'runs/run-a'])('retains the requested Session leaf %s and Home', leaf => {
+    it.each([undefined, 'home-a'])('retains the explicit Share surface and Access focus (Home %s)', serverId => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
+        const href = buildSessionCollaborationRouteHref({
+            sessionId: 's1', serverId, cockpitEnabled: true, focusTarget: 'access',
+        });
+        const projected = resolvePhoneWorkspaceTabHref(catalog, href);
+        expect(projected).toBe(href);
+        expect(resolveDestinationRefFromHref(catalog, projected!)).toEqual({ kind: 'session', params: {
+            id: 's1', ...(serverId ? { serverId } : {}), mobileSurface: 'collaboration', collaborationFocus: 'access',
+        } });
+    });
+    it('preserves scalar Session route parameters and leaves their interpretation to the destination', () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
+        const href = '/session/s1?serverId=home-a&right=git&bottom=terminal&extra=value';
+        expect(resolvePhoneWorkspaceTabHref(catalog, href)).toBe(href);
+        expect(resolvePhoneWorkspaceTabHref(catalog, href + '&extra=other')).toBeNull();
+    });
+    it('presents the canonical file intent as its own phone Details page, preserving the addressed file and Home', () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
+        const href = buildWorkspaceFileLink({ target: { kind: 'session', sessionId: 's1', serverId: 'home-a' },
+            path: 'src/alpha.ts', view: 'changes', anchor: { kind: 'fileLine', startLine: 7 } });
+        const projected = resolvePhoneWorkspaceTabHref(catalog, `${href}&fileOpenAs=pinned`)!;
+        expect(resolveDestinationRefFromHref(catalog, projected)).toMatchObject({ kind: 'sessionDetails', params: {
+            id: 's1', serverId: 'home-a', details: 'file', path: 'src/alpha.ts', fileView: 'changes', fileOpenAs: 'pinned', startLine: '7',
+        } });
+    });
+    it('presents an addressed Git Review intent as its own phone Details page instead of the Session transcript', () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
+        const review = createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree', comparisonId: 'pending' }, view: 'walkthrough' });
+        const query = new URLSearchParams({ serverId: 'home-a', right: 'git', ...buildActiveDetailsRouteParams([review], review.key) });
+        const projected = resolvePhoneWorkspaceTabHref(catalog, `/session/s1?${query}`)!;
+        expect(resolveDestinationRefFromHref(catalog, projected)).toMatchObject({ kind: 'sessionDetails', params: {
+            id: 's1', serverId: 'home-a', details: 'scmReview',
+        } });
+    });
+    it.each(['sharing', 'info', 'follow', 'permissions', 'runs', 'triggers', 'automations', 'runs/run-a'])('retains the requested Session leaf %s and Home', leaf => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, friends: false, workflows: true } });
         const href = `/session/session-a/${leaf}?serverId=home-a`;
         expect(resolvePhoneWorkspaceTabHref(catalog, href)).toBe(href);

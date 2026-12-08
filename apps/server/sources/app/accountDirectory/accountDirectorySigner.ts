@@ -12,22 +12,62 @@ import type { HomeLoginAssertionV1 } from "./accountDirectorySchemas";
 
 export const ACCOUNT_DIRECTORY_SIGNING_DOMAIN = ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1;
 const ASSERTION_TTL_MS = 3 * 60_000;
+const SIGNING_KEY_CACHE_MAX_ENTRIES = 4;
 
-export function resolveAccountDirectorySigningKeyPair(env: NodeJS.ProcessEnv = process.env): tweetnacl.SignKeyPair {
+type CachedSigningKeyEntry = Readonly<{
+    publicKey: Uint8Array;
+    secretKey: Uint8Array;
+    metadata: Readonly<{
+        keyId: string;
+        publicKeyBase64Url: string;
+    }>;
+}>;
+
+// Bounded by SIGNING_KEY_CACHE_MAX_ENTRIES; keyed by exact trimmed master secret so
+// any secret rotation or test override misses and derives fresh material immediately.
+const cachedSigningKeysBySecret = new Map<string, CachedSigningKeyEntry>();
+
+function resolveCachedAccountDirectorySigningKeyEntry(env: NodeJS.ProcessEnv = process.env): CachedSigningKeyEntry {
     const masterSecret = (env.HANDY_MASTER_SECRET ?? "").trim();
     if (!masterSecret) throw new Error("HANDY_MASTER_SECRET is required");
-    return createEd25519SigningKeyPairFromSeed(deriveEd25519SigningSeed(masterSecret, ACCOUNT_DIRECTORY_SIGNING_DOMAIN));
+    const cached = cachedSigningKeysBySecret.get(masterSecret);
+    if (cached !== undefined) {
+        if (cachedSigningKeysBySecret.size > 1) {
+            cachedSigningKeysBySecret.delete(masterSecret);
+            cachedSigningKeysBySecret.set(masterSecret, cached);
+        }
+        return cached;
+    }
+    const keyPair = createEd25519SigningKeyPairFromSeed(deriveEd25519SigningSeed(masterSecret, ACCOUNT_DIRECTORY_SIGNING_DOMAIN));
+    const entry: CachedSigningKeyEntry = {
+        publicKey: keyPair.publicKey,
+        secretKey: keyPair.secretKey,
+        metadata: Object.freeze({
+            keyId: createEd25519PublicKeyId(keyPair.publicKey),
+            publicKeyBase64Url: encodeBase64(keyPair.publicKey, "base64url"),
+        }),
+    };
+    cachedSigningKeysBySecret.set(masterSecret, entry);
+    if (cachedSigningKeysBySecret.size > SIGNING_KEY_CACHE_MAX_ENTRIES) {
+        const oldestKey = cachedSigningKeysBySecret.keys().next().value;
+        if (oldestKey !== undefined) cachedSigningKeysBySecret.delete(oldestKey);
+    }
+    return entry;
+}
+
+export function resolveAccountDirectorySigningKeyPair(env: NodeJS.ProcessEnv = process.env): tweetnacl.SignKeyPair {
+    const entry = resolveCachedAccountDirectorySigningKeyEntry(env);
+    return {
+        publicKey: new Uint8Array(entry.publicKey),
+        secretKey: new Uint8Array(entry.secretKey),
+    };
 }
 
 export function accountDirectorySigningKeyMetadata(env: NodeJS.ProcessEnv = process.env): Readonly<{
     keyId: string;
     publicKeyBase64Url: string;
 }> {
-    const publicKey = resolveAccountDirectorySigningKeyPair(env).publicKey;
-    return {
-        keyId: createEd25519PublicKeyId(publicKey),
-        publicKeyBase64Url: encodeBase64(publicKey, "base64url"),
-    };
+    return resolveCachedAccountDirectorySigningKeyEntry(env).metadata;
 }
 
 export function canonicalHomeLoginAssertionBytes(assertion: Omit<HomeLoginAssertionV1, "signatureBase64Url">): Uint8Array {
@@ -44,7 +84,7 @@ export async function mintHomeLoginAssertion(params: Readonly<{
 }>): Promise<HomeLoginAssertionV1> {
     const env = params.env ?? process.env;
     const nowMs = params.nowMs ?? Date.now();
-    const metadata = accountDirectorySigningKeyMetadata(env);
+    const keyEntry = resolveCachedAccountDirectorySigningKeyEntry(env);
     const unsigned = {
         v: 1 as const,
         purpose: "happier.home-login" as const,
@@ -55,10 +95,9 @@ export async function mintHomeLoginAssertion(params: Readonly<{
         clientBoxPublicKeyBase64: params.clientBoxPublicKeyBase64,
         issuedAtMs: nowMs,
         expiresAtMs: nowMs + ASSERTION_TTL_MS,
-        keyId: metadata.keyId,
+        keyId: keyEntry.metadata.keyId,
     } satisfies Omit<HomeLoginAssertionV1, "signatureBase64Url">;
-    const keyPair = resolveAccountDirectorySigningKeyPair(env);
-    const signature = tweetnacl.sign.detached(canonicalHomeLoginAssertionBytes(unsigned), keyPair.secretKey);
+    const signature = tweetnacl.sign.detached(canonicalHomeLoginAssertionBytes(unsigned), keyEntry.secretKey);
     return HomeLoginAssertionV1Schema.parse({
         ...unsigned,
         signatureBase64Url: encodeBase64(signature, "base64url"),

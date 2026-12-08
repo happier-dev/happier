@@ -1,4 +1,4 @@
-import type { z } from 'zod/mini';
+import type { z } from '../zodRuntimePolicy.js';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import {
   compareWorkspaceWorkerPreferenceMutationV1, createDefaultWorkspaceWorkerPreferenceV1,
@@ -63,6 +63,7 @@ export function sealWorkspaceExecutionConfigContentV1(input: Readonly<{
   if (input.mode === 'plain') return { t: 'plain', v: value };
   if (!input.material) throw new WorkspaceExecutionConfigContentErrorV1('locked');
   return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material,
     payload: WorkspaceExecutionConfigPrivatePayloadV1Schema.parse({ rowId: input.rowId, value }), randomBytes: input.randomBytes,
   }) };

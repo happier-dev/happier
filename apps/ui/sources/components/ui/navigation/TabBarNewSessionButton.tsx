@@ -1,22 +1,25 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SHELL_RAIL_GLYPH_PX, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { readPressFocusReturnTarget } from '@/keyboard/focusReturn';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import {
     shouldForceFreshNewSessionEntryFromPressEvent,
-    useResolveNewSessionOrdinaryEntryRoute,
 } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
+import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
+import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { usePageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 
 /**
  * The "+" capsule that sits beside the floating tab bar on the sessions surface: the phone's one,
@@ -28,13 +31,18 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
  * only fills that cell (`GlassPanel` `frameStyle`, so the cast shadow and the glass share it) and
  * lets `GlassPanel` paint the same material, rim and cast shadow as the bar.
  *
- * `sidebar` is the same button floating at the bottom-right of the desktop sidebar's session list,
- * the sidebar's one way into a new session: a fixed circle, with a tooltip naming it and its
- * keyboard shortcut.
+ * `sidebar` is the same capsule floating at the bottom-right of the desktop sidebar's session list,
+ * the sidebar's one way into a new session: only its frame differs (a fixed circle, with no bar to
+ * size it by), plus a tooltip naming it and its keyboard shortcut.
  */
 
-/** The sidebar placement's circle: a comfortable pointer target that stays small over the list. */
-const SIDEBAR_DIAMETER_PX = 44;
+/**
+ * The sidebar placement's circle and its plus (owner 2026-12-01: the 44 px circle read as a phone control on a desktop
+ * list; then the 32 px circle's plus read too big for the button): the rail's 18 px glyph, in a circle
+ * twice its size.
+ */
+const SIDEBAR_GLYPH_PX = HAPPIER_SHELL_RAIL_GLYPH_PX;
+const SIDEBAR_DIAMETER_PX = 2 * SIDEBAR_GLYPH_PX;
 /** How far the sidebar's "+" floats in from the list's bottom-right corner. */
 export const SIDEBAR_NEW_SESSION_INSET_PX = 12;
 /** The height the sidebar's "+" occupies at the list's foot; anything docked there rides above it. */
@@ -65,34 +73,42 @@ const styles = StyleSheet.create({
 });
 
 
-export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton(props: Readonly<{
-    placement?: 'tabBar' | 'sidebar';
+export function useTabBarNewSessionPress() {
+    const openNewSession = useOpenNewSession();
+    return React.useCallback((event?: unknown) => {
+        openNewSession({
+            forceFresh: shouldForceFreshNewSessionEntryFromPressEvent(event),
+            opener: readPressFocusReturnTarget(event),
+        });
+    }, [openNewSession]);
+}
+
+/**
+ * The one floating create capsule (owner 2026-11-11): the bar's "+" (Sessions' new session, or a main screen's own
+ * create action) and the desktop sidebar's. The glass, its rim and cast shadow, the press and the glyph are one;
+ * a placement gives only the frame's size (the bar's square cell, or the sidebar's fixed circle).
+ */
+function FloatingCreateCapsule(props: Readonly<{
+    testID: string;
+    accessibilityLabel: string;
+    onPress: (event?: unknown) => void;
+    frameStyle: StyleProp<ViewStyle>;
+    /** The glyph size; the bar's capsule takes the tab bar's, the sidebar's circle its own control's. */
+    iconSize?: number;
+    onFocusChange?: (focused: boolean) => void;
+    preload?: () => void;
 }>) {
-    const router = useRouter();
-    const resolveNewSessionOrdinaryEntryRoute = useResolveNewSessionOrdinaryEntryRoute();
     const { theme } = useUnistyles();
     const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
-    const shortcut = useKeyboardShortcutLabel('session.new');
-    const sidebar = props.placement === 'sidebar';
-    const label = t('newSession.title');
-    const anchorRef = React.useRef<View | null>(null);
-    const [hovered, setHovered] = React.useState(false);
-    const [focused, setFocused] = React.useState(false);
-
-    const handlePress = React.useCallback((event?: unknown) => {
-        const { draftId, draftOrigin } = resolveNewSessionOrdinaryEntryRoute({
-            forceFresh: shouldForceFreshNewSessionEntryFromPressEvent(event),
-        });
-        router.push({ pathname: '/new', params: { draftId, draftOrigin } });
-    }, [resolveNewSessionOrdinaryEntryRoute, router]);
-
-    const button = (
-        <GlassPanel radius={CAPSULE_RADIUS} shadowLevel={sidebar ? 2 : undefined} style={sidebar ? styles.sidebarCapsule : undefined} frameStyle={sidebar ? undefined : styles.capsule}>
+    return (
+        <GlassPanel radius={CAPSULE_RADIUS} frameStyle={props.frameStyle}>
             <HappierPressable
-                testID={sidebar ? 'sidebar-start-new-session' : 'tabbar-start-new-session'}
-                accessibilityLabel={label}
-                onPress={handlePress}
-                onFocusChange={sidebar ? setFocused : undefined}
+                testID={props.testID}
+                accessibilityLabel={props.accessibilityLabel}
+                onPress={props.onPress}
+                onPressIn={props.preload}
+                onHoverChange={props.preload ? (hovered) => { if (hovered) props.preload?.(); } : undefined}
+                onFocusChange={props.onFocusChange}
                 // Keep this capsule's hit area out of the neighbouring tab's expanded press area.
                 style={(state) => [
                     styles.press,
@@ -100,9 +116,46 @@ export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton
                     focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                 ]}
             >
-                <Icon name="plus" size={sidebar ? ICON_SIZE.md : metrics.iconSize} color={theme.colors.text.primary} />
+                <Icon name="plus" size={props.iconSize ?? metrics.iconSize} color={theme.colors.text.primary} />
             </HappierPressable>
         </GlassPanel>
+    );
+}
+
+/**
+ * The bar's "+" capsule for a main screen's own create action (`usePageCreateAction`): the same capsule as Sessions'
+ * new-session "+", running whatever the page in front lends it, and an empty cell while it lends nothing.
+ */
+export const TabBarPageCreateButton = React.memo(function TabBarPageCreateButton() {
+    const action = usePageCreateAction();
+    if (!action) return <View />;
+    return (
+        <FloatingCreateCapsule testID={`tabbar-create:${action.testID}`} accessibilityLabel={action.label}
+            onPress={action.onPress} frameStyle={styles.capsule} />
+    );
+});
+
+export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton(props: Readonly<{
+    placement?: 'tabBar' | 'sidebar';
+}>) {
+    const handlePress = useTabBarNewSessionPress();
+    const shortcut = useKeyboardShortcutLabel('session.new');
+    const sidebar = props.placement === 'sidebar';
+    const label = t('newSession.title');
+    const anchorRef = React.useRef<View | null>(null);
+    const [hovered, setHovered] = React.useState(false);
+    const [focused, setFocused] = React.useState(false);
+
+    const button = (
+        <FloatingCreateCapsule
+            testID={sidebar ? 'sidebar-start-new-session' : 'tabbar-start-new-session'}
+            accessibilityLabel={label}
+            onPress={handlePress}
+            preload={NewSessionScreenEntry.preload}
+            frameStyle={sidebar ? styles.sidebarCapsule : styles.capsule}
+            {...(sidebar ? { iconSize: SIDEBAR_GLYPH_PX } : {})}
+            onFocusChange={sidebar ? setFocused : undefined}
+        />
     );
     if (!sidebar) return button;
     // The sidebar's tooltip names the button and its shortcut on hover or keyboard focus (web).
@@ -110,12 +163,15 @@ export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton
         <View
             ref={anchorRef}
             collapsable={false}
+            // The sidebar's "+" floats over the session list: the QA hit-area probe accepts it covering a row.
+            {...(Platform.OS === 'web' ? { dataSet: { happierFloatingOverlay: 'true' } } : {})}
             onPointerEnter={() => setHovered(true)}
             onPointerLeave={() => setHovered(false)}
         >
             {button}
+            {Platform.OS === 'web' ? <HeldKeyboardCommandHint commandId="session.new" testID="sidebar-start-new-session-key-hint" /> : null}
             {Platform.OS === 'web' && (hovered || focused) ? (
-                <DeferredAnchoredTooltip
+                <DeferredAnchoredTooltip hovered={hovered} focused={focused}
                     activationKey={`${hovered}:${focused}`}
                     anchorRef={anchorRef}
                     placement="top"

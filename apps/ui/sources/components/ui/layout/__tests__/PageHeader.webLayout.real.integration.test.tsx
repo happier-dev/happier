@@ -4,14 +4,158 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Text, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
-import { HappierPageHeader } from '@happier-dev/plugin-ui/presentation';
+import { HappierListDetailLayout, HappierPageHeader, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { NavigationBackChromeProvider } from '../NavigationBackChrome';
+import { NavigationTitleChromeProvider, PageHeader } from '../PageHeader';
+import { PageHeaderMenu } from '../PageHeaderEntityParts';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 installWebLayoutBridge();
+
+it.each([
+    { paneWidth: 783, gutter: true },
+    { paneWidth: 735, gutter: false },
+])('places Back consistently across list owners in a $paneWidth px collection detail', async ({ paneWidth, gutter }) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const railWidth = 272;
+    const title = 'Collection detail';
+    const Back = () => <View testID="detail-back" style={{ width: HAPPIER_PAGE_METRICS.backControlSizePx, height: HAPPIER_PAGE_METRICS.backControlSizePx }} />;
+    const header = <PageHeader title={title} />;
+    try {
+        const positions = [];
+        for (const page of [
+            <VirtualizedItemList data={[]} renderItem={() => null} ListHeaderComponent={header} />,
+            <ItemList>{header}</ItemList>,
+        ]) {
+            await act(async () => root.render(
+                <HappierListDetailLayout
+                    testID="collection"
+                    detailTestID="detail-pane"
+                    style={{ width: railWidth + paneWidth, height: 700 }}
+                    minListWidth={railWidth}
+                    minDetailWidth={480}
+                    preferredListRatio={0}
+                    list={<Text>Collection rail</Text>}
+                    detail={<NavigationBackChromeProvider control={Back}>{page}</NavigationBackChromeProvider>}
+                />,
+            ));
+            const layout = await measureWebLayout(host, {
+                viewport: { width: 1440, height: 900 },
+                texts: [title],
+                settle: replay => act(replay),
+            });
+            const pane = layout.rect('detail-pane');
+            const back = layout.rect('detail-back');
+            const titleBox = layout.textRects(title)[0]!;
+            expect(pane.width).toBeCloseTo(paneWidth);
+            expect(back.left).toBeGreaterThanOrEqual(pane.left);
+            positions.push({ titleX: titleBox.left, verticalOffset: titleBox.top - back.top });
+            if (gutter) {
+                expect(back.right).toBeLessThanOrEqual(titleBox.left);
+                expect(back.bottom).toBeGreaterThan(titleBox.top);
+            } else {
+                expect(back.bottom).toBeLessThanOrEqual(titleBox.top);
+            }
+        }
+        if (gutter) {
+            expect(positions[0]!.titleX).toBeCloseTo(positions[1]!.titleX);
+        }
+        expect(positions[0]!.verticalOffset).toBeCloseTo(positions[1]!.verticalOffset);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('centers a wrapped editable title at 375px and keeps the rename button with the last line', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const title = 'C61-SAVE-OPUS remembered three';
+    const facts = 'API key · End-to-end encrypted';
+    try {
+        await act(async () => root.render(<PageHeader
+            testID="credential-header"
+            alwaysShowTitle
+            compactPresentation="centered"
+            title={title}
+            leading={<View testID="credential-mark" style={{ width: 40, height: 40 }} />}
+            meta={[{ key: 'facts', text: facts }]}
+            titleAccessory={<IconButton testID="credential-rename" accessibilityLabel="Rename"
+                icon={<View style={{ width: 15, height: 15 }} />} variant="plain" onPress={() => {}} />}
+        />));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 375, height: 600 },
+            texts: [title, facts],
+            settle: replay => act(replay),
+        });
+        const titleBox = layout.textRects(title)[0]!;
+        const lines = titleBox.textFragments!.filter(line => (line.top + line.bottom) / 2 <= titleBox.bottom);
+        const centerX = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
+        const axis = centerX(layout.rect('credential-mark'));
+        const pencil = layout.rect('credential-rename');
+        expect(lines.length).toBeGreaterThan(1);
+        const first = lines[0]!;
+        const last = lines.at(-1)!;
+        expect(Math.abs(centerX(layout.textRects(facts)[0]!) - axis)).toBeLessThanOrEqual(1);
+        expect(Math.abs(centerX(first) - axis)).toBeLessThanOrEqual(1);
+        expect((pencil.top + pencil.bottom) / 2).toBeGreaterThan(last.top);
+        expect((pencil.top + pencil.bottom) / 2).toBeLessThan(last.bottom);
+        expect(pencil.left - last.right).toBeGreaterThanOrEqual(0);
+        expect(pencil.left - last.right).toBeLessThanOrEqual(titleBox.fontSize!);
+        expect(Math.abs(centerX({ left: last.left, right: pencil.right }) - axis)).toBeLessThanOrEqual(1);
+        expect(pencil.receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it.each([1440, 390])('uses the full title column for a long editable name at %spx', async (width) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const title = 'QA delta 18 editable title that is long enough to wrap onto a second line on a phone screen';
+    try {
+        const page = <ItemList pageColumn="wide">
+            <PageHeader testID="document-header" title={title} alwaysShowTitle
+                titleEditor={{ value: title, accessibilityLabel: 'Document title', placeholder: 'New document',
+                    onChangeText: () => {}, testID: 'document-name' }}
+                primaryAction={{ title: 'Save', onPress: () => {}, testID: 'document-save' }}
+                cancelAction={{ title: 'Cancel', onPress: () => {}, testID: 'document-cancel' }}
+            />
+        </ItemList>;
+        await act(async () => root.render(width === 390
+            ? <NavigationTitleChromeProvider showsTitle>{page}</NavigationTitleChromeProvider>
+            : page));
+        const input = host.querySelector<HTMLTextAreaElement>('[data-testid="document-name"]')!;
+        await act(async () => input.focus());
+        const layout = await measureWebLayout(host, { viewport: { width, height: 900 }, settle: replay => act(replay) });
+        const field = layout.rect('document-name');
+        if (width === 1440) {
+            const cancel = layout.rect('document-cancel');
+            expect(field.width).toBeGreaterThan(298);
+            expect(field.right).toBeLessThanOrEqual(cancel.left);
+            // The browser measures all textarea lines, including those outside its current scroll viewport.
+            expect(input.scrollHeight).toBeLessThanOrEqual(field.lineHeight! * 2 + 1);
+        } else {
+            expect(field.width).toBeGreaterThan(320);
+        }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
 
 it.each([610, 800, 1200])('keeps the title readable beside a long readout in a %spx pane', async width => {
     const host = document.createElement('div');
@@ -74,24 +218,41 @@ it.each([560, 760, 1100])('never reflows the title when the status line changes 
 });
 
 it('keeps wrapped inline actions on the content\'s right edge, never floating mid-column (DESIGN-9 N47)', async () => {
-    const layout = await measureStatusHeader(460, 'Unsaved changes · Save · 2 things to fix before this can run');
-    const row = layout.rect('header-title-row');
-    const name = layout.rect('name');
-    const controls = layout.rect('controls');
-    // Too narrow for both: the actions wrap beneath the identity...
-    expect(controls.top).toBeGreaterThanOrEqual(name.bottom);
-    // ...and keep the trailing edge they had on the title line.
-    expect(Math.abs(controls.right - row.right)).toBeLessThanOrEqual(1);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<ItemList>
+            <HappierPageHeader testID="header" actionsLayout="inline"
+                title={<Text testID="name" style={{ fontSize: 32, lineHeight: 38 }}>QA header with a fairly long name</Text>}
+                leading={<View style={{ width: 40, height: 40 }} />}
+                actions={<View testID="controls" style={{ width: 190, height: 32 }} />}
+                status={<Text style={{ fontSize: 13, lineHeight: 18, textAlign: 'right' }}>Unsaved changes · Save · 2 things to fix before this can run</Text>} />
+            <ItemGroup><View testID="sheet-content" style={{ height: 40 }} /></ItemGroup>
+        </ItemList>));
+        const layout = await measureWebLayout(host, { viewport: { width: 460, height: 900 } });
+        const name = layout.rect('name');
+        const controls = layout.rect('controls');
+        // Too narrow for both: the actions wrap beneath the identity...
+        expect(controls.top).toBeGreaterThanOrEqual(name.bottom);
+        // ...and keep the actual sheet's trailing edge below them (fb7ec10d1ac).
+        expect(Math.abs(controls.right - layout.rect('sheet-content').right)).toBeLessThanOrEqual(1);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
 });
 
 it('draws the header overflow with the shared keyboard focus ring, not the browser default', async () => {
-    const { PageHeaderMenu } = await import('../PageHeaderEntityParts');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
         await act(async () => root.render(<PageHeaderMenu testID="menu" actions={[{ id: 'export', title: 'Export', onSelect: () => {} }]} />));
-        await act(async () => host.querySelector<HTMLElement>('[data-testid="menu.trigger"]')!.focus());
+        await act(async () => {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+            host.querySelector<HTMLElement>('[data-testid="menu.trigger"]')!.focus();
+        });
         const layout = await measureWebLayout(host, { viewport: { width: 390, height: 400 }, focusedTestId: 'menu.trigger' });
         // IconButton delegates its one visible ring to the drawn square; its
         // focusable frame must not also paint the browser's default outline.
@@ -211,4 +372,29 @@ it('keeps the description beside the controls under the title for inline and run
     // Hanging: mark and controls hang from the title's line, the sentence runs beneath at the identity's full width.
     expect(hang.rect('sentence').top).toBeGreaterThanOrEqual(hang.rect('controls').bottom);
     expect(hang.rect('sentence').right).toBeGreaterThan(hang.rect('controls').left);
+});
+
+async function measurePlainHeader(actions: React.ReactNode) {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<View>
+            <HappierPageHeader testID="header" title={<Text testID="name" style={{ fontSize: 22, lineHeight: 28 }}>Actions</Text>}
+                description={<Text testID="purpose" style={{ fontSize: 14, lineHeight: 20 }}>What agents can do.</Text>} actions={actions} />
+            <View testID="section" style={{ height: 40 }} />
+        </View>));
+        return await measureWebLayout(host, { viewport: { width: 900, height: 600 } });
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+}
+
+it('keeps the title and everything under it in place whether or not the page has a header action', async () => {
+    const plain = await measurePlainHeader(undefined);
+    const withAction = await measurePlainHeader(<View testID="action" style={{ width: 120, height: 32 }} />);
+    expect(withAction.rect('name').top).toBe(plain.rect('name').top);
+    expect(withAction.rect('purpose').top).toBe(plain.rect('purpose').top);
+    expect(withAction.rect('section').top).toBe(plain.rect('section').top);
 });

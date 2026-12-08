@@ -3,12 +3,14 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import * as React from 'react';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isRecord } from '@happier-dev/protocol/common/records';
 
 import type {
     WorkflowInvocationRecoveryV1,
     WorkflowProgressEnvelopeV1,
     WorkflowInvocationLifecycleV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import type {
@@ -26,22 +28,28 @@ import { t } from '@/text';
 
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 
-import { describeWorkflowInvocationAttempt } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
+import { describeWorkflowInvocationAttempt, formatWorkflowFailureRemedyLabel, type WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { WorkflowReviewValue } from './WorkflowReviewCard';
 import { useAnsweredByLabel } from './workflowAnsweredBy';
+import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
 
 import { workflowRunStyles as styles } from './workflowRunStyles';
 import type {
     WorkflowInvocationRecoveryPresentation,
     WorkflowRecoveryContinuation,
+    WorkflowSetupOutcome,
 } from './workflowRunDetailPresentation';
+import { resolveWorkflowRecoveryChoices } from './workflowRunDetailPresentation';
 import { projectWorkflowInvocationRequests } from './workflowPermissionRequests';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -72,8 +80,12 @@ function WorkflowRunPromptSource(props: Readonly<{ runId: string; children: Reac
 export type WorkflowInvocationDetailProps = Readonly<{
     /** The authorized opened progress for the selected row, when it has been read. */
     progress: WorkflowProgressEnvelopeV1 | null;
+    /** Canonical Run final output, projected only onto its producing invocation. */
+    finalResult?: Readonly<{ value: JsonValue }> | null;
     /** Status is the exact index fact, including stopped attempts without execution content. */
     lifecycle?: WorkflowInvocationLifecycleV1 | null;
+    /** The exact owning Run on its Home, supplied by the Run page. */
+    investigationSubject?: WorkflowRunInvestigationSubject | null;
     recovery: WorkflowInvocationRecoveryPresentation;
     /**
      * The workspace's source block label, already resolved against the frozen
@@ -84,10 +96,12 @@ export type WorkflowInvocationDetailProps = Readonly<{
     /** Why this row is waiting or was skipped, when its canonical facts say so. */
     cause?: string | null;
     contentUnavailable?: boolean;
+    /** The step's result is already shown above these facts (its review card, or the Run's embedded Review). */
+    resultShownAbove?: boolean;
+    /** These facts sit inside the review card, so their sheets share its edges. */
+    insideReviewCard?: boolean;
     /** Undefined retains older callers' notice; null means Review already presents this state. */
     contentReadState?: React.ReactNode;
-    onOpenSession?: (sessionId: string) => void;
-    onOpenExecutionRun?: (runId: string) => void;
     /** Read the exact historical attempt; never selects its value for this attempt. */
     onSelectInvocation?: (invocationId: string) => void;
     /**
@@ -138,6 +152,29 @@ export type WorkflowInvocationDetailProps = Readonly<{
     onChangeReplacementText: (next: string) => void;
     /** The Run's Machine as the machine owner sees it; an unreachable one heads the recovery card. */
     machine?: Readonly<{ name: string; reachable: boolean }> | null;
+    /**
+     * The Run page's own way forward when this step has no recovery choice (Stop, Run again, or the
+     * workflow it came from), so the card names what the person can do rather than only what they can't.
+     */
+    noChoicesNext?: 'stop' | 'run_again' | 'open_workflow' | null;
+    /** The Run page owns its primary action; its recovery choices can share the secondary treatment. */
+    recoveryPrimaryDisplay?: 'default' | 'secondary';
+    /** The Run's own Run again, shown as this card's primary when the step has no recovery choice of its own. */
+    onRunAgain?: () => void;
+    /** What a finished Machine setup step installed, read from the Run's frozen Setup input. */
+    setupOutcome?: WorkflowSetupOutcome | null;
+    /**
+     * A Machine setup step: its operation id and the folder the daemon ran in are not the person's to act on,
+     * so they wait under Technical details instead of reading as the step's result and workspace.
+     */
+    machineSetupStep?: boolean;
+    /** Opens the Run's Machine at the page its failure's remedy names, for a failure running again can't fix. */
+    onOpenMachineRemedy?: (remedy: WorkflowFailureRemedy) => void;
+    /**
+     * Opens the workflow this Run came from with this failed step as the place to re-run from (Plan D `UD4`);
+     * present only when the page can open that workflow.
+     */
+    onDebugInEditor?: () => void;
     /** The selected Wait's authored question, when the selection is a Wait in the frozen definition. */
     waitPrompt?: string | null;
     testIDPrefix: string;
@@ -199,7 +236,14 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     const { recovery, testIDPrefix } = props;
     const execution = props.progress?.execution;
     const answeredBy = useAnsweredByLabel(props.progress?.review?.resultSource);
+    const visibleResult = props.finalResult != null ? props.finalResult.value : props.progress?.result;
+    // Only a structured result offers Copy; the copy owner demands its Home only then (as an Item's copy does).
+    const resultCopyable = visibleResult !== undefined && visibleResult !== null && typeof visibleResult === 'object';
+    const writeClipboard = useClipboardWrite(undefined, { enabled: resultCopyable });
     const workspace = recovery.workspace;
+    // A step that worked in the home folder with nothing else to say ("~") gets no row (FIN-DESIGN-REVIEW H4).
+    const workspaceInformative = props.machineSetupStep !== true && workspace != null && (workspace.displayDirectory !== '~' || workspace.branchName !== null
+        || workspace.checkoutRootPath !== workspace.directory || props.workspaceSourceLabel != null);
     const prepared = recovery.preparedRecovery;
     const continuation = useReviewedContinuation(prepared, {
         text: props.continuationText,
@@ -270,50 +314,33 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
         return parsed.success ? parsed.data : undefined;
     }, [props.progress?.resultContract]);
     const previousAttemptRecordId = props.progress?.previousAttemptRecordId;
-    // A step that executed and reported no usage is explicitly unavailable
-    // (UX-26), never zero and never silently absent. A container frame runs no
-    // agent of its own, so it has no usage row; an unopened row has nothing to
-    // say yet.
-    // A step still working has not reported yet, so it shows no usage row at all; once settled, missing
-    // usage says so in words rather than a bare dash.
-    const usageSettled = props.lifecycle != null && isTerminalWorkflowInvocationLifecycle(props.lifecycle);
-    const usageUnavailable = props.progress?.blockKind === 'step' && props.progress.usage === undefined;
+    // Usage reads only when a step reported it: never zero, never a dash, and no "Not reported" row
+    // (FIN-DESIGN-REVIEW H4 supersedes UX-26's explicit-unavailable row). A container frame runs no agent.
     const usageLabel = props.progress === null || props.progress.blockKind !== 'step'
         ? null
+        // Missing usage is no fact worth a row (FIN-DESIGN-REVIEW H4); a settled step that reported none says nothing.
         : props.progress.usage === undefined
-            ? usageSettled ? t('workflows.run.usageNotReported') : null
+            ? null
             : formatWorkflowUsageLabel(props.progress.usage, {
                 tokens: t('usage.tokens'),
                 input: t('usage.tokenMix.input'),
                 output: t('usage.tokenMix.output'),
             });
 
-    // The choices this attempt really has: the recovery projection's answer, joined with the host's wiring.
-    const preparedOffered = recovery.canContinuePrepared && prepared !== null && props.onContinuePrepared !== undefined;
-    const reattachOffered = recovery.canReattach && props.onReattach !== undefined;
-    const retrySameOffered = recovery.canRetrySameConversation && props.onRetrySameConversation !== undefined;
-    const retryFreshOffered = recovery.canRetryFreshAgent && props.onRetryFreshAgent !== undefined;
-    const retryOffered = recovery.canRetry && props.onRetry !== undefined;
-    const replacementOffered = (recovery.canRetrySameConversation || recovery.canRetryFreshAgent)
-        && props.onRetryWithReplacement !== undefined;
-    const restoreOffered = recovery.workspaceUnavailable && recovery.canRestoreWorkspace
-        && props.onRestoreWorkspace !== undefined;
-    const reviewedNewRunOffered = recovery.workspaceUnavailable && recovery.canStartReviewedNewRun
-        && props.onStartReviewedNewRun !== undefined;
-    const anotherAgentOffered = recovery.canRunWithAnotherAgent && props.onRunWithAnotherAgent !== undefined;
-    // One primary: the first offered choice, in the order the lab ranks them; the rest stay secondary.
-    const offeredChoices = ([
-        ['prepared', preparedOffered], ['reattach', reattachOffered], ['same', retrySameOffered],
-        ['fresh', retryFreshOffered], ['retry', retryOffered], ['restore', restoreOffered], ['reviewed', reviewedNewRunOffered],
-        ['another', anotherAgentOffered],
-    ] as const).filter(([, offered]) => offered).map(([choice]) => choice);
-    const choiceDisplay = (choice: (typeof offeredChoices)[number]) => offeredChoices[0] === choice ? 'default' as const : 'secondary' as const;
-    const choiceOffered = offeredChoices.length > 0 || replacementOffered;
+    const {
+        prepared: preparedOffered, reattach: reattachOffered, retrySame: retrySameOffered, retryFresh: retryFreshOffered, retry: retryOffered,
+        replacement: replacementOffered, restore: restoreOffered, reviewed: reviewedNewRunOffered, another: anotherAgentOffered,
+        offered: offeredChoices, choiceOffered, noChoices, waitLine,
+    } = resolveWorkflowRecoveryChoices(recovery, props);
     // Only this attempt's recorded failure explains what happened. Connectivity only affects recovery.
     const failureCause = recovery.failureCause ?? null;
+    const usageLimitWait = recovery.usageLimitWait ?? null;
     const unavailableMachine = recovery.unavailableMachine ?? null;
-    const showRecoveryCard = choiceOffered || recovery.workspaceUnavailable || failureCause !== null
-        || props.lifecycle === 'failed' || props.lifecycle === 'outcome_uncertain';
+    // A step whose content could not be read shows that one problem; a second card saying only "This step
+    // did not finish" beside it would be two problems for one cause (FIN-DESIGN-REVIEW H3).
+    const unreadable = props.contentUnavailable === true && failureCause === null && !choiceOffered;
+    const showRecoveryCard = !unreadable && (choiceOffered || recovery.workspaceUnavailable || failureCause !== null
+        || props.lifecycle === 'failed' || props.lifecycle === 'outcome_uncertain');
     const reportedMessage = failureCause?.kind === 'reported_failure' ? failureCause.headline : null;
     const causeHeadline = reportedMessage
         ?? props.cause
@@ -321,12 +348,60 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
         ?? t('workflows.recovery.didNotFinish');
     // With choices, the description says what they keep; without, the one sentence saying when they
     // appear is the sheet's content, so the card never draws an empty tinted sheet under its title.
-    const recoveryDescription = choiceOffered ? t('workflows.recovery.keptBody') : undefined;
-    const noChoicesLine = choiceOffered || recovery.workspaceUnavailable || recovery.waitingForStop
-        || (recovery.remainingNotStartedSiblingCount ?? 0) > 0 ? null
-        : unavailableMachine !== null
-            ? t('workflows.recovery.choicesOnReconnect', { machine: unavailableMachine.name })
-            : t('workflows.recovery.noChoices');
+    const recoveryDescription = recovery.repairGuidance ?? (choiceOffered ? t('workflows.recovery.keptBody') : undefined);
+    // With no choice of its own, a step the Run can replay puts Run again right under its failure: the line then
+    // says only why, and the button is the way forward.
+    const runAgainShown = noChoices && usageLimitWait === null && unavailableMachine === null && props.noChoicesNext === 'run_again'
+        && props.onRunAgain !== undefined;
+    // A failure only a Machine setting can fix leads to that setting; Run again stays beside it, quieter.
+    const remedy = noChoices && props.onOpenMachineRemedy !== undefined ? recovery.remedy ?? null : null;
+    // One filled action in this card (DESIGN-ACCEPT-6 NF-10): the first recovery choice, else the Machine remedy, else
+    // Run again, unless the page already leads with it; otherwise Investigate. Everything else stays secondary.
+    const paneLead = (props.recoveryPrimaryDisplay ?? 'default') === 'secondary' ? 'investigate'
+        : offeredChoices.length > 0 ? 'choice'
+            : remedy !== null ? 'remedy'
+                : runAgainShown && recovery.repairGuidance == null ? 'runAgain' : 'investigate';
+    const investigationSubject = props.investigationSubject && (failureCause !== null || props.lifecycle === 'failed'
+        || props.lifecycle === 'outcome_uncertain') ? props.investigationSubject : null;
+    // A failed step can be fixed in its workflow and re-run from here; it is always the quieter way beside Run again.
+    const debugShown = props.lifecycle === 'failed' && props.onDebugInEditor !== undefined;
+    const recoveryActions = runAgainShown || remedy !== null || debugShown ? (
+        <>
+            {remedy !== null ? (
+                <RoundButton
+                    testID={`${testIDPrefix}-recovery-remedy-${remedy}`}
+                    size="small"
+                    display={paneLead === 'remedy' ? 'default' : 'secondary'}
+                    title={formatWorkflowFailureRemedyLabel(remedy)}
+                    onPress={() => props.onOpenMachineRemedy?.(remedy)}
+                />
+            ) : null}
+            {runAgainShown ? (
+                <RoundButton
+                    testID={`${testIDPrefix}-recovery-run-again`}
+                    size="small"
+                    display={paneLead === 'runAgain' ? 'default' : 'secondary'}
+                    title={t('workflows.run.runAgain')}
+                    onPress={props.onRunAgain}
+                />
+            ) : null}
+            {debugShown ? (
+                <RoundButton
+                    testID={`${testIDPrefix}-recovery-debug-in-editor`}
+                    size="small"
+                    display="secondary"
+                    title={t('workflows.run.debugInEditor')}
+                    onPress={props.onDebugInEditor}
+                />
+            ) : null}
+        </>
+    ) : null;
+    const choiceDisplay = (choice: (typeof offeredChoices)[number]) =>
+        paneLead === 'choice' && offeredChoices[0] === choice ? 'default' : 'secondary';
+    const noChoicesLine = !noChoices ? null : waitLine ?? resolveNoChoicesLine(runAgainShown ? null : props.noChoicesNext ?? null);
+    // A failed step's own result is the detail of what went wrong; it waits one quiet tap away in its card.
+    const failureDetails = props.lifecycle === 'failed' && props.finalResult == null && props.waitPrompt == null
+        ? props.progress?.result : undefined;
     // An interruption needs you; only a reported failure reads as failed (lab run-A_failed / _interrupted).
     // With nothing to choose yet nothing needs you, so the card stays quiet (DESIGN-18 R1b).
     const recoveryTone = !choiceOffered ? 'neutral' as const
@@ -338,21 +413,31 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // Technical details, one tap away from the readable head (lab run-R1 failed inspector). The recovery
     // owner decides which attempts carry one; a finished step never does.
     const reportedFailure = failureCause?.kind === 'reported_failure' ? failureCause : null;
+    const setupOperationId = props.machineSetupStep === true ? readSetupOperationId(props.progress?.result) : null;
+    const setupDirectory = props.machineSetupStep === true ? workspace?.directory ?? null : null;
     const technicalLines = React.useMemo((): TechnicalDetailsLine[] => {
-        if (reportedFailure === null) return [];
-        const lines: TechnicalDetailsLine[] = [
-            { key: 'failure-code', label: t('workflows.run.technical.failureCode'), value: reportedFailure.code },
-        ];
-        if (reportedFailure.message !== null && reportedFailure.message.length > 0 && reportedFailure.message !== causeHeadline) {
-            lines.push({ key: 'failure-cause', label: t('workflows.run.technical.failureCause'), value: reportedFailure.message });
+        const lines: TechnicalDetailsLine[] = [];
+        if (reportedFailure !== null) {
+            lines.push({ key: 'failure-code', label: t('workflows.run.technical.failureCode'), value: reportedFailure.code });
+            if (reportedFailure.message !== null && reportedFailure.message.length > 0 && reportedFailure.message !== causeHeadline) {
+                lines.push({ key: 'failure-cause', label: t('workflows.run.technical.failureCause'), value: reportedFailure.message });
+            }
+            const diagnostics = reportedFailure.diagnostics;
+            if (diagnostics != null) {
+                lines.push({ key: 'failure-cause-phase', label: t('approvals.failureTechnicalLabels.causePhase'), value: diagnostics.phase });
+                lines.push({ key: 'failure-error-class', label: t('approvals.failureTechnicalLabels.errorClass'), value: diagnostics.errorClass });
+                if (diagnostics.errorCode !== null) lines.push({ key: 'failure-cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: diagnostics.errorCode });
+                if (diagnostics.httpStatus !== null) lines.push({ key: 'failure-http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(diagnostics.httpStatus) });
+            }
+        }
+        if (setupOperationId !== null) {
+            lines.push({ key: 'setup-operation', label: t('workflows.run.technical.operation'), value: setupOperationId });
+        }
+        if (setupDirectory !== null) {
+            lines.push({ key: 'setup-directory', label: t('workflows.workspace.title'), value: setupDirectory });
         }
         return lines;
-    }, [causeHeadline, reportedFailure]);
-    const sessionLink = (execution?.kind === 'session' || execution?.kind === 'session_ready')
-        && recovery.canInspectExecution && props.onOpenSession !== undefined ? execution.sessionId : null;
-    const executionLink = execution?.kind === 'detached_run'
-        && recovery.canInspectExecution && props.onOpenExecutionRun !== undefined ? execution.runId : null;
-
+    }, [causeHeadline, reportedFailure, setupDirectory, setupOperationId]);
     return (
         <View testID={`${testIDPrefix}-selected-detail`} style={styles.section}>
             {/* The state and the time are the pane's subtitle (DESIGN-16 D5); the body says what happened. */}
@@ -406,6 +491,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                             kind: request.kind,
                             arguments: request.arguments,
                             createdAt: null,
+                            ...(request.nativeChoices !== undefined ? { nativeChoices: request.nativeChoices } : {}),
+                            ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
                         };
                         return request.kind === 'user_action' ? (
                             <UserActionPromptCard
@@ -771,6 +858,30 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                 )}
                             />
                         ) : null}
+                        {investigationSubject !== null ? (
+                            // Investigate and the card's recovery actions share one row, the leading one first (FIN-DESIGN-ACCEPT-9 P4).
+                            <SectionContentRow>
+                                <WorkflowRunFailureAgentActions subject={investigationSubject} testIDPrefix={testIDPrefix}
+                                    emphasis={paneLead === 'investigate' ? 'primary' : 'secondary'}
+                                    actions={recoveryActions} />
+                            </SectionContentRow>
+                        ) : recoveryActions !== null ? (
+                            <SectionContentRow><View style={styles.actions}>{recoveryActions}</View></SectionContentRow>
+                        ) : null}
+                        {failureDetails === undefined || !showRecoveryCard ? null : (
+                            <CountedDisclosureItem
+                                testID={`${testIDPrefix}-recovery-what-went-wrong`}
+                                title={t('workflows.recovery.whatWentWrong')}
+                                showDivider
+                            >
+                                <WorkflowReviewValue value={failureDetails} contract={resultContract}
+                                    testIDPrefix={`${testIDPrefix}-invocation-result`} />
+                                {failureDetails === null || typeof failureDetails !== 'object' ? null : (
+                                    <Item testID={`${testIDPrefix}-invocation-result-copy`} title={t('common.copy')}
+                                        copy={JSON.stringify(failureDetails, null, 2)} showChevron={false} />
+                                )}
+                            </CountedDisclosureItem>
+                        )}
                         {recovery.workspaceUnavailable && !restoreOffered && !reviewedNewRunOffered ? (
                             <SectionContentRow>
                                 <Text testID={`${testIDPrefix}-workspace-unavailable-body`} style={styles.provenance}>
@@ -801,24 +912,44 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     {t('workflows.recovery.waitingForStop')}
                 </Text>
             )}
-            {props.progress?.input === undefined ? null : (
-                // What the step was given reads in the same card anatomy as what it returned.
-                <View testID={`${testIDPrefix}-invocation-input`}><ListPresentationProvider value="page">
-                    <ItemGroup title={t('workflows.input.label')}>
-                        <WorkflowReviewValue value={props.progress.input} contract={undefined}
-                            testIDPrefix={`${testIDPrefix}-invocation-input`} />
+            {/* A finished Machine setup leads with what it installed; several packages open to their list. */}
+            {props.setupOutcome == null ? null : (
+                <View testID={`${testIDPrefix}-setup-outcome`}><ListPresentationProvider value="page">
+                    <ItemGroup header="none">
+                        {props.setupOutcome.packages.length === 1 ? (
+                            <Item title={props.setupOutcome.label} titleLines={0} showChevron={false} />
+                        ) : (
+                            <CountedDisclosureItem title={props.setupOutcome.label}>
+                                {props.setupOutcome.packages.map((name) => (
+                                    <Item key={name} title={name} showChevron={false} />
+                                ))}
+                            </CountedDisclosureItem>
+                        )}
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}
-            {props.progress?.result !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed')) ? (
+            {props.resultShownAbove !== true && props.machineSetupStep !== true
+                && !(failureDetails !== undefined && showRecoveryCard) && (visibleResult !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed'))) ? (
                 // The answer reads as the card it was typed in: the Wait's question heads it and the value
                 // sits in the review card's own rows (DESIGN-16 D4, D5). Any other step's own result heads
                 // "Result"; "Final output" is the Run's, and only one step carries it.
                 <View testID={`${testIDPrefix}-invocation-result`}><ListPresentationProvider value="page">
-                    <ItemGroup title={props.waitPrompt ?? t('workflows.input.result')}>
-                        {props.progress?.result !== undefined ? (
+                    <ItemGroup title={props.waitPrompt ?? t('workflows.input.result')}
+                        // A Wait decided without a value reads as a decided line under its question, not as a field
+                        // holding the word (U8 R4 A3, lab `prauto-approved`).
+                        {...(visibleResult === undefined ? { surface: 'none' as const } : {})}
+                        // The exact structured value stays one Copy away, never printed as JSON: Copy sits in the
+                        // region's header (lab run-A_completed), not as a row inside the value (FIN-DESIGN-ACCEPT-2 F6).
+                        {...(!resultCopyable ? {} : {
+                            action: <IconButton testID={`${testIDPrefix}-invocation-result-copy`} variant="plain" iconName="copy"
+                                accessibilityLabel={t('common.copy')} tooltip={t('common.copy')}
+                                onPress={() => { void writeClipboard(JSON.stringify(visibleResult, null, 2)); }} />,
+                        })}>
+                        {visibleResult !== undefined ? (
                             <>
-                                <WorkflowReviewValue value={props.progress.result} contract={resultContract}
+                                <WorkflowReviewValue value={visibleResult}
+                                    blockKind={props.finalResult != null ? undefined : props.progress?.blockKind}
+                                    contract={props.finalResult != null ? undefined : resultContract}
                                     testIDPrefix={`${testIDPrefix}-invocation-result`} />
                                 {answeredBy === null ? null : (
                                     <SectionContentRow testID={`${testIDPrefix}-invocation-answered-by`}>
@@ -831,21 +962,35 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                 <Text style={styles.provenance}>{t('workflows.run.notAnswered')}</Text>
                             </SectionContentRow>
                         ) : (
-                            // A completed Wait with nothing to fill in was continued, not left unanswered.
+                            // A completed Wait with nothing to fill in was continued, not left unanswered: the decision
+                            // leads in the label weight, who made it follows.
                             <SectionContentRow testID={`${testIDPrefix}-invocation-continued`}>
-                                <Text style={styles.provenance}>{answeredBy ?? t('workflows.run.waitContinued')}</Text>
+                                <View style={styles.decidedLine}>
+                                    <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                                    <Text style={styles.decidedWord}>{t('workflows.run.waitContinued')}</Text>
+                                    {answeredBy === null ? null : <Text style={styles.provenance}>{answeredBy}</Text>}
+                                </View>
                             </SectionContentRow>
                         )}
                     </ItemGroup>
                 </ListPresentationProvider></View>
             ) : null}
+            {/* What the step returned leads; what it was given follows it (FIN-DESIGN-REVIEW H4). */}
+            {props.progress?.input === undefined ? null : (
+                // What the step was given reads in the same card anatomy as what it returned.
+                <View testID={`${testIDPrefix}-invocation-input`}><ListPresentationProvider value="page" pageInsets={props.insideReviewCard === true ? 'contained' : 'standard'}>
+                    <ItemGroup title={t('workflows.input.label')}>
+                        <WorkflowReviewValue value={props.progress.input} contract={undefined}
+                            testIDPrefix={`${testIDPrefix}-invocation-input`} />
+                    </ItemGroup>
+                </ListPresentationProvider></View>
+            )}
             {/*
-              * The quiet facts in one meta block (DESIGN-17 R1): usage, where the step worked, and where
-              * to inspect it. A settled step's missing usage reads "Not reported" in quiet meta, never a bare dash.
+              * The quiet facts in one meta block (DESIGN-17 R1): usage and where the step worked.
+              * A settled step's missing usage reads "Not reported" in quiet meta, never a bare dash.
               */}
-            {usageLabel === null && workspace === null && sessionLink === null && executionLink === null
-                && technicalLines.length === 0 ? null : (
-                <View testID={`${testIDPrefix}-invocation-meta`}><ListPresentationProvider value="page">
+            {usageLabel === null && !workspaceInformative && technicalLines.length === 0 ? null : (
+                <View testID={`${testIDPrefix}-invocation-meta`}><ListPresentationProvider value="page" pageInsets={props.insideReviewCard === true ? 'contained' : 'standard'}>
                     <ItemGroup header="none">
                         {usageLabel === null ? null : (
                             <Item
@@ -856,14 +1001,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                     <Text
                                         testID={`${testIDPrefix}-invocation-usage`}
                                         style={styles.metric}
-                                        accessibilityLabel={usageUnavailable ? t('workflows.run.usageUnavailable') : undefined}
                                     >
                                         {usageLabel}
                                     </Text>
                                 )}
                             />
                         )}
-                        {workspace === null ? null : (
+                        {!workspaceInformative || workspace === null ? null : (
                             <Item
                                 testID={`${testIDPrefix}-workspace`}
                                 title={t('workflows.workspace.title')}
@@ -918,22 +1062,6 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                 )}
                             />
                         )}
-                        {sessionLink === null ? null : (
-                            <Item
-                                testID={`${testIDPrefix}-open-session`}
-                                title={t('workflows.run.openSourceSession')}
-                                accessibilityRole="link"
-                                onPress={() => props.onOpenSession?.(sessionLink)}
-                            />
-                        )}
-                        {executionLink === null ? null : (
-                            <Item
-                                testID={`${testIDPrefix}-open-execution-run`}
-                                title={t('workflows.run.openExecution')}
-                                accessibilityRole="link"
-                                onPress={() => props.onOpenExecutionRun?.(executionLink)}
-                            />
-                        )}
                         {technicalLines.length === 0 ? null : (
                             <TechnicalDetailsDisclosure
                                 testID={`${testIDPrefix}-invocation-technical`}
@@ -946,4 +1074,25 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
             )}
         </View>
     );
+}
+
+/**
+ * The card's one line when the step has no recovery choice and what the person can do on this page.
+ * Unavailable choices alone establish neither activity nor prior effects.
+ */
+function resolveNoChoicesLine(
+    next: 'stop' | 'run_again' | 'open_workflow' | null,
+): string {
+    const why = t('workflows.recovery.noChoices');
+    const then = next === 'stop' ? t('workflows.recovery.nextStop')
+        : next === 'run_again' ? t('workflows.recovery.nextRunAgain')
+            : next === 'open_workflow' ? t('workflows.recovery.nextOpenWorkflow') : null;
+    return then === null ? why : `${why} ${then}`;
+}
+
+/** The operation a Machine setup step's result names (`{ operationId }`), for its Technical details. */
+function readSetupOperationId(result: JsonValue | undefined): string | null {
+    if (!isRecord(result)) return null;
+    const operationId = result.operationId;
+    return typeof operationId === 'string' && operationId.length > 0 ? operationId : null;
 }

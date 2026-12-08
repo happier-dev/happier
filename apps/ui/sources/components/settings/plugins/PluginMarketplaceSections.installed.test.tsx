@@ -1,13 +1,19 @@
 import * as React from 'react';
-import { StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
+import { ListSelectionActionBar } from '@happier-dev/plugin-ui/components';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { PluginProjectionInstalledPackageV2Schema, type PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
+import { activateStorageAccountScope } from '@/dev/testkit/mocks/storage';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import type { InstalledPluginEntry } from './model/pluginMarketplaceModel';
 import type { PluginsCollectionState } from './model/pluginsCollectionState';
+import type { PluginSettingsScreenState } from './model/usePluginSettingsScreenState';
 
 installSettingsViewCommonModuleMocks();
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
+const { InstalledPluginsSection } = await import('./PluginMarketplaceSections');
 
 function installed(pluginId: string, overrides: Partial<InstalledPluginEntry> = {}): InstalledPluginEntry {
     return {
@@ -27,14 +33,17 @@ async function renderInstalled(params: Readonly<{
     onClearSearch?: () => void;
     onRetry?: () => void;
     onNavigateToPlugin?: (pluginId: string) => void;
-    onRunAction?: (action: 'enable' | 'disable', pluginId: string) => void;
+    onRunAction?: PluginSettingsScreenState['runInstalledPluginAction'];
     machineCoverageByPluginId?: Readonly<Record<string, string>>;
-    projectionByPluginId?: Readonly<Record<string, Readonly<{ iconAgentId?: string | null; contributionKinds?: readonly string[] }>>>;
+    projectionByPluginId?: Readonly<Record<string, Readonly<{
+        iconAgentId?: string | null;
+        contributionKinds?: readonly string[];
+        installedPackage?: PluginProjectionInstalledPackageV2;
+    }>>>;
     /** Leave what ships with Happier behind its "Show" line, as the page opens. Default: opened. */
     includedClosed?: boolean;
     machineAnswered?: boolean;
 }>) {
-    const { InstalledPluginsSection } = await import('./PluginMarketplaceSections');
     const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
     // The Installed collection always renders inside the Plugins page, where sections carry their actions. It is
     // one Collection, which lays its grid out at the width it measured, as the page does on its first layout.
@@ -53,7 +62,7 @@ async function renderInstalled(params: Readonly<{
         canRunActions
         isPluginActionInFlight={() => false}
         onNavigateToPlugin={params.onNavigateToPlugin ?? (() => {})}
-        onRunAction={(action, pluginId) => params.onRunAction?.(action as 'enable' | 'disable', pluginId)}
+        onRunAction={params.onRunAction ?? (() => {})}
     /></ListPresentationProvider>);
     await measureMountedCollections(screen);
     if (!params.includedClosed && screen.findByTestId(INCLUDED_ACTION) && !params.filtering) {
@@ -68,7 +77,79 @@ const INCLUDED_ACTION = 'settings.plugins.marketplace.installed:group:included:a
 describe('Installed plugins collection', () => {
     afterEach(standardCleanup);
 
-    it('keeps the switch in the card footer and opens the plugin from the card body', async () => {
+    it.each(['machine_unavailable', 'action_forbidden'])('discloses original per-plugin cause %s through the settlement presenter', async errorCode => {
+        const { Modal } = await import('@/modal');
+        const { PluginRoutineOperationSettlementRow } = await import('./PluginMarketplaceSections');
+        const screen = await renderScreen(<PluginRoutineOperationSettlementRow scope="installed" settlement={{
+            scope: 'installed', pluginId: 'example.compute', outcome: 'failed', message: 'Plugin action failed', errorCode,
+        }} />);
+        expect(screen.findByTestId('settings.plugins.installed.operationSettlement.details')).not.toBeNull();
+        await screen.pressByTestIdAsync('settings.plugins.installed.operationSettlement.details');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(errorCode);
+    });
+
+    it.each(['update', 'uninstall'] as const)('offers selected %s once and keeps mixed per-plugin outcomes', async action => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const onRunAction = vi.fn<PluginSettingsScreenState['runInstalledPluginAction']>(async (_action, pluginId) => ({
+            scope: 'installed', pluginId, message: pluginId === 'first' ? 'common.done' : 'machine_unavailable',
+            ...(pluginId === 'first' ? {} : { outcome: 'failed', errorCode: 'machine_unavailable' }),
+        }));
+        const screen = await renderInstalled({ collectionState: 'ready', presentation: 'list',
+            plugins: [installed('first'), installed('second'), installed('included', { source: { kind: 'bundled', locator: 'included' } })], onRunAction });
+        const collection = screen.findAll(node => node.props.testID === 'settings.plugins.marketplace.installed' && node.props.model).at(0)!;
+        expect(collection.props.selection?.multiple).toBeDefined();
+        await act(async () => collection.props.selection.multiple.store.setSelectedKeys(['first', 'second']));
+        const bars = screen.findAll(node => node.type === ListSelectionActionBar && node.props.testID === 'settings.plugins.installed.selection');
+        expect(bars).toHaveLength(1);
+        await act(async () => { await bars[0]!.props.onAction(action, ['first', 'second']); });
+        expect(onRunAction.mock.calls).toEqual([[action, 'first'], [action, 'second']]);
+        expect(screen.getTextContent()).toContain('machine_unavailable');
+        expect(screen.findByTestId('settings.plugins.installed.selection.outcome.first')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.installed.selection.outcome.second')).not.toBeNull();
+        expect([...collection.props.selection.multiple.store.getSnapshot().selectedKeys]).toEqual(['second']);
+        expect(collection.props.selection.multiple.isItemSelectable({ entry: installed('included', { source: { kind: 'bundled', locator: 'included' } }) })).toBe(false);
+        if (action === 'uninstall') expect(Modal.confirm).toHaveBeenCalledWith(
+            expect.any(String), expect.stringContaining('2'), expect.objectContaining({ destructive: true }));
+    });
+
+    it('keeps admitted Agent artwork when the same included items gain their by-kind Machine projection', async () => {
+        const active = await activateStorageAccountScope({ serverId: 'server-a', accountId: 'account-a' });
+        const agentIds = ['claude', 'codex', 'coderabbit'] as const;
+        const plugins = agentIds.map(agentId => {
+            const pluginId = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId;
+            return installed(pluginId, { title: agentId, source: { kind: 'bundled', locator: pluginId } });
+        });
+        try {
+            const flat = await renderInstalled({ collectionState: 'ready', plugins });
+            const sources = plugins.map(entry => {
+                const row = flat.findByTestId(`settings.plugins.marketplace.installed.${entry.pluginId}:card`)!;
+                const images = row.findAll(node => (node.type as unknown) === 'Image');
+                expect(images).toHaveLength(1);
+                return images[0]!.props.source;
+            });
+            await flat.unmount();
+            const grouped = await renderInstalled({ collectionState: 'ready', plugins,
+                projectionByPluginId: Object.fromEntries(plugins.map((entry, index) => [entry.pluginId, {
+                    iconAgentId: agentIds[index], contributionKinds: ['agent'],
+                    installedPackage: PluginProjectionInstalledPackageV2Schema.parse({
+                        id: entry.pluginId, displayName: entry.title, version: entry.version, enabled: true,
+                        source: entry.source,
+                    }),
+                }])),
+            });
+            for (const [index, entry] of plugins.entries()) {
+                const row = grouped.findByTestId(`settings.plugins.marketplace.installed.${entry.pluginId}:card`)!;
+                const images = row.findAll(node => (node.type as unknown) === 'Image');
+                expect(images).toHaveLength(1);
+                expect(images[0]!.props.source).toBe(sources[index]);
+            }
+        } finally {
+            active.dispose();
+        }
+    });
+
+    it('keeps the switch independent and opens the plugin from the card body', async () => {
         const onNavigateToPlugin = vi.fn();
         const onRunAction = vi.fn();
         const screen = await renderInstalled({ collectionState: 'ready', plugins: [installed('alpha')], onNavigateToPlugin, onRunAction });
@@ -76,11 +157,30 @@ describe('Installed plugins collection', () => {
         expect(onNavigateToPlugin).toHaveBeenCalledWith('alpha');
         const toggle = screen.findByTestId('settings.plugins.marketplace.installed.alpha.action.disable');
         expect(toggle?.props.disabled).toBe(false);
-        // The grid has one footer control, not a second copy in the body accessory slot.
+        // The shared card draws the native control once, outside its body-open target.
         const { Switch } = await import('@/components/ui/forms/Switch');
         expect(screen.root.findAll((node) => node.type === Switch
             && node.props.testID === 'settings.plugins.marketplace.installed.alpha.action.disable')).toHaveLength(1);
         expect(onRunAction).not.toHaveBeenCalled();
+        await React.act(async () => { toggle!.props.onValueChange(false); });
+        expect(onRunAction).toHaveBeenCalledExactlyOnceWith('disable', 'alpha');
+        expect(onNavigateToPlugin).toHaveBeenCalledTimes(1);
+    });
+
+    it('controls the bundled Machine setting even when the Account setting makes the plugin inactive', async () => {
+        const onRunAction = vi.fn();
+        const screen = await renderInstalled({
+            collectionState: 'ready', onRunAction,
+            plugins: [installed('bundled', { enabled: false, accountEnabled: false, machineEnabled: true,
+                source: { kind: 'bundled', locator: 'bundled' } })],
+        });
+        const toggle = screen.findByTestId('settings.plugins.marketplace.installed.bundled.action.disable')!;
+        expect(toggle.props.value).toBe(true);
+        expect(toggle.props.disabled).toBe(false);
+        // The switch is on, so the row names the scope that keeps the plugin inactive.
+        expect(screen.getTextContent()).toContain('settingsPlugins.rowStatus.offInAccount');
+        await React.act(async () => { toggle.props.onValueChange(false); });
+        expect(onRunAction).toHaveBeenCalledExactlyOnceWith('disable', 'bundled');
     });
 
     it('puts Review where the switch was for a plugin that needs a decision', async () => {
@@ -179,7 +279,7 @@ describe('Installed plugins collection', () => {
         const text = screen.getTextContent();
         // The section header names the source once; its cards do not repeat it.
         expect(text.split(t('settingsPlugins.rowSource.bundled'))).toHaveLength(2);
-        // A healthy included plugin that cannot be switched off has no control, so nothing to label.
+        // A healthy included plugin's switch conveys its setting without repeated status text.
         expect(text).not.toContain(t('settingsPlugins.rowStatus.enabled'));
         expect(text).toContain(t('settingsPlugins.rowStatus.disabled'));
         expect(text).toContain('On 3 machines');
@@ -201,15 +301,27 @@ describe('Installed plugins collection', () => {
         expect(text).not.toContain(t('common.loading'));
     });
 
+    // Every card carries the Enabled switch in its footer (lab cplugins G1/G2), decided by the same owner as the
+    // detail head: an Account installation this machine has not described shows it, unavailable (ORCH 2026-12-05).
+    it('gives an Account installation card the same Enabled switch the detail head decides, unavailable here', async () => {
+        const observed = installed('elsewhere', {
+            source: { kind: 'bundled', locator: '' }, install: { mode: 'observed', manifestVersion: '' },
+            accountInstallations: [{ declarationState: 'preparing' }] as never,
+        });
+        const { resolveInstalledPluginEnablementToggle } = await import('./model/pluginMarketplaceModel');
+        const decided = resolveInstalledPluginEnablementToggle(observed);
+        const screen = await renderInstalled({ collectionState: 'ready', presentation: 'grid', plugins: [observed] });
+        const toggle = screen.findByTestId(`settings.plugins.marketplace.installed.elsewhere.action.${decided.action}`);
+        expect(toggle).not.toBeNull();
+        expect(toggle?.props.value).toBe(decided.value);
+        expect(toggle?.props.disabled).toBe(true);
+    });
+
     it('draws a card with no purpose without an empty description band, while healthy list rows stay quiet', async () => {
         const bundled = installed('quiet', { description: null, source: { kind: 'bundled', locator: 'quiet' } });
         const described = await renderInstalled({ collectionState: 'ready', plugins: [{ ...bundled, description: 'Does a thing' }] });
         const undescribed = await renderInstalled({ collectionState: 'ready', plugins: [bundled] });
-        const height = (screen: Awaited<ReturnType<typeof renderInstalled>>) => StyleSheet.flatten(
-            screen.findByTestId('settings.plugins.marketplace.installed.quiet:card')?.props.style,
-        ).height;
-        // No reserved two-line hole: the grid composes it shorter (a compact tile when nothing else is below).
-        expect(height(undescribed)).toBeLessThan(height(described));
+        expect(described.findByTestId('settings.plugins.marketplace.installed.quiet:description')).not.toBeNull();
         expect(undescribed.findByTestId('settings.plugins.marketplace.installed.quiet:description')).toBeNull();
         const { t } = await import('@/text');
         expect(undescribed.getTextContent()).not.toContain(t('settingsPlugins.rowStatus.enabled'));
@@ -268,11 +380,31 @@ describe('Installed plugins collection', () => {
         // The line names what it holds: the kinds, once.
         expect(text).toContain(t('settingsPlugins.rowSource.bundled'));
         expect(text.split(t('settingsPlugins.surfaces.kinds.scmHostingProviders'))).toHaveLength(2);
+        const includedCount = () => screen.findByTestId('settings.plugins.marketplace.installed:shelf:included')!
+            .findAll((node) => node.props.children === '3');
+        // This summary counts all included plugins, even when their cards live in separate kind shelves.
+        expect(includedCount().length).toBeGreaterThan(0);
 
         await screen.pressByTestIdAsync(INCLUDED_ACTION);
         await measureMountedCollections(screen);
         expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.github')).not.toBeNull();
+        expect(includedCount().length).toBeGreaterThan(0);
+    });
+
+    it('never leaves the closed included line empty: with no kinds known it names what it holds', async () => {
+        const bundled = (pluginId: string, title: string) => installed(pluginId, { title, description: null, source: { kind: 'bundled', locator: pluginId } });
+        const screen = await renderInstalled({
+            collectionState: 'ready',
+            includedClosed: true,
+            plugins: [bundled('claude', 'Claude Code'), bundled('codex', 'Codex'), bundled('github', 'GitHub'), bundled('fly', 'Fly Machines'), bundled('ollama', 'Ollama')],
+        });
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).toBeNull();
+        const text = screen.getTextContent();
+        expect(text).toContain('Claude Code');
+        expect(text).toContain('Codex');
+        expect(text).toContain('GitHub');
+        expect(text).not.toContain('Ollama');
     });
 
     it('invites a first plugin when none was added, and still keeps the included ones one press away', async () => {
@@ -337,5 +469,45 @@ describe('Installed plugins collection', () => {
         });
         expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
+    });
+
+    it('retains installed row and selection identities across unrelated parent re-renders', async () => {
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const plugins = [installed('alpha'), installed('beta')];
+        const noop = () => {};
+        const isInFlight = () => false;
+        let rerenderParent!: () => void;
+        function Wrapper() {
+            const [, setTick] = React.useState(0);
+            rerenderParent = () => setTick((n) => n + 1);
+            return (
+                <ListPresentationProvider value="page">
+                    <InstalledPluginsSection
+                        collectionState="ready"
+                        installedPlugins={plugins}
+                        presentation="list"
+                        searchText=""
+                        filtering={false}
+                        onClearSearch={noop}
+                        onRetry={noop}
+                        onDiscover={noop}
+                        canRunActions
+                        isPluginActionInFlight={isInFlight}
+                        onNavigateToPlugin={noop}
+                        onRunAction={noop}
+                    />
+                </ListPresentationProvider>
+            );
+        }
+        const screen = await renderScreen(<Wrapper />);
+        const getCollection = () => screen.findAll(node => node.props.testID === 'settings.plugins.marketplace.installed' && node.props.model).at(0)!;
+        const firstItems = getCollection().props.model.items;
+        const firstSelection = getCollection().props.selection;
+
+        await act(async () => { rerenderParent(); });
+        await act(async () => { rerenderParent(); });
+
+        expect(getCollection().props.model.items).toBe(firstItems);
+        expect(getCollection().props.selection).toBe(firstSelection);
     });
 });

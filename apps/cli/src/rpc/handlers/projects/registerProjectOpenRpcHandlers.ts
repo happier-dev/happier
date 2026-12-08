@@ -19,13 +19,13 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
   async function withRequesterContext<T>(context: RpcHandlerContext | undefined,
     run: (context: RpcHandlerContext | undefined, signing?: ProjectOpenRuntime['requesterMachineRpcSigning']) => Promise<T>): Promise<T> {
     const authorization = context?.callerInputAuthorization;
-    if (!authorization) return run(context);
+    if (!authorization || context.sessionProjectOpenRows) return run(context);
     const boundary = input.requesterBootstrapBoundary;
     const owner = input.requesterSessionRuntime;
     const origin = authorization.binding.sessionActionOrigin;
     const source = authorization.binding.sessionActionSource;
     const admission = context.machineAdmission;
-    if (authorization.requesterAccountProjection && authorization.requesterHttpProjection) {
+    if (origin?.caller.kind !== 'session' && authorization.requesterAccountProjection && authorization.requesterHttpProjection) {
       const installation = await boundary?.readInstallation?.().catch(() => null);
       if (!installation || !admission || installation.machineId !== input.machineId
         || admission.machineId !== input.machineId || installation.identity.installationId !== admission.installationId
@@ -79,17 +79,22 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
     }
     const result = OpenProjectResultV1Schema.safeParse(await withRequesterContext(context, async (admitted, signing) => {
       const runtime = { ...input.runtime!, ...(signing ? { requesterMachineRpcSigning: signing } : {}) };
-      if (!input.observeExecution || !admitted) {
+      const acceptance = admitted?.localActionContext?.operationAcceptance;
+      if (acceptance?.actionId === 'projects.open') {
+        return openProject(parsed.data, runtime, admitted, acceptance);
+      }
+      if (!input.observeExecution || !admitted || admitted.sessionProjectOpenRows) {
         return openProject(parsed.data, runtime, admitted);
       }
       const observed = await input.observeExecution({ actionId: 'projects.open', input: parsed.data,
-        actionRequestId: admitted.localActionContext?.actionRequestId ?? admitted.transportRequestId,
+        actionRequestId: admitted.localActionContext?.actionRequestId ?? admitted.projectOpenRequestId ?? admitted.transportRequestId,
         rpcContext: admitted,
         execute: async operation => ({ ok: true, result: await openProject(parsed.data, runtime, {
           ...admitted, signal: AbortSignal.any([admitted.signal, operation.signal]),
         }, operation.operationAcceptance) }),
       });
-      return observed.ok ? observed.result : { kind: 'refused', code: observed.errorCode ?? 'project_open_unavailable' };
+      return observed.ok ? observed.result : { kind: 'refused', code: observed.errorCode ?? 'project_open_unavailable',
+        ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) };
     }));
     if (!result.success) logger.warnLocalFile('[Project Open RPC] Invalid settlement', { issues: result.error.issues });
     return result.success ? result.data : { kind: 'outcomeUnknown' };

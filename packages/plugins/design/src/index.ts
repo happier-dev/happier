@@ -1,0 +1,5 @@
+export { PLUGIN_MANIFEST, manifest, activate } from './manifest.js';
+export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
+export { DESIGN_STUDIO_ID } from './ui/designPage.js';
+export { resolveDesignStudioArtifactPath } from './ui/designStudioRoutes.js';
+export { runDesignRenderAction, type DesignRenderEffects } from './actions/designRenderActions.js';

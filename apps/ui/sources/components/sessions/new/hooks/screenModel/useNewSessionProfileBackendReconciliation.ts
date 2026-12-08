@@ -1,7 +1,10 @@
 import * as React from 'react';
-import { type PersistedBackendTargetRefV2, type SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
+import { type PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import {
     isBackendEntrySelectableForNewSession,
     resolveNextSelectableBackendEntryForNewSession,
@@ -22,17 +25,19 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
     selectedBackendTargetKey: string;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     machineAgentsById: Readonly<Record<string, MachineAgent | undefined>>;
+    machineAgentsStatus?: MachineAgentsSnapshot['status'];
     hasUserSelectedPermissionModeRef: React.MutableRefObject<boolean>;
     permissionModeRef: React.MutableRefObject<PermissionMode>;
     applyPermissionMode: (mode: PermissionMode, source: 'user' | 'auto') => void;
     resolveDefaultPermissionMode: (profile: AIBackendProfile | null) => PermissionMode;
     prepareSecretPromptForProfileSelection: (prevProfileId: string | null) => void;
     agentType: string;
+    sessionModeDescriptor?: AgentSessionModeDescriptor | null;
     resolveProfileAuthoringIntent?: (profileId: string) => Readonly<{
         preferredAgentTargetKey: string | null;
-        modelSelection: SessionModelSelectionV1 | null;
+        modelSelection: SessionModelSelection | null;
     }>;
-    setModelSelectionForBackendTarget?: (backendTargetKey: string, selection: SessionModelSelectionV1 | null) => void;
+    setModelSelectionForBackendTarget?: (backendTargetKey: string, selection: SessionModelSelection | null) => void;
 }>): Readonly<{
     selectProfile: (profileId: string) => void;
 }> {
@@ -51,8 +56,10 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
         candidateBackendEntries: compatibleBackendEntries,
         currentTargetKey: params.selectedBackendTargetKey,
         machineAgentsById: params.machineAgentsById,
+        machineAgentsStatus: params.machineAgentsStatus,
     }), [
         params.machineAgentsById,
+        params.machineAgentsStatus,
         params.selectedBackendTargetKey,
     ]);
 
@@ -67,9 +74,11 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
         return isBackendEntrySelectableForNewSession({
             entry: currentEntry,
             machineAgentsById: params.machineAgentsById,
+            machineAgentsStatus: params.machineAgentsStatus,
         });
     }, [
         params.machineAgentsById,
+        params.machineAgentsStatus,
         params.selectedBackendTargetKey,
     ]);
 
@@ -78,7 +87,8 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
         const prevSelectedProfileId = params.selectedProfileId;
         const requestId = latestSelectionRequestIdRef.current + 1;
         latestSelectionRequestIdRef.current = requestId;
-        pendingProfileSelectionRef.current = { profileId, prevProfileId: prevSelectedProfileId, requestId };
+        pendingProfileSelectionRef.current = profileId === prevSelectedProfileId
+            ? null : { profileId, prevProfileId: prevSelectedProfileId, requestId };
         const profile = params.profileMap.get(profileId) || getBuiltInProfile(profileId);
         const authoringIntent = params.resolveProfileAuthoringIntent?.(profileId) ?? null;
         if (profile && authoringIntent?.preferredAgentTargetKey) {
@@ -87,6 +97,7 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
             if (preferredEntry && isBackendEntrySelectableForNewSession({
                 entry: preferredEntry,
                 machineAgentsById: params.machineAgentsById,
+                machineAgentsStatus: params.machineAgentsStatus,
             })) {
                 params.setBackendTarget(preferredEntry.backendTarget);
             }
@@ -100,6 +111,7 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
         params.setSelectedProfileId(profileId);
     }, [
         params.machineAgentsById,
+        params.machineAgentsStatus,
         params.getCompatibleProfileBackendEntries,
         params.prepareSecretPromptForProfileSelection,
         params.profileMap,
@@ -135,6 +147,7 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
                 ? isBackendEntrySelectableForNewSession({
                     entry: preferredEntry,
                     machineAgentsById: params.machineAgentsById,
+                    machineAgentsStatus: params.machineAgentsStatus,
                 })
                 : false;
 
@@ -220,10 +233,11 @@ export function useNewSessionProfileBackendReconciliation(params: Readonly<{
         }
 
         const current = params.permissionModeRef.current;
-        const mapped = normalizePermissionModeForAgentType(current, params.agentType);
+        const mapped = normalizePermissionModeForAgentType(current, params.agentType, params.sessionModeDescriptor);
         params.applyPermissionMode(mapped, 'auto');
     }, [
         params.agentType,
+        params.sessionModeDescriptor,
         params.applyPermissionMode,
         params.profileMap,
         params.resolveDefaultPermissionMode,

@@ -11,13 +11,16 @@ type SessionModesState = NonNullable<Metadata['sessionModesV1']>;
 type SessionModelsState = NonNullable<Metadata['sessionModelsV1']>;
 type SessionConfigOptionsState = NonNullable<Metadata['sessionConfigOptionsV1']>;
 
-export async function publishSessionControlsMetadataBestEffort(params: Readonly<{
-  session: SessionControlMetadataSession;
-  metadataSnapshot?: Metadata | null;
+type SessionControlMetadataProjection = Readonly<{
   sessionModesState?: SessionModesState | null;
   sessionModesStateV2?: SessionOwnerModeCatalogV2 | null;
   sessionModelsState?: SessionModelsState | null;
   sessionConfigOptionsState?: SessionConfigOptionsState | null;
+}>;
+
+export async function publishSessionControlsMetadataBestEffort(params: SessionControlMetadataProjection & Readonly<{
+  session: SessionControlMetadataSession;
+  metadataSnapshot?: Metadata | null;
   timeoutMs?: number;
 }>): Promise<void> {
   if (!params.sessionModesState && !params.sessionModesStateV2 && !params.sessionModelsState && !params.sessionConfigOptionsState) {
@@ -32,9 +35,13 @@ export async function publishSessionControlsMetadataBestEffort(params: Readonly<
       })).catch(() => null)
       : null);
   if (!snapshot && hasMetadataSnapshotCapability) return;
+  await params.session.updateMetadata((previous) => applySessionControlsMetadata(previous, params));
+}
+
+export function applySessionControlsMetadata(prev: Metadata, params: SessionControlMetadataProjection): Metadata {
   const modes = params.sessionModesStateV2 ?? (params.sessionModesState ? { ...params.sessionModesState, v: 2 as const } : null);
 
-  await params.session.updateMetadata((prev) => ({
+  return {
     ...prev,
     ...(modes ? {
       sessionModesV2: modes,
@@ -51,5 +58,5 @@ export async function publishSessionControlsMetadataBestEffort(params: Readonly<
           sessionConfigOptionsV1: params.sessionConfigOptionsState,
         }
       : {}),
-  }));
+  };
 }

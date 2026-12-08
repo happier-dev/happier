@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "starters": [
+    {
+      "itemId": "static-website",
+      "starter": {
+        "repository": "https://github.com/mdn/beginner-html-site-styled",
+        "title": "Static website",
+        "description": "A small HTML and CSS website starter.",
+        "tags": [
+          "website",
+          "static",
+          "html",
+          "css"
+        ],
+        "buildGoal": "Build a responsive website from this HTML and CSS example. Replace the sample content with original content and use HTTPS for external resources.",
+        "deploy": {
+          "framework": "html",
+          "output": "static"
+        }
+      }
+    },
+    {
+      "itemId": "expo-blank",
+      "starter": {
+        "repository": "https://github.com/expo/expo-template-default",
+        "title": "Expo blank",
+        "description": "A blank Expo mobile app starter.",
+        "tags": [
+          "mobile",
+          "expo",
+          "react-native"
+        ],
+        "buildGoal": "Build a cross-platform mobile app from this blank Expo template, replacing the placeholder screen with the requested product.",
+        "deploy": {
+          "framework": "expo",
+          "output": "static"
+        }
+      }
+    },
+    {
+      "itemId": "coder-docker",
+      "starter": {
+        "repository": "https://github.com/coder/coder",
+        "title": "Coder Docker workspaces",
+        "description": "Coder\u2019s official Docker workspace template with a persistent home volume.",
+        "tags": [
+          "coder",
+          "docker",
+          "workspaces",
+          "terraform"
+        ],
+        "buildGoal": "Prepare the official Coder v2.39.0 Docker workspace template from examples/templates/docker at tag v2.39.0 (include build/Dockerfile). Preserve the coder_agent transport and persistent home volume; do not add account tokens or Happier enrollment secrets to Terraform or startup scripts. Review the template, then import this directory into your Coder deployment. First-user setup and Coder Connected Account sign-in remain separate private steps."
+      }
+    }
+  ]
+}

@@ -21,9 +21,9 @@ vi.mock('react-native-gesture-handler', async () => ({
 // Keep account logic real rather than masking its import-order dependency with mocks.
 await import('@/sync/syncEngine');
 const { PaneColumnsHost } = await import('./PaneColumnsHost');
-const { getRightSidebarBuiltinTab, resolveRightSidebarTabPlacement } = await import('../rightSidebar/rightSidebarTabRegistry');
+const { resolveRightSidebarTabs, resolveRightSidebarTabPlacement } = await import('../rightSidebar/rightSidebarTabRegistry');
 const { SessionViewLayout } = await import('@/components/sessions/shell/view/SessionViewLayout');
-const { ChatHeaderView } = await import('@/components/sessions/transcript/ChatHeaderView');
+const { SessionPaneHeader } = await import('@/components/sessions/shell/view/SessionPaneHeader');
 const { PaneMainComposerAnchor } = await import('@/components/ui/panels/paneMainComposerAnchor');
 const { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 
@@ -44,16 +44,21 @@ it('withdraws the covered session body while retaining its composer and the cata
         return <input data-testid={name} defaultValue={name} />;
     }
     const main = <>
-        <ChatHeaderView title="Session" showBackButton={false} rightElement={<Control name="header" />} />
+        <SessionPaneHeader title="Session" showBackButton={false} rightElement={<Control name="header" />} />
         <SessionViewLayout content={<Control name="transcript" />} placeholder={null}
             input={<PaneMainComposerAnchor><Control name="composer" /></PaneMainComposerAnchor>}
-            shouldShowCliWarning onDismissCliWarning={() => {}} isLandscape deviceType="tablet" onBackPress={() => {}} />
+            isLandscape deviceType="tablet" onBackPress={() => {}} />
     </>;
-    const render = async (contextOpen: boolean, arrangement: 'editor' | 'session' = 'editor') => act(async () => root.render(
-        <PaneColumnsHost main={main} arrangement={arrangement} emptyEditorPane={<input data-testid="editor" />}
-            rightPane={contextOpen ? <Control name="people" /> : null} rightOpen={contextOpen}
-            rightPlacement={resolveRightSidebarTabPlacement(getRightSidebarBuiltinTab('agents'), { scope: 'session', arrangement })} />,
-    ));
+    const render = async (contextOpen: boolean, arrangement: 'editor' | 'session' = 'editor') => {
+        const context = { scope: 'session', arrangement } as const;
+        const agents = resolveRightSidebarTabs(context).find(tab => tab.id === 'agents');
+        expect(agents).toBeDefined();
+        await act(async () => root.render(
+            <PaneColumnsHost main={main} arrangement={arrangement} emptyEditorPane={<input data-testid="editor" />}
+                rightPane={contextOpen ? <Control name="people" /> : null} rightOpen={contextOpen}
+                rightPlacement={resolveRightSidebarTabPlacement(agents!, context)} />,
+        ));
+    };
     await render(false);
     const transcript = container.querySelector<HTMLInputElement>('[data-testid="transcript"]')!;
     expect(transcript).not.toBeNull();
@@ -67,9 +72,6 @@ it('withdraws the covered session body while retaining its composer and the cata
     expect(container.querySelector('[data-testid="multi-pane-right-main"]')).not.toBeNull();
     expect(transcript.closest('[inert][aria-hidden="true"]')).not.toBeNull();
     expect(header.closest('[inert][aria-hidden="true"]')).not.toBeNull();
-    const warning = container.querySelector('[data-testid="session-view-cli-warning"]');
-    expect(warning).not.toBeNull();
-    expect(warning!.closest('[inert][aria-hidden="true"]')).not.toBeNull();
     expect(composer.closest('[inert], [aria-hidden="true"]')).toBeNull();
     expect(facts.transcript).toEqual({ presented: false, focusable: false });
     expect(facts.header).toEqual({ presented: false, focusable: false });

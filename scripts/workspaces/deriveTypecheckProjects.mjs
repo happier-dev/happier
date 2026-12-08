@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, relative, resolve } from 'node:path';
 import ts from 'typescript';
+import { packageNameOfSpecifier } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
-import { readWorkspaceTypecheckDeclarationPaths } from './workspaceTypecheckDeclarationPaths.mjs';
+import { readWorkspaceTypecheckSources, resolveTypecheckCacheDirectory, sourceTypecheckCompilerOptions } from './workspaceSourceTypecheck.mjs';
+import { deriveTypecheckSourceOwners } from './deriveTypecheckSourceOwners.mjs';
 
 export function readTypecheckProject(path) {
   const config = ts.readConfigFile(path, ts.sys.readFile);
@@ -69,8 +71,8 @@ function contributesAmbientTypes(file, readSource) {
       || Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)));
 }
 
-export function readTypecheckAmbientModules(file) {
-  const source = readAmbientSource(file);
+export function readTypecheckAmbientModules(file, readSource) {
+  const source = readAmbientSource(file, readSource);
   const namespaces = [];
   const modules = [];
   const moduleDefinitions = [];
@@ -92,22 +94,128 @@ export function readTypecheckAmbientModules(file) {
   return { namespaces, modules, moduleDefinitions, hasOtherGlobals };
 }
 
+function workspaceImportOwners(workspaceSources, observedDistImports) {
+  const distOwners = new Map([...workspaceSources.packageRoots].map(([name, root]) => [resolve(root, 'dist'), name]));
+  const declarationOwners = new Map(Object.entries(workspaceSources.declarationPaths)
+    .flatMap(([specifier, targets]) => targets.map(target => [resolve(target), packageNameOfSpecifier(specifier)])));
+  return (selection, specifier, file) => {
+    const name = packageNameOfSpecifier(specifier);
+    if (workspaceSources.packageNames.has(name)) selection.add(name);
+    const owner = file && declarationOwners.get(resolve(file));
+    if (owner) selection.add(owner);
+    if (!observedDistImports || !file || !/[\\/]dist[\\/]/u.test(file)) return;
+    for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
+      const distOwner = distOwners.get(dir);
+      if (!distOwner) continue;
+      selection.add(distOwner);
+      observedDistImports.add(distOwner);
+      break;
+    }
+  };
+}
+
+function isIndependentTypecheckTest(file) {
+  return /\.(?:test|spec)\.tsx?$/.test(file)
+    || /(?:^|[\\/])vitestSetup\.[cm]?tsx?$/.test(file)
+    || /(?:^|[\\/])vitest(?:\.[^\\/]+)?\.config\.[cm]?tsx?$/.test(file)
+    || file.replaceAll('\\', '/').includes('/__tests__/');
+}
+
+function isTypecheckSource(resolved, allowJs) {
+  return /\.(?:json|[cm]?tsx?)$/.test(resolved.resolvedFileName)
+    || (allowJs && !resolved.isExternalLibraryImport && !/[\\/]node_modules[\\/]/.test(resolved.resolvedFileName)
+      && /\.(?:[cm]?js|jsx)$/.test(resolved.resolvedFileName));
+}
+
+function readTypecheckImportEdges(file, text, { options, moduleCache, primary, record, acceptsModule }) {
+  // The compiler follows require() only in JavaScript files. Following it in
+  // TypeScript adds roots the program never loads (Metro-only dev shims).
+  const info = ts.preProcessFile(text, true, /\.[cm]?jsx?$/.test(file));
+  const specifiers = new Set(info.importedFiles.map(({ fileName }) => fileName));
+  // TS5's lightweight preprocessor omits `export * as name from` edges.
+  // Read those declarations with its parser; retain only specifiers, not
+  // ASTs, so composite membership includes their source dependency closure.
+  if (text.includes('export') && text.includes('*')) {
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+    for (const statement of source.statements) {
+      if (ts.isExportDeclaration(statement) && statement.exportClause
+        && ts.isNamespaceExport(statement.exportClause) && statement.moduleSpecifier
+        && ts.isStringLiteralLike(statement.moduleSpecifier)) specifiers.add(statement.moduleSpecifier.text);
+    }
+  }
+  const dependencies = [...specifiers].flatMap(fileName => {
+    const resolved = ts.resolveModuleName(fileName, file, options, ts.sys, moduleCache).resolvedModule;
+    record(fileName, resolved?.resolvedFileName);
+    return resolved && acceptsModule(resolved) ? [resolve(resolved.resolvedFileName)] : [];
+  });
+  for (const { fileName } of info.referencedFiles) {
+    const path = resolve(dirname(file), fileName);
+    record(fileName, path);
+    dependencies.push(path);
+  }
+  for (const { fileName } of info.typeReferenceDirectives) {
+    // A program's primary type directive wins over a dependency's secondary
+    // reference, just as in the canonical producer compiler environment.
+    const resolved = primary.has(fileName) ? primary.get(fileName)
+      : ts.resolveTypeReferenceDirective(fileName, file, options, ts.sys).resolvedTypeReferenceDirective;
+    record(fileName, resolved?.resolvedFileName);
+    if (resolved) dependencies.push(resolve(resolved.resolvedFileName));
+  }
+  return dependencies;
+}
+
+/** A single-project invocation has no partition inventory. Follow the same
+ * compiler imports from its actual roots without widening demand to its manifest. */
+export function readWorkspaceTypecheckProjectImports(configPath, workspaceSources, overrides, observedDistImports) {
+  if (!configPath) throw Object.assign(new Error('Cannot determine workspace declaration imports without a TypeScript project'),
+    { code: 'TYPECHECK_WORKSPACE_IMPORTS_UNAVAILABLE' });
+  const { parsed } = readTypecheckProject(configPath);
+  const options = { ...parsed.options, ...overrides };
+  if (workspaceSources.repoRoot) Object.assign(options, sourceTypecheckCompilerOptions(options, configPath, workspaceSources));
+  const primary = resolveTypecheckPrimaryTypeReferences({ configPath, parsed: { options } });
+  const moduleCache = ts.createModuleResolutionCache(dirname(configPath), file => file, options);
+  const selection = new Set();
+  const note = workspaceImportOwners(workspaceSources, observedDistImports);
+  const record = (name, file) => note(selection, name, file);
+  const files = [...parsed.fileNames];
+  for (const [name, reference] of primary) {
+    record(name, reference?.resolvedFileName);
+    if (reference) files.push(resolve(reference.resolvedFileName));
+  }
+  const seen = new Set();
+  while (files.length) {
+    const file = files.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readSourceText(file);
+    if (text === undefined) continue;
+    files.push(...readTypecheckImportEdges(file, text, { options, moduleCache, primary, record,
+      acceptsModule: resolved => isTypecheckSource(resolved, options.allowJs) }));
+  }
+  return selection;
+}
+
 /** Derive source cycles, their dependency-ordered prerequisites, the source
  * remainder, and caller-selected test programs from the current graph.
  * TypeScript 5 is used only as a compiler API; checking stays with native TS7.
  */
-export async function deriveTypecheckProjects(packageDir, { sourceNames, testNames, testProject = "test", testGroup = () => 0, testCompilerOptions = () => ({}), resolveSourceOwners = false, check = false, writeAuthored = false, declarationOverrides = new Map() } = {}) {
+export async function deriveTypecheckProjects(packageDir, { sourceNames, testNames, testProject = "test", testGroup = () => 0, testCompilerOptions = () => ({}), resolveSourceOwners = true, check = false, writeAuthored = false, declarationOverrides = new Map() } = {}) {
   const names = [...sourceNames, ...testNames];
   packageDir = resolve(packageDir);
-  const workspaceDeclarationPaths = await readWorkspaceTypecheckDeclarationPaths(packageDir);
-  const hasWorkspaceDeclarationPaths = Object.keys(workspaceDeclarationPaths).length > 0;
+  const workspaceSources = await readWorkspaceTypecheckSources(packageDir);
   const readProject = path => {
     const project = readTypecheckProject(path);
-    if (hasWorkspaceDeclarationPaths) {
-      project.parsed.options.paths = { ...workspaceDeclarationPaths, ...project.parsed.options.paths };
-      project.parsed.options.pathsBasePath ??= dirname(path);
-    }
+    Object.assign(project.parsed.options, sourceTypecheckCompilerOptions(project.parsed.options, path, workspaceSources));
     return project;
+  };
+  const workspaceImports = new Set();
+  const observedDistImports = new Set();
+  const noteWorkspaceImport = workspaceImportOwners(workspaceSources, observedDistImports);
+  const importsByOwner = new Map();
+  const typeImportsByOwner = new Map();
+  const recordWorkspaceImport = (selection, specifier, file) => {
+    noteWorkspaceImport(selection, specifier, file);
+    for (const name of selection) workspaceImports.add(name);
   };
   const original = readProject(resolve(packageDir, 'tsconfig.json'));
   const projects = names.map(name => readProject(resolve(packageDir, `tsconfig.${name}.json`)));
@@ -125,11 +233,11 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const shared = [...originalRoots].filter(file => sharedDeclaration(file, readSource));
   const sharedSet = new Set(shared);
   const testConfig = readProject(resolve(packageDir, `tsconfig.${testProject}.json`));
-  const existingTests = new Set(testConfig.parsed.fileNames.map(declarationRoot).filter(file => existsSync(file)
-    && !basename(file).includes('.composed.')));
+  const authoredTestProjects = [testConfig, ...projects.slice(sourceNames.length)];
+  const existingTests = new Set(authoredTestProjects.flatMap(project => project.parsed.fileNames)
+    .map(declarationRoot).filter(file => existsSync(file) && !basename(file).includes('.composed.')));
   const testRoots = new Set([...existingTests, ...originalRoots].filter(file => !sharedSet.has(file) && existsSync(file)
-    && (existingTests.has(file) || /\.(?:test|spec)\.tsx?$/.test(file)
-      || file.replaceAll('\\', '/').includes('/__tests__/'))));
+    && (existingTests.has(file) || isIndependentTypecheckTest(file))));
   const owned = new Set();
   const results = [];
   const path = file => relative(packageDir, file).replaceAll('\\', '/');
@@ -138,19 +246,29 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const privateNamespace = context => context.parsed.options.paths?.['@/*']?.map(path => resolve(
     context.parsed.options.baseUrl ?? context.parsed.options.pathsBasePath ?? dirname(context.configPath), path));
   const originalNamespace = JSON.stringify(privateNamespace(contexts.get(originalConfigPath)));
-  const originalLibraries = JSON.stringify(original.parsed.options.lib);
   const sourceContexts = new Map();
-  const producerInputs = new Map();
-  const sourceContext = file => {
-    if (!resolveSourceOwners || file.endsWith('.json') || /[\\/]node_modules[\\/]/.test(file)) return contexts.get(originalConfigPath);
-    if (!sourceContexts.has(file)) {
-      // Private aliases and ambient libraries belong to their source producer.
-      // Other package leaves retain their consuming-program resolution.
-      // Never retry an unresolved import against another host's alias.
-      const configPath = resolve(ts.findConfigFile(dirname(file), ts.sys.fileExists) ?? originalConfigPath);
+  const sourceContext = (file, consumer = contexts.get(originalConfigPath)) => {
+    if (!resolveSourceOwners || file.endsWith('.json') || /[\\/]node_modules[\\/]/.test(file)) return consumer;
+    // Explicit program roots remain owned by that program, including vendored
+    // sources with a nested build config. This lookup decides imported owners.
+    if (originalRoots.has(file)) return contexts.get(originalConfigPath);
+    if (!sourceContexts.has(consumer.configPath)) sourceContexts.set(consumer.configPath, new Map());
+    const cache = sourceContexts.get(consumer.configPath);
+    if (!cache.has(file)) {
+      // Independent declaration inputs own their compiler environment,
+      // including portable packages without JSX or private aliases. Otherwise
+      // a UI consumer can emit their shared declarations with native globals.
+      // Excluded test helpers retain their importing environment.
+      const nearest = ts.findConfigFile(dirname(file), ts.sys.fileExists);
+      // Authored tooling declarations outside package projects inherit their
+      // importer; absence of an owner never grants the CLI private namespace.
+      if (!nearest) { cache.set(file, consumer); return consumer; }
+      const configPath = resolve(nearest);
       if (!contexts.has(configPath)) {
         try {
-          const context = { ...readProject(configPath), configPath };
+          const project = readProject(configPath);
+          const context = { ...project, configPath,
+            declarationInputs: new Set(project.parsed.options.declaration ? project.parsed.fileNames : []) };
           context.ownsForeignPrivateNamespace = Boolean(privateNamespace(context)
             && JSON.stringify(privateNamespace(context)) !== originalNamespace);
           contexts.set(configPath, context);
@@ -158,30 +276,14 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
         catch (cause) { throw new Error(`Cannot resolve compiler owner of ${file}: ${cause.message}`, { cause }); }
       }
       const context = contexts.get(configPath);
-      let owner = contexts.get(originalConfigPath);
-      if (context.ownsForeignPrivateNamespace) owner = context;
-      else if (JSON.stringify(context.parsed.options.lib) !== originalLibraries) {
-        // A library environment owns its real program, including imported
-        // implementations excluded as roots. Consumer-only test support is not
-        // promoted merely because its nearest production config uses DOM.
-        if (context.parsed.fileNames.includes(file)) owner = context;
-        else {
-          // Root membership is already known. Only excluded producer-private
-          // leaves need a walk inside that producer, not through every
-          // dependency's declarations and compiler environment.
-          if (!producerInputs.has(configPath)) producerInputs.set(configPath,
-            new Set(importClosure(context.parsed.fileNames,
-              input => {
-                const local = relative(dirname(configPath), input);
-                return local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local)
-                  && !/[\\/]node_modules[\\/]/.test(local);
-              }, context)));
-          if (producerInputs.get(configPath).has(file)) owner = context;
-        }
-      }
-      sourceContexts.set(file, owner);
+      let owner = consumer;
+      if (context.declarationInputs?.has(file)
+        || (privateNamespace(context) && JSON.stringify(privateNamespace(context)) !== JSON.stringify(privateNamespace(consumer)))) owner = context;
+      else if (!/\.d\.[cm]?ts$/.test(file) && context.parsed.options.jsx !== undefined
+        && context.parsed.options.jsx !== consumer.parsed.options.jsx) owner = context;
+      cache.set(file, owner);
     }
-    return sourceContexts.get(file);
+    return cache.get(file);
   };
   const moduleCaches = new Map();
   const moduleCache = context => {
@@ -194,33 +296,29 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const primaryTypeReferences = new Map();
   const primaryTypes = context => {
     if (!primaryTypeReferences.has(context.configPath)) {
-      primaryTypeReferences.set(context.configPath, resolveTypecheckPrimaryTypeReferences(context));
+      const references = resolveTypecheckPrimaryTypeReferences(context);
+      const selected = new Set();
+      for (const [name, reference] of references) recordWorkspaceImport(selected, name, reference?.resolvedFileName);
+      typeImportsByOwner.set(context.configPath, selected);
+      primaryTypeReferences.set(context.configPath, references);
     }
     return primaryTypeReferences.get(context.configPath);
   };
-  const authored = resolved => /\.(?:json|[cm]?tsx?)$/.test(resolved.resolvedFileName)
-    || (original.parsed.options.allowJs && !resolved.isExternalLibraryImport
-      && !/[\\/]node_modules[\\/]/.test(resolved.resolvedFileName)
-      && /\.(?:[cm]?js|jsx)$/.test(resolved.resolvedFileName));
   const dependenciesFor = (file, context) => {
     if (!contextualImports.has(context.configPath)) contextualImports.set(context.configPath, new Map());
     const cache = contextualImports.get(context.configPath);
     if (!cache.has(file)) {
       const text = readSource(file);
       if (text === undefined) return;
-      const info = ts.preProcessFile(text, true, true);
-      const dependencies = info.importedFiles.flatMap(({ fileName }) => {
-        const resolved = ts.resolveModuleName(fileName, file, context.parsed.options, ts.sys, moduleCache(context)).resolvedModule;
-        return resolved && authored(resolved) ? [resolve(resolved.resolvedFileName)] : [];
+      const selected = new Set();
+      const dependencies = readTypecheckImportEdges(file, text, {
+        options: context.parsed.options, moduleCache: moduleCache(context), primary: primaryTypes(context),
+        record: (specifier, path) => recordWorkspaceImport(selected, specifier, path),
+        acceptsModule: resolved => isTypecheckSource(resolved, context.parsed.options.allowJs),
       });
-      for (const { fileName } of info.referencedFiles) dependencies.push(resolve(dirname(file), fileName));
-      for (const { fileName } of info.typeReferenceDirectives) {
-        // A program's primary type directive wins over a dependency's secondary
-        // reference, just as in the canonical producer compiler environment.
-        const primary = primaryTypes(context);
-        const resolved = primary.has(fileName) ? primary.get(fileName)
-          : ts.resolveTypeReferenceDirective(fileName, file, context.parsed.options, ts.sys).resolvedTypeReferenceDirective;
-        if (resolved) dependencies.push(resolve(resolved.resolvedFileName));
+      if (selected.size) {
+        if (!importsByOwner.has(context.configPath)) importsByOwner.set(context.configPath, new Map());
+        importsByOwner.get(context.configPath).set(file, selected);
       }
       cache.set(file, dependencies);
     }
@@ -240,7 +338,46 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     }
     return [...found];
   };
-  const sources = importClosure([...originalRoots].filter(file => !testRoots.has(file)));
+  const ownership = deriveTypecheckSourceOwners({
+    original: contexts.get(originalConfigPath), sourceRoots: [...originalRoots].filter(file => !testRoots.has(file)),
+    testRoots: [...testRoots], contextFor: sourceContext, dependenciesFor,
+    ambientFor: owner => {
+      const acceptsOwnerInput = file => sourceContext(file, owner).configPath === owner.configPath;
+      const primaryInputs = [...primaryTypes(owner).values()].flatMap(reference => reference ? [resolve(reference.resolvedFileName)] : []);
+      // A foreign producer checks the requested import closure in its own
+      // source environment. Independent test globals belong to its own test
+      // check, while a test fixture actually imported by a seed stays reachable.
+      const sourceRoots = owner.parsed.fileNames.filter(file => !isIndependentTypecheckTest(file));
+      const inheritedAmbientRoots = [];
+      if (owner.config.extends && privateNamespace(owner)) {
+        const source = ts.readJsonConfigFile(owner.configPath, ts.sys.readFile);
+        ts.parseJsonSourceFileConfigFileContent(source, ts.sys, dirname(owner.configPath), undefined, owner.configPath);
+        const namespace = JSON.stringify(privateNamespace(owner));
+        for (const extendedPath of source.extendedSourceFiles ?? []) {
+          const configPath = resolve(extendedPath);
+          const inherited = contexts.get(configPath) ?? { ...readProject(configPath), configPath };
+          if (JSON.stringify(privateNamespace(inherited)) !== namespace) continue;
+          for (const file of inherited.parsed.fileNames) {
+            if (isIndependentTypecheckTest(file)) continue;
+            const declaration = readTypecheckAmbientModules(file, readSource);
+            if (!declaration.hasOtherGlobals && declaration.namespaces.length && acceptsOwnerInput(file)) inheritedAmbientRoots.push(file);
+          }
+        }
+      }
+      // A nested declaration producer can compile source in the inherited alias
+      // context even when its own include replaces the parent's source roots.
+      const producerInputs = importClosure([...sourceRoots, ...inheritedAmbientRoots, ...primaryInputs], acceptsOwnerInput, owner)
+        .filter(file => contributesAmbientTypes(file, readSource));
+      const authoredAmbientRoots = sourceRoots.filter(file =>
+        !/[\\/]node_modules[\\/]/.test(file) && acceptsOwnerInput(file) && contributesAmbientTypes(file, readSource));
+      const ambientInputsFor = seeds => importClosure([...seeds, ...authoredAmbientRoots, ...primaryInputs], acceptsOwnerInput, owner)
+        .filter(file => contributesAmbientTypes(file, readSource));
+      return { producerInputs, ambientInputsFor, declarationRoots: sourceRoots.filter(file => /\.d\.[cm]?ts$/.test(file)) };
+    },
+  });
+  imports.clear();
+  for (const [file, dependencies] of ownership.imports) imports.set(file, dependencies);
+  const sources = ownership.sources;
   const implementations = new Set(sources.filter(file => !/\.d\.[cm]?ts$/.test(file)));
   // Iterative strongly-connected components avoid recursion limits on the UI
   // graph. Edges through authored declaration packages still join real cycles.
@@ -283,7 +420,18 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     if (weight > coreWeight) { core = component; coreWeight = weight; }
   }
   const coreSet = new Set(core);
-  const foundation = importClosure([...core, ...shared]).filter(file => !coreSet.has(file));
+  const sourceClosure = seeds => {
+    const found = new Set();
+    const pending = [...seeds];
+    while (pending.length) {
+      const file = pending.pop();
+      if (found.has(file) || !imports.has(file)) continue;
+      found.add(file);
+      pending.push(...imports.get(file));
+    }
+    return [...found];
+  };
+  const foundation = sourceClosure([...core, ...shared]).filter(file => !coreSet.has(file));
   const prerequisiteGroups = Array.from({ length: sourceNames.length - 2 }, () => []);
   const foundationSet = new Set(foundation);
   const prerequisiteComponents = components.slice().reverse().map(component => component.filter(file => foundationSet.has(file))).filter(component => component.length);
@@ -301,75 +449,17 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     const seeds = sourceGroups[index];
     // Scan one file at a time, retaining edges rather than full compiler ASTs.
     // Resolution includes authored TS dependencies, reference directives, JSON.
-    const closure = importClosure([...seeds, ...shared])
+    const closure = sourceClosure([...seeds, ...shared])
       .filter(file => !/\.d\.[cm]?ts$/.test(file) || originalRoots.has(file));
     const files = [...new Set([...seeds, ...closure])]
       .filter(file => (!/\.d\.[cm]?ts$/.test(file) || originalRoots.has(file)) && !sharedSet.has(file) && !owned.has(file)).sort();
     for (const file of files) owned.add(file);
     results.push({ ...project.config, files: [...files, ...shared].map(path).sort(), include: [], exclude: [] });
   }
-  const foreignProjects = new Map();
   const testContexts = new Map();
   const consumerPrimaryAmbientInputs = new Map();
   const testOptionOverrides = [];
-  const reachableOwners = new Map();
-  if (resolveSourceOwners) {
-    const dependencies = importClosure([...testRoots]);
-    const parents = new Map();
-    for (const [file, edges] of imports) for (const dependency of edges) {
-      if (!parents.has(dependency)) parents.set(dependency, []);
-      parents.get(dependency).push(file);
-    }
-    const ownerSeeds = new Map();
-    const pending = [];
-    const addOwner = (file, owner) => {
-      if (!reachableOwners.has(file)) reachableOwners.set(file, new Set());
-      if (reachableOwners.get(file).has(owner)) return;
-      reachableOwners.get(file).add(owner);
-      pending.push([file, owner]);
-    };
-    // Published declarations retain their ambient facts, but do not import
-    // their package's build context into the consumer. Label implementations
-    // once, then propagate exact reachability through the existing graph.
-    for (const file of dependencies) {
-      if (/\.d\.[cm]?ts$/.test(file)) continue;
-      const owner = sourceContext(file);
-      if (owner.configPath === originalConfigPath) continue;
-      if (!ownerSeeds.has(owner)) ownerSeeds.set(owner, []);
-      ownerSeeds.get(owner).push(file);
-      addOwner(file, owner);
-    }
-    for (let index = 0; index < pending.length; index++) {
-      const [file, owner] = pending[index];
-      for (const parent of parents.get(file) ?? []) addOwner(parent, owner);
-    }
-    for (const [owner, seeds] of ownerSeeds) {
-      // Preserve the producer's actual ambient environment, including .ts
-      // global declarations and dependency augmentations imported by its roots.
-      // Another host reached by a producer test does not own that environment.
-      const acceptsOwnerInput = file => /[\\/]node_modules[\\/]/.test(file)
-        || sourceContext(file).configPath === owner.configPath;
-      const primaryInputs = [...primaryTypes(owner).values()].flatMap(reference => reference ? [resolve(reference.resolvedFileName)] : []);
-      const producerAmbientInputs = importClosure([...owner.parsed.fileNames, ...primaryInputs], acceptsOwnerInput, owner).filter(file => contributesAmbientTypes(file, readSource));
-      // Canonical authored ambient roots form the producer's type contract.
-      // Dependency augmentations join that contract through reached inputs,
-      // not through unrelated UI/test implementations in the whole program.
-      const authoredAmbientRoots = owner.parsed.fileNames.filter(file =>
-        !/[\\/]node_modules[\\/]/.test(file) && acceptsOwnerInput(file) && contributesAmbientTypes(file, readSource));
-      const ambientInputs = importClosure([...seeds, ...authoredAmbientRoots, ...primaryInputs], acceptsOwnerInput, owner)
-        .filter(file => contributesAmbientTypes(file, readSource));
-      // Declaration facades can re-export implementations that no consumer
-      // reaches directly. Include their closure before emitting a composite
-      // producer, rather than appending unwalked roots during preparation.
-      const declarationRoots = owner.parsed.fileNames.filter(file => /\.d\.[cm]?ts$/.test(file));
-      foreignProjects.set(owner.configPath, {
-        configPath: owner.configPath,
-        ambientInputs,
-        files: new Set([...producerAmbientInputs, ...importClosure([...seeds, ...producerAmbientInputs, ...declarationRoots])
-          .filter(file => !/[\\/]node_modules[\\/]/.test(file))]),
-      });
-    }
-  }
+  const reachableOwners = ownership.reachableOwners;
   for (const file of testRoots) testContexts.set(file, { file, owners: [...reachableOwners.get(file) ?? []] });
   for (let index = 0; index < testNames.length; index++) {
     // Source imports determine prerequisite ownership even for explicitly
@@ -420,7 +510,7 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const { cacheSuffix } = resolveTypeScriptCliInvocation({
     args: ['-p', resolve(packageDir, `tsconfig.${names[0]}.json`)], workspaceDir: packageDir,
   });
-  const outputDir = resolve(packageDir, `node_modules/.cache/tsc${cacheSuffix}`);
+  const outputDir = resolveTypecheckCacheDirectory(packageDir, cacheSuffix);
   const targets = names.map(name => resolve(outputDir, `tsconfig.${name}.json`));
   for (let index = 0; index < names.length; index++) {
     const target = targets[index];
@@ -430,10 +520,8 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
       extends: resolve(packageDir, `tsconfig.${names[index]}.json`),
       compilerOptions: {
         ...(index >= sourceNames.length ? testOptionOverrides[index - sourceNames.length] : {}),
-        ...(hasWorkspaceDeclarationPaths ? {
-          paths: Object.fromEntries(Object.entries(projects[index].parsed.options.paths).map(([name, targets]) => [name,
-            targets.map(target => resolve(projects[index].parsed.options.baseUrl ?? projects[index].parsed.options.pathsBasePath, target))])),
-        } : {}),
+        ...sourceTypecheckCompilerOptions(projects[index].parsed.options,
+          resolve(packageDir, `tsconfig.${names[index]}.json`), workspaceSources),
         ...(cacheSuffix && projects[index].parsed.options.outDir
           ? { outDir: `${projects[index].parsed.options.outDir}${cacheSuffix}` } : {}),
       },
@@ -457,10 +545,24 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const inventory = results.map((config, index) => ({ project: names[index], files: config.files.length, configPath: targets[index] }));
   // Coverage must observe the same editor roots that this invocation assigned.
   // Files created during graph traversal belong to the next invocation.
-  inventory.baseline = { configPath: originalConfigPath, fileNames: [...originalRoots] };
-  inventory.foreignProjects = [...foreignProjects.values()].map(project => ({ ...project,
-    ambientInputs: project.ambientInputs.filter(file => !missingFiles.has(file)),
-    files: [...project.files].filter(file => !missingFiles.has(file)).sort() }));
+  inventory.baseline = { configPath: originalConfigPath,
+    fileNames: [...new Set([...originalRoots, ...existingTests])].filter(file => !missingFiles.has(file)) };
+  inventory.sourceReferences = new Map(sourceNames.map((name, index) => [targets[index],
+    results[index].files.flatMap(file => ownership.sourceReferences.get(resolve(packageDir, file)) ?? [])]));
+  inventory.foreignProjects = ownership.foreignProjects.map(project => {
+    const ambientInputs = project.ambientInputs.filter(file => !missingFiles.has(file));
+    const files = [...project.files].filter(file => !missingFiles.has(file)
+      && (!/[\\/]node_modules[\\/]/.test(file) || contributesAmbientTypes(file, readSource))).sort();
+    const imports = importsByOwner.get(project.configPath);
+    const selected = new Set(typeImportsByOwner.get(project.configPath));
+    for (const file of [...files, ...ambientInputs]) {
+      for (const name of imports?.get(file) ?? []) selected.add(name);
+    }
+    return { ...project, files, ambientInputs, workspaceImports: selected, observedDistImports,
+      ambientDependencies: contextualImports.get(project.configPath) };
+  });
+  inventory.workspaceImports = workspaceImports;
+  inventory.observedDistImports = observedDistImports;
   inventory.testContexts = testContexts;
   inventory.consumerPrimaryAmbientInputs = consumerPrimaryAmbientInputs;
   return inventory;
@@ -479,6 +581,8 @@ export async function prepareDerivedTypecheckProjects(projects, cwd, { names, de
     if (project.args) project.args = project.args.map((arg, argIndex) => ['--project', '-p'].includes(project.args[argIndex - 1])
       ? target : arg.startsWith('--project=') ? `--project=${target}` : arg);
     project.project = target;
+    project.workspaceImports = inventory.workspaceImports;
+    project.observedDistImports = inventory.observedDistImports;
   }
   process.stderr.write(`[typescript] derived ${basename(packageDir)} partitions: ${inventory.map(({ project, files }) => `${project}=${files}`).join(', ')}\n`);
   return inventory;

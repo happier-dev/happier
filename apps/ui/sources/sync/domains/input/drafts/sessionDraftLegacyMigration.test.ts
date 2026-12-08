@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacySessionDraftMigrationCompleteKey } from '@/sync/domains/state/sessionLocalStateKeys';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { SessionDraftRepository } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 const state = vi.hoisted(() => ({
@@ -20,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/sync/domains/state/persistence', () => ({
+    hasRetainedLegacySessionDraftSources: () => Object.keys(state.sessionDrafts).length + Object.keys(state.draftValues).length > 0 || state.newDraft !== null,
     loadSessionDrafts: () => state.sessionDrafts,
     saveSessionDrafts: mocks.saveSessionDrafts,
     loadNewSessionDraft: () => state.newDraft,
@@ -65,12 +68,35 @@ const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
 
 describe('migrateLegacySessionDrafts', () => {
     beforeEach(() => {
+        getPersistenceStorage().delete(legacySessionDraftMigrationCompleteKey(scope));
         state.sessionDrafts = {};
         state.draftValues = {};
         state.newDraft = null;
         state.acknowledged = false;
         state.repository = null;
         vi.clearAllMocks();
+    });
+
+    it('projects two legacy drafts before usability and flushes once after launch', async () => {
+        state.acknowledged = true;
+        state.sessionDrafts = { 'session-a': 'First retained draft', 'session-b': 'Second retained draft' };
+        vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+        const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+        try {
+            await migrateLegacySessionDrafts(scope);
+            expect(mocks.writeExisting.mock.calls.map(([input]) => input.patch.text)).toEqual([
+                'First retained draft', 'Second retained draft',
+            ]);
+            expect(mocks.flush).toHaveBeenCalledTimes(0);
+            expect(Object.keys(state.sessionDrafts)).toHaveLength(2);
+            finishLaunchCurtain();
+            await vi.waitFor(() => expect(Object.keys(state.sessionDrafts)).toHaveLength(0));
+            await migrateLegacySessionDrafts(scope);
+            expect(mocks.flush).toHaveBeenCalledTimes(2);
+        } finally {
+            finishLaunchCurtain();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('normalizes the predecessor positionless Session draft through the migration writer', async () => {
@@ -81,7 +107,7 @@ describe('migrateLegacySessionDrafts', () => {
         // The source mention is its structuredInputMentions.test.ts:158-164 fixture.
         state.sessionDrafts = { 'legacy-inline': 'Compare @session:fix-startup-v4a0a7 then @session:fix-startup-v4a0a7' };
         state.draftValues = JSON.parse('{"legacy-inline":{"structuredInput.mentions":{"v":1,"lastEditedAt":1,"value":[{"kind":"session","tokenText":"@session:fix-startup-v4a0a7","sessionId":"cmslj08960ku1tmhrd0v4a0a7","label":"Fix Detached Dev Stack Startup"},{"kind":"session","tokenText":"@session:fix-startup-v4a0a7","sessionId":"cmslj08960ku1tmhrd0v4a0a7","label":"Fix Detached Dev Stack Startup"}]}}}');
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
         expect(mocks.writeExisting).toHaveBeenCalledWith(expect.objectContaining({ patch: expect.objectContaining({
             text: 'Compare [Fix Detached Dev Stack Startup](happier-ref:session:cmslj08960ku1tmhrd0v4a0a7) then [Fix Detached Dev Stack Startup](happier-ref:session:cmslj08960ku1tmhrd0v4a0a7)',
             mentions: expect.arrayContaining([
@@ -96,10 +122,10 @@ describe('migrateLegacySessionDrafts', () => {
         const actual = await vi.importActual<typeof import('@/sync/ops/sessionDrafts/sessionDraftRepository')>(
             '@/sync/ops/sessionDrafts/sessionDraftRepository',
         );
-        const { createSessionDraftPrivatePayloadV2 } = await import('@happier-dev/protocol');
+        const { createSessionDraftPrivatePayloadV2} = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
         const values = new Map<string, string>();
         state.repository = actual.createSessionDraftRepository({ scope, syncEnabled: false,
-            storage: { getString: key => values.get(key), set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); } },
+            storage: { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); } },
             cipher: { seal: async (address, document) => ({ t: 'plain', v: createSessionDraftPrivatePayloadV2(address, document) }),
                 open: async (_address, content) => content.t === 'plain' ? content.v.document : null },
         });
@@ -111,7 +137,7 @@ describe('migrateLegacySessionDrafts', () => {
                 presentation: { ...attachment.presentation, retired: true } }],
         } } };
         Reflect.set(state.draftValues['session-a']!, 'toString', { v: 1, lastEditedAt: 1, value: 'retired field' });
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
         expect(state.repository.getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'session-a' })?.composer)
             .toMatchObject({ text: { value: 'Keep draft' }, attachments: { value: [attachment] } });
     });
@@ -157,7 +183,7 @@ describe('migrateLegacySessionDrafts', () => {
             updatedAt: 10,
         };
 
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
 
         expect(mocks.writeExisting).toHaveBeenCalledWith(expect.objectContaining({
             scope,
@@ -220,7 +246,7 @@ describe('migrateLegacySessionDrafts', () => {
             agentType: 'codex', permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 10,
         };
 
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
 
         expect(state.sessionDrafts).toEqual({});
         expect(state.draftValues).toEqual({});
@@ -262,7 +288,7 @@ describe('migrateLegacySessionDrafts', () => {
                 { kind: 'vendorPlugin', tokenText: '@a', vendorPluginRef: 42 },
             ],
         } } };
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
         expect(state.sessionDrafts).toEqual({ 'session-a': '@a' });
         expect(state.draftValues).toHaveProperty('session-a');
         expect(mocks.writeExisting).toHaveBeenCalledWith(expect.objectContaining({ patch: {
@@ -288,12 +314,12 @@ describe('migrateLegacySessionDrafts', () => {
         const actual = await vi.importActual<typeof import('@/sync/ops/sessionDrafts/sessionDraftRepository')>(
             '@/sync/ops/sessionDrafts/sessionDraftRepository',
         );
-        const { createSessionDraftPrivatePayloadV2 } = await import('@happier-dev/protocol');
+        const { createSessionDraftPrivatePayloadV2} = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
         const values = new Map<string, string>();
         // Storage, encryption and remote transport are system boundaries; the repository and migration logic are real.
         const repository = actual.createSessionDraftRepository({
             scope, syncEnabled: true,
-            storage: { getString: key => values.get(key), set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); } },
+            storage: { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); } },
             cipher: { seal: async (address, document) => ({ t: 'plain', v: createSessionDraftPrivatePayloadV2(address, document) }),
                 open: async (_address, content) => content.t === 'plain' ? content.v.document : null },
             transport: { read: async () => ({ status: 'absent' }), list: async () => ({ items: [] }),
@@ -315,7 +341,7 @@ describe('migrateLegacySessionDrafts', () => {
         const oldCanonicalDocument = repository.getSessionDraftSnapshot(scope, address)?.document;
         state.sessionDrafts = { 'session-a': text };
         state.draftValues = { 'session-a': { 'structuredInput.mentions': { v: 1, lastEditedAt: 1, value: legacy } } };
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
         expect(state.sessionDrafts).toEqual({ 'session-a': text });
         expect(state.draftValues).toHaveProperty('session-a');
         expect(state.draftValues['session-a']['structuredInput.mentions'].value).toEqual(legacy);
@@ -323,7 +349,7 @@ describe('migrateLegacySessionDrafts', () => {
         repository.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { text: 'Edited canonical draft' } });
         await repository.flushSessionDraft({ scope, address });
         const editedCanonicalDocument = repository.getSessionDraftSnapshot(scope, address)?.document;
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
         expect(repository.getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe('Edited canonical draft');
         expect(state.sessionDrafts).toEqual({ 'session-a': text });
         expect(state.draftValues).toHaveProperty('session-a');
@@ -333,7 +359,7 @@ describe('migrateLegacySessionDrafts', () => {
         repository.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { text, mentions: parseLegacySessionDraftMentions(legacy, text).mentions } });
         await repository.flushSessionDraft({ scope, address });
         const correctlyCapturedDocument = repository.getSessionDraftSnapshot(scope, address)?.document;
-        await migrateLegacySessionDrafts(scope);
+        await (await migrateLegacySessionDrafts(scope)).settlement;
         expect(state.sessionDrafts).toEqual({});
         expect(state.draftValues).toEqual({});
         expect(repository.getSessionDraftSnapshot(scope, address)?.document).toEqual(correctlyCapturedDocument);

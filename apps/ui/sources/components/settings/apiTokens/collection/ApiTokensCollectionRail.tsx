@@ -1,5 +1,8 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -12,6 +15,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ApiTokenRow } from '../ApiTokenRow';
+import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { useApiTokenGrantNames } from '../grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from '../useApiTokenOperations';
 import { useApiTokenSettingsClock } from '../useApiTokenSettingsClock';
@@ -27,22 +31,25 @@ import { useApiTokenSettingsScopeController } from './ApiTokenSettingsScope';
 export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRail() {
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
+    const selection = useApiTokenListSelection(state.tokens);
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const selectedId = resolveSelectedApiTokenId(pathname);
-    const names = useApiTokenGrantNames();
+    const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
     const nowMs = useApiTokenSettingsClock(state.tokens, useHostActivelyViewed());
     const operations = useApiTokenOperations(controller);
     const busy = state.phase === 'loading' || state.createPending || state.operation !== null;
 
-    const open = React.useCallback((token: AccountApiTokenSummaryV1) => {
+    usePublishPageCreateAction(busy ? null : { label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-rail-create', onPress: operations.create });
+    const open = React.useCallback((token: ApiTokenSettingsToken) => {
         const href = apiTokenRowHref(token);
         // Switching tokens replaces the open detail; an embed opens in its own collection.
-        const result = runGuardedNavigation(() => (token.embedConfig !== null ? router.push(href as never) : router.replace(href as never)));
+        const result = runGuardedNavigation(() => (token.embedConfig !== null ? router.push(href) : router.replace(href)));
         if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.open' });
     }, [router]);
 
     return (
+        <CollectionRowSelectionScope store={selection}>
         <CollectionList
             testID="settings-api-tokens-rail"
             title={t('settingsApiTokens.title')}
@@ -50,6 +57,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
             headerAction={(
                 <IconButton
                     testID="settings-api-tokens-rail-create"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     variant="plain"
                     accessibilityLabel={t('settingsApiTokens.create.button')}
@@ -84,6 +92,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                 <ApiTokenRow
                     key={token.tokenId}
                     token={token}
+                                    multiSelection={selection}
                     names={names}
                     nowMs={nowMs}
                     variant="rail"
@@ -91,6 +100,9 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                     onPress={open}
                 />
             ))}
+            <SelectionActionBarReserve store={selection} />
         </CollectionList>
+        <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />
+        </CollectionRowSelectionScope>
     );
 });

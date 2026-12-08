@@ -1,4 +1,4 @@
-import { resolveUsageCalendarInstant, summarizeUsageRunLengthObservations,
+import { PUBLIC_PROFILE_FACT_FIELDS_V1, resolveUsageCalendarInstant, summarizeUsageRunLengthObservations,
   type PublicProfileSnapshotV1, type PublicProfileViewV1 } from '@happier-dev/plugin-sdk';
 import type { UsageAgentShare, UsageConstellationModel, UsageRiverModel, UsageShippedModel } from '../presentation/usage/charts/UsageAgentsCharts.js';
 import type { UsageDaylightModel, UsageWeekHourModel } from '../presentation/usage/charts/UsageRhythmEncodings.js';
@@ -27,7 +27,7 @@ export function projectPublicUsageRecords(snapshot: PublicProfileSnapshotV1,
   format: (kind: PublicUsageRecordKind, value: number) => Omit<UsageRecordsModel[number], 'id'>): UsageRecordsModel {
   const { facts } = snapshot;
   const rows: UsageRecordsModel[number][] = [];
-  for (const kind of ['activeDays', 'currentStreakDays', 'bestStreakDays', 'peakParallel'] as const) {
+  for (const kind of ['activeDays', 'currentStreakDays', 'bestStreakDays', 'peakParallel', 'mergedPrs'] as const) {
     const value = facts[kind];
     if (value !== undefined) rows.push({ id: kind, ...format(kind, value) });
   }
@@ -81,19 +81,20 @@ export function projectPublicUsageChartModels(snapshot: PublicProfileSnapshotV1,
   });
   const runLength: UsageRunLengthModel | null = distribution === null ? null : { rows: distribution.byAgent.map(row => ({ agentId: row.agentId,
     samples: row.sampleCount, medianMs: row.medianMs, p90Ms: row.p90Ms, durationsMs: row.durationsMs })), openCount: null, croppedCount: null };
+  const summary: PublicUsageChartModels['summary'] = Object.fromEntries(
+    (['tokens', 'activeDays', 'agentTimeMs', 'mergedPrs', 'currentStreakDays', 'bestStreakDays', 'peakParallel'] as const).flatMap(kind => {
+      const value = facts[kind];
+      // Coverage has already passed the publication owner's same consent projection as the facts.
+      return value !== undefined || snapshot.fieldCoverage[PUBLIC_PROFILE_FACT_FIELDS_V1[kind]]
+        ? [[kind, value ?? null] as const] : [];
+    }));
   return {
-    summary: {
-      ...(facts.tokens === undefined ? {} : { tokens: facts.tokens }),
-      ...(facts.activeDays === undefined ? {} : { activeDays: facts.activeDays }),
-      ...(facts.agentTimeMs === undefined ? {} : { agentTimeMs: facts.agentTimeMs }),
-      ...(facts.mergedPrs === undefined ? {} : { mergedPrs: facts.mergedPrs }),
-      ...(facts.currentStreakDays === undefined ? {} : { currentStreakDays: facts.currentStreakDays }),
-      ...(facts.bestStreakDays === undefined ? {} : { bestStreakDays: facts.bestStreakDays }),
-      ...(facts.peakParallel === undefined ? {} : { peakParallel: facts.peakParallel }),
-    },
+    summary,
+    ...(facts.tokensFromParts ? { tokensFromParts: true } : {}),
     coverage: snapshot.coverage,
     highlights: facts.highlights ?? null,
-    footprint: facts.footprint === undefined ? null : { ...(facts.tokens === undefined ? {} : { accountedTokens: facts.tokens }) },
+    footprint: facts.footprint === undefined ? null : { ...(facts.tokens === undefined ? {} : { accountedTokens: facts.tokens }),
+      ...(facts.tokensFromParts ? { tokensFromParts: true } : {}) },
     sourceShares: facts.sourceSplit ?? null,
     agentMix: facts.agentMix ?? null,
     sky,
@@ -121,7 +122,10 @@ export function projectPublicUsageChartModels(snapshot: PublicProfileSnapshotV1,
       coverage: snapshot.fieldCoverage.machineKinds ?? { status: 'unavailable', method: 'unknown' } },
     projects: { links: metadata?.projects ?? null },
     atmosphere: facts.weeklyPeakParallel === undefined ? null : { weeks: facts.weeklyPeakParallel,
-      ...(facts.peakParallel === undefined ? {} : { peakParallel: facts.peakParallel }) },
+      ...(facts.peakParallel === undefined ? {} : {
+        peakParallel: facts.peakParallel,
+        ...(snapshot.fieldCoverage.peakParallel?.status === 'partial' ? { peakParallelPartial: true } : {}),
+      }) },
     galaxy: runLength,
     peak: facts.peakParallel ?? null,
   };

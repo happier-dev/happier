@@ -1,9 +1,11 @@
 import type { Theme } from '@/theme';
 import Color from 'color';
 import { HAPPIER_SKELETON_INK_ALPHA } from '@happier-dev/plugin-ui/environment';
-import { buildRaisedEdgeColors, deriveRaisedEdgeInk, deriveSurfaceFinishInk } from '../raisedEdge';
+import { buildRaisedEdgeColorsWithPaint, deriveRaisedEdgeInk, resolveSurfaceFinishPaint, type RaisedSurfacePaints } from '../raisedEdge';
 import { createVerticalGradient } from '../verticalGradient';
 import { deriveHoverInk, deriveSelectionFocusInk } from '../selectionInk';
+import { deriveTraySurface, deriveWarmSurface } from '../warmSurface';
+import { deriveThemePaint, fixedThemePaint, tokenThemePaint, type ThemePaint } from './themePaint';
 
 type ThemeControlGradient = Theme['colors']['button']['primary']['gradient'];
 
@@ -56,11 +58,18 @@ const deriveFeedCardBackground = (theme: Theme, baseTheme: Theme): string => {
     return theme.colors.surface.elevated;
 };
 
+export const resolveGlassComposerPaint = (theme: Theme, baseTheme: Theme): ThemePaint => {
+    const surface = theme.dark ? 'elevated' : 'base';
+    return theme.colors.surface[surface] === baseTheme.colors.surface[surface]
+        ? fixedThemePaint(theme.colors.glass.composerSurface)
+        : deriveThemePaint([tokenThemePaint(theme, theme.dark ? 'surface.elevated' : 'surface.base')], color => color);
+};
+
 // An edge ink the profile set explicitly is kept as set; otherwise it follows the profile's own text ink.
-const deriveRaisedEdgeInkForProfile = (theme: Theme, baseTheme: Theme): string => (
+export const resolveRaisedEdgeInkPaint = (theme: Theme, baseTheme: Theme): ThemePaint => (
     theme.colors.effect.surfaceHighlight !== baseTheme.colors.effect.surfaceHighlight
-        ? theme.colors.effect.surfaceHighlight
-        : deriveRaisedEdgeInk(theme.colors.text.primary, theme.dark)
+        ? tokenThemePaint(theme, 'effect.surfaceHighlight')
+        : deriveThemePaint([tokenThemePaint(theme, 'text.primary')], ink => deriveRaisedEdgeInk(ink, theme.dark))
 );
 
 // Loading placeholders take the profile's own text ink at the shared strength (`@happier-dev/plugin-ui/environment`
@@ -72,24 +81,51 @@ const deriveSkeletonInk = (theme: Theme, explicitOverrides: ReadonlySet<string>)
         : Color(theme.colors.text.primary).alpha(HAPPIER_SKELETON_INK_ALPHA).rgb().string()
 );
 
-export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverrides: ReadonlySet<string> = new Set()): Theme => {
-    const raisedEdgeInk = deriveRaisedEdgeInkForProfile(theme, baseTheme);
+export type ResolvedThemePaints = RaisedSurfacePaints & Readonly<{
+    glassComposer: ThemePaint;
+    selectedFocused: ThemePaint;
+    selectedUnfocused: ThemePaint;
+    hover: ThemePaint;
+    edgeHighlight: ThemePaint;
+    edgeFinish: ThemePaint;
+}>;
+
+export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverrides: ReadonlySet<string> = new Set()): Theme => (
+    deriveThemeColorsWithPaint(theme, baseTheme, explicitOverrides).theme
+);
+
+export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
+    explicitOverrides: ReadonlySet<string> = new Set()): Readonly<{ theme: Theme; paint: ResolvedThemePaints }> {
+    const raisedEdgeInk = resolveRaisedEdgeInkPaint(theme, baseTheme);
     const finishInk = explicitOverrides.has('effect.surfaceFinish')
-        ? theme.colors.effect.surfaceFinish
-        : deriveSurfaceFinishInk(theme.colors, theme.dark);
+        ? tokenThemePaint(theme, 'effect.surfaceFinish')
+        : resolveSurfaceFinishPaint(theme.colors, theme.dark);
+    const glassComposer = resolveGlassComposerPaint(theme, baseTheme);
+    const text = tokenThemePaint(theme, 'text.primary');
+    const selectedFocused = deriveThemePaint([text], ink => deriveSelectionFocusInk(ink, theme.dark).focused);
+    const selectedUnfocused = deriveThemePaint([text], ink => deriveSelectionFocusInk(ink, theme.dark).unfocused);
+    const hover = deriveThemePaint([text], ink => deriveHoverInk(ink, theme.dark));
+    const actionRequired = deriveStatusColor(theme.colors.state.warning.foreground,
+        baseTheme.colors.state.warning.foreground, theme.colors.status.actionRequired);
+    const edge = buildRaisedEdgeColorsWithPaint(theme.colors, raisedEdgeInk.color, theme.dark, finishInk.color);
     // Existing profiles authored the shared foreground. Keep that choice exact unless they
     // explicitly set the new text role, even when its value equals the default.
-    const statusText = (variant: 'success' | 'warning' | 'attention' | 'danger' | 'info' | 'neutral') => (
+    const statusText = (variant: 'success' | 'warning' | 'attention' | 'danger' | 'info' | 'neutral' | 'active') => (
         explicitOverrides.has(`state.${variant}.textForeground`)
             ? theme.colors.state[variant].textForeground
             : explicitOverrides.has(`state.${variant}.foreground`)
                 ? theme.colors.state[variant].foreground
                 : deriveStatusColor(theme.colors.state[variant].foreground, baseTheme.colors.state[variant].foreground, theme.colors.state[variant].textForeground)
     );
-    return {
+    return { paint: { ...edge.paint, glassComposer, selectedFocused, selectedUnfocused, hover,
+        edgeHighlight: raisedEdgeInk, edgeFinish: finishInk }, theme: {
         ...theme,
         colors: {
             ...theme.colors,
+            glass: {
+                ...theme.colors.glass,
+                composerSurface: glassComposer.color,
+            },
             state: {
                 ...theme.colors.state,
                 success: { ...theme.colors.state.success, textForeground: statusText('success') },
@@ -100,23 +136,28 @@ export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverri
                 danger: { ...theme.colors.state.danger, textForeground: statusText('danger') },
                 info: { ...theme.colors.state.info, textForeground: statusText('info') },
                 neutral: { ...theme.colors.state.neutral, textForeground: statusText('neutral') },
+                active: { ...theme.colors.state.active, textForeground: statusText('active') },
             },
             surface: {
                 ...theme.colors.surface,
                 skeleton: deriveSkeletonInk(theme, explicitOverrides),
                 // The open tab's fills always follow the profile's own text ink.
-                selectedFocused: deriveSelectionFocusInk(theme.colors.text.primary, theme.dark).focused,
-                selectedUnfocused: deriveSelectionFocusInk(theme.colors.text.primary, theme.dark).unfocused,
+                selectedFocused: selectedFocused.color,
+                selectedUnfocused: selectedUnfocused.color,
                 // Hover follows the profile's own text ink too, always a lighter touch than its selection.
-                hover: deriveHoverInk(theme.colors.text.primary, theme.dark),
+                hover: hover.color,
+                // The warm stone follows the profile's own amber and elevated surface.
+                warm: deriveWarmSurface(actionRequired, theme.colors.surface.elevated, theme.dark),
+                // The attention tray follows the profile's own composer fill and text ink.
+                tray: deriveTraySurface(glassComposer.color, theme.colors.text.primary),
             },
             effect: {
                 ...theme.colors.effect,
-                surfaceHighlight: raisedEdgeInk,
-                surfaceFinish: finishInk,
+                surfaceHighlight: raisedEdgeInk.color,
+                surfaceFinish: finishInk.color,
             },
             // Always re-derived: every border role's raised colour follows the profile's borders and ink.
-            edge: buildRaisedEdgeColors(theme.colors, raisedEdgeInk, theme.dark, finishInk),
+            edge: edge.colors,
             button: {
                 ...theme.colors.button,
                 primary: {
@@ -128,11 +169,22 @@ export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverri
                 ...theme.colors.fab,
                 gradient: deriveFabGradient(theme, baseTheme),
             },
-            // The selected dot sits inside an unfilled ring on the row's own surface, so it takes the
-            // ring's selection ink. A dot the profile set explicitly is kept as set.
+            // On-state follows the profile's own ink and inverse surface. Deliberate custom
+            // control overrides remain exact, like every other editable colour role.
+            switch: {
+                ...theme.colors.switch,
+                track: { ...theme.colors.switch.track,
+                    active: explicitOverrides.has('control.switch.track.active') ? theme.colors.switch.track.active : theme.colors.text.primary },
+                thumb: { ...theme.colors.switch.thumb,
+                    active: explicitOverrides.has('control.switch.thumb.active') ? theme.colors.switch.thumb.active : theme.colors.surface.base,
+                    // Existing custom thumb overrides historically applied in both positions.
+                    off: !explicitOverrides.has('control.switch.thumb.off') && explicitOverrides.has('control.switch.thumb.active')
+                        ? theme.colors.switch.thumb.active : theme.colors.switch.thumb.off },
+            },
             radio: {
                 ...theme.colors.radio,
-                dot: explicitOverrides.has('control.radio.dot') ? theme.colors.radio.dot : theme.colors.radio.active,
+                active: explicitOverrides.has('control.radio.active') ? theme.colors.radio.active : theme.colors.text.primary,
+                dot: explicitOverrides.has('control.radio.dot') ? theme.colors.radio.dot : theme.colors.surface.base,
             },
             segmentedControl: {
                 ...theme.colors.segmentedControl,
@@ -151,11 +203,7 @@ export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverri
                     baseTheme.colors.state.success.foreground,
                     theme.colors.status.connected,
                 ),
-                actionRequired: deriveStatusColor(
-                    theme.colors.state.warning.foreground,
-                    baseTheme.colors.state.warning.foreground,
-                    theme.colors.status.actionRequired,
-                ),
+                actionRequired,
                 connecting: deriveStatusColor(
                     theme.colors.state.info.foreground,
                     baseTheme.colors.state.info.foreground,
@@ -178,5 +226,5 @@ export const deriveThemeColors = (theme: Theme, baseTheme: Theme, explicitOverri
                 ),
             },
         },
-    };
-};
+    } };
+}

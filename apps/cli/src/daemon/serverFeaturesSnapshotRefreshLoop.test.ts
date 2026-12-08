@@ -1,10 +1,78 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshotRefreshLoop';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
+import { createLocalServicesDaemonFeatureGate } from './local/services/featureGate';
 
 describe('startServerFeaturesSnapshotRefreshLoop', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('delivers a server feature flip to snapshot consumers at the next connection refresh', async () => {
+    let enabled = true;
+    // HTTP is the external boundary; the store, refresh loop and feature gate are real.
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      features: { localServices: { enabled } }, capabilities: {},
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+    const store = createServerUrlServerFeaturesSnapshotStore({
+      serverUrl: 'https://daemon-home.test', token: 'fixture-token',
+    });
+    const loop = startServerFeaturesSnapshotRefreshLoop({
+      refresh: async () => { await store.refresh(); },
+      hasReadySnapshot: () => store.getSnapshot()?.status === 'ready',
+      isTransitionActive: store.isRefreshTransitionActive,
+      transitionIntervalMs: 30_000,
+    });
+    const gate = createLocalServicesDaemonFeatureGate({
+      env: {}, resolveServerFeaturesSnapshot: store.getSnapshot,
+    });
+    try {
+      await loop.refresh();
+      await gate.refresh();
+      expect(gate.isEnabled('localServices')).toBe(true);
+      // The late startup consumer registers after the first Home observation has settled.
+      await loop.refresh({ ifUnavailable: true });
+      expect(fetch).toHaveBeenCalledOnce();
+      enabled = false;
+      await gate.refresh();
+      expect(gate.isEnabled('localServices')).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      // startDaemon's onMachineConnectionOnline calls this existing lifecycle owner.
+      await loop.refresh();
+      await gate.refresh();
+      expect(gate.isEnabled('localServices')).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      loop.stop();
+    }
+  });
+
+  it('lets a late startup consumer retry an unavailable feature observation', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ features: { localServices: { enabled: true } }, capabilities: {} }));
+    vi.stubGlobal('fetch', fetch);
+    const store = createServerUrlServerFeaturesSnapshotStore({
+      serverUrl: 'https://daemon-home.test', token: 'fixture-token',
+    });
+    const loop = startServerFeaturesSnapshotRefreshLoop({
+      refresh: async () => { await store.refresh(); },
+      hasReadySnapshot: () => store.getSnapshot()?.status === 'ready',
+      isTransitionActive: store.isRefreshTransitionActive,
+      transitionIntervalMs: 30_000,
+    });
+    try {
+      await loop.refresh();
+      expect(store.getSnapshot()?.status).toBe('error');
+      await loop.refresh({ ifUnavailable: true });
+      expect(store.getSnapshot()?.status).toBe('ready');
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      loop.stop();
+    }
   });
 
   it('parks after Home indexing settles and refreshes on the next connection change', async () => {
@@ -15,11 +83,14 @@ describe('startServerFeaturesSnapshotRefreshLoop', () => {
     });
     const loop = startServerFeaturesSnapshotRefreshLoop({
       refresh,
+      hasReadySnapshot: () => true,
       isTransitionActive: () => transitionActive,
       transitionIntervalMs: 30_000,
     });
 
     await vi.runAllTicks();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await loop.refresh({ ifUnavailable: true });
     expect(refresh).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(29_999);
     expect(refresh).toHaveBeenCalledTimes(1);

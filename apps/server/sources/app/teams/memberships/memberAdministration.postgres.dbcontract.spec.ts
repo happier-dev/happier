@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { getTeamMemberForActorInTx, listTeamMembersForActorInTx } from "./memberAdministration";
@@ -7,12 +6,15 @@ import { listTeamsForActorInTx } from "../queries";
 import { readTeamSummaryForActorInTx } from "../lifecycle";
 import { listTeamInvitationsForActorInTx } from "../invitations/invitationService";
 import { listTeamGroupsForActorInTx } from "../groups/groupService";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from "@/storage/prisma";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team member admitted-context read cost (PostgreSQL)", () => {
-    const client = new PrismaClient({ log: [{ emit: "event", level: "query" }] });
+    let client: PrismaClientType;
     let selects = 0;
-    client.$on("query", event => { if (/^\s*SELECT\b/i.test(event.query)) selects++; });
     beforeAll(async () => {
+        client = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, event => { if (/^\s*SELECT\b/i.test(event.query)) selects++; });
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error("Run only through the disposable PostgreSQL DB-contract harness");
         }
@@ -28,7 +30,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team member adm
         try {
             const ownerMembership = await client.teamMembership.create({ data: { teamId: team.id, accountId: owner!.id, role: "owner" } });
             const readerMembership = await client.teamMembership.create({ data: { teamId: team.id, accountId: reader!.id, role: "member" } });
-            const groups = Array.from({ length: 120 }, (_, index) => ({ id: randomUUID(), teamId: team.id, name: `Group ${index}`, nameKey: `group-${index}` }));
+            const groups = Array.from({ length: 120 }, (_, index) => ({ id: randomUUID(), teamId: team.id, name: storedPlainPrivateLabel(`Group ${index}`) }));
             const invitations = Array.from({ length: 120 }, () => ({ teamId: team.id, tokenHash: randomBytes(32), role: "member" as const,
                 historyAccess: "from_membership" as const, createdByAccountId: owner!.id, expiresAt: new Date("2099-01-01T00:00:00.000Z") }));
             await client.teamGroup.createMany({ data: groups.slice(0, 1) });
@@ -65,11 +67,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team member adm
             await client.teamGroup.createMany({ data: groups.slice(1) });
             await client.teamInvitation.createMany({ data: invitations.slice(1) });
             const largeOwnerCosts = await routeOwnerCosts();
+            console.info("TEAM_PAGE_OWNER_PHYSICAL_SELECTS", { fixture: { members: [2, 122], invitations: [1, 120], groups: [1, 120] }, small: smallOwnerCosts, large: largeOwnerCosts });
             const large = await page();
             selects = 0;
             const detail = await client.$transaction(tx => getTeamMemberForActorInTx(tx, { teamId: team.id, actorAccountId: owner!.id, membershipId: readerMembership.id }), { isolationLevel: "RepeatableRead" });
             const detailSelects = selects;
             expect(detail).toMatchObject({ ok: true, value: { id: readerMembership.id, capabilities: { suspend: true } } });
+            console.info("TEAM_MEMBERS_ADMITTED_CONTEXT_COST", { members: [2, 122], pageSelects: [small.selects, large.selects], detailSelects });
             expect([small.selects, large.selects, detailSelects]).toEqual([6, 6, 6]);
 
             // A non-admin reader retains visibility but never gains management.

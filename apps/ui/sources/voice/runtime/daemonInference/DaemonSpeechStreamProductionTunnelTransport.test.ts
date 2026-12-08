@@ -1,18 +1,21 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
-  DirectRouteGrantRequestV2Schema, MACHINE_PLAIN_DATA_KEY_MARKER,
-  MachineLiveStreamRelayCapsV1Schema, PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
-  PEER_TCP_TUNNEL_STREAM_PATH, PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
-  PEER_TCP_TUNNEL_RELAY_AUTHORIZATION_AUDIENCE_V1, PeerTcpTunnelRelayEnvelopeSchema,
-  createPeerApplicationAuthorityDigestV1, createSpeechTranscriptionApplicationAuthorityDigestV1,
-  deriveBoxPublicKeyFromSeed, encodeBase64, decodeBase64, openEncryptedDataKeyEnvelopeV1,
-  decodePeerApplicationEncryptedFrameV1, encodePeerApplicationEncryptedFrameV1,
-  createPeerApplicationEncryptionAadV1, createPeerApplicationEncryptionNonceV1,
-  PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1,
+  DirectRouteGrantRequestV2Schema} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
+import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
+import {
+  MachineLiveStreamRelayCapsV1Schema} from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2} from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
+import {
+  PEER_TCP_TUNNEL_STREAM_PATH} from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
+import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, PeerTcpTunnelRelayEnvelopeSchema} from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
+import {
+  PEER_TCP_TUNNEL_RELAY_AUTHORIZATION_AUDIENCE_V1,
   type PeerTcpTunnelRelayAuthorizationV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorizationSchemas';
+import { createSpeechTranscriptionApplicationAuthorityDigestV1 } from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import type { DaemonVoiceInferenceSttStreamChunkResponse } from '@happier-dev/protocol';
 import {
   decodePeerTcpTunnelBinarySubstreamFrame, decodePeerTcpTunnelBinaryFrameForSession,
   encodePeerTcpTunnelBinaryFrameForSubstream, type PeerTcpTunnelFrame,
@@ -41,10 +44,10 @@ const { createMachineFixture, waitForTestEvent } = await import('@/dev/testkit')
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { storage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
-const { openAes256GcmBytes, sealAes256GcmBytes } = await import('@/encryption/aes256GcmBytes');
 const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
-const { openProductionVoiceMediaTunnel, createProductionDaemonSpeechStreamingSttTransport } = await import('./DaemonSpeechStreamProductionTunnelTransport');
+const { openProductionVoiceMediaTunnel, createProductionDaemonSpeechStreamingSttTransport, resetProductionVoiceMediaDirectRouteFailures } = await import('./DaemonSpeechStreamProductionTunnelTransport');
 const { daemonSpeechStreamDiagnostics } = await import('./daemonSpeechStreamDiagnostics');
 const { installDaemonSpeechStreamQaRouteRequirement } = await import('./daemonSpeechStreamQaRouteRequirement');
 
@@ -54,6 +57,8 @@ const PORT = 3005;
 const FORMAT = { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' } as const;
 const originalState = { settings: storage.getState().settings, machines: storage.getState().machines,
   machineListByServerId: storage.getState().machineListByServerId };
+const originalAppliedServer = getAppliedActiveServerSnapshot();
+const originalRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let direct = true;
 let relay = true;
@@ -63,16 +68,21 @@ let startFailure: 'response' | 'throw' | null = null;
 let finishFailure = false;
 let cancelFailure: 'runtime_unavailable' | 'stream_not_found' | null = null;
 let closeFailure = false;
-let confirmation: string = PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1;
 let relayDenial = false;
 let grantFailure = false;
 let holdGrantResponse: ((signal: AbortSignal | null) => Promise<void>) | null = null;
+let holdOpenResponse: ((signal: AbortSignal | null, response: Response) => Promise<Response>) | null = null;
+let holdFeaturesResponse: ((signal: AbortSignal | null) => Promise<void>) | null = null;
+let holdRelayConnect: ((boundary: typeof network.socketBoundaries[number]) => void) | null = null;
 let authorization: PeerTcpTunnelRelayAuthorizationV2 | null = null;
-const recipientSeed = new Uint8Array(32).fill(11);
-const recipientKey = encodeBase64(deriveBoxPublicKeyFromSeed(recipientSeed), 'base64url');
-let installedKey: Uint8Array | null = null;
+/**
+ * Plain Accounts only: this harness has no E2EE Machine-row fixture, so keyed
+ * streams are pinned by the composed relay and tunnel unit tests (review F2).
+ */
+let accountE2ee = false;
 let highestAcknowledgedInput = -1;
-let holdPcmResponse: ((encodedBytes: number) => Promise<void>) | null = null;
+let streamGeneration = 7;
+let holdPcmResponse: ((encodedBytes: number) => Promise<void | DaemonVoiceInferenceSttStreamChunkResponse>) | null = null;
 const grants: unknown[] = [];
 const opens: unknown[] = [];
 const receivedPcm: Uint8Array[] = [];
@@ -97,65 +107,34 @@ function publishFeatures() {
   primeServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId,
     snapshot: { status: 'ready', features: features() } });
 }
-function selectMachine(hasEndpoint = true, httpPort: number | null = PORT) {
-  const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now(), daemonState: {
+function selectMachine(hasEndpoint = true, httpPort: number | null = PORT, machineId = 'machine-1') {
+  const machine = createMachineFixture({ id: machineId, activeAt: Date.now(),
+    // A Sync-projected Machine always carries its storage mode; Plain Accounts publish the plain marker.
+    ...(accountE2ee ? {} : { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, storageMode: 'plain' as const }),
+    daemonState: {
     httpPort,
     ...(hasEndpoint ? { peerMediation: { loopback: { endpoint: {
       v: 1, routeKind: 'loopback_direct', url: LOOPBACK_ORIGIN,
       endpointFingerprint: 'fingerprint-1', expiresAt: Date.now() + 600_000,
     } } } } : {}),
   } });
-  storage.setState({ machines: { ...originalState.machines, [machine.id]: machine },
-    machineListByServerId: { ...originalState.machineListByServerId, [account.home.id]: [machine] } });
+  storage.getState().applyMachines([machine], true, { sourceServerId: account.home.id });
 }
-function chunkResult(sequence: number) {
-  return { ok: true, streamId: 'stream-1', generation: 7, ackSeq: sequence,
+function chunkResult(sequence: number, generation = streamGeneration) {
+  return { ok: true, streamId: 'stream-1', generation, ackSeq: sequence,
     events: [{ type: 'partial', seq: sequence, text: 'hel', isEndpoint: false, confidence: null }] };
 }
 function finishResult(ackSeq: number) {
-  return { ok: true, streamId: 'stream-1', generation: 7, ackSeq,
+  return { ok: true, streamId: 'stream-1', generation: streamGeneration, ackSeq,
     finalText: 'hello', language: 'en', modelPackId: 'stt-pack-1', events: [] };
 }
 async function daemonResponse(substreamId: string, frame: Extract<PeerTcpTunnelFrame, { kind: 'data' }>) {
-  let responseBytes: Uint8Array;
-  if (!authorization) {
-    receivedPcm.push(frame.payload);
-    highestAcknowledgedInput = frame.sequence;
-    responseBytes = new TextEncoder().encode(JSON.stringify(chunkResult(frame.sequence)));
-  } else {
-    const encrypted = decodePeerApplicationEncryptedFrameV1(frame.payload);
-    if (!encrypted) throw new Error('Expected encrypted daemon carrier bytes');
-    if (encrypted.kind === 'install') installedKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(encrypted.encryptedDataKeyEnvelopeBase64Url!, 'base64url'),
-      recipientSecretKeyOrSeed: recipientSeed,
-    });
-    if (!installedKey) throw new Error('Missing installed daemon key');
-    const binding = authorization.payload;
-    const authorityDigest = createPeerApplicationAuthorityDigestV1(authorization);
-    const aad = (direction: 'client_to_daemon' | 'daemon_to_client') => createPeerApplicationEncryptionAadV1({
-      authorityDigest, accountId: binding.accountId, machineId: binding.targetMachineId, tunnelId: binding.tunnelId,
-      applicationKind: 'speech_transcription', applicationAttemptId: 'request-1',
-      applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('request-1'),
-      direction, streamId: 'stream-1', generation: 7, substreamId, sequence: frame.sequence, phase: encrypted.kind,
-    });
-    const plaintext = await openAes256GcmBytes({ key: installedKey,
-      nonce: createPeerApplicationEncryptionNonceV1({ direction: 'client_to_daemon', phase: encrypted.kind, sequence: frame.sequence }),
-      aad: aad('client_to_daemon'), ciphertext: decodeBase64(encrypted.ciphertextBase64Url, 'base64url') });
-    if (encrypted.kind === 'data') {
-      receivedPcm.push(plaintext);
-      highestAcknowledgedInput = frame.sequence - 1;
-      await holdPcmResponse?.(frame.payload.byteLength);
-    }
-    const reply = encrypted.kind === 'install' ? confirmation
-      : JSON.stringify(encrypted.kind === 'finish' ? finishResult(highestAcknowledgedInput) : chunkResult(frame.sequence - 1));
-    const nonce = createPeerApplicationEncryptionNonceV1({ direction: 'daemon_to_client', phase: encrypted.kind, sequence: frame.sequence });
-    const ciphertext = await sealAes256GcmBytes({ key: installedKey, nonce, aad: aad('daemon_to_client'),
-      plaintext: new TextEncoder().encode(reply) });
-    responseBytes = encodePeerApplicationEncryptedFrameV1({ v: 1, kind: encrypted.kind,
-      nonceBase64Url: encodeBase64(nonce, 'base64url'), ciphertextBase64Url: encodeBase64(ciphertext, 'base64url') });
-  }
+  const generation = streamGeneration;
+  receivedPcm.push(frame.payload);
+  highestAcknowledgedInput = frame.sequence;
+  const response = await holdPcmResponse?.(frame.payload.byteLength);
   return encodePeerTcpTunnelBinaryFrameForSubstream({ substreamId, frame: {
-    ...frame, direction: 'daemon_to_client', payload: responseBytes,
+    ...frame, direction: 'daemon_to_client', payload: new TextEncoder().encode(JSON.stringify(response ?? chunkResult(frame.sequence, generation))),
   } });
 }
 
@@ -190,15 +169,16 @@ async function mint(input: RequestInfo | URL, init?: RequestInit) {
     const open: unknown = JSON.parse(String(init?.body));
     opens.push(open);
     const tunnelId = (open as { tunnelId: string }).tunnelId;
-    return Response.json({ v: 1, tunnelId, streamPath: PEER_TCP_TUNNEL_STREAM_PATH,
+    const response = Response.json({ v: 1, tunnelId, streamPath: PEER_TCP_TUNNEL_STREAM_PATH,
       encoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2, initialWindowBytes: 1_048_576, maxFrameBytes: 65_536 });
+    return holdOpenResponse ? await holdOpenResponse(init?.signal ?? null, response) : response;
   }
   if (!url.pathname.endsWith('/route-grants')) throw new Error('Unexpected peer HTTP path: ' + url.pathname);
   if (grantFailure) return Response.json({ ok: false, reasonCode: 'grant_missing' }, { status: 503 });
   const body: unknown = JSON.parse(String(init?.body));
   grants.push(body);
   await holdGrantResponse?.(init?.signal ?? null);
-  const request = body as { kind?: string; scope: { tunnelId: string }; relaySocketId: string; machineId: string };
+  const request = body as { kind?: string; scope: { tunnelId: string; applicationAttemptId: string; applicationAuthorityDigest: string }; relaySocketId: string; machineId: string };
   if (request.kind === 'ephemeral_ed25519') {
     const directRequest = DirectRouteGrantRequestV2Schema.parse(body);
     return Response.json({ ok: true, grant: {
@@ -213,8 +193,8 @@ async function mint(input: RequestInfo | URL, init?: RequestInit) {
   authorization = {
     payload: { v: 2, grantId: 'relay-grant-1', accountId: 'artifact-account', targetMachineId: 'machine-1',
       flowKind: 'voice_media', routeKind: 'server_relay', tunnelId: request.scope.tunnelId,
-      applicationKind: 'speech_transcription', applicationAttemptId: 'request-1',
-      applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('request-1'),
+      applicationKind: 'speech_transcription', applicationAttemptId: request.scope.applicationAttemptId,
+      applicationAuthorityDigest: request.scope.applicationAuthorityDigest,
       relaySocketId: request.relaySocketId, destination: { host: '127.0.0.1', port: PORT },
       capProfileId: 'default', maxFrameBytes: 65_536, maxIdleMs: 30_000, maxDurationMs: 300_000,
       maxTotalBytes: 8_388_608, iat: Date.now(), exp: Date.now() + 600_000,
@@ -230,6 +210,7 @@ async function sender() {
 function receipt() { return daemonSpeechStreamDiagnostics.snapshot().lastBinaryTunnelReceipt; }
 describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
   beforeEach(async ({ task }) => {
+    resetProductionVoiceMediaDirectRouteFailures();
     network.resetRequests();
     const home = await network.addHome(HOME, 'artifact-account');
     const e2eeKind = task.name.includes('secret credentials') ? 'secret'
@@ -248,10 +229,10 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
       ...(contentKeyPair ? { dataKeyPublicKey: contentKeyPair.publicKey } : {}),
     }) : null;
     direct = true; relay = true; mintVersions = [2]; applicationCaps = {};
-    startFailure = null; finishFailure = false; cancelFailure = null; closeFailure = false;
-    confirmation = PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1; grantFailure = false;
-    holdGrantResponse = null;
-    authorization = null; installedKey = null; highestAcknowledgedInput = -1;
+    startFailure = null; finishFailure = false; cancelFailure = null; closeFailure = false; streamGeneration = 7;
+    grantFailure = false; accountE2ee = e2eeKind !== null;
+    holdGrantResponse = null; holdOpenResponse = null; holdFeaturesResponse = null; holdRelayConnect = null;
+    authorization = null; highestAcknowledgedInput = -1;
     grants.length = 0; opens.length = 0; receivedPcm.length = 0;
     NativeWebSocket.instances.length = 0;
     vi.stubGlobal('WebSocket', NativeWebSocket);
@@ -262,7 +243,10 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
       credentialScope: 'restored-home', request: async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === '/health') return new Response(null, { status: 200 });
-        if (path === '/v1/features') return Response.json(features());
+        if (path === '/v1/features') {
+          await holdFeaturesResponse?.(init?.signal ?? null);
+          return Response.json(features());
+        }
         if (path === '/v1/account/encryption') return Response.json({ mode: e2eeKind ? 'e2ee' : 'plain', updatedAt: 0 });
         if (path === '/v1/account/encryption/currentness') return Response.json(materialSnapshot ? {
           mode: 'e2ee', version: 0, signingKeyFingerprint: null,
@@ -281,6 +265,7 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
       } });
     await waitForTestEvent(storage.subscribe, () => storage.getState().profile.id, id => id === 'artifact-account');
     expect(storage.getState().profile.id).toBe('artifact-account');
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     storage.getState().applySettingsLocal({ experiments: true, featureToggles: {
       voice: true, 'execution.runs': true, 'voice.agent': true, 'voice.daemonInference': true, machines: true, 'machines.liveStream': true,
     }, voice: { ...storage.getState().settings.voice, executionMachine: {
@@ -294,8 +279,7 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
         if (startFailure === 'throw') throw new Error('daemon_start_failed');
         if (startFailure === 'response') return { ok: false, errorCode: 'runtime_unavailable', error: 'daemon_start_failed' };
         highestAcknowledgedInput = -1;
-        return { ok: true, requestId: input.requestId, streamId: 'stream-1', generation: 7, ackSeq: -1, format: FORMAT,
-          ...(authorization ? { peerApplicationEncryption: { v: 1, suite: 'aes-256-gcm', recipientPublicKeyBase64Url: recipientKey } } : {}) };
+        return { ok: true, requestId: input.requestId, streamId: 'stream-1', generation: streamGeneration, ackSeq: -1, format: FORMAT };
       }
       if (method.endsWith('.finish')) {
         if (finishFailure) return { ok: false, errorCode: 'runtime_unavailable', error: 'daemon_finish_failed' };
@@ -304,13 +288,14 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
       if (method.endsWith('.cancel')) {
         if (cancelFailure) return { ok: false, errorCode: cancelFailure, error: cancelFailure === 'stream_not_found'
           ? 'daemon_voice_inference_stream_not_found' : 'daemon_cancel_failed' };
-        return { ok: true, streamId: 'stream-1', generation: 7 };
+        return { ok: true, streamId: 'stream-1', generation: streamGeneration };
       }
       throw new Error('Unexpected compatibility RPC: ' + method);
     });
     const configure: Parameters<typeof network.setSocketConfigurator>[0] = boundary => {
       if (!physicalSockets.includes(boundary)) physicalSockets.push(boundary);
       boundary.socket.id = 'socket-test';
+      if (holdRelayConnect) boundary.socket.connect.mockImplementation(() => { holdRelayConnect?.(boundary); });
       boundary.socket.emit.mockImplementation((event, raw) => {
         if (event !== PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT) return;
         const envelope = PeerTcpTunnelRelayEnvelopeSchema.parse(raw);
@@ -348,12 +333,177 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
   afterEach(async () => {
     vi.useRealTimers();
     holdGrantResponse = null;
+    holdOpenResponse = null; holdFeaturesResponse = null; holdRelayConnect = null;
     holdPcmResponse = null;
     relayDenial = false;
     await account?.dispose();
+    publishAppliedActiveServerSnapshot(originalAppliedServer, originalRuntimeAvailable);
     storage.setState(originalState);
     resetServerFeaturesClientForTests();
     vi.unstubAllGlobals(); vi.unstubAllEnvs();
+  });
+
+  it.each(['direct', 'relay'] as const)('admits one %s tunnel for a call across finished and cancelled utterances', async route => {
+    direct = route === 'direct';
+    selectMachine(direct); publishFeatures();
+    const countRelayOpens = () => physicalSockets.flatMap(boundary => boundary.socket.emit.mock.calls)
+      .filter(([event, payload]) => {
+        if (event !== PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT) return false;
+        const parsed = PeerTcpTunnelRelayEnvelopeSchema.safeParse(payload);
+        return parsed.success && parsed.data.v === 1 && parsed.data.frame.kind === 'open';
+      }).length;
+    const relayOpensBefore = countRelayOpens();
+    const call = new AbortController();
+    const client = new DaemonVoiceInferenceClient({ createRequestId: () => 'request-1' });
+    const next = () => client.createStreamingSttSender({
+      sessionId: 'qa-session', packId: 'stt-pack-1', language: 'en', callSignal: call.signal,
+    });
+    try {
+      const first = await next();
+      await first.start();
+      await first.pushChunk(new Uint8Array([1, 0]));
+      await expect(first.finish()).resolves.toMatchObject({ ok: true, finalText: 'hello' });
+      const interrupted = await next();
+      await interrupted.start();
+      await interrupted.cancel();
+      const resumed = await next();
+      await resumed.start();
+      await resumed.pushChunk(new Uint8Array([2, 0]));
+      await expect(resumed.finish()).resolves.toMatchObject({ ok: true, finalText: 'hello' });
+      expect(grants).toHaveLength(1);
+      expect(opens).toHaveLength(direct ? 1 : 0);
+      expect(NativeWebSocket.instances).toHaveLength(direct ? 1 : 0);
+      expect(countRelayOpens() - relayOpensBefore).toBe(direct ? 0 : 1);
+      expect(receivedPcm).toEqual([new Uint8Array([1, 0]), new Uint8Array([2, 0])]);
+      expect(receipt()?.localTransport).not.toBe('closed');
+    } finally {
+      call.abort();
+    }
+    await vi.waitFor(() => expect(receipt()?.localTransport).toBe('closed'));
+  });
+
+  it.each(['direct', 'relay'] as const)('keeps fresh %s call PCM alive when a cancelled utterance settles after capture restarts', async route => {
+    direct = route === 'direct'; selectMachine(direct); publishFeatures();
+    let request = 0;
+    const client = new DaemonVoiceInferenceClient({ createRequestId: () => `request-${++request}` });
+    const previousCall = new AbortController();
+    const call = new AbortController();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const appending = new Promise<void>(resolve => { entered = resolve; });
+    const next = (signal: AbortSignal) => client.createStreamingSttSender({
+      packId: 'stt-pack-1', language: 'en', callSignal: signal,
+    });
+    try {
+      const previous = await next(previousCall.signal);
+      await previous.start(); await previous.pushChunk(new Uint8Array([1, 0])); await previous.finish();
+      previousCall.abort();
+      streamGeneration += 1;
+      const interrupted = await next(call.signal);
+      expect(interrupted.transportKind).toBe('binary_tunnel');
+      await interrupted.start();
+      holdPcmResponse = async () => {
+        entered(); await held;
+        return { ok: false, errorCode: 'cancelled', error: 'daemon_voice_inference_cancelled' };
+      };
+      const abandoned = interrupted.pushChunk(new Uint8Array([2, 0])).catch(() => undefined);
+      await appending;
+      await interrupted.cancel(); await abandoned;
+      streamGeneration += 1;
+      const resumed = await next(call.signal);
+      await resumed.start();
+      holdPcmResponse = null;
+      release();
+      // Drain the old boundary reply after the new utterance has started.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await resumed.pushChunk(new Uint8Array([3, 0]));
+      await resumed.pushChunk(new Uint8Array([4, 0]));
+      await expect(resumed.finish()).resolves.toMatchObject({ ok: true, finalText: 'hello' });
+      expect(grants).toHaveLength(2);
+      expect(receivedPcm).toEqual([1, 2, 3, 4].map(value => new Uint8Array([value, 0])));
+    } finally {
+      release(); previousCall.abort(); call.abort();
+    }
+    await vi.waitFor(() => expect(receipt()?.localTransport).toBe('closed'));
+  });
+
+  it('readmits the next utterance on a changed Machine and retires the old tunnel', async () => {
+    direct = true; selectMachine(); publishFeatures();
+    const call = new AbortController();
+    let request = 0;
+    const client = new DaemonVoiceInferenceClient({ createRequestId: () => `request-${++request}` });
+    const next = () => client.createStreamingSttSender({ packId: 'stt-pack-1', language: 'en', callSignal: call.signal });
+    try {
+      const first = await next(); await first.start(); await first.finish();
+      const oldSocket = NativeWebSocket.instances[0];
+      selectMachine(true, PORT, 'machine-2');
+      storage.getState().applySettingsLocal({ voice: { ...storage.getState().settings.voice, executionMachine: {
+        ...storage.getState().settings.voice.executionMachine, mode: 'fixed', machineId: 'machine-2',
+      } } });
+      const second = await next(); await second.start();
+      await second.pushChunk(new Uint8Array([3, 0]));
+      await expect(second.finish()).resolves.toMatchObject({ ok: true, finalText: 'hello' });
+      expect(grants).toHaveLength(2); expect(opens).toHaveLength(2);
+      expect(oldSocket.close).toHaveBeenCalledOnce();
+      expect(receivedPcm).toEqual([new Uint8Array([3, 0])]);
+    } finally { call.abort(); }
+    await vi.waitFor(() => expect(receipt()?.localTransport).toBe('closed'));
+  });
+
+  it('admits a changed Machine while the previous Machine grant is still pending', async () => {
+    direct = true; selectMachine(); publishFeatures();
+    const call = new AbortController();
+    let request = 0;
+    let entered!: () => void;
+    const requested = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let nextGrantRequested = false;
+    holdGrantResponse = () => {
+      holdGrantResponse = async () => { nextGrantRequested = true; };
+      entered(); return held;
+    };
+    const client = new DaemonVoiceInferenceClient({ createRequestId: () => `request-${++request}` });
+    const next = () => client.createStreamingSttSender({ packId: 'stt-pack-1', language: 'en', callSignal: call.signal });
+    const oldAdmission = next().catch(() => null);
+    let newAdmission: ReturnType<typeof next> | undefined;
+    try {
+      await requested;
+      selectMachine(true, PORT, 'machine-2');
+      storage.getState().applySettingsLocal({ voice: { ...storage.getState().settings.voice, executionMachine: {
+        ...storage.getState().settings.voice.executionMachine, mode: 'fixed', machineId: 'machine-2',
+      } } });
+      newAdmission = next();
+      await vi.waitFor(() => expect(nextGrantRequested).toBe(true));
+      const stream = await newAdmission; await stream.start(); await stream.finish();
+      expect(grants).toMatchObject([{ machineId: 'machine-1' }, { machineId: 'machine-2' }]);
+      release(); await oldAdmission;
+      await vi.waitFor(() => expect(NativeWebSocket.instances[1]?.close).toHaveBeenCalledOnce());
+    } finally {
+      release(); call.abort();
+      await oldAdmission; await newAdmission?.catch(() => undefined);
+    }
+  });
+
+  it('readmits after a failed utterance retires the retained tunnel', async () => {
+    direct = true; selectMachine(); publishFeatures();
+    const call = new AbortController();
+    let request = 0;
+    const client = new DaemonVoiceInferenceClient({ createRequestId: () => `request-${++request}` });
+    const next = () => client.createStreamingSttSender({ packId: 'stt-pack-1', language: 'en', callSignal: call.signal });
+    try {
+      const failed = await next(); await failed.start();
+      finishFailure = true;
+      await expect(failed.finish()).rejects.toMatchObject({ code: 'runtime_unavailable' });
+      expect(receipt()?.localTransport).toBe('closed');
+      finishFailure = false;
+      const resumed = await next(); await resumed.start();
+      await resumed.pushChunk(new Uint8Array([4, 0]));
+      await expect(resumed.finish()).resolves.toMatchObject({ ok: true, finalText: 'hello' });
+      expect(grants).toHaveLength(2); expect(opens).toHaveLength(2);
+    } finally { call.abort(); }
+    await vi.waitFor(() => expect(receipt()?.localTransport).toBe('closed'));
   });
 
   it('fails closed before native admission when QA requires an unavailable relay', async () => {
@@ -411,6 +561,78 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     } finally {
       attempt.abort(); release?.();
       await opening;
+    }
+  });
+  it.each(['open', 'body', 'features', 'relay'] as const)('keeps slow %s setup under the attempt lifecycle through completion and cancellation', async phase => {
+    for (const cancel of [false, true]) {
+      const attempt = new AbortController();
+      let entered!: () => void;
+      const requested = new Promise<void>(resolve => { entered = resolve; });
+      let release = () => {};
+      let requestSignal: AbortSignal | null = null;
+      const hold = (signal: AbortSignal | null) => {
+        requestSignal = signal;
+        entered();
+        return new Promise<void>((resolve, reject) => {
+          const abort = () => { signal?.removeEventListener('abort', abort); reject(new DOMException('Voice attempt ended', 'AbortError')); };
+          release = () => { signal?.removeEventListener('abort', abort); resolve(); };
+          if (signal?.aborted) abort();
+          else signal?.addEventListener('abort', abort, { once: true });
+        });
+      };
+      direct = phase !== 'relay'; publishFeatures();
+      if (phase === 'features') {
+        holdFeaturesResponse = hold;
+        resetServerFeaturesClientForTests();
+      } else if (phase === 'relay') {
+        const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
+        await disconnectActiveServerConnection();
+        await serverScopedRpcSocketPool.stopAll();
+        selectMachine(false); publishFeatures();
+        holdRelayConnect = boundary => {
+          entered();
+          release = () => boundary.trigger('connect');
+        };
+      } else if (phase === 'open') {
+        holdOpenResponse = async (signal, response) => { await hold(signal); return response; };
+      } else {
+        holdOpenResponse = async (signal, response) => {
+          const bytes = new TextEncoder().encode(await response.text());
+          return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+            void hold(signal).then(() => { controller.enqueue(bytes); controller.close(); }, error => controller.error(error));
+          } }), { headers: { 'Content-Type': 'application/json' } });
+        };
+      }
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      let settled = false;
+      const opening = openProductionVoiceMediaTunnel({ machineTarget: { machineId: 'machine-1' },
+        requestId: 'request-1', signal: attempt.signal,
+        ...(direct ? {} : { requiredRouteKind: 'server_relay' as const }),
+        authority: { v: 1, applicationKind: 'speech_transcription', applicationAttemptId: 'request-1',
+          applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('request-1') },
+      }).then(result => { settled = true; return result; });
+      try {
+        await requested;
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(attempt.signal.aborted).toBe(false);
+        expect(settled).toBe(false);
+        if (cancel) {
+          attempt.abort();
+          await expect(opening).resolves.toBeNull();
+          if (phase !== 'relay') expect(requestSignal).toMatchObject({ aborted: true });
+        } else {
+          release();
+          const tunnel = await opening;
+          expect(tunnel?.routeKind).toBe(direct ? 'loopback_direct' : 'server_relay');
+          await tunnel?.close();
+        }
+      } finally {
+        attempt.abort(); release();
+        await opening;
+        vi.useRealTimers();
+        holdOpenResponse = null; holdFeaturesResponse = null; holdRelayConnect = null;
+      }
     }
   });
   it('admits direct voice without TCP port quotas and retires failed start before retry', async () => {
@@ -472,7 +694,7 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
   it.each(['secret', 'data-key'] as const)('uses current ephemeral V2 direct proofs independently of %s credentials', async credentialKind => {
     expect(credentialKind === 'secret' ? 'secret' in account.credentials : 'encryption' in account.credentials).toBe(true);
     expect(await TokenStorage.getCredentialsForServerUrl(HOME, { serverId: account.home.id })).toEqual(account.credentials);
-    const accountStorage = await resolveAccountStorageContext(account.credentials);
+    const accountStorage = await resolveAccountStorageContext(account.credentials, { usage: 'identity' });
     expect(accountStorage.mode).toBe('e2ee');
     expect(accountStorage.encryption).not.toBeNull();
     const tunnel = await openProductionVoiceMediaTunnel({ machineTarget: { machineId: 'machine-1' },
@@ -482,6 +704,35 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     await tunnel?.close();
     expect(opens[0]).toMatchObject({ v: 2, routeKind: 'loopback_direct', proof: { kind: 'ephemeral_ed25519' } });
     expect(grants).toHaveLength(1);
+  });
+  it('remembers a failed loopback open and admits only the relay on the next start', async () => {
+    holdOpenResponse = async () => { throw new TypeError('Failed to fetch'); };
+    const first = await sender();
+    expect(first.transportKind).toBe('binary_tunnel');
+    expect(receipt()?.routeKind).toBe('server_relay');
+    const beforeGrants = grants.length;
+    const beforeOpens = opens.length;
+    const second = await sender();
+    expect(second.transportKind).toBe('binary_tunnel');
+    expect(receipt()?.routeKind).toBe('server_relay');
+    expect(grants.length - beforeGrants).toBe(1);
+    expect(opens.length - beforeOpens).toBe(0);
+    // Withdrawal of the advertised endpoint invalidates the remembered failure.
+    selectMachine(false);
+    await sender();
+    selectMachine();
+    holdOpenResponse = null;
+    await sender();
+    expect(receipt()?.routeKind).toBe('loopback_direct');
+    expect(opens.length - beforeOpens).toBe(1);
+    holdOpenResponse = async () => { throw new TypeError('Failed to fetch'); };
+    await sender();
+    expect(receipt()?.routeKind).toBe('server_relay');
+    resetProductionVoiceMediaDirectRouteFailures();
+    holdOpenResponse = null;
+    await sender();
+    expect(receipt()?.routeKind).toBe('loopback_direct');
+    expect(opens.length - beforeOpens).toBe(3);
   });
   it('returns compatibility without native admission when the machine has no daemon endpoint port', async () => {
     selectMachine(true, null);
@@ -519,7 +770,7 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
         applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('request-1') } })).resolves.toBeNull();
     expect(grants).toEqual([]); expect(NativeWebSocket.instances).toEqual([]);
   });
-  it.each([{}, { maxDurationMs: 60_000, maxTotalBytes: 960_000 }])('authenticates relay PCM/final and closes failed installation before retry with caps %j', async caps => {
+  it.each([{}, { maxDurationMs: 60_000, maxTotalBytes: 960_000 }])('relays plain-Account PCM/final in its Account mode with caps %j', async caps => {
     direct = false; applicationCaps = caps; publishFeatures(); selectMachine(false);
     const stream = await sender(); expect(stream.transportKind).toBe('binary_tunnel'); await stream.start();
     const capture = Array.from({ length: 120 }, (_, frame) => new Uint8Array(640).fill(frame));
@@ -527,19 +778,14 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     await expect(stream.finish()).resolves.toMatchObject({ finalText: 'hello' });
     expect(Buffer.concat(receivedPcm)).toEqual(Buffer.concat(capture));
     expect(receivedPcm.some(pcm => pcm.byteLength > 640)).toBe(true);
-    expect(receipt()).toMatchObject({ relayEvidence: 'finish_authenticated', localTransport: 'closed' });
+    // The Machine RPC owner sealed the start plain, so the stream is plain (never inferred from a key).
+    expect(receipt()).toMatchObject({ relayEvidence: 'plain_account', localTransport: 'closed' });
+    expect(grants).toHaveLength(1);
+    expect(network.requests.filter(request => request.method.endsWith('.chunk'))).toHaveLength(0);
     expect(grants[0]).toMatchObject({ scope: caps });
     expect((grants[0] as { scope: unknown }).scope).not.toHaveProperty('maxIdleMs');
-    confirmation = 'invalid-confirmation'; installedKey = null;
-    const failed = await sender(); await expect(failed.start()).rejects.toMatchObject({ code: 'internal_error' });
-    expect(receipt()).toMatchObject({ relayEvidence: 'pending', localTransport: 'closed',
-      relayEncryptionFailure: { step: 'confirmation_validate', reason: 'failed' } });
-    expect(network.requests.some(request => request.method.endsWith('.cancel'))).toBe(true);
-    confirmation = PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1; installedKey = null;
-    const retry = await sender(); await retry.start(); await retry.finish();
-    expect(receipt()).toMatchObject({ localTransport: 'closed' });
   });
-  it('forwards encrypted byte charges through production selection while relay responses are held', async () => {
+  it('forwards byte charges through production selection while relay responses are held', async () => {
     direct = false; publishFeatures(); selectMachine(false);
     const replies: Array<() => void> = [];
     let offeredChunks = 0;
@@ -601,12 +847,15 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     }
   });
 
-  it('retains a safe install send failure when the real relay reader receives an OPEN denial before STT starts', async () => {
+  it('fails the first packet without daemon intake when the real relay reader receives an OPEN denial', async () => {
     direct = false; relayDenial = true; publishFeatures(); selectMachine(false);
     const stream = await sender();
-    await expect(stream.start()).rejects.toMatchObject({ code: 'internal_error' });
-    expect(receipt()).toMatchObject({ relayEvidence: 'pending', localTransport: 'closed',
-      relayEncryptionFailure: { step: 'install_send', reason: 'closed' } });
+    await stream.start();
+    await expect(stream.pushChunk(new Uint8Array(640).fill(1))).rejects.toThrow();
+    expect(receivedPcm).toEqual([]);
+    // Start establishes the Plain Account mode before the denied first packet;
+    // the sender's failure path still retires the stream and closes the tunnel.
+    await vi.waitFor(() => expect(receipt()).toMatchObject({ relayEvidence: 'plain_account', localTransport: 'closed' }));
     expect(network.requests.some(request => request.method.endsWith('.cancel'))).toBe(true);
   });
   it('fails closed before Socket/grant admission when relay mint V2 is not advertised', async () => {

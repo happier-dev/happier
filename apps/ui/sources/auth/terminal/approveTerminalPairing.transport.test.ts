@@ -4,6 +4,15 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { encodeBase64 } from '@/encryption/base64';
+import { deriveRecoveryContentKey } from '@/auth/storage/tokenStorage';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import {
+    tagMachineInstallationPairingCandidateV1,
+    verifyMachineInstallationBindingV1,
+} from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { approveTerminalPairing } from './approveTerminalPairing';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -114,5 +123,66 @@ describe('approveTerminalPairing transport ownership', () => {
             expect.stringContaining('/v1/auth/request/status?publicKey='),
             '/v1/auth/response',
         ]);
+    });
+
+    it.each([true, false])('signs the paired installation binding only on a device holding the recovery key (holds=%s)', async (holdsRecoveryKey) => {
+        const recoverySecret = new Uint8Array(32).fill(61);
+        const secret = encodeBase64(recoverySecret, 'base64url');
+        const contentKey = deriveRecoveryContentKey(secret);
+        const requester = tweetnacl.box.keyPair();
+        const pairingSecret = new Uint8Array(32).fill(7);
+        const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(63));
+        const candidate = tagMachineInstallationPairingCandidateV1({
+            candidate: {
+                v: 1, installationId: 'installation-approved', machineId: 'machine-approved',
+                installationEd25519Pk: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(62)).publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(xwing, 'base64url'),
+            },
+            pairingSecret, terminalPublicKey: requester.publicKey,
+        });
+        const token = `${btoa(JSON.stringify({ alg: 'none' }))}.${btoa(JSON.stringify({ sub: 'account-approver' }))}.sig`;
+        const request = vi.fn(async (path: string, _init?: RequestInit) => jsonResponse(
+            path === '/v1/account/encryption/currentness' ? { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(Buffer.from(contentKey.publicKey, 'base64')), updatedAt: 0 }
+                : path.startsWith('/v1/auth/request/status') ? { status: 'pending', supportsV2: true, installationBindingCandidate: candidate }
+                    : { success: true, installationBinding: 'stored' },
+        ));
+        const transport = {
+            descriptor: { v: 1, homeServerIdentityId: 'srv_binding_home', canonicalServerUrl: 'https://binding.example.test', revision: 1,
+                endpoints: [{ kind: 'https', url: 'https://binding.example.test' }] },
+            canonicalServerUrl: 'https://binding.example.test',
+            homeServerIdentityId: 'srv_binding_home',
+            endpointUrl: 'https://binding.example.test',
+            runtimeOrigin: 'https://binding.example.test',
+            carrier: 'https',
+            authenticatedCredentialDestination: { kind: 'https', applicationUrl: 'https://binding.example.test' },
+            createRequest: () => request,
+            close: async () => {},
+        } satisfies HomeEnrollmentTransport;
+
+        await expect(approveTerminalPairing({
+            target: transport,
+            requesterPublicKey: requester.publicKey,
+            pairingContext: { secret: pairingSecret, createdAtMs: 1_000, expiresAtMs: 61_000 },
+            targetCredentials: holdsRecoveryKey ? { token, secret }
+                : { token, encryption: { ...contentKey, contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)) } },
+            supportsTokenOnly: false,
+        })).resolves.toBe('approved');
+
+        const responseCall = request.mock.calls.find(([path]) => path === '/v1/auth/response');
+        const body = JSON.parse(String(responseCall?.[1]?.body));
+        if (!holdsRecoveryKey) {
+            expect(body).not.toHaveProperty('installationBinding');
+            return;
+        }
+        const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url');
+        expect(await verifyMachineInstallationBindingV1({
+            binding: body.installationBinding, accountMlDsa65Pk,
+            expected: {
+                v: 1, homeId: 'srv_binding_home', accountId: 'account-approver', machineId: 'machine-approved',
+                installationId: candidate.installationId, installationEd25519Pk: candidate.installationEd25519Pk,
+                installationXWingPk: candidate.installationXWingPk,
+            },
+        })).not.toBeNull();
     });
 });

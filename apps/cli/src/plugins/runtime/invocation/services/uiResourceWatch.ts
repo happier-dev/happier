@@ -1,37 +1,47 @@
 import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import { DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { DaemonPluginUiResourceWatchNextResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginResourceContextV1 } from '@happier-dev/protocol';
 import { PluginUiResourceSubscriptionEventV1Schema } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import type { PluginUiResourceSubscriptionEventV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiReadAuthorityReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiResourceContentV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 
 import { createStablePluginEventsBroker, type StablePluginEventsBroker } from './events';
-import type { StablePluginResourcesOwner } from './resources';
+import type { PluginResourceDemandInvocation, PluginResourceRequesterContext, StablePluginResourcesOwner } from './resources';
+
+// App invalidation transport backpressure, not a cap on in-process listeners.
+export const UI_RESOURCE_WATCH_DELIVERY_LIMITS = Object.freeze({
+    pendingDeliveriesPerSubscription: 256,
+    pendingBytesPerSubscription: 1024 * 1024,
+});
 
 /**
  * The daemon half of the plugin UI live-resource transport (§3.6, EU-4b).
  *
- * It owns exactly one thing: turning the canonical producer's invalidation —
- * `ResourcesService.watch`, whose per-watcher delivery accounting, coalescing
- * and digest suppression already hold — into a signal one long-polling app
- * surface can take, with the same bounds the rest of the plugin runtime uses.
+ * It forwards canonical Resource invalidations and host-observer finite pages
+ * to the exact long-polling subscriber. `ResourcesService.watch` retains its
+ * existing per-watcher accounting, coalescing and digest suppression; finite
+ * page producers await this watch's existing single pending handoff.
  *
  * **No second broker.** Delivery serialization, the per-subscription queue and
- * byte ceilings (`STABLE_PLUGIN_EVENT_QUEUE_LIMITS`), the runtime-limit
+ * byte accounting, the runtime-limit
  * measurement seam and `isCurrent()` disposal all come from
  * `createStablePluginEventsBroker`. It is its OWN instance of that canonical
- * factory rather than the plugin event-contribution instance: the broker matches
+ * factory, with `UI_RESOURCE_WATCH_DELIVERY_LIMITS`, rather than the plugin
+ * event-contribution instance: the broker matches
  * subscriptions on `{ pluginId, localId }` alone, so sharing the instance would
  * let a plugin's declared event deliver a fabricated invalidation to a
  * `watchResource` observer.
  *
- * **No payload channel.** The event carries a digest and nothing else; the
- * observer re-reads through `readResource`, which stays the single snapshot
- * authority. That is also why a dropped delivery under backpressure cannot
- * strand an observer: the broker only refuses an emit when that subscription
- * already holds ≥1 undelivered signal, and every delivery is a re-read
- * instruction that returns the CURRENT bytes.
+ * Rereadable Resources use digest invalidations and acquire their current
+ * snapshot through `readResource`. An admitted observer may instead deliver
+ * ordered finite pages to its exact subscriber, awaiting each handoff. Those
+ * pages are live deliveries and provide no retained history or replay.
  */
 
 /**
@@ -44,10 +54,35 @@ import type { StablePluginResourcesOwner } from './resources';
 const UI_RESOURCE_WATCH_IDLE_RECLAIM_MS = DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS * 3;
 
 export type PluginUiResourceWatchPollResult =
-    | Readonly<{ status: 'event'; event: PluginUiResourceSubscriptionEventV1 }>
+    | Readonly<{ status: 'event'; event: Extract<DaemonPluginUiResourceWatchNextResponse, { ok: true; status: 'event' }>['event'] }>
     | Readonly<{ status: 'idle' }>;
 
+export type HostResourceWatchError = Pick<Extract<PluginUiResourceSubscriptionEventV1, { kind: 'error' }>, 'code' | 'diagnostics'>;
+export type HostResourceWatchEmit = (digest: string, pages?: readonly PluginUiResourceContentV1[]) => void | Promise<void>;
+export type HostResourceWatchBinding = Disposable & Readonly<{
+    digest: string;
+    readInitialContent?: () => Promise<PluginUiResourceContentV1>;
+}>;
+type HostWatchAdmission = Readonly<{
+    accountId: string;
+    subscriptionId: string;
+    resource: PluginUiHostReadReferenceV1;
+    bind(signal: AbortSignal, emit: HostResourceWatchEmit,
+        end: (error?: HostResourceWatchError) => void): Promise<HostResourceWatchBinding>;
+}>;
+
+type HostWatchContinuation = Readonly<{
+    signal: AbortSignal;
+    onOpen(opened: Readonly<{ subscriptionId: string; digest: string }>, readInitialContent?: HostResourceWatchBinding['readInitialContent']): Promise<void>;
+    onEvent(event: PluginUiResourceSubscriptionEventV1): Promise<void>;
+}>;
+
 export type PluginUiResourceWatchOwner = Readonly<{
+    invokeDemand(input: PluginResourceDemandInvocation): Promise<import('@happier-dev/plugin-sdk').JsonValue>;
+    /** Host Account demand shares this transport owner without a plugin occurrence. */
+    openHost(params: HostWatchAdmission): Promise<Readonly<{ subscriptionId: string; digest: string }>>;
+    /** Runs the same admitted host observer until the open transport ends. */
+    followHost(params: HostWatchAdmission & HostWatchContinuation): Promise<void>;
     /**
      * Establish one daemon-side subscription and answer with the digest this
      * occurrenceId currently observes. The digest is the resynchronization
@@ -56,19 +91,35 @@ export type PluginUiResourceWatchOwner = Readonly<{
      * converges on a silent stale view.
      */
     open(params: Readonly<{
+        requesterAccountId?: string;
+        requesterContext?: PluginResourceRequesterContext;
         subscriptionId: string;
         callerPluginId: string;
-        resourceId: string;
+        resourceId?: string;
+        readAuthority?: PluginUiReadAuthorityReferenceV1['readAuthority'];
+        /** The exact verified native selection carried into this declared Resource subscription. */
+        selectedHostResource?: PluginUiHostReadReferenceV1;
+        /** Selected descriptor custody can differ from the declared Resource's plugin. */
+        selectedSourcePluginId?: string;
+        followHost?: HostWatchContinuation;
+        /** Host-private binding admitted through the same Action ingress as a finite read. */
+        bindRead?(signal: AbortSignal, invalidate: () => void, retire: () => void): Promise<Disposable>;
         /** Host-stamped only; required by contextual dynamic Resources. */
         context?: PluginResourceContextV1;
-    }>): Promise<Readonly<{ subscriptionId: string; digest: string }>>;
-    next(params: Readonly<{
-        callerPluginId: string;
+    }>): Promise<Readonly<{ subscriptionId: string; digest?: string }>>;
+    next(params: Readonly<({ callerPluginId: string; requesterAccountId?: string } | { hostAccountId: string }) & {
         subscriptionId: string;
+        resource?: PluginUiHostReadReferenceV1;
         waitMs?: number;
         signal?: AbortSignal;
     }>): Promise<PluginUiResourceWatchPollResult>;
-    close(params: Readonly<{ callerPluginId: string; subscriptionId: string }>): boolean;
+    close(params: Readonly<({ callerPluginId: string; requesterAccountId?: string } | { hostAccountId: string }) & {
+        subscriptionId: string;
+        /** Omitted only for owner-local cleanup, which discloses no Resource data. */
+        resource?: PluginUiHostReadReferenceV1;
+    }>): boolean | Promise<boolean>;
+    /** Home access-loss cleanup for one requester's open-ended host demand. */
+    retireHostAccount(accountId: string): Promise<void>;
     /** Retire subscriptions owned by the named plugin occurrences. */
     retirePlugins(pluginIds: readonly string[]): void;
     /** Retire every subscription when the registry shuts down. */
@@ -121,15 +172,20 @@ function boundedId(value: unknown, message: string): string {
 }
 
 type PendingSignal = Readonly<{
-    event: PluginUiResourceSubscriptionEventV1;
+    event: Extract<PluginUiResourceWatchPollResult, { status: 'event' }>['event'];
     /** Releases the broker listener that produced this signal, so its queue slot frees. */
     release: () => void;
 }>;
 
 type UiResourceWatch = {
+    readonly demand?: Readonly<{ accountId: string; occurrenceId: string; context: PluginResourceContextV1 }>;
     readonly key: string;
     readonly subscriptionId: string;
-    readonly pluginId: string;
+    readonly pluginId?: string;
+    readonly hostAccountId?: string;
+    readonly hostResource?: PluginUiHostReadReferenceV1;
+    readonly selectedSourcePluginId?: string;
+    readonly continuous?: true;
     readonly resourceId: string;
     /** Owns the bound Resource context for this exact open watch lifetime. */
     readonly bindingController: AbortController;
@@ -147,10 +203,17 @@ type UiResourceWatch = {
     /** The sole terminal fact, retained for an open continuation after release. */
     terminal: PluginUiResourceWatchPollResult | null;
     closed: boolean;
+    cleanup?: Promise<void>;
 };
 
 export function createStablePluginUiResourceWatchOwner(params: Readonly<{
-    resources: StablePluginResourcesOwner;
+    resources?: StablePluginResourcesOwner;
+    observeReadAuthority?(input: Readonly<{
+        authority: PluginUiReadAuthorityReferenceV1['readAuthority'];
+        context?: PluginResourceContextV1;
+        signal: AbortSignal;
+        retire(): void;
+    }>): Disposable | Promise<Disposable>;
     isPluginConsumerCurrent: (pluginId: string) => boolean;
     readPluginOccurrenceId: (pluginId: string) => string | null;
     /** Injectable only so a composed host can share one broker factory; defaults to its own instance. */
@@ -160,6 +223,7 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
 }>): PluginUiResourceWatchOwner {
     const nowMs = params.nowMs ?? (() => Date.now());
     const broker = params.broker ?? createStablePluginEventsBroker({
+        queueLimits: UI_RESOURCE_WATCH_DELIVERY_LIMITS,
         ...(params.recordRuntimeLimitMeasurement
             ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }
             : {}),
@@ -167,8 +231,12 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
     const watches = new Map<string, UiResourceWatch>();
     let retired = false;
 
-    function watchKey(pluginId: string, subscriptionId: string): string {
-        return `${pluginId}\u0000${subscriptionId}`;
+    function watchKey(pluginId: string, subscriptionId: string, requesterAccountId?: string): string {
+        return `plugin\u0000${pluginId}\u0000${requesterAccountId ?? ''}\u0000${subscriptionId}`;
+    }
+    function requestedWatchKey(input: { callerPluginId: string; requesterAccountId?: string } | { hostAccountId: string }, subscriptionId: string): string {
+        return 'hostAccountId' in input ? `host\u0000${input.hostAccountId}\u0000${subscriptionId}`
+            : watchKey(boundedId(input.callerPluginId, 'Resource watch caller is invalid'), subscriptionId, input.requesterAccountId);
     }
 
     function settleWaiter(watch: UiResourceWatch, result: PluginUiResourceWatchPollResult): void {
@@ -179,17 +247,24 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
     }
 
     function releaseWatch(watch: UiResourceWatch, terminal: PluginUiResourceWatchPollResult | null): void {
-        if (watch.closed) return;
+        if (watch.closed) {
+            if ((!terminal || terminal.status === 'idle') && watches.get(watch.key) === watch) watches.delete(watch.key);
+            return;
+        }
         watch.terminal = terminal;
         watch.closed = true;
-        watches.delete(watch.key);
+        // Keep the existing terminal slot until a later poll takes its error.
+        // An authority withdrawal must not disappear between polling requests.
+        if ((!terminal || terminal.status !== 'event' || terminal.event.kind !== 'error' || watch.waiter)
+            && watches.get(watch.key) === watch) watches.delete(watch.key);
         const pending = watch.pending;
         watch.pending = null;
         pending?.release();
         watch.bindingController.abort();
         const producer = watch.producer;
         watch.producer = null;
-        producer?.dispose();
+        try { watch.cleanup = Promise.resolve(producer?.dispose()); void watch.cleanup.catch(() => {}); }
+        catch { /* Retirement has already withdrawn this subscription. */ }
         const brokerSubscription = watch.brokerSubscription;
         watch.brokerSubscription = null;
         void brokerSubscription?.dispose();
@@ -204,14 +279,15 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
     function sweepIdle(): void {
         const deadline = nowMs() - UI_RESOURCE_WATCH_IDLE_RECLAIM_MS;
         for (const watch of [...watches.values()]) {
-            if (watch.waiter === null && watch.lastPolledAtMs < deadline) {
+            if (!watch.continuous && watch.waiter === null && watch.lastPolledAtMs < deadline) {
                 releaseWatch(watch, null);
             }
         }
     }
 
     function isWatchCurrent(watch: UiResourceWatch): boolean {
-        return !retired && !watch.closed && params.isPluginConsumerCurrent(watch.pluginId);
+        return !retired && !watch.closed && (watch.pluginId !== undefined
+            ? params.isPluginConsumerCurrent(watch.pluginId) : watch.hostAccountId !== undefined);
     }
 
     /**
@@ -220,7 +296,7 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
      * queue the real bound: a producer that outruns the app fills that bounded
      * queue and is refused there, instead of accumulating in this owner.
      */
-    function handOff(watch: UiResourceWatch, event: PluginUiResourceSubscriptionEventV1): Promise<void> {
+    function handOff(watch: UiResourceWatch, event: Extract<PluginUiResourceWatchPollResult, { status: 'event' }>['event']): Promise<void> {
         return new Promise<void>((resolve) => {
             if (watch.closed) {
                 resolve();
@@ -238,17 +314,217 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
         });
     }
 
+    async function bindHost(openParams: HostWatchAdmission, signal?: AbortSignal) {
+        if (retired) fail('plugin_resource_service_unavailable', 'Resource owner is retired');
+        sweepIdle();
+        const accountId = openParams.accountId;
+        const subscriptionId = boundedId(openParams.subscriptionId, 'Resource watch subscription id is invalid');
+        const key = requestedWatchKey({ hostAccountId: accountId }, subscriptionId);
+        const existing = watches.get(key);
+        if (existing) releaseWatch(existing, { status: 'idle' });
+        const watch: UiResourceWatch = { key, subscriptionId, hostAccountId: accountId, ...(signal ? { continuous: true as const } : {}), hostResource: openParams.resource, resourceId: openParams.resource.hostRead,
+            bindingController: new AbortController(), producer: null, brokerSubscription: null, pending: null,
+            waiter: null, lastPolledAtMs: nowMs(), terminal: null, closed: false };
+        watches.set(key, watch);
+        let observedDigest: string | undefined;
+        const publish: HostResourceWatchEmit = (digest, pages) => {
+            if (pages) {
+                if (!isWatchCurrent(watch)) return undefined;
+                // These are ordered finite results of THIS admitted observer.
+                // Awaiting handOff keeps the existing single pending slot as
+                // backpressure, including while the observer is attaching.
+                return handOff(watch, PluginUiResourceSubscriptionEventV1Schema.parse({
+                    version: 1, subscriptionId, kind: 'pages', pages,
+                }));
+            }
+            if (!isWatchCurrent(watch) || observedDigest === digest) return undefined;
+            observedDigest = digest;
+            // Binding can observe before it returns its admitted baseline.
+            // Keep the latest fact here, then compare it to that baseline.
+            if (!watch.producer) return undefined;
+            const event = invalidatedEvent(subscriptionId, digest);
+            if (watch.waiter) settleWaiter(watch, { status: 'event', event });
+            else {
+                // Invalidation is payload-free: one pending signal always asks for current bytes.
+                watch.pending?.release();
+                watch.pending = { event, release() {} };
+            }
+            return undefined;
+        };
+        try {
+            const producer = await openParams.bind(signal ? AbortSignal.any([signal, watch.bindingController.signal]) : watch.bindingController.signal, publish,
+                error => releaseWatch(watch, { status: 'event', event: terminalErrorEvent(subscriptionId,
+                error?.code ?? 'expired_resource', error?.diagnostics ?? ['service_unavailable']) }));
+            if (!isWatchCurrent(watch)) {
+                await producer.dispose();
+                fail('service_unavailable', 'Service Resource retired during admission');
+            }
+            watch.producer = producer;
+            const duringBind = observedDigest;
+            observedDigest = producer.digest;
+            if (duringBind !== undefined) publish(duringBind);
+            return { watch, producer };
+        } catch (error) { releaseWatch(watch, null); throw error; }
+    }
+
+    async function receive(watch: UiResourceWatch, signal: AbortSignal | undefined, waitMs: number | null): Promise<PluginUiResourceWatchPollResult> {
+        if (watch.waiter) {
+            fail('plugin_resource_subscription_busy', 'Resource watch subscription already has a poll in flight');
+        }
+        if (signal?.aborted) {
+            releaseWatch(watch, null);
+            if (watch.hostAccountId !== undefined) await watch.cleanup;
+            return { status: 'idle' };
+        }
+        if (watch.terminal) {
+            if (watch.hostAccountId !== undefined) await watch.cleanup;
+            const terminal = watch.terminal;
+            watch.terminal = null;
+            if (watches.get(watch.key) === watch) watches.delete(watch.key);
+            return terminal;
+        }
+        if (!isWatchCurrent(watch)) {
+            releaseWatch(watch, null);
+            if (watch.hostAccountId !== undefined) await watch.cleanup;
+            return {
+                status: 'event',
+                event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
+            };
+        }
+        const pending = watch.pending;
+        if (pending) {
+            watch.pending = null;
+            pending.release();
+            return { status: 'event', event: pending.event };
+        }
+        const result = await new Promise<PluginUiResourceWatchPollResult>((resolve) => {
+            let settled = false;
+            const settle = (result: PluginUiResourceWatchPollResult): void => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                if (watch.waiter === settle) watch.waiter = null;
+                resolve(result);
+            };
+            const onAbort = (): void => {
+                settle({ status: 'idle' });
+                // The transport owning this poll is gone and no further
+                // call from this surface may ever arrive, so release the
+                // exact watch now: the producer stops observing and the
+                // subscription leaves the map. A client that still wants
+                // the resource re-opens, which is the documented reconnect
+                // path — this owner adds no timer sweeper or count cap.
+                releaseWatch(watch, null);
+            };
+            const timer = waitMs === null ? undefined : setTimeout(() => { settle({ status: 'idle' }); }, waitMs);
+            timer?.unref?.();
+            signal?.addEventListener('abort', onAbort, { once: true });
+            watch.waiter = settle;
+        });
+        if (watch.hostAccountId !== undefined && watch.closed) await watch.cleanup;
+        return result;
+    }
+
+    async function deliverHostWatch(watch: UiResourceWatch, digest: string, continuation: HostWatchContinuation,
+        readInitialContent?: HostResourceWatchBinding['readInitialContent']) {
+        try {
+            continuation.signal.throwIfAborted();
+            await continuation.onOpen({ subscriptionId: watch.subscriptionId, digest }, readInitialContent);
+            while (!continuation.signal.aborted) {
+                const result = await receive(watch, continuation.signal, null);
+                if (result.status === 'idle') return;
+                await continuation.onEvent(result.event);
+                if (result.event.kind === 'error') return;
+            }
+        } finally {
+            releaseWatch(watch, { status: 'idle' });
+            await watch.cleanup;
+        }
+    }
+
     return Object.freeze({
+        async invokeDemand(input) {
+            const watch = watches.get(watchKey(input.callerPluginId, input.subscriptionId, input.requesterAccountId));
+            if (!watch || !isWatchCurrent(watch) || !watch.demand || watch.resourceId !== input.resourceId
+                || watch.demand.accountId !== input.requesterAccountId || watch.demand.occurrenceId !== input.occurrenceId
+                || params.readPluginOccurrenceId(input.callerPluginId) !== input.occurrenceId || !params.resources) {
+                return fail('plugin_resource_demand_unavailable', 'Resource demand is unavailable');
+            }
+            const signal = input.signal ? AbortSignal.any([watch.bindingController.signal, input.signal]) : watch.bindingController.signal;
+            return await params.resources.invokeProducer({ pluginId: input.callerPluginId, resourceId: input.resourceId,
+                context: watch.demand.context, requesterAccountId: input.requesterAccountId, input: input.input, signal });
+        },
+        async openHost(openParams) {
+            const { watch, producer } = await bindHost(openParams);
+            return { subscriptionId: watch.subscriptionId, digest: producer.digest };
+        },
+        async followHost(openParams) {
+            const { watch, producer } = await bindHost(openParams, openParams.signal);
+            await deliverHostWatch(watch, producer.digest, openParams, producer.readInitialContent);
+        },
         async open(openParams) {
             if (retired) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
             sweepIdle();
             const pluginId = boundedId(openParams.callerPluginId, 'Resource watch caller is invalid');
             const subscriptionId = boundedId(openParams.subscriptionId, 'Resource watch subscription id is invalid');
+            if (openParams.readAuthority || openParams.bindRead) {
+                const authority = openParams.readAuthority;
+                if (!params.isPluginConsumerCurrent(pluginId) || (authority
+                    ? authority.consumer.pluginId !== pluginId || !params.observeReadAuthority
+                    : !openParams.bindRead)) fail('plugin_action_read_observation_unavailable', 'Read authority is unavailable');
+                const key = watchKey(pluginId, subscriptionId, openParams.requesterAccountId);
+                const existing = watches.get(key);
+                if (existing) releaseWatch(existing, { status: 'idle' });
+                const watch: UiResourceWatch = { key, subscriptionId, pluginId, resourceId: authority?.consumer.localId
+                    ?? boundedId(openParams.resourceId, 'Observed Action id is invalid'),
+                    bindingController: new AbortController(), producer: null, brokerSubscription: null, pending: null,
+                    waiter: null, lastPolledAtMs: nowMs(), terminal: null, closed: false };
+                watches.set(key, watch);
+                try {
+                    const retire = () => releaseWatch(watch, { status: 'event', event: terminalErrorEvent(subscriptionId,
+                        'expired_resource', ['plugin_read_authority_retired']) });
+                    let invalidate = () => {};
+                    if (openParams.bindRead) {
+                        const occurrenceId = params.readPluginOccurrenceId(pluginId);
+                        if (!occurrenceId) fail('plugin_generation_stale', 'Plugin occurrence is stale');
+                        const identity = { pluginId, pluginVersion: '0.0.0', contributionId: watch.resourceId,
+                            contributionQualifiedId: `${pluginId}/${watch.resourceId}`, occurrenceId,
+                            correlationId: `${pluginId}/${watch.resourceId}#${subscriptionId}`, surface: 'ui' as const };
+                        const ref = { pluginId, localId: subscriptionId };
+                        watch.brokerSubscription = broker.subscribe({ ref, identity, isCurrent: () => isWatchCurrent(watch),
+                            listener: () => handOff(watch, { version: 1, subscriptionId, kind: 'readInvalidated' }) });
+                        invalidate = () => {
+                            if (!isWatchCurrent(watch)) return;
+                            void broker.emit({ event: { ref, payload: {} }, identity }).catch(() => {
+                                // The incumbent queue already retains a current-read invalidation.
+                            });
+                        };
+                    }
+                    const producer = openParams.bindRead
+                        ? await openParams.bindRead(watch.bindingController.signal, invalidate, retire)
+                        : await params.observeReadAuthority!({ authority: authority!, signal: watch.bindingController.signal,
+                            ...(openParams.context === undefined ? {} : { context: openParams.context }), retire });
+                    if (!isWatchCurrent(watch)) {
+                        await producer.dispose();
+                        fail('plugin_action_generation_retired', 'Read authority retired during admission');
+                    }
+                    watch.producer = producer;
+                    return Object.freeze({ subscriptionId });
+                } catch (error) { releaseWatch(watch, null); throw error; }
+            }
             const resourceId = boundedId(openParams.resourceId, 'Resource watch resource id is invalid');
-            if (!params.isPluginConsumerCurrent(pluginId) || !params.resources.hasPlugin(pluginId)) {
+            const resources = params.resources;
+            if (!params.isPluginConsumerCurrent(pluginId) || !resources?.hasPlugin(pluginId)) {
                 fail('plugin_resource_service_unavailable', 'Committed plugin resources are unavailable');
             }
-            const key = watchKey(pluginId, subscriptionId);
+            const hostAccountId = openParams.selectedHostResource ? openParams.requesterAccountId : undefined;
+            if (openParams.selectedHostResource && !hostAccountId) fail('requester_credentials_unavailable', 'Resource requester is unavailable');
+            // The connection's mounted Actions invoke the producer by its declared demand key.
+            // Its original Account still owns transport retirement.
+            const key = hostAccountId && openParams.selectedHostResource?.hostRead !== 'database.connection'
+                ? requestedWatchKey({ hostAccountId }, subscriptionId)
+                : watchKey(pluginId, subscriptionId, openParams.requesterAccountId);
             const existing = watches.get(key);
             // Re-opening the same id is the reconnect path, not a conflict: the
             // predecessor is retired before its replacement is established so a
@@ -256,9 +532,11 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             if (existing) releaseWatch(existing, { status: 'idle' });
 
             const bindingController = new AbortController();
+            const follow = openParams.followHost;
+            const bindingSignal = follow ? AbortSignal.any([bindingController.signal, follow.signal]) : bindingController.signal;
             const isBindingCurrent = () => !retired && params.isPluginConsumerCurrent(pluginId);
             const assertBindingCurrent = (): void => {
-                if (bindingController.signal.aborted) {
+                if (bindingSignal.aborted) {
                     fail('plugin_resource_aborted', 'Resource watch binding was aborted');
                 }
                 if (!isBindingCurrent()) {
@@ -279,15 +557,25 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                     ),
                 });
             };
+            const endExpiredResourceWatch = (): void => {
+                const watch = boundWatch;
+                if (!watch) return;
+                releaseWatch(watch, { status: 'event', event: terminalErrorEvent(watch.subscriptionId,
+                    'expired_resource', ['plugin_read_authority_retired']) });
+            };
             let service: Awaited<ReturnType<StablePluginResourcesOwner['bindForResource']>>;
             try {
-                service = await params.resources.bindForResource({
+                service = await resources.bindForResource({
                     pluginId,
                     resourceId,
-                    signal: bindingController.signal,
+                    ...(openParams.requesterAccountId ? { requesterAccountId: openParams.requesterAccountId } : {}),
+                    ...(openParams.requesterContext ? { requesterContext: openParams.requesterContext } : {}),
+                    signal: bindingSignal,
                     isOccurrenceCurrent: isBindingCurrent,
+                    onReadAuthorityRetired: endExpiredResourceWatch,
                     ...(openParams.context === undefined ? {} : { context: openParams.context }),
                     ...(openParams.context?.kind === 'session'
+                        || (openParams.context?.kind === 'surface' && openParams.context.target?.kind === 'session')
                         ? { onSessionResourceUnavailable: endUnavailableSessionResourceWatch }
                         : {}),
                 });
@@ -298,9 +586,16 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             }
 
             const watch: UiResourceWatch = {
+                ...(openParams.requesterAccountId && openParams.context ? { demand: Object.freeze({
+                    accountId: openParams.requesterAccountId, context: structuredClone(openParams.context),
+                    occurrenceId: params.readPluginOccurrenceId(pluginId) ?? '',
+                }) } : {}),
                 key,
                 subscriptionId,
                 pluginId,
+                ...(openParams.selectedHostResource ? { hostResource: openParams.selectedHostResource, hostAccountId: hostAccountId! } : {}),
+                ...(openParams.selectedSourcePluginId ? { selectedSourcePluginId: openParams.selectedSourcePluginId } : {}),
+                ...(follow ? { continuous: true as const } : {}),
                 resourceId,
                 bindingController,
                 producer: null,
@@ -329,10 +624,10 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 surface: 'ui' as const,
             });
             // One broker subscription per UI subscription, keyed by the
-            // subscription id rather than the resource id, so an invalidation
-            // owed to one mounted surface is never fanned out to another
-            // surface's poll.
-            const ref = Object.freeze({ pluginId, localId: subscriptionId });
+            // authenticated watch identity rather than the resource id, so
+            // identical client subscription ids from different Accounts never
+            // share invalidations.
+            const ref = Object.freeze({ pluginId, localId: watch.key });
             watch.brokerSubscription = broker.subscribe({
                 ref,
                 identity,
@@ -344,7 +639,7 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 },
             });
             try {
-                const producer = service.watch(resourceId, (change) => {
+                const producer = await service.watch(resourceId, (change) => {
                     void broker.emit({ event: { ref, payload: { digest: change.digest } }, identity })
                         .catch(() => {
                             // Backpressure is the bound doing its job. The refused
@@ -379,6 +674,20 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                     releaseWatch(watch, null);
                     return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
                 }
+                if (follow) {
+                    // The Workbench consumes this descriptor immediately to enable its admitted Actions.
+                    const readInitialContent = openParams.selectedHostResource?.hostRead === 'database.connection'
+                        ? async () => {
+                            assertBindingCurrent();
+                            return {
+                                contentType: baseline.contentType,
+                                bytesBase64: Buffer.from(baseline.bytes.buffer, baseline.bytes.byteOffset,
+                                    baseline.bytes.byteLength).toString('base64'),
+                                digest: baseline.digest,
+                            };
+                        } : undefined;
+                    await deliverHostWatch(watch, baseline.digest, follow, readInitialContent);
+                }
                 return Object.freeze({ subscriptionId, digest: baseline.digest });
             } catch (error) {
                 releaseWatch(watch, null);
@@ -387,76 +696,51 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
         },
         async next(nextParams) {
             sweepIdle();
-            const pluginId = boundedId(nextParams.callerPluginId, 'Resource watch caller is invalid');
             const subscriptionId = boundedId(nextParams.subscriptionId, 'Resource watch subscription id is invalid');
-            const watch = watches.get(watchKey(pluginId, subscriptionId));
+            const watch = watches.get(requestedWatchKey(nextParams, subscriptionId));
             if (!watch) {
                 fail(
                     'plugin_resource_subscription_unknown',
                     'Resource watch subscription is not established for this plugin',
                 );
             }
-            if (watch.waiter) {
-                fail('plugin_resource_subscription_busy', 'Resource watch subscription already has a poll in flight');
+            if (watch.hostAccountId !== undefined && (!nextParams.resource || !sameStrictJsonValue(watch.hostResource, nextParams.resource))) {
+                fail('plugin_resource_subscription_unknown', 'Resource watch reference does not match its admitted subscription');
             }
+            if (watch.continuous) fail('plugin_resource_subscription_unknown', 'Resource watch belongs to its open transport');
             watch.lastPolledAtMs = nowMs();
-            if (nextParams.signal?.aborted) {
-                releaseWatch(watch, null);
-                return { status: 'idle' };
-            }
-            if (!isWatchCurrent(watch)) {
-                releaseWatch(watch, null);
-                return {
-                    status: 'event',
-                    event: terminalErrorEvent(subscriptionId, 'stale_surface', ['plugin_generation_stale']),
-                };
-            }
-            const pending = watch.pending;
-            if (pending) {
-                watch.pending = null;
-                pending.release();
-                return { status: 'event', event: pending.event };
-            }
-            const waitMs = normalizeWaitMs(nextParams.waitMs);
-            return await new Promise<PluginUiResourceWatchPollResult>((resolve) => {
-                let settled = false;
-                const settle = (result: PluginUiResourceWatchPollResult): void => {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(timer);
-                    nextParams.signal?.removeEventListener('abort', onAbort);
-                    if (watch.waiter === settle) watch.waiter = null;
-                    resolve(result);
-                };
-                const onAbort = (): void => {
-                    settle({ status: 'idle' });
-                    // The transport owning this poll is gone and no further
-                    // call from this surface may ever arrive, so release the
-                    // exact watch now: the producer stops observing and the
-                    // subscription leaves the map. A client that still wants
-                    // the resource re-opens, which is the documented reconnect
-                    // path — this owner adds no timer sweeper or count cap.
-                    releaseWatch(watch, null);
-                };
-                const timer = setTimeout(() => { settle({ status: 'idle' }); }, waitMs);
-                timer.unref?.();
-                nextParams.signal?.addEventListener('abort', onAbort, { once: true });
-                watch.waiter = settle;
-            });
+            return receive(watch, nextParams.signal, normalizeWaitMs(nextParams.waitMs));
         },
         close(closeParams) {
-            const pluginId = boundedId(closeParams.callerPluginId, 'Resource watch caller is invalid');
             const subscriptionId = boundedId(closeParams.subscriptionId, 'Resource watch subscription id is invalid');
-            const watch = watches.get(watchKey(pluginId, subscriptionId));
+            const watch = watches.get(requestedWatchKey(closeParams, subscriptionId));
             if (!watch) return false;
+            if (watch.hostAccountId !== undefined && closeParams.resource && !sameStrictJsonValue(watch.hostResource, closeParams.resource)) return false;
             releaseWatch(watch, { status: 'idle' });
+            if (watch.hostAccountId !== undefined) return (watch.cleanup ?? Promise.resolve()).then(() => true);
             return true;
+        },
+        async retireHostAccount(accountId) {
+            const cleanup: Promise<void>[] = [];
+            for (const watch of watches.values()) {
+                if (watch.hostAccountId !== accountId) continue;
+                releaseWatch(watch, {
+                    status: 'event',
+                    event: terminalErrorEvent(watch.subscriptionId, 'expired_resource', []),
+                });
+                if (watch.cleanup) cleanup.push(watch.cleanup);
+            }
+            await Promise.all(cleanup);
         },
         retirePlugins(pluginIds) {
             const retiredPluginIds = new Set(pluginIds);
             if (retiredPluginIds.size === 0) return;
             for (const watch of [...watches.values()]) {
-                if (!retiredPluginIds.has(watch.pluginId)) continue;
+                const selectedTarget = watch.hostResource?.hostRead === 'database.insightSource'
+                    ? watch.hostResource.input.action.pluginId : undefined;
+                if ((!watch.pluginId || !retiredPluginIds.has(watch.pluginId))
+                    && (!selectedTarget || !retiredPluginIds.has(selectedTarget))
+                    && (!watch.selectedSourcePluginId || !retiredPluginIds.has(watch.selectedSourcePluginId))) continue;
                 releaseWatch(watch, {
                     status: 'event',
                     event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),

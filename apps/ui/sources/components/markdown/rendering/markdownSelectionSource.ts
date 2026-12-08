@@ -1,39 +1,148 @@
 import { projectMarkdownFindText } from './markdownFindProjection';
 
-const isSpace = (char: string) => /\s/.test(char);
+type MarkdownFindProjection = ReturnType<typeof projectMarkdownFindText>;
+
+const NON_ASCII_SPACE = /\s/;
+function isWhitespaceCode(code: number): boolean {
+    if (code <= 0x20) {
+        return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c || code === 0x0b;
+    }
+    if (code < 0x80) return false;
+    return code === 0xa0 || code === 0xfeff || NON_ASCII_SPACE.test(String.fromCharCode(code));
+}
 
 type RenderedAlignment = Readonly<{
-    display: ReturnType<typeof projectMarkdownFindText>;
+    display: MarkdownFindProjection;
     /** For each rendered character, the display character it draws, or -1 (whitespace, renderer glyphs). */
-    displayIndex: readonly number[];
+    displayIndex: Int32Array;
+    /** Rendered indices where `displayIndex[i] >= 0`, in ascending order. */
+    matchedRendered: Int32Array;
+    /** Corresponding `display.sourceOffsets[displayIndex[i]]` for each matched character. */
+    matchedSourceOffsets: Int32Array;
+    /** Corresponding `display.sourceEnds[displayIndex[i]]` for each matched character. */
+    matchedSourceEnds: Int32Array;
+    /** Whether `matchedSourceOffsets` is monotonically non-decreasing (enables O(log N) range lookup). */
+    monotonic: boolean;
 }>;
+
+const MAX_CACHE_ENTRIES = 4;
+const projectionCache = new Map<string, MarkdownFindProjection>();
+const alignmentCache: Array<Readonly<{ markdown: string; rendered: string; alignment: RenderedAlignment }>> = [];
+
+function readMarkdownFindProjection(markdown: string): MarkdownFindProjection {
+    const cached = projectionCache.get(markdown);
+    if (cached) {
+        projectionCache.delete(markdown);
+        projectionCache.set(markdown, cached);
+        return cached;
+    }
+    const projected = projectMarkdownFindText(markdown);
+    projectionCache.set(markdown, projected);
+    if (projectionCache.size > MAX_CACHE_ENTRIES) {
+        const oldestKey = projectionCache.keys().next().value;
+        if (typeof oldestKey === 'string') projectionCache.delete(oldestKey);
+    }
+    return projected;
+}
+
+function buildAlignment(display: MarkdownFindProjection, rendered: string, through: number): RenderedAlignment {
+    const displayText = display.text;
+    const displayLen = displayText.length;
+    const displayIndex = new Int32Array(through);
+    const matchedRenderedList: number[] = [];
+    const matchedOffsetsList: number[] = [];
+    const matchedEndsList: number[] = [];
+    let monotonic = true;
+    let prevSourceOffset = -1;
+    let cursor = 0;
+
+    for (let index = 0; index < through; index += 1) {
+        const code = rendered.charCodeAt(index);
+        if (isWhitespaceCode(code)) {
+            displayIndex[index] = -1;
+            continue;
+        }
+        while (cursor < displayLen && isWhitespaceCode(displayText.charCodeAt(cursor))) cursor += 1;
+        if (cursor < displayLen && displayText.charCodeAt(cursor) === code) {
+            displayIndex[index] = cursor;
+            const sourceOffset = display.sourceOffsets[cursor]!;
+            const sourceEnd = display.sourceEnds[cursor]!;
+            if (sourceOffset < prevSourceOffset) monotonic = false;
+            prevSourceOffset = sourceOffset;
+            matchedRenderedList.push(index);
+            matchedOffsetsList.push(sourceOffset);
+            matchedEndsList.push(sourceEnd);
+            cursor += 1;
+        } else {
+            displayIndex[index] = -1;
+        }
+    }
+
+    return {
+        display,
+        displayIndex,
+        matchedRendered: Int32Array.from(matchedRenderedList),
+        matchedSourceOffsets: Int32Array.from(matchedOffsetsList),
+        matchedSourceEnds: Int32Array.from(matchedEndsList),
+        monotonic,
+    };
+}
 
 /**
  * Walk the rendered text in order against the grammar-owned display projection that Find uses.
  * Block breaks and whitespace may differ, and glyphs the renderer adds (list bullets, list numbers)
  * are stepped over; nothing is ever searched for, so repeated phrases keep their own positions.
  */
-function alignRenderedToMarkdown(markdown: string, rendered: string, through = rendered.length,
-    sourceRange?: Readonly<{ start: number; end: number }>): RenderedAlignment {
-    const projected = projectMarkdownFindText(markdown);
+function readFullRenderedAlignment(markdown: string, rendered: string): RenderedAlignment {
+    for (let i = alignmentCache.length - 1; i >= 0; i -= 1) {
+        const entry = alignmentCache[i]!;
+        if (entry.markdown === markdown && entry.rendered === rendered) {
+            if (i !== alignmentCache.length - 1) {
+                alignmentCache.splice(i, 1);
+                alignmentCache.push(entry);
+            }
+            return entry.alignment;
+        }
+    }
+    const projected = readMarkdownFindProjection(markdown);
+    const alignment = buildAlignment(projected, rendered, rendered.length);
+    alignmentCache.push({ markdown, rendered, alignment });
+    if (alignmentCache.length > MAX_CACHE_ENTRIES) {
+        alignmentCache.shift();
+    }
+    return alignment;
+}
+
+function alignWindowedRenderedToMarkdown(
+    markdown: string,
+    rendered: string,
+    through: number,
+    sourceRange: Readonly<{ start: number; end: number }>,
+): RenderedAlignment {
+    const projected = readMarkdownFindProjection(markdown);
     // Native text belongs to one source block, but reference definitions still
     // belong to the full Doc grammar. Window its existing projection, not its parser.
-    const indices = sourceRange ? projected.sourceOffsets.map((_, index) => index).filter(index =>
-        projected.sourceOffsets[index]! >= sourceRange.start && projected.sourceEnds[index]! <= sourceRange.end) : null;
-    const display = indices ? { ...projected, text: indices.map(index => projected.text[index]!).join(''),
-        sourceOffsets: indices.map(index => projected.sourceOffsets[index]!), sourceEnds: indices.map(index => projected.sourceEnds[index]!) } : projected;
-    const displayIndex: number[] = [];
-    let cursor = 0;
-    for (let index = 0; index < through; index++) {
-        const char = rendered[index]!;
-        if (isSpace(char)) { displayIndex.push(-1); continue; }
-        while (cursor < display.text.length && isSpace(display.text[cursor]!)) cursor++;
-        const matched = cursor < display.text.length && display.text[cursor] === char;
-        displayIndex.push(matched ? cursor : -1);
-        if (matched) cursor++;
+    const textParts: string[] = [];
+    const sourceOffsets: number[] = [];
+    const sourceEnds: number[] = [];
+    for (let index = 0; index < projected.sourceOffsets.length; index += 1) {
+        const start = projected.sourceOffsets[index]!;
+        const end = projected.sourceEnds[index]!;
+        if (start >= sourceRange.start && end <= sourceRange.end) {
+            textParts.push(projected.text[index]!);
+            sourceOffsets.push(start);
+            sourceEnds.push(end);
+        }
     }
-    return { display, displayIndex };
+    const display: MarkdownFindProjection = {
+        ...projected,
+        text: textParts.join(''),
+        sourceOffsets,
+        sourceEnds,
+    };
+    return buildAlignment(display, rendered, through);
 }
+
 /**
  * Where a selection the reader made in rendered Markdown sits in the Markdown source.
  *
@@ -53,11 +162,13 @@ export function mapRenderedSelectionToMarkdownSource(input: Readonly<{
     if (input.start < 0 || input.end > rendered.length || input.start >= input.end) return null;
     if (input.sourceRange && (!Number.isInteger(input.sourceRange.start) || !Number.isInteger(input.sourceRange.end)
         || input.sourceRange.start < 0 || input.sourceRange.start >= input.sourceRange.end || input.sourceRange.end > input.markdown.length)) return null;
-    const { display, displayIndex } = alignRenderedToMarkdown(input.markdown, rendered, input.end, input.sourceRange);
+    const { display, displayIndex } = input.sourceRange
+        ? alignWindowedRenderedToMarkdown(input.markdown, rendered, input.end, input.sourceRange)
+        : readFullRenderedAlignment(input.markdown, rendered);
     let first: number | null = null;
     let last: number | null = null;
-    for (let index = input.start; index < input.end; index++) {
-        if (isSpace(rendered[index]!)) continue;
+    for (let index = input.start; index < input.end; index += 1) {
+        if (isWhitespaceCode(rendered.charCodeAt(index))) continue;
         const at = displayIndex[index]!;
         if (at < 0) return null;
         first ??= at;
@@ -79,16 +190,39 @@ export function mapMarkdownSourceToRenderedRange(input: Readonly<{
     end: number;
 }>): Readonly<{ start: number; end: number }> | null {
     if (input.start >= input.end) return null;
-    const { display, displayIndex } = alignRenderedToMarkdown(input.markdown, input.rendered);
+    const { matchedRendered, matchedSourceOffsets, matchedSourceEnds, monotonic } = readFullRenderedAlignment(input.markdown, input.rendered);
+    const count = matchedRendered.length;
+    if (count === 0) return null;
+
     let first: number | null = null;
     let last: number | null = null;
-    for (let index = 0; index < displayIndex.length; index++) {
-        const at = displayIndex[index]!;
-        if (at < 0) continue;
-        if (display.sourceOffsets[at]! >= input.start && display.sourceEnds[at]! <= input.end) {
-            first ??= index;
-            last = index;
+
+    if (monotonic) {
+        // Binary search for the first matched character whose source offset is >= input.start.
+        let low = 0;
+        let high = count;
+        while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (matchedSourceOffsets[mid]! < input.start) low = mid + 1;
+            else high = mid;
+        }
+        for (let i = low; i < count; i += 1) {
+            if (matchedSourceOffsets[i]! >= input.end) break;
+            if (matchedSourceEnds[i]! <= input.end) {
+                const renderedIndex = matchedRendered[i]!;
+                first ??= renderedIndex;
+                last = renderedIndex;
+            }
+        }
+    } else {
+        for (let i = 0; i < count; i += 1) {
+            if (matchedSourceOffsets[i]! >= input.start && matchedSourceEnds[i]! <= input.end) {
+                const renderedIndex = matchedRendered[i]!;
+                first ??= renderedIndex;
+                last = renderedIndex;
+            }
         }
     }
+
     return first === null || last === null ? null : { start: first, end: last + 1 };
 }

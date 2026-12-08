@@ -1,11 +1,30 @@
-use super::protocol::{SystemTaskEvent, SystemTaskResult};
+use super::process::TaskProcess;
+use super::protocol::{SystemTaskEvent, SystemTaskResult, SystemTaskSpec};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
-use std::process::Child;
+use std::process::ChildStdout;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
-pub type SharedChild = Arc<Mutex<Child>>;
+pub(super) type SharedChild = Arc<TaskProcess>;
+
+pub(super) struct TaskStart {
+    pub task_id: String,
+    pub spawned: Option<(SharedChild, ChildStdout)>,
+}
+
+#[derive(Debug)]
+pub(super) struct TaskStartError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl TaskStartError {
+    fn executor(message: String) -> Self {
+        Self { code: "executor_unavailable", message }
+    }
+}
 const DEFAULT_MAX_COMPLETED_TASKS: usize = 64;
 const DEFAULT_MAX_EVENTS_PER_TASK: usize = 200;
 const DEFAULT_MAX_STDERR_PREVIEW_BYTES: usize = 4096;
@@ -28,15 +47,61 @@ struct SystemTasksStateInner {
     max_events_per_task: usize,
     max_stderr_preview_bytes: usize,
     tasks: Mutex<TaskStore>,
+    idle_changed: Notify,
 }
 
 #[derive(Default)]
 struct TaskStore {
     tasks: HashMap<String, TaskRecord>,
     completed_task_ids: VecDeque<String>,
+    component_removal: ComponentRemoval,
+    starting_tasks: usize,
+    exiting: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ComponentRemoval {
+    #[default]
+    Idle,
+    Running,
+    Finished,
+}
+
+impl TaskStore {
+    fn is_busy(&self) -> bool {
+        self.component_removal == ComponentRemoval::Running
+            || self.starting_tasks > 0
+            || self.tasks.values().any(|task| task.child.is_some())
+    }
+
+    fn admit_start(&self) -> Result<(), TaskStartError> {
+        if self.exiting {
+            return Err(TaskStartError { code: "desktop_exiting", message: "Desktop is exiting.".to_string() });
+        }
+        if self.component_removal != ComponentRemoval::Idle {
+            return Err(TaskStartError {
+                code: "desktop_cleanup_in_progress",
+                message: "Desktop component cleanup is in progress or complete. Quit the app before starting more system tasks.".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct TaskStartReservation(SystemTasksState);
+
+impl Drop for TaskStartReservation {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.0.lock_tasks() {
+            store.starting_tasks -= 1;
+            drop(store);
+            self.0.inner.idle_changed.notify_waiters();
+        }
+    }
 }
 
 struct TaskRecord {
+    shared_spec: Option<SystemTaskSpec>,
     child: Option<SharedChild>,
     cancel_requested: bool,
     snapshot: SystemTaskSnapshot,
@@ -44,6 +109,56 @@ struct TaskRecord {
 }
 
 impl SystemTasksState {
+    /// A result can arrive before the executor exits. Keep quit held until the real child
+    /// is released, including synchronous component cleanup.
+    pub(crate) fn is_busy(&self) -> Result<bool, String> {
+        Ok(self.lock_tasks()?.is_busy())
+    }
+
+    pub(crate) async fn wait_until_idle(&self) -> Result<(), String> {
+        loop {
+            // Subscribe before checking: the last reservation may be released at any moment.
+            let changed = self.inner.idle_changed.notified();
+            if !self.is_busy()? {
+                return Ok(());
+            }
+            changed.await;
+        }
+    }
+
+    pub(crate) fn reserve_start(&self) -> Result<TaskStartReservation, String> {
+        let mut store = self.lock_tasks()?;
+        store.admit_start().map_err(|error| error.message)?;
+        store.starting_tasks += 1;
+        Ok(TaskStartReservation(self.clone()))
+    }
+
+    pub(crate) fn run_component_cleanup(
+        &self,
+        cleanup: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        {
+            let mut store = self.lock_tasks()?;
+            if store.component_removal != ComponentRemoval::Idle {
+                return Err(
+                    "Desktop component cleanup is already in progress or complete.".to_string(),
+                );
+            }
+            if store.is_busy() {
+                return Err("A system task is still running. Wait for it to finish, then retry desktop component cleanup.".to_string());
+            }
+            store.component_removal = ComponentRemoval::Running;
+        }
+        let result = cleanup();
+        self.lock_tasks()?.component_removal = if result.is_ok() {
+            ComponentRemoval::Finished
+        } else {
+            ComponentRemoval::Idle
+        };
+        self.inner.idle_changed.notify_waiters();
+        result
+    }
+
     pub fn new(max_completed_tasks: usize) -> Self {
         Self {
             inner: Arc::new(SystemTasksStateInner {
@@ -52,6 +167,7 @@ impl SystemTasksState {
                 max_events_per_task: DEFAULT_MAX_EVENTS_PER_TASK,
                 max_stderr_preview_bytes: DEFAULT_MAX_STDERR_PREVIEW_BYTES,
                 tasks: Mutex::new(TaskStore::default()),
+                idle_changed: Notify::new(),
             }),
         }
     }
@@ -61,17 +177,61 @@ impl SystemTasksState {
         format!("system_task_{sequence}")
     }
 
-    pub fn insert_running_task(&self, task_id: &str, child: SharedChild) -> Result<(), String> {
-        let mut task_store = self.lock_tasks()?;
-        task_store.tasks.insert(
-            task_id.to_string(),
-            TaskRecord {
-                child: Some(child),
-                cancel_requested: false,
-                snapshot: SystemTaskSnapshot::default(),
-                stderr_preview: Vec::new(),
-            },
-        );
+    pub(super) fn start(
+        &self,
+        shared_spec: Option<SystemTaskSpec>,
+        spawn: impl FnOnce() -> Result<TaskProcess, String>,
+    ) -> Result<TaskStart, TaskStartError> {
+        let mut store = self.lock_tasks().map_err(TaskStartError::executor)?;
+        store.admit_start()?;
+        if let Some(spec) = &shared_spec {
+            if let Some((task_id, _)) = store.tasks.iter().find(|(_, task)| {
+                task.child.is_some() && task.snapshot.result.is_none()
+                    && task.shared_spec.as_ref() == Some(spec)
+            }) {
+                return Ok(TaskStart { task_id: task_id.clone(), spawned: None });
+            }
+        }
+
+        let child = Arc::new(spawn().map_err(TaskStartError::executor)?);
+        let stdout = child.lock().expect("new task process is unshared").stdout.take();
+        let stdout = stdout.ok_or_else(|| {
+                let _ = child.terminate(true);
+                let _ = child.lock().expect("new task process is unshared").wait();
+                TaskStartError::executor("Failed to capture system task stdout.".to_string())
+            })?;
+        let task_id = self.allocate_task_id();
+        store.tasks.insert(task_id.clone(), TaskRecord {
+            shared_spec,
+            child: Some(child.clone()),
+            ..TaskRecord::default()
+        });
+        Ok(TaskStart { task_id, spawned: Some((child, stdout)) })
+    }
+
+    pub(super) fn retire_native_task(&self, task_id: &str) -> Result<(), String> {
+        self.lock_tasks()?.tasks.remove(task_id);
+        self.inner.idle_changed.notify_waiters();
+        Ok(())
+    }
+
+    pub(crate) fn terminate_for_exit(&self) {
+        if let Ok(mut store) = self.lock_tasks() {
+            store.exiting = true;
+            for child in store.tasks.values().filter_map(|task| task.child.as_ref()) {
+                if let Err(error) = child.terminate(true) {
+                    log::warn!("Failed to terminate system task on exit: {error}");
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_running_task(&self, task_id: &str, child: SharedChild) -> Result<(), String> {
+        self.lock_tasks()?.tasks.insert(task_id.to_string(), TaskRecord {
+            child: Some(child),
+            ..TaskRecord::default()
+        });
         Ok(())
     }
 
@@ -112,8 +272,8 @@ impl SystemTasksState {
         if record.snapshot.result.is_some() {
             return Ok(false);
         }
+        record.shared_spec = None;
         record.snapshot.result = Some(result);
-        record.child = None;
         task_store.completed_task_ids.push_back(task_id.to_string());
         evict_completed_tasks(&mut task_store, self.inner.max_completed_tasks);
         Ok(true)
@@ -152,7 +312,7 @@ impl SystemTasksState {
             .unwrap_or_default())
     }
 
-    pub fn request_cancel(&self, task_id: &str) -> Result<Option<SharedChild>, String> {
+    pub(super) fn request_cancel(&self, task_id: &str) -> Result<Option<SharedChild>, String> {
         let mut task_store = self.lock_tasks()?;
         let Some(record) = task_store.tasks.get_mut(task_id) else {
             return Ok(None);
@@ -161,7 +321,7 @@ impl SystemTasksState {
         Ok(record.child.clone())
     }
 
-    pub fn running_child(&self, task_id: &str) -> Result<Option<SharedChild>, String> {
+    pub(super) fn running_child(&self, task_id: &str) -> Result<Option<SharedChild>, String> {
         let task_store = self.lock_tasks()?;
         Ok(task_store
             .tasks
@@ -183,6 +343,9 @@ impl SystemTasksState {
         if let Some(record) = task_store.tasks.get_mut(task_id) {
             record.child = None;
         }
+        evict_completed_tasks(&mut task_store, self.inner.max_completed_tasks);
+        drop(task_store);
+        self.inner.idle_changed.notify_waiters();
         Ok(())
     }
 
@@ -240,6 +403,11 @@ fn evict_completed_tasks(task_store: &mut TaskStore, max_completed_tasks: usize)
             .unwrap_or(false);
         if should_remove {
             task_store.tasks.remove(&task_id);
+        } else if task_store.tasks.contains_key(&task_id) {
+            // A result can precede process exit. Keep its retention entry until
+            // mark_finished releases the child, then retry the existing eviction.
+            task_store.completed_task_ids.push_front(task_id);
+            break;
         }
     }
 }
@@ -247,6 +415,7 @@ fn evict_completed_tasks(task_store: &mut TaskStore, max_completed_tasks: usize)
 impl Default for TaskRecord {
     fn default() -> Self {
         Self {
+            shared_spec: None,
             child: None,
             cancel_requested: false,
             snapshot: SystemTaskSnapshot::default(),
@@ -263,24 +432,94 @@ impl Default for SystemTasksState {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedChild, SystemTasksState};
+    use super::{SharedChild, SystemTasksState, TaskProcess};
     use crate::system_tasks::protocol::{
         build_failure_result, SystemTaskEvent, SystemTaskResult, SystemTaskSuccessResult,
         SYSTEM_TASK_PROTOCOL_VERSION,
     };
     use std::process::{Command, Stdio};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+
+    use std::future::Future;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    #[derive(Default)]
+    struct WakeSignal(AtomicBool);
+
+    impl Wake for WakeSignal {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn pending_quit_resumes_only_after_the_executor_releases_its_last_task() {
+        let state = SystemTasksState::default();
+        let reservation = state.reserve_start().unwrap();
+        let signal = Arc::new(WakeSignal::default());
+        let waker = Waker::from(signal.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut waiting = std::pin::pin!(state.wait_until_idle());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+
+        let child = spawn_test_child();
+        state.insert_running_task("task", child.clone()).unwrap();
+        drop(reservation);
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        signal.0.store(false, Ordering::SeqCst);
+        state
+            .complete_task("task", build_failure_result("task", "failed", "done"))
+            .unwrap();
+        assert!(!signal.0.load(Ordering::SeqCst));
+        kill_test_child(child);
+        state.mark_finished("task").unwrap();
+        assert!(signal.0.load(Ordering::SeqCst));
+        assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+    }
+
+    #[test]
+    fn pending_quit_wakes_after_a_native_task_or_component_cleanup_settles() {
+        let state = SystemTasksState::default();
+        let signal = Arc::new(WakeSignal::default());
+        let waker = Waker::from(signal.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut waiting = std::pin::pin!(state.wait_until_idle());
+        let child = spawn_test_child();
+        state.insert_running_task("native", child.clone()).unwrap();
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        kill_test_child(child);
+        state.retire_native_task("native").unwrap();
+        assert!(signal.0.swap(false, Ordering::SeqCst));
+        assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+
+        for cleanup in [Err("cleanup failed".to_string()), Ok(())] {
+            let mut waiting = std::pin::pin!(state.wait_until_idle());
+            assert_eq!(
+                state.run_component_cleanup(|| {
+                    assert!(waiting.as_mut().poll(&mut context).is_pending());
+                    cleanup.clone()
+                }),
+                cleanup
+            );
+            assert!(signal.0.swap(false, Ordering::SeqCst));
+            assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+        }
+        assert_eq!(
+            std::pin::pin!(state.wait_until_idle()).poll(&mut context),
+            Poll::Ready(Ok(()))
+        );
+    }
 
     fn spawn_test_child() -> SharedChild {
-        let child = Command::new("node")
+        let child = TaskProcess::spawn(Command::new("node")
             .arg("-e")
             .arg("setTimeout(() => {}, 60_000)")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null()))
             .expect("test child should spawn");
-        Arc::new(Mutex::new(child))
+        Arc::new(child)
     }
 
     fn kill_test_child(child: SharedChild) {
@@ -300,6 +539,61 @@ mod tests {
             message: Some(message.to_string()),
             data: None,
         }
+    }
+
+    #[test]
+    fn component_cleanup_excludes_task_starts_and_keeps_success_closed() {
+        let state = SystemTasksState::default();
+        assert!(!state.is_busy().unwrap());
+        state.run_component_cleanup(|| {
+            assert!(state.start(None, || panic!("cleanup must exclude task starts")).is_err());
+            assert!(state.is_busy().unwrap(), "quit must wait for component cleanup");
+            Ok(())
+        }).unwrap();
+        assert!(!state.is_busy().unwrap(), "completed cleanup must allow quit");
+        assert!(state.start(None, || panic!("successful cleanup must block reacquisition until exit")).is_err());
+    }
+
+    #[test]
+    fn component_cleanup_rejects_running_tasks_and_allows_retry_after_failure() {
+        let state = SystemTasksState::default();
+        let child = spawn_test_child();
+        state.insert_running_task("busy", child.clone()).unwrap();
+        let result = state.run_component_cleanup(|| panic!("busy cleanup must have no side effects"));
+        kill_test_child(child);
+        assert!(result.is_err());
+        state.mark_finished("busy").unwrap();
+        assert!(state.run_component_cleanup(|| Err("retry".to_string())).is_err());
+        assert!(!state.is_busy().unwrap(), "failed cleanup must allow quit after its executor returns");
+        let error = state.start(None, || Err("spawn attempted".to_string())).err().unwrap();
+        assert_eq!(error.message, "spawn attempted");
+    }
+
+    #[test]
+    fn component_cleanup_waits_for_real_process_exit() {
+        let state = SystemTasksState::default();
+        let child = spawn_test_child();
+        state.insert_running_task("finishing", child.clone()).unwrap();
+        state.complete_task("finishing", build_failure_result("finishing", "failed", "done")).unwrap();
+        assert!(state.is_busy().unwrap(), "a result must not allow quit before process exit");
+        let result = state.run_component_cleanup(|| panic!("result precedes actual process exit"));
+        kill_test_child(child);
+        assert!(result.is_err());
+        state.mark_finished("finishing").unwrap();
+        assert!(!state.is_busy().unwrap(), "real process exit must permit quit");
+        state.run_component_cleanup(|| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn completed_snapshot_retention_waits_for_real_process_exit() {
+        let state = SystemTasksState::new(0);
+        let child = spawn_test_child();
+        state.insert_running_task("finishing", child.clone()).unwrap();
+        state.complete_task("finishing", build_failure_result("finishing", "failed", "done")).unwrap();
+        assert!(state.snapshot("finishing").unwrap().result.is_some());
+        kill_test_child(child);
+        state.mark_finished("finishing").unwrap();
+        assert!(state.snapshot("finishing").unwrap().result.is_none());
     }
 
     #[test]

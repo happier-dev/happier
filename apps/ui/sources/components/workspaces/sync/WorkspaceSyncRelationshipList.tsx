@@ -1,6 +1,13 @@
 import * as React from 'react';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    useReportSessionInfoSectionSummary,
+    useSessionInfoSectionSummarySessionId,
+} from '@/components/sessions/info/sessionInfoSectionSummaries';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -15,27 +22,28 @@ import {
 } from '@/sync/ops/actions/workspaceSyncRelationshipActions';
 import {
     presentWorkspaceSyncFailure,
-    resolveWorkspaceSyncErrorTranslationKey,
     formatWorkspaceSyncRelationshipTitle,
     resolveWorkspaceSyncModeTranslationKey,
-    resolveWorkspaceSyncRelationshipStateLabel,
 } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import {
     resolveWorkspaceSyncStatusScope,
+    resolveWorkspaceSyncSummaryStateLabel,
     useWorkspaceSyncRelationshipSummaries,
 } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import {
     getWorkspaceSyncStatusSnapshot,
+    refreshWorkspaceSyncStatus,
     setWorkspaceSyncStatus,
+    setWorkspaceSyncStatusError,
 } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
 import type { WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
-import { invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
-import { Modal } from '@/modal';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { openWorkspaceSyncRelationshipDetails } from './openWorkspaceSyncRelationshipDetails';
+import { presentWorkspaceSyncStatusLine, WorkspaceSyncStatusLine } from './WorkspaceSyncStatusLine';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 
 export type WorkspaceSyncRelationshipListProps = Readonly<{
@@ -47,8 +55,6 @@ export type WorkspaceSyncRelationshipListProps = Readonly<{
     onOpenDetails?: (summary: WorkspaceSyncRelationshipSummary) => void;
     onOpenConflicts?: (summary: WorkspaceSyncRelationshipSummary) => void;
 }>;
-
-const MINIMUM_INTERACTIVE_TARGET_SIZE = resolveMinimumInteractiveTargetSize(Platform.OS);
 
 export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRelationshipRow(props: Readonly<{
     summary: WorkspaceSyncRelationshipSummary;
@@ -64,19 +70,10 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         controllerMachineId: scope.controllerMachineId,
         relationshipId: scope.relationshipId,
     }), [scope.controllerMachineId, scope.relationshipId]);
-    const actionExecution = useMountedActionExecution(scope.serverId, { openOnRequest: true });
-    const snapshot = getWorkspaceSyncStatusSnapshot(scope);
+    const actionExecution = useMountedActionExecution(scope.serverId);
     const status = props.summary.status;
     const modeKey = resolveWorkspaceSyncModeTranslationKey(props.summary.relationship.mode);
-    const stateKey = resolveWorkspaceSyncRelationshipStateLabel({
-        enabled: props.summary.relationship.enabled,
-        statusState: status?.state,
-        errorCode: status?.errorCode,
-        statusPhaseHasError: snapshot.phase === 'error',
-    });
-    const errorKey = status?.errorCode
-        ? resolveWorkspaceSyncErrorTranslationKey(status.errorCode) ?? 'workspaceSync.error.needsAttention'
-        : null;
+    const stateKey = resolveWorkspaceSyncSummaryStateLabel(props.summary);
     const [pendingAction, setPendingAction] = React.useState<'sync' | 'disable' | 'enable' | 'terminate' | null>(null);
     const [menuOpen, setMenuOpen] = React.useState(false);
     // Revealing a folder is a local OS action: only an endpoint rooted on the computer
@@ -93,10 +90,9 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
     const runAction = React.useCallback(async (action: 'sync' | 'disable' | 'enable' | 'terminate') => {
         setPendingAction(action);
         setMenuOpen(false);
-        const settled = <T extends Readonly<{ ok: boolean }>>(result: T): Extract<T, { ok: true }> => {
-            if (result.ok) return result as Extract<T, { ok: true }>;
-            const failure = result as unknown as Readonly<{ errorCode?: string; error?: string }>;
-            throw Object.assign(new Error(failure.error), { code: failure.errorCode });
+        const settled = <T extends Readonly<{ ok: true }>>(result: T | ActionExecuteFailure): T => {
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return result;
         };
         try {
             if (action === 'sync') {
@@ -117,7 +113,13 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
             // A Stop removes the relationship before it settles, so the list can drop this row and retire its
             // mounted Action interest mid-flight; that cancelled settle is not a failed Action.
             if (!actionExecution.isCurrent()) return;
-            Modal.alert(t('common.error'), presentWorkspaceSyncFailure(caught) ?? t('errors.operationFailed'));
+            setWorkspaceSyncStatusError(scope, caught);
+            const failure = presentWorkspaceSyncFailure(caught);
+            alertActionFailure({
+                reason: failure?.message ?? t('errors.operationFailed'),
+                code: failure?.code ?? null,
+                context: Object.fromEntries(failure?.technicalDetails.map(({ key, value }) => [key, value]) ?? []),
+            });
         } finally {
             setPendingAction(null);
         }
@@ -138,20 +140,33 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
                 icon: undefined,
             }
             : { id: 'disable', title: t('workspaceSync.actions.pause'), icon: undefined };
-        return [
+        // The routine actions form one group; stopping the link is set apart below them in the danger tone.
+        const routine: DropdownMenuItem[] = [
             ...(!props.summary.relationship.enabled
                 ? []
                 : [{ id: 'sync', title: t('workspaceSync.actions.syncNow') }]),
             toggleAction,
+            ...(props.summary.alpha.workspaceRef && props.summary.beta.workspaceRef
+                ? [{ id: 'replace', title: t('workspaceSync.replace.action') }] : []),
             ...(props.summary.alpha.workspaceRef ? [{ id: 'open-alpha', title: t('workspaceSync.actions.openOnMachine', { machine: endpointLabel(props.summary.alpha) }) }] : []),
             ...(props.summary.beta.workspaceRef ? [{ id: 'open-beta', title: t('workspaceSync.actions.openOnMachine', { machine: endpointLabel(props.summary.beta) }) }] : []),
             ...(revealableEndpoint(props.summary.alpha) ? [{ id: 'reveal-alpha', title: t('workspaceSync.actions.openFolder', { label: endpointLabel(props.summary.alpha) }) }] : []),
             ...(revealableEndpoint(props.summary.beta) ? [{ id: 'reveal-beta', title: t('workspaceSync.actions.openFolder', { label: endpointLabel(props.summary.beta) }) }] : []),
-            { id: 'terminate', title: t('workspaceSync.actions.terminate') },
+        ];
+        return [
+            ...routine.map((item) => ({ ...item, category: 'link' })),
+            { id: 'terminate', title: t('workspaceSync.actions.terminate'), destructive: true, category: 'stop' },
         ];
     }, [endpointLabel, props.summary.alpha, props.summary.beta, props.summary.relationship.enabled, revealableEndpoint]);
 
     const handleActionSelect = React.useCallback((action: string) => {
+        if (action === 'replace') {
+            setMenuOpen(false);
+            void import('./openWorkspaceSyncAddMachine').then(({ openWorkspaceSyncReplaceRelationship }) => {
+                openWorkspaceSyncReplaceRelationship(props.summary, props.onOpenDetails ?? (summary => openWorkspaceSyncRelationshipDetails(summary, props.localWorkspaceRefId)));
+            });
+            return;
+        }
         if (action === 'open-alpha' || action === 'open-beta') {
             const endpoint = action === 'open-alpha' ? props.summary.alpha : props.summary.beta;
             setMenuOpen(false);
@@ -164,13 +179,13 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         if (action === 'reveal-alpha' || action === 'reveal-beta') {
             const path = revealableEndpoint(action === 'reveal-alpha' ? props.summary.alpha : props.summary.beta);
             setMenuOpen(false);
-            if (path) void invokeDesktopHost('system_tasks_open_log_path', { path });
+            if (path) return actionExecution.execute('relay.runtime.open_path', { path });
             return;
         }
         if (action === 'sync' || action === 'disable' || action === 'enable' || action === 'terminate') {
             void runAction(action);
         }
-    }, [props.summary.alpha, props.summary.beta, revealableEndpoint, router, runAction]);
+    }, [actionExecution.execute, props.summary, props.onOpenDetails, props.localWorkspaceRefId, revealableEndpoint, router, runAction]);
 
     // One unbreakable unit: a wrapped subtitle moves the whole "Last checked <time>" to the next
     // line instead of stranding "Last checked" or "PM" alone.
@@ -192,17 +207,6 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
             })
         : null;
 
-    const subtitle = [
-        machineDirectionLabel,
-        modeKey ? t(modeKey) : t('workspaceSync.unknownMode'),
-        pendingAction ? t('workspaceSync.state.working') : null,
-        t(stateKey),
-        errorKey ? t(errorKey) : null,
-        lastCheckedLabel,
-        status && status.conflictCount > 0 ? t('workspaceSync.conflictCount', { count: status.conflictCount }) : null,
-    ].filter(Boolean).join(' · ');
-    const conflictCount = status?.conflictCount ?? 0;
-    const hasConflicts = conflictCount > 0;
     const openDetails = React.useCallback(() => {
         if (props.onOpenDetails) {
             props.onOpenDetails(props.summary);
@@ -217,38 +221,58 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         }
         openDetails();
     }, [openDetails, props.onOpenConflicts, props.summary]);
+    const retryStatus = React.useCallback(() => {
+        void refreshWorkspaceSyncStatus(scope).catch(() => undefined);
+    }, [scope]);
+    const statusLine = presentWorkspaceSyncStatusLine({
+        stateKey,
+        status,
+        readError: getWorkspaceSyncStatusSnapshot(scope).error,
+        pending: pendingAction !== null,
+        lastCheckedLabel,
+    });
+    // Plan 02 §5.2: the machines lead; the folders and the mode are the secondary line, the state its own line.
+    const folderTitle = formatWorkspaceSyncRelationshipTitle({
+        alphaLabel: props.summary.alpha.name,
+        betaLabel: props.summary.beta.name,
+        mode: props.summary.relationship.mode,
+    });
+    const metaLine = [
+        machineDirectionLabel ? folderTitle : null,
+        modeKey ? t(modeKey) : t('workspaceSync.unknownMode'),
+    ].filter(Boolean).join(' · ');
+    useCurrentUiContextLocalCommands([
+        { key: 'details', title: `${t('approvals.details')}: ${machineDirectionLabel ?? folderTitle}`, invoke: openDetails },
+    ], { contextKey: JSON.stringify([scope.serverId, scope.controllerMachineId, scope.relationshipId]) });
 
     return (
         <Item
             testID={`workspace-sync-relationship-${props.summary.relationshipId}`}
-            title={formatWorkspaceSyncRelationshipTitle({
-                alphaLabel: props.summary.alpha.name,
-                betaLabel: props.summary.beta.name,
-                mode: props.summary.relationship.mode,
-            })}
-            subtitle={subtitle}
+            title={machineDirectionLabel ?? folderTitle}
+            subtitle={metaLine}
+            // The status line can end with its own link (Review, Retry), so it sits outside the row's press.
+            bottomElement={(
+                <WorkspaceSyncStatusLine
+                    testID={`workspace-sync-relationship-${props.summary.relationshipId}-status`}
+                    model={statusLine}
+                    onReview={openConflicts}
+                    onRetry={retryStatus}
+                />
+            )}
+            bottomElementInset="text"
+            bottomElementOutsidePressable
             onPress={openDetails}
             showChevron={true}
             rightElementOutsidePressable={true}
             rightElement={(
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    {hasConflicts ? (
-                        <IconButton
-                            testID={`workspace-sync-relationship-${props.summary.relationshipId}-conflicts`}
-                            iconName="warning"
-                            accessibilityLabel={t('workspaceSync.conflictCount', { count: conflictCount })}
-                            tooltip={t('workspaceSync.conflictsTitle')}
-                            variant="plain"
-                            minimumInteractiveTargetSize={MINIMUM_INTERACTIVE_TARGET_SIZE}
-                            onPress={openConflicts}
-                        />
-                    ) : null}
                     <DropdownMenu
                         open={menuOpen}
                         onOpenChange={setMenuOpen}
                         items={actionItems}
                         onSelect={handleActionSelect}
                         search={false}
+                        separateCategories
                         variant="default"
                         rowKind="item"
                         matchTriggerWidth={false}
@@ -261,7 +285,6 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
                                 accessibilityLabel={t('workspaceSync.actions.more')}
                                 tooltip={t('workspaceSync.actions.more')}
                                 variant="plain"
-                                minimumInteractiveTargetSize={MINIMUM_INTERACTIVE_TARGET_SIZE}
                                 disabled={pendingAction !== null}
                                 onPress={toggle}
                             />
@@ -278,6 +301,20 @@ export const WorkspaceSyncRelationshipList = React.memo(function WorkspaceSyncRe
 ) {
     const summaries = useWorkspaceSyncRelationshipSummaries(props.workspaceRefId, props.serverId);
     const localMachineId = useLocalDaemonControl().status?.machineId ?? null;
+    // Hosted by Session Info, the list tells it whether this folder is known to sync nowhere yet, from the
+    // Account rows it already reads; no folder means no answer.
+    const infoSessionId = useSessionInfoSectionSummarySessionId();
+    const rowsScope = useProjectAccountRows((current) => current?.scope ?? null);
+    const rowsStatus = useProjectAccountRows((current) => current?.status ?? null);
+    const rowsCoverage = useProjectAccountRows((current) => current?.coverage ?? null);
+    useReportSessionInfoSectionSummary('anotherMachine', infoSessionId && rowsScope && rowsStatus && props.workspaceRefId ? {
+        scope: rowsScope,
+        sessionId: infoSessionId,
+        status: rowsStatus === 'ready' ? 'ready' : rowsStatus === 'error' ? 'error'
+            : rowsStatus === 'locked' || rowsStatus === 'refused' ? 'denied' : 'loading',
+        coverage: rowsCoverage === 'complete' ? 'complete' : 'partial',
+        count: summaries.length,
+    } : null);
     return (
         <ItemGroup
             title={props.title ?? t('workspaceSync.title')}

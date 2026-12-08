@@ -14,6 +14,20 @@ describe('root route identity ownership', () => {
     it('leaves the dev navigator to own its child chrome, without another outer bar', () => {
         expect(createRootStackRouteOptions('auto')['dev']).toMatchObject({ headerShown: false });
     });
+    it.each([
+        ['session/[id]/info', 'sessionInfo.title'],
+        ['session/[id]/log', 'sessionLog.title'],
+        ['session/[id]/usage', 'usage.sessionUsage'],
+        ['session/[id]/template', 'botTemplates.title'],
+        ['session/[id]/file', 'common.fileViewer'],
+        ['session/[id]/commit', 'common.commit'],
+        ['session/[id]/message/[messageId]', 'common.message'],
+    ] as const)('gives direct and retained %s routes the same named header as the Session stack', (name, headerTitle) => {
+        const options = createRootStackRouteOptions('auto');
+        expect(resolveRootStackRouteOptions(options, workspaceRouteFiles[name])).toMatchObject({
+            headerShown: true, headerTitle,
+        });
+    });
     it('inherits Friends management identity while Add friend stays in its page header', () => {
         const options = createRootStackRouteOptions('auto');
         expect(resolveRootStackRouteOptions(options, workspaceRouteFiles['friends/manage'])).toMatchObject({
@@ -28,19 +42,25 @@ describe('root route identity ownership', () => {
     );
     it('retains kind chrome for entity identities and stack identity for pages without their own title', () => {
         const options = createRootStackRouteOptions('auto');
-        expect(options['artifacts/[id]']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.title' });
-        expect(options['artifacts/new']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.new' });
-        expect(options['artifacts/edit/[id]']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.edit' });
+        expect(options['artifacts/new']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.browser.newDocument' });
+        expect(options['artifacts/edit/[id]']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.browser.editDocument' });
         expect(options['workflows/[id]/index']).toMatchObject({ headerShown: true, headerTitle: 'workflows.page.chromeTitle' });
+        expect(options['workflows/runs/index']).toMatchObject({ headerShown: true, headerTitle: 'workflows.tabs.runs' });
         expect(options['boards/[boardId]']).toMatchObject({ headerShown: true, headerTitle: 'boards.title' });
         expect(options['session/recent']).toMatchObject({ headerShown: true, headerTitle: 'sessionHistory.title' });
         expect(options['workflows/index'].headerShown).toBe(false);
     });
-    it('lets the phone Home route show the Atmosphere wallpaper instead of painting an opaque sheet over it', () => {
+    it('keeps Back available while a cold Artifact has no title to publish', () => {
+        const options = createRootStackRouteOptions('auto');
+        expect(resolveRootStackRouteOptions(options, workspaceRouteFiles['artifacts/[id]'])).toMatchObject({
+            headerShown: true, headerTitle: '', headerBackTitle: 'common.back',
+        });
+    });
+    it('lets the phone Home route show the Atmosphere wallpaper, with no fixed header Back over its cards', () => {
+        // Home's Back is on its own head line (HomeHub), so it scrolls away with the head instead of floating over
+        // the cards; the route paints no opaque sheet over the picture (owner 1111).
         expect(createRootStackRouteOptions('auto')['home']).toMatchObject({
-            contentStyle: { backgroundColor: 'transparent' }, headerStyle: { backgroundColor: 'transparent' },
-            // The picture runs to the top edge, under the Back control, instead of starting below an empty band.
-            headerTransparent: true,
+            headerShown: false, contentStyle: { backgroundColor: 'transparent' },
         });
     });
     it.each([
@@ -52,8 +72,55 @@ describe('root route identity ownership', () => {
     ] as const)('declares the central header title for %s', (name, title) => {
         expect(createRootStackRouteOptions('auto')[name]).toMatchObject({ headerShown: true, headerTitle: title });
     });
+    it('gives the Store Bots page the Store chrome with its way back on a phone', () => {
+        const options = createRootStackRouteOptions('auto');
+        const bots = resolveRootStackRouteOptions(options, workspaceRouteFiles['plugins/bots']);
+        // The Store root is also a bar destination, which alone adds the tab rule's `animation: 'none'`.
+        const { animation: _tabAnimation, ...storeChrome } = options['plugins/index'];
+        expect(bots).toEqual(storeChrome);
+        expect(bots).toMatchObject({ headerShown: true, headerBackTitle: 'common.back' });
+    });
+    it('gives the secret requirement picker the same way back as the other New pickers', () => {
+        // Its page header titles it; the stack bar carries Back (which cancels through the route), as on the profile picker.
+        const options = createRootStackRouteOptions('auto');
+        expect(options['new/pick/secret-requirement'].headerShown).not.toBe(false);
+        expect(options['new/pick/secret-requirement']).toMatchObject({ headerTitle: '', headerBackTitle: 'common.back' });
+    });
+    it('gives a standalone Environment page its way back without the route pattern as its title', () => {
+        // Its Project header names the page; the native bar only carries Back (it showed "deployments/[projectSourceId]").
+        expect(resolveRootStackRouteOptions(createRootStackRouteOptions('auto'), workspaceRouteFiles['deployments/[projectSourceId]']))
+            .toMatchObject({ headerShown: true, headerTitle: '', headerBackTitle: 'common.back' });
+    });
     it('hides the shell header on terminal connect', () => {
         expect(createRootStackRouteOptions('auto')['terminal/connect']).toMatchObject({ headerShown: false });
+        // A `happier://terminal` link lands on the index route; its surface titles itself (the welcome
+        // pane signed out, the approval card signed in), so a shell bar would be a second title.
+        expect(createRootStackRouteOptions('auto')['terminal/index']).toMatchObject({ headerShown: false });
+    });
+    // Owner 2026-11-17: a tab shows its screen directly. Every destination the phone bar can hold (the catalog's
+    // rail destinations, pinned from More) and every Project page tab switches with no stack slide.
+    it('switches every tab-bar destination and Project page tab in place, with no push slide', async () => {
+        const { isCompactAppDestinationVisible, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
+        const { PROJECT_PAGES } = await import('@/components/workspaceCockpit/project/projectCockpitState');
+        const options = createRootStackRouteOptions('auto');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: true, inbox: true, discussions: true, search: true, workflows: true, friends: true, bots: true, botsRoster: true,
+        } });
+        const tabRoutes = [
+            ...catalog.filter(destination => destination.placement.kind === 'rail' && destination.activation === 'navigate'
+                && isCompactAppDestinationVisible(destination)).map(destination => destination.routePath),
+            ...PROJECT_PAGES.map(page => `/projects/p1/${page}`),
+        ];
+        const animations = Object.fromEntries(tabRoutes.map((path) => {
+            const routeKey = matchWorkspaceDestinationRoute(path)?.routeKey;
+            const routeOptions = routeKey === undefined ? undefined
+                : resolveRootStackRouteOptions(options, workspaceRouteFiles[routeKey as keyof typeof workspaceRouteFiles]) ?? options[routeKey];
+            return [path, routeOptions?.animation];
+        }));
+        expect(Object.entries(animations).filter(([, animation]) => animation !== 'none')).toEqual([]);
+        // More's Home row (not a catalog destination) opens Home the same way.
+        expect(options['home'].animation).toBe('none');
     });
     it('opens settings as a non-animated app-shell destination, never as a modal', () => {
         const settings = createRootStackRouteOptions('auto')['settings'];

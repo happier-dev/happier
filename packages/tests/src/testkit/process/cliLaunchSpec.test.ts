@@ -88,6 +88,29 @@ function expectCanonicalPublishedSourceSnapshotDir(
 }
 
 describe('resolveCliTestLaunchSpec', () => {
+  it('uses the shared prepared build for independent E2E run directories', async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), 'happier-cli-launch-spec-shared-'));
+    const snapshotDir = resolve(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
+    try {
+      mkdirSync(resolve(snapshotDir, 'dist'), { recursive: true });
+      mkdirSync(resolve(snapshotDir, 'node_modules'), { recursive: true });
+      writeFileSync(resolve(snapshotDir, '.cli-dist-snapshot.ready.json'), '{"v":1}\n');
+      writeFileSync(resolve(snapshotDir, 'dist', 'index.mjs'), 'export {};\n');
+
+      for (const run of ['first', 'second']) {
+        const testDir = resolve(repoRoot, '.project', 'logs', 'e2e', run);
+        const spec = await resolveCliTestLaunchSpec(
+          { testDir, env: {} },
+          { repoRoot, preparedDistSnapshotOnly: true },
+        );
+        expect(spec.args[1]).toBe(resolve(snapshotDir, 'dist', 'index.mjs'));
+        expect(existsSync(resolve(testDir, 'cli-dist'))).toBe(false);
+      }
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('launches an already-prepared dist snapshot without rebuilding or falling back to source mode', async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), 'happier-cli-launch-spec-prepared-'));
     const snapshotDir = resolve(repoRoot, 'prepared-snapshot');
@@ -338,6 +361,9 @@ describe('resolveCliTestLaunchSpec', () => {
 
     try {
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'src'), { recursive: true });
+      const runtimeAsset = resolve(repoRoot, 'apps', 'cli', 'assets', 'bundled-plugin-manifests', 'fixture.json');
+      mkdirSync(dirname(runtimeAsset), { recursive: true });
+      writeFileSync(runtimeAsset, '{"fixture":"before"}', 'utf8');
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'scripts'), { recursive: true });
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'tools'), { recursive: true });
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'bin'), { recursive: true });
@@ -467,6 +493,11 @@ describe('resolveCliTestLaunchSpec', () => {
 
       const publishedSnapshotDir = resolveSourceSnapshotDir(spec);
       expectCanonicalPublishedSourceSnapshotDir(publishedSnapshotDir, snapshotDir);
+      const publishedAsset = resolve(publishedSnapshotDir, 'assets', 'bundled-plugin-manifests', 'fixture.json');
+      expect(readFileSync(publishedAsset, 'utf8')).toBe('{"fixture":"before"}');
+      expect(lstatSync(resolve(publishedSnapshotDir, 'assets')).isSymbolicLink()).toBe(false);
+      writeFileSync(runtimeAsset, '{"fixture":"after"}', 'utf8');
+      expect(readFileSync(publishedAsset, 'utf8')).toBe('{"fixture":"before"}');
       const publishedPackageDir = resolve(
         publishedSnapshotDir,
         'node_modules',
@@ -920,6 +951,9 @@ describe('resolveCliTestLaunchSpec', () => {
 
     try {
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'src'), { recursive: true });
+      const runtimeAsset = resolve(repoRoot, 'apps', 'cli', 'assets', 'bundled-plugin-manifests', 'fixture.json');
+      mkdirSync(dirname(runtimeAsset), { recursive: true });
+      writeFileSync(runtimeAsset, '{"fixture":true}', 'utf8');
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'scripts'), { recursive: true });
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'tools'), { recursive: true });
       mkdirSync(resolve(repoRoot, 'apps', 'cli', 'bin'), { recursive: true });
@@ -950,6 +984,8 @@ describe('resolveCliTestLaunchSpec', () => {
 
       expect(spec.command).toBe(process.execPath);
       expect(spec.args).toContain(resolve(snapshotDir, 'src', 'index.ts'));
+      expect(readFileSync(resolve(snapshotDir, 'assets', 'bundled-plugin-manifests', 'fixture.json'), 'utf8')).toBe('{"fixture":true}');
+      expect(spec.env?.NODE_OPTIONS).toContain('packages/cli-common/registerSourceRuntime.mjs');
       expect(lstatSync(resolve(snapshotDir, 'node_modules')).isDirectory()).toBe(true);
       expect(existsSync(resolve(snapshotDir, 'scripts', 'claude_launcher_runtime.cjs'))).toBe(true);
     } finally {

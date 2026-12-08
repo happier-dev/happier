@@ -1,14 +1,16 @@
-import { createHappierJsonExecutorFromTextRunner, type HappierJsonExecutor, type HappierTextResult, type RunHappierOptions } from './happierJsonExecutorFromTextRunner.js';
-export { createHappierJsonExecutorFromTextRunner, type HappierJsonExecutor, type HappierTextResult, type RunHappierOptions } from './happierJsonExecutorFromTextRunner.js';
+import { readLocalServiceAction, resolveLocalHappierCommandTimeoutMs, createHappierJsonExecutorFromTextRunner, type HappierJsonExecutor, type HappierTextResult, type RunHappierOptions } from './happierJsonExecutorFromTextRunner.js';
+export { resolveLocalHappierCommandTimeoutMs, createHappierJsonExecutorFromTextRunner, type HappierJsonExecutor, type HappierTextResult, type RunHappierOptions } from './happierJsonExecutorFromTextRunner.js';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 
 import {
   FirstPartyAcquisitionError,
   installVersionedPayload,
+  recordDesktopInstallation, readDesktopInstallationContext, recordDesktopResourceUse,
   readAcquisitionFailureCause,
   redactAcquisitionDiagnostic,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
@@ -28,6 +30,7 @@ import {
 import { resolveWindowsCommandInvocation } from '../../process/index.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { applyPublicReleaseRingScopeToEnv } from './releaseRingScopedEnv.js';
+import { mergeAbortSignals } from '../../plugins/http/service.js';
 
 export const DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES = [
   'HAPPIER_BOOTSTRAP_CLI_PATH',
@@ -41,20 +44,6 @@ type CommandExecutionResult = Readonly<{
 }>;
 
 const MAX_HAPPIER_PROCESS_INPUT_BYTES = 64 * 1024;
-
-function readLocalServiceAction(args: readonly string[]): string | null {
-  const commandOffset = args[0] === '--server' ? 2 : args[0]?.startsWith('--server=') ? 1 : 0;
-  const serviceOffset = commandOffset + (args[commandOffset] === 'daemon' ? 1 : 0);
-  return args[serviceOffset] === 'service' ? args[serviceOffset + 1] ?? null : null;
-}
-
-/** Local service mutations own their OS-command, startup and recovery budgets in the CLI. */
-export function resolveLocalHappierCommandTimeoutMs(args: readonly string[]): number | null | undefined {
-  return ['install', 'start', 'stop', 'restart'].includes(readLocalServiceAction(args) ?? '')
-    && !args.includes('--dry-run')
-    ? null
-    : undefined;
-}
 
 async function runCommandCapture(params: Readonly<{
   command: string;
@@ -137,7 +126,7 @@ async function runCommandCapture(params: Readonly<{
     });
     child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
     child.stdin?.on('error', () => {
-      // The child exit/error event is the command authority. An early exit can
+      // The child close/error event is the command authority. An early exit can
       // close stdin while bounded input is still being written; do not turn
       // that expected EPIPE into an unhandled process error.
     });
@@ -158,7 +147,7 @@ async function runCommandCapture(params: Readonly<{
       rejectPromise(error);
     });
 
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       if (settled) return;
       settled = true;
       if (timeout) {
@@ -319,7 +308,7 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(params: Readonl
  * record was never acquired or verified here, so it resolves as `override`: still runnable, never
  * automatically approved for pairing.
  */
-function resolveInstalledLocalFirstPartyCommand(params: Readonly<{
+export function resolveInstalledLocalFirstPartyCommand(params: Readonly<{
   componentId: FirstPartyComponentId;
   processEnv: NodeJS.ProcessEnv;
   releaseRing?: PublicReleaseRingId;
@@ -347,23 +336,57 @@ function resolveInstalledLocalFirstPartyCommand(params: Readonly<{
 type PreparedPayload = Pick<PreparedFirstPartyComponentPayload, 'versionId' | 'payloadRoot' | 'cleanup'>;
 
 type EnsureLocalFirstPartyCommandDeps = Readonly<{
-  preparePayload: (params: FirstPartyAcquisitionOptions & Readonly<{ componentId: FirstPartyComponentId; channel: PublicReleaseRingId }>) => Promise<PreparedPayload>;
+  preparePayload: (params: FirstPartyAcquisitionOptions & Readonly<{
+    componentId: FirstPartyComponentId;
+    channel: PublicReleaseRingId;
+    minimumVersion?: string;
+  }>) => Promise<PreparedPayload>;
   installPayload: typeof installVersionedPayload;
 }>;
 
-export async function ensureLocalFirstPartyComponentCommand(params: FirstPartyAcquisitionOptions & Readonly<{
+async function recordResolvedDesktopCommand(params: Readonly<{
+  componentId: FirstPartyComponentId; processEnv: NodeJS.ProcessEnv; releaseRing?: PublicReleaseRingId;
+}>, resolved: ResolvedLocalFirstPartyCommand): Promise<void> {
+  if (params.componentId !== 'happier-cli') return;
+  const desktop = await recordDesktopInstallation(params.processEnv, resolved.command);
+  if (desktop && resolved.provenance === 'managed') {
+    await recordDesktopResourceUse({ resourcePath: resolveFirstPartyInstallLayout(params).installRoot, bundleId: desktop.bundleId, created: false });
+  }
+}
+
+type LocalFirstPartyCommandOptions = FirstPartyAcquisitionOptions & Readonly<{
   componentId: FirstPartyComponentId;
   processEnv: NodeJS.ProcessEnv;
   envVarNames?: readonly string[];
   releaseRing?: PublicReleaseRingId;
-}>, overrides: Partial<EnsureLocalFirstPartyCommandDeps> = {}): Promise<string> {
+  minimumVersion?: string;
+}>;
+
+export async function ensureLocalFirstPartyComponentCommand(params: LocalFirstPartyCommandOptions, overrides: Partial<EnsureLocalFirstPartyCommandDeps> = {}): Promise<string> {
   params.signal?.throwIfAborted();
-  const resolved = resolveExplicitOrInstalledLocalFirstPartyCommand(params);
+  const resolved = params.minimumVersion ? null : resolveExplicitOrInstalledLocalFirstPartyCommand(params);
   if (resolved) {
+    await recordResolvedDesktopCommand(params, resolved);
     return resolved.command;
   }
   await acquireFirstPartyComponentRelease(params, overrides);
-  return resolveAcquiredCommand(params);
+  const command = resolveAcquiredCommand(params);
+  if (params.componentId === 'happier-cli') await recordDesktopInstallation(params.processEnv, command);
+  return command;
+}
+
+export async function ensureLocalRelayServerInstallCommand(params: Omit<LocalFirstPartyCommandOptions, 'componentId' | 'minimumVersion'> & Readonly<{
+  installedVersion?: string | null;
+}>): Promise<string> {
+  // Identity-aware setup arrived in 0.3, including its prereleases.
+  const firstIdentityAwareVersion = '0.3.0-0';
+  const needsUpgrade = params.installedVersion
+    && (compareSemVer(params.installedVersion, firstIdentityAwareVersion) ?? 0) < 0;
+  return await ensureLocalFirstPartyComponentCommand({
+    ...params,
+    componentId: 'happier-server',
+    ...(needsUpgrade ? { minimumVersion: firstIdentityAwareVersion } : {}),
+  });
 }
 
 /**
@@ -465,11 +488,7 @@ export async function updateManagedLocalFirstPartyComponent(params: FirstPartyAc
  * Returns the release version. Updates go through `runManagedCliUpdate` instead.
  */
 async function acquireFirstPartyComponentRelease(
-  params: FirstPartyAcquisitionOptions & Readonly<{
-    componentId: FirstPartyComponentId;
-    processEnv: NodeJS.ProcessEnv;
-    releaseRing?: PublicReleaseRingId;
-  }>,
+  params: LocalFirstPartyCommandOptions,
   overrides: Partial<EnsureLocalFirstPartyCommandDeps>,
 ): Promise<string> {
   const releaseRing = params.releaseRing ?? 'stable';
@@ -486,14 +505,17 @@ async function acquireFirstPartyComponentRelease(
     if (!params.signal?.aborted) params.onProgress?.(progress);
   };
   try {
+    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv) : null;
     prepared = await deps.preparePayload({
       componentId: params.componentId,
       channel: releaseRing,
+      ...(params.minimumVersion ? { minimumVersion: params.minimumVersion } : {}),
       signal: params.signal,
       onProgress,
     });
 
     await deps.installPayload({
+      ...(desktop ? { desktopBundleId: desktop.bundleId } : {}),
       componentId: params.componentId,
       processEnv: params.processEnv,
       releaseRing,
@@ -520,19 +542,11 @@ async function acquireFirstPartyComponentRelease(
   }
 }
 
-function resolveAcquiredCommand(params: FirstPartyAcquisitionOptions & Readonly<{
-  componentId: FirstPartyComponentId;
-  processEnv: NodeJS.ProcessEnv;
-  envVarNames?: readonly string[];
-  releaseRing?: PublicReleaseRingId;
-}>): string {
+function resolveAcquiredCommand(params: LocalFirstPartyCommandOptions): string {
   params.signal?.throwIfAborted();
-  const installed = resolveExplicitOrInstalledLocalFirstPartyCommand({
-    componentId: params.componentId,
-    processEnv: params.processEnv,
-    envVarNames: params.envVarNames,
-    releaseRing: params.releaseRing ?? 'stable',
-  });
+  const installed = params.minimumVersion
+    ? resolveInstalledLocalFirstPartyCommand(params)
+    : resolveExplicitOrInstalledLocalFirstPartyCommand({ ...params, releaseRing: params.releaseRing ?? 'stable' });
   if (installed) {
     return installed.command;
   }
@@ -565,6 +579,7 @@ export function createLocalHappierJsonExecutor(params: FirstPartyAcquisitionOpti
       releaseRing,
     });
     if (resolved) {
+      await recordResolvedDesktopCommand({ componentId: 'happier-cli', processEnv, releaseRing }, resolved);
       return resolved.command;
     }
 
@@ -598,10 +613,10 @@ export function createLocalHappierJsonExecutor(params: FirstPartyAcquisitionOpti
   };
 
   return createHappierJsonExecutorFromTextRunner(async (args, opts) => {
+    const merged = mergeAbortSignals([opts?.signal, params.signal]);
+    try {
       const processEnv = opts?.env ?? defaultProcessEnv;
-      const signal = opts?.signal && params.signal && opts.signal !== params.signal
-        ? AbortSignal.any([opts.signal, params.signal])
-        : opts?.signal ?? params.signal;
+      const signal = merged.signal;
       const command = await ensureCommand(processEnv, signal);
       signal?.throwIfAborted();
       params.onCommandReady?.();
@@ -612,9 +627,16 @@ export function createLocalHappierJsonExecutor(params: FirstPartyAcquisitionOpti
       if (readLocalServiceAction(args) === 'install' && processEnv.HAPPIER_DESKTOP_BUNDLE_ID) {
         scopedEnv.HAPPIER_DAEMON_SERVICE_BUNDLE_ID = processEnv.HAPPIER_DESKTOP_BUNDLE_ID;
       }
+      const desktop = readDesktopInstallationContext(processEnv);
+      const serviceAction = readLocalServiceAction(args);
+      const daemonIndex = args.indexOf('daemon');
+      const recordsUse = serviceAction === 'install' || serviceAction === 'status'
+        || (daemonIndex >= 0 && args[daemonIndex + 1] === 'status');
+      const commandArgs = desktop && recordsUse && !args.includes('--desktop-bundle-id')
+        ? [...args, '--desktop-bundle-id', desktop.bundleId] : args;
       const result = await runCommandCapture({
         command,
-        args,
+        args: commandArgs,
         env: scopedEnv,
         cwd: opts?.cwd,
         signal,
@@ -630,5 +652,8 @@ export function createLocalHappierJsonExecutor(params: FirstPartyAcquisitionOpti
       });
 
       return result;
+    } finally {
+      merged.dispose();
+    }
   });
 }

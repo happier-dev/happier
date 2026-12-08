@@ -18,7 +18,6 @@ installTokenStorageWebPlatformMocks();
 vi.mock('expo-router', () => routes.module);
 // HTTP, authentication, modal UI and locale are environment boundaries. The
 // draft, form, connect operation, readiness probe and profile persistence stay real.
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: network.fetch }));
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => ({ isAuthenticated: false, refreshFromActiveServer: async () => {} }),
 }));
@@ -39,6 +38,7 @@ beforeEach(async () => {
     routes.state.router.setParams({ path: 'direct' });
     vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `home-address-draft-${crypto.randomUUID()}`);
     network.fetch.mockImplementation(async () => new Response('{}', { status: 404 }));
+    (await import('@/utils/system/runtimeFetch')).setRuntimeFetch(network.fetch);
     (await import('@/sync/domains/server/serverProfiles')).resetServerProfilesRuntimeForTests();
 });
 afterEach(() => {
@@ -50,6 +50,21 @@ afterEach(() => {
 async function renderDraft() {
     const { HomeAddDraftScreen } = await import('@/components/homes/add/HomeAddDraftScreen');
     return renderScreen(<HomeAddDraftScreen />);
+}
+
+/** The route opens the Add a Home sheet for anything but an automatic connect; render what it opened. */
+async function renderOpenedSheet() {
+    const { Modal } = await import('@/modal');
+    const route = await renderDraft();
+    expect(routes.spies.replace).toHaveBeenCalledWith('/settings/server');
+    const sheet = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    await route.unmount();
+    const [{ AddHomeSheetContent }, { ModalChromeHost }] = await Promise.all([
+        import('@/components/homes/add/AddHomeSheetContent'), import('@/dev/testkit/harness/modalChromeHost'),
+    ]);
+    return renderScreen(<ModalChromeHost>{(setChrome) => (
+        <AddHomeSheetContent {...(sheet.props as object)} setChrome={setChrome} onClose={() => {}} />
+    )}</ModalChromeHost>);
 }
 
 describe('Home address draft', () => {
@@ -67,7 +82,7 @@ describe('Home address draft', () => {
         const beforeService = profiles.resolveSelectedAccountServiceEndpoint();
         const beforeProfiles = profiles.listServerProfiles();
         const beforeFocus = profiles.getActiveServerId();
-        const screen = await renderDraft();
+        const screen = entry === 'explicit' ? await renderOpenedSheet() : await renderDraft();
         if (entry === 'explicit') {
             await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.service-address')?.props.value).toBe(address));
             expect(screen.findByTestId('already-use-happier.pane.direct')).toBeFalsy();
@@ -80,13 +95,11 @@ describe('Home address draft', () => {
         expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
     });
 
-    it('associates Home link and address fields with persistent labels', async () => {
-        const screen = await renderDraft();
-        expect(screen.findByTestId('already-use-happier.home-link')?.props).toMatchObject({
-            accessibilityLabelledBy: 'already-use-happier-home-link-label',
-        });
+    it('names the sheet\'s one field, which takes a pairing link or an address, by its label', async () => {
+        const screen = await renderOpenedSheet();
+        expect(screen.findByTestId('already-use-happier.home-link')).toBeNull();
         expect(screen.findByTestId('already-use-happier.home-address')?.props).toMatchObject({
-            accessibilityLabelledBy: 'already-use-happier-home-address-label',
+            accessibilityLabel: 'addFlows.linkOrAddressLabel',
         });
     });
 
@@ -94,19 +107,19 @@ describe('Home address draft', () => {
         const health = createDeferred<Response>();
         network.fetch.mockImplementation(async (url: RequestInfo | URL) => String(url) === 'https://unavailable.example.test/health'
             ? health.promise : new Response('{}', { status: 404 }));
-        const screen = await renderDraft();
+        const screen = await renderOpenedSheet();
         const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
         const before = listServerProfiles();
+        await vi.waitFor(() => expect(screen.findHostByTestId('add-home-sheet.primary')?.props.accessibilityState?.disabled).toBe(false));
         await act(async () => screen.changeTextByTestId('already-use-happier.home-address', 'https://unavailable.example.test'));
-        await screen.pressByTestIdAsync('already-use-happier.home-connect');
-        const pending = screen.findAllByProps({ testID: 'already-use-happier.home-connect' })
+        await screen.pressByTestIdAsync('add-home-sheet.primary');
+        const pending = screen.findAllByProps({ testID: 'add-home-sheet.primary' })
             .find((node) => typeof node.type === 'string');
         expect(pending?.props.accessibilityState?.busy ?? pending?.props['aria-busy']).toBe(true);
         await act(async () => health.resolve(new Response('{}', { status: 404 })));
-        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.home-address-error')?.props).toMatchObject({
-            accessibilityRole: 'alert',
-            accessibilityLiveRegion: 'polite',
-        }));
+        // The field's issue is announced where it stands, under the field.
+        await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLiveRegion: 'polite' })
+            .some((node) => /homeConnect|errors\.|homesJourneys\./.test(JSON.stringify(node.props.children ?? node.props.message ?? '')))).toBe(true));
         expect(withoutSyntheticTimestamps(listServerProfiles())).toEqual(withoutSyntheticTimestamps(before));
     });
 });

@@ -1,11 +1,13 @@
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import type { ScmDiffSummaryReviewProvenance } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
-import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { readCapturedScmComparison, type CapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { buildDiffSummaryPrompt } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/buildDiffSummaryPrompt';
 import { planDiffSummaryAnalysis } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/advanceDiffSummaryAnalysis';
 import { ScmDiffSummaryProfile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/ScmDiffSummaryProfile';
-import { readOrCreateSavedScmResult, readScmDiffSummaryIntent } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
+import { readOrCreateSavedScmResult } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryIntent } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { scmDiffSummaryResultStore } from '../../tasks/scmDiffSummary/results/resultStore';
 import { collectReviewFindingCitations, presentReviewFindingCitations, findingCitationInstructions } from './reviewFindingCitations';
 
@@ -15,19 +17,20 @@ export { readReviewNarration } from './reviewNarrationContext';
 export async function prepareReviewWalkthroughTurn(params: Readonly<{
   start: ExecutionRunProfileStartParams;
   comparisonId: string;
+  capturedComparison?: CapturedScmComparison;
   provenance: ScmDiffSummaryReviewProvenance;
   findingsContext: string;
 }>) {
   const original = readScmDiffSummaryIntent(params.start.intentInput);
   const cwd = typeof original.cwd === 'string' ? original.cwd : undefined;
   if (!cwd) throw new Error('The review has no captured repository scope');
-  const captured = await readCapturedScmComparison({ cwd, comparisonId: params.comparisonId,
+  const captured = params.capturedComparison ?? await readCapturedScmComparison({ cwd, comparisonId: params.comparisonId,
     ...(params.start.sessionId ? { sessionId: params.start.sessionId } : {}) });
   const current = typeof original.resultId === 'string' ? await scmDiffSummaryResultStore.read({
     cwd, ...(params.start.sessionId ? { sessionId: params.start.sessionId } : {}), resultId: original.resultId,
   }) : null;
-  if (current && !current.success) throw new Error(current.error);
-  const patch = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: params.start.sessionId,
+  if (current && !current.success) throw createActionExecuteFailureError({ ...current, ok: false });
+  const patch = await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId: params.start.sessionId, capturedScmComparison: captured,
     request: { ...params.start, intent: 'scm_diff_summary', intentInput: {
       cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'],
       ...(typeof original.outputLanguage === 'string' ? { outputLanguage: original.outputLanguage } : {}),
@@ -35,7 +38,10 @@ export async function prepareReviewWalkthroughTurn(params: Readonly<{
     } } });
   const input = readScmDiffSummaryIntent(patch?.intentInput);
   const preparedStart: ExecutionRunProfileStartParams = { ...params.start, intentInput: {
-    ...original, ...input, reviewNarration: { ...readScmDiffSummaryIntent(original.reviewNarration),
+    ...original, ...input,
+    ...(original.comparisonId === params.comparisonId && original.comparison !== undefined
+      ? { comparison: original.comparison } : {}),
+    reviewNarration: { ...readScmDiffSummaryIntent(original.reviewNarration),
       phase: 'writing', provenance: params.provenance },
   } };
   return prepareSavedReviewWalkthroughInput(preparedStart, params.provenance, params.findingsContext);
@@ -44,7 +50,8 @@ export async function prepareReviewWalkthroughTurn(params: Readonly<{
 /** The already captured single-review path never starts another native Run. */
 export async function prepareSavedReviewWalkthroughInput(start: ExecutionRunProfileStartParams,
   provenance: ScmDiffSummaryReviewProvenance, findingsContext: string) {
-  const { scmAnalysis: _previousAnalysis, ...input } = readScmDiffSummaryIntent(start.intentInput);
+  const input: Record<string, unknown> = { ...readScmDiffSummaryIntent(start.intentInput) };
+  delete input.scmAnalysis;
   const comparison = ScmComparisonSchema.parse(input.comparison);
   const saved = await readOrCreateSavedScmResult(start);
   if (saved.result.output.runId && saved.result.output.runId !== start.runId) {
@@ -53,7 +60,7 @@ export async function prepareSavedReviewWalkthroughInput(start: ExecutionRunProf
   if (!saved.result.output.runId) {
     const bound = await scmDiffSummaryResultStore.bindRun({ ...saved.scope, expectedRevision: saved.result.revision,
       runId: start.runId, ...(saved.result.generator ? { generator: saved.result.generator } : {}) });
-    if (!bound.success) throw new Error(bound.error);
+    if (!bound.success) throw createActionExecuteFailureError({ ...bound, ok: false });
     saved.result = bound.result;
   }
   const localId = `review-walkthrough:${start.runId}:${saved.result.revision}`;
@@ -63,7 +70,7 @@ export async function prepareSavedReviewWalkthroughInput(start: ExecutionRunProf
     ...saved.scope, inputId: localId, expectedRevision: saved.result.revision, outputs: ['walkthrough'],
     reviewFindingCitations,
   });
-  if (!begun.success) throw new Error(begun.error);
+  if (!begun.success) throw createActionExecuteFailureError({ ...begun, ok: false });
   const narrativeTask = [
     provenance.narrationMode === 'continued_review'
       ? 'Continue this review Run by writing the walkthrough. The findings were already published. Do not repeat the review.'
@@ -83,7 +90,8 @@ export async function prepareSavedReviewWalkthroughInput(start: ExecutionRunProf
   });
   const planned = planDiffSummaryAnalysis({ comparison, metadata: saved.result.output.metadata!, outputs: ['walkthrough'],
     prompt: instructions, instructions: userInstructions, taskInstructions: narrativeTask, evidenceContext, outputLanguage,
-    contextWindowTokens: typeof input.scmContextWindowTokens === 'number' ? input.scmContextWindowTokens : undefined });
+    contextWindowTokens: typeof input.scmContextWindowTokens === 'number' ? input.scmContextWindowTokens : undefined,
+    maxInputUnicodeCharacters: typeof input.scmMaxInputUnicodeCharacters === 'number' ? input.scmMaxInputUnicodeCharacters : undefined });
   if (planned) planned.state.expectedInputId = localId;
   return { instructions: planned?.instructions ?? instructions, localId, intentInput: { ...input, resultId: saved.result.resultId,
     ...(userInstructions ? { instructions: userInstructions } : {}),

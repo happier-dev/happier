@@ -1,15 +1,21 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
-import type { ManagedControllerV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readManagedPresetAcquisitionRequestIdV1, type ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
-import { hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
+import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
 import { logger } from '@/ui/logger';
 import { MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT,
     type createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
-import { createManagedPolicyCensusProofV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
-    type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
+    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, ManagedPresetTargetBindInputV1Schema,
+    type ManagedPolicyPurposeV1, type ManagedPresetTargetBindInputV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { createManagedPresetAcquisitionFailureProofV1, MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1,
+    ManagedPresetAcquisitionFailureResponseV1Schema, type ManagedPresetAcquisitionFailureV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 export type ManagedMachinePolicyCensus = ReturnType<typeof ManagedPolicyCensusOutputV1Schema.parse>;
 
@@ -22,43 +28,115 @@ type PolicySchedulingFacts = Pick<ManagedMachineV1,
 export async function readManagedMachinePolicyCensus(input: Readonly<{
     homeId: string; controller: ManagedControllerV1; custodianAccountId: string;
     privateKey: string | Uint8Array; token: string; serverUrl: string; signal?: AbortSignal;
+    managedId?: string; managedIds?: readonly string[]; nativeCredentialManagedId?: string; target?: ManagedTargetRequesterV1;
 }>): Promise<ManagedMachinePolicyCensus> {
     input.signal?.throwIfAborted();
+    const managedId = input.nativeCredentialManagedId ?? input.managedId;
     const body = ManagedPolicyCensusInputV1Schema.parse({ homeId: input.homeId, controller: input.controller,
-        proof: createManagedPolicyCensusProofV1(input) });
+        proof: createManagedPolicyCensusProofV1(input),
+        ...(managedId ? { managedId } : {}),
+        ...(input.managedIds ? { managedIds: input.managedIds } : {}),
+        ...(input.target ? { target: input.target } : {}),
+        ...(input.nativeCredentialManagedId ? { includeNativeCredentialBindings: true } : {}) });
     const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/policies`, body,
         { headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
             validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}) });
     input.signal?.throwIfAborted();
-    if (response.status < 200 || response.status >= 300) throw new ManagedMachineControllerError('admission_unavailable');
+    if (response.status < 200 || response.status >= 300) {
+        const refusal = ManagedErrorV1Schema.safeParse(response.data);
+        throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
+    }
     const census = ManagedPolicyCensusOutputV1Schema.parse(response.data);
-    if ([...census.machines, ...census.targets].some(item => item.homeId !== body.homeId
-        || item.controller.machineId !== body.controller.machineId
-        || item.controller.installationId !== body.controller.installationId)) {
+    if ([...census.machines, ...census.targets, ...(census.presetAcquisitions ?? [])].some(item => item.homeId !== body.homeId
+        || item.controller && (item.controller.machineId !== body.controller.machineId
+            || item.controller.installationId !== body.controller.installationId))) {
         throw new ManagedMachineControllerError('controller_unavailable');
     }
     return census;
 }
 
+export async function bindPresetAcquiredMachine(input: Readonly<{
+    homeId: string;
+    controller: ManagedControllerV1;
+    custodianAccountId: string;
+    privateKey: string | Uint8Array;
+    token: string;
+    serverUrl: string;
+    target: ManagedPresetTargetBindInputV1['target'];
+    managedId: string;
+    enrolledMachineId: string;
+    signal?: AbortSignal;
+}>): Promise<ReturnType<typeof ManagedPresetRunBindOutputV1Schema.parse>> {
+    input.signal?.throwIfAborted();
+    const binding = {
+        homeId: input.homeId,
+        controller: input.controller,
+        proof: createManagedPolicyCensusProofV1(input),
+        managedId: input.managedId,
+        enrolledMachineId: input.enrolledMachineId,
+    };
+    const legacy = input.target.kind === 'automation-run';
+    const body = legacy
+        ? ManagedPresetRunBindInputV1Schema.parse({ ...binding, runId: input.target.runId })
+        : ManagedPresetTargetBindInputV1Schema.parse({ ...binding, target: input.target });
+    const path = legacy ? 'bind-preset-run' : 'bind-preset-target';
+    const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/${path}`, body, {
+        headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
+        validateStatus: () => true,
+        ...(input.signal ? { signal: input.signal } : {}),
+    });
+    input.signal?.throwIfAborted();
+    if (response.status < 200 || response.status >= 300) {
+        const refusal = ManagedErrorV1Schema.safeParse(response.data);
+        throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
+    }
+    return ManagedPresetRunBindOutputV1Schema.parse(response.data);
+}
+
+export async function reportManagedPresetAcquisitionFailure(report: ManagedPresetAcquisitionFailureV1, input: Readonly<{
+    custodianAccountId: string; privateKey: string | Uint8Array; token: string; serverUrl: string; signal: AbortSignal;
+}>): Promise<void> {
+    input.signal.throwIfAborted();
+    const proof = createManagedPresetAcquisitionFailureProofV1(report, input.custodianAccountId, input.privateKey);
+    const response = await axios.post<unknown>(`${input.serverUrl}${MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1}`, { ...report, proof }, {
+        headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' }, signal: input.signal,
+    });
+    ManagedPresetAcquisitionFailureResponseV1Schema.parse(response.data);
+}
+
 /** Scheduling only: the existing native driver owns policy admission, approval and selected waits. */
 export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     apiMachine?: Pick<ApiMachineClient, 'onUpdate' | 'onConnectionStateChange' | 'onManagedMachinePolicyInvalidated'>;
+    executorMachineId?: string;
     /** Local controller prerequisites only; census and native admission still decide authority. */
     isAvailable?: () => boolean;
     /** The incumbent authenticated Machine reader opens published registration readiness. */
     loadMachine?: (machineId: string, signal: AbortSignal) => Promise<Machine | null>;
-    readCensus(signal: AbortSignal): Promise<ManagedMachinePolicyCensus>;
+    readCensus(signal: AbortSignal, managedIds?: readonly string[]): Promise<ManagedMachinePolicyCensus>;
     executePolicy: ReturnType<typeof createDaemonManagedMachineActionAdapter>['executePolicy'];
+    reconcileObservation?: ReturnType<typeof createDaemonManagedMachineActionAdapter>['reconcileObservation'];
+    reconcileNativeCredentials?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<void>;
+    supportsNativeLifetimeRenewal?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<boolean>;
+    /** Acquires and binds a preset sandbox for admitted work. */
+    acquirePresetForRun?: (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal) => Promise<void>;
     onSettled?: () => void;
     onUnavailable?: (error: unknown) => void;
 }>) {
     const lifetime = new AbortController();
     // These are actual outstanding driver lifetimes, not a copied activity or intent store.
-    const active = new Map<string, { signature: PolicySchedulingFacts; cancel: AbortController; task: Promise<void> }>();
+    const active = new Map<string, { signature: PolicySchedulingFacts; cancel: AbortController; task: Promise<void>;
+        retentionRequestId?: string }>();
+    const activePresetAcquisitions = new Map<string, { cancel: AbortController; task: Promise<void> }>();
     let stopped = false;
     let changed = false;
-    let schedulingRequested = false;
-    let enrolledMachineIds = new Set<string>();
+    let currentnessRequested = false;
+    let observationRefreshRequested = true;
+    let nativeInvalidations: Set<string> | null = new Set();
+    let schedulingInvalidations: Set<string> | null = new Set();
+    // Enrollment is unique. Keep both directions so guest changes select the
+    // owning row and missing/replaced rows withdraw the old guest mapping.
+    const managedIdByEnrolledMachineId = new Map<string, string>();
+    const enrollments = new Map<string, string>();
     let pump: Promise<void> | null = null;
     const abortPolicy = (managedId: string, cancel: AbortController, reasonCode:
         'retention_satisfied' | 'policy_replaced' | 'policy_target_missing' | 'controller_unavailable'
@@ -67,92 +145,155 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         try { logger.warnLocalFile('[managed-policy.abort]', { managedId, reasonCode }); } catch { /* Diagnostic only. */ }
         cancel.abort(reasonCode === 'retention_satisfied' ? MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT : reason);
     };
-    const reconcile = async (census: ManagedMachinePolicyCensus, scheduleNew: boolean) => {
+    const reconcile = async (census: ManagedMachinePolicyCensus, schedulingIds: ReadonlySet<string> | null,
+        nativeManagedIds: ReadonlySet<string> | null, managedIds: ReadonlySet<string> | null, refreshObservations: boolean) => {
         const retentionContinuations = new Map(census.retentionContinuations?.map(item => [item.managedId, item.requestId]));
-        enrolledMachineIds = new Set(census.machines.flatMap(machine => machine.enrolledMachineId ? [machine.enrolledMachineId] : []));
+        const firstWakeTargets = new Map<string, ManagedMachinePolicyCensus['targets'][number]>();
+        for (const target of census.targets) {
+            const { managedId } = target;
+            const incumbent = active.get(managedId);
+            // The census can reorder waiters while the same Ask is open.
+            if (!firstWakeTargets.has(managedId) || incumbent && !incumbent.cancel.signal.aborted
+                && isDeepStrictEqual(incumbent.signature.origin, target.origin)) {
+                firstWakeTargets.set(managedId, target);
+            }
+        }
+        if (managedIds === null) {
+            managedIdByEnrolledMachineId.clear();
+            enrollments.clear();
+        } else for (const id of managedIds) {
+            const enrolledId = enrollments.get(id);
+            if (enrolledId && managedIdByEnrolledMachineId.get(enrolledId) === id) managedIdByEnrolledMachineId.delete(enrolledId);
+            enrollments.delete(id);
+        }
+        for (const machine of census.machines) if (machine.enrolledMachineId) {
+            enrollments.set(machine.id, machine.enrolledMachineId);
+            managedIdByEnrolledMachineId.set(machine.enrolledMachineId, machine.id);
+        }
         const current = new Set<string>();
-        for (const machine of census.machines) {
-            const canceledCleanup = machine.creationState === 'canceled' && machine.desired === 'delete' && machine.desiredWhen === 'now';
-            if (machine.archivedAt !== undefined || !(machine.allocation === 'bound' && machine.resource
-                || canceledCleanup && machine.allocation === 'may-exist' && machine.nativeOperationRef)) continue;
-            if (machine.creationState !== 'active' && !canceledCleanup) continue;
+        async function reconcileRow(machine: ManagedMachineV1) {
+            const canceledCleanup = isManagedCreationCleanupV1(machine);
+            const opaque = isManagedOpaquePresetMachineV1(machine);
+            const bound = machine.allocation === 'bound' && (opaque || machine.resource !== undefined);
+            if (machine.archivedAt !== undefined || !(bound || canceledCleanup
+                && (opaque || machine.allocation === 'may-exist' && machine.nativeOperationRef))) return;
+            if (machine.creationState !== 'active' && !canceledCleanup) return;
+            let renewalEligible: boolean | undefined;
+            // A controller may have missed host/native power changes while down.
+            // Inspect once at this connection boundary, never on our own report push.
+            if (refreshObservations && machine.controller && machine.creationState === 'active' && bound
+                && params.reconcileObservation) {
+                try {
+                    machine = await params.reconcileObservation(machine, lifetime.signal, eligible => { renewalEligible = eligible; });
+                } catch (error) {
+                    lifetime.signal.throwIfAborted();
+                    params.onUnavailable?.(error);
+                }
+                lifetime.signal.throwIfAborted();
+            }
+            const scheduleNew = schedulingIds === null || schedulingIds.has(machine.id);
+            if (scheduleNew && machine.creationState === 'active' && machine.resource
+                && (nativeManagedIds === null || nativeManagedIds.has(machine.id))) {
+                try {
+                    await params.reconcileNativeCredentials?.(machine, lifetime.signal);
+                } catch (error) {
+                    lifetime.signal.throwIfAborted();
+                    params.onUnavailable?.(error);
+                }
+            }
             const target = !canceledCleanup && machine.wakeOnAcceptedMessage
-                ? census.targets.find(target => target.managedId === machine.id) : undefined;
+                ? firstWakeTargets.get(machine.id) : undefined;
             const purpose: ManagedPolicyPurposeV1 | null = canceledCleanup ? { kind: 'creation-cleanup' } : target
                 ? { kind: 'accepted-input-start', target }
-                : machine.retention.kind !== 'until-delete' ? { kind: 'retention' } : null;
-            if (!purpose) continue;
+                : machine.retention.kind !== 'until-delete' || (renewalEligible ?? await params.supportsNativeLifetimeRenewal?.(machine, lifetime.signal))
+                    ? { kind: 'retention' } : null;
+            if (!purpose) return;
+            const localGuestPolicy = !machine.controller && machine.enrolledMachineId === params.executorMachineId;
+            // Account daemons may observe a resource for accepted input. Its
+            // unassigned retention still belongs to the enrolled guest.
+            if (purpose.kind === 'retention' && !machine.controller && !localGuestPolicy) return;
             current.add(machine.id);
             // Intent revisions created by this same driver do not cancel its
             // native completion. A replaced native resource or enrollment does
             // retire its held lifetime. Exact row currentness stays in the driver.
             const signature: PolicySchedulingFacts = { controller: machine.controller, resource: machine.resource,
-                nativeOperationRef: machine.nativeOperationRef, enrolledMachineId: machine.enrolledMachineId, retention: machine.retention,
+                // A bound resource's Delete handle is progress owned by this
+                // driver. Only an unbound allocation uses it as native identity.
+                nativeOperationRef: machine.resource ? undefined : machine.nativeOperationRef,
+                enrolledMachineId: machine.enrolledMachineId, retention: machine.retention,
                 wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage, purpose: purpose.kind,
                 ...(purpose.kind === 'accepted-input-start' ? { origin: purpose.target.origin } : {}) };
             const prior = active.get(machine.id);
-            // Pending may remain authorized until its Agent actually claims it.
-            // Running compute already satisfies its wake; retire any incumbent
-            // pre-effect wait rather than creating another Start/Ask.
-            if (purpose.kind === 'accepted-input-start' && !machine.submittedNativeEffect
-                && machine.observation?.availability === 'present' && machine.observation.power === 'running') {
+            const continuationRequestId = retentionContinuations.get(machine.id);
+            const canPrepareRetention = canPrepareManagedRetentionPolicy(machine, continuationRequestId);
+            // Home publishes an admitted retention Delete before native submission.
+            // Preserve that request's incumbent while a replacement still withdraws it.
+            const continuesIncumbentRetention = continuationRequestId !== undefined
+                && prior?.retentionRequestId === continuationRequestId;
+            if (purpose.kind === 'retention' && !machine.submittedNativeEffect && !canPrepareRetention && !continuesIncumbentRetention) {
                 if (prior) abortPolicy(machine.id, prior.cancel, 'policy_replaced');
-                continue;
+                return;
             }
             // Native Stop, or Suspend where that is how the provider parks, satisfies a Stop policy until compute runs again.
-            // A submitted native effect still needs its incumbent reconciliation,
-            // and an accepted wake target takes precedence over retention above.
+            // Manual retirement above retains its cancellation outcome even
+            // when the same census already observes that manual power-down.
             if (purpose.kind === 'retention' && machine.retention.kind !== 'until-delete'
                 && machine.retention.effect === 'stop' && !machine.submittedNativeEffect
                 && machine.observation?.availability === 'present' && (machine.observation.power === 'stopped' || machine.observation.power === 'suspended')) {
                 if (prior) abortPolicy(machine.id, prior.cancel, 'retention_satisfied');
-                continue;
+                return;
             }
-            // Observed satisfaction must retire an incumbent even when none of
-            // its scheduling inputs changed. Only unsatisfied work can retain
-            // the same outstanding driver lifetime.
-            if (prior && isDeepStrictEqual(prior.signature, signature) && !prior.cancel.signal.aborted) continue;
+            // Observed satisfaction and manual retirement precede reuse of an
+            // outstanding driver lifetime with unchanged scheduling inputs.
+            if (prior && isDeepStrictEqual(prior.signature, signature) && !prior.cancel.signal.aborted) return;
             if (prior) abortPolicy(machine.id, prior.cancel, 'policy_replaced');
             // Controller publications only recheck an incumbent's currentness.
             // They cannot admit new work, including after that work has failed.
-            if (!scheduleNew) continue;
-            // Delete already owns this resource. Preserve any incumbent native
-            // completion above, but never create competing retention work.
-            if (purpose.kind === 'retention' && (machine.desired === 'delete' || machine.submittedNativeEffect?.intent === 'delete')) continue;
-            const continuationRequestId = retentionContinuations.get(machine.id);
+            if (!scheduleNew) return;
             const continuesRetention = hasSubmittedManagedRetentionEffect(machine, continuationRequestId);
-            // A person's submitted Stop/Suspend already has its own execution
-            // owner. Only Home-admitted policy custody can resume it here.
-            if (purpose.kind === 'retention' && machine.submittedNativeEffect && !continuesRetention) continue;
-            // New unused retention needs registration and positive guest evidence.
-            // Only a policy-owned submitted Stop/Suspend continues without enrollment.
-            if (purpose.kind === 'retention' && machine.retention.kind === 'unused' && !continuesRetention) {
-                let guest: Machine | null | undefined;
-                try {
-                    guest = machine.enrolledMachineId ? await params.loadMachine?.(machine.enrolledMachineId, lifetime.signal) : null;
-                } catch (error) {
+            // Manual Stop/Suspend/Delete owns its entire intent, including the
+            // admission-to-submission gap. Incumbent native completion stays
+            // above; only Home-admitted retention custody may resume below.
+            if (purpose.kind === 'retention' && !canPrepareRetention) return;
+            // Ordinary unused retention needs positive guest evidence. An ended bound Session
+            // authorizes Delete through Home, and a submitted policy effect already owns its continuation.
+            if (purpose.kind === 'retention' && machine.retention.kind === 'unused' && !continuesRetention
+                && !hasEndedBoundSessionDeletion(machine)) {
+                if (!machine.enrolledMachineId) return;
+                // A requester guest has no custodian-readable private Machine
+                // state. Its exact registered RPC supplies readiness/activity;
+                // registration and activity changes wake the existing row feed.
+                if (!localGuestPolicy && (!machine.enrollmentAccountId || machine.enrollmentAccountId === machine.custodianAccountId)) {
+                    let guest: Machine | null | undefined;
+                    try {
+                        guest = await params.loadMachine?.(machine.enrolledMachineId, lifetime.signal);
+                    } catch (error) {
+                        lifetime.signal.throwIfAborted();
+                        params.onUnavailable?.(error);
+                        return;
+                    }
                     lifetime.signal.throwIfAborted();
-                    params.onUnavailable?.(error);
-                    continue;
+                    // ApiMachine publishes running only after core RPC registration.
+                    // Presence alone (or retained running state while offline) is insufficient.
+                    if (!guest || guest.id !== machine.enrolledMachineId || guest.active !== true
+                        || guest.revokedAt != null || guest.replacedByMachineId
+                        || guest.daemonState?.status !== 'running') return;
                 }
-                lifetime.signal.throwIfAborted();
-                // ApiMachine publishes running only after core RPC registration.
-                // Presence alone (or a retained running state while offline) is insufficient.
-                if (!guest || guest.id !== machine.enrolledMachineId || guest.active !== true
-                    || guest.revokedAt != null || guest.replacedByMachineId
-                    || guest.daemonState?.status !== 'running') continue;
             }
             const cancel = new AbortController();
             const onStop = () => abortPolicy(machine.id, cancel, 'policy_runtime_stopped', lifetime.signal.reason);
             lifetime.signal.addEventListener('abort', onStop, { once: true });
             if (lifetime.signal.aborted) onStop();
-            const entry = { signature, cancel, task: Promise.resolve() };
+            const retentionRequestId = purpose.kind === 'retention' ? randomUUID() : undefined;
+            const entry = { signature, cancel, task: Promise.resolve(),
+                ...(retentionRequestId ? { retentionRequestId } : {}) };
             entry.task = (async () => {
                 try {
                     await prior?.task;
                     cancel.signal.throwIfAborted();
                     await params.executePolicy({ machine, purpose, signal: cancel.signal,
-                        ...(continuesRetention ? { retentionContinuationRequestId: continuationRequestId } : {}) });
+                        ...(retentionRequestId ? { retentionRequestId } : {}),
+                        ...(continuationRequestId ? { retentionContinuationRequestId: continuationRequestId } : {}) });
                 } catch (error) {
                     if (!cancel.signal.aborted) params.onUnavailable?.(error);
                 } finally {
@@ -163,27 +304,80 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             })();
             active.set(machine.id, entry);
         }
-        for (const [id, entry] of active) if (!current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
+        // Rows can dispatch independently. Join even failed reconciliations before
+        // the pump applies another census or withdraws any missing policies.
+        const results = await Promise.allSettled(census.machines.map(reconcileRow));
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+        for (const id of managedIds ?? active.keys()) {
+            const entry = active.get(id);
+            if (entry && !current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
+        }
+        if (params.acquirePresetForRun) {
+            const wakes = census.presetAcquisitions ?? [];
+            const currentPresetRequestIds = new Set<string>();
+            for (const wake of wakes) {
+                const requestId = readManagedPresetAcquisitionRequestIdV1(wake);
+                currentPresetRequestIds.add(requestId);
+                if (activePresetAcquisitions.has(requestId)) continue;
+                const cancel = new AbortController();
+                const onStop = () => cancel.abort(lifetime.signal.reason);
+                lifetime.signal.addEventListener('abort', onStop, { once: true });
+                if (lifetime.signal.aborted) onStop();
+                const entry = { cancel, task: Promise.resolve() };
+                entry.task = (async () => {
+                    try {
+                        cancel.signal.throwIfAborted();
+                        await params.acquirePresetForRun!(wake, cancel.signal);
+                    } catch (error) {
+                        if (!cancel.signal.aborted) params.onUnavailable?.(error);
+                    } finally {
+                        lifetime.signal.removeEventListener('abort', onStop);
+                        if (activePresetAcquisitions.get(requestId) === entry) {
+                            activePresetAcquisitions.delete(requestId);
+                        }
+                        params.onSettled?.();
+                    }
+                })();
+                activePresetAcquisitions.set(requestId, entry);
+            }
+            if (managedIds === null) {
+                for (const [requestId, entry] of activePresetAcquisitions) {
+                    if (!currentPresetRequestIds.has(requestId) && !entry.cancel.signal.aborted) {
+                        entry.cancel.abort();
+                    }
+                }
+            }
+        }
     };
-    const notifyChanged = (currentnessOnly = false) => {
-        if (stopped) return;
-        if (currentnessOnly && active.size === 0) return;
-        changed = true;
-        if (!currentnessOnly) schedulingRequested = true;
-        if (pump) return;
+    const runPump = (): Promise<void> => {
+        if (pump) return pump;
         pump = (async () => {
             while (changed && !stopped) {
                 changed = false;
-                const scheduleNew = schedulingRequested;
-                schedulingRequested = false;
+                const schedulingIds = schedulingInvalidations;
+                schedulingInvalidations = new Set();
+                // Coalesced publications can recheck more incumbents without
+                // widening which rows the scheduling notification can admit.
+                const managedIds = currentnessRequested && schedulingIds !== null
+                    ? new Set([...schedulingIds, ...active.keys()]) : schedulingIds;
+                currentnessRequested = false;
+                const refreshObservations = observationRefreshRequested;
+                observationRefreshRequested = false;
+                const nativeManagedIds = nativeInvalidations;
+                nativeInvalidations = new Set();
                 try {
                     if (params.isAvailable?.() === false) {
                         for (const [id, entry] of active) abortPolicy(id, entry.cancel, 'controller_unavailable');
+                        for (const [, entry] of activePresetAcquisitions) {
+                            if (!entry.cancel.signal.aborted) entry.cancel.abort();
+                        }
                         continue;
                     }
-                    const census = await params.readCensus(lifetime.signal);
+                    if (managedIds?.size === 0) continue;
+                    const census = await params.readCensus(lifetime.signal, managedIds ? [...managedIds] : undefined);
                     lifetime.signal.throwIfAborted();
-                    await reconcile(census, scheduleNew);
+                    await reconcile(census, schedulingIds, nativeManagedIds, managedIds, refreshObservations);
                 } catch (error) {
                     // A failed read does not withdraw an admitted origin.
                     // Keep its held Ask/native owner; a successful census or
@@ -191,40 +385,77 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                     if (!stopped) params.onUnavailable?.(error);
                 }
             }
-        })().finally(() => { pump = null; if (changed && !stopped) notifyChanged(); });
+        })().finally(() => { pump = null; if (changed && !stopped) runPump(); });
+        return pump;
     };
+    const notifyChanged = ({ recheckIncumbents = false, managedIds, nativeManagedIds = managedIds }: Readonly<{
+        recheckIncumbents?: boolean;
+        managedIds?: readonly string[];
+        nativeManagedIds?: readonly string[];
+    }> = {}) => {
+        if (stopped || (managedIds?.length === 0 && (!recheckIncumbents || active.size === 0))) return;
+        changed = true;
+        currentnessRequested ||= recheckIncumbents;
+        if (observationRefreshRequested || !managedIds) schedulingInvalidations = null;
+        else for (const id of managedIds) schedulingInvalidations?.add(id);
+        if (!nativeManagedIds) nativeInvalidations = null;
+        else for (const id of nativeManagedIds) nativeInvalidations?.add(id);
+        return runPump();
+    };
+    const readEnrolledManagedIds = (machineIds: readonly string[]) =>
+        machineIds.flatMap(machineId => {
+            const managedId = managedIdByEnrolledMachineId.get(machineId);
+            return managedId ? [managedId] : [];
+        });
     const subscriptions: Array<() => void> = [];
     if (params.apiMachine) {
         subscriptions.push(params.apiMachine.onManagedMachinePolicyInvalidated(change => {
-            if (change?.kind === 'machines' && !change.machineIds.some(id => enrolledMachineIds.has(id))) return;
-            notifyChanged(change?.kind === 'currentness');
+            if (!change) notifyChanged();
+            else if (change.kind === 'currentness') notifyChanged({ managedIds: [], recheckIncumbents: true });
+            else {
+                const nativeManagedIds = change.kind === 'managed' ? change.managedIds : [];
+                notifyChanged({ managedIds: [...nativeManagedIds, ...readEnrolledManagedIds(change.machineIds ?? [])],
+                    nativeManagedIds, recheckIncumbents: change.currentness });
+            }
         }));
-        subscriptions.push(params.apiMachine.onUpdate(update => {
+        subscriptions.push(params.apiMachine.onUpdate((update, managedWakeId) => {
             const body = update.body;
-            if (body.t === 'update-machine' && enrolledMachineIds.has(body.machineId)) notifyChanged();
-            // ApiMachine discovers targeted work. Any change to an origin
-            // already held here must also retire it after withdrawal/retargeting.
-            if ((body.t === 'pending-changed' || body.t === 'automation-run-updated')
-                && [...active.values()].some(({ signature }) => {
-                    const origin = signature.origin;
-                    if (body.t === 'pending-changed') return origin?.kind === 'session-input'
-                        && origin.session.sessionId === (body.sessionId ?? body.sid);
-                    return origin?.kind === 'workflow-assignment' && origin.runId === body.runId
-                        || origin?.kind === 'context-delivery' && origin.delivery.runId === body.runId;
-                })) notifyChanged();
+            if (body.t === 'update-machine') {
+                notifyChanged({ managedIds: readEnrolledManagedIds([body.machineId]), nativeManagedIds: [] });
+            } else if ((body.t === 'pending-changed' || body.t === 'automation-run-updated') && (managedWakeId || active.size > 0)) {
+                const nativeManagedIds = managedWakeId ? [managedWakeId] : [];
+                const managedIds = [...nativeManagedIds];
+                // A retargeted or withdrawn origin can also retire a different held target.
+                for (const [id, { signature: { origin } }] of active) {
+                    if (body.t === 'pending-changed'
+                        ? origin?.kind === 'session-input' && origin.session.sessionId === (body.sessionId ?? body.sid)
+                        : (origin?.kind === 'workflow-assignment' && origin.runId === body.runId)
+                            || (origin?.kind === 'reply-handoff' && origin.runId === body.runId)
+                            || (origin?.kind === 'context-delivery' && origin.delivery.runId === body.runId)) managedIds.push(id);
+                }
+                notifyChanged({ managedIds, nativeManagedIds });
+            }
         }));
         subscriptions.push(params.apiMachine.onConnectionStateChange(state => {
-            if (state.phase === 'online') notifyChanged();
+            if (state.phase === 'online') {
+                observationRefreshRequested = true;
+                notifyChanged();
+            }
         }));
     }
     return {
-        notifyChanged,
+        notifyChanged(currentnessOnly = false, managedIds?: readonly string[]) {
+            return notifyChanged(currentnessOnly ? { managedIds: [], recheckIncumbents: true } : { managedIds });
+        },
         async stop() {
             stopped = true;
             for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
             lifetime.abort();
             await pump;
-            await Promise.all([...active.values()].map(entry => entry.task));
+            await Promise.all([
+                ...[...active.values()].map(entry => entry.task),
+                ...[...activePresetAcquisitions.values()].map(entry => entry.task),
+            ]);
         },
     };
 }

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { bytesToHex } from '@noble/hashes/utils';
 import { asProtocolZod } from "./actions/internalProtocolZodAdapter.js";
 import { sha256 } from '@noble/hashes/sha2';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from './contributionIdentity.js';
 import { PluginIdSchema } from './pluginId.js';
@@ -140,9 +140,11 @@ export const RecipientOperationV1Schema = lazyZodSchema(() => z.strictObject({
     mapping: z.array(RecipientParameterMappingV1Schema).check(z.maxLength(128)),
   }),
   response: z.strictObject({
-    maxBytes: z.number().check(z.int(), z.minimum(1), z.maximum(8 * 1024 * 1024)),
-    contentTypes: z.array(ContentTypeSchema).check(z.minLength(1), z.maxLength(16)),
-  }),
+    maxBytes: z.number().check(z.int(), z.minimum(0), z.maximum(8 * 1024 * 1024)),
+    contentTypes: z.array(ContentTypeSchema).check(z.maxLength(16)),
+  }).check(z.refine(response => (response.maxBytes === 0) === (response.contentTypes.length === 0), {
+    message: 'A bodyless response requires zero bytes and no content types together',
+  })),
 }).check(z.superRefine((operation, context) => {
   const schema = operation.parameters.schema;
   const properties = schema.type === 'object' && schema.properties
@@ -511,7 +513,7 @@ export function materializeRecipientOperationRequestV1FromOperation(input: Reado
   }
   const parameters = input.parameters as Readonly<Record<string, unknown>>;
   let path = operation.request.pathTemplate;
-  const query = new URLSearchParams(operation.request.queryTemplate.map((entry) => [entry.name, entry.value]));
+  const query = new URLSearchParams(operation.request.queryTemplate.map<[string, string]>((entry) => [entry.name, entry.value]));
   const headers: Record<string, string> = Object.fromEntries(
     operation.request.headerTemplate.map((entry) => [entry.name, entry.value]),
   );

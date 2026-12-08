@@ -1,5 +1,7 @@
 import { readMarkdownSpecialCodeSources, type MarkdownContainerBlock } from '../streaming/readMarkdownContainerBlock';
 import type { MarkdownSpan } from '@/components/markdown/parseMarkdown';
+import { parseMarkdownSpans } from '../parseMarkdownSpans';
+import type { MarkdownLinkNormalizationOptions } from '../enriched/enrichedMarkdownLinkHandling';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
 import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
@@ -237,15 +239,12 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
                     separator(segment.sourceStart + sourceCursor);
                     for (const cell of row) {
                         separator(segment.sourceStart + sourceCursor);
-                        const firstSpan = spans.length;
-                        visit(parseMarkdownSyntax(cell.text).topNode, cell.text, 0);
-                        for (let index = firstSpan; index < spans.length; index++) {
-                            const span = spans[index]!;
-                            spans[index] = {
+                        for (const span of projectMarkdownTableCellSpans(cell.text)) {
+                            spans.push({
                                 ...span,
                                 sourceOffsets: span.sourceOffsets.map((offset) => segment.sourceStart + cell.sourceOffsets[offset]!),
                                 sourceEnds: span.sourceEnds.map((end) => segment.sourceStart + cell.sourceEnds[end - 1]!),
-                            };
+                            });
                         }
                         sourceCursor = cell.sourceEnds[cell.sourceEnds.length - 1] ?? sourceCursor;
                     }
@@ -278,6 +277,17 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
             sourceEnds: span.sourceEnds.map((end) => end > 0 ? (offsets[end - 1] ?? markdown.length - 1) + 1 : 0),
         })),
     };
+}
+
+export function projectMarkdownTableCellSpans(
+    markdown: string,
+    options?: MarkdownLinkNormalizationOptions,
+): readonly TranscriptFindMarkdownSpan[] {
+    const spans: TranscriptFindMarkdownSpan[] = [];
+    parseMarkdownSpans(markdown, false, options, (span, sourceStart) => {
+        spans.push(projectReadableInlineReferenceFindText({ ...span, ...projectPlainFindText(span.text, sourceStart) }));
+    });
+    return spans;
 }
 
 export function projectMarkdownFindSpans(markdown: string): readonly TranscriptFindMarkdownSpan[] {

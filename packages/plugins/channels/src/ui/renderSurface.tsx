@@ -1,7 +1,19 @@
 import * as React from 'react';
+import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
+import { BindingSelectionActions } from './bindingSelectionActions.js';
+import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import { useConversationProviderDisplayName, useConversationProviderDisplayNameResolver } from './providerDisplayName.js';
-import { useSessionCandidatePages, type SessionCandidate as BindingCreateSessionCandidate } from './useSessionCandidatePages.js';
-import { pluginUiTargetedContributionOperationKey } from '@happier-dev/plugin-sdk/ui';
+import { useDiscussionCandidatePages, useSessionCandidatePages, type SessionCandidate as BindingCreateSessionCandidate } from './useSessionCandidatePages.js';
+import { BindingTargetCandidateList, BindingDiscussionTargetControls, BindingAutomationTargetControls,
+  useBindingAutomationTargetPages, type BindingCreateAutomationExecution } from './bindingTargetCandidates.js';
+import {
+  hostRefusalDescription,
+  hostRefusalDetails,
+  providerSelectionRefusal,
+  ProviderSelectionRefusalState,
+  type ProviderSelectionRefusal,
+} from './hostRefusal.js';
+import { pluginUiTargetedContributionOperationKey, readSessionRecipeModelId } from '@happier-dev/plugin-sdk/ui';
 import type { AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
 import type {
   PluginActionInputById,
@@ -9,7 +21,6 @@ import type {
 } from '@happier-dev/plugin-sdk/actions';
 import { readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions';
 import type {
-  PluginUiActionExecutionOptions,
   SurfaceContext,
   RenderContext,
   ResourceContent,
@@ -26,6 +37,7 @@ import {
   ErrorState,
   Form,
   FreshnessLine,
+  HappierRadioMark,
   Heading,
   Icon,
   IconButton,
@@ -47,16 +59,21 @@ import {
   Stack,
   Status,
   Step,
+  type ListProps,
   type ListSectionData,
   Text,
   Tabs,
   defineUiSurface,
   type PluginActionExecution,
   type PluginUiFocusTarget,
+  isPluginActionConfirmationDeclined,
+  projectPluginActionRejectionV1,
   useExecutePluginAction,
+  useListMultiSelectionController,
   useLivePluginResource,
   usePluginBrandDisplayNameResolver,
   usePluginHostApi,
+  usePluginSurfaceActivity,
   usePluginTheme,
   usePluginTranslation,
   usePluginUiFocusTarget,
@@ -73,6 +90,7 @@ import {
   type PluginUiAccountCollectionForDefinition,
 } from '@happier-dev/plugin-ui';
 import {
+  CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_CONNECTION_SELECTABLE_TRANSPORTS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
@@ -104,9 +122,6 @@ import {
   conversationBindingPolicyForOmittedFieldsV1,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
-  MAX_CONVERSATION_OBSERVATION_AGE_MS,
-  DEFAULT_CONVERSATION_OBSERVATION_AGE_MS,
-  MIN_CONVERSATION_OBSERVATION_AGE_MS,
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
   type ConversationProviderFailureV1,
@@ -125,6 +140,7 @@ import {
   ConversationStartResultV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 
+import { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from '../actionIds.js';
 import {
   CHANNEL_DELIVERIES_COLLECTION,
   CHANNEL_STATE_COLLECTION,
@@ -162,6 +178,7 @@ import {
   CHANNELS_SETTINGS_PAGE_ID,
 } from '../sessionSurfaceIds.js';
 import {
+  classifySessionConversation,
   isConversationSessionBindingAttentionReason,
   type ConversationSessionBindingAttentionReasonV1,
   type ConversationSessionBindingAttentionV1,
@@ -174,11 +191,12 @@ import {
   type BindingTargetKind,
   CHANNELS_BINDINGS_RESOURCE,
   CHANNELS_CONNECTIONS_RESOURCE,
+  MountedConversationSessionsProvider,
+  useMountedConversationSessionState,
   type ChannelDeliveriesCollection,
   type ChannelStateCollection,
   type ChannelsBinding,
   type ChannelsConnection,
-  type ConnectionHistoryGapReason,
   type ConnectionProviderReadiness,
   type ConnectionTransport,
   type ParsedBindings,
@@ -188,17 +206,21 @@ import {
   bindingEndpointLabel,
   bindingRowLabel,
   connectionLabel,
+  connectionTwinIdentities,
   channelsStatusNeedsYou,
+  channelsSettingsBotSubPath,
   connectionStatus,
+  defaultLinkConnectionId,
+  readChannelsSettingsBot,
   isBindingInputMode,
   isHostMethodCurrentlyUnavailable,
   isNonEmptyString,
   isNonNegativeSafeInteger,
   isRecord,
-  isValidObservationAge,
   parseBindingsResource,
   parseBindingsValue,
   parseConnectionsResource,
+  parseConnectionsValue,
   providerReadinessLabel,
   shortRowIdentity,
   useAccountLocalBindingRows,
@@ -207,13 +229,14 @@ import {
   buildChannelsConversationIndex,
   channelsConversationActivity,
   formatConversationTime,
-  useConversationSessionStates,
   readChannelsPageLocation,
+  channelsJustLinkedSubPath,
+  channelsLinkSubPath,
   resolveChannelsConversationReadState,
   type ChannelsConversationActivity,
   type ChannelsConversationIndexRow,
 } from './conversationRows.js';
-import { selectChannelsRouterThreadSessionState, type ChannelsRouterThreadSessionState } from './conversationSessionState.js';
+import { selectChannelsConversationSessionState, selectChannelsRouterThreadSessionState, selectChannelsSessionTitle, type ChannelsRouterThreadSessionState } from './conversationSessionState.js';
 import {
   bindingPermissionIntentLabel,
   bindingPermissionIntentOptions,
@@ -235,20 +258,14 @@ const MILLISECONDS_PER_SECOND = 1_000;
 const MILLISECONDS_PER_MINUTE = 60 * MILLISECONDS_PER_SECOND;
 const MILLISECONDS_PER_HOUR = 60 * MILLISECONDS_PER_MINUTE;
 const MILLISECONDS_PER_DAY = 24 * MILLISECONDS_PER_HOUR;
-const OBSERVATION_AGE_PRESETS_MS = Object.freeze([
-  MILLISECONDS_PER_MINUTE,
-  5 * MILLISECONDS_PER_MINUTE,
-  MILLISECONDS_PER_HOUR,
-  MILLISECONDS_PER_DAY,
-  7 * MILLISECONDS_PER_DAY,
-  30 * MILLISECONDS_PER_DAY,
-]);
 const INBOUND_GROUPING_PRESETS_MS = Object.freeze([0, 250, 500, 750, 1_000, 2_000, 5_000]);
 
 
 /** One decoded Session-conversation Resource, consumed by both visible rows and attention. */
 type ParsedSessionConversations = Readonly<{
   bindings: ParsedBindings;
+  /** Session-scoped bot metadata projected by the producer (optional; absent from older daemons). */
+  connections: readonly ChannelsConnection[] | null;
   attention: readonly ConversationSessionBindingAttentionV1[];
   /** The newest outward delivery custody row per binding (optional sibling; absent from older daemons). */
   lastDeliveries: ReadonlyMap<string, ConversationSessionLastDeliveryV1>;
@@ -275,9 +292,25 @@ type ParsedPairing =
 type ProviderTargetedOperation = Extract<SelectActionInputRequest, Readonly<{ operation: unknown }>>['operation'];
 type ProviderSetupOperation = ProviderTargetedOperation;
 type ProviderSetupRemediationOperation = ProviderTargetedOperation;
-type SubmittedProviderSetupSelection = Extract<SelectActionInputResult, Readonly<{ kind: 'submitted' }>>;
+type SubmittedActionSelection = Extract<SelectActionInputResult, Readonly<{ kind: 'submitted' }>>;
+type SubmittedProviderSetupSelection = SubmittedActionSelection & Readonly<{
+  connectedAccount: Readonly<{ kind: 'none' }> | Readonly<{
+    kind: 'selected';
+    fieldPath: string;
+    ref: NonNullable<ConversationConnectionCreateInputV1['credentialRef']>;
+  }>;
+}>;
+
+function isSubmittedProviderSetupSelection(selection: SelectActionInputResult): selection is SubmittedProviderSetupSelection {
+  return selection.kind === 'submitted'
+    && (selection.connectedAccount.kind === 'none' || 'accountId' in selection.connectedAccount.ref);
+}
+
 type SubmittedProviderSetupRemediationSelection = SubmittedProviderSetupSelection;
-type SelectedProviderSetupActionInput = NonNullable<PluginUiActionExecutionOptions['selectedActionInput']>;
+type SelectedProviderSetupActionInput = Readonly<{
+  operation: ProviderSetupOperation;
+  result: SubmittedProviderSetupSelection;
+}>;
 type SelectedProviderSetupRemediationActionInput = Readonly<{
   operation: ProviderSetupRemediationOperation;
   result: SubmittedProviderSetupRemediationSelection;
@@ -293,7 +326,6 @@ type PreparedConnectionSetup = Readonly<{
   >['ref'] | null;
   supportedTransports: readonly ConnectionCreateTransport[];
   selectedTransport: ConnectionCreateTransport;
-  maximumObservationAgeMs: string;
   presentation: PreparedConnectionPresentation;
   setupGuidance?: PreparedConnectionReady['setupGuidance'];
 }>;
@@ -321,13 +353,13 @@ type ProviderSetupFormDraft = Readonly<{
 type ConnectionEndpointContinuation = Readonly<{
   connectionId: string;
   webhookEndpointId?: string;
+  registrationSecret?: string;
   endpointEnsureInput: PluginActionInputById['plugin.webhook.endpoint.ensure'];
 }>;
 type EndpointSetupPresentation = ConversationConnectionWebhookEndpointSetupRequiredResultV1;
 type ProviderSetupFeedback =
   | 'ready'
   | 'requiresRemediation'
-  | 'remediationUnavailable'
   | 'remediationFailed'
   | 'remediationOutcomeUnknown'
   | 'selectionUnavailable'
@@ -338,7 +370,8 @@ type ProviderSetupFeedback =
   | 'creationOutcomeUnknown'
   | 'endpointEnsureOutcomeUnknown'
   | 'endpointEnsureFailed'
-  | 'endpointSetupRequired';
+  | 'endpointSetupRequired'
+  | Readonly<{ kind: 'selectionRefused'; refusal: ProviderSelectionRefusal; operation: ProviderSetupOperation; phase: 'setup' | 'remediation' }>;
 
 /**
  * The mounted host snapshot is the only provider-discovery owner. In
@@ -360,7 +393,7 @@ function isSameProviderContributionOperation(
 function currentProviderOperationsForRole(
   targetedContributions: SurfaceContext['targetedContributions'],
   targetPluginId: string,
-  role: 'setup' | 'setupRemediation',
+  role: 'setup' | 'setupRemediation' | 'notificationDestinationSetup',
   providerPluginId?: string,
   selectedContribution?: ProviderTargetedOperation,
 ): readonly ProviderTargetedOperation[] {
@@ -462,7 +495,6 @@ type ConnectionPolicyInput = Readonly<{
   connectionId: string;
   expectedRevision: number;
   enabled: boolean;
-  maximumObservationAgeMs: number;
 }>;
 type ConnectionPolicyOperation = Readonly<{
   execution: PluginActionExecution;
@@ -491,7 +523,7 @@ type IngressAttentionReadState = Readonly<{
 }>;
 
 function ingressAttentionRowId(row: ConversationIngressAttentionRow): string {
-  return row.kind === 'occurrenceConflict' ? row.censusId : row.obligationId;
+  return row.obligationId;
 }
 
 function ingressTerminalAttentionLabel(
@@ -574,16 +606,20 @@ function parseSessionConversationAttention(
  */
 function parseSessionConversationsResource(resource: ResourceContent): ParsedSessionConversations {
   if (resource.contentType !== 'application/json') {
-    return { bindings: { kind: 'invalid', reason: 'contentType' }, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
+    return { bindings: { kind: 'invalid', reason: 'contentType' }, connections: null, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
   }
   let decoded: unknown;
   try {
     decoded = JSON.parse(new TextDecoder().decode(resource.bytes));
   } catch {
-    return { bindings: { kind: 'invalid', reason: 'invalidJson' }, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
+    return { bindings: { kind: 'invalid', reason: 'invalidJson' }, connections: null, attention: [], lastDeliveries: NO_LAST_DELIVERIES };
   }
+  const parsedConnections = isRecord(decoded) && Array.isArray(decoded.connections)
+    ? parseConnectionsValue(decoded)
+    : null;
   return {
     bindings: parseBindingsValue(decoded),
+    connections: parsedConnections?.kind === 'ready' ? parsedConnections.connections : null,
     attention: parseSessionConversationAttention(decoded),
     lastDeliveries: parseSessionLastDeliveries(decoded),
   };
@@ -735,13 +771,12 @@ function useDeliveryResolutionRows(input: Readonly<{
  * `channelState.byAttention` page. It neither scans per connection nor becomes
  * an ingress lifecycle owner, cache, or writer.
  */
-function useIngressAttentionRows(input: Readonly<{
-  collection: ChannelStateCollection;
-  signal: AbortSignal;
-}>): Readonly<IngressAttentionReadState & {
+function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<IngressAttentionReadState & {
   refresh: () => void;
   loadMore: () => void;
 }> {
+  const dataClient = usePluginUiDataClient();
+  const collection = React.useMemo(() => dataClient.collection(CHANNEL_STATE_COLLECTION), [dataClient]);
   const [request, setRequest] = React.useState<IngressAttentionPageRequest>({
     append: false,
     sequence: 0,
@@ -749,7 +784,7 @@ function useIngressAttentionRows(input: Readonly<{
   const [state, setState] = React.useState<IngressAttentionReadState>(
     INGRESS_ATTENTION_INITIAL_STATE,
   );
-  if (useReplacedAccountCollectionScope([input.collection])) {
+  if (useReplacedAccountCollectionScope([collection])) {
     // The retained cursor addresses the replaced Collection, so the successor
     // is read from its first page rather than continued mid-scan.
     setRequest({ append: false, sequence: 0 });
@@ -757,6 +792,17 @@ function useIngressAttentionRows(input: Readonly<{
   }
 
   React.useEffect(() => {
+    if (!enabled) {
+      setState({
+        rows: [],
+        resource: {
+          pending: 'idle',
+          freshness: 'fresh',
+          subscription: 'unsupported',
+        },
+      });
+      return;
+    }
     let retired = false;
     setState((previous) => {
       const hasLastKnownGood = previous.rows !== undefined;
@@ -774,13 +820,13 @@ function useIngressAttentionRows(input: Readonly<{
     });
 
     void readConversationIngressAttentionPage({
-      collection: input.collection,
+      collection,
       ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
       limit: 50,
-      signal: input.signal,
+      signal,
     }).then(
       (page) => {
-        if (retired || input.signal.aborted) return;
+        if (retired || signal.aborted) return;
         setState((previous) => {
           const existing = request.append ? previous.rows ?? [] : [];
           const existingRowIds = new Set(existing.map(ingressAttentionRowId));
@@ -799,7 +845,7 @@ function useIngressAttentionRows(input: Readonly<{
         });
       },
       () => {
-        if (retired || input.signal.aborted) return;
+        if (retired || signal.aborted) return;
         setState((previous) => {
           const hasLastKnownGood = previous.rows !== undefined;
           return {
@@ -821,7 +867,7 @@ function useIngressAttentionRows(input: Readonly<{
     return () => {
       retired = true;
     };
-  }, [input.collection, input.signal, request]);
+  }, [collection, enabled, signal, request]);
 
   const refresh = React.useCallback(() => {
     setRequest((current) => ({
@@ -929,12 +975,14 @@ function useAccountLocalBindingEnablement(input: Readonly<{
   onCommitted: () => void;
 }>): BindingEnablementOperation {
   const { collection } = input;
+  const host = usePluginHostApi();
   const commit = React.useCallback(async (
     write: BindingEnablementInput,
     signal: AbortSignal,
-  ): Promise<ConversationBindingEnablementResult> => (
-    await setConversationBindingEnabledInAccountCollection({ collection, ...write, signal })
-  ), [collection]);
+  ): Promise<ConversationBindingEnablementResult | null> => {
+    if (!await host.admitAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled, write, { signal })) return null;
+    return await setConversationBindingEnabledInAccountCollection({ collection, ...write, signal });
+  }, [collection, host]);
   return useAccountLocalMutation({
     signal: input.signal,
     onCommitted: input.onCommitted,
@@ -955,50 +1003,19 @@ function useAccountLocalBindingPolicy(input: Readonly<{
 }>): BindingPolicyOperation {
   const { collection } = input;
   const host = usePluginHostApi();
-  const t = usePluginTranslation();
   const commit = React.useCallback(async (
     write: BindingPolicyInput,
     signal: AbortSignal,
   ): Promise<ConversationBindingEnablementResult | null> => {
-    if (!await host.confirm(t('plugins.channels.surface.bindingEditSave', 'Save binding'), {
-      action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
-      signal,
-    })) return null;
+    if (!await host.admitAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate, write, { signal })) return null;
     return await updateConversationBindingPolicyInAccountCollection({ collection, ...write, signal });
-  }, [collection, host, t]);
+  }, [collection, host]);
   return useAccountLocalMutation({
     signal: input.signal,
     onCommitted: input.onCommitted,
     commit,
     describeFailure: directBindingWriteFailure,
   });
-}
-
-function directConnectionWriteFailure(error: unknown): PluginActionExecution {
-  const candidate = error !== null && typeof error === 'object'
-    ? error as Readonly<{ code?: unknown; retryable?: unknown }>
-    : undefined;
-  const code = typeof candidate?.code === 'string'
-    ? candidate.code
-    : 'plugin_collection_mutation_failed';
-  // A direct Data request can cross its mutation boundary before cancellation.
-  // Keep the same explicit-reread discipline as the online Action helper.
-  if (code === 'timeout'
-    || code === 'aborted'
-    || code === 'plugin_collection_cancelled'
-    || code === 'channels_connection_update_cancelled') {
-    return {
-      status: 'outcomeUnknown',
-      code,
-      message: 'The connection policy change may have reached the Account.',
-    };
-  }
-  return {
-    status: 'error',
-    code,
-    message: 'The connection policy change did not complete.',
-    retryable: candidate?.retryable === true,
-  };
 }
 
 /** The direct-Data counterpart of the complete online connection policy Action. */
@@ -1008,17 +1025,28 @@ function useAccountLocalConnectionPolicy(input: Readonly<{
   onCommitted: () => void;
 }>): ConnectionPolicyOperation {
   const { collection } = input;
+  const host = usePluginHostApi();
+  const t = usePluginTranslation();
+  const describeFailure = React.useCallback((error: unknown): PluginActionExecution => {
+    const execution = projectPluginActionRejectionV1(error, t);
+    if (execution.status === 'error'
+      && (execution.code === 'plugin_collection_cancelled' || execution.code === 'channels_connection_update_cancelled')) {
+      return { ...execution, status: 'outcomeUnknown' };
+    }
+    return execution;
+  }, [t]);
   const commit = React.useCallback(async (
     write: ConnectionPolicyInput,
     signal: AbortSignal,
-  ): Promise<ConversationConnectionLifecycleMutationResult> => (
-    await updateConversationConnectionInAccountCollection({ collection, ...write, signal })
-  ), [collection]);
+  ): Promise<ConversationConnectionLifecycleMutationResult | null> => {
+    if (!await host.admitAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate, write, { signal })) return null;
+    return await updateConversationConnectionInAccountCollection({ collection, ...write, signal });
+  }, [collection, host]);
   return useAccountLocalMutation({
     signal: input.signal,
     onCommitted: input.onCommitted,
     commit,
-    describeFailure: directConnectionWriteFailure,
+    describeFailure,
   });
 }
 
@@ -1059,17 +1087,19 @@ function useAccountLocalDeliveryResolution(input: Readonly<{
   onCommitted: () => void;
 }>): DeliveryResolveOperation {
   const { deliveriesCollection, stateCollection } = input;
+  const host = usePluginHostApi();
   const commit = React.useCallback(async (
     write: DeliveryResolveInput,
     signal: AbortSignal,
-  ) => (
-    await resolveConversationOutwardDeliveryCustodyInAccountCollection({
+  ) => {
+    if (!await host.admitAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve, write, { signal })) return null;
+    return await resolveConversationOutwardDeliveryCustodyInAccountCollection({
       stateCollection,
       deliveriesCollection,
       ...write,
       signal,
-    })
-  ), [deliveriesCollection, stateCollection]);
+    });
+  }, [deliveriesCollection, host, stateCollection]);
   return useAccountLocalMutation({
     signal: input.signal,
     onCommitted: input.onCommitted,
@@ -1162,7 +1192,7 @@ function ConnectionPreparationReview(props: Readonly<{
   );
 }
 
-function formatObservationAge(value: number, t: Translate): string {
+function formatDuration(value: number, t: Translate): string {
   const units = [
     [MILLISECONDS_PER_DAY, 'plugins.channels.surface.day', 'plugins.channels.surface.days', 'day', 'days'],
     [MILLISECONDS_PER_HOUR, 'plugins.channels.surface.hour', 'plugins.channels.surface.hours', 'hour', 'hours'],
@@ -1191,7 +1221,7 @@ function durationPresetOptions(
   const values = Number.isInteger(current) && current >= 0
     ? [...new Set([...presets, current])].sort((left, right) => left - right)
     : presets;
-  return values.map((value) => ({ value: String(value), label: formatObservationAge(value, t) }));
+  return values.map((value) => ({ value: String(value), label: formatDuration(value, t) }));
 }
 
 function parseResourceErrorMessage(
@@ -1246,12 +1276,6 @@ function connectionPolicyLabel(connection: ChannelsConnection, t: Translate): st
  * healthy. Nothing here invents or persists health.
  */
 function connectionMachinePlacementLabel(connection: ChannelsConnection, t: Translate): string {
-  if (connection.attention.endpointRetargetOwed) {
-    return t('plugins.channels.surface.machinePlacementRetargetOwed', 'Delivery still points at the previous machine');
-  }
-  if (connection.attention.oldTransportStopUnconfirmed) {
-    return t('plugins.channels.surface.machinePlacementStopUnconfirmed', 'Previous machine stop unconfirmed');
-  }
   if (connection.attention.pollFailure?.phase === 'blocked') {
     return t('plugins.channels.surface.machinePlacementPollBlocked', 'Selected machine is not receiving messages');
   }
@@ -1316,9 +1340,10 @@ function bindingAudienceLabel(audience: BindingEndpointAudience, t: Translate): 
 
 function bindingTargetKindLabel(kind: BindingTargetKind, t: Translate): string {
   if (kind === 'threadRouter') return t('plugins.channels.surface.bindingTargetThreadRouter', 'New sessions per thread');
+  if (kind === 'discussion') return t('plugins.channels.surface.bindingTargetDiscussion', 'Discussion');
   return kind === 'session'
     ? t('plugins.channels.surface.bindingTargetSession', 'Session')
-    : t('plugins.channels.surface.bindingTargetAutomation', 'Automation');
+    : t('plugins.channels.surface.bindingTargetAutomation', 'Workflow');
 }
 
 function bindingInputModeLabel(mode: BindingInputMode, t: Translate): string {
@@ -1460,43 +1485,12 @@ function buildBindingPresentations(
 function bestEffortBeforeDurableAdmissionDescription(t: Translate): string {
   return t(
     'plugins.channels.surface.bestEffortBeforeDurableAdmissionDescription',
-    'Messages received through this live connection can be lost before Happier records their admission.',
+    'Messages that arrive while the selected machine is offline or restarting may not reach Happier.',
   );
 }
 
-function oldTransportStopUnconfirmedDescription(t: Translate): string {
-  return t(
-    'plugins.channels.surface.oldTransportStopUnconfirmedDescription',
-    'Happier has not confirmed that the previous transport stopped. New connection authority is protected while reconciliation continues.',
-  );
-}
 
-function endpointRetargetOwedDescription(t: Translate): string {
-  return t(
-    'plugins.channels.surface.endpointRetargetOwedDescription',
-    'This connection moved to another machine, but the endpoint that receives its messages has not been pointed there yet. Nothing is lost while it waits — repair it to finish the move.',
-  );
-}
 
-function acceptedPossibleLossDescription(t: Translate): string {
-  return t(
-    'plugins.channels.surface.acceptedPossibleLossDescription',
-    'Deletion cleanup can continue because you accepted possible message loss; Happier has not claimed the old transport stopped.',
-  );
-}
-
-function historyGapReasonDescription(reason: ConnectionHistoryGapReason, t: Translate): string {
-  if (reason === 'applicationAdmissionLost') {
-    return t(
-      'plugins.channels.surface.historyGapApplicationAdmissionLostDescription',
-      'Happier could not confirm the admission of some received messages.',
-    );
-  }
-  return t(
-    'plugins.channels.surface.historyGapProviderHistoryUnavailableDescription',
-    'The integration provider could not confirm the complete message history for this connection.',
-  );
-}
 
 /** A moment a person reads back (a reported gap, when a delivery was queued): date and time. */
 function formatEventTime(atMs: number, t: Translate): string {
@@ -1514,14 +1508,16 @@ function formatEventTime(atMs: number, t: Translate): string {
   }
 }
 
-function historyGapDescription(
-  historyGap: NonNullable<ChannelsConnection['attention']['historyGap']>,
-  t: Translate,
-): string {
-  return `${historyGapReasonDescription(historyGap.reason, t)} ${t(
-    'plugins.channels.surface.historyGapReportedAt',
-    'Reported',
-  )} ${formatEventTime(historyGap.reportedAt, t)}.`;
+function historyGapDescription(t: Translate): string {
+  // UID and sequence cursors do not establish an oldest imported timestamp.
+  // The retained reportedAt is observation time, never a provider cutoff.
+  return t('plugins.channels.surface.historyGapProviderHistoryUnavailableDescription',
+    'Older messages may not have been imported');
+}
+
+function ConnectionHistoryGapDisclosure(props: Readonly<{ t: Translate }>): React.ReactElement {
+  return <Banner testID="channels-history-gap-disclosure" tone="neutral"
+    title={historyGapDescription(props.t)} />;
 }
 
 function providerReadinessDescription(
@@ -1544,13 +1540,6 @@ function providerReadinessDescription(
   return t(
     'plugins.channels.surface.providerConfigurationInvalidDescription',
     'The provider reports that its remote configuration is not valid for this connection.',
-  );
-}
-
-function ingressOccurrenceConflictDescription(t: Translate): string {
-  return t(
-    'plugins.channels.surface.ingressOccurrenceConflictDescription',
-    'Happier received contradictory evidence for one incoming occurrence. It will not retry or advance this connection; delete the connection to remove the retained conflict.',
   );
 }
 
@@ -1595,12 +1584,12 @@ function pollBlockedDescription(connection: ChannelsConnection, t: Translate): s
   if (evidence?.kind === 'action' && evidence.code === 'plugin_action_caller_unavailable') {
     return t(
       'plugins.channels.surface.pollCallerUnavailableDescription',
-      'Reload the integration on the selected machine, then retry polling.',
+      'Reload the integration on the selected machine, then retry.',
     );
   }
   return t(
     'plugins.channels.surface.pollBlockedDescription',
-    'Happier stopped retrying this connection poll. Retry polling after reviewing the current connection policy.',
+    'Happier stopped retrying this connection. Review its saved policy, then retry.',
   );
 }
 
@@ -1610,26 +1599,15 @@ function connectionContinuityDescriptions(connection: ChannelsConnection, t: Tra
     descriptions.push(bestEffortBeforeDurableAdmissionDescription(t));
   }
   if (connection.attention.historyGap !== null) {
-    descriptions.push(historyGapDescription(connection.attention.historyGap, t));
+    descriptions.push(historyGapDescription(t));
   }
   if (connection.attention.providerReadiness !== null) {
     descriptions.push(providerReadinessDescription(connection.attention.providerReadiness, t));
   }
-  if (connection.attention.ingressConflict !== null) {
-    descriptions.push(ingressOccurrenceConflictDescription(t));
-  }
-  if (connection.attention.endpointRetargetOwed) {
-    descriptions.push(endpointRetargetOwedDescription(t));
-  } else if (connection.attention.oldTransportStopUnconfirmed) {
-    descriptions.push(oldTransportStopUnconfirmedDescription(t));
-  }
-  if (connection.attention.acceptedPossibleLoss) {
-    descriptions.push(acceptedPossibleLossDescription(t));
-  }
-  if (connection.attention.ingressConflict === null && connection.attention.pollFailure?.phase === 'retryDue') {
+  if (connection.attention.pollFailure?.phase === 'retryDue') {
     descriptions.push(pollRetryDueDescription(t));
   }
-  if (connection.attention.ingressConflict === null && connection.attention.pollFailure?.phase === 'blocked') {
+  if (connection.attention.pollFailure?.phase === 'blocked') {
     descriptions.push(pollBlockedDescription(connection, t));
   }
   if (connection.attention.outwardDelivery.retryDue) {
@@ -1658,6 +1636,8 @@ function connectionContinuityDescriptions(connection: ChannelsConnection, t: Tra
  * disclosure stays a plain explanation.
  */
 function ConnectedAccountsHandoffAction(props: Readonly<{
+  variant?: 'secondary' | 'plain';
+  testID?: string;
   t: Translate;
 }>): React.ReactElement | null {
   const hostApi = usePluginHostApi();
@@ -1670,7 +1650,8 @@ function ConnectedAccountsHandoffAction(props: Readonly<{
   return (
     <Stack gap="small">
       <Button
-        testID="channels-provider-credential-invalid-open-connected-accounts"
+        testID={props.testID ?? 'channels-provider-credential-invalid-open-connected-accounts'}
+        {...(props.variant === undefined ? {} : { variant: props.variant })}
         title={props.t(
           'plugins.channels.surface.providerCredentialInvalidOpenConnectedAccounts',
           'Open Connected Services',
@@ -1697,18 +1678,12 @@ function ConnectionContinuityDisclosures(props: Readonly<{
 }>): React.ReactElement | null {
   const historyGap = props.connection.attention.historyGap;
   const providerReadiness = props.connection.attention.providerReadiness;
-  const ingressConflict = props.connection.attention.ingressConflict;
   const hasBestEffortBeforeDurableAdmission = props.connection.attention.bestEffortBeforeDurableAdmission;
-  const hasOldTransportStopUnconfirmed = props.connection.attention.oldTransportStopUnconfirmed;
-  const endpointRetargetOwed = props.connection.attention.endpointRetargetOwed;
-  const acceptedPossibleLoss = props.connection.attention.acceptedPossibleLoss;
   const pollFailure = props.connection.attention.pollFailure;
   const outwardDelivery = props.connection.attention.outwardDelivery;
   if (!hasBestEffortBeforeDurableAdmission
     && historyGap === null
     && providerReadiness === null
-    && ingressConflict === null
-    && !hasOldTransportStopUnconfirmed
     && pollFailure === null
     && !outwardDelivery.retryDue
     && !outwardDelivery.notDelivered
@@ -1720,21 +1695,17 @@ function ConnectionContinuityDisclosures(props: Readonly<{
       {hasBestEffortBeforeDurableAdmission ? (
         <Banner
           testID="channels-best-effort-before-durable-admission"
-          tone="warning"
+          // How this bot listens, not a fault: nothing in settings changes it, so it stays quiet.
+          tone="neutral"
           title={props.t(
             'plugins.channels.surface.bestEffortBeforeDurableAdmissionTitle',
-            'Live messages are not durable until Happier admits them',
+            'This bot listens live',
           )}
           description={bestEffortBeforeDurableAdmissionDescription(props.t)}
         />
       ) : null}
       {historyGap !== null ? (
-        <Banner
-          testID="channels-history-gap-disclosure"
-          tone="danger"
-          title={props.t('plugins.channels.surface.historyGapTitle', 'Conversation history may be incomplete')}
-          description={historyGapDescription(historyGap, props.t)}
-        />
+        <ConnectionHistoryGapDisclosure t={props.t} />
       ) : null}
       {providerReadiness !== null ? (
         <Banner
@@ -1747,53 +1718,19 @@ function ConnectionContinuityDisclosures(props: Readonly<{
             : undefined}
         />
       ) : null}
-      {ingressConflict !== null ? (
-        <Banner
-          testID="channels-ingress-occurrence-conflict-disclosure"
-          tone="danger"
-          title={props.t(
-            'plugins.channels.surface.ingressOccurrenceConflictTitle',
-            'Incoming occurrence conflict needs attention',
-          )}
-          description={ingressOccurrenceConflictDescription(props.t)}
-        />
-      ) : null}
-      {endpointRetargetOwed ? (
-        <Banner
-          testID="channels-connection-endpoint-retarget-owed"
-          tone="warning"
-          title={props.t(
-            'plugins.channels.surface.endpointRetargetOwedTitle',
-            'Message delivery still points at the previous machine',
-          )}
-          description={endpointRetargetOwedDescription(props.t)}
-        />
-      ) : null}
-      {hasOldTransportStopUnconfirmed && !endpointRetargetOwed ? (
-        <Banner
-          testID="channels-old-transport-stop-unconfirmed"
-          tone={acceptedPossibleLoss ? 'danger' : 'warning'}
-          title={acceptedPossibleLoss
-            ? props.t('plugins.channels.surface.acceptedPossibleLossTitle', 'Possible message loss was accepted')
-            : props.t('plugins.channels.surface.oldTransportStopUnconfirmedTitle', 'Previous transport may still be running')}
-          description={acceptedPossibleLoss
-            ? acceptedPossibleLossDescription(props.t)
-            : oldTransportStopUnconfirmedDescription(props.t)}
-        />
-      ) : null}
-      {ingressConflict === null && pollFailure?.phase === 'retryDue' ? (
+      {pollFailure?.phase === 'retryDue' ? (
         <Banner
           testID="channels-poll-retry-due-disclosure"
           tone="warning"
-          title={props.t('plugins.channels.surface.pollRetryDueTitle', 'Conversation polling will retry')}
+          title={props.t('plugins.channels.surface.pollRetryDueTitle', 'Connection will retry')}
           description={pollRetryDueDescription(props.t)}
         />
       ) : null}
-      {ingressConflict === null && pollFailure?.phase === 'blocked' ? (
+      {pollFailure?.phase === 'blocked' ? (
         <Banner
           testID="channels-poll-blocked-disclosure"
           tone="warning"
-          title={props.t('plugins.channels.surface.pollBlockedTitle', 'Conversation polling needs attention')}
+          title={props.t('plugins.channels.surface.pollBlockedTitle', 'Connection needs attention')}
           description={pollBlockedDescription(props.connection, props.t)}
         />
       ) : null}
@@ -1831,12 +1768,6 @@ function ConnectionContinuityDisclosures(props: Readonly<{
       ) : null}
     </Stack>
   );
-}
-
-function validObservationAge(value: string): number | undefined {
-  if (!/^\d+$/u.test(value)) return undefined;
-  const parsed = Number(value);
-  return isValidObservationAge(parsed) ? parsed : undefined;
 }
 
 /**
@@ -1959,7 +1890,8 @@ function useChannelsPageNavigation(): Readonly<{
   openRoot: () => void;
   openLink: () => void;
   showConversation: (bindingId: string) => void;
-  openSettings: () => void;
+  /** Opens the bots' Settings page, on one bot's row when a bot is named. */
+  openSettings: (connectionId?: string) => void;
   openSession?: (sessionId: string) => Promise<boolean>;
 }> {
   const hostApi = usePluginHostApi();
@@ -1985,8 +1917,10 @@ function useChannelsPageNavigation(): Readonly<{
       }
       void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, { subPath: bindingId }).catch(() => undefined);
     },
-    openSettings: () => {
-      void hostApi.openSurface(CHANNELS_SETTINGS_PAGE_ID).catch(() => undefined);
+    openSettings: (connectionId?: string) => {
+      void hostApi.openSurface(CHANNELS_SETTINGS_PAGE_ID, undefined, connectionId === undefined
+        ? undefined
+        : { subPath: channelsSettingsBotSubPath(connectionId) }).catch(() => undefined);
     },
     // Channels adds no Session-open API: it asks the incumbent `session.open`
     // Action for the exact Session id the binding targets.
@@ -2011,12 +1945,33 @@ function bindingApprovalSummary(binding: ChannelsBinding, t: Translate): string 
     : t('plugins.channels.page.approvalsSession', 'Up to the whole session');
 }
 
+/** Where and how to write the first message, from what the conversation listens to. */
+function firstMessageInstruction(binding: ChannelsBinding, connection: ChannelsConnection | undefined, t: Translate): string {
+  const bot = connection === undefined
+    ? t('plugins.channels.page.firstMessageBotFallback', 'the bot')
+    : connectionLabel(connection);
+  const conversation = bindingEndpointLabel(binding, t);
+  if (binding.endpoint.audience === 'direct') {
+    return t('plugins.channels.page.firstMessageDirect', 'Send {bot} a message to check that it arrives.', { bot });
+  }
+  if (binding.inputMode === 'directMentionsOnly') {
+    return t('plugins.channels.page.firstMessageMention', 'Mention {bot} in {conversation} to check that it arrives.', { bot, conversation });
+  }
+  if (binding.inputMode === 'addressedMessages') {
+    return t('plugins.channels.page.firstMessageAddressed', 'Mention or reply to {bot} in {conversation} to check that it arrives.', { bot, conversation });
+  }
+  return t('plugins.channels.page.firstMessageAll', 'Write in {conversation} to check that it arrives.', { conversation });
+}
+
 /** Where this conversation's messages go and what comes back, in one line. */
 function conversationNote(binding: ChannelsBinding, t: Translate): string {
+  if (binding.target.kind === 'discussion') {
+    return t('plugins.channels.page.noteDiscussionReplies', 'Messages from this conversation appear in the Discussion; replies to them go back here.');
+  }
   if (binding.target.kind === 'automation') {
     return binding.deliveryMode === 'finalResult'
-      ? t('plugins.channels.page.noteAutomationResult', 'Messages from this conversation start a run of the automation; its final result comes back here.')
-      : t('plugins.channels.page.noteAutomation', 'Messages from this conversation start a run of the automation; nothing is sent back.');
+      ? t('plugins.channels.page.noteAutomationResult', 'Messages from this conversation start a run of the workflow; its final result comes back here.')
+      : t('plugins.channels.page.noteAutomation', 'Messages from this conversation start a run of the workflow; nothing is sent back.');
   }
   if (binding.deliveryMode === 'mirrorSession') {
     return t('plugins.channels.page.noteMirror', 'Messages from this conversation appear in the session’s transcript, and the session’s messages are mirrored back here.');
@@ -2043,17 +1998,17 @@ function ConversationTargetSection(props: Readonly<{
   const isSession = binding.target.kind === 'session';
   // The summary is a bounded display projection; the Session is read and opened by its exact id.
   const sessionId = isSession ? binding.target.sessionId : undefined;
-  const session = useSessionState(sessionId ?? null);
+  const session = useSessionState(sessionId ?? null, { select: selectChannelsSessionTitle, includeActivity: false });
   const [openFailed, setOpenFailed] = React.useState(false);
   const [opening, setOpening] = React.useState(false);
   const title = isSession
-    ? session.state?.title ?? binding.target.summary
+    ? session.state ?? binding.target.summary
     : binding.target.summary;
   const openSession = props.openSession;
   return (
     <ItemGroup
       testID="channels-page-target"
-      title={isSession
+      title={isSession || binding.target.kind === 'discussion'
         ? t('plugins.channels.page.talksTo', 'Talks to')
         : t('plugins.channels.page.startsRunOf', 'Starts a run of')}
     >
@@ -2165,6 +2120,125 @@ function routerDetailOf(detail: BindingDetailState): RouterDetailState {
     : { kind: 'unavailable' };
 }
 
+const LOADING_BINDING_DETAIL: BindingDetailState = { kind: 'loading' };
+
+const ROUTER_THREAD_BATCH_READ_LIMIT = 100;
+
+/**
+ * Reads child thread bindings for a router in chunked batched RPCs (max 100
+ * per batch) instead of N per-row `bindingRead` calls, preserving already-read
+ * details whose revision has not changed. Falls back to individual
+ * `bindingRead` only when the host/fixture does not expose the batch Action.
+ */
+function useRouterThreadDetails(
+  threadChildren: readonly BindingPresentation[],
+): ReadonlyMap<string, BindingDetailState> {
+  const hostApi = usePluginHostApi();
+  const batchReadAction = useExecutePluginAction(CONVERSATION_BINDING_BATCH_READ_ACTION_ID);
+  const singleReadAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
+  const canRead = hostApi.version().methods.includes('executeAction');
+  const [detailsById, setDetailsById] = React.useState<ReadonlyMap<string, BindingDetailState>>(() => new Map());
+  const loadedByIdRef = React.useRef<Map<string, Readonly<{ revision: number; detail: BindingDetailState }>>>(new Map());
+  const requestKey = React.useMemo(
+    () => threadChildren.map((child) => `${child.binding.bindingId}:${child.binding.revision}`).join('\n'),
+    [threadChildren],
+  );
+  const executeBatchRef = React.useRef(batchReadAction.execute);
+  executeBatchRef.current = batchReadAction.execute;
+  const executeSingleRef = React.useRef(singleReadAction.execute);
+  executeSingleRef.current = singleReadAction.execute;
+  React.useEffect(() => {
+    if (!canRead || threadChildren.length === 0) {
+      loadedByIdRef.current.clear();
+      setDetailsById((current) => (current.size === 0 ? current : new Map()));
+      return;
+    }
+    let cancelled = false;
+    const revisionById = new Map(threadChildren.map((child) => [child.binding.bindingId, child.binding.revision]));
+    for (const bindingId of [...loadedByIdRef.current.keys()]) {
+      if (!revisionById.has(bindingId)) loadedByIdRef.current.delete(bindingId);
+    }
+    const missingIds = threadChildren
+      .filter((child) => {
+        const loaded = loadedByIdRef.current.get(child.binding.bindingId);
+        return loaded === undefined || loaded.revision !== child.binding.revision || loaded.detail.kind !== 'ready';
+      })
+      .map((child) => child.binding.bindingId);
+    const publishLoaded = () => {
+      const next = new Map<string, BindingDetailState>();
+      for (const child of threadChildren) {
+        const loaded = loadedByIdRef.current.get(child.binding.bindingId);
+        if (loaded !== undefined) next.set(child.binding.bindingId, loaded.detail);
+      }
+      setDetailsById(next);
+    };
+    if (missingIds.length === 0) {
+      publishLoaded();
+      return;
+    }
+    const applyChunkResult = (chunkIds: readonly string[], raw: unknown): boolean => {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return false;
+      const candidate = raw as Readonly<{ kind?: unknown; bindings?: unknown }>;
+      if (candidate.kind !== 'ready' || candidate.bindings === null
+        || typeof candidate.bindings !== 'object' || Array.isArray(candidate.bindings)) {
+        return false;
+      }
+      for (const bindingId of chunkIds) {
+        const entry = (candidate.bindings as Readonly<Record<string, unknown>>)[bindingId];
+        const parsed = ConversationBindingReadResultV1Schema.safeParse(entry);
+        const detail: BindingDetailState = parsed.success && parsed.data.kind === 'ready'
+          ? { kind: 'ready', binding: parsed.data.binding }
+          : { kind: 'error', retry: () => {} };
+        loadedByIdRef.current.set(bindingId, { revision: revisionById.get(bindingId) ?? 0, detail });
+      }
+      return true;
+    };
+    const fallbackSingleReads = async (chunkIds: readonly string[]) => {
+      for (const bindingId of chunkIds) {
+        if (cancelled) return;
+        let detail: BindingDetailState;
+        try {
+          const result = await executeSingleRef.current({ bindingId });
+          if (cancelled) return;
+          if (result.status !== 'success') {
+            detail = { kind: 'error', retry: () => {} };
+          } else {
+            const parsed = ConversationBindingReadResultV1Schema.safeParse(result.result);
+            detail = parsed.success && parsed.data.kind === 'ready'
+              ? { kind: 'ready', binding: parsed.data.binding }
+              : { kind: 'error', retry: () => {} };
+          }
+        } catch {
+          detail = { kind: 'error', retry: () => {} };
+        }
+        loadedByIdRef.current.set(bindingId, { revision: revisionById.get(bindingId) ?? 0, detail });
+      }
+    };
+    const chunks: string[][] = [];
+    for (let offset = 0; offset < missingIds.length; offset += ROUTER_THREAD_BATCH_READ_LIMIT) {
+      chunks.push(missingIds.slice(offset, offset + ROUTER_THREAD_BATCH_READ_LIMIT));
+    }
+    void (async () => {
+      for (const chunkIds of chunks) {
+        if (cancelled) return;
+        try {
+          const settled = await executeBatchRef.current({ bindingIds: chunkIds });
+          if (cancelled) return;
+          if (settled.status === 'pending' || settled.status === 'idle') continue;
+          if (settled.status === 'success' && applyChunkResult(chunkIds, settled.result)) continue;
+          await fallbackSingleReads(chunkIds);
+        } catch {
+          if (!cancelled) await fallbackSingleReads(chunkIds);
+        }
+      }
+      if (!cancelled) publishLoaded();
+    })();
+    return () => { cancelled = true; };
+    // requestKey captures the exact ordered bindingId:revision list.
+  }, [canRead, requestKey]);
+  return detailsById;
+}
+
 /**
  * A router conversation (plan §3.1–3.2): how new threads are routed, the
  * threads it has started, and starting a new conversation with a sender group.
@@ -2192,15 +2266,17 @@ function RouterThreadsSection(props: Readonly<{
     child.binding.target.kind === 'session' && child.binding.target.sessionId !== undefined ? [child.binding.target.sessionId] : []
   )), [props.threadChildren]);
   const threadSessions = useSessionStates(threadSessionIds, { select: selectChannelsRouterThreadSessionState }).sessions;
+  const threadDetails = useRouterThreadDetails(props.threadChildren);
   const renderThread = React.useCallback((child: BindingPresentation) => (
     <RouterThreadRow
       binding={child.binding}
+      detail={threadDetails.get(child.binding.bindingId) ?? LOADING_BINDING_DETAIL}
       groups={groups}
       session={child.binding.target.sessionId === undefined ? undefined : threadSessions.get(child.binding.target.sessionId)}
       onOpenThread={onOpenThread}
       t={t}
     />
-  ), [groups, onOpenThread, t, threadSessions]);
+  ), [groups, onOpenThread, t, threadDetails, threadSessions]);
   const threadCount = props.threadChildren.length;
   // A mailbox reads latest first: threads with a reply lead by its time; the rest keep the provider's
   // named threads ahead of older unnamed ones.
@@ -2356,17 +2432,17 @@ function RouterThreadsSection(props: Readonly<{
  * tone while it is unread. Reading the list never marks a thread read.
  * Only mounted rows read their sender, so a long thread list stays cheap.
  */
-function RouterThreadRow(props: Readonly<{
+const RouterThreadRow = React.memo(function RouterThreadRow(props: Readonly<{
   binding: ChannelsBinding;
+  detail: BindingDetailState;
   /** The router's sender groups, once its detail is read; a sender's group names the route it came in by. */
   groups: readonly ThreadRouterPrincipalGroup[] | undefined;
   session: SessionStateReadV1<ChannelsRouterThreadSessionState> | undefined;
   onOpenThread: (bindingId: string) => void;
   t: Translate;
 }>): React.ReactElement {
-  const { binding, groups, onOpenThread, t } = props;
+  const { binding, detail, groups, onOpenThread, t } = props;
   const { locale } = useSurfaceContext();
-  const detail = useBindingDetail(binding.bindingId, binding.revision);
   const senders = detail.kind === 'ready' ? detail.binding.allowedPrincipalIds : [];
   const senderGroups = groups === undefined
     ? []
@@ -2417,7 +2493,7 @@ function RouterThreadRow(props: Readonly<{
       onPress={() => onOpenThread(binding.bindingId)}
     />
   );
-}
+});
 
 /**
  * The viewport of a list that sits inside a page section (thread rows, target
@@ -2813,6 +2889,8 @@ function ConversationDetail(props: Readonly<{
   onUnknownOutcomeRefresh: () => void;
   onUnknownDeleteOutcomeRefresh: () => void;
   connectionTest?: Readonly<{ resource: ResourcePresentation; onRefresh: () => void }>;
+  /** The link journey just made this conversation: once it is on, the page ends on its first message. */
+  justLinked?: boolean;
   t: Translate;
 }>): React.ReactElement {
   const { binding, connection } = props.presentation;
@@ -2894,7 +2972,7 @@ function ConversationDetail(props: Readonly<{
             <Button
               variant="secondary"
               title={t('plugins.channels.page.manageBot', 'Manage bot')}
-              onPress={navigation.openSettings}
+              onPress={() => navigation.openSettings(binding.connectionId)}
             />
           )}
         />
@@ -2915,6 +2993,23 @@ function ConversationDetail(props: Readonly<{
               busy={enablementBusy}
               disabled={enablementUnavailable}
               onPress={() => { void props.onSetEnabled(binding, true); }}
+            />
+          )}
+        />
+      ) : props.justLinked === true ? (
+        // The journey's last step sits where "Turn on" stood: say where to
+        // write and let the person finish. Where it arrives is the note below.
+        <Banner
+          testID={`channels-binding-first-message-${binding.bindingId}`}
+          tone="neutral"
+          title={t('plugins.channels.page.firstMessageTitle', 'Send a first message')}
+          description={firstMessageInstruction(binding, connection, t)}
+          action={(
+            <Button
+              testID={`channels-binding-first-message-done-${binding.bindingId}`}
+              variant="secondary"
+              title={t('plugins.channels.page.firstMessageDone', 'Done')}
+              onPress={() => navigation.showConversation(binding.bindingId)}
             />
           )}
         />
@@ -2963,6 +3058,14 @@ function ConversationDetail(props: Readonly<{
           ...(audienceMeta === undefined ? [] : [{ key: 'audience', text: audienceMeta }]),
         ]}
       />
+
+      {connection?.attention.historyGap != null && props.connectionTest !== undefined ? (
+        <Stack gap="small">
+          <ConnectionHistoryGapDisclosure t={t} />
+          <ConnectionHistoryGapNoticeControls connection={connection}
+            resource={props.connectionTest.resource} onRefresh={props.connectionTest.onRefresh} t={t} />
+        </Stack>
+      ) : null}
 
       {isRouter ? attentionBanner : null}
 
@@ -3024,7 +3127,7 @@ function ConversationDetail(props: Readonly<{
         {...(connection === undefined ? {} : { connection })}
         attentionShownAbove={!deleting && botNeedsYou}
         {...(props.connectionTest === undefined ? {} : { connectionTest: props.connectionTest })}
-        onManage={navigation.openSettings}
+        onManage={() => navigation.openSettings(binding.connectionId)}
         t={t}
       />
 
@@ -3058,7 +3161,7 @@ function ConversationDetail(props: Readonly<{
             subtitle={binding.target.kind === 'threadRouter'
               ? t('plugins.channels.page.unlinkRouterDescription', 'New threads stop starting sessions. Sessions already started keep their own threads. The bot stays connected.')
               : binding.target.kind === 'automation'
-                ? t('plugins.channels.page.unlinkAutomationDescription', 'The automation stops hearing from this conversation. The bot stays connected.')
+                ? t('plugins.channels.page.unlinkAutomationDescription', 'The workflow stops hearing from this conversation. The bot stays connected.')
                 : t('plugins.channels.page.unlinkSessionDescription', 'The session stops hearing from this conversation. The bot stays connected.')}
             accessoryOutsidePressable
             accessory={(
@@ -3282,6 +3385,8 @@ function useInstalledProviderNames(): readonly string[] {
 
 function ConversationsEmptyPage(props: Readonly<{
   connections: readonly ChannelsConnection[];
+  /** The settled refusal (no Machine yet): the state offers the mount's recovery in its primary's place. */
+  resourceError?: PluginUiResourceSnapshot['error'];
   onConnectBot: () => void;
   onLink: () => void;
   t: Translate;
@@ -3294,7 +3399,7 @@ function ConversationsEmptyPage(props: Readonly<{
       <EmptyState
         testID="channels-page-no-bots"
         layout="page"
-        icon="conversations"
+        icon="send"
         title={providerNames.length === 0
           ? t('plugins.channels.page.noBotsTitleGeneric', 'Talk to your sessions from the apps your team already uses')
           : t('plugins.channels.page.noBotsTitleProviders', 'Talk to your sessions from {providers}', {
@@ -3304,6 +3409,7 @@ function ConversationsEmptyPage(props: Readonly<{
           'plugins.channels.page.noBotsLinkDescription',
           'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier.',
         )}
+        resourceError={props.resourceError}
         action={(
           <Button
             testID="channels-page-connect-bot"
@@ -3319,13 +3425,14 @@ function ConversationsEmptyPage(props: Readonly<{
     <Stack gap="large" testID="channels-page-no-conversations">
       <EmptyState
         layout="page"
-        icon="conversations"
+        icon="send"
         title={t('plugins.channels.page.noConversationsTitle', 'Link a conversation to a session')}
         description={bots.length === 1
           ? t('plugins.channels.page.noConversationsOneBot', '{bot} is connected. Choose a chat and the session it should talk to.', {
             bot: connectionLabel(bots[0]!),
           })
           : t('plugins.channels.page.noConversationsDescription', 'Your bots are connected. Choose a chat and the session it should talk to.')}
+        resourceError={props.resourceError}
         action={(
           <Button
             testID="channels-page-link"
@@ -3350,14 +3457,28 @@ function ConversationsEmptyPage(props: Readonly<{
  * where no column stands beside the page. It reads the same index the column
  * reads.
  */
+const conversationIndexPageLayout = {
+  sectionSheets: { gap: 'large' },
+} as const;
+
+function conversationIndexRowKey(row: ChannelsConversationIndexRow): string {
+  return row.binding.bindingId;
+}
+
 function ConversationsIndexPage(props: Readonly<{
   presentations: readonly BindingPresentation[];
   connections: readonly ChannelsConnection[];
   onOpen: (bindingId: string) => void;
   onLink?: () => void;
+  onOpenSettings: () => void;
+  operation: BindingEnablementOperation;
+  deleteOperation?: BindingDeleteOperation;
+  resource: ResourcePresentation;
+  onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
-  const { t } = props;
+  const { onOpen, t } = props;
+  const selection = useListMultiSelectionController({ scopeKey: 'channels-conversations', rows: 'collection' });
   const resolveProviderName = useConversationProviderDisplayNameResolver();
   const providerName = React.useCallback(
     (providerPluginId: string) => resolveProviderName(providerPluginId)
@@ -3368,15 +3489,25 @@ function ConversationsIndexPage(props: Readonly<{
     () => props.presentations.map((presentation) => presentation.binding),
     [props.presentations],
   );
-  const sessionStates = useConversationSessionStates(bindings);
   const { locale } = useSurfaceContext();
-  const groups = React.useMemo(() => buildChannelsConversationIndex({
+  const sections = React.useMemo(() => buildChannelsConversationIndex({
     bindings,
     connections: props.connections,
     providerName,
     t,
-    sessionStates,
-  }), [bindings, props.connections, providerName, sessionStates, t]);
+  }).map((group): ListSectionData<ChannelsConversationIndexRow> => ({
+    key: group.key,
+    title: group.connection !== undefined
+      ? connectionLabel(group.connection)
+      : group.providerPluginId !== undefined
+        ? providerName(group.providerPluginId)
+        : t('plugins.channels.column.otherGroup', 'Other conversations'),
+    ...(group.botAttention === undefined ? {} : { description: group.botAttention.label }),
+    data: group.rows,
+  })), [bindings, props.connections, providerName, t]);
+  const renderRow = React.useCallback((row: ChannelsConversationIndexRow) => (
+    <ConversationIndexPageRow row={row} locale={locale} t={t} onOpen={onOpen} />
+  ), [locale, onOpen, t]);
   return (
     <Stack gap="large" testID="channels-page-index">
       <PageHeader
@@ -3393,39 +3524,56 @@ function ConversationsIndexPage(props: Readonly<{
           ),
         })}
       />
-      {groups.map((group) => (
-        <ItemGroup
-          key={group.key}
-          title={group.connection !== undefined
-            ? connectionLabel(group.connection)
-            : group.providerPluginId !== undefined
-              ? providerName(group.providerPluginId)
-              : t('plugins.channels.column.otherGroup', 'Other conversations')}
-          {...(group.botAttention === undefined ? {} : { description: group.botAttention.label })}
-        >
-          {group.rows.map((row) => {
-            const line = conversationIndexRowLine(row, locale, t);
-            return (
-              <Item
-                key={row.binding.bindingId}
-                testID={`channels-page-row-${row.binding.bindingId}`}
-                title={row.title}
-                titleNumberOfLines={1}
-                subtitle={line.subtitle}
-                subtitleNumberOfLines={1}
-                {...(line.detail === undefined ? {} : { detail: line.detail })}
-                {...(line.detailTone === undefined ? {} : { detailTone: line.detailTone })}
-                accessibilityLabel={line.accessibilityLabel}
-                {...(row.connection === undefined ? {} : {
-                  icon: <BrandMark pluginId={row.connection.providerPluginId} size="small" externallyLabelled />,
-                })}
-                onPress={() => props.onOpen(row.binding.bindingId)}
-              />
-            );
-          })}
-        </ItemGroup>
-      ))}
+      <MountedConversationSessionsProvider>
+        <List sections={sections} keyForItem={conversationIndexRowKey} pageLayout={conversationIndexPageLayout} renderItem={renderRow}
+          accessibilityLabel={t('plugins.channels.session.title', 'External conversations')} accessibilityPattern="grid"
+          selection={{ multiple: { store: selection, isItemSelectable: row => row.binding.deletionState === 'none' } }}
+          footer={<BindingSelectionActions bindings={bindings} setEnabled={props.operation.execute}
+            {...(props.deleteOperation === undefined ? {} : { unlink: props.deleteOperation.execute })}
+            resource={props.resource} onRefresh={props.onRefresh}
+            onReconciled={() => { props.operation.reset(); props.deleteOperation?.reset(); }} />}
+        />
+      </MountedConversationSessionsProvider>
+      {/* Without the column (phones), its "Bots & connections" footer lives at the end of the list. */}
+      <ItemGroup>
+        <Item
+          testID="channels-page-bots"
+          title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
+          icon={<Icon name="settings" />}
+          onPress={props.onOpenSettings}
+        />
+      </ItemGroup>
     </Stack>
+  );
+}
+
+function ConversationIndexPageRow({ row, locale, t, onOpen, showDivider }: Readonly<{
+  row: ChannelsConversationIndexRow;
+  locale: string;
+  t: Translate;
+  onOpen: (bindingId: string) => void;
+  showDivider?: boolean;
+}>): React.ReactElement {
+  const { binding } = row;
+  const sessionId = binding.target.kind === 'session' ? binding.target.sessionId : undefined;
+  const session = useMountedConversationSessionState(sessionId);
+  const line = conversationIndexRowLine({ ...row, session }, locale, t);
+  return (
+    <Item
+      testID={`channels-page-row-${binding.bindingId}`}
+      title={row.title}
+      titleNumberOfLines={1}
+      subtitle={line.subtitle}
+      subtitleNumberOfLines={1}
+      {...(line.detail === undefined ? {} : { detail: line.detail })}
+      {...(line.detailTone === undefined ? {} : { detailTone: line.detailTone })}
+      accessibilityLabel={line.accessibilityLabel}
+      {...(row.connection === undefined ? {} : {
+        icon: <BrandMark pluginId={row.connection.providerPluginId} size="small" externallyLabelled />,
+      })}
+      showDivider={showDivider}
+      onPress={() => onOpen(binding.bindingId)}
+    />
   );
 }
 
@@ -3519,13 +3667,10 @@ type BindingCreatePrincipalSelection = ReturnType<
  * every other Action result the surface consumes; the Automation owner remains
  * the only authority over these facts.
  */
-type BindingCreateAutomationExecution = Readonly<{
-  targetType: 'new_session' | 'existing_session' | 'execution_run' | null;
-  enabled: boolean;
-}>;
 type BindingCreateStage = 'closed' | 'endpoint' | 'principal' | 'target' | 'policies' | 'review';
 type BindingCreateTarget =
   | Readonly<{ kind: 'session'; sessionId: string; label: string }>
+  | Readonly<{ kind: 'discussion'; discussionId: string; label: string }>
   | Readonly<{ kind: 'threadRouter'; label: string }>
   | Readonly<{
     kind: 'automation';
@@ -3533,15 +3678,6 @@ type BindingCreateTarget =
     label: string;
     execution: BindingCreateAutomationExecution;
   }>;
-type BindingCreateAutomationCandidate = Readonly<{
-  automationId: string;
-  label: string;
-  execution: BindingCreateAutomationExecution;
-}>;
-type BindingCreateAutomationPage = Readonly<{
-  candidates: readonly BindingCreateAutomationCandidate[];
-  nextCursor?: string;
-}>;
 type BindingCreatePairingContext = Readonly<{
   generationId: string;
   challengeId: string;
@@ -3681,7 +3817,8 @@ type BindingEditorAutomationTarget = Readonly<{
 }>;
 /** The router arm is edited whole: its groups and ordered routes are one precedence contract. */
 type BindingEditorThreadRouterTarget = ConversationThreadRouterBindingTargetV1;
-type BindingEditorTarget = BindingEditorSessionTarget | BindingEditorAutomationTarget | BindingEditorThreadRouterTarget;
+type BindingEditorDiscussionTarget = Extract<ConversationBindingTargetV1, Readonly<{ kind: 'discussion' }>>;
+type BindingEditorTarget = BindingEditorSessionTarget | BindingEditorAutomationTarget | BindingEditorThreadRouterTarget | BindingEditorDiscussionTarget;
 type BindingEditorDraft = Readonly<{
   target: BindingEditorTarget;
   targetChanged: boolean;
@@ -3702,7 +3839,7 @@ type BindingEditorDraft = Readonly<{
   enabled: boolean;
 }>;
 
-function bindingEditorTargetFromBinding(binding: ConversationBindingV1): BindingEditorTarget {
+function bindingEditorTargetFromBinding(binding: ConversationBindingV1): BindingEditorTarget | undefined {
   if (binding.target.kind === 'session') {
     return {
       kind: 'session',
@@ -3715,7 +3852,7 @@ function bindingEditorTargetFromBinding(binding: ConversationBindingV1): Binding
       },
     };
   }
-  if (binding.target.kind === 'threadRouter') return binding.target;
+  if (binding.target.kind === 'threadRouter' || binding.target.kind === 'discussion') return binding.target;
   return {
     kind: 'automation',
     automationId: binding.target.automationId,
@@ -3750,6 +3887,11 @@ function BindingEditConfirmationSummary(props: Readonly<{
             {
               label: t('plugins.channels.surface.bindingCreatePermissionCeiling', 'Permission ceiling'),
               value: bindingPermissionIntentLabel(draft.target.policy.permissionCeiling, t),
+            },
+          ] : draft.target.kind === 'discussion' ? [
+            {
+              label: t('plugins.channels.surface.bindingDiscussionDelivery', 'Discussion delivery'),
+              value: bindingDeliveryModeLabel(draft.target.policy.deliveryMode, t),
             },
           ] : draft.target.kind === 'automation' ? [
             {
@@ -3809,7 +3951,9 @@ function BindingEditConfirmationSummary(props: Readonly<{
  */
 function useBindingNewSessionRecipeSelection(input: Readonly<{
   signal: AbortSignal;
-  draft?: () => SelectActionInputRequest['draft'];
+  draft?: () => Extract<SelectActionInputRequest, { hostAction: {
+    action: 'session.spawn_new'; projection: 'serverStartDraft';
+  } }>['draft'];
   /**
    * Read at press time, not at declaration time, so the one owner can sit above
    * the caller's own `actionLocked` computation while still refusing to start
@@ -4178,7 +4322,7 @@ function routerRecipeSummary(recipe: unknown, t: Translate, resolveAgentName: Re
   }
   const agentPluginId = readRecipeRecord(readRecipeRecord(record.agentTarget)?.identity)?.pluginId;
   const agent = typeof agentPluginId === 'string' ? resolveAgentName(agentPluginId) : undefined;
-  const modelId = readRecipeRecord(readRecipeRecord(record.modelSelection)?.ref)?.modelId;
+  const modelId = readSessionRecipeModelId(record);
   const directory = readRecipeRecord(record.directory);
   const folder = directory?.kind === 'path' && typeof directory.path === 'string'
     ? directory.path.split(/[\\/]/).filter((part) => part !== '').pop()
@@ -4630,13 +4774,15 @@ function ThreadRouterControls(props: Readonly<{
 }
 
 /** The one draft projection of an exact retained binding, online or offline. */
-function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingEditorDraft {
+function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingEditorDraft | undefined {
+  const target = bindingEditorTargetFromBinding(binding);
+  if (target === undefined) return undefined;
   const retainedApprovalPrincipalIds = binding.target.kind === 'session'
     && binding.target.policy.approvals.kind === 'enabled'
     ? binding.target.policy.approvals.principalIds
     : undefined;
   return {
-    target: bindingEditorTargetFromBinding(binding),
+    target,
     targetChanged: false,
     ...(retainedApprovalPrincipalIds === undefined ? {} : { retainedApprovalPrincipalIds }),
     endpointLabel: binding.endpoint.label ?? binding.endpoint.id,
@@ -4650,15 +4796,6 @@ function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingE
   };
 }
 
-function bindingEditorDraftFromDetail(
-  detail: ReturnType<typeof ConversationBindingReadResultV1Schema.parse>,
-): BindingEditorDraft {
-  if (detail.kind !== 'ready') {
-    throw new Error('Binding editor draft requires an exact ready binding detail.');
-  }
-  return bindingEditorDraftFromBinding(detail.binding);
-}
-
 function bindingEditorTargetLabel(target: BindingEditorTarget, t: Translate): string {
   if (target.kind === 'threadRouter') {
     return t('plugins.channels.surface.routerTargetSummary', '{routes} routes, {groups} sender groups', {
@@ -4668,6 +4805,8 @@ function bindingEditorTargetLabel(target: BindingEditorTarget, t: Translate): st
   }
   return target.kind === 'session'
     ? `${bindingTargetKindLabel(target.kind, t)}: ${target.sessionId}`
+    : target.kind === 'discussion'
+      ? `${bindingTargetKindLabel(target.kind, t)}: ${target.discussionId}`
     : `${bindingTargetKindLabel(target.kind, t)}: ${target.automationId}`;
 }
 
@@ -4691,15 +4830,6 @@ function bindingEditorDebounceMs(value: string): number | undefined {
   return isNonNegativeSafeInteger(parsed)
     ? parsed
     : undefined;
-}
-
-function bindingEditorHasObservedPolicyClamp(
-  requested: BindingEditorTarget | undefined,
-  actual: ConversationBindingV1,
-): boolean {
-  if (requested?.kind !== 'session' || actual.target.kind !== 'session') return false;
-  return requested.policy.permissionCeiling !== actual.target.policy.permissionCeiling
-    || requested.policy.approvals.kind !== actual.target.policy.approvals.kind;
 }
 
 function isBindingEditorPrincipalCandidate(
@@ -4816,17 +4946,6 @@ function bindingCreatePrincipalSelection(
   };
 }
 
-function parseBindingCreateAutomationExecution(value: unknown): BindingCreateAutomationExecution | undefined {
-  if (!isRecord(value) || typeof value.enabled !== 'boolean') return undefined;
-  if (value.targetType !== null
-    && value.targetType !== 'new_session'
-    && value.targetType !== 'existing_session'
-    && value.targetType !== 'execution_run') {
-    return undefined;
-  }
-  return { targetType: value.targetType, enabled: value.enabled };
-}
-
 function bindingCreateAutomationEffectLabel(
   execution: BindingCreateAutomationExecution,
   t: Translate,
@@ -4834,55 +4953,27 @@ function bindingCreateAutomationEffectLabel(
   if (execution.targetType === null) {
     return t(
       'plugins.channels.surface.bindingCreateAutomationEffectWorkflow',
-      'A message from the allowed sender starts this Automation, which runs its configured workflow.',
+      'A message from the allowed sender starts this Workflow, which runs its configured workflow.',
     );
   }
   if (execution.targetType === 'new_session') {
     return t(
       'plugins.channels.surface.bindingCreateAutomationEffectNewSession',
-      'A message from the allowed sender starts this Automation, which creates a new Session on its assigned machine.',
+      'A message from the allowed sender starts this Workflow, which creates a new Session on its assigned machine.',
     );
   }
   if (execution.targetType === 'existing_session') {
     return t(
       'plugins.channels.surface.bindingCreateAutomationEffectExistingSession',
-      'A message from the allowed sender starts this Automation, which sends work into the existing Session it targets.',
+      'A message from the allowed sender starts this Workflow, which sends work into the existing Session it targets.',
     );
   }
   return t(
     'plugins.channels.surface.bindingCreateAutomationEffectExecutionRun',
-    'A message from the allowed sender starts this Automation, which runs its configured execution run on its assigned machine.',
+    'A message from the allowed sender starts this Workflow, which runs its configured execution run on its assigned machine.',
   );
 }
 
-function parseBindingCreateAutomationPage(value: unknown): BindingCreateAutomationPage | undefined {
-  if (!isRecord(value) || !Array.isArray(value.items) || value.items.length > 100) return undefined;
-  if (value.nextCursor !== null && !isNonEmptyString(value.nextCursor)) return undefined;
-  const seen = new Set<string>();
-  const candidates: BindingCreateAutomationCandidate[] = [];
-  for (const entry of value.items) {
-    if (!isRecord(entry)
-      || !isNonEmptyString(entry.automationId)
-      || !isNonEmptyString(entry.label)
-      || seen.has(entry.automationId)) {
-      continue;
-    }
-    // The delegated-authority disclosure is part of the target contract, so a
-    // candidate without it is not offered rather than shown without it.
-    const execution = parseBindingCreateAutomationExecution(entry.execution);
-    if (execution === undefined) continue;
-    seen.add(entry.automationId);
-    candidates.push({
-      automationId: entry.automationId,
-      label: entry.label,
-      execution,
-    });
-  }
-  return {
-    candidates,
-    ...(value.nextCursor === null ? {} : { nextCursor: value.nextCursor }),
-  };
-}
 
 /**
  * A step's one action row: Back leads, Cancel and the step's primary close it. A step whose
@@ -4950,18 +5041,25 @@ function usePairingExpiryCountdown(input: Readonly<{
   active: boolean;
   t: Translate;
 }>): Readonly<{ countdown?: string; expired: boolean }> {
+  const { active: presented } = usePluginSurfaceActivity();
   const [remainingMs, setRemainingMs] = React.useState<number | undefined>();
+  const deadline = React.useRef<{ expiresAt: number; observedAt: number; localExpiry: number } | undefined>(undefined);
 
   React.useEffect(() => {
     if (!input.active || input.expiresAt === undefined || input.observedAt === undefined) {
+      deadline.current = undefined;
       setRemainingMs(undefined);
       return;
     }
-    const initiallyRemainingMs = Math.max(0, input.expiresAt - input.observedAt);
-    const startedAt = Date.now();
+    if (deadline.current?.expiresAt !== input.expiresAt || deadline.current.observedAt !== input.observedAt) {
+      deadline.current = { expiresAt: input.expiresAt, observedAt: input.observedAt,
+        localExpiry: Date.now() + Math.max(0, input.expiresAt - input.observedAt) };
+    }
+    if (!presented) return;
+    const { localExpiry } = deadline.current;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
-      const remaining = Math.max(0, initiallyRemainingMs - (Date.now() - startedAt));
+      const remaining = Math.max(0, localExpiry - Date.now());
       setRemainingMs(remaining);
       if (remaining > 0) timeout = setTimeout(update, Math.min(1_000, remaining));
     };
@@ -4969,7 +5067,7 @@ function usePairingExpiryCountdown(input: Readonly<{
     return () => {
       if (timeout !== undefined) clearTimeout(timeout);
     };
-  }, [input.active, input.expiresAt, input.observedAt]);
+  }, [input.active, input.expiresAt, input.observedAt, presented]);
 
   if (remainingMs === undefined) return { expired: false };
   if (remainingMs <= 0) return { expired: true };
@@ -5125,11 +5223,10 @@ function BindingCreatePairingHandoff(props: Readonly<{
     | undefined
   >();
   /**
-   * The binding id the finalize Action returned. Retaining it lets the
-   * Review-and-enable action open the existing binding editor for exactly the
-   * created row instead of merely closing the pairing view.
+   * The finalizer owns enablement; retain its result for completion copy and
+   * review of exactly the created binding.
    */
-  const [completedBindingId, setCompletedBindingId] = React.useState<string | undefined>();
+  const [completedBinding, setCompletedBinding] = React.useState<Pick<ConversationBindingV1, 'id' | 'enabled'> | undefined>();
   const mountedRef = React.useRef(true);
   const parsedResource = React.useMemo(
     () => (resource.value === undefined ? undefined : parsePairingResource(resource.value)),
@@ -5185,7 +5282,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       generationId: pairing.generationId,
       proposalId: proposal.proposalId,
       connectionId: proposal.connectionId,
-      expectedConnectionRevision: proposal.expectedConnectionRevision,
+
       // The daemon owns this opaque proposal identifier. Reusing it is the
       // stable idempotency key; the UI never invents a second pairing key.
       finalizeIdempotencyKey: proposal.proposalId,
@@ -5207,7 +5304,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       return;
     }
     if (result.data.kind === 'created' || result.data.kind === 'rejoined') {
-      setCompletedBindingId(result.data.binding.id);
+      setCompletedBinding({ id: result.data.binding.id, enabled: result.data.binding.enabled });
       setFeedback('completed');
       props.onBindingsRefresh();
       refresh();
@@ -5327,10 +5424,12 @@ function BindingCreatePairingHandoff(props: Readonly<{
   const feedbackContent = feedback === undefined ? null : feedback === 'completed' ? (
     <Status
       tone="secondary"
-      label={props.t(
-        'plugins.channels.surface.bindingCreatePairingCompletedPaused',
-        'Conversation paired. The binding is saved paused until you review and enable it.',
-      )}
+      label={completedBinding?.enabled === true
+        ? props.t('plugins.channels.surface.bindingCreatePairingCompletedEnabled', 'Conversation paired and enabled.')
+        : props.t(
+          'plugins.channels.surface.bindingCreatePairingCompletedPaused',
+          'Conversation paired. The binding is saved paused until you review and enable it.',
+        )}
     />
   ) : (
     <Banner
@@ -5338,7 +5437,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       title={feedback === 'targetResultDeliveryUnavailable'
         ? props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle',
-          'This Automation cannot return a final result',
+          'This Workflow cannot return a final result',
         )
         : feedback === 'targetNotVerified'
         ? props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedTitle', 'The selected target is no longer available')
@@ -5350,7 +5449,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
       description={feedback === 'targetResultDeliveryUnavailable'
         ? props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription',
-          'Choose "Do not reply" to save this binding. The Automation still runs; only the reply back to the conversation is unavailable.',
+          'Choose "Do not reply" to save this binding. The Workflow still runs; only the reply back to the conversation is unavailable.',
         )
         : feedback === 'targetNotVerified'
         ? props.t('plugins.channels.surface.bindingCreateTargetNotVerifiedDescription', 'Choose a current target before trying again.')
@@ -5379,10 +5478,12 @@ function BindingCreatePairingHandoff(props: Readonly<{
         {feedbackContent}
         <Button
           testID="channels-binding-create-pairing-review-enable"
-          title={props.t('plugins.channels.surface.bindingCreatePairingReviewEnable', 'Review and enable')}
+          title={completedBinding?.enabled === true
+            ? props.t('plugins.channels.surface.bindingCreatePairingReview', 'Review conversation')
+            : props.t('plugins.channels.surface.bindingCreatePairingReviewEnable', 'Review and enable')}
           onPress={() => {
-            if (completedBindingId !== undefined && props.onCompleted !== undefined) {
-              props.onCompleted(completedBindingId);
+            if (completedBinding !== undefined && props.onCompleted !== undefined) {
+              props.onCompleted(completedBinding.id);
               return;
             }
             props.onClose();
@@ -5510,10 +5611,6 @@ function BindingCreatePairingHandoff(props: Readonly<{
               label: props.t('plugins.channels.surface.bindingCreateProofPlace', 'Send the code in'),
               value: place,
             },
-            {
-              label: props.t('plugins.channels.surface.bindingCreatePairingAttempts', 'Attempts remaining'),
-              value: String(challenge.attemptsRemaining),
-            },
           ]}
         />
         <Banner
@@ -5574,10 +5671,6 @@ function BindingCreatePairingHandoff(props: Readonly<{
             {
               label: props.t('plugins.channels.surface.bindingCreatePairingToken', 'Pairing token'),
               value: challenge.manualToken,
-            },
-            {
-              label: props.t('plugins.channels.surface.bindingCreatePairingAttempts', 'Attempts remaining'),
-              value: String(challenge.attemptsRemaining),
             },
             ...(challenge.deepLinkUrl === null ? [] : [{
               label: props.t('plugins.channels.surface.bindingCreatePairingLink', 'Pairing link'),
@@ -5661,22 +5754,42 @@ function BindingCreateJourney(props: Readonly<{
   onCreated?: (bindingId: string) => void;
   /** Offers the new conversation's page beside the "created" confirmation. */
   onOpenCreated?: (bindingId: string) => void;
+  /**
+   * The Session the journey was started for (a session tab's "+"). It is the
+   * target the person already chose, so the target step is not asked again;
+   * Back still offers every other target.
+   */
+  preferredSessionId?: string;
+  /** Shown instead of the no-connection line: connection setup composed into this journey. */
+  connectionSetup?: React.ReactElement;
+  /** Opens a bot's own repair (its settings row), where the mounting page keeps it. */
+  onManageConnection?: (connectionId: string) => void;
   t: Translate;
 }>): React.ReactElement {
   const hostApi = usePluginHostApi();
   const surface = useSurfaceContext();
   const summarizeRecipe = useRouterRecipeSummary(props.t);
+  const preferredSessionTitle = useSessionState(props.preferredSessionId ?? null, {
+    select: selectChannelsSessionTitle, includeActivity: false,
+  }).state;
   const [createdBindingId, setCreatedBindingId] = React.useState<string | undefined>();
   const resolveAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve);
   const createAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate);
   const pairingAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate);
+  const discussionPages = useDiscussionCandidatePages({ signal: props.signal, isLocked: () => actionLocked });
+  const resetDiscussionPages = discussionPages.reset;
   const sessionsAction = useSessionCandidatePages({
     signal: props.signal,
     isLocked: () => actionLocked,
     onStarted: () => setFeedback(undefined),
     onUnavailable: () => setFeedback('sessionUnavailable'),
   });
-  const automationAction = useExecutePluginAction('automation.conversation.targets.list');
+  const automationPages = useBindingAutomationTargetPages({
+    signal: props.signal,
+    isLocked: () => actionLocked,
+    onStarted: () => setFeedback(undefined),
+    onUnavailable: () => setFeedback('automationUnavailable'),
+  });
   const [stage, setStage] = React.useState<BindingCreateStage>('closed');
   const stageFocusTarget = usePluginUiFocusTarget();
   const openerFocusTarget = usePluginUiFocusTarget();
@@ -5707,8 +5820,7 @@ function BindingCreateJourney(props: Readonly<{
     load: loadSessions,
     reset: resetSessionPages,
   } = sessionsAction;
-  const [automationCandidates, setAutomationCandidates] = React.useState<readonly BindingCreateAutomationCandidate[]>([]);
-  const [automationNextCursor, setAutomationNextCursor] = React.useState<string | undefined>();
+  const { candidates: automationCandidates, reset: resetAutomationPages } = automationPages;
   const [target, setTarget] = React.useState<BindingCreateTarget | undefined>();
   // A router's groups and routes, edited by the same owner the router editor uses.
   const [routerDraft, setRouterDraft] = React.useState<ConversationThreadRouterBindingTargetV1 | undefined>();
@@ -5736,6 +5848,21 @@ function BindingCreateJourney(props: Readonly<{
     [props.connections],
   );
   const currentConnection = availableConnections.find((connection) => connection.connectionId === connectionId);
+  // The chosen bot's health is the settings list's own status fact; a bot that needs the reader says so
+  // before anything is searched through it, and leads to its own repair.
+  const currentConnectionStatus = currentConnection === undefined ? undefined : connectionStatus(currentConnection, props.t);
+  const currentConnectionNeedsYou = currentConnectionStatus !== undefined && channelsStatusNeedsYou(currentConnectionStatus.tone);
+  // A search answers in the step that asked, beside its field; any other outcome closes the flow.
+  const feedbackInSearchStep = stage === 'endpoint' || stage === 'principal';
+  const botFailureMerged = feedback === 'resolverUnavailable' && currentConnectionNeedsYou;
+  // The bots' placement fact, said once for the list: every bot runs on the one selected machine.
+  const machineNotReceivingCount = availableConnections.filter((connection) => (
+    connection.attention.pollFailure?.phase === 'blocked'
+  )).length;
+  const onManageConnection = props.onManageConnection;
+  const manageCurrentConnection = onManageConnection === undefined || currentConnection === undefined
+    ? undefined
+    : () => onManageConnection(currentConnection.connectionId);
   const providerDisplayName = useConversationProviderDisplayName(currentConnection?.providerPluginId)
     ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
   // The surface previews the binding the create writer will persist, so the
@@ -5812,7 +5939,8 @@ function BindingCreateJourney(props: Readonly<{
     || createAction.execution.status === 'pending'
     || pairingAction.execution.status === 'pending'
     || sessionsAction.execution.status === 'pending'
-    || automationAction.execution.status === 'pending'
+    || discussionPages.loading
+    || automationPages.loading
     || newSessionRecipeSelection.pending;
 
   React.useEffect(() => {
@@ -5826,8 +5954,8 @@ function BindingCreateJourney(props: Readonly<{
     if (connectionId !== undefined && availableConnections.some((connection) => connection.connectionId === connectionId)) {
       return;
     }
-    setConnectionId(availableConnections[0]?.connectionId);
-  }, [availableConnections, connectionId]);
+    setConnectionId(defaultLinkConnectionId(availableConnections, props.t));
+  }, [availableConnections, connectionId, props.t]);
 
   // The logical target is public and platform-neutral; the mounted host alone
   // decides whether this retained surface is current and can move physical
@@ -5860,8 +5988,8 @@ function BindingCreateJourney(props: Readonly<{
     setProofThreadQuery('');
     setProofThreadCandidates(undefined);
     resetSessionPages();
-    setAutomationCandidates([]);
-    setAutomationNextCursor(undefined);
+    resetDiscussionPages();
+    resetAutomationPages();
     setTarget(undefined);
     setRouterDraft(undefined);
     setNewSessionDraft(undefined);
@@ -5874,7 +6002,7 @@ function BindingCreateJourney(props: Readonly<{
     setLinkPreviewPolicy('suppress');
     setSenderFeedback('off');
     setFeedback(undefined);
-  }, [resetSessionPages]);
+  }, [resetAutomationPages, resetDiscussionPages, resetSessionPages]);
 
   const cancelJourney = React.useCallback(() => {
     restoreOpenerFocusRef.current = true;
@@ -5928,10 +6056,10 @@ function BindingCreateJourney(props: Readonly<{
     setConnectionId((current) => (
       availableConnections.some((connection) => connection.connectionId === current)
         ? current
-        : availableConnections[0]?.connectionId
+        : defaultLinkConnectionId(availableConnections, props.t)
     ));
     setStage('endpoint');
-  }, [actionLocked, availableConnections, pairingContext, resetJourney]);
+  }, [actionLocked, availableConnections, pairingContext, props.t, resetJourney]);
 
   const backToEndpoint = React.useCallback(() => {
     if (actionLocked) return;
@@ -5982,15 +6110,33 @@ function BindingCreateJourney(props: Readonly<{
     setProofLocationKind('destination');
     setProofThreadQuery('');
     setProofThreadCandidates(undefined);
-    setAutomationCandidates([]);
-    setAutomationNextCursor(undefined);
+    resetAutomationPages();
     setTarget(undefined);
     setRouterDraft(undefined);
     setNewSessionDraft(undefined);
     setInputModeOverride(undefined);
     setFeedback(undefined);
     setStage('endpoint');
-  }, [availableConnections, pairingContext]);
+  }, [availableConnections, pairingContext, resetAutomationPages]);
+
+  // The target step, unless the journey was started for a Session: that Session
+  // is the target already chosen, so the journey continues to its policies.
+  // A target picked on an earlier pass (after Back) is kept.
+  const preferredSessionId = props.preferredSessionId;
+  const preferredSessionFallbackLabel = props.t('plugins.channels.surface.bindingCreateSessionFallback', 'Session');
+  const enterTargetStage = React.useCallback(() => {
+    void loadSessions();
+    if (preferredSessionId === undefined) {
+      setStage('target');
+      return;
+    }
+    setTarget((current) => current ?? {
+      kind: 'session',
+      sessionId: preferredSessionId,
+      label: preferredSessionTitle ?? preferredSessionFallbackLabel,
+    });
+    setStage('policies');
+  }, [loadSessions, preferredSessionFallbackLabel, preferredSessionId, preferredSessionTitle]);
 
   const searchEndpoints = React.useCallback(async () => {
     if (currentConnection === undefined || actionLocked || props.signal.aborted) return;
@@ -6062,7 +6208,7 @@ function BindingCreateJourney(props: Readonly<{
       // Pairing is a narrowly authorized fallback only for the missing
       // principal-resolution role. All other resolver states stay factual.
       setPairingRequired(true);
-      setStage('target');
+      enterTargetStage();
     } else if (result.data.kind === 'stale') {
       setFeedback('resolverStale');
     } else if (result.data.kind === 'notReady') {
@@ -6070,7 +6216,7 @@ function BindingCreateJourney(props: Readonly<{
     } else {
       setFeedback('resolverUnavailable');
     }
-  }, [actionLocked, currentConnection, endpointSelection, principalQuery, props.signal, resolveAction, showResolverNotReady]);
+  }, [actionLocked, currentConnection, endpointSelection, enterTargetStage, principalQuery, props.signal, resolveAction, showResolverNotReady]);
 
   /**
    * A shared router parent may accept the pairing code in one of its own
@@ -6121,40 +6267,11 @@ function BindingCreateJourney(props: Readonly<{
     }
   }, [actionLocked, currentConnection, endpointSelection, proofThreadQuery, props.signal, resolveAction, showResolverNotReady]);
 
-  const loadAutomationTargets = React.useCallback(async (cursor?: string) => {
-    if (actionLocked || props.signal.aborted) return;
-    setFeedback(undefined);
-    const settled = await automationAction.execute({
-      limit: 100,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    if (!mountedRef.current || props.signal.aborted) return;
-    if (settled.status !== 'success') {
-      setFeedback('automationUnavailable');
-      return;
-    }
-    const page = parseBindingCreateAutomationPage(settled.result);
-    if (page === undefined || (cursor === undefined && page.candidates.length === 0)) {
-      setFeedback('automationUnavailable');
-      return;
-    }
-    setAutomationCandidates((previous) => {
-      if (cursor === undefined) return page.candidates;
-      const seen = new Set(previous.map((candidate) => candidate.automationId));
-      return [...previous, ...page.candidates.filter((candidate) => {
-        if (seen.has(candidate.automationId)) return false;
-        seen.add(candidate.automationId);
-        return true;
-      })];
-    });
-    setAutomationNextCursor(page.nextCursor);
-  }, [actionLocked, automationAction, props.signal]);
 
   const continueFromPrincipal = React.useCallback(() => {
     if (principalSelection === undefined || actionLocked) return;
-    setStage('target');
-    void loadSessions();
-  }, [actionLocked, loadSessions, principalSelection]);
+    enterTargetStage();
+  }, [actionLocked, enterTargetStage, principalSelection]);
 
   React.useEffect(() => {
     if (stage === 'target' && pairingRequired && sessionCandidates.length === 0) {
@@ -6194,6 +6311,9 @@ function BindingCreateJourney(props: Readonly<{
   }, [createSessionTarget, defaultDeliveryMode]);
   const createTarget = React.useMemo(() => {
     if (target === undefined) return undefined;
+    if (target.kind === 'discussion') return {
+      kind: 'discussion' as const, discussionId: target.discussionId, policy: { deliveryMode: 'repliesOnly' as const },
+    };
     if (target.kind === 'automation') {
       return {
         kind: 'automation',
@@ -6382,8 +6502,8 @@ function BindingCreateJourney(props: Readonly<{
     }
     const copy: Readonly<Record<Exclude<BindingCreateFeedback, 'created' | 'resolverRefused'>, readonly [string, string]>> = {
       resolverUnavailable: [
-        props.t('plugins.channels.surface.bindingCreateUnavailableTitle', 'Binding setup is unavailable'),
-        props.t('plugins.channels.surface.bindingCreateUnavailableDescription', 'Refresh connection details and try this selection again.'),
+        props.t('plugins.channels.surface.bindingCreateUnavailableTitle', 'The bot couldn’t look this up'),
+        props.t('plugins.channels.surface.bindingCreateUnavailableDescription', 'Check the bot in its settings, then try again.'),
       ],
       resolverStale: [
         props.t('plugins.channels.surface.bindingCreateStaleTitle', 'The selected connection changed'),
@@ -6398,8 +6518,8 @@ function BindingCreateJourney(props: Readonly<{
         props.t('plugins.channels.surface.bindingCreateSessionUnavailableDescription', 'Refresh and try choosing a Session again.'),
       ],
       automationUnavailable: [
-        props.t('plugins.channels.surface.bindingCreateAutomationUnavailableTitle', 'Automations are unavailable'),
-        props.t('plugins.channels.surface.bindingCreateAutomationUnavailableDescription', 'Refresh and try choosing an Automation again.'),
+        props.t('plugins.channels.surface.bindingCreateAutomationUnavailableTitle', 'Workflows are unavailable'),
+        props.t('plugins.channels.surface.bindingCreateAutomationUnavailableDescription', 'Refresh and try choosing a Workflow again.'),
       ],
       newSessionUnavailable: [
         props.t('plugins.channels.surface.bindingCreateNewSessionUnavailable', 'A new Session could not be configured'),
@@ -6412,16 +6532,16 @@ function BindingCreateJourney(props: Readonly<{
       targetResultDeliveryUnavailable: [
         props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle',
-          'This Automation cannot return a final result',
+          'This Workflow cannot return a final result',
         ),
         props.t(
           'plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription',
-          'Choose "Do not reply" to save this binding. The Automation still runs; only the reply back to the conversation is unavailable.',
+          'Choose "Do not reply" to save this binding. The Workflow still runs; only the reply back to the conversation is unavailable.',
         ),
       ],
       createUnavailable: [
-        props.t('plugins.channels.surface.bindingCreateUnavailableTitle', 'Could not create the binding'),
-        props.t('plugins.channels.surface.bindingCreateUnavailableDescription', 'Refresh binding details and make a new selection.'),
+        props.t('plugins.channels.surface.bindingCreateFailedTitle', 'Couldn’t link this conversation'),
+        props.t('plugins.channels.surface.bindingCreateFailedDescription', 'Nothing was linked. Try again, or go back and change your choices.'),
       ],
       pairingUnavailable: [
         props.t('plugins.channels.surface.bindingCreatePairingUnavailableTitle', 'Pairing status is unavailable'),
@@ -6452,22 +6572,39 @@ function BindingCreateJourney(props: Readonly<{
         ),
       ],
     };
-    const [title, description] = copy[feedback];
-    return <Banner tone="warning" title={title} description={description} />;
+    const [title, genericDescription] = copy[feedback];
+    // A lookup the bot could not answer leads to the bot's own settings. When the bot already needs you,
+    // that is the reason, so this one message names it instead of stacking the bot's banner above it.
+    const description = botFailureMerged && currentConnectionStatus !== undefined
+      ? props.t(
+        'plugins.channels.surface.bindingCreateUnavailableBotDescription',
+        '{status}. Fix it in the bot’s settings, then try again.',
+        { status: currentConnectionStatus.label },
+      )
+      : genericDescription;
+    const manageConnection = feedback === 'resolverUnavailable' ? manageCurrentConnection : undefined;
+    return (
+      <Banner
+        testID="channels-binding-create-feedback"
+        tone="warning"
+        title={title}
+        description={description}
+        {...(manageConnection === undefined ? {} : {
+          action: (
+            <Button
+              variant="secondary"
+              title={props.t('plugins.channels.page.manageBot', 'Manage bot')}
+              onPress={manageConnection}
+            />
+          ),
+        })}
+      />
+    );
   })();
 
-  // Two bots can share a name across providers ("Happier QA Bot" on Discord and Telegram): each
-  // option says which provider it talks through.
-  const resolveConnectionProviderName = useConversationProviderDisplayNameResolver();
-  const connectionOptions = availableConnections.map((connection) => {
-    const providerName = resolveConnectionProviderName(connection.providerPluginId);
-    return {
-      value: connection.connectionId,
-      label: connection.integrationPrincipalLabel
-        ?? props.t('plugins.channels.surface.providerFallback', 'Conversation connection'),
-      ...(providerName === undefined ? {} : { description: providerName }),
-    };
-  });
+  // The bots as the settings list shows them: mark, name, provider, and their health when it needs
+  // the reader. Two bots that would read alike say which one each is.
+  const connectionTwins = React.useMemo(() => connectionTwinIdentities(availableConnections), [availableConnections]);
 
   return (
     <Stack gap="medium" testID="channels-binding-create">
@@ -6482,7 +6619,7 @@ function BindingCreateJourney(props: Readonly<{
           onPress={openJourney}
         />
       )}
-      {availableConnections.length === 0 ? (
+      {availableConnections.length > 0 ? null : props.connectionSetup ?? (
         <Text
           tone="secondary"
           value={props.t(
@@ -6490,22 +6627,66 @@ function BindingCreateJourney(props: Readonly<{
             'Create an active conversation connection before adding a binding.',
           )}
         />
-      ) : null}
+      )}
       {stage === 'closed' ? feedbackContent : (
         <Stack gap="medium" testID="channels-binding-create-flow">
           {/* Each step's heading takes focus when the step opens, which names the step once. */}
           {availableConnections.length > 1 ? (
-            <Form.Select
+            <ItemGroup
               testID="channels-binding-create-connection"
-              label={props.t('plugins.channels.surface.bindingCreateConnection', 'Connection')}
-              options={connectionOptions}
-              value={connectionId}
-              disabled={actionLocked || pairingContext !== undefined}
-              onChange={(next) => {
-                if (typeof next === 'string') onConnectionChange(next);
-              }}
-            />
+              title={props.t('plugins.channels.surface.bindingCreateConnection', 'Connection')}
+              {...(machineNotReceivingCount === 0 ? {} : {
+                description: machineNotReceivingCount === 1
+                  ? props.t(
+                    'plugins.channels.surface.bindingCreateMachineNotReceivingOne',
+                    'Your selected machine isn’t receiving messages for one of these bots.',
+                  )
+                  : props.t(
+                    'plugins.channels.surface.bindingCreateMachineNotReceiving',
+                    'Your selected machine isn’t receiving messages for {count} of these bots.',
+                    { count: machineNotReceivingCount },
+                  ),
+              })}
+              accessibilityRole="radiogroup"
+            >
+              {availableConnections.map((connection) => {
+                const twinIdentity = connectionTwins.get(connection.connectionId);
+                return (
+                  <ConnectionListRow
+                    key={connection.connectionId}
+                    connection={connection}
+                    {...(twinIdentity === undefined ? {} : { twinIdentity })}
+                    selection={{
+                      selected: connection.connectionId === connectionId,
+                      disabled: actionLocked || pairingContext !== undefined,
+                      onSelect: () => onConnectionChange(connection.connectionId),
+                    }}
+                    t={props.t}
+                  />
+                );
+              })}
+            </ItemGroup>
           ) : null}
+          {!currentConnectionNeedsYou || botFailureMerged || currentConnectionStatus === undefined ? null : (
+            <Banner
+              testID="channels-binding-create-connection-attention"
+              tone="warning"
+              title={currentConnectionStatus.label}
+              description={props.t(
+                'plugins.channels.page.botAttentionDescription',
+                'This is about the bot, so it affects every conversation it serves. Fix it in the bot’s settings.',
+              )}
+              {...(manageCurrentConnection === undefined ? {} : {
+                action: (
+                  <Button
+                    variant="secondary"
+                    title={props.t('plugins.channels.page.manageBot', 'Manage bot')}
+                    onPress={manageCurrentConnection}
+                  />
+                ),
+              })}
+            />
+          )}
           {stage === 'endpoint' ? (
             <Stack gap="small">
               <Heading
@@ -6524,13 +6705,14 @@ function BindingCreateJourney(props: Readonly<{
                   />
                 </Stack>
                 <Button
-                  title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search endpoints')}
+                  title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
                   variant="secondary"
                   busy={resolveAction.execution.status === 'pending'}
                   disabled={actionLocked || endpointQuery.trim() === ''}
                   onPress={searchEndpoints}
                 />
               </Row>
+              {feedbackContent}
               {endpointCandidates.length > 0 ? (
                 <List accessibilityLabel={props.t('plugins.channels.surface.bindingCreateEndpointCandidates', 'Endpoint candidates')}>
                   {endpointCandidates.map((candidate) => (
@@ -6553,8 +6735,7 @@ function BindingCreateJourney(props: Readonly<{
     setProofLocationKind('destination');
     setProofThreadQuery('');
     setProofThreadCandidates(undefined);
-                        setAutomationCandidates([]);
-                        setAutomationNextCursor(undefined);
+                        resetAutomationPages();
                         setInputModeOverride(undefined);
                         setFeedback(undefined);
                         setStage('principal');
@@ -6595,6 +6776,7 @@ function BindingCreateJourney(props: Readonly<{
                   onPress={searchPrincipals}
                 />
               </Row>
+              {feedbackContent}
               <BindingPrincipalChoices
                 testID="channels-binding-create-principal-candidates"
                 label={props.t('plugins.channels.surface.bindingCreatePrincipalCandidates', 'Allowed sender candidates')}
@@ -6697,10 +6879,17 @@ function BindingCreateJourney(props: Readonly<{
               )}
               <BindingTargetCandidateList
                 sessionCandidates={sessionCandidates}
+                discussionCandidates={discussionPages.candidates}
                 automationCandidates={automationCandidates}
+                viewportHeight={EMBEDDED_LIST_VIEWPORT_PX}
                 disabled={actionLocked}
                 onSession={(candidate) => {
                   setTarget({ kind: 'session', sessionId: candidate.id, label: candidate.label });
+                  setNewSessionDraft(undefined);
+                  setStage('policies');
+                }}
+                onDiscussion={(candidate) => {
+                  setTarget({ kind: 'discussion', discussionId: candidate.id, label: candidate.label });
                   setNewSessionDraft(undefined);
                   setStage('policies');
                 }}
@@ -6716,6 +6905,7 @@ function BindingCreateJourney(props: Readonly<{
                 }}
                 t={props.t}
               />
+              <BindingDiscussionTargetControls pages={discussionPages} disabled={actionLocked} t={props.t} />
               <Row gap="small" align="center" wrap>
                 <Button
                   title={props.t('plugins.channels.surface.bindingCreateSessionReload', 'Reload Sessions')}
@@ -6733,24 +6923,7 @@ function BindingCreateJourney(props: Readonly<{
                     onPress={() => { void loadSessions(sessionNextCursor); }}
                   />
                 )}
-                {automationCandidates.length === 0 ? (
-                  <Button
-                    title={props.t('plugins.channels.surface.bindingCreateAutomationLoad', 'Show Automations')}
-                    variant="secondary"
-                    busy={automationAction.execution.status === 'pending'}
-                    disabled={actionLocked}
-                    onPress={() => { void loadAutomationTargets(); }}
-                  />
-                ) : null}
-                {automationNextCursor === undefined ? null : (
-                  <Button
-                    title={props.t('plugins.channels.surface.bindingCreateAutomationLoadMore', 'Show more Automations')}
-                    variant="plain"
-                    busy={automationAction.execution.status === 'pending'}
-                    disabled={actionLocked}
-                    onPress={() => { void loadAutomationTargets(automationNextCursor); }}
-                  />
-                )}
+                <BindingAutomationTargetControls pages={automationPages} disabled={actionLocked} t={props.t} />
               </Row>
               <BindingCreateStepActions
                 disabled={actionLocked}
@@ -6814,7 +6987,7 @@ function BindingCreateJourney(props: Readonly<{
               {target.kind === 'automation' ? (
                 <Form.Select
                   testID="channels-binding-create-automation-result-delivery"
-                  label={props.t('plugins.channels.surface.bindingCreateAutomationDelivery', 'Automation result delivery')}
+                  label={props.t('plugins.channels.surface.bindingCreateAutomationDelivery', 'Workflow result delivery')}
                   options={[
                     { value: 'none', label: bindingDeliveryModeLabel('none', props.t) },
                     { value: 'finalResult', label: bindingDeliveryModeLabel('finalResult', props.t) },
@@ -7132,6 +7305,9 @@ function BindingCreateJourney(props: Readonly<{
                           ? props.t('plugins.channels.surface.bindingCreateNewSessionDisabled', 'Do not create a new Session')
                           : props.t('plugins.channels.surface.bindingCreateNewSessionEnabled', 'Create a new Session'),
                       },
+                    ] : target.kind === 'discussion' ? [
+                      { label: props.t('plugins.channels.surface.bindingDiscussionDelivery', 'Discussion delivery'),
+                        value: bindingDeliveryModeLabel('repliesOnly', props.t) },
                     ] : target.kind === 'threadRouter' ? [
                       {
                         label: props.t('plugins.channels.surface.routerGroupsTitle', 'Sender groups'),
@@ -7146,7 +7322,7 @@ function BindingCreateJourney(props: Readonly<{
                       },
                     ] : [
                       {
-                        label: props.t('plugins.channels.surface.bindingCreateAutomationDelivery', 'Automation result delivery'),
+                        label: props.t('plugins.channels.surface.bindingCreateAutomationDelivery', 'Workflow result delivery'),
                         value: bindingDeliveryModeLabel(
                           automationResultDelivery,
                           props.t,
@@ -7160,7 +7336,7 @@ function BindingCreateJourney(props: Readonly<{
                         value: bindingCreateAutomationEffectLabel(target.execution, props.t),
                       },
                       {
-                        label: props.t('plugins.channels.surface.bindingCreateAutomationState', 'Automation state'),
+                        label: props.t('plugins.channels.surface.bindingCreateAutomationState', 'Workflow state'),
                         value: target.execution.enabled
                           ? props.t('plugins.channels.surface.bindingCreateAutomationEnabled', 'Enabled')
                           : props.t(
@@ -7172,7 +7348,7 @@ function BindingCreateJourney(props: Readonly<{
                         label: props.t('plugins.channels.surface.bindingCreateAutomationAuthority', 'Delegated authority'),
                         value: props.t(
                           'plugins.channels.surface.bindingCreateAutomationAuthorityValue',
-                          'The Automation runs unattended with the permissions, tools, and outward effects its own definition grants. This binding does not narrow them.',
+                          'The Workflow runs unattended with the permissions, tools, and outward effects its own definition grants. This binding does not narrow them.',
                         ),
                       },
                     ]),
@@ -7220,7 +7396,7 @@ function BindingCreateJourney(props: Readonly<{
               />
             </Stack>
           ) : null}
-          {feedbackContent}
+          {feedbackInSearchStep ? null : feedbackContent}
         </Stack>
       )}
     </Stack>
@@ -7470,6 +7646,7 @@ function BindingEditJourney(props: Readonly<{
   const hostApi = usePluginHostApi();
   const readAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
   const updateAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate);
+  const discussionPages = useDiscussionCandidatePages({ signal: props.signal, isLocked: () => actionLocked });
   const resolveAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve);
   const sessionsAction = useSessionCandidatePages({
     signal: props.signal,
@@ -7477,7 +7654,12 @@ function BindingEditJourney(props: Readonly<{
     onStarted: () => setFeedback(undefined),
     onUnavailable: () => setFeedback('sessionUnavailable'),
   });
-  const automationAction = useExecutePluginAction('automation.conversation.targets.list');
+  const automationPages = useBindingAutomationTargetPages({
+    signal: props.signal,
+    isLocked: () => actionLocked,
+    onStarted: () => setFeedback(undefined),
+    onUnavailable: () => setFeedback('automationUnavailable'),
+  });
   const stageFocusTarget = usePluginUiFocusTarget();
   const feedbackFocusTarget = usePluginUiFocusTarget();
   const [detail, setDetail] = React.useState<BindingEditorDetail | undefined>();
@@ -7507,15 +7689,9 @@ function BindingEditJourney(props: Readonly<{
     nextCursor: sessionNextCursor,
     load: loadSessions,
   } = sessionsAction;
-  const [automationCandidates, setAutomationCandidates] = React.useState<readonly BindingCreateAutomationCandidate[]>([]);
-  const [automationNextCursor, setAutomationNextCursor] = React.useState<string | undefined>();
-  const [reloadPhase, setReloadPhase] = React.useState<
-    'waitingForExistingRead' | 'waitingForRequestedRead' | undefined
-  >();
-  const [savedPolicyClamped, setSavedPolicyClamped] = React.useState(false);
+  const { candidates: automationCandidates } = automationPages;
   const mountedRef = React.useRef(true);
   const initialReadStartedRef = React.useRef(false);
-  const reloadSawResourceChangeRef = React.useRef(false);
   const submittingRef = React.useRef(false);
 
   const currentConnectionId = detail?.binding.connectionId ?? props.presentation?.binding.connectionId;
@@ -7564,7 +7740,8 @@ function BindingEditJourney(props: Readonly<{
     || updateAction.execution.status === 'outcomeUnknown'
     || resolveAction.execution.status === 'pending'
     || sessionsAction.execution.status === 'pending'
-    || automationAction.execution.status === 'pending'
+    || discussionPages.loading
+    || automationPages.loading
     || newSessionRecipeSelection.pending;
   const saveLocked = actionLocked
     || detail === undefined
@@ -7608,12 +7785,20 @@ function BindingEditJourney(props: Readonly<{
         setFeedback('notFound');
         return undefined;
       }
+      const nextDraft = bindingEditorDraftFromBinding(parsed.data.binding);
+      if (nextDraft === undefined) {
+        setDetailPending(false);
+        setDetail(undefined);
+        setDraft(undefined);
+        setFeedback('readUnavailable');
+        return undefined;
+      }
       setDetailPending(false);
       setDetail(parsed.data);
       setReadConnectionRevision(currentConnection?.revision);
       setDraft((current) => input.preserveDraft && current !== undefined
         ? current
-        : bindingEditorDraftFromDetail(parsed.data));
+        : nextDraft);
       setFeedback(undefined);
       return parsed.data;
     } catch {
@@ -7652,61 +7837,45 @@ function BindingEditJourney(props: Readonly<{
     setSelectedPrincipals([]);
   }, [connectionChanged]);
 
-  const requestReload = React.useCallback(() => {
-    if (detailPending
-      || updateAction.execution.status === 'pending'
-      || resolveAction.execution.status === 'pending'
-      || sessionsAction.execution.status === 'pending'
-      || automationAction.execution.status === 'pending'
-      || newSessionRecipeSelection.pending
-      || props.signal.aborted) {
-      return;
-    }
-    reloadSawResourceChangeRef.current = false;
-    props.onRefreshConnection();
-    if (props.resource.pending !== 'idle') {
-      setReloadPhase('waitingForExistingRead');
-      return;
-    }
-    setReloadPhase('waitingForRequestedRead');
-    props.onRefresh();
-  }, [
-    automationAction.execution.status,
-    detailPending,
-    newSessionRecipeSelection.pending,
-    props.onRefreshConnection,
-    props.onRefresh,
-    props.resource.pending,
-    props.signal,
-    resolveAction.execution.status,
-    sessionsAction.execution.status,
-    updateAction.execution.status,
-  ]);
-
-  React.useEffect(() => {
-    if (reloadPhase === undefined) return;
-    if (reloadPhase === 'waitingForExistingRead') {
-      if (props.resource.pending !== 'idle') return;
-      reloadSawResourceChangeRef.current = false;
-      setReloadPhase('waitingForRequestedRead');
-      props.onRefresh();
-      return;
-    }
-    if (props.resource.pending !== 'idle'
-      || props.resource.freshness !== 'fresh'
-      || props.resource.error !== undefined) {
-      reloadSawResourceChangeRef.current = true;
-      return;
-    }
-    if (!reloadSawResourceChangeRef.current) return;
-    reloadSawResourceChangeRef.current = false;
-    setReloadPhase(undefined);
+  const onReloadReconciled = React.useCallback(() => {
     void readDetail({ preserveDraft: true }).then((nextDetail) => {
       if (nextDetail === undefined || !mountedRef.current) return;
       setOutcomeUnknown(false);
       updateAction.reset();
     });
-  }, [props.onRefresh, props.resource.error, props.resource.freshness, props.resource.pending, readDetail, reloadPhase, updateAction]);
+  }, [readDetail, updateAction.reset]);
+  const requestSummaryReread = useExplicitFreshRereadAfterUnknownOutcome({
+    outcomeUnknown: true,
+    resource: props.resource,
+    onRefresh: props.onRefresh,
+    onReconciled: onReloadReconciled,
+  });
+
+  const requestReload = React.useCallback(() => {
+    if (detailPending
+      || updateAction.execution.status === 'pending'
+      || resolveAction.execution.status === 'pending'
+      || sessionsAction.execution.status === 'pending'
+      || discussionPages.loading
+      || automationPages.loading
+      || newSessionRecipeSelection.pending
+      || props.signal.aborted) {
+      return;
+    }
+    props.onRefreshConnection();
+    requestSummaryReread();
+  }, [
+    automationPages.loading,
+    detailPending,
+    newSessionRecipeSelection.pending,
+    props.onRefreshConnection,
+    requestSummaryReread,
+    props.signal,
+    resolveAction.execution.status,
+    sessionsAction.execution.status,
+    discussionPages.loading,
+    updateAction.execution.status,
+  ]);
 
   const openEndpointReselection = React.useCallback(() => {
     if (actionLocked || !providerControlsAvailable) return;
@@ -7866,34 +8035,6 @@ function BindingEditJourney(props: Readonly<{
     void loadSessions();
   }, [detail, finalizingDelete, loadSessions, props.initialStage, providerControlsAvailable]);
 
-  const loadAutomationTargets = React.useCallback(async (cursor?: string) => {
-    if (actionLocked || props.signal.aborted) return;
-    setFeedback(undefined);
-    const settled = await automationAction.execute({
-      limit: 100,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    if (!mountedRef.current || props.signal.aborted) return;
-    if (settled.status !== 'success') {
-      setFeedback('automationUnavailable');
-      return;
-    }
-    const page = parseBindingCreateAutomationPage(settled.result);
-    if (page === undefined || (cursor === undefined && page.candidates.length === 0)) {
-      setFeedback('automationUnavailable');
-      return;
-    }
-    setAutomationCandidates((previous) => {
-      if (cursor === undefined) return page.candidates;
-      const seen = new Set(previous.map((candidate) => candidate.automationId));
-      return [...previous, ...page.candidates.filter((candidate) => {
-        if (seen.has(candidate.automationId)) return false;
-        seen.add(candidate.automationId);
-        return true;
-      })];
-    });
-    setAutomationNextCursor(page.nextCursor);
-  }, [actionLocked, automationAction, props.signal]);
 
   const selectNewSessionRecipe = newSessionRecipeSelection.select;
 
@@ -7917,7 +8058,6 @@ function BindingEditJourney(props: Readonly<{
     }
     submittingRef.current = true;
     setFeedback(undefined);
-    setSavedPolicyClamped(false);
     try {
       const settled = await updateAction.execute(input.data);
       if (!mountedRef.current || props.signal.aborted) return;
@@ -7959,10 +8099,6 @@ function BindingEditJourney(props: Readonly<{
         return;
       }
       setOutcomeUnknown(false);
-      setSavedPolicyClamped(bindingEditorHasObservedPolicyClamp(
-        draft.targetChanged ? draft.target : undefined,
-        reread.binding,
-      ));
       setFeedback('updated');
       props.onRefresh();
     } catch {
@@ -8043,8 +8179,8 @@ function BindingEditJourney(props: Readonly<{
         props.t('plugins.channels.surface.bindingEditSessionUnavailableDescription', 'Keep this draft and reload Sessions before choosing a target.'),
       ],
       automationUnavailable: [
-        props.t('plugins.channels.surface.bindingEditAutomationUnavailableTitle', 'Automations are unavailable'),
-        props.t('plugins.channels.surface.bindingEditAutomationUnavailableDescription', 'Keep this draft and reload Automations before choosing a target.'),
+        props.t('plugins.channels.surface.bindingEditAutomationUnavailableTitle', 'Workflows are unavailable'),
+        props.t('plugins.channels.surface.bindingEditAutomationUnavailableDescription', 'Keep this draft and reload Workflows before choosing a target.'),
       ],
       newSessionUnavailable: [
         props.t('plugins.channels.surface.bindingEditNewSessionUnavailableTitle', 'A new Session could not be configured'),
@@ -8057,11 +8193,11 @@ function BindingEditJourney(props: Readonly<{
       targetResultDeliveryUnavailable: [
         props.t(
           'plugins.channels.surface.bindingEditResultDeliveryUnavailableTitle',
-          'This Automation cannot return a final result',
+          'This Workflow cannot return a final result',
         ),
         props.t(
           'plugins.channels.surface.bindingEditResultDeliveryUnavailableDescription',
-          'Keep this draft and choose "Do not reply" before saving. The Automation still runs; only the reply back to the conversation is unavailable.',
+          'Keep this draft and choose "Do not reply" before saving. The Workflow still runs; only the reply back to the conversation is unavailable.',
         ),
       ],
       updateUnavailable: [
@@ -8285,11 +8421,11 @@ function BindingEditJourney(props: Readonly<{
               onRecipeUnavailable={() => setFeedback('newSessionUnavailable')}
               t={props.t}
             />
-          ) : (
+          ) : draft.target.kind === 'discussion' ? null : (
             <Stack gap="small">
               <Heading
                 level={3}
-                value={props.t('plugins.channels.surface.bindingEditAutomationPolicyTitle', 'Automation target policy')}
+                value={props.t('plugins.channels.surface.bindingEditAutomationPolicyTitle', 'Workflow target policy')}
               />
               <Form.Select
                 testID="channels-binding-edit-automation-result-delivery"
@@ -8323,7 +8459,7 @@ function BindingEditJourney(props: Readonly<{
             onChange={setEndpointQuery}
           />
           <Button
-            title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search endpoints')}
+            title={props.t('plugins.channels.surface.bindingCreateEndpointSearch', 'Search conversations')}
             busy={resolveAction.execution.status === 'pending'}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete || endpointQuery.trim() === ''}
             onPress={() => { void searchEndpoints(); }}
@@ -8400,7 +8536,9 @@ function BindingEditJourney(props: Readonly<{
           <Text tone="secondary" value={bindingEditorTargetLabel(draft.target, props.t)} />
           <BindingTargetCandidateList
             sessionCandidates={sessionCandidates}
+            discussionCandidates={discussionPages.candidates}
             automationCandidates={automationCandidates}
+            viewportHeight={EMBEDDED_LIST_VIEWPORT_PX}
             disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
             onSession={(candidate) => {
               setDraft((current) => {
@@ -8424,6 +8562,14 @@ function BindingEditJourney(props: Readonly<{
               setFeedback(undefined);
               setStage('policies');
             }}
+            onDiscussion={(candidate) => {
+              setDraft((current) => current === undefined ? current : {
+                ...current, targetChanged: true,
+                target: { kind: 'discussion', discussionId: candidate.id, policy: { deliveryMode: 'repliesOnly' } },
+              });
+              setFeedback(undefined);
+              setStage('policies');
+            }}
             onAutomation={(candidate) => {
               setDraft((current) => current === undefined ? current : {
                 ...current,
@@ -8441,6 +8587,7 @@ function BindingEditJourney(props: Readonly<{
             }}
             t={props.t}
           />
+          <BindingDiscussionTargetControls pages={discussionPages} disabled={actionLocked || !providerControlsAvailable || finalizingDelete} t={props.t} />
           <Stack gap="small">
             <Button
               title={props.t('plugins.channels.surface.bindingCreateSessionReload', 'Reload Sessions')}
@@ -8458,24 +8605,7 @@ function BindingEditJourney(props: Readonly<{
                 onPress={() => { void loadSessions(sessionNextCursor); }}
               />
             )}
-            {automationCandidates.length === 0 ? (
-              <Button
-                title={props.t('plugins.channels.surface.bindingCreateAutomationLoad', 'Show Automations')}
-                variant="secondary"
-                busy={automationAction.execution.status === 'pending'}
-                disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
-                onPress={() => { void loadAutomationTargets(); }}
-              />
-            ) : null}
-            {automationNextCursor === undefined ? null : (
-              <Button
-                title={props.t('plugins.channels.surface.bindingCreateAutomationLoadMore', 'Show more Automations')}
-                variant="plain"
-                busy={automationAction.execution.status === 'pending'}
-                disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
-                onPress={() => { void loadAutomationTargets(automationNextCursor); }}
-              />
-            )}
+            <BindingAutomationTargetControls pages={automationPages} disabled={actionLocked || !providerControlsAvailable || finalizingDelete} t={props.t} />
           </Stack>
           <Stack gap="small">
             <Button title={props.t('plugins.channels.surface.bindingCreateBack', 'Back')} variant="plain" disabled={actionLocked} onPress={() => setStage('policies')} />
@@ -8487,16 +8617,6 @@ function BindingEditJourney(props: Readonly<{
         <Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingEditReview', 'Review changes')} focusTarget={stageFocusTarget} />
           <BindingEditConfirmationSummary draft={draft} connection={currentConnection} t={props.t} />
-          {savedPolicyClamped ? (
-            <Banner
-              tone="warning"
-              title={props.t('plugins.channels.surface.bindingEditPolicyClampedTitle', 'Saved policy was clamped')}
-              description={props.t(
-                'plugins.channels.surface.bindingEditPolicyClampedDescription',
-                'The authoritative reread shows that the current Session permission policy was narrowed. Review the saved policy before making another change.',
-              )}
-            />
-          ) : null}
         </Stack>
       ) : null}
       {feedbackContent}
@@ -8527,6 +8647,8 @@ type BindingsContentProps = Readonly<{
   /** The Account's bots, for the conversation's Bot section and the empty states. */
   connections: readonly ChannelsConnection[];
   connectionsState: 'loading' | 'error' | 'ready';
+  /** The Account-local branch's settled refusal, which the empty page presents in its primary's place. */
+  resourceError?: PluginUiResourceSnapshot['error'];
   /** Present when this mount can run the connection test (the daemon serves it). */
   connectionTest?: Readonly<{ resource: ResourcePresentation; onRefresh: () => void }>;
   bindingCreateContent?: React.ReactElement;
@@ -8541,16 +8663,17 @@ type BindingsContentProps = Readonly<{
 function BindingsContent(props: BindingsContentProps): React.ReactElement {
   const theme = usePluginTheme();
   const surface = useSurfaceContext();
+  // A link journey started for a Session names it in the page's purpose.
+  const linkSessionTitle = useSessionState(
+    props.location.step === 'link' ? props.location.sessionId ?? null : null,
+    { select: selectChannelsSessionTitle, includeActivity: false },
+  ).state ?? undefined;
   const { execution, execute, reset } = props.operation;
   const [activeBindingId, setActiveBindingId] = React.useState<string | undefined>();
   const [enablementFailure, setEnablementFailure] = React.useState<BindingEnablementFailure | undefined>();
   const [activeDeletedBindingId, setActiveDeletedBindingId] = React.useState<string | undefined>();
   const [outcomeUnknownBindingId, setOutcomeUnknownBindingId] = React.useState<string | undefined>();
   const [outcomeUnknownDeletedBindingId, setOutcomeUnknownDeletedBindingId] = React.useState<string | undefined>();
-  const [outcomeUnknownReconciliationPhase, setOutcomeUnknownReconciliationPhase] = React.useState<
-    'waitingForExistingRead' | 'waitingForRequestedRead' | undefined
-  >();
-  const sawOutcomeUnknownReconciliationRefresh = React.useRef(false);
   const bindingsState = props.sectionState ?? BINDINGS_SECTION_READY;
   const readState = resolveChannelsConversationReadState(bindingsState.kind, props.connectionsState);
   const sectionState: BindingsSectionState = bindingsState.kind === 'error' ? bindingsState
@@ -8620,48 +8743,16 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
     if (settled.status !== 'error') setActiveDeletedBindingId(undefined);
   }, [execution.status, props.deleteOperation, props.onRefresh]);
 
-  const requestOutcomeUnknownRefresh = React.useCallback(() => {
-    if (execution.status !== 'outcomeUnknown') {
-      props.onRefresh();
-      return;
-    }
-    sawOutcomeUnknownReconciliationRefresh.current = false;
-    if (props.resource.pending !== 'idle') {
-      setOutcomeUnknownReconciliationPhase('waitingForExistingRead');
-      return;
-    }
-    setOutcomeUnknownReconciliationPhase('waitingForRequestedRead');
-    props.onRefresh();
-  }, [execution.status, props.onRefresh, props.resource.pending]);
-
-  React.useEffect(() => {
-    if (outcomeUnknownReconciliationPhase === undefined) return;
-    if (outcomeUnknownReconciliationPhase === 'waitingForExistingRead') {
-      if (props.resource.pending !== 'idle') return;
-      sawOutcomeUnknownReconciliationRefresh.current = false;
-      setOutcomeUnknownReconciliationPhase('waitingForRequestedRead');
-      props.onRefresh();
-      return;
-    }
-    if (props.resource.pending !== 'idle'
-      || props.resource.freshness !== 'fresh'
-      || props.resource.error !== undefined) {
-      sawOutcomeUnknownReconciliationRefresh.current = true;
-      return;
-    }
-    if (!sawOutcomeUnknownReconciliationRefresh.current) return;
-    sawOutcomeUnknownReconciliationRefresh.current = false;
-    setOutcomeUnknownReconciliationPhase(undefined);
+  const onEnablementOutcomeReconciled = React.useCallback(() => {
     setOutcomeUnknownBindingId(undefined);
     reset();
-  }, [
-    outcomeUnknownReconciliationPhase,
-    props.onRefresh,
-    props.resource.error,
-    props.resource.freshness,
-    props.resource.pending,
-    reset,
-  ]);
+  }, [reset]);
+  const requestOutcomeUnknownRefresh = useExplicitFreshRereadAfterUnknownOutcome({
+    outcomeUnknown: execution.status === 'outcomeUnknown',
+    resource: props.resource,
+    onRefresh: props.onRefresh,
+    onReconciled: onEnablementOutcomeReconciled,
+  });
 
   const onDeleteOutcomeReconciled = React.useCallback(() => {
     setActiveDeletedBindingId(undefined);
@@ -8679,6 +8770,14 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
   const selectedPresentation = props.location.bindingId === undefined
     ? undefined
     : props.presentations.find((presentation) => presentation.binding.bindingId === props.location.bindingId);
+  const selectedBindingId = selectedPresentation?.binding.bindingId;
+  const threadChildren = React.useMemo(() => (
+    selectedBindingId === undefined
+      ? []
+      : props.presentations.filter((presentation) => (
+        presentation.binding.parentBindingId === selectedBindingId
+      ))
+  ), [props.presentations, selectedBindingId]);
   const liveBots = props.connections.some((connection) => connection.deletionState === 'none');
 
   const sectionUnavailableContent = (() => {
@@ -8715,7 +8814,11 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
         <Stack gap="large" testID="channels-page-link-flow">
           <PageHeader
             title={props.t('plugins.channels.column.link', 'Link a conversation')}
-            description={props.t('plugins.channels.page.linkDescription', 'Choose a chat and the session it should talk to.')}
+            description={linkSessionTitle === undefined
+              ? props.t('plugins.channels.page.linkDescription', 'Choose a chat and the session it should talk to.')
+              : props.t('plugins.channels.page.linkDescriptionForSession', 'Choose the chat that should talk to {session}.', {
+                session: linkSessionTitle,
+              })}
           />
           {sectionUnavailableContent ?? props.bindingCreateContent}
         </Stack>
@@ -8746,9 +8849,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       return (
         <ConversationDetail
           presentation={selectedPresentation}
-          threadChildren={props.presentations.filter((presentation) => (
-            presentation.binding.parentBindingId === selectedPresentation.binding.bindingId
-          ))}
+          threadChildren={threadChildren}
           execution={execution}
           {...(props.deleteOperation === undefined ? {} : { deleteOperation: props.deleteOperation, onDelete })}
           activeBindingId={activeBindingId}
@@ -8762,6 +8863,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
           onUnknownOutcomeRefresh={requestOutcomeUnknownRefresh}
           onUnknownDeleteOutcomeRefresh={requestUnknownDeleteOutcomeRefresh}
           {...(props.connectionTest === undefined ? {} : { connectionTest: props.connectionTest })}
+          justLinked={props.location.justLinked === true}
           t={props.t}
         />
       );
@@ -8770,7 +8872,8 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       return (
         <ConversationsEmptyPage
           connections={props.connections}
-          onConnectBot={navigation.openSettings}
+          resourceError={props.resourceError}
+          onConnectBot={() => navigation.openSettings()}
           onLink={navigation.openLink}
           t={props.t}
         />
@@ -8789,8 +8892,13 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
     return (
       <ConversationsIndexPage
         presentations={props.presentations}
+        operation={props.operation}
+        {...(props.deleteOperation === undefined ? {} : { deleteOperation: props.deleteOperation })}
+        resource={props.resource}
+        onRefresh={props.onRefresh}
         connections={props.connections}
         onOpen={navigation.openConversation}
+        onOpenSettings={() => navigation.openSettings()}
         {...(liveBots && props.bindingCreateContent !== undefined ? { onLink: navigation.openLink } : {})}
         t={props.t}
       />
@@ -8828,7 +8936,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
               testID="channels-binding-enable-error"
             />
           )}
-          {execution.status === 'outcomeUnknown' && !outcomeUnknownBindingIsVisible ? (
+          {execution.status === 'outcomeUnknown' && outcomeUnknownBindingId !== undefined && !outcomeUnknownBindingIsVisible ? (
             <Banner
               testID="channels-binding-outcome-unknown"
               tone="warning"
@@ -8864,6 +8972,8 @@ type OnlineBindingsContentProps = Omit<
   signal: AbortSignal;
   connectionsResource: ResourcePresentation;
   onRefreshConnections: () => void;
+  /** The Channels plugin whose providers set up a bot; present where this mount can create one. */
+  targetPluginId?: string;
 }>;
 
 /**
@@ -8937,6 +9047,7 @@ function OnlineBindingsContent({
   signal,
   connectionsResource,
   onRefreshConnections,
+  targetPluginId,
   ...bindingsProps
 }: OnlineBindingsContentProps): React.ReactElement {
   const action = useExecutePluginAction(
@@ -8969,22 +9080,60 @@ function OnlineBindingsContent({
   // The link flow ends on the conversation it made: a pairing continues into
   // review (the editor is the one owner of reviewing and turning on a saved
   // binding), a direct link simply shows its page.
+  // Both end on the conversation's first message (`<bindingId>/new`).
   const onPairingCompleted = React.useCallback((bindingId: string) => {
     openEditorFor(bindingId);
-    showConversation(bindingId);
+    showConversation(channelsJustLinkedSubPath(bindingId, false));
   }, [openEditorFor, showConversation]);
+  const onCreated = React.useCallback((bindingId: string) => {
+    showConversation(channelsJustLinkedSubPath(bindingId, false));
+  }, [showConversation]);
   // The link step opens the journey at once: on the bot the location names (a session tab's "+"), else on the
-  // first bot that can link.
+  // first healthy bot that can link (`defaultLinkConnectionId`), or on the bot just connected inside this step.
   const linkableConnections = bindingsProps.connections.filter((connection) => connection.deletionState === 'none');
   const linkConnectionId = linkableConnections.find((connection) => (
     connection.connectionId === bindingsProps.location.connectionId
-  ))?.connectionId ?? linkableConnections[0]?.connectionId;
+  ))?.connectionId ?? defaultLinkConnectionId(linkableConnections, bindingsProps.t);
+  const [connectedLinkRequest, setConnectedLinkRequest] = React.useState<
+    Readonly<{ connectionId: string; requestId: number }> | undefined
+  >();
   const linkRequest = React.useMemo(
-    () => (bindingsProps.location.step === 'link' && linkConnectionId !== undefined
-      ? { connectionId: linkConnectionId, requestId: 1 }
-      : undefined),
-    [bindingsProps.location.step, linkConnectionId],
+    () => (bindingsProps.location.step !== 'link'
+      ? undefined
+      : connectedLinkRequest ?? (linkConnectionId === undefined ? undefined : { connectionId: linkConnectionId, requestId: 1 })),
+    [bindingsProps.location.step, connectedLinkRequest, linkConnectionId],
   );
+  // No bot yet: the link step composes the one connection setup owner, then
+  // continues into this journey with the new bot (and any kept Session).
+  const onConnectionCreated = React.useCallback((connectionId: string) => {
+    setConnectedLinkRequest((current) => ({ connectionId, requestId: (current?.requestId ?? 1) + 1 }));
+    onRefreshConnections();
+  }, [onRefreshConnections]);
+  const connectionSetup = bindingsProps.location.step === 'link' && targetPluginId !== undefined ? (
+    <Stack gap="medium" testID="channels-page-link-connect-bot">
+      <Text
+        tone="secondary"
+        value={bindingsProps.t(
+          'plugins.channels.page.linkConnectBotDescription',
+          'First connect a bot: choose its provider, then the Connected Account that holds its credential.',
+        )}
+      />
+      <ProviderSetupPicker
+        signal={signal}
+        targetPluginId={targetPluginId}
+        resource={connectionsResource}
+        onRefresh={onRefreshConnections}
+        onConnectionCreated={onConnectionCreated}
+        t={bindingsProps.t}
+      />
+      <ConnectedAccountsHandoffAction
+        variant="plain"
+        testID="channels-page-link-open-connected-accounts"
+        t={bindingsProps.t}
+      />
+    </Stack>
+  ) : undefined;
+  const preferredSessionId = bindingsProps.location.step === 'link' ? bindingsProps.location.sessionId : undefined;
   const editingPresentation = editor.editing === undefined
     ? undefined
     : bindingsProps.presentations.find((presentation) => (
@@ -9007,8 +9156,11 @@ function OnlineBindingsContent({
           signal={signal}
           onRefresh={bindingsProps.onRefresh}
           onPairingCompleted={onPairingCompleted}
-          onCreated={showConversation}
+          onCreated={onCreated}
           {...(linkRequest === undefined ? {} : { openRequest: linkRequest })}
+          {...(preferredSessionId === undefined ? {} : { preferredSessionId })}
+          {...(connectionSetup === undefined ? {} : { connectionSetup })}
+          onManageConnection={navigation.openSettings}
           t={bindingsProps.t}
         />
       )}
@@ -9056,74 +9208,6 @@ type AccountLocalBindingEditorFeedback =
  * resolution, or delete: each of those needs current provider or Automation
  * authority that an unreachable machine cannot supply.
  */
-type BindingTargetCandidateRow =
-  | Readonly<{ kind: 'session'; candidate: BindingCreateSessionCandidate }>
-  | Readonly<{ kind: 'automation'; candidate: BindingCreateAutomationCandidate }>;
-
-/**
- * One bounded virtualized collection for the paged Session and Automation
- * target candidates. Accumulated pages previously mounted one static row per
- * candidate without bound; this owner keeps the mounted tree bounded while the
- * paging Actions and the target composition they feed stay unchanged.
- */
-function BindingTargetCandidateList(props: Readonly<{
-  sessionCandidates: readonly BindingCreateSessionCandidate[];
-  automationCandidates: readonly BindingCreateAutomationCandidate[];
-  disabled: boolean;
-  onSession: (candidate: BindingCreateSessionCandidate) => void;
-  onAutomation: (candidate: BindingCreateAutomationCandidate) => void;
-  t: Translate;
-}>): React.ReactElement {
-  const sections = React.useMemo<readonly ListSectionData<BindingTargetCandidateRow>[]>(() => [
-    {
-      key: 'session',
-      title: props.t('plugins.channels.surface.bindingCreateSession', 'Session'),
-      data: props.sessionCandidates.map((candidate) => ({ kind: 'session' as const, candidate })),
-    },
-    {
-      key: 'automation',
-      title: props.t('plugins.channels.surface.bindingCreateAutomation', 'Automation'),
-      data: props.automationCandidates.map((candidate) => ({ kind: 'automation' as const, candidate })),
-    },
-  ], [props.automationCandidates, props.sessionCandidates, props.t]);
-  const renderItem = React.useCallback((row: BindingTargetCandidateRow) => (
-    row.kind === 'session' ? (
-      <List.Item
-        testID={`channels-binding-target-session:${row.candidate.id}`}
-        title={row.candidate.label}
-        disabled={props.disabled}
-        onPress={() => props.onSession(row.candidate)}
-      />
-    ) : (
-      <List.Item
-        testID={`channels-binding-target-automation:${row.candidate.automationId}`}
-        title={row.candidate.label}
-        disabled={props.disabled}
-        onPress={() => props.onAutomation(row.candidate)}
-      />
-    )
-  ), [props.disabled, props.onAutomation, props.onSession]);
-  const targetSearchText = React.useCallback((row: BindingTargetCandidateRow) => ({ label: row.candidate.label }), []);
-  return (
-    <List
-      sections={sections}
-      keyForItem={(row) => row.kind === 'session'
-        ? `session:${row.candidate.id}`
-        : `automation:${row.candidate.automationId}`}
-      renderItem={renderItem}
-      search={{
-        label: props.t('plugins.channels.surface.bindingCreateTargetSearch', 'Search loaded targets'),
-        placeholder: props.t('plugins.channels.surface.bindingCreateTargetSearchPlaceholder', 'Search Sessions and Automations'),
-        testID: 'channels-binding-target-search',
-        text: targetSearchText,
-      }}
-      accessibilityLabel={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose a target')}
-      testID="channels-binding-target-candidates"
-      style={{ height: EMBEDDED_LIST_VIEWPORT_PX }}
-    />
-  );
-}
-
 function AccountLocalBindingPolicyEditor(props: Readonly<{
   collection: ChannelStateCollection;
   bindingId: string;
@@ -9183,10 +9267,17 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       setFeedback('notFound');
       return 'notFound';
     }
+    const nextDraft = bindingEditorDraftFromBinding(result.binding);
+    if (nextDraft === undefined) {
+      setDetail(undefined);
+      setDraft(undefined);
+      setFeedback('readUnavailable');
+      return 'unavailable';
+    }
     setDetail({ revision: result.revision, binding: result.binding });
     setDraft((current) => (input.preserveDraft && current !== undefined
       ? current
-      : bindingEditorDraftFromBinding(result.binding)));
+      : nextDraft));
     setFeedback(undefined);
     return 'ready';
   }, [props.bindingId, props.collection, props.signal]);
@@ -9544,17 +9635,17 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
             'Sender groups must be checked with the integration before they are saved, so routes stay read-only until the selected machine is reachable.',
           )}
         />
-      ) : (
+      ) : draft.target.kind === 'discussion' ? null : (
         <Banner
           testID="channels-account-local-binding-automation-target-unavailable"
           tone="secondary"
           title={props.t(
             'plugins.channels.surface.bindingEditAutomationTargetOfflineTitle',
-            'Automation target changes need your selected machine',
+            'Workflow target changes need your selected machine',
           )}
           description={props.t(
             'plugins.channels.surface.bindingEditAutomationTargetOfflineDescription',
-            'Only the Automation owner can confirm current target eligibility, so this target stays read-only until the selected machine is reachable.',
+            'Only the Workflow owner can confirm current target eligibility, so this target stays read-only until the selected machine is reachable.',
           )}
         />
       )}
@@ -9621,7 +9712,7 @@ function useAccountLocalChannels(signal: AbortSignal, t: Translate) {
 function AccountLocalChannelsPageSurface(props: Readonly<{
   signal: AbortSignal;
   subPath: string | undefined;
-  machineUnavailableReason?: string;
+  resourceError?: PluginUiResourceSnapshot['error'];
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const navigation = useChannelsPageNavigation();
@@ -9664,7 +9755,7 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
         kind: 'error',
         description: t(
           'plugins.channels.surface.bindingsErrorDescription',
-          'Refresh to try reading the current Account binding policy again.',
+          'Happier couldn’t read your linked conversations.',
         ),
       };
 
@@ -9675,14 +9766,15 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
       onRefresh={refreshPage}
       operation={operation}
       location={location}
+      resourceError={props.resourceError}
       connections={channels.sortedConnections}
       connectionsState={channels.connectionState}
       bindingCreateContent={(
         <ErrorState
           testID="channels-link-unavailable"
           kind="unavailable"
-          title={t('plugins.channels.surface.providerActionsUnavailableTitle', 'Provider actions need your selected machine')}
-          description={props.machineUnavailableReason}
+          title={t('plugins.channels.column.link', 'Link a conversation')}
+          resourceError={props.resourceError}
           action={<Button variant="secondary" title={t('plugins.channels.page.showAll', 'Show all conversations')} onPress={navigation.openRoot} />}
         />
       )}
@@ -9715,17 +9807,38 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
   );
 }
 
+/**
+ * Which bot row Settings shows open. A handoff that names a bot (`bots/<connectionId>`, "Manage bot")
+ * opens that row through the same expand state a press uses; the person can then close or switch it.
+ */
+function useSettingsExpandedConnection(subPath: string | undefined): readonly [
+  string | undefined,
+  React.Dispatch<React.SetStateAction<string | undefined>>,
+] {
+  const requested = readChannelsSettingsBot(subPath);
+  const [expandedConnectionId, setExpandedConnectionId] = React.useState(requested);
+  const [seenRequest, setSeenRequest] = React.useState(requested);
+  if (requested !== seenRequest) {
+    setSeenRequest(requested);
+    if (requested !== undefined) setExpandedConnectionId(requested);
+  }
+  return [expandedConnectionId, setExpandedConnectionId];
+}
+
 /** Settings → Connections while the daemon is unreachable: the bots' Account-local policy. */
 function AccountLocalBindingsSurface(props: Readonly<{
   signal: AbortSignal;
+  subPath: string | undefined;
+  resourceError?: PluginUiResourceSnapshot['error'];
 }>): React.ReactElement {
+  const ingressAttention = useIngressAttentionRows(props.signal);
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const channels = useAccountLocalChannels(props.signal, t);
   const { collection, deliveriesCollection } = channels;
   const refreshBindings = channels.bindingsRead.refresh;
   const refreshConnections = channels.connectionsRead.refresh;
-  const [expandedConnectionId, setExpandedConnectionId] = React.useState<string | undefined>();
+  const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
   const [savedPendingMachineReconciliation, setSavedPendingMachineReconciliation] = React.useState(false);
   if (useReplacedAccountCollectionScope([collection, deliveriesCollection])) {
     setExpandedConnectionId(undefined);
@@ -9739,10 +9852,22 @@ function AccountLocalBindingsSurface(props: Readonly<{
     refreshBindings();
   }, [refreshBindings, refreshConnections]);
 
+  // The same page as the daemon's Settings → Connections (its header, the host column's edges), so the page keeps
+  // its identity and place when the Machine comes and goes.
   return (
-    <Screen testID="channels-surface">
-      <ScrollArea safeArea contentContainerStyle={{ flexGrow: 1 }}>
-        <Stack gap="large" style={{ padding: theme.spacing.large }}>
+    <Screen testID="channels-surface" safeArea>
+      <ScrollArea contentContainerStyle={{ paddingBottom: theme.spacing.large * 2 }}>
+        <Stack gap="large">
+          <PageHeader
+            testID="channels-settings-header"
+            title={t('plugins.channels.page.title', 'Channels')}
+            description={t(
+              'plugins.channels.settings.description',
+              'Each connection is one bot, used by every conversation linked through it. Linked conversations are managed in Channels.',
+            )}
+            leading={<BrandMark size="medium" externallyLabelled />}
+            actionsLayout="hang"
+          />
           {savedPendingMachineReconciliation ? (
             <Status
               testID="channels-binding-saved-pending-machine-reconciliation"
@@ -9754,13 +9879,14 @@ function AccountLocalBindingsSurface(props: Readonly<{
             />
           ) : null}
           <IngressAttentionControls
-            signal={props.signal}
+            attentionRows={ingressAttention}
             recoveryActionsAvailable={false}
             bindings={channels.bindingsRead.bindings}
             connections={channels.sortedConnections}
             t={t}
           />
           <ConnectionsContent
+            ingressAttention={ingressAttention}
             connections={channels.sortedConnections}
             bindingPresentations={channels.presentations}
             connectionState={channels.connectionState}
@@ -9775,6 +9901,15 @@ function AccountLocalBindingsSurface(props: Readonly<{
             onRefresh={refreshConnectionPolicy}
             t={t}
           />
+          {/* Adding a bot runs on the Machine ("Connect a bot" lands here): say why it can't happen now, in the
+              provider picker's place, as the Channels page says it for linking. */}
+          <ErrorState
+            testID="channels-provider-setup-unavailable"
+            kind="unavailable"
+            title={t('plugins.channels.page.connectBot', 'Connect a bot')}
+            description={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
+            resourceError={props.resourceError}
+          />
         </Stack>
       </ScrollArea>
     </Screen>
@@ -9784,24 +9919,21 @@ function AccountLocalBindingsSurface(props: Readonly<{
 type ConnectionPolicyDraft = Readonly<{
   revision: number;
   enabled: boolean;
-  maximumObservationAgeMs: string;
   /**
    * The exact saved policy this draft started from. It is the dirtiness
    * authority: without it a rebase cannot tell an untouched editor from one
    * holding work that has not been written yet.
    */
-  base: Readonly<{ enabled: boolean; maximumObservationAgeMs: string }>;
+  base: Readonly<{ enabled: boolean }>;
 }>;
 
 function connectionPolicyDraft(connection: ChannelsConnection): ConnectionPolicyDraft {
   const base = Object.freeze({
     enabled: connection.enabled,
-    maximumObservationAgeMs: String(connection.maximumObservationAgeMs),
   });
   return {
     revision: connection.revision,
     enabled: base.enabled,
-    maximumObservationAgeMs: base.maximumObservationAgeMs,
     base,
   };
 }
@@ -9819,12 +9951,7 @@ function connectionPolicyDraftHasUnsavedWork(
   draft: ConnectionPolicyDraft,
   connection: ChannelsConnection,
 ): boolean {
-  const edited = draft.enabled !== draft.base.enabled
-    || draft.maximumObservationAgeMs !== draft.base.maximumObservationAgeMs;
-  return edited && (
-    draft.enabled !== connection.enabled
-    || draft.maximumObservationAgeMs !== String(connection.maximumObservationAgeMs)
-  );
+  return draft.enabled !== draft.base.enabled && draft.enabled !== connection.enabled;
 }
 
 /**
@@ -9851,108 +9978,94 @@ function connectionPolicyDraftSourceChanged(
   return draft.revision !== connection.revision;
 }
 
-type UnknownOutcomeReconciliationPhase =
-  | 'waitingForExistingRead'
-  | 'waitingForRequestedRead';
-
-/** Keep an ambiguous mutation locked until an explicit fresh Resource reread finishes. */
-function useExplicitFreshRereadAfterUnknownOutcome(input: Readonly<{
-  outcomeUnknown: boolean;
-  resource: ResourcePresentation;
-  onRefresh: () => void;
-  onReconciled: () => void;
-}>): () => void {
-  const [phase, setPhase] = React.useState<UnknownOutcomeReconciliationPhase | undefined>();
-  const sawRequestedRead = React.useRef(false);
-
-  const requestRefresh = React.useCallback(() => {
-    if (!input.outcomeUnknown) {
-      input.onRefresh();
-      return;
-    }
-    sawRequestedRead.current = false;
-    if (input.resource.pending !== 'idle') {
-      setPhase('waitingForExistingRead');
-      return;
-    }
-    setPhase('waitingForRequestedRead');
-    input.onRefresh();
-  }, [input.onRefresh, input.outcomeUnknown, input.resource.pending]);
-
-  React.useEffect(() => {
-    if (phase === undefined) return;
-    if (phase === 'waitingForExistingRead') {
-      if (input.resource.pending !== 'idle') return;
-      sawRequestedRead.current = false;
-      setPhase('waitingForRequestedRead');
-      input.onRefresh();
-      return;
-    }
-    if (input.resource.pending !== 'idle'
-      || input.resource.freshness !== 'fresh'
-      || input.resource.error !== undefined) {
-      sawRequestedRead.current = true;
-      return;
-    }
-    if (!sawRequestedRead.current) return;
-    sawRequestedRead.current = false;
-    setPhase(undefined);
-    input.onReconciled();
-  }, [
-    input.onReconciled,
-    input.onRefresh,
-    input.resource.error,
-    input.resource.freshness,
-    input.resource.pending,
-    phase,
-  ]);
-
-  return requestRefresh;
-}
-
-/** One connection in the connections list: name, provider, where it runs, and its state when it needs the reader. */
+/**
+ * One connection as a row: name, provider, where it runs, and its state when it needs the reader. The
+ * settings list expands it in place; the link step chooses one bot from these same rows.
+ */
 function ConnectionListRow(props: Readonly<{
   connection: ChannelsConnection;
-  expanded: boolean;
+  showGithubPermissionRefusal?: boolean | undefined;
+  /** Tells this row apart from a sibling with the same name and provider (`connectionTwinIdentities`). */
+  twinIdentity?: string;
   showDivider?: boolean;
-  onExpand: () => void;
   t: Translate;
-}>): React.ReactElement {
+} & (
+  | Readonly<{ expanded: boolean; onExpand: () => void; selection?: undefined }>
+  | Readonly<{ selection: Readonly<{ selected: boolean; disabled: boolean; onSelect: () => void }> }>
+)>): React.ReactElement {
+  const theme = usePluginTheme();
   const status = connectionStatus(props.connection, props.t);
   const provider = useConversationProviderDisplayName(props.connection.providerPluginId)
     ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
   const label = connectionLabel(props.connection);
   const continuityDescriptions = connectionContinuityDescriptions(props.connection, props.t);
+  const githubPermissionRefusal = props.showGithubPermissionRefusal ? props.t(
+    'plugins.channels.surface.githubWorkflowPermissionRefusal',
+    'GitHub write access could not be verified. Check that the watching GitHub account has write access to this repository.',
+  ) : undefined;
+  const subtitle = props.twinIdentity === undefined ? provider : `${provider} · ${props.twinIdentity}`;
+  const testIDBase = props.selection === undefined ? 'channels-connection' : 'channels-binding-create-connection';
+  const statusSpeaks = status.tone !== 'secondary' && status.tone !== 'neutral';
+  const statusLine = statusSpeaks ? (
+    <Status
+      testID={`${testIDBase}-status-${props.connection.connectionId}`}
+      tone={status.tone}
+      label={status.label}
+    />
+  ) : undefined;
+  // A healthy row is quiet: it says where it runs, and only a paused policy is named. The transport
+  // mechanism stays in the connection's detail. Choosing a bot drops the placement: every bot runs on
+  // the one selected machine, so the link step says it once for the list.
+  const detail = [
+    ...(props.connection.enabled ? [] : [connectionPolicyLabel(props.connection, props.t)]),
+    ...(props.selection === undefined ? [connectionMachinePlacementLabel(props.connection, props.t)] : []),
+  ].join(' · ');
   return (
       <List.Item
-      testID={`channels-connection-${props.connection.connectionId}`}
+      testID={`${testIDBase}-${props.connection.connectionId}`}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       title={label}
-      subtitle={provider}
-      // A healthy row is quiet: it says where it runs, and only a paused policy is named. The transport
-      // mechanism stays in the connection's detail.
-      detail={[
-        ...(props.connection.enabled ? [] : [connectionPolicyLabel(props.connection, props.t)]),
-        connectionMachinePlacementLabel(props.connection, props.t),
-      ].join(' · ')}
+      subtitle={subtitle}
+      {...(detail === '' ? {} : { detail })}
       icon={(
         <BrandMark
           pluginId={props.connection.providerPluginId}
           size="small"
           externallyLabelled
-          testID={`channels-provider-brand-${props.connection.connectionId}`}
+          testID={props.selection === undefined
+            ? `channels-provider-brand-${props.connection.connectionId}`
+            : `${testIDBase}-brand-${props.connection.connectionId}`}
         />
       )}
-      accessory={status.tone === 'secondary' || status.tone === 'neutral' ? undefined : (
-        <Status
-          testID={`channels-connection-status-${props.connection.connectionId}`}
-          tone={status.tone}
-          label={status.label}
-        />
-      )}
-      accessibilityExpanded={props.expanded}
+      {...(props.selection === undefined
+        ? {
+          ...(statusLine === undefined ? {} : { accessory: statusLine }),
+          accessibilityExpanded: props.expanded,
+          onPress: props.onExpand,
+          ...(githubPermissionRefusal === undefined ? {} : {
+            children: <Status tone="warning" label={githubPermissionRefusal} />,
+          }),
+        }
+        : {
+          // A choice among bots: the shared single-choice mark says which one is chosen, at the row's
+          // end where it never moves; the bot's health takes its own line under its name at every width.
+          accessory: (
+            <HappierRadioMark
+              selected={props.selection.selected}
+              disabled={props.selection.disabled}
+              theme={theme}
+              testID={`${testIDBase}-mark-${props.connection.connectionId}`}
+            />
+          ),
+          ...(statusLine === undefined ? {} : { children: statusLine }),
+          accessibilityRole: 'radio' as const,
+          selected: props.selection.selected,
+          disabled: props.selection.disabled,
+          onPress: props.selection.onSelect,
+        })}
       accessibilityLabel={[
         `${label}.`,
+        ...(props.twinIdentity === undefined ? [] : [`${props.twinIdentity}.`]),
         `${props.t('plugins.channels.surface.provider', 'Provider')}: ${provider}.`,
         // Policy and runtime placement reach a screen reader as the two
         // separate facts the sighted detail line states.
@@ -9961,14 +10074,16 @@ function ConnectionListRow(props: Readonly<{
         `${transportLabel(props.connection.selectedTransport, props.t)}.`,
         `${status.label}.`,
         ...continuityDescriptions,
+        ...(githubPermissionRefusal === undefined ? [] : [githubPermissionRefusal]),
       ].join(' ')}
-      onPress={props.onExpand}
     />
   );
 }
 
 function ConnectionRow(props: Readonly<{
   connection: ChannelsConnection;
+  showGithubPermissionRefusal?: boolean | undefined;
+  twinIdentity?: string;
   expanded: boolean;
   onExpand: () => void;
   /** The list's sheet hairline below this row (the shared List decides it). */
@@ -10001,7 +10116,8 @@ function ConnectionRow(props: Readonly<{
   const provider = useConversationProviderDisplayName(props.connection.providerPluginId)
     ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
 
-  const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection);
+  const policyConflict = policyExecution.status === 'error' && policyExecution.code === 'channels_connection_update_conflict';
+  const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection) || policyConflict;
 
   React.useEffect(() => {
     // Commit the rebase decision that render already made. A dirty editor is
@@ -10013,24 +10129,22 @@ function ConnectionRow(props: Readonly<{
     mutationPendingRef.current = false;
     resetPolicy();
   }, [resetPolicy]);
+  const onPolicyReread = React.useCallback(() => {
+    if (policyConflict) setDraft(connectionPolicyDraft(props.connection));
+    resetMutationExecution();
+  }, [policyConflict, props.connection, resetMutationExecution]);
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
-    outcomeUnknown: mutationOutcomeUnknown,
+    // A compare-and-swap refusal also needs a fresh read before another Save.
+    outcomeUnknown: mutationOutcomeUnknown || policyConflict,
     resource: props.resource,
     onRefresh: props.onRefresh,
-    onReconciled: resetMutationExecution,
+    onReconciled: onPolicyReread,
   });
 
   const onEnabledChange = React.useCallback((enabled: boolean) => {
     setDraft((previous) => ({
       ...currentConnectionPolicyDraft(previous, props.connection),
       enabled,
-    }));
-  }, [props.connection]);
-
-  const onMaximumObservationAgeMsChange = React.useCallback((maximumObservationAgeMs: string) => {
-    setDraft((previous) => ({
-      ...currentConnectionPolicyDraft(previous, props.connection),
-      maximumObservationAgeMs,
     }));
   }, [props.connection]);
 
@@ -10041,11 +10155,11 @@ function ConnectionRow(props: Readonly<{
    * still-newer revision visible immediately.
    */
   const reloadPolicyDraft = React.useCallback(() => {
-    setDraft(connectionPolicyDraft(props.connection));
+    if (!policyConflict) setDraft(connectionPolicyDraft(props.connection));
     requestRefresh();
-  }, [props.connection, requestRefresh]);
+  }, [policyConflict, props.connection, requestRefresh]);
 
-  const save = React.useCallback(async (maximumObservationAgeMs: number) => {
+  const save = React.useCallback(async () => {
     if (updateUnavailable || mutationOutcomeUnknown || sourceChanged || mutationPendingRef.current) return;
     mutationPendingRef.current = true;
     let outcomeUnknown = false;
@@ -10054,7 +10168,6 @@ function ConnectionRow(props: Readonly<{
         connectionId: props.connection.connectionId,
         expectedRevision: props.connection.revision,
         enabled: currentDraft.enabled,
-        maximumObservationAgeMs,
       });
       if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
         props.onRefresh();
@@ -10147,15 +10260,21 @@ function ConnectionRow(props: Readonly<{
       />
     ) : null],
   ];
+  const others = controlElements.filter(([control]) => control !== recommendedControl);
   const recoveryControls = {
     recommended: controlElements.find(([control]) => control === recommendedControl)?.[1] ?? null,
-    others: controlElements.filter(([control]) => control !== recommendedControl).map(([, element]) => element),
+    // Reconnect and delivery decisions are blocks of their own; the connection's operations share one
+    // wrapping action row (each control's flow opens on a line of its own), destructive last.
+    blocks: others.filter(([control]) => !CONNECTION_ACTION_ROW_CONTROLS.has(control)).map(([, element]) => element),
+    actions: others.filter(([control]) => CONNECTION_ACTION_ROW_CONTROLS.has(control)).map(([, element]) => element),
   };
 
   return (
     <>
       <ConnectionListRow
         connection={props.connection}
+        showGithubPermissionRefusal={props.showGithubPermissionRefusal}
+        {...(props.twinIdentity === undefined ? {} : { twinIdentity: props.twinIdentity })}
         expanded={props.expanded}
         {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
         onExpand={props.onExpand}
@@ -10180,18 +10299,22 @@ function ConnectionRow(props: Readonly<{
           connection={props.connection}
           provider={provider}
           draft={currentDraft}
-          execution={policyExecution}
+          execution={policyConflict ? { status: 'idle' } : policyExecution}
           providerDependentOperationsAvailable={providerDependentOperationsAvailable}
           resource={props.resource}
           sourceChanged={sourceChanged}
           onEnabledChange={onEnabledChange}
-          onMaximumObservationAgeMsChange={onMaximumObservationAgeMsChange}
           onRefresh={requestRefresh}
           onReload={reloadPolicyDraft}
           onSave={save}
           t={props.t}
         />
-        {recoveryControls.others}
+        {recoveryControls.blocks}
+        {recoveryControls.actions.some(Boolean) ? (
+          <Row testID="channels-connection-actions" gap="small" wrap>
+            {recoveryControls.actions}
+          </Row>
+        ) : null}
         </Stack>
       ) : null}
     </>
@@ -10199,6 +10322,11 @@ function ConnectionRow(props: Readonly<{
 }
 
 type ConnectionRecoveryControl = 'reconnect' | 'transfer' | 'lifecycle' | 'pollRetry' | 'retest' | 'delivery';
+
+/** The connection operations drawn as buttons in one action row; their flows open beneath, full width. */
+const CONNECTION_ACTION_ROW_CONTROLS: ReadonlySet<ConnectionRecoveryControl> = new Set(['transfer', 'pollRetry', 'retest', 'lifecycle']);
+/** An action-row item keeps its own width until its flow or notice needs the whole row. */
+const CONNECTION_ACTION_ROW_ITEM_STYLE = { maxWidth: '100%' } as const;
 
 /**
  * Which existing control carries a recommended recovery. The recommendation only
@@ -10266,6 +10394,8 @@ function AccountLocalConnectionRow(props: Readonly<{
   collection: ChannelStateCollection;
   deliveriesCollection: ChannelDeliveriesCollection;
   connection: ChannelsConnection;
+  showGithubPermissionRefusal?: boolean | undefined;
+  twinIdentity?: string;
   bindings: readonly ChannelsBinding[];
   expanded: boolean;
   onExpand: () => void;
@@ -10289,6 +10419,8 @@ function AccountLocalConnectionRow(props: Readonly<{
   return (
     <ConnectionRow
       connection={props.connection}
+      showGithubPermissionRefusal={props.showGithubPermissionRefusal}
+      {...(props.twinIdentity === undefined ? {} : { twinIdentity: props.twinIdentity })}
       expanded={props.expanded}
       onExpand={props.onExpand}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
@@ -10314,44 +10446,24 @@ function ConnectionPolicyEditor(props: Readonly<{
   /** The saved policy advanced past the revision this draft was read from. */
   sourceChanged: boolean;
   onEnabledChange: (enabled: boolean) => void;
-  onMaximumObservationAgeMsChange: (maximumObservationAgeMs: string) => void;
   onRefresh: () => void;
   onReload: () => void;
-  onSave: (maximumObservationAgeMs: number) => Promise<void>;
+  onSave: () => Promise<void>;
   t: Translate;
 }>): React.ReactElement {
-  const [validationIssue, setValidationIssue] = React.useState<string | undefined>();
   const updateUnavailable = props.connection.deletionState !== 'none';
   const outcomeUnknown = props.execution.status === 'outcomeUnknown';
   const saving = props.execution.status === 'pending';
   const mutationUnavailable = outcomeUnknown;
   const saveUnavailable = updateUnavailable || mutationUnavailable || props.sourceChanged;
 
-  React.useEffect(() => {
-    setValidationIssue(undefined);
-  }, [props.connection.revision]);
-
   const save = React.useCallback(async () => {
     if (saveUnavailable) return;
-    const parsedAge = validObservationAge(props.draft.maximumObservationAgeMs);
-    if (parsedAge === undefined) {
-      setValidationIssue(`${props.t(
-        'plugins.channels.surface.observationAgeInvalid',
-        'Enter a whole number from',
-      )} ${formatObservationAge(MIN_CONVERSATION_OBSERVATION_AGE_MS, props.t)} ${props.t(
-        'plugins.channels.surface.through',
-        'through',
-      )} ${formatObservationAge(MAX_CONVERSATION_OBSERVATION_AGE_MS, props.t)}.`);
-      return;
-    }
-
-    setValidationIssue(undefined);
-    await props.onSave(parsedAge);
-  }, [props.draft.maximumObservationAgeMs, props.onSave, props.t, saveUnavailable]);
+    await props.onSave();
+  }, [props.onSave, saveUnavailable]);
 
   const formDisabled = updateUnavailable || saving || mutationUnavailable;
   const enabledLabel = props.t('plugins.channels.surface.enabledPolicy', 'Enabled');
-  const observationAgeLabel = props.t('plugins.channels.surface.maximumObservationAge', 'Maximum observation age');
   // The row above names the connection and its state; the detail starts with what needs the reader,
   // then the policy as settings rows, then the facts it runs on.
   return (
@@ -10374,7 +10486,7 @@ function ConnectionPolicyEditor(props: Readonly<{
         />
       ) : null}
       {props.providerDependentOperationsAvailable ? (
-        <ConnectionHistoryGapBaselineControls
+        <ConnectionHistoryGapNoticeControls
           connection={props.connection}
           resource={props.resource}
           onRefresh={props.onRefresh}
@@ -10443,36 +10555,7 @@ function ConnectionPolicyEditor(props: Readonly<{
             />
           )}
         />
-        <Item
-          title={observationAgeLabel}
-          subtitle={props.t(
-            'plugins.channels.surface.maximumObservationAgeDescription',
-            'Accept incoming observations no older than this limit.',
-          )}
-          fieldAccessory
-          accessoryOutsidePressable
-          accessory={(
-            <Form.Select
-              testID="channels-connection-observation-age"
-              presentation="field"
-              label={observationAgeLabel}
-              options={durationPresetOptions(OBSERVATION_AGE_PRESETS_MS, props.draft.maximumObservationAgeMs, props.t)}
-              value={props.draft.maximumObservationAgeMs}
-              onChange={(next) => {
-                const selected = readActionInputOptionValue(next);
-                if (typeof selected !== 'string') return;
-                props.onMaximumObservationAgeMsChange(selected);
-                if (validationIssue !== undefined) setValidationIssue(undefined);
-              }}
-              disabled={formDisabled}
-            />
-          )}
-        />
       </ItemGroup>
-      {validationIssue !== undefined ? (
-        <Status testID="channels-connection-observation-age-issue" tone="danger" label={validationIssue} />
-      ) : null}
-
       {props.execution.status === 'success' ? (
         <Status
           testID="channels-save-outcome"
@@ -10485,15 +10568,11 @@ function ConnectionPolicyEditor(props: Readonly<{
       ) : null}
 
       {props.execution.status === 'error' ? (
-        <Banner
-          testID="channels-save-error"
-          tone="danger"
-          title={props.t('plugins.channels.surface.saveFailedTitle', 'Could not save connection policy')}
-          description={props.t(
-            'plugins.channels.surface.saveFailedDescription',
-            'The Account policy was not saved. Refresh connection details before trying again.',
-          )}
-        />
+        <Stack testID="channels-save-error">
+          <Action.Failure execution={props.execution}
+            onRetry={props.onRefresh} retryLabel={props.t('plugins.channels.surface.refresh', 'Refresh')}
+          />
+        </Stack>
       ) : null}
 
       {props.execution.status === 'outcomeUnknown' ? (
@@ -10545,22 +10624,20 @@ function ConnectionPolicyEditor(props: Readonly<{
 }
 
 /**
- * A history gap is durable source evidence, not something this surface can
- * repair. The registered Action owns the fresh row read, gap clearing, and
- * any provider baseline work; this control only submits its exact Resource
- * revision after an explicit owner decision.
+ * The registered Action dismisses the notice without changing the provider
+ * cursor or retained input. Polling owns automatic cursor recovery.
  */
-function ConnectionHistoryGapBaselineControls(props: Readonly<{
+function ConnectionHistoryGapNoticeControls(props: Readonly<{
   connection: ChannelsConnection;
   resource: ResourcePresentation;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
-  const baselineAction = useExecutePluginAction(
-    CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamBaselineAccept,
+  const noticeAction = useExecutePluginAction(
+    CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss,
   );
   const historyGap = props.connection.attention.historyGap;
-  const outcomeUnknown = baselineAction.execution.status === 'outcomeUnknown';
+  const outcomeUnknown = noticeAction.execution.status === 'outcomeUnknown';
   const resourceCurrent = props.resource.pending === 'idle'
     && props.resource.freshness === 'fresh'
     && props.resource.error === undefined;
@@ -10568,23 +10645,23 @@ function ConnectionHistoryGapBaselineControls(props: Readonly<{
     outcomeUnknown,
     resource: props.resource,
     onRefresh: props.onRefresh,
-    onReconciled: baselineAction.reset,
+    onReconciled: noticeAction.reset,
   });
 
-  const acceptBaseline = React.useCallback(async () => {
+  const dismissNotice = React.useCallback(async () => {
     if (historyGap === null
       || !resourceCurrent
-      || baselineAction.execution.status === 'pending'
-      || baselineAction.execution.status === 'outcomeUnknown') {
+      || noticeAction.execution.status === 'pending'
+      || noticeAction.execution.status === 'outcomeUnknown') {
       return;
     }
-    const settled = await baselineAction.execute({
+    const settled = await noticeAction.execute({
       connectionId: props.connection.connectionId,
       expectedRevision: props.connection.revision,
     });
     if (settled.status === 'success') props.onRefresh();
   }, [
-    baselineAction,
+    noticeAction,
     historyGap,
     props.connection.connectionId,
     props.connection.revision,
@@ -10594,34 +10671,34 @@ function ConnectionHistoryGapBaselineControls(props: Readonly<{
 
   if (historyGap === null) return null;
 
-  const busy = baselineAction.execution.status === 'pending';
+  const busy = noticeAction.execution.status === 'pending';
   const unavailable = !resourceCurrent || busy || outcomeUnknown;
   return (
-    <Stack testID="channels-history-gap-baseline-controls" gap="small">
+    <Stack testID="channels-history-gap-notice-controls" gap="small">
       <Button
-        testID="channels-history-gap-baseline-accept"
+        testID="channels-history-gap-notice-dismiss"
         title={busy
-          ? props.t('plugins.channels.surface.historyGapBaselineAccepting', 'Accepting new baseline…')
-          : props.t('plugins.channels.surface.historyGapBaselineAccept', 'Accept new history baseline')}
+          ? props.t('plugins.channels.surface.historyGapBaselineAccepting', 'Dismissing notice…')
+          : props.t('plugins.channels.surface.historyGapBaselineAccept', 'Dismiss notice')}
         accessibilityLabel={props.t(
           'plugins.channels.surface.historyGapBaselineAccept',
-          'Accept new history baseline',
+          'Dismiss notice',
         )}
         busy={busy}
         disabled={unavailable}
-        onPress={() => { void acceptBaseline(); }}
+        onPress={() => { void dismissNotice(); }}
       />
-      {baselineAction.execution.status === 'error' ? (
+      {noticeAction.execution.status === 'error' ? (
         <Banner
-          testID="channels-history-gap-baseline-error"
+          testID="channels-history-gap-notice-error"
           tone="danger"
           title={props.t(
             'plugins.channels.surface.historyGapBaselineFailedTitle',
-            'Could not accept a new history baseline',
+            'Could not dismiss the notice',
           )}
           description={props.t(
             'plugins.channels.surface.historyGapBaselineFailedDescription',
-            'The history gap remains. Refresh the current connection before deciding what to do next.',
+            'The history notice remains. Refresh the connection before trying again.',
           )}
           action={(
             <Action.Refresh
@@ -10633,11 +10710,11 @@ function ConnectionHistoryGapBaselineControls(props: Readonly<{
       ) : null}
       {outcomeUnknown ? (
         <Banner
-          testID="channels-history-gap-baseline-outcome-unknown"
+          testID="channels-history-gap-notice-outcome-unknown"
           tone="warning"
           title={props.t(
             'plugins.channels.surface.historyGapBaselineUnknownTitle',
-            'Could not confirm the history baseline request',
+            'Could not confirm notice dismissal',
           )}
           description={props.t(
             'plugins.channels.surface.historyGapBaselineUnknownDescription',
@@ -10645,7 +10722,7 @@ function ConnectionHistoryGapBaselineControls(props: Readonly<{
           )}
           action={(
             <Action.Refresh
-              testID="channels-history-gap-baseline-outcome-unknown-reconcile"
+              testID="channels-history-gap-notice-outcome-unknown-reconcile"
               title={props.t('plugins.channels.surface.refresh', 'Refresh')}
               onRefresh={requestRefresh}
             />
@@ -10671,36 +10748,23 @@ function ConnectionLifecycleControls(props: Readonly<{
   const deleteAction = useExecutePluginAction(
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete,
   );
-  const abandonAction = useExecutePluginAction(
-    CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon,
-  );
-  // An owed durable-push target move is repaired, never accepted as a loss:
-  // the endpoint is still ours to move, and deleting the connection drops it
-  // altogether, so both remain honest offers while it waits.
-  const mayRepairEndpointRetarget = props.connection.attention.endpointRetargetOwed;
-  const mayAbandon = props.connection.attention.oldTransportStopUnconfirmed
-    && !props.connection.attention.acceptedPossibleLoss
-    && !mayRepairEndpointRetarget;
-  const mayDelete = props.connection.deletionState === 'none'
-    && (!props.connection.attention.oldTransportStopUnconfirmed
-      || props.connection.attention.acceptedPossibleLoss
-      || mayRepairEndpointRetarget);
-  const activeAction = mayAbandon ? abandonAction : deleteAction;
-  const outcomeUnknown = activeAction.execution.status === 'outcomeUnknown';
+  // A retained predecessor pending row is recovered only by explicit Delete.
+  const mayDelete = props.connection.deletionState !== 'finalizingDelete';
+  const outcomeUnknown = deleteAction.execution.status === 'outcomeUnknown';
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
     outcomeUnknown,
     resource: props.resource,
     onRefresh: props.onRefresh,
-    onReconciled: activeAction.reset,
+    onReconciled: deleteAction.reset,
   });
 
   const execute = React.useCallback(async () => {
-    if ((!mayAbandon && !mayDelete)
-      || activeAction.execution.status === 'pending'
-      || activeAction.execution.status === 'outcomeUnknown') {
+    if (!mayDelete
+      || deleteAction.execution.status === 'pending'
+      || deleteAction.execution.status === 'outcomeUnknown') {
       return;
     }
-    const settled = await activeAction.execute({
+    const settled = await deleteAction.execute({
       connectionId: props.connection.connectionId,
       expectedRevision: props.connection.revision,
     });
@@ -10710,90 +10774,32 @@ function ConnectionLifecycleControls(props: Readonly<{
     if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
       props.onRefresh();
     }
-  }, [activeAction, mayAbandon, mayDelete, props.connection, props.onRefresh, props.onSettled]);
+  }, [deleteAction, mayDelete, props.connection, props.onRefresh, props.onSettled]);
 
-  const repairBusy = abandonAction.execution.status === 'pending';
-  const repairEndpointRetarget = React.useCallback(async () => {
-    if (!mayRepairEndpointRetarget
-      || abandonAction.execution.status === 'pending'
-      || abandonAction.execution.status === 'outcomeUnknown') {
-      return;
-    }
-    const settled = await abandonAction.execute({
-      connectionId: props.connection.connectionId,
-      expectedRevision: props.connection.revision,
-    });
-    if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
-      props.onRefresh();
-    }
-  }, [abandonAction, mayRepairEndpointRetarget, props.connection, props.onRefresh]);
+  if (!mayDelete) return null;
 
-  if (!mayAbandon && !mayDelete && !mayRepairEndpointRetarget) return null;
-
-  const repairTitle = props.t(
-    'plugins.channels.surface.repairEndpointRetarget',
-    'Repair delivery target',
-  );
-
-  const busy = activeAction.execution.status === 'pending';
-  const title = mayAbandon
-    ? props.t('plugins.channels.surface.acceptPossibleLoss', 'Accept possible loss')
-    : props.t('plugins.channels.surface.delete', 'Delete connection');
+  const busy = deleteAction.execution.status === 'pending';
+  const title = props.t('plugins.channels.surface.delete', 'Delete connection');
   return (
-    <Stack testID="channels-connection-lifecycle-controls" gap="small">
-      {mayRepairEndpointRetarget ? (
-        <Button
-          testID="channels-connection-repair-endpoint"
-          title={repairBusy
-            ? props.t('plugins.channels.surface.repairingEndpointRetarget', 'Repairing…')
-            : repairTitle}
-          accessibilityLabel={repairTitle}
-          busy={repairBusy}
-          disabled={repairBusy
-            || abandonAction.execution.status === 'outcomeUnknown'}
-          onPress={() => { void repairEndpointRetarget(); }}
-        />
-      ) : null}
-      {mayRepairEndpointRetarget && abandonAction.execution.status === 'error' ? (
-        <Banner
-          testID="channels-connection-endpoint-repair-error"
-          tone="warning"
-          title={props.t(
-            'plugins.channels.surface.endpointRepairFailedTitle',
-            'Could not move the delivery target yet',
-          )}
-          description={endpointRetargetOwedDescription(props.t)}
-          action={(
-            <Action.Refresh
-              title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-              onRefresh={props.onRefresh}
-            />
-          )}
-        />
-      ) : null}
+    <Stack testID="channels-connection-lifecycle-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
       <Button
-        testID={mayAbandon ? 'channels-connection-accept-loss' : 'channels-connection-delete'}
-        // Both end something for good, so neither may read as the detail's primary action.
+        testID="channels-connection-delete"
         variant="destructive"
         title={busy
-          ? mayAbandon
-            ? props.t('plugins.channels.surface.acceptingPossibleLoss', 'Accepting…')
-            : props.t('plugins.channels.surface.deleting', 'Deleting…')
+          ? props.t('plugins.channels.surface.deleting', 'Deleting…')
           : title}
         accessibilityLabel={title}
         busy={busy}
         disabled={busy || outcomeUnknown}
         onPress={() => { void execute(); }}
       />
-      {activeAction.execution.status === 'error' ? (
+      {deleteAction.execution.status === 'error' ? (
         <Banner
           testID="channels-connection-lifecycle-error"
           tone="danger"
           title={props.t(
-            mayAbandon
-              ? 'plugins.channels.surface.acceptLossFailedTitle'
-              : 'plugins.channels.surface.deleteFailedTitle',
-            mayAbandon ? 'Could not accept possible loss' : 'Could not start connection deletion',
+            'plugins.channels.surface.deleteFailedTitle',
+            'Could not start connection deletion',
           )}
           description={props.t(
             'plugins.channels.surface.deleteFailedDescription',
@@ -10951,7 +10957,10 @@ function ConnectionTransferControls(props: Readonly<{
       ? props.connection.selectedTransport
       : 'checkpointedPull',
   );
-  const [selectionUnavailable, setSelectionUnavailable] = React.useState(false);
+  const [selectionUnavailable, setSelectionUnavailable] = React.useState<boolean | Readonly<{
+    refusal: ProviderSelectionRefusal;
+    operation: ProviderSetupOperation;
+  }>>(false);
   const [preparedPresentation, setPreparedPresentation] = React.useState<PreparedConnectionPresentation | undefined>();
   const [transferFailed, setTransferFailed] = React.useState(false);
   const [endpointSetupRequired, setEndpointSetupRequired] = React.useState<EndpointSetupPresentation | undefined>();
@@ -10995,9 +11004,7 @@ function ConnectionTransferControls(props: Readonly<{
     [props.connection.providerPluginId, props.targetPluginId, surface.targetedContributions],
   );
   const supportsActionInputSelection = hostApi.version().methods.includes('selectActionInput');
-  const transferBlocked = props.connection.deletionState !== 'none'
-    || (props.connection.attention.oldTransportStopUnconfirmed
-      && !props.connection.attention.acceptedPossibleLoss);
+  const transferBlocked = props.connection.deletionState !== 'none';
   const transferOutcomeUnknown = transferAction.execution.status === 'outcomeUnknown';
   // An ambiguous endpoint ensure admits only a deliberate second Confirm:
   // provider and transport identity stay frozen around the retained
@@ -11144,12 +11151,14 @@ function ConnectionTransferControls(props: Readonly<{
         const selectionLifetime = new AbortController();
         selectedProviderSetupLifetimeRef.current = selectionLifetime;
         selection = await hostApi.selectActionInput({ operation }, { signal: selectionLifetime.signal });
-      } catch {
+      } catch (error) {
         retireSelectedProviderSetup();
-        if (mountedRef.current && !props.signal.aborted) setSelectionUnavailable(true);
+        if (mountedRef.current && !props.signal.aborted) {
+          setSelectionUnavailable({ refusal: providerSelectionRefusal(error), operation });
+        }
         return;
       }
-      if (selection.kind !== 'submitted' || props.signal.aborted || !mountedRef.current) {
+      if (!isSubmittedProviderSetupSelection(selection) || props.signal.aborted || !mountedRef.current) {
         retireSelectedProviderSetup();
         return;
       }
@@ -11218,7 +11227,6 @@ function ConnectionTransferControls(props: Readonly<{
     const parsedInput = ConversationConnectionTransferInputV1Schema.safeParse({
       connectionId: props.connection.connectionId,
       expectedRevision: props.connection.revision,
-      expectedAuthorityEpoch: props.connection.authorityEpoch,
       providerSelection: selection.selection,
       providerSetupInput: selection.input,
       credentialRef: selection.connectedAccount.kind === 'selected'
@@ -11323,6 +11331,8 @@ function ConnectionTransferControls(props: Readonly<{
       }
       setEndpointSetupRequired(setupRequired.data);
     }
+    const registrationSecret = ensured.result.oneTimeGeneratedSecret ?? retained.registrationSecret;
+    retainedEndpointEnsureRef.current = { ...retained, registrationSecret };
     // The one selected Connected Account stays purpose-bound through the
     // continuation too. Dropping the carrier here would make the continuation
     // an unselected invocation of the same mounted transfer attempt.
@@ -11331,6 +11341,7 @@ function ConnectionTransferControls(props: Readonly<{
       endpointContinuation: {
         connectionId: retained.connectionId,
         webhookEndpointId: ensured.result.webhookEndpointId,
+        ...(registrationSecret === undefined ? {} : { registrationSecret }),
       },
     }, { signal: props.signal, selectedActionInput });
     if (!mountedRef.current || props.signal.aborted) return;
@@ -11367,7 +11378,7 @@ function ConnectionTransferControls(props: Readonly<{
   if (!supportsActionInputSelection || operations.length === 0 || transferBlocked) return null;
 
   return (
-    <Stack testID="channels-connection-transfer-controls" gap="small">
+    <Stack testID="channels-connection-transfer-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
       <Button
         testID="channels-connection-transfer-open"
         title={props.t('plugins.channels.surface.connectionTransfer', 'Transfer connection')}
@@ -11468,7 +11479,20 @@ function ConnectionTransferControls(props: Readonly<{
               t={props.t}
             />
           )}
-          {selectionUnavailable ? (
+          {typeof selectionUnavailable === 'object' ? (
+            <ProviderSelectionRefusalState
+              testIDPrefix="channels-connection-transfer-selection"
+              refusal={selectionUnavailable.refusal}
+              title={props.t('plugins.channels.surface.connectionTransferUnavailableTitle', 'Connection transfer is unavailable')}
+              staleDescription={props.t(
+                'plugins.channels.surface.connectionTransferUnavailableDescription',
+                'Refresh connection details and make a new provider selection before trying again.',
+              )}
+              onRetry={() => selectProvider(selectionUnavailable.operation)}
+              onRefresh={props.onRefresh}
+              t={props.t}
+            />
+          ) : selectionUnavailable ? (
             <Banner
               testID="channels-connection-transfer-selection-unavailable"
               tone="warning"
@@ -11546,8 +11570,8 @@ function ConnectionTransferControls(props: Readonly<{
 }
 
 /**
- * A blocked poll is the one connection-level recovery that clears existing
- * custody locally. The Action owns its exact revision/epoch CAS and never
+ * A blocked receive attempt uses the existing connection-level recovery to
+ * clear its failure locally. The Action operates on the saved connection and never
  * invokes a provider from this management surface.
  */
 function ConnectionPollRetryControls(props: Readonly<{
@@ -11569,16 +11593,13 @@ function ConnectionPollRetryControls(props: Readonly<{
     onReconciled: retryAction.reset,
   });
   const retry = React.useCallback(async () => {
-    if (props.connection.attention.ingressConflict !== null
-      || props.connection.attention.pollFailure?.phase !== 'blocked'
+    if (props.connection.attention.pollFailure?.phase !== 'blocked'
       || retryAction.execution.status === 'pending'
       || retryAction.execution.status === 'outcomeUnknown') {
       return;
     }
     const settled = await retryAction.execute({
       connectionId: props.connection.connectionId,
-      expectedRevision: props.connection.revision,
-      authorityEpoch: props.connection.authorityEpoch,
     });
     if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
       props.onRefresh();
@@ -11586,20 +11607,19 @@ function ConnectionPollRetryControls(props: Readonly<{
   }, [props.connection, props.onRefresh, retryAction]);
 
   if (
-    props.connection.attention.ingressConflict !== null
-    || props.connection.attention.pollFailure?.phase !== 'blocked'
+    props.connection.attention.pollFailure?.phase !== 'blocked'
   ) return null;
 
   const busy = retryAction.execution.status === 'pending';
   return (
-    <Stack testID="channels-poll-retry-controls" gap="small">
+    <Stack testID="channels-poll-retry-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
       <Button
         testID="channels-connection-poll-retry"
         variant={props.primary === true ? 'primary' : 'secondary'}
         title={busy
-          ? props.t('plugins.channels.surface.pollRetrying', 'Retrying polling…')
-          : props.t('plugins.channels.surface.pollRetry', 'Retry polling')}
-        accessibilityLabel={props.t('plugins.channels.surface.pollRetry', 'Retry polling')}
+          ? props.t('plugins.channels.surface.pollRetrying', 'Retrying…')
+          : props.t('plugins.channels.surface.pollRetry', 'Retry connection')}
+        accessibilityLabel={props.t('plugins.channels.surface.pollRetry', 'Retry connection')}
         busy={busy}
         disabled={busy || outcomeUnknown}
         onPress={retry}
@@ -11608,7 +11628,7 @@ function ConnectionPollRetryControls(props: Readonly<{
         <Banner
           testID="channels-poll-retry-error"
           tone="warning"
-          title={props.t('plugins.channels.surface.pollRetryFailedTitle', 'Could not retry polling')}
+          title={props.t('plugins.channels.surface.pollRetryFailedTitle', 'Could not retry this connection')}
           description={retryAction.execution.message}
           action={(
             <Action.Refresh
@@ -11622,7 +11642,7 @@ function ConnectionPollRetryControls(props: Readonly<{
         <Banner
           testID="channels-poll-retry-outcome-unknown"
           tone="warning"
-          title={props.t('plugins.channels.surface.pollRetryUnknownTitle', 'Could not confirm the polling retry')}
+          title={props.t('plugins.channels.surface.pollRetryUnknownTitle', 'Could not confirm the retry')}
           description={props.t(
             'plugins.channels.surface.pollRetryUnknownDescription',
             'The retry may already be scheduled. Refresh connection details before trying again.',
@@ -11685,8 +11705,7 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
     | undefined
   >();
   const retestable = props.connection.enabled
-    && props.connection.deletionState === 'none'
-    && !props.connection.attention.oldTransportStopUnconfirmed;
+    && props.connection.deletionState === 'none';
   const retest = React.useCallback(async () => {
     if (!retestable
       || retestAction.execution.status === 'pending'
@@ -11696,8 +11715,6 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
     setVerdict(undefined);
     const settled = await retestAction.execute({
       connectionId: props.connection.connectionId,
-      expectedRevision: props.connection.revision,
-      authorityEpoch: props.connection.authorityEpoch,
     });
     if (settled.status === 'success') {
       const parsed = ConversationConnectionRetestResultV1Schema.safeParse(settled.result);
@@ -11715,9 +11732,7 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
       props.onRefresh();
     }
   }, [
-    props.connection.authorityEpoch,
     props.connection.connectionId,
-    props.connection.revision,
     props.onRefresh,
     retestable,
     retestAction,
@@ -11791,7 +11806,7 @@ function ConnectionRetestControls(props: ConnectionRetestProps): React.ReactElem
   const { retestable, busy, outcomeUnknown, retest, feedback } = useConnectionRetest(props);
   if (!retestable) return null;
   return (
-    <Stack testID="channels-connection-retest-controls" gap="small">
+    <Stack testID="channels-connection-retest-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
       <Button
         testID="channels-connection-retest"
         variant={props.primary === true ? 'primary' : 'secondary'}
@@ -11874,7 +11889,7 @@ function ingressAttentionConversationName(
   connections: readonly ChannelsConnection[],
   t: Translate,
 ): string {
-  const bindingId = row.kind === 'occurrenceConflict' ? undefined : row.bindingId;
+  const bindingId = row.bindingId;
   // Until the binding read settles, a linked conversation is not yet known to be missing.
   if (bindingId !== undefined && bindings === undefined) {
     return t('plugins.channels.surface.bindingEndpointFallback', 'External conversation');
@@ -11892,22 +11907,14 @@ function ingressAttentionConversationName(
 }
 
 function IngressAttentionControls(props: Readonly<{
-  signal: AbortSignal;
+  attentionRows: ReturnType<typeof useIngressAttentionRows>;
   recoveryActionsAvailable: boolean;
   /** The page's binding and connection reads, which name the conversation each saved input belongs to; `undefined` while the binding read is pending. */
   bindings: readonly ChannelsBinding[] | undefined;
   connections: readonly ChannelsConnection[];
   t: Translate;
 }>): React.ReactElement | null {
-  const dataClient = usePluginUiDataClient();
-  const collection = React.useMemo(
-    () => dataClient.collection(CHANNEL_STATE_COLLECTION),
-    [dataClient],
-  );
-  const attentionRows = useIngressAttentionRows({
-    collection,
-    signal: props.signal,
-  });
+  const { attentionRows } = props;
   const retryAction = useExecutePluginAction(
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressRetry,
   );
@@ -11987,12 +11994,7 @@ function IngressAttentionControls(props: Readonly<{
           const busy = row.kind === 'blocked'
             && retryAction.execution.status === 'pending'
             && activeObligationId === row.obligationId;
-          const happened = row.kind === 'occurrenceConflict'
-            ? props.t(
-              'plugins.channels.surface.ingressAttentionOccurrenceConflict',
-              'An incoming occurrence has contradictory evidence.',
-            )
-            : row.kind === 'terminal'
+          const happened = row.kind === 'terminal'
               ? ingressTerminalAttentionLabel(row, props.t)
               : `${props.t(
                 'plugins.channels.surface.ingressAttentionAttemptCountPrefix',
@@ -12016,7 +12018,7 @@ function IngressAttentionControls(props: Readonly<{
               testID={`channels-ingress-attention-${rowId}`}
               title={conversation}
               subtitle={happened}
-              {...(row.kind === 'occurrenceConflict' ? {} : { detail: formatEventTime(row.updatedAt, props.t) })}
+              detail={formatEventTime(row.updatedAt, props.t)}
               {...(row.kind === 'blocked' && retryRecommended ? {
                 accessoryOutsidePressable: true,
                 accessory: (
@@ -12190,7 +12192,7 @@ function deliveryDecisionExplanation(state: DeliveryDecisionState, t: Translate)
   if (state === 'archiveRecoverable') {
     return t(
       'plugins.channels.surface.deliveryResolutionArchivedExplanation',
-      'The provider confirmed these were not sent because the destination is archived. Unarchive it, then send again.',
+      'The destination is archived, so this delivery was not sent. Unarchive it or choose another destination for future replies.',
     );
   }
   return state === 'partial'
@@ -12422,25 +12424,7 @@ function ConnectionDeliveryResolutionControls(props: Readonly<{
                 {row.state === 'archiveRecoverable' || row.acceptedPartCount > 0 ? null : (
                   <Text tone="secondary" value={acceptedFact} />
                 )}
-                {recommendation === undefined ? null : row.state === 'archiveRecoverable' ? (
-                  // Not ambiguous: the provider proved no effect, so the recovery is to send again
-                  // once the owner unarchived the destination.
-                  <Row gap="small" wrap>
-                    <Button
-                      testID={`channels-delivery-resolution-retry-${row.custodyId}`}
-                      title={busy
-                        ? props.t('plugins.channels.surface.deliveryResolutionRetrying', 'Retrying…')
-                        : props.t('plugins.channels.surface.deliveryResolutionRetryAfterUnarchive', 'Unarchived it — send again')}
-                      accessibilityLabel={`${props.t(
-                        'plugins.channels.surface.deliveryResolutionRetryAfterUnarchive',
-                        'Unarchived it — send again',
-                      )} (${deliveryRowName(row)})`}
-                      busy={busy}
-                      disabled={actionUnavailable}
-                      onPress={() => resolve(row, 'retryAfterUnarchive')}
-                    />
-                  </Row>
-                ) : (
+                {recommendation === undefined || row.state === 'archiveRecoverable' ? null : (
                   <Stack gap="small">
                     {row.createdThreadEndpointRequired === undefined ? null : (
                       <Text
@@ -12676,7 +12660,6 @@ function ProviderSetupPicker(props: Readonly<{
   const [remediationSelection, setRemediationSelection] = React.useState<
     SelectedProviderSetupRemediationActionInput | undefined
   >();
-  const [createValidationIssue, setCreateValidationIssue] = React.useState<string | undefined>();
   const selectionPendingRef = React.useRef(false);
   const remediationSelectionPendingRef = React.useRef(false);
   /**
@@ -12723,7 +12706,6 @@ function ProviderSetupPicker(props: Readonly<{
     prepareAction.reset();
     retireSelectedProviderSetup();
     setPreparedConnection(undefined);
-    setCreateValidationIssue(undefined);
     setRemediationSetupOperation(undefined);
     setRemediationSelection(undefined);
     setEndpointContinuation(undefined);
@@ -12740,7 +12722,6 @@ function ProviderSetupPicker(props: Readonly<{
     createAction.reset();
     retireSelectedProviderSetup();
     setPreparedConnection(undefined);
-    setCreateValidationIssue(undefined);
     setRemediationSetupOperation(undefined);
     setRemediationSelection(undefined);
     setEndpointContinuation(undefined);
@@ -12807,7 +12788,7 @@ function ProviderSetupPicker(props: Readonly<{
     // dispatch makes the UI's currentness contract explicit and avoids a
     // provider-side mutation attempt after a snapshot revision.
     setRemediationSelection(undefined);
-    setFeedback('remediationUnavailable');
+    setFeedback('selectionUnavailable');
   }, [remediationOperations, remediationSelection]);
 
   const prepareSelectedProviderSetup = React.useCallback(async (
@@ -12848,7 +12829,6 @@ function ProviderSetupPicker(props: Readonly<{
           overlapSafety,
           replayContinuity,
           outboundTextLimit,
-          recommendedMaximumObservationAgeMs,
           setupGuidance,
         } = prepared.data;
         setRemediationSetupOperation(undefined);
@@ -12864,7 +12844,6 @@ function ProviderSetupPicker(props: Readonly<{
               : null,
             supportedTransports,
             selectedTransport,
-            maximumObservationAgeMs: String(recommendedMaximumObservationAgeMs ?? DEFAULT_CONVERSATION_OBSERVATION_AGE_MS),
             presentation: {
               providerDisplayName: resolveProviderDisplayName(operation.contributor.pluginId)
                 ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider'),
@@ -12913,7 +12892,6 @@ function ProviderSetupPicker(props: Readonly<{
       setActiveOperationKey(operationKey);
       setFeedback(undefined);
       setPreparedConnection(undefined);
-      setCreateValidationIssue(undefined);
       setRemediationSetupOperation(undefined);
       setRemediationSelection(undefined);
       setEndpointContinuation(undefined);
@@ -12929,16 +12907,16 @@ function ProviderSetupPicker(props: Readonly<{
           { operation, ...(draft === undefined ? {} : { draft }) },
           { signal: selectionLifetime.signal },
         );
-      } catch {
+      } catch (error) {
         if (mountedRef.current && !props.signal.aborted) {
-          setFeedback('selectionUnavailable');
+          setFeedback({ kind: 'selectionRefused', refusal: providerSelectionRefusal(error), operation, phase: 'setup' });
         }
         if (selectedProviderSetupLifetimeRef.current === selectionLifetime) {
           retireSelectedProviderSetup();
         }
         return;
       }
-      if (selection.kind !== 'submitted' || props.signal.aborted || !mountedRef.current) {
+      if (!isSubmittedProviderSetupSelection(selection) || props.signal.aborted || !mountedRef.current) {
         if (selectedProviderSetupLifetimeRef.current === selectionLifetime) {
           retireSelectedProviderSetup();
         }
@@ -12997,13 +12975,13 @@ function ProviderSetupPicker(props: Readonly<{
           { operation: remediationOperation },
           { signal: props.signal },
         );
-      } catch {
+      } catch (error) {
         if (mountedRef.current && !props.signal.aborted) {
-          setFeedback('remediationUnavailable');
+          setFeedback({ kind: 'selectionRefused', refusal: providerSelectionRefusal(error), operation: remediationOperation, phase: 'remediation' });
         }
         return;
       }
-      if (selection.kind !== 'submitted' || props.signal.aborted || !mountedRef.current) return;
+      if (!isSubmittedProviderSetupSelection(selection) || props.signal.aborted || !mountedRef.current) return;
       setRemediationSelection({ operation: remediationOperation, result: selection });
     } finally {
       remediationSelectionPendingRef.current = false;
@@ -13085,13 +13063,6 @@ function ProviderSetupPicker(props: Readonly<{
     });
   }, []);
 
-  const onObservationAgeChange = React.useCallback((maximumObservationAgeMs: string) => {
-    setPreparedConnection((current) => (
-      current === undefined ? current : { ...current, maximumObservationAgeMs }
-    ));
-    setCreateValidationIssue(undefined);
-  }, []);
-
   const createConnection = React.useCallback(async () => {
     if (preparedConnection === undefined
       || props.signal.aborted
@@ -13103,21 +13074,6 @@ function ProviderSetupPicker(props: Readonly<{
       || endpointEnsurePending) {
       return;
     }
-    const maximumObservationAgeMs = validObservationAge(preparedConnection.maximumObservationAgeMs);
-    if (maximumObservationAgeMs === undefined) {
-      setCreateValidationIssue(`${props.t(
-        'plugins.channels.surface.observationAgeInvalid',
-        'Enter a whole number within the allowed observation-age range.',
-      )} ${props.t('plugins.channels.surface.observationAgeRange', 'Choose a value from')} ${formatObservationAge(
-        MIN_CONVERSATION_OBSERVATION_AGE_MS,
-        props.t,
-      )} ${props.t('plugins.channels.surface.through', 'through')} ${formatObservationAge(
-        MAX_CONVERSATION_OBSERVATION_AGE_MS,
-        props.t,
-      )}.`);
-      return;
-    }
-    setCreateValidationIssue(undefined);
     const readSettledCreateResult = (
       settled: Extract<PluginActionExecution, Readonly<{ status: 'success' }>>,
     ): Readonly<{ kind: 'created' | 'rejoined'; connectionId: string }>
@@ -13225,6 +13181,7 @@ function ProviderSetupPicker(props: Readonly<{
           const ensuredDraft: ConnectionEndpointContinuation = {
             ...continuedDraft,
             webhookEndpointId: ensured.result.webhookEndpointId,
+            registrationSecret: ensured.result.oneTimeGeneratedSecret ?? continuedDraft.registrationSecret,
           };
           if (retainEndpointSetupIfNeeded(ensured.result)) {
             setEndpointContinuation(ensuredDraft);
@@ -13249,10 +13206,10 @@ function ProviderSetupPicker(props: Readonly<{
         providerSetupInput: preparedConnection.providerSetupInput,
         credentialRef: preparedConnection.credentialRef,
         selectedTransport: preparedConnection.selectedTransport,
-        maximumObservationAgeMs,
         endpointContinuation: {
           connectionId: continuedDraft.connectionId,
           webhookEndpointId,
+          ...(continuedDraft.registrationSecret === undefined ? {} : { registrationSecret: continuedDraft.registrationSecret }),
         },
       }, { signal: props.signal, selectedActionInput });
       if (!mountedRef.current || props.signal.aborted) return;
@@ -13280,7 +13237,6 @@ function ProviderSetupPicker(props: Readonly<{
       providerSetupInput: preparedConnection.providerSetupInput,
       credentialRef: preparedConnection.credentialRef,
       selectedTransport: preparedConnection.selectedTransport,
-      maximumObservationAgeMs,
     } as const;
     const executionOptions = {
       signal: props.signal,
@@ -13324,7 +13280,6 @@ function ProviderSetupPicker(props: Readonly<{
         },
       };
       setEndpointContinuation(draft);
-      setCreateValidationIssue(undefined);
       setFeedback(undefined);
       setEndpointEnsurePending(true);
       try {
@@ -13349,6 +13304,7 @@ function ProviderSetupPicker(props: Readonly<{
         const ensuredDraft: ConnectionEndpointContinuation = {
           ...draft,
           webhookEndpointId: ensured.result.webhookEndpointId,
+          registrationSecret: ensured.result.oneTimeGeneratedSecret ?? draft.registrationSecret,
         };
         if (retainEndpointSetupIfNeeded(ensured.result)) {
           setEndpointContinuation(ensuredDraft);
@@ -13367,6 +13323,7 @@ function ProviderSetupPicker(props: Readonly<{
           endpointContinuation: {
             connectionId: continuedDraft.connectionId,
             webhookEndpointId,
+            ...(continuedDraft.registrationSecret === undefined ? {} : { registrationSecret: continuedDraft.registrationSecret }),
           },
         }, { signal: props.signal, selectedActionInput });
         if (!mountedRef.current || props.signal.aborted) return;
@@ -13475,15 +13432,19 @@ function ProviderSetupPicker(props: Readonly<{
           );
         })}
       </ItemGroup>
-      {feedback === 'selectionUnavailable' ? (
-        <Banner
-          testID="channels-provider-setup-selection-unavailable"
-          tone="warning"
+      {feedback === 'selectionUnavailable' || typeof feedback === 'object' ? (
+        <ProviderSelectionRefusalState
+          testIDPrefix="channels-provider-setup-selection"
+          refusal={typeof feedback === 'object' ? feedback.refusal : { kind: 'stale' }}
           title={props.t('plugins.channels.surface.providerSetupUnavailableTitle', 'Provider setup is unavailable')}
-          description={props.t(
+          staleDescription={props.t(
             'plugins.channels.surface.providerSetupUnavailableDescription',
             'The available provider selection is no longer current. Refresh this page and try again.',
           )}
+          onRetry={() => typeof feedback === 'object' && (feedback.phase === 'setup'
+            ? selectProvider(feedback.operation) : selectProviderRemediation())}
+          onRefresh={props.onRefresh}
+          t={props.t}
         />
       ) : null}
       {feedback === 'preparationUnavailable' ? (
@@ -13646,37 +13607,7 @@ function ProviderSetupPicker(props: Readonly<{
                 detail={transportOutcomeLabel(preparedConnection.selectedTransport, props.t)}
               />
             )}
-            <Item
-              title={props.t('plugins.channels.surface.maximumObservationAge', 'Maximum observation age')}
-              subtitle={props.t(
-                'plugins.channels.surface.maximumObservationAgeDescription',
-                'Accept incoming observations no older than this limit.',
-              )}
-              fieldAccessory
-              accessoryOutsidePressable
-              accessory={(
-                <Form.Select
-                  testID="channels-provider-setup-observation-age"
-                  presentation="field"
-                  label={props.t('plugins.channels.surface.maximumObservationAge', 'Maximum observation age')}
-                  options={durationPresetOptions(
-                    OBSERVATION_AGE_PRESETS_MS,
-                    preparedConnection.maximumObservationAgeMs,
-                    props.t,
-                  )}
-                  value={preparedConnection.maximumObservationAgeMs}
-                  onChange={(next) => {
-                    const selected = readActionInputOptionValue(next);
-                    if (typeof selected === 'string') onObservationAgeChange(selected);
-                  }}
-                  disabled={actionUnavailable}
-                />
-              )}
-            />
           </ItemGroup>
-          {createValidationIssue === undefined ? null : (
-            <Status testID="channels-provider-setup-observation-age-issue" tone="danger" label={createValidationIssue} />
-          )}
           <Button
             testID="channels-provider-setup-create"
             title={createAction.execution.status === 'pending'
@@ -13903,9 +13834,11 @@ function ProviderSetupGuidanceSteps(props: Readonly<{
 
 function ConnectionsContent(props: Readonly<{
   connections: readonly ChannelsConnection[];
+  ingressAttention: ReturnType<typeof useIngressAttentionRows>;
   /** The page's linked conversations; delivery decisions are grouped and named by them. */
   bindingPresentations: readonly BindingPresentation[];
   connectionState: 'ready' | 'loading' | 'error';
+  connectionErrorDescription?: string;
   signal: AbortSignal;
   targetPluginId?: string;
   resource: ResourcePresentation;
@@ -13937,11 +13870,23 @@ function ConnectionsContent(props: Readonly<{
     setPendingDeletedConnectionId(connectionId);
     setAnnounceDeletedConnection(false);
   }, []);
-  const renderConnectionRow = (connection: ChannelsConnection) => (
-    props.accountLocalPolicy === undefined ? (
+  const twinIdentities = React.useMemo(() => connectionTwinIdentities(props.connections), [props.connections]);
+  const unverifiedGithubConnections = React.useMemo(() => new Set(props.ingressAttention.rows?.flatMap((row) =>
+    row.kind === 'terminal' && row.reason === 'repositoryWriteAccessUnknown' ? [row.connectionId] : [],
+  )), [props.ingressAttention.rows]);
+  const refreshConnections = () => {
+    props.onRefresh();
+    props.ingressAttention.refresh();
+  };
+  const renderConnectionRow = (connection: ChannelsConnection) => {
+    const twinIdentity = twinIdentities.get(connection.connectionId);
+    const showGithubPermissionRefusal = unverifiedGithubConnections.has(connection.connectionId);
+    return props.accountLocalPolicy === undefined ? (
       <ConnectionRow
         key={connection.connectionId}
         connection={connection}
+        showGithubPermissionRefusal={showGithubPermissionRefusal}
+        {...(twinIdentity === undefined ? {} : { twinIdentity })}
         bindings={bindings}
         expanded={connection.connectionId === props.expandedConnectionId}
         signal={props.signal}
@@ -13958,6 +13903,8 @@ function ConnectionsContent(props: Readonly<{
         collection={props.accountLocalPolicy.collection}
         deliveriesCollection={props.accountLocalPolicy.deliveriesCollection}
         connection={connection}
+        showGithubPermissionRefusal={showGithubPermissionRefusal}
+        {...(twinIdentity === undefined ? {} : { twinIdentity })}
         bindings={bindings}
         expanded={connection.connectionId === props.expandedConnectionId}
         signal={props.signal}
@@ -13967,8 +13914,8 @@ function ConnectionsContent(props: Readonly<{
         onRefresh={props.onRefresh}
         t={props.t}
       />
-    )
-  );
+    );
+  };
 
   React.useEffect(() => {
     if (pendingDeletedConnectionId === undefined
@@ -13997,7 +13944,7 @@ function ConnectionsContent(props: Readonly<{
           <Action.Refresh
             testID="channels-resource-refresh"
             title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-            onRefresh={props.onRefresh}
+            onRefresh={refreshConnections}
           />
         )}
       >
@@ -14025,10 +13972,11 @@ function ConnectionsContent(props: Readonly<{
             <ErrorState
               testID="channels-connections-error"
               title={props.t('plugins.channels.surface.errorTitle', 'Connection details are unavailable')}
-              description={props.t(
+              description={props.connectionErrorDescription ?? hostRefusalDescription(props.resource.error, props.t(
                 'plugins.channels.surface.errorDescription',
                 'Refresh to try reading the current Account connection policy again.',
-              )}
+              ))}
+              details={hostRefusalDetails(props.resource.error)}
               action={(
                 <Action.Refresh
                   testID="channels-connections-retry"
@@ -14153,7 +14101,7 @@ function useDaemonChannelsResources(t: Translate) {
           kind: 'error',
           description: t(
             'plugins.channels.surface.bindingsErrorDescription',
-            'Refresh to try reading the current Account binding policy again.',
+            'Happier couldn’t read your linked conversations.',
           ),
         };
   return {
@@ -14163,6 +14111,8 @@ function useDaemonChannelsResources(t: Translate) {
     connectionsResource,
     bindingsResource: bindingsResourcePresentation,
     connectionState,
+    connectionErrorDescription: parsedConnections?.kind === 'invalid'
+      ? parseResourceErrorMessage(parsedConnections.reason, t) : undefined,
     bindingsSectionState,
     refreshBindings,
     refreshConnections: refresh,
@@ -14178,13 +14128,18 @@ function useDaemonChannelsResources(t: Translate) {
 function DaemonChannelsSurface(props: Readonly<{
   signal: AbortSignal;
   targetPluginId: string;
+  subPath: string | undefined;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const hostApi = usePluginHostApi();
   const channels = useDaemonChannelsResources(t);
+  const hasIngressAttentionDemand = channels.connections.length > 0
+    || channels.connectionState === 'error'
+    || channels.connectionsResource.error !== undefined;
+  const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
   const refresh = channels.refreshConnections;
-  const [expandedConnectionId, setExpandedConnectionId] = React.useState<string | undefined>();
+  const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
   const [pendingBindingConnectionId, setPendingBindingConnectionId] = React.useState<string | undefined>();
   const [bindingCreateRequest, setBindingCreateRequest] = React.useState<
     Readonly<{ connectionId: string; requestId: number }> | undefined
@@ -14213,28 +14168,37 @@ function DaemonChannelsSurface(props: Readonly<{
   // A finished pairing continues into review on the conversation's page, the
   // one owner of reviewing and turning on a saved binding.
   const onPairingCompleted = React.useCallback((bindingId: string) => {
-    openConversation(`${bindingId}/edit`);
+    openConversation(channelsJustLinkedSubPath(bindingId, true));
+  }, [openConversation]);
+  const openCreatedConversation = React.useCallback((bindingId: string) => {
+    openConversation(channelsJustLinkedSubPath(bindingId, false));
   }, [openConversation]);
   // A router's threads are part of its one linked conversation, not more of them.
   const bindingCount = channels.presentations.filter((presentation) => presentation.binding.parentBindingId === undefined).length;
 
   return (
     <Screen testID="channels-surface" safeArea>
-      <ScrollArea contentContainerStyle={{ padding: theme.spacing.large, paddingBottom: theme.spacing.large * 2 }}>
+      {/* The host page column owns the side and top edges, so the header sits where the page's loading identity drew it. */}
+      <ScrollArea contentContainerStyle={{ paddingBottom: theme.spacing.large * 2 }}>
         <Stack gap="large" testID="channels-settings-content">
-          <Stack gap="small">
-            <Heading level={1} value={t('plugins.channels.surface.title', 'Conversation Channels')} />
-            <Text
-              value={t(
-                'plugins.channels.settings.description',
-                'Each connection is one bot, used by every conversation linked through it. Linked conversations are managed in Channels.',
-              )}
-            />
-          </Stack>
+          {/* The page names itself the way Settings and its loading identity do (the mark, the page title, Run on in
+              its row), so nothing moves or renames when the surface arrives. */}
+          <PageHeader
+            testID="channels-settings-header"
+            title={t('plugins.channels.page.title', 'Channels')}
+            description={t(
+              'plugins.channels.settings.description',
+              'Each connection is one bot, used by every conversation linked through it. Linked conversations are managed in Channels.',
+            )}
+            leading={<BrandMark size="medium" externallyLabelled />}
+            actionsLayout="hang"
+          />
           <ConnectionsContent
+            ingressAttention={ingressAttention}
             connections={channels.connections}
             bindingPresentations={channels.presentations}
             connectionState={channels.connectionState}
+            connectionErrorDescription={channels.connectionErrorDescription}
             signal={props.signal}
             targetPluginId={props.targetPluginId}
             resource={channels.connectionsResource}
@@ -14278,15 +14242,16 @@ function DaemonChannelsSurface(props: Readonly<{
                 signal={props.signal}
                 onRefresh={channels.refreshBindings}
                 onPairingCompleted={onPairingCompleted}
-                onOpenCreated={openConversation}
+                onOpenCreated={openCreatedConversation}
                 openRequest={bindingCreateRequest}
                 onOpenConsumed={onBindingCreateOpened}
+                onManageConnection={setExpandedConnectionId}
                 t={t}
               />
             ) : null}
           </ItemGroup>
           <IngressAttentionControls
-            signal={props.signal}
+            attentionRows={ingressAttention}
             recoveryActionsAvailable
             bindings={channels.bindingsSectionState.kind === 'ready' ? channels.bindings : undefined}
             connections={channels.connections}
@@ -14302,14 +14267,14 @@ function DaemonChannelsSurface(props: Readonly<{
 function DaemonChannelsPageSurface(props: Readonly<{
   signal: AbortSignal;
   subPath: string | undefined;
+  targetPluginId: string;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const channels = useDaemonChannelsResources(t);
   const refreshBindings = channels.refreshBindings;
   const refreshConnections = channels.refreshConnections;
-  const refreshPage = React.useCallback(() => {
-    refreshBindings();
-    refreshConnections();
+  const refreshPage = React.useCallback(async () => {
+    await Promise.all([refreshBindings(), refreshConnections()]);
   }, [refreshBindings, refreshConnections]);
   const location = React.useMemo(() => readChannelsPageLocation(props.subPath), [props.subPath]);
   return (
@@ -14323,6 +14288,7 @@ function DaemonChannelsPageSurface(props: Readonly<{
       connectionsState={channels.connectionState}
       connectionsResource={channels.connectionsResource}
       onRefreshConnections={channels.refreshConnections}
+      targetPluginId={props.targetPluginId}
       signal={props.signal}
       t={t}
     />
@@ -14369,10 +14335,12 @@ function sessionBindingAttentionTitle(
         'plugins.channels.session.attentionBindingDisabled',
         'This conversation is paused',
       );
+    case 'deliveryFailed':
+      return t('plugins.channels.session.attentionDeliveryFailed', 'A delivery needs attention');
     case 'transcriptHistoryGap':
       return t(
-        'plugins.channels.session.attentionTranscriptHistoryGap',
-        'This conversation needs a new transcript baseline',
+        'plugins.channels.surface.historyGapTitle',
+        'Conversation history may be incomplete',
       );
   }
 }
@@ -14439,13 +14407,13 @@ function OpenInChannelsAction(props: Readonly<{
   );
 }
 
-function SessionProjectionGapRecoveryAction(props: Readonly<{
+function SessionProjectionNoticeDismissAction(props: Readonly<{
   attention: ConversationSessionBindingAttentionV1;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
   const action = useExecutePluginAction(
-    CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionBaselineAccept,
+    CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionNoticeDismiss,
   );
   const busy = action.execution.status === 'pending';
   const accept = React.useCallback(async () => {
@@ -14463,14 +14431,14 @@ function SessionProjectionGapRecoveryAction(props: Readonly<{
   return (
     <Stack gap="small">
       <Button
-        testID={`channels-session-transcript-baseline-accept:${props.attention.bindingId}`}
+        testID={`channels-session-transcript-notice-dismiss:${props.attention.bindingId}`}
         variant="secondary"
         title={busy
-          ? props.t('plugins.channels.session.transcriptBaselineAccepting', 'Accepting baseline…')
-          : props.t('plugins.channels.session.continueFromHere', 'Continue from here')}
+          ? props.t('plugins.channels.surface.historyGapBaselineAccepting', 'Dismissing notice…')
+          : props.t('plugins.channels.surface.historyGapBaselineAccept', 'Dismiss notice')}
         accessibilityLabel={props.t(
-          'plugins.channels.session.transcriptBaselineAccept',
-          'Continue from current transcript',
+          'plugins.channels.surface.historyGapBaselineAccept',
+          'Dismiss notice',
         )}
         busy={busy}
         disabled={busy || action.execution.status === 'outcomeUnknown'}
@@ -14480,8 +14448,8 @@ function SessionProjectionGapRecoveryAction(props: Readonly<{
         <Status
           tone="warning"
           label={props.t(
-            'plugins.channels.session.transcriptBaselineUnconfirmed',
-            'Could not confirm the new transcript baseline',
+            'plugins.channels.surface.historyGapBaselineUnknownTitle',
+            'Could not confirm notice dismissal',
           )}
           action={<Action.Refresh title={props.t('plugins.channels.surface.refresh', 'Refresh')} onRefresh={props.onRefresh} />}
         />
@@ -14501,7 +14469,7 @@ function SessionProjectionGapRecoveryAction(props: Readonly<{
  * revision, so there is no second mutation path. The header "+" opens Channels' link journey on a bot.
  */
 
-type SessionConversationGroup = 'need' | 'live' | 'paused';
+type SessionConversationGroup = ReturnType<typeof classifySessionConversation>;
 
 type SessionConversationRowModel = Readonly<{
   presentation: BindingPresentation;
@@ -14509,15 +14477,6 @@ type SessionConversationRowModel = Readonly<{
   lastDelivery?: ConversationSessionLastDeliveryV1;
   group: SessionConversationGroup;
 }>;
-
-/** A deliberately paused binding is Paused, never Needs you; every other attention reason needs the person. */
-function sessionConversationGroup(
-  binding: ChannelsBinding,
-  attention: ConversationSessionBindingAttentionV1 | undefined,
-): SessionConversationGroup {
-  if (attention !== undefined && attention.reason !== 'bindingDisabled') return 'need';
-  return binding.enabled && attention?.reason !== 'bindingDisabled' ? 'live' : 'paused';
-}
 
 function buildSessionConversationSections(
   presentations: readonly BindingPresentation[],
@@ -14529,7 +14488,7 @@ function buildSessionConversationSections(
   for (const presentation of presentations) {
     const attention = attentionByBindingId.get(presentation.binding.bindingId);
     const lastDelivery = lastDeliveries.get(presentation.binding.bindingId);
-    const group = sessionConversationGroup(presentation.binding, attention);
+    const group = classifySessionConversation(presentation.binding, attention);
     groups[group].push({
       presentation,
       group,
@@ -14560,36 +14519,18 @@ function SessionConversationActions(props: Readonly<{
   const { t } = props;
   const { binding } = props.row.presentation;
   const title = bindingEndpointLabel(binding, t);
-  const setEnabled = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled);
   const remove = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete);
-  const paused = props.row.group === 'paused';
-  const toggle = React.useCallback(async () => {
-    const settled = await setEnabled.execute({
-      bindingId: binding.bindingId,
-      expectedRevision: binding.revision,
-      enabled: paused,
-    });
-    if (settled.status === 'success') props.onRefresh();
-  }, [binding.bindingId, binding.revision, paused, props, setEnabled]);
   const unlink = React.useCallback(async () => {
     const settled = await remove.execute({ bindingId: binding.bindingId, expectedRevision: binding.revision });
     if (settled.status === 'success') props.onRefresh();
   }, [binding.bindingId, binding.revision, props, remove]);
-  const failed = setEnabled.execution.status === 'error' || setEnabled.execution.status === 'outcomeUnknown'
-    || remove.execution.status === 'error' || remove.execution.status === 'outcomeUnknown';
+  const failed = remove.execution.status === 'outcomeUnknown'
+    || (remove.execution.status === 'error' && !isPluginActionConfirmationDeclined(remove.execution));
 
   return (
     <Stack gap="small">
       <Row gap="small" align="center">
-        <Button
-          testID={`channels-session-conversation-${paused ? 'resume' : 'pause'}:${binding.bindingId}`}
-          variant={paused ? 'primary' : 'secondary'}
-          title={paused
-            ? t('plugins.channels.session.resume', 'Resume')
-            : t('plugins.channels.session.pause', 'Pause')}
-          busy={setEnabled.execution.status === 'pending'}
-          onPress={() => toggle()}
-        />
+        <SessionConversationEnabledAction row={props.row} onRefresh={props.onRefresh} t={t} />
         <OpenInChannelsAction
           bindingId={binding.bindingId}
           testID={`channels-session-conversation-peek-open:${binding.bindingId}`}
@@ -14606,17 +14547,39 @@ function SessionConversationActions(props: Readonly<{
         />
       </Row>
       {failed ? (
-        <Status
-          tone="warning"
-          label={t(
-            'plugins.channels.session.actionFailed',
-            'That didn’t go through. Refresh and try again, or change it in Channels.',
-          )}
-          action={<Action.Refresh title={t('plugins.channels.surface.refresh', 'Refresh')} onRefresh={props.onRefresh} />}
+        <Action.Failure execution={remove.execution}
+          onRetry={props.onRefresh} retryLabel={t('plugins.channels.surface.refresh', 'Refresh')}
         />
       ) : null}
     </Stack>
   );
+}
+
+function SessionConversationEnabledAction(props: Readonly<{
+  row: SessionConversationRowModel;
+  onRefresh: () => void;
+  t: Translate;
+}>): React.ReactElement {
+  const { t, row, onRefresh } = props;
+  const { binding } = row.presentation;
+  const paused = row.group === 'paused';
+  const action = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled);
+  const failed = action.execution.status === 'outcomeUnknown'
+    || (action.execution.status === 'error' && !isPluginActionConfirmationDeclined(action.execution));
+  return <Stack gap="xsmall">
+    <Button
+      testID={`channels-session-conversation-${paused ? 'resume' : 'pause'}:${binding.bindingId}`}
+      variant="secondary"
+      title={paused ? t('plugins.channels.session.resume', 'Resume') : t('plugins.channels.session.pause', 'Pause')}
+      busy={action.execution.status === 'pending'}
+      onPress={async () => {
+        const settled = await action.execute({ bindingId: binding.bindingId, expectedRevision: binding.revision, enabled: paused });
+        if (settled.status === 'success') onRefresh();
+      }}
+    />
+    {failed ? <Action.Failure execution={action.execution}
+      onRetry={onRefresh} retryLabel={t('plugins.channels.surface.refresh', 'Refresh')} /> : null}
+  </Stack>;
 }
 
 /** What the conversation is to this session, in words: calm label/value pairs, then its actions. */
@@ -14683,7 +14646,7 @@ function SessionConversationRow(props: Readonly<{
   const lastReply = row.group === 'paused' || row.lastDelivery === undefined
     ? undefined
     : formatConversationTime(row.lastDelivery.atMs, locale);
-  return (
+  return <>
     <List.Item
       testID={`channels-session-conversation:${binding.bindingId}`}
       {...(lastReply === undefined ? {} : { detail: lastReply })}
@@ -14691,6 +14654,10 @@ function SessionConversationRow(props: Readonly<{
       titleNumberOfLines={1}
       subtitle={subtitle}
       subtitleNumberOfLines={1}
+      accessory={!props.offline && !props.expanded && row.group === 'paused'
+        ? <SessionConversationEnabledAction row={row} onRefresh={props.onRefresh} t={t} />
+        : undefined}
+      accessoryOutsidePressable
       accessibilityLabel={title}
       accessibilityHint={attention === undefined ? subtitle : `${subtitle}. ${sessionBindingAttentionTitle(attention.reason, t)}`}
       icon={connection === undefined
@@ -14699,7 +14666,7 @@ function SessionConversationRow(props: Readonly<{
       onPress={() => { props.onToggle(binding.bindingId); }}
       expanded={props.expanded}
       expandedContent={<SessionConversationPeek row={row} offline={props.offline} onRefresh={props.onRefresh} t={t} />}
-    >
+    />
       {attention === undefined ? null : (
         <Stack gap="small" testID={`channels-session-conversation-attention:${binding.bindingId}`}>
           <Row gap="xsmall" align="center">
@@ -14707,27 +14674,30 @@ function SessionConversationRow(props: Readonly<{
             <Text variant="micro" tone="warning" value={sessionBindingAttentionTitle(attention.reason, t)} />
           </Row>
           {attention.reason === 'transcriptHistoryGap'
-            ? <SessionProjectionGapRecoveryAction attention={attention} onRefresh={props.onRefresh} t={t} />
+            ? <SessionProjectionNoticeDismissAction attention={attention} onRefresh={props.onRefresh} t={t} />
             : <OpenInChannelsAction bindingId={binding.bindingId} variant="secondary" t={t} />}
         </Stack>
       )}
-    </List.Item>
-  );
+  </>;
 }
 
 /** The header "+": Channels' own link journey, on the bot the person picks (skipped when there is one). */
 function SessionConversationLinkControl(props: Readonly<{
+  sessionId: string;
   connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
-  const { t } = props;
+  const { t, sessionId } = props;
   const page = useOpenChannelsPage();
   const [open, setOpen] = React.useState(false);
   const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
   const bots = (props.connections ?? []).filter((connection) => connection.deletionState === 'none');
   const label = t('plugins.channels.session.link', 'Link a conversation');
   if (props.connections === null || bots.length <= 1) {
-    const subPath = bots.length === 1 ? `link/${bots[0]!.connectionId}` : 'link';
+    const subPath = channelsLinkSubPath({
+      ...(bots.length === 1 ? { connectionId: bots[0]!.connectionId } : {}),
+      sessionId,
+    });
     return (
       <IconButton
         testID="channels-session-conversations-link"
@@ -14755,7 +14725,9 @@ function SessionConversationLinkControl(props: Readonly<{
       ]}
       onSelect={(id) => {
         setOpen(false);
-        void page.open(id.startsWith('bot:') ? `link/${id.slice('bot:'.length)}` : '');
+        void page.open(id.startsWith('bot:')
+          ? channelsLinkSubPath({ connectionId: id.slice('bot:'.length), sessionId })
+          : '');
       }}
     />
   );
@@ -14810,6 +14782,7 @@ function SessionConversationsFreshness(props: Readonly<{
 }
 
 function SessionConversationsEmpty(props: Readonly<{
+  sessionId: string;
   connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
@@ -14820,7 +14793,7 @@ function SessionConversationsEmpty(props: Readonly<{
   return (
     <EmptyState
       testID="channels-session-conversations-empty"
-      icon="conversations"
+      icon="send"
       title={providerNames.length === 0
         ? t('plugins.channels.session.emptyInviteTitle', 'Talk to this session from your chats')
         : t('plugins.channels.session.emptyInviteTitleProviders', 'Talk to this session from {providers}', {
@@ -14835,15 +14808,35 @@ function SessionConversationsEmpty(props: Readonly<{
           testID="channels-session-conversations-empty-link"
           variant="primary"
           title={t('plugins.channels.session.link', 'Link a conversation')}
-          onPress={() => { void page.open(bots.length === 1 ? `link/${bots[0]!.connectionId}` : 'link'); }}
+          onPress={() => {
+            void page.open(channelsLinkSubPath({
+              ...(bots.length === 1 ? { connectionId: bots[0]!.connectionId } : {}),
+              sessionId: props.sessionId,
+            }));
+          }}
         />
       )}
     />
   );
 }
 
+function SessionBindingSelectionActions(props: Readonly<{
+  presentations: readonly BindingPresentation[];
+  resource: ResourcePresentation;
+  onRefresh: () => void;
+}>): React.ReactElement {
+  const enablement = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled);
+  const deletion = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete);
+  const bindings = React.useMemo(() => props.presentations.map(({ binding }) => binding), [props.presentations]);
+  return <BindingSelectionActions bindings={bindings} setEnabled={enablement.execute} unlink={deletion.execute}
+    resource={props.resource} onRefresh={props.onRefresh}
+    onReconciled={() => { enablement.reset(); deletion.reset(); }} />;
+}
+
 /** The tab itself: one composition for the daemon read and the Account-local read. */
 function SessionConversationsTab(props: Readonly<{
+  /** The Session this tab belongs to; linking from here keeps it. */
+  sessionId: string;
   presentations: readonly BindingPresentation[];
   attentionByBindingId: ReadonlyMap<string, ConversationSessionBindingAttentionV1>;
   lastDeliveries: ReadonlyMap<string, ConversationSessionLastDeliveryV1>;
@@ -14851,11 +14844,13 @@ function SessionConversationsTab(props: Readonly<{
   connections: readonly ChannelsConnection[] | null;
   resource: ResourcePresentation;
   offline: boolean;
+  inInspector: boolean;
   onRefresh: () => void;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const bodyHeight = useWidgetPresentation()?.geometry?.height;
   const { presentations, attentionByBindingId } = props;
+  const selection = useListMultiSelectionController({ scopeKey: props.sessionId, rows: 'collection', enabled: !props.offline });
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const onToggle = React.useCallback((bindingId: string) => {
     setExpandedId((current) => (current === bindingId ? null : bindingId));
@@ -14866,44 +14861,72 @@ function SessionConversationsTab(props: Readonly<{
   );
   const needsYou = sections.find((section) => section.key === 'need')?.count ?? 0;
   const headerActions = React.useMemo(
-    () => <SessionConversationLinkControl connections={props.connections} t={t} />,
-    [props.connections, t],
+    () => <SessionConversationLinkControl sessionId={props.sessionId} connections={props.connections} t={t} />,
+    [props.connections, props.sessionId, t],
   );
   const header = (
     <PaneHeaderContent
-      line={needsYou > 0 ? [{ text: t('plugins.channels.session.needsYouCount', '{count} needs you', { count: needsYou }), attention: true }] : []}
+      line={[
+        ...(needsYou > 0 ? [{ text: t('plugins.channels.session.needsYouCount', '{count} needs you', { count: needsYou }), attention: true as const }] : []),
+        presentations.length === 1
+          ? t('plugins.channels.session.oneConversation', '1 conversation')
+          : t('plugins.channels.session.conversationsCount', '{count} conversations', { count: presentations.length }),
+      ]}
       actions={headerActions}
     />
   );
-  if (presentations.length === 0) {
+  const renderRow = (row: SessionConversationRowModel) => (
+    <SessionConversationRow
+      row={row}
+      expanded={expandedId === row.presentation.binding.bindingId}
+      offline={props.offline}
+      onToggle={onToggle}
+      onRefresh={props.onRefresh}
+      t={t}
+    />
+  );
+  const empty = presentations.length === 0
+    ? <SessionConversationsEmpty sessionId={props.sessionId} connections={props.connections} t={t} />
+    : null;
+  const freshness = <SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />;
+  const listLabel = t('plugins.channels.session.title', 'External conversations');
+  const rowsProps = {
+    sections, keyForItem: sessionConversationRowKey, renderItem: renderRow,
+    accessibilityLabel: listLabel, testID: 'channels-session-conversations-list',
+  };
+  const listProps = (props.offline ? rowsProps : {
+    ...rowsProps,
+    selection: { multiple: { store: selection,
+      isItemSelectable: (row: SessionConversationRowModel) => row.presentation.binding.deletionState === 'none' } },
+    accessibilityPattern: 'grid' as const,
+    footer: <SessionBindingSelectionActions
+      presentations={presentations} resource={props.resource} onRefresh={props.onRefresh} />,
+  }) satisfies ListProps<SessionConversationRowModel>;
+  if (props.inInspector) {
+    return (
+      <Stack gap="none" testID="channels-session-conversations">
+        {header}
+        {empty ?? (
+          <>
+            {freshness}
+            <List {...listProps} density="flush" pageLayout={conversationIndexPageLayout} />
+          </>
+        )}
+      </Stack>
+    );
+  }
+  if (empty !== null) {
     return (
       <Screen testID="channels-session-conversations" safeArea style={bodyHeight === undefined ? undefined : { height: bodyHeight }}>
         {header}
-        <SessionConversationsEmpty connections={props.connections} t={t} />
+        {empty}
       </Screen>
     );
   }
   return (
     <Screen testID="channels-session-conversations" safeArea style={bodyHeight === undefined ? undefined : { height: bodyHeight }}>
       {header}
-      <List<SessionConversationRowModel>
-        sections={sections}
-        keyForItem={sessionConversationRowKey}
-        accessibilityLabel={t('plugins.channels.session.title', 'External conversations')}
-        testID="channels-session-conversations-list"
-        style={{ flex: 1 }}
-        header={<SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />}
-        renderItem={(row) => (
-          <SessionConversationRow
-            row={row}
-            expanded={expandedId === row.presentation.binding.bindingId}
-            offline={props.offline}
-            onToggle={onToggle}
-            onRefresh={props.onRefresh}
-            t={t}
-          />
-        )}
-      />
+      <List {...listProps} style={{ flex: 1 }} header={freshness} />
     </Screen>
   );
 }
@@ -14912,22 +14935,16 @@ const NO_ATTENTION: ReadonlyMap<string, ConversationSessionBindingAttentionV1> =
 
 function SessionConversationsSurface(props: Readonly<{
   sessionId: string;
+  inInspector: boolean;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const { resource, refresh } = useLivePluginResource(CHANNELS_SESSION_CONVERSATIONS_RESOURCE);
-  const { resource: connectionsResource } = useLivePluginResource(CHANNELS_CONNECTIONS_RESOURCE);
   const sessionConversations = React.useMemo(
     () => (resource.value === undefined ? undefined : parseSessionConversationsResource(resource.value)),
     [resource.value],
   );
   const parsed = sessionConversations?.bindings;
-  const parsedConnections = React.useMemo(
-    () => (connectionsResource.value === undefined
-      ? undefined
-      : parseConnectionsResource(connectionsResource.value)),
-    [connectionsResource.value],
-  );
-  const connections = parsedConnections?.kind === 'ready' ? parsedConnections.connections : null;
+  const connections = sessionConversations?.connections ?? null;
   const presentations = React.useMemo(() => buildBindingPresentations(
     parsed?.kind === 'ready' ? parsed.bindings : [],
     connections ?? [],
@@ -14966,12 +14983,14 @@ function SessionConversationsSurface(props: Readonly<{
   }
   return (
     <SessionConversationsTab
+      sessionId={props.sessionId}
       presentations={presentations}
       attentionByBindingId={attentionByBindingId}
       lastDeliveries={sessionConversations?.lastDeliveries ?? NO_LAST_DELIVERIES}
       connections={connections}
       resource={resource}
       offline={false}
+      inInspector={props.inInspector}
       onRefresh={refresh}
     />
   );
@@ -14984,6 +15003,7 @@ function SessionConversationsSurface(props: Readonly<{
 function AccountLocalSessionConversationsSurface(props: Readonly<{
   sessionId: string;
   signal: AbortSignal;
+  inInspector: boolean;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const dataClient = usePluginUiDataClient();
@@ -15007,12 +15027,14 @@ function AccountLocalSessionConversationsSurface(props: Readonly<{
   }
   return (
     <SessionConversationsTab
+      sessionId={props.sessionId}
       presentations={presentations}
       attentionByBindingId={NO_ATTENTION}
       lastDeliveries={NO_LAST_DELIVERIES}
       connections={null}
       resource={resource}
       offline
+      inInspector={props.inInspector}
       onRefresh={refresh}
     />
   );
@@ -15021,11 +15043,12 @@ function AccountLocalSessionConversationsSurface(props: Readonly<{
 function SessionConversationsAvailabilitySurface(props: Readonly<{
   sessionId: string;
   signal: AbortSignal;
+  inInspector: boolean;
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_SESSION_CONVERSATIONS_RESOURCE);
   return isHostMethodCurrentlyUnavailable(resource.error)
-    ? <AccountLocalSessionConversationsSurface sessionId={props.sessionId} signal={props.signal} />
-    : <SessionConversationsSurface sessionId={props.sessionId} />;
+    ? <AccountLocalSessionConversationsSurface {...props} />
+    : <SessionConversationsSurface sessionId={props.sessionId} inInspector={props.inInspector} />;
 }
 
 
@@ -15044,12 +15067,13 @@ function SessionConversationsAvailabilitySurface(props: Readonly<{
 function ChannelsAccountSettingsSurface(props: Readonly<{
   signal: AbortSignal;
   targetPluginId: string;
+  subPath: string | undefined;
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_BINDINGS_RESOURCE);
   if (isHostMethodCurrentlyUnavailable(resource.error)) {
-    return <AccountLocalBindingsSurface signal={props.signal} />;
+    return <AccountLocalBindingsSurface signal={props.signal} subPath={props.subPath} resourceError={resource.error} />;
   }
-  return <DaemonChannelsSurface signal={props.signal} targetPluginId={props.targetPluginId} />;
+  return <DaemonChannelsSurface signal={props.signal} targetPluginId={props.targetPluginId} subPath={props.subPath} />;
 }
 
 /**
@@ -15068,21 +15092,27 @@ function ChannelsAccountSettingsSurface(props: Readonly<{
 function ChannelsPageAvailabilitySurface(props: Readonly<{
   signal: AbortSignal;
   subPath: string | undefined;
+  targetPluginId: string;
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_BINDINGS_RESOURCE);
   return isHostMethodCurrentlyUnavailable(resource.error)
-    ? <AccountLocalChannelsPageSurface signal={props.signal} subPath={props.subPath} machineUnavailableReason={resource.error?.message} />
-    : <DaemonChannelsPageSurface signal={props.signal} subPath={props.subPath} />;
+    ? <AccountLocalChannelsPageSurface signal={props.signal} subPath={props.subPath} resourceError={resource.error} />
+    : <DaemonChannelsPageSurface signal={props.signal} subPath={props.subPath} targetPluginId={props.targetPluginId} />;
 }
 
 export function ChannelsSurface(context: RenderContext): React.ReactElement {
+  if (context.surface.mount.kind === 'embedded' && context.surface.mount.role === 'ephemeralInput') {
+    return <NotificationDestinationPicker context={context} operations={currentProviderOperationsForRole(
+      context.surface.targetedContributions, context.plugin.id, 'notificationDestinationSetup',
+    )} />;
+  }
   const target = context.surface.target;
   if (
     context.surface.mount.kind === 'destination'
     && context.surface.mount.destination.localId === CHANNELS_PAGE_VIEW_ID
   ) {
     return context.hostApi.version().methods.includes('readResource')
-      ? <ChannelsPageAvailabilitySurface signal={context.signal} subPath={context.subPath} />
+      ? <ChannelsPageAvailabilitySurface signal={context.signal} subPath={context.subPath} targetPluginId={context.plugin.id} />
       : <AccountLocalChannelsPageSurface signal={context.signal} subPath={context.subPath} />;
   }
   const isSessionConversationsMount = context.surface.mount.kind === 'destination'
@@ -15093,17 +15123,21 @@ export function ChannelsSurface(context: RenderContext): React.ReactElement {
     isSessionConversationsMount
     && target.kind === 'session'
   ) {
+    const inInspector = context.surface.mount.kind === 'destination'
+      && context.launchInput === CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT;
+    const props = { sessionId: target.sessionId, signal: context.signal, inInspector };
     return context.hostApi.version().methods.includes('readResource')
-      ? <SessionConversationsAvailabilitySurface sessionId={target.sessionId} signal={context.signal} />
-      : <AccountLocalSessionConversationsSurface sessionId={target.sessionId} signal={context.signal} />;
+      ? <SessionConversationsAvailabilitySurface {...props} />
+      : <AccountLocalSessionConversationsSurface {...props} />;
   }
   if (!context.hostApi.version().methods.includes('readResource')) {
-    return <AccountLocalBindingsSurface signal={context.signal} />;
+    return <AccountLocalBindingsSurface signal={context.signal} subPath={context.subPath} />;
   }
   return (
     <ChannelsAccountSettingsSurface
       signal={context.signal}
       targetPluginId={context.plugin.id}
+      subPath={context.subPath}
     />
   );
 }

@@ -8,7 +8,10 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 
 import {
@@ -21,8 +24,8 @@ import {
     updateAutomationTrigger,
 } from "./automationCrudService";
 import { AutomationSessionLifecycleRegistrationValidationError } from "./automationSessionLifecycleRegistration";
-import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
+import { toAutomationRunV3ListApiDto } from "./automationApiProjection";
 
 function executionRecipe(templateVersion: number) {
     return createAutomationWorkflowRecipeFixture({ templateVersion,
@@ -49,13 +52,15 @@ function automationTriggerId() {
     return AutomationTriggerIdSchema.parse(randomUUID());
 }
 
+let serverId: string;
+
 function lifecycleDefinition(params: Readonly<{
     sourceSessionId: string;
     sourceTurnId: string;
 }>) {
     return {
         kind: "sessionLifecycle" as const,
-        sourceSessionId: params.sourceSessionId,
+        subject: { kind: "session" as const, serverId, sessionId: params.sourceSessionId },
         events: ["parentTurnCompleted"] as ["parentTurnCompleted"],
         policy: { kind: "currentTurn" as const, sourceTurnId: params.sourceTurnId },
     };
@@ -79,7 +84,7 @@ function boundedLifecycleDefinition(params: Readonly<{
 }>) {
     return {
         kind: "sessionLifecycle" as const,
-        sourceSessionId: params.sourceSessionId,
+        subject: { kind: "session" as const, serverId, sessionId: params.sourceSessionId },
         events: params.events,
         policy: { kind: "nextMatches" as const, count: params.count },
     };
@@ -96,12 +101,14 @@ async function seedHistoricalSameSourceAutomation(accountId: string, source: Rea
     const recipe = AutomationStoredDefinitionExecutionRecipeV1Schema.parse({ v: 1, templateVersion: 1,
         template: { t: "plain", v: { v: 1, prompt: "Historical lifecycle target" } }, triggerEvidence: null,
         target: { kind: "existingSession", sessionId: source.sessionId } });
-    return db.automation.create({ data: { id: randomUUID(), accountId, name: "Historical same-source target", enabled: false,
+    const automationId = randomUUID();
+    return db.automation.create({ data: { id: automationId, accountId, name: "Historical same-source target", enabled: false,
         targetType: "existing_session", templateVersion: 1, templateCiphertext: JSON.stringify(recipe),
-        triggers: { create: { id: randomUUID(), kind: "sessionLifecycle", enabled: true,
-            ...encodeAutomationSessionLifecycleConfiguration(lifecycleDefinition({
-                sourceSessionId: source.sessionId, sourceTurnId: source.turnId,
-            })) } },
+        triggers: { create: { kind: "sessionLifecycle", enabled: true,
+            ...await createAutomationSessionLifecycleFixtureFields({
+                automationId, kind: "sessionLifecycle", sourceSessionId: source.sessionId,
+                events: ["parentTurnCompleted"], policy: { kind: "currentTurn", sourceTurnId: source.turnId },
+            }) } },
     }, include: { triggers: true } });
 }
 
@@ -148,6 +155,7 @@ describe("automation trigger-set CRUD", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-automation-trigger-crud-",
         });
+        serverId = await getOrCreateServerIdentityId();
     }, 120_000);
 
     afterAll(async () => {
@@ -198,6 +206,21 @@ describe("automation trigger-set CRUD", () => {
         await expect(db.automationTrigger.count({
             where: { automationId: created.id },
         })).resolves.toBe(0);
+
+        let triggerReads = 0;
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model === "AutomationTrigger" && request.action.startsWith("find")) triggerReads += 1;
+        } });
+        try {
+            await expect(listAutomationRuns({ accountId: account.id, automationId: created.id, limit: 20 }))
+                .resolves.toMatchObject({
+                    runs: [{ triggerId: null, causeKind: "manual", triggerRetired: false }],
+                    nextCursor: null,
+                });
+            expect(triggerReads).toBe(0);
+        } finally {
+            stopObserving();
+        }
     });
 
     it("keeps independent trigger identity and state across recipe and trigger edits", async () => {
@@ -498,7 +521,7 @@ describe("automation trigger-set CRUD", () => {
             data: { status: "completed", terminalAt: 2n, updatedAt: 2n },
         });
 
-        await expect(updateAutomationTrigger({
+        const retained = await updateAutomationTrigger({
             accountId: account.id,
             automationId: created.id,
             triggerId: trigger.id,
@@ -508,7 +531,8 @@ describe("automation trigger-set CRUD", () => {
                 sourceSessionId: source.sessionId,
                 sourceTurnId: source.turnId,
             }),
-        })).resolves.toEqual(expect.objectContaining({
+        });
+        expect(retained).toEqual(expect.objectContaining({
             triggers: [expect.objectContaining({ id: trigger.id, enabled: false })],
         }));
 
@@ -516,7 +540,7 @@ describe("automation trigger-set CRUD", () => {
             accountId: account.id,
             automationId: created.id,
             triggerId: trigger.id,
-            expectedRevision: trigger.revision + 1,
+            expectedRevision: retained!.triggers[0]!.revision,
             enabled: true,
         })).rejects.toMatchObject({ code: "sourceTurnNotInProgress" });
     });
@@ -715,8 +739,7 @@ describe("automation trigger-set CRUD", () => {
             sessionLifecycleEventsJson: JSON.stringify(["parentTurnCompleted", "parentTurnFailed"]),
         });
 
-        // A changed Event membership is a new registration and restarts the
-        // configured budget.
+        // Editing Event membership keeps the consumed budget of the same policy.
         await updateAutomationTrigger({
             accountId: account.id,
             automationId: created.id,
@@ -732,7 +755,7 @@ describe("automation trigger-set CRUD", () => {
         await expect(db.automationTrigger.findUniqueOrThrow({
             where: { id: trigger.id },
             select: { remainingOccurrences: true },
-        })).resolves.toEqual({ remainingOccurrences: 3 });
+        })).resolves.toEqual({ remainingOccurrences: 1 });
     });
 
     it("does not block unrelated editor edits on an unchanged terminal exact-turn trigger", async () => {
@@ -987,6 +1010,29 @@ describe("automation trigger-set CRUD", () => {
             .toBeGreaterThanOrEqual(beforeCadenceEdit.getTime() + 180_000);
     });
 
+    it("preserves canonical Workflow status from storage through the retained history projection", async () => {
+        const account = await db.account.create({
+            data: { id: `account-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const created = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(), name: "Held history", enabled: true,
+                executionRecipe: executionRecipe(1),
+                assignments: [{ machineId: await seedExecutionMachine(account.id) }],
+                triggers: [{ triggerId: automationTriggerId(), trigger: intervalTrigger(60_000) }],
+            },
+        });
+        const admitted = await runAutomationNow({ accountId: account.id, automationId: created.id });
+        if (!admitted) throw new Error("Expected an admitted Workflow history Run");
+        await db.automationRun.update({ where: { id: admitted.id }, data: { state: "interrupted" } });
+        const page = await listAutomationRuns({ accountId: account.id, automationId: created.id, limit: 1 });
+        expect(page?.runs.map(toAutomationRunV3ListApiDto)).toEqual([
+            expect.objectContaining({ id: admitted.id, state: "failed", workflowRunState: "interrupted" }),
+        ]);
+    });
+
     it("pages Run history by stable trigger-aware anchors while triggers are edited and removed between reads", async () => {
         const account = await db.account.create({
             data: { id: `account-${randomUUID()}`, encryptionMode: "plain" },
@@ -1185,8 +1231,7 @@ describe("automation trigger-set CRUD", () => {
                 data: {
                     automationId: automation.id,
                     accountId: account.id,
-                    // The retained Automation projection maps an interrupted
-                    // Workflow Run to running and preserves the raw cursor.
+                    // The public occurrence projection preserves the raw cursor.
                     state: "interrupted",
                     causeKind: "manual",
                     causeOccurredAt: new Date(base + 2),
@@ -1201,8 +1246,9 @@ describe("automation trigger-set CRUD", () => {
         const first = await listAutomationRuns({
             accountId: account.id, automationId: automation.id, limit: 1,
         });
-        const expectedFirst = { runs: [expect.objectContaining({ id: currentOnly.id, state: "running" })], nextCursor: currentOnly.id };
+        const expectedFirst = { runs: [expect.objectContaining({ id: currentOnly.id, state: "interrupted" })], nextCursor: currentOnly.id };
         expect(first).toEqual(expectedFirst);
+        expect(toAutomationRunV3ListApiDto(first!.runs[0]!).state).toBe("failed");
         await expect(listAutomationRuns({
             accountId: account.id, automationId: automation.id, limit: 1,
         })).resolves.toEqual(expectedFirst);

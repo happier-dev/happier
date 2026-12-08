@@ -1,14 +1,21 @@
+import { readUiSessionAwarenessWorkStatus, type UiSessionManagedWakeFacts } from '@/sync/domains/session/attention/runtimePresentation';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
-import { readSessionAwarenessWorkStatusV1, type SessionAwarenessPresentationFactsV1, type SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
+import { readSessionAwarenessWorkStatusV1, SESSION_STATUS_LABEL_KEYS_V1, type SessionAwarenessPresentationFactsV1, type SessionAwarenessPresentationStateV1, type SessionStatusLabelKeyV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionBotV1, readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
+import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import * as React from 'react';
+import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Message } from "@happier-dev/session-core/messages";
-import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessage';
+import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { storage, useSession, useSessionMessagesVersion, useSessionPendingMessages } from '@/sync/domains/state/storage';
 import { getSettledMachineDisplayName } from './machineDisplayNames';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -41,14 +48,14 @@ import {
 } from '@/sync/ops/sessionMachineTarget';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readSessionListRenderableOwnerMetadataView, readSessionListRenderableSharedMetadata,
+import { createSessionListPresentationSource, readSessionListRenderableOwnerMetadataView, readSessionListRenderableSharedMetadata,
     readSessionListPresentationRuntime, readSessionListPresentationPendingFlags, readSessionListPresentationPendingObservedAt,
     readSessionListPresentationDisplay,
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { formatSessionPath } from './formatPathRelativeToHome';
+import { formatSessionPath, readSessionPathName } from './formatPathRelativeToHome';
 import { useUnistyles } from 'react-native-unistyles';
 export { formatPathRelativeToHome } from './formatPathRelativeToHome';
 
@@ -61,11 +68,21 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     state: SessionAwarenessPresentationStateV1;
     actionRequiredReason?: ReturnType<typeof readSessionAwarenessWorkStatusV1>['actionRequiredReason'];
     statusText: string;
+    statusLabelKey?: SessionStatusLabelKeyV1;
+    detailText?: string;
     /** The canonical owner's judgement that this state needs no badge (idle online, archived). */
     quiet: boolean;
 }>;
 
-type UiSessionAwareness = SessionAwarenessPresentationFactsV1;
+type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts;
+
+export function presentSessionGoalLabelV1(title: string): string {
+    return t('session.workState.badge.goal', { title });
+}
+
+export function presentSessionAwarenessNowLineV1(awareness: Pick<SessionAwarenessProjectionV1, 'nowLine' | 'nowLineKind'>): string | undefined {
+    return awareness.nowLine && awareness.nowLineKind === 'goal' ? presentSessionGoalLabelV1(awareness.nowLine) : awareness.nowLine;
+}
 
 export interface SessionStatus {
     actionRequiredReason?: ReturnType<typeof readSessionAwarenessWorkStatusV1>['actionRequiredReason'];
@@ -76,16 +93,20 @@ export interface SessionStatus {
      * that has a `SessionStatus` always has the semantic answer too, so none of them needs a
      * second derivation path to fall back to.
      */
-    awareness: import('@happier-dev/protocol').SessionAwarenessProjectionV1;
+    awareness: UiSessionAwarenessProjection;
     state: SessionAwarenessPresentationStateV1;
     isConnected: boolean;
     bucket: ReturnType<typeof readSessionAwarenessWorkStatusV1>['bucket'];
     tone: ReturnType<typeof readSessionAwarenessWorkStatusV1>['tone'];
     statusText: string;
+    statusLabelKey?: SessionStatusLabelKeyV1;
+    detailText?: string;
     shouldShowStatus: boolean;
     statusColor: string;
     statusDotColor: string;
     isPulsing?: boolean;
+    /** The host-published retry of the working turn (unreachable Provider, rate limit…); Stop cancels it. */
+    turnRetry?: Readonly<Pick<SessionTurnProgressV1, 'attempt' | 'reason'>>;
 }
 export const OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS = SESSION_OPTIMISTIC_PENDING_THINKING_MS;
 export { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS };
@@ -111,16 +132,22 @@ type SessionStatusColors = Readonly<{
     error: string;
     default: string;
 }>;
-export type SessionWorkingTextMode = 'animated' | 'static';
-type GetSessionStatusOptions = Readonly<{
+/** Text roles for the status words; the dot keeps the state colour, small text needs the deeper ink. */
+type SessionStatusTextColors = Readonly<{
+    danger: string;
+    attention: string;
+    default: string;
+}>;
+type GetSessionStatusOptions = UiSessionManagedWakeFacts & Readonly<{
     presentationSource?: SessionListPresentationSource;
     archiving?: boolean;
     includeTitle?: boolean;
     /** Work rows already carry an age, while Session-list rows can retain Last seen. */
     disconnectedTextMode?: 'lastSeen' | 'offline';
     vibingIndex?: number;
-    workingTextMode?: SessionWorkingTextMode;
     statusColors?: SessionStatusColors;
+    /** Without text roles the words reuse the dot colour. */
+    statusTextColors?: SessionStatusTextColors;
     hasPendingUserMessages?: boolean;
     optimisticPendingUserMessageAt?: number | null;
 }>;
@@ -128,8 +155,6 @@ type GetSessionStatusOptionsInput = number | GetSessionStatusOptions;
 type UseSessionStatusOptions = Readonly<{
     subscribeToSession?: boolean;
     subscribeToTranscript?: boolean;
-    /** Compact status/announcement consumers use stable words, independent of list-row animation. */
-    workingTextMode?: SessionWorkingTextMode;
 }>;
 
 /** Hook inputs while no Session is bound. Never published as a Session or rendered as a status. */
@@ -215,24 +240,18 @@ export function shouldReadTranscriptForPendingRequests(session: Session): boolea
 }
 
 function hasPendingPermissionRequests(session: SessionStatusSource): boolean {
-    if (typeof (session as SessionListRenderableSession).hasPendingPermissionRequests === 'boolean') {
-        return (session as SessionListRenderableSession).hasPendingPermissionRequests === true;
-    }
-    return derivePendingRequestFlagsFromSession(session as Session).hasPendingPermissionRequests;
+    return 'agentState' in session ? derivePendingRequestFlagsFromSession(session).hasPendingPermissionRequests
+        : readSessionListPresentationPendingFlags(createSessionListPresentationSource(session)).hasPendingPermissionRequests;
 }
 
 function hasPendingUserActionRequests(session: SessionStatusSource): boolean {
-    if (typeof (session as SessionListRenderableSession).hasPendingUserActionRequests === 'boolean') {
-        return (session as SessionListRenderableSession).hasPendingUserActionRequests === true;
-    }
-    return derivePendingRequestFlagsFromSession(session as Session).hasPendingUserActionRequests;
+    return 'agentState' in session ? derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests
+        : readSessionListPresentationPendingFlags(createSessionListPresentationSource(session)).hasPendingUserActionRequests;
 }
 
 function latestPendingRequestObservedAt(session: SessionStatusSource): number | null {
-    if (typeof (session as SessionListRenderableSession).hasPendingPermissionRequests === 'boolean') {
-        return (session as SessionListRenderableSession).pendingRequestObservedAt ?? null;
-    }
-    return deriveLatestPendingRequestObservedAtFromSession(session as Session);
+    return 'agentState' in session ? deriveLatestPendingRequestObservedAtFromSession(session)
+        : readSessionListPresentationPendingObservedAt(createSessionListPresentationSource(session));
 }
 
 function hasPendingUserMessagesFromSource(session: SessionStatusSource): boolean {
@@ -271,17 +290,13 @@ function resolveRuntimeStatusFreshnessRefreshDelayMs(
         latestTurnStatusObservedAt: session.latestTurnStatusObservedAt,
         runtimeActivityState: session.runtimeActivityState ?? 'unknown',
         runtimeActivityActiveCount: session.runtimeActivityActiveCount ?? null,
+        runtimeActivityScheduledWake: session.runtimeActivityScheduledWake,
         runtimeActivityObservedAt: session.runtimeActivityObservedAt ?? null,
         runtimeActivityRevision: session.runtimeActivityRevision ?? null,
         hasPendingPermissionRequests: input.hasPendingPermissionRequests,
         hasPendingUserActionRequests: input.hasPendingUserActionRequests,
         pendingRequestObservedAt: input.pendingRequestObservedAt,
     }, nowMs)];
-    // Freshness is presentation time, distinct from the persistent active-turn fact.
-    if (session.active === true && typeof session.activeAt === 'number' && session.activeAt > 0) {
-        const staleAtMs = session.activeAt + SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1;
-        if (staleAtMs > nowMs) expirations.push(staleAtMs);
-    }
 
     // Only a deadline still ahead of this observation can change what is already rendered, and a
     // past deadline clamped to zero would re-arm the refresh immediately, forever.
@@ -326,6 +341,7 @@ function useRuntimeStatusFreshnessRefresh(input: RuntimeStatusFreshnessRefreshIn
         input.session.latestTurnStatus,
         input.session.latestTurnStatusObservedAt,
         input.session.runtimeActivityActiveCount,
+        input.session.runtimeActivityScheduledWake?.pendingUntil,
         input.session.runtimeActivityObservedAt,
         input.session.runtimeActivityRevision,
         input.session.optimisticThinkingAt,
@@ -337,10 +353,15 @@ function useRuntimeStatusFreshnessRefresh(input: RuntimeStatusFreshnessRefreshIn
     ]);
 }
 
-export function shouldShowAbortButtonForSessionState(state: SessionAwarenessPresentationStateV1): boolean {
+export function shouldShowAbortButtonForSessionState(
+    state: SessionAwarenessPresentationStateV1,
+    actionRequiredReason?: SessionStatus['actionRequiredReason'],
+): boolean {
     // Abort should only be available when there's an in-flight operation or a permission gate.
-    // Idle online sessions are represented as `waiting` today.
-    return state === 'thinking' || state === 'permission_required' || state === 'action_required';
+    // Idle online sessions are represented as `waiting` today. Blocked queued input is action
+    // required with nothing running, so there is nothing to stop.
+    if (state === 'action_required') return actionRequiredReason !== 'blocked_input';
+    return state === 'thinking' || state === 'permission_required';
 }
 
 function resolveGetSessionStatusOptions(options?: GetSessionStatusOptionsInput): GetSessionStatusOptions {
@@ -368,13 +389,26 @@ export function presentSessionAwarenessV1(
         workingLabel?: string;
         /** Observation uncertainty changes the wording without settling reported work. */
         freshness?: UiSessionAwareness['freshness'];
+        turnRetry?: UiSessionAwareness['turnRetry'];
+        quietManualStanding?: true;
+        staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
     }>,
 ): SessionAwarenessPresentationV1 {
-    const status = readSessionAwarenessWorkStatusV1({ awareness });
+    const status = readUiSessionAwarenessWorkStatus({ awareness });
     const presented = presentSessionAwarenessStateV1(status.state, {
-        ...options, freshness: awareness.freshness,
+        ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry,
+        quietManualStanding: status.quietManualStanding,
+        staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
     });
     return status.actionRequiredReason ? { ...presented, actionRequiredReason: status.actionRequiredReason } : presented;
+}
+
+function presentSessionStatusLabel(
+    state: SessionAwarenessPresentationStateV1,
+    statusLabelKey: SessionStatusLabelKeyV1,
+    quiet = false,
+): SessionAwarenessPresentationV1 {
+    return { state, statusText: t(statusLabelKey), statusLabelKey, quiet };
 }
 
 /** Localize an already classified state without running a second presentation decision. */
@@ -383,8 +417,9 @@ export function presentSessionAwarenessStateV1(
     options?: Parameters<typeof presentSessionAwarenessV1>[1],
 ): SessionAwarenessPresentationV1 {
     if (state === 'archived') {
-        return { state, statusText: t('status.online'), quiet: true };
+        return { state, statusText: t('session.inactiveArchived'), quiet: true };
     }
+    const labels = SESSION_STATUS_LABEL_KEYS_V1;
     // Settled content blockers keep their recovery copy; unreadable content must not be guessed
     // into an operational state such as working.
     if (state === 'locked' || state === 'preparing' || state === 'repair_needed' || state === 'access_pending' || state === 'setup_required' || state === 'content_unavailable') {
@@ -398,42 +433,48 @@ export function presentSessionAwarenessStateV1(
     }
     if (state === 'disconnected') {
         const lastSeenAtMs = options?.lastSeenAtMs;
-        return {
-            state: 'disconnected',
-            statusText: options?.disconnectedTextMode === 'offline'
-                    ? t('status.offline')
-                    : typeof lastSeenAtMs === 'number'
-                        ? t('status.lastSeen', { time: formatLastSeen(lastSeenAtMs, false) })
-                        : t('status.disconnected'),
-            quiet: false,
-        };
+        if (options?.disconnectedTextMode === 'offline') return { state, statusText: t('status.offline'), quiet: false };
+        return typeof lastSeenAtMs === 'number'
+            ? { state, statusText: t('status.lastSeen', { time: formatLastSeen(lastSeenAtMs, false) }), quiet: false }
+            : presentSessionStatusLabel(state, labels.disconnected);
     }
     if (state === 'unknown') return { state: 'unknown', statusText: '—', quiet: true };
-    if (state === 'stale') return { state: 'stale', statusText: t('status.awaitingUpdates'), quiet: false };
+    if (state === 'stale') return { state: 'stale', statusText: formatStaleSessionStatus(options?.staleSinceObservationAtMs), quiet: false };
     switch (state) {
+        case 'waiting_for_startup_lock': return { state, statusText: t('status.waitingForStartupLock'), quiet: false };
         case 'archiving': return { state, statusText: t('status.archiving'), quiet: false };
         case 'stopped': return { state, statusText: t('sessionWork.states.stopped'), quiet: false };
         case 'usage_limited': return { state, statusText: t('session.usageLimitRecovery.banner.title'), quiet: false };
-        case 'finished_unseen': return { state, statusText: t('workStatus.buckets.finished'), quiet: false };
         case 'mentioned': return { state, statusText: t('status.mentioned'), quiet: false };
-        case 'unread': return { state, statusText: t('status.unread'), quiet: false };
-        case 'failed': return { state: 'failed', statusText: t('status.error'), quiet: false };
-        case 'action_required': return { state: 'action_required', statusText: t('status.actionRequired'), quiet: false };
-        case 'permission_required': return { state: 'permission_required', statusText: t('status.permissionRequired'), quiet: false };
-        case 'thinking': return {
-            state: 'thinking',
-            statusText: options?.workingLabel ?? t('status.working'),
-            quiet: false,
-        };
-        case 'ready': return { state: 'ready', statusText: t('status.ready'), quiet: false };
+        case 'finished_unseen':
+        case 'unread':
+        case 'failed':
+        case 'action_required':
+        case 'permission_required':
+        case 'ready':
+            return presentSessionStatusLabel(state, labels[state]);
+        case 'thinking':
+            if (options?.turnRetry) return { state, statusText: t('status.tryingAgain'),
+                detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }), quiet: false };
+            return options?.workingLabel !== undefined
+                ? { state, statusText: options.workingLabel, quiet: false }
+                : presentSessionStatusLabel(state, labels.thinking);
         case 'pending_input': return { state: 'pending_input', statusText: t('status.queuedInput'), quiet: false };
         case 'background_active': return { state, quiet: false,
-            statusText: options?.freshness === 'stale' ? t('status.awaitingUpdates') : t('status.backgroundActive') };
+            statusText: options?.freshness === 'stale' ? formatStaleSessionStatus(options.staleSinceObservationAtMs) : t('status.backgroundActive') };
         case 'waiting':
             // An idle, reachable Session is not news: the canonical presenter has always kept
             // this one quiet rather than labelling it.
-            return { state: 'waiting', statusText: t('status.online'), quiet: true };
+            return options?.quietManualStanding
+                ? { state, statusText: t('status.keptInAttention'), quiet: true }
+                : presentSessionStatusLabel(state, labels.waiting, true);
     }
+}
+
+function formatStaleSessionStatus(observedAtMs: number | undefined): string {
+    if (observedAtMs === undefined) return t('status.awaitingUpdates');
+    const time = formatWithCachedDateTimeFormatter(new Date(observedAtMs), undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    return t('status.updatedAtTime', { time });
 }
 
 export function getSessionStatus(session: SessionStatusSource, nowMs: number = Date.now(), options?: GetSessionStatusOptionsInput): SessionStatus {
@@ -444,9 +485,9 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const { statusColors = DEFAULT_SESSION_STATUS_COLORS } = resolvedOptions;
     const awareness = projectUiSessionAwareness(session, nowMs, {
         ...resolvedOptions,
-        hasPendingPermissionRequests: hasPendingPermissionRequests(session),
-        hasPendingUserActionRequests: hasPendingUserActionRequests(session),
-        pendingRequestObservedAt: latestPendingRequestObservedAt(session),
+        hasPendingPermissionRequests: pending?.hasPendingPermissionRequests ?? hasPendingPermissionRequests(session),
+        hasPendingUserActionRequests: pending?.hasPendingUserActionRequests ?? hasPendingUserActionRequests(session),
+        pendingRequestObservedAt: source ? readSessionListPresentationPendingObservedAt(source) : latestPendingRequestObservedAt(session),
     });
     const connected = awareness.runtime !== 'offline' && awareness.runtime !== 'unknown';
     const archiving = resolvedOptions.archiving ?? (('archiving' in session && session.archiving === true)
@@ -454,14 +495,22 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const contentReadable = isSessionAwarenessContentReadableV1(awareness.encryption);
     const canAnimate = awareness.freshness === 'live' && contentReadable;
     const facts = { ...awareness, viewer: session.viewer, archiving };
-    const status = readSessionAwarenessWorkStatusV1({ awareness: facts });
+    const status = readUiSessionAwarenessWorkStatus({ awareness: facts });
     const presented = presentSessionAwarenessStateV1(status.state, {
         freshness: awareness.freshness,
+        turnRetry: awareness.turnRetry,
+        quietManualStanding: status.quietManualStanding,
+        staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         lastSeenAtMs: source ? readSessionRuntimeObservation(readSessionListPresentationRuntime(source)).activeAt : session.activeAt,
         disconnectedTextMode: resolvedOptions.disconnectedTextMode,
     });
     const color = status.tone === 'danger' ? statusColors.error
         : status.tone === 'attention' ? statusColors.actionRequired : statusColors.default;
+    const textColors = resolvedOptions.statusTextColors;
+    const textColor = !textColors ? color
+        : status.tone === 'danger' ? textColors.danger
+            : status.tone === 'attention' ? textColors.attention : textColors.default;
+    const turnRetry = presented.state === 'thinking' ? awareness.turnRetry : null;
     return {
         awareness,
         state: presented.state,
@@ -469,10 +518,13 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         bucket: status.bucket,
         tone: status.tone,
         statusText: presented.statusText,
+        ...(presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
+        ...(presented.detailText ? { detailText: presented.detailText } : {}),
+        ...(turnRetry ? { turnRetry } : {}),
         ...(awareness.statusReason ? { statusReason: awareness.statusReason } : {}),
         isConnected: status.bucket === 'offline' ? false : connected,
         shouldShowStatus: !presented.quiet,
-        statusColor: color,
+        statusColor: textColor,
         statusDotColor: color,
         isPulsing: status.bucket === 'working' && awareness.runtime === 'working' && canAnimate,
     };
@@ -492,7 +544,8 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
     const shouldSubscribeToSession = options.subscribeToSession !== false && sessionId.length > 0;
     const rawSession = useSession(shouldSubscribeToSession ? sessionId : '');
     const shouldSubscribeToTranscript = options.subscribeToTranscript !== false && sessionId.length > 0;
-    const transcriptVersion = useSessionMessagesVersion(sessionId, shouldSubscribeToTranscript);
+    // Pending-request status changes with request rows (structure), never with streamed text.
+    const transcriptVersion = useSessionMessagesVersion(sessionId, shouldSubscribeToTranscript, { textUpdates: false });
     const pendingMessagesState = useSessionPendingMessages(shouldSubscribeToTranscript ? sessionId : '');
     void transcriptVersion;
 
@@ -516,6 +569,11 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
     return getSessionStatus(resolvedSession, now, {
         archiving: archivePending || Boolean(session && 'archiving' in session && session.archiving === true),
         statusColors: theme.colors.status as SessionStatusColors,
+        statusTextColors: {
+            danger: theme.colors.state.danger.textForeground,
+            attention: theme.colors.state.attention.textForeground,
+            default: theme.colors.text.secondary,
+        },
         hasPendingUserMessages,
         optimisticPendingUserMessageAt,
     });
@@ -556,6 +614,11 @@ export function isUntitledSessionName(name: string): boolean {
     return name === t('session.untitled');
 }
 
+/** True when `getSessionName` named an untitled Voice conversation only by its kind ("Voice"). */
+export function isVoiceConversationFallbackName(name: string): boolean {
+    return name === t('voicePresence.title');
+}
+
 /**
  * Extracts a display name from a session's metadata path.
  * Returns the last segment of the path, or "Untitled session" when nothing names it.
@@ -570,10 +633,8 @@ export function getSessionName(
     if (summaryText) {
         return summaryText;
     }
-    if (ownerMetadata?.name) {
-        const name = ownerMetadata.name.trim();
-        if (name.length > 0) return name;
-    }
+    const ownerTitle = projectSessionSummaryV1(ownerMetadata?.summary, ownerMetadata?.name)?.text;
+    if (ownerTitle) return ownerTitle;
     // The held row already owns the transcript projection. Full Sessions (headers and notices)
     // reuse its Home-qualified title instead of scanning the transcript or deriving another name.
     if (!options?.snapshotOnly && session.metadata != null && ('agentState' in session || 'ownerMetadataView' in session)) {
@@ -583,6 +644,9 @@ export function getSessionName(
             fallbackTitle: readSessionDisplayTitleField(row).value,
         }).value;
         if (title) return title;
+    }
+    if (isVoiceConversationCustodySessionMetadata(ownerMetadata)) {
+        return t('voicePresence.title');
     }
     if (readSessionDirectoryKind(ownerMetadata) === 'managed') {
         // A no-folder session is not named after its private folder.
@@ -595,12 +659,7 @@ export function getSessionName(
             sessionId: null,
             metadata: displayMetadata ?? null,
         });
-        const segments = displayPath.split('/').filter(Boolean);
-        const lastSegment = segments.pop();
-        if (!lastSegment) {
-            return t('session.untitled');
-        }
-        return lastSegment;
+        return readSessionPathName(displayPath) ?? t('session.untitled');
     }
     return t('session.untitled');
 }
@@ -621,10 +680,13 @@ export function readSessionNameIfNamed(
 }
 
 /**
- * Generates a deterministic avatar ID from machine ID and path.
- * This ensures the same machine + path combination always gets the same avatar.
+ * Bots have a Session identity; ordinary sessions retain their workspace identity.
  */
 export function getSessionAvatarId(session: SessionDisplayNameSource, serverId?: string | null): string {
+    const sharedMetadata = readSessionListRenderableSharedMetadata(session);
+    if (readSessionBotV1(sharedMetadata?.bot)) {
+        return readSessionBotFaceV1(sharedMetadata?.botFace)?.seed ?? session.id;
+    }
     const ownerMetadata = readDisplayOwnerMetadata(session);
     const displayMetadata = ownerMetadata;
     const reachableTarget = readPrivateDisplayMachineTarget(session, ownerMetadata, serverId);
@@ -688,11 +750,22 @@ export function getSessionWorkContextParts(session: SessionDisplayNameSource, se
 
 /** Compact Work identity: Agent · named machine, otherwise the workspace owner's display name. */
 export function getSessionWorkContext(session: SessionDisplayNameSource, serverId?: string | null): string | null {
-    const parts = getSessionWorkContextParts(session, serverId);
+    return formatSessionWorkContext(getSessionWorkContextParts(session, serverId));
+}
+
+export function formatSessionWorkContext(parts: Readonly<{ agentLabel: string | null; locationLabel: string | null }>): string | null {
     return [parts.agentLabel, parts.locationLabel].filter(Boolean).join(' · ') || null;
 }
 
 /** Returns the session path for the subtitle on existing path-oriented surfaces. */
+/**
+ * A session's subtitle on its own Machine's page: its folder, never the Machine the page already names. A no-folder
+ * session has nothing more to say there, so it gets no subtitle.
+ */
+export function getSessionSubtitleOnItsMachine(session: SessionDisplayNameSource, serverId?: string | null): string | null {
+    return readSessionDirectoryKind(readDisplayOwnerMetadata(session)) === 'managed' ? null : getSessionSubtitle(session, serverId);
+}
+
 export function getSessionSubtitle(session: SessionDisplayNameSource, serverId?: string | null): string {
     const ownerMetadata = readDisplayOwnerMetadata(session);
     if (readSessionDirectoryKind(ownerMetadata) === 'managed') {
@@ -753,7 +826,7 @@ export function formatOSPlatform(platform?: string | null): string {
  * @param isActive - Whether the session is currently active
  * @returns Formatted string like "Active now", "5 minutes ago", "2 hours ago", or a date
  */
-export function formatLastSeen(activeAt: number, isActive: boolean = false): string {
+export function formatLastSeen(activeAt: number, isActive: boolean = false, now = Date.now()): string {
     if (isActive) {
         return t('status.activeNow');
     }
@@ -766,7 +839,6 @@ export function formatLastSeen(activeAt: number, isActive: boolean = false): str
         return t('status.unknown');
     }
 
-    const now = Date.now();
     const diffMs = now - activeAt;
     const diffSeconds = Math.floor(diffMs / 1000);
     const diffMinutes = Math.floor(diffSeconds / 60);
@@ -787,8 +859,14 @@ export function formatLastSeen(activeAt: number, isActive: boolean = false): str
         const options: Intl.DateTimeFormatOptions = {
             month: 'short',
             day: 'numeric',
-            year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined
+            year: date.getFullYear() !== new Date(now).getFullYear() ? 'numeric' : undefined
         };
         return formatWithCachedDateTimeFormatter(date, undefined, options);
     }
+}
+
+/** Last-seen labels stop aging once the formatter switches to an absolute date. */
+export function readLastSeenRefreshAtMs(activeAt: number, nowMs: number): number | null {
+    if (!Number.isFinite(activeAt) || activeAt <= 0 || nowMs - activeAt >= 7 * 86_400_000) return null;
+    return readRelativeTimeShortRefreshAtMs(activeAt, nowMs);
 }

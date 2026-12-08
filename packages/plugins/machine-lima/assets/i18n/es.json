@@ -1,10 +1,12 @@
 {
-  "machineLima.presentation.kind": "VM",
-  "machineLima.presentation.description": "Una VM Linux ligera para código, scripts y servidores de desarrollo.",
+  "machineLima.presentation.customSize": "Tamaño personalizado",
+  "machineLima.presentation.kind": "máquina",
+  "machineLima.presentation.description": "Una máquina Linux ligera para código, scripts y servidores de desarrollo.",
   "machineLima.presentation.ready": "Instalado",
   "machineLima.presentation.unavailable": "No instalado",
   "machineLima.presentation.lima_2_required": "Se requiere Lima 2",
   "machineLima.presentation.qemu_unavailable": "QEMU no disponible",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU no disponible",
-  "machineLima.presentation.vz_driver_unavailable": "Virtualización no disponible"
+  "machineLima.presentation.vz_driver_unavailable": "Virtualización no disponible",
+  "machineLima.presentation.agent_session_memory_too_small": "Memoria insuficiente para una sesión de agente. Elige al menos {minimumGiB} GiB. Recomendamos {recommendedGiB} GiB."
 }

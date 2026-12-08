@@ -30,7 +30,35 @@ function Entry(): React.ReactElement | null {
 }
 
 describe('UpdatesSummaryProvider', () => {
+    it('does no signed-out classification and keeps its consumers mounted through sign-in', async () => {
+        vi.mocked(buildUpdatesSummary).mockClear();
+        let mounts = 0;
+        let setEnabled!: React.Dispatch<React.SetStateAction<boolean>>;
+        function Route() {
+            React.useEffect(() => { mounts += 1; }, []);
+            useSharedUpdatesSummary();
+            return null;
+        }
+        function Shell() {
+            const [enabled, set] = React.useState(false);
+            setEnabled = set;
+            return <UpdatesSummaryProvider enabled={enabled}><Route /></UpdatesSummaryProvider>;
+        }
+        const screen = await renderScreen(<Shell />);
+        try {
+            expect(vi.mocked(buildUpdatesSummary).mock.calls.length).toBe(0);
+            await React.act(async () => setEnabled(true));
+            expect(vi.mocked(buildUpdatesSummary).mock.calls.length).toBe(1);
+            await React.act(async () => setEnabled(false));
+            expect(mounts).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('classifies once for every always-mounted entry (pill, rail, header, Settings, tray)', async () => {
+        vi.mocked(buildUpdatesSummary).mockClear();
+        seen.length = 0;
         await renderScreen(
             <UpdatesSummaryProvider>
                 <Entry />

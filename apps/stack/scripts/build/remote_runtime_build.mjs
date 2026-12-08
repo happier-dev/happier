@@ -3,7 +3,6 @@ import { join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getCliBinaryArtifactSupportTargetUnavailableReason, getComponentArtifactBuildTargetUnavailableReason } from '../../../../packages/cli-common/componentArtifactTarget.mjs';
 import { WORKSPACE_BUILD_MODE_ENV } from '../../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
-import { writeRuntimeAdmissionPhase } from '../utils/proc/service_memory.mjs';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 
 const WORKER_ENTRY = 'apps/stack/scripts/build/remote_runtime_build.mjs';
@@ -23,7 +22,7 @@ export async function withAdmittedRuntimeBuildPlacement({
   const child = spawnController(join(repoDir, 'apps/stack/bin/hstack-exec'), [
     '--runtime-build-target=' + target.platform + '-' + target.arch,
     '--runtime-build-components=' + Object.keys(selection.components).filter(key => selection.components[key] === true).join(','),
-    '--control-stdin', ...(forceLocal ? ['--local', '--allow-local-compilation'] : []),
+    '--control-stdin', ...(forceLocal ? ['--local', '--local-reason=stack runtime build placement is local', '--allow-local-compilation'] : []),
     '--', 'node', '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs', WORKER_ENTRY, '--worker-request=stdin', '--artifact-target=' + target.platform + '-' + target.arch,
   ], { cwd: repoDir, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: join(stackBaseDir, 'dev-targets.json'),
     HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_RUNTIME_BUILD_WORKER_NAME: forceLocal ? 'local' : '',
@@ -181,7 +180,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     });
     input.once('close', () => resolveRequest(null));
   });
-  writeRuntimeAdmissionPhase('awaiting-runtime-request');
   process.stdout.write('HAPPIER_RUNTIME_BUILD_READY=' + JSON.stringify({
     worker: process.env.HAPPIER_RUNTIME_BUILD_WORKER_NAME,
     runtimeTarget: { platform: process.platform, arch: process.arch },
@@ -190,7 +188,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const admitted = await request;
   input.close();
   if (admitted) {
-    writeRuntimeAdmissionPhase('building-runtime');
     await executeWorkerRequest(admitted);
   }
 }

@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,20 +12,23 @@ import {
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 const { mockPost, mockGet } = vi.hoisted(() => ({
   mockPost: vi.fn(),
   mockGet: vi.fn(),
 }));
 
-vi.mock('axios', () => ({
+vi.mock('axios', async importOriginal => ({
+  ...(await importOriginal<typeof import('axios')>()),
   default: {
+    ...(await importOriginal<typeof import('axios')>()).default,
     post: mockPost,
     get: mockGet,
   },
 }));
 
-const currentness = (mode: 'plain' | 'e2ee', key: Uint8Array = new Uint8Array(32).fill(2)) => ({ mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: mode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey), updatedAt: 0 });
+const currentness = (mode: 'plain' | 'e2ee', key: Uint8Array = new Uint8Array(32).fill(2)) => createAccountEncryptionCurrentnessFixture({ mode, version: 1, contentKeyFingerprint: mode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey) });
 
 describe('approveTerminalAuthRequest', () => {
   beforeEach(() => { mockGet.mockResolvedValue({ status: 200, data: currentness('e2ee') }); });
@@ -157,7 +161,7 @@ describe('approveTerminalAuthRequest', () => {
     });
   });
 
-  it('uses the explicitly targeted Home profile and credential instead of the active Home', async () => {
+  it.each([false, true])('uses the targeted Home with admitted Account custody (%s) instead of the active Home', async (admitted) => {
     await withTempDir('happier-cli-terminal-auth-explicit-home-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
@@ -183,6 +187,7 @@ describe('approveTerminalAuthRequest', () => {
         },
       }), 'utf8');
       for (const [profileId, token] of [['home-a', 'token-a'], ['home-b', 'token-b']] as const) {
+        if (admitted && profileId === 'home-b') continue;
         const profileDir = join(homeDir, 'servers', profileId);
         mkdirSync(profileDir, { recursive: true });
         writeFileSync(join(profileDir, 'access.key'), JSON.stringify({ token, encryption: null }), 'utf8');
@@ -206,6 +211,7 @@ describe('approveTerminalAuthRequest', () => {
         },
         supportsTokenOnly: true,
         target,
+        ...(admitted ? { accountCredentials: { token: 'token-b', encryption: null } } : {}),
       });
 
       expect(mockPost).toHaveBeenCalledTimes(1);
@@ -219,7 +225,10 @@ describe('approveTerminalAuthRequest', () => {
     { authorized: true, authority: 'manual_url' },
     { authorized: false, authority: 'manual_url' },
     { authorized: false, authority: 'account_directory' },
-  ] as const)('authorizes a remote route from the saved descriptor before bearer disclosure ($authority, authorized: $authorized)', async ({ authorized, authority }) => {
+    { authorized: true, authority: 'current_connection', servedIdentity: 'srv_other_home' },
+  ] as const)('authorizes a remote route from the saved descriptor before bearer disclosure ($authority, authorized: $authorized, served: $servedIdentity)', async (row) => {
+    const { authorized, authority } = row;
+    const servedIdentity = 'servedIdentity' in row ? row.servedIdentity : 'srv_route_alias_home';
     await withTempDir('happier-cli-terminal-auth-route-alias-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
@@ -261,7 +270,7 @@ describe('approveTerminalAuthRequest', () => {
       mockGet.mockResolvedValue({ status: 200, data: currentness('plain') });
       const featuresBody = JSON.stringify({
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_route_alias_home' } },
+        capabilities: { serverIdentity: { serverIdentityId: servedIdentity } },
       });
       const fetchMock = vi.fn(async () => new Response(featuresBody, {
         status: 200,
@@ -290,9 +299,10 @@ describe('approveTerminalAuthRequest', () => {
         target,
       });
 
-      if (!authorized) {
+      if (!authorized || servedIdentity !== 'srv_route_alias_home') {
         await expect(result).rejects.toThrow();
         expect(fetchMock.mock.calls.every((call) => !new Headers((call as unknown as [string, RequestInit])[1]?.headers).has('Authorization'))).toBe(true);
+        expect(mockGet).not.toHaveBeenCalled();
         expect(mockPost).not.toHaveBeenCalled();
         return;
       }
@@ -492,7 +502,7 @@ describe('approveTerminalAuthRequest', () => {
 
       const opened = openTerminalProvisioningV3Response({
         payload: decodePostedResponse(),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret,
         createdAtMs,
@@ -558,6 +568,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -586,14 +597,14 @@ describe('approveTerminalAuthRequest', () => {
       await completion;
       const opened = openTerminalProvisioningV3Response({
         payload: decodePostedResponse(),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret,
         createdAtMs,
         expiresAtMs,
         nowMs: Date.now(),
       });
-      expect(opened).toEqual({ type: 'dataKey', key: machineKey });
+      expect(opened).toEqual({ type: 'dataKey', key: machineKey, contentRoot: new Uint8Array(32).fill(91) });
     });
   });
 
@@ -616,6 +627,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -674,14 +686,14 @@ describe('approveTerminalAuthRequest', () => {
       expect(body?.responseKind).toBe('dataKey');
       const opened = openTerminalProvisioningV3Response({
         payload: new Uint8Array(Buffer.from(String(body?.response), 'base64')),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret: new Uint8Array(32).fill(11),
         createdAtMs: pairing.createdAtMs,
         expiresAtMs: pairing.expiresAtMs,
         nowMs: Date.now(),
       });
-      expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(legacySecret) });
+      expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(legacySecret), contentRoot: deriveAccountContentRootV2(legacySecret) });
     });
   });
 
@@ -705,6 +717,7 @@ describe('approveTerminalAuthRequest', () => {
         // Deliberately unrelated public key: must not match the machine key.
         publicKey: tweetnacl.box.keyPair().publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -746,6 +759,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -791,6 +805,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -815,7 +830,7 @@ describe('approveTerminalAuthRequest', () => {
     });
   });
 
-  it('material decisions follow authenticated Account mode for every persisted credential shape', async () => {
+  it('material decisions follow authenticated Account mode and local custody for every persisted credential shape', async () => {
     const terminalKeypair = tweetnacl.box.keyPair();
     const pairingSecret = new Uint8Array(32).fill(11);
     const pairing = {
@@ -828,6 +843,7 @@ describe('approveTerminalAuthRequest', () => {
     const shapeSetups: Array<{
       label: string;
       mode: 'plain' | 'e2ee';
+      historical?: boolean;
       persist: (persistence: typeof import('@/persistence')) => Promise<void>;
       // Authoritative persisted credential shape inputs for the resolver.
       encryption: null | { type: 'legacy'; secret: Uint8Array } | { type: 'dataKey'; machineKey: Uint8Array };
@@ -844,6 +860,7 @@ describe('approveTerminalAuthRequest', () => {
           await persistence.writeCredentialsDataKey({
             publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
             machineKey,
+            contentRoot: new Uint8Array(32).fill(91),
             token: 'token-1',
           });
         },
@@ -857,6 +874,12 @@ describe('approveTerminalAuthRequest', () => {
       },
       {
         label: 'plain-retained-history', mode: 'plain',
+        historical: true,
+        persist: (persistence) => persistence.writeCredentialsLegacy({ secret: legacySecret, token: 'token-1' }),
+        encryption: { type: 'legacy', secret: legacySecret },
+      },
+      {
+        label: 'plain-active-keys', mode: 'plain',
         persist: (persistence) => persistence.writeCredentialsLegacy({ secret: legacySecret, token: 'token-1' }),
         encryption: { type: 'legacy', secret: legacySecret },
       },
@@ -877,10 +900,16 @@ describe('approveTerminalAuthRequest', () => {
         configMod.reloadConfiguration();
         const persistence = await import('@/persistence');
         await setup.persist(persistence);
+        if (setup.historical) {
+          // A′: build retained history through the canonical credential serializer.
+          const credentials = await persistence.readStoredCredentialsForServerId(configMod.configuration.activeServerId);
+          if (!credentials) throw new Error('Test setup invariant: retained credentials must exist');
+          const historicalCredentials = { ...credentials, accountE2eeCustody: 'historical' as const };
+          await persistence.writeStoredCredentialsForServerId(configMod.configuration.activeServerId, historicalCredentials);
+        }
         mockGet.mockResolvedValue({ status: 200, data: currentness(setup.mode, setup.encryption?.type === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(setup.encryption.secret) : setup.encryption?.machineKey) });
 
-        // This fixture Account mode is authenticated by the GET boundary;
-        // retained material never selects the Account mode.
+        // The GET authenticates the reported mode; local custody admits plain.
         const expectedVariant = resolveTerminalProvisioningVariantV2({
           encryptionMode: setup.mode,
         });
@@ -896,12 +925,19 @@ describe('approveTerminalAuthRequest', () => {
           (error: unknown) => ({ posted: false, error }),
         );
 
+        if (setup.mode === 'plain' && setup.encryption && !setup.historical) {
+          expect(result).toMatchObject({ posted: false, error: { code: 'account_mode_downgrade_unverified', canTryAgain: false } });
+          expect(mockPost).not.toHaveBeenCalled();
+          mockPost.mockReset();
+          vi.resetModules();
+          return;
+        }
         expect(result).toEqual({ posted: true });
         const body = mockPost.mock.calls[0]?.[1] as { response?: string; responseKind?: string } | undefined;
         expect(body?.responseKind).toBe(expectedVariant);
         const opened = openTerminalProvisioningV3Response({
           payload: new Uint8Array(Buffer.from(String(body?.response), 'base64')),
-          recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+          recipientSecretKey: terminalKeypair.secretKey,
           terminalEphemeralPublicKey: terminalKeypair.publicKey,
           pairingSecret,
           createdAtMs: pairing.createdAtMs,
@@ -916,7 +952,9 @@ describe('approveTerminalAuthRequest', () => {
           const expectedKey = encryption.type === 'legacy'
             ? deriveAccountMachineKeyFromRecoverySecret(encryption.secret)
             : encryption.machineKey;
-          expect(opened).toEqual({ type: 'dataKey', key: expectedKey });
+          expect(opened).toEqual({ type: 'dataKey', key: expectedKey, contentRoot: encryption.type === 'legacy'
+            ? deriveAccountContentRootV2(encryption.secret)
+            : new Uint8Array(32).fill(91) });
         }
         mockPost.mockReset();
         vi.resetModules();

@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     isTokenOnlyAuthCredentials,
     type AuthCredentials,
@@ -16,16 +17,21 @@ import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { readMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from '@/sync/domains/machines/administration/selectionPreferences';
 import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { storage } from '@/sync/domains/state/storageStore';
 import { parseToken } from '@/utils/auth/parseToken';
+import { fetchAccountEncryptionMode } from './apiAccountEncryptionMode';
+import { getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord } from './apiProviderAccountUsage';
+import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { resolveConnectedServicePlanLabel } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
 export type QualifiedConnectedAccountQuotaTransportContext = Readonly<{
     credentials: AuthCredentials;
     ref: QualifiedConnectedAccountRef;
     serverBasis: ExpectedActiveServerFetchBasis;
-    /** Null explicitly disables detail refresh; omission uses the exact persisted Account choice. */
+    /** Null explicitly disables detail refresh; omission uses the canonical Administration choice. */
     refreshMachineId?: string | null;
 }>;
 
@@ -49,20 +55,58 @@ export async function readQualifiedConnectedAccountQuotaCredentialContext(
 
 export async function readQualifiedConnectedAccountQuota(
     context: QualifiedConnectedAccountQuotaTransportContext,
+    recordId?: ProviderAccountUsageRecordId,
 ): Promise<Readonly<{
     snapshot: QualifiedConnectedAccountQuotaSnapshotV4 | null;
-    recordId: ProviderAccountUsageRecordId;
+    recordId: ProviderAccountUsageRecordId | null;
     status: QualifiedConnectedAccountQuotaResponseV4['metadata']['status'];
     diagnostics?: QualifiedConnectedAccountQuotaSnapshotV4['diagnostics'];
     refreshRequestedAt?: number;
 }> | null> {
+    if (recordId) {
+        const modePromise = fetchAccountEncryptionMode(context.credentials, {
+            usage: 'identity', request: createServerFetchForActiveServer(context.serverBasis, { credentials: context.credentials }),
+        });
+        // Prevent an unhandled rejection if the addressed record falls through to the qualified route.
+        void modePromise.catch(() => undefined);
+        const record = await getAddressedProviderAccountUsageRecord(context.credentials, recordId, {
+            expectedActiveServer: context.serverBasis,
+        });
+        // Source withdrawal and storage recovery still require the original
+        // qualified read, which carries the server's typed refusal.
+        if (record?.sources.some(source => sameQualifiedConnectedAccountRef(source.ref, context.ref))) {
+            const { mode } = await modePromise;
+            const opened = openAddressedProviderAccountUsageRecord(context.credentials, recordId, mode, record);
+            const snapshot = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot: opened, ref: context.ref });
+            return presentQualifiedQuota(snapshot, recordId, record.metadata);
+        }
+    }
     // The server serves and scopes the read; the opened response is checked against `ref`.
     const response = await getQualifiedConnectedAccountQuotaV4(
         context.credentials,
         context.ref,
         { expectedActiveServer: context.serverBasis },
     );
-    if (!response) return null;
+    if (!response) {
+        // A connected account can have no provider usage record until its first
+        // Session reports usage. Keep that absence typed at the quota owner so
+        // every consumer renders "usage appears after a Session" instead of a
+        // quota acquisition failure.
+        return {
+            snapshot: {
+                v: 1,
+                ref: context.ref,
+                fetchedAt: 0,
+                staleAfterMs: 1,
+                planLabel: null,
+                accountLabel: null,
+                meters: [],
+                state: 'not_loaded',
+            },
+            recordId: null,
+            status: 'unavailable',
+        };
+    }
     const material = isTokenOnlyAuthCredentials(context.credentials)
         ? null
         : resolveAccountScopedCryptoMaterialFromCredentials(
@@ -80,11 +124,18 @@ export async function readQualifiedConnectedAccountQuota(
         );
     }
     // V4's numeric quota projection uses zero before any provider observation.
-    // Keep its record binding and failures, but do not publish an epoch-dated
-    // snapshot or infer quota support from that placeholder.
-    return { snapshot: opened.fetchedAt === 0 ? null : opened, recordId: response.sourceResolution.recordId, status: response.metadata.status,
+    // Preserve the canonical `not_loaded` snapshot and its record binding: an
+    // observation-only provider has answered successfully with no sample yet.
+    return presentQualifiedQuota(opened, response.sourceResolution.recordId, response.metadata);
+}
+
+function presentQualifiedQuota(opened: QualifiedConnectedAccountQuotaSnapshotV4, recordId: ProviderAccountUsageRecordId,
+    metadata: QualifiedConnectedAccountQuotaResponseV4['metadata']) {
+    const planLabel = resolveConnectedServicePlanLabel(opened.ref.service, opened.planLabel);
+    const snapshot = planLabel === opened.planLabel ? opened : { ...opened, planLabel };
+    return { snapshot, recordId, status: metadata.status,
         ...(opened.diagnostics ? { diagnostics: opened.diagnostics } : {}),
-        ...(response.metadata.refreshRequestedAt === undefined ? {} : { refreshRequestedAt: response.metadata.refreshRequestedAt }) };
+        ...(metadata.refreshRequestedAt === undefined ? {} : { refreshRequestedAt: metadata.refreshRequestedAt }) };
 }
 
 export async function refreshQualifiedConnectedAccountQuota(
@@ -96,15 +147,21 @@ export async function refreshQualifiedConnectedAccountQuota(
         || !areServerProfileIdentifiersEquivalent(active.serverId, context.serverBasis.serverId)) {
         throw Object.assign(new Error('STALE_SERVER_GENERATION'), { code: 'STALE_SERVER_GENERATION' });
     }
-    const selected = storage.getState().settings.machineAdministrationTargetsLocalV1[
-        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts
-    ] ?? null;
+    const state = storage.getState();
+    const selected = readSelectedMachineAdministrationTarget(
+        state.settings.machineAdministrationTargetsLocalV1,
+        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
+        readMachineAdministrationTargetObservation(state.settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
+    );
+    if (!selected) {
+        throw Object.assign(new Error('connected_account_machine_required'), { code: 'connected_account_machine_required' });
+    }
     const target = doesMachineAdministrationTargetMatchActiveAccount({
         target: selected, activeAccountServerId: context.serverBasis.serverId,
     }) ? resolveFreshMachineAdministrationExecutionTarget(selected) : null;
     if (!target || context.refreshMachineId === null
         || (context.refreshMachineId !== undefined && context.refreshMachineId !== target.machine.id)) {
-        throw Object.assign(new Error('connected_account_service_identity_unsupported'), { code: 'connected_account_service_identity_unsupported' });
+        throw Object.assign(new Error('connected_account_daemon_unavailable'), { code: 'connected_account_daemon_unavailable' });
     }
     // The shared Action owns V4 operation admission and the HTTP mutation;
     // every list/detail/sidebar caller reaches this same exact-target dispatch.
@@ -112,7 +169,7 @@ export async function refreshQualifiedConnectedAccountQuota(
         account: context.ref, machineId: target.machine.id,
     }, { surface: 'ui', authority: 'present_user', serverId: context.serverBasis.serverId,
         expectedAccountId: parseToken(context.credentials.token) });
-    if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+    if (!result.ok) throw createActionExecuteFailureError(result);
     if (!CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.quota.refresh'].safeParse(result.result).success) {
         throw Object.assign(new Error('connected_account_quota_refresh_unavailable'), { code: 'connected_account_quota_refresh_unavailable' });
     }

@@ -83,6 +83,7 @@ import type {
     CurrentSessionPresentationIntentV1,
     SessionCompanionPresentationItem,
     InteractionOptions,
+    ApprovalInteractionOptions,
     InteractionTerminalStatusV1,
     InteractionTransientApprovalAuthorRequestV1,
     InteractionTransientApprovalResultV1,
@@ -238,7 +239,7 @@ describe('CORE.T1/T5 public contract', () => {
             .toEqualTypeOf<Promise<InteractionTransientQuestionsResultV1>>();
         expectTypeOf<InteractionsService['requestApproval']>().parameters.toEqualTypeOf<[
             request: InteractionTransientApprovalAuthorRequestV1,
-            options?: InteractionOptions,
+            options?: ApprovalInteractionOptions,
         ]>();
         expectTypeOf<InteractionsService['requestApproval']>().returns
             .toEqualTypeOf<Promise<InteractionTransientApprovalResultV1>>();
@@ -373,29 +374,8 @@ describe('CORE.T1/T5 public contract', () => {
     });
 
     it('freezes the exact service roster behind one availability query', () => {
-        expectTypeOf<PluginServiceId>().toEqualTypeOf<
-            | 'logger'
-            | 'backgroundServices'
-            | 'storage'
-            | 'settings'
-            | 'secrets'
-            | 'events'
-            | 'http'
-            | 'fs'
-            | 'exec'
-            | 'providers'
-            | 'managedServices'
-            | 'machineProvisioners'
-            | 'sessions'
-            | 'resources'
-            | 'mcp'
-            | 'notifications'
-            | 'connectedAccounts'
-            | 'actions'
-            | 'targetedContributions'
-            | 'interactions'
-            | 'composerContent'
-        >();
+        expectTypeOf<PluginServiceId>().toEqualTypeOf<Exclude<keyof PluginServices, 'availability'>>();
+        expectTypeOf<PluginServices['availability']>().parameter(0).toEqualTypeOf<PluginServiceId>();
         expectTypeOf<PluginServices['availability']>().toBeFunction();
         expectTypeOf<PluginServices>().toHaveProperty('connectedAccounts');
         expectTypeOf<PluginServices>().toHaveProperty('actions');

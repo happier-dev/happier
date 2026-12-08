@@ -1,4 +1,4 @@
-import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowBlock, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -15,13 +15,15 @@ export function insertWorkflowEditorBlock(draft: WorkflowEditorDraft, params: Re
   request: Readonly<{ kind: WorkflowBlockKind }> | WorkflowLeafBlockSeed;
   list: WorkflowBlockListRef;
   afterBlockId?: string;
+  /** A canvas slot's place in the list (`WorkflowBlockSlot`); wins over `afterBlockId`. */
+  index?: number;
 }>): Readonly<{ draft: WorkflowEditorDraft; block: WorkflowBlock }> {
-  const { request, list, afterBlockId } = params;
+  const { request, list, afterBlockId, index } = params;
   const takenIds = collectWorkflowBlockIds(draft);
   const created = request.kind === 'action' || request.kind === 'workflow' || request.kind === 'wait'
     ? createWorkflowLeafBlock(request, takenIds)
     : createWorkflowBlock(request.kind, takenIds);
-  const position = { list, ...(afterBlockId === undefined ? {} : { afterBlockId }) };
+  const position = { list, ...(index !== undefined ? { index } : afterBlockId === undefined ? {} : { afterBlockId }) };
   const previousResult = created.kind === 'step' ? resolvePreviousResultInputForInsertion(draft, position) : null;
   const block: WorkflowBlock = previousResult === null || created.kind !== 'step'
     ? created : { ...created, input: [previousResult] };
@@ -31,8 +33,6 @@ export function insertWorkflowEditorBlock(draft: WorkflowEditorDraft, params: Re
 export type WorkflowEditorViewState = Readonly<{
   /** The one selected block, shared by Steps, Flow and the inspector. */
   selectedBlockId: string | null;
-  /** Blocks whose controls or bodies the author collapsed. Collapse never discards values. */
-  collapsedBlockIds: ReadonlySet<string>;
   /**
    * Settings groups the person opened or closed themselves (04 §5.2). Absent
    * groups follow the inspector's open rule; a recorded choice lasts for the
@@ -43,7 +43,6 @@ export type WorkflowEditorViewState = Readonly<{
 
 export const EMPTY_WORKFLOW_EDITOR_VIEW_STATE: WorkflowEditorViewState = {
   selectedBlockId: null,
-  collapsedBlockIds: new Set<string>(),
   inspectorGroupDisclosure: new Map<string, boolean>(),
 };
 
@@ -53,14 +52,18 @@ export function createWorkflowEditorDraft(params: Readonly<{
   defaults?: WorkflowStepExecutionSelection;
   blocks?: readonly WorkflowBlock[];
 }>): WorkflowEditorDraft {
-  const blocks = params.blocks ?? [createWorkflowBlock('step', new Set<string>())];
-  return {
+  const draft: WorkflowEditorDraft = {
     draftId: params.draftId,
     name: params.name ?? '',
     inputs: [],
     defaults: params.defaults ?? {},
-    blocks,
+    blocks: params.blocks ?? [],
   };
+  if (params.blocks !== undefined) return draft;
+  const firstStep = createWorkflowBlock('step', new Set<string>());
+  return setWorkflowFinalOutput({ ...draft, blocks: [firstStep] }, {
+    kind: 'result', producer: { blockId: firstStep.id, scope: { kind: 'current' } }, path: [],
+  });
 }
 
 export type WorkflowStarterExampleInsertion = Readonly<{
@@ -91,14 +94,16 @@ export function insertWorkflowStarterExample(
   };
   const inputs = new Map(definition.inputs.map((input) => [input.name, unique(input.name, takenInputs, '_')]));
   const { blocks, remapResult } = copyWorkflowBlocks(definition.blocks, takenIds, inputs);
-  const replacedPlaceholder = draft.finalOutput === undefined && draft.blocks.length === 1
-    && pluginJsonValuesEqual(draft.blocks[0], createWorkflowBlock('step', new Set<string>()));
-  let next = { ...draft, blocks: replacedPlaceholder ? [] : draft.blocks,
+  const blankDraft = createWorkflowEditorDraft({ draftId: draft.draftId });
+  const replacedPlaceholder = draft.blocks.length === 1 && pluginJsonValuesEqual(draft.blocks[0], blankDraft.blocks[0])
+    && (draft.finalOutput === undefined || pluginJsonValuesEqual(draft.finalOutput, blankDraft.finalOutput));
+  const base = replacedPlaceholder ? setWorkflowFinalOutput(draft, null) : draft;
+  let next = { ...base, blocks: replacedPlaceholder ? [] : draft.blocks,
     inputs: [...draft.inputs, ...definition.inputs.map((input) => ({ ...input, name: inputs.get(input.name)! }))] };
   for (const block of blocks) next = insertWorkflowBlock(next, { list: { kind: 'root' }, block });
   const projected: WorkflowEditorDraft = { ...next,
     ...(draft.name.length === 0 && title !== undefined ? { name: title } : {}),
-    ...(draft.finalOutput === undefined && definition.finalOutput !== undefined ? { finalOutput: remapResult(definition.finalOutput) } : {}),
+    ...(base.finalOutput === undefined && definition.finalOutput !== undefined ? { finalOutput: remapResult(definition.finalOutput) } : {}),
   };
   return { draft: projected, before: draft, rootIds: blocks.map((block) => block.id), inputNames: [...inputs.values()], replacedPlaceholder,
     ...(example.trigger === undefined ? {} : { trigger: example.trigger }),
@@ -110,15 +115,6 @@ export function selectWorkflowBlock(
   blockId: string | null,
 ): WorkflowEditorViewState {
   return view.selectedBlockId === blockId ? view : { ...view, selectedBlockId: blockId };
-}
-
-export function toggleWorkflowBlockCollapsed(
-  view: WorkflowEditorViewState,
-  blockId: string,
-): WorkflowEditorViewState {
-  const next = new Set(view.collapsedBlockIds);
-  if (next.has(blockId)) next.delete(blockId); else next.add(blockId);
-  return { ...view, collapsedBlockIds: next };
 }
 
 export function setWorkflowInspectorGroupExpanded(

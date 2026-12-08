@@ -1,4 +1,6 @@
-import { machineFilesystemListDirectory } from '@/sync/ops/machineFileBrowser';
+import { workspaceListDirectory } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import { readHomeAccountDepartures, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     sortRepositoryDirectoryEntries,
     type ListRepositoryDirectoryEntriesResult,
@@ -10,22 +12,16 @@ import { markWorkspaceRepositoryDirectoryChanged } from './workspaceRepositoryDi
 import {
     clearWorkspaceRepositoryDirectoryCacheEntries,
     getCachedWorkspaceRepositoryDirectoryEntries,
+    getCachedWorkspaceRepositoryDirectoryMetadata,
     getCachedWorkspaceRepositoryGitIgnoreAvailable,
     setCachedWorkspaceRepositoryDirectoryEntries,
 } from './workspaceRepositoryDirectoryCache';
 export {
     getCachedWorkspaceRepositoryDirectoryEntries,
+    getCachedWorkspaceRepositoryDirectoryMetadata,
     getCachedWorkspaceRepositoryGitIgnoreAvailable,
     setCachedWorkspaceRepositoryDirectoryEntries,
 } from './workspaceRepositoryDirectoryCache';
-
-function joinPathAbsolute(rootPath: string, directoryPath: string): string {
-    const root = rootPath.replace(/\/+$/g, '');
-    const rel = directoryPath.replace(/^\/+/g, '');
-    if (!root) return rel;
-    if (!rel) return root;
-    return `${root}/${rel}`;
-}
 
 function getCacheKey(workspaceCacheKey: string, directoryPath: string): string {
     return `${workspaceCacheKey}:${directoryPath}`;
@@ -33,9 +29,21 @@ function getCacheKey(workspaceCacheKey: string, directoryPath: string): string {
 
 const workspaceRepositoryDirectoryWarmInFlight = new Map<string, WarmInFlightRequest<ListRepositoryDirectoryEntriesResult>>();
 
+let accountRetirementSubscribed = false;
+function captureDirectoryReadDepartures(serverId: string | null | undefined): number {
+    if (!accountRetirementSubscribed) {
+        accountRetirementSubscribed = true;
+        subscribeHomeCredentialChange((_event, { accountLeft }) => {
+            if (accountLeft) workspaceRepositoryDirectoryWarmInFlight.clear();
+        });
+    }
+    return readHomeAccountDepartures(serverId);
+}
+
 export function clearCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     workspaceCacheKey: string;
     directoryPath?: string | null;
+    reason?: 'recovery';
 }>): void {
     const workspacePrefix = `${input.workspaceCacheKey}:`;
     const directoryPath = typeof input.directoryPath === 'string' ? input.directoryPath : null;
@@ -43,7 +51,7 @@ export function clearCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     if (directoryPath != null) {
         const key = getCacheKey(input.workspaceCacheKey, directoryPath);
         workspaceRepositoryDirectoryWarmInFlight.delete(key);
-        markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey);
+        markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey, { directoryPath });
         return;
     }
 
@@ -52,7 +60,7 @@ export function clearCachedWorkspaceRepositoryDirectoryEntries(input: Readonly<{
             workspaceRepositoryDirectoryWarmInFlight.delete(key);
         }
     }
-    markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey);
+    markWorkspaceRepositoryDirectoryChanged(input.workspaceCacheKey, { reason: input.reason });
 }
 
 /**
@@ -79,12 +87,14 @@ export async function warmWorkspaceRepositoryDirectoryCache(input: Readonly<{
         directoryPath: input.directoryPath,
     });
     if (cached) {
-        return { ok: true, entries: cached, gitIgnoreAvailable: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath: input.directoryPath }) };
+        return { ok: true, entries: cached,
+            truncated: getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath: input.directoryPath })?.truncated,
+            gitIgnoreAvailable: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath: input.directoryPath }) };
     }
 
     const key = getCacheKey(workspaceCacheKey, input.directoryPath);
     return await warmInFlight(workspaceRepositoryDirectoryWarmInFlight, key, signal => (
-        listWorkspaceRepositoryDirectoryEntries({ ...input, signal })
+        fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey, signal })
     ), input.signal);
 }
 
@@ -95,22 +105,27 @@ export async function listWorkspaceRepositoryDirectoryEntries(input: Readonly<{
 }>): Promise<ListRepositoryDirectoryEntriesResult> {
     const workspaceCacheKey = tryBuildWorkspaceCacheKey(input.scope);
     if (!workspaceCacheKey) return { ok: false, error: 'unknown_error' };
+    const key = getCacheKey(workspaceCacheKey, input.directoryPath);
+    return await warmInFlight(workspaceRepositoryDirectoryWarmInFlight, key, signal => (
+        fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey, signal })
+    ), input.signal);
+}
 
-    // The RAW scope path, never the normalized one: `normalizeFileSystemPath` lowercases
-    // Windows drive and UNC paths, and this is the daemon's `path` argument.
-    const absPath = joinPathAbsolute(input.scope.rootPath, input.directoryPath);
-    const response = await machineFilesystemListDirectory(
-        input.scope.machineId,
-        {
-            path: absPath,
-            includeFiles: true,
-            includeGitIgnore: true,
-        },
-        { serverId: input.scope.serverId, signal: input.signal },
-    );
+async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
+    scope: WorkspaceScopeBase;
+    workspaceCacheKey: string;
+    directoryPath: string;
+    signal?: AbortSignal;
+}>): Promise<ListRepositoryDirectoryEntriesResult> {
+    const { workspaceCacheKey } = input;
+
+    const departures = captureDirectoryReadDepartures(input.scope.serverId);
+    const response = await workspaceListDirectory(workspaceFileSystemTargetFromScope(input.scope), input.directoryPath,
+        { signal: input.signal, includeGitIgnore: true });
     input.signal?.throwIfAborted();
-    if (!response.ok) {
-        return { ok: false, error: response.error || 'unknown_error' };
+    if (departures !== readHomeAccountDepartures(input.scope.serverId)) return { ok: false, error: 'unknown_error' };
+    if (!response.success) {
+        return { ok: false, error: response.error || 'unknown_error', ...(response.errorCode ? { errorCode: response.errorCode } : {}) };
     }
 
     const entries: RepositoryDirectoryEntry[] = [];
@@ -136,6 +151,7 @@ export async function listWorkspaceRepositoryDirectoryEntries(input: Readonly<{
         directoryPath: input.directoryPath,
         entries: sorted,
         gitIgnoreAvailable: response.gitIgnoreAvailable === true,
+        truncated: response.truncated,
     });
-    return { ok: true, entries: sorted, gitIgnoreAvailable: response.gitIgnoreAvailable === true };
+    return { ok: true, entries: sorted, gitIgnoreAvailable: response.gitIgnoreAvailable === true, truncated: response.truncated };
 }

@@ -1,30 +1,58 @@
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import {
+  ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, encodeExternalActionResolvedTargetV1,
+  verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
+import { ConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { once } from 'node:events';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   IROH_MACHINE_ADMISSION_PATH,
   IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
   IROH_MACHINE_APPLICATION_PORT_HEADER,
   IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
+  MACHINE_HTTP_LOCAL_CAPABILITY_HEADER,
 } from '@happier-dev/iroh-native/node';
 import {
   createProviderBrokerRouteGrantSigningInputV1,
   encodeProviderBrokerAuthorityV1,
-  type ProviderBrokerApplicationBindingV1,
   type SignedProviderBrokerRouteGrantV1,
 } from '@happier-dev/protocol';
 import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
-import { createProviderBrokerRouteGrantSigningInputV2, type SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { createProviderBrokerRouteGrantSigningInputV2, GITHUB_BROKER_WATCHER_V1,
+  type IrohProviderBrokerHandshake, type SignedProviderBrokerModelRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
+  type SignedProviderBrokerWatcherRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema,
   ProviderContributionV1Schema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProviderBrokerRuntimeWithCustody';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
   PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
-import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { createBrokerProviderRegistry, requestThroughApplicationTarget as requestThroughBrokerApplication } from './providerBroker.testkit';
+import { createTeamCredentialQuotaReader } from './teamCredentialQuotaClient';
+import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { createTeamCredentialQuotaContributionReader } from './teamCredentialQuotaRead';
+import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import { createProviderBrokerQuotaRouteGrantSigningInputV4, PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
+  PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER, ProviderBrokerQuotaOpenRequestV4Schema,
+  type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { resolveTeamCredentialBrokerRequestPolicy } from './requestPolicySnapshot';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import {
   computeTeamCredentialSourceMemberKeyV1,
   TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1,
@@ -32,6 +60,7 @@ import {
 } from '@happier-dev/protocol/teams';
 
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
+import type { ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
 import { logger } from '@/ui/logger';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
@@ -48,6 +77,7 @@ import {
   createConnectedServicesBrokerSourceOpen,
 } from './connectedServicesSource';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createTeamCredentialBrokerWatcherRead } from './teamCredentialBrokerWatcherRead';
 import {
   createTeamCredentialBrokerSourceOwner,
   type TeamCredentialBrokerOperation,
@@ -98,10 +128,287 @@ const source = {
   credentialIncarnation: 'credential-row-1',
 };
 
+/** A Connected Pool over the same Connected Service as `source`. */
+const connectedPoolSource = {
+  v: 1 as const,
+  kind: 'connected_pool' as const,
+  target: { kind: 'group' as const, service: source.target.account.service, groupId: 'pool-1' },
+  poolIncarnation: 'pool-incarnation-1',
+};
+
 const closeTasks: Array<() => Promise<void>> = [];
 afterEach(async () => {
   await Promise.all(closeTasks.splice(0).map((close) => close()));
   resetActiveAccountSettingsSnapshotForTests();
+});
+
+it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }])('executes a finite declared Action through its signed private carrier and requester identity ($region)', async ({ region, admitted }) => {
+  const { createCanonicalJsonSigningInput } = await import('@happier-dev/protocol/crypto/canonicalJson');
+  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+  const payload = { v: 3 as const, grantId: 'finite-grant', aud: 'happier-provider-broker-action-v3' as const,
+    issuedAt: 100, expiresAt: 200, teamId: 'team-1', resourceId: 'resource-1', source,
+    consumer: { kind: 'action_operation' as const, operationId: 'request-1', actionId: 'example.cloud/actions/options',
+      pluginVersion: '1.0.0', purpose: { consumer: { pluginId: 'example.cloud', localId: 'options' }, purpose: 'cloud-api' } },
+    inputDigest: computeActionInputApprovalDigestV1('example.cloud/actions/options', { region: 'eu' }),
+    declaration: { version: '1.0.0', manifestDigestSha256: `sha256:${'a'.repeat(64)}` as const },
+    initiator: authority.payload.initiator, target: authority.payload.target };
+  const finiteAuthority = { payload, signature: { alg: 'Ed25519' as const, keyId: 'finite-home',
+    valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput(payload)), key.secretKey)).toString('base64url') } };
+  const executed: Array<{ requester: string; input: unknown }> = [];
+  const input = {
+    machineId: 'broker-machine', resolveTrustRoots: () => [{ keyId: 'finite-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }], nowMs: () => 150,
+    resolveRequestPolicy: async () => { throw new Error('finite Actions do not enter inference'); },
+    admitRequest: async () => { throw new Error('finite Actions do not enter inference'); },
+    authorizeModelCatalog: async () => { throw new Error('finite Actions do not enter inference'); },
+    sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine', custody: { retire: async () => true },
+      selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
+    createRequestId: () => 'unused',
+    actionOperations: { admit: async () => ({ ok: true as const }), execute: async (request: { authority: typeof finiteAuthority; input: unknown; signal: AbortSignal }) => {
+      request.signal.throwIfAborted();
+      executed.push({ requester: request.authority.payload.initiator.accountId, input: request.input });
+      return { ok: true as const, result: { options: ['small'] } };
+    } },
+  };
+  const runtime = await startDaemonProviderBrokerRuntime(input);
+  closeTasks.push(runtime.close);
+  const handshake = { v: 3, kind: 'provider_broker', authority: finiteAuthority } as const;
+  const open = startBrokerAdmission(runtime, 150, handshake, input.resolveTrustRoots);
+  const verifySignature = vi.spyOn(tweetnacl.sign.detached, 'verify');
+  const target = await (async () => {
+    try {
+      const opened = await open();
+      expect(opened.statusCode).toBe(204);
+      const verifiesPerOpen = verifySignature.mock.calls.length;
+      const signedByDifferentKey = { ...finiteAuthority, signature: { ...finiteAuthority.signature,
+        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput(payload)), homeKey.secretKey)).toString('base64url'),
+      } };
+      const forged = startBrokerAdmission(runtime, 150, { ...handshake, authority: signedByDifferentKey }, input.resolveTrustRoots);
+      expect((await forged()).statusCode).toBe(403);
+      expect(verifiesPerOpen).toBe(1);
+      return opened;
+    } finally {
+      verifySignature.mockRestore();
+    }
+  })();
+  const body = JSON.stringify({ input: { region } });
+  const response = await new Promise<string>((resolve, reject) => {
+    const socket = connect({ host: '127.0.0.1', port: target.port });
+    const chunks: Buffer[] = [];
+    socket.once('connect', () => {
+      socket.write(target.localCapability, 'ascii');
+      socket.write(['POST /v1/_happier/provider-broker/action HTTP/1.1', 'Host: 127.0.0.1',
+        'Connection: keep-alive', 'Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, '', body].join('\r\n'));
+      socket.write(['POST /v1/_happier/provider-broker/action HTTP/1.1', 'Host: 127.0.0.1',
+        'Connection: close', 'Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, '', body].join('\r\n'));
+    });
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk)); socket.once('error', reject);
+    socket.once('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+  expect(response).toContain('403 Forbidden');
+  if (admitted) {
+    expect(response).toContain('200 OK');
+    expect(response).toContain('"execution":{"ok":true,"result":{"options":["small"]}}');
+    expect(executed).toEqual([{ requester: 'worker-account', input: { region: 'eu' } }]);
+  } else {
+    expect(response).not.toContain('200 OK');
+    expect(executed).toEqual([]);
+  }
+});
+
+it('projects sealed PAU through a signed quota carrier for the actual recipient Action and combines Plain windows', async () => {
+  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
+  const custodianInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
+  const roots = [{ keyId: 'quota-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }];
+  const sealedSources = Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([source])),
+    recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(custodianInstallation.publicKey),
+    randomBytes: length => new Uint8Array(length).fill(13),
+  })).toString('base64');
+  const payload = { v: 4, grantId: 'quota-grant', aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
+    issuedAt: 100, expiresAt: 200, teamId: 'team-1', resourceId: 'resource-1',
+    sealedAdmission: Buffer.from('opaque Home admission witness').toString('base64'),
+    consumer: { kind: 'quota_read', sessionId: 'actual-recipient-session' }, initiator: authority.payload.initiator, target: authority.payload.target,
+  } satisfies SignedProviderBrokerQuotaRouteGrantV4['payload'];
+  const signed = { payload, signature: { alg: 'Ed25519', keyId: 'quota-home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+    Buffer.from(createProviderBrokerQuotaRouteGrantSigningInputV4(payload)), key.secretKey)).toString('base64url'),
+  } } satisfies SignedProviderBrokerQuotaRouteGrantV4;
+  const usageSource = { ref: source.target.account, bindingKind: 'account' as const };
+  const recordKey = { providerId: 'test', accountSubjectId: 'private-provider-account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+  const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+    providerId: recordKey.providerId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+    observedAtMs: 125, fetchedAtMs: 125, staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+    meters: [{ meterId: 'weekly', label: 'Weekly', used: 82.75, limit: 100, remainingPct: 17.25, utilizationPct: 82.75,
+      unit: 'requests', resetsAt: 1_000, windowDurationMs: 1_000, status: 'ok', details: {} }],
+  });
+  const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
+  const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, randomBytes: length => new Uint8Array(length).fill(4) });
+  let quotaVisible = true;
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    expect(config?.headers).toMatchObject({ Authorization: 'Bearer fixture-custodian' });
+    const path = new URL(String(url));
+    if (path.pathname.endsWith('/sources/resolve')) {
+      if (path.searchParams.get('expectedCredentialIncarnation') !== source.credentialIncarnation) return { status: 404, data: {} };
+      return { status: 200, data: { source: usageSource, recordId: snapshot.recordId,
+        providerAccountId: recordKey.accountSubjectId, fetchedAt: 125, staleAfterMs: 1000 } };
+    }
+    if (!path.pathname.endsWith('/record')) throw new Error('Unexpected PAU HTTP request');
+    // Withdraw while the already admitted request is fetching its quota.
+    quotaVisible = false;
+    return { status: 200, data: { content: { t: 'encrypted', c: sealed.ciphertext },
+      metadata: { fetchedAt: 125, staleAfterMs: 1000, status: 'ok' }, sources: [usageSource],
+    } };
+  });
+  onTestFinished(() => http.mockRestore());
+  const inference = async () => { throw new Error('Quota must never open inference'); };
+  const runtime = await startDaemonProviderBrokerRuntime({ machineId: payload.target.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
+    resolveRequestPolicy: inference, admitRequest: inference, authorizeModelCatalog: inference,
+    sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: payload.target.machineId, custody: { retire: async () => true },
+      selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
+    quotaRead: createTeamCredentialQuotaContributionReader({ credentials: { token: 'fixture-custodian', encryption },
+      admit: async presented => {
+        expect(presented).toEqual(signed);
+        return quotaVisible ? { ok: true, sealedSources } : { ok: false, reasonCode: 'quota_hidden' };
+      },
+      readInstallationPrivateKey: () => custodianInstallation.secretKey,
+      readAccountEncryptionMode: async () => 'e2ee', now: () => 150 }),
+    createRequestId: () => 'unused',
+  });
+  closeTasks.push(runtime.close);
+  const acceptor = createPeerMediationLoopbackApp({ nowMs: () => 150,
+    expected: { accountId: payload.target.custodianAccountId, machineId: payload.target.machineId,
+      flowKind: 'machine_rpc', routeKind: 'loopback_direct', endpointFingerprint: payload.target.endpointId },
+    trustRoots: roots, irohMachineAdmission: { localEndpointId: payload.target.endpointId, role: 'acceptor', allowedFlows: [],
+      resolveApplicationTarget: () => null, resolveProviderBrokerApplicationTarget: runtime.resolveProviderBrokerApplicationTarget,
+    },
+  });
+  closeTasks.push(() => acceptor.close());
+  let application: { port: number; localCapability: string } | undefined;
+  const openTunnel = createProviderBrokerMachineCarrierTunnelOpen({ accountId: payload.initiator.accountId,
+    localMachineId: payload.initiator.machineId, nowMs: () => 150, resolveTrustRoots: () => roots,
+    // Replace native transport only. Its admission crosses the real HTTP verifier below.
+    runtime: { endpoint: { endpointId: payload.initiator.endpointId }, openHttpTunnel: async request => {
+      const admission = await acceptor.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+        headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: payload.initiator.endpointId },
+        payload: await request.handshakeProvider?.() ?? request.handshake,
+      });
+      expect(admission.statusCode).toBe(204);
+      application = { port: Number(admission.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
+        localCapability: String(admission.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]) };
+      return { localPort: 43_102, localCapability: 'e'.repeat(64), remoteEndpointId: payload.target.endpointId,
+        observedPath: 'direct', close: async () => undefined };
+    } },
+  });
+  const host = { initiatorMachineId: payload.initiator.machineId, openTunnel,
+    openBroker: async () => ({ ok: true as const, routes: [{ authority: signed, target: {
+      endpoint: { endpointId: payload.target.endpointId }, endpointId: payload.target.endpointId,
+      brokerMachineId: payload.target.machineId, custodianAccountId: payload.target.custodianAccountId, endpointRevision: 1,
+    } }], plainWindows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 1_000, remainingPct: 80,
+      resetsAt: 1_500, observations: 2 }] }),
+    fetchImpl: (async (input, init) => {
+      if (!application) throw new Error('Expected authenticated quota application');
+      expect(new Headers(init?.headers).get(MACHINE_HTTP_LOCAL_CAPABILITY_HEADER)).toBe('e'.repeat(64));
+      expect(init?.body).toBeUndefined();
+      const freshnessRequested = new Headers(init?.headers).get(PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER);
+      const wire = await requestThroughBrokerApplication({ ...application, path: new URL(String(input)).pathname, body: '{}',
+        ...(freshnessRequested ? { headers: { [PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER]: freshnessRequested } } : {}) });
+      const [head, body] = wire.split('\r\n\r\n');
+      const freshness = head?.split('\r\n').find(line => line.toLowerCase().startsWith(`${PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER}:`))
+        ?.split(':', 2)[1]?.trim();
+      return new Response(body, { status: Number(wire.split(' ')[1]),
+        ...(freshness ? { headers: { [PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER]: freshness } } : {}) });
+    }) as typeof fetch,
+  };
+  const homeId = 'quota-action-home';
+  const actionId = 'connectedServices.quota.get';
+  const sessionId = payload.consumer.sessionId;
+  const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(58));
+  const installationId = 'recipient-host-installation';
+  const actionInput = { teamCredential: { resourceId: payload.resourceId } };
+  const target = { kind: 'machine' as const, machineId: payload.initiator.machineId };
+  const envelope = { v: 1 as const, target, requestId: 'recipient-session-quota', input: actionInput };
+  const installedAccountId = 'action-machine-custodian';
+  const installed = {
+    token: `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId, tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`,
+    encryption: null,
+  };
+  const authorization = retainVerifiedExternalActionRequester({
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-recipient',
+      binding: { accountId: payload.initiator.accountId, custodianAccountId: installedAccountId,
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+        serverIdentityId: homeId, machineId: payload.initiator.machineId, installationId, admittedMachineRole: 'use',
+        actionId, requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+        teamCredentialResourceId: actionInput.teamCredential.resourceId,
+        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'current-recipient-turn', callerPermissionMode: 'default', requestId: envelope.requestId },
+        sessionActionSource: { machineId: payload.initiator.machineId, installationId },
+      },
+    }),
+    isCurrent: async () => true,
+  });
+  const adapter = axios.defaults.adapter;
+  const nativeFetch = globalThis.fetch;
+  onTestFinished(() => { axios.defaults.adapter = adapter; vi.unstubAllGlobals(); });
+  vi.stubGlobal('fetch', ((request, init) => new URL(request instanceof Request ? request.url : String(request)).port === '43102'
+    ? host.fetchImpl(request, init) : nativeFetch(request, init)) satisfies typeof fetch);
+  let denied = false;
+  const observed: string[] = [];
+  const boundaryErrors: string[] = [];
+  axios.defaults.adapter = async config => {
+    try {
+      const path = new URL(String(config.url)).pathname;
+      expect(path).toBe(PROVIDER_BROKER_OPEN_HTTP_PATH_V1);
+      const frame = decodeExternalActionHttpBodyV1(JSON.parse(String(config.data)));
+      if (!frame) throw new Error('Expected framed signed quota Action');
+      const body = ProviderBrokerQuotaOpenRequestV4Schema.parse(frame.body);
+      expect(body).toEqual({ v: 4, resourceId: payload.resourceId, initiatorMachineId: payload.initiator.machineId,
+        consumer: { kind: 'quota_read', sessionId } });
+      expect(config.headers.get('authorization')).toBeUndefined();
+      expect(frame.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
+      expect(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+      expect(frame.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]).toBe(encodeExternalActionResolvedTargetV1(target));
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId, target,
+        installationId, requestId: envelope.requestId, method: 'POST', path, body, publicKey: installation.publicKey,
+        signature: frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' })).toBe(true);
+      observed.push(body.consumer.sessionId!);
+      return { status: 200, statusText: 'OK', headers: {}, config,
+        data: denied ? { ok: false, reasonCode: 'access_removed' } : await host.openBroker() };
+    } catch (error) {
+      boundaryErrors.push(String(error));
+      throw error;
+    }
+  };
+  const executor = createCliActionExecutor({ token: installed.token, credentials: installed, sessionId, mode: 'plain', ctx: null,
+    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: 'https://quota-action.test',
+    runtimeActionMachineId: payload.initiator.machineId, externalActionMachineRequestPrivateKey: installation.secretKey,
+    externalActionMachineInstallationId: installationId,
+    getCurrentSessionMetadata: () => ({ machineId: payload.initiator.machineId, path: '/recipient-workspace' }),
+    openTeamCredentialQuotaTunnel: openTunnel, actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+  });
+  const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: caller,
+    actionRequestId: envelope.requestId, externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+    defaultSessionId: sessionId, defaultSessionMachineId: payload.initiator.machineId,
+  };
+  const result = await executor.execute(actionId, actionInput, context);
+  expect(result, JSON.stringify({ result, observed, boundaryErrors })).toMatchObject({ ok: true, result: { windows: [{
+    meterId: 'weekly', label: 'Weekly', windowDurationMs: 1_000, remainingPct: 59, resetsAt: 1_000,
+  }] } });
+  await expect(executor.execute(actionId, actionInput, context)).resolves.toMatchObject({ ok: false, errorCode: 'quota_hidden' });
+  denied = true;
+  await expect(executor.execute(actionId, actionInput, context)).resolves.toMatchObject({ ok: false, errorCode: 'access_removed' });
+  expect(observed).toEqual([sessionId, sessionId, sessionId]);
+
+  const other = createTeamCredentialQuotaReader({ ...host, initiatorAccountId: 'other-requester' });
+  await expect(other({ resourceId: payload.resourceId, sessionId })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+
+  quotaVisible = true;
+  const recipient = createTeamCredentialQuotaReader({
+    ...host,
+    initiatorAccountId: payload.initiator.accountId,
+    openBroker: async () => ({ ...await host.openBroker(), freshness: { capturedAtMs: 130, staleAfterMs: 500 } }),
+  });
+  await expect(recipient({ resourceId: payload.resourceId, sessionId, includeFreshness: true })).resolves.toMatchObject({
+    ok: true, windows: [{ remainingPct: 59 }], freshness: { capturedAtMs: 130, staleAfterMs: 500 },
+  });
 });
 
 describe('resolveRunnerCredentialSelectionCurrentness', () => {
@@ -126,7 +433,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       displayName: 'Shared Codex',
       enabled: true,
       revision: 7,
-      disclosureCeiling: 'brokered_only',
+      deliveryPolicy: { preferredAllowedModes: ['brokered'] },
       sessionUsePolicy: 'personal_allowed',
       source,
       sourcePresentation: { kind: 'connected_service', service: source.target.account.service },
@@ -134,7 +441,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       activeUsageLimitCount: 0,
       requestPolicy: null,
       brokerPlacement: { kind: 'machine', machineId: 'broker-machine' },
-      allMembersDeliveryMode: null,
+      allMembersAllowedRoutes: null,
       groupGrants: [],
       memberGrants: [],
       readiness: { kind: 'available' },
@@ -149,7 +456,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
         manageAudience: false,
         managePolicy: false,
         manageLimits: false,
-        updateBrokerPlacement: false,
+        updateBrokerPlacement: false, updateDeliveryPolicy: false,
         narrowDisclosure: false,
         widenDisclosure: false,
         refreshDirectMaterial: false,
@@ -163,6 +470,29 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
     return Object.assign(base, overrides);
   };
 
+  it('preserves confirmed source reconnect from the selected broker eligibility response', async () => {
+    await expect(resolveRunnerCredentialSelectionCurrentness({
+      registeredMachineId: 'broker-machine', selection, modelId: 'gpt-5',
+      signal: new AbortController().signal, readResource: async () => resource(),
+      resolveEligibility: async () => ({ status: 'unavailable', reason: 'connected_service_credential_reconnect_required' }),
+    })).resolves.toEqual({ kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' });
+  });
+
+  it('retains Home source health with no extra eligibility read and lets the next explicit read recover', async () => {
+    const reconnect = { kind: 'source_unavailable' as const, reason: 'connected_service_credential_reconnect_required' as const };
+    const readResource = vi.fn(async () => resource({ readiness: reconnect }));
+    const resolveEligibility = vi.fn(async () => ({ status: 'eligible' as const }));
+    const input = { registeredMachineId: 'broker-machine', selection, modelId: 'gpt-5',
+      signal: new AbortController().signal, readResource, resolveEligibility };
+    expect(await resolveRunnerCredentialSelectionCurrentness(input)).toEqual(reconnect);
+    expect(readResource).toHaveBeenCalledTimes(1);
+    expect(resolveEligibility).not.toHaveBeenCalled();
+    readResource.mockResolvedValue(resource());
+    expect(await resolveRunnerCredentialSelectionCurrentness(input)).toEqual({ kind: 'available' });
+    expect(readResource).toHaveBeenCalledTimes(2);
+    expect(resolveEligibility).toHaveBeenCalledTimes(1);
+  });
+
   it('accepts a Pool-frozen exact Machine only when that selected daemon is currently eligible', async () => {
     const resolveEligibility = vi.fn(async () => ({ status: 'eligible' as const }));
 
@@ -173,7 +503,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal: new AbortController().signal,
       readResource: async () => resource({ brokerPlacement: { kind: 'machine_pool', poolId: 'pool-1' } }),
       resolveEligibility,
-    })).resolves.toBe('available');
+    })).resolves.toEqual({ kind: 'available' });
 
     expect(resolveEligibility).toHaveBeenCalledWith({
       machineId: 'broker-machine',
@@ -199,7 +529,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal: new AbortController().signal,
       readResource: async () => resource({ brokerPlacement: { kind: 'machine_pool', poolId: 'pool-1' } }),
       resolveEligibility,
-    })).resolves.toBe('source_unavailable');
+    })).resolves.toEqual({ kind: 'source_unavailable' });
 
     expect(resolveEligibility).toHaveBeenCalledOnce();
     expect(resolveEligibility).toHaveBeenCalledWith(
@@ -217,7 +547,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal: new AbortController().signal,
       readResource: async () => resource(),
       resolveEligibility,
-    })).resolves.toBe('available');
+    })).resolves.toEqual({ kind: 'available' });
     expect(resolveEligibility).toHaveBeenCalledWith(
       expect.objectContaining({ machineId: 'broker-machine', modelId: 'gpt-5' }),
       expect.any(AbortSignal),
@@ -235,7 +565,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal,
       readResource: async () => resource({ brokerPlacement: { kind: 'machine_pool', poolId: 'pool-1' } }),
       resolveEligibility,
-    })).resolves.toBe('source_unavailable');
+    })).resolves.toEqual({ kind: 'source_unavailable' });
     await expect(resolveRunnerCredentialSelectionCurrentness({
       registeredMachineId: 'broker-machine',
       selection,
@@ -243,7 +573,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal,
       readResource: async () => resource({ brokerPlacement: { kind: 'machine', machineId: 'different-machine' } }),
       resolveEligibility,
-    })).resolves.toBe('source_unavailable');
+    })).resolves.toEqual({ kind: 'source_unavailable' });
 
     expect(resolveEligibility).not.toHaveBeenCalled();
   });
@@ -256,7 +586,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal: new AbortController().signal,
       readResource: async () => resource({ brokerPlacement: { kind: 'machine_pool', poolId: 'pool-1' } }),
       resolveEligibility: async () => ({ status: 'eligible', extra: true }),
-    })).resolves.toBe('source_unavailable');
+    })).resolves.toEqual({ kind: 'source_unavailable' });
   });
 
   it.each([
@@ -273,7 +603,7 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
       signal: new AbortController().signal,
       readResource: async () => resource(overrides),
       resolveEligibility,
-    })).resolves.toBe('source_unavailable');
+    })).resolves.toEqual({ kind: 'source_unavailable' });
     expect(resolveEligibility).not.toHaveBeenCalled();
   });
 
@@ -288,11 +618,11 @@ describe('resolveRunnerCredentialSelectionCurrentness', () => {
     await expect(resolveRunnerCredentialSelectionCurrentness({
       ...base,
       resolveEligibility: async () => ({ status: 'unavailable', reason: 'application_unavailable' }),
-    })).resolves.toBe('update_required');
+    })).resolves.toEqual({ kind: 'update_required' });
     await expect(resolveRunnerCredentialSelectionCurrentness({
       ...base,
       resolveEligibility: async () => ({ status: 'unavailable', reason: 'source_changed' }),
-    })).resolves.toBe('source_unavailable');
+    })).resolves.toEqual({ kind: 'source_unavailable' });
   });
 });
 
@@ -359,7 +689,9 @@ async function requestThroughExternalApplicationTarget(input: Readonly<{
 describe('revalidateExternalProviderBrokerAuthorization', () => {
   it('keeps transient Home refusals distinct from operation authority loss', () => {
     expect(revalidateExternalProviderBrokerAuthorization({ ok: true })).toBe(true);
-    for (const reasonCode of ['resource_forbidden', 'session_not_active', 'operation_not_current',
+    expect(() => revalidateExternalProviderBrokerAuthorization({ ok: false, reasonCode: 'resource_forbidden' }))
+      .toThrow(expect.objectContaining({ failure: { ok: false, reasonCode: 'resource_forbidden' } }));
+    for (const reasonCode of ['session_not_active', 'operation_not_current',
       'execution_run_not_found', 'execution_run_terminal'] as const) {
       expect(revalidateExternalProviderBrokerAuthorization({ ok: false, reasonCode })).toBe(false);
     }
@@ -389,11 +721,6 @@ describe('startDaemonProviderBrokerRuntime', () => {
       usageEventId: 'terminal-usage-1',
       created: true,
     }));
-    const revalidateExternalAuthorization = vi.fn(async () => false);
-    const acquire = vi.fn(async (request: Parameters<TeamCredentialBrokerSourceOwner['acquire']>[0]) => {
-      expect(await request.revalidateOperationAuthorization?.()).toBe(false);
-      return { ok: false as const, reasonCode: 'source_unavailable' as const };
-    });
     const runtime = await startDaemonProviderBrokerRuntime({
       machineId: 'broker-machine',
       resolveTrustRoots: () => [],
@@ -425,14 +752,16 @@ describe('startDaemonProviderBrokerRuntime', () => {
           assignedTeamMembershipId: binding.assignedTeamMembershipId,
         },
         usageEventId: 'admission-usage-1',
+        quotaVisible: true,
         terminalRequestId: `external:${binding.externalApiKeyId}:${binding.requestId}`,
       }),
       recordExternalTerminalUsage,
-      revalidateExternalAuthorization,
-      sourceOwner: Object.freeze({
-        selectSourceMemberKey: async () => null,
-        acquire,
-        retireOperation: async () => undefined,
+      sourceOwner: createTeamCredentialBrokerSourceOwner({
+        machineId: 'broker-machine',
+        custody: { retire: async () => true },
+        selectConnectedServicesSourceMember: async () => null,
+        openConnectedServicesSource: async () => null,
+        openProviderConnectionSource: async () => null,
       }),
       createRequestId: () => 'unused',
     });
@@ -463,11 +792,6 @@ describe('startDaemonProviderBrokerRuntime', () => {
 
     expect(response).toContain('HTTP/1.1 403 Forbidden');
     expect(recordExternalTerminalUsage).toHaveBeenCalledOnce();
-    expect(revalidateExternalAuthorization).toHaveBeenCalledWith({
-      binding,
-      expectedResourceRevision: 7,
-      application: authority.payload.application,
-    });
     expect(recordExternalTerminalUsage).toHaveBeenCalledWith({
       v: 1,
       admissionUsageEventId: 'admission-usage-1',
@@ -573,6 +897,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
     { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, protocol: 'openai-responses', endpointTemplateId: 'cliproxyapi-openai-responses', purpose: 'anthropic-upstream', modelId: 'claude-sonnet-4-5' },
   ] as const)('streams $purpose through signed $protocol admission and exact source custody', async ({ service, protocol, endpointTemplateId, purpose, modelId }) => {
     const authority = signedAuthority({ ...signedAuthority().payload,
+      grantId: protocol === 'openai-responses' ? '7c2293f5-4cec-4c92-94dd-a57349acd7ab' : signedAuthority().payload.grantId,
       application: { ...signedAuthority().payload.application, endpointTemplateId, protocol },
     });
     const source = { v: 1 as const, kind: 'connected_account' as const,
@@ -612,39 +937,6 @@ describe('startDaemonProviderBrokerRuntime', () => {
     };
     const dispatchOrder: string[] = [];
     const cleanup = vi.fn(async () => {});
-    const resource: TeamCredentialResourceSummaryV1 = {
-      id: 'resource-1', teamId: 'team-1', custodianAccountId: 'custodian-account',
-      sourceOwnerDisplayName: null,
-      displayName: 'Shared Codex', enabled: true, revision: 7,
-      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
-      source,
-      sourcePresentation: { kind: 'connected_service', service: source.target.account.service },
-      directExportSupport: 'unsupported', activeUsageLimitCount: 0,
-      requestPolicy: null,
-      brokerPlacement: { kind: 'machine', machineId: 'broker-machine' },
-      allMembersDeliveryMode: null,
-      groupGrants: [], memberGrants: [], readiness: { kind: 'available' }, recoveryAction: null,
-      brokerPresentation: {
-        selectedTarget: null,
-        eligibleTargets: [],
-        selectedPool: null,
-        eligiblePools: [],
-      },
-      capabilities: {
-        manageAudience: false,
-        managePolicy: false,
-        manageLimits: false,
-        updateBrokerPlacement: false,
-        narrowDisclosure: false,
-        widenDisclosure: false,
-        refreshDirectMaterial: false,
-        disable: false,
-        enable: false,
-        delete: false,
-      },
-      createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
-    };
-    const readResource = vi.fn(async () => resource);
     const unusedBoundary = (): never => { throw new Error('Unexpected effect boundary'); };
     const bindingOwner = createConnectedAccountPurposeBindingOwner({
       store: { read: async () => ({ v: 1, bindings: [] }), update: unusedBoundary, subscribe: () => ({ dispose() {} }) },
@@ -667,7 +959,6 @@ describe('startDaemonProviderBrokerRuntime', () => {
     });
     const openConnectedServicesSource = createConnectedServicesBrokerSourceOpen({
       withRegistry: async (read) => await read(createBrokerProviderRegistry()),
-      readResource,
       resolveBindingIntentSelection,
       custody,
     });
@@ -706,28 +997,71 @@ describe('startDaemonProviderBrokerRuntime', () => {
           service: source.target.account.service,
           connectedAccountId: source.target.account.accountId,
         }));
-        return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source, operation: authority.payload.consumer, usageEventId: 'usage-1' };
+        return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true };
       },
-      authorizeModelCatalog: async () => { dispatchOrder.push('metadata-admission'); return { ok: true as const }; },
+      authorizeModelCatalog: async () => {
+        dispatchOrder.push('metadata-admission');
+        return { ok: true as const, requestPolicySnapshot: { resourceRevision: 7, source, policy: null } };
+      },
       sourceOwner,
       createRequestId: () => 'request-1',
     });
     closeTasks.push(runtime.close);
 
-    const openTarget = () => runtime.resolveProviderBrokerApplicationTarget({
-      handshake: { v: 1, kind: 'provider_broker', authority },
-      authority,
-      authenticatedRemoteEndpointId: authority.payload.initiator.endpointId,
-      localEndpointId: authority.payload.target.endpointId,
-      signal: new AbortController().signal,
-    });
+    const admit = startBrokerAdmission(runtime, 150, { v: 1, kind: 'provider_broker', authority });
+    const openTarget = async () => {
+      const target = await admit();
+      expect(target.statusCode).toBe(204);
+      return target;
+    };
     const metadataTarget = await openTarget();
     if (!metadataTarget) throw new Error('metadata target unavailable');
+    const phaseLog = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const metadata = await rawRequestThroughApplicationTarget({ ...metadataTarget, method: 'GET',
       path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: modelId } });
     expect(metadata).toContain('HTTP/1.1 204 No Content');
     expect(metadata).toContain(`${PROVIDER_BROKER_ENDPOINT_PATH_HEADER}: ${protocol === 'anthropic' ? '/' : '/v1'}`);
-    expect(dispatchOrder).toEqual(['policy', 'metadata-admission', 'source-selection', 'metadata-admission']);
+    expect(dispatchOrder).toEqual(['metadata-admission', 'policy', 'source-selection']);
+    const phases = phaseLog.mock.calls.flatMap(([label, value]) => label === '[provider-broker-application]'
+      && value && typeof value === 'object' && 'phase' in value ? [value as Record<string, unknown>] : []);
+    expect(phases).toHaveLength(6);
+    for (const [phase, count] of [['request_policy', 1], ['model_catalog_authorization', 1], ['source_open', 1]] as const) {
+      const matching = phases.filter(row => row.phase === phase);
+      expect(matching.filter(row => row.status === 'started'), phase).toHaveLength(count);
+      expect(matching.filter(row => row.status === 'completed'), phase).toHaveLength(count);
+    }
+    for (const row of phases) {
+      expect(row).toMatchObject({ brokerRequestId: 'request-1', consumerId: authority.payload.consumer.kind === 'session'
+        ? authority.payload.consumer.sessionId : authority.payload.consumer.executionRunId, durationMs: expect.any(Number),
+        ...(protocol === 'openai-responses' ? { grantId: authority.payload.grantId } : {}) });
+      expect(Object.keys(row).sort()).toEqual(['stage', 'phase', 'brokerRequestId', 'consumerId', 'status', 'durationMs',
+        ...(protocol === 'openai-responses' ? ['grantId'] : [])].sort());
+    }
+    const sourcePhases = phaseLog.mock.calls.flatMap(([label, value]) => label === '[CONNECTED ACCOUNT] Materialization phase'
+      && value && typeof value === 'object' ? [value as Record<string, unknown>] : [])
+      .filter(row => row.materializationKey === 'request-1');
+    const sourceScopes = sourcePhases.filter(row => row.phase === 'materialization_invoke' && !row.parentPhaseId);
+    expect(sourceScopes).toEqual([
+      expect.objectContaining({ agentId: authority.payload.application.agentTargetKey,
+        materializationKey: 'request-1', status: 'started', phaseId: expect.any(String) }),
+      expect.objectContaining({ agentId: authority.payload.application.agentTargetKey,
+        materializationKey: 'request-1', status: 'completed', phaseId: expect.any(String), durationMs: expect.any(Number) }),
+    ]);
+    expect(sourceScopes[1]?.phaseId).toBe(sourceScopes[0]?.phaseId);
+    for (const phase of ['group_selection', 'materialization_invoke']) {
+      const children = sourcePhases.filter(row => row.phase === phase && row.parentPhaseId === sourceScopes[0]?.phaseId);
+      expect(children.some(row => row.status === 'completed'), phase).toBe(true);
+      for (const start of children.filter(row => row.status === 'started')) {
+        expect(sourcePhases.filter(row => row.phaseId === start.phaseId)).toEqual([
+          start, expect.objectContaining({ status: 'completed', durationMs: expect.any(Number) }),
+        ]);
+      }
+    }
+    for (const row of sourcePhases) {
+      expect(Object.keys(row).sort()).toEqual(['agentId', 'materializationKey', 'phase', 'phaseId', 'status', 'durationMs',
+        ...(row.parentPhaseId ? ['parentPhaseId'] : [])].sort());
+    }
+    phaseLog.mockRestore();
     await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
     dispatchOrder.length = 0;
     const target = await openTarget();
@@ -740,7 +1074,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
     });
     expect(response).toContain('HTTP/1.1 200 OK');
     expect(response).toContain('{"ok":true}');
-    expect(dispatchOrder).toEqual(['policy', 'usage-admission', 'source-selection']);
+    expect(dispatchOrder).toEqual(['usage-admission', 'source-selection']);
     expect(resolveBindingIntentSelection).toHaveBeenCalledWith(expect.objectContaining({
       target: source.target,
       purpose: expect.objectContaining({ purpose }),
@@ -760,7 +1094,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
         cleanup,
       },
       retire: vi.fn(async () => {}),
-      sourceCurrentness: { sourceMember: { kind: 'connected_account' as const, service: source.target.account.service, connectedAccountId: source.target.account.accountId }, isCurrent: async () => true },
+      sourceMember: { kind: 'connected_account' as const, service: source.target.account.service, connectedAccountId: source.target.account.accountId },
     }));
     const lifetime = createPrivateProviderBrokerStreamLifetime({
       sourceOwner: createTeamCredentialBrokerSourceOwner({
@@ -779,6 +1113,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       source,
       operation: authority.payload.consumer,
       usageEventId: 'usage-1',
+      quotaVisible: true,
     };
     const acquireInput = {
       source: admitted.source,
@@ -864,7 +1199,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       });
     const lifetime = createPrivateProviderBrokerStreamLifetime({
       sourceOwner: Object.freeze({
-        selectSourceMemberKey: async () => null,
+        selectSourceMember: async () => null,
         acquire: ownerAcquire,
         retireOperation,
       }),
@@ -948,13 +1283,10 @@ describe('startDaemonProviderBrokerRuntime', () => {
             cleanup: join.cleanup,
           },
           retire: join.retire,
-          sourceCurrentness: {
-            sourceMember: {
-              kind: 'connected_account' as const,
-              service: source.target.account.service,
-              connectedAccountId: source.target.account.accountId,
-            },
-            isCurrent: async () => true,
+          sourceMember: {
+            kind: 'connected_account' as const,
+            service: source.target.account.service,
+            connectedAccountId: source.target.account.accountId,
           },
         };
       },
@@ -1029,7 +1361,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
             cleanup,
           },
           retire,
-          sourceCurrentness: { sourceMember: { kind: 'connected_account' as const, service: source.target.account.service, connectedAccountId: source.target.account.accountId }, isCurrent: async () => true },
+          sourceMember: { kind: 'connected_account' as const, service: source.target.account.service, connectedAccountId: source.target.account.accountId },
         }),
         openProviderConnectionSource: async () => null,
       }),
@@ -1061,33 +1393,6 @@ describe('startDaemonProviderBrokerRuntime', () => {
     expect(retire).not.toHaveBeenCalled();
   });
 
-  it('fails closed before creating a stream target when the signed application is not current', async () => {
-    const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
-      resolveTrustRoots: () => [],
-      nowMs: () => 150,
-      verifyAuthority: () => ({ valid: false as const, reasonCode: 'grant_binding_mismatch' }),
-      resolveRequestPolicy: vi.fn(),
-      admitRequest: vi.fn(),
-      authorizeModelCatalog: vi.fn(),
-      sourceOwner: createTeamCredentialBrokerSourceOwner({
-        selectConnectedServicesSourceMember: async () => null,
-        machineId: 'broker-machine',
-        custody: { retire: async () => true },
-        openConnectedServicesSource: async () => null,
-        openProviderConnectionSource: async () => null,
-      }),
-      createRequestId: () => 'request-1',
-    });
-    closeTasks.push(runtime.close);
-    await expect(runtime.resolveProviderBrokerApplicationTarget({
-      handshake: { v: 1, kind: 'provider_broker', authority },
-      authority,
-      authenticatedRemoteEndpointId: authority.payload.initiator.endpointId,
-      localEndpointId: authority.payload.target.endpointId,
-      signal: new AbortController().signal,
-    })).resolves.toBeNull();
-  });
 });
 
 async function rawRequestThroughApplicationTarget(input: Readonly<{
@@ -1155,7 +1460,7 @@ function takeHttpResponse(buffer: Buffer): Readonly<{ response: string; rest: Bu
 async function keepAliveRequestsThroughApplicationTarget(input: Readonly<{
   port: number;
   localCapability: string;
-  steps: ReadonlyArray<Readonly<{ path: string; body: string; before?: () => void }>>;
+  steps: ReadonlyArray<Readonly<{ method?: 'GET' | 'POST'; path: string; body: string; headers?: Readonly<Record<string, string>>; before?: () => void }>>;
 }>): Promise<string[]> {
   const socket = connect({ host: '127.0.0.1', port: input.port });
   await once(socket, 'connect');
@@ -1188,11 +1493,12 @@ async function keepAliveRequestsThroughApplicationTarget(input: Readonly<{
     for (const [index, step] of input.steps.entries()) {
       step.before?.();
       socket.write([
-        `POST ${step.path} HTTP/1.1`,
+        `${step.method ?? 'POST'} ${step.path} HTTP/1.1`,
         'Host: 127.0.0.1',
         `Connection: ${index === input.steps.length - 1 ? 'close' : 'keep-alive'}`,
         'Content-Type: application/json',
         `Content-Length: ${Buffer.byteLength(step.body)}`,
+        ...Object.entries(step.headers ?? {}).map(([name, value]) => `${name}: ${value}`),
         '',
         step.body,
       ].join('\r\n'), 'utf8');
@@ -1206,10 +1512,10 @@ async function keepAliveRequestsThroughApplicationTarget(input: Readonly<{
 
 const homeKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
 const homeTrustRoots = [{ keyId: 'home', publicKey: Buffer.from(homeKey.publicKey).toString('base64url') }];
-const signedAuthority = (payload: SignedProviderBrokerRouteGrantV1['payload'] = authority.payload): SignedProviderBrokerRouteGrantV1 => ({
+const signBrokerAuthority = <Payload extends SignedProviderBrokerRouteGrantV1['payload']>(payload: Payload) => ({
   payload,
   signature: {
-    alg: 'Ed25519',
+    alg: 'Ed25519' as const,
     keyId: 'home',
     valueBase64Url: Buffer.from(tweetnacl.sign.detached(
       Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)),
@@ -1217,16 +1523,19 @@ const signedAuthority = (payload: SignedProviderBrokerRouteGrantV1['payload'] = 
     )).toString('base64url'),
   },
 });
+const signedAuthority = (payload: SignedProviderBrokerModelRouteGrantV1['payload'] = authority.payload) =>
+  signBrokerAuthority(payload);
 
 /** The target's real machine/1 admission route in front of the real broker
  * runtime; each call admits one new carrier stream. */
 function startBrokerAdmission(
   runtime: Awaited<ReturnType<typeof startDaemonProviderBrokerRuntime>>,
-  nowMs: number,
-  handshake?: Parameters<typeof runtime.resolveProviderBrokerApplicationTarget>[0]['handshake'],
+  nowMs: number | (() => number),
+  handshake?: IrohProviderBrokerHandshake,
+  resolveTrustRoots?: () => typeof homeTrustRoots,
 ) {
   const admission = createPeerMediationLoopbackApp({
-    nowMs: () => nowMs,
+    nowMs: typeof nowMs === 'number' ? () => nowMs : nowMs,
     expected: {
       accountId: 'custodian-account',
       machineId: 'broker-machine',
@@ -1239,6 +1548,7 @@ function startBrokerAdmission(
       localEndpointId: authority.payload.target.endpointId,
       role: 'acceptor',
       allowedFlows: [],
+      resolveTrustRoots,
       resolveApplicationTarget: () => null,
       resolveProviderBrokerApplicationTarget: runtime.resolveProviderBrokerApplicationTarget,
     },
@@ -1259,6 +1569,155 @@ function startBrokerAdmission(
   };
 }
 
+it('serves only finite GitHub watcher reads through the signed machine/1 broker path', async () => {
+  const { GITHUB_CHECKS_QUERY } = await import('../../../../../packages/plugins/scm-github/src/triage/checksQuery');
+  const refuseModelPath = (): never => { throw new Error('Unexpected model or local default access'); };
+  const github = GITHUB_BROKER_WATCHER_V1;
+  const githubAccount = { service: github.service, accountId: 'custodian-github' };
+  const source = { v: 1, kind: 'connected_account', target: { kind: 'account', account: githubAccount }, credentialIncarnation: 'github-row' } as const;
+  const purpose = { consumer: { pluginId: github.service.pluginId, localId: github.attemptActionId }, purpose: github.purposeId };
+  const grant: SignedProviderBrokerWatcherRouteGrantV1 = signBrokerAuthority({
+    v: 1, scope: 'automation_event_watcher', grantId: 'watcher-grant', aud: authority.payload.aud,
+    teamId: authority.payload.teamId, resourceId: authority.payload.resourceId,
+    initiator: authority.payload.initiator, target: authority.payload.target, issuedAt: 100, expiresAt: 200,
+    resourceRevision: 7, source, activationBinding: 'f'.repeat(64), consumer: { occurrenceId: 'active-watcher', purpose },
+  });
+  const bindingOwner = createConnectedAccountPurposeBindingOwner({
+    store: { read: refuseModelPath, update: refuseModelPath, subscribe: () => ({ dispose() {} }) },
+    selectTarget: refuseModelPath,
+    async resolveTarget(target) {
+      if (target.kind !== 'account' || target.account.accountId !== githubAccount.accountId) return null;
+      return { displayName: 'Custodian GitHub', account: githubAccount };
+    },
+    async materializeAccount({ account, request }) {
+      expect(account).toEqual(githubAccount);
+      expect(request).toEqual({ kind: 'httpHeaders', origin: 'https://api.github.com', headerNames: ['authorization'] });
+      return { kind: 'httpHeaders', headers: { Authorization: 'Bearer custodian-fixture-only' } };
+    },
+    projectTargetAccounts: refuseModelPath,
+    assertTargetAccountMaterializable: async () => {},
+  });
+  const upstream: string[] = [];
+  const graphQlBodies: unknown[] = [];
+  let upstreamStarted!: () => void;
+  const waitingForUpstream = new Promise<void>(resolve => { upstreamStarted = resolve; });
+  let upstreamCancelled!: () => void;
+  const waitingForCancellation = new Promise<void>(resolve => { upstreamCancelled = resolve; });
+  let nowMs = 150;
+  const runtime = await startDaemonProviderBrokerRuntime({
+    machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => nowMs,
+    resolveRequestPolicy: refuseModelPath, admitRequest: refuseModelPath, authorizeModelCatalog: refuseModelPath,
+    sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine',
+      custody: { retire: async () => true }, selectConnectedServicesSourceMember: refuseModelPath,
+      openConnectedServicesSource: refuseModelPath, openProviderConnectionSource: refuseModelPath }),
+    createRequestId: (() => { let id = 0; return () => 'watcher-read-' + ++id; })(),
+    watcherReads: createTeamCredentialBrokerWatcherRead({
+      purposeBindings: { ...bindingOwner, owner: bindingOwner },
+      httpAdapter: {
+        openWebSocket: refuseModelPath,
+        async request(request, options) {
+          const headers = new Headers(request.headers);
+          expect(headers.get('authorization')).toBe('Bearer custodian-fixture-only');
+          expect(headers.get('cookie')).toBeNull();
+          if (request.url === 'https://api.github.com/graphql') {
+            expect(request.method).toBe('POST');
+            expect(headers.get('content-type')).toBe('application/json');
+            graphQlBodies.push(JSON.parse(new TextDecoder().decode(request.body)));
+            return { finalUrl: request.url, status: 200, headers: {},
+              body: new TextEncoder().encode('{"data":{"repository":null}}') };
+          }
+          if (request.url.endsWith('/pending_deployments')) {
+            upstreamStarted();
+            const signal = options?.signal;
+            if (!signal) throw new Error('The read must be cancellable');
+            return await new Promise((_, reject) => signal.addEventListener('abort', () => {
+              upstreamCancelled();
+              reject(signal.reason);
+            }, { once: true }));
+          }
+          upstream.push(request.url);
+          const conditional = headers.get('if-none-match') === '"timeline-version"';
+          return { finalUrl: request.url, status: conditional ? 304 : 200,
+            headers: { etag: '"timeline-version"', 'x-poll-interval': '60', authorization: 'Bearer custodian-fixture-only' },
+            body: conditional ? new Uint8Array() : new TextEncoder().encode('[{"id":"101"}]') };
+        },
+      },
+    }),
+  });
+  closeTasks.push(runtime.close);
+  const admit = startBrokerAdmission(runtime, () => nowMs, { v: 1, kind: 'provider_broker', authority: grant });
+  const target = await admit();
+  expect(target).toMatchObject({ statusCode: 204, port: expect.any(Number) });
+  expect((await admit('d'.repeat(64))).statusCode).toBe(403);
+  const otherResource = signBrokerAuthority({ ...grant.payload, resourceId: 'other-resource' });
+  const headers = { authorization: `Bearer ${encodeProviderBrokerAuthorityV1(grant)}`, cookie: 'worker-cookie' };
+  const path = '/v1/repos/acme/widgets/events?per_page=100';
+  const initial = await rawRequestThroughApplicationTarget({ ...target, method: 'GET', path, headers });
+  expect(initial).toMatch(/^HTTP\/1\.1 200/);
+  expect(initial).toContain('[{"id":"101"}]');
+  expect(initial).toMatch(/x-poll-interval: 60/i);
+  expect(initial).not.toContain('custodian-fixture-only');
+  const conditional = await rawRequestThroughApplicationTarget({ ...(await admit()), method: 'GET', path,
+    headers: { ...headers, 'if-none-match': '"timeline-version"' } });
+  expect(conditional).toMatch(/^HTTP\/1\.1 304/);
+  expect(conditional).toMatch(/etag: "timeline-version"/i);
+  for (const denied of [
+    { method: 'GET', path, headers: { authorization: `Bearer ${encodeProviderBrokerAuthorityV1(otherResource)}` } },
+    { method: 'GET', path: '/v1//other.invalid/repos/acme/widgets/events', headers },
+    { method: 'GET', path: '/v1/repos/acme/widgets/contents', headers },
+    { method: 'POST', path, headers },
+  ] as const) {
+    expect(await rawRequestThroughApplicationTarget({ ...(await admit()), ...denied })).toMatch(/^HTTP\/1\.1 403/);
+  }
+  expect(upstream).toEqual(Array(2).fill('https://api.github.com/repos/acme/widgets/events?per_page=100'));
+  const renewed = signBrokerAuthority({ ...grant.payload, grantId: 'renewed-watcher-grant', issuedAt: 200, expiresAt: 300 });
+  const forged = { ...renewed, signature: grant.signature };
+  const otherActivation = signBrokerAuthority({ ...renewed.payload, activationBinding: 'a'.repeat(64) });
+  const withBearer = (signed: SignedProviderBrokerWatcherRouteGrantV1) => ({ authorization: `Bearer ${encodeProviderBrokerAuthorityV1(signed)}` });
+  const responses = await keepAliveRequestsThroughApplicationTarget({ ...(await admit()), steps: [
+    { method: 'GET', path, body: '', headers },
+    { method: 'GET', path, body: '', headers: withBearer(renewed), before: () => { nowMs = 200; } },
+    { method: 'GET', path, body: '', headers: withBearer(forged) },
+    { method: 'GET', path, body: '', headers: withBearer(otherActivation) },
+    { method: 'GET', path, body: '', headers },
+  ] });
+  expect(responses.map(response => /^HTTP\/1\.1 (\d+)/u.exec(response)?.[1])).toEqual(['200', '200', '403', '403', '403']);
+  nowMs = 150;
+  const checks = { query: GITHUB_CHECKS_QUERY, variables: {
+    owner: 'acme', name: 'widgets', number: 42, cursor: null, includeSummary: false, includeOutput: false,
+  } };
+  for (const denied of [
+    { ...checks, query: `${GITHUB_CHECKS_QUERY}\nquery Viewer { viewer { login } }` },
+    { ...checks, query: 'mutation { unknown }' },
+    { ...checks, operationName: 'Checks' },
+    { ...checks, variables: { ...checks.variables, includeOutput: true } },
+    { ...checks, variables: { ...checks.variables, includeSummary: true } },
+    { ...checks, variables: { ...checks.variables, number: 0 } },
+    { ...checks, variables: { ...checks.variables, cursor: { value: 'next' } } },
+    { ...checks, variables: { ...checks.variables, extra: true } },
+  ]) {
+    expect(await rawRequestThroughApplicationTarget({ ...(await admit()), method: 'POST', path: '/v1/graphql',
+      headers, body: JSON.stringify(denied) })).toMatch(/^HTTP\/1\.1 403/);
+  }
+  const continuation = { ...checks, variables: { ...checks.variables, cursor: 'opaque-next-page' } };
+  for (const body of [checks, continuation]) {
+    const response = await rawRequestThroughApplicationTarget({ ...(await admit()), method: 'POST', path: '/v1/graphql',
+      headers, body: JSON.stringify(body) });
+    expect(response).toMatch(/^HTTP\/1\.1 200/);
+    expect(response).toContain('{"data":{"repository":null}}');
+  }
+  expect(graphQlBodies).toEqual([checks, continuation]);
+  const cancellation = new AbortController();
+  const pending = rawRequestThroughApplicationTarget({ ...(await admit()), method: 'GET',
+    path: '/v1/repos/acme/widgets/actions/runs/501/pending_deployments', headers, signal: cancellation.signal });
+  await waitingForUpstream;
+  cancellation.abort();
+  await pending;
+  await waitingForCancellation;
+  nowMs = 200;
+  expect((await admit()).statusCode).toBe(403);
+});
+
 describe('Provider-broker release after grant expiry (machine/1 admission + broker runtime)', () => {
   it.each(['resource_test', 'private'] as const)('retains a failed exact source open through the %s application response', async (ingress) => {
     const diagnostics = vi.spyOn(logger, 'warnLocalFile');
@@ -1267,7 +1726,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
     const custody = createManagedProviderExplicitStartCustody({ machineId: 'broker-machine', happyHomeDir: '/unreached-source' });
     const bindings = createConnectedAccountPurposeBindingOwner({
       store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
-      selectTarget: unused, resolveTarget: async () => ({ displayName: 'Account', account: source.target.account }),
+      selectTarget: unused, resolveTarget: async () => null,
       materializeAccount: unused, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
     });
     const sourceOwner = createTeamCredentialBrokerSourceOwner({
@@ -1276,10 +1735,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
         withRegistry: async read => await read(createBrokerProviderRegistry()), resolveBindingIntentSelection: bindings.resolveBindingIntentSelection,
       }),
       openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
-        withRegistry: async read => await read(createBrokerProviderRegistry()), resolveBindingIntentSelection: bindings.resolveBindingIntentSelection,
-        // The Home resource HTTP read is unavailable. Selection, currentness,
-        // source acquisition, policy, application handling and TCP stay real.
-        readResource: async () => null, custody,
+        withRegistry: async read => await read(createBrokerProviderRegistry()), resolveBindingIntentSelection: bindings.resolveBindingIntentSelection, custody,
       }),
       openProviderConnectionSource: unused,
     });
@@ -1291,12 +1747,13 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       createRequestId: () => 'source-refusal', resolveRequestPolicy: async () => ({ resourceRevision: 7,
         sourceRevision: authority.payload.sourceRevision, application: binding.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
-      admitRequest: unused, authorizeModelCatalog: async () => ({ ok: true }),
+      admitRequest: unused, authorizeModelCatalog: async () => ({ ok: true,
+        requestPolicySnapshot: { resourceRevision: 7, source, policy: null } }),
       resolveResourceTestRequestPolicy: async () => ({ resourceRevision: 7, application: binding.application, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
       admitResourceTestRequest: async () => ({ ok: true, resourceId: binding.resourceId, resourceRevision: 7,
         brokerMachineId: 'broker-machine', source, operation: { kind: 'resource_test', actorAccountId: binding.actorAccountId },
-        usageEventId: null }),
+        usageEventId: null, quotaVisible: true }),
       sourceOwner,
     });
     closeTasks.push(runtime.close);
@@ -1323,9 +1780,9 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
     const code = ingress === 'private' ? 'resource_unavailable' : 'source_unavailable';
     expect(response).toContain(`x-happier-provider-broker-error-code: ${code}`);
     expect(diagnostics).toHaveBeenCalledWith('[provider-broker-application]', expect.objectContaining({
-      stage: 'application_response', code, sourceOpenFailureReason: 'resource_not_current',
+      stage: 'application_response', code, sourceOpenFailureReason: 'source_selection_unavailable',
     }));
-    expect(response).not.toContain('resource_not_current');
+    expect(response).toContain('source_selection_unavailable');
   });
 
   it.each(['unavailable', 'cancelled'] as const)('admits the personal carrier before private source acquisition (%s Home read)', async outcome => {
@@ -1438,15 +1895,12 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
     });
     closeTasks.push(runtime.close);
     const handshake = { v: 2 as const, kind: 'provider_broker' as const, authority: signed, intent: 'release' as const };
-    const target = await runtime.resolveProviderBrokerApplicationTarget({ handshake,
-      authority: signed, authenticatedRemoteEndpointId: payload.initiator.endpointId, localEndpointId: payload.target.endpointId,
-      signal: new AbortController().signal });
-    expect(target).not.toBeNull();
-    if (!target) throw new Error('personal release target unavailable');
+    const admit = startBrokerAdmission(runtime, nowMs, handshake);
+    const target = await admit();
+    expect(target.statusCode).toBe(204);
     const inference = await rawRequestThroughApplicationTarget({ ...target, method: 'POST', path: '/v1/responses', body: '{}' });
     expect(inference).toContain('HTTP/1.1 403');
     expect(retired).toBe(false);
-    const admit = startBrokerAdmission(runtime, nowMs, handshake);
     expect((await admit('c'.repeat(64))).statusCode).toBe(403);
     const tampered = startBrokerAdmission(runtime, nowMs, { ...handshake, authority: {
       ...signed, payload: { ...payload, source: { ...payload.source, connectionId: ProviderConnectionIdSchema.parse('foreign-connection') } },
@@ -1559,25 +2013,25 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     id: 'resource-1', teamId: 'team-1', custodianAccountId: 'custodian-account',
     sourceOwnerDisplayName: null,
     displayName: 'Shared Codex', enabled: true, revision: 7,
-    disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+    deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
     source,
     sourcePresentation: { kind: 'connected_service', service: source.target.account.service },
     directExportSupport: 'unsupported', activeUsageLimitCount: 0,
-    requestPolicy: null,
+    requestPolicy: { allowedProtocolKinds: null, allowedModelIds: ['gpt-5'], reasoningEffort: null },
     brokerPlacement: { kind: 'machine', machineId: 'broker-machine' },
-    allMembersDeliveryMode: null,
+    allMembersAllowedRoutes: null,
     groupGrants: [], memberGrants: [], readiness: { kind: 'available' }, recoveryAction: null,
     brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
     capabilities: {
-      manageAudience: false, managePolicy: false, manageLimits: false, updateBrokerPlacement: false,
+      manageAudience: false, managePolicy: false, manageLimits: false, updateBrokerPlacement: false, updateDeliveryPolicy: false,
       narrowDisclosure: false, widenDisclosure: false, refreshDirectMaterial: false,
       disable: false, enable: false, delete: false,
     },
     createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
   };
 
-  async function startRetainedTarget(personal = false) {
-    type Consumer = SignedProviderBrokerRouteGrantV1['payload']['consumer'];
+  async function startRetainedTarget(personal = false, personalCatalogError?: ProviderErrorV1) {
+    type Consumer = SignedProviderBrokerModelRouteGrantV1['payload']['consumer'];
     const diagnostics = vi.spyOn(logger, 'warnLocalFile');
     closeTasks.push(async () => { diagnostics.mockRestore(); });
     const unused = (): never => { throw new Error('Unexpected effect boundary'); };
@@ -1600,6 +2054,31 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     let failCleanupOnRequest = false;
     let homeUnavailable = false;
     let onChildRetired = () => {};
+    let resourceRevision = brokerResource.revision;
+    let activeJobFingerprint = authority.payload.brokerPlacementFingerprint;
+    let issuedJobFingerprint = activeJobFingerprint;
+    let catalogRevision = authority.payload.sourceRevision;
+    let catalogReads = 0;
+    let requestPolicyRefreshes = 0;
+    let sourceProjectionReads = 0;
+    let homeAdmissions = 0;
+    let catalogAuthorizations = 0;
+    let resourceReads = 0;
+    let trustRootsAvailable = true;
+    let trustRootReads = 0;
+    // The provider's raw catalog is the effect boundary. Both the request
+    // policy and source adapter consume their real production owners below.
+    const readRawCatalog = (): ProviderSourceModelCatalogResult => ({
+      status: 'success', catalogs: [{ application: authority.payload.application, sourceRevision: catalogRevision,
+        rows: [{ id: 'gpt-5', name: 'GPT' }, { id: 'denied-model' }].map(descriptor => ({
+          application: authority.payload.application, descriptor,
+          sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
+          compatibility: { result: { status: 'verified', selectedProtocol: 'openai-responses',
+            evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } },
+            compatibilityFingerprint: 'compatibility:v1:retained', confirmed: false },
+          endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' })),
+      }],
+    });
     // The source custody port uses the real managed semantic/join owner. The
     // already-authorized child process and Home HTTP are the effect boundaries.
     const custody: ManagedProviderExplicitStartCustody = {
@@ -1634,9 +2113,12 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       },
       retire: async input => await managed.retireManagedProviderExplicitStart(claim(input.operationClaim.operation)),
       retireExternalApiKey: unused,
-      revalidateRetainedClaims: async (signal, selector, invalidation) => await managed.revalidateManagedProviderExplicitStarts(
-        signal, selector ? claim(selector.operationClaim.operation) : undefined, invalidation,
-      ),
+      revalidateRetainedClaims: async (signal, selector, invalidation) => {
+        if (selector) streamChecks.push(operationKey(selector.operationClaim.operation));
+        return await managed.revalidateManagedProviderExplicitStarts(
+          signal, selector ? claim(selector.operationClaim.operation) : undefined, invalidation,
+        );
+      },
       retireAll: async () => await managed.retireManagedProviderExplicitStarts('providerBroker'),
     };
     closeTasks.push(async () => { await custody.retireAll(); });
@@ -1651,8 +2133,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         withRegistry: async read => await read(createBrokerProviderRegistry()), resolveBindingIntentSelection: bindings.resolveBindingIntentSelection,
       }),
       openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
-        withRegistry: async read => await read(createBrokerProviderRegistry()), readResource: async () => brokerResource,
+        withRegistry: async read => await read(createBrokerProviderRegistry()),
         resolveBindingIntentSelection: bindings.resolveBindingIntentSelection, custody,
+        readModelProjection: async () => { sourceProjectionReads++; return readRawCatalog(); },
       }),
       openProviderConnectionSource: unused,
     });
@@ -1662,7 +2145,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       const base = createBrokerProviderRegistry();
       const registry = { providersByContributionKey: new Map([...base.providersByContributionKey].map(([key, contribution]) => [key, {
         ...contribution, definition: ProviderContributionV1Schema.parse({ ...contribution.definition,
-          managedRuntime: { ...contribution.definition.managedRuntime, sharing: 'connectionMachine', connectedAccounts: [] } }),
+          connectedAccounts: [],
+          managedRuntime: { ...contribution.definition.managedRuntime, sharing: 'connectionMachine',  } }),
       }])) };
       const connectionId = ProviderConnectionIdSchema.parse('personal-retained-source');
       const initial = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
@@ -1723,9 +2207,11 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         admitConsumer: async signed => {
           const key = operationKey(signed.payload.consumer);
           homeReads.push(key);
-          return consumers.get(key) === true;
+          return revalidateExternalProviderBrokerAuthorization(consumers.get(key) === true
+            ? { ok: true } : { ok: false, reasonCode: 'resource_forbidden' });
         },
-        projectModels: async () => DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: application.agentTargetKey,
+        projectModels: async () => personalCatalogError ? { status: 'error', error: personalCatalogError }
+          : DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: application.agentTargetKey,
           groups: [{ connectionId, providerName: 'Gateway', connectionName: 'Gateway', connectionRole: 'default',
             connectionDisplayNameMode: 'automatic', connectionRevision: 1,
             sourceAuthority: { provider: { identity: application.implementationIdentity, definitionRevision: 1 },
@@ -1751,44 +2237,47 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         retire: async ({ authority: signed }: { authority: SignedProviderBrokerRouteGrantV2 }) => await retireAccountConnectionBrokerSource({
           homeId: 'home-1', accountId: 'custodian-account', machineId: 'broker-machine', custody, authority: signed,
         }),
-        revalidateCurrentness: async ({ authority: signed }: { authority: SignedProviderBrokerRouteGrantV2 }) => {
-          await custody.revalidateRetainedClaims(undefined, { identity: signed.payload.application.implementationIdentity,
-            operationClaim: { kind: 'providerBroker', operation: signed.payload.consumer },
-            sharedGateway: { homeId: 'home-1', accountId: 'custodian-account', machineId: 'broker-machine',
-              connectionId: signed.payload.source.connectionId, consumerId: JSON.stringify(signed.payload.consumer) } });
-          streamChecks.push(operationKey(signed.payload.consumer));
-        } };
+      };
     })() : null;
     const runtimeInput = {
-      machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => 150,
+      machineId: 'broker-machine', resolveTrustRoots: () => { trustRootReads++; return trustRootsAvailable ? homeTrustRoots : []; }, nowMs: () => 150,
       createRequestId: () => 'retained-request',
       ...(personalConnection ? { accountConnection: personalConnection } : {}),
-      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: authority.payload.sourceRevision,
-        application: authority.payload.application, source, policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } }),
-      admitRequest: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['admitRequest']>[0]) => ({
-        ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source,
-        operation: request.authority.payload.consumer, usageEventId: 'usage-1',
+      resolveRequestPolicy: async ({ authority: signed, request, authorizedResource }: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['resolveRequestPolicy']>[0]) => await resolveTeamCredentialBrokerRequestPolicy({
+        machineId: 'broker-machine', authority: signed, signal: request.signal ?? new AbortController().signal,
+        ...(authorizedResource ? { authorizedResource } : {}),
+        readResource: async () => { resourceReads++; return { ...brokerResource, revision: resourceRevision }; },
+        readSourceModelCatalogs: async ({ refreshPolicy }) => {
+          catalogReads++;
+          if (refreshPolicy !== 'current_only') requestPolicyRefreshes++;
+          return readRawCatalog();
+        },
       }),
-      authorizeModelCatalog: async () => ({ ok: true as const }), sourceOwner,
-      revalidateOperationAuthorization: async (input: { authority: SignedProviderBrokerRouteGrantV1; expectedResourceRevision: number; signal?: AbortSignal }) => {
-        input.signal?.throwIfAborted();
-        expect(input.expectedResourceRevision).toBe(7);
-        const key = operationKey(input.authority.payload.consumer);
-        homeReads.push(key);
-        if (homeUnavailable) throw new Error('Home unavailable');
-        return consumers.get(key) === true;
+      admitRequest: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['admitRequest']>[0]) => {
+        homeAdmissions++;
+        if (request.authority.payload.brokerPlacementFingerprint !== activeJobFingerprint
+          || request.expectedResourceRevision !== resourceRevision) {
+          return { ok: false as const, reasonCode: 'resource_changed' as const };
+        }
+        return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source,
+          operation: request.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true };
       },
-      revalidateOperationCurrentness: async (input: { operation: TeamCredentialBrokerOperation; application: ProviderBrokerApplicationBindingV1 }, signal?: AbortSignal) => {
-        await custody.revalidateRetainedClaims(signal, {
-          identity: input.application.implementationIdentity,
-          operationClaim: { kind: 'providerBroker', operation: input.operation },
-        });
-        streamChecks.push(operationKey(input.operation));
-      },
+      authorizeModelCatalog: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['authorizeModelCatalog']>[0]) => {
+        catalogAuthorizations++;
+        if (request.authorization.kind !== 'private'
+          || request.authorization.authority.payload.brokerPlacementFingerprint !== activeJobFingerprint) {
+          return { ok: false as const, reasonCode: 'operation_not_current' as const };
+        }
+        return { ok: true as const, ...(request.expectedResourceRevision === undefined
+          ? { requestPolicySnapshot: { resourceRevision, source, policy: brokerResource.requestPolicy } } : {}) };
+      }, sourceOwner,
     };
-    const runtime = await startDaemonProviderBrokerRuntime(runtimeInput);
+    const runtime = await startDaemonProviderBrokerRuntimeWithCustody({
+      runtime: runtimeInput, custody,
+      apiMachine: { onManagedProviderRetainedCurrentnessInvalidation: () => () => {} },
+    });
     closeTasks.push(runtime.close);
+    let streamGrantId = 0;
     const streamHandshake = (consumer: Consumer = authority.payload.consumer, expired = false) => {
       const occurrence = consumer.kind === 'execution_run' ? { executionRunOccurrenceId: 'run-occurrence-1' } : {};
       if (personalAuthority) {
@@ -1799,18 +2288,28 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           )).toString('base64url') } };
         return { v: 2 as const, kind: 'provider_broker' as const, authority: signed };
       }
-      const signed = signedAuthority({ ...authority.payload, consumer, ...occurrence });
+      const signed = signedAuthority({ ...authority.payload, grantId: `retained-grant-${++streamGrantId}`,
+        consumer, ...occurrence, brokerPlacementFingerprint: issuedJobFingerprint });
       return { v: 1 as const, kind: 'provider_broker' as const, authority: signed };
     };
-    const admitStream = async (consumer: Consumer = authority.payload.consumer, expired = false) => await startBrokerAdmission(runtime, 150, streamHandshake(consumer, expired))();
-    const infer = async (consumer: Consumer = authority.payload.consumer) => {
+    const admitStream = async (consumer: Consumer = authority.payload.consumer, expired = false) => {
+      const key = operationKey(consumer);
+      if (!consumers.has(key)) consumers.set(key, true);
+      return await startBrokerAdmission(runtime, 150, streamHandshake(consumer, expired), runtimeInput.resolveTrustRoots)();
+    };
+    const requestsOnOneStream = async (steps: Parameters<typeof keepAliveRequestsThroughApplicationTarget>[0]['steps']) => {
+      const target = await admitStream();
+      expect(target.statusCode).toBe(204);
+      return await keepAliveRequestsThroughApplicationTarget({ ...target, steps });
+    };
+    const infer = async (consumer: Consumer = authority.payload.consumer, expectedResponse = 'HTTP/1.1 200') => {
       const key = operationKey(consumer);
       if (!consumers.has(key)) consumers.set(key, true);
       const target = await admitStream(consumer);
       expect(target.statusCode).toBe(204);
       const response = await rawRequestThroughApplicationTarget({ ...target, method: 'POST', path: '/v1/responses',
         body: JSON.stringify({ model: 'gpt-5', input: 'hello' }) });
-      expect(response, JSON.stringify(diagnostics.mock.calls) + String(personalOpenFailure)).toContain('HTTP/1.1 200');
+      expect(response, JSON.stringify(diagnostics.mock.calls) + String(personalOpenFailure)).toContain(expectedResponse);
       return target;
     };
     const openInferenceStream = async () => {
@@ -1847,19 +2346,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       socket.end(target.localCapability, 'ascii');
       await closed;
     };
-    const abortUnusedStream = async (expired = false) => {
-      const handshake = streamHandshake(undefined, expired);
-      const nativeStream = new AbortController();
-      const target = await runtime.resolveProviderBrokerApplicationTarget({
-        handshake, authority: handshake.authority, signal: nativeStream.signal,
-        authenticatedRemoteEndpointId: handshake.authority.payload.initiator.endpointId,
-        localEndpointId: handshake.authority.payload.target.endpointId,
-      });
-      expect(target).not.toBeNull();
-      nativeStream.abort();
-    };
     return {
-      custody, homeReads, streamChecks, infer, admitStream, openInferenceStream, closeUnusedStream, abortUnusedStream, closeRuntime: runtime.close,
+      custody, homeReads, streamChecks, infer, admitStream, openInferenceStream, closeUnusedStream, closeRuntime: runtime.close,
       personalConnection,
       child: (consumer: Consumer = authority.payload.consumer) => children.get(operationKey(consumer))!,
       endConsumer: (consumer: Consumer = authority.payload.consumer) => consumers.set(operationKey(consumer), false),
@@ -1868,264 +2356,197 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       failCleanupOnRequest: () => { failCleanupOnRequest = true; },
       onChildRetired: (callback: () => void) => { onChildRetired = callback; },
       key: operationKey,
+      changeCatalogRevision: (revision: string) => { catalogRevision = revision; },
+      advanceAdmittedJob: (revision: number, fingerprint: string) => {
+        resourceRevision = revision; activeJobFingerprint = fingerprint; issuedJobFingerprint = fingerprint;
+      },
+      catalogReads: () => catalogReads,
+      requestPolicyRefreshes: () => requestPolicyRefreshes,
+      sourceProjectionReads: () => sourceProjectionReads,
+      homeAdmissions: () => homeAdmissions,
+      catalogAuthorizations: () => catalogAuthorizations,
+      resourceReads: () => resourceReads,
+      trustRootReads: () => trustRootReads,
+      withdrawTrustRoots: () => { trustRootsAvailable = false; },
+      requestsOnOneStream,
     };
   }
 
-  describe('retained consumer currentness through signed private acquisition', () => {
-    it('preserves a personal Gateway claim through loading and failed catalog refreshes, then serves the same claim', async () => {
+  describe('retained consumer admission through signed private acquisition', () => {
+    it('admits a personal source for its first stream and refuses a fresh stream after withdrawal', async () => {
       const target = await startRetainedTarget(true);
-      const personal = target.personalConnection!;
-      await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(1));
-      let failObservation!: (error: Error) => void;
-      const heldRow = new Promise<never>((_resolve, reject) => { failObservation = reject; });
-      let rowStarted!: () => void;
-      const rowRead = new Promise<void>(resolve => { rowStarted = resolve; });
-      const refresh = personal.refreshCatalog(async () => { rowStarted(); return heldRow; });
-      try {
-        expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog?.status).toBe('loading');
-        await rowRead;
-        await target.closeUnusedStream();
-        await vi.waitFor(() => expect(target.streamChecks).toHaveLength(2));
-        expect(target.child()).toMatchObject({ current: true, starts: 1, cleanupAttempts: 0 });
-      } finally {
-        failObservation(new Error('Catalog observation failed'));
-        await refresh;
-      }
-      expect(await refresh).toMatchObject({ status: 'unavailable' });
-      await target.closeUnusedStream();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(3));
-      expect(target.child()).toMatchObject({ current: true, starts: 1, cleanupAttempts: 0 });
-      expect(await personal.refreshCatalog()).toMatchObject({ status: 'ready' });
-      await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(4));
-      expect(target.child()).toMatchObject({ current: true, starts: 1, cleanupAttempts: 0 });
-    });
-
-    it('retires a personal Gateway claim when a ready catalog confirms removal', async () => {
-      const target = await startRetainedTarget(true);
-      await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(1));
-      const personal = target.personalConnection!;
-      expect(await personal.refreshCatalog(async () => personal.removeConnection())).toMatchObject({ status: 'ready' });
-      await target.closeUnusedStream();
-      await vi.waitFor(() => expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 }));
-    });
-
-    it.each(['account-replaced', 'lifetime-ended'] as const)('retires a personal Gateway claim after its Account is %s', async cause => {
-      const target = await startRetainedTarget(true);
-      await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(1));
-      if (cause === 'account-replaced') {
-        setActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!, scopeKey: 'different-account' });
-      } else {
-        resetActiveAccountSettingsSnapshotForTests();
-      }
-      await target.closeUnusedStream();
-      await vi.waitFor(() => expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 }));
-    });
-
-    it.each([false, true])('revalidates connected catalogs and skips unrelated service facts for a personal=%s source', async personal => {
-      const target = await startRetainedTarget(personal);
-      await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(1));
-      target.homeReads.length = 0;
-      for (let arrival = 0; arrival < 20; arrival++) {
-        await target.custody.revalidateRetainedClaims(undefined, undefined, {
-          facts: ['connected-services'], connectedServiceRefs: [{ pluginId: 'unrelated.plugin', localId: 'accounts' }],
-        });
-      }
-      if (personal) await target.custody.revalidateRetainedClaims(undefined, undefined, { facts: ['connected-services'] });
-      expect(target.homeReads).toEqual([]);
-      await target.custody.revalidateRetainedClaims(undefined, undefined, { facts: ['connected-catalog'] });
+      await target.openInferenceStream();
       expect(target.homeReads).toEqual([target.key(authority.payload.consumer)]);
-      expect(target.child().current).toBe(true);
-    });
+      expect(target.child()).toMatchObject({ starts: 1, current: true });
 
-    it('retains an active Run after stream close and retires its ended occurrence without retiring a same-source Session', async () => {
-      const target = await startRetainedTarget();
-      const run = { kind: 'execution_run' as const, executionRunId: 'run-1' };
-      await target.infer(run);
-      await vi.waitFor(() => expect(target.streamChecks).toEqual([target.key(run)]));
-      expect(target.child(run)).toMatchObject({ current: true, starts: 1, cleanupAttempts: 0 });
-
-      await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(2));
-      target.endConsumer(run);
-      const readsBeforeClose = target.homeReads.length;
-      await target.closeUnusedStream(run);
-      await vi.waitFor(() => expect(target.child(run).current).toBe(false));
-
-      expect(target.homeReads.slice(readsBeforeClose)).toEqual([target.key(run)]);
-      expect(target.streamChecks).toEqual([target.key(run), target.key(authority.payload.consumer), target.key(run)]);
-      expect(target.child(run)).toMatchObject({ starts: 1, cleanupAttempts: 1 });
-      expect(target.child()).toMatchObject({ current: true, starts: 1, cleanupAttempts: 0 });
-    });
-
-    it.each([
-      { personal: false, expired: false, cancellation: 'tcp_disconnect' },
-      { personal: true, expired: false, cancellation: 'tcp_disconnect' },
-      { personal: true, expired: true, cancellation: 'tcp_disconnect' },
-      { personal: false, expired: false, cancellation: 'admission_cancelled' },
-      { personal: true, expired: false, cancellation: 'admission_cancelled' },
-      { personal: true, expired: true, cancellation: 'admission_cancelled' },
-    ])('revalidates retained custody when a later stream closes before source acquisition ($personal, expired=$expired, $cancellation)', async ({ personal, expired, cancellation }) => {
-      const target = await startRetainedTarget(personal);
-      const survivor = { kind: 'session' as const, sessionId: 'session-survivor' };
-      await target.infer();
-      await target.infer(survivor);
-      // Both first streams finish their currentness checks while their
-      // consumers are live, so they cannot supply the later retirement.
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(2));
       target.endConsumer();
-      const readsBeforeClose = target.homeReads.length;
-      if (cancellation === 'admission_cancelled') await target.abortUnusedStream(expired);
-      else await target.closeUnusedStream(undefined, expired);
-      await vi.waitFor(() => expect(target.child().current, JSON.stringify({ streamChecks: target.streamChecks, homeReads: target.homeReads })).toBe(false));
-      expect(target.streamChecks).toEqual([target.key(authority.payload.consumer), target.key(survivor), target.key(authority.payload.consumer)]);
-      expect(target.homeReads).toHaveLength(readsBeforeClose + 1);
-      expect(target.child().cleanupAttempts).toBe(1);
-      expect(target.child(survivor)).toMatchObject({ current: true, cleanupAttempts: 0 });
+      const stream = await target.admitStream();
+      expect(stream.statusCode).toBe(204);
+      const response = await rawRequestThroughApplicationTarget({ ...stream, method: 'POST', path: '/v1/responses',
+        body: JSON.stringify({ model: 'gpt-5', input: 'withdrawn' }) });
+      expect(response).toContain('HTTP/1.1 403');
+      expect(target.child().starts).toBe(1);
     });
 
-    it.each([false, true])('performs no Home read when a stream closes without a retained claim (personal=%s)', async personal => {
-      const target = await startRetainedTarget(personal);
-      await target.closeUnusedStream();
-      await target.closeRuntime();
+    it('finishes admitted personal inference and refuses the next request on the same stream', async () => {
+      const target = await startRetainedTarget(true);
+      const stream = await target.admitStream();
+      expect(stream.statusCode).toBe(204);
+      const socket = connect({ host: '127.0.0.1', port: stream.port });
+      closeTasks.push(async () => { socket.destroy(); });
+      await once(socket, 'connect');
+      let buffer: Buffer = Buffer.alloc(0);
+      let waiting: ((response: string) => void) | null = null;
+      socket.on('data', (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        const parsed = takeHttpResponse(buffer);
+        if (parsed && waiting) {
+          buffer = parsed.rest;
+          const resolve = waiting;
+          waiting = null;
+          resolve(parsed.response);
+        }
+      });
+      const send = async (input: string) => {
+        const response = new Promise<string>(resolve => { waiting = resolve; });
+        const body = JSON.stringify({ model: 'gpt-5', input });
+        socket.write(['POST /v1/responses HTTP/1.1', 'Host: 127.0.0.1', 'Connection: keep-alive',
+          'Content-Type: application/json', `Content-Length: ${Buffer.byteLength(body)}`, '', body].join('\r\n'), 'utf8');
+        return await response;
+      };
+      socket.write(stream.localCapability, 'ascii');
+      target.endOnRequest();
+      expect(await send('admitted')).toContain('HTTP/1.1 200');
+      const refused = await send('ended');
+      expect(refused).toContain('HTTP/1.1 403');
+      expect(refused).toContain('"code":"resource_forbidden"');
+      // Refusing the next request leaves the physical claim for an in-flight
+      // response; its explicit owner release retires it.
+      expect(target.child()).toMatchObject({ starts: 1, current: true });
+      await target.custody.retire({ identity: authority.payload.application.implementationIdentity,
+        operationClaim: { kind: 'providerBroker', operation: authority.payload.consumer } });
+      expect(target.child()).toMatchObject({ starts: 1, current: false });
+    });
+
+    it('admits fresh Team policy after resource withdrawal while an older stream keeps its snapshot', async () => {
+      const target = await startRetainedTarget();
+      const request = { path: '/v1/responses', body: JSON.stringify({ model: 'gpt-5', input: 'hello' }) };
+      const [original, withdrawn] = await target.requestsOnOneStream([request,
+        { ...request, before: () => target.advanceAdmittedJob(8, 'd'.repeat(64)) }]);
+      expect(original).toContain('HTTP/1.1 200');
+      expect(withdrawn).toContain('HTTP/1.1 403');
+      expect(target.sourceProjectionReads()).toBe(1);
+      await target.infer();
+      expect(target.catalogReads()).toBe(2);
+      target.changeCatalogRevision('later-provider-publication');
+      await target.infer();
+      expect(target.catalogReads()).toBe(2);
+      expect(target.child()).toMatchObject({ starts: 1, current: true });
+    });
+
+    it('resolves the signed private endpoint in one Home round trip on a cold Start', async () => {
+      const target = await startRetainedTarget();
+      const stream = await target.admitStream();
+      expect(stream.statusCode).toBe(204);
+      const response = await rawRequestThroughApplicationTarget({ ...stream, method: 'GET',
+        path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: 'gpt-5' } });
+      expect(response).toContain('HTTP/1.1 204');
+      expect(target.catalogAuthorizations()).toBe(1);
+      expect(target.resourceReads()).toBe(0);
+      expect(target.homeAdmissions()).toBe(0);
+      expect(target.catalogReads() + target.sourceProjectionReads()).toBe(1);
+      await target.infer();
+      expect(target.catalogReads() + target.sourceProjectionReads()).toBe(1);
+      expect(target.homeAdmissions()).toBe(1);
+    });
+
+    it('lists only admitted Codex models in the Responses envelope after source publication changes', async () => {
+      const target = await startRetainedTarget();
+      const request = { method: 'GET' as const, path: '/v1/models', body: '' };
+      const responses = await target.requestsOnOneStream([request,
+        { ...request, before: () => target.changeCatalogRevision('later-provider-publication') }]);
+      for (const response of responses) {
+        expect(response).toContain('HTTP/1.1 200');
+        expect(response).toContain('"models":[{"slug":"gpt-5","display_name":"GPT","supported_reasoning_levels":[]}]');
+        expect(response).not.toContain('denied-model');
+      }
+      expect(target.catalogReads()).toBe(1);
+      expect(target.requestPolicyRefreshes()).toBe(0);
+      expect(target.catalogAuthorizations()).toBe(2);
+    });
+
+    it('lists admitted Team models after a metadata-only stream reconnect without starting custody', async () => {
+      const target = await startRetainedTarget();
+      const firstStream = await target.admitStream();
+      expect(firstStream.statusCode).toBe(204);
+      expect(await rawRequestThroughApplicationTarget({ ...firstStream, method: 'GET', path: '/v1/models' }))
+        .toContain('HTTP/1.1 200');
       expect(target.child()).toBeUndefined();
-      expect(target.homeReads).toHaveLength(0);
+      expect(target.catalogReads()).toBe(1);
+      target.changeCatalogRevision('later-provider-publication');
+      const nextStream = await target.admitStream();
+      expect(nextStream.statusCode).toBe(204);
+      expect(await rawRequestThroughApplicationTarget({ ...nextStream, method: 'GET', path: '/v1/models' }))
+        .toContain('HTTP/1.1 200');
+      expect(target.catalogReads()).toBe(1);
+      expect(target.catalogAuthorizations()).toBe(2);
+      expect(target.child()).toBeUndefined();
     });
 
-    it('revalidates personal V2 retained custody once and retires an ended consumer on stream close', async () => {
-      const target = await startRetainedTarget(true);
-      await target.infer();
-      expect(target.child().current).toBe(true);
-      const before = target.homeReads.length;
-      expect(await target.custody.revalidateRetainedClaims()).toBe(0);
-      expect(target.homeReads.length - before).toBe(1);
-      target.endOnRequest();
-      await target.infer();
-      await vi.waitFor(() => expect(target.child().current).toBe(false));
-      expect(target.child().cleanupAttempts).toBe(1);
-      expect(await target.custody.revalidateRetainedClaims()).toBe(0);
+    it('trusts the carrier-verified Team grant for later requests on its admitted stream', async () => {
+      const target = await startRetainedTarget();
+      const request = { path: '/v1/responses', body: JSON.stringify({ model: 'gpt-5', input: 'hello' }) };
+      const verifySignature = vi.spyOn(tweetnacl.sign.detached, 'verify');
+      onTestFinished(() => { verifySignature.mockRestore(); });
+      let readsAtAdmission = 0;
+      const responses = await target.requestsOnOneStream([request, { ...request, before: () => {
+        readsAtAdmission = target.trustRootReads(); target.withdrawTrustRoots();
+      } }]);
+      for (const response of responses) expect(response).toContain('HTTP/1.1 200');
+      expect(readsAtAdmission).toBe(1);
+      expect(target.trustRootReads()).toBe(readsAtAdmission);
+      expect(verifySignature).toHaveBeenCalledTimes(1);
+      expect((await target.admitStream()).statusCode).toBe(403);
     });
 
-    it('retires the exact closed-stream claim on the Home wake after a release never reaches the target', async () => {
+    it('reuses an admitted Run source catalog when another stream carries the same signed job', async () => {
+      const target = await startRetainedTarget();
+      const run = { kind: 'execution_run' as const, executionRunId: 'retained-run' };
+      await target.infer(run);
+      expect(target.catalogReads()).toBe(1);
+      const sourceReadsAtAdmission = target.sourceProjectionReads();
+      expect(sourceReadsAtAdmission).toBeGreaterThan(0);
+      target.changeCatalogRevision('later-provider-publication');
+      await target.infer(run);
+      expect(target.catalogReads()).toBe(1);
+      expect(target.sourceProjectionReads()).toBe(sourceReadsAtAdmission);
+      expect(target.homeAdmissions()).toBe(2);
+      expect(target.child(run)).toMatchObject({ starts: 1, current: true });
+    });
+
+    it('keeps an admitted Team Session through a Home wake and stream close until exact retirement', async () => {
       const target = await startRetainedTarget();
       await target.infer();
-      await vi.waitFor(() => expect(target.streamChecks).toHaveLength(1));
-      expect(target.child().current).toBe(true);
-      expect(target.child().cleanupAttempts).toBe(0);
-
-      // This release loses transport authentication before its HTTP request
-      // reaches the live broker. There is no successful target retirement.
-      const release = await target.admitStream();
-      await rawRequestThroughApplicationTarget({ ...release, localCapability: 'x'.repeat(release.localCapability.length),
-        method: 'DELETE', path: PROVIDER_BROKER_PRIVATE_CLOSE_PATH });
-      expect(target.child().current).toBe(true);
+      expect(target.child()).toMatchObject({ current: true, starts: 1 });
       target.endConsumer();
-      expect(await target.custody.revalidateRetainedClaims()).toBe(1);
-      expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 });
-      expect(await target.custody.revalidateRetainedClaims()).toBe(0);
-    });
-
-    it('revalidates once on close and retires a consumer that already ended at Home', async () => {
-      const target = await startRetainedTarget();
-      target.endOnRequest();
-      await target.infer();
-      await vi.waitFor(() => expect(target.child().current).toBe(false));
-      expect(target.child().cleanupAttempts).toBe(1);
-      expect(target.homeReads).toEqual([target.key(authority.payload.consumer)]);
-      await Promise.resolve();
-      expect(target.homeReads).toHaveLength(1);
-    });
-
-    it('keeps another same-source consumer current with one Home read per stream close', async () => {
-      const target = await startRetainedTarget();
-      const survivor = { kind: 'session' as const, sessionId: 'session-survivor' };
-      await target.infer();
-      await vi.waitFor(() => expect(target.homeReads).toHaveLength(1));
-      await target.infer(survivor);
-      await vi.waitFor(() => expect(target.homeReads).toHaveLength(2));
-      expect(target.homeReads).toEqual([target.key(authority.payload.consumer), target.key(survivor)]);
-      expect(target.child().current).toBe(true);
-      target.endConsumer();
-      expect(await target.custody.revalidateRetainedClaims()).toBe(1);
-      expect(target.homeReads).toHaveLength(4);
-      expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 });
-      expect(target.child(survivor)).toMatchObject({ current: true, cleanupAttempts: 0 });
-      await target.infer(survivor);
-      await vi.waitFor(() => expect(target.homeReads).toHaveLength(5));
-      expect(target.child(survivor).starts).toBe(1);
-      await Promise.resolve();
-      expect(target.homeReads).toHaveLength(5);
-    });
-
-    it('keeps failed target cleanup recoverable through the existing retained-currentness pass', async () => {
-      const target = await startRetainedTarget();
-      await target.infer();
-      await vi.waitFor(() => expect(target.homeReads).toHaveLength(1));
-      target.child().cleanupFailures = 1;
-      target.endConsumer();
-      await expect(target.custody.revalidateRetainedClaims()).rejects.toBeInstanceOf(AggregateError);
-      expect(target.child()).toMatchObject({ current: true, cleanupAttempts: 1 });
-      expect(await target.custody.revalidateRetainedClaims()).toBe(1);
-      expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 2 });
-      expect(target.homeReads).toHaveLength(2);
-    });
-
-    it('preserves retained custody through an unreadable Home until a later currentness decision', async () => {
-      const target = await startRetainedTarget();
-      await target.infer();
-      await vi.waitFor(() => expect(target.homeReads).toHaveLength(1));
-      target.setHomeUnavailable(true);
-      target.endConsumer();
-      expect(await target.custody.revalidateRetainedClaims()).toBe(0);
+      expect(await target.custody.revalidateRetainedClaims(undefined, undefined, { facts: ['teams'] })).toBe(0);
+      await target.closeUnusedStream();
       expect(target.child()).toMatchObject({ current: true, cleanupAttempts: 0 });
-      target.setHomeUnavailable(false);
-      expect(await target.custody.revalidateRetainedClaims()).toBe(1);
+      expect(target.homeReads).toEqual([]);
+      await target.custody.retire({ identity: authority.payload.application.implementationIdentity,
+        operationClaim: { kind: 'providerBroker', operation: authority.payload.consumer } });
       expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 });
-    });
-
-    it('stays clean after a successful retirement loses its release acknowledgement', async () => {
-      const target = await startRetainedTarget();
-      await target.infer();
-      await vi.waitFor(() => expect(target.homeReads).toHaveLength(1));
-      const release = await target.admitStream();
-      const releaseCaller = new AbortController();
-      target.onChildRetired(() => releaseCaller.abort());
-      const response = await rawRequestThroughApplicationTarget({ ...release, signal: releaseCaller.signal,
-        method: 'DELETE', path: PROVIDER_BROKER_PRIVATE_CLOSE_PATH });
-      // The child is retired before the release response can reach its caller.
-      expect(response).not.toContain('HTTP/1.1 204');
-      expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 });
-      target.endConsumer();
-      expect(await target.custody.revalidateRetainedClaims()).toBe(0);
-      expect(target.child().cleanupAttempts).toBe(1);
-      expect(target.homeReads).toHaveLength(1);
-    });
-
-    it('lets stream close settle after child cleanup fails and recovers on the next Home wake', async () => {
-      const target = await startRetainedTarget();
-      target.endOnRequest();
-      target.failCleanupOnRequest();
-      await target.infer();
-      await vi.waitFor(() => expect(target.child().cleanupAttempts).toBe(1));
-      expect(target.child().current).toBe(true);
-      expect(await target.custody.revalidateRetainedClaims()).toBe(1);
-      expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 2 });
-      expect(target.homeReads).toHaveLength(1);
     });
 
     it.each([false, true])('settles active streams before retiring daemon custody (personal=%s)', async personal => {
       const target = await startRetainedTarget(personal);
       await target.openInferenceStream();
+      expect(target.homeReads).toHaveLength(personal ? 1 : 0);
       const readsBeforeStop = target.homeReads.length;
       await target.closeRuntime();
-      expect(target.homeReads).toHaveLength(readsBeforeStop + 1);
-      await target.custody.retireAll();
+      expect(target.homeReads).toHaveLength(readsBeforeStop);
+      expect(target.streamChecks).toEqual([]);
       expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 });
-      expect(target.homeReads).toHaveLength(readsBeforeStop + 1);
     });
   });
 
@@ -2133,11 +2554,24 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     admitRequest: Parameters<typeof startDaemonProviderBrokerRuntime>[0]['admitRequest'],
     options: Readonly<{
       resourceRevision?: () => number;
+      sourceRevision?: () => string;
       /** The resource's current request policy, as the Home serves it now. */
       requestPolicy?: () => TeamCredentialResourceSummaryV1['requestPolicy'];
       providerRequest?: ManagedProviderEndpointHttpAccess['request'];
+      /** Credential acquisition at the source transport needs a reconnect. */
+      sourceReconnectRequired?: () => boolean;
+      sourceCustodyUnavailable?: boolean;
+      borrowed?: Readonly<{ memberKey: string; endpointUrl: string }>;
+      catalogError?: ProviderErrorV1;
+      sourceError?: ProviderErrorV1;
+      sourceCatalogError?: ProviderErrorV1;
+      /** A Connected Pool source; the selector reads the Pool's current member. */
+      pool?: Readonly<{ source: typeof connectedPoolSource; currentMember: () => string }>;
     }> = {},
   ) {
+    const brokerSource = options.pool?.source ?? source;
+    const borrowed = options.borrowed;
+    const unused = (): never => { throw new Error('Refused source reached an effect boundary'); };
     // The Home's current resource revision, read by the daemon's request
     // policy and source-currentness owners exactly as production does.
     const resourceRevision = options.resourceRevision ?? (() => 7);
@@ -2155,6 +2589,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const access: ManagedProviderEndpointHttpAccess = {
       endpointUrl: () => `http://127.0.0.1:${address.port}/v1`,
       request: options.providerRequest ?? (async (request) => {
+        if (options.sourceReconnectRequired?.()) throw new ConnectedAccountSourceReconnectRequiredError();
         const response = await fetch(`http://127.0.0.1:${address.port}${request.pathAndQuery}`, {
           method: request.method,
           body: request.body,
@@ -2176,6 +2611,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const custody: ManagedProviderExplicitStartCustody = Object.freeze({
       acquire: vi.fn(async () => {
         order.push('source-custody');
+        if (options.sourceCustodyUnavailable) return null;
         return { access, isCurrent: () => true, cleanup: async () => {} };
       }),
       retire: vi.fn(async () => true),
@@ -2183,50 +2619,79 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       revalidateRetainedClaims: vi.fn(async () => 0),
       retireAll: vi.fn(async () => 0),
     });
-    const resolveBindingIntentSelection = vi.fn(async ({ purpose, target }) => ({
-      binding: { purpose, target },
-      resolved: { displayName: 'Account 1', account: source.target.account },
-      isCurrent: async () => true,
-    }));
+    const resolveBindingIntentSelection = options.sourceError
+      ? createConnectedAccountPurposeBindingOwner({
+        store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
+        // Account metadata is read across the custodian's Home boundary;
+        // binding resolution and the broker's error adapters remain real.
+        resolveTarget: async () => { throw options.sourceError; },
+        selectTarget: unused, materializeAccount: unused, projectTargetAccounts: unused,
+        assertTargetAccountMaterializable: unused,
+      }).resolveBindingIntentSelection
+      : vi.fn(async ({ purpose, target }) => {
+      const account = options.pool && target.kind === 'group'
+        ? { service: options.pool.source.target.service, accountId: options.pool.currentMember() }
+        : target.kind === 'account' ? target.account : source.target.account;
+      return {
+        binding: { purpose, target },
+        resolved: { displayName: 'Account 1', account },
+        isCurrent: async () => true,
+      };
+    });
     const runtime = await startDaemonProviderBrokerRuntime({
       machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => 150,
-      resolveRequestPolicy: async () => ({
+      resolveRequestPolicy: options.catalogError ? async ({ authority, request }) => await resolveTeamCredentialBrokerRequestPolicy({
+        authority, machineId: 'broker-machine', signal: request.signal ?? new AbortController().signal,
+        readResource: async () => ({ ...brokerResource, source: brokerSource, revision: 2 }),
+        readSourceModelCatalogs: async () => ({ status: 'error', error: options.catalogError! }),
+      }) : async () => ({
         resourceRevision: resourceRevision(),
-        sourceRevision: 'source-revision-7',
+        sourceRevision: options.sourceRevision?.() ?? 'source-revision-7',
         application: authority.payload.application,
         policy: options.requestPolicy?.() ?? null,
         modelCatalog: {
           models: [{ id: 'gpt-5' }, { id: 'gpt-5-mini' }],
           resolveCanonicalModelId: (modelId: string) => modelId,
         },
-        source,
+        source: brokerSource,
+        ...(borrowed ? { borrowedEndpointUrl: borrowed.endpointUrl } : {}),
       }),
       admitRequest: async (request) => {
         order.push('home-admission');
         return await admitRequest(request);
       },
-      authorizeModelCatalog: async () => ({ ok: true as const }),
+      authorizeModelCatalog: async () => ({ ok: true as const,
+        requestPolicySnapshot: { resourceRevision: resourceRevision(), source: brokerSource, policy: options.requestPolicy?.() ?? null },
+      }),
       sourceOwner: createTeamCredentialBrokerSourceOwner({
         machineId: 'broker-machine',
         custody,
         selectConnectedServicesSourceMember: createConnectedServicesBrokerSourceMemberSelect({
           withRegistry: async (read) => await read(createBrokerProviderRegistry()),
+          ...(borrowed ? { readBrokerSelection: async () => ({ borrowedMemberKey: borrowed.memberKey }) } : {}),
           resolveBindingIntentSelection,
         }),
         openConnectedServicesSource: createConnectedServicesBrokerSourceOpen({
           withRegistry: async (read) => await read(createBrokerProviderRegistry()),
-          readResource: async () => ({ ...brokerResource, revision: resourceRevision() }),
+          ...(borrowed ? { readBrokerSelection: async () => ({ borrowedMemberKey: borrowed.memberKey }) } : {}),
           resolveBindingIntentSelection,
           custody,
+          ...(options.sourceCatalogError ? { readModelProjection: async () => ({ status: 'error' as const, error: options.sourceCatalogError! }) } : {}),
         }),
         openProviderConnectionSource: async () => null,
       }),
       createRequestId: () => `request-${order.length}`,
     });
     closeTasks.push(runtime.close);
-    const admitStream = startBrokerAdmission(runtime, 150);
+    const admitStream = startBrokerAdmission(runtime, 150, borrowed
+      ? { v: 1, kind: 'provider_broker', authority: signedAuthority({ ...authority.payload, connectedPool: true }) }
+      : undefined);
+    const readEndpoint = async () => await rawRequestThroughApplicationTarget({
+      ...await admitStream(), method: 'GET', path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
+      headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: 'gpt-5' },
+    });
     const infer = async () => {
       const stream = await admitStream();
       expect(stream.statusCode).toBe(204);
@@ -2251,7 +2716,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         })),
       });
     };
-    return { infer, inferOnOneStream, custody, order, upstreamHits: () => upstreamHits };
+    return { readEndpoint, infer, inferOnOneStream, custody, order, upstreamHits: () => upstreamHits };
   }
 
   const admittedFor = (request: Readonly<{ sourceMemberKey: string }>) => {
@@ -2267,6 +2732,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       source,
       operation: authority.payload.consumer,
       usageEventId: 'usage-1',
+      quotaVisible: true,
     };
   };
 
@@ -2310,7 +2776,111 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(target.custody.acquire).not.toHaveBeenCalled();
   });
 
-  it('retires the exact operation on actual authority loss, but not on a reached limit', async () => {
+  it('preserves a typed pool member selection refusal before admission or source effects', async () => {
+    const target = await startTarget(async request => admittedFor(request), {
+      sourceError: createProviderErrorV1('provider_endpoint_rate_limited'),
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+    expect(await target.infer()).toContain('provider_endpoint_rate_limited');
+    expect(target.order).toEqual([]);
+    expect(target.upstreamHits()).toBe(0);
+  });
+
+  it('preserves the personal source catalog refusal through the actual Account request handler', async () => {
+    const target = await startRetainedTarget(true, createProviderErrorV1('provider_endpoint_rate_limited'));
+    await target.infer(undefined, 'provider_endpoint_rate_limited');
+    expect(target.homeReads).toHaveLength(1);
+    expect(target.child()).toBeUndefined();
+  });
+
+  it('relays the underlying account usage_limit response unchanged with one admission', async () => {
+    const target = await startTarget(async request => ({ ...admittedFor(request), source: connectedPoolSource }), {
+      providerRequest: async () => ({ ok: false, status: 429, statusText: 'Too Many Requests',
+        headers: { 'content-type': 'application/json' },
+        body: new Response(JSON.stringify({ error: { code: 'usage_limit', message: 'Usage limit reached' } })).body }),
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+    const response = await target.infer();
+    expect(response).toContain('HTTP/1.1 429');
+    expect(response).toContain('"code":"usage_limit"');
+    expect(target.order).toEqual(['home-admission', 'source-custody']);
+  });
+
+  it('preserves the admitted source catalog refusal without materializing or repeating admission', async () => {
+    const target = await startTarget(async request => ({ ...admittedFor(request), source: connectedPoolSource }), {
+      sourceCatalogError: createProviderErrorV1('provider_endpoint_rate_limited'),
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+    expect(await target.infer()).toContain('provider_endpoint_rate_limited');
+    expect(target.order).toEqual(['home-admission']);
+    expect(target.upstreamHits()).toBe(0);
+  });
+
+  it.each(['provider_incompatible_with_agent', 'provider_endpoint_rate_limited'] as const)(
+    'preserves the custodian catalog refusal %s for a different Account using its shared pool', async code => {
+      const target = await startTarget(async request => admittedFor(request), {
+        catalogError: createProviderErrorV1(code),
+        pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+      });
+      const response = await target.infer();
+      expect(response).toContain(code);
+      expect(response).not.toContain('resource_unavailable');
+      expect(target.order).toEqual([]);
+      expect(target.upstreamHits()).toBe(0);
+    });
+
+  it('preserves the typed pool source custody refusal after Home admission', async () => {
+    const target = await startTarget(async request => ({ ...admittedFor(request), source: connectedPoolSource }), {
+      sourceCustodyUnavailable: true,
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+    const response = await target.infer();
+    expect(response).toContain('x-happier-provider-broker-error-code: source_unavailable');
+    expect(target.upstreamHits()).toBe(0);
+  });
+
+  it('opens endpoint metadata for a borrowed active pool and admits inference without local custody', async () => {
+    const target = await startTarget(async request => {
+      expect(request.sourceMemberKey).toBe('opaque-member');
+      return { ok: true, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+        source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'opaque-home-admission', quotaVisible: false };
+    }, {
+      borrowed: { memberKey: 'opaque-member', endpointUrl: 'http://127.0.0.1:8317/v1' },
+      pool: { source: connectedPoolSource, currentMember: () => { throw new Error('Unowned Account lookup'); } },
+      sourceCustodyUnavailable: true,
+    });
+    const metadata = await target.readEndpoint();
+    expect(metadata).toContain('HTTP/1.1 204');
+    expect(metadata).toContain(`${PROVIDER_BROKER_ENDPOINT_PATH_HEADER}: /v1`);
+    expect(metadata).not.toContain('8317');
+    expect(target.order).toEqual([]);
+    const inference = await target.infer();
+    expect(inference).toContain('HTTP/1.1 204');
+    expect(inference).toContain('opaque-home-admission');
+    expect(inference).not.toContain('opaque-member');
+    expect(target.upstreamHits()).toBe(0);
+    expect(target.order).toEqual(['home-admission']);
+  });
+
+  it('preserves the custodian reconnect refusal after one Home admission per request', async () => {
+    // The Home's per-request admission does not re-read source sign-in
+    // health; the broker's own source owner produces the typed refusal that
+    // the in-turn failure history presents.
+    let reconnect = false;
+    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>(async (request) => admittedFor(request));
+    const target = await startTarget(admitRequest, { sourceReconnectRequired: () => reconnect });
+
+    expect(await target.infer()).toContain('HTTP/1.1 200 OK');
+    reconnect = true;
+    const refused = await target.infer();
+
+    expect(refused).not.toContain('HTTP/1.1 200');
+    expect(refused).toContain('connected_service_credential_reconnect_required');
+    expect(admitRequest).toHaveBeenCalledTimes(2);
+    expect(target.upstreamHits()).toBe(1);
+  });
+
+  it('refuses an inactive job without aborting its retained physical claim', async () => {
     const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>()
       .mockImplementationOnce(async (request) => admittedFor(request))
       .mockImplementationOnce(async () => ({
@@ -2331,43 +2901,52 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const revoked = await target.infer();
     expect(revoked).toContain('HTTP/1.1 403');
     expect(target.custody.acquire).toHaveBeenCalledOnce();
-    expect(target.custody.retire).toHaveBeenCalledOnce();
-    expect(target.custody.retire).toHaveBeenCalledWith({
-      identity: authority.payload.application.implementationIdentity,
-      operationClaim: { kind: 'providerBroker', operation: authority.payload.consumer },
-    });
+    expect(target.custody.retire).not.toHaveBeenCalled();
   });
 
-  it('keeps a live keep-alive stream across a policy edit and rechecks the next request at the new revision', async () => {
-    // L10/04:272 — the revision is a mutable policy fact rechecked online on
-    // every request; it is neither stream nor source identity.
+  it('keeps a signed Session stream serving after its source catalog publication changes', async () => {
+    let catalogRevision = 'source-revision-7';
+    const target = await startTarget(async request => admittedFor(request), {
+      sourceRevision: () => catalogRevision,
+    });
+    const [first, second] = await target.inferOnOneStream([
+      {},
+      { before: () => { catalogRevision = 'new-source-publication'; } },
+    ]);
+    expect(first).toContain('HTTP/1.1 200 OK');
+    expect(second).toContain('HTTP/1.1 200 OK');
+    expect(target.upstreamHits()).toBe(2);
+    expect(target.custody.acquire).toHaveBeenCalledOnce();
+  });
+
+  it('refuses the next request after a resource revision makes the admitted job inactive', async () => {
     let resourceRevision = 7;
-    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>(async (request) => admittedFor(request));
+    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>(async request => resourceRevision === 7
+      ? admittedFor(request)
+      : { ok: false as const, reasonCode: 'resource_forbidden' as const });
     const target = await startTarget(admitRequest, { resourceRevision: () => resourceRevision });
 
     const [first, second] = await target.inferOnOneStream([
       {},
-      // The custodian edits the resource policy; the resource stays valid.
       { before: () => { resourceRevision = 8; } },
     ]);
 
     expect(first).toContain('HTTP/1.1 200 OK');
-    expect(second).toContain('HTTP/1.1 200 OK');
-    // Each request went to Home admission, the second at the new revision.
-    expect(admitRequest.mock.calls.map(([request]) => request.expectedResourceRevision)).toEqual([7, 8]);
-    expect(target.upstreamHits()).toBe(2);
-    // One operation, one source projection, nothing retired.
+    expect(second).toContain('HTTP/1.1 403');
+    // The broker keeps the admitted revision for this stream and Home alone
+    // decides that its job is no longer active.
+    expect(admitRequest.mock.calls.map(([request]) => request.expectedResourceRevision)).toEqual([7, 7]);
+    expect(target.upstreamHits()).toBe(1);
     expect(target.custody.acquire).toHaveBeenCalledOnce();
     expect(target.custody.retire).not.toHaveBeenCalled();
   });
 
-  it('serves every currently allowed model on one stream and refuses a model the allowlist dropped on its next request', async () => {
-    // L10/04:270 — the model is a current request fact, never signed stream
-    // identity; the one request-policy owner re-evaluates it against the
-    // resource's current allowlist on every request (L10/PLAN.md:438).
+  it('serves admitted models while the job is active and refuses all models after resource withdrawal', async () => {
     let resourceRevision = 7;
     let allowedModelIds = ['gpt-5', 'gpt-5-mini'];
-    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>(async (request) => admittedFor(request));
+    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>(async request => resourceRevision === 7
+      ? admittedFor(request)
+      : { ok: false as const, reasonCode: 'resource_forbidden' as const });
     const target = await startTarget(admitRequest, {
       resourceRevision: () => resourceRevision,
       requestPolicy: () => ({ allowedProtocolKinds: null, allowedModelIds, reasoningEffort: null }),
@@ -2376,7 +2955,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const responses = await target.inferOnOneStream([
       { model: 'gpt-5' },
       { model: 'gpt-5-mini' },
-      // The custodian drops gpt-5-mini from the resource's allowlist.
+      // The custodian changes policy and revision; the old job is inactive.
       { model: 'gpt-5-mini', before: () => { resourceRevision = 8; allowedModelIds = ['gpt-5']; } },
       { model: 'gpt-5' },
     ]);
@@ -2384,15 +2963,57 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(responses[0]).toContain('HTTP/1.1 200 OK');
     expect(responses[1]).toContain('HTTP/1.1 200 OK');
     expect(responses[2]).toContain('HTTP/1.1 403');
-    expect(responses[2]).toContain('model_not_allowed');
-    expect(responses[3]).toContain('HTTP/1.1 200 OK');
-    // The refused model reached neither the Home nor the upstream.
+    expect(responses[2]).toContain('resource_forbidden');
+    expect(responses[3]).toContain('HTTP/1.1 403');
     expect(admitRequest.mock.calls.map(([request]) => [request.requestFacts.modelId, request.expectedResourceRevision]))
-      .toEqual([['gpt-5', 7], ['gpt-5-mini', 7], ['gpt-5', 8]]);
-    expect(target.upstreamHits()).toBe(3);
+      .toEqual([['gpt-5', 7], ['gpt-5-mini', 7], ['gpt-5-mini', 7], ['gpt-5', 7]]);
+    expect(target.upstreamHits()).toBe(2);
     // One operation, one joined source projection, nothing retired.
     expect(target.custody.acquire).toHaveBeenCalledOnce();
     expect(target.custody.retire).not.toHaveBeenCalled();
+  });
+
+  it('reuses the current Pool custody on one stream after each request is admitted', async () => {
+    const admitRequest = vi.fn<Parameters<typeof startTarget>[0]>()
+      .mockImplementationOnce(async request => ({ ...admittedFor(request), source: connectedPoolSource }))
+      .mockImplementationOnce(async request => ({ ...admittedFor(request), source: connectedPoolSource }))
+      .mockImplementationOnce(async () => ({ ok: false as const, reasonCode: 'resource_forbidden' as const }));
+    const target = await startTarget(admitRequest, {
+      pool: { source: connectedPoolSource, currentMember: () => 'source-account' },
+    });
+
+    const [first, second, refused] = await target.inferOnOneStream([{}, {}, {}]);
+
+    expect(first).toContain('HTTP/1.1 200 OK');
+    expect(second).toContain('HTTP/1.1 200 OK');
+    expect(refused).toContain('HTTP/1.1 403');
+    expect(admitRequest).toHaveBeenCalledTimes(3);
+    expect(target.upstreamHits()).toBe(2);
+    expect(target.custody.acquire).toHaveBeenCalledOnce();
+  });
+
+  it('forwards a Pool request with the member the Home admitted when the Pool rotates before acquisition', async () => {
+    let poolMember = 'account-a';
+    const admitted: string[] = [];
+    const target = await startTarget(async (request) => {
+      admitted.push(request.sourceMemberKey);
+      // The Pool switches members (a usage limit) after the Home admitted A.
+      poolMember = 'account-b';
+      return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+        source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: false };
+    }, { pool: { source: connectedPoolSource, currentMember: () => poolMember } });
+
+    const response = await target.infer();
+
+    expect(response).toContain('HTTP/1.1 200 OK');
+    expect(admitted).toEqual([computeTeamCredentialSourceMemberKeyV1({
+      kind: 'connected_account', service: source.target.account.service, connectedAccountId: 'account-a',
+    })]);
+    expect(target.upstreamHits()).toBe(1);
+    // Custody materializes exactly the admitted member, never the rotated one.
+    const acquired = JSON.stringify(vi.mocked(target.custody.acquire).mock.calls.map(([input]) => input.purposeBindings));
+    expect(acquired).toContain('account-a');
+    expect(acquired).not.toContain('account-b');
   });
 
   it('refuses the second request on one keep-alive stream when Home refuses it, with one upstream hit', async () => {

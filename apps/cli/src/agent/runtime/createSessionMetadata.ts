@@ -8,34 +8,37 @@
  */
 
 import os from 'node:os';
+import { realpathSync } from 'node:fs';
+import { sessionProcessEnvironment } from './lifecycle/hostedSessionScope';
+import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { resolve } from 'node:path';
 import { z } from 'zod/mini';
 
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
-import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { SessionMetadata, SessionModelSelectionIntentV1, RuntimeDescriptorV1, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
-import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { SessionPromptStackV1Schema, type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
-import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui';
+import { type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui';
 import {
-    applyAcpConfigOptionIntentSessionMetadata,
+    buildCommittedLaunchMetadata as buildPortableCommittedLaunchMetadata,
+    applyInitialSessionCreationFactsToMetadata,
+    applySessionConfigOptionOverridesToMetadata,
     applyAcpSessionModeIntentSessionMetadata,
     applyModelIntentSessionMetadata,
+    clearModelIntentSessionMetadata,
     applyPermissionModeIntentSessionMetadata,
-    applyDisplayTitleSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataWriters';
 
 import type { AgentState, Metadata, PermissionMode } from '@/api/types';
 import { configuration } from '@/configuration';
 import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
-import packageJson from '../../../package.json';
+import packageJson from '../../../package.json' with { type: 'json' };
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { buildTerminalMetadataFromRuntimeFlags } from '@/terminal/runtime/terminalMetadata';
 import {
@@ -49,7 +52,9 @@ import {
 } from './resolveRequestedSessionDirectory';
 import {
     HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
     parseSessionConnectedServicesBindingsJson,
+    parseSessionConnectedServicesUpdatedAt,
 } from './sessionConnectedServicesBindingsEnv';
 import {
     HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY,
@@ -95,7 +100,7 @@ export interface CreateSessionMetadataOptions {
     /** Timestamp (ms) for sessionModeId, used for arbitration across devices (optional) */
     sessionModeUpdatedAt?: number;
     /** Canonical provider/native model-selection intent to publish for the session. */
-    modelSelectionIntent?: SessionModelSelectionIntentV1;
+    modelSelectionIntent?: SessionModelSelectionIntentV1 | SessionModelSelectionV2;
     /** Provider-owned metadata augmentation hook applied after shared metadata creation. */
     augmentMetadata?: ((metadata: Metadata) => Metadata) | null;
     /** Non-secret launch controls captured once at the host/session boundary. */
@@ -103,6 +108,7 @@ export interface CreateSessionMetadataOptions {
 }
 
 type LaunchControlEnvKey =
+    | 'HAPPIER_SESSION_NATIVE_SANDBOX'
     | 'HAPPIER_SESSION_PROFILE_ID'
     | 'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON'
     | 'HAPPIER_SESSION_TOOL_POLICY_JSON'
@@ -111,9 +117,11 @@ type LaunchControlEnvKey =
     | typeof SESSION_DIRECTORY_KIND_ENV
     | typeof SESSION_MACHINE_WORKSPACE_PATH_ENV
     | typeof HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY
+    | typeof HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY
     | typeof HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY;
 
 const ONE_SHOT_LAUNCH_CONTROL_ENV_KEYS = [
+    'HAPPIER_SESSION_NATIVE_SANDBOX',
     'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
     'HAPPIER_SESSION_TOOL_POLICY_JSON',
     'HAPPIER_SESSION_INITIAL_IDENTITY_JSON',
@@ -121,16 +129,19 @@ const ONE_SHOT_LAUNCH_CONTROL_ENV_KEYS = [
     SESSION_MACHINE_WORKSPACE_PATH_ENV,
     SESSION_DIRECTORY_KIND_ENV,
     HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
     HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY,
 ] as const satisfies readonly LaunchControlEnvKey[];
 
 export type SessionLaunchControlMetadata = Readonly<{
+    nativeSandbox?: 'on' | 'off';
     allowedTools?: readonly string[];
     unlistedTools?: 'ask' | 'deny';
     identity?: SessionIdentityAdditions;
     memoryEnabled?: boolean;
     profileId?: string | null;
     connectedServices: ReturnType<typeof parseSessionConnectedServicesBindingsJson>;
+    connectedServicesUpdatedAt: number | null;
     connectedServiceMaterializationIdentity: ReturnType<typeof parseSessionConnectedServiceMaterializationIdentityJson>;
     sessionConfigOptionOverrides: SessionMetadataConfigOptionOverrides | null;
     machineWorkspacePath: string | null;
@@ -144,7 +155,7 @@ export function captureSessionLaunchControlMetadata(params: Readonly<{
     processEnvironment?: NodeJS.ProcessEnv;
 }> = {}): SessionLaunchControlMetadata {
     const explicitEnvironment = params.explicitEnvironment ?? null;
-    const processEnvironment = params.processEnvironment ?? process.env;
+    const processEnvironment = params.processEnvironment ?? sessionProcessEnvironment();
     const read = (name: LaunchControlEnvKey): string | undefined => {
         if (explicitEnvironment && Object.prototype.hasOwnProperty.call(explicitEnvironment, name)) {
             return explicitEnvironment[name];
@@ -168,12 +179,18 @@ export function captureSessionLaunchControlMetadata(params: Readonly<{
         throw new Error('Invalid initial Session memory choice');
     }
     const captured: SessionLaunchControlMetadata = Object.freeze({
+        ...(read('HAPPIER_SESSION_NATIVE_SANDBOX') === undefined ? {} : {
+            nativeSandbox: z.enum(['on', 'off']).parse(read('HAPPIER_SESSION_NATIVE_SANDBOX')),
+        }),
         ...toolPolicy,
         ...(identity !== undefined ? { identity } : {}),
         ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
         ...(profileIdRaw !== undefined ? { profileId: profileIdRaw.trim() || null } : {}),
         connectedServices: parseSessionConnectedServicesBindingsJson(
             readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY),
+        ),
+        connectedServicesUpdatedAt: parseSessionConnectedServicesUpdatedAt(
+            readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY),
         ),
         connectedServiceMaterializationIdentity: parseSessionConnectedServiceMaterializationIdentityJson(
             readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY),
@@ -190,93 +207,23 @@ export function captureSessionLaunchControlMetadata(params: Readonly<{
     return captured;
 }
 
-/** All fresh row creators use the same birth facts; source metadata cannot choose a child's kind. */
-export function applyInitialSessionCreationFactsToMetadata<TMetadata extends SessionMetadata & Pick<Metadata, 'work'>>(
-    metadata: TMetadata,
-    facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; identity?: SessionIdentityAdditions;
-        attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1;
-        authoringOrigin?: PluginUiNewSessionSeedOriginV1;
-        accountSettings?: Readonly<Record<string, unknown>> }>,
-): Omit<TMetadata, 'bot' | 'createdAsBot' | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'attestedContext'> & SessionIdentityAdditions
-    & Pick<Metadata, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'attestedContext'> & { work: NonNullable<Metadata['work']> } {
-    const { bot: _inheritedBot, createdAsBot: _inheritedBirthFact, allowedTools: _inheritedAllowedTools,
-        unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
-        attestedContext: _inheritedAttestation, work, ...base } = metadata;
-    const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
-    const settings = accountSettingsParse(facts.accountSettings ?? {});
-    return {
-        ...base,
-        ...identity,
-        ...(facts.attestedContext === undefined ? {} : { attestedContext: SessionAttestedContextV1Schema.parse(facts.attestedContext) }),
-        ...(facts.allowedTools === undefined ? {} : { allowedTools: [...facts.allowedTools] }),
-        ...(facts.unlistedTools === undefined ? {} : { unlistedTools: facts.unlistedTools }),
-        ...(facts.workspaceWrites === undefined ? {} : { workspaceWrites: facts.workspaceWrites }),
-        work: { ...work,
-            ...(facts.authoringOrigin === undefined ? {} : { authoringOriginV1: PluginUiNewSessionSeedOriginV1Schema.parse(facts.authoringOrigin) }),
-            ...(facts.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(facts.promptStack) }),
-            memoryEnabled: facts.memoryEnabled ?? (identity?.bot?.kind === 'bot'
-                ? settings.memoryUseInNewBots : settings.memoryUseInNewSessions) },
-    };
-}
+export { applyInitialSessionCreationFactsToMetadata, applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
-export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(
-    metadata: TMetadata,
-    overrides: SessionMetadataConfigOptionOverrides | null,
-): TMetadata {
-    if (!overrides) return metadata;
-
-    let nextMetadata = metadata;
-    for (const [configId, entry] of Object.entries(overrides.overrides)) {
-        nextMetadata = applyAcpConfigOptionIntentSessionMetadata(nextMetadata, {
-            v: 1,
-            configId,
-            value: entry.value,
-            updatedAt: entry.updatedAt,
-        });
-    }
-
-    return nextMetadata;
-}
-
-/** Birth intents an attaching runner preserves instead of taking from its process. */
+/** CLI environment adapter for the shared portable birth metadata owner. */
 export function buildCommittedLaunchMetadata(input: Readonly<{
-    options: SpawnSessionOptions;
-    directory: string;
+    options: Omit<SpawnSessionOptions, 'directory'>;
+    directory?: string;
     agentModeId?: string;
     agentModeUpdatedAt?: number;
     materializationIdentity?: ConnectedServiceMaterializationIdentityV1;
     accountSettings?: Readonly<Record<string, unknown>>;
 }>): SessionMetadata {
-    const { options } = input;
-    const machineId = options.machineId || options.sessionCreationCorrespondence?.recipe.execution.machineId;
-    let metadata: SessionMetadata = {
-        path: input.directory, host: os.hostname(),
-        ...(machineId ? { machineId } : {}),
-        ...(options.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: options.sessionCreationCorrespondence } : {}),
-        ...(options.sessionCreationCorrespondence?.recipe.checkout?.branchName !== undefined
-            ? { branch: options.sessionCreationCorrespondence.recipe.checkout.branchName } : {}),
-        ...(options.placementOrigin ? { placementOrigin: options.placementOrigin } : {}),
-        ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}),
-        ...(options.connectedServices ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(options.connectedServices) } : {}),
-        ...(options.connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt } : {}),
-        ...(input.materializationIdentity ? { connectedServiceMaterializationIdentityV1: input.materializationIdentity } : {}),
-        ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } } : {}),
+    return {
+        ...buildPortableCommittedLaunchMetadata({ ...input,
+            ...(input.directory !== undefined ? { host: os.hostname() } : {}),
+        }),
+        ...(input.options.multiProviderPoolLaunchAdmission ? { multiProviderPoolPinV1: input.options.multiProviderPoolLaunchAdmission.pin } : {}),
     };
-    if (options.capabilitySelection !== undefined) metadata = writeSessionCapabilitySelectionToMetadataV1(
-        metadata, options.capabilitySelection, { sessionActive: false },
-    );
-    if (options.initialTitle) metadata = applyDisplayTitleSessionMetadata(metadata, {
-        title: options.initialTitle, staleBehavior: 'bump-if-value-changed',
-    });
-    const agentModeId = input.agentModeId?.trim();
-    if (agentModeId) metadata = applyAcpSessionModeIntentSessionMetadata(metadata, {
-        v: 1, modeId: agentModeId, updatedAt: input.agentModeUpdatedAt ?? Date.now(),
-    });
-    return applySessionConfigOptionOverridesToMetadata(
-        applyInitialSessionCreationFactsToMetadata(metadata, { ...options, accountSettings: input.accountSettings }),
-        options.sessionConfigOptionOverrides
-            ? parseSessionMetadataConfigOptionOverridesJson(JSON.stringify(options.sessionConfigOptionOverrides)) : null,
-    );
 }
 
 function applyInitialIntentMetadata(metadata: Metadata, opts: CreateSessionMetadataOptions): Metadata {
@@ -299,7 +246,9 @@ function applyInitialIntentMetadata(metadata: Metadata, opts: CreateSessionMetad
     }
 
     if (opts.modelSelectionIntent) {
-        nextMetadata = applyModelIntentSessionMetadata(nextMetadata, opts.modelSelectionIntent) as Metadata;
+        nextMetadata = opts.modelSelectionIntent.v === 2
+            ? { ...clearModelIntentSessionMetadata(nextMetadata), modelSelectionIntentV2: opts.modelSelectionIntent } as Metadata
+            : applyModelIntentSessionMetadata(nextMetadata, opts.modelSelectionIntent) as Metadata;
     }
 
     return nextMetadata;
@@ -315,6 +264,18 @@ export interface SessionMetadataResult {
     metadata: Metadata;
 }
 
+function resolveMachineWorkspacePath(sessionPath: string, machineWorkspacePath: string | null): string {
+    // A different host root belongs to the launching Machine's namespace (for example a sandbox mount).
+    if (machineWorkspacePath && machineWorkspacePath !== sessionPath) return machineWorkspacePath;
+    try {
+        // Project acceptance uses the physical checkout; keep its identity separate from the logical display path.
+        return realpathSync(sessionPath);
+    } catch {
+        // An unavailable directory cannot establish a physical identity; preserve the requested root.
+        return sessionPath;
+    }
+}
+
 /**
  * Creates session state and metadata for backend agents.
  *
@@ -328,7 +289,7 @@ export interface SessionMetadataResult {
  * ```typescript
  * const { state, metadata } = createSessionMetadata({
  *     flavor: backendId,
- *     machineId: settings.machineId,
+ *     machineId: await readActiveMachineId(),
  *     startedBy: opts.startedBy
  * });
  *
@@ -349,7 +310,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
         os: os.platform(),
         ...(opts.terminalRuntime ? { terminal: buildTerminalMetadataFromRuntimeFlags(opts.terminalRuntime) } : {}),
         ...('profileId' in launchControlMetadata ? { profileId: launchControlMetadata.profileId } : {}),
-        homeDir: os.homedir(),
+        homeDir: resolveHomeDirFromEnvironment(),
         happyHomeDir: configuration.happyHomeDir,
         happyLibDir: projectPath(),
         happyToolsDir: resolve(projectPath(), 'tools', 'unpacked'),
@@ -367,13 +328,15 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
             sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({
                 machineId: opts.machineId,
                 agentPath: sessionPath,
-                machinePath: launchControlMetadata.machineWorkspacePath ?? sessionPath,
+                machinePath: resolveMachineWorkspacePath(sessionPath, launchControlMetadata.machineWorkspacePath),
             }),
         } : {}),
         ...(launchControlMetadata.sessionDirectoryKind === 'managed'
             ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }
             : {}),
         ...(launchControlMetadata.connectedServices ? { connectedServices: launchControlMetadata.connectedServices } : {}),
+        ...(launchControlMetadata.connectedServices && launchControlMetadata.connectedServicesUpdatedAt !== null
+            ? { connectedServicesUpdatedAt: launchControlMetadata.connectedServicesUpdatedAt } : {}),
         ...(launchControlMetadata.connectedServiceMaterializationIdentity
             ? { connectedServiceMaterializationIdentityV1: launchControlMetadata.connectedServiceMaterializationIdentity }
             : {}),
@@ -384,6 +347,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
             applyInitialIntentMetadata(applyInitialSessionCreationFactsToMetadata(metadataBase, {
                 allowedTools: opts.allowedTools ?? launchControlMetadata.allowedTools,
                 unlistedTools: opts.unlistedTools ?? launchControlMetadata.unlistedTools,
+                nativeSandbox: launchControlMetadata.nativeSandbox,
                 identity: opts.identity ?? launchControlMetadata.identity,
                 memoryEnabled: opts.memoryEnabled ?? launchControlMetadata.memoryEnabled,
                 promptStack: opts.promptStack,

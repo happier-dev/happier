@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { createSessionFixture } from '@/dev/testkit';
+import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Encryption } from '@/sync/encryption/encryption';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -9,6 +11,8 @@ import { ServerReachabilityWaitTimeoutError } from '@/sync/runtime/connectivity/
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -123,6 +127,15 @@ vi.mock('@/sync/api/session/apiSocket', async (importOriginal) => {
 // Session reads travel the batch wire; runtimeFetchMock keeps answering the per-Session facts beneath it.
 const sessionReadRuntimeFetch = vi.hoisted(() => ({ fetch: null as null | ((input: RequestInfo | URL, init?: RequestInit) => Promise<unknown>) }));
 async function runtimeFetchThroughSessionReadBatch(input: RequestInfo | URL, init?: RequestInit) {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (url.pathname === '/v1/account/encryption/currentness') {
+        // The Home reports the persisted identity of exactly the material its caller's stored
+        // credentials hold; a token it has no stored credentials for belongs to a plain Account.
+        const token = new Headers(init?.headers).get('Authorization')?.replace(/^Bearer /, '') ?? '';
+        const stored = await getCredentialsForServerUrlMock(url.origin) as AuthCredentials | null | undefined;
+        return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(
+            stored?.token === token ? stored : { token }));
+    }
     if (!sessionReadRuntimeFetch.fetch) {
         const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
         sessionReadRuntimeFetch.fetch = createSessionReadBatchFetchBoundary(async (url, requestInit) => await runtimeFetchMock(url, requestInit));
@@ -131,6 +144,7 @@ async function runtimeFetchThroughSessionReadBatch(input: RequestInfo | URL, ini
 }
 vi.mock('@/utils/system/runtimeFetch', () => ({
     runtimeFetch: runtimeFetchThroughSessionReadBatch,
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
 }));
 vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
     runtimeFetchWithServerReachability: (params: Readonly<{
@@ -203,18 +217,25 @@ import { settingsDefaults } from './domains/settings/settings';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeUTF8 } from '@/encryption/text';
 import type { Machine, Session } from './domains/state/storageTypes';
+import type { InvalidateSync } from '@/utils/sessions/sync';
+import type { PauseController } from '@/utils/timing/pauseController';
+import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import type { SessionListRenderableSession } from './domains/session/listing/sessionListRenderable';
 import type { NormalizedMessage, RawRecord } from "@happier-dev/session-core/raw";
-import { enterDemoMode, resetDemoModeDepthForTests } from '@/demoMode/runtime/enterExitDemoMode';
 import {
-    computeAccountEncryptionMigrateKeyFingerprintV1,
-    makeExternalSessionHistoricalImportLocalId,
+    computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import {
+    makeExternalSessionHistoricalImportLocalId} from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
+import {
     projectSessionSharedMetadataV1,
-    SessionOwnerMetadataV1Schema,
-    sealSessionOwnerMetadataEnvelopeV1,
-    type AccountEncryptionCurrentnessResponse,
+    SessionOwnerMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import {
+    type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/account/encryptionMode';
+import {
     type ExternalSessionTranscriptRawMessageV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { createVoiceHistoryConsumer } from '@/voice/history/voiceHistoryConsumer';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { socketTranscriptStreamSegmentAssembler } from './engine/socket/socketTranscriptStreamSegmentAssembler';
@@ -236,16 +257,29 @@ function currentPendingInputFeaturesResponse(protocolVersion = 1): Response {
     });
 }
 
-const plainAccountEncryptionCurrentness = {
-    mode: 'plain',
-    version: 1,
-    signingKeyFingerprint: null,
-    contentKeyFingerprint: null,
-    updatedAt: 1,
-} satisfies AccountEncryptionCurrentnessResponse;
-
 function currentPlainAccountEncryptionCurrentnessResponse(): Response {
-    return Response.json(plainAccountEncryptionCurrentness);
+    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+}
+
+/** A real legacy Account recovery secret, so the Home's currentness can name its content key. */
+function legacyAccountSecret(fill: number): string {
+    return encodeBase64(new Uint8Array(32).fill(fill), 'base64url');
+}
+
+/**
+ * The owner Home's stored credentials are the legacy Account (`testEncryption`'s secret) that
+ * sealed this Session, so its scoped Account encryption holds the Session key the content needs.
+ * Each case gets its own Account token: the scoped owner is retained per Home and credentials.
+ */
+function installOwnerAccountSealingSession(sessionId: string): string {
+    const token = buildTokenWithSub(`owner-account-${sessionId}`);
+    getCredentialsForServerUrlMock.mockResolvedValue({ token, secret: legacyAccountSecret(9) });
+    createEncryptionFromAuthCredentialsMock.mockImplementation(async () => {
+        const ownerEncryption = await Encryption.create(new Uint8Array(32).fill(9));
+        await ownerEncryption.initializeSessions(new Map([[sessionId, null]]));
+        return ownerEncryption;
+    });
+    return token;
 }
 
 function currentE2eeAccountEncryptionCurrentnessResponse(
@@ -286,8 +320,11 @@ function createSession(sessionId: string): Session {
     });
 }
 
-function installAppliedAccountScope(sync: object, accountId = 'scope-test-account'): void {
-    const snapshot = getActiveServerSnapshot();
+function installAppliedAccountScope(
+    sync: object,
+    accountId = 'scope-test-account',
+    snapshot = getActiveServerSnapshot(),
+): void {
     storage.getState().activateProfileScope({ serverId: snapshot.serverId, accountId });
     publishAppliedActiveServerSnapshot(snapshot);
     Reflect.set(sync, 'appliedServerTarget', snapshot);
@@ -546,10 +583,74 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
     afterEach(() => {
         vi.unstubAllGlobals();
-        resetDemoModeDepthForTests();
         resetSessionSurfaceVisibilityForTests();
         vi.useRealTimers();
         vi.clearAllMocks();
+    });
+
+    it.each(['eviction', 'retirement'] as const)('releases transcript ownership on %s', async (release) => {
+        const sessionId = `transcript-${release}`;
+        const { sync } = await import('./syncEngine');
+        const engine = sync as unknown as {
+            evictSessionTranscript(id: string): void;
+            getOrCreateMessagesSync(id: string): InvalidateSync;
+            messagesSync: Map<string, InvalidateSync>;
+            sessionMessagesWindowStateBySessionId: ReadonlyMap<string, unknown>;
+            sessionViewport: ReadonlyMap<string, unknown>;
+            sessionMaterializedMaxSeqById: Record<string, number>;
+        };
+        storage.getState().applySessions([createSession(sessionId)]);
+        storage.getState().applyMessages(sessionId, []);
+        const pending = engine.getOrCreateMessagesSync(sessionId);
+        sync.markSessionLiveTailIntent(sessionId);
+        sync.onSessionViewportChange(sessionId, {
+            isPinned: false, shouldRestoreViewport: true, offsetY: 45,
+        });
+        engine.sessionMaterializedMaxSeqById[sessionId] = 21;
+        expect(engine.sessionMessagesWindowStateBySessionId.has(sessionId)).toBe(true);
+        expect(engine.sessionViewport.has(sessionId)).toBe(true);
+
+        if (release === 'eviction') engine.evictSessionTranscript(sessionId);
+        else sync.retireLocalSession(sessionId);
+
+        expect(engine.messagesSync.has(sessionId)).toBe(false);
+        expect(engine.sessionMessagesWindowStateBySessionId.has(sessionId)).toBe(false);
+        expect(engine.sessionViewport.has(sessionId)).toBe(false);
+        expect(Object.hasOwn(engine.sessionMaterializedMaxSeqById, sessionId)).toBe(false);
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+        expect(await pending.awaitQueue()).toEqual({ status: 'stopped' });
+        if (release === 'eviction') expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: false, offsetY: 45 });
+        else expect(sync.getSessionViewport(sessionId)).toBeNull();
+    });
+
+    it('releases transcript ownership while a hosted page is still in flight', async () => {
+        const sessionId = 'evicted-hosted-read';
+        const { sync } = await import('./syncEngine');
+        const engine = sync as unknown as {
+            evictSessionTranscript(id: string): void;
+            getOrCreateMessagesSync(id: string): InvalidateSync;
+            fetchMessages(id: string): Promise<void>;
+            activeServerSessionIds: Set<string>;
+        };
+        storage.getState().applySessions([{ ...createSession(sessionId), encryptionMode: 'plain' }]);
+        engine.activeServerSessionIds.add(sessionId);
+        const started = createDeferred<AbortSignal | null | undefined>();
+        const response = createDeferred<Response>();
+        requestMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+            started.resolve(init?.signal);
+            return await response.promise;
+        });
+
+        const read = engine.fetchMessages(sessionId);
+        const signal = await started.promise;
+        try {
+            engine.evictSessionTranscript(sessionId);
+        } finally {
+            response.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null }));
+        }
+        await read;
+        expect(signal?.aborted).toBe(true);
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
     });
 
     it('does not publish an empty loaded transcript while the route owner is unresolved', async () => {
@@ -625,6 +726,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const { sync } = await import('./sync');
         installPlainRetirementEncryption(sync);
         installActiveHomeCredentials(sync, 'home-account');
+        installAppliedAccountScope(sync, 'home-account');
         const syncInternals = installUnlistedSessionState(sync);
 
         const sessionByIdPaths: string[] = [];
@@ -660,6 +762,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const { sync } = await import('./sync');
         installPlainRetirementEncryption(sync);
         installActiveHomeCredentials(sync, 'home-account');
+        installAppliedAccountScope(sync, 'home-account');
         const syncInternals = installUnlistedSessionState(sync);
 
         const sessionByIdPaths: string[] = [];
@@ -719,14 +822,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             readMessagesRevision: () => 0,
             subscribeHistorySources: () => () => {},
             resolveProviderLabel: () => 'Voice provider',
-            deleteSession: async () => ({ success: true }),
             retireLocalSession: (targetSessionId) => syncWithTranscriptRetirement.retireLocalSession(targetSessionId),
             runCarrierOperation: async (operation) => await operation(),
             now: () => new Date('2026-08-10T00:00:00.000Z'),
         });
 
         await consumer.open();
-        await expect(consumer.clear()).resolves.toEqual({ cleared: true });
+        await expect(consumer.clear(async () => {})).resolves.toEqual({ cleared: true });
 
         expect(storage.getState().sessions[sessionId]).toBeUndefined();
         expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
@@ -833,7 +935,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             invalidateSessions: vi.fn(),
             invalidateArtifacts: vi.fn(),
             invalidateFriends: vi.fn(),
-            invalidateFriendRequests: vi.fn(),
             invalidateFeed: vi.fn(),
             invalidateAutomations: vi.fn(),
             invalidateTodos: vi.fn(),
@@ -942,7 +1043,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             activeAt: now,
             metadataVersion: 0,
             agentStateVersion: 0,
-            metadata: null,
+            metadata: { path: '/repo', bot: { kind: 'bot' } },
             thinking: false,
             thinkingAt: 0,
             presence: 'online',
@@ -963,6 +1064,10 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 },
             },
             sessionListRowsByServerId: {
+                [activeServer.id]: { [activeSession.id]: activeSession },
+                [sideServer.id]: { [sideSession.id]: sideSession },
+            },
+            sessionListBotRowsByServerId: {
                 [activeServer.id]: { [activeSession.id]: activeSession },
                 [sideServer.id]: { [sideSession.id]: sideSession },
             },
@@ -1005,6 +1110,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             },
         });
         expect(storage.getState().sessionListRowsByServerId).toEqual({
+            [sideServer.id]: { [sideSession.id]: sideSession },
+        });
+        expect(storage.getState().sessionListBotRowsByServerId).toEqual({
             [sideServer.id]: { [sideSession.id]: sideSession },
         });
         expect(storage.getState().ordinarySessionListMembershipByServerId).toEqual({
@@ -1359,11 +1467,33 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const sessionId = 'direct_loaded_empty';
         storage.getState().applySessions([createExternalSession(sessionId)]);
         storage.getState().applyMessagesLoaded(sessionId);
-        machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({
-            ok: true,
-            items: [{ id: 'recovered-msg', createdAtMs: 1, raw: { role: 'user', content: { type: 'text', text: 'recovered' } } }],
-            nextCursor: null,
-            hasMore: false,
+        let cachedRecordEnumerations = 0;
+        storage.setState((state) => {
+            const transcript = state.sessionMessages[sessionId]!;
+            return {
+                sessionMessages: {
+                    ...state.sessionMessages,
+                    [sessionId]: {
+                        ...transcript,
+                        messagesById: new Proxy(transcript.messagesById, {
+                            ownKeys(target) {
+                                cachedRecordEnumerations += 1;
+                                return Reflect.ownKeys(target);
+                            },
+                        }),
+                    },
+                },
+            };
+        });
+        let cachedEnumerationsAtDispatch: number | undefined;
+        machineExternalSessionTranscriptPageMock.mockImplementationOnce(async () => {
+            cachedEnumerationsAtDispatch = cachedRecordEnumerations;
+            return {
+                ok: true,
+                items: [{ id: 'recovered-msg', createdAtMs: 1, raw: { role: 'user', content: { type: 'text', text: 'recovered' } } }],
+                nextCursor: null,
+                hasMore: false,
+            };
         });
         machineExternalSessionTranscriptReadAfterMock.mockResolvedValueOnce({ ok: true, items: [], nextCursor: 'tail', truncated: false });
         const { sync } = await import('./sync');
@@ -1373,6 +1503,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         await expect((sync as any).fetchMessages(sessionId)).resolves.toBeUndefined();
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalled();
+        expect(cachedEnumerationsAtDispatch).toBe(0);
         // The canonical normalizer keys a rebuilt external row by the derived
         // import identity, never by the raw source item id
         // (`normalizeExternalSessionTranscriptMessages` →
@@ -1557,7 +1688,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(requestMock).toHaveBeenCalledWith(
             `/v1/sessions/${sessionId}/messages?scope=main`,
             expect.objectContaining({ method: 'GET' }),
-            undefined,
+            { recoveryRead: 'paged' },
         );
         const messages = storage.getState().sessionMessages[sessionId];
         expect(messages?.messageIdsOldestFirst).toHaveLength(1);
@@ -1957,6 +2088,115 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
     });
 
+    it('applies known Machine heartbeats immediately without a timer or row read through the real ingress', async () => {
+        vi.useFakeTimers();
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            handleEphemeralUpdate(update: unknown, context: { serverId: string }): void;
+        };
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected the installed Home Account');
+        const now = Date.now();
+        // Current Homes publish presence as a fact; only legacy Homes need a grace-lapse timer.
+        const machine = { ...createMachine('heartbeat-only'), activeAt: now, presenceProtocolVersion: 1 as const };
+        storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
+        const before = storage.getState();
+        requestMock.mockClear();
+        runtimeFetchMock.mockClear();
+        const timers = vi.getTimerCount();
+        for (let index = 1; index <= 20; index++) {
+            engine.handleEphemeralUpdate({ type: 'machine-activity', id: machine.id, active: true, activeAt: now + index }, scope);
+            expect(readMachineActivity(storage.getState().machines[machine.id]!).activeAt).toBe(now + index);
+        }
+        expect(storage.getState()).toBe(before);
+        expect(vi.getTimerCount()).toBe(timers);
+        expect(requestMock).not.toHaveBeenCalled();
+        expect(runtimeFetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['initial', 'visible catch-up', 'offscreen catch-up', 'network-shaped Agent failure'] as const)(
+        'waits without timed RPC retries after agent_unavailable and resumes on Machine availability: %s', async (mode) => {
+        vi.useFakeTimers();
+        const sessionId = `external-agent-wait-${mode}`;
+        const machine = createMachine('machine-1');
+        storage.getState().applyMachines([machine], false);
+        storage.getState().applySessions([createExternalSession(sessionId)]);
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            isForeground: boolean;
+            activeServerSessionIds: Set<string>;
+            hasFetchedSessionsSnapshotForActiveServer: boolean;
+            pauseController: PauseController;
+            messagesSync: Map<string, InvalidateSync>;
+            fetchMessages(id: string): Promise<void>;
+            getOrCreateMessagesSync(id: string): InvalidateSync;
+            flushMachineActivityUpdates(updates: Map<string, { id: string; active: boolean; activeAt: number }>,
+                options?: { onApplied?: () => void }): void;
+        };
+        const wasForeground = engine.isForeground;
+        engine.isForeground = true;
+        engine.activeServerSessionIds = new Set([sessionId]);
+        engine.hasFetchedSessionsSnapshotForActiveServer = true;
+        engine.pauseController.resume();
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected the installed Home Account');
+        observeMachinePresenceForTest(scope, [machine.id]);
+        if (mode !== 'offscreen catch-up') markSessionSurfaceVisible(sessionId);
+        machineExternalSessionTranscriptPageMock.mockResolvedValue({
+            ok: true, items: [{ id: 'retained-row', createdAtMs: 1,
+                raw: { role: 'user', content: { type: 'text', text: 'last known transcript' } } }],
+            nextCursor: null, tailCursor: 'happier_external_cursor_v1:YzE', hasMore: false,
+        });
+        if (mode !== 'initial') await engine.fetchMessages(sessionId);
+        const retained = storage.getState().sessionMessages[sessionId];
+        const failedRpc = mode === 'initial'
+            ? machineExternalSessionTranscriptPageMock : machineExternalSessionTranscriptReadAfterMock;
+        failedRpc.mockReset();
+        failedRpc.mockResolvedValue({ ok: false, errorCode: 'agent_unavailable',
+            error: mode === 'network-shaped Agent failure' ? 'Failed to fetch' : 'Agent unavailable' });
+        const queue = engine.getOrCreateMessagesSync(sessionId);
+        try {
+            queue.invalidate();
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(failedRpc).toHaveBeenCalledTimes(1);
+            await expect(queue.awaitQueue()).resolves.toEqual({ status: 'completed' });
+            expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toEqual({
+                kind: 'read_failed', errorCode: 'agent_unavailable',
+            });
+            expect(storage.getState().sessionMessages[sessionId]).toBe(retained);
+
+            // Hold availability-driven work while the document is backgrounded.
+            engine.isForeground = false;
+            engine.pauseController.pause();
+            engine.flushMachineActivityUpdates(new Map([[machine.id, {
+                id: machine.id, active: false, activeAt: Date.now(),
+            }]]));
+            failedRpc.mockResolvedValue({ ok: true, items: [], nextCursor: 'happier_external_cursor_v1:YzE',
+                tailCursor: 'happier_external_cursor_v1:YzE', hasMore: false, truncated: false });
+            engine.flushMachineActivityUpdates(new Map([[machine.id, {
+                id: machine.id, active: true, activeAt: Date.now(),
+            }]]), { onApplied: () => observeMachinePresenceForTest(scope, [machine.id]) });
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(failedRpc).toHaveBeenCalledTimes(1);
+            // Presence expires during the long hidden window. Observe a fresh
+            // recovery heartbeat rather than bypassing the admission predicate.
+            engine.flushMachineActivityUpdates(new Map([[machine.id, {
+                id: machine.id, active: true, activeAt: Date.now(),
+            }]]), { onApplied: () => observeMachinePresenceForTest(scope, [machine.id]) });
+            engine.isForeground = true;
+            engine.pauseController.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            await queue.awaitQueue();
+            expect(failedRpc).toHaveBeenCalledTimes(2);
+            expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
+        } finally {
+            queue.stop();
+            engine.messagesSync.delete(sessionId);
+            engine.isForeground = wasForeground;
+            engine.pauseController.resume();
+        }
+    });
+
     it('distinguishes unavailable and failed external transcript reads from an authoritative empty transcript', async () => {
         const sessionId = 'external_session_typed_transcript_load_outcome';
         const offlineMachine = createMachine('machine-1');
@@ -2354,7 +2594,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         }
     });
 
-    it.each(['replacement', 'tail advance'] as const)('keeps accepted external progress when a held replacement is overtaken by %s', async (overtakingRead) => {
+    it.each(['replacement', 'tail advance'] as const)('keeps accepted external progress when a held latest page overlaps %s', async (overtakingRead) => {
         const sessionId = `external_replacement_overtaken_${overtakingRead}`;
         storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{ ...createExternalSession(sessionId), serverId: getActiveServerSnapshot().serverId }]);
@@ -2388,9 +2628,22 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         });
         const pending = internals.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
         await vi.waitFor(() => expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2));
-        await internals.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+        const successor = internals.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+        if (overtakingRead === 'replacement') {
+            // UISYS-GAP-RECOVERY-DUP-1206: a wake during recovery joins its admitted
+            // page; it must not start another empty-cursor replacement.
+            held.resolve(page('shared replacement', 'happier_external_cursor_v1:YzI'));
+            await Promise.all([pending, successor]);
+            expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
+            expect(Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {})
+                .filter((message) => message.kind === 'user-text').map((message) => message.text))
+                .toEqual(['shared replacement']);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe('happier_external_cursor_v1:YzI');
+            return;
+        }
+        await successor;
         const accepted = storage.getState().sessionMessages[sessionId];
-        const expectedTexts = overtakingRead === 'replacement' ? ['newer replacement'] : ['initial', 'newer tail'];
+        const expectedTexts = ['initial', 'newer tail'];
         expect(Object.values(accepted?.messagesById ?? {}).filter((message) => message.kind === 'user-text').map((message) => message.text))
             .toEqual(expectedTexts);
         held.resolve(page('stale replacement', 'happier_external_cursor_v1:YzI'));
@@ -3083,11 +3336,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         await setActiveServerId(activeServer.id, { scope: 'device' });
         resolvePreferredServerIdForSessionIdMock.mockReturnValue(ownerServer.id);
 
-        storage.getState().applySessions([createSession(sessionId)]);
+        storage.getState().applySessions([{ ...createSession(sessionId), serverId: ownerServer.id }]);
 
-        const ownerToken = buildTokenWithSub('owner-account');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: 'owner-secret' });
-        createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
+        const ownerToken = installOwnerAccountSealingSession(sessionId);
         runtimeFetchMock.mockResolvedValue(
             new Response(
                 JSON.stringify({
@@ -3110,6 +3361,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         );
 
         const { sync } = await import('./sync');
+        installAppliedAccountScope(sync);
         (sync as any).encryption = testEncryption;
         (sync as any).activeServerSessionIds = new Set<string>();
         (sync as any).hasFetchedSessionsSnapshotForActiveServer = true;
@@ -3144,11 +3396,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         await setActiveServerId(activeServer.id, { scope: 'device' });
         resolvePreferredServerIdForSessionIdMock.mockReturnValue(ownerServer.id);
 
-        storage.getState().applySessions([createSession(sessionId)]);
+        storage.getState().applySessions([{ ...createSession(sessionId), serverId: ownerServer.id }]);
 
-        const ownerToken = buildTokenWithSub('owner-account');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: 'owner-secret' });
-        createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
+        const ownerToken = installOwnerAccountSealingSession(sessionId);
         runtimeFetchMock
             .mockResolvedValueOnce(
                 new Response(
@@ -3192,6 +3442,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             );
 
         const { sync } = await import('./sync');
+        installAppliedAccountScope(sync);
         (sync as any).encryption = testEncryption;
         (sync as any).activeServerSessionIds = new Set<string>();
         (sync as any).hasFetchedSessionsSnapshotForActiveServer = true;
@@ -3269,18 +3520,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages.map((message) => message.text)).toEqual(['queued remotely']);
     });
 
-    it('does not fetch pending messages or require a server-account scope in demo mode', async () => {
-        const sessionId = 'demo_external_session';
-        storage.getState().applySessions([createExternalSession(sessionId)]);
-        enterDemoMode();
-
-        const { sync } = await import('./sync');
-
-        await expect((sync as any).fetchPendingMessages(sessionId)).resolves.toBeUndefined();
-        expect(requestMock).not.toHaveBeenCalled();
-        expect(runtimeFetchMock).not.toHaveBeenCalled();
-    });
-
     it.each([undefined, { kind: 'execution_run' as const, runId: 'run-a' }])('enqueues pending messages through the preferred or explicit owner server with recipient %j', async (recipient) => {
         const sessionId = 'persisted_session_remote_pending_enqueue';
         const pendingPath = `/v2/sessions/${sessionId}${recipient ? `/execution-runs/${recipient.runId}` : ''}/pending`;
@@ -3299,7 +3538,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         } as Session]);
 
         const ownerToken = buildTokenWithSub('owner-account');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: 'owner-secret' });
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: legacyAccountSecret(11) });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
         runtimeFetchMock.mockImplementation(async (input) =>
             String(input).endsWith('/v1/features')
@@ -3439,7 +3678,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         storage.getState().applySessions([activeSession]);
         const mountedScope = createServerAccountScope(mountedServer.id, 'account-b')!;
         const mountedToken = buildTokenWithSub('account-b');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: mountedToken, secret: 'home-b-secret' });
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: mountedToken, secret: legacyAccountSecret(12) });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
 
         let current = true;
@@ -3630,7 +3869,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         storage.getState().upsertPendingMessage(sessionId, original);
         getCredentialsForServerUrlMock.mockResolvedValue({
             token: buildTokenWithSub('account-b'),
-            secret: 'home-b-secret',
+            secret: legacyAccountSecret(12),
         });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
         let current = true;
@@ -3676,7 +3915,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([original]);
     });
 
-    it('send-now reads and updates the mounted exact Home without touching the active duplicate Session state', async () => {
+    it.each(['queued', 'blocked', 'discarded'] as const)('settles Send now for %s input through its exact Home without touching the active duplicate Session', async (status) => {
         const sessionId = 'duplicate-send-now-session';
         const activeServer = await upsertServerProfile({ serverUrl: 'https://home-a.example', name: 'Home A' });
         const mountedServer = await upsertServerProfile({ serverUrl: 'https://home-b.example', name: 'Home B' });
@@ -3690,20 +3929,31 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             optimisticThinkingAt: null,
         } as Session]);
         const mountedScope = createServerAccountScope(mountedServer.id, 'account-b')!;
-        storage.getState().upsertPendingMessage(sessionId, {
+        const row = {
             id: 'home-b-send-now', localId: 'home-b-send-now', createdAt: 1, updatedAt: 1,
-            source: 'server_pending', deliveryStatus: 'accepted', text: 'send from B',
+            source: 'server_pending' as const, deliveryStatus: 'accepted' as const, text: 'send from B',
             rawRecord: { role: 'user', content: { type: 'text', text: 'send from B' }, meta: {} },
             pendingOutboxScope: mountedScope,
+        };
+        storage.getState().applyPendingSnapshot(sessionId, {
+            messages: status === 'discarded' ? [] : [{
+                ...row,
+                ...(status === 'blocked' ? {
+                    pendingDeliveryStatus: 'blocked',
+                    pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+                } : {}),
+            }],
+            discarded: status === 'discarded' ? [{
+                ...row, discardedAt: 2, discardedReason: 'team_credential_binding_not_current',
+            }] : [],
         });
 
         const mountedToken = buildTokenWithSub('account-b');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: mountedToken, secret: 'home-b-secret' });
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: mountedToken, secret: legacyAccountSecret(12) });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
             if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
-            if (url.endsWith('/v1/account/encryption/currentness')) return currentPlainAccountEncryptionCurrentnessResponse();
             if (url.includes(`/v2/sessions/${sessionId}`) && !url.endsWith('/action')) {
                 return Response.json({ session: {
                     id: sessionId,
@@ -3723,23 +3973,42 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     pendingVersion: 1,
                 } });
             }
-            if (url.endsWith(`/pending/home-b-send-now/action`)) return pendingActionAcknowledgement(init);
+            if (url.endsWith('/pending/home-b-send-now/action')) {
+                return status === 'discarded'
+                    ? Response.json({ error: 'action-conflict' }, { status: 409 })
+                    : pendingActionAcknowledgement(init);
+            }
             if (url.endsWith(`/v1/sessions/${sessionId}/turns`)) return emptySessionTurnsResponse(sessionId);
             return new Response(null, { status: 404 });
         });
 
-        const { sync } = await import('./sync');
-        await expect(sync.sendPendingMessageNow(sessionId, {
-            localId: 'home-b-send-now',
-            createdAt: 1,
-            rawRecord: { role: 'user', content: { type: 'text', text: 'send from B' }, meta: {} },
-            text: 'send from B',
-        }, { serverId: mountedServer.id })).resolves.toEqual({ type: 'retry_scheduled' });
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { captureLazyActionAccountContext } = await import('./ops/actions/actionAccountContext');
+        const { createUiPendingSendNowAction } = await import('./ops/actions/pendingSendNow');
+        const account = await captureLazyActionAccountContext(mountedServer.id);
+        onTestFinished(() => account.dispose());
+        const executor = createActionExecutor({ sessionPendingSendNow: createUiPendingSendNowAction(account) });
+        const result = await executor.execute('session.pending.sendNow', {
+            sessionId, localId: row.localId, deliveryIntent: 'interrupt_and_send', serverId: mountedServer.id,
+        }, { surface: 'ui', authority: 'present_user', serverId: mountedServer.id });
+
+        if (status === 'discarded') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'action-conflict' });
+            const writes = runtimeFetchMock.mock.calls.filter(([, init]) =>
+                init?.method && init.method !== 'GET');
+            expect(writes.map(([url, init]) => [new URL(String(url)).pathname, init?.method])).toEqual([]);
+            expect(storage.getState().sessionPending[sessionId]?.discarded).toEqual([
+                expect.objectContaining({ localId: row.localId, discardedAt: 2 }),
+            ]);
+            return;
+        }
+        expect(result).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
 
         expect(requestMock).not.toHaveBeenCalled();
         const actionCall = findRuntimeFetchCall(
             `https://home-b.example/v2/sessions/${sessionId}/pending/home-b-send-now/action`,
         );
+        expect(runtimeFetchMock.mock.calls.filter(([url]) => String(url).endsWith('/pending/home-b-send-now/action'))).toHaveLength(1);
         expectHeaderValue(actionCall?.[1]?.headers, 'Authorization', `Bearer ${mountedToken}`);
         expect(JSON.parse(String(actionCall?.[1]?.body))).toEqual({ requestedAction: { v: 1, kind: 'send_now' } });
         expect(storage.getState().sessions[sessionId]).toMatchObject({
@@ -3782,7 +4051,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const appliedToken = buildTokenWithSub('applied-account');
         getCredentialsForServerUrlMock.mockResolvedValue({
             token: appliedToken,
-            secret: 'applied-secret',
+            secret: legacyAccountSecret(13),
         });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL) => {
@@ -3899,9 +4168,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             secret: encodeBase64(accountSecret, 'base64url'),
         });
         const { Encryption } = await import('@/sync/encryption/encryption');
-        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const daemonAccount = await Encryption.create(accountSecret);
         const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey,
             recipientPublicKey: daemonAccount.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -4065,7 +4336,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             rawRecord: { role: 'user', content: { type: 'text', text: 'before update' }, meta: {} },
         });
         const ownerToken = buildTokenWithSub('owner-account');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: 'owner-secret' });
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: ownerToken, secret: legacyAccountSecret(11) });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
         runtimeFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
 
@@ -4235,7 +4506,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     });
 
     it.each(['plain', 'e2ee', 'runner', 'metadata_rejected', 'retired', 'home_retired', 'stale', 'automatic', 'manager', 'self', 'shared_editor'] as const)(
-        'persists explicit UI Stop through the real owner tuple before physical Stop (%s)', async scenario => {
+        'records the explicit UI Stop hold when possible and reports its outcome alongside physical Stop (%s)', async scenario => {
         const bridge = await loadSyncSingletonForTests();
         onTestFinished(() => bridge.dispose());
         const sessionId = `ui_explicit_stop_${scenario}`;
@@ -4280,12 +4551,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 agentStateVersion: 0, agentState: null, share: scenario === 'shared_editor'
                     ? { accessLevel: 'edit', canApprovePermissions: false } : null } });
         });
-        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async () => {
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ patch }: { patch: { mode: string } }) => {
             effects.push('metadata');
             if (scenario === 'retired') storage.getState().activateProfileScope({ ...scope, accountId: 'replacement-owner' });
             if (scenario === 'home_retired') publishAppliedActiveServerSnapshot({ ...getActiveServerSnapshot(), serverId: 'replacement-home' });
             if (scenario === 'metadata_rejected') throw new Error('Metadata refused');
-            return { result: 'success', metadataLayoutVersion: 1, version: 3, agentStateVersion: 1 };
+            return { result: 'success', metadataLayoutVersion: 1, version: patch.mode === 'owner_migration' ? 3 : 4, agentStateVersion: 1 };
         });
         // Only the final physical transport is replaced. The frontdoor, tuple
         // writer, currentness, Account-mode and content crypto remain real.
@@ -4305,26 +4576,39 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const { sessionStopWithServerScope } = await import('./ops/sessions');
         const caller = { kind: 'session', sessionId: scenario === 'self' ? sessionId : 'managing-session',
             starterDepth: 0, turnDepth: 1 } as const;
-        const result = await sessionStopWithServerScope(sessionId, { serverId: scope.serverId, scope, isCurrent: lifetime.isCurrent,
+        const result = await sessionStopWithServerScope(sessionId, { stopIntent: 'explicit_stop', serverId: scope.serverId, scope, isCurrent: lifetime.isCurrent,
             ...(scenario === 'automatic' ? { actionContext: { surface: 'ui', authority: 'account_automation' } } : {}),
             ...(scenario === 'manager' || scenario === 'self' ? { actionContext: {
                 surface: 'agent', authority: 'account_automation', actionCaller: caller,
                 agentStartContext: { caller, baseline: { machineId: 'stop-machine', directory: '/repo' },
                     ledSubtreeSessionIds: [sessionId], workDepthLimit: 2, roles: {}, callerPermissionCeiling: 'default' },
             } } : {}) });
-        if (scenario === 'shared_editor' || scenario === 'stale' || scenario === 'self') {
+        if (scenario === 'shared_editor') {
+            expect(effects).toEqual([]);
+            expect(result).toMatchObject({ success: false, code: 'metadata_privacy_upgrade_required',
+                holdRecorded: false, holdFailure: 'metadata_privacy_upgrade_required' });
+            return;
+        }
+        if (scenario === 'stale' || scenario === 'self') {
             expect(effects).toEqual([]);
             expect(result).toMatchObject({ success: false, code: 'session_stop_control_unavailable' });
             return;
         }
-        if (scenario === 'metadata_rejected' || scenario === 'retired' || scenario === 'home_retired') {
+        if (scenario === 'metadata_rejected') {
+            expect(effects).toEqual(['metadata', 'physical']);
+            expect(result).toMatchObject({ success: false, stopped: true, code: 'session_metadata_update_failed',
+                holdRecorded: false, holdFailure: 'session_metadata_update_failed' });
+            return;
+        }
+        if (scenario === 'retired' || scenario === 'home_retired') {
             expect(effects, result.message).toEqual(['metadata']);
             expect(result.success).toBe(false);
             return;
         }
         if (scenario === 'runner') expect(result, result.message).toMatchObject({ success: false, code: 'session_stop_requested' });
         else expect(result.success, result.message).toBe(true);
-        expect(effects).toEqual(scenario === 'automatic' ? ['physical'] : ['metadata', 'physical']);
+        // Layout-0 migration preserves the source; the following owner write records the hold.
+        expect(effects).toEqual(scenario === 'automatic' ? ['physical'] : ['metadata', 'metadata', 'physical']);
         if (scenario !== 'automatic') {
             expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId,
                 patch: expect.objectContaining({ mode: 'owner_migration', expectedAccountEncryptionMode: encrypted ? 'e2ee' : 'plain',
@@ -4403,27 +4687,15 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 share: null,
             } });
         });
-        emitSessionMetadataUpdateWithServerScopeMock.mockResolvedValue({
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ patch }: { patch: { mode: string } }) => ({
             result: 'success',
             metadataLayoutVersion: 1,
-            version: 3,
+            version: patch.mode === 'owner_migration' ? 3 : 4,
             agentStateVersion: 1,
-        });
+        }));
 
         const { sync } = await import('./sync');
-        (sync as any).credentials = {
-            token: 'active-token',
-            encryption: {
-                publicKey: encodeBase64(
-                    new Uint8Array(32).fill(24),
-                    'base64',
-                ),
-                machineKey: encodeBase64(
-                    new Uint8Array(32).fill(23),
-                    'base64',
-                ),
-            },
-        };
+        (sync as any).credentials = { token: 'active-token' };
         (sync as any).encryption = testEncryption;
 
         await expect(
@@ -4433,7 +4705,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             })),
         ).resolves.toBeUndefined();
 
-        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
+        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenNthCalledWith(1, {
             sessionId,
             isCurrent: expect.any(Function),
             patch: expect.objectContaining({
@@ -4451,13 +4723,25 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     metadataLayoutVersion: 1,
                     ownerMetadata: expect.objectContaining({ t: 'plain' }),
                     sharedMetadata: expect.objectContaining({
-                        ciphertext: expect.stringContaining('Renamed session'),
+                        ciphertext: expect.not.stringContaining('Renamed session'),
                     }),
                 }),
             }),
         });
+        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenNthCalledWith(2, {
+            sessionId,
+            isCurrent: expect.any(Function),
+            patch: expect.objectContaining({
+                mode: 'owner',
+                metadataLayoutVersion: 1,
+                sharedMetadata: {
+                    ciphertext: expect.stringContaining('Renamed session'),
+                    expectedVersion: 3,
+                },
+            }),
+        });
         expect(storage.getState().sessions[sessionId]?.metadataLayoutVersion).toBe(1);
-        expect(storage.getState().sessions[sessionId]?.metadataVersion).toBe(3);
+        expect(storage.getState().sessions[sessionId]?.metadataVersion).toBe(4);
         expect((storage.getState().sessions[sessionId]?.metadata as any)?.summary?.text).toBe('Renamed session');
     });
 
@@ -4528,7 +4812,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
             sessionId,
             isCurrent: expect.any(Function),
-            patch: {
+            patch: expect.objectContaining({
                 mode: 'shared_editor',
                 metadataLayoutVersion: 1,
                 sharedMetadata: {
@@ -4538,7 +4822,13 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     }),
                     expectedVersion: 2,
                 },
-            },
+                displayProjectionV1: expect.objectContaining({
+                    sourceMetadataVersion: 3,
+                    shared: { t: 'plain', v: expect.objectContaining({
+                        audience: 'shared', display: { v: 1, summaryText: 'Renamed session' },
+                    }) },
+                }),
+            }),
         });
         expect(storage.getState().sessions[sessionId]).toEqual(expect.objectContaining({
             metadataLayoutVersion: 1,
@@ -4655,7 +4945,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         ).toHaveBeenCalledWith({
             sessionId,
             isCurrent: expect.any(Function),
-            patch: {
+            patch: expect.objectContaining({
                 mode: 'owner',
                 metadataLayoutVersion: 1,
                 expectedOwnerMetadata: ownerMetadataEnvelope,
@@ -4674,7 +4964,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     ciphertext: JSON.stringify({ requests: {} }),
                     expectedVersion: 4,
                 },
-            },
+                displayProjectionV1: expect.objectContaining({
+                    sourceMetadataVersion: 3,
+                    owner: { t: 'encrypted', c: expect.any(String) },
+                    shared: { t: 'plain', v: expect.objectContaining({
+                        audience: 'shared', display: { v: 1, summaryText: 'Renamed owner session' },
+                    }) },
+                }),
+            }),
         });
         expect(
             storage.getState().sessions[sessionId],
@@ -4753,6 +5050,122 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             metadataVersion: 4, agentStateVersion: 7, agentState: { controlledByUser: true },
             ownerMetadataView: { approvalReviewerEnabled: false },
         });
+    });
+
+    it('publishes already-demanded actual checkout branches through the real owner tuple writer only on change', async () => {
+        const { ScmWorkingSnapshotSchema } = await import('@happier-dev/protocol/scm');
+        const { EMPTY_SCM_CAPABILITIES } = await import('@/scm/core/snapshotMappers');
+        const machineTransport = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const { ScmRepositoryService } = await import('@/scm/scmRepositoryService');
+        const sessionId = 'observed_checkout_branch';
+        const machineId = 'observed_checkout_machine';
+        const initialMetadata = { path: '/repo/packages/app', machineId, host: 'owner', branch: 'before' };
+        // The SCM repository root differs from the actual Session cwd. Publication must use the
+        // transport's exact checkout target, not mistake the repository root for the cwd.
+        const concurrentMetadata = { ...initialMetadata, summary: { text: 'Concurrent rename', updatedAt: 2 } };
+        let row = createPlainV2SessionRecordFixture({ id: sessionId, metadata: concurrentMetadata });
+        storage.getState().applyMachines([createMachine(machineId)]);
+        storage.getState().applySessions([{
+            ...createSession(sessionId), encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadataVersion: row.metadataVersion, metadata: initialMetadata,
+            ownerMetadataView: initialMetadata,
+        }]);
+        let metadataReads = 0;
+        requestMock.mockImplementation(async (path: string) => {
+            if (path === '/v1/account/encryption/currentness') return currentPlainAccountEncryptionCurrentnessResponse();
+            expect(path).toBe(`/v2/sessions/${sessionId}`);
+            metadataReads += 1;
+            return Response.json({ session: row });
+        });
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async (input: { patch: unknown }) => {
+            const patch = SessionMetadataTuplePatchV1Schema.parse(input.patch);
+            if (patch.mode !== 'owner') throw new Error('Expected a private owner tuple patch');
+            const agentStateVersion = row.agentStateVersion;
+            if (agentStateVersion === undefined) throw new Error('Expected the owner tuple fixture to include its Agent state version');
+            row = { ...row, metadataVersion: row.metadataVersion + 1, agentStateVersion: agentStateVersion + 1,
+                metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
+                agentState: patch.agentState.ciphertext };
+            return { result: 'success', metadataLayoutVersion: 1, version: row.metadataVersion, agentStateVersion: row.agentStateVersion };
+        });
+        let head: string | null = 'feature/actual';
+        let detached = false;
+        const statusRpc = vi.spyOn(machineTransport, 'machineRpcWithServerScope').mockImplementation(async () => ({
+            success: true,
+            snapshot: ScmWorkingSnapshotSchema.parse({
+                projectKey: 'repository', fetchedAt: 1, repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git', worktrees: [], remotes: [] },
+                capabilities: EMPTY_SCM_CAPABILITIES,
+                branch: { head, upstream: null, ahead: 0, behind: 0, detached },
+                stashCount: 0, hasConflicts: false, entries: [],
+                totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+            }),
+        }));
+        onTestFinished(() => statusRpc.mockRestore());
+        const { sync } = await import('./sync');
+        const credentials = { token: buildTokenWithSub('scope-test-account') };
+        Reflect.set(sync, 'credentials', credentials);
+        getCredentialsForServerUrlMock.mockResolvedValue(credentials);
+        runtimeFetchMock.mockImplementation((url: string, init?: RequestInit) => requestMock(new URL(url).pathname, init));
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
+        const repository = new ScmRepositoryService();
+        await Promise.all([repository.fetchSnapshotForSession(sessionId), repository.fetchSnapshotForSession(sessionId)]);
+        expect(storage.getState().sessions[sessionId]?.ownerMetadataView).toMatchObject({
+            branch: 'feature/actual', summary: concurrentMetadata.summary,
+        });
+        expect(row.ownerMetadata).toMatchObject({ t: 'plain', v: { workspace: { branch: 'feature/actual' } } });
+        expect(JSON.parse(row.metadata!)).not.toHaveProperty('branch');
+        expect(statusRpc).toHaveBeenCalledTimes(1);
+        expect(metadataReads).toBe(1);
+        await repository.fetchSnapshotForSession(sessionId);
+        expect(statusRpc).toHaveBeenCalledTimes(2);
+        expect(metadataReads).toBe(1);
+        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledTimes(1);
+        head = null;
+        detached = true;
+        await repository.fetchSnapshotForSession(sessionId);
+        expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.branch).toBeNull();
+        expect(metadataReads).toBe(2);
+    });
+
+    it('preserves a requester admission transport through the real metadata tuple read and write', async () => {
+        const sessionId = 'requester_admitted_metadata';
+        const home = await upsertServerProfile({ serverUrl: 'https://requester-metadata.example', name: 'Requester metadata' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        const { sync } = await import('./sync');
+        installAppliedAccountScope(sync);
+        const credentials = { token: buildTokenWithSub('scope-test-account') };
+        getCredentialsForServerUrlMock.mockResolvedValue(credentials);
+        storage.getState().applySessions([{ ...createSession(sessionId), encryptionMode: 'plain', metadataVersion: 2,
+            metadata: { path: '/tmp/repo', host: 'test-host' } } as Session]);
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const boundary = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+        requestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (new Headers(init?.headers).get('x-requester-admission') !== 'admitted-root') {
+                return Response.json({ error: 'Forbidden' }, { status: 403 });
+            }
+            if (path === '/v1/account/encryption/currentness') return currentPlainAccountEncryptionCurrentnessResponse();
+            const response = boundary.handle(`${home.serverUrl}${path}`, init);
+            if (!response) throw new Error(`Unexpected metadata path ${path}`);
+            return response;
+        });
+        runtimeFetchMock.mockImplementation((url: string, init?: RequestInit) => requestMock(new URL(url).pathname, init));
+        // Exercise the tuple writer beneath its HTTP boundary, including real patch parsing and ACK admission.
+        const actual = await vi.importActual<typeof import('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope')>(
+            '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope');
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(actual.emitSessionMetadataUpdateWithServerScope);
+        Reflect.set(sync, 'credentials', credentials);
+        Reflect.set(sync, 'encryption', testEncryption);
+        const preparedPaths: string[] = [];
+        const options = { serverId: home.id, prepareRequest: async (path: string, init: RequestInit | undefined) => {
+            preparedPaths.push(path);
+            const headers = new Headers(init?.headers);
+            headers.set('x-requester-admission', 'admitted-root');
+            return { ...init, headers };
+        } };
+        await sync.patchSessionMetadataWithRetry(sessionId, metadata => ({ ...metadata,
+            summary: { text: 'Admitted metadata', updatedAt: 123 } }), options);
+        expect(boundary.writes).toContain(sessionId);
+        expect(preparedPaths).toContain('/v2/sessions/read-batch');
+        expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.summary?.text).toBe('Admitted metadata');
     });
 
     it('supports overriding the server scope used by patchSessionMetadataWithRetry', async () => {
@@ -4887,7 +5300,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         getCredentialsForServerUrlMock.mockResolvedValue({
             token: buildTokenWithSub('account-b'),
-            secret: 'home-b-secret',
+            secret: legacyAccountSecret(12),
         });
         createEncryptionFromAuthCredentialsMock.mockImplementation(createUnusedScopedEncryption);
         let current = true;
@@ -4922,9 +5335,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                     share: null,
                 } });
             }
-            if (url.endsWith('/v1/account/encryption/currentness')) {
-                return currentPlainAccountEncryptionCurrentnessResponse();
-            }
             return new Response(null, { status: 404 });
         });
 
@@ -4949,6 +5359,92 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             metadataVersion: 4,
         });
         expect(requestMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['sendMessage', 'submitMessage'] as const)(
+        'preserves a failed cold-session hydration before %s',
+        async (entryPoint) => {
+            const sessionId = 'message_hydration_failure';
+            requestMock.mockImplementation((path: string) => {
+                if (path === '/v1/account/encryption/currentness') {
+                    return currentPlainAccountEncryptionCurrentnessResponse();
+                }
+                return Promise.reject(new TypeError('Network request failed'));
+            });
+            const { sync } = await import('./sync');
+            const syncForHydration = sync as unknown as {
+                credentials: AuthCredentials | null;
+                encryption: Encryption;
+            };
+            syncForHydration.credentials = { token: 'active-token' };
+            syncForHydration.encryption = testEncryption;
+
+            await expect(sync[entryPoint](sessionId, 'Must not be sent')).rejects.toThrow('network_error');
+            expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        },
+    );
+
+    it.each((['sendMessage', 'submitMessage'] as const).flatMap((entryPoint) => (
+        [404, 401].map((status) => ({ entryPoint, status }))
+    )))('preserves a terminal $status hydration before $entryPoint', async ({ entryPoint, status }) => {
+        const sessionId = 'message_terminal_hydration_failure';
+        requestMock.mockImplementation(async (path: string) => {
+            if (path === '/v1/account/encryption/currentness') {
+                return currentPlainAccountEncryptionCurrentnessResponse();
+            }
+            return Response.json({ error: 'Session not found' }, { status });
+        });
+        const { sync } = await import('./sync');
+        const syncForHydration = sync as unknown as {
+            credentials: AuthCredentials | null;
+            encryption: Encryption;
+        };
+        syncForHydration.credentials = { token: 'active-token' };
+        syncForHydration.encryption = testEncryption;
+
+        const send = sync[entryPoint](sessionId, 'Must not be sent');
+        if (status === 401) {
+            await expect(send).rejects.toMatchObject({ kind: 'auth', code: 'not_authenticated' });
+        } else {
+            await expect(send).rejects.toThrow('not_found');
+        }
+        expect(storage.getState().sessions[sessionId]).toBeUndefined();
+    });
+
+    it.each([
+        {
+            failure: 'transport failure',
+            request: () => Promise.reject(new TypeError('Network request failed')),
+            errorCode: 'network_error',
+        },
+        {
+            failure: 'server rejection',
+            request: () => Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 })),
+            errorCode: 'http_error',
+        },
+    ])('preserves the hydration failure before patching metadata after a $failure', async ({ request, errorCode }) => {
+        const sessionId = 'metadata_hydration_failure';
+        requestMock.mockImplementation((path: string) => {
+            if (path === '/v1/account/encryption/currentness') {
+                return currentPlainAccountEncryptionCurrentnessResponse();
+            }
+            return request();
+        });
+        const { sync } = await import('./sync');
+        const syncForMetadataPatch = sync as unknown as {
+            credentials: AuthCredentials | null;
+            encryption: Encryption;
+        };
+        syncForMetadataPatch.credentials = { token: 'active-token' };
+        syncForMetadataPatch.encryption = testEncryption;
+
+        await expect(sync.patchSessionMetadataWithRetry(sessionId, (metadata) => ({
+            ...metadata,
+            summary: { text: 'Must not be applied', updatedAt: 123 },
+        }))).rejects.toThrow(errorCode);
+
+        expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        expect(emitSessionMetadataUpdateWithServerScopeMock).not.toHaveBeenCalled();
     });
 
     it('hydrates lightweight session rows before patching metadata', async () => {
@@ -4998,10 +5494,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         });
 
         const { sync } = await import('./sync');
-        (sync as any).credentials = {
-            token: 'active-token',
-            secret: encodeBase64(new Uint8Array(32).fill(9), 'base64'),
-        };
+        (sync as any).credentials = { token: 'active-token' };
         (sync as any).encryption = testEncryption;
 
         await expect(
@@ -5045,14 +5538,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect((storage.getState().sessions[sessionId]?.metadata as any)?.summary?.text).toBe('Renamed session');
     });
 
-    it('migrates a dormant predecessor-shaped owner Session on the owner\'s explicit request without a content edit', async () => {
+    it('migrates a dormant 0.2 named owner Session without disclosing its private path or host', async () => {
         const sessionId = 'dormant_layout0_owner_share';
-        // A predecessor row as the Home stores it: no layout marker at all, one
-        // bag mixing recipient-safe presentation with owner-private facts.
+        // Released 0.2 shape: create-old.mjs:54 and the predecessor MetadataObjectSchema.
+        // No layout marker or summary; the title is stored only in name.
         const predecessorMetadata = {
             path: '/Users/owner/private-repo',
             host: 'owner-laptop',
-            summary: { text: 'Historical shared work', updatedAt: 42 },
+            name: 'Historical shared work',
         };
         const predecessorMetadataBytes = JSON.stringify(predecessorMetadata);
         const predecessorAgentStateBytes = JSON.stringify({ controlledByUser: false });
@@ -5087,10 +5580,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         });
 
         const { sync } = await import('./sync');
-        (sync as any).credentials = {
-            token: 'active-token',
-            secret: encodeBase64(new Uint8Array(32).fill(9), 'base64'),
-        };
+        (sync as any).credentials = { token: 'active-token' };
         (sync as any).encryption = testEncryption;
 
         await expect(sync.migrateSessionMetadataOwnerLayout(sessionId)).resolves.toBeUndefined();
@@ -5739,7 +6229,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const resumeUnits = [
             (sync as any).sessionsSync,
             (sync as any).machinesSync,
-            (sync as any).purchasesSync,
             (sync as any).nativeUpdateSync,
         ];
         for (const unit of resumeUnits) {
@@ -6625,43 +7114,63 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         }
     });
 
-    it('fences a replaced source before rehydrating and atomically replaces only after the new source succeeds', async () => {
-        const sessionId = 'direct_session_refresh_replaced_source';
+    it.each([
+        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false, burst: undefined },
+        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false, burst: undefined },
+        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false, burst: undefined },
+        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true, burst: undefined },
+        { scenario: 'three discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 3 },
+        { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6 },
+    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst }) => {
+        const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
         }]);
         const replacementSession = createExternalSession(sessionId);
-        const replacementMetadata = replacementSession.metadata as NonNullable<Session['metadata']>;
-        replacementSession.metadata = {
-            ...replacementMetadata,
-            externalSessionV1: {
-                ...replacementMetadata.externalSessionV1!,
-                remoteSessionId: 'vendor-session-2',
-                linkedAtMs: 2,
-            },
+        const replacementRemoteSessionId = relinked ? 'vendor-session-2' : 'vendor-session-1';
+        if (relinked) {
+            const replacementMetadata = replacementSession.metadata as NonNullable<Session['metadata']>;
+            replacementSession.metadata = {
+                ...replacementMetadata,
+                externalSessionV1: {
+                    ...replacementMetadata.externalSessionV1!,
+                    remoteSessionId: replacementRemoteSessionId,
+                    linkedAtMs: 2,
+                },
+            };
+        }
+        const firstItem = {
+            id: 'direct-msg-old',
+            createdAtMs: 1,
+            raw: { role: 'user' as const, content: { type: 'text' as const, text: 'accepted old source' } },
         };
+        const appendItem = {
+            id: 'direct-msg-appended',
+            createdAtMs: 2,
+            raw: { role: 'user' as const, content: { type: 'text' as const, text: 'first ordinary append' } },
+        };
+        const initialCursor = 'happier_external_cursor_v1:Y3Vyc29yLTE';
+        const appendedCursor = 'happier_external_cursor_v1:Y3Vyc29yLTI';
+        const recoveredCursor = 'happier_external_cursor_v1:Y3Vyc29yLTM';
+        const successorCursor = 'happier_external_cursor_v1:Y3Vyc29yLTQ';
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
                 ok: true,
-                items: [{
-                    id: 'direct-msg-old',
-                    createdAtMs: 1,
-                    raw: { role: 'user', content: { type: 'text', text: 'accepted old source' } },
-                }],
+                items: [firstItem],
                 nextCursor: 'older-cursor-old',
-                tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTE',
+                tailCursor: initialCursor,
                 hasMore: false,
             })
             .mockResolvedValueOnce({
                 ok: true,
-                items: [{
+                items: staleWake ? [firstItem, appendItem] : [{
                     id: 'direct-msg-new',
                     createdAtMs: 2,
                     raw: { role: 'user', content: { type: 'text', text: 'accepted replacement source' } },
                 }],
                 nextCursor: 'older-cursor-new',
-                tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTM',
+                tailCursor: staleWake ? appendedCursor : recoveredCursor,
                 hasMore: false,
             });
         machineExternalSessionTranscriptReadAfterMock.mockResolvedValueOnce({
@@ -6674,15 +7183,27 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             nextCursor: 'old-tail-cursor-2',
             truncated: false,
         });
-        const invalidation = createTranscriptInvalidation(
-            sessionId,
-            'happier_external_cursor_v1:Y3Vyc29yLTE',
-        );
-        machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
-            v: 1,
-            binding: invalidation.binding,
-            result: { outcome: 'source_replaced' },
-        });
+        const invalidation = createTranscriptInvalidation(sessionId, initialCursor);
+        if (staleWake) {
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1,
+                binding: invalidation.binding,
+                result: {
+                    outcome: 'advanced',
+                    items: [appendItem],
+                    nextCursor: appendedCursor,
+                    hasMore: false,
+                    boundary: '2:direct-msg-appended',
+                },
+            });
+        }
+        for (let index = 0; index < (burst ?? 1); index++) {
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1,
+                binding: invalidation.binding,
+                result: { outcome: 'source_replaced' },
+            });
+        }
         let resolveHydration!: (response: Response) => void;
         requestMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
             resolveHydration = resolve;
@@ -6697,48 +7218,209 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         (sync as any).activeServerSessionIds = new Set<string>([sessionId]);
         (sync as any).hasFetchedSessionsSnapshotForActiveServer = true;
 
-        await (sync as any).fetchMessages(sessionId);
-        const sourceReplacement = (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation);
-        await vi.waitFor(() => {
-            expect(requestMock).toHaveBeenCalledTimes(1);
+        // Hydration wakes the existing messages owner when the admitted source changes.
+        await sync.refreshSessionMessages(sessionId);
+        if (staleWake) {
+            await (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(appendedCursor);
+            // The queued wake still carries the initial cursor's commitment. The
+            // daemon replies source_replaced to this binding/cursor mismatch.
+        }
+        const publishedSession = storage.getState().sessions[sessionId];
+        const demandedCursors: Array<string | null> = [];
+        const unsubscribeCursor = sync.subscribeAcceptedExternalSessionTailCursor(sessionId, () => {
+            demandedCursors.push(sync.getAcceptedExternalSessionTailCursor(sessionId));
         });
+        const freshResponse = createDeferred<Response>();
+        const olderHydration = burst ? sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            forceRefresh: true,
+            hydrateMessages: false,
+        }) : undefined;
+        if (olderHydration) {
+            await vi.waitFor(() => expect(requestMock).toHaveBeenCalledTimes(1));
+            // An admitted Session publication advances while the earlier exact read is in flight.
+            storage.getState().applySessions([{ ...publishedSession, updatedAt: publishedSession.updatedAt + 1 }]);
+            requestMock.mockImplementationOnce(() => freshResponse.promise);
+        }
+        const sourceReplacement = Promise.all(Array.from({ length: burst ?? 1 }, () =>
+            (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation),
+        ));
+        await vi.waitFor(() => expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBeNull());
+        if (!burst) await vi.waitFor(() => expect(requestMock).toHaveBeenCalledTimes(1));
+        expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenCalledTimes((burst ?? 1) + Number(staleWake));
 
-        expect((sync as any).getExternalSessionTailCursor(sessionId)).toBeNull();
+        if (staleWake) {
+            expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenLastCalledWith(
+                { v: 1, binding: invalidation.binding, cursor: appendedCursor }, expect.anything(),
+            );
+        }
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBeNull();
         await (sync as any).fetchMessages(sessionId);
         expect(machineExternalSessionTranscriptReadAfterMock).not.toHaveBeenCalled();
         expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toEqual({
             kind: 'source_discontinuity',
         });
 
-        resolveHydration(Response.json({
-            session: {
+        function createHydrationResponse(updatedAt = replacementSession.updatedAt) {
+            return Response.json({ session: {
                 ...replacementSession,
+                updatedAt,
                 encryptionMode: 'plain',
                 dataEncryptionKey: null,
                 metadataLayoutVersion: 0,
                 metadata: JSON.stringify(replacementSession.metadata),
                 agentState: null,
                 share: null,
-            },
-        }));
-        await sourceReplacement;
+            } });
+        }
+        if (superseded) {
+            let resolveNewerHydration!: (response: Response) => void;
+            requestMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+                resolveNewerHydration = resolve;
+            }));
+            // A newer metadata revision starts a fresh exact read without hydrating messages itself.
+            const newerHydration = sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                fresh: true,
+                hydrateMessages: false,
+            });
+            await vi.waitFor(() => expect(requestMock).toHaveBeenCalledTimes(2));
+            resolveHydration(createHydrationResponse());
+            await sourceReplacement;
+            expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(1);
+            expect((sync as any).getExternalSessionTailCursor(sessionId)).toBeNull();
+
+            resolveNewerHydration(createHydrationResponse());
+            await expect(newerHydration).resolves.toMatchObject({ kind: 'available' });
+            await (sync as any).getOrCreateMessagesSync(sessionId).awaitQueue();
+        } else {
+            resolveHydration(createHydrationResponse(burst ? publishedSession.updatedAt : undefined));
+            if (burst) freshResponse.resolve(createHydrationResponse(publishedSession.updatedAt + 1));
+            await sourceReplacement;
+        }
+        if (olderHydration) await expect(olderHydration).resolves.toMatchObject({ kind: 'awaiting_push' });
 
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
+        if (burst) {
+            expect(requestMock).toHaveBeenCalledTimes(2);
+            expect(demandedCursors).toEqual([null, recoveredCursor]);
+        }
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenLastCalledWith(expect.objectContaining({
             machineId: 'machine-1',
-            remoteSessionId: 'vendor-session-2',
+            remoteSessionId: replacementRemoteSessionId,
         }), expect.anything());
+        if (staleWake || burst) {
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(staleWake ? appendedCursor : recoveredCursor);
+            const successorWake = {
+                ...invalidation,
+                binding: {
+                    ...invalidation.binding,
+                    cursorIdentity: `external_session_cursor_binding_v1:${'b'.repeat(64)}`,
+                },
+            };
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1,
+                binding: successorWake.binding,
+                result: {
+                    outcome: 'advanced',
+                    items: [{
+                        id: 'direct-msg-successor',
+                        createdAtMs: 3,
+                        raw: { role: 'user', content: { type: 'text', text: 'next ordinary append' } },
+                    }],
+                    nextCursor: successorCursor,
+                    hasMore: false,
+                    boundary: '3:direct-msg-successor',
+                },
+            });
+            await (sync as any).handleExternalSessionTranscriptEphemeralUpdate(successorWake);
+        }
         const sessionMessages = storage.getState().sessionMessages[sessionId];
         const orderedTexts = (sessionMessages?.messageIdsOldestFirst ?? [])
             .map((id) => sessionMessages?.messagesById[id])
             .filter((message): message is NonNullable<typeof message> => Boolean(message))
             .filter((message) => message.kind === 'user-text')
             .map((message) => message.text);
-        expect(orderedTexts).toEqual(['accepted replacement source']);
-        expect((sync as any).getExternalSessionTailCursor(sessionId)).toBe(
-            'happier_external_cursor_v1:Y3Vyc29yLTM',
-        );
+        expect(orderedTexts).toEqual(staleWake
+            ? ['accepted old source', 'first ordinary append', 'next ordinary append']
+            : burst ? ['accepted replacement source', 'next ordinary append'] : ['accepted replacement source']);
+        unsubscribeCursor();
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(staleWake || burst ? successorCursor : recoveredCursor);
         expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
+    });
+
+    it('follows repeated replacements and their appends after importing older transcript history', async () => {
+        const sessionId = 'external_follow_after_historical_import';
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            handleExternalSessionTranscriptEphemeralUpdate(update: ReturnType<typeof createTranscriptInvalidation>): Promise<void>;
+        };
+        const accountId = 'external-follow-account';
+        installAppliedAccountScope(sync, accountId);
+        installActiveHomeCredentials(sync, accountId);
+        installPlainRetirementEncryption(sync);
+        installUnlistedSessionState(sync);
+
+        const session = createExternalSession(sessionId);
+        let detail = { ...session, seq: 0, metadataVersion: 1 };
+        let observationCursor = 10;
+        requestMock.mockImplementation(async (path: string) => {
+            if (path === `/v2/sessions/${sessionId}/turns`) return emptySessionTurnsResponse(sessionId);
+            if (path !== `/v2/sessions/${sessionId}`) return Response.json({});
+            return Response.json({ observationCursor, session: {
+                ...detail,
+                metadata: JSON.stringify(detail.metadata),
+                metadataLayoutVersion: 0,
+                dataEncryptionKey: null,
+                share: null,
+            } });
+        });
+        const cursor = (index: number) => `happier_external_cursor_v1:${encodeBase64(encodeUTF8(`cursor-${index}`), 'base64url')}`;
+        const item = (index: number, text: string) => ({
+            id: `follow-${index}`, createdAtMs: index,
+            raw: { role: 'user' as const, content: { type: 'text' as const, text } },
+        });
+        const page = (index: number, text: string) => ({
+            ok: true, items: [item(index, text)], tailCursor: cursor(index), hasMore: false,
+        });
+
+        machineExternalSessionTranscriptPageMock.mockResolvedValueOnce(page(1, 'mounted before import'));
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { hydrateMessages: false }))
+            .resolves.toMatchObject({ kind: 'available' });
+        await sync.refreshSessionMessages(sessionId);
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(cursor(1));
+
+        // A completed import exposes the source observation time. Imported rows may
+        // predate the Session record even though this is a newer Home observation.
+        detail = { ...detail, currentStorageState: 'snapshot_complete', seq: 2,
+            updatedAt: session.createdAt - 100, materializedThroughSourceAt: session.createdAt - 100,
+            acceptedThroughServerSeq: 2, publishedThroughServerSeq: 2, transcriptShareable: true };
+        for (const index of [2, 4, 6]) {
+            observationCursor += 1;
+            detail = { ...detail, metadataVersion: detail.metadataVersion + 1 };
+            const replace = createTranscriptInvalidation(sessionId, cursor(index - 1));
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1, binding: replace.binding, result: { outcome: 'source_replaced' },
+            });
+            machineExternalSessionTranscriptPageMock.mockResolvedValueOnce(page(index, `replacement ${index}`));
+            await engine.handleExternalSessionTranscriptEphemeralUpdate(replace);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(cursor(index));
+
+            const successor = createTranscriptInvalidation(sessionId, cursor(index));
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1, binding: successor.binding, result: { outcome: 'advanced',
+                    items: [item(index + 1, `successor ${index}`)], nextCursor: cursor(index + 1),
+                    hasMore: false, boundary: `${index + 1}:follow-${index + 1}` },
+            });
+            await engine.handleExternalSessionTranscriptEphemeralUpdate(successor);
+            const messages = storage.getState().sessionMessages[sessionId];
+            const texts = messages?.messageIdsOldestFirst.map(id => messages.messagesById[id])
+                .filter(message => message?.kind === 'user-text').map(message => message.text);
+            expect(texts).toEqual([`replacement ${index}`, `successor ${index}`]);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(cursor(index + 1));
+            expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
+        }
+        expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(4);
+        expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenCalledTimes(6);
     });
 
     it.each([
@@ -6986,7 +7668,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(notifyActivityReadyMock).not.toHaveBeenCalled();
     });
 
-    it('preserves accepted items while a gap result performs one bounded authoritative refetch', async () => {
+    it('shares mounted gap recovery with the deferred viewport drain', async () => {
         const sessionId = 'direct_session_truncated_delta';
         storage.getState().applySessions([createExternalSession(sessionId)]);
         let resolveRefetchPage!: (value: {
@@ -7017,7 +7699,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTE',
                 hasMore: false,
             })
-            .mockImplementationOnce(async () => await refetchPage);
+            .mockImplementation(async () => await refetchPage);
         const gapInvalidation = createTranscriptInvalidation(
             sessionId,
             'happier_external_cursor_v1:Y3Vyc29yLTE',
@@ -7035,6 +7717,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         await (sync as any).fetchMessages(sessionId);
         const refresh = (sync as any).handleExternalSessionTranscriptEphemeralUpdate(gapInvalidation);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        // The mounted transcript observes the deferred gap while its push recovery is pending.
+        sync.maybeDrainDeferredNewerMessages(sessionId, { isPinned: true, distanceFromBottomPx: 0 });
+        const drain = (sync as unknown as { getOrCreateMessagesSync(id: string): { awaitQueue(): Promise<unknown> } })
+            .getOrCreateMessagesSync(sessionId).awaitQueue();
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         const textsWhileRefetching = Object.values(
@@ -7063,7 +7751,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTI',
             hasMore: false,
         });
-        await refresh;
+        await Promise.all([refresh, drain]);
 
         expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenCalledTimes(1);
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
@@ -7080,6 +7768,33 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             .filter((message) => message.kind === 'user-text')
             .map((message) => message.text);
         expect(orderedTexts).toEqual(['hello direct', 'reloaded direct']);
+
+        // A later genuine gap is fresh work; a different Session has its own queue.
+        const engine = sync as unknown as {
+            activeServerSessionIds: Set<string>;
+            fetchMessages(id: string): Promise<void>;
+            handleExternalSessionTranscriptEphemeralUpdate(update: ReturnType<typeof createTranscriptInvalidation>): Promise<void>;
+            getAcceptedExternalSessionTailCursor(id: string): string | null;
+            getOrCreateMessagesSync(id: string): { awaitQueue(): Promise<unknown> };
+        };
+        for (const id of [sessionId, 'independent_gap_session']) {
+            if (id !== sessionId) {
+                storage.getState().applySessions([createExternalSession(id)]);
+                engine.activeServerSessionIds.add(id);
+                await engine.fetchMessages(id);
+            }
+            const gap = createTranscriptInvalidation(id, engine.getAcceptedExternalSessionTailCursor(id)!);
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1, binding: gap.binding, result: { outcome: 'gap_or_cursor_expired' },
+            });
+            const pagesBeforeGap = machineExternalSessionTranscriptPageMock.mock.calls.length;
+            await engine.handleExternalSessionTranscriptEphemeralUpdate(gap);
+            sync.maybeDrainDeferredNewerMessages(id, { isPinned: true, distanceFromBottomPx: 0 });
+            await engine.getOrCreateMessagesSync(id).awaitQueue();
+            expect(machineExternalSessionTranscriptPageMock.mock.calls.length - pagesBeforeGap).toBe(1);
+            expect(storage.getState().getSessionTranscriptLoadIssue(id)).toBeNull();
+            expect(engine.getAcceptedExternalSessionTailCursor(id)).toBe('happier_external_cursor_v1:Y3Vyc29yLTI');
+        }
     });
 
     it('keeps socket ephemerals on the applied available Home until the staged switch applies', async () => {
@@ -7109,7 +7824,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-            if (url.pathname === '/v1/account/encryption/currentness') return currentPlainAccountEncryptionCurrentnessResponse();
             // The scoped Machine socket waits for the Home's reachability probe to answer.
             if (url.pathname === '/health') return new Response(null, { status: 200 });
             if (url.pathname === '/v1/auth/ping') return Response.json({});
@@ -7319,6 +8033,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             generation: 0,
         };
         appliedRuntimeAvailableOverride.current = true;
+        installAppliedAccountScope(sync, 'scope-test-account', appliedServerSnapshotOverride.current);
         storage.getState().applySessions([{
             ...createSession(params.sessionId),
             seq: params.sessionSeq,

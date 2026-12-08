@@ -6,6 +6,8 @@ import type { AwaitedMachineArrivalBaseline } from '@/components/onboarding/dete
 import type { MachineAddPathId } from './machineAddPaths';
 import type { MachineAddCommandOs } from './machineAddCommand';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
 
 export type MachineAddTaskHandle = Readonly<{
     runner: SystemTaskRunner;
@@ -23,12 +25,14 @@ export type MachineAddTaskHandle = Readonly<{
 }>;
 export type MachineAddSshDraft = SshCredentialsDraft & Readonly<{
     privateKeyMaterial?: string; savedHostId?: string | null; savedHostExpectedRevision?: number | 'absent';
+    enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
 }>;
 export type MachineAddFlowDraft = Readonly<{
     serverId: string | null;
     path: MachineAddPathId | null;
     /** Create one is open instead of a connect path (lab `m-add`): nothing is waiting to connect. */
     creating: boolean;
+    createController?: ManagedControllerChoice;
     sshDraft: MachineAddSshDraft;
     os: MachineAddCommandOs;
     thisComputerTask: MachineAddTaskHandle | null;
@@ -44,6 +48,7 @@ function createDraft(): MachineAddFlowDraft {
 const NOT_SEEING_AFTER_MS = 5 * 60_000;
 let draft = createDraft();
 const listeners = new Set<() => void>();
+const notSeeingListeners = new Set<() => void>();
 let watchTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function readMachineAddFlowDraft(): MachineAddFlowDraft { return draft; }
@@ -52,29 +57,44 @@ function publish() {
     for (const listener of listeners) listener();
 }
 
+function millisecondsUntilNotSeeing() {
+    return draft.startedAtMs === null ? null : NOT_SEEING_AFTER_MS - (Date.now() - draft.startedAtMs);
+}
+
+function readNotSeeing() {
+    const remaining = millisecondsUntilNotSeeing();
+    return remaining !== null && remaining <= 0;
+}
+
+function publishNotSeeing() {
+    for (const listener of notSeeingListeners) listener();
+}
+
+function scheduleNotSeeing() {
+    if (watchTimer !== null) clearTimeout(watchTimer);
+    watchTimer = null;
+    if (notSeeingListeners.size === 0) return;
+    const remaining = millisecondsUntilNotSeeing();
+    if (remaining === null || remaining <= 0) return;
+    watchTimer = setTimeout(() => {
+        watchTimer = null;
+        publishNotSeeing();
+    }, remaining);
+}
+
 export function updateMachineAddFlowDraft(next: MachineAddFlowDraft | ((current: MachineAddFlowDraft) => MachineAddFlowDraft)): void {
     const previous = draft;
     draft = typeof next === 'function' ? next(previous) : next;
     if (draft === previous) return;
     if (draft.startedAtMs !== previous.startedAtMs) {
-        if (watchTimer !== null) clearTimeout(watchTimer);
-        watchTimer = null;
-        const startedAtMs = draft.startedAtMs;
-        if (startedAtMs !== null) {
-            const remaining = NOT_SEEING_AFTER_MS - (Date.now() - startedAtMs);
-            if (remaining > 0) watchTimer = setTimeout(() => {
-                watchTimer = null;
-                if (draft.startedAtMs !== startedAtMs) return;
-                // No clock/status mirror: invalidate the projection once at the approved boundary.
-                draft = { ...draft };
-                publish();
-            }, remaining);
-        }
+        scheduleNotSeeing();
+        publishNotSeeing();
     }
     publish();
 }
 
-export function cancelMachineAddFlowTasks(): void {
+/** Lifecycle teardown only; user cancellation is admitted through the enrollment Actions. */
+function cancelMachineAddFlowTasks(): void {
     for (const handle of [draft.thisComputerTask, draft.sshTask]) {
         handle?.unsubscribeCompletion?.();
         const snapshot = handle?.taskId ? handle.runner.getSnapshot(handle.taskId) : null;
@@ -101,13 +121,23 @@ function subscribe(listener: () => void): () => void {
     return () => { listeners.delete(listener); };
 }
 
+function subscribeNotSeeing(listener: () => void): () => void {
+    notSeeingListeners.add(listener);
+    if (notSeeingListeners.size === 1) scheduleNotSeeing();
+    return () => {
+        notSeeingListeners.delete(listener);
+        if (notSeeingListeners.size === 0) scheduleNotSeeing();
+    };
+}
+
 export function useMachineAddFlowDraft() {
     const draft = React.useSyncExternalStore(subscribe, readMachineAddFlowDraft, readMachineAddFlowDraft);
+    const notSeeing = React.useSyncExternalStore(subscribeNotSeeing, readNotSeeing, readNotSeeing);
     return {
         draft,
         update: updateMachineAddFlowDraft,
         discard: discardMachineAddFlowDraft,
-        notSeeing: draft.startedAtMs !== null && Date.now() - draft.startedAtMs >= NOT_SEEING_AFTER_MS,
+        notSeeing,
     };
 }
 

@@ -1,19 +1,32 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PetChooseInputV1Schema, PetChooseResultV1Schema } from '../../pets/selection.js';
+import { PetImportInputV1Schema, PetImportResultV1Schema } from '../../pets/importActionV1.js';
+import { AccountPetDeleteRequestV1Schema, AccountPetDeleteResponseV1Schema } from '../../pets/accountLibrary.js';
+import { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
 import { AccountHomeContinuationInputV1Schema, AccountHomeContinuationResultV1Schema } from '../accountHomeContinuationV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { CurrentUiContextSnapshotV1Schema } from '../../plugins/ui/currentUiContext.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { EmptyObjectSchema, OptionalSessionIdInputSchema } from './common.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 
-/** Current-UI semantic payloads stay behind the ephemeral opaque command handle. */
+/** Semantic effects stay behind the handle; mounted host commands may accept command-owned JSON input. */
 export const CurrentUiContextCommandInvokeInputSchema = lazyZodSchema(() => z.strictObject({
   commandId: z.string().check(z.trim(), z.minLength(1)),
+  input: z.optional(StrictJsonValueSchema),
 }));
+export type CurrentUiContextCommandInvokeInput = z.infer<typeof CurrentUiContextCommandInvokeInputSchema>;
 
-export const UI_CONTEXT_ACTION_SPECS = Object.freeze([
+export const CurrentUiContextCommandInvokeOutputSchema = lazyZodSchema(() => z.strictObject({
+  commandTitle: z.optional(z.string().check(z.minLength(1))),
+  value: StrictJsonValueSchema,
+}));
+export type CurrentUiContextCommandInvokeOutput = z.infer<typeof CurrentUiContextCommandInvokeOutputSchema>;
+
+function createUiContextActionSpecs() {
+  return Object.freeze([
   {
     id: 'ui.voice_global.reset', approval: {result: 'none'},
     title: 'Reset voice agent',
@@ -42,6 +55,28 @@ export const UI_CONTEXT_ACTION_SPECS = Object.freeze([
       },
     outputSchema: StrictJsonValueSchema,
     inputSchema: EmptyObjectSchema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: PET_IMPORT_ACTION_ID_V1, title: 'Add to my pets',
+    description: 'Import a pet package from a Machine or a Store registry into the Account pet library. Returns the Account pet identity for choosing a companion or Bot face.',
+    approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'direct', agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
+    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', requiredAuthority: 'account_automation',
+    placements: [], bindings: { mcpToolName: 'pet_import' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    cli: { acceptsServerId: true, commands: [] }, inputHints: { fields: [] },
+    inputSchema: PetImportInputV1Schema, outputSchema: PetImportResultV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: PET_DELETE_ACTION_ID_V1, title: 'Remove from my pets',
+    description: 'Remove one imported pet from the Account library. Its source package stays on the Machine or registry.',
+    approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'direct', agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
+    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client', requiredAuthority: 'account_automation',
+    placements: [], bindings: { mcpToolName: 'pet_delete' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    cli: { acceptsServerId: true, commands: [] }, inputHints: { fields: [] },
+    inputSchema: AccountPetDeleteRequestV1Schema, outputSchema: AccountPetDeleteResponseV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'ui.pet.choose', approval: { result: 'optional', flow: 'deferred' },
@@ -169,13 +204,17 @@ export const UI_CONTEXT_ACTION_SPECS = Object.freeze([
     },
     inputHints: {
       title: 'Invoke current UI command',
-      description: 'Use only an opaque command id returned by readCurrentUiContext; semantic command data is never accepted here.',
+      description: 'Use only an opaque command id returned by readCurrentUiContext. Supply optional JSON input only as described by that mounted command.',
       fields: [
         { path: 'commandId', title: 'Opaque command id', widget: 'text', required: true },
+        { path: 'input', title: 'Command input', widget: 'json' },
       ],
     },
-    outputSchema: StrictJsonValueSchema,
+    outputSchema: CurrentUiContextCommandInvokeOutputSchema,
     inputSchema: CurrentUiContextCommandInvokeInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const UI_CONTEXT_ACTION_SPECS: ReturnType<typeof createUiContextActionSpecs> = lazyActionSpecArray(createUiContextActionSpecs);
 

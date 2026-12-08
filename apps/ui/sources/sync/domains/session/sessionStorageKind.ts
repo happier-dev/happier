@@ -1,7 +1,7 @@
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { resolveSessionOwnerMetadataViewRead } from './readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView } from './readSessionOwnerMetadataView';
 
 export type SessionStorageKind = 'persisted' | 'direct';
 export type SessionListStorageFilter = SessionStorageKind | 'all';
@@ -11,6 +11,8 @@ type SessionStorageMetadataShape = {
     metadataLayoutVersion?: number;
     ownerMetadataView?: unknown;
 };
+
+const storageKindByOwnerMetadata = new WeakMap<object, SessionStorageKind>();
 
 type SessionStorageInput =
     | Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView'>
@@ -31,12 +33,14 @@ type SessionStorageInput =
  */
 export function getSessionStorageKind(session: SessionStorageInput): SessionStorageKind {
     if (!session) return 'persisted';
-    const ownerMetadata = resolveSessionOwnerMetadataViewRead({
-        metadata: session.metadata ?? null,
-        metadataLayoutVersion: session.metadataLayoutVersion,
-        ownerMetadataView: session.ownerMetadataView,
-    });
-    if (ownerMetadata.kind !== 'available') return 'persisted';
-    const authority = resolveLinkedExternalSessionAuthorityV1(ownerMetadata.metadata);
-    return authority.ok ? authority.transcriptStorage : 'persisted';
+    const ownerMetadata = readSessionOwnerMetadataView(session);
+    if (!ownerMetadata) return 'persisted';
+    // Row publications can replace the wrapper while retaining the admitted metadata.
+    // Resolve layout and availability before consulting the immutable metadata's classification.
+    const cached = storageKindByOwnerMetadata.get(ownerMetadata);
+    if (cached !== undefined) return cached;
+    const authority = resolveLinkedExternalSessionAuthorityV1(ownerMetadata);
+    const kind = authority.ok ? authority.transcriptStorage : 'persisted';
+    storageKindByOwnerMetadata.set(ownerMetadata, kind);
+    return kind;
 }

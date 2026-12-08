@@ -16,7 +16,7 @@ import {
 
 import { logger } from '@/ui/logger';
 import { createDaemonControlApp } from './controlServer';
-import type { ConnectedAccountRequestAuthSubject } from './connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import type { ConnectedAccountRequestAuthSubject, HeadersMaterial } from './connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createConnectedAccountRequestAuthService } from './connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createConnectedAccountRequestAuthSubjectRegistry } from './connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { readConnectedAccountRequestAuthCapabilityFile } from '@happier-dev/agents/request-auth';
@@ -63,10 +63,9 @@ function createApp(overrides: Record<string, unknown> = {}) {
   const authenticate = vi.fn(
     (capability: unknown) => capability === 'scoped-capability' ? subject : null,
   );
-  const lookupRequestAuth = vi.fn(async (_input: Readonly<{ signal?: AbortSignal }>) => ({
-    accessToken: 'access-token',
-    credentialContext,
-  }));
+  const lookupRequestAuth = vi.fn(async (_input: Readonly<{ signal?: AbortSignal }>): Promise<HeadersMaterial & {
+    credentialContext: typeof credentialContext;
+  }> => ({ headers: { authorization: 'Bearer ' + ('access-token') }, facts: {}, credentialContext }));
   const refreshAfterAuthFailure = vi.fn(async () => ({ status: 'current_changed' as const }));
   const reportQuotaFailure = vi.fn(async () => ({ status: 'current_changed' as const }));
   const app = createDaemonControlApp({
@@ -124,7 +123,7 @@ describe('daemon private connected-account request-auth routes', () => {
       // capability, scoped purpose, cache and request lifetime owners all remain real.
       resolveCurrentBinding: () => ({ account: credentialContext.account,
         credentialRevision: credentialContext.credentialRevision }),
-      materializeBearer: async () => ({ accessToken: 'accepted-native-bearer' }),
+      materializeHeaders: async () => ({ headers: { authorization: 'Bearer ' + ('accepted-native-bearer') }, facts: {},  }),
       refreshAfterAuthFailure: async () => ({ status: 'current_changed' }),
       reportQuotaFailure: async () => ({ status: 'current_changed' }),
     });
@@ -136,13 +135,13 @@ describe('daemon private connected-account request-auth routes', () => {
     const lookup = () => app.inject({ method: 'POST', url: CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH,
       headers: { [CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER]: secret }, payload: { purpose } });
     try {
-      expect((await lookup()).json()).toMatchObject({ ok: true, value: { accessToken: 'accepted-native-bearer' } });
-      admissionDrain.beginTemporaryDrain();
-      expect((await lookup()).json()).toMatchObject({ ok: true, value: { accessToken: 'accepted-native-bearer' } });
-      admissionDrain.resume();
+      expect((await lookup()).json()).toMatchObject({ ok: true, value: { headers: { authorization: 'Bearer ' + ('accepted-native-bearer') }, facts: {},  } });
+      const releaseDrain = admissionDrain.beginTemporaryDrain();
+      expect((await lookup()).json()).toMatchObject({ ok: true, value: { headers: { authorization: 'Bearer ' + ('accepted-native-bearer') }, facts: {},  } });
+      releaseDrain();
       expect((await lookup()).statusCode).toBe(200);
       admissionDrain.beginShutdown();
-      admissionDrain.resume();
+      releaseDrain();
       expect((await lookup()).json()).toEqual({ ok: false, error: { code: 'request_auth_unavailable' } });
     } finally {
       await app.close();
@@ -163,10 +162,7 @@ describe('daemon private connected-account request-auth routes', () => {
       expect(ok.statusCode).toBe(200);
       expect(ok.json()).toEqual({
         ok: true,
-        value: {
-          accessToken: 'access-token',
-          credentialContext,
-        },
+        value: { headers: { authorization: 'Bearer ' + ('access-token') }, facts: {}, credentialContext },
       });
       expect(lookupRequestAuth).toHaveBeenCalledWith({
         subject: expect.objectContaining({ subjectId: 'session:test/run:wrapper' }),
@@ -230,10 +226,7 @@ describe('daemon private connected-account request-auth routes', () => {
         }
         signal.addEventListener('abort', onAbort, { once: true });
       });
-      return {
-        accessToken: 'unreachable-after-client-close',
-        credentialContext,
-      };
+      return { headers: { authorization: 'Bearer ' + ('unreachable-after-client-close') }, facts: {}, credentialContext };
     });
     try {
       await created.app.listen({ host: '127.0.0.1', port: 0 });
@@ -465,12 +458,10 @@ describe('daemon private connected-account request-auth routes', () => {
 
   it('lets one request admitted before quiescence finish without a second authorization or replay', async () => {
     let quiescing = false;
-    let resolveLookup!: (value: {
-      accessToken: string;
+    let resolveLookup!: (value: HeadersMaterial & {
       credentialContext: typeof credentialContext;
     }) => void;
-    const lookupResult = new Promise<{
-      accessToken: string;
+    const lookupResult = new Promise<HeadersMaterial & {
       credentialContext: typeof credentialContext;
     }>((resolve) => {
       resolveLookup = resolve;
@@ -491,16 +482,13 @@ describe('daemon private connected-account request-auth routes', () => {
       });
 
       quiescing = true;
-      resolveLookup({
-        accessToken: 'lease-admitted-before-quiescence',
-        credentialContext,
-      });
+      resolveLookup({ headers: { authorization: 'Bearer ' + ('lease-admitted-before-quiescence') }, facts: {}, credentialContext });
 
       const response = await responsePromise;
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({
         ok: true,
-        value: { accessToken: 'lease-admitted-before-quiescence' },
+        value: { headers: { authorization: 'Bearer ' + ('lease-admitted-before-quiescence') }, facts: {},  },
       });
       expect(created.authenticate).toHaveBeenCalledOnce();
       expect(created.lookupRequestAuth).toHaveBeenCalledOnce();

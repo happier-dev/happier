@@ -1,4 +1,5 @@
 const path = require('node:path');
+const { existsSync, readdirSync } = require('node:fs');
 const { createRequire } = require('node:module');
 
 const appConfigRequire = createRequire(__filename);
@@ -10,7 +11,7 @@ function requireFromAppConfig(modulePath) {
     return appConfigRequire(resolvedPath);
 }
 
-const { getAppEnvironmentConfig } = requireFromAppConfig('./appVariantConfig.cjs');
+const { getAppEnvironmentConfig, resolveAlphaExpoRuntimeVersion } = requireFromAppConfig('./appVariantConfig.cjs');
 const { EXPO_PROJECT_CONFIG } = requireFromAppConfig('./appProjectConfig.cjs');
 
 function normalizeVariantOverride(raw) {
@@ -28,6 +29,27 @@ function normalizeVariantOverride(raw) {
         return 'production';
     }
     return '';
+}
+
+// Live Activity identity marks: one template asset per Agent plugin's canonical agent-mark.svg,
+// keyed by the plugin (Agent) id the snapshot's identity.assetKey carries, plus the native surfaces'
+// own templates in widgets/native/assets: the notch's glyph for each item kind (activityItemGlyphIcon.ts),
+// keyed by the snapshot's item.glyph, and the one-bit Happier mark (packages/brand/glyph-mark.mjs).
+function resolveLiveActivityAgentMarkAssets() {
+    const pluginsDir = path.join(__dirname, '../../packages/plugins');
+    const assets = {};
+    for (const file of readdirSync(path.join(__dirname, 'widgets/native/assets'))) {
+        if (file.endsWith('.svg')) {
+            assets[file.slice(0, -'.svg'.length)] = `widgets/native/assets/${file}`;
+        }
+    }
+    for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
+        const markPath = path.join(pluginsDir, entry.name, 'assets', 'agent-mark.svg');
+        if (entry.isDirectory() && existsSync(markPath)) {
+            assets[`agent-mark-${entry.name}`] = path.relative(__dirname, markPath);
+        }
+    }
+    return assets;
 }
 
 function readBoolEnv(name, defaultValue = false) {
@@ -127,20 +149,25 @@ const androidEnableShrinkResourcesInReleaseBuilds = readBoolEnv('HAPPIER_ANDROID
 const androidGradleJvmArgsOverride = String(process.env.HAPPIER_ANDROID_GRADLE_JVMARGS ?? '').trim();
 const androidUsesCleartextTraffic = readBoolEnv('HAPPIER_ANDROID_USES_CLEARTEXT_TRAFFIC', true);
 // Canonical owner of the generated native build properties. Every prebuild path derives
-// ios/Podfile.properties.json from this: `yarn prebuild`, `expo run:ios`, `hstack mobile`,
-// and EAS (which re-prebuilds because /ios/ is .easignore'd).
+// ios/Podfile.properties.json and android/settings.gradle from this: `yarn prebuild`,
+// `expo run:ios|android`, `hstack mobile`, and EAS (which prebuilds both: /ios/ and /android/
+// are git-ignored).
 //
-// `ios.buildReactNativeFromSource` is load-bearing, not a preference: patches/ edits React
-// Native core .mm sources (composer caret reveal + jiggle, ScrollView MVCP). With prebuilt
-// RNCore, React-RCTFabric compiles headers only, so those patches apply to node_modules and
-// are then silently discarded at compile time. `deploymentTarget` stays at 16.4 because the
-// ExpoGlassEffect pod refuses to build below it.
+// `buildReactNativeFromSource` is load-bearing on both platforms, not a preference: patches/
+// edits React Native core sources. iOS: .mm (composer caret reveal + jiggle, ScrollView MVCP).
+// Android: the idle frame-callback gates (JavaTimerManager, FabricEventDispatcher,
+// FabricUIManager DISPATCH_UI, NativeAnimatedModule; facebook/react-native#58367). With
+// prebuilt RNCore / the react-android AAR those patches apply to node_modules and are then
+// silently discarded at compile time. Android from source needs the SDK's
+// cmdline-tools (sdkmanager) and installs CMake 3.30.5 for Hermes. `deploymentTarget` stays at
+// 16.4 because the ExpoGlassEffect pod refuses to build below it.
 // Enforced by the verify-native-patch-compilation postinstall task.
 const expoBuildPropertiesPlugin = [
     "expo-build-properties",
     {
         android: {
             usesCleartextTraffic: androidUsesCleartextTraffic === true,
+            buildReactNativeFromSource: true,
         },
         ios: {
             buildReactNativeFromSource: true,
@@ -148,8 +175,11 @@ const expoBuildPropertiesPlugin = [
         },
     },
 ];
+// The plugin also carries the release Gradle heap override (local EAS builds set it).
 const shouldUseAndroidReleaseShrinkerPlugin =
-    androidEnableMinifyInReleaseBuilds || androidEnableShrinkResourcesInReleaseBuilds;
+    androidEnableMinifyInReleaseBuilds ||
+    androidEnableShrinkResourcesInReleaseBuilds ||
+    Boolean(androidGradleJvmArgsOverride);
 const nativeSshTransportEnabled = readBoolEnv('HAPPIER_ENABLE_NATIVE_SSH', false);
 const terminalNativeRendererEnabled = process.env.HAPPIER_ENABLE_TERMINAL_NATIVE === '1';
 const nativeAutolinkingSearchPaths = [
@@ -187,6 +217,21 @@ const androidReleaseShrinkerPlugin = shouldUseAndroidReleaseShrinkerPlugin
     : null;
 const appVariant = appEnvironmentConfig.logicalVariant;
 const appIdentityVariant = appEnvironmentConfig.id;
+
+// The one owner of which PostHog key a build sends to. Only production (store) builds use the shared
+// EXPO_PUBLIC_POSTHOG_KEY; a dev or preview identity (internaldev, internalpreview, publicdev,
+// preview) sends nowhere unless a key is set for that identity, e.g. EXPO_PUBLIC_POSTHOG_KEY_PREVIEW,
+// so test builds never land in the production project.
+function resolvePostHogKey(identityVariant) {
+    const names = identityVariant === 'production'
+        ? ['EXPO_PUBLIC_POSTHOG_KEY', 'EXPO_PUBLIC_POSTHOG_API_KEY']
+        : [`EXPO_PUBLIC_POSTHOG_KEY_${String(identityVariant).toUpperCase()}`];
+    for (const name of names) {
+        const value = String(process.env[name] ?? '').trim();
+        if (value) return value;
+    }
+    return undefined;
+}
 
 // If APP_ENV is unknown, fall back to development-safe defaults to avoid generating
 // an invalid Expo config with undefined identifiers.
@@ -253,7 +298,10 @@ const updatesNativeDebugEnabled =
     null;
 
 const updatesUrl = (process.env.EXPO_UPDATES_URL || '').trim() || `https://u.expo.dev/${easProjectId}`;
-const updatesChannel = (process.env.EXPO_UPDATES_CHANNEL || '').trim() || appEnvironmentConfig.updatesChannel;
+const alphaRuntimeVersion = appIdentityVariant === 'alpha' ? resolveAlphaExpoRuntimeVersion() : '';
+const updatesChannel = alphaRuntimeVersion
+    ? appEnvironmentConfig.updatesChannel
+    : (process.env.EXPO_UPDATES_CHANNEL || '').trim() || appEnvironmentConfig.updatesChannel;
 const updatesConfig = {
     url: updatesUrl,
     requestHeaders: {
@@ -283,6 +331,8 @@ const linkHostOverride = (process.env.EXPO_APP_LINK_HOST || '').trim();
 const linkHost = linkHostOverride || DEFAULTS.linkHost;
 const hostedLinkHosts = linkHostOverride
     ? [linkHost]
+    // app.happier.dev is the hosted web app's retired name; released 0.2 links still open through it.
+    // Remove once 0.2 links are no longer supported.
     : [DEFAULTS.linkHost, 'app.happier.dev'];
 const iosAssociatedDomainsRaw = (process.env.EXPO_IOS_ASSOCIATED_DOMAINS || '').trim();
 const iosAssociatedDomains = iosAssociatedDomainsRaw
@@ -392,7 +442,7 @@ const baseExpoConfig = {
         name,
         slug,
         version: versionOverride || packageJsonVersion || "0.1.0",
-        runtimeVersion: explicitRuntimeVersion || resolveDefaultExpoRuntimeVersion(),
+        runtimeVersion: alphaRuntimeVersion || explicitRuntimeVersion || resolveDefaultExpoRuntimeVersion(),
         orientation: "default",
         icon: "./sources/assets/images/icon.png",
         scheme: resolvedScheme,
@@ -466,13 +516,19 @@ const baseExpoConfig = {
         autolinking: optionalNativeAutolinkingConfig,
         plugins: [
             expoBuildPropertiesPlugin,
+            ["./plugins/withAndroidNetworkSecurityConfig.js", expoBuildPropertiesPlugin[1].android],
+            require("./plugins/withIosPodDeploymentTargetFloor.js"),
+            require("./plugins/withIosExcludeMainTargetExpoUi.js"),
+            require("./plugins/withIosSceneLifecycle.js"),
             require("./plugins/withEinkCompatibility.js"),
             require("./plugins/withAndroidReactNativeArchitectures.js"),
+            require("./plugins/withAndroidRootBackToBackground.js"),
             ...(terminalNativeRendererEnabled ? [[
                 "./plugins/withTerminalNativeBuildInputs.js",
                 { buildIdentity: terminalNativeEvidenceBuildIdentity },
             ]] : []),
             require("./modules/happier-hardware-keyboard-shortcuts/app.plugin.js"),
+            "./plugins/withLibsodiumNativeBuild.js",
             require("./modules/happier-activity-notifications/app.plugin.js"),
             ...(androidReleaseShrinkerPlugin ? [androidReleaseShrinkerPlugin] : []),
             [
@@ -502,34 +558,37 @@ const baseExpoConfig = {
             "expo-updates",
             "expo-asset",
             "expo-localization",
+            ["expo-local-authentication", { faceIDPermission: "Unlock to show your recovery key" }],
             [
                 "expo-widgets",
                 {
                     bundleIdentifier: `${iosBundleId}.ExpoWidgetsTarget`,
+                    deploymentTarget: expoBuildPropertiesPlugin[1].ios.deploymentTarget,
                     frequentUpdates: iosLiveActivitiesFrequentUpdates,
                     enablePushNotifications: iosLiveActivitiesPushNotifications,
-                    widgets: [
-                        {
-                            name: "HappierFocusWidget",
-                            displayName: "Happier Focus",
-                            description: "Shows the current focus session and quick actions at a glance.",
-                            supportedFamilies: ["systemSmall", "systemMedium", "systemLarge", "accessoryRectangular"],
-                        },
-                        {
-                            name: "HappierSessionsWidget",
-                            displayName: "Happier Sessions",
-                            description: "Shows multiple active sessions and their current attention state.",
-                            supportedFamilies: ["systemSmall", "systemMedium", "systemLarge"],
-                        },
-                        {
-                            name: "HappierFocusLiveActivity",
-                            displayName: "Happier Focus Live",
-                            description: "Shows the focused session on the Lock Screen and in the Dynamic Island.",
-                            supportedFamilies: ["accessoryRectangular"],
-                        },
-                    ],
+                    // The widget gallery (seven configurable kinds) and the Live Activity are drawn natively in
+                    // SwiftUI. expo-widgets 55 generates only StaticConfiguration widgets, so it generates none here:
+                    // `liveActivity.widgetName` names the one native bundle entry (HappierWidgetExtension in
+                    // HappierWidgetGallery.swift, the Live Activity plus the gallery), and every Swift source (shared
+                    // design first) goes in `liveActivity.sourceFiles`. Agent marks come from each Agent plugin's
+                    // canonical agent-mark.svg.
+                    widgets: [],
+                    liveActivity: {
+                        widgetName: "HappierWidgetExtension",
+                        sourceFiles: [
+                            "./widgets/native/HappierActivityDesign.swift",
+                            "./widgets/native/HappierFocusLiveActivityView.swift",
+                            "./widgets/native/HappierActivityWidgets.swift",
+                            "./widgets/native/HappierWidgetTemplates.swift",
+                            "./widgets/native/HappierWidgetGallery.swift",
+                        ],
+                        svgAssets: resolveLiveActivityAgentMarkAssets(),
+                    },
                 }
             ],
+            "./plugins/withLiveActivityStrings.js",
+            // The extension's accent is ink, so the configuration picker is not tinted system blue.
+            "./plugins/withWidgetAccentColor.js",
             "expo-mail-composer",
             "expo-secure-store",
             "expo-web-browser",
@@ -561,34 +620,39 @@ const baseExpoConfig = {
             [
                 "expo-image-picker",
                 {
-                    photosPermission: "Allow $(PRODUCT_NAME) to access your photo library so you can attach images."
+                    photosPermission: "Allow $(PRODUCT_NAME) to access your photo library so you can attach images.",
+                    cameraPermission: "Allow $(PRODUCT_NAME) to access your camera so you can attach photos."
                 }
             ],
             [
                 "expo-notifications",
                 {
                     "enableBackgroundRemoteNotifications": true,
-                    sounds: [
-                        "./sources/assets/sounds/happier_soft.wav",
-                        "./sources/assets/sounds/happier_urgent.wav",
-                    ]
+                    sounds: readdirSync(path.join(__dirname, 'sources/assets/sounds'))
+                        .filter(name => /^happier_[a-z]+\.wav$/.test(name))
+                        .sort()
+                        .map(name => `./sources/assets/sounds/${name}`)
                 }
             ],
             [
                 'expo-splash-screen',
                 {
+                    // The Loading mark's Still frame on the theme's canvas: the app's first frame continues it in place.
+                    imageWidth: 320,
                     ios: {
-                        backgroundColor: "#F2F2F7",
+                        image: "./public/launch-planet-light.png",
+                        backgroundColor: "#F5F5F5",
                         dark: {
-                            backgroundColor: "#1C1C1E",
+                            image: "./public/launch-planet-dark.png",
+                            backgroundColor: "#141212",
                         }
                     },
                     android: {
-                        image: "./sources/assets/images/splash-android-light.png",
+                        image: "./public/launch-planet-light.png",
                         backgroundColor: "#F5F5F5",
                         dark: {
-                            image: "./sources/assets/images/splash-android-dark.png",
-                            backgroundColor: "#1e1e1e",
+                            image: "./public/launch-planet-dark.png",
+                            backgroundColor: "#141212",
                         }
                     }
                 }
@@ -616,7 +680,7 @@ const baseExpoConfig = {
                 ...(terminalNativeEvidenceBuildIdentity
                     ? { terminalNativeEvidenceBuildIdentity }
                     : {}),
-                postHogKey: process.env.EXPO_PUBLIC_POSTHOG_KEY || process.env.EXPO_PUBLIC_POSTHOG_API_KEY,
+                postHogKey: resolvePostHogKey(appIdentityVariant),
                 revenueCatAppleKey: process.env.EXPO_PUBLIC_REVENUE_CAT_APPLE,
                 revenueCatGoogleKey: process.env.EXPO_PUBLIC_REVENUE_CAT_GOOGLE,
                 revenueCatStripeKey: process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE,
@@ -639,6 +703,21 @@ if (localExpoOverrides && typeof localExpoOverrides === 'object' && 'expo' in lo
 const mergedExpoConfig = localExpoOverrides && typeof localExpoOverrides === 'object'
     ? mergeDeep(baseExpoConfig, localExpoOverrides)
     : baseExpoConfig;
+
+// Local Expo config can customize the app, while the alpha OTA compatibility
+// identity always follows the release config.
+if (alphaRuntimeVersion && localExpoOverrides) {
+    mergedExpoConfig.runtimeVersion = alphaRuntimeVersion;
+    mergedExpoConfig.updates = mergeDeep(mergedExpoConfig.updates || {}, {
+        requestHeaders: { "expo-channel-name": updatesChannel },
+    });
+    if (mergedExpoConfig.ios?.runtimeVersion !== undefined) {
+        mergedExpoConfig.ios.runtimeVersion = alphaRuntimeVersion;
+    }
+    if (mergedExpoConfig.android?.runtimeVersion !== undefined) {
+        mergedExpoConfig.android.runtimeVersion = alphaRuntimeVersion;
+    }
+}
 
 export default {
     // Voice's platform-required iOS audio and Android foreground-service

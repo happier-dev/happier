@@ -39,6 +39,7 @@ import {
     TUNNEL_PREAMBLE,
 } from '@happier-dev/iroh-native';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
+import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
 import {
     MACHINE_CARRIER_INTERRUPTED_TRANSFER_ERROR,
     mintSignedMachineCarrierHandshake,
@@ -123,6 +124,7 @@ export type MachineCarrierBrowserStreamLease = Readonly<{
     remoteEndpointId: string;
     observedPath: 'direct' | 'relay' | 'unknown';
     handshakeJson: string;
+    finiteAdmission?: FiniteCarrierAdmission;
     /**
      * The admitted byte pipe to the target daemon's fixed loopback application
      * port. Application bytes only — the handshake was admitted above it.
@@ -181,6 +183,7 @@ export async function acquireBrowserMachineCarrierStreamLease(input: Readonly<{
             remoteEndpointId: stream.remoteEndpointId,
             observedPath: stream.observedPath,
             handshakeJson: minted.handshakeJson,
+            ...(minted.finiteAdmission ? { finiteAdmission: minted.finiteAdmission } : {}),
             duplex: stream.duplex,
             release: () => {
                 if (release === null) {

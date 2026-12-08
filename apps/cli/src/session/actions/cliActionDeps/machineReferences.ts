@@ -3,16 +3,21 @@ import type { CliProjectAdmission } from './projectAdmission';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import axios from '@/api/client/credentialAxios';
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { MachineDeploymentReferencesPageV1Schema, readMachineReferenceCensusV1, type MachineReferenceCensusV1,
-  type MachineDeploymentReferencesInputV1, type MachineDeploymentReferencesPageV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
-import { ManagedGetInputV1Schema, ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MachinePoolListOutputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachineDeploymentReferencesPageV1Schema, readMachineReferenceCensusV1, readMachineReferenceFailureCauseV1, type MachineReferenceCensusV1,
+  type MachineDeploymentReferencesInputV1, type MachineDeploymentReferencesPageV1,
+  type MachineReferencePoolListV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
+import { ManagedResourceTargetV1Schema, ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1,
+  unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachinePoolListOutputV1Schema, type MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import type { listAutomationDefinitions } from '@/api/automations';
 import type { createCliProfileStore, createCliProfileStoreForOperation } from '@/settings/profiles/profileStore';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import type { readSettings } from '@/persistence';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { readSettings, StoredCredentials } from '@/persistence';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateViews } from '@/api/privateLabels';
 
 async function readDeploymentReferencePage(serverUrl: string, input: MachineDeploymentReferencesInputV1,
   headers: ReturnType<typeof buildCurrentAccountStoredContentCompatibilityHttpHeaders> & Readonly<{ Authorization: string }>,
@@ -21,19 +26,46 @@ async function readDeploymentReferencePage(serverUrl: string, input: MachineDepl
   return MachineDeploymentReferencesPageV1Schema.parse(response.data);
 }
 
+/** The reference census accepts only locally opened Pool names, never the wire projection. */
+export function openCliMachineReferencePoolList(input: Readonly<{
+  raw: MachinePoolListOutputV1;
+  credentials: StoredCredentials;
+  accountContentEncryptionMode: 'plain' | 'e2ee';
+}>): MachineReferencePoolListV1 | null {
+  const requiresAccountKey = input.raw.pools.some(({ pool }) => [pool.name, pool.description]
+    .some((projection) => projection !== null && projection.kind === 'available'
+      && projection.label.content.t === 'encrypted'));
+  const accountKey = requiresAccountKey ? deriveCliPrivateLabelAccountKey(input.credentials.encryption) : null;
+  try {
+    return openCliMachinePoolPrivateViews({
+      views: input.raw.pools,
+      accountContentEncryptionMode: input.accountContentEncryptionMode,
+      ...(accountKey ? { accountKey } : {}),
+    });
+  } finally {
+    accountKey?.fill(0);
+  }
+}
+
 /** Exact requester role read, independent of managed-allocation/artifact/profile setup. */
 export function createCliMachineRebootReferenceReader(params: Pick<CliActionDepsParams, 'credentials'>,
   owner: Readonly<{ machineReferenceServerUrl: string; projectHomeId: string;
     projectAccountAdmission: CliProjectAdmission['projectAccountAdmission'] }>): NonNullable<ActionExecutorDeps['machineRebootReferences']> {
   return async ({ input, context, cursor, signal }) => {
-    if (!params.credentials || await owner.projectAccountAdmission(owner.projectHomeId, context)) throw new Error('requester_authority_unavailable');
+    const credentials = params.credentials;
+    if (!credentials) throw new Error('requester_authority_unavailable');
+    const assertRequester = async () => {
+      const denied = await owner.projectAccountAdmission(owner.projectHomeId, context);
+      if (denied) throw createActionExecuteFailureError(denied);
+    };
+    await assertRequester();
     return await runWithServerHttpBaseUrl(owner.machineReferenceServerUrl, async () => {
       const { buildCurrentAccountStoredContentCompatibilityHttpHeaders } = await import('@/api/clientCompatibility/cliClientCompatibility');
-      const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials!.token}` };
+      const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
       const page = await readDeploymentReferencePage(owner.machineReferenceServerUrl, {
         homeId: owner.projectHomeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
       }, headers, signal);
-      if (await owner.projectAccountAdmission(owner.projectHomeId, context)) throw new Error('requester_authority_unavailable');
+      await assertRequester();
       return page;
     });
   };
@@ -53,17 +85,19 @@ export function createCliManagedMachineReferences(
     const unavailable = (reason: MachineReferenceCensusV1['unavailable'][number]): MachineReferenceCensusV1 => ({
       homeId: input.homeId, machineId: null, coverage: 'partial', references: [], unavailable: [reason],
     });
-    if (await projectAccountAdmission(projectHomeId, context) || !params.credentials || !roleArtifactStore || !readRawRoleSettings) {
-      return unavailable('requester_authority');
+    const denied = await projectAccountAdmission(projectHomeId, context);
+    if (denied || !params.credentials || !roleArtifactStore || !readRawRoleSettings) {
+      const failureCause = readMachineReferenceFailureCauseV1(denied);
+      return { ...unavailable('requester_authority'), ...(failureCause ? { failureCause } : {}) };
     }
     return await runWithServerHttpBaseUrl(machineReferenceServerUrl, async () => {
       const [{ buildCurrentAccountStoredContentCompatibilityHttpHeaders }, { listAutomationDefinitions }] = await Promise.all([import("@/api/clientCompatibility/cliClientCompatibility"), import("@/api/automations")]);
       const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials!.token}` };
-      let machine: ReturnType<typeof ManagedGetOutputV1Schema.parse>;
+      let machine: ReturnType<typeof unwrapManagedMachineReadV1>;
       try {
         const response = await axios.post(`${machineReferenceServerUrl}${managedMachineActionEndpointPathV1('machines.managed.get')}`,
-          ManagedGetInputV1Schema.parse({ homeId: input.homeId, managedId: input.managedId }), { headers, signal });
-        machine = ManagedGetOutputV1Schema.parse(response.data);
+          ManagedResourceTargetV1Schema.parse({ homeId: input.homeId, managedId: input.managedId }), { headers, signal });
+        machine = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse(response.data));
         if (machine.homeId !== input.homeId || machine.id !== input.managedId) return unavailable('target');
       } catch { return unavailable('target'); }
       let profileStore: ReturnType<typeof createCliProfileStore> | undefined;
@@ -74,12 +108,15 @@ export function createCliManagedMachineReferences(
             artifactId, ownerAccountId: '', access: 'view' as const, header: {}, headerVersion: 0,
             seq: 0, createdAt: 0, updatedAt: 0,
           })), options?.signal);
-          return rows.map((row, index) => row.artifactId === artifactIds[index]
-            && row.bodyVersion !== undefined && row.body !== undefined
-            ? { artifactId: row.artifactId, header: row.header, body: row.body,
-                ownerAccountId: row.ownerAccountId, access: row.access, publicAudience: row.publicAudience,
-                headerVersion: row.headerVersion, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } }
-            : null);
+          return rows.map((row, index) => ({
+            status: 'fulfilled' as const,
+            value: row.artifactId === artifactIds[index]
+              && row.bodyVersion !== undefined && row.body !== undefined
+              ? { artifactId: row.artifactId, header: row.header, body: row.body,
+                  ownerAccountId: row.ownerAccountId, access: row.access, publicAudience: row.publicAudience,
+                  headerVersion: row.headerVersion, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } }
+              : null,
+          }));
         } },
         readSettings: async () => {
           await readRawRoleSettings();
@@ -93,9 +130,22 @@ export function createCliManagedMachineReferences(
           if (!profileStore) throw new Error('profile_catalog_unavailable');
           return await profileStore.readProfileCatalog();
         },
-        readPools: async () => {
+        readPools: async (): Promise<MachineReferencePoolListV1> => {
           const response = await axios.post(`${machineReferenceServerUrl}${machinePoolActionEndpointPathV1('machines.pools.list')}`, {}, { headers, signal });
-          return MachinePoolListOutputV1Schema.parse(response.data);
+          const raw = MachinePoolListOutputV1Schema.parse(response.data);
+          const currentness = await readAccountEncryptionCurrentnessForRead({
+            credentials: params.credentials!,
+            token: params.credentials!.token,
+            serverBaseUrl: machineReferenceServerUrl,
+            signal,
+          });
+          const opened = openCliMachineReferencePoolList({
+            raw,
+            credentials: params.credentials!,
+            accountContentEncryptionMode: currentness.mode,
+          });
+          if (!opened) throw new Error('machine_pool_private_label_unavailable');
+          return opened;
         },
         readAssignments: cursor => listAutomationDefinitions({ token: params.credentials!.token, ...(cursor ? { cursor } : {}) }),
         readDeployments: selection => readDeploymentReferencePage(machineReferenceServerUrl, selection, headers, signal),

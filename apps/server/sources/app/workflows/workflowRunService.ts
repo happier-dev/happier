@@ -1,66 +1,95 @@
-import { isDeepStrictEqual } from 'node:util';
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { serializeMachinePresence } from '@/app/machines/machineSerialization';
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import type { WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
+import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
-import { projectWorkflowBigIntV1, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
+    type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema,
-    type WorkflowRunSummariesResultV1,
-    type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1, WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1,
+    type WorkflowRunListRequestV1, type WorkflowRunSummariesResultV1,
+    type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1, type WorkflowRunCombinedSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import { isWorkflowDraftPublicationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { type WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import type { WorkflowRunExecutionAdmissionV1, WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, resolveWorkflowRunRecipientAccountIdsInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere } from "./workflowRunAccess";
+import { admitWorkflowRunExecutionInTx, resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
+import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
+import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
+import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from '@/app/session/follow/changes';
+import { readWorkflowRunFrontierContinuationsInTx } from './workflowRunFrontierContinuation';
 
-import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
-import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
+import { markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { acquireWorkflowPublicationLocksInTx, acquireWorkflowRunOwnerPublicationLocksInTx, getCachedWorkflowRunRecipientsInTx } from "./acquireWorkflowPublicationLocksInTx";
+import type { WorkflowPublicationScope } from "./workflowPublicationAudience";
 import { invalidateRunFollowDestinationsInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { markAccountChangesForSessionAccounts } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
-import { emitAutomationRunUpdatedToMachineOnly } from "@/app/automations/automationChangePublisher";
 import { publishManagedRunWakeInTx, publishManagedContextWakeInTx } from '@/app/machines/managed/managedWake';
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { automationRunCustodyTerminalWhere, readAutomationLiveCauseRunIdsTx } from "@/app/automations/automationCrudService";
-import { AUTOMATION_RUN_TERMINAL_STATES, projectAutomationRunState } from "@/app/automations/automationTypes";
+import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
 import { automationRunCauseSelect, automationRunWithoutExecutionWhere } from "@/app/automations/automationPersistenceSelect";
-import { decodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
-import { applyAutomationRunTerminalEffectsTx } from "@/app/automations/automationRunSucceeded";
+import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
+import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
+import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "@/app/automations/automationRunSucceeded";
+import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import { db } from "@/storage/db";
+import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
-import { readSnapshotWithCurrentAdmission } from '@/storage/readSnapshotWithCurrentAdmission';
+import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { log } from '@/utils/logging/log';
 
 import { assertWorkflowStoredEnvelopeOuterForMode, WorkflowStoredContentError } from "./runs/storedContent";
-import { workflowRunAttentionWhere, workflowRunAttentionSql, workflowRunSqlIdentifier } from "./workflowRunAttention";
-import { admitWorkflowRunLifecycleAutomationRunsTx } from "@/app/automations/automationRunLifecycleAdmission";
+import { workflowRunAttentionWhere, workflowRunSqlIdentifier, workflowRunFailureUnseen,
+    readWorkflowRunInvocationAttentionInTx, readWorkflowRunInvocationHoldIndexInTx, workflowRunAttentionSql, workflowRunFailureUnseenSql, workflowRunInvocationAttentionSql } from "./workflowRunAttention";
+import { admitWorkflowRunLifecycleAutomationRunsTx, type WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
 import {
-    WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunKeyProjectionsInTx,
+    WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunWithKeyProjectionInTx,
+    readWorkflowRunControlAccessInTx,
+    createWorkflowRunKeyProjectionReader,
     resolveWorkflowRunVisibilityScopesInTx, type WorkflowRunAccess,
 } from "./workflowRunAccess";
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
+import type { DiscussionRoundOutcomeV1 } from '@happier-dev/protocol/discussions/models';
+import { initializeDiscussionRoundOutcomeInTx, updateDiscussionRoundOutcomeInTx } from '@/app/discussions/roundOutcome';
 
 type WorkflowRunState = WorkflowRunSummaryV1["state"];
 type WorkflowCustodyState = "pending" | "settled";
+type WorkflowLifecyclePoolInput = Readonly<{ lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }>;
 const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 // A continuation cursor, rather than an unbounded SQL `take`, carries reads
 // that need more rows. This is an internal fetch bound, not a workflow quota.
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
-function automationPreviousStateForWorkflowTerminalEffects(state: WorkflowRunState) {
-    const projected = projectAutomationRunState(state);
-    if (projected === null) throw new WorkflowRunServiceError("currentness_conflict");
-    return projected;
-}
-
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable") {
+    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "waiting_for_keys",
+        readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
     }
@@ -86,6 +115,7 @@ const workflowRunProjectionSelect = {
     ...automationRunCauseSelect,
     id: true,
     accountId: true,
+    managedCreationId: true,
     sourceArtifactId: true,
     visibleTeamId: true,
     originKind: true,
@@ -94,11 +124,14 @@ const workflowRunProjectionSelect = {
     automationScopeSessionId: true,
     originSessionId: true,
     state: true,
+    errorCode: true,
     revision: true,
     attempt: true,
     claimedByMachineId: true,
     workflowCustodyState: true,
+    workflowHasCleanup: true,
     originDeliveryAckRevision: true,
+    attentionSeenFailureAt: true,
     createdAt: true,
     updatedAt: true,
     finishedAt: true,
@@ -110,11 +143,20 @@ const workflowRunListSelect = {
     ...workflowRunProjectionSelect,
     workflowAcceptedSnapshotEnvelope: true,
 } satisfies Prisma.AutomationRunSelect;
+const workflowRunTransitionRowSelect = {
+    ...workflowRunProjectionSelect,
+    workflowCheckpointEnvelope: true,
+    workflowCheckpointEnvelopeBytes: true,
+    resultEnvelope: true,
+    resultEnvelopeBytes: true,
+} satisfies Prisma.AutomationRunSelect;
 const workflowRunSelect = {
     ...workflowRunListSelect,
     workflowCheckpointEnvelope: true,
+    workflowCheckpointEnvelopeBytes: true,
     executionInputEnvelope: true,
     resultEnvelope: true,
+    resultEnvelopeBytes: true,
     scheduledAt: true,
     startedAt: true,
     finishedAt: true,
@@ -127,22 +169,25 @@ type NarrowedWorkflowRunRow<S extends Prisma.AutomationRunSelect> = Omit<
 > & {
     state: WorkflowRunState;
 };
-type WorkflowRunRow = NarrowedWorkflowRunRow<typeof workflowRunProjectionSelect> & { attentionRequired?: boolean };
-type WorkflowRunListRow = NarrowedWorkflowRunRow<typeof workflowRunListSelect> & { attentionRequired?: boolean };
+type WorkflowRunProjectionRow = NarrowedWorkflowRunRow<typeof workflowRunProjectionSelect>;
+type WorkflowRunRow = WorkflowRunProjectionRow & { invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean };
+type WorkflowRunListRow = NarrowedWorkflowRunRow<typeof workflowRunListSelect>;
 type WorkflowRunListCapturedRow = Omit<WorkflowRunListRow, "workflowAcceptedSnapshotEnvelope">
-    & { workflowAcceptedSnapshotEnvelope?: string | null };
+    & { workflowAcceptedSnapshotEnvelope?: string | null; workflowDisplaySummaryEnvelope?: string | null; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean };
+type WorkflowRunTransitionRow = NarrowedWorkflowRunRow<typeof workflowRunTransitionRowSelect>;
 type WorkflowRunFullRow = NarrowedWorkflowRunRow<typeof workflowRunSelect>;
 
 export function deriveWorkflowRunAvailability(input: Readonly<{
     state: WorkflowRunState;
     workflowCustodyState: WorkflowCustodyState | null;
     hasExecution: boolean;
+    frontierContinuationAvailable?: boolean;
 }>): WorkflowRunSummaryV1["availability"] {
     const { state, workflowCustodyState, hasExecution } = input;
     const terminal = AUTOMATION_RUN_TERMINAL_STATES.some((candidate) => candidate === state);
     const pause = workflowCustodyState === "pending"
         && (state === "queued" || state === "claimed" || state === "running" || state === "waiting_for_review");
-    const resumeBoundary = state === "paused";
+    const resumeBoundary = state === "paused" || state === "interrupted" && input.frontierContinuationAvailable === true;
     const restoreWorkspace = state === "interrupted" && hasExecution;
     const cancel = !terminal && workflowCustodyState === "pending";
     const disabledReasons: WorkflowRunSummaryV1["availability"]["disabledReasons"] = [];
@@ -166,13 +211,20 @@ function availability(row: WorkflowRunRow): WorkflowRunSummaryV1["availability"]
         state: row.state as WorkflowRunState,
         workflowCustodyState: row.workflowCustodyState,
         hasExecution: row.workflowInvocations.length > 0,
+        frontierContinuationAvailable: row.frontierContinuationAvailable,
     });
 }
 
-function projectRun(row: WorkflowRunRow): WorkflowRunSummaryV1 {
+export function projectWorkflowRunSummary(row: WorkflowRunRow, viewerAccountId: string = row.accountId): WorkflowRunSummaryV1 {
+    return projectRun(row, viewerAccountId);
+}
+
+function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId): WorkflowRunSummaryV1 {
     const machineId = row.assignments[0]?.machineId;
     if (!machineId) throw new WorkflowRunServiceError("content_unavailable");
     const state = row.state as WorkflowRunState;
+    const failureUnseen = workflowRunFailureUnseen(row, viewerAccountId);
+    const invocationAttentionRequired = state !== 'cancelled' && row.invocationAttentionRequired;
     const origin: WorkflowRunOriginV1 = row.originKind === "automation" && row.automationId
         ? { kind: "automation", automationId: row.automationId,
             ...(row.originSessionId !== null ? { originSessionId: row.originSessionId } : {}),
@@ -184,15 +236,20 @@ function projectRun(row: WorkflowRunRow): WorkflowRunSummaryV1 {
         sourceArtifactId: row.sourceArtifactId,
         ownerAccountId: row.accountId,
         visibleTeamId: row.visibleTeamId,
-        ...(row.attentionRequired === undefined ? {} : { attentionRequired: row.attentionRequired }),
+        attentionRequired: failureUnseen || invocationAttentionRequired,
+        failureUnseen,
+        invocationAttentionRequired,
+        attentionSeenFailureAt: row.accountId === viewerAccountId ? row.attentionSeenFailureAt?.toISOString() ?? null : null,
         heldCount: state === "cancelled" ? 0 : row._count.workflowInvocations,
         origin,
         ...(origin.kind === "automation" && row.automationScopeCaptured
             ? { automationScopeSessionId: row.automationScopeSessionId } : {}),
         state,
+        ...(row.errorCode !== null ? { errorCode: row.errorCode } : {}),
         revision: row.revision,
         machineId,
         workflowCustodyState: row.workflowCustodyState,
+        ...(typeof row.workflowHasCleanup === "boolean" ? { hasCleanup: row.workflowHasCleanup } : {}),
         originDeliveryAckRevision: row.originDeliveryAckRevision,
         availability: availability(row),
         createdAt: row.createdAt.toISOString(),
@@ -200,6 +257,13 @@ function projectRun(row: WorkflowRunRow): WorkflowRunSummaryV1 {
         // Every Run row select carries the terminal-transition instant (`workflowRunProjectionSelect`).
         finishedAt: row.finishedAt?.toISOString() ?? null,
     };
+}
+
+async function projectRunInTx(tx: Tx, row: NarrowedWorkflowRunRow<typeof workflowRunProjectionSelect>, viewerAccountId: string = row.accountId,
+    attention?: ReadonlySet<string>): Promise<WorkflowRunSummaryV1> {
+    const attentionIds = attention ?? await readWorkflowRunInvocationAttentionInTx(tx, [row.id]);
+    const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, [row]);
+    return projectRun({ ...row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }, viewerAccountId);
 }
 
 async function loadAccountModeTx(tx: Tx, accountId: string, runId?: string): Promise<"plain" | "e2ee"> {
@@ -227,8 +291,23 @@ async function loadCurrentWorkflowAccountModeTx(
     accountId: string,
     supplied: AutomationAccountCurrentnessWitnessV1,
     runId: string,
+    discussionId?: string,
+    publicationScope?: Pick<WorkflowPublicationScope, "includeWatchers" | "includeFollowDestinations" | "includeManagedWakes">,
 ): Promise<"plain" | "e2ee"> {
-    await acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: [runId] });
+    await acquireWorkflowPublicationLocksInTx(tx, {
+        accountId,
+        runIds: [runId],
+        ...(discussionId ? { discussionId } : {}),
+        ...publicationScope,
+    });
+    return await assertCurrentWorkflowAccountModeTx(tx, accountId, supplied);
+}
+
+async function assertCurrentWorkflowAccountModeTx(
+    tx: Tx,
+    accountId: string,
+    supplied: AutomationAccountCurrentnessWitnessV1,
+): Promise<"plain" | "e2ee"> {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
     if (fence.status !== "ready") throw new WorkflowRunServiceError("content_unavailable");
     const current = projectAutomationAccountCurrentnessWitnessV1({
@@ -242,23 +321,74 @@ async function loadCurrentWorkflowAccountModeTx(
     return current.mode;
 }
 
-type OriginDeliverySignal = Readonly<{ state: string; originSessionId: string | null; revision: number; originDeliveryAckRevision: number | null; attention: boolean }>;
+type OriginDeliverySignal = Readonly<{
+    state: string;
+    originSessionId: string | null;
+    revision: number;
+    originDeliveryAckRevision: number | null;
+    attention: boolean;
+    invocationAttention?: boolean;
+}>;
 
-async function readOriginDeliverySignalTx(tx: Tx, accountId: string, runId: string): Promise<OriginDeliverySignal | null> {
-    const row = await tx.automationRun.findFirst({ where: { id: runId, accountId }, select: {
-        state: true, originSessionId: true, revision: true, originDeliveryAckRevision: true,
-    } });
-    if (!row) return null;
-    const attention = await tx.automationRun.findFirst({
-        where: { id: runId, accountId, AND: [workflowRunAttentionWhere()] }, select: { id: true },
-    }) !== null;
-    return { ...row, attention };
+const ORIGIN_DELIVERY_SIGNAL_ROW_SELECT = {
+    accountId: true,
+    state: true,
+    originSessionId: true,
+    revision: true,
+    originDeliveryAckRevision: true,
+    finishedAt: true,
+    attentionSeenFailureAt: true,
+} satisfies Prisma.AutomationRunSelect;
+
+type OriginDeliverySignalRow = Prisma.AutomationRunGetPayload<{ select: typeof ORIGIN_DELIVERY_SIGNAL_ROW_SELECT }>;
+
+async function resolveOriginDeliverySignalFromRowTx(
+    tx: Tx,
+    accountId: string,
+    runId: string,
+    row: OriginDeliverySignalRow,
+): Promise<OriginDeliverySignal> {
+    let invocationAttention: boolean | undefined;
+    let attention = false;
+    if (row.state !== "cancelled") {
+        if (workflowRunFailureUnseen(row, accountId)) {
+            attention = true;
+        } else {
+            const held = await tx.workflowRunInvocation.findFirst({
+                where: { runId, lifecycle: { in: [...WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1] } },
+                select: { id: true },
+            });
+            invocationAttention = held !== null;
+            attention = invocationAttention;
+        }
+    }
+    return {
+        state: row.state,
+        originSessionId: row.originSessionId,
+        revision: row.revision,
+        originDeliveryAckRevision: row.originDeliveryAckRevision,
+        attention,
+        ...(invocationAttention !== undefined ? { invocationAttention } : {}),
+    };
 }
 
-async function reconcileWorkflowRunAttentionAndHintTx(tx: Tx, accountId: string, runId: string, before: OriginDeliverySignal | null, inputDeliverable = false): Promise<void> {
-    if (!before) return;
-    let after = await readOriginDeliverySignalTx(tx, accountId, runId);
-    if (!after) return;
+async function readOriginDeliverySignalTx(tx: Tx, accountId: string, runId: string): Promise<OriginDeliverySignal | null> {
+    const row = await tx.automationRun.findFirst({ where: { id: runId, accountId }, select: ORIGIN_DELIVERY_SIGNAL_ROW_SELECT });
+    if (!row) return null;
+    return resolveOriginDeliverySignalFromRowTx(tx, accountId, runId, row);
+}
+
+async function reconcileWorkflowRunAttentionAndHintTx(
+    tx: Tx,
+    accountId: string,
+    runId: string,
+    before: OriginDeliverySignal | null,
+    inputDeliverable = false,
+    prefetchedAfter?: OriginDeliverySignal | null,
+): Promise<OriginDeliverySignal | null> {
+    if (!before) return prefetchedAfter ?? null;
+    let after = prefetchedAfter !== undefined ? prefetchedAfter : await readOriginDeliverySignalTx(tx, accountId, runId);
+    if (!after) return null;
     const attentionChanged = before.attention !== after.attention;
     // Child writers hold the parent control lock. Ordinary facts stay row-local;
     // only membership changes need a new revision for the existing delivery ack.
@@ -271,26 +401,85 @@ async function reconcileWorkflowRunAttentionAndHintTx(tx: Tx, accountId: string,
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         after = { ...after, revision: after.revision + 1 };
     }
-    if (!after.originSessionId) return;
-    const becameTerminal = !AUTOMATION_RUN_TERMINAL_STATES.some((state) => state === before.state)
-        && AUTOMATION_RUN_TERMINAL_STATES.some((state) => state === after.state);
-    if (!inputDeliverable && !(after.originDeliveryAckRevision !== null && (becameTerminal || attentionChanged))) return;
+    if (!after.originSessionId) return after;
+    const hasNewWorkerOutcome = after.state !== before.state
+        && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === after.state);
+    if (!inputDeliverable && !(after.originDeliveryAckRevision !== null && (hasNewWorkerOutcome || attentionChanged))) return after;
     await markAccountChangesForSessionAccounts({ tx, sessionId: after.originSessionId, accountIds: [accountId],
-        hint: { kind: "workflow-run-delivery", runId, revision: after.revision } });
-    if (inputDeliverable || (after.originDeliveryAckRevision !== null && becameTerminal)) {
+        hint: { kind: "workflow-run-delivery", runId, revision: after.revision, usageAccountingChanged: false } });
+    if (inputDeliverable || (after.originDeliveryAckRevision !== null && hasNewWorkerOutcome)) {
         await publishManagedContextWakeInTx(tx, { runId, originSessionId: after.originSessionId });
     }
+    return after;
 }
 
-async function markWorkflowRunChangedTx(tx: Tx, accountId: string, runId: string, deliveryBefore?: OriginDeliverySignal | null, inputDeliverable = false): Promise<AccountChangePublication> {
-    const recipients = await resolveWorkflowRunRecipientAccountIdsInTx(tx, runId);
-    const cursors = await markAccountsChanged(tx, { accountIds: [accountId, ...recipients], kind: "account", entityId: `workflow-run:${runId}` });
+const workflowRunSummaryTargetSelect = { sourceArtifactId: true, automationId: true, originKind: true } satisfies Prisma.AutomationRunSelect;
+const workflowRunMutationRowSelect = {
+    ...workflowRunSummaryTargetSelect,
+    ...ORIGIN_DELIVERY_SIGNAL_ROW_SELECT,
+    workflowCustodyState: true,
+    managedCreationId: true,
+    visibleTeamId: true,
+} satisfies Prisma.AutomationRunSelect;
+type WorkflowRunMutationRow = Prisma.AutomationRunGetPayload<{ select: typeof workflowRunMutationRowSelect }>;
+
+function workflowRunSummaryTarget(run: Prisma.AutomationRunGetPayload<{ select: typeof workflowRunSummaryTargetSelect }>) {
+    return { sourceArtifactId: run.sourceArtifactId, automationId: run.originKind === "automation" ? run.automationId : null };
+}
+
+function publishWorkflowRunChangeTx(tx: Tx, accountIds: readonly string[], runId: string,
+    impact?: Omit<WorkflowRunChangeHintV1, "previousCursor">) {
+    return markAccountProjectionChanges(tx, "account", new Map([[`workflow-run:${runId}`, accountIds]]),
+        impact === undefined ? undefined : { workflowRun: { ...impact, previousCursor: null } });
+}
+
+async function markWorkflowRunChangedTx(
+    tx: Tx,
+    accountId: string,
+    runId: string,
+    deliveryBefore?: OriginDeliverySignal | null,
+    inputDeliverable = false,
+    invocationChange?: Readonly<{ summaryChanged: boolean; attentionChanged: boolean }>,
+    options?: Readonly<{
+        prefetchedRun?: WorkflowRunMutationRow | null;
+        prefetchedDeliveryAfter?: OriginDeliverySignal | null;
+        skipLifecycleAdmission?: boolean;
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
+        onDeliveryReconciled?: (signal: OriginDeliverySignal | null) => void;
+    }>,
+): Promise<AccountChangePublication> {
+    const run = options?.prefetchedRun !== undefined
+        ? options.prefetchedRun
+        : await tx.automationRun.findUnique({ where: { id: runId }, select: workflowRunMutationRowSelect });
+    const recipients = run && run.workflowCustodyState !== null
+        ? (getCachedWorkflowRunRecipientsInTx(tx, run)
+            ?? await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, run))
+        : [];
+    const cursors = await publishWorkflowRunChangeTx(tx, [accountId, ...recipients], runId, run === null ? undefined : {
+        summary: invocationChange?.summaryChanged === false ? null : workflowRunSummaryTarget(run),
+        attentionChanged: invocationChange?.attentionChanged ?? true,
+    });
     const ownerCursor = cursors.find(cursor => cursor.accountId === accountId);
     if (!ownerCursor) throw new Error("Workflow owner is missing from its publication audience");
-    if (deliveryBefore !== undefined) await reconcileWorkflowRunAttentionAndHintTx(tx, accountId, runId, deliveryBefore, inputDeliverable);
-    await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId);
-    const run = await tx.automationRun.findUnique({ where: { id: runId }, select: { state: true, workflowCustodyState: true } });
-    if (run?.workflowCustodyState !== null && run && ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(run.state)) {
+    let finalDelivery: OriginDeliverySignal | null | undefined;
+    if (deliveryBefore !== undefined) {
+        const deliveryAfter = options?.prefetchedDeliveryAfter !== undefined
+            ? options.prefetchedDeliveryAfter
+            : run !== null && run.accountId === accountId
+                ? await resolveOriginDeliverySignalFromRowTx(tx, accountId, runId, run)
+                : null;
+        finalDelivery = await reconcileWorkflowRunAttentionAndHintTx(tx, accountId, runId, deliveryBefore, inputDeliverable, deliveryAfter);
+        options?.onDeliveryReconciled?.(finalDelivery);
+    }
+    const isTerminal = run !== null && AUTOMATION_RUN_TERMINAL_STATES.some(state => state === run.state);
+    // Lifecycle watchers can only fire when the Run is terminal or has active attention.
+    if (run !== null && run.workflowCustodyState !== null && !options?.skipLifecycleAdmission
+        && (isTerminal || finalDelivery === undefined || finalDelivery === null || finalDelivery.attention)) {
+        await admitWorkflowRunLifecycleAutomationRunsTx(tx, runId, undefined, options?.lifecyclePoolSelections);
+    }
+    if (run?.workflowCustodyState !== null && isTerminal) {
+        await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,
+            source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime() });
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
     }
     return ownerCursor;
@@ -298,19 +487,34 @@ async function markWorkflowRunChangedTx(tx: Tx, accountId: string, runId: string
 
 export type AdmitWorkflowRunInput = Readonly<{
     accountId: string;
+    managedCreation?: SessionManagedCreationV1;
+    subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runId: string;
     origin: Extract<WorkflowRunOriginV1, { kind: "direct" }>;
     machineId: string;
     acceptedEnvelope: string;
+    /** Row display summary sealed with the snapshot; absent from writers that predate it. */
+    displayEnvelope?: string;
+    hasCleanup?: boolean;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     sourceArtifactId?: string | null;
     visibleTeamId?: string | null;
+    executionAdmission?: WorkflowRunExecutionAdmissionV1;
     authentication?: TeamOperationAuthenticationContext;
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     resultDelivery?: Readonly<{ kind: "originating_session" | "originating_discussion" }>;
     discussionTargetSessionIds?: readonly string[];
     discussionAuthentication?: SessionAccessAuthentication;
+    discussionRoundPattern?: DiscussionRoundOutcomeV1['pattern'];
 }>;
+
+/** The display summary shares the snapshot's mode and Run binding; only its outer form is visible here. */
+function assertWorkflowDisplaySummaryEnvelopeForMode(params: Readonly<{ accountId: string; runId: string; displayEnvelope?: string }>,
+    mode: "plain" | "e2ee"): void {
+    if (params.displayEnvelope === undefined) return;
+    assertWorkflowStoredEnvelopeOuterForMode({ raw: params.displayEnvelope, mode,
+        binding: { v: 1, purpose: "display_summary", accountId: params.accountId, runId: params.runId } });
+}
 
 function isExactWorkflowAdmission(row: WorkflowRunListRow, params: AdmitWorkflowRunInput): boolean {
     const sameOrigin = row.originKind === "direct"
@@ -320,6 +524,7 @@ function isExactWorkflowAdmission(row: WorkflowRunListRow, params: AdmitWorkflow
         ? row.originDeliveryAckRevision === null
         : row.originDeliveryAckRevision !== null;
     return row.workflowCustodyState !== null
+        && row.managedCreationId === (params.managedCreation?.managedId ?? null)
         && row.sourceArtifactId === (params.sourceArtifactId ?? null)
         && (params.visibleTeamId === undefined || row.visibleTeamId === params.visibleTeamId)
         && row.workflowAcceptedSnapshotEnvelope === params.acceptedEnvelope
@@ -352,82 +557,234 @@ async function resolveEditableWorkflowRunAccessTx(tx: Tx, input: Readonly<{ acto
 }
 
 export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
+        if (params.managedCreation !== undefined && !SessionManagedCreationV1Schema.safeParse(params.managedCreation).success) {
+            throw new WorkflowRunServiceError('invalid_input');
+        }
         if (!WorkflowDirectRunAdmissionIdV1Schema.safeParse(params.runId).success) {
             throw new WorkflowRunServiceError("invalid_input");
         }
         const discussionOrigin = params.origin.discussion;
+        const executionAdmission = params.executionAdmission;
+        const seedSource = executionAdmission?.kind === "replay" ? executionAdmission : executionAdmission?.seed;
+        if (executionAdmission && (discussionOrigin || params.resultDelivery)) {
+            throw new WorkflowRunServiceError("run_access_denied");
+        }
         if (params.resultDelivery?.kind === 'originating_discussion' && !discussionOrigin
             || params.discussionTargetSessionIds !== undefined && !discussionOrigin) throw new WorkflowRunServiceError('invalid_input');
+        if (params.discussionRoundPattern && (!discussionOrigin || params.resultDelivery?.kind !== 'originating_discussion')) {
+            throw new WorkflowRunServiceError('invalid_input');
+        }
         if (discussionOrigin) await withWorkflowRunAccess(() => assertWorkflowDiscussionAdmissionInTx(tx, {
             accountId: params.accountId, origin: discussionOrigin, targetSessionIds: params.discussionTargetSessionIds ?? [],
             authentication: params.discussionAuthentication, publishes: params.resultDelivery?.kind === 'originating_discussion',
         }));
         await withWorkflowRunAccess(() => acquireWorkflowPublicationLocksInTx(tx, {
-            accountId: params.accountId, runIds: [params.runId], machineIds: [params.machineId],
+            accountId: params.accountId, runIds: seedSource ? [params.runId, seedSource.seededFromRunId] : [params.runId],
+            machineIds: [params.machineId],
+            ...(params.discussionRoundPattern && discussionOrigin ? { discussionId: discussionOrigin.discussion.discussionId } : {}),
             sessionIds: params.origin.originSessionId ? [params.origin.originSessionId] : [],
-            admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
-                ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
+            ...(!executionAdmission ? { admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
+                ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));
-        const existing = await tx.automationRun.findUnique({ where: { id: params.runId }, select: workflowRunSelect });
+        const { subjectIndex } = params;
+        const existing = await tx.automationRun.findUnique({
+            where: { id: params.runId }, select: { ...workflowRunSelect, subjectKind: true, subjectKey: true },
+        });
         if (existing) {
             if (existing.accountId !== params.accountId) throw new WorkflowRunServiceError("currentness_conflict");
-            if (!isExactWorkflowAdmission(existing as WorkflowRunListRow, params)) throw new WorkflowRunServiceError("currentness_conflict");
-            const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+            if (params.managedCreation && params.managedCreation.homeId !== await readCurrentServerIdentityId(process.env, tx)) {
+                throw new WorkflowRunServiceError('run_access_denied');
+            }
+            if (existing.subjectKind !== (subjectIndex?.subjectKind ?? null) || existing.subjectKey !== (subjectIndex?.subjectKey ?? null)
+                || !isExactWorkflowAdmission(existing as WorkflowRunListRow, params)) throw new WorkflowRunServiceError("currentness_conflict");
+            const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
             assertWorkflowStoredEnvelopeOuterForMode({ raw: existing.workflowAcceptedSnapshotEnvelope!, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
             await assertWorkflowRunAdmissionKeysUnchangedTx(tx, params.accountId, params.runId, mode, params.recipientKeyEnvelopes ?? []);
-            return { kind: "existing", run: projectRun(existing as WorkflowRunRow) };
+            return { kind: "existing", run: await projectRunInTx(tx, existing as WorkflowRunProjectionRow, params.accountId) };
         }
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
+        const managedBirth = params.managedCreation ? await validateManagedCreationBirthInTx(tx, {
+            accountId: params.accountId, birth: params.managedCreation, executionMachineId: params.machineId,
+        }) : undefined;
+        if (managedBirth === false) throw new WorkflowRunServiceError('run_access_denied');
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.acceptedEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
-        const machine = await tx.machine.findFirst({ where: { id: params.machineId, accountId: params.accountId, revokedAt: null }, select: { id: true } });
-        if (!machine) throw new WorkflowRunServiceError("target_unavailable");
+        assertWorkflowDisplaySummaryEnvelopeForMode(params, mode);
+        const machine = await tx.machine.findUnique({ where: { id: params.machineId },
+            select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.accountId)) }).then(decodeMachineStoredContent);
+        const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine,
+            { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow' });
+        if (admission.kind !== 'admitted' || admission.availability !== 'available') throw new WorkflowRunServiceError("target_unavailable");
         if (params.origin.originSessionId) {
             const session = await tx.session.findFirst({ where: { id: params.origin.originSessionId, accountId: params.accountId }, select: { id: true } });
             if (!session) throw new WorkflowRunServiceError("invalid_input");
         } else if (params.resultDelivery?.kind === 'originating_session') {
             throw new WorkflowRunServiceError("invalid_input");
         }
-        const visibleTeamId = await withWorkflowRunAccess(() => resolveWorkflowRunAdmissionVisibilityInTx(tx, {
+        const visibilityInput = {
             actorAccountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
             authentication: params.authentication,
             ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }),
-        }));
+        };
+        const visibleTeamId = await withWorkflowRunAccess(() => executionAdmission
+            ? admitWorkflowRunExecutionInTx(tx, { ...visibilityInput, runId: params.runId, encryptionMode: mode, executionAdmission })
+            : resolveWorkflowRunAdmissionVisibilityInTx(tx, visibilityInput));
         const now = new Date();
-        const row = await tx.automationRun.create({
+        const { assignments: _omitAssignments, workflowInvocations: _omitInvocations, _count: _omitCount, ...workflowRunCreateScalarSelect } = workflowRunSelect;
+        const createdScalarRow = await tx.automationRun.create({
                 data: {
                     id: params.runId,
                     accountId: params.accountId,
+                    managedCreationId: params.managedCreation?.managedId ?? null,
                     sourceArtifactId: params.sourceArtifactId ?? null,
                     visibleTeamId,
                     originKind: "direct",
                     automationId: null,
                     originSessionId: params.origin.originSessionId ?? null,
+                    originDiscussionId: params.origin.discussion?.discussion.discussionId ?? null,
                     causeKind: null,
                     causeOccurredAt: null,
                     state: "queued",
                     scheduledAt: now,
                     dueAt: now,
+                    ...subjectIndex,
                     workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
-                    // The Automation claim corridor reads the frozen program
-                    // from executionInputEnvelope for both origins. Direct
-                    // admission therefore materializes the same immutable bytes
-                    // at that incumbent claim boundary; it is not a second
-                    // mutable definition pointer.
-                    executionInputEnvelope: params.acceptedEnvelope,
+                    workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null,
+                    workflowHasCleanup: params.hasCleanup ?? null,
                     workflowCheckpointEnvelope: null,
                     workflowCustodyState: "pending",
                     originDeliveryAckRevision: params.resultDelivery?.kind === 'originating_session' ? 0 : null,
-                    assignments: { create: { machineId: params.machineId, priority: 0 } },
+                    assignments: { create: { machineId: params.machineId, priority: 0,
+                        admittedMachineInstallationId: admission.installationId, admittedMachineRole: admission.role } },
                 },
-                select: workflowRunSelect,
+                select: workflowRunCreateScalarSelect,
             });
+        const row = {
+            ...createdScalarRow,
+            assignments: [{ machineId: params.machineId }],
+            workflowInvocations: [] as { id: string }[],
+            _count: { workflowInvocations: 0 },
+        } as WorkflowRunFullRow;
+        if (managedBirth) await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'run', source: { kind: 'workflow_run', runId: params.runId } });
         await withWorkflowRunAccess(() => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
             actorAccountId: params.accountId, runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null,
             visibleTeamId, encryptionMode: mode, recipientKeyEnvelopes: params.recipientKeyEnvelopes ?? [],
         }));
-        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
-        await publishManagedRunWakeInTx(tx, { accountId: params.accountId, runId: params.runId, cursor });
-        return { kind: "created", run: projectRun(row as WorkflowRunRow) };
+        if (params.discussionRoundPattern && discussionOrigin) await initializeDiscussionRoundOutcomeInTx(tx, {
+            discussionId: discussionOrigin.discussion.discussionId, runId: params.runId, pattern: params.discussionRoundPattern,
+        });
+        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
+            prefetchedRun: row as WorkflowRunMutationRow,
+            skipLifecycleAdmission: true,
+        });
+        if (machine?.managedResource) {
+            await publishManagedRunWakeInTx(tx, { accountId: params.accountId, runId: params.runId, cursor, prefetchedRun: row });
+        }
+        await publishWorkflowRunMachineWakeInTx(tx, { accountId: params.accountId,
+            run: row, cursor, admittedTargets: [admission] });
+        return {
+            kind: "created",
+            run: projectRun({
+                ...(row as WorkflowRunProjectionRow),
+                invocationAttentionRequired: false,
+                frontierContinuationAvailable: false,
+            }, params.accountId),
+        };
+}
+
+async function findUnsettledWorkflowInvocationInTx(tx: Tx, runId: string, reconciledTerminalInvocationIds: readonly string[] = []) {
+    const fixedBindings = WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1.length + 2;
+    const maxInline = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings });
+    if (reconciledTerminalInvocationIds.length <= maxInline) {
+        return await tx.workflowRunInvocation.findFirst({ where: {
+            runId, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] },
+            ...(reconciledTerminalInvocationIds.length > 0 ? { id: { notIn: [...reconciledTerminalInvocationIds] } } : {}),
+        }, select: { id: true } });
+    }
+    const reconciled = new Set(reconciledTerminalInvocationIds);
+    let afterSequence: bigint | undefined;
+    for (;;) {
+        const batch = await tx.workflowRunInvocation.findMany({
+            where: {
+                runId,
+                lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] },
+                ...(afterSequence === undefined ? {} : { sequence: { gt: afterSequence } }),
+            },
+            orderBy: { sequence: "asc" },
+            take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS,
+            select: { id: true, sequence: true },
+        });
+        for (const row of batch) {
+            if (!reconciled.has(row.id)) return { id: row.id };
+        }
+        if (batch.length < WORKFLOW_PAGE_DATABASE_BATCH_ROWS) return null;
+        afterSequence = batch.at(-1)!.sequence;
+    }
+}
+
+/** Installation authority can report only this non-content terminal refusal. */
+export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<{
+    runId: string; machineId: string; installationId: string;
+}> & WorkflowLifecyclePoolInput): Promise<void> {
+    await inTx(async tx => {
+        const current = await tx.automationRun.findFirst({ where: { id: input.runId,
+            workflowCustodyState: 'pending', state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+            assignments: { some: { machineId: input.machineId,
+                admittedMachineInstallationId: input.installationId } },
+        }, select: { accountId: true, state: true, claimedByMachineId: true, revision: true,
+            executionInputEnvelope: true } });
+        if (!current) return;
+        if (current.claimedByMachineId !== null && current.claimedByMachineId !== input.machineId) return;
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: current.accountId, runIds: [input.runId] });
+        const now = new Date();
+        let previousState = current.state;
+        if (previousState === 'queued') {
+            // Select through the incumbent claim CAS and settle in this same transaction;
+            // no live lease, claim receipt, or Run content leaves this refusal boundary.
+            const selected = await tryClaimAutomationRunInTx({ tx, runId: input.runId, previousState,
+                expectedRunRevision: current.revision, executionInputEnvelope: current.executionInputEnvelope,
+                now, machineId: input.machineId, leaseExpiresAt: now });
+            if (selected.count !== 1) return;
+            previousState = 'claimed';
+        } else if (current.claimedByMachineId !== input.machineId) return;
+        const unsettled = await findUnsettledWorkflowInvocationInTx(tx, input.runId);
+        const result = await failAutomationRunWithoutContentInTx({ tx, accountId: current.accountId, runId: input.runId,
+            previousState: previousState as WorkflowRunState,
+            where: { claimedByMachineId: input.machineId, workflowCustodyState: 'pending', assignments: { some: {
+                machineId: input.machineId, admittedMachineInstallationId: input.installationId,
+            } } }, errorCode: 'requester_custody_unavailable', settleWorkflowCustody: unsettled === null, now });
+        if (!result.changed) return;
+        await markWorkflowRunChangedTx(tx, current.accountId, input.runId, undefined, false, undefined,
+            { lifecyclePoolSelections: input.lifecyclePoolSelections });
+    }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-requester-custody-refusal' });
+}
+
+/** An exact active claim may settle a key refusal before any private execution begins. */
+export async function failUninitializedWorkflowRunForMissingKey(input: Readonly<{
+    accountId: string; runId: string; machineId: string; installationId: string;
+    attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+}> & WorkflowLifecyclePoolInput): Promise<boolean> {
+    try {
+        return await inTx(async tx => {
+            const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
+            if (mode !== "e2ee") return false;
+            const now = new Date();
+            const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
+                previousState: 'claimed', errorCode: 'waiting_for_keys', settleWorkflowCustody: true, now,
+                where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
+                    workflowAcceptedSnapshotEnvelope: { not: null }, claimedByMachineId: input.machineId,
+                    attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
+                        machineId: input.machineId, admittedMachineInstallationId: input.installationId,
+                    } } } });
+            if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId, undefined, false, undefined,
+                { lifecyclePoolSelections: input.lifecyclePoolSelections });
+            return result.changed;
+        }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-missing-key-refusal' });
+    } catch (error) {
+        if (error instanceof WorkflowRunServiceError && (error.code === 'content_unavailable' || error.code === 'currentness_conflict')) {
+            return false;
+        }
+        throw error;
+    }
 }
 
 export async function admitWorkflowRun(params: AdmitWorkflowRunInput): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
@@ -447,39 +804,27 @@ export async function admitWorkflowRun(params: AdmitWorkflowRunInput): Promise<{
     }
 }
 
-/** Adds the frozen Automation definition body to a parent created by canonical Automation admission. */
-export async function attachAutomationWorkflowBodyTx(tx: Tx, params: Readonly<{
-    accountId: string; runId: string; automationId: string; definitionEnvelope: string;
-}>): Promise<WorkflowRunSummaryV1> {
-    const mode = await loadAccountModeTx(tx, params.accountId, params.runId);
-    const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({ raw: params.definitionEnvelope, mode });
-    if (definitionOuter.kind !== "available") throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
-    const changed = await tx.automationRun.updateMany({
-        where: {
-            id: params.runId,
-            accountId: params.accountId,
-            automationId: params.automationId,
-            originKind: "automation",
-            workflowCustodyState: null,
-            workflowAcceptedSnapshotEnvelope: null,
-            assignments: { some: {} },
-        },
-        data: {
-            executionInputEnvelope: params.definitionEnvelope,
-            workflowCustodyState: "pending",
-        },
+/** Publishes the initial change cursor for a newly admitted Automation-origin Workflow Run. */
+export async function publishAdmittedAutomationWorkflowRunChangeTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    runId: string;
+    automationId: string;
+    sourceArtifactId: string | null;
+}>): Promise<void> {
+    const cursors = await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
+        summary: { sourceArtifactId: params.sourceArtifactId, automationId: params.automationId },
+        attentionChanged: true,
     });
-    if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-    const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-    await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
-    return projectRun(row as WorkflowRunRow);
+    if (!cursors.some(cursor => cursor.accountId === params.accountId)) {
+        throw new Error("Workflow owner is missing from its publication audience");
+    }
 }
 
 /** Freezes resolved Automation inputs once, before any root or effect is admitted. */
 export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly<{
     accountId: string; runId: string; automationId: string; machineId: string;
     expectedAttempt: number; expectedRevision: number;
-    definitionEnvelope: string; acceptedEnvelope: string;
+    definitionEnvelope: string; acceptedEnvelope: string; displayEnvelope?: string; hasCleanup?: boolean;
     originSessionId?: string;
     resultDelivery?: AdmitWorkflowRunInput["resultDelivery"];
     sourceArtifactId?: string | null;
@@ -487,20 +832,23 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     authentication?: TeamOperationAuthenticationContext;
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedAttempt) || params.expectedAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
         // Only unresolved snapshots have a prospective audience. Rejoin keeps
         // the frozen Team even when current grants require a new choice.
         const unresolved = await tx.automationRun.findFirst({ where: {
             id: params.runId, accountId: params.accountId, workflowAcceptedSnapshotEnvelope: null,
-        }, select: { id: true } });
+        }, select: { id: true, ...workflowRunConsentSourceSelect } });
+        const consentFor = unresolved ? readWorkflowRunConsentFor(unresolved) : null;
         if (unresolved) await withWorkflowRunAccess(() => acquireWorkflowPublicationLocksInTx(tx, {
             accountId: params.accountId, runIds: [params.runId],
-            admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
+            admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication, consentFor,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
         }));
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        const mode = unresolved
+            ? await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness)
+            : await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
         const predecessor = readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: params.definitionEnvelope, mode });
         if (predecessor === null) {
             const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({ raw: params.definitionEnvelope, mode });
@@ -510,6 +858,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             throw new WorkflowRunServiceError("invalid_input");
         }
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.acceptedEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
+        assertWorkflowDisplaySummaryEnvelopeForMode(params, mode);
         const current = await tx.automationRun.findFirst({ where: {
             id: params.runId,
             accountId: params.accountId,
@@ -525,8 +874,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             assignments: { some: { machineId: params.machineId } },
         }, select: workflowRunSelect });
         if (!current || current.executionInputEnvelope !== params.definitionEnvelope) throw new WorkflowRunServiceError("currentness_conflict");
+        const cause = decodeAutomationRunCause(current);
         if (predecessor) {
-            const cause = decodeAutomationRunCause(current);
             const origin = cause === null ? null : toAutomationRunExecutionInputV1Origin(cause);
             if (origin === null || createCanonicalJsonSigningInput(origin) !== createCanonicalJsonSigningInput(predecessor.origin)) {
                 throw new WorkflowRunServiceError("currentness_conflict");
@@ -543,14 +892,19 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
                 return {
                     disposition: "existing" as const,
                     acceptedEnvelope: current.workflowAcceptedSnapshotEnvelope,
-                    run: projectRun(current as WorkflowRunRow),
+                    run: await projectRunInTx(tx, current as WorkflowRunProjectionRow, params.accountId),
                 };
             }
             throw new WorkflowRunServiceError("currentness_conflict");
         }
         const automation = await tx.automation.findFirst({ where: { id: params.automationId, accountId: params.accountId },
             select: { scopeSessionId: true } });
-        if (!automation || (!predecessor && automation.scopeSessionId !== originSessionId)) throw new WorkflowRunServiceError("currentness_conflict");
+        // The admitted lifecycle source is independent of the habit's Session lifetime.
+        const lifecycleSourceSessionId = cause?.kind === "trigger" && cause.triggerKind === "sessionLifecycle"
+            ? cause.evidence.sourceSessionId : null;
+        if (!automation || (!predecessor && (lifecycleSourceSessionId ?? automation.scopeSessionId) !== originSessionId)) {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
         if (originSessionId !== null) {
             const session = await tx.session.findFirst({ where: { id: originSessionId, accountId: params.accountId }, select: { id: true } });
             if (!session) throw new WorkflowRunServiceError("invalid_input");
@@ -559,7 +913,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
         }
         const visibleTeamId = await withWorkflowRunAccess(() => resolveWorkflowRunAdmissionVisibilityInTx(tx, {
             actorAccountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
-            authentication: params.authentication,
+            authentication: params.authentication, consentFor,
             ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }),
         }));
         const changed = await tx.automationRun.updateMany({ where: {
@@ -568,7 +922,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             revision: params.expectedRevision,
             originKind: "automation",
             automationId: params.automationId,
-            automation: { is: { accountId: params.accountId, ...(predecessor ? {} : { scopeSessionId: originSessionId }) } },
+            automation: { is: { accountId: params.accountId,
+                ...(predecessor || lifecycleSourceSessionId !== null ? {} : { scopeSessionId: originSessionId }) } },
             claimedByMachineId: params.machineId,
             attempt: params.expectedAttempt,
             ...(predecessor ? { ...automationRunWithoutExecutionWhere, state: "claimed", workflowCustodyState: null } : { workflowCustodyState: "pending" }),
@@ -576,7 +931,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             workflowCheckpointEnvelope: null,
             executionInputEnvelope: params.definitionEnvelope,
             assignments: { some: { machineId: params.machineId } },
-        }, data: { workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope, workflowCustodyState: "pending", originSessionId,
+        }, data: { workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
+            workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null, workflowHasCleanup: params.hasCleanup ?? null, workflowCustodyState: "pending", originSessionId,
             originDeliveryAckRevision: params.resultDelivery ? 0 : null,
             sourceArtifactId: params.sourceArtifactId ?? null, visibleTeamId, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
@@ -584,12 +940,19 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             actorAccountId: params.accountId, runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null,
             visibleTeamId, encryptionMode: mode, recipientKeyEnvelopes: params.recipientKeyEnvelopes ?? [],
         }));
-        const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
+        // The worker's first read after resolution needs only this committed key
+        // projection: the checkpoint, result and root are still absent.
+        const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
+            { actorAccountId: params.accountId, runId: params.runId }, workflowRunSelect));
+        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
+            prefetchedRun: row as WorkflowRunMutationRow,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
+        });
         return {
             disposition: "created" as const,
             acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!,
-            run: projectRun(row as WorkflowRunRow),
+            run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId),
+            keyCensus,
         };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -598,9 +961,47 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     });
 }
 
+function validateWorkflowDestinationWrites(params: Readonly<{
+    accountId: string; runId: string;
+    mode: 'plain' | 'e2ee';
+    writes: readonly WorkflowRunDestinationWriteV1[];
+}>) {
+    const ordinals = new Set<number>();
+    for (const { ordinal, contentEnvelope } of params.writes) {
+        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal > 0x7fffffff || ordinals.has(ordinal)) {
+            throw new WorkflowRunServiceError("invalid_input");
+        }
+        ordinals.add(ordinal);
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: contentEnvelope, mode: params.mode,
+            binding: { v: 1, purpose: "run_destination", accountId: params.accountId, runId: params.runId, ordinal } });
+    }
+}
+
+async function writeWorkflowDestinationsInTx(tx: Tx, rootRecordId: string, writes: readonly WorkflowRunDestinationWriteV1[]) {
+    if (writes.length === 1) {
+        const [write] = writes;
+        await tx.workflowRunDestination.upsert({
+            where: { rootRecordId_ordinal: { rootRecordId, ordinal: write.ordinal } },
+            create: { rootRecordId, ...write },
+            update: { contentEnvelope: write.contentEnvelope },
+        });
+        return;
+    }
+    // Callers hold the Run publication lock and have won the root revision CAS.
+    // Replace only the named ordinals before the transaction exposes the new root.
+    for (const rows of portableQueryChunks({ values: writes, bindingsPerValue: 3 })) {
+        await tx.workflowRunDestination.deleteMany({
+            where: { rootRecordId, ordinal: { in: rows.map(row => row.ordinal) } },
+        });
+        await tx.workflowRunDestination.createMany({ data: rows.map(row => ({ rootRecordId, ...row })) });
+    }
+}
+
 export async function initializeWorkflowRunExecution(params: Readonly<{
     accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number;
-    checkpointEnvelope: string; rootInvocation: Readonly<{ id: string; contentEnvelope: string }>;
+    checkpointEnvelope: string; rootInvocation: Readonly<{ id: string; contentEnvelope: string; destinationWrites?: readonly WorkflowRunDestinationWriteV1[] }>;
+    /** A worker that starts at once opens its root running instead of following up with a running transition. */
+    rootLifecycle?: "running";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 }>) {
     return await inTx(async (tx) => {
@@ -608,6 +1009,8 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
         const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.rootInvocation.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: params.rootInvocation.id, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" } });
+        const destinationWrites = params.rootInvocation.destinationWrites ?? [];
+        validateWorkflowDestinationWrites({ ...params, mode, writes: destinationWrites });
         const existing = await tx.automationRun.findFirst({
             where: { id: params.runId, accountId: params.accountId, claimedByMachineId: params.machineId, attempt: params.parentAttempt, assignments: { some: { machineId: params.machineId } }, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } },
             select: { ...workflowRunSelect, workflowInvocations: { where: { parentRecordId: null }, take: 2, select: invocationSelect } },
@@ -617,24 +1020,73 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
             if (roots.length === 1
                 && roots[0]!.id === params.rootInvocation.id
                 && roots[0]!.contentEnvelope === params.rootInvocation.contentEnvelope
-                && existing.workflowCheckpointEnvelope === params.checkpointEnvelope) {
-                return { run: projectRun(existing as WorkflowRunRow), initialization: "existing" as const };
+                && decodeStoredText(existing.workflowCheckpointEnvelope, existing.workflowCheckpointEnvelopeBytes) === params.checkpointEnvelope) {
+                if (destinationWrites.length) {
+                    const storedRows = await tx.workflowRunDestination.findMany({
+                        where: { rootRecordId: roots[0]!.id }, select: { ordinal: true, contentEnvelope: true },
+                    });
+                    const expected = new Map(destinationWrites.map(write => [write.ordinal, write.contentEnvelope]));
+                    if (storedRows.length !== expected.size
+                        || storedRows.some(write => expected.get(write.ordinal) !== write.contentEnvelope)) {
+                        throw new WorkflowRunServiceError("currentness_conflict");
+                    }
+                }
+                return { run: await projectRunInTx(tx, existing as WorkflowRunProjectionRow, params.accountId), initialization: "existing" as const,
+                    rootInvocation: { index: projectInvocation(roots[0]!), contentEnvelope: roots[0]!.contentEnvelope } };
             }
             throw new WorkflowRunServiceError("currentness_conflict");
         }
-        const run = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: params.accountId, claimedByMachineId: params.machineId, attempt: params.parentAttempt, assignments: { some: { machineId: params.machineId } }, revision: params.expectedRevision, state: { in: ["queued", "claimed", "running"] }, workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: { not: null }, workflowCheckpointEnvelope: null }, select: { id: true } });
-        if (!run) throw new WorkflowRunServiceError("currentness_conflict");
+        if (!existing
+            || existing.revision !== params.expectedRevision
+            || (existing.state !== "queued" && existing.state !== "claimed" && existing.state !== "running")
+            || existing.workflowCustodyState !== "pending"
+            || existing.workflowInvocations.length !== 0) {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
         if (await tx.workflowRunInvocation.findUnique({ where: { id: params.rootInvocation.id }, select: { id: true } })) throw new WorkflowRunServiceError("currentness_conflict");
-        const roots = await tx.workflowRunInvocation.count({ where: { runId: params.runId, parentRecordId: null } });
-        if (roots !== 0) throw new WorkflowRunServiceError("currentness_conflict");
-        await tx.workflowRunInvocation.create({ data: { id: params.rootInvocation.id, runId: params.runId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n, attempt: 0n, lifecycle: "pending", contentEnvelope: params.rootInvocation.contentEnvelope } });
-        const parent = await tx.automationRun.update({
-            where: { id: params.runId },
-            data: { workflowCheckpointEnvelope: params.checkpointEnvelope, state: "running", startedAt: new Date(), revision: { increment: 1 } },
-            select: workflowRunSelect,
+        const root = await tx.workflowRunInvocation.create({ data: { id: params.rootInvocation.id, runId: params.runId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n, attempt: 0n, lifecycle: params.rootLifecycle ?? "pending", contentEnvelope: params.rootInvocation.contentEnvelope }, select: invocationSelect }) as InvocationRow;
+        if (destinationWrites.length) {
+            const destinationRows = destinationWrites.map(write => ({ rootRecordId: root.id, ...write }));
+            for (const chunk of portableQueryChunks({ values: destinationRows, bindingsPerValue: 3 })) {
+                await tx.workflowRunDestination.createMany({ data: [...chunk] });
+            }
+        }
+        const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
+        const now = new Date();
+        const updated = await tx.automationRun.updateMany({
+            where: {
+                id: params.runId,
+                accountId: params.accountId,
+                claimedByMachineId: params.machineId,
+                attempt: params.parentAttempt,
+                revision: params.expectedRevision,
+                state: { in: ["queued", "claimed", "running"] },
+                workflowCustodyState: "pending",
+                workflowCheckpointEnvelope: null,
+            },
+            data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, state: "running", startedAt: now, updatedAt: now, revision: { increment: 1 } },
         });
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
-        return { run: projectRun(parent as WorkflowRunRow), initialization: "created" as const };
+        if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        const parent = {
+            ...existing,
+            workflowCheckpointEnvelope: storedCheckpoint.value,
+            workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes,
+            state: "running" as const,
+            startedAt: now,
+            updatedAt: now,
+            revision: existing.revision + 1,
+            workflowInvocations: [{ id: root.id }],
+            _count: { workflowInvocations: 0 },
+        } as WorkflowRunFullRow;
+        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false, undefined, {
+            prefetchedRun: parent,
+            skipLifecycleAdmission: true,
+        });
+        afterTx(tx, () => log({ event: 'workflow_run_phase', runId: params.runId,
+            phase: 'run_initialization', timestamp: new Date().toISOString() }));
+        // The executor opens this root as its starting row instead of reading it back.
+        return { run: await projectRunInTx(tx, parent as WorkflowRunProjectionRow, params.accountId, new Set<string>()), initialization: "created" as const,
+            rootInvocation: { index: projectInvocation(root), contentEnvelope: root.contentEnvelope } };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -646,10 +1098,11 @@ export async function admitWorkflowInvocations(params: Readonly<{
     accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; checkpointEnvelope: string;
     invocations: readonly Readonly<{
         id: string; sequence: bigint; parentRecordId: string; memberOrdinal: bigint;
-        lifecycle?: "pending" | "waiting_for_capacity"; contentEnvelope: string;
+        lifecycle?: "pending" | "waiting_for_capacity" | "running" | "admitting" | "skipped"; contentEnvelope: string;
         replaces?: Readonly<{ id: string; attempt: bigint; contentRevision: bigint }>;
     }>[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    cancelCleanup?: true;
 }>) {
     if (params.invocations.length === 0 || !Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
@@ -663,11 +1116,18 @@ export async function admitWorkflowInvocations(params: Readonly<{
                 throw new WorkflowRunServiceError("invalid_input");
             }
             if (invocation.replaces && (!WorkflowInvocationRecordIdSchema.safeParse(invocation.replaces.id).success
+                || invocation.lifecycle === "running" || invocation.lifecycle === "admitting" || invocation.lifecycle === "skipped"
                 || invocation.replaces.id === invocation.id || invocation.replaces.attempt < 0n
                 || invocation.replaces.attempt >= MAX_DATABASE_BIGINT || invocation.replaces.contentRevision < 0n
                 || invocation.replaces.contentRevision >= MAX_DATABASE_BIGINT)) throw new WorkflowRunServiceError("invalid_input");
         }
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        const inputDeliverable = params.invocations.some(invocation => invocation.lifecycle === "admitting");
+        const publishesChange = params.invocations.some(invocation => invocation.replaces
+            || invocation.lifecycle === "waiting_for_capacity" || invocation.lifecycle === "running");
+        const mode = await loadCurrentWorkflowAccountModeTx(
+            tx, params.accountId, params.accountCurrentness, params.runId, undefined,
+            { includeWatchers: false, includeFollowDestinations: false, includeManagedWakes: inputDeliverable },
+        );
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
         for (const invocation of params.invocations) {
             assertWorkflowStoredEnvelopeOuterForMode({
@@ -688,18 +1148,25 @@ export async function admitWorkflowInvocations(params: Readonly<{
         }
         const current = await tx.automationRun.findFirst({
             where: { id: params.runId, accountId: params.accountId, claimedByMachineId: params.machineId, attempt: params.parentAttempt, assignments: { some: { machineId: params.machineId } }, workflowCustodyState: "pending", workflowCheckpointEnvelope: { not: null } },
-            select: { revision: true, workflowCheckpointEnvelope: true },
+            select: { ...workflowRunMutationRowSelect, workflowCheckpointEnvelope: true, workflowCheckpointEnvelopeBytes: true },
         });
         if (!current) throw new WorkflowRunServiceError("currentness_conflict");
-        const existingRows = await tx.workflowRunInvocation.findMany({ where: { id: { in: invocationIds } }, select: invocationSelect }) as InvocationRow[];
+        const existingRows: InvocationRow[] = [];
+        for (const idChunk of portableQueryChunks({ values: invocationIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            existingRows.push(...await tx.workflowRunInvocation.findMany({ where: { id: { in: [...idChunk] } }, select: invocationSelect }) as InvocationRow[]);
+        }
         if (existingRows.length > 0) {
             const byId = new Map(existingRows.map((row) => [row.id, row]));
-            const previousRows = await tx.workflowRunInvocation.findMany({ where: { runId: params.runId,
-                id: { in: params.invocations.flatMap((item) => item.replaces ? [item.replaces.id] : []) } }, select: invocationSelect }) as InvocationRow[];
+            const replaceIds = params.invocations.flatMap((item) => item.replaces ? [item.replaces.id] : []);
+            const previousRows: InvocationRow[] = [];
+            for (const idChunk of portableQueryChunks({ values: replaceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                previousRows.push(...await tx.workflowRunInvocation.findMany({ where: { runId: params.runId,
+                    id: { in: [...idChunk] } }, select: invocationSelect }) as InvocationRow[]);
+            }
             const previousById = new Map(previousRows.map((row) => [row.id, row]));
             const exact = existingRows.length === params.invocations.length
                 && current.revision === params.expectedRevision + 1
-                && current.workflowCheckpointEnvelope === params.checkpointEnvelope
+                && decodeStoredText(current.workflowCheckpointEnvelope, current.workflowCheckpointEnvelopeBytes) === params.checkpointEnvelope
                 && params.invocations.every((invocation) => {
                     const row = byId.get(invocation.id);
                     return row?.runId === params.runId
@@ -728,52 +1195,145 @@ export async function admitWorkflowInvocations(params: Readonly<{
         }
         if (current.revision !== params.expectedRevision) throw new WorkflowRunServiceError("currentness_conflict");
         const parentIds = [...new Set(params.invocations.map((item) => item.parentRecordId))];
-        const validParents = await tx.workflowRunInvocation.count({ where: { runId: params.runId, id: { in: parentIds } } });
-        if (validParents !== parentIds.length) throw new WorkflowRunServiceError("invalid_input");
         const newSlots = params.invocations.filter((invocation) => !invocation.replaces);
-        const occupiedSlots = newSlots.length === 0 ? 0 : await tx.workflowRunInvocation.count({ where: {
-            runId: params.runId,
-            OR: newSlots.map((invocation) => ({ parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal })),
-        } });
-        if (occupiedSlots !== 0) throw new WorkflowRunServiceError("currentness_conflict");
-        for (const invocation of params.invocations) {
-            if (!invocation.replaces) continue;
-            const previous = await tx.workflowRunInvocation.findFirst({ where: { id: invocation.replaces.id,
-                runId: params.runId, parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal,
-                attempt: invocation.replaces.attempt, contentRevision: invocation.replaces.contentRevision, lifecycle: "waiting_for_review" }, select: invocationSelect }) as InvocationRow | null;
-            if (!previous) throw new WorkflowRunServiceError("currentness_conflict");
-            await assertCurrentWorkflowInvocationTx(tx, previous);
+        const id = workflowRunSqlIdentifier;
+        let validParents = 0;
+        let occupiedSlots = 0;
+        let maxSequenceRaw: number | bigint | null = null;
+        if (parentIds.length + newSlots.length * 2 + 3 <= portableQueryMaxChunkSize({ bindingsPerValue: 1 })) {
+            const occupiedSlotsSql = newSlots.length === 0
+                ? prismaRuntime.sql`0`
+                : prismaRuntime.sql`(SELECT COUNT(*) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId} AND (${prismaRuntime.join(
+                    newSlots.map((invocation) => prismaRuntime.sql`(${id("parentRecordId")} = ${invocation.parentRecordId} AND ${id("memberOrdinal")} = ${invocation.memberOrdinal})`),
+                    " OR ",
+                )}))`;
+            const [admissionChecks] = await tx.$queryRaw<Array<{
+                validParents: number | bigint;
+                occupiedSlots: number | bigint;
+                maxSequence: number | bigint | null;
+            }>>(prismaRuntime.sql`
+                SELECT
+                    (SELECT COUNT(*) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId} AND ${id("id")} IN (${prismaRuntime.join(parentIds)})) AS ${id("validParents")},
+                    ${occupiedSlotsSql} AS ${id("occupiedSlots")},
+                    (SELECT MAX(${id("sequence")}) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId}) AS ${id("maxSequence")}
+            `);
+            validParents = Number(admissionChecks?.validParents ?? 0);
+            occupiedSlots = Number(admissionChecks?.occupiedSlots ?? 0);
+            maxSequenceRaw = admissionChecks?.maxSequence ?? null;
+        } else {
+            for (const parentChunk of portableQueryChunks({ values: parentIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                validParents += await tx.workflowRunInvocation.count({
+                    where: { runId: params.runId, id: { in: [...parentChunk] } },
+                });
+            }
+            for (const slotChunk of portableQueryChunks({ values: newSlots, bindingsPerValue: 2, fixedBindings: 2 })) {
+                const [slotCheck] = await tx.$queryRaw<Array<{ occupiedSlots: number | bigint }>>(prismaRuntime.sql`
+                    SELECT COUNT(*) AS ${id("occupiedSlots")} FROM ${id("WorkflowRunInvocation")}
+                    WHERE ${id("runId")} = ${params.runId} AND (${prismaRuntime.join(
+                        slotChunk.map((invocation) => prismaRuntime.sql`(${id("parentRecordId")} = ${invocation.parentRecordId} AND ${id("memberOrdinal")} = ${invocation.memberOrdinal})`),
+                        " OR ",
+                    )})`);
+                occupiedSlots += Number(slotCheck?.occupiedSlots ?? 0);
+                if (occupiedSlots !== 0) break;
+            }
+            const maxRow = await tx.workflowRunInvocation.aggregate({
+                where: { runId: params.runId },
+                _max: { sequence: true },
+            });
+            maxSequenceRaw = maxRow._max.sequence;
         }
-        const max = await tx.workflowRunInvocation.aggregate({ where: { runId: params.runId }, _max: { sequence: true } });
-        const nextSequence = (max._max.sequence ?? -1n) + 1n;
-        if (nextSequence + BigInt(params.invocations.length) - 1n > MAX_DATABASE_BIGINT
-            || params.invocations.some((invocation, index) => invocation.sequence !== nextSequence + BigInt(index))) {
+        if (validParents !== parentIds.length) throw new WorkflowRunServiceError("invalid_input");
+        if (occupiedSlots !== 0) throw new WorkflowRunServiceError("currentness_conflict");
+        const replacements = params.invocations.filter((invocation) => invocation.replaces !== undefined);
+        const replaceableLifecycle: Prisma.WorkflowRunInvocationWhereInput["lifecycle"] = { in: ["waiting_for_review", "failed"] };
+        if (replacements.length > 0) {
+            const previousRows: InvocationSlotKey[] = [];
+            for (const chunk of portableQueryChunks({ values: replacements, bindingsPerValue: 7, fixedBindings: 2 })) {
+                previousRows.push(...await tx.workflowRunInvocation.findMany({
+                    where: {
+                        runId: params.runId,
+                        OR: chunk.map((invocation) => ({
+                            id: invocation.replaces!.id,
+                            parentRecordId: invocation.parentRecordId,
+                            memberOrdinal: invocation.memberOrdinal,
+                            attempt: invocation.replaces!.attempt,
+                            contentRevision: invocation.replaces!.contentRevision,
+                            lifecycle: replaceableLifecycle,
+                        })),
+                    },
+                    select: { parentRecordId: true, memberOrdinal: true, attempt: true },
+                }));
+            }
+            if (previousRows.length !== replacements.length) throw new WorkflowRunServiceError("currentness_conflict");
+            await assertCurrentWorkflowInvocationsBatchTx(tx, params.runId, previousRows);
+        }
+        const maxSequence = maxSequenceRaw === null || maxSequenceRaw === undefined
+            ? -1n
+            : BigInt(maxSequenceRaw);
+        const nextSequence = maxSequence + 1n;
+        if (params.invocations.some((invocation, index) => invocation.sequence !== nextSequence + BigInt(index))) {
             throw new WorkflowRunServiceError("currentness_conflict");
         }
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
-        const changed = await tx.automationRun.updateMany({ where: { ...workflowInputAdmissionWhere(params), revision: params.expectedRevision }, data: { workflowCheckpointEnvelope: params.checkpointEnvelope, revision: { increment: 1 } } });
+        const deliveryBefore = (publishesChange || inputDeliverable)
+            ? await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current)
+            : null;
+        const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
+        const changed = await tx.automationRun.updateMany({ where: { ...workflowInputAdmissionWhere(params), revision: params.expectedRevision }, data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const created: InvocationRow[] = [];
-        for (const invocation of params.invocations) {
-            if (invocation.replaces) {
-                const superseded = await tx.workflowRunInvocation.updateMany({ where: { id: invocation.replaces.id,
-                    runId: params.runId, parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal,
-                    attempt: invocation.replaces.attempt, contentRevision: invocation.replaces.contentRevision, lifecycle: "waiting_for_review" },
-                    data: { lifecycle: "superseded", contentRevision: { increment: 1 } } });
-                if (superseded.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-            }
-            created.push(await tx.workflowRunInvocation.create({ data: {
-                id: invocation.id,
-                runId: params.runId,
-                sequence: invocation.sequence,
-                parentRecordId: invocation.parentRecordId,
-                memberOrdinal: invocation.memberOrdinal,
-                attempt: invocation.replaces ? invocation.replaces.attempt + 1n : 0n,
-                lifecycle: invocation.lifecycle ?? "pending",
-                contentEnvelope: invocation.contentEnvelope,
-            }, select: invocationSelect }) as InvocationRow);
+        for (const chunk of portableQueryChunks({ values: replacements, bindingsPerValue: 7, fixedBindings: 4 })) {
+            const superseded = await tx.workflowRunInvocation.updateMany({
+                where: {
+                    runId: params.runId,
+                    OR: chunk.map((invocation) => ({
+                        id: invocation.replaces!.id,
+                        parentRecordId: invocation.parentRecordId,
+                        memberOrdinal: invocation.memberOrdinal,
+                        attempt: invocation.replaces!.attempt,
+                        contentRevision: invocation.replaces!.contentRevision,
+                        lifecycle: replaceableLifecycle,
+                    })),
+                },
+                data: { lifecycle: "superseded", contentRevision: { increment: 1 } },
+            });
+            if (superseded.count !== chunk.length) throw new WorkflowRunServiceError("currentness_conflict");
         }
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
+        const now = new Date();
+        const created: InvocationRow[] = params.invocations.map((invocation) => ({
+            id: invocation.id,
+            runId: params.runId,
+            sequence: invocation.sequence,
+            parentRecordId: invocation.parentRecordId,
+            memberOrdinal: invocation.memberOrdinal,
+            attempt: invocation.replaces ? invocation.replaces.attempt + 1n : 0n,
+            contentRevision: 0n,
+            lifecycle: invocation.lifecycle ?? "pending",
+            contentEnvelope: invocation.contentEnvelope,
+            createdAt: now,
+            updatedAt: now,
+        }));
+        for (const chunk of portableQueryChunks({ values: created, bindingsPerValue: 11 })) {
+            await tx.workflowRunInvocation.createMany({ data: [...chunk] });
+        }
+        // Pending allocation is recovery state. A running structure or a
+        // capacity/review change is immediately visible. Direct `admitting`
+        // keeps the exact input-deliverable Session hint and wake.
+        if (publishesChange) {
+            const summaryOrAttentionChanged = replacements.length > 0
+                || created.some((row) => row.lifecycle === "waiting_for_capacity"
+                    || WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some((lifecycle) => lifecycle === row.lifecycle));
+            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, {
+                summaryChanged: summaryOrAttentionChanged,
+                attentionChanged: summaryOrAttentionChanged,
+            }, {
+                prefetchedRun: { ...current, revision: params.expectedRevision + 1 },
+                skipLifecycleAdmission: true,
+            });
+        } else if (inputDeliverable) {
+            await reconcileWorkflowRunAttentionAndHintTx(
+                tx, params.accountId, params.runId, deliveryBefore, true,
+                deliveryBefore ? { ...deliveryBefore, revision: params.expectedRevision + 1 } : null,
+            );
+        }
         return { invocations: created.map(projectInvocation), parentRevision: params.expectedRevision + 1, disposition: "created" as const };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -782,31 +1342,204 @@ export async function admitWorkflowInvocations(params: Readonly<{
     });
 }
 
-/** Workflow identity in shared AutomationRun storage, without disclosing content. */
-export function workflowRunIdentityWhere(params: Readonly<{ accountId: string; runId: string }>): Prisma.AutomationRunWhereInput {
-    return { id: params.runId, accountId: params.accountId, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } };
+function acceptedWorkflowRunWhere(accountId: string): Prisma.AutomationRunWhereInput {
+    return { accountId, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } };
 }
 
-export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string }>) {
-    return await inTx(async (tx) => {
-        const keyCensus = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionInTx(tx, { actorAccountId: params.accountId, runId: params.runId }));
-        const mode = keyCensus.encryptionMode;
-        const row = await tx.automationRun.findFirst({ where: {
-            id: params.runId, accountId: keyCensus.ownerAccountId, workflowCustodyState: { not: null },
-        }, select: workflowRunSelect });
-        if (!row) throw new WorkflowRunServiceError("run_not_found");
-        if (row.workflowAcceptedSnapshotEnvelope === null) throw new WorkflowRunServiceError("content_unavailable");
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: keyCensus.ownerAccountId, runId: params.runId } });
-        if (row.workflowCheckpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowCheckpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: keyCensus.ownerAccountId, runId: params.runId } });
-        if (row.resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: row.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId: params.runId } });
-        const attentionRequired = await tx.automationRun.findFirst({
-            where: { id: params.runId, accountId: keyCensus.ownerAccountId, AND: [workflowRunAttentionWhere()] }, select: { id: true },
-        }) !== null;
+/** Workflow identity in shared AutomationRun storage, without disclosing content. */
+export function workflowRunIdentityWhere(params: Readonly<{ accountId: string; runId: string }>): Prisma.AutomationRunWhereInput {
+    return { id: params.runId, ...acceptedWorkflowRunWhere(params.accountId) };
+}
+
+/** Projects existence only for Sessions already admitted to the Account's runtime snapshot. */
+export async function readWorkflowOriginSessionBindingsInTx(
+    tx: Tx,
+    params: Readonly<{ accountId: string; sessionIds: readonly string[] }>,
+): Promise<ReadonlySet<string>> {
+    const rows = await tx.session.findMany({
+        where: { id: { in: [...params.sessionIds] }, accountId: params.accountId,
+            originatedWorkflowRuns: { some: acceptedWorkflowRunWhere(params.accountId) } },
+        select: { id: true },
+    });
+    return new Set(rows.map(row => row.id));
+}
+
+/** Projects the context admitted for this live Run and verified Machine installation. */
+export async function resolveAssignedWorkflowRunCredentialContext(input: Readonly<{
+    accountId: string;
+    installationId: string;
+    workflowRunId: string;
+}>) {
+    const run = await db.automationRun.findFirst({
+        where: {
+            ...workflowRunIdentityWhere({ accountId: input.accountId, runId: input.workflowRunId }),
+            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+            assignments: { some: { admittedMachineInstallationId: input.installationId } },
+        },
+        select: { originSessionId: true, visibleTeamId: true },
+    });
+    return run ? { ok: true as const, ...run } : { ok: false as const, code: 'run_not_found' as const };
+}
+
+/** Control observes only the Run token and, when requested, the original root. */
+export async function getWorkflowRunControl(params: Readonly<{ accountId: string; runId: string; projection: 'control' | 'revision' }>) {
+    return inReadSnapshot(async tx => {
+        const { run: parent, ownerAccountId, encryptionMode } = await withWorkflowRunAccess(() => readWorkflowRunControlAccessInTx(tx,
+            { actorAccountId: params.accountId, runId: params.runId, requireAcceptedSnapshot: true }, { state: true, revision: true }));
+        const run = { state: parent.state, revision: parent.revision };
+        if (params.projection === 'revision') return { run };
         const root = await tx.workflowRunInvocation.findFirst({ where: { runId: params.runId,
             parentRecordId: null, sequence: 0n, memberOrdinal: 0n, attempt: 0n }, select: invocationSelect });
-        return { run: projectRun({ ...row, attentionRequired } as WorkflowRunRow), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope: row.workflowCheckpointEnvelope, resultEnvelope: row.resultEnvelope, keyCensus,
-            rootProgress: projectWorkflowRootProgress(root, keyCensus) };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-get-run" });
+        return { run, rootProgress: projectWorkflowInvocationProgress(root, { runId: params.runId, ownerAccountId, encryptionMode }) };
+    }, { transactionClass: 'workflow-get-run-control' });
+}
+
+const preExecutionFailureSelect = {
+    state: true, automationId: true, errorCode: true, errorMessage: true, workflowAcceptedSnapshotEnvelope: true,
+} satisfies Prisma.AutomationRunSelect;
+
+function refuseExactPreExecutionFailure(
+    row: Prisma.AutomationRunGetPayload<{ select: typeof preExecutionFailureSelect }>,
+    keyCensus: Pick<WorkflowRunRecipientCensusResponseV1, 'ownerAccountId' | 'encryptionMode'>,
+    accountId: string,
+) {
+    if (accountId !== keyCensus.ownerAccountId || row.state !== 'failed'
+        || row.workflowAcceptedSnapshotEnvelope !== null || row.automationId === null || row.errorCode !== 'target_unavailable') return;
+    const envelope = parseAutomationRunFailureDetailStoredEnvelopeV1(row.errorMessage);
+    const validEnvelope = envelope !== null && validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1({
+        mode: keyCensus.encryptionMode, envelope,
+    }).kind === 'available';
+    throw new WorkflowRunServiceError(row.errorCode, {
+        automationId: row.automationId, envelope: validEnvelope ? row.errorMessage : null,
+    });
+}
+
+async function readPlainWorkflowRunUsageSummaryInTx(
+    tx: Tx,
+    params: Readonly<{ accountId: string; runId: string }>,
+): Promise<WorkflowUsageV1 | undefined> {
+    const usageAccumulator = createWorkflowRunUsageAccumulatorV1();
+    let pageAfterSequence: bigint | null = null;
+    let pageAfterId: string | null = null;
+    for (;;) {
+        const rows: ReadonlyArray<Readonly<{
+            id: string;
+            sequence: bigint;
+            parentRecordId: string | null;
+            memberOrdinal: bigint;
+            attempt: bigint;
+            contentEnvelope: string;
+        }>> = await tx.workflowRunInvocation.findMany({
+            where: {
+                runId: params.runId,
+                ...(pageAfterSequence !== null && pageAfterId
+                    ? { OR: [{ sequence: { gt: pageAfterSequence } }, { sequence: pageAfterSequence, id: { gt: pageAfterId } }] }
+                    : {}),
+            },
+            orderBy: [{ sequence: "asc" }, { id: "asc" }],
+            take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS + 1,
+            select: { id: true, sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentEnvelope: true },
+        });
+        const candidates = rows.slice(0, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
+        for (const row of candidates) {
+            const envelope = parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope);
+            if (!envelope) return undefined;
+            const opened = openWorkflowProgressStoredEnvelopeV1({
+                mode: "plain",
+                binding: {
+                    v: 1,
+                    purpose: "invocation_progress",
+                    accountId: params.accountId,
+                    runId: params.runId,
+                    recordId: row.id,
+                    sequence: row.sequence.toString(),
+                    parentRecordId: row.parentRecordId,
+                    memberOrdinal: row.memberOrdinal.toString(),
+                    attempt: row.attempt.toString(),
+                },
+                envelope,
+            });
+            if (opened.kind !== "available") return undefined;
+            usageAccumulator.add(opened.content);
+        }
+        if (rows.length <= WORKFLOW_PAGE_DATABASE_BATCH_ROWS) break;
+        const last = candidates.at(-1);
+        if (!last) break;
+        pageAfterSequence = last.sequence;
+        pageAfterId = last.id;
+    }
+    return usageAccumulator.read();
+}
+
+export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string; includeUsage?: boolean }>) {
+    return await inReadSnapshot(async (tx) => {
+        const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
+            { actorAccountId: params.accountId, runId: params.runId }, { ...workflowRunSelect, errorMessage: true }));
+        const mode = keyCensus.encryptionMode;
+        if (row.workflowAcceptedSnapshotEnvelope === null) {
+            refuseExactPreExecutionFailure(row, keyCensus, params.accountId);
+            if (row.errorCode === "requester_custody_unavailable") throw new WorkflowRunServiceError(row.errorCode);
+            throw new WorkflowRunServiceError(row.workflowCustodyState === "pending" ? "custody_pending" : "content_unavailable");
+        }
+        const checkpointEnvelope = decodeStoredText(row.workflowCheckpointEnvelope, row.workflowCheckpointEnvelopeBytes);
+        const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId: params.runId } });
+        const hasInvocations = row.workflowInvocations.length > 0;
+        const progress = hasInvocations
+            ? await readWorkflowRunProjectionProgressInTx(tx, [row], "held")
+            : {
+                attentionIds: new Set<string>(),
+                rootsByRunId: new Map<string, WorkflowRunRootProgressRow>(),
+                heldByRunId: new Map<string, InvocationRow>(),
+                approvalHoldsByRunId: new Map<string, readonly ApprovalHoldSummary[]>(),
+            };
+        const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, [row]);
+        const usageSummary = params.includeUsage === true && mode === "plain" && hasInvocations
+            ? await readPlainWorkflowRunUsageSummaryInTx(tx, { accountId: keyCensus.ownerAccountId, runId: params.runId })
+            : undefined;
+        const runBase = projectRun({
+            ...(row as WorkflowRunProjectionRow),
+            invocationAttentionRequired: progress.attentionIds.has(row.id),
+            frontierContinuationAvailable: continuation.has(row.id),
+        }, params.accountId);
+        const run = usageSummary === undefined ? runBase : { ...runBase, usageSummary };
+        return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
+            rootProgress: projectWorkflowInvocationProgress(progress.rootsByRunId.get(row.id), keyCensus),
+            heldProgress: projectWorkflowHeldProgress(progress.heldByRunId.get(row.id), progress.approvalHoldsByRunId.get(row.id) ?? [], keyCensus) };
+    }, { transactionClass: "workflow-get-run" });
+}
+
+/** Acknowledge only the owner's exact presented failure, without advancing operational revision or lifecycle. */
+export async function setWorkflowRunReadState(params: Readonly<{ accountId: string; runId: string; revision: number; failedAt: string }>) {
+    return inTx(async tx => {
+        const access = await resolveWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
+        if (access.ownerAccountId !== params.accountId) throw new WorkflowRunServiceError('run_access_denied');
+        await acquireWorkflowRunOwnerPublicationLocksInTx(tx, params);
+        const row = await tx.automationRun.findFirst({ where: workflowRunIdentityWhere(params),
+            select: { ...workflowRunSummaryTargetSelect, state: true, revision: true, finishedAt: true, attentionSeenFailureAt: true, updatedAt: true } });
+        if (!row) throw new WorkflowRunServiceError('run_not_found');
+        if (row.state !== 'failed' || row.finishedAt === null || row.finishedAt.toISOString() !== params.failedAt) {
+            throw new WorkflowRunServiceError('currentness_conflict');
+        }
+        if (row.attentionSeenFailureAt?.getTime() === row.finishedAt.getTime()) {
+            return { runId: params.runId, attentionSeenFailureAt: row.attentionSeenFailureAt.toISOString() };
+        }
+        if (row.revision !== params.revision) throw new WorkflowRunServiceError('currentness_conflict');
+        const changed = await tx.automationRun.updateMany({
+            where: { ...workflowRunIdentityWhere(params), state: 'failed', revision: params.revision, finishedAt: row.finishedAt },
+            data: { attentionSeenFailureAt: row.finishedAt, updatedAt: row.updatedAt },
+        });
+        if (changed.count !== 1) throw new WorkflowRunServiceError('currentness_conflict');
+        // Seen changes only this owner's notice, flipping workflowRunFailureUnseen and attention
+        // membership. The operational publication path also admits lifecycle Automations and
+        // changes delivery revisions, so it does not own this write.
+        await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
+            summary: workflowRunSummaryTarget(row), attentionChanged: true,
+        });
+        return { runId: params.runId, attentionSeenFailureAt: row.finishedAt.toISOString() };
+    }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-run-read-state' });
 }
 
 type PageOptions = Readonly<{ cursor?: string; limit?: number; pageByteLimit: number }>;
@@ -821,7 +1554,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
-    type RawDeliveryCandidate = Readonly<{ row: WorkflowRunFullRow; attentionRequired: boolean }>;
+    type RawDeliveryCandidate = Readonly<{ row: WorkflowRunFullRow; invocationAttentionRequired: boolean; frontierContinuationAvailable: boolean }>;
     const rawPage = await inReadSnapshot(async (tx) => {
         const session = await tx.session.findFirst({ where: { id: params.originSessionId, accountId: params.accountId }, select: { id: true } });
         if (!session) throw new WorkflowRunServiceError("run_not_found");
@@ -834,8 +1567,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
             const batchSize = Math.min(wanted - collected.length, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
             const rows = await tx.automationRun.findMany({
                 where: {
-                    accountId: params.accountId, originSessionId: params.originSessionId,
-                    workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null },
+                    ...acceptedWorkflowRunWhere(params.accountId), originSessionId: params.originSessionId,
                     OR: [
                         { originDeliveryAckRevision: { not: null }, revision: { gt: tx.automationRun.fields.originDeliveryAckRevision } },
                         { workflowInvocations: { some: { lifecycle: { in: [...ORIGIN_INPUT_CANDIDATE_LIFECYCLES] } } } },
@@ -848,11 +1580,10 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
                 select: { ...workflowRunSelect, workflowInvocations: { where: { lifecycle: { in: [...ORIGIN_INPUT_CANDIDATE_LIFECYCLES] } }, take: 1, select: { id: true } } },
             }) as WorkflowRunFullRow[];
             const candidates = rows.slice(0, batchSize);
-            const attentionIds = new Set(candidates.length === 0 ? [] : (await tx.automationRun.findMany({
-                where: { accountId: params.accountId, id: { in: candidates.map((row) => row.id) }, AND: [workflowRunAttentionWhere()] }, select: { id: true },
-            })).map((row) => row.id));
+            const attentionIds = await readWorkflowRunInvocationAttentionInTx(tx, candidates.map(row => row.id));
+            const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidates);
             const batchHasMore = rows.length > batchSize;
-            collected.push(...candidates.map(row => ({ row, attentionRequired: attentionIds.has(row.id) })));
+            collected.push(...candidates.map(row => ({ row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id) })));
             if (collected.length >= wanted || !batchHasMore) return { mode, candidates: collected, hasMore: batchHasMore };
             const last = candidates.at(-1);
             if (!last) return { mode, candidates: collected, hasMore: false };
@@ -861,13 +1592,15 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
         }
     }, { transactionClass: "workflow-pull-run-origin-delivery" });
     type DeliverySnapshot = { run: WorkflowRunSummaryV1; acceptedEnvelope: string; checkpointEnvelope: string | null; resultEnvelope: string | null; invocations: never[]; hasOriginInputCandidates: boolean };
-    const snapshots: DeliverySnapshot[] = rawPage.candidates.map(({ row, attentionRequired }) => {
+    const snapshots: DeliverySnapshot[] = rawPage.candidates.map(({ row, invocationAttentionRequired, frontierContinuationAvailable }) => {
+        const checkpointEnvelope = decodeStoredText(row.workflowCheckpointEnvelope, row.workflowCheckpointEnvelopeBytes);
+        const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
         assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope!, mode: rawPage.mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: row.id } });
-        if (row.workflowCheckpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowCheckpointEnvelope, mode: rawPage.mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: row.id } });
-        if (row.resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: row.resultEnvelope, mode: rawPage.mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: row.id } });
+        if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode: rawPage.mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: row.id } });
+        if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode: rawPage.mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: row.id } });
         // Candidate progress uses the existing byte-paged invocation owner, so even
         // a Run with many valid parallel inputs never exceeds a grouped snapshot page.
-        return { run: projectRun({ ...row, attentionRequired } as WorkflowRunRow), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!, checkpointEnvelope: row.workflowCheckpointEnvelope, resultEnvelope: row.resultEnvelope, invocations: [], hasOriginInputCandidates: row.workflowInvocations.length > 0 };
+        return { run: projectRun({ ...row, invocationAttentionRequired, frontierContinuationAvailable }, params.accountId), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!, checkpointEnvelope, resultEnvelope, invocations: [], hasOriginInputCandidates: row.workflowInvocations.length > 0 };
     });
     const cursorFor = (snapshot: DeliverySnapshot) => encodeKeysetCursorV1({ queryKey, parts: [snapshot.run.createdAt, snapshot.run.id] });
     const bounded = appendBoundedPage({ existing: [], existingBytes: 2, candidates: snapshots,
@@ -935,53 +1668,179 @@ export function appendBoundedPage<T>(params: Readonly<{
     return { rows: kept, bytes, shortened: false };
 }
 
+/** Direct Runs have one frozen Machine. An Automation's candidates become a placement on claim. */
+function workflowRunPlacementWhere(machineId: string): Prisma.AutomationRunWhereInput {
+    return {
+        assignments: { some: { machineId } },
+        OR: [{ originKind: "direct" }, { claimedByMachineId: machineId }],
+    };
+}
+
+/** List only active foreign Runs placed on the exact Machine this Account owns. */
+export async function listMachineControlWorkflowRuns(params: PageOptions & Readonly<{ accountId: string; machineId?: string }>) {
+    const { accountId, machineId } = params;
+    if (!machineId) throw new WorkflowRunServiceError("invalid_input");
+    const queryKey = JSON.stringify({ projection: "machine_control", accountId, machineId });
+    const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
+    const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
+    const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
+    if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
+    const empty = { projection: "machine_control" as const, runs: [], metadataByRunId: {}, machineRuns: [] };
+    return inReadSnapshot(async tx => {
+        if (!await isMachineOwnedByAccountInTx(tx, { actorAccountId: accountId, machineId })) return empty;
+        const limit = Math.min(params.limit ?? WORKFLOW_PAGE_DATABASE_BATCH_ROWS, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
+        const rows = await tx.automationRun.findMany({
+            where: {
+                ...workflowRunPlacementWhere(machineId),
+                accountId: { not: accountId },
+                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                ...(afterDate && afterId ? { AND: [{ OR: [
+                    { createdAt: { lt: new Date(afterDate) } },
+                    { createdAt: new Date(afterDate), id: { lt: afterId } },
+                ] }] } : {}),
+            },
+            select: { id: true, accountId: true, createdAt: true, state: true },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: limit + 1,
+        });
+        const cursorFor = (row: typeof rows[number]) =>
+            encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] });
+        const project = (row: typeof rows[number]) =>
+            ({ id: row.id, ownerAccountId: row.accountId, createdAt: row.createdAt.toISOString(), state: row.state });
+        const page = appendBoundedPage({
+            existing: [], existingBytes: 2, candidates: rows.slice(0, limit), byteLimit: params.pageByteLimit,
+            serializeMembers: row => [JSON.stringify(project(row))], emptyPage: nextCursor => ({ ...empty, nextCursor }),
+            nextCursorFor: cursorFor, hasMoreAfter: index => index + 1 < rows.length,
+        });
+        const last = page.rows.at(-1);
+        return { ...empty, machineRuns: page.rows.map(project),
+            ...(last && page.rows.length < rows.length ? { nextCursor: cursorFor(last) } : {}) };
+    }, { transactionClass: "workflow-list-runs" });
+}
+
 /** Every collection filter narrows the same owner-or-live-Team audience. */
 export type WorkflowRunCallerScope = Readonly<{ accountId: string; sourceArtifactId?: string }>;
-async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerScope): Promise<Prisma.AutomationRunWhereInput> {
-    const visibility = await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
-        actorAccountId: scope.accountId, ...(scope.sourceArtifactId ? { sourceArtifactIds: [scope.sourceArtifactId] } : {}),
+async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerScope & Readonly<{
+    runId?: string; runIds?: readonly string[]; sourceArtifactIds?: string[];
+}>): Promise<Prisma.AutomationRunWhereInput> {
+    const sourceWhere = scope.sourceArtifactIds === undefined
+        ? (scope.sourceArtifactId ? { sourceArtifactId: scope.sourceArtifactId } : {})
+        : { sourceArtifactId: { in: scope.sourceArtifactIds } };
+    let sourceArtifactIds = scope.sourceArtifactIds ?? (scope.sourceArtifactId ? [scope.sourceArtifactId] : undefined);
+    if ((scope.runId || scope.runIds !== undefined) && sourceArtifactIds?.length !== 0) {
+        // Discover only the exact selection's source facts. This is not access
+        // admission: the same live Team/source owner below decides which
+        // selected Runs the actor may observe.
+        const selectedSources = new Set<string>();
+        const runIdChunks = scope.runIds === undefined
+            ? [undefined]
+            : portableQueryChunks({ values: [...new Set(scope.runIds)], bindingsPerValue: 1, fixedBindings: 6 });
+        for (const runIdChunk of runIdChunks) {
+            const selected = await tx.automationRun.findMany({ where: {
+                workflowCustodyState: { not: null },
+                ...(scope.runId ? { id: scope.runId } : {}),
+                ...(runIdChunk ? { AND: [{ id: { in: [...runIdChunk] } }] } : {}),
+                ...sourceWhere,
+                NOT: { accountId: scope.accountId },
+            }, select: { sourceArtifactId: true } });
+            for (const run of selected) {
+                if (run.sourceArtifactId) selectedSources.add(run.sourceArtifactId);
+            }
+        }
+        sourceArtifactIds = [...selectedSources];
+    }
+    const visibility = sourceArtifactIds?.length === 0 ? [] : await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
+        actorAccountId: scope.accountId, ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds }),
     }));
-    return { ...(scope.sourceArtifactId ? { sourceArtifactId: scope.sourceArtifactId } : {}), OR: [
+    const sourcesByTeam = new Map<string, string[]>();
+    for (const entry of visibility) {
+        for (const teamId of entry.visibleTeamIds) {
+            const sources = sourcesByTeam.get(teamId);
+            if (sources) sources.push(entry.sourceArtifactId);
+            else sourcesByTeam.set(teamId, [entry.sourceArtifactId]);
+        }
+    }
+    return { ...sourceWhere, OR: [
         { accountId: scope.accountId },
-        ...visibility.map(scope => ({ sourceArtifactId: scope.sourceArtifactId, visibleTeamId: { in: [...scope.visibleTeamIds] } })),
+        ...[...sourcesByTeam].map(([visibleTeamId, sources]) => ({ visibleTeamId, sourceArtifactId: { in: sources } })),
     ] };
+}
+
+/** A summarized row ships its display summary in place of the snapshot; other rows keep the snapshot slot (null when absent). */
+function shipsAcceptedEnvelope(row: Readonly<{ workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null }>): boolean {
+    return row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null;
+}
+
+/** SQL adaptation of `workflowActivityDisplayRunIdsV1`: only terminal Runs with `finishedAt` or activity-eligible lifecycle triggers produce Events. */
+function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
+    return {
+        OR: [
+            { state: { in: [...AUTOMATION_RUN_TERMINAL_STATES] }, finishedAt: { not: null } },
+            { originKind: "automation", causeKind: "trigger", causeTriggerKind: { in: [...WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1] } },
+        ],
+    };
 }
 
 export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
+    starter?: WorkflowRunListRequestV1['starter'];
+    subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runIds?: readonly string[];
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
-    originSessionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; machineId?: string; sourceArtifactId?: string;
-    projection?: "membership";
+    includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
+    originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
+    sourceArtifactIds?: readonly string[];
+    projection?: "membership" | "activity";
 }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) throw new WorkflowRunServiceError("invalid_input");
     const membershipOnly = params.projection === "membership";
-    if (membershipOnly) {
-        const { accountId: _accountId, pageByteLimit: _pageByteLimit, ...request } = params;
+    const activity = params.projection === "activity";
+    const publicSelection = membershipOnly || activity;
+    const includeHeld = !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
+    // A row reads its sealed display summary; the frozen program travels only
+    // to pages that name authored steps, or for Runs admitted before summaries.
+    const programRequired = !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
+    const { subjectIndex: subject } = params;
+    if (publicSelection) {
+        const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex, ...request } = params;
         if (!WorkflowRunListRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
     }
     // The exact-Run selection is part of the cursor binding like every other
     // filter, so a cursor minted for a collection page cannot be replayed as
     // an exact read or vice versa. The lookup itself stays the lean list
     // projection with exact opaque accepted/root sidecars, uniform keyset
-    // pagination. Only attention pages add the first held invocation; no history or usage reads.
+    // pagination. Exact-ID and attention pages include the same held projection as detail.
     // Destinations remain private; the Action owner filters opened snapshots.
     // Bind its selection to the same storage cursor to reject cross-filter replay.
-    const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null, runId: params.runId ?? null,
+    const sourceArtifactIds = params.sourceArtifactIds === undefined ? undefined
+        : params.sourceArtifactId === undefined ? [...new Set(params.sourceArtifactIds)].sort()
+            : params.sourceArtifactIds.includes(params.sourceArtifactId) ? [params.sourceArtifactId] : [];
+    const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
+        ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds: computeCanonicalDomainSeparatedDigest("workflow-run-list-sources-v1", sourceArtifactIds) }),
+        runId: params.runId ?? null,
         runIds: params.runIds ? [...params.runIds].sort() : null, invocationProvenance: params.invocationProvenance ?? null,
         origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
-        ...(membershipOnly ? { projection: params.projection } : {}) });
+        ...(params.triggerId ? { triggerId: params.triggerId } : {}),
+        ...(params.starter ? { starter: params.starter } : {}),
+        ...(params.includeActiveWaits ? { includeActiveWaits: true } : {}),
+        ...(subject ? { subjectKey: subject.subjectKey } : {}),
+        ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
+        ...(publicSelection ? { projection: params.projection } : {}) });
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
-    const captureBatch = async (tx: Tx, pageAfterDate: string | null, pageAfterId: string | null, remaining: number) => {
+    const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
+        readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
+        pageAfterDate: string | null, pageAfterId: string | null, remaining: number) => {
         const batchSize = Math.min(remaining, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
-        const callerScope = await workflowRunCallerScopeWhereTx(tx, params);
         const additionalWhere: Prisma.AutomationRunWhereInput[] = [];
         if (params.runIds) additionalWhere.push({ id: { in: [...params.runIds] } });
         if (params.attention === "required") {
-            additionalWhere.push(workflowRunAttentionWhere());
+            additionalWhere.push(workflowRunAttentionWhere(params.accountId));
+        }
+        if (activity) {
+            additionalWhere.push(workflowRunActivityWhere());
         }
         if (pageAfterDate && pageAfterId) {
             additionalWhere.push({
@@ -994,109 +1853,127 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const rows = await tx.automationRun.findMany({
             where: {
                 ...callerScope,
+                ...subject,
+                ...(params.starter === "current_account" ? { accountId: params.accountId } : {}),
                 workflowCustodyState: { not: null },
                 ...(params.runId ? { id: params.runId } : {}),
                 ...(params.origin ? { originKind: params.origin } : {}),
                 ...(params.states ? { state: { in: [...params.states] } } : {}),
                 ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
+                ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
                 ...(params.automationId ? { automationId: params.automationId } : {}),
+                ...(params.triggerId ? { triggerId: params.triggerId } : {}),
                 ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
                 ...(additionalWhere.length > 0 ? { AND: additionalWhere } : {}),
             },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: batchSize + 1,
-            select: membershipOnly ? { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false } : workflowRunListSelect,
+            select: publicSelection ? { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false }
+                : programRequired ? workflowRunListSelect
+                : { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false, workflowDisplaySummaryEnvelope: true },
         }) as WorkflowRunListCapturedRow[];
-        const candidateRows = rows.slice(0, batchSize);
-        const roots = membershipOnly || candidateRows.length === 0 ? [] : await tx.workflowRunInvocation.findMany({
-            where: { runId: { in: candidateRows.map((row) => row.id) }, parentRecordId: null,
-                sequence: 0n, memberOrdinal: 0n, attempt: 0n }, select: invocationSelect,
+        const pageRows = rows.slice(0, batchSize);
+        const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
+            projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;
+        // Activity fetches display content only for Event Runs in the membership page.
+        const displayCandidateIds = displayIds === null ? null : pageRows.filter(row => displayIds.has(row.id)).map(row => row.id);
+        const displayRows = displayCandidateIds === null ? null : displayCandidateIds.length === 0 ? [] : await tx.automationRun.findMany({
+            where: { id: { in: displayCandidateIds } },
+            select: { id: true, workflowDisplaySummaryEnvelope: true },
         });
-        // One bounded relation per visible page member, matching the Inbox's first-hold intent.
-        // Keep the ordinary execution-exists relation independent of attention membership.
-        const heldRuns = membershipOnly || params.attention !== "required" || candidateRows.length === 0 ? [] : await tx.automationRun.findMany({
-            where: { id: { in: candidateRows.map(row => row.id) } },
-            select: { id: true, workflowInvocations: { where: { lifecycle: "waiting_for_review" },
-                orderBy: { sequence: "asc" }, take: 1, select: invocationSelect } },
-        });
+        const displayById = displayRows === null ? null : new Map(displayRows.map(row => [row.id, row.workflowDisplaySummaryEnvelope]));
+        const displayCandidates = displayById === null ? pageRows
+            : pageRows.map(row => ({ ...row, workflowDisplaySummaryEnvelope: displayById.get(row.id) }));
+        const privateRows = displayById === null ? displayCandidates : displayCandidates.filter(row => displayById.has(row.id));
+        // Runs admitted before display summaries list from their accepted snapshot.
+        const summaryless = membershipOnly || programRequired ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
+        const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
+            where: { id: { in: summaryless.map(row => row.id) } }, select: { id: true, workflowAcceptedSnapshotEnvelope: true },
+        })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
+        const candidateRows = snapshots === null ? displayCandidates
+            : displayCandidates.map(row => snapshots.has(row.id) ? { ...row, workflowAcceptedSnapshotEnvelope: snapshots.get(row.id) ?? null } : row);
         const candidateIds = new Set(candidateRows.map(row => row.id));
         const selectedReferences = params.invocationProvenance?.filter(ref => candidateIds.has(ref.runId)
             && ref.invocationRecordIds.length > 0) ?? [];
-        // This is one exact-index query over visible page members, never a history traversal.
-        const selectedInvocations = selectedReferences.length === 0 ? [] : await tx.workflowRunInvocation.findMany({
-            where: { OR: selectedReferences.map(ref => ({ runId: ref.runId, id: { in: [...ref.invocationRecordIds] } })) },
-            select: invocationSelect,
+        const activeRunIds = params.includeActiveWaits
+            ? candidateRows.filter(row => !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)).map(row => row.id) : [];
+        const invocationSelections: Prisma.WorkflowRunInvocationWhereInput[] = selectedReferences.map(ref =>
+            ({ runId: ref.runId, id: { in: [...ref.invocationRecordIds] } }));
+        if (activeRunIds.length > 0) invocationSelections.push({
+            runId: { in: activeRunIds }, lifecycle: "waiting_for_review",
         });
-        // Cards read this lean fact. Reuse the
-        // membership already selected by an attention-filtered query;
-        // otherwise batch the same predicate over this page's exact ids.
-        const attentionIds = new Set(params.attention === "required"
-            ? candidateRows.map((row) => row.id)
-            : candidateRows.length === 0 ? [] : (await tx.automationRun.findMany({
-                where: { ...callerScope, id: { in: candidateRows.map((row) => row.id) }, AND: [workflowRunAttentionWhere()] },
-                select: { id: true },
-            })).map((row) => row.id));
-        const pageKeys = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionsInTx(tx, {
-            actorAccountId: params.accountId, runIds: candidateRows.map(candidate => candidate.id),
-        }));
-        return { candidateRows, roots, heldRuns, selectedInvocations, attentionIds, pageKeys, batchHasMore: rows.length > batchSize };
+        const [progress, selectedInvocations, continuation, pageKeys] = await Promise.all([
+            readWorkflowRunProjectionProgressInTx(tx, candidateRows,
+                publicSelection ? "membership" : includeHeld ? "held" : "root"),
+            // Read only exact requested rows and parked reviews for the admitted page.
+            invocationSelections.length === 0 ? Promise.resolve([]) : tx.workflowRunInvocation.findMany({
+                where: { OR: invocationSelections },
+                select: invocationSelect,
+            }),
+            readWorkflowRunFrontierContinuationsInTx(tx, candidateRows),
+            readPageKeys && privateRows.length > 0
+                ? withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : Promise.resolve(null),
+        ]);
+        return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
     };
-    // Exact page bytes depend on validation. Keep the existing incremental
-    // fetch boundary while the canonical helper releases capture before CPU
-    // work and readmits the completed page through a fresh coherent snapshot.
-    const page = await readSnapshotWithCurrentAdmission({
-        capture: tx => captureBatch(tx, afterDate, afterId, params.limit ?? Number.POSITIVE_INFINITY),
-        materialize: async firstBatch => {
-            const wanted = params.limit ?? Number.POSITIVE_INFINITY;
+    // Exact page bytes depend on validation. Capture request visibility once,
+    // then acquire further SQL pages under the same admitted authority while
+    // retaining validation and response-byte accounting outside the snapshot.
+    const wanted = params.limit ?? (params.runIds ? params.runIds.length : WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
+    const page = await captureReadSnapshot({
+        capture: async tx => {
+            // Public membership consumes the captured access scope, not private key readiness.
+            const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(params.accountId);
+            const callerScope = await workflowRunCallerScopeWhereTx(tx, { ...params, sourceArtifactIds });
+            return { callerScope, readPageKeys,
+                batch: await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted) };
+        },
+        materialize: async ({ callerScope, readPageKeys, batch: firstBatch }) => {
             let pageAfterDate = afterDate;
             let pageAfterId = afterId;
-            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; keyCensus: WorkflowRunRecipientCensusResponseV1;
+            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
                 invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }>;
-                heldProgress: { index: ReturnType<typeof projectInvocation>; contentEnvelope: string } | null;
-                rootProgress: { index: ReturnType<typeof projectInvocation>; contentEnvelope: string } | null }> = [];
+                heldProgress: ReturnType<typeof projectWorkflowHeldProgress>;
+                rootProgress: ReturnType<typeof projectWorkflowInvocationProgress> }> = [];
             let collectedBytes = 2;
             let captured = firstBatch;
             for (;;) {
-                const { candidateRows, roots, heldRuns, selectedInvocations, attentionIds, pageKeys, batchHasMore } = captured;
+                const { candidateRows, rootsByRunId, heldByRunId, approvalHoldsByRunId, selectedInvocations, attentionIds, continuation, pageKeys, batchHasMore } = captured;
                 const { candidates, bounded } = await timeWebLatencyPhase('workflow.list.materialize', () => {
-                    const rootsByRunId = new Map(roots.map(row => [row.runId, row]));
-                    const heldByRunId = new Map(heldRuns.map(row => [row.id, row.workflowInvocations[0]]));
+                    const invocationRowsByRunId = new Map<string, InvocationRow[]>();
+                    for (const invocation of selectedInvocations) {
+                        const rows = invocationRowsByRunId.get(invocation.runId);
+                        if (rows) rows.push(invocation);
+                        else invocationRowsByRunId.set(invocation.runId, [invocation]);
+                    }
                     const candidates = candidateRows.map((candidate) => {
-                        const keyCensus = pageKeys.get(candidate.id);
+                        const keyCensus = pageKeys?.get(candidate.id);
+                        if (membershipOnly || (activity && !keyCensus)) return {
+                            ...candidate, frontierContinuationAvailable: continuation.has(candidate.id), invocationAttentionRequired: attentionIds.has(candidate.id),
+                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] };
                         if (!keyCensus) throw new WorkflowRunServiceError("run_not_found");
                         const root = rootsByRunId.get(candidate.id);
-                        const rootProgress = projectWorkflowRootProgress(root, keyCensus);
-                        const projectPrivateInvocation = (row: (typeof selectedInvocations)[number]) => {
+                        const rootProgress = projectWorkflowInvocationProgress(root, keyCensus);
+                        const invocationProgress = (invocationRowsByRunId.get(candidate.id) ?? []).flatMap(row => {
+                            const progress = projectWorkflowInvocationProgress(row, keyCensus);
+                            return progress ? [progress] : [];
+                        });
+                        const heldProgress = projectWorkflowHeldProgress(heldByRunId.get(candidate.id), approvalHoldsByRunId.get(candidate.id) ?? [], keyCensus);
+                        const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,
+                            workflowDisplaySummaryEnvelope: candidate.workflowDisplaySummaryEnvelope ?? null,
+                            invocationAttentionRequired: attentionIds.has(candidate.id), frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress };
+                        const readable = (raw: string | null, purpose: "accepted_snapshot" | "display_summary") => {
+                            if (raw === null) return null;
                             try {
-                                assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode: keyCensus.encryptionMode,
-                                    binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: row.runId,
-                                        recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId,
-                                        memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
-                                return { index: projectInvocation(row), contentEnvelope: row.contentEnvelope };
+                                assertWorkflowStoredEnvelopeOuterForMode({ raw, mode: keyCensus.encryptionMode,
+                                    binding: { v: 1, purpose, accountId: keyCensus.ownerAccountId, runId: row.id } });
+                                return raw;
                             } catch (error) {
                                 if (!(error instanceof WorkflowStoredContentError)) throw error;
                                 return null;
                             }
                         };
-                        const invocationProgress = selectedInvocations.filter(row => row.runId === candidate.id).flatMap(row => {
-                            const progress = projectPrivateInvocation(row);
-                            return progress ? [progress] : [];
-                        });
-                        const held = heldByRunId.get(candidate.id);
-                        const heldProgress = held ? projectPrivateInvocation(held) : null;
-                        const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,
-                            attentionRequired: attentionIds.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress };
-                        if (membershipOnly || row.workflowAcceptedSnapshotEnvelope === null) return row;
-                        try {
-                            assertWorkflowStoredEnvelopeOuterForMode({
-                                raw: row.workflowAcceptedSnapshotEnvelope,
-                                mode: keyCensus.encryptionMode,
-                                binding: { v: 1, purpose: "accepted_snapshot", accountId: keyCensus.ownerAccountId, runId: row.id },
-                            });
-                            return row;
-                        } catch (error) {
-                            if (!(error instanceof WorkflowStoredContentError)) throw error;
-                            return { ...row, workflowAcceptedSnapshotEnvelope: null };
-                        }
+                        return { ...row, workflowAcceptedSnapshotEnvelope: readable(row.workflowAcceptedSnapshotEnvelope, "accepted_snapshot"),
+                            workflowDisplaySummaryEnvelope: readable(row.workflowDisplaySummaryEnvelope, "display_summary") };
                     });
                     const bounded = appendBoundedPage({
                         existing: collected,
@@ -1105,18 +1982,19 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         byteLimit: params.pageByteLimit,
                         // Each Run occupies the `runs` array and the private accepted
                         // sidecar object, so it contributes both exact members.
-                        serializeMembers: (row) => membershipOnly ? [JSON.stringify(projectRun(row))] : [
-                            JSON.stringify(projectRun(row)),
-                            `${JSON.stringify(row.id)}:${JSON.stringify(row.workflowAcceptedSnapshotEnvelope)}`,
+                        serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId))] : [
+                            JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId)),
+                            ...(shipsAcceptedEnvelope(row) ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowAcceptedSnapshotEnvelope)}`] : []),
+                            ...(row.workflowDisplaySummaryEnvelope !== null ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowDisplaySummaryEnvelope)}`] : []),
                             `${JSON.stringify(row.id)}:${JSON.stringify(row.keyCensus)}`,
-                            `${JSON.stringify(row.id)}:${JSON.stringify(row.rootProgress)}`,
-                            ...(params.attention === "required" ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.heldProgress)}`] : []),
-                            ...(params.invocationProvenance ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.invocationProgress)}`] : []),
+                            ...(activity ? [] : [`${JSON.stringify(row.id)}:${JSON.stringify(row.rootProgress)}`]),
+                            ...(includeHeld ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.heldProgress)}`] : []),
+                            ...(params.includeActiveWaits || params.invocationProvenance ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.invocationProgress)}`] : []),
                         ],
-                        emptyPage: (nextCursor) => ({ ...(membershipOnly ? { projection: "membership" } : {}),
+                        emptyPage: (nextCursor) => ({ ...(publicSelection ? { projection: params.projection } : {}),
                             runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
-                            ...(params.attention === "required" ? { heldProgressByRunId: {} } : {}),
-                            ...(params.invocationProvenance ? { invocationProgressByRunId: {} } : {}), ...(nextCursor ? { nextCursor } : {}) }),
+                            ...(includeHeld ? { heldProgressByRunId: {} } : {}),
+                            ...(params.includeActiveWaits || params.invocationProvenance ? { invocationProgressByRunId: {} } : {}), ...(nextCursor ? { nextCursor } : {}) }),
                         nextCursorFor: (row) => encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] }),
                         hasMoreAfter: (candidateIndex) => candidateIndex < candidates.length - 1 || batchHasMore,
                     });
@@ -1130,45 +2008,25 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 if (!last) return { rows: collected, hasMore: true };
                 pageAfterDate = last.createdAt.toISOString();
                 pageAfterId = last.id;
-                captured = await inReadSnapshot(tx => captureBatch(tx, pageAfterDate, pageAfterId, wanted - collected.length),
+                captured = await inReadSnapshot(tx => captureBatch(tx, callerScope, readPageKeys, pageAfterDate, pageAfterId, wanted - collected.length),
                     { transactionClass: "workflow-list-runs" });
             }
         },
-    }, async (tx, page) => {
-        // Materialization no longer owns a native transaction. Readmit the exact
-        // disclosed members together, through the same live audience/key owner.
-        // Account seq is a general change cursor: unrelated writes must not revoke
-        // otherwise identical content. Mode/key identity and all recipient facts do.
-        if (page.rows.length === 0) return page;
-        const current = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionsInTx(tx, {
-            actorAccountId: params.accountId, runIds: page.rows.map(row => row.id),
-        }));
-        for (const row of page.rows) {
-            assertCapturedWorkflowRunKeysCurrent(row.keyCensus, current.get(row.id));
-        }
-        return page;
     }, { transactionClass: "workflow-list-runs" });
     const last = page.rows.at(-1);
+    const displayEnvelopes = page.rows.flatMap(row => row.workflowDisplaySummaryEnvelope !== null ? [[row.id, row.workflowDisplaySummaryEnvelope] as const] : []);
     return {
-        ...(membershipOnly ? { projection: "membership" as const } : {}),
-        runs: page.rows.map(projectRun),
-        acceptedEnvelopesByRunId: Object.fromEntries(membershipOnly ? [] : page.rows.map((row) => [row.id, row.workflowAcceptedSnapshotEnvelope])),
-        keyCensusByRunId: Object.fromEntries(membershipOnly ? [] : page.rows.map((row) => [row.id, row.keyCensus])),
-        rootProgressByRunId: Object.fromEntries(membershipOnly ? [] : page.rows.map((row) => [row.id, row.rootProgress])),
-        ...(params.attention === "required" ? { heldProgressByRunId: Object.fromEntries(membershipOnly ? [] : page.rows.map(row => [row.id, row.heldProgress])) } : {}),
-        ...(params.invocationProvenance ? { invocationProgressByRunId: Object.fromEntries(page.rows.map(row => [row.id, row.invocationProgress])) } : {}),
+        ...(publicSelection ? { projection: params.projection } : {}),
+        runs: page.rows.map(row => projectRun(row as WorkflowRunRow, params.accountId)),
+        acceptedEnvelopesByRunId: Object.fromEntries(page.rows.flatMap((row) => row.keyCensus && shipsAcceptedEnvelope(row) ? [[row.id, row.workflowAcceptedSnapshotEnvelope] as const] : [])),
+        ...(displayEnvelopes.length > 0 ? { displayEnvelopesByRunId: Object.fromEntries(displayEnvelopes) } : {}),
+        keyCensusByRunId: Object.fromEntries(page.rows.flatMap(row => row.keyCensus ? [[row.id, row.keyCensus] as const] : [])),
+        rootProgressByRunId: Object.fromEntries(publicSelection ? [] : page.rows.map((row) => [row.id, row.rootProgress])),
+        ...(includeHeld || params.attention === "required"
+            ? { heldProgressByRunId: Object.fromEntries(membershipOnly ? [] : page.rows.map(row => [row.id, row.heldProgress])) } : {}),
+        ...(params.includeActiveWaits || params.invocationProvenance ? { invocationProgressByRunId: Object.fromEntries(page.rows.map(row => [row.id, row.invocationProgress])) } : {}),
         ...(page.hasMore && last ? { nextCursor: encodeKeysetCursorV1({ queryKey, parts: [last.createdAt.toISOString(), last.id] }) } : {}),
     };
-}
-
-function assertCapturedWorkflowRunKeysCurrent(before: WorkflowRunRecipientCensusResponseV1,
-    after: WorkflowRunRecipientCensusResponseV1 | undefined): void {
-    if (!after) throw new WorkflowRunServiceError('run_not_found');
-    const { ownerAccountCurrentness: beforeIdentity, ...beforeFacts } = before;
-    const { ownerAccountCurrentness: afterIdentity, ...afterFacts } = after;
-    if (!sameAutomationAccountContentIdentityV1(beforeIdentity, afterIdentity) || !isDeepStrictEqual(beforeFacts, afterFacts)) {
-        throw new WorkflowRunServiceError('currentness_conflict');
-    }
 }
 
 /** SQL adapts the same canonical owner-or-frozen-Team audience as collection reads. */
@@ -1177,15 +2035,47 @@ async function workflowSummaryVisibilityInTx(tx: Tx, accountId: string, sourceAr
     const scopes = await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
         actorAccountId: accountId, ...(sourceArtifactIds ? { sourceArtifactIds } : {}),
     }));
-    const sharedScopes = scopes.filter(scope => scope.visibleTeamIds.length > 0).map(scope => prismaRuntime.sql`
-        (r.${id("sourceArtifactId")} = ${scope.sourceArtifactId} AND r.${id("visibleTeamId")} IN (${prismaRuntime.join([...scope.visibleTeamIds])}))`);
-    return sharedScopes.length === 0 ? prismaRuntime.sql`r.${id("accountId")} = ${accountId}`
-        : prismaRuntime.sql`(r.${id("accountId")} = ${accountId} OR ${prismaRuntime.join(sharedScopes, " OR ")})`;
+    const pairs = scopes.flatMap(scope => scope.visibleTeamIds.map(teamId => ({ s: scope.sourceArtifactId, t: teamId })));
+    if (pairs.length === 0) return prismaRuntime.sql`r.${id("accountId")} = ${accountId}`;
+    const pairsJson = JSON.stringify(pairs);
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const sharedSemiJoin = provider === "postgres" || provider === "pglite"
+        ? prismaRuntime.sql`EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(${pairsJson} AS jsonb)) AS scope(s text, t text)
+            WHERE r.${id("sourceArtifactId")} = scope.s AND r.${id("visibleTeamId")} = scope.t)`
+        : provider === "mysql"
+            ? prismaRuntime.sql`EXISTS (SELECT 1 FROM JSON_TABLE(${pairsJson}, '$[*]' COLUMNS (s VARCHAR(191) PATH '$.s', t VARCHAR(191) PATH '$.t')) scope
+                WHERE r.${id("sourceArtifactId")} = scope.s COLLATE utf8mb4_unicode_ci AND r.${id("visibleTeamId")} = scope.t COLLATE utf8mb4_unicode_ci)`
+            : prismaRuntime.sql`EXISTS (SELECT 1 FROM json_each(${pairsJson}) scope
+                WHERE r.${id("sourceArtifactId")} = json_extract(scope.value, '$.s') AND r.${id("visibleTeamId")} = json_extract(scope.value, '$.t'))`;
+    return prismaRuntime.sql`(r.${id("accountId")} = ${accountId} OR ${sharedSemiJoin})`;
 }
 
 type SourceSummaryReadParams = Readonly<{ accountId: string; sourceArtifactIds: readonly string[]; recent: number; pageByteLimit: number }>;
 type AutomationSummaryReadParams = Readonly<{ accountId: string; automationIds: readonly string[]; pageByteLimit: number }>;
-type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams;
+type CombinedSummaryReadParams = SourceSummaryReadParams & Readonly<{ automationIds: readonly string[] }>;
+export type WorkflowRunTriggerSummaryReadParams = Readonly<{
+    accountId: string; triggerIds: readonly string[]; sourceArtifactIds: readonly string[]; pageByteLimit: number;
+    /** Source Trigger keys may summarize several actor-owned consent Triggers. */
+    actualTriggerIdsByTriggerId?: ReadonlyMap<string, readonly string[]>;
+}>;
+export type WorkflowRunTriggerSummariesResult = Readonly<{
+    triggerSummaries: readonly Readonly<{ triggerId: string; lastRun: WorkflowRunLastStartedSummaryV1 | null }>[];
+    remainingTriggerIds: readonly string[];
+}>;
+type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams | CombinedSummaryReadParams;
+type VisibilityPredicateSql = Awaited<ReturnType<typeof workflowSummaryVisibilityInTx>>;
+type SourceSummaryRow = {
+    sourceArtifactId: string; runId: string; state: WorkflowRunState;
+    workflowCustodyState: WorkflowCustodyState;
+    attentionRequired: bigint | number; failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
+    createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
+    ordinal: bigint | number; startedOrdinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
+};
+type TriggerableStatusRow = {
+    selectionId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
+    createdAt: Date | bigint | number; startedAt: Date | bigint | number;
+    failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
+};
 
 /** Both summary selections retain the same input-order, exact response-byte continuation policy. */
 function workflowSummaryPage<Summary, Page>(params: Readonly<{
@@ -1193,156 +2083,322 @@ function workflowSummaryPage<Summary, Page>(params: Readonly<{
     summarize: (id: string) => Summary;
     page: (summaries: Summary[], remainingIds: string[]) => Page;
 }>): Page {
+    const emptyEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1(params.page([], []));
+    const idBytes = params.ids.map(id => Buffer.byteLength(JSON.stringify(id), "utf8"));
+    let remainingBytes = idBytes.reduce((total, size) => total + size, 0) + Math.max(0, idBytes.length - 1);
+    let summariesBytes = 0;
     const summaries: Summary[] = [];
     for (const [index, id] of params.ids.entries()) {
         const summary = params.summarize(id);
-        const candidate = params.page([...summaries, summary], params.ids.slice(index + 1));
-        if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(candidate) > params.pageByteLimit) {
+        const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
+        const nextSummariesBytes = summariesBytes + summaryBytes + (summaries.length > 0 ? 1 : 0);
+        const remainingCountBefore = params.ids.length - index;
+        const nextRemainingBytes = remainingCountBefore <= 1 ? 0 : remainingBytes - idBytes[index]! - 1;
+        if (emptyEnvelopeBytes + nextSummariesBytes + nextRemainingBytes > params.pageByteLimit) {
             if (summaries.length === 0) throw new WorkflowRunServiceError("content_unavailable");
             const page = params.page(summaries, params.ids.slice(index));
             if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(page) > params.pageByteLimit) throw new WorkflowRunServiceError("content_unavailable");
             return page;
         }
         summaries.push(summary);
+        summariesBytes = nextSummariesBytes;
+        remainingBytes = nextRemainingBytes;
     }
-    return params.page(summaries, []);
+    const page = params.page(summaries, []);
+    if (measureExternalActionResultResponseEnvelopeUtf8BytesV1(page) > params.pageByteLimit) {
+        throw new WorkflowRunServiceError("content_unavailable");
+    }
+    return page;
 }
 
-/** One indexed summary owner; selectors do not load accepted/private content or issue per-card queries. */
-export function summarizeWorkflowRuns(params: SourceSummaryReadParams): Promise<WorkflowRunSourceSummariesResultV1>;
-export function summarizeWorkflowRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1>;
-export function summarizeWorkflowRuns(params: SummaryReadParams): Promise<WorkflowRunSummariesResultV1>;
-export async function summarizeWorkflowRuns(params: SummaryReadParams): Promise<WorkflowRunSummariesResultV1> {
-    if ("automationIds" in params) return await summarizeLatestAutomationRuns(params);
-    if (!Number.isSafeInteger(params.recent) || params.recent <= 0
-        || !Number.isSafeInteger(params.pageByteLimit) || params.pageByteLimit <= 0
-        || new Set(params.sourceArtifactIds).size !== params.sourceArtifactIds.length) throw new WorkflowRunServiceError("invalid_input");
-    if (params.sourceArtifactIds.length === 0) return { summaries: [], remainingSourceArtifactIds: [] };
+async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
+    accountId: string; sourceArtifactIds: readonly string[]; recent: number; visibility: VisibilityPredicateSql;
+}>): Promise<SourceSummaryRow[]> {
     const id = workflowRunSqlIdentifier;
-    type SummaryRow = {
-        sourceArtifactId: string; runId: string; state: WorkflowRunState;
-        createdAt: Date | bigint | number; finishedAt: Date | bigint | number | null;
-        ordinal: bigint | number; needsYouCount: bigint | number; needsYouRunId: string;
-    };
-    const rows = await inTx(async (tx) => {
-        // The SQL adapter consumes the canonical source visibility decision;
-        // it does not load content or issue per-card queries.
-        const visibility = await workflowSummaryVisibilityInTx(tx, params.accountId, params.sourceArtifactIds);
-        return await tx.$queryRaw<SummaryRow[]>(prismaRuntime.sql`
-            WITH facts AS (
-                SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
-                    r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
-                    CASE WHEN ${workflowRunAttentionSql()} THEN 1 ELSE 0 END AS attention
-                FROM ${id("AutomationRun")} r
-                WHERE ${visibility} AND r.${id("sourceArtifactId")} IN (${prismaRuntime.join([...params.sourceArtifactIds])})
-                    AND r.${id("workflowCustodyState")} IS NOT NULL
-            ), ranked AS (
-                SELECT facts.*,
-                    ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
-                    SUM(attention) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
-                    FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY attention DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
-                FROM facts
-            ) SELECT * FROM ranked WHERE ordinal <= ${params.recent} ORDER BY ${id("sourceArtifactId")}, ordinal`);
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-summarize-runs" });
-    const bySource = new Map<string, SummaryRow[]>();
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const failureUnseen = workflowRunFailureUnseenSql(params.accountId);
+    const invocationAttention = workflowRunInvocationAttentionSql();
+    const sourceFilter = provider === "postgres" || provider === "pglite"
+        ? prismaRuntime.sql`r.${id("sourceArtifactId")} = ANY(${[...params.sourceArtifactIds]}::text[])`
+        : provider === "mysql"
+            ? prismaRuntime.sql`r.${id("sourceArtifactId")} IN (SELECT selected.id COLLATE utf8mb4_unicode_ci FROM JSON_TABLE(${JSON.stringify(params.sourceArtifactIds)}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) selected)`
+            : prismaRuntime.sql`r.${id("sourceArtifactId")} IN (SELECT value FROM json_each(${JSON.stringify(params.sourceArtifactIds)}))`;
+    return await tx.$queryRaw<SourceSummaryRow[]>(prismaRuntime.sql`
+        WITH facts AS (
+            SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
+                r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
+                r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
+                r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
+                CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
+                CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+            FROM ${id("AutomationRun")} r
+            WHERE ${params.visibility} AND ${sourceFilter}
+                AND r.${id("workflowCustodyState")} IS NOT NULL
+        ), scored AS (
+            SELECT facts.*,
+                CASE WHEN ${id("failureUnseen")} = 1 OR ${id("invocationAttentionRequired")} = 1 THEN 1 ELSE 0 END AS ${id("attentionRequired")}
+            FROM facts
+        ), ranked AS (
+            SELECT scored.*,
+                ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
+                ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY CASE WHEN ${id("startedAt")} IS NULL THEN 1 ELSE 0 END, ${id("startedAt")} DESC, ${id("runId")} DESC) AS ${id("startedOrdinal")},
+                SUM(${id("attentionRequired")}) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
+                FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("attentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
+            FROM scored
+        ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
+            OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
+            ORDER BY ${id("sourceArtifactId")}, ordinal`);
+}
+
+function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: number) {
+    const bySource = new Map<string, SourceSummaryRow[]>();
     for (const row of rows) {
         const group = bySource.get(row.sourceArtifactId) ?? [];
         group.push(row);
         bySource.set(row.sourceArtifactId, group);
     }
     const timestamp = (value: Date | bigint | number) => (value instanceof Date ? value : new Date(Number(value))).toISOString();
+    const projectRecent = (row: SourceSummaryRow) => ({ runId: row.runId, state: row.state,
+        workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.attentionRequired) === 1,
+        failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1 });
+    return (sourceArtifactId: string): WorkflowRunSourceSummariesResultV1["summaries"][number] => {
+        const recent = bySource.get(sourceArtifactId) ?? [];
+        const first = recent[0];
+        const lastStarted = recent.find(row => Number(row.startedOrdinal) === 1 && row.startedAt !== null);
+        const needsYouCount = Number(first?.needsYouCount ?? 0);
+        if (!Number.isSafeInteger(needsYouCount) || needsYouCount < 0) throw new WorkflowRunServiceError("content_unavailable");
+        return {
+            sourceArtifactId,
+            lastRun: lastStarted && lastStarted.startedAt !== null ? { ...projectRecent(lastStarted),
+                createdAt: timestamp(lastStarted.createdAt), startedAt: timestamp(lastStarted.startedAt),
+                finishedAt: lastStarted.finishedAt === null ? null : timestamp(lastStarted.finishedAt) } : null,
+            recent: recent.filter(row => Number(row.ordinal) <= recentLimit).map(projectRecent),
+            needsYouCount, needsYouRunId: needsYouCount > 0 && first ? first.needsYouRunId : null,
+        };
+    };
+}
+
+async function queryLatestTriggerableRowsInTx(tx: Tx, params: Readonly<{
+    accountId: string; groupingColumn: "triggerId" | "automationId"; actualIds: readonly string[]; visibility: VisibilityPredicateSql;
+}>): Promise<TriggerableStatusRow[]> {
+    const id = workflowRunSqlIdentifier;
+    const failureUnseen = workflowRunFailureUnseenSql(params.accountId);
+    const invocationAttention = workflowRunInvocationAttentionSql();
+    const rows: TriggerableStatusRow[] = [];
+    for (const chunk of portableQueryChunks({ values: params.actualIds, bindingsPerValue: 1,
+        fixedBindings: params.visibility.values.length + failureUnseen.values.length + invocationAttention.values.length + 1 })) {
+        rows.push(...await tx.$queryRaw<TriggerableStatusRow[]>(prismaRuntime.sql`
+        WITH ranked AS (
+            SELECT r.${id(params.groupingColumn)} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
+                ROW_NUMBER() OVER (PARTITION BY r.${id(params.groupingColumn)} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ordinal
+            FROM ${id("AutomationRun")} r
+            WHERE ${params.visibility} AND r.${id(params.groupingColumn)} IN (${prismaRuntime.join([...chunk])})
+                AND r.${id("originKind")} = ${"automation"}
+                AND r.${id("startedAt")} IS NOT NULL
+        ) SELECT ranked.${id("selectionId")} AS ${id("selectionId")}, r.${id("id")} AS ${id("runId")},
+            r.${id("state")} AS ${id("state")}, r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
+            r.${id("createdAt")} AS ${id("createdAt")}, r.${id("startedAt")} AS ${id("startedAt")},
+            CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
+            CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+        FROM ranked JOIN ${id("AutomationRun")} r ON r.${id("id")} = ranked.${id("runId")}
+        WHERE ranked.ordinal = 1`));
+    }
+    return rows;
+}
+
+function buildTriggerableLastRunProjector(rows: readonly TriggerableStatusRow[], actualIdsFor: (selectionId: string) => readonly string[]) {
+    const bySelection = new Map(rows.map(row => [row.selectionId, row]));
+    return (selectionId: string): WorkflowRunLastStartedSummaryV1 | null => {
+        let row: TriggerableStatusRow | undefined;
+        for (const actualId of actualIdsFor(selectionId)) {
+            const candidate = bySelection.get(actualId);
+            if (candidate && (!row || Number(candidate.startedAt) > Number(row.startedAt)
+                || Number(candidate.startedAt) === Number(row.startedAt) && candidate.runId > row.runId)) row = candidate;
+        }
+        return row ? { id: row.runId, state: row.state,
+            workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.failureUnseen) === 1 || Number(row.invocationAttentionRequired) === 1,
+            failureUnseen: Number(row.failureUnseen) === 1, invocationAttentionRequired: Number(row.invocationAttentionRequired) === 1,
+            createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString(),
+            startedAt: (row.startedAt instanceof Date ? row.startedAt : new Date(Number(row.startedAt))).toISOString() } : null;
+    };
+}
+
+/** One indexed summary owner; selectors do not load accepted/private content or issue per-card queries. */
+export function summarizeWorkflowRuns(params: SourceSummaryReadParams): Promise<WorkflowRunSourceSummariesResultV1>;
+export function summarizeWorkflowRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1>;
+export function summarizeWorkflowRuns(params: CombinedSummaryReadParams): Promise<WorkflowRunCombinedSummariesResultV1>;
+export function summarizeWorkflowRuns(params: WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunTriggerSummariesResult>;
+export function summarizeWorkflowRuns(params: SummaryReadParams): Promise<WorkflowRunSummariesResultV1>;
+export async function summarizeWorkflowRuns(params: SummaryReadParams | WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunSummariesResultV1 | WorkflowRunTriggerSummariesResult> {
+    if ("triggerIds" in params) return await summarizeLatestTriggerableRuns(params);
+    if ("sourceArtifactIds" in params && "automationIds" in params) return await summarizeCombinedWorkflowRuns(params);
+    if ("automationIds" in params) return await summarizeLatestTriggerableRuns(params);
+    if (!Number.isSafeInteger(params.recent) || params.recent <= 0
+        || !Number.isSafeInteger(params.pageByteLimit) || params.pageByteLimit <= 0
+        || new Set(params.sourceArtifactIds).size !== params.sourceArtifactIds.length) throw new WorkflowRunServiceError("invalid_input");
+    if (params.sourceArtifactIds.length === 0) return { summaries: [], remainingSourceArtifactIds: [] };
+    const rows = await inReadSnapshot(async (tx) => {
+        // The SQL adapter consumes the canonical source visibility decision;
+        // it does not load content or issue per-card queries.
+        const visibility = await workflowSummaryVisibilityInTx(tx, params.accountId, params.sourceArtifactIds);
+        return await querySourceSummaryRowsInTx(tx, {
+            accountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
+        });
+    }, { transactionClass: "workflow-summarize-runs" });
+    const summarize = buildSourceSummarizer(rows, params.recent);
     return workflowSummaryPage({ ids: params.sourceArtifactIds, pageByteLimit: params.pageByteLimit,
-        summarize: (sourceArtifactId): WorkflowRunSourceSummariesResultV1["summaries"][number] => {
-            const recent = bySource.get(sourceArtifactId) ?? [];
-            const first = recent[0];
-            const needsYouCount = Number(first?.needsYouCount ?? 0);
-            if (!Number.isSafeInteger(needsYouCount) || needsYouCount < 0) throw new WorkflowRunServiceError("content_unavailable");
-            return {
-                sourceArtifactId,
-                lastRun: first ? { runId: first.runId, state: first.state, createdAt: timestamp(first.createdAt), finishedAt: first.finishedAt === null ? null : timestamp(first.finishedAt) } : null,
-                recent: recent.map(({ runId, state }) => ({ runId, state })),
-                needsYouCount, needsYouRunId: needsYouCount > 0 && first ? first.needsYouRunId : null,
-            };
-        }, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
+        summarize, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
     });
 }
 
-/** Latest accepted Run per requested Automation; ids filter visibility and never grant it. */
-async function summarizeLatestAutomationRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1> {
-    const { accountId, pageByteLimit, ...request } = params;
-    if (!WorkflowRunAutomationSummariesRequestV1Schema.safeParse(request).success
-        || !Number.isSafeInteger(pageByteLimit) || pageByteLimit <= 0) throw new WorkflowRunServiceError("invalid_input");
-    if (params.automationIds.length === 0) return { automationSummaries: [], remainingAutomationIds: [] };
-    const id = workflowRunSqlIdentifier;
-    type StatusRow = {
-        automationId: string; runId: string; state: WorkflowRunState; workflowCustodyState: WorkflowCustodyState;
-        createdAt: Date | bigint | number; attention: bigint | number;
-    };
-    const page = await readSnapshotWithCurrentAdmission({
-        capture: async tx => {
-            const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
-            const rows = await tx.$queryRaw<StatusRow[]>(prismaRuntime.sql`
-                WITH ranked AS (
-                    SELECT r.${id("automationId")} AS ${id("automationId")}, r.${id("id")} AS ${id("runId")},
-                        ROW_NUMBER() OVER (PARTITION BY r.${id("automationId")} ORDER BY r.${id("createdAt")} DESC, r.${id("id")} DESC) AS ordinal
-                    FROM ${id("AutomationRun")} r
-                    WHERE ${visibility} AND r.${id("automationId")} IN (${prismaRuntime.join([...params.automationIds])})
-                        AND r.${id("originKind")} = ${"automation"} AND r.${id("workflowCustodyState")} IS NOT NULL
-                ) SELECT ranked.${id("automationId")} AS ${id("automationId")}, r.${id("id")} AS ${id("runId")},
-                    r.${id("state")} AS ${id("state")}, r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
-                    r.${id("createdAt")} AS ${id("createdAt")},
-                    CASE WHEN ${workflowRunAttentionSql()} THEN 1 ELSE 0 END AS attention
-                FROM ranked JOIN ${id("AutomationRun")} r ON r.${id("id")} = ranked.${id("runId")}
-                WHERE ranked.ordinal = 1`);
-            const keys = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionsInTx(tx, {
-                actorAccountId: accountId, runIds: rows.map(row => row.runId),
-            }));
-            return { rows, keys };
-        },
-        materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
-            const byAutomation = new Map(captured.rows.map(row => [row.automationId, row]));
-            const result = workflowSummaryPage({ ids: params.automationIds, pageByteLimit,
-                summarize: (automationId): WorkflowRunAutomationSummariesResultV1["automationSummaries"][number] => {
-                    const row = byAutomation.get(automationId);
-                    return { automationId, lastRun: row ? { id: row.runId, state: row.state,
-                        workflowCustodyState: row.workflowCustodyState, attentionRequired: Number(row.attention) === 1,
-                        createdAt: (row.createdAt instanceof Date ? row.createdAt : new Date(Number(row.createdAt))).toISOString() } : null };
-                }, page: (automationSummaries, remainingAutomationIds) => ({ automationSummaries, remainingAutomationIds }),
-            });
-            return { result, keys: captured.keys };
-        }, "workflow-summarize-runs"),
-    }, async (tx, captured) => {
-        const runIds = captured.result.automationSummaries.flatMap(summary => summary.lastRun ? [summary.lastRun.id] : []);
-        if (runIds.length === 0) return captured;
-        const current = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionsInTx(tx, { actorAccountId: accountId, runIds }));
-        for (const runId of runIds) {
-            const before = captured.keys.get(runId);
-            if (!before) throw new WorkflowRunServiceError("run_not_found");
-            assertCapturedWorkflowRunKeysCurrent(before, current.get(runId));
-        }
-        return captured;
+/** Internal automation-list projection: one visibility snapshot and zero byte-limit paging loops. */
+export async function readAutomationLastRunAtById(
+    accountId: string,
+    automationIds: readonly string[],
+): Promise<Map<string, number | null>> {
+    const uniqueIds = [...new Set(automationIds)];
+    const result = new Map<string, number | null>();
+    if (uniqueIds.length === 0) return result;
+    const rows = await inReadSnapshot(async (tx) => {
+        const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
+        return await queryLatestTriggerableRowsInTx(tx, {
+            accountId,
+            groupingColumn: "automationId",
+            actualIds: uniqueIds,
+            visibility,
+        });
     }, { transactionClass: "workflow-summarize-runs" });
-    return page.result;
+    const projectLastRun = buildTriggerableLastRunProjector(rows, id => [id]);
+    for (const automationId of uniqueIds) {
+        const lastRun = projectLastRun(automationId);
+        result.set(automationId, lastRun ? Date.parse(lastRun.startedAt) : null);
+    }
+    return result;
 }
 
-const WORKFLOW_TERMINAL_INVOCATION_LIFECYCLES = [
-    "completed",
-    "failed",
-    "skipped",
-    "cancelled",
-    "outcome_uncertain",
-    "superseded",
-] as const satisfies readonly WorkflowInvocationLifecycleV1[];
-const WORKFLOW_RECOVERY_INVOCATION_LIFECYCLES = [
-    "pending",
-    "waiting_for_capacity",
-    "admitting",
-    "running",
-    "waiting_for_approval",
-    "needs_attention",
-    "cancel_requested",
-    "outcome_uncertain",
-] as const satisfies readonly WorkflowInvocationLifecycleV1[];
+async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams): Promise<WorkflowRunCombinedSummariesResultV1> {
+    const { accountId, pageByteLimit, ...request } = params;
+    if (!WorkflowRunCombinedSummariesRequestV1Schema.safeParse(request).success
+        || !Number.isSafeInteger(pageByteLimit) || pageByteLimit <= 0) throw new WorkflowRunServiceError("invalid_input");
+    if (params.sourceArtifactIds.length === 0 && params.automationIds.length === 0) {
+        return { summaries: [], remainingSourceArtifactIds: [], automationSummaries: [], remainingAutomationIds: [] };
+    }
+    const actualAutomationIds = [...new Set(params.automationIds)];
+    return await captureReadSnapshot({
+        capture: async tx => {
+            // One visibility snapshot covers both explicit sourceArtifactIds and
+            // Automations whose Runs may belong to any visible source or none.
+            const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
+            const sourceRows = params.sourceArtifactIds.length === 0
+                ? []
+                : await querySourceSummaryRowsInTx(tx, {
+                    accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
+                });
+            const automationRows = actualAutomationIds.length === 0
+                ? []
+                : await queryLatestTriggerableRowsInTx(tx, {
+                    accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
+                });
+            return { sourceRows, automationRows };
+        },
+        materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
+            const summarizeSource = buildSourceSummarizer(captured.sourceRows, params.recent);
+            const lastAutomationRun = buildTriggerableLastRunProjector(captured.automationRows, id => [id]);
+            const emptyEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1({
+                summaries: [],
+                remainingSourceArtifactIds: [],
+                automationSummaries: [],
+                remainingAutomationIds: [],
+            });
+            const sourceIdBytes = params.sourceArtifactIds.map(id => Buffer.byteLength(JSON.stringify(id), "utf8"));
+            let remainingSourceBytes = sourceIdBytes.reduce((total, size) => total + size, 0) + Math.max(0, sourceIdBytes.length - 1);
+            const automationIdBytes = params.automationIds.map(id => Buffer.byteLength(JSON.stringify(id), "utf8"));
+            let remainingAutomationBytes = automationIdBytes.reduce((total, size) => total + size, 0) + Math.max(0, automationIdBytes.length - 1);
+
+            const summaries: WorkflowRunSourceSummariesResultV1["summaries"][number][] = [];
+            let summariesBytes = 0;
+            let sourceConsumedCount = 0;
+            for (const [index, sourceArtifactId] of params.sourceArtifactIds.entries()) {
+                const summary = summarizeSource(sourceArtifactId);
+                const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
+                const nextSummariesBytes = summariesBytes + summaryBytes + (summaries.length > 0 ? 1 : 0);
+                const remainingCountBefore = params.sourceArtifactIds.length - index;
+                const nextRemainingSourceBytes = remainingCountBefore <= 1 ? 0 : remainingSourceBytes - sourceIdBytes[index]! - 1;
+                if (emptyEnvelopeBytes + nextSummariesBytes + nextRemainingSourceBytes + remainingAutomationBytes > pageByteLimit) break;
+                summaries.push(summary);
+                summariesBytes = nextSummariesBytes;
+                remainingSourceBytes = nextRemainingSourceBytes;
+                sourceConsumedCount = index + 1;
+            }
+            const remainingSourceArtifactIds = params.sourceArtifactIds.slice(sourceConsumedCount);
+
+            const automationSummaries: WorkflowRunAutomationSummariesResultV1["automationSummaries"][number][] = [];
+            let automationSummariesBytes = 0;
+            let automationConsumedCount = 0;
+            for (const [index, automationId] of params.automationIds.entries()) {
+                const summary = { automationId, lastRun: lastAutomationRun(automationId) };
+                const summaryBytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
+                const nextAutomationSummariesBytes = automationSummariesBytes + summaryBytes + (automationSummaries.length > 0 ? 1 : 0);
+                const remainingCountBefore = params.automationIds.length - index;
+                const nextRemainingAutomationBytes = remainingCountBefore <= 1 ? 0 : remainingAutomationBytes - automationIdBytes[index]! - 1;
+                if (emptyEnvelopeBytes + summariesBytes + remainingSourceBytes + nextAutomationSummariesBytes + nextRemainingAutomationBytes > pageByteLimit) break;
+                automationSummaries.push(summary);
+                automationSummariesBytes = nextAutomationSummariesBytes;
+                remainingAutomationBytes = nextRemainingAutomationBytes;
+                automationConsumedCount = index + 1;
+            }
+            const remainingAutomationIds = params.automationIds.slice(automationConsumedCount);
+
+            const page: WorkflowRunCombinedSummariesResultV1 = {
+                summaries, remainingSourceArtifactIds, automationSummaries, remainingAutomationIds,
+            };
+            if (summaries.length + automationSummaries.length === 0
+                || measureExternalActionResultResponseEnvelopeUtf8BytesV1(page) > pageByteLimit) {
+                throw new WorkflowRunServiceError("content_unavailable");
+            }
+            return page;
+        }, "workflow-summarize-runs"),
+    }, { transactionClass: "workflow-summarize-runs" });
+}
+
+/** Latest actually started Run per selected Automation or Trigger; ids filter visibility and never grant it. */
+function summarizeLatestTriggerableRuns(params: AutomationSummaryReadParams): Promise<WorkflowRunAutomationSummariesResultV1>;
+function summarizeLatestTriggerableRuns(params: WorkflowRunTriggerSummaryReadParams): Promise<WorkflowRunTriggerSummariesResult>;
+async function summarizeLatestTriggerableRuns(params: AutomationSummaryReadParams | WorkflowRunTriggerSummaryReadParams)
+    : Promise<WorkflowRunAutomationSummariesResultV1 | WorkflowRunTriggerSummariesResult> {
+    const { accountId, pageByteLimit } = params;
+    const byTrigger = "triggerIds" in params;
+    if (!byTrigger) {
+        const { accountId: _accountId, pageByteLimit: _pageByteLimit, ...request } = params;
+        if (!WorkflowRunAutomationSummariesRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
+    }
+    if (!Number.isSafeInteger(pageByteLimit) || pageByteLimit <= 0) throw new WorkflowRunServiceError("invalid_input");
+    const selectedIds = byTrigger ? params.triggerIds : params.automationIds;
+    if (selectedIds.length === 0) return byTrigger
+        ? { triggerSummaries: [], remainingTriggerIds: [] }
+        : { automationSummaries: [], remainingAutomationIds: [] };
+    const actualIdsFor = (selectionId: string): readonly string[] => byTrigger
+        ? params.actualTriggerIdsByTriggerId?.get(selectionId) ?? [selectionId] : [selectionId];
+    const actualIds = [...new Set(selectedIds.flatMap(selectionId => [...actualIdsFor(selectionId)]))];
+    const groupingColumn = byTrigger ? "triggerId" : "automationId";
+    return await captureReadSnapshot({
+        capture: async tx => {
+            const visibility = await workflowSummaryVisibilityInTx(tx, accountId, byTrigger ? params.sourceArtifactIds : undefined);
+            const rows = await queryLatestTriggerableRowsInTx(tx, { accountId, groupingColumn, actualIds, visibility });
+            return { rows };
+        },
+        materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
+            const lastRun = buildTriggerableLastRunProjector(captured.rows, actualIdsFor);
+            return byTrigger
+                ? workflowSummaryPage({ ids: selectedIds, pageByteLimit,
+                    summarize: triggerId => ({ triggerId, lastRun: lastRun(triggerId) }),
+                    page: (triggerSummaries, remainingTriggerIds) => ({ triggerSummaries, remainingTriggerIds }) })
+                : workflowSummaryPage({ ids: selectedIds, pageByteLimit,
+                    summarize: automationId => ({ automationId, lastRun: lastRun(automationId) }),
+                    page: (automationSummaries, remainingAutomationIds) => ({ automationSummaries, remainingAutomationIds }) });
+        }, "workflow-summarize-runs"),
+    }, { transactionClass: "workflow-summarize-runs" });
+}
 
 /**
  * Returns only exact-machine Runs whose persisted custody still requires the
@@ -1352,17 +2408,18 @@ const WORKFLOW_RECOVERY_INVOCATION_LIFECYCLES = [
 export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly<{
     accountId: string;
     machineId: string;
+    runId?: string;
 }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) {
         throw new WorkflowRunServiceError("invalid_input");
     }
-    const queryKey = JSON.stringify({ machineId: params.machineId, selector: "workflow_recovery_v1" });
+    const queryKey = JSON.stringify({ machineId: params.machineId, selector: "workflow_recovery_v1", ...(params.runId ? { runId: params.runId } : {}) });
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
-    const page = await inTx(async (tx) => {
-        await loadAccountModeTx(tx, params.accountId);
+    const page = await inReadSnapshot(async (tx) => {
+        await readAccountModeTx(tx, params.accountId);
         const wanted = params.limit ?? Number.POSITIVE_INFINITY;
         let pageAfterDate = afterDate;
         let pageAfterId = afterId;
@@ -1374,6 +2431,7 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                 where: {
                     accountId: params.accountId,
                     workflowCustodyState: { not: null },
+                    ...(params.runId ? { id: params.runId } : {}),
                     assignments: { some: { machineId: params.machineId } },
                     OR: [
                         {
@@ -1383,6 +2441,11 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                         {
                             state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
                             workflowCustodyState: "pending",
+                            OR: [
+                                { workflowHasCleanup: null },
+                                { workflowHasCleanup: false },
+                                { workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } } },
+                            ],
                             workflowInvocations: { some: { OR: [
                                 { lifecycle: "cancel_requested" },
                                 // Root/child facts commit before parent custody.
@@ -1397,6 +2460,11 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                             // child leaves the active index so projection can heal.
                             state: "interrupted",
                             workflowCustodyState: "pending",
+                            OR: [
+                                { workflowHasCleanup: null },
+                                { workflowHasCleanup: false },
+                                { workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } } },
+                            ],
                         },
                     ],
                     ...(pageAfterDate && pageAfterId ? {
@@ -1409,8 +2477,11 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                 take: batchSize + 1,
                 select: workflowRunProjectionSelect,
-            }) as WorkflowRunRow[];
-            const candidates = rows.slice(0, batchSize);
+            }) as WorkflowRunProjectionRow[];
+            const batchRows = rows.slice(0, batchSize);
+            const invocationAttention = await readWorkflowRunInvocationAttentionInTx(tx, batchRows.map(row => row.id));
+            const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, batchRows);
+            const candidates = batchRows.map(row => ({ ...row, invocationAttentionRequired: invocationAttention.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }));
             const batchHasMore = rows.length > batchSize;
             const bounded = appendBoundedPage({
                 existing: collected,
@@ -1432,7 +2503,7 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
             pageAfterDate = last.createdAt.toISOString();
             pageAfterId = last.id;
         }
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-list-runs-for-recovery" });
+    }, { transactionClass: "workflow-list-runs-for-recovery" });
     const last = page.rows.at(-1);
     return {
         candidates: page.rows.map((row) => ({
@@ -1447,18 +2518,104 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
 
 export const invocationSelect = { id: true, runId: true, sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentRevision: true, lifecycle: true, contentEnvelope: true, createdAt: true, updatedAt: true } as const;
 export type InvocationRow = Prisma.WorkflowRunInvocationGetPayload<{ select: typeof invocationSelect }>;
+
 export function projectInvocation(row: InvocationRow) {
     return { id: row.id, runId: row.runId, sequence: projectWorkflowBigIntV1(row.sequence), parentRecordId: row.parentRecordId, memberOrdinal: projectWorkflowBigIntV1(row.memberOrdinal), attempt: projectWorkflowBigIntV1(row.attempt), contentRevision: projectWorkflowBigIntV1(row.contentRevision), lifecycle: row.lifecycle as WorkflowInvocationLifecycleV1, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
 
-/** Same opaque root observation for exact detail and paged summaries; private content stays sealed. */
-function projectWorkflowRootProgress(root: InvocationRow | null | undefined, census: WorkflowRunRecipientCensusResponseV1) {
-    if (!root) return null;
+type WorkflowRootProjectionRow = InvocationRow & { destinationEnvelopes?: string[] };
+
+async function readWorkflowDestinationEnvelopesByRootInTx(tx: Tx, rootIds: string[]) {
+    const byRoot = new Map<string, string[]>();
+    if (rootIds.length === 0) return byRoot;
+    const rows = await tx.workflowRunDestination.findMany({
+        where: { rootRecordId: { in: rootIds } }, select: { rootRecordId: true, contentEnvelope: true },
+        orderBy: [{ rootRecordId: "asc" }, { ordinal: "asc" }],
+    });
+    for (const row of rows) {
+        const envelopes = byRoot.get(row.rootRecordId);
+        if (envelopes) envelopes.push(row.contentEnvelope);
+        else byRoot.set(row.rootRecordId, [row.contentEnvelope]);
+    }
+    return byRoot;
+}
+
+/** Read roots and held candidates in one body query after the existing attention index read. */
+async function readWorkflowRunProjectionProgressInTx(tx: Tx, rows: readonly { id: string; state: string }[],
+    detail: "membership" | "root" | "held") {
+    const runIds = rows.map(row => row.id);
+    const holdIndex = detail === "held" ? await readWorkflowRunInvocationHoldIndexInTx(tx, runIds) : null;
+    const attentionIds = holdIndex === null ? await readWorkflowRunInvocationAttentionInTx(tx, runIds)
+        : new Set(holdIndex.map(row => row.runId));
+    const rootsByRunId = new Map<string, WorkflowRootProjectionRow>();
+    const heldByRunId = new Map<string, InvocationRow>();
+    const approvalHoldsByRunId = new Map<string, InvocationRow[]>();
+    if (detail === "membership" || runIds.length === 0) return { attentionIds, rootsByRunId, heldByRunId, approvalHoldsByRunId };
+
+    const root = { parentRecordId: null, sequence: 0n, memberOrdinal: 0n, attempt: 0n };
+    const rootWhere = { runId: { in: runIds }, ...root };
+    const holds: Prisma.WorkflowRunInvocationWhereInput[] = [];
+    const reviews = new Map<string, bigint>();
+    const approvals = new Set<string>();
+    const cancelled = new Set(rows.filter(row => row.state === "cancelled").map(row => row.id));
+    for (const entry of holdIndex ?? []) {
+        if (cancelled.has(entry.runId)) continue;
+        if (entry.lifecycle === "waiting_for_review" && entry._min.sequence !== null) {
+            reviews.set(entry.runId, entry._min.sequence);
+            holds.push({ runId: entry.runId, sequence: entry._min.sequence, lifecycle: "waiting_for_review" });
+        }
+        if (entry.lifecycle === "waiting_for_approval") approvals.add(entry.runId);
+    }
+    // Reviews take precedence. The Home can select live approval candidates,
+    // while only the authorized reader can open them and identify child permissions.
+    for (const runId of reviews.keys()) approvals.delete(runId);
+    if (approvals.size > 0) holds.push({ runId: { in: [...approvals] }, lifecycle: "waiting_for_approval" });
+    const invocations = await tx.workflowRunInvocation.findMany({
+        where: holds.length === 0 ? rootWhere : { OR: [rootWhere, ...holds] }, select: invocationSelect,
+        ...(approvals.size > 0 ? { orderBy: { sequence: "asc" } } : {}),
+    });
+    for (const invocation of invocations) {
+        const { runId, sequence, lifecycle } = invocation;
+        if (sequence === root.sequence && invocation.parentRecordId === root.parentRecordId
+            && invocation.memberOrdinal === root.memberOrdinal && invocation.attempt === root.attempt) {
+            rootsByRunId.set(runId, invocation);
+        }
+        if (lifecycle === "waiting_for_review" && reviews.get(runId) === sequence) heldByRunId.set(runId, invocation);
+        if (lifecycle === "waiting_for_approval" && approvals.has(runId)) {
+            const candidates = approvalHoldsByRunId.get(runId);
+            if (candidates) candidates.push(invocation);
+            else approvalHoldsByRunId.set(runId, [invocation]);
+        }
+    }
+    const destinations = await readWorkflowDestinationEnvelopesByRootInTx(tx, [...rootsByRunId.values()].map(row => row.id));
+    for (const row of rootsByRunId.values()) row.destinationEnvelopes = destinations.get(row.id);
+    return { attentionIds, rootsByRunId, heldByRunId, approvalHoldsByRunId };
+}
+
+function projectWorkflowHeldProgress(review: InvocationRow | null | undefined, approvalHolds: readonly InvocationRow[],
+    census: WorkflowRunRecipientCensusResponseV1) {
+    if (review) return projectWorkflowInvocationProgress(review, census);
+    if (approvalHolds.length === 0) return null;
+    return approvalHolds.flatMap(row => {
+        const fact = projectWorkflowInvocationProgress(row, census);
+        return fact ? [fact] : [];
+    });
+}
+
+/** Exact detail and paged summaries forward the same bound, sealed invocation fact. */
+function projectWorkflowInvocationProgress(
+    row: WorkflowRootProjectionRow | null | undefined,
+    census: Pick<WorkflowRunRecipientCensusResponseV1, "runId" | "ownerAccountId" | "encryptionMode">,
+) {
+    if (!row) return null;
+    const index = projectInvocation(row);
     try {
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: root.contentEnvelope, mode: census.encryptionMode,
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode: census.encryptionMode,
             binding: { v: 1, purpose: "invocation_progress", accountId: census.ownerAccountId, runId: census.runId,
-                recordId: root.id, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" } });
-        return { index: projectInvocation(root), contentEnvelope: root.contentEnvelope };
+                recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+        return { index, contentEnvelope: row.contentEnvelope,
+            ...(row.destinationEnvelopes ? { destinationEnvelopes: row.destinationEnvelopes } : {}) };
     } catch (error) {
         if (!(error instanceof WorkflowStoredContentError)) throw error;
         return null;
@@ -1477,6 +2634,26 @@ async function assertCurrentWorkflowInvocationTx(tx: Tx, row: InvocationRow): Pr
     if (!await isCurrentWorkflowInvocationTx(tx, row)) throw new WorkflowRunServiceError("currentness_conflict");
 }
 
+type InvocationSlotKey = Pick<InvocationRow, "parentRecordId" | "memberOrdinal" | "attempt">;
+
+async function assertCurrentWorkflowInvocationsBatchTx(tx: Tx, runId: string, rows: readonly InvocationSlotKey[]): Promise<void> {
+    if (rows.length === 0) return;
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const newer = await tx.workflowRunInvocation.findFirst({
+            where: {
+                runId,
+                OR: chunk.map((row) => ({
+                    parentRecordId: row.parentRecordId,
+                    memberOrdinal: row.memberOrdinal,
+                    attempt: { gt: row.attempt },
+                })),
+            },
+            select: { id: true },
+        });
+        if (newer !== null) throw new WorkflowRunServiceError("currentness_conflict");
+    }
+}
+
 /** Structural running ancestors do not prevent parking; only exact current custody does. */
 async function assertWorkflowReviewParkableTx(tx: Tx, runId: string): Promise<void> {
     let afterSequence: bigint | undefined;
@@ -1485,10 +2662,33 @@ async function assertWorkflowReviewParkableTx(tx: Tx, runId: string): Promise<vo
         const rows = await tx.workflowRunInvocation.findMany({
             where: { runId, lifecycle: { in: ["waiting_for_review", "admitting", "waiting_for_approval", "cancel_requested"] },
                 ...(afterSequence === undefined ? {} : { sequence: { gt: afterSequence } }) },
-            orderBy: { sequence: "asc" }, take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS, select: invocationSelect,
-        }) as InvocationRow[];
+            orderBy: { sequence: "asc" }, take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS,
+            select: { sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, lifecycle: true },
+        });
+        const supersededRows = rows.length === 0
+            ? []
+            : await tx.workflowRunInvocation.findMany({
+                where: {
+                    runId,
+                    OR: rows.map((row) => ({
+                        parentRecordId: row.parentRecordId,
+                        memberOrdinal: row.memberOrdinal,
+                        attempt: { gt: row.attempt },
+                    })),
+                },
+                select: { parentRecordId: true, memberOrdinal: true, attempt: true },
+            });
+        const maxSupersededAttemptBySlot = new Map<string, bigint>();
+        for (const newer of supersededRows) {
+            const slotKey = `${newer.parentRecordId ?? ""}:${newer.memberOrdinal.toString()}`;
+            const previousMax = maxSupersededAttemptBySlot.get(slotKey);
+            if (previousMax === undefined || newer.attempt > previousMax) {
+                maxSupersededAttemptBySlot.set(slotKey, newer.attempt);
+            }
+        }
         for (const row of rows) {
-            if (!await isCurrentWorkflowInvocationTx(tx, row)) continue;
+            const maxSuperseded = maxSupersededAttemptBySlot.get(`${row.parentRecordId ?? ""}:${row.memberOrdinal.toString()}`);
+            if (maxSuperseded !== undefined && maxSuperseded > row.attempt) continue;
             if (row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
             held = true;
         }
@@ -1502,7 +2702,7 @@ type WorkflowReviewMutationInput = Readonly<{
     accountId: string; runId: string; invocationId: string; invocationAttempt: bigint;
     expectedContentRevision: bigint; contentEnvelope: string;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>;
+}> & WorkflowLifecyclePoolInput;
 
 /** Account review writes share the exact parent lock used by parking and controls. */
 async function loadWorkflowReviewMutationTx(tx: Tx, input: WorkflowReviewMutationInput) {
@@ -1514,10 +2714,6 @@ async function loadWorkflowReviewMutationTx(tx: Tx, input: WorkflowReviewMutatio
     const run = await tx.automationRun.findFirst({ where: { ...workflowRunIdentityWhere({ accountId: ownerAccountId, runId: input.runId }),
         workflowCustodyState: "pending", state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } }, select: workflowRunSelect });
     if (!run) throw new WorkflowRunServiceError("currentness_conflict");
-    const locked = await tx.automationRun.updateMany({ where: { id: input.runId, accountId: ownerAccountId,
-        revision: run.revision, state: run.state, workflowCustodyState: "pending" },
-        data: { revision: { increment: 0 }, updatedAt: run.updatedAt } });
-    if (locked.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
     const row = await tx.workflowRunInvocation.findFirst({ where: { id: input.invocationId, runId: input.runId,
         attempt: input.invocationAttempt, contentRevision: input.expectedContentRevision }, select: invocationSelect }) as InvocationRow | null;
     if (!row) throw new WorkflowRunServiceError("currentness_conflict");
@@ -1526,7 +2722,17 @@ async function loadWorkflowReviewMutationTx(tx: Tx, input: WorkflowReviewMutatio
         v: 1, purpose: "invocation_progress", accountId: ownerAccountId, runId: input.runId, recordId: row.id,
         sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString(),
     } });
-    const deliveryBefore = await readOriginDeliverySignalTx(tx, ownerAccountId, input.runId);
+    const rowInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some((lifecycle) => lifecycle === row.lifecycle);
+    const deliveryBefore = run.state !== "cancelled" && rowInAttention
+        ? {
+            state: run.state,
+            originSessionId: run.originSessionId,
+            revision: run.revision,
+            originDeliveryAckRevision: run.originDeliveryAckRevision,
+            attention: true,
+            invocationAttention: true,
+        }
+        : await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, input.runId, run);
     return { ownerAccountId, run, row, deliveryBefore };
 }
 
@@ -1537,13 +2743,24 @@ export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutati
         if (!isWorkflowDraftPublicationLifecycleV1(current.row.lifecycle as WorkflowInvocationLifecycleV1)) throw new WorkflowRunServiceError("ineligible_state");
         if (current.row.contentEnvelope === input.contentEnvelope) return { invocation: { index: projectInvocation(current.row),
             contentEnvelope: current.row.contentEnvelope }, parentRevision: current.run.revision };
-        if (current.row.contentRevision === MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("currentness_conflict");
+        const now = new Date();
         const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.row.id, runId: input.runId,
             attempt: input.invocationAttempt, lifecycle: current.row.lifecycle, contentRevision: input.expectedContentRevision },
-            data: { contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 } } });
+            data: { contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const row = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.row.id }, select: invocationSelect }) as InvocationRow;
-        await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore);
+        const row: InvocationRow = {
+            ...current.row,
+            contentEnvelope: input.contentEnvelope,
+            contentRevision: current.row.contentRevision + 1n,
+            updatedAt: now,
+        };
+        await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore, false, {
+            summaryChanged: false, attentionChanged: WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === row.lifecycle),
+        }, {
+            prefetchedRun: current.run,
+            lifecyclePoolSelections: input.lifecyclePoolSelections,
+            prefetchedDeliveryAfter: current.deliveryBefore,
+        });
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope }, parentRevision: current.run.revision };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -1552,35 +2769,73 @@ export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutati
     });
 }
 
-/** Human authority is stamped and required at the authenticated transport, never inferred from sealed content. */
-export async function completeWorkflowInvocationReview(input: WorkflowReviewMutationInput & Readonly<{ mode: "use_result" | "generate" }>) {
+/** Completes an admitted review with the shared Run access, envelope and invocation CAS owner. */
+export async function completeWorkflowInvocationReview(input: WorkflowReviewMutationInput & Readonly<{ mode: "use_result" | "generate" | "withdraw" }>) {
     return inTx(async (tx) => {
         const current = await loadWorkflowReviewMutationTx(tx, input);
-        if (current.row.lifecycle !== "waiting_for_review" || current.row.contentRevision === MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("currentness_conflict");
+        if (current.row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
         const wake = current.run.state === "waiting_for_review";
+        const now = new Date();
+        const nextLifecycle = input.mode === "generate" ? "waiting_for_review" : "completed";
         const parentChanged = await tx.automationRun.updateMany({ where: { id: input.runId, accountId: current.ownerAccountId,
             revision: current.run.revision, state: current.run.state, workflowCustodyState: "pending" },
-            data: { revision: { increment: 1 }, ...(wake ? { state: "queued", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}) } });
+            data: { revision: { increment: 1 }, updatedAt: now, ...(wake ? { state: "queued", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}) } });
         if (parentChanged.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.row.id, runId: input.runId,
             attempt: input.invocationAttempt, lifecycle: "waiting_for_review", contentRevision: input.expectedContentRevision },
-            data: { lifecycle: input.mode === "use_result" ? "completed" : "waiting_for_review",
-                contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 } } });
+            data: { lifecycle: nextLifecycle,
+                contentEnvelope: input.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const [row, run] = await Promise.all([
-            tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.row.id }, select: invocationSelect }),
-            tx.automationRun.findUniqueOrThrow({ where: { id: input.runId }, select: workflowRunSelect }),
-        ]);
-        const cursor = await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore);
+        const row: InvocationRow = {
+            ...current.row,
+            lifecycle: nextLifecycle,
+            contentEnvelope: input.contentEnvelope,
+            contentRevision: current.row.contentRevision + 1n,
+            updatedAt: now,
+        };
+        const run: WorkflowRunFullRow = {
+            ...current.run,
+            state: wake ? "queued" : current.run.state,
+            ...(wake ? { claimedByMachineId: null } : {}),
+            revision: current.run.revision + 1,
+            updatedAt: now,
+            _count: {
+                ...current.run._count,
+                workflowInvocations: nextLifecycle === "waiting_for_review"
+                    ? current.run._count.workflowInvocations
+                    : Math.max(0, current.run._count.workflowInvocations - 1),
+            },
+        };
+        let reconciledDelivery = null as OriginDeliverySignal | null;
+        const cursor = await markWorkflowRunChangedTx(tx, current.ownerAccountId, input.runId, current.deliveryBefore, false, undefined, {
+            prefetchedRun: run,
+            lifecyclePoolSelections: input.lifecyclePoolSelections,
+            ...(nextLifecycle === "waiting_for_review"
+                ? {
+                    prefetchedDeliveryAfter: {
+                        state: run.state,
+                        originSessionId: run.originSessionId,
+                        revision: run.revision,
+                        originDeliveryAckRevision: run.originDeliveryAckRevision,
+                        attention: true,
+                        invocationAttention: true,
+                    },
+                }
+                : {}),
+            onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+        });
         if (wake) await publishManagedRunWakeInTx(tx, { accountId: current.ownerAccountId, runId: input.runId, cursor });
         const live = current.run.state === "claimed" || current.run.state === "running" || current.run.state === "pause_requested";
         const machineId = run.assignments[0]?.machineId;
-        if (machineId && (wake || live)) afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({
-            accountId: current.ownerAccountId, machineId, run: run as WorkflowRunFullRow, cursor: cursor.resolveCursor(),
+        if (machineId && (wake || live)) await publishWorkflowRunMachineWakeInTx(tx, {
+            accountId: current.ownerAccountId, run, cursor,
             ...(live ? { workflowControl: "review_resolved" } : {}),
-        }));
-        return { run: projectRun(run as WorkflowRunRow), invocation: { index: projectInvocation(row as InvocationRow), contentEnvelope: row.contentEnvelope },
-            disposition: input.mode === "use_result" ? "completed" as const : "generation_requested" as const };
+        });
+        const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+            ? undefined
+            : reconciledDelivery.invocationAttention ? new Set([input.runId]) : new Set<string>();
+        return { run: await projectRunInTx(tx, run, input.accountId, invocationAttention), invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope },
+            disposition: input.mode === "generate" ? "generation_requested" as const : "completed" as const };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -1596,10 +2851,18 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
  * its members count
  * against the same response-byte boundary and it is part of the cursor binding.
  */
-export async function listWorkflowRunInvocations(params: PageOptions & Readonly<{ accountId: string; runId: string; invocationId?: string; parentRecordId?: string | null; parentRecordIds?: readonly string[]; memberOrdinal?: string; lifecycles?: readonly WorkflowInvocationLifecycleV1[]; progressEnvelopes?: true }>) {
+export async function listWorkflowRunInvocations(params: PageOptions & Readonly<{ accountId: string; runId: string; invocationId?: string; invocationIds?: readonly string[]; knownContentRevisions?: Readonly<Record<string, string>>; knownProgressRevisions?: Readonly<Record<string, string>>; parentRecordId?: string | null; parentRecordIds?: readonly string[]; memberOrdinal?: string; lifecycles?: readonly WorkflowInvocationLifecycleV1[]; progressEnvelopes?: true }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) throw new WorkflowRunServiceError("invalid_input");
-    if (params.invocationId !== undefined && (!params.invocationId || params.parentRecordId !== undefined
+    const exactSelection = params.invocationId !== undefined || params.invocationIds !== undefined;
+    if (params.knownContentRevisions !== undefined && (exactSelection || params.parentRecordId !== undefined
         || params.parentRecordIds !== undefined || params.memberOrdinal !== undefined || params.lifecycles !== undefined)) throw new WorkflowRunServiceError("invalid_input");
+    const knownRevisions = params.knownContentRevisions === undefined ? undefined
+        : Object.entries(params.knownContentRevisions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+            .map(([id, contentRevision]) => ({ id, contentRevision }));
+    if (exactSelection && (params.invocationId === "" || (params.invocationIds !== undefined
+        && (params.invocationId !== undefined || params.invocationIds.length === 0 || params.invocationIds.some(id => !id)))
+        || params.parentRecordId !== undefined || params.parentRecordIds !== undefined
+        || params.memberOrdinal !== undefined || params.lifecycles !== undefined)) throw new WorkflowRunServiceError("invalid_input");
     if (params.parentRecordIds !== undefined && (params.parentRecordIds.length === 0 || params.parentRecordId !== undefined
         || params.memberOrdinal !== undefined || params.parentRecordIds.some(id => !id))) throw new WorkflowRunServiceError("invalid_input");
     if (params.memberOrdinal !== undefined && (params.parentRecordId === undefined
@@ -1607,31 +2870,54 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
     const queryKey = JSON.stringify({ runId: params.runId, parentRecordId: params.parentRecordId ?? null, lifecycles: [...(params.lifecycles ?? [])].sort(),
         ...(params.parentRecordId === null ? { rootOnly: true } : {}),
         ...(params.invocationId !== undefined ? { invocationId: params.invocationId } : {}),
+        ...(params.invocationIds !== undefined ? { invocationIds: [...new Set(params.invocationIds)].sort() } : {}),
         ...(params.parentRecordIds !== undefined ? { parentRecordIds: [...new Set(params.parentRecordIds)].sort() } : {}),
         ...(params.memberOrdinal !== undefined ? { memberOrdinal: params.memberOrdinal } : {}),
+        ...(knownRevisions === undefined ? {} : { knownContentRevisions: knownRevisions }),
         ...(params.progressEnvelopes ? { progressEnvelopes: true } : {}) });
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterSequence = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterSequence || !afterId || !/^(0|[1-9][0-9]*)$/.test(afterSequence) || BigInt(afterSequence) > MAX_DATABASE_BIGINT)) throw new WorkflowRunServiceError("invalid_input");
-    return await inTx(async (tx) => {
-        const keyCensus = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionInTx(tx, { actorAccountId: params.accountId, runId: params.runId }));
+    return await inReadSnapshot(async (tx) => {
+        const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
+            { actorAccountId: params.accountId, runId: params.runId }, { revision: true, ...preExecutionFailureSelect }));
+        if (params.progressEnvelopes || exactSelection) refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;
-        const run = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: keyCensus.ownerAccountId, workflowCustodyState: { not: null } }, select: { revision: true } });
-        if (!run) throw new WorkflowRunServiceError("run_not_found");
         // Both history and newest-member windows disclose the same admitted
         // progress sidecar and spend the same exact response-byte budget.
         const discloseProgressEnvelope = (row: InvocationRow): [string, string] => {
             assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
             return [row.id, row.contentEnvelope];
         };
+        const isKnownProgress = (row: Pick<InvocationRow, "id" | "contentRevision">) =>
+            params.knownProgressRevisions?.[row.id] === row.contentRevision.toString();
+        const selectContentEnvelopeDirectly = params.progressEnvelopes === true && params.knownProgressRevisions === undefined;
+        const hydrateMissingProgressEnvelopesInTx = async (rows: readonly InvocationRow[]): Promise<InvocationRow[]> => {
+            if (!params.progressEnvelopes || params.knownProgressRevisions === undefined || rows.length === 0) {
+                return [...rows];
+            }
+            const unknownIds = rows.filter(row => !isKnownProgress(row)).map(row => row.id);
+            if (unknownIds.length === 0) return [...rows];
+            const envelopeById = new Map<string, string>();
+            for (const idChunk of portableQueryChunks({ values: unknownIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const hydrated = await tx.workflowRunInvocation.findMany({
+                    where: { runId: params.runId, id: { in: [...idChunk] } },
+                    select: { id: true, contentEnvelope: true },
+                });
+                for (const item of hydrated) envelopeById.set(item.id, item.contentEnvelope);
+            }
+            return rows.map(row => envelopeById.has(row.id) ? { ...row, contentEnvelope: envelopeById.get(row.id)! } : row);
+        };
         const invocationPage = (rows: readonly InvocationRow[], nextCursor?: string) => ({
             invocations: rows.map(projectInvocation),
-            ...(params.progressEnvelopes ? { progressEnvelopesByInvocationId: Object.fromEntries(rows.map(discloseProgressEnvelope)) } : {}),
+            ...(params.progressEnvelopes ? { progressEnvelopesByInvocationId: Object.fromEntries(rows
+                .filter(row => !isKnownProgress(row))
+                .map(discloseProgressEnvelope)) } : {}),
             ...(nextCursor ? { nextCursor } : {}),
             parentRevision: run.revision, keyCensus,
         });
-        const serializeMembers = (row: InvocationRow) => params.progressEnvelopes
+        const serializeMembers = (row: InvocationRow) => params.progressEnvelopes && !isKnownProgress(row)
             ? [JSON.stringify(projectInvocation(row)), `${JSON.stringify(row.id)}:${JSON.stringify(row.contentEnvelope)}`]
             : [JSON.stringify(projectInvocation(row))];
         if (params.parentRecordId !== undefined && params.memberOrdinal !== undefined) {
@@ -1652,7 +2938,9 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             for (;;) {
                 // The public limit bounds returned newest attempts, not the
                 // number of logical slots inspected before lifecycle filtering.
-                const batchSize = WORKFLOW_PAGE_DATABASE_BATCH_ROWS;
+                const batchSize = params.lifecycles
+                    ? WORKFLOW_PAGE_DATABASE_BATCH_ROWS
+                    : Math.min(wanted - collected.length, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
                 const slots = await tx.workflowRunInvocation.groupBy({
                 by: ["memberOrdinal"],
                 where: {
@@ -1667,15 +2955,20 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
                 });
                 const examined = slots.slice(0, batchSize);
                 const examinedOrdinals = examined.map((slot) => slot.memberOrdinal);
-                const overallNewest = examinedOrdinals.length === 0 ? [] : await tx.workflowRunInvocation.groupBy({
-                    by: ["memberOrdinal"],
-                    where: {
-                        runId: params.runId,
-                        parentRecordId: params.parentRecordId,
-                        memberOrdinal: { in: examinedOrdinals },
-                    },
-                    _max: { attempt: true },
-                });
+                // Without a lifecycle filter, `slots` already holds the overall max attempt per ordinal.
+                const overallNewest = examinedOrdinals.length === 0
+                    ? []
+                    : params.lifecycles
+                        ? await tx.workflowRunInvocation.groupBy({
+                            by: ["memberOrdinal"],
+                            where: {
+                                runId: params.runId,
+                                parentRecordId: params.parentRecordId,
+                                memberOrdinal: { in: examinedOrdinals },
+                            },
+                            _max: { attempt: true },
+                        })
+                        : examined;
                 const overallAttemptByOrdinal = new Map(overallNewest.map((slot) => [slot.memberOrdinal.toString(), slot._max.attempt]));
                 const newestSelectors = examined.flatMap((slot) => {
                     if (slot._max.attempt === null
@@ -1689,10 +2982,10 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
                     OR: newestSelectors,
                 },
                 orderBy: [{ memberOrdinal: "asc" }, { id: "asc" }],
-                select: invocationSelect,
+                select: { ...invocationSelect, contentEnvelope: selectContentEnvelopeDirectly },
                 }) as InvocationRow[];
                 const remaining = wanted - collected.length;
-                const candidates = newestRows.slice(0, remaining);
+                const candidates = await hydrateMissingProgressEnvelopesInTx(newestRows.slice(0, remaining));
                 const batchHasMore = slots.length > batchSize || newestRows.length > candidates.length;
                 const bounded = appendBoundedPage({
                     existing: collected,
@@ -1727,24 +3020,46 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
         let collectedBytes = 2;
         const id = workflowRunSqlIdentifier;
         const provider = getDbProviderFromEnv(process.env, "postgres");
-        const textType = prismaRuntime.raw(provider === "mysql" ? "CHAR" : "TEXT");
-        const parentRecordIds = params.parentRecordIds;
-        const selectedParents = parentRecordIds === undefined ? undefined
+        // Bind the retained index once as JSON, rather than one SQL parameter
+        // per historical record. Exclude matching revisions before keyset
+        // paging; only returned records may acquire private progress bodies.
+        const knownJson = JSON.stringify(knownRevisions ?? []);
+        const changedRecords = !knownRevisions || knownRevisions.length === 0 ? undefined
             : provider === "postgres" || provider === "pglite"
-                ? prismaRuntime.sql`${id("parentRecordId")} = ANY(${[...parentRecordIds]}::text[])`
+                ? prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(${knownJson} AS jsonb)) AS known(id text, "contentRevision" text)
+                    WHERE known.id = ${id("WorkflowRunInvocation")}.${id("id")}
+                        AND known."contentRevision" = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))`
                 : provider === "mysql"
-                    ? prismaRuntime.sql`${id("parentRecordId")} IN (SELECT selected.id FROM JSON_TABLE(${JSON.stringify(parentRecordIds)}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) selected)`
-                    : prismaRuntime.sql`${id("parentRecordId")} IN (SELECT value FROM json_each(${JSON.stringify(parentRecordIds)}))`;
+                    ? prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM JSON_TABLE(${knownJson}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$.id', revision TEXT PATH '$.contentRevision')) known
+                        WHERE known.id = ${id("WorkflowRunInvocation")}.${id("id")} COLLATE utf8mb4_unicode_ci
+                            AND known.revision = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS CHAR))`
+                    : prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM json_each(${knownJson}) known
+                        WHERE json_extract(known.value, '$.id') = ${id("WorkflowRunInvocation")}.${id("id")}
+                            AND json_extract(known.value, '$.contentRevision') = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))`;
+        const selection = params.invocationIds ?? params.parentRecordIds;
+        const selectedColumn = id(params.invocationIds === undefined ? "parentRecordId" : "id");
+        const selectedRecords = selection === undefined ? undefined
+            : provider === "postgres" || provider === "pglite"
+                ? prismaRuntime.sql`${selectedColumn} = ANY(${[...selection]}::text[])`
+                : provider === "mysql"
+                    ? prismaRuntime.sql`${selectedColumn} IN (SELECT selected.id COLLATE utf8mb4_unicode_ci FROM JSON_TABLE(${JSON.stringify(selection)}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) selected)`
+                    : prismaRuntime.sql`${selectedColumn} IN (SELECT value FROM json_each(${JSON.stringify(selection)}))`;
         for (;;) {
             const batchSize = Math.min(wanted - collected.length, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
-            // A selected set of parents is a history filter (including retries),
-            // not a second newest-attempt projection. Bind the caller-sized set
+            // Both set selectors read physical history, including retries.
+            // Bind the caller-sized set
             // once: 35k short ids fit the HTTP budget but exceed PostgreSQL's
             // 32767 bind parameters. Only the bounded page ids acquire bodies.
-            const selectedIds = selectedParents === undefined ? undefined : await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+            const selectedIds = selectedRecords === undefined && changedRecords === undefined ? undefined : await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
                     SELECT ${id("id")} FROM ${id("WorkflowRunInvocation")}
-                    WHERE ${id("runId")} = ${params.runId} AND ${selectedParents}
-                    ${params.lifecycles ? prismaRuntime.sql`AND CAST(${id("lifecycle")} AS ${textType}) IN (${prismaRuntime.join([...params.lifecycles])})` : prismaRuntime.empty}
+                    WHERE ${id("runId")} = ${params.runId}
+                    ${selectedRecords === undefined ? prismaRuntime.empty : prismaRuntime.sql`AND ${selectedRecords}`}
+                    ${changedRecords === undefined ? prismaRuntime.empty : prismaRuntime.sql`AND ${changedRecords}`}
+                    ${params.lifecycles
+                        ? provider === "postgres" || provider === "pglite"
+                            ? prismaRuntime.sql`AND ${id("lifecycle")} = ANY(${[...params.lifecycles]}::"WorkflowInvocationLifecycle"[])`
+                            : prismaRuntime.sql`AND ${id("lifecycle")} IN (${prismaRuntime.join([...params.lifecycles])})`
+                        : prismaRuntime.empty}
                     ${pageAfterSequence !== null && pageAfterId ? prismaRuntime.sql`AND (${id("sequence")} > ${pageAfterSequence}
                         OR (${id("sequence")} = ${pageAfterSequence} AND ${id("id")} > ${pageAfterId}))` : prismaRuntime.empty}
                     ORDER BY ${id("sequence")}, ${id("id")} LIMIT ${batchSize + 1}`);
@@ -1754,8 +3069,9 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             ...(params.invocationId !== undefined ? { id: params.invocationId } : {}),
             ...(params.lifecycles ? { lifecycle: { in: [...params.lifecycles] } } : {}),
             ...(pageAfterSequence !== null && pageAfterId ? { OR: [{ sequence: { gt: pageAfterSequence } }, { sequence: pageAfterSequence, id: { gt: pageAfterId } }] } : {}),
-            }, orderBy: [{ sequence: "asc" }, { id: "asc" }], take: batchSize + 1, select: invocationSelect }) as InvocationRow[];
-            const candidates = rows.slice(0, batchSize);
+            }, orderBy: [{ sequence: "asc" }, { id: "asc" }], take: batchSize + 1,
+            select: { ...invocationSelect, contentEnvelope: selectContentEnvelopeDirectly } }) as InvocationRow[];
+            const candidates = await hydrateMissingProgressEnvelopesInTx(rows.slice(0, batchSize));
             const batchHasMore = rows.length > batchSize;
             const bounded = appendBoundedPage({
                 existing: collected,
@@ -1782,7 +3098,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             pageAfterSequence = last.sequence;
             pageAfterId = last.id;
         }
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-list-run-invocations" });
+    }, { transactionClass: "workflow-list-run-invocations" });
 }
 
 /** One greatest-attempt query shared by current detail and exact member lists. */
@@ -1796,16 +3112,20 @@ async function readCurrentWorkflowRunInvocationRowInTx(tx: Tx, params: Readonly<
 }
 
 export async function getWorkflowRunInvocation(params: Readonly<{ accountId: string; runId: string; invocationId: string }>) {
-    return await inTx(async (tx) => {
-        const keyCensus = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionInTx(tx, { actorAccountId: params.accountId, runId: params.runId }));
+    return await inReadSnapshot(async (tx) => {
+        const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
+            { actorAccountId: params.accountId, runId: params.runId }, { revision: true, ...preExecutionFailureSelect }));
+        refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;
-        const run = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: keyCensus.ownerAccountId, workflowCustodyState: { not: null } }, select: { revision: true } });
-        if (!run) throw new WorkflowRunServiceError("run_not_found");
         const row = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId }, select: invocationSelect }) as InvocationRow | null;
         if (!row) throw new WorkflowRunServiceError("run_not_found");
         assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
-        return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope, parentRevision: run.revision }, keyCensus };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-get-run-invocation" });
+        const destinationEnvelopes = row.parentRecordId === null
+            ? (await readWorkflowDestinationEnvelopesByRootInTx(tx, [row.id])).get(row.id)
+            : undefined;
+        return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope, parentRevision: run.revision,
+            ...(destinationEnvelopes ? { destinationEnvelopes } : {}) }, keyCensus };
+    }, { transactionClass: "workflow-get-run-invocation" });
 }
 
 /** Reads the greatest persisted attempt for one direct-member slot. */
@@ -1818,14 +3138,10 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
     if (params.memberOrdinal < 0n || params.memberOrdinal > MAX_DATABASE_BIGINT) {
         throw new WorkflowRunServiceError("invalid_input");
     }
-    return await inTx(async (tx) => {
-        const keyCensus = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionInTx(tx, { actorAccountId: params.accountId, runId: params.runId }));
+    return await inReadSnapshot(async (tx) => {
+        const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
+            { actorAccountId: params.accountId, runId: params.runId }, { revision: true }));
         const mode = keyCensus.encryptionMode;
-        const run = await tx.automationRun.findFirst({
-            where: { id: params.runId, accountId: keyCensus.ownerAccountId, workflowCustodyState: { not: null } },
-            select: { revision: true },
-        });
-        if (!run) throw new WorkflowRunServiceError("run_not_found");
         const row = await readCurrentWorkflowRunInvocationRowInTx(tx, params);
         if (!row) return { invocation: null, parentRevision: run.revision, keyCensus };
         assertWorkflowStoredEnvelopeOuterForMode({
@@ -1844,12 +3160,12 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
             },
         });
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope }, parentRevision: run.revision, keyCensus };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-get-current-run-invocation" });
+    }, { transactionClass: "workflow-get-current-run-invocation" });
 }
 
 /** The parent predicate shared by allocation and the final input-admission fact. */
 function workflowInputAdmissionWhere(params: Readonly<{
-    accountId: string; runId: string; machineId: string; parentAttempt: number;
+    accountId: string; runId: string; machineId: string; parentAttempt: number; cancelCleanup?: true;
 }>): Prisma.AutomationRunWhereInput {
     return {
         id: params.runId,
@@ -1858,11 +3174,14 @@ function workflowInputAdmissionWhere(params: Readonly<{
         attempt: params.parentAttempt,
         assignments: { some: { machineId: params.machineId } },
         workflowCustodyState: "pending",
-        state: { in: ["claimed", "running"] },
-        workflowInvocations: { none: {
+        state: { in: ["claimed", "running", ...(params.cancelCleanup ? ["pause_requested" as const] : [])] },
+        ...(params.cancelCleanup ? {
+            workflowHasCleanup: true,
+            workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+        } : { workflowInvocations: { none: {
             parentRecordId: null,
             lifecycle: { in: ["cancel_requested", "cancelled", "outcome_uncertain"] },
-        } },
+        } } }),
     };
 }
 
@@ -1870,14 +3189,26 @@ type WorkflowInvocationFactParams = Readonly<{
     accountId: string; runId: string; machineId: string; invocationId: string;
     invocationAttempt: bigint; expectedContentRevision: bigint; expectedLifecycle: WorkflowInvocationLifecycleV1;
     lifecycle: WorkflowInvocationLifecycleV1; contentEnvelope: string;
+    destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
+    discussionRound?: WorkflowDiscussionRoundProgressV1;
+    frontier?: Readonly<{ expectedParentRevision: number; checkpointEnvelope: string }>;
+    rootProgress?: Readonly<{
+        invocationId: string;
+        invocationAttempt: bigint;
+        expectedContentRevision: bigint;
+        expectedLifecycle: WorkflowInvocationLifecycleV1;
+        contentEnvelope: string;
+        destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
+    }>;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    cancelCleanup?: true;
 } & (
     | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" }
     | { expectedRevision: number; parentAttempt?: never; resolution: "observed_terminal_execution" | "root_list_progress" }
-)>;
+)> & WorkflowLifecyclePoolInput;
 
 /** Commit a claimed fact, terminal observation, or exact root projection on the assigned interrupted Run. */
-export async function commitWorkflowInvocationFact(params: WorkflowInvocationFactParams) {
+export async function commitWorkflowInvocationFact(params: WorkflowInvocationFactParams): Promise<ReturnType<typeof WorkflowInvocationFactResultV1Schema.parse>> {
     return await inTx(async (tx) => {
         const observation = params.expectedRevision !== undefined;
         const rootProjection = params.resolution === "root_list_progress";
@@ -1890,89 +3221,233 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             throw new WorkflowRunServiceError("invalid_input");
         }
         const observedSettlement = params.lifecycle === "completed" || params.lifecycle === "failed"
-            || params.lifecycle === "cancelled" || params.lifecycle === "needs_attention";
+            || params.lifecycle === "cancelled" || params.lifecycle === "needs_attention"
+            || params.lifecycle === "outcome_uncertain" && canObserveLostWorkflowActionOperationV1(params.expectedLifecycle);
         if ((rootProjection && !observation) || (observation && (params.parentAttempt !== undefined
             || (rootProjection ? params.lifecycle !== params.expectedLifecycle
                 : params.resolution !== "observed_terminal_execution" || !observedSettlement)))) {
             throw new WorkflowRunServiceError("invalid_input");
         }
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        if (!observation && params.lifecycle === "admitting") {
-            // Lock the same parent row as Pause/Cancel before authorizing input, including exact revalidation.
-            const admitted = await tx.automationRun.updateMany({
-                where: workflowInputAdmissionWhere({
-                    accountId: params.accountId, runId: params.runId, machineId: params.machineId,
-                    parentAttempt: parentCurrentness,
-                }),
-                data: { revision: { increment: 0 } },
-            });
-            if (admitted.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        const frontier = params.frontier;
+        if (frontier && (params.parentAttempt === undefined || (params.lifecycle !== "completed" && params.lifecycle !== "skipped")
+            || params.expectedLifecycle === params.lifecycle || params.resolution !== undefined || params.discussionRound !== undefined
+            || !Number.isSafeInteger(frontier.expectedParentRevision) || frontier.expectedParentRevision < 0)) {
+            throw new WorkflowRunServiceError("invalid_input");
+        }
+        const rootProgress = params.rootProgress;
+        if (rootProgress && (params.parentAttempt === undefined || params.resolution !== undefined || params.discussionRound !== undefined
+            || rootProgress.invocationAttempt < 0n || rootProgress.invocationAttempt > MAX_DATABASE_BIGINT
+            || rootProgress.expectedContentRevision < 0n || rootProgress.expectedContentRevision > MAX_DATABASE_BIGINT)) {
+            throw new WorkflowRunServiceError("invalid_input");
         }
         const parentWhere = observation ? workflowInvocationObservationRunWhere({ accountId: params.accountId,
-            runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness }) : {
+            runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness })
+            : params.lifecycle === "admitting" ? workflowInputAdmissionWhere({
+                accountId: params.accountId, runId: params.runId, machineId: params.machineId,
+                parentAttempt: parentCurrentness, cancelCleanup: params.cancelCleanup,
+            }) : {
             id: params.runId, accountId: params.accountId,
             assignments: { some: { machineId: params.machineId } }, workflowCustodyState: "pending",
             claimedByMachineId: params.machineId, attempt: params.parentAttempt,
         } satisfies Prisma.AutomationRunWhereInput;
-        const run = await tx.automationRun.findFirst({ where: parentWhere, select: { id: true, updatedAt: true, state: true } });
+        const invocationWhere = { id: params.invocationId, runId: params.runId, attempt: params.invocationAttempt };
+        const destinationWrites = params.destinationWrites ?? [];
+        const wasInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.expectedLifecycle);
+        const isInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.lifecycle);
+        const attentionTransition = wasInAttention !== isInAttention;
+        const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
+        const mode = await loadCurrentWorkflowAccountModeTx(
+            tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId,
+            {
+                includeWatchers: attentionTransition ? true : "if_terminal",
+                includeFollowDestinations: "if_terminal",
+                includeManagedWakes: (attentionTransition || inputDeliverable) ? true : "if_terminal",
+            },
+        );
+        const run = await tx.automationRun.findFirst({ where: parentWhere, select: workflowRunMutationRowSelect });
         if (!run) throw new WorkflowRunServiceError("currentness_conflict");
         // Active interrupted Runs retain an explicit recovery choice. A terminal
         // parent instead only needs the exact stopped child fact to retire custody.
         const resolvesObservedTerminal = params.resolution === "observed_terminal_execution"
             && (observation ? observedSettlement : params.lifecycle === "completed" || params.lifecycle === "needs_attention"
+                || (params.expectedLifecycle === "outcome_uncertain" && params.lifecycle === "outcome_uncertain")
                 || ((params.lifecycle === "failed" || params.lifecycle === "cancelled")
                     && AUTOMATION_RUN_TERMINAL_STATES.some(state => state === run.state)));
-        // Revalidate custody under the same parent lock as controls/recovery,
-        // preserving the revision and timestamps of this row-only fact.
-        const locked = await tx.automationRun.updateMany({
-            where: parentWhere,
-            data: { revision: { increment: 0 }, updatedAt: run.updatedAt },
-        });
-        if (locked.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
-        const current = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId, attempt: params.invocationAttempt }, select: invocationSelect }) as InvocationRow | null;
-        const acknowledge = async (row: InvocationRow) => {
-            const parent = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: { revision: true } });
-            return { ...projectInvocation(row), parentRevision: parent.revision };
+        let current: InvocationRow | null;
+        let prefetchedRootRow: InvocationRow | null | undefined;
+        if (rootProgress && params.parentAttempt !== undefined && rootProgress.invocationId !== params.invocationId) {
+            const batchRows = await tx.workflowRunInvocation.findMany({
+                where: { runId: params.runId, id: { in: [params.invocationId, rootProgress.invocationId] } },
+                select: invocationSelect,
+            }) as InvocationRow[];
+            current = batchRows.find((row) => row.id === params.invocationId && row.attempt === params.invocationAttempt) ?? null;
+            prefetchedRootRow = batchRows.find((row) => row.id === rootProgress.invocationId && row.parentRecordId === null && row.attempt === rootProgress.invocationAttempt) ?? null;
+        } else {
+            current = await tx.workflowRunInvocation.findFirst({ where: invocationWhere, select: invocationSelect }) as InvocationRow | null;
+        }
+        const acknowledge = async (row: InvocationRow, parentRevision: number) => {
+            if (params.discussionRound) await updateDiscussionRoundOutcomeInTx(tx, { ...params.discussionRound, runId: params.runId,
+                settled: run.state === 'succeeded' && run.workflowCustodyState === 'settled' });
+            return { ...projectInvocation(row), parentRevision };
         };
         if (!current || current.contentRevision !== params.expectedContentRevision) throw new WorkflowRunServiceError("currentness_conflict");
+        if (destinationWrites.length && current.parentRecordId !== null) throw new WorkflowRunServiceError("invalid_input");
+        validateWorkflowDestinationWrites({ ...params, mode, writes: destinationWrites });
+        if (params.discussionRound && current.parentRecordId !== null) throw new WorkflowRunServiceError('invalid_input');
         if (rootProjection && (current.parentRecordId !== null || current.sequence !== 0n
             || current.memberOrdinal !== 0n || current.attempt !== 0n)) throw new WorkflowRunServiceError("invalid_input");
         await assertCurrentWorkflowInvocationTx(tx, current);
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: current.id, sequence: current.sequence.toString(), parentRecordId: current.parentRecordId, memberOrdinal: current.memberOrdinal.toString(), attempt: current.attempt.toString() } });
+        if (frontier) assertWorkflowStoredEnvelopeOuterForMode({ raw: frontier.checkpointEnvelope, mode,
+            binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
         if (current.lifecycle !== params.expectedLifecycle) {
             if ((observation || params.expectedLifecycle === "outcome_uncertain")
                 && resolvesObservedTerminal
                 && current.lifecycle === params.lifecycle
-                && current.contentEnvelope === params.contentEnvelope) {
-                return await acknowledge(current);
+                && destinationWrites.length === 0 && current.contentEnvelope === params.contentEnvelope) {
+                return await acknowledge(current, run.revision);
             }
             throw new WorkflowRunServiceError("currentness_conflict");
         }
-        if (current.lifecycle === params.lifecycle && current.contentEnvelope === params.contentEnvelope) return await acknowledge(current);
-        if (current.contentRevision === MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("currentness_conflict");
-        if (WORKFLOW_TERMINAL_INVOCATION_LIFECYCLES.some((lifecycle) => lifecycle === current.lifecycle)) {
-            if (current.lifecycle === "outcome_uncertain"
-                && resolvesObservedTerminal) {
-                const changed = await tx.workflowRunInvocation.updateMany({
-                    where: { id: current.id, attempt: params.invocationAttempt, lifecycle: current.lifecycle, contentRevision: params.expectedContentRevision },
-                    data: { lifecycle: params.lifecycle, contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 } },
-                });
-                if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-                const resolved = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.id }, select: invocationSelect }) as InvocationRow;
-                await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
-                return await acknowledge(resolved);
-            }
+        if (current.lifecycle === params.lifecycle && current.contentEnvelope === params.contentEnvelope) {
+            if (destinationWrites.length) throw new WorkflowRunServiceError("invalid_input");
+            return await acknowledge(current, run.revision);
+        }
+        if (isTerminalWorkflowInvocationLifecycleV1(current.lifecycle)
+            && !(current.lifecycle === "outcome_uncertain" && resolvesObservedTerminal)) {
             throw new WorkflowRunServiceError("currentness_conflict");
         }
+        const runIsCancelled = run.state === "cancelled";
+        const baseDelivery = (row: WorkflowRunMutationRow, attention: boolean): OriginDeliverySignal => ({
+            state: row.state,
+            originSessionId: row.originSessionId,
+            revision: row.revision,
+            originDeliveryAckRevision: row.originDeliveryAckRevision,
+            attention,
+        });
+        let deliveryBefore: OriginDeliverySignal;
+        if (!attentionTransition) {
+            deliveryBefore = baseDelivery(run, false);
+        } else if (wasInAttention) {
+            // Leaving attention: this invocation itself held attention prior to update unless cancelled.
+            deliveryBefore = baseDelivery(run, !runIsCancelled);
+        } else {
+            deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, run);
+        }
+        const now = new Date();
         const changed = await tx.workflowRunInvocation.updateMany({
             where: { id: current.id, attempt: params.invocationAttempt, lifecycle: params.expectedLifecycle, contentRevision: params.expectedContentRevision },
-            data: { lifecycle: params.lifecycle, contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 } },
+            data: { lifecycle: params.lifecycle, contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const updated = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.id }, select: invocationSelect }) as InvocationRow;
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, current.lifecycle !== "admitting" && params.lifecycle === "admitting");
-        return await acknowledge(updated);
+        await writeWorkflowDestinationsInTx(tx, current.id, destinationWrites);
+        let frontierCommitted = false;
+        if (frontier && params.parentAttempt !== undefined && current.parentRecordId
+            && run.revision === frontier.expectedParentRevision && run.state === "running") {
+            const checkpoint = encodeStoredText(frontier.checkpointEnvelope);
+            // The row is already settled under the same parent lock. A newer
+            // checkpoint, Pause or Cancel leaves only that terminal fact durable.
+            const advanced = await tx.automationRun.updateMany({
+                where: { ...workflowInputAdmissionWhere({ ...params, parentAttempt: params.parentAttempt }),
+                    revision: frontier.expectedParentRevision,
+                    AND: [{ workflowInvocations: { some: { id: current.parentRecordId, parentRecordId: null } } }],
+                },
+                data: { workflowCheckpointEnvelope: checkpoint.value, workflowCheckpointEnvelopeBytes: checkpoint.bytes,
+                    revision: { increment: 1 } },
+            });
+            frontierCommitted = advanced.count === 1;
+        }
+        const updated: InvocationRow = {
+            ...current,
+            lifecycle: params.lifecycle,
+            contentEnvelope: params.contentEnvelope,
+            contentRevision: current.contentRevision + 1n,
+            updatedAt: now,
+        };
+        const postUpdateRun: WorkflowRunMutationRow = frontierCommitted ? { ...run, revision: run.revision + 1 } : run;
+        let deliveryAfter: OriginDeliverySignal;
+        if (!attentionTransition) {
+            // Attention membership did not change; only query attention if frontierCommitted reports attentionRequired.
+            deliveryAfter = frontierCommitted
+                ? await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, postUpdateRun)
+                : baseDelivery(postUpdateRun, false);
+            if (frontierCommitted) {
+                deliveryBefore = baseDelivery(run, deliveryAfter.attention);
+            }
+        } else if (isInAttention) {
+            // Entered attention: this invocation itself holds attention after update unless cancelled.
+            deliveryAfter = baseDelivery(postUpdateRun, !runIsCancelled);
+        } else {
+            deliveryAfter = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, postUpdateRun);
+        }
+        let finalDelivery: OriginDeliverySignal | null = deliveryAfter;
+        if (current.parentRecordId !== null
+            && (current.lifecycle === "pending" || current.lifecycle === "admitting")
+            && (params.lifecycle === "pending" || params.lifecycle === "admitting")) {
+            // Preparation remains durable without refreshing every Run viewer.
+            // Input delivery still owns its existing Session hint and wake.
+            finalDelivery = await reconcileWorkflowRunAttentionAndHintTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, deliveryAfter);
+        } else {
+            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, {
+                summaryChanged: attentionTransition,
+                attentionChanged: wasInAttention || isInAttention,
+            }, {
+                prefetchedRun: postUpdateRun,
+                lifecyclePoolSelections: params.lifecyclePoolSelections,
+                prefetchedDeliveryAfter: deliveryAfter,
+                skipLifecycleAdmission: !attentionTransition && !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === postUpdateRun.state),
+                onDeliveryReconciled: (signal) => { finalDelivery = signal; },
+            });
+        }
+        let rootProgressCommitted: ReturnType<typeof projectInvocation> | undefined;
+        if (rootProgress && params.parentAttempt !== undefined && current.parentRecordId !== null) {
+            const rootRow = prefetchedRootRow !== undefined
+                ? prefetchedRootRow
+                : await tx.workflowRunInvocation.findFirst({
+                    where: { id: rootProgress.invocationId, runId: params.runId, parentRecordId: null, attempt: rootProgress.invocationAttempt },
+                    select: invocationSelect,
+                }) as InvocationRow | null;
+            if (rootRow && !isTerminalWorkflowInvocationLifecycleV1(rootRow.lifecycle)
+                && rootRow.lifecycle === rootProgress.expectedLifecycle
+                && rootRow.contentRevision === rootProgress.expectedContentRevision) {
+                const rootDestWrites = rootProgress.destinationWrites ?? [];
+                assertWorkflowStoredEnvelopeOuterForMode({
+                    raw: rootProgress.contentEnvelope,
+                    mode,
+                    binding: {
+                        v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId,
+                        recordId: rootRow.id, sequence: rootRow.sequence.toString(), parentRecordId: null,
+                        memberOrdinal: rootRow.memberOrdinal.toString(), attempt: rootRow.attempt.toString(),
+                    },
+                });
+                validateWorkflowDestinationWrites({ accountId: params.accountId, runId: params.runId, mode, writes: rootDestWrites });
+                const rootChanged = await tx.workflowRunInvocation.updateMany({
+                    where: {
+                        id: rootRow.id, attempt: rootRow.attempt,
+                        lifecycle: rootProgress.expectedLifecycle, contentRevision: rootProgress.expectedContentRevision,
+                    },
+                    data: { contentEnvelope: rootProgress.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
+                });
+                if (rootChanged.count === 1) {
+                    await writeWorkflowDestinationsInTx(tx, rootRow.id, rootDestWrites);
+                    rootProgressCommitted = projectInvocation({
+                        ...rootRow,
+                        contentEnvelope: rootProgress.contentEnvelope,
+                        contentRevision: rootRow.contentRevision + 1n,
+                        updatedAt: now,
+                    });
+                }
+            }
+        }
+        const finalRevision = finalDelivery?.revision ?? postUpdateRun.revision;
+        const signal = frontierCommitted ? finalDelivery : null;
+        return {
+            ...await acknowledge(updated, finalRevision),
+            ...(signal ? { frontierCommitted: {
+                originSessionId: signal.originSessionId, attentionRequired: signal.attention,
+            } } : {}),
+            ...(rootProgressCommitted ? { rootProgressCommitted } : {}),
+        };
     }, {
         // Ordered publication locks fence the audience before the mode/parent
         // locks and row CAS. ReadCommitted observes cursor writes that finish
@@ -1986,19 +3461,15 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
 export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
     accountId: string; originSessionId: string; runId: string; invocationRecordId: string;
     expectedRevision: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedRevision) || params.expectedRevision < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
         const session = await tx.session.findFirst({ where: { id: params.originSessionId, accountId: params.accountId }, select: { id: true } });
-        const parent = await tx.automationRun.findFirst({ where: { ...workflowRunIdentityWhere(params), originSessionId: params.originSessionId }, select: { state: true, revision: true, updatedAt: true } });
-        if (!session || !parent) throw new WorkflowRunServiceError("run_not_found");
-        if (parent.revision !== params.expectedRevision) throw new WorkflowRunServiceError("currentness_conflict");
+        if (!session) throw new WorkflowRunServiceError("run_not_found");
         const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        const locked = await tx.automationRun.updateMany({
-            where: { ...workflowRunIdentityWhere(params), originSessionId: params.originSessionId, revision: params.expectedRevision, state: parent.state },
-            data: { revision: { increment: 0 }, updatedAt: parent.updatedAt },
-        });
-        if (locked.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        const parent = await tx.automationRun.findFirst({ where: { ...workflowRunIdentityWhere(params), originSessionId: params.originSessionId }, select: workflowRunMutationRowSelect });
+        if (!parent) throw new WorkflowRunServiceError("run_not_found");
+        if (parent.revision !== params.expectedRevision) throw new WorkflowRunServiceError("currentness_conflict");
         const current = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationRecordId, runId: params.runId }, select: invocationSelect }) as InvocationRow | null;
         if (!current) throw new WorkflowRunServiceError("currentness_conflict");
         await assertCurrentWorkflowInvocationTx(tx, current);
@@ -2011,12 +3482,20 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
         if (current.lifecycle === lifecycle) return { index: projectInvocation(current) };
         const expectedLifecycle = ORIGIN_INPUT_CANDIDATE_LIFECYCLES.find((state) => state === current.lifecycle);
         if (!expectedLifecycle) throw new WorkflowRunServiceError("currentness_conflict");
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
-        if (current.contentRevision === MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("currentness_conflict");
-        const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.id, attempt: current.attempt, lifecycle: expectedLifecycle, contentRevision: current.contentRevision }, data: { lifecycle, contentRevision: { increment: 1 } } });
+        const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, parent);
+        const now = new Date();
+        const changed = await tx.workflowRunInvocation.updateMany({ where: { id: current.id, attempt: current.attempt, lifecycle: expectedLifecycle, contentRevision: current.contentRevision }, data: { lifecycle, contentRevision: { increment: 1 }, updatedAt: now } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        const updated = await tx.workflowRunInvocation.findUniqueOrThrow({ where: { id: current.id }, select: invocationSelect }) as InvocationRow;
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
+        const updated: InvocationRow = {
+            ...current,
+            lifecycle,
+            contentRevision: current.contentRevision + 1n,
+            updatedAt: now,
+        };
+        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+            prefetchedRun: parent,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
+        });
         return { index: projectInvocation(updated) };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
@@ -2025,73 +3504,30 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
     });
 }
 
-export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; checkpointEnvelope: string; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }>) {
+export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
-        if (params.resultEnvelope) assertWorkflowStoredEnvelopeOuterForMode({ raw: params.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: params.runId } });
-        const parksForReview = params.state === "waiting_for_review";
-        if (parksForReview) {
-            if (params.custodyState !== undefined && params.custodyState !== "pending") throw new WorkflowRunServiceError("currentness_conflict");
-            const parent = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: params.accountId,
-                revision: params.expectedRevision, attempt: params.parentAttempt, claimedByMachineId: params.machineId,
-                assignments: { some: { machineId: params.machineId } }, state: { in: ["claimed", "running"] }, workflowCustodyState: "pending" },
-                select: { updatedAt: true } });
-            if (!parent) throw new WorkflowRunServiceError("currentness_conflict");
-            const locked = await tx.automationRun.updateMany({ where: { id: params.runId, accountId: params.accountId,
-                revision: params.expectedRevision, attempt: params.parentAttempt, claimedByMachineId: params.machineId,
-                state: { in: ["claimed", "running"] }, workflowCustodyState: "pending" },
-                data: { revision: { increment: 0 }, updatedAt: parent.updatedAt } });
-            if (locked.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-            await assertWorkflowReviewParkableTx(tx, params.runId);
-        }
-        const reconciledTerminalInvocationIds: string[] = [];
-        let allInvocationTransitionsTerminalIdempotent = true;
-        for (const transition of params.invocationTransitions ?? []) {
-            const current = await tx.workflowRunInvocation.findFirst({
-                where: { id: transition.id, runId: params.runId },
-                select: invocationSelect,
-            });
-            if (transition.expectedContentRevision < 0n || transition.expectedContentRevision > MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("invalid_input");
-            if (!current || current.lifecycle !== transition.expectedLifecycle || current.contentRevision !== transition.expectedContentRevision) {
-                throw new WorkflowRunServiceError("currentness_conflict");
-            }
-            const terminal = WORKFLOW_TERMINAL_INVOCATION_LIFECYCLES.some((lifecycle) => lifecycle === current.lifecycle);
-            if (terminal && transition.lifecycle !== current.lifecycle) {
-                throw new WorkflowRunServiceError("currentness_conflict");
-            }
-            if (!terminal || transition.lifecycle !== current.lifecycle) {
-                allInvocationTransitionsTerminalIdempotent = false;
-            }
-            await assertCurrentWorkflowInvocationTx(tx, current as InvocationRow);
-            if (
-                terminal
-                || WORKFLOW_TERMINAL_INVOCATION_LIFECYCLES.some((lifecycle) => lifecycle === transition.lifecycle)
-            ) reconciledTerminalInvocationIds.push(transition.id);
-        }
         const transitionsToTerminal = AUTOMATION_RUN_TERMINAL_STATES.some(
             (candidate) => candidate === params.state,
         );
-        if (params.custodyState === "settled") {
-            if (!transitionsToTerminal) {
-                throw new WorkflowRunServiceError("currentness_conflict");
-            }
-            const unsettled = await tx.workflowRunInvocation.findFirst({
-                where: {
-                    runId: params.runId,
-                    lifecycle: { in: [...WORKFLOW_RECOVERY_INVOCATION_LIFECYCLES, "waiting_for_review"] },
-                    ...(reconciledTerminalInvocationIds.length > 0 ? { id: { notIn: reconciledTerminalInvocationIds } } : {}),
-                },
-                select: { id: true },
-            });
-            if (unsettled) {
-                throw new WorkflowRunServiceError("currentness_conflict");
+        if (params.settleCustodyWhenClear && (params.custodyState !== undefined || !transitionsToTerminal)) {
+            throw new WorkflowRunServiceError("invalid_input");
+        }
+        const requestedTransitions = params.invocationTransitions ?? [];
+        for (const transition of requestedTransitions) {
+            if (transition.expectedContentRevision < 0n || transition.expectedContentRevision > MAX_DATABASE_BIGINT) {
+                throw new WorkflowRunServiceError("invalid_input");
             }
         }
-        const now = new Date();
-        const previous = await tx.automationRun.findFirst({
+        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId);
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
+        if (params.resultEnvelope) assertWorkflowStoredEnvelopeOuterForMode({ raw: params.resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: params.runId } });
+        const parksForReview = params.state === "waiting_for_review";
+        if (parksForReview && params.custodyState !== undefined && params.custodyState !== "pending") {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
+        const { workflowInvocations: _omitTransitionInvocations, ...transitionRowSelectWithoutInvocations } = workflowRunTransitionRowSelect;
+        const previousRow = await tx.automationRun.findFirst({
             where: {
                 id: params.runId,
                 accountId: params.accountId,
@@ -2101,22 +3537,111 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 revision: params.expectedRevision,
                 workflowCustodyState: { not: null },
             },
-            select: {
-                state: true,
-                originKind: true,
-                workflowCheckpointEnvelope: true,
-                resultEnvelope: true,
-                workflowCustodyState: true,
-            },
+            select: requestedTransitions.length > 0 ? transitionRowSelectWithoutInvocations : workflowRunTransitionRowSelect,
         });
-        if (!previous) throw new WorkflowRunServiceError("currentness_conflict");
+        if (!previousRow) throw new WorkflowRunServiceError("currentness_conflict");
+        const previous = (requestedTransitions.length > 0
+            ? { ...previousRow, workflowInvocations: [{ id: requestedTransitions[0]!.id }] }
+            : previousRow) as WorkflowRunTransitionRow;
+        if (previous.workflowHasCleanup === true && params.state !== "running" && params.state !== "cancelled"
+            && await tx.workflowRunInvocation.findFirst({
+                where: { runId: params.runId, parentRecordId: null, lifecycle: "cancel_requested" }, select: { id: true },
+            })) {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
+        let deliveryBefore: OriginDeliverySignal;
+        if (parksForReview) {
+            if (previous.workflowCustodyState !== "pending" || (previous.state !== "claimed" && previous.state !== "running")) {
+                throw new WorkflowRunServiceError("currentness_conflict");
+            }
+            await assertWorkflowReviewParkableTx(tx, params.runId);
+            deliveryBefore = {
+                state: previous.state,
+                originSessionId: previous.originSessionId,
+                revision: previous.revision,
+                originDeliveryAckRevision: previous.originDeliveryAckRevision,
+                attention: true,
+                invocationAttention: true,
+            };
+        } else if (previous.originSessionId === null) {
+            // transitionWorkflowRun always increments revision, and reconciliation has no origin Session to notify.
+            deliveryBefore = {
+                state: previous.state,
+                originSessionId: null,
+                revision: previous.revision,
+                originDeliveryAckRevision: previous.originDeliveryAckRevision,
+                attention: false,
+            };
+        } else {
+            deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, previous);
+        }
+        const reconciledTerminalInvocationIds: string[] = [];
+        let allInvocationTransitionsTerminalIdempotent = true;
+        let heldDelta = 0;
+        if (requestedTransitions.length > 0) {
+            const transitionIds = [...new Set(requestedTransitions.map((transition) => transition.id))];
+            const currentRows: Array<{
+                id: string;
+                parentRecordId: string | null;
+                memberOrdinal: bigint;
+                attempt: bigint;
+                contentRevision: bigint;
+                lifecycle: WorkflowInvocationLifecycleV1;
+            }> = [];
+            for (const idChunk of portableQueryChunks({ values: transitionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                currentRows.push(...await tx.workflowRunInvocation.findMany({
+                    where: { id: { in: [...idChunk] }, runId: params.runId },
+                    select: { id: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentRevision: true, lifecycle: true },
+                }));
+            }
+            const currentById = new Map(currentRows.map((row) => [row.id, row]));
+            const verifiedRows: InvocationSlotKey[] = [];
+            for (const transition of requestedTransitions) {
+                const current = currentById.get(transition.id);
+                if (!current || current.lifecycle !== transition.expectedLifecycle || current.contentRevision !== transition.expectedContentRevision) {
+                    throw new WorkflowRunServiceError("currentness_conflict");
+                }
+                const terminal = isTerminalWorkflowInvocationLifecycleV1(current.lifecycle);
+                if (terminal && transition.lifecycle !== current.lifecycle) {
+                    throw new WorkflowRunServiceError("currentness_conflict");
+                }
+                if (!terminal || transition.lifecycle !== current.lifecycle) {
+                    allInvocationTransitionsTerminalIdempotent = false;
+                }
+                if (current.lifecycle !== transition.lifecycle) {
+                    if (current.lifecycle === "waiting_for_review") heldDelta -= 1;
+                    if (transition.lifecycle === "waiting_for_review") heldDelta += 1;
+                }
+                verifiedRows.push(current);
+                if (terminal || isTerminalWorkflowInvocationLifecycleV1(transition.lifecycle)) {
+                    reconciledTerminalInvocationIds.push(transition.id);
+                }
+            }
+            await assertCurrentWorkflowInvocationsBatchTx(tx, params.runId, verifiedRows);
+        }
+        // A terminal worker may ask this owner to settle custody when nothing
+        // remains unsettled. Live accepted inputs or review holds keep custody
+        // pending for the terminal recovery owner, in this same transaction.
+        const custodyState: WorkflowCustodyState | undefined = params.settleCustodyWhenClear
+            ? (await findUnsettledWorkflowInvocationInTx(tx, params.runId, reconciledTerminalInvocationIds) ? undefined : "settled")
+            : params.custodyState;
+        if (params.custodyState === "settled") {
+            if (!transitionsToTerminal) {
+                throw new WorkflowRunServiceError("currentness_conflict");
+            }
+            const unsettled = await findUnsettledWorkflowInvocationInTx(tx, params.runId, reconciledTerminalInvocationIds);
+            if (unsettled) {
+                throw new WorkflowRunServiceError("currentness_conflict");
+            }
+        }
+        const now = new Date();
         const sameTerminalCustodySettlement = transitionsToTerminal
             && previous.state === params.state
             && AUTOMATION_RUN_TERMINAL_STATES.some((candidate) => candidate === previous.state)
             && previous.workflowCustodyState === "pending"
-            && params.custodyState === "settled"
-            && previous.workflowCheckpointEnvelope === params.checkpointEnvelope
-            && (params.resultEnvelope === undefined || previous.resultEnvelope === params.resultEnvelope)
+            && custodyState === "settled"
+            && decodeStoredText(previous.workflowCheckpointEnvelope, previous.workflowCheckpointEnvelopeBytes) === params.checkpointEnvelope
+            && (params.resultEnvelope === undefined || decodeStoredText(previous.resultEnvelope, previous.resultEnvelopeBytes) === params.resultEnvelope)
             && allInvocationTransitionsTerminalIdempotent;
         if (AUTOMATION_RUN_TERMINAL_STATES.some((candidate) => candidate === previous.state)
             && !sameTerminalCustodySettlement) {
@@ -2125,9 +3650,15 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         const terminalAutomationState = transitionsToTerminal
             && previous.originKind === "automation"
             && !sameTerminalCustodySettlement;
-        const previousAutomationState = terminalAutomationState
-            ? automationPreviousStateForWorkflowTerminalEffects(previous.state as WorkflowRunState)
-            : null;
+        const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
+        const storedResult = params.resultEnvelope === undefined ? undefined : encodeStoredText(params.resultEnvelope);
+        const errorCode = previous.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
+            ? previous.errorCode
+            : params.state === "cancelled" && previous.workflowHasCleanup === true
+                ? previous.errorCode ?? params.errorCode
+            : params.state === "failed" || params.state === "interrupted"
+                ? params.errorCode
+                : previous.state === "interrupted" ? null : undefined;
         const updated = await tx.automationRun.updateMany({
             where: {
                 id: params.runId,
@@ -2141,45 +3672,113 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                     : { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] }, workflowCustodyState: { not: null } }),
             },
             data: sameTerminalCustodySettlement
-                ? { workflowCustodyState: "settled", revision: { increment: 1 } }
+                ? { workflowCustodyState: "settled", revision: { increment: 1 }, updatedAt: now }
                 : {
                     state: params.state,
-                    workflowCheckpointEnvelope: params.checkpointEnvelope,
-                    ...(params.resultEnvelope !== undefined ? { resultEnvelope: params.resultEnvelope } : {}),
-                    ...(params.custodyState ? { workflowCustodyState: params.custodyState } : {}),
+                    ...(errorCode !== undefined ? { errorCode } : {}),
+                    workflowCheckpointEnvelope: storedCheckpoint.value,
+                    workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes,
+                    ...(storedResult !== undefined ? { resultEnvelope: storedResult.value, resultEnvelopeBytes: storedResult.bytes } : {}),
+                    ...(custodyState ? { workflowCustodyState: custodyState } : {}),
                     revision: { increment: 1 },
+                    updatedAt: now,
                     ...(parksForReview ? { workflowCustodyState: "pending", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
                     ...(transitionsToTerminal ? { finishedAt: now } : {}),
                 },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         if (!sameTerminalCustodySettlement) {
-            for (const transition of params.invocationTransitions ?? []) {
-                if (transition.lifecycle === transition.expectedLifecycle) continue;
-                if (transition.expectedContentRevision === MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("currentness_conflict");
-                const changed = await tx.workflowRunInvocation.updateMany({
-                    where: { id: transition.id, runId: params.runId, lifecycle: transition.expectedLifecycle, contentRevision: transition.expectedContentRevision },
-                    data: { lifecycle: transition.lifecycle, contentRevision: { increment: 1 } },
-                });
-                if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+            const changingTransitions = requestedTransitions.filter((transition) => transition.lifecycle !== transition.expectedLifecycle);
+            if (new Set(changingTransitions.map((transition) => transition.id)).size !== changingTransitions.length) {
+                throw new WorkflowRunServiceError("currentness_conflict");
+            }
+            const transitionsByTarget = new Map<WorkflowInvocationLifecycleV1, typeof changingTransitions>();
+            for (const transition of changingTransitions) {
+                const group = transitionsByTarget.get(transition.lifecycle);
+                if (group) group.push(transition);
+                else transitionsByTarget.set(transition.lifecycle, [transition]);
+            }
+            for (const [targetLifecycle, group] of transitionsByTarget) {
+                for (const chunk of portableQueryChunks({ values: group, bindingsPerValue: 3, fixedBindings: 4 })) {
+                    const changed = await tx.workflowRunInvocation.updateMany({
+                        where: {
+                            runId: params.runId,
+                            OR: chunk.map((transition) => ({
+                                id: transition.id,
+                                lifecycle: transition.expectedLifecycle,
+                                contentRevision: transition.expectedContentRevision,
+                            })),
+                        },
+                        data: { lifecycle: targetLifecycle, contentRevision: { increment: 1 }, updatedAt: now },
+                    });
+                    if (changed.count !== chunk.length) throw new WorkflowRunServiceError("currentness_conflict");
+                }
             }
         }
         if (terminalAutomationState) {
-            if (!previousAutomationState) throw new WorkflowRunServiceError("currentness_conflict");
             await applyAutomationRunTerminalEffectsTx({
                 tx,
                 accountId: params.accountId,
                 runId: params.runId,
-                previousState: previousAutomationState,
+                previousState: previous.state,
                 state: params.state as "succeeded" | "failed" | "cancelled" | "outcome_uncertain",
                 now,
                 prepareWorkflowReplyHandoff: params.state === "succeeded",
                 eventPayload: { machineId: params.machineId },
             });
         }
-        const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
-        return projectRun(row as WorkflowRunRow);
+        const row: WorkflowRunProjectionRow = terminalAutomationState
+            ? await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunProjectionSelect }) as WorkflowRunProjectionRow
+            : {
+                ...previous,
+                state: sameTerminalCustodySettlement ? previous.state : params.state,
+                errorCode: sameTerminalCustodySettlement
+                    ? previous.errorCode
+                    : errorCode !== undefined ? errorCode : previous.errorCode,
+                ...(sameTerminalCustodySettlement
+                    ? { workflowCustodyState: "settled" as const }
+                    : {
+                        workflowCustodyState: parksForReview ? "pending" as const : custodyState ?? previous.workflowCustodyState,
+                        ...(parksForReview ? { claimedByMachineId: null } : {}),
+                        ...(transitionsToTerminal ? { finishedAt: now } : {}),
+                    }),
+                revision: previous.revision + 1,
+                updatedAt: now,
+                _count: {
+                    ...previous._count,
+                    workflowInvocations: Math.max(0, previous._count.workflowInvocations + (sameTerminalCustodySettlement ? 0 : heldDelta)),
+                },
+            };
+        if (params.discussionRound) await updateDiscussionRoundOutcomeInTx(tx, { ...params.discussionRound, runId: params.runId,
+            settled: row.state === 'succeeded' && row.workflowCustodyState === 'settled' });
+        let reconciledDelivery = null as OriginDeliverySignal | null;
+        // WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 is a strict superset of WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1:
+        // when custody is settled, findUnsettledWorkflowInvocationInTx already proved zero attention invocations remain.
+        const prefetchedDeliveryAfter: OriginDeliverySignal | undefined = custodyState === "settled"
+            ? {
+                state: row.state,
+                originSessionId: row.originSessionId,
+                revision: row.revision,
+                originDeliveryAckRevision: row.originDeliveryAckRevision,
+                attention: row.state !== "cancelled" && workflowRunFailureUnseen(row, params.accountId),
+                invocationAttention: false,
+            }
+            : undefined;
+        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+            prefetchedRun: row,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
+            ...(prefetchedDeliveryAfter !== undefined ? { prefetchedDeliveryAfter } : {}),
+            onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+        });
+        if (!terminalAutomationState && row.automationId !== null
+            && occupiesAutomationRuleSlot(previous.state, previous.workflowCustodyState)
+            && !occupiesAutomationRuleSlot(row.state, row.workflowCustodyState)) {
+            await publishQueuedAutomationRuleMachineWakesInTx(tx, { accountId: params.accountId, automationId: row.automationId, cursor });
+        }
+        const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+            ? undefined
+            : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
+        return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention);
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -2190,43 +3789,66 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
 async function controlWorkflowRun(params: Readonly<{
     accountId: string; runId: string; expectedRevision: number;
     transitions: readonly Readonly<{ eligibleStates: readonly WorkflowRunState[]; state: WorkflowRunState; clearClaim?: boolean; recordResume?: boolean }>[];
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.expectedRevision) || params.expectedRevision < 0) throw new WorkflowRunServiceError("invalid_input");
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
         const ownerAccountId = access.ownerAccountId;
         await loadAccountModeTx(tx, ownerAccountId, params.runId);
-        const current = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: ownerAccountId }, select: { revision: true, state: true } });
+        const current = await tx.automationRun.findFirst({ where: { id: params.runId, accountId: ownerAccountId }, select: workflowRunSelect }) as WorkflowRunFullRow | null;
         if (!current) throw new WorkflowRunServiceError("run_not_found");
         if (current.revision !== params.expectedRevision) throw new WorkflowRunServiceError("currentness_conflict");
-        if (!params.transitions.some((transition) => transition.eligibleStates.some((state) => state === current.state))) throw new WorkflowRunServiceError("ineligible_state");
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, ownerAccountId, params.runId);
-        let matched = false;
-        for (const transition of params.transitions) {
+        const continuation = params.transitions.some(transition => transition.recordResume)
+            ? await readWorkflowRunFrontierContinuationsInTx(tx, [current]) : new Set<string>();
+        const transitions = params.transitions.filter(transition => transition.eligibleStates.some(state => state === current.state)
+            && (!transition.recordResume || current.state !== "interrupted" || continuation.has(current.id)));
+        if (transitions.length === 0) throw new WorkflowRunServiceError("ineligible_state");
+        const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, params.runId, current);
+        const now = new Date();
+        let matched: (typeof transitions)[number] | null = null;
+        for (const transition of transitions) {
             const changed = await tx.automationRun.updateMany({ where: {
                 id: params.runId,
                 accountId: ownerAccountId,
                 revision: params.expectedRevision,
                 workflowCustodyState: { not: null },
                 state: { in: [...transition.eligibleStates] },
+                workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } },
             }, data: {
                 state: transition.state,
+                ...(current.state === "interrupted" ? { errorCode: null } : {}),
                 revision: { increment: 1 },
+                updatedAt: now,
                 workflowResumeRequestedRevision: transition.recordResume ? params.expectedRevision + 1 : null,
                 ...(transition.clearClaim ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
             } });
-            if (changed.count === 1) { matched = true; break; }
+            if (changed.count === 1) { matched = transition; break; }
         }
         if (!matched) throw new WorkflowRunServiceError("currentness_conflict");
-        const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore);
+        const row: WorkflowRunFullRow = {
+            ...current,
+            state: matched.state,
+            ...(current.state === "interrupted" ? { errorCode: null } : {}),
+            revision: current.revision + 1,
+            updatedAt: now,
+            ...(matched.clearClaim ? { claimedByMachineId: null } : {}),
+        };
+        let reconciledDelivery = null as OriginDeliverySignal | null;
+        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined, {
+            prefetchedRun: row,
+            lifecyclePoolSelections: params.lifecyclePoolSelections,
+            onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+        });
         if (row.state === "queued") {
             await publishManagedRunWakeInTx(tx, { accountId: ownerAccountId, runId: params.runId, cursor });
             const machineId = row.assignments[0]?.machineId;
-            if (machineId) afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: ownerAccountId,
-                machineId, run: row as WorkflowRunFullRow, cursor: cursor.resolveCursor() }));
+            if (machineId) await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,
+                run: row, cursor });
         }
-        return projectRun(row as WorkflowRunRow);
+        const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+            ? undefined
+            : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
+        return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention);
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -2234,7 +3856,7 @@ async function controlWorkflowRun(params: Readonly<{
     });
 }
 
-export async function pauseWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
+export async function pauseWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }> & WorkflowLifecyclePoolInput) {
     const run = await controlWorkflowRun({ ...params, transitions: [
         { eligibleStates: ["queued", "waiting_for_review"], state: "paused", clearClaim: true },
         { eligibleStates: ["claimed", "running"], state: "pause_requested" },
@@ -2242,9 +3864,9 @@ export async function pauseWorkflowRun(params: Readonly<{ accountId: string; run
     return { run, intent: "pause_requested" as const };
 }
 
-export async function resumeWorkflowRunBoundary(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
+export async function resumeWorkflowRunBoundary(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }> & WorkflowLifecyclePoolInput) {
     const run = await controlWorkflowRun({ ...params, transitions: [
-        { eligibleStates: ["paused"], state: "queued", clearClaim: true, recordResume: true },
+        { eligibleStates: ["paused", "interrupted"], state: "queued", clearClaim: true, recordResume: true },
     ] });
     return { run, intent: "resumed" as const };
 }
@@ -2255,29 +3877,49 @@ export async function cancelWorkflowRunTx(
         accountId: string;
         runId: string;
         expectedRevision: number;
-        cause?: "permanent_target_loss";
+        accountEncryptionMode: "plain" | "e2ee";
+        cause?: "permanent_target_loss" | typeof WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1;
+        machineId?: string;
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
+        /** Ignore a delayed offline publication after this Machine reconnected. */
+        whenCleanupOffline?: true;
     }>,
 ) {
-    const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
     const current = await tx.automationRun.findFirst({
         where: {
             id: params.runId,
             accountId: params.accountId,
+            ...(params.machineId ? params.whenCleanupOffline
+                ? { assignments: { some: { machineId: params.machineId } } }
+                : workflowRunPlacementWhere(params.machineId) : {}),
             // Stop targets the same Run across claim/progress writes. Unlike
             // replacement/recovery, it does not depend on the viewed content.
             revision: { gte: params.expectedRevision },
-            workflowCustodyState: { not: null },
             state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
         },
         select: {
-            state: true,
-            revision: true,
-            originKind: true,
+            ...workflowRunProjectionSelect,
+            ...automationRunCancellationSelect,
+            cloudJobKind: true,
             leaseExpiresAt: true,
-            workflowInvocations: { take: 1, select: { id: true } },
+            workflowInvocations: { where: { parentRecordId: null }, take: 1, select: { id: true, lifecycle: true } },
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
+    if (current.cloudJobKind !== null) throw new WorkflowRunServiceError("target_unavailable");
+    if (current.workflowCustodyState === null) {
+        if (!isAutomationCauseRow(current)) throw new WorkflowRunServiceError("currentness_conflict");
+        const cancelled = await cancelAutomationRunRowTx({
+            tx, accountId: params.accountId, previousRun: current,
+            accountEncryptionMode: params.accountEncryptionMode,
+            presentUserCancellation: params.cause !== "permanent_target_loss",
+            stoppedByMachineOwner: params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1,
+        });
+        if (!cancelled) throw new WorkflowRunServiceError("currentness_conflict");
+        return { run: await projectRunInTx(tx, { ...current, ...cancelled }),
+            intent: "cancelled" as const };
+    }
+    const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current);
     const beforeRootAdmission = current.workflowInvocations.length === 0
         && (
             current.state === "queued"
@@ -2285,18 +3927,28 @@ export async function cancelWorkflowRunTx(
             || current.state === "pause_requested"
         );
     const immediate = beforeRootAdmission || current.state === "paused" || current.state === "waiting_for_review";
-    // Ordinary cancellation preserves active/unknown custody for the exact
-    // Machine to reconcile. Permanent loss of that sole frozen target closes
-    // the approved same-Run recovery path, so an admitted Run must instead
-    // settle as uncertain rather than remain indefinitely actionable.
     const permanentTargetLoss = params.cause === "permanent_target_loss";
     const now = new Date();
-    // Stop can end authored work after the incumbent claim has expired, even
-    // when its exact Machine cannot reconcile physical child custody yet.
-    const expiredClaim = !immediate && !permanentTargetLoss
-        && current.leaseExpiresAt !== null && current.leaseExpiresAt < now;
-    const settlesCustody = immediate || permanentTargetLoss;
-    const settlesNow = settlesCustody || expiredClaim;
+    const root = current.workflowInvocations[0];
+    const machineId = current.assignments[0]?.machineId;
+    const mayHaveCleanup = current.workflowHasCleanup === true && root !== undefined && !permanentTargetLoss;
+    const machine = mayHaveCleanup && machineId ? await tx.machine.findUnique({ where: { id: machineId },
+        select: { active: true, lastActiveAt: true, installationId: true, revokedAt: true, replacedByMachineId: true } }) : null;
+    const cleanupOnline = mayHaveCleanup && machine !== null && classifyMachineAvailabilityState(machine) === "available"
+        && isMachineReachableV1({ machine: serializeMachinePresence(machine), nowMs: now.getTime() });
+    const cleanupOffline = mayHaveCleanup && !cleanupOnline;
+    if (params.whenCleanupOffline && (machineId !== params.machineId || !cleanupOffline || root?.lifecycle !== "cancel_requested")) {
+        return { run: await projectRunInTx(tx, current), intent: "cancel_requested" as const };
+    }
+    if (cleanupOnline && root.lifecycle === "cancel_requested") {
+        return { run: await projectRunInTx(tx, current), intent: "cancel_requested" as const };
+    }
+    const expiredClaim = !immediate && !permanentTargetLoss && isWorkerLeaseExpired(current.leaseExpiresAt, now);
+    const requeueCleanup = cleanupOnline && (immediate || expiredClaim || current.state === "interrupted");
+    // Offline Stop ends authored work immediately. Preserve any active physical
+    // input custody for the same recovery path as ordinary expired Stop.
+    const settlesCustody = !cleanupOnline && (immediate || permanentTargetLoss);
+    const settlesNow = settlesCustody || cleanupOffline || (!cleanupOnline && expiredClaim);
     const terminalState = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
     const changed = await tx.automationRun.updateMany({
         where: {
@@ -2309,10 +3961,16 @@ export async function cancelWorkflowRunTx(
             },
             // Heartbeats renew without changing revision. Do not close a
             // concurrently renewed incumbent on an expired read.
-            ...(expiredClaim ? { leaseExpiresAt: { lt: now } } : {}),
+            ...(expiredClaim ? { leaseExpiresAt: workerLeaseExpiredWhere(now) } : {}),
         },
         data: {
-            state: settlesNow ? terminalState : current.state,
+            state: settlesNow ? terminalState : requeueCleanup ? "queued" : current.state,
+            ...(requeueCleanup ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
+            ...(cleanupOffline ? { errorCode: WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 }
+                : params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
+                ? { errorCode: params.cause }
+                : settlesNow && current.state === "interrupted" && current.errorCode !== WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
+                    ? { errorCode: null } : {}),
             revision: { increment: 1 },
             workflowResumeRequestedRevision: null,
             ...(settlesNow ? {
@@ -2322,14 +3980,9 @@ export async function cancelWorkflowRunTx(
         },
     });
     if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-    const exhaustedRow = await tx.workflowRunInvocation.findFirst({ where: { runId: params.runId,
-        lifecycle: { in: ["pending", "waiting_for_capacity", "admitting", "running", "waiting_for_approval", "waiting_for_review", "needs_attention", "cancel_requested"] },
-        contentRevision: MAX_DATABASE_BIGINT }, select: { id: true } });
-    if (exhaustedRow) throw new WorkflowRunServiceError("currentness_conflict");
     await tx.workflowRunInvocation.updateMany({
         where: {
             runId: params.runId,
-            contentRevision: { lt: MAX_DATABASE_BIGINT },
             lifecycle: { in: settlesCustody
                 ? ["pending", "waiting_for_capacity", "admitting", "running", "waiting_for_approval", "needs_attention", "cancel_requested"]
                 : ["pending", "waiting_for_capacity", "admitting", "running", "waiting_for_approval", "needs_attention"] },
@@ -2343,14 +3996,14 @@ export async function cancelWorkflowRunTx(
     });
     // A held leaf owns no active input; cancellation closes it even while a
     // sibling's real Machine custody still needs reconciliation.
-    await tx.workflowRunInvocation.updateMany({ where: { runId: params.runId, lifecycle: "waiting_for_review", contentRevision: { lt: MAX_DATABASE_BIGINT } },
+    await tx.workflowRunInvocation.updateMany({ where: { runId: params.runId, lifecycle: "waiting_for_review" },
         data: { lifecycle: "cancelled", contentRevision: { increment: 1 } } });
     if (settlesNow && current.originKind === "automation") {
         await applyAutomationRunTerminalEffectsTx({
             tx,
             accountId: params.accountId,
             runId: params.runId,
-            previousState: automationPreviousStateForWorkflowTerminalEffects(current.state as WorkflowRunState),
+            previousState: current.state,
             state: terminalState,
             now,
             ...(permanentTargetLoss && !immediate
@@ -2359,63 +4012,111 @@ export async function cancelWorkflowRunTx(
         });
     }
     const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-    const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
+    let reconciledDelivery = null as OriginDeliverySignal | null;
+    const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, false, undefined, {
+        prefetchedRun: row as WorkflowRunFullRow,
+        lifecyclePoolSelections: params.lifecyclePoolSelections,
+        onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
+    });
     if (!settlesCustody) {
         const machineId = row.assignments[0]?.machineId;
-        if (machineId) afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({
+        if (machineId) await publishWorkflowRunMachineWakeInTx(tx, {
             accountId: params.accountId,
-            machineId,
             run: row as WorkflowRunFullRow,
-            cursor: cursor.resolveCursor(),
+            cursor,
             workflowControl: "cancel_requested",
-        }));
+        });
     }
+    const invocationAttention = reconciledDelivery?.invocationAttention === undefined
+        ? undefined
+        : reconciledDelivery.invocationAttention ? new Set([params.runId]) : new Set<string>();
     return {
-        run: projectRun(row as WorkflowRunRow),
+        run: await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, invocationAttention),
         intent: settlesNow ? "cancelled" as const : "cancel_requested" as const,
     };
 }
 
-export async function cancelWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
-    return await inTx(async (tx) => {
-        const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
-        await loadAccountModeTx(tx, access.ownerAccountId, params.runId);
-        return await cancelWorkflowRunTx(tx, { ...params, accountId: access.ownerAccountId });
-    }, {
-        // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
-        isolationLevel: "ReadCommitted",
-        transactionClass: "workflow-cancel-run",
+type CancelWorkflowRunInput = Readonly<{ accountId: string; runId: string; expectedRevision: number }> & WorkflowLifecyclePoolInput;
+const workflowRunCancellationTransaction = {
+    // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
+    isolationLevel: "ReadCommitted",
+    transactionClass: "workflow-cancel-run",
+} as const;
+
+/** A disconnected Machine has no executor for outstanding authored cleanup. */
+export async function settleWorkflowCleanupOnMachineOffline(machineId: string): Promise<void> {
+    const runs = await db.automationRun.findMany({
+        where: {
+            assignments: { some: { machineId } },
+            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+            workflowHasCleanup: true,
+            workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+        },
+        select: { id: true, accountId: true, revision: true },
     });
+    for (const run of runs) {
+        try {
+            await inTx(async tx => {
+                const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, run.id);
+                await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId: run.id, expectedRevision: run.revision,
+                    accountEncryptionMode, machineId, whenCleanupOffline: true });
+            }, workflowRunCancellationTransaction);
+        } catch (error) {
+            if (!(error instanceof WorkflowRunServiceError && error.code === "currentness_conflict")) throw error;
+        }
+    }
+}
+
+/** Stop using the caller's existing Run edit authority. */
+export async function cancelWorkflowRun({ accountId, runId, expectedRevision, lifecyclePoolSelections }: CancelWorkflowRunInput) {
+    return await inTx(async (tx) => {
+        const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: accountId, runId });
+        const accountEncryptionMode = await loadAccountModeTx(tx, access.ownerAccountId, runId);
+        return await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
+            lifecyclePoolSelections });
+    }, workflowRunCancellationTransaction);
+}
+
+/** Stop a foreign Run on a Machine the caller owns and return only the intent. */
+export async function cancelWorkflowRunAsMachineOwner({ accountId, runId, expectedRevision, machineId, lifecyclePoolSelections }: CancelWorkflowRunInput & Readonly<{ machineId: string }>) {
+    return await inTx(async (tx) => {
+        if (!await isMachineOwnedByAccountInTx(tx, { actorAccountId: accountId, machineId })) {
+            throw new WorkflowRunServiceError("run_not_found");
+        }
+        const run = await tx.automationRun.findFirst({
+            where: { id: runId, ...workflowRunPlacementWhere(machineId), accountId: { not: accountId } },
+            select: { accountId: true },
+        });
+        if (!run) throw new WorkflowRunServiceError("run_not_found");
+        const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, runId);
+        const { intent } = await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId, expectedRevision, machineId, accountEncryptionMode,
+            cause: WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, lifecyclePoolSelections });
+        return { intent };
+    }, workflowRunCancellationTransaction);
 }
 
 const workflowRunWaitSelect = {
     ...workflowRunProjectionSelect,
     resultEnvelope: true,
+    resultEnvelopeBytes: true,
 } satisfies Prisma.AutomationRunSelect;
 
 async function readWorkflowRunWaitObservation(accountId: string, runId: string) {
-    return await inTx(async (tx) => {
-        const keyCensus = await withWorkflowRunAccess(() => readWorkflowRunKeyProjectionInTx(tx, { actorAccountId: accountId, runId }));
-        const row = await tx.automationRun.findFirst({
-            where: {
-                id: runId,
-                accountId: keyCensus.ownerAccountId,
-                workflowCustodyState: { not: null },
-            },
-            select: workflowRunWaitSelect,
-        });
-        if (!row) throw new WorkflowRunServiceError("run_not_found");
-        if (row.resultEnvelope !== null) {
+    return await inReadSnapshot(async (tx) => {
+        const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
+            { actorAccountId: accountId, runId }, workflowRunWaitSelect));
+        const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
+        if (resultEnvelope !== null) {
             const mode = keyCensus.encryptionMode;
             assertWorkflowStoredEnvelopeOuterForMode({
-                raw: row.resultEnvelope,
+                raw: resultEnvelope,
                 mode,
                 binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId },
             });
         }
-        const attention = await tx.automationRun.findFirst({ where: { id: runId, accountId: keyCensus.ownerAccountId, AND: [workflowRunAttentionWhere()] }, select: { id: true } });
-        return { run: projectRun({ ...row, attentionRequired: attention !== null } as WorkflowRunRow), resultEnvelope: row.resultEnvelope, attention: attention !== null, keyCensus };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-read-run-wait-observation" });
+        const run = await projectRunInTx(tx, row as WorkflowRunProjectionRow, accountId);
+        return { run, resultEnvelope, attention: run.attentionRequired, keyCensus };
+    }, { transactionClass: "workflow-read-run-wait-observation" });
 }
 
 export async function waitWorkflowRun(params: Readonly<{
@@ -2453,7 +4154,6 @@ export async function waitWorkflowRun(params: Readonly<{
 
 export async function recoverWorkflowInvocations(params: Readonly<{
     accountId: string;
-    machineId: string;
     runId: string;
     expectedRevision: number;
     checkpointEnvelope: string;
@@ -2463,11 +4163,13 @@ export async function recoverWorkflowInvocations(params: Readonly<{
         newInvocationId: string;
         contentEnvelope: string;
     }>[];
-}>) {
+}> & WorkflowLifecyclePoolInput) {
     if (params.recoveries.length === 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
-        const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        const deliveryBefore = await readOriginDeliverySignalTx(tx, params.accountId, params.runId);
+        const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: params.accountId, runId: params.runId });
+        const ownerAccountId = access.ownerAccountId;
+        const mode = await loadCurrentWorkflowAccountModeTx(tx, ownerAccountId, params.accountCurrentness, params.runId);
+        const deliveryBefore = await readOriginDeliverySignalTx(tx, ownerAccountId, params.runId);
         const ids = new Set<string>();
         for (const recovery of params.recoveries) {
             if (!WorkflowInvocationRecordIdSchema.safeParse(recovery.newInvocationId).success
@@ -2488,7 +4190,7 @@ export async function recoverWorkflowInvocations(params: Readonly<{
         if (existing.length > 0) {
             const existingById = new Map(existing.map((row) => [row.id, row]));
             const parent = await tx.automationRun.findFirst({
-                where: { id: params.runId, accountId: params.accountId, revision: params.expectedRevision + 1, assignments: { some: { machineId: params.machineId } } },
+                where: { id: params.runId, accountId: ownerAccountId, revision: params.expectedRevision + 1 },
                 select: workflowRunSelect,
             });
             const rejoinedRows: InvocationRow[] = [];
@@ -2515,9 +4217,9 @@ export async function recoverWorkflowInvocations(params: Readonly<{
                 }
                 return exact;
             });
-            if (rejoins && parent.workflowCheckpointEnvelope === params.checkpointEnvelope) return {
+            if (rejoins && decodeStoredText(parent.workflowCheckpointEnvelope, parent.workflowCheckpointEnvelopeBytes) === params.checkpointEnvelope) return {
                 disposition: "existing" as const,
-                run: projectRun(parent as WorkflowRunRow),
+                run: await projectRunInTx(tx, parent as WorkflowRunProjectionRow, params.accountId),
                 invocations: rejoinedRows.map(projectInvocation),
             };
             throw new WorkflowRunServiceError("currentness_conflict");
@@ -2525,19 +4227,19 @@ export async function recoverWorkflowInvocations(params: Readonly<{
         const parent = await tx.automationRun.findFirst({
             where: {
                 id: params.runId,
-                accountId: params.accountId,
+                accountId: ownerAccountId,
                 revision: params.expectedRevision,
                 state: "interrupted",
                 workflowCustodyState: { not: null },
-                assignments: { some: { machineId: params.machineId } },
             },
             select: { revision: true },
         });
         if (!parent || prior.length !== params.recoveries.length) throw new WorkflowRunServiceError("currentness_conflict");
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
+        assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: ownerAccountId, runId: params.runId } });
+        const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
         const changed = await tx.automationRun.updateMany({
-            where: { id: params.runId, accountId: params.accountId, revision: params.expectedRevision, state: "interrupted", assignments: { some: { machineId: params.machineId } } },
-            data: { revision: { increment: 1 }, state: "queued", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null, workflowCheckpointEnvelope: params.checkpointEnvelope, workflowCustodyState: "pending", finishedAt: null },
+            where: { id: params.runId, accountId: ownerAccountId, revision: params.expectedRevision, state: "interrupted" },
+            data: { revision: { increment: 1 }, state: "queued", errorCode: null, claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null, workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, workflowCustodyState: "pending", finishedAt: null },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         const maximum = await tx.workflowRunInvocation.aggregate({ where: { runId: params.runId }, _max: { sequence: true } });
@@ -2547,10 +4249,7 @@ export async function recoverWorkflowInvocations(params: Readonly<{
         for (const [index, recovery] of params.recoveries.entries()) {
             const previous = priorById.get(recovery.invocationId);
             if (!previous
-                || !["failed", "cancelled", "needs_attention"].includes(previous.lifecycle)
-                || previous.attempt >= MAX_DATABASE_BIGINT
-                || previous.contentRevision >= MAX_DATABASE_BIGINT
-                || firstSequence + BigInt(index) > MAX_DATABASE_BIGINT) throw new WorkflowRunServiceError("ineligible_state");
+                || !["failed", "cancelled", "needs_attention"].includes(previous.lifecycle)) throw new WorkflowRunServiceError("ineligible_state");
             if (previous.parentRecordId !== null
                 && priorById.has(previous.parentRecordId)
                 && !replacementByPriorId.has(previous.parentRecordId)) {
@@ -2571,7 +4270,7 @@ export async function recoverWorkflowInvocations(params: Readonly<{
                 binding: {
                     v: 1,
                     purpose: "invocation_progress",
-                    accountId: params.accountId,
+                    accountId: ownerAccountId,
                     runId: params.runId,
                     recordId: recovery.newInvocationId,
                     sequence: newSequence.toString(),
@@ -2593,13 +4292,22 @@ export async function recoverWorkflowInvocations(params: Readonly<{
                 },
                 select: invocationSelect,
             }) as InvocationRow);
+            if (previous.parentRecordId === null) {
+                const destinations = await tx.workflowRunDestination.findMany({
+                    where: { rootRecordId: previous.id }, select: { ordinal: true, contentEnvelope: true },
+                });
+                if (destinations.length) await tx.workflowRunDestination.createMany({
+                    data: destinations.map(destination => ({ ...destination, rootRecordId: recovery.newInvocationId })),
+                });
+            }
             replacementByPriorId.set(previous.id, recovery.newInvocationId);
         }
         const updatedParent = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-        const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore);
-        afterTx(tx, () => emitAutomationRunUpdatedToMachineOnly({ accountId: params.accountId, machineId: params.machineId,
-            run: updatedParent as WorkflowRunFullRow, cursor: cursor.resolveCursor() }));
-        return { disposition: "accepted" as const, run: projectRun(updatedParent as WorkflowRunRow), invocations: created.map(projectInvocation) };
+        const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined,
+            { lifecyclePoolSelections: params.lifecyclePoolSelections });
+        await publishWorkflowRunMachineWakeInTx(tx, { accountId: ownerAccountId,
+            run: updatedParent as WorkflowRunFullRow, cursor });
+        return { disposition: "accepted" as const, run: await projectRunInTx(tx, updatedParent as WorkflowRunProjectionRow, params.accountId), invocations: created.map(projectInvocation) };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -2608,7 +4316,7 @@ export async function recoverWorkflowInvocations(params: Readonly<{
 }
 
 export async function deleteWorkflowRun(params: Readonly<{ accountId: string; runId: string; expectedRevision: number }>) {
-    return await inTx(async (tx) => {
+    const result = await inTx(async (tx) => {
         await loadAccountModeTx(tx, params.accountId, params.runId);
         // A settled ancestor still supplies causality to actual live Run/turn
         // publishers. The same retained-history owner governs clear and delete.
@@ -2619,6 +4327,9 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
         if (candidate && (await readAutomationLiveCauseRunIdsTx(tx, params.accountId)).has(candidate.id)) {
             throw new WorkflowRunServiceError("custody_pending");
         }
+        const followAudience = candidate
+            ? await readWorkflowRunsFollowAudienceInTx(tx, [candidate.id])
+            : { accountFollowAccountIds: [], sessionFollowReceiverAccountIds: [] };
         const deleted = await tx.automationRun.deleteMany({
             where: {
                 id: params.runId,
@@ -2631,10 +4342,26 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
         if (deleted.count !== 1) {
             const exists = await tx.automationRun.findFirst({
                 where: { id: params.runId, accountId: params.accountId },
-                select: { state: true, workflowCustodyState: true },
+                select: { id: true, state: true, workflowCustodyState: true, revision: true,
+                    automationId: true, triggerId: true, causeKind: true, scheduledAt: true, startedAt: true, finishedAt: true,
+                    updatedAt: true, claimedByMachineId: true, attempt: true, account: { select: { seq: true } } },
             });
             if (!exists) throw new WorkflowRunServiceError("run_not_found");
-            if (exists.workflowCustodyState === "pending") throw new WorkflowRunServiceError("custody_pending");
+            if (exists.workflowCustodyState === "pending") {
+                const terminalState = AUTOMATION_RUN_TERMINAL_STATES.find(state => state === exists.state);
+                if (exists.revision === params.expectedRevision
+                    && terminalState !== undefined) {
+                    // A person retrying Delete can rejoin custody observation after
+                    // storage recovers. Preserve the outcome and deletion guard;
+                    // only the admitted Machine may prove that custody settled.
+                    await publishWorkflowRunMachineWakeInTx(tx, { accountId: params.accountId,
+                        run: { ...exists, state: terminalState },
+                        cursor: { resolveCursor: () => exists.account.seq } });
+                    // Commit the wake before returning the existing typed refusal.
+                    return null;
+                }
+                throw new WorkflowRunServiceError("custody_pending");
+            }
             if (AUTOMATION_RUN_TERMINAL_STATES.some((candidate) => candidate === exists.state)) {
                 const custodyTerminal = await tx.automationRun.findFirst({
                     where: {
@@ -2652,6 +4379,7 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
             }
             throw new WorkflowRunServiceError("ineligible_state");
         }
+        await publishDeletedWorkflowRunsFollowWakesInTx(tx, followAudience);
         await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
         return { deleted: true as const, runId: params.runId };
     }, {
@@ -2659,4 +4387,6 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
         isolationLevel: "ReadCommitted",
         transactionClass: "workflow-delete-run",
     });
+    if (result === null) throw new WorkflowRunServiceError("custody_pending");
+    return result;
 }

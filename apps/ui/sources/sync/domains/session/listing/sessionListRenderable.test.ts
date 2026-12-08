@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    applySessionListRenderablePatch,
     buildSessionListRenderableFromSession,
     areSessionListRenderablesEqual,
     deriveSessionListRenderableHasUnreadMessagesFromSession,
@@ -48,6 +49,24 @@ beforeEach(() => {
     storageState.sessionMessages = {};
 });
 
+describe('Session image input availability projection', () => {
+    it('retains a remote row dispatcher refusal and updates it when negotiated support changes', () => {
+        const session = createSessionFixture({ id: 'remote-image-session', serverId: 'other-home', metadata: {
+            path: '/workspace', host: 'remote',
+            agentRuntimeCapabilitiesV1: { backend: { session: { media: { acceptsImageInput: { supported: false } } } } },
+        } });
+        const row = buildSessionListRenderableFromSession(session);
+        expect(row.imageInputAvailability).toEqual({ available: false, reason: 'image_input_unsupported' });
+        expect(buildSessionListRenderableFromSession(session, row)).toBe(row);
+        const changed = buildSessionListRenderableFromSession({ ...session, metadataVersion: session.metadataVersion + 1,
+            metadata: { ...session.metadata!, agentRuntimeCapabilitiesV1: {
+                backend: { session: { media: { acceptsImageInput: { supported: true } } } },
+            } },
+        }, row);
+        expect(changed.imageInputAvailability).toEqual({ available: true });
+    });
+});
+
 beforeEach(async () => {
     const { registerStorageStateReader } = await import('@/sync/domains/state/storageStateReaderBridge');
     registerStorageStateReader(readStorageState);
@@ -77,6 +96,40 @@ function buildRenderable(
 }
 
 describe('derivePendingRequestFlagsFromAgentState', () => {
+    it('retains current request reference identity across unrelated publications in a thousand-row list', () => {
+        const sources = Array.from({ length: 1_000 }, (_, index) => createSessionFixture({
+            id: `request-row-${index}`, serverId: 'home-a', active: true, activeAt: 1_000,
+            agentState: { requests: { pending: { kind: 'permission', tool: 'Bash',
+                arguments: { command: 'private command' }, createdAt: 10, turnId: `turn-${index}` } } },
+        }));
+        const rows = sources.map(source => buildSessionListRenderableFromSession(source, undefined, []));
+        expect(rows[0].currentRequestRef).toEqual({ kind: 'permission', requestId: 'pending', turnId: 'turn-0' });
+        let changedReferences = 0;
+        for (let publication = 0; publication < 5; publication++) {
+            for (const [index, source] of sources.entries()) {
+                const previous = rows[index];
+                // List refreshes may change unrelated activity and recreate the held Agent tuple.
+                const next = buildSessionListRenderableFromSession({ ...source, seq: source.seq + publication + 1,
+                    updatedAt: source.updatedAt + publication + 1,
+                    agentState: { requests: { ...source.agentState!.requests } },
+                }, previous, []);
+                if (next.currentRequestRef !== previous.currentRequestRef) changedReferences++;
+                rows[index] = next;
+            }
+        }
+        expect(changedReferences).toBe(0);
+        const replacement = buildSessionListRenderableFromSession({ ...sources[0], agentStateVersion: 1,
+            agentState: { requests: { pending: { kind: 'permission', tool: 'Bash', arguments: {}, createdAt: 10, turnId: 'turn-new' } } },
+        }, rows[0], []);
+        expect(replacement.currentRequestRef).not.toBe(rows[0].currentRequestRef);
+        expect(replacement.currentRequestRef?.turnId).toBe('turn-new');
+        const settled = buildSessionListRenderableFromSession({ ...sources[0], agentStateVersion: 2,
+            agentState: { requests: {} },
+        }, replacement, []);
+        expect(settled.currentRequestRef).toBeNull();
+        expect(preserveSessionListRenderableStaleFields(settled, { ...rows[0], updatedAt: 5_000 }).currentRequestRef).toBeNull();
+    });
+
     it('retains omitted empty request flags only for an otherwise unchanged row', () => {
         const previous = buildRenderable({ id: 'empty-request-projection',
             encryptedContentAvailability: 'ready',
@@ -280,6 +333,44 @@ describe('preserveSessionListRenderableStaleFields', () => {
         });
 
         expect(preserveSessionListRenderableStaleFields(previous, next).metadataLayoutVersion).toBe(1);
+    });
+
+    it.each(['replacement', 'patch'] as const)('keeps unread based on admitted metadata through a %s', (mode) => {
+        const previous = buildRenderable({
+            id: 's_metadata_unread', seq: 10, latestReadyEventSeq: 10, latestTurnStatus: 'completed',
+            hasUnreadMessages: false, metadataVersion: 3,
+            metadata: { path: '/current', readStateV1: { v: 1, sessionSeq: 10, pendingActivityAt: 0, updatedAt: 400 } },
+        });
+        const incoming = { ...previous, updatedAt: 500, metadataVersion: 2, hasUnreadMessages: true,
+            metadata: { path: '/older', readStateV1: { v: 1 as const, sessionSeq: 0, pendingActivityAt: 0, updatedAt: 200 } },
+        };
+        const result = mode === 'patch'
+            ? applySessionListRenderablePatch(previous, incoming)
+            : preserveSessionListRenderableStaleFields(previous, incoming);
+        expect(result.metadata).toBe(previous.metadata);
+        expect(result.hasUnreadMessages).toBe(false);
+    });
+
+    it.each([
+        { previousRead: 0, read: 0, ready: null, unread: true },
+        { previousRead: 0, read: 3, ready: null, unread: false },
+        { previousRead: 0, read: 10, ready: null, unread: false },
+        { previousRead: 5, read: 5, ready: 5, unread: true },
+    ].flatMap(testCase => (['replacement', 'patch'] as const).map(mode => ({ ...testCase, mode }))))(
+        'reconciles unknown transcript unread through a $mode (read: $previousRead → $read, ready: $ready)',
+        ({ mode, previousRead, read, ready, unread }) => {
+        const previous = buildRenderable({ id: 's_unknown_activity', seq: 10,
+            latestTurnStatus: 'in_progress', latestReadyEventSeq: ready,
+            lastViewedSessionSeq: previousRead, hasUnreadMessages: true,
+            metadataVersion: 3, metadata: { path: '/repo' },
+        });
+        const incoming = { ...previous, metadataVersion: 2, metadata: { path: '/older' },
+            lastViewedSessionSeq: read, hasUnreadMessages: false,
+        };
+        const result = mode === 'patch'
+            ? applySessionListRenderablePatch(previous, incoming)
+            : preserveSessionListRenderableStaleFields(previous, incoming);
+        expect(result.hasUnreadMessages).toBe(unread);
     });
 
     it('keeps metadata-unavailable settled state across placeholder replacements', () => {
@@ -1172,7 +1263,7 @@ describe('buildSessionListRenderableFromSession', () => {
         expect(renderable.hasPendingUserActionRequests).toBe(false);
     });
 
-    it('does not mark pending requests as attention when the session is inactive', () => {
+    it('keeps lasting questions as attention while inactive without retaining native permission prompts', () => {
         const renderable = buildSessionListRenderableFromSession({
             id: 's1',
             seq: 1,
@@ -1199,8 +1290,8 @@ describe('buildSessionListRenderableFromSession', () => {
         } as any);
 
         expect(renderable.hasPendingPermissionRequests).toBe(false);
-        expect(renderable.hasPendingUserActionRequests).toBe(false);
-        expect(renderable.pendingRequestObservedAt).toBeNull();
+        expect(renderable.hasPendingUserActionRequests).toBe(true);
+        expect(renderable.pendingRequestObservedAt).toBe(2);
     });
 
     it('does not keep stale pending flags when the transcript already marked the request canceled', () => {
@@ -1345,7 +1436,6 @@ describe('buildSessionListRenderableFromSession', () => {
             thinkingAt: 0,
             presence: 'online' as const,
             optimisticThinkingAt: null,
-            thinkingGraceUntil: null,
             owner: 'owner-a',
             accessLevel: 'edit' as const,
             canApprovePermissions: true,
@@ -1458,7 +1548,6 @@ describe('buildSessionListRenderableFromSession', () => {
             thinkingAt: 0,
             presence: 'online' as const,
             optimisticThinkingAt: null,
-            thinkingGraceUntil: null,
             owner: 'owner-a',
             accessLevel: 'edit' as const,
             canApprovePermissions: true,

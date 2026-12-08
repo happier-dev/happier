@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import React from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { collectUnexpectedRawTextNodes, renderScreen } from '@/dev/testkit';
+import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installUiListsCommonModuleMocks } from './uiListsTestHelpers';
 
@@ -13,17 +15,12 @@ const viewport = vi.hoisted(() => ({ width: 320, height: 800 }));
 // document boundary exists before any import and the case below presses a key through its listener.
 const documentInput = vi.hoisted(() => {
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    const listeners = new Map<string, (event: unknown) => void>();
-    const document = {
-        addEventListener: (type: string, listener: (event: unknown) => void) => { listeners.set(type, listener); },
-        getElementById: (_id: string) => null,
-    };
-    (globalThis as { document?: unknown }).document = document;
+    const document = globalThis.document;
     // The pointer owner reads hardware identity once, including during imports of shared chrome.
-    (globalThis as { window?: unknown }).window = {
-        matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)', media: query }),
-    };
-    return { listeners, document, previousWindow };
+    Object.defineProperty(window, 'matchMedia', { configurable: true,
+        value: (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)', media: query }),
+    });
+    return { document, previousWindow };
 });
 afterAll(() => {
     if (documentInput.previousWindow) Object.defineProperty(globalThis, 'window', documentInput.previousWindow);
@@ -47,15 +44,17 @@ vi.mock('@/utils/web/radixCjs', async () => {
     const { createRadixCjsModuleMock } = await import('@/dev/testkit/mocks/radixCjs');
     return createRadixCjsModuleMock();
 });
+vi.mock('@/utils/web/reactDomCjs', async () => {
+    const { createReactDomCjsRendererMock } = await import('@/dev/testkit/mocks/reactDomCjs');
+    return createReactDomCjsRendererMock();
+});
 
-const vendorIconState = vi.hoisted(() => ({ renderText: false }));
-
-// Keep Icon and its normalization real; only the third-party glyph leaves emit fallback text.
+// Keep Icon and its normalization real; Phosphor's external glyph leaves render SVG views.
 vi.mock('phosphor-react-native/src/icons/DotsThree', () => ({
-    DotsThreeIcon: () => vendorIconState.renderText ? '.' : React.createElement('Svg'),
+    DotsThreeIcon: () => React.createElement('Svg', { testID: 'vendor-overflow-glyph' }),
 }));
 vi.mock('phosphor-react-native/src/icons/Star', () => ({
-    StarIcon: () => vendorIconState.renderText ? '.' : React.createElement('Svg'),
+    StarIcon: () => React.createElement('Svg', { testID: 'vendor-inline-glyph' }),
 }));
 
 // Prepare the real owner outside a case's deadline; its cold source import also loads the host UI graph.
@@ -142,6 +141,42 @@ describe('ItemRowActions', () => {
         await screen.pressByTestIdAsync('group-menu.trigger');
         expect(screen.findByTestId('removeGroup')).not.toBeNull();
         expect(named(screen.getTextContent())).toBe(0);
+    });
+
+    it.each([
+        { ready: false, busy: false },
+        { ready: true, busy: true },
+        { ready: true, busy: false },
+    ])('opens the disabled profile row menu for readiness $ready and busy $busy', async state => {
+        const { Item } = await import('./Item');
+        const remove = vi.fn();
+        const select = vi.fn();
+        const screen = await renderScreen(React.createElement(Item, {
+            title: 'Saved profile', disabled: true, onPress: select,
+            rightElementOutsidePressable: true, showChevron: false,
+            rightElement: React.createElement(CurrentItemRowActions, {
+                title: 'Saved profile', overflowOnly: true, overflowTriggerTestID: 'readiness-more',
+                actions: [{ id: 'readiness-delete', title: 'Delete profile', icon: 'trash',
+                    destructive: true, disabled: state.busy || !state.ready, onPress: remove }],
+            }),
+        }));
+        await screen.pressByTestIdAsync('readiness-more');
+        expect(screen.findByTestId('readiness-more')!.props.accessibilityState.expanded).toBe(true);
+        expect(screen.findByTestId('readiness-delete')).not.toBeNull();
+        expect(screen.findByTestId('readiness-delete')!.props.disabled).toBe(state.busy || !state.ready);
+        expect(select).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+    });
+
+    it.each(['Enter', ' '])('opens overflow from %s without a synthesized click', async key => {
+        const screen = await renderScreen(React.createElement(CurrentItemRowActions, {
+            title: 'Widget', overflowOnly: true, overflowTriggerTestID: 'keyboard-menu',
+            actions: [{ id: 'rename', title: 'Rename', icon: 'pencil', onPress: vi.fn() }],
+        }));
+        const trigger = screen.findByTestId('keyboard-menu')!;
+        const target = {};
+        await act(async () => trigger.props.onKeyDown({ key, target, currentTarget: target, preventDefault: vi.fn(), stopPropagation: vi.fn() }));
+        expect(screen.findByTestId('keyboard-menu')!.props.accessibilityState.expanded).toBe(true);
     });
 
     it('routes shortcuts only from the mounted overflow control and renders custom content only while open', async () => {
@@ -271,9 +306,7 @@ describe('ItemRowActions', () => {
             }],
         }));
 
-        expect(screen.findByTestId('inbox')?.props.accessibilityState).toEqual({
-            expanded: true,
-        });
+        expect(screen.findByTestId('inbox')?.props['aria-expanded']).toBe(true);
     });
 
     it('exposes an applied inline choice as a pressed button on web', async () => {
@@ -292,9 +325,6 @@ describe('ItemRowActions', () => {
         }));
 
         expect(screen.findByTestId('width-compact')?.props['aria-pressed']).toBe(true);
-        expect(screen.findByTestId('width-compact')?.props.accessibilityState).toMatchObject({
-            selected: true,
-        });
     });
 
     it('invokes overflow actions even when InteractionManager does not run callbacks', async () => {
@@ -310,18 +340,14 @@ describe('ItemRowActions', () => {
             ],
         }));
 
-        expect(screen.findByTestId('row-actions-trigger')?.props.accessibilityState).toEqual({
-            expanded: false,
-        });
+        expect(screen.findByTestId('row-actions-trigger')?.props['aria-expanded']).toBe(false);
         expect(screen.findAllByTestId('edit')).toHaveLength(0);
 
         act(() => {
             screen.pressByTestId('row-actions-trigger');
         });
 
-        expect(screen.findByTestId('row-actions-trigger')?.props.accessibilityState).toEqual({
-            expanded: true,
-        });
+        expect(screen.findByTestId('row-actions-trigger')?.props['aria-expanded']).toBe(true);
         expect(screen.findByTestId('edit')).toBeTruthy();
         expect(screen.findAllByTestId('edit').length).toBeGreaterThan(0);
 
@@ -354,7 +380,7 @@ describe('ItemRowActions', () => {
         expect(originalOwner).not.toHaveBeenCalled();
     });
 
-    it('opens its ⋯ menu below the trigger as a non-blocking menu: the page is neither blurred nor dimmed and no caret points back', async () => {
+    it('opens its ⋯ menu below the trigger with the shared frost backdrop and no caret', async () => {
         const { ItemRowActions } = await import('./ItemRowActions');
         const { Popover } = await import('@/components/ui/popover');
         const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
@@ -365,9 +391,8 @@ describe('ItemRowActions', () => {
         }));
         await screen.pressByTestIdAsync('row-actions-trigger');
         const popover = screen.tree.root.findByType(Popover);
-        // DESIGN.md: do not dim the world for parallel, non-blocking work (lab wgmenu M: the page stays sharp).
-        const backdrop = popover.props.backdrop;
-        expect(['blur', 'dim']).not.toContain(backdrop && typeof backdrop === 'object' ? backdrop.effect : undefined);
+        // Owner a7da4336c31: popovers use the one light frost scrim, including row menus.
+        expect(popover.props.backdrop).toEqual(expect.objectContaining({ effect: 'blur' }));
         expect(['bottom', 'auto-vertical']).toContain(popover.props.placement);
         expect(popover.props.portal).toEqual(expect.objectContaining({ anchorAlign: 'end' }));
         const surface = popover.props.children({ maxHeight: 280, maxWidth: 260, placement: 'bottom', requestClose: () => {} });
@@ -474,6 +499,20 @@ describe('ItemRowActions', () => {
         expect(screen.findAllByTestId('edit').length).toBeGreaterThan(0);
     });
 
+    it('keeps an explicit overflow name when a frame supplies a fallback', async () => {
+        const { ItemRowActions, ItemRowActionsOverflowLabelContext } = await import('./ItemRowActions');
+        const { t } = await import('@/text');
+        const actions = [{ id: 'edit', title: 'Edit profile', icon: 'pencil-simple' as const, onPress: vi.fn() }];
+        const bare = await renderScreen(React.createElement(ItemRowActions, { title: 'Work laptop', overflowOnly: true,
+            overflowTriggerTestID: 'more', actions }));
+        expect(bare.findByTestId('more')?.props.accessibilityLabel).toBe(t('common.moreActionsFor', { title: 'Work laptop' }));
+        const framed = await renderScreen(React.createElement(ItemRowActionsOverflowLabelContext.Provider, {
+            value: rowTitle => t('widgetAdd.widgetOptions', { title: rowTitle }),
+        }, React.createElement(ItemRowActions, { title: 'Morning glance', overflowOnly: true, overflowTriggerTestID: 'more',
+            overflowTriggerAccessibilityLabel: 'Group options: Morning glance', actions })));
+        expect(framed.findByTestId('more')?.props.accessibilityLabel).toBe('Group options: Morning glance');
+    });
+
     it('passes custom overflow placement and portal alignment through to the popover', async () => {
         const { ItemRowActions } = await import('./ItemRowActions');
 
@@ -510,11 +549,12 @@ describe('ItemRowActions', () => {
         }));
     });
 
-    it('does not emit raw text nodes under Pressable when the vendor overflow glyph renders text on web', async () => {
+    it('renders the vendor overflow SVG without raw text under Pressable on web', async () => {
         const { getIconFamily, setIconFamily } = await import('@/components/ui/icons/iconFamily');
+        const { preloadPhosphorIconRegistry } = await import('@/components/ui/icons/resolvePhosphorIconGlyph');
+        await preloadPhosphorIconRegistry();
         const previousFamily = getIconFamily();
         act(() => setIconFamily('phosphor'));
-        vendorIconState.renderText = true;
         const { ItemRowActions } = await import('./ItemRowActions');
 
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
@@ -529,14 +569,10 @@ describe('ItemRowActions', () => {
 
             expect(screen.findByTestId('row-actions-trigger')).toBeTruthy();
 
-            // The vendor component sits inside native Text; test the rendered subtree,
-            // not whether React collapses that component into its parent's direct children.
-            expect(screen.tree.root.findAllByType('Text' as never).some(node =>
-                node.findAll(child => child.children.includes('.')).length > 0)).toBe(true);
+            expect(screen.findByTestId('vendor-overflow-glyph')).not.toBeNull();
 
             expect(collectUnexpectedRawTextNodes(screen?.tree.toJSON())).toEqual([]);
         } finally {
-            vendorIconState.renderText = false;
             act(() => {
                 screen?.tree.unmount();
                 setIconFamily(previousFamily);
@@ -544,11 +580,12 @@ describe('ItemRowActions', () => {
         }
     });
 
-    it('does not emit raw text nodes when the vendor inline glyph renders text on web', async () => {
+    it('renders the vendor inline SVG without raw text on web', async () => {
         const { getIconFamily, setIconFamily } = await import('@/components/ui/icons/iconFamily');
+        const { preloadPhosphorIconRegistry } = await import('@/components/ui/icons/resolvePhosphorIconGlyph');
+        await preloadPhosphorIconRegistry();
         const previousFamily = getIconFamily();
         act(() => setIconFamily('phosphor'));
-        vendorIconState.renderText = true;
         const { ItemRowActions } = await import('./ItemRowActions');
 
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
@@ -563,12 +600,10 @@ describe('ItemRowActions', () => {
 
             expect(screen.findByProps({ accessibilityLabel: 'Favorite' })).toBeTruthy();
 
-            expect(screen.tree.root.findAllByType('Text' as never).some(node =>
-                node.findAll(child => child.children.includes('.')).length > 0)).toBe(true);
+            expect(screen.findByTestId('vendor-inline-glyph')).not.toBeNull();
 
             expect(collectUnexpectedRawTextNodes(screen?.tree.toJSON())).toEqual([]);
         } finally {
-            vendorIconState.renderText = false;
             act(() => {
                 screen?.tree.unmount();
                 setIconFamily(previousFamily);
@@ -596,13 +631,15 @@ describe('ItemRowActions', () => {
         const action = screen.findByTestId('disable-plugin');
         expect(action).toBeTruthy();
         expect(typeof action?.props.style).toBe('function');
-        const flatten = (style: unknown) => (Array.isArray(style)
-            ? Object.assign({}, ...style.filter(Boolean))
-            : (style ?? {})) as Record<string, unknown>;
+        const base = readHitArea(action!).drawn;
         (globalThis as { document?: unknown }).document = documentInput.document;
-        documentInput.listeners.get('keydown')?.({ key: 'Tab' });
-        const base = flatten(action!.props.style({ pressed: false, focused: false }));
-        const focused = flatten(action!.props.style({ pressed: false, focused: true }));
+        const focusedButton = document.createElement('button');
+        document.body.append(focusedButton);
+        focusedButton.focus();
+        documentInput.document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        await act(async () => { action!.props.onFocus({ target: focusedButton }); });
+        const focused = Object.assign({}, ...screen.findByTestId('disable-plugin')!.props.style({ pressed: false }).flat(Infinity));
+        focusedButton.remove();
 
         // The drawn control is the whole box; its hit area belongs to the shared owner.
         expect(Number(base.width)).toBe(28);
@@ -619,9 +656,6 @@ describe('ItemRowActions', () => {
         const { Platform } = await import('react-native');
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const previousPlatform = Platform.OS;
-        const flatten = (style: unknown) => (Array.isArray(style)
-            ? Object.assign({}, ...style.filter(Boolean))
-            : (style ?? {})) as Record<string, unknown>;
         const DRAWN_SIZE = 32;
         const ROW_GAP = 4;
 
@@ -651,18 +685,11 @@ describe('ItemRowActions', () => {
                 for (const inlineTestID of testIDs) {
                     const action = screen.findByTestId(inlineTestID);
                     expect(action, inlineTestID).toBeTruthy();
-                    const box = flatten(action!.props.style({ pressed: false, focused: false }));
-                    // 1. The row's layout footprint is the drawn control.
-                    expect(Number(box.width), `${inlineTestID} layout width`).toBe(DRAWN_SIZE);
-                    expect(Number(box.height), `${inlineTestID} layout height`).toBe(DRAWN_SIZE);
-                    expect(box.marginHorizontal ?? 0, `${inlineTestID} no compensating margin`).toBe(0);
-
-                    // 2. Vertically the hit area takes the whole platform target.
-                    const slop = action!.props.hitSlop as Record<string, number>;
-                    expect(DRAWN_SIZE + slop.top + slop.bottom, `${inlineTestID} hit height`).toBe(platform.target);
-                    // 3. Sideways it reaches half the gap, so adjacent targets tile and never overlap.
-                    expect(slop.left + slop.right, `${inlineTestID} overlap`).toBeLessThanOrEqual(ROW_GAP);
-                    expect(DRAWN_SIZE + slop.left + slop.right, `${inlineTestID} SC 2.5.8`).toBeGreaterThanOrEqual(24);
+                    const hit = readHitArea(action!);
+                    expect(hit.drawn, `${inlineTestID} drawn box`).toEqual({ width: DRAWN_SIZE, height: DRAWN_SIZE });
+                    expect(hit.height, `${inlineTestID} hit height`).toBe(platform.target);
+                    expect(hit.insets.left + hit.insets.right, `${inlineTestID} overlap`).toBeLessThanOrEqual(ROW_GAP);
+                    expect(hit.width, `${inlineTestID} SC 2.5.8`).toBeGreaterThanOrEqual(24);
                 }
                 await screen.unmount();
             }

@@ -1,6 +1,6 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { MessageActionReferenceV1Schema } from '../../sessions/messages/messageActionReferenceV1.js';
 import { PluginContributionLocalIdSchema as CanonicalPluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -13,6 +13,9 @@ import { PluginUiSelectedActionInputCarrierV1Schema } from '../ui/selectedAction
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../ui/targetedContributions.js';
 import { asProtocolZod } from './internalProtocolZodAdapter.js';
 import { PluginSourceCustodyV1Schema } from '../runtime/sourceCustody.js';
+import { RPC_METHODS } from '../../rpc/methods.js';
+import type { StructuredMessageActionRoutingV1 } from '../../machines/machineAccessV1.js';
+import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 as invocationKinds } from './daemonInvocationKindsV1.js';
 
 const PluginContributionLocalIdSchema = asProtocolZod(CanonicalPluginContributionLocalIdSchema);
 const PluginIdWireSchema = asProtocolZod(PluginIdSchema);
@@ -45,11 +48,11 @@ export type DaemonPluginHostPresentedComposerCurrentIntentV1 = z.infer<
 >;
 
 const MountedPluginSurfaceInvocationSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('mountedPluginSurface'),
+  kind: z.literal(invocationKinds.mountedPluginSurface),
   mountedBinding: DaemonPluginStructuredMessageActionMountedBindingSchema,
 }));
 const ClientPluginActionInvocationSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('clientPluginAction'),
+  kind: z.literal(invocationKinds.clientPluginAction),
   clientActionBinding: DaemonPluginStructuredMessageActionMountedBindingSchema,
 }));
 
@@ -63,11 +66,11 @@ export type DaemonPluginMountedInvocationV1 = z.infer<typeof DaemonPluginMounted
 /** Closed provenance carrier; the daemon derives any caller after revalidation. */
 export const DaemonPluginStructuredMessageActionInvocationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
-    kind: z.literal('hostPresentedComposer'),
+    kind: z.literal(invocationKinds.hostPresentedComposer),
     currentComposerIntent: DaemonPluginHostPresentedComposerCurrentIntentV1Schema,
   }),
   z.strictObject({
-    kind: z.literal('hostPresentedMessage'),
+    kind: z.literal(invocationKinds.hostPresentedMessage),
     currentMessageIntent: MessageActionReferenceV1Schema,
   }),
   MountedPluginSurfaceInvocationSchema,
@@ -104,7 +107,7 @@ function composerRefSessionId(ref: ComposerRefV1): string | null {
 const PluginActionDaemonInvocationV1Shape = {
   executionSurface: z.enum(['cli', 'ui', 'voice', 'agent', 'mcp']),
   expectedContributorOccurrenceId: PluginRuntimeOccurrenceIdSchema,
-  selectedActionInputCarrier: zMini.optional(PluginUiSelectedActionInputCarrierV1Schema),
+  selectedActionInputCarrier: lazyZodSchema(() => zMini.optional(PluginUiSelectedActionInputCarrierV1Schema)),
   invocation: z.optional(DaemonPluginStructuredMessageActionInvocationV1Schema),
   messageActionReference: zMini.optional(MessageActionReferenceV1Schema),
 } as const;
@@ -205,6 +208,8 @@ export const DaemonPluginStructuredMessageActionExecuteRequestSchema = lazyZodSc
   machineId: z.string().check(z.trim(), z.minLength(1)),
   requestId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000))),
   qualifiedActionId: z.string().check(z.trim(), z.minLength(1)),
+  /** A narrowing read ceiling; an older strict receiver refuses this operation. */
+  requiredReadOnly: z.optional(z.literal(true)),
   input: zMini.optional(PluginJsonValueV2Schema),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   executionSurface: PluginActionDaemonInvocationV1Shape.executionSurface,
@@ -251,3 +256,24 @@ export const DaemonPluginStructuredMessageActionExecuteRequestSchema = lazyZodSc
 export type DaemonPluginStructuredMessageActionExecuteRequest = z.infer<
   typeof DaemonPluginStructuredMessageActionExecuteRequestSchema
 >;
+
+/** One projection for direct invocation and the watch that observes the same admitted Action. */
+export function readStructuredMessageActionRoutingV1(method: string, raw: unknown): StructuredMessageActionRoutingV1 | null {
+  let input = raw;
+  if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+    if (!raw || typeof raw !== 'object' || !('resource' in raw)
+      || !raw.resource || typeof raw.resource !== 'object' || !('actionRead' in raw.resource)) return null;
+    input = raw.resource.actionRead;
+    if (!input || typeof input !== 'object' || !('machineId' in input)
+      || !('machineId' in raw) || input.machineId !== raw.machineId) return null;
+  } else if (method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return null;
+  const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.safeParse(input);
+  if (!request.success || !request.data.invocation) return null;
+  const invocation = request.data.invocation;
+  const composer = invocation.kind === 'hostPresentedComposer' ? invocation.currentComposerIntent.composer : null;
+  const ids = [request.data.sessionId, request.data.messageActionReference?.sessionId,
+    invocation.kind === 'hostPresentedMessage' ? invocation.currentMessageIntent.sessionId
+      : composer && 'sessionId' in composer ? composer.sessionId : undefined];
+  return { v: 1, machineId: request.data.machineId, invocationKind: invocation.kind,
+    sessionIds: [...new Set(ids.filter((id): id is string => typeof id === 'string'))].sort() };
+}

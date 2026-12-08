@@ -11,15 +11,16 @@ import type { StoredCredentials } from '@/persistence';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import type { ProjectComputeAgentGuidanceInputV1 } from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
 import { resolveCliMemoryRecallGuidanceEnabled } from '@/agent/prompts/library/resolveCliMemoryRecallGuidanceEnabled';
 import {
   resolveCliPromptStackSystemAppendBlocks,
   type CliPromptStackSystemAppendInput,
 } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { resolveCodingProviderBehaviorBlocks } from './providerPromptBehaviorRegistry';
+import { resolveCodingProviderBehaviorBlocks, resolveCodingSessionTaskGuidance } from './providerPromptBehaviorRegistry';
 import { resolveCodingToolDeliveryBlocks } from './toolDeliveryPromptRegistry';
 import { loadAccountLaunchProfileArtifacts, readProfileCollectionFromAccountSnapshot, readProfileSettingsForAccount } from '@/settings/profiles/readProfilesFromAccountSettings';
-import { isSessionAgentChangeTitleToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
+import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
 import { createPromptCompositionScope, measurePromptPlanComposition, type PromptCompositionScope, type PromptPlanComposition } from '../promptComposition';
 
 type ToolPromptContribution = Readonly<{
@@ -61,8 +62,12 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   toolDelivery: AgentToolsDelivery;
   toolDeliverySessionId?: string | null;
   toolDeliveryDirectory?: string | null;
+  projectComputeGuidance?: ProjectComputeAgentGuidanceInputV1 | null;
   memoryMachineId?: string | null;
   sessionTitleToolAvailable?: boolean;
+  sessionMetadata?: unknown;
+  /** Title presence basis the plan producer holds for its native conversation. */
+  sessionTitled?: boolean;
   createdAsBot?: boolean;
   toolPromptContributions?: readonly ToolPromptContribution[];
   /**
@@ -71,6 +76,7 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
    * them into the canonical coding prompt plan.
    */
   promptAssetBlocks?: readonly PromptBlockV1[];
+  projectDesignPrompt?: string | null;
   signal?: AbortSignal;
   compositionScope?: PromptCompositionScope;
 }>;
@@ -318,7 +324,17 @@ export async function resolveEffectiveCodingPromptPlan(
     executionRunsFeatureEnabled: args.executionRunsFeatureEnabled === true,
     memoryRecallGuidanceEnabled,
     sessionTitleToolAvailable,
+    sessionCompactionToolAvailable: codingPromptBehavior.sessionCompactionNudge && (toolDelivery === 'native_mcp' || toolDelivery === 'native_extension')
+      && isSessionAgentToolAvailable({ accountSettings: settings, codingPromptBehavior, toolName: 'session_compact' }),
+    sessionCompactionToolName: toolDelivery === 'native_extension' ? 'session_compact' : 'mcp__happier__session_compact',
+    sessionTaskGuidance: resolveCodingSessionTaskGuidance({
+      agentId: args.agentId,
+      disableTodos: args.disableTodos,
+      happierTasksToolAvailable: isSessionAgentToolAvailable({ accountSettings: settings, codingPromptBehavior, toolName: 'session_tasks_set' }),
+    }),
     createdAsBot: args.createdAsBot,
+    sessionMetadata: args.sessionMetadata,
+    ...(args.sessionTitled === undefined ? {} : { sessionTitled: args.sessionTitled }),
   });
   const stackResult = await resolveCliPromptStackSystemAppendBlocks({
     ...args,
@@ -342,14 +358,16 @@ export async function resolveEffectiveCodingPromptPlan(
   const toolDeliveryBlocks = (() => {
     const sessionId = typeof args.toolDeliverySessionId === 'string' ? args.toolDeliverySessionId.trim() : '';
     const directory = typeof args.toolDeliveryDirectory === 'string' ? args.toolDeliveryDirectory.trim() : '';
-    if (toolDelivery !== 'shell_bridge' || !sessionId || !directory) return [] satisfies PromptBlockV1[];
     return resolveCodingToolDeliveryBlocks({
       delivery: toolDelivery,
       sessionId,
       directory,
+      projectComputeGuidance: args.projectComputeGuidance,
       settings: promptSettings,
       sessionTitleToolAvailable,
       createdAsBot: args.createdAsBot,
+      sessionMetadata: args.sessionMetadata,
+      ...(args.sessionTitled === undefined ? {} : { sessionTitled: args.sessionTitled }),
       memoryRecallGuidance: {
         enabled: memoryRecallGuidanceEnabled,
         machineId: args.memoryMachineId ?? null,
@@ -362,6 +380,7 @@ export async function resolveEffectiveCodingPromptPlan(
     blocks: [
       ...basePlan.blocks,
       ...promptStackBlocks,
+      ...(args.projectDesignPrompt ? [{ id: 'project.design_system', scope: 'user_prompt' as const, text: args.projectDesignPrompt }] : []),
       ...(roleInstructions
         ? [{ id: 'session.role_instructions', scope: 'session' as const,
             text: roleInstructions }] : []),

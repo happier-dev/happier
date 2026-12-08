@@ -7,6 +7,7 @@ import type {
 } from './types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { describePluginModuleFailure } from '@/plugins/runtime/moduleFailure';
 
 export type {
   PluginContributionIntrospectionCandidate,
@@ -123,6 +124,8 @@ export function readPluginDiagnosticDisplayMessage(
 ): string {
   const message = diagnostic.data.message ?? diagnostic.data.code;
   const details = diagnostic.data.details;
+  const moduleCause = describePluginModuleFailure(message, details);
+  if (moduleCause) return moduleCause;
   if (!details || typeof details !== 'object' || Array.isArray(details)) return message;
   const target = details.target;
   const contributor = details.contributor;
@@ -156,13 +159,26 @@ export function projectPluginCompatibilityDiagnostics(params: Readonly<{
   host: PluginDiagnosticHostV1;
   platform: string;
   occurredAtMs: number;
+  selection?: 'settings';
 }>): readonly PluginDiagnosticRecordV1[] {
-  return Object.freeze(params.diagnostics.map((diagnostic, ordinal) => (
-    enrichPluginDiagnosticRecord({
-      code: diagnostic.code,
+  const records: PluginDiagnosticRecordV1[] = [];
+  for (const [ordinal, diagnostic] of params.diagnostics.entries()) {
+    let code: string = diagnostic.code;
+    let { details } = diagnostic;
+    if (code === 'plugin_contribution_skipped' && diagnostic.contribution && details
+      && typeof details === 'object' && !Array.isArray(details)
+      && typeof details.code === 'string' && details.code.startsWith('PLUGIN_SETTINGS_')) {
+      const { code: cause, ...facts } = details;
+      code = cause;
+      details = facts;
+    } else if (params.selection === 'settings') {
+      continue;
+    }
+    records.push(enrichPluginDiagnosticRecord({
+      code,
       severity: 'error',
       message: diagnostic.message,
-      ...(diagnostic.details === undefined ? {} : { details: diagnostic.details }),
+      ...(details === undefined ? {} : { details }),
     }, {
       ordinal,
       plugin: params.plugin,
@@ -172,8 +188,9 @@ export function projectPluginCompatibilityDiagnostics(params: Readonly<{
       host: params.host,
       platform: params.platform,
       occurredAtMs: params.occurredAtMs,
-    })
-  )));
+    }));
+  }
+  return Object.freeze(records);
 }
 
 function toIdentity(candidate: PluginContributionIntrospectionCandidate): PluginContributionIntrospectionIdentityV1 {
@@ -220,53 +237,70 @@ export function projectPluginContributionIntrospection(params: Readonly<{
   runtimeFactsByQualifiedId?: ReadonlyMap<string, PluginContributionRuntimeFacts>;
   occurrenceIdsByPluginId?: Readonly<Record<string, string>>;
   progression?: Readonly<{ merged: boolean }>;
+  /** Optional family allowlist; still enforces duplicate and runtime-fact invariants across all candidates. */
+  includeFamilies?: ReadonlySet<string>;
 }>): PluginContributionIntrospectionProjectionV1 {
   const seenQualifiedIds = new Set<string>();
   const consumedRuntimeFactIds = new Set<string>();
-  const contributions = params.candidates
-    .map((candidate): PluginContributionLifecycleRecordV1 => {
-      const contribution = toIdentity(candidate);
-      if (seenQualifiedIds.has(contribution.qualifiedId)) {
-        throw new Error(`Duplicate contribution introspection identity '${contribution.qualifiedId}'`);
-      }
-      seenQualifiedIds.add(contribution.qualifiedId);
+  const includeFamilies = params.includeFamilies;
+  const diagnosticsByContributionKey = new Map<string, PluginDiagnosticRecordV1[]>();
+  for (const diagnostic of params.diagnostics) {
+    const diagnosticContribution = diagnostic.contribution;
+    if (!diagnosticContribution) continue;
+    const key = `${diagnosticContribution.pluginId}\u0000${diagnosticContribution.localId}`;
+    let bucket = diagnosticsByContributionKey.get(key);
+    if (!bucket) {
+      bucket = [];
+      diagnosticsByContributionKey.set(key, bucket);
+    }
+    bucket.push(diagnostic);
+  }
+  const contributions: PluginContributionLifecycleRecordV1[] = [];
+  for (const candidate of params.candidates) {
+    const qualifiedId = buildPluginContributionIntrospectionQualifiedId(candidate);
+    if (seenQualifiedIds.has(qualifiedId)) {
+      throw new Error(`Duplicate contribution introspection identity '${qualifiedId}'`);
+    }
+    seenQualifiedIds.add(qualifiedId);
 
-      const explicitRuntimeFacts = params.runtimeFactsByQualifiedId?.get(contribution.qualifiedId);
-      if (explicitRuntimeFacts) {
-        consumedRuntimeFactIds.add(contribution.qualifiedId);
-        if (explicitRuntimeFacts.registration.requirement !== candidate.registration) {
-          throw new Error(
-            `Runtime registration requirement for '${contribution.qualifiedId}' contradicts its catalog declaration`,
-          );
-        }
+    const explicitRuntimeFacts = params.runtimeFactsByQualifiedId?.get(qualifiedId);
+    if (explicitRuntimeFacts) {
+      consumedRuntimeFactIds.add(qualifiedId);
+      if (explicitRuntimeFacts.registration.requirement !== candidate.registration) {
+        throw new Error(
+          `Runtime registration requirement for '${qualifiedId}' contradicts its catalog declaration`,
+        );
       }
-      const runtimeFacts = explicitRuntimeFacts ?? defaultRuntimeFacts(candidate);
-      const diagnostics = params.diagnostics.filter((diagnostic) => (
-        contribution.kind === 'localId'
-        && diagnostic.contribution?.pluginId === contribution.pluginId
-        && diagnostic.contribution.localId === contribution.localId
-      ));
-      return {
-        version: 1,
-        contribution,
-        ...(params.occurrenceIdsByPluginId?.[contribution.pluginId]
-          ? { occurrenceId: params.occurrenceIdsByPluginId[contribution.pluginId] }
-          : {}),
-        progression: {
-          declared: true,
-          normalized: true,
-          merged: params.progression?.merged ?? true,
-        },
-        registration: runtimeFacts.registration,
-        activation: runtimeFacts.activation,
-        projection: runtimeFacts.projection,
-        ...(candidate.presentation === undefined ? {} : { presentation: candidate.presentation }),
-        consumer: candidate.consumer,
-        platforms: [...candidate.platforms],
-        diagnostics,
-      };
-    })
-    .sort((left, right) => left.contribution.qualifiedId.localeCompare(right.contribution.qualifiedId));
+    }
+    const contribution = toIdentity(candidate);
+    if (includeFamilies && !includeFamilies.has(contribution.family)) {
+      continue;
+    }
+    const runtimeFacts = explicitRuntimeFacts ?? defaultRuntimeFacts(candidate);
+    const diagnostics = contribution.kind === 'localId'
+      ? diagnosticsByContributionKey.get(`${contribution.pluginId}\u0000${contribution.localId}`) ?? []
+      : [];
+    contributions.push({
+      version: 1,
+      contribution,
+      ...(params.occurrenceIdsByPluginId?.[contribution.pluginId]
+        ? { occurrenceId: params.occurrenceIdsByPluginId[contribution.pluginId] }
+        : {}),
+      progression: {
+        declared: true,
+        normalized: true,
+        merged: params.progression?.merged ?? true,
+      },
+      registration: runtimeFacts.registration,
+      activation: runtimeFacts.activation,
+      projection: runtimeFacts.projection,
+      ...(candidate.presentation === undefined ? {} : { presentation: candidate.presentation }),
+      consumer: candidate.consumer,
+      platforms: [...candidate.platforms],
+      diagnostics,
+    });
+  }
+  contributions.sort((left, right) => left.contribution.qualifiedId.localeCompare(right.contribution.qualifiedId));
 
   for (const qualifiedId of params.runtimeFactsByQualifiedId?.keys() ?? []) {
     if (!consumedRuntimeFactIds.has(qualifiedId)) {
@@ -278,6 +312,8 @@ export function projectPluginContributionIntrospection(params: Readonly<{
     version: 1,
     generation: params.generation,
     contributions,
-    diagnostics: params.diagnostics,
+    diagnostics: includeFamilies
+      ? contributions.flatMap((record) => record.diagnostics)
+      : params.diagnostics,
   });
 }

@@ -1,12 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
-import type { MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
+import type { MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { MachineLiveStreamRelayAuthorizationV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { DaemonMachineLiveStreamRelayStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
-import { createPeerMachineRpcRequestHashV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/commandReceiptV1';
 
 import { openMachineLiveStreamRelayClient } from './relayClient';
 import { createBaseStartRequest, createLiveStreamStartRequest } from './startRequest';
+import { requestMachineLiveStreamSourceAdmission } from './sourceAdmission';
+
+const transport = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    return createServerScopedMachineRpcBoundaryMock(transport);
+});
+// Both exports are the external Session RPC transport; internal admission and relay logic stay real.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', () => ({
+    sessionRpcWithServerAccountScope: transport,
+    sessionRpcWithServerScope: transport,
+}));
 
 function startRequest(): MachineLiveStreamStartRequestV1 {
     return {
@@ -80,6 +92,25 @@ function openInput(overrides?: Partial<Parameters<typeof openMachineLiveStreamRe
 }
 
 describe('openMachineLiveStreamRelayClient', () => {
+    it.each(['source', 'relay'] as const)('retains Home admission cause when the %s RPC transport refuses', async path => {
+        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error' as const,
+            errorCode: 'machine_unavailable', httpStatus: 403 };
+        transport.mockRejectedValue(createRpcCallError({ error: 'PRIVATE_HOME_REFUSAL',
+            errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause, effectAttempted: false }));
+        const result = await openMachineLiveStreamRelayClient(openInput(path === 'source' ? {
+            startProduction: async () => {
+                const admitted = await requestMachineLiveStreamSourceAdmission({ serverId: 'server-a', accountId: 'account-1',
+                    sourceMachineId: 'machine_source', sourceId: 'source-1', streamFamily: 'screen' });
+                if (!admitted.ok) return admitted;
+                throw new Error('Refused transport cannot admit a source');
+            },
+        } : {}));
+        expect(result).toEqual({ ok: false,
+            reasonCode: path === 'source' ? RPC_ERROR_CODES.FORBIDDEN : 'live_stream_relay_start_failed', failureCause,
+            effectAttempted: false });
+        expect(JSON.stringify(result)).not.toContain('PRIVATE_HOME_REFUSAL');
+    });
+
     it.each([false, true])('keeps native optional start fields signable through Machine RPC (bounded=%s)', (bounded) => {
         const grant = startRequest().authorization!;
         const { maxBitrateBps, maxFramesPerSecond, maxFrameBytes, maxDurationMs, maxTotalBytes, ...identity } = grant.payload;
@@ -89,48 +120,21 @@ describe('openMachineLiveStreamRelayClient', () => {
             sourceMachineId: 'machine_source', targetMachineId: 'machine_target',
             routeKind: 'server_relay', streamId: 'stream_1', streamFamily: 'screen', viewerSocketId: 'socket_tab_1', caps,
         });
-        const hash = (params: unknown) => createPeerMachineRpcRequestHashV1({
-            method: 'daemon.machines.liveStream.relay.start', params,
-            grantId: 'rpc-grant', endpointFingerprint: 'rpc-endpoint', replayKey: 'rpc-replay',
-        });
-        // The direct command receipt must sign exactly the JSON the daemon receives.
         const payload = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse({
             protocolVersion: 1, machineId: 'machine_source',
             startRequest: createLiveStreamStartRequest({ baseRequest, authorization }),
         });
-        expect(hash(payload)).toBe(hash(JSON.parse(JSON.stringify(payload))));
+        expect(JSON.parse(JSON.stringify(payload))).toEqual(payload);
         expect(payload.startRequest.authorization?.payload).toEqual(authorization.payload);
     });
 
-    it('selects the relay carrier while direct has no receive/control channel', async () => {
-        const routeKinds: string[] = [];
-        let daemonCalled = false;
-
-        await expect(openMachineLiveStreamRelayClient(openInput({
-            startProduction: async (input): ReturnType<NonNullable<Parameters<typeof openMachineLiveStreamRelayClient>[0]['startProduction']>> => {
-                routeKinds.push(input.routeKind);
-                return { ok: true, routeKind: 'server_relay', startRequest: startRequest(), relayAuthorization: startRequest().authorization! };
-            },
-            startDaemonRelay: async () => {
-                daemonCalled = true;
-                return { ok: true, streamId: 'stream_1' };
-            },
-        }))).resolves.toEqual({ ok: true, streamId: 'stream_1' });
-
-        expect(routeKinds).toEqual(['server_relay']);
-        expect(daemonCalled).toBe(true);
-    });
-
-    it('falls back to server relay and delivers the signed startRequest over machine RPC when loopback is unavailable', async () => {
+    it('selects server relay and delivers the signed startRequest to the exact capture target', async () => {
         const routeKinds: string[] = [];
         const rpcStarts: Array<{ machineId: string; serverId?: string | null; startRequest: MachineLiveStreamStartRequestV1 }> = [];
 
         await expect(openMachineLiveStreamRelayClient(openInput({
             startProduction: async (input) => {
                 routeKinds.push(input.routeKind);
-                if (input.routeKind === 'loopback_direct') {
-                    return { ok: false as const, reasonCode: 'topology_unavailable' };
-                }
                 return {
                     ok: true as const,
                     routeKind: 'server_relay' as const,
@@ -145,19 +149,6 @@ describe('openMachineLiveStreamRelayClient', () => {
         }))).resolves.toEqual({ ok: true, streamId: 'stream_1' });
 
         expect(routeKinds).toEqual(['server_relay']);
-        expect(rpcStarts).toHaveLength(1);
-        expect(rpcStarts[0]?.startRequest).toEqual(startRequest());
-    });
-
-    it('delivers the signed startRequest to the capture daemon over machine RPC (SIM-P0-1)', async () => {
-        const rpcStarts: Array<{ machineId: string; serverId?: string | null; startRequest: MachineLiveStreamStartRequestV1 }> = [];
-        await expect(openMachineLiveStreamRelayClient(openInput({
-            startDaemonRelay: async (input) => {
-                rpcStarts.push(input);
-                return { ok: true, streamId: input.startRequest.streamId };
-            },
-        }))).resolves.toEqual({ ok: true, streamId: 'stream_1' });
-
         expect(rpcStarts).toHaveLength(1);
         expect(rpcStarts[0]?.machineId).toBe('machine_source');
         expect(rpcStarts[0]?.serverId).toBe('server-a');

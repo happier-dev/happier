@@ -18,6 +18,7 @@ import {
   type ExternalAgentObservationSnapshotV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginDevelopmentControlResultV1Schema } from '@happier-dev/protocol/capabilities';
 
 type ExternalSessionLiveFixtureTurnStatus = 'waiting' | 'working';
 
@@ -525,28 +526,6 @@ function requireCommittedPluginChange(
   return data;
 }
 
-function requireAppliedDevelopmentGeneration(
-  response: Readonly<{ status: number; data: unknown }>,
-): Readonly<Record<string, unknown>> {
-  const data = requireCommittedPluginChange(
-    response,
-    'Local plugin development reload',
-  );
-  const desiredGeneration = data.desiredGeneration;
-  if (
-    typeof desiredGeneration !== 'string'
-    || desiredGeneration.length === 0
-    || data.appliedGeneration !== desiredGeneration
-  ) {
-    throw new Error(
-      'Local plugin development reload committed without applying its desired generation '
-      + `(desired=${String(desiredGeneration ?? 'unknown')}, `
-      + `applied=${String(data.appliedGeneration ?? 'unknown')})`,
-    );
-  }
-  return data;
-}
-
 export async function applyTrustedLocalPluginFixture(params: Readonly<{
   daemonPort: number;
   controlToken?: string | null;
@@ -556,15 +535,41 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
   postJson?: DaemonPluginPostJson;
 }>): Promise<Readonly<Record<string, unknown>>> {
   const postJson = params.postJson ?? daemonControlPostJson;
+  // Match `plugins dev`: registration can adopt the source itself. Only a
+  // review-required result rejoins the retained candidate's install decision.
+  const registered = await postJson({
+    port: params.daemonPort,
+    path: '/plugins/development/control',
+    controlToken: params.controlToken,
+    timeoutMs: 300_000,
+    body: { kind: 'registerExplicit', rootPath: params.pluginRoot },
+  });
+  const registration = PluginDevelopmentControlResultV1Schema.safeParse(registered.data);
+  if (registered.status !== 200 || !registration.success) {
+    throw new Error(`Local plugin development registration failed (status=${registered.status}, invalidResult=${!registration.success})`);
+  }
+  const result = registration.data;
+  if (result.kind === 'status') {
+    // A source can fail before its manifest yields a plugin id. Keep that
+    // owner's diagnostic instead of treating its status as a missing entry.
+    const source = result.status.plugins.find(plugin => plugin.sourceRootPath === params.pluginRoot);
+    if (source?.phase !== 'active' || source.pluginId !== params.pluginId) {
+      throw new Error(`Local plugin development registration did not activate the source (phase=${source?.phase ?? 'missing'}, code=${source?.diagnostic?.code ?? 'unknown'})`);
+    }
+    return result;
+  }
+  if (result.kind !== 'failed' || result.code !== 'plugin_dev_reviewRequired') {
+    throw new Error(`Local plugin development registration failed (kind=${result.kind}, code=${result.kind === 'failed' ? result.code : 'trustRequired'}, message=${result.kind === 'failed' ? result.message : 'trustRequired'})`);
+  }
   const requested = await postJson({
     port: params.daemonPort,
     path: '/plugins/change/request',
     controlToken: params.controlToken,
     timeoutMs: 300_000,
     body: {
-      kind: 'installPath',
-      locator: params.pluginRoot,
-      development: true,
+      kind: 'development',
+      pluginId: params.pluginId,
+      sourceRootPath: params.pluginRoot,
     },
   });
   const requestData = asRecord(requested.data);
@@ -609,7 +614,9 @@ export async function reloadTrustedLocalPluginFixture(params: Readonly<{
   postJson?: DaemonPluginPostJson;
 }>): Promise<Readonly<Record<string, unknown>>> {
   const postJson = params.postJson ?? daemonControlPostJson;
-  return requireAppliedDevelopmentGeneration(
+  // Source-in-place adoption has no immutable generation. The registry's
+  // committed result already proves that runtime adoption succeeded.
+  return requireCommittedPluginChange(
     await postJson({
       port: params.daemonPort,
       path: '/plugins/change/request',
@@ -622,6 +629,7 @@ export async function reloadTrustedLocalPluginFixture(params: Readonly<{
         ...(params.changedPaths ? { changedPaths: [...params.changedPaths] } : {}),
       },
     }),
+    'Local plugin development reload',
   );
 }
 
@@ -677,7 +685,7 @@ export async function writeInstrumentedExternalSessionLivePlugin(
     version: '1.0.0',
     displayName: 'External Session live lifecycle fixture',
     description: 'Test-only Agent observation and transcript-follow fixture.',
-    engines: { happier: '^0.2.0' },
+    engines: { happier: '^0.3.0' },
     runtime: { apiVersion: 1 },
     entrypoints: { daemon: './daemon.mjs' },
     activation: { events: [{ kind: 'startup' }] },

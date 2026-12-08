@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
+  AutomationEventSourcesListInputV1Schema,
   AutomationEventStoredDefinitionsReadResultV1Schema,
   AutomationSourceSelectorIdV1Schema,
   AutomationTriggerIdSchema,
+  AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   createAccountScopedCryptoMaterialSnapshotV1,
+  openAccountScopedBlobCiphertext,
   sealAutomationTriggerDefinitionStoredEnvelopeV1,
   type AccountEncryptionCurrentnessResponse,
   type AutomationEventStoredDefinitionProjectionV1,
@@ -25,15 +30,25 @@ const transportMocks = vi.hoisted(() => ({
   createPublisherHeader: vi.fn(),
 }));
 
-vi.mock('axios', () => ({ default: { get: transportMocks.get, post: transportMocks.post } }));
+vi.mock('axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, get: transportMocks.get, post: transportMocks.post } };
+});
 vi.mock('@/plugins/installations/publisherProof', () => ({
   createDefaultPluginInstallationPublisherHeader: transportMocks.createPublisherHeader,
 }));
 
 import {
+  AutomationEventStoredDefinitionsConflictError,
   createAutomationEventAdoptedDefinitionSetHostV1,
   createAutomationEventStoredDefinitionsHttpTransportV1,
 } from './automationEventAdoptedDefinitionSetHost';
+import { createAutomationEventActionExecutor } from './automationEventActionExecutor';
+import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import type { AutomationSubjectContextV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
 const credentials = {
   token: 'token_test',
@@ -93,6 +108,7 @@ function storedDefinition(options: Readonly<{
   triggerId?: AutomationEventStoredDefinitionProjectionV1['triggerId'];
   triggerRevision?: number;
   sourceSelectorId?: typeof sourceSelectorId;
+  encryptionMaterial?: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>['material'];
 }> = {}): AutomationEventStoredDefinitionProjectionV1 {
   const automationId = options.automationId ?? 'automation-1';
   const selectedTriggerId = options.triggerId ?? triggerId;
@@ -111,7 +127,9 @@ function storedDefinition(options: Readonly<{
     },
     payloadSchema: { type: 'object' },
     storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
-      mode: 'plain',
+      ...(options.encryptionMaterial
+        ? { mode: 'e2ee' as const, material: options.encryptionMaterial, randomBytes: (length: number) => new Uint8Array(length).fill(4) }
+        : { mode: 'plain' as const }),
       binding: {
         v: 1,
         automationId,
@@ -196,7 +214,139 @@ async function collectPreparedAdmissionRequests(
 }
 
 describe('Automation Event adopted-definition host factory', () => {
+  it.each([
+    { observedMachineId: 'private-source-machine', observedHome: 'home-1', matched: true },
+    { observedMachineId: 'different-machine', observedHome: 'home-1', matched: false },
+    { observedMachineId: 'private-source-machine', observedHome: 'other-home', matched: false },
+  ])('matches encrypted Event subjects at the host for $observedMachineId on $observedHome', async testCase => {
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: credentials.encryption.secret } });
+    const definition = storedDefinition();
+    definition.storedDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'e2ee', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
+      binding: { v: 1, automationId: definition.automationId, triggerId, triggerRevision,
+        triggerKind: 'pluginEvent', eventRef: definition.eventRef, sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: 'repository-1', sourceConfig: {}, displayLabel: 'Repository',
+        filter: null, maximumObservationAgeMs: null,
+        subject: { kind: 'machine', serverId: 'home-1', machineId: 'private-source-machine' } },
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetHostV1({ credentials, caller, occurrenceId, sourceCustody,
+      transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => true,
+      readStoredDefinitions: async () => ({ kind: 'page', revision: '9', eventDeclarationRelease,
+        definitions: [definition], nextCursor: null }),
+      resolveAccountEncryptionCurrentness: async () => ({ mode: 'e2ee', version: 8,
+        signingKeyFingerprint: 'aemk1_signing', contentKeyFingerprint:
+          convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+        updatedAt: 9, recipientEnvelopeReadiness: { status: 'available' } }),
+      resolveAccountEncryptionMaterial: async () => snapshot,
+    });
+    expect(await owner.refresh()).toEqual({ kind: 'adopted', revision: '9' });
+    const subjectContexts: AutomationSubjectContextV1[] = [{ role: 'context', subject: {
+      kind: 'machine', serverId: testCase.observedHome, machineId: testCase.observedMachineId,
+    } }];
+    const input = { eventRef: definition.eventRef, occurrenceId: 'subject-delivery-1', occurredAt: 1,
+      observationReceivedAt: 2, payload: {},
+      definitions: [{ automationId: definition.automationId, triggerId, triggerRevision, sourceSelectorId }] };
+    const beforeEnrichment = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
+      accountId: 'account-1', caller: actionCaller, input,
+      randomBytes: length => new Uint8Array(length).fill(5),
+    }));
+    const requests = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
+      accountId: 'account-1', caller: actionCaller,
+      input: { ...input, subjectContexts },
+      randomBytes: length => new Uint8Array(length).fill(5),
+    }));
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    if ('input' in request) throw new Error('Expected encrypted admission');
+    const priorRequest = beforeEnrichment[0]!;
+    if ('input' in priorRequest) throw new Error('Expected encrypted admission before enrichment');
+    expect(priorRequest.hostEvidence.definitions[0]!.outcome).toEqual({ kind: 'skipped', reason: 'filtered' });
+    expect(request.hostEvidence.definitions[0]!.occurrenceKey)
+      .toBe(priorRequest.hostEvidence.definitions[0]!.occurrenceKey);
+    expect(request.hostEvidence.definitions[0]!.occurrenceEvidenceEqualityTag)
+      .toBe(priorRequest.hostEvidence.definitions[0]!.occurrenceEvidenceEqualityTag);
+    expect(request.hostEvidence.definitions[0]!.outcome).toEqual(testCase.matched
+      ? { kind: 'matched' } : { kind: 'skipped', reason: 'filtered' });
+    if (testCase.matched) {
+      expect(openAccountScopedBlobCiphertext({
+        kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1, material: snapshot.material,
+        ciphertext: request.hostEvidence.definitions[0]!.triggerEvidenceEnvelope.c,
+      })).toMatchObject({ value: { subjectContexts } });
+    }
+    expect(JSON.stringify(request)).not.toContain('private-source-machine');
+  });
+  it('lends one admitted saved health batch without another stored-source scan', async () => {
+    const sourceConfig = { v: 1, subject: { kind: 'machineService', machineId: 'service-machine', serviceId: 'service-a' },
+      checks: ['first', 'second'].map(checkId => ({ checkId,
+        kind: { pluginId: caller.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+        config: { endpoint: 'http://127.0.0.1/health', expectStatus: 200 },
+        periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 })) } as const;
+    const initial = storedDefinition();
+    const stored = { ...initial, storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, automationId: initial.automationId, triggerId: initial.triggerId,
+        triggerRevision: initial.triggerRevision, triggerKind: 'pluginEvent', eventRef: initial.eventRef,
+        sourceSelectorId: initial.sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: 'health:service-a', sourceConfig, displayLabel: 'Service checks',
+        filter: null, maximumObservationAgeMs: null },
+    }) };
+    const readStoredDefinitions = vi.fn(async () => ({ kind: 'page' as const, revision: '7',
+      eventDeclarationRelease, definitions: [stored, storedDefinition({ automationId: 'automation-2',
+        triggerId: AutomationTriggerIdSchema.parse('trigger-unrelated'), sourceSelectorId: secondSourceSelectorId })], nextCursor: null }));
+    const signal = new AbortController().signal;
+    const owner = createAutomationEventAdoptedDefinitionSetHostV1({ credentials, caller, occurrenceId, sourceCustody,
+      transport: { kind: 'checkpointedPull' }, occurrenceSignal: signal, isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+      readStoredDefinitions, resolveAccountEncryptionCurrentness: plainCurrentness,
+      resolveAccountEncryptionMaterial: async () => null });
+    expect(readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: () => owner, caller, occurrenceId,
+      sourceInstanceId: 'health:service-a', signal })).toEqual({ kind: 'unavailable', reason: 'source_unavailable' });
+    await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+    expect(readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: () => owner, caller, occurrenceId,
+      sourceInstanceId: 'health:service-a', signal })).toEqual({ kind: 'available', revision: '7', source: sourceConfig });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: () => owner,
+      caller: { ...caller, machineId: 'another-machine' }, occurrenceId,
+      sourceInstanceId: 'health:service-a', signal })).toEqual({ kind: 'unavailable', reason: 'source_unavailable' });
+  });
+  it('reuses a clean adopted catalog across host reconciliations and reads immediately after a definition invalidation', async () => {
+    const before = transportMocks.post.mock.calls.length;
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    let revision = '7';
+    transportMocks.post.mockImplementation(async () => ({
+      data: { kind: 'page', revision, eventDeclarationRelease, definitions: [], nextCursor: null },
+    }));
+    try {
+      const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+        credentials, caller, occurrenceId, sourceCustody,
+        transport: { kind: 'checkpointedPull' },
+        occurrenceSignal: new AbortController().signal,
+        isOccurrenceCurrent: () => true,
+        revalidateCallerMaterialization: async () => true,
+        revalidateCallerOccurrence: async () => true,
+        resolveAccountEncryptionCurrentness: plainCurrentness,
+        resolveAccountEncryptionMaterial: async () => null,
+      });
+      await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+      for (let wake = 0; wake < 12; wake += 1) {
+        await owner.reconcileCatalog();
+      }
+      expect(transportMocks.post.mock.calls.length - before - 1).toBe(0);
+
+      revision = '8';
+      owner.invalidate();
+      await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '8' });
+      expect(transportMocks.post).toHaveBeenCalledTimes(before + 2);
+    } finally {
+      transportMocks.post.mockReset();
+      transportMocks.createPublisherHeader.mockReset();
+    }
+  });
+
   it('uses the incumbent private Event route and rejects malformed response bytes at the HTTP boundary', async () => {
+    const requesterOperation = { authorizationToken: 'existing-home-admission', requestId: 'original-request' };
     const immutableGenerationId = 'github-generation-current';
     const stampedCaller = {
       pluginId: caller.pluginId,
@@ -217,6 +367,7 @@ describe('Automation Event adopted-definition host factory', () => {
     transportMocks.post.mockResolvedValueOnce({ data: page });
     const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
       credentials,
+      requesterOperation,
       revalidateCaller,
     });
 
@@ -230,7 +381,7 @@ describe('Automation Event adopted-definition host factory', () => {
       path: '/v1/automations/events/stored-definitions/read',
       body: {
         v: 1,
-        caller: stampedCaller,
+        caller: { ...stampedCaller, requesterOperation },
         input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
       },
     });
@@ -240,6 +391,16 @@ describe('Automation Event adopted-definition host factory', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(revalidateCaller).toHaveBeenCalledWith(stampedCaller, expect.any(AbortSignal));
+
+    const posts = transportMocks.post.mock.calls.length;
+    await expect(transport.read({
+      caller: stampedCaller,
+      input: {
+        transport: { kind: 'checkpointedPull' }, pageSize: 500,
+        definition: { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId },
+      },
+    })).rejects.toMatchObject({ issues: [expect.objectContaining({ path: ['input'] })] });
+    expect(transportMocks.post).toHaveBeenCalledTimes(posts);
 
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({
@@ -352,8 +513,9 @@ describe('Automation Event adopted-definition host factory', () => {
     expect(encryptedOwner.readPublicProjection()).toEqual({ kind: 'initializing' });
   });
 
-  it('revalidates the exact checkpointed source before exposing its host-only recovery config', async () => {
+  it('reads one current checkpointed definition through the Action and the host recovery binding', async () => {
     let sourceStillCurrent = true;
+    let callerCurrent = true;
     const readStoredDefinitions = vi.fn(async ({ input }: Readonly<{
       input: { knownRevision?: string };
     }>) => {
@@ -372,7 +534,10 @@ describe('Automation Event adopted-definition host factory', () => {
         kind: 'page' as const,
         revision: '7',
         eventDeclarationRelease,
-        definitions: [storedDefinition()],
+        definitions: [
+          { ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } },
+          storedDefinition({ triggerId: AutomationTriggerIdSchema.parse('other-trigger'), sourceSelectorId: secondSourceSelectorId }),
+        ],
         nextCursor: null,
       };
     });
@@ -385,13 +550,50 @@ describe('Automation Event adopted-definition host factory', () => {
       occurrenceSignal: new AbortController().signal,
       isOccurrenceCurrent: () => true,
       revalidateCallerMaterialization: async () => true,
-      revalidateCallerOccurrence: async () => true,
+      revalidateCallerOccurrence: async () => callerCurrent,
       readStoredDefinitions,
       resolveAccountEncryptionCurrentness: plainCurrentness,
       resolveAccountEncryptionMaterial: async () => null,
     });
 
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+    const send = createAutomationEventActionExecutor({
+      credentials,
+      resolveAccountId: async () => 'account-1',
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => callerCurrent,
+      resolveAdoptedDefinitionSet: () => owner,
+    });
+    const transport = { kind: 'checkpointedPull' } as const;
+    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
+    const read = (
+      input: Extract<Parameters<typeof send>[0], { actionId: 'automation.event.sources.list' }>['input'],
+    ) => send({
+      actionId: 'automation.event.sources.list', caller: { ...actionCaller, kind: 'plugin' }, input,
+    });
+
+    // Legacy callers still receive a paginated catalog from this Action.
+    await expect(read({ transport, pageSize: 1 })).resolves.toMatchObject({
+      kind: 'page', nextCursor: expect.any(String),
+    });
+    readStoredDefinitions.mockClear();
+    await expect(read({ transport, definition })).resolves.toMatchObject({
+      kind: 'page', revision: '7', definitions: [definition], nextCursor: null,
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
+      input: { transport, pageSize: 500, knownRevision: '7' },
+    }));
+    await expect(read({ transport, definition, knownRevision: '7' })).resolves.toEqual({ kind: 'unchanged', revision: '7' });
+    await expect(read({ transport, definition: { ...definition, triggerRevision: triggerRevision + 1 }, knownRevision: '7' }))
+      .resolves.toEqual({ kind: 'page', revision: '7', definitions: [], nextCursor: null });
+    await expect(read({ transport, definition: { ...definition, automationId: 'other-account-automation' } }))
+      .resolves.toEqual({ kind: 'page', revision: '7', definitions: [], nextCursor: null });
+
+    callerCurrent = false;
+    await expect(read({ transport, definition })).resolves.toMatchObject({ ok: false });
+    callerCurrent = true;
+
     await expect(owner.readCurrentCheckpointedPullSource({
       reset: {
         automationId: 'automation-1',
@@ -405,6 +607,7 @@ describe('Automation Event adopted-definition host factory', () => {
       triggerRevision,
       sourceSelectorId,
       sourceConfig: { repositoryId: 42 },
+      observationOnly: { kind: 'observationOnly' },
       observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
     });
     expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -421,14 +624,8 @@ describe('Automation Event adopted-definition host factory', () => {
     })).resolves.toBeNull();
 
     sourceStillCurrent = false;
-    await expect(owner.readCurrentCheckpointedPullSource({
-      reset: {
-        automationId: 'automation-1',
-        triggerId,
-        triggerRevision,
-        sourceSelectorId,
-      },
-    })).resolves.toBeNull();
+    await expect(read({ transport, definition, knownRevision: '7' }))
+      .resolves.toEqual({ kind: 'page', revision: '8', definitions: [], nextCursor: null });
   });
 
   it('keeps a whole plain snapshot that fits the transport ceiling in one request, without exposing a cursor', async () => {
@@ -483,20 +680,13 @@ describe('Automation Event adopted-definition host factory', () => {
       input,
       randomBytes: (length) => new Uint8Array(length),
     });
-    const withoutSuccessor = await prepare();
-    if (withoutSuccessor === null) throw new Error('plain admission sequence was unavailable');
-    const withoutSuccessorFirst = await withoutSuccessor.next();
-    if (withoutSuccessorFirst.done) throw new Error('plain admission sequence ended before its first request');
-    expect((await withoutSuccessor.next()).done).toBe(true);
-
     const sequence = await prepare();
     if (sequence === null) throw new Error('plain admission sequence was unavailable');
     const first = await sequence.next();
     if (first.done) throw new Error('plain admission sequence ended before its first request');
-    const successor = { mode: 'plain' as const, version: 8, contentKeyFingerprint: null };
     const requests = [first.value];
     while (true) {
-      const next = await sequence.next(successor);
+      const next = await sequence.next();
       if (next.done) break;
       requests.push(next.value);
     }
@@ -548,6 +738,14 @@ describe('Automation Event adopted-definition host factory', () => {
     });
 
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '9' });
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'durablePush' }, pageSize: 500 },
+    })).resolves.toMatchObject({
+      kind: 'page', revision: '9',
+      definitions: [expect.objectContaining({ observationTransport: expect.objectContaining({ kind: 'durablePush' }) })],
+      nextCursor: null,
+    });
     expect(owner.readPublicProjection()).toEqual({
       kind: 'available',
       revision: '9',
@@ -575,7 +773,10 @@ describe('Automation Event adopted-definition host factory', () => {
         revision: '9',
         eventDeclarationRelease,
         scope: endpointTargetsCaller ? durableScopeCurrent : durableScopeMoved,
-        definitions: endpointTargetsCaller ? [durablePushStoredDefinition()] : [],
+        definitions: endpointTargetsCaller ? [durablePushStoredDefinition(), durablePushStoredDefinition({
+          automationId: 'automation-2', triggerId: AutomationTriggerIdSchema.parse('trigger-durable-2'),
+          sourceSelectorId: secondSourceSelectorId,
+        })] : [],
         nextCursor: null,
       };
     });
@@ -595,9 +796,28 @@ describe('Automation Event adopted-definition host factory', () => {
     });
 
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '9' });
+    const firstPage = await owner.listPublicProjection({
+      accountId: 'account-1', input: { transport: { kind: 'durablePush' }, pageSize: 1 },
+    });
+    expect(firstPage).toMatchObject({ kind: 'page', nextCursor: expect.any(String) });
+    if (firstPage.kind !== 'page' || firstPage.nextCursor === null) throw new Error('Expected monitoring cursor');
     endpointTargetsCaller = false;
 
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'durablePush' }, pageSize: 1, cursor: firstPage.nextCursor },
+    })).resolves.toEqual({ kind: 'cursorStale', currentRevision: '9' });
+    endpointTargetsCaller = true;
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '9' });
+    endpointTargetsCaller = false;
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'durablePush' }, pageSize: 500, knownRevision: '9' },
+    })).resolves.toEqual({ kind: 'page', revision: '9', definitions: [], nextCursor: null });
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'durablePush' }, pageSize: 500, knownRevision: '9' },
+    })).resolves.toEqual({ kind: 'unchanged', revision: '9' });
     expect(owner.readPublicProjection()).toEqual({
       kind: 'available',
       revision: '9',
@@ -605,7 +825,7 @@ describe('Automation Event adopted-definition host factory', () => {
     });
     expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
       caller: actionCaller,
-      input: { transport: { kind: 'durablePush' }, pageSize: 500 },
+      input: { transport: { kind: 'durablePush' }, pageSize: 500, knownRevision: '9' },
     }));
   });
 
@@ -776,27 +996,16 @@ describe('Automation Event adopted-definition host factory', () => {
       input,
       randomBytes: (length) => new Uint8Array(length),
     });
-    const withoutSuccessor = await prepare();
-    if (withoutSuccessor === null) throw new Error('encrypted admission sequence was unavailable');
-    const withoutSuccessorFirst = await withoutSuccessor.next();
-    if (withoutSuccessorFirst.done) throw new Error('encrypted admission sequence ended before its first request');
-    expect((await withoutSuccessor.next()).done).toBe(true);
-
     const sequence = await prepare();
     if (sequence === null) throw new Error('encrypted admission sequence was unavailable');
     const first = await sequence.next();
     if (first.done) throw new Error('encrypted admission sequence ended before its first request');
-    const successor = {
-      mode: 'e2ee' as const,
-      version: 9,
-      contentKeyFingerprint:
-        convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-          snapshot.contentPublicKeyFingerprint,
-        ),
-    };
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+      snapshot.contentPublicKeyFingerprint,
+    );
     const requests = [first.value];
     while (true) {
-      const next = await sequence.next(successor);
+      const next = await sequence.next();
       if (next.done) break;
       requests.push(next.value);
     }
@@ -809,7 +1018,7 @@ describe('Automation Event adopted-definition host factory', () => {
       {
         mode: 'e2ee',
         version: 8,
-        contentKeyFingerprint: successor.contentKeyFingerprint,
+        contentKeyFingerprint,
       },
     ]);
     expect(requests.flatMap((request) => (
@@ -824,7 +1033,7 @@ describe('Automation Event adopted-definition host factory', () => {
     ))).toEqual(input.definitions);
   });
 
-  it('splits a multi-page adopted snapshot at the server transport ceiling, in order, with chained witnesses', async () => {
+  it('splits a multi-page adopted snapshot at the server transport ceiling without successor witnesses', async () => {
     const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: credentials.encryption.secret },
@@ -943,24 +1152,15 @@ describe('Automation Event adopted-definition host factory', () => {
       randomBytes: (length) => new Uint8Array(length),
     });
     if (sequence === null) throw new Error('encrypted admission sequence was unavailable');
-    const successor = {
-      mode: 'e2ee' as const,
-      version: 9,
-      contentKeyFingerprint:
-        convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-          snapshot.contentPublicKeyFingerprint,
-        ),
-    };
     // Each request is summarized and released so the assertions never retain
     // the whole catalog's sealed evidence at once.
     const observed: Array<Readonly<{
       bodyBytes: number;
       firstDefinitionBytes: number;
-      accountCurrentnessVersion: number;
       selectors: readonly unknown[];
     }>> = [];
-    for (let call = 0; ; call += 1) {
-      const next = call === 0 ? await sequence.next() : await sequence.next(successor);
+    while (true) {
+      const next = await sequence.next();
       if (next.done) break;
       const request = next.value;
       if ('input' in request) throw new Error('an E2EE snapshot must not yield a plain request');
@@ -968,7 +1168,6 @@ describe('Automation Event adopted-definition host factory', () => {
       observed.push({
         bodyBytes: readServerHttpRequestBodyUtf8ByteLengthV1(request),
         firstDefinitionBytes: readServerHttpRequestBodyUtf8ByteLengthV1(definitionEvidence[0]),
-        accountCurrentnessVersion: request.hostEvidence.accountCurrentness.version,
         selectors: definitionEvidence.map((definition) => ({
           automationId: definition.automationId,
           triggerId: definition.triggerId,
@@ -986,8 +1185,6 @@ describe('Automation Event adopted-definition host factory', () => {
     // the following request could not have been carried by its predecessor.
     expect(observed[0]!.bodyBytes + observed[1]!.firstDefinitionBytes + 1)
       .toBeGreaterThan(SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1);
-    expect(observed.map((request) => request.accountCurrentnessVersion))
-      .toEqual([8, ...observed.slice(1).map(() => 9)]);
     expect(observed.flatMap((request) => request.selectors)).toEqual(input.definitions);
   });
 
@@ -1081,6 +1278,57 @@ describe('Automation Event adopted-definition host factory', () => {
 });
 
 describe('adopted definition set Account-currentness cost', () => {
+  it('shares one currentness GET across encrypted admissions until the Home invalidates the witness', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const serverBaseUrl = 'https://encrypted-event-admission.test';
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: credentials.encryption.secret } });
+    const definition = storedDefinition({ encryptionMaterial: material.material });
+    const currentness = {
+      mode: 'e2ee', version: 8, signingKeyFingerprint: 'aemk1_signing',
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+      updatedAt: 8, recipientEnvelopeReadiness: { status: 'available' },
+    } satisfies AccountEncryptionCurrentnessResponse;
+    let currentnessGets = 0;
+    transportMocks.get.mockReset().mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        currentnessGets += 1;
+        return { status: 200, data: currentness };
+      }
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const holder = acquireRequesterAccountEncryptionCurrentness({ accountId: 'account-1', token: credentials.token, serverBaseUrl });
+    try {
+      await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
+        await holder.read();
+        const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+          credentials, caller, occurrenceId, sourceCustody, transport: { kind: 'checkpointedPull' },
+          occurrenceSignal: new AbortController().signal, isOccurrenceCurrent: () => true,
+          revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+          readStoredDefinitions: async () => ({ kind: 'page', revision: '7', eventDeclarationRelease,
+            definitions: [definition], nextCursor: null }),
+        });
+        await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+        const prepare = async (delivery: string) => await collectPreparedAdmissionRequests(await owner.prepareAdmission({
+          caller: actionCaller, accountId: 'account-1', randomBytes: length => new Uint8Array(length),
+          input: { eventRef: definition.eventRef, occurrenceId: delivery, occurredAt: 1, observationReceivedAt: 2,
+            payload: { action: 'opened' }, definitions: [{ automationId: definition.automationId, triggerId,
+              triggerRevision, sourceSelectorId }] },
+        }));
+        const runBatch = async (first: string, second: string) => {
+          expect(await Promise.all([prepare(first), prepare(second)])).toMatchObject([
+            [{ hostEvidence: { t: 'encrypted' } }], [{ hostEvidence: { t: 'encrypted' } }],
+          ]);
+        };
+        await runBatch('delivery-1', 'delivery-2');
+        expect(currentnessGets).toBe(1);
+        await channel.push('account-1', null);
+        await runBatch('delivery-3', 'delivery-4');
+        expect(currentnessGets).toBe(2);
+      });
+    } finally { await holder.dispose(); await channel.close(); }
+  });
+
   /**
    * The adopted catalog publishes atomically, so nothing is observable while it
    * is built. One Account crypto/currentness snapshot therefore covers the
@@ -1131,6 +1379,8 @@ describe('adopted definition set Account-currentness cost', () => {
   });
 
   it('reads fresh Account authority only at unchanged refresh and public disclosure boundaries', async () => {
+    // This path exercises credential-aware HTTP admission for a Plain Account.
+    const plainCredentials = { token: credentials.token, encryption: null };
     let currentness = await plainCurrentness();
     transportMocks.get.mockReset().mockImplementation(async () => ({ status: 200, data: currentness }));
     transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
@@ -1148,7 +1398,7 @@ describe('adopted definition set Account-currentness cost', () => {
         definitions: [storedDefinition()], nextCursor: null } };
     });
     const owner = createAutomationEventAdoptedDefinitionSetHostV1({
-      credentials, caller, occurrenceId, sourceCustody,
+      credentials: plainCredentials, caller, occurrenceId, sourceCustody,
       transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
       isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
       revalidateCallerOccurrence: async () => true,
@@ -1200,5 +1450,154 @@ describe('adopted definition set Account-currentness cost', () => {
     releaseAuthority();
     await expect(cachedPage).resolves.toEqual({ kind: 'unavailable' });
     expect(transportMocks.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits two empty checkpointed sources with zero Home reads under a live Account observation', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const serverBaseUrl = 'https://empty-checkpointed-sources.test';
+    const plainCredentials = { token: credentials.token, encryption: null };
+    const currentness = await plainCurrentness();
+    const readCurrentness = transportMocks.get.mockReset().mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const storedReads = vi.fn(async (): Promise<AutomationEventStoredDefinitionsReadResultV1> =>
+      ({ kind: 'page', revision: '7', eventDeclarationRelease, definitions: [], nextCursor: null }));
+    const holder = acquireRequesterAccountEncryptionCurrentness({ accountId: 'account-1', token: credentials.token, serverBaseUrl });
+    try {
+      await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
+        await holder.read();
+        const signal = new AbortController().signal;
+        const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+          credentials: plainCredentials, caller, occurrenceId, sourceCustody,
+          transport: { kind: 'checkpointedPull' }, occurrenceSignal: signal,
+          isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+          revalidateCallerOccurrence: async () => true,
+          readStoredDefinitions: storedReads,
+        });
+        await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+        storedReads.mockClear();
+        readCurrentness.mockClear();
+        const send = createAutomationEventActionExecutor({
+          credentials: plainCredentials, resolveAccountId: async () => 'account-1',
+          revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+          resolveAdoptedDefinitionSet: () => owner,
+        });
+        // Compose the SDK and CLI owners across the plugin host Action boundary.
+        const execute = vi.fn(async (actionId: string, input: unknown) => {
+          if (actionId !== 'automation.event.sources.list') throw new Error(`Unexpected Action ${actionId}`);
+          return send({ actionId, input: AutomationEventSourcesListInputV1Schema.parse(input),
+            signal, caller: { ...actionCaller, kind: 'plugin' } });
+        });
+        const context = { signal, services: { actions: { execute } } } as unknown as PluginInvocationContext;
+        const observations = ['all-databases', 'one-database'].map(sourceInstanceId =>
+          admitCheckpointedPluginEventObservationV1({
+            eventRef: { pluginId: caller.pluginId, localId: 'repository-event' },
+            sourceInstanceId, sourceContractVersion: 1, occurrenceId: 'observed-1',
+            occurredAt: 1, observationReceivedAt: 1, observedDelta: 1, payload: {},
+          }, context));
+        await expect(Promise.all(observations)).resolves.toEqual([
+          { kind: 'checkpointSafe' }, { kind: 'checkpointSafe' },
+        ]);
+        expect(execute.mock.calls.map(([actionId]) => actionId)).toEqual([
+          'automation.event.sources.list', 'automation.event.sources.list',
+        ]);
+        expect(storedReads).not.toHaveBeenCalled();
+        expect(readCurrentness).not.toHaveBeenCalled();
+      });
+    } finally { await holder.dispose(); await channel.close(); }
+  });
+
+  // P03 R3 / review F1: refreshes borrow the held observation, but event
+  // admission seals or posts payloads and must observe a committed switch.
+  it('refuses event admission after a plain-to-E2EE switch the held observation has not yet received', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const serverBaseUrl = 'https://f1-admission.test';
+    const plainCredentials = { token: credentials.token, encryption: null };
+    let currentness = await plainCurrentness();
+    let currentnessReads = 0;
+    transportMocks.get.mockReset().mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) { currentnessReads += 1; return { status: 200, data: currentness }; }
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const holder = acquireRequesterAccountEncryptionCurrentness({ accountId: 'account-1', token: credentials.token, serverBaseUrl });
+    try {
+      await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
+        await holder.read();
+        const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+          credentials: plainCredentials, caller, occurrenceId, sourceCustody,
+          transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
+          isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+          revalidateCallerOccurrence: async () => true,
+          readStoredDefinitions: async () => ({ kind: 'page', revision: '7', eventDeclarationRelease,
+            definitions: [storedDefinition()], nextCursor: null }),
+        });
+        const readsBeforeRefresh = currentnessReads;
+        await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+        expect(currentnessReads - readsBeforeRefresh).toBe(0);
+        const prepare = (delivery: string) => owner.prepareAdmission({
+          caller: actionCaller,
+          input: { eventRef: { pluginId: caller.pluginId, localId: 'repository-event' }, occurrenceId: delivery,
+            occurredAt: 1, observationReceivedAt: 2, payload: { action: 'opened' },
+            definitions: [{ automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId }] },
+          accountId: 'account-1', randomBytes: length => new Uint8Array(length), signal: new AbortController().signal,
+        });
+        await channel.push('account-1', null);
+        const readsBeforePlainAdmission = currentnessReads;
+        await expect(collectPreparedAdmissionRequests(await prepare('delivery-plain'))).resolves.toMatchObject([
+          { hostEvidence: { t: 'plain' } },
+        ]);
+        expect.soft(currentnessReads - readsBeforePlainAdmission).toBe(1);
+        // Refill the socket witness while the Home is still Plain.
+        await holder.read();
+        // The Home commits plain→E2EE; its socket publication has not arrived.
+        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret: credentials.encryption.secret } });
+        currentness = { ...currentness, mode: 'e2ee', version: 8, signingKeyFingerprint: 'aemk1_signing',
+          contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+          updatedAt: 8, recipientEnvelopeReadiness: { status: 'available' } };
+        const prepared = await prepare('delivery-after-switch');
+        const sent = prepared === null ? [] : await collectPreparedAdmissionRequests(prepared);
+        expect(sent).toEqual([]);
+      });
+    } finally { await holder.dispose(); await channel.close(); }
+  });
+
+  it('classifies HTTP 409 stored-definitions reads as AutomationEventStoredDefinitionsConflictError', async () => {
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    const axios409 = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true,
+      response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+    });
+    transportMocks.post.mockRejectedValueOnce(axios409);
+
+    const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
+      credentials,
+      revalidateCaller: async () => true,
+    });
+
+    await expect(transport.read({
+      caller: actionCaller,
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof AutomationEventStoredDefinitionsConflictError
+      && error.status === 409
+      && error.code === 'caller_materialization_not_current'
+    ));
+
+    const axios409Fallback = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true,
+      response: { status: 409, data: {} },
+    });
+    transportMocks.post.mockRejectedValueOnce(axios409Fallback);
+
+    await expect(transport.read({
+      caller: actionCaller,
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof AutomationEventStoredDefinitionsConflictError
+      && error.status === 409
+      && error.code === 'stored_definitions_conflict'
+    ));
   });
 });

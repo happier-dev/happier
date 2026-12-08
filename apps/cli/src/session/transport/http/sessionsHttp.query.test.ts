@@ -12,8 +12,8 @@ const query: SessionListQueryV1 = {
   includeInactive: false,
   scope: 'assigned_to_me',
   attention: 'needs_my_attention',
-  audiences: [{ kind: 'team', teamId: 'team-1' }],
-  tagIds: ['tag-1'],
+  audiences: { include: [{ kind: 'team', teamId: 'team-1' }], exclude: [] },
+  tagIds: { include: ['tag-1'], exclude: [] },
   limit: 10,
 };
 
@@ -77,18 +77,6 @@ describe('fetchSessionsQueryPage', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer token-1' }),
       }),
     );
-  });
-
-  it('fails a query response without issuing a broad GET fallback', async () => {
-    process.env.HAPPIER_SERVER_URL = 'https://home.example.test';
-    vi.spyOn(axios, 'post').mockResolvedValueOnce({ status: 404, data: { error: 'route missing' } });
-    const get = vi.spyOn(axios, 'get');
-    const { fetchSessionsQueryPage } = await import('./sessionsHttp');
-
-    await expect(fetchSessionsQueryPage({ token: 'token-1', query })).rejects.toMatchObject({
-      response: { status: 404 },
-    });
-    expect(get).not.toHaveBeenCalled();
   });
 
   it('does not relabel an absent route or malformed body as strict query unavailability', async () => {

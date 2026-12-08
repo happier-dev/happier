@@ -62,21 +62,32 @@ describe('readCliUpdateFacts (K5)', () => {
     })).toMatchObject({ installSource: 'managed', canUpdateRemotely: false, updateCommand: 'happier self update' });
   });
 
-  it('offers remote updates for a shared install separate from daemon-private state', () => {
+  it('reports the installed update awaiting restart from the shared installation', () => {
     const installHome = join(homeDir, 'installation');
-    const execPath = installManaged('installation/cli', '0.3.13');
+    const previous = '0.3.13-stable.1';
+    const target = '0.3.14-stable.1';
+    const previousBinary = installManaged('installation/cli', previous);
+    const targetBinary = installManaged('installation/cli', target);
     vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', installHome);
-    writeFileSync(join(installHome, 'cli', 'last-update.json'), JSON.stringify({
-      targetVersion: '0.3.13', outcome: 'succeeded', at: 5, message: null,
+    const updateRecord = { targetVersion: target, outcome: 'succeeded', at: 5, message: null };
+    const writeUpdateRecord = (record: unknown) => writeFileSync(join(installHome, 'cli', 'last-update.json'), JSON.stringify(record));
+    const read = (currentVersion: string, execPath: string) => CliUpdateFactsSchema.parse(readCliUpdateFacts({
+      homeDir: join(homeDir, 'private'), publicReleaseRing: 'stable', currentVersion,
+      execPath, invokedPath: execPath, platform: 'linux', npmPackageName: '@happier-dev/cli',
     }));
 
-    expect(readCliUpdateFacts({
-      homeDir: join(homeDir, 'private'), publicReleaseRing: 'stable', currentVersion: '0.3.13',
-      execPath, invokedPath: execPath, platform: 'linux', npmPackageName: '@happier-dev/cli',
-    })).toMatchObject({
-      installSource: 'managed', canUpdateRemotely: true,
-      lastUpdate: { targetVersion: '0.3.13', outcome: 'succeeded' },
+    writeUpdateRecord(updateRecord);
+    expect(read(previous, previousBinary)).toMatchObject({
+      installSource: 'managed', canUpdateRemotely: true, lastUpdate: updateRecord, restartRequiredVersion: target,
     });
+    expect(read(target, targetBinary).restartRequiredVersion).toBeUndefined();
+
+    installManaged('installation/cli', previous);
+    expect(read(previous, previousBinary).restartRequiredVersion).toBeUndefined();
+
+    installManaged('installation/cli', target);
+    writeUpdateRecord({ ...updateRecord, outcome: 'pendingReconnect' });
+    expect(read(previous, previousBinary).restartRequiredVersion).toBeUndefined();
   });
 
   it('names the package manager\'s command for an npm install and never offers a remote update', () => {

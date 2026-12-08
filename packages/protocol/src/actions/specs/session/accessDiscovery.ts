@@ -1,4 +1,5 @@
-import { z } from 'zod/mini';
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
+import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import {
   SessionAccessCandidatesInspectRequestV1Schema, SessionAccessCandidatesInspectResponseV1Schema,
@@ -7,7 +8,8 @@ import {
 import { UsersSearchQueryV1Schema, UsersSearchResponseSchema } from '../../../social/friends.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
 
-export const SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1 = Object.freeze([
+function createSessionAccessDiscoveryActionSpecsV1() {
+  return Object.freeze([
   {
     id: 'session.access.candidates.inspect', approval: {result: 'none'},
     title: 'Inspect Session access candidates',
@@ -35,6 +37,10 @@ export const SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1 = Object.freeze([
     bindings: { mcpToolName: 'session_access_principals_resolve' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     sideEffectClass: 'read',
+    approvalPresentation: {
+      referenceForField: (path, value) => path === 'creationTeamId' && typeof value === 'string'
+        ? { kind: 'team', id: value } : undefined,
+    },
     inputHints: { description: 'Resolve visible recipient labels and, optionally, the Team decision for creating a Session.', fields: [] },
     inputSchema: ResolveSessionAccessPrincipalsRequestV1Schema,
     outputSchema: ResolveSessionAccessPrincipalsResponseV1Schema,
@@ -57,3 +63,6 @@ export const SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1 = Object.freeze([
     serverTransport: { method: 'GET', path: '/v1/user/search' },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[]);
+}
+
+export const SESSION_ACCESS_DISCOVERY_ACTION_SPECS_V1: ReturnType<typeof createSessionAccessDiscoveryActionSpecsV1> = lazyActionSpecArray(createSessionAccessDiscoveryActionSpecsV1);

@@ -1,12 +1,16 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
+import { AuthStatusEnvelopeSchema, deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import {
   updateSettings,
+  writeDaemonState,
   writeCredentialsDataKey,
   writeCredentialsTokenOnly,
 } from '@/persistence';
@@ -45,12 +49,13 @@ describe('happier auth status --json', () => {
             v: number;
             ok: boolean;
             kind: string;
-            error?: { code?: string };
+            error?: { code?: string; credentialState?: string };
           };
           expect(parsed.v).toBe(1);
           expect(parsed.ok).toBe(false);
           expect(parsed.kind).toBe('auth_status');
           expect(parsed.error?.code).toBe('not_authenticated');
+          expect(parsed.error?.credentialState).toBe('missing');
           expect(process.exitCode).toBe(1);
         } finally {
           output.restore();
@@ -74,10 +79,17 @@ describe('happier auth status --json', () => {
         try {
           envScope.patch({ HAPPIER_HOME_DIR: home });
           reloadConfiguration();
-          vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'account-1' }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })));
+          const accountResponse = Promise.withResolvers<Response>();
+          const homeRequested = vi.fn();
+          const daemonRequested = vi.fn();
+          vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+            if ((url instanceof Request ? url.url : String(url)).endsWith('/ping')) {
+              daemonRequested();
+              return Response.json({ status: 'ok' });
+            }
+            homeRequested();
+            return accountResponse.promise;
+          }));
 
           const machineKey = new Uint8Array(32).fill(8);
           const token = `header.${Buffer.from(JSON.stringify({
@@ -89,28 +101,42 @@ describe('happier auth status --json', () => {
             publicKey: deriveBoxPublicKeyFromSeed(machineKey),
             machineKey,
           });
-          await updateSettings((settings) => ({
-            ...settings,
-            machineIdByServerId: { ...(settings.machineIdByServerId ?? {}), [configuration.activeServerId ?? 'cloud']: 'mid_123' },
-            machineIdConfirmedByServerByServerId: {
-              ...(settings.machineIdConfirmedByServerByServerId ?? {}),
-              [configuration.activeServerId ?? 'cloud']: true,
-            },
+          await updateMachineRegistration(registration => ({
+            ...registration,
+            machineId: 'mid_123',
+            confirmedByServer: true,
           }));
 
-          await handleAuthCommand(['status', '--json']);
+          writeDaemonState({
+            pid: process.pid,
+            httpPort: 31234,
+            startedAt: Date.now(),
+            startedWithCliVersion: 'test',
+            controlToken: 'status-fixture-daemon',
+          }, 120_000);
+
+          await import('@/daemon/controlClient');
+          const command = handleAuthCommand(['status', '--json']);
+          try {
+            await vi.waitFor(() => expect(homeRequested).toHaveBeenCalledOnce(), { timeout: 45_000 });
+            await vi.waitFor(() => expect(daemonRequested).toHaveBeenCalledOnce(), { timeout: 4_000 });
+          } finally {
+            accountResponse.resolve(Response.json({ id: 'account-1' }));
+            await command;
+          }
 
           const raw = output.text().trim();
           const parsed = JSON.parse(raw) as {
             ok: boolean;
             kind: string;
-            data?: { authenticated?: boolean; accountId?: string | null; machineId?: string; token?: string; serverId?: string };
+            data?: { authenticated?: boolean; accountId?: string | null; machineId?: string; daemonRunning?: boolean; token?: string; serverId?: string };
           };
           expect(parsed.ok).toBe(true);
           expect(parsed.kind).toBe('auth_status');
           expect(parsed.data?.authenticated).toBe(true);
           expect(parsed.data?.accountId).toBe('account-1');
           expect(parsed.data?.machineId).toBe('mid_123');
+          expect(parsed.data?.daemonRunning).toBe(true);
           expect(parsed.data?.serverId).toBe(configuration.activeServerId);
           expect(parsed.data?.token).toBeUndefined();
           expect(raw).not.toContain(token);
@@ -125,7 +151,7 @@ describe('happier auth status --json', () => {
       reloadConfiguration();
       process.exitCode = prevExitCode;
     }
-  });
+  }, 120_000);
 
   it('reports token-only credentials as authenticated without fabricating encryption material', async () => {
     const prevExitCode = process.exitCode;
@@ -147,22 +173,13 @@ describe('happier auth status --json', () => {
           await handleAuthCommand(['status', '--json']);
 
           const raw = output.text().trim();
-          const parsed = JSON.parse(raw) as {
-            ok: boolean;
-            kind: string;
-            data?: {
-              authenticated?: boolean;
-              accountId?: string | null;
-              encryption?: { type?: string };
-              token?: string;
-            };
-          };
+          const parsed = AuthStatusEnvelopeSchema.parse(JSON.parse(raw));
           expect(parsed.ok).toBe(true);
           expect(parsed.kind).toBe('auth_status');
-          expect(parsed.data?.authenticated).toBe(true);
-          expect(parsed.data?.accountId).toBeNull();
-          expect(parsed.data?.encryption).toEqual({ type: 'none' });
-          expect(parsed.data?.token).toBeUndefined();
+          expect(parsed.data.authenticated).toBe(true);
+          expect(parsed.data.accountId).toBeNull();
+          expect(parsed.data.encryption).toEqual({ type: 'none' });
+          expect(parsed.data.token).toBeUndefined();
           expect(raw).not.toContain('token_plain_account');
           expect(process.exitCode).toBe(0);
         } finally {
@@ -261,12 +278,9 @@ describe('happier auth status --json', () => {
             publicKey: deriveBoxPublicKeyFromSeed(machineKey),
             machineKey,
           });
-          await updateSettings((settings) => ({
-            ...settings,
-            machineIdByServerId: {
-              ...(settings.machineIdByServerId ?? {}),
-              [configuration.activeServerId ?? 'cloud']: 'mid_rejected',
-            },
+          await updateMachineRegistration(registration => ({
+            ...registration,
+            machineId: 'mid_rejected',
           }));
 
           await handleAuthCommand(['status', '--json']);
@@ -275,12 +289,13 @@ describe('happier auth status --json', () => {
             v: number;
             ok: boolean;
             kind: string;
-            error?: { code?: string };
+            error?: { code?: string; credentialState?: string };
           };
           expect(parsed.v).toBe(1);
           expect(parsed.ok).toBe(false);
           expect(parsed.kind).toBe('auth_status');
           expect(parsed.error?.code).toBe('not_authenticated');
+          expect(parsed.error?.credentialState).toBe('invalid');
           expect(process.exitCode).toBe(1);
         } finally {
           await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
@@ -357,6 +372,176 @@ describe('happier auth status --json', () => {
       });
     } finally {
       extendedScope.restore();
+      reloadConfiguration();
+      process.exitCode = prevExitCode;
+    }
+  });
+
+  it('never forwards a Home-supplied error string into the JSON reply', async () => {
+    const prevExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await withTempDir('happier-auth-status-json-closed-reason-', async (home) => {
+        const output = captureConsoleText();
+        try {
+          envScope.patch({ HAPPIER_HOME_DIR: home });
+          reloadConfiguration();
+          const daemonResponse = Promise.withResolvers<Response>();
+          vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+            if ((url instanceof Request ? url.url : String(url)).endsWith('/ping')) {
+              return daemonResponse.promise;
+            }
+            return Response.json({ code: 'Bearer leaked-home-text' }, { status: 500 });
+          }));
+          await writeCredentialsTokenOnly({ token: 'token_closed_reason' });
+          writeDaemonState({
+            pid: process.pid,
+            httpPort: 31234,
+            startedAt: Date.now(),
+            startedWithCliVersion: 'test',
+            controlToken: 'status-fixture-daemon',
+          }, 120_000);
+
+          await import('@/daemon/controlClient');
+          const command = handleAuthCommand(['status', '--json']);
+          try {
+            await vi.waitFor(() => expect(output.text()).toContain('auth_status_unavailable'), { timeout: 1_000 });
+          } finally {
+            daemonResponse.resolve(Response.json({ status: 'ok' }));
+            await command;
+          }
+
+          const raw = output.text().trim();
+          expect(JSON.parse(raw)).toMatchObject({
+            ok: false,
+            kind: 'auth_status',
+            error: { code: 'auth_status_unavailable', reason: 'http_error' },
+          });
+          expect(raw).not.toContain('leaked-home-text');
+          expect(process.exitCode).toBe(1);
+        } finally {
+          output.restore();
+        }
+      });
+    } finally {
+      envScope.restore();
+      envScope = createEnvKeyScope(envKeys);
+      reloadConfiguration();
+      process.exitCode = prevExitCode;
+    }
+  });
+
+  it('prints a typed re-login reply for an obsolete stored bearer and leaves the key file unchanged', async () => {
+    const prevExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await withTempDir('happier-auth-status-json-relogin-', async (home) => {
+        const output = captureConsoleText();
+        try {
+          envScope.patch({ HAPPIER_HOME_DIR: home });
+          reloadConfiguration();
+          const fetchMock = vi.fn();
+          vi.stubGlobal('fetch', fetchMock);
+          const payload = Buffer.from(JSON.stringify({ sub: 'account-a', provenance: {
+            v: 1, kind: 'account', authority: 'present_user',
+          } })).toString('base64url');
+          mkdirSync(dirname(configuration.privateKeyFile), { recursive: true });
+          const stored = JSON.stringify({ secret: Buffer.alloc(32, 7).toString('base64'), token: `hdr.${payload}.sig` });
+          writeFileSync(configuration.privateKeyFile, stored, 'utf8');
+
+          await handleAuthCommand(['status', '--json']);
+
+          const raw = output.text().trim();
+          expect(JSON.parse(raw)).toMatchObject({
+            ok: false,
+            kind: 'auth_status',
+            error: { code: 'not_authenticated', reason: 'cli_relogin_required' },
+          });
+          expect(raw).not.toContain(payload);
+          expect(readFileSync(configuration.privateKeyFile, 'utf8')).toBe(stored);
+          expect(fetchMock).not.toHaveBeenCalled();
+          expect(process.exitCode).toBe(1);
+        } finally {
+          output.restore();
+        }
+      });
+    } finally {
+      envScope.restore();
+      envScope = createEnvKeyScope(envKeys);
+      reloadConfiguration();
+      process.exitCode = prevExitCode;
+    }
+  });
+
+  it('reports the saved Home refusing as another identity, without sending the stored bearer', async () => {
+    const prevExitCode = process.exitCode;
+    process.exitCode = undefined;
+    const homeEnvScope = createEnvKeyScope([...envKeys, 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
+      'HAPPIER_HOME_CARRIER_POLICY'] as const);
+    const authorizationHeaders: Array<string | undefined> = [];
+    // The Home behind the saved descriptor's address now reports a different identity.
+    const server = createServer((req, res) => {
+      authorizationHeaders.push(req.headers.authorization);
+      if (req.url !== '/v1/features') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_replacement_home' } } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    const serverUrl = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+    try {
+      await withTempDir('happier-auth-status-json-home-refused-', async (home) => {
+        const output = captureConsoleText();
+        try {
+          homeEnvScope.patch({
+            HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+            HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined,
+            HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_HOME_CARRIER_POLICY: 'automatic',
+          });
+          writeFileSync(join(home, 'settings.json'), JSON.stringify({
+            schemaVersion: 5,
+            onboardingCompleted: true,
+            activeServerId: 'saved-home',
+            servers: {
+              'saved-home': {
+                id: 'saved-home', name: 'Saved Home', serverUrl, webappUrl: serverUrl,
+                homeConnectionDescriptor: {
+                  v: 1, homeServerIdentityId: 'srv_saved_home', canonicalServerUrl: serverUrl, revision: 1,
+                  endpoints: [{ kind: 'https', url: serverUrl }],
+                },
+                createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+              },
+            },
+          }), 'utf8');
+          mkdirSync(join(home, 'servers', 'saved-home'), { recursive: true });
+          writeFileSync(join(home, 'servers', 'saved-home', 'access.key'),
+            JSON.stringify({ token: 'token_for_saved_home', encryption: null }), 'utf8');
+          reloadConfiguration();
+
+          await handleAuthCommand(['status', '--json']);
+
+          const raw = output.text().trim();
+          expect(JSON.parse(raw)).toMatchObject({
+            ok: false,
+            kind: 'auth_status',
+            error: { code: 'auth_status_unavailable', reason: 'identity_mismatch' },
+          });
+          expect(raw).not.toContain('token_for_saved_home');
+          expect(authorizationHeaders.length).toBeGreaterThan(0);
+          expect(authorizationHeaders.every((value) => value === undefined)).toBe(true);
+          expect(process.exitCode).toBe(1);
+        } finally {
+          output.restore();
+        }
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      homeEnvScope.restore();
+      envScope = createEnvKeyScope(envKeys);
       reloadConfiguration();
       process.exitCode = prevExitCode;
     }

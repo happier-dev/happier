@@ -5,11 +5,15 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { readCollectionResourceRecipientCensusInTx } from '@/app/plugins/data/collections/sharingAccessService';
+import { readCollectionSharingAudienceInTx } from '@/app/plugins/data/collections/sharingStorage';
+import { ResourceRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { type PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { resolveArtifactAudienceInTx } from "@/app/artifacts/artifactAccessService";
 import { resolveDiscussionAudienceInTx } from "@/app/discussions/access";
+import { resolveTaskAudienceInTx, taskRowsWhere } from '@/app/todos/taskGrantStorageAdapter';
 import { resolveCurrentMachineRecipientAccountIdsInTx } from "@/app/machines/machineAccess";
 import { readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
@@ -21,7 +25,7 @@ import {
 import {
     acquireAccountEncryptionTransitionFenceInTx,
     applyAccountEncryptionTransitionInTx,
-    type AccountEncryptionTransitionFenceResult,
+    type AccountEncryptionTransitionFenceWithSettingsResult,
 } from "@/app/encryption/accountEncryptionTransition";
 import {
     applyPluginCollectionAccountEncryptionTransitionInTx,
@@ -161,6 +165,7 @@ type AccountEncryptionTransitionStoredStage = AccountEncryptionTransitionStageSo
     & Readonly<{
         id: string;
         targetEnvelope: unknown | null;
+        recipientKeyEnvelopes: unknown | null;
         targetEncodedBytes: bigint | null;
     }>;
 
@@ -362,6 +367,11 @@ async function readAccountEncryptionTransitionAudienceInTx(tx: Tx, accountId: st
     for (const discussion of discussions) {
         for (const recipient of await resolveDiscussionAudienceInTx(tx, discussion.id)) accountIds.add(recipient);
     }
+    const tasks = await tx.userKVStore.findMany({ where: { accountId, ...taskRowsWhere, grants: { some: {} } }, select: { id: true } });
+    for (const task of tasks) {
+        for (const recipient of await resolveTaskAudienceInTx(tx, task.id)) accountIds.add(recipient);
+    }
+    for (const recipient of await readCollectionSharingAudienceInTx(tx, { accountId, deletedAt: null })) accountIds.add(recipient);
     return [...accountIds].sort();
 }
 
@@ -376,7 +386,7 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
     tx: Tx,
     accountId: string,
     capturedAccountIds?: readonly string[],
-): Promise<AccountEncryptionTransitionFenceResult> {
+): Promise<AccountEncryptionTransitionFenceWithSettingsResult> {
     const accountIds = capturedAccountIds ?? await readAccountEncryptionTransitionAudienceInTx(tx, accountId);
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, "exclusive");
     const admitted = new Set(accountIds);
@@ -395,7 +405,7 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
         // the complete audience admitted by the outer coordinator fence.
         assertAccountChangePublicationAudienceInTx(client, await readAccountEncryptionTransitionAudienceInTx(client, accountId));
     });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive", { includeSettings: true });
     if (fence.status !== "account_not_found") {
         const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } });
         assertAccountActive(account.status);
@@ -625,7 +635,7 @@ function transitionMatchesPrepareRequest(
 }
 
 function transitionSourceMatchesFence(
-    fence: AccountEncryptionTransitionFenceResult,
+    fence: AccountEncryptionTransitionFenceWithSettingsResult,
     transition: Readonly<{
         accountId: string;
         fromEncryptionMode: string;
@@ -750,6 +760,7 @@ const accountEncryptionTransitionStageSelect = {
     sourceRevision: true,
     sourceEnvelope: true,
     targetEnvelope: true,
+    recipientKeyEnvelopes: true,
     schemaVersion: true,
     contractDigest: true,
     sourceEncodedBytes: true,
@@ -1101,9 +1112,14 @@ function stageMatchesInventoryItem(
         && pluginJsonValuesEqual(stage.sourceEnvelope, item.sourceEnvelope);
 }
 
-function inventoryItemsFromStages(
+async function inventoryItemsFromStages(tx: Tx, accountId: string,
     stages: readonly AccountEncryptionTransitionStoredStage[],
-): readonly AccountEncryptionMigrateCollectionInventoryItem[] | null {
+): Promise<readonly AccountEncryptionMigrateCollectionInventoryItem[] | null> {
+    const managed = await tx.pluginCollectionRow.findMany({ where: { accountId, deletedAt: null,
+        OR: stages.map(stage => ({ pluginId: stage.pluginId, collectionId: stage.collectionId, rowId: stage.rowId })),
+        AND: [{ OR: [{ grants: { some: {} } }, { keyEnvelopes: { some: {} } }] }] },
+        select: { pluginId: true, collectionId: true, rowId: true } });
+    const managedIds = new Set(managed.map(stageIdentityKey));
     const items: AccountEncryptionMigrateCollectionInventoryItem[] = [];
     for (const stage of stages) {
         const source = stage.sourceEnvelope;
@@ -1119,6 +1135,9 @@ function inventoryItemsFromStages(
             collectionId: stage.collectionId,
             rowId: stage.rowId,
             revision: stage.sourceRevision,
+            ...(managedIds.has(stageIdentityKey(stage)) ? { resource: await readCollectionResourceRecipientCensusInTx(tx, {
+                actorAccountId: accountId, ownerAccountId: accountId, pluginId: stage.pluginId, collectionId: stage.collectionId, rowId: stage.rowId,
+            }) } : {}),
             sourceEnvelope: source as PluginCollectionContentEnvelopeV1,
             schemaVersion: stage.schemaVersion,
             contractDigest: stage.contractDigest,
@@ -2250,7 +2269,7 @@ export async function inventoryAccountEncryptionTransitionCoordinatorInTx(
         transitionId: transition.id,
         ...(decodedCursor ? { cursor: decodedCursor.after } : {}),
     });
-    const items = inventoryItemsFromStages(page.stages);
+    const items = await inventoryItemsFromStages(params.tx, params.accountId, page.stages);
     if (!items) {
         await abandonAccountEncryptionTransitionInTx(params.tx, transition.id, now);
         return { status: "invalid_content" };
@@ -2455,6 +2474,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
         accountId: params.accountId,
         fromMode: source.fromMode,
         toMode: source.toMode,
+        ownerContentPublicKeyFingerprint: transition.targetContentKeyFingerprint,
         limits: {
             participantLimit: capacity.participantLimit,
             encodedByteLimit: capacity.encodedByteLimit,
@@ -2482,6 +2502,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
             if (
                 stage.targetEncodedBytes !== candidate.targetEncodedBytes
                 || !pluginJsonValuesEqual(stage.targetEnvelope, candidate.item.targetEnvelope)
+                || !pluginJsonValuesEqual(stage.recipientKeyEnvelopes, candidate.item.recipientKeyEnvelopes ?? null)
             ) {
                 return { status: "stage_conflict" };
             }
@@ -2528,6 +2549,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
             where: { id: stage.id },
             data: {
                 targetEnvelope: toPrismaJson(candidate.item.targetEnvelope),
+                ...(candidate.item.recipientKeyEnvelopes ? { recipientKeyEnvelopes: toPrismaJson(candidate.item.recipientKeyEnvelopes) } : {}),
                 targetEncodedBytes: candidate.targetEncodedBytes,
             },
         });
@@ -2823,6 +2845,8 @@ function collectionDirectiveItemsFromStages(
         ) {
             return null;
         }
+        const keys = stage.recipientKeyEnvelopes === null ? null : ResourceRecipientKeyEnvelopesV1Schema.safeParse(stage.recipientKeyEnvelopes);
+        if (keys && !keys.success) return null;
         items.push({
             pluginId: stage.pluginId,
             collectionId: stage.collectionId,
@@ -2830,6 +2854,7 @@ function collectionDirectiveItemsFromStages(
             expectedRevision: stage.sourceRevision,
             sourceEnvelope: stage.sourceEnvelope as PluginCollectionContentEnvelopeV1,
             targetEnvelope: stage.targetEnvelope as PluginCollectionContentEnvelopeV1,
+            ...(keys?.success ? { recipientKeyEnvelopes: keys.data } : {}),
             schemaVersion: stage.schemaVersion,
             contractDigest: stage.contractDigest,
         });
@@ -3121,6 +3146,7 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
         accountId: params.accountId,
         fromMode: source.fromMode,
         toMode: source.toMode,
+        ownerContentPublicKeyFingerprint: transition.targetContentKeyFingerprint,
         limits: {
             participantLimit: capacity.participantLimit,
             encodedByteLimit: capacity.encodedByteLimit,
@@ -3139,6 +3165,7 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
         accountId: params.accountId,
         fromMode: source.fromMode,
         toMode: source.toMode,
+        ownerContentPublicKeyFingerprint: transition.targetContentKeyFingerprint,
         limits: {
             participantLimit: capacity.participantLimit,
             encodedByteLimit: capacity.encodedByteLimit,

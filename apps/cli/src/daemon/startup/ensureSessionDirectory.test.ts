@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ensureSessionDirectory } from './ensureSessionDirectory';
 
@@ -23,6 +23,39 @@ afterEach(async () => {
 });
 
 describe('ensureSessionDirectory', () => {
+  it('refuses a directory the runtime cannot traverse instead of offering mkdir approval', async () => {
+    const root = await createTempRoot();
+    const access = vi.spyOn(fs, 'access').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    try {
+      const result = await ensureSessionDirectory({ directory: root, approvedNewDirectoryCreation: false });
+      expect(result).toMatchObject({ ok: false, response: { type: 'error', errorCode: 'DIRECTORY_CREATE_FAILED',
+        errorDetail: { failureCause: { phase: 'workspace', code: 'workspace_access_denied' } } } });
+    } finally { access.mockRestore(); }
+  });
+
+  it('refuses a file as the working directory', async () => {
+    const root = await createTempRoot();
+    const path = join(root, 'file');
+    await fs.writeFile(path, 'data');
+    expect(await ensureSessionDirectory({ directory: path, approvedNewDirectoryCreation: false }))
+      .toMatchObject({ ok: false, response: { type: 'error',
+        errorDetail: { failureCause: { phase: 'workspace', code: 'workspace_not_directory' } } } });
+  });
+
+  it.each([
+    ['EROFS', 'workspace_read_only'],
+    ['ENOSPC', 'workspace_disk_full'],
+    ['ENAMETOOLONG', 'workspace_create_failed'],
+  ])('reports %s from approved mkdir without leaking the path or OS error', async (errno, code) => {
+    const root = await createTempRoot();
+    const mkdir = vi.spyOn(fs, 'mkdir').mockRejectedValueOnce(Object.assign(new Error('PRIVATE_OS_DETAIL'), { code: errno }));
+    try {
+      const result = await ensureSessionDirectory({ directory: join(root, 'PRIVATE_WORKSPACE'), approvedNewDirectoryCreation: true });
+      expect(result).toMatchObject({ ok: false, response: { type: 'error',
+        errorDetail: { failureCause: { phase: 'workspace', code } } } });
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_');
+    } finally { mkdir.mockRestore(); }
+  });
   it('returns existing directory without creating it again', async () => {
     const root = await createTempRoot();
     const directory = join(root, 'existing');

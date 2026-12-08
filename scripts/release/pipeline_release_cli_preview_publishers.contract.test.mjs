@@ -18,9 +18,9 @@ test('pipeline CLI release dry-run reports preview target and force inputs witho
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'ui,server,server_runner',
         '--force-deploy',
@@ -51,7 +51,7 @@ test('pipeline CLI release dry-run reports preview target and force inputs witho
       },
     );
 
-    assert.match(out, /\[pipeline\] release: environment=preview confirm=release dev to preview/);
+    assert.match(out, /\[pipeline\] release: environment=production confirm=release dev to main/);
     assert.match(out, /\[pipeline\] dry-run: hosted dispatch inputs/);
     assert.match(out, /- deploy_targets: ui,server,server_runner/);
     assert.match(out, /- force_deploy: true/);

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { StyleSheet } from 'react-native';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -35,13 +35,14 @@ const unavailableDefinition = {
     contentStatus: 'unavailable', contentUnavailableReason: 'invalid_header', stepCount: null, triggers: [], nextRunAt: null,
 } satisfies WorkflowDefinitionListResultV1['definitions'][number];
 
-async function serveDefinitions(serverUrl: string, definitions: WorkflowDefinitionListResultV1['definitions']) {
+async function serveDefinitions(serverUrl: string, definitions: WorkflowDefinitionListResultV1['definitions'], onList?: () => void) {
     const previous = storage.getState();
     const runtime = await import('@/sync/domains/server/serverRuntime');
     const singleton = await loadSyncSingletonForTests();
     await runtime.upsertAndActivateServer({ serverUrl, scope: 'tab' });
     const boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'account-a', fixtureResponse: async (actionId) => {
         if (actionId !== 'workflow.definition.list') throw new Error(`Unexpected Action ${actionId}`);
+        onList?.();
         return { ok: true, result: { definitions } satisfies WorkflowDefinitionListResultV1 };
     } });
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -53,6 +54,12 @@ async function serveDefinitions(serverUrl: string, definitions: WorkflowDefiniti
         singleton.dispose();
         await act(async () => { storage.setState(previous); });
     };
+}
+
+async function serveActionCatalog() {
+    // The real Account-scoped discovery Action reads its admitted choices from
+    // this Home's HTTP settings; the library can be empty for Action insertion.
+    onTestFinished(await serveDefinitions('http://workflow-add-actions.test', []));
 }
 
 vi.mock('react-native', async () => {
@@ -82,17 +89,44 @@ describe('workflow Add Action picker', () => {
         ['Notify', 'add-action:notifications.notify_me', { kind: 'action', actionId: 'notifications.notify_me' }],
         ['If', 'add-if', { kind: 'if' }],
     ] as const)('ranks the %s title above description matches and inserts it on Enter', async (query, optionId, request) => {
+        await serveActionCatalog();
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
         await screen.pressByTestIdAsync('add');
         const input = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function')[0]!;
-        await act(async () => { input.props.onChangeText(query); await new Promise(resolve => setTimeout(resolve, 10)); });
+        await act(async () => { input.props.onChangeText(query); });
         const { Item } = await import('@/components/ui/lists/Item');
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findAllByType(Item).find(node => node.props.testID === `selection-list:add-root:option:${optionId}`)).toBeDefined();
+        });
         const rows = screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('selection-list:add-root:option:'));
         expect(rows[0]?.props.testID).toBe(`selection-list:add-root:option:${optionId}`);
         expect(rows[0]?.props.focused).toBe(true);
         await act(async () => { screen.findByType(SelectionListSearchHeader).props.onKeyPress({ nativeEvent: { key: 'Enter' }, preventDefault() {} }); });
         expect(onAdd).toHaveBeenCalledWith(request);
+    });
+    // The Action presets (Run a command, Send a message, Another step ›) need an addressed Account's catalog,
+    // which this host fixture does not serve since admitted discovery (3f6206db833); the session verb needs none.
+    it('offers a one-step sentence verbs, not the editor\'s structure, and answers with the ordinary step request', async () => {
+        const onAdd = vi.fn();
+        const { Pressable } = await import('react-native');
+        const screen = await renderScreen(<WorkflowAddBlockMenu purpose="verb" scopeLabel="Workflow" testID="add" onAdd={onAdd}
+            renderTrigger={({ toggle }) => <Pressable testID="verb" onPress={toggle} />} />);
+        await screen.pressByTestIdAsync('verb');
+        expect(screen.findByTestId('selection-list:verb-root:option:add-if')).toBeNull();
+        expect(screen.findByTestId('selection-list:verb-root:option:add-verb-another')).not.toBeNull();
+        // DESIGN-ACCEPT-1 D11: without a readable catalog the Action verbs stay listed, unavailable, with the reason.
+        const { Item } = await import('@/components/ui/lists/Item');
+        for (const verb of ['command', 'message']) {
+            const row = screen.findAllByType(Item).find(node => node.props.testID === `selection-list:verb-root:option:add-verb-${verb}`);
+            expect(row?.props.disabled).toBe(true);
+            expect(row?.props.subtitle).toEqual(expect.any(String));
+        }
+        await screen.pressByTestIdAsync('selection-list:verb-root:option:add-verb-command');
+        expect(onAdd).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('selection-list:verb-root:option:add-verb-session');
+        expect(onAdd).toHaveBeenCalledWith({ kind: 'step' });
     });
     it('keeps the Add viewport steady when opening a workflow submenu', async () => {
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
@@ -115,12 +149,17 @@ describe('workflow Add Action picker', () => {
         expect(screen.findAllByType(SelectionList)).toHaveLength(0);
     });
     it('finds Actions directly from the top-level search and visibly focuses its first match', async () => {
+        await serveActionCatalog();
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
         await screen.pressByTestIdAsync('add');
         const input = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function')[0]!;
-        await act(async () => { input.props.onChangeText('Notify me'); await new Promise(resolve => setTimeout(resolve, 10)); });
+        await act(async () => { input.props.onChangeText('Notify me'); });
         const { Item } = await import('@/components/ui/lists/Item');
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findAllByType(Item).find(node => node.props.testID === 'selection-list:add-root:option:add-action:notifications.notify_me')).toBeDefined();
+        });
         const row = screen.findAllByType(Item).find(node => node.props.testID === 'selection-list:add-root:option:add-action:notifications.notify_me');
         expect(row).toBeDefined();
         expect(row?.props.focused).toBe(true);
@@ -132,10 +171,13 @@ describe('workflow Add Action picker', () => {
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
         await screen.pressByTestIdAsync('add');
         const input = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function')[0]!;
-        await act(async () => { input.props.onChangeText('Review & converge'); await new Promise(resolve => setTimeout(resolve, 10)); });
+        await act(async () => { input.props.onChangeText(t('workflows.builtins.reviewAndConverge.title')); });
         const { Item } = await import('@/components/ui/lists/Item');
-        const rows = screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('selection-list:add-root:option:'));
-        expect(rows[0]?.props.testID).toBe('selection-list:add-root:option:add-workflow:builtin:review-and-converge');
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            const rows = screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('selection-list:add-root:option:'));
+            expect(rows[0]?.props.testID).toBe('selection-list:add-root:option:add-workflow:builtin:review-and-converge');
+        });
         await screen.pressByTestIdAsync('selection-list:add-root:option:add-workflow:builtin:review-and-converge');
         expect(onAdd).toHaveBeenCalledWith({ kind: 'workflow', workflowRef: 'builtin:review-and-converge' });
         expect(screen.findAllByType(SelectionList)).toHaveLength(0);
@@ -144,9 +186,14 @@ describe('workflow Add Action picker', () => {
         ['webhook', 'webhooks.call'],
         ['command', 'machines.command.run'],
     ] as const)('inserts the %s preset through the existing Action leaf', async (preset, actionId) => {
+        await serveActionCatalog();
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
         await screen.pressByTestIdAsync('add');
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId(`selection-list:add-root:option:add-${preset}`)).not.toBeNull();
+        });
         await screen.pressByTestIdAsync(`selection-list:add-root:option:add-${preset}`);
         expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId });
         expect(screen.findAllByType(SelectionList)).toHaveLength(0);
@@ -173,15 +220,21 @@ describe('workflow Add Action picker', () => {
         } finally { await dispose(); }
     });
     it('shows unavailable workflow sources with their reason and refuses inserting them', async () => {
+        const listRequests = vi.fn();
         const dispose = await serveDefinitions('http://unavailable-add.test', [unavailableDefinition,
             { kind: 'workflow-definition.v1', definitionId: 'readable', metadata: { title: 'Readable recipe' }, revision: { headerVersion: 1, bodyVersion: 1 },
                 contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null },
-        ]);
+        ], listRequests);
         try {
             const { WorkflowAddBlockMenu } = await import('./WorkflowAddBlockMenu');
             const onAdd = vi.fn();
             const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
+            expect(listRequests).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync('add');
+            // Keep the root open until its Action catalog has finished loading.
+            await vi.waitFor(() => expect(screen.findByTestId('selection-list:add-root:option:add-command')).not.toBeNull());
+            expect(listRequests).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('selection-list:add-root:option:add-workflow');
             await vi.waitFor(async () => {
                 await act(async () => {});
                 const root: React.ComponentProps<typeof SelectionList>['rootStep'] = screen.findByType(SelectionList).props.rootStep;
@@ -190,6 +243,7 @@ describe('workflow Add Action picker', () => {
                 const step = kinds.options.find(option => option.id === 'add-workflow')?.openStep;
                 expect(step?.sections.some(section => section.kind === 'static' && section.id === 'library')).toBe(true);
             });
+            expect(listRequests).toHaveBeenCalledTimes(1);
             const root: React.ComponentProps<typeof SelectionList>['rootStep'] = screen.findByType(SelectionList).props.rootStep;
             const kinds = root.sections.find(section => section.kind === 'static' && section.id === 'kinds');
             if (kinds?.kind !== 'static') throw new Error('missing_step_kinds');
@@ -205,6 +259,7 @@ describe('workflow Add Action picker', () => {
         } finally { await dispose(); }
     });
     it('searches the real nested picker and inserts the selected eligible Action', async () => {
+        await serveActionCatalog();
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} onUseExample={vi.fn()} />);
         await screen.pressByTestIdAsync('add');
@@ -212,7 +267,10 @@ describe('workflow Add Action picker', () => {
         await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
         const { listWorkflowStepActionSpecs } = await import('../presentation/workflowActionCatalog');
         const description = listWorkflowStepActionSpecs().find(spec => spec.id === 'notifications.notify_me')!.description;
-        expect(screen.getTextContent()).toContain(description);
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.getTextContent()).toContain(description);
+        });
         // The root's Action explanation may remain once; it is not every row's subtitle.
         expect(screen.getTextContent().split(t('workflows.page.blocks.noAgentTurn')).length).toBeLessThanOrEqual(2);
         const inputs = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function');

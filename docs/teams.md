@@ -17,12 +17,21 @@ connections, and directory provisioning.
 > directory, exact-Home HTTP clients, and administration surfaces are implemented behind
 > the `teams` feature gate. Narrowed Team authentication policy has server-side catalog
 > applicability checks, stale-edit comparison, credential qualification, typed recovery
-> failures, and a dedicated client editor. Non-invite admission-mode activation remains
-> unavailable until the enterprise-identity owner publishes its canonical applicability
-> decision. Source presence is not release availability or evidence that the complete
+> failures, and a dedicated client editor. The enterprise-identity owner produces the
+> canonical provisioned/JIT admission-mode applicability decision, consumed by Team policy
+> mutations. Source presence is not release availability or evidence that the complete
 > web/iOS/Android flow has passed its loaded-runtime gate.
 
 ## Canonical owners
+
+In 0.3 development source, `useTeamSetupOffers` selects the latest known
+membership join with `hasSetup: true` on each viewed Home. The Team summary's
+optional `viewerJoinedAt` comes from that viewer's membership `createdAt`;
+`hasSetup` comes from the canonical scoped Source count, including its native
+Team/Group access and authentication decisions. Missing or unknown facts do not
+create unsolicited offers. Dismissal happens after selection and does not reveal
+older memberships. Manual setup re-entry from a Team's Source remains available.
+Home does not load Source bodies, setup resources, Machines, or vault material.
 
 | Decision or fact | Owner |
 |---|---|
@@ -38,11 +47,20 @@ connections, and directory provisioning.
 | Managed GitHub App registration and installation lifecycle | `apps/server/sources/app/integrations/github/githubManagedAppLifecycle.ts` |
 | Managed GitHub identity runtime and directory reads | `apps/server/sources/app/integrations/github/githubManagedIdentityProvider.ts` and `githubManagedDirectory.ts` |
 | Membership, roles, history horizons | `admitTeamMemberInTx` and the membership owner |
+| Who a new share may name (every shareable resource) | `apps/server/sources/app/teams/shareEligibility.ts` |
+| Received-resource list access (Artifacts, Tasks, shared Collection rows) | `resourceGrantPageAccessArms` in `apps/server/sources/app/teams/resourceGrantAccess.ts` |
 | Invalidation | `apps/server/sources/app/teams/teamChanges.ts` |
 | Wire contracts | `packages/protocol/src/teams/` |
 
 Every route, provisioning adapter, and operator adapter calls these services. Nothing else
 writes a `Team` row.
+
+Lists of resources shared with the caller read access as separate index-servable arms: the
+owner index, and one grant-principal semi-join each for the Account, Team and Group arms. Each
+arm applies the list's selection, keyset and limit in the database, and a page merges at most
+one page of positions per arm. No list materializes the caller's granted ids, so a page binds
+and transfers the same amount however many resources are shared with the caller; the joined
+arms still visit their principal's grants inside the database.
 
 In 0.3 development source, the existing Team summary also carries `directoryMembership`
 for viewers who can read the Team's authentication facts. It is `null` when no directory
@@ -80,6 +98,77 @@ the initiator Account need not equal the custodian Account. Home remains the
 resource, membership and consumer-currentness authority, and the source
 credential stays with its custodian.
 
+Finite provisioner and SCM hosting Actions in 0.3 development source retain the
+resource's selected delivery mode without requiring a Session. Home admits the
+requesting member, current declared Action, credential use request and shared
+purpose once at the Team operation owner. Direct delivery opens the admitted
+material before effects and retains it for that Action. Brokered delivery sends
+the declared Action input over the existing broker carrier to the custodian;
+the credential remains there and the effect belongs to the requester. The
+signed finite Action grant pins the input and declaration. Home consumes its
+single-use operation admission before execution; another carrier with that
+grant is refused. A new attempt opens a new grant and re-runs entitlement.
+Custodians that do not support this additive contract return a typed refusal;
+the requester never converts brokered delivery to direct delivery. Withdrawal
+applies at the next Action admission, while local cancellation stops admitted
+execution. Azure DevOps hosting currently returns typed unavailable for a Team
+selection before any native effect; its personal path remains available. Real
+Azure Team support belongs to the SCM owner. These source contracts have
+separate composed and loaded-runtime validation.
+
+For the worker's loopback endpoint, the Team delivery owner selects a local
+capability header from the Agent's declared credential transports, preferring
+standard Bearer authorization and using a declared raw API-key header where
+required. The native carrier authenticates and strips that capability before
+forwarding the request; it is never the custodian's upstream credential.
+Agents without a Provider delivery application, including the Muse Agent,
+refuse a shared model source with `provider_incompatible_with_agent` before
+asking for a model. Their Team model chooser has no launchable Provider rows.
+The managed vendor-native placeholder route still requires a Provider adapter;
+it does not materialize Muse's native account login on a member's Machine.
+These are development-source contracts; loaded Team launch replay is separate.
+
+That loopback endpoint is a listener of the daemon process that opened it,
+pinned to the resource revision it opened at, while a Session runner and its
+native Agent can outlive the daemon. The daemon's new-turn admission decides
+once whether a Session's brokered endpoint is still a current binding: a runner
+reattached after a daemon restart, or a binding whose stream refresh Home
+refused `resource_changed` (the resource moved past its pinned revision), is
+refused `team_credential_binding_not_current` before the input reaches the
+Agent. That retryable refusal fails the input cleanly before any effect, read as
+its own cause ("The Team model connection on this machine was reset. Send your
+message again."), and makes the next input reopen the runtime, which opens a new
+binding at the catalog's current revision through ordinary Home admission; a
+withdrawn share still answers `resource_forbidden`. The refused input is terminally settled as failed through the existing Pending
+rejection owner, remains visible, and is not retried automatically. It does not
+hold later input behind a blocked predecessor. A successful refresh for the same turn
+supersedes an earlier refusal in the Session's denial evidence. No timer, retry
+or extra read is added.
+
+The same development resource update Action accepts a custodian-only
+`replacement.custodian` containing the source, disclosure ceiling and broker
+placement. Omitted manager-owned fields retain their stored values; a custodian
+without management authority need not read or repeat hidden policy, audience or
+limits. Explicit changes to those fields still require Team management authority.
+The existing revision guard, credential qualification and disclosure narrowing
+rules apply. Full replacements and legacy patches remain accepted. An older
+server that requires the full replacement rejects a custodian-only input without
+changing the resource; clients surface that operation's failure rather than
+filling hidden fields with presentation defaults.
+
+Patch, replacement and the saved-resource test share one custodian rule. Withdrawal
+(disabling the resource, or removing routes from its consent in their stored order) stays
+available to the active source custodian after they leave the Team, so they can always take
+their own credential out of service. Every other custodian change (adding or reordering
+routes, another source or broker location, and the saved-resource test) is current
+consent: the custodian may offer credentials in the unarchived Team and satisfies its
+authentication policy. Suspending or removing the custodian's membership advances the
+authority revision of the resources they offer, so the next broker or vendor-native
+admission against them refuses. An authority-changing resource update, an audience change
+and deletion also wake the vendor-native controllers serving the resource. Membership,
+Group and Team withdrawal advance the revision without that wake, so an installed
+vendor-native rule stays until its controller next recomputes its policy.
+
 The initiator may be a foreign-owned Machine on which the recipient has current
 Machine Use admission and the exact Session/AccessKey binding. The Machine grant
 owner maps the stored `view` level to Use; broker admission does not require an
@@ -89,6 +178,9 @@ remains the recipient. Open, refresh, model disclosure and request admission
 recheck current authority; a retained AccessKey cannot preserve a revoked grant.
 The broker still requires distinct initiator and target Machine/endpoint
 identities, including for co-hosted daemons, and refuses self-custodian Team use.
+Recipient catalogs exclude resources held by the viewing Account before pagination;
+that person uses their own connection instead. Custodian administration still lists
+the resources they share with other members.
 
 The development New Session catalog qualifies entitled model reads with the selected
 Agent's admitted Provider applications. Generic resource discovery and each application
@@ -131,7 +223,12 @@ Account remembered choice; an explicit native or Account model selection clears
 the Team source before applying the new selection.
 
 Team and Account broker consumers share the endpoint-discovery owner described
-in [Providers](providers.md). In development source, the recipient revalidates
+in [Providers](providers.md). Development source preserves the custodian's closed
+Provider refusal code through catalog policy, source selection and endpoint
+discovery; it does not substitute `resource_unavailable` for a known source
+failure. Native upstream usage-limit responses retain their original status and
+body. Source Account identifiers and private error context stay with the custodian.
+In development source, the recipient revalidates
 the Team catalog, its own compatibility consent and the first fresh Home grant
 before acquiring the native connection. The carrier rechecks that grant after
 dial, sends endpoint discovery as its first stream, then revalidates before
@@ -246,11 +343,17 @@ A client never reconstructs a capability from a role, and a projection is never 
 for the authorization the mutation itself performs: every mutation re-reads the actor's
 Account status, Home authority, Team membership, and the Team's archived state inside its
 transaction after ordered Account admission. In development source, Team creation,
-archive/restore, direct member addition, credential-resource creation, and credential
-withdrawal (resource deletion, external-key revocation, limit removal, and direct-material
-withdrawal) use exclusive admission of their complete Account audience before authority
-reads and run at ReadCommitted isolation. Withdrawal includes a departed custodian in
-that audience and rereads resource identity after the Team lock. The existing
+archive/restore, direct member addition and credential-resource creation use exclusive
+admission of their complete Account audience before authority reads and run at
+ReadCommitted isolation. Credential withdrawal (resource deletion, external-key
+revocation, limit removal, and direct-material withdrawal) uses serializing admission
+(PostgreSQL `FOR NO KEY UPDATE`) of that audience instead, also at ReadCommitted. Ordinary
+Account writers hold `FOR KEY SHARE` on those rows, and an exclusive lock over a wide
+Team and Home-admin audience starved behind their continuous overlap until the
+transaction deadline. Serializing admission still conflicts with credential consumers,
+which admit at the same strength, and the resource row lock still blocks binding and
+material writers. Withdrawal includes a departed custodian in that audience and rereads
+resource identity after the Team lock. The existing
 audience rechecks and resource-specific locks preserve their mutation invariants while
 unrelated Account publications cannot repeatedly invalidate a Serializable snapshot.
 
@@ -270,6 +373,41 @@ exclusion; downstream access and entitlement owners consume it rather than respe
 The admission history-horizon choice is hidden for `guest` for the same reason — offering it
 would promise access the role does not carry.
 
+For Hosted paid Teams, an active `owner`, `admin`, or `member` occupies one paid seat;
+`guest` occupies none. The membership role and status are the seat record. A paid Team
+can have at most five active guests per active seated member. Guests cannot inherit
+the Team's paid plan or use its shared Machines, pools, credentials, or managed
+execution; those admissions return `team_seat_required`. A direct grant can still
+authorize the guest's limited Team content access. Team Free admits at most three
+active people in total, including guests. Self-hosted Teams keep their configured
+membership limit without Hosted seat billing.
+On a supported browser or desktop client, a Team owner can open paid-seat checkout from
+Seats or from the invitation sheet after the Home refuses an invitation for lack of seats.
+
+A request to add or promote a paid member creates `TeamSeatRequest`. With
+`autoApproveSeats` off by default, the billing owner approves it; approval keeps
+the person pending until the existing Polar subscription confirms the increased
+quantity. A failed provider update leaves the requested role ungranted. Removal,
+leave, suspension, or demotion releases the seat through the existing post-commit
+quantity reconciliation. `teamSeats.ts` owns the billable count, and
+`effectiveMembership.ts` supplies the seated-role predicate consumed by access and
+plan entitlement readers.
+
+### Member-created containers
+
+A container a member creates from a Team preset stays in the preset custodian's custody: the
+custodian's controller runs it, and Manage (power, resize, Archive, controller moves) stays with
+the custodian or a Manage grant on that controller. The member who created it is its
+`enrollmentAccountId`. `requireManagedCreationAccessInTx`
+(`apps/server/sources/app/machines/managed/managedRead.ts`) is the one admission owner for
+Cancel and Delete: it admits that exact requester or a manager, and nobody else (owner ruling
+2026-11-16, "Members can delete their own Team containers"). Home decides once at the Action
+root and stamps `authority: 'creator_recovery'` on the signed Cancel/Delete admission; the
+custodian's controller executes the native removal from that decision without a second Ask
+(see [compatibility](compatibility.md)). The UI offers Delete… with the owner's dependency
+review and approval, and gates its dispatch with the protocol list `MANAGED_CREATOR_ACTION_IDS_V1`.
+Another member's container, or a non-member's request, is refused with `permission_denied`.
+
 ## Lifecycle
 
 ### Creation
@@ -279,6 +417,11 @@ owner rolls the whole transaction back, so an ownerless Team cannot exist.
 
 - Home policy decides who may create: `self_service`, `managed_only` (owner/admin), or
   `disabled`. The database and Personal Home default is `managed_only`.
+- In unreleased 0.3, a Home creation policy refusal returns HTTP 403 with
+  `error: "team_forbidden"` and `details.reason` set to `managed_only` or `disabled`.
+  The detail applies to active Accounts and contains no Account identifiers.
+  Matching development server and Action readers load together because earlier
+  strict Team error readers reject the new detail. Code-only refusals remain valid.
 - `home.governance.eligibility.get` is the member-facing answer. Besides `teamsEnabled`,
   `createTeam` and `createTeamForChosenAccount`, it gives an **active** Account the creation
   policy class (`teamCreationPolicy`), the active owners' then administrators' display labels
@@ -314,6 +457,9 @@ Archiving:
 
 - hides the Team from active directories (archived Teams are a separate page, not a flag);
 - retains the Team, its logo, policies, memberships, Groups, and downstream references;
+- in the 0.3 development Machine Preset contract, projects Team-owned Presets as
+  archived and prevents new Create/Apply selection; explicitly archiving an
+  already inherited archive is an unchanged success, not a separate retirement;
 - revokes outstanding invitations in the same transaction — a link that survived archive
   would readmit people to a Team nobody is administering;
 - blocks metadata, policy, branding, and membership mutations except restore;
@@ -329,24 +475,136 @@ have disclosed.
 
 ## Policy
 
-Four closed enums and one nullable accepted-authentication document, each with a named downstream consumer:
+Closed policy enums, a nullable accepted-authentication document, and nullable managed Session defaults, each with a named downstream consumer:
 
 | Field | Meaning | Enforced by |
 |---|---|---|
 | `sessionCreationPolicy` | initial/required Team audience intent for new Team-context Sessions | Session access owner |
-| `externalSharingPolicy` | may only narrow external sharing | Session access owner |
+| `reviewCreationPolicy` | independent initial/required Team audience intent for new project Reviews (0.3 development) | Review admission and Artifact grant writer |
+| `externalSharingPolicy` | may only narrow new external sharing | Session access owner and project Review Artifact writer |
 | `defaultSessionHistoryAccess` | default admission history intent | membership owner mints the actual horizon |
 | `admissionMode` | membership admission intent | invitation/provisioning owners |
 | `authenticationPolicy` | inherited or explicitly accepted authentication references | auth-entry and Team access owners |
+| `managedDefaults` | Team and Group authoring defaults, without granting resource access | shared managed-defaults resolver and each Session field owner |
 
-There is no rules bag, condition language, Group override, allow/deny precedence, per-role
+There is no rules bag, condition language, Group access-policy override, allow/deny precedence, per-role
 permission matrix, or policy revision counter. Resource domains keep their own policies:
 credentials, Machines, automations, and repositories do not add fields here merely because
 they belong to a Team.
 
-Policy is prospective. A change never rewrites existing Session grants and never rewrites a
-membership horizon that was minted once at activation. A mixed patch is authorized field by
+Creation policy is prospective. A change never rewrites existing Session or Review grants and never rewrites a
+membership horizon that was minted once at activation. A new project Review uses its own `reviewCreationPolicy`
+(`private_default`, `team_default`, or `team_required`); its run Session independently uses Session creation policy.
+A required Review Team grant remains at least Edit. Later new external-sharing requests use the current
+ProjectSource Team context and `externalSharingPolicy`; this does not rewrite an existing audience. A mixed patch is authorized field by
 field before anything is written and commits wholly or not at all.
+
+### Managed Session defaults
+
+In 0.3 development source, one nullable JSON column stores the strict `ManagedDefaultsV1`
+document `{ team, groups: { [teamGroupId]: defaults } }`. The shared schema and per-field
+precedence owner are `packages/protocol/src/teams/managedDefaults.ts`. Values cover placement,
+Agent permission intent, model selection, approval profile, and qualified connected-service purposes. New
+Session reads the member-qualified context through `useManagedSessionDefaults`. Without a primary
+Team context, a draft shared with one Team (directly or through its Groups) reads that Team's
+defaults; sharing with several Teams does not choose one by grant order. Its placement,
+permission, model, and connected-service owners submit deliberate choices to the shared resolver
+at decision time. Defaults update from the existing Team push subscription. A Team model retains
+its full V2 selection when the personal V1 carrier cannot represent it; that projection does not
+authorize falling back to a personal model. Managed presets still require the existing configurator's
+reviewed creation draft before launch.
+
+A signed API-token creation without requester Account context skips private For me and
+member preferences, without reading the custodian's Account settings. Its admitted
+Project, Team/Group and Home layers, explicit choices and locked policy still resolve
+through the same builder and resolver. Without an admitted Project selection, the
+no-box path omits Home and Team readers. A signed Account spawn may read Home's
+session-defaults projection without a Project. Its connected-service defaults use the
+current requester purpose row when available. It reads a cold row only when a
+declared purpose can still take a saved member choice after explicit choices
+and organization locks. Recovery with retained source or provider
+configuration skips optional defaults reads. An unreadable layer is skipped independently;
+the creation context retains typed `unavailableDefaults` notes while the remaining layers
+resolve and creation continues. Already captured creation defaults are retained.
+
+Shared Project Session defaults are an exception to content E2EE. Home stores
+the selected Source’s validated choices and references as readable metadata in
+both Account modes. Only admitted Source detail reads include the defaults.
+Protected setup bodies and secret values stay with their existing owners. The
+private **For me** row follows the Account’s ordinary Plain or E2EE envelope.
+
+Saved New Session drafts retain authored choices rather than resolved managed values, so reopening
+an untouched draft reads current defaults and a policy lock preserves the person's underlying choice.
+A target picked in a draft or supplied by a route, deep link or exact-target seed is explicit,
+and remains explicit when that draft is restored. The draft-local `placementExplicit` marker
+records that intent. An explicit permission Default uses `permissionModeExplicit` in the same
+local supplement, while explicit model Automatic retains the existing `modelSelection: null`.
+The permission writer saves the underlying authored mode, keeping untouched Team defaults
+eligible for later updates. Older drafts without the permission marker keep their previous
+implicit-Default behavior. Carried-over remembered placement, including older drafts without the
+marker, ranks below Group, Team and Home defaults; without a managed default, the remembered
+target remains selected.
+
+The existing `teams.policy.set` replaces the document under `manageSettings`, or applies a
+scoped `managedGroupDefaults` change under existing Team/Group management authority. Omission
+preserves the document; `null` clears it. Point and directory projections expose only a
+member's applicable Group defaults unless that viewer holds the existing management
+authority. Denied Team readers receive no defaults. Malformed storage projects no defaults
+and `managedDefaultsStatus: 'repair_required'` for repair through the same writer.
+
+The person path is "Defaults for members" in Team settings (Team layer) and on the Group page
+(that Group's layer): `components/settings/teams/defaults/TeamMemberDefaultsSection.tsx`. It reuses
+New Session's Machine dropdown, permission options, exact-model picker and connected-account
+purpose chooser (Team resources only, since a Team default is chosen for other people), and saves
+through the same `teams.policy.set` Action; `memberDefaults.ts` builds the Team replacement or Group
+patch. Group disagreement shown there is read from `resolveManagedSessionDefaults`. Machine choices
+reuse New Session's preset reader and selectable-offer projection, including Team pool-backed
+creation presets. Only saved presets can be defaults; one-off configurations are excluded. The menu
+loads presets while open, and a closed field reads only its selected preset for its name. Selecting
+a preset stores its existing Home/preset identity without acquiring a Machine; an unavailable stored
+target remains in place until explicitly changed or cleared.
+
+Defaults preselect choices without copying them into Account settings. Locked policy values
+outrank explicit choices; otherwise precedence is explicit choice, deliberate member defaults, agreeing Group,
+Team, Home, then unlocked policy. Disagreeing Groups fall through per field/purpose. Only the
+[organization policy file](organization-policy.md#session-defaults) locks controls. Existing
+Team-change push and member-qualified Team snapshots supply updates; no additional polling
+or defaults storage is introduced by the precedence resolver. Home defaults are stored in
+`HomeGovernancePolicy.sessionDefaults` and projected in Team policy as `homeDefaults`;
+machine policy remains a separate source.
+
+An approval-profile default references a readable `approval-profile.v1` Artifact;
+sharing the profile uses its existing Artifact grants. The committed 0.3 development
+applier supports tightening the member's own approvals (Off > Ask first > Allowed)
+when a stored source bit identifies a Team, Group or shared project default. The
+creation owner captures this reference and source bit; admission consumes the stored
+selection. Retained authoring copy paths are still being corrected. Explicitly selecting a profile, including the same id,
+enables its full overlay. Profile-body edits affect the next admission through the
+held catalog. See [saved approval profiles](actions.md#saved-approval-profiles-03-development-source)
+for the development contract and the outstanding
+composed validation.
+
+The receiving daemon's `session.spawn_new` admission fills unset permission, model and
+qualified connected-service facets through that same resolver. It reads the acting Account's
+saved settings and member-qualified Team/Group or Home projection; requester credentials and
+catalogs stay bound to that Account. New Session keeps its preview resolution and sends those
+values as explicit choices. The existing configuration snapshot carries an explicit Automatic
+model as `model.value: null`; it remains explicit at admission. Persisted defaults do not gain
+nullable model entries.
+
+Every spawn request already names an exact execution target, so placement is explicit at this
+boundary. A conflicting locked policy placement returns `permission_denied`; admission never
+redirects the selected daemon or creates a preset. Unlocked placement defaults remain part of
+selection before that exact-target request. File-policy locks retain their machine-local owner.
+
+Home, Team and Group Machine defaults share one eligibility owner: changing a Machine
+placement requires it to be usable by every active member receiving that layer. Other
+default edits retain unchanged placements even if access has since changed. In unreleased
+0.3, a refused save returns `managed_default_machine_not_member_usable` through the
+policy route and Action. The defaults editor asks the administrator to share the
+Machine with the members or choose another. Sharing with the administrator alone
+does not establish member access. If access later changes, New Session falls back
+to a Machine in the member's own usable inventory.
 
 ### Accepted authentication
 
@@ -373,6 +631,9 @@ Implemented in the 0.3 development source:
 - `TeamPolicyV1` projects the stored value, and changes publish the ordinary invalidation.
 - auth entry applies inherited or restricted policy through the shared resolver; malformed
   stored policy fails closed;
+- a Team-shared Task admits its Team or Group grant only for a credential that qualifies
+  for that Team and otherwise refuses `team_authentication_required` (HTTP 403), as
+  Discussions do; owner and direct Account grants are unaffected;
 - the shared static resolver preserves every configured choice, marks exact current choices
   usable or unavailable, and answers whether removing one reference would leave another usable
   OR alternative;
@@ -381,7 +642,13 @@ Implemented in the 0.3 development source:
   rejects an out-of-date prior value with `team_authentication_policy_conflict`, and requires
   current credential evidence both against an existing narrowing and against a replacement;
 - the narrow Home administrator owner-recovery operation remains separate from ordinary Team
-  policy mutation.
+  policy mutation;
+- taking a Home identity method out of service (disabling a Home provider or its Home
+  connection, or removing a Home provider) is refused with the existing in-use codes while a
+  Team policy accepts that method or an Account's last current login route depends on it.
+  `readHomeIdentityMethodWithdrawalBlockerInTx` in
+  `apps/server/sources/app/teams/identity/homeIdentityMethodWithdrawal.ts` decides this once,
+  and connection removal preflight reads the same login impact.
 
 The Team authentication destination includes the narrowed-policy selector/editor. It preserves
 the administrator's draft across a stale comparison, requires deliberate acknowledgement of
@@ -392,12 +659,63 @@ without inventing a second Home-method catalog. Teams are on by default
 journey is a release check owned by release automation and human QA, separate from the Home
 feature decision.
 
-Non-invite admission modes are visible with truthful typed recovery, but activation remains
-blocked in development source: the enterprise-identity lane has not yet published the one
-canonical availability/applicability producer for provisioned and JIT admission. The Team
-policy owner therefore fails those writes closed with
+In 0.3 development source, `resolveTeamAdmissionModeApplicabilityInTx` in
+`apps/server/sources/app/teams/identity/teamAdmissionModeApplicability.ts` produces the
+canonical provisioned/JIT availability decision. Provisioned admission requires completed
+directory evidence allowed by Home policy. JIT requires Home policy permission and an enabled,
+connected Team identity connection with an available OAuth runtime. The Team policy owner
+consumes that typed result and rejects an unavailable mode with
 `team_authentication_policy_unavailable`; it does not parse provider evidence or infer support
-from connection rows locally.
+from connection rows locally. The producer's presence does not certify the remaining mounted
+consumer and loaded-runtime journeys.
+
+Brokered Provider admission refuses the resource custodian's own Account with
+`resource_unavailable`; owners use their personal connection. Non-exportable
+Connected services can remain brokered: Muse sharing uses the Meta route in a
+compatible Agent, while the Muse Agent itself requires a personal login.
+
+## Shared Provider quota
+
+In 0.3 development, a brokered recipient can ask for remaining Provider quota
+and reset times on the shared Connected Account or pool. The share owner can
+turn off quota visibility. A pool aggregates only the quota of its owned members
+and members whose upstream share also admits that recipient's quota read. The
+quota read and the Team usage limits below use separate authorities.
+
+## Shared credential usage limits
+
+Team credential usage queries in 0.3 development use the canonical analytics
+token shape for totals, series and breakdowns. When reported token parts exist
+without a raw total, `tokens.measured` carries the derived total while
+`tokens.total` remains the provider's reported fact. Matching Protocol, server
+and client readers reload together; older strict development readers reject
+the optional analytics field.
+
+In 0.3 development source, brokered, credential-test, and external API request
+admission read recorded spend under ReadCommitted isolation. Each applicable
+resource/member/Group limit and UTC period has one counter in the existing
+`UsageAccountingProjection` store, under the custodian Account and the `teamSpend`
+kind. Each-member limits have a separate counter for each requesting Account.
+Concurrent requests may overshoot a limit; recorded spend is authoritative for the
+whole period, including already-recorded observations later within that period.
+
+Usage-limit upsert, delete and resource replacement keep the resource's authority
+revision when only limits change. `resourceLimits.ts` and `resourceUpdate.ts`
+therefore preserve admitted broker jobs; the next request's usage admission
+enforces the updated limit with `team_credential_usage_limit`.
+
+`teamCredentialUsageCounters.ts` owns counter storage. The existing usage fold in
+`teamCredentialUsageLimitEvaluation.ts` owns measurement semantics and reconstructs
+retained facts at first use. Usage writes, late corrections, Group attribution,
+retention, native-history deletion, late first turn insertion, Session deletion,
+and Account erasure refresh consumed counters in their source transaction. Refresh
+uses the affected observations and Session extent to touch only overlapping
+periods; the canonical source fold remains on this producer path. First reconstruction and source
+corrections use the existing resource row's database lock so a concurrent initial
+read cannot leave stale spend behind. Immutable request admissions increment their
+request counters directly. No reservation, settlement ledger, timer, or migration
+is involved. Historical analytics and catalog projections remain read-only views
+of the same canonical measurement rule.
 
 ## Live Session presence
 
@@ -469,6 +787,54 @@ and idempotent; there is no cleanup queue.
 
 Archive retains the logo, so restore needs no re-upload.
 
+## Share eligibility
+
+In 0.3 development source, one rule decides who a new share may name, for every shareable
+resource: Sessions, Machines, Artifacts (including Project documents), Discussions,
+Saved Secrets and Project Source audiences. The subject must be an accepted friend, an
+active co-member of a current Team the sharer belongs to, or a Team or Group of a Team the
+sharer belongs to. `shareEligibility.ts` decides it inside each writer's transaction;
+resource writers consume its verdict and keep their own wire codes (Sessions keep the
+`session_access_` prefix). The collaboration people directory projects the same Account
+predicate, so share pickers offer only eligible people.
+
+In 0.3 development source, `artifact.access.grants.list` can review a manager's
+`requestedAudience` without changing grants. Its optional `missingAudience` result names
+the requested principals whose effective members still lack access, using the same
+resource-grant owner and current Team and Group membership as ordinary access. Only grant
+managers can request this review. The HTTP read carries the audience as JSON in the
+`requestedAudience` query parameter; callers that omit it keep the ordinary roster result.
+Grant mutations return their acknowledged roster, and a caller requesting an audience
+review reads again after a mutation instead of treating the mutation receipt as a new review.
+
+Resource automation presentation consumes `useResourceAutomationsSection` for its read,
+editor and Link operation. A caller opens Link with `link.setDraft({ workflow, trigger })`;
+the hook binds that Workflow, its accepted Account and the resource owner's audience to
+the existing Document sharing controller. `link.missingAudience`, `link.issue`,
+`link.loading` and `link.retryReview()` expose that owner's review. A closed Link has no
+Document acquisition. Built-in and plugin catalog references have no Artifact grants;
+their links go directly to ordinary trigger admission. `link.submit('decline')` performs no writes;
+`link.submit('accept')` awaits sharing before calling the existing editor's trigger
+writer. A sharing refusal returns `phase: 'sharing'` and the acknowledged `shared`
+principals; a later trigger-write failure returns `phase: 'link'` with the same
+acknowledgements. Retained callbacks for an old Workflow or Account refuse before sharing.
+An admitted share retains its typed acknowledgement after the selection changes, while
+the old result stays out of the new selection's review.
+An accepted Source supplies `sourceAudience`; personal Project organization rows do not
+establish a shared audience. Machine and service callers supply their addressed `serverId`;
+the hook demands the incumbent Machine grant controller only while Link is open and uses
+that owner's acknowledged audience. The controller consumes the selected-subject query;
+the public section host binding remains a separate Automations implementation prerequisite.
+
+The rule admits new shares only. An existing grant keeps working and stays removable after
+the friendship or membership ends, and nothing sweeps it; Team-derived grants still follow
+live membership. Writers that know the existing grant (Sessions, Machines, Artifacts,
+Discussions, Project Source audiences) also keep it editable. Saved Secrets replace their
+whole audience, so a retained Account that is no longer eligible must be removed before
+that audience can be changed. Resource-specific authority (who may manage a resource's grants,
+Team settings authority for Project Source Team audiences, recipient encryption readiness)
+is separate and unchanged.
+
 ## Directory
 
 One Home-local page ordered by `(normalized name, teamId)`.
@@ -481,7 +847,8 @@ One Home-local page ordered by `(normalized name, teamId)`.
 - `scope: 'administered'` is an explicit request reserved to Home `manageAllTeams`. It does
   not widen the member directory and does not confer membership.
 - `archived` selects the active or archived page. They are separate queries, which keeps one
-  stable ordering per page sequence.
+  stable ordering per page sequence. The Teams destination observes the archived sequence only
+  while **Show archived** is open; offering that control does not read the archive.
 - The cursor is opaque, bound to the exact scope and archive filter that produced it, and
   applied **after** visibility and archive predicates. A forged or replayed cursor is a
   position, never an authority, and a cursor from a different query is rejected with a typed
@@ -493,6 +860,13 @@ One Home-local page ordered by `(normalized name, teamId)`.
 
 An unreadable Team and an absent one produce the same answer, so Team existence cannot be
 probed. Team summaries never enumerate other Home Accounts.
+
+In unreleased 0.3 development source, a Home can advertise
+`capabilities.teams.summariesReadBatchVersion: 1`. The UI then combines concurrent,
+admitted exact-Team reads from one full Account into `POST /v1/teams/read-batch`.
+Each requested Team uses the same read and authentication qualification as
+`teams.get`. The UI still uses `teams.get` for single reads, Homes without the
+capability and credentials outside the full Account route.
 
 ## Realtime
 

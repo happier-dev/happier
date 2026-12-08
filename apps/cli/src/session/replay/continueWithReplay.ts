@@ -1,14 +1,21 @@
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { isPermissionMode } from '@/api/types';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
+import { readReplayTextLimitFromEnv } from '@/session/replay/readReplayTextLimitFromEnv';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
-import type { BackendTargetRefV2Input, LlmTaskRunnerConfigV1, SessionModelSelectionV1 } from '@happier-dev/protocol';
+import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
+import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
 import {
     createStableSpawnNonce,
     normalizeSpawnNonce,
@@ -22,7 +29,7 @@ type ContinueWithReplayReplayParams = Readonly<{
     recentMessagesCount?: number;
     maxSeedChars?: number;
     seedMode?: 'draft' | 'daemon_initial_prompt' | string;
-    summaryRunner?: LlmTaskRunnerConfigV1;
+    summaryRunner?: LlmTaskRunnerChoiceV1;
 }>;
 
 export type ContinueSessionWithReplayParams = Readonly<{
@@ -31,7 +38,8 @@ export type ContinueSessionWithReplayParams = Readonly<{
     approvedNewDirectoryCreation?: boolean;
     permissionMode?: string;
     permissionModeUpdatedAt?: number;
-    modelSelection?: SessionModelSelectionV1;
+    modelSelection?: SessionModelSelection;
+    approvalProfileId?: string | null;
     spawnNonce?: string;
     replay: ContinueWithReplayReplayParams;
 }>;
@@ -42,18 +50,6 @@ export type ContinueSessionWithReplayDeps = Readonly<{
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
     runReplaySummaryForDialog?: RunReplaySummaryForDialogFn;
 }>;
-
-function parseEnvBoundedInt(
-    name: string,
-    bounds: Readonly<{ min: number; max: number }>,
-    fallback: number | null,
-): number | null {
-    const rawValue = process.env[name];
-    if (typeof rawValue !== 'string' || rawValue.trim().length === 0) return fallback;
-    const parsedValue = Number.parseInt(rawValue, 10);
-    if (!Number.isFinite(parsedValue)) return fallback;
-    return Math.min(bounds.max, Math.max(bounds.min, parsedValue));
-}
 
 export async function continueSessionWithReplay(
     params: ContinueSessionWithReplayParams,
@@ -79,7 +75,7 @@ export async function continueSessionWithReplay(
         };
     }
 
-    const maxTextCharsEnv = parseEnvBoundedInt('HAPPIER_REPLAY_MAX_TEXT_CHARS', { min: 1, max: 50_000 }, null);
+    const maxTextCharsEnv = readReplayTextLimitFromEnv();
     const maxTextChars = maxTextCharsEnv ?? undefined;
 
     if (deps.isCurrent && !await deps.isCurrent()) return { type: 'error',
@@ -93,6 +89,26 @@ export async function continueSessionWithReplay(
         };
     }
 
+    let approvalProfileId = params.approvalProfileId;
+    if (approvalProfileId === undefined) {
+        try {
+            const [sourceSession, currentness] = await Promise.all([
+                fetchSessionByIdCompat({ reason: 'session-replay', token: credentials.token, sessionId: replay.previousSessionId }),
+                readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
+            ]);
+            const metadata = sourceSession && tryDecryptSessionOwnerMetadataView({
+                credentials, rawSession: sourceSession, accountEncryptionMode: currentness.mode,
+            });
+            if (!metadata) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                errorMessage: 'Unable to read source session metadata' };
+            approvalProfileId = readSessionStateFieldFromMetadata(metadata, 'intent.approvalProfileId') ?? null;
+        } catch (error) {
+            if (isAuthenticationError(error)) throw error;
+            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+                errorMessage: error instanceof Error ? error.message : 'Failed to load source session' };
+        }
+    }
+
     const replayStrategy =
         (replay.strategy ?? 'recent_messages') === 'summary_plus_recent' ? 'summary_plus_recent' : 'recent_messages';
 
@@ -102,6 +118,7 @@ export async function continueSessionWithReplay(
         source: {
             sourceSessionId: replay.previousSessionId,
             forkPoint: { type: 'latest' },
+            continuation: true,
         },
         agentHintAgentId: resolvedBackend.agentHintAgentId,
         strategy: replayStrategy,
@@ -119,6 +136,7 @@ export async function continueSessionWithReplay(
             type: 'error',
             errorCode: recipeResult.errorCode,
             errorMessage: recipeResult.errorMessage,
+            ...(recipeResult.errorDetail ? { errorDetail: recipeResult.errorDetail } : {}),
         };
     }
     const recipe = recipeResult.recipe;
@@ -163,6 +181,7 @@ export async function continueSessionWithReplay(
             directory,
             backendTarget: resolvedBackend.backendTargetV2,
             spawnNonce: replaySpawnNonce,
+            approvalProfileId,
             ...(typeof approvedNewDirectoryCreation === 'boolean' ? { approvedNewDirectoryCreation } : {}),
             ...(normalizedPermissionMode ? { permissionMode: normalizedPermissionMode } : {}),
             ...(typeof normalizedPermissionModeUpdatedAt === 'number'

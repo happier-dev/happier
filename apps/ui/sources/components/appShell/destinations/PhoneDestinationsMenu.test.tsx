@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 // The harness installs the server socket boundary as it loads: import it before any runtime module.
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
-import { createSessionListRenderableSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture, createSessionViewerFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act } from 'react-test-renderer';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -12,13 +13,15 @@ import { PluginPageLaunchInputScope } from '@/components/plugins/pages/pluginPag
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { readHitFrameReach } from '@/dev/testkit/harness/hitFrameReach';
-import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
-import { NavigationSurfacePlacementsV1Schema, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/mobileSurfacePinning';
+import { t } from '@/text';
+import { NavigationSurfacePlacementsV1Schema, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/navigationPlacement';
+import type { NavigationPlacementItem } from '@/components/ui/navigation/NavigationPlacementCustomizer';
 
 const routeState = vi.hoisted(() => ({ push: vi.fn(), pathname: '/' }));
 const openUniversalSearch = vi.hoisted(() => vi.fn());
+const mainTabPress = vi.hoisted(() => vi.fn());
 const surfaceState = vi.hoisted(() => ({
     platformOS: 'web' as 'web' | 'ios' | 'android',
     isTablet: false,
@@ -28,7 +31,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
         pathname: () => routeState.pathname,
-        router: { push: (href: unknown) => routeState.push(href) },
+        router: { push: (href: unknown) => routeState.push(href), navigate: (href: unknown) => routeState.push(href) },
     }).module;
 });
 vi.mock('@/text', async () => {
@@ -55,11 +58,15 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
-const runtime = installSessionPaneRuntimeTestHarness({ scopeId: 'app' });
+// The Home's real feature answer, through the transport boundary: Search and Bots are catalog destinations only when it enables them.
+const runtime = installSessionPaneRuntimeTestHarness({
+    scopeId: 'app',
+    features: () => createRootLayoutFeaturesResponse({ features: { search: { enabled: true }, bots: { enabled: true } } }),
+});
 let projection: PluginUiProjectionModel;
 
 function placement(localId: string, container: 'appPage' | 'rightSidebarTab',
-    extra: Partial<Pick<PluginPage, 'requestedPlacement' | 'disabledReason'>> = {}): PluginUiSurfacePlacementProjection {
+    extra: Partial<Pick<PluginPage, 'requestedPlacement' | 'disabledReason' | 'badge'>> = {}): PluginUiSurfacePlacementProjection {
     const pluginId = container === 'rightSidebarTab' ? 'acme.review' : `acme.${localId}`;
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId, destinationId: localId, rendererId: localId, container, target: { kind: 'app' },
@@ -69,7 +76,8 @@ function placement(localId: string, container: 'appPage' | 'rightSidebarTab',
         id: `surfacePlacement:${pluginId}:${localId}`, pluginId, occurrenceId: `${pluginId}-occurrence`,
         contributionKind: 'surfacePlacement', descriptorId: localId, binding, target: { kind: 'app' },
         renderer: { kind: 'host', rendererId: localId },
-        display: { developerFallback: localId, ...(extra.requestedPlacement ? { placement: extra.requestedPlacement } : {}) },
+        display: { developerFallback: localId, ...(extra.requestedPlacement ? { placement: extra.requestedPlacement } : {}),
+            ...(extra.badge ? { badge: extra.badge } : {}) },
         availability: extra.disabledReason
             ? { state: 'disabled', reason: extra.disabledReason, diagnostics: [] }
             : { state: 'available', reason: 'available', diagnostics: [] },
@@ -77,10 +85,11 @@ function placement(localId: string, container: 'appPage' | 'rightSidebarTab',
         ...(container === 'rightSidebarTab' ? { rightSidebar: { tabId: localId, scopes: ['app'] } } : {}),
     };
 }
-function page(localId: string, extra: Partial<Pick<PluginPage, 'requestedPlacement' | 'disabledReason'>> = {}) {
+function page(localId: string, extra: Partial<Pick<PluginPage, 'requestedPlacement' | 'disabledReason' | 'badge'>> = {}) {
     return placement(localId, 'appPage', extra);
 }
-const reviewTab = placement('review-panel', 'rightSidebarTab');
+const RAIL = { requestedPlacement: { kind: 'rail' } } as const;
+const reviewTab = placement('review-panel', 'rightSidebarTab', RAIL);
 
 function setCatalog(input: Readonly<{
     pages?: readonly PluginUiSurfacePlacementProjection[];
@@ -92,7 +101,7 @@ function setCatalog(input: Readonly<{
     projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
         surfacePlacementsById: Object.fromEntries(placements.map(entry => [entry.id, entry])) };
     storage.setState({
-        settings: { ...storage.getState().settings, sessionListDensity: 'narrow',
+        settings: { ...storage.getState().settings,
             featureToggles: { ...storage.getState().settings.featureToggles, 'sessions.direct': input.externalSessions ?? true } },
         localSettings: { ...storage.getState().localSettings,
             navigationSurfacePlacementsV1: NavigationSurfacePlacementsV1Schema.parse(input.navigationPlacements ?? {}) },
@@ -105,9 +114,9 @@ function Wrapper({ children }: React.PropsWithChildren) {
         accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
         reloadConnectedAccountProjection: () => {},
     }}><PluginPageLaunchInputScope target={{ kind: 'app' }} pluginUiProjection={projection}>
-        <UniversalSearchRuntimeProvider value={{ open: openUniversalSearch, buildCommands: () => [] }}>
+        <InboxSummaryProvider><UniversalSearchRuntimeProvider value={{ open: openUniversalSearch, buildCommands: () => [] }}>
             {children}
-        </UniversalSearchRuntimeProvider>
+        </UniversalSearchRuntimeProvider></InboxSummaryProvider>
     </PluginPageLaunchInputScope></AppShellPluginUiProjectionValueProvider></runtime.Wrapper>;
 }
 async function render(element: React.ReactElement) {
@@ -130,8 +139,14 @@ async function select(screen: Screen, testID: string) {
     await act(async () => { menuOf(screen).props.onSelect(item.id); });
 }
 async function renderMenu() {
-    const { PhoneDestinationsMenu } = await import('./PhoneDestinationsMenu');
-    return render(<PhoneDestinationsMenu />);
+    const { PhoneMainAppTabBar, usePhoneDestinationsMore } = await import('./PhoneDestinationsMenu');
+    // Native UIKit keeps its own bar; this public hook supplies the same More menu.
+    function NativeMore() {
+        return usePhoneDestinationsMore({ native: true }).menu;
+    }
+    return render(surfaceState.platformOS === 'web'
+        ? <PhoneMainAppTabBar activeTab="sessions" onTabPress={mainTabPress} />
+        : <NativeMore />);
 }
 
 describe('PhoneDestinationsMenu', () => {
@@ -145,72 +160,208 @@ describe('PhoneDestinationsMenu', () => {
         setCatalog({ pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } })] });
     });
 
-    // The trigger is the last glyph of the phone header, 2 px after View options (or Activity): a finger's
-    // hit area splits that gap instead of reaching 6 px into the neighbour, and keeps its reach at the edge.
-    it('keeps the trigger hit area off the header glyph beside it', async () => {
-        const { PhoneDestinationsMenu } = await import('./PhoneDestinationsMenu');
-        const screen = await render(
-            <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
-                <PhoneDestinationsMenu />
-            </HappierUiPlatformProvider>,
-        );
-        const reach = readHitFrameReach(screen.findByTestId('phone-launcher-button')!);
-        expect(reach?.left).toBe(1);
-        expect(reach?.right).toBeGreaterThanOrEqual(6);
+    it('preserves Bots attention and static plugin badges when placed on the native bar', async () => {
+        surfaceState.platformOS = 'ios';
+        setCatalog({ pages: [page('notes', { ...RAIL, badge: { label: 'Ready', tone: 'success' } })],
+            navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { bots: 'pinned', 'plugin:acme.notes:notes': 'pinned' } } } });
+        const bot = createSessionListRenderableSessionFixture({ id: 'needs-person',
+            metadata: { path: '/repo', bot: { kind: 'bot' } },
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true,
+                reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
+        });
+        storage.setState({ sessionListBotRowsByServerId: { [runtime.serverId]: { [bot.id]: bot } } });
+        const { SystemMobileBottomChrome } = await import('@/components/navigation/mobile/chrome/SystemMobileBottomChrome');
+        const { SystemTabBar } = await import('@/components/navigation/mobile/chrome/SystemTabBar');
+        const screen = await render(<SystemMobileBottomChrome hidden={false} model={{ kind: 'mainAppTabs',
+            props: { activeTab: 'sessions', onTabPress: () => {} } }} />);
+        const nativeItems = () => screen.findByType(SystemTabBar).props.items;
+        expect(nativeItems().find((item: { id: string }) => item.id === 'bots')).toMatchObject({ badge: '' });
+        expect(nativeItems().find((item: { id: string }) => item.id === 'plugin:acme.notes:notes')).toMatchObject({ badge: 'Ready' });
+        await act(async () => storage.setState({ sessionListBotRowsByServerId: {} }));
+        expect(nativeItems().find((item: { id: string }) => item.id === 'bots').badge).toBeUndefined();
+    });
+
+    // The trigger is the tab bar's last slot, named More, so the menu rises from it and ends at its edge.
+    it('is the tab bar More: named More and rising from its slot', async () => {
+        const screen = await renderMenu();
+        expect(screen.findByTestId('phone-launcher-button')!.props.accessibilityLabel).toBe(t('common.more'));
+        expect(menuOf(screen).props.placement).toBe('top');
+        expect(menuOf(screen).props.popoverAnchorAlign).toBe('end');
     });
 
     it("leads with the app's own shortcuts and keeps plugin destinations under the hairline, then Customize", async () => {
         setCatalog({
-            pages: [page('log', { requestedPlacement: { kind: 'column', column: 'sessions' } }), page('board')],
+            // `quiet` asks for no placement: contextual (owner Q3), so it waits in Customize, not here.
+            pages: [page('log', { requestedPlacement: { kind: 'column', column: 'sessions' } }), page('board', RAIL), page('quiet')],
             tabs: [reviewTab],
         });
         const menu = await renderMenu();
-        expect(groups(menu)).toEqual({
-            pinned: [
-                'sessions-search-all-button',
-                'compact-app-destination:workflows',
-                'compact-app-destination:artifacts',
-                'compact-app-destination:bots',
-            ],
+        // Pinned holds the bar's own tabs here (nothing else is pinned); the rest of More is unchanged.
+        const { onBar, ...sections } = groups(menu);
+        expect(onBar?.every(id => id.startsWith('phone-launcher-main:'))).toBe(true);
+        expect(sections).toEqual({
+            // Home leads More. Other destinations remain in More until the person places them on Bar.
+            home: ['phone-launcher-home'],
             more: [
+                'sessions-search-all-button',
+                'compact-app-destination:bots',
+                'compact-app-destination:friends',
+                'compact-app-destination:artifacts',
                 'compact-app-destination:boards',
                 'external-sessions-browse-button',
                 'compact-app-destination:plugin:acme.log:log',
                 'compact-app-destination:plugins',
                 'compact-app-destination:plugin:acme.board:board',
                 'compact-app-destination:rightSidebarTab:plugin:acme.review:review-panel',
+                // Settings is a main screen (owner 11-10): in More until it is pinned.
+                'compact-app-destination:settings',
             ],
             customize: ['phone-launcher-customize'],
+            recovery: ['plugin-app-pages-menu'],
         });
         expect(menuOf(menu).props.separateCategories).toBe(true);
     });
 
+    // UI refinements 11-07: every bar's held tab opens the one placement menu; a fixed tab can only Customize.
+    it('opens the placement menu from a held destination on the bar, and bar-or-More from a main tab', async () => {
+        surfaceState.platformOS = 'web';
+        // An open web popover listens for window resizes; this suite has no DOM.
+        vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { artifacts: 'pinned' } } } });
+        const screen = await renderMenu();
+        const tabMenu = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'phone-launcher-tab-menu');
+        await act(async () => { screen.findHostByTestId('tabbar-tab-artifacts')?.props.onLongPress(); });
+        expect(tabMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual(['pinned', 'overflow', 'hidden', 'customize']);
+        await act(async () => { tabMenu()?.props.onOpenChange(false); });
+        await act(async () => { screen.findHostByTestId('tabbar-tab-sessions')?.props.onLongPress(); });
+        // A main tab moves between the bar and More; it is never hidden.
+        expect(tabMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual(['pinned', 'overflow', 'hidden', 'customize']);
+        expect(tabMenu()?.props.items.find((item: { id: string }) => item.id === 'hidden')?.disabled).toBe(true);
+    });
+
     it("honours the launcher's own placements, never the desktop rail's", async () => {
+        surfaceState.platformOS = 'web';
         setCatalog({
             pages: [page('board')],
             navigationPlacements: {
                 phoneLauncher: { orderedIds: [], placements: { 'plugin:acme.board:board': 'pinned', boards: 'hidden', artifacts: 'overflow' } },
-                appRail: { orderedIds: [], placements: { workflows: 'hidden' } },
+                appRail: { orderedIds: [], placements: { friends: 'hidden' } },
             },
         });
         const menu = await renderMenu();
-        const { pinned = [], more = [] } = groups(menu);
-        expect(pinned).toContain('compact-app-destination:plugin:acme.board:board');
-        expect(pinned).toContain('compact-app-destination:workflows');
+        const { more = [] } = groups(menu);
+        expect(menu.findHostByTestId('tabbar-tab-plugin:acme.board:board')).not.toBeNull();
+        expect(more).not.toContain('compact-app-destination:plugin:acme.board:board');
+        expect(more).toContain('compact-app-destination:friends');
         expect(more).toContain('compact-app-destination:artifacts');
-        expect([...pinned, ...more]).not.toContain('compact-app-destination:boards');
+        expect(more).not.toContain('compact-app-destination:boards');
+    });
+
+    // Owner 11-10: after pinning, More still reaches what is on the bar, last, under "Pinned", to open or unpin.
+    it('lists what is on the bar last, under Pinned, each with its pin to take it off', async () => {
+        vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { artifacts: 'pinned' } } } });
+        const menu = await renderMenu();
+        const sections = groups(menu);
+        expect(Object.keys(sections)).toEqual(['home', 'more', 'onBar', 'customize']);
+        // The bar's own tabs lead Pinned (open only: they are the fixed tabs), then what the person pinned.
+        expect(sections.onBar?.[0]).toBe('phone-launcher-main:sessions');
+        expect(sections.onBar?.at(-1)).toBe('compact-app-destination:artifacts');
+        expect(sections.more).not.toContain('compact-app-destination:artifacts');
+        expect(menuOf(menu).props.categoryTitles).toEqual({ onBar: t('phoneNav.bar.pinnedSection') });
+        await act(async () => { menuOf(menu).props.onOpenChange(true); });
+        expect(menu.findHostByTestId('phone-launcher-pin:artifacts')?.props.accessibilityState?.checked).toBe(true);
+        expect(menu.findHostByTestId('phone-launcher-pin:friends')?.props.accessibilityState?.checked).toBe(false);
+        // The bar's own tabs are placements like any other: their pin takes them off the bar (owner 11-10).
+        expect(menu.findHostByTestId('phone-launcher-pin:tab:sessions')?.props.accessibilityState?.checked).toBe(true);
+        await select(menu, 'compact-app-destination:artifacts');
+        expect(routeState.push).toHaveBeenLastCalledWith('/artifacts');
+        mainTabPress.mockReset();
+        await select(menu, 'phone-launcher-main:sessions');
+        expect(mainTabPress).toHaveBeenCalledWith('sessions');
+    });
+
+    it('takes a main tab off the bar into More, where it still opens', async () => {
+        setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { 'tab:projects': 'overflow' } } } });
+        const menu = await renderMenu();
+        expect(menu.findHostByTestId('tabbar-tab-projects')).toBeNull();
+        expect(menu.findHostByTestId('tabbar-tab-sessions')).not.toBeNull();
+        expect(groups(menu).more).toContain('phone-launcher-main:projects');
+        expect(groups(menu).onBar).not.toContain('phone-launcher-main:projects');
+        mainTabPress.mockReset();
+        await select(menu, 'phone-launcher-main:projects');
+        expect(mainTabPress).toHaveBeenCalledWith('projects');
+    });
+
+    it('rides an open main tab from More on the bar just before More, after the kept destinations (owner 11-10)', async () => {
+        // One visitor rule for every phone bar: the open item that is not on the bar rides it last, never its
+        // old home slot (device 11-11: unpinned Projects came back second).
+        setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: {
+            'tab:projects': 'overflow', artifacts: 'pinned',
+        } } } });
+        const { PhoneMainAppTabBar } = await import('./PhoneDestinationsMenu');
+        const { CockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/CockpitTabBar');
+        const bar = await render(<PhoneMainAppTabBar activeTab="projects" onTabPress={mainTabPress} />);
+        const ids = (bar.findByType(CockpitTabBar as React.ComponentType).props.tabs as readonly { id: string }[]).map(tab => tab.id);
+        expect(ids).toEqual(['sessions', 'inbox', 'workflows', 'artifacts', 'projects']);
+    });
+
+    it('shows the open destination from More on the bar just before More, which stays More', async () => {
+        routeState.pathname = '/artifacts';
+        setCatalog({ pages: [] });
+        const menu = await renderMenu();
+        expect(menu.findHostByTestId('tabbar-tab-artifacts')).not.toBeNull();
+        expect(menu.findByTestId('phone-launcher-button')!.props.accessibilityLabel).toBe(t('common.more'));
+        expect(groups(menu).more).toContain('compact-app-destination:artifacts');
+    });
+
+    it.each([
+        { surface: 'phone', os: 'ios' },
+        { surface: 'phone', os: 'android' },
+        { surface: 'column', os: 'web' },
+    ] as const)('recovers hidden and unavailable plugin pages through $surface on $os without rewriting placement or guessing routes', async ({ surface, os }) => {
+        surfaceState.platformOS = os;
+        const preferences = {
+            phoneLauncher: { orderedIds: [], placements: { 'plugin:acme.notes:notes': 'hidden' as const } },
+        };
+        setCatalog({
+            pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } }),
+                page('offline', { disabledReason: 'feature_disabled' })],
+            tabs: [reviewTab],
+            navigationPlacements: preferences,
+        });
+        const { PluginAppPagesMenu } = await import('./PluginAppPagesMenu');
+        const menu = surface === 'phone' ? await renderMenu() : await render(<PluginAppPagesMenu />);
+        if (surface === 'phone') expect(itemFor(menu, 'compact-app-destination:plugin:acme.notes:notes')).toBeUndefined();
+        const recoveryItems = surface === 'phone' ? itemFor(menu, 'plugin-app-pages-menu')?.submenu?.items : items(menu);
+        expect(recoveryItems?.map(item => item.id)).toEqual([
+            'plugin:acme.notes:notes', 'plugin:acme.offline:offline',
+        ]);
+        expect(recoveryItems?.find(item => item.id === 'plugin:acme.offline:offline')?.disabled).not.toBe(true);
+        await act(async () => { menuOf(menu).props.onSelect('plugin:acme.offline:offline'); });
+        await act(async () => { menuOf(menu).props.onSelect('plugin:acme.notes:notes'); });
+        expect(routeState.push.mock.calls.map(([href]) => href)).toEqual([
+            '/plugins/acme.offline/offline', '/plugins/acme.notes/notes',
+        ]);
+        if (surface === 'phone') expect(itemFor(menu, 'compact-app-destination:rightSidebarTab:plugin:acme.review:review-panel')?.disabled).toBe(false);
+        expect(storage.getState().localSettings.navigationSurfacePlacementsV1).toEqual(
+            NavigationSurfacePlacementsV1Schema.parse(preferences),
+        );
     });
 
     it('names why a pinned destination is unavailable, and dims an unavailable one in More without repeating it', async () => {
+        surfaceState.platformOS = 'web';
         setCatalog({
-            pages: [page('pinned', { disabledReason: 'feature_disabled' }), page('later', { disabledReason: 'feature_disabled' })],
+            pages: [page('pinned', { ...RAIL, disabledReason: 'feature_disabled' }), page('later', { ...RAIL, disabledReason: 'feature_disabled' })],
             navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { 'plugin:acme.pinned:pinned': 'pinned' } } },
         });
         const menu = await renderMenu();
-        const pinned = itemFor(menu, 'compact-app-destination:plugin:acme.pinned:pinned');
-        expect(pinned?.disabled).toBe(true);
-        expect(pinned?.subtitle).toEqual(expect.any(String));
-        expect(pinned?.subtitle).not.toBe('feature_disabled');
+        const pinned = menu.findHostByTestId('tabbar-tab-plugin:acme.pinned:pinned');
+        expect(pinned?.props.disabled).toBe(true);
+        expect(pinned?.props.accessibilityHint).toEqual(expect.any(String));
+        expect(pinned?.props.accessibilityHint).not.toBe('feature_disabled');
         const later = itemFor(menu, 'compact-app-destination:plugin:acme.later:later');
         expect(later?.disabled).toBe(true);
         expect(later?.subtitle).toBeUndefined();
@@ -230,6 +381,29 @@ describe('PhoneDestinationsMenu', () => {
         expect(routeState.push.mock.calls.map(([href]) => href)).toEqual(['/plugins', '/plugins/acme.notes/notes']);
     });
 
+    it('puts Settings on the custom bar when pinned and opens its catalog destination', async () => {
+        setCatalog({ pages: [], navigationPlacements: {
+            phoneLauncher: { orderedIds: [], placements: { settings: 'pinned' } },
+        } });
+        const screen = await renderMenu();
+        const settings = screen.findHostByTestId('tabbar-tab-settings');
+        expect(settings).not.toBeNull();
+        expect(itemFor(screen, 'compact-app-destination:settings')?.category).toBe('onBar');
+        await act(async () => settings?.props.onPress());
+        expect(routeState.push).toHaveBeenLastCalledWith('/settings');
+    });
+
+    it('opens Home as its own page, marked while it is open', async () => {
+        const menu = await renderMenu();
+        expect(itemFor(menu, 'phone-launcher-home')?.checked).toBe(false);
+        await select(menu, 'phone-launcher-home');
+        expect(routeState.push.mock.calls.map(([href]) => href)).toEqual(['/home']);
+
+        routeState.pathname = '/home';
+        const onHome = await renderMenu();
+        expect(itemFor(onHome, 'phone-launcher-home')?.checked).toBe(true);
+    });
+
     it("carries the Bots faces and what needs you on the phone's one Bots entry", async () => {
         // DF-B1: this is the phone's only way to the roster, so it says what the lab's My work entry
         // said (b-rail Ap): a few faces, then what needs you.
@@ -242,6 +416,60 @@ describe('PhoneDestinationsMenu', () => {
         } });
         const menu = await renderMenu();
         expect(itemFor(menu, 'compact-app-destination:bots')?.rightElement).toBeTruthy();
+    });
+
+    // Owner 11-06 (lab mnBots A): a Bot is a bar destination like any other — Bar, More or none — through the
+    // one placement owner; on the bar it is its face with its needs-you dot, and one tap opens its conversation.
+    it('places each Bot on the Bar, in More or nowhere, and opens its conversation from the bar', async () => {
+        vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const botId = (sessionId: string) => `bot:${runtime.serverId}:${sessionId}`;
+        setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: {
+            [botId('gardener')]: 'pinned', [botId('reviewer')]: 'overflow' } } } });
+        const needsYou = createSessionViewerFixture({ attention: { needsAttention: true,
+            reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } });
+        const rows = [
+            createSessionListRenderableSessionFixture({ id: 'gardener', metadata: { path: '/repo', name: 'Gardener', bot: { kind: 'bot' } }, viewer: needsYou }),
+            createSessionListRenderableSessionFixture({ id: 'reviewer', metadata: { path: '/repo', name: 'Reviewer', bot: { kind: 'bot' } } }),
+            createSessionListRenderableSessionFixture({ id: 'triage', metadata: { path: '/repo', name: 'Triage', bot: { kind: 'bot' } } }),
+        ];
+        storage.setState({ sessionListBotRowsByServerId: { [runtime.serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
+        const { CockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/CockpitTabBar');
+        const menu = await renderMenu();
+        const barTab = (id: string) => menu.findByType(CockpitTabBar).props.tabs
+            .find((tab: { id: string }) => tab.id === id) as { label: string; badge?: unknown; icon: unknown } | undefined;
+        // Bar: the Bot rides the bar after the tabs, as its face (not a glyph), with the needs-you dot.
+        expect(barTab(botId('gardener'))).toMatchObject({ label: 'Gardener', badge: { kind: 'attention' } });
+        expect(typeof barTab(botId('gardener'))?.icon).toBe('object');
+        expect(barTab(botId('reviewer'))).toBeUndefined();
+        expect(barTab(botId('triage'))).toBeUndefined();
+        // More lists the Bot placed in More, and the pinned one under Pinned; a Bot left nowhere is not listed.
+        const sections = groups(menu);
+        expect(sections.more).toContain(`phone-launcher-bot:${botId('reviewer')}`);
+        expect(sections.onBar).toContain(`phone-launcher-bot:${botId('gardener')}`);
+        expect(Object.values(sections).flat()).not.toContain(`phone-launcher-bot:${botId('triage')}`);
+        // One tap on the bar slot opens the Bot's conversation.
+        routeState.push.mockReset();
+        await act(async () => { menu.findHostByTestId(`tabbar-tab-${botId('gardener')}`)?.props.onPress(); });
+        expect(JSON.stringify(routeState.push.mock.calls.at(-1))).toContain('gardener');
+        // The same customizer lists every Bot beside the other destinations, each Bar, More or none.
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show');
+        onTestFinished(() => { show.mockRestore(); });
+        await select(menu, 'phone-launcher-customize');
+        await vi.waitFor(() => expect(show).toHaveBeenCalled());
+        const { NavigationPlacementCustomizer } = await import('@/components/ui/navigation/NavigationPlacementCustomizer');
+        const shown = show.mock.calls.at(-1)?.[0];
+        expect(shown?.component).toBe(NavigationPlacementCustomizer);
+        const customizable: readonly NavigationPlacementItem[] = shown?.props?.items ?? [];
+        const ids = customizable.map(item => item.id);
+        expect(customizable.filter(item => item.id.startsWith('bot:'))).toEqual([
+            expect.objectContaining({ id: botId('gardener'), title: 'Gardener', defaultPlacement: 'hidden' }),
+            expect.objectContaining({ id: botId('reviewer'), title: 'Reviewer', defaultPlacement: 'hidden' }),
+            expect.objectContaining({ id: botId('triage'), title: 'Triage', defaultPlacement: 'hidden' }),
+        ]);
+        // Each Bot follows the Bots roster entry.
+        expect(ids.indexOf(botId('gardener'))).toBe(ids.indexOf('bots') + 1);
     });
 
     it('keeps a destination whose rail icon is hidden reachable from the phone', async () => {

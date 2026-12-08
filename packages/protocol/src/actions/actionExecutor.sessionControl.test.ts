@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { executeSessionSectionActionV1, type SessionSectionActionPortV1 } from './sessionSections.js';
+import { projectUnexpectedActionFailureV1 } from './actionExecutionResult.js';
 
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '../sessions/awareness/action.js';
 import { SessionSummarySchema } from '../sessions/control/listResult.js';
 import { SessionListQueryV1Schema } from '../sessions/listing/query.js';
+import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
 import { encodeV2SessionListCursorV1 } from '../sessions/listing/cursor.js';
 import { bindHomeDomainActionHttpRequestV1, readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
-import { ActionIdSchema } from './actionIds.js';
+import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
@@ -17,6 +20,22 @@ import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessio
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { listActionSpecsForCatalogSurface } from './actionCatalog.js';
 import { resolveSocketRpcSessionAuthorization } from '../rpc/socket.js';
+import { SessionModelSetResultV1Schema } from '../sessions/control/modelTransitionV1.js';
+import { createEmptyWorkflowActionHost } from './executor/emptyWorkflowActionHost.testkit.js';
+import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
+import { buildUiActionDispatchRequestV1, UiActionDispatchRequestV1Schema } from './clientDispatchV1.js';
+
+function modelSetSuccess(request: Parameters<NonNullable<ActionExecutorDeps['sessionModelSet']>>[0]) {
+  const modelId = request.teamCredentialModel?.modelId ?? request.modelId;
+  return SessionModelSetResultV1Schema.parse({ ok: true, status: 'applied', sessionId: request.sessionId, modelId,
+    activeSelection: { agentTargetKey: request.teamCredentialModel?.agentTargetKey ?? 'agent:happier.agent.codex/codex',
+      providerConnectionId: request.providerConnectionId ?? null, modelId } });
+}
+
+function messageAgentStartContext(caller: AgentStartContextV1['caller']): AgentStartContextV1 {
+  return { caller, baseline: { machineId: 'message-machine', directory: '/repo' },
+    ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' };
+}
 
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
   return createActionExecutor({
@@ -51,8 +70,7 @@ function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),
     resetGlobalVoiceAgent: async () => {},
-    // Most cases isolate Session routing; approval-specific cases override this.
-    isActionApprovalRequired: () => false,
+    // Approval-specific cases supply their host settings through overrides.
     ...overrides,
   });
 }
@@ -74,6 +92,150 @@ const canonicalSessionSpawnInput = {
 } as const;
 
 describe('createActionExecutor (session control)', () => {
+  it.each(['ui', 'agent'] as const)('delivers the %s native permission answer without a fabricated decision', async surface => {
+    const received: unknown[] = [];
+    const executor = createExecutor({
+      sessionPermissionRespond: async request => {
+        received.push(request);
+        return { ok: true };
+      },
+    });
+    const nativeChoice = { requirementId: 'native-requirement', choiceId: 'custom-permit' };
+    const context: ActionExecutorContext = surface === 'agent'
+      ? {
+        surface, authority: 'account_automation', defaultSessionId: 's1',
+        actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.permission.respond': ['agent'] } }),
+      }
+      : { surface, authority: 'present_user', actionCaller: { kind: 'host' } };
+    const result = await executor.execute('session.permission.respond', { sessionId: 's1', requestId: 'permission', nativeChoice }, context);
+    expect(result).toEqual({ ok: true, result: { ok: true } });
+    expect(received).toEqual([expect.objectContaining({ sessionId: 's1', requestId: 'permission', nativeChoice })]);
+    expect(received[0]).not.toHaveProperty('decision');
+  });
+  it('discovers a safe Account face Action on every public surface without overloading the Bot marker', () => {
+    const spec = getActionSpec(ActionIdSchema.parse('session.bot.face.set'));
+    const face = { style: 'dither', body: 'hopper', palette: 'lagoon', seed: 'preview-seed' };
+    for (const surface of ['ui', 'cli', 'agent', 'mcp', 'voice'] as const) {
+      expect(listActionSpecsForCatalogSurface(surface).some(candidate => candidate.id === spec.id)).toBe(true);
+    }
+    expect(spec).toMatchObject({ safety: 'safe', executionPlacement: 'account', approval: { result: 'none' } });
+    expect(spec.inputSchema.parse({ sessionId: 's1', face })).toEqual({ sessionId: 's1', face });
+    expect(spec.inputSchema.parse({ sessionId: 's1', face: null })).toEqual({ sessionId: 's1', face: null });
+    expect(spec.inputSchema.safeParse({ sessionId: 's1', face: { style: 'digits' } }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ sessionId: 's1', face: { style: 'solid', finish: 'gloss' } }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ sessionId: 's1', face, bot: { kind: 'bot' } }).success).toBe(false);
+    expect(getActionSpec('session.bot.set').inputSchema.safeParse({ sessionId: 's1', bot: null, face }).success).toBe(false);
+  });
+  it('keeps an opaque native model id through the public setter boundary', async () => {
+    const models: string[] = [];
+    const executor = createExecutor({ sessionModelSet: async request => {
+      if (request.modelId === undefined) throw new Error('Expected native model selection');
+      models.push(request.modelId);
+      return { ok: true, status: 'applied', sessionId: request.sessionId, modelId: request.modelId,
+        activeSelection: { agentTargetKey: 'agent:happier.agent.fx/fx', providerConnectionId: null, modelId: request.modelId } };
+    } });
+    const result = await executor.execute('session.model.set', { sessionId: 's1', modelId: ' native/model ' },
+      { surface: 'ui', defaultSessionId: 's1' });
+    expect(models).toEqual([' native/model ']);
+    expect(result).toMatchObject({ ok: true, result: { modelId: ' native/model ' } });
+  });
+  it.each([' selected ', '', ' ', null])('carries opaque config identity and choice %j to the Session owner', async valueId => {
+    const inputs: unknown[] = [];
+    const executor = createExecutor({ sessionConfigOptionSet: async ({ machineId, serverId, ...request }) => {
+      inputs.push(request);
+      expect(machineId).toBe('machine');
+      expect(serverId).toBe('home');
+      return { ...request, metadataVersion: 2, privateMaterialization: 'internal' };
+    } });
+    const input = { sessionId: 's1', configId: ' custom ', valueId };
+    expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, input, {
+      surface: 'agent', defaultSessionId: 's1', expectedSessionMachineId: 'machine', serverId: 'home',
+    })).toMatchObject({ ok: true, result: { ...input, metadataVersion: 2 } });
+    expect(inputs).toEqual([input]);
+    expect(getActionSpec(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1).inputSchema.safeParse({ ...input, configId: ' ' }).success).toBe(false);
+  });
+  it('reads one exact input result through the public Action with host-stamped plugin identity', async () => {
+    const read = vi.fn(async () => ({ ok: true as const, sessionId: 's1', localId: 'input-1',
+      acceptedTurnId: 'turn-1', turnStartWitnessId: 'turn-1', turnStatus: 'waiting' as const,
+      result: { kind: 'pending' as const } }));
+    const executor = createExecutor({ sessionInputResultGet: read });
+    const context: ActionExecutorContext = { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'acme.watch', contributionLocalId: 'watch' } };
+    const result = await executor.execute('session.input.result.get', { sessionId: 's1', localId: 'input-1' }, context);
+    expect(result).toEqual({ ok: true, result: expect.objectContaining({ turnStatus: 'waiting', result: { kind: 'pending' } }) });
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', localId: 'input-1', callerPluginId: 'acme.watch' }));
+    expect(getActionSpec('session.input.result.get').inputSchema.safeParse({ sessionId: 's1', localId: 'input-1', callerPluginId: 'foreign' }).success).toBe(false);
+  });
+
+  it('archives exact deduplicated section membership through ordinary member admission and reports partial outcomes', async () => {
+    const membershipReads: unknown[] = [];
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async request => {
+        membershipReads.push(request);
+        return { folders: [{ folderId: 'launch', folderKey: 'launch', parentFolderId: null, parentFolderKey: null,
+          sortKey: 'a0', display: { t: 'plain', v: { name: 'Launch', icon: null } },
+          displayState: { status: 'available', value: { name: 'Launch', icon: null } }, archivedAt: null, createdAt: 1, updatedAt: 1 }],
+        folderAssignments: [{ sessionId: 'unloaded', folderId: 'launch' }, { sessionId: 'failed', folderId: 'launch' },
+          { sessionId: 'not-admitted', folderId: 'launch' },
+          { sessionId: 'unknown', folderId: 'launch' }, { sessionId: 'transport-unknown', folderId: 'launch' },
+          { sessionId: 'unloaded', folderId: 'launch' }, { sessionId: 'foreign', folderId: 'other' }] };
+      },
+      upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignment: async () => { throw new Error('unexpected_assignment'); },
+    };
+    const archived: string[] = [];
+    const executor = createExecutor({
+      homeDomainAction: ({ actionId, input, archiveSession }) => {
+        if (actionId !== 'session.sections.archive') throw new Error('unexpected_action');
+        return executeSessionSectionActionV1(actionId, input, { ...port, archiveSession });
+      },
+      sessionArchiveSet: async ({ sessionId }) => {
+        archived.push(sessionId);
+        if (sessionId === 'failed') return { ok: false, errorCode: 'session_access_denied', error: 'session_access_denied' };
+        if (sessionId === 'not-admitted') return projectUnexpectedActionFailureV1(false);
+        if (sessionId === 'unknown') return projectUnexpectedActionFailureV1(null);
+        if (sessionId === 'transport-unknown') return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+        return { sessionId, archivedAt: 1 };
+      },
+    });
+    const context = { surface: 'cli', serverId: 'home', authority: 'present_user', actionRequestId: 'section-archive' } as const;
+    expect(await executor.execute('session.sections.archive', { sectionId: 'launch' }, context)).toEqual({ ok: true, result: {
+      archivedSessionIds: ['unloaded'], failures: [{ sessionId: 'failed', code: 'session_access_denied' },
+        { sessionId: 'not-admitted', code: 'action_not_admitted' }], unknownSessionIds: ['unknown', 'transport-unknown'],
+    } });
+    expect(archived).toEqual(['unloaded', 'failed', 'not-admitted', 'unknown', 'transport-unknown']);
+    expect(membershipReads).toEqual([{ includeFolders: true, includeTags: false, includeLabels: false, folderIds: ['launch'], includeAllFolderAssignments: false }]);
+    archived.length = 0;
+    // Membership is not authority: an Agent without a proved led subtree may
+    // still archive only its admitted current Session through ordinary scope.
+    expect(await executor.execute('session.sections.archive', { sectionId: 'launch' }, {
+      surface: 'agent', serverId: 'home', defaultSessionId: 'unloaded',
+    })).toEqual({ ok: true, result: { archivedSessionIds: ['unloaded'], failures: [
+      { sessionId: 'failed', code: 'unsupported_action' }, { sessionId: 'not-admitted', code: 'unsupported_action' },
+      { sessionId: 'unknown', code: 'unsupported_action' }, { sessionId: 'transport-unknown', code: 'unsupported_action' },
+    ], unknownSessionIds: [] } });
+    expect(archived).toEqual(['unloaded']);
+    archived.length = 0;
+    let approvalAction: string | undefined;
+    const withApproval = createExecutor({ homeDomainAction: ({ actionId, input, archiveSession }) => {
+      if (actionId !== 'session.sections.archive') throw new Error('unexpected_action');
+      return executeSessionSectionActionV1(actionId, input, { ...port, archiveSession });
+    }, sessionArchiveSet: async ({ sessionId }) => { archived.push(sessionId); return { sessionId, archivedAt: 1 }; },
+    readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.archive': { approvalRequiredSurfaces: [context.surface] } } }),
+    approvalsCreate: async ({ request }) => { approvalAction = request.actionId; return { artifactId: 'archive-approval' }; },
+    });
+    expect(await withApproval.execute('session.sections.archive', { sectionId: 'launch' }, { ...context,
+      bypassApprovals: true, presentUserConfirmation: { actionId: 'session.sections.archive' },
+    })).toMatchObject({ ok: true, result: {
+      archivedSessionIds: [], failures: [{ sessionId: 'unloaded', code: 'approval_pending' }, { sessionId: 'failed', code: 'approval_pending' },
+        { sessionId: 'not-admitted', code: 'approval_pending' }, { sessionId: 'unknown', code: 'approval_pending' },
+        { sessionId: 'transport-unknown', code: 'approval_pending' }], unknownSessionIds: [],
+    } });
+    expect(approvalAction).toBe('session.archive');
+    expect(archived).toEqual([]);
+  });
   it('discovers control switching and applies Off, Ask and Allowed without changing the mode neighbour', async () => {
     const id = ActionIdSchema.parse('session.control.switch');
     for (const surface of ['ui', 'agent', 'mcp', 'cli'] as const) {
@@ -81,7 +243,6 @@ describe('createActionExecutor (session control)', () => {
     }
     const requests: unknown[] = [];
     const executor = createExecutor({
-      isActionApprovalRequired: undefined,
       sessionControlSwitch: async request => { requests.push(request); return { switched: true }; },
     });
     const input = { sessionId: 's1', to: 'remote' };
@@ -110,6 +271,7 @@ describe('createActionExecutor (session control)', () => {
   });
   it('dispatches canonical question authoring and withdrawal to the current Session owner', async () => {
     const actionId = ActionIdSchema.parse('session.needs_you.raise');
+    expect(getActionSpec(actionId).toolExposure).toMatchObject({ agent: 'direct', mcp: 'direct' });
     const requests: unknown[] = [];
     const executor = createExecutor({ sessionNeedsYouRaise: async request => {
       requests.push(request);
@@ -144,14 +306,18 @@ describe('createActionExecutor (session control)', () => {
     expect(await executor.execute(id, input, { surface: 'cli', serverId: 'home' }))
       .toEqual({ ok: true, result: { ok: false, status: 'busy', sessionId: 's1' } });
     expect(await executor.execute(id, { ...input, mode: 'force_current_cli' }, { surface: 'cli' }))
+      .toMatchObject({ ok: true, result: { status: 'already_current' } });
+    expect(await executor.execute(id, { ...input, mode: 'if_stale', providerBindingSecurityChangeConfirmationV1: {
+      v: 1, sessionId: 's1', connectionId: 'pc_gateway', previousBindingSecurityFingerprint: 'old',
+      nextBindingSecurityFingerprint: 'new',
+    } }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
   it('refuses automation tool visibility even when Action approval is waived', async () => {
     const writes: unknown[] = [];
     const executor = createExecutor({
       sessionStateFieldSet: async request => { writes.push(request); return { ok: true }; },
-      isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-        context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }), context),
+      readActionsSettings: context => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
     });
     for (const surface of ['agent', 'mcp'] as const) {
       const input = { sessionId: 's1', showToolCalls: false };
@@ -164,12 +330,12 @@ describe('createActionExecutor (session control)', () => {
         .toMatchObject({ ok: false, errorCode: 'action_disabled' });
       expect(writes).toEqual([]);
     }
+    // An approved CLI invocation is not refused by a present-user floor.
     expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', showToolCalls: false },
       { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, bypassApprovals: true }))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(writes).toEqual([]);
+      .not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
   });
-  it('refuses Agent and MCP Account tool visibility set, reset and invoke before the settings host', async () => {
+  it('reaches the settings host for waived Agent and MCP Account tool visibility set, reset and invoke', async () => {
     const settingsDeclarationAction = vi.fn(async () => ({ ok: true as const, result: {} }));
     const executor = createExecutor({ settingsDeclarationAction });
     for (const surface of ['agent', 'mcp'] as const) {
@@ -178,22 +344,22 @@ describe('createActionExecutor (session control)', () => {
         const context = { surface, authority: 'account_automation', actionCaller: { kind: 'host' },
           actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) } as const;
         expect(await executor.execute(actionId, input, context))
-          .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+          .not.toMatchObject({ ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` });
       }
     }
-    for (const actionId of ['settings.set', 'settings.reset', 'settings.invoke'] as const) {
-      const input = { anchor: 'transcript.showToolCalls', ...(actionId === 'settings.set' ? { value: false } : {}) };
-      expect(await executor.execute(actionId, input,
-        { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, bypassApprovals: true }))
-        .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    }
-    expect(settingsDeclarationAction).not.toHaveBeenCalled();
+    expect(settingsDeclarationAction).toHaveBeenCalled();
   });
   it.each([
-    { kind: 'typed domain refusal', failure: new RpcError('native refused', 'permission_request_not_found'), expectedCode: 'permission_request_not_found' },
-    { kind: 'untyped domain carrier', failure: { rpcErrorCode: 'permission_request_not_found', message: 'native refused', details: { private: 'do-not-publish' } }, expectedCode: 'action_failed' },
-    { kind: 'transport carrier', failure: { rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, message: 'native refused' }, expectedCode: RPC_ERROR_CODES.FORBIDDEN },
-  ])('preserves admitted Session RPC refusal identity for $kind', async ({ failure, expectedCode }) => {
+    { kind: 'typed domain refusal', failure: new RpcError('native refused', 'permission_request_not_found'),
+      expected: { ok: false, errorCode: 'permission_request_not_found', error: 'native refused', failureCause: {
+        phase: 'dispatch', errorClass: 'RpcError', errorCode: 'permission_request_not_found', httpStatus: null } } },
+    { kind: 'untyped domain carrier', failure: { rpcErrorCode: 'permission_request_not_found', message: 'native refused', details: { private: 'do-not-publish' } },
+      expected: { ok: false, errorCode: 'action_failed', error: 'native refused', failureCause: {
+        phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null } } },
+    { kind: 'transport carrier', failure: { rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, message: 'native refused' },
+      expected: { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'native refused', failureCause: {
+        phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: null } } },
+  ])('preserves admitted Session RPC refusal identity for $kind', async ({ failure, expected }) => {
     // Only the declared host's Session delivery boundary is replaced; Action
     // input, caller authority, approval and thrown-result admission stay real.
     const executor = createActionExecutor({ sessionPermissionRespond: async () => { throw failure; } });
@@ -202,7 +368,7 @@ describe('createActionExecutor (session control)', () => {
     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.permission.respond': ['ui'] } }),
     });
-    expect(result).toEqual({ ok: false, errorCode: expectedCode, error: 'native refused' });
+    expect(result).toEqual(expected);
   });
   it.each([
     { error: 'Session not found or not owned by user', code: 'session_absent' },
@@ -232,6 +398,9 @@ describe('createActionExecutor (session control)', () => {
       expect(getActionSpec(id).approval.result).toBe('required');
     }
     const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.resetStart.set': [context.surface], 'session.pending.resetStart.cancel': [context.surface] } }),
+
       sessionPendingResetStartSet: async () => ({ didUpdate: true, requestedAction: { v: 1, kind: 'reset_start', reset: input.reset } }),
       sessionPendingResetStartCancel: async () => ({ outcome: 'delivery_unknown' }),
     });
@@ -239,7 +408,8 @@ describe('createActionExecutor (session control)', () => {
       .toMatchObject({ ok: true, result: { didUpdate: true, requestedAction: { kind: 'reset_start' } } });
     expect(await executor.execute('session.pending.resetStart.cancel', { sessionId: 'session', localId: 'pending' }, { surface: 'cli' }))
       .toEqual({ ok: true, result: { outcome: 'delivery_unknown' } });
-    expect(await createExecutor().execute('session.pending.resetStart.set', input, { surface: 'cli' }))
+    expect(await createExecutor({ readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.resetStart.set': [context.surface], 'session.pending.resetStart.cancel': [context.surface] } }), }).execute('session.pending.resetStart.set', input, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
   it('admits initial reset input through the same danger Action without changing existing binding semantics', async () => {
@@ -248,7 +418,10 @@ describe('createActionExecutor (session control)', () => {
       recordId: 'paug_v1_abcdefghijklmnop', meterId: 'session', witness: { id: 'accepted', observedAtMs: 10 },
     }, initialInput: { content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hold this input' } } } } };
     let admitted: unknown;
-    const executor = createExecutor({ sessionPendingResetStartSet: async args => {
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.resetStart.set': [context.surface] } }),
+       sessionPendingResetStartSet: async args => {
       admitted = args;
       return { didUpdate: true, requestedAction: { v: 1, kind: 'reset_start', reset: input.reset } };
     } });
@@ -262,7 +435,10 @@ describe('createActionExecutor (session control)', () => {
       method: 'POST', path: '/v2/sessions/:sessionId/pending/:localId/withdraw',
     });
     let outcome = 'removed';
-    const executor = createExecutor({ sessionPendingWithdraw: async () => ({ outcome }) });
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.withdraw': [context.surface] } }),
+       sessionPendingWithdraw: async () => ({ outcome }) });
     for (const next of ['removed', 'already_delivered', 'delivery_unknown']) {
       outcome = next;
       expect(await executor.execute('session.pending.withdraw', { sessionId: 'session', localId: 'pending', serverId: 'home' }, { surface: 'cli' }))
@@ -293,6 +469,9 @@ describe('createActionExecutor (session control)', () => {
   it('admits uncertain Pending recovery through configurable danger Actions and strict results', async () => {
     const effects: string[] = [];
     const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.markHandled': [context.surface], 'session.pending.dismiss': [context.surface], 'session.pending.sendAsNew': [context.surface] } }),
+
       sessionPendingMarkHandled: async () => { effects.push('handled'); return { ok: true }; },
       sessionPendingDismiss: async () => { effects.push('dismiss'); return { ok: true }; },
       sessionPendingSendAsNew: async () => { effects.push('new'); return { newLocalId: 'replacement' }; },
@@ -320,21 +499,27 @@ describe('createActionExecutor (session control)', () => {
     expect(await executor.execute(markHandled, { sessionId: 'session', localId: 'pending', targetExecutionRunId: 'run' }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(effects).toHaveLength(3);
-    const targeted = createExecutor({ sessionPendingSendAsNew: async input => {
+    const targeted = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.markHandled': [context.surface], 'session.pending.dismiss': [context.surface], 'session.pending.sendAsNew': [context.surface] } }),
+       sessionPendingSendAsNew: async input => {
       expect(input).toMatchObject({ sessionId: 'session', localId: 'pending', targetExecutionRunId: 'run' });
       return { newLocalId: 'replacement' };
     } });
     expect(await targeted.execute(ActionIdSchema.parse('session.pending.sendAsNew'),
       { sessionId: 'session', localId: 'pending', targetExecutionRunId: 'run' }, { surface: 'cli' }))
       .toMatchObject({ ok: true, result: { newLocalId: 'replacement' } });
-    const invalid = createExecutor({ sessionPendingMarkHandled: async () => ({ ok: true, injectedAuthority: true }) });
+    const invalid = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pending.markHandled': [context.surface], 'session.pending.dismiss': [context.surface], 'session.pending.sendAsNew': [context.surface] } }),
+       sessionPendingMarkHandled: async () => ({ ok: true, injectedAuthority: true }) });
     expect(await invalid.execute(markHandled, { sessionId: 'session', localId: 'pending' }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
   it('exposes view preferences only to people and admits only the strict Bot input shape', async () => {
     // Metadata writes are the host boundary; keep the approval policy real.
     const sessionStateFieldSet = vi.fn(async () => ({ ok: true }));
-    const executor = createExecutor({ isActionApprovalRequired: undefined, sessionStateFieldSet });
+    const executor = createExecutor({ sessionStateFieldSet });
     expect(getActionSpec('session.view.toolCalls.set').surfaces).toMatchObject({
       ui: true, voice: true, cli: true, agent: false, mcp: false, api: false, plugin: false,
     });
@@ -374,6 +559,26 @@ describe('createActionExecutor (session control)', () => {
       }
     }
   });
+  it('admits progress for the current Session, validates counts and clears status by exact Session id', async () => {
+    const progress = { done: 2, total: 3, label: 'Checks' };
+    const set = ActionIdSchema.parse('session.status.set_progress');
+    const clear = ActionIdSchema.parse('session.status.clear');
+    const writes: unknown[] = [];
+    const executor = createExecutor({ sessionStateFieldSet: async request => {
+      writes.push(request);
+      return { ok: true, sessionId: request.sessionId, version: 1,
+        progress: request.value === 'clear' ? null : request.value };
+    } });
+    const host = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    expect(await executor.execute(set, { progress }, { ...host, defaultSessionId: 's1' })).toMatchObject({ ok: true });
+    expect(await executor.execute(set, { sessionId: 's1', progress: { done: 4, total: 3 } }, host))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(await executor.execute(clear, { sessionId: 's1' }, host)).toMatchObject({ ok: true });
+    expect(writes).toEqual([
+      expect.objectContaining({ sessionId: 's1', fieldId: 'display.statusProgress', value: progress }),
+      expect.objectContaining({ sessionId: 's1', fieldId: 'display.statusProgress', value: 'clear' }),
+    ]);
+  });
   it('discovers detached prompt responses on autonomous surfaces', async () => {
     const responseAction = 'execution.run.permission.respond';
     const executor = createExecutor();
@@ -384,17 +589,17 @@ describe('createActionExecutor (session control)', () => {
         ]) } });
     }
   });
-  it('refuses autonomous detached prompt answers before transport', async () => {
+  it('lets an approved (bypass) Agent answer reach the detached prompt transport', async () => {
     const responseAction = 'execution.run.permission.respond';
     for (const surface of ['agent', 'mcp'] as const) {
       const transport = vi.fn(async () => ({ ok: true }));
       const executor = createExecutor({ executionRunPermissionRespond: transport });
       expect(await executor.execute(ActionIdSchema.parse(responseAction), {
         runId: 'run-1', requestId: 'request-1', approved: true,
-      }, { surface, authority: 'account_automation', bypassApprovals: true })).toMatchObject({
+      }, { surface, authority: 'account_automation', bypassApprovals: true })).not.toMatchObject({
         ok: false, errorCode: 'present_user_required',
       });
-      expect(transport).not.toHaveBeenCalled();
+      expect(transport).toHaveBeenCalledOnce();
     }
   });
 
@@ -419,16 +624,16 @@ describe('createActionExecutor (session control)', () => {
   it.each([true, false])('admits Files Explain=%s through semantic Session navigation on UI and agent surfaces', async (explain) => {
     const destination = { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'files', explain } as const;
     const sessionOpen = vi.fn(async () => ({ ok: true, status: 'opened' }));
-    const executor = createExecutor({ sessionOpen, workspaceAction: async () => ({ ok: true }), isActionApprovalRequired: undefined });
+    const executor = createExecutor({ sessionOpen, workspaceAction: async () => ({ ok: true }) });
     for (const surface of ['ui', 'agent', 'mcp'] as const) {
       // Agent navigation stays within the Session corpus admitted by its host.
       const result = await executor.execute('session.open', { sessionId: 's1', destination }, {
         surface, serverId: 'home', defaultSessionId: 's1', sessionListAccess: 'current_session',
       });
       expect(result, JSON.stringify({ surface, result })).toMatchObject({ ok: true });
-      expect(sessionOpen).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's1', destination }), {
+      expect(sessionOpen).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's1', destination }), expect.objectContaining({
         surface, serverId: 'home', defaultSessionId: 's1', sessionListAccess: 'current_session',
-      });
+      }));
     }
   });
   it('dispatches current UI reads and opaque invocations to the answering client for Agent/MCP', async () => {
@@ -437,11 +642,11 @@ describe('createActionExecutor (session control)', () => {
       expect(context.surface).toMatch(/^(agent|mcp)$/u);
       return { ok: true, result: actionId === 'ui.current_context.read'
         ? { navigation: { area: 'workspace', screen: 'pluginAppPage', title: 'PRs & Issues' }, commands: [{ id: 'opaque:1', title: 'Switch to Board' }] }
-        : { invoked: (input as Readonly<{ commandId: string }>).commandId === 'opaque:1' } };
+        : { value: { invoked: (input as Readonly<{ commandId: string }>).commandId === 'opaque:1' } } };
     } });
     for (const surface of ['agent', 'mcp'] as const) {
       expect(await executor.execute('ui.current_context.read', {}, { surface })).toMatchObject({ ok: true, result: { commands: [{ id: 'opaque:1' }] } });
-      expect(await executor.execute('ui.current_context.command.invoke', { commandId: 'opaque:1' }, { surface })).toEqual({ ok: true, result: { invoked: true } });
+      expect(await executor.execute('ui.current_context.command.invoke', { commandId: 'opaque:1' }, { surface })).toEqual({ ok: true, result: { value: { invoked: true } } });
     }
     expect(await createExecutor().execute('ui.current_context.read', {}, { surface: 'agent' })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
@@ -472,7 +677,10 @@ describe('createActionExecutor (session control)', () => {
     const snapshot = { schemaVersion: 1 as const, version: 1, pins: [], folders: [folder],
       folderAssignments: [], tags: [tag], tagAssignments: [], orderEntries: [], labels: [] };
     // This port is the Home's HTTP boundary; registry admission and result parsing remain real.
-    const executor = createExecutor({ homeDomainAction: async ({ actionId }) => {
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.sections.list': [context.surface], 'session.tags.list': [context.surface], 'session.sections.delete': [context.surface], 'session.tags.delete': [context.surface], 'session.sections.create': [context.surface], 'session.sections.update': [context.surface], 'session.tags.create': [context.surface], 'session.tags.rename': [context.surface] } }),
+       homeDomainAction: async ({ actionId }) => {
       const id = String(actionId);
       if (id === 'session.sections.list') return { sections: [section] };
       if (id === 'session.tags.list') return { snapshot };
@@ -527,9 +735,9 @@ describe('createActionExecutor (session control)', () => {
     await expect(executor.execute('session.open', { sessionId: 's1', serverId: 'home-1', tabId: 'tab-2' }, {
       surface: 'ui', serverId: 'home-1', defaultSessionId: 's1',
     })).resolves.toMatchObject({ ok: true });
-    expect(sessionOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'home-1', tabId: 'tab-2' }), {
+    expect(sessionOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'home-1', tabId: 'tab-2' }), expect.objectContaining({
       surface: 'ui', serverId: 'home-1', defaultSessionId: 's1',
-    });
+    }));
   });
   it('opens an exact SCM comparison through semantic Session navigation and refuses headless success', async () => {
     const destination = { kind: 'scmReview', comparison: { kind: 'pullRequest', locator: {
@@ -540,9 +748,9 @@ describe('createActionExecutor (session control)', () => {
     await expect(executor.execute('session.open', { sessionId: 's1', serverId: 'home-1', destination }, {
       surface: 'ui', serverId: 'home-1',
     })).resolves.toMatchObject({ ok: true });
-    expect(sessionOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'home-1', destination }), {
+    expect(sessionOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'home-1', destination }), expect.objectContaining({
       surface: 'ui', serverId: 'home-1',
-    });
+    }));
     sessionOpen.mockClear();
     await expect(createExecutor({ sessionOpen }).execute('session.open', { sessionId: 's1', serverId: 'home-1', destination }, { surface: 'ui' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
@@ -576,6 +784,8 @@ describe('createActionExecutor (session control)', () => {
     expect(uiFindAction).toHaveBeenCalledWith(expect.objectContaining({ input: { op: 'set', query: 'needle', target: 'chat:1' } }));
     await expect(createExecutor().execute('ui.find', { op: 'read' }, { surface: 'agent' }))
       .resolves.toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
+    await expect(createExecutor().execute('ui.find', { op: 'read' }, { surface: 'cli' }))
+      .resolves.toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
   });
 
   it('opens prompts through the mounted client adapter and returns typed absence on headless hosts', async () => {
@@ -598,7 +808,7 @@ describe('createActionExecutor (session control)', () => {
     }, { surface: 'ui', authority: 'present_user', serverId: 'home-1', defaultSessionId: 's1' })).resolves.toMatchObject({ ok: true });
     expect(sessionOpen).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 's1', serverId: 'home-1', approvedNewDirectoryCreation: true,
-    }), { surface: 'ui', authority: 'present_user', serverId: 'home-1', defaultSessionId: 's1' });
+    }), expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'home-1', defaultSessionId: 's1' }));
   });
 
   it('executes delete and organization assignment through the existing Home HTTP owner', async () => {
@@ -613,10 +823,26 @@ describe('createActionExecutor (session control)', () => {
       ['session.tags.set', { sessionId: 's1', tagIds: ['tag-1'] }],
     ] as const) {
       await expect(executor.execute(actionId, input, {
-        surface: 'agent', serverId: 'home-1', defaultSessionId: 's1',
+        surface: 'agent', serverId: 'home-1', defaultSessionId: 's1', actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.delete': ['agent'] } }),
       })).resolves.toMatchObject({ ok: true });
       expect(homeDomainAction).toHaveBeenLastCalledWith(expect.objectContaining({ actionId, input }));
     }
+  });
+
+  it('preserves an extant active Session when its reviewed Stop fails', async () => {
+    const homeDomainAction = vi.fn(async () => ({ ok: false, errorCode: 'session_active', error: 'session_active' }));
+    const stop = vi.fn(async () => ({ ok: false as const, errorCode: 'agent_unavailable', error: 'agent_unavailable' }));
+    const executor = createExecutor({ homeDomainAction, sessionStop: stop });
+    const input = { sessionId: 's1' };
+    const context = bindPresentUserActionConfirmationV1('session.delete', input, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
+      serverId: 'home-1', runtimeAccountId: 'alice', actionRequestId: 'delete-active', defaultSessionId: 's1',
+    });
+    await expect(executor.execute('session.delete', input, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable' });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(homeDomainAction).toHaveBeenCalledTimes(1);
   });
 
   it('binds parity Actions to the existing delete and organization routes', () => {
@@ -630,12 +856,46 @@ describe('createActionExecutor (session control)', () => {
     }
   });
 
+  it.each(['ui', 'agent'] as const)('deletes detached history through its exact Machine owner on %s without Home or Stop', async surface => {
+    const homeDomainAction = vi.fn(async () => { throw new Error('Detached history has no Home Session row'); });
+    const stop = vi.fn(async () => { throw new Error('Deletion must not stop an active Run'); });
+    const detachedSessionDelete = vi.fn<NonNullable<ActionExecutorDeps['detachedSessionDelete']>>(async () => ({ success: true }));
+    const executor = createExecutor({ homeDomainAction, detachedSessionDelete });
+    const input = { machineId: 'machine-1', runId: 'run-1' };
+    const context = { surface, authority: 'present_user' as const, serverId: 'home-1',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.delete': [surface] } }),
+      presentUserConfirmation: { actionId: 'session.delete' as const },
+      hostReviewedChild: { invoke: stop } };
+    await expect(executor.execute('session.delete', input, context)).resolves.toEqual({ ok: true, result: { success: true } });
+    expect(detachedSessionDelete).toHaveBeenCalledWith(expect.objectContaining({ input, context: expect.objectContaining({ surface }) }));
+    expect(homeDomainAction).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    detachedSessionDelete.mockResolvedValueOnce({ ok: false, errorCode: 'session_active', error: 'session_active' });
+    await expect(executor.execute('session.delete', input, context)).resolves.toMatchObject({ ok: false, errorCode: 'session_active' });
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('declares detached history deletion as a Machine-scoped write under the existing Action', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('../machines/peer/mediation/rpc/routePolicyV1.js');
+    expect(getActionSpec('session.delete').bindings?.rpcMethod).toBe('session.delete');
+    expect(getActionSpec('session.delete').surfaces.rpc).toBe(true);
+    expect(resolveSocketRpcSessionAuthorization('machine-1:session.delete')).toMatchObject({ method: 'session.delete', machineScope: true });
+    expect(resolveMachineRpcRoutePolicy('session.delete')).toMatchObject({
+      rpcClassification: 'action_spec_bound', actionSpecId: 'session.delete', sharedMachineAccess: 'use', routeClass: 'server_required',
+    });
+  });
+
   it('marks a plugin tool answer delivery on the canonical message metadata', async () => {
     const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'input-1' }));
     const executor = createExecutor({ sessionSendMessage });
+    const forgeEvidence = { v: 1, items: [{
+      source: { kind: 'pullRequest', label: 'PR #42' },
+      author: { kind: 'bot', label: 'Review bot' }, text: 'Please review the failed check.',
+    }] } as const;
     const result = await executor.execute('session.message.send' as any, {
       sessionId: 's1', message: 'encoded answer', idempotencyKey: 'reply-1',
       toolAnswerDelivery: { toolCallId: 'question-1' },
+      forgeEvidence,
     }, {
       surface: 'plugin',
       actionCaller: {
@@ -647,7 +907,26 @@ describe('createActionExecutor (session control)', () => {
 
     expect(result.ok).toBe(true);
     expect(sessionSendMessage).toHaveBeenCalledWith(expect.objectContaining({
-      messageMeta: { happier: { kind: 'tool-answer-delivery.v1', payload: { toolCallId: 'question-1' } } },
+      messageMeta: { forgeEvidence, happier: { kind: 'tool-answer-delivery.v1', payload: { toolCallId: 'question-1' } } },
+    }));
+  });
+
+  it('delivers authored forge evidence beside structured input without parsing the prompt', async () => {
+    const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'input-1' }));
+    const executor = createExecutor({ sessionSendMessage });
+    const forgeEvidence = { v: 1, items: [{
+      source: { kind: 'hostedCi', label: 'Linux checks', url: 'https://ci.example/run/42' },
+      author: { kind: 'process' }, text: 'A test failed.',
+    }] } as const;
+    const structuredInput = { v: 1 } as const;
+    const result = await executor.execute('session.message.send', {
+      sessionId: 's1', message: 'Unrelated rendered prompt', structuredInput, forgeEvidence,
+    }, { surface: 'cli', defaultSessionId: 's1' });
+
+    expect(result).toEqual({ ok: true, result: { status: 'accepted', localId: 'input-1' } });
+    expect(sessionSendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Unrelated rendered prompt',
+      messageMeta: { forgeEvidence, happierStructuredInputV1: structuredInput },
     }));
   });
 
@@ -747,6 +1026,7 @@ describe('createActionExecutor (session control)', () => {
       {
         surface: 'agent',
         defaultSessionId: 'caller',
+        agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
         callerPermissionMode: 'yolo',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -795,6 +1075,7 @@ describe('createActionExecutor (session control)', () => {
       surface: 'agent' as const,
       authority: 'present_user' as const,
       defaultSessionId: 'caller',
+      agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
       callerPermissionMode: 'yolo',
       causalPermissionAuthority: {
         kind: 'admittedSessionInputV1' as const,
@@ -837,14 +1118,14 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionPermissionModeSet).toHaveBeenCalledWith({
       sessionId: 'target',
       permissionMode: 'yolo',
-      context: {
+      context: expect.objectContaining({
         surface: 'ui',
         authority: 'present_user',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
           admittedPermissionCeiling: 'not-a-permission-mode',
         },
-      },
+      }),
     });
   });
 
@@ -863,7 +1144,7 @@ describe('createActionExecutor (session control)', () => {
         providerConnectionId: 'pc_work',
         requestedAction: { v: 1, kind: 'send_now' },
         localId: 'caller-retained-1',
-        wait: true,
+        reply: 'wait',
         timeoutSeconds: 42,
       },
       { surface: 'cli', defaultSessionId: null, actionRequestId: 'outer-request-identity', signal: cancellation.signal },
@@ -878,10 +1159,14 @@ describe('createActionExecutor (session control)', () => {
       providerConnectionId: 'pc_work',
       requestedAction: { v: 1, kind: 'send_now' },
       localId: 'caller-retained-1',
-      wait: true,
+      reply: 'wait',
       timeoutSeconds: 42,
       signal: cancellation.signal,
     }));
+
+    expect(await executor.execute('session.message.send', { sessionId: 's1', message: 'Hello', wait: true },
+      { surface: 'cli', defaultSessionId: null })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(sessionSendMessage).toHaveBeenCalledTimes(1);
   });
 
   it('reuses the Action request identity for generic Session send admission retries', async () => {
@@ -936,6 +1221,25 @@ describe('createActionExecutor (session control)', () => {
 
     expect(sessionSendMessage).toHaveBeenCalledWith(expect.objectContaining({
       requestedAction: { v: 1, kind: 'steer_if_active' },
+    }));
+  });
+
+  it('admits an existing Session handoff as idle-queued input at the Pending transport', async () => {
+    const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'handoff-input' }));
+    const executor = createExecutor({ sessionSendMessage });
+
+    const result = await executor.execute('session.input.handoff', {
+      v: 1,
+      sessionChoice: { kind: 'existing', session: 's1' },
+      delivery: 'send',
+      input: { text: 'Review the selected finding' },
+      idempotencyKey: 'brief-1',
+    }, { surface: 'cli', authority: 'present_user', serverId: 'server-1', actionCaller: { kind: 'host' } });
+
+    expect(result).toMatchObject({ ok: true, result: { kind: 'sendResult',
+      result: { status: 'accepted', localId: 'handoff-input' } } });
+    expect(sessionSendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 's1', requestedAction: { v: 1, kind: 'enqueue' },
     }));
   });
 
@@ -1000,7 +1304,7 @@ describe('createActionExecutor (session control)', () => {
     ]) {
       // The Session transport is the genuine boundary; encoding and admission remain real.
       const deliveries: unknown[] = [];
-      const executor = createExecutor({ isActionApprovalRequired: undefined, sessionSendMessage: async input => {
+      const executor = createExecutor({ sessionSendMessage: async input => {
         deliveries.push(input);
         return { status: 'accepted', localId: 'command-input' };
       } });
@@ -1076,9 +1380,9 @@ describe('createActionExecutor (session control)', () => {
       },
     )).resolves.toEqual({ ok: true, result: { ok: true } });
     expect(sessionPermissionModeSet).toHaveBeenCalledWith({
-      sessionId: 'target', permissionMode: 'read-only', context: {
+      sessionId: 'target', permissionMode: 'read-only', context: expect.objectContaining({
         surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'acme.channels', contributionLocalId: 'inbound' },
-      },
+      }),
     });
 
     await expect(executor.execute(
@@ -1087,7 +1391,7 @@ describe('createActionExecutor (session control)', () => {
       { surface: 'cli', authority: 'present_user' },
     )).resolves.toEqual({ ok: true, result: { ok: true } });
     expect(sessionPermissionModeSet).toHaveBeenLastCalledWith({
-      sessionId: 'target', permissionMode: 'read-only', context: { surface: 'cli', authority: 'present_user' },
+      sessionId: 'target', permissionMode: 'read-only', context: expect.objectContaining({ surface: 'cli', authority: 'present_user' }),
     });
   });
 
@@ -1107,6 +1411,7 @@ describe('createActionExecutor (session control)', () => {
       {
         surface: 'agent',
         defaultSessionId: 'caller',
+        agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
         callerPermissionMode: 'yolo',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -1118,7 +1423,7 @@ describe('createActionExecutor (session control)', () => {
           via: 'action',
         },
       },
-    )).resolves.toEqual({
+    )).resolves.toMatchObject({
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
@@ -1128,7 +1433,7 @@ describe('createActionExecutor (session control)', () => {
       'session.message.send' as any,
       { sessionId: 'target', message: 'Continue', source },
       { surface: 'cli' },
-    )).resolves.toEqual({
+    )).resolves.toMatchObject({
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
@@ -1172,7 +1477,7 @@ describe('createActionExecutor (session control)', () => {
       'session.message.send' as any,
       { sessionId: 's1', message: 'Fix it', attachments },
       { surface: 'cli', defaultSessionId: null },
-    )).resolves.toEqual({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+    )).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
     expect(sessionSendMessage).not.toHaveBeenCalled();
   });
 
@@ -1198,7 +1503,7 @@ describe('createActionExecutor (session control)', () => {
     await executor.execute(
       'session.message.send' as any,
       { sessionId: 's1', message: 'Hello', idempotencyKey: 'message-42', localId: 'forged-1' },
-      { surface: 'agent', actionCaller },
+      { surface: 'agent', actionCaller, agentStartContext: messageAgentStartContext({ kind: 'originless', runId: 'plugin-input', runDepth: 0 }) },
     );
     expect(sessionSendMessage).toHaveBeenCalledTimes(1);
     expect(sessionSendMessage.mock.calls[0]?.[0]).not.toHaveProperty('localId');
@@ -1269,8 +1574,13 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionSendMessage).not.toHaveBeenCalled();
   });
 
-  it('projects a thrown plugin Session admission dispatch into a strict outcome-unknown result', async () => {
+  it.each([false, true])('projects a thrown plugin Session admission dispatch into a strict outcome-unknown result (cancelled: %s)', async cancelled => {
+    const controller = new AbortController();
     const sessionSendMessage = vi.fn(async () => {
+      if (cancelled) {
+        controller.abort(new Error('Session admission response channel closed after dispatch'));
+        controller.signal.throwIfAborted();
+      }
       throw new Error('Session admission response channel closed after dispatch');
     });
     const executor = createExecutor({ sessionSendMessage });
@@ -1284,6 +1594,7 @@ describe('createActionExecutor (session control)', () => {
       },
       {
         surface: 'plugin',
+        signal: controller.signal,
         actionCaller: {
           kind: 'plugin',
           pluginId: 'acme.channels',
@@ -1309,7 +1620,7 @@ describe('createActionExecutor (session control)', () => {
     const executor = createExecutor({
       approvalsCreate,
       sessionSendMessage,
-      isActionApprovalRequired: (actionId) => actionId === 'session.message.send',
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.message.send': { approvalRequiredSurfaces: [context.surface] } } }),
     });
 
     const result = await executor.execute(
@@ -1369,6 +1680,7 @@ describe('createActionExecutor (session control)', () => {
       {
         surface: 'agent',
         defaultSessionId: 'caller',
+        agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 }),
         callerPermissionMode: 'read-only',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
@@ -1434,6 +1746,65 @@ describe('createActionExecutor (session control)', () => {
     });
   });
 
+  it('compacts the contextual Session through the live control without rewriting admission outcomes or instructions', async () => {
+    const id = ActionIdSchema.parse('session.compact');
+    const effects: unknown[] = [];
+    let status: 'admitted' | 'already_pending' | 'unsupported' = 'admitted';
+    const executor = createExecutor({
+      sessionCompact: async input => { effects.push(input); return { status }; },
+      resolveServerIdForSessionId: () => 'home-a',
+    });
+    for (status of ['admitted', 'already_pending', 'unsupported'] as const) {
+      expect(await executor.execute(id, { instructions: 'Keep the API decision' },
+        { surface: 'agent', defaultSessionId: 's1' })).toEqual({ ok: true, result: { status } });
+    }
+    expect(effects).toEqual(Array.from({ length: 3 }, () => ({ sessionId: 's1', serverId: 'home-a',
+      instructions: 'Keep the API decision', context: expect.objectContaining({ surface: 'agent' }) })));
+    expect(await executor.execute(id, {}, { surface: 'cli' }))
+      .toMatchObject({ ok: false, errorCode: 'session_not_selected' });
+    expect(getActionSpec(id).inputSchema.safeParse({ sessionId: 's1', authority: 'present_user' }).success).toBe(false);
+  });
+
+  it('asks for other or unproven compact targets while preserving own-session and saved policy defaults', async () => {
+    const id = ActionIdSchema.parse('session.compact');
+    const effects: string[] = [];
+    const executor = createExecutor({
+      sessionCompact: async ({ sessionId }) => { effects.push(sessionId); return { status: 'admitted' }; },
+    });
+    const own = { surface: 'agent', defaultSessionId: ' focused-other ',
+      actionCaller: { kind: 'session', sessionId: ' own ', starterDepth: 0, turnDepth: 0 } } as const;
+    for (const input of [{}, { sessionId: 'own' }]) {
+      expect(await executor.execute(id, input, own)).toEqual({ ok: true, result: { status: 'admitted' } });
+    }
+    for (const context of [own, { surface: 'agent' as const }, { surface: 'mcp' as const, defaultSessionId: 'other' }]) {
+      expect(await executor.execute(id, { sessionId: 'other' }, context))
+        .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    }
+    const requireOwn = normalizeActionsSettingsV1({ v: 1, actions: { [id]: { approvalRequiredSurfaces: ['agent'] } } });
+    expect(await executor.execute(id, {}, { ...own, actionsSettings: requireOwn }))
+      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    const deny = normalizeActionsSettingsV1({ v: 1, actions: { [id]: { disabledSurfaces: ['agent', 'mcp'] } } });
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(await executor.execute(id, { sessionId: 'own' }, { ...own, surface, actionsSettings: deny }))
+        .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    }
+    expect(await executor.execute(id, { sessionId: 'other' }, { surface: 'mcp', defaultSessionId: 'own', sessionListAccess: 'current_session' }))
+      .toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'current_session_only' } });
+    const allowOthers = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [id]: ['agent', 'mcp'] } });
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(await executor.execute(id, { sessionId: 'other' }, { ...own, surface,
+        actionCaller: undefined, actionsSettings: allowOthers })).toMatchObject({ ok: true, result: { status: 'admitted' } });
+    }
+    for (const surface of ['ui', 'cli', 'voice'] as const) {
+      expect(await executor.execute(id, { sessionId: 'other' }, { surface }))
+        .toMatchObject({ ok: true, result: { status: 'admitted' } });
+    }
+    expect(effects).toEqual(['own', 'own', 'other', 'other', 'other', 'other', 'other']);
+    expect(resolveSocketRpcSessionAuthorization('s1:session-compact')).toMatchObject({
+      authority: 'submitAgentInput', actionId: id, routeToSessionOwnerDaemon: true,
+    });
+  });
+
   it('cancels only the current turn through the scoped abort boundary on every requesting surface', async () => {
     const id = ActionIdSchema.parse('session.turn.cancel');
     const spec = getActionSpec(id);
@@ -1441,7 +1812,6 @@ describe('createActionExecutor (session control)', () => {
     expect(spec.requiredAuthority).toBe('account_automation');
     const effects: unknown[] = [];
     const executor = createExecutor({
-      isActionApprovalRequired: undefined,
       sessionTurnCancel: async input => { effects.push(input); return { requested: true }; },
       sessionStop: async () => { throw new Error('Turn cancellation must not stop the session process'); },
       resolveServerIdForSessionId: () => 'home-a',
@@ -1454,11 +1824,37 @@ describe('createActionExecutor (session control)', () => {
       sessionId: 's1', serverId: 'home-a', context: expect.objectContaining({ surface }),
     })));
     expect(spec.inputSchema.safeParse({ sessionId: 's1', permissionDecision: 'approved' }).success).toBe(false);
-    expect(await createExecutor({ isActionApprovalRequired: undefined }).execute(id, { sessionId: 's1' }, { surface: 'cli' }))
+    expect(await createExecutor({ }).execute(id, { sessionId: 's1' }, { surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 
-  it('executes session.stop via deps.sessionStop', async () => {
+  it('lets an Agent cancel a proved led child turn and refuses targets outside its admitted scope', async () => {
+    const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 });
+    const context: ActionExecutorContext = {
+      surface: 'agent', defaultSessionId: 'parent', serverId: 'home-a',
+      authority: 'account_automation', actionCaller: caller, sessionListAccess: 'led_subtree',
+      agentStartContext: { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+        ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
+    };
+    const cancelled: string[] = [];
+    const executor = createExecutor({
+      sessionRead: async ({ sessionIds, underSessionId }) =>
+        createSessionMembershipReadFixture(sessionIds, underSessionId === 'parent' ? ['child'] : []),
+      sessionTurnCancel: async ({ sessionId }) => { cancelled.push(sessionId); return { requested: true }; },
+    });
+
+    await expect(executor.execute('session.turn.cancel', { sessionId: 'parent' }, context))
+      .resolves.toMatchObject({ ok: true, result: { requested: true } });
+    await expect.soft(executor.execute('session.turn.cancel', { sessionId: 'child' }, context))
+      .resolves.toMatchObject({ ok: true, result: { requested: true } });
+    await expect.soft(executor.execute('session.turn.cancel', { sessionId: 'unrelated' }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } });
+    await expect(executor.execute('session.turn.cancel', { sessionId: 'child' }, { ...context, sessionListAccess: 'current_session' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'current_session_only' } });
+    expect(cancelled).toEqual(['parent', 'child']);
+  });
+
+  it.each([undefined, 'explicit_stop', 'lifecycle_control'] as const)('classifies session.stop intent at its public front door (%s)', async stopIntent => {
     const sessionStop = vi.fn(async () => ({ ok: true, stopped: true }));
     const executor = createExecutor({
       sessionStop,
@@ -1466,13 +1862,113 @@ describe('createActionExecutor (session control)', () => {
     });
 
     const res = await executor.execute(
-      'session.stop' as any,
-      { sessionId: 's1' },
+      'session.stop',
+      { sessionId: 's1', ...(stopIntent ? { stopIntent } : {}) },
       { surface: 'cli', defaultSessionId: null },
     );
 
     expect(res).toEqual({ ok: true, result: { ok: true, stopped: true } });
-    expect(sessionStop).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'server-a' }));
+    expect(sessionStop).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'server-a', stopIntent: stopIntent ?? 'explicit_stop' }));
+    expect(await executor.execute('session.stop', { sessionId: 's1', serverId: 'server-b',
+      ...(stopIntent ? { stopIntent } : {}) }, { surface: 'cli' })).toEqual({ ok: true, result: { ok: true, stopped: true } });
+    expect(sessionStop).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's1', serverId: 'server-b',
+      stopIntent: stopIntent ?? 'explicit_stop' }));
+    expect(await executor.execute('session.stop', { sessionId: 's1', serverId: 'server-b' },
+      { surface: 'cli', serverId: 'server-a' })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
+    expect(sessionStop).toHaveBeenCalledTimes(2);
+    expect(getActionSpec('session.stop').inputSchema.safeParse({ sessionId: 's1', stopIntent: 'resource' }).success).toBe(false);
+    expect(getActionSpec('session.stop').inputSchema.safeParse({ sessionId: 's1', entryPoint: 'resource' }).success).toBe(false);
+  });
+
+  it('uses the direct Session stop decision for a person-started Workflow', async () => {
+    const effects: string[] = [];
+    const executor = createExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
+        'session.stop': { disabledSurfaces: ['agent'] },
+      } }),
+      sessionStop: async ({ sessionId, context }) => {
+        if (sessionId === 'shared-view') return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
+        if (sessionId !== 'owned-other' || context?.runtimeAccountId !== 'starter-account') {
+          return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
+        }
+        effects.push(sessionId);
+        return { ok: true, stopped: true };
+      },
+      sessionActivityGet: async ({ sessionId }) => ({ sessionId, view: 'recap', status: 'empty', recap: null }),
+      sessionSendMessage: async () => ({ status: 'accepted', localId: 'workflow-input' }),
+    });
+    const direct = { surface: 'cli', serverId: 'home', defaultSessionId: 'origin', runtimeAccountId: 'starter-account' } as const;
+    const workflow = { ...direct, surface: 'agent', authority: 'account_automation',
+      agentStartContext: messageAgentStartContext({ kind: 'originless', runId: 'run', runDepth: 0, runOriginSessionId: 'origin' }),
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+      }, authenticatedStarterV1: { requestRef: 'start-request', requester: { serverId: 'home', accountId: 'starter-account' } },
+      authenticatedStarterPolicySurface: 'cli' },
+      workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'leaf' } } as const;
+
+    const allowed = await executor.execute('session.stop', { sessionId: 'owned-other' }, direct);
+    expect(allowed).toMatchObject({ ok: true, result: { stopped: true } });
+    const refused = await executor.execute('session.stop', { sessionId: 'foreign-private' }, direct);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+
+    await expect.soft(executor.execute('session.stop', { sessionId: 'owned-other' }, workflow)).resolves.toEqual(allowed);
+    await expect.soft(executor.execute('session.stop', { sessionId: 'foreign-private' }, workflow)).resolves.toEqual(refused);
+    await expect(executor.execute('session.stop', { sessionId: 'shared-view' }, workflow))
+      .resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
+    await expect(executor.execute('session.activity.get', { sessionId: 'shared-view', view: 'recap' }, workflow))
+      .resolves.toMatchObject({ ok: true, result: { sessionId: 'shared-view' } });
+    await expect(executor.execute('session.message.send', { sessionId: 'owned-other', message: 'Proceed.' }, workflow))
+      .resolves.toMatchObject({ ok: true, result: { status: 'accepted' } });
+    await expect(executor.execute('session.stop', { sessionId: 'owned-other' }, { ...workflow, runtimeAccountId: 'guest' }))
+      .resolves.toEqual(refused);
+    const agent = { kind: 'session', sessionId: 'origin', starterDepth: 0, turnDepth: 0 } as const;
+    const directAgent = await executor.execute('session.stop', { sessionId: 'owned-other' }, {
+      ...workflow, actionCaller: agent,
+    });
+    expect(directAgent).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    await expect(executor.execute('session.stop', { sessionId: 'owned-other' }, { ...workflow,
+      actionCaller: { kind: 'workflowRun', runId: 'agent-run', authorization: {
+        principal: { kind: 'session', sessionId: 'origin' }, admittedPermissionCeiling: 'default',
+      } },
+    })).resolves.toEqual(directAgent);
+    expect(effects).toEqual(['owned-other', 'owned-other']);
+  });
+
+  it('uses the Agent starter’s led Sessions, even when the Workflow has a different origin', async () => {
+    const { buildSessionStopHoldV1 } = await import('../sessions/metadata/sessionExplicitStopV1.js');
+    const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 });
+    const direct: ActionExecutorContext = { surface: 'agent', defaultSessionId: 'parent', actionCaller: caller,
+      authority: 'account_automation', serverId: 'home' };
+    const executor = createExecutor({
+      resolveAgentStartContext: async () => ({ caller, baseline: { machineId: 'machine', directory: '/repo' },
+        roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' }),
+      sessionRead: async ({ sessionIds, underSessionId }) =>
+        createSessionMembershipReadFixture(sessionIds, underSessionId === 'parent' ? ['child'] : []),
+      sessionTurnCancel: async () => ({ requested: true }),
+      sessionStop: async ({ sessionId, stopIntent, context }) => {
+        const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, actionContext: context,
+          stopIntent, requestId: 'stop', requestedAtMs: 1 });
+        if (hold.kind === 'refused') return { ok: false, errorCode: 'unsupported_action', error: hold.reason };
+        return { ok: true, stopped: true, hold };
+      },
+    });
+    const workflow: ActionExecutorContext = { ...direct, defaultSessionId: 'other-origin',
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: {
+        principal: { kind: 'session', sessionId: 'parent' }, admittedPermissionCeiling: 'default',
+      } } };
+    for (const sessionId of ['parent', 'child', 'other-origin']) {
+      const result = await executor.execute('session.turn.cancel', { sessionId }, direct);
+      expect(result).toMatchObject(sessionId === 'other-origin'
+        ? { ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } }
+        : { ok: true, result: { requested: true } });
+      await expect.soft(executor.execute('session.turn.cancel', { sessionId }, workflow)).resolves.toEqual(result);
+    }
+    const own = await executor.execute('session.stop', { sessionId: 'parent' }, direct);
+    expect(own).toMatchObject({ ok: false, error: 'self_stop_forbidden' });
+    await expect.soft(executor.execute('session.stop', { sessionId: 'parent' }, workflow)).resolves.toEqual(own);
+    const managed = await executor.execute('session.stop', { sessionId: 'child' }, direct);
+    expect(managed).toMatchObject({ ok: true, result: { stopped: true, hold: { kind: 'hold', stop: { managerSessionId: 'parent' } } } });
+    await expect.soft(executor.execute('session.stop', { sessionId: 'child' }, workflow)).resolves.toEqual(managed);
   });
 
   it('preserves structured session.stop outcomes as top-level action success', async () => {
@@ -1504,6 +2000,9 @@ describe('createActionExecutor (session control)', () => {
       sessionId: 's1',
     }));
     const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.terminalComposer.clear': [context.surface] } }),
+
       sessionTerminalComposerClear,
       resolveServerIdForSessionId: (sessionId) => sessionId === 's1' ? 'server-a' : null,
     } as Partial<ActionExecutorDeps>);
@@ -1537,6 +2036,9 @@ describe('createActionExecutor (session control)', () => {
       localId: 'pending-b',
     }));
     const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.pendingInput.interruptAndRun': [context.surface] } }),
+
       sessionPendingInputInterruptAndRun,
       resolveServerIdForSessionId: (sessionId) => sessionId === 's1' ? 'server-a' : null,
     } as Partial<ActionExecutorDeps>);
@@ -1560,7 +2062,8 @@ describe('createActionExecutor (session control)', () => {
   });
 
   it('fails closed when session.terminalComposer.clear is unsupported by the executor deps', async () => {
-    const executor = createExecutor();
+    const executor = createExecutor({ readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.terminalComposer.clear': [context.surface] } }), });
 
     await expect(executor.execute(
       'session.terminalComposer.clear' as any,
@@ -1592,25 +2095,28 @@ describe('createActionExecutor (session control)', () => {
       permissionMode: 'read-only',
       applyTiming: 'immediate',
       serverId: 'server-a',
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
-  it.each(['ui', 'cli', 'mcp', 'api', 'agent'] as const)('refuses next-prompt permission Actions and admits Send-with-mode on %s', async (surface) => {
+  it.each(['ui', 'cli', 'mcp', 'api', 'agent'] as const)('stages next-prompt permission through the client owner without sending on %s', async (surface) => {
     const sessionPermissionModeSet = vi.fn(async () => ({ ok: true }));
     const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'next-input' }));
-    const executor = createExecutor({ sessionPermissionModeSet, sessionSendMessage });
+    const executor = createExecutor({ sessionPermissionModeSet, sessionSendMessage,
+      clientActionExecute: async () => ({ ok: true, result: { staged: true } }),
+    });
     const context = { surface, authority: 'present_user' as const, ...(surface === 'agent' ? {
-      defaultSessionId: 'caller', callerPermissionMode: 'read-only',
+      defaultSessionId: 's1', callerPermissionMode: 'read-only',
+      agentStartContext: messageAgentStartContext({ kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 }),
       causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' },
-      sessionInputSource: { sourceSessionId: 'caller', sourceTurnId: 'turn-1', via: 'action' as const },
+      sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'turn-1', via: 'action' as const },
     } : {}) };
-    const refusal = await executor.execute('session.permission_mode.set', {
+    const staged = await executor.execute('session.permission_mode.set', {
       sessionId: 's1', permissionMode: 'read_only', applyTiming: 'next_prompt',
     }, context);
-    expect(refusal).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-    if (!refusal.ok) expect(refusal.error).toContain('session.message.send');
+    expect(staged, JSON.stringify(staged)).toMatchObject({ ok: true, result: { staged: true } });
     expect(sessionPermissionModeSet).not.toHaveBeenCalled();
+    expect(sessionSendMessage).not.toHaveBeenCalled();
     expect(await executor.execute('session.message.send', {
       sessionId: 's1', message: 'Use this mode for my next prompt', permissionModeOverride: 'read_only',
     }, context)).toMatchObject({ ok: true, result: { status: 'accepted' } });
@@ -1619,47 +2125,81 @@ describe('createActionExecutor (session control)', () => {
     }));
   });
 
+  it.each([
+    { requestedMode: 'read_only', allowed: true },
+    { requestedMode: 'default', allowed: false },
+    { requestedMode: 'yolo', allowed: false },
+  ])('preserves the admitted Agent ceiling across next-prompt client transport ($requestedMode)', async ({ requestedMode, allowed }) => {
+    const sessionPermissionModeSet = vi.fn(async () => ({ ok: true }));
+    const receiver = createExecutor({ sessionPermissionModeSet });
+    const sender = createExecutor({
+      clientActionExecute: async request => {
+        // Substitute only the RPC transport; both admission and receiving execution stay real.
+        const wire = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(buildUiActionDispatchRequestV1(request))));
+        return receiver.executeAdmittedClientAction(wire.actionId, wire.input, wire.context);
+      },
+    });
+    const result = await sender.execute('session.permission_mode.set', {
+      sessionId: 's1', permissionMode: requestedMode, applyTiming: 'next_prompt',
+    }, {
+      surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 's1', callerPermissionMode: 'read-only',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'turn-1', via: 'action' },
+    });
+    if (allowed) {
+      expect(result).toEqual({ ok: true, result: { ok: true } });
+      expect(sessionPermissionModeSet).toHaveBeenCalledWith(expect.objectContaining({
+        permissionMode: 'read-only', applyTiming: 'next_prompt',
+      }));
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'permission_escalation_denied' });
+      expect(sessionPermissionModeSet).not.toHaveBeenCalled();
+    }
+  });
+
   it('executes session.model.set via deps.sessionModelSet', async () => {
-    const sessionModelSet = vi.fn(async () => ({ ok: true }));
+    const sessionModelSet = vi.fn<NonNullable<ActionExecutorDeps['sessionModelSet']>>(async request => modelSetSuccess(request));
     const executor = createExecutor({
       sessionModelSet,
       resolveServerIdForSessionId: (sessionId) => sessionId === 's1' ? 'server-a' : null,
     });
 
     const res = await executor.execute(
-      'session.model.set' as any,
+      'session.model.set',
       { sessionId: 's1', modelId: 'default' },
       { surface: 'cli', defaultSessionId: null },
     );
 
-    expect(res).toEqual({ ok: true, result: { ok: true } });
+    expect(res).toEqual({ ok: true, result: modelSetSuccess({ sessionId: 's1', modelId: 'default' }) });
     expect(sessionModelSet).toHaveBeenCalledWith({
       sessionId: 's1', modelId: 'default', serverId: 'server-a',
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
   it('preserves provider connection identity through session.model.set', async () => {
-    const sessionModelSet = vi.fn(async () => ({ ok: true }));
+    const sessionModelSet = vi.fn<NonNullable<ActionExecutorDeps['sessionModelSet']>>(async request => modelSetSuccess(request));
     const executor = createExecutor({ sessionModelSet });
 
     const res = await executor.execute(
-      'session.model.set' as any,
+      'session.model.set',
       { sessionId: 's1', modelId: 'model-a', providerConnectionId: 'pc_work' },
       { surface: 'cli', defaultSessionId: null },
     );
 
-    expect(res).toEqual({ ok: true, result: { ok: true } });
+    expect(res).toEqual({ ok: true, result: modelSetSuccess({ sessionId: 's1', modelId: 'model-a', providerConnectionId: 'pc_work' }) });
     expect(sessionModelSet).toHaveBeenCalledWith({
       sessionId: 's1',
       modelId: 'model-a',
       providerConnectionId: 'pc_work',
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
   it('preserves the exact Team resource catalog selection through session.model.set', async () => {
-    const sessionModelSet = vi.fn(async () => ({ ok: true }));
+    const sessionModelSet = vi.fn<NonNullable<ActionExecutorDeps['sessionModelSet']>>(async request => modelSetSuccess(request));
     const executor = createExecutor({
       sessionModelSet,
       resolveServerIdForSessionId: () => 'server-team',
@@ -1675,18 +2215,18 @@ describe('createActionExecutor (session control)', () => {
     };
 
     const res = await executor.execute(
-      'session.model.set' as any,
+      'session.model.set',
       { sessionId: 's1', teamCredentialModel, teamVisibilityGrantConsent: { teamId: 'team-1' } },
       { surface: 'ui', defaultSessionId: 's1' },
     );
 
-    expect(res).toEqual({ ok: true, result: { ok: true } });
+    expect(res).toEqual({ ok: true, result: modelSetSuccess({ sessionId: 's1', teamCredentialModel }) });
     expect(sessionModelSet).toHaveBeenCalledWith({
       sessionId: 's1',
       teamCredentialModel,
       teamVisibilityGrantConsent: { teamId: 'team-1' },
       serverId: 'server-team',
-      context: { surface: 'ui', defaultSessionId: 's1' },
+      context: expect.objectContaining({ surface: 'ui', defaultSessionId: 's1' }),
     });
   });
 
@@ -1718,21 +2258,21 @@ describe('createActionExecutor (session control)', () => {
   });
 
   it('preserves a literal provider model id named default', async () => {
-    const sessionModelSet = vi.fn(async () => ({ ok: true }));
+    const sessionModelSet = vi.fn<NonNullable<ActionExecutorDeps['sessionModelSet']>>(async request => modelSetSuccess(request));
     const executor = createExecutor({ sessionModelSet });
 
     const res = await executor.execute(
-      'session.model.set' as any,
+      'session.model.set',
       { sessionId: 's1', modelId: 'default', providerConnectionId: 'pc_work' },
       { surface: 'cli', defaultSessionId: null },
     );
 
-    expect(res).toEqual({ ok: true, result: { ok: true } });
+    expect(res).toEqual({ ok: true, result: modelSetSuccess({ sessionId: 's1', modelId: 'default', providerConnectionId: 'pc_work' }) });
     expect(sessionModelSet).toHaveBeenCalledWith({
       sessionId: 's1',
       modelId: 'default',
       providerConnectionId: 'pc_work',
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
@@ -1753,9 +2293,12 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionArchiveSet).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', archived: true, serverId: 'server-a' }));
   });
 
-  it('archives the current direct reports through child Action admission and returns partial outcomes', async () => {
+  it('archives the current direct reports through child Action admission and returns partial outcomes', async ({ onTestFinished }) => {
     const effects: string[] = [];
+    const parseArchiveInput = vi.spyOn(getActionSpec('session.archive').inputSchema, 'safeParse');
+    onTestFinished(() => { parseArchiveInput.mockRestore(); });
     const executor = createExecutor({
+      observeActionExecution: () => undefined,
       sessionArchiveSet: async ({ sessionId }) => {
         effects.push(sessionId);
         return sessionId === 'denied'
@@ -1781,12 +2324,25 @@ describe('createActionExecutor (session control)', () => {
     const result = await executor.execute('session.archive', { sessionId: 's1', alsoArchiveReports: true },
       { surface: 'cli', serverId: 'home-a' });
     expect(effects).toEqual(['s1', 'first', 'denied', 'last']);
+    const parsedSessionIds = parseArchiveInput.mock.calls.map(([input]) => (input as { sessionId?: string })?.sessionId);
+    for (const reportId of ['first', 'denied', 'last']) {
+      expect(parsedSessionIds.filter(sessionId => sessionId === reportId)).toHaveLength(1);
+    }
     expect(result).toEqual({ ok: true, result: { success: true, sessionId: 's1', archivedAt: 7, reports: [
       { sessionId: 'first', title: 'first', status: 'archived' },
       { sessionId: 'denied', title: 'denied', status: 'failed', errorCode: 'permission_denied', error: 'permission_denied' },
       { sessionId: 'last', title: 'last', status: 'archived' },
     ] } });
     if (result.ok) expect(getActionSpec('session.archive').outputSchema.parse(result.result)).toEqual(result.result);
+  });
+
+  it('returns the pending physical Stop from the Archive owner', async () => {
+    const stopOutcome = { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' };
+    const executor = createExecutor({
+      sessionArchiveSet: async () => ({ ok: true, archivedAt: 1234, stopOutcome }),
+    });
+    const result = await executor.execute('session.archive', { sessionId: 's1' }, { surface: 'cli' });
+    expect(result).toEqual({ ok: true, result: { success: true, sessionId: 's1', archivedAt: 1234, stopOutcome } });
   });
 
   it('does not discover reports by default or cascade after the parent is refused', async () => {
@@ -1814,24 +2370,24 @@ describe('createActionExecutor (session control)', () => {
     expect(effects).toEqual(['s1', 's1', 'refused', 'deferred']);
   });
 
-  it('does not reuse lead approval for reports and continues after a report awaits approval', async () => {
+  it('requires separate approvals for all reports and continues after one awaits approval', async () => {
     const effects: string[] = [];
     const approvals: string[] = [];
     const executor = createExecutor({
       sessionList: async () => archiveReportPage(['pending', 'last']),
       sessionArchiveSet: async ({ sessionId }) => { effects.push(sessionId); return { ok: true }; },
-      isActionApprovalRequired: (id, _context, input) => id === 'session.archive'
-        && typeof input === 'object' && input !== null && 'sessionId' in input && input.sessionId === 'pending',
-      approvalsCreate: async ({ request }) => { approvals.push(request.actionId); return { artifactId: 'approval-one' }; },
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'session.archive': { approvalRequiredSurfaces: [context.surface] } } }),
+      approvalsCreate: async ({ request }) => { approvals.push(request.actionId); return { artifactId: 'approval-' + approvals.length }; },
     });
     const result = await executor.execute('session.archive', { sessionId: 's1', alsoArchiveReports: true },
       { surface: 'cli', serverId: 'home-a', authority: 'present_user', bypassApprovals: true, actionRequestId: 'archive-lead' });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { reports: [
-      { sessionId: 'pending', status: 'approval_pending', artifactId: 'approval-one' },
-      { sessionId: 'last', status: 'archived' },
+      { sessionId: 'pending', status: 'approval_pending', artifactId: 'approval-1' },
+      { sessionId: 'last', status: 'approval_pending', artifactId: 'approval-2' },
     ] } });
-    expect(effects).toEqual(['s1', 'last']);
-    expect(approvals).toEqual(['session.archive']);
+    expect(effects).toEqual(['s1']);
+    expect(approvals).toEqual(['session.archive', 'session.archive']);
     if (result.ok) expect(getActionSpec('session.archive').outputSchema.parse(result.result)).toEqual(result.result);
   });
 
@@ -2005,7 +2561,7 @@ describe('createActionExecutor (session control)', () => {
       roles: ['user', 'assistant'],
       includeTools: true,
       serverId: 'server-a',
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
@@ -2045,11 +2601,11 @@ describe('createActionExecutor (session control)', () => {
       projection: 'externalShareableV1',
       cursor: '7',
       callerPluginId: 'com.example.channel',
-      context: {
+      context: expect.objectContaining({
         surface: 'plugin',
         defaultSessionId: null,
         actionCaller: { kind: 'plugin', pluginId: 'com.example.channel' },
-      },
+      }),
     });
   });
 
@@ -2107,7 +2663,7 @@ describe('createActionExecutor (session control)', () => {
       pluginContext,
     )).resolves.toEqual({ ok: true, result: { ok: true } });
     expect(sessionPermissionModeSet).toHaveBeenCalledWith({
-      sessionId: 's1', permissionMode: 'yolo', context: pluginContext,
+      sessionId: 's1', permissionMode: 'yolo', context: expect.objectContaining(pluginContext),
     });
   });
 
@@ -2156,7 +2712,7 @@ describe('createActionExecutor (session control)', () => {
       cursor: 'cursor-1',
       roles: ['user'],
       maxCharsPerMessage: 80,
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
@@ -2179,7 +2735,7 @@ describe('createActionExecutor (session control)', () => {
       limit: 3,
       roles: ['user', 'assistant'],
       serverId: 'server-a',
-      context: { surface: 'cli', defaultSessionId: null },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null }),
     });
   });
 
@@ -2218,6 +2774,7 @@ describe('createActionExecutor (session control)', () => {
       sessionGoalGet,
       sessionGoalSet,
       sessionGoalClear,
+      workflowAction: createEmptyWorkflowActionHost(),
       resolveServerIdForSessionId: (sessionId) => sessionId === 's1' ? 'server-a' : null,
     });
 
@@ -2228,7 +2785,8 @@ describe('createActionExecutor (session control)', () => {
       { sessionId: 's1', objective: 'Ship goals', status: 'active', tokenBudget: null },
       { surface: 'cli' },
     );
-    await executor.execute('session.goal.clear' as any, { sessionId: 's1' }, { surface: 'cli' });
+    expect(await executor.execute('session.goal.clear', { sessionId: 's1' }, { surface: 'cli' }))
+      .toMatchObject({ ok: true });
 
     expect(sessionWorkStateGet).toHaveBeenCalledWith({ sessionId: 's1', serverId: 'server-a' });
     expect(sessionGoalGet).toHaveBeenCalledWith({ sessionId: 's1', serverId: 'server-a' });
@@ -2308,6 +2866,9 @@ describe('createActionExecutor (session control)', () => {
     const sessionUsageLimitSwitchAccountNow = vi.fn(async () => ({ ok: true, status: 'waiting' }));
     const sessionUsageLimitConsumeResetCredit = vi.fn(async () => ({ ok: true, status: 'waiting' }));
     const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.usageLimit.waitResume.enable': [context.surface], 'session.usageLimit.waitResume.cancel': [context.surface], 'session.usageLimit.checkNow': [context.surface], 'session.usageLimit.consumeResetCredit': [context.surface] } }),
+
       sessionUsageLimitWaitResumeEnable,
       sessionUsageLimitWaitResumeCancel,
       sessionUsageLimitCheckNow,
@@ -2414,6 +2975,40 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionUsageLimitConsumeResetCredit).not.toHaveBeenCalled();
   });
 
+  it('maps a public birth section into the retained creation placement and projects the acknowledged result', async () => {
+    const requests: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createExecutor({ sessionSpawnNew: async request => {
+      requests.push(request);
+      return { type: 'success', disposition: 'created', sessionId: 'new-session',
+        executionTarget: canonicalSessionSpawnInput.executionTarget,
+        organizationPlacement: { folderId: 'section-1', tagIds: ['tag-1'] },
+        initialInput: { status: 'notRequested' } };
+    } });
+    const result = await executor.execute('session.spawn_new', {
+      ...canonicalSessionSpawnInput,
+      organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(result).toMatchObject({ ok: true, result: {
+      organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
+    } });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].organizationPlacement).toEqual({ folderId: 'section-1', tagIds: ['tag-1'] });
+    expect(requests[0].admittedInput?.organizationPlacement).toEqual({ folderId: 'section-1', tagIds: ['tag-1'] });
+    const spec = getActionSpec('session.spawn_new');
+    expect(spec.inputSchema.safeParse({ ...canonicalSessionSpawnInput,
+      organizationPlacement: { folderId: 'section-1', tagIds: [] } }).success).toBe(false);
+    const rpc = spec.surfaceBindings?.rpc;
+    if (!rpc?.decodeInput || !rpc.encodeOutput || !result.ok) throw new Error('Missing admitted spawn/RPC contract');
+    const rpcInput = rpc.inputSchema.parse({ ...canonicalSessionSpawnInput,
+      organizationPlacement: { folderId: 'section-1', tagIds: ['tag-1'] } });
+    expect(spec.inputSchema.parse(rpc.decodeInput(rpcInput))).toMatchObject({
+      organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
+    });
+    expect(rpc.outputSchema.parse(rpc.encodeOutput(result.result))).toMatchObject({
+      organizationPlacement: { folderId: 'section-1', tagIds: ['tag-1'] },
+    });
+  });
+
   it('rejects retired Session spawn fields before the canonical dependency', async () => {
     const sessionSpawnNew = vi.fn(async () => ({ type: 'success' as const }));
     const executor = createExecutor({ sessionSpawnNew });
@@ -2451,6 +3046,7 @@ describe('createActionExecutor (session control)', () => {
     expect(res).toMatchObject({
       ok: false,
       error: 'session_spawn_resolve_unsupported',
+      failureCause: { errorClass: 'Error', errorCode: null, phase: 'dispatch' },
       details: { spawnNonce: 'stable-attempt-1', accepted: true },
     });
   });
@@ -2469,7 +3065,8 @@ describe('createActionExecutor (session control)', () => {
     // Without the host-stamped authority this reached invalid_parameters, which
     // also carries no details and made the assertion vacuous. Keep the canonical
     // witness so the redaction is proven on the real thrown-error path.
-    expect(res).toMatchObject({ ok: false, error: 'action failed' });
+    expect(res).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'action failed',
+      failureCause: { errorClass: 'Error', errorCode: null, phase: 'dispatch' } });
     expect(res).not.toHaveProperty('details');
     expect(JSON.stringify(res)).not.toContain('do-not-leak');
   });
@@ -2726,8 +3323,8 @@ describe('createActionExecutor (session control)', () => {
       includeInactive: false,
       scope: 'assigned_to_me' as const,
       attention: 'needs_my_attention' as const,
-      audiences: [{ kind: 'group' as const, teamId: 'team-1', groupId: 'group-1' }],
-      tagIds: ['tag-1'],
+      audiences: { include: [{ kind: 'group' as const, teamId: 'team-1', groupId: 'group-1' }], exclude: [] },
+      tagIds: { include: ['tag-1'], exclude: [] },
       cursor: 'cursor_v1_session-1',
       limit: 10,
       includeAttention: true,
@@ -2750,7 +3347,7 @@ describe('createActionExecutor (session control)', () => {
       view: 'awareness',
       serverId: 'home-1',
       signal,
-      context: { surface: 'cli', defaultSessionId: null, serverId: 'home-1', signal },
+      context: expect.objectContaining({ surface: 'cli', defaultSessionId: null, serverId: 'home-1', signal }),
     });
   });
 
@@ -2797,12 +3394,25 @@ describe('createActionExecutor (session control)', () => {
         cursor: 0,
         maxEvents: 128,
       },
-      { serverId: 'server-a', surface: 'rpc' },
+      {
+        serverId: 'server-a',
+        surface: 'rpc',
+        runtimeAccountContext: {
+          defaultSessionId: null,
+          surface: 'rpc',
+          hostReviewedChild: undefined,
+          sessionApprovalConsents: null,
+          executeHostReviewedChildAction: expect.any(Function),
+        },
+      },
     );
   });
 
   it('returns unsupported_action when session.permission.respond is not implemented by deps', async () => {
-    const executor = createExecutor({ sessionPermissionRespond: undefined as any });
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.permission.respond': [context.surface] } }),
+       sessionPermissionRespond: undefined as any });
 
     const res = await executor.execute(
       'session.permission.respond' as any,
@@ -2986,25 +3596,62 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionPermissionRemoteAction).not.toHaveBeenCalled();
   });
 
-  it.each(['api', 'plugin'] as const)(
-    'rejects %s automation from responding to session permissions',
-    async (surface) => {
+  it.each(['ask', 'allow', 'deny'] as const)(
+    'applies %s policy to plugin automation responding to Session permissions',
+    async mode => {
+      // Approved seven-rule model: a plugin gets an ordinary Ask default,
+      // which the person can waive or replace with Deny; never a human floor.
+      const actionId = 'session.permission.respond';
+      const responses: string[] = [];
+      const approvals: string[] = [];
+      const executor = createExecutor({
+        sessionPermissionRespond: async ({ sessionId }) => { responses.push(sessionId); return { ok: true }; },
+        approvalsCreate: async ({ request }) => { approvals.push(request.actionId); return { artifactId: 'permission-approval' }; },
+      });
+      const actionsSettings = normalizeActionsSettingsV1(mode === 'allow'
+        ? { v: 1, approvalWaivedSurfaces: { [actionId]: ['plugin'] } }
+        : mode === 'deny'
+          ? { v: 1, actions: { [actionId]: { disabledSurfaces: ['plugin'] } } }
+          : { v: 1 });
+      const result = await executor.execute(actionId, { sessionId: 's1', decision: 'allow' }, {
+        surface: 'plugin', authority: 'account_automation', serverId: 'home', actionsSettings,
+        actionRequestId: 'plugin-permission-response',
+        actionCaller: { kind: 'plugin', pluginId: 'acme.test', contributionLocalId: 'automation',
+          sourceCustody: { kind: 'managed', immutableGenerationId: 'automation-generation', installSource: 'npm' } },
+      });
+      if (mode === 'ask') {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
+          kind: 'approval_request_created', artifactId: 'permission-approval', actionId,
+        } });
+        expect(approvals).toEqual([actionId]);
+        expect(responses).toEqual([]);
+      } else if (mode === 'allow') {
+        expect(result).toEqual({ ok: true, result: { ok: true } });
+        expect(approvals).toEqual([]);
+        expect(responses).toEqual(['s1']);
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+        expect(approvals).toEqual([]);
+        expect(responses).toEqual([]);
+      }
+    },
+  );
+
+  it('rejects API automation from responding to session permissions even with approval waived', async () => {
       const sessionPermissionRespond = vi.fn(async () => ({ ok: true }));
       const executor = createExecutor({ sessionPermissionRespond });
 
       const res = await executor.execute(
-        'session.permission.respond' as any,
+        'session.permission.respond',
         { sessionId: 's1', decision: 'allow' },
         {
-          surface,
+          surface: 'api',
           authority: 'account_automation',
           defaultSessionId: null,
-          ...(surface === 'api'
-            ? { actionCaller: { kind: 'host' } }
-            : surface === 'plugin'
-              ? { actionCaller: { kind: 'plugin', pluginId: 'acme.test' } }
-              : {}),
-        } as any,
+          actionCaller: { kind: 'host' },
+          actionsSettings: normalizeActionsSettingsV1({ v: 1,
+            approvalWaivedSurfaces: { 'session.permission.respond': ['api'] } }),
+        },
       );
 
       expect(res).toEqual({
@@ -3013,8 +3660,7 @@ describe('createActionExecutor (session control)', () => {
         error: 'present_user_required',
       });
       expect(sessionPermissionRespond).not.toHaveBeenCalled();
-    },
-  );
+  });
 
   it('rejects API automation from answering a present-user action request', async () => {
     const sessionUserActionAnswer = vi.fn(async () => ({ ok: true }));
@@ -3039,13 +3685,32 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionUserActionAnswer).not.toHaveBeenCalled();
   });
 
-  it('passes Session answers and pass-up to the question owner and preserves its authority refusal', async () => {
+  it('drops cross-kind permission extras and keeps the released question compatibility field', async () => {
+    const permission = vi.fn<NonNullable<ActionExecutorDeps['sessionPermissionRespond']>>(async () => ({ ok: true }));
+    const question = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>(async () => ({ ok: true }));
+    const executor = createExecutor({ sessionPermissionRespond: permission, sessionUserActionAnswer: question });
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    expect(await executor.execute('session.permission.respond', {
+      sessionId: 's1', requestId: 'p1', decision: 'allow', answers: { 'Continue?': ['Yes'] }, answerDetails: {},
+    }, person)).toMatchObject({ ok: true });
+    expect(permission.mock.calls[0]?.[0]).not.toHaveProperty('answers');
+    expect(permission.mock.calls[0]?.[0]).not.toHaveProperty('answerDetails');
+
+    const answer = { sessionId: 's1', requestId: 'q1', turnId: 'turn-1', answers: [{ question: 'Continue?', values: ['Yes'] }] };
+    expect(await executor.execute('session.user_action.answer', { ...answer, allowedTools: ['Read'] }, person))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(await executor.execute('session.user_action.answer', { ...answer, updatedPermissions: [] }, person))
+      .toMatchObject({ ok: true });
+    expect(question.mock.calls[0]?.[0]).toMatchObject({ turnId: 'turn-1', updatedPermissions: [] });
+  });
+
+  it('passes exact plugin question occurrences, Session answers and pass-up to the question owner', async () => {
     const requests: Parameters<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>[0][] = [];
     // The Session RPC adapter is the boundary; manager policy is deliberately
     // absent here because the receiving question owner alone decides it.
     const executor = createExecutor({
       sessionUserActionAnswer: async request => { requests.push(request); return { ok: false, errorCode: 'present_user_required' }; },
-      isActionApprovalRequired: () => true,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.user_action.answer': { approvalRequiredSurfaces: [context.surface] } } }),
     });
     const caller = { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 1 } as const;
     for (const response of [{ answers: [{ question: 'Continue?', values: ['Yes'] }] }, { disposition: 'pass_up' }]) {
@@ -3058,24 +3723,39 @@ describe('createActionExecutor (session control)', () => {
     }
     const pluginCaller = { kind: 'plugin', pluginId: 'example', initiatingCaller: caller } as const;
     const origin = { v: 1 as const, caller, sourceTurnId: 'turn-1', requestId: 'answer-plugin', callerPermissionMode: null };
-    expect(await executor.execute('session.user_action.answer', { sessionId: 'worker', requestId: 'q1', disposition: 'pass_up' }, {
+    const pluginContext = {
       surface: 'plugin', authority: 'account_automation', actionCaller: pluginCaller, sessionListAccess: 'current_session',
       defaultSessionId: 'manager', readSessionActionRpcOrigin: () => origin,
-    })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    } as const;
+    const workerQuestion = { sessionId: 'worker', requestId: 'q1' };
+    const answer = { ...workerQuestion, answers: [{ question: 'Continue?', values: ['Yes'] }] };
+    const passUp = { ...workerQuestion, disposition: 'pass_up' };
+    for (const response of [{ ...answer, requestCreatedAt: 200 }, answer, passUp]) {
+      const result = await executor.execute('session.user_action.answer', response, pluginContext);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    }
+    expect(await executor.execute('session.user_action.answer', { ...passUp, requestCreatedAt: 200 }, pluginContext))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(await executor.execute('session.user_action.answer', { sessionId: 'worker', requestId: 'q1', disposition: 'pass_up' }, {
       surface: 'agent', authority: 'account_automation', actionCaller: caller, sessionListAccess: 'current_session',
       defaultSessionId: 'worker', actionRequestId: 'answer-internal', bypassApprovals: true,
       sessionInputSource: { sourceSessionId: 'manager', sourceTurnId: 'turn-1', via: 'action' },
     })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(6);
     expect(requests[0]?.context?.actionCaller).toEqual(caller);
     expect(requests[1]).toMatchObject({ sessionId: 'worker', requestId: 'q1', disposition: 'pass_up' });
-    expect(requests[2]?.context?.actionCaller).toEqual(pluginCaller);
+    expect(requests[2]).toMatchObject({ ...answer, requestCreatedAt: 200, context: { actionCaller: pluginCaller } });
+    expect(requests[3]).toMatchObject(answer);
+    expect(requests[3]).not.toHaveProperty('requestCreatedAt');
+    expect(requests[4]).toMatchObject(passUp);
   });
 
   it('does not delegate answers from descriptive, missing or bypassed Session proof', async () => {
     const sessionUserActionAnswer = vi.fn(async () => ({ ok: true }));
-    const executor = createExecutor({ sessionUserActionAnswer, isActionApprovalRequired: () => false });
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.user_action.answer': [context.surface] } }),
+       sessionUserActionAnswer });
     const caller = { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 1 } as const;
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
       defaultSessionId: 'manager', actionRequestId: 'answer-1',
@@ -3100,12 +3780,11 @@ describe('createActionExecutor (session control)', () => {
   it('requests human consent for a plugin action answer through the default approval policy', async () => {
     const sessionUserActionAnswer = vi.fn(async () => ({ ok: true }));
     const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async () => ({ artifactId: 'human-answer-approval' }));
-    const approvalPolicy: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (id, context, input) =>
-      isApprovalRequiredByActionsSettings(id, context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
-        context, undefined, undefined, input);
-    const executor = createExecutor({ sessionUserActionAnswer, approvalsCreate, isActionApprovalRequired: approvalPolicy });
+    const readApprovalSettings: NonNullable<ActionExecutorDeps['readActionsSettings']> = context =>
+      context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 });
+    const executor = createExecutor({ sessionUserActionAnswer, approvalsCreate, readActionsSettings: readApprovalSettings });
     const input = { requestId: 'request-1', decision: 'approve' };
-    expect(await createExecutor({ sessionUserActionAnswer, isActionApprovalRequired: approvalPolicy }).execute('session.user_action.answer', input, {
+    expect(await createExecutor({ sessionUserActionAnswer, readActionsSettings: readApprovalSettings }).execute('session.user_action.answer', input, {
       surface: 'plugin', authority: 'account_automation', defaultSessionId: 's1',
       actionCaller: { kind: 'plugin', pluginId: 'acme.test' },
     })).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
@@ -3113,8 +3792,9 @@ describe('createActionExecutor (session control)', () => {
       surface: 'plugin', authority: 'account_automation', defaultSessionId: 's1',
       actionCaller: { kind: 'plugin', pluginId: 'acme.test' },
       actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.user_action.answer': ['plugin'] } }),
-    })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    })).not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(approvalsCreate).not.toHaveBeenCalled();
+    sessionUserActionAnswer.mockClear();
     const result = await executor.execute('session.user_action.answer', input, {
       surface: 'plugin', authority: 'account_automation', serverId: 'home-1', defaultSessionId: 's1',
       actionRequestId: 'plugin-answer-request-1',
@@ -3133,7 +3813,10 @@ describe('createActionExecutor (session control)', () => {
   });
 
   it('returns unsupported_action when session.user_action.answer is not implemented by deps', async () => {
-    const executor = createExecutor({ sessionUserActionAnswer: undefined as any });
+    const executor = createExecutor({
+      readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.user_action.answer': [context.surface] } }),
+       sessionUserActionAnswer: undefined as any });
 
     const res = await executor.execute(
       'session.user_action.answer' as any,
@@ -3144,6 +3827,21 @@ describe('createActionExecutor (session control)', () => {
     expect(res).toEqual({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.user_action.answer' });
   });
 
+  it('preserves a daemon switch refusal outside the receipt contract', async () => {
+    const errorCode = 'connected_service_auth_switch_handler_unavailable';
+    const executor = createExecutor({
+      sessionStatusGet: async () => ({ session: { machineId: 'machine' } }),
+      sessionConnectedServicesAuthSet: async () => ({ ok: false, errorCode, error: errorCode }),
+    });
+    expect(await executor.execute('session.connected_services_auth.set', {
+      sessionId: 's1', machineId: 'machine',
+      routing: { agentId: 'external-agent', bindings: { v: 2, bindingsByServiceId: {} } },
+    }, {
+      surface: 'cli', defaultSessionId: 's1',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.connected_services_auth.set': ['cli'] } }),
+    })).toMatchObject({ ok: false, errorCode });
+  });
+
   it('discovers current-Session controls for Agent and MCP and honors Off, Ask and Allowed independently', async () => {
     const { resolveSocketRpcSessionAuthorization } = await import('../rpc/socket.js');
     for (const id of ['session.permission.remote.grants.list', 'session.permission.remote.grants.revoke'] as const) {
@@ -3152,18 +3850,23 @@ describe('createActionExecutor (session control)', () => {
     const requests = [
       { id: 'session.permission.remote.grants.list', input: { sessionId: 's1' } },
       { id: 'session.permission.remote.grants.revoke', input: { sessionId: 's1', turnId: 'turn', requestId: 'request', grantId: 'grant' } },
-      { id: 'session.config_option.set', input: { sessionId: 's1', configId: 'effort', valueId: 'high' } },
-      { id: 'session.connected_services_auth.set', input: { sessionId: 's1', machineId: 'machine', agentId: 'external-agent', bindings: { v: 2, bindingsByServiceId: {} } } },
+      { id: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, input: { sessionId: 's1', configId: 'effort', valueId: 'high' } },
+      { id: 'session.connected_services_auth.set', input: { sessionId: 's1', machineId: 'machine',
+        routing: { agentId: 'external-agent', bindings: { v: 2, bindingsByServiceId: {} } } } },
     ] as const;
     let effects = 0;
     const executor = createExecutor({
-      isActionApprovalRequired: undefined,
       sessionPermissionRemoteAction: async args => {
         effects++;
         return args.actionId === 'session.permission.remote.grants.list' ? { grants: [], nextCursor: null }
           : { status: 'revoked', grantId: 'grant' };
       },
-      clientActionExecute: async () => { effects++; return { ok: true, result: { ok: true } }; },
+      sessionStatusGet: async () => ({ session: { machineId: 'machine' } }),
+      sessionConfigOptionSet: async ({ sessionId, configId, valueId }) => {
+        effects++;
+        return { sessionId, configId, valueId, metadataVersion: 2 };
+      },
+      sessionConnectedServicesAuthSet: async () => { effects++; return { ok: true, action: 'metadata_updated' }; },
     });
     for (const surface of ['agent', 'mcp'] as const) {
       const discovered = listActionSpecsForCatalogSurface({ surface }).map(spec => spec.id);

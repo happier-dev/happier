@@ -1,3 +1,4 @@
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import type { CustomModalChromeCardConfig, CustomModalChromeConfig } from '../types';
 
 function areViewportMarginsEqual(a: unknown, b: unknown): boolean {
@@ -37,12 +38,16 @@ export function areChromeConfigsEqual(
 
     if (a.kind === 'card' && b.kind === 'card') {
         return a.header === b.header
+            && a.contentReady === b.contentReady
+            && a.headerTop === b.headerTop
             && a.headerInset === b.headerInset
             && a.material === b.material
             && a.title === b.title
             && a.subtitle === b.subtitle
             && a.subtitleLines === b.subtitleLines
             && a.leading === b.leading
+            && a.leadingPlacement === b.leadingPlacement
+            && a.back === b.back
             && a.actions === b.actions
             && a.footer === b.footer
             && a.testID === b.testID
@@ -50,8 +55,11 @@ export function areChromeConfigsEqual(
             && a.subtitleTestID === b.subtitleTestID
             && a.closeButtonTestID === b.closeButtonTestID
             && a.scrollHost === b.scrollHost
+            && a.screenKey === b.screenKey
             && a.bodyScroll === b.bodyScroll
             && a.phonePresentation === b.phonePresentation
+            && a.anchor === b.anchor
+            && a.anchorRole === b.anchorRole
             && areDimensionOptionsEqual(
                 (a.dimensions ?? null) as Record<string, unknown> | null,
                 (b.dimensions ?? null) as Record<string, unknown> | null,
@@ -84,10 +92,14 @@ export function mergeChromeConfig(
 
         return {
             kind: 'card',
+            contentReady: override.contentReady !== undefined ? override.contentReady : base.contentReady,
             material: override.material !== undefined ? override.material : base.material,
             header: override.header !== undefined ? override.header : base.header,
+            headerTop: override.headerTop !== undefined ? override.headerTop : base.headerTop,
             headerInset: override.headerInset !== undefined ? override.headerInset : base.headerInset,
             leading: override.leading !== undefined ? override.leading : base.leading,
+            leadingPlacement: override.leadingPlacement !== undefined ? override.leadingPlacement : base.leadingPlacement,
+            back: override.back !== undefined ? override.back : base.back,
             title: override.title !== undefined ? override.title : base.title,
             subtitle: override.subtitle !== undefined ? override.subtitle : base.subtitle,
             subtitleLines: override.subtitleLines !== undefined ? override.subtitleLines : base.subtitleLines,
@@ -98,8 +110,11 @@ export function mergeChromeConfig(
             subtitleTestID: override.subtitleTestID !== undefined ? override.subtitleTestID : base.subtitleTestID,
             closeButtonTestID: override.closeButtonTestID !== undefined ? override.closeButtonTestID : base.closeButtonTestID,
             scrollHost: override.scrollHost !== undefined ? override.scrollHost : base.scrollHost,
+            screenKey: override.screenKey !== undefined ? override.screenKey : base.screenKey,
             bodyScroll: override.bodyScroll !== undefined ? override.bodyScroll : base.bodyScroll,
             phonePresentation: override.phonePresentation !== undefined ? override.phonePresentation : base.phonePresentation,
+            anchor: override.anchor !== undefined ? override.anchor : base.anchor,
+            anchorRole: override.anchorRole !== undefined ? override.anchorRole : base.anchorRole,
             dimensions: mergedDimensions,
         };
     }
@@ -108,8 +123,15 @@ export function mergeChromeConfig(
 }
 
 /** Modal-owned chrome decisions, independent of the content's render lifecycle. */
-export function resolveCustomModalPresentation(chrome: CustomModalChromeConfig | null | undefined, deviceType: 'phone' | 'tablet'): Readonly<{
+export function resolveCustomModalPresentation(
+    chrome: CustomModalChromeConfig | null | undefined,
+    deviceType: 'phone' | 'tablet',
+    /** Content that draws its own phone sheet (no card chrome) still needs the bottom edge on a phone. */
+    contentPhonePresentation?: 'sheet',
+): Readonly<{
     card: CustomModalChromeCardConfig | null;
+    /** The trigger the card hangs from as an anchored popover; null when it is a centred dialog or a phone sheet. */
+    anchor: PopoverAnchor | null;
     phoneSheet: boolean;
     phoneFullscreen: boolean;
     placement: 'fullscreen' | 'bottom' | 'center';
@@ -121,9 +143,18 @@ export function resolveCustomModalPresentation(chrome: CustomModalChromeConfig |
     const card = chrome?.kind === 'card' ? chrome : null;
     const phoneSheet = card?.phonePresentation === 'sheet' && deviceType === 'phone';
     const phoneFullscreen = card?.phonePresentation === 'fullscreen' && deviceType === 'phone';
+    const anchor = card?.anchor;
+    const trigger = anchor?.kind === 'view' ? anchor.ref.current : null;
+    // A card can outlive the menu or control that opened it. A missing or removed trigger
+    // uses the same centred presentation as a programmatic open.
+    const missingTrigger = anchor?.kind === 'view'
+        && (trigger == null || ('isConnected' in trigger && trigger.isConnected === false));
     return {
         card, phoneSheet, phoneFullscreen,
-        placement: stage || phoneFullscreen ? 'fullscreen' as const : phoneSheet ? 'bottom' as const : 'center' as const,
+        anchor: anchor && !missingTrigger && deviceType !== 'phone' ? anchor : null,
+        placement: stage || phoneFullscreen ? 'fullscreen' as const
+            : phoneSheet || (chrome == null && contentPhonePresentation === 'sheet' && deviceType === 'phone') ? 'bottom' as const
+                : 'center' as const,
         scrollHost: stage || card?.scrollHost === 'bounded' ? 'body' as const : card?.scrollHost ?? 'overlay',
         showBackdrop: !stage,
         motion: stage ? 'none' as const : undefined,

@@ -7,11 +7,13 @@ import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePl
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from './listing/sessionListRenderable';
 import { classifySessionTupleApplyCurrentness } from './sessionTupleApplyCurrentness';
-import { readSessionFullPublicationUpdatedAt } from './sessionRuntimeObservation';
+import { normalizeSessionAddress } from './sessionAddress';
+import { readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from './sessionRuntimeObservation';
 import {
     SESSION_LIST_DOCUMENT_ADMISSION,
     areSessionListDocumentAdmissionsEqual,
     hasCurrentSessionListDisplayMetadata,
+    hasNewerObservedSessionMetadata,
     type SessionListDocumentAdmission,
 } from './sessionDocumentAdmission';
 import {
@@ -36,19 +38,32 @@ type SessionRouteDataCandidate = Readonly<{
 
 /** A full publication must cover the currently observed row without crossing document custody. */
 export function isHydratedSessionCurrentForListState(
-    session: Pick<Session, 'id' | 'seq' | 'updatedAt' | 'metadataLayoutVersion' | 'metadataVersion' | 'agentStateVersion' | 'archivedAt' | typeof SESSION_LIST_DOCUMENT_ADMISSION>,
+    session: Pick<Session, 'id' | 'seq' | 'updatedAt' | 'metadataLayoutVersion' | 'metadataVersion' | 'agentStateVersion' | 'archivedAt' | 'currentStorageState' | typeof SESSION_LIST_DOCUMENT_ADMISSION>,
     getCurrentSessionListRenderable: ((sessionId: string) => SessionListRenderableSession | null | undefined) | undefined,
     sessionPublicationUpdatedAt = session.updatedAt,
+    publicationObservation?: Readonly<{ accountId: string; cursor: number | undefined }>,
 ): boolean {
     if (!getCurrentSessionListRenderable) return true;
     const currentRenderable = getCurrentSessionListRenderable(session.id);
     if (!currentRenderable) return false;
     const observedAdmission = currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION];
     if (observedAdmission && !areSessionListDocumentAdmissionsEqual(session[SESSION_LIST_DOCUMENT_ADMISSION], observedAdmission)) return false;
-    if ((observedAdmission?.observedMetadataVersion ?? currentRenderable.metadataVersion) > session.metadataVersion) return false;
+    if (hasNewerObservedSessionMetadata({ ...session, [SESSION_LIST_DOCUMENT_ADMISSION]: observedAdmission })) return false;
+    if (!observedAdmission && currentRenderable.metadataVersion > session.metadataVersion) return false;
     if ((observedAdmission?.observedAgentStateVersion ?? currentRenderable.agentStateVersion) > session.agentStateVersion) return false;
     if (currentRenderable.seq > session.seq) return false;
-    if (readSessionFullPublicationUpdatedAt(currentRenderable) > sessionPublicationUpdatedAt) return false;
+    if (readSessionFullPublicationUpdatedAt({ id: session.id, serverId: currentRenderable.serverId }) > sessionPublicationUpdatedAt) {
+        // A completed external snapshot reports the source's recency, which can
+        // predate the Session's creation. Compare the exact Home observations
+        // for this Account when that timestamp would reject the admitted read.
+        if (session.currentStorageState !== 'snapshot_complete' || publicationObservation?.cursor === undefined) return false;
+        const address = normalizeSessionAddress(currentRenderable.serverId, session.id);
+        if (!address) return false;
+        const observed = sessionRuntimeObservations.read(address);
+        if (observed?.serverObservationAccountId !== publicationObservation.accountId
+            || observed.serverObservationCursor === undefined
+            || publicationObservation.cursor < observed.serverObservationCursor) return false;
+    }
     if (!classifySessionTupleApplyCurrentness(currentRenderable, session).fullyCurrent) return false;
     return (currentRenderable.archivedAt ?? null) === (session.archivedAt ?? null);
 }
@@ -94,7 +109,7 @@ export function hasAuthoritativeSessionRouteData(
         if (typeof session.metadataVersion !== 'number' || typeof session.agentStateVersion !== 'number'
             || !hasCurrentSessionListDisplayMetadata({ ...session, metadata: session.metadata,
                 metadataVersion: session.metadataVersion, encryptionMode: session.encryptionMode ?? undefined })
-            || session.metadataVersion < (admission.observedMetadataVersion ?? session.metadataVersion)
+            || hasNewerObservedSessionMetadata(session)
             || admission.openedAgentStateVersion !== session.agentStateVersion
             || session.agentStateVersion < (admission.observedAgentStateVersion ?? session.agentStateVersion)) return false;
     }

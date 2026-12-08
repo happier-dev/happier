@@ -1,16 +1,23 @@
 import type { Metadata } from '@happier-dev/session-core/state';
-import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
+import { isSessionModelCatalogForAgent, readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents';
 import { readExactSessionActiveModelSelection } from '@happier-dev/protocol/providers/active-model-selection';
 import { readSessionModelSelectionIntentFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { readSessionProviderBindingMetadataStateV1, sessionProviderBindingMetadataMatchesRuntimeBasisV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { ProviderBoundModelRef, SessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionActiveModelSelection, SessionModelRefV2, SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/v2';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 
 export type CurrentSessionRunnerProcessIdentity = Readonly<{
     pid: number;
     processStartTimeMs: number;
+}>;
+
+export type BoundProviderModelPresentation = Readonly<{
+    ref: ProviderBoundModelRef;
+    label: string;
 }>;
 
 export type SessionModelSelectionDisposition = Readonly<{
@@ -18,6 +25,8 @@ export type SessionModelSelectionDisposition = Readonly<{
     proposedIntent: SessionModelSelectionIntentV1 | null;
     proposedSelection: ProviderBoundModelRef | null;
     proposedSelectionV2: SessionModelSelectionV2 | null;
+    /** Name retained with the accepted binding, available before runtime readback. */
+    boundProviderModel: BoundProviderModelPresentation | null;
     /** Picker identity, including coherent applied history; never live runtime authority. */
     selectedTeamCredentialModel: TeamCredentialProviderModelSelectionV1 | null;
     /** Source identity for the picker's running/last-reported marker. */
@@ -41,6 +50,7 @@ function normalizeModelId(value: string | null | undefined): string {
 function routeSelection(fact: SessionActiveModelSelection | null): ProviderBoundModelRef | SessionModelRefV2 | null {
     if (!fact) return null;
     if (fact.v === 1) return fact.selection;
+    if ('connectedAccountSelection' in fact) return fact.connectedAccountSelection;
     const { kind: _kind, ...ref } = fact.teamCredentialModel;
     return { source: 'team_resource', ...ref };
 }
@@ -49,7 +59,7 @@ function matchingAppliedTeamSelection(
     fact: SessionActiveModelSelection | null,
     selection: ProviderBoundModelRef | null,
 ): TeamCredentialProviderModelSelectionV1 | null {
-    return fact?.v === 2 && selection
+    return fact && 'teamCredentialModel' in fact && selection
         && selection.agentTargetKey === fact.selection.agentTargetKey
         && selection.providerConnectionId === fact.selection.providerConnectionId
         && selection.modelId === fact.selection.modelId
@@ -78,55 +88,36 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         proposedIntent = null;
     }
     const proposedSelection: ProviderBoundModelRef | null = proposedSelectionV2
-        ? proposedSelectionV2.ref.source === 'team_resource'
-            ? null
-            : {
-                agentTargetKey: proposedSelectionV2.ref.agentTargetKey,
-                providerConnectionId: proposedSelectionV2.ref.source === 'native'
-                    ? null
-                    : proposedSelectionV2.ref.providerConnectionId,
-                modelId: proposedSelectionV2.ref.modelId,
-            }
+        ? projectSessionModelSelectionV2ToV1(proposedSelectionV2)?.ref ?? null
         : proposedIntent?.selection ?? null;
 
     const providerBindingState = readSessionProviderBindingMetadataStateV1(params.metadata);
+    const binding = providerBindingState.kind === 'valid' ? providerBindingState.binding : null;
+    const boundProviderModel: BoundProviderModelPresentation | null = binding?.model
+        && sessionProviderBindingMetadataMatchesRuntimeBasisV1({
+            selection: { agentTargetKey: params.agentTargetKey, providerConnectionId: binding.connectionId },
+            binding,
+        })
+        ? {
+            ref: { agentTargetKey: params.agentTargetKey, providerConnectionId: binding.connectionId, modelId: binding.model.id },
+            label: binding.model.name,
+        }
+        : null;
     const exactFact = readExactSessionActiveModelSelection({
         metadata: params.metadata, agentId: params.agentId, agentTargetKey: params.agentTargetKey,
         currentRunnerProcessIdentity: params.currentRunnerProcessIdentity,
     });
-    const exactSelection = exactFact?.selection ?? null;
+    const exactSelection = exactFact && !('connectedAccountSelection' in exactFact) ? exactFact.selection : null;
 
     const sessionModels = readSessionModelsState(params.metadata);
-    const fallbackModelId = sessionModels?.agentId === params.agentId
+    const fallbackModelId = isSessionModelCatalogForAgent(sessionModels, params.agentId)
         ? normalizeModelId(sessionModels.currentModelId)
         : '';
-    const nativeFallbackSelection: ProviderBoundModelRef = {
-        agentTargetKey: params.agentTargetKey,
-        providerConnectionId: null,
-        modelId: fallbackModelId,
-    };
-    const providerFallbackSelection: ProviderBoundModelRef | null =
-        providerBindingState.kind === 'valid'
-        && providerBindingState.binding.model?.id === fallbackModelId
-        && sessionProviderBindingMetadataMatchesRuntimeBasisV1({
-            selection: {
-                agentTargetKey: params.agentTargetKey,
-                providerConnectionId: providerBindingState.binding.connectionId,
-            },
-            binding: providerBindingState.binding,
-        })
-            ? {
-                agentTargetKey: params.agentTargetKey,
-                providerConnectionId: providerBindingState.binding.connectionId,
-                modelId: fallbackModelId,
-            }
-            : null;
     const fallbackSelection: ProviderBoundModelRef | null = !fallbackModelId
         ? null
         : providerBindingState.kind === 'absent'
-            ? nativeFallbackSelection
-            : providerFallbackSelection;
-    const reportedSelection = exactSelection ?? fallbackSelection;
+            ? { agentTargetKey: params.agentTargetKey, providerConnectionId: null, modelId: fallbackModelId }
+            : boundProviderModel?.ref.modelId === fallbackModelId ? boundProviderModel.ref : null;
     const activeSelection = params.sessionActive ? exactSelection : null;
     // A replacement runner is not a new model choice. Compare intent with
     // coherent applied history even while the replacement's model publication
@@ -136,14 +127,25 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         metadata: params.metadata, agentId: params.agentId, agentTargetKey: params.agentTargetKey,
         currentRunnerProcessIdentity: params.metadata?.sessionModelsV1?.activeSelectionV1?.runner ?? null,
     });
-    const lastAppliedSelection = lastAppliedFact?.selection ?? null;
+    const appliedConnectedModel = lastAppliedFact && 'connectedAccountSelection' in lastAppliedFact
+        ? lastAppliedFact.connectedAccountSelection : null;
+    const reportedSelection = appliedConnectedModel ? null : exactSelection ?? fallbackSelection;
+    const lastAppliedSelection = appliedConnectedModel ? null : lastAppliedFact?.selection ?? null;
+    const teamIntent = proposedSelectionV2?.ref.source === 'team_resource' ? proposedSelectionV2.ref : null;
+    const appliedTeamModel = lastAppliedFact && 'teamCredentialModel' in lastAppliedFact ? lastAppliedFact.teamCredentialModel : null;
+    const teamIntentApplied = teamIntent !== null && appliedTeamModel !== null
+        && appliedTeamModel.agentTargetKey === teamIntent.agentTargetKey
+        && appliedTeamModel.modelId === teamIntent.modelId
+        && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, appliedTeamModel) !== null;
     // The V1 launch intent names a model tuple, not its runtime-opened source.
     // Retain that source for presentation only while the tuple still matches;
     // an explicit V2 native/Provider choice always takes precedence.
     let selectedTeamCredentialModel: TeamCredentialProviderModelSelectionV1 | null = null;
-    if (proposedSelectionV2?.ref.source === 'team_resource') {
-        const { source: _source, ...ref } = proposedSelectionV2.ref;
-        selectedTeamCredentialModel = { kind: 'team_credential_provider_model', ...ref };
+    if (teamIntent) {
+        const { source: _source, ...ref } = teamIntent;
+        selectedTeamCredentialModel = params.sessionActive && exactFact && 'teamCredentialModel' in exactFact && teamIntentApplied
+            ? exactFact.teamCredentialModel
+            : { kind: 'team_credential_provider_model', ...ref };
     } else if (!proposedSelectionV2) {
         selectedTeamCredentialModel = matchingAppliedTeamSelection(lastAppliedFact, proposedSelection ?? reportedSelection);
     }
@@ -151,48 +153,39 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const exactRouteSelection = routeSelection(exactFact);
     const activeRouteSelection = params.sessionActive ? exactRouteSelection : null;
     const lastAppliedRouteSelection = exactFact ? exactRouteSelection : routeSelection(lastAppliedFact);
-    const teamSelectionTransitionPending = proposedSelectionV2?.ref.source === 'team_resource'
-        && (
-            lastAppliedFact?.v !== 2
-            || lastAppliedFact.teamCredentialModel.teamId !== proposedSelectionV2.ref.teamId
-            || lastAppliedFact.teamCredentialModel.resourceId !== proposedSelectionV2.ref.resourceId
-            || lastAppliedFact.teamCredentialModel.expectedResourceRevision !== proposedSelectionV2.ref.expectedResourceRevision
-            || lastAppliedFact.teamCredentialModel.deliveryMode !== proposedSelectionV2.ref.deliveryMode
-            || lastAppliedFact.teamCredentialModel.agentTargetKey !== proposedSelectionV2.ref.agentTargetKey
-            || lastAppliedFact.teamCredentialModel.modelId !== proposedSelectionV2.ref.modelId
-        );
+    const proposedConnectedModel = proposedSelectionV2?.ref.source === 'connected_account' ? proposedSelectionV2.ref : null;
     const selectionTransitionPending = params.sessionActive
         && (
-            proposedSelectionV2?.ref.source === 'team_resource'
-                ? teamSelectionTransitionPending
-                : (
-                    (proposedSelectionV2 !== null && lastAppliedFact?.v === 2)
-                    || (
-                        proposedIntent !== null
-                        // Session socket presence precedes native startup/model publication.
-                        // The launch intent alone is not evidence of a changed runtime route.
-                        // Leave active/context authority unknown until the producer publishes it.
-                        && sessionModels !== null
-                        && (
-                            lastAppliedSelection === null
-                            || proposedSelection === null
-                            || lastAppliedSelection.agentTargetKey !== proposedSelection.agentTargetKey
-                            || lastAppliedSelection.providerConnectionId !== proposedSelection.providerConnectionId
-                            || lastAppliedSelection.modelId !== proposedSelection.modelId
+            teamIntent
+                ? !teamIntentApplied
+                : proposedConnectedModel
+                    ? lastAppliedFact !== null && !areConnectedAccountSessionModelRefsEqual(proposedConnectedModel, appliedConnectedModel)
+                    : (
+                        (proposedSelectionV2 !== null && (appliedTeamModel !== null || appliedConnectedModel !== null))
+                        || (
+                            proposedIntent !== null
+                            // Session socket presence precedes native startup/model publication.
+                            // The launch intent alone is not evidence of a changed runtime route.
+                            // Leave active/context authority unknown until the producer publishes it.
+                            && sessionModels !== null
+                            && (
+                                lastAppliedSelection === null
+                                || proposedSelection === null
+                                || lastAppliedSelection.agentTargetKey !== proposedSelection.agentTargetKey
+                                || lastAppliedSelection.providerConnectionId !== proposedSelection.providerConnectionId
+                                || lastAppliedSelection.modelId !== proposedSelection.modelId
+                            )
                         )
                     )
-                )
         );
-    const reportedSelectionStatus = reportedSelection === null
-        ? null
-        : exactSelection !== null
-            ? params.sessionActive ? 'running' : 'last_used'
-            : 'last_reported';
+    const reportedSelectionStatus = exactFact !== null
+        ? params.sessionActive ? 'running' : 'last_used'
+        : reportedSelection || appliedConnectedModel ? 'last_reported' : null;
     const contextSelection: ProviderBoundModelRef | null = params.sessionActive ? activeSelection : proposedSelection ?? reportedSelection;
     const contextRouteSelection = params.sessionActive ? activeRouteSelection
         : proposedSelectionV2?.ref ?? (
-            selectedTeamCredentialModel
-                ? lastAppliedRouteSelection : contextSelection
+            selectedTeamCredentialModel ? lastAppliedRouteSelection
+                : contextSelection ?? (appliedConnectedModel ? lastAppliedRouteSelection : null)
         );
 
     return {
@@ -200,6 +193,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         proposedIntent,
         proposedSelection,
         proposedSelectionV2,
+        boundProviderModel,
         selectedTeamCredentialModel,
         reportedTeamCredentialModel,
         activeSelection,

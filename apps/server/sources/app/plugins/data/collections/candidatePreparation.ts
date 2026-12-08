@@ -1,3 +1,4 @@
+import { publishCollectionSharingRowsChangedInTx, readCollectionRecipientKeysInTx } from "./sharingStorage";
 import type { Prisma } from "@prisma/client";
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, PluginCollectionProjectionV1Schema, isPluginCollectionSchemaWideningV1, measurePluginCollectionCandidatePreparationStageRequestEncodedBytesV1, normalizePluginAccountCollectionContractsV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionCandidatePreparationBindingV1, type PluginCollectionCandidatePreparationRetireResultV1, type PluginCollectionCandidatePreparationSourcePageResultV1, type PluginCollectionCandidatePreparationStageResultV1, type PluginCollectionProjectionV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -8,25 +9,28 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { z } from "zod/mini";
-import semver from "semver";
-import { createReleaseLessDeclarationV1, readCurrentReleaseLessDeclarationV1, type ReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
+import { createReleaseLessDeclarationV1, type ReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { isPrismaErrorCode } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/prisma";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
 
 import {
     PluginCollectionContractMaterializationError,
     PluginCollectionWriterReadinessError,
     readMaterializedPluginCollectionContract,
+    resolveMaterializedPluginCollectionContractsTx,
+    type MaterializedPluginCollectionContract,
 } from "./contracts";
 import {
     advancePluginCollectionRevision,
     assertNoActiveUniqueCollectionRelationDuplicatesInTx,
     assertPluginCollectionStoredContentForAccountTransition,
+    derivePluginCollectionRelationReplacement,
     finalizePluginCollectionDerivedStateForPromotionInTx,
     preparePluginCollectionDerivedStateForPromotionInTx,
     preparePluginCollectionRelationReplacementInTx,
@@ -39,6 +43,7 @@ import {
     materializeCandidatePromotionSetwiseInTx,
     prepareCandidatePromotionMaterializedRows,
 } from "./candidatePreparationPromotion";
+import { transferPluginCollectionUsageContractInTx } from "./usageTotals";
 import { retirePluginCollectionCandidatePreparationStagesTx } from "./candidatePreparationLifecycle";
 import {
     extendPluginCollectionAccountActivationUsageWithStoredRows,
@@ -46,6 +51,7 @@ import {
     findPluginCollectionBatchQuotaIncompatibility,
     PluginCollectionQuotaCensusInconsistencyError,
     readPluginCollectionAccountActivationUsageInTx,
+    readPluginCollectionAccountCandidateStageUsageInTx,
     type PluginCollectionQuotaIncompatibility,
     type PluginCollectionQuotaPolicy,
 } from "./quota";
@@ -109,6 +115,9 @@ type CandidatePreparationStageQuotaRecord = Readonly<{
     targetContract: StoredCollectionContract;
 }>;
 
+type CandidatePreparationStageBindingRecord = Omit<CandidatePreparationStageQuotaRecord,
+    "targetContentEnvelope" | "targetProjection" | "targetContract">;
+
 type CandidatePreparationSourcePageRow = Readonly<{
     id: string;
     rowId: string;
@@ -118,10 +127,21 @@ type CandidatePreparationSourcePageRow = Readonly<{
 }>;
 
 type CandidatePreparationSourceRevisionRow = Readonly<{
+    contentEnvelope: unknown;
     id: string;
     rowId: string;
     revision: number;
 }>;
+
+function resourceContent(content: unknown): boolean {
+    return content !== null && typeof content === 'object' && !Array.isArray(content)
+        && 'k' in content && content.k === 'collection';
+}
+function assertCandidateResourceLayout(source: unknown, target: unknown): void {
+    if (resourceContent(source) !== resourceContent(target)) {
+        throw new PluginCollectionCandidatePreparationOperationError('collection_candidate_preparation_content_mode_mismatch');
+    }
+}
 
 type CandidatePreparationStageRevisionRow = Readonly<{
     sourceRowDbId: string;
@@ -129,6 +149,7 @@ type CandidatePreparationStageRevisionRow = Readonly<{
 }>;
 
 type CandidatePreparationPromotableLiveRow = Readonly<{
+    contentEnvelope: unknown;
     id: string;
     rowId: string;
     revision: number;
@@ -464,7 +485,6 @@ async function resolveCandidatePreparationBindingInTx(input: Readonly<{
     const releaseLessManifest = input.binding.candidate.releaseLessManifest;
     if (releaseLessManifest) {
         const declaration = createReleaseLessDeclarationV1(releaseLessManifest);
-        const incumbent = readCurrentReleaseLessDeclarationV1(intent, intent.pluginId);
         const targets = normalizePluginAccountCollectionContractsV1({
             pluginId: releaseLessManifest.id,
             contributions: releaseLessManifest.contributes.accountCollections,
@@ -474,7 +494,6 @@ async function resolveCandidatePreparationBindingInTx(input: Readonly<{
             || releaseLessManifest.id !== input.binding.target.pluginId
             || releaseLessManifest.version !== input.binding.candidate.releaseVersion
             || declaration.manifestDigestSha256 !== input.binding.candidate.artifactDigest
-            || (incumbent !== null && semver.lt(releaseLessManifest.version, incumbent.manifest.version))
             || input.binding.target.schemaVersion <= input.binding.source.schemaVersion
             || !targets.some((ref) => refsMatch(ref, input.binding.target))
         ) {
@@ -680,7 +699,7 @@ function exactStageWhere(input: Readonly<{
 }
 
 function stageMatchesExactBinding(input: Readonly<{
-    stage: CandidatePreparationStageQuotaRecord;
+    stage: CandidatePreparationStageBindingRecord;
     accountId: string;
     resolved: ResolvedCandidatePreparationBinding;
     binding: PluginCollectionCandidatePreparationBindingV1;
@@ -702,7 +721,7 @@ function stageMatchesExactBinding(input: Readonly<{
         sourceRevision: input.sourceRevision,
     };
     return Object.entries(expected).every(([field, value]) => (
-        input.stage[field as keyof CandidatePreparationStageQuotaRecord] === value
+        input.stage[field as keyof CandidatePreparationStageBindingRecord] === value
     ));
 }
 
@@ -786,23 +805,24 @@ async function assertCandidateStageBatchQuotaInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
     deployment: ReturnType<typeof readPluginsFeatureEnv>["collectionLimits"];
-    stages: readonly CandidatePreparationStageQuotaRecord[];
     prospective: readonly CandidatePreparationProspectiveStage[];
     candidateIdentity: string;
 }>): Promise<void> {
     try {
-        const usage = await readPluginCollectionAccountActivationUsageInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            deployment: input.deployment,
-        });
+        const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres";
+        const usage = postgres
+            ? await readPluginCollectionAccountCandidateStageUsageInTx(input)
+            : await readPluginCollectionAccountActivationUsageInTx({
+                tx: input.tx, accountId: input.accountId, deployment: input.deployment,
+            });
+        const stages = postgres ? [] : await readCandidateStageQuotaSnapshotInTx(input);
         const policies = new Map<string, PluginCollectionQuotaPolicy>();
         for (const persisted of usage.contracts.values()) {
             addCandidateQuotaPolicy(policies, readMaterializedPluginCollectionContract(
                 persisted as StoredCollectionContract,
             ));
         }
-        const stageRows = input.stages.map((stage) => {
+        const stageRows = stages.map((stage) => {
             const contract = readMaterializedPluginCollectionContract(
                 stage.targetContract as StoredCollectionContract,
             );
@@ -959,6 +979,7 @@ function buildCandidatePromotionRows(input: Readonly<{
             if (error instanceof PluginCollectionCandidatePreparationOperationError) promotionNotReady();
             throw error;
         }
+        assertCandidateResourceLayout(row.contentEnvelope, targetValue.content);
         return {
             id: row.id,
             rowId: row.rowId,
@@ -1015,39 +1036,52 @@ async function adoptCompatibleSchemaContractIdentityInTx(input: Readonly<{
         },
     });
     if (adoptedRows.count !== input.liveRowCount) promotionNotReady();
+    await transferPluginCollectionUsageContractInTx({
+        tx: input.tx,
+        accountId: input.accountId,
+        fromContractId: input.source.id,
+        toContractId: input.target.id,
+        rows: adoptedRows.count,
+    });
 
-    for (const state of sourceDerived.indexStates) {
-        const targetState = await input.tx.pluginCollectionIndexState.findUnique({
-            where: {
-                accountId_pluginId_collectionId_indexId_contractDigest: {
-                    accountId: input.accountId,
-                    pluginId: input.target.ref.pluginId,
-                    collectionId: input.target.ref.collectionId,
-                    indexId: state.indexId,
-                    contractDigest: input.target.ref.contractDigest,
-                },
-            },
-            select: {
-                id: true,
-                contractId: true,
-                contractDigest: true,
-                buildState: true,
-                indexedThroughRevision: true,
-            },
+    const targetStates = sourceDerived.indexStates.length === 0 ? [] : await input.tx.pluginCollectionIndexState.findMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: input.target.ref.pluginId,
+            collectionId: input.target.ref.collectionId,
+            contractDigest: input.target.ref.contractDigest,
+            indexId: { in: sourceDerived.indexStates.map(state => state.indexId) },
+        },
+        select: {
+            id: true,
+            indexId: true,
+            contractId: true,
+            contractDigest: true,
+            buildState: true,
+            indexedThroughRevision: true,
+        },
+    });
+    for (const state of targetStates) {
+        if (
+            state.contractId !== input.target.id
+            || state.contractDigest !== input.target.ref.contractDigest
+            || state.buildState !== "ready"
+            || state.indexedThroughRevision !== 0
+        ) {
+            promotionNotReady();
+        }
+    }
+    if (targetStates.length > 0) {
+        const nonemptyTargets = await input.tx.pluginCollectionIndexEntry.findFirst({
+            where: { indexStateId: { in: targetStates.map(state => state.id) } },
+            select: { id: true },
         });
+        if (nonemptyTargets) promotionNotReady();
+    }
+    const targetStateByIndex = new Map(targetStates.map(state => [state.indexId, state]));
+    for (const state of sourceDerived.indexStates) {
+        const targetState = targetStateByIndex.get(state.indexId);
         if (targetState) {
-            if (
-                targetState.contractId !== input.target.id
-                || targetState.contractDigest !== input.target.ref.contractDigest
-                || targetState.buildState !== "ready"
-                || targetState.indexedThroughRevision !== 0
-            ) {
-                promotionNotReady();
-            }
-            const targetEntryCount = await input.tx.pluginCollectionIndexEntry.count({
-                where: { indexStateId: targetState.id },
-            });
-            if (targetEntryCount !== 0) promotionNotReady();
             const retiredTargetState = await input.tx.pluginCollectionIndexState.deleteMany({
                 where: {
                     id: targetState.id,
@@ -1109,7 +1143,11 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
     targetReleaseVersion: string | null;
     targetReleaseLessDeclaration?: ReleaseLessDeclarationV1 | null;
     targetContracts: readonly PluginCollectionContractRefV1[];
-}>): Promise<void> {
+    materialized?: readonly MaterializedPluginCollectionContract[];
+}>): Promise<Readonly<{
+    contracts: readonly ResolvedCandidateContract[];
+    promoted: boolean;
+}> | undefined> {
     const targetReleaseVersion = input.targetReleaseVersion ?? input.targetReleaseLessDeclaration?.manifest.version;
     if (!input.currentIntent || targetReleaseVersion === undefined) return;
     const currentIntent = promotionIntent(input.currentIntent);
@@ -1135,16 +1173,20 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
         revision: number;
     }>();
 
+    const resolveTarget = await resolveMaterializedPluginCollectionContractsTx(input.tx, input.targetContracts, input.materialized);
+    const contracts: ResolvedCandidateContract[] = [];
+    let promoted = false;
     for (const targetRef of input.targetContracts) {
         let target: ResolvedCandidateContract;
         try {
-            target = await readExactCandidateContractInTx({ tx: input.tx, ref: targetRef });
+            target = resolveTarget(targetRef);
         } catch (error) {
-            if (error instanceof PluginCollectionCandidatePreparationOperationError) {
+            if (error instanceof PluginCollectionWriterReadinessError) {
                 promotionNotReady();
             }
             throw error;
         }
+        contracts.push(target);
         const sourceRef = currentIntent.writableCollections.find((candidate) => (
             candidate.collectionId === targetRef.collectionId
         ));
@@ -1174,6 +1216,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                         contractId: true,
                         schemaVersion: true,
                         contractDigest: true,
+                        contentEnvelope: true,
                     },
                 });
                 if (rows.length === 0) break;
@@ -1215,6 +1258,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                         contractId: true,
                         schemaVersion: true,
                         contractDigest: true,
+                        contentEnvelope: true,
                     },
                 });
                 if (rows.length === 0) break;
@@ -1231,6 +1275,9 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 target,
                 liveRowCount,
             });
+            promoted = true;
+            await publishCollectionSharingRowsChangedInTx(input.tx, { accountId: input.accountId,
+                pluginId: target.ref.pluginId, collectionId: target.ref.collectionId });
             continue;
         }
         if (resolvePluginCollectionMigrationChainV1({
@@ -1283,6 +1330,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     contractId: true,
                     schemaVersion: true,
                     contractDigest: true,
+                    contentEnvelope: true,
                 },
             });
             if (liveRows.length === 0) break;
@@ -1339,7 +1387,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     })),
                     maximumBatchRows,
                     authentication: undefined,
-                    skipPersistedUniqueRelationCollisionCheck: true,
+                    candidatePromotion: true,
                 });
             } catch (error) {
                 if (error instanceof PluginCollectionMutationOperationError) {
@@ -1398,6 +1446,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     contractId: true,
                     schemaVersion: true,
                     contractDigest: true,
+                    contentEnvelope: true,
                 },
             });
             if (liveRows.length === 0) break;
@@ -1434,15 +1483,15 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 liveRows,
                 stages,
             });
-            let promoted: boolean;
+            let applied: boolean;
             try {
                 const preparedRows = prepareCandidatePromotionMaterializedRows({
                     contract: target.contract,
                     rows: promotionRows,
                 });
-                const preparedRelations = await preparePluginCollectionRelationReplacementInTx({
-                    tx: input.tx,
-                    accountId: input.accountId,
+                // The preflight already admitted these exact stage/source
+                // revisions under this transaction's serializing Account lock.
+                const preparedRelations = derivePluginCollectionRelationReplacement({
                     contract: target.contract,
                     changes: promotionRows.map((row) => ({
                         rowDbId: row.id,
@@ -1450,11 +1499,8 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                         revision: advancePluginCollectionRevision(row.expectedRevision),
                         projection: row.projection,
                     })),
-                    maximumBatchRows,
-                    authentication: undefined,
-                    skipPersistedUniqueRelationCollisionCheck: true,
                 });
-                promoted = await materializeCandidatePromotionSetwiseInTx({
+                applied = await materializeCandidatePromotionSetwiseInTx({
                     tx: input.tx,
                     accountId: input.accountId,
                     source: {
@@ -1479,7 +1525,9 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 }
                 throw error;
             }
-            if (!promoted) promotionNotReady();
+            if (!applied) promotionNotReady();
+            await publishCollectionSharingRowsChangedInTx(input.tx, { accountId: input.accountId,
+                pluginId: target.ref.pluginId, collectionId: target.ref.collectionId, rowIds: liveRows.map(row => row.rowId) });
             await retirePluginCollectionCandidatePreparationStagesTx({
                 tx: input.tx,
                 accountId: input.accountId,
@@ -1489,6 +1537,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             lastRowId = liveRows[liveRows.length - 1]!.id;
         }
         if (promotedLiveRows !== liveRowCount) promotionNotReady();
+        promoted = true;
         try {
             await assertNoActiveUniqueCollectionRelationDuplicatesInTx({
                 tx: input.tx,
@@ -1563,6 +1612,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             hint,
         });
     }
+    return { contracts, promoted };
 }
 
 /** The bounded source-page owner; it never reads staged target bytes. */
@@ -1637,6 +1687,8 @@ export async function pagePluginCollectionCandidatePreparationSource(input: Read
         const stagedRevisionBySourceRowId = new Map(
             stages.map((stage) => [stage.sourceRowDbId, stage.sourceRevision]),
         );
+        const recipientKeys = await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
+            pluginId: resolved.source.ref.pluginId, collectionId: resolved.source.ref.collectionId, rowIds: pageRows.map(row => row.rowId) });
         const response = {
             rows: pageRows.map((row) => {
                 const validated = readValidatedSourceRow({
@@ -1648,6 +1700,7 @@ export async function pagePluginCollectionCandidatePreparationSource(input: Read
                     rowId: row.rowId,
                     revision: row.revision,
                     content: validated.content,
+                    ...(recipientKeys.has(row.rowId) ? { encryptedDataKey: recipientKeys.get(row.rowId)! } : {}),
                     projection: validated.projection,
                     alreadyStaged: stagedRevisionBySourceRowId.get(row.id) === row.revision,
                 };
@@ -1703,7 +1756,7 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
                 rowId: { in: [...new Set(request.items.map((item) => item.source.rowId))] },
                 deletedAt: null,
             },
-            select: { id: true, rowId: true, revision: true },
+            select: { id: true, rowId: true, revision: true, contentEnvelope: true },
         });
         const sourceByRowId = new Map(sourceRows.map((row) => [row.rowId, row]));
         const prepared = request.items.map((item, index) => {
@@ -1715,6 +1768,7 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
                 content: item.target.content,
                 projection: item.target.projection,
             });
+            if (currentSource?.revision === item.source.revision) assertCandidateResourceLayout(currentSource.contentEnvelope, target.content);
             return {
                 index,
                 sourceRow: currentSource?.revision === item.source.revision ? currentSource : undefined,
@@ -1735,11 +1789,15 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
             target: resolved.target,
         });
 
-        const stages = await readCandidateStageQuotaSnapshotInTx({
-            tx,
-            accountId: input.accountId,
+        const stages = await tx.pluginCollectionCandidatePreparationStage.findMany({
+            where: { accountId: input.accountId, candidateIdentity: resolved.candidateIdentity,
+                targetContractId: resolved.target.id, sourceRowDbId: { in: sourceRows.map(row => row.id) } },
+            select: { id: true, accountId: true, pluginId: true, collectionId: true, rowId: true,
+                candidateIdentity: true, sourceRowDbId: true, sourceContractId: true, sourceSchemaVersion: true,
+                sourceContractDigest: true, sourceRevision: true, targetContractId: true, targetSchemaVersion: true,
+                targetContractDigest: true, candidateReleaseVersion: true, candidateArtifactDigest: true },
         });
-        const existingBySourceRowDbId = new Map<string, CandidatePreparationStageQuotaRecord>();
+        const existingBySourceRowDbId = new Map<string, CandidatePreparationStageBindingRecord>();
         for (const stage of stages) {
             if (
                 stage.candidateIdentity === resolved.candidateIdentity
@@ -1796,56 +1854,34 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
                 tx,
                 accountId: input.accountId,
                 deployment,
-                stages,
                 prospective,
                 candidateIdentity: resolved.candidateIdentity,
             });
-            for (const stage of prospective) {
-                const stageWhere = exactStageWhere({
+            // The serializing Account fence precedes both the exact identity
+            // read and this write. Conforming stage producers cannot race here;
+            // a uniqueness failure aborts the same all-or-nothing transaction.
+            await tx.pluginCollectionCandidatePreparationStage.createMany({
+                data: prospective.map(stage => ({
                     accountId: input.accountId,
-                    resolved,
-                    binding: request.binding,
+                    pluginId: resolved.source.ref.pluginId,
+                    collectionId: resolved.source.ref.collectionId,
+                    rowId: stage.rowId,
+                    candidateIdentity: resolved.candidateIdentity,
                     sourceRowDbId: stage.sourceRowDbId,
+                    sourceContractId: resolved.source.id,
+                    sourceSchemaVersion: resolved.source.ref.schemaVersion,
+                    sourceContractDigest: resolved.source.ref.contractDigest,
                     sourceRevision: stage.sourceRevision,
-                });
-                try {
-                    await tx.pluginCollectionCandidatePreparationStage.create({
-                        data: {
-                            accountId: input.accountId,
-                            pluginId: resolved.source.ref.pluginId,
-                            collectionId: resolved.source.ref.collectionId,
-                            rowId: stage.rowId,
-                            candidateIdentity: resolved.candidateIdentity,
-                            sourceRowDbId: stage.sourceRowDbId,
-                            sourceContractId: resolved.source.id,
-                            sourceSchemaVersion: resolved.source.ref.schemaVersion,
-                            sourceContractDigest: resolved.source.ref.contractDigest,
-                            sourceRevision: stage.sourceRevision,
-                            targetContractId: resolved.target.id,
-                            targetSchemaVersion: resolved.target.ref.schemaVersion,
-                            targetContractDigest: resolved.target.ref.contractDigest,
-                            candidateReleaseVersion: request.binding.candidate.releaseVersion,
-                            candidateArtifactDigest: request.binding.candidate.artifactDigest,
-                            targetContentEnvelope: stage.targetContentEnvelope,
-                            targetProjection: stage.targetProjection,
-                        },
-                    });
-                } catch (error) {
-                    if (!isPrismaErrorCode(error, "P2002")) throw error;
-                    // The compact candidateIdentity is only an implementation
-                    // key. A race must re-prove every persisted binding fact;
-                    // accepting a different raw record would make that key an
-                    // authority boundary.
-                    const raced = await tx.pluginCollectionCandidatePreparationStage.findFirst({
-                        where: stageWhere,
-                        select: { id: true },
-                    });
-                    if (!raced) {
-                        throw new PluginCollectionCandidatePreparationOperationError(
-                            "collection_candidate_preparation_invalid",
-                        );
-                    }
-                }
+                    targetContractId: resolved.target.id,
+                    targetSchemaVersion: resolved.target.ref.schemaVersion,
+                    targetContractDigest: resolved.target.ref.contractDigest,
+                    candidateReleaseVersion: request.binding.candidate.releaseVersion,
+                    candidateArtifactDigest: request.binding.candidate.artifactDigest,
+                    targetContentEnvelope: stage.targetContentEnvelope,
+                    targetProjection: stage.targetProjection,
+                })),
+            });
+            for (const stage of prospective) {
                 results[stage.index] = { status: "staged" };
             }
         }

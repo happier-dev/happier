@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 import { createSharedSubscriptionStore, type SharedSubscriptionWatchOutcome } from './sharedSubscriptionStore';
 
@@ -15,6 +16,148 @@ type TestState = Readonly<{
 type TestSnapshot = Readonly<{ value: number }>;
 
 describe('createSharedSubscriptionStore', () => {
+    it.each([false, true])('adopts a same-commit hand-off and releases abandoned demand (retainState=%s)', async (retainState) => {
+        const pending = createDeferred<number>();
+        const signals: Array<AbortSignal | undefined> = [];
+        const snapshotClient = vi.fn((signal?: AbortSignal) => { signals.push(signal); return pending.promise; });
+        const detachRecovery = vi.fn();
+        const store = createSharedSubscriptionStore({
+            emptyState: 0, createState: () => 0,
+            normalizeInput: (input: TestInput) => ({ ...input, serverId: input.serverId ?? null }),
+            storeKey: (input: TestInput) => `${input.serverId}::${input.machineId}`,
+            retainState, defaultSnapshotClient: snapshotClient,
+            subscribeRecovery: () => detachRecovery,
+            refresh: ({ snapshotClient, signal }) => snapshotClient(signal),
+            applySnapshot: (_state: number, snapshot: number) => snapshot,
+        });
+        const key = { machineId: 'machine-a', serverId: 'server-a' };
+        const first = store.subscribe(key, () => {});
+        first();
+        const second = store.subscribe({ ...key }, () => {});
+        try {
+            await Promise.resolve();
+            expect(snapshotClient).toHaveBeenCalledTimes(1);
+            expect(signals[0]?.aborted).toBe(false);
+            expect(detachRecovery).not.toHaveBeenCalled();
+            pending.resolve(7);
+            await store.read(key);
+            expect(store.getState(key)).toBe(7);
+            second();
+            expect(detachRecovery).not.toHaveBeenCalled();
+            await Promise.resolve();
+            expect(detachRecovery).toHaveBeenCalledOnce();
+            expect(store.getState(key)).toBe(retainState ? 7 : 0);
+        } finally { second(); store.reset(); }
+    });
+
+    it('supersedes changed inputs or transport on a hand-off, and aborts final demand after the commit', async () => {
+        type Input = { machineId: string; fields: string[] };
+        const requests: Array<{ signal?: AbortSignal; input: Input; resolve(value: number): void }> = [];
+        const snapshotClient = (input: Input, signal?: AbortSignal) => new Promise<number>(resolve => requests.push({ input, signal, resolve }));
+        const store = createSharedSubscriptionStore({
+            emptyState: 0, createState: () => 0, normalizeInput: (input: Input) => input,
+            storeKey: (input: Input) => input.machineId, retainState: true,
+            defaultSnapshotClient: snapshotClient,
+            refresh: ({ input, snapshotClient, signal }) => snapshotClient(input, signal),
+            applySnapshot: (_state: number, snapshot: number) => snapshot,
+        });
+        const summary = { machineId: 'machine-a', fields: ['summary'] };
+        let release = store.subscribe(summary, () => {});
+        release();
+        const detail = { ...summary, fields: ['detail'] };
+        release = store.subscribe(detail, () => {});
+        expect(requests).toHaveLength(2);
+        expect(requests[0]?.signal?.aborted).toBe(true);
+        expect(requests[1]?.input).toEqual(detail);
+        release();
+        release = store.subscribe(detail, () => {}, { snapshotClient: (input, signal) => snapshotClient(input, signal) });
+        expect(requests).toHaveLength(3);
+        expect(requests[1]?.signal?.aborted).toBe(true);
+        store.reconfigure({ ...detail });
+        expect(requests).toHaveLength(4);
+        expect(requests[2]?.signal?.aborted).toBe(true);
+        release();
+        expect(requests[3]?.signal?.aborted).toBe(false);
+        await Promise.resolve();
+        expect(requests[3]?.signal?.aborted).toBe(true);
+        requests.forEach((request, index) => request.resolve(index + 1));
+        await Promise.resolve(); await Promise.resolve();
+        expect(store.getState(detail)).toBe(0);
+        store.reset();
+    });
+
+    it('applies a keyed publish to its own entry without keying every retained entry', async () => {
+        // The Machines list publishes each row's attention into a store that retains one entry per
+        // Machine: the work of one publication must not grow with the number of other Machines.
+        let keyed = 0;
+        const store = createSharedSubscriptionStore({
+            emptyState: 0, createState: () => 0, normalizeInput: (key: string) => key,
+            storeKey: (key: string) => { keyed += 1; return key; },
+            retainState: true,
+            defaultSnapshotClient: () => Promise.resolve(1),
+            refresh: ({ snapshotClient }) => snapshotClient(),
+            applySnapshot: (_state: number, snapshot: number) => snapshot,
+        });
+        const releases = Array.from({ length: 100 }, (_, index) => store.subscribe(`machine-${index}`, () => {}));
+        try {
+            await vi.waitFor(() => expect(store.getState('machine-99')).toBe(1));
+            keyed = 0;
+            store.publish('machine-42', 7);
+            expect(store.getState('machine-42')).toBe(7);
+            expect(store.getState('machine-41')).toBe(1);
+            expect(keyed).toBeLessThanOrEqual(4);
+        } finally { for (const release of releases) release(); store.reset(); }
+    });
+    it('reconfigures one demanded resource promptly without adopting or settling a retired read', async () => {
+        type Input = Readonly<{ machineId: string; view: 'summary' | 'overview' }>;
+        type State = Readonly<{ value: number; view: Input['view'] | null }>;
+        const oldRead = createDeferred<number>();
+        const detailRead = createDeferred<number>();
+        const reads: Input[] = [];
+        const watches: Array<{ input: Input; signal?: AbortSignal }> = [];
+        const empty: State = { value: 0, view: null };
+        const store = createSharedSubscriptionStore({
+            emptyState: empty, createState: () => empty,
+            normalizeInput: (input: Input) => input, storeKey: (input: Input) => input.machineId,
+            retainState: true, watchAfterRefresh: true,
+            // Network boundary deliberately ignores abort to exercise late replies.
+            defaultSnapshotClient: (input: Input) => {
+                reads.push(input);
+                return input.view === 'overview' ? detailRead.promise : oldRead.promise;
+            },
+            defaultWatchClient: (input: Input, signal?: AbortSignal) => {
+                watches.push({ input, signal });
+                return new Promise<SharedSubscriptionWatchOutcome<State>>(resolve => {
+                    signal?.addEventListener('abort', () => resolve({ status: 'unavailable' }), { once: true });
+                });
+            },
+            refresh: async ({ input, snapshotClient }) => ({ value: await snapshotClient(input), view: input.view }),
+            watch: ({ input, signal, watchClient }) => watchClient(input, signal),
+            applySnapshot: (_state: State, next: State) => next,
+        });
+        const summary: Input = { machineId: 'a', view: 'summary' };
+        const overview: Input = { ...summary, view: 'overview' };
+        const release = store.subscribe(summary, () => {});
+        try {
+            expect(reads.map(input => input.view)).toEqual(['summary']);
+            store.reconfigure(overview);
+            expect(reads.map(input => input.view)).toEqual(['summary', 'overview']);
+            expect(store.isRefreshing(summary)).toBe(true);
+            oldRead.resolve(1);
+            await oldRead.promise;
+            await Promise.resolve(); await Promise.resolve();
+            // The old finally must not clear the new read's refreshing/single-flight state.
+            expect(store.isRefreshing(summary)).toBe(true);
+            expect(store.getState(summary)).toEqual(empty);
+            detailRead.resolve(2);
+            await vi.waitFor(() => expect(store.getState(summary)).toEqual({ value: 2, view: 'overview' }));
+            expect(watches.map(watch => watch.input.view)).toEqual(['overview']);
+            expect(store.isRefreshing(summary)).toBe(false);
+            release();
+            await Promise.resolve(); // Last demand releases after the synchronous commit.
+            expect(watches[0]?.signal?.aborted).toBe(true);
+        } finally { oldRead.resolve(1); detailRead.resolve(2); release(); store.reset(); }
+    });
     it('rearms a watch from a direct read when its old watch answers during that read', async () => {
         let finishRead!: (value: number) => void;
         const pending = new Promise<number>(resolve => { finishRead = resolve; });
@@ -226,6 +369,7 @@ describe('createSharedSubscriptionStore', () => {
             await vi.waitFor(() => expect(watchClient).toHaveBeenCalledOnce());
             expect(store.getState(input)).toBe(1);
             release();
+            await Promise.resolve(); // Last demand releases after the synchronous commit.
             expect(watchSignals[0]?.aborted).toBe(true);
             snapshotClient.mockClear();
             watchClient.mockClear();
@@ -255,6 +399,7 @@ describe('createSharedSubscriptionStore', () => {
             expect(snapshotClient).toHaveBeenCalledTimes(2);
             expect(watchClient).toHaveBeenCalledOnce();
             release();
+            await Promise.resolve(); // Last demand releases after the synchronous commit.
             expect(watchSignals[1]?.aborted).toBe(true);
 
             // Explicit read authority remains independent of subscription demand.
@@ -354,6 +499,7 @@ describe('createSharedSubscriptionStore', () => {
         await first;
         const release = store.subscribe('summary', () => {});
         release();
+        await Promise.resolve(); // Last demand releases after the synchronous commit.
         expect(requests[1]!.signal?.aborted).toBe(true);
         expect(store.isRefreshing('summary')).toBe(false);
         const returning = store.subscribe('summary', () => {});
@@ -433,6 +579,7 @@ describe('createSharedSubscriptionStore', () => {
         release();
         expect(detach).not.toHaveBeenCalled();
         releaseSibling();
+        await Promise.resolve(); // Last demand releases after the synchronous commit.
         expect(detach).toHaveBeenCalledOnce();
         recover?.();
         expect(reads).toBe(2);
@@ -478,6 +625,7 @@ describe('createSharedSubscriptionStore', () => {
         const release = store.subscribe('machine', () => {});
         await vi.waitFor(() => expect(watches).toHaveLength(1));
         release();
+        await Promise.resolve(); // A later commit starts fresh demand.
         const resumed = store.subscribe('machine', () => {});
         try {
             await vi.waitFor(() => expect(store.getState('machine')).toBe(2));
@@ -543,6 +691,7 @@ describe('createSharedSubscriptionStore', () => {
         pending[1]!.resolve({ status: 'changed', snapshot: 4 });
         await vi.waitFor(() => expect(store.getState('a')).toBe(4));
         unsubscribe();
+        await Promise.resolve(); // Last demand releases after the synchronous commit.
         expect(pending.at(-1)?.signal?.aborted).toBe(true);
         store.reset();
     });
@@ -634,6 +783,60 @@ describe('createSharedSubscriptionStore', () => {
 
         unsubscribeA();
         unsubscribeB();
+        await Promise.resolve(); // Last demand releases after the synchronous commit.
         expect(store.getState(key)).toEqual({ value: 0, refreshes: 0 });
+    });
+
+    it('keeps a retired watch parked on metadata publish with resumeWatch: false, while a real content publish resumes it', async () => {
+        type State = Readonly<{ value: number; meta: string }>;
+        type Update = Readonly<{ value?: number; meta?: string }>;
+        const snapshotClient = vi.fn(async () => ({ value: 1, meta: 'initial' }));
+        const watchCalls: Array<Readonly<{ resolve(outcome: SharedSubscriptionWatchOutcome<Update>): void }>> = [];
+        const watchClient = vi.fn(() => new Promise<SharedSubscriptionWatchOutcome<Update>>(resolve => {
+            watchCalls.push({ resolve });
+        }));
+        const store = createSharedSubscriptionStore({
+            emptyState: { value: 0, meta: '' } as State,
+            createState: (): State => ({ value: 0, meta: '' }),
+            normalizeInput: (key: string) => key,
+            storeKey: (key: string) => key,
+            watchAfterRefresh: true,
+            defaultSnapshotClient: snapshotClient,
+            defaultWatchClient: watchClient,
+            refresh: ({ snapshotClient: client }) => client(),
+            watch: ({ watchClient: client }) => client(),
+            applySnapshot: (state: State, update: Update): State => ({
+                value: update.value ?? state.value,
+                meta: update.meta ?? state.meta,
+            }),
+        });
+        const listener = vi.fn();
+        const release = store.subscribe('resource', listener);
+        try {
+            await vi.waitFor(() => expect(watchCalls).toHaveLength(1));
+            // Retire the watch via unavailable outcome.
+            watchCalls[0]!.resolve({ status: 'unavailable' });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(watchCalls).toHaveLength(1);
+
+            // Metadata-only publication updates state without resuming the retired watch.
+            listener.mockClear();
+            store.publish('resource', { meta: 'attention-tick' }, { resumeWatch: false });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(store.getState('resource')).toEqual({ value: 1, meta: 'attention-tick' });
+            expect(listener).toHaveBeenCalledOnce();
+            expect(watchCalls).toHaveLength(1);
+
+            // Real content publication (default resumeWatch: true) still resumes the retired watch.
+            store.publish('resource', { value: 2 });
+            await vi.waitFor(() => expect(watchCalls).toHaveLength(2));
+            expect(store.getState('resource')).toEqual({ value: 2, meta: 'attention-tick' });
+            watchCalls[1]!.resolve({ status: 'unavailable' });
+        } finally {
+            release();
+            store.reset();
+        }
     });
 });

@@ -26,16 +26,21 @@ vi.mock('@/components/projects/detail/useWorkspaceRefById', () => ({
     useWorkspaceRefById: () => ({ machineId: 'machine_1', serverId: 'server_1', rootPath: '/home/ana/lumen' }),
 }));
 
+const scopedProjectionSpy = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>> }));
+
 vi.mock('@/components/plugins/projection/useScopedPluginUiProjection', () => ({
-    useScopedPluginUiProjection: () => ({
-        pluginUiProjection: null,
-        pluginBrowserProjection: null,
-        phase: 'unavailable',
-        interactionEnabled: false,
-        machineId: null,
-        serverId: null,
-        platform: 'ios',
-    }),
+    useScopedPluginUiProjection: (params: Record<string, unknown>) => {
+        scopedProjectionSpy.calls.push(params);
+        return {
+            pluginUiProjection: null,
+            pluginBrowserProjection: null,
+            phase: 'unavailable',
+            interactionEnabled: false,
+            machineId: null,
+            serverId: null,
+            platform: 'ios',
+        };
+    },
 }));
 
 const paneStub = vi.hoisted(() => ({ current: null as AppPaneScopeApi | null }));
@@ -100,6 +105,7 @@ function basePane(): AppPaneScopeApi {
 
 describe('ProjectRightPanelBrowserView (scoped workspace)', () => {
     it('mounts the SAME details-workspace engine and activates a browser-view tab', async () => {
+        scopedProjectionSpy.calls.length = 0;
         const tab = createBrowserViewDetailsTab({ target, scope: 'mobile' });
         const details = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab, openAs: 'pinned' });
         paneStub.current = {
@@ -113,6 +119,12 @@ describe('ProjectRightPanelBrowserView (scoped workspace)', () => {
         );
 
         expect(screen.root.findAll(node => String(node.type) === 'BrowserSurfaceHostMock').length).toBeGreaterThan(0);
+        expect(scopedProjectionSpy.calls.at(-1)?.sections).toEqual([
+            'familiesById.pluginUi',
+            'familiesById.pluginBrowser',
+            'actionsById',
+            'resourcesById',
+        ]);
     });
 
     it('threads an admitted projection through the project Browser host without inventing a Session id', async () => {

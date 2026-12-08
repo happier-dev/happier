@@ -12,6 +12,10 @@ import {
   prepareCommittedAgentMessageViaPort,
   prepareCommittedUserTextMessageViaPort,
 } from './commitMessages';
+import { buildDurableOutboundSessionMessagePayload, buildOutboundSessionMessagePayload } from '../transport/outboundSessionMessagePayload';
+import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+
+const TOOL_SOURCE = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
 
 function createTranscriptSendPort(): SessionClientTranscriptSendPort {
   return {
@@ -34,6 +38,90 @@ function createTranscriptSendPort(): SessionClientTranscriptSendPort {
 }
 
 describe('commitMessages', () => {
+  it.each([
+    { provider: 'claude', callId: 'toolu_shell', output: { stdout: 'fixture-claude-stdout', stderr: '', interrupted: false }, isError: false },
+    { provider: 'codex', callId: 'exec-shell', output: { aggregatedOutput: 'fixture-codex-stdout', stdout: 'fixture-codex-stdout', exitCode: 1 }, isError: true },
+    { provider: 'custom-acp/fixture', callId: 'acp-shell', output: { content: [{ type: 'text', text: 'fixture-acp-stdout' }] }, isError: false },
+  ])('keeps $provider output bytes out of the durable message shell', async ({ provider, callId, output, isError }) => {
+    const port = {
+      ...createTranscriptSendPort(),
+      buildDurableOutboundSessionMessagePayload: (input: Parameters<typeof buildDurableOutboundSessionMessagePayload>[1]) =>
+        buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, input),
+    };
+    await prepareCommittedAgentMessageViaPort(port, provider, {
+      type: 'tool-call', id: 'shell-call', callId, name: 'Bash', input: { command: 'printf fixture' },
+    }, { localId: 'shell-call', toolNormalizationSource: TOOL_SOURCE });
+    const prepared = await prepareCommittedAgentMessageViaPort(port, provider, {
+      type: 'tool-result', id: 'shell-result', callId, output, isError, sidechainId: 'sidechain-fixture',
+    }, { localId: 'shell-result', toolNormalizationSource: TOOL_SOURCE });
+    expect(prepared.payload).toMatchObject({
+      t: 'plain', v: { content: { data: { type: 'tool-result', callId, isError } } },
+    });
+    expect(prepared.toolOutputPart).toMatchObject({ t: 'plain' });
+    expect(prepared.sidechainId).toBe('sidechain-fixture');
+    expect(JSON.stringify(prepared.payload)).not.toMatch(/fixture-\w+-stdout/);
+    expect(JSON.stringify(prepared.toolOutputPart)).toMatch(/fixture-\w+-stdout/);
+  });
+
+  it('seals the detached tool body separately and retains an empty successful result inline', async () => {
+    const crypto = { mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' } } as const;
+    const makeResult = async (stdout: string) => {
+      const port = { ...createTranscriptSendPort(), buildDurableOutboundSessionMessagePayload:
+        (input: Parameters<typeof buildDurableOutboundSessionMessagePayload>[1]) => buildDurableOutboundSessionMessagePayload(crypto, input) };
+      await prepareCommittedAgentMessageViaPort(port, 'claude', {
+        type: 'tool-call', id: 'call', callId: 'shell', name: 'Bash', input: { command: 'printf fixture' },
+      }, { localId: 'call', toolNormalizationSource: TOOL_SOURCE });
+      return prepareCommittedAgentMessageViaPort(port, 'claude', {
+        type: 'tool-result', id: 'result', callId: 'shell', output: { stdout, exitCode: 0 }, isError: false,
+      }, { localId: 'result', toolNormalizationSource: TOOL_SOURCE });
+    };
+    const empty = await makeResult('');
+    expect(empty.toolOutputPart).toBeUndefined();
+    const prepared = await makeResult('synthetic output');
+    if (typeof prepared.payload !== 'string') throw new Error('Expected encrypted transcript shell');
+    expect(prepared.toolOutputPart?.t).toBe('encrypted');
+    const shell = openSessionStoredContent({ ...crypto, content: { t: 'encrypted', c: prepared.payload } });
+    expect(shell).toMatchObject({
+      content: { data: { callId: 'shell', isError: false, output: { exitCode: 0 } } },
+      meta: { happierToolOutputV1: { v: 1, digest: expect.any(String) } },
+    });
+    expect(JSON.stringify(shell)).not.toContain('synthetic output');
+    expect(openSessionStoredContent({ ...crypto, content: prepared.toolOutputPart })).toMatchObject({
+      v: 1, fields: { stdout: 'synthetic output' },
+    });
+  });
+
+  it('preserves historical tool provenance without looking up a current Agent', async () => {
+    const body = { type: 'tool-call', callId: 'historical-call', id: 'historical-row', name: 'Bash', input: {
+      command: 'pwd', _happier: { v: 2, protocol: 'acp', provider: 'retired.external',
+        rawToolName: 'shell', canonicalToolName: 'Bash' },
+    } } as const;
+    const prepared = await prepareCommittedAgentMessageViaPort(createTranscriptSendPort(), 'retired.external', body,
+      { localId: 'historical-row' });
+    expect(prepared.normalizedBody).toEqual(body);
+    expect(prepared.source).toBeUndefined();
+    expect(prepared.payload).toMatchObject({ t: 'plain', v: { content: { data: body } } });
+  });
+
+  it('carries selected native provenance to the normalizer before sealing', async () => {
+    const source = { protocol: 'native', agent: { pluginId: 'example.agent', localId: 'native' } } as const;
+    const prepared = await prepareCommittedAgentMessageViaPort(createTranscriptSendPort(), 'example.agent/native', {
+      type: 'tool-call', callId: 'native-tool', id: 'native-call', name: 'Bash', input: { command: 'pwd' },
+    }, { localId: 'native-call', toolNormalizationSource: source });
+    expect(prepared.payload).toMatchObject({ t: 'plain', v: { content: { data: {
+      input: { _happier: { v: 3, ...source } },
+    } } } });
+  });
+
+  it('retains a per-record empty timing proof before encrypting ordinary user content', () => {
+    const port = { ...createTranscriptSendPort(), buildOutboundSessionMessagePayload: (content: unknown) =>
+      buildOutboundSessionMessagePayload({ mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' } }, content) };
+    const prepared = prepareCommittedUserTextMessageViaPort(port, 'Private user content', { localId: 'timed-input' });
+    expect(typeof prepared.payload).toBe('string');
+    expect(Reflect.get(prepared, 'usageTimingV1')).toEqual({ v: 1, minMs: null, maxMs: null });
+    expect(JSON.stringify(Reflect.get(prepared, 'usageTimingV1'))).not.toContain('Private');
+  });
+
   it('reuses a capability notice identity across runner retries while keeping distinct failures', () => {
     const items: SessionCapabilityNoticeV1['items'] = [
       { kind: 'mcp_server', itemId: 'mcp-1', name: 'Tracker', code: 'mcp_unavailable', detail: 'catalog_unavailable' },
@@ -46,6 +134,11 @@ describe('commitMessages', () => {
     const retried = prepare([...items].reverse());
     expect(retried.localId).toBe(first.localId);
     expect(prepare([{ ...items[0], detail: 'permission_denied' }, items[1]]).localId).not.toBe(first.localId);
+    const transition = prepareSessionEventMessageViaPort(createTranscriptSendPort(), {
+      type: 'message', message: 'Capability preparation failed',
+      [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1, items },
+    }, 'capability-transition-after-recovery');
+    expect(transition.localId).toBe('capability-transition-after-recovery');
     expect(prepareSessionEventMessageViaPort(createTranscriptSendPort(), { type: 'message', message: 'Ordinary event' }).localId)
       .not.toBe(prepareSessionEventMessageViaPort(createTranscriptSendPort(), { type: 'message', message: 'Ordinary event' }).localId);
   });
@@ -65,14 +158,13 @@ describe('commitMessages', () => {
       await prepareCommittedAgentMessageViaPort(port, provider, {
         type: 'tool-call', callId: 'token-call', id: 'call', name: `mcp__happier__${tool}`,
         input: tool === 'action_execute' ? { actionId: 'account.apiTokens.create', input: {} } : {},
-      }, { localId: 'call' });
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'call' });
       for (const localId of ['result', 'repeated-result']) {
         const prepared = await prepareCommittedAgentMessageViaPort(port, provider, {
           type: 'tool-result', callId: 'token-call', id: localId, output: nativeOutput,
-        }, { localId });
+        }, { toolNormalizationSource: TOOL_SOURCE, localId });
         expect(JSON.stringify(prepared.payload)).not.toContain(bearer);
         if (prepared.normalizedBody.type !== 'tool-result') throw new Error('Expected tool result');
-        expect(prepared.normalizedBody.output).toMatchObject({ _raw: expect.anything() });
         expect(prepared.normalizedBody.output).toMatchObject({ apiToken: raw.apiToken });
         expect(JSON.stringify(prepared.normalizedBody.output)).not.toContain(bearer);
       }
@@ -81,16 +173,16 @@ describe('commitMessages', () => {
       await prepareCommittedAgentMessageViaPort(foreignPort, provider, {
         type: 'tool-call', callId: 'foreign-call', id: 'foreign-call', name: `mcp__foreign__${tool}`,
         input: { actionId: 'account.apiTokens.create', input: {} },
-      }, { localId: 'foreign-call' });
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'foreign-call' });
       const foreign = await prepareCommittedAgentMessageViaPort(foreignPort, provider, {
         type: 'tool-result', callId: 'foreign-call', id: 'foreign-result', output: { text: 'External tool receipt' },
-      }, { localId: 'foreign-result' });
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'foreign-result' });
       expect(foreign.normalizedBody).toMatchObject({ output: { text: 'External tool receipt' } });
     }
   });
 
   it.each(['goal-changed', 'worker-report'] as const)('keeps the original %s category readable to Home policy without opening its encrypted body', type => {
-    const prepared = prepareSessionEventMessageViaPort({ buildOutboundSessionMessagePayload: () => 'sealed-original' },
+    const prepared = prepareSessionEventMessageViaPort({ sessionId: 'session-1', buildOutboundSessionMessagePayload: () => 'sealed-original' },
       type === 'goal-changed' ? { type } : { type, summary: 'Private published result' }, 'original-id');
     expect(prepared.localId).toMatch(new RegExp(`^${type}:`));
     expect(prepared.payload).toBe('sealed-original');
@@ -132,13 +224,13 @@ describe('commitMessages', () => {
         item: { v: 1, title: 'Result', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
           source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Result' } } } } },
     } as const;
-    await prepareCommittedAgentMessageViaPort(port, 'codex', call, { localId: 'call' });
+    await prepareCommittedAgentMessageViaPort(port, 'codex', call, { toolNormalizationSource: TOOL_SOURCE, localId: 'call' });
     const body = { type: 'tool-result' as const, callId: 'visual-call', id: 'result', output: {
       v: 1, serverId: 'home-a', sessionId: 'session-1', itemDestination: 'transcript', destination: null,
       result: { operation: 'upsert_item', itemId: 'visual', itemRevision, outcome: 'created' },
     } };
     const acknowledgedInput = port.toolCallInputByProviderAndId.get('codex:visual-call');
-    const prepared = await prepareCommittedAgentMessageViaPort(port, 'codex', body, { localId: 'result' });
+    const prepared = await prepareCommittedAgentMessageViaPort(port, 'codex', body, { toolNormalizationSource: TOOL_SOURCE, localId: 'result' });
     expect(resolveTranscriptSessionBoardItemReferenceV1({ toolName: 'session_board_item_upsert', state: 'completed',
       input: acknowledgedInput, result: prepared.normalizedBody.type === 'tool-result' ? prepared.normalizedBody.output : null,
       address: { serverId: 'home-a', sessionId: 'session-1' } }))
@@ -146,11 +238,38 @@ describe('commitMessages', () => {
     expect(prepared.payload).toBe('sealed-message');
     expect(prepared).toHaveProperty('surfaceItemReference', { v: 1, references: [{ v: 1, itemId: 'visual', itemRevision,
       sourceAddress: { serverId: 'home-a', sessionId: 'session-1' }, sourceItemId: 'visual', sourceItemRevision: itemRevision }] });
-    await prepareCommittedAgentMessageViaPort(port, 'codex', call, { localId: 'foreign-call' });
+    await prepareCommittedAgentMessageViaPort(port, 'codex', call, { toolNormalizationSource: TOOL_SOURCE, localId: 'foreign-call' });
     const foreign = await prepareCommittedAgentMessageViaPort(port, 'codex', {
       ...body, output: { ...body.output, serverId: 'other-home' },
-    }, { localId: 'foreign' });
+    }, { toolNormalizationSource: TOOL_SOURCE, localId: 'foreign' });
     expect(foreign).not.toHaveProperty('surfaceItemReference');
+  });
+
+  it('binds a visual approval receipt to its exact native result row without publishing pending content', async () => {
+    for (const scenario of [
+      { actionId: 'session.board.item.upsert', isError: false, linked: true },
+      { actionId: 'session.board.item.upsert', isError: true, linked: false },
+      { actionId: 'session.rename', isError: false, linked: false },
+    ]) {
+      const port = { ...createTranscriptSendPort(), serverId: 'home-a',
+        buildOutboundSessionMessagePayload: () => 'sealed-receipt' };
+      await prepareCommittedAgentMessageViaPort(port, 'codex', {
+        type: 'tool-call', callId: 'asked-visual-call', id: 'call', name: 'session_board_item_upsert',
+        input: { itemId: 'visual', expectedItemRevision: null, destination: 'transcript',
+          item: { v: 1, title: 'Result', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Result' } } } } },
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'native-call' });
+      const receipt = { kind: 'approval_request_created', artifactId: 'visual-approval', actionId: scenario.actionId };
+      const prepared = await prepareCommittedAgentMessageViaPort(port, 'codex', {
+        type: 'tool-result', callId: 'asked-visual-call', id: 'result', output: receipt, isError: scenario.isError,
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'native-result' });
+      expect(prepared.localId).toBe('native-result');
+      expect(prepared.payload).toBe('sealed-receipt');
+      expect(prepared.normalizedBody).toMatchObject({ type: 'tool-result', output: receipt });
+      expect(prepared).not.toHaveProperty('surfaceItemReference');
+      expect(Reflect.get(prepared, 'approvalRequestArtifactId'), JSON.stringify(scenario))
+        .toBe(scenario.linked ? 'visual-approval' : undefined);
+    }
   });
 
   it('recognizes only the typed first-party shell bridge acknowledgement through the real normalizer', async () => {
@@ -173,13 +292,13 @@ describe('commitMessages', () => {
         buildOutboundSessionMessagePayload: () => 'sealed-message' };
       const call = await prepareCommittedAgentMessageViaPort(port, 'codex', {
         type: 'tool-call', callId: 'shell-call', id: 'call', name: scenario.name ?? 'Bash', input: { command: scenario.command },
-      }, { localId: 'call' });
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'call' });
       const output = { stdout: JSON.stringify({ v: 1, ok: true, kind: 'tools_call',
         data: { source: scenario.source, tool: 'session_board_item_upsert', isError: false,
           output: { ...acknowledgement, serverId: scenario.serverId } } }), exit_code: 0 };
       const prepared = await prepareCommittedAgentMessageViaPort(port, 'codex', {
         type: 'tool-result', callId: 'shell-call', id: 'result', output,
-      }, { localId: 'result' });
+      }, { toolNormalizationSource: TOOL_SOURCE, localId: 'result' });
       expect(prepared.surfaceItemReference, JSON.stringify(scenario)).toEqual(scenario.linked
         ? { v: 1, references: [{ v: 1, itemId: 'visual', itemRevision, sourceAddress: { serverId: 'home-a', sessionId: 'session-1' },
           sourceItemId: 'visual', sourceItemRevision: itemRevision }] }

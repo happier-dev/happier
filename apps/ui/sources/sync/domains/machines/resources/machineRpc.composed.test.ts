@@ -4,10 +4,10 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen } from '@/dev/testkit';
-import { readRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, readRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -18,6 +18,7 @@ import { MachineGuardActivityListV1Schema } from '@happier-dev/protocol/machines
 import { HappierStorageSummaryV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 // HTTP/auth are the Home boundary; the Action, route, codec and Socket.IO path stay real.
 const homes = createHomeGovernanceHarness();
@@ -30,6 +31,7 @@ const { watchMachineGuardViaMachineRpc, watchMachineGuardActivityViaMachineRpc }
 const { watchMachineProcessesViaMachineRpc } = await import('../processes/machineProcessesRpc');
 const { watchMachineStorageViaMachineRpc } = await import('../storage/machineRpc');
 const { watchLocalServiceInventorySnapshotViaMachineRpc } = await import('@/sync/domains/local/services/inventory/machineRpc');
+const { watchWorkspaceSyncStatuses } = await import('@/sync/ops/workspaceSync');
 const { machineResourceStore } = await import('./machineResourceStore');
 const { useMachineVitalsOverview } = await import('./useMachineVitalsOverview');
 const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
@@ -50,7 +52,8 @@ const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domai
 const { storage } = await import('@/sync/domains/state/storageStore');
 const beforeState = storage.getState();
 
-type MachineCall = Readonly<{ method: string; requestId: string; params: unknown; reply(value: unknown): Promise<void>; refuse(errorCode: string): void }>;
+type MachineCall = Readonly<{ method: string; requestId: string; params: unknown; reply(value: unknown): Promise<void>;
+    push(value: unknown): Promise<void>; refuse(errorCode: string): void }>;
 
 // This is the existing family harness: physical Home readiness, real Socket.IO, codec and Action wiring.
 async function withMachineHome(run: (home: Readonly<{
@@ -97,6 +100,12 @@ async function withMachineHome(run: (home: Readonly<{
             const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
             const call: MachineCall = { method: raw.method.split(':').slice(1).join(':'), requestId: raw.requestId, params: request.params,
                 reply: async value => { acknowledge({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, value, request.callId) }); },
+                push: async value => {
+                    const callId = globalThis.crypto.randomUUID().replaceAll('-', '');
+                    const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, value, { method: raw.method, callId });
+                    socket.emit(SOCKET_RPC_EVENTS.CONTINUATION, { requestId: raw.requestId, selectedSocketId: socket.id });
+                    socket.emit(SOCKET_RPC_EVENTS.CONTINUATION, { requestId: raw.requestId, senderSocketId: socket.id, callId, params, notification: true });
+                },
                 refuse: errorCode => { acknowledge({ ok: false, error: 'RPC method not available', errorCode }); } };
             calls.push(call);
             await answer(call);
@@ -106,6 +115,100 @@ async function withMachineHome(run: (home: Readonly<{
     finally { await serverScopedRpcSocketPool.stopAll(); await new Promise<void>(resolve => server.close(() => resolve())); }
 }
 
+it('reconciles a demanded install from its retained cursor when the focused Home socket is replaced', async () => {
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const { ensureMachineAgentInstallJobs, readAgentInstallJob, subscribeAgentInstallJob } =
+        await import('@/agents/machineAgents/installJobs/installJobStore');
+    await withMachineHome(async home => {
+        const target = { serverId: home.serverId, accountId: 'owner', machineId: 'shared-machine', agentId: 'codex' };
+        const progress = (bytesDone: number) => ({ t: 'progress', stepId: 'cli', bytesDone, bytesTotal: 10 });
+        const reads = () => home.calls.filter(call => call.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ);
+        const readCursors = () => reads().map(call => call.params);
+        const published: number[] = [];
+        const activeReadsAtDispatch: number[] = [];
+        const observe = () => subscribeAgentInstallJob(target, () => {
+            const bytesDone = readAgentInstallJob(target)?.steps[0]?.bytesDone;
+            if (bytesDone != null) published.push(bytesDone);
+        });
+        let connected = false;
+        const stopStatus = apiSocket.onStatusChange(status => { connected = status === 'connected'; });
+        const token = createAccountTokenForTests(target.accountId, { currentAccount: true });
+        const replaceHome = async () => {
+            const before = new Set(home.socketServer.sockets.sockets.keys());
+            apiSocket.initialize({ endpoint: home.serverUrl, serverId: home.serverId, token, request: homes.request }, null);
+            await vi.waitFor(() => {
+                expect(connected).toBe(true);
+                expect([...home.socketServer.sockets.sockets.keys()].some(id => !before.has(id))).toBe(true);
+            });
+        };
+        const idleMinute = async () => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+            try { await vi.advanceTimersByTimeAsync(60_000); }
+            finally { vi.useRealTimers(); }
+        };
+
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ) {
+                activeReadsAtDispatch.push(reads().filter(read => !home.cancellations.includes(read.requestId)).length);
+            }
+            if (call.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST) await call.reply({ ok: true, jobs: [
+                { agentId: 'codex', jobId: 'install-reconnect', intent: 'install', startedAt: 100,
+                    steps: [{ stepId: 'cli', label: 'Agent CLI', state: 'running' }], progress: [], done: false, outcome: null },
+            ] });
+        });
+
+        let release = observe();
+        try {
+            await replaceHome();
+            await ensureMachineAgentInstallJobs(target);
+            await vi.waitFor(() => expect(reads()).toHaveLength(1));
+            await reads()[0].push({ events: [progress(3)], nextCursor: 1 });
+            await vi.waitFor(() => expect(published).toEqual([3]));
+            await idleMinute();
+            expect(reads()).toHaveLength(1);
+
+            // Replace Home while the scoped observation stays parked and has no terminal ACK.
+            await replaceHome();
+            await vi.waitFor(() => expect(reads(), 'cursor reads after one Home replacement').toHaveLength(2));
+            expect(home.cancellations).toEqual([reads()[0].requestId]);
+            await reads()[1].push({ events: [progress(2), progress(6)], nextCursor: 2 });
+            await reads()[1].push({ events: [progress(6)], nextCursor: 2 });
+            await reads()[1].push({ events: [progress(7)], nextCursor: 3 });
+            await vi.waitFor(() => expect(published).toEqual([3, 6, 7]));
+            expect(reads()).toHaveLength(2);
+
+            // Keep the first replacement read parked when the next Home socket replaces it.
+            await replaceHome();
+            await vi.waitFor(() => expect(reads()).toHaveLength(3));
+            await replaceHome();
+            await vi.waitFor(() => expect(reads()).toHaveLength(4));
+            expect(home.cancellations).toEqual(reads().slice(0, 3).map(call => call.requestId));
+            await reads()[2].push({ events: [progress(9)], nextCursor: 4 });
+            await reads()[3].push({ events: [progress(8)], nextCursor: 4 });
+            await vi.waitFor(() => expect(published).toEqual([3, 6, 7, 8]));
+
+            release();
+            await vi.waitFor(() => expect(home.cancellations).toHaveLength(4));
+            await replaceHome();
+            await idleMinute();
+            expect(reads()).toHaveLength(4);
+
+            release = observe();
+            await vi.waitFor(() => expect(readCursors()).toEqual([0, 1, 3, 3, 4].map(cursor =>
+                ({ jobId: 'install-reconnect', cursor }))));
+            expect(activeReadsAtDispatch).toEqual([1, 1, 1, 1, 1]);
+            await reads()[4].reply({ ok: true, events: [progress(10)], nextCursor: 5, steps: [], progress: [],
+                done: true, outcome: { kind: 'succeeded', version: '1.0' } });
+            await vi.waitFor(() => expect(readAgentInstallJob(target)?.outcome).toEqual({ kind: 'succeeded', version: '1.0' }));
+            expect(published).toEqual([3, 6, 7, 8, 10]);
+        } finally {
+            release();
+            stopStatus();
+            apiSocket.disconnect();
+        }
+    });
+});
+
 function vitals(sampledAt = Date.now()) {
     return MachineVitalsSnapshotV1Schema.parse({ state: 'reporting', sample: {
         v: 1, sampledAt, intervalMs: 15_000, cpu: { reported: true, busyPct: 20 },
@@ -113,6 +216,64 @@ function vitals(sampledAt = Date.now()) {
         disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 },
     }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
 }
+
+it('keeps SCM workspace observation parked, delivers changes and native failure reasons, and cancels all demand', async () => {
+    const { watchMachineScmWorkspaceChanges } = await import('@/sync/ops/scm/machineScmWorkspaceWatch');
+    await withMachineHome(async home => {
+        const onReady = vi.fn();
+        const onChange = vi.fn();
+        const onUnavailable = vi.fn();
+        const method = 'scm.workspace.watch.v1';
+        home.setAnswer(async call => {
+            const params = call.params as { observationOnly?: true; sinceRevision?: number };
+            if (call.method === method && !params.observationOnly && params.sinceRevision === undefined) {
+                await call.reply({ status: 'ready', revision: 1 });
+            }
+        });
+        const watch = watchMachineScmWorkspaceChanges('shared-machine', { serverId: home.serverId, directory: '/workspace',
+            onReady, onChange, onUnavailable });
+        try {
+            await vi.waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(home.calls.filter(call => call.method === method)).toHaveLength(3);
+            vi.useRealTimers();
+            const next = home.calls.find(call => (call.params as { sinceRevision?: number }).sinceRevision === 1)!;
+            await next.reply({ status: 'changed', revision: 2 });
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(4));
+            expect(onUnavailable).not.toHaveBeenCalled();
+        } finally { watch.dispose(); }
+        await vi.waitFor(() => expect(home.cancellations).toHaveLength(2));
+
+        home.calls.length = 0;
+        home.cancellations.length = 0;
+        onUnavailable.mockClear();
+        const unavailable = watchMachineScmWorkspaceChanges('shared-machine', { serverId: home.serverId, directory: '/workspace',
+            onChange, onUnavailable });
+        try {
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            const next = home.calls.find(call => (call.params as { sinceRevision?: number }).sinceRevision === 1)!;
+            await next.reply({ status: 'unavailable', reason: { code: 'ENOSPC', message: 'Native watcher capacity exhausted' } });
+            await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledExactlyOnceWith({ code: 'ENOSPC', message: 'Native watcher capacity exhausted' }));
+            await vi.waitFor(() => expect(home.cancellations).toHaveLength(1));
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(home.calls.filter(call => call.method === method)).toHaveLength(3);
+            vi.useRealTimers();
+        } finally { unavailable.dispose(); }
+
+        home.calls.length = 0;
+        onUnavailable.mockClear();
+        home.setAnswer(async call => { if (call.method === method) call.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND); });
+        const olderMachine = watchMachineScmWorkspaceChanges('shared-machine', { serverId: home.serverId, directory: '/workspace',
+            onChange, onUnavailable });
+        try {
+            await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: RPC_ERROR_CODES.METHOD_NOT_FOUND })));
+        } finally { olderMachine.dispose(); }
+    });
+});
 
 it('lets all parked machine watches follow the remote reply and caller cancellation beyond the former client deadline', async () => {
     await withMachineHome(async home => {
@@ -130,6 +291,8 @@ it('lets all parked machine watches follow the remote reply and caller cancellat
             () => watchMachineGuardActivityViaMachineRpc({ ...key, range: '7d', filter: 'all', signal: controller.signal }),
             () => watchMachineStorageViaMachineRpc({ ...key, signal: controller.signal }),
             () => watchLocalServiceInventorySnapshotViaMachineRpc({ ...key, accountId: 'owner', signal: controller.signal }),
+            () => watchWorkspaceSyncStatuses({ serverId: home.serverId, controllerMachineId: key.machineId, signal: controller.signal })
+                .then(value => ({ ok: true, value }), error => ({ ok: false, reason: 'request_failed', errorCode: readRpcErrorCode(error) })),
         ];
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         try {
@@ -150,6 +313,7 @@ it('lets all parked machine watches follow the remote reply and caller cancellat
                 { ok: true, value: { changed: false } },
                 { ok: true, value: { changed: false } },
                 { ok: true, changed: false },
+                { ok: true, value: { changed: false } },
             ]);
             const cancelled = watches.map(watch => watch());
             await vi.waitFor(() => expect(home.calls).toHaveLength(watches.length * 2));
@@ -160,6 +324,18 @@ it('lets all parked machine watches follow the remote reply and caller cancellat
             await vi.waitFor(() => expect(home.cancellations).toHaveLength(watches.length));
             await vi.advanceTimersByTimeAsync(36_000);
             expect(home.calls).toHaveLength(watches.length * 2);
+            // Engine.IO captured real timers before the fake clock started. Its
+            // next real ping has not fired, although Date advanced 72 seconds.
+            // Deliver that real protocol heartbeat before reusing the connection.
+            await Promise.all([...home.socketServer.sockets.sockets.values()].map(socket => new Promise<void>(resolve => {
+                const onPacket = (packet: { type: string }) => {
+                    if (packet.type !== 'pong') return;
+                    socket.conn.off('packet', onPacket);
+                    resolve();
+                };
+                socket.conn.on('packet', onPacket);
+                socket.conn.sendPacket('ping');
+            })));
             controller = new AbortController();
             const disconnected = watches.map(watch => watch());
             await vi.waitFor(() => expect(home.calls).toHaveLength(watches.length * 3));
@@ -231,6 +407,41 @@ function destination(serverId: string, visible: boolean, focused = visible, over
         children: React.createElement(ResourceProbe, { serverId, overview, expectedAccountId }),
     });
 }
+
+it('presents enrollment recovery before a Run, even with retained Vitals, and clears it on recovery', async () => {
+    await withMachineHome(async home => {
+        const snapshot = vitals();
+        const watch = createDeferred<MachineCall>();
+        let recovered = false;
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.MACHINES_VITALS_GET) await call.reply(snapshot);
+            if (call.method === RPC_METHODS.DAEMON_VITALS_WATCH && !recovered) watch.resolve(call);
+            if (call.method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET) await call.reply({
+                range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 },
+            });
+        });
+        const screen = await renderScreen(destination(home.serverId, true));
+        const probe = () => screen.findByType('ResourceProbe').props;
+        try {
+            const activeWatch = await watch.promise;
+            expect(probe().summary).toMatchObject({ kind: 'reporting' });
+            const recovery = { kind: 'needs_recovery', reason: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
+                step: 'keep_encryption_keys_and_reconnect' };
+            await act(async () => {
+                activeWatch.refuse(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED);
+                await vi.waitFor(() => expect(probe().details.failure).toMatchObject({ recovery }));
+            });
+            expect(probe().details.snapshot).toEqual(snapshot);
+            expect(probe().summary).toEqual(recovery);
+            recovered = true;
+            await act(async () => {
+                clearMachineRequestReachabilityForMachine({ serverId: home.serverId, accountId: 'owner' }, 'shared-machine');
+                await vi.waitFor(() => expect(probe().summary).toMatchObject({ kind: 'reporting' }));
+            });
+            expect(probe().details.failure).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+});
 
 it('keeps pending Vitals admission through unchanged mounted destination renders and dispatches its original read', async () => {
     await withMachineHome(async home => {
@@ -365,12 +576,12 @@ it('cancels a parked inventory snapshot at last unsubscribe and loads again on n
     await withMachineHome(async home => {
         const key = { machineId: 'shared-machine', serverId: home.serverId };
         const unsubscribe = subscribeLocalServiceInventoryStore(key, () => {});
-        await vi.waitFor(() => expect(home.calls.some(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)).toBe(true));
-        const parked = home.calls.find(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)!;
+        await vi.waitFor(() => expect(home.calls.some(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)).toBe(true));
+        const parked = home.calls.find(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)!;
         unsubscribe();
         await vi.waitFor(() => expect(home.cancellations).toContain(parked.requestId));
         home.setAnswer(async call => {
-            if (call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH) await call.reply({ protocolVersion: 1, snapshot: {
+            if (call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT) await call.reply({ protocolVersion: 1, snapshot: {
                 v: 1, machineId: key.machineId, generatedAt: 1000, refreshState: 'idle', entries: [], diagnostics: [],
             } });
         });
@@ -392,12 +603,12 @@ it('releases a parked inventory read when its retained destination is hidden', a
         });
         const screen = await renderScreen(content(true));
         try {
-            await vi.waitFor(() => expect(home.calls.some(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)).toBe(true));
-            const parked = home.calls.find(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)!;
+            await vi.waitFor(() => expect(home.calls.some(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)).toBe(true));
+            const parked = home.calls.find(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)!;
             await screen.update(content(false));
             await vi.waitFor(() => expect(home.cancellations).toContain(parked.requestId));
             await screen.update(content(true));
-            await vi.waitFor(() => expect(home.calls.filter(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)).toHaveLength(2));
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)).toHaveLength(2));
         } finally { await screen.unmount(); }
     });
 });
@@ -595,7 +806,7 @@ it('does not disclose a Guard answer after its captured Account retires', async 
         const call = await issued.promise;
         await homes.switchAccount(home.serverId, 'next-owner', { currentAccount: true });
         await call.reply(MachineGuardViewV1Schema.parse(createMachineGuardViewFixture()));
-        expect(await pending).toEqual({ ok: false, reason: 'request_failed' });
+        expect(await pending).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_account_scope_changed' });
     });
 });
 

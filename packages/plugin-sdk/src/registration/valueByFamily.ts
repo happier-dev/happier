@@ -1,6 +1,10 @@
+import type { PluginServiceLaunchEnvironmentRuntimeV1 } from '../serviceLaunchEnvironments.js';
 import type { ActionHandler } from '../actions/service.js';
 import type { PluginCaptureSourceRuntime } from '../captureSources.js';
+import type { PluginDatabaseEngineRuntimeV1 } from '../databaseEngines.js';
+import type { PluginSecretSourceRuntimeV1 } from '../secretSources.js';
 import type { PluginProjectNativeAdapterRuntimeV1 } from '../projectNativeAdapters.js';
+import type { DeploymentTargetDatabaseRuntimeV1 } from '../deploymentTargets.js';
 import type { PluginDragSourceRuntime, PluginDropTargetRuntime } from '../entityDragDrop.js';
 import type { PluginWorkItemsRuntime } from '../workItems.js';
 import type {
@@ -19,6 +23,7 @@ import type {
 } from '../activation.js';
 import type {
     AgentCliAuthContributionV1,
+    AgentAccountSettingsContributionV1,
     AgentCliSessionCommandDeclarationV1,
     AgentConnectedAccountLaunchContributionV1,
     AgentExperimentalVendorResumeSupportContributionV1,
@@ -36,10 +41,13 @@ import type { BackgroundServiceRunner } from '../backgroundServices.js';
 import type { AgentExternalSessionHooksContribution } from '../externalSessionHooks.js';
 import type { PluginDynamicResourceRuntime } from '../services/resources.js';
 import type { PluginConnectedAccountRuntime } from '../services/index.js';
+import type { ConnectedAccountPortableRuntime } from '../connectedAccounts.js';
 import type { AgentExternalSessionTakeoverContribution } from '../sessions/externalSessionTakeover.js';
 import type {
     ManagedProviderRuntime,
     ProviderCatalogParser,
+    ProviderUsageParser,
+    ProviderRequestCostParser,
 } from '../managed-services/contract.js';
 import type { VoiceProvidersRegistrationApi } from '../voice/projections.js';
 
@@ -60,7 +68,12 @@ export interface PluginRegistrationValueByFamily {
     dragSources: PluginDragSourceRuntime;
     dropTargets: PluginDropTargetRuntime;
     captureSources: PluginCaptureSourceRuntime;
+    secretSources: PluginSecretSourceRuntimeV1;
+    databaseEngines: PluginDatabaseEngineRuntimeV1;
+    serviceLaunchEnvironments: PluginServiceLaunchEnvironmentRuntimeV1;
     projectNativeAdapters: PluginProjectNativeAdapterRuntimeV1;
+    deploymentTargets: DeploymentTargetDatabaseRuntimeV1;
+    devicePools: unknown;
     actions: CapturedActionHandler;
     agents: Readonly<{
         factory?: AgentRuntimeFactory;
@@ -71,6 +84,7 @@ export interface PluginRegistrationValueByFamily {
         cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
         cliAuth?: AgentCliAuthContributionV1;
         connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+        accountSettings?: AgentAccountSettingsContributionV1;
         preflightSessionControls?: AgentPreflightSessionControlsContributionV1;
         terminalPromptSubmitVerification?: AgentTerminalPromptSubmitVerificationPolicyV1;
         terminal?: AgentTerminalSurface;
@@ -92,6 +106,8 @@ export interface PluginRegistrationValueByFamily {
     providers: Readonly<{
         managedRuntime?: ManagedProviderRuntime;
         catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+        usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
+        requestCostParser?: ProviderRequestCostParser;
     }>;
     scmHostingProviders: HostingProviderRuntime;
     scmBackends: BackendRuntime;
@@ -115,12 +131,14 @@ export type PluginAgentRuntimeRegistration = PluginRegistrationValueByFamily['ag
 
 export type PluginRegistrationFamily = keyof PluginRegistrationValueByFamily;
 
-type PluginRuntimeRegistrationFor<TFamily extends PluginRegistrationFamily> = Readonly<{
+type PluginRuntimeRegistrationFor<TFamily extends PluginRegistrationFamily, TRealm extends 'daemon' | 'account'> = Readonly<{
     family: TFamily;
     localId: string;
-    value: PluginRegistrationValueByFamily[TFamily];
+    value: TFamily extends 'connectedAccountDescriptors'
+        ? TRealm extends 'account' ? ConnectedAccountPortableRuntime : PluginRegistrationValueByFamily[TFamily]
+        : PluginRegistrationValueByFamily[TFamily];
 }>;
 
-export type PluginRuntimeRegistration = {
-    [TFamily in PluginRegistrationFamily]: PluginRuntimeRegistrationFor<TFamily>;
+export type PluginRuntimeRegistration<TRealm extends 'daemon' | 'account' = 'daemon'> = {
+    [TFamily in PluginRegistrationFamily]: PluginRuntimeRegistrationFor<TFamily, TRealm>;
 }[PluginRegistrationFamily];

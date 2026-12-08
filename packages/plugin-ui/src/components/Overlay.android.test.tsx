@@ -184,7 +184,9 @@ describe('shared overlay menu Android touch targets', () => {
     await act(async () => {
       finalRow?.props.onPress();
     });
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith('final');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('final', expect.objectContaining({
+      anchorRef: expect.any(Object),
+    }));
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 
@@ -220,7 +222,8 @@ describe('shared overlay menu Android touch targets', () => {
 
     expect(radioRows().map((row) => row.props.accessibilityState.checked)).toEqual([false, true]);
     expect(radioRows().map((row) => row.props.accessibilityState.selected)).toEqual([undefined, undefined]);
-    expect(radioRows().map((row) => row.props.tabIndex)).toEqual([-1, 0]);
+    // Android has no roving arrow keys; every enabled radio stays focusable so Enter, Space and D-pad centre choose it.
+    expect(radioRows().map((row) => row.props.tabIndex)).toEqual([undefined, undefined]);
 
     await act(async () => {
       renderer!.update(renderRadioMenu(false));
@@ -229,6 +232,7 @@ describe('shared overlay menu Android touch targets', () => {
 
     expect(radioRows().map((row) => row.props.accessibilityState.checked)).toEqual([false, true]);
     expect(radioRows().map((row) => row.props.accessibilityState.selected)).toEqual([undefined, undefined]);
-    expect(radioRows().map((row) => row.props.tabIndex)).toEqual([-1, 0]);
+    // Android has no roving arrow keys; every enabled radio stays focusable so Enter, Space and D-pad centre choose it.
+    expect(radioRows().map((row) => row.props.tabIndex)).toEqual([undefined, undefined]);
   });
 });

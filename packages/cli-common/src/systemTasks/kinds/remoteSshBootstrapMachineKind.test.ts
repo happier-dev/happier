@@ -1,9 +1,17 @@
+import '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readFile, stat } from 'node:fs/promises';
 
+import { createHappierJsonExecutorFromTextRunner } from '../executors/happierJsonExecutorFromTextRunner.js';
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
-import { resolveHomeTargetFromDescriptor } from '../../homeTarget/homeTarget.js';
-import { materializeSshIdentityPrivateKeyToTempFile } from '../ssh/materializeSshIdentityPrivateKeyToTempFile.js';
+import { SystemTaskExecutionError } from '../runSystemTask.js';
+import { resolveHomeTarget, resolveHomeTargetFromDescriptor } from '../../homeTarget/homeTarget.js';
+import {
+  materializeSshIdentityPrivateKeyToTempFile,
+} from '../ssh/materializeSshIdentityPrivateKeyToTempFile.js';
+import { normalizeRemoteBootstrapCliJsonResult } from '../executors/remoteEnrollMachineFlowExecutor.js';
 import {
   createRemoteSshBootstrapMachineTaskKind as createProductionRemoteSshBootstrapMachineTaskKind,
   createRemoteNativeBootstrapMachineTaskKind,
@@ -17,7 +25,235 @@ type RemoteEnrollmentExecutorParams = Parameters<
   NonNullable<RemoteSshBootstrapMachineDeps['createRemoteEnrollmentExecutor']>
 >[0];
 
+it('refuses a controller-only descriptor before contacting an SSH machine', async () => {
+  // SSH host trust is the first external contact; refuse there if admission leaks through.
+  const resolveHostTrust = vi.fn(async () => { throw new SystemTaskExecutionError('ssh_contacted', 'SSH was contacted'); });
+  const installRemoteCli = vi.fn(async () => {});
+  const task = createProductionRemoteSshBootstrapMachineTaskKind({ resolveHostTrust, installRemoteCli,
+    approveLocalAuthRequest: async () => {}, runRemoteCommand: async () => { throw new Error('No remote command expected'); } });
+  const homeTarget = resolveHomeTargetFromDescriptor({ authority: 'trusted_enrollment', descriptor: {
+    v: 1, homeServerIdentityId: 'srv_local', revision: 1, canonicalServerUrl: 'http://qa.localhost:3009',
+    endpoints: [{ kind: 'https', url: 'http://qa.localhost:3009' }],
+  } });
+  await expect(task.run({ params: { ssh: { target: 'operator@nl1', auth: 'agent' }, homeTarget,
+    relay: { relayUrl: 'http://qa.localhost:3009' } }, emit() {}, prompt: async () => ({}) }))
+    .rejects.toMatchObject({ code: 'home_not_guest_reachable' });
+  expect(resolveHostTrust).not.toHaveBeenCalled();
+  expect(installRemoteCli).not.toHaveBeenCalled();
+});
+
 describe('native transport through the remote bootstrap task', () => {
+  it.each(['unavailable', 'process-start-failed', 'unavailable-after-write', 'install-failed', 'start-failed', 'service'] as const)(
+    'uses service preflight availability and reports lifecycle phases (%s)', async scenario => {
+      const commands: string[][] = [];
+      const phases: string[] = [];
+      let running = false;
+      const preflightUnavailable = scenario === 'unavailable' || scenario === 'process-start-failed';
+      const executor = createHappierJsonExecutorFromTextRunner(async args => {
+        commands.push([...args]);
+        if (args[0] === 'service' && (args[1] === 'install' && scenario !== 'service' && scenario !== 'start-failed'
+          || args[1] === 'start' && scenario === 'start-failed')) {
+          return { status: 1, stdout: '', stderr: JSON.stringify({ ok: false,
+            error: preflightUnavailable || scenario === 'unavailable-after-write' ? 'service_manager_unavailable' : 'service_command_failed',
+            serviceStep: preflightUnavailable ? 'preflight' : 'command',
+            serviceStepStatus: preflightUnavailable ? 'unavailable' : 'failed' }) };
+        }
+        if (scenario === 'process-start-failed' && args[0] === 'daemon' && args[1] === 'start') {
+          return { status: 1, stderr: '', stdout: JSON.stringify({ ok: false, error: 'start_failed' }) };
+        }
+        if ((args[0] === 'daemon' || args[0] === 'service') && args[1] === 'start') running = true;
+        return { status: 0, stderr: '', stdout: JSON.stringify({ data: { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined' }, authenticated: true,
+          credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined', services: [],
+          service: { installed: scenario === 'service' }, daemon: { running, healthy: running },
+          auth: { needsAuth: false, machineId: 'joined' } }) };
+      });
+      const task = createRemoteNativeBootstrapMachineTaskKind({
+        configuration: { relay: { relayUrl: 'https://home.example.test' } },
+        assertCurrent: async () => {}, installRemoteCli: async () => {}, approveLocalAuthRequest: async () => {}, executor,
+      });
+      const result = task.run({ params: {}, emit: event => { if (event.type === 'progress' && event.stepId) phases.push(event.stepId); },
+        prompt: async () => ({ approved: true }) });
+      if (scenario === 'unavailable' || scenario === 'service') {
+        await expect(result).resolves.toMatchObject({ machineId: 'joined' });
+        expect(running).toBe(true);
+        expect(commands.filter(args => args[0] === 'daemon' && args[1] === 'start')).toHaveLength(scenario === 'unavailable' ? 1 : 0);
+        expect(commands.filter(args => args[0] === 'service' && args[1] === 'start')).toHaveLength(scenario === 'service' ? 1 : 0);
+      } else if (scenario === 'process-start-failed') {
+        await expect(result).rejects.toMatchObject({ code: 'daemon_process_start_failed',
+          message: expect.stringContaining('happier daemon start'),
+          details: { kind: 'managedNative', nativeCause: { exitCode: 1 } } });
+        expect(phases.at(-1)).toBe('daemon.start');
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'cli_command_failed' });
+        expect(phases.at(-1)).toBe(scenario === 'install-failed' || scenario === 'unavailable-after-write' ? 'daemon.service.install' : 'daemon.service.start');
+        expect(commands.some(args => args[0] === 'daemon' && args[1] === 'start')).toBe(false);
+      }
+    });
+
+  it.each([
+    ...(['auth_request', 'auth_wait', 'prose', 'released-http', 'released-network'] as const)
+      .map(kind => ({ kind, source: 'managed' as const })),
+    { kind: 'auth_request' as const, source: 'deploymentApp' as const },
+  ])('retains only safe stderr causes without retrying $source bootstrap ($kind)', async ({ kind, source }) => {
+    const secret = 'private-guest-token-must-not-cross-bootstrap';
+    const correlation = source === 'deploymentApp' ? {
+      source, homeId: HOME_TARGET.homeServerIdentityId, environmentId: 'environment-collector', deploymentId: 'deployment-collector',
+      actionOperationId: 'operation-collector', controller: { machineId: 'controller', installationId: 'installation' },
+    } : { homeId: HOME_TARGET.homeServerIdentityId, managedId: 'managed-stderr', requestId: 'request-stderr', expectedIntentRevision: 1,
+      controller: { machineId: 'controller', installationId: 'installation' },
+      resource: { contributionRef: { pluginId: 'test.provisioner', localId: 'vm' }, schemaVersion: 1, value: { nativeId: 'guest-stderr' } } };
+    let guestInput: unknown;
+    let guestArgs: readonly string[] = [];
+    let authCommands = 0;
+    const task = createRemoteNativeBootstrapMachineTaskKind({
+      configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment: correlation, serviceMode: 'none' },
+      assertCurrent: async () => {}, installRemoteCli: async () => {}, approveLocalAuthRequest: async () => {},
+      executor: {
+        runHappierJson: async () => ({ ok: true, data: { authenticated: false, services: [] }, auth: { needsAuth: true } }),
+        runHappierText: async (args, options) => {
+          authCommands += 1;
+          guestArgs = args;
+          guestInput = JSON.parse(options?.input ?? 'null');
+          return { status: 1, stdout: '', stderr: kind === 'prose' ? secret : kind === 'released-http' ? 'x Request failed with status code 403\n'
+            : kind === 'released-network' ? 'x connect ECONNREFUSED 127.0.0.1:3033\n' : JSON.stringify({ v: 1, ok: false, kind,
+            error: { code: 'ERR_MODULE_NOT_FOUND', category: 'unknown', message: secret, token: secret } }) };
+        },
+      },
+    });
+    const failure = await task.run({ params: {}, emit() {}, prompt: async () => ({ approved: true }) }).catch(error => error);
+    expect(failure).toMatchObject({ code: 'remote_command_failed' });
+    expect(failure.message).not.toContain(secret);
+    if (kind === 'auth_request') expect(failure.message).toContain('code ERR_MODULE_NOT_FOUND');
+    else expect(failure.message).not.toContain('ERR_MODULE_NOT_FOUND');
+    if (kind === 'released-http') expect(failure.message).toContain('code ERR_BAD_REQUEST; category http_error; HTTP 403');
+    if (kind === 'released-network') expect(failure.message).toContain('code ECONNREFUSED');
+    expect(authCommands).toBe(1);
+    expect(guestArgs).toEqual(expect.arrayContaining(['auth', 'request', '--home-target-stdin', '--managed-enrollment-stdin', '--server-url', HOME_TARGET.descriptor!.canonicalServerUrl]));
+    expect(guestInput).toMatchObject({ homeTarget: { kind: 'descriptor', descriptor: { homeServerIdentityId: correlation.homeId } }, managedEnrollment: correlation });
+  });
+
+  it.each([
+    ['native', 'absent'], ['ssh', 'absent'], ['configured-native', 'absent'],
+    ['native', 'admitted'], ['ssh', 'admitted'],
+    ['native', 'forged'], ['ssh', 'forged'], ['native', 'foreign'], ['ssh', 'foreign'],
+  ] as const)('starts a sandbox and consumes only its admitted Create pairing approval (%s, %s)', async (transport, review) => {
+    const seen: string[][] = [];
+    let running = false;
+    let configuredStarts = 0;
+    const pairing = { secretB64Url: Buffer.alloc(32, 23).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 };
+    const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+      publicKey: Buffer.alloc(32, 1).toString('base64'), homeServerIdentityId: HOME_TARGET.homeServerIdentityId,
+      pairing, supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'guest-home' };
+    const completion = { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+      homeServerIdentityId: HOME_TARGET.homeServerIdentityId, machineId: 'joined', encryptionType: 'tokenOnly',
+      pairingAuthentication: 'v3', remoteProfileId: 'guest-home' };
+    // Only remote CLI/process IO is substituted; the shared bootstrap recipe is real.
+    const executor = {
+      runHappierJson: async (args: readonly string[]) => {
+        seen.push([...args]);
+        if (args[0] === 'service' && args[1] !== 'list') throw new SystemTaskExecutionError('background_service_failed', 'User services unavailable');
+        if (args[0] === 'daemon' && args[1] === 'start') {
+          if (transport === 'configured-native') throw new SystemTaskExecutionError('native_boot_unconfirmed', 'This guest requires its native persistent process configuration');
+          running = true;
+        }
+        const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined', services: [],
+          service: { installed: false }, daemon: { running, healthy: running }, auth: { needsAuth: false, machineId: 'joined' }, server: { activeServerId: 'guest-home' } };
+        return { ...status, v: 1, ok: true, kind: 'auth_status', data: status };
+      },
+      runHappierText: async (args: readonly string[], options?: { onStdoutChunk?: (chunk: string) => void }) => {
+        const stdout = args[1] === 'enroll-remote' ? `${JSON.stringify(request)}\n${JSON.stringify(completion)}\n`
+          : JSON.stringify(args[1] === 'request' ? request : completion);
+        options?.onStdoutChunk?.(stdout);
+        return { status: 0, stderr: '', stdout };
+      },
+    };
+    const managedEnrollment = { homeId: HOME_TARGET.homeServerIdentityId, managedId: 'managed-sandbox', requestId: 'create-sandbox',
+      expectedIntentRevision: 1, controller: { machineId: 'controller', installationId: 'installation' },
+      resource: { contributionRef: { pluginId: 'test.provider', localId: 'sandbox' }, schemaVersion: 1, value: { id: 'guest' } } };
+    const admittedPort = createHostReviewedChildPortV1({ actionId: review === 'foreign' ? 'machines.managed.inspect' : 'machines.managed.acquire', input: managedEnrollment,
+      context: {}, reviewAdmitted: true, execute: async () => ({ ok: true, result: {} }) });
+    const forgedPort: HostReviewedChildPortV1 = { parent: admittedPort.parent, invoke: admittedPort.invoke };
+    const reviewedChild = review === 'absent' ? undefined : review === 'forged' ? forgedPort : admittedPort;
+    let pairingPrompts = 0;
+    let localApprovals = 0;
+    const configuration = { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment,
+      enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const }, serviceMode: 'user' as const };
+    const nativeInput = {
+      configuration, reviewedChild, assertCurrent: async () => {}, installRemoteCli: async () => {},
+      approveLocalAuthRequest: async () => { localApprovals++; }, executor,
+      ...(transport === 'configured-native' ? { startDaemonProcess: async () => { configuredStarts++; running = true; } } : {}),
+    };
+    const task = transport !== 'ssh' ? createRemoteNativeBootstrapMachineTaskKind(nativeInput) : createProductionRemoteSshBootstrapMachineTaskKind(Object.assign({
+      assertManagedEnrollmentCurrent: async () => {},
+      resolveHostTrust: async () => ({ status: 'trusted' as const }), installRemoteCli: async () => {}, approveLocalAuthRequest: async () => { localApprovals++; },
+      createRemoteEnrollmentExecutor: () => executor,
+      createHappierJsonExecutor: () => ({ runHappierJson: async ({ args }) => normalizeRemoteBootstrapCliJsonResult(await executor.runHappierJson(args), args[0] === 'auth') }),
+      runRemoteCommand: async () => { throw new Error('Canonical CLI executor owns these commands'); },
+    } satisfies RemoteSshBootstrapMachineDeps, { reviewedChild }));
+    await expect(task.run({ params: { ...configuration, ssh: { target: 'sandbox@example.test', auth: 'agent' } },
+      emit() {}, prompt: async () => { pairingPrompts++; return { approved: true }; } })).resolves.toMatchObject({ machineId: 'joined' });
+    expect(pairingPrompts).toBe(review === 'admitted' ? 0 : 1);
+    expect(localApprovals).toBe(1);
+    expect(running).toBe(true);
+    expect(seen.filter(args => args[0] === 'daemon' && args[1] === 'start')).toEqual(transport === 'configured-native' ? [] : [['daemon', 'start', '--json']]);
+    expect(configuredStarts).toBe(transport === 'configured-native' ? 1 : 0);
+    expect(seen.some(args => args[0] === 'service')).toBe(false);
+  });
+
+  it.each(['current', 'retired', 'aborted'] as const)('offers v3 pairing only through transient prompt delivery and never seals with local credentials (%s)', async currentness => {
+    const pairing = { secretB64Url: Buffer.alloc(32, 23).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 };
+    const localApproval = vi.fn(async () => {});
+    const delivered: unknown[] = [];
+    const events: unknown[] = [];
+    const currentnessPhases: string[] = [];
+    let phase = 'install';
+    const lifetime = new AbortController();
+    const task = createRemoteNativeBootstrapMachineTaskKind(Object.assign({
+      configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, serviceMode: 'none' as const },
+      assertCurrent: async () => {
+        currentnessPhases.push(phase);
+        if (currentness === 'retired' && phase === 'approval-delivery') throw new SystemTaskExecutionError('enrollment_retired', 'Acquisition retired');
+      }, installRemoteCli: async () => {
+        if (currentness === 'aborted') lifetime.abort(new Error('Installation canceled'));
+      }, approveLocalAuthRequest: localApproval,
+      executor: {
+        runHappierJson: async () => ({ ok: true, data: { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined' },
+          auth: { needsAuth: false, machineId: 'joined' }, server: { activeServerId: 'guest-home' } }),
+        runHappierText: async (args: readonly string[]) => ({ status: 0, stderr: '', stdout: JSON.stringify(args[1] === 'request'
+          ? { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1, publicKey: Buffer.alloc(32, 1).toString('base64'),
+            homeServerIdentityId: HOME_TARGET.homeServerIdentityId, pairing, supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'guest-home' }
+          : { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true, homeServerIdentityId: HOME_TARGET.homeServerIdentityId,
+            machineId: 'joined', encryptionType: 'tokenOnly', pairingAuthentication: 'v3', remoteProfileId: 'guest-home' }) }),
+      },
+    }, { deliverAuthApproval: async (request: unknown) => { delivered.push(request); return { ready: true }; } }));
+    const enrollment = task.run({ params: {}, signal: lifetime.signal, emit: event => { events.push(event); }, prompt: async prompt => {
+      expect(prompt.kind).toBe('auth.approveRemoteProvisioning');
+      expect(JSON.stringify(prompt)).not.toContain(pairing.secretB64Url);
+      const deliver = Reflect.get(prompt, 'deliver');
+      expect(typeof deliver).toBe('function');
+      if (typeof deliver !== 'function') throw new Error('Missing requester pairing delivery');
+      phase = 'approval-delivery';
+      expect(await deliver({ requester: 'admitted' })).toEqual({ ready: true });
+      phase = 'approved';
+      return { approved: true };
+    } });
+    if (currentness === 'aborted') {
+      await expect(enrollment).rejects.toThrow('Installation canceled');
+      expect(delivered).toEqual([]);
+    } else if (currentness === 'retired') {
+      await expect(enrollment).rejects.toMatchObject({ code: 'enrollment_retired' });
+      expect(delivered).toEqual([]);
+    } else {
+      await expect(enrollment).resolves.toMatchObject({ machineId: 'joined' });
+      expect(delivered).toEqual([expect.objectContaining({ request: { requester: 'admitted' }, pairing })]);
+    }
+    expect(localApproval).not.toHaveBeenCalled();
+    expect(JSON.stringify(events)).not.toContain(pairing.secretB64Url);
+    // One authority read before releasing requester pairing context. The
+    // streaming guest may claim approval as soon as the requester approves.
+    expect(currentnessPhases).toEqual(currentness === 'aborted' ? [] : ['approval-delivery']);
+  });
+
   it.each([60_000, 480_000])('gives service installation and start only the pairing lifetime remaining after sign-in (%i ms)', async signInMs => {
     vi.useFakeTimers();
     try {
@@ -63,8 +299,8 @@ describe('native transport through the remote bootstrap task', () => {
       ]);
     } finally { vi.useRealTimers(); }
   });
-  it('shares the existing enrollment budget with installation authority reads without renewing it at sign-in', async () => {
-    const stdout = await readFile(new URL('../recipes/fixtures/authRequest.cli-v0.2.16.json', import.meta.url), 'utf8');
+  it('sets no enrollment deadline during installation or the initial auth request', async () => {
+    const stdout = await readFile(new URL('../flows/fixtures/authRequest.cli-v0.2.16.json', import.meta.url), 'utf8');
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
@@ -74,28 +310,28 @@ describe('native transport through the remote bootstrap task', () => {
         configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, serviceMode: 'none' },
         assertCurrent: async () => {},
         installRemoteCli: async () => {
-          expect(deadlines).toEqual([startedAt + 10 * 60_000]);
+          expect(deadlines).toEqual([]);
           vi.setSystemTime(startedAt + 2 * 60_000);
         },
         approveLocalAuthRequest: async () => {},
         executor: {
           runHappierJson: async () => ({ ok: true, data: { authenticated: false, machineId: null } }),
           runHappierText: async (_args, options) => {
-            expect(options?.timeoutMs).toBe(8 * 60_000);
+            expect(options?.timeoutMs).toBeNull();
             return { status: 0, stdout, stderr: '' };
           },
         },
       });
       await expect(task.run({ params: {}, emit() {}, prompt: async () => ({ approved: false }) }))
         .rejects.toMatchObject({ code: 'remote_cli_update_required' });
-      expect(deadlines.every(deadline => deadline === startedAt + 10 * 60_000)).toBe(true);
+      expect(deadlines).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
-  it('replaces the provisional install deadline with the pairing expiry once consent exists', async () => {
+  it('starts the pairing lifetime after an installation longer than ten minutes', async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
-      const pairingCreatedAt = startedAt + 4 * 60_000;
+      const pairingCreatedAt = startedAt + 11 * 60_000;
       const pairingExpiresAt = pairingCreatedAt + 15 * 60_000;
       const deadlines: number[] = [];
       const task = createRemoteNativeBootstrapMachineTaskKind({
@@ -119,7 +355,7 @@ describe('native transport through the remote bootstrap task', () => {
       });
 
       await expect(task.run({ params: {}, emit() {}, prompt: async () => ({ approved: true }) })).resolves.toMatchObject({ machineId: 'joined' });
-      expect(deadlines).toEqual([startedAt + 10 * 60_000, pairingExpiresAt]);
+      expect(deadlines).toEqual([pairingExpiresAt]);
     } finally { vi.useRealTimers(); }
   });
   it.each([60_000, 15 * 60_000])('settles unanswered pairing at the Home pairing deadline (%i ms) with a Retry outcome', async lifetimeMs => {
@@ -155,7 +391,7 @@ describe('native transport through the remote bootstrap task', () => {
   });
 
   it('preserves the released guest update requirement through the composed native task runner', async () => {
-    const stdout = await readFile(new URL('../recipes/fixtures/authRequest.cli-v0.2.16.json', import.meta.url), 'utf8');
+    const stdout = await readFile(new URL('../flows/fixtures/authRequest.cli-v0.2.16.json', import.meta.url), 'utf8');
     const approveLocalAuthRequest = vi.fn(async () => {});
     const task = createRemoteNativeBootstrapMachineTaskKind({
       configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, serviceMode: 'none' },
@@ -192,20 +428,29 @@ describe('native transport through the remote bootstrap task', () => {
   });
 
   it('enrolls with buffered native exec and carries exact managed correlation in private stdin', async () => {
+    vi.useFakeTimers();
+    try {
     let approved = false;
+    let healthy = false;
     const correlation = { homeId: 'srv_home_identity', managedId: 'managed-1', requestId: 'request-1', expectedIntentRevision: 1, controller: { machineId: 'controller', installationId: 'installation' }, resource: { contributionRef: { pluginId: 'test.provisioner', localId: 'vm' }, schemaVersion: 1, value: { nativeId: 'retained-1' } } };
     let guestInput: unknown;
     const runner = createSystemTasksRunner({ kinds: {} });
     const task = createRemoteNativeBootstrapMachineTaskKind({
-      configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment: correlation, serviceMode: 'none' },
+      configuration: { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment: correlation, serviceMode: 'user' },
       assertCurrent: async () => {}, installRemoteCli: async () => {},
       approveLocalAuthRequest: async () => { approved = true; },
       executor: {
-        runHappierJson: async () => ({ ok: true, data: { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined-machine' } }),
+        // Native CLI process boundary: local PID/auth can be ready before Home
+        // admits the socket and acknowledges machine-control registrations.
+        runHappierJson: async () => ({ ok: true,
+          data: { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined-machine', services: [] },
+          service: { installed: true }, daemon: { running: true, healthy }, auth: { needsAuth: false, machineId: 'joined-machine' },
+          server: { activeServerId: 'guest-home' } }),
         runHappierText: async (args, options) => {
           expect(options?.onStdoutChunk).toBeUndefined();
           if (args[1] === 'request') {
-            expect(args).toEqual(['auth', 'request', '--json', '--remote-enrollment', '--home-target-stdin', '--managed-enrollment-stdin']);
+            expect(args).toEqual(['auth', 'request', '--json', '--remote-enrollment', '--home-target-stdin',
+              '--server-url', HOME_TARGET.descriptor.canonicalServerUrl, '--no-persist', '--managed-enrollment-stdin']);
             guestInput = JSON.parse(options!.input!);
             const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1, publicKey: Buffer.alloc(32, 1).toString('base64'), homeServerIdentityId: correlation.homeId, pairing: { secretB64Url: Buffer.alloc(32, 2).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 }, supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'guest-home' };
             return { status: 0, stdout: `${JSON.stringify(request)}\n`, stderr: '' };
@@ -218,13 +463,20 @@ describe('native transport through the remote bootstrap task', () => {
       },
     });
     await runner.startAdmitted({ taskId: 'native-enrollment', kind: 'remote.ssh.bootstrapMachine.v1', params: {} }, task);
-    await vi.waitFor(async () => {
-      expect((await runner.poll({ taskId: 'native-enrollment', cursor: 0 })).pendingPrompt?.kind).toBe('auth.approveRemoteProvisioning');
-    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await runner.poll({ taskId: 'native-enrollment', cursor: 0 })).pendingPrompt?.kind).toBe('auth.approveRemoteProvisioning');
     expect((await runner.poll({ taskId: 'native-enrollment', cursor: 0 })).pendingPrompt?.data).toMatchObject({ credentialScope: 'account' });
-    await runner.respond({ taskId: 'native-enrollment', answer: { approved: true } });
+    const response = runner.respond({ taskId: 'native-enrollment', answer: { approved: true } });
+    // The real managed recipe must not complete merely because the PID is
+    // running, nor impose the unrelated local setup's 15-second cutoff.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await runner.poll({ taskId: 'native-enrollment', cursor: 0 })).result).toBeNull();
+    healthy = true;
+    await vi.advanceTimersByTimeAsync(500);
+    await response;
     await expect(runner.wait({ taskId: 'native-enrollment' })).resolves.toMatchObject({ ok: true, data: { machineId: 'joined-machine' } });
     expect(guestInput).toMatchObject({ managedEnrollment: correlation });
+    } finally { vi.useRealTimers(); }
   });
 });
 
@@ -326,6 +578,93 @@ const V3_PAIRING = {
   expiresAtMs: Date.now() + 15 * 60_000,
 };
 
+it.each(['acquire', 'retry', 'wrong-machine', 'confirmed', 'ready-wrong-machine'] as const)('uses the prepared SSH guest service during %s', async (action) => {
+  const controller = new AbortController();
+  const machineId = 'prepared-machine';
+  const profileId = 'prepared-home';
+  const correlation = { homeId: HOME_TARGET.homeServerIdentityId, managedId: 'prepared-managed', requestId: 'request-1',
+    expectedIntentRevision: 1, controller: { machineId: 'controller', installationId: 'installation' },
+    resource: { contributionRef: { pluginId: 'test.provisioner', localId: 'vm' }, schemaVersion: 1, value: { nativeId: 'snapshot-guest' } } };
+  const enrollmentIdentity = { kind: 'dedicatedDaemonUser' as const, username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' };
+  let serviceActive = false;
+  const confirmsReadiness = action === 'confirmed' || action === 'ready-wrong-machine';
+  const enrolling = action === 'acquire' || confirmsReadiness;
+  const preparedCliPath = '/opt/prepared/happier';
+  const steps: string[] = [];
+  const installRemoteCli = vi.fn(async () => ({ binaryPath: preparedCliPath }));
+  const status = async ({ label, parsed, timeoutMs, signal }: Parameters<RemoteSshBootstrapMachineDeps['runRemoteCommand']>[0]) => {
+    expect(label).toBe('daemon.status');
+    expect(parsed.enrollmentIdentity).toEqual(enrollmentIdentity);
+    expect(signal).toBe(controller.signal);
+    // The #199 shape has an active service whose first status doesn't arrive
+    // within OpenSSH's transport default. The owning setup lifetime still permits it.
+    if (timeoutMs === undefined || (timeoutMs !== null && timeoutMs <= 60_000)) {
+      throw new SystemTaskExecutionError('ssh_command_failed', 'SSH timed out before the prepared guest returned daemon status.');
+    }
+    return { ok: true, data: { service: { installed: serviceActive }, daemon: { running: serviceActive, healthy: serviceActive },
+      auth: { needsAuth: false, machineId: action === 'ready-wrong-machine' ? 'another-machine' : machineId,
+        ...(confirmsReadiness ? { credentialState: 'valid', machineRegistrationState: 'server-confirmed' } : {}) },
+      server: { activeServerId: profileId } } };
+  };
+  const task = createProductionRemoteSshBootstrapMachineTaskKind({
+    resolveHostTrust: async () => ({ status: 'trusted' }), installRemoteCli,
+    assertManagedEnrollmentCurrent: async () => {},
+    ...(enrolling ? {} : { resumeMachineId: machineId }),
+    approveLocalAuthRequest: async () => {},
+    createRemoteEnrollmentExecutor: ({ parsed }) => ({
+      runHappierJson: async (args) => {
+        expect(args).toEqual(['server', 'list', '--json']);
+        return { ok: true, data: { activeServerId: profileId, profiles: [{ id: profileId,
+          serverUrl: HOME_TARGET.canonicalAuthUrl, homeServerIdentityId: HOME_TARGET.homeServerIdentityId }] } };
+      },
+      runHappierText: async (_args, options) => {
+        if (!enrolling) throw new Error('Registered Machine must not pair again');
+        expect(parsed).toMatchObject({ installedBinaryPath: preparedCliPath });
+        const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+          publicKey: Buffer.alloc(32, 1).toString('base64'), homeServerIdentityId: correlation.homeId,
+          pairing: { secretB64Url: Buffer.alloc(32, 2).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 },
+          supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: profileId };
+        const result = { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+          homeServerIdentityId: correlation.homeId, machineId, encryptionType: 'tokenOnly', pairingAuthentication: 'v3', remoteProfileId: profileId };
+        const stdout = `${JSON.stringify(request)}\n${JSON.stringify(result)}\n`;
+        options?.onStdoutChunk?.(stdout);
+        return { status: 0, stdout, stderr: '' };
+      },
+    }),
+    runRemoteCommand: async params => {
+      if (enrolling) expect(params.parsed).toMatchObject({ installedBinaryPath: preparedCliPath });
+      if (params.label === 'daemon.status') return status(params);
+      if (params.label === 'daemon.service.list') return { ok: true, data: { services: [] } };
+      if (params.label === 'daemon.service.install') { serviceActive = true; return { ok: true, data: {} }; }
+      if (params.label === 'auth.status') {
+        if (confirmsReadiness && serviceActive) {
+          throw new SystemTaskExecutionError('ssh_command_failed', 'SSH did not return the post-readiness auth status.');
+        }
+        return { ok: true, data: { authenticated: serviceActive || !enrolling,
+          credentialState: enrolling && !serviceActive ? 'missing' : 'valid',
+          machineRegistrationState: enrolling && !serviceActive ? 'no-local-id' : 'server-confirmed',
+          ...(enrolling && !serviceActive ? {} : { machineId: action === 'wrong-machine' ? 'another-machine' : machineId }) } };
+      }
+      throw new Error(`Unexpected command: ${params.label}`);
+    },
+  });
+  const result = task.run({ params: { ssh: { target: 'root@guest.example.test', auth: 'agent' },
+    relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment: correlation,
+    enrollmentIdentity }, signal: controller.signal, emit: event => { if (event.stepId) steps.push(event.stepId); },
+    prompt: async () => ({ approved: true }) });
+  if (action === 'wrong-machine') {
+    await expect(result).rejects.toMatchObject({ code: 'machine_identity_mismatch' });
+    expect(serviceActive).toBe(false);
+  } else if (action === 'ready-wrong-machine') {
+    await expect(result).rejects.toMatchObject({ code: 'machine_identity_mismatch' });
+    expect(serviceActive).toBe(true);
+  } else {
+    await expect(result).resolves.toMatchObject({ machineId });
+    expect(steps).toContain('daemon.service.verify');
+  }
+  expect(installRemoteCli).toHaveBeenCalledTimes(enrolling ? 1 : 0);
+});
+
 function createV3AuthRequestData(overrides: Record<string, unknown> = {}) {
   return {
     publicKey: 'pub-key',
@@ -368,6 +707,14 @@ async function waitForResult(
 }
 
 describe('createRemoteSshBootstrapMachineTaskKind', () => {
+  it('rejects an alpha SSH bootstrap request before contacting the host', () => {
+    expect(() => parseRemoteBootstrapMachineParams({
+      ssh: { target: 'dev@example.test', auth: 'agent' },
+      relay: { relayUrl: 'https://home.example.test' },
+      channel: 'alpha',
+    })).toThrow(expect.objectContaining({ code: 'unsupported' }));
+  });
+
   it.each([
     { serviceMode: 'none', relayRuntime: false },
     { serviceMode: 'user', relayRuntime: false },
@@ -415,14 +762,16 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     expect(steps).not.toContain('server.configure');
   });
 
-  it('enrolls an Iroh-only Home through the single-process streaming owner without public URL configuration', async () => {
+  it.each(['iroh', 'https'] as const)('enrolls an explicit %s Home before using any retained remote authentication', async (carrier) => {
     const startedAt = Date.now();
     let controllerDeadline: number | undefined;
     const endpointId = 'c'.repeat(64);
-    const target = resolveHomeTargetFromDescriptor({
+    const homeServerIdentityId = 'srv_enrollment_home';
+    const target = carrier === 'https' ? await resolveHomeTarget({ input: { kind: 'https_url', url: 'https://home.example.test' },
+      readSavedProfile: async () => null }) : resolveHomeTargetFromDescriptor({
       descriptor: {
         v: 1,
-        homeServerIdentityId: 'srv_iroh_only_home',
+        homeServerIdentityId,
         canonicalServerUrl: 'http://localhost:3010',
         revision: 1,
         endpoints: [{ kind: 'iroh', endpointId }],
@@ -442,7 +791,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
             kind: 'remote_home_enrollment_pairing_request',
             protocolVersion: 1,
             publicKey: Buffer.alloc(32, 1).toString('base64'),
-            homeServerIdentityId: target.homeServerIdentityId,
+            homeServerIdentityId,
             pairing: { secretB64Url: Buffer.alloc(32, 2).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 },
             supportsTokenOnly: true,
             pairingRequirement: 'v3',
@@ -451,7 +800,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
             kind: 'remote_home_enrollment_result',
             protocolVersion: 1,
             success: true,
-            homeServerIdentityId: target.homeServerIdentityId,
+            homeServerIdentityId,
             machineId: 'machine-iroh',
             encryptionType: 'tokenOnly',
             pairingAuthentication: 'v3',
@@ -463,6 +812,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
       }),
       runRemoteCommand: async ({ label }) => {
         labels.push(label);
+        if (label === 'server.configure') return { ok: true, data: { profile: { id: 'custom-2' } } };
         if (label === 'auth.status') {
           return { ok: true, data: {
             authenticated: true,
@@ -476,7 +826,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     });
     const runner = createSystemTasksRunner({ kinds: { 'remote.ssh.bootstrapMachine.v1': kind } });
     await runner.start({
-      taskId: 'iroh-only-enrollment',
+      taskId: 'explicit-home-enrollment',
       kind: 'remote.ssh.bootstrapMachine.v1',
       params: {
         ssh: { target: 'dev@example.test', auth: 'agent' },
@@ -488,7 +838,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
         },
       },
     });
-    const completed = await waitForResult(runner, { taskId: 'iroh-only-enrollment', cursor: 0 });
+    const completed = await waitForResult(runner, { taskId: 'explicit-home-enrollment', cursor: 0 });
     expect(completed.result).toMatchObject({ ok: true, data: { machineId: 'machine-iroh' } });
     expect(controllerDeadline).toBeGreaterThanOrEqual(startedAt + 15 * 60_000);
     expect(controllerDeadline).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
@@ -654,7 +1004,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('does not let an already-authenticated daemon on Home A satisfy an explicit URL target for Home B', async () => {
+  it('does not let a daemon on Home A satisfy approved enrollment for a URL target on Home B', async () => {
     const homeB = {
       profileId: null,
       homeServerIdentityId: null,
@@ -669,14 +1019,9 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     const kind = createRemoteSshBootstrapMachineTaskKind({
       resolveHostTrust: async () => ({ status: 'trusted' }),
       installRemoteCli: async () => undefined,
-      approveLocalAuthRequest: async () => {
-        throw new Error('already-authenticated target must not request another approval');
-      },
-      remoteEnrollment: { daemonActiveServerId: 'home-a' },
+      approveLocalAuthRequest: async () => undefined,
+      remoteEnrollment: { daemonActiveServerId: 'home-a', resultData: { machineId: 'machine-home-b', remoteProfileId: 'home-b' } },
       runRemoteCommand: async ({ label }) => {
-        if (label === 'server.configure') {
-          return { ok: true, data: { active: { id: 'home-b' } } };
-        }
         if (label === 'daemon.service.list') return { ok: true, data: { services: [] } };
         if (label === 'daemon.service.install' || label === 'daemon.service.start') return { ok: true, data: {} };
         if (label === 'auth.status') return { ok: true, data: {
@@ -2104,6 +2449,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     expect(secondPoll.pendingPrompt?.kind).toBe('auth.approveRemoteProvisioning');
     expect(secondPoll.events.map((event) => event.stepId)).toEqual([
       'ssh.installCli',
+      'ssh.payload.ready',
       'relay.runtime.install',
       'ssh.auth.request',
       'ssh.auth.wait',
@@ -2113,7 +2459,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
 
     const finalPoll = await waitForResult(runner, { taskId: 'ssh-relay-task', cursor: secondPoll.nextCursor });
 
-    expect(finalPoll.events.map((event) => event.stepId)).toEqual(['ssh.complete']);
+    expect(finalPoll.events.map((event) => event.stepId)).toEqual(['ssh.enrollment.ready', 'ssh.complete']);
     expect(finalPoll.result).toEqual({
       protocolVersion: 1,
       taskId: 'ssh-relay-task',

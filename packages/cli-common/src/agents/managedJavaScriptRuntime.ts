@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { withWorkspaceBundleLock } from '../../workspaceBundleLock.mjs';
 import { expandHomeDirPath } from '../path/expandHomeDirPath.js';
-import { resolveWindowsCommandOnPath, resolveWindowsCommandPath } from '../process/index.js';
+import { execFileWithDeadline, resolveExecutableCommand, resolveWindowsCommandInvocation } from '../process/index.js';
 import { createManagedToolScratchDir } from './createManagedToolScratchDir.js';
 import { removeHappierTempDirAsync } from '../tempDirs/createHappierTempDir.js';
 import { downloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
@@ -18,11 +18,11 @@ function resolveManagedJavaScriptRuntimeBinaryName(): string {
   return process.platform === 'win32' ? 'happier-js-runtime.cmd' : 'happier-js-runtime';
 }
 
-export function managedJavaScriptRuntimeInstallDir(processEnv: NodeJS.ProcessEnv = process.env): string {
+export function managedJavaScriptRuntimeInstallDir(processEnv: Readonly<Record<string, string | undefined>> = process.env): string {
   return join(resolveManagedToolsRoot(processEnv), 'js-runtime');
 }
 
-export function managedJavaScriptRuntimeBinPath(processEnv: NodeJS.ProcessEnv = process.env): string {
+export function managedJavaScriptRuntimeBinPath(processEnv: Readonly<Record<string, string | undefined>> = process.env): string {
   return join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', 'bin', resolveManagedJavaScriptRuntimeBinaryName());
 }
 
@@ -30,7 +30,7 @@ function resolveNextManagedJavaScriptRuntimeBinPath(processEnv: NodeJS.ProcessEn
   return join(managedJavaScriptRuntimeInstallDir(processEnv), 'next', 'bin', resolveManagedJavaScriptRuntimeBinaryName());
 }
 
-function resolveManagedNodeBinaryPath(processEnv: NodeJS.ProcessEnv): string {
+function resolveManagedNodeBinaryPath(processEnv: Readonly<Record<string, string | undefined>>): string {
   return process.platform === 'win32'
     ? join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', 'runtime', 'node.exe')
     : join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', 'runtime', 'bin', 'node');
@@ -81,28 +81,15 @@ function resolveNextManagedNodeBinaryPath(processEnv: NodeJS.ProcessEnv, binaryR
   return join(managedJavaScriptRuntimeInstallDir(processEnv), 'next', 'runtime', binaryRelativePath);
 }
 
-export function resolveExplicitJavaScriptRuntimeCommand(processEnv: NodeJS.ProcessEnv = process.env): string | null {
+export function resolveExplicitJavaScriptRuntimeCommand(
+  processEnv: Readonly<Record<string, string | undefined>> = process.env,
+  cwd?: string,
+): string | null {
   const override = readExplicitJavaScriptRuntimeCommand(processEnv);
-  if (override) {
-    if (process.platform === 'win32') {
-      const normalizedOverride =
-        (override.includes('/') || override.includes('\\') || override.includes(':'))
-          ? resolveWindowsCommandPath(override, processEnv)
-          : resolveWindowsCommandOnPath(override, processEnv);
-      if (normalizedOverride) return normalizedOverride;
-    }
-    try {
-      accessSync(override, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
-      return override;
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
+  return override ? resolveExecutableCommand(override, { env: processEnv, cwd }) : null;
 }
 
-export function readExplicitJavaScriptRuntimeCommand(processEnv: NodeJS.ProcessEnv = process.env): string | null {
+export function readExplicitJavaScriptRuntimeCommand(processEnv: Readonly<Record<string, string | undefined>> = process.env): string | null {
   const override = [
     processEnv.HAPPIER_JS_RUNTIME_PATH,
     processEnv.HAPPIER_MANAGED_NODE_BIN,
@@ -113,9 +100,12 @@ export function readExplicitJavaScriptRuntimeCommand(processEnv: NodeJS.ProcessE
   return override ?? null;
 }
 
-export function resolveExistingManagedJavaScriptRuntimeCommand(processEnv: NodeJS.ProcessEnv = process.env): string | null {
+export function resolveExistingManagedJavaScriptRuntimeCommand(
+  processEnv: Readonly<Record<string, string | undefined>> = process.env,
+  cwd?: string,
+): string | null {
   const rawOverride = readExplicitJavaScriptRuntimeCommand(processEnv);
-  const override = resolveExplicitJavaScriptRuntimeCommand(processEnv);
+  const override = resolveExplicitJavaScriptRuntimeCommand(processEnv, cwd);
   if (rawOverride && !override) return null;
   if (override) return override;
 
@@ -166,8 +156,9 @@ function isRunnableExecutablePath(pathLike: string | null | undefined): boolean 
 
 export function resolveJavaScriptRuntimeCommand(params: Readonly<{
   isBunRuntime: boolean;
-  processEnv?: NodeJS.ProcessEnv;
+  processEnv?: Readonly<Record<string, string | undefined>>;
   currentExecPath?: string | null;
+  cwd?: string;
 }>): string | null {
   const processEnv = params.processEnv ?? process.env;
   const currentExecPath =
@@ -175,7 +166,7 @@ export function resolveJavaScriptRuntimeCommand(params: Readonly<{
       ? params.currentExecPath.trim()
       : process.execPath;
   const rawOverride = readExplicitJavaScriptRuntimeCommand(processEnv);
-  const override = resolveExplicitJavaScriptRuntimeCommand(processEnv);
+  const override = resolveExplicitJavaScriptRuntimeCommand(processEnv, params.cwd);
 
   if (rawOverride && !override) return null;
   if (override) return override;
@@ -186,7 +177,7 @@ export function resolveJavaScriptRuntimeCommand(params: Readonly<{
     ) {
       return currentExecPath;
     }
-    return resolveExistingManagedJavaScriptRuntimeCommand(processEnv);
+    return resolveExistingManagedJavaScriptRuntimeCommand(processEnv, params.cwd);
   }
   if (
     isRunnableExecutablePath(currentExecPath)
@@ -195,7 +186,34 @@ export function resolveJavaScriptRuntimeCommand(params: Readonly<{
     return currentExecPath;
   }
   if (isDirectBunExecutablePath(currentExecPath)) return currentExecPath;
-  return resolveExistingManagedJavaScriptRuntimeCommand(processEnv);
+  return resolveExistingManagedJavaScriptRuntimeCommand(processEnv, params.cwd);
+}
+
+/**
+ * Runtime for Happier-owned scripts (the CLI entry, hook forwarders, relays). Under Node the
+ * running executable is that runtime whatever its name: a `node` binary, or the Happier single
+ * executable, whose embedded main runs `<exe> [--no-warnings] [--no-deprecation] <absolute
+ * script> ...args` as Node does. Overrides and Bun processes resolve as
+ * `resolveJavaScriptRuntimeCommand`, which third-party Agent CLIs use because they need a
+ * runtime named `node`.
+ */
+export function resolveHappierScriptRuntimeCommand(params: Readonly<{
+  isBunRuntime: boolean;
+  processEnv?: Readonly<Record<string, string | undefined>>;
+  currentExecPath?: string | null;
+  cwd?: string;
+}>): string | null {
+  const processEnv = params.processEnv ?? process.env;
+  const currentExecPath = String(params.currentExecPath ?? '').trim() || process.execPath;
+  if (
+    !readExplicitJavaScriptRuntimeCommand(processEnv)
+    && typeof process.versions.bun !== 'string'
+    && currentExecPath === process.execPath
+    && isRunnableExecutablePath(currentExecPath)
+  ) {
+    return currentExecPath;
+  }
+  return resolveJavaScriptRuntimeCommand(params);
 }
 
 export function resolveDirectJavaScriptRuntimeCommand(params: Readonly<{
@@ -244,6 +262,7 @@ type EnsureManagedJavaScriptRuntimeDeps = Readonly<{
   fetchNodeRuntimeReleaseAsset?: typeof fetchNodeRuntimeReleaseAsset;
   downloadGitHubReleaseAsset?: typeof downloadGitHubReleaseAsset;
   extractGitHubReleaseAsset?: typeof extractGitHubReleaseAsset;
+  execFileWithDeadline?: typeof execFileWithDeadline;
 }>;
 
 const JS_RUNTIME_BOOTSTRAP_LOCK_STALE_MS = 5 * 60 * 1000;
@@ -255,17 +274,35 @@ function resolveManagedJavaScriptRuntimeBootstrapLockPath(processEnv: NodeJS.Pro
 export async function ensureManagedJavaScriptRuntimeCommand(
   processEnv: NodeJS.ProcessEnv = process.env,
   deps: EnsureManagedJavaScriptRuntimeDeps = {},
-  options: Readonly<{ signal?: AbortSignal; onProgress?: AgentInstallProgressCallback }> = {},
+  options: Readonly<{ signal?: AbortSignal; onProgress?: AgentInstallProgressCallback; cwd?: string }> = {},
 ): Promise<string | null> {
   const { signal } = options;
   signal?.throwIfAborted();
   const rawOverride = readExplicitJavaScriptRuntimeCommand(processEnv);
   if (rawOverride) {
-    return resolveExplicitJavaScriptRuntimeCommand(processEnv);
+    return resolveExplicitJavaScriptRuntimeCommand(processEnv, options.cwd);
   }
 
-  const existing = resolveExistingManagedJavaScriptRuntimeCommand(processEnv);
-  if (existing) return existing;
+  const qualify = async (command: string): Promise<string> => {
+    const invocation = resolveWindowsCommandInvocation({ command, args: ['--version'], env: processEnv });
+    try {
+      await (deps.execFileWithDeadline ?? execFileWithDeadline)(invocation.command, invocation.args, {
+        env: processEnv, cwd: options.cwd, encoding: 'utf8', windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments, signal,
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      const stderr = typeof error === 'object' && error !== null && 'stderr' in error ? String(error.stderr) : '';
+      const library = /error while loading shared libraries: ([A-Za-z0-9_.+-]+):/u.exec(stderr)?.[1];
+      const remedy = library === 'libatomic.so.1'
+        ? ' Install the libatomic1 package on Debian/Ubuntu, then retry.' : '';
+      throw Object.assign(new Error(`Managed JavaScript runtime is unavailable: ${library ? `missing native library ${library}.` : 'native runtime qualification failed.'}${remedy}`, { cause: error }),
+        { code: 'managed-runtime-unavailable' as const });
+    }
+    return command;
+  };
+  const existing = resolveExistingManagedJavaScriptRuntimeCommand(processEnv, options.cwd);
+  if (existing) return qualify(existing);
 
   const installDir = managedJavaScriptRuntimeInstallDir(processEnv);
   const nextDir = join(installDir, 'next');
@@ -273,15 +310,17 @@ export async function ensureManagedJavaScriptRuntimeCommand(
   const fetchNodeRelease = deps.fetchNodeRuntimeReleaseAsset ?? fetchNodeRuntimeReleaseAsset;
   const downloadAsset = deps.downloadGitHubReleaseAsset ?? downloadGitHubReleaseAsset;
   const extractAsset = deps.extractGitHubReleaseAsset ?? extractGitHubReleaseAsset;
+  let waitReported = false;
 
   try {
     return await withWorkspaceBundleLock(async () => {
       signal?.throwIfAborted();
-      const managedAfterLock = resolveExistingManagedJavaScriptRuntimeCommand(processEnv);
+      const managedAfterLock = resolveExistingManagedJavaScriptRuntimeCommand(processEnv, options.cwd);
       if (managedAfterLock) {
-        return managedAfterLock;
+        return qualify(managedAfterLock);
       }
 
+      options.onProgress?.({ t: 'log', line: 'Resolving managed JavaScript runtime release.' });
       const release = await fetchNodeRelease({ processEnv, signal });
       signal?.throwIfAborted();
       const scratchDir = await createManagedToolScratchDir({
@@ -294,6 +333,7 @@ export async function ensureManagedJavaScriptRuntimeCommand(
         const nextRuntimeDir = join(nextDir, 'runtime');
         const nextNodeBinaryPath = resolveNextManagedNodeBinaryPath(processEnv, release.binaryRelativePath);
 
+        options.onProgress?.({ t: 'log', line: 'Downloading managed JavaScript runtime.' });
         await downloadAsset({
           signal,
           onProgress: options.onProgress,
@@ -304,6 +344,7 @@ export async function ensureManagedJavaScriptRuntimeCommand(
         });
 
         signal?.throwIfAborted();
+        options.onProgress?.({ t: 'log', line: 'Installing managed JavaScript runtime.' });
         await rm(nextDir, { recursive: true, force: true });
         await extractAsset({
           signal,
@@ -320,6 +361,7 @@ export async function ensureManagedJavaScriptRuntimeCommand(
           outputPath: nextBinPath,
           runtimeBinaryPath: process.platform === 'win32' ? '%~dp0..\\runtime\\node.exe' : '${0%/*}/../runtime/bin/node',
         });
+        await qualify(nextBinPath);
 
         signal?.throwIfAborted();
         await promoteManagedCurrentInstall({ signal, installRoot: installDir, candidatePath: nextDir });
@@ -334,11 +376,18 @@ export async function ensureManagedJavaScriptRuntimeCommand(
     }, {
       signal,
       lockPath: resolveManagedJavaScriptRuntimeBootstrapLockPath(processEnv),
+      timeoutMs: null,
       staleAfterMs: JS_RUNTIME_BOOTSTRAP_LOCK_STALE_MS,
       errorLabel: 'managed JavaScript runtime bootstrap lock',
+      onWait: () => {
+        if (waitReported) return;
+        waitReported = true;
+        options.onProgress?.({ t: 'log', line: 'Waiting for managed JavaScript runtime bootstrap lock.' });
+      },
     });
   } catch (error) {
     signal?.throwIfAborted();
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'managed-runtime-unavailable') throw error;
     throw new Error('Managed JavaScript runtime is unavailable: bootstrap failed', { cause: error });
   }
 }

@@ -39,6 +39,9 @@ function withDebugRouteEnv<T>(value: string | undefined, run: () => T): T {
 
 describe('isPublicRouteForUnauthenticated', () => {
     const routeCases: Array<{ name: string; segments: string[]; expected: boolean }> = [
+        { name: 'Source setup import before sign-in', segments: ['(app)', 'projects', 'setup'], expected: true },
+        { name: 'Source collection stays private', segments: ['(app)', 'projects', 'sources'], expected: false },
+        { name: 'nested setup routes stay private', segments: ['(app)', 'projects', 'setup', 'other'], expected: false },
         { name: 'empty root', segments: [], expected: true },
         { name: 'group-only route', segments: ['(app)'], expected: true },
         { name: 'home index', segments: ['index'], expected: true },
@@ -63,6 +66,11 @@ describe('isPublicRouteForUnauthenticated', () => {
         { name: 'bare share route without a bearer stays private', segments: ['share'], expected: false },
         { name: 'nested share route', segments: ['(app)', 'share', 'abc123'], expected: true },
         { name: 'deeper share route stays private', segments: ['share', 'abc123', 'admin'], expected: false },
+        { name: 'signed-in Artifact link landing before authentication', segments: ['share', 'artifact', 'lookup'], expected: true },
+        { name: 'grouped signed-in Artifact link landing', segments: ['(app)', 'share', 'artifact', '[lookupId]'], expected: true },
+        { name: 'signed-in Artifact link siblings stay private', segments: ['share', 'artifact', 'lookup', 'admin'], expected: false },
+        { name: 'people-share Service preview landing before authentication', segments: ['(app)', 'preview-link', '[exposureId]'], expected: true },
+        { name: 'people-share landing siblings stay private', segments: ['preview-link', 'exposure', 'admin'], expected: false },
         { name: 'bare join route without a bearer stays private', segments: ['join'], expected: false },
         { name: 'other team route stays private', segments: ['(app)', 'teams', '[teamId]', 'sessions'], expected: false },
         { name: 'team root stays private', segments: ['(app)', 'teams'], expected: false },
@@ -72,6 +80,8 @@ describe('isPublicRouteForUnauthenticated', () => {
         { name: 'grouped account connect route', segments: ['(app)', 'account'], expected: true },
         { name: 'oauth return route', segments: ['oauth', 'github'], expected: true },
         { name: 'grouped oauth return route', segments: ['(app)', 'oauth', 'github'], expected: true },
+        { name: 'certificate return route', segments: ['(app)', 'mtls'], expected: true },
+        { name: 'nested certificate route stays private', segments: ['(app)', 'mtls', 'other'], expected: false },
         { name: 'signed-out MCP OAuth callback', segments: ['(app)', 'oauth', 'mcp', 'callback'], expected: true },
         { name: 'Team invitation route', segments: ['join', 'opaque-invitation'], expected: true },
         { name: 'grouped Team invitation route', segments: ['(app)', 'join', 'opaque-invitation'], expected: true },
@@ -86,6 +96,10 @@ describe('isPublicRouteForUnauthenticated', () => {
         { name: 'unrelated auth route stays private', segments: ['auth', 'internal'], expected: false },
         { name: 'ordinary Team routes stay private', segments: ['teams', 'team-1', 'sessions'], expected: false },
         { name: 'desktop activity overlay route', segments: ['desktop', 'activity-overlay'], expected: true },
+        { name: 'desktop Capture window route', segments: ['(app)', 'desktop', 'capture'], expected: true },
+        { name: 'desktop capture selection route', segments: ['(app)', 'desktop', 'capture-selection'], expected: true },
+        { name: 'desktop opening presenter is public', segments: ['(app)', 'desktop', 'opening'], expected: true },
+        { name: 'children of the desktop opening presenter stay private', segments: ['desktop', 'opening', 'nested'], expected: false },
         { name: 'grouped desktop activity overlay route', segments: ['(app)', 'desktop', 'activity-overlay'], expected: true },
         { name: 'other dev route stays private', segments: ['(app)', 'dev', 'other'], expected: false },
         { name: 'private settings route', segments: ['settings'], expected: false },
@@ -103,8 +117,11 @@ describe('isPublicRouteForUnauthenticated', () => {
     it('allows credential-free QA routes before auth only in dev or debug-export builds', () => {
         withDevBuild(true, () => {
             withDebugRouteEnv(undefined, () => {
-                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'stage-dperf'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'terminal-qa'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'glyphs'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'glyphs', 'nested'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['dev', 'first-open'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'first-open', 'nested'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'agent-setup'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'changes'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'changes', 'other'])).toBe(false);
@@ -116,7 +133,19 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'scripts', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'soft-surfaces'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars', 'nested'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces', 'other'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'media'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'media', 'other'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'native-approvals'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'native-approvals', 'other'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'session-defaults'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'team-shared'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'team-shared', 'other'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'model-picker-states'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'account-devices'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'account-devices', 'other'])).toBe(false);
                 // Only the exact fixture specimens: other dev screens read the signed-in account.
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'logs'])).toBe(false);
             });
@@ -130,14 +159,21 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'prompts'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'scripts'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(false);
-                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'stage-dperf'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'glyphs'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'first-open'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'media'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'native-approvals'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'session-defaults'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'team-shared'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'model-picker-states'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'terminal-qa'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['dev', 'account-devices'])).toBe(false);
             });
         });
 
         withDevBuild(false, () => {
             withDebugRouteEnv('1', () => {
-                expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'stage-dperf'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'terminal-qa'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'changes'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(true);

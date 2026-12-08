@@ -5,15 +5,25 @@ export {
   type CanonicalToolNameV2,
   type KnownCanonicalToolNameV2,
 } from './names.js';
+export { ScriptToolInputV2Schema, ScriptToolResultV2Schema, type ScriptToolInputV2, type ScriptToolResultV2 } from './scriptV2.js';
 
 export {
   ToolHappyMetaV2Schema,
   ToolHappierMetaV2Schema,
+  ToolHappierMetaV3Schema,
+  ToolHappierMetaSchema,
+  ToolNormalizationSourceV3Schema,
+  ToolEnvelopeMetaContainerSchema,
   ToolEnvelopeMetaContainerV2Schema,
   ToolNormalizationProtocolSchema,
   resolveToolEnvelopeMetaV2,
+  resolveToolEnvelopeMeta,
   type ToolHappyMetaV2,
   type ToolHappierMetaV2,
+  type ToolHappierMetaV3,
+  type ToolNormalizationSourceV3,
+  type ToolEnvelopeMeta,
+  type LegacyToolEnvelopeMeta,
   type ToolNormalizationProtocol,
 } from './meta.js';
 

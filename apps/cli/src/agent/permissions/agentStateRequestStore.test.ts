@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
+import { accountSettingsParse, StrictJsonValueSchema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { configuration } from '@/configuration';
 import type { PermissionRequestPushSender } from '@/settings/notifications/permissionRequestPush';
 import { logger } from '@/ui/logger';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
-import { AgentStateRequestStore, isSameAgentStateRequestOccurrence, type PermissionResponseClaim } from './agentStateRequestStore';
+import { AgentStateRequestStore, isSameAgentStateCompletedGrant, isSameAgentStateRequestOccurrence, type PermissionResponseClaim } from './agentStateRequestStore';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { PermissionRequestCoordinator } from './permissionRequestCoordinator';
 import { AgentStateSchema } from '@happier-dev/session-core';
+import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import type { CommittedTranscriptMessageOptions } from '@/api/session/transcriptPort';
 import { SessionFollowRuleSourceEvidenceV1Schema, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { captureSemanticSessionFollowRuleSourceEvidence } from '@/agent/runtime/session/follow/sessionFollowRuleSourceEvidence';
@@ -17,12 +23,17 @@ import { notificationSettingsSnapshotFixture } from '@/notifications/activity/ac
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
-const localPermissionBridgeCoverageOptions = resolveAgentStateRequestCoverageOptions({ kind: 'localPermissionBridge' });
-const LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE = localPermissionBridgeCoverageOptions.equivalentSources?.[0] ?? '';
-const LOCAL_PERMISSION_BRIDGE_STOPPED_REASON = localPermissionBridgeCoverageOptions.equivalentCompletedReasons?.[0] ?? '';
+const localPermissionBridgeCoverageOptions = {
+    equivalentSources: ['test_local_bridge'],
+    equivalentCompletedStatuses: ['canceled'],
+    equivalentCompletedReasons: ['Test bridge stopped'],
+} satisfies AgentStateRequestCoverageOptions;
+const LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE = localPermissionBridgeCoverageOptions?.equivalentSources?.[0] ?? '';
+const LOCAL_PERMISSION_BRIDGE_STOPPED_REASON = localPermissionBridgeCoverageOptions?.equivalentCompletedReasons?.[0] ?? '';
 
 class FakeSession {
     sessionId = 'session-test';
+    getMetadataSnapshot() { return { flavor: 'claude' }; }
     agentState: AgentState = {
         requests: Object.create(null),
         completedRequests: Object.create(null),
@@ -62,6 +73,272 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('AgentStateRequestStore', () => {
+    it('refuses a structured answer when the persistence updater sees a replacement occurrence', async () => {
+        const shown = {
+            tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100,
+            arguments: { questions: [{ question: 'Previous question?' }] },
+        } as const;
+        const replacement = {
+            ...shown, createdAt: 200, arguments: { questions: [{ question: 'New question?' }] },
+        } as const;
+        const session = new AsyncFakeSession();
+        session.agentState = { requests: { same: shown }, completedRequests: {} };
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Question CAS]' });
+        const occurrence = store.readOutstandingRequest('same');
+        expect(occurrence).not.toBeNull();
+        const replace = session.updateAgentState((state) => ({ ...state, requests: { same: replacement } }));
+        const answer = store.completeRequest({
+            requestId: 'same', status: 'approved', structuredAnswersV1: { 'Previous question?': ['yes'] },
+            expectedQuestionOccurrence: occurrence!,
+        });
+        await replace;
+        expect(await answer).toBe(false);
+        expect(session.agentState.requests?.same).toEqual(replacement);
+        expect(session.agentState.completedRequests?.same).toBeUndefined();
+    });
+
+    it('recovers an OpenCode Edit offer and its settlement from transcript content alone', async () => {
+        const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, body: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                const row = normalizeRawMessage(options.localId, options.localId, options.createdAt ?? 20, {
+                    role: 'agent', content: { type: 'acp', agentId, data: body },
+                });
+                if (row) records.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Shared Edit]' });
+        const argumentsForEdit = { filepath: '/workspace/fixture.txt', diff: '@@ -1 +1 @@\n-before\n+Calm shell QA fixture\n' };
+        const requestId = '7ae95c0b-0aff-4c75-8f83-a72565c83fde';
+        const nativeChoices = { requirementId: 'native-edit', source: 'opencode', choices: [
+            { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+            { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session', allowedTools: ['edit'] } },
+            { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+            { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+        ] } as const;
+        const recipientFacts = {
+            sessionId: session.sessionId,
+            active: true,
+            agentState: null,
+            permissionRelationship: 'sharedApprover' as const,
+            actionConfirmations: null,
+            presentationCompletedRequests: null,
+            projected: { permissionCount: 1, userActionCount: null, observedAt: null },
+        };
+        try {
+            store.publishRequest({ requestId, toolName: 'edit', toolInput: { ...argumentsForEdit, privateOperand: 'owner-only' },
+                createdAt: 10, turnId: 'turn-1', kind: 'permission', source: 'native_tool_approval', nativeChoices });
+            await flushMicrotasks();
+            expect(records).toHaveLength(1);
+            expect(JSON.stringify(records)).not.toContain('owner-only');
+            const liveReducer = createReducer();
+            expect(listPendingRequests(recipientFacts, reducer(liveReducer, records).messages)).toEqual([
+                expect.objectContaining({
+                    id: requestId, turnId: 'turn-1', arguments: argumentsForEdit, nativeChoices,
+                    nativeChoiceAvailability: expect.arrayContaining([
+                        { choiceId: 'allow', allowed: true },
+                        { choiceId: 'allow_session', allowed: false, reason: 'owner_required' },
+                    ]),
+                }),
+            ]);
+
+            expect(await store.completeRequest({ requestId, status: 'denied', decision: 'denied' })).toBe(true);
+            expect(records).toHaveLength(2);
+            expect(listPendingRequests(recipientFacts, reducer(liveReducer, records.slice(1)).messages)).toEqual([]);
+            expect(listPendingRequests(recipientFacts, reducer(createReducer(), records).messages)).toEqual([]);
+        } finally { store.dispose(); }
+    });
+
+    it('stores a request with only its Agent-authored content redacted and matches it to the raw occurrence', async () => {
+        // A registered value that is also an MCP server name, a source and an id fragment.
+        const unregister = registerTranscriptSecret('postgres');
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const store = new AgentStateRequestStore({ logPrefix: '[Content-only redaction]', target: {
+            scopeId: 'content-only', readState: () => state, updateState: updater => { state = updater(state); },
+        } });
+        const nativeChoices = { requirementId: 'postgres-requirement', source: 'postgres', choices: [
+            { id: 'allow_once', label: 'Allow postgres once', decision: 'approved', scope: 'once',
+                rulePreview: 'mcp__postgres__query', response: { approved: true } },
+        ] } as const;
+        const raw = { requestId: 'postgres-request', toolName: 'mcp__postgres__query',
+            toolInput: { sql: 'select 1', password: 'postgres' }, createdAt: 1, turnId: 'postgres-turn', nativeChoices,
+            questionV1: { mode: 'continue', assumption: 'use the postgres role', lasting: false } } as const;
+        try {
+            await store.publishRequestAndWait(raw);
+            const stored = state.requests?.['postgres-request'];
+            expect(stored).toMatchObject({ tool: 'mcp__postgres__query', turnId: 'postgres-turn',
+                arguments: { sql: 'select 1', password: TRANSCRIPT_SECRET_REDACTED },
+                nativeChoices: { requirementId: 'postgres-requirement', source: 'postgres', choices: [{
+                    id: 'allow_once', label: `Allow ${TRANSCRIPT_SECRET_REDACTED} once`,
+                    rulePreview: `mcp__${TRANSCRIPT_SECRET_REDACTED}__query` }] },
+                questionV1: { assumption: `use the ${TRANSCRIPT_SECRET_REDACTED} role` } });
+            expect(isSameAgentStateRequestOccurrence(stored, { ...raw, tool: raw.toolName, arguments: raw.toolInput })).toBe(true);
+        } finally { store.dispose(); unregister(); }
+    });
+
+    it.each(['record', 'fallback', 'existing'] as const)('stores a completed entry, its grants included, in one redacted form (%s)', async path => {
+        const unregister = registerTranscriptSecret('fake-completion-secret-9d2a');
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const store = new AgentStateRequestStore({ logPrefix: '[Completion redaction]', target: {
+            scopeId: 'completion-redaction', readState: () => state, updateState: updater => { state = updater(state); },
+        } });
+        const raw = { toolName: 'Bash', toolInput: { command: 'echo fake-completion-secret-9d2a' }, createdAt: 1 };
+        // An approve-for-session grant records the command it allows, and an amendment its argv.
+        const grant = { allowedTools: ['Bash(echo fake-completion-secret-9d2a)'],
+            updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'echo fake-completion-secret-9d2a' }] }],
+            extraCompletedFields: { execPolicyAmendment: { command: ['echo', 'fake-completion-secret-9d2a'] } } };
+        try {
+            if (path === 'existing') await store.publishRequestAndWait({ requestId: 'completion', ...raw });
+            expect(await (path === 'record'
+                ? store.recordCompletedRequest({ requestId: 'completion', status: 'approved', decision: 'approved_for_session', ...raw, ...grant })
+                : store.completeRequest({ requestId: 'completion', status: 'approved', decision: 'approved_for_session', ...grant,
+                    ...(path === 'fallback' ? { fallback: raw } : {}) }))).toBe(true);
+            expect(state.completedRequests?.completion).toMatchObject({ tool: 'Bash', arguments: { command: `echo ${TRANSCRIPT_SECRET_REDACTED}` },
+                allowedTools: [`Bash(echo ${TRANSCRIPT_SECRET_REDACTED})`],
+                updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: `echo ${TRANSCRIPT_SECRET_REDACTED}` }] }],
+                execPolicyAmendment: { command: ['echo', TRANSCRIPT_SECRET_REDACTED] } });
+            expect(JSON.stringify(state)).not.toContain('fake-completion-secret-9d2a');
+        } finally { store.dispose(); unregister(); }
+    });
+
+    it('matches a stored approve-for-session grant with the raw completion that produced it, so a response-target rejoin reports it applied', async () => {
+        const unregister = registerTranscriptSecret('fake-rejoin-secret-71c0');
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const store = new AgentStateRequestStore({ logPrefix: '[Grant rejoin]', target: {
+            scopeId: 'grant-rejoin', readState: () => state, updateState: updater => { state = updater(state); },
+        } });
+        const completion = { allowedTools: ['Bash(echo fake-rejoin-secret-71c0)'],
+            updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'echo fake-rejoin-secret-71c0' }] }],
+            extraCompletedFields: { execPolicyAmendment: { command: ['echo', 'fake-rejoin-secret-71c0'] } } };
+        try {
+            expect(await store.recordCompletedRequest({ requestId: 'rejoin', toolName: 'Bash', toolInput: { command: 'echo fake-rejoin-secret-71c0' },
+                createdAt: 1, status: 'approved', decision: 'approved_for_session', ...completion })).toBe(true);
+            const stored = state.completedRequests!.rejoin as Record<string, unknown>;
+            expect(isSameAgentStateCompletedGrant(stored, completion)).toBe(true);
+            expect(isSameAgentStateCompletedGrant(stored, { ...completion, allowedTools: ['Bash(echo another-command)'] })).toBe(false);
+        } finally { store.dispose(); unregister(); }
+    });
+
+    it.each(['complete', 'record'] as const)('removes cleared response targets before strict JSON persistence (%s)', async method => {
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const store = new AgentStateRequestStore({ logPrefix: '[Strict completion]', target: {
+            scopeId: 'workflow-input', readState: () => state,
+            updateState: updater => {
+                const next = updater(state);
+                StrictJsonValueSchema.parse(next);
+                state = next;
+            },
+        } });
+        try {
+            await store.publishRequestAndWait({ requestId: 'permission', toolName: 'Bash', toolInput: {},
+                createdAt: 1, responseTarget: { kind: 'native-permission' } });
+            const completion = { requestId: 'permission', status: 'approved', decision: 'approved',
+                extraCompletedFields: { responseTarget: undefined } };
+            expect(await (method === 'complete' ? store.completeRequest(completion)
+                : store.recordCompletedRequest({ ...completion, toolName: 'Bash', toolInput: {} }))).toBe(true);
+            expect(state.requests).not.toHaveProperty('permission');
+            expect(state.completedRequests?.permission).toMatchObject({ status: 'approved', decision: 'approved' });
+            expect(state.completedRequests?.permission).not.toHaveProperty('responseTarget');
+        } finally { store.dispose(); }
+    });
+
+    it('releases an obsolete native offer claim while preserving claims for the same occurrence', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Native reoffer]' });
+        const nativeChoices = { requirementId: 'first-offer', source: 'native', choices: [{
+            id: 'run', label: 'Run', decision: 'approved', scope: 'once', response: { approved: true },
+        }] } as const;
+        const publication = { requestId: 'native-reoffer', toolName: 'NativeTool', toolInput: {}, createdAt: 1, nativeChoices };
+        const claim = { version: 1, origin: 'presentUser', actor: {
+            kind: 'accountUser', accountId: 'owner', relationship: 'owner',
+        }, decision: 'approved', scope: 'request', nativeChoice: { requirementId: 'first-offer', choiceId: 'run' } } as const;
+        try {
+            store.publishRequest(publication);
+            await expect(store.acquirePermissionResponseClaim({ requestId: publication.requestId, claim })).resolves.toEqual({ status: 'acquired' });
+            store.publishRequest(publication);
+            await expect(store.rejoinPermissionResponseClaim({ requestId: publication.requestId, claim })).resolves.toEqual({ status: 'rejoined' });
+            const malformed = { predecessor: 'opaque-answer' };
+            session.agentState.requests![publication.requestId].permissionResponseClaimV1 = malformed;
+            store.publishRequest(publication);
+            await expect(store.acquirePermissionResponseClaim({ requestId: publication.requestId, claim })).resolves.toEqual({ status: 'conflict' });
+            store.publishRequest({ ...publication, nativeChoices: { ...nativeChoices, requirementId: 'replacement-offer' } });
+            await expect(store.acquirePermissionResponseClaim({ requestId: publication.requestId,
+                claim: { ...claim, nativeChoice: { ...claim.nativeChoice, requirementId: 'replacement-offer' } },
+            })).resolves.toEqual({ status: 'acquired' });
+        } finally { store.dispose(); }
+    });
+    it.each(['pending', 'late_failure', 'completed', 'newer_request', 'canceled', 'cancel_rejected', 'scoped_cancel', 'disposed', 'replaced'] as const)(
+        'reconciles an unacknowledged publication after reconnect: %s', async outcome => {
+        let online = false;
+        const connection: { listener?: (state: { phase: string }) => void; rejectFirst?: (error: Error) => void } = {};
+        class OfflineSession extends FakeSession {
+            override async updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void> {
+                if (outcome === 'canceled') {
+                    // The persistence boundary accepts a local retirement while
+                    // ordinary network publication is unavailable.
+                    this.agentState = updater(this.agentState);
+                    return;
+                }
+                await super.updateAgentStateRequestSettlement(updater);
+            }
+            subscribeToSessionConnectionState(next: (state: { phase: string }) => void) {
+                connection.listener = next;
+                return () => { delete connection.listener; };
+            }
+            override updateAgentState(updater: (state: AgentState) => AgentState): Promise<void> {
+                if (outcome === 'late_failure' && !connection.rejectFirst) {
+                    return new Promise((_, reject) => { connection.rejectFirst = reject; });
+                }
+                if (!online) return Promise.reject(new Error('network offline'));
+                super.updateAgentState(updater);
+                return Promise.resolve();
+            }
+        }
+        const session = new OfflineSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Offline publication]' });
+        const request = { requestId: 'offline', toolName: 'Bash', toolInput: { command: 'pwd' }, createdAt: 10, turnId: 'turn-offline', source: 'selected', owner: { kind: 'plugin' as const, pluginId: 'selected' } };
+        try {
+            if (outcome === 'canceled') session.agentState.completedRequests!.offline = {
+                tool: 'Bash', arguments: { command: 'previous' }, createdAt: 1, completedAt: 2, status: 'approved',
+            };
+            store.publishRequest(request);
+            if (outcome === 'scoped_cancel') store.publishRequest({ ...request, requestId: 'neighbor', source: 'other', owner: { kind: 'plugin', pluginId: 'other' } });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(session.agentState.requests?.offline).toBeUndefined();
+            if (outcome === 'completed') session.agentState.completedRequests!.offline = {
+                tool: request.toolName, arguments: request.toolInput, createdAt: 10, turnId: request.turnId, completedAt: 20, status: 'approved',
+            };
+            if (outcome === 'newer_request') session.agentState.requests!.offline = {
+                tool: request.toolName, arguments: request.toolInput, createdAt: 30, turnId: 'newer-turn',
+            };
+            if (outcome === 'canceled' || outcome === 'scoped_cancel') {
+                await store.cancelRequestsByOwner({ owner: request.owner, observedRetirement: true, reason: 'Dismissed', requestIds: [] }).catch(() => undefined);
+            }
+            if (outcome === 'cancel_rejected') await store.cancelRequestsBySource({ source: 'selected', reason: 'Before effect', requestIds: [] }).catch(() => undefined);
+            if (outcome === 'disposed') store.dispose();
+            if (outcome === 'replaced') store.updateSession(new FakeSession());
+            online = true;
+            connection.listener?.({ phase: 'online' });
+            if (outcome === 'late_failure') connection.rejectFirst?.(new Error('late failed ACK'));
+            await new Promise(resolve => setImmediate(resolve));
+            if (outcome === 'pending' || outcome === 'late_failure' || outcome === 'cancel_rejected') {
+                expect(session.agentState.requests?.offline).toMatchObject({ tool: 'Bash', createdAt: 10, turnId: request.turnId });
+                const original = session.agentState.requests!.offline;
+                store.publishRequest(request);
+                await new Promise(resolve => setImmediate(resolve));
+                expect(isSameAgentStateRequestOccurrence(original, session.agentState.requests!.offline)).toBe(true);
+            } else if (outcome === 'newer_request') {
+                expect(session.agentState.requests?.offline).toMatchObject({ createdAt: 30, turnId: 'newer-turn' });
+            } else {
+                expect(session.agentState.requests?.offline).toBeUndefined();
+                if (outcome === 'completed') expect(session.agentState.completedRequests!.offline.status).toBe('approved');
+                if (outcome === 'canceled') expect(session.agentState.completedRequests?.offline).toMatchObject({ status: 'canceled', turnId: request.turnId });
+                if (outcome === 'scoped_cancel') expect(session.agentState.requests?.neighbor).toMatchObject({ source: 'other' });
+            }
+            expect(connection.listener).toBeUndefined();
+        } finally { store.dispose(); }
+    });
     it('joins source-admitted personal request policy at the original notifier before its only send', async () => {
         let admit!: (value: SessionActivityChangedResult) => void;
         class SourceSession extends FakeSession {
@@ -157,10 +434,12 @@ describe('AgentStateRequestStore', () => {
             await new Promise(resolve => setImmediate(resolve));
             expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
             expect(session.agentState.requests!.passing.pushNotifiedAt).toBeUndefined();
+            expect(admissions).toHaveLength(2);
+            admissions[1]({}); // The Session-handler transition publishes its source occurrence, never a person push.
             await store.changeQuestionHandler({ requestId: 'passing', expectedCreatedAt: createdAt,
                 expectedHandler: { kind: 'session', sessionId: 'manager' }, currentHandler: { kind: 'person' } });
-            expect(admissions).toHaveLength(2);
-            admissions[1]({ personalFollow: { sourceSessionId: session.sessionId,
+            expect(admissions).toHaveLength(3);
+            admissions[2]({ personalFollow: { sourceSessionId: session.sessionId,
                 requests: [{ requestId: 'passing', policies: [{ preset: 'important' }] }] } });
             await vi.waitFor(() => expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1));
         } finally { store.dispose(); }
@@ -395,6 +674,68 @@ describe('AgentStateRequestStore', () => {
         store.dispose();
     });
 
+    it.each(['attach', 'rebind', 'reconnect'] as const)('retires only cancelled-Turn questions at owner %s after unarchive', async boundary => {
+        const session = Object.assign(new FakeSession(), {
+            getArchivedAtSnapshot: () => null,
+            // Home HTTP is the boundary; its non-content Turn facts survive Unarchive.
+            readSessionTurnsProjection: vi.fn(async () => ({ v: 1 as const, sessionId: 'session-test', updatedAt: 3, turns: [
+                { turnId: 'cancelled', status: 'cancelled' as const, startedAt: 1, updatedAt: 3, terminalAt: 3 },
+                { turnId: 'waiting', status: 'waiting' as const, startedAt: 1, updatedAt: 2 },
+                { turnId: 'completed', status: 'completed' as const, startedAt: 1, updatedAt: 2, terminalAt: 2 },
+            ] })),
+        });
+        const question = { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 };
+        const requests = { cancelled: { ...question, turnId: 'cancelled' }, waiting: { ...question, turnId: 'waiting' },
+            completed: { ...question, turnId: 'completed' }, unknown: { ...question, turnId: 'unknown' }, lasting: question,
+            permission: { tool: 'Bash', arguments: {}, createdAt: 1, turnId: 'cancelled' } };
+        if (boundary === 'attach') session.agentState.requests = structuredClone(requests);
+        const store = new AgentStateRequestStore({ session: boundary === 'rebind' ? new FakeSession() : session,
+            logPrefix: '[Cancelled question Turn]' });
+        if (boundary !== 'attach') {
+            session.agentState.requests = structuredClone(requests);
+            if (boundary === 'rebind') store.updateSession(session);
+            else await store.recoverAppliedCompletions();
+        }
+        await vi.waitFor(() => expect(session.agentState.completedRequests?.cancelled)
+            .toMatchObject({ status: 'canceled', decision: 'abort', turnId: 'cancelled' }));
+        expect(session.agentState.requests).toEqual({ waiting: requests.waiting, completed: requests.completed,
+            unknown: requests.unknown, lasting: requests.lasting, permission: requests.permission });
+        expect(session.readSessionTurnsProjection).toHaveBeenCalledTimes(1);
+        store.dispose();
+    });
+
+    it('does not apply a previous Session Turn read to the replacement Session', async () => {
+        let release!: (projection: SessionTurnsProjectionV1) => void;
+        const projection = new Promise<Parameters<typeof release>[0]>(resolve => { release = resolve; });
+        const oldSession = Object.assign(new FakeSession(), { readSessionTurnsProjection: () => projection });
+        const question = { tool: 'AskUserQuestion', arguments: {}, createdAt: 1, turnId: 'turn' };
+        oldSession.agentState.requests = { old: question };
+        const store = new AgentStateRequestStore({ session: oldSession, logPrefix: '[Previous Session Turn]' });
+        const reconciliation = store.reconcileSessionArchive();
+        const replacement = new FakeSession();
+        replacement.sessionId = 'replacement';
+        replacement.agentState.requests = { current: question };
+        store.updateSession(replacement);
+        release({ v: 1, sessionId: oldSession.sessionId, updatedAt: 3,
+            turns: [{ turnId: 'turn', status: 'cancelled', startedAt: 1, updatedAt: 3 }] });
+        await reconciliation;
+        expect(replacement.agentState.requests).toEqual({ current: question });
+        expect(replacement.agentState.completedRequests).toEqual({});
+        store.dispose();
+    });
+
+    it('does not read Turn history or write Agent State when attach has no Turn-scoped question', async () => {
+        const session = Object.assign(new FakeSession(), { readSessionTurnsProjection: vi.fn(async () => null) });
+        session.agentState.requests = { permission: { tool: 'Bash', arguments: {}, createdAt: 1, turnId: 'turn' },
+            lasting: { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 } };
+        const write = vi.spyOn(session, 'updateAgentState'); // Persistence is the boundary.
+        const store = new AgentStateRequestStore({ session, logPrefix: '[No cancelled question Turn]' });
+        await store.recoverAppliedCompletions();
+        expect(session.readSessionTurnsProjection).not.toHaveBeenCalled();
+        expect(write).not.toHaveBeenCalled();
+        store.dispose();
+    });
+
     it('refuses a live question application immediately after archive, before withdrawal is flushed', async () => {
         class ArchivingSession extends FakeSession {
             archivedAt: number | null = null;
@@ -479,6 +820,26 @@ describe('AgentStateRequestStore', () => {
             currentHandler: manager })).resolves.toBe(false);
         store.dispose();
     });
+    it('withdraws nothing and writes nothing when a Stop finds no request to cancel', async () => {
+        // Every person Stop and "Send now" interrupt awaits this withdrawal before the
+        // abort answers; with nothing pending it must not queue an Agent-state write.
+        let writes = 0;
+        let state: AgentState = { requests: {}, completedRequests: { answered: {
+            tool: 'Bash', arguments: {}, createdAt: 1, completedAt: 2, status: 'approved' } } };
+        const store = new AgentStateRequestStore({ logPrefix: '[Stop]', target: {
+            scopeId: 'stop-session', readState: () => state,
+            updateState: updater => { writes += 1; state = updater(state); },
+        } });
+        const results = [];
+        for (const scope of ['foreground', undefined] as const) {
+            results.push(await store.cancelAllRequests({
+                ...(scope ? { scope } : {}), reason: 'Foreground turn stopped', decision: 'abort', requestIds: [],
+            }));
+        }
+        expect({ writes, results }).toEqual({ writes: 0, results: [[], []] });
+        store.dispose();
+    });
+
     it('returns only cancellation subjects from the committed CAS attempt', async () => {
         class RetriedSession extends FakeSession {
             override updateAgentState(updater: (state: AgentState) => AgentState) {
@@ -488,6 +849,8 @@ describe('AgentStateRequestStore', () => {
             }
         }
         const session = new RetriedSession();
+        // The local view still holds the request the conflicting attempt discards.
+        session.agentState = { requests: { discarded: { tool: 'Bash', arguments: {}, createdAt: 1 } }, completedRequests: {} };
         const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
 
         const canceled = await store.cancelAllRequests({ reason: 'Session ended', requestIds: [] });
@@ -763,11 +1126,12 @@ describe('AgentStateRequestStore', () => {
         })).toEqual({ status: 'conflict' });
     });
 
-    it('skips publishing a generated local-bridge request covered by a recent canonical cancellation', () => {
+    it.each([true, false])('applies recent canonical cancellation coverage only when the bridge declares it: %s', covered => {
         const session = new FakeSession();
         const store = new AgentStateRequestStore({
             session,
             logPrefix: '[Test]',
+            requestCoverage: covered ? localPermissionBridgeCoverageOptions : undefined,
         });
         const question = { questions: [{ question: 'How should I proceed?', options: [{ label: 'Continue' }] }] };
 
@@ -791,7 +1155,8 @@ describe('AgentStateRequestStore', () => {
             source: LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE,
         });
 
-        expect(session.agentState.requests!['perm_generated']).toBeUndefined();
+        if (covered) expect(session.agentState.requests!['perm_generated']).toBeUndefined();
+        else expect(session.agentState.requests!['perm_generated']).toMatchObject({ source: LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE });
     });
 
     it('does not send a permission push for an async publish skipped by completed request coverage', async () => {
@@ -803,6 +1168,7 @@ describe('AgentStateRequestStore', () => {
         const store = new AgentStateRequestStore({
             session,
             logPrefix: '[Test]',
+            requestCoverage: localPermissionBridgeCoverageOptions,
             pushSender: { sendToAllDevicesAsync, fetchSessionNotificationContext: async (sessionId) => createSessionNotificationContextFixture(sessionId) },
             getAccountSettings: () => settings,
             getSessionTitle: () => 'Session',
@@ -843,6 +1209,7 @@ describe('AgentStateRequestStore', () => {
         const store = new AgentStateRequestStore({
             session,
             logPrefix: '[Test]',
+            requestCoverage: localPermissionBridgeCoverageOptions,
         });
         const question = { questions: [{ question: 'How should I proceed?', options: [{ label: 'Continue' }] }] };
 

@@ -1,15 +1,62 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-    AccountApiTokensCreateActionInputV1Schema,
-} from "@happier-dev/protocol";
-
 import { generateMySqlSchemaFromPostgres, generateSqliteSchemaFromPostgres } from "./schemaSync";
 
 const serverRoot = join(import.meta.dirname, "..");
 
 describe("schemaSync", () => {
+    it('keeps Collection grant and key-envelope foreign keys compatible with the MySQL row identity', () => {
+        const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
+        const mysql = generateMySqlSchemaFromPostgres(postgres);
+        const row = mysql.match(/model PluginCollectionRow\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
+        expect(row).toMatch(/^\s*id\s+String\s+@db\.VarChar\(25\)\s+@id\b/mu);
+
+        for (const [name, migrationName] of [
+            ['PluginCollectionGrant', '20261113163000_grant_model_b6_consolidation'],
+            ['PluginCollectionKeyEnvelope', '20261102153000_plugin_collection_resource_grants'],
+        ]) {
+            const model = mysql.match(new RegExp(`model ${name}\\s*\\{([\\s\\S]*?)^\\}`, 'mu'))?.[1] ?? '';
+            expect(model).toMatch(/^\s*rowDbId\s+String\s+@db\.VarChar\(25\)\s*$/mu);
+            expect(model).toMatch(/PluginCollectionRow @relation\(fields: \[rowDbId\], references: \[id\], onDelete: Cascade\)/u);
+
+            const migration = readFileSync(join(serverRoot, 'prisma/mysql/migrations', migrationName, 'migration.sql'), 'utf8');
+            const table = migration.match(new RegExp('CREATE TABLE `' + name + '` \\(([\\s\\S]*?)\\) DEFAULT', 'u'))?.[1] ?? '';
+            expect(table).toMatch(/`rowDbId` VARCHAR\(25\) CHARACTER SET ascii COLLATE ascii_bin NOT NULL/u);
+            expect(migration).toMatch(new RegExp(
+                'CONSTRAINT `' + name + '_rowDbId_fkey` FOREIGN KEY \\(`rowDbId`\\) REFERENCES `PluginCollectionRow`\\s*\\(`id`\\) ON DELETE CASCADE',
+                'u',
+            ));
+        }
+    });
+    it('keeps derived Usage projection hashes indexable and its JSON payload unbounded across providers', () => {
+        const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
+        const model = (schema: string) => schema.match(/model UsageAccountingProjection\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
+        const sqlite = model(generateSqliteSchemaFromPostgres(postgres));
+        const mysql = model(generateMySqlSchemaFromPostgres(postgres));
+        expect(model(postgres)).toMatch(/^\s*payload\s+String\s+@db\.Text\s*$/mu);
+        expect(sqlite).toMatch(/^\s*payload\s+String\s*$/mu);
+        expect(sqlite).not.toContain('@db.');
+        expect(mysql).toMatch(/^\s*payload\s+String\s+@db\.LongText\s*$/mu);
+        for (const schema of [model(postgres), mysql]) {
+            for (const field of ['recordKey', 'subjectHash', 'itemKey']) {
+                expect(schema).toMatch(new RegExp(`^\\s*${field}\\s+String\\??[^\\n]*@db\\.VarChar\\(64\\)`, 'mu'));
+            }
+            expect(schema).toMatch(/^\s*kind\s+String\s+@db\.VarChar\(16\)\s*$/mu);
+        }
+    });
+    it('preserves full Unicode heartbeat ids with an indexable identity digest in every provider', () => {
+        const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
+        const mysql = generateMySqlSchemaFromPostgres(postgres);
+        for (const schema of [postgres, generateSqliteSchemaFromPostgres(postgres), mysql]) {
+            const endpoint = schema.match(/model PluginWebhookEndpoint\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
+            expect(endpoint).toMatch(/^\s*checkIdDigest\s+String\b[^\n]*@default\(""\)/mu);
+            expect(endpoint).toContain('@@unique([accountId, pluginId, webhookContributionId, sourceInstanceId, checkIdDigest]');
+        }
+        const endpoint = mysql.match(/model PluginWebhookEndpoint\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
+        expect(endpoint).toMatch(/^\s*checkId\s+String\s+@db\.VarChar\(2000\)/mu);
+        expect(endpoint).toMatch(/^\s*checkIdDigest\s+String\s+@db\.Char\(64\)/mu);
+    });
     it('keeps the optional Session display envelope provider-complete without narrowing its storage', () => {
         const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
         for (const schema of [postgres, generateSqliteSchemaFromPostgres(postgres)]) {
@@ -87,6 +134,7 @@ describe("schemaSync", () => {
         const mysql = generateMySqlSchemaFromPostgres(postgres);
         const turn = mysql.match(/model SessionTurn\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
         expect(turn).toMatch(/workflowInvocationJson\s+String\?\s+@db\.LongText/u);
+        expect(turn).toMatch(/automationLifecycleFactsJson\s+String\?\s+@db\.LongText/u);
     });
     it("keeps scoped governance enums and projects invitation and Team presentation storage without narrowing it", () => {
         const postgres = readFileSync(join(serverRoot, "prisma/schema.prisma"), "utf8");
@@ -245,20 +293,19 @@ describe("schemaSync", () => {
             "prisma/mysql/schema.prisma",
         ]) {
             const schema = readFileSync(join(serverRoot, schemaPath), "utf8");
-            const teamGrant = schema.match(/model SessionTeamGrant\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
-            const groupGrant = schema.match(/model SessionGroupGrant\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
+            const grant = schema.match(/model SessionGrant\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
             const session = schema.match(/model Session\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
 
-            expect(teamGrant).toMatch(/@@id\(\[sessionId, teamId\]\)/u);
-            expect(teamGrant).toMatch(/@relation\(fields: \[sessionId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(teamGrant).toMatch(/@relation\(fields: \[teamId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(teamGrant).toMatch(/^\s*requiredByTeamPolicy\s+Boolean\s+@default\(false\)\s*$/mu);
-            expect(teamGrant).toMatch(/^\s*effectiveAt\s+DateTime\s*$/mu);
-
-            expect(groupGrant).toMatch(/@@id\(\[sessionId, teamGroupId\]\)/u);
-            expect(groupGrant).toMatch(/@relation\(fields: \[sessionId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(groupGrant).toMatch(/@relation\(fields: \[teamGroupId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(groupGrant).toMatch(/^\s*effectiveAt\s+DateTime\s*$/mu);
+            expect(grant).toMatch(/^\s*id\s+String\s+@id\b/mu);
+            expect(grant).toContain('@@map("SessionShare")');
+            for (const principalId of ["accountId", "teamId", "teamGroupId"]) {
+                expect(grant).toContain(`@@unique([sessionId, ${principalId}]`);
+            }
+            for (const field of ["sessionId", "teamId", "teamGroupId"]) {
+                expect(grant).toContain(`@relation(fields: [${field}], references: [id], onDelete: Cascade)`);
+            }
+            expect(grant).toMatch(/^\s*requiredByTeamPolicy\s+Boolean\s+@default\(false\)\s*$/mu);
+            expect(grant).toMatch(/^\s*effectiveAt\s+DateTime\?\s*$/mu);
 
             expect(session).toMatch(/primaryTeam\s+Team\?\s+@relation\("SessionPrimaryTeam", fields: \[primaryTeamId\], references: \[id\], onDelete: SetNull\)/u);
             expect(session).toMatch(/responsibleAccount\s+Account\?\s+@relation\("SessionResponsibleAccount", fields: \[responsibleAccountId\], references: \[id\], onDelete: SetNull\)/u);
@@ -457,7 +504,7 @@ model Account { id String @id }
         expect(mysql).toContain('provider = "mysql"');
     });
 
-    it("includes release binaryTargets in sqlite/mysql generator blocks (cross-compiled server binaries)", () => {
+    it("emits no engine binaryTargets: Prisma 7 runs its query compiler as WASM on every target", () => {
         const master = `
 generator client {
     provider        = "prisma-client-js"
@@ -473,14 +520,8 @@ model Account { id String @id }
 `;
 
         const sqlite = generateSqliteSchemaFromPostgres(master);
-        expect(sqlite).toMatch(
-            /binaryTargets\s*=\s*\["native",\s*"debian-openssl-3\.0\.x",\s*"linux-arm64-openssl-3\.0\.x",\s*"darwin",\s*"darwin-arm64",\s*"windows"\]/,
-        );
-
-        const mysql = generateMySqlSchemaFromPostgres(master);
-        expect(mysql).toMatch(
-            /binaryTargets\s*=\s*\["native",\s*"debian-openssl-3\.0\.x",\s*"linux-arm64-openssl-3\.0\.x",\s*"darwin",\s*"darwin-arm64",\s*"windows"\]/,
-        );
+        expect(sqlite).not.toMatch(/binaryTargets/);
+        expect(generateMySqlSchemaFromPostgres(master)).not.toMatch(/binaryTargets/);
     });
 
     it("pins all MySQL tokenHash unique fields to VARBINARY(32)", () => {
@@ -712,39 +753,19 @@ model AutomationWorkerClaimReceipt {
         expect(receiptModel).not.toMatch(/^\s*claimResultJson\s+String\s*$/m);
     });
 
-    it("keeps Account API token label storage compatible with the public 256-character contract", () => {
-        const atPublicLimit = "a".repeat(256);
-        const tokenId = "08f82e18-c13d-4aae-a211-ab5907a5c269";
-        for (const length of [191, 192, atPublicLimit.length]) {
-            expect(AccountApiTokensCreateActionInputV1Schema.safeParse({ tokenId, label: "a".repeat(length) }).success).toBe(true);
+    it("uses LongText for encrypted Account and Team labels in generated MySQL schema", () => {
+        const postgres = readFileSync(join(import.meta.dirname, "../prisma/schema.prisma"), "utf8");
+        const mysql = generateMySqlSchemaFromPostgres(postgres);
+        const model = (name: string) => new RegExp(`^model\\s+${name}\\s+\\{[\\s\\S]*?^\\}\\s*$`, "m")
+            .exec(mysql)?.[0] ?? "";
+
+        for (const [name, field] of [
+            ["AccountApiToken", "label"],
+            ["AccountHomeDirectoryEntry", "label"],
+            ["TeamGroup", "name"],
+        ] as const) {
+            expect(model(name)).toMatch(new RegExp(`^\\s*${field}\\s+String\\s+@db\\.LongText\\s*$`, "m"));
         }
-        expect(AccountApiTokensCreateActionInputV1Schema.safeParse({ tokenId, label: `${atPublicLimit}a` }).success).toBe(false);
-
-        const postgresMigration = readFileSync(
-            join(import.meta.dirname, "../prisma/migrations/20260822150000_auth_hardening_and_api_tokens/migration.sql"),
-            "utf8",
-        );
-        const sqliteMigration = readFileSync(
-            join(import.meta.dirname, "../prisma/sqlite/migrations/20260822150000_auth_hardening_and_api_tokens/migration.sql"),
-            "utf8",
-        );
-        const mysqlMigration = readFileSync(
-            join(import.meta.dirname, "../prisma/mysql/migrations/20260822150000_auth_hardening_and_api_tokens/migration.sql"),
-            "utf8",
-        );
-        const postgresSchema = readFileSync(join(import.meta.dirname, "../prisma/schema.prisma"), "utf8");
-        const sqliteSchema = readFileSync(join(import.meta.dirname, "../prisma/sqlite/schema.prisma"), "utf8");
-        const mysqlSchema = readFileSync(join(import.meta.dirname, "../prisma/mysql/schema.prisma"), "utf8");
-        const accountApiTokenModel = (schema: string) => /^model\s+AccountApiToken\s+\{[\s\S]*?^\}\s*$/m.exec(schema)?.[0];
-
-        // PostgreSQL and SQLite TEXT have no narrower provider limit; MySQL must
-        // explicitly opt out of Prisma's VARCHAR(191) default at this public boundary.
-        expect(postgresMigration).toContain('"label" TEXT NOT NULL');
-        expect(sqliteMigration).toContain('"label" TEXT NOT NULL');
-        expect(mysqlMigration).toContain("`label` VARCHAR(256) NOT NULL");
-        expect(accountApiTokenModel(postgresSchema)).toMatch(/^\s*label\s+String\s*$/m);
-        expect(accountApiTokenModel(sqliteSchema)).toMatch(/^\s*label\s+String\s*$/m);
-        expect(accountApiTokenModel(mysqlSchema)).toMatch(/^\s*label\s+String\s+@db\.VarChar\(256\)\s*$/m);
     });
 
     it("keeps directory lifecycle and accepted field bounds equivalent on MySQL", () => {

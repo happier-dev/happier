@@ -1,7 +1,8 @@
 import type { ConversationProviderFailureV1, ConversationProviderObservationIngestInputV1 } from '@happier-dev/channels-protocol/v1';
 import type { HttpService, PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import type { createSlackApi, SlackIdentity } from './slackApi.js';
-import { mapSlackEventToIngress } from './slackObservation.js';
+import { createSlackAutomationEventCandidate, mapSlackEventToIngress } from './slackObservation.js';
+import { readSlackPrincipalId } from './slackPluginConstants.js';
 
 export type SlackSocketWorkerResult =
   | Readonly<{ kind: 'stopped'; unprovenContinuity?: true }>
@@ -10,7 +11,7 @@ export type SlackSocketWorkerResult =
       transportFact?: Readonly<{ kind: 'historyGap'; reason: 'applicationAdmissionLost' }> }>;
 export type SlackSocketWorkerInput = Readonly<{
   connection: Readonly<{ connectionId: string; authorityEpoch: number; identity: SlackIdentity }>;
-  api: Pick<ReturnType<typeof createSlackApi>, 'openConnection' | 'getChannel'>;
+  api: Pick<ReturnType<typeof createSlackApi>, 'openConnection' | 'getChannel' | 'getUser'>;
   webSockets: Pick<HttpService, 'openWebSocket'>;
   admitObservation(value: ConversationProviderObservationIngestInputV1, options: Readonly<{ signal: AbortSignal }>): Promise<void>;
   reportConnectionStatus?(status: 'ready'): void | Promise<void>;
@@ -69,6 +70,9 @@ export function startSlackSocketWorker(input: SlackSocketWorkerInput): SlackSock
         if (!isRecord(frame)) return { kind: 'historyGap', reason: 'providerHistoryUnavailable' };
         if (frame.type === 'disconnect') {
           if (frame.reason === 'warning') continue;
+          // Slack regularly rotates Socket Mode URLs. All preceding envelopes
+          // have settled and been ACKed before this frame is read.
+          if (frame.reason === 'refresh_requested') return { kind: 'stopped' };
           if (frame.reason === 'link_disabled') return { kind: 'notReady', failure: {
             kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Enable Socket Mode in the Slack app settings.' },
             transportFact: { kind: 'historyGap', reason: 'applicationAdmissionLost' } };
@@ -90,13 +94,31 @@ export function startSlackSocketWorker(input: SlackSocketWorkerInput): SlackSock
           }
           if ('kind' in channel) return { kind: 'notReady', failure: channel,
             transportFact: { kind: 'historyGap', reason: 'applicationAdmissionLost' } };
-          const observation = mapSlackEventToIngress({ payload, identity: input.connection.identity, channel });
-          if (observation) await input.admitObservation({ connectionId: input.connection.connectionId, entry: { observation, eventCandidate: null } }, { signal });
+          let observation = mapSlackEventToIngress({ payload, identity: input.connection.identity, channel });
+          if (observation?.kind === 'fullText') {
+            const actor = observation.observation.actor;
+            const sender = actor.principalId === null ? null : readSlackPrincipalId(actor.principalId);
+            if (sender && !actor.isIntegrationSelf) {
+              try {
+                const user = await input.api.getUser(sender.userId, { signal });
+                if (!('kind' in user) && user.teamId === sender.teamId && !user.deleted && user.label !== user.id) {
+                  observation = { ...observation, observation: { ...observation.observation,
+                    actor: { ...actor, label: user.label.normalize('NFC') } } };
+                }
+              } catch {
+                // Names are optional presentation; a failed profile read cannot drop authenticated input.
+              }
+            }
+          }
+          if (observation) await input.admitObservation({ connectionId: input.connection.connectionId,
+            authorityEpoch: input.connection.authorityEpoch, entry: { observation,
+              eventCandidate: createSlackAutomationEventCandidate({ identity: input.connection.identity, observation,
+                ...(typeof payload.event.text === 'string' ? { originalText: payload.event.text } : {}) }) } }, { signal });
           admissionPending = false;
         }
         signal.throwIfAborted();
-        // Slack retries an unacknowledged envelope; native event_id equality is
-        // handled by core's census, including a lost ACK after durable custody.
+        // Slack retries an unacknowledged envelope; normalized occurrence
+        // equality is handled by core's census, including a lost ACK after custody.
         await socket.send({ kind: 'text', text: JSON.stringify({ envelope_id: frame.envelope_id }) }, { signal });
       }
       return { kind: 'stopped', ...(connected ? { unprovenContinuity: true } : {}) };

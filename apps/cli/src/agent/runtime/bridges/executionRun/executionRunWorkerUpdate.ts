@@ -1,40 +1,59 @@
-import { classifyWorkerUpdateEventV1, resolveWorkerUpdateWakeV1, SessionUpdatePostInputV1Schema, WorkerUpdateV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 
 /** A projection of canonical terminal Run state; no additional result or status owner. */
 export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
   if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion !== true) return null;
-  const event = classifyWorkerUpdateEventV1({ workerKind: 'execution_run', ownerState: run.status });
-  if (!event) return null;
-  const parsed = SessionUpdatePostInputV1Schema.safeParse(run.latestToolResult);
-  const report = parsed.success && workerDeliverablesBelongToSessionV1(parsed.data.deliverables, run.sessionId) ? parsed.data : null;
+  const failed = run.status === 'failed' || run.status === 'timeout';
+  const failure = run.error;
+  const runtimeIssueV1: SessionRuntimeIssueV1 | undefined = failed
+    ? failure?.runtimeIssueV1 ?? {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'unknown',
+      occurredAt: run.finishedAtMs ?? run.startedAtMs,
+      code: readSessionRuntimeIssueCode(failure?.code) ?? 'execution_run_failed',
+    } : undefined;
+  const delegateReport = run.structuredMeta?.kind === 'delegate_output.v1'
+    ? parseDelegateOutputV1(run.structuredMeta.payload)?.workerReport : undefined;
+  const candidate = delegateReport ?? SessionUpdatePostInputV1Schema.safeParse(run.latestToolResult).data;
+  const report = candidate && workerDeliverablesBelongToSessionV1(candidate.deliverables, run.sessionId) ? candidate : null;
   const deliverables = report?.deliverables;
   const summary = run.latestToolResult && typeof run.latestToolResult === 'object'
     && 'summary' in run.latestToolResult && typeof run.latestToolResult.summary === 'string'
     ? run.latestToolResult.summary : null;
-  const result = report ? report.summary : typeof run.latestToolResult === 'string' ? run.latestToolResult
+  // A Run error can be mirrored in the tool envelope and summary. A validated
+  // worker report carries its own authored output separately from that error.
+  const result = report ? report.summary : failed ? undefined : typeof run.latestToolResult === 'string' ? run.latestToolResult
     : summary ?? (run.latestToolResult !== undefined ? JSON.stringify(run.latestToolResult) ?? ''
-      : run.summary ?? run.error?.message ?? '');
+      : run.summary ?? '');
   const resultMaxLength = workerDeliverableResultMaxLengthV1(deliverables);
-  const update = WorkerUpdateV1Schema.parse({
-    v: 1, workerKind: 'execution_run', workerId: run.runId,
-    ownerState: run.status, wake: resolveWorkerUpdateWakeV1(event),
-    ...((run.status === 'failed' || run.status === 'timeout') && run.error?.runtimeIssueV1
-      ? { runtimeIssueV1: run.error.runtimeIssueV1 } : {}),
+  const update = composeExecutionRunWorkerUpdateV1({
+    runId: run.runId, sessionId: run.sessionId, status: run.status,
+    ...(runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : {}),
     ...(run.effectiveEngine ? { engine: run.effectiveEngine } : {}),
-    headline: `Background run ${run.status}`,
-    result: result.slice(0, resultMaxLength),
+    ...(result === undefined ? {} : { result: result.slice(0, resultMaxLength) }),
     ...(deliverables ? { deliverables } : {}),
-    ...(result.length > resultMaxLength ? { truncated: true } : {}),
-    transcriptPointer: { kind: 'execution_run', sessionId: run.sessionId, runId: run.runId },
+    ...(report?.deviations === undefined ? {} : { deviations: report.deviations }),
+    ...(report?.nextStep === undefined ? {} : { nextStep: report.nextStep }),
+    ...(result !== undefined && result.length > resultMaxLength ? { truncated: true } : {}),
     canInspect: run.retentionPolicy === 'resumable',
   });
   // Only retained predecessor runs lack a captured policy. New starts bind it
   // before any native effect; failure to read fresh defaults cannot reach here.
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
-  if (!resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy] })?.selected) return null;
+  const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
+  if (!delivery?.selected) return null;
   return { sessionId: run.sessionId, localId: `execution-run-worker-update:${terminalEventId}`, update,
-    ...(run.runReportPolicy ? { runReportPolicy } : {}) };
+    wakeParent: delivery.session.wake };
+}
+
+export function shouldWakeParentForExecutionRunUpdate(input: RetainedExecutionRunWorkerUpdate): boolean {
+  // Previously retained reports carry their captured policy instead of the admitted route.
+  return input.wakeParent ?? (resolveWorkerUpdateFollowDeliveryV1({
+    update: input.update, policies: [input.runReportPolicy ?? { preset: 'important' }],
+  })?.session.wake === true);
 }

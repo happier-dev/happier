@@ -3,19 +3,151 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   HOME_DOMAIN_ACTION_IDS_V1,
   HomeDomainActionIdV1Schema,
+  bindHomeDomainActionHttpRequestV1,
   homeDomainActionInputSchemaV1,
   homeDomainActionOutputSchemaV1,
   homeDomainActionTransportV1,
   readHomeDomainActionErrorV1,
   type HomeDomainActionErrorCodeV1,
 } from './homeDomainActionFamily.js';
+import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
+import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { serializeActionSpec } from './actionCatalog.js';
+import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { getActionSpec, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
+import { HOME_GOVERNANCE_ACTION_SPECS } from './specs/home.js';
+import { TEAM_ACTION_SPECS } from './specs/teams.js';
+import { deriveActionInputHints } from './schemaInputHints.js';
+import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
+import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
+import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Home runtime Action parity', () => {
+  it('exposes the owner Economics period read to agents through the existing Home route', () => {
+    const spec = getActionSpec('home.economics.period.read');
+    expect(spec).toMatchObject({
+      requiredAuthority: 'account_automation',
+      executionPlacement: 'account',
+      safety: 'safe',
+      sideEffectClass: 'read',
+      approval: { result: 'required' },
+      serverTransport: { method: 'POST', path: '/v1/home/economics/period' },
+    });
+    expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
+    expect(spec.inputSchema.safeParse({ fromDay: '2026-02-01', toDay: '2026-03-01' }).success).toBe(true);
+  });
+  it('lets Agents request the same Always-On mutations as the app and holds paid changes for approval', () => {
+    for (const id of [HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1] as const) {
+      const spec = getActionSpec(id);
+      expect(spec.surfaces.ui).toBe(true);
+      expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId: id, spec,
+        context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    }
+  });
+  it('discovers Team resource reads and policy changes on MCP with the owning approval policy', () => {
+    for (const id of ['projects.sessionDefaults.get', 'teams.sharedResources.summary', 'teams.policy.set'] as const) {
+      const spec = getActionSpec(id);
+      expect.soft(isActionDiscoverableOnToolSurface(spec, 'mcp'), id).toBe(true);
+      expect.soft(serializeActionSpec(spec).surfaces.mcp, id).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId: id, spec,
+        context: { surface: 'mcp', authority: 'account_automation' } }).required, id).toBe(id === 'teams.policy.set');
+    }
+    expect(getActionSpec('teams.policy.set')).toMatchObject({
+      safety: 'danger', requiredAuthority: 'account_automation', approval: { result: 'required', flow: 'deferred' },
+    });
+  });
+  it.each([
+    {
+      change: { managedDefaults: { team: { approvalProfileId: 'team-profile' }, groups: {} } },
+      path: 'managedDefaults',
+      reviewedValue: { team: { approvalProfileId: 'team-profile' }, groups: {} },
+    },
+    {
+      change: { managedGroupDefaults: { teamGroupId: 'group-a', defaults: { approvalProfileId: 'group-profile' } } },
+      path: 'managedGroupDefaults',
+      reviewedValue: { teamGroupId: 'group-a', defaults: { approvalProfileId: 'group-profile' } },
+    },
+    {
+      change: { managedGroupDefaults: { teamGroupId: 'group-a', defaults: null } },
+      path: 'managedGroupDefaults',
+      reviewedValue: { teamGroupId: 'group-a', defaults: null },
+    },
+    {
+      change: {
+        previousAuthenticationPolicy: null,
+        authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'github' }] },
+      },
+      path: 'authenticationPolicy.accepted',
+      reviewedValue: [{ kind: 'home_method', methodId: 'github' }],
+    },
+  ])('shows the submitted default change or sign-in change in the Team policy approval for $path', ({ change, path, reviewedValue }) => {
+    const actionArgs = { v: 1, teamId: 'team-a', ...change };
+    expect(getActionSpec(TEAM_POLICY_SET_ACTION_ID_V1).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const presentation = describeApprovalActionFields({ actionId: TEAM_POLICY_SET_ACTION_ID_V1, actionArgs });
+    expect(presentation.unrepresentable).toBeNull();
+    expect(presentation.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'value', path, value: JSON.stringify(reviewedValue) }),
+    ]));
+  });
+
+  it.each([
+    {
+      change: {
+        previousAuthenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'github' }] },
+        authenticationPolicy: null,
+      },
+      summary: /^Use the Home’s sign-in policy \(may allow more sign-in methods\)\.$/,
+    },
+    {
+      change: { previousAuthenticationPolicy: null, authenticationPolicy: null },
+      summary: /^Use the Home’s sign-in policy\.$/,
+    },
+    {
+      change: { managedDefaults: null },
+      summary: /clear Team member defaults/i,
+    },
+    {
+      change: { managedGroupDefaults: { teamGroupId: 'group-a', defaults: null } },
+      summary: /clear Group member defaults/i,
+    },
+  ])('states the effect of an explicit Team policy clear before approval ($summary)', ({ change, summary }) => {
+    const spec = getActionSpec(TEAM_POLICY_SET_ACTION_ID_V1);
+    const actionArgs = spec.inputSchema.parse({ v: 1, teamId: 'team-a', ...change });
+    expect(buildApprovalPreviewSummary(spec, actionArgs)).toMatch(summary);
+  });
+
+  it('exposes invitation admission and Team selection to MCP while retaining dangerous Ask', () => {
+    for (const id of ['teams.invitations.preview', 'teams.invitations.accept', 'teams.get', 'teams.list'] as const) {
+      expect(getActionSpec(id).surfaces.mcp, id).toBe(true);
+    }
+    const id = 'teams.invitations.accept';
+    const spec = getActionSpec(id);
+    expect(spec.safety).toBe('danger');
+    expect(resolveActionApprovalRouting({ actionId: id, spec, input: {},
+      context: { surface: 'mcp', authority: 'account_automation' } }).required).toBe(true);
+    const observation = JSON.stringify(spec.projectObservationInput?.({ token: 'private-bearer', continuation: { reference: 'private-continuation' } }));
+    expect(observation).not.toContain('private-bearer');
+    expect(observation).not.toContain('private-continuation');
+  });
+  it('admits the canonical reference-only relay selection without a second provider identity', () => {
+    const spec = getActionSpec('relay.access.configure');
+    const config = { provider: { kind: 'builtin', id: 'lan' }, config: { url: 'https://relay.example.test' }, credentialRefs: [] };
+    expect(spec.inputSchema.safeParse({ config }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ providerId: 'lan', config }).success).toBe(false);
+    // LAN URLs can still contain credentials; durable approval uses a safe projection.
+    expect(spec.approvalInputCustody).toBe('live_only');
+    const credentialRefs = [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount',
+      account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-a' } } }];
+    const observed = spec.projectObservationInput?.({ config: { provider: { pluginId: 'happier.test', localId: 'access' },
+      config: { apiKey: 'private-key', token: 'private-token', tokenCount: 2, passwordPolicy: 'strict', body: 'private-body', url: 'https://user:password@relay.test/relay?secret=value' }, credentialRefs } });
+    expect(observed).toEqual({ config: { provider: { pluginId: 'happier.test', localId: 'access' },
+      config: { tokenCount: 2, passwordPolicy: 'strict', url: 'https://relay.test/relay' }, credentialRefs } });
+  });
   it('publishes the target and supported assignment choice for organization deletion', () => {
     for (const [actionId, identity, behavior] of [
       ['session.tags.delete', 'tagId', 'removeAssignments'],
@@ -148,92 +280,6 @@ const LANE_01_ACTION_IDS = [
   'teams.invitations.accept',
 ] as const;
 
-const LANE_01_SAFE_INPUT_HINT_PATHS = {
-  'home.governance.get': [],
-  'home.governance.eligibility.get': [],
-  'home.accounts.list': [],
-  'home.accounts.search': ['query', 'scope.kind', 'scope.teamId'],
-  'home.accounts.role.set': ['accountId', 'homeRole'],
-  'home.accounts.disable': ['accountId'],
-  'home.accounts.enable': ['accountId'],
-  'home.accounts.delete': ['accountId'],
-  'home.policy.set': [
-    'expectedRevision',
-    'teamCreationPolicy',
-    'teamsVisibleToMembers',
-    'authenticationPolicy.enabledMethodIds',
-    'authenticationPolicy.permittedAccountModes',
-    'authenticationPolicy.recommendedProvisioningMode',
-    'authenticationPolicy.admission',
-    'authenticationPolicy.signInService.mode',
-    'teamProviderPolicy.allowedTeamProviderKinds',
-    'teamProviderPolicy.teamJitAllowed',
-    'teamProviderPolicy.approvedGitHubEnterpriseOrigins',
-    'identityNetworkPolicy.mode',
-    'identityNetworkPolicy.hostnames',
-    'identityNetworkPolicy.cidrs',
-    'identityNetworkPolicy.ports',
-    'authenticationPolicy.anonymousSignup',
-    'authenticationPolicy.storagePolicy',
-    'confirmWidening',
-  ],
-  'teams.list': ['scope', 'archived'],
-  'teams.get': ['teamId'],
-  'teams.create': ['name', 'description', 'initialOwnerAccountId'],
-  'teams.update': ['teamId', 'name', 'description'],
-  'teams.logo.set': ['teamId', 'image.mimeType'],
-  'teams.logo.remove': ['teamId'],
-  'teams.policy.set': [
-    'teamId',
-    'sessionCreationPolicy',
-    'externalSharingPolicy',
-    'defaultSessionHistoryAccess',
-    'admissionMode',
-    'authenticationPolicy.mode',
-  ],
-  'teams.archive': ['teamId'],
-  'teams.restore': ['teamId'],
-  'teams.members.list': ['teamId', 'filter'],
-  'teams.members.get': ['teamId', 'membershipId'],
-  'teams.members.groups.list': ['teamId', 'membershipId'],
-  'teams.members.add': ['teamId', 'accountId', 'role', 'historyAccess'],
-  'teams.members.role.set': ['teamId', 'membershipId', 'role'],
-  'teams.members.suspend': ['teamId', 'membershipId'],
-  'teams.members.reactivate': ['teamId', 'membershipId'],
-  'teams.members.remove': ['teamId', 'membershipId'],
-  'teams.members.leave': ['teamId'],
-  'teams.members.management.set': [
-    'teamId',
-    'membershipId',
-    'management.kind',
-    'management.directorySourceId',
-  ],
-  'teams.groups.list': ['teamId', 'archived'],
-  'teams.groups.get': ['teamId', 'groupId'],
-  'teams.groups.create': ['teamId', 'name', 'description'],
-  'teams.groups.update': ['teamId', 'groupId', 'name', 'description'],
-  'teams.groups.archive': ['teamId', 'groupId'],
-  'teams.groups.restore': ['teamId', 'groupId'],
-  'teams.groups.members.list': ['teamId', 'groupId'],
-  'teams.groups.members.add': ['teamId', 'groupId', 'accountId', 'historyAccess'],
-  'teams.groups.members.remove': ['teamId', 'groupId', 'accountId'],
-  'teams.invitations.list': ['teamId', 'state'],
-  'teams.invitations.create': ['teamId', 'recipientEmail', 'role', 'historyAccess'],
-  'teams.invitations.revoke': ['teamId', 'invitationId'],
-  'teams.invitations.reissue': ['teamId', 'invitationId', 'recipientEmail'],
-  'teams.invitations.preview': [],
-  'teams.invitations.accept': [
-    'homeServerId',
-    'continuation.teamId',
-    'teamName',
-    'role',
-    'historyAccess',
-    'state',
-    'expiresAt',
-    'recipientEmailMask',
-  ],
-} as const satisfies Readonly<Record<typeof LANE_01_ACTION_IDS[number], readonly string[]>>;
-
 type ParsedHomeDomainActionErrorCodeV1 = NonNullable<
   ReturnType<typeof readHomeDomainActionErrorV1>
 >['code'];
@@ -246,22 +292,49 @@ describe('Home and Teams Action family', () => {
     expect(LANE_01_ACTION_IDS.length).toBe(43);
   });
 
-  it('declares useful observation-safe input fields for every Lane 01 intent', () => {
+  it('publishes canonical schema-derived fields with authored semantics for every Lane 01 intent', () => {
+    const authoredRows = [...HOME_GOVERNANCE_ACTION_SPECS, ...TEAM_ACTION_SPECS];
     for (const actionId of LANE_01_ACTION_IDS) {
-      expect(
-        getActionSpec(actionId).inputHints?.fields.map((field) => field.path),
-        actionId,
-      ).toEqual(LANE_01_SAFE_INPUT_HINT_PATHS[actionId]);
+      const authored = authoredRows.find(row => row.id === actionId);
+      expect(authored, actionId).toBeDefined();
+      if (!authored) throw new Error(`Missing authored Action: ${actionId}`);
+      expect(serializeActionSpec(getActionSpec(actionId)).inputHints, actionId).toEqual(
+        deriveActionInputHints(zodSchemaToJsonSchemaObject(authored.inputSchema, { unrepresentable: 'any' }), authored.inputHints),
+      );
     }
+  });
 
+  it('describes invitation secrets only with confidential, value-free field hints', () => {
+    // Field names are useful input grammar, never permission to publish a bearer.
+    for (const [actionId, paths] of [
+      ['teams.invitations.preview', ['token']],
+      ['teams.invitations.accept.prepareApproval', ['token']],
+      ['teams.invitations.accept', ['token', 'continuation.reference']],
+    ] as const) {
+      const fields = serializeActionSpec(getActionSpec(actionId)).inputHints?.fields;
+      for (const path of paths) {
+        const field = fields?.find(candidate => candidate.path === path);
+        expect.soft(field, `${actionId}:${path}`).toMatchObject({ path, widget: 'secret' });
+        // Allow only declarative reading/visibility metadata: no default, example,
+        // placeholder, option source or any other carrier for a secret value.
+        expect.soft(Object.keys(field ?? {}).filter(key => ![
+          'path', 'title', 'titleKey', 'description', 'descriptionKey', 'widget', 'required',
+        ].includes(key)), `${actionId}:${path}`).toEqual([]);
+      }
+    }
     const serializedHints = JSON.stringify(
       LANE_01_ACTION_IDS.map((actionId) => getActionSpec(actionId).inputHints),
     );
-    expect(serializedHints).not.toContain('token');
-    expect(serializedHints).not.toContain('continuation.reference');
     expect(serializedHints).not.toContain('joinUrl');
-    expect(serializedHints).not.toContain('dataBase64');
-    expect(serializedHints).not.toContain('requestKey');
+    // Schema-derived payload/idempotency fields can be described, not populated.
+    for (const actionId of LANE_01_ACTION_IDS) {
+      for (const field of getActionSpec(actionId).inputHints?.fields ?? []) {
+        if (!['image.dataBase64', 'requestKey'].includes(field.path)) continue;
+        expect(field).not.toHaveProperty('defaultValue');
+        expect(field).not.toHaveProperty('options');
+        expect(field).not.toHaveProperty('placeholder');
+      }
+    }
   });
 
   it('registers every declared family row in the shared Action catalog', () => {
@@ -409,6 +482,25 @@ describe('Home and Teams Action family', () => {
     }
   });
 
+  it('refuses unsealed person verdict prose at generic Home HTTP binding', () => {
+    const verdict = { reviewId: 'review', roundOrdinal: 1, verdict: 'approve' };
+    expect(() => bindHomeDomainActionHttpRequestV1(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict,
+      { ...verdict, body: 'Private reviewer prose' })).toThrow();
+    const content = { t: 'encrypted', c: 'sealed-reviewer-prose' };
+    expect(bindHomeDomainActionHttpRequestV1(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict,
+      { ...verdict, content, expectedRevision: 0 })).toEqual({
+      method: 'POST', path: '/v1/reviews/review/verdicts',
+      body: { roundOrdinal: 1, verdict: 'approve', content, expectedRevision: 0 },
+    });
+  });
+
+  it.each(['review_access_forbidden', 'review_not_found', 'review_round_not_admitted'] as const)(
+    'preserves the strict %s refusal at the shared Home error boundary', (error) => {
+      expect(readHomeDomainActionErrorV1({ error })).toEqual({ code: error, details: { error } });
+      expect(readHomeDomainActionErrorV1({ error, unexpected: true })).toBeNull();
+    },
+  );
+
   it('preserves existing Home-family domain codes without inventing a new vocabulary', () => {
     expect(readHomeDomainActionErrorV1({ error: 'home_governance_forbidden' }))
       .toEqual({ code: 'home_governance_forbidden', details: { error: 'home_governance_forbidden' } });
@@ -467,6 +559,19 @@ describe('Home and Teams Action family', () => {
     }
   });
 
+  // `irreversible` is what the confirmation says as "This can't be undone." A Team or Group archive is restored
+  // by a manager, so it confirms as a danger Action without that claim; removals nothing restores keep it.
+  it('declares only unrestorable Team removals irreversible', () => {
+    for (const actionId of ['teams.archive', 'teams.groups.archive'] as const) {
+      expect(getActionSpec(actionId).irreversible, actionId).toBeUndefined();
+      expect(getActionSpec(actionId).safety, actionId).toBe('danger');
+    }
+    for (const actionId of ['teams.invitations.revoke', 'teams.credentials.delete', 'teams.identity.connections.remove',
+      'teams.directory.sources.remove'] as const) {
+      expect(getActionSpec(actionId).irreversible, actionId).toBe(true);
+    }
+  });
+
   /**
    * Placement and authority belong to each domain owner. Lane 01's governance
    * and Team transactions are Account-placed; the shared transport family also
@@ -489,9 +594,10 @@ describe('Home and Teams Action family', () => {
     }
   });
 
-  it('exposes the consumed Team lifecycle and invitation intents on MCP', () => {
-    const mcpActions = new Set(['teams.create', 'teams.archive', 'teams.restore', 'teams.members.add',
-      'teams.invitations.create', 'teams.invitations.reissue']);
+  it('exposes Home policy and the consumed Team lifecycle and invitation intents on MCP', () => {
+    const mcpActions = new Set(['home.policy.set', 'teams.create', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
+      'teams.invitations.create', 'teams.invitations.reissue', 'teams.invitations.preview',
+      'teams.invitations.accept', 'teams.get', 'teams.list']);
     for (const actionId of LANE_01_ACTION_IDS) {
       expect(getActionSpec(actionId).surfaces.mcp, actionId).toBe(mcpActions.has(actionId));
     }
@@ -514,14 +620,14 @@ describe('Home and Teams Action family', () => {
    * row may deliberately withhold it, and forcing agent exposure family-wide
    * would overrule that owner's narrower admission.
    */
-  it('reaches UI, CLI and trusted plugins, with invitation minting requestable under human approval', () => {
+  it('reaches UI and CLI while preserving the owning plugin grammar', () => {
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       if (actionId === 'teams.invitations.accept.prepareApproval') continue;
       const surfaces = getActionSpec(actionId).surfaces;
-      expect({ ui: surfaces.ui, cli: surfaces.cli, plugin: surfaces.plugin }).toEqual({
+      expect({ ui: surfaces.ui, cli: surfaces.cli, plugin: surfaces.plugin }, actionId).toEqual({
         ui: true,
         cli: true,
-        plugin: true,
+        plugin: PluginInvocableActionIdSchema.safeParse(actionId).success,
       });
     }
     for (const actionId of LANE_01_ACTION_IDS) {

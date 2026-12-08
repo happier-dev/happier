@@ -12,7 +12,8 @@ import { createExpoSubmitFixture as submissionFixture } from './fixtures/expo-su
 const submit = fileURLToPath(new URL('./submit.mjs', import.meta.url));
 
 test('0.3 nonproduction submissions preserve EAS profile status when no override is requested', (t) => {
-  for (const [environment, configuredStatus] of [['preview', undefined], ['publicdev', 'draft']]) {
+  const environment = 'publicdev';
+  for (const configuredStatus of [undefined, 'draft']) {
     const dir = mkdtempSync(path.join(tmpdir(), 'play-submit-profile-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const marker = path.join(dir, 'profile.json');
@@ -95,14 +96,15 @@ test('a newer pending latest build never causes upload of the older finished bin
   assert.equal(calls.some((call) => call.kind === 'eas' && call.args.includes('submit')), false);
 });
 
-test('production submission stages exact AAB then commits approved notes with completed rollout', (t) => {
+test('production submission uploads exact AAB directly then commits approved notes with completed rollout', (t) => {
   for (const cloud of [false, true]) {
     const { result, calls, restored, whatsNew } = submissionFixture(t, { cloud });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /"status":"publication_submitted"/);
-    const upload = calls.find((call) => call.kind === 'eas' && call.args.includes('submit'));
-    assert.equal(upload.profile.releaseStatus, 'draft');
-    assert.equal(upload.args.includes('--wait'), true);
+    assert.equal(calls.some((call) => call.kind === 'eas' && call.args.includes('submit')), false);
+    const upload = calls.find((call) => call.url?.includes('/bundles?uploadType=media'));
+    assert.ok(upload, 'exact verified AAB must upload through Play API');
+    assert.equal(upload.body, 'verified-aab');
     const update = calls.find((call) => call.method === 'PUT');
     const release = JSON.parse(update.body).releases[0];
     assert.deepEqual(release.versionCodes, ['4242']);

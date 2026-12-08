@@ -1,36 +1,43 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { resolveUsageCostForSelection } from '@happier-dev/protocol/usage/usageCostFacts';
-import { type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdownEntry } from '@happier-dev/protocol';
+import { projectUsageCostBucket, resolveUsageCostForSelection, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
+import { type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdownEntry } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import {
   HappierPressable,
   UsageBreakdownsBody,
   type UsageBreakdownBlock,
 } from '@happier-dev/plugin-ui/presentation';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { readUsageAppCallsEnvironmentIds, resolveUsageShownBreakdown } from '@/sync/domains/usage/usageAppCallsSource';
+import { formatTokenCount, formatTokenCountLong, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
-import { usageMeterFill } from '../usageAccent';
+import { useUsageAgentColor, usageMeterFill } from '../usageAccent';
 import { USAGE_BREAKDOWN_DIMENSION_HEADING } from '../usageBreakdownTitle';
-import { getAgentIdentityColor } from '@/agents/catalog/catalog';
 import { useUsageDrill, type UsageDrillField } from '../usageDrill';
 import {
   UsageAgentMark,
   UsageBodyInsufficient,
   UsageCoverageLine,
   usageDimensionLabel,
-  usagePeriodPhrase,
+  useUsageSessionRecipient,
+  usageQuerySingleSession,
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
   leadingUsageRows,
   UsageShowAllRows,
   UsageBodyNoUsage,
+  UsageBodyNote,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useAllMachines } from '@/sync/domains/state/storage';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
-import { usagePageCostRow } from '../usageCostPresentation';
+import { usageCostBucketLabel, usagePageCostCaption } from '../usageCostPresentation';
 import { UsageCrewBody } from './UsageChartStyleBodies';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
+import { usageModelLabel } from '@/sync/domains/usage/usageLabels';
 
 const DEFAULT_DIMENSIONS: readonly UsageAnalyticsBreakdownDimension[] = [
   'agent',
@@ -47,7 +54,29 @@ const DRILL_FIELD: Readonly<
   source: 'sources',
 };
 
+/**
+ * A breakdown's rows in the measure the card draws, largest first: the one order every ranking of Usage facts shows, so
+ * a row's bar, figure and place agree. Leaders arrive ordered by tokens (their frontier); this orders what is drawn.
+ */
+function rankUsageBreakdownRows<Row extends { value: number | null }>(entries: readonly UsageAnalyticsBreakdownEntry[],
+  project: (entry: UsageAnalyticsBreakdownEntry, tokens: ReturnType<typeof resolveUsageMeasuredTokens>) => Row,
+  dropUnmeasured: boolean) {
+  return entries.map(entry => project(entry, resolveUsageMeasuredTokens(entry.tokens)))
+    .filter(({ value }) => !dropUnmeasured || value !== null)
+    .sort((left, right) => compareUsageMeasurementsDescending(left.value, right.value));
+}
+
+export function rankUsageBreakdownEntries(entries: readonly UsageAnalyticsBreakdownEntry[], metric: UsageQuery['metric'],
+  selection: UsagePageCostSelection | null, dropUnmeasured = false) {
+  return rankUsageBreakdownRows(entries, (entry, tokens) => ({
+    entry, tokens, value: metric === 'cost' ? resolveUsageCostForSelection(entry.cost, selection) : tokens.total,
+  }), dropUnmeasured);
+}
+
 /** One body per widget: its Style own-input picks the encoding of the same question. */
+/** While accounting is read the list holds its first row, as its first read does (`usageWidgetFirstRead`). */
+const BREAKDOWN_READING_SHAPE = Object.freeze({ kind: 'ranked' as const, size: 'full' as const });
+
 export function UsageBreakdownsWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
   if (style === 'crew') return <UsageCrewBody {...props} />;
@@ -60,63 +89,99 @@ export function UsageBreakdownsWidget(props: UsageBodyProps) {
  */
 function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const { theme } = useUnistyles();
+  const agentColor = useUsageAgentColor();
   const [expanded, setExpanded] = React.useState<readonly string[]>([]);
   const chartTheme = useUsagePluginTheme();
-  const machines = useAllMachines();
-  const machineEntries = props.slice.accounting?.breakdowns?.machine;
-  const machineNames = React.useMemo(() => resolveMachineDisplayNames([...machines,
-    ...(machineEntries ?? []).filter(entry => !machines.some(machine => machine.id === entry.key)).map(entry => ({ id: entry.key, absence: 'unlisted' as const }))]), [machines, machineEntries]);
   const metric = props.query.metric;
-  const dimensions = props.query.breakdown.length
-    ? props.query.breakdown
-    : DEFAULT_DIMENSIONS;
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  // In Your apps the sources are the Environments, and a ranking by agent ranks them (`resolveUsageShownBreakdown`).
+  const appsShown = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
+  const dimensions = React.useMemo(() => resolveUsageShownBreakdown(
+    props.query.breakdown.length ? props.query.breakdown : DEFAULT_DIMENSIONS, props.query.sources),
+  [props.query.breakdown, props.query.sources]);
+  const heading = (dimension: UsageAnalyticsBreakdownDimension) => appsShown && dimension === 'source'
+    ? t('usage.board.page.filterEnvironments') : t(USAGE_BREAKDOWN_DIMENSION_HEADING[dimension]);
+  const machineEntries = props.slice.accounting?.breakdowns?.machine;
+  // Rankings consume display names, never daemon runtime/presence. The store's
+  // selector retains equal names before those publications reach React.
+  const selectedMachineNames = useAllMachines(React.useCallback(machines => {
+    if (!dimensions.includes('machine')) return {};
+    const listed = new Set(machines.map(machine => machine.id));
+    const referenced = new Set((machineEntries ?? []).map(entry => entry.key));
+    return Object.fromEntries([...resolveMachineDisplayNames([...machines,
+      ...(machineEntries ?? []).filter(entry => !listed.has(entry.key)).map(entry => ({ id: entry.key, absence: 'unlisted' as const }))])]
+      .filter(([id]) => referenced.has(id)));
+  }, [dimensions, machineEntries]));
+  const machineNames = React.useMemo(() => new Map(Object.entries(selectedMachineNames)), [selectedMachineNames]);
+  // One ranked dimension is the card's own title (`readUsageBreakdownsInstanceTitle`); a heading would say it twice.
+  const namedByCard = props.query.breakdown.length === 1;
+  // The card that names Agents or Sources names the Environments it ranks in Your apps; a name the person gave still wins.
+  const environmentsTitle = appsShown && namedByCard && dimensions[0] === 'source';
+  const identity = React.useMemo(() => environmentsTitle ? { title: t('usage.board.page.filterEnvironments') } : null, [environmentsTitle]);
+  useWidgetFrameBodyIdentity(identity);
   const drill = useUsageDrill(props.query);
   const view = useUsageAnalyticsView(props.slice, props.query);
   const accounting = metric === 'cost' ? view?.pageCost.accounting : props.slice.accounting;
   const selection = view?.pageCost.selection ?? null;
+  // The money basis is the card's: said once beside its period, and on a row only where that row's differs.
+  // On a Session page opened through a share the rows are the viewer's own usage in it (r226 #62).
+  const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
+  const { period, basisSaid } = useUsageCardCaptionFacts(props.query, { viewerOwn });
+  const cardBasis = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) ?? null : null;
+  useWidgetFrameBodyCaption(joinUsageCaption(period, metric === 'cost' && view
+    ? usagePageCostCaption(view.pageCost, props.query.sources, basisSaid) : null));
   const currency = selection?.currency ?? 'USD';
-  const valueOf = React.useCallback(
-    (entry: UsageAnalyticsBreakdownEntry) =>
-      metric === 'cost'
-        ? resolveUsageCostForSelection(entry.cost, selection)
-        : entry.tokens.total,
-    [metric, selection],
-  );
   const total = accounting
     ? metric === 'cost'
       ? view?.pageCost.amountUsd ?? null
-      : accounting.totals.tokens.total
+      : resolveUsageMeasuredTokens(accounting.totals.tokens).total
     : null;
-  // One ranked dimension is the card's own title (`readUsageBreakdownsInstanceTitle`); a heading would say it twice.
-  const namedByCard = props.query.breakdown.length === 1;
   const blocks = dimensions.flatMap((dimension) => {
     const entries = accounting?.breakdowns?.[dimension];
     if (!entries?.length) return [];
-    const rows = [...entries]
-      .sort((left, right) => (valueOf(right) ?? -1) - (valueOf(left) ?? -1))
-      .map((entry) => ({
+    const rankedRows = rankUsageBreakdownRows(entries, (entry, tokens) => {
+      const cost = metric === 'cost' ? projectUsageCostBucket(entry.cost, selection) : null;
+      return { entry, tokens, cost, value: cost ? cost.amountUsd : tokens.total };
+    }, dimension === 'model');
+    const presentedRows = rankedRows.map(({ entry, tokens, cost, value }) => {
+      const model = dimension === 'model' ? usageModelLabel(entry.key, entry.label) : null;
+      // The Costs total carries the coverage bound. A partly priced row keeps its measured amount and tokens.
+      const costQualifier = cost && cost.unavailableReason !== 'part_unpriced' ? usageCostBucketLabel(cost, appsShown) : undefined;
+      return {
         id: entry.key,
-        value: valueOf(entry),
-        label: usageDimensionLabel(dimension, entry.key, entry.label, machineNames),
-        annotation:
-          metric === 'cost' ? [formatTokenCount(entry.tokens.total), usagePageCostRow(entry.cost, selection)?.label].filter(Boolean).join(' · ') : undefined,
-      }));
+        value,
+        tokensFromParts: tokens.total === null ? null : tokens.fromParts,
+        unattributedModel: model?.kind === 'unattributed',
+        label: model?.label ?? usageDimensionLabel(dimension, entry.key, entry.label, machineNames),
+        annotation: cost ? [tokens.total === null ? null : formatTokenCount(tokens.total),
+          costQualifier === cardBasis ? null : costQualifier].filter(Boolean).join(' · ') : undefined,
+      };
+    });
+    // Keep measured order within each group, with every named model ahead of unattributed usage.
+    const rows = dimension === 'model'
+      ? [...presentedRows.filter(row => !row.unattributedModel), ...presentedRows.filter(row => row.unattributedModel)]
+      : presentedRows;
+    if (rows.length === 0) return [];
     const ranked = accounting?.coverage?.ranked.find(
       (row) => row.dimension === dimension,
     );
+    const showingAll = expanded.includes(dimension);
     return [
       {
         dimension,
-        rows,
+        showingAll,
+        rowCount: rows.length,
+        lead: leadingUsageRows(rows, showingAll),
         truncated:
           ranked && !ranked.complete
-            ? Math.max(0, ranked.totalEntries - rows.length)
+            ? Math.max(0, ranked.totalEntries - entries.length)
             : 0,
       },
     ];
   });
   if (!accounting)
+    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} readingShape={BREAKDOWN_READING_SHAPE} />;
+  // Nothing recorded in the period: the ranking waits for usage, it is not missing a choice.
+  if (blocks.length === 0 && accounting.totals.eventCount === 0)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   if (blocks.length === 0)
     return (
@@ -129,27 +194,35 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   return (
     <UsageBreakdownsBody theme={chartTheme} spacing={theme.space} testID={`${props.testID}.breakdowns`} model={{ namedByCard,
       blocks: blocks.map((block): UsageBreakdownBlock => {
-        const lead = leadingUsageRows(block.rows, expanded.includes(block.dimension));
+        const { lead } = block;
         return {
             id: block.dimension,
-            label: t(USAGE_BREAKDOWN_DIMENSION_HEADING[block.dimension]),
-            rows: lead.rows.map((row, index) => ({
+            label: heading(block.dimension),
+            rows: lead.rows.map(({ tokensFromParts: _tokensFromParts, unattributedModel, ...row }, index) => ({
               ...row,
-              color: block.dimension === 'agent' ? getAgentIdentityColor(theme, row.id) : usageMeterFill(theme, index === 0),
+              color: block.dimension === 'agent' ? agentColor(row.id)
+                : usageMeterFill(theme, index === 0 && !unattributedModel),
             })),
             total,
-            // An unknown value is a quiet dash in the value column, never a bold word (states: unknowns stay quiet).
+            // A dash marks an unmeasured value in the figure column; the row can say why that number is missing.
             unknownLabel: '—',
             testID: `${props.testID}.${block.dimension}`,
             valueFormatter:
               metric === 'cost'
                 ? (value) => formatUsageCost(value, currency)
                 : formatTokenCount,
+            rowDatums: metric === 'cost' ? undefined : lead.rows.map(row => {
+              if (row.value === null) return null;
+              const exact = formatTokenCountLong(row.value);
+              return formatTokenCount(row.value).includes(exact) ? null : {
+                label: row.label, value: `${exact} ${t('usage.board.page.tokensUnit')}`,
+              };
+            }),
             ...(DRILL_FIELD[block.dimension] &&
             drill.available(DRILL_FIELD[block.dimension]!)
               ? {
                   // A row of a scope dimension is a drill: it adds that value to the one filter row.
-                  renderRow: (row, visual) => {
+                  renderIdentity: (row, visual) => {
                     const field = DRILL_FIELD[block.dimension]!;
                     const selected = drill.selected(field, row.id);
                     return (
@@ -179,7 +252,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
             ...(block.dimension === 'agent'
               ? {
                   leads: Object.fromEntries(
-                    block.rows.map((row) => [
+                    lead.rows.map((row) => [
                       row.id,
                       <UsageAgentMark
                         key={row.id}
@@ -190,18 +263,20 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                   ),
                 }
               : {}),
-          footer: <UsageShowAllRows label={`${t(`usage.widgets.${props.id}`)}: ${t(USAGE_BREAKDOWN_DIMENSION_HEADING[block.dimension])}`}
-            total={block.rows.length} hidden={lead.hidden} complete={block.truncated === 0} expanded={expanded.includes(block.dimension)}
+          footer: <UsageShowAllRows label={`${t(`usage.widgets.${props.id}`)}: ${heading(block.dimension)}`}
+            total={block.rowCount} hidden={lead.hidden} expanded={block.showingAll}
             unlisted={block.truncated > 0 && lead.hidden === 0 ? t('usage.board.page.moreRows', { count: block.truncated }) : null}
             testID={`${props.testID}.${block.dimension}.more`}
             onToggle={() => setExpanded(current => current.includes(block.dimension)
               ? current.filter(entry => entry !== block.dimension) : [...current, block.dimension])} />,
         };
-      }) }} coverage={<UsageCoverageLine
-        slice={props.slice}
-        sources={['accounting']}
-        onRetry={props.model.refresh}
-        testID={`${props.testID}.coverage`}
-      />} />
+      }) }} coverage={<>
+        <UsageCoverageLine
+          slice={props.slice}
+          sources={['accounting']}
+          onRetry={props.model.refresh}
+          testID={`${props.testID}.coverage`}
+        />
+      </>} />
   );
 }

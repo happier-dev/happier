@@ -1,19 +1,23 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { HubSetupSection } from './HubSetupSection';
 import { AddPhoneSettingsView } from '@/components/settings/account/AddPhoneSettingsView';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { discardMachineAddFlowDraft } from '@/components/machines/add/machineAddFlowStore';
 import { getActiveServerId, removeServerProfile, resolveServerProfileScopeIdForIdentifier, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { HomeHubLayoutValue } from './layout/homeHubLayout';
+import { getHomeHubDefaultLayoutV1 } from '@happier-dev/protocol/home';
 import type { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
+import { personalizeProgressState } from '@/sync/domains/state/onboardingUiState';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -21,9 +25,9 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
-import { WorkspaceNavigationContext, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { useHomeSetupDismissals, type HomeSetupDismissals } from './layout/useHomeSetupDismissals';
@@ -48,6 +52,8 @@ const state = vi.hoisted(() => ({
     profileName: 'Alex Morgan' as undefined | string | null,
     featureSnapshot: vi.fn<typeof getServerFeaturesSnapshot>(async () => ({ status: 'error', reason: 'network' })),
     request: vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(),
+    /** Whether the connected-services owner offers its "Connect Claude or ChatGPT" block. */
+    servicesOffered: false,
 }));
 // The section's static graph reaches the transport owner, so the Socket.IO boundary is hoisted above it.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -115,7 +121,9 @@ vi.mock('@/components/homes/journeys/useHomesJourneySetupItems', () => ({
 }));
 // Connected services own their block (its suite is theirs); this suite covers Get set up's own items.
 vi.mock('@/components/settings/connectedServices/home/useConnectServicesSetupItem', () => ({
-    useConnectServicesSetupItem: () => null,
+    useConnectServicesSetupItem: () => state.servicesOffered
+        ? { id: 'connectServices', renderTile: () => 'tile:connectServices' }
+        : null,
 }));
 vi.mock('@/hooks/session/useConnectTerminal', () => ({
     useConnectTerminal: () => ({ connectTerminal: vi.fn(), isLoading: false }),
@@ -123,6 +131,8 @@ vi.mock('@/hooks/session/useConnectTerminal', () => ({
 vi.mock('@/hooks/auth/useScannedAuthUrlProcessor', () => ({
     useScannedAuthUrlProcessor: () => ({ processAuthUrl: vi.fn() }),
 }));
+
+beforeEach(async () => { await selectActiveTestHomeForTests(); });
 
 afterEach(async () => {
     standardCleanup();
@@ -145,6 +155,7 @@ afterEach(async () => {
     state.push = null;
     state.params = {};
     state.layout = { order: [], hidden: [] };
+    state.servicesOffered = false;
     state.featureSnapshot.mockReset();
     state.featureSnapshot.mockResolvedValue({ status: 'error', reason: 'network' });
     state.request.mockReset();
@@ -156,7 +167,7 @@ afterEach(async () => {
     // one shared state is driven through its storage boundary (`state.dismissed`) in case order.
 });
 
-async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode) {
+async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode, onCommit?: () => void) {
     if (!connection) {
         artifact.seed({ v: 1, items: [], ...state.layout });
         await loadSyncSingletonForTests();
@@ -183,8 +194,12 @@ async function renderSection(presentation?: 'tiles' | 'checklist', children?: Re
     storage.setState({ isDataReady: true, profile, profileScope: scope, settingsScope: scope, machines: Object.fromEntries(state.machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: state.machines }, machineListStatusByServerId: { [scope.serverId]: state.machineListSettled ? 'idle' : 'loading' } });
     // Both hubs are pages: the checklist's progress lives in the page section header.
+    const section = <HubSetupSection presentation={presentation} />;
     const screen = await renderScreen(
-        <AccountShell><ListPresentationProvider value="page"><HubSetupSection presentation={presentation} />{children}</ListPresentationProvider></AccountShell>,
+        <AccountShell><ListPresentationProvider value="page">
+            {onCommit ? <React.Profiler id="home-setup" onRender={onCommit}>{section}</React.Profiler> : section}
+            {children}
+        </ListPresentationProvider></AccountShell>,
     );
     await flushHookEffects({ cycles: 3 });
     return screen;
@@ -204,7 +219,7 @@ function AccountShell({ children }: React.PropsWithChildren) {
         <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
             phase: 'current', interactionEnabled: true, machineId: null, serverId: resolveServerProfileScopeIdForIdentifier(connection!.home.id), platform: 'web',
             accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} }}>
-            <WorkspaceNavigationContext.Provider value={workspace}>{children}</WorkspaceNavigationContext.Provider>
+            <WorkspaceNavigationProvider value={workspace}>{children}</WorkspaceNavigationProvider>
         </AppShellPluginUiProjectionValueProvider>
     </InjectedAuthProvider>;
 }
@@ -249,7 +264,9 @@ describe('HubSetupSection on Home (tiles)', () => {
         const saved: unknown[] = [];
         state.request.mockImplementation(async (path, init) => {
             if (path !== '/v1/account/profile') throw new Error(`Unexpected request: ${path}`);
-            if (init?.method !== 'POST') return Response.json({ ...storage.getState().profile });
+            // Cold Sync reads before renderSection publishes its view fixture. The HTTP
+            // boundary must serve the Account, not echo that not-yet-hydrated store.
+            if (init?.method !== 'POST') return Response.json(AccountProfileSchema.parse({ id: 'account-setup', name: state.profileName }));
             const body = JSON.parse(String(init?.body)) as { name: string };
             saved.push(body);
             return Response.json({ name: body.name, firstName: body.name, lastName: null, timestamp: Date.now() });
@@ -279,6 +296,35 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(screen.findByTestId('hub-setup.addName')).toBeNull();
         expect((await renderSection()).findByTestId('hub-setup.addName')).toBeNull();
     });
+    it('starts Voice setup after the ready Home presentation and retains it on focus changes', async () => {
+        const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { presentReadyHome } = await import('./homeArrival');
+        const queryPermission = vi.fn(async () => ({ state: 'prompt' as const }));
+        vi.stubGlobal('navigator', { permissions: { query: queryPermission } });
+        const snapshot = {
+            status: 'ready' as const,
+            features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }),
+        };
+        state.featureSnapshot.mockResolvedValue(snapshot);
+        const screen = await renderSection();
+        await act(async () => { primeServerFeaturesSnapshot({ snapshot }); });
+        expect(queryPermission).not.toHaveBeenCalledWith({ name: 'microphone' });
+        expect(screen.findByTestId('hub-setup.voice.action')).toBeNull();
+
+        let withdraw: (() => void) | undefined;
+        try {
+            await act(async () => { withdraw = presentReadyHome(); });
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(queryPermission).toHaveBeenCalledWith({ name: 'microphone' });
+                expect(screen.findByTestId('hub-setup.voice.action')).not.toBeNull();
+            }, { timeout: 10_000 });
+        } finally {
+            await act(async () => { withdraw?.(); });
+        }
+        expect(screen.findByTestId('hub-setup.voice.action')).not.toBeNull();
+    });
     it('does not invent a recovery key for a plaintext Account', async () => {
         const screen = await renderSection();
         expect(screen.findByTestId('hub-setup.recoveryKey')).toBeNull();
@@ -287,7 +333,7 @@ describe('HubSetupSection on Home (tiles)', () => {
     it.each(['tiles', 'checklist'] as const)('completes phone setup only after successful pairing from %s and keeps completion in the existing synced layout', async (presentation) => {
         vi.useFakeTimers();
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const { computeHomeQrBindingProofV2, FeaturesResponseSchema } = await import('@happier-dev/protocol');
+        const [{ computeHomeQrBindingProofV2}, { FeaturesResponseSchema}] = await Promise.all([import('@happier-dev/protocol/crypto/qrProvisioningV2'), import('@happier-dev/protocol/features/payload/featuresResponseSchema')]);
         const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
         const { decodeBase64, encodeBase64 } = await import('@/encryption/base64');
         const previousServerId = getActiveServerId();
@@ -384,6 +430,32 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(unknown.findByTestId('hub-setup.addMachine')).toBeTruthy();
     });
 
+    it('drops its machine and agent sign-in items while Home places the Machines and Capacity widgets (58d AF1)', async () => {
+        state.dismissed = true;
+        state.servicesOffered = true;
+        // The first-run showcase places Capacity and Machines: their empty states carry these steps.
+        const { order, hidden, items } = getHomeHubDefaultLayoutV1();
+        state.layout = { order, hidden, items };
+        const computer = await renderSection();
+        expect(computer.findByTestId('hub-setup.addMachine')).toBeNull();
+        expect(computer.getTextContent()).not.toContain('tile:connectServices');
+        expect(computer.findByTestId('settings-add-your-phone-shortcut')).toBeTruthy();
+        standardCleanup();
+        phoneWindow();
+        const phone = await renderSection();
+        expect(phone.findByTestId('hub-setup.connectComputer')).toBeNull();
+        expect(phone.findByTestId('hub-setup.addMachine')).toBeNull();
+    });
+
+    it('brings its machine and agent sign-in items back once those widgets are removed from Home', async () => {
+        state.dismissed = true;
+        state.servicesOffered = true;
+        // Get set up keeps only what no widget covers.
+        const removed = await renderSection();
+        expect(removed.findByTestId('hub-setup.addMachine')).toBeTruthy();
+        expect(removed.getTextContent()).toContain('tile:connectServices');
+    });
+
     it('"Show QR code" grows the pairing panel in place instead of leaving Home', async () => {
         state.dismissed = true;
         const pushed: unknown[] = [];
@@ -402,10 +474,37 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(artifact.layout().hidden).toEqual([]);
     });
 
+    it('keeps the open machine setup through first-Machine arrival until the person closes it', async () => {
+        state.dismissed = true;
+        const screen = await renderSection();
+        await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('hub-setup.add-machine-panel')).toBeTruthy();
+        });
+
+        const machine = createMachineFixture({ id: 'first-machine', metadata: null });
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
+        await act(async () => {
+            storage.setState({ machines: { [machine.id]: machine },
+                machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        });
+        await flushHookEffects({ cycles: 3 });
+
+        // Completion removes a closed invitation, but must not unmount the flow's success/next step.
+        expect(screen.findByTestId('hub-setup.add-machine-panel')).toBeTruthy();
+        await act(async () => { screen.pressByTestId('hub-setup.add-machine-panel.close'); });
+        await flushHookEffects({ cycles: 3 });
+        expect(screen.findByTestId('hub-setup.add-machine-panel')).toBeNull();
+        expect(screen.findByTestId('hub-setup.addMachine')).toBeNull();
+    });
+
     it('Another computer offers a Home pairing link first and keeps the terminal as an alternative', async () => {
         state.dismissed = true;
         const screen = await renderSection();
         await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('hub-setup.add-machine-panel.path.anotherComputer')).toBeTruthy();
+        });
         await act(async () => { screen.pressByTestId('hub-setup.add-machine-panel.path.anotherComputer'); });
         await flushHookEffects({ cycles: 2 });
         expect(screen.findByTestId('hub-setup.add-machine-panel.pane.pairing-panel')).toBeTruthy();
@@ -423,6 +522,9 @@ describe('HubSetupSection on Home (tiles)', () => {
             await setActiveServerId(home.id);
             const screen = await renderSection();
             await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('hub-setup.add-machine-panel.path.anotherComputer')).toBeTruthy();
+            });
             await act(async () => { await setActiveServerId(other.id); });
             state.authenticated = false;
             await act(async () => { screen.pressByTestId('hub-setup.add-machine-panel.path.anotherComputer'); });
@@ -492,8 +594,9 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(screen.findByTestId('hub-setup.connect-computer-panel')).toBeNull();
 
         await act(async () => { screen.pressByTestId('hub-setup.connectComputer.action'); });
-        await flushHookEffects({ cycles: 2 });
-        expect(screen.findByTestId('hub-setup.connect-computer-panel')).toBeTruthy();
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('hub-setup.connect-computer-panel')).toBeTruthy();
+        });
     });
 
     describe('Personalize Happier', () => {
@@ -504,7 +607,7 @@ describe('HubSetupSection on Home (tiles)', () => {
             .filter((id, index, ids) => ids.indexOf(id) === index);
 
         afterEach(() => {
-            storage.getState().applyLocalSettings({ personalizeProgressV1: { savedSteps: [], resumeAt: null } });
+            personalizeProgressState.set('progress', { savedSteps: [], resumeAt: null });
         });
 
         it('comes after the phone and machine steps on a computer and opens step 1 in place', async () => {
@@ -516,7 +619,11 @@ describe('HubSetupSection on Home (tiles)', () => {
             await flushHookEffects({ cycles: 2 });
             // Theme and the glass presets, then the rest of the flow: nothing is completed by opening it.
             expect(screen.findByTestId('hub-setup.personalize-panel')).toBeTruthy();
-            expect(screen.findByTestId('hub-setup.personalize-panel-theme:dark')).toBeTruthy();
+            // Step 1's choices are their own chunk, loaded by the press that opened the panel.
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId('hub-setup.personalize-panel-theme:dark')).toBeTruthy();
+            }, { timeout: 15_000 });
             expect(screen.findByTestId('hub-setup.personalize-panel-glass:everywhere')).toBeTruthy();
             expect(artifact.layout().hidden).toEqual([]);
 
@@ -541,7 +648,7 @@ describe('HubSetupSection on Home (tiles)', () => {
             state.dismissed = true;
             const pushed: unknown[] = [];
             state.push = (href) => { pushed.push(href); };
-            storage.getState().applyLocalSettings({ personalizeProgressV1: { savedSteps: ['look', 'conversation', 'tools'], resumeAt: 'work' } });
+            personalizeProgressState.set('progress', { savedSteps: ['look', 'conversation', 'tools'], resumeAt: 'work' });
             const screen = await renderSection();
 
             // "3 of 6 choices saved. Pick up at Find your work." and Continue.
@@ -553,13 +660,22 @@ describe('HubSetupSection on Home (tiles)', () => {
             expect(screen.findByTestId('hub-setup.personalize-panel')).toBeNull();
         });
 
-        it('dismissing hides setup:personalize on the Account layout', async () => {
+        it('releases Personalize progress demand after dismissing the Home tile', async () => {
             state.dismissed = true;
-            const screen = await renderSection();
+            let commits = 0;
+            const screen = await renderSection('tiles', undefined, () => { commits += 1; });
+            expect(screen.findByTestId('hub-setup.personalize')).toBeTruthy();
             await act(async () => { screen.pressByTestId('hub-setup.personalize.dismiss'); });
             await flushHookEffects({ cycles: 2 });
             expect(artifact.layout().hidden).toEqual(['setup:personalize']);
             expect(screen.findByTestId('hub-setup.personalize')).toBeNull();
+
+            const settledCommits = commits;
+            expect(settledCommits).toBeGreaterThan(0);
+            await act(async () => {
+                personalizeProgressState.set('progress', { savedSteps: ['look'], resumeAt: 'conversation' });
+            });
+            expect(commits - settledCommits).toBe(0);
         });
     });
 });

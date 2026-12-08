@@ -61,6 +61,12 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
+// Only the native recycler is substituted (jsdom has no viewport); result rows, windowing data and presentation stay real.
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>() }).module;
+});
+
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: 'Ionicons',
 }));
@@ -116,12 +122,34 @@ describe('SettingsPageSearch', () => {
         );
     }
 
+    async function openSearchField(screen: Awaited<ReturnType<typeof renderSearch>>) {
+        await screen.pressByTestIdAsync('settings-page-search-toggle');
+    }
+
+    // Owner 11-10: Settings is a main screen, its search a magnifier on the title row, opening the field beneath.
+    it('keeps the search field behind the title row\'s magnifier until it is opened, and closing it clears the query', async () => {
+        const screen = await renderSearch();
+        expect(screen.findByTestId('settings-page-search')).toBeNull();
+        expect(screen.findByTestId('settings-overview-content')).toBeTruthy();
+
+        await openSearchField(screen);
+        await act(async () => {
+            screen.changeTextByTestId('settings-page-search', 'notif');
+        });
+        expect(screen.findByTestId('settings-page-search.result.notifications')).toBeTruthy();
+
+        await openSearchField(screen);
+        expect(screen.findByTestId('settings-page-search')).toBeNull();
+        expect(screen.findByTestId('settings-overview-content')).toBeTruthy();
+    });
+
     it('shows the page until a query is typed, then the pages and settings it finds instead', async () => {
         const screen = await renderSearch();
+        await openSearchField(screen);
         expect(screen.findByTestId('settings-overview-content')).toBeTruthy();
 
         await act(async () => {
-            screen.changeTextByTestId('settings-page-search:input', 'notif');
+            screen.changeTextByTestId('settings-page-search', 'notif');
         });
 
         expect(screen.findByTestId('settings-overview-content')).toBeNull();
@@ -136,8 +164,9 @@ describe('SettingsPageSearch', () => {
         const { SettingsPageSearch } = await import('./SettingsPageSearch');
         const { SettingsShell } = await import('./SettingsShell');
         const screen = await renderSearch();
+        await openSearchField(screen);
         await act(async () => {
-            screen.changeTextByTestId('settings-page-search:input', 'itemDensity');
+            screen.changeTextByTestId('settings-page-search', 'itemDensity');
         });
 
         await screen.pressByTestIdAsync('settings-page-search.result.setting.appearance.density');
@@ -147,21 +176,35 @@ describe('SettingsPageSearch', () => {
         await act(async () => {
             screen.update(<SettingsShell><Item testID="appearance-leaf" title="appearance" /></SettingsShell>);
         });
-        expect(screen.findByTestId('settings-page-search:input')).toBeNull();
+        expect(screen.findByTestId('settings-page-search')).toBeNull();
         expect(screen.findByTestId('appearance-leaf')).toBeTruthy();
         await act(async () => {
             screen.update(<SettingsShell><SettingsPageSearch>
                 <Item testID="settings-overview-content" title="overview" />
             </SettingsPageSearch></SettingsShell>);
         });
-        expect(screen.findByTestId('settings-page-search:input')?.props.value).toBe('itemDensity');
+        expect(screen.findByTestId('settings-page-search')?.props.value).toBe('itemDensity');
         expect(screen.findByTestId('settings-page-search.result.setting.appearance.density')).toBeTruthy();
+    });
+
+    it('shades the title row\'s lower edge once the page scrolls beneath it', async () => {
+        const { StyleSheet } = await import('react-native');
+        const screen = await renderSearch();
+        const shade = () => {
+            const opacity = StyleSheet.flatten(screen.findHostByTestId('pane-header-shade')?.props.style)?.opacity as unknown;
+            return typeof opacity === 'number' ? opacity : (opacity as { __getValue(): number } | undefined)?.__getValue();
+        };
+        expect(shade()).toBe(0);
+        const body = screen.findAllByTestId('settings-page-body').find(node => typeof node.props.onScroll === 'function');
+        await act(async () => { body?.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 40 } } }); });
+        expect(shade()).toBe(1);
     });
 
     it('says so when nothing matches', async () => {
         const screen = await renderSearch();
+        await openSearchField(screen);
         await act(async () => {
-            screen.changeTextByTestId('settings-page-search:input', 'zzqxv-no-such-setting');
+            screen.changeTextByTestId('settings-page-search', 'zzqxv-no-such-setting');
         });
         expect(screen.findByTestId('settings-page-search.empty')).toBeTruthy();
     });

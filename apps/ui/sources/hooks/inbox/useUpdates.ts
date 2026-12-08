@@ -1,10 +1,11 @@
 import { useCallback, useEffect } from 'react';
-import { AppState, AppStateStatus, Platform } from 'react-native';
+import { AppStateStatus, Platform } from 'react-native';
 import * as Updates from 'expo-updates';
 import { useUpdates as useExpoUpdates } from 'expo-updates';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
-let otaAppStateSubscription: { remove: () => void } | null = null;
+let otaAppStateSubscription: (() => void) | null = null;
 let otaCheckInFlight: Promise<void> | null = null;
 let otaRuntimeConsumerCount = 0;
 
@@ -42,7 +43,7 @@ function startOtaRuntime(): void {
         return;
     }
 
-    otaAppStateSubscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
+    otaAppStateSubscription = subscribeAppStateChange((nextAppState: AppStateStatus) => {
         if (nextAppState === 'active') {
             void runSingleFlightOtaCheck().catch(() => {});
         }
@@ -52,7 +53,7 @@ function startOtaRuntime(): void {
 }
 
 function stopOtaRuntime(): void {
-    otaAppStateSubscription?.remove();
+    otaAppStateSubscription?.();
     otaAppStateSubscription = null;
 }
 

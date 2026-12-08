@@ -1,6 +1,7 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import semver from 'semver';
+import { lazyZodSchema, lazyDefinition } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { SettingNumberDisplayV1Schema } from '../../actions/settings/settingNumberDisplay.js';
+import { valid as semverValid } from 'semver';
 
 import {
   PluginContributionLocalIdSchema,
@@ -33,6 +34,7 @@ import {
 } from './settings.js';
 import { RecipientOperationV1Schema } from '../recipientContractV1.js';
 import type { VoiceProviderSettingsJsonValueV1 } from '../../voice/realtime/providerSettings.js';
+import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { normalizeProviderEndpointUrlSyntax } from '../../providers/safety/url.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import {
@@ -73,7 +75,7 @@ export const VoiceSpeechProviderRoleSchema = lazyZodSchema(() => z.enum([
 export type VoiceSpeechProviderRole = z.infer<typeof VoiceSpeechProviderRoleSchema>;
 
 /** Voice availability uses the shared client-execution platform grammar. */
-export const VoiceAvailabilityPlatformSchema = PluginClientExecutionPlatformV1Schema;
+export const VoiceAvailabilityPlatformSchema = lazyZodSchema(() => PluginClientExecutionPlatformV1Schema);
 export type VoiceAvailabilityPlatform = PluginClientExecutionPlatformV1;
 
 export const VoiceSpeechInputMimeTypeSchema = lazyZodSchema(() => z.enum([
@@ -330,7 +332,7 @@ function validateVoiceJsonBounds(value: unknown, context: z.core.$RefinementCtx)
   }
 }
 
-export const VoiceProviderSettingFieldSchema = lazyZodSchema(() => PluginSettingFieldV2Schema.check(z.superRefine((field, context) => {
+export const VoiceProviderSettingFieldSchema: typeof PluginSettingFieldV2Schema = lazyZodSchema(() => PluginSettingFieldV2Schema.check(z.superRefine((field, context) => {
   if (field.secret === true || field.availability !== undefined || field.analytics !== undefined) {
     context.addIssue({ code: 'custom', message: 'Voice settings are bounded non-secret fields without gates or analytics.' });
   }
@@ -421,7 +423,7 @@ export const VoiceProviderSettingFieldSchema = lazyZodSchema(() => PluginSetting
 })));
 export type VoiceProviderSettingField = z.infer<typeof VoiceProviderSettingFieldSchema>;
 
-const VoiceProviderSettingsPresentationTextSchema = PluginLocalizedStringV2Schema;
+const VoiceProviderSettingsPresentationTextSchema = lazyZodSchema(() => PluginLocalizedStringV2Schema);
 export const VoiceProviderSettingsPresentationPathSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256), z.refine((value) => {
   const segments = value.split('.');
   return segments.length <= 12 && segments.every((segment) => (
@@ -481,6 +483,7 @@ const VoiceProviderSettingsPresentationSubfieldSchema = lazyZodSchema(() => z.st
   reset: z.optional(z.number()),
   integer: z.optional(z.boolean()),
   nullable: z.optional(z.boolean()),
+  numberDisplay: z.optional(SettingNumberDisplayV1Schema),
   requiresOptIn: z.optional(z.boolean()),
 }));
 
@@ -493,6 +496,7 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
     'number',
     'model',
     'voice_catalog',
+    'provider_connection',
     'instructions',
     'segmented',
     'range',
@@ -513,6 +517,7 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
   options: z.optional(z.array(VoiceProviderSettingsPresentationOptionSchema).check(z.maxLength(64))),
   supportedModelIds: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(512))).check(z.maxLength(64))),
   catalog: z.optional(z.literal('voices')),
+  providerProtocol: z.optional(ProviderWireProtocolSchema),
   valueShape: z.optional(z.enum(['string', 'selection'])),
   customIdAllowed: z.optional(z.boolean()),
   movingAliasRequiresOptIn: z.optional(z.boolean()),
@@ -521,6 +526,7 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
   defaultValue: z.optional(VoiceJsonScalarSchema),
   /** Presentation only; stored and agent-edited numeric values remain unformatted. */
   valueSuffix: z.optional(z.string()),
+  numberDisplay: z.optional(SettingNumberDisplayV1Schema),
   /** The shared numeric field control; its increment is declared, never guessed by the host. */
   numericControl: z.optional(z.literal('stepper')),
   unitKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
@@ -538,6 +544,9 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
   requiresOptIn: z.optional(z.boolean()),
   subfields: z.optional(z.array(VoiceProviderSettingsPresentationSubfieldSchema).check(z.minLength(1), z.maxLength(16))),
 }).check(z.superRefine((field, context) => {
+  if ((field.kind === 'provider_connection') !== (field.providerProtocol !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['providerProtocol'], message: 'A Provider connection field declares the endpoint protocol it accepts.' });
+  }
   if (field.numericControl !== undefined && (field.kind !== 'number' || field.step === undefined)) {
     context.addIssue({ code: 'custom', path: ['numericControl'], message: 'Voice steppers require a numeric field and an explicit positive step.' });
   }
@@ -578,7 +587,7 @@ export function resolveVoiceProviderLanguagePreference(preference: string | null
 
 export const VoiceProviderSettingsPresentationSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('voice.provider-settings.v1'),
-  modes: uniqueBoundedArray(z.enum(['byo', 'happier']), 1, 2, 'Voice settings presentation modes'),
+  modes: uniqueBoundedArray(z.enum(['byo', 'happier', 'custom']), 1, 3, 'Voice settings presentation modes'),
   titleKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
   footerKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
   language: z.optional(z.discriminatedUnion('kind', [
@@ -596,6 +605,8 @@ export const VoiceProviderSettingsPresentationSchema = lazyZodSchema(() => z.str
     titleKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
     promptTitleKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
     promptBodyKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
+    /** Short steps to create the key; the Connect sheet links the first to `links.apiKeys`. */
+    checklist: z.optional(z.array(VoiceProviderSettingsPresentationTextSchema).check(z.maxLength(8))),
   }),
   links: z.strictObject({
     account: z.optional(z.string().check(z.url(), z.maxLength(2_048))),
@@ -792,38 +803,18 @@ export type VoiceSpeechProviderLimits = z.infer<typeof VoiceSpeechProviderLimits
 /** One public speech-response ceiling shared by provider declarations and daemon transfer/wire admission. */
 export const VOICE_SPEECH_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 
-/**
- * Provider evidence that effectful Voice tools can be retried/redelivered without
- * executing their semantic effect more than once. `stable_ids` requires a
- * provider-stable tool-call identity and retained result delivery.
- */
-export const VoiceConversationToolEffectCallsSchema = lazyZodSchema(() => z.enum(['none', 'stable_ids']));
-export type VoiceConversationToolEffectCalls = z.infer<
-  typeof VoiceConversationToolEffectCallsSchema
->;
-
-export const VoiceConversationToolCapabilitiesSchema = lazyZodSchema(() => z.strictObject({
-  effectCalls: z._default(VoiceConversationToolEffectCallsSchema, 'none'),
-}));
-export type VoiceConversationToolCapabilities = z.infer<
-  typeof VoiceConversationToolCapabilitiesSchema
->;
-
 export const VoiceConversationCapabilitiesSchema = lazyZodSchema(() => z.strictObject({
   turn: z.strictObject({
     cancelResponse: z.boolean(),
     bargeIn: z.boolean(),
     clearInput: z.optional(z.boolean()),
-    resumption: z.optional(z.enum(['none', 'resume'])),
-    replay: z.optional(z.enum(['none', 'stable_ids'])),
     exactMessage: z.optional(z.boolean()),
     interruptionPolicy: z.optional(z.enum(['disabled', 'client_two_stage', 'provider_immediate'])),
   }),
-  tools: z._default(VoiceConversationToolCapabilitiesSchema, { effectCalls: 'none' }),
 }));
 export type VoiceConversationCapabilities = z.infer<typeof VoiceConversationCapabilitiesSchema>;
 
-const VoiceAgentRuntimeVersionSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(64), z.refine((value) => value.trim() === value && semver.valid(value) === value, 'Voice Agent runtime versions must be exact canonical semver versions.')));
+const VoiceAgentRuntimeVersionSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(64), z.refine((value) => value.trim() === value && semverValid(value) === value, 'Voice Agent runtime versions must be exact canonical semver versions.')));
 
 const VoiceConversationProviderContributionSchema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
@@ -1100,6 +1091,48 @@ export function resolveVoiceCredentialOperationAuthorization(input: Readonly<{
     : null;
 }
 
+/** Existing grant-review tuples for mediated Saved Secret recipients; no raw disclosure authority. */
+export function resolveVoiceCredentialMediatedGrantDeclarationsV1(input: Readonly<{
+  pluginId: string;
+  contribution: VoiceProviderContribution;
+  realm?: VoiceRawCredentialGrantDeclaration['realm'];
+  phase?: VoiceCredentialAccessPhase;
+  operationId?: string;
+  existingGrants?: readonly VoiceRawCredentialGrantDeclaration[];
+}>): readonly VoiceRawCredentialGrantDeclaration[] {
+  const contribution = input.contribution;
+  const declaredRealms: readonly VoiceRawCredentialGrantDeclaration['realm'][] = contribution.kind === 'speech'
+    ? ['daemon'] : contribution.platforms;
+  const realms = input.realm === undefined ? declaredRealms : declaredRealms.filter(realm => realm === input.realm);
+  const grants = new Map<string, VoiceRawCredentialGrantDeclaration>();
+  for (const grant of input.existingGrants ?? []) {
+    if ((input.realm === undefined || grant.realm === input.realm)
+      && (input.phase === undefined || grant.phase === input.phase)) {
+      grants.set(canonicalVoiceRawCredentialGrantUniquenessKey(grant), grant);
+    }
+  }
+  for (const source of contribution.credentials?.sources ?? []) {
+    if (source.kind !== 'savedSecret') continue;
+    for (const projection of source.operationProjections ?? []) {
+      if (projection.kind !== 'recipientCredential'
+        || input.phase !== undefined && projection.phase !== input.phase
+        || input.operationId !== undefined && projection.operation !== input.operationId) continue;
+      if (!resolveVoiceCredentialOperationAuthorization({ pluginId: input.pluginId,
+        contributionId: contribution.id, contribution, selectedSource: { kind: 'savedSecret' },
+        phase: projection.phase, operationId: projection.operation })) continue;
+      const operation = contribution.credentials?.hostMediated?.operations.find(candidate => candidate.id === projection.operation);
+      if (!operation) continue;
+      for (const realm of realms) {
+        const grant: VoiceRawCredentialGrantDeclaration = { realm, phase: projection.phase,
+          request: { kind: 'httpHeaders', origin: operation.request.origin,
+            headerNames: [operation.request.credential.name] } };
+        grants.set(canonicalVoiceRawCredentialGrantUniquenessKey(grant), grant);
+      }
+    }
+  }
+  return [...grants.values()];
+}
+
 export type VoiceSpeechSettingsSnapshot = Readonly<
   Record<string, VoiceProviderSettingsJsonValueV1>
 >;
@@ -1327,7 +1360,7 @@ export function deriveVoiceCredentialBindingIdentityV1(input: Readonly<{
   });
 }
 
-export const VoiceProviderAccountOperationKindV1Schema = PluginContributionLocalIdSchema;
+export const VoiceProviderAccountOperationKindV1Schema = lazyDefinition(() => PluginContributionLocalIdSchema);
 
 export type VoiceProviderAccountOperationKindV1 = z.infer<
   typeof VoiceProviderAccountOperationKindV1Schema

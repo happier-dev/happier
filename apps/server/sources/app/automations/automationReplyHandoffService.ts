@@ -1,21 +1,26 @@
-import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1, sameAutomationAccountCurrentnessWitnessV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { AutomationReplyHandoffSettlementV1Schema, type AutomationReplyHandoffSettlementV1 } from '@happier-dev/protocol/automations/event';
-import { MAX_AUTOMATION_SOURCE_RETRY_AFTER_MS } from '@happier-dev/protocol/automations/result-delivery';
+import { decodeStoredText } from '@/storage/storedContent';
+import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE, AutomationReplyHandoffSettlementV1Schema, type AutomationReplyHandoffBlockedCodeV1, type AutomationReplyHandoffSettlementV1 } from '@happier-dev/protocol/automations/event';
 import { nextAutomationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
 import { type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { Prisma } from "@prisma/client";
 
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     acquireAccountEncryptionTransitionFenceInTx,
 } from "@/app/encryption/accountEncryptionTransition";
-import { afterTx, inTx, transactionResult, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { db } from "@/storage/db";
 
 import { resolveClaimLeaseExpiresAt } from "./automationClaimService";
-import { emitAutomationRunUpdated } from "./automationChangePublisher";
+import { emitAutomationRunUpdated, markAutomationRunSummariesChangedTx, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
+import { publishManagedReplyHandoffWakeInTx } from "@/app/machines/managed/managedWake";
+import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { serializeMachinePresence } from "@/app/machines/machineSerialization";
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
     automationAccountCurrentnessSelect,
-    captureAutomationAccountCurrentnessAfterPublication,
     deriveAutomationAccountCurrentnessWitness,
 } from "./automationAccountCurrentness";
 import {
@@ -27,14 +32,8 @@ import { decodeAutomationRunCause, isAutomationCauseRow } from "./automationRunC
 import type { AutomationRunItem } from "./automationTypes";
 
 export const DEFAULT_AUTOMATION_REPLY_HANDOFF_LEASE_DURATION_MS = 30_000;
-/**
- * Base durable retry cadence when a retrying daemon or Action does not supply
- * a positive timing hint: the first retry waits this long and each later
- * hint-less retry doubles it, capped by the Protocol-owned 24-hour maximum
- * (`MAX_AUTOMATION_SOURCE_RETRY_AFTER_MS`). The Protocol schema remains the
- * upper-bound owner for supplied hints.
- */
-export const DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS = 10_000;
+/** Aligned with the canonical 12-attempt delivery retry boundary (plugins/webhooks/retryPolicy.ts). */
+export const MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS = 12;
 
 export type AutomationReplyHandoffClaim = Readonly<{
     accountId: string;
@@ -67,6 +66,7 @@ const automationReplyHandoffCandidateSelect = {
     automationId: true,
     state: true,
     resultEnvelope: true,
+    resultEnvelopeBytes: true,
     replyContextEnvelope: true,
     replyHandoffActionPluginId: true,
     replyHandoffActionLocalId: true,
@@ -115,32 +115,11 @@ function isRetryOutcomeWithoutHint(value: unknown): value is Readonly<{ kind: "r
 }
 
 function normalizeAutomationReplyHandoffRetryOutcome(value: unknown): unknown {
-    // Zero is the settlement schema's "no cadence preference" hint: the wake
-    // is derived from the persisted attempt instead of being honored.
+    // Zero means no external deadline; retain the current claim's existing
+    // recovery boundary rather than inventing an attempt-derived cadence.
     return isRetryOutcomeWithoutHint(value)
         ? { kind: "retry", retryAfterMs: 0 }
         : value;
-}
-
-/**
- * Resolves the durable wake for one retry settlement. A positive supplied
- * hint is the provider's explicit cadence and is honored up to the same
- * Protocol-owned 24-hour maximum the settlement schema enforces. Without a
- * hint, each persisted attempt doubles the default cadence so an unreachable
- * target is not re-attempted every few seconds forever while the same handoff
- * stays open until it is accepted, suppressed, or blocked.
- */
-function resolveAutomationReplyHandoffRetryDelayMs(input: Readonly<{
-    /** Persisted `replyHandoffAttempt` of the delivery that just failed. */
-    attempt: number;
-    retryAfterMs: number;
-}>): number {
-    if (input.retryAfterMs > 0) {
-        return Math.min(input.retryAfterMs, MAX_AUTOMATION_SOURCE_RETRY_AFTER_MS);
-    }
-    const derivedDelayMs = DEFAULT_AUTOMATION_REPLY_HANDOFF_RETRY_AFTER_MS
-        * 2 ** Math.max(0, input.attempt - 1);
-    return Math.min(derivedDelayMs, MAX_AUTOMATION_SOURCE_RETRY_AFTER_MS);
 }
 
 function handoffCandidateWhere(candidate: AutomationReplyHandoffCandidate): Prisma.AutomationRunWhereInput {
@@ -152,6 +131,7 @@ function handoffCandidateWhere(candidate: AutomationReplyHandoffCandidate): Pris
         state: "succeeded",
         causeKind: "conversation",
         resultEnvelope: candidate.resultEnvelope,
+        resultEnvelopeBytes: candidate.resultEnvelopeBytes,
         replyContextEnvelope: candidate.replyContextEnvelope,
         replyHandoffActionPluginId: candidate.replyHandoffActionPluginId,
         replyHandoffActionLocalId: candidate.replyHandoffActionLocalId,
@@ -175,7 +155,7 @@ function hasClaimedFrozenIdentity(
         && candidate.id === claim.runId
         && candidate.replyHandoffId === claim.handoffId
         && candidate.occurrenceKey === claim.occurrenceKey
-        && candidate.resultEnvelope === claim.resultEnvelope
+        && decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes) === claim.resultEnvelope
         && candidate.replyContextEnvelope === claim.replyContextEnvelope
         && candidate.replyHandoffActionPluginId === claim.target.actionPluginId
         && candidate.replyHandoffActionLocalId === claim.target.actionLocalId
@@ -191,31 +171,8 @@ function isClaimCurrent(
 ): boolean {
     const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
     return currentness !== null
-        && sameAutomationAccountCurrentnessWitnessV1(claim.accountCurrentness, currentness)
+        && sameAutomationAccountContentIdentityV1(claim.accountCurrentness, currentness)
         && hasClaimedFrozenIdentity(candidate, claim);
-}
-
-/**
- * A successful custody Action may advance the Account-wide change cursor by
- * writing the custody row it was asked to create. Settlement may consume that
- * post-effect content identity when the Run/target bytes are unchanged and the
- * Account still uses the same content mode/key. Account.seq may advance again
- * before settlement without invalidating the already-created custody. This is not redispatch
- * authority: claim and pre-effect opening continue to require the exact
- * witness, while encryption movement still requeues transformed bytes.
- */
-function isClaimPostEffectSuccessorCurrent(input: Readonly<{
-    candidate: AutomationReplyHandoffCandidate;
-    claim: AutomationReplyHandoffClaim;
-    suppliedCurrentness: AutomationAccountCurrentnessWitnessV1 | undefined;
-}>): boolean {
-    if (!input.suppliedCurrentness || !hasClaimedFrozenIdentity(input.candidate, input.claim)) {
-        return false;
-    }
-    const currentness = deriveAutomationAccountCurrentnessWitness(input.candidate.account);
-    return currentness !== null
-        && sameAutomationAccountContentIdentityV1(input.claim.accountCurrentness, currentness)
-        && sameAutomationAccountContentIdentityV1(input.suppliedCurrentness, currentness);
 }
 
 function isDispatchableCandidate(
@@ -229,7 +186,7 @@ function isDispatchableCandidate(
     const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
     if (!currentness) return false;
     return classifyAutomationReplyHandoffDispatchability({
-        facts: candidate,
+        facts: { ...candidate, resultEnvelope: decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes) },
         mode: currentness.mode,
     }) === "dispatchable";
 }
@@ -254,8 +211,8 @@ function openReplyHandoffWhere(): Prisma.AutomationRunWhereInput {
     };
 }
 
-async function findReplyHandoffDiscoveryPageTx(params: Readonly<{
-    tx: Tx;
+async function findReplyHandoffDiscoveryPage(params: Readonly<{
+    reader: Pick<Tx, "automationRun">;
     where: Prisma.AutomationRunWhereInput;
     after?: Readonly<{
         dueAt: Date;
@@ -284,7 +241,7 @@ async function findReplyHandoffDiscoveryPageTx(params: Readonly<{
             ],
         }
         : params.where;
-    const candidates = await params.tx.automationRun.findMany({
+    const candidates = await params.reader.automationRun.findMany({
         where,
         orderBy: [{ replyHandoffDueAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         take: AUTOMATION_REPLY_HANDOFF_DISCOVERY_PAGE_SIZE,
@@ -298,13 +255,13 @@ async function findReplyHandoffDiscoveryPageTx(params: Readonly<{
  * unresolved Accounts. The selected candidate is revalidated with the
  * canonical transition fence before its opaque payload is read or mutated.
  */
-async function findFirstReadReadyAccountHandoffDiscoveryTx(params: Readonly<{
-    tx: Tx;
+async function findFirstReadReadyAccountHandoffDiscovery(params: Readonly<{
+    reader: Pick<Tx, "automationRun">;
     where: Prisma.AutomationRunWhereInput;
 }>): Promise<AutomationReplyHandoffDiscoveryCandidate | null> {
     let after: Readonly<{ dueAt: Date; createdAt: Date; id: string }> | undefined;
     while (true) {
-        const candidates = await findReplyHandoffDiscoveryPageTx({ ...params, after });
+        const candidates = await findReplyHandoffDiscoveryPage({ ...params, after });
         if (candidates.length === 0) return null;
 
         for (const candidate of candidates) {
@@ -341,17 +298,19 @@ async function fetchAutomationRunItemTx(
         where: { id: runId },
         select: automationRunItemSelect,
     });
-    return run as AutomationRunItem | null;
+    if (!run) return null;
+    const { resultEnvelopeBytes, ...value } = run;
+    return { ...value, resultEnvelope: decodeStoredText(run.resultEnvelope, resultEnvelopeBytes) } as AutomationRunItem;
 }
 
 async function publishAutomationRunMutationTx(
     tx: Tx,
     run: AutomationRunItem,
 ): Promise<void> {
-    const cursor = await markAccountChanged(tx, {
+    const cursor = await markAutomationRunSummaryChangedTx(tx, {
         accountId: run.accountId,
-        kind: "automation",
-        entityId: run.automationId,
+        automationId: run.automationId,
+        runId: run.id,
     });
     afterTx(tx, () => {
         emitAutomationRunUpdated({ accountId: run.accountId, run, cursor: cursor.resolveCursor() });
@@ -405,10 +364,10 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
         ))
         .map((candidate) => candidate.id);
 
-    if (suppressIds.length > 0) {
+    for (const idsChunk of portableQueryChunks({ values: suppressIds, bindingsPerValue: 1 })) {
         await params.tx.automationRun.updateMany({
             where: {
-                id: { in: suppressIds },
+                id: { in: [...idsChunk] },
                 accountId: params.accountId,
                 state: "succeeded",
                 causeKind: "conversation",
@@ -424,10 +383,10 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
             },
         });
     }
-    if (blockIds.length > 0) {
+    for (const idsChunk of portableQueryChunks({ values: blockIds, bindingsPerValue: 1 })) {
         await params.tx.automationRun.updateMany({
             where: {
-                id: { in: blockIds },
+                id: { in: [...idsChunk] },
                 accountId: params.accountId,
                 state: "succeeded",
                 causeKind: "conversation",
@@ -446,15 +405,66 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
         });
     }
 
-    for (const candidate of candidates) {
-        const run = await fetchAutomationRunItemTx(params.tx, candidate.id);
-        if (
-            run
-            && (run.replyHandoffState === "suppressed" || run.replyHandoffState === "blocked")
-        ) {
-            await publishAutomationRunMutationTx(params.tx, run);
+    const settledRuns: AutomationRunItem[] = [];
+    for (const idsChunk of portableQueryChunks({ values: candidates.map((candidate) => candidate.id), bindingsPerValue: 1 })) {
+        const rows = await params.tx.automationRun.findMany({
+            where: {
+                id: { in: [...idsChunk] },
+                replyHandoffState: { in: ["suppressed", "blocked"] },
+            },
+            select: automationRunItemSelect,
+        });
+        for (const row of rows) {
+            const { resultEnvelopeBytes, ...value } = row;
+            settledRuns.push({
+                ...value,
+                resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes),
+            } as AutomationRunItem);
         }
     }
+    if (settledRuns.length === 0) return;
+
+    const blockedEventData = settledRuns
+        .filter((run) => run.replyHandoffState === "blocked")
+        .map((run) => ({
+            runId: run.id,
+            ts: now,
+            type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE,
+            payload: { errorCode: "targetUnavailable" satisfies AutomationReplyHandoffBlockedCodeV1 },
+        }));
+    if (blockedEventData.length > 0) {
+        await params.tx.automationRunEvent.createMany({ data: blockedEventData });
+    }
+
+    const publications = await markAutomationRunSummariesChangedTx(params.tx, {
+        accountId: params.accountId,
+        runs: settledRuns.map((run) => ({
+            automationId: run.automationId,
+            runId: run.id,
+        })),
+    });
+    afterTx(params.tx, () => {
+        for (const run of settledRuns) {
+            const publication = publications.get(run.id);
+            if (!publication) continue;
+            emitAutomationRunUpdated({
+                accountId: run.accountId,
+                run,
+                cursor: publication.resolveCursor(),
+            });
+        }
+    });
+}
+
+async function recordBlockedHandoffTx(
+    tx: Tx,
+    runId: string,
+    now: Date,
+    errorCode: AutomationReplyHandoffBlockedCodeV1,
+): Promise<void> {
+    await tx.automationRunEvent.create({
+        data: { runId, ts: now, type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE, payload: { errorCode } },
+    });
 }
 
 async function blockInvalidCandidateTx(
@@ -472,6 +482,7 @@ async function blockInvalidCandidateTx(
         },
     });
     if (blocked.count !== 1) return;
+    await recordBlockedHandoffTx(tx, candidate.id, now, "immutableHandoffInvalid");
 
     const run = await fetchAutomationRunItemTx(tx, candidate.id);
     if (run) await publishAutomationRunMutationTx(tx, run);
@@ -485,13 +496,15 @@ async function blockInvalidCandidateTx(
 export async function claimNextAutomationReplyHandoff(params: Readonly<{
     now: Date;
     leaseDurationMs?: number;
+    /** One traversal's due work; leases still use the actual claim time. */
+    dueThrough?: Date;
 }>): Promise<AutomationReplyHandoffClaim | null> {
     if (!isValidDate(params.now)) return null;
 
     return await inTx(async (tx) => {
-        const initialCandidate = await findFirstReadReadyAccountHandoffDiscoveryTx({
-            tx,
-            where: dueReplyHandoffWhere(params.now),
+        const initialCandidate = await findFirstReadReadyAccountHandoffDiscovery({
+            reader: tx,
+            where: dueReplyHandoffWhere(params.dueThrough ?? params.now),
         });
         if (!initialCandidate) return null;
 
@@ -544,11 +557,8 @@ export async function claimNextAutomationReplyHandoff(params: Readonly<{
         ) {
             return null;
         }
-        // Publishing the claimed Run advances Account.seq for the account
-        // change cursor. Return the post-publication witness—the value a
-        // daemon will read from the canonical currentness endpoint—not the
-        // pre-claim sequence that this transaction intentionally advanced.
-        const terminalCurrentness = captureAutomationAccountCurrentnessAfterPublication(tx, candidate.accountId);
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
+        if (!accountCurrentness) return null;
         const claim = {
             accountId: candidate.accountId,
             automationId: candidate.automationId,
@@ -559,7 +569,7 @@ export async function claimNextAutomationReplyHandoff(params: Readonly<{
             attempt: candidate.replyHandoffAttempt + 1,
             runRevision: candidate.revision + 1,
             recipeKind: candidate.workflowCustodyState !== null ? "workflow-v2" as const : "legacy" as const,
-            resultEnvelope: candidate.resultEnvelope,
+            resultEnvelope: decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes),
             replyContextEnvelope: candidate.replyContextEnvelope,
             target: {
                 actionPluginId: candidate.replyHandoffActionPluginId,
@@ -569,24 +579,21 @@ export async function claimNextAutomationReplyHandoff(params: Readonly<{
                 materializationId: candidate.replyHandoffTargetMaterializationId,
             },
         } satisfies Omit<AutomationReplyHandoffClaim, "accountCurrentness">;
-        return transactionResult(() => {
-            const accountCurrentness = terminalCurrentness.resolveResult();
-            return accountCurrentness ? { ...claim, accountCurrentness } : null;
-        });
+        return { ...claim, accountCurrentness };
     }, { transactionClass: "automation-reply-handoff-claim" });
 }
 
 /** Returns the next durable wake, including recovery of an expired handoff lease. */
-export async function findNextAutomationReplyHandoffDueAt(_params: Readonly<{
-    now: Date;
-}>): Promise<Date | null> {
-    return await inTx(async (tx) => {
-        const next = await findFirstReadReadyAccountHandoffDiscoveryTx({
-            tx,
-            where: openReplyHandoffWhere(),
-        });
-        return next?.replyHandoffDueAt ?? null;
-    }, { transactionClass: "automation-reply-handoff-next-due" });
+export async function findNextAutomationReplyHandoffDueAt(): Promise<Date | null> {
+    // Scheduling reads only ordering/currentness metadata. The claim still
+    // acquires its transition fence and re-reads the due candidate inTx.
+    const next = await findFirstReadReadyAccountHandoffDiscovery({
+        reader: db,
+        where: {
+            ...openReplyHandoffWhere(),
+        },
+    });
+    return next?.replyHandoffDueAt ?? null;
 }
 
 /**
@@ -631,7 +638,7 @@ export async function retryBlockedAutomationReplyHandoff(params: Readonly<{
         const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
         if (!currentness) return null;
         if (classifyAutomationReplyHandoffDispatchability({
-            facts: candidate,
+            facts: { ...candidate, resultEnvelope: decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes) },
             mode: currentness.mode,
         }) !== "dispatchable") {
             return null;
@@ -808,6 +815,48 @@ async function rereadAndRequeueStaleClaimTx(params: Readonly<{
     });
 }
 
+function isParkOfflineOutcome(value: unknown): value is Readonly<{ kind: "parkOffline" }> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const record = value as Readonly<Record<string, unknown>>;
+    return Object.keys(record).length === 1 && record.kind === "parkOffline";
+}
+
+/**
+ * Re-arms reply handoffs parked while their target Machine was offline.
+ * Called from the canonical non-continuing machine-online hook; zero idle work.
+ */
+export async function rearmParkedAutomationReplyHandoffsForMachine(params: Readonly<{
+    accountId: string;
+    machineId: string;
+    installationId: string;
+    now?: Date;
+}>): Promise<number> {
+    const now = params.now ?? new Date();
+    if (!isValidDate(now)) return 0;
+    return await inTx(async (tx) => {
+        const updated = await tx.automationRun.updateMany({
+            where: {
+                accountId: params.accountId,
+                state: "succeeded",
+                causeKind: "conversation",
+                replyHandoffTargetMachineId: params.machineId,
+                replyHandoffTargetMachineInstallationId: params.installationId,
+                replyHandoffState: "ready",
+                replyHandoffDueAt: null,
+            },
+            data: {
+                replyHandoffDueAt: now,
+                revision: { increment: 1 },
+                updatedAt: now,
+            },
+        });
+        if (updated.count > 0) {
+            afterTx(tx, emitAutomationReplyHandoffWake);
+        }
+        return updated.count;
+    }, { transactionClass: "automation-reply-handoff-rearm" });
+}
+
 /**
  * Fences settlement by the claim-time Account witness and Run revision. A
  * response for transformed/rekeyed bytes is returned to the one durable
@@ -820,19 +869,20 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
     accountCurrentness?: unknown;
 }>): Promise<Readonly<{ applied: boolean }>> {
     if (!isValidDate(params.now)) return { applied: false };
-    const outcome = AutomationReplyHandoffSettlementV1Schema.safeParse(
-        normalizeAutomationReplyHandoffRetryOutcome(params.outcome),
-    );
-    if (!outcome.success) return { applied: false };
+    const parkOffline = isParkOfflineOutcome(params.outcome);
+    const outcome = parkOffline
+        ? null
+        : AutomationReplyHandoffSettlementV1Schema.safeParse(
+            normalizeAutomationReplyHandoffRetryOutcome(params.outcome),
+        );
+    if (!parkOffline && (!outcome || !outcome.success)) return { applied: false };
     const suppliedCurrentness = params.accountCurrentness === undefined
         ? undefined
         : AutomationAccountCurrentnessWitnessV1Schema.safeParse(params.accountCurrentness);
     if (suppliedCurrentness && !suppliedCurrentness.success) return { applied: false };
-    // `accepted`/`suppressed` are the only outcomes Channels can return after
-    // it has taken or refused custody, so they are also the only ones that may
-    // consume the post-effect content-identity fence below.
-    const settledExternalCustody = outcome.data.kind === "accepted"
-        || outcome.data.kind === "suppressed";
+    // A settled custody report must name the content identity it consumed.
+    const settledExternalCustody = !parkOffline && outcome !== null && outcome.success
+        && (outcome.data.kind === "accepted" || outcome.data.kind === "suppressed");
     if (settledExternalCustody && suppliedCurrentness === undefined) {
         return { applied: false };
     }
@@ -859,15 +909,7 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         const suppliedWitness = suppliedCurrentness?.success
             ? suppliedCurrentness.data
             : undefined;
-        const postEffectSuccessorCurrent = isClaimPostEffectSuccessorCurrent({
-            candidate,
-            claim: params.claim,
-            suppliedCurrentness: suppliedWitness,
-        });
-        if (
-            !isClaimCurrent(candidate, params.claim)
-            && !postEffectSuccessorCurrent
-        ) {
+        if (!isClaimCurrent(candidate, params.claim)) {
             return await returnStaleClaimToReadyTx({
                 tx,
                 candidate,
@@ -877,46 +919,95 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
         if (!currentness) return { applied: false };
-        if (outcome.data.kind === "staleClaim") {
+        if (!parkOffline && outcome !== null && outcome.success && outcome.data.kind === "staleClaim") {
             // The daemon may only make this claim when its fresh witness or
             // the server's later reread proves it. A fabricated stale result
             // cannot reopen an otherwise current lease.
             return { applied: false };
         }
         if (
-            suppliedCurrentness !== undefined
-            && (
-                !suppliedCurrentness.success
-                || !currentness
-                || (
-                    !sameAutomationAccountCurrentnessWitnessV1(suppliedCurrentness.data, currentness)
-                    // Custody settled before a later unrelated Account write.
-                    // The daemon's sequence may be older, but the same mode/key
-                    // plus the unchanged frozen handoff still proves the exact
-                    // content authority under which the effect settled.
-                    && !(settledExternalCustody && postEffectSuccessorCurrent)
-                )
-            )
+            suppliedWitness !== undefined
+            && !sameAutomationAccountContentIdentityV1(suppliedWitness, currentness)
         ) {
             return { applied: false };
         }
 
         let data: Prisma.AutomationRunUpdateManyMutationInput;
-        if (isTerminalSettlement(outcome.data)) {
+        let parkedOffline = false;
+        let blockedCodeToRecord: AutomationReplyHandoffBlockedCodeV1 | undefined;
+        if (parkOffline) {
+            const targetMachine = candidate.replyHandoffTargetMachineId
+                ? await tx.machine.findUnique({
+                    where: { id: candidate.replyHandoffTargetMachineId },
+                    select: {
+                        active: true,
+                        lastActiveAt: true,
+                        installationId: true,
+                        revokedAt: true,
+                        replacedByMachineId: true,
+                    },
+                })
+                : null;
+            if (
+                !targetMachine
+                || classifyMachineAvailabilityState(targetMachine) !== "available"
+                || targetMachine.installationId !== candidate.replyHandoffTargetMachineInstallationId
+            ) {
+                // Target Machine is permanently unavailable or replaced; settle to blocked
+                // instead of parking forever.
+                blockedCodeToRecord = !targetMachine || classifyMachineAvailabilityState(targetMachine) !== "available"
+                    ? "targetUnavailable"
+                    : "targetMismatch";
+                data = {
+                    replyHandoffState: "blocked",
+                    replyHandoffDueAt: null,
+                    updatedAt: params.now,
+                };
+            } else if (isMachineReachableV1({ machine: serializeMachinePresence(targetMachine), nowMs: params.now.getTime() })) {
+                // Target Machine is already online (either reconnected mid-dispatch or returned
+                // transient targetUnavailable while online). Keep armed at lease boundary so
+                // the handoff is never stranded waiting for a reconnect that already happened.
+                data = {
+                    replyHandoffState: "ready",
+                    replyHandoffDueAt: candidate.replyHandoffDueAt,
+                    updatedAt: params.now,
+                };
+            } else {
+                parkedOffline = true;
+                data = {
+                    replyHandoffState: "ready",
+                    replyHandoffDueAt: null,
+                    updatedAt: params.now,
+                };
+            }
+        } else if (outcome !== null && outcome.success && isTerminalSettlement(outcome.data)) {
+            if (outcome.data.kind === "blocked" && outcome.data.code !== undefined) {
+                blockedCodeToRecord = outcome.data.code;
+            }
             data = {
                 replyHandoffState: outcome.data.kind,
                 replyHandoffDueAt: null,
                 updatedAt: params.now,
             };
+        } else if (params.claim.attempt >= MAX_AUTOMATION_REPLY_HANDOFF_ATTEMPTS) {
+            blockedCodeToRecord = "retryExhausted";
+            data = {
+                replyHandoffState: "blocked",
+                replyHandoffDueAt: null,
+                updatedAt: params.now,
+            };
         } else {
+            const retryAfterMs = outcome !== null && outcome.success && outcome.data.kind === "retry"
+                ? outcome.data.retryAfterMs
+                : 0;
             data = {
                 replyHandoffState: "ready",
-                replyHandoffDueAt: new Date(
-                    params.now.getTime() + resolveAutomationReplyHandoffRetryDelayMs({
-                        attempt: candidate.replyHandoffAttempt,
-                        retryAfterMs: outcome.data.retryAfterMs,
-                    }),
-                ),
+                // The strict external settlement schema owns positive hints.
+                // Without one, this exact lease expiry is already persisted;
+                // it is a recovery boundary, not a new cooldown or active lease.
+                replyHandoffDueAt: retryAfterMs > 0
+                    ? new Date(params.now.getTime() + retryAfterMs)
+                    : candidate.replyHandoffDueAt,
                 updatedAt: params.now,
             };
         }
@@ -946,6 +1037,18 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             });
         }
 
+        if (parkedOffline) {
+            await publishManagedReplyHandoffWakeInTx(tx, {
+                accountId: candidate.accountId,
+                machineId: params.claim.target.machineId,
+                runId: candidate.id,
+                handoffId: params.claim.handoffId,
+                revision: candidate.revision + 1,
+            });
+        }
+        if (blockedCodeToRecord !== undefined) {
+            await recordBlockedHandoffTx(tx, candidate.id, params.now, blockedCodeToRecord);
+        }
         const run = await fetchAutomationRunItemTx(tx, candidate.id);
         if (!run) return { applied: false };
         await publishAutomationRunMutationTx(tx, run);

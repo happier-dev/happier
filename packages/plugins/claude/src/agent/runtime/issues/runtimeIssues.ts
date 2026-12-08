@@ -1,5 +1,8 @@
 import { z } from 'zod/mini';
+import { SessionRuntimeFailureCauseV1Schema, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { ClaudeSessionRuntimeUsageLimitDetailsSchema, ClaudeSessionRuntimeTemporaryThrottleDetailsSchema } from './providerFailureDetails.js';
+import { runtimeMeterToQuotaMeter } from '../../auth/services/usage/snapshot.js';
+import { resolveClaudeRuntimeQuotaWindows, type NormalizedClaudeRuntimeRateLimitMeter } from '../../auth/services/runtime/usage.js';
 import { mapClaudeProviderFailureToUsageDetails as mapProviderFailure } from '../../auth/services/runtime/usage.js';
 
 const ClaudeSessionRuntimeIssueSourceSchema = z.enum([
@@ -27,6 +30,7 @@ export const ClaudeSessionRuntimeIssueSchema = z.readonly(z.object({
   agentId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
   agentTurnId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
   sanitizedPreview: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000))),
+  failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
   usageLimit: z.optional(ClaudeSessionRuntimeUsageLimitDetailsSchema),
   temporaryThrottle: z.optional(ClaudeSessionRuntimeTemporaryThrottleDetailsSchema),
   agentProcessExitAfterSwitch: z.optional(z.strictObject({
@@ -57,6 +61,7 @@ export type ClaudeSessionRuntimeIssueInput = Readonly<{
   agentId?: string | null;
   agentTurnId?: string | null;
   sanitizedPreview?: string | null;
+  failureCause?: ClaudeSessionRuntimeIssue['failureCause'] | null;
   usageLimit?: ClaudeSessionRuntimeUsageLimitDetails | null;
   temporaryThrottle?: ClaudeSessionRuntimeTemporaryThrottleDetails | null;
   agentProcessExitAfterSwitch?: ClaudeSessionRuntimeIssue['agentProcessExitAfterSwitch'] | null;
@@ -95,6 +100,7 @@ export function buildClaudeSessionRuntimeIssue(
     ...(agentId === null ? {} : { agentId }),
     ...(agentTurnId === null ? {} : { agentTurnId }),
     ...(sanitizedPreview === null ? {} : { sanitizedPreview }),
+    ...(input.failureCause ? { failureCause: input.failureCause } : {}),
     ...(input.usageLimit ? { usageLimit: input.usageLimit } : {}),
     ...(input.temporaryThrottle ? { temporaryThrottle: input.temporaryThrottle } : {}),
     ...(input.agentProcessExitAfterSwitch
@@ -148,6 +154,7 @@ function buildClaudeIssue(
 ): ClaudeSessionRuntimeIssue {
   return buildClaudeSessionRuntimeIssue({
     ...issue,
+    failureCause: issue.failureCause ?? projectSessionRuntimeFailureCause(evidence, 'turn', 'agent.turn'),
     sanitizedPreview: readPreview(evidence, fallbackMessage),
   });
 }
@@ -156,7 +163,34 @@ export function mapClaudeProviderFailureToUsageDetails(
   evidence: unknown,
 ): ClaudeSessionRuntimeUsageLimitDetails | null {
   const usage = mapProviderFailure(evidence);
-  return usage ? { ...usage, limitCategory: usage.limitCategory ?? 'rate_limit' } : null;
+  return usage;
+}
+
+/** Projects the same request windows as the account snapshot without inventing unknown percentages. */
+export function projectClaudeRuntimeIssueQuotaWindows(
+  issue: ClaudeSessionRuntimeIssue,
+  observedWindows: readonly NormalizedClaudeRuntimeRateLimitMeter[],
+): ClaudeSessionRuntimeIssue {
+  if (!issue.usageLimit) return issue;
+  if (issue.usageLimit.limitCategory === 'rate_limit' && !issue.usageLimit.providerLimitId) {
+    return { ...issue, code: 'claude.provider.rate_limit', source: 'agent_status_error',
+      usageLimit: { ...issue.usageLimit, utilization: null, resetAtMs: null } };
+  }
+  const resolved = resolveClaudeRuntimeQuotaWindows(issue.usageLimit, observedWindows);
+  const allWindows = resolved.windows.map(runtimeMeterToQuotaMeter).flatMap(meter =>
+    typeof meter.remainingPct === 'number' ? [{
+      meterId: meter.meterId,
+      scope: meter.label,
+      remainingPct: meter.remainingPct,
+      ...(typeof meter.resetAtMs === 'number' ? { resetAtMs: meter.resetAtMs } : {}),
+      status: meter.status,
+    }] : []);
+  return { ...issue, usageLimit: {
+    ...issue.usageLimit, utilization: resolved.utilization, resetAtMs: resolved.resetAtMs,
+    ...(resolved.utilization === null ? {} : { effectiveMeterId: resolved.primaryMeterId,
+      effectiveRemainingPct: Math.max(0, Math.min(100, 100 - resolved.utilization)) }),
+    ...(allWindows.length > 0 ? { allWindows } : {}),
+  } };
 }
 
 export function buildClaudeRuntimeIssue(params: Readonly<{
@@ -175,13 +209,13 @@ export function buildClaudeRuntimeIssue(params: Readonly<{
     }, params.evidence, params.fallbackMessage);
   }
   if (usageLimit) {
-    return buildClaudeIssue({
+    return projectClaudeRuntimeIssueQuotaWindows(buildClaudeIssue({
       code: 'claude.usage_limit',
       source: 'usage_limit',
       occurredAt: params.occurredAt,
       agentId: 'claude',
       usageLimit,
-    }, params.evidence, params.fallbackMessage);
+    }, params.evidence, params.fallbackMessage), []);
   }
   return buildClaudeIssue({
     code: 'claude.provider.failure',

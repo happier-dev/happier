@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -12,12 +12,14 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 
 vi.mock('socket.io-client', async importOriginal => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    renderCustomModals: true,
+    settleTransientConfirmations: false,
+}).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -28,6 +30,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 });
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
+const { ModalProvider } = await import('@/modal');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { SessionUsageLimitRecoveryBanner } = await import('@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner');
@@ -38,12 +41,21 @@ const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtim
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
 it('binds the recovery Action to the existing Session RPC adapter for an agent', async () => {
-    await loadSyncSingletonForTests();
+    const bridge = await loadSyncSingletonForTests();
     const home = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries({ ...home, request: createSessionReadBatchFetchBoundary(home.request) });
     const serverId = await home.addHome({ name: 'Recovery port', serverUrl: 'https://recovery-port.test', accountId: 'recovery-account' });
-    const session = createSessionFixture({ id: 'port-session', serverId, active: true, encryptionMode: 'plain' });
+    const machine = createMachineFixture({ id: 'port-machine', activeAt: Date.now() });
+    const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'recovery-account', machine });
+    const session = createSessionFixture({
+        id: 'port-session', serverId, active: true, encryptionMode: 'plain',
+        metadata: { machineId: machine.id, path: '/repo', host: 'Recovery port' },
+    });
     home.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+    home.answer(serverId, '/v1/machines', { body: [machineRow] });
+    home.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
+    storage.getState().applySessions([session]);
+    storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
     const effects: string[] = [];
     let reply: unknown = { ok: true, status: 'waiting', sessionId: session.id };
     installDisconnectedServerSocketBoundary(socket => {
@@ -70,7 +82,7 @@ it('binds the recovery Action to the existing Session RPC adapter for an agent',
         })).toMatchObject({ ok: false, errorCode: 'rate_limited', details: reply });
     } finally {
         await serverScopedRpcSocketPool.stopAll(); resetScopedMachineTransportCacheForTests();
-        installDisconnectedServerSocketBoundary(); await home.reset();
+        installDisconnectedServerSocketBoundary(); await home.reset(); bridge.dispose();
     }
 });
 
@@ -133,49 +145,52 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
             const mounted = useMountedActionExecution({ serverId: account.serverId, accountId: 'recovery-account' });
             const { execute } = mounted;
             ready = mounted.ready;
-            return <SessionUsageLimitRecoveryBanner surfaceFocused testID="recovery" title="Usage limit" body="Waiting"
+            return <SessionUsageLimitRecoveryBanner testID="recovery" title="Usage limit" body="Waiting"
                 actionLabel={label} actionTestID="recovery-action" onActionPress={() => {
                     pending = execute(actionId, { sessionId: session.id, ...args }, { defaultSessionId: session.id }).then(result => { outcome = result; });
                 }} />;
         }
-        const screen = await renderScreen(<Recovery />);
+        const screen = await renderScreen(<ModalProvider><Recovery /></ModalProvider>);
         try {
             await waitForHomeGovernance(() => expect(ready).toBe(true));
             await screen.pressByTestIdAsync('recovery-action');
             await Promise.race([
                 pending!.then(() => { throw new Error(`Recovery settled before approval: ${JSON.stringify(outcome)}`); }),
-                waitForHomeGovernance(() => expect(home.artifacts(serverId).list()).toHaveLength(1)),
+                waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull()),
             ]);
             expect(effects).toEqual([]);
             expect(outcome).toBeUndefined();
-            const artifactId = home.artifacts(serverId).list()[0]!.id;
-            expect(StoredApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(artifactId)!)))
-                .toMatchObject({ status: 'open', actionId, actionArgs: { sessionId: session.id, ...args } });
-            expect(await decideApprovalAsInbox(serverId, artifactId, decision)).toMatchObject({ ok: true });
-            if (decision === 'approve') {
-                expect(StoredApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(artifactId)!)))
-                    .toMatchObject({ status: 'executed', execution: { ok: true } });
-            }
+            expect(home.artifacts(serverId).list()).toEqual([]);
+            await screen.pressByTestIdAsync(decision === 'approve'
+                ? 'actions.confirmation-review.decision-approve' : 'actions.confirmation-review.decision-reject');
             await waitForHomeGovernance(() => expect(outcome).toBeDefined());
             await pending;
+            expect(home.artifacts(serverId).list()).toEqual([]);
             if (decision === 'reject') {
                 expect(effects).toEqual([]);
-                expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+                expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
             } else {
                 expect(outcome).toMatchObject({ ok: true, result: { ok: true, sessionId: session.id, status: 'waiting' } });
                 expect(effects).toEqual([{ method, payload: expect.objectContaining({ sessionId: session.id, ...args }) }]);
                 const agentResult = await createDefaultActionExecutor().execute(actionId, { sessionId: session.id, ...args }, {
                     surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId, defaultSessionId: session.id,
                 });
-                if (actionId === 'session.usageLimit.consumeResetCredit') {
-                    // A host-origin agent has no exact daemon to retain this Session approval.
-                    // The incumbent floor refuses it instead of spending without a human.
-                    expect(agentResult).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
+                if (actionId === 'session.usageLimit.checkNow' || actionId === 'session.usageLimit.consumeResetCredit') {
+                    // Both Actions require Agent approval before the Session RPC is sent.
+                    if (!agentResult.ok) throw new Error(`Recovery approval failed: ${agentResult.errorCode}`);
+                    const receipt = ActionApprovalRequestCreatedResultSchema.parse(agentResult.result);
+                    expect(receipt.actionId).toBe(actionId);
+                    const artifacts = home.artifacts(serverId);
+                    expect(artifacts.list()).toHaveLength(1);
+                    expect(JSON.parse(artifacts.readPlainBody(receipt.artifactId) ?? 'null')).toMatchObject({
+                        actionId,
+                        status: 'open',
+                        executionOriginV1: { surface: 'agent', sessionId: session.id, machineId: machine.id },
+                    });
                     expect(effects).toHaveLength(1);
                     return;
-                } else {
-                    expect(agentResult).toMatchObject({ ok: true, result: { ok: true, status: 'waiting' } });
                 }
+                expect(agentResult).toMatchObject({ ok: true, result: { ok: true, status: 'waiting' } });
                 expect(effects).toEqual(Array.from({ length: 2 }, () => ({ method, payload: expect.objectContaining({ sessionId: session.id, ...args }) })));
             }
         } finally {

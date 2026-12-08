@@ -9,13 +9,15 @@ import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { materializeReviewFindings } from './materializeReviewFindings';
+import { materializeReviewFindings, readExecutionRunWorkflowReviewContext } from './materializeReviewFindings';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { ScmDiffSummaryResultErrorCodeSchema, ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
-import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
+import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
+import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 
 /** One host publisher for retained structured turns, independent of input transport. */
 export async function publishExecutionRunTurn(args: Readonly<{
@@ -24,9 +26,8 @@ export async function publishExecutionRunTurn(args: Readonly<{
   inputIds?: readonly string[];
   rawText: string;
   finishedAtMs: number;
-  diagnostic?: Readonly<{ code: string; message?: string }>;
+  diagnostic?: AgentRuntimeDiagnosticDataV1 | Readonly<{ code: string; message?: string }>;
   started?: boolean;
-  admittedInputId?: string;
   controller: ExecutionRunBackendController;
   controllers: ReadonlyMap<string, unknown>;
   runs: Map<string, ExecutionRunState>;
@@ -42,34 +43,44 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const run = args.runs.get(args.runId);
   const current = () => args.controllers.get(args.runId) === args.controller && !args.controller.cancelled;
   if (!run || run.status !== 'running' || !current()) return false;
+  // The profile can persist its failure reason to saved output and the transcript.
+  const rawText = args.rawText;
+  const source = args.diagnostic;
+  const diagnostic = source && { code: source.code, message: 'severity' in source
+    ? projectExecutionRunError(createExecutionRunDiagnosticError(source, args.finishedAtMs, run.backendId)).message
+    : readExecutionRunErrorMessage(source, source.code) };
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);
   const params = {
     start: { ...run, ...buildExecutionRunProfileStartParams(run) },
     turnId: args.turnId,
-    rawText: args.rawText,
+    rawText,
     finishedAtMs: args.finishedAtMs,
     inputIds: args.inputIds ?? [args.controller.currentInputTurn, args.controller.lastInputTurn]
       .find((turn) => turn?.turnId === args.turnId)?.inputIds,
     ...(run.structuredMeta ? { previousStructuredMeta: run.structuredMeta } : {}),
   };
-  let completion = args.admittedInputId ? await profile.onRetainedInputAdmitted?.({ start: run, localId: args.admittedInputId })
-    : args.started ? await profile.onStarted?.(params) : args.diagnostic
-    ? await profile.onTurnFailed?.({ ...params, diagnostic: args.diagnostic })
+  let completion = args.started ? await profile.onStarted?.(params) : diagnostic
+    ? await profile.onTurnFailed?.({ ...params, diagnostic })
     : await profile.onTurnComplete?.(params);
   if (!completion || !current()) return false;
+  const reviewContext = readExecutionRunWorkflowReviewContext(run, args.controller);
   const projected = await materializeReviewFindings({ run,
     toolResult: { output: completion.toolResultOutput, meta: completion.toolResultMeta },
-    structuredMeta: completion.structuredMeta, expectFindings: !args.started && !args.admittedInputId && (completion.status === 'succeeded'
+    structuredMeta: completion.structuredMeta, expectFindings: !args.started && (completion.status === 'succeeded'
       || completion.structuredMeta?.kind === 'review_findings.v2' || completion.structuredMeta?.kind === 'review_findings.v1'),
     reviewComments: args.reviewComments,
-    workflowRunId: args.controller.workflowRunId ?? args.controller.workflowObservation?.workflowRunId,
-    workflowScope: args.controller.workflowScope,
+    ...reviewContext,
   });
   if (!current()) return false;
   completion = { ...completion, toolResultOutput: projected.toolResult.output,
     toolResultMeta: projected.toolResult.meta, structuredMeta: projected.structuredMeta };
+  if (!args.started && (completion.status === 'succeeded' || completion.status === 'failed')) {
+    await args.reviewComments?.settleRound({ ...run, status: completion.status, finishedAtMs: args.finishedAtMs,
+      summary: completion.summary, latestToolResult: completion.toolResultOutput,
+      ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) }, reviewContext.workflowRequester);
+  }
   if (completion.nextInput && projected.structuredMeta?.kind === 'review_findings.v2') {
     const payload = ReviewFindingsV2Schema.safeParse(projected.structuredMeta.payload);
     const narration = readReviewNarration(completion.nextInput.intentInput);
@@ -90,11 +101,16 @@ export async function publishExecutionRunTurn(args: Readonly<{
       };
     }
   }
-  if (run.sessionId !== null && profile.transcriptMaterialization !== 'none' && completion.transcriptMaterialization !== 'none') {
+  const completedTurn = [args.controller.currentInputTurn, args.controller.lastInputTurn]
+    .find(turn => turn?.turnId === args.turnId);
+  const answerAlreadyCommitted = profile.transcriptMaterialization === 'completion'
+    && completedTurn?.committedResultLocalId !== undefined;
+  if (run.sessionId !== null && profile.transcriptMaterialization !== 'none'
+    && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
     await args.sendAcp(args.parentProvider, {
       type: 'message', message: completion.summary, sidechainId: run.sidechainId,
     }, { meta: {
-      ...(!args.started && !args.admittedInputId ? { runtimeTurnId: args.turnId } : {}),
+      ...(!args.started ? { runtimeTurnId: args.turnId } : {}),
       ...(completion.toolResultMeta ?? {}),
       ...(completion.structuredMeta ? { happier: completion.structuredMeta } : {}),
     } });
@@ -107,12 +123,12 @@ export async function publishExecutionRunTurn(args: Readonly<{
     completion.structuredMeta?.kind === EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
       ? readScmDiffSummaryIntent(completion.toolResultMeta?.scmResultUpdate).status : undefined,
   );
-  const successfulCurrentPublication = !args.started && !args.admittedInputId
+  const successfulCurrentPublication = !args.started
     && completion.structuredMeta !== undefined && !hasPublicationNotice
     && (!projected.materialization || projected.materialization.status === 'materialized');
   const clearPreviousOperationError = successfulCurrentPublication && (latest.error?.code === 'execution_run_send_outcome_unknown'
     || (completion.status === 'succeeded' && completion.structuredMeta?.kind === EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
-      && !args.diagnostic && ScmDiffSummaryResultErrorCodeSchema.safeParse(latest.error?.code).success));
+      && !diagnostic && ScmDiffSummaryResultErrorCodeSchema.safeParse(latest.error?.code).success));
   const updated = {
     ...latest,
     summary: completion.summary,
@@ -151,14 +167,11 @@ export async function publishExecutionRunTurn(args: Readonly<{
       admission = args.admitNextInput ? await args.admitNextInput({ instructions: completion.nextInput.instructions,
         localId: completion.nextInput.localId }) : { status: 'rejected', code: 'execution_run_not_allowed',
         message: 'Canonical retained continuation admission is unavailable' };
-    } catch (error) {
+    } catch {
       // A transport exception cannot prove that Pending/native admission did not happen.
-      admission = { status: 'outcomeUnknown', message: error instanceof Error ? error.message : String(error) };
+      admission = { status: 'outcomeUnknown' };
     }
-    if (admission.status === 'accepted' && current()) {
-      await publishExecutionRunTurn({ ...args, started: false, diagnostic: undefined, rawText: '',
-        admittedInputId: completion.nextInput.localId });
-    } else if (current()) {
+    if (admission.status !== 'accepted' && current()) {
       const code = admission.status === 'outcomeUnknown' ? 'execution_run_send_outcome_unknown'
         : admission.code ?? 'execution_run_not_allowed';
       const message = admission.message ?? `Analysis part admission ${admission.status}: ${admission.code ?? code}`;

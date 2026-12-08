@@ -1,13 +1,23 @@
+import type { PluginDatabaseEngineDefinitionV1 } from './databaseEngines.js';
+import type { PluginEventAutomationDeclarationV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
+import type { PluginServiceLaunchEnvironmentDefinitionV1 } from './serviceLaunchEnvironments.js';
 import { COMPOSER_ATTACHMENT_RUNTIME_REGISTRATION_FIELDS_V1 } from '@happier-dev/protocol/plugins/contributions/composer-attachments';
 import { declaresHostSynthesizedAgentResumeOnlyExternalSources, findAgentResumeOnlyExternalSourceContractIssue } from '@happier-dev/protocol/plugins/contributions/agent-resume-only-sources';
-import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { isNormalizedPluginJsonSchema, isOwnedProtocolComposableSchema, normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import {
+    normalizeDaemonDatabaseDefinition as normalizeSharedDaemonDatabaseDefinition,
+    normalizePluginAccountCollectionMigrationRuntimeProjection as normalizeSharedAccountCollectionMigrationRuntimeProjection,
+    normalizePluginDaemonDatabaseRuntimeProjection as normalizeSharedDaemonDatabaseRuntimeProjection,
+    readAccountCollectionDefinitions,
+    readDaemonDatabaseDefinitions,
+} from '@happier-dev/cli-common/plugins/registration/authoringProjections';
 import type { PluginDefaultPlacement } from './ui/publicContract.js';
 
 import type { ActionContract, ActionHandler, PluginAccountActionHandler } from './actions/contracts.js';
 import {
     attachPluginActionInputParser,
     attachPluginActionResultParser,
-} from './host/registration/actionInputParser.js';
+} from '@happier-dev/cli-common/plugins/registration/actionInputParser';
 import type {
     HookHandler,
     PluginEventHandler,
@@ -30,10 +40,12 @@ import type { ProtocolComposerRefV1 } from './protocol/composerRef.js';
 import type {
     DaemonDatabaseIncumbentQueryFixture,
     DaemonDatabaseMigration,
+    DaemonDatabaseRetentionCallback,
 } from './storage/database.js';
 
 import type {
     AgentCliAuthContributionV1,
+    AgentAccountSettingsContributionV1,
     AgentCliSessionCommandDeclarationV1,
     AgentConnectedAccountLaunchContributionV1,
     AgentExperimentalVendorResumeSupportContributionV1,
@@ -50,8 +62,11 @@ import type {
 import type { AgentContribution } from './agents.js';
 import type { BackgroundServiceDefinition } from './backgroundServices.js';
 import type { PluginCaptureSourceRuntime, PluginCaptureSourceDeclaration } from './captureSources.js';
+import type { PluginSecretSourceDefinitionV1 } from './secretSources.js';
 import type { PluginProjectNativeAdapterDefinitionV1 } from './projectNativeAdapters.js';
 import type { MachineProvisionerAuthorDefinitionV1 } from './machineProvisioners.js';
+import type { AccessProviderAuthorDefinitionV1 } from './accessProviders.js';
+import type { MachineRecipeV1, MachineSetupPresetContributionV1 } from './machineSetup.js';
 import type { EventContribution } from './events.js';
 import type { HookContribution } from './hooks.js';
 import type {
@@ -64,6 +79,8 @@ import type { InputPredicate } from './actions/inputHints.js';
 import type {
     ManagedProviderRuntime,
     ProviderCatalogParser,
+    ProviderRequestCostParser,
+    ProviderUsageParser,
 } from './managed-services/contract.js';
 import type { ProviderContribution } from './providers/projections.js';
 import type {
@@ -73,6 +90,7 @@ import type {
 import type { PromptAssetContribution } from './resources.js';
 import type {
     ConnectedAccountRuntime,
+    ConnectedAccountPortableRuntime,
     PluginConnectedAccountDescriptorContributionV2,
 } from './connectedAccounts.js';
 import type {
@@ -92,7 +110,7 @@ import type {
     DefinedContributionPointProtocolMap,
     DefinedContributionPoints,
 } from './targetedContributionAuthoring.js';
-import { projectDefinedTargetedContributionPoints } from './targetedContributionAuthoring.js';
+import { isOwnedContributionPointDefinition, projectDefinedTargetedContributionPoints } from './targetedContributionAuthoring.js';
 import type { AgentExternalSessionsContribution } from './externalSessions.js';
 import type { AgentExternalSessionHooksContribution } from './externalSessionHooks.js';
 import type { AgentExternalSessionObservationContribution } from './externalSessionObservation.js';
@@ -103,14 +121,15 @@ import {
     type PluginLocalizedStringV2,
     type PluginLanguageServerContributionV1,
     type PluginSkillContributionV1,
+    type PluginBotTemplateContributionV1,
 } from './manifest.js';
 import {
     projectUiSurfaceDefinitions,
     type UiAuthoringInput,
-    type UiSurface,
 } from './ui/surface.js';
 import type { ComposerOperationV1 } from './ui/hostApi.js';
 import type { PluginUiIconTokenV1 } from './ui/publicContract.js';
+import type { ReadonlyAuthorDeclaration } from './authorDeclaration.js';
 
 /**
  * One author entry in the discriminated `resources` family. A packaged entry is
@@ -130,6 +149,9 @@ export type PluginResourceDefinition =
         kind: 'prompt' | 'skill' | 'template' | 'asset' | 'config';
         contentType: string;
         scope: 'global' | 'session' | 'surface';
+        execution?: Exclude<PluginActionExecutionV2, { target: 'client' }>;
+        optionsAction?: string;
+        sessionInbox?: import('./resources/sessionInbox.js').PluginSessionInboxResourceBindingV1;
         hostAccess?: readonly string[];
         maxBytes?: number;
         metadata?: Readonly<Record<string, JsonValue>>;
@@ -151,6 +173,10 @@ type ContributionRow<TFamily extends keyof PluginManifestContributes> =
 type PluginActionSchema = PluginJsonSchema | ProtocolComposableSchema<unknown, JsonValue>;
 type PluginActionInputHints = NonNullable<PublicActionContribution['inputHints']>;
 type PluginActionAvailability = NonNullable<PublicActionContribution['availability']>;
+/** Const author data stays readonly; the canonical contribution owns its field grammar. */
+export type PluginActionAuthorConfirmation = Readonly<Omit<NonNullable<PublicActionContribution['confirmation']>, 'inputFields'> & {
+    inputFields?: readonly Readonly<NonNullable<NonNullable<PublicActionContribution['confirmation']>['inputFields']>[number]>[];
+}>;
 
 /**
  * SDK-owned spelling of the parser-owned Action placement vocabulary. Keeping
@@ -177,7 +203,20 @@ export type PluginActionPlacement =
  */
 export type PluginActionExecutionV2 =
     | Readonly<{ target: 'daemon' }>
-    | Readonly<{ target: 'account'; account: Readonly<{ artifactId: string; exportName: string }> }>
+    | Readonly<{
+        target: 'account';
+        account: Readonly<{ artifactId: string; exportName: string }>;
+        /** Retain ordinary UI authoring on an invoking UI host; headless hosts remain portable. */
+        invokingUi?: true;
+        /** Account Action inputs requiring the Agent’s invoking App for authoring. */
+        agentInvokingUi?: Readonly<{
+            when: InputPredicate;
+            preparation?: Readonly<{
+                point: Readonly<{ pointId: string; protocol: Readonly<{ id: string; version: number }> }>;
+                role: string;
+            }>;
+        }>;
+    }>
     | Readonly<{
         target: 'client';
         client: Readonly<{
@@ -197,7 +236,11 @@ export type ActionOperationDeclarationV1 = Readonly<{
     }>;
 }>;
 
-export type ActionConfirmationWhen = InputPredicate | Readonly<{ presentUserUi: boolean | InputPredicate }>;
+export type ActionConfirmationWhen = InputPredicate | Readonly<{
+    presentUserUi: boolean | InputPredicate;
+    cli?: boolean | InputPredicate;
+    default?: InputPredicate;
+}>;
 
 /**
  * SDK-owned author projection of one Action declaration. Protocol remains the
@@ -207,6 +250,7 @@ export type ActionConfirmationWhen = InputPredicate | Readonly<{ presentUserUi: 
 type ActionContribution = Readonly<{
     id: string;
     title: PluginLocalizedStringV2;
+    personOnly?: true;
     confirmVerb?: PluginLocalizedStringV2;
     irreversible?: true;
     description?: PluginLocalizedStringV2;
@@ -224,29 +268,30 @@ type ActionContribution = Readonly<{
         | 'machine'
     )[];
     surfaces: readonly ('cli' | 'mcp' | 'agent' | 'ui' | 'plugin' | 'voice')[];
+    approvalScope?: PublicActionContribution['approvalScope'];
+    approvalInputCustody?: PublicActionContribution['approvalInputCustody'];
+    secretInputPaths?: Readonly<NonNullable<PublicActionContribution['secretInputPaths']>>;
     execution: PluginActionExecutionV2;
     operation?: ActionOperationDeclarationV1;
     placementBindings?: readonly PluginActionPlacement[];
     slash?: Readonly<{ tokens: readonly string[] }>;
+    tool?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['tool']>>;
+    cli?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['cli']>>;
+    toolExposure?: NonNullable<PublicActionContribution['toolExposure']>;
     inputSchema?: PluginJsonSchema;
     inputHints?: PluginActionInputHints;
-    connectedAccountPurposeBindings?: readonly Readonly<{
-        path: string;
-        purpose: string;
-    }>[];
+    connectedAccountPurposeBindings?: readonly Readonly<NonNullable<PublicActionContribution['connectedAccountPurposeBindings']>[number]>[];
     resultSchema?: PluginJsonSchema;
+    widgetMetric?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['widgetMetric']>>;
     availability?: PluginActionAvailability;
     hostAccess?: readonly string[];
     priority?: number;
     dangerLevel: 'safe' | 'writesLocal' | 'writesRemote' | 'externalSideEffect' | 'destructive';
+    /** Only matching normalized operands are admitted to a Resource's read-only Action seam. */
+    readOnly?: boolean | InputPredicate;
     /** Conditional default over normalized input, optionally scoped to present-user UI. */
     confirmationWhen?: ActionConfirmationWhen;
-    confirmation?: Readonly<{
-        title: PluginLocalizedStringV2;
-        body?: PluginLocalizedStringV2;
-        confirmLabel?: PluginLocalizedStringV2;
-    }>;
-    metadata?: Readonly<Record<string, JsonValue>>;
+    confirmation?: PluginActionAuthorConfirmation;
 }>;
 
 export type PluginActionAuthorDefaults = Readonly<{
@@ -274,30 +319,32 @@ export type PluginActionAuthorDefaults = Readonly<{
  */
 export type PluginActionDeclaration = Readonly<{
     title: PluginLocalizedStringV2;
+    /** Records why a UI Action's declared surfaces omit agent access. */
+    personOnly?: true;
     confirmVerb?: PluginLocalizedStringV2;
     irreversible?: true;
+    approvalScope?: PublicActionContribution['approvalScope'];
+    approvalInputCustody?: PublicActionContribution['approvalInputCustody'];
+    secretInputPaths?: Readonly<NonNullable<PublicActionContribution['secretInputPaths']>>;
     description?: PluginLocalizedStringV2;
     icon?: string;
     slash?: Readonly<{ tokens: readonly string[] }>;
+    tool?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['tool']>>;
+    cli?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['cli']>>;
+    toolExposure?: NonNullable<PublicActionContribution['toolExposure']>;
     inputSchema?: PluginJsonSchema | ProtocolComposableSchema<unknown, JsonValue>;
     inputHints?: NonNullable<PublicActionContribution['inputHints']>;
     sessionTarget?: NonNullable<PublicActionContribution['sessionTarget']>;
-    connectedAccountPurposeBindings?: readonly Readonly<{
-        path: string;
-        purpose: string;
-    }>[];
+    connectedAccountPurposeBindings?: readonly Readonly<NonNullable<PublicActionContribution['connectedAccountPurposeBindings']>[number]>[];
     resultSchema?: PluginJsonSchema | ProtocolComposableSchema<unknown, JsonValue>;
+    widgetMetric?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['widgetMetric']>>;
     availability?: NonNullable<PublicActionContribution['availability']>;
     hostAccess?: readonly string[];
     priority?: number;
+    readOnly?: boolean | InputPredicate;
     /** Explicit user approval settings take precedence over this conditional default. */
     confirmationWhen?: ActionConfirmationWhen;
-    confirmation?: Readonly<{
-        title: PluginLocalizedStringV2;
-        body?: PluginLocalizedStringV2;
-        confirmLabel?: PluginLocalizedStringV2;
-    }>;
-    metadata?: Readonly<Record<string, JsonValue>>;
+    confirmation?: PluginActionAuthorConfirmation;
 } & PluginActionAuthorDefaults> & (
     | Readonly<{
         execution?: Extract<PluginActionExecutionV2, Readonly<{ target: 'daemon' }>>;
@@ -328,14 +375,21 @@ export type PluginActionRuntimeDeclaration<TDefinition extends PluginActionDecla
             ProtocolActionSchemaInput<TDefinition extends { inputSchema: infer TSchema } ? TSchema : undefined>,
             ProtocolActionSchemaOutput<TDefinition extends { resultSchema: infer TSchema } ? TSchema : undefined>
         >;
+        observeRead?: import('./actions/contracts.js').PluginActionReadObserver<
+            ProtocolActionSchemaInput<TDefinition extends { inputSchema: infer TSchema } ? TSchema : undefined>,
+            import('./actions/contracts.js').PluginAccountActionContext
+        >;
     }>
     : TDefinition extends Readonly<{ execution: Readonly<{ target: 'client' }> }>
-    ? Readonly<{ execution: Extract<PluginActionExecutionV2, Readonly<{ target: 'client' }>>; run?: never }>
+    ? Readonly<{ execution: Extract<PluginActionExecutionV2, Readonly<{ target: 'client' }>>; run?: never; observeRead?: never }>
     : Readonly<{
         execution?: Extract<PluginActionExecutionV2, Readonly<{ target: 'daemon' }>>;
         run: ActionHandler<
             ProtocolActionSchemaInput<TDefinition extends { inputSchema: infer TSchema } ? TSchema : undefined>,
             ProtocolActionSchemaOutput<TDefinition extends { resultSchema: infer TSchema } ? TSchema : undefined>
+        >;
+        observeRead?: import('./actions/contracts.js').PluginActionReadObserver<
+            ProtocolActionSchemaInput<TDefinition extends { inputSchema: infer TSchema } ? TSchema : undefined>
         >;
     }>;
 
@@ -354,7 +408,7 @@ type ValidatedPluginActionDefinitions<
 }>;
 export type PluginCustomAgentDeclaration = DistributiveOmit<
     Extract<AgentContribution, { runtime: { kind: 'custom' } }>,
-    'id'
+    'id' | 'accountSettings'
 >;
 export type PluginHostOwnedAgentDeclaration = DistributiveOmit<
     Exclude<AgentContribution, { runtime: { kind: 'custom' } }>,
@@ -378,6 +432,7 @@ export type PluginAgentDefinition = Readonly<{
         cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
         cliAuth?: AgentCliAuthContributionV1;
         connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+        accountSettings?: AgentAccountSettingsContributionV1;
         preflightSessionControls?: AgentPreflightSessionControlsContributionV1;
         terminalPromptSubmitVerification?: AgentTerminalPromptSubmitVerificationPolicyV1;
         sessionStartup?: AgentSessionStartupContributionV1;
@@ -393,6 +448,7 @@ export type PluginAgentDefinition = Readonly<{
         cliSessionCommand?: never;
         cliAuth?: AgentCliAuthContributionV1;
         connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+        accountSettings?: never;
         preflightSessionControls?: never;
         terminalPromptSubmitVerification?: never;
         sessionStartup?: never;
@@ -464,13 +520,15 @@ type PluginDescriptorOnlyProviderDefinition = Readonly<{
     }>;
     runtime?: never;
     catalogParsers?: PluginProviderCatalogParsers;
+    usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
+    requestCostParser?: ProviderRequestCostParser;
 }>;
 export type PluginProviderDefinition = RuntimeContributionDefinition<
     'providers',
     ManagedProviderRuntime,
     'runtime',
     PluginManagedProviderDeclaration
-> & Readonly<{ catalogParsers?: PluginProviderCatalogParsers }>;
+> & Readonly<{ catalogParsers?: PluginProviderCatalogParsers; usageParsers?: Readonly<Record<string, ProviderUsageParser>>; requestCostParser?: ProviderRequestCostParser }>;
 type PluginProviderAuthorDefinition =
     | PluginProviderDefinition
     | PluginDescriptorOnlyProviderDefinition;
@@ -488,19 +546,16 @@ export type PluginScmBackendDefinition = RuntimeContributionDefinition<
     'scmBackends',
     BackendRuntime
 >;
-// Author declarations may be shared immutable data. This projection does not
-// change the canonical parsed Protocol descriptor or its validation rules.
-export type ReadonlyAuthorDeclaration<T> = T extends readonly (infer TItem)[]
-    ? readonly ReadonlyAuthorDeclaration<TItem>[]
-    : T extends object
-        ? { readonly [TKey in keyof T]: ReadonlyAuthorDeclaration<T[TKey]> }
-        : T;
+export type { ReadonlyAuthorDeclaration };
 export type PluginConnectedAccountDefinition = RuntimeContributionDefinition<
     'connectedAccountDescriptors',
     ConnectedAccountRuntime,
     'runtime',
     ReadonlyAuthorDeclaration<DistributiveOmit<PluginConnectedAccountDescriptorContributionV2, 'id'>>
->;
+> & Readonly<{
+    /** Portable callbacks in the declared authentication.account artifact. */
+    accountRuntime?: ConnectedAccountPortableRuntime;
+}>;
 export type PluginRequestInterceptorDefinition = RuntimeContributionDefinition<
     'requestInterceptors',
     PluginRequestInterceptor,
@@ -629,7 +684,9 @@ export interface PluginComposerControlDefinition {
     }>;
 }
 export type PluginComposerRegionDefinition = Readonly<{
-    placement: 'beforeComposer' | 'afterComposer';
+    placement: 'beforeComposer' | 'afterComposer' | 'statusStrip';
+    /** Match the statusStrip item's ComposerStatusBadge emphasis (default prominent). */
+    emphasis?: 'quiet' | 'prominent';
     renderer: ComposerRendererChainAuthorInput;
     scopes?: readonly ProtocolComposerRefV1['kind'][];
     order?: number;
@@ -667,6 +724,10 @@ export type PluginComposerDefinition = Readonly<{
 export type PluginDaemonDatabaseDefinition = Readonly<{
     migrations?: readonly DaemonDatabaseMigration[];
     incumbentQueryFixture: DaemonDatabaseIncumbentQueryFixture;
+    onRetention?: DaemonDatabaseRetentionCallback;
+    /** Defaults to capture retention. Analytics uses the host's analytics window. */
+    retentionClass?: PluginDaemonDatabaseDeclaration['retentionClass'];
+    retention?: readonly NonNullable<PluginDaemonDatabaseDeclaration['retention']>[number][];
 }>;
 
 /**
@@ -689,6 +750,7 @@ export type PluginDaemonDatabaseRuntimeProjection = Readonly<Record<
     Readonly<{
         migrations: readonly DaemonDatabaseMigration[];
         incumbentQueryFixture: DaemonDatabaseIncumbentQueryFixture;
+        onRetention?: DaemonDatabaseRetentionCallback;
     }>
 >>;
 
@@ -770,13 +832,15 @@ type PluginStructuredContributionDefinitions<
     promptAssets?: TPromptAssets;
     backgroundServices?: readonly BackgroundServiceDefinition[];
     captureSources?: Readonly<Record<PluginContributionLocalId, PluginCaptureSourceDefinition>>;
+    secretSources?: Readonly<Record<PluginContributionLocalId, PluginSecretSourceDefinitionV1>>;
+    databaseEngines?: Readonly<Record<PluginContributionLocalId, PluginDatabaseEngineDefinitionV1>>;
+    serviceLaunchEnvironments?: Readonly<Record<PluginContributionLocalId, PluginServiceLaunchEnvironmentDefinitionV1>>;
     projectNativeAdapters?: Readonly<Record<PluginContributionLocalId, PluginProjectNativeAdapterDefinitionV1>>;
+    deploymentTargets?: Readonly<Record<PluginContributionLocalId, import('./deploymentTargets.js').DeploymentTargetAuthorDefinitionV1>>;
     hooks?: Readonly<Record<PluginContributionLocalId, PluginHookDefinition>>;
     events?: Readonly<Record<PluginContributionLocalId, PluginEventDefinition>>;
     mcp?: PluginMcpDefinition;
-    ui?: NonNullable<NonNullable<PluginManifest['contributes']>['ui']> & Readonly<{
-        surfaces?: readonly UiSurface[];
-    }>;
+    ui?: UiAuthoringInput;
     providers?: Readonly<Record<PluginContributionLocalId, PluginProviderAuthorDefinition>>;
     voiceProviders?: Readonly<Record<PluginContributionLocalId, PluginVoiceProviderDefinition>>;
     notificationChannels?: Readonly<Record<PluginContributionLocalId, PluginNotificationChannelDefinition>>;
@@ -826,14 +890,6 @@ export type DefinePluginInput<
     & Readonly<{
         id: TPluginId;
         contributes?: never;
-        commands?: Readonly<Record<
-            PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['commands']>[number], 'id'>
-        >>;
-        tools?: Readonly<Record<
-            PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['tools']>[number], 'id'>
-        >>;
         resources?: Readonly<Record<PluginContributionLocalId, PluginResourceDefinition>>;
         transcriptActivities?: Readonly<Record<
             PluginContributionLocalId,
@@ -884,6 +940,11 @@ export type DefinePluginInput<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['workflows']>[number], 'id'>
         >>;
+        /** Domain identity declarations; listAction remains an ordinary same-plugin read Action. */
+        subjectKinds?: Readonly<Record<
+            PluginContributionLocalId,
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['subjectKinds']>[number], 'id'>
+        >>;
         inputTypes?: Readonly<Record<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['inputTypes']>[number], 'id'>
@@ -892,11 +953,22 @@ export type DefinePluginInput<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['atmospherePictures']>[number], 'id'>
         >>;
+        sounds?: Readonly<Record<
+            PluginContributionLocalId,
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['sounds']>[number], 'id'>
+        >>;
+        themes?: Readonly<Record<
+            PluginContributionLocalId,
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['themes']>[number], 'id'>
+        >>;
         registrySources?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>[number], 'id'>
+            NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>[number] extends infer TSource
+                ? TSource extends unknown ? Omit<TSource, 'id'> : never
+                : never
         >>;
         skills?: Readonly<Record<PluginContributionLocalId, Omit<PluginSkillContributionV1, 'id'>>>;
+        botTemplates?: Readonly<Record<PluginContributionLocalId, Omit<PluginBotTemplateContributionV1, 'id'>>>;
         dragSources?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>[number], 'id'>>>;
         workItems?: Readonly<{ 'work-items'?: Omit<NonNullable<NonNullable<PluginManifest['contributes']>['workItems']>[number], 'id'> }>;
         dropTargets?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dropTargets']>[number], 'id'>>>;
@@ -913,13 +985,20 @@ export type DefinePluginInput<
             Omit<PluginLanguageServerContributionV1, 'id'>
         >>;
         machineProvisioners?: Readonly<Record<PluginContributionLocalId, MachineProvisionerAuthorDefinitionV1>>;
+        accessProviders?: Readonly<Record<PluginContributionLocalId, AccessProviderAuthorDefinitionV1>>;
+        backupDestinations?: Readonly<Record<PluginContributionLocalId, Omit<import('./backupDestinations.js').BackupDestinationContributionV1, 'id'>>>;
+        deploymentTargets?: Readonly<Record<PluginContributionLocalId, import('./deploymentTargets.js').DeploymentTargetAuthorDefinitionV1>>;
+        healthCheckKinds?: Readonly<Record<PluginContributionLocalId, Omit<import('./healthCheckKinds.js').HealthCheckKindContributionV1, 'id'>>>;
+        storeKinds?: Readonly<Record<PluginContributionLocalId, Omit<import('./storeKinds.js').StoreKindContributionV1, 'id'>>>;
+        machineRecipes?: Readonly<Record<PluginContributionLocalId, ReadonlyAuthorDeclaration<Omit<MachineRecipeV1, 'id'>>>>;
+        machineSetupPresets?: Readonly<Record<PluginContributionLocalId, ReadonlyAuthorDeclaration<Omit<MachineSetupPresetContributionV1, 'id'>>>>;
         systemTools?: Readonly<Record<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['systemTools']>[number], 'id'>
         >>;
-        voiceModelPacks?: Readonly<Record<
+        modelPacks?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['voiceModelPacks']>[number], 'id'>
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['modelPacks']>[number], 'id'>
         >>;
         openableContentViewers?: Readonly<Record<
             PluginContributionLocalId,
@@ -936,7 +1015,12 @@ export type DefinePluginInput<
         >>;
         webhooks?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['webhooks']>[number], 'id'>
+            DistributiveOmit<import('./webhooks.js').PluginWebhookContribution, 'id'>
+        >>;
+        /** Machine roles this plugin adds, or (`partOf`) the built-in role its daemon work belongs to. */
+        machineRoles?: Readonly<Record<
+            PluginContributionLocalId,
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['machineRoles']>[number], 'id'>
         >>;
         /** Target-owned versioned capability points; raw host `contributes` stays private. */
         contributionPoints?: TContributionPoints;
@@ -1025,6 +1109,9 @@ export type DefinePluginInput<
         promptAssets?: TPromptAssets;
         backgroundServices?: readonly BackgroundServiceDefinition[];
         captureSources?: Readonly<Record<PluginContributionLocalId, PluginCaptureSourceDefinition>>;
+        secretSources?: Readonly<Record<PluginContributionLocalId, PluginSecretSourceDefinitionV1>>;
+        databaseEngines?: Readonly<Record<PluginContributionLocalId, PluginDatabaseEngineDefinitionV1>>;
+        serviceLaunchEnvironments?: Readonly<Record<PluginContributionLocalId, PluginServiceLaunchEnvironmentDefinitionV1>>;
         projectNativeAdapters?: Readonly<Record<PluginContributionLocalId, PluginProjectNativeAdapterDefinitionV1>>;
         hooks?: Readonly<Record<PluginContributionLocalId, Readonly<{
             declaration: Omit<HookContribution, 'id'>;
@@ -1054,9 +1141,7 @@ export type DefinePluginInput<
                 discover: PluginMcpDiscoveryHandler;
             }>>>;
         }>;
-        ui?: NonNullable<NonNullable<PluginManifest['contributes']>['ui']> & Readonly<{
-            surfaces?: readonly UiSurface[];
-        }>;
+        ui?: UiAuthoringInput;
         providers?: Readonly<Record<PluginContributionLocalId,
             | Readonly<{
                 declaration: Omit<ProviderContribution, 'id' | 'managedRuntime'> & Readonly<{
@@ -1064,6 +1149,8 @@ export type DefinePluginInput<
                 }>;
                 runtime: ManagedProviderRuntime;
                 catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+                usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
+                requestCostParser?: ProviderRequestCostParser;
             }>
             | Readonly<{
                 declaration: Omit<ProviderContribution, 'id' | 'managedRuntime'> & Readonly<{
@@ -1071,6 +1158,8 @@ export type DefinePluginInput<
                 }>;
                 runtime?: never;
                 catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+                usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
+                requestCostParser?: ProviderRequestCostParser;
             }>
         >>;
         voiceProviders?: Readonly<Record<PluginContributionLocalId, PluginVoiceProviderDefinition>>;
@@ -1143,7 +1232,7 @@ export type DefinedPluginActionContracts<
     TPluginId extends string = string,
     TActions extends Readonly<Record<string, PluginActionDeclaration>> = Readonly<Record<string, never>>,
 > = Readonly<{
-    [TLocalId in keyof TActions & string]: ActionContract<
+    [TLocalId in keyof TActions & string as [TActions[TLocalId]] extends [never] ? never : TLocalId]: ActionContract<
         ProtocolActionSchemaInput<
             TActions[TLocalId] extends { inputSchema: infer TSchema }
                 ? TSchema
@@ -1221,10 +1310,10 @@ type DaemonPluginActionDefinition = Exclude<
     PluginActionDefinition,
     Readonly<{ execution: Readonly<{ target: 'client' | 'account' }> }>
 > & Readonly<{ run: ActionHandler }>;
-type AccountPluginActionDefinition = PluginActionDefinition & Readonly<{
-    execution: Extract<PluginActionExecutionV2, { target: 'account' }>;
-    run?: PluginAccountActionHandler;
-}>;
+type AccountPluginActionDefinition = PluginActionDefinition<Extract<
+    PluginActionDeclaration,
+    Readonly<{ execution: Readonly<{ target: 'account' }> }>
+>>;
 
 const DAEMON_ACTION_EXECUTION: PluginActionExecutionV2 = Object.freeze({ target: 'daemon' });
 
@@ -1284,10 +1373,12 @@ function normalizeActionHandler<TContext>(definition: Readonly<{
 const HUMAN_INVOCATION_ACTION_SURFACES: ReadonlySet<ActionContribution['surfaces'][number]> =
     new Set(['ui', 'cli']);
 
-function projectAction(localId: string, definition: PluginActionDefinition): ActionContribution {
+function projectAction(localId: string, definition: PluginActionDefinition, isEventSourceSetup: boolean): ActionContribution {
     assertRootActionHandlerDeclaration(definition);
     const {
         run: _run,
+        observeRead: _observeRead,
+        personOnly,
         execution,
         scopes,
         surfaces,
@@ -1299,6 +1390,7 @@ function projectAction(localId: string, definition: PluginActionDefinition): Act
     } = definition;
     const defaultScopes: ActionContribution['scopes'] = ['global'];
     const defaultSurfaces: ActionContribution['surfaces'] = ['cli'];
+    // Explicit exposure is the author's decision. Omission retains the CLI default.
     const projectedSurfaces: ActionContribution['surfaces'] = surfaces === undefined
         ? defaultSurfaces
         : [...surfaces];
@@ -1307,16 +1399,18 @@ function projectAction(localId: string, definition: PluginActionDefinition): Act
     // destination it cannot use. An author's explicit empty list is the
     // canonical mounted-UI-only decision and is preserved on the wire exactly;
     // only omission on a human-invocable Action takes the author-friendly
-    // command-palette default, and programmatic omission projects no placement
-    // decision at all. The Protocol grammar rejects a raw UI declaration that
-    // omitted the decision, so this default is the sole placement inference.
+    // command-palette default. Event-source setup belongs to Automation authoring
+    // and defaults to mounted-only placement. Programmatic omission projects no
+    // placement decision at all. The Protocol grammar rejects a raw UI declaration
+    // that omitted the decision, so this default is the sole placement inference.
     const projectedPlacementBindings = placementBindings ?? (
         projectedSurfaces.some((surface) => HUMAN_INVOCATION_ACTION_SURFACES.has(surface))
-            ? ['commandPalette']
+            ? (isEventSourceSetup ? [] : ['commandPalette'])
             : undefined
     );
     return Object.freeze({
         ...descriptor,
+        ...(personOnly === true ? { personOnly: true as const } : {}),
         execution: execution ?? { target: 'daemon' as const },
         ...(inputSchema === undefined ? {} : { inputSchema: projectProtocolSchema(inputSchema) }),
         ...(resultSchema === undefined ? {} : { resultSchema: projectProtocolSchema(resultSchema) }),
@@ -1354,9 +1448,19 @@ function projectActionContracts(
 
 function projectAgent(localId: string, definition: PluginAgentDefinition) {
     const sharing = definition.connectedAccountLaunch?.stateSharingDescriptor;
+    const continuity = definition.connectedAccountLaunch?.switchContinuity;
+    const { connectedToNativeSwitchUnsupported: _authoredUnsupported, ...capabilities } = definition.declaration.capabilities;
     return Object.freeze({ ...definition.declaration, id: localId,
+        ...(definition.accountSettings ? { accountSettings: {
+            settingLocalIds: [...definition.accountSettings.settingLocalIds],
+        } } : {}),
         capabilities: {
-            ...definition.declaration.capabilities,
+            ...capabilities,
+            // Publish a definite refusal only. Service-specific sharing and
+            // restart viability remain decisions of the executable switch owner.
+            ...(continuity && !continuity.supportedTransitions?.includes('connected_to_native')
+                && !continuity.providerStateSharingRequired?.supportedTransitions.includes('connected_to_native')
+                ? { connectedToNativeSwitchUnsupported: true as const } : {}),
             // The executable descriptor is the owner. Publish only its public
             // support and consent facts, never its native-home paths or entries.
             ...(sharing ? { providerStateSharing: {
@@ -1567,118 +1671,18 @@ function assertAgentRunnerDefinitions(
     }
 }
 
-type NormalizedPluginDaemonDatabaseDefinition = Readonly<{
-    migrations: readonly DaemonDatabaseMigration[];
-    incumbentQueryFixture: DaemonDatabaseIncumbentQueryFixture;
-}>;
-
-function readDaemonDatabaseDefinitionRecord(
-    value: unknown,
-    description: string,
-): Readonly<Record<string, unknown>> {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw new TypeError(`${description} must be an object keyed by local database id`);
-    }
-    return value as Readonly<Record<string, unknown>>;
-}
-
-function assertDaemonDatabaseDefinitionKeys(
-    value: Readonly<Record<string, unknown>>,
-    localId: string,
-): void {
-    const unknownKeys = Object.keys(value).filter((key) => (
-        key !== 'migrations' && key !== 'incumbentQueryFixture'
-    ));
-    if (unknownKeys.length > 0) {
-        throw new TypeError(
-            `Daemon database '${localId}' has unknown callback field(s): ${unknownKeys.join(', ')}`,
-        );
-    }
-}
-
-function normalizeDaemonDatabaseDefinition(
-    value: unknown,
-    localId: string,
-): NormalizedPluginDaemonDatabaseDefinition {
-    const definition = readDaemonDatabaseDefinitionRecord(value, `Daemon database '${localId}'`);
-    assertDaemonDatabaseDefinitionKeys(definition, localId);
-    const rawMigrations = definition.migrations ?? [];
-    if (!Array.isArray(rawMigrations)) {
-        throw new TypeError(`Daemon database '${localId}' migrations must be an array`);
-    }
-    const migrations = rawMigrations.map((rawMigration, index) => {
-        const migration = readDaemonDatabaseDefinitionRecord(
-            rawMigration,
-            `Daemon database '${localId}' migration ${index}`,
-        );
-        const unknownKeys = Object.keys(migration).filter((key) => (
-            key !== 'version' && key !== 'id' && key !== 'up'
-        ));
-        if (unknownKeys.length > 0) {
-            throw new TypeError(
-                `Daemon database '${localId}' migration ${index} has unknown field(s): ${unknownKeys.join(', ')}`,
-            );
-        }
-        if (typeof migration.id !== 'string') {
-            throw new TypeError(`Daemon database '${localId}' migration ${index} must have a string id`);
-        }
-        if (typeof migration.version !== 'number'
-            || !Number.isSafeInteger(migration.version)
-            || migration.version < 1) {
-            throw new TypeError(
-                `Daemon database '${localId}' migration ${index} must have a positive integer version`,
-            );
-        }
-        if (typeof migration.up !== 'function') {
-            throw new TypeError(`Daemon database '${localId}' migration ${index} must provide an up callback`);
-        }
-        return Object.freeze({
-            id: migration.id,
-            version: migration.version,
-            up: migration.up as DaemonDatabaseMigration['up'],
-        });
-    });
-    const fixture = readDaemonDatabaseDefinitionRecord(
-        definition.incumbentQueryFixture,
-        `Daemon database '${localId}' incumbent query fixture`,
-    );
-    const unknownFixtureKeys = Object.keys(fixture).filter((key) => key !== 'id' && key !== 'run');
-    if (unknownFixtureKeys.length > 0) {
-        throw new TypeError(
-            `Daemon database '${localId}' incumbent query fixture has unknown field(s): ${unknownFixtureKeys.join(', ')}`,
-        );
-    }
-    if (typeof fixture.id !== 'string') {
-        throw new TypeError(`Daemon database '${localId}' incumbent query fixture must have a string id`);
-    }
-    if (typeof fixture.run !== 'function') {
-        throw new TypeError(`Daemon database '${localId}' incumbent query fixture must provide a run callback`);
-    }
-    return Object.freeze({
-        migrations: Object.freeze(migrations),
-        incumbentQueryFixture: Object.freeze({
-            id: fixture.id,
-            run: fixture.run as DaemonDatabaseIncumbentQueryFixture['run'],
-        }),
-    });
-}
-
-function readDaemonDatabaseDefinitions(
-    value: unknown,
-): Readonly<Record<string, unknown>> {
-    if (value === undefined) return Object.freeze({});
-    return readDaemonDatabaseDefinitionRecord(value, 'Daemon databases');
-}
-
-function readAccountCollectionDefinitions(
-    value: unknown,
-): Readonly<Record<string, unknown>> {
-    if (value === undefined) return Object.freeze({});
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw new TypeError('Account Collections must be an object keyed by local collection id');
-    }
-    return value as Readonly<Record<string, unknown>>;
-}
+const normalizeDaemonDatabaseDefinition:
+    (value: unknown, localId: string) => Readonly<{
+        migrations: readonly DaemonDatabaseMigration[];
+        incumbentQueryFixture: DaemonDatabaseIncumbentQueryFixture;
+        onRetention?: DaemonDatabaseRetentionCallback;
+        retentionClass?: PluginDaemonDatabaseDeclaration['retentionClass'];
+        retention?: readonly NonNullable<PluginDaemonDatabaseDeclaration['retention']>[number][];
+    }> = normalizeSharedDaemonDatabaseDefinition<
+        DaemonDatabaseMigration['up'],
+        DaemonDatabaseIncumbentQueryFixture['run'],
+        DaemonDatabaseRetentionCallback
+    >;
 
 function projectPluginAccountCollectionMigrationRuntimeProjection(
     value: unknown,
@@ -1692,138 +1696,29 @@ function projectPluginAccountCollectionMigrationRuntimeProjection(
     })));
 }
 
-function normalizePluginAccountCollectionMigrationProjection(
-    value: unknown,
-    localId: string,
-): readonly PluginAccountCollectionMigration[] {
-    if (!Array.isArray(value)) {
-        throw new TypeError(`Account Collection '${localId}' migration projection must be an array`);
-    }
-    return Object.freeze(value.map((rawMigration, index) => {
-        if (!rawMigration || typeof rawMigration !== 'object' || Array.isArray(rawMigration)) {
-            throw new TypeError(`Account Collection '${localId}' migration ${index} must be an object`);
-        }
-        const migration = rawMigration as Readonly<Record<string, unknown>>;
-        if (typeof migration.migrate !== 'function') {
-            throw new TypeError(`Account Collection '${localId}' migration ${index} must provide a migrate callback`);
-        }
-        return Object.freeze({
-            id: migration.id,
-            fromSchemaVersion: migration.fromSchemaVersion,
-            toSchemaVersion: migration.toSchemaVersion,
-            migrate: migration.migrate,
-        }) as PluginAccountCollectionMigration;
-    }));
-}
-
 /**
- * Candidate-local projection for Collection callbacks. Parsed manifest
- * identities remain the authority; every callback must match them in order
- * before a preparation host receives the projection.
+ * Canonical callback normalization is private host machinery shared with author
+ * composition; these internal aliases preserve the SDK's exact author types.
  */
-export function normalizePluginAccountCollectionMigrationRuntimeProjection(
-    value: unknown,
-    declarations: readonly PluginAccountCollectionDeclaration[],
-): PluginAccountCollectionMigrationRuntimeProjection {
-    const projection = readAccountCollectionDefinitions(value);
-    const declarationIds = declarations.map((declaration) => declaration.id);
-    const unknownIds = Object.keys(projection).filter((localId) => !declarationIds.includes(localId));
-    const missingIds = declarationIds.filter((localId) => !Object.prototype.hasOwnProperty.call(projection, localId));
-    if (unknownIds.length > 0 || missingIds.length > 0) {
-        throw new TypeError([
-            'Account Collection migration callbacks must match the manifest declarations exactly',
-            ...(unknownIds.length > 0 ? [`unknown collection ids: ${unknownIds.join(', ')}`] : []),
-            ...(missingIds.length > 0 ? [`missing collection ids: ${missingIds.join(', ')}`] : []),
-        ].join('; '));
-    }
-    const normalized = declarations.map((declaration) => {
-        const declaredMigrations = declaration.migrations ?? [];
-        if (!Array.isArray(declaredMigrations)) {
-            throw new TypeError(
-                `Account Collection '${declaration.id}' manifest declaration is missing static migrations`,
-            );
-        }
-        const migrations = normalizePluginAccountCollectionMigrationProjection(
-            projection[declaration.id],
-            declaration.id,
-        );
-        if (migrations.length !== declaredMigrations.length) {
-            throw new TypeError(
-                `Account Collection '${declaration.id}' migrations do not match the manifest declaration`,
-            );
-        }
-        declaredMigrations.forEach((rawDeclaredMigration: unknown, index: number) => {
-            if (!rawDeclaredMigration || typeof rawDeclaredMigration !== 'object' || Array.isArray(rawDeclaredMigration)) {
-                throw new TypeError(
-                    `Account Collection '${declaration.id}' manifest declaration has an invalid migration ${index}`,
-                );
-            }
-            const declaredMigration = rawDeclaredMigration as Readonly<Record<string, unknown>>;
-            const runtimeMigration = migrations[index];
-            if (!runtimeMigration
-                || runtimeMigration.id !== declaredMigration.id
-                || runtimeMigration.fromSchemaVersion !== declaredMigration.fromSchemaVersion
-                || runtimeMigration.toSchemaVersion !== declaredMigration.toSchemaVersion) {
-                throw new TypeError(
-                    `Account Collection '${declaration.id}' migration ${index} does not match the manifest declaration`,
-                );
-            }
-        });
-        return [declaration.id, migrations] as const;
-    });
-    return Object.freeze(Object.fromEntries(normalized));
-}
+export const normalizePluginAccountCollectionMigrationRuntimeProjection:
+    (value: unknown, declarations: readonly PluginAccountCollectionDeclaration[]) =>
+        PluginAccountCollectionMigrationRuntimeProjection =
+            normalizeSharedAccountCollectionMigrationRuntimeProjection<PluginAccountCollectionMigration['migrate']>;
 
-/**
- * Normalizes candidate callbacks only after proving one-to-one correspondence
- * with the already parsed static manifest. The returned map retains callback
- * identity but exposes no registration API or host lifecycle authority.
- */
-export function normalizePluginDaemonDatabaseRuntimeProjection(
-    value: unknown,
-    declarations: readonly Readonly<{
-        id: PluginDaemonDatabaseDeclaration['id'];
-        migrations: readonly Readonly<PluginDaemonDatabaseDeclaration['migrations'][number]>[];
-        incumbentQueryFixtureId: PluginDaemonDatabaseDeclaration['incumbentQueryFixtureId'];
-    }>[],
-): PluginDaemonDatabaseRuntimeProjection {
-    const definitions = readDaemonDatabaseDefinitions(value);
-    const declarationIds = declarations.map((declaration) => declaration.id);
-    const unknownIds = Object.keys(definitions).filter((localId) => !declarationIds.includes(localId));
-    const missingIds = declarationIds.filter((localId) => !Object.prototype.hasOwnProperty.call(definitions, localId));
-    if (unknownIds.length > 0 || missingIds.length > 0) {
-        throw new TypeError([
-            'Daemon database callbacks must match the manifest declarations exactly',
-            ...(unknownIds.length > 0 ? [`unknown database ids: ${unknownIds.join(', ')}`] : []),
-            ...(missingIds.length > 0 ? [`missing database ids: ${missingIds.join(', ')}`] : []),
-        ].join('; '));
-    }
-    const normalized = declarations.map((declaration) => {
-        const definition = normalizeDaemonDatabaseDefinition(definitions[declaration.id], declaration.id);
-        if (definition.incumbentQueryFixture.id !== declaration.incumbentQueryFixtureId) {
-            throw new TypeError(
-                `Daemon database '${declaration.id}' incumbent query fixture does not match the manifest declaration`,
-            );
-        }
-        if (definition.migrations.length !== declaration.migrations.length) {
-            throw new TypeError(
-                `Daemon database '${declaration.id}' migrations do not match the manifest declaration`,
-            );
-        }
-        declaration.migrations.forEach((declaredMigration, index) => {
-            const runtimeMigration = definition.migrations[index];
-            if (!runtimeMigration
-                || runtimeMigration.id !== declaredMigration.id
-                || runtimeMigration.version !== declaredMigration.version) {
-                throw new TypeError(
-                    `Daemon database '${declaration.id}' migration ${index} does not match the manifest declaration`,
-                );
-            }
-        });
-        return [declaration.id, definition] as const;
-    });
-    return Object.freeze(Object.fromEntries(normalized));
-}
+export const normalizePluginDaemonDatabaseRuntimeProjection:
+    (
+        value: unknown,
+        declarations: readonly Readonly<{
+            id: PluginDaemonDatabaseDeclaration['id'];
+            migrations: readonly Readonly<PluginDaemonDatabaseDeclaration['migrations'][number]>[];
+            incumbentQueryFixtureId: PluginDaemonDatabaseDeclaration['incumbentQueryFixtureId'];
+        }>[],
+    ) => PluginDaemonDatabaseRuntimeProjection =
+        normalizeSharedDaemonDatabaseRuntimeProjection<
+            DaemonDatabaseMigration['up'],
+            DaemonDatabaseIncumbentQueryFixture['run'],
+            DaemonDatabaseRetentionCallback
+        >;
 
 function projectDaemonDatabaseDeclarations(
     input: Readonly<Record<string, unknown>>,
@@ -1838,6 +1733,8 @@ function projectDaemonDatabaseDeclarations(
                 id: migration.id,
             }))),
             incumbentQueryFixtureId: definition.incumbentQueryFixture.id,
+            ...(definition.retentionClass === undefined ? {} : { retentionClass: definition.retentionClass }),
+            ...(definition.retention === undefined ? {} : { retention: definition.retention }),
         });
     });
     return { daemonDatabases: Object.freeze(declarations) } as DefinePluginFamilyProjection;
@@ -1869,9 +1766,19 @@ const ACTIONS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     authorKey: 'actions',
     project(input) {
         const definitions = input.actions as Readonly<Record<string, PluginActionDefinition>> | undefined;
+        const events = input.events as Readonly<Record<string, PluginEventDefinition>> | undefined;
+        const eventSourceSetupIds = new Set(Object.values(events ?? {}).flatMap(({ declaration }) => {
+            // The input-schema projection erases this nested type; the Event
+            // declaration owner supplies its canonical author contract.
+            const automation = declaration.kind === 'event'
+                ? declaration.automation as PluginEventAutomationDeclarationV1 | undefined
+                : undefined;
+            const setupActionRef = automation?.source.setupActionRef;
+            return setupActionRef && setupActionRef.pluginId === input.id ? [setupActionRef.localId] : [];
+        }));
         return {
             actions: Object.entries(definitions ?? {}).map(([localId, definition]) => (
-                projectAction(localId, definition)
+                projectAction(localId, definition, eventSourceSetupIds.has(localId))
             )),
         };
     },
@@ -1882,7 +1789,8 @@ const ACTIONS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
             if (!isDaemonPluginActionDefinition(definition)) {
                 throw new TypeError('Daemon Action declarations require a root handler');
             }
-            api.actions.register(localId, normalizeActionHandler(definition));
+            api.actions.register(localId, normalizeActionHandler(definition),
+                definition.observeRead ? { observeRead: definition.observeRead } : undefined);
         }
     },
 });
@@ -1891,7 +1799,7 @@ const AGENTS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     authorKey: 'agents',
     runtimeReceiverPaths: [
         'providerBinding', 'sessionRunnerFactory', 'daemonSpawnHooks', 'providerCliAttach',
-        'cliSessionCommand', 'cliAuth', 'connectedAccountLaunch', 'preflightSessionControls',
+        'cliSessionCommand', 'cliAuth', 'connectedAccountLaunch', 'accountSettings', 'preflightSessionControls',
         'terminalPromptSubmitVerification', 'sessionStartup', 'vendorResumeSupport',
         'terminal',
         'externalSessions', 'externalSessionHooks', 'externalSessionObservation', 'externalSessionTakeover',
@@ -1918,6 +1826,7 @@ const AGENTS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
                         && definition.cliSessionCommand === undefined
                         && definition.cliAuth === undefined
                         && definition.connectedAccountLaunch === undefined
+                        && definition.accountSettings === undefined
                         && definition.preflightSessionControls === undefined
                         && definition.terminalPromptSubmitVerification === undefined
                         && definition.sessionStartup === undefined
@@ -1945,6 +1854,9 @@ const AGENTS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
                             ...(definition.connectedAccountLaunch === undefined
                                 ? {}
                                 : { connectedAccountLaunch: definition.connectedAccountLaunch }),
+                            ...(definition.accountSettings === undefined
+                                ? {}
+                                : { accountSettings: definition.accountSettings }),
                             ...(definition.preflightSessionControls === undefined
                                 ? {}
                                 : { preflightSessionControls: definition.preflightSessionControls }),
@@ -2031,6 +1943,54 @@ const CAPTURE_SOURCES_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     },
 });
 
+const SECRET_SOURCES_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
+    authorKey: 'secretSources',
+    runtimeReceiverPaths: [['*', 'runtime']],
+    project(input) {
+        const definitions = input.secretSources as Readonly<Record<PluginContributionLocalId, PluginSecretSourceDefinitionV1>> | undefined;
+        return { secretSources: Object.entries(definitions ?? {}).map(([id, definition]) => ({
+            ...definition.declaration, id,
+            ...(definition.runtime.list || definition.runtime.store || definition.runtime.verify ? { capabilities: {
+                ...(definition.runtime.list ? { list: true as const } : {}),
+                ...(definition.runtime.store ? { store: true as const } : {}),
+                ...(definition.runtime.verify ? { verify: true as const } : {}),
+            } } : {}),
+        })) };
+    },
+    activate(input, api) {
+        const definitions = input.secretSources as Readonly<Record<PluginContributionLocalId, PluginSecretSourceDefinitionV1>> | undefined;
+        for (const [id, definition] of Object.entries(definitions ?? {})) api.secretSources.register(id, definition.runtime);
+    },
+});
+
+const DATABASE_ENGINES_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
+    authorKey: 'databaseEngines', runtimeReceiverPaths: [['*', 'runtime']],
+    project(input) {
+        const definitions = input.databaseEngines as Readonly<Record<string, PluginDatabaseEngineDefinitionV1>> | undefined;
+        return { databaseEngines: Object.entries(definitions ?? {}).map(([id, definition]) => ({ id, ...definition.declaration,
+            capabilities: definition.declaration.capabilities.map(capability => ({ ...capability })),
+        })) };
+    },
+    activate(input, api) {
+        const definitions = input.databaseEngines as Readonly<Record<string, PluginDatabaseEngineDefinitionV1>> | undefined;
+        for (const [id, definition] of Object.entries(definitions ?? {})) api.databaseEngines.register(id, definition.runtime);
+    },
+});
+
+const SERVICE_LAUNCH_ENVIRONMENTS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
+    authorKey: 'serviceLaunchEnvironments', runtimeReceiverPaths: [['*', 'runtime']],
+    project(input) {
+        const definitions = input.serviceLaunchEnvironments as Readonly<Record<string, PluginServiceLaunchEnvironmentDefinitionV1>> | undefined;
+        return { serviceLaunchEnvironments: Object.entries(definitions ?? {}).map(([id, definition]) => ({
+            id, environmentNames: [...definition.declaration.environmentNames],
+        })) };
+    },
+    activate(input, api) {
+        const definitions = input.serviceLaunchEnvironments as Readonly<Record<string, PluginServiceLaunchEnvironmentDefinitionV1>> | undefined;
+        for (const [id, definition] of Object.entries(definitions ?? {})) api.serviceLaunchEnvironments.register(id, definition.runtime);
+    },
+});
+
 const PROJECT_NATIVE_ADAPTERS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     authorKey: 'projectNativeAdapters',
     runtimeReceiverPaths: [['*', 'runtime']],
@@ -2090,6 +2050,8 @@ const RESOURCES_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
         > | undefined;
         for (const [localId, definition] of Object.entries(definitions ?? {})) {
             if (definition.source !== 'dynamic') continue;
+            const execution = definition.execution as PluginActionExecutionV2 | undefined;
+            if (execution?.target === 'account') continue;
             api.resources.registerDynamicResource(
                 localId,
                 definition.runtime as PluginDynamicResourceRuntime,
@@ -2199,7 +2161,7 @@ const SCM_BACKENDS_ADAPTER = runtimeDefinitionAdapter<PluginScmBackendDefinition
 });
 const CONNECTED_ACCOUNTS_ADAPTER = runtimeDefinitionAdapter<PluginConnectedAccountDefinition>({
     authorKey: 'connectedAccountDescriptors',
-    runtimeReceiverPaths: [['*', 'runtime']],
+    runtimeReceiverPaths: [['*', 'runtime'], ['*', 'accountRuntime']],
     register: (api, localId, definition) => api.connectedAccounts.register(localId, definition.runtime),
 });
 const REQUEST_INTERCEPTORS_ADAPTER = runtimeDefinitionAdapter<PluginRequestInterceptorDefinition>({
@@ -2226,11 +2188,17 @@ const PROVIDERS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
             Record<PluginContributionLocalId, PluginProviderAuthorDefinition>
         > | undefined;
         for (const [localId, definition] of Object.entries(definitions ?? {})) {
+            if (definition.requestCostParser !== undefined) {
+                api.providers.registerRequestCostParser(localId, definition.requestCostParser);
+            }
             if ('runtime' in definition && definition.runtime !== undefined) {
                 api.providers.register(localId, definition.runtime);
             }
             for (const [format, parse] of Object.entries(definition.catalogParsers ?? {})) {
                 api.providers.registerCatalogParser(localId, format, parse);
+            }
+            for (const [id, parse] of Object.entries(definition.usageParsers ?? {})) {
+                api.providers.registerUsageParser(localId, id, parse);
             }
         }
     },
@@ -2399,13 +2367,6 @@ const COMPOSER_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     project(input) {
         const composer = input.composer as PluginComposerDefinition | undefined;
         return {
-            composerReferences: Object.entries(composer?.references ?? {}).map(([localId, definition]) => {
-                const { search: _search, resolve: _resolve, ...declaration } = definition;
-                return Object.freeze({
-                    ...captureDefinePluginAuthorValue(declaration) as typeof declaration,
-                    id: localId,
-                });
-            }),
             composerAttachments: Object.entries(composer?.attachments ?? {}).map(([localId, definition]) => (
                 projectComposerAttachmentDefinition(localId, definition)
             )),
@@ -2430,11 +2391,10 @@ const COMPOSER_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     },
 });
 
-const COMMANDS_ADAPTER = descriptorFamilyAdapter('commands');
-const TOOLS_ADAPTER = descriptorFamilyAdapter('tools');
 const TRANSCRIPT_ACTIVITIES_ADAPTER = descriptorFamilyAdapter('transcriptActivities');
 const SESSION_INFO_SECTIONS_ADAPTER = descriptorFamilyAdapter('sessionInfoSections');
 const SESSION_HEADER_ACTIONS_ADAPTER = descriptorFamilyAdapter('sessionHeaderActions');
+const SUBJECT_KINDS_ADAPTER = descriptorFamilyAdapter('subjectKinds');
 const SEARCH_PROVIDERS_ADAPTER = descriptorFamilyAdapter('searchProviders');
 const BROWSER_TARGETS_ADAPTER = descriptorFamilyAdapter('browserTargets');
 const BROWSER_ACTIONS_ADAPTER = descriptorFamilyAdapter('browserActions');
@@ -2444,8 +2404,38 @@ const ROLES_ADAPTER = descriptorFamilyAdapter('roles');
 const WORKFLOWS_ADAPTER = descriptorFamilyAdapter('workflows');
 const INPUT_TYPES_ADAPTER = descriptorFamilyAdapter('inputTypes');
 const ATMOSPHERE_PICTURES_ADAPTER = descriptorFamilyAdapter('atmospherePictures');
+const SOUNDS_ADAPTER = descriptorFamilyAdapter('sounds');
+const THEMES_ADAPTER = descriptorFamilyAdapter('themes');
 const REGISTRY_SOURCES_ADAPTER = descriptorFamilyAdapter('registrySources');
+const BACKUP_DESTINATIONS_ADAPTER = descriptorFamilyAdapter('backupDestinations');
+const DEPLOYMENT_TARGETS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
+    authorKey: 'deploymentTargets',
+    runtimeReceiverPaths: [['*', 'dataV1', 'database', 'runtime']],
+    project(input) {
+        const definitions = input.deploymentTargets as Readonly<Record<string,
+            import('./deploymentTargets.js').DeploymentTargetAuthorDefinitionV1>> | undefined;
+        return { deploymentTargets: Object.entries(definitions ?? {}).map(([id, definition]) => {
+            if (definition.role !== 'data' || !definition.dataV1?.database) return { ...definition, id };
+            const { runtime: _runtime, ...database } = definition.dataV1.database;
+            return { ...definition, id, dataV1: { ...definition.dataV1, database } };
+        }) };
+    },
+    activate(input, api) {
+        const definitions = input.deploymentTargets as Readonly<Record<string,
+            import('./deploymentTargets.js').DeploymentTargetAuthorDefinitionV1>> | undefined;
+        for (const [id, definition] of Object.entries(definitions ?? {})) {
+            if (definition.role === 'data' && definition.dataV1?.database?.runtime) {
+                api.deploymentTargets.register(id, definition.dataV1.database.runtime);
+            }
+        }
+    },
+});
+const HEALTH_CHECK_KINDS_ADAPTER = descriptorFamilyAdapter('healthCheckKinds');
+const STORE_KINDS_ADAPTER = descriptorFamilyAdapter('storeKinds');
+const MACHINE_RECIPES_ADAPTER = descriptorFamilyAdapter('machineRecipes');
+const MACHINE_SETUP_PRESETS_ADAPTER = descriptorFamilyAdapter('machineSetupPresets');
 const SKILLS_ADAPTER = descriptorFamilyAdapter('skills');
+const BOT_TEMPLATES_ADAPTER = descriptorFamilyAdapter('botTemplates');
 const DRAG_SOURCES_ADAPTER = descriptorFamilyAdapter('dragSources');
 const WORK_ITEMS_ADAPTER = descriptorFamilyAdapter('workItems');
 const DROP_TARGETS_ADAPTER = descriptorFamilyAdapter('dropTargets');
@@ -2453,8 +2443,9 @@ const NOTIFICATIONS_ADAPTER = descriptorFamilyAdapter('notifications');
 const MANAGED_DEPENDENCIES_ADAPTER = descriptorFamilyAdapter('managedDependencies');
 const LANGUAGE_SERVERS_ADAPTER = descriptorFamilyAdapter('languageServers');
 const MACHINE_PROVISIONERS_ADAPTER = descriptorFamilyAdapter('machineProvisioners');
+const ACCESS_PROVIDERS_ADAPTER = descriptorFamilyAdapter('accessProviders');
 const SYSTEM_TOOLS_ADAPTER = descriptorFamilyAdapter('systemTools');
-const VOICE_MODEL_PACKS_ADAPTER = descriptorFamilyAdapter('voiceModelPacks');
+const MODEL_PACKS_ADAPTER = descriptorFamilyAdapter('modelPacks');
 const OPENABLE_CONTENT_VIEWERS_ADAPTER = descriptorFamilyAdapter('openableContentViewers');
 function isPluginAccountCollectionAuthorRecord(
     value: unknown,
@@ -2521,6 +2512,7 @@ const DAEMON_DATABASES_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     project: projectDaemonDatabaseDeclarations,
 });
 const WEBHOOKS_ADAPTER = descriptorFamilyAdapter('webhooks');
+const MACHINE_ROLES_ADAPTER = descriptorFamilyAdapter('machineRoles');
 const CONTRIBUTION_POINTS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
     authorKey: 'contributionPoints',
     project(input) {
@@ -2596,7 +2588,13 @@ type DefinePluginActiveFamilyPolicy = Readonly<{
     inputShape: 'structured' | 'descriptor';
     adapter: DefinePluginFamilyAdapter;
 }>;
-type DefinePluginFamilyPolicy = DefinePluginActiveFamilyPolicy;
+type DefinePluginFamilyPolicy = DefinePluginActiveFamilyPolicy | Readonly<{
+    classification: 'adapter';
+    hostPrivate: true;
+    authorKey?: never;
+    inputShape?: never;
+    adapter?: never;
+}>;
 
 /**
  * The one definePlugin family policy. Its keys are closed against the Protocol
@@ -2609,6 +2607,9 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     promptAssets: { classification: 'descriptor-only', authorKey: 'promptAssets', inputShape: 'structured', adapter: PROMPT_ASSETS_ADAPTER },
     backgroundServices: { classification: 'adapter', authorKey: 'backgroundServices', inputShape: 'structured', adapter: BACKGROUND_SERVICES_ADAPTER },
     captureSources: { classification: 'adapter', authorKey: 'captureSources', inputShape: 'structured', adapter: CAPTURE_SOURCES_ADAPTER },
+    secretSources: { classification: 'adapter', authorKey: 'secretSources', inputShape: 'structured', adapter: SECRET_SOURCES_ADAPTER },
+    databaseEngines: { classification: 'adapter', authorKey: 'databaseEngines', inputShape: 'structured', adapter: DATABASE_ENGINES_ADAPTER },
+    serviceLaunchEnvironments: { classification: 'adapter', authorKey: 'serviceLaunchEnvironments', inputShape: 'structured', adapter: SERVICE_LAUNCH_ENVIRONMENTS_ADAPTER },
     projectNativeAdapters: { classification: 'adapter', authorKey: 'projectNativeAdapters', inputShape: 'structured', adapter: PROJECT_NATIVE_ADAPTERS_ADAPTER },
     hooks: { classification: 'adapter', authorKey: 'hooks', inputShape: 'structured', adapter: HOOKS_ADAPTER },
     events: { classification: 'adapter', authorKey: 'events', inputShape: 'structured', adapter: EVENTS_ADAPTER },
@@ -2618,6 +2619,7 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     'ui.renderers': { classification: 'adapter', authorKey: 'ui', inputShape: 'structured', adapter: UI_ADAPTER },
     'ui.settingsGroups': { classification: 'adapter', authorKey: 'ui', inputShape: 'structured', adapter: UI_ADAPTER },
     'ui.settingsPages': { classification: 'adapter', authorKey: 'ui', inputShape: 'structured', adapter: UI_ADAPTER },
+    'ui.listExtensions': { classification: 'adapter', authorKey: 'ui', inputShape: 'structured', adapter: UI_ADAPTER },
     'ui.translations': { classification: 'adapter', authorKey: 'ui', inputShape: 'structured', adapter: UI_ADAPTER },
     notificationChannels: { classification: 'adapter', authorKey: 'notificationChannels', inputShape: 'structured', adapter: NOTIFICATION_CHANNELS_ADAPTER },
     scmHostingProviders: { classification: 'adapter', authorKey: 'scmHostingProviders', inputShape: 'structured', adapter: SCM_HOSTING_PROVIDERS_ADAPTER },
@@ -2631,8 +2633,6 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     composerAttachments: { classification: 'adapter', authorKey: 'composer', inputShape: 'structured', adapter: COMPOSER_ADAPTER },
     composerControls: { classification: 'descriptor-only', authorKey: 'composer', inputShape: 'structured', adapter: COMPOSER_ADAPTER },
     composerRegions: { classification: 'descriptor-only', authorKey: 'composer', inputShape: 'structured', adapter: COMPOSER_ADAPTER },
-    commands: { classification: 'descriptor-only', authorKey: 'commands', inputShape: 'descriptor', adapter: COMMANDS_ADAPTER },
-    tools: { classification: 'descriptor-only', authorKey: 'tools', inputShape: 'descriptor', adapter: TOOLS_ADAPTER },
     resources: { classification: 'adapter', authorKey: 'resources', inputShape: 'descriptor', adapter: RESOURCES_ADAPTER },
     transcriptActivities: { classification: 'descriptor-only', authorKey: 'transcriptActivities', inputShape: 'descriptor', adapter: TRANSCRIPT_ACTIVITIES_ADAPTER },
     sessionInfoSections: { classification: 'descriptor-only', authorKey: 'sessionInfoSections', inputShape: 'descriptor', adapter: SESSION_INFO_SECTIONS_ADAPTER },
@@ -2644,10 +2644,21 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     executionRunProfiles: { classification: 'descriptor-only', authorKey: 'executionRunProfiles', inputShape: 'descriptor', adapter: EXECUTION_RUN_PROFILES_ADAPTER },
     roles: { classification: 'descriptor-only', authorKey: 'roles', inputShape: 'descriptor', adapter: ROLES_ADAPTER },
     workflows: { classification: 'descriptor-only', authorKey: 'workflows', inputShape: 'descriptor', adapter: WORKFLOWS_ADAPTER },
+    subjectKinds: { classification: 'descriptor-only', authorKey: 'subjectKinds', inputShape: 'descriptor', adapter: SUBJECT_KINDS_ADAPTER },
     inputTypes: { classification: 'descriptor-only', authorKey: 'inputTypes', inputShape: 'descriptor', adapter: INPUT_TYPES_ADAPTER },
     atmospherePictures: { classification: 'descriptor-only', authorKey: 'atmospherePictures', inputShape: 'descriptor', adapter: ATMOSPHERE_PICTURES_ADAPTER },
+    sounds: { classification: 'descriptor-only', authorKey: 'sounds', inputShape: 'descriptor', adapter: SOUNDS_ADAPTER },
+    themes: { classification: 'descriptor-only', authorKey: 'themes', inputShape: 'descriptor', adapter: THEMES_ADAPTER },
     registrySources: { classification: 'descriptor-only', authorKey: 'registrySources', inputShape: 'descriptor', adapter: REGISTRY_SOURCES_ADAPTER },
+    backupDestinations: { classification: 'descriptor-only', authorKey: 'backupDestinations', inputShape: 'descriptor', adapter: BACKUP_DESTINATIONS_ADAPTER },
+    deploymentTargets: { classification: 'adapter', authorKey: 'deploymentTargets', inputShape: 'structured', adapter: DEPLOYMENT_TARGETS_ADAPTER },
+    devicePools: { classification: 'adapter', hostPrivate: true, authorKey: undefined, inputShape: undefined, adapter: undefined },
+    healthCheckKinds: { classification: 'descriptor-only', authorKey: 'healthCheckKinds', inputShape: 'descriptor', adapter: HEALTH_CHECK_KINDS_ADAPTER },
+    storeKinds: { classification: 'descriptor-only', authorKey: 'storeKinds', inputShape: 'descriptor', adapter: STORE_KINDS_ADAPTER },
+    machineRecipes: { classification: 'descriptor-only', authorKey: 'machineRecipes', inputShape: 'descriptor', adapter: MACHINE_RECIPES_ADAPTER },
+    machineSetupPresets: { classification: 'descriptor-only', authorKey: 'machineSetupPresets', inputShape: 'descriptor', adapter: MACHINE_SETUP_PRESETS_ADAPTER },
     skills: { classification: 'descriptor-only', authorKey: 'skills', inputShape: 'descriptor', adapter: SKILLS_ADAPTER },
+    botTemplates: { classification: 'descriptor-only', authorKey: 'botTemplates', inputShape: 'descriptor', adapter: BOT_TEMPLATES_ADAPTER },
     dragSources: { classification: 'adapter', authorKey: 'dragSources', inputShape: 'descriptor', adapter: DRAG_SOURCES_ADAPTER },
     workItems: { classification: 'adapter', authorKey: 'workItems', inputShape: 'descriptor', adapter: WORK_ITEMS_ADAPTER },
     dropTargets: { classification: 'adapter', authorKey: 'dropTargets', inputShape: 'descriptor', adapter: DROP_TARGETS_ADAPTER },
@@ -2655,12 +2666,14 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     managedDependencies: { classification: 'descriptor-only', authorKey: 'managedDependencies', inputShape: 'descriptor', adapter: MANAGED_DEPENDENCIES_ADAPTER },
     languageServers: { classification: 'descriptor-only', authorKey: 'languageServers', inputShape: 'descriptor', adapter: LANGUAGE_SERVERS_ADAPTER },
     machineProvisioners: { classification: 'descriptor-only', authorKey: 'machineProvisioners', inputShape: 'descriptor', adapter: MACHINE_PROVISIONERS_ADAPTER },
+    accessProviders: { classification: 'descriptor-only', authorKey: 'accessProviders', inputShape: 'descriptor', adapter: ACCESS_PROVIDERS_ADAPTER },
     systemTools: { classification: 'descriptor-only', authorKey: 'systemTools', inputShape: 'descriptor', adapter: SYSTEM_TOOLS_ADAPTER },
-    voiceModelPacks: { classification: 'descriptor-only', authorKey: 'voiceModelPacks', inputShape: 'descriptor', adapter: VOICE_MODEL_PACKS_ADAPTER },
+    modelPacks: { classification: 'descriptor-only', authorKey: 'modelPacks', inputShape: 'descriptor', adapter: MODEL_PACKS_ADAPTER },
     openableContentViewers: { classification: 'descriptor-only', authorKey: 'openableContentViewers', inputShape: 'descriptor', adapter: OPENABLE_CONTENT_VIEWERS_ADAPTER },
     accountCollections: { classification: 'descriptor-only', authorKey: 'accountCollections', inputShape: 'descriptor', adapter: ACCOUNT_COLLECTIONS_ADAPTER },
     daemonDatabases: { classification: 'descriptor-only', authorKey: 'daemonDatabases', inputShape: 'descriptor', adapter: DAEMON_DATABASES_ADAPTER },
     webhooks: { classification: 'descriptor-only', authorKey: 'webhooks', inputShape: 'descriptor', adapter: WEBHOOKS_ADAPTER },
+    machineRoles: { classification: 'descriptor-only', authorKey: 'machineRoles', inputShape: 'descriptor', adapter: MACHINE_ROLES_ADAPTER },
     pluginContributionPoints: { classification: 'descriptor-only', authorKey: 'contributionPoints', inputShape: 'descriptor', adapter: CONTRIBUTION_POINTS_ADAPTER },
     targetedPluginContributions: { classification: 'descriptor-only', authorKey: 'contributesTo', inputShape: 'descriptor', adapter: CONTRIBUTES_TO_ADAPTER },
 } as const satisfies Readonly<Record<string, DefinePluginFamilyPolicy>>);
@@ -2724,6 +2737,7 @@ export function assertDefinePluginCatalogFamilyPolicyClosure(
 function listDefinePluginAuthorAdapters(): readonly DefinePluginFamilyAdapter[] {
     const adapters = new Map<string, DefinePluginFamilyAdapter>();
     for (const familyPolicy of Object.values(DEFINE_PLUGIN_FAMILY_POLICY_V2)) {
+        if (!familyPolicy.adapter) continue;
         if (familyPolicy.adapter.authorKey !== familyPolicy.authorKey) {
             throw new Error(`definePlugin adapter for '${familyPolicy.authorKey}' declares a different author key`);
         }
@@ -2781,7 +2795,7 @@ function hasDefinedDefinePluginColdContributionFact(
     const policy = DEFINE_PLUGIN_FAMILY_POLICY_V2[
         family as keyof typeof DEFINE_PLUGIN_FAMILY_POLICY_V2
     ];
-    return policy !== undefined && hasDefinedDefinePluginAuthorFact(input, policy.authorKey);
+    return policy?.authorKey !== undefined && hasDefinedDefinePluginAuthorFact(input, policy.authorKey);
 }
 
 function omitUndeclaredDefinePluginColdArrayFacts(
@@ -2803,9 +2817,10 @@ function omitUndeclaredDefinePluginColdArrayFacts(
  */
 function projectDefinePluginColdContributes(
     authorInput: Readonly<Record<string, unknown>>,
+    composerReferences: readonly (Omit<PluginComposerReferenceDefinition, 'search' | 'resolve'> & { id: string })[],
 ): DefinedPluginContributes {
     const projected = Object.assign(
-        {},
+        { composerReferences },
         ...DEFINE_PLUGIN_AUTHOR_ADAPTERS.map((adapter) => adapter.project(authorInput)),
     ) as Readonly<Record<string, unknown>>;
 
@@ -2876,6 +2891,11 @@ function captureDefinePluginAuthorValue(
     seen = new WeakMap<object, unknown>(),
     path: readonly string[] = [],
 ): unknown {
+    // Protocol already captured and recursively froze this schema. Keep its
+    // admitted identity across author graphs rather than copying and then
+    // re-admitting a complete schema for each plugin definition.
+    if (isNormalizedPluginJsonSchema(value) || isOwnedProtocolComposableSchema(value)
+        || isOwnedContributionPointDefinition(value)) return value;
     // Declaration data is captured here; executable receiver identity remains
     // untouched until the single registration-commit snapshot boundary.
     if (DEFINE_PLUGIN_AUTHOR_ADAPTERS.some((adapter) => (
@@ -2947,33 +2967,46 @@ function definePluginImplementation<
     assertDefinePluginOwnKeys(input);
     const capturedInput = captureDefinePluginAuthorValue(input) as typeof input;
     const authorInput = capturedInput as Readonly<Record<string, unknown>>;
-    const contributes = projectDefinePluginColdContributes(authorInput);
-
-    const manifest = {
-        schemaVersion: 2,
-        id: capturedInput.id,
-        version: capturedInput.version,
-        displayName: capturedInput.displayName ?? capturedInput.id,
-        ...(capturedInput.description === undefined ? {} : { description: capturedInput.description }),
-        ...(capturedInput.engines === undefined ? {} : { engines: capturedInput.engines }),
-        runtime: capturedInput.runtime ?? { apiVersion: 1 },
-        ...(capturedInput.entrypoints === undefined ? {} : { entrypoints: capturedInput.entrypoints }),
-        ...(capturedInput.brand === undefined ? {} : { brand: capturedInput.brand }),
-        ...(capturedInput.executionTarget === undefined ? {} : { executionTarget: capturedInput.executionTarget }),
-        ...(capturedInput.activation === undefined ? {} : { activation: capturedInput.activation }),
-        ...(capturedInput.hostAccess === undefined ? {} : { hostAccess: capturedInput.hostAccess }),
-        ...(capturedInput.secrets === undefined ? {} : { secrets: capturedInput.secrets }),
-        contributes,
-        ...(capturedInput.metadata === undefined ? {} : { metadata: capturedInput.metadata }),
-    } satisfies DefinedPluginManifest;
-    assertAgentRunnerDefinitions(readAuthoredAgentDefinitions(authorInput), manifest.contributes.agents);
-    const daemonDatabases = normalizePluginDaemonDatabaseRuntimeProjection(
+    const composerReferences = Object.entries(capturedInput.composer?.references ?? {}).map(([id, definition]) => {
+        const { search: _search, resolve: _resolve, ...declaration } = definition;
+        return Object.freeze({ ...captureDefinePluginAuthorValue(declaration) as typeof declaration, id });
+    });
+    // Capture author input now, but project descriptor bytes only when a host
+    // requests them. Runtime activation does not consume a manifest projection.
+    let manifest: DefinedPluginManifest | undefined;
+    const readManifest = (): DefinedPluginManifest => {
+        if (manifest !== undefined) return manifest;
+        const contributes = projectDefinePluginColdContributes(authorInput, composerReferences);
+        const projected = {
+            schemaVersion: 2,
+            id: capturedInput.id,
+            version: capturedInput.version,
+            displayName: capturedInput.displayName ?? capturedInput.id,
+            ...(capturedInput.description === undefined ? {} : { description: capturedInput.description }),
+            ...(capturedInput.engines === undefined ? {} : { engines: capturedInput.engines }),
+            runtime: capturedInput.runtime ?? { apiVersion: 1 },
+            ...(capturedInput.entrypoints === undefined ? {} : { entrypoints: capturedInput.entrypoints }),
+            ...(capturedInput.brand === undefined ? {} : { brand: capturedInput.brand }),
+            ...(capturedInput.executionTarget === undefined ? {} : { executionTarget: capturedInput.executionTarget }),
+            ...(capturedInput.activation === undefined ? {} : { activation: capturedInput.activation }),
+            ...(capturedInput.hostAccess === undefined ? {} : { hostAccess: capturedInput.hostAccess }),
+            ...(capturedInput.secrets === undefined ? {} : { secrets: capturedInput.secrets }),
+            contributes,
+            ...(capturedInput.metadata === undefined ? {} : { metadata: capturedInput.metadata }),
+        } satisfies DefinedPluginManifest;
+        assertAgentRunnerDefinitions(readAuthoredAgentDefinitions(authorInput), projected.contributes.agents);
+        manifest = projected;
+        return manifest;
+    };
+    let daemonDatabases: PluginDaemonDatabaseRuntimeProjection | undefined;
+    let collectionMigrations: PluginAccountCollectionMigrationRuntimeProjection | undefined;
+    const readDaemonDatabases = () => daemonDatabases ??= normalizePluginDaemonDatabaseRuntimeProjection(
         authorInput.daemonDatabases,
-        manifest.contributes.daemonDatabases ?? [],
+        readManifest().contributes.daemonDatabases ?? [],
     );
-    const collectionMigrations = normalizePluginAccountCollectionMigrationRuntimeProjection(
+    const readCollectionMigrations = () => collectionMigrations ??= normalizePluginAccountCollectionMigrationRuntimeProjection(
         projectPluginAccountCollectionMigrationRuntimeProjection(authorInput.accountCollections),
-        manifest.contributes.accountCollections ?? [],
+        readManifest().contributes.accountCollections ?? [],
     );
     const actionContracts = projectActionContracts(capturedInput.id, authorInput.actions) as DefinedPlugin<
         TPluginId,
@@ -2998,6 +3031,21 @@ function definePluginImplementation<
         const targets = new Map(accountDefinitions.map(([, definition]) => [
             JSON.stringify([definition.execution.account.artifactId, definition.execution.account.exportName]), definition.execution.account,
         ]));
+        const resourceDefinitions = Object.entries(capturedInput.resources ?? {}).filter(
+            (entry): entry is [string, Extract<PluginResourceDefinition, { source: 'dynamic' }> & Readonly<{
+                execution: Extract<PluginActionExecutionV2, { target: 'account' }>;
+            }>] => entry[1].source === 'dynamic' && entry[1].execution?.target === 'account',
+        );
+        for (const [, definition] of resourceDefinitions) {
+            const account = definition.execution.account;
+            targets.set(JSON.stringify([account.artifactId, account.exportName]), account);
+        }
+        const authenticationDefinitions = Object.entries(capturedInput.connectedAccountDescriptors ?? {})
+            .filter(([, definition]) => definition.declaration.authentication.account !== undefined);
+        for (const [, definition] of authenticationDefinitions) {
+            const account = definition.declaration.authentication.account!;
+            targets.set(JSON.stringify([account.artifactId, account.exportName]), account);
+        }
         if (!selectedTarget && targets.size > 1) {
             throw new TypeError('Multiple Account activation targets require an exact artifactId and exportName');
         }
@@ -3008,18 +3056,32 @@ function definePluginImplementation<
             if (typeof definition.run !== 'function') {
                 throw new TypeError(`Account Action '${localId}' requires its separately declared portable activation handler`);
             }
-            api.actions.register(localId, normalizeActionHandler({ ...definition, run: definition.run }));
+            api.actions.register(localId, normalizeActionHandler({ ...definition, run: definition.run }),
+                definition.observeRead ? { observeRead: definition.observeRead } : undefined);
+        }
+        for (const [localId, definition] of resourceDefinitions) {
+            if (definition.execution.account.artifactId !== target?.artifactId
+                || definition.execution.account.exportName !== target.exportName) continue;
+            api.resources.registerDynamicResource(localId, definition.runtime);
+        }
+        for (const [localId, definition] of authenticationDefinitions) {
+            const account = definition.declaration.authentication.account!;
+            if (account.artifactId !== target?.artifactId || account.exportName !== target.exportName) continue;
+            if (!definition.accountRuntime) {
+                throw new TypeError(`Connected Account '${localId}' requires its separately declared portable authentication runtime`);
+            }
+            api.connectedAccounts.register(localId, definition.accountRuntime);
         }
     };
 
     return Object.freeze({
-        manifest,
+        get manifest() { return readManifest(); },
         activate,
         activateAccount,
         actionContracts,
         contributionPoints,
-        daemonDatabases,
-        collectionMigrations,
+        get daemonDatabases() { return readDaemonDatabases(); },
+        get collectionMigrations() { return readCollectionMigrations(); },
     });
 }
 

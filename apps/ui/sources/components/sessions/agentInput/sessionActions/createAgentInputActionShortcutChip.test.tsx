@@ -6,6 +6,7 @@ import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { createAgentInputActionShortcutChip } from './createAgentInputActionShortcutChip';
 import { createWorkflowRunActionChip } from './createWorkflowRunActionChip';
 import { buildCollapsedExtraControlActions } from '../controls/buildCollapsedExtraControlActions';
+import { AgentInputRailChip } from '../definitions/agentInputChipRowReach';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -50,8 +51,7 @@ describe('createAgentInputActionShortcutChip', () => {
             countTextStyle: {}, popoverAnchorRef: { current: null }, toggleCollapsedPopover: opened }) as React.ReactElement<{ onPress: () => void }>;
         expect(render).toBeTruthy();
         expect(chip.controlId).toBe('workflow');
-        // A phone shows the picker as the shared bottom sheet, not a card over the header (lab T4-Rp).
-        expect(chip.collapsedContentPopover?.phonePresentation).toBe('sheet');
+        expect(chip.placement).toMatchObject({ id: 'workflow', defaultPlacement: 'overflow', pending: false });
         expect(detailRead).not.toHaveBeenCalled();
         expect(demand).not.toHaveBeenCalled();
         render.props.onPress();
@@ -90,12 +90,13 @@ describe('createAgentInputActionShortcutChip', () => {
         }) as React.ReactElement<{ onPress?: () => void; children?: React.ReactNode }>;
 
         expect(chip.key).toBe('shortcut:review.start');
-        expect(rendered.type).toBe('Pressable');
+        expect(rendered.type).toBe(AgentInputRailChip);
 
         const children = React.Children.toArray(rendered.props.children);
         const contentRow = children[0] as React.ReactElement<{ children?: React.ReactNode }>;
         expect(contentRow.type).toBe('View');
         expect(chip.controlId).toBe('shortcuts');
+        expect(chip.placement?.id).toBe('shortcuts:shortcut:review.start');
 
         const collapsedAction = expectSingleCollapsedAction(chip.collapsedAction?.({
             tint: '#000',

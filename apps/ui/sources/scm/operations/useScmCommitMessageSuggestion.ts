@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -23,9 +22,9 @@ export function useScmCommitMessageSuggestion(host: CommitMessageHostV1 | null, 
     const home = host?.kind === 'workspace' ? host.workspace.serverId : host?.serverId;
     const binding = useServerCredentialAccountScopeBinding(home).binding;
     const resolvedHost = React.useMemo(() => host?.kind === 'session' && binding
-        ? { ...host, serverId: binding.scope.serverId } : host, [host, binding?.scope.serverId]);
+        ? { ...host, serverId: binding.scope.serverId } : host,
+        [host, binding?.scope.serverId]);
     const enabledSetting = useSetting('scmCommitMessageGeneratorEnabled');
-    const backendSetting = useSetting('scmCommitMessageGeneratorBackendId');
     const instructions = useSetting('scmCommitMessageGeneratorInstructions');
     const pendingRef = React.useRef<Readonly<{ host: CommitMessageHostV1; key: string; runId: string }> | null>(null);
     const key = JSON.stringify([hostKey(resolvedHost), binding?.scope.serverId ?? null, binding?.scope.accountId ?? null, scopePaths, comparisonKey]);
@@ -39,7 +38,6 @@ export function useScmCommitMessageSuggestion(host: CommitMessageHostV1 | null, 
             ? await readScmCommitMessageSuggestion({ host: pending.host, runId: pending.runId })
             : await generateScmCommitMessage({
                 host: resolvedHost,
-                backendId: typeof backendSetting === 'string' && backendSetting.trim() ? backendSetting.trim() : DEFAULT_AGENT_ID,
                 instructions: typeof instructions === 'string' ? instructions : undefined,
                 scopePaths,
             });
@@ -56,7 +54,7 @@ export function useScmCommitMessageSuggestion(host: CommitMessageHostV1 | null, 
         return !result.ok && result.outcome === 'pending'
             ? { ...result, error: t('common.running') }
             : result;
-    }, [binding, backendSetting, enabledSetting, resolvedHost, instructions, key, scopePaths]);
+    }, [binding, enabledSetting, resolvedHost, instructions, key, scopePaths]);
     const cancel = React.useCallback(async () => {
         const pending = pendingRef.current;
         if (!binding?.isCurrent() || !pending || pending.key !== key) return;

@@ -28,6 +28,7 @@ function sealSettings(payload: JsonRecord, fill: number): AccountSettingsStoredC
   return {
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: accountSettingsSecret },
       payload,

@@ -1,3 +1,6 @@
+import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1 } from '@happier-dev/triage-protocol/v1';
+import { GITLAB_TRIAGE_SORT_FIELDS } from './mapping/gitlabInvolvement.js';
+import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
 /**
  * The one Triage boundary for this provider.
  *
@@ -14,10 +17,11 @@
  */
 
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import type { PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionConfirmationInputField, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
 import {
   TriageSourceDescriptorV1Schema,
   TriageSourcesContributionProtocolV1,
+  TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
   TriageSourceConnectedAccountInputsV1,
   type TriageSourceDescriptorV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -89,6 +93,7 @@ export const GITLAB_TRIAGE_ACTION_IDS = Object.freeze({
   listScopeUnits: 'triage/list-gitlab-scope-units',
   scan: 'triage/scan-gitlab',
   get: 'triage/get-gitlab-entry',
+  resolveResource: 'triage/resolve-gitlab-resource',
   readPullRequestStatus: 'triage/read-gitlab-pull-request-status',
   prepareReviewWorkspace: 'triage/prepare-gitlab-review-workspace',
   verifyReviewWorkspace: 'triage/verify-gitlab-review-workspace',
@@ -210,6 +215,7 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
     // name another plugin's page.
     settingsPageId: GITLAB_TRIAGE_SETTINGS_PAGE_ID,
     displayName: 'GitLab',
+    sortFields: GITLAB_TRIAGE_SORT_FIELDS,
     scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
     kinds: [
       {
@@ -218,10 +224,10 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
         // r0.42: the Triage detail frame draws these tabs and asks this source
         // for each as a panel; the writes render as the header `actions` panel.
         detailTabs: [
-          { kind: 'shared', id: 'overview' },
-          { kind: 'shared', id: 'activity' },
-          { kind: 'shared', id: 'files' },
-          { kind: 'shared', id: 'checks' },
+          { kind: 'shared', id: 'overview', scrollOwner: gitlabDetailTabDeclaration('overview').scrollOwner },
+          { kind: 'shared', id: 'activity', scrollOwner: gitlabDetailTabDeclaration('activity').scrollOwner },
+          { kind: 'shared', id: 'files', scrollOwner: 'scrollArea' },
+          { kind: 'shared', id: 'checks', summaryFact: 'gitlab/checks', scrollOwner: gitlabDetailTabDeclaration('pipelines').scrollOwner },
         ],
         detailActions: true,
       },
@@ -230,8 +236,8 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
         ...KIND_DISPLAY.issue,
         // Files and Checks for an issue come from its linked fix PR.
         detailTabs: [
-          { kind: 'shared', id: 'overview' },
-          { kind: 'shared', id: 'activity' },
+          { kind: 'shared', id: 'overview', scrollOwner: gitlabDetailTabDeclaration('overview').scrollOwner },
+          { kind: 'shared', id: 'activity', scrollOwner: gitlabDetailTabDeclaration('activity').scrollOwner },
         ],
         detailActions: true,
       },
@@ -274,6 +280,10 @@ const INSTANCE_ACCOUNT_BINDINGS = Object.freeze([Object.freeze({
   purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
 })]);
 
+export const GITLAB_REVIEW_WORKSPACE_EXECUTION = { target: 'daemon' } as const;
+
+export const GITLAB_ACCOUNT_EXECUTION = { target: 'account', account: { artifactId: 'gitlab-account-runtime', exportName: 'activate' } } as const;
+
 type TriageActionDeclaration = Readonly<{
   id: string;
   title: string;
@@ -283,8 +293,11 @@ type TriageActionDeclaration = Readonly<{
     PluginActionInvocationSurfaceV2,
     ...PluginActionInvocationSurfaceV2[],
   ];
-  execution: Readonly<{ target: 'daemon' }>;
+  execution: typeof GITLAB_ACCOUNT_EXECUTION | Readonly<{ target: 'daemon' }>;
   dangerLevel: 'safe' | 'writesLocal';
+  operation?: typeof TRIAGE_REVIEW_WORKSPACE_OPERATION_V1;
+  confirmation?: Readonly<{ title: string; confirmLabel: string; inputFields: readonly ActionConfirmationInputField[] }>;
+  confirmationWhen?: Readonly<{ presentUserUi: false }>;
   inputSchema: PluginJsonSchema;
   resultSchema: PluginJsonSchema;
   hostAccess: readonly string[];
@@ -302,15 +315,17 @@ type GitlabMutationActionDeclaration = Readonly<{
   title: string;
   description: string;
   scopes: readonly ['global'];
-  surfaces: readonly ['ui', 'agent', 'mcp', 'cli'];
+  surfaces: readonly ['ui', 'agent', 'mcp', 'cli', 'plugin'];
   placementBindings: readonly ['detailsPanel'];
-  execution: Readonly<{ target: 'daemon' }>;
+  execution: typeof GITLAB_ACCOUNT_EXECUTION;
   dangerLevel: 'destructive' | 'externalSideEffect' | 'writesRemote';
   confirmation: Readonly<{
     title: Readonly<{ key: string; fallback: string }>;
     body: Readonly<{ key: string; fallback: string }>;
     confirmLabel: Readonly<{ key: string; fallback: string }>;
+    inputFields: readonly ActionConfirmationInputField[];
   }>;
+  inputHints?: ReturnType<typeof triageEntryActionInputHintsV1>;
   inputSchema: PluginJsonSchema;
   resultSchema: PluginJsonSchema;
   hostAccess: readonly string[];
@@ -322,7 +337,7 @@ function declareOperationAction(input: Readonly<{
   title: string;
   description: string;
   scopes: readonly ['settings'] | readonly ['global'];
-  role: 'listInstances' | 'listScopeUnits' | 'scan' | 'get' | 'readPullRequestStatus' | 'prepareReviewWorkspace' | 'verifyReviewWorkspace';
+  role: 'listInstances' | 'listScopeUnits' | 'scan' | 'get' | 'resolveResource' | 'readPullRequestStatus' | 'prepareReviewWorkspace' | 'verifyReviewWorkspace';
   connectedAccountPurposeBindings?: readonly Readonly<{ path: string; purpose: string }>[];
 }>): TriageActionDeclaration {
   const declaration = sourceOperations[input.role].declaration;
@@ -337,8 +352,26 @@ function declareOperationAction(input: Readonly<{
     description: input.description,
     scopes: input.scopes,
     surfaces: declaration.surfaces,
-    execution: { target: 'daemon' },
+    execution: input.role === 'prepareReviewWorkspace' || input.role === 'verifyReviewWorkspace'
+      ? GITLAB_REVIEW_WORKSPACE_EXECUTION
+      : GITLAB_ACCOUNT_EXECUTION,
     dangerLevel: declaration.dangerLevel as 'safe' | 'writesLocal',
+    ...(input.role === 'prepareReviewWorkspace' || input.role === 'verifyReviewWorkspace'
+      ? { operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1 } : {}),
+    ...(input.role === 'prepareReviewWorkspace' ? {
+      confirmation: {
+        title: 'Prepare GitLab review workspace',
+        confirmLabel: 'Prepare workspace',
+        inputFields: [
+          { path: 'lastKnownLocator.routingToken', title: 'Repository' },
+          { path: 'instance.locator.displayLabel', title: 'Source' },
+          { path: 'entryRef.entryId', title: 'Item' },
+          { path: 'observed.headSha', title: 'Reviewed head' },
+          { path: 'workspace.rootPath', title: 'Workspace path' },
+        ],
+      },
+      confirmationWhen: { presentUserUi: false as const },
+    } : {}),
     inputSchema: TriageSourceConnectedAccountInputsV1[input.role].jsonSchema,
     resultSchema: declaration.resultSchema.jsonSchema,
     hostAccess: [...GITLAB_NETWORK_HOST_ACCESS_IDS, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
@@ -387,6 +420,14 @@ export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration
     description: 'Authoritatively reads one GitLab merge request or issue for a configured deployment.',
     scopes: ['global'],
     role: 'get',
+    connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
+  }),
+  declareOperationAction({
+    id: GITLAB_TRIAGE_ACTION_IDS.resolveResource,
+    title: 'Resolve a GitLab merge request link',
+    description: 'Resolves a GitLab merge request URL through its configured deployment.',
+    scopes: ['global'],
+    role: 'resolveResource',
     connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
   }),
   declareOperationAction({
@@ -484,12 +525,18 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
   ].map((declaration) => Object.freeze({
     ...declaration,
     scopes: ['global'] as const,
-    surfaces: ['ui', 'agent', 'mcp', 'cli'] as const,
-    execution: { target: 'daemon' as const },
+    surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const,
+    execution: GITLAB_ACCOUNT_EXECUTION,
     dangerLevel: 'safe' as const,
     hostAccess: [...GITLAB_NETWORK_HOST_ACCESS_IDS, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
     connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
   })));
+
+const gitlabEntryReviewFields = [
+  { path: 'routingToken', title: 'Project' },
+  { path: 'instance.locator.displayLabel', title: 'Source' },
+  { path: 'localRef.entryId', title: 'Item' },
+] as const;
 
 /**
  * The mutation Action declarations.
@@ -532,7 +579,15 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           key: 'plugins.gitlab.actions.mergeRequestMerge.confirm.label',
           fallback: 'Merge',
         },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedHeadSha', title: 'Reviewed head' },
+        ],
       },
+      inputHints: triageEntryActionInputHintsV1('routingToken', {
+        path: 'observedHeadSha', title: 'Reviewed head', widget: 'text', required: true,
+        description: triageReviewedHeadInputDescriptionV1,
+      }),
       inputSchema: GitlabMergeRequestMergeInputV1Schema.jsonSchema,
       resultSchema: GitlabMergeRequestMergeResultV1Schema.jsonSchema,
     },
@@ -555,6 +610,10 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           key: 'plugins.gitlab.actions.mergeRequestMarkReady.confirm.label',
           fallback: 'Mark ready',
         },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedHeadSha', title: 'Reviewed head' },
+        ],
       },
       inputSchema: GitlabMergeRequestMarkReadyInputV1Schema.jsonSchema,
       resultSchema: GitlabMergeRequestMarkReadyResultV1Schema.jsonSchema,
@@ -578,7 +637,11 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           key: 'plugins.gitlab.actions.mergeRequestClose.confirm.label',
           fallback: 'Close',
         },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+        ],
       },
+      inputHints: triageEntryActionInputHintsV1('routingToken'),
       inputSchema: GitlabMergeRequestCloseInputV1Schema.jsonSchema,
       resultSchema: GitlabMergeRequestCloseResultV1Schema.jsonSchema,
     },
@@ -601,7 +664,11 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           key: 'plugins.gitlab.actions.mergeRequestReopen.confirm.label',
           fallback: 'Reopen',
         },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+        ],
       },
+      inputHints: triageEntryActionInputHintsV1('routingToken'),
       inputSchema: GitlabMergeRequestReopenInputV1Schema.jsonSchema,
       resultSchema: GitlabMergeRequestReopenResultV1Schema.jsonSchema,
     },
@@ -625,6 +692,10 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           key: 'plugins.gitlab.actions.issueClose.confirm.label',
           fallback: 'Close',
         },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedRevision', title: 'Observed revision' },
+        ],
       },
       inputSchema: GitlabIssueCloseInputV1Schema.jsonSchema,
       resultSchema: GitlabIssueCloseResultV1Schema.jsonSchema,
@@ -648,6 +719,10 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
           key: 'plugins.gitlab.actions.issueReopen.confirm.label',
           fallback: 'Reopen',
         },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedRevision', title: 'Observed revision' },
+        ],
       },
       inputSchema: GitlabIssueReopenInputV1Schema.jsonSchema,
       resultSchema: GitlabIssueReopenResultV1Schema.jsonSchema,
@@ -661,6 +736,12 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.reviewerChange.confirm.title', fallback: 'Change reviewers?' },
         body: { key: 'plugins.gitlab.actions.reviewerChange.confirm.body', fallback: 'GitLab adds or removes only the selected reviewers.' },
         confirmLabel: { key: 'plugins.gitlab.actions.reviewerChange.confirm.label', fallback: 'Change reviewers' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedHeadSha', title: 'Reviewed head' },
+          { path: 'operation', title: 'Change' },
+          { path: 'reviewerUsernames', title: 'Reviewers' },
+        ],
       },
       inputSchema: GitlabMergeRequestReviewerChangeInputV1Schema.jsonSchema,
       resultSchema: GitlabMergeRequestReviewerChangeResultV1Schema.jsonSchema,
@@ -674,7 +755,20 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.discussionResolution.confirm.title', fallback: 'Change discussion state?' },
         body: { key: 'plugins.gitlab.actions.discussionResolution.confirm.body', fallback: 'GitLab changes this discussion’s resolved state.' },
         confirmLabel: { key: 'plugins.gitlab.actions.discussionResolution.confirm.label', fallback: 'Change state' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedHeadSha', title: 'Reviewed head' },
+          { path: 'discussionId', title: 'Discussion' },
+          { path: 'resolved', title: 'Resolved' },
+        ],
       },
+      inputHints: triageEntryActionInputHintsV1('routingToken', {
+        path: 'discussionId', title: 'Review discussion', widget: 'text', required: true,
+        description: 'Read happier.scm.forge.gitlab/actions/' + GITLAB_TRIAGE_DETAIL_ACTION_IDS.listDiscussions + ' for the exact discussion id.',
+      }, {
+        path: 'observedHeadSha', title: 'Reviewed head', widget: 'text', required: true,
+        description: triageReviewedHeadInputDescriptionV1,
+      }),
       inputSchema: GitlabMergeRequestDiscussionResolutionInputV1Schema.jsonSchema,
       resultSchema: GitlabMergeRequestDiscussionResolutionResultV1Schema.jsonSchema,
     },
@@ -687,6 +781,12 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.issueAssign.confirm.title', fallback: 'Change assignees?' },
         body: { key: 'plugins.gitlab.actions.issueAssign.confirm.body', fallback: 'GitLab adds or removes only the selected assignees.' },
         confirmLabel: { key: 'plugins.gitlab.actions.issueAssign.confirm.label', fallback: 'Change assignees' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedRevision', title: 'Observed revision' },
+          { path: 'operation', title: 'Change' },
+          { path: 'assigneeUsernames', title: 'Assignees' },
+        ],
       },
       inputSchema: GitlabIssueAssignInputV1Schema.jsonSchema,
       resultSchema: GitlabIssueAssignResultV1Schema.jsonSchema,
@@ -700,6 +800,12 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.issueLabel.confirm.title', fallback: 'Change labels?' },
         body: { key: 'plugins.gitlab.actions.issueLabel.confirm.body', fallback: 'GitLab adds or removes only the selected labels.' },
         confirmLabel: { key: 'plugins.gitlab.actions.issueLabel.confirm.label', fallback: 'Change labels' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'observedRevision', title: 'Observed revision' },
+          { path: 'operation', title: 'Change' },
+          { path: 'labelNames', title: 'Labels' },
+        ],
       },
       inputSchema: GitlabIssueLabelInputV1Schema.jsonSchema,
       resultSchema: GitlabIssueLabelResultV1Schema.jsonSchema,
@@ -713,7 +819,19 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.submitReview.confirm.title', fallback: 'Publish this review?' },
         body: { key: 'plugins.gitlab.actions.submitReview.confirm.body', fallback: 'GitLab publishes these comments and notifies review participants.' },
         confirmLabel: { key: 'plugins.gitlab.actions.submitReview.confirm.label', fallback: 'Publish review' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
+          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.verdict.kind', title: 'Verdict' },
+          { path: 'publicationPlan.verdict.body', title: 'Review summary' },
+          { path: 'acknowledgedPreexistingDraftIds', title: 'Acknowledged drafts' },
+        ],
       },
+      inputHints: triageEntryActionInputHintsV1('routingToken', {
+        path: 'publicationPlan', title: 'Review publication plan', widget: 'json', required: true,
+        description: triageReviewPublicationPlanInputDescriptionV1,
+      }),
       inputSchema: GitlabMergeRequestReviewPublicationInputV1Schema.jsonSchema,
       resultSchema: GitlabReviewPublicationResultV1Schema.jsonSchema,
     },
@@ -726,6 +844,11 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.reviewCommentCreate.confirm.title', fallback: 'Publish this review comment?' },
         body: { key: 'plugins.gitlab.actions.reviewCommentCreate.confirm.body', fallback: 'GitLab publishes the comment and may notify review participants.' },
         confirmLabel: { key: 'plugins.gitlab.actions.reviewCommentCreate.confirm.label', fallback: 'Publish comment' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
+          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+        ],
       },
       inputSchema: GitlabMergeRequestReviewCommentCreateInputV1Schema.jsonSchema,
       resultSchema: GitlabReviewPublicationResultV1Schema.jsonSchema,
@@ -739,6 +862,12 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.threadReply.confirm.title', fallback: 'Publish this reply?' },
         body: { key: 'plugins.gitlab.actions.threadReply.confirm.body', fallback: 'GitLab adds the reply to this discussion.' },
         confirmLabel: { key: 'plugins.gitlab.actions.threadReply.confirm.label', fallback: 'Publish reply' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'discussionId', title: 'Discussion' },
+          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
+          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+        ],
       },
       inputSchema: GitlabMergeRequestThreadReplyInputV1Schema.jsonSchema,
       resultSchema: GitlabReviewPublicationResultV1Schema.jsonSchema,
@@ -752,6 +881,11 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         title: { key: 'plugins.gitlab.actions.issueComment.confirm.title', fallback: 'Publish this issue comment?' },
         body: { key: 'plugins.gitlab.actions.issueComment.confirm.body', fallback: 'GitLab publishes the comment and may notify issue participants.' },
         confirmLabel: { key: 'plugins.gitlab.actions.issueComment.confirm.label', fallback: 'Publish comment' },
+        inputFields: [
+          ...gitlabEntryReviewFields,
+          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
+          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+        ],
       },
       inputSchema: GitlabIssueCommentInputV1Schema.jsonSchema,
       resultSchema: GitlabReviewPublicationResultV1Schema.jsonSchema,
@@ -759,9 +893,9 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
   ].map((declaration) => Object.freeze({
     ...declaration,
     scopes: ['global'] as const,
-    surfaces: ['ui', 'agent', 'mcp', 'cli'] as const,
+    surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: ['detailsPanel'] as const,
-    execution: { target: 'daemon' as const },
+    execution: GITLAB_ACCOUNT_EXECUTION,
     hostAccess: [...GITLAB_NETWORK_HOST_ACCESS_IDS, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
     connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
   })));
@@ -778,6 +912,7 @@ export const GITLAB_TRIAGE_CONTRIBUTION_DECLARATION = TriageSourcesContributionP
     listInstances: sourceOperations.listInstances.bind(GITLAB_TRIAGE_ACTION_IDS.listInstances),
     scan: sourceOperations.scan.bind(GITLAB_TRIAGE_ACTION_IDS.scan),
     get: sourceOperations.get.bind(GITLAB_TRIAGE_ACTION_IDS.get),
+    resolveResource: sourceOperations.resolveResource.bind(GITLAB_TRIAGE_ACTION_IDS.resolveResource),
     readPullRequestStatus: sourceOperations.readPullRequestStatus.bind(GITLAB_TRIAGE_ACTION_IDS.readPullRequestStatus),
     prepareReviewWorkspace: sourceOperations.prepareReviewWorkspace.bind(
       GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace,

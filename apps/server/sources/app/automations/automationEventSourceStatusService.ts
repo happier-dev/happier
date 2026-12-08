@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { AutomationEventSourceStatusReportV1Schema, automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
-import { type ParsedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 
 import { emitAutomationSourceStatusUpdated } from "@/app/automations/automationChangePublisher";
+import { resolveCurrentPluginDeclarationTx, type CurrentPluginDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -13,12 +15,13 @@ import {
     assertCurrentAutomationEventCallerMaterializationTx,
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
     readCurrentAutomationEventDurablePushWebhookContributionV1,
-    resolveCurrentAutomationEventContributionTx,
-    resolveCurrentAutomationEventManifestTx,
+    resolveCurrentAutomationEventContributionFromManifest,
     sameAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
     type AutomationEventCallerV1,
 } from "./automationEventCurrentness";
+
+import { readAutomationEventCatalogRevisionTx } from "./automationEnabledTransition";
 
 const MAX_DATABASE_INT = 2_147_483_647;
 
@@ -30,7 +33,6 @@ export class AutomationEventSourceStatusReportError extends Error {
         | "event_contribution_not_current"
         | "definition_not_current"
         | "observation_target_changed"
-        | "catalog_state_unavailable"
         | "catalog_revision_ahead"
         | "catalog_revision_not_current"
         | "durable_push_endpoint_context_unavailable"
@@ -60,10 +62,25 @@ function addBoundedCounter(current: number, delta: number): number {
     return current + delta;
 }
 
+function sameReporterSourceCustody(stored: unknown, current: PluginSourceCustodyV1): boolean {
+    // JSON storage and HTTP admission can produce different object prototypes.
+    // Custody equality belongs to its protocol owner, including nested variants.
+    const parsed = PluginSourceCustodyV1Schema.safeParse(stored);
+    return parsed.success && pluginSourceCustodyV1Equal(parsed.data, current);
+}
+
 async function markAutomationSourceStatusChangedTx(params: Readonly<{
     tx: Tx;
     accountId: string;
+    caller: AutomationEventSourceStatusCallerV1;
+    admittedMaterializationRevision: bigint | null;
 }>): Promise<void> {
+    // A replacement may retire the reporter between admission and publication.
+    beforeAccountChangePublication(params.tx, [params.accountId], async tx => {
+        if (await readPluginMaterializationRevision(tx, params.caller.machineId) !== params.admittedMaterializationRevision) {
+            throw new TransactionReplayRequiredError("automation-event-source-status-materialization-changed");
+        }
+    });
     const cursor = await markAccountChanged(params.tx, {
         accountId: params.accountId,
         kind: "automation",
@@ -79,7 +96,11 @@ async function assertCurrentCallerMaterialization(params: Readonly<{
     accountId: string;
     serverIdentityId: string;
     caller: AutomationEventSourceStatusCallerV1;
-}>): Promise<Readonly<{ version: string }>> {
+}>): Promise<Readonly<{
+    version: string;
+    pluginMaterializationRevision: bigint | null;
+    declarationIntent?: DeclarationIntentIdentity;
+}>> {
     try {
         return await assertCurrentAutomationEventCallerMaterializationTx(params);
     } catch (error) {
@@ -88,35 +109,20 @@ async function assertCurrentCallerMaterialization(params: Readonly<{
     }
 }
 
-async function resolveCurrentEventManifest(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    pluginId: string;
-    version: string;
-}>): Promise<ParsedPluginManifestV2> {
-    try {
-        return await resolveCurrentAutomationEventManifestTx(params);
-    } catch (error) {
-        if (error instanceof AutomationEventCurrentnessError) fail(error.code);
-        throw error;
-    }
-}
-
-async function assertCurrentEventContribution(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    pluginId: string;
-    version: string;
+function assertCurrentEventContribution(params: Readonly<{
     eventLocalId: string;
     sourceContractVersion: number;
-}>): Promise<Readonly<{
+    declaration: CurrentPluginDeclarationV1;
+}>): Readonly<{
     supportsCheckpointedPull: boolean;
     supportsSocket: boolean;
     durablePushWebhookContribution: Readonly<{ pluginId: string; localId: string }> | null;
-}>> {
+}> {
+    const { eventLocalId, sourceContractVersion } = params;
+    const manifest = params.declaration.manifest;
     let event;
     try {
-        event = await resolveCurrentAutomationEventContributionTx(params);
+        event = resolveCurrentAutomationEventContributionFromManifest({ manifest, eventLocalId, sourceContractVersion });
     } catch (error) {
         if (error instanceof AutomationEventCurrentnessError) fail(error.code);
         throw error;
@@ -131,38 +137,11 @@ async function assertCurrentEventContribution(params: Readonly<{
     };
 }
 
-async function assertCurrentCheckpointedPullCatalogScope(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    pluginId: string;
-    version: string;
-}>): Promise<void> {
-    await assertCurrentCatalogScopeSupports({ ...params, transport: "checkpointedPull" });
-}
-
-async function assertCurrentSocketCatalogScope(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    pluginId: string;
-    version: string;
-}>): Promise<void> {
-    await assertCurrentCatalogScopeSupports({ ...params, transport: "socket" });
-}
-
-async function assertCurrentCatalogScopeSupports(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    pluginId: string;
-    version: string;
+function assertCurrentCatalogScopeSupports(params: Readonly<{
     transport: "checkpointedPull" | "socket";
-}>): Promise<void> {
-    const manifest = await resolveCurrentEventManifest({
-        tx: params.tx,
-        accountId: params.accountId,
-        pluginId: params.pluginId,
-        version: params.version,
-    });
-    const supported = manifest.contributes.events.some((event) => (
+    declaration: CurrentPluginDeclarationV1;
+}>): void {
+    const supported = params.declaration.manifest.contributes.events.some((event) => (
         event.kind === "event"
         && event.automation?.eligible === true
         && event.automation.source.supportedObservationTransports.includes(params.transport)
@@ -176,6 +155,7 @@ async function assertCurrentDurablePushCatalogScope(params: Readonly<{
     caller: AutomationEventSourceStatusCallerV1;
     callerVersion: string;
     webhookEndpointId: string;
+    declaration: CurrentPluginDeclarationV1;
 }>): Promise<void> {
     const endpoint = await readCurrentAutomationEventDurablePushEndpointTargetTxV1({
         tx: params.tx,
@@ -183,18 +163,16 @@ async function assertCurrentDurablePushCatalogScope(params: Readonly<{
         webhookEndpointId: params.webhookEndpointId,
         caller: params.caller,
         callerVersion: params.callerVersion,
+        purpose: "observation",
     });
     if (endpoint === null) fail("observation_target_changed");
 
-    const manifest = await resolveCurrentEventManifest({
-        tx: params.tx,
-        accountId: params.accountId,
-        pluginId: params.caller.pluginId,
-        version: params.callerVersion,
-    });
+    const manifest = params.declaration.manifest;
     const supported = manifest.contributes.events.some((event) => {
-        if (event.kind !== "event" || event.automation?.eligible !== true) return false;
-        const contribution = readCurrentAutomationEventDurablePushWebhookContributionV1(event);
+        if (event.kind !== "event") return false;
+        const { automation } = event;
+        if (automation?.eligible !== true) return false;
+        const contribution = readCurrentAutomationEventDurablePushWebhookContributionV1({ ...event, automation });
         return contribution !== null
             && sameAutomationEventDurablePushWebhookContributionV1(
                 contribution,
@@ -224,18 +202,39 @@ type SourceStatusParams = Readonly<{
     accountId: string;
     caller: AutomationEventSourceStatusCallerV1;
     callerVersion: string;
+    admittedMaterializationRevision: bigint | null;
     input: Extract<AutomationEventSourceStatusReportV1, { kind: "source" }>;
+    declaration: CurrentPluginDeclarationV1;
 }>;
 
-async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Promise<void> {
+const existingSourceStatusSelect = {
+    eventPluginId: true,
+    eventLocalId: true,
+    sourceSelectorId: true,
+    triggerRevision: true,
+    reporterMachineId: true,
+    reporterMachineInstallationId: true,
+    reporterMaterializationId: true,
+    reporterSourceCustody: true,
+    state: true,
+    code: true,
+    lastObservedAt: true,
+    lastDispositionAt: true,
+    nextRetryAt: true,
+    observedCount: true,
+    admittedCount: true,
+    skippedCount: true,
+    revision: true,
+} as const;
+
+async function assertCurrentSourceStatusTarget(params: SourceStatusParams) {
     const trigger = await params.tx.automationTrigger.findFirst({
         where: {
             id: params.input.triggerId,
             automationId: params.input.automationId,
-            automation: { accountId: params.accountId },
+            automation: { accountId: params.accountId, enabled: true, deletedAt: null },
         },
         select: {
-            automation: { select: { enabled: true, deletedAt: true } },
             enabled: true,
             deletedAt: true,
             revision: true,
@@ -250,12 +249,11 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Prom
             watcherMachineInstallationId: true,
             watcherPluginId: true,
             watcherMaterializationId: true,
+            eventSourceStatus: { select: existingSourceStatusSelect },
         },
     });
     if (
         !trigger
-        || !trigger.automation.enabled
-        || trigger.automation.deletedAt
         || !trigger.enabled
         || trigger.deletedAt
         || trigger.kind !== "pluginEvent"
@@ -267,13 +265,10 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Prom
         || params.input.eventRef.pluginId !== params.caller.pluginId
     ) fail("definition_not_current");
 
-    const eventContribution = await assertCurrentEventContribution({
-        tx: params.tx,
-        accountId: params.accountId,
-        pluginId: params.caller.pluginId,
-        version: params.callerVersion,
+    const eventContribution = assertCurrentEventContribution({
         eventLocalId: params.input.eventRef.localId,
         sourceContractVersion: trigger.sourceContractVersion,
+        declaration: params.declaration,
     });
 
     if (trigger.observationTransport === "durablePush") {
@@ -287,6 +282,7 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Prom
             webhookEndpointId: trigger.webhookEndpointId,
             caller: params.caller,
             callerVersion: params.callerVersion,
+            purpose: "observation",
         });
         if (
             endpoint === null
@@ -309,33 +305,12 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Prom
         ) fail("observation_target_changed");
     }
 
+    return trigger.eventSourceStatus;
 }
 
 async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
-    await assertCurrentSourceStatusTarget(params);
+    const existing = await assertCurrentSourceStatusTarget(params);
     const key = { triggerId: params.input.triggerId };
-    const existing = await params.tx.automationEventSourceStatus.findUnique({
-        where: key,
-        select: {
-            eventPluginId: true,
-            eventLocalId: true,
-            sourceSelectorId: true,
-            triggerRevision: true,
-            reporterMachineId: true,
-            reporterMachineInstallationId: true,
-            reporterMaterializationId: true,
-            reporterSourceCustody: true,
-            state: true,
-            code: true,
-            lastObservedAt: true,
-            lastDispositionAt: true,
-            nextRetryAt: true,
-            observedCount: true,
-            admittedCount: true,
-            skippedCount: true,
-            revision: true,
-        },
-    });
     const currentRevisionStatus = existing?.triggerRevision === params.input.triggerRevision
         ? existing
         : null;
@@ -370,10 +345,12 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
             params.input.skippedDelta,
         ),
     };
-    const { revision, ...existingValues } = existing ?? {};
+    const { revision, reporterSourceCustody: existingCustody, ...existingValues } = existing ?? {};
+    const { reporterSourceCustody, ...semanticFacts } = semanticValues;
     // A receipt has no independent freshness clock. Keep currentness admission
     // above, but advance its projection only when a source fact actually changes.
-    if (existing && isDeepStrictEqual(existingValues, semanticValues)) return;
+    if (existing && sameReporterSourceCustody(existingCustody, reporterSourceCustody)
+        && isDeepStrictEqual(existingValues, semanticFacts)) return;
     const values = { ...semanticValues, revision: addBoundedCounter(revision ?? 0, 1) };
     if (existing) {
         const updated = await params.tx.automationEventSourceStatus.updateMany({
@@ -389,10 +366,7 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
             throw error;
         }
     }
-    await markAutomationSourceStatusChangedTx({
-        tx: params.tx,
-        accountId: params.accountId,
-    });
+    await markAutomationSourceStatusChangedTx(params);
 }
 
 type CatalogStatusParams = Readonly<{
@@ -400,27 +374,19 @@ type CatalogStatusParams = Readonly<{
     accountId: string;
     caller: AutomationEventSourceStatusCallerV1;
     callerVersion: string;
+    admittedMaterializationRevision: bigint | null;
     input: Extract<AutomationEventSourceStatusReportV1, { kind: "catalogReconciliation" }>;
+    declaration: CurrentPluginDeclarationV1;
 }>;
 
-async function assertCurrentCatalogStatusTarget(params: CatalogStatusParams) {
+async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
     // Protocol owns the durable scope-key grammar for the canonical scope
     // union; this reporter only proves the scope is current.
     const scopeKey = automationEventSourceCatalogScopeKeyV1(params.input.scope);
     if (params.input.scope.kind === "checkpointedPull") {
-        await assertCurrentCheckpointedPullCatalogScope({
-            tx: params.tx,
-            accountId: params.accountId,
-            pluginId: params.caller.pluginId,
-            version: params.callerVersion,
-        });
+        assertCurrentCatalogScopeSupports({ declaration: params.declaration, transport: "checkpointedPull" });
     } else if (params.input.scope.kind === "socket") {
-        await assertCurrentSocketCatalogScope({
-            tx: params.tx,
-            accountId: params.accountId,
-            pluginId: params.caller.pluginId,
-            version: params.callerVersion,
-        });
+        assertCurrentCatalogScopeSupports({ declaration: params.declaration, transport: "socket" });
     } else {
         await assertCurrentDurablePushCatalogScope({
             tx: params.tx,
@@ -428,14 +394,37 @@ async function assertCurrentCatalogStatusTarget(params: CatalogStatusParams) {
             caller: params.caller,
             callerVersion: params.callerVersion,
             webhookEndpointId: params.input.scope.webhookEndpointId,
+            declaration: params.declaration,
         });
     }
-    const catalog = await params.tx.automationEventCatalogState.findUnique({
-        where: { accountId: params.accountId },
-        select: { eventSourceDefinitionsRevision: true },
-    });
-    if (!catalog) fail("catalog_state_unavailable");
-    const currentRevision = catalog.eventSourceDefinitionsRevision;
+    const key = {
+        accountId: params.accountId,
+        eventPluginId: params.caller.pluginId,
+        // Materialization ids are Machine-local (including daemon-selected ids).
+        reporterMachineId: params.caller.machineId,
+        reporterMaterializationId: params.caller.materializationId,
+        scopeKey,
+    };
+    const [currentRevision, existing] = await Promise.all([
+        readAutomationEventCatalogRevisionTx(params.tx, params.accountId),
+        params.tx.automationEventSourceCatalogStatus.findUnique({
+            where: {
+                accountId_eventPluginId_reporterMachineId_reporterMaterializationId_scopeKey:
+                    key,
+            },
+            select: {
+                reporterMachineId: true,
+                reporterMachineInstallationId: true,
+                reporterSourceCustody: true,
+                observedRevision: true,
+                adoptedRevision: true,
+                state: true,
+                scanStartedAt: true,
+                nextRetryAt: true,
+                revision: true,
+            },
+        }),
+    ]);
     const observedRevision = BigInt(params.input.observedRevision);
     const adoptedRevision = params.input.adoptedRevision === null
         ? null
@@ -446,35 +435,6 @@ async function assertCurrentCatalogStatusTarget(params: CatalogStatusParams) {
     if (params.input.state === "current" && observedRevision !== currentRevision) {
         fail("catalog_revision_not_current");
     }
-
-    return { scopeKey, observedRevision, adoptedRevision };
-}
-
-async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
-    const { scopeKey, observedRevision, adoptedRevision } = await assertCurrentCatalogStatusTarget(params);
-    const key = {
-        accountId: params.accountId,
-        eventPluginId: params.caller.pluginId,
-        reporterMaterializationId: params.caller.materializationId,
-        scopeKey,
-    };
-    const existing = await params.tx.automationEventSourceCatalogStatus.findUnique({
-        where: {
-            accountId_eventPluginId_reporterMaterializationId_scopeKey:
-                key,
-        },
-        select: {
-            reporterMachineId: true,
-            reporterMachineInstallationId: true,
-            reporterSourceCustody: true,
-            observedRevision: true,
-            adoptedRevision: true,
-            state: true,
-            scanStartedAt: true,
-            nextRetryAt: true,
-            revision: true,
-        },
-    });
     const semanticValues = {
         reporterMachineId: params.caller.machineId,
         reporterMachineInstallationId: params.caller.machineInstallationId,
@@ -489,11 +449,10 @@ async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
         existing
         && existing.reporterMachineId === semanticValues.reporterMachineId
         && existing.reporterMachineInstallationId === semanticValues.reporterMachineInstallationId
-        && isDeepStrictEqual(existing.reporterSourceCustody, semanticValues.reporterSourceCustody)
+        && sameReporterSourceCustody(existing.reporterSourceCustody, semanticValues.reporterSourceCustody)
         && existing.observedRevision === semanticValues.observedRevision
         && existing.adoptedRevision === semanticValues.adoptedRevision
         && existing.state === semanticValues.state
-        && existing.scanStartedAt?.getTime() === semanticValues.scanStartedAt?.getTime()
         && existing.nextRetryAt?.getTime() === semanticValues.nextRetryAt?.getTime()
     ) return;
     const values = {
@@ -515,10 +474,12 @@ async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
             throw error;
         }
     }
-    await markAutomationSourceStatusChangedTx({
-        tx: params.tx,
-        accountId: params.accountId,
-    });
+    await markAutomationSourceStatusChangedTx(params);
+}
+
+async function readPluginMaterializationRevision(tx: Tx, machineId: string): Promise<bigint | null> {
+    const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { pluginMaterializationRevision: true } });
+    return machine?.pluginMaterializationRevision ?? null;
 }
 
 /** Sole writer for Automation-owned source and watcher-catalog summaries. */
@@ -530,30 +491,36 @@ export async function reportAutomationEventSourceStatusV1(params: Readonly<{
     const input = AutomationEventSourceStatusReportV1Schema.parse(params.input);
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     await inTx(async (tx) => {
+        // Materialization replacement deletes this reporter's status rows in the same transaction
+        // that advances this revision. Capture it from the admitted Machine read so publication
+        // can refuse to recreate a row the replacement already removed without a second read.
         const caller = await assertCurrentCallerMaterialization({
             tx,
             accountId: params.accountId,
             serverIdentityId,
             caller: params.caller,
         });
-        // Domain rows are already settled. Recheck currentness after the
-        // existing terminal Account lock, using reads only and no resource locks.
-        beforeAccountChangePublication(tx, [params.accountId], async currentTx => {
-            const currentCaller = await assertCurrentCallerMaterialization({
-                tx: currentTx, accountId: params.accountId, serverIdentityId, caller: params.caller,
-            });
-            const current = { tx: currentTx, accountId: params.accountId, caller: params.caller,
-                callerVersion: currentCaller.version };
-            if (input.kind === "source") await assertCurrentSourceStatusTarget({ ...current, input });
-            else await assertCurrentCatalogStatusTarget({ ...current, input });
+        const admittedMaterializationRevision = caller.pluginMaterializationRevision;
+        const declarationRef = { accountId: params.caller.materializationAccountId ?? params.accountId, pluginId: params.caller.pluginId,
+            version: caller.version, machineId: params.caller.machineId,
+            machineInstallationId: params.caller.machineInstallationId };
+        const declaration = await resolveCurrentPluginDeclarationTx({
+            tx,
+            ...declarationRef,
+            ...(caller.declarationIntent
+                ? { prefetchedIntents: new Map([[params.caller.pluginId, caller.declarationIntent]]) }
+                : {}),
         });
+        if (!declaration) fail("event_contribution_not_current");
         if (input.kind === "source") {
             await reportSourceStatus({
                 tx,
                 accountId: params.accountId,
                 caller: params.caller,
                 callerVersion: caller.version,
+                admittedMaterializationRevision,
                 input,
+                declaration,
             });
             return;
         }
@@ -562,11 +529,13 @@ export async function reportAutomationEventSourceStatusV1(params: Readonly<{
             accountId: params.accountId,
             caller: params.caller,
             callerVersion: caller.version,
+            admittedMaterializationRevision,
             input,
+            declaration,
         });
     }, {
-        // Revision CAS preserves concurrent deltas; terminal currentness reads
-        // validate definition/materialization changes before publication.
+        // Revision CAS preserves concurrent deltas; the publication revision comparison
+        // prevents recreating status retired by materialization replacement.
         isolationLevel: "ReadCommitted",
         transactionClass: "automation-event-source-status-report",
     });

@@ -81,22 +81,47 @@ export function useFollowRuleMatchCounts(
         try {
           do {
             dirty = false;
-            await Promise.all(rulesRef.current.map(async (rule) => {
-              setState(previous => ({ key: signature, lifetime, counts: {
+            const batchRules = rulesRef.current;
+            setState(previous => {
+              const keep = previous.key === signature && previous.lifetime === lifetime;
+              const nextCounts: Record<string, FollowRuleMatchCount> = keep ? { ...previous.counts } : {};
+              let changed = !keep;
+              for (const rule of batchRules) {
+                const existing = keep ? previous.counts[rule.key] : undefined;
+                if (existing?.status === 'ready') {
+                  nextCounts[rule.key] = existing;
+                } else if (existing?.status !== 'loading') {
+                  nextCounts[rule.key] = { status: 'loading' };
+                  changed = true;
+                }
+              }
+              return changed ? { key: signature, lifetime, counts: nextCounts } : previous;
+            });
+            // Deduplicate identical filter evaluations within the batch and publish one settled state update.
+            const previewByFilterKey = new Map<string, Promise<FollowRuleMatchCount>>();
+            const resolved = await Promise.all(batchRules.map(async (rule) => {
+              const filterKey = JSON.stringify(rule.filter);
+              let previewPromise = previewByFilterKey.get(filterKey);
+              if (!previewPromise) {
+                previewPromise = (async (): Promise<FollowRuleMatchCount> => {
+                  try {
+                    const result = await executeSessionFollowAction({ actionId: 'follow.preview', input: {
+                      receiver: { kind: 'session', sessionId: receiverSessionId }, filter: rule.filter,
+                    }, serverId, signal: controller.signal, expectedAccountId: accountId, readInputs: { rules: snapshot } });
+                    return result.kind === 'ok' ? { status: 'ready', preview: result.value } : { status: 'unavailable' };
+                  } catch { return { status: 'unavailable' }; }
+                })();
+                previewByFilterKey.set(filterKey, previewPromise);
+              }
+              return [rule.key, await previewPromise] as const;
+            }));
+            if (isCurrent()) setState(previous => ({
+              key: signature,
+              lifetime,
+              counts: {
                 ...(previous.key === signature && previous.lifetime === lifetime ? previous.counts : {}),
-                [rule.key]: previous.key === signature && previous.lifetime === lifetime && previous.counts[rule.key]?.status === 'ready'
-                  ? previous.counts[rule.key] : { status: 'loading' },
-              } }));
-              let count: FollowRuleMatchCount;
-              try {
-                const result = await executeSessionFollowAction('follow.preview', {
-                  receiver: { kind: 'session', sessionId: receiverSessionId }, filter: rule.filter,
-                }, serverId, controller.signal, accountId, undefined, { rules: snapshot });
-                count = result.kind === 'ok' ? { status: 'ready', preview: result.value } : { status: 'unavailable' };
-              } catch { count = { status: 'unavailable' }; }
-              if (isCurrent()) setState(previous => ({ key: signature, lifetime, counts: {
-                ...(previous.key === signature && previous.lifetime === lifetime ? previous.counts : {}), [rule.key]: count,
-              } }));
+                ...Object.fromEntries(resolved),
+              },
             }));
           } while (dirty && isCurrent());
         } finally { running = false; }
@@ -105,7 +130,7 @@ export function useFollowRuleMatchCounts(
     const unsubscribe = subscribeHomeAccountChange(event => {
       if (isCurrent() && areServerProfileIdentifiersEquivalent(event.serverId, serverId)
         && !isAccountFollowConfigurationChangeRelevant(event) && isSessionFollowAccountChangeRelevant(event)) read();
-    });
+    }, { projectAccountRows: true });
     read();
     return () => { controller.abort(); retirement.dispose(); unsubscribe(); };
     // Equal rule arrays retain their useful read; only scope/definition changes retire it.

@@ -59,13 +59,17 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     /** The selected Agent's contribution identity; it keys the Agent's default authentication. */
     agentIdentity?: ResolvedAgentCatalogEntry['identity'];
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
+    teamCredentialDisplayNames?: ConnectedServicesParams['teamCredentialDisplayNames'];
+    managedSessionDefaults?: ConnectedServicesParams['managedSessionDefaults'];
+    agentTarget?: ConnectedServicesParams['agentTarget'];
+    emitWhenAllNative?: ConnectedServicesParams['emitWhenAllNative'];
     modelSelection?: ConnectedServicesParams['modelSelection'];
     providerSources?: ConnectedServicesParams['providerSources'];
     routeSources?: ConnectedServicesParams['routeSources'];
     providerSettings?: ConnectedServicesParams['providerSettings'];
     providerProjection?: ConnectedServicesParams['providerProjection'];
     modelRouteTeamSources?: ConnectedServicesParams['modelRouteTeamSources'];
-    teamCredentialResourceCurrentKeys?: ConnectedServicesParams['teamCredentialResourceCurrentKeys'];
+    teamCredentialResourceStatusByKey?: ConnectedServicesParams['teamCredentialResourceStatusByKey'];
     teamNameById?: ConnectedServicesParams['teamNameById'];
     applyTeamCredentialPolicy?: ConnectedServicesParams['applyTeamCredentialPolicy'];
     setBackendNewSessionOptionStateByTargetKey: React.Dispatch<React.SetStateAction<BackendNewSessionOptionStateByTargetKey>>;
@@ -82,7 +86,10 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     connectedServicesBindingsPayload: NewSessionConnectedServicesResult['connectedServicesBindingsPayload'];
     connectedServicesModelProbeCacheIdentity: NewSessionConnectedServicesResult['connectedServicesModelProbeCacheIdentity'];
     connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'];
+    connectedAccountDefaultsBlockLine: NewSessionConnectedServicesResult['connectedAccountDefaultsBlockLine'];
+    hasExplicitBindings: boolean;
     requireConnectedAccountDefaultsReady: NewSessionConnectedServicesResult['requireConnectedAccountDefaultsReady'];
+    presentConnectedAccountPoolFailure: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
     agentNewSessionOptions: Record<string, unknown> | null;
     selectedCredentialMachineAgent: NewSessionConnectedServicesResult['selectedCredentialMachineAgent'];
     connectedServicesRecoveryAction: NewSessionConnectedServicesResult['connectedServicesRecoveryAction'];
@@ -106,13 +113,16 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         });
     }, [params.selectedBackendTargetKey]);
 
-    const { connectedAccountDefaultsStatus, requireConnectedAccountDefaultsReady,
-        connectedServicesBindingsPayload, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+    const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
+        connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes } = useNewSessionConnectedServices({
         modelSelection: params.modelSelection,
+        emitWhenAllNative: params.emitWhenAllNative,
         providerSources: params.providerSources,
         routeSources: params.routeSources,
         nativeAgentTargetKey: params.selectedBackendTargetKey,
+        managedSessionDefaults: params.managedSessionDefaults,
+        agentTarget: params.agentTarget,
         providerSettings: params.providerSettings,
         providerProjection: params.providerProjection,
         modelRouteTeamSources: params.modelRouteTeamSources,
@@ -126,7 +136,8 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         targetServerId: params.targetServerId,
         sourceMachineId: selectedMachineId,
         teamCredentialResources: params.teamCredentialResources,
-        teamCredentialResourceCurrentKeys: params.teamCredentialResourceCurrentKeys,
+        teamCredentialDisplayNames: params.teamCredentialDisplayNames,
+        teamCredentialResourceStatusByKey: params.teamCredentialResourceStatusByKey,
         teamNameById: params.teamNameById,
         router: params.router,
         setAgentOptionStateForCurrentAgent,
@@ -155,10 +166,13 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,
+        hasExplicitBindings,
         connectedServicesModelProbeCacheIdentity,
         connectedAccountDefaultsStatus,
+        connectedAccountDefaultsBlockLine,
         requireConnectedAccountDefaultsReady,
         agentNewSessionOptions,
+        presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent,
         connectedServicesRecoveryAction,
     };

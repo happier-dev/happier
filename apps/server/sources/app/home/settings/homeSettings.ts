@@ -6,21 +6,30 @@ import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigVal
 import { type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
-import { beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { recordHomeAdministrationEventInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
+import { projectHomeGovernancePolicyRow, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
+import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
+import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { decryptString, encryptString } from "@/modules/encrypt";
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { eventRouter } from "@/app/events/eventRouter";
+import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { getDbProviderFromEnv } from "@/storage/prisma";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
-import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings } from "./homeConfigOverlay";
-import { readHomeDeploymentEnv, readStartupHomeEnv, type StoredHomeSettings } from "./startupHomeEnv";
+import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
+import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv, type StoredHomeSettings } from "./startupHomeEnv";
+import { refreshAuthDiagnosticsLogsFlag } from "./authDiagnosticsFlag";
 
 /**
  * The persisted Home settings (plan `2026-09-26-home-owner-console` §3.1 "Persisted Home settings").
@@ -32,6 +41,7 @@ import { readHomeDeploymentEnv, readStartupHomeEnv, type StoredHomeSettings } fr
  * unreadable ciphertext is reported for that key alone. Writes are compare-and-set on `revision`.
  */
 export const HOME_SETTINGS_ID = "home";
+const RETENTION_POLICY_CONTRACT_VERSION_KEY = "__retentionPolicyContractVersion";
 
 type SealedSecrets = Readonly<Record<string, string>>;
 
@@ -88,7 +98,12 @@ type HomeSettingsRow = Readonly<{ revision: number; values: unknown; encryptedSe
 
 function toRecord(row: HomeSettingsRow | null): HomeSettingsRecord {
     if (!row) return EMPTY_RECORD;
-    return { revision: row.revision, values: readJsonObject(row.values), sealedSecrets: parseSealedSecrets(row.encryptedSecrets) };
+    const values = readJsonObject(row.values);
+    // Home values written before the delivered-notice contract cannot authorize hard deletion.
+    if (values[RETENTION_POLICY_CONTRACT_VERSION_KEY] !== 1 && values[SESSION_RETENTION_MODE_KEY] === "delete_inactive") {
+        values[SESSION_RETENTION_MODE_KEY] = "remove_cloud_copy";
+    }
+    return { revision: row.revision, values, sealedSecrets: parseSealedSecrets(row.encryptedSecrets) };
 }
 
 const ROW_SELECT = { revision: true, values: true, encryptedSecrets: true } as const;
@@ -133,7 +148,10 @@ export function buildHomeConfigEnvFromRecord(
     for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry)))) {
         if (typeof secret === "string") opened[key] = secret;
     }
-    const origin = { base, settingsValues: record.values, policyValues, openedSecrets: opened };
+    return composeLiveHomeConfigEnv({ base, settingsValues: record.values, policyValues, openedSecrets: opened }, registry);
+}
+
+function composeLiveHomeConfigEnv(origin: HomeConfigEnvOrigin, registry: ServerConfigRegistry): ServerConfigEnv {
     // Even an empty Home resolves to a distinct snapshot: downstream Home readers must not
     // mistake process.env for an unresolved source and read the same rows again mid-request.
     const overlay = composeHomeConfigEnv(origin, { registry, snapshot: true });
@@ -150,35 +168,95 @@ export type HomeConfigSnapshot = Readonly<{
     base: ServerConfigEnv;
     record: HomeSettingsRecord;
     policyValues: PersistedPolicyValues;
+    homeGovernancePolicy: HomeGovernancePolicyRecord;
 }>;
 
 /** Capture both rows coherently without opening secrets or constructing their full env overlay. */
 export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env): Promise<HomeConfigSnapshot> {
-    return inReadSnapshot(tx => readHomeConfigSnapshotInTx(tx, base));
+    // PostgreSQL reads both singletons in one joined statement; other engines read them separately.
+    return inReadSnapshot(tx => readHomeConfigSnapshotInTx(tx, base), {
+        singleStatementRead: resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres",
+    });
 }
 
 async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promise<HomeConfigSnapshot> {
-    if (getDbProviderFromEnv(process.env, "postgres") === "postgres") {
+    const effectiveBase = base === process.env ? (readRuntimeHomeBaseEnv() ?? base) : base;
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
         // Neither singleton is required to exist. Seed the join so an empty Home
         // still yields its defaults, with settings and governance from one read.
-        // Keep the owning transaction's READ ONLY/isolation/statement budget.
+        // One statement is one snapshot; a composing transaction keeps its own mode and budget.
         const [row] = await tx.$queryRawUnsafe<Array<{
             revision: number | null;
             values: unknown;
             encryptedSecrets: Uint8Array | null;
+            policyRevision: number | null;
+            teamCreationPolicy: string | null;
+            teamsVisibleToMembers: boolean | null;
             authenticationPolicy: unknown;
-        }>>(`SELECT settings."revision", settings."values", settings."encryptedSecrets", policy."authenticationPolicy"
+            teamProviderPolicy: unknown;
+            identityNetworkPolicy: unknown;
+            sessionDefaults: unknown;
+        }>>(`SELECT settings."revision", settings."values", settings."encryptedSecrets",
+                policy."revision" AS "policyRevision",
+                policy."teamCreationPolicy", policy."teamsVisibleToMembers",
+                policy."authenticationPolicy", policy."teamProviderPolicy",
+                policy."identityNetworkPolicy", policy."sessionDefaults"
             FROM (SELECT 1) AS singleton
             LEFT JOIN "HomeSettings" AS settings ON settings."id" = $1
             LEFT JOIN "HomeGovernancePolicy" AS policy ON policy."id" = $1`, HOME_SETTINGS_ID);
+        const homeGovernancePolicy = projectHomeGovernancePolicyRow(
+            row.policyRevision === null ? null : {
+                revision: row.policyRevision,
+                teamCreationPolicy: row.teamCreationPolicy!,
+                teamsVisibleToMembers: row.teamsVisibleToMembers!,
+                authenticationPolicy: row.authenticationPolicy,
+                teamProviderPolicy: row.teamProviderPolicy,
+                identityNetworkPolicy: row.identityNetworkPolicy,
+                sessionDefaults: row.sessionDefaults,
+            },
+        );
         return {
-            base,
+            base: effectiveBase,
             record: toRecord(row.revision === null ? null : { revision: row.revision, values: row.values, encryptedSecrets: row.encryptedSecrets }),
-            policyValues: homeAuthenticationPolicyConfigValues(readHomeAuthenticationPolicyV1(row.authenticationPolicy)),
+            policyValues: homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication),
+            homeGovernancePolicy,
         };
     }
-    const [record, policyValues] = await Promise.all([readHomeSettingsInTx(tx), readHomeAuthenticationPolicyValues(tx)]);
-    return { base, record, policyValues };
+    const [record, policyRow] = await Promise.all([
+        readHomeSettingsInTx(tx),
+        tx.homeGovernancePolicy.findUnique({
+            where: { id: HOME_SETTINGS_ID },
+            select: {
+                revision: true,
+                teamCreationPolicy: true,
+                teamsVisibleToMembers: true,
+                authenticationPolicy: true,
+                teamProviderPolicy: true,
+                identityNetworkPolicy: true,
+                sessionDefaults: true,
+            },
+        }),
+    ]);
+    const homeGovernancePolicy = projectHomeGovernancePolicyRow(policyRow);
+    return {
+        base: effectiveBase,
+        record,
+        policyValues: homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication),
+        homeGovernancePolicy,
+    };
+}
+
+/** Eligibility consumes live policy and settings, plus deployment and startup provider configuration. */
+export function buildHomeLoginEligibilityEnv(snapshot: HomeConfigSnapshot, signInPolicyGeneration: number): ServerConfigEnv {
+    return tagEnvSignInPolicyGeneration(composeLiveHomeConfigEnv({
+        base: snapshot.base, settingsValues: snapshot.record.values, policyValues: snapshot.policyValues, openedSecrets: {},
+    }, SERVER_CONFIG_REGISTRY), signInPolicyGeneration);
+}
+
+/** Read current eligibility configuration without opening live Home delivery secrets. */
+export async function readHomeLoginEligibilityEnv(): Promise<ServerConfigEnv> {
+    const signInPolicyGeneration = readSignInPolicyGeneration();
+    return buildHomeLoginEligibilityEnv(await readHomeConfigSnapshot(), signInPolicyGeneration);
 }
 
 /**
@@ -187,8 +265,11 @@ async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promis
  * the values this process started with. No process cache: every replica reads the same row.
  */
 export async function readHomeConfigEnv(base: ServerConfigEnv = process.env): Promise<ServerConfigEnv> {
+    const signInPolicyGeneration = readSignInPolicyGeneration();
     const snapshot = await readHomeConfigSnapshot(base);
-    return buildHomeConfigEnvFromRecord(snapshot.base, snapshot.record, SERVER_CONFIG_REGISTRY, snapshot.policyValues);
+    return tagEnvSignInPolicyGeneration(
+        buildHomeConfigEnvFromRecord(snapshot.base, snapshot.record, SERVER_CONFIG_REGISTRY, snapshot.policyValues),
+        signInPolicyGeneration);
 }
 
 /**
@@ -196,8 +277,11 @@ export async function readHomeConfigEnv(base: ServerConfigEnv = process.env): Pr
  * connection, so code already in a transaction must not read through `db`).
  */
 export async function readHomeConfigEnvInTx(tx: Tx, base: ServerConfigEnv = process.env): Promise<ServerConfigEnv> {
+    const signInPolicyGeneration = readSignInPolicyGeneration();
     const snapshot = await readHomeConfigSnapshotInTx(tx, base);
-    return buildHomeConfigEnvFromRecord(snapshot.base, snapshot.record, SERVER_CONFIG_REGISTRY, snapshot.policyValues);
+    return tagEnvSignInPolicyGeneration(
+        buildHomeConfigEnvFromRecord(snapshot.base, snapshot.record, SERVER_CONFIG_REGISTRY, snapshot.policyValues),
+        signInPolicyGeneration);
 }
 
 type PersistedPolicyValues = Readonly<Record<string, ServerConfigValue>>;
@@ -252,7 +336,15 @@ async function projectRecordInTx(
     }).map((row) => ({ ...row }));
     // The same overlay a request would read, answered by the canonical feature decision engine.
     const featureDecisions = resolveFeatureDecisionsFromEnv(runtimeEnv);
-    return { revision: record.revision, startedAt: startup?.snapshot.appliedAt ?? null, entries, featureDecisions };
+    // What the owner registers on the GitHub OAuth app: the address its callback route answers at.
+    const publicServerUrl = resolveConfiguredPublicServerUrl(runtimeEnv);
+    return {
+        revision: record.revision,
+        startedAt: startup?.snapshot.appliedAt ?? null,
+        entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key)),
+        featureDecisions,
+        ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
+    };
 }
 
 export type HomeSettingsReadResult =
@@ -287,6 +379,12 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
  * applies until the next start.
  */
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
+export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([FEATURE_ENV_KEYS.plansOverrides]);
+
+/** The overlay still consumes saved catalogs from older Homes. Deployment owns new catalogs. */
+function isPlansConfigSettingKey(key: string): boolean {
+    return key === FEATURE_ENV_KEYS.plansConfig || PLANS_ROUTED_SETTING_KEYS.has(key);
+}
 
 export type HomeSettingsSetResult =
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
@@ -354,8 +452,10 @@ export async function setHomeSettingsInTx(
         actorAccountId: string;
         write: HomeSettingsSetInputV1;
         registry?: ServerConfigRegistry;
-        /** Set only by a domain owner that applies these routed keys itself (the reachability owner). */
+        /** Set only by a domain owner that applies these routed keys itself. */
         routedKeys?: ReadonlySet<string>;
+        /** Settings revision from which a domain owner derived the proposed write. */
+        basisRevision?: number;
     }>,
 ): Promise<HomeSettingsSetResult> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
@@ -364,6 +464,9 @@ export async function setHomeSettingsInTx(
         request: { operation: "manage_home_settings" },
     });
     if (authorization.status === "rejected") return { status: "forbidden" };
+    if (input.basisRevision !== undefined && input.write.expectedRevision !== input.basisRevision) {
+        return { status: "revision_conflict" };
+    }
 
     const discard = input.write.discardPendingRestart === true;
     let requested: SettingsWrite = { values: input.write.values, secrets: input.write.secrets };
@@ -377,8 +480,10 @@ export async function setHomeSettingsInTx(
     const validation = validateHomeSettingsWrite(registry, { values: requested.values, secrets: requested.secrets });
     if (!validation.ok) return { status: "invalid", key: validation.key, reason: validation.reason };
     for (const key of [...Object.keys(validation.values), ...Object.keys(validation.secrets)]) {
-        if (isGovernanceRoutedEntry(registry[key]!)) return { status: "invalid", key, reason: "not_home_editable" };
-        if (REACHABILITY_ROUTED_SETTING_KEYS.has(key) && !input.routedKeys?.has(key)) {
+        if (isGovernanceRoutedEntry(registry[key]!) || key === FEATURE_ENV_KEYS.plansConfig) {
+            return { status: "invalid", key, reason: "not_home_editable" };
+        }
+        if ((REACHABILITY_ROUTED_SETTING_KEYS.has(key) || PLANS_ROUTED_SETTING_KEYS.has(key)) && !input.routedKeys?.has(key)) {
             return { status: "invalid", key, reason: "not_home_editable" };
         }
     }
@@ -416,13 +521,20 @@ export async function setHomeSettingsInTx(
         if (currentAuthorization.status === "rejected") throw new HomeSettingsMutationAbortError("forbidden");
     });
 
-    if (changes.length === 0) return { status: "applied", projection: await projectRecordInTx(tx, current, registry) };
+    if (changes.length === 0) {
+        // The final owner check still needs the actor's publication lock when there is no wake.
+        await acquireAccountChangePublicationLocksInTx(tx, [input.actorAccountId], { intent: "serializing" });
+        return { status: "applied", projection: await projectRecordInTx(tx, current, registry) };
+    }
 
     // The retention reader is strict (a deleting mode needs its days): refuse a write that would
     // leave the Home's retention policy unreadable, rather than break every sweep and `/v1/features`.
     if (changes.some((change) => registry[change.key]?.family?.startsWith("retention") === true)) {
-        const problem = findRetentionPolicyEnvProblem(buildHomeConfigEnv(process.env, values, registry));
+        const startsAtSavedAt = changes.some(change => change.key === "HAPPIER_SERVER_RETENTION__STARTS_AT" && change.to !== null)
+            ? new Date() : undefined;
+        const problem = findRetentionPolicyEnvProblem(buildHomeConfigEnv(process.env, values, registry), startsAtSavedAt);
         if (problem) return { status: "invalid", key: problem.key, reason: problem.reason === "required" ? "required" : "invalid_type" };
+        values[RETENTION_POLICY_CONTRACT_VERSION_KEY] = 1;
     }
 
     const data = { values: values as object, encryptedSecrets: encodeSealedSecrets(sealed) };
@@ -441,6 +553,11 @@ export async function setHomeSettingsInTx(
         if (updated.count === 0) return { status: "revision_conflict" };
     }
 
+    // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
+    if (changes.some((change) => registry[change.key]?.section === "policies")) {
+        afterTx(tx, () => eventRouter.announceSignInPolicyChange());
+    }
+
     const actor: HomeAdministrationActor = { kind: "account", accountId: input.actorAccountId };
     for (const change of changes) {
         await recordHomeAdministrationEventInTx(tx, {
@@ -449,7 +566,9 @@ export async function setHomeSettingsInTx(
             detail: { action: discard ? "home.settings.discard" : "home.settings.set", summary: change },
         });
     }
-    return { status: "applied", projection: await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry) };
+    const projection = await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry);
+    await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
+    return { status: "applied", projection };
 }
 
 /**
@@ -462,20 +581,21 @@ export async function setHomeSettings(
 ): Promise<HomeSettingsSetResult> {
     const attempt = async (): Promise<HomeSettingsSetResult> => {
         try {
-            return await inTx(async (tx) => {
-                const result = await setHomeSettingsInTx(tx, input);
-                if (result.status === "applied") await publishHomeGovernanceChangedInTx(tx);
-                return result;
-            }, { isolationLevel: "ReadCommitted" });
+            return await inTx((tx) => setHomeSettingsInTx(tx, input), { isolationLevel: "ReadCommitted" });
         } catch (error) {
             if (error instanceof HomeSettingsMutationAbortError && error.status === "forbidden") return { status: "forbidden" };
             throw error;
         }
     };
-    try {
-        return await attempt();
-    } catch (error) {
-        if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
-        return await attempt();
-    }
+    const result = await (async () => {
+        try {
+            return await attempt();
+        } catch (error) {
+            if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
+            return await attempt();
+        }
+    })();
+    // Refresh the in-process diagnostics flag after a successful settings request.
+    if (result.status === "applied") await refreshAuthDiagnosticsLogsFlag();
+    return result;
 }

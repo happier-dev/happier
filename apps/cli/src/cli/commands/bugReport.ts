@@ -1,12 +1,19 @@
 import chalk from 'chalk';
 import type { CommandContext } from '@/cli/commandRegistry';
-import {
-  bugReportUsage,
-  runBugReportCommand,
-  type BugReportCommandDependencies,
-  type BugReportCommandResult,
+import { bugReportUsage } from '@/diagnostics/bugReportHelp';
+import type {
+  BugReportCommandDependencies,
+  BugReportCommandResult,
+  runBugReportCommand as runBugReportCommandImpl,
 } from '@/diagnostics/bugReportCommandCore';
 import { fail } from '@happier-dev/cli-common/output';
+
+export async function runBugReportCommand(
+  ...args: Parameters<typeof runBugReportCommandImpl>
+): ReturnType<typeof runBugReportCommandImpl> {
+  const { runBugReportCommand: runImpl } = await import('@/diagnostics/bugReportCommandCore');
+  return await runImpl(...args);
+}
 
 async function handleBugReportCommand(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
@@ -51,5 +58,4 @@ export async function handleBugReportCliCommand(context: CommandContext): Promis
     process.exit(1);
   }
 }
-export { runBugReportCommand };
 export type { BugReportCommandDependencies, BugReportCommandResult };

@@ -1,0 +1,493 @@
+import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
+import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
+import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import { z } from 'zod/mini';
+import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
+import { ActionOperationCancelV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
+import {
+    DeploymentActionInputSchemasV1 as inputs, DeploymentActionOutputSchemasV1 as outputs,
+    DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
+    DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
+    DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
+    DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
+    DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, DeploymentEnvironmentControllerInputV1Schema, DeploymentEnvironmentControllerResultV1Schema,
+    DeploymentPendingCancelInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
+    DeploymentTimestampV1Schema,
+    DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
+    DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
+} from '@happier-dev/protocol';
+import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+    DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
+import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
+    setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx,
+    DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
+import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
+import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
+import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
+import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTargetLinkReadService';
+import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
+    DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
+    DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createDeploymentInTx, transitionDeploymentInTx } from '@/app/deployments/deploymentService';
+import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/deploymentPublication';
+import { cancelDeploymentPendingInTx, cancelDeploymentPendingOperationInTx } from '@/app/deployments/deploymentPendingService';
+import { promoteDeploymentInTx } from '@/app/deployments/deploymentPromotionService';
+import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffectFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
+import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
+    readDeploymentEnvironmentControllerInTx,
+    listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentReceiptsBatchInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
+import type { Fastify } from '../../types';
+import { registerEnvironmentSecretLaunchAdmissionRoute } from './environmentSecretLaunchAdmissionRoute';
+import { registerDeploymentDomainRoutes } from './deploymentDomainRoutes';
+import { deploymentNewWorkFeatureGate } from './deploymentFeatureGate';
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '../../utils/enableAuthentication';
+import { deploymentLinkValidationFailure } from './deploymentValidation';
+import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
+import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
+
+const environmentParams = z.strictObject({ environmentId: z.string().check(z.minLength(1)) });
+const receiptParams = z.extend(environmentParams, { deploymentId: z.string().check(z.minLength(1)) });
+const targetParams = z.extend(environmentParams, { targetLinkId: z.string().check(z.minLength(1)) });
+const invalid = { ok: false as const, error: 'deployment_invalid' as const };
+function responses<T extends z.ZodMiniType>(schema: T) {
+    return { 200: schema, 400: schema, 403: z.union([schema, AccountRouteAuthenticationForbiddenResponseSchema]),
+        404: schema, 409: schema, 413: schema, 503: schema };
+}
+function status(result: { ok: boolean; error?: string }) {
+    return result.ok ? 200 : result.error === 'deployment_unavailable' ? 404
+        : result.error === 'deployment_access_denied' ? 403
+        : result.error === 'deployment_conflict' || result.error === 'telemetry_bearer_in_use'
+            || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
+            || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
+            || result.error === 'managed_server_limit' ? 409
+        : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' ? 503 : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
+}
+
+function projectTelemetryAssignmentConflict(error: unknown) {
+    if (error instanceof DeploymentTelemetryAssignmentConflictError) {
+        return { ok: false as const, error: 'telemetry_bearer_in_use' as const };
+    }
+    throw error;
+}
+
+/** Deployment storage and the Home's finite hosted target inspection. */
+export function registerDeploymentRoutes(app: Fastify): void {
+    registerDeploymentAppEnrollmentRoute(app);
+    registerDeploymentDomainRoutes(app);
+    app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: z.union([DeploymentTargetHostedCheckInputV1Schema, DeploymentTargetHostedOptionsInputV1Schema]),
+            response: {
+                200: z.union([DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema]),
+                400: ActionExecuteFailureSchema,
+                403: z.union([ActionExecuteFailureSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                404: ActionExecuteFailureSchema, 409: ActionExecuteFailureSchema,
+            } },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        reply.raw.once('close', abort);
+        try {
+            const result = await readHostedDeploymentTarget(request.body, request.userId, request.id,
+                readTeamOperationAuthenticationFromRequest(request), controller.signal);
+            if ('kind' in result || 'options' in result) return reply.code(200).send(result);
+            const { errorCode: code, automationNotices, ...failure } = result;
+            return reply.code(code === 'deployment_unavailable' || code === 'target_unavailable' ? 404
+                : code === 'resource_changed' || code === 'deployment_content_unavailable' ? 409
+                : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed' ? 403
+                : 400).send({ ...failure, errorCode: code, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
+        } finally {
+            reply.raw.off('close', abort);
+        }
+    });
+    app.post('/v1/deployments/machines/:machineId/telemetry-assignments', {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: z.strictObject({ machineId: z.string().check(z.minLength(1)) }),
+            body: DeploymentTelemetryAssignmentsInputV1Schema,
+            response: responses(z.union([DeploymentTelemetryAssignmentsV1Schema, DeploymentActionFailureV1Schema])) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const denied = { ok: false as const, error: 'deployment_access_denied' as const };
+        try {
+            const publisher = await verifyPluginInstallationPublisherHeader({ accountId: request.userId,
+                request, path: request.url, required: true });
+            if (!publisher || publisher.machineId !== request.params.machineId) return reply.code(403).send(denied);
+        } catch (error) {
+            if (error instanceof PluginInstallationPublisherProofError) {
+                return reply.code(403).send(deploymentFailure('deployment_access_denied', {
+                    phase: `deployment.publisher_proof.${error.code}`, causeKind: 'access_denied',
+                }));
+            }
+            throw error;
+        }
+        return reply.send(await inReadSnapshot(tx => readDeploymentTelemetryAssignmentsInTx(tx, request.params.machineId)));
+    });
+    app.get('/v1/deployments/domains', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { querystring: z.pipe(z.looseObject({
+            limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
+            domainIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
+                z.transform(value => typeof value === 'string' ? [value] : value))),
+        }), inputs['deployments.domains.page']), response: responses(outputs['deployments.domains.page']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => listDeploymentDomainPageInTx(tx, request.userId, request.query,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/data-services', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { querystring: z.extend(inputs['deployments.data.page'], {
+            limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
+        }), response: responses(outputs['deployments.data.page']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => listDeploymentDataPageInTx(tx, request.userId, request.query,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(status(result)).send(result);
+    });
+
+    registerEnvironmentSecretLaunchAdmissionRoute(app);
+    app.post('/v1/deployments/environments/:environmentId/delete', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: inputs['deployments.environments.delete'],
+            response: responses(outputs['deployments.environments.delete']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        // Disposition locks the exact Environment before admission and revision checks.
+        // Terminal Account publication must see concurrent cursor updates, not an old snapshot.
+        const result = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request), app.forwardManagedPluginWebhookToMachine), { isolationLevel: 'ReadCommitted' });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/targets/:targetLinkId/unlink', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: targetParams, body: inputs['deployments.targets.unlink'],
+            response: responses(outputs['deployments.targets.unlink']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId
+            || request.params.targetLinkId !== request.body.targetLinkId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => unlinkDeploymentTargetInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: 'ReadCommitted' });
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1, {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { body: ActionOperationAddressV1Schema,
+            response: responses(z.union([ActionOperationCancelV1ResponseSchema, DeploymentActionFailureV1Schema])) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const binding = readDeploymentExecutionBindingFromRequest(request);
+        const result = await inTx(tx => cancelDeploymentPendingOperationInTx(tx, request.userId, request.body, binding ?? undefined,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code('kind' in result ? 200 : status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/pending/cancel', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentPendingCancelInputV1Schema,
+            response: responses(DeploymentEnvironmentCreateResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const binding = readDeploymentExecutionBindingFromRequest(request);
+        const result = await inTx(tx => cancelDeploymentPendingInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request), binding ?? undefined), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/access', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { body: DeploymentEnvironmentAccessInputV1Schema, response: responses(DeploymentEnvironmentAccessResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentEnvironmentAccessInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(status(result)).send(result);
+    });
+    // A scoped CI token needs this one content-free routing read before it seals
+    // its deploy target; the read service applies the token's exact Environment grant.
+    app.get(DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, { preHandler: app.authenticate,
+        config: { allowApiToken: true, allowScopedApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, querystring: DeploymentEnvironmentControllerInputV1Schema,
+            response: responses(DeploymentEnvironmentControllerResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentEnvironmentControllerInTx(tx, request.userId,
+            { ...request.query, ...request.params }, readTeamOperationAuthenticationFromRequest(request),
+            request.apiTokenPrincipal?.grant));
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/targets/list', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { body: DeploymentTargetLinksListInputV1Schema, response: responses(DeploymentTargetLinksListResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(deploymentLinkValidationFailure(
+            'target_link.provider_links_read', request.validationError.validation, DeploymentTargetLinksListInputV1Schema.shape));
+        const result = await inReadSnapshot(tx => listDeploymentTargetLinksInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/machine-references', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { querystring: MachineDeploymentReferencesInputV1Schema,
+            response: responses(z.union([MachineDeploymentReferencesPageV1Schema, DeploymentActionFailureV1Schema])) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentMachineReferencesInTx(tx, request.userId, request.query,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code('ok' in result ? status(result) : 200).send(result);
+    });
+    app.patch('/v1/deployments/environments/:environmentId', {
+        preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentEnvironmentUpdateStorageInputV1Schema,
+            response: responses(outputs['deployments.environments.update']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const execution = readDeploymentExecutionEffectFromRequest(request);
+        const result = await inTx(tx => updateDeploymentEnvironmentInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request), 'environment', undefined, undefined,
+            execution?.binding), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/controller', {
+        preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: inputs['deployments.environments.controller.set'],
+            response: responses(outputs['deployments.environments.controller.set']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/bindings', {
+        preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentBindingsSetStorageInputV1Schema,
+            response: responses(outputs['deployments.bindings.set']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        // The Environment lock and revision CAS serialize this write, independently of Account publication.
+        const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
+                isolationLevel: deploymentWriteIsolationLevel(),
+            }).catch(projectTelemetryAssignmentConflict);
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/template', {
+        preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentEnvironmentTemplateSetInputV1Schema,
+            response: responses(outputs['deployments.environments.update']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => setDeploymentEnvironmentTemplateInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/backup', {
+        preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentEnvironmentBackupSetInputV1Schema,
+            response: responses(outputs['deployments.environments.update']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => setDeploymentEnvironmentBackupInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { body: DeploymentEnvironmentCreateAdmissionInputV1Schema, response: responses(outputs['deployments.environments.create']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inTx(tx => createDeploymentEnvironmentInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), {
+                // PostgreSQL intent locks preserve repeat-key exclusion without a stale Account snapshot.
+                isolationLevel: deploymentWriteIsolationLevel(),
+            }).catch((error: unknown) => {
+                if (error instanceof DeploymentEnvironmentCreationError) return error.failure;
+                throw error;
+            });
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/environments', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { querystring: z.pipe(z.looseObject({
+            limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
+            includeDeleted: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            includeTotal: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            dataTargetLinks: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            environmentIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
+                z.transform(value => typeof value === 'string' ? [value] : value))),
+            previewPullRequestIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
+                z.transform(value => typeof value === 'string' ? [value] : value))),
+            previewRepository: z.optional(z.pipe(z.string(), z.transform(value => {
+                try { return JSON.parse(value) as unknown; } catch { return null; }
+            }))),
+        }), inputs['deployments.environments.list']), response: responses(outputs['deployments.environments.list']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => listDeploymentEnvironmentsInTx(tx, request.userId, request.query,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/environments/:environmentId', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, querystring: z.pipe(z.looseObject({
+            includeRetainedTargetLinkCleanup: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+        }), z.union([z.omit(inputs['deployments.environments.get'], { environmentId: true }),
+            z.omit(DeploymentApprovalEnvironmentInputV1Schema, { environmentId: true })])),
+            response: responses(z.union([outputs['deployments.environments.get'], DeploymentApprovalEnvironmentResultV1Schema])) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(deploymentLinkValidationFailure(
+            'target_link.environment_read', request.validationError.validation, inputs['deployments.environments.get'].shape));
+        const input = { ...request.query, ...request.params };
+        if ('projection' in input) {
+            const binding = request.externalActionExecutionAuthorizationBinding;
+            const admittedEnvironmentId = binding && isDeploymentApprovalMetadataPreparationActionIdV1(binding.actionId)
+                ? binding.environmentId : undefined;
+            const result = await inReadSnapshot(tx => readDeploymentApprovalEnvironmentInTx(tx, request.userId, input,
+                readTeamOperationAuthenticationFromRequest(request), admittedEnvironmentId));
+            return reply.code(status(result)).send(result);
+        }
+        const result = await inReadSnapshot(tx => readDeploymentEnvironmentInTx(tx, request.userId, input,
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
+            request.externalActionRegistryAppUpdateRead));
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/targets', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentTargetLinkStorageInputV1Schema, response: responses(outputs['deployments.targets.link']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(deploymentLinkValidationFailure(
+            'target_link.associate', request.validationError ? request.validationError.validation
+                : [{ instancePath: '/environmentId', keyword: 'path_mismatch' }],
+            { ...DeploymentTargetLinkInputV1Schema.shape, ...DeploymentHostedTargetLinkInputV1Schema.shape }));
+        const result = await inTx(tx => linkDeploymentTargetInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/deploy', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentDeployStorageInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'deploy',
+            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
+                isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
+            });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/teardown', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentTeardownActionAdmissionInputV1Schema, response: responses(outputs['deployments.teardown']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
+        // Receipt admission and explicit detach own the Environment row lock and revision CAS.
+        // A Serializable snapshot also conflicts with unrelated Account cursor publication.
+        const result = await inTx(async tx => {
+            if ('nothingDeployed' in request.body) {
+                const removed = await deleteDeploymentEnvironmentInTx(tx, request.userId, {
+                    serverId: request.body.serverId, environmentId: request.body.environmentId,
+                    expectedRevision: request.body.expectedRevision, requestKey: request.body.requestKey,
+                    teardownDeploymentIds: [],
+                }, readTeamOperationAuthenticationFromRequest(request), app.forwardManagedPluginWebhookToMachine);
+                return removed.ok ? { ok: true as const, environmentId: removed.environmentId, revision: removed.revision,
+                    nothingDeployed: true as const, environmentRemoved: true as const } : removed;
+            }
+            return 'detachKeepRunning' in request.body
+                ? unlinkDeploymentTargetInTx(tx, request.userId, request.body, readTeamOperationAuthenticationFromRequest(request))
+                : createDeploymentInTx(tx, request.userId, request.body, 'teardown',
+                    readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined);
+        },
+            { isolationLevel: 'ReadCommitted' });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/rollback', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentRollbackStorageInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'rollback',
+            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
+                // The Environment row lock and revision CAS own receipt exclusion, as for deploy.
+                // A Serializable snapshot conflicts with unrelated Account cursor publication.
+                isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
+            });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/promote', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentPromoteAdmissionInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => promoteDeploymentInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post('/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: receiptParams, body: z.union([DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema]),
+            response: responses(DeploymentReceiptResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.environmentId !== request.params.environmentId
+            || request.body.deploymentId !== request.params.deploymentId) return reply.code(400).send(invalid);
+        // The Environment row, receipt CAS and Artifact owner serialize this write;
+        // an earlier Serializable snapshot would conflict with unrelated Account cursor publication.
+        const binding = readDeploymentExecutionBindingFromRequest(request) ?? undefined;
+        const { result, stopAccepted } = await inTx(async tx => {
+            let stopAccepted = false;
+            const result = await transitionDeploymentInTx(tx, request.userId, request.body,
+                readTeamOperationAuthenticationFromRequest(request), binding,
+                () => { stopAccepted = true; }, app.forwardManagedPluginWebhookToMachine);
+            return { result, stopAccepted };
+        }, { isolationLevel: 'ReadCommitted' }).catch(error => ({
+            result: projectTelemetryAssignmentConflict(error), stopAccepted: false,
+        }));
+        if (binding?.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && stopAccepted && result.ok)
+            reply.header(DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, '1');
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { body: DeploymentReceiptReadBatchInputV1Schema, response: responses(DeploymentReceiptReadBatchResultV1Schema) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentReceiptsBatchInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)));
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/environments/:environmentId/deployments', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams,
+            querystring: z.extend(z.omit(inputs['deployments.receipts.list'], { environmentId: true, limit: true, inProgressOnly: true,
+                attemptsOnly: true, requestedAtFromMs: true, requestedAtToMs: true }), {
+                limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
+                requestedAtFromMs: z.optional(z.pipe(z.coerce.number(), DeploymentTimestampV1Schema)),
+                requestedAtToMs: z.optional(z.pipe(z.coerce.number(), DeploymentTimestampV1Schema)),
+                inProgressOnly: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+                attemptsOnly: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            }), response: responses(outputs['deployments.receipts.list']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => listDeploymentReceiptsInTx(tx, request.userId, { ...request.query, ...request.params },
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/environments/:environmentId/deployments/:deploymentId', {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: receiptParams, querystring: z.omit(inputs['deployments.receipts.get'], { environmentId: true, deploymentId: true }),
+            response: responses(outputs['deployments.receipts.get']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentReceiptInTx(tx, request.userId, { ...request.query, ...request.params },
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
+        return reply.code(status(result)).send(result);
+    });
+    app.get('/v1/deployments/receipts/:deploymentId', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: z.pick(receiptParams, { deploymentId: true }),
+            querystring: z.extend(z.omit(inputs['deployments.receipts.get'], { environmentId: true, deploymentId: true }), {
+                environmentId: z.optional(environmentParams.shape.environmentId),
+            }), response: responses(outputs['deployments.receipts.get']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await inReadSnapshot(tx => readDeploymentReceiptInTx(tx, request.userId, { ...request.query, ...request.params },
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
+        return reply.code(status(result)).send(result);
+    });
+}

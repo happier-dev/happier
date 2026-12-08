@@ -1,5 +1,8 @@
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
+import { type AxiosError } from 'axios';
+import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
@@ -7,32 +10,21 @@ import { Agent as HttpsAgent } from 'node:https';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '../client/serverHttpBaseUrl';
-import { SessionMessageContentSchema, type SessionMessageContent } from '../types';
 import { readAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { TranscriptRecoveryCoordinator } from './recovery/TranscriptRecoveryCoordinator';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
-import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionMessageRoleSchema, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { SessionInputRefusalDispositionV1Schema, type SessionInputRefusalDispositionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { parseTranscriptLookupMessageFromUnknown, type TranscriptMessageLookupResult } from '@happier-dev/session-core/transcript';
+export type { TranscriptMessageLookupResult } from '@happier-dev/session-core/transcript';
 
 const KEEP_ALIVE_HTTP_AGENT = new HttpAgent({ keepAlive: true, maxSockets: 16 });
 const KEEP_ALIVE_HTTPS_AGENT = new HttpsAgent({ keepAlive: true, maxSockets: 16 });
 
-export type TranscriptMessageLookupResult = {
-    id: string;
-    seq: number;
-    localId: string | null;
-    sidechainId: string | null;
-    createdAt: number;
-    updatedAt: number;
-    content: SessionMessageContent;
-    messageRole?: SessionMessageRole;
-    inputAdmissionReceipt?: SessionInputAdmissionReceiptV1;
-};
-
 export type TranscriptLookupOutcome =
     | { type: 'found'; message: TranscriptMessageLookupResult }
-    | { type: 'not_found' }
+    | { type: 'not_found'; error?: unknown; inputDisposition?: SessionInputRefusalDispositionV1['result'] }
     | { type: 'auth_failed'; statusCode: 401 | 403; error: unknown }
     | { type: 'unhealthy'; reason: 'timeout' | 'network' | 'server_5xx'; error: unknown }
     | { type: 'protocol_error'; error: unknown };
@@ -51,7 +43,7 @@ function createAxiosGetConfig(params: {
 }) {
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: params.path })
         ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
-    if (!authorizationHeaders) throw new Error('External Action authorization unavailable');
+    if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
     return {
         headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -71,7 +63,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value as Record<string, unknown>;
 }
 
-function isV2MessageNotFoundError(error: unknown): boolean {
+/** Home conceals missing Sessions and Sessions outside the reader's access with the same response. */
+export function isTranscriptSessionUnavailableError(error: unknown): boolean {
+    return axios.isAxiosError(error) && error.response?.status === 404
+        && V2SessionByIdNotFoundSchema.safeParse(error.response.data).success;
+}
+
+function isV2MessageNotFoundError(error: unknown): error is AxiosError<unknown> {
     if (!axios.isAxiosError(error)) return false;
     if (error.response?.status !== 404) return false;
     const record = asRecord(error.response?.data);
@@ -134,38 +132,6 @@ function classifyUnhealthyTranscriptLookup(error: unknown): TranscriptLookupOutc
     return null;
 }
 
-function parseTranscriptLookupMessageFromUnknown(found: unknown): TranscriptMessageLookupResult | null {
-    const record = asRecord(found);
-    if (!record) return null;
-    const content = SessionMessageContentSchema.safeParse(record.content);
-    if (!content.success) return null;
-    const role = record.messageRole == null ? null : SessionMessageRoleSchema.safeParse(record.messageRole);
-    if (role && !role.success) return null;
-    const receipt = record.inputAdmissionReceipt === undefined ? null
-        : SessionInputAdmissionReceiptV1Schema.safeParse(record.inputAdmissionReceipt);
-    if (receipt && !receipt.success) return null;
-    if (typeof record.id !== 'string') return null;
-    if (typeof record.seq !== 'number') return null;
-    const foundLocalId = typeof record.localId === 'string' ? record.localId : null;
-    const sidechainIdRaw = record.sidechainId;
-    const sidechainId = typeof sidechainIdRaw === 'string' ? (sidechainIdRaw.trim() || null) : null;
-    const createdAtRaw = record.createdAt;
-    if (!(typeof createdAtRaw === 'number' && Number.isSafeInteger(createdAtRaw) && createdAtRaw >= 0)) return null;
-    const updatedAtRaw = record.updatedAt;
-    if (!(typeof updatedAtRaw === 'number' && Number.isSafeInteger(updatedAtRaw) && updatedAtRaw >= 0)) return null;
-    return {
-        id: record.id,
-        seq: record.seq,
-        localId: foundLocalId,
-        sidechainId,
-        createdAt: createdAtRaw,
-        updatedAt: updatedAtRaw,
-        content: content.data,
-        ...(role?.success ? { messageRole: role.data } : {}),
-        ...(receipt?.success ? { inputAdmissionReceipt: receipt.data } : {}),
-    };
-}
-
 export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
     token: string;
     serverUrl: string;
@@ -201,7 +167,15 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
         if (!parsed || parsed.localId !== params.localId) return { type: 'protocol_error', error: createMalformedTranscriptLookupResponseError() };
         return { type: 'found', message: parsed };
     } catch (error) {
-        if (isV2MessageNotFoundError(error)) return { type: 'not_found' };
+        if (isV2MessageNotFoundError(error)) {
+            const rawDisposition = asRecord(error.response?.data)?.inputDisposition;
+            if (rawDisposition === undefined) return { type: 'not_found', error };
+            const disposition = SessionInputRefusalDispositionV1Schema.safeParse(rawDisposition);
+            if (!disposition.success || disposition.data.localId !== params.localId) {
+                return { type: 'protocol_error', error: createMalformedTranscriptLookupResponseError() };
+            }
+            return { type: 'not_found', error, inputDisposition: disposition.data.result };
+        }
         const authStatus = readAuthenticationStatus(error);
         if (authStatus !== null) return { type: 'auth_failed', statusCode: authStatus, error };
         const unhealthy = classifyUnhealthyTranscriptLookup(error);

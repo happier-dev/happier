@@ -1,24 +1,30 @@
+import { Platform } from 'react-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createDeferred } from '@/dev/testkit';
 
 import { Encryption } from './encryption';
+import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
+import { openOtherDataKeyEnvelopeBatch } from './nativeCryptoWorker/openOtherDataKeyEnvelopeBatch';
 import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resetNativeCryptoWorkerCapabilityCacheForTests } from './nativeCryptoWorker/nativeCryptoWorkerRouting';
 import { resetNativeCryptoWorkerQueueLifecycleForTests } from './nativeCryptoWorker/nativeCryptoWorkerQueue';
 import { resetDefaultNativeCryptoWorkerRoutingForTests } from './nativeCryptoWorker/nativeCryptoWorkerRoutingConfig';
-import type {
-    CryptoWorkerBatchRequest,
-    NativeCryptoWorker,
-    NativeCryptoWorkerDataKeyEnvelopeItem,
+import { log } from '@/log';
+import { NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON, NativeCryptoWorkerUnavailableError, type NativeCryptoWorker,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
 } from './nativeCryptoWorker/types';
 
 type RecordedBatch = Readonly<{
     accountId: string;
     serverId: string | null;
-    items: readonly NativeCryptoWorkerDataKeyEnvelopeItem[];
+    items: NativeCryptoWorkerDataKeyEnvelopeRequest['items'];
+    material: NativeCryptoWorkerDataKeyEnvelopeRequest['material'];
 }>;
 
 /**
@@ -32,11 +38,12 @@ function createRecordingCryptoWorker(): { worker: NativeCryptoWorker; batches: R
         batches,
         worker: {
             probe: () => inner.probe(),
-            decryptDataKeyEnvelopeV1: (request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>) => {
+            decryptDataKeyEnvelopeV1: (request) => {
                 batches.push({
                     accountId: request.scope.accountId,
                     serverId: request.scope.serverId,
                     items: request.items,
+                    material: request.material,
                 });
                 return inner.decryptDataKeyEnvelopeV1(request);
             },
@@ -49,12 +56,116 @@ function createRecordingCryptoWorker(): { worker: NativeCryptoWorker; batches: R
 async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Array[]): Promise<string[]> {
     const envelopes: string[] = [];
     for (const dataKey of dataKeys) {
-        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'));
+        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'));
     }
     return envelopes;
 }
 
 describe('Encryption native crypto worker routing default', () => {
+    it.each([
+        { platform: 'ios', mode: 'off', failure: 'missing', development: false },
+        { platform: 'android', mode: 'auto', failure: 'bridge', development: false },
+        { platform: 'ios', mode: 'auto', failure: 'missing', development: true },
+    ] as const)('opens phone OTHER with native $failure ($platform, development=$development)', async ({ platform, mode, failure, development }) => {
+        const root = new Uint8Array(32).fill(81);
+        const dataKey = new Uint8Array(32).fill(83);
+        const { publicKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'other', purpose: 'session', dataKey, recipientPublicKey: publicKey,
+            kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(84),
+        }));
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => root,
+            readHistory: { readContent: async () => ({ legacyContentKey: new Uint8Array(32), predecessorContentRoots: [] }) },
+        });
+        const worker = createFakeCryptoWorker();
+        encryption.configureNativeCryptoWorker({ worker: {
+            ...worker,
+            probe: failure === 'missing' ? async () => ({
+                available: false, failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing,
+            }) : worker.probe,
+            decryptDataKeyEnvelopeV1: async () => { throw new Error('bridge rejected'); },
+        }, routing: { mode } });
+
+        const originalPlatform = Platform.OS;
+        Platform.OS = platform;
+        vi.stubGlobal('__DEV__', development);
+        const logged = vi.spyOn(log, 'log');
+        try {
+            const opening = encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'session', workClass: 'interactive' });
+            if (development) {
+                await expect(opening).resolves.toEqual(dataKey);
+            } else {
+                await expect(opening).rejects.toBeInstanceOf(NativeCryptoWorkerUnavailableError);
+            }
+            expect(logged.mock.calls.some(([message]) => message.includes('native crypto worker required'))).toBe(!development);
+        } finally {
+            encryption.retireAccountMaterial();
+            logged.mockRestore();
+            vi.unstubAllGlobals();
+            Platform.OS = originalPlatform;
+        }
+    });
+
+    it('sends an exact-demand shared Session open to the worker with each admitted recipient', async () => {
+        const currentRoot = new Uint8Array(32).fill(81);
+        const predecessorRoot = new Uint8Array(32).fill(82);
+        const dataKey = new Uint8Array(32).fill(83);
+        const currentSeed = deriveAccountXWingSeedV1(currentRoot);
+        const predecessorSeed = deriveAccountXWingSeedV1(predecessorRoot);
+        const { publicKey } = await createXWingDraft11Recipient(predecessorSeed);
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'other', purpose: 'session', dataKey, recipientPublicKey: publicKey,
+            kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(84),
+        }));
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => currentRoot,
+            readHistory: { readContent: async () => ({ legacyContentKey: new Uint8Array(32),
+                predecessorContentRoots: [predecessorRoot] }) },
+        });
+        const worker = createFakeCryptoWorker();
+        const observed: string[] = [];
+        encryption.configureNativeCryptoWorker({ worker: { ...worker,
+            decryptDataKeyEnvelopeV1: async (request) => {
+                if (!request.other) return worker.decryptDataKeyEnvelopeV1(request);
+                observed.push(request.other.recipientSeedBase64);
+                const items = await openOtherDataKeyEnvelopeBatch(
+                    request.items.map(item => decodeEncryptedDataKeyEnvelopeV1Base64(item.envelopeBase64)),
+                    decodeBase64(request.other.recipientSeedBase64), request.other.purpose, request.signal);
+                return { status: 'ok', source: 'reference', items: items.map(item => item ? encodeBase64(item) : null) };
+            },
+        }, routing: { mode: 'require', minPayloadBytes: 0 } });
+        try {
+            await expect(encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'session', workClass: 'interactive' }))
+                .resolves.toEqual(dataKey);
+            expect(observed).toEqual([encodeBase64(currentSeed), encodeBase64(predecessorSeed)]);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
+    it('sends one recipient key with a batch of distinct data-key envelopes', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(81));
+        const worker = createFakeCryptoWorker();
+        const bridgePayloads: string[] = [];
+        encryption.configureNativeCryptoWorker({
+            worker: { ...worker, decryptDataKeyEnvelopeV1: request => {
+                bridgePayloads.push(JSON.stringify(request));
+                return worker.decryptDataKeyEnvelopeV1(request);
+            } },
+            routing: { mode: 'require', minPayloadBytes: 0 },
+        });
+        try {
+            const keys = [new Uint8Array(32).fill(83), new Uint8Array(32).fill(84), new Uint8Array(32).fill(85)];
+            const envelopes = await sealDataKeys(encryption, keys);
+            await expect(encryption.decryptEncryptionKeys(envelopes)).resolves.toEqual(keys);
+            expect(bridgePayloads).toHaveLength(1);
+            expect(bridgePayloads[0]?.match(/"recipientSecretKeyOrSeedBase64":/g)).toHaveLength(1);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
     it('joins signal-owned interactive openings and lets one borrower cancel without retiring its peer', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(81));
         const { worker, batches } = createRecordingCryptoWorker();
@@ -75,7 +186,7 @@ describe('Encryption native crypto worker routing default', () => {
         const survivor = encryption.decryptEncryptionKey(envelope!, { signal: second.signal, workClass: 'interactive' });
         try {
             first.abort();
-            expect(await abandoned).toBeNull();
+            await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
             release.resolve();
             expect((await survivor)?.every((byte, index) => byte === key[index])).toBe(true);
             expect(batches.flatMap(batch => batch.items)).toHaveLength(1);
@@ -119,7 +230,7 @@ describe('Encryption native crypto worker routing default', () => {
             await vi.waitFor(() => expect(syncPerformanceTelemetry.snapshot().events.find(event =>
                 event.name === 'sync.crypto.worker.queueDepth')?.fieldStats?.queueDepth?.max).toBe(2));
             first.abort();
-            expect(await abandoned).toBeNull();
+            await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
             release.resolve();
             expect(await Promise.all([second, third])).toEqual(keys.slice(1));
             expect(batches.flatMap(batch => batch.items)).toHaveLength(3);
@@ -132,7 +243,7 @@ describe('Encryption native crypto worker routing default', () => {
         }
     });
 
-    it('cancels physical key work only after its final joined reader leaves and permits a fresh attempt', async () => {
+    it('scope retirement aborts physical key work after callers detach and permits a fresh attempt', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(83));
         const { worker, batches } = createRecordingCryptoWorker();
         const entered = createDeferred<void>();
@@ -154,20 +265,57 @@ describe('Encryption native crypto worker routing default', () => {
         const peer = encryption.decryptEncryptionKey(envelope!, { signal: second.signal });
         try {
             first.abort();
-            expect(await abandoned).toBeNull();
+            await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
             expect(physicalSignal?.aborted).toBe(false);
             second.abort();
-            expect(await peer).toBeNull();
+            await expect(peer).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+            expect(physicalSignal?.aborted).toBe(false);
+            const scope = encryption.getCurrentNativeCryptoWorkerScope();
+            encryption.configureNativeCryptoWorker({ scope: { ...scope, generation: scope.generation + 1 } });
             expect(physicalSignal?.aborted).toBe(true);
             hold = false;
             release.resolve();
             const fresh = await encryption.decryptEncryptionKey(envelope!);
             expect(fresh?.every((byte, index) => byte === key[index])).toBe(true);
-            // The cancelled bridge never opens an item; only the new attempt does.
+            // The retired bridge cannot supply the fresh scope's opening.
             expect(batches.flatMap(batch => batch.items)).toHaveLength(2);
         } finally {
             release.resolve(); first.abort(); second.abort();
             await Promise.allSettled([abandoned, peer]);
+            encryption.retireAccountMaterial();
+        }
+    });
+
+    it('reuses a physical opening after all callers detach within the current scope', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(85));
+        const { worker, batches } = createRecordingCryptoWorker();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        encryption.configureNativeCryptoWorker({ worker: { ...worker,
+            decryptDataKeyEnvelopeV1: async request => {
+                const result = await worker.decryptDataKeyEnvelopeV1(request);
+                entered.resolve();
+                await release.promise;
+                return result;
+            },
+        }, routing: { mode: 'require', minPayloadBytes: 0 } });
+        const key = new Uint8Array(32).fill(86);
+        const [envelope] = await sealDataKeys(encryption, [key]);
+        const caller = new AbortController();
+        const abandoned = encryption.decryptEncryptionKey(envelope!, { signal: caller.signal });
+        try {
+            await entered.promise;
+            caller.abort();
+            await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+            release.resolve();
+            const retained = await encryption.decryptEncryptionKey(envelope!);
+            expect(retained).toEqual(key);
+            retained!.fill(0);
+            expect(await encryption.decryptEncryptionKey(envelope!)).toEqual(key);
+            expect(batches.flatMap(batch => batch.items)).toHaveLength(1);
+        } finally {
+            release.resolve(); caller.abort();
+            await Promise.allSettled([abandoned]);
             encryption.retireAccountMaterial();
         }
     });
@@ -223,7 +371,8 @@ describe('Encryption native crypto worker routing default', () => {
         encryption.configureNativeCryptoWorker({ scope: { accountId: 'account', serverId: 'home-a', generation: 1 } });
         const next = encryption.decryptEncryptionKey(envelope!);
         release.resolve();
-        expect(await first).toBeNull();
+        // The retired generation's opening is cancelled; the current one is a real refusal.
+        await expect(first).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
         expect(await next).toBeNull();
         refuse = false;
         expect(await encryption.decryptEncryptionKey(envelope!)).toEqual(key);
@@ -254,7 +403,7 @@ describe('Encryption native crypto worker routing default', () => {
         release.resolve();
         expect(await first).toEqual(key);
         expect(await qualified).toEqual(key);
-        expect(await retired).toBeNull();
+        await expect(retired).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
         expect(batches.flatMap(batch => batch.items)).toHaveLength(1);
     });
 
@@ -281,11 +430,7 @@ describe('Encryption native crypto worker routing default', () => {
         expect(batches[0]!.items).toHaveLength(3);
     });
 
-    it('keeps a single data-key envelope on the JS thread: one open is cheaper than one bridge crossing', async () => {
-        // A v1 envelope is 105 bytes (1 version + 32 ephemeral pk + 24 nonce + 32 key
-        // + 16 mac) and the recipient secret is 32 bytes, so a one-item batch estimates
-        // to 505 bridge bytes — under the 512-byte minPayloadBytes floor. The default
-        // must not drag a lone scalar multiplication across the bridge.
+    it('opens a single data-key envelope through the available worker by default', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(12));
         const { worker, batches } = createRecordingCryptoWorker();
         encryption.configureNativeCryptoWorker({ worker });
@@ -294,7 +439,7 @@ describe('Encryption native crypto worker routing default', () => {
         const envelopes = await sealDataKeys(encryption, [dataKey]);
 
         expect(await encryption.decryptEncryptionKeys(envelopes)).toEqual([dataKey]);
-        expect(batches).toHaveLength(0);
+        expect(batches).toHaveLength(1);
     });
 
     it('never merges two instances into one batch, so account A key material cannot reach account B', async () => {
@@ -338,10 +483,8 @@ describe('Encryption native crypto worker routing default', () => {
         expect(recorderB.batches[0]!.accountId).toBe('account-b');
         // No item of A's batch carries B's secret, and neither batch carries the other's
         // ciphertext: a merged queue would show up here as a 4-item batch or a mixed key.
-        expect(recorderA.batches[0]!.items.map((item) => item.recipientSecretKeyOrSeedBase64))
-            .toEqual([secretA, secretA]);
-        expect(recorderB.batches[0]!.items.map((item) => item.recipientSecretKeyOrSeedBase64))
-            .toEqual([secretB, secretB]);
+        expect(recorderA.batches[0]!.material.recipientSecretKeyOrSeedBase64).toBe(secretA);
+        expect(recorderB.batches[0]!.material.recipientSecretKeyOrSeedBase64).toBe(secretB);
         expect(recorderA.batches[0]!.items.map((item) => item.envelopeBase64)).toEqual(envelopesA);
         expect(recorderB.batches[0]!.items.map((item) => item.envelopeBase64)).toEqual(envelopesB);
     });

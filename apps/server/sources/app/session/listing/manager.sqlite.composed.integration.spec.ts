@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     projectSessionAwarenessV1,
     readSessionAwarenessWorkStatusV1,
@@ -23,7 +23,7 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { writeSessionTranscriptMessageInTx } from '@/app/session/sessionTranscriptWrite';
 import { inTx } from '@/storage/inTx';
-import { applyViewerReadCursorOperation } from '@/app/session/personal/readState';
+import { applyViewerReadCursorOperation, initializeSessionOwnerReadStateInTx } from '@/app/session/personal/readState';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -52,9 +52,88 @@ describe("Manager listing (SQLite)", () => {
         userId, authentication,
         source: { kind: "query", query: {
             v: 1, storage: "active", includeInactive: true, scope: "all_accessible", attention: "any",
-            audiences: [], tagIds: [], limit: 50, underSessionId,
+            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 50, underSessionId,
         } },
         rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
+    });
+
+    it('includes the same reported wake in a Session detail and its manager projection', async () => {
+        const { owner, lead, create } = await fixture();
+        const worker = await create();
+        const now = Date.now();
+        const wake = { pendingUntil: now + 60_000 };
+        await db.sessionFollowEdge.create({ data: managerEdgeData(worker.id, lead.id) });
+        await db.session.update({ where: { id: worker.id }, data: {
+            active: true, latestTurnStatus: 'completed', latestTurnStatusObservedAt: BigInt(now),
+            runtimeActivityState: 'idle', runtimeActivityActiveCount: 0,
+            runtimeActivityObservedAt: BigInt(now), runtimeActivityRevision: 1n, runtimeActivityScheduledWake: wake,
+        } });
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const workerDetail = await app.inject({ method: 'GET',
+                url: `/v2/sessions/${worker.id}?accessProjectionVersion=1`, headers });
+            expect(workerDetail.statusCode).toBe(200);
+            const leadDetail = await app.inject({ method: 'GET',
+                url: `/v2/sessions/${lead.id}?accessProjectionVersion=1`, headers });
+            expect(leadDetail.statusCode).toBe(200);
+            expect(leadDetail.json().session.managedSessions).toMatchObject({ total: 1, working: 1, finished: 0 });
+            expect(workerDetail.json().session).toMatchObject({
+                runtimeActivityState: 'idle', runtimeActivityActiveCount: 0, runtimeActivityScheduledWake: wake,
+            });
+        });
+    });
+
+    it('excludes a silently elapsed wake from Working without issuing a Finished recovery verdict', async () => {
+        const { owner, lead, create } = await fixture();
+        const worker = await create();
+        const now = Date.now();
+        await db.sessionFollowEdge.create({ data: managerEdgeData(worker.id, lead.id) });
+        for (const session of [lead, worker]) {
+            await db.session.update({ where: { id: session.id }, data: {
+                active: true, latestTurnId: 'finished-turn', latestTurnStatus: 'completed',
+                latestTurnStatusObservedAt: BigInt(now), runtimeActivityState: 'idle', runtimeActivityActiveCount: 0,
+                runtimeActivityObservedAt: BigInt(now), runtimeActivityRevision: 1n,
+                ...(session === worker ? { runtimeActivityScheduledWake: { pendingUntil: now + 60_000 } } : {}),
+            } });
+        }
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(now + 60_001);
+        try {
+            await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+                const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                for (const session of [lead, worker]) {
+                    const detail = await app.inject({ method: 'GET',
+                        url: `/v2/sessions/${session.id}?accessProjectionVersion=1&projection=finished-turn`, headers });
+                    expect(detail.statusCode).toBe(200);
+                    expect(detail.json().session.finishedTurnId).toBeNull();
+                    if (session === lead) {
+                        expect(detail.json().session.managedSessions).toMatchObject({ working: 0, finished: 1 });
+                    }
+                }
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('retains only accessible worker context through the coordinator filter', async () => {
+        const { owner, lead, create } = await fixture();
+        const first = await create();
+        const second = await create();
+        const foreign = await fixture();
+        for (const childId of [first.id, second.id, foreign.lead.id]) {
+            await db.sessionFollowEdge.create({ data: managerEdgeData(childId, lead.id) });
+        }
+        const result = await listSessionsForAccount({ userId: owner.id, authentication,
+            source: { kind: 'query', query: { v: 1, storage: 'active', includeInactive: true,
+                scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, coordinator: 'coordinator' } },
+            rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
+        });
+        expect(result?.sessions.map(row => row.id).sort()).toEqual([lead.id, first.id, second.id].sort());
+        expect(result?.sessions.find(row => row.id === lead.id)?.managedSessions?.total).toBe(2);
+        for (const id of [first.id, second.id]) {
+            expect(result?.sessions.find(row => row.id === id)?.manager).toEqual({ sessionId: lead.id });
+        }
     });
 
     it('filters coordinator membership before pagination and drops it after the last rule or managed child is removed', async () => {
@@ -71,23 +150,26 @@ describe("Manager listing (SQLite)", () => {
         } });
         expect(saved.ok).toBe(true);
         const query = { v: 1 as const, storage: 'active' as const, includeInactive: true, scope: 'all_accessible' as const,
-            attention: 'any' as const, audiences: [], tagIds: [], coordinator: 'coordinator' as const, limit: 1, includeAttention: true };
-        const read = (cursor?: string) => listSessionsForAccount({ userId: owner.id, authentication,
-            source: { kind: 'query', query: { ...query, ...(cursor ? { cursor } : {}) } },
+            attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, coordinator: 'coordinator' as const, limit: 1, includeAttention: true };
+        const read = (cursor?: string, limit = query.limit) => listSessionsForAccount({ userId: owner.id, authentication,
+            source: { kind: 'query', query: { ...query, limit, ...(cursor ? { cursor } : {}) } },
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}) });
         const first = await read();
         expect(first?.sessions).toHaveLength(1);
         expect(first?.hasNext).toBe(true);
         const second = await read(first?.nextCursor ?? undefined);
         expect(second?.sessions).toHaveLength(1);
-        expect(second?.hasNext).toBe(false);
-        const rows = [...first!.sessions, ...second!.sessions];
-        expect(rows.map(row => row.id).sort()).toEqual([lead.id, ruleReceiver.id].sort());
+        expect(second?.hasNext).toBe(true);
+        const third = await read(second?.nextCursor ?? undefined);
+        expect(third?.sessions).toHaveLength(1);
+        expect(third?.hasNext).toBe(false);
+        const rows = [...first!.sessions, ...second!.sessions, ...third!.sessions];
+        expect(rows.map(row => row.id).sort()).toEqual([lead.id, ruleReceiver.id, child.id].sort());
         expect(rows.find(row => row.id === ruleReceiver.id)).toMatchObject({ receivedRuleCount: 1 });
         expect(rows.some(row => row.id === unrelated.id)).toBe(false);
         expect((await removeAccountFollowRule({ accountId: owner.id, authentication, ruleId: 'project-rule',
             receiver: { kind: 'session', sessionId: ruleReceiver.id }, expectedVersion: 0 })).ok).toBe(true);
-        expect((await read())?.sessions.map(row => row.id)).toEqual([lead.id]);
+        expect((await read(undefined, 50))?.sessions.map(row => row.id).sort()).toEqual([lead.id, child.id].sort());
         await db.sessionFollowEdge.deleteMany({ where: { sourceSessionId: child.id, relation: 'manager' } });
         expect((await read())?.sessions).toEqual([]);
     });
@@ -95,31 +177,41 @@ describe("Manager listing (SQLite)", () => {
     it('keeps another Account private rule membership unavailable on a shared Session', async () => {
         const { owner, lead } = await fixture();
         const { owner: viewer } = await fixture();
-        await db.sessionShare.create({ data: { sessionId: lead.id, sharedByUserId: owner.id,
-            sharedWithUserId: viewer.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: lead.id, createdByAccountId: owner.id,
+            accountId: viewer.id, accessLevel: 'view' } });
         expect((await setAccountFollowRule({ accountId: owner.id, authentication, ruleId: 'private-rule', mutation: {
             receiver: { kind: 'session', sessionId: lead.id }, expectedVersion: -1,
             content: { t: 'plain', v: { v: 1, enabled: false, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' } } },
         } })).ok).toBe(true);
         expect((await list(owner.id, lead.id))?.sessions[0]).toMatchObject({ receivedRuleCount: 1 });
         expect((await list(viewer.id, lead.id))?.sessions[0]).not.toHaveProperty('receivedRuleCount');
-        await expect(listSessionsForAccount({ userId: viewer.id, authentication,
+        // Unavailable private membership on one shared row must not hide an
+        // independently proven own-Account coordinator in the same list.
+        const ownLead = await db.session.create({ data: { accountId: viewer.id, tag: randomUUID(),
+            metadata: '{"v":1}', encryptionMode: 'plain', metadataLayoutVersion: 1,
+            ownerMetadata: '{"t":"plain","v":{"v":1}}' } });
+        expect((await setAccountFollowRule({ accountId: viewer.id, authentication, ruleId: 'own-rule', mutation: {
+            receiver: { kind: 'session', sessionId: ownLead.id }, expectedVersion: -1,
+            content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } },
+        } })).ok).toBe(true);
+        const filtered = await listSessionsForAccount({ userId: viewer.id, authentication,
             source: { kind: 'query', query: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible',
-                attention: 'any', audiences: [], tagIds: [], coordinator: 'coordinator', underSessionId: lead.id } },
+                attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, coordinator: 'coordinator' } },
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
-        })).rejects.toMatchObject({ reason: 'coordinator' });
+        });
+        expect(filtered?.sessions.map(row => row.id)).toEqual([ownLead.id]);
     });
 
-    it('removes a manager-only coordinator when final admission revokes its last readable child', async () => {
+    it('retains an admitted manager-only coordinator until the next request after its child grant is revoked', async () => {
         const { owner, lead } = await fixture();
         const foreign = await fixture();
         await db.session.update({ where: { id: foreign.lead.id }, data: { archivedAt: new Date() } });
-        await db.sessionShare.create({ data: { sessionId: foreign.lead.id, sharedByUserId: foreign.owner.id,
-            sharedWithUserId: owner.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.lead.id, createdByAccountId: foreign.owner.id,
+            accountId: owner.id, accessLevel: 'view' } });
         await db.sessionFollowEdge.create({ data: managerEdgeData(foreign.lead.id, lead.id) });
         const read = () => listSessionsForAccount({ userId: owner.id, authentication,
             source: { kind: 'query', query: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible',
-                attention: 'any', audiences: [], tagIds: [], coordinator: 'coordinator', underSessionId: lead.id } },
+                attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, coordinator: 'coordinator', underSessionId: lead.id } },
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
         });
         expect((await read())?.sessions.map(row => row.id)).toEqual([lead.id]);
@@ -134,7 +226,7 @@ describe("Manager listing (SQLite)", () => {
         Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
             value: async (...args: Parameters<typeof original>) => {
                 const rows = await original(...args);
-                if (args[0]?.select?.runtimeActivityState && !args[0]?.select?.metadataVersion && ++reportReads === 2) {
+                if (args[0]?.select?.runtimeActivityState && !args[0]?.select?.metadataVersion && ++reportReads === 1) {
                     enter(); await release;
                 }
                 return rows;
@@ -142,21 +234,22 @@ describe("Manager listing (SQLite)", () => {
         const response = read();
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
-            await db.sessionShare.delete({ where: { sessionId_sharedWithUserId: {
-                sessionId: foreign.lead.id, sharedWithUserId: owner.id } } });
+            await db.sessionGrant.delete({ where: { principalKind: 'account', sessionId_accountId: {
+                sessionId: foreign.lead.id, accountId: owner.id } } });
             resume();
-            expect((await response)?.sessions).toEqual([]);
+            expect((await response)?.sessions.map(row => row.id)).toEqual([lead.id]);
+            expect((await read())?.sessions).toEqual([]);
         } finally {
             resume(); await response;
             Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
         }
     });
 
-    it('refreshes captured list capabilities after an Admin grant becomes View', async () => {
+    it('retains admitted Admin list capabilities and observes View on the next request', async () => {
         const { owner: viewer } = await fixture();
         const { owner, lead } = await fixture();
-        const share = await db.sessionShare.create({ data: { sessionId: lead.id, sharedByUserId: owner.id,
-            sharedWithUserId: viewer.id, accessLevel: 'admin', canApprovePermissions: true } });
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: lead.id, createdByAccountId: owner.id,
+            accountId: viewer.id, accessLevel: 'admin', canApprovePermissions: true } });
         expect((await list(viewer.id, lead.id))?.sessions[0]?.effectiveAccess).toMatchObject({ level: 'admin' });
         const reader = await withSqliteReadSnapshot(async tx => tx);
         const delegate = reader.session;
@@ -175,25 +268,28 @@ describe("Manager listing (SQLite)", () => {
         const response = list(viewer.id, lead.id);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
-            await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: 'view', canApprovePermissions: false } });
+            await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: 'view', canApprovePermissions: false } });
             resume();
             const captured = await response;
             const current = (await list(viewer.id, lead.id))?.sessions[0];
             expect(current?.effectiveAccess).toMatchObject({ level: 'view', capabilities: { manageAccess: false } });
             expect(current?.share).toEqual({ accessLevel: 'view', canApprovePermissions: false });
-            expect(captured?.sessions[0]?.effectiveAccess).toMatchObject({ level: 'view', capabilities: { manageAccess: false } });
-            expect(captured?.sessions[0]?.share).toEqual({ accessLevel: 'view', canApprovePermissions: false });
+            expect(captured?.sessions[0]?.effectiveAccess).toMatchObject({ level: 'admin', capabilities: { manageAccess: true } });
+            expect(captured?.sessions[0]?.share).toEqual({ accessLevel: 'admin', canApprovePermissions: true });
         } finally {
             resume(); await response;
             Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
         }
     });
 
-    it('redacts a revoked report contribution while preserving the readable lead captured detail', async () => {
+    it('retains an admitted report contribution and removes it on the next lead detail request', async () => {
         const { owner, lead } = await fixture();
         const foreign = await fixture();
-        await db.sessionShare.create({ data: { sessionId: foreign.lead.id, sharedByUserId: foreign.owner.id,
-            sharedWithUserId: owner.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.lead.id, createdByAccountId: foreign.owner.id,
+            accountId: owner.id, accessLevel: 'edit', canApprovePermissions: true } });
+        await db.accountSessionFollow.create({ data: { accountId: owner.id, sessionId: foreign.lead.id,
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: foreign.lead.id }),
+            following: true, followPolicy: JSON.stringify({ preset: 'important' }) } });
         await db.session.update({ where: { id: foreign.lead.id }, data: { active: true,
             pendingPermissionRequestCount: 1, pendingRequestObservedAt: new Date() } });
         await db.sessionFollowEdge.create({ data: managerEdgeData(foreign.lead.id, lead.id) });
@@ -222,15 +318,15 @@ describe("Manager listing (SQLite)", () => {
             const response = app.inject(request);
             try {
                 expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
-                await db.sessionShare.delete({ where: { sessionId_sharedWithUserId: {
-                    sessionId: foreign.lead.id, sharedWithUserId: owner.id } } });
+                await db.sessionGrant.delete({ where: { principalKind: 'account', sessionId_accountId: {
+                    sessionId: foreign.lead.id, accountId: owner.id } } });
                 resume();
                 const captured = await response;
                 const current = await app.inject(request);
                 expect(current.statusCode, current.body).toBe(200);
                 expect(current.json().session).toMatchObject({ id: lead.id, managedSessions: { total: 0, needsYou: 0 } });
                 expect(captured.statusCode, captured.body).toBe(200);
-                expect(captured.json().session).toMatchObject({ id: lead.id, managedSessions: { total: 0, needsYou: 0 } });
+                expect(captured.json().session).toMatchObject({ id: lead.id, managedSessions: { total: 1, needsYou: 1 } });
             } finally {
                 resume(); await response;
                 Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
@@ -315,6 +411,13 @@ describe("Manager listing (SQLite)", () => {
             stalled: 0, attentionPrimary: "permission_required" });
         expect(SessionManagedSessionsV1Schema.safeParse(reports).success).toBe(true);
         expect(readSessionLiveManagedSessionCountV1(reports)).toBe(5);
+        await db.session.update({ where: { id: completed[0]!.id }, data: {
+            runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+            runtimeActivityObservedAt: BigInt(Date.now()), runtimeActivityRevision: 1n,
+        } });
+        const whileBackgroundActive = await list(owner.id, lead.id);
+        expect(whileBackgroundActive?.sessions.find(row => row.id === lead.id)?.managedSessions)
+            .toMatchObject({ finished: 2, working: 2 });
         const foreign = await fixture();
         await db.sessionFollowEdge.create({ data: managerEdgeData(foreign.lead.id, lead.id) });
         const foreignPage = await list(foreign.owner.id, foreign.lead.id);
@@ -325,6 +428,8 @@ describe("Manager listing (SQLite)", () => {
         const { owner, lead, create } = await fixture();
         const failed = await create();
         const permission = await create();
+        // Approved 09B §4.2/L09B-I2: owner creation seeds a read baseline; absence stays quiet.
+        await inTx(tx => initializeSessionOwnerReadStateInTx(tx, { accountId: owner.id, sessionId: failed.id }));
         await db.session.update({ where: { id: failed.id }, data: { active: true } });
         await db.session.update({ where: { id: permission.id }, data: { active: true,
             pendingPermissionRequestCount: 1, pendingRequestObservedAt: new Date() } });
@@ -395,7 +500,7 @@ describe("Manager listing (SQLite)", () => {
             userId: owner.id, authentication,
             source: { kind: "query", query: {
                 v: 1, storage: "active", includeInactive: true, scope: "all_accessible", attention: "any",
-                audiences: [], tagIds: [], limit: 1, includeAttention: true, underSessionId: lead.id,
+                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 1, includeAttention: true, underSessionId: lead.id,
             } },
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
         });
@@ -553,9 +658,9 @@ describe("Manager listing (SQLite)", () => {
             publishedThroughServerSeq: 0, materializedThroughSourceAt: BigInt(1),
             materializationPublicationId: "   ",
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: foreign.lead.id, sharedByUserId: foreign.owner.id,
-            sharedWithUserId: owner.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: foreign.lead.id, createdByAccountId: foreign.owner.id,
+            accountId: owner.id, accessLevel: "view",
         } });
         await db.sessionFollowEdge.create({ data: managerEdgeData(foreign.lead.id, lead.id) });
         const page = await list(owner.id, lead.id);

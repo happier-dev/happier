@@ -1,6 +1,64 @@
-import { expect, it } from 'vitest';
+import axios from 'axios';
+import { expect, it, vi } from 'vitest';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { reconcileExternalActionTarget, resolveExternalActionMachineTarget } from './reconcileExternalActionTarget';
+import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { reconcileExternalActionTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget, resolveManagedControlControllerTarget } from './reconcileExternalActionTarget';
+
+it.each([
+  ['machines.managed.power.set', { when: 'now', intent: 'stop', expectedRevision: 1 }, true],
+  ['machines.managed.power.set', { when: 'after-idle', intent: 'stop' }, true],
+  ['machines.managed.delete', { when: 'now', intent: 'delete', expectedRevision: 1, reviewedDependencies: true }, true],
+  ['machines.managed.delete', { when: 'after-idle', intent: 'delete', reviewedDependencies: true }, true],
+  ['machines.managed.inspect', {}, true],
+  ['machines.managed.bootstrap.retry', { expectedIntentRevision: 1 }, true],
+  ['machines.managed.rebuild', { kind: 'rebuild', expectedRevision: 1, reviewedEffectDigest: 'reviewed' }, true],
+  ['machines.managed.controller.update', { expectedRevision: 1, controller: null }, false],
+] as const)('selects the CLI executor for %s %j from the retained control classification', async (actionId, args, retained) => {
+  const row = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
+    launch: { provider: { pluginId: 'example.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+    controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
+    resource: { contributionRef: { pluginId: 'example.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+    desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+  const read = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: row });
+  try {
+    expect(await resolveManagedControlControllerTarget({ actionId, rawInput: { homeId: 'home',
+      ...(actionId === 'machines.managed.rebuild' ? { managedMachineId: 'managed' } : { managedId: 'managed' }), ...args },
+      credentials: { token: 'owner', encryption: null }, serverHttpBaseUrl: 'https://home.test' }))
+      .toEqual(retained ? { kind: 'machine', machineId: 'controller' } : null);
+    expect(read.mock.calls.length).toBe(retained ? 1 : 0);
+  } finally { read.mockRestore(); }
+});
+
+it.each([
+  { actionId: 'workspace.sync.relationships.list' as const, rawInput: { workspaceRefId: 'source-ref' } },
+  { actionId: 'workspace.sync.conflicts.list' as const, rawInput: { controllerMachineId: 'controller', relationshipId: 'relationship', limit: 50 } },
+  { actionId: 'workspace.sync.conflict.inspect' as const, rawInput: { controllerMachineId: 'controller', workspaceRefId: 'source-ref', path: 'file.txt' } },
+])('admits $actionId without manufacturing a Session execution target', ({ actionId, rawInput }) => {
+  expect(getActionSpec(actionId).inputSchema.safeParse(rawInput).success).toBe(true);
+  expect(reconcileExternalActionTarget({ actionId,
+    rawInput, currentMachineId: '', target: undefined }))
+    .toMatchObject({ kind: 'ready' });
+});
+
+it('routes template creation to its declared runtime Machine and refuses conflicting receiver custody', () => {
+  const request = { actionId: 'template.instantiate' as const,
+    rawInput: BotTemplateInstantiateInputV1Schema.parse({
+      source: { kind: 'artifact', serverId: 'source-home', artifactId: 'released-template' }, expectedVersion: '1.0.0',
+      creation: { creationKey: 'independent-bot', executionTarget: { serverId: 'destination-home', machineId: 'worker' },
+        directory: { kind: 'managed' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    }), target: undefined };
+  expect(resolveSelectedExternalActionMachineTarget(request)).toEqual({ kind: 'ready', machineId: 'worker' });
+  expect(resolveSelectedExternalActionMachineTarget({ ...request, fallbackMachineId: 'ambient' }))
+    .toEqual({ kind: 'ready', machineId: 'worker' });
+  expect(resolveSelectedExternalActionMachineTarget({ ...request, target: { kind: 'machine', machineId: 'ambient' } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+  expect(reconcileExternalActionTarget({ ...request, currentMachineId: 'ambient' }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+  expect(reconcileExternalActionTarget({ ...request, currentMachineId: 'worker' }))
+    .toMatchObject({ kind: 'ready' });
+});
 
 it('refuses an execution Run retargeting its authenticated receiver with noRunCreated evidence', () => {
   const start = { actionId: 'execution.run.start' as const, rawInput: {
@@ -28,6 +86,17 @@ it('selects a nested worker destination instead of SOURCE and refuses conflictin
     .toMatchObject({ kind: 'ready', target: { kind: 'machine', machineId: 'worker' } });
 });
 
+it('rejects a portable Script delivered to a Machine other than its selected Worker', () => {
+  const request = { actionId: 'projects.script.run' as const,
+    rawInput: { workspace: { serverId: 'home', workspaceId: 'source-ref', machineId: 'source', rootPath: '/source' },
+      selection: { kind: 'named', name: 'checked' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } } } };
+  expect(reconcileExternalActionTarget({ ...request, target: { kind: 'machine', machineId: 'source' }, currentMachineId: 'source' }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+  expect(reconcileExternalActionTarget({ ...request, target: { kind: 'machine', machineId: 'worker' }, currentMachineId: 'worker' }))
+    .toMatchObject({ kind: 'ready', target: { kind: 'machine', machineId: 'worker' } });
+});
+
 it.each(['projects.inspect', 'projects.manifest.update'] as const)('routes qualified %s to its checkout Machine instead of the ambient daemon', actionId => {
   const inspect = { actionId,
     rawInput: { workspace: { serverId: 'home', workspaceId: 'worker-ref', machineId: 'worker', rootPath: '/worker' },
@@ -40,12 +109,15 @@ it.each(['projects.inspect', 'projects.manifest.update'] as const)('routes quali
 
 const controller = { machineId: 'controller', installationId: 'installation' };
 const contribution = { pluginId: 'acme.compute', localId: 'machine' };
+const presetContentOverride = { content: { t: 'plain', v: { v: 1, name: 'Guest',
+  launch: { provider: contribution, schemaVersion: 1, name: 'Guest', choices: {} },
+  enrollmentIdentity: { kind: 'existingUser', role: 'personal' } } } };
 it.each([
   ['machines.provisioners.check', { homeId: 'home', controller, contribution }],
   ['machines.provisioners.options', { homeId: 'home', controller, contribution, selectors: {} }],
   ['machines.managed.acquire', { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
-    controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }],
-  ['machines.managed.acquire', { selection: { kind: 'one-off', homeId: 'home', controller,
+    presetContentOverride, controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }],
+  ['machines.managed.acquire', { enrollmentIdentity: { kind: 'existingUser', role: 'personal' }, selection: { kind: 'one-off', homeId: 'home', controller,
     launch: { provider: contribution, schemaVersion: 1, name: 'worker', choices: {} },
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } }],
 ] as const)('routes %s through its declared controller and refuses another envelope Machine', (actionId, rawInput) => {
@@ -55,6 +127,21 @@ it.each([
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
   expect(reconcileExternalActionTarget({ ...request, target: { kind: 'machine', machineId: 'ambient' }, currentMachineId: 'ambient' }))
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+});
+
+it.each([
+  { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
+    presetContentOverride, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+  { enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
+    selection: { kind: 'one-off', homeId: 'home',
+      launch: { provider: contribution, schemaVersion: 1, name: 'worker', choices: {} },
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } },
+] as const)('keeps controllerless managed creation Account-owned without selecting a Machine', rawInput => {
+  const request = { actionId: 'machines.managed.acquire' as const, rawInput, target: undefined };
+  expect(getActionSpec(request.actionId).inputSchema.safeParse(rawInput).success).toBe(true);
+  expect(resolveSelectedExternalActionMachineTarget(request)).toBeNull();
+  expect(reconcileExternalActionTarget({ ...request, currentMachineId: 'ambient' }))
+    .toMatchObject({ kind: 'ready', target: undefined, executionPlacement: 'account' });
 });
 
 it.each([
@@ -87,15 +174,47 @@ it('ignores incidental nested Machine data retained by a permissive Action schem
 
 it('selects an inherited spawn Machine before creation choices are resolved while retaining explicit locality', () => {
   const spawn = { actionId: 'session.spawn_new' as const,
-    rawInput: { directory: { kind: 'path', path: '/tmp' } }, fallbackMachineId: 'caller-machine' };
+    rawInput: { directory: { kind: 'path', path: '/tmp' },
+      organizationPlacement: { sectionId: 'leads', tagIds: ['inbound'] } }, fallbackMachineId: 'caller-machine' };
   expect(resolveExternalActionMachineTarget(spawn)).toEqual({ kind: 'ready', machineId: 'caller-machine' });
   const selected = { ...spawn, rawInput: { ...spawn.rawInput,
     executionTarget: { serverId: 'home', machineId: 'selected-machine' } } };
   expect(resolveExternalActionMachineTarget(selected)).toEqual({ kind: 'ready', machineId: 'selected-machine' });
+  expect(resolveExternalActionMachineTarget({ ...selected, target: { kind: 'machine', machineId: 'other' } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local',
+      details: { phase: 'target_machine_selection' } } });
   expect(reconcileExternalActionTarget({ ...selected, target: { kind: 'machine', machineId: 'other' },
-    currentMachineId: 'other' })).toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+    currentMachineId: 'other' })).toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local',
+      details: { phase: 'target_machine_locality' } } });
   expect(resolveExternalActionMachineTarget({ ...spawn, rawInput: { ...spawn.rawInput, agentTarget: null } }))
-    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters',
+      details: { issues: expect.arrayContaining([
+        expect.objectContaining({ code: 'invalid_type', path: ['agentTarget'] }),
+      ]) } } });
+  expect(resolveExternalActionMachineTarget({ ...spawn, rawInput: { ...spawn.rawInput,
+    organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] } } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters',
+      details: { issues: expect.any(Array) } } });
+});
+
+it('identifies a conflicting Session selector without disclosing either target', () => {
+  expect(reconcileExternalActionTarget({ actionId: 'session.open', rawInput: { sessionId: 'selected-session' },
+    target: { kind: 'session', sessionId: 'envelope-session' }, currentMachineId: 'machine' }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local',
+      details: { phase: 'target_session_selection' } } });
+});
+
+it('preserves selected Session placement and rejects a conflicting authored transcript Machine', () => {
+  const actionId = 'sessions.external.transcript.readAfter';
+  const rawInput = { machineId: 'source', agentId: 'codex', remoteSessionId: 'record',
+    source: { kind: 'codexHome', home: 'user' }, cursor: 'last-seen' };
+  const target = { kind: 'session' as const, sessionId: 'linked-session' };
+  expect(reconcileExternalActionTarget({ actionId, rawInput, target: undefined,
+    currentMachineId: '', selectedSessionId: target.sessionId }))
+    .toMatchObject({ kind: 'ready', target, context: { defaultSessionId: target.sessionId } });
+  expect(reconcileExternalActionTarget({ actionId, rawInput, target, currentMachineId: 'other' }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local',
+      details: { phase: 'target_machine_locality' } } });
 });
 
 it('binds plugin installation to its semantic Machine at caller selection and actual daemon ingress', () => {
@@ -110,6 +229,28 @@ it('binds plugin installation to its semantic Machine at caller selection and ac
   expect(reconcileExternalActionTarget({ ...install, currentMachineId: 'other-machine',
     target: { kind: 'machine', machineId: 'other-machine' } }))
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+});
+
+it.each(['agent', 'mcp'] as const)('routes a %s Hook install proposal to the Session Machine before review', (surface) => {
+  const actionId = getActionSpec('plugins.sessionHooks.install').id;
+  const request = {
+    actionId,
+    rawInput: { agent: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    fallbackMachineId: 'session-machine',
+    context: { surface },
+  };
+  expect(resolveExternalActionMachineTarget(request)).toEqual({ kind: 'ready', machineId: 'session-machine' });
+  expect(resolveExternalActionMachineTarget({ ...request, rawInput: { ...request.rawInput, expectedPreviewId: 'foreign-preview' } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
+});
+
+it('requires a preview id before a direct Hook install can select a Machine', () => {
+  expect(resolveExternalActionMachineTarget({
+    actionId: 'plugins.sessionHooks.install',
+    rawInput: { agent: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    fallbackMachineId: 'local-machine',
+    context: { surface: 'rpc' },
+  })).toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
 });
 
 const input = {

@@ -10,7 +10,6 @@ import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionAc
 import { serveExternalSessionBrowseHome } from '@/dev/testkit/harness/externalSessionBrowseHome';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { enterDemoMode, isDemoModeActive, resetDemoModeDepthForTests } from '@/demoMode/runtime/enterExitDemoMode';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,6 +74,7 @@ type HookValue = Readonly<{
 let servedHome: Awaited<ReturnType<typeof serveExternalSessionBrowseHome>> | null = null;
 let signedOut = false;
 let firstAttachRequestObserved = false;
+let firstAttachReply = createDeferred<void>();
 let statusRequestIssued = createDeferred<void>();
 let statusRequestSignals: AbortSignal[] = [];
 let attachRequestSignals: AbortSignal[] = [];
@@ -105,7 +105,9 @@ const rpcRequests = installSessionActionRpcBoundary(async (request, { serverUrl,
   if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH) {
     attachRequestSignals.push(signal);
     firstAttachRequestObserved = true;
-    return machineExternalSessionAttachSpy(request.params, options);
+    const response = await machineExternalSessionAttachSpy(request.params, options);
+    firstAttachReply.resolve();
+    return response;
   }
   if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH)
     return machineExternalSessionDetachSpy(request.params, options);
@@ -165,34 +167,45 @@ async function publishAcceptedCursor() {
   } } });
   markSessionSurfaceVisible('session-1');
   await sync.refreshSessionMessages('session-1');
+  expect(storage.getState().getSessionTranscriptLoadIssue('session-1')).toBeNull();
   expect(sync.getAcceptedExternalSessionTailCursor('session-1')).toBe(acceptedTailCursorState.current);
 }
 
 async function settleMountedRuntime(enabled: boolean) {
-  if (!enabled || signedOut || isDemoModeActive()) return;
+  if (!enabled || signedOut) return;
   // The outer test deadline owns this genuine transport observation; add no shorter polling deadline.
   await waitForHomeGovernance(() => expect(firstAttachRequestObserved).toBe(true));
   await flushHookEffects();
 }
 
-async function renderHarness(): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<HookValue>; unmount: () => Promise<void> }> {
+async function renderHarness(options?: { preserveClock?: boolean; onRender?: () => void }): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<HookValue>; unmount: () => Promise<void> }> {
   const { useExternalSessionRuntime } = await import('./useExternalSessionRuntime');
   if (acceptedTailCursorState.current) await publishAcceptedCursor();
-  const hook = await renderHook(() => useExternalSessionRuntime({
-    sessionId: 'session-1',
-    metadata: {
-      externalSessionV1: {
-        v: 1,
-        agentId: 'opencode',
-        machineId: 'machine-1',
-        remoteSessionId: 'remote-1',
-        ...(acceptedTailCursorState.current ? { linkedAtMs: 1 } : {}),
-        source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
-      },
-    } as any,
-  }));
+  const hook = await renderHook(() => {
+    options?.onRender?.();
+    return useExternalSessionRuntime({
+      sessionId: 'session-1',
+      metadata: {
+        externalSessionV1: {
+          v: 1,
+          agentId: 'opencode',
+          machineId: 'machine-1',
+          remoteSessionId: 'remote-1',
+          ...(acceptedTailCursorState.current ? { linkedAtMs: 1 } : {}),
+          source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
+        },
+      } as any,
+    });
+  });
 
-  await settleMountedRuntime(true);
+  if (options?.preserveClock) {
+    // vi.waitFor advances fake timers. These clock-boundary cases instead
+    // await the real RPC boundary without consuming any of the lease.
+    await firstAttachReply.promise;
+    await flushHookEffects();
+  } else {
+    await settleMountedRuntime(true);
+  }
 
   return {
     getCurrent: hook.getCurrent,
@@ -273,11 +286,12 @@ describe('useExternalSessionRuntime', () => {
     appState.currentState = 'active';
     documentStub.visibilityState = 'visible';
     (globalThis as any).document = documentStub;
-    appStateListeners.clear();
+    // Keep host registrations until their owners unsubscribe, including renderer-lifetime subscribers.
     documentListeners.clear();
     previousState = storage.getState();
     signedOut = false;
     firstAttachRequestObserved = false;
+    firstAttachReply = createDeferred<void>();
     statusRequestIssued = createDeferred<void>();
     statusRequestSignals = [];
     attachRequestSignals = [];
@@ -355,7 +369,6 @@ describe('useExternalSessionRuntime', () => {
     await servedHome?.dispose();
     servedHome = null;
     storage.setState(previousState, true);
-    resetDemoModeDepthForTests();
     vi.clearAllMocks();
   });
 
@@ -394,19 +407,19 @@ describe('useExternalSessionRuntime', () => {
       return useExternalSessionMaterialize({ sessionId: 'session-1', hasWriteAccess: true, externalSessionRuntime: runtime });
     });
     const first = await render();
-    let pending!: Promise<boolean>;
+    let pending!: Promise<unknown>;
     await act(async () => {
       pending = first.getCurrent().requestMaterialize();
       await materializeRequestIssued.promise;
     });
     await first.unmount();
     expect(materializeRequestSignals[0]?.aborted).toBe(true);
-    await expect(pending).resolves.toBe(false);
+    await expect(pending).resolves.toBeNull();
     // Acknowledgement cancellation is not an operation Cancel/Discard request.
     expect(rpcRequests.filter(request => /operation\.(cancel|discard)/.test(request.method))).toHaveLength(0);
     materializeReply = Promise.resolve({ ok: false, error: { code: 'operation_conflict', message: 'Already admitted' } });
     const second = await render();
-    await act(async () => { await expect(second.getCurrent().requestMaterialize()).resolves.toBe(false); });
+    await act(async () => { await expect(second.getCurrent().requestMaterialize()).resolves.toBeNull(); });
     expect(materializeRequestSignals).toHaveLength(2);
     expect(second.getCurrent().materializeInFlight).toBe(false);
     await second.unmount();
@@ -461,30 +474,6 @@ describe('useExternalSessionRuntime', () => {
     }
   });
 
-  it('keeps linked demo sessions inert while preserving their canonical link', async () => {
-    enterDemoMode();
-
-    const harness = await renderHarness();
-
-    expect(harness.getCurrent().externalSessionLink).toEqual(expect.objectContaining({
-      machineId: 'machine-1',
-      remoteSessionId: 'remote-1',
-    }));
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionAttachSpy).not.toHaveBeenCalled();
-    expect(appStateListeners).toEqual(appStateBaseline);
-    expect(documentListeners).toEqual(documentBaseline);
-    expect(preferredServerListeners).toHaveLength(0);
-    expect(acceptedTailCursorState.listeners).toHaveLength(0);
-    expect(replaceExternalSessionStatusDemandViewportSpy).not.toHaveBeenCalled();
-    await expect(harness.getCurrent().refreshNow()).resolves.toBeNull();
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
-
-    await harness.unmount();
-
-    expect(machineExternalSessionDetachSpy).not.toHaveBeenCalled();
-  });
-
   it('installs no runtime subscriptions while disabled and subscribes exactly once when enabled', async () => {
     vi.useFakeTimers();
     try {
@@ -504,7 +493,7 @@ describe('useExternalSessionRuntime', () => {
         await new Promise<void>((resolve) => queueMicrotask(resolve));
       });
 
-      expect(appStateListeners).toHaveLength(appStateBaseline.size + 1);
+      expect(appStateListeners).toHaveLength(1);
       expect(documentListeners).toHaveLength(documentBaseline.size + 1);
       for (const listener of appStateBaseline) expect(appStateListeners.has(listener)).toBe(true);
       for (const listener of documentBaseline) expect(documentListeners.has(listener)).toBe(true);
@@ -900,6 +889,8 @@ describe('useExternalSessionRuntime', () => {
       remoteSessionId: 'remote-1',
     }), { serverId: 'srv_server-owned' });
 
+    expect(machineExternalSessionAttachSpy.mock.calls[0]?.[0]).not.toHaveProperty('ttlMs');
+
     await harness.unmount();
 
     expect(machineExternalSessionDetachSpy).toHaveBeenCalledWith({
@@ -909,14 +900,42 @@ describe('useExternalSessionRuntime', () => {
     }, { serverId: 'srv_server-owned' });
   });
 
+  it('starts cold viewer demand before Sync supplies its first applied cursor', async () => {
+    const harness = await renderHarnessWithMetadata({
+      externalSessionV1: {
+        v: 1,
+        agentId: 'opencode',
+        machineId: 'machine-1',
+        remoteSessionId: 'remote-1',
+        linkedAtMs: 1,
+        source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
+      },
+    });
+
+    expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionAttachSpy.mock.calls[0]?.[0]).not.toHaveProperty('acceptedTailCursor');
+
+    acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
+    await act(publishAcceptedCursor);
+
+    expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(2);
+    expect(machineExternalSessionAttachSpy.mock.calls[1]?.[0]).toMatchObject({
+      leaseId: 'lease-1',
+      acceptedTailCursor: 'happier_external_cursor_v1:YzA',
+    });
+    await harness.unmount();
+  });
+
   it('attaches and renews viewer demand with the Sync-owned accepted tail cursor', async () => {
     acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
-    const harness = await renderHarness();
+    const onRender = vi.fn();
+    const harness = await renderHarness({ onRender });
 
     expect(machineExternalSessionAttachSpy).toHaveBeenCalledWith(expect.objectContaining({
       acceptedTailCursor: 'happier_external_cursor_v1:YzA',
     }), { serverId: 'srv_server-owned' });
 
+    onRender.mockClear();
     acceptedTailCursorState.current = 'happier_external_cursor_v1:YzE';
     await act(async () => {
       await publishAcceptedCursor();
@@ -928,6 +947,7 @@ describe('useExternalSessionRuntime', () => {
       leaseId: 'lease-1',
       acceptedTailCursor: 'happier_external_cursor_v1:YzE',
     }));
+    expect(onRender).not.toHaveBeenCalled();
 
     await harness.unmount();
   });
@@ -941,13 +961,15 @@ describe('useExternalSessionRuntime', () => {
         expiresAtMs: Date.now() + 11_000,
       }));
 
-      const harness = await renderHarness();
+      const harness = await renderHarness({ preserveClock: true });
       expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(1);
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(5_499);
       });
 
+      expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(2);
       expect(machineExternalSessionAttachSpy.mock.calls[1]?.[0]).toEqual(expect.objectContaining({
         machineId: 'machine-1',
@@ -1169,7 +1191,7 @@ describe('useExternalSessionRuntime', () => {
     }
   });
 
-  it('retries attach after a transient attach failure while the view remains visible', async () => {
+  it('waits for a natural viewer wake after initial attach fails without a producer expiry', async () => {
     vi.useFakeTimers();
     try {
       machineExternalSessionAttachSpy
@@ -1185,9 +1207,18 @@ describe('useExternalSessionRuntime', () => {
       });
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(60_000);
       });
 
+      expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        appState.currentState = 'background';
+        for (const handler of appStateListeners) handler('background');
+      });
+      await act(async () => {
+        appState.currentState = 'active';
+        for (const handler of appStateListeners) handler('active');
+      });
       expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(2);
 
       await harness.unmount();
@@ -1202,14 +1233,15 @@ describe('useExternalSessionRuntime', () => {
     }
   });
 
-  it('retries attach after a handled attach error response while the view remains visible', async () => {
+  it('follows the typed retryable disposition rather than classifying attach error text', async () => {
     vi.useFakeTimers();
     try {
+      const expiresAtMs = Date.now() + 16;
       machineExternalSessionAttachSpy
-        .mockResolvedValueOnce({ ok: false, errorCode: 'machine_offline', error: 'temporarily offline' })
-        .mockResolvedValue({ ok: true, leaseId: 'lease-recovered', expiresAtMs: Date.now() + 60_000 });
+        .mockResolvedValueOnce({ ok: true, leaseId: 'lease-recovered', expiresAtMs })
+        .mockResolvedValue({ ok: false, errorCode: 'agent_unavailable', error: 'background_follow_not_supported', retryable: true });
 
-      const harness = await renderHarness();
+      const harness = await renderHarness({ preserveClock: true });
 
       expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(1);
 
@@ -1217,11 +1249,14 @@ describe('useExternalSessionRuntime', () => {
         await new Promise<void>((resolve) => queueMicrotask(resolve));
       });
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000);
-      });
-
-      expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(2);
+      // Each failed renewal consumes half of the producer's remaining lease,
+      // rounding only to the clock's next representable millisecond.
+      for (const [elapsed, calls] of [[7, 1], [1, 2], [4, 3], [2, 4], [1, 5], [1, 5]] as const) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+        expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(calls);
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(5);
 
       await harness.unmount();
 
@@ -1242,6 +1277,7 @@ describe('useExternalSessionRuntime', () => {
         ok: false,
         errorCode: 'agent_unavailable',
         error: 'background_follow_not_supported',
+        retryable: false,
       });
 
       const harness = await renderHarness();
@@ -1296,10 +1332,11 @@ describe('useExternalSessionRuntime', () => {
     }
   });
 
-  it('keeps retrying a failure a released daemon reports without retryability', async () => {
+  it('retries a renewal a released daemon reports without retryability within its remaining lease', async () => {
     vi.useFakeTimers();
     try {
       machineExternalSessionAttachSpy
+        .mockResolvedValueOnce({ ok: true, leaseId: 'lease-1', expiresAtMs: Date.now() + 16_000 })
         .mockResolvedValueOnce({
           ok: false,
           errorCode: 'agent_unavailable',
@@ -1314,10 +1351,10 @@ describe('useExternalSessionRuntime', () => {
       });
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(12_000);
       });
 
-      expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(2);
+      expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(3);
 
       await harness.unmount();
     } finally {
@@ -1442,5 +1479,20 @@ describe('useExternalSessionRuntime', () => {
     await harness.unmount();
 
     expect(machineExternalSessionDetachSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not subscribe to external tail cursors for a native Happier session without an external link', async () => {
+    const { useExternalSessionRuntime } = await import('./useExternalSessionRuntime');
+    const hook = await renderHook(() => useExternalSessionRuntime({
+      sessionId: 'session-native',
+      metadata: {
+        path: '/repo',
+        host: 'mac-1',
+      } as any,
+    }));
+    expect(hook.getCurrent().externalSessionLink).toBeNull();
+    expect(acceptedTailCursorState.listeners.size).toBe(0);
+    expect(machineExternalSessionAttachSpy).not.toHaveBeenCalled();
+    await hook.unmount();
   });
 });

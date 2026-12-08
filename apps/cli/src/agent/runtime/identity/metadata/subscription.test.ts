@@ -66,6 +66,52 @@ function createHarness(options?: Readonly<{ providerSessionId?: string | null }>
 }
 
 describe('subscribeSessionRuntimePublicationToMetadata', () => {
+  it('waits for the current matched native identity when its transcript path is promoted during publication', async () => {
+    const harness = createHarness();
+    const writes: Array<{ finish: () => void; completed: Promise<void> }> = [];
+    let metadata = createTestMetadata({ flavor: 'claude' });
+    const state = createCliRuntimeSessionStateBridge({
+      session: harness.session, credentials: { token: 'guest-home', encryption: null },
+      // Metadata persistence is the boundary: identity binding, state updates,
+      // and the publication wait use their production implementations.
+      metadataPort: { update: async (_sessionId, updater) => {
+        let finish!: () => void;
+        const completed = new Promise<void>(resolve => { finish = resolve; });
+        writes.push({ finish, completed });
+        await completed;
+        metadata = createTestMetadata(updater(metadata));
+        return { ok: true, version: writes.length };
+      } },
+    });
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: state.engine, runtime: harness.runtime,
+      providerSessionMetadataKey: 'claudeSessionId',
+    });
+    const controller = new AbortController();
+    const outcomes: string[] = [];
+    try {
+      publication.observeRuntimeEvent({ kind: 'provider-session-id', sequence: 1,
+        sessionId: 'session-1', emittedAtMs: 1, providerSessionId: 'native-session' });
+      const waiting = publication.waitForProviderSessionIdPublication('native-session', controller.signal);
+      void waiting.then(() => outcomes.push('published'), () => outcomes.push('refused'));
+      publication.observeRuntimeEvent({ kind: 'provider-session-id', sequence: 2,
+        sessionId: 'session-1', emittedAtMs: 2, providerSessionId: 'native-session',
+        nativeSessionLogPath: '/native/session.jsonl' });
+      expect(writes).toHaveLength(2);
+      writes[0]!.finish();
+      await setImmediate();
+      expect(outcomes).toEqual([]);
+      writes[1]!.finish();
+      await waiting;
+      expect(outcomes).toEqual(['published']);
+      expect(metadata).toMatchObject({ claudeSessionId: 'native-session', claudeTranscriptPath: '/native/session.jsonl' });
+    } finally {
+      controller.abort();
+      for (const write of writes) write.finish();
+      publication();
+    }
+  });
+
   it('fences lifecycle events after metadata observation is disposed', () => {
     const harness = createHarness({ providerSessionId: 'initial-native-session' });
     const publication = subscribeSessionRuntimePublicationToMetadata({
@@ -147,6 +193,41 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       expect(unhandled).toEqual([]);
     } finally { unsubscribe(); process.off('unhandledRejection', observeUnhandled); }
   });
+  it('publishes the synchronous startup capability and facet snapshots in one owner tuple', () => {
+    const harness = createHarness();
+    const writes: RuntimePublicationMetadata[] = [];
+    let metadata = createRuntimePublicationMetadata();
+    harness.session.updateMetadata.mockImplementation(async updater => {
+      metadata = updater(metadata);
+      writes.push(metadata);
+    });
+    const nativeCapabilities = { localControl: { supported: false } };
+    const facets = { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } } as const;
+    const facts = { vendorResume: 'unsupported', skillsLiveReload: 'supported' } as const;
+    const subscribe = harness.runtime.subscribeRuntimeIdentityPublication.getMockImplementation()!;
+    harness.runtime.subscribeRuntimeIdentityPublication.mockImplementation(handler => {
+      const unsubscribe = subscribe(handler);
+      handler({ fact: 'runtimeCapabilities', value: nativeCapabilities });
+      handler({ fact: 'runtimeFacets', value: facets });
+      return unsubscribe;
+    });
+    const stop = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+      capabilitySelection: facts,
+    });
+    try {
+      expect(writes).toEqual([expect.objectContaining({
+        agentRuntimeCapabilitiesV1: { ...nativeCapabilities, capabilitySelection: facts },
+        agentRuntimeFacetsV1: facets,
+      })]);
+      const updatedFacets = { v: 1 } as const;
+      harness.publish({ fact: 'runtimeFacets', value: updatedFacets });
+      expect(writes).toHaveLength(2);
+      expect(writes[1]?.agentRuntimeFacetsV1).toEqual(updatedFacets);
+      expect(readSessionCapabilityAgentFactsV1(writes[1])).toEqual(facts);
+    } finally { stop(); }
+  });
+
   it('keeps host-resolved capability apply facts through native capability publications and strict owner envelopes', async () => {
     const harness = createHarness();
     const updates: RuntimePublicationMetadata[] = [];

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { V2SessionRecordSchema, type SessionListQueryV1 } from '@happier-dev/protocol';
+import { V2SessionRecordSchema} from '@happier-dev/protocol/sessions/control/contract';
+import { type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
@@ -228,8 +229,8 @@ describe('fetchSessionListPageCompat query source', () => {
             includeInactive: false,
             scope: 'all_accessible',
             attention: 'any',
-            audiences: [{ kind: 'team', teamId: 'team-a' }],
-            tagIds: ['tag-a'],
+            audiences: { include: [{ kind: 'team', teamId: 'team-a' }], exclude: [] },
+            tagIds: { include: ['tag-a'], exclude: [] },
         } satisfies SessionListQueryV1;
         const request = vi.fn(async () => new Response(JSON.stringify({
             error: 'Not found',
@@ -259,7 +260,7 @@ describe('fetchSessionListPageCompat query source', () => {
                 cursor: 'next-page',
                 limit: 37,
             }),
-        });
+        }, expect.objectContaining({ requestOrigin: expect.any(Object) }));
     });
 
     it.each([
@@ -295,8 +296,8 @@ describe('fetchSessionListPageCompat query source', () => {
                     includeInactive: false,
                     scope: 'all_accessible',
                     attention: 'any',
-                    audiences: [],
-                    tagIds: [],
+                    audiences: { include: [], exclude: [] },
+                    tagIds: { include: [], exclude: [] },
                 },
                 allowV1Fallback: false,
             },

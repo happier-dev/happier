@@ -1,12 +1,16 @@
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionAwarenessListResultV1Schema, projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
-import { V2SessionListResponseSchema, V2SessionRecordSchema, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
-import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { SessionAwarenessListResultV1Schema} from '@happier-dev/protocol/sessions/awareness/action';
+import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { V2SessionRecordSchema, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { createDeferred, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture } from '@/dev/testkit';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -57,13 +61,13 @@ function row(id = 's1', overrides: Partial<V2SessionRecord> = {}) {
 }
 
 function ordinaryPage(sessions: readonly V2SessionRecord[], options: { hasNext?: boolean; nextCursor?: string | null } = {}) {
-  return V2SessionListResponseSchema.parse({ sessions, hasNext: options.hasNext ?? false, nextCursor: options.nextCursor ?? null });
+  return createSessionListSourceFixture({ sessions, hasNext: options.hasNext ?? false, nextCursor: options.nextCursor ?? null });
 }
 
 function queryPage(sessions: readonly V2SessionRecord[], options: {
   hasNext?: boolean; nextCursor?: string | null; attentionNextCursor?: string | null; attentionHasNext?: boolean;
 } = {}) {
-  return SessionListQueryResponseV1Schema.parse({
+  return createSessionListSourceFixture({
     sessions, hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false, ...options,
   });
 }
@@ -117,6 +121,12 @@ beforeEach(async () => {
   storage.setState(initialState, true);
   resetSessionListPaneRetentionForTests();
   serverId = await home.addHome({ name: 'Home A', serverUrl: 'https://voice-list-a.test', accountId: 'viewer' });
+  home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
+    workspaceRefs: [
+      { id: 'anchor-checkout', serverId, projectKey: 'anchor', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 },
+      { id: 'other-checkout', serverId, projectKey: 'other', machineId: 'machine', rootPath: '/other', createdAtMs: 1 },
+    ],
+  }) });
   home.answer(serverId, '/v2/sessions', { body: ordinaryPage([]) });
   home.answer(serverId, '/v2/sessions/active', { body: ordinaryPage([]) });
   home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
@@ -225,7 +235,7 @@ describe('listSessionsForVoiceTool privacy', () => {
     const sessionId = 'project-services';
     expect(storage.getState().sessions[sessionId]).toBeUndefined();
     home.answer(serverId, '/v2/sessions/query', { body: queryPage([row('other-project'), row(sessionId, {
-      metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor' }),
+      metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor', workspaceId: 'anchor-checkout' }),
     }), row('unnamed', { metadata: JSON.stringify({ path: '', host: 'test' }) })]) });
     const result = await createDefaultActionExecutor().execute('action.options.resolve', {
       consumer: { kind: 'widget', surface: { serverId, accountId: 'viewer', owner: { kind: 'project', projectId: 'anchor' } },
@@ -242,20 +252,25 @@ describe('listSessionsForVoiceTool privacy', () => {
   it('narrows Project reads before summary or awareness disclosure and retains pagination', async () => {
     seedSession({ shareSessionSummary: true });
     home.answer(serverId, '/v2/sessions', { body: ordinaryPage([
-      row('s1', { metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor' }) }),
-      row('other', { metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'other' }) }),
-      row('foreign', { owner: 'foreign', metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor' }) }),
+      row('s1', { metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor', workspaceId: 'anchor-checkout' }) }),
+      row('other', { metadata: JSON.stringify({ path: '/other', host: 'test', projectId: 'other', workspaceId: 'other-checkout' }) }),
+      row('foreign', { owner: 'foreign', ownerAccountId: 'foreign',
+        metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor', workspaceId: 'anchor-checkout' }) }),
       row('recipient', { share: { accessLevel: 'view', canApprovePermissions: false },
+        metadataLayoutVersion: 1,
         effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share-1' }],
           capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }) },
-        metadata: JSON.stringify({ path: '/repo', host: 'test', projectId: 'anchor' }) }),
+        metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: { path: '/repo', host: 'test', projectId: 'anchor', workspaceId: 'anchor-checkout' } })) }),
       row('locked', { metadata: 'null' }),
+      // Stamped with checkout `anchor-checkout`'s own key before it joined the Project.
+      row('joined', { projectKey: 'anchor-checkout', metadata: JSON.stringify({ path: '/repo', host: 'test' }) }),
     ], { nextCursor: 'next', hasNext: true }) });
     const project = { serverId, projectKey: 'anchor' };
     const result = await listSessionsForVoiceTool({ project });
-    expect(result).toMatchObject({ project, sessions: [{ id: 's1' }], nextCursor: 'next', hasNext: true, projectFilterUnavailableCount: 1 });
+    // Foreign/shared rows cannot borrow the viewer's private checkout census; the locked row is unknown too.
+    expect(result).toMatchObject({ project, sessions: [{ id: 's1' }, { id: 'joined' }], nextCursor: 'next', hasNext: true, projectFilterUnavailableCount: 3 });
     if (!('sessions' in result)) throw new Error('Expected Project session list');
-    expect(result.sessions).toHaveLength(1);
+    expect(result.sessions).toHaveLength(2);
     expect(await listSessionsForVoiceTool({ project, serverId: 'foreign-home' })).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
   });
 
@@ -267,7 +282,7 @@ describe('listSessionsForVoiceTool privacy', () => {
       row('locked', { metadata: 'null' }),
     ], { nextCursor: 'next', hasNext: true, attentionNextCursor: 'attention', attentionHasNext: true }) });
     const result = await listSessionsForVoiceTool({ query: SessionListQueryV1Schema.parse({
-      v: 1, storage: 'active', includeInactive: true, scope: 'my_work', attention: 'any', audiences: [], tagIds: [], bot: 'bot', includeAttention: true,
+      v: 1, storage: 'active', includeInactive: true, scope: 'my_work', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, bot: 'bot', includeAttention: true,
     }) });
     expect(result).toMatchObject({ sessions: [{ id: 's1' }], botFilterUnavailableCount: 1,
       nextCursor: 'next', hasNext: true, attentionNextCursor: 'attention', attentionHasNext: true });
@@ -303,6 +318,8 @@ describe('listSessionsForVoiceTool privacy', () => {
     if ('view' in second || !second.ok) throw new Error('Expected second summary page');
     expect([...first.sessions, ...second.sessions].map(session => `${session.serverId}:${session.id}`).sort())
       .toEqual([`${serverId}:s1`, `${otherServerId}:s1`].sort());
+    expect(first.nextCursor).not.toBeNull();
+    expect(second.nextCursor).toBeNull();
   });
 
   it('reads the released delimiter cursor while publishing only qualified structured cursors', async () => {
@@ -311,7 +328,31 @@ describe('listSessionsForVoiceTool privacy', () => {
     const result = await listSessionsForVoiceTool({ limit: 1, cursor: '100:s1' });
     if ('view' in result || !result.ok) throw new Error('Expected summary page');
     expect(result.sessions.map(session => session.id)).toEqual(['s0']);
-    expect(JSON.parse(result.nextCursor ?? '')).toEqual([1, 90, 's0', serverId]);
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it('advertises continuation only for remaining rows and projects only the requested page', async () => {
+    seedSession({ shareSessionSummary: true });
+    const records = Array.from({ length: 4 }, (_, index) => row(`cost-${index}`, {
+      updatedAt: 100 - index,
+    }));
+    home.answer(serverId, '/v2/sessions', { body: ordinaryPage(records) });
+    const all = await listSessionsForVoiceTool({ limit: records.length });
+    const first = await listSessionsForVoiceTool({ limit: 1 });
+    if ('view' in all || !all.ok || 'view' in first || !first.ok) throw new Error('Expected summary pages');
+    expect(all.sessions).toHaveLength(records.length);
+    expect(all.nextCursor).toBeNull();
+    expect(first.sessions).toHaveLength(1);
+    expect(first.nextCursor).not.toBeNull();
+    // The payload grows by returned rows, never by the full underlying corpus.
+    const rowBytes = all.sessions.map(session => new TextEncoder().encode(JSON.stringify(session)).byteLength);
+    expect(new TextEncoder().encode(JSON.stringify(first.sessions)).byteLength).toBe(rowBytes[0] + 2);
+    expect(new TextEncoder().encode(JSON.stringify(all.sessions)).byteLength)
+      .toBe(rowBytes.reduce((sum, bytes) => sum + bytes, 0) + records.length + 1);
+    expect(all.sessions.every(session => !('metadata' in session) && !('lastMessagePreview' in session))).toBe(true);
+    console.info(JSON.stringify({ voiceListCost: { rows: records.length,
+      resultBytes: new TextEncoder().encode(JSON.stringify(all)).byteLength,
+      firstPageBytes: new TextEncoder().encode(JSON.stringify(first)).byteLength } }));
   });
 
   it('uses the admitted corpus for the basic list and reports incomplete coverage', async () => {
@@ -374,7 +415,7 @@ describe('listSessionsForVoiceTool privacy', () => {
     seedSession({ shareSessionSummary: true });
     seedMountedMembership();
     const query = SessionListQueryV1Schema.parse({ v: 1, storage: 'active', includeInactive: false,
-      attention: 'any', scope: 'my_work', audiences: [], tagIds: [] });
+      attention: 'any', scope: 'my_work', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } });
     home.answer(serverId, '/v2/sessions/query', { body: queryPage([row()]) });
     const before = storage.getState();
     const result = await listSessionsForVoiceTool({ query });
@@ -389,7 +430,7 @@ describe('listSessionsForVoiceTool privacy', () => {
   it('preserves Lane 07 attention continuation in strict-query awareness', async () => {
     seedSession({ shareSessionSummary: true });
     const query = SessionListQueryV1Schema.parse({ v: 1, storage: 'active', includeInactive: false,
-      attention: 'needs_my_attention', scope: 'my_work', audiences: [], tagIds: [], includeAttention: true });
+      attention: 'needs_my_attention', scope: 'my_work', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: true });
     home.answer(serverId, '/v2/sessions/query', { body: queryPage([row()], { attentionNextCursor: 'attention-next', attentionHasNext: true }) });
     const result = await listSessionsForVoiceTool({ view: 'awareness', query });
     expect(result).toMatchObject({ view: 'awareness', nextCursor: null, hasNext: false,
@@ -423,18 +464,12 @@ describe('listSessionsForVoiceTool privacy', () => {
     const response = createDeferred<void>();
     const bodyRead = createDeferred<void>();
     const controller = new AbortController();
-    home.answer(serverId, '/v2/sessions', { body: ordinaryPage([row('retired')]) });
-    // Hold the genuine Fetch response-body boundary after transport acceptance.
-    // The real parser/hydrator then observes Account retirement, not a failed dispatch.
-    const readText = Response.prototype.text;
-    const bodyBoundary = vi.spyOn(Response.prototype, 'text').mockImplementation(async function (this: Response) {
-      const value = await readText.call(this);
-      if (value.includes('"retired"')) {
-        bodyRead.resolve();
-        await response.promise;
-      }
-      return value;
-    });
+    // Hold the genuine Fetch body. The HTTP lifetime owner supplies its own
+    // Response implementation, so spying on the platform text() misses this read.
+    home.answer(serverId, '/v2/sessions', { select: () => {
+      bodyRead.resolve();
+      return { body: ordinaryPage([row('retired')]), bodyAfter: response.promise };
+    } });
     try {
       const result = listSessionsForVoiceTool({ view: 'awareness', signal: controller.signal });
       await bodyRead.promise;
@@ -446,7 +481,6 @@ describe('listSessionsForVoiceTool privacy', () => {
       expect(storage.getState().sessionListRowsByServerId[serverId]?.retired).toBeUndefined();
     } finally {
       response.resolve();
-      bodyBoundary.mockRestore();
     }
   });
 });

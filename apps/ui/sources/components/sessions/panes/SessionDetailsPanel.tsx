@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { Platform, Pressable } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import type { PeerMediationObservabilityScopeV1 } from '@happier-dev/protocol';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { getRightSidebarBuiltinTab } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { PaneSurfaceScope } from '@/components/appShell/panes/types';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
@@ -12,7 +13,7 @@ import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/works
 import { PluginDetailsPaneOverlay } from '@/components/appShell/panes/details/surfaces/PluginDetailsPaneOverlay';
 import { DetailsSurfaceFallback } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
-import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
     DetailsSurfaceHost,
@@ -38,7 +39,6 @@ import {
 } from './surfaces/sessionDetailsSurfaceRegistry';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import type { LocalServiceLauncherState } from '@/sync/domains/local/services/launch';
-import type { PeerMediationObservabilityUiStore } from '@/sync/domains/machines/peer/mediation/observability';
 import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/url';
 import type { BrowserShellRecordingState } from '@/components/browser/BrowserShell';
 import {
@@ -49,10 +49,7 @@ import {
 import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import { useSessionDetailsPanelPluginRuntime } from './useSessionDetailsPanelPluginRuntime';
-import { usePeerMediationObservabilityStore } from '@/sync/domains/machines/peer/mediation/observability/usePeerMediationObservabilityStore';
 import type { SimulatorPreviewSurfaceRuntime } from '@/sync/domains/devices/simulator/useSimulatorPreviewRuntime';
-import { useSimulatorPreviewLiveSurface } from '@/components/devices/simulator/relay/useSimulatorPreviewLiveSurface';
-import { useSimulatorLiveStreamRelaySocket } from '@/components/devices/simulator/relay/useSimulatorLiveStreamRelaySocket';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionBrowserRecordingRuntime } from '@/components/sessions/browser/sessionBrowserRecordingRuntime';
 import { useSessionBrowserContextProductModel } from '@/components/sessions/browser/useSessionBrowserContextProductModel';
@@ -63,13 +60,14 @@ import {
 } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useSessionBoardFeatureEnabled } from '@/components/sessions/board/useSessionBoardFeatureEnabled';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
-import type { SessionBoardPrimaryMountResolver } from '@/sync/domains/session/board';
 import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { isSessionBoardVisibleInDetails } from '@/components/sessions/board/sessionBoardDetailsVisibility';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { useWorkspaceFileWriteTabPresentation } from '@/components/workspaces/files/useWorkspaceFileWriteTabPresentation';
 import { TrackCapsule, TrackInputBoundary, useSessionTrack } from '@/components/sessions/files/track/SessionTrack';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { PhoneDetailsStartContext } from '@/components/appShell/panes/details/PhoneDetailsStartSheet';
 
 export type SessionDetailsPanelProps = Readonly<{
     sessionId: string;
@@ -95,21 +93,61 @@ export type SessionDetailsPanelProps = Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServiceLauncherState?: LocalServiceLauncherState | null;
-    peerMediationObservabilityState?: PeerMediationObservabilityUiStore | null;
-    peerMediationObservabilityScope?: PeerMediationObservabilityScopeV1 | null;
     simulatorPreview?: SimulatorPreviewSurfaceRuntime | null;
     platform?: LocalServicePreviewPlatform;
     browserProductModels?: BrowserSurfaceProductModels | null;
     browserRecording?: BrowserShellRecordingState | null;
     nowMs?: () => number;
     /** One executable-mount decision derived by the enclosing Session shell. */
-    resolveBoardPrimaryHost?: SessionBoardPrimaryMountResolver;
 }>;
 
 export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) => {
+    const inStartSheet = React.useContext(PhoneDetailsStartContext) !== null;
+    const startIsPresented = useAppPaneContext(value => value.detailsStartScopeId === props.scopeId);
+    return startIsPresented && !inStartSheet ? null : <SessionDetailsPanelContent {...props} />;
+});
+
+const EMPTY_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const CLOSED_BOTTOM_PANE_STATE = Object.freeze({
+    isOpen: false,
+    activeTabId: null,
+    selectedDestination: null,
+    tabState: EMPTY_TAB_STATE,
+});
+
+const selectSessionDetailsPanelScope = (scope: PaneScopeState | null) => ({
+    mainHidden: scope?.mainHidden === true,
+    rightIsOpen: scope?.right.isOpen === true,
+    rawDetails: scope?.details ?? null,
+});
+
+function resolveSessionDetailsTabIconName(tab: DetailsTabState): string | null | undefined {
+    return resolveSessionDetailsSurfaceIconName({ tab }) ?? resolveProviderSessionDetailsTabIconName(tab);
+}
+
+const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) => {
     const { theme } = useUnistyles();
+    const inheritedStateSize = useSurfaceStateCardSize();
     const insets = useChromeSafeAreaInsets();
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectSessionDetailsPanelScope);
+    const detailsView = React.useMemo(
+        () => (pane.scopeState.rawDetails ? buildDetailsWorkspaceStateView(pane.scopeState.rawDetails) : null),
+        [pane.scopeState.rawDetails],
+    );
+    const detailsPaneApi = React.useMemo<AppPaneScopeApi>(() => ({
+        ...pane,
+        scopeState: detailsView ? {
+            mainHidden: pane.scopeState.mainHidden,
+            right: {
+                isOpen: pane.scopeState.rightIsOpen,
+                activeTabId: null,
+                selectedDestination: null,
+                tabState: EMPTY_TAB_STATE,
+            },
+            details: detailsView,
+            bottom: CLOSED_BOTTOM_PANE_STATE,
+        } : null,
+    }), [detailsView, pane]);
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const controlledDestination = props.destinationTab !== undefined;
     const requestClose = props.onRequestClose ?? pane.closeDetails;
@@ -117,7 +155,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
     const showHeaderActions = props.showHeaderActions !== false;
     const closeButtonAtStart = showHeaderActions && props.presentation === 'screen' && Platform.OS !== 'web';
     const panelPaddingTop = closeButtonAtStart ? 0 : insets.top;
-    const rightPaneOpen = pane.scopeState?.right?.isOpen === true;
+    const rightPaneOpen = pane.scopeState.rightIsOpen;
     const showRightPaneToggle = showHeaderActions && props.presentation !== 'screen';
     const inheritedViewerAccountLifetime = useSessionViewerSourceAccountLifetime();
     const pluginRuntime = useSessionDetailsPanelPluginRuntime({
@@ -125,7 +163,6 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         routeServerId: props.routeServerId,
         paneSurfaceScope: props.paneSurfaceScope,
         pluginUiProjection: props.pluginUiProjection,
-        peerMediationObservabilityScope: props.peerMediationObservabilityScope,
         platform: props.platform,
     });
     const session = useSessionViewShellSession(props.sessionId, pluginRuntime.serverId);
@@ -137,27 +174,8 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         () => resolvePluginUiRuntimeFormFactor({ deviceType }),
         [deviceType],
     );
-    const livePeerMediationObservabilityState = usePeerMediationObservabilityStore({
-        scope: pluginRuntime.peerMediationObservabilityScope,
-        source: 'server',
-        serverId: pluginRuntime.serverId,
-        enabled: props.peerMediationObservabilityState === undefined,
-    });
     const localServicePreviewState = props.localServicePreviewState;
     const localServiceLauncherState = props.localServiceLauncherState;
-    const peerMediationObservabilityState =
-        props.peerMediationObservabilityState !== undefined
-            ? props.peerMediationObservabilityState
-            : livePeerMediationObservabilityState;
-    // Live `server_relay` ingestion (Phase 8.1b): resolve the host machine's relay socket
-    // and thread decoded frames into the simulator preview view-model. The socket hook is
-    // gated behind the `devices.simulatorPreview` decision, so this stays inert until that
-    // gate is flipped (5.3 representation migration, separate lane).
-    const simulatorRelaySocket = useSimulatorLiveStreamRelaySocket({
-        machineId: pluginRuntime.machineId,
-        serverId: pluginRuntime.serverId,
-        enabled: props.simulatorPreview === undefined,
-    });
     const mountedSessionAddress = normalizeSessionAddress(pluginRuntime.serverId, props.sessionId);
     const trackSessionAddress = React.useMemo(() => mountedSessionAddress ?? { serverId: pluginRuntime.serverId ?? '', sessionId: props.sessionId },
         [mountedSessionAddress?.serverId, mountedSessionAddress?.sessionId, pluginRuntime.serverId, props.sessionId]);
@@ -168,30 +186,22 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
     const boardHasContent = mountedBoard?.binding.status === 'ready'
         && mountedBoard.binding.snapshot.itemsById.size > 0;
     const showDedicatedBoardAction = boardFeatureEnabled
-        && (boardHasContent || isSessionBoardVisibleInDetails(pane.scopeState?.details));
-    const liveSimulatorPreview = useSimulatorPreviewLiveSurface({
-        runtime: {
-            machineId: pluginRuntime.machineId,
-            serverId: pluginRuntime.serverId,
-            enabled: props.simulatorPreview === undefined,
-            viewerId: JSON.stringify([
-                mountedSessionAddress ? sessionAddressKey(mountedSessionAddress) : props.scopeId,
-                'simulator-preview',
-            ]),
-            nowMs: props.nowMs,
-        },
-        relay: { socket: simulatorRelaySocket },
-    });
-    const simulatorPreview =
-        props.simulatorPreview !== undefined
-            ? props.simulatorPreview
-            : liveSimulatorPreview;
+        && (boardHasContent || isSessionBoardVisibleInDetails(detailsView ?? undefined));
+    const hasBrowserTab = controlledDestination
+        ? props.destinationTab?.kind === 'browser-view'
+        : detailsView?.tabs.some((tab) => tab.kind === 'browser-view') === true;
+    const simulatorPreview = props.simulatorPreview;
+    const simulatorViewerId = JSON.stringify([
+        mountedSessionAddress ? sessionAddressKey(mountedSessionAddress) : props.scopeId,
+        'simulator-preview',
+    ]);
     const browserContextProductModel = useSessionBrowserContextProductModel({
         machineId: pluginRuntime.machineId,
         serverId: pluginRuntime.serverId,
+        enabled: hasBrowserTab,
     });
     const liveBrowserRecordingRuntime = useSessionBrowserRecordingRuntime({
-        enabled: props.browserRecording === undefined,
+        enabled: props.browserRecording === undefined && hasBrowserTab,
         scopeKey: mountedSessionAddress ? sessionAddressKey(mountedSessionAddress) : props.scopeId,
         sessionId: props.sessionId,
         machineId: pluginRuntime.machineId,
@@ -217,13 +227,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         }
         pane.openDetailsTab(tab, options);
     }, [controlledDestination, pane.openDetailsTab, props.onOpenDestinationTab]);
-    const closeDetailsTab = React.useCallback((tabKey: string) => {
-        if (controlledDestination) {
-            requestClose();
-            return;
-        }
-        pane.closeDetailsTab(tabKey);
-    }, [controlledDestination, pane.closeDetailsTab, requestClose]);
+    const closeDetailsTab = pane.closeDetailsTab;
     const replaceDetailsTab = React.useCallback<typeof pane.replaceDetailsTab>((tabKey, tab, options) => {
         if (controlledDestination) {
             props.onOpenDestinationTab?.(tab);
@@ -240,7 +244,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
     }, [openWorkspaceFile, pluginRuntime.serverId, props.paneSurfaceScope?.serverId, props.routeServerId, props.sessionId]);
 
     const openBrowserLaunchpadTab = React.useCallback(() => {
-        pane.openRight({ tabId: getRightSidebarBuiltinTab('browser').id, present: false });
+        pane.openRight({ tabId: getRightSidebarBuiltinTab('browser').id });
     }, [pane.openRight]);
 
     const openBoardTab = React.useCallback(() => {
@@ -300,7 +304,11 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         platform: resolveBrowserSurfacePlatform(pluginRuntime.platform),
         browserProfile: browserProductModels?.browserProfile?.profile,
         localServicePreviewState,
-    });
+        localServiceAddressScope: pluginRuntime.machineId ? {
+            machineId: pluginRuntime.machineId, sessionId: props.sessionId,
+            ...(fileWriteScope?.rootPath ? { scope: 'workspace', workspaceRoot: fileWriteScope.rootPath } : {}),
+        } : undefined,
+    }, { register: false });
     const detailsSurfaceRenderers = React.useMemo(() => session ? createSessionDetailsSurfaceRenderers({
             onOpenTarget: openBrowserViewTarget,
             sessionId: props.sessionId,
@@ -317,22 +325,19 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
             callerHostedHtmlRuntime,
             localServicePreviewState,
             localServiceLauncherState,
-            peerMediationObservabilityState,
-            peerMediationObservabilityScope: pluginRuntime.peerMediationObservabilityScope,
             simulatorPreview,
+            simulatorViewerId,
             platform: pluginRuntime.platform,
             formFactor: pluginRuntimeFormFactor,
             productModels: browserProductModels,
             browserRecording,
             nowMs: props.nowMs,
-            requestClose,
             openFileTab,
             getStartEditingFileHandler,
             sessionScreenTestIdsEnabled,
             closeDetailsTab,
             openDetailsTab,
-            boardHost: pane.scopeState?.mainHidden === true ? 'focusedDetails' : 'details',
-            resolveBoardPrimaryHost: props.resolveBoardPrimaryHost,
+            boardHost: pane.scopeState.mainHidden ? 'focusedDetails' : 'details',
         }) : [], [
         openBrowserViewTarget,
         browserProductModels,
@@ -342,13 +347,10 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         openFileTab,
         closeDetailsTab,
         openDetailsTab,
-        pane.scopeState?.mainHidden,
-        props.resolveBoardPrimaryHost,
-        peerMediationObservabilityState,
+        pane.scopeState.mainHidden,
         pluginRuntime.machineId,
         pluginRuntime.interactionEnabled,
         pluginRuntime.phase,
-        pluginRuntime.peerMediationObservabilityScope,
         pluginRuntime.platform,
         pluginRuntimeFormFactor,
         pluginRuntime.pluginUiProjection,
@@ -361,9 +363,9 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         props.scopeId,
         props.sessionId,
         session,
-        requestClose,
         sessionScreenTestIdsEnabled,
         simulatorPreview,
+        simulatorViewerId,
     ]);
 
     const renderTabContent = React.useCallback((
@@ -372,7 +374,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
     ) => {
         if (!session) return <DetailsSurfaceFallback status="pending" />;
         return (
-            <DetailsSurfaceHost
+            <DetailsSurfaceHost paneScopeId={props.scopeId}
                 tab={tab}
                 scope={detailsSurfaceScope}
                 region="details"
@@ -389,6 +391,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         detailsSurfaceCallbacks,
         detailsSurfaceRenderers,
         detailsSurfaceScope,
+        props.scopeId,
         session,
     ]);
 
@@ -412,7 +415,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         />
     ), [fileWriteScope, openEmptyEditorFile, openEmptyEditorReview, props.sessionId]);
 
-    const renderOverlay = React.useCallback((overlay: NonNullable<typeof pane.scopeState>['details']['overlay']) => {
+    const renderOverlay = React.useCallback((overlay: NonNullable<typeof detailsView>['overlay']) => {
         if (!overlay) return null;
         return (
             <PluginDetailsPaneOverlay
@@ -464,7 +467,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         tabClose: (safeTabKey: string) => resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, `session-details-tab-close-${safeTabKey}`),
     }), [sessionScreenTestIdsEnabled]);
 
-    const closeButton = (
+    const closeButton = React.useMemo(() => (
         <IconButton
             variant="plain"
             size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
@@ -479,7 +482,7 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
                 />
                 : <Icon name="x" size={DETAILS_TAB_STRIP_METRICS.actionGlyphPx} color={theme.colors.text.secondary} />}
         />
-    );
+    ), [closeButtonAtStart, requestClose, sessionScreenTestIdsEnabled, theme.colors.chrome.header.foreground, theme.colors.text.secondary]);
 
     const toggleRightPane = React.useCallback(() => {
         if (rightPaneOpen) {
@@ -487,14 +490,38 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
             return;
         }
         pane.openRight();
-    }, [pane, rightPaneOpen]);
+    }, [pane.closeRight, pane.openRight, rightPaneOpen]);
 
     const renderHeaderLeadingActions = React.useCallback(() => (
         showHeaderActions && closeButtonAtStart ? closeButton : null
     ), [closeButton, closeButtonAtStart, showHeaderActions]);
 
-    // Launchers and workspace chrome ride on the strip; a single tab's own header (a peek) keeps
-    // only the pane's controls (lab `session-D`: ⤢ and ×).
+    // What must stay reachable rides with the pane's controls, into a single tab's own header too: Track
+    // follows the agent's write (nothing while no write is in flight, so it never holds a header's row),
+    // and the right-pane toggle is the pane's own.
+    const renderLiveActions = React.useCallback(() => {
+        const trackCapsule = track.target ? <TrackCapsule track={track} /> : null;
+        const rightPaneToggle = showHeaderActions && showRightPaneToggle ? (
+            <IconButton
+                variant="plain"
+                size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
+                onPress={toggleRightPane}
+                testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-details-right-pane-toggle') ?? 'session-details-right-pane-toggle'}
+                accessibilityLabel={
+                    rightPaneOpen
+                        ? t('session.detailsPanel.closeRightSidebarA11y')
+                        : t('session.detailsPanel.openRightSidebarA11y')
+                }
+                icon={rightPaneOpen
+                    ? <SidebarCollapseIcon edge="right" size={18} color={theme.colors.text.secondary} />
+                    : <SidebarExpandIcon edge="right" size={18} color={theme.colors.text.secondary} />}
+            />
+        ) : null;
+        return trackCapsule === null && rightPaneToggle === null ? null : <>{trackCapsule}{rightPaneToggle}</>;
+    }, [rightPaneOpen, sessionScreenTestIdsEnabled, showHeaderActions, showRightPaneToggle, theme.colors.text.secondary, toggleRightPane, track]);
+
+    // Launchers ride on the strip; a single tab's own header (a peek) keeps only the pane's controls
+    // and what must stay reachable (lab `session-D`: ⤢ and ×).
     const renderStripActions = React.useCallback(() => {
         const boardOpenButton = (
             <IconButton
@@ -516,38 +543,16 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
 
         return (
             <>
-                <TrackCapsule track={track} />
                 {showDedicatedBoardAction ? boardOpenButton : null}
                 {browserOpenButton}
-                {showHeaderActions && showRightPaneToggle ? (
-                    <IconButton
-                        variant="plain"
-                        size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
-                        onPress={toggleRightPane}
-                        testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-details-right-pane-toggle')}
-                        accessibilityLabel={
-                            rightPaneOpen
-                                ? t('session.detailsPanel.closeRightSidebarA11y')
-                                : t('session.detailsPanel.openRightSidebarA11y')
-                        }
-                        icon={rightPaneOpen
-                            ? <SidebarCollapseIcon edge="right" size={18} color={theme.colors.text.secondary} />
-                            : <SidebarExpandIcon edge="right" size={18} color={theme.colors.text.secondary} />}
-                    />
-                ) : null}
             </>
         );
     }, [
         openBoardTab,
         showDedicatedBoardAction,
         openBrowserLaunchpadTab,
-        rightPaneOpen,
         sessionScreenTestIdsEnabled,
-        showHeaderActions,
-        showRightPaneToggle,
         theme.colors.text.secondary,
-        toggleRightPane,
-        track,
     ]);
 
     const renderHeaderActions = React.useCallback(() => {
@@ -571,29 +576,27 @@ export const SessionDetailsPanel = React.memo((props: SessionDetailsPanelProps) 
         <DetailsSplitWorkspace
             sessionId={props.sessionId}
             serverId={pluginRuntime.serverId}
-            pane={pane}
+            pane={detailsPaneApi}
             paddingTop={panelPaddingTop}
             headerPaddingTop={0}
             testIds={testIds}
             resolveTabPresentation={resolveTabPresentation}
-            resolveTabIconName={(tab) =>
-                resolveSessionDetailsSurfaceIconName({
-                    tab,
-                }) ?? resolveProviderSessionDetailsTabIconName(tab)
-            }
+            resolveTabIconName={resolveSessionDetailsTabIconName}
             renderTabContent={renderTabContent}
             renderOverlay={renderOverlay}
             renderHeaderLeadingActions={renderHeaderLeadingActions}
             renderStripActions={renderStripActions}
+            renderLiveActions={renderLiveActions}
             renderHeaderActions={renderHeaderActions}
+            closeLastTab={props.onRequestClose ?? null}
             renderEmptyState={renderEmptyState}
         />
     );
     // The pushed phone route recomposes every tab's header and state for the phone (details lab 2).
     const tracked = <TrackInputBoundary track={track}>{workspace}</TrackInputBoundary>;
-    const presented = props.presentation === 'screen' && deviceType === 'phone'
-        ? <SurfaceStateSizeProvider size="phone">{tracked}</SurfaceStateSizeProvider>
-        : tracked;
+    const presented = <SurfaceStateSizeProvider size={props.presentation === 'screen' && deviceType === 'phone' ? 'phone' : inheritedStateSize}>
+        {tracked}
+    </SurfaceStateSizeProvider>;
     // A retained viewer source (a Computer or Browser tab) binds nothing without the Session's
     // admitted Home/Account authority. Inside the Session shell it is inherited; a Details route or
     // phone scene rendered outside it takes this panel's own runtime authority.

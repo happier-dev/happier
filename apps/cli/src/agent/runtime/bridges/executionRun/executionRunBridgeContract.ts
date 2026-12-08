@@ -4,13 +4,16 @@ import type {
   ExecutionRunPublicState,
   ExecutionRunResultContractV1,
   SessionInputCausalPermissionAuthorityV1,
-  StructuredQuestionAnswersV1,
 } from '@happier-dev/protocol';
 
 export type ExecutionRunObservedInputTurn = Readonly<{
   occurrenceId: string;
   turn: ExecutionRunInputTurnV1;
 }>;
+
+export type ExecutionRunHistoryDeleteResult =
+  | Readonly<{ success: true }>
+  | Readonly<{ ok: false; errorCode: 'session_absent' | 'session_active'; error: string }>;
 
 import type {
   ExecutionRunActionParams,
@@ -20,9 +23,20 @@ import type {
   ExecutionRunState,
 } from './executionRunTypes';
 import type { ExecutionRunUserTranscriptDirective } from '@happier-dev/protocol';
+import type { AgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { RuntimePermissionResponseOutcome } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStore } from './executionRunPermissionResponseTarget';
+import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+
+export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
+  Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>;
+export type ExecutionRunTaskCallerConstraints = Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>;
+
+type WithoutRunId<Input> = Input extends unknown ? Omit<Input, 'runId'> : never;
+export type ExecutionRunPermissionCompletionInput = WithoutRunId<ReturnType<typeof ExecutionRunPermissionRespondInputSchema.parse>>;
 
 export type ExecutionRunPermissionResponseBridgeResult =
   | Readonly<{ ok: true; delivery: RuntimePermissionResponseOutcome }>
@@ -41,8 +55,13 @@ export interface ExecutionRunHostBridgeContract {
   waitForOutput(runId: string, observation: import('@happier-dev/protocol/reviews/reviewNarration').ExecutionRunOutputObservation, signal?: AbortSignal): Promise<void>;
   recoverRetainedRuns(): Promise<void>;
   get(runId: string): ExecutionRunState | null;
+  getForRequest(runId: string, scopeSessionId: string | null, requester: RequesterWorkAttributionV1 | undefined, options?: Readonly<{ refreshRetained?: boolean }>): Promise<ExecutionRunState | null>;
+  deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined): Promise<ExecutionRunHistoryDeleteResult>;
+  hasAttachedRun(runId: string): boolean;
+  projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
   getRunningCount(): number;
   getStructuredMeta(runId: string): { kind: string; payload: unknown } | null;
+  projectReviewFindings(run: ExecutionRunState): Promise<import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null>;
   getLatestToolResult(runId: string): unknown | null;
   waitForTerminal(runId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
   waitForRunStateChange(runId: string, signal?: AbortSignal): Promise<void>;
@@ -60,11 +79,13 @@ export interface ExecutionRunHostBridgeContract {
   listPublic(): readonly ExecutionRunPublicState[];
   listPublicForRequest(
     request: ExecutionRunListRequest,
-    scopeSessionId?: string | null,
-  ): readonly ExecutionRunPublicState[];
+    scopeSessionId: string | null,
+    requester?: RequesterWorkAttributionV1,
+  ): readonly ExecutionRunPublicState[] | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
-  start(params: ExecutionRunManagerStartParams): Promise<ExecutionRunStartResult>;
+  readAppliedBackendTarget?(sessionId: string): Promise<ExecutionRunManagerStartParams['backendTarget'] | undefined>;
+  start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
   send(
     runId: string,
     params: Readonly<{
@@ -77,14 +98,16 @@ export interface ExecutionRunHostBridgeContract {
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
       signal?: AbortSignal;
+      /** State admitted for this call by the request scope reader. */
+      admittedRun?: ExecutionRunState;
       /** Host-private exact-input interaction target; never an RPC field. */
       permissionRequestStore?: ExecutionRunPermissionRequestStore;
     }>,
   ): Promise<{ ok: boolean; errorCode?: string; error?: string }>;
   ensure(
     runId: string,
-    params: Readonly<{ resume?: boolean; signal?: AbortSignal; causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 }>,
-  ): Promise<{ ok: boolean; errorCode?: string; error?: string }>;
+    params: Readonly<{ actionInvocation?: ExecutionRunState['actionInvocation']; resume?: boolean; signal?: AbortSignal; causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 }>,
+  ): Promise<{ ok: boolean; actionInvocation?: ExecutionRunState['actionInvocation']; errorCode?: string; error?: string; details?: AgentStartupFailureDetails }>;
   ensureOrStart(params: Readonly<{
     runId?: string | null;
     start?: ExecutionRunManagerStartParams;
@@ -93,7 +116,7 @@ export interface ExecutionRunHostBridgeContract {
   }>): Promise<
     | { ok: true; runId: string; created: false }
     | (ExecutionRunStartResult & { ok: true; created: true })
-    | { ok: false; errorCode?: string; error: string }
+    | { ok: false; errorCode?: string; error: string; details?: AgentStartupFailureDetails }
   >;
   startTurnStream(
     runId: string,
@@ -110,7 +133,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{ streamId: string; cursor: number; maxEvents?: number; waitForEvents?: boolean; signal?: AbortSignal }>,
   ): Promise<
-    | { ok: true; streamId: string; events: any[]; nextCursor: number; done: boolean }
+    | ({ ok: true } & Omit<import('@/agent/voice/agent/voiceAgentTypes').VoiceAgentTurnStreamReadResult, 'terminalEvent'>)
     | { ok: false; errorCode: string; error: string }
   >;
   cancelTurnStream(
@@ -121,7 +144,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{ text: string; displayText?: string; localId: string }>,
   ): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
-  stop(runId: string): Promise<{ ok: boolean; errorCode?: string; error?: string }>;
+  stop(runId: string, admittedRun?: ExecutionRunState): Promise<{ ok: boolean; errorCode?: string; error?: string }>;
   cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
   dispose?(): Promise<void>;
   respondToPermissionRequest(
@@ -129,14 +152,13 @@ export interface ExecutionRunHostBridgeContract {
     params: Readonly<{
       requestId: string;
       approved: boolean;
+      response?: import('@/agent/permissions/BasePermissionHandler').PermissionResult;
       responseTarget?: ExecutionRunParentSessionPermissionResponseTarget | null;
     }>,
   ): Promise<ExecutionRunPermissionResponseBridgeResult>;
   completePermissionRequest(
     runId: string,
-    params:
-      | Readonly<{ requestId: string; approved: boolean }>
-      | Readonly<{ requestId: string; answers: StructuredQuestionAnswersV1 }>,
+    params: ExecutionRunPermissionCompletionInput,
   ): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   applyAction(
     runId: string,
@@ -144,6 +166,15 @@ export interface ExecutionRunHostBridgeContract {
     opts?: Readonly<{
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
+      readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
+      reviewRoundCapture?: Parameters<import('@/agent/executionRuns/profiles/review/reviewComments').ReviewRunCommentService['prepareNewRound']>[1];
+      projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
+      agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
+      resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
     }>,
   ): Promise<ExecutionRunActionResult>;
 }
+
+/** Ingress can project an admitted record, but cannot read the host's unscoped store. */
+export type ExecutionRunRequestBridgeContract<T extends ExecutionRunHostBridgeContract = ExecutionRunHostBridgeContract> = Omit<T,
+  'get' | 'getPublic' | 'listPublic' | 'getStructuredMeta' | 'getLatestToolResult' | 'getDepthByRunId' | 'getDepthByCallId'>;

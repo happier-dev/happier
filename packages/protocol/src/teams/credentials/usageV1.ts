@@ -1,12 +1,13 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { PrivateLabelReadV1Schema } from '../../crypto/privateLabelSchemaV1.js';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { KEYSET_CURSOR_MAX_LENGTH_V1 } from '../../pagination/keysetCursorV1.js';
 import {
   UsageAnalyticsCostModeSchema,
   UsageAnalyticsGranularitySchema,
   UsageObservationCostSchema,
-  UsageObservationTokensSchema,
+  UsageAnalyticsTokensSchema,
 } from '../../usage/usageAnalyticsContracts.js';
 
 export const TeamCredentialUsageLimitSubjectKindV1Schema = lazyZodSchema(() => z.enum([
@@ -133,15 +134,29 @@ export const TeamCredentialUsageBreakdownDimensionV1Schema = lazyZodSchema(() =>
 ]));
 export type TeamCredentialUsageBreakdownDimensionV1 = z.infer<typeof TeamCredentialUsageBreakdownDimensionV1Schema>;
 
+/** Source and broker placement are visible only in the administration projection. */
+export function canReadTeamCredentialUsageBreakdownV1(
+  dimension: TeamCredentialUsageBreakdownDimensionV1,
+  administers: boolean,
+): boolean {
+  return administers || (dimension !== 'source_member' && dimension !== 'broker_machine');
+}
+
 export const TeamCredentialUsageQueryInputV1Schema = lazyZodSchema(() => z.strictObject({
-  resourceId: z.string().check(z.minLength(1)),
+  resourceId: z.optional(z.string().check(z.minLength(1))),
+  subject: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('home') }),
+  ])),
   startMs: z.number().check(z.int(), z.minimum(0)),
   endMs: z.number().check(z.int(), z.minimum(0)),
   granularity: z._default(UsageAnalyticsGranularitySchema, 'day'),
   costMode: z._default(UsageAnalyticsCostModeSchema, 'auto'),
   breakdown: z.optional(TeamCredentialUsageBreakdownDimensionV1Schema),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(KEYSET_CURSOR_MAX_LENGTH_V1))),
-}).check(z.refine((value) => value.endMs >= value.startMs, {
+}).check(z.refine((value) => (value.resourceId === undefined) !== (value.subject === undefined), {
+  path: ['subject'], message: 'Choose exactly one resource or aggregate subject',
+}), z.refine((value) => value.endMs >= value.startMs, {
   path: ['endMs'], message: 'endMs must be greater than or equal to startMs',
 })));
 export type TeamCredentialUsageQueryInputV1 = z.infer<typeof TeamCredentialUsageQueryInputV1Schema>;
@@ -149,7 +164,7 @@ export type TeamCredentialUsageQueryInputV1 = z.infer<typeof TeamCredentialUsage
 export const TeamCredentialUsageTotalsV1Schema = lazyZodSchema(() => z.strictObject({
   eventCount: z.number().check(z.int(), z.minimum(0)),
   requestCount: z.number().check(z.int(), z.minimum(0)),
-  tokens: UsageObservationTokensSchema,
+  tokens: UsageAnalyticsTokensSchema,
   cost: UsageObservationCostSchema,
 }));
 
@@ -166,6 +181,8 @@ export const TeamCredentialUsageCoverageV1Schema = lazyZodSchema(() => z.strictO
 
 export const TeamCredentialUsageQueryResultV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  /** Recipient-only label for a single resource query; aggregate subjects have none. */
+  resourceDisplayName: z.optional(PrivateLabelReadV1Schema),
   totals: TeamCredentialUsageTotalsV1Schema,
   coverage: TeamCredentialUsageCoverageV1Schema,
   series: z.array(z.strictObject({
@@ -176,6 +193,8 @@ export const TeamCredentialUsageQueryResultV1Schema = lazyZodSchema(() => z.stri
   breakdown: z.optional(z.array(z.strictObject({
     key: z.string().check(z.minLength(1)),
     label: z.optional(z.string().check(z.minLength(1))),
+    /** Present only for recipient-projected external API-key labels. */
+    privateLabel: z.optional(PrivateLabelReadV1Schema),
     totals: TeamCredentialUsageTotalsV1Schema,
   }))),
   nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(KEYSET_CURSOR_MAX_LENGTH_V1))),

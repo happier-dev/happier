@@ -1,17 +1,19 @@
+import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { ExternalSessionStorageStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
+import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { projectAccountNameToLegacyFieldsV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { AccountProfile } from "@/types";
-import { getPublicUrl } from "@/storage/blob/files";
+import { projectPublicImageRef } from "@/storage/blob/files";
 import { type UpdatePayload, type EphemeralPayload, type EphemeralEvent } from "./eventPayloadTypes";
 import { MachineKindFromLegacyProjectionSchema, type MachineKind } from '@happier-dev/protocol/machines/machineKind';
 import { SESSION_MESSAGE_USER_ATTENTION_IMPACT, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { type AutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { SessionMetadataRecipientProjectionV1Schema, type SessionMetadataRecipientProjectionV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1, type SessionMetadataRecipientProjectionV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -20,11 +22,14 @@ import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/prot
 import { applySessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
-import { serializeMachineKeyBasis } from "@/app/machines/machineSerialization";
+import { serializeMachineKeyBasis, serializeMachinePresence, serializeManagedMachineRef, serializeManagedInputRuntime, type MachineSerializationRow } from "@/app/machines/machineSerialization";
 import type { MachineKeyBasisV1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
+import type { ManagedMachineRefV1, ManagedMachineInputRuntimeV1 } from "@happier-dev/protocol/machines/managed/managedMachineV1";
 import type { DevcontainerChildProjectionV1 } from "@happier-dev/protocol/machines/managed/devcontainerV1";
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { ChangeKind } from '@happier-dev/protocol/changes';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
 type UpdateMessagePayloadInput = Readonly<{
     id: string;
@@ -89,8 +94,18 @@ function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: Up
     };
 }
 
+/**
+ * A producer's append relayed with a full revision: the stored content `content` appends to
+ * `base`. Server-internal; the delivery projection turns it into a `delta` body for consumers that
+ * apply appends and strips it for everyone else.
+ */
+export type MessageUpdateAppend = Readonly<{
+    content: PrismaJson.SessionMessageContent;
+    base: Readonly<{ updatedAt: number; length: number }>;
+}>;
+
 type FullMessageUpdatePayload<T extends 'new-message' | 'message-updated'> = Omit<UpdatePayload, 'body'> & {
-    body: { t: T; delivery: 'full'; sid: string; id: string; message: SerializedUpdateMessage };
+    body: { t: T; delivery: 'full'; sid: string; id: string; message: SerializedUpdateMessage; append?: MessageUpdateAppend };
 };
 
 function normalizeSessionEncryptionMode(value: string | null | undefined): "e2ee" | "plain" {
@@ -196,7 +211,7 @@ export function buildMessageUpdatedUpdate(
     sessionId: string,
     updateSeq: number,
     updateId: string,
-    options?: UpdateMessagePayloadOptions,
+    options?: UpdateMessagePayloadOptions & Readonly<{ append?: MessageUpdateAppend }>,
 ): FullMessageUpdatePayload<'message-updated'> {
     return {
         id: updateId,
@@ -208,6 +223,7 @@ export function buildMessageUpdatedUpdate(
             // Compatibility: some clients use `id` for sessionId.
             id: sessionId,
             message: serializeUpdateMessage(message, options),
+            ...(options?.append ? { append: options.append } : {}),
         },
         createdAt: Date.now()
     };
@@ -252,13 +268,16 @@ export function buildUpdateSessionUpdate(
         latestTurnId?: string | null;
         latestTurnStatus?: PrimaryTurnStatusV1 | null;
         latestTurnStatusObservedAt?: number | null;
+        lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
         lastRuntimeIssue?: SessionRuntimeIssueV1 | null;
         rollbackEligibleTurnStarts?: readonly number[];
         runtimeActivityState?: 'active' | 'idle' | 'unknown';
         runtimeActivityActiveCount?: number;
+        runtimeActivityScheduledWake?: SessionRuntimeScheduledWake;
         runtimeActivityObservedAt?: number | null;
         runtimeActivityRevision?: number;
         meaningfulActivityAt?: number;
+        currentStorageState?: "machine_only";
         archivedAt?: number | null;
     },
 ): UpdatePayload {
@@ -270,6 +289,7 @@ export function buildUpdateSessionUpdate(
         ? {
             runtimeActivityState: runtimeActivity.projection.state,
             runtimeActivityActiveCount: runtimeActivity.projection.activeCount,
+            runtimeActivityScheduledWake: runtimeActivity.projection.scheduledWake,
             runtimeActivityObservedAt: runtimeActivity.projection.observedAt,
             runtimeActivityRevision: runtimeActivity.projection.revision,
         }
@@ -285,6 +305,7 @@ export function buildUpdateSessionUpdate(
             sid: sessionId,
             metadata,
             agentState,
+            ...(projection?.currentStorageState ? { currentStorageState: projection.currentStorageState } : {}),
             ...(projection && "active" in projection ? { active: projection.active } : {}),
             ...(typeof projection?.activeAt === "number" ? { activeAt: projection.activeAt } : {}),
             ...(typeof projection?.lastViewedSessionSeq === 'number' ? { lastViewedSessionSeq: projection.lastViewedSessionSeq } : {}),
@@ -311,6 +332,7 @@ export function buildUpdateSessionUpdate(
             ...(projection && 'latestTurnStatusObservedAt' in projection
                 ? { latestTurnStatusObservedAt: projection.latestTurnStatusObservedAt ?? null }
                 : {}),
+            ...(projection?.lifecycleStateReason ? { lifecycleStateReason: projection.lifecycleStateReason } : {}),
             ...(projection && 'lastRuntimeIssue' in projection ? { lastRuntimeIssue: projection.lastRuntimeIssue ?? null } : {}),
             ...(Array.isArray(projection?.rollbackEligibleTurnStarts)
                 ? { rollbackEligibleTurnStarts: projection.rollbackEligibleTurnStarts }
@@ -329,19 +351,23 @@ export function buildUpdateSessionUpdate(
 
 /**
  * Publishes the existing update-session event from the strict layout-v1
- * recipient projection. Parsing here keeps the wire builder from accepting a
- * partial owner tuple or an additive private field on the shared-only branch.
+ * recipient projection admitted by the canonical recipient projector.
  */
 export function buildSessionMetadataRecipientUpdate(
     sessionId: string,
     updateSeq: number,
     updateId: string,
     projection: SessionMetadataRecipientProjectionV1,
+    runtimeProjection?: Parameters<typeof buildUpdateSessionUpdate>[5],
+    /** Unchanged private parts are left out; shared metadata is always sent. */
+    changed?: Readonly<{ ownerMetadata: boolean; agentState: boolean }>,
 ): UpdatePayload {
-    const recipientProjection =
-        SessionMetadataRecipientProjectionV1Schema.parse(projection);
+    const parsed = validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1(projection);
+    if (!parsed.success) throw parsed.error;
+    const recipientProjection = parsed.data;
     const agentState =
-        "agentState" in recipientProjection
+        changed?.agentState !== false
+        && "agentState" in recipientProjection
         && "agentStateVersion" in recipientProjection
         && (
             typeof recipientProjection.agentState === "string"
@@ -354,7 +380,8 @@ export function buildSessionMetadataRecipientUpdate(
             }
             : undefined;
     const ownerMetadata =
-        "ownerMetadata" in recipientProjection
+        changed?.ownerMetadata !== false
+        && "ownerMetadata" in recipientProjection
             ? {
                 ownerMetadata: {
                     value: recipientProjection.ownerMetadata,
@@ -371,12 +398,14 @@ export function buildSessionMetadataRecipientUpdate(
             version: recipientProjection.metadataVersion,
         },
         agentState,
+        runtimeProjection,
     );
     const recipientBody: UpdatePayload["body"] = {
         ...payload.body,
         metadataLayoutVersion: recipientProjection.metadataLayoutVersion,
         ...ownerMetadata,
         ...(recipientProjection.projectKey !== undefined ? { projectKey: recipientProjection.projectKey } : {}),
+        ...(recipientProjection.botPausedAt !== undefined ? { botPausedAt: recipientProjection.botPausedAt } : {}),
     };
     if (agentState === undefined) delete recipientBody.agentState;
     return {
@@ -392,6 +421,8 @@ export function buildPendingChangedUpdate(
         pendingCount: number;
         pendingBlockedCount?: number;
         recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
+        /** The owner's queued Execution Run targets (the feed hint's projection); owner recipient only. */
+        pendingExecutionRunIds?: readonly string[];
         changedByAccountId?: string;
         meaningfulActivityAt?: Date | number;
         pendingActivationRequestId?: string;
@@ -416,6 +447,7 @@ export function buildPendingChangedUpdate(
             pendingCount: data.pendingCount,
             ...(typeof data.pendingBlockedCount === "number" ? { pendingBlockedCount: data.pendingBlockedCount } : {}),
             ...(data.recipient ? { recipient: data.recipient } : {}),
+            ...(data.pendingExecutionRunIds?.length ? { pendingExecutionRunIds: [...data.pendingExecutionRunIds] } : {}),
             ...(typeof data.changedByAccountId === "string" ? { changedByAccountId: data.changedByAccountId } : {}),
             ...(typeof data.pendingActivationRequestId === "string"
                 ? { pendingActivationRequestId: data.pendingActivationRequestId }
@@ -427,95 +459,6 @@ export function buildPendingChangedUpdate(
             ...(typeof meaningfulActivityAt === "number" && Number.isFinite(meaningfulActivityAt)
                 ? { meaningfulActivityAt }
                 : {}),
-        },
-        createdAt: Date.now(),
-    };
-}
-
-export function buildAutomationUpsertUpdate(
-    data: { automationId: string; version: number; enabled: boolean; updatedAt: number },
-    updateSeq: number,
-    updateId: string,
-): UpdatePayload {
-    return {
-        id: updateId,
-        seq: updateSeq,
-        body: {
-            t: "automation-upsert",
-            automationId: data.automationId,
-            version: data.version,
-            enabled: data.enabled,
-            updatedAt: data.updatedAt,
-        },
-        createdAt: Date.now(),
-    };
-}
-
-export function buildAutomationDeleteUpdate(
-    data: { automationId: string; deletedAt: number },
-    updateSeq: number,
-    updateId: string,
-): UpdatePayload {
-    return {
-        id: updateId,
-        seq: updateSeq,
-        body: {
-            t: "automation-delete",
-            automationId: data.automationId,
-            deletedAt: data.deletedAt,
-        },
-        createdAt: Date.now(),
-    };
-}
-
-export function buildAutomationRunUpdatedUpdate(
-    data: {
-        runId: string;
-        automationId: string;
-        state: AutomationRunStateV3;
-        scheduledAt: number;
-        startedAt?: number | null;
-        finishedAt?: number | null;
-        updatedAt: number;
-        machineId?: string | null;
-        attempt?: number;
-    },
-    updateSeq: number,
-    updateId: string,
-): UpdatePayload {
-    return {
-        id: updateId,
-        seq: updateSeq,
-        body: {
-            t: "automation-run-updated",
-            runId: data.runId,
-            automationId: data.automationId,
-            state: data.state,
-            scheduledAt: data.scheduledAt,
-            startedAt: data.startedAt ?? null,
-            finishedAt: data.finishedAt ?? null,
-            updatedAt: data.updatedAt,
-            machineId: data.machineId ?? null,
-            ...(typeof data.attempt === "number" ? { attempt: data.attempt } : {}),
-        },
-        createdAt: Date.now(),
-    };
-}
-
-export function buildAutomationAssignmentUpdatedUpdate(
-    data: { machineId: string; automationId: string; enabled: boolean; updatedAt: number },
-    updateSeq: number,
-    updateId: string,
-): UpdatePayload {
-    return {
-        id: updateId,
-        seq: updateSeq,
-        body: {
-            t: "automation-assignment-updated",
-            machineId: data.machineId,
-            automationId: data.automationId,
-            enabled: data.enabled,
-            updatedAt: data.updatedAt,
         },
         createdAt: Date.now(),
     };
@@ -535,7 +478,9 @@ export function buildDeleteSessionUpdate(sessionId: string, updateSeq: number, u
     };
 }
 
-export function buildUpdateAccountUpdate(userId: string, profile: Partial<AccountProfile>, updateSeq: number, updateId: string, encryptionCurrentness?: AccountEncryptionCurrentnessResponse | null): UpdatePayload {
+export function buildUpdateAccountUpdate(userId: string, profile: Partial<AccountProfile> & {
+    remoteAlertPolicyStatus?: ReturnType<typeof resolveAccountRemoteAlertPolicyCurrentness>['status'];
+}, updateSeq: number, updateId: string, encryptionCurrentness?: AccountEncryptionCurrentnessResponse | null): UpdatePayload {
     return {
         id: updateId,
         seq: updateSeq,
@@ -545,7 +490,7 @@ export function buildUpdateAccountUpdate(userId: string, profile: Partial<Accoun
             ...profile,
             ...(encryptionCurrentness !== undefined ? { encryptionCurrentness } : {}),
             ...(profile.name !== undefined ? projectAccountNameToLegacyFieldsV1(profile.name) : {}),
-            avatar: profile.avatar ? { ...profile.avatar, url: getPublicUrl(profile.avatar.path) } : undefined
+            avatar: projectPublicImageRef(profile.avatar) ?? undefined
         },
         createdAt: Date.now()
     };
@@ -553,25 +498,54 @@ export function buildUpdateAccountUpdate(userId: string, profile: Partial<Accoun
 
 /**
  * Content-free post-commit hint to read the canonical AccountChange feed.
- * The cursor remains the sole durable ordering authority; this wake carries no
- * changed entity, settings, availability, or plugin payload.
+ * The cursor remains the sole durable ordering authority. Optional committed
+ * kinds, entity ids and record addresses select readers without exposing changed
+ * content or other domain hint payloads.
+ * Producers without allocation metadata retain the coarse wake.
  */
-export function buildAccountChangeWakeUpdate(changeCursor: number, updateId: string): UpdatePayload {
+export function buildAccountChangeWakeUpdate(
+    changeCursor: number, updateId: string,
+    changes?: Readonly<{ changeKinds: readonly ChangeKind[]; entityIds: readonly string[];
+        artifactKinds?: readonly string[];
+        discussionSettingsChangedIds?: readonly string[];
+        discussionAppend?: UpdatePayload['discussionAppend'];
+        teamSharedResourcesAffect?: false;
+        teamIds?: UpdatePayload['teamIds'];
+        deploymentSavedCheckEnvironmentIds?: UpdatePayload['deploymentSavedCheckEnvironmentIds'];
+        managedMachineChanges?: UpdatePayload['managedMachineChanges'];
+        sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
+        /** Every change's row facts are pushed to this Session's audience. */
+        rowFactsPushedSessionId?: string }>,
+): UpdatePayload {
     return {
         id: updateId,
         seq: changeCursor,
-        body: { t: 'account-change' },
+        ...(changes?.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...changes.discussionSettingsChangedIds] } : {}),
+        ...(changes?.discussionAppend ? { discussionAppend: changes.discussionAppend } : {}),
+        ...(changes?.teamIds ? { teamIds: changes.teamIds } : {}),
+        ...(changes?.deploymentSavedCheckEnvironmentIds
+            ? { deploymentSavedCheckEnvironmentIds: changes.deploymentSavedCheckEnvironmentIds } : {}),
+        ...(changes?.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false as const } : {}),
+        ...(changes?.managedMachineChanges !== undefined ? { managedMachineChanges: changes.managedMachineChanges } : {}),
+        body: { t: 'account-change', ...(changes ? {
+            changeKinds: [...changes.changeKinds], entityIds: [...changes.entityIds],
+            ...(changes.artifactKinds !== undefined ? { artifactKinds: [...changes.artifactKinds] } : {}),
+            ...(changes.sessionSystemRecords !== undefined ? { sessionSystemRecords: [...changes.sessionSystemRecords] } : {}),
+            ...(changes.rowFactsPushedSessionId !== undefined ? { rowFactsPushedSessionId: changes.rowFactsPushedSessionId } : {}),
+        } : {}) },
         createdAt: Date.now(),
     };
 }
 
-export function buildAccountSettingsChangedUpdate(settingsVersion: number, updateSeq: number, updateId: string): UpdatePayload {
+export function buildAccountSettingsChangedUpdate(settingsVersion: number, updateSeq: number, updateId: string,
+    remoteAlertPolicyStatus?: ReturnType<typeof resolveAccountRemoteAlertPolicyCurrentness>['status']): UpdatePayload {
     return {
         id: updateId,
         seq: updateSeq,
         body: {
             t: 'account-settings-changed',
             settingsVersion,
+            ...(remoteAlertPolicyStatus === undefined ? {} : { remoteAlertPolicyStatus }),
         },
         createdAt: Date.now(),
     };
@@ -579,6 +553,8 @@ export function buildAccountSettingsChangedUpdate(settingsVersion: number, updat
 
 export function buildNewMachineUpdate(machine: {
     id: string;
+    managedResource: MachineSerializationRow['managedResource'];
+    managedWakeAvailability?: MachineSerializationRow['managedWakeAvailability'];
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     kind?: MachineKind;
     seq: number;
@@ -606,6 +582,8 @@ export function buildNewMachineUpdate(machine: {
         seq: updateSeq,
         body: {
             t: 'new-machine',
+            managedMachineRef: serializeManagedMachineRef(machine),
+            managedInputRuntime: serializeManagedInputRuntime(machine),
             devcontainerChild: machine.devcontainerChild ?? null,
             kind: MachineKindFromLegacyProjectionSchema.parse(machine.kind),
             machineId: machine.id,
@@ -624,8 +602,7 @@ export function buildNewMachineUpdate(machine: {
             replacementReason: machine.replacementReason ?? null,
             replacementSource: machine.replacementSource ?? null,
             replacementActorUserId: machine.replacementActorUserId ?? null,
-            active: machine.active,
-            activeAt: machine.lastActiveAt.getTime(),
+            ...serializeMachinePresence(machine),
             revokedAt: machine.revokedAt ? machine.revokedAt.getTime() : null,
             createdAt: machine.createdAt.getTime(),
             updatedAt: machine.updatedAt.getTime()
@@ -641,6 +618,8 @@ export function buildUpdateMachineUpdate(
     metadata?: { value: string; version: number },
     daemonState?: { value: string | null; version: number },
     extra?: {
+        managedMachineRef?: ManagedMachineRefV1 | null;
+        managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
         devcontainerChild?: DevcontainerChildProjectionV1 | null;
         dataEncryptionKey?: string | null;
         keyBasis?: MachineKeyBasisV1;
@@ -668,13 +647,14 @@ export function buildUpdateMachineUpdate(
     };
 }
 
+/** An omitted `thinking` leaves the receiver's thinking state untouched (a pure liveness heartbeat). */
 export function buildSessionActivityEphemeral(sessionId: string, active: boolean, activeAt: number, thinking?: boolean): EphemeralPayload {
     return {
         type: 'activity',
         id: sessionId,
         active,
         activeAt,
-        thinking: thinking || false
+        ...(thinking === undefined ? {} : { thinking }),
     };
 }
 
@@ -692,6 +672,9 @@ export function buildUsageEphemeral(
     key: string,
     tokens: Record<string, number>,
     cost: Record<string, number>,
+    providerSource?: Readonly<{ providerConnectionId: string; machineId?: string }>,
+    accountingChange?: Extract<EphemeralEvent, { type: 'usage' }>['accountingChange'],
+    accountingChangeRecorded?: true,
 ): Extract<EphemeralEvent, { type: 'usage' }> {
     return {
         type: 'usage',
@@ -699,12 +682,16 @@ export function buildUsageEphemeral(
         key,
         tokens,
         cost,
+        ...(providerSource ? { providerConnectionId: providerSource.providerConnectionId,
+            ...(providerSource.machineId ? { machineId: providerSource.machineId } : {}) } : {}),
+        ...(accountingChange ? { accountingChange } : {}),
+        ...(accountingChangeRecorded ? { accountingChangeRecorded } : {}),
         timestamp: Date.now()
     };
 }
 
-export function buildTeamCredentialUsageChangedEphemeral(resourceId: string): EphemeralPayload {
-    return { type: 'team-credential-usage-changed', resourceId };
+export function buildTeamCredentialUsageChangedEphemeral(resourceId: string, teamId: string): EphemeralPayload {
+    return { type: 'team-credential-usage-changed', resourceId, teamId };
 }
 
 export function buildMachineStatusEphemeral(machineId: string, online: boolean): EphemeralPayload {

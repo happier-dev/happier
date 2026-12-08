@@ -165,6 +165,53 @@ describe('createPluginReloadController', () => {
         } finally { await controller.shutdown(); }
     });
 
+    it('cancels executable startup demand without blocking declaration reads or startup settlement', async () => {
+        const controller = createPluginReloadController({
+            resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+                contributes: createResolvedContributionRegistry({}), pluginIds: [],
+            }),
+        });
+        const startup = createDeferred<void>();
+        try {
+            const declarations = await controller.acquireRuntimeRegistry();
+            await declarations.release();
+            controller.setRuntimeInitialization(startup.promise);
+            const cancellation = new AbortController();
+            const cancelledDemand = controller.acquireExecutableRuntimeRegistry(cancellation.signal);
+            cancellation.abort();
+            await expect(cancelledDemand).rejects.toMatchObject({ name: 'AbortError' });
+            const stillReadable = controller.tryAcquireRuntimeRegistry();
+            expect(stillReadable).not.toBeNull();
+            await stillReadable?.release();
+            startup.resolve();
+            const executable = await controller.acquireExecutableRuntimeRegistry();
+            expect(executable).not.toBeNull();
+            await executable?.release();
+        } finally {
+            startup.resolve();
+            await controller.shutdown();
+        }
+    });
+
+    it('settles failed executable startup as unavailable while declarations remain readable', async () => {
+        const controller = createPluginReloadController({
+            resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+                contributes: createResolvedContributionRegistry({}), pluginIds: [],
+            }),
+        });
+        try {
+            const declarations = await controller.acquireRuntimeRegistry();
+            await declarations.release();
+            controller.setRuntimeInitialization(Promise.reject(new Error('optional plugin startup failed')));
+            await expect(controller.acquireExecutableRuntimeRegistry()).resolves.toBeNull();
+            const stillReadable = controller.tryAcquireRuntimeRegistry();
+            expect(stillReadable).not.toBeNull();
+            await stillReadable?.release();
+        } finally {
+            await controller.shutdown();
+        }
+    });
+
     it('exposes no arbitrary reload owner and joins concurrent cold acquisitions through one resolver', async () => {
         const deferred = createDeferred<ResolvedExecutablePluginRuntimeRegistry>();
         const registry = (await createRuntimeRegistry('cold'));
@@ -864,6 +911,17 @@ describe('createPluginReloadController', () => {
             lastResult: { generation: 2, registry: revisionTwo },
         });
         expect(controller.isRuntimeRegistryCurrent(revisionTwo)).toBe(true);
+        const accountRefresh = await createRuntimeRegistry('account-refresh');
+        await expect(controller.adoptPreparedRuntimeRegistry({ registry: accountRefresh,
+            changedPluginIds: ['acme.second'], durableRevision: 2, admissionRefresh: true,
+            runningSessionDisposition: 'retainRunningSessions',
+        })).resolves.toMatchObject({ generation: 3, registry: accountRefresh });
+        const staleRefresh = await createRuntimeRegistry('stale-refresh');
+        await expect(controller.adoptPreparedRuntimeRegistry({ registry: staleRefresh,
+            changedPluginIds: ['acme.second'], durableRevision: 1, admissionRefresh: true,
+            runningSessionDisposition: 'retainRunningSessions',
+        })).rejects.toThrow(/not newer than observed revision 2/i);
+        expect(controller.getState().activeRegistry).toBe(accountRefresh);
     });
 
     it('keeps unrelated plugin admission live and publishes a higher revision while a lower revision awaits reconciliation', async () => {
@@ -1203,9 +1261,11 @@ describe('createPluginReloadController', () => {
 
     it('publishes atomically before awaiting changed predecessor consumer retirement', async () => {
         const retirementSettled = createDeferred<void>();
+        const retirementEntered = createDeferred<void>();
         const calls: string[] = [];
         const retireInitialPluginConsumers = vi.fn(() => {
             calls.push('fence');
+            retirementEntered.resolve();
             return retirementSettled.promise;
         });
         const initialRegistry = (await createRuntimeRegistry('initial', {
@@ -1232,9 +1292,7 @@ describe('createPluginReloadController', () => {
             runningSessionDisposition: 'retainRunningSessions',
             beforePublish,
         });
-        await Promise.resolve();
-        await Promise.resolve();
-
+        await retirementEntered.promise;
         expect(retireInitialPluginConsumers).toHaveBeenCalledExactlyOnceWith(['acme.plugin']);
         expect(calls).toEqual(['publish', 'fence']);
         expect(controller.getState()).toMatchObject({
@@ -1642,7 +1700,8 @@ describe('createPluginReloadController', () => {
         expect(disposeInitial).toHaveBeenCalledTimes(1);
     });
 
-    it('rejects and disposes a prepared registry with blocking diagnostics', async () => {
+    // Coordination ruling PLUGIN-ADOPT-1108: optional activation failures isolate the plugin.
+    it('adopts a prepared registry with isolated blocking diagnostics and retires its predecessor', async () => {
         const retireInitialConsumers = vi.fn();
         const retireInitialPluginConsumers = vi.fn();
         const initialRegistry = (await createRuntimeRegistry('initial', {
@@ -1663,27 +1722,21 @@ describe('createPluginReloadController', () => {
         });
         const initialLease = await controller.acquireRuntimeRegistry();
         await initialLease.release();
-        const incumbentOccurrenceId = controller.readCurrentPluginOccurrenceId!(
-            'acme.broken',
-        );
-
         await expect(controller.adoptPreparedRuntimeRegistry({
             registry,
             changedPluginIds: ['acme.broken'],
             durableRevision: 1,
             runningSessionDisposition: 'retainRunningSessions',
-        })).rejects.toThrow(/blocking activation diagnostic/i);
-        const afterFailure = await controller.acquireRuntimeRegistry();
-        expect(afterFailure.registry).toBe(initialRegistry);
-        await afterFailure.release();
-        expect(controller.getState().activeRegistry).toBe(initialRegistry);
-        expect(controller.isRuntimeRegistryCurrent(initialRegistry)).toBe(true);
-        expect(controller.readCurrentPluginOccurrenceId!('acme.broken')).toBe(
-            incumbentOccurrenceId,
-        );
-        expect(retireInitialConsumers).not.toHaveBeenCalled();
-        expect(retireInitialPluginConsumers).not.toHaveBeenCalled();
-        expect(dispose).toHaveBeenCalledTimes(1);
+        })).resolves.toMatchObject({ ok: true, diagnosticsByPluginId: registry.pluginDiagnosticsByPluginId });
+        const afterAdoption = await controller.acquireRuntimeRegistry();
+        expect(afterAdoption.registry).toBe(registry);
+        await afterAdoption.release();
+        expect(controller.getState().activeRegistry).toBe(registry);
+        expect(controller.isRuntimeRegistryCurrent(initialRegistry)).toBe(false);
+        expect(controller.readCurrentPluginOccurrenceId!('acme.broken')).toBeNull();
+        expect(retireInitialPluginConsumers).toHaveBeenCalledWith(['acme.broken']);
+        expect(dispose).not.toHaveBeenCalled();
+        await controller.shutdown();
     });
 
     it('rejects a development candidate that becomes stale before publication without retiring incumbent slots', async () => {

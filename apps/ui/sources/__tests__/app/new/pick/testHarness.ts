@@ -1,6 +1,10 @@
+import type { Settings } from '@/sync/domains/settings/settings';
 import React from 'react';
-import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, RPC_ERROR_CODES, RPC_METHODS, SOCKET_RPC_EVENTS } from '@happier-dev/protocol';
+import { afterEach, beforeEach, vi } from 'vitest';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_ERROR_CODES} from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -87,6 +91,7 @@ type PickerStorageModuleFactory = (importOriginal: <T>() => Promise<T>) => unkno
  */
 export type PickerProjectionSeamOptions = Readonly<{
     describe: MachineContributionRegistryProjectionDescribeFn;
+    ownIsolationStatus?: (machineId: string) => import('@happier-dev/protocol/machines/agentIsolationV1').MachineAgentIsolationOwnStatusV1;
     /** Home profiles the account-scope resolver may bind; defaults to `srv_picker_2`. */
     serverProfiles?: readonly ServerProfileMockProfile[];
 }>;
@@ -127,7 +132,7 @@ export function createProjectionDescribeMock() {
     );
 }
 
-export function installPickerCommonModuleMocks(options: PickerCommonModuleMocksOptions = {}) {
+export async function installPickerCommonModuleMocks(options: PickerCommonModuleMocksOptions = {}) {
     pickerCommonModuleMocksState.options = options;
     let account: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
     let homes: ReturnType<typeof import('@/dev/testkit/harness/homeGovernanceHarness').createHomeGovernanceHarness> | undefined;
@@ -167,12 +172,6 @@ export function installPickerCommonModuleMocks(options: PickerCommonModuleMocksO
     // configuration exists. Hoisting can resolve a default Web/router fixture
     // while the caller's static testkit imports are still evaluating.
 
-    if (options.projectionSeam) {
-        beforeAll(async () => {
-            await initializeRealAppRuntimeForTests();
-        });
-    }
-
     beforeEach(async () => {
         const seam = pickerCommonModuleMocksState.options.projectionSeam;
         if (seam) {
@@ -203,6 +202,9 @@ export function installPickerCommonModuleMocks(options: PickerCommonModuleMocksO
                     const { parseToken } = await import('@/utils/auth/parseToken');
                     const accountId = parseToken(token);
                     machineRpcRequests.push({ serverId: profile.id, accountId, machineId, method, params: payload.params });
+                    if (method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS && seam.ownIsolationStatus) {
+                        return { ok: true, result: await seam.ownIsolationStatus(machineId) };
+                    }
                     if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                         return { ok: false, error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
                     }
@@ -349,6 +351,10 @@ export function installPickerCommonModuleMocks(options: PickerCommonModuleMocksO
             return await storageFactory(importOriginal);
         });
     }
+
+    // Cold-loading the real runtime belongs to collection, after all boundary
+    // factories above are registered, rather than the per-test hook budget.
+    if (options.projectionSeam) await initializeRealAppRuntimeForTests();
 
     return {
         restoreHome,
@@ -517,7 +523,7 @@ export function createSupportedClaudeProjection(params: Readonly<{
      * Happier" only, with no link identity and no follow/takeover claim.
      */
     resumeOnlySource?: boolean;
-}> = {}) {
+}> = {}): PluginProjectionV2 {
     return PluginProjectionV2Schema.parse({
         v: 2,
         generation: 1,
@@ -645,9 +651,18 @@ export function createReviewBotPluginProjectionContributions() {
  * fall back to the preferred built-in target when route params only carry a
  * legacy `customAcp` carrier, rather than adopting a discovered plugin backend.
  */
-export function createDiscoveredPluginBackendDescribeResult() {
+export function createDiscoveredPluginBackendDescribeResult(): Readonly<{ supported: true; projection: PluginProjectionV2 }> {
     return {
         supported: true,
         projection: createSupportedClaudeProjection(createReviewBotPluginProjectionContributions()),
     } as const;
+}
+
+/** Seed each real owner at the picker fixture boundary. */
+export async function applyPickerFixtureSettings(delta: Partial<Settings>): Promise<void> {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    rememberLastUsedBackendSelection(storage.getState().settingsScope, settingsParse({ ...storage.getState().settings, ...delta }));
+    storage.getState().applySettingsLocal(delta);
 }

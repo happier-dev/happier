@@ -2,10 +2,55 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowActionIdV1Schema } from '../../actions/actionIds.js';
 import { WorkflowActionInputSchemasV1 } from '../actionsV1.js';
 import { WorkflowActionFailureV1Schema } from '../workflowProgressV1.js';
-import { SessionTriggerListResultV1Schema, WorkflowTriggerRemoveResultV1Schema } from './workflowTriggerActionsV1.js';
+import { SessionTriggerListResultV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerSummaryV1Schema, summarizeWorkflowTriggerRowsV1 } from './workflowTriggerActionsV1.js';
+import { AutomationTriggerListItemSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationDeleteResponseSchema } from '../../automations/automationApiV3.js';
 
 describe('workflow trigger Action boundary', () => {
+  it('accepts one exact owned set without mixing it with an inventory', () => {
+    const schema = WorkflowActionInputSchemasV1['workflow.trigger.list'];
+    expect(schema.parse({ automationId: 'selected-set' })).toEqual({ automationId: 'selected-set' });
+    expect(schema.safeParse({ automationId: 'selected-set', scope: 'account_all' }).success).toBe(false);
+  });
+  it('selects one Action phase without accepting a mixed inventory or resource selection', () => {
+    const schema = WorkflowActionInputSchemasV1[WorkflowActionIdV1Schema.parse('workflow.trigger.list')];
+    const request = { actionId: 'session.archive', phase: 'after', limit: 1, cursor: 'trigger-one' };
+    expect(schema.parse(request)).toEqual(request);
+    for (const extra of [{ workflow: 'builtin:keep-going' }, { scope: 'account_all' },
+      { subject: { kind: 'machine', serverId: 'home', machineId: 'machine' } }]) {
+      expect(schema.safeParse({ ...request, ...extra }).success).toBe(false);
+    }
+    expect(schema.safeParse({ actionId: request.actionId }).success).toBe(false);
+    expect(schema.safeParse({ ...request, actionId: 'unqualified-action' }).success).toBe(false);
+  });
+  it('projects exact enabled schedule occurrences while retaining the workflow-wide minimum', () => {
+    const schedule = (id: string, enabled: boolean, nextRunAt: number | null) => AutomationTriggerListItemSchema.parse({
+      id, kind: 'schedule', enabled, nextRunAt, revision: 1, createdAt: 1, updatedAt: 1,
+      schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null },
+    });
+    const summaries = summarizeWorkflowTriggerRowsV1([
+      { id: 'enabled-set', workflowDefinitionId: 'builtin:keep-going', enabled: true, triggers: [
+        schedule('earlier', true, 100), schedule('later', true, 200), schedule('disabled', false, 50),
+        schedule('unscheduled', true, null),
+        AutomationTriggerListItemSchema.parse({ id: 'event', kind: 'prComment', sourceSessionId: 'session-one',
+          revision: 1, enabled: true, createdAt: 1, updatedAt: 1 }),
+      ] },
+      { id: 'disabled-set', workflowDefinitionId: 'builtin:keep-going', enabled: false,
+        triggers: [schedule('disabled-set-schedule', true, 25)] },
+    ]);
+    const summary = WorkflowTriggerSummaryV1Schema.parse(summaries.get('builtin:keep-going'));
+    expect(summary.nextRunAt).toBe(100);
+    expect(summary.triggers.map(trigger => ({ triggerId: trigger.triggerId,
+      nextRunAt: 'nextRunAt' in trigger ? trigger.nextRunAt : undefined }))).toEqual([
+      { triggerId: 'earlier', nextRunAt: 100 }, { triggerId: 'later', nextRunAt: 200 },
+      { triggerId: 'disabled', nextRunAt: null }, { triggerId: 'unscheduled', nextRunAt: null },
+      { triggerId: 'event', nextRunAt: undefined }, { triggerId: 'disabled-set-schedule', nextRunAt: null },
+    ]);
+    // QA-RERUN-1113 F2: a Library row says Off for the same trigger its detail does.
+    expect(summary.triggers.map(trigger => [trigger.triggerId, trigger.enabled])).toEqual([
+      ['earlier', true], ['later', true], ['disabled', false], ['unscheduled', true], ['event', true], ['disabled-set-schedule', false],
+    ]);
+  });
   it('preserves authoritative removed revisions and accepts identity-only older deletion receipts', () => {
     const deleted = { automationId: 'deleted-set', deleted: true };
     expect(WorkflowTriggerRemoveResultV1Schema.parse({ ...deleted, removedRevision: 11 }))
@@ -27,8 +72,8 @@ describe('workflow trigger Action boundary', () => {
     expect(SessionTriggerListResultV1Schema.parse({ sessionId: 'session-one', sets: [], pullRequestLinks: [] }).pullRequestLinks).toEqual([]);
     expect(SessionTriggerListResultV1Schema.safeParse({ ...unavailable, pullRequestLinks: { ...unavailable.pullRequestLinks, links: [] } }).success).toBe(false);
   });
-  it('qualifies session PR-link reads instead of accepting an unaddressed list', () => {
-    const pullRequestLinks = [{ provider: 'github', repository: 'happier-dev/happier', number: 42, url: 'https://github.com/happier-dev/happier/pull/42' }];
+  it.each(['github', 'gitlab', 'bitbucket'])('qualifies %s session PR-link reads instead of accepting an unaddressed list', provider => {
+    const pullRequestLinks = [{ provider, repository: 'happier-dev/happier', number: 42, url: 'https://forge.example/happier-dev/happier/pull/42' }];
     expect(SessionTriggerListResultV1Schema.safeParse({ sets: [], pullRequestLinks }).success).toBe(false);
     expect(SessionTriggerListResultV1Schema.parse({ sessionId: 'session-one', sets: [], pullRequestLinks }))
       .toEqual({ sessionId: 'session-one', sets: [], pullRequestLinks });

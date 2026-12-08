@@ -34,15 +34,20 @@ test('expo native-build local iOS forces UTF-8 locale env for CocoaPods', (t) =>
   const outJson = path.join(dir, 'out.json');
   const artifactOut = path.join(dir, 'app.ipa');
 
+  // Fingerprinting runs through the installed package manager, separately from EAS.
+  writeExecutable(path.join(binDir, 'pnpm'), [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [ "$*" != "exec fingerprint fingerprint:generate --platform ios" ]; then exit 1; fi',
+    'printf \'{"hash":"fp-ios-locale-test","sources":[],"fileHookTransformConfig":{}}\\n\'',
+    '',
+  ].join('\n'));
+
   writeExecutable(
     path.join(binDir, 'npx'),
     [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
-      'if printf "%s\\n" "$*" | grep -q "fingerprint:generate"; then',
-      '  printf \'{"hash":"fp-ios-locale-test","sources":[],"fileHookTransformConfig":{}}\\n\'',
-      '  exit 0',
-      'fi',
       'echo "LANG=$LANG"',
       'echo "LC_ALL=$LC_ALL"',
       'if [ "${LANG:-}" != "en_US.UTF-8" ]; then echo "BAD_LANG" >&2; exit 1; fi',
@@ -77,7 +82,7 @@ test('expo native-build local iOS forces UTF-8 locale env for CocoaPods', (t) =>
       '--platform',
       'ios',
       '--profile',
-      'preview',
+      'production',
       '--out',
       outJson,
       '--build-mode',

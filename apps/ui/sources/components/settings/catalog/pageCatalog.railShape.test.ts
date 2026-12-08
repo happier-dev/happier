@@ -8,6 +8,8 @@ const { SETTINGS_PAGE_CATALOG, readSettingsPageGate } = await import('./pageCata
 
 type CatalogNode = Readonly<{
     id: string;
+    titleKey?: string;
+    subtitleKey?: string;
     route?: string;
     gate?: Readonly<{ featureId?: string }>;
     children?: readonly CatalogNode[];
@@ -34,6 +36,22 @@ function walk(
  * here instead of being left as an implicit assumption inside the renderer.
  */
 describe('settings catalog rail shape', () => {
+    it('names every page with a real translation, so the rail and headers never show a raw key', async () => {
+        const { en } = await import('@/text/translations/en');
+        const { SETTINGS_ROUTE_CHROME_DEFINITIONS } = await import('@/components/settings/navigation/settingsRouteDefinitions');
+        const resolves = (key: string) => {
+            let value: unknown = en;
+            for (const part of key.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+            return typeof value === 'string' || typeof value === 'function';
+        };
+        const keys = [
+            ...walk(catalog).flatMap(({ node }) => [node.titleKey, node.subtitleKey]),
+            ...SETTINGS_ROUTE_CHROME_DEFINITIONS.flatMap((definition) => [definition.titleKey, definition.headerBackTitleKey]),
+        ].filter((key): key is string => typeof key === 'string');
+        expect(keys.length).toBeGreaterThan(100);
+        expect([...new Set(keys.filter((key) => !resolves(key)))]).toEqual([]);
+    });
+
     it('passes every page gate to the canonical FeatureId consumer before boot', () => {
         const unknownGates = (nodes: readonly CatalogNode[]) => walk(nodes)
             .filter(({ node }) => node.gate?.featureId && !isFeatureId(node.gate.featureId))
@@ -91,7 +109,7 @@ describe('settings catalog rail shape', () => {
 
     it('groups the agent pages apart from the tools and models agents use (lab F2 rhythm)', () => {
         const groupOf = (id: string) => (catalog[0]?.children ?? []).find((group) => group.children?.some((child) => child.id === id))?.id;
-        for (const id of ['agents', 'subAgent', 'profiles', 'roles', 'delegation', 'voice']) expect(groupOf(id)).toBe('groupAiAndAgents');
+        for (const id of ['agents', 'subAgent', 'profiles', 'roles', 'voice']) expect(groupOf(id)).toBe('groupAiAndAgents');
         for (const id of ['providers', 'connectedServices', 'mcp', 'plugins', 'prompts', 'search', 'memory']) expect(groupOf(id)).toBe('groupToolsAndModels');
     });
 
@@ -134,6 +152,18 @@ describe('settings catalog rail shape', () => {
             '/settings/voice/dictation',
             '/settings/voice/privacy',
             '/settings/voice/advanced',
+            '/settings/voice/history',
         ]);
+    });
+
+    it('gives every Settings overview row a subtitle, so one row pitch holds down each sheet (owner 2026-11-10)', () => {
+        // Overview rows are the routed pages directly under a section (settings → section → page).
+        // Machines is the one row whose subtitle is live presence, supplied by its section.
+        const LIVE_SUBTITLE_PAGE_IDS = new Set(['machines']);
+        const overview = catalog.find((node) => node.id === 'settings');
+        const rows = (overview?.children ?? []).flatMap((section) => (section.children ?? []) as ReadonlyArray<CatalogNode & { searchOnly?: boolean }>)
+            .filter((page) => page.route && !page.searchOnly && !LIVE_SUBTITLE_PAGE_IDS.has(page.id));
+        expect(rows.length).toBeGreaterThan(20);
+        expect(rows.filter((page) => !page.subtitleKey).map((page) => page.id)).toEqual([]);
     });
 });

@@ -1,9 +1,17 @@
-import type { HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeAdministrationEventV1, HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeIdentityConnectionV1 } from '@happier-dev/protocol/home';
+import type { ManagedGitHubAppsListOutputV1 } from '@happier-dev/protocol/identity/githubApps';
+import type { ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import type { IdentityConnectionV1, TeamAdmissionModeApplicabilityV1, TeamIdentityEligibleProviderV1 } from '@happier-dev/protocol/teams';
 import { snapshotReferenceSelectionKey } from '@/sync/domains/scope/snapshotReferenceSelectionKey';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { loadHomeGovernanceViewerWarmCache, saveHomeGovernanceViewerWarmCache } from '@/sync/domains/state/warmCachePersistence';
 
 import {
+    readServerAccountScopeOwnerLifetime,
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
+    type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
 
 import {
@@ -51,6 +59,90 @@ export type HomeGovernanceSnapshot = Readonly<{
 const snapshots = new Map<string, HomeGovernanceSnapshot>();
 const listeners = new Set<() => void>();
 
+const activityObservations = new Map<string, Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    rows: readonly HomeAdministrationEventV1[];
+}>>();
+
+export function homeActivityQueryKey(scope: ServerAccountScope, targetId?: string): string {
+    return JSON.stringify([scope.serverId, scope.accountId, targetId ?? null]);
+}
+
+export function getHomeActivityObservation(key: string): readonly HomeAdministrationEventV1[] | undefined {
+    const observation = activityObservations.get(key);
+    return observation?.lifetime.isCurrent() ? observation.rows : undefined;
+}
+
+export function applyHomeActivityObservation(
+    key: string, lifetime: ServerAccountScopeLifetime, rows: readonly HomeAdministrationEventV1[] | null,
+): void {
+    if (!lifetime.isCurrent()) return;
+    if (rows === null) activityObservations.delete(key);
+    else activityObservations.set(key, { lifetime: readServerAccountScopeOwnerLifetime(lifetime), rows });
+}
+
+type ManagedIdentityProviderObservation = Readonly<{
+    items: readonly ManagedIdentityProviderV1[];
+    unreadableCount: number;
+}>;
+
+type IdentityConnectionObservation = Readonly<{
+    items: readonly (IdentityConnectionV1 & Partial<Pick<HomeIdentityConnectionV1, 'teamsUsingIt'>>)[];
+    eligibleProviders: readonly TeamIdentityEligibleProviderV1[];
+    admissionModeApplicability?: TeamAdmissionModeApplicabilityV1;
+    memberSignInUrl?: string | null;
+}>;
+
+export function managedIdentityQueryKey(scope: ServerAccountScope, teamId: string | null): string {
+    return JSON.stringify([scope.serverId, scope.accountId, teamId]);
+}
+
+function createManagedIdentityObservations<Data>() {
+    const observations = new Map<string, Readonly<{ lifetime: ServerAccountScopeLifetime; data: Data }>>();
+    return {
+        get(key: string): Data | undefined {
+            const observation = observations.get(key);
+            return observation?.lifetime.isCurrent() ? observation.data : undefined;
+        },
+        apply(key: string, lifetime: ServerAccountScopeLifetime, data: Data | null): void {
+            if (!lifetime.isCurrent()) return;
+            if (data === null) observations.delete(key);
+            else observations.set(key, { lifetime: readServerAccountScopeOwnerLifetime(lifetime), data });
+        },
+        clearForServer(serverId: string): void {
+            for (const [key, observation] of observations) {
+                if (observation.lifetime.scope.serverId === serverId) observations.delete(key);
+            }
+        },
+        clear(): void {
+            observations.clear();
+        },
+    };
+}
+
+export const managedIdentityProviderObservations = createManagedIdentityObservations<ManagedIdentityProviderObservation>();
+export const managedGitHubAppsObservations = createManagedIdentityObservations<Readonly<{
+    complete?: ManagedGitHubAppsListOutputV1;
+    exact?: ReadonlyMap<string, ManagedGitHubAppsListOutputV1>;
+}>>();
+export const identityConnectionObservations = createManagedIdentityObservations<IdentityConnectionObservation>();
+
+/** Identity labels come from the same captured Account and owner as the sign-in administration screens. */
+export function readSignInIdentityName(scope: ServerAccountScope, reference: Readonly<{
+    kind: 'signInConnection' | 'signInProvider';
+    id: string;
+    teamId: string | null;
+}>): string | null {
+    const key = managedIdentityQueryKey(scope, reference.teamId);
+    const connections = identityConnectionObservations.get(key);
+    if (reference.kind === 'signInConnection') {
+        return connections?.items.find(connection => connection.id === reference.id)?.provider.displayName ?? null;
+    }
+    return managedIdentityProviderObservations.get(key)?.items.find(provider => provider.id === reference.id)?.displayName
+        ?? connections?.eligibleProviders.find(provider => provider.providerId === reference.id)?.displayName
+        ?? null;
+}
+
 function notify(): void {
     for (const listener of [...listeners]) {
         try {
@@ -62,11 +154,17 @@ function notify(): void {
 }
 
 /**
- * A selection token that changes only when one of the requested exact
- * Home/Account snapshots changes, including its removal.
+ * A selection token over the authority facts only: the projection (identity retained while equal), its error and
+ * staleness. Load progress (`refreshing`) and the observation time change it not, so an equal revalidation reaches no
+ * reader that decides admission or navigation from the projection.
  */
-export function getHomeGovernanceSnapshotsSelectionKey(scopes: readonly ServerAccountScope[]): string {
-    return snapshotReferenceSelectionKey(scopes.map(getHomeGovernanceSnapshot));
+export function getHomeGovernanceAuthoritySelectionKey(scopes: readonly ServerAccountScope[]): string {
+    return scopes.map(scope => {
+        const snapshot = getHomeGovernanceSnapshot(scope);
+        if (!snapshot) return '-';
+        const error = snapshot.error ? `${snapshot.error.kind}:${snapshot.error.code ?? ''}:${snapshot.error.retryable}` : '';
+        return `${snapshotReferenceSelectionKey([snapshot.data])}|${snapshot.stale ? 1 : 0}|${error}`;
+    }).join(',');
 }
 
 function keyOf(scope: ServerAccountScope): string {
@@ -83,6 +181,44 @@ export function getHomeGovernanceSnapshot(
 ): HomeGovernanceSnapshot | null {
     if (!scope) return null;
     return snapshots.get(keyOf(scope)) ?? null;
+}
+
+/** Who this Account is on one Home, as navigation needs it: its role and status, capabilities and owner state. */
+export type HomeGovernanceViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' | 'capabilities' | 'setupState'>;
+
+/**
+ * The one answer to "who is this Account on this Home" for navigation: the Home's live projection, or, until the
+ * Home has answered in this process, how it answered last on this device (`current: false`). A Home that refused
+ * withdraws both. The Home still authorizes every request; this only decides what navigation offers.
+ */
+export function readHomeGovernanceViewerAccess(
+    scope: ServerAccountScope | null | undefined,
+): Readonly<{ access: HomeGovernanceViewerAccess; current: boolean }> | null {
+    if (!scope) return null;
+    const snapshot = getHomeGovernanceSnapshot(scope);
+    if (snapshot?.data) return lastLiveAccess(snapshot.data);
+    if (isAuthoritativeScopedSnapshotRefusal(snapshot?.error)) return null;
+    const lastKnown = loadHomeGovernanceViewerWarmCache(scope.serverId, scope.accountId);
+    return lastKnown ? retainedLastKnownAccess(lastKnown) : null;
+}
+
+const liveAccessByProjection = new WeakMap<HomeGovernanceProjectionV1, Readonly<{ access: HomeGovernanceViewerAccess; current: true }>>();
+function lastLiveAccess(projection: HomeGovernanceProjectionV1) {
+    let entry = liveAccessByProjection.get(projection);
+    if (!entry) {
+        entry = Object.freeze({ access: projection, current: true as const });
+        liveAccessByProjection.set(projection, entry);
+    }
+    return entry;
+}
+const lastKnownAccessByRecord = new WeakMap<HomeGovernanceViewerAccess, Readonly<{ access: HomeGovernanceViewerAccess; current: false }>>();
+function retainedLastKnownAccess(record: HomeGovernanceViewerAccess) {
+    let entry = lastKnownAccessByRecord.get(record);
+    if (!entry) {
+        entry = Object.freeze({ access: record, current: false as const });
+        lastKnownAccessByRecord.set(record, entry);
+    }
+    return entry;
 }
 
 export function subscribeHomeGovernanceSnapshots(listener: () => void): () => void {
@@ -120,10 +256,13 @@ export function applyHomeGovernanceProjection(params: Readonly<{
     observedAt: number;
     current?: boolean;
 }>): void {
+    const { viewer, capabilities, setupState } = params.projection;
+    saveHomeGovernanceViewerWarmCache(params.scope.serverId, params.scope.accountId, { viewer, capabilities, setupState });
+    // An equal re-read keeps the projection's identity, so its readers see no change.
     write(params.scope, Object.freeze({
         scope: params.scope,
         status: 'ready',
-        data: params.projection,
+        data: retainDeep(getHomeGovernanceSnapshot(params.scope)?.data ?? undefined, params.projection),
         lastObservedAt: params.observedAt,
         stale: params.current === false,
         reachability: 'reachable',
@@ -152,6 +291,7 @@ export function applyHomeGovernanceFailure(params: Readonly<{
     const current = getHomeGovernanceSnapshot(params.scope);
     const reachability = reachabilityForScopedSnapshotError(params.error);
     const withdrawn = isAuthoritativeScopedSnapshotRefusal(params.error);
+    if (withdrawn) saveHomeGovernanceViewerWarmCache(params.scope.serverId, params.scope.accountId, null);
     write(params.scope, Object.freeze({
         scope: params.scope,
         status: 'error',
@@ -191,11 +331,21 @@ export function clearHomeGovernanceSnapshotsForServer(serverIdRaw: string): void
         snapshots.delete(key);
         changed = true;
     }
+    managedIdentityProviderObservations.clearForServer(serverId);
+    managedGitHubAppsObservations.clearForServer(serverId);
+    identityConnectionObservations.clearForServer(serverId);
+    for (const [key, observation] of activityObservations) {
+        if (observation.lifetime.scope.serverId === serverId) activityObservations.delete(key);
+    }
     if (changed) notify();
 }
 
 /** Test-only reset of the module-owned projection cache. */
 export function resetHomeGovernanceSnapshotsForTests(): void {
     snapshots.clear();
+    activityObservations.clear();
+    managedIdentityProviderObservations.clear();
+    managedGitHubAppsObservations.clear();
+    identityConnectionObservations.clear();
     listeners.clear();
 }

@@ -1,0 +1,339 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import {
+  Button, defineUiSurface, ErrorState, LoadingState, Text,
+  useExecutePluginAction, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
+} from '@happier-dev/plugin-ui';
+import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
+import { draftInput, findUnboundMedia } from '../postDraft.js';
+import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
+import { PublishedMetrics } from './posts/PublishedMetrics.js';
+import { renderNetworkMark } from './posts/postWords.js';
+import {
+  socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource,
+} from './posts/SocialComposer.js';
+import { PublishedReplies } from './posts/PublishedReplies.js';
+import { SocialPostsPage } from './posts/SocialPostsPage.js';
+import { scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
+import {
+  DESIGN_HOME_SURFACE, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
+  type HistoryRow, type HostedCredentialChoice, type SocialSeoSite,
+} from './surfaceData.js';
+
+/** Stand-ins while there is nothing to read: no published post for the inbox, or no SEO site to name an environment. */
+const NO_REPLIES = async (): Promise<readonly SocialInboxEntry[]> => [];
+const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
+const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
+
+type ScheduledCopyReceipt = ReturnType<typeof scheduledCopyUpdateReceipt.parse>;
+
+function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
+  hostApi: PluginUiHostApi;
+  row: HistoryRow;
+  reload: () => void;
+  undo: (receipt: ScheduledCopyReceipt) => Promise<boolean>;
+}>) {
+  const t = usePluginTranslation();
+  const { id, account, revision, outcome } = row;
+  const label = t('plugins.social.detail.scheduledPost', 'Scheduled post');
+  const editLabel = t('plugins.social.action.edit', 'Edit post…');
+  const [receipt, setReceipt] = useState<ScheduledCopyReceipt | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [watchedHost, setWatchedHost] = useState<PluginUiHostApi | null>(null);
+  const enrichment = useMemo<PluginUiContextEnrichmentV1>(() => ({
+    recordRef: { kind: 'scheduled-post', id },
+    entity: { kind: 'scheduled-post', label, reference: { scheduledPostId: id } },
+    ...(revision !== undefined && outcome === null && watchedHost === hostApi ? { commands: [{
+      title: editLabel,
+      actionInputKeys: ['parts'],
+      command: { kind: 'executeAction', action: SOCIAL_ACTIONS.scheduledUpdate,
+        input: { ...providerOperand(account), scheduledPostId: id, expectedRevision: revision } },
+    }] } : {}),
+  }), [account, editLabel, hostApi, id, label, outcome, revision, watchedHost]);
+  usePublishCurrentUiContext(hostApi, enrichment);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let subscription: { dispose(): void } | undefined;
+    void hostApi.watchCurrentUiAction?.(event => {
+      if (signal.aborted || event.action !== SOCIAL_ACTIONS.scheduledUpdate || !event.input
+        || typeof event.input !== 'object' || !('scheduledPostId' in event.input) || event.input.scheduledPostId !== id) return;
+      const parsed = scheduledCopyUpdateReceipt.safeParse(event.result);
+      if (!parsed.success || parsed.data.scheduledPostId !== id) return;
+      setReceipt(previous => previous && previous.revision >= parsed.data.revision ? previous : parsed.data);
+      reload();
+    }, { signal }).then(active => {
+      if (signal.aborted) active.dispose();
+      else {
+        subscription = active;
+        setWatchedHost(hostApi);
+      }
+    }).catch(() => { /* The mounted watch can retire when its host closes. */ });
+    return () => { controller.abort(); subscription?.dispose(); };
+  }, [hostApi, id, reload]);
+  if (receipt === null || receipt.revision !== revision || outcome !== null) return null;
+  return <Button title={t('plugins.social.edit.undoAgentEdit', 'Undo agent edit')}
+    testID="social.detail.undoAgentEdit" variant="secondary" disabled={undoing}
+    onPress={async () => {
+      setUndoing(true);
+      try {
+        if (await undo(receipt)) setReceipt(current => current === receipt ? null : current);
+      } finally { setUndoing(false); }
+    }} />;
+}
+
+export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
+  const t = usePluginTranslation();
+  const { locale, accountScope } = useSurfaceContext();
+  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } = useSocialData(hostApi, true);
+  const plugins = useOptionalPlugins(hostApi);
+  // Happier Design's Send to Social: the Composer opens with the handed-over images.
+  const handoff = useComposeHandoff(hostApi, launchInput);
+  const analytics = plugins?.analytics ?? 'unavailable';
+  const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
+  const [inboxRead, reloadInbox] = useSocialRead(hostApi, hasPublished ? readRepliesInbox : NO_REPLIES);
+  const measured = analytics === 'available' && plugins?.seo === 'available';
+  const [sitesRead] = useSocialRead(hostApi, plugins?.seo === 'available' ? readSeoSites : NO_SITES);
+  const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
+  const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
+  const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
+  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
+  const replies = inboxRead?.status === 'fulfilled' ? inboxRead.value : undefined;
+  const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics, ...(replies ? { replies } : {}) }),
+    [rows, accounts, analytics, replies]);
+  const projects = useMemo(() => scheduleProjects(rows), [rows]);
+  const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
+  const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
+  const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
+  const prepare = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.mediaPrepare));
+  const autoPlug = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.autoPlug));
+  const cancel = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledCancel));
+  const reconcile = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledReconcile));
+  const update = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledUpdate));
+  const evergreen = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.evergreen));
+
+  // A page has no Machine or workspace, so work that needs a project (scheduling, follow-ups, files) runs in a
+  // Session placed at the post's saved project when there is one.
+  const openAgent = (task: string, post?: Readonly<{ id: string }>) => {
+    const project = (post ? rows.find(row => row.id === post.id) : rows.find(row => row.automation?.project))?.automation?.project;
+    return hostApi.openSideChat({ kind: 'seed', seed: {
+      prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
+      ...(project && accountScope ? { placement: {
+        kind: 'exactTarget', serverId: accountScope.serverId, machineId: project.machineId, directory: project.directory,
+      } } : {}),
+    } });
+  };
+
+  const publishParts = async (post: SocialQueuedPost, start: number) => {
+    const row = rows.find(row => row.id === post.id);
+    if (!row) return;
+    if (post.account.reconnectRequired) {
+      await hostApi.openConnectedAccounts({ service: row.account.service, accountId: row.account.accountId });
+      reloadAccounts();
+      return;
+    }
+    const remaining = row.parts.slice(start);
+    const parts = draftInput(remaining);
+    if (remaining.some(part => part.media?.some(media => !media.artifactId))) {
+      // An app page has no workspace. Resolve relative attachments from the saved project in a Session.
+      await openAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
+      return;
+    }
+    const result = await publish.execute({
+      ...providerOperand(row.account), parts, scheduledPostId: row.id, ...(start ? { startIndex: start } : {}),
+      ...(row.contentHash === undefined ? {} : { contentHash: row.contentHash }),
+    });
+    if (result.status === 'success' || result.status === 'error') reloadHistory();
+  };
+
+  const draftFacts = (draft: SocialComposerDraft) => JSON.stringify({
+    text: draft.text,
+    accounts: draft.accounts,
+    ...(draft.campaign ? { campaign: draft.campaign } : {}),
+    ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
+    ...(draft.media?.length ? { media: draft.media } : {}),
+    ...(draft.overridesByNetwork ? { overridesByNetwork: draft.overridesByNetwork } : {}),
+    ...(draft.scheduledAt === null ? {} : { scheduledAt: new Date(draft.scheduledAt).toISOString() }),
+  });
+
+  const submitDraft = async (draft: SocialComposerDraft): Promise<SocialComposerSubmission> => {
+    const settled = new Map<string, 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed'>();
+    const { scheduledAt, project } = draft;
+    if (scheduledAt !== null && !project) {
+      // post-schedule needs a project on the chosen Machine, and no Automation here names one yet. The Session
+      // schedules it; until then nothing is queued, so the composer stays open and says so.
+      await openAgent(`Schedule this post with post-schedule for each account, from this project: ${draftFacts(draft)}`);
+      return { complete: false, settled, handoff: 'session' };
+    }
+    let complete = true;
+    for (const account of draft.accounts) {
+      const key = accountKey(account.accountId, account.service.localId, account.service.pluginId);
+      if (settled.has(key)) continue;
+      const network = account.service.localId;
+      const override = draft.overridesByNetwork?.[network];
+      const common = {
+        ...providerOperand(account),
+        parts: socialComposerParts(draft),
+        // Each account's request carries only its own network's copy, so its approval shows what it sends.
+        ...(override ? { overridesByNetwork: { [network]: override } } : {}),
+        ...(draft.campaign ? { campaign: draft.campaign } : {}),
+        ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
+      };
+      const result = scheduledAt !== null && project
+        ? await composerSchedule.execute({ ...common, scheduledAt, project,
+            ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted,
+              ...(draft.cloudCredentials?.[key] === undefined ? {} : { cloudCredential: draft.cloudCredentials[key] }) }) })
+        : await composerPublish.execute(common);
+      if (result.status === 'outcomeUnknown') {
+        settled.set(key, 'unconfirmed');
+      } else if (result.status !== 'success') {
+        complete = false;
+        break;
+      } else if (isPluginActionApprovalRequestCreated(result.result)) {
+        settled.set(key, 'approvalRequested');
+      } else if (scheduledAt !== null) {
+        // post-schedule returns only after the row and its Automation are saved.
+        settled.set(key, 'scheduled');
+      } else {
+        const receipt = result.result;
+        const published = receipt && typeof receipt === 'object' && 'status' in receipt && receipt.status === 'published';
+        settled.set(key, published ? 'published' : 'unconfirmed');
+      }
+    }
+    reloadHistory();
+    return { complete, settled };
+  };
+
+  const prepareMedia = async (source: SocialMediaSource): Promise<StoredAttachment | null> => {
+    // A page has no workspace, so a project file carries the project the composer names (`media.ts` reads it there).
+    const result = await prepare.execute(source);
+    // The plugin's own Action result: a verified attachment (`media.ts` `prepareMedia`).
+    return result.status === 'success' && result.result && typeof result.result === 'object' && 'sha256' in result.result
+      ? result.result as unknown as StoredAttachment : null;
+  };
+
+  const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
+    socialTelemetrySource(post.parts, sites), [sites]);
+
+  if (!historyRead || !accountsRead || handoff === 'preparing') return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
+  if (historyRead.status === 'rejected' || accountsRead.status === 'rejected') {
+    return <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />;
+  }
+  const result = publish.execution.status === 'success' ? publish.execution.result : null;
+  const unconfirmed = result && typeof result === 'object' && 'status' in result && result.status === 'outcome_unknown';
+  const cancelled = cancel.execution.status === 'success' ? cancel.execution.result : null;
+  const cleanupFailed = cancelled && typeof cancelled === 'object' && 'automationError' in cancelled;
+  return <SocialPostsPage
+    accounts={accounts}
+    queue={queue}
+    published={published}
+    clock={{ now, timeZone, locale }}
+    networkMark={renderNetworkMark}
+    renderScheduledContext={post => {
+      const row = rows.find(row => row.id === post.id);
+      if (!row) return null;
+      return <ScheduledPostContext key={row.id} hostApi={hostApi} row={row} reload={reloadHistory}
+        undo={async receipt => {
+          const result = await update.execute({
+            ...providerOperand(row.account), scheduledPostId: row.id,
+            expectedRevision: receipt.revision, parts: receipt.inverseParts,
+          });
+          if (result.status !== 'success') return false;
+          reloadHistory();
+          return !isPluginActionApprovalRequestCreated(result.result);
+        }} />;
+    }}
+    scheduleProjects={projects}
+    cloudSites={sites.flatMap(site => site.id && site.displayName ? [{ id: site.id, displayName: site.displayName }] : [])}
+    cloudCredentials={credentialsRead?.status === 'fulfilled' ? credentialsRead.value : {}}
+    {...(plugins ? { plugins } : {})}
+    {...(handoff ? { initialCompose: true, initialComposeMedia: handoff.attached, ...(handoff.text ? { initialComposeText: handoff.text } : {}) } : {})}
+    composer={{
+      submit: submitDraft,
+      requestCloudCredentials: () => setCloudCredentialsRequested(true),
+      prepareMedia,
+      designVisual: draft => hostApi.openSurface(DESIGN_HOME_SURFACE, draft.text.trim() ? { socialDraft: { text: draft.text } } : undefined),
+    }}
+    campaignIntents={{
+      draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
+    }}
+    feedback={<>
+      {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution, autoPlug.execution,
+        composerSchedule.execution].map((execution, index) =>
+        execution.status === 'error' || execution.status === 'outcomeUnknown'
+          ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {[composerPublish.execution, prepare.execution].map((execution, index) => execution.status === 'error'
+        ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {handoff && handoff.refused > 0
+        ? <Text tone="warning" testID="social.compose.handoffRefused" value={t('plugins.social.compose.handoffRefused',
+          '{count} images from Design could not be attached. Send them again from Design.', { count: handoff.refused })} /> : null}
+      {inboxRead?.status === 'rejected'
+        ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={reloadInbox} /> : null}
+      {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
+      {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
+    </>}
+    intents={{
+      draftWithAgent: () => openAgent('Draft a social post for my review.'),
+      editWithAgent: post => openAgent('Review and edit this scheduled post.', post),
+      reschedule: post => openAgent('Help me reschedule this missed post.', post),
+      relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
+      saveScheduled: async (post, patch) => {
+        const row = rows.find(row => row.id === post.id);
+        if (!row) return false;
+        if (patch.parts && findUnboundMedia(patch.parts)) {
+          await openAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
+          return false;
+        }
+        const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
+          ...(patch.parts === undefined ? {} : { parts: draftInput(patch.parts) }),
+          ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),
+        });
+        if (result.status === 'success') reloadHistory();
+        return result.status === 'success';
+      },
+      reconcile: async (post, resolution) => {
+        const row = rows.find(row => row.id === post.id);
+        if (!row) return false;
+        const result = await reconcile.execute({ ...providerOperand(row.account), scheduledPostId: row.id, resolution });
+        if (result.status === 'success' || result.status === 'error') reloadHistory();
+        return result.status === 'success';
+      },
+      postNow: post => publishParts(post, 0),
+      postTheRest: post => post.attention?.kind === 'partial' && publishParts(post, post.attention.failedIndex),
+      cancel: async post => {
+        const result = await cancel.execute({ scheduledPostId: post.id });
+        if (result.status === 'success' || result.status === 'error') reloadHistory();
+      },
+      verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
+      openLink: url => hostApi.openExternalLink(url),
+      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${post.id} for my review.`),
+      renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
+        host={hostApi} post={post} clock={{ now, timeZone, locale }} narrow={narrow}
+        {...(telemetryFor(post) ? { telemetry: telemetryFor(post)! } : {})}
+        {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
+      addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
+      scheduleAutoPlug: async (post, plug) => {
+        // The follow-up is an Automation on a project: the post's own, else the one the queue last scheduled from.
+        const row = rows.find(row => row.id === post.recordId);
+        const project = (row && rowProject(row)) ?? projects[0];
+        if (!project) {
+          // No project is known here, so a Session in one schedules it; the page claims nothing until it does.
+          await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
+          return false;
+        }
+        const result = await autoPlug.execute({ scheduledPostId: post.recordId, part: { text: plug.text }, delayMinutes: plug.delayMinutes, project });
+        return result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result);
+      },
+      repostEvergreen: async post => {
+        const result = await evergreen.execute({ scheduledPostId: post.recordId });
+        if (result.status === 'success' || result.status === 'error') reloadHistory();
+      },
+      rewordEvergreen: post => openAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and revisedParts.', { id: post.recordId }),
+      renderPublishedReplies: post => <PublishedReplies key={`${post.account.network}:${post.account.id}:${post.id}`} host={hostApi} post={post} />,
+      openSettings: () => hostApi.openSurface(socialRef(SOCIAL_SETTINGS_PAGE)),
+    }}
+  />;
+});
+
+export default renderSurface;

@@ -1,0 +1,65 @@
+import { z } from 'zod/v4';
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+
+import { designId } from '../artifacts/designMarkup.js';
+import { createDesignPackageAssetV1, encodeDesignPackageV1, prepareDesignWorkMedia } from '../artifacts/designPackageV1.js';
+import { DesignLayerEditV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { conflict, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent, saveDesignPackageContent } from './designActions.js';
+
+const inputSchema = z.strictObject({
+    ref: designArtifactRef,
+    expectedRevision: designArtifactRevision,
+    frameId: designId,
+    nodeId: designId,
+    model: z.string().trim().min(1).optional(),
+});
+
+export const designBackgroundRemovalActions = {
+    [DESIGN_ACTION_IDS.assetsRemoveBackground]: {
+        title: 'Remove image background',
+        execution: { target: 'daemon' },
+        cli: { path: ['design', 'assets', 'remove-background'] },
+        scopes: ['global', 'session'],
+        surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
+        dangerLevel: 'writesRemote',
+        confirmation: { title: 'Remove image background?', body: 'Save the cutout in this Design Work.', confirmLabel: 'Remove background' },
+        confirmationWhen: { presentUserUi: false },
+        operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
+        inputSchema: designActionJsonSchema(inputSchema),
+        async run(value: JsonValue, context: PluginInvocationContext) {
+            const { ref, expectedRevision, frameId, nodeId, model } = inputSchema.parse(value);
+            const { localInference } = context.services;
+            if (!localInference) {
+                throw new PluginError({ code: 'local_inference_unavailable', message: 'Local inference is unavailable on this Machine.' });
+            }
+            const { artifact, work, media } = await openDesignWorkContent(context, ref.artifactId, undefined, ref.serverId);
+            if (!pluginJsonValuesEqual(artifact.revision, expectedRevision)) conflict(expectedRevision, artifact.revision);
+            if (!artifact.access || artifact.access === 'view') {
+                throw new PluginError({ code: 'forbidden', message: 'The Artifact is view-only.' });
+            }
+            const node = work.frames[frameId]?.layerTree.nodes[nodeId];
+            const source = node?.kind === 'element' && node.namespace === 'html' && node.tag === 'img' && node.assetId
+                ? media?.assets.get(node.assetId) : undefined;
+            if (!source) {
+                throw new PluginError({ code: 'design_invalid_edit', message: 'Select an image with an asset in this Design Work.' });
+            }
+            const { signal, operation } = context;
+            const { image } = await localInference.run({
+                task: 'background-removal', input: { image: { mimeType: source.mime, bytes: source.bytes } },
+                ...(model === undefined ? {} : { model }),
+            }, { signal, onProgress: progress => operation?.update(progress) });
+            signal.throwIfAborted();
+            const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
+            const prepared = prepareDesignWorkMedia(work, media, { assets: [cutout], faces: [] });
+            const edit = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId, assetId: cutout.assetId });
+            const next = editDesignWorkLayers(prepared.snapshot, frameId, [edit], artifact.revision.bodyVersion + 1);
+            const saved = await saveDesignPackageContent(context, artifact, encodeDesignPackageV1({
+                snapshot: JSON.stringify(next.work), assets: [...prepared.assets.values()], fontFaces: prepared.fontFaces,
+            }), undefined, ref.serverId);
+            return { ...saved, frameRevision: next.work.frames[frameId]!.frameRevision, result: { inverse: next.inverse } };
+        },
+    },
+} as const;

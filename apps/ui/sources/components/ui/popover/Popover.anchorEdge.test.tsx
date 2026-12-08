@@ -1,5 +1,5 @@
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
@@ -28,11 +28,14 @@ afterEach(() => {
 
 type AnchorRect = Readonly<{ left: number; top: number; width: number; height: number }>;
 
+// Collect the real owner graph before interaction deadlines begin.
+const { Popover } = await import('./Popover');
+const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
+const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+
 /** A fixed-width picker (520 wide) hung from a chip, as the composer's list pickers are. */
-async function renderPicker(anchor: AnchorRect, anchorAlign: 'start' | 'end') {
-    const { Popover } = await import('./Popover');
-    const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
-    const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+async function renderPicker(anchor: AnchorRect, anchorAlign: 'start' | 'end' | 'auto', onAnchorHidden?: () => void,
+    portalOverride?: Readonly<{ matchAnchorWidth: boolean; anchoredMinWidth?: number }>, horizontalGutter = 0) {
     const portalRootNode = {
         measureInWindow: (cb: any) => cb(0, 0, 1000, 800),
         measure: (cb: any) => cb(0, 0, 1000, 800, 0, 0),
@@ -43,14 +46,16 @@ async function renderPicker(anchor: AnchorRect, anchorAlign: 'start' | 'end') {
             <OverlayPortalProvider>
                 <Popover
                     open
+                    dismissWhenAnchorHidden={Boolean(onAnchorHidden)}
+                    onRequestClose={onAnchorHidden}
                     backdrop={false}
                     anchor={{ kind: 'rect', rect: anchor }}
-                    portal={{ native: true, matchAnchorWidth: false, anchorAlign }}
+                    portal={{ native: true, matchAnchorWidth: false, anchorAlign, ...portalOverride }}
                     placement="bottom"
                     gap={8}
                     maxHeightCap={300}
                     maxWidthCap={520}
-                    edgePadding={{ horizontal: 0, vertical: 0 }}
+                    edgePadding={{ horizontal: horizontalGutter, vertical: 0 }}
                 >
                     {() => React.createElement('Picker')}
                 </Popover>
@@ -67,6 +72,13 @@ async function renderPicker(anchor: AnchorRect, anchorAlign: 'start' | 'end') {
 }
 
 describe('Popover: a fixed-width popover hangs from its anchor edge', () => {
+    it('dismisses an opted-in tooltip when its anchor leaves the viewport, preserving partially visible anchors', async () => {
+        const dismiss = vi.fn();
+        await renderPicker({ left: 200, top: 790, width: 100, height: 32 }, 'start', dismiss);
+        expect(dismiss).not.toHaveBeenCalled();
+        await renderPicker({ left: 200, top: 801, width: 100, height: 32 }, 'start', dismiss);
+        expect(dismiss).toHaveBeenCalled();
+    });
     it('hangs a start-aligned popover from the anchor\'s end edge when the start edge leaves it no room', async () => {
         // A chip at x=600..700 in a 1000-wide window: a 520-wide popover from x=600 would cross the edge.
         const { left, width } = await renderPicker({ left: 600, top: 400, width: 100, height: 32 }, 'start');
@@ -83,4 +95,41 @@ describe('Popover: a fixed-width popover hangs from its anchor edge', () => {
         const { left } = await renderPicker({ left: 100, top: 400, width: 100, height: 32 }, 'end');
         expect(left).toBe(100);
     });
+});
+
+describe('Popover: a gutter around the surface never moves it off its anchor edge', () => {
+    // WF-REDESIGN-1116 (WF-ACCEPT-1118 item 1): Step options' surface stood 12 px inside its "…" (1243 vs 1256).
+    it('hangs the visible surface, not its transparent gutter, from the anchor edge', async () => {
+        const start = await renderPicker({ left: 200, top: 100, width: 100, height: 32 }, 'start', undefined, undefined, 12);
+        expect(start.left).toBe(200);
+        const end = await renderPicker({ left: 600, top: 100, width: 100, height: 32 }, 'end', undefined, undefined, 12);
+        expect(end.left + end.width).toBe(700);
+    });
+});
+
+describe('Popover: an auto-aligned popover opens toward the open side of the window', () => {
+    it('hangs from the start edge of an anchor on the left, so it never spans what sits left of its trigger', async () => {
+        // Both edges leave it its full width; more of the window lies right of this trigger, so it opens there
+        // instead of covering what sits left of it (a rail's "+" beside the Settings sidebar).
+        const { left, width } = await renderPicker({ left: 440, top: 400, width: 100, height: 32 }, 'auto');
+        expect(width).toBe(520);
+        expect(left).toBe(440);
+    });
+
+    it('hangs from the end edge of an anchor on the right, as a page header\'s Share does', async () => {
+        const { left, width } = await renderPicker({ left: 480, top: 400, width: 120, height: 32 }, 'auto');
+        expect(left + width).toBe(600);
+    });
+});
+
+describe('Popover: a field-width picker keeps a readable minimum', () => {
+    it('opens a narrow field\'s picker at the minimum from the field\'s own edge, and a wide field\'s at its width', async () => {
+        const narrow = await renderPicker({ left: 200, top: 100, width: 280, height: 32 }, 'start', undefined,
+            { matchAnchorWidth: true, anchoredMinWidth: 420 });
+        expect(narrow).toEqual({ left: 200, width: 420 });
+        const wide = await renderPicker({ left: 100, top: 100, width: 480, height: 32 }, 'start', undefined,
+            { matchAnchorWidth: true, anchoredMinWidth: 420 });
+        expect(wide).toEqual({ left: 100, width: 480 });
+    });
+
 });

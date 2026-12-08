@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import * as z from 'zod/mini';
+import * as z from '../../zodRuntimePolicy.js';
 import { McpServerCatalogV1Schema, StoredMcpServerCatalogContentV1Schema } from "./catalogSchemasV1.js";
 import type { McpServerCatalogV1, McpServerCatalogContentV1, StoredMcpServerCatalogContentV1, McpServerCatalogDiagnosticV1, McpServerCatalogOpenResultV1 } from "./catalogSchemasV1.js";
 export { McpServerCatalogV1Schema, StoredMcpServerCatalogV1Schema, McpServerCatalogContentV1Schema, StoredMcpServerCatalogContentV1Schema, McpServerCatalogMigrationContentV1Schema, McpServerCatalogDiagnosticV1Schema, McpServerCatalogRowFailureV1Schema, McpServerCatalogRowReadResponseV1Schema, McpServerCatalogRowMutationV1Schema, McpServerCatalogRowMutationResponseV1Schema, AccountEncryptionMigrateMcpServerCatalogDirectiveV1Schema, AccountEncryptionMigrateMcpServerCatalogResultV1Schema } from "./catalogSchemasV1.js";
@@ -17,11 +17,11 @@ import { listValueRefSavedSecretRefsV1, remapValueRefSavedSecretReferencesV1, ty
 import { normalizeReachRulesV1 } from '../../reach/reachRulesChangeV1.js';
 import { splitRetainedMcpServerConfigurationV1 } from './splitRetainedMcpServerConfigurationV1.js';
 
-export const MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 = '@happier/account/mcp/v1/catalog' as const;
+export { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from './catalogIdentityV1.js';
 export const MCP_SERVER_CATALOG_ROWS_ROUTE_V1 = '/v1/account/entity-rows/mcp' as const;
 export const MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1 = 'account_mcp_catalog' as const;
 
-export function assertMcpServerCatalogContentForModeV1(content: StoredMcpServerCatalogContentV1, mode: 'plain' | 'e2ee'): void {
+export function assertMcpServerCatalogContentForModeV1(content: Readonly<{ t: 'plain'; v: unknown }> | Readonly<{ t: 'encrypted'; c: string }>, mode: 'plain' | 'e2ee'): void {
   if ((mode === 'plain') !== (content.t === 'plain') || (content.t === 'encrypted'
     && !isAccountScopedBlobCiphertextForKind({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, ciphertext: content.c }))) {
     throw new Error('account-mode-mismatch');
@@ -54,10 +54,16 @@ export function projectStoredMcpServerCatalogV1(value: unknown,
     nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
   });
   const servers: McpServerCatalogEntryV1[] = [];
+  const serverOriginalIndices: number[] = [];
+  const droppedCandidates: Array<{ entry: McpServerCatalogEntryV1; index: number }> = [];
   for (const candidate of candidates) {
     if (idCounts.get(candidate.entry.id) !== 1 || nameCounts.get(candidate.entry.name) !== 1) {
       diagnostics.push({ path: `servers[${candidate.index}]`, reason: 'invalid-stored-content' });
-    } else servers.push(candidate.entry);
+      droppedCandidates.push(candidate);
+    } else {
+      servers.push(candidate.entry);
+      serverOriginalIndices.push(candidate.index);
+    }
   }
   const serverIds = new Set(servers.map(server => server.id));
   const parsedBindings = raw.bindings.map((binding, index) => ({ parsed: (authority === 'retained-source' ? retainedBinding : storedBinding).safeParse(binding), index }));
@@ -71,36 +77,55 @@ export function projectStoredMcpServerCatalogV1(value: unknown,
       diagnostics.push({ path: `bindings[${index}]`, reason: 'invalid-stored-content' });
     } else bindings.push(parsed.data);
   }
-  const normalizedBindings = [...new Set(bindings.map(rule => rule.serverId))].flatMap(serverId => normalizeReachRulesV1(bindings.filter(rule => rule.serverId === serverId)));
+  const bindingsByServer = new Map<string, Array<McpServerRuleV1 & { overrides?: import('./settingsV1.js').McpServerConfigOverrideFieldsV1 }>>();
+  for (const rule of bindings) {
+    let group = bindingsByServer.get(rule.serverId);
+    if (!group) { group = []; bindingsByServer.set(rule.serverId, group); }
+    group.push(rule);
+  }
+  const normalizedBindings = [...bindingsByServer.values()].flatMap(group => normalizeReachRulesV1(group));
   const pluginServers = raw.pluginServers === undefined ? null : storedPluginServers.safeParse(raw.pluginServers);
   if (pluginServers && !pluginServers.success) diagnostics.push({ path: 'pluginServers', reason: 'invalid-stored-content' });
   const catalog: McpServerCatalogV1 = { v: 1, ...(authority === 'retained-source'
     ? splitRetainedMcpServerConfigurationV1(servers, normalizedBindings) : { servers, bindings: normalizedBindings }),
     ...(pluginServers?.success ? { pluginServers: pluginServers.data } : {}),
   };
-  if (authority === 'active') for (const reference of listMcpServerCatalogSavedSecretRefsV1(catalog)) {
+  const catalogRefs = listMcpServerCatalogSavedSecretRefsV1(catalog);
+  if (authority === 'active') for (const reference of catalogRefs) {
     try {
       const referenceKind = parseSavedSecretRefV1(reference.secretId).kind;
       if (referenceKind === 'shared_resource' || referenceKind === 'personal') continue;
     } catch { /* A recognizable but invalid reference cannot authorize runtime or census. */ }
     diagnostics.push({ path: reference.path, reason: 'unclassified-reference' });
   }
-  const admittedPaths = new Set(listMcpServerCatalogSavedSecretRefsV1(catalog).map(ref => ref.path));
-  // Projection changes indices when malformed neighbors are removed. Recognize
-  // admitted references in their original positions before comparing carriers.
-  candidates.forEach(({ entry, index }) => {
-    for (const ref of listMcpServerCatalogSavedSecretRefsV1({ v: 1, servers: [entry], bindings: [] })) {
-      admittedPaths.add(ref.path.replace(/^servers\[0\]/u, `servers[${index}]`));
+  const admittedPaths = new Set<string>();
+  const indicesShifted = serverOriginalIndices.some((origIndex, pos) => origIndex !== pos);
+  for (const ref of catalogRefs) {
+    admittedPaths.add(ref.path);
+    if (indicesShifted) {
+      const match = /^servers\[(\d+)\]/u.exec(ref.path);
+      if (match) {
+        const origIndex = serverOriginalIndices[Number(match[1])];
+        if (origIndex !== undefined && origIndex !== Number(match[1])) {
+          admittedPaths.add(ref.path.replace(/^servers\[\d+\]/u, `servers[${origIndex}]`));
+        }
+      }
     }
-  });
-  parsedBindings.forEach(({ parsed, index }) => {
-    if (authority === 'retained-source' && parsed.success) {
-      for (const path of listSavedSecretReferenceCarrierPathsV1(parsed.data, { initialPath: `bindings[${index}]` })) admittedPaths.add(path);
+  }
+  // Projection changes indices when malformed/duplicate neighbors are removed.
+  // Recognize admitted references on dropped duplicate candidates in their original positions.
+  for (const { entry, index } of droppedCandidates) {
+    for (const ref of collectServerEntrySavedSecretRefsV1(entry, index)) {
+      admittedPaths.add(ref.path);
     }
-    if (parsed.success) for (const ref of listMcpServerCatalogSavedSecretRefsV1({ v: 1, servers: [], bindings: [parsed.data] })) {
-      admittedPaths.add(ref.path.replace(/^bindings\[0\]/u, `bindings[${index}]`));
-    }
-  });
+  }
+  if (authority === 'retained-source') {
+    parsedBindings.forEach(({ parsed, index }) => {
+      if (parsed.success) {
+        for (const path of listSavedSecretReferenceCarrierPathsV1(parsed.data, { initialPath: `bindings[${index}]` })) admittedPaths.add(path);
+      }
+    });
+  }
   // Tool names are arbitrary dictionary keys, not credential field names.
   // Only validated enum-valued override leaves get this classification;
   // unknown policy fields still go through the original carrier sweep.
@@ -161,15 +186,19 @@ export function listMcpServerCatalogEnvelopeSavedSecretDiagnosticsV1(content: St
     .map(path => ({ path: path.slice('content.'.length), reason: 'unclassified-reference' as const }));
 }
 
+/** Complete-reference admission for an already parsed, mode-checked stored envelope. */
+export function isMcpServerCatalogStoredContentCompleteV1(content: StoredMcpServerCatalogContentV1): boolean {
+  return listMcpServerCatalogEnvelopeSavedSecretDiagnosticsV1(content).length === 0
+    && (content.t === 'encrypted' || projectStoredMcpServerCatalogV1(content.v).status === 'opened');
+}
+
 /** Conversion source and target use the same complete retained-envelope admission. */
 export function parseMcpServerCatalogMigrationContentV1(value: unknown): StoredMcpServerCatalogContentV1 | null {
   const content = StoredMcpServerCatalogContentV1Schema.safeParse(value);
-  if (!content.success || listMcpServerCatalogEnvelopeSavedSecretDiagnosticsV1(content.data).length) return null;
+  if (!content.success) return null;
   try { assertMcpServerCatalogContentForModeV1(content.data, content.data.t === 'plain' ? 'plain' : 'e2ee'); }
   catch { return null; }
-  return content.data.t === 'encrypted'
-    || openMcpServerCatalogContentV1({ mode: 'plain', material: null, content: content.data, admission: 'migration' }).status === 'opened'
-    ? content.data : null;
+  return isMcpServerCatalogStoredContentCompleteV1(content.data) ? content.data : null;
 }
 
 /** Reseal complete original JSON only; the ordinary writer below remains strict. */
@@ -190,6 +219,7 @@ export function sealMcpServerCatalogMigrationContentV1(input: Readonly<{
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
     converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, material: input.material, payload,
       randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
     }) };
@@ -209,12 +239,12 @@ export function sealMcpServerCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: catalog };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: catalog, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 
-export function listMcpServerCatalogSavedSecretRefsV1(catalog: McpServerCatalogV1): readonly Readonly<{ path: string; secretId: string }>[] {
-  const refs: Array<{ path: string; secretId: string }> = [];
+function collectServerEntrySavedSecretRefsV1(entry: McpServerCatalogEntryV1, index: number,
+  refs: Array<{ path: string; secretId: string }> = []): Array<{ path: string; secretId: string }> {
   const visitRef = (value: ValueRefV1, path: string) => {
     for (const ref of listValueRefSavedSecretRefsV1(value)) refs.push({
       path: ref.path ? `${path}.${ref.path}` : path, secretId: ref.secretId,
@@ -225,14 +255,18 @@ export function listMcpServerCatalogSavedSecretRefsV1(catalog: McpServerCatalogV
       visitRef(value, appendSavedSecretReferencePathV1(path, key));
     }
   };
-  catalog.servers.forEach((entry, index) => {
-    visit(entry.env, `servers[${index}].env`); visit(entry.remote?.headers, `servers[${index}].remote.headers`);
-    if (entry.remote?.urlTemplate) visitRef(entry.remote.urlTemplate, `servers[${index}].remote.urlTemplate`);
-    entry.configOverrides?.forEach((override, overrideIndex) => {
-      visit(override.envPatch, `servers[${index}].configOverrides[${overrideIndex}].envPatch`);
-      visit(override.remote?.headersPatch, `servers[${index}].configOverrides[${overrideIndex}].remote.headersPatch`);
-    });
+  visit(entry.env, `servers[${index}].env`); visit(entry.remote?.headers, `servers[${index}].remote.headers`);
+  if (entry.remote?.urlTemplate) visitRef(entry.remote.urlTemplate, `servers[${index}].remote.urlTemplate`);
+  entry.configOverrides?.forEach((override, overrideIndex) => {
+    visit(override.envPatch, `servers[${index}].configOverrides[${overrideIndex}].envPatch`);
+    visit(override.remote?.headersPatch, `servers[${index}].configOverrides[${overrideIndex}].remote.headersPatch`);
   });
+  return refs;
+}
+
+export function listMcpServerCatalogSavedSecretRefsV1(catalog: McpServerCatalogV1): readonly Readonly<{ path: string; secretId: string }>[] {
+  const refs: Array<{ path: string; secretId: string }> = [];
+  catalog.servers.forEach((entry, index) => { collectServerEntrySavedSecretRefsV1(entry, index, refs); });
   return refs;
 }
 

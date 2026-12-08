@@ -43,8 +43,6 @@ function createRecording(): BrowserRecordingSessionV1 {
     retentionClass: 'preSend',
     redactionLevel: 'metadataOnly',
     policyState: 'allowed',
-    maxDurationMs: 30_000,
-    maxBytes: 16_000_000,
     actionChapters: [],
     relatedReferences: [],
   };
@@ -54,7 +52,7 @@ describe('browser recording stream-frame adapter', () => {
   it.each(['producer', 'encoder'] as const)('refuses a failed %s drain and suppresses late human-view frames while held', async (failure) => {
     const [{ createMachineLiveStreamCaptureRegistry }, { createBrowserRecordingStreamFrameCaptureAdapter }] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const control = createSurfaceInputControl();
     const encodedFrames: Buffer[] = [];
@@ -92,13 +90,14 @@ describe('browser recording stream-frame adapter', () => {
     expect(Buffer.concat(encodedFrames).toString()).toBe('safe-frame');
   });
 
-  it('captures machine-live-stream image frames through an encoder boundary', async () => {
+  it.each([3_000, 168_000])(
+    'stores stream evidence until Stop at %s', async stoppedAtMs => {
     const [
       { createMachineLiveStreamCaptureRegistry },
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-stream-recording-'));
 
@@ -130,6 +129,7 @@ describe('browser recording stream-frame adapter', () => {
         },
       });
 
+      let nowMs = 3_000;
       const adapter = createBrowserRecordingStreamFrameCaptureAdapter({
         captureRegistry: registry,
         encoderFactory: async () => ({
@@ -151,11 +151,12 @@ describe('browser recording stream-frame adapter', () => {
           },
           discard: vi.fn(async () => {}),
         }),
-        nowMs: () => 3_000,
+        nowMs: () => nowMs,
       });
 
+      const recording = createRecording();
       const start = await adapter.start({
-        recording: createRecording(),
+        recording,
         captureSource: {
           kind: 'machineLiveStream',
           streamFamily: 'simulator.preview',
@@ -164,18 +165,19 @@ describe('browser recording stream-frame adapter', () => {
       });
 
       expect(start).toEqual({ status: 'started' });
+      nowMs = stoppedAtMs;
 
       const artifact = await adapter.stop({
         recordingId: 'recording_1',
-        recording: createRecording(),
+        recording,
       });
 
       expect(stopSource).toHaveBeenCalledTimes(1);
       expect(artifact).toMatchObject({
-        durationMs: 2_000,
+        durationMs: stoppedAtMs - 1_000,
         byteSize: 'first-framesecond-frame'.length,
         frameCount: 2,
-        fps: 1,
+        fps: 2 / ((stoppedAtMs - 1_000) / 1000),
         mimeType: 'video/webm',
         source: {
           kind: 'local-file',
@@ -195,7 +197,7 @@ describe('browser recording stream-frame adapter', () => {
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const discard = vi.fn(async () => {});
     const adapter = createBrowserRecordingStreamFrameCaptureAdapter({
@@ -231,7 +233,7 @@ describe('browser recording stream-frame adapter', () => {
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const registry = createMachineLiveStreamCaptureRegistry();
     const sourceStart = vi.fn(async () => ({ ok: true as const, session: { stop: vi.fn(async () => {}) } }));
@@ -284,7 +286,7 @@ describe('browser recording stream-frame adapter', () => {
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const registry = createMachineLiveStreamCaptureRegistry();
     registry.register({
@@ -344,7 +346,7 @@ describe('browser recording stream-frame adapter', () => {
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const registry = createMachineLiveStreamCaptureRegistry();
     registry.register({
@@ -412,7 +414,7 @@ describe('browser recording stream-frame adapter', () => {
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const registry = createMachineLiveStreamCaptureRegistry();
     registry.register({
@@ -435,7 +437,7 @@ describe('browser recording stream-frame adapter', () => {
         }),
       },
     });
-    const encoderDiscard = vi.fn(async () => {});
+    const encoderDiscard = vi.fn(async () => { throw new Error('cleanup failed'); });
     const adapter = createBrowserRecordingStreamFrameCaptureAdapter({
       captureRegistry: registry,
       encoderFactory: async () => ({
@@ -473,7 +475,7 @@ describe('browser recording stream-frame adapter', () => {
       { createBrowserRecordingStreamFrameCaptureAdapter },
     ] = await Promise.all([
       import('../../../peer/mediation/stream/captureRegistry'),
-      import('./stream'),
+      import('../../../recording/stream'),
     ]);
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-stream-recording-discard-'));
 

@@ -13,10 +13,11 @@ import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRout
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { auth } from '@/app/auth/auth';
 import { accessKeyHandler } from '@/app/api/socket/accessKeyHandler';
-import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { dispatchMachineAccessLossCustody, recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
 import { eventRouter } from '@/app/events/connectionEventRouter';
-import { resolveMachineEnvironment } from '@/app/machines/managed/machineEnvironment';
+import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { resolveMachineSetup } from '@/app/machines/managed/machineSetup';
 import { prepareManagedPolicy } from '@/app/machines/managed/managedMutations';
 
 /** Pause only the Prisma transport after a real statement; all domain owners and SQL run unchanged. */
@@ -117,13 +118,37 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         } finally { await db.machine.delete({ where: { id: machine.id } }); await db.account.delete({ where: { id: owner.id } }); }
     });
 
+    it('admits a shared Machine from one read snapshot and observes a withdrawn grant on the next request', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
+            accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        try {
+            const read = () => resolveMachineAdmission({ actorAccountId: recipient.id, machineId: machine.id, requiredRole: 'use' });
+            const { result, observed } = await acrossCommit({ model: 'machine', method: 'findMany', read,
+                write: tx => tx.machineGrant.delete({ where: { id: grant.id } }) });
+            expect(result).toMatchObject({ kind: 'admitted', role: 'use', custodianAccountId: owner.id });
+            expect(observed).toEqual({ locks: 0, readOnly: 'on' });
+            expect(await read()).toEqual({ kind: 'denied', code: 'access_denied' });
+        } finally {
+            await db.machine.delete({ where: { id: machine.id } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, recipient.id] } } });
+        }
+    });
+
     it('keeps Machine census content and recipient binding coherent without predicate locks', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const afterBinding = createSignedAccountContentBinding();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'before', daemonState: 'opaque', installationId: randomUUID(),
-            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32), recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })) } });
-        await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32), recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })) } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
         try {
             await withAuthenticatedTestApp(machinesRoutes, async (app: FastifyInstance) => {
                 const read = () => app.inject({ method: 'GET', url: `/v1/machines/${machine.id}/data-key-envelopes`, headers: headers(owner.id) });
@@ -185,8 +210,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
         await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'before' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const socket = Object.assign(createFakeSocket({ data: { clientType: 'user-scoped' } }), { handshake: { auth: { token } }, disconnect: vi.fn() });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped', userId: owner.id,
+            authTokenKind: 'account' } }), { handshake: { auth: { token } }, disconnect: vi.fn() });
         const transport = socket as unknown as Socket;
         accessKeyHandler(owner.id, transport, { connectionType: 'user-scoped', socket: transport, userId: owner.id });
         const read = async () => {
@@ -199,7 +225,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 await tx.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
                 await tx.accessKey.update({ where: { accountId_machineId_sessionId: { accountId: owner.id, machineId: machine.id, sessionId: session.id } }, data: { data: 'after' } });
             } });
-            expect(captured.result).toMatchObject({ ok: true, accessKey: { data: 'before' } });
+            expect(captured.result, JSON.stringify({ connected: socket.connected, userId: socket.data?.userId }))
+                .toMatchObject({ ok: true, accessKey: { data: 'before' } });
             expect(await read()).toMatchObject({ ok: false });
             expect(captured.observed).toEqual({ locks: 0, readOnly: 'on' });
         } finally {
@@ -221,14 +248,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const read = () => dispatchMachineAccessLossCustody({ machineId: machine.id, subjectAccountId: subject.id,
             expectedCustodianAccountId: owner.id, expectedInstallationId: machine.installationId! });
         try {
-            const captured = await acrossCommit({ model: 'machine', method: 'findUnique', read, write: async tx => {
-                await tx.machineAccountGrant.create({ data: { machineId: machine.id, accountId: subject.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            const captured = await acrossCommit({ model: 'machine', method: 'findMany', read, write: async tx => {
+                await tx.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: subject.id, accessLevel: 'view', createdByAccountId: owner.id } });
                 await tx.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } });
             } });
             expect(captured.result).toEqual({ kind: 'settled' });
             expect(forward.mock.calls[0]?.[0]).toMatchObject({ machineAdmission: { installationId: machine.installationId } });
             forward.mockClear();
-            expect(await read()).toEqual({ kind: 'settled' });
+            expect(await read()).toEqual({ kind: 'incomplete', reason: 'installation_mismatch' });
             expect(forward).not.toHaveBeenCalled();
             expect(captured.observed).toEqual({ locks: 0, readOnly: 'on' });
         } finally {
@@ -244,20 +271,26 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID() } });
         const launch = { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id, name: 'Preset', launch,
-            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, environment: { setupScript: 'preset' } } });
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, setup: { scripts: [{ body: 'preset' }] } } });
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId!, admittedActionRequestId: randomUUID(), admittedInput: {},
             presetId: preset.id, presetRevision: preset.revision, launch, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             allocation: 'bound', enrolledMachineId: guest.id, resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: 'native' } },
-            environmentSetup: { environment: { setupScript: 'before' }, state: 'pending' } } });
-        const read = () => resolveMachineEnvironment({ actorAccountId: owner.id, custodianAccountId: owner.id, creationManagedId: row.id,
-            input: { homeId, machineId: guest.id, presetId: preset.id, presetRevision: preset.revision } });
+            machineSetup: { setup: { scripts: [{ body: 'before' }] }, state: 'pending' } } });
+        const read = () => resolveMachineSetup({ actorAccountId: owner.id, custodianAccountId: owner.id, creationManagedId: row.id,
+            input: { homeId, machineId: guest.id, sources: [
+                { kind: 'accountPreset', presetId: preset.id, presetRevision: preset.revision, setup: { scripts: [{ body: 'before' }] } },
+                { kind: 'direct', setup: {} },
+            ] } });
         try {
             const captured = await acrossCommit({ model: 'machine', method: 'findUnique', read, write: async tx => {
-                await tx.managedMachine.update({ where: { id: row.id }, data: { environmentSetup: { environment: { setupScript: 'after' }, state: 'pending' } } });
+                await tx.managedMachine.update({ where: { id: row.id }, data: { machineSetup: { setup: { scripts: [{ body: 'after' }] }, state: 'pending' } } });
                 await tx.account.update({ where: { id: owner.id }, data: { status: 'disabled' } });
             } });
-            expect(captured.result).toEqual({ environment: { setupScript: 'before' }, managedId: row.id });
+            expect(captured.result).toEqual({ sources: [
+                { kind: 'accountPreset', presetId: preset.id, presetRevision: preset.revision, setup: { scripts: [{ body: 'before' }] } },
+                { kind: 'direct', setup: {} },
+            ], creation: { managedId: row.id, preset: { id: preset.id, revision: preset.revision } } });
             await expect(read()).rejects.toMatchObject({ code: 'permission_denied' });
             expect(captured.observed).toEqual({ locks: 0, readOnly: 'on' });
         } finally {

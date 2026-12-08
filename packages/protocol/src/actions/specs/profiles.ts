@@ -1,3 +1,4 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { LaunchProfilePublishInputV1Schema, LaunchProfilePublishOutputV1Schema } from '../../launchProfiles/publishLaunchProfile.js';
 import {
   PROFILE_ACTION_INPUT_SCHEMAS_V1 as inputs, PROFILE_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
@@ -5,7 +6,7 @@ import {
 } from '../../profiles/profileActionsV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 const ProfileSaveCliInput = lazyZodSchema(() => z.strictObject({
@@ -38,9 +39,10 @@ type ProfileActionSpec<TId extends ProfileActionIdV1> = PreNormalizedActionSpec 
 }>;
 
 function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; placement?: 'account' | 'machine' | 'client';
+  danger?: boolean; read?: boolean; placement?: 'account' | 'machine' | 'client'; voice?: boolean;
 }>): ProfileActionSpec<TId> {
   const client = options.placement === 'client';
+  const toolName = id.replaceAll('.', '_');
   return {
     id, approval: { result: 'required' }, title, safety: options.danger ? 'danger' as const : 'safe' as const,
     ...(id === 'launch_profiles.delete' || id === 'launch_profiles.legacy.convert' || id === 'launch_profiles.legacy.resolve_conflict'
@@ -48,8 +50,10 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
     sideEffectClass: options.read ? 'read' as const : 'write' as const,
     requiredAuthority: 'account_automation' as const,
     executionPlacement: options.placement ?? 'account', placements: [],
-    surfaces: { ui: true, cli: !client, agent: true, mcp: !client, voice: false, rpc: !client },
-    ...(!client ? { bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') } } : {}),
+    surfaces: { ui: true, cli: !client, agent: true, mcp: !client, voice: options.voice ?? false, rpc: !client },
+    ...(!client ? {
+      bindings: { rpcMethod: id, mcpToolName: toolName, ...(options.voice ? { voiceClientToolName: toolName } : {}) },
+    } : {}),
     inputSchema: inputs[id], outputSchema: outputs[id],
     projectObservationInput: projectProfileObservation, projectObservationOutput: projectProfileObservation,
     // Profile content is private: the authenticated approval reviews the exact saved definition,
@@ -66,11 +70,12 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
   } satisfies ProfileActionSpec<TId>;
 }
 
-export const PROFILE_ACTION_SPECS_V1 = [
+function createProfileActionSpecsV1() {
+  return [
   profileSpec('launch_profiles.read', 'Read launch profile',
-    'See one launch profile and what it sets for the sessions it starts.', { read: true }),
+    'See one launch profile and what it sets for the sessions it starts.', { read: true, voice: true }),
   profileSpec('launch_profiles.search', 'Search launch profiles',
-    'Find launch profiles by name.', { read: true }),
+    'Find launch profiles by name.', { read: true, voice: true }),
   profileSpec('launch_profiles.select', 'Select launch profile',
     'Choose the launch profile new sessions start with.', {}),
   profileSpec('launch_profiles.create', 'Create launch profile',
@@ -100,9 +105,13 @@ export const PROFILE_ACTION_SPECS_V1 = [
   profileSpec('launch_profiles.draft.discard', 'Discard launch profile draft',
     'Throw away unsaved changes to a launch profile.', { placement: 'client' }),
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const PROFILE_ACTION_SPECS_V1: ReturnType<typeof createProfileActionSpecsV1> = lazyActionSpecArray(createProfileActionSpecsV1);
 
 
-export const PROFILE_PUBLICATION_ACTION_SPECS = Object.freeze([
+function createProfilePublicationActionSpecs() {
+  return Object.freeze([
   {
     id: 'launch_profiles.publish', executionPlacement: 'account', approval: {result: 'required'}, title: 'Publish launch profile', safety: 'danger',
     placements: [], bindings: { rpcMethod: 'launch_profiles.publish', mcpToolName: 'launch_profiles_publish' },
@@ -115,4 +124,7 @@ export const PROFILE_PUBLICATION_ACTION_SPECS = Object.freeze([
     cli: { acceptsServerId: true, commands: [{ path: ['launch_profiles', 'publish'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const PROFILE_PUBLICATION_ACTION_SPECS: ReturnType<typeof createProfilePublicationActionSpecs> = lazyActionSpecArray(createProfilePublicationActionSpecs);
 

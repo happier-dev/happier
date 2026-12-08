@@ -88,6 +88,11 @@ export const GENERATED_SESSION_PRESENTATION_COMPAT_V1 = Object.freeze([
     vendorResumeIdField: 'kiroSessionId',
   }),
   Object.freeze({
+    agentId: 'muse',
+    flavorAliases: Object.freeze(['muse']),
+    vendorResumeIdField: null,
+  }),
+  Object.freeze({
     agentId: 'ohMyPi',
     flavorAliases: Object.freeze(['ohMyPi', 'oh-my-pi', 'omp']),
     vendorResumeIdField: 'ohMyPiSessionId',
@@ -115,6 +120,16 @@ export const GENERATED_SESSION_PRESENTATION_COMPAT_V1 = Object.freeze([
   Object.freeze({
     agentId: 'deepsec',
     flavorAliases: Object.freeze(['deepsec']),
+    vendorResumeIdField: null,
+  }),
+  Object.freeze({
+    agentId: 'roborev',
+    flavorAliases: Object.freeze(['roborev']),
+    vendorResumeIdField: null,
+  }),
+  Object.freeze({
+    agentId: 'clawpatch',
+    flavorAliases: Object.freeze(['clawpatch']),
     vendorResumeIdField: null,
   }),
 ] as const);

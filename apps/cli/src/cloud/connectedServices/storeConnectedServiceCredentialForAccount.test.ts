@@ -1,10 +1,13 @@
 import axios from 'axios';
 import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildConnectedServiceCredentialRecord, FeaturesResponseSchema,
   openConnectedServiceCredentialCiphertext, SealedConnectedServiceCredentialV1Schema,
 } from '@happier-dev/protocol';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ApiClient } from '@/api/api';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -33,6 +36,8 @@ function credentials(): StoredCredentials {
 }
 type Options = Readonly<{
   mode?: 'plain' | 'e2ee'; features?: unknown; featureStatus?: number;
+  accountScopedWriteV2At?: number;
+  currentnessStatus?: number;
   credential?: unknown; credentialStatus?: number; mutation?: unknown;
 }>;
 type Write = Readonly<{ path: string; body: unknown }>;
@@ -40,20 +45,33 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** Actual client codecs and storage admission; only the exact Home HTTP boundary is replaced. */
 async function withHome<T>(options: Options, run: (fixture: Readonly<{
-  api: ApiClient; writes: Write[]; reads: string[];
+  api: ApiClient; auth: StoredCredentials; writes: Write[]; reads: string[];
   publishFeatures(value: unknown): void; publishCredential(value: unknown): void;
-}>) => Promise<T>, auth: StoredCredentials = credentials()): Promise<T> {
+}>) => Promise<T>, auth: StoredCredentials = options.mode === 'plain' ? { token: 'happy-token', encryption: null } : credentials()): Promise<T> {
   resetServerFeaturesClientForTests();
   const app = fastify();
   const writes: Write[] = [];
   const reads: string[] = [];
   let features: unknown = options.features ?? currentFeatures;
   let stored = options.credential;
+  const material = auth.encryption;
+  const contentKeyFingerprint = material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
+      ...(material.type === 'dataKey' ? { dataKeyPublicKey: material.publicKey } : {}) }).contentPublicKeyFingerprint,
+  ) : null;
   app.addHook('onRequest', async (request) => {
     if (!request.url.startsWith('/v1/features')) expect(request.headers.authorization).toBe(`Bearer ${auth.token}`);
     if (request.method === 'GET') reads.push(request.url);
   });
   app.get('/v1/account/encryption', async () => ({ mode: options.mode ?? 'e2ee', updatedAt: 1 }));
+  app.get('/v1/account/encryption/currentness', async (_request, reply) => {
+    if (options.currentnessStatus) return reply.code(options.currentnessStatus).send({ error: 'not-found' });
+    return {
+      mode: options.mode ?? 'e2ee', version: 1, updatedAt: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint,
+      ...(options.accountScopedWriteV2At === undefined ? {} : { accountScopedWriteV2At: options.accountScopedWriteV2At }),
+    };
+  });
   app.get('/v1/features', async (_request, reply) => reply.code(options.featureStatus ?? 200).send(features));
   // The current server retains guarded scalar bridges alongside qualified V4;
   // connectRoutes and its real SQLite compatibility suite establish these paths.
@@ -81,7 +99,7 @@ async function withHome<T>(options: Options, run: (fixture: Readonly<{
     return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
   });
   try {
-    return await run({ api: await ApiClient.create(auth), writes, reads,
+    return await run({ api: await ApiClient.create(auth), auth, writes, reads,
       publishFeatures(value) { features = value; }, publishCredential(value) { stored = value; } });
   } finally { restore(); resetServerFeaturesClientForTests(); await app.close(); }
 }
@@ -95,7 +113,7 @@ function sealedBody(write: Write | undefined) {
 describe('storeConnectedServiceCredentialForAccount', () => {
   it('does not overwrite an unsupported authoritative plaintext credential', async () => {
     await withHome({ mode: 'plain', credentialStatus: 409, credential: { error: 'connect_credential_unsupported_format' } }, async (fixture) => {
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record('replacement') }))
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record('replacement') }))
         .rejects.toMatchObject({ name: 'ConnectedServiceCredentialUnsupportedFormatError', serviceId: 'github', profileId: 'work' });
       expect(fixture.writes).toEqual([]);
     });
@@ -123,7 +141,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
   });
   it('rejects a mutation response that omits the committed revision', async () => {
     await withHome({ mode: 'plain', mutation: { success: true } }, async (fixture) => {
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() }))
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() }))
         .rejects.toMatchObject({ code: 'connected_service_credential_revision_required' });
       expect(fixture.writes).toHaveLength(1);
     });
@@ -132,7 +150,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
     await withHome({ mode: 'plain', features: direction === 'current-to-old' ? currentFeatures : releasedFeatures }, async (fixture) => {
       await fixture.api.getServerFeaturesSnapshot({ refresh: true });
       fixture.publishFeatures(direction === 'current-to-old' ? releasedFeatures : currentFeatures);
-      const store = storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record(),
+      const store = storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record(),
         serverContract: direction === 'current-to-old' ? exactOldContract : currentContract });
       if (direction === 'current-to-old') {
         await expect(store).rejects.toThrow('server credential mutation contract is indeterminate');
@@ -147,14 +165,32 @@ describe('storeConnectedServiceCredentialForAccount', () => {
     await withHome({ mode: 'plain', features: FeaturesResponseSchema.parse({ ...currentFeatures, capabilities: {
       ...currentFeatures.capabilities, session: { runtimeActivity: { protocolVersion: 3 }, pendingInput: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 2 } },
     } }) }, async (fixture) => {
-      await storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() });
+      await storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() });
       expect(fixture.writes[0]?.body).toMatchObject({ expectedCredentialRevision: null });
     });
   });
   it.each(['ready-without-qualified-contract', 'discovery-unavailable'] as const)('fails closed before writing for %s', async (condition) => {
     await withHome({ mode: 'plain', features: releasedFeatures, ...(condition === 'discovery-unavailable' ? { featureStatus: 503 } : {}) }, async (fixture) => {
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() }))
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() }))
         .rejects.toThrow('server credential mutation contract is indeterminate');
+      expect(fixture.writes).toEqual([]);
+    });
+  });
+  it('seals current Account credentials after the published write-policy switch', async () => {
+    await withHome({ accountScopedWriteV2At: 940 }, async (fixture) => {
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record(),
+        randomBytes: (length) => new Uint8Array(length).fill(4) })).resolves.toEqual({
+        revisionSemantics: 'revisioned', credentialRevision: revision,
+      });
+      const { sealed } = sealedBody(fixture.writes[0]);
+      expect(sealed).toMatchObject({ format: 'account_scoped_v2', ciphertext: expect.stringMatching(/^pqc2:/) });
+    });
+  });
+  it('refuses a credential write when a current Home cannot admit its Account write policy', async () => {
+    await withHome({ currentnessStatus: 404 }, async (fixture) => {
+      await expect(storeConnectedServiceCredentialForAccount({
+        api: fixture.api, credentials: fixture.auth, record: record(),
+      })).rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
       expect(fixture.writes).toEqual([]);
     });
   });
@@ -167,7 +203,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
         if (first) { first = false; throw new Error('connection closed after request'); }
         return response;
       });
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record(),
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record(),
         randomBytes: (length) => new Uint8Array(length).fill(4) })).resolves.toEqual({ revisionSemantics: 'revisioned', credentialRevision: revision });
       expect(fixture.writes).toHaveLength(2);
       expect(fixture.writes[0]).toEqual(fixture.writes[1]);
@@ -177,7 +213,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
   });
   it('seals the released token discriminator with real data-key Account crypto', async () => {
     const machineKey = new Uint8Array(32).fill(8);
-    const auth: StoredCredentials = { token: 'happy-token', encryption: { type: 'dataKey', publicKey: new Uint8Array(32).fill(7), machineKey } };
+    const auth: StoredCredentials = { token: 'happy-token', encryption: { type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey } };
     await withHome({}, async (fixture) => {
       await storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: auth, record: record(), randomBytes: (length) => new Uint8Array(length).fill(4) });
       expect(openConnectedServiceCredentialCiphertext({ material: { type: 'dataKey', machineKey }, ciphertext: sealedBody(fixture.writes[0]).sealed.ciphertext })?.value)
@@ -193,7 +229,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
         return await get(...args);
       });
       const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('connection closed after request'));
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() }))
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() }))
         .rejects.toThrow('Failed to register connected service credential: connection closed after request');
       expect(post).toHaveBeenCalledTimes(1);
       expect(fixture.writes).toEqual([]);
@@ -207,7 +243,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
         fixture.publishCredential({ ...sealedBody(fixture.writes[0]), ...(hasRevision ? { credentialRevision: revision } : {}) });
         throw new Error('connection closed after commit');
       });
-      const store = storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() });
+      const store = storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() });
       if (hasRevision) await expect(store).resolves.toEqual({ revisionSemantics: 'revisioned', credentialRevision: revision });
       else await expect(store).rejects.toMatchObject({ code: 'connected_service_credential_revision_required' });
       expect(fixture.writes).toHaveLength(1);
@@ -217,7 +253,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
     const stored = mode === 'plain' ? { content: { t: 'plain', v: { ...record('previous'), oauth: null } } }
       : { sealed: { format: 'account_scoped_v1', ciphertext: 'old-ciphertext' }, metadata: { kind: 'token' } };
     await withHome({ mode, credential: stored }, async (fixture) => {
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() }))
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() }))
         .rejects.toMatchObject({ code: 'connected_service_credential_legacy_unfenced_mutation_unsupported' });
       expect(fixture.writes).toEqual([]);
       expect(fixture.reads).not.toContain('/v1/features');
@@ -232,7 +268,7 @@ describe('storeConnectedServiceCredentialForAccount', () => {
         fixture.publishCredential({ credentialRevision: nextRevision, sealed: { format: 'account_scoped_v1', ciphertext: 'other' }, metadata: { kind: 'token' } });
         throw new Error('connection closed while another writer committed');
       });
-      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: credentials(), record: record() }))
+      await expect(storeConnectedServiceCredentialForAccount({ api: fixture.api, credentials: fixture.auth, record: record() }))
         .rejects.toMatchObject({ name: 'ConnectedServiceCredentialStorageSupersededError', reason: 'revision_mismatch', credentialRevision: nextRevision });
       expect(fixture.writes).toHaveLength(1);
     });

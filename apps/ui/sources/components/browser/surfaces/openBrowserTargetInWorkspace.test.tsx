@@ -1,3 +1,5 @@
+import { browserRecentsState } from '@/sync/domains/state/browserRecentsUiState';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type {
     BrowserTargetPolicyDecisionV1,
     BrowserViewTargetV1,
@@ -9,15 +11,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isDeepStrictEqual } from 'node:util';
 import { createBrowserWorkspaceOpeningFixture } from '@/dev/testkit/fixtures/browserWorkspaceOpening';
 import { ActionsSettingsV1Schema, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+
 import { clearBrowserRuntimeControlRegistryForTests } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actions/runtimeActionExecutor';
+import { createLocalServicesRuntimeActionExecutor } from '@/sync/domains/local/services/actions/runtimeActionExecutor';
+import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 
 // The OS-tab handoff is a genuine platform boundary (`window.open` / `Linking.openURL`); the
 // selection and fulfilment logic beneath it stays real.
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openExternalUrlMock }));
-const machineRpcMock = vi.hoisted(() => vi.fn());
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpcMock }));
+// The admitted Machine Action transport is the external boundary; registration and Browser opening stay real.
+const executeOnMachine = vi.fn<RuntimeActionExecute>();
 
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import { resolveBrowserViewIdForTarget } from '@/sync/domains/browser/store';
@@ -32,6 +37,7 @@ import {
     mapLocalServiceLaunchTargetToBrowserTarget,
     resolveBrowserViewTargetOpen,
     resolveBrowserViewTargetOpenTab,
+    resolveBrowserTargetOpenOptions,
 } from './openBrowserTargetInWorkspace';
 import { readBrowserViewDetailsResource } from './browserSurfaceDetailsTabModel';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -70,8 +76,6 @@ const enabledBrowserDecision = {
 
 const disabledOpeningSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'browser.workspace.open': { enabled: false } } });
 const confirmOpeningSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'browser.workspace.open': { approvalRequiredSurfaces: ['ui'] } } });
-const requiresOpeningApproval = (id: Parameters<typeof isApprovalRequiredByActionsSettings>[0], context: Parameters<typeof isApprovalRequiredByActionsSettings>[2]) =>
-    isApprovalRequiredByActionsSettings(id, confirmOpeningSettings, context);
 
 const sessionBrowserProfile = {
     profileId: 'profile_session_1',
@@ -152,9 +156,44 @@ function readTabBrowserSessionId(tab: DetailsTab): string | undefined {
 }
 
 describe('openBrowserTargetInWorkspace', () => {
+    it.each(['own', 'other-account', 'foreign-session', 'unknown', 'person', 'host-default', 'retired', 'wrong-home'] as const)(
+        'resolves only an approved Agent\'s own Session address (%s)', async scenario => {
+        const details: DetailsTab[] = [];
+        const browser: DetailsTab[] = [];
+        const fixture = createBrowserWorkspaceOpeningFixture({ scope: 'sessionDetails', platform: 'web',
+            sessionAddress: { sessionId: 'session-a', isAvailable: () => true },
+            openDetailsTab: tab => { details.push(tab); },
+            openSessionBrowserTab: tab => { browser.push(tab); },
+        });
+        try {
+            if (scenario === 'retired') fixture.retire();
+            const input = { scopeId: scenario === 'foreign-session' ? 'session-b' : scenario === 'unknown' ? 'unknown-workspace' : 'session-a',
+                commandId: 'approved-session-address', target: localServicePreviewTarget };
+            const result = await createBrowserRuntimeActionExecutor({})({ actionId: 'browser.workspace.open', input,
+                context: { ...fixture.context, surface: 'ui', authority: 'present_user',
+                    serverId: scenario === 'wrong-home' ? 'other-home' : fixture.context.serverId,
+                    ...(scenario !== 'person' ? { approvedActionReplay: { origin: {
+                        surface: 'agent', accountId: scenario === 'other-account' ? 'other-account' : fixture.context.runtimeAccountId,
+                        caller: scenario === 'host-default' ? { kind: 'host' } : { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 },
+                        sessionId: 'session-a',
+                    } } } : {}),
+                } });
+            expect(result).toMatchObject(scenario === 'own' ? { status: 'dispatched', outcome: 'workspaceTab' }
+                : { ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_view_unavailable' });
+            expect(browser).toHaveLength(scenario === 'own' ? 1 : 0);
+            expect(details).toHaveLength(0);
+        } finally { fixture.dispose(); }
+    });
+
+    it('opens an already bound daemon stream without fabricating a local profile policy', () => {
+        const options = resolveBrowserTargetOpenOptions({ browserSessionId: 'daemon-session', platform: 'web',
+            target: { kind: 'streamedBrowser', targetId: 'source', streamId: 'source',
+                daemonView: { browserSessionId: 'daemon-session', viewId: 'daemon-view' } } });
+        expect(options).not.toHaveProperty('targetPolicyDecision');
+    });
     afterEach(() => {
         resetLocalServicePreviewStoreForTests();
-        machineRpcMock.mockReset();
+        executeOnMachine.mockReset();
         clearBrowserRuntimeControlRegistryForTests();
     });
     it('Action admission: disabling workspace opening prevents both a workspace tab and an OS tab', async () => {
@@ -179,25 +218,23 @@ describe('openBrowserTargetInWorkspace', () => {
         const openDetailsTab = vi.fn();
         for (const platform of ['web', 'desktop'] as const) {
             let stored: ApprovalRequest | null = null;
-            const { open, executor, context, dispose } = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails',
+            const { executor, context, dispose } = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails',
                 platform, browserFeatureDecision: enabledBrowserDecision, desktopWebViewAvailability: unembeddableDesktopWebView }, {
-                isActionApprovalRequired: requiresOpeningApproval,
+                readActionsSettings: () => confirmOpeningSettings,
                 // Account-private approval Artifact storage is a system boundary. Its lifecycle,
                 // transition and replay remain the real Action executor's responsibility.
                 approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approval_1' }; },
                 approvalsGet: async () => stored,
                 approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
-                approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
             });
-            // UI retains the canonical durable approval flow; it must not open while pending.
-            expect(await open(externalTarget)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            // Automation creates a durable approval; the person's own UI press is already intent.
+            expect(await executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'agent_rejected', target: externalTarget },
+                { ...context, surface: 'agent', authority: 'account_automation' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
             expect(openDetailsTab).not.toHaveBeenCalled();
             expect(openExternalUrlMock).not.toHaveBeenCalled();
             expect(await executor.execute('approval.request.decide', { artifactId: 'approval_1', decision: 'reject' },
                 { ...context, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
-            expect(await executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'agent_rejected', target: externalTarget },
-                { ...context, surface: 'agent', authority: 'account_automation' }))
-                .toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+            expect(stored).toMatchObject({ status: 'rejected' });
             dispose();
         }
         expect(openDetailsTab).not.toHaveBeenCalled();
@@ -206,15 +243,23 @@ describe('openBrowserTargetInWorkspace', () => {
     it('Agent default Ask first admits the same deterministic target as UI without a mounted Browser view', async () => {
         const tabs: DetailsTab[] = [];
         const approvals: string[] = [];
+        let stored: ApprovalRequest | null = null;
         const { open, executor, context } = createBrowserWorkspaceOpeningFixture({ scope: 'sessionDetails', platform: 'web',
             openDetailsTab: tab => { tabs.push(tab); } }, {
-            approvalsCreate: async ({ request }) => { approvals.push(request.actionId); return { artifactId: 'approval_1' }; },
-            approvalsWaitForDecision: async ({ request }) => ({ decision: 'approve', decisionAuthority: 'present_user', request }),
+            // Account-private Artifact storage is the boundary; admission and replay remain real.
+            approvalsCreate: async ({ request }) => { stored = request; approvals.push(request.actionId); return { artifactId: 'approval_1' }; },
+            approvalsGet: async () => stored,
+            approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
         });
         expect(await open(localServicePreviewTarget)).toMatchObject({ ok: true });
         expect(await executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'agent_open',
             target: localServicePreviewTarget }, { ...context, surface: 'agent', authority: 'account_automation' }))
-            .toMatchObject({ ok: true, result: { commandId: 'agent_open', status: 'dispatched' } });
+            .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval_1' } });
+        expect(tabs).toHaveLength(1);
+        expect(await executor.execute('approval.request.decide', { artifactId: 'approval_1', decision: 'approve' },
+            { ...context, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        expect(stored).toMatchObject({ status: 'executed', execution: { ok: true,
+            result: { commandId: 'agent_open', status: 'dispatched' } } });
         expect(approvals).toEqual(['browser.workspace.open']);
         expect(tabs).toHaveLength(2);
         expect(tabs[1]).toEqual(tabs[0]);
@@ -283,7 +328,7 @@ describe('openBrowserTargetInWorkspace', () => {
                 .toMatchObject({ ok: true, result: { commandId: 'approved_profile_open', status: 'dispatched' } });
             expect(tabs).toHaveLength(1);
             expect(await executor.execute('browser.workspace.open', { ...input, commandId: 'profile_approval_replay' }, {
-                ...approvingContext, actionsSettings: confirmOpeningSettings,
+                ...approvingContext, surface: 'agent', authority: 'account_automation',
             })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
             expect(tabs).toHaveLength(1);
             expect(await executor.execute('approval.request.decide', {
@@ -305,45 +350,40 @@ describe('openBrowserTargetInWorkspace', () => {
         expect(await open(externalTarget)).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
         expect(openDetailsTab).not.toHaveBeenCalled();
     });
-    it('refuses oversized command correlation before effects and accepts the existing dispatch boundary', async () => {
+    it('accepts long command correlations at the dispatch boundary', async () => {
         const openDetailsTab = vi.fn();
         const { executor, context } = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails', platform: 'web' });
         const input = { scopeId: 'workspace_1', target: localServicePreviewTarget };
         expect(await executor.execute('browser.workspace.open', { ...input, commandId: 'x'.repeat(257) },
-            { ...context, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-        expect(openDetailsTab).not.toHaveBeenCalled();
-        expect(await executor.execute('browser.workspace.open', { ...input, commandId: 'x'.repeat(256) },
             { ...context, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
         expect(openDetailsTab).toHaveBeenCalledTimes(1);
     });
-    it('revalidates captured Home and workspace policy after an approval wait', async () => {
+    it('revalidates captured Home and workspace policy on deferred approval replay', async () => {
         openExternalUrlMock.mockClear();
         const openDetailsTab = vi.fn();
         for (const retiredHome of [false, true]) {
-            let approve!: () => void;
-            let waiting!: () => void;
-            const decision = new Promise<void>(resolve => { approve = resolve; });
-            const started = new Promise<void>(resolve => { waiting = resolve; });
+            let stored: ApprovalRequest | null = null;
             let allowExternalUrlBrowsing = true;
             const facts = { scope: 'sessionDetails' as const, platform: 'desktop' as const,
                 browserFeatureDecision: enabledBrowserDecision, desktopWebViewAvailability: unembeddableDesktopWebView };
             const { executor, context, retire, dispose } = createBrowserWorkspaceOpeningFixture({ ...facts, openDetailsTab,
                 readOpenFacts: () => ({ ...facts, allowExternalUrlBrowsing }) }, {
-                isActionApprovalRequired: requiresOpeningApproval,
-                approvalsCreate: async () => ({ artifactId: 'approval_1' }),
-                approvalsWaitForDecision: async ({ request }) => {
-                    waiting(); await decision; return { decision: 'approve', decisionAuthority: 'present_user', request };
-                },
+                readActionsSettings: () => confirmOpeningSettings,
+                // Account-private storage only; deferred decision/replay stays real.
+                approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approval_1' }; },
+                approvalsGet: async () => stored,
+                approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
             });
-            const result = executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'agent_wait', target: externalTarget },
-                { ...context, surface: 'agent', authority: 'account_automation' });
-            // Fail visibly if admission settles before reaching the approval port; never wait
-            // indefinitely on a fixture that did not enter the intended real approval path.
-            await Promise.race([started, Promise.resolve(result).then(value => { throw new Error(JSON.stringify(value)); })]);
-            if (retiredHome) retire(); else allowExternalUrlBrowsing = false;
-            approve();
-            expect(await result).toMatchObject({ ok: false });
-            dispose();
+            try {
+                expect(await executor.execute('browser.workspace.open', { scopeId: 'workspace_1', commandId: 'agent_wait', target: externalTarget },
+                    { ...context, surface: 'agent', authority: 'account_automation' }))
+                    .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                if (retiredHome) retire(); else allowExternalUrlBrowsing = false;
+                const decision = await executor.execute('approval.request.decide', { artifactId: 'approval_1', decision: 'approve' },
+                    { ...context, surface: 'ui', authority: 'present_user' });
+                if (retiredHome) expect(decision).toMatchObject({ ok: false });
+                else expect(stored).toMatchObject({ execution: { ok: false } });
+            } finally { dispose(); }
         }
         expect(openDetailsTab).not.toHaveBeenCalled();
         expect(openExternalUrlMock).not.toHaveBeenCalled();
@@ -359,8 +399,8 @@ describe('openBrowserTargetInWorkspace', () => {
             display: { title: 'Web', addressLabel: 'localhost:5173' }, originMode: 'host' };
         const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview.example.test/?previewToken=current',
             expiresAt: 61_000, diagnostics: [] };
-        machineRpcMock.mockImplementationOnce(async ({ payload }) => {
-            // Machine RPC is the network boundary; canonical UI mapping/parsing remain real.
+        executeOnMachine.mockImplementationOnce(async ({ input: payload }) => {
+            // The Machine Action transport is the boundary; UI mapping/parsing remain real.
             if (!isDeepStrictEqual(payload, { machineId: serviceTarget.machineId, serviceTarget })) {
                 throw new Error('local_service_preview_lifecycle_refused:preview_target_unresolved');
             }
@@ -368,12 +408,22 @@ describe('openBrowserTargetInWorkspace', () => {
                 generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } };
         });
         const opened: BrowserViewTargetV1[] = [];
-        const open = bindServicesOpenInBrowser({ onOpenTarget: target => { opened.push(target); }, platform: 'web', sessionId: 'viewing-session' });
+        const owner = createBrowserWorkspaceOpeningFixture({ scope: 'sessionDetails', platform: 'web', openDetailsTab: () => {} }, {
+            runtimeActionExecute: createLocalServicesRuntimeActionExecutor({ executeOnMachine, fallback: createBrowserRuntimeActionExecutor({}) }),
+        });
+        const accountLifetime = owner.open.runtimeAdapter.accountLifetime;
+        const deps = { onOpenTarget: (target: BrowserViewTargetV1) => { opened.push(target); }, platform: 'web' as const,
+            sessionId: 'viewing-session', accountLifetime,
+            actionExecute: (...args: Parameters<typeof owner.executor.execute>) => owner.executor.execute(args[0], args[1],
+                { ...args[2], ...owner.context }) };
+        const open = bindServicesOpenInBrowser(deps);
         expect(await open({ ...serviceTargetWithBrowserTarget, source: 'managed_service', id: 'service-row', sessionId: undefined,
             sourceClass: { kind: 'managed_service', managedServiceId: serviceTarget.managedServiceId }, workspaceId: serviceTarget.workspaceId,
             cwd: serviceTarget.cwd, declaration: serviceTarget.declaration, browserTarget: undefined, actions: ['open_preview'] }))
             .toEqual({ status: 'succeeded' });
         expect(opened).toEqual([browserTarget]);
+        expect(executeOnMachine.mock.calls[0]?.[0].context.serverId).toBe(accountLifetime?.scope.serverId);
+        owner.dispose();
     });
     it('resolves a target into BOTH a details-workspace tab AND a live content record (one identity)', () => {
         const resolved = resolveBrowserViewTargetOpen({
@@ -399,14 +449,12 @@ describe('openBrowserTargetInWorkspace', () => {
 
     it('opens the tab once with intent default and remembers the recent target', async () => {
         const openDetailsTab = vi.fn();
-        const remembered: BrowserViewTargetV1[] = [];
+        const recentKey = serverAccountScopeKeySuffix({ serverId: 'home_1', accountId: 'account_1' });
+        browserRecentsState.remove(recentKey);
         const { open: openBrowserViewTarget } = createBrowserWorkspaceOpeningFixture({
             openDetailsTab,
             scope: 'sessionDetails',
             platform: 'web',
-            onRememberRecentTarget: (target) => {
-                remembered.push(target);
-            },
         });
 
         await openBrowserViewTarget(localServicePreviewTarget);
@@ -416,7 +464,7 @@ describe('openBrowserTargetInWorkspace', () => {
         expect(tab.kind).toBe('browser-view');
         expect(readTabTarget(tab)).toEqual(localServicePreviewTarget);
         expect(options?.intent).toBe('default');
-        expect(remembered).toEqual([localServicePreviewTarget]);
+        expect(browserRecentsState.read(recentKey)?.map(entry => entry.target)).toEqual([localServicePreviewTarget]);
     });
 
     it('DV-OPEN-SEAM: the opened tab resource carries ONLY the deterministic inputs (target + identity), no state blob', async () => {
@@ -464,16 +512,74 @@ describe('openBrowserTargetInWorkspace', () => {
         } as LocalServiceLaunchTargetV1)).toBeNull();
     });
 
+    it('refuses a Service open while its admitted Account binding is unavailable', async () => {
+        const onOpenTarget = vi.fn();
+        const open = bindServicesOpenInBrowser({ onOpenTarget, platform: 'web', accountLifetime: null });
+        expect(await open({ ...serviceTargetWithBrowserTarget, source: 'registered_preview' }))
+            .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+        expect(executeOnMachine).not.toHaveBeenCalled();
+        expect(onOpenTarget).not.toHaveBeenCalled();
+    });
+
     it('refuses inventory registration without a projected inventory identity', async () => {
         const open = bindServicesOpenInBrowser({ onOpenTarget: vi.fn(), platform: 'web' });
         expect(await open({ ...serviceTargetWithBrowserTarget, sourceClass: undefined,
             browserTarget: undefined, actions: ['register_preview'] })).toEqual({ status: 'denied', reasonCode: 'browser_target_unavailable' });
-        expect(machineRpcMock).not.toHaveBeenCalled();
+        expect(executeOnMachine).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { enabled: false, sameMachine: true, rowsPresent: true },
+        { enabled: true, sameMachine: true, rowsPresent: true },
+        { enabled: true, sameMachine: false, rowsPresent: true },
+        { enabled: true, sameMachine: true, rowsPresent: false },
+    ])('admits port preview registration through the Action owner (enabled=$enabled, sameMachine=$sameMachine, rowsPresent=$rowsPresent)', async ({ enabled, sameMachine, rowsPresent }) => {
+        const resource = {
+            previewId: 'preview_123', sessionId: 'session_123', machineId: 'machine_123',
+            owner: { kind: 'session', id: 'session_123' }, target: { scheme: 'http', host: '127.0.0.1', port: 5173 },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Kitchen Sink', addressLabel: 'localhost:5173' },
+            originMode: 'host', browserTarget: localServicePreviewTarget,
+        } as const;
+        const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview-123.preview.test/',
+            expiresAt: 61_000, diagnostics: [] };
+        executeOnMachine.mockResolvedValueOnce({ protocolVersion: 1, status: 'created', preview,
+            snapshot: { v: 1, machineId: sameMachine ? resource.machineId : 'another-machine', generatedAt: 1_000, refreshState: 'idle',
+                resources: [resource], ...(rowsPresent ? { previews: [preview] } : {}), diagnostics: [] } });
+        const openDetailsTab = vi.fn();
+        const fixture = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails', platform: 'web' }, {
+            isActionEnabled: id => id !== 'localServices.preview.openOrCreate' || enabled,
+            runtimeActionExecute: createLocalServicesRuntimeActionExecutor({ executeOnMachine, fallback: createBrowserRuntimeActionExecutor({}) }),
+        });
+        const deps = { onOpenTarget: fixture.open, platform: 'web' as const,
+            actionExecute: (...args: Parameters<typeof fixture.executor.execute>) => fixture.executor.execute(args[0], args[1],
+                { ...args[2], ...fixture.context }) };
+        const open = bindServicesOpenInBrowser(deps);
+        const result = await open({ ...serviceTargetWithBrowserTarget, browserTarget: undefined,
+            actions: ['register_preview'], sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'svc_1' } });
+        if (enabled && sameMachine && rowsPresent) {
+            expect(result).toEqual({ status: 'succeeded' });
+            expect(executeOnMachine).toHaveBeenCalledTimes(1);
+            expect(readTabTarget(openDetailsTab.mock.calls[0][0])).toEqual(localServicePreviewTarget);
+        } else if (!enabled) {
+            expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            expect(executeOnMachine).not.toHaveBeenCalled();
+            expect(openDetailsTab).not.toHaveBeenCalled();
+        } else {
+            expect(result).toEqual({ status: 'denied', reasonCode: 'preview_registration_failed' });
+            expect(executeOnMachine).toHaveBeenCalledTimes(1);
+            expect(openDetailsTab).not.toHaveBeenCalled();
+        }
+        fixture.dispose();
     });
 
     it('registers a detected service through the server preview owner before opening its returned URL', async () => {
+        const openDetailsTab = vi.fn();
+        const fixture = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails', platform: 'web' }, {
+            runtimeActionExecute: createLocalServicesRuntimeActionExecutor({ executeOnMachine, fallback: createBrowserRuntimeActionExecutor({}) }),
+        });
+        const previewScope = { machineId: 'machine_123', serverId: fixture.context.serverId };
         // The loaded Browser/Services surface subscribes to this canonical store key.
-        const unsubscribe = subscribeLocalServicePreviewStore({ machineId: 'machine_123' }, () => {}, {
+        const unsubscribe = subscribeLocalServicePreviewStore(previewScope, () => {}, {
             snapshotClient: async () => ({ ok: true, snapshot: { generatedAt: 0, refreshState: 'idle', previews: [], diagnostics: [] } }),
         });
         await Promise.resolve();
@@ -485,37 +591,41 @@ describe('openBrowserTargetInWorkspace', () => {
             initialPath: { pathname: '/', search: '' }, display: { title: 'Kitchen Sink', addressLabel: 'localhost:5173' }, originMode: 'host', browserTarget: localServicePreviewTarget,
         } as const;
         const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview-123.preview.test/?previewToken=fresh', expiresAt: 61_000, diagnostics: [] };
-        machineRpcMock.mockResolvedValueOnce({ protocolVersion: 1, status: 'created', preview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
-        const openDetailsTab = vi.fn();
-        const { open } = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails', platform: 'web' });
-        const openInBrowser = bindServicesOpenInBrowser({ onOpenTarget: open, platform: 'web' });
+        executeOnMachine.mockResolvedValueOnce({ protocolVersion: 1, status: 'created', preview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
+        const deps = { onOpenTarget: fixture.open, platform: 'web' as const,
+            actionExecute: (...args: Parameters<typeof fixture.executor.execute>) => fixture.executor.execute(args[0], args[1],
+                { ...args[2], ...fixture.context }) };
+        const openInBrowser = bindServicesOpenInBrowser(deps);
         expect(await openInBrowser(target)).toEqual({ status: 'succeeded' });
-        expect(machineRpcMock).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine_123', payload: { machineId: 'machine_123', sessionId: 'session_123', inventoryEntryId: 'svc_1' } }));
+        expect(executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'localServices.preview.openOrCreate', input: { machineId: 'machine_123', sessionId: 'session_123', inventoryEntryId: 'svc_1' } }));
         const [tab] = openDetailsTab.mock.calls[0] as [DetailsTab];
         expect(readTabTarget(tab)).toEqual(localServicePreviewTarget);
-        expect(getLocalServicePreviewState({ machineId: 'machine_123' }).previewsById.get('preview_123')?.accessUrl).toBe(preview.accessUrl);
+        expect(getLocalServicePreviewState(previewScope).previewsById.get('preview_123')?.accessUrl).toBe(preview.accessUrl);
 
         // Reopening must ask the same owner for a new admission, never reuse the snapshot URL.
         const reopenedPreview = { ...preview, accessUrl: 'https://preview-123.preview.test/?previewToken=reopened' };
-        machineRpcMock.mockResolvedValueOnce({ protocolVersion: 1, status: 'existing', preview: reopenedPreview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 62_000, refreshState: 'idle', resources: [resource], previews: [reopenedPreview], diagnostics: [] } });
+        executeOnMachine.mockResolvedValueOnce({ protocolVersion: 1, status: 'existing', preview: reopenedPreview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 62_000, refreshState: 'idle', resources: [resource], previews: [reopenedPreview], diagnostics: [] } });
         const onOpenTarget = vi.fn();
-        const reopen = bindServicesOpenInBrowser({ onOpenTarget, platform: 'web' });
+        const reopen = bindServicesOpenInBrowser({ ...deps, onOpenTarget });
         expect(await reopen({ ...target, browserTarget: localServicePreviewTarget, actions: ['open_preview'] })).toEqual({ status: 'succeeded' });
         expect(onOpenTarget).toHaveBeenCalledWith(localServicePreviewTarget, { platform: 'web', currentUrl: reopenedPreview.accessUrl });
-        expect(getLocalServicePreviewState({ machineId: 'machine_123' }).previewsById.get('preview_123')?.accessUrl).toBe(reopenedPreview.accessUrl);
+        expect(getLocalServicePreviewState(previewScope).previewsById.get('preview_123')?.accessUrl).toBe(reopenedPreview.accessUrl);
 
         // The typed no-private-domain response preserves the existing Elsewhere + Share surface.
         const elsewherePreview = { ...preview, accessUrl: null, expiresAt: null, accessUnavailableReasonCode: 'preview_private_route_unavailable' };
-        machineRpcMock.mockResolvedValueOnce({ protocolVersion: 1, status: 'existing', preview: elsewherePreview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 63_000, refreshState: 'idle', resources: [resource], previews: [elsewherePreview], diagnostics: [] } });
+        executeOnMachine.mockResolvedValueOnce({ protocolVersion: 1, status: 'existing', preview: elsewherePreview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 63_000, refreshState: 'idle', resources: [resource], previews: [elsewherePreview], diagnostics: [] } });
         onOpenTarget.mockClear();
         expect(await reopen(target)).toEqual({ status: 'succeeded' });
         expect(onOpenTarget).toHaveBeenCalledWith(localServicePreviewTarget, { platform: 'web' });
-        expect(getLocalServicePreviewState({ machineId: 'machine_123' }).previewsById.get('preview_123')?.accessUnavailableReasonCode).toBe('preview_private_route_unavailable');
+        expect(getLocalServicePreviewState(previewScope).previewsById.get('preview_123')?.accessUnavailableReasonCode).toBe('preview_private_route_unavailable');
 
-        machineRpcMock.mockRejectedValueOnce(new Error('local_service_preview_lifecycle_refused:preview_registration_failed'));
+        executeOnMachine.mockResolvedValueOnce({ ok: false, errorCode: 'runtime_action_disabled',
+            error: 'runtime_action_disabled:localServices:local_services_preview_refused:preview_registration_failed' });
         onOpenTarget.mockClear();
-        expect(await reopen(target)).toEqual({ status: 'denied', reasonCode: 'preview_registration_failed' });
+        expect(await reopen(target)).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
+            error: 'runtime_action_disabled:localServices:local_services_preview_refused:preview_registration_failed' });
         expect(onOpenTarget).not.toHaveBeenCalled();
+        fixture.dispose();
         unsubscribe();
     });
 
@@ -544,7 +654,7 @@ describe('openBrowserTargetInWorkspace', () => {
 
     it('preserves a registered preview resource scope instead of the viewing session', async () => {
         for (const sessionId of ['session_123', undefined]) {
-            machineRpcMock.mockClear();
+            executeOnMachine.mockClear();
             const browserTarget = { ...localServicePreviewTarget, sessionId };
             const resource = {
                 previewId: browserTarget.targetId, machineId: browserTarget.machineId, sessionId,
@@ -552,16 +662,23 @@ describe('openBrowserTargetInWorkspace', () => {
                 initialPath: { pathname: '/', search: '' }, display: { title: 'Kitchen Sink', addressLabel: 'localhost:5173' }, originMode: 'host', browserTarget,
             };
             const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview-123.preview.test/?previewToken=fresh', expiresAt: 61_000, diagnostics: [] };
-            machineRpcMock.mockResolvedValueOnce({ protocolVersion: 1, status: 'existing', preview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
+            executeOnMachine.mockResolvedValueOnce({ protocolVersion: 1, status: 'existing', preview, snapshot: { v: 1, machineId: resource.machineId, generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
             const onOpenTarget = vi.fn();
-            const open = bindServicesOpenInBrowser({ onOpenTarget, platform: 'web', sessionId: 'viewing_session' });
+            const fixture = createBrowserWorkspaceOpeningFixture({ scope: 'sessionDetails', platform: 'web', openDetailsTab: () => {} }, {
+                runtimeActionExecute: createLocalServicesRuntimeActionExecutor({ executeOnMachine, fallback: createBrowserRuntimeActionExecutor({}) }),
+            });
+            const deps = { onOpenTarget, platform: 'web' as const, sessionId: 'viewing_session',
+                actionExecute: (...args: Parameters<typeof fixture.executor.execute>) => fixture.executor.execute(args[0], args[1],
+                    { ...args[2], ...fixture.context }) };
+            const open = bindServicesOpenInBrowser(deps);
             expect(await open({
                 ...serviceTargetWithBrowserTarget, source: 'registered_preview', browserTarget, sessionId,
             })).toEqual({ status: 'succeeded' });
-            expect(machineRpcMock).toHaveBeenCalledWith(expect.objectContaining({
-                payload: { machineId: 'machine_123', ...(sessionId ? { sessionId } : {}), launchTargetId: 'preview_123' },
+            expect(executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({
+                input: { machineId: 'machine_123', ...(sessionId ? { sessionId } : {}), launchTargetId: 'preview_123' },
             }));
             expect(onOpenTarget).toHaveBeenCalledWith(browserTarget, { platform: 'web', currentUrl: preview.accessUrl });
+            fixture.dispose();
         }
     });
 
@@ -659,7 +776,8 @@ describe('openBrowserTargetInWorkspace', () => {
     it('R-3: hands an allowed external URL to the system browser instead of opening a dead tab where the desktop host cannot embed it', async () => {
         openExternalUrlMock.mockClear();
         const openDetailsTab = vi.fn();
-        const remembered: BrowserViewTargetV1[] = [];
+        const recentKey = serverAccountScopeKeySuffix({ serverId: 'home_1', accountId: 'account_1' });
+        browserRecentsState.remove(recentKey);
         const { open: openBrowserViewTarget } = createBrowserWorkspaceOpeningFixture({
             openDetailsTab,
             scope: 'sessionDetails',
@@ -668,9 +786,6 @@ describe('openBrowserTargetInWorkspace', () => {
             browserProfile: sessionBrowserProfile,
             allowExternalUrlBrowsing: true,
             desktopWebViewAvailability: unembeddableDesktopWebView,
-            onRememberRecentTarget: (target) => {
-                remembered.push(target);
-            },
         });
 
         expect(await openBrowserViewTarget(externalTarget)).toMatchObject({ ok: true,
@@ -679,7 +794,7 @@ describe('openBrowserTargetInWorkspace', () => {
         expect(openExternalUrlMock).toHaveBeenCalledWith('https://example.com/');
         expect(openDetailsTab).not.toHaveBeenCalled();
         // An OS tab is not a workspace tab; it must not enter the recents rail as one.
-        expect(remembered).toEqual([]);
+        expect(browserRecentsState.read(recentKey)).toBeUndefined();
     });
 
     // The neighbouring case: a host that CAN embed still opens the in-app tab. Discriminates

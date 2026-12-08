@@ -7,12 +7,18 @@ import {
 } from './accessScopeRegistry';
 
 describe('PluginAccessScopeRegistry', () => {
-  it('ranks a contained canonical scope as narrower and everything else as changed', () => {
+  it('retains admitted absolute Machine roots', () => {
+    const registry = createDefaultPluginAccessScopeRegistry();
+    for (const location of [{ root: 'machine', pathPrefix: '/srv/work' }, { root: 'machine', pathPrefix: 'C:\\work' }]) {
+      const scope = { access: ['read'], locations: [location] };
+      expect(registry.scopesEqual('filesystem', scope, scope)).toBe(true);
+    }
+  });
+
+  it('treats a different canonical scope as changed in either direction', () => {
     const registry = createDefaultPluginAccessScopeRegistry();
 
-    // Dropping a method leaves the candidate inside the previously granted
-    // origin/method reach.
-    expect(registry.compare(
+    expect(registry.scopesEqual(
       'network',
       {
         targets: [{ kind: 'fixedOrigin', origin: 'https://api.example.test' }],
@@ -22,19 +28,16 @@ describe('PluginAccessScopeRegistry', () => {
         targets: [{ kind: 'fixedOrigin', origin: 'https://api.example.test' }],
         methods: ['GET', 'POST'],
       },
-    )).toEqual({ relation: 'narrower', reason: 'canonical_scope_contained' });
-    // `methods` is read as `undefined || includes(...)`, so omitting it reaches
-    // every method and can never be contained in a declared method set.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'network',
       { targets: [{ kind: 'fixedOrigin', origin: 'https://api.example.test' }] },
       {
         targets: [{ kind: 'fixedOrigin', origin: 'https://api.example.test' }],
         methods: ['GET'],
       },
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
-    // Adding an origin reaches somewhere the grant did not.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'network',
       {
         targets: [
@@ -47,37 +50,28 @@ describe('PluginAccessScopeRegistry', () => {
         targets: [{ kind: 'fixedOrigin', origin: 'https://api.example.test' }],
         methods: ['GET'],
       },
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
-    // An independently selectable host resource ranks the same way.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'sessions',
       { access: ['read'], machineIds: ['machine-a'] },
       { access: ['read', 'write'], machineIds: ['machine-a', 'machine-b'] },
-    )).toEqual({ relation: 'narrower', reason: 'canonical_scope_contained' });
-    // `machineIds` is read as `!machineIds || includes(...)`, so dropping the
-    // restriction widens the scope to every machine.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'sessions',
       { access: ['read'] },
       { access: ['read'], machineIds: ['machine-a'] },
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
-    // A structured location entry is ranked by set membership, so a deeper
-    // path prefix under an already-granted root stays conservatively changed.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'filesystem',
       { locations: [{ root: 'workspace', pathPrefix: 'src' }], access: ['read'] },
       { locations: [{ root: 'workspace' }], access: ['read'] },
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
-    // An unregistered capability stays conservative rather than comparing.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'secrets',
       { secretIds: ['token'], access: ['read'] },
       { secretIds: ['token', 'webhook'], access: ['read', 'write'] },
-    )).toEqual({ relation: 'changed', reason: 'unknown_capability' });
-    expect(registry.compare('future.capability', {}, {})).toEqual({
-      relation: 'changed',
-      reason: 'unknown_capability',
-    });
+    )).toBe(false);
+    expect(registry.scopesEqual('future.capability', {}, {})).toBe(false);
   });
 
   it('canonicalizes MCP server and discovery-source references as independent sets', () => {
@@ -86,7 +80,7 @@ describe('PluginAccessScopeRegistry', () => {
     const sharedDiscovery = { pluginId: 'other.plugin', localId: 'shared-discovery' } as const;
     const server = { pluginId: 'other.plugin', localId: 'shared-server' } as const;
 
-    expect(registry.compare(
+    expect(registry.scopesEqual(
       'mcp',
       {
         serverRefs: [server, 'local-server'],
@@ -98,8 +92,8 @@ describe('PluginAccessScopeRegistry', () => {
         discoverySourceRefs: [localDiscovery, sharedDiscovery],
         operations: ['listTools', 'discover'],
       },
-    )).toMatchObject({ relation: 'exact' });
-    expect(registry.compare(
+    )).toBe(true);
+    expect(registry.scopesEqual(
       'mcp',
       {
         serverRefs: ['local-server'],
@@ -111,8 +105,8 @@ describe('PluginAccessScopeRegistry', () => {
         discoverySourceRefs: [localDiscovery, sharedDiscovery],
         operations: ['listTools', 'discover'],
       },
-    )).toEqual({ relation: 'narrower', reason: 'canonical_scope_contained' });
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'mcp',
       {
         serverRefs: ['local-server', server],
@@ -124,7 +118,7 @@ describe('PluginAccessScopeRegistry', () => {
         discoverySourceRefs: [localDiscovery],
         operations: ['listTools', 'discover'],
       },
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
+    )).toBe(false);
 
     const selection = registry.createSelection({
       pluginId: 'acme.plugin',
@@ -144,36 +138,33 @@ describe('PluginAccessScopeRegistry', () => {
     });
   });
 
-  it('canonicalizes and ranks Connected Account materialization authority', () => {
+  it('compares canonical Connected Account materialization authority', () => {
     const registry = createDefaultPluginAccessScopeRegistry();
     const base = {
       serviceRefs: ['github'],
       operations: ['use'],
     } as const;
 
-    expect(registry.compare(
+    expect(registry.scopesEqual(
       'connectedAccounts',
       { ...base, materializationKinds: ['files', 'environment'] },
       { ...base, materializationKinds: ['environment', 'files'] },
-    )).toMatchObject({ relation: 'exact' });
-    expect(registry.compare(
+    )).toBe(true);
+    expect(registry.scopesEqual(
       'connectedAccounts',
       { ...base, materializationKinds: ['environment'] },
       { ...base, materializationKinds: ['environment', 'files'] },
-    )).toEqual({ relation: 'narrower', reason: 'canonical_scope_contained' });
-    // Materialization is read as `?.includes(kind) !== true`, so omitting the
-    // set materializes nothing: it is the narrowest value, never an implicit
-    // superset of a declared one.
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'connectedAccounts',
       base,
       { ...base, materializationKinds: ['environment'] },
-    )).toEqual({ relation: 'narrower', reason: 'canonical_scope_contained' });
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'connectedAccounts',
       { ...base, materializationKinds: ['environment'] },
       base,
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
+    )).toBe(false);
 
     const selection = registry.createSelection({
       pluginId: 'acme.plugin',
@@ -192,11 +183,11 @@ describe('PluginAccessScopeRegistry', () => {
   it('accepts the exact optional Account-storage HostAccess scope', () => {
     const registry = createDefaultPluginAccessScopeRegistry();
 
-    expect(registry.compare(
+    expect(registry.scopesEqual(
       'storage.account',
       { enabled: true },
       { enabled: true },
-    )).toEqual({ relation: 'exact', reason: 'canonical_scope_equal' });
+    )).toBe(true);
     expect(registry.createSelection({
       pluginId: 'acme.plugin',
       accessId: 'account-storage',
@@ -223,30 +214,30 @@ describe('PluginAccessScopeRegistry', () => {
 
   it('canonicalizes filesystem prefixes segment-wise and rejects root escape', () => {
     const registry = createDefaultPluginAccessScopeRegistry();
-    expect(registry.compare(
+    expect(registry.scopesEqual(
       'filesystem',
       { locations: [{ root: 'workspace', pathPrefix: 'src/./plugin/' }], access: ['read'] },
       { locations: [{ root: 'workspace', pathPrefix: 'src/plugin' }], access: ['read'] },
-    )).toMatchObject({ relation: 'exact' });
-    expect(registry.compare(
+    )).toBe(true);
+    expect(registry.scopesEqual(
       'filesystem',
       { locations: [{ root: 'workspace', pathPrefix: '../outside' }], access: ['read'] },
       { locations: [{ root: 'workspace' }], access: ['read'] },
-    )).toMatchObject({ relation: 'invalid' });
-    expect(registry.compare(
+    )).toBe(false);
+    expect(registry.scopesEqual(
       'filesystem',
       { locations: [{ root: 'workspace', pathPrefix: 'src2' }], access: ['read'] },
       { locations: [{ root: 'workspace', pathPrefix: 'src' }], access: ['read'] },
-    )).toEqual({ relation: 'changed', reason: 'canonical_scope_differs' });
+    )).toBe(false);
   });
 
   it('canonicalizes origin spelling and duplicate set entries before comparison', () => {
     const registry = createDefaultPluginAccessScopeRegistry();
-    expect(registry.compare(
+    expect(registry.scopesEqual(
       'network',
       { targets: [{ kind: 'fixedOrigin', origin: 'https://API.example.test:443' }], methods: ['POST', 'GET', 'GET'] },
       { targets: [{ kind: 'fixedOrigin', origin: 'https://api.example.test' }], methods: ['GET', 'POST'], privateNetwork: false },
-    )).toMatchObject({ relation: 'exact' });
+    )).toBe(true);
   });
 
   it('rejects non-idempotent, mutating, or non-JSON canonicalizers', () => {
@@ -270,10 +261,7 @@ describe('PluginAccessScopeRegistry', () => {
       canonicalize: () => new Date(0),
     }]);
 
-    expect(nonIdempotent.compare('non-idempotent', { value: 'a' }, { value: 'b' })).toEqual({
-      relation: 'invalid',
-      reason: 'canonicalizer_error',
-    });
+    expect(nonIdempotent.scopesEqual('non-idempotent', { value: 'a' }, { value: 'b' })).toBe(false);
     expect(() => mutating.createSelection({
       pluginId: 'acme.plugin', accessId: 'mutating', capability: 'mutating',
       scope: { value: 'a' }, selectedAtMs: 1,
@@ -296,14 +284,8 @@ describe('PluginAccessScopeRegistry', () => {
     // this replacement would otherwise collapse every scope to one value.
     registration.canonicalize = () => ({ values: ['pinned'] });
 
-    expect(registry.compare('stable', { values: ['a'] }, { values: ['b'] })).toEqual({
-      relation: 'changed',
-      reason: 'canonical_scope_differs',
-    });
-    expect(registry.compare('stable', { values: ['a'] }, { values: ['a'] })).toEqual({
-      relation: 'exact',
-      reason: 'canonical_scope_equal',
-    });
+    expect(registry.scopesEqual('stable', { values: ['a'] }, { values: ['b'] })).toBe(false);
+    expect(registry.scopesEqual('stable', { values: ['a'] }, { values: ['a'] })).toBe(true);
 
     const selection = registry.createSelection({
       pluginId: 'acme.plugin', accessId: 'stable', capability: 'stable',

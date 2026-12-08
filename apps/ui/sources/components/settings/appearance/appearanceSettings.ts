@@ -4,10 +4,10 @@ import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { themeModeStorageBinding } from './themeModeSettingBinding';
 import { resetAppearanceSettings } from './appearanceDefaults';
 import { glassIntensityStorageBinding, glassPresetStorageBinding, glassSurfaceStorageBinding, glassTintStorageBinding } from './glassSettingBindings';
-import { navigationPlacementStorageBinding } from './navigationPlacementSettingBinding';
+import { invokeNavigationPlacementCustomizer, navigationPlacementStorageBinding } from './navigationPlacementSettingBinding';
 import { surfaceFinishOverrideStorageBinding } from './surfaceFinishSettingBindings';
 import { machineSummaryMetricsStorageBinding } from '@/components/machines/summary/machineSummarySettingBindings';
-import { atmosphereFieldStorageBinding, homeAtmosphereStorageBinding, invokeAtmospherePictureOperation } from '@/components/atmosphere/atmosphereSettings';
+import { atmosphereFieldStorageBinding, invokeAtmospherePictureOperation } from '@/components/atmosphere/atmosphereSettings';
 
 /**
  * A page reached from Appearance that holds rows which used to sit on Appearance itself. They keep
@@ -41,6 +41,11 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
                 themeToggle: {},
             },
         },
+        customCss: {
+            settings: {
+                customThemeCss: {},
+            },
+        },
         text: {
             titleKey: 'settingsAppearance.text',
             settings: {
@@ -64,27 +69,37 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
                 paneArrangement: {},
                 rightPanelPlacement: {},
                 settingsSidebar: {},
-                navigationPlacements: { storage: navigationPlacementStorageBinding },
+                collectionDisplay: { anchor: 'appearance.collectionDisplay' },
+                navigationPlacements: { storage: navigationPlacementStorageBinding,
+                    operation: { kind: 'invoke', requiresHumanInteraction: false, requiresApproval: false,
+                        invoke: invokeNavigationPlacementCustomizer } },
             },
         },
         home: {
             titleKey: 'settingsOverview.homeLayoutSectionTitle',
             settings: {
                 homeSections: {},
+                homeBotFaces: {},
             },
         },
         sessions: {
             titleKey: 'tabs.sessions',
             settings: {
                 avatarStyle: {},
+                botFaceStyle: {},
+                botMotion: {},
                 agentIcons: {},
                 alwaysShowContextSize: {},
                 contextGaugeStyle: {},
+                sessionListNeedsYouHighlight: {},
+                sessionListWorkingIndicator: {},
+                sessionListWorkingStatusAnimatedText: {},
             },
         },
         tabBar: {
             titleKey: 'settingsAppearance.tabBarAppearance.title',
             settings: {
+                systemTabBar: { host: settingsHosts.ios },
                 tabBarSize: {},
                 tabBarLabels: {},
                 tabBarBadges: {},
@@ -113,15 +128,16 @@ export const APPEARANCE_GLASS_SETTINGS = defineSettingsPage({
             titleKey: 'settingsAppearance.glassControls.sectionTitle',
             settings: {
                 glassPreset: { storage: glassPresetStorageBinding },
-                homeAtmosphere: { storage: homeAtmosphereStorageBinding('appearance.homeAtmosphere') },
+                newSessionBackdropStrength: {},
+                homeAtmosphere: {},
                 atmosphereSource: { storage: atmosphereFieldStorageBinding('appearance.atmosphereSource') },
-                atmospherePlanetPlacement: { storage: atmosphereFieldStorageBinding('appearance.atmospherePlanetPlacement') },
-                atmospherePlanetStyle: { storage: atmosphereFieldStorageBinding('appearance.atmospherePlanetStyle') },
+                atmospherePlanetIntensity: { storage: atmosphereFieldStorageBinding('appearance.atmospherePlanetIntensity') },
+                homeBackgroundField: {},
                 atmospherePlanetDigits: { storage: atmosphereFieldStorageBinding('appearance.atmospherePlanetDigits') },
                 atmospherePictureRef: { storage: atmosphereFieldStorageBinding('appearance.atmospherePictureRef') },
                 atmospherePictureLayout: { storage: atmosphereFieldStorageBinding('appearance.atmospherePictureLayout') },
-                atmosphereLooks: { storage: homeAtmosphereStorageBinding('appearance.atmosphereLooks') },
-                atmosphereBehindSessions: { storage: atmosphereFieldStorageBinding('appearance.atmosphereBehindSessions') },
+                atmosphereLooks: {},
+                atmosphereShowOn: { storage: atmosphereFieldStorageBinding('appearance.atmosphereShowOn') },
                 projectAtmosphere: {},
                 atmospherePictureLibrary: {},
                 atmospherePictureAdd: { operation: { kind: 'invoke', requiresHumanInteraction: false, requiresApproval: false,
@@ -204,10 +220,10 @@ export const APPEARANCE_MOTION_SETTINGS = defineSettingsPage({
     },
 });
 
-/** The Machine summary's look is set where machines are configured: Machines › Defaults. */
+/** Appearance › Machine summary: a device-local look, apart from the Account's machine policies. */
 export const APPEARANCE_MACHINE_SUMMARY_SETTINGS = defineSettingsPage({
     pageId: 'appearance',
-    subpage: movedRows('machineSummary', SETTINGS_ROUTES.machineDefaults, 'settings.machines'),
+    subpage: movedRows('machineSummary', SETTINGS_ROUTES.appearanceMachineSummary, 'machineSummary.settingTitle'),
     sections: {
         machineSummary: {
             titleKey: 'machineSummary.settingTitle',

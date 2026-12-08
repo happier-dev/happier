@@ -1,5 +1,5 @@
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
-import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1, workflowSelectionChoosesEngineV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import {
   WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS,
   type WorkflowBlock,
@@ -11,7 +11,7 @@ import {
   type WorkflowValidationResult,
   workflowInputToFieldHint,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { JsonValue } from '@happier-dev/protocol';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveWorkflowContextInputDefaultsV1 } from '@happier-dev/protocol/workflows';
@@ -25,7 +25,7 @@ import {
   createWorkflowEditorDraft,
   type WorkflowEditorDraft,
 } from './workflowEditorDraft';
-import { updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
  * The canonical definition ↔ editor projection.
@@ -50,21 +50,23 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): un
 
 export type WorkflowDraftValidation = WorkflowValidationResult;
 
-/** Explicit editor repair only: the caller selects the step and saves through the existing definition Action. */
-export function repairWorkflowPullRequestInput(params: Readonly<{
-  definition: WorkflowDefinitionV1;
-  stepId: string;
-}>): WorkflowDefinitionV1 | null {
-  const declaration = params.definition.inputs.find(input => input.name === 'prUpdate');
-  if (declaration !== undefined && declaration.valueType !== 'json') return null;
-  const step = walkWorkflowBlocks(params.definition.blocks).find(block => block.id === params.stepId);
-  if (step?.kind !== 'step' || step.inputMode === 'none') return null;
-  const selected = updateWorkflowBlock(params.definition, params.stepId, block => block.kind !== 'step'
-    || block.input.some(input => input.kind === 'input' && input.name === 'prUpdate' && (input.path?.length ?? 0) === 0)
-    ? block : { ...block, input: [...block.input, { kind: 'input', name: 'prUpdate' }] });
-  return declaration === undefined
-    ? { ...selected, inputs: [...selected.inputs, { name: 'prUpdate', valueType: 'json', required: true }] }
-    : selected;
+/** Whether the workflow's defaults choose an Agent (directly or as an engine choice) for the steps that inherit it. */
+export function workflowDefaultsChooseAgent(defaults: WorkflowDefinitionV1['defaults']): boolean {
+  return defaults.agentTarget !== undefined || readWorkflowEngineChoiceV1(defaults) !== undefined;
+}
+
+/** Shared page/review projection: the workflow Agent is meaningful only while an Agent step uses it. */
+export function readWorkflowBlockShape(definition: Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'>): Readonly<{
+  blockIds: readonly string[];
+  showsWorkflowAgent: boolean;
+  /** Steps inherit the workflow's Session settings (permissions, approvals, service) even with their own engine. */
+  hasSteps: boolean;
+}> {
+  const blocks = walkWorkflowBlocks(definition.blocks);
+  const steps = blocks.filter((block) => block.kind === 'step');
+  const defaultSet = workflowDefaultsChooseAgent(definition.defaults);
+  const inherits = steps.some((step) => !workflowSelectionChoosesEngineV1(step.execution));
+  return { blockIds: blocks.map((block) => block.id), showsWorkflowAgent: steps.length > 0 && (defaultSet || inherits), hasSteps: steps.length > 0 };
 }
 
 export function validateWorkflowEditorDraft(
@@ -160,24 +162,6 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
 // Inheritance
 // ---------------------------------------------------------------------------
 
-export type WorkflowFieldInheritance = 'inherited' | 'override';
-
-/**
- * Whether a step reads a field from the workflow default or authored its own.
- *
- * An override that happens to equal the current default is still an override:
- * collapsing it into inheritance would silently change the step the next time
- * the default changes.
- */
-export function resolveWorkflowStepFieldInheritance(
-  step: WorkflowStep,
-  field: keyof WorkflowStepExecutionSelection,
-): WorkflowFieldInheritance {
-  const execution = step.execution;
-  if (execution === undefined) return 'inherited';
-  return Object.hasOwn(execution, field) ? 'override' : 'inherited';
-}
-
 /** Value-only authoring fields. Roles and execution placement are bound by run admission, not a view. */
 export function resolveEffectiveWorkflowStepExecution(
   draft: Readonly<Pick<WorkflowEditorDraft, 'defaults'>>,
@@ -211,7 +195,7 @@ export function doWorkflowParallelBranchesUseSeparateConversations(
 /** The Session-authoring fields a step overrode, in the editor's chip order. */
 export function listWorkflowStepOverriddenFields(
   step: WorkflowStep,
-): readonly (keyof WorkflowStepExecutionSelection)[] {
+): readonly (typeof WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS)[number][] {
   const execution = step.execution;
   if (execution === undefined) return [];
   return WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS.filter((field) => Object.hasOwn(execution, field));
@@ -227,13 +211,14 @@ export type WorkflowProducerOption = Readonly<{
   scope: WorkflowReferenceScope;
   /** True when the producer is a parallel branch rather than an ordinary block. */
   isBranch: boolean;
+  unavailableReason?: 'runs_later' | 'another_lane' | 'another_scope';
 }>;
 
 /**
  * The producers a consumer may reference in its own scope, in authored order.
  *
- * The picker offers only valid enclosing/current/prior scopes; it never lists a
- * forward or out-of-scope block and then relies on the validator to reject it.
+ * Selectable candidates are valid enclosing/current/prior scopes. A prompt's
+ * discovery menu may also explain unavailable producers as disabled rows.
  */
 type ConsumerScopeLevel = Readonly<{
   blocks: readonly WorkflowBlock[];
@@ -345,6 +330,7 @@ export function listWorkflowProducerOptions(
   draft: WorkflowEditorDraft,
   consumerBlockId: string,
   consumer?: WorkflowReferenceConsumer,
+  presentation?: Readonly<{ includeUnavailable?: boolean }>,
 ): readonly WorkflowProducerOption[] {
   type Level = ConsumerScopeLevel;
 
@@ -380,6 +366,30 @@ export function listWorkflowProducerOptions(
       );
     }
   }
+  if (presentation?.includeUnavailable === true) {
+    const represented = new Set(options.map(option => option.blockId));
+    const enclosing = new Set(levels.flatMap(level => {
+      const block = level.blocks[level.position];
+      return block === undefined ? [] : [block.id];
+    }));
+    const later = new Set(levels.flatMap(level =>
+      walkWorkflowBlocks(level.blocks.slice(level.position + 1)).map(block => block.id)));
+    const siblingLanes = new Set(levels.flatMap((level, index) => {
+      const block = level.blocks[level.position];
+      return block?.kind === 'parallel'
+        ? block.branches.flatMap(branch => branch.blocks === levels[index + 1]?.blocks
+          ? [] : walkWorkflowBlocks(branch.blocks).map(candidate => candidate.id))
+        : [];
+    }));
+    for (const block of walkWorkflowBlocks(draft.blocks)) {
+      if (represented.has(block.id) || enclosing.has(block.id) || block.id === consumerBlockId) continue;
+      options.push({
+        blockId: block.id, label: workflowBlockReferenceLabel(block),
+        scope: { kind: 'current' }, isBranch: false,
+        unavailableReason: later.has(block.id) ? 'runs_later' : siblingLanes.has(block.id) ? 'another_lane' : 'another_scope',
+      });
+    }
+  }
   return options;
 }
 
@@ -394,6 +404,10 @@ export type WorkflowExistingSessionOption = Readonly<{
   sessionId: string;
   machineId: string;
   label: string;
+  /** The Session's Agent, for its mark; absent when it records none. */
+  agentId?: string | null;
+  /** "Agent · Machine": what tells two Sessions with the same title apart. */
+  contextLabel?: string | null;
 }>;
 
 /** Root-level producers, which are the only eligible final-output selections. */
@@ -519,15 +533,20 @@ export type WorkflowCommandBlockedReason =
   /** No exact Machine and project folder has been resolved for this draft. */
   | 'target_required'
   /** The same command is already in flight; duplicate submission is refused. */
-  | 'pending';
+  | 'pending'
+  /** The workflow has no steps yet: there is nothing to run (Run now draws disabled, lab states-v-empty). */
+  | 'steps_required';
 
 export function resolveWorkflowRunBlockedReason(params: Readonly<{
+  draft: Pick<WorkflowEditorDraft, 'blocks'>;
   validation: WorkflowDraftValidation;
   /** True only when an exact Machine and a non-empty project directory exist. */
   targetResolved: boolean;
   pending?: boolean;
 }>): WorkflowCommandBlockedReason | null {
   if (params.pending === true) return 'pending';
+  // Before the Machine: with no steps, choosing where to run would lead nowhere.
+  if (params.draft.blocks.length === 0) return 'steps_required';
   if (!params.targetResolved) return 'target_required';
   return params.validation.valid ? null : 'definition_invalid';
 }
@@ -541,9 +560,4 @@ export function resolveWorkflowExportBlockedReason(params: Readonly<{
   validation: WorkflowDraftValidation;
 }>): WorkflowCommandBlockedReason | null {
   return params.validation.valid ? null : 'definition_invalid';
-}
-
-/** Steps in authored order, which the announcement and Flow owners both read. */
-export function listWorkflowSteps(draft: WorkflowEditorDraft): readonly WorkflowStep[] {
-  return walkWorkflowBlocks(draft.blocks).filter((block): block is WorkflowStep => block.kind === 'step');
 }

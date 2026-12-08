@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  getActionSpec,
-  parseVoiceToolResultsFollowUp,
+  getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
+import {
+  parseVoiceToolResultsFollowUp} from '@happier-dev/protocol/voice/toolResultsChannel';
+import {
   projectSessionActivityCompatibilityV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/awareness/action';
 
 import { buildToolResultsFollowUpPrompt } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
@@ -17,6 +19,38 @@ function parseFollowUpJson(prompt: string): { toolResults: LocalVoiceAgentToolRe
 }
 
 describe('runVoiceAgentTurnWithTools follow-up prompt privacy', () => {
+  it('includes the failure instruction when another Action result is held', () => {
+    const action = { t: 'action_execute', args: { actionId: 'daemon.filesystem.copy', input: {} } };
+    const prompt = buildToolResultsFollowUpPrompt([
+      { ...action, result: { ok: false, errorCode: 'approval_result_held', error: 'approval_result_held' } },
+      { ...action, result: { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' } },
+    ], { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false });
+
+    expect(parseFollowUpJson(prompt).toolResults.map(entry => entry.result)).toMatchObject([
+      { ok: false, errorCode: 'approval_result_held' },
+      { ok: false, errorCode: 'invalid_action_output' },
+    ]);
+    expect(prompt).toContain('At least one action failed.');
+  });
+
+  it('derives the Local summary from the privacy-projected result rather than a stripped target label', () => {
+    const prompt = buildToolResultsFollowUpPrompt([{ t: 'spawnSession', args: {},
+      result: { ok: true, target: { label: 'Private Session title' } } }], {
+      shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false,
+    });
+    expect(prompt).not.toContain('Private Session title');
+    expect(parseFollowUpJson(prompt).toolResults[0]?.result).not.toHaveProperty('summary');
+  });
+
+  it('withdraws a previously generated Local summary when summary sharing changes before delivery', () => {
+    const prefs = { shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false };
+    const first = parseFollowUpJson(buildToolResultsFollowUpPrompt([{ t: 'spawnSession', args: {},
+      result: { ok: true, target: { label: 'Private Session title' } } }], prefs));
+    expect(JSON.stringify(first)).toContain('Private Session title');
+    const prompt = buildToolResultsFollowUpPrompt(first.toolResults, { ...prefs, shareSessionSummary: false });
+    expect(prompt).not.toContain('Private Session title');
+  });
+
   it.each(['outcomeUnknown', 'pending', 'approval_request_created'])('does not label a %s outcome as completed success', status => {
     const prompt = buildToolResultsFollowUpPrompt([{ t: 'sendSessionMessage', args: {}, result: { ok: true, status } }], {
       shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false, shareDeviceInventory: false,
@@ -37,12 +71,15 @@ describe('runVoiceAgentTurnWithTools follow-up prompt privacy', () => {
         uiConnectedService: 'private', flavorAliases: ['private-alias'] } },
     ], { shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: true, shareDeviceInventory: true });
     const parsed = parseFollowUpJson(prompt);
-    expect(parsed.toolResults[0]?.result).toMatchObject({ items, hasMore: true, nextCursor: 'catalog-page-2', totalCount: 24 });
+    expect(parsed.toolResults[0]?.result).toMatchObject({
+      items: items.map(({ label }) => ({ label })), hasMore: true, totalCount: 24,
+    });
+    expect(parsed.toolResults[0]?.result).not.toHaveProperty('nextCursor');
     expect(parsed.toolResults[1]?.result).toMatchObject({ items: expect.any(Array), hasMore: false });
     expect((parsed.toolResults[1]?.result as { items: unknown[] }).items).toHaveLength(12);
     expect(parsed.toolResults[2]?.result).toEqual({ items: Array.from({ length: 12 }, () => longText) });
   });
-  it('preserves exact Provider connection identity in compact model-list follow-up results', () => {
+  it('keeps Provider connection identity out of model-list follow-up results', () => {
     const prompt = buildToolResultsFollowUpPrompt([{
       t: 'listAgentModels',
       args: { agentId: 'claude', machineId: 'm1' },
@@ -64,12 +101,10 @@ describe('runVoiceAgentTurnWithTools follow-up prompt privacy', () => {
     });
 
     const parsed = parseFollowUpJson(prompt);
-    expect((parsed.toolResults[0] as any).result.items).toEqual([{
-      modelId: 'provider-model',
-      label: 'Provider model',
-      providerConnectionId: 'pc_work',
-      providerName: 'Gateway · Work',
-    }]);
+    expect(parsed.toolResults[0]?.result).toMatchObject({
+      items: [{ label: 'Provider model' }], source: 'preflight', supportsFreeform: true,
+    });
+    expect(prompt).not.toMatch(/provider-model|pc_work|Gateway · Work/);
   });
 
   it('redacts file-path-like data in raw tool results when shareFilePaths is false', () => {

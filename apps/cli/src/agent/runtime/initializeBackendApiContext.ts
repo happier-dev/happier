@@ -3,10 +3,8 @@ import { ApiClient } from '@/api/api';
 import type { MachineMetadata } from '@/api/types';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import type { StoredCredentials } from '@/persistence';
-import { readDaemonState, readSettings } from '@/persistence';
-
-const DEFAULT_MISSING_MACHINE_ID_MESSAGE =
-  '[START] No machine ID found in settings. Please report this issue on https://github.com/happier-dev/happier/issues';
+import { readDaemonState } from '@/persistence';
+import { readRequiredStartupMachineId } from '@/agent/runtime/startup/readRequiredStartupMachineId';
 
 const silentRecoveryLogger = {
   info: () => undefined,
@@ -24,6 +22,7 @@ async function shouldSkipMachineRegistration(explicitSkip: boolean | undefined):
 export async function initializeBackendApiContext(opts: {
   credentials: StoredCredentials;
   machineMetadata: MachineMetadata;
+  admittedMachineId?: string;
   missingMachineIdMessage?: string;
   skipMachineRegistration?: boolean;
   suppressMachineRegistrationRecoveryLogs?: boolean;
@@ -32,13 +31,8 @@ export async function initializeBackendApiContext(opts: {
   machineId: string;
 }> {
   const api = await ApiClient.create(opts.credentials);
-  const settings = await readSettings();
-  const machineId = settings?.machineId;
-  if (!machineId) {
-    console.error(opts.missingMachineIdMessage ?? DEFAULT_MISSING_MACHINE_ID_MESSAGE);
-    process.exit(1);
-  }
-  if (await shouldSkipMachineRegistration(opts.skipMachineRegistration)) {
+  const machineId = opts.admittedMachineId ?? await readRequiredStartupMachineId(opts.missingMachineIdMessage);
+  if (opts.admittedMachineId !== undefined || await shouldSkipMachineRegistration(opts.skipMachineRegistration)) {
     api.setLocalMachineId(machineId);
     return { api, machineId };
   }

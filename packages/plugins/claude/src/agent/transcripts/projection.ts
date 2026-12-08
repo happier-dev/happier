@@ -7,7 +7,11 @@ import {
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
-import { classifyClaudeNativeTranscriptRow, type ClaudeNativePeerSender } from './nativeSemanticProjection.js';
+import {
+    classifyClaudeNativeTranscriptRow,
+    type ClaudeNativePeerSender,
+    type ClaudeNativeTranscriptRowClassification,
+} from './nativeSemanticProjection.js';
 import { buildClaudeJsonlProviderFactLocalId } from './providerFactIdentity.js';
 import type { RawJSONLines } from './rawJsonLines.js';
 
@@ -39,6 +43,13 @@ function extractEnvelopeTimestampMs(value: unknown): number {
 function stableOffsetId(prefix: string, offset: number): string {
     const padded = Math.max(0, Math.trunc(offset)).toString().padStart(12, '0');
     return `${prefix}:${padded}`;
+}
+
+/** Decode the exact semantic item identity minted by this source projector. */
+export function readClaudeJsonlToolResultItemOffset(itemId: string): number | null {
+    const match = /^claude:(\d+):tool_result:\d+$/.exec(itemId);
+    const offset = match ? Number(match[1]) : Number.NaN;
+    return Number.isSafeInteger(offset) && offset >= 0 ? offset : null;
 }
 
 export function readClaudeJsonlLineIdentity(params: Readonly<{
@@ -144,7 +155,13 @@ type ClaudeJsonlLineRecordParams = Readonly<{
     fileRelPath: string;
     lineStartOffsetBytes: number;
     lineValue: unknown;
+    /** A page can only advance after representing the complete source row. */
     maxItems?: number;
+    scriptResultId?: string;
+    /** Precomputed semantic classification from an outer projector for the same row. */
+    classification?: ClaudeNativeTranscriptRowClassification;
+    /** Caller already correlated REPL inner tool calls on `lineValue`. */
+    alreadyCorrelated?: boolean;
 }>;
 
 type ClaudeJsonlContentSearchProjection = Readonly<{
@@ -256,16 +273,7 @@ type ClaudeJsonlLineProjection = Readonly<{
     countedEventIndices?: readonly number[];
 }>;
 
-function projectClaudeJsonlLine(params: Readonly<{
-    fileRelPath: string;
-    lineStartOffsetBytes: number;
-    lineValue: unknown;
-    /**
-     * A page can only advance after representing the complete source row. When
-     * its remaining item budget cannot admit every canonical part, the caller
-     * receives one explicit marker rather than a partial row.
-     */
-    maxItems?: number;
+function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
     /** Search needs their ordinal slots, not immutable transport snapshots. */
     countEventsOnly?: boolean;
 }>): ClaudeJsonlLineProjection {
@@ -273,7 +281,11 @@ function projectClaudeJsonlLine(params: Readonly<{
     // File paths stay private paging state; transcript item ids are source-local and recipient-safe.
     const { id: stableId, createdAtMs } = readClaudeJsonlLineIdentity(params);
 
-    const classification = classifyClaudeNativeTranscriptRow(projectClaudeTaskLifecycleToolResult(params.lineValue) ?? params.lineValue);
+    const classification = params.classification ?? classifyClaudeNativeTranscriptRow(
+        projectClaudeTaskLifecycleToolResult(params.lineValue) ?? params.lineValue,
+        params.scriptResultId,
+        params.alreadyCorrelated,
+    );
     const localId = classification.row
         ? buildClaudeJsonlProviderFactLocalId(classification.row, {
             fileRelPath: params.fileRelPath,
@@ -302,22 +314,6 @@ function projectClaudeJsonlLine(params: Readonly<{
 
     if (classification.content.kind === 'opaque') return classification.knownNonTranscriptRecord ? noItems : unsupportedRecord();
 
-    if (classification.content.kind === 'compact_summary') {
-        const raw = createClaudeAgentMessageRaw(classification.content.text);
-        if (!raw) return noItems;
-        return {
-            items: [
-                {
-                    id: stableId,
-                    localId,
-                    createdAtMs,
-                    messageRole: 'agent',
-                    raw,
-                },
-            ],
-            withheldEveryPart: false,
-        };
-    }
     if (classification.content.kind === 'slash_command') {
         const raw = createClaudeUserTextRaw(classification.content.text);
         if (!raw) return noItems;
@@ -439,6 +435,7 @@ function projectClaudeJsonlLine(params: Readonly<{
                     name: part.name,
                     input: part.input,
                     id: identity.id,
+                    ...(part.sidechainId ? { sidechainId: part.sidechainId } : {}),
                 }
                 : part.kind === 'tool_result'
                     ? {
@@ -446,6 +443,7 @@ function projectClaudeJsonlLine(params: Readonly<{
                         callId: part.callId,
                         output: part.output,
                         id: identity.id,
+                        ...(part.sidechainId ? { sidechainId: part.sidechainId } : {}),
                         ...(part.isError === undefined ? {} : { isError: part.isError }),
                     }
                     : null;

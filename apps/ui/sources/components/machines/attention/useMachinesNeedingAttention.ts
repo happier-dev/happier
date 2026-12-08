@@ -2,14 +2,15 @@ import * as React from 'react';
 
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import {
+    describeMachineAttentionWord,
     describeMachineReasonPhrase,
     readMachinePublishedResources,
     resolveMachineReasonAction,
     selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useServerScopedMachineRecords } from '@/sync/store/hooks';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
@@ -18,6 +19,8 @@ export type MachineNeedingAttention = Readonly<{
     machineId: string;
     /** "edge-1 is short on memory". */
     title: string;
+    /** The reason in a word or two ("Short on memory"), for saying one reason once across Machines. */
+    word: string;
     actionLabel: string;
     /** The tab its action opens; `null` opens the machine. */
     tab: MachinePageTabParams | null;
@@ -25,16 +28,17 @@ export type MachineNeedingAttention = Readonly<{
 
 /**
  * The machines that need you now, as always-mounted surfaces list them (Home's and Settings' "Needs your
- * attention", MPG-23): who and why, with the one action. It follows the fleet's string-keyed projection
- * and reads only those machines' names and reasons, as one string, so an unrelated update renders nothing.
+ * attention", MPG-23): who and why, with the one action. It follows the fleet's projection and selects
+ * only those machines' references so an unrelated foreign-machine update parses and renders nothing.
  */
 export function useMachinesNeedingAttention(): readonly MachineNeedingAttention[] {
     const fleet = useMachineResourceFleetAttention();
-    const keysJson = JSON.stringify(fleet.needsYou);
-    const json = storage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
-        const keys = JSON.parse(keysJson) as { serverId?: string | null; machineId: string }[];
-        const rows = keys.flatMap((key) => {
-            const machine = resolveServerScopedMachine(state, key.serverId ?? null, key.machineId);
+    const keys = fleet.needsYou;
+    const machines = useServerScopedMachineRecords(keys);
+    const retainedRowsRef = React.useRef<readonly MachineNeedingAttention[] | undefined>(undefined);
+    return React.useMemo(() => {
+        const rows = keys.flatMap((key, index) => {
+            const machine = machines[index] ?? null;
             const published = machine ? readMachinePublishedResources(machine.daemonState) : null;
             const reason = published ? selectHeadlineReason(published.attention) : null;
             return machine && reason ? [{ key, machine, reason }] : [];
@@ -42,18 +46,21 @@ export function useMachinesNeedingAttention(): readonly MachineNeedingAttention[
         // These rows are read together, so machines that share a name are told apart by the list's
         // own name resolver (host, else a short id), never by a local suffix rule.
         const names = resolveMachineDisplayNames(rows.map((row) => row.machine));
-        return JSON.stringify(rows.map(({ key, machine, reason }): MachineNeedingAttention => {
+        const next = rows.map(({ key, machine, reason }): MachineNeedingAttention => {
             const action = resolveMachineReasonAction(reason);
             return {
                 serverId: key.serverId ?? '',
                 machineId: key.machineId,
                 title: describeMachineReasonPhrase(names.get(machine.id) ?? getMachineDisplayName(machine), reason),
+                word: describeMachineAttentionWord(reason),
                 actionLabel: action?.label ?? t('machineAttention.actions.review'),
                 tab: action?.tab ?? null,
             };
-        }));
-    }, [keysJson]));
-    return React.useMemo(() => JSON.parse(json) as MachineNeedingAttention[], [json]);
+        });
+        const retained = retainDeep(retainedRowsRef.current, next);
+        retainedRowsRef.current = retained;
+        return retained;
+    }, [keys, machines]);
 }
 
 export type MachinesNeedingAttentionSummary = Readonly<{

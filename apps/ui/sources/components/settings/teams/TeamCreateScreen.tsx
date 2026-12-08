@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     TEAM_NAME_MAX_LENGTH_V1,
@@ -7,6 +8,9 @@ import {
     type TeamLogoSourceV1,
     type TeamSummaryV1,
 } from '@happier-dev/protocol/teams';
+
+import { resolveTeamsCreateGuidance } from './collection/teamsCreateGuidance';
+import { teamsCreateRefusalText } from './collection/teamsCreateGuidanceText';
 
 import type { HomeAccountPickerRowV1 } from '@happier-dev/protocol/home/governance';
 
@@ -18,9 +22,8 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
@@ -29,6 +32,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { homeTeamCreationPolicyHref } from '@/components/settings/home/governance/homeTeamsPolicySettings';
+import { teamsCreateEligibilityFailureText } from './collection/teamsCreateGuidanceText';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useHomeAccountSearch } from '@/hooks/home/useHomeAccountSearch';
@@ -43,14 +47,19 @@ import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '
 import { refreshHomeGovernanceSnapshot } from '@/sync/engine/home/governance/homeGovernanceEngine';
 import { createTeam, setTeamLogo } from '@/sync/ops/teams/teamOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 
 import { teamDetailPath, teamsDirectoryPath } from './teamsRoutes';
 import { TeamLogoPicker } from './TeamLogoPicker';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
+import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { presentTeamCreateFailure, teamMutationFailureLabel } from './teamMutationPresentation';
 
-const OWNER_AVATAR_SIZE = 32;
 
 type CommittedTeam = Readonly<{
     team: TeamSummaryV1;
@@ -152,8 +161,9 @@ const InitialOwnerPicker = React.memo(function InitialOwnerPicker(props: Readonl
                             leftElement={(
                                 <Avatar
                                     id={candidate.accountId}
-                                    size={OWNER_AVATAR_SIZE}
+                                    size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                     imageUrl={candidate.profile.avatarUrl}
+                                    monogram={resolveAccountDisplayName({ profile: candidate.profile, accountId: candidate.accountId }).name}
                                 />
                             )}
                             onPress={() => props.onSelect(candidate)}
@@ -389,11 +399,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
             openCreatedTeam({ ...committed, team: logoOutcome.team });
             return true;
         }
-        setError(logoOutcome.failure.kind === 'outcome_unknown'
-            ? t('teams.errors.outcomeUnknown')
-            : logoOutcome.failure.kind === 'unreachable'
-                ? t('teams.errors.offline')
-                : t('teams.logo.failed'));
+        setError(teamMutationFailureLabel(logoOutcome.failure));
         return false;
     }, [openCreatedTeam, requestApproval]);
 
@@ -413,7 +419,6 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 if (uploaded && !committedTeam.logoSource) openCreatedTeam(committedTeam);
                 return;
             }
-            const submittedOwner = mayNameInitialOwner && initialOwner !== null;
             const submission: Omit<CommittedTeam, 'team'> = {
                 scope: selected.scope,
                 logoSource,
@@ -438,7 +443,17 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 // must upload to this ID, never repeat Team creation.
                 await uploadLogo(committed);
             };
-            const outcome = await createTeam({
+            const explainRefusal = (failure: HomeDomainFailure<string>) => {
+                const { message, ownerRecovery } = presentTeamCreateFailure(failure);
+                setError(message);
+                if (ownerRecovery === 'show_picker') {
+                    if (administrationServerId) void refreshHomeGovernanceSnapshot(submission.scope);
+                    else eligibility.refresh();
+                } else if (ownerRecovery === 'choose_another') {
+                    setInitialOwner((current) => current?.accountId === initialOwner?.accountId ? null : current);
+                }
+            };
+            const createParams = {
                 scope: submission.scope,
                 name: nameValidation.name,
                 description: descriptionValidation.description,
@@ -459,32 +474,21 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                         setSubmitting(false);
                     }
                 },
-                onApprovalFailed: (code) => setError(code === 'approval_rejected'
-                    ? t('teams.errors.forbidden')
-                    : t('teams.errors.generic')),
-            });
+                onApprovalFailed: (code, failure) => explainRefusal(homeDomainFailureFromActionFailure(failure ?? { errorCode: code }, 'teams.create')),
+            } satisfies Parameters<typeof createTeam>[0];
+            let outcome = await createTeam(createParams);
+            if (outcome.kind === 'failed' && outcome.failure.code === 'terms_acceptance_required') {
+                const accepted = await requestHostedTermsAcceptance(undefined,
+                    tLoose('settingsAccount.nativePassword.cloudTeamTermsConsent'));
+                if (!accepted) return;
+                outcome = await createTeam({ ...createParams,
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+            }
             if (outcome.kind === 'succeeded') {
                 await commitCreatedTeam(outcome.team);
                 return;
             }
-            // The form is preserved so a rejected submission is never retyped, and
-            // the retry identity is kept so a repeat is the same submission.
-            // Name and description passed the Home's own validators above, so a Home that
-            // still calls the input invalid is refusing the first owner: none was named
-            // under managed creation, or the named Account can no longer hold the Team.
-            const ownerRefused = outcome.failure.kind === 'invalid' && outcome.failure.code === 'invalid_team_input';
-            if (ownerRefused && !submittedOwner) eligibility.refresh();
-            setError(outcome.failure.kind === 'forbidden'
-                ? t('teams.errors.forbidden')
-                : ownerRefused
-                    ? (submittedOwner ? t('teams.create.initialOwnerIneligible') : t('teams.create.initialOwnerRequired'))
-                : outcome.failure.kind === 'invalid'
-                    ? t('teams.errors.invalidName')
-                    : outcome.failure.kind === 'outcome_unknown'
-                        ? t('teams.create.outcomeUnknown')
-                        : outcome.failure.kind === 'unreachable'
-                            ? t('teams.errors.offline')
-                        : t('teams.errors.generic'));
+            explainRefusal(outcome.failure);
         } catch (cause) {
             // An explicit UI-approval requirement defers the creation instead of
             // reaching the Home. Registering this exact request is what lets the
@@ -499,7 +503,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
             submissionInFlightRef.current = false;
             setSubmitting(false);
         }
-    }, [selected, nameValidation, descriptionValidation, mayNameInitialOwner, initialOwner, committedTeam, uploadLogo, logoSource, openCreatedTeam, requestApproval, eligibility, approvalPending]);
+    }, [selected, nameValidation, descriptionValidation, mayNameInitialOwner, initialOwner, committedTeam, uploadLogo, logoSource, openCreatedTeam, requestApproval, eligibility, approvalPending, administrationServerId]);
 
     const scopeResolutionPending = requestedServerIds.some((serverId) => {
         const resolution = scopeResolutions.get(serverId);
@@ -528,19 +532,27 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
             return error ? [error] : [];
         })
         : [];
-    const eligibilityRetryable = eligibilityErrors.some((failure) => failure.retryable);
-    const eligibilityUnavailableMessage = eligibilityErrors.some((failure) => failure.kind === 'forbidden')
-        ? t('teams.errors.forbidden')
-        : eligibilityErrors.length > 0 && eligibilityErrors.every((failure) => failure.kind === 'unsupported')
-            ? t('teams.unavailable.updateRequired')
-            : t('teams.unavailable.offline');
+    const eligibilityFailure = eligibilityErrors.find((failure) => failure.retryable) ?? eligibilityErrors[0];
+    const eligibilityUnavailableMessage = eligibilityFailure
+        ? teamsCreateEligibilityFailureText(eligibilityFailure)
+        : t('teams.unavailable.offline');
     const administrationUnavailable = administrationView?.kind === 'unavailable';
     const administrationError = administrationView?.kind === 'unavailable' ? administrationView.error : null;
-    /** Only a Home that answered "Teams on, creation not yours" is described as administered. */
-    const creationAdministeredByHome = administrationServerId === null && candidateHomes.some((home) => {
-        const answer = eligibility.snapshotsByServerId.get(home.scope.serverId)?.data;
-        return answer?.teamsEnabled === true && !answer.createTeam;
+    const creationGuidance = resolveTeamsCreateGuidance({
+        homesInView: candidateHomes.length,
+        answers: candidateHomes.flatMap((home) => {
+            const answer = eligibility.snapshotsByServerId.get(home.scope.serverId)?.data;
+            return answer?.teamsEnabled ? [{ serverId: home.scope.serverId, homeName: home.homeName, eligibility: answer }] : [];
+        }),
     });
+    const creationRefusal = administrationServerId !== null && creationRefused && governance
+        ? resolveTeamsCreateGuidance({ homesInView: 1, answers: [{
+            serverId: administrationServerId,
+            homeName: selected?.homeName ?? '',
+            eligibility: { teamsEnabled: governance.teamsEnabled, createTeam: governance.capabilities.createTeam,
+                createTeamForChosenAccount: false, teamCreationPolicy: governance.policy.teamCreationPolicy },
+        }] }).refusal
+        : creationGuidance.refusal;
     const teamsTurnedOff = admission.homes.some((home) => home.state === 'disabled')
         || candidateHomes.some((home) => eligibility.snapshotsByServerId.get(home.scope.serverId)?.data?.teamsEnabled === false);
 
@@ -548,7 +560,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
     // One eligible Home is a fact about the draft, named on the header's meta line; a choice between
     // several is a radio group below.
     const singleHome = homes.length === 1 ? homes[0]! : null;
-    const draftHeader = (props: Readonly<{ actions?: React.ReactNode; primaryAction?: PageHeaderPrimaryAction; details?: React.ReactNode }> = {}) => (
+    const draftHeader = (props: Readonly<{ menu?: React.ReactNode; primaryAction?: PageHeaderPrimaryAction; details?: React.ReactNode }> = {}) => (
         <PageHeader
             testID="teams-create-header"
             // The draft's own name heads the page once typed; until then the navigation title says it.
@@ -556,9 +568,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
             title={name.trim() || t('teams.create.title')}
             description={t('teams.directory.emptyBody')}
             leading={(
-                <PageHeaderMarkSlot>
-                    <Icon name="users" size={22} color={theme.colors.text.secondary} />
-                </PageHeaderMarkSlot>
+                <PageHeaderMarkIcon name="users" />
             )}
             details={props.details}
             meta={singleHome ? [{
@@ -567,7 +577,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 text: singleHome.homeName,
                 testID: `teams-create-home:${singleHome.scope.serverId}`,
             }] : undefined}
-            actions={props.actions}
+            menu={props.menu}
             primaryAction={props.primaryAction}
         />
     );
@@ -591,7 +601,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 kind="unavailable"
                 title={t('teams.unavailable.title')}
                 reason={eligibilityUnavailableMessage}
-                action={eligibilityRetryable ? { label: t('teams.unavailable.retry'), onPress: eligibility.refresh } : undefined}
+                action={eligibilityFailure?.retryable ? { label: t('teams.unavailable.retry'), onPress: eligibility.refresh } : undefined}
                 accessibilitySemantics="alert"
             />,
         );
@@ -622,7 +632,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 kind="unavailable"
                 scene={denied ? 'notAllowed' : undefined}
                 title={denied ? t('homeGovernance.forbiddenTitle') : t('teams.unavailable.title')}
-                reason={denied
+                reason={administrationError?.code ? teamsCreateEligibilityFailureText(administrationError) : denied
                     ? t('teams.errors.forbidden')
                     : unsupported
                         ? t('teams.unavailable.updateRequired')
@@ -635,7 +645,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
         );
     }
 
-    if (administrationServerId === null && homes.length === 0 && !creationAdministeredByHome) {
+    if (administrationServerId === null && homes.length === 0 && !creationRefusal) {
         // No Home is eligible and none said creation is administered: say why Teams is unavailable.
         return conditionPage(
             <SurfaceStateCard
@@ -659,11 +669,11 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
         // a mysterious disabled control.
         return conditionPage(
             <SurfaceStateCard
-                testID="teams-create-managed-only"
+                testID={creationRefusal?.kind === 'off' ? 'teams-create-off' : 'teams-create-managed-only'}
                 kind="unavailable"
                 scene="notAllowed"
-                title={t('teams.create.managedOnlyTitle')}
-                reason={t('teams.create.managedOnlyBody')}
+                title={creationRefusal?.kind === 'administered' ? t('teams.create.managedOnlyTitle') : t('teams.create.title')}
+                reason={creationRefusal ? teamsCreateRefusalText(creationRefusal) : t('teams.errors.forbidden')}
             />,
         );
     }
@@ -684,7 +694,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                         testID="teams-create-error"
                         accessibilityRole="alert"
                         accessibilityLiveRegion="polite"
-                        style={{ color: theme.colors.state.danger.foreground }}
+                        style={{ color: theme.colors.state.danger.textForeground }}
                     >
                         {error}
                     </Text>
@@ -700,7 +710,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                         : !canSubmit,
                     onPress: submit,
                 },
-                actions: committedTeam === null ? (
+                menu: committedTeam === null ? (
                     <PageHeaderMenu
                         testID="teams-create-menu"
                         actions={[{ id: 'discard', title: t('teams.create.discard'), onSelect: discardDraft }]}
@@ -717,7 +727,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                     title={t('approvals.title')}
                     description={approvalError
                         ? t('approvals.loadError')
-                        : approvalLoading || approvalStatus === 'open' || approvalStatus === 'approved' || approvalStatus === 'executing'
+                        : approvalLoading || isApprovalRequestV2InFlightStatus(approvalStatus)
                             ? t('approvals.status.open')
                             : undefined}
                     accessibilityLiveRegion={approvalError ? 'assertive' : 'polite'}
@@ -730,8 +740,8 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 />
             ) : null}
             {committedTeam ? (
-                // The Team exists; only its logo did not publish. Retry stays the primary action and
-                // the Team can be opened without it. A publication waiting on an approval is not a failure.
+                // The Team exists even when the logo request lacks a confirmed result. The person
+                // can open the Team and check the saved logo before deciding whether to upload again.
                 <AttentionBanner
                     testID="teams-create-logo-failed"
                     tone={approvalId ? 'neutral' : 'warning'}
@@ -794,6 +804,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 />
                 <TeamLogoPicker
                     identityId={committedTeam?.team.id ?? draftMarkIdentity}
+                    monogram={committedTeam?.team.name ?? name}
                     testIDPrefix="teams-create"
                     currentLogo={null}
                     selectedSource={committedTeam?.logoSource ?? logoSource}

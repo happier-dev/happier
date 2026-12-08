@@ -1,7 +1,9 @@
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
+import { AgentUsageObservedPayloadV1Schema, type AgentUsageObservedPayloadV1 } from './agentUsageObservedPayloadV1.js';
+import { AssistantMessagePhaseV1Schema, type AssistantMessagePhaseV1 } from './agentSessionScalarsV1.js';
 
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 as LIMITS } from './agentSessionLimitsV1.js';
 import {
@@ -20,6 +22,11 @@ const BaseShape = {
 };
 
 export type AgentExecutionRunEventV1 =
+  | Readonly<AgentUsageObservedPayloadV1 & {
+      sequence: number;
+      runId: string;
+      emittedAtMs: number;
+    }>
   | Readonly<{
       sequence: number;
       runId: string;
@@ -34,6 +41,7 @@ export type AgentExecutionRunEventV1 =
       channel: 'assistant' | 'reasoning';
       text: string;
       messageId?: string;
+      phase?: AssistantMessagePhaseV1;
     }>
   | Readonly<{
       sequence: number;
@@ -65,7 +73,9 @@ export type AgentExecutionRunEventV1 =
       diagnostic?: AgentRuntimeDiagnosticDataV1;
     }>;
 
-const AgentExecutionRunEventCoreV1Schema: z.ZodMiniType<AgentExecutionRunEventV1> = lazyZodSchema(() => z.discriminatedUnion('kind', [
+/** Strict closed runtime boundary for finite Agent execution events. */
+export const AgentExecutionRunEventV1Schema: z.ZodMiniType<AgentExecutionRunEventV1> = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.safeExtend(AgentUsageObservedPayloadV1Schema, BaseShape),
   z.strictObject({ ...BaseShape, kind: z.literal('run-start') }),
   z.strictObject({ ...BaseShape, kind: z.literal('run-progress') }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.strictObject({
@@ -74,6 +84,7 @@ const AgentExecutionRunEventCoreV1Schema: z.ZodMiniType<AgentExecutionRunEventV1
     channel: z.enum(['assistant', 'reasoning']),
     text: z.string(),
     messageId: z.optional(MessageIdSchema),
+    phase: z.optional(AssistantMessagePhaseV1Schema),
   })),
   z.strictObject({
     ...BaseShape,
@@ -100,14 +111,4 @@ const AgentExecutionRunEventCoreV1Schema: z.ZodMiniType<AgentExecutionRunEventV1
   }),
 ]));
 
-function jsonByteLength(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
-}
-
-/** Strict closed runtime boundary for finite Agent execution events. */
-export const AgentExecutionRunEventV1Schema = lazyZodSchema(() => AgentExecutionRunEventCoreV1Schema.check(z.superRefine((value, context) => {
-    if (jsonByteLength(value) > LIMITS.p0MeasuredCandidates.eventMaxJsonBytes) {
-      context.addIssue({ code: 'custom', message: 'Agent execution run event exceeds the runtime event byte bound' });
-    }
-  })));
 export const AgentExecutionRunEventSchema = AgentExecutionRunEventV1Schema;

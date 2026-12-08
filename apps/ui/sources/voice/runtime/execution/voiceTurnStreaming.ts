@@ -1,6 +1,8 @@
 import { storage } from '@/sync/domains/state/storage';
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
-import type { VoiceAssistantAction } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import {
     attachVoiceAgentActionEffectId,
     type VoiceAgentHandle,
@@ -11,9 +13,11 @@ import {
     collectAssistantTextMessagesSinceBaseline,
 } from '@/voice/runtime/waitForNextAssistantTextMessage';
 import { isVoiceAgentNotFoundError, isVoiceAgentRpcMethodUnavailable } from '@/voice/agent/voiceAgentErrorGuards';
+import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { clearStaleDaemonRunState } from '@/voice/agent/voiceAgentRunState';
 import { streamVoiceAgentTurn } from '@/voice/agent/streamVoiceAgentTurn';
 import { buildVoiceAgentTurnPayload } from '@/voice/agent/buildVoiceAgentTurnPayload';
+import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
@@ -22,9 +26,9 @@ export function createVoiceTurnStreaming(args: Readonly<{
     getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
     interruptActiveTurn: (sessionId: string) => void;
     resetCachedHandle: (sessionId: string) => void;
-    trackActiveTurn: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
+    trackActiveTurn: <T>(sessionId: string, task: (preceding: Promise<void> | undefined) => Promise<T>) => Promise<T>;
     voiceAttemptExplicitContextBySessionId: Map<string, string[]>;
-    deferredTargetSessionContextBySessionId: Map<string, string | null>;
+    deferredTargetSessionContextBySessionId: Map<string, (() => string) | null>;
     latestAutomaticUiContextBySessionId: Map<string, string>;
     voiceAgentTurnAbortControllerBySessionId: Map<string, AbortController>;
 }>): Readonly<{
@@ -76,17 +80,23 @@ export function createVoiceTurnStreaming(args: Readonly<{
             if (preparedPayloadText !== null) return preparedPayloadText;
 
             preparedAttemptContext = args.voiceAttemptExplicitContextBySessionId.get(sessionId) ?? [];
-            const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId);
+            const deferredTargetSessionContext = args.deferredTargetSessionContextBySessionId.get(sessionId)?.();
             const latestAutomaticUiContext = args.latestAutomaticUiContextBySessionId.get(sessionId);
+            const binding = resolveVoiceBindingBySessionId({ sessionId });
+            const boundTargetContext = binding?.targetSessionAddress
+                ? `A coding Session is already bound. To continue in it, use the Happier Session message tool (${getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).bindings!.mcpToolName} in MCP) and omit sessionId. Use the creation tool (${getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).bindings!.mcpToolName} in MCP) only when the person requests a separate Session.`
+                : null;
             const automaticUiContext =
                 latestAutomaticUiContext
                 && readVoicePrivacySettings(storage.getState().settings).currentUiContextMode === 'automatic'
                     ? latestAutomaticUiContext
                     : null;
             const pendingContext = [
+                ...(options?.context ? [options.context] : []),
                 ...(deferredTargetSessionContext ? [deferredTargetSessionContext] : []),
                 ...preparedAttemptContext,
                 ...(automaticUiContext ? [automaticUiContext] : []),
+                ...(boundTargetContext ? [boundTargetContext] : []),
             ];
             const nextPayloadText = userText;
             if (deferredTargetSessionContext) {
@@ -129,11 +139,14 @@ export function createVoiceTurnStreaming(args: Readonly<{
             });
             lastHandle = handle;
             const nextUserText = preparePayloadText();
-            const transcriptBaseline = captureAssistantTextMessageBaseline(handle.rpcSessionId);
+            const submittedUserLocalId = options?.userTranscript?.localId;
+            const transcriptBaseline = submittedUserLocalId
+                ? captureAssistantTextMessageBaseline(handle.rpcSessionId)
+                : null;
             const settings: any = storage.getState().settings;
             const localConversation = readLocalConversationSettingsFromAccountSettings(settings);
             const streamingEnabled = localConversation.streaming.enabled === true;
-            const response = streamingEnabled
+            const send = async () => streamingEnabled
                 ? await streamVoiceAgentTurn({
                     sessionId,
                     handle,
@@ -155,14 +168,22 @@ export function createVoiceTurnStreaming(args: Readonly<{
                         ? { onPreparedInstructionsFor: options.onPreparedInstructionsFor }
                         : {}),
                 });
+            const toolTurn = { turnOrigin: options?.turnOrigin,
+                ...(options?.playHostText ? { playHostText: options.playHostText } : {}) };
+            if (handle.toolTurnContext) handle.toolTurnContext.current = toolTurn;
+            let response: Awaited<ReturnType<typeof send>>;
+            try {
+                response = await send();
+            } finally {
+                if (handle.toolTurnContext?.current === toolTurn) delete handle.toolTurnContext.current;
+            }
             const normalizedResponse = {
                 assistantText: response.assistantText,
                 actions: streamingEnabled
                     ? response.actions ?? []
                     : withClientTurnEffectIdentity(handle, response.actions ?? []),
             };
-            const submittedUserLocalId = options?.userTranscript?.localId;
-            if (normalizedResponse.assistantText.trim().length === 0 && submittedUserLocalId) {
+            if (normalizedResponse.assistantText.trim().length === 0 && submittedUserLocalId && transcriptBaseline) {
                 const messages = readStoredSessionMessages(storage.getState(), handle.rpcSessionId);
                 const submittedUserIndex = messages.findIndex((message) =>
                     message.kind === 'user-text' && message.localId === submittedUserLocalId);
@@ -205,7 +226,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
         userText: string,
         options?: VoiceAgentSendTurnOptions,
     ): Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>> =>
-        await args.trackActiveTurn(sessionId, async () => {
+        await args.trackActiveTurn(sessionId, async preceding => {
             const internalAbortController = new AbortController();
             args.voiceAgentTurnAbortControllerBySessionId.set(sessionId, internalAbortController);
             const mergedSignals = [options?.signal, internalAbortController.signal].filter(Boolean) as AbortSignal[];
@@ -232,6 +253,11 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 };
             })();
             try {
+                if (preceding) {
+                    const admission = createAbortRacer(mergedAbort.signal);
+                    await admission.race(preceding);
+                    admission.throwIfAborted();
+                }
                 return await sendTurnImpl(sessionId, userText, { ...options, signal: mergedAbort.signal });
             } finally {
                 mergedAbort.dispose();

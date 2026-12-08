@@ -4,9 +4,7 @@ export type SettingsOverviewTranslation = Readonly<{
     attentionTitle: string;
     agentNeedsSignIn: (params: Readonly<{ agent: string; machine: string }>) => string;
     agentNeedsSignInNoMachine: (params: Readonly<{ agent: string }>) => string;
-    serviceSignInExpired: (params: Readonly<{ service: string }>) => string;
     signIn: string;
-    signInAgain: string;
     setupTitle: string;
     setupProgress: (params: Readonly<{ done: number; total: number }>) => string;
     setupActionSaveKey: string;
@@ -31,7 +29,7 @@ export type SettingsOverviewTranslation = Readonly<{
     machineOnline: string;
     machineOffline: (params: Readonly<{ lastSeen: string }>) => string;
     /** A live machine (fresh heartbeat) this Home's last request could not reach. */
-    machineUnreachableFromHome: (params: Readonly<{ lastSeen: string }>) => string;
+    machineUnreachableFromHome: string;
     machineUpdateAvailable: string;
     machinesOnlineCount: (params: Readonly<{ count: number }>) => string;
     machinesOfflineCount: (params: Readonly<{ count: number }>) => string;
@@ -45,6 +43,7 @@ export type SettingsOverviewTranslation = Readonly<{
     startSessionLabel: string;
     saveRecoveryKeyTitle: string;
     saveRecoveryKeySubtitle: string;
+    saveRecoveryKeyReason: string;
     addMachineTitle: string;
     addMachineSubtitle: string;
     homeGreetingNamed: (params: Readonly<{ name: string }>) => string;
@@ -78,9 +77,7 @@ export const settingsOverviewTranslationsEnglish = { en: {
         attentionTitle: 'Needs your attention',
         agentNeedsSignIn: ({ agent, machine }) => `${agent} needs sign-in on ${machine}`,
         agentNeedsSignInNoMachine: ({ agent }) => `${agent} needs sign-in`,
-        serviceSignInExpired: ({ service }) => `${service} sign-in expired`,
         signIn: 'Sign in',
-        signInAgain: 'Sign in again',
         setupTitle: 'Get set up',
         setupProgress: ({ done, total }) => `${done} of ${total}`,
         setupActionSaveKey: 'Save key',
@@ -103,8 +100,8 @@ export const settingsOverviewTranslationsEnglish = { en: {
         accountServiceSignedIn: ({ service }) => `Signed in to ${service}`,
         aboutDescription: 'Version, source code and legal terms (Happier is not affiliated with Anthropic).',
         machineOnline: 'Online',
-        machineOffline: ({ lastSeen }) => `Offline · last seen ${lastSeen}`,
-        machineUnreachableFromHome: ({ lastSeen }) => `Can’t reach from this Home · seen ${lastSeen}`,
+        machineOffline: ({ lastSeen }) => `Offline · ${lastSeen}`,
+        machineUnreachableFromHome: 'Can’t reach from this Home',
         machineUpdateAvailable: 'Update available',
         machinesOnlineCount: ({ count }) => `${count} online`,
         machinesOfflineCount: ({ count }) => `${count} offline`,
@@ -118,6 +115,7 @@ export const settingsOverviewTranslationsEnglish = { en: {
         startSessionLabel: 'Start a session',
         saveRecoveryKeyTitle: 'Save your recovery key',
         saveRecoveryKeySubtitle: 'The only way back into encrypted data if you lose every device.',
+        saveRecoveryKeyReason: 'You need it to sign in on a new device.',
         addMachineTitle: 'Add a machine',
         addMachineSubtitle: 'Connect a machine where your agents run.',
         homeGreetingNamed: ({ name }) => `Welcome back, ${name}.`,

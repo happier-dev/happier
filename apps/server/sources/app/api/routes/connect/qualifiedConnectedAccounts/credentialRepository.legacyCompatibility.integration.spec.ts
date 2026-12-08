@@ -5,7 +5,9 @@ import {
     describe,
     expect,
     it,
+    vi,
 } from "vitest";
+import { sealConnectedServiceCredentialCiphertext } from "@happier-dev/protocol/connect/connectedServiceCipher";
 import {
     buildConnectedServiceCredentialRecord,
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
@@ -193,6 +195,12 @@ function claudeRecord(
     });
 }
 
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
+    ...await importOriginal(),
+    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
+
 describe("qualified Connected Account activated legacy compatibility", () => {
     let harness: LightSqliteHarness;
 
@@ -209,6 +217,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
     });
 
     afterEach(async () => {
+        writerActivation.enabled = false;
         harness.resetEnv();
         await db.serviceAccountToken.deleteMany();
         await db.account.deleteMany();
@@ -243,6 +252,97 @@ describe("qualified Connected Account activated legacy compatibility", () => {
                 expect(response.json().metadata).not.toHaveProperty('health');
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(cursor);
             }
+        });
+    });
+
+    it.each([
+        { serviceId: 'claude-subscription', credentialKind: 'oauth', authenticationModeId: 'oauth' },
+        { serviceId: 'openai-codex', credentialKind: 'token', authenticationModeId: null },
+    ] as const)('makes the exact released $serviceId/$credentialKind credential reconnectable', async ({ serviceId, credentialKind, authenticationModeId }) => {
+        writerActivation.enabled = true;
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', accountScopedWriteV2At: new Date(),
+        } });
+        const identity = resolveLegacyServiceAccountTokenIdentityFields({
+            serviceId, profileId: 'released-reconnect', credentialKind,
+        });
+        const ref = { service: { pluginId: identity.servicePluginId, localId: identity.serviceLocalId }, accountId: identity.connectedAccountId };
+        const token = new Uint8Array([19, 40, 55]);
+        const row = await db.serviceAccountToken.create({ data: {
+            accountId: account.id, vendor: serviceId, profileId: 'released-reconnect', ...identity, token,
+            metadata: { v: 2, format: 'account_scoped_v1', kind: credentialKind, providerAccountId: 'provider-account' },
+        } });
+        const headers = { 'x-test-user-id': account.id };
+        const url = '/v4/connect/qualified/credential/health';
+        const health = { v: 1, status: 'needs_reauth', reconnectRequired: true };
+        const payload = { ref, expectedCredentialRevision: null, expectedConfigurationRevision: null, health };
+        await withAuthenticatedTestApp(app => registerQualifiedConnectedAccountCredentialRoutesV4(app), async app => {
+            const read = await readQualifiedConnectedServiceCredential({ accountId: account.id, ref });
+            if (read.status !== 'resolved' || read.credential.content.t !== 'encrypted') throw new Error('Expected released encrypted credential');
+            const ciphertext = read.credential.content.c;
+            const stale = await app.inject({ method: 'PATCH', url, headers, payload: { ...payload, expectedLegacyCiphertext: 'stale' } });
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toMatchObject({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch' });
+            const admitted = await app.inject({ method: 'PATCH', url, headers, payload: { ...payload, expectedLegacyCiphertext: ciphertext } });
+            expect(admitted.statusCode).toBe(200);
+            const { credentialRevision } = admitted.json();
+            expect(credentialRevision).toEqual(expect.any(String));
+            const refreshed = await readQualifiedConnectedServiceCredential({ accountId: account.id, ref });
+            expect(refreshed).toMatchObject({ status: 'resolved', credential: {
+                revisionSemantics: 'revisioned', credentialRevision, authenticationModeId,
+                content: { t: 'encrypted', c: ciphertext }, health, metadata: { providerIdentity: { accountId: 'provider-account' } },
+            } });
+            expect((await db.serviceAccountToken.findUniqueOrThrow({ where: { id: row.id } })).token).toEqual(token);
+        });
+    });
+
+    it('replaces the exact released credential and assigns its first revision in one mutation', async () => {
+        const accountScopedWriteV2At = new Date();
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', accountScopedWriteV2At,
+        } });
+        const identity = resolveLegacyServiceAccountTokenIdentityFields({
+            serviceId: 'claude-subscription', profileId: 'released-reseal', credentialKind: 'oauth',
+        });
+        const ref = { service: { pluginId: identity.servicePluginId, localId: identity.serviceLocalId }, accountId: identity.connectedAccountId };
+        const oldBytes = new Uint8Array([19, 40, 55]);
+        const original = await db.serviceAccountToken.create({ data: {
+            accountId: account.id, vendor: 'claude-subscription', profileId: 'released-reseal', ...identity, token: oldBytes,
+            metadata: { v: 2, format: 'account_scoped_v1', kind: 'oauth', providerAccountId: 'provider-account' },
+        } });
+        const read = await readQualifiedConnectedServiceCredential({ accountId: account.id, ref });
+        if (read.status !== 'resolved' || read.credential.content.t !== 'encrypted') throw new Error('Expected released encrypted credential');
+        const ciphertext = read.credential.content.c;
+        const replacement = sealConnectedServiceCredentialCiphertext({
+            accountScopedWriteV2At: accountScopedWriteV2At.getTime(),
+            material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(27) },
+            payload: { v: 1, token: 'fixture-only' }, randomBytes: size => new Uint8Array(size).fill(31),
+        });
+        await withAuthenticatedTestApp(app => registerQualifiedConnectedAccountCredentialRoutesV4(app), async app => {
+            const mutate = (expectedLegacyCiphertext: string) => app.inject({
+                method: 'POST', url: '/v4/connect/qualified/credential', headers: { 'x-test-user-id': account.id },
+                payload: { ref, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+                    expectedConfigurationRevision: null, expectedLegacyCiphertext,
+                    metadata: read.credential.metadata, content: { t: 'encrypted', c: replacement } },
+            });
+            const inactive = await mutate(ciphertext);
+            expect(inactive.statusCode).toBe(400);
+            expect(inactive.json()).toEqual({ error: "invalid-params" });
+            writerActivation.enabled = true;
+            const stale = await mutate('stale');
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toMatchObject({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch' });
+            expect((await db.serviceAccountToken.findUniqueOrThrow({ where: { id: original.id } })).token).toEqual(oldBytes);
+            const applied = await mutate(ciphertext);
+            expect(applied.statusCode, applied.body).toBe(200);
+            const { credentialRevision } = applied.json();
+            expect(await readQualifiedConnectedServiceCredential({ accountId: account.id, ref })).toMatchObject({
+                status: 'resolved', credential: {
+                    revisionSemantics: 'revisioned', credentialRevision, authenticationModeId: 'oauth',
+                    content: { t: 'encrypted', c: replacement }, metadata: { providerIdentity: { accountId: 'provider-account' } },
+                },
+            });
+            expect((await mutate(ciphertext)).statusCode).toBe(409);
         });
     });
 
@@ -734,6 +834,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             tx: db,
             accountId: account.id,
             includeGroups: false,
+            env: process.env,
         })).resolves.toMatchObject({
             connectedServicesV2: [
                 {
@@ -823,6 +924,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             tx: db,
             accountId: account.id,
             includeGroups: false,
+            env: process.env,
         });
 
         expect(projection.connectedServicesV2).toEqual([
@@ -881,6 +983,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             tx: db,
             accountId: account.id,
             includeGroups: false,
+            env: process.env,
         });
         expect(projection.connectedServicesV2).toEqual([
             expect.objectContaining({
@@ -1320,6 +1423,55 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         expect(await db.serviceAccountToken.count({
             where: { accountId: account.id },
         })).toBe(1);
+    });
+
+    it("gives released readers and writers their typed refusal for a credential converted to Saved Secret custody", async () => {
+        const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const profileId = "converted-key";
+        const identity = resolveLegacyServiceAccountTokenIdentityFields({ serviceId: "anthropic", profileId, credentialKind: "token" });
+        const ref = { service: { pluginId: identity.servicePluginId, localId: identity.serviceLocalId }, accountId: identity.connectedAccountId };
+        // An untouched 0.2-shaped sibling stays readable by released clients.
+        const untouchedProfileId = "untouched-key";
+        const untouched = resolveLegacyServiceAccountTokenIdentityFields({ serviceId: "anthropic", profileId: untouchedProfileId, credentialKind: "token" });
+        const untouchedRef = { service: { pluginId: untouched.servicePluginId, localId: untouched.serviceLocalId }, accountId: untouched.connectedAccountId };
+        const converted = await mutateQualifiedConnectedServiceCredential({
+            accountId: account.id, ref, expectedCredentialRevision: null, authenticationModeId: identity.authenticationModeId,
+            content: { t: "encrypted", c: "opaque-ref-credential" }, metadata: { scopes: [] }, savedSecretResourceIds: ["cred-key-1"],
+        });
+        const plain = await mutateQualifiedConnectedServiceCredential({
+            accountId: account.id, ref: untouchedRef, expectedCredentialRevision: null, authenticationModeId: untouched.authenticationModeId,
+            content: { t: "encrypted", c: "opaque-raw-credential" }, metadata: { scopes: [] },
+        });
+        if (converted.status !== "written" || plain.status !== "written") throw new Error("Expected V4 creates");
+
+        await withAuthenticatedTestApp(
+            (app) => registerConnectedServiceCredentialRoutesV2(app, { credentialMaxLen: 220_000 }),
+            async (app) => {
+                const read = await app.inject({ method: "GET", url: `/v2/connect/anthropic/profiles/${profileId}/credential`,
+                    headers: { "x-test-user-id": account.id } });
+                expect(read.statusCode).toBe(409);
+                expect(read.json()).toEqual({ error: "connect_credential_unsupported_format" });
+                const write = await app.inject({ method: "POST", url: `/v2/connect/anthropic/profiles/${profileId}/credential`,
+                    headers: { "x-test-user-id": account.id }, payload: {
+                        sealed: { format: "account_scoped_v1", ciphertext: "raw-copy-from-old-client" },
+                        metadata: { kind: "token", providerEmail: null, providerAccountId: null, expiresAt: null },
+                        expectedCredentialRevision: converted.credentialRevision,
+                    } });
+                expect(write.statusCode).toBe(409);
+                expect(write.json()).toEqual({ error: "connect_credential_unsupported_format" });
+                const sibling = await app.inject({ method: "GET", url: `/v2/connect/anthropic/profiles/${untouchedProfileId}/credential`,
+                    headers: { "x-test-user-id": account.id } });
+                expect(sibling.statusCode).toBe(200);
+                expect(sibling.json()).toMatchObject({ sealed: { ciphertext: "opaque-raw-credential" } });
+            },
+        );
+        // The converted credential is unchanged and current readers still open it.
+        await expect(readQualifiedConnectedServiceCredential({ accountId: account.id, ref })).resolves.toMatchObject({
+            status: "resolved", credential: { credentialRevision: converted.credentialRevision, content: { t: "encrypted", c: "opaque-ref-credential" } },
+        });
     });
 
     it("links a released usage source to the exact qualified credential identity", async () => {
@@ -2703,6 +2855,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             tx: db,
             accountId: account.id,
             includeGroups: false,
+            env: process.env,
         })).resolves.toMatchObject({
             connectedServiceCredentialRevisionsV1: [],
             connectedAccountsV4: expect.arrayContaining([

@@ -1,10 +1,15 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { ACTION_ID_FAMILIES_V1 } from '../../actions/actionIds.js';
+import { REVIEW_FINDING_SUMMARY_PLACEMENT_V1, type ReviewFindingSeverity } from '../reviewFindingClassification.js';
+import { presentReviewRoundQualityV1, type ReviewRoundQualityScoresV1 } from '../reviewQualityPresentationV1.js';
+import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '../../server/urls/hostedWebappUrl.js';
 
 import {
   ReviewCommentAttachEvidenceRequestV1Schema,
   ReviewCommentAnchorV1Schema,
   ReviewCommentActorRefV1Schema,
+  ReviewCommentActorKindV1Schema,
   ReviewCommentCreateRequestV1Schema,
   ReviewCommentEditRequestV1Schema,
   ReviewCommentEvidenceV1Schema,
@@ -12,12 +17,14 @@ import {
   ReviewCommentReplyRequestV1Schema,
   ReviewCommentSetDispositionRequestV1Schema,
   ReviewCommentSnapshotV1Schema,
+  type ReviewCommentSnapshotV1,
   ReviewCommentStateV1Schema,
   ReviewCommentScopeV1Schema,
   ReviewCommentWorkspaceV1Schema,
   validateReviewCommentScopeV1,
   ReviewCommentTransitionRequestV1Schema,
   ReviewCommentV1Schema,
+  type ReviewCommentV1,
   reviewCommentStateTransitionRequiresEvidenceV1,
 } from './v1.js';
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
@@ -27,19 +34,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { WorkflowSessionScopeV1Schema, type WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
 export { isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1 } from '../../workflows/workflowSessionScopeV1.js';
 
-export const REVIEW_COMMENT_ACTION_IDS_V1 = Object.freeze([
-  'reviews.comments.create',
-  'reviews.comments.list',
-  'reviews.comments.get',
-  'reviews.comments.transition',
-  'reviews.comments.edit',
-  'reviews.comments.reply',
-  'reviews.comments.redact',
-  'reviews.comments.setDisposition',
-  'reviews.comments.attachEvidence',
-  'reviews.comments.bulkTransition',
-  'reviews.comments.claimPublicationDispatch',
-] as const);
+export const REVIEW_COMMENT_ACTION_IDS_V1 = Object.freeze(ACTION_ID_FAMILIES_V1.review_comments);
 
 export const REVIEW_COMMENT_PRINCIPAL_HEADER_V1 = 'x-happier-review-comment-principal' as const;
 
@@ -86,11 +81,7 @@ const ReviewCommentMaterializationIntentV1Schema = lazyZodSchema(() => z.strictO
   callId: ReviewCommentCurrentIntentIdV1Schema,
   agentId: ReviewCommentCurrentIntentIdV1Schema,
   ...ReviewCommentScopeV1Schema.shape,
-}).check(z.superRefine(validateReviewCommentScopeV1), z.superRefine((value, ctx) => {
-  if (!value.sessionId && !value.workflowRunId) {
-    ctx.addIssue({ code: "custom", path: ['sessionId'], message: 'A Session or Workflow Run is required' });
-  }
-})));
+}).check(z.superRefine(validateReviewCommentScopeV1)));
 export const ReviewCommentCurrentIntentV1Schema = lazyZodSchema(() => z.union([
   ReviewCommentPluginCurrentIntentV1Schema,
   ReviewCommentMaterializationIntentV1Schema,
@@ -155,7 +146,6 @@ export const ReviewCommentOperationErrorCodeV1Schema = lazyZodSchema(() => z.enu
   'review_comment_invalid_request',
   'review_comment_invalid_transition',
   'review_comment_permission_denied',
-  'review_comment_direct_write_permission_required',
   'review_comment_encryption_mode_mismatch',
   'review_comment_invalid_filter',
   'review_comment_snapshot_invalid',
@@ -166,23 +156,30 @@ export const ReviewCommentOperationErrorCodeV1Schema = lazyZodSchema(() => z.enu
 ]));
 export type ReviewCommentOperationErrorCodeV1 = z.infer<typeof ReviewCommentOperationErrorCodeV1Schema>;
 
+/** Largest page one `reviews.comments.list` request may ask for. */
+export const REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 = 200;
+
 export const ReviewCommentListRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  reviewId: ReviewCommentScopeV1Schema.shape.reviewId,
+  commentIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  roundOrdinal: z.optional(z.number().check(z.int(), z.positive())),
   workspace: z.optional(ReviewCommentWorkspaceV1Schema),
   workspaceId: z.optional(z.string().check(z.minLength(1))),
   projectId: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),
   runId: z.optional(z.string().check(z.minLength(1))),
   states: z._default(z.array(ReviewCommentStateV1Schema), []),
-  authorKind: z.optional(z.enum(['user', 'plugin', 'agent', 'workflow'])),
+  authorKind: z.optional(ReviewCommentActorKindV1Schema),
   authorId: z.optional(z.string().check(z.minLength(1))),
   engineId: z.optional(z.string().check(z.minLength(1))),
   filePath: z.optional(z.string().check(z.minLength(1))),
   folderPath: z.optional(z.string().check(z.minLength(1))),
   severity: z.optional(z.enum(['info', 'warning', 'error', 'critical'])),
+  findingSeverity: ReviewCommentV1Schema.shape.findingSeverity,
   taxonomyIds: ReviewCommentListTaxonomyIdsV1Schema,
   includeHistory: z._default(z.boolean(), false),
   cursor: z.optional(z.string().check(z.minLength(1))),
-  limit: z._default(z.number().check(z.int(), z.positive(), z.maximum(200)), 50),
+  limit: z._default(z.number().check(z.int(), z.positive(), z.maximum(REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1)), 50),
 }));
 export type ReviewCommentListRequestV1 = z.infer<typeof ReviewCommentListRequestV1Schema>;
 
@@ -192,6 +189,7 @@ export const ReviewCommentListActionRequestV1Schema = lazyZodSchema(() => (<T ex
 })));
 
 export const ReviewCommentGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  reviewId: ReviewCommentScopeV1Schema.shape.reviewId,
   commentId: z.string().check(z.minLength(1)),
   includeHistory: z._default(z.boolean(), true),
 }));
@@ -273,14 +271,136 @@ export const ReviewCommentPublicationEntryV1Schema = lazyZodSchema(() => z.stric
   anchor: ReviewCommentAnchorV1Schema,
   snapshot: ReviewCommentSnapshotV1Schema,
   body: z.string().check(z.minLength(1)),
+  placement: z.optional(z.literal(REVIEW_FINDING_SUMMARY_PLACEMENT_V1)),
 }));
 export type ReviewCommentPublicationEntryV1 = z.infer<typeof ReviewCommentPublicationEntryV1Schema>;
+
+export function buildReviewCommentPublicationEntryV1(proposal: Readonly<
+  Pick<ReviewCommentV1, 'id' | 'serverRevision' | 'anchor' | 'bodyVersion' | 'finding'>
+  & { snapshot: ReviewCommentSnapshotV1; body: string }
+>): ReviewCommentPublicationEntryV1 {
+  const { finding } = proposal;
+  let body = proposal.body;
+  if (finding && proposal.bodyVersion === 1) {
+    const severity = finding.severity[0].toUpperCase() + finding.severity.slice(1);
+    const title = finding.title.replace(/[\r\n\u2028\u2029]+/gu, ' ').replace(/[\\*_`\[\]<>]/g, '\\$&');
+    const detail = [finding.evidence, finding.patch].filter(Boolean).join('\n\n');
+    body = [
+      `**${severity} · ${title}**`,
+      finding.summary,
+      finding.whyItMatters,
+      finding.suggestion,
+      detail && `<details>\n<summary>Details</summary>\n\n${detail}\n\n</details>`,
+      'Reviewed with Happier',
+    ].filter(Boolean).join('\n\n');
+  }
+  return {
+    happierCommentId: proposal.id,
+    expectedServerRevision: proposal.serverRevision,
+    anchor: proposal.anchor,
+    snapshot: proposal.snapshot,
+    body,
+    ...(finding?.publicationPlacement ? { placement: finding.publicationPlacement } : {}),
+  };
+}
 
 export const ReviewCommentPublicationVerdictV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['approve', 'requestChanges', 'comment']),
   body: z.string().check(z.minLength(1)),
 }));
 export type ReviewCommentPublicationVerdictV1 = z.infer<typeof ReviewCommentPublicationVerdictV1Schema>;
+
+function publicationText(value: string): string {
+  return value.replace(/\s+/gu, ' ').trim().replace(/[\\*_`\[\]<>]/gu, '\\$&');
+}
+
+function publicationLink(label: string, href?: string): string {
+  if (!href) return label;
+  try {
+    const target = new URL(href);
+    if (target.protocol === 'https:' || target.protocol === 'http:') {
+      return `[${label}](${target.href.replace(/[()]/g, char => char === '(' ? '%28' : '%29')})`;
+    }
+  } catch { /* Stale or missing destinations leave a plain label. */ }
+  return label;
+}
+
+export type ReviewPublicationWalkthroughStopV1 = Readonly<{ title: string; explanationMarkdown: string }>;
+
+export type ReviewPublicationSummaryInputV1 = Readonly<{
+  verdict: ReviewCommentPublicationVerdictV1;
+  headRevision: string;
+  findings: readonly Readonly<{ title: string; severity: ReviewFindingSeverity; happierCommentId?: string; href?: string }>[];
+  walkthrough?: readonly ReviewPublicationWalkthroughStopV1[];
+  reviewId?: string;
+  quality?: ReviewRoundQualityScoresV1 | null;
+}>;
+
+export type ReviewPublicationSummaryPartsV1 = Readonly<{
+  /** The verdict and finding count line that leads the summary. */
+  headingMarkdown: string;
+  /** The reviewed head commit, whole: each presenter formats it (a forge posts it in full). */
+  headRevision: string;
+  bodyMarkdown: string;
+  walkthrough: Readonly<{ title: string; markdown: string }> | null;
+  footerMarkdown: string;
+}>;
+
+/** Formats the same verdict content for the mounted preview and forges. */
+export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryInputV1): ReviewPublicationSummaryPartsV1 {
+  const { verdict, findings, walkthrough } = input;
+  const verdictLabel = { approve: 'Approve', requestChanges: 'Request changes', comment: 'Comment' }[verdict.kind];
+  const blockers = findings.filter(finding => finding.severity === 'blocker');
+  const shouldFix = findings.filter(finding => finding.severity !== 'blocker' && finding.severity !== 'nit');
+  const nits = findings.length - blockers.length - shouldFix.length;
+  const findingGroup = (title: string, entries: typeof findings) => entries.length > 0
+    ? [`**${title}**`, ...entries.map(finding => `- ${publicationLink(publicationText(finding.title), finding.href)}`)].join('\n')
+    : '';
+  const quality = presentReviewRoundQualityV1(input.quality ?? null);
+  // The aggregation names how several scores became one; with one scored reviewer there is nothing to aggregate.
+  const qualityLine = quality ? [
+    quality.reviewers.length > 1
+      ? `Quality: ${quality.displayScore}/5 (${quality.aggregation} of ${quality.reviewers.length}).`
+      : `Quality: ${quality.displayScore}/5.`,
+    `Reviewer scores: ${quality.reviewers.map(({ displayName, score }) => displayName ? `${publicationText(displayName)} ${score}` : `${score}`).join(', ')}.`,
+  ].join(' ') : '';
+  const stops = walkthrough?.map(stop => {
+    const firstParagraph = stop.explanationMarkdown.trim().split(/\n\s*\n/u, 1)[0] ?? '';
+    const firstSentence = firstParagraph.split(/(?<=[.!?])\s/u, 1)[0] ?? '';
+    const title = publicationText(stop.title).replace(/[.!?]$/u, '');
+    return `- **${title}.** ${publicationText(firstSentence)}`;
+  }) ?? [];
+  const openHref = input.reviewId && `${HAPPIER_HOSTED_WEBAPP_URL_V1}/artifacts/${encodeURIComponent(input.reviewId)}`;
+  const firstFix = blockers.find(finding => finding.happierCommentId)?.happierCommentId
+    ?? shouldFix.find(finding => finding.happierCommentId)?.happierCommentId;
+  const fixHref = openHref && firstFix ? `${openHref}?thread=${encodeURIComponent(firstFix)}` : null;
+  const links = [openHref && publicationLink('Open in Happier', openHref),
+    fixHref && publicationLink('Fix in Happier', fixHref)].filter(Boolean).join(' · ');
+  return {
+    headingMarkdown: `**${verdictLabel} · ${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}**`,
+    headRevision: input.headRevision,
+    bodyMarkdown: [
+      verdict.body.trim(),
+      findingGroup('Blockers', blockers),
+      findingGroup('Should fix', shouldFix),
+      nits > 0 ? `${nits} ${nits === 1 ? 'nit' : 'nits'}` : '',
+      qualityLine,
+    ].filter(Boolean).join('\n\n'),
+    walkthrough: stops.length > 0 ? {
+      title: `Walkthrough · ${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}`,
+      markdown: stops.join('\n'),
+    } : null,
+    footerMarkdown: [links, 'Reviewed with Happier'].filter(Boolean).join('\n\n'),
+  };
+}
+
+/** What a forge posts: the heading, the whole reviewed head, the body, the folded Walkthrough, then the footer. */
+export function serializeReviewPublicationSummaryForForgeV1(parts: ReviewPublicationSummaryPartsV1): string {
+  const { walkthrough, footerMarkdown } = parts;
+  const bodyMarkdown = [parts.headingMarkdown, `Head: ${publicationText(parts.headRevision)}`, parts.bodyMarkdown].join('\n\n');
+  if (!walkthrough) return `${bodyMarkdown}\n\n${footerMarkdown}`;
+  return `${bodyMarkdown}\n\n<details>\n<summary>${walkthrough.title}</summary>\n\n${walkthrough.markdown}\n\n</details>\n\n${footerMarkdown}`;
+}
 
 const ReviewCommentPublicationPlanShapeV1 = {
   target: ReviewCommentPublicationTargetV1Schema,
@@ -362,9 +482,8 @@ export function reviewCommentPublicationEntryIsDiffLessV1(
 
 /**
  * Resolves pull-request review routes before the durable claim. Diff-less
- * entries fold into the one real user-authored verdict summary beside their
- * own exact markers. Without a verdict summary the complete plan is
- * unrouteable and must be rejected before any provider write.
+ * entries require the real user-authored verdict summary. A file-scoped
+ * finding's summary preference applies only to a plan that has a verdict.
  *
  * Providers remain responsible for deciding whether their native diff API
  * supports each file-scoped anchor; this helper never guesses that mapping.
@@ -375,7 +494,7 @@ export function preflightReviewCommentPublicationRoutingV1(
   const inlineEntryIndexes: number[] = [];
   const verdictSummaryEntryIndexes: number[] = [];
   plan.entries.forEach((entry, index) => {
-    (reviewCommentPublicationEntryIsDiffLessV1(entry)
+    ((plan.verdict !== null && entry.placement === REVIEW_FINDING_SUMMARY_PLACEMENT_V1) || reviewCommentPublicationEntryIsDiffLessV1(entry)
       ? verdictSummaryEntryIndexes
       : inlineEntryIndexes).push(index);
   });
@@ -594,6 +713,8 @@ export function validateReviewCommentPublicationResultAgainstPlanV1(
       ? verdictOutcome.externalRef
       : undefined;
     for (const index of routing.verdictSummaryEntryIndexes) {
+      // A non-dispatched marker can belong to an earlier Review on this target.
+      if (parsedClaim.instructions.entries[index] !== 'dispatch') continue;
       const outcome = parsed.entries[index]!.outcome;
       if (outcome.kind === 'published') {
         if (verdictExternalRef === undefined || verdictExternalRef !== outcome.externalRef) {
@@ -647,6 +768,7 @@ export const ReviewCommentBulkTransitionRequestV1Schema = lazyZodSchema(() => z.
   ...ReviewCommentScopeV1Schema.shape,
   commentIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   toState: ReviewCommentStateV1Schema,
+  reviewTriageStatus: ReviewCommentTransitionRequestV1Schema.shape.reviewTriageStatus,
   expectedState: ReviewCommentStateV1Schema,
   expectedServerRevisions: z.record(z.string().check(z.minLength(1)), z.number().check(z.int(), z.positive())),
   evidence: z._default(z.array(ReviewCommentEvidenceV1Schema), []),
@@ -657,7 +779,9 @@ export const ReviewCommentBulkTransitionRequestV1Schema = lazyZodSchema(() => z.
   clientLamport: z.optional(z.number().check(z.int(), z.nonnegative())),
   eventEnvelope: z.optional(StoredJsonContentEnvelopeSchema),
 }).check(z.superRefine(validateReviewCommentScopeV1), z.superRefine((value, ctx) => {
-  if (reviewCommentStateTransitionRequiresEvidenceV1(value.toState) && value.evidence.length === 0 && !value.reason) {
+  if (reviewCommentStateTransitionRequiresEvidenceV1(value.toState)
+    && !(value.toState === value.expectedState && value.reviewTriageStatus !== undefined)
+    && value.evidence.length === 0 && !value.reason) {
     ctx.addIssue({
       code: "custom",
       path: ['evidence'],

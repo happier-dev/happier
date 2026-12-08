@@ -5,22 +5,54 @@ import { readPendingNavigationDetails, type PendingNavigationDetailsResult } fro
 import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { isSessionPersonallyTrackedForViewer } from '@/sync/domains/session/readState/sessionViewer';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
+import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 
 export type NextPendingRequestResult =
     | Readonly<{ kind: 'target'; unavailableCount: number;
         details: Extract<PendingNavigationDetailsResult, { kind: 'available' }> } & PendingNavigationTarget>
+    | Readonly<{ kind: 'item'; item: InboxItem; unavailableCount: number }>
+    | Readonly<{ kind: 'operation'; entry: InboxModel['actionOperationEntries'][number]; unavailableCount: number }>
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'unavailable'; reason: 'not_ready' | 'cancelled' | 'details_unavailable' }>;
 
 export async function nextPendingRequest(params: Readonly<{
     source: ActivityAttentionSource;
+    inbox: Pick<InboxModel, 'items' | 'actionOperationEntries'>;
     nowMs: number;
     excluding?: SessionAddress | null;
     signal?: AbortSignal;
 }>): Promise<NextPendingRequestResult> {
     if (params.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     if (!params.source.isDataReady) return { kind: 'unavailable', reason: 'not_ready' };
+    const items = selectInboxItemsForView(params.inbox.items, 'needs_you', params.excluding);
     const candidates = buildPendingNavigationFromSource(params);
+    let unavailableCount = 0;
+    for (const item of items) {
+        const focus = item.focus;
+        const candidate = focus.kind === 'session' ? candidates.find(candidate => areSessionAddressesEqual(candidate.address,
+            { serverId: focus.serverId, sessionId: focus.id })) : undefined;
+        // The Inbox admits every other kind of attention, including blocked or unreadable Sessions.
+        // Only an answerable request needs the existing exact-request landing and detail read.
+        if (!candidate) return { kind: 'item', item, unavailableCount };
+        const selected = await selectRequest({ ...params, candidates: [candidate] });
+        if (selected.kind === 'unavailable' && selected.reason === 'cancelled') return selected;
+        if (selected.kind === 'target') return { ...selected, unavailableCount: unavailableCount + selected.unavailableCount };
+        if (selected.kind === 'none') return { kind: 'item', item, unavailableCount };
+        unavailableCount++;
+    }
+    const entry = params.inbox.actionOperationEntries[0];
+    if (entry) return { kind: 'operation', entry, unavailableCount };
+    return unavailableCount > 0 ? { kind: 'unavailable', reason: 'details_unavailable' } : { kind: 'none' };
+}
+
+async function selectRequest(params: Readonly<{
+    source: ActivityAttentionSource;
+    nowMs: number;
+    signal?: AbortSignal;
+    candidates: ReturnType<typeof buildPendingNavigationFromSource>;
+}>): Promise<Extract<NextPendingRequestResult, { kind: 'target' | 'none' | 'unavailable' }>> {
+    const { candidates } = params;
     const details = await Promise.all(candidates.map(async candidate => {
         const scope = params.source.audienceScopes?.get(candidate.address.serverId);
         // A mounted Home binding may still be resolving or already retired. It

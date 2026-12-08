@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { CurtainProbe, startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { collectRenderedTestIds, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -12,25 +14,14 @@ const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 const virtualizedBoundary = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
 
-vi.mock('@/components/ui/forms/SearchHeader', () => ({
-    SearchHeader: (props: Record<string, unknown>) => React.createElement('SearchHeader', props),
-}));
-vi.mock('@/components/ui/lists/virtualized', () => ({
-    VirtualizedList: (props: Record<string, unknown>) => {
-        virtualizedBoundary.props = props;
-        const data = (props.data as readonly unknown[] | undefined) ?? [];
-        const renderItem = props.renderItem as (info: { item: unknown; index: number }) => React.ReactNode;
-        return React.createElement(
-            'VirtualizedList',
-            props,
-            props.ListHeaderComponent as React.ReactNode,
-            ...data.map((item, index) => renderItem({ item, index })),
-            props.ListFooterComponent as React.ReactNode,
-        );
-    },
-}));
+// Native recycling is the boundary; keep the app's list normalization and adapters real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ onCommit: props => { virtualizedBoundary.props = props; } });
+});
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     router: async () => ({
         useRouter: () => ({ push: routerPush, replace: vi.fn(), back: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
@@ -40,6 +31,12 @@ installSettingsViewCommonModuleMocks({
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Import the real screen at collection, after the boundaries: a cold import inside a test body can outlast it.
+const { TeamsDirectoryScreen } = await import('./TeamsDirectoryScreen');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { storage } = await import('@/sync/domains/state/storage');
+const { readHomeShownUnavailable } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
 
 const ELIGIBILITY_PATH = '/v1/home/governance/eligibility/get';
@@ -47,7 +44,6 @@ const GOVERNANCE_PATH = '/v1/home/governance/get';
 const TEAMS_LIST_PATH = '/v1/teams/list';
 
 async function renderDirectory() {
-    const { TeamsDirectoryScreen } = await import('./TeamsDirectoryScreen');
     return renderScreen(<TeamsDirectoryScreen />);
 }
 
@@ -75,6 +71,51 @@ beforeEach(async () => {
 afterEach(() => standardCleanup());
 
 describe('TeamsDirectoryScreen Team-creation eligibility', () => {
+    it('releases the focused directory when its Home becomes unavailable and stays gone on return', async () => {
+        const launch = startTestLaunchCurtain();
+        const answer = createDeferred<void>();
+        const serverUrl = 'https://teams-launch.example';
+        const home = await harness.addHome({ name: 'Studio', serverUrl, teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, TEAMS_LIST_PATH, {
+            body: { items: [], nextCursor: null },
+            respondAfter: answer.promise,
+        });
+        const previousHome = getActiveServerSnapshot();
+        const { endpointStatus, endpointReason, socketStatus, syncError } = storage.getState();
+        publishAppliedActiveServerSnapshot({ ...previousHome, serverId: home, serverUrl });
+        storage.setState({ endpointStatus: 'online', endpointReason: null, socketStatus: 'connected', syncError: null });
+        const page = (show: boolean) => <>{show && <TeamsDirectoryScreen />}<CurtainProbe /></>;
+        const screen = await renderScreen(page(true));
+        const curtain = () => screen.root.findByType('CurtainProbe').props.state;
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('teams-directory-loading')).not.toBeNull());
+            expect(readHomeShownUnavailable(home)).toBe(false);
+            launch.releaseShell();
+            await launch.paint();
+            expect(curtain()).toBe('up');
+
+            await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
+            expect(readHomeShownUnavailable(home)).toBe(true);
+            await launch.paint();
+            expect(curtain()).toBe('leaving');
+            await act(async () => { launch.finish(); });
+
+            await screen.update(page(false));
+            await act(async () => { storage.setState({ endpointStatus: 'online' }); });
+            await screen.update(page(true));
+            await vi.waitFor(() => expect(screen.findByTestId('teams-directory-loading')).not.toBeNull());
+            await launch.paint();
+            expect(curtain()).toBe('gone');
+        } finally {
+            await screen.unmount();
+            answer.resolve();
+            storage.setState({ endpointStatus, endpointReason, socketStatus, syncError });
+            publishAppliedActiveServerSnapshot(previousHome, false);
+            launch.dispose();
+        }
+    });
+
     it('continues a connected-account Share with Team intent into that Team create route', async () => {
         const home = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true,
@@ -138,7 +179,7 @@ describe('TeamsDirectoryScreen Team-creation eligibility', () => {
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
             .toContain(`teams-row:${homeB}:beta`));
 
-        expect(virtualizedBoundary.props?.testID).toBe('teams-directory-virtualized-list');
+        expect(virtualizedBoundary.props?.['data-testid']).toBe('teams-directory-virtualized-list');
         expect(virtualizedBoundary.props?.maintainVisibleContentPosition).toBe(true);
         expect(screen.findByTestId('teams-directory-search')?.props.placeholder)
             .toBe('teams.directory.searchLoadedPlaceholder');
@@ -266,6 +307,21 @@ describe('TeamsDirectoryScreen Team-creation eligibility', () => {
         expect(ids).not.toContain('teams-directory-new');
         expect(ids).not.toContain('teams-directory-empty-create');
         expect(ids).not.toContain('teams-directory-open-creation-policy');
+    });
+
+    it('shows the Home’s refusal even when its Team directory loaded', async () => {
+        const home = await harness.addHome({
+            name: 'Studio', serverUrl: 'https://studio.example', accountId: 'member-a', teamsEnabled: true,
+        });
+        await harness.selectHomes([home]);
+        harness.answer(home, TEAMS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(home, ELIGIBILITY_PATH, { status: 404, body: { error: 'home_account_not_found' } });
+
+        const screen = await renderDirectory();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homeGovernance.errorAccountNotFound'));
+        expect(screen.findByTestId('teams-directory-empty-create')).toBeNull();
+        expect(screen.findByTestId('teams-directory-create-eligibility-retry')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('teams.directory.emptyStart');
     });
 
     it('tells a member that Team creation is off, with nothing to create', async () => {

@@ -1,8 +1,17 @@
-import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeSessionCreationSelectionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { createSpawnAttemptKeyForSessionSpawnNewInput } from '@/sync/domains/session/spawn/spawnAttemptKey';
+import type { StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
+import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
+import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
+import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { AgentSessionStartupInstructionsV1Schema, type AgentSessionStartupInstructionsV1, type AgentSessionStartupInstructionsMarkerV1 } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { isConnectedServiceUxDiagnosticSpawnErrorDetail, SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/spawnSession';
 import { renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
@@ -15,35 +24,35 @@ import {
     type PermissionIntent,
 } from '@happier-dev/agents';
 
-import { resolvePreferredBackendTargetFromProjection } from '@/agents/backendCatalog/resolvePreferredBackendTargetFromProjection';
-import { resolveOperationalBackendTargetForAgentSelection } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { projectVoiceDefaultAgentSelection } from '@/voice/agent/projectVoiceAgentSelection';
+import { resolveBackendTargetOperationalAgentId } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
-import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
-import { resolveVoiceConfiguredAgentTarget } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
+import { resolveVoiceConfiguredAgentTarget, resolveVoiceExecutionAgentCatalogEntry } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
 import { canAttemptMachineSpawn, resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
-import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
 import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
-import type { Metadata } from '@happier-dev/session-core/state';
 import {
     completePendingMachineSpawnAttemptCustodyForSession,
 } from '@/sync/ops/machines';
 import { executeSessionSpawnNewAction } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { executeWithInPlaceApprovalReview } from '@/components/approvals/executeWithInPlaceApprovalReview';
+import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resumeSession, sessionUnarchiveWithServerScope } from '@/sync/ops/sessions';
-import { resolveSpawnAttemptDirectoryIdentity } from '@/sync/domains/session/spawn/spawnAttemptKey';
 import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { publishDisplayTitleMetadataMutation } from '@/sync/state/displayTitlePublish';
 import { sync } from '@/sync/sync';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
@@ -53,37 +62,43 @@ import {
 } from '@/sync/domains/settings/voiceSettings';
 import { resolveVoiceExecutionMachineIdFromState, resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import { buildVoiceSpawnUserAttemptId } from '@/voice/shared/voiceSpawnAttempt';
+import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
+import { resolveVoiceConversationSelection } from '@/voice/binding/resolveVoiceConversationSelection';
+import { projectVoiceConversationBindingIdentity } from '@/voice/binding/voiceConversationBindingMetadata';
+import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
+import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { resolveVoiceSessionModelSelection } from '@/voice/agent/resolveVoiceSessionModelSelection';
-import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readAdmittedConnectedAccountCatalogInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
+import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/settings/localConversation';
 
 import {
-    matchesVoiceConversationScope,
+    readVoiceConversationScopeMetadata,
     writeVoiceConversationScopeMetadata,
     type VoiceConversationScopeMetadata,
 } from './voiceConversationScopeMetadata';
-import { persistVoiceAutoTargetMachineId, readVoiceAutoTargetMachineId } from './voiceAutoTargetMachineSettings';
+import { persistVoiceAutoTargetMachineId } from './voiceAutoTargetMachineSettings';
 import {
-    findPreferredVoiceConversationSystemSession,
-    findReusableVoiceConversationRuntimeSessionId,
-    isReusableVoiceConversationRuntimeSession,
-    listVoiceConversationSystemSessions,
     isVoiceConversationSystemSessionMetadata,
     shouldRetireLegacyVoiceConversationSession,
     VOICE_CONVERSATION_RETIRED_SYSTEM_SESSION_KEY,
-    VOICE_CONVERSATION_SYSTEM_SESSION_KEY,
 } from './voiceConversationSystemSessionLookup';
 
 export {
-    findReusableVoiceConversationRuntimeSessionId,
-    findVoiceConversationSessionId,
     isVoiceConversationSystemSessionMetadata,
     VOICE_CONVERSATION_SYSTEM_SESSION_KEY,
 } from './voiceConversationSystemSessionLookup';
+
+type VoiceProjectionInputs = Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>>;
+export type VoiceCarrierPreparation = Readonly<{ newlyCreated: boolean; hydratedInCurrentAttempt: boolean }>;
+export type VoiceCarrierAttempt = Readonly<{
+    initialBinding?: Omit<VoiceSessionBinding, 'conversationSessionId' | 'conversationSessionAddress' | 'updatedAt'>;
+    onPrepared?: (preparation: VoiceCarrierPreparation) => void;
+}>;
 
 const VOICE_CONVERSATION_METADATA_COMMIT_FAILED =
     'VOICE_CONVERSATION_METADATA_COMMIT_FAILED';
@@ -98,12 +113,12 @@ const VOICE_CONVERSATION_RETIREMENT_FAILED =
  * local diagnosis; public failure projections expose only the typed code/reason.
  */
 export type VoiceConversationSessionMetadataCommitReason =
-    /** `sync.refreshSessions()` rejected before the spawned session could be observed. */
+    /** Exact Session hydration rejected before the spawned session could be observed. */
     | 'session_refresh_failed'
     /** The spawned session never published owner metadata within the wait budget. */
     | 'session_metadata_wait_timed_out'
-    /** The metadata commit write itself was rejected. */
-    | 'metadata_write_rejected'
+    /** The committed row did not carry the admitted Voice birth metadata. */
+    | 'birth_metadata_missing'
     /** No step could be attributed; the cause stays honestly unknown. */
     | 'unknown';
 
@@ -160,15 +175,6 @@ type VoiceHomeConversationSessionRequirementFields = Readonly<{
      * Carrier support and realtime availability never imply this fact.
      */
     coldResumeStartupInstructionsEffective: boolean;
-    /**
-     * Declaration-gated host check for exact Agent/account/facet compatibility.
-     * The hidden-session owner supplies only the bounded candidate identity and
-     * metadata; provider leaves never inspect arbitrary runtime objects.
-     */
-    isReusableSession(input: Readonly<{
-        sessionId: string;
-        metadata: unknown;
-    }>): boolean | Promise<boolean>;
 }>;
 
 export type VoiceHomeConversationSessionRequirements =
@@ -194,10 +200,6 @@ const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER = Object.freeze({
     revision: GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION,
 });
 
-function buildVoiceConversationSystemSessionMetadata() {
-    return buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
-}
-
 function readCanonicalVoiceSettingsFromState(state: any): VoiceSettings {
     return voiceSettingsParse(state?.settings?.voice);
 }
@@ -206,114 +208,28 @@ function resolveVoiceConversationPermissionIntent(state: any) {
     return readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent.permissionIntent;
 }
 
-function withCanonicalVoiceSettings(state: any): any {
+function withCanonicalVoiceSettings(state: any, voiceSettings?: VoiceSettings): any {
     return {
         ...state,
         settings: {
             ...(state?.settings ?? {}),
-            voice: readCanonicalVoiceSettingsFromState(state),
+            voice: voiceSettings ?? readCanonicalVoiceSettingsFromState(state),
         },
     };
 }
 
-function resolveVoiceHomeDirectory(state: any, machineId: string): string | null {
-    const agentCfg = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent;
-    const subdir = normalizeNonEmptyString(agentCfg?.voiceHomeSubdirName) ?? 'voice-agent';
-    const machine = resolveMachineForActiveServerFromState(state, machineId);
-    if (machine && machine.active === false) return null;
-    const happyHomeDir = normalizeNonEmptyString(machine?.metadata?.happyHomeDir);
-    if (happyHomeDir) {
-        return resolveMachineAbsolutePath({
-            rootPath: happyHomeDir,
-            requestPath: subdir,
-        });
-    }
-
-    for (const recent of state?.authoringMemory?.recentMachinePaths ?? []) {
-        if (normalizeNonEmptyString(recent?.machineId) !== machineId) continue;
-        const recentDirectory = normalizeNonEmptyString(recent?.path);
-        if (recentDirectory) return recentDirectory;
-    }
-
-    for (const session of Object.values(state?.sessions ?? {}) as any[]) {
-        const resolvedTarget = typeof session?.id === 'string' ? readMachineTargetForSession(session.id) : null;
-        if (normalizeNonEmptyString(resolvedTarget?.machineId) !== machineId) continue;
-        const sessionDirectory = normalizeNonEmptyString(resolvedTarget?.basePath);
-        if (sessionDirectory) return sessionDirectory;
-    }
-
-    return null;
-}
-
-function resolveRecentVoiceDirectoryForMachine(state: any, machineId: string | null | undefined): string | null {
-    const normalizedMachineId = normalizeNonEmptyString(machineId);
-    if (!normalizedMachineId) return null;
-    for (const recent of state?.authoringMemory?.recentMachinePaths ?? []) {
-        if (normalizeNonEmptyString(recent?.machineId) !== normalizedMachineId) continue;
-        const recentDirectory = normalizeNonEmptyString(recent?.path);
-        if (recentDirectory) return recentDirectory;
-    }
-    return null;
-}
-
-function resolveRecentVoiceDirectoryForRouteMachine(state: any, routeMachineId: string | null | undefined): string | null {
-    const normalizedRouteMachineId = normalizeNonEmptyString(routeMachineId);
-    if (!normalizedRouteMachineId) return null;
-    for (const recent of state?.authoringMemory?.recentMachinePaths ?? []) {
-        const recentMachineId = normalizeNonEmptyString(recent?.machineId);
-        if (resolveVoiceExecutionMachineIdFromState(state, { machineId: recentMachineId ?? '' }) !== normalizedRouteMachineId) continue;
-        const recentDirectory = normalizeNonEmptyString(recent?.path);
-        if (recentDirectory) return recentDirectory;
-    }
-    return null;
-}
-
-function resolveVoiceSpawnDirectoryIdentity(
-    state: any,
-    machineId: string,
-    directory: unknown,
-): string | null {
-    const normalizedDirectory = normalizeNonEmptyString(directory);
-    if (!normalizedDirectory) return null;
-    const machine = resolveMachineForActiveServerFromState(state, machineId);
-    return resolveSpawnAttemptDirectoryIdentity(
-        normalizedDirectory,
-        normalizeNonEmptyString(machine?.metadata?.homeDir),
-    );
-}
-
-function resolveRequiredVoiceSpawnDirectoryIdentity(
-    state: any,
-    machineId: string,
-    directory: string,
-): string {
-    const identity = resolveVoiceSpawnDirectoryIdentity(state, machineId, directory);
-    if (!identity) throw new Error('Voice spawn directory identity is unavailable');
-    return identity;
-}
-
-function resolveVoiceHomeSpawnTarget(state: any): { machineId: string; directory: string } | null {
-    const canonicalState = withCanonicalVoiceSettings(state);
-    const machineId = resolveVoiceExecutionMachineIdFromState(canonicalState);
-    if (!machineId) return null;
-    const voice = canonicalState.settings.voice as VoiceSettings;
-    const configuredOriginId = voice.executionMachine.mode === 'fixed'
-        ? voice.executionMachine.machineId
-        : readVoiceAutoTargetMachineId(canonicalState);
-    const directory =
-        resolveVoiceHomeDirectory(canonicalState, machineId)
-        ?? resolveRecentVoiceDirectoryForMachine(canonicalState, configuredOriginId)
-        ?? resolveRecentVoiceDirectoryForRouteMachine(canonicalState, machineId);
-    return directory ? { machineId, directory } : null;
+function resolveVoiceHomeSpawnTarget(state: any, voiceSettings?: VoiceSettings): { machineId: string } | null {
+    const machineId = resolveVoiceExecutionMachineIdFromState(withCanonicalVoiceSettings(state, voiceSettings));
+    return machineId ? { machineId } : null;
 }
 
 export function resolveVoiceHomeDaemonMachineId(state: any = storage.getState()): string | null {
     return resolveVoiceExecutionMachineIdFromState(withCanonicalVoiceSettings(state));
 }
 
-async function resolveVoiceConversationBackendTarget(state: any, machineId: string, signal?: AbortSignal): Promise<BackendTargetRefV2> {
+export async function resolveVoiceConversationBackendTarget(state: any, machineId: string, signal?: AbortSignal, onAgentSelection?: VoiceAgentSelectionObserver, voiceSettings?: VoiceSettings, projectionInputs?: VoiceProjectionInputs): Promise<BackendTargetRefV2> {
     const settings = state?.settings ?? {};
-    const agentCfg = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent;
+    const agentCfg = readLocalConversationVoiceSettings(voiceSettings ?? readCanonicalVoiceSettingsFromState(state)).agent;
     const agentSource = normalizeNonEmptyString(agentCfg?.agentSource) ?? 'session';
     const requestedAgentId = normalizeNonEmptyString(agentCfg?.agentId);
 
@@ -326,6 +242,7 @@ async function resolveVoiceConversationBackendTarget(state: any, machineId: stri
         const resolved = await resolveVoiceConfiguredAgentTarget({
             machineId,
             signal,
+            projectionInputs,
             accountScope: state?.settingsScope ?? null,
             selection: {
                 agentId: requestedAgentId,
@@ -339,6 +256,9 @@ async function resolveVoiceConversationBackendTarget(state: any, machineId: stri
                 { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' },
             );
         }
+        const agentTarget = resolveAgentExecutionTargetForBackendTarget({ backendTarget: resolved.backendTarget });
+        if (agentTarget) onAgentSelection?.({ identity: agentTarget.identity, machineId,
+            serverId: state.settingsScope?.serverId ?? getActiveServerSnapshot().serverId });
         return resolved.backendTarget;
     }
 
@@ -349,29 +269,24 @@ async function resolveVoiceConversationBackendTarget(state: any, machineId: stri
     const snapshot = getAcpCatalogSnapshot(scope);
     if (snapshot?.catalog.status !== 'ready' || snapshot.stale) await refreshAcpCatalog(scope);
     if (!lifetime.isCurrent()) throw unavailable();
-    const daemonMergedProjectionInputs = await loadDaemonMergedProjectionInputs({
+    const daemonMergedProjectionInputs = projectionInputs !== undefined ? projectionInputs : await loadDaemonMergedProjectionInputs({
         machineId,
         signal,
         serverId: scope.serverId,
+        sections: ['agentsById', 'installedPackagesById'],
     });
     const catalog = getAcpCatalogSnapshot(scope)?.catalog;
     if (!lifetime.isCurrent() || catalog?.status !== 'ready') throw unavailable();
-    const preferredTarget = resolvePreferredBackendTargetFromProjection({
-        lastUsedAgent: settings.lastUsedAgent,
-        lastUsedBackendTarget: settings.lastUsedBackendTarget,
+    const remembered = readLastUsedBackendSelection(scope);
+    const selected = projectVoiceDefaultAgentSelection({
+        lastUsedAgent: remembered.lastUsedAgent,
+        lastUsedBackendTarget: remembered.lastUsedBackendTarget,
         backendEnabledByTargetKey: settings.backendEnabledByTargetKey ?? undefined,
         acpCatalogSnapshot: catalog,
         daemonMergedProjectionInputs,
     });
-    return resolveOperationalBackendTargetForAgentSelection({
-        backendTarget: preferredTarget,
-        mergedProviderProjectionById: daemonMergedProjectionInputs?.mergedProviderProjectionById,
-    }) ?? {
-        kind: 'backend',
-        backendId: preferredTarget.kind === 'agent'
-            ? buildQualifiedPluginContributionKey(preferredTarget.identity)
-            : preferredTarget.backendId,
-    };
+    if (selected.agentTarget) onAgentSelection?.({ identity: selected.agentTarget.identity, machineId, serverId: lifetime.scope.serverId });
+    return selected.backendTarget;
 }
 
 async function resolveVoiceConversationAgentTarget(
@@ -380,11 +295,13 @@ async function resolveVoiceConversationAgentTarget(
     serverId: string,
     accountLifetime?: ActiveServerAccountScopeLifetime,
     signal?: AbortSignal,
+    preloadedProjectionInputs?: VoiceProjectionInputs,
 ) {
-    const projectionInputs = await loadDaemonMergedProjectionInputs({
+    const projectionInputs = preloadedProjectionInputs !== undefined ? preloadedProjectionInputs : await loadDaemonMergedProjectionInputs({
         machineId,
         serverId,
         signal,
+        sections: ['agentsById', 'installedPackagesById'],
     });
     if (accountLifetime) assertVoiceConversationAccountCurrent(accountLifetime);
     const agentTarget = resolveAgentExecutionTargetForBackendTarget({
@@ -400,30 +317,28 @@ async function resolveVoiceConversationAgentTarget(
     return agentTarget;
 }
 
-/** Capture the same Account-purpose choice New Session uses before deriving carrier identity. */
+/** Resolve Local Voice's explicit choice, or the same Account default New Session uses. */
 async function resolveVoiceConversationDefaultBindings(params: Readonly<{
     machineId: string;
     backendTarget: PersistedBackendTargetRefV2;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
+    voiceSettings?: VoiceSettings;
+    projectionInputs?: VoiceProjectionInputs;
 }>): Promise<ConnectedServiceBindingsV2 | undefined> {
-    const projection = await loadDaemonMergedProjectionInputs({ machineId: params.machineId,
-        serverId: params.accountLifetime.scope.serverId, signal: params.signal });
+    const configuredAgent = readLocalConversationVoiceSettings(params.voiceSettings ?? readCanonicalVoiceSettingsFromState(storage.getState())).agent;
+    const explicitBindings = projectVoiceAgentConnectedServices(configuredAgent);
+    if (explicitBindings && Object.keys(explicitBindings.bindingsByServiceId).length === 0) return explicitBindings;
+    const resolved = await resolveVoiceExecutionAgentCatalogEntry({ backendTarget: params.backendTarget, machineId: params.machineId,
+        serverId: params.accountLifetime.scope.serverId, signal: params.signal, projectionInputs: params.projectionInputs });
     assertVoiceConversationAccountCurrent(params.accountLifetime);
-    const operationalTarget = resolveOperationalBackendTargetForAgentSelection({
-        backendTarget: params.backendTarget,
-        mergedProviderProjectionById: projection?.mergedProviderProjectionById,
-    });
-    if (!operationalTarget) {
+    if (!resolved) {
         throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     }
-    const agentId = projection?.mergedBackendProjectionById[operationalTarget.backendId]?.agentId
-        ?? operationalTarget.backendId;
-    const agent = resolveAgentCatalogProjection(agentId, {
-        enabledAgentIds: [],
-        mergedProviderProjectionById: projection?.mergedProviderProjectionById,
-        mergedBackendProjectionById: projection?.mergedBackendProjectionById,
-    });
+    const { agentId, entry: agent } = resolved;
+    const configuredBindings = projectVoiceAgentConnectedServices(configuredAgent,
+        agent.identity ? agent.connectedAccounts : undefined);
+    if (configuredBindings !== undefined) return configuredBindings;
     if (!agent.identity || agent.connectedAccounts.length === 0) return undefined;
     const account = await captureLazyActionAccountContext(params.accountLifetime.scope.serverId, params.signal);
     try {
@@ -432,13 +347,18 @@ async function resolveVoiceConversationDefaultBindings(params: Readonly<{
         }
         const catalog = await readAdmittedConnectedAccountCatalogInContext(account, 'purposes', params.signal);
         assertVoiceConversationAccountCurrent(params.accountLifetime);
+        // The catalog owner's typed "the Home did not answer" passes through as that cause, so Voice
+        // states it in the Home's words instead of naming the account row that could not be read.
+        if (catalog.status === 'unavailable' && catalog.reason === 'unreachable') {
+            throw Object.assign(new Error(SERVER_UNREACHABLE_ERROR_CODE), { code: SERVER_UNREACHABLE_ERROR_CODE });
+        }
         if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
             throw Object.assign(new Error('connected_account_purpose_catalog_unavailable'), {
                 code: 'connected_account_purpose_catalog_unavailable',
             });
         }
-        return resolveAgentConnectedServicesDefaultBindings({ settings: storage.getState().settings,
-            purposeBindings: catalog.record.value, agentId, consumer: agent.identity,
+        return resolveAgentConnectedServicesDefaultBindings({
+            purposeBindings: catalog.record.value, consumer: agent.identity,
             declarations: agent.connectedAccounts });
     } finally {
         account.dispose();
@@ -461,13 +381,15 @@ export async function resolveQualifiedAgentBackendTargetForMachine(input: Readon
     machineId: string | null | undefined;
     agent: PluginContributionIdentityV1;
     signal?: AbortSignal;
+    projectionInputs?: VoiceProjectionInputs;
 }>): Promise<BackendTargetRefV2 | null> {
     const machineId = normalizeNonEmptyString(input.machineId);
     if (machineId) {
-        const projectionInputs = await loadDaemonMergedProjectionInputs({
+        const projectionInputs = input.projectionInputs !== undefined ? input.projectionInputs : await loadDaemonMergedProjectionInputs({
             machineId,
             serverId: getActiveServerSnapshot().serverId,
             signal: input.signal,
+            sections: ['agentsById', 'installedPackagesById'],
         });
         if (projectionInputs) {
             const matchingAgents = Object.entries(projectionInputs.mergedProviderProjectionById)
@@ -516,13 +438,14 @@ async function resolveVoiceHomeConversationSessionRequirements(
     requirements: VoiceHomeConversationSessionRequirements,
     machineId: string,
     signal?: AbortSignal,
+    projectionInputs?: VoiceProjectionInputs,
 ): Promise<ResolvedVoiceHomeConversationSessionRequirements> {
     let backendTarget = requirements.backendTarget ?? null;
     if (!backendTarget && requirements.agentIdentity) {
         backendTarget = await resolveQualifiedAgentBackendTargetForMachine({
             machineId,
             agent: requirements.agentIdentity,
-            signal,
+            signal, projectionInputs,
         });
     }
     if (!backendTarget) {
@@ -538,7 +461,6 @@ async function resolveVoiceHomeConversationSessionRequirements(
             : {}),
         permissionIntent: requirements.permissionIntent,
         coldResumeStartupInstructionsEffective: requirements.coldResumeStartupInstructionsEffective,
-        isReusableSession: requirements.isReusableSession,
     };
 }
 
@@ -554,22 +476,22 @@ function toVoiceConversationSpawnError(spawned: unknown): Error {
     const errorDetail = isConnectedServiceUxDiagnosticSpawnErrorDetail(rawErrorDetail)
         ? rawErrorDetail
         : null;
-    const uxDiagnostic = errorDetail?.uxDiagnostic ?? null;
-    const isRetryableCredentialRefresh =
-        uxDiagnostic?.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable
-        && uxDiagnostic.retryable === true
-        && uxDiagnostic.suggestedActions.includes(CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.retry);
+    const uxDiagnostic = errorDetail?.uxDiagnostic ?? (launchError.success ? launchError.data.uxDiagnostic : null);
     const isRetryableProviderFailure = spawnRecord.retryableProviderFailure === true;
     const safeMessage = isRetryableProviderFailure
         ? 'service_temporarily_unavailable'
         : uxDiagnostic?.code ?? launchErrorCode ?? errorMessage ?? 'voice_conversation_spawn_failed';
+    const code = isRetryableProviderFailure ? 'service_temporarily_unavailable'
+        : errorCode ?? 'VOICE_CONVERSATION_SPAWN_FAILED';
+    const details = StrictJsonValueSchema.safeParse(spawnRecord.details);
     return Object.assign(
-        new Error(safeMessage),
+        new PluginError({ code, message: safeMessage,
+            ...(details.success ? { details: details.data } : {}) }),
         {
-            code: isRetryableCredentialRefresh || isRetryableProviderFailure
-                ? 'service_temporarily_unavailable'
-                : errorCode ?? 'VOICE_CONVERSATION_SPAWN_FAILED',
+            ...readSafeVoiceRuntimeFailureFacts(launchError.success ? launchError.data : spawned),
             ...(errorDetail ? { errorDetail } : {}),
+            ...(uxDiagnostic ? { uxDiagnostic } : {}),
+            ...(spawnRecord.providerError ? { providerError: spawnRecord.providerError } : {}),
             ...(spawnRecord.spawnAttemptCustody
                 ? { spawnAttemptCustody: spawnRecord.spawnAttemptCustody }
                 : {}),
@@ -580,13 +502,19 @@ function toVoiceConversationSpawnError(spawned: unknown): Error {
 async function spawnVoiceConversationSession(params: Readonly<{
     machineId: string;
     serverId: string;
-    directory: string;
+    voiceSettings?: VoiceSettings;
+    projectionInputs?: VoiceProjectionInputs;
+    directory: SessionDirectoryIntentV1;
     backendTarget: PersistedBackendTargetRefV2;
     permissionMode: PermissionIntent;
-    creationKey: ReturnType<typeof buildVoiceSpawnUserAttemptId>;
+    creationKey: string;
+    conversationSelection?: VoiceConversationSelection;
+    onConversationSelection?: (selection: VoiceConversationSelection) => void;
     connectedServices?: ConnectedServiceBindingsV2;
-    modelSelection?: SessionModelSelectionV1;
+    modelSelection?: SessionModelSelectionV1 | SessionModelSelectionV2;
     startupInstructions?: AgentSessionStartupInstructionsV1;
+    scope: VoiceConversationScopeMetadata;
+    initialBinding?: VoiceCarrierAttempt['initialBinding'];
     accountLifetime?: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ sessionId: string; disposition: 'created' | 'rejoined' }>> {
@@ -596,57 +524,104 @@ async function spawnVoiceConversationSession(params: Readonly<{
         params.serverId,
         params.accountLifetime,
         params.signal,
+        params.projectionInputs,
     );
     params.signal?.throwIfAborted();
-    const action = await executeSessionSpawnNewAction({
-        creationKey: params.creationKey,
+    // Explicit Session inheritance wins; otherwise Home and Session carriers
+    // consume the same configured Voice choice as ordinary Voice Agent turns.
+    const configuredAgent = readLocalConversationVoiceSettings(params.voiceSettings ?? readCanonicalVoiceSettingsFromState(storage.getState())).agent;
+    const configuredModelId = configuredAgent.chatModelSource === 'custom' ? normalizeNonEmptyString(configuredAgent.chatModelId) : null;
+    const configuredSelection = configuredAgent.chatModelSource === 'custom' ? configuredAgent.chatModelSelection : null;
+    const configuredTeamModel = configuredSelection && 'kind' in configuredSelection ? configuredSelection : null;
+    const configuredModelRef = configuredSelection && !('kind' in configuredSelection)
+        ? configuredSelection : configuredAgent.providerChat?.status === 'configured'
+        ? configuredAgent.providerChat.chat
+        : configuredModelId && configuredModelId !== 'default'
+            ? { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: configuredModelId }
+            : null;
+    let modelSelection = params.modelSelection;
+    if (!modelSelection && configuredTeamModel) {
+        const { kind: _kind, ...ref } = configuredTeamModel;
+        modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, ref: { source: 'team_resource', ...ref }, updatedAt: Date.now() });
+    } else if (!modelSelection && configuredModelRef) {
+        modelSelection = SessionModelSelectionV1Schema.parse({ v: 1, ref: configuredModelRef, updatedAt: Date.now() });
+    }
+    const teamBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
+        ? sessionModelSelectionV2TeamBindingIntent(modelSelection) : null;
+    let input: StrictSessionSpawnNewInput = {
+        creationKey: SessionCreationKeyV1Schema.parse(params.creationKey),
         executionTarget: {
             serverId: params.serverId,
             machineId: params.machineId,
         },
-        directory: { kind: 'path', path: params.directory },
+        directory: params.directory,
         agentTarget,
         permissionMode: params.permissionMode,
         transcriptStorage: 'persisted',
-        ...(params.modelSelection !== undefined ? { modelSelection: params.modelSelection } : {}),
+        initialVoiceConversation: {
+            scope: writeVoiceConversationScopeMetadata({}, params.scope).voiceConversationScopeV1,
+            ...(params.initialBinding ? { binding: projectVoiceConversationBindingIdentity(params.initialBinding) } : {}),
+        },
+        ...(modelSelection ? { modelSelection } : {}),
+        ...(teamBinding ? { teamCredentialBindings: [teamBinding] } : {}),
         ...(params.connectedServices
             ? { connectedServices: params.connectedServices }
             : {}),
         ...(params.startupInstructions
             ? { agentSessionStartupInstructionsV1: params.startupInstructions }
             : {}),
-    }, {
-        // This prepares the carrier for the host-admitted conversation. Model
-        // tools keep the automation-owned Voice Action surface separately.
-        surface: 'ui',
-        serverId: params.serverId,
-        ...(params.accountLifetime ? { expectedAccountId: params.accountLifetime.scope.accountId } : {}),
-        actionRequestId: params.creationKey,
-        signal: params.signal,
-    });
-    if (!action.ok) {
-        throw toVoiceConversationSpawnError({
-            errorCode: action.errorCode,
-            errorMessage: action.errorCode,
-        });
+    };
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), params.machineId);
+    const fingerprint = () => createSpawnAttemptKeyForSessionSpawnNewInput({ ...input,
+        modelSelection: normalizeSessionCreationSelectionIdentityV1(input).modelSelection ?? undefined,
+    }, machine?.metadata?.homeDir ?? '');
+    const previous = params.conversationSelection;
+    if (previous?.kind === 'new' && previous.authoredIntentKey && previous.authoredIntentKey !== fingerprint()) {
+        // A changed source is a new authored creation. Reusing its predecessor's
+        // key would ask ordinary admission to rejoin a different immutable recipe.
+        input = { ...input, creationKey: SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId()) };
     }
-    if (action.result.type !== 'success') {
-        // The strict Action result already carries the launch owner's typed
-        // cause. Keep its code without exposing diagnostic prose to Voice.
-        const launchErrorCode = 'launchError' in action.result ? action.result.launchError?.code : undefined;
-        throw toVoiceConversationSpawnError(action.result.type === 'error'
+    params.onConversationSelection?.({ kind: 'new', creationKey: input.creationKey, authoredIntentKey: fingerprint() });
+    const lifecycle = getVoiceSessionLifecycleController();
+    const controlSessionId = lifecycle?.getSnapshot().sessionId;
+    const action = await executeWithInPlaceApprovalReview({
+        actionId: 'session.spawn_new',
+        signal: params.signal,
+        onDismissed: () => {
+            if (lifecycle && controlSessionId) fireAndForget(lifecycle.stop(controlSessionId));
+        },
+        execute: (executor, signal) => executeSessionSpawnNewAction(input, {
+            // This prepares the carrier for the host-admitted conversation. Model
+            // tools keep the automation-owned Voice Action surface separately.
+            surface: 'ui',
+            serverId: params.serverId,
+            ...(params.accountLifetime ? { expectedAccountId: params.accountLifetime.scope.accountId } : {}),
+            actionRequestId: input.creationKey,
+            signal,
+        }, executor),
+    });
+    if (!action.ok || action.result.type !== 'success') {
+        // Creation refusals keep their typed result inside the Action settlement.
+        const failure = readSessionSpawnNewFailure(action);
+        const launchErrorCode = failure && 'launchError' in failure ? failure.launchError?.code : undefined;
+        throw toVoiceConversationSpawnError(failure
             ? {
-                errorCode: launchErrorCode ?? action.result.code,
-                errorMessage: launchErrorCode ?? action.result.code,
+                errorCode: launchErrorCode ?? failure.code,
+                errorMessage: launchErrorCode ?? failure.code,
+                ...('details' in failure ? { details: failure.details } : {}),
+                errorDetail: 'launchError' in failure ? failure.launchError : undefined,
+                providerError: 'providerError' in failure ? failure.providerError : undefined,
                 retryableProviderFailure:
-                    'providerError' in action.result
-                    && action.result.providerError?.retryable === true
-                    && action.result.providerError.action === 'retry',
+                    'providerError' in failure
+                    && failure.providerError?.retryable === true
+                    && failure.providerError.action === 'retry',
             }
-            : {
-                errorCode: 'VOICE_CONVERSATION_SPAWN_PENDING',
-                errorMessage: 'voice_conversation_spawn_pending',
-            });
+            : !action.ok
+                ? { errorCode: action.errorCode, errorMessage: action.errorCode, details: action.details }
+                : {
+                    errorCode: 'VOICE_CONVERSATION_SPAWN_PENDING',
+                    errorMessage: 'voice_conversation_spawn_pending',
+                });
     }
     return action.result;
 }
@@ -679,17 +654,25 @@ function assertTargetMachineStructurallyReadyForSpawn(machineId: string, account
     );
 }
 
-async function waitForSessionMetadata(address: SessionAddress, timeoutMs: number): Promise<void> {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-        const metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), address);
-        if (metadata) return;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new VoiceConversationSessionMetadataCommitError(
-        address.sessionId,
-        'session_metadata_wait_timed_out',
-    );
+async function waitForSessionMetadata(address: SessionAddress, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+            unsubscribe();
+            signal?.removeEventListener('abort', cancel);
+        };
+        const cancel = () => { cleanup(); reject(signal?.reason); };
+        const read = () => {
+            if (!readVoiceSessionOwnerMetadataFromState(storage.getState(), address)) return;
+            cleanup();
+            resolve();
+        };
+        // Sync's by-id ensure may leave an owner-view shell until its pushed
+        // projection arrives. Only that exact Session can wake this wait.
+        const unsubscribe = storage.subscribe(read, { sessions: [address.sessionId] });
+        signal?.addEventListener('abort', cancel, { once: true });
+        read();
+    });
 }
 
 async function resolveSessionRootTarget(
@@ -715,51 +698,9 @@ async function resolveSessionRootTarget(
 
 let voiceHomeEnsurePromise: Promise<string> | null = null;
 let voiceHomeEnsureRequirements: VoiceHomeConversationSessionRequirements | null = null;
+let voiceHomeEnsureSelection: VoiceConversationSelection | undefined;
 let voiceHomeEnsureController: AbortController | null = null;
 const voiceHomeEnsureReaders = new Set<symbol>();
-
-async function touchVoiceConversationSessionWithScope(
-    sessionId: string,
-    scope: VoiceConversationScopeMetadata,
-    startupInstructionsMarker?: AgentSessionStartupInstructionsMarkerV1,
-): Promise<void> {
-    try {
-        await publishDisplayTitleMetadataMutation({
-            sessionId,
-            title: 'Voice conversation (system)',
-            updateSessionMetadataWithRetry: (targetSessionId, updater) =>
-                sync.patchSessionMetadataWithRetry(targetSessionId, updater),
-            resolveTitle: (metadata: Metadata) =>
-                typeof metadata?.summary?.text === 'string'
-                    ? metadata.summary.text
-                    : 'Voice conversation (system)',
-            transformAfterTitle: (metadata: Metadata) => {
-                const systemMetadata = {
-                    ...metadata,
-                    ...buildVoiceConversationSystemSessionMetadata(),
-                    ...(startupInstructionsMarker
-                        ? { voiceAgentStartupInstructionsV1: startupInstructionsMarker }
-                        : {}),
-                };
-                return writeVoiceConversationScopeMetadata(systemMetadata, scope);
-            },
-        });
-    } catch (cause) {
-        throw new VoiceConversationSessionMetadataCommitError(
-            sessionId,
-            'metadata_write_rejected',
-            cause,
-        );
-    }
-}
-
-function resolveConversationRetentionLimit(state: any): number {
-    const agentCfg = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent;
-    const policy = agentCfg?.rootSessionPolicy === 'keep_warm' ? 'keep_warm' : 'single';
-    if (policy === 'single') return 1;
-    const raw = Number(agentCfg?.maxWarmRoots ?? 3);
-    return Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 3;
-}
 
 async function retireVoiceConversationSession(sessionId: string): Promise<void> {
     await sync.patchSessionMetadataWithRetry(sessionId, (metadata) => {
@@ -807,10 +748,11 @@ async function recoverPendingVoiceConversationCustody(params: Readonly<{
     }
 }
 
-async function ensureVoiceConversationRuntime(params: Readonly<{
+export async function ensureVoiceConversationRuntime(params: Readonly<{
     sessionId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
+    forceResume?: boolean;
 }>): Promise<void> {
     assertVoiceConversationAccountCurrent(params.accountLifetime);
     const serverId = params.accountLifetime.scope.serverId;
@@ -824,11 +766,14 @@ async function ensureVoiceConversationRuntime(params: Readonly<{
     if (!machineId || !directory || !backendTarget) {
         throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     }
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId);
+    if (!params.forceResume && storage.getState().sessions[params.sessionId]?.active === true
+        && canAttemptMachineSpawn({ selectedMachineId: machineId, machine, scope: params.accountLifetime.scope })) return;
     const agentTarget = await resolveVoiceConversationAgentTarget(
         machineId, backendTarget, serverId, params.accountLifetime, params.signal,
     );
-    // A retained transcript or active projection does not prove RPC liveness.
-    // The daemon's existing resume owner adopts a serviceable runner or starts
+    // Inactive carriers and runner-unavailable recovery use the exact Resume owner.
+    // It adopts a serviceable runner or starts
     // the same Session, retaining its Agent/account and native resume identity.
     const resumed = await resumeSession({
         sessionId: params.sessionId, serverId, machineId, directory, agentTarget,
@@ -856,15 +801,13 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
     scope: VoiceConversationScopeMetadata;
     startupInstructionsMarker?: AgentSessionStartupInstructionsMarkerV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
+    signal?: AbortSignal;
 }>): Promise<void> {
     const address = { serverId: params.accountLifetime.scope.serverId, sessionId: params.sessionId };
     try {
         try {
-            await sync.refreshSessions();
             assertVoiceConversationAccountCurrent(params.accountLifetime);
-            // A list refresh can publish a layout-1 shell without its private
-            // owner view. Demand that exact Session through Sync's by-ID owner
-            // before waiting for the metadata the finalization write needs.
+            // Demand only this carrier's owner metadata through Sync's by-ID owner.
             if (!readVoiceSessionOwnerMetadataFromState(storage.getState(), address)) {
                 await sync.ensureSessionVisibleForMessageRoute(params.sessionId, {
                     serverId: address.serverId,
@@ -880,14 +823,18 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
             );
         }
         if (params.accountLifetime) assertVoiceConversationAccountCurrent(params.accountLifetime);
-        await waitForSessionMetadata(address, 15_000);
+        await waitForSessionMetadata(address, params.signal);
+        params.signal?.throwIfAborted();
         if (params.accountLifetime) assertVoiceConversationAccountCurrent(params.accountLifetime);
-        await touchVoiceConversationSessionWithScope(
-            params.sessionId,
-            params.scope,
-            params.startupInstructionsMarker,
-        );
+        const metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), address);
+        if (!isVoiceConversationSystemSessionMetadata(metadata)
+            || stableJsonStringify(readVoiceConversationScopeMetadata(metadata)) !== stableJsonStringify(params.scope)
+            || (params.startupInstructionsMarker
+                && stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1) !== stableJsonStringify(params.startupInstructionsMarker))) {
+            throw new VoiceConversationSessionMetadataCommitError(params.sessionId, 'birth_metadata_missing');
+        }
     } catch (cause) {
+        params.signal?.throwIfAborted();
         if (params.accountLifetime) assertVoiceConversationAccountCurrent(params.accountLifetime);
         const primaryFailure =
             cause instanceof VoiceConversationSessionMetadataCommitError
@@ -906,115 +853,6 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
     }
 }
 
-async function applyVoiceConversationRetentionPolicy(params: Readonly<{ keepSessionId: string }>): Promise<void> {
-    const keepSessionId = normalizeNonEmptyString(params.keepSessionId);
-    if (!keepSessionId) return;
-
-    const state: any = storage.getState();
-    const limit = resolveConversationRetentionLimit(state);
-    if (!Number.isFinite(limit) || limit <= 0) return;
-
-    const sessions = listVoiceConversationSystemSessions(state)
-        .filter((candidate) => candidate.sessionId !== keepSessionId)
-        .map((candidate) => ({ id: candidate.sessionId, updatedAt: candidate.updatedAt }));
-
-    if (limit === 1) {
-        await Promise.all(sessions.map((session) => retireVoiceConversationSession(session.id).catch(() => {})));
-        return;
-    }
-
-    sessions.sort((left, right) => (right.updatedAt - left.updatedAt) || left.id.localeCompare(right.id));
-    const keepCount = Math.max(0, limit - 1);
-    const toRetire = sessions.slice(keepCount);
-    await Promise.all(toRetire.map((session) => retireVoiceConversationSession(session.id).catch(() => {})));
-}
-
-async function retireLegacyVoiceConversationSessions(params: Readonly<{
-    machineId: string;
-    directory: string;
-}>): Promise<void> {
-    const machineId = normalizeNonEmptyString(params.machineId);
-    const state: any = storage.getState();
-    if (!machineId) return;
-    const directory = resolveRequiredVoiceSpawnDirectoryIdentity(state, machineId, params.directory);
-    const toRetire = listVoiceConversationSystemSessions(state)
-        .filter((candidate) =>
-            candidate.legacyLinked
-            && normalizeNonEmptyString((candidate.metadata as any)?.machineId) === machineId
-            && resolveVoiceSpawnDirectoryIdentity(
-                state,
-                machineId,
-                (candidate.metadata as any)?.path,
-            ) === directory,
-        )
-        .map((candidate) => candidate.sessionId);
-
-    await Promise.all(toRetire.map((sessionId) => retireVoiceConversationSession(sessionId).catch(() => {})));
-}
-
-async function findExactVoiceHomeConversationSession(params: Readonly<{
-    state: any;
-    machineId: string;
-    directory: string;
-    requirements: ResolvedVoiceHomeConversationSessionRequirements | null;
-    startupInstructionsMarker: AgentSessionStartupInstructionsMarkerV1 | null;
-    fixedSelection?: Readonly<{
-        backendTarget: PersistedBackendTargetRefV2;
-        connectedServices?: ConnectedServiceBindingsV2;
-        permissionMode: PermissionIntent;
-    }>;
-}>): Promise<ReturnType<typeof findPreferredVoiceConversationSystemSession>> {
-    const directoryIdentity = resolveRequiredVoiceSpawnDirectoryIdentity(
-        params.state,
-        params.machineId,
-        params.directory,
-    );
-    const candidates = listVoiceConversationSystemSessions(params.state)
-        .filter((candidate) =>
-            !candidate.legacyLinked
-            && candidate.reusable
-            && candidate.session.archivedAt == null
-            && normalizeNonEmptyString((candidate.metadata as any)?.machineId) === params.machineId
-            && resolveVoiceSpawnDirectoryIdentity(
-                params.state,
-                params.machineId,
-                (candidate.metadata as any)?.path,
-            )
-                === directoryIdentity
-            && matchesVoiceConversationScope(candidate.metadata ?? null, { kind: 'voice_home' }),
-        )
-        .sort((left, right) =>
-            (right.updatedAt - left.updatedAt) || left.sessionId.localeCompare(right.sessionId));
-
-    if (!params.requirements) return candidates.find(candidate => !params.fixedSelection
-        || matchesVoiceConversationExecutionSelection({ state: params.state, sessionId: candidate.sessionId,
-            ...params.fixedSelection })) ?? null;
-    if (!params.requirements.coldResumeStartupInstructionsEffective) return null;
-    for (const candidate of candidates) {
-        const metadata = candidate.metadata as Readonly<Record<string, unknown>> | null;
-        if (
-            stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1)
-            !== stableJsonStringify(params.startupInstructionsMarker)
-        ) {
-            continue;
-        }
-        if (!matchesVoiceConversationExecutionSelection({ state: params.state, sessionId: candidate.sessionId,
-            backendTarget: params.requirements.backendTarget, connectedServices: params.requirements.connectedServices })) continue;
-        const permissionIntent =
-            readPermissionModeIntentFromMetadata(metadata ?? {})?.permissionMode
-            ?? normalizeNonEmptyString(candidate.session?.permissionMode)
-            ?? normalizeNonEmptyString(metadata?.permissionMode);
-        if (permissionIntent !== params.requirements.permissionIntent) continue;
-        if (await params.requirements.isReusableSession({
-            sessionId: candidate.sessionId,
-            metadata: candidate.metadata,
-        })) {
-            return candidate;
-        }
-    }
-    return null;
-}
-
 function projectionSupportsStartupInstructionsV1(params: Readonly<{
     projectionInputs: Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>>;
     backendTarget: BackendTargetRefV2;
@@ -1031,11 +869,13 @@ async function buildGlobalVoiceAgentStartupInstructions(
     backendTarget: BackendTargetRefV2,
     serverId: string,
     signal?: AbortSignal,
+    preloadedProjectionInputs?: VoiceProjectionInputs,
 ): Promise<AgentSessionStartupInstructionsV1> {
-    const projectionInputs = await loadDaemonMergedProjectionInputs({
+    const projectionInputs = preloadedProjectionInputs !== undefined ? preloadedProjectionInputs : await loadDaemonMergedProjectionInputs({
         machineId,
         serverId,
         signal,
+        sections: ['agentsById', 'installedPackagesById'],
     });
     if (!projectionSupportsStartupInstructionsV1({
         projectionInputs,
@@ -1058,20 +898,73 @@ async function buildGlobalVoiceAgentStartupInstructions(
 async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     requirements: VoiceHomeConversationSessionRequirements | null,
     signal: AbortSignal,
+    conversationSelection?: VoiceConversationSelection,
+    onConversationSelection?: (selection: VoiceConversationSelection) => void,
+    onAgentSelection?: VoiceAgentSelectionObserver,
+    attempt?: VoiceCarrierAttempt,
 ): Promise<string> {
+    const voiceSettings = readCanonicalVoiceSettingsFromState(storage.getState());
     const expectedSettingsScope = storage.getState().settingsScope;
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime || !areAccountSettingsScopesEqual(expectedSettingsScope, accountLifetime.scope)) {
         throw Object.assign(new Error('The Voice Agent Account is unavailable.'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     }
     assertVoiceConversationAccountCurrent(accountLifetime);
+    const implicitSelection = conversationSelection === undefined;
+    conversationSelection = resolveVoiceConversationSelection({
+        settings: storage.getState().settings,
+        conversationSelection,
+    });
+    onConversationSelection?.(conversationSelection);
+    let retained = conversationSelection.kind === 'continue' ? conversationSelection.conversationSessionAddress : null;
+    if (retained) {
+        if (!areServerProfileIdentifiersEquivalent(retained.serverId, accountLifetime.scope.serverId)) {
+            throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+        }
+        await sync.ensureSessionVisibleForMessageRoute(retained.sessionId, {
+            serverId: retained.serverId, hydrateMessages: false, scopeCurrentness: accountLifetime.isCurrent,
+        });
+        signal.throwIfAborted();
+        assertVoiceConversationAccountCurrent(accountLifetime);
+        const metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), retained);
+        if (requirements) {
+            const machineId = normalizeNonEmptyString(metadata?.machineId);
+            if (!machineId) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+            const resolved = await resolveVoiceHomeConversationSessionRequirements(requirements, machineId, signal);
+            if (stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1) !== stableJsonStringify(GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER)
+                || !matchesVoiceConversationExecutionSelection({ state: storage.getState(), sessionId: retained.sessionId,
+                    backendTarget: resolved.backendTarget, connectedServices: resolved.connectedServices, permissionMode: resolved.permissionIntent })) {
+                if (!implicitSelection) {
+                    throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+                }
+                // A default Home Start may discover a Local Voice carrier in
+                // history. Native providers require their own Agent recipe;
+                // only an explicitly selected conversation must be continued.
+                conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };
+                onConversationSelection?.(conversationSelection);
+                retained = null;
+            }
+            if (retained && !resolved.coldResumeStartupInstructionsEffective && storage.getState().sessions[retained.sessionId]?.active !== true) {
+                throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+            }
+        }
+        signal.throwIfAborted();
+        if (retained) return await ensureVoiceConversationSessionForSessionRoot({
+            sessionRootAddress: retained, signal,
+            conversationSelection: { kind: 'continue', conversationSessionAddress: retained },
+            onAgentSelection,
+            attempt: attempt && { ...attempt, onPrepared: preparation => attempt.onPrepared?.({
+                ...preparation, hydratedInCurrentAttempt: true,
+            }) },
+        });
+    }
     // Start consumes the current prerequisite, rather than polling a missing
     // target while presenting an active connection attempt. Selection already
     // distinguishes an unobserved Machine from an unavailable one.
-    const target = resolveVoiceHomeSpawnTarget(storage.getState());
+    const target = resolveVoiceHomeSpawnTarget(storage.getState(), voiceSettings);
     assertVoiceConversationAccountCurrent(accountLifetime);
     if (!target) {
-        const selection = resolveVoiceExecutionMachineSelectionFromState(withCanonicalVoiceSettings(storage.getState()));
+        const selection = resolveVoiceExecutionMachineSelectionFromState(withCanonicalVoiceSettings(storage.getState(), voiceSettings));
         if (selection.kind === 'selected_unknown' || selection.kind === 'selected_unreachable') {
             throw Object.assign(new Error('voice_execution_machine_unavailable'), {
                 code: selection.kind === 'selected_unknown'
@@ -1085,19 +978,23 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     // any retirement, requirement resolution, recovery, or spawn await.
     const state: any = storage.getState();
     assertTargetMachineStructurallyReadyForSpawn(target.machineId, accountLifetime);
-    await retireLegacyVoiceConversationSessions(target).catch(() => {});
     assertVoiceConversationAccountCurrent(accountLifetime);
+    const projectionInputs = await loadDaemonMergedProjectionInputs({ machineId: target.machineId,
+        serverId: accountLifetime.scope.serverId, signal, sections: ['agentsById', 'installedPackagesById'] });
     const resolvedRequirements = requirements
-        ? await resolveVoiceHomeConversationSessionRequirements(requirements, target.machineId, signal)
+        ? await resolveVoiceHomeConversationSessionRequirements(requirements, target.machineId, signal, projectionInputs)
         : null;
     const backendTarget = resolvedRequirements?.backendTarget
-        ?? await resolveVoiceConversationBackendTarget(state, target.machineId, signal);
-    const permissionMode = resolvedRequirements?.permissionIntent ?? resolveVoiceConversationPermissionIntent(state);
-    const fixedAgent = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent.agentSource === 'agent';
+        ?? await resolveVoiceConversationBackendTarget(state, target.machineId, signal, onAgentSelection, voiceSettings, projectionInputs);
+    const requiredAgent = resolvedRequirements ? resolveAgentExecutionTargetForBackendTarget({ backendTarget }) : null;
+    if (requiredAgent) onAgentSelection?.({ identity: requiredAgent.identity,
+        machineId: target.machineId, serverId: accountLifetime.scope.serverId });
+    const permissionMode = resolvedRequirements?.permissionIntent ?? readLocalConversationVoiceSettings(voiceSettings).agent.permissionIntent;
+    const fixedAgent = readLocalConversationVoiceSettings(voiceSettings).agent.agentSource === 'agent';
     let connectedServices = resolvedRequirements?.connectedServices;
     if (!resolvedRequirements && fixedAgent) {
         connectedServices = await resolveVoiceConversationDefaultBindings({ machineId: target.machineId,
-            backendTarget, accountLifetime, signal });
+            backendTarget, accountLifetime, signal, voiceSettings, projectionInputs });
     }
     signal.throwIfAborted();
     assertVoiceConversationAccountCurrent(accountLifetime);
@@ -1107,75 +1004,37 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
             backendTarget,
             accountLifetime.scope.serverId,
             signal,
+            projectionInputs,
         )
         : null;
     assertVoiceConversationAccountCurrent(accountLifetime);
 
     signal.throwIfAborted();
 
-    const bestExisting = await findExactVoiceHomeConversationSession({
-        state,
-        machineId: target.machineId,
-        directory: target.directory,
-        requirements: resolvedRequirements,
-        startupInstructionsMarker: startupInstructions
-            ? GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER
-            : null,
-        ...(!resolvedRequirements && fixedAgent ? { fixedSelection: { backendTarget, connectedServices, permissionMode } } : {}),
-    });
-
-    assertVoiceConversationAccountCurrent(accountLifetime);
-
-    if (bestExisting) {
-        await recoverPendingVoiceConversationCustody({
-            sessionId: bestExisting.sessionId,
-            serverId: accountLifetime.scope.serverId,
-            accountLifetime,
-            failureMessage: 'Voice home session custody could not be completed',
-        });
-        await ensureVoiceConversationRuntime({ sessionId: bestExisting.sessionId, accountLifetime, signal });
-        assertVoiceConversationAccountCurrent(accountLifetime);
-        persistVoiceAutoTargetMachineId(target.machineId, expectedSettingsScope);
-        await touchVoiceConversationSessionWithScope(
-            bestExisting.sessionId,
-            { kind: 'voice_home' },
-            startupInstructions
-                ? GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER
-                : undefined,
-        );
-        assertVoiceConversationAccountCurrent(accountLifetime);
-        await applyVoiceConversationRetentionPolicy({ keepSessionId: bestExisting.sessionId }).catch(() => {});
-        return bestExisting.sessionId;
-    }
-
     if (!resolvedRequirements && !fixedAgent) {
         connectedServices = await resolveVoiceConversationDefaultBindings({ machineId: target.machineId,
-            backendTarget, accountLifetime, signal });
+            backendTarget, accountLifetime, signal, voiceSettings, projectionInputs });
     }
     const serverId = accountLifetime.scope.serverId;
-    const creationKey = buildVoiceSpawnUserAttemptId({
-            surface: 'voice_home',
-            serverId,
-            machineId: target.machineId,
-            directory: resolveRequiredVoiceSpawnDirectoryIdentity(
-                state,
-                target.machineId,
-                target.directory,
-            ),
-            backendTarget,
-            connectedServices,
-            permissionMode,
-            requirements: resolvedRequirements,
-        });
+    const creationKey = conversationSelection?.kind === 'new'
+        ? conversationSelection.creationKey : createUiSessionSpawnUserAttemptId();
+    const scope = { kind: 'voice_home' } as const;
     const spawned = await spawnVoiceConversationSession({
+        scope,
+        initialBinding: attempt?.initialBinding,
         machineId: target.machineId,
+        voiceSettings, projectionInputs,
         serverId,
         accountLifetime,
         signal,
-        directory: target.directory,
+        // Home's hidden carrier has no user-selected project directory. Let
+        // the daemon's managed-directory owner choose its execution location.
+        directory: { kind: 'managed' },
         backendTarget,
         permissionMode,
         creationKey,
+        conversationSelection,
+        onConversationSelection,
         ...(connectedServices
             ? { connectedServices }
             : {}),
@@ -1195,8 +1054,9 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     persistVoiceAutoTargetMachineId(target.machineId, expectedSettingsScope);
     await finalizeSpawnedVoiceConversationSession({
         sessionId: spawnedSessionId,
-        scope: { kind: 'voice_home' },
+        scope,
         accountLifetime,
+        signal,
         ...(startupInstructions
             ? { startupInstructionsMarker: GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER }
             : {}),
@@ -1207,13 +1067,17 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     if (spawned.disposition === 'rejoined') {
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal });
     }
-    await applyVoiceConversationRetentionPolicy({ keepSessionId: spawnedSessionId }).catch(() => {});
+    attempt?.onPrepared?.({ newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true });
     return spawnedSessionId;
 }
 
 export function ensureVoiceConversationSessionForVoiceHome(
     requirements: VoiceHomeConversationSessionRequirements | null = null,
     signal?: AbortSignal,
+    conversationSelection?: VoiceConversationSelection,
+    onConversationSelection?: (selection: VoiceConversationSelection) => void,
+    onAgentSelection?: VoiceAgentSelectionObserver,
+    attempt?: VoiceCarrierAttempt,
 ): Promise<string> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     const join = (pending: Promise<string>) => {
@@ -1228,27 +1092,30 @@ export function ensureVoiceConversationSessionForVoiceHome(
     };
     if (voiceHomeEnsurePromise) {
         if (!voiceHomeEnsureController?.signal.aborted
+            && voiceHomeEnsureSelection === conversationSelection
             && (voiceHomeEnsureRequirements === requirements || (!voiceHomeEnsureRequirements && !requirements))) {
             return join(voiceHomeEnsurePromise);
         }
         const current = join(voiceHomeEnsurePromise);
         return current.then(
-            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal),
-            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal),
+            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal, conversationSelection, onConversationSelection, onAgentSelection, attempt),
+            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal, conversationSelection, onConversationSelection, onAgentSelection, attempt),
         );
     }
 
     const controller = new AbortController();
     const retirement = captureActiveServerAccountScopeLifetime()?.onRetire(() => controller.abort());
-    const pending = ensureVoiceConversationSessionForVoiceHomeUnguarded(requirements, controller.signal);
+    const pending = ensureVoiceConversationSessionForVoiceHomeUnguarded(requirements, controller.signal, conversationSelection, onConversationSelection, onAgentSelection, attempt);
     voiceHomeEnsurePromise = pending;
     voiceHomeEnsureRequirements = requirements;
+    voiceHomeEnsureSelection = conversationSelection;
     voiceHomeEnsureController = controller;
     void pending.finally(() => {
         retirement?.dispose();
         if (voiceHomeEnsurePromise === pending) {
             voiceHomeEnsurePromise = null;
             voiceHomeEnsureRequirements = null;
+            voiceHomeEnsureSelection = undefined;
             voiceHomeEnsureController = null;
         }
     }).catch(() => {});
@@ -1282,46 +1149,17 @@ function matchesVoiceConversationExecutionSelection(params: Readonly<{
     }
 }
 
-function findSessionRootVoiceConversationSessionId(params: Readonly<{
-    state: any;
-    sessionId: string;
-    machineId: string;
-    directory: string;
-    backendTarget: PersistedBackendTargetRefV2;
-    connectedServices?: ConnectedServiceBindingsV2;
-    permissionMode: PermissionIntent;
-}>): string | null {
-    const directoryIdentity = resolveRequiredVoiceSpawnDirectoryIdentity(
-        params.state,
-        params.machineId,
-        params.directory,
-    );
-    return findPreferredVoiceConversationSystemSession(
-        params.state,
-        (candidate) =>
-            !candidate.legacyLinked
-            && candidate.session.archivedAt == null
-            && normalizeNonEmptyString((candidate.metadata as any)?.machineId) === params.machineId
-            && resolveVoiceSpawnDirectoryIdentity(
-                params.state,
-                params.machineId,
-                (candidate.metadata as any)?.path,
-            )
-                === directoryIdentity
-            && matchesVoiceConversationExecutionSelection({ state: params.state, sessionId: candidate.sessionId,
-                backendTarget: params.backendTarget, connectedServices: params.connectedServices,
-                permissionMode: params.permissionMode })
-            && matchesVoiceConversationScope(candidate.metadata ?? null, { kind: 'session_root', sessionRootId: params.sessionId }),
-    )?.sessionId ?? null;
-}
-
 export async function ensureVoiceConversationSessionForSessionRoot(params: Readonly<{
     sessionRootAddress: SessionAddress;
     signal?: AbortSignal;
+    conversationSelection?: VoiceConversationSelection;
+    onAgentSelection?: VoiceAgentSelectionObserver;
+    onConversationSelection?: (selection: VoiceConversationSelection) => void;
+    attempt?: VoiceCarrierAttempt;
 }>): Promise<string> {
     const rootAddress = normalizeSessionAddress(
-        params.sessionRootAddress?.serverId,
-        params.sessionRootAddress?.sessionId,
+        params.conversationSelection?.kind === 'continue' ? params.conversationSelection.conversationSessionAddress.serverId : params.sessionRootAddress?.serverId,
+        params.conversationSelection?.kind === 'continue' ? params.conversationSelection.conversationSessionAddress.sessionId : params.sessionRootAddress?.sessionId,
     );
     if (!rootAddress) throw new Error('voice_conversation_session_target_missing');
     // Spawn, retirement, custody and hidden-session lookup all run against the Home this runtime
@@ -1340,13 +1178,19 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     // An explicit Start on a synced Voice conversation resumes that carrier.
     // Its recorded voice_home/session_root scope must not become a root pointing
     // at itself; ordinary coding roots still use the exact scoped lookup below.
+    let hydratedInCurrentAttempt = false;
     let requestedMetadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), rootAddress);
     if (!requestedMetadata) {
         await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId: rootAddress.serverId });
+        hydratedInCurrentAttempt = true;
         requestedMetadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), rootAddress);
     }
-    if (isVoiceConversationSystemSessionMetadata(requestedMetadata)
+    if (params.conversationSelection?.kind !== 'new' && isVoiceConversationSystemSessionMetadata(requestedMetadata)
         && !shouldRetireLegacyVoiceConversationSession({ metadata: requestedMetadata })) {
+        const retainedBackend = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session: { metadata: requestedMetadata } }));
+        const retainedAgent = retainedBackend ? resolveAgentExecutionTargetForBackendTarget({ backendTarget: retainedBackend }) : null;
+        if (retainedAgent && typeof requestedMetadata?.machineId === 'string') params.onAgentSelection?.({
+            identity: retainedAgent.identity, machineId: requestedMetadata.machineId, serverId: accountLifetime.scope.serverId });
         assertVoiceConversationAccountCurrent(accountLifetime);
         if (storage.getState().sessions[sessionId]?.archivedAt != null) {
             // Explicit continuation owns this exact carrier, independently of
@@ -1361,10 +1205,13 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
         await recoverPendingVoiceConversationCustody({ sessionId, serverId: rootAddress.serverId,
             accountLifetime, failureMessage: 'Voice conversation custody could not be completed' });
         await ensureVoiceConversationRuntime({ sessionId, accountLifetime, signal: params.signal });
-        await applyVoiceConversationRetentionPolicy({ keepSessionId: sessionId }).catch(() => {});
+        params.attempt?.onPrepared?.({ newlyCreated: false, hydratedInCurrentAttempt });
         return sessionId;
     }
 
+    if (params.conversationSelection?.kind === 'continue') {
+        throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+    }
     const target = await resolveSessionRootTarget(rootAddress);
     assertVoiceConversationAccountCurrent(accountLifetime);
     const machineId = target?.machineId ?? null;
@@ -1372,11 +1219,12 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     if (!machineId || !directory) throw new Error('voice_conversation_session_target_missing');
     assertTargetMachineStructurallyReadyForSpawn(machineId);
 
-    await retireLegacyVoiceConversationSessions({ machineId, directory }).catch(() => {});
     let state: any = storage.getState();
     const agentCfg = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent;
-    const followsRoot = agentCfg.agentSource === 'session' && agentCfg.providerChat?.status !== 'configured';
     const rootMetadata = readVoiceSessionOwnerMetadataFromState(state, rootAddress);
+    const followsRoot = agentCfg.agentSource === 'session'
+        && agentCfg.providerChat?.status !== 'configured'
+        && !isVoiceConversationSystemSessionMetadata(rootMetadata);
     const rootBackend = followsRoot ? resolveSessionActionDefaultBackend({
         session: { metadata: rootMetadata },
     }) : null;
@@ -1384,7 +1232,10 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     if (followsRoot && !rootBackendTarget) {
         throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     }
-    const backendTarget = rootBackendTarget ?? await resolveVoiceConversationBackendTarget(state, machineId, params.signal);
+    const backendTarget = rootBackendTarget ?? await resolveVoiceConversationBackendTarget(state, machineId, params.signal, params.onAgentSelection);
+    const selectedRootAgent = rootBackendTarget ? resolveAgentExecutionTargetForBackendTarget({ backendTarget: rootBackendTarget }) : null;
+    if (selectedRootAgent) params.onAgentSelection?.({ identity: selectedRootAgent.identity,
+        machineId, serverId: accountLifetime.scope.serverId });
     assertVoiceConversationAccountCurrent(accountLifetime);
     const connectedServices = followsRoot && rootMetadata?.connectedServices != null
         ? ConnectedServiceBindingsV2IngressSchema.parse(rootMetadata.connectedServices)
@@ -1392,106 +1243,51 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
             backendTarget, accountLifetime, signal: params.signal });
     const permissionMode = resolveVoiceConversationPermissionIntent(state);
     const needsRootModel = followsRoot && agentCfg.chatModelSource === 'session';
-    const modelSelection = needsRootModel && rootBackend?.defaultAgentId ? await resolveVoiceSessionModelSelection({
-        sessionAddress: rootAddress, agentId: rootBackend.defaultAgentId, agentTargetKey: buildBackendTargetKeyV2(backendTarget),
+    const rootAgentId = selectedRootAgent ? resolveBackendTargetOperationalAgentId({
+        backendTarget: selectedRootAgent,
+        selectedEntry: rootBackend?.defaultAgentId ? { agentId: rootBackend.defaultAgentId } : null,
+    }) : null;
+    const modelSelection = needsRootModel && rootAgentId ? await resolveVoiceSessionModelSelection({
+        sessionAddress: rootAddress, agentId: rootAgentId, agentTargetKey: buildBackendTargetKeyV2(backendTarget),
         signal: params.signal,
     }) : null;
     assertVoiceConversationAccountCurrent(accountLifetime);
     if (needsRootModel && !modelSelection) {
         throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     }
-    let existingSessionId = findSessionRootVoiceConversationSessionId({
-        state,
-        sessionId,
-        machineId,
-        directory,
-        backendTarget,
-        connectedServices,
-        permissionMode,
-    });
-    if (!existingSessionId) {
-        const refreshed = await sync.refreshSessions({ awaitSessionListHydration: true });
-        // The root Home was resolved and validated before these awaits. Focus can move while the
-        // authoritative list loads, and two Homes can hold the same Session id, so both the row
-        // read and the hydration request stay bound to that captured Home rather than re-reading
-        // focus after the await.
-        const refreshedHydrationCandidateSessionIds = (refreshed?.sessionIds ?? []).filter((candidateSessionId) => {
-            const state = storage.getState();
-            const renderable = state.sessionListRowsByServerId?.[rootAddress.serverId]?.[candidateSessionId];
-            // Encrypted rows can be listed before their metadata hydration finishes. They
-            // are possible hidden Voice sessions until exact hydration proves otherwise.
-            return !renderable
-                || renderable.metadata == null
-                || renderable.metadata.hiddenSystemSession === true
-                || renderable.metadataUnavailable === true;
-        });
-        await Promise.all(refreshedHydrationCandidateSessionIds.map((candidateSessionId) => (
-            sync.ensureSessionVisibleForMessageRoute(candidateSessionId, {
-                serverId: rootAddress.serverId,
-            }).catch(() => undefined)
-        )));
-        state = storage.getState();
-        existingSessionId = findSessionRootVoiceConversationSessionId({
-            state,
-            sessionId,
-            machineId,
-            directory,
-            backendTarget,
-            connectedServices,
-            permissionMode,
-        });
-    }
-
-    if (existingSessionId) {
-        assertVoiceConversationAccountCurrent(accountLifetime);
-        await recoverPendingVoiceConversationCustody({
-            sessionId: existingSessionId,
-            serverId: rootAddress.serverId,
-            accountLifetime,
-            failureMessage: 'Voice conversation custody could not be completed',
-        });
-        await ensureVoiceConversationRuntime({ sessionId: existingSessionId, accountLifetime, signal: params.signal });
-        await touchVoiceConversationSessionWithScope(existingSessionId, { kind: 'session_root', sessionRootId: sessionId });
-        await applyVoiceConversationRetentionPolicy({ keepSessionId: existingSessionId }).catch(() => {});
-        return existingSessionId;
-    }
-
     const serverId = rootAddress.serverId;
-    const creationKey = buildVoiceSpawnUserAttemptId({
-            surface: 'voice_session_root',
-            serverId,
-            machineId,
-            directory: resolveRequiredVoiceSpawnDirectoryIdentity(state, machineId, directory),
-            backendTarget,
-            connectedServices,
-            modelSelection: modelSelection?.ref ?? null,
-            permissionMode,
-            sessionId,
-        });
+    const creationKey = params.conversationSelection?.kind === 'new'
+        ? params.conversationSelection.creationKey : createUiSessionSpawnUserAttemptId();
+    const scope = { kind: 'session_root', sessionRootId: sessionId } as const;
     const spawned = await spawnVoiceConversationSession({
+        scope,
+        initialBinding: params.attempt?.initialBinding,
         machineId,
         serverId,
         accountLifetime,
         signal: params.signal,
-        directory,
+        directory: { kind: 'path', path: directory },
         backendTarget,
         ...(connectedServices ? { connectedServices } : {}),
         ...(modelSelection ? { modelSelection } : {}),
         permissionMode,
         creationKey,
+        conversationSelection: params.conversationSelection,
+        onConversationSelection: params.onConversationSelection,
     });
     const spawnedSessionId = spawned.sessionId;
 
     await finalizeSpawnedVoiceConversationSession({
         sessionId: spawnedSessionId,
-        scope: { kind: 'session_root', sessionRootId: sessionId },
+        scope,
         accountLifetime,
+        signal: params.signal,
     });
     assertVoiceConversationAccountCurrent(accountLifetime);
     if (spawned.disposition === 'rejoined') {
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal: params.signal });
     }
-    await applyVoiceConversationRetentionPolicy({ keepSessionId: spawnedSessionId }).catch(() => {});
 
+    params.attempt?.onPrepared?.({ newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true });
     return spawnedSessionId;
 }

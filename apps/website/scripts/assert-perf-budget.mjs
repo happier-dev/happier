@@ -83,8 +83,8 @@ export const BUDGET = {
      * instead of the whole catalogue. See the shared-floor note in this file.
      */
     jsGzipLocalisedKB: 230,
-    /** Gzipped CSS. Today: 7.5 KB. */
-    cssGzipKB: 14,
+    /** Gzipped CSS. Raised from 14 -> 22 KB for the Happier 0.3 R11 shell (floating pill nav, 6-group mega-menu, waitlist modal, phone frames). Editorial/diagram/page CSS stays off the global stylesheet. */
+    cssGzipKB: 22,
     /** Self-hosted woff2. Three latin variable faces = 121.8 KB. */
     fontKB: 130,
     /**

@@ -44,7 +44,12 @@ describe('tooltip chunk recovery', () => {
                     : <Tooltip testID="tooltip-trigger" label="Large diff help"><React.Fragment /></Tooltip>}
             </GlobalAppFailureProbe>,
         );
-        await act(async () => { screen.findHostByTestId('tooltip-trigger')?.props.onHoverIn?.(); });
+        const enter = () => {
+            const host = screen.findHostByTestId('tooltip-trigger');
+            if (kind === 'help') host?.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } });
+            else host?.props.onHoverIn?.();
+        };
+        await act(async () => { enter(); });
         await vi.waitFor(() => {
             expect(warn.mock.calls.length + screen.findAllHostsByTestId('global-app-failure').length).toBeGreaterThan(0);
         });
@@ -64,8 +69,8 @@ describe('tooltip chunk recovery', () => {
                 target: { matches: (selector: string) => selector === ':focus-visible' },
             }); });
         } else {
-            await act(async () => { screen.findHostByTestId('tooltip-trigger')?.props.onHoverOut?.(); });
-            await act(async () => { screen.findHostByTestId('tooltip-trigger')?.props.onHoverIn?.(); });
+            await act(async () => { screen.findHostByTestId('tooltip-trigger')?.props.onPointerLeave?.(); });
+            await act(async () => { enter(); });
         }
         await vi.waitFor(() => expect(screen.findAllHostsByTestId('tooltip-trigger-tooltip')).toHaveLength(1));
         expect(screen.findAllHostsByTestId('global-app-failure')).toHaveLength(0);

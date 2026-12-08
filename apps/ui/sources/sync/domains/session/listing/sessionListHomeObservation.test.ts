@@ -5,6 +5,7 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 import type { SessionListQueryHomeState } from './sessionListQueryController';
 import {
     buildSessionListHomeObservations,
+    areSessionListHomeObservationsEqual,
     isSessionListHomeOpening,
     isSessionListQueryHomeCoverageComplete,
     resolveOrdinarySessionListCoverage,
@@ -24,6 +25,7 @@ function queryState(
         attentionHasNext: false,
         phase,
         freshnessAt,
+        homeObservation: { phase, lastSuccessAt: freshnessAt },
         failureReason: null,
         failureCode: null,
         appliedSourceKind: 'query',
@@ -31,6 +33,14 @@ function queryState(
 }
 
 describe('buildSessionListHomeObservations', () => {
+    it('publishes a changed admitted failure class even when the lifecycle and success time are unchanged', () => {
+        const network = { phase: 'error' as const, lastSuccessAt: 1,
+            failure: { reason: 'network' as const, code: null } };
+        const response = { ...network, failure: { reason: 'response' as const, code: 'invalid_response' } };
+        expect(areSessionListHomeObservationsEqual(network, response)).toBe(false);
+        expect(areSessionListHomeObservationsEqual(response, { ...response, failure: { ...response.failure } })).toBe(true);
+    });
+
     it('merges active query and concurrent runtime observations by exact Home without retargeting on focus change', () => {
         const concurrent = {
             'home-b': {
@@ -73,6 +83,7 @@ describe('buildSessionListHomeObservations', () => {
 
         const failedQuery = {
             ...queryState('error', null),
+            homeObservation: { phase: 'error' as const, lastSuccessAt: 1_000 },
             failureReason,
             failureCode: failureReason,
         };
@@ -136,7 +147,7 @@ describe('isSessionListQueryHomeCoverageComplete', () => {
         const state = { ...queryState('ready', 1_000), appliedSourceKind: 'ordinary' as const,
             addresses: [{ serverId: 'home-a', sessionId: 'bot' }] };
         const query = { v: 1 as const, storage: 'active' as const, includeInactive: true,
-            scope: 'my_work' as const, attention: 'any' as const, audiences: [], tagIds: [] };
+            scope: 'my_work' as const, attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
         const input = { state, requestedQueryKey: 'query', query, bot: 'bot' as const,
             rowsBySessionId: { bot: { metadata: { bot: { kind: 'bot' } } } } };
         expect(isSessionListQueryHomeCoverageComplete(input)).toBe(true);

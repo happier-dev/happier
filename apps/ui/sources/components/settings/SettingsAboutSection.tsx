@@ -1,17 +1,17 @@
-import { Linking } from 'react-native';
 import * as React from 'react';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { SettingsBelowFoldSectionsProps } from '@/components/settings/settingsBelowFoldSectionTypes';
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
-import { HAPPIER_PRIVACY_POLICY_URL } from '@/constants/legalUrls';
+import { APPLE_STANDARD_EULA_URL, HAPPIER_PRIVACY_POLICY_URL, HAPPIER_TERMS_URL } from '@/constants/legalUrls';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 import { trackWhatsNewClicked } from '@/track';
 import { useReleaseNotesLauncher } from '@/changelog/releaseNotes';
-import { requestReview } from '@/utils/system/requestReview';
+import { canRequestReview, requestReview } from '@/utils/system/requestReview';
 
 type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
     | 'appVersion'
@@ -19,16 +19,8 @@ type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
     | 'handleVersionClick'
     | 'router'
     | 'showChangelog'
-    | 'showRateUs'
     | 'supportUs'
 >>;
-
-async function openExternalUrl(url: string) {
-    const supported = await Linking.canOpenURL(url);
-    if (supported) {
-        await Linking.openURL(url);
-    }
-}
 
 const ABOUT = OVERVIEW_SETTINGS.settings;
 
@@ -37,11 +29,33 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
     handleGitHub,
     handleVersionClick,
     showChangelog,
-    showRateUs,
     supportUs,
 }: SettingsAboutSectionProps) {
     const { openWhatsNew } = useReleaseNotesLauncher();
-    // What's new, Rate us and Support us are page state (build, store, developer mode): the section answers.
+    const [showRateUs, setShowRateUs] = React.useState(false);
+
+    React.useEffect(() => {
+        let cancelled = false;
+
+        const refreshRateUsAvailability = async () => {
+            let available = false;
+            try {
+                available = await canRequestReview();
+            } catch {
+                available = false;
+            }
+            if (!cancelled) {
+                setShowRateUs(available);
+            }
+        };
+
+        void refreshRateUsAvailability();
+
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     return (
         <SettingSection section={OVERVIEW_SETTINGS.sectionRefs.about}>
         <ItemGroup title={t('settings.about')} description={t('settingsOverview.aboutDescription')}>
@@ -86,13 +100,13 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
             <SettingRow
                 setting={ABOUT.termsOfService}
                 icon={<Icon name="file-text" />}
-                onPress={() => openExternalUrl('https://docs.happier.dev/legal/terms')}
+                onPress={() => openExternalUrl(HAPPIER_TERMS_URL)}
             />
             {settingRendersOnHost(ABOUT.eula) ? (
                 <SettingRow
                     setting={ABOUT.eula}
                     icon={<Icon name="file-text" />}
-                    onPress={() => openExternalUrl('https://www.apple.com/legal/internet-services/itunes/dev/stdeula/')}
+                    onPress={() => openExternalUrl(APPLE_STANDARD_EULA_URL)}
                 />
             ) : null}
             <SettingRow

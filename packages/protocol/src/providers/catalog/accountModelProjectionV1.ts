@@ -6,6 +6,7 @@ import type { ProviderConnectionsCatalogV1 } from '../connections/catalogSchemas
 import type { ProviderDefaultModelSelectionsByAgentTargetKeyV1 } from '../selection/v1.js';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
 import type { DaemonProviderModelsResponseV1 } from '../../rpc/providers.js';
+import { ProviderModelDescriptorV1Schema, projectProviderModelGenerationSettings } from '../../models/descriptor.js';
 import { createProviderErrorV1 } from '../errors.js';
 import { resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import { mergeProviderCatalogV1, providerCatalogPermitsUnlistedModelIdV1 } from './merge.js';
@@ -18,6 +19,7 @@ import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { DaemonProviderModelProjectionGroupV1Schema } from '../../rpc/providers.js';
 import { hasProviderExperimentalConfirmation } from '../settings/v1.js';
 import { projectProviderModelReasoningForAgent } from './reasoningEffort.js';
+import { resolveEffectiveProviderEndpointV1 } from '../connections/effectiveEndpointV1.js';
 
 /** Worker facts stay authoritative; experimental consent belongs to the reading Account. */
 export function projectAccountProviderModelConfirmationsV1(input: Readonly<{
@@ -70,6 +72,12 @@ export function projectAccountProviderConnectionModelsV1(input: AccountConnectio
   Extract<DaemonProviderModelsResponseV1, { status: 'success' }>['models'] {
   return mergeAccountConnectionCatalog(input).rows.map(row => ({
     id: row.descriptor.id, name: row.descriptor.name, source: row.sources.manual ? 'manual' : 'static',
+    // Editor operations and reasoning options need exact model facts on Account-only reads too.
+    ...(row.descriptor.modelOptions || row.descriptor.inlineCompletion || row.descriptor.nextEdit ? {
+      descriptor: ProviderModelDescriptorV1Schema.parse(projectProviderModelGenerationSettings(
+        row.descriptor, input.connection.modelSettings?.[row.descriptor.id],
+      )),
+    } : {}),
     stale: false, loadState: 'unknown',
     visibility: readOwnRecordValue(input.catalog.modelVisibilityByRef, serializeModelVisibilityRefV1({
       scope: 'allAgents', providerConnectionId: input.connection.id, modelId: row.descriptor.id,
@@ -114,8 +122,9 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
     if (!source) continue;
     const merged = mergeAccountConnectionCatalog({ catalog: input.catalog, connection, source });
     const endpoints = source.endpointTemplates.map(endpoint => {
-      const override = connection.endpointOverrides?.find(candidate => candidate.endpointTemplateId === endpoint.id);
-      return override ? { ...endpoint, baseUrl: override.baseUrl, localUrlCandidates: undefined } : endpoint;
+      const effective = resolveEffectiveProviderEndpointV1({ connection, template: endpoint });
+      return effective.baseUrl ? { ...endpoint, baseUrl: effective.baseUrl, requiresEndpointOverride: undefined,
+        localUrlCandidates: undefined, publicHeaders: effective.publicHeaders } : endpoint;
     });
     const current = request.currentSelection;
     const freeformCurrent = current?.providerConnectionId === connection.id && current.agentTargetKey === request.agentTargetKey

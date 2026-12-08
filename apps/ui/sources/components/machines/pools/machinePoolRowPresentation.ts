@@ -1,5 +1,13 @@
-import type { MachinePoolMemberStateV1, MachinePoolViewV1 } from '@happier-dev/protocol';
+import type { MachinePoolMemberStateV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { getMachineDisplayName, resolveMachineDisplayNames, type MachineAbsence } from '@/utils/sessions/machineDisplayNames';
+import { t } from '@/text';
+
+/** Present the availability already decided by the Pool owner, without reading its private roster. */
+export function describeMachinePoolAvailability(availability: MachinePoolViewV1['availability']): string {
+    return availability.state === 'known'
+        ? t('machinePools.availabilityKnown', { connected: availability.connectedCount, enabled: availability.enabledCount })
+        : t('machinePools.availabilityUnknown');
+}
 
 /** The only Machine facts a Pool row needs: an identity plus whatever readable label exists. */
 export type MachinePoolRowMachine = Readonly<{
@@ -83,6 +91,7 @@ export function resolveMachinePoolEnabledMemberLabels(
 
 export type MachinePoolRowPresentation = Readonly<{
     view: MachinePoolViewV1;
+    displayName: string;
     memberPreview: string;
     identityDetail: string | null;
     accessibilityName: string;
@@ -96,23 +105,26 @@ export type MachinePoolRowPresentation = Readonly<{
 export function buildMachinePoolRowPresentations(
     pools: readonly MachinePoolViewV1[],
     memberPreview: (view: MachinePoolViewV1) => string,
+    displayName: (view: MachinePoolViewV1) => string = (view) => view.pool.name,
 ): readonly MachinePoolRowPresentation[] {
     const previews = pools.map(memberPreview);
+    const names = pools.map(displayName);
     return pools.map((view, index) => {
         const preview = previews[index] ?? '';
         const otherCollidingPoolIds = pools.flatMap((candidate, candidateIndex) => candidateIndex !== index
-            && candidate.pool.name === view.pool.name
+            && names[candidateIndex] === names[index]
             && previews[candidateIndex] === preview
             ? [candidate.pool.id]
             : []);
         const needsIdentity = otherCollidingPoolIds.length > 0;
         return {
             view,
+            displayName: names[index]!,
             memberPreview: preview,
             identityDetail: needsIdentity
                 ? resolveMachinePoolIdentityHint(view.pool.id, otherCollidingPoolIds)
                 : null,
-            accessibilityName: needsIdentity ? `${view.pool.name}. ${view.pool.id}` : view.pool.name,
+            accessibilityName: needsIdentity ? `${names[index]}. ${view.pool.id}` : names[index]!,
         };
     });
 }

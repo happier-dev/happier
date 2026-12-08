@@ -1,13 +1,20 @@
 import { describe, it, expect, vi } from 'vitest';
 import { isDeepStrictEqual } from 'node:util';
 import { SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX } from '@happier-dev/protocol';
+import type { SessionPermissionMediationRecordStored } from '@happier-dev/protocol';
+import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { SessionPermissionRemotePendingListOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permissionMapping';
+import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { BasePermissionHandler, type PermissionResult } from './BasePermissionHandler';
+import { createCliPermissionActionDeps } from '@/session/services/cliPermissionActionDeps';
+import { registerCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import type {
   PermissionMediationRecordStore,
   PermissionMediationStoredRecord,
 } from './mediation/permissionMediationRecordStore';
+import { createPermissionMediationRecordStore } from './mediation/permissionMediationRecordStore';
 
 class FakeRpcHandlerManager {
   rawHandlers = new Map<string, (payload: any, context?: any) => any>();
@@ -136,6 +143,7 @@ class PostClaimCompletionDeferredSession extends FakeSession {
 
 class TestPermissionHandler extends BasePermissionHandler {
   private remoteMediationAllowEligible = true;
+  remoteMediationAllowEligibilityChecks = 0;
 
   constructor(
     session: ConstructorParameters<typeof BasePermissionHandler>[0],
@@ -156,10 +164,10 @@ class TestPermissionHandler extends BasePermissionHandler {
 
   setRemoteMediationAllowEligible(eligible: boolean): void {
     this.remoteMediationAllowEligible = eligible;
-    this.invalidateRemoteMediationAllowCurrentness();
   }
 
   protected isCurrentRemoteMediationAllowEligible(): boolean {
+    this.remoteMediationAllowEligibilityChecks += 1;
     return this.remoteMediationAllowEligible;
   }
 
@@ -194,14 +202,18 @@ async function settledState<T>(promise: Promise<T>): Promise<'pending' | 'fulfil
 
 function startBlockedRemoteSettlement(params: Readonly<{
   requestId: string;
+  decision?: 'allow' | 'deny';
   owner?: { kind: 'plugin'; pluginId: string; runtimeId: string };
   signal?: AbortSignal;
   scope?: 'request' | 'session';
   source?: string;
-  respectAbort?: boolean;
   pauseAfterCreate?: boolean;
   pauseAfterInitialRead?: boolean;
   pauseBeforeCompletion?: boolean;
+  nativeChoices?: NativePermissionChoicesV1;
+  nativeChoice?: NativePermissionChoiceAnswerV1;
+  throughCliAction?: boolean;
+  acknowledgeDecisionApplication?: (result: PermissionResult) => Promise<void>;
 }>) {
   const completionSession = params.pauseBeforeCompletion ? new PostClaimCompletionDeferredSession() : null;
   const session = completionSession ?? new FakeSession();
@@ -234,7 +246,6 @@ function startBlockedRemoteSettlement(params: Readonly<{
       }
       rowCreateStarted.resolve();
       await releaseRowCreate.promise;
-      if (params.respectAbort && input.signal?.aborted) return { status: 'unavailable' as const };
       if (stored) return { status: 'conflict' as const };
       stored = { identity: input.identity, kind: input.kind, record: input.record, revision: `ssr1.${params.requestId}` };
       completionSession?.armAfterNextClaimObservation();
@@ -269,6 +280,8 @@ function startBlockedRemoteSettlement(params: Readonly<{
   } as const;
   const pending = handler.request(params.requestId, 'Bash', { command: ['bash', '-lc', 'echo race'] }, {
     ...(params.source ? { source: params.source } : {}),
+    ...(params.nativeChoices ? { nativeChoices: params.nativeChoices } : {}),
+    ...(params.acknowledgeDecisionApplication ? { acknowledgeDecisionApplication: params.acknowledgeDecisionApplication } : {}),
     ...(params.owner ? { owner: params.owner } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     causalPermissionContext: {
@@ -288,11 +301,33 @@ function startBlockedRemoteSettlement(params: Readonly<{
     sourceRevisionOrEpoch: '42',
     idempotencyKey: `${params.requestId}-retry`,
     actor: { namespace: 'discord', principalId: 'person-1' },
-    decision: 'allow',
+    decision: params.decision ?? 'allow',
     scope: params.scope ?? 'request',
     mediator: { pluginId: 'happier.channels', contributionLocalId: 'discord' },
+    ...(params.nativeChoice ? { nativeChoice: params.nativeChoice } : {}),
   } as const;
-  const remote = handler.respondToMediatedPendingPermission(response);
+  const remote = params.throughCliAction ? (async () => {
+    const unused = async (): Promise<never> => { throw new Error('Unexpected transport or interaction call'); };
+    const dispose = registerCurrentSessionUiBinding({ sessionId: session.sessionId, service: { interactions: { request: unused } },
+      signal: new AbortController().signal, isCurrent: () => true,
+      capabilities: { readPermissionMode: () => 'default', permissionHandler: {
+        handleToolCall: unused,
+        listMediatedPendingRequests: handler.listMediatedPendingRequests.bind(handler),
+        respondToMediatedPendingPermission: handler.respondToMediatedPendingPermission.bind(handler),
+        respondToMediatedPendingUserAction: handler.respondToMediatedPendingUserAction.bind(handler),
+        listMediatedPermissionGrants: handler.listMediatedPermissionGrants.bind(handler),
+        revokeMediatedPermissionGrant: handler.revokeMediatedPermissionGrant.bind(handler),
+      } } });
+    try {
+      const deps = createCliPermissionActionDeps({ token: 'fixture', sessionId: session.sessionId, mode: 'plain', ctx: null }, {
+        callSessionActionRpc: unused, readSessionActionRpcOrigin: unused, resolveServerRequestHeaders: unused,
+        resolveTransportForSession: unused, resumeInactiveSessionTransport: unused, withProjectHome: operation => operation(),
+      });
+      const { mediator, decision: _decision, scope: _scope, ...input } = response;
+      return await deps.sessionPermissionRemoteAction!({ actionId: 'session.permission.remote.respond', input,
+        caller: { kind: 'plugin', pluginId: mediator.pluginId, contributionLocalId: mediator.contributionLocalId } });
+    } finally { dispose(); }
+  })() : handler.respondToMediatedPendingPermission(response);
 
   return {
     session,
@@ -2009,141 +2044,6 @@ describe('BasePermissionHandler allowlist', () => {
     }
   });
 
-  it('does not commit a remote session grant when current policy narrows during its blocked row CAS', async () => {
-    const race = startBlockedRemoteSettlement({
-      requestId: 'remote-policy-narrowed-during-cas',
-      scope: 'session',
-      respectAbort: true,
-    });
-
-    try {
-      await race.rowCreateStarted.promise;
-      race.handler.setRemoteMediationAllowEligible(false);
-      race.releaseRowCreate.resolve();
-
-      await expect(race.remote).resolves.toEqual({
-        status: 'rejected',
-        code: 'permissionCeilingExceeded',
-      });
-      expect(race.readStored()).toBeNull();
-      expect(race.session.agentState.requests['remote-policy-narrowed-during-cas']).toBeDefined();
-      expect(race.session.agentState.completedRequests['remote-policy-narrowed-during-cas']).toBeUndefined();
-      expect(await settledState(race.pending)).toBe('pending');
-    } finally {
-      race.releaseRowCreate.resolve();
-      await race.handler.reset();
-      await Promise.allSettled([race.remote, race.pending]);
-    }
-  });
-
-  it('neutralizes a created stale remote session grant before an exact retry or restart can replay it', async () => {
-    const race = startBlockedRemoteSettlement({
-      requestId: 'remote-policy-narrowed-ignored-cas',
-      scope: 'session',
-      respectAbort: false,
-    });
-    const input = { command: ['bash', '-lc', 'echo race'] };
-    let recovered: TestPermissionHandler | null = null;
-
-    try {
-      await race.rowCreateStarted.promise;
-      race.handler.setRemoteMediationAllowEligible(false);
-      race.releaseRowCreate.resolve();
-
-      await expect(race.remote).resolves.toEqual({
-        status: 'rejected',
-        code: 'permissionCeilingExceeded',
-      });
-      expect(race.readStored()).toEqual(expect.objectContaining({
-        kind: 'remote_grant.v1',
-        record: expect.objectContaining({
-          revoked: expect.objectContaining({
-            actor: { kind: 'accountUser', accountId: 'account-owner' },
-          }),
-        }),
-      }));
-      expect(race.handler.isAllowedByRemoteGrant('Bash', input, race.sourceAuthority)).toBe(false);
-
-      race.handler.setRemoteMediationAllowEligible(true);
-      const incumbentRetry = await race.handler.respondToMediatedPendingPermission(race.response);
-      expect(incumbentRetry).toEqual({
-        status: 'rejected',
-        code: 'requestNotPending',
-      });
-      expect(race.handler.isAllowedByRemoteGrant('Bash', input, race.sourceAuthority)).toBe(false);
-
-      recovered = new TestPermissionHandler(race.session as any, { mediationRecordStore: race.recordStore });
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(recovered.isAllowedByRemoteGrant('Bash', input, race.sourceAuthority)).toBe(false);
-      const claimWritesBeforeRecoveryRetry = race.session.permissionResponseClaimWriteCount;
-      const recoveredRetry = await recovered.respondToMediatedPendingPermission(race.response);
-      expect(recoveredRetry).toEqual({
-        status: 'rejected',
-        code: 'requestNotPending',
-      });
-      expect(race.session.permissionResponseClaimWriteCount).toBe(claimWritesBeforeRecoveryRetry);
-    } finally {
-      race.releaseRowCreate.resolve();
-      await recovered?.reset();
-      await race.handler.reset();
-      await Promise.allSettled([race.remote, race.pending]);
-    }
-  });
-
-  it('settles a pruned stale remote allow non-authorizing and keeps it non-replayable', async () => {
-    const race = startBlockedRemoteSettlement({
-      requestId: 'remote-policy-narrowed-pruned-settlement',
-      scope: 'request',
-      respectAbort: false,
-    });
-    let recovered: TestPermissionHandler | null = null;
-
-    try {
-      await race.rowCreateStarted.promise;
-      race.handler.setRemoteMediationAllowEligible(false);
-      race.releaseRowCreate.resolve();
-
-      await expect(race.remote).resolves.toEqual({
-        status: 'rejected',
-        code: 'permissionCeilingExceeded',
-      });
-      expect(race.readStored()).toBeNull();
-      expect(race.recordStore.pruneInactive).toHaveBeenCalledWith(expect.objectContaining({
-        identity: {
-          sessionId: race.session.sessionId,
-          turnId: 'turn-remote-policy-narrowed-pruned-settlement',
-          requestId: 'remote-policy-narrowed-pruned-settlement',
-        },
-      }));
-      expect(race.session.agentState.requests['remote-policy-narrowed-pruned-settlement']).toBeUndefined();
-      expect(race.session.agentState.completedRequests['remote-policy-narrowed-pruned-settlement']).toEqual(
-        expect.objectContaining({
-          status: 'denied',
-          decision: 'denied',
-          remoteMediationSettlementId: expect.any(String),
-        }),
-      );
-      await expect(race.pending).resolves.toEqual({ decision: 'denied' });
-
-      race.handler.setRemoteMediationAllowEligible(true);
-      await expect(race.handler.respondToMediatedPendingPermission(race.response)).resolves.toEqual({
-        status: 'rejected',
-        code: 'requestNotPending',
-      });
-
-      recovered = new TestPermissionHandler(race.session as any, { mediationRecordStore: race.recordStore });
-      await expect(recovered.respondToMediatedPendingPermission(race.response)).resolves.toEqual({
-        status: 'rejected',
-        code: 'requestNotPending',
-      });
-    } finally {
-      race.releaseRowCreate.resolve();
-      await recovered?.reset();
-      await race.handler.reset();
-    }
-  });
-
   it('reconciles a rejoined remote claim without its pruned row non-authorizing after restart', async () => {
     const session = new FakeSession();
     const requestId = 'remote-pruned-settlement-restart';
@@ -2306,22 +2206,37 @@ describe('BasePermissionHandler allowlist', () => {
     await expect(pending).resolves.toEqual({ decision: 'denied' });
   });
 
-  it('rechecks current remote allow eligibility after asynchronous ledger admission and before the CAS write', async () => {
+  it('admits a remote session allow with one policy evaluation, finishes it after policy narrows, and refuses the next admission', async () => {
     const session = new FakeSession();
-    const admissionListStarted = createDeferred<void>();
-    const releaseAdmissionList = createDeferred<void>();
-    let listCalls = 0;
+    const rowCreateStarted = createDeferred<void>();
+    const releaseRowCreate = createDeferred<void>();
+    const rows = new Map<string, PermissionMediationStoredRecord>();
     const recordStore: PermissionMediationRecordStore = {
-      read: vi.fn(async () => ({ status: 'absent' as const })),
-      createExpectedAbsent: vi.fn(async () => ({ status: 'unavailable' as const })),
-      list: vi.fn(async () => {
-        listCalls += 1;
-        if (listCalls === 2) {
-          admissionListStarted.resolve();
-          await releaseAdmissionList.promise;
-        }
-        return { status: 'ready' as const, records: [], nextCursor: null, hasNext: false };
+      read: vi.fn(async (input) => {
+        const stored = rows.get(input.identity.requestId);
+        return stored ? { status: 'found' as const, stored } : { status: 'absent' as const };
       }),
+      createExpectedAbsent: vi.fn(async (input) => {
+        if (input.identity.requestId === 'one-admission-first') {
+          rowCreateStarted.resolve();
+          await releaseRowCreate.promise;
+        }
+        if (rows.has(input.identity.requestId)) return { status: 'conflict' as const };
+        const stored = {
+          identity: input.identity,
+          kind: input.kind,
+          record: input.record,
+          revision: `ssr1.${input.identity.requestId}`,
+        } as PermissionMediationStoredRecord;
+        rows.set(input.identity.requestId, stored);
+        return { status: 'created' as const, stored };
+      }),
+      list: vi.fn(async () => ({
+        status: 'ready' as const,
+        records: [...rows.values()],
+        nextCursor: null,
+        hasNext: false,
+      })),
       pruneInactive: vi.fn(async () => ({ status: 'unavailable' as const })),
       compareAndSet: vi.fn(async () => ({ status: 'unavailable' as const })),
     };
@@ -2332,47 +2247,91 @@ describe('BasePermissionHandler allowlist', () => {
       sourceRef: 'binding:ops',
       sourceRevisionOrEpoch: '42',
       admittedPermissionCeiling: 'default',
-      remoteApprovalMaxScope: 'request',
+      remoteApprovalMaxScope: 'session',
     } as const;
-    const pending = handler.request('policy-after-admission', 'Bash', { command: ['bash', '-lc', 'echo policy'] }, {
-      causalPermissionContext: {
-        turnId: 'turn-policy-after-admission',
-        causalPermissionAuthority: {
-          kind: 'admittedSessionInputV1',
-          admittedPermissionCeiling: 'default',
-          sourceAuthority,
+    let completionPolicyEvaluations = 0;
+    const requestFromSource = (requestId: string, command: string) => handler.request(
+      requestId,
+      'Bash',
+      { command: ['bash', '-lc', command] },
+      {
+        resolveCurrentPermissionDecision: () => {
+          completionPolicyEvaluations += 1;
+          return { decision: 'approved' } as PermissionResult;
+        },
+        causalPermissionContext: {
+          turnId: 'turn-one-admission',
+          causalPermissionAuthority: {
+            kind: 'admittedSessionInputV1',
+            admittedPermissionCeiling: 'default',
+            sourceAuthority,
+          },
         },
       },
-    });
-    const remote = handler.respondToMediatedPendingPermission({
+    );
+    const responseFor = (requestId: string) => ({
       sessionId: session.sessionId,
-      turnId: 'turn-policy-after-admission',
-      requestId: 'policy-after-admission',
+      turnId: 'turn-one-admission',
+      requestId,
       sourceRef: 'binding:ops',
       sourceRevisionOrEpoch: '42',
-      idempotencyKey: 'policy-after-admission-retry',
+      idempotencyKey: `${requestId}-key`,
       actor: { namespace: 'discord', principalId: 'person-1' },
-      decision: 'allow',
-      scope: 'request',
+      decision: 'allow' as const,
+      scope: 'session' as const,
       mediator: { pluginId: 'happier.channels', contributionLocalId: 'discord' },
     });
 
+    const first = requestFromSource('one-admission-first', 'echo first');
+    expect(await settledState(first)).toBe('pending');
+    // Count only the response's own policy decisions, not request publication.
+    completionPolicyEvaluations = 0;
+    const remote = handler.respondToMediatedPendingPermission(responseFor('one-admission-first'));
     try {
-      await admissionListStarted.promise;
+      await rowCreateStarted.promise;
+      // The owner narrows policy after the remote answer was admitted.
       handler.setRemoteMediationAllowEligible(false);
-      releaseAdmissionList.resolve();
+      releaseRowCreate.resolve();
 
-      await expect(remote).resolves.toEqual({
+      await expect(remote).resolves.toEqual(expect.objectContaining({
+        status: 'applied',
+        decision: 'allow',
+        effect: expect.objectContaining({ kind: 'sessionGrant' }),
+      }));
+      await expect(first).resolves.toEqual({ decision: 'approved' });
+      // One policy decision per remote response: at its admission, none after.
+      expect({
+        admission: handler.remoteMediationAllowEligibilityChecks,
+        completion: completionPolicyEvaluations,
+      }).toEqual({ admission: 1, completion: 0 });
+
+      // Narrowed policy takes effect at the next admission.
+      const second = requestFromSource('one-admission-second', 'echo second');
+      await expect(handler.respondToMediatedPendingPermission(responseFor('one-admission-second'))).resolves.toEqual({
         status: 'rejected',
         code: 'permissionCeilingExceeded',
       });
-      expect(recordStore.createExpectedAbsent).not.toHaveBeenCalled();
-      expect(session.agentState.requests['policy-after-admission']).toBeDefined();
-      expect(await settledState(pending)).toBe('pending');
+      expect(rows.has('one-admission-second')).toBe(false);
+      expect(await settledState(second)).toBe('pending');
+
+      // Another person's source cannot answer at all.
+      const claimWrites = session.permissionResponseClaimWriteCount;
+      await expect(handler.respondToMediatedPendingPermission({
+        ...responseFor('one-admission-second'),
+        sourceRef: 'binding:someone-else',
+        decision: 'deny',
+      })).resolves.toEqual({ status: 'rejected', code: 'requestNotFound' });
+      await expect(handler.respondToMediatedPendingPermission({
+        ...responseFor('one-admission-second'),
+        mediator: { pluginId: 'other.mediator', contributionLocalId: 'discord' },
+        decision: 'deny',
+      })).resolves.toEqual({ status: 'rejected', code: 'requestNotFound' });
+      expect(session.permissionResponseClaimWriteCount).toBe(claimWrites);
+      expect(await settledState(second)).toBe('pending');
     } finally {
-      releaseAdmissionList.resolve();
+      releaseRowCreate.resolve();
       await handler.reset();
-      await Promise.allSettled([remote, pending]);
+      await Promise.allSettled([remote, first]);
     }
   });
 
@@ -4652,6 +4611,39 @@ describe('BasePermissionHandler allowlist', () => {
     expect(session.rpcHandlerManager.handlers.get('permission')).toBeTypeOf('function');
   });
 
+  it.each([
+    { approved: true, policyDecision: 'denied', attributed: false },
+    { approved: true, policyDecision: 'abort', attributed: false },
+    { approved: false, policyDecision: 'denied', attributed: true },
+  ] as const)('attributes only the person\'s effective permission decision: %j', async ({ approved, policyDecision, attributed }) => {
+    const session = new FakeSession();
+    const handler = new TestPermissionHandler(session as never);
+    let currentPolicy: PermissionResult | undefined;
+    const pending = handler.request('policy-attribution', 'Bash', { command: ['bash', '-lc', 'echo policy'] }, {
+      resolveCurrentPermissionDecision: () => currentPolicy,
+    });
+    currentPolicy = { decision: policyDecision };
+    const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+
+    await expect(rpc({
+      id: 'policy-attribution',
+      approved,
+      decision: approved ? 'approved' : 'denied',
+    })).resolves.toBeUndefined();
+    await expect(pending).resolves.toEqual({ decision: policyDecision });
+    const completed = session.agentState.completedRequests['policy-attribution'];
+    expect(completed).toEqual(expect.objectContaining({ status: 'denied', decision: policyDecision }));
+    if (attributed) {
+      expect(completed.permissionDecisionActorV1).toEqual({
+        kind: 'accountUser',
+        accountId: 'account-owner',
+        relationship: 'owner',
+      });
+    } else {
+      expect(completed).not.toHaveProperty('permissionDecisionActorV1');
+    }
+  });
+
   it('fails closed without a server-stamped account actor and persists the attributed actor before completion', async () => {
     const session = new FakeSession();
     const handler = new TestPermissionHandler(session as any);
@@ -4922,6 +4914,35 @@ describe('BasePermissionHandler allowlist', () => {
         allowedTools: ['bash(echo hello)'],
       }),
     );
+  });
+
+  it('does not restore a tool-wide shell approval saved from a request that carried no command', () => {
+    const session = new FakeSession();
+    // agy sessions before 632b3cc308: "don't ask for this session" on a run_command without a canonical command.
+    session.agentState.completedRequests.legacy = {
+      tool: 'execute',
+      arguments: { CommandLine: 'rm -rf build', WaitMsBeforeAsync: 500, toolSummary: 'Clean' },
+      createdAt: 1,
+      completedAt: 2,
+      status: 'approved',
+      decision: 'approved_for_session',
+      allowedTools: ['execute'],
+    };
+    session.agentState.completedRequests.toolWide = {
+      tool: 'execute',
+      arguments: { CommandLine: 'npm test', command: 'npm test' },
+      createdAt: 3,
+      completedAt: 4,
+      status: 'approved',
+      decision: 'approved_for_session',
+      allowedTools: ['execute'],
+    };
+
+    expect(new TestPermissionHandler(session as any).isAllowed('execute', { command: 'git push --force' })).toBe(true);
+    delete session.agentState.completedRequests.toolWide;
+    const handler = new TestPermissionHandler(session as any);
+    expect(handler.isAllowed('execute', { command: 'git push --force' })).toBe(false);
+    expect(handler.isAllowed('execute', { command: 'rm -rf build' })).toBe(false);
   });
 
   it('remembers approved_for_session tool identifiers and clears them on reset', async () => {
@@ -5543,5 +5564,226 @@ describe('BasePermissionHandler allowlist', () => {
       await pendingRejected;
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+});
+
+
+describe('remote native offered permission admission', () => {
+  const choices = {
+    requirementId: 'remote-native', source: 'native-test', choices: [
+      { id: 'run-opaque', label: 'Run once', scope: 'once', decision: 'approved', response: { approved: true, decision: 'approved' } },
+      { id: 'save-opaque', label: 'Save locally', scope: 'localPersistent', decision: 'approved', response: { approved: true, decision: 'approved' } },
+    ],
+  } as const satisfies NativePermissionChoicesV1;
+
+  it.each([false, true])('settles an explicit native choice through the CLI Action seam (ambiguous offer: %s)', async ambiguous => {
+    const nativeChoice = { requirementId: choices.requirementId, choiceId: 'run-opaque' };
+    const fixture = startBlockedRemoteSettlement({ requestId: `cli-native-${ambiguous}`, throughCliAction: true,
+      nativeChoice, nativeChoices: { ...choices, choices: ambiguous
+        ? [...choices.choices, { ...choices.choices[0], id: 'another-once' }] : choices.choices } });
+    const pendingOutcome = fixture.pending.then(() => undefined, () => undefined);
+    fixture.releaseRowCreate.resolve();
+    try {
+      await expect(fixture.remote).resolves.toMatchObject({ status: 'applied' });
+      await expect(fixture.pending).resolves.toMatchObject({ decision: 'approved', nativeChoice });
+      expect(fixture.readStored()?.record).toMatchObject({ nativeChoice });
+    } finally {
+      await fixture.handler.reset();
+      await pendingOutcome;
+    }
+  });
+
+  it.each([
+    { requirementId: 'old-requirement', choiceId: 'run-opaque' },
+    { requirementId: 'remote-native', choiceId: 'save-opaque' },
+  ])('refuses stale or durable native answers before creating a mediation record: %j', async nativeChoice => {
+    const fixture = startBlockedRemoteSettlement({ requestId: 'native-remote-refused', nativeChoices: choices, nativeChoice });
+    const pendingOutcome = fixture.pending.then(() => undefined, () => undefined);
+    fixture.releaseRowCreate.resolve();
+    try {
+      await expect(fixture.remote).resolves.toMatchObject({ status: 'rejected' });
+      expect(fixture.recordStore.createExpectedAbsent).not.toHaveBeenCalled();
+      expect(fixture.session.agentState.requests['native-remote-refused']).toBeDefined();
+    } finally {
+      await fixture.handler.reset();
+      await pendingOutcome;
+    }
+  });
+
+  it.each([['allow', false], ['deny', false], ['allow', true]] as const)('settles a two-decision staged chat approval ending in %s with misaddressed record=%s and one reused request and turn', async (lastDecision, misaddressed) => {
+    // The System Record transport is the boundary; offer serialization, pending
+    // ownership, native selection and replay all use the production owners.
+    const rows = new Map<string, SessionPermissionMediationRecordStored>();
+    let mediationReads = 0;
+    const transport = {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' as const }),
+      readPermissionMediationRecord: async ({ identity }) => {
+        mediationReads += 1;
+        return rows.get(JSON.stringify(identity)) ?? null;
+      },
+      writePermissionMediationRecord: async ({ identity, request }) => {
+        if (rows.has(JSON.stringify(identity))) throw Object.assign(new Error('Record already exists'), { code: 'permission_mediation_record_conflict' });
+        const stored = { ...identity, kind: request.kind, content: request.content,
+          revision: 'ssr1.AAAACnJlY29yZC1vbmUAAAAB' };
+        rows.set(JSON.stringify(identity), stored);
+        return stored;
+      },
+      listPermissionMediationRecords: async () => ({ records: [...rows.values()], nextCursor: null, hasNext: false }),
+      prunePermissionMediationRecord: async ({ identity }) => { rows.delete(JSON.stringify(identity)); },
+    } satisfies Pick<SessionClientPort, 'getStoredContentEncryptionContext' | 'readPermissionMediationRecord'
+      | 'writePermissionMediationRecord' | 'listPermissionMediationRecords' | 'prunePermissionMediationRecord'>;
+    const session = Object.assign(new FakeSession(), transport);
+    // The Session transport is the boundary; the concrete mediation store remains real.
+    const recordStore = createPermissionMediationRecordStore(session as unknown as SessionClientPort);
+    if (!recordStore) throw new Error('Expected the current mediation store');
+    const handler = new TestPermissionHandler(session as any, { mediationRecordStore: recordStore });
+    const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: 'happier.channels',
+      sourceRef: 'binding:ops', sourceRevisionOrEpoch: '42', admittedPermissionCeiling: 'default',
+      remoteApprovalMaxScope: 'request' } as const;
+    try {
+      let sourceIndex = 0;
+      const responses: Parameters<typeof handler.respondToMediatedPendingPermission>[0][] = [];
+      for (const decision of ['allow', lastDecision] as const) {
+        const requestId = 'chat-native-staged';
+        const turnId = 'turn-chat-native-staged';
+        const nativeChoices = createAcpNativePermissionChoices(JSON.stringify({ approvalId: 'native-staged', sourceIndex }), [
+          { optionId: `run-${requestId}`, name: 'Run once', kind: 'allow_once' },
+          { optionId: `save-${requestId}`, name: 'Save locally', kind: 'allow_always' },
+          { optionId: `stop-${requestId}`, name: 'Stop once', kind: 'reject_once' },
+        ]);
+        const pending = handler.request(requestId, 'Bash', { command: ['bash', '-lc', 'echo sequential'] }, {
+          nativeChoices, causalPermissionContext: { turnId, causalPermissionAuthority: {
+            kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority,
+          } },
+        });
+        void pending.catch(() => undefined);
+        expect(session.agentState.requests[requestId]).toMatchObject({ nativeChoices });
+        const response = { sessionId: session.sessionId, turnId, requestId,
+          sourceRef: sourceAuthority.sourceRef, sourceRevisionOrEpoch: sourceAuthority.sourceRevisionOrEpoch,
+          idempotencyKey: `${requestId}-${sourceIndex}-retry`, actor: { namespace: 'discord', principalId: 'person-1' },
+          decision, scope: 'request', mediator: { pluginId: 'happier.channels', contributionLocalId: 'discord' },
+        } as const;
+        if (responses[0]) {
+          await expect(handler.respondToMediatedPendingPermission(responses[0])).resolves.toMatchObject({ status: 'alreadyApplied' });
+          expect(session.agentState.requests[requestId]?.nativeChoices?.requirementId).toBe(nativeChoices.requirementId);
+        }
+        responses.push(response);
+        const nativeChoice = { requirementId: nativeChoices.requirementId,
+          choiceId: `${decision === 'allow' ? 'run' : 'stop'}-${requestId}` };
+        if (misaddressed && sourceIndex === 1) {
+          // A stored native answer at another address is not a fresh command.
+          const previous = [...rows.values()][0]!;
+          const invalidRow = { ...previous, requestId };
+          rows.delete(JSON.stringify({ sessionId: previous.sessionId, turnId: previous.turnId, requestId: previous.requestId }));
+          rows.set(JSON.stringify({ sessionId: session.sessionId, turnId, requestId }), invalidRow);
+          await expect(handler.respondToMediatedPendingPermission(responses[0]!)).resolves.toMatchObject({ status: 'rejected' });
+          await expect(handler.respondToMediatedPendingPermission(response)).resolves.toMatchObject({ status: 'rejected' });
+          expect(session.agentState.requests[requestId]?.nativeChoices?.requirementId).toBe(nativeChoices.requirementId);
+          break;
+        }
+        const readsBeforeDecision = mediationReads;
+        await expect(handler.respondToMediatedPendingPermission(response)).resolves.toMatchObject({ status: 'applied', decision });
+        // A command reads its own address and the ordinary non-native tuple, never the staged-set inventory.
+        expect(mediationReads - readsBeforeDecision).toBeLessThanOrEqual(2);
+        await expect(pending).resolves.toMatchObject({ decision: decision === 'allow' ? 'approved' : 'denied', nativeChoice });
+        expect(session.agentState.requests[requestId]).toBeUndefined();
+        expect(session.agentState.completedRequests[requestId]).toMatchObject({
+          status: decision === 'allow' ? 'approved' : 'denied',
+        });
+        expect([...rows.values()].at(-1)?.content).toMatchObject({ t: 'plain', v: { nativeChoice } });
+        await expect(handler.respondToMediatedPendingPermission(response)).resolves.toMatchObject({ status: 'alreadyApplied' });
+        await expect(handler.respondToMediatedPendingPermission({ ...response,
+          decision: decision === 'allow' ? 'deny' : 'allow',
+        })).resolves.toMatchObject({ status: 'rejected' });
+        sourceIndex += 1;
+      }
+      expect(rows.size).toBe(misaddressed ? 1 : 2);
+    } finally {
+      await handler.reset();
+    }
+  });
+
+  it('preserves an offered native abort when a chat deny settles it', async () => {
+    const nativeChoices: NativePermissionChoicesV1 = { ...choices, choices: [...choices.choices,
+      { id: 'stop-opaque', label: 'Stop', scope: 'once', decision: 'abort', response: { approved: false, decision: 'abort' } },
+    ] };
+    const fixture = startBlockedRemoteSettlement({ requestId: 'chat-native-abort', nativeChoices, decision: 'deny' });
+    const pendingOutcome = fixture.pending.then(() => undefined, () => undefined);
+    fixture.releaseRowCreate.resolve();
+    try {
+      await expect(fixture.remote).resolves.toMatchObject({ status: 'applied', decision: 'deny' });
+      await expect(fixture.pending).resolves.toMatchObject({ decision: 'abort',
+        nativeChoice: { requirementId: choices.requirementId, choiceId: 'stop-opaque' },
+      });
+    } finally {
+      await fixture.handler.reset();
+      await pendingOutcome;
+    }
+  });
+
+  it('refuses a chat allow when multiple offered choices match its scope', async () => {
+    const fixture = startBlockedRemoteSettlement({ requestId: 'chat-native-ambiguous', nativeChoices: {
+      ...choices, choices: [...choices.choices, { ...choices.choices[0], id: 'another-once' }],
+    } });
+    const pendingOutcome = fixture.pending.then(() => undefined, () => undefined);
+    fixture.releaseRowCreate.resolve();
+    try {
+      await expect(fixture.remote).resolves.toMatchObject({ status: 'rejected' });
+      expect(fixture.recordStore.createExpectedAbsent).not.toHaveBeenCalled();
+      expect(fixture.session.agentState.requests[fixture.response.requestId]).toBeDefined();
+    } finally {
+      await fixture.handler.reset();
+      await pendingOutcome;
+    }
+  });
+
+  it('leaves a replacement native requirement answerable when an admitted old choice replays', async () => {
+    const applied: PermissionResult[] = [];
+    const fixture = startBlockedRemoteSettlement({ requestId: 'native-remote-replaced', nativeChoices: choices,
+      nativeChoice: { requirementId: 'remote-native', choiceId: 'run-opaque' },
+      acknowledgeDecisionApplication: async result => { applied.push(result); },
+    });
+    void fixture.pending.catch(() => undefined);
+    try {
+      await fixture.rowCreateStarted.promise;
+      const replacement = fixture.handler.request(fixture.response.requestId, 'Bash', { command: ['bash', '-lc', 'echo race'] }, {
+        nativeChoices: { ...choices, requirementId: 'replacement-native' },
+        acknowledgeDecisionApplication: async (result: PermissionResult) => { applied.push(result); },
+        causalPermissionContext: { turnId: fixture.response.turnId, causalPermissionAuthority: {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority: fixture.sourceAuthority,
+        } },
+      });
+      void replacement.catch(() => undefined);
+      fixture.releaseRowCreate.resolve();
+      await expect(fixture.remote).resolves.toMatchObject({ status: 'rejected' });
+      expect(applied).toEqual([]);
+      expect(fixture.session.agentState.requests[fixture.response.requestId]?.nativeChoices?.requirementId).toBe('replacement-native');
+      await expect(fixture.session.rpcHandlerManager.handlers.get('session.permission.respond')!({
+        id: fixture.response.requestId, turnId: fixture.response.turnId,
+        nativeChoice: { requirementId: 'replacement-native', choiceId: 'run-opaque' },
+      }, serverStampedPermissionContextForSession(fixture.session.sessionId))).resolves.toBeUndefined();
+      await expect(replacement).resolves.toMatchObject({ nativeChoice: { requirementId: 'replacement-native' } });
+      expect(applied).toHaveLength(1);
+    } finally {
+      fixture.releaseRowCreate.resolve();
+      await fixture.handler.reset();
+    }
+  });
+
+  it('persists the selected native identity and applies it once before reporting remote success', async () => {
+    const applied: PermissionResult[] = [];
+    const fixture = startBlockedRemoteSettlement({ requestId: 'native-remote-applied', nativeChoices: choices,
+      nativeChoice: { requirementId: 'remote-native', choiceId: 'run-opaque' },
+      acknowledgeDecisionApplication: async result => { applied.push(result); },
+    });
+    await fixture.rowCreateStarted.promise;
+    expect(applied).toEqual([]);
+    fixture.releaseRowCreate.resolve();
+    await expect(fixture.remote).resolves.toMatchObject({ status: 'applied' });
+    await expect(fixture.pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: fixture.response.nativeChoice });
+    expect(fixture.readStored()?.record).toMatchObject({ nativeChoice: fixture.response.nativeChoice });
+    await expect(fixture.handler.respondToMediatedPendingPermission(fixture.response)).resolves.toMatchObject({ status: 'alreadyApplied' });
+    expect(applied).toHaveLength(1);
+    await fixture.handler.reset();
   });
 });

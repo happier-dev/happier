@@ -1,5 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
+import { z } from '../zodRuntimePolicy.js';
+import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 
 import {
   TeamAuthenticationPolicyV1Schema,
@@ -31,9 +33,15 @@ export function isTeamPrincipalRoleV1(role: TeamRoleV1): boolean {
   return role !== 'guest';
 }
 
+/** Shared audience vocabulary; each resource reads its own independent Team preference. */
+export const TeamResourceCreationPolicyV1Schema = lazyZodSchema(() => z.enum(['private_default', 'team_default', 'team_required']));
+export type TeamResourceCreationPolicyV1 = z.infer<typeof TeamResourceCreationPolicyV1Schema>;
 /** The initial/required Team audience intent for new Team-context Sessions. */
-export const TeamSessionCreationPolicyV1Schema = lazyZodSchema(() => z.enum(['private_default', 'team_default', 'team_required']));
+export const TeamSessionCreationPolicyV1Schema = TeamResourceCreationPolicyV1Schema;
 export type TeamSessionCreationPolicyV1 = z.infer<typeof TeamSessionCreationPolicyV1Schema>;
+/** The initial/required Team audience intent for new Team-context Reviews. */
+export const TeamReviewCreationPolicyV1Schema = TeamResourceCreationPolicyV1Schema;
+export type TeamReviewCreationPolicyV1 = z.infer<typeof TeamReviewCreationPolicyV1Schema>;
 
 /** May only narrow external sharing; the Session owner still decides each share. */
 export const TeamExternalSharingPolicyV1Schema = lazyZodSchema(() => z.enum(['allowed', 'team_admins_only', 'disabled']));
@@ -60,8 +68,8 @@ export const TEAM_DEFAULT_SESSION_HISTORY_ACCESS_V1: SessionHistoryAccessV1 = 'f
 
 /**
  * The complete Team policy projection: closed enums with named downstream
- * consumers and nothing else. There is deliberately no rules bag, no condition
- * language, no Group override, and no revision counter.
+ * consumers and managed Session defaults. Group default entries retain their
+ * existing Group identity; they confer no resource access.
  *
  * Authentication narrowing consumes the canonical Lane 03 selector codec.
  * Persisted null is inherit; projections retain that one representation.
@@ -69,6 +77,7 @@ export const TEAM_DEFAULT_SESSION_HISTORY_ACCESS_V1: SessionHistoryAccessV1 = 'f
 export const TeamPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionCreationPolicy: TeamSessionCreationPolicyV1Schema,
+  reviewCreationPolicy: z.optional(TeamReviewCreationPolicyV1Schema),
   externalSharingPolicy: TeamExternalSharingPolicyV1Schema,
   defaultSessionHistoryAccess: SessionHistoryAccessV1Schema,
   admissionMode: TeamAdmissionModeV1Schema,
@@ -79,6 +88,10 @@ export const TeamPolicyV1Schema = lazyZodSchema(() => z.strictObject({
    * publish it so an administrator can distinguish repair from Home-policy use.
    */
   authenticationPolicyStatus: z.optional(z.enum(['available', 'repair_required'])),
+  managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
+  managedDefaultsStatus: z.optional(z.enum(['available', 'repair_required'])),
+  /** Home-administered Session defaults, readable as a preselect by Team members. */
+  homeDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
 }));
 export type TeamPolicyV1 = z.infer<typeof TeamPolicyV1Schema>;
 
@@ -128,10 +141,15 @@ export type TeamDescriptionValidationV1 =
  * metadata. A blank description stores `null` rather than an empty string, so
  * "absent" has one representation.
  */
-export function validateTeamDescriptionV1(raw: string | null | undefined): TeamDescriptionValidationV1 {
-  if (raw === null || raw === undefined) return { status: 'ok', description: null };
+export function normalizeTeamDescriptionV1(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
   const description = raw.normalize('NFC').replace(/\r\n?/gu, '\n').trim();
-  if (description.length === 0) return { status: 'ok', description: null };
+  return description.length === 0 ? null : description;
+}
+
+export function validateTeamDescriptionV1(raw: string | null | undefined): TeamDescriptionValidationV1 {
+  const description = normalizeTeamDescriptionV1(raw);
+  if (description === null) return { status: 'ok', description: null };
   if (TEAM_CONTROL_CHARACTERS_RE.test(description.replace(/\n/gu, ''))) {
     return { status: 'invalid', reason: 'control_characters' };
   }
@@ -161,6 +179,7 @@ export const TeamCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   description: z.optional(z.nullable(TeamDescriptionInputV1Schema)),
   initialOwnerAccountId: z.optional(z.string().check(z.minLength(1))),
   requestKey: z.string().check(z.minLength(1), z.maxLength(128)),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 export type TeamCreateInputV1 = z.infer<typeof TeamCreateInputV1Schema>;
 
@@ -202,12 +221,21 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdV1Schema,
   sessionCreationPolicy: z.optional(TeamSessionCreationPolicyV1Schema),
+  reviewCreationPolicy: z.optional(TeamReviewCreationPolicyV1Schema),
   externalSharingPolicy: z.optional(TeamExternalSharingPolicyV1Schema),
   defaultSessionHistoryAccess: z.optional(SessionHistoryAccessV1Schema),
   admissionMode: z.optional(TeamAdmissionModeV1Schema),
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
+  managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
+  managedGroupDefaults: z.optional(z.strictObject({
+    teamGroupId: TeamIdV1Schema,
+    defaults: z.nullable(ManagedSessionDefaultsV1Schema),
+  })),
 }).check(z.superRefine((input, context) => {
+  if (input.managedDefaults !== undefined && input.managedGroupDefaults !== undefined) {
+    context.addIssue({ code: 'custom', message: 'Choose a Team replacement or a Group patch', path: ['managedGroupDefaults'] });
+  }
   if ((input.authenticationPolicy !== undefined) !== (input.previousAuthenticationPolicy !== undefined)) {
     context.addIssue({
       code: "custom",
@@ -215,10 +243,13 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
       path: ['previousAuthenticationPolicy'],
     });
   }
-}), z.refine((input) => input.sessionCreationPolicy !== undefined
+}), z.refine((input) => input.reviewCreationPolicy !== undefined
+    || input.sessionCreationPolicy !== undefined
     || input.externalSharingPolicy !== undefined
     || input.defaultSessionHistoryAccess !== undefined
     || input.admissionMode !== undefined
+    || input.managedDefaults !== undefined
+    || input.managedGroupDefaults !== undefined
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));
 export type TeamPolicySetInputV1 = z.infer<typeof TeamPolicySetInputV1Schema>;
 

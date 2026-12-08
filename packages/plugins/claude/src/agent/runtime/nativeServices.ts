@@ -10,18 +10,22 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions';
 import type { WorkStateItem } from '@happier-dev/plugin-sdk/sessions/work-state';
 import {
+  createSessionTaskSnapshotPublisher,
   SessionActivityHeadlineBundleV1Schema,
+  type SessionTaskSnapshotEntry,
   type SessionWorkStateV1,
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
 import { createClaudeNativeSdkQueryContext } from '../sdk/nativeExec.js';
-import { createClaudeNativePermissionEngine } from '../permissions/nativePermissionEngine.js';
+import { requestClaudeNativePermissionDecision } from '../permissions/nativePermissionEngine.js';
 import { isAskUserQuestionToolName } from '../permissions/askUserQuestion.js';
 import { CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE, type ClaudePermissionDecision } from '../permissions/createClaudePermissionEngine.js';
 import { readClaudeCodeNativeCredentialPayload } from '../auth/services/native/credentials.js';
 import {
   createClaudeWorkflowSystemRecordBridge,
 } from '../workflowRecords/workflowRuntime.js';
+import { isClaudeSidechainRuntimeEvidence } from '../hooks/sidechain.js';
+import { extractToolUseBlocksFromSdkMessage } from './remote/sdk/streamEvents.js';
 import type {
   ClaudeAgentSdkContext,
   ClaudeAgentSdkExecutionRunContext,
@@ -95,6 +99,34 @@ function toNativeGoalWorkStateItem(
   };
 }
 
+export function createClaudeTodoWriteObserver(
+  context: Pick<AgentSessionRuntimeContext, 'workState'> & Readonly<{
+    services: Readonly<{ logger: Pick<AgentSessionRuntimeContext['services']['logger'], 'warn'> }>;
+  }>,
+): (row: unknown) => void {
+  const publish = createSessionTaskSnapshotPublisher(context.workState.publisher('todos'), { kind: 'todo', origin: 'vendor' });
+  return row => {
+    if (isClaudeSidechainRuntimeEvidence(row)) return;
+    for (const { name, input } of extractToolUseBlocksFromSdkMessage(row)) {
+      if (name !== 'TodoWrite' || !input || typeof input !== 'object' || !('todos' in input)) continue;
+      if (!Array.isArray(input.todos)) continue;
+      const entries = input.todos.flatMap((todo: unknown): SessionTaskSnapshotEntry[] => {
+        if (!todo || typeof todo !== 'object' || !('content' in todo) || typeof todo.content !== 'string') return [];
+        const title = todo.content.trim();
+        if (!title) return [];
+        const status = 'status' in todo ? todo.status : undefined;
+        return [{
+          title,
+          status: status === 'completed' ? 'complete' : status === 'in_progress' ? 'active' : 'pending',
+          ...('priority' in todo && typeof todo.priority === 'string' ? { priority: todo.priority } : {}),
+        }];
+      });
+      if (entries.length === 0 && input.todos.length > 0) continue;
+      void publish(entries).catch(() => context.services.logger.warn('[Claude] TodoWrite work-state publication failed'));
+    }
+  };
+}
+
 export function createClaudeNativeGoalWorkStatePublisher(
   context: AgentSessionRuntimeContext,
 ): (snapshot: SessionWorkStateV1) => Promise<void> {
@@ -125,29 +157,7 @@ export function createClaudeNativeGoalWorkStatePublisher(
   };
 }
 
-function readUpdatedPermissions(
-  value: unknown,
-): readonly Readonly<Record<string, unknown>>[] | undefined {
-  return Array.isArray(value)
-    && value.every((entry) => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
-    ? value as readonly Readonly<Record<string, unknown>>[]
-    : undefined;
-}
-
-function readStructuredQuestionAnswers(
-  value: unknown,
-): Readonly<Record<string, readonly string[]>> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const answers: Record<string, readonly string[]> = {};
-  for (const [question, answer] of Object.entries(value)) {
-    if (typeof answer !== 'string' || answer.length === 0) continue;
-    answers[question] = [answer];
-  }
-  return Object.keys(answers).length > 0 ? answers : undefined;
-}
-
 function createNativePermissionDecisionAdapter(context: AgentSessionRuntimeContext) {
-  const engine = createClaudeNativePermissionEngine(context);
   return {
     async settleObservedDecision(request: Parameters<NonNullable<SessionPermissionsService['settleObservedDecision']>>[0]): Promise<boolean> {
       const permissions = context.services.sessions.current?.permissions;
@@ -160,7 +170,7 @@ function createNativePermissionDecisionAdapter(context: AgentSessionRuntimeConte
     ): Promise<ClaudePermissionDecision> {
       const toolName = typeof request.toolName === 'string' ? request.toolName.trim() : '';
       if (!toolName) return { decision: 'denied', rationale: 'Claude supplied an invalid tool request.' };
-      if (isAskUserQuestionToolName(toolName)) {
+      if (isAskUserQuestionToolName(toolName) || request.nativeChoices && options?.acknowledgeDecisionApplication) {
         const permissions = context.services.sessions.current?.permissions;
         if (!permissions) return unavailable('native dialog permission scope');
         // Runtime-authored terminal dialogs retain their source, presentation,
@@ -169,29 +179,9 @@ function createNativePermissionDecisionAdapter(context: AgentSessionRuntimeConte
       }
       const requestId = typeof request.requestId === 'string' ? request.requestId : null;
       const toolUseId = typeof request.toolCallId === 'string' ? request.toolCallId : null;
-      const result = await engine.canCallTool(toolName, request.input, {
-        requestId,
-        toolUseId,
-        signal: options?.signal,
+      const decision = await requestClaudeNativePermissionDecision(context, toolName, request.input, {
+        requestId, toolUseId, signal: options?.signal,
       });
-      const updatedPermissions = result.behavior === 'allow'
-        ? readUpdatedPermissions(result.updatedPermissions)
-        : undefined;
-      const answers = result.behavior === 'allow'
-        ? readStructuredQuestionAnswers(result.updatedInput?.answers)
-        : undefined;
-      const decision: ClaudePermissionDecision = result.behavior === 'allow'
-        ? {
-            decision: 'approved',
-            updatedInput: result.updatedInput,
-            ...(answers ? { answers } : {}),
-            ...(updatedPermissions ? { updatedPermissions } : {}),
-          }
-        : {
-            decision: 'denied',
-            rationale: result.message,
-          };
-      await options?.acknowledgeDecisionApplication?.(decision);
       return decision;
     },
   };
@@ -209,8 +199,11 @@ export function createClaudeNativeAgentSdkContext(
   return {
     logger: createClaudeRuntimeLogger(context),
     agentRuntime: {
-      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch),
+      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       sessionHooks: {
+        async observeSessionHook(request) {
+          await services.sessionHooks.observeSessionHook(request);
+        },
         async startServer(request) {
           const { providerId: _providerId, sessionId: _sessionId, lifecycle: _lifecycle, ...nativeRequest } = request;
           return await services.sessionHooks.startServer(nativeRequest);
@@ -229,6 +222,11 @@ export function createClaudeNativeAgentSdkContext(
           await services.sessionHooks.publishProviderTranscript(request);
         },
       },
+      ...(services.activeInput?.awaitTurnPublication ? {
+        async awaitTurnPublication(turnId: string, signal?: AbortSignal) {
+          await services.activeInput!.awaitTurnPublication!({ turnId }, { signal });
+        },
+      } : {}),
       transcripts: services.transcripts,
       accountUsage: {
         async resolveSourceContext(input, options) {
@@ -242,11 +240,14 @@ export function createClaudeNativeAgentSdkContext(
       },
       ...(services.nativeHome ? { nativeHome: services.nativeHome } : {}),
       ...(services.inputFiles ? { inputFiles: services.inputFiles } : {}),
+      ...(services.adoptsHeldAgent ? { adoptsHeldAgent: true } : {}),
+      ...(services.startsRemote ? { startsRemote: true } : {}),
       toolExecution: services.toolExecution,
       modes: services.modes,
     },
     sessions: {
       current: {
+        ...(currentSession?.media ? { media: currentSession.media } : {}),
         auth: {
           services: {
             async refreshRuntimeAuth(request, options) {
@@ -311,7 +312,7 @@ export function createClaudeNativeExecutionRunAgentSdkContext(
   return {
     logger: createClaudeRuntimeLogger(context),
     agentRuntime: {
-      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch),
+      exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       fileFollow: services.fileFollow,
       hooks: services.hooks,
       toolExecution: services.toolExecution,

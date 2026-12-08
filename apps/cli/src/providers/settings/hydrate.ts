@@ -1,5 +1,6 @@
-import { $ZodError } from 'zod/v4/core';
-import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from './read';
+import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '../operationLifetime';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { randomUUID } from 'node:crypto';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -8,8 +9,9 @@ import { beginActiveProviderConnectionsCatalogRefresh, commitActiveProviderConne
   getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { sameProviderConnectionsCatalogAuthority } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
-import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation, observeProviderCatalogPhase } from './catalogStore';
-import { runWithRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation, observeProviderCatalogPhase,
+  projectProviderCatalogReadFailure } from './catalogStore';
+
 export { readActiveProviderConnectionsCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 const pending = new Map<string, {
@@ -28,6 +30,26 @@ export function prepareProviderConnectionsCatalogForCli(input: CliCatalogInput):
   return readProviderConnectionsCatalogForCli(input, false);
 }
 
+/** Join only an already-owned observation; spawn revalidation must not start a fallback read. */
+export async function waitForPendingProviderConnectionsCatalogRefreshForCli(input: Readonly<{
+  expectedScopeKey: string; lifetime: ProviderOperationLifetime;
+}>): Promise<void> {
+  if (getActiveAccountSettingsSnapshot()?.scopeKey !== input.expectedScopeKey) return;
+  const key = `${input.expectedScopeKey}:${getActiveAccountSettingsSnapshotLifetimeToken()}`;
+  const refresh = pending.get(key);
+  if (!refresh) return;
+  let onReadable!: () => void;
+  const readable = new Promise<void>(resolve => { onReadable = resolve; });
+  refresh.readers.add(onReadable);
+  try {
+    // Readable publication precedes optional history maintenance. Both this
+    // reader and ordinary preparation share that same settlement edge.
+    await awaitWithinProviderOperation(Promise.race([refresh.completion, readable]), input.lifetime);
+  } finally {
+    refresh.readers.delete(onReadable);
+  }
+}
+
 /** Explicit machine operations reobserve row authority before capturing their basis. */
 export function refreshProviderConnectionsCatalogForCli(input: CliCatalogInput): Promise<ProviderConnectionsCatalogSnapshotV1> {
   return readProviderConnectionsCatalogForCli(input, true);
@@ -36,7 +58,7 @@ export function refreshProviderConnectionsCatalogForCli(input: CliCatalogInput):
 function readProviderConnectionsCatalogForCli(input: CliCatalogInput, reobserve: boolean): Promise<ProviderConnectionsCatalogSnapshotV1> {
   // Admission, row loading and local publication are one read preparation.
   // The store exits this checkpoint before source mutations or history cleanup.
-  return runWithRequesterSessionCurrentnessCheckpoint(async () => {
+  return (async () => {
     const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     if (snapshot?.scopeKey !== input.expectedScopeKey) return { status: 'unavailable', reason: 'scope-retired' };
@@ -71,7 +93,7 @@ function readProviderConnectionsCatalogForCli(input: CliCatalogInput, reobserve:
     }
     if (result.status !== 'ready') return result;
     return admitted.providerConnectionsCatalog ?? { status: 'unavailable', reason: 'unreachable' };
-  }, { readOnly: true });
+  })();
 }
 
 /** Demand-load the sole catalog in the caller's existing Account custody. */
@@ -142,13 +164,7 @@ function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 
           }
         }, hasPendingCleanup: () => !context && pending.get(key)?.completion === work && reloadAfterPending.has(key) });
       } catch (error) {
-        const code = error instanceof Error && 'code' in error ? error.code : undefined;
-        catalog = { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled'
-          : !current() || code === 'scope-retired' ? 'scope-retired'
-          : code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'account-mode-mismatch' ? code
-          : isRetryableAccountEncryptionCurrentnessError(error) ? 'unreachable'
-          : code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable' ? 'encryption-material-unavailable'
-          : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable' };
+        catalog = projectProviderCatalogReadFailure(error, input.signal);
       }
       if (!current()) return { status: 'unavailable', reason: 'scope-retired' };
       if (!context && publishedReady) {
@@ -180,4 +196,26 @@ export async function refreshDemandedActiveProviderConnectionsCatalog(input: Rea
   const credentials = await readStoredCredentials();
   if (!credentials || credentials.token !== input.token) return;
   await refresh({ credentials, signal: input.signal }, 'change');
+}
+
+/** Provider admission consumes settings composed from the prepared Account catalog. */
+export async function prepareProviderSettingsForCli(input: Readonly<{
+  readSnapshot(): ActiveAccountSettingsSnapshot | null;
+  operationContext?: SavedSecretOperationContextV1;
+  credentials?: StoredCredentials;
+  signal?: AbortSignal;
+}>): Promise<import('@happier-dev/protocol').ProviderSettingsV1 | null> {
+  const snapshot = input.operationContext ? input.operationContext.readSnapshot() : input.readSnapshot();
+  if (!snapshot) return null;
+  if (snapshot.providerConnectionsCatalog?.status === 'ready') return readProviderSettingsForCli(snapshot).settings;
+  const catalog = await prepareProviderConnectionsCatalogForCli({
+    expectedScopeKey: snapshot.scopeKey ?? '', operationContext: input.operationContext,
+    credentials: input.credentials, signal: input.signal,
+  });
+  if (catalog.status !== 'ready') {
+    const reason = catalog.status === 'unavailable' ? catalog.reason : catalog.status;
+    throw Object.assign(new Error('Provider catalog preparation failed: ' + reason),
+      createProviderCatalogAdmissionError(catalog));
+  }
+  return readProviderSettingsForCli({ ...snapshot, providerConnectionsCatalog: catalog }).settings;
 }

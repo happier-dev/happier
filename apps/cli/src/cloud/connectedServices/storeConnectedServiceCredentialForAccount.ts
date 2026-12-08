@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { projectBuiltInLegacyConnectedServiceCredentialRecordV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
 import type { ConnectedServiceCredentialCompatibleMutationResponseV1, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionBoundaryV1, ConnectedServiceCredentialRevisionV1, SealedConnectedServiceCredentialV1 } from '@happier-dev/protocol';
 
 import { readHttpStatus } from '@/api/client/httpStatusError';
@@ -12,7 +13,6 @@ import {
 import type {
   SessionSyncPendingInputServerContractResult,
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
 
@@ -238,34 +238,29 @@ export async function storeConnectedServiceCredentialForAccount(params: Readonly
     revisionSemantics = 'revisioned';
   }
   revisionSemantics ??= 'revisioned';
-  const prepared: PreparedCredentialWrite = mode === 'plain'
-    ? { mode, binding, expectedCredentialRevision, revisionSemantics, record }
-    : (() => {
-        const credentials =
-          requireAccountEncryptionCredentials(params.credentials);
-        return {
-          mode,
-          binding,
-          expectedCredentialRevision,
-          revisionSemantics,
-          record,
-          sealed: {
-            format: 'account_scoped_v1',
-            ciphertext: sealConnectedServiceCredentialCiphertext({
-              material: credentials.encryption.type === 'legacy'
-                ? { type: 'legacy', secret: credentials.encryption.secret }
-                : {
-                    type: 'dataKey',
-                    machineKey: credentials.encryption.machineKey,
-                  },
-              payload: record,
-              randomBytes:
-                params.randomBytes ?? ((length) => randomBytes(length)),
-            }),
-          },
-          metadata: metadataForRecord(record),
-        };
-      })();
+  let prepared: PreparedCredentialWrite;
+  if (mode === 'plain') {
+    prepared = { mode, binding, expectedCredentialRevision, revisionSemantics, record };
+  } else {
+    const envelope = await sealConnectedAccountCredentialForWrite({
+      credentials: params.credentials,
+      payload: record,
+      randomBytes: params.randomBytes ?? ((length) => randomBytes(length)),
+    });
+    if (envelope.t !== 'encrypted') throw new Error('connected_account_encryption_material_unavailable');
+    prepared = {
+      mode,
+      binding,
+      expectedCredentialRevision,
+      revisionSemantics,
+      record,
+      sealed: {
+        format: envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) ? 'account_scoped_v2' : 'account_scoped_v1',
+        ciphertext: envelope.c,
+      },
+      metadata: metadataForRecord(record),
+    };
+  }
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {

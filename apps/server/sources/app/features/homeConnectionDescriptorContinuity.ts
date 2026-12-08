@@ -3,7 +3,6 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
-    resolveManagedServerLightPathEnvValue,
     resolvePersonalHomeRuntimeLayout,
     replacePersonalHomeFileDurably,
 } from '@happier-dev/cli-common/firstPartyRuntime/server';
@@ -12,6 +11,7 @@ import { type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accoun
 import { compareAndSetSimpleCache, compareAndSetSimpleCacheInTx, readFromSimpleCache } from '@/storage/cache/simpleCache';
 import type { Tx } from '@/storage/inTx';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
+import { isSharedDatabaseConsumer, resolveServerPrivateRuntimeDir } from '@/config/sharedDatabaseConsumer';
 
 export type HomeConnectionDescriptorContinuity = Readonly<{
     revision: number;
@@ -78,18 +78,14 @@ export function createHomeConnectionDescriptorContinuityStoreForServer(
     }
 
     const dbProvider = String(env.HAPPIER_DB_PROVIDER ?? env.HAPPY_DB_PROVIDER ?? '').trim();
-    const sharedDbConsumer = Boolean(env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK?.trim());
+    const sharedDbConsumer = isSharedDatabaseConsumer(env);
     if (!sharedDbConsumer && (dbProvider === 'postgres' || dbProvider === 'mysql')) {
         return createSimpleCacheHomeConnectionDescriptorContinuityStore(dependencies);
     }
     if (sharedDbConsumer || dbProvider === 'sqlite' || dbProvider === 'pglite') {
-        const dataDir = resolveManagedServerLightPathEnvValue(
-            env,
-            'HAPPIER_SERVER_LIGHT_DATA_DIR',
-            'HAPPY_SERVER_LIGHT_DATA_DIR',
-        ).trim();
-        if (!dataDir) return null;
-        return createFileHomeConnectionDescriptorContinuityStore(join(dataDir, 'runtime', 'home.descriptor.json'));
+        const runtimeDir = resolveServerPrivateRuntimeDir(env);
+        if (!runtimeDir) return null;
+        return createFileHomeConnectionDescriptorContinuityStore(join(runtimeDir, 'home.descriptor.json'));
     }
     return null;
 }
@@ -97,17 +93,47 @@ export function createHomeConnectionDescriptorContinuityStoreForServer(
 const CONTENT_KEY_PATTERN = /^v1:([in]):([0-9a-f]{64})$/;
 const SIMPLE_CACHE_VALUE_MAX_LENGTH = 191;
 
+function canonicalizeEndpointForContentKey(endpoint: HomeConnectionEndpointV1): HomeConnectionEndpointV1 {
+    if (endpoint.kind === 'https') {
+        return { kind: 'https', url: endpoint.url };
+    }
+    return {
+        kind: 'iroh',
+        endpointId: endpoint.endpointId,
+        ...(endpoint.relayUrls ? { relayUrls: endpoint.relayUrls } : {}),
+        ...(endpoint.directAddresses ? { directAddresses: endpoint.directAddresses } : {}),
+    };
+}
+
 export function createHomeConnectionDescriptorContentKey(params: Readonly<{
     homeServerIdentityId: string;
     canonicalServerUrl: string;
     endpoints: readonly HomeConnectionEndpointV1[];
+    machineRelayUrls?: readonly string[];
 }>): string {
-    const canonicalContent = JSON.stringify([
-        params.homeServerIdentityId,
-        params.canonicalServerUrl,
-        params.endpoints,
-    ]);
-    const irohMarker = params.endpoints.some((endpoint) => endpoint.kind === 'iroh') ? 'i' : 'n';
+    // Preserve the canonical key order across raw composed endpoints and
+    // Zod-parsed descriptors (z.extend places `kind` last on parsed Iroh entries).
+    // When `machineRelayUrls` is absent/empty, keep the exact 3-element payload
+    // so unconfigured Homes preserve existing continuity keys without revision churn.
+    const canonicalEndpoints = params.endpoints.map(canonicalizeEndpointForContentKey);
+    const canonicalMachineRelayUrls = params.machineRelayUrls && params.machineRelayUrls.length > 0
+        ? [...params.machineRelayUrls].sort()
+        : undefined;
+    const canonicalContent = JSON.stringify(
+        canonicalMachineRelayUrls
+            ? [
+                params.homeServerIdentityId,
+                params.canonicalServerUrl,
+                canonicalEndpoints,
+                { machineRelayUrls: canonicalMachineRelayUrls },
+            ]
+            : [
+                params.homeServerIdentityId,
+                params.canonicalServerUrl,
+                canonicalEndpoints,
+            ],
+    );
+    const irohMarker = canonicalEndpoints.some((endpoint) => endpoint.kind === 'iroh') ? 'i' : 'n';
     return `v1:${irohMarker}:${createHash('sha256').update(canonicalContent).digest('hex')}`;
 }
 

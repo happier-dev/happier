@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SystemTaskSpec } from '@happier-dev/protocol';
+import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 
 import type {
     PersonalHomeRelocationDestination,
@@ -33,11 +33,26 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { isDesktopHost, invokeDesktopHost } from '@/utils/platform/desktopHost';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+/** The uninstall path is also used by journeys that offer no other runtime controls. */
+export function usePersonalHomeRuntimeUninstall(
+    { requiresAction, execute, runSignedOutDraft }: ReturnType<typeof useLocalRuntimeActionExecution>,
+    actionClient?: ReturnType<typeof createUiHomeRuntimeActionClient>,
+): () => Promise<void> {
+    const runtimeAction = React.useMemo(() => actionClient ?? createUiHomeRuntimeActionClient(undefined, execute), [actionClient, execute]);
+    return React.useCallback(async () => {
+        await runRelayRuntimeUninstallTask(getDefaultSystemTaskRunner(), requiresAction ? async () => {
+            const outcome = await runtimeAction('relay.runtime.uninstall', {});
+            if (!('status' in outcome) || outcome.status !== 'task_started') throw new Error('reason' in outcome ? outcome.reason : t('settings.systemTaskStartFailed'));
+            return outcome.taskId;
+        } : spec => runSignedOutDraft(() => getDefaultSystemTaskRunner().start(spec)));
+    }, [runtimeAction, requiresAction, runSignedOutDraft]);
+}
 
 function useRelocationDirectoryPublication(enabled: boolean): RelocationDirectoryPublication | null {
     const [endpoint, setEndpoint] = React.useState<AccountServiceEndpointV1 | null>(getAccountServiceEndpointSnapshot);
@@ -98,6 +113,7 @@ export function usePersonalHomeRuntimeOperations(params: Readonly<{
     const runtimeExecution = useLocalRuntimeActionExecution(params.actionScope);
     const runtimeAction = React.useMemo(() => createUiHomeRuntimeActionClient(undefined, runtimeExecution.execute),
         [runtimeExecution.execute]);
+    const uninstallRuntime = usePersonalHomeRuntimeUninstall(runtimeExecution, runtimeAction);
     // Relocation already admits the saved-host catalog's explicit captured scope.
     const relocationAction = React.useMemo(() => createUiHomeRuntimeActionClient(), []);
     const hostScope = useActiveServerAccountScope();
@@ -213,20 +229,14 @@ export function usePersonalHomeRuntimeOperations(params: Readonly<{
                     const result = await searchAction.execute('home.search.rebuild', {});
                     if (!result.ok) {
                         if (isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
-                        throw new Error(result.error);
+                        throw new Error(resolveActionExecutionErrorMessage(result, t('errors.operationFailed')));
                     }
                     if (!getActionSpec('home.search.rebuild').outputSchema?.safeParse(result.result).success) throw new Error(t('errors.operationFailed'));
                     return true;
                 },
                 ...(removeProfile ? { removeProfile: async () => await removeProfile(personalHomeProfile) } : {}),
             } : {}),
-            uninstallRuntime: async () => {
-                await runRelayRuntimeUninstallTask(getDefaultSystemTaskRunner(), runtimeExecution.requiresAction ? async () => {
-                    const outcome = await runtimeAction('relay.runtime.uninstall', {});
-                    if (!('status' in outcome) || outcome.status !== 'task_started') throw new Error('reason' in outcome ? outcome.reason : t('settings.systemTaskStartFailed'));
-                    return outcome.taskId;
-                } : spec => runtimeExecution.runSignedOutDraft(() => getDefaultSystemTaskRunner().start(spec)));
-            },
+            uninstallRuntime,
             openDataLocation: openPath,
             openLogs: openPath,
             revealBackupOutput: async (path: string) => {
@@ -269,7 +279,7 @@ export function usePersonalHomeRuntimeOperations(params: Readonly<{
                 }
                 : {}),
         };
-    }, [runtimeExecution.requiresAction, runtimeExecution.runSignedOutDraft, removeProfile, personalHomeProfile, prepareRelocation, prepareRelocationRecovery, relocationDestinations, runtimeAction, searchAction.execute]);
+    }, [runtimeExecution.requiresAction, runtimeExecution.runSignedOutDraft, removeProfile, personalHomeProfile, prepareRelocation, prepareRelocationRecovery, relocationDestinations, runtimeAction, searchAction.execute, uninstallRuntime]);
 
     const approval = runtimeExecution.approval.approvalPending ? runtimeExecution.approval : searchAction.approval;
     const approvalServerId = runtimeExecution.approval.approvalPending ? runtimeExecution.binding?.serverId ?? '' : searchAction.binding?.serverId ?? '';

@@ -1,0 +1,25 @@
+{
+  "basis": "One fresh Account on H57 (71f808fa215), GitHub Channels App enabled, warmed Connected Services document. Both admitted setup runs returned the same empty service inventory and pending-attempt projection. Zero HTTP count or decoded-byte margin for this fixture. SQL minima are derived from the route repositories; the paired browser captures did not observe SQL fingerprints.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "github-account-inventory",
+      "consumer": "Connected Account setup / qualified service credential inventory",
+      "reason": "correctness",
+      "why": "Read the selected service's Account-owned inventory once so setup can expose the existing-account and first-connection paths from the current Home state.",
+      "http": [{ "endpoint": "GET /v4/connect/qualified/accounts", "count": 1, "bytes": 92 }],
+      "sql": [{ "endpoint": "GET /v4/connect/qualified/accounts", "verb": "SELECT", "table": "ServiceAccountToken", "count": 1 }]
+    },
+    {
+      "id": "resumable-github-setup",
+      "consumer": "Connected Account setup / pending attempt transaction store",
+      "reason": "correctness",
+      "why": "Read the Account's stored representation mode and unexpired attempt rows in one snapshot so setup can recover an existing attempt without starting another one.",
+      "http": [{ "endpoint": "GET /v2/connect/connected-account-attempt-transactions/pending", "count": 1, "bytes": 15 }],
+      "sql": [
+        { "endpoint": "GET /v2/connect/connected-account-attempt-transactions/pending", "verb": "SELECT", "table": "Account", "count": 1 },
+        { "endpoint": "GET /v2/connect/connected-account-attempt-transactions/pending", "verb": "SELECT", "table": "RepeatKey", "count": 1 }
+      ]
+    }
+  ]
+}

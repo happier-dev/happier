@@ -18,7 +18,7 @@
  * answers, and each panel is given the one that is true.
  */
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type {
   TriageConfiguredSourceInstanceV1,
   TriageSourceEntryLocalRefV1,
@@ -26,7 +26,8 @@ import type {
   TriagePullRequestStatusV1,
   TriagePullRequestStatusResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { TriageGetInputV1Schema, TriagePullRequestStatusResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageGetInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
   fitActionResultPageV1,
   fitActionResultSequenceV1,
@@ -41,7 +42,7 @@ import {
   GitlabDiscussionsInputV1Schema,
   GitlabNotesInputV1Schema,
   GitlabOverviewInputV1Schema,
-  GitlabOverviewResultV1Schema,
+  GitlabOpeningDetailV1Schema,
   GitlabPipelinesInputV1Schema,
   GitlabRawDiffInputV1Schema,
   type GitlabActivityEventsResultV1,
@@ -60,6 +61,7 @@ import {
   type GitlabDetailContinuationProvenanceV1,
 } from './detail/continuation.js';
 import { GITLAB_MAX_DETAIL_PAGE_SIZE_V1, type GitlabDetailRouteInputV1 } from './detail/routes.js';
+import { projectGitlabApprovalDecision } from './detail/projection.js';
 import { boundGitlabText } from './mapping/bounded.js';
 import {
   readGitlabActivityEventsPage,
@@ -74,7 +76,7 @@ import {
 } from './detail/reads.js';
 import { projectGitlabSourceFailure } from './sourceFailure.js';
 import { createGitlabHttpFetcher, readGitlabConnectedAccounts } from './invocation.js';
-import { readGitlabTriageEntryForOverview } from './sourceGet.js';
+import { getGitlabTriageEntry, readGitlabTriageEntryForOverview } from './sourceGet.js';
 import { readGitlabComparisonPage } from './detail/comparison.js';
 
 const INVALID_INPUT_FAILURE: TriageSourceFailureV1 = Object.freeze({
@@ -96,12 +98,13 @@ type GitlabApprovalRulesResultV1 = Extract<
 
 export async function readGitlabOverview(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabOverviewResultV1> {
   const parsed = GitlabOverviewInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const request = parsed.data;
-  const read = await readGitlabTriageEntryForOverview({
+  const result = await getGitlabTriageEntry({
+    ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
     get: {
       v: 1,
       instance: request.instance,
@@ -113,28 +116,12 @@ export async function readGitlabOverview(
     signal: context.signal,
     nowMs: Date.now(),
   });
-  if (read.result.kind !== 'present') {
-    return unavailable('failure' in read.result
-      ? read.result.failure
+  if (result.kind !== 'present') {
+    return unavailable('failure' in result
+      ? result.failure
       : { class: 'unknown', code: 'gitlab-overview-not-observed' });
   }
-
-  const base = {
-    kind: 'overview' as const,
-    observedAtMs: Date.now(),
-    observation: read.result,
-  };
-  if (read.description === null) {
-    return GitlabOverviewResultV1Schema.parse({
-      ...base,
-      descriptionTruncated: false,
-    });
-  }
-  return fitActionResultTextV1(read.description, (description, descriptionTruncated) => ({
-    ...base,
-    description,
-    descriptionTruncated,
-  }));
+  return GitlabOpeningDetailV1Schema.parse(result.detailData).overview;
 }
 
 function unavailable(failure: TriageSourceFailureV1): Readonly<{
@@ -145,12 +132,13 @@ function unavailable(failure: TriageSourceFailureV1): Readonly<{
 }
 
 /** Expanded-row demand reuses the exact Overview read and its admitted request closure. */
-export async function readGitlabPullRequestStatus(input: unknown, context: PluginInvocationContext): Promise<TriagePullRequestStatusResultV1> {
+export async function readGitlabPullRequestStatus(input: unknown, context: PluginAccountActionContext): Promise<TriagePullRequestStatusResultV1> {
   const parsed = TriageGetInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const identity = admitGitlabItemIdentity({ localRef: parsed.data.localRef, admissibleKinds: ['merge-request'] });
   if (!identity.ok) return unavailable(identity.failure);
   const read = await readGitlabTriageEntryForOverview({
+    ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
     get: parsed.data, connectedAccounts: readGitlabConnectedAccounts(context),
     fetcher: createGitlabHttpFetcher(context), signal: context.signal, nowMs: Date.now(),
   });
@@ -160,7 +148,7 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
   const { route, dependencies } = read.readContext;
   const [pipelines, approvals] = await Promise.all([
     readGitlabPipelinesPage({ route, perPage: GITLAB_MAX_DETAIL_PAGE_SIZE_V1, position: { kind: 'first' } }, dependencies),
-    readGitlabApprovalsSurface({ route }, dependencies),
+    readGitlabApprovalsSurface({ route, includeRules: false }, dependencies),
   ]);
   let checks: TriagePullRequestStatusV1['checks'] = null;
   if (pipelines.ok) {
@@ -173,6 +161,7 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
       failed: rollup?.failingCount ?? (jobs.total === 0 ? 0 : null),
       pending: rollup?.runningCount ?? (jobs.total === 0 ? 0 : null),
       total: jobs.total, rows: [...jobs.rows], incomplete: jobs.incomplete,
+      ...(jobs.failure === undefined ? {} : { failure: jobs.failure }),
     };
   }
   let review: TriagePullRequestStatusV1['review'] = null;
@@ -184,28 +173,33 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
     const approvedNames = new Set(state.approvedBy);
     const pendingReviewers = read.pullRequest.reviewers.filter((name) => !approvedNames.has(name)).map((name) => boundGitlabText(name));
     textTruncated ||= [...approvedBy, ...pendingReviewers].some((name) => name.truncated);
+    const reviewers: NonNullable<TriagePullRequestStatusV1['review']>['reviewers'][number][] = [];
+    const appendReviewer = (nativeName: string, name: string, verb: 'approved' | 'pending') => {
+      const id = TriageIdentifierV1ProtocolSchema.safeParse(`user:${nativeName}`);
+      if (!id.success) { textTruncated = true; return; }
+      reviewers.push({ id: id.data, name, verb });
+    };
+    state.approvedBy.forEach((name, index) => appendReviewer(name, approvedBy[index]!.text, 'approved'));
+    read.pullRequest.reviewers.filter((name) => !approvedNames.has(name))
+      .forEach((name, index) => appendReviewer(name, pendingReviewers[index]!.text, 'pending'));
     review = {
-      decision: read.pullRequest.changesRequested ? 'changesRequested'
-        : state.approvalsLeft !== undefined && state.approvalsLeft > 0 ? 'reviewRequired'
-          : state.approvalsLeft === 0 && ((state.approvalsRequired ?? 0) > 0 || state.approvedBy.length > 0) ? 'approved' : null,
-      reviewers: [
-        ...approvedBy.map((name) => ({ name: name.text, verb: 'approved' as const })),
-        ...pendingReviewers.map((name) => ({ name: name.text, verb: 'pending' as const })),
-      ],
-      incomplete: state.omittedApproverCount > 0,
+      decision: read.pullRequest.changesRequested ? 'changesRequested' : projectGitlabApprovalDecision(state),
+      reviewers,
+      incomplete: state.omittedApproverCount > 0 || reviewers.length < approvedBy.length + pendingReviewers.length,
     };
   } else if (read.pullRequest.changesRequested) {
     review = { decision: 'changesRequested', reviewers: [], incomplete: true };
   }
   const base: TriagePullRequestStatusV1 = {
     kind: 'status', observedAtMs: Date.now(), checks, review,
+    ...(read.result.locator.webUrl === undefined ? {} : { sourceUrl: read.result.locator.webUrl }),
     merge: read.pullRequest.merge, branch: read.pullRequest.branch, facts: read.result.snapshot.facts,
   };
   const candidates = [
     ...(checks?.rows.map((value) => ({ kind: 'check' as const, value })) ?? []),
     ...(review?.reviewers.map((value) => ({ kind: 'reviewer' as const, value })) ?? []),
   ];
-  return TriagePullRequestStatusResultV1Schema.parse(fitActionResultSequenceV1(candidates, (included, omitted) => {
+  return fitActionResultSequenceV1(candidates, (included, omitted) => {
     const checkRows = included.filter((item) => item.kind === 'check').map((item) => item.value);
     const reviewers = included.filter((item) => item.kind === 'reviewer').map((item) => item.value);
     const checksOmitted = checks !== null && checkRows.length < checks.rows.length;
@@ -216,7 +210,7 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
       review: review === null ? null : { ...review, reviewers, incomplete: review.incomplete || reviewers.length < review.reviewers.length },
       ...(textTruncated || omitted > 0 ? { projectionTruncated: true as const } : {}),
     };
-  }).result);
+  }).result;
 }
 
 /**
@@ -314,7 +308,7 @@ function shapeWalkPosition(
  */
 async function listGitlabNotesUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabNotesResultV1> {
   const parsed = GitlabNotesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -366,7 +360,7 @@ async function listGitlabNotesUnbounded(
  */
 async function listGitlabActivityEventsUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabActivityEventsResultV1> {
   const parsed = GitlabActivityEventsInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -417,7 +411,7 @@ async function listGitlabActivityEventsUnbounded(
 /** One bounded page of the discussion threads of a merge request. */
 async function listGitlabDiscussionsUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabDiscussionsResultV1> {
   const parsed = GitlabDiscussionsInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -471,7 +465,7 @@ async function listGitlabDiscussionsUnbounded(
  */
 async function readGitlabApprovalsUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabApprovalsResultV1> {
   const parsed = GitlabApprovalsInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -568,7 +562,7 @@ async function readGitlabApprovalsUnbounded(
  */
 async function listGitlabPipelinesUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabPipelinesResultV1> {
   const parsed = GitlabPipelinesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -629,7 +623,7 @@ async function listGitlabPipelinesUnbounded(
  */
 async function listGitlabChangesUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabChangesResultV1> {
   const parsed = GitlabChangesInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
@@ -684,7 +678,7 @@ async function listGitlabChangesUnbounded(
  */
 async function readGitlabRawDiffUnbounded(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabRawDiffResultV1> {
   const parsed = GitlabRawDiffInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);

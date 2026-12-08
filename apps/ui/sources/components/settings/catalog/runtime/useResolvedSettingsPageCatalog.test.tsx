@@ -3,8 +3,12 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 
-import { FEATURE_IDS, FeaturesResponseSchema, PluginProjectionV2Schema, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { FEATURE_IDS} from '@happier-dev/protocol/features/catalog';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { normalizePluginUiSettingsPageBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 
 import { flushHookEffects, renderScreen, renderHook as renderRealHook } from '@/dev/testkit';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
@@ -129,7 +133,7 @@ function pluginSettingsProjection(): PluginUiProjectionModel {
     if (!binding) throw new Error('Settings page fixture needs a normalized binding');
     return normalizePluginUiProjection(PluginProjectionV2Schema.parse({
         v: 2, generation: 0, installedPackagesById: {}, agentsById: {}, actionsById: {},
-        toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+        resourcesById: {}, settingsById: {}, diagnostics: [],
         familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
             'settingsGroup:examples.descriptor-only:descriptor-preferences': {
                 id: 'settingsGroup:examples.descriptor-only:descriptor-preferences',
@@ -206,6 +210,57 @@ describe('useResolvedSettingsPageCatalog', () => {
         appShellPluginProjectionState.projection = null;
     });
 
+    it('offers Space definitions while keeping navigation selection and disclosure out of Settings search', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const { collectionSpaceSettingRefs } = await import('@/components/settings/session/collectionSpaceSettings');
+        const { SESSION_SETTINGS } = await import('@/components/settings/session/sessionSettings');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));
+            const navigation = [SESSION_SETTINGS.settings.collapsedGroups,
+                ...(['sessionWork', 'workflow', 'discussion'] as const).map(kind => collectionSpaceSettingRefs(kind).selectedSpace)];
+            for (const ref of navigation) {
+                expect(hook.getCurrent().search(ref.titleKey).some(row => row.setting?.anchor === ref.anchor)).toBe(false);
+            }
+            const spaces = collectionSpaceSettingRefs('sessionWork').spaces;
+            expect(hook.getCurrent().search(spaces.titleKey).some(row => row.setting?.anchor === spaces.anchor)).toBe(true);
+        } finally { await hook.unmount(); }
+    });
+
+    it('finds Delegation settings on Subagents, keeping their anchors', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));
+            const results = hook.getCurrent().search('delegation');
+            expect(results).toContainEqual(expect.objectContaining({ id: 'subAgent', route: '/settings/sub-agent' }));
+            for (const anchor of ['delegation.workDepthLimit', 'delegation.approvalReviewerEnabled']) {
+                expect(results.find(row => row.setting?.anchor === anchor))
+                    .toMatchObject({ id: 'subAgent', route: `/settings/sub-agent?setting=${anchor}` });
+            }
+            expect(flattenIds(hook.getCurrent().tree)).not.toContain('delegation');
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps Saved Secrets reachable with Profiles disabled while gating Profile pages', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        storage.setState(state => ({ settings: { ...state.settings, useProfiles: false } }));
+        // Saved Secrets lives in the Connected services collection (SETTINGS_ROUTES.secrets).
+        pathnameState.value = '/settings/connected-services/secrets';
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(flattenIds(hook.getCurrent().tree)).toContain('secrets');
+            expect(flattenIds(hook.getCurrent().tree)).not.toContain('profiles');
+            expect(hook.getCurrent().search('secrets')).toContainEqual({ id: 'secrets', route: '/settings/connected-services/secrets' });
+            expect(hook.getCurrent().activePageId).toBe('secrets');
+            await act(async () => {
+                storage.setState(state => ({ settings: { ...state.settings, useProfiles: true } }));
+            });
+            expect(flattenIds(hook.getCurrent().tree)).toContain('profiles');
+            expect(flattenIds(hook.getCurrent().tree)).toContain('secrets');
+        } finally { await hook.unmount(); }
+    });
+
     it('S1 Settings tree ignores executable-only publication while preserving changed declarations', async () => {
         const { useResolvedSettingsPageTree } = await import('./useResolvedSettingsPageIdentity');
         let renders = 0;
@@ -226,6 +281,43 @@ describe('useResolvedSettingsPageCatalog', () => {
             await screen.update(<CatalogProjectionProvider executableRevision={1}>{child}</CatalogProjectionProvider>);
             expect(ids).toContain('pluginSettingsPage:examples.descriptor-only:settings');
             expect(renders).toBeGreaterThan(settled);
+        } finally { await screen.unmount(); }
+    });
+
+    it('does not republish the Settings tree for unrelated declaration families', async () => {
+        const { useResolvedSettingsPageTree } = await import('./useResolvedSettingsPageIdentity');
+        const base = pluginSettingsProjection();
+        const emptySettings = { ...base, settingsPagesById: {}, settingsGroupsById: {} };
+        appShellPluginProjectionState.projection = emptySettings;
+        let renders = 0;
+        let visiblePluginPage = false;
+        const child = <Probe />;
+        function Probe() {
+            const { tree } = useResolvedSettingsPageTree(true);
+            renders++;
+            visiblePluginPage = flattenIds(tree).includes('pluginSettingsPage:examples.descriptor-only:settings');
+            return null;
+        }
+        const screen = await renderScreen(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+        try {
+            await flushHookEffects();
+            const settled = renders;
+            appShellPluginProjectionState.projection = { ...emptySettings,
+                translationsByPluginId: { 'acme.unrelated': {
+                    id: 'translations:acme.unrelated', pluginId: 'acme.unrelated',
+                    contributionKind: 'translations', locales: ['en'],
+                    bundles: { en: { title: 'Unrelated' } },
+                } },
+            };
+            await screen.update(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+            expect(visiblePluginPage).toBe(false);
+            expect(renders - settled).toBe(0);
+            appShellPluginProjectionState.projection = base;
+            await screen.update(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+            expect(visiblePluginPage).toBe(true);
+            appShellPluginProjectionState.projection = emptySettings;
+            await screen.update(<CatalogProjectionProvider>{child}</CatalogProjectionProvider>);
+            expect(visiblePluginPage).toBe(false);
         } finally { await screen.unmount(); }
     });
 
@@ -263,8 +355,46 @@ describe('useResolvedSettingsPageCatalog', () => {
         } finally { await screen.unmount(); commitPreferredLanguage(previousLocale); }
     });
 
+    it('refreshes dispatched palette Settings rows when the admitted catalog changes without new typing', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const { buildUniversalSearchSections } = await import('@/components/appShell/search/buildUniversalSearchSections');
+        const { buildSettingsSearchRows, indexSettingsSearchPages } = await import('@/components/settings/shell/settingsSearchRows');
+        const { useSelectionListDynamicSections } = await import('@/components/ui/selectionList/useSelectionListDynamicSections');
+        const { createDefaultDynamicSectionCache } = await import('@/components/ui/selectionList/selectionListDynamicSectionCache');
+        const cache = createDefaultDynamicSectionCache();
+        appShellPluginProjectionState.projection = pluginSettingsProjection();
+        const hook = await renderHook(() => {
+            const catalog = useResolvedSettingsPageCatalog();
+            const pages = indexSettingsSearchPages(catalog.tree);
+            const sections = buildUniversalSearchSections({
+                query: 'descriptor', commands: [], sessions: [], projects: [],
+                settingsSearchRevision: catalog.searchRevision,
+                searchSettingsPages: query => {
+                    const { pageRows, settingRows } = buildSettingsSearchRows(catalog.search(query), pages);
+                    return [...pageRows, ...settingRows];
+                },
+                transcript: { status: 'absent' }, files: { status: 'absent' }, commits: { status: 'absent' },
+                pluginSections: [], onCommitResult() {},
+            });
+            return useSelectionListDynamicSections({
+                dynamicSections: sections.filter(section => section.kind === 'dynamic'),
+                inputValue: 'descriptor', cache,
+            });
+        });
+        try {
+            await flushHookEffects({ cycles: 4, turns: 2 });
+            const pluginRows = () => hook.getCurrent().get('settings')?.options.filter(option =>
+                option.id.includes('pluginSettingsPage:examples.descriptor-only:settings')) ?? [];
+            expect(pluginRows()).toHaveLength(1);
+            appShellPluginProjectionState.projection = null;
+            await hook.rerender();
+            await flushHookEffects({ cycles: 4, turns: 2 });
+            expect(pluginRows()).toHaveLength(0);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps Teams in navigation and search for a capable secondary Home, then removes it outside that Home set', async () => {
-        const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+        const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { useTeamsSettingsAdmission } = await import('@/hooks/teams/useTeamsSettingsAdmission');
@@ -293,6 +423,7 @@ describe('useResolvedSettingsPageCatalog', () => {
             catalog: useResolvedSettingsPageCatalog(),
         }));
         try {
+            await vi.waitFor(() => expect(hook.getCurrent().catalog.presentationStatus).toBe('ready'));
             await vi.waitFor(() => expect(hook.getCurrent().admission.capableServerIds).toEqual([homeB.id]));
             expect(flattenIds(hook.getCurrent().catalog.tree)).toContain('teams');
             expect(hook.getCurrent().catalog.search('teams')).toContainEqual({ id: 'teams', route: '/settings/teams' });
@@ -335,7 +466,7 @@ describe('useResolvedSettingsPageCatalog', () => {
     });
 
     it('lists Teams unless the Home says this viewer is not shown it', async () => {
-        const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+        const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -496,7 +627,6 @@ describe('useResolvedSettingsPageCatalog', () => {
                 ['skills', 'capabilities.skillsFound.title', 'skills.found', '/settings/skills/found'],
                 ['skills', 'capabilities.skills.home.choose', 'skills.choose', '/settings/skills/choose'],
                 ['mcp', 'capabilities.mcp.foundOnMachines', 'mcp.found', '/settings/mcp/found'],
-                ['mcp', 'settings.mcpServersDetectedDirectoryTitle', 'mcp.found.mcpServersDetectedDirectory', '/settings/mcp/found'],
             ] as const) {
                 expect(hook.getCurrent().search(query), anchor).toContainEqual(expect.objectContaining({
                     id, route: `${pathname}?setting=${anchor}`,
@@ -678,6 +808,22 @@ describe('useResolvedSettingsPageCatalog', () => {
         await hook.unmount();
     });
 
+    it('finds the Database Workbench Activity refresh control through Settings search', async () => {
+        const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-database-workbench/manifest');
+        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
+        appShellPluginProjectionState.projection = normalizePluginInstalledUiDeclarations(
+            projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(PLUGIN_MANIFEST)),
+        );
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(hook.getCurrent().search('activity refresh interval')).toContainEqual(expect.objectContaining({
+                route: '/settings/plugins/happier.database/activity',
+            }));
+        } finally { await hook.unmount(); }
+    });
+
     it('leaves a plugin Settings tombstone unselected rather than prefix-matching an admitted page', async () => {
         pathnameState.value = '/settings/plugins/examples.descriptor-only/settings-retired';
         appShellPluginProjectionState.projection = pluginSettingsProjection();
@@ -751,6 +897,25 @@ describe('useResolvedSettingsPageCatalog', () => {
         expect(results.some(result => result.id === 'notifications')).toBe(true);
 
         await hook.unmount();
+    });
+
+    it('finds contributed palette shortcuts by their Action title and withdraws their search rows with the projection', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        appShellPluginProjectionState.projection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+            actionsById: { 'acme.tools/run': { id: 'run', pluginId: 'acme.tools', occurrenceId: 'tools-running',
+                title: 'Launch telescope', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+                execution: { target: 'daemon' }, dangerLevel: 'safe', available: true } },
+        }));
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(hook.getCurrent().search('Launch telescope')).toContainEqual(expect.objectContaining({
+                id: 'keyboard', setting: expect.objectContaining({ anchor: 'keyboard.action:acme.tools/actions/run', title: 'Launch telescope' }),
+            }));
+            appShellPluginProjectionState.projection = null;
+            await hook.rerender();
+            expect(hook.getCurrent().search('Launch telescope').some(result => result.setting?.anchor === 'keyboard.action:acme.tools/actions/run')).toBe(false);
+        } finally { await hook.unmount(); }
     });
 
     it('requires explainable matches without losing title typos, explicit aliases or neighboring settings', async () => {
@@ -858,6 +1023,19 @@ describe('useResolvedSettingsPageCatalog', () => {
         await nonDesktopHook.unmount();
     });
 
+    it('finds all three current-list filter declarations through Settings search', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        for (const [route, prefix, entityTitle] of [['/', 'session', 'settings.sessions'], ['/workflows', 'workflow', 'workflows.title'],
+            ['/discussions', 'discussion', 'session.collaboration.discussion.title']] as const) {
+            expect(hook.getCurrent().search('filtersTitle')).toContainEqual(expect.objectContaining({
+                route: `${route}?setting=${prefix}.list.filters`,
+                setting: expect.objectContaining({ anchor: `${prefix}.list.filters`, path: expect.arrayContaining([entityTitle]) }),
+            }));
+        }
+        await hook.unmount();
+    });
+
     it('finds an individual setting by its own label and points at its row on the page', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());
@@ -884,6 +1062,42 @@ describe('useResolvedSettingsPageCatalog', () => {
         expect(hook.getCurrent().search('teams').every((result: any) => result.setting === undefined || result.id !== 'teams')).toBe(true);
 
         await hook.unmount();
+    });
+
+    it('finds the localized Customize rows control at the Collection display anchor', async () => {
+        searchWordsState.overrides = { 'sessionRowLayout.title': 'Personnaliser les lignes' };
+        const { loadSettingsPagePresentation } = await import('../loadSettingsPagePresentation');
+        await loadSettingsPagePresentation();
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(hook.getCurrent().search('Personnaliser les lignes')).toContainEqual(expect.objectContaining({
+                id: 'appearance',
+                route: '/settings/appearance?setting=appearance.collectionDisplay',
+                setting: expect.objectContaining({ anchor: 'appearance.collectionDisplay' }),
+            }));
+        } finally {
+            await hook.unmount();
+            searchWordsState.overrides = {};
+        }
+    });
+
+    it('finds Customize composer and opens the Composer sub-page at its row', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            expect(hook.getCurrent().search('navigationPlacement.customizeComposer')).toContainEqual(expect.objectContaining({
+                id: 'session',
+                route: '/settings/session/composer?setting=session.composer.customize',
+                setting: expect.objectContaining({
+                    anchor: 'session.composer.customize',
+                    title: 'navigationPlacement.customizeComposer',
+                    path: ['settings.sessions', 'settingsSession.composer.title', 'settingsSessionPages.composer.layoutSection'],
+                }),
+            }));
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('finds every prospective auto-follow preference on Coordination, where Follow automatically lives', async () => {
@@ -968,9 +1182,9 @@ describe('useResolvedSettingsPageCatalog', () => {
             setting: expect.objectContaining({ anchor: 'features.commandPalette' }),
         });
 
-        // The test host is the web app: the command palette row renders there.
+        // Search is always available, so its retired master toggle is absent on web too.
         const webHook = await renderHook(() => useResolvedSettingsPageCatalog());
-        expect(webHook.getCurrent().search('commandPalette')).toContainEqual(commandPalette);
+        expect(webHook.getCurrent().search('commandPalette')).not.toContainEqual(commandPalette);
         // Live Activities render only on iOS, so the web app never offers them.
         expect(webHook.getCurrent().search('liveActivities').some((result: any) => result.setting?.anchor === 'notifications.liveActivitiesEnabled')).toBe(false);
         await webHook.unmount();

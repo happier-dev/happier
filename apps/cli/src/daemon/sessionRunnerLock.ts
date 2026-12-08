@@ -7,10 +7,12 @@ import { join } from 'node:path';
 import { hashProcessCommand, readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
 import { configuration } from '@/configuration';
+import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 
 import {
   processGenerationMatches,
   processGenerationProvesReuse,
+  readCurrentProcessIdentity,
   readProcessIdentityByPid,
 } from './processIdentity';
 import { readProcessRunState as readProcessRunStateDefault, type ProcessRunState } from './processRunState';
@@ -297,13 +299,21 @@ export async function acquireSessionRunnerLock(params: Readonly<{
   if (!lockPath) return { ok: false, reason: 'invalid_session_id' };
 
   try {
+    await ensureProtectedLocalStateDirectory(join(happyHomeDir, 'tmp'), { authority: 'owned' });
     await mkdir(sessionRunnerLocksDir(happyHomeDir), { recursive: true });
   } catch (e) {
     return { ok: false, reason: 'io_error', errorMessage: e instanceof Error ? e.message : String(e) };
   }
 
   const readProcessIdentity = params.readProcessIdentityByPid ?? readProcessIdentityByPid;
-  const processIdentity = await readProcessIdentity(pid).catch(() => null);
+  const usesCurrentProcessIdentity = !params.readProcessIdentityByPid && pid === process.pid;
+  const observedSelfProcessIdentity = usesCurrentProcessIdentity
+    ? await readCurrentProcessIdentity().catch(() => null)
+    : null;
+  const observedTargetProcessIdentity = usesCurrentProcessIdentity
+    ? null
+    : await readProcessIdentity(pid).catch(() => null);
+  const processIdentity = observedSelfProcessIdentity ?? observedTargetProcessIdentity;
   const getCurrentProcessCommandHash = params.getCurrentProcessCommandHash ?? (async (pidToRead: number) => {
     const identity = await readProcessIdentity(pidToRead);
     return identity?.pid === pidToRead && identity.command ? hashProcessCommand(identity.command) : null;
@@ -380,12 +390,12 @@ export async function acquireSessionRunnerLock(params: Readonly<{
   }
 
   if (existing?.pid) {
-    const holderState = await readHolderRunState(existing.pid);
-    const shouldReadIdentity = holderState !== 'dead' && holderState !== 'zombie'
-      && existing.processStartTimeMs !== undefined;
-    const observedIdentity = shouldReadIdentity
-      ? await readProcessIdentity(existing.pid).catch(() => null)
-      : null;
+    const observedIdentity = existing.pid === pid && observedTargetProcessIdentity
+      ? observedTargetProcessIdentity
+      : await readProcessIdentity(existing.pid).catch(() => null);
+    const holderState = params.readProcessRunState
+      ? await readHolderRunState(existing.pid)
+      : await readProcessRunStateDefault(existing.pid, { observedProcess: observedIdentity });
     const observedFingerprint = existing.processInstanceFingerprint
       && holderState !== 'dead' && holderState !== 'zombie'
       ? readProcessInstanceFingerprint(existing.pid, existing.processInstanceFingerprint)
@@ -393,7 +403,9 @@ export async function acquireSessionRunnerLock(params: Readonly<{
     const observedCommandHash = holderState === 'stopped'
       && existing.processStartTimeMs === undefined
       && !existing.processInstanceFingerprint
-      ? await getCurrentProcessCommandHash(existing.pid).catch(() => null)
+      ? params.getCurrentProcessCommandHash
+        ? await getCurrentProcessCommandHash(existing.pid).catch(() => null)
+        : observedIdentity?.command ? hashProcessCommand(observedIdentity.command) : null
       : null;
     const presence = classifySessionRunnerProcessPresence({
       runState: holderState,

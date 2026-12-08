@@ -12,14 +12,12 @@
  * an Action `hostAccess` reference, which would leave the grant unreferenceable.
  */
 
-/** The plugin id of this source. */
-export const POSTHOG_PLUGIN_ID = 'happier.posthog';
+import { TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
+import { POSTHOG_METRIC_ACTION_IDS } from '@happier-dev/triage-protocol/v1';
+export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE } from '@happier-dev/triage-protocol/v1';
 
 /** The Triage source contribution id inside the target's `sources` point. */
 export const POSTHOG_SOURCE_CONTRIBUTION_ID = 'posthog-error-tracking';
-
-/** The declared Connected Account purpose, contribution id, and host-access grant id. */
-export const POSTHOG_CONNECTED_ACCOUNT_PURPOSE = 'posthog-api';
 
 /** The network host-access grant covering this source's provider requests. */
 export const POSTHOG_NETWORK_HOST_ACCESS_ID = 'posthog-network';
@@ -67,7 +65,9 @@ export const POSTHOG_TRIAGE_SETTINGS_ARTIFACT_ID = 'posthog-triage-sources-nativ
 
 /** The Action ids that carry the three source read roles. */
 export const POSTHOG_ACTION_IDS = {
-    configuration: 'posthog/configuration',
+    setupIssueEvent: TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
+    resetIssueEvent: 'automation/reset-issue-transition-v1',
+    ...POSTHOG_METRIC_ACTION_IDS,
     listInstances: 'posthog/list-instances',
     listScopeUnits: 'posthog/list-scope-units',
     scan: 'posthog/scan',

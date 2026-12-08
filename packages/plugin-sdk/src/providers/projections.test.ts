@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import ts from 'typescript';
+import { createSdkSourceProgram } from '../test-support/sourceProgram.js';
 
 import type {
     CapabilitySupport,
@@ -56,6 +57,8 @@ import type {
     DaemonProviderModelSettingsMutationResponseV1,
     DaemonProviderProbeRequestV1,
     DaemonProviderProbeResponseV1,
+    DaemonProviderUsageRefreshRequestV1,
+    DaemonProviderUsageRefreshResponseV1,
     DaemonProviderProfileMigrationConfirmRequestV1,
     DaemonProviderProfileMigrationConfirmResponseV1,
     DaemonProviderProfileMigrationConflictConfirmRequestV1,
@@ -114,6 +117,8 @@ import type {
     ProviderModelSettingsMutationResult,
     ProviderProbeRequest,
     ProviderProbeResult,
+    ProviderUsageRefreshRequest,
+    ProviderUsageRefreshResult,
     ProviderProfileMigrationConfirmRequest,
     ProviderProfileMigrationConfirmResult,
     ProviderProfileMigrationConflictConfirmRequest,
@@ -126,7 +131,24 @@ import type {
     SessionModelSelectionResolutionErrorCode,
 } from './projections.js';
 
+const PROVIDER_TYPE_ADDITIONS = ['ProviderCatalogFormatParser', 'ProviderErrorV1'] as const;
+const PROVIDER_RUNTIME_ADDITIONS = [
+    'ProviderBrokerAdmissionFailureCodeV1Schema',
+    'ProviderErrorCodeV1Schema',
+    'createProviderErrorV1',
+    'formatProviderReasoningEffortLevelLabel',
+    'formatReasoningEffortTierLabel',
+    'resolveProviderCatalogFormatParser',
+] as const;
+
 const PROVIDER_EXPORTS = [
+    ...PROVIDER_TYPE_ADDITIONS,
+    ...PROVIDER_RUNTIME_ADDITIONS,
+    'DaemonProviderUsageRefreshRequestV1',
+    'ProviderUsageParseResultV1',
+    'PROVIDER_REASONING_EFFORT_LEVELS_V1',
+    'ProviderReasoningEffortLevelV1',
+    'buildProviderReasoningModelOptions',
     'PROVIDER_REASONING_EFFORT_OPTION_ID',
     'readProviderReasoningEffortOption',
     'AgentProviderRequirementsV1',
@@ -147,6 +169,10 @@ const PROVIDER_EXPORTS = [
     'ProviderCatalogParsedModel',
     'ProviderCatalogParsedModelLoadState',
     'ProviderCatalogParser',
+    'ProviderUsageParser',
+    'ProviderRequestCostParser',
+    'ProviderUsageParseResult',
+    'ProviderUsageSourceV1',
     'ProviderCatalogParserId',
     'ProviderCatalogProbeV1',
     'ProviderCatalogService',
@@ -183,6 +209,9 @@ const PROVIDER_EXPORTS = [
     'ProviderModelSettingsMutationResult',
     'ProviderProbeRequest',
     'ProviderProbeResult',
+    'ProviderUsageRefreshRequest',
+    'ProviderUsageRefreshResult',
+    'ProviderUsageService',
     'ProviderProfileMigrationConfirmRequest',
     'ProviderProfileMigrationConfirmResult',
     'ProviderProfileMigrationConflictConfirmRequest',
@@ -206,6 +235,9 @@ const PROVIDER_EXPORTS = [
 ] as const;
 
 const PROVIDER_RUNTIME_EXPORTS = [
+    ...PROVIDER_RUNTIME_ADDITIONS,
+    'PROVIDER_REASONING_EFFORT_LEVELS_V1',
+    'buildProviderReasoningModelOptions',
     'PROVIDER_REASONING_EFFORT_OPTION_ID',
     'readProviderReasoningEffortOption',
     'ProviderConnectionIdSchema',
@@ -250,19 +282,7 @@ type SemanticProviderConnectionMutationRequest =
     >>;
 
 function createSdkProgram(): ts.Program {
-    const configPath = fileURLToPath(new URL('../../tsconfig.json', import.meta.url));
-    const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, {
-        ...ts.sys,
-        onUnRecoverableConfigFileDiagnostic(diagnostic) {
-            throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-        },
-    });
-    if (!parsed) throw new Error(`Unable to parse ${configPath}`);
-    return ts.createProgram({
-        rootNames: parsed.fileNames,
-        options: parsed.options,
-        projectReferences: parsed.projectReferences,
-    });
+    return createSdkSourceProgram();
 }
 
 function moduleExportNames(program: ts.Program, relativePath: string): readonly string[] {
@@ -366,6 +386,9 @@ type ProjectionTypes = [
     providerProjection.ProviderModelSettingsMutationResult,
     providerProjection.ProviderProbeRequest,
     providerProjection.ProviderProbeResult,
+    providerProjection.ProviderUsageRefreshRequest,
+    providerProjection.ProviderUsageRefreshResult,
+    providerProjection.ProviderUsageService,
     providerProjection.ProviderProfileMigrationConfirmRequest,
     providerProjection.ProviderProfileMigrationConfirmResult,
     providerProjection.ProviderProfileMigrationConflictConfirmRequest,
@@ -415,6 +438,8 @@ describe('final Provider source projection', () => {
             .toEqual([...PROVIDER_RUNTIME_EXPORTS].sort());
         const program = createSdkProgram();
         expect(moduleExportNames(program, 'src/providers/projections.ts'))
+            .toEqual([...PROVIDER_EXPORTS].sort());
+        expect(moduleExportNames(program, 'src/providers/index.public.ts'))
             .toEqual([...PROVIDER_EXPORTS].sort());
     }, 120_000);
 
@@ -525,6 +550,9 @@ describe('final Provider source projection', () => {
         expectTypeOf<ProviderProbeRequest>()
             .toEqualTypeOf<WithoutHostMachineIdentity<DaemonProviderProbeRequestV1>>();
         expectTypeOf<ProviderProbeResult>().toEqualTypeOf<DaemonProviderProbeResponseV1>();
+        expectTypeOf<ProviderUsageRefreshRequest>()
+            .toEqualTypeOf<WithoutHostMachineIdentity<Extract<DaemonProviderUsageRefreshRequestV1, { connectionId: string }>>>();
+        expectTypeOf<ProviderUsageRefreshResult>().toEqualTypeOf<DaemonProviderUsageRefreshResponseV1>();
         expectTypeOf<ProviderModelsRequest>()
             .toEqualTypeOf<WithoutHostMachineIdentity<DaemonProviderModelsRequestV1>>();
         expectTypeOf<ProviderModelsResult>().toEqualTypeOf<DaemonProviderModelsResponseV1>();

@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { z } from '../zodRuntimePolicy.js';
+import { mutateMachineServiceWatchesV1 } from './machineServiceWatchesV1.js';
+import type { MachineMetadataFieldPortV1 } from './machineMetadataFieldV1.js';
+import { MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS, MACHINE_DAEMON_STARTUP_SOURCE_VALUES } from './ownership/daemonOwnership.js';
 
 import {
   isMachinePublishedContentSafeV1,
@@ -6,6 +10,7 @@ import {
   parseMachinePublishedMetadataV1,
   StoredMachinePublishedDaemonStateV1Schema,
   StoredMachinePublishedMetadataV1Schema,
+  MachinePublishedTransferListenerV1Schema,
 } from './machinePublishedContentV1.js';
 
 const metadata = {
@@ -15,6 +20,180 @@ const metadata = {
 const readiness = { engine: { state: 'ready' }, carrier: { state: 'ready' } };
 
 describe('whole Machine publication', () => {
+  it('retains a closed private App service binding in Machine content', () => {
+    const deploymentApp = { serviceName: 'private-collector-service', port: 4318 };
+    expect(parseMachinePublishedMetadataV1({ ...metadata, deploymentApp })).toEqual({ ...metadata, deploymentApp });
+    expect(StoredMachinePublishedMetadataV1Schema.parse({ ...metadata, deploymentApp })).toEqual({ ...metadata, deploymentApp });
+    for (const invalid of [{ ...deploymentApp, privateOutput: 'native output' }, { ...deploymentApp, port: 0 },
+      { ...deploymentApp, port: 65536 }, { ...deploymentApp, serviceName: '' }]) {
+      expect(() => parseMachinePublishedMetadataV1({ ...metadata, deploymentApp: invalid })).toThrow();
+    }
+  });
+
+  it('preserves additive provider settings reports and their existing runtime source identity', () => {
+    const state = {
+      status: 'running', pid: 19,
+      providerSettingsV1: { 'example.agent/local': { policy: null, targets: [{ id: 'native', status: 'unmanaged', currentDays: 7 }] } },
+      providerSettingsSourceV1: { pid: 19, cliVersion: '0.3', startedAt: 101 },
+    };
+    expect(parseMachinePublishedDaemonStateV1(state)).toEqual(state);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(state)).toEqual(state);
+    expect(() => parseMachinePublishedDaemonStateV1({ ...state, providerSettingsSourceV1: { pid: 0, cliVersion: '0.3', startedAt: 101 } })).toThrow();
+    expect(() => parseMachinePublishedDaemonStateV1({ ...state, providerSettingsV1: { agent: { invalid: undefined } } })).toThrow();
+  });
+
+  it('retains the quota startup status while keeping account identifiers out of Machine publication', () => {
+    const running = { status: 'running', pid: 19 };
+    const quotaAutomation = { status: 'partial', reason: 'invalid_local_usage_source' };
+    const state = { ...running, quotaAutomation };
+    expect(parseMachinePublishedDaemonStateV1(state)).toEqual(state);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(state)).toEqual(state);
+    const unsafe = { ...running, quotaAutomation: { ...quotaAutomation, accountId: 'private' } };
+    expect(() => parseMachinePublishedDaemonStateV1(unsafe)).toThrow();
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(unsafe)).toEqual(running);
+  });
+
+  it('admits only closed operator-refusal facts in the optional transfer diagnostic', () => {
+    const listener = { enabled: true, configured: false, active: false, available: false };
+    const diagnostic = { code: 'tailscale_operator_authorization_refused', retryable: false };
+    expect(MachinePublishedTransferListenerV1Schema.parse(listener)).toEqual(listener);
+    expect(MachinePublishedTransferListenerV1Schema.parse({ ...listener, diagnostic }))
+      .toEqual({ ...listener, diagnostic });
+    for (const invalid of [{ ...diagnostic, remediation: 'private native output' },
+      { ...diagnostic, stderr: '/private/operator' }, { ...diagnostic, retryable: true }, { ...diagnostic, code: 'unknown' }]) {
+      expect(MachinePublishedTransferListenerV1Schema.safeParse({ ...listener, diagnostic: invalid }).success).toBe(false);
+    }
+  });
+
+  it('preserves the optional strict daemon ownership scalar wire fields', () => {
+    expect(parseMachinePublishedDaemonStateV1({ status: 'running' })).toEqual({ status: 'running' });
+    for (const publicReleaseChannel of MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS) {
+      expect(parseMachinePublishedDaemonStateV1({ status: 'running', publicReleaseChannel })).toEqual({ status: 'running', publicReleaseChannel });
+    }
+    for (const startupSource of MACHINE_DAEMON_STARTUP_SOURCE_VALUES) {
+      expect(parseMachinePublishedDaemonStateV1({ status: 'running', startupSource })).toEqual({ status: 'running', startupSource });
+    }
+    for (const invalid of [null, '', 'unsupported']) {
+      expect(() => parseMachinePublishedDaemonStateV1({ status: 'running', publicReleaseChannel: invalid })).toThrow();
+      expect(() => parseMachinePublishedDaemonStateV1({ status: 'running', startupSource: invalid })).toThrow();
+    }
+  });
+
+  it('publishes compact exact software package observations without private manager output', () => {
+    const setup = { version: 1, desiredRevision: 1, status: 'drifted', recipes: [{
+      ref: { pluginId: 'example.machine', recipeId: 'software', revision: '1' }, status: 'drifted', steps: [
+        { stepId: 'brew', status: 'satisfied', packages: [{ manager: 'brew', name: 'example-app', kind: 'cask',
+          present: true, version: '1.2.3-a45,ccdd88' }] },
+        { stepId: 'winget', status: 'drifted', packages: [{ manager: 'winget', name: 'Google.Chrome',
+          source: 'winget', scope: 'user', present: false }] },
+      ],
+    }] };
+    expect(parseMachinePublishedDaemonStateV1({ status: 'running', setup })).toMatchObject({ setup });
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ status: 'running', setup })).toMatchObject({ setup });
+    const { attachedPresets: _attachments, ...unpublished } = setup;
+    expect(parseMachinePublishedDaemonStateV1({ status: 'running', setup: unpublished })).toMatchObject({ setup: unpublished });
+    const step = setup.recipes[0]!.steps[1]!;
+    for (const packages of [[{ ...step.packages[0], scope: 'all' }],
+      [{ ...step.packages[0], stdout: 'private native output' }], [{ ...step.packages[0], present: false, version: 'not-installed' }]]) {
+      expect(() => parseMachinePublishedDaemonStateV1({ status: 'running', setup: {
+        ...setup, recipes: [{ ...setup.recipes[0], steps: [{ ...step, packages }] }],
+      } })).toThrow();
+    }
+  });
+
+  it.each(['applied', 'lost-ack'] as const)('rebases a watch CAS across unrelated metadata and observes %s without replay', async outcome => {
+    const before = { v: 1 as const, watches: [] };
+    const after = { v: 1 as const, watches: [{ v: 1 as const, watchId: 'watch-one', name: 'Worker',
+      adapter: { pluginId: 'example.native', localId: 'systemd' }, nativeResourceId: 'user/worker.service',
+      lifecyclePurpose: 'development' as const }] };
+    let stored: Record<string, unknown> = { ...metadata, serviceWatchesV1: before, displayName: 'before' };
+    let version = 2;
+    let attempts = 0;
+    let publications = 0;
+    const port: MachineMetadataFieldPortV1 = {
+      read: async () => ({ status: 'ready', metadata: stored, metadataVersion: version }),
+      compareAndSwap: async input => {
+        attempts++;
+        if (attempts === 1) {
+          stored = { ...stored, displayName: 'concurrent Resources writer' }; version++;
+          return { status: 'conflict', metadata: stored, metadataVersion: version };
+        }
+        expect(input.expectedMetadataVersion).toBe(version);
+        stored = parseMachinePublishedMetadataV1(input.metadata); version++; publications++;
+        return outcome === 'lost-ack' ? { status: 'outcomeUnknown' }
+          : { status: 'applied', metadata: stored, metadataVersion: version };
+      },
+    };
+    expect(await mutateMachineServiceWatchesV1({ expectedMetadataVersion: 2, expectedWatches: before, watches: after }, port))
+      .toMatchObject({ status: outcome === 'lost-ack' ? 'satisfied' : 'applied', policy: after });
+    expect(stored).toMatchObject({ displayName: 'concurrent Resources writer', serviceWatchesV1: after });
+    expect(attempts).toBe(2);
+    expect(publications).toBe(1);
+    expect(await mutateMachineServiceWatchesV1({ expectedMetadataVersion: version, expectedWatches: after, watches: after }, port))
+      .toMatchObject({ status: 'unchanged' });
+    expect(publications).toBe(1);
+    expect(attempts).toBe(2);
+    const retired: MachineMetadataFieldPortV1 = { ...port, read: async () => ({ status: 'locked' }) };
+    expect(await mutateMachineServiceWatchesV1({ expectedMetadataVersion: version, expectedWatches: after, watches: before }, retired))
+      .toEqual({ status: 'locked' });
+    expect(publications).toBe(1);
+  });
+  it('retains exact adopted-service watch intent and refuses duplicate or runtime-bearing declarations', () => {
+    const watch = { v: 1, watchId: 'watch-one', name: 'Background worker',
+      adapter: { pluginId: 'example.native', localId: 'systemd' }, nativeResourceId: 'user/worker.service',
+      lifecyclePurpose: 'development' };
+    const serviceWatchesV1 = { v: 1, watches: [watch] };
+    expect(parseMachinePublishedMetadataV1({ ...metadata, serviceWatchesV1 })).toMatchObject({ serviceWatchesV1 });
+    expect(StoredMachinePublishedMetadataV1Schema.parse({ ...metadata, serviceWatchesV1 })).toMatchObject({ serviceWatchesV1 });
+    for (const watches of [[watch, { ...watch, watchId: 'duplicate-native' }],
+      [watch, { ...watch, nativeResourceId: 'user/other.service' }],
+      [{ ...watch, health: 'healthy' }], [{ ...watch, adapter: 'systemd' }],
+      [{ ...watch, environmentId: 'not-a-watch-authority' }]]) {
+      expect(() => parseMachinePublishedMetadataV1({ ...metadata, serviceWatchesV1: { v: 1, watches } })).toThrow();
+    }
+  });
+  it('publishes compact setup observations and rejects native bags, scripts and secret material', () => {
+    const setup = { version: 1, desiredRevision: 2, status: 'drifted', recipes: [{
+      ref: { pluginId: 'example.machine', recipeId: 'ssh-hardening', revision: '1' }, status: 'drifted',
+      steps: [{ stepId: 'sshd-policy', status: 'drifted', backend: 'openssh', reason: 'required_fact_unavailable' }],
+    }], attachedPresets: [
+      { kind: 'accountPreset', presetId: 'base', presetRevision: 3 },
+      { kind: 'bundledPreset', ref: { pluginId: 'example.machine', localId: 'base', revision: 'v2' } },
+    ], updates: { status: 'satisfied', pendingSecurity: 2, pendingAll: 4, rebootNeeded: true, checkedAt: 1_794_686_700_000 } };
+    expect(parseMachinePublishedDaemonStateV1({ status: 'running', setup })).toMatchObject({ setup });
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ status: 'running', setup })).toMatchObject({ setup });
+    for (const unsafe of [{ ...setup, script: 'echo private' }, { ...setup, secretRefs: {} },
+      { ...setup, attachedPresets: [{ ...setup.attachedPresets[0], setup: {} }] },
+      { ...setup, attachedPresets: [{ ...setup.attachedPresets[0], name: 'snapshot' }] },
+      { ...setup, attachedPresets: [{ kind: 'direct' }] },
+      { ...setup, recipes: [{ ...setup.recipes[0], steps: [{ ...setup.recipes[0]!.steps[0], facts: { stdout: 'private' } }] }] }]) {
+      expect(() => parseMachinePublishedDaemonStateV1({ status: 'running', setup: unsafe })).toThrow();
+    }
+  });
+  it('publishes closed administrator intent and observed power without credentials or readiness claims', () => {
+    const adminAccess = { version: 1, mode: 'ask', administratorUsername: 'alice' };
+    const observation = { version: 1, observedAt: 20, daemonUid: 1001, daemonUsername: 'happier',
+      daemonIdentity: 'nonRoot', rootEquivalentGroups: ['docker'], passwordlessSudoToRoot: 'denied',
+      managedDropIn: 'valid', tailscaledOperator: { authorization: 'allowed' } };
+    expect(isMachinePublishedContentSafeV1({ metadata: { ...metadata, adminAccess },
+      daemonState: { status: 'running', adminAccess: observation } })).toBe(true);
+    for (const unsafe of [{ ...adminAccess, password: 'never-retain' },
+      { ...adminAccess, remoteHostId: 'ssh-route' }, { ...adminAccess, administratorUsername: 'root' }]) {
+      expect(() => parseMachinePublishedMetadataV1({ ...metadata, adminAccess: unsafe })).toThrow();
+    }
+    for (const unsafe of [{ ...observation, askReady: true }, { ...observation, connectorId: 'device' },
+      { ...observation, tailscaledOperator: { authorization: 'allowed', loggedIn: true } }]) {
+      expect(() => parseMachinePublishedDaemonStateV1({ status: 'running', adminAccess: unsafe })).toThrow();
+    }
+    const { tailscaledOperator: _operator, ...olderObservation } = observation;
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ status: 'running', adminAccess: olderObservation }))
+      .toMatchObject({ adminAccess: { tailscaledOperator: { authorization: 'unknown' } } });
+    expect(() => parseMachinePublishedDaemonStateV1({ status: 'running', adminAccess: olderObservation })).toThrow();
+    const unavailable = { ...observation, daemonUid: null, daemonUsername: null, daemonIdentity: 'unknown',
+      rootEquivalentGroups: null, tailscaledOperator: { authorization: 'unknown' } };
+    expect(parseMachinePublishedDaemonStateV1({ status: 'running', adminAccess: unavailable }))
+      .toMatchObject({ adminAccess: unavailable });
+  });
   it('publishes only installed Agent identities and their observation time', () => {
     const agentInventory = { checkedAt: 20, installedAgentIds: ['codex', 'claude'] };
     expect(isMachinePublishedContentSafeV1({ metadata: { ...metadata, agentInventory }, daemonState: null })).toBe(true);
@@ -67,15 +246,11 @@ describe('whole Machine publication', () => {
       relation: { ...devcontainerChild.relation, installationCredential: 'private' } } })).toThrow();
     expect(StoredMachinePublishedMetadataV1Schema.parse(metadata)).toEqual(metadata);
   });
-  it('publishes only the strict content-free managed activity decision', () => {
-    const safe = { status: 'running', managedActivity: { kind: 'idle', since: 10 } };
-    expect(isMachinePublishedContentSafeV1({ metadata, daemonState: safe })).toBe(true);
-    expect(parseMachinePublishedDaemonStateV1(safe)).toEqual(safe);
-    for (const privateDecision of [{ kind: 'busy', reasons: ['session'], sessionId: 'private' },
-      { kind: 'idle', since: 10, items: [] }]) {
-      expect(isMachinePublishedContentSafeV1({ metadata,
-        daemonState: { status: 'running', managedActivity: privateDecision } })).toBe(false);
-    }
+  it('keeps busy/idle activity out of the Machine document while stored rows that carry it still read', () => {
+    const retained = { status: 'running', managedActivity: { kind: 'idle', since: 10 } };
+    expect(isMachinePublishedContentSafeV1({ metadata, daemonState: retained })).toBe(false);
+    expect(() => parseMachinePublishedDaemonStateV1(retained)).toThrow();
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(retained)).toEqual({ status: 'running' });
   });
   it('admits declared host/readiness content and rejects entire private relation and peer bags', () => {
     const daemonState = {
@@ -108,6 +283,39 @@ describe('whole Machine publication', () => {
     });
     expect(StoredMachinePublishedMetadataV1Schema.parse({ ...metadata, privatePath: '/secret' })).toEqual(metadata);
     expect(() => parseMachinePublishedMetadataV1({ ...metadata, privatePath: '/secret' })).toThrow();
+  });
+
+  it('round-trips the managed-service summary while retaining old and malformed stored records', () => {
+    const facts = { status: 'running', runtimeId: 'daemon-occurrence' };
+    const current = { ...facts, managedServices: { running: 9, failing: 1 } };
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(parseMachinePublishedDaemonStateV1(current))).toEqual(current);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse(facts)).toEqual(facts);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ ...facts, managedServices: { running: -1, failing: 0 } })).toEqual(facts);
+    expect(() => parseMachinePublishedDaemonStateV1({ ...facts, managedServices: { running: -1, failing: 0 } })).toThrow();
+  });
+
+  it('allows the previous stored metadata reader to ignore the Kept review date', () => {
+    const written = parseMachinePublishedMetadataV1({ ...metadata, keptDueAtMs: 1000 });
+    // Before the field was added the persisted reader used this same tolerant schema.
+    const previousReader = z.omit(StoredMachinePublishedMetadataV1Schema, { keptDueAtMs: true });
+    expect(previousReader.parse(written)).toEqual(metadata);
+  });
+
+  it('reads legacy Machine metadata without a Kept review date and retains the old daemon-state date', () => {
+    expect(StoredMachinePublishedMetadataV1Schema.parse(metadata)).toEqual(metadata);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ status: 'running', keptDueAtMs: 1000 })).toEqual({
+      status: 'running', keptDueAtMs: 1000,
+    });
+  });
+
+  it('retains the Local History notice date and drops malformed retained dates', () => {
+    const running = { status: 'running', runtimeId: 'daemon' };
+    for (const keptDueAtMs of [1000, null]) {
+      const value = { ...running, keptDueAtMs };
+      expect(StoredMachinePublishedDaemonStateV1Schema.parse(parseMachinePublishedDaemonStateV1(value))).toEqual(value);
+    }
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ ...running, keptDueAtMs: -1 })).toEqual(running);
+    expect(() => parseMachinePublishedDaemonStateV1({ ...running, keptDueAtMs: -1 })).toThrow();
   });
 
   it('keeps unrelated retained daemon facts when the optional service summary is unrecognized or malformed', () => {

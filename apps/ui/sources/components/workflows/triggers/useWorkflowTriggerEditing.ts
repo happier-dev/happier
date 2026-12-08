@@ -1,9 +1,21 @@
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import * as React from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import type { AutomationTriggerId, WorkflowProjectTargetV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol';
+import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import type { AutomationTriggerId} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { WorkflowProjectTargetV1} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import {
     addWorkflowTrigger,
@@ -11,40 +23,67 @@ import {
     updateWorkflowTrigger,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 
-import { formatTriggerSetSummary } from './formatTriggerSummary';
+import { formatTriggerSetSentence } from './formatTriggerSummary';
+import { EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, type WorkflowTriggerIncomplete } from './workflowTriggerStarts';
 import {
     EMPTY_WORKFLOW_TRIGGER_DRAFT,
     WorkflowTriggerSnapshotRestoreError,
     captureWorkflowTriggerSnapshot,
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
+    projectWorkflowTriggerEvents,
     restoreWorkflowTriggerSnapshot,
     saveWorkflowTriggerDraft,
+    type WorkflowTriggerKnownDefinitions,
     type WorkflowTriggerDraft,
     type WorkflowTriggerSnapshot,
     type WorkflowTriggerSnapshotIdentity,
     type WorkflowTriggerWriter,
 } from './workflowTriggerDraft';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
-import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
+import type { WorkflowActionCallerContext, WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
+
+/** A trigger Save that did not land: the words the save status shows, cause included. */
+export type WorkflowTriggerSaveFailure = Readonly<{ kind: 'failed'; message: string; code?: string; approval?: ActionApprovalRequestCreatedResult }>;
 
 export type WorkflowTriggerEditing = Readonly<{
     set: WorkflowTriggerSetV1 | null;
+    /** The authored set lifetime, also carried when a sentence opens the full editor. */
+    lifetimeSession: Readonly<{ sessionId: string }> | undefined;
     draft: WorkflowTriggerDraft;
+    readDraft: () => WorkflowTriggerDraft;
+    triggerEvents: readonly WorkflowTriggerEventDeclarationV1[] | undefined;
+    intendedTriggers: readonly WorkflowIntendedTriggerV1[] | undefined;
     setDraft: (next: WorkflowTriggerDraft) => void;
-    captureSnapshot: (draftOverride?: WorkflowTriggerDraft) => WorkflowTriggerSnapshot;
+    captureSnapshot: (draftOverride?: WorkflowTriggerDraft, loadedDefinition?: Readonly<{
+        triggerId: AutomationTriggerId;
+        revision: number;
+        trigger: AutomationTriggerDefinition;
+    }>) => WorkflowTriggerSnapshot;
     restoreSnapshot: (snapshot: WorkflowTriggerSnapshot) => WorkflowTriggerSnapshot | null;
     dirty: boolean;
+    /** Triggers on screen but not complete yet: the When card and the Sentence view show the same ones. */
+    incomplete: WorkflowTriggerIncomplete;
+    /** All authored When rows are configured; Save must not discard unfinished intent. */
+    complete: boolean;
+    updateIncomplete: (update: (current: WorkflowTriggerIncomplete) => WorkflowTriggerIncomplete) => void;
     status: 'loading' | 'ready' | 'failed';
     retry: () => void;
     /** The one summary the header chip and the section both show (04 §9.1). */
     summary: string;
     /**
+     * Whether the trigger a new row added (by its on-screen identity) is still one of this workflow's triggers:
+     * drafted, held incomplete, or saved and not removed. Undo takes it away; Redo and Save keep it.
+     */
+    hasTriggerRow: (clientId: string) => boolean;
+    /**
      * Writes the pending trigger delta after the definition was saved (03 §5.3 "Save ordering").
      * `failed` keeps exactly the edits that were not applied.
      */
-    save: (workflow: string, isCurrent: () => boolean, caller?: WorkflowActionCallerContext) => Promise<'saved' | 'failed' | 'stale'>;
+    /** A failed Save says why (F11): its message names the cause through the workflow problem owner. */
+    save: (workflow: string, isCurrent: () => boolean, caller?: WorkflowActionCallerContext, operation?: WorkflowActionOperation, draft?: WorkflowTriggerDraft) => Promise<'saved' | 'stale' | WorkflowTriggerSaveFailure>;
 }>;
 
 /**
@@ -58,11 +97,12 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     sourceKey: string;
     /** The editor's Where, which seeds the set's one machine when its first trigger is added. */
     projectTarget: WorkflowProjectTargetV1 | null;
+    lifetimeSession?: Parameters<typeof saveWorkflowTriggerDraft>[0]['lifetimeSession'];
+    /** A new habit authored from a Session may deliberately target all Sessions. */
+    sessionIntake?: Readonly<{ subject: Readonly<{ sessionId: string }> }>;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    initialIncomplete?: WorkflowTriggerIncomplete;
 }>): WorkflowTriggerEditing {
-    const request = React.useMemo(() => params.definitionId === null ? null : { workflow: params.definitionId }, [params.definitionId]);
-    const { sets, status, retry, acknowledge } = useWorkflowTriggerSets(request, params.accountLifetime);
-    const listedSet = params.definitionId === null ? null : sets[0] ?? null;
     const activeScope = useActiveServerAccountScope();
     const scope = params.accountLifetime === undefined ? activeScope : params.accountLifetime?.scope ?? null;
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
@@ -71,21 +111,54 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     identityRef.current = identity;
     // The first trigger write can finish before the newly created definition id reaches these props.
     const acknowledgedSetRef = React.useRef<Readonly<{ identity: object; set: WorkflowTriggerSetV1 | null }>>({ identity, set: null });
+    const acceptedSet = acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : null;
+    const lifetimeSessionId = acceptedSet ? acceptedSet.scopeSessionId ?? undefined : params.lifetimeSession?.sessionId;
+    const request = React.useMemo(() => params.definitionId === null ? null : lifetimeSessionId === undefined
+        ? { workflow: params.definitionId } : { lifetimeSession: { sessionId: lifetimeSessionId } },
+    [params.definitionId, lifetimeSessionId]);
+    const { sets, status, retry, acknowledge } = useWorkflowTriggerSets(request, params.accountLifetime);
+    // A Session-lifetime page can contain other workflows and Account destinations,
+    // so select this workflow within the admitted lifetime when one was supplied.
+    const workflowQueryKey = params.definitionId === null ? null : workflowTriggerQueryKey({ workflow: params.definitionId });
+    const listedSet = workflowQueryKey === null ? null : lifetimeSessionId === undefined ? sets[0] ?? null
+        : sets.find(candidate => candidate.scopeSessionId === lifetimeSessionId
+            && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
     const set = params.definitionId === null && acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : listedSet;
     const pendingSave = React.useRef<Readonly<{ identity: object; draft: WorkflowTriggerDraft }> | null>(null);
     const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT }));
     const draft = state.identity === identity ? state.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT;
+    // Existing sets keep their admitted lifetime. A new all-Session habit belongs to the Account,
+    // while a Session/project/Machine watch retains the originating Session's lifetime.
+    const lifetimeSession = set ? set.scopeSessionId ? { sessionId: set.scopeSessionId } : undefined
+        : params.sessionIntake && projectWorkflowTriggerRows(null, draft).some(row => row.trigger.kind === 'sessionLifecycle'
+            && !('triggerDefinitionEnvelope' in row.trigger) && row.trigger.subject === undefined)
+            ? undefined : params.lifetimeSession ?? (params.sessionIntake ? { sessionId: params.sessionIntake.subject.sessionId } : undefined);
+    const initialIncomplete = params.initialIncomplete ?? EMPTY_WORKFLOW_TRIGGER_INCOMPLETE;
+    const [incompleteState, setIncompleteState] = React.useState(() => ({ identity, value: initialIncomplete }));
+    const incomplete = incompleteState.identity === identity ? incompleteState.value : initialIncomplete;
+    const updateIncomplete = React.useCallback((update: (current: WorkflowTriggerIncomplete) => WorkflowTriggerIncomplete) => {
+        if (identityRef.current !== identity) return;
+        setIncompleteState((current) => ({ identity, value: update(current.identity === identity ? current.value : initialIncomplete) }));
+    }, [identity, initialIncomplete]);
+    const eventProjection = React.useMemo(() => params.definitionId !== null && status !== 'ready'
+        ? undefined : projectWorkflowTriggerEvents(set, draft), [params.definitionId, status, set, draft]);
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const stateRef = React.useRef({ identity, set, draft, projectTarget: params.projectTarget, lifetimeSession });
+    stateRef.current = { identity, set, draft, projectTarget: params.projectTarget, lifetimeSession };
     const setDraft = React.useCallback((next: WorkflowTriggerDraft) => {
-        if (identityRef.current === identity) setState({ identity, draft: next });
+        if (identityRef.current !== identity) return;
+        stateRef.current = { ...stateRef.current, draft: next };
+        setState({ identity, draft: next });
     }, [identity]);
-    const stateRef = React.useRef({ identity, set, draft, projectTarget: params.projectTarget });
-    stateRef.current = { identity, set, draft, projectTarget: params.projectTarget };
-    const rowIdentities = React.useMemo(() => ({
-        clients: new Map<string, WorkflowTriggerSnapshotIdentity>(),
-        saved: new Map<AutomationTriggerId, WorkflowTriggerSnapshotIdentity>(),
-    }), [identity]);
+    const rowIdentities = React.useMemo(() => {
+        const knownDefinitions: WorkflowTriggerKnownDefinitions = new Map();
+        return {
+            clients: new Map<string, WorkflowTriggerSnapshotIdentity>(),
+            saved: new Map<AutomationTriggerId, WorkflowTriggerSnapshotIdentity>(),
+            knownDefinitions,
+        };
+    }, [identity]);
     const identify = React.useCallback((clientId: string, triggerId?: AutomationTriggerId) => {
         const existing = (triggerId ? rowIdentities.saved.get(triggerId) : undefined) ?? rowIdentities.clients.get(clientId);
         if (existing) return existing;
@@ -94,10 +167,15 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         if (triggerId) rowIdentities.saved.set(triggerId, row);
         return row;
     }, [rowIdentities]);
-    const captureSnapshot = React.useCallback((draftOverride?: WorkflowTriggerDraft) => {
+    const captureSnapshot = React.useCallback<WorkflowTriggerEditing['captureSnapshot']>((draftOverride, loadedDefinition) => {
         const latest = stateRef.current;
-        return captureWorkflowTriggerSnapshot(latest.set, draftOverride ?? latest.draft, identify);
-    }, [identify]);
+        if (loadedDefinition && identityRef.current === identity && latest.set?.triggers.some((row) =>
+            row.id === loadedDefinition.triggerId && row.revision === loadedDefinition.revision)) {
+            rowIdentities.knownDefinitions = new Map(rowIdentities.knownDefinitions).set(loadedDefinition.triggerId, loadedDefinition);
+        }
+        return captureWorkflowTriggerSnapshot(latest.set, draftOverride ?? latest.draft, identify, rowIdentities.knownDefinitions);
+    }, [identity, identify, rowIdentities]);
+    const readDraft = React.useCallback(() => stateRef.current.draft, []);
     const restoreSnapshot = React.useCallback((snapshot: WorkflowTriggerSnapshot) => {
         if (identityRef.current !== identity) return null;
         const pending = pendingSave.current;
@@ -106,17 +184,18 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             throw new WorkflowTriggerSnapshotRestoreError();
         }
         const latest = stateRef.current;
-        const restored = restoreWorkflowTriggerSnapshot(latest.set, snapshot);
+        const restored = restoreWorkflowTriggerSnapshot(latest.set, snapshot, rowIdentities.knownDefinitions);
         setDraft(restored);
         // A decoded Action snapshot must retain the same row identities as native
         // history, so Save acknowledgements bind its later Undo/Redo to saved rows.
-        return captureWorkflowTriggerSnapshot(latest.set, restored, identify);
-    }, [identity, identify, setDraft]);
+        return captureWorkflowTriggerSnapshot(latest.set, restored, identify, rowIdentities.knownDefinitions);
+    }, [identity, identify, rowIdentities, setDraft]);
     const identitiesRef = React.useRef({ rowIdentities, identify });
     identitiesRef.current = { rowIdentities, identify };
 
-    const save = React.useCallback<WorkflowTriggerEditing['save']>(async (workflow, isCurrent, caller) => {
-        const captured = stateRef.current;
+    const save = React.useCallback<WorkflowTriggerEditing['save']>(async (workflow, isCurrent, caller, operation, draft) => {
+        const state = stateRef.current;
+        const captured = draft === undefined ? state : { ...state, draft };
         const capturedIdentities = identitiesRef.current;
         const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeCurrentness() : params.accountLifetime;
         const current = () => mounted.current && identityRef.current === captured.identity && lifetime?.isCurrent() === true && isCurrent();
@@ -127,7 +206,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         pendingSave.current = pending;
         // Bind this invocation's admitted caller to the existing trigger writer.
         // Parent approval/confirmation is absent; each child Action owns its policy.
-        const options = { ...(caller === undefined ? {} : { context: caller, signal: caller.signal }),
+        const options = { ...(caller === undefined ? {} : { context: caller, signal: caller.signal }), ...operation,
             ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }) };
         const writer: WorkflowTriggerWriter = {
             add: (request) => addWorkflowTrigger(request, options),
@@ -137,11 +216,12 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const outcome = await saveWorkflowTriggerDraft({
             workflow,
             project: captured.projectTarget,
+            ...(captured.lifetimeSession === undefined ? {} : { lifetimeSession: captured.lifetimeSession }),
             set: captured.set,
             draft: captured.draft,
             writer,
             isCurrent: current,
-            onAcknowledged: (edit, triggerId, acknowledgedSet) => {
+            onAcknowledged: (edit, triggerId, acknowledgedSet, postWriteFailure) => {
                 if (!current()) return;
                 if (acknowledgedSet !== null) acknowledge(acknowledgedSet);
                 const beforeSet = previousSet;
@@ -153,23 +233,76 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     row.triggerId = triggerId;
                     capturedIdentities.rowIdentities.saved.set(triggerId, row);
                 }
-                setState((latest) => latest.identity === captured.identity
-                    ? { ...latest, draft: restoreWorkflowTriggerSnapshot(acknowledgedSet,
-                        captureWorkflowTriggerSnapshot(beforeSet, latest.draft, capturedIdentities.identify)) }
-                    : latest);
+                const beforeDefinitions = capturedIdentities.rowIdentities.knownDefinitions;
+                let acknowledgedDefinitions = beforeDefinitions;
+                const savedId = edit.kind === 'add' ? triggerId : edit.kind === 'update' || edit.kind === 'remove' ? edit.triggerId : undefined;
+                const previousDefinition = savedId ? beforeDefinitions.get(savedId) : undefined;
+                const previousRow = beforeSet?.triggers.find((row) => row.id === savedId);
+                const retainedDefinition = previousDefinition?.revision === previousRow?.revision ? previousDefinition?.trigger : undefined;
+                const acceptedTrigger = edit.kind === 'add' || edit.kind === 'update'
+                    ? edit.trigger ?? retainedDefinition : undefined;
+                const savedRow = acknowledgedSet?.triggers.find((row) => row.id === savedId);
+                if (savedId && savedRow && acceptedTrigger?.kind === 'pluginEvent') {
+                    acknowledgedDefinitions = new Map(beforeDefinitions).set(savedId, { revision: savedRow.revision, trigger: acceptedTrigger });
+                } else if (savedId && !savedRow && beforeDefinitions.has(savedId)) {
+                    const remaining = new Map(beforeDefinitions);
+                    remaining.delete(savedId);
+                    acknowledgedDefinitions = remaining;
+                }
+                // Public Event rows omit their private definition. The admitted input is
+                // the comparison baseline; retain the prior one for pending history rebases.
+                capturedIdentities.rowIdentities.knownDefinitions = acknowledgedDefinitions;
+                setState((latest) => {
+                    if (latest.identity !== captured.identity) return latest;
+                    const snapshot = captureWorkflowTriggerSnapshot(beforeSet, latest.draft, capturedIdentities.identify, beforeDefinitions);
+                    const inputs = edit.kind === 'setContext' && edit.context.inputs !== undefined
+                        && sameStrictJsonValue(snapshot.inputs, captured.draft.context?.inputs)
+                        ? edit.context.inputs : snapshot.inputs;
+                    return { ...latest, draft: restoreWorkflowTriggerSnapshot(acknowledgedSet,
+                        { ...snapshot, inputs }, acknowledgedDefinitions) };
+                });
+                if (postWriteFailure) {
+                    const failure = WorkflowActionFailureV1Schema.safeParse(postWriteFailure).data;
+                    const workflowError = new WorkflowActionError({
+                        message: postWriteFailure.error,
+                        rawCode: postWriteFailure.errorCode,
+                        rawDetails: postWriteFailure.details,
+                        ...(failure ? { failure } : {}),
+                    });
+                    publishPresentationNotice({
+                        key: `workflow-trigger-follow-up:${acknowledgedSet?.automationId ?? workflow}:${acknowledgedSet?.revision ?? ''}`,
+                        severity: 'warning',
+                        message: resolveActionExecutionErrorMessage(postWriteFailure, formatWorkflowProblemMessage(workflowError), { closedCodesOnly: true }),
+                    });
+                }
             },
         }).finally(() => { if (pendingSave.current === pending) pendingSave.current = null; });
         if (!current()) return 'stale';
+        if (outcome.kind === 'failed' && outcome.error instanceof WorkflowActionError && outcome.error.approval) {
+            return { kind: 'failed', approval: outcome.error.approval, message: t('workflows.run.approvalWantedBody') };
+        }
+        if (outcome.kind === 'failed') return { kind: 'failed',
+            ...(outcome.error instanceof WorkflowActionError && outcome.error.code !== null ? { code: outcome.error.code } : {}),
+            message: t('workflows.triggers.editor.partialSaveBecause',
+            { cause: formatWorkflowProblemMessage(outcome.error) }) };
         return outcome.kind;
     }, [params.accountLifetime, acknowledge]);
 
     const summary = React.useMemo(
         () => {
             const rows = projectWorkflowTriggerRows(set, draft);
-            return rows.length > 0 || status === 'ready' ? formatTriggerSetSummary(rows.map((row) => row.trigger))
+            return rows.length > 0 || status === 'ready' ? formatTriggerSetSentence(rows.map((row) => row.trigger))
                 : status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading');
         },
         [draft, set, status],
     );
-    return { set, draft, setDraft, captureSnapshot, restoreSnapshot, status, retry, dirty: isWorkflowTriggerDraftDirty(draft), summary, save };
+    const hasTriggerRow = React.useCallback((clientId: string) => {
+        if (draft.adds.some((add) => add.clientId === clientId) || incomplete.pending.some((row) => row.clientId === clientId)) return true;
+        const triggerId = rowIdentities.clients.get(clientId)?.triggerId;
+        return triggerId !== undefined && !draft.removes.includes(triggerId) && (set?.triggers.some((row) => row.id === triggerId) ?? false);
+    }, [draft, incomplete, set, rowIdentities]);
+    const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
+    return { set, lifetimeSession, draft, readDraft, triggerEvents: eventProjection?.triggerEvents, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, status, retry,
+        dirty: !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
+        updateIncomplete, summary, hasTriggerRow, save };
 }

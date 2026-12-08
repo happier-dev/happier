@@ -1,4 +1,4 @@
-import { resolveModelPackManifestUrl as resolveSharedModelPackManifestUrl } from '@happier-dev/voice-modelpacks';
+import { resolveModelPackManifestUrl as resolveSharedModelPackManifestUrl } from '@happier-dev/model-packs';
 
 const EXPO_PUBLIC_HAPPIER_MODEL_PACK_MANIFESTS = 'EXPO_PUBLIC_HAPPIER_MODEL_PACK_MANIFESTS';
 

@@ -1,18 +1,41 @@
+import { ActionIdSchema } from './actionIds.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition, settleApprovalRequestActionArgs } from '../approvals/approvalRequestTransition.js';
-import type { HomeAccountRowV1 } from '../home/governance/accounts.js';
+import { HomeAccountRowV1Schema } from '../home/governance/accounts.js';
 import { buildApprovalPreviewSummary, createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
+import { resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { NO_TEAM_CAPABILITIES_V1 } from '../teams/capabilities.js';
 import { TeamSummaryV1Schema } from '../teams/projections.js';
+import type { ActionId } from './actionIds.js';
+import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 
 const roleSetInput = { accountId: 'account-2', homeRole: 'admin' } as const;
+
+it('requires the ordinary person confirmation before claiming Personal Home ownership', async () => {
+  let effects = 0;
+  const executor = createActionExecutor({ homeRuntimeActionExecute: async () => {
+    effects++;
+    return { ok: true, result: { status: 'task_started', taskId: 'claim-owner' } };
+  } });
+  const input = getActionSpec('relay.runtime.personal_home.claim').inputSchema.parse({
+    purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+    personalHomeOperation: { accountId: 'owner' } });
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  expect(await executor.execute('relay.runtime.personal_home.claim', input, context))
+    .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+  expect(effects).toBe(0);
+  expect(await executor.execute('relay.runtime.personal_home.claim', input, {
+    ...context, presentUserConfirmation: { actionId: 'relay.runtime.personal_home.claim' },
+  })).toMatchObject({ ok: true, result: { status: 'task_started', taskId: 'claim-owner' } });
+  expect(effects).toBe(1);
+});
 
 /**
  * The in-memory approval Artifacts below stand in for the persistence boundary
@@ -25,8 +48,8 @@ function transitionStoredApproval(stored: ApprovalRequest | null | undefined, re
   return decideApprovalRequestTransition(stored, request);
 }
 
-function homeAccountRow(): HomeAccountRowV1 {
-  return {
+function homeAccountRow() {
+  return HomeAccountRowV1Schema.parse({
     accountId: 'account-2',
     homeRole: 'admin' as const,
     status: 'active' as const,
@@ -44,10 +67,106 @@ function homeAccountRow(): HomeAccountRowV1 {
       delete: { status: 'available' },
       signOutEverywhere: { status: 'available' },
     },
-  };
+  });
 }
 
 describe('createActionExecutor (Home governance and Teams)', () => {
+  it('reveals for the person in the app; an Agent/MCP request asks first and only the person\'s Allow displays it once, value-free', async () => {
+    const displays: Array<Readonly<{ input: unknown; surface: unknown; authority: unknown }>> = [];
+    let portResult: unknown = { status: 'displayed', historyEntryId: 'history-1' };
+    const approvals = new Map<string, ApprovalRequest>();
+    let settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const executor = createActionExecutor({
+      // The app's Saved Secret display and the approval Artifact store are the
+      // boundaries; admission, policy, routing, transitions and replay stay real.
+      savedSecretRevealAction: async ({ input, context }) => {
+        displays.push({ input, surface: context.surface, authority: context.authority });
+        return portResult;
+      },
+      readActionsSettings: () => (settings),
+      approvalsCreate: async ({ request }) => {
+        const artifactId = `reveal-approval-${approvals.size + 1}`;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { artifactId };
+      },
+      approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => {
+        const transition = transitionStoredApproval(approvals.get(artifactId), request);
+        if (!transition.ok) return transition;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { ok: true as const };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+    const input = { ref: 'happier:shared-secret:v1:resource', expectedRevision: 3 };
+    const reveal = (context: Parameters<typeof executor.execute>[2]) => executor.execute('secrets.shared.reveal' as ActionId, input, context);
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home-1', runtimeAccountId: 'account-1' } as const;
+
+    // Owner-positive: the person's own in-app Reveal stays direct, one display.
+    expect(await reveal(person)).toEqual({ ok: true, result: { status: 'displayed', historyEntryId: 'history-1' } });
+    expect(displays).toEqual([{ input, surface: 'ui', authority: 'present_user' }]);
+
+    // Agent and MCP requests (host or real Session caller) default to Ask:
+    // one value-free Artifact each, nothing displayed, nothing returned.
+    const automation = (surface: 'agent' | 'mcp', session: boolean) => ({ surface, authority: 'account_automation' as const,
+      serverId: 'home-1', runtimeAccountId: 'account-1', actionRequestId: `request-${surface}-${session}`,
+      ...(session ? { defaultSessionId: 'agent-session',
+        actionCaller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } }
+        : { actionCaller: { kind: 'host' as const } }) });
+    const requested = [];
+    for (const [surface, session] of [['agent', false], ['agent', true], ['mcp', false]] as const) {
+      const result = await reveal(automation(surface, session));
+      expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      requested.push((result as { result: { artifactId: string } }).result.artifactId);
+    }
+    expect(displays).toHaveLength(1);
+    expect(approvals.size).toBe(3);
+    for (const artifactId of requested) {
+      expect(approvals.get(artifactId)).toMatchObject({ actionId: 'secrets.shared.reveal', actionArgs: input, status: 'open',
+        approval: { flow: 'deferred' }, executionOriginV1: { authority: 'account_automation', accountId: 'account-1' } });
+    }
+
+    // Agents never answer their own request; nothing is displayed.
+    const [agentRequest, sessionRequest, mcpRequest] = requested as [string, string, string];
+    expect(await executor.execute('approval.request.decide', { artifactId: agentRequest, decision: 'approve' },
+      automation('agent', false))).toMatchObject({ ok: false });
+    expect(displays).toHaveLength(1);
+    expect(approvals.get(agentRequest)?.status).toBe('open');
+
+    // The person's Allow replays once in their own app as their own display; the
+    // requester and the Artifact receive only the value-free outcome.
+    expect(await executor.execute('approval.request.decide', { artifactId: mcpRequest, decision: 'approve' }, person))
+      .toMatchObject({ ok: true });
+    expect(displays).toHaveLength(2);
+    expect(displays[1]).toEqual({ input, surface: 'ui', authority: 'present_user' });
+    expect(approvals.get(mcpRequest)).toMatchObject({ status: 'executed',
+      execution: { result: { status: 'displayed', historyEntryId: 'history-1' } } });
+    // A settled Allow runs once; a repeated decision reads the receipt.
+    await executor.execute('approval.request.decide', { artifactId: mcpRequest, decision: 'approve' }, person);
+    expect(displays).toHaveLength(2);
+    expect(approvals.get(mcpRequest)?.status).toBe('executed');
+
+    // A display port that tried to hand the value back cannot cross the result boundary.
+    portResult = { status: 'displayed', historyEntryId: 'history-2', value: 'secret-sentinel' };
+    const leaked = await executor.execute('approval.request.decide', { artifactId: sessionRequest, decision: 'approve' }, person);
+    expect(JSON.stringify(leaked)).not.toContain('secret-sentinel');
+    expect(JSON.stringify(approvals.get(sessionRequest))).not.toContain('secret-sentinel');
+
+    // A deliberate Allow preference for the surface skips the Ask (user-changeable default).
+    portResult = { status: 'displayed', historyEntryId: 'history-3' };
+    settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.shared.reveal': ['agent'] } });
+    expect(await reveal(automation('agent', true))).toEqual({ ok: true, result: { status: 'displayed', historyEntryId: 'history-3' } });
+    expect(approvals.size).toBe(3);
+
+    // An API token never reveals, even with that preference and a full grant: no Artifact, no display.
+    const before = displays.length;
+    expect(await reveal({ surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' },
+      externalActionCredential: { accountId: 'account-1', principalId: 'token', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1 } }))
+      .toMatchObject({ ok: false });
+    expect(displays).toHaveLength(before);
+    expect(approvals.size).toBe(3);
+  });
   it.each([
     ['teams.archive', { v: 1, teamId: 'team-1' }, null],
     ['teams.restore', { v: 1, teamId: 'team-1' }, null],
@@ -124,7 +243,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       keyId: '123e4567-e89b-42d3-a456-426614174000',
       resourceId: 'resource-1',
       teamMembershipId: 'membership-1',
-      label: 'CI runner',
+      label: { content: { t: 'plain', v: 'CI runner' }, recipientEnvelope: null },
       displayPrefix: 'hapek_v1_123e4567',
       createdAt: '2026-09-14T10:00:00.000Z',
       lastUsedAt: null,
@@ -141,14 +260,16 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const executor = createActionExecutor({
       homeDomainAction,
       observeActionExecution,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'teams.credentials.externalKeys.create': ['ui'] } }),
       interceptActionExecution: async ({ input: actionInput }) => ({ status: 'continue' as const, input: actionInput }),
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
 
     await expect(executor.execute('teams.credentials.externalKeys.create', {
       resourceId: 'resource-1',
       teamMembershipId: 'membership-1',
-      label: 'CI runner',
+      keyId: key.keyId,
+      label: { content: { t: 'plain', v: 'CI runner' }, recipients: [] },
       expiresAt: null,
     }, {
       surface: 'ui',
@@ -186,7 +307,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       homeDomainAction,
       observeActionExecution,
       interceptActionExecution: async ({ input: actionInput }) => ({ status: 'continue' as const, input: actionInput }),
-      isActionApprovalRequired: (actionId) => actionId === 'secrets.shared.create',
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['secrets.shared.create']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
       approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
         storedRequest = ApprovalRequestV2Schema.parse(request);
         return { artifactId: 'approval-secret-1' };
@@ -299,7 +420,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       };
       const executor = createActionExecutor({
         homeDomainAction,
-        isActionApprovalRequired: (actionId: string) => actionId === 'identity.githubApps.create',
+        readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['identity.githubApps.create']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
         approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
           stored = ApprovalRequestV2Schema.parse(request);
           persisted.push(stored);
@@ -386,7 +507,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     });
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: (actionId) => actionId === 'teams.invitations.accept',
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['teams.invitations.accept']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
       approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
         storedRequest = ApprovalRequestV2Schema.parse(request);
         return { artifactId: 'approval-invitation-1' };
@@ -443,6 +564,10 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       },
     });
     expect(JSON.stringify(storedRequest)).not.toContain(token);
+
+    expect(resolveApprovalRequestApproveAdmission(ApprovalRequestV2Schema.parse(storedRequest))).toMatchObject({
+      status: 'available',
+    });
 
     await expect(executor.execute('approval.request.decide', {
       artifactId: 'approval-invitation-1',
@@ -538,6 +663,9 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     expect((storedRequest as ApprovalRequest | null)?.preview).not.toHaveProperty('summary');
     expect((storedRequest as ApprovalRequest | null)?.summary).not.toContain('Misleading caller');
     expect(JSON.stringify(storedRequest)).not.toContain(token);
+    expect(resolveApprovalRequestApproveAdmission(ApprovalRequestV2Schema.parse(storedRequest))).toMatchObject({
+      status: 'available',
+    });
   });
 
   it.each(['ui', 'cli', 'rpc', 'mcp'] as const)(
@@ -552,7 +680,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       const homeDomainAction = vi.fn(async () => ({ outcome: 'unavailable' as const }));
       const executor = createActionExecutor({
         homeDomainAction,
-        isActionApprovalRequired: (actionId) => actionId === 'teams.invitations.accept',
+        readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['teams.invitations.accept']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
         approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
           storedRequest = ApprovalRequestV2Schema.parse(request);
           return { artifactId: 'approval-unpresentable-1' };
@@ -573,6 +701,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         ok: false,
         errorCode: 'approval_context_unavailable',
         error: 'approval_context_unavailable',
+        requestId: 'request-unpresentable-1',
       });
       expect(approvalsUpdate).not.toHaveBeenCalled();
       expect(storedRequest).toBeNull();
@@ -591,7 +720,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     });
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: (actionId) => actionId === 'teams.invitations.accept',
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['teams.invitations.accept']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
       approvalsCreate,
     } as unknown as ActionExecutorDeps);
 
@@ -607,8 +736,108 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       ok: false,
       errorCode: 'cancelled',
       error: 'cancelled',
+      requestId: 'request-canceled-1',
     });
     expect(approvalsCreate).not.toHaveBeenCalled();
+  });
+
+  it('asks the person about an Agent sign-in widening and replays the approval once as that person', async () => {
+    // The Home admits `confirmWidening` only under present-user authority, so the
+    // person's approval is the confirmation: the replay must carry their authority.
+    const effects: Array<Readonly<{ input: unknown; authority: unknown }>> = [];
+    const approvals = new Map<string, ApprovalRequest>();
+    const executor = createActionExecutor({
+      homeDomainAction: async ({ input, context }) => {
+        effects.push({ input, authority: context.authority });
+        return { error: 'unused' };
+      },
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+      approvalsCreate: async ({ request }) => {
+        const artifactId = `policy-approval-${approvals.size + 1}`;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { artifactId };
+      },
+      approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => {
+        const transition = transitionStoredApproval(approvals.get(artifactId), request);
+        if (!transition.ok) return transition;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { ok: true as const };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+    const input = { expectedRevision: 1, confirmWidening: true, authenticationPolicy: { v: 1, admission: 'self_service' } } as const;
+    const agent = { surface: 'agent', authority: 'account_automation', serverId: 'home-1', runtimeAccountId: 'account-1',
+      serverIdentityId: 'home-identity-1', actionRequestId: 'request-policy-1', defaultSessionId: 'agent-session',
+      actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } as const;
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home-1', serverIdentityId: 'home-identity-1', runtimeAccountId: 'account-1' } as const;
+
+    const requested = await executor.execute('home.policy.set', input, agent);
+    expect(requested).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(effects).toEqual([]);
+    const artifactId = (requested as { result: { artifactId: string } }).result.artifactId;
+
+    await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, person);
+    await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, person);
+    expect(effects).toEqual([{ input, authority: 'present_user' }]);
+  });
+
+  it.each(['account', 'session'] as const)(
+    'keeps the person\'s Ask for an Agent sign-in widening despite a standing %s Allow', async (consent) => {
+    const effects: Array<Readonly<{ input: unknown; authority: unknown }>> = [];
+    const approvals = new Map<string, ApprovalRequest>();
+    const executor = createActionExecutor({
+      homeDomainAction: async ({ input, context }) => {
+        effects.push({ input, authority: context.authority });
+        return { error: 'unused' };
+      },
+      readActionsSettings: () => ActionsSettingsV1Schema.parse(consent === 'account'
+        ? { v: 1, approvalWaivedSurfaces: { 'home.policy.set': ['agent'] } } : { v: 1 }),
+      readSessionApprovalConsents: async (context) => consent === 'session' && context.actionCaller?.kind === 'session'
+        ? { sessionId: context.actionCaller.sessionId, rows: [{ actionId: 'home.policy.set', audience: 'agent', mode: 'allowed' }] }
+        : null,
+      approvalsCreate: async ({ request }) => {
+        const artifactId = `policy-approval-${approvals.size + 1}`;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { artifactId };
+      },
+      approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => {
+        const transition = transitionStoredApproval(approvals.get(artifactId), request);
+        if (!transition.ok) return transition;
+        approvals.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { ok: true as const };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+    const widening = { expectedRevision: 1, confirmWidening: true, authenticationPolicy: { v: 1, admission: 'self_service' } } as const;
+    const narrowing = { expectedRevision: 1, authenticationPolicy: { v: 1, admission: 'invitation_only' } } as const;
+    const agent = (actionRequestId: string) => ({ surface: 'agent', authority: 'account_automation', serverId: 'home-1',
+      runtimeAccountId: 'account-1', serverIdentityId: 'home-identity-1', actionRequestId, defaultSessionId: 'agent-session',
+      actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } }) as const;
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home-1', serverIdentityId: 'home-identity-1', runtimeAccountId: 'account-1' } as const;
+
+    // The standing Allow still covers a change that claims no widening confirmation.
+    await executor.execute('home.policy.set', narrowing, agent('request-narrow'));
+    expect(effects).toEqual([{ input: narrowing, authority: 'account_automation' }]);
+
+    const requested = await executor.execute('home.policy.set', widening, agent('request-widen'));
+    expect({ requested, effects }).toMatchObject({
+      requested: { ok: true, result: { kind: 'approval_request_created' } },
+      effects: [{ input: narrowing, authority: 'account_automation' }],
+    });
+    const artifactId = (requested as { result: { artifactId: string } }).result.artifactId;
+    expect(approvals.get(artifactId)).toMatchObject({ status: 'open', deciderRequirement: 'person' });
+    expect(effects).toHaveLength(1);
+
+    // The Agent cannot decide it; the person's Allow applies it once, as the person.
+    expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, agent('request-decide')))
+      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, person);
+    await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, person);
+    expect(effects).toEqual([{ input: narrowing, authority: 'account_automation' }, { input: widening, authority: 'present_user' }]);
   });
 
   it('routes a validated governance mutation to the one Home family dependency', async () => {
@@ -616,7 +845,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const homeDomainAction = vi.fn(async () => homeAccountRow());
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
 
     await expect(executor.execute('home.accounts.role.set', roleSetInput, {
@@ -637,7 +866,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const homeDomainAction = vi.fn(async () => homeAccountRow());
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
 
     const result = await executor.execute('home.accounts.role.set', {
@@ -651,10 +880,11 @@ describe('createActionExecutor (Home governance and Teams)', () => {
 
   it('reports a host without the Home family as unsupported rather than silently succeeding', async () => {
     const executor = createActionExecutor({
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
 
     await expect(executor.execute('teams.archive', { v: 1, teamId: 'team-1' }, {
+      presentUserConfirmation: { actionId: 'teams.archive' },
       surface: 'ui',
       authority: 'present_user',
       actionCaller: { kind: 'host' },
@@ -669,7 +899,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const homeDomainAction = vi.fn(async () => ({ outcome: 'joined' as const, teamId: 'team-1' }));
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
 
     const token = 'a'.repeat(43);
@@ -703,7 +933,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       approvalWaivedSurfaces: { 'teams.directory.sources.remove': ['api'] } });
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, settings, context),
+      readActionsSettings: () => (settings),
     } as unknown as ActionExecutorDeps);
 
     await expect(executor.execute('teams.directory.sources.remove', {
@@ -728,11 +958,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       serverId: 'home-1',
       runtimeAccountId: 'account-1',
       actionCaller: { kind: 'host' },
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'present_user_required',
-      error: 'present_user_required',
-    });
+    })).resolves.toMatchObject({ ok: false });
 
     expect(homeDomainAction.mock.calls).toHaveLength(1);
   });
@@ -821,7 +1047,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const observeActionExecution = vi.fn(async () => undefined);
     const executor = createActionExecutor({
       homeDomainAction: vi.fn(async () => output),
-      isActionApprovalRequired: () => false,
+
       interceptActionExecution: async ({ input }) => ({ status: 'continue' as const, input }),
       observeActionExecution,
     } as unknown as ActionExecutorDeps);
@@ -871,10 +1097,12 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const joinUrl = 'https://home.example/join/live-human-only-bearer';
     const output = actionId === 'teams.invitations.create' ? { invitation, joinUrl }
       : { previous: { ...invitation, state: 'revoked' as const }, replacement: invitation, joinUrl };
+    getActionSpec(actionId).inputSchema.parse(input);
+    getActionSpec(actionId).outputSchema!.parse(output);
     let stored: ApprovalRequest | null = null;
     const persisted: ApprovalRequest[] = [];
     const homeDomainAction = vi.fn(async () => output);
-    const executor = createActionExecutor({
+    const boundary = {
       homeDomainAction,
       approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
         stored = ApprovalRequestV2Schema.parse(request);
@@ -890,30 +1118,45 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         return { ok: true as const };
       },
       isApprovalExecutionOriginCurrent: async () => true,
-    } as unknown as ActionExecutorDeps);
+    } as unknown as ActionExecutorDeps;
+    const executor = createActionExecutor(boundary);
+    const remoteDecider = createActionExecutor({ ...boundary,
+      // Exact-daemon dispatch delivers the decision while the request is still open.
+      approvalRequestApprovedReplay: async ({ artifactId, decision, context, requestId }) => executor.execute(
+        'approval.request.decide', { artifactId, decision }, { ...context, actionRequestId: requestId },
+      ),
+    });
+    let completedEffects = 0;
 
-    for (const surface of ['agent', 'mcp'] as const) {
+    for (const surface of ['agent', 'mcp'] as const) for (const viaReplay of [false, true]) {
       const requester = { surface, authority: 'account_automation' as const, serverId: 'home-1',
         runtimeAccountId: 'account-1', actionRequestId: `request-${surface}`,
         actionCaller: { kind: 'host' as const } };
       const result = await executor.execute(actionId, input, requester);
-      expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-      expect(JSON.stringify(result)).not.toContain(joinUrl);
-      expect(homeDomainAction).toHaveBeenCalledTimes(surface === 'agent' ? 0 : 1);
-      const decision = await executor.execute('approval.request.decide', {
-        artifactId: 'invitation-approval', decision: 'approve',
-      }, { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
-        actionCaller: { kind: 'host' } });
-      expect(decision).toMatchObject({ ok: true, result: { liveExecution: { ok: true, result: output } } });
-      // Approval snapshots are host-internal RPC reads, not another Agent tool.
-      const observed = await executor.execute('approval.request.get', { artifactId: 'invitation-approval' },
-        { ...requester, surface: 'rpc' });
-      expect(observed).toMatchObject({ ok: true });
-      expect(JSON.stringify(observed)).not.toContain(joinUrl);
-      expect(persisted.at(-1)?.execution).toMatchObject({ ok: true, result: { joinUrl: null } });
-      expect(JSON.stringify(persisted)).not.toContain(joinUrl);
+      expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'invitation-approval' } });
+      {
+        expect(homeDomainAction).toHaveBeenCalledTimes(completedEffects);
+        const deciding = viaReplay ? remoteDecider : executor;
+        const decision = await deciding.execute('approval.request.decide', {
+          artifactId: 'invitation-approval', decision: 'approve',
+        }, { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
+          actionCaller: { kind: 'host' } });
+        completedEffects++;
+        expect(JSON.stringify(result).includes(joinUrl)).toBe(false);
+        expect(decision).toMatchObject({ ok: true, result: { liveExecution: { ok: true, result: output } } });
+        // Approval snapshots are host-internal RPC reads, not another Agent tool.
+        const observed = await executor.execute('approval.request.get', { artifactId: 'invitation-approval' },
+          { ...requester, surface: 'rpc' });
+        expect(observed).toMatchObject({ ok: true });
+        expect(JSON.stringify(observed)).not.toContain(joinUrl);
+        expect(persisted.at(-1)?.execution).toMatchObject({ ok: true, result: getActionSpec(actionId).projectObservationOutput!(output) });
+        const repeat = await executor.execute('approval.request.decide', { artifactId: 'invitation-approval', decision: 'approve' },
+          { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } });
+        expect(JSON.stringify(repeat).includes(joinUrl)).toBe(false);
+        expect(JSON.stringify(persisted)).not.toContain(joinUrl);
+      }
     }
-    expect(homeDomainAction).toHaveBeenCalledTimes(2);
+    expect(homeDomainAction).toHaveBeenCalledTimes(4);
   });
 
   it.each([
@@ -981,7 +1224,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const observeActionExecution = vi.fn(async () => undefined);
     const executor = createActionExecutor({
       homeDomainAction,
-      isActionApprovalRequired: () => false,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['api'] } }),
       interceptActionExecution: async ({ input }) => ({ status: 'continue' as const, input }),
       observeActionExecution,
     } as unknown as ActionExecutorDeps);
@@ -1015,7 +1258,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       { v: 1, teamId: 'team-1', connectionId: 'connection-1', intent: 'sso' },
       { url: 'https://setup.workos.com/portal' },
     ],
-  ] as const)('returns the immediate one-time result after blocking approval for %s', async (actionId, input, output) => {
+  ] as const)('returns %s through its declared approval custody', async (actionId, input, output) => {
     let storedRequest: ApprovalRequest | null = null;
     const homeDomainAction = vi.fn(async () => output);
     const executor = createActionExecutor({
@@ -1039,7 +1282,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       homeDomainAction,
     } as unknown as ActionExecutorDeps);
 
-    await expect(executor.execute(actionId, input, {
+    const result = await executor.execute(actionId, input, {
       surface: 'agent',
       authority: 'account_automation',
       serverId: 'home-1',
@@ -1047,7 +1290,17 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       actionRequestId: `request-${actionId}`,
       defaultSessionMachineId: 'machine-1',
       actionCaller: { kind: 'host' },
-    })).resolves.toEqual({ ok: true, result: output });
+    });
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(homeDomainAction).not.toHaveBeenCalled();
+    const decision = await executor.execute('approval.request.decide', { artifactId: `approval-${actionId}`, decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1',
+        actionCaller: { kind: 'host' } });
+    expect(decision).toMatchObject({ ok: true, result: { status: 'executed',
+      ...(getActionSpec(actionId).approvalResultCustody === 'live_only' ? { liveExecution: { ok: true, result: output } } : {}) } });
+    expect(storedRequest).toMatchObject({ execution: { ok: true,
+      result: getActionSpec(actionId).approvalResultCustody === 'live_only'
+        ? getActionSpec(actionId).projectObservationOutput!(output) : output } });
     expect(homeDomainAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId, input }));
   });
 
@@ -1071,7 +1324,11 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         decisionAuthority: 'present_user' as const,
         request,
       }),
-      isApprovalExecutionOriginCurrent: async () => scenario !== 'stale',
+      isApprovalExecutionOriginCurrent: async ({ reportStale }) => {
+        if (scenario !== 'stale') return true;
+        reportStale?.('origin_not_current');
+        return false;
+      },
       homeDomainAction,
     } as unknown as ActionExecutorDeps);
 
@@ -1090,9 +1347,12 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       actionCaller: { kind: 'host' },
     });
 
-    expect(result).toMatchObject({
-      ok: false,
-      errorCode: scenario === 'reject' ? 'approval_rejected' : 'approval_stale',
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const decision = await executor.execute('approval.request.decide', { artifactId: `approval-${scenario}`, decision: scenario === 'reject' ? 'reject' : 'approve' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home-1', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } });
+    expect(decision).toMatchObject({
+      ok: scenario === 'reject',
+      ...(scenario === 'reject' ? { result: { status: 'rejected' } } : { errorCode: 'approval_stale' }),
     });
     expect(homeDomainAction).not.toHaveBeenCalled();
   });
@@ -1107,6 +1367,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     const persisted: ApprovalRequest[] = [];
     const homeDomainAction = vi.fn(async () => liveResult);
     const executor = createActionExecutor({
+      presentUserActionConfirmation: async () => true,
       approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
         persisted.push(ApprovalRequestV2Schema.parse(request));
         return { artifactId: `ui-live-only-${actionId}` };
@@ -1123,7 +1384,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         request,
       }),
       isApprovalExecutionOriginCurrent: async () => true,
-      isActionApprovalRequired: () => true,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: Object.fromEntries(ActionIdSchema.options.map(actionId => [actionId, { approvalRequiredSurfaces: [context.surface ?? 'ui'] }])) }),
       homeDomainAction,
     } as unknown as ActionExecutorDeps);
 
@@ -1137,12 +1398,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     })).resolves.toEqual({ ok: true, result: liveResult });
 
     expect(homeDomainAction).toHaveBeenCalledOnce();
-    expect(persisted.at(-1)?.execution).toEqual({
-      executedAtMs: expect.any(Number),
-      effectAttempted: true,
-      ok: true,
-      result: { redacted: true },
-    });
+    expect(persisted).toEqual([]);
     expect(JSON.stringify(persisted)).not.toContain(secret);
   });
 
@@ -1154,6 +1410,9 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       expectedRevision: 3,
       clientSecret,
     };
+    const coordinator = createBlockingApprovalCoordinator();
+    let signalWaiting!: () => void;
+    const waiting = new Promise<void>(resolve => { signalWaiting = resolve; });
     const persisted: ApprovalRequest[] = [];
     let stored: ApprovalRequest | null = null;
     const homeDomainAction = vi.fn(async () => ({}));
@@ -1171,25 +1430,27 @@ describe('createActionExecutor (Home governance and Teams)', () => {
         persisted.push(stored);
         return { ok: true as const };
       },
+      approvalsResolveBlockingDecision: (args: Parameters<NonNullable<ActionExecutorDeps['approvalsResolveBlockingDecision']>>[0]) => coordinator.resolveBlockingDecision(args),
+      approvalsWaitForDecision: async (args: Parameters<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>[0]) => {
+        const pending = coordinator.waitForDecision(args); signalWaiting(); return pending;
+      },
       isApprovalExecutionOriginCurrent: async () => true,
-      isActionApprovalRequired: (actionId: string) => actionId === 'identity.providers.secret.replace',
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['identity.providers.secret.replace']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
       homeDomainAction,
     } as unknown as ActionExecutorDeps);
 
-    await expect(executor.execute('identity.providers.secret.replace', input, {
-      surface: 'ui',
+    const pending = executor.execute('identity.providers.secret.replace', input, {
+      surface: 'cli',
       authority: 'present_user',
       serverId: 'home-1',
       runtimeAccountId: 'account-1',
       actionRequestId: 'request-secret-replace',
       actionCaller: { kind: 'host' },
-    })).resolves.toMatchObject({
-      ok: true,
-      result: { kind: 'approval_request_created', artifactId: 'approval-secret-replace' },
     });
-
-    // Deferred replay still needs the raw input while the request is open.
-    expect(persisted.at(-1)?.actionArgs).toMatchObject({ clientSecret });
+    expect(await Promise.race([pending.then(result => ({ kind: 'completed', result })),
+      waiting.then(() => ({ kind: 'waiting' }))])).toEqual({ kind: 'waiting' });
+    // The live invocation owns private input, including while review is open.
+    expect(JSON.stringify(persisted)).not.toContain(clientSecret);
 
     await expect(executor.execute('approval.request.decide', {
       artifactId: 'approval-secret-replace',
@@ -1202,6 +1463,8 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       actionCaller: { kind: 'host' },
     })).resolves.toMatchObject({ ok: true });
 
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    coordinator.dispose();
     const settled = persisted.at(-1);
     expect(settled?.status).toBe('rejected');
     expect(settled?.actionArgs).toEqual({

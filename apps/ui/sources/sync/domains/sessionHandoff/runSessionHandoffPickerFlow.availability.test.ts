@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { router } from 'expo-router';
 import { standardCleanup } from '@/dev/testkit';
@@ -8,7 +8,7 @@ import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionHandoffPickerResult } from '@/components/sessions/handoff/openSessionHandoffPicker';
-import { SessionHandoffPickerModalEntry } from '@/components/sessions/handoff/SessionHandoffPickerModalEntry';
+import { SessionHandoffPickerModal } from '@/components/sessions/handoff/SessionHandoffPickerModal';
 import { SessionHandoffProgressModal } from '@/components/sessions/handoff/SessionHandoffProgressModal';
 import { resolveSessionHandoffUiAvailability } from './resolveSessionHandoffUiAvailability';
 import { runSessionHandoffPickerFlow } from './runSessionHandoffPickerFlow';
@@ -35,7 +35,7 @@ const completed = (workspace: Readonly<{ kind: 'none' } | { kind: 'relationship'
 function pickerConfig() {
     const config = vi.mocked(Modal.show).mock.calls[0]?.[0];
     const props: unknown = config?.props;
-    if (!config || config.component !== SessionHandoffPickerModalEntry || !props || typeof props !== 'object'
+    if (!config || config.component !== SessionHandoffPickerModal || !props || typeof props !== 'object'
         || !('onResolve' in props) || typeof props.onResolve !== 'function') {
         throw new Error('Expected the real handoff picker at the native Modal boundary');
     }
@@ -67,15 +67,11 @@ describe('available session handoff entry', () => {
 
     it('surfaces the actual unavailability reason and takes no action without opening a picker or transferring', async () => {
         const execute = vi.fn(async (): Promise<ActionExecuteResult> => ({ ok: false, errorCode: 'unexpected', error: 'Unexpected transfer' }));
-        const availability = resolveSessionHandoffUiAvailability({ sessionId: 'session-a', serverId: 'home-a',
+        const availability = resolveSessionHandoffUiAvailability({ sessionId: 'session-a',
             session: createSessionFixture({ id: 'session-a', serverId: 'home-a' }),
-            sessionHandoffFeatureEnabled: true, runtimeAvailability: 'unavailable',
-            serverSnapshot: { status: 'ready', features: { capabilities: {}, features: {
-                sessions: { enabled: true, handoff: { enabled: true } },
-                machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: false } } },
-            } } },
+            sessionHandoffFeatureEnabled: false,
         });
-        expect(availability).toEqual({ available: false, reason: 'runtime_direct_peer_unavailable' });
+        expect(availability).toEqual({ available: false, reason: 'handoff_feature_disabled' });
         const result = runSessionHandoffPickerFlow({ execute, sessionId: 'session-a', serverId: 'home-a',
             sourceMachineId: 'source', placement: 'session_info', availability,
         });
@@ -134,6 +130,9 @@ describe('available session handoff entry', () => {
         await expect(result).resolves.toMatchObject({ ok: true, result: { workspace: { kind: 'relationship' } } });
         expect(Modal.update).toHaveBeenCalledWith(pickerModalId(), { awaitingAdmission: false });
         expect(progressSurfaces()).toHaveLength(1);
+        expect(Modal.update).toHaveBeenCalledWith(expect.any(String), {
+            requestResult: completed({ kind: 'relationship', relationshipId: 'relationship-1', created: true }).result,
+        });
     });
 
     it('does not open progress after the picker is deliberately dismissed before admission', async () => {
@@ -179,6 +178,6 @@ describe('available session handoff entry', () => {
         expect(Modal.confirm).not.toHaveBeenCalled();
         expect(Modal.alert).not.toHaveBeenCalled();
         expect(vi.mocked(Modal.show).mock.calls.map(([config]) => config.component))
-            .toEqual([SessionHandoffPickerModalEntry, SessionHandoffProgressModal]);
+            .toEqual([SessionHandoffPickerModal, SessionHandoffProgressModal]);
     });
 });

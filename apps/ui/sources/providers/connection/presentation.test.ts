@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DaemonProviderConnectionViewV1Schema } from '@happier-dev/protocol/rpc';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
-import { presentProviderConnection } from './presentation';
+import { presentProviderConnection, presentProviderConnectionDetail, presentProviderConnectionIdentity, providerConnectionNeedsAttention } from './presentation';
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
 
 const base = DaemonProviderConnectionViewV1Schema.parse({
@@ -16,6 +17,51 @@ const base = DaemonProviderConnectionViewV1Schema.parse({
 });
 
 describe('provider connection presentation', () => {
+    it.each(['provider_endpoint_unauthorized', 'provider_endpoint_unreachable'] as const)('keeps saved API-key verification distinct from enablement for %s', code => {
+        const error = createProviderErrorV1(code);
+        const row = DaemonProviderConnectionViewV1Schema.parse({ ...base,
+            credential: { required: true, accountBound: true, boundMachineIds: [] },
+            authorizationError: error,
+            runtime: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [] },
+        });
+        expect(presentProviderConnection(row)).toMatchObject({ enabled: true,
+            status: code === 'provider_endpoint_unauthorized' ? 'needsAttention' : 'notChecked' });
+        if (code === 'provider_endpoint_unreachable') {
+            const checked = { ...row, runtime: { ...row.runtime, health: 'unreachable' as const } };
+            expect(presentProviderConnection(checked).status).toBe('notChecked');
+            expect(presentProviderConnection({ ...checked, credential: null }).status).toBe('unreachable');
+        }
+    });
+
+    it('keeps the typed probe cause with matching failed health and retires it after canonical recovery', () => {
+        const error = createProviderErrorV1('provider_endpoint_unreachable', {
+            failureCause: { phase: 'providers.probe.resolve_host', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null },
+        });
+        const failed = { ...base, runtime: { ...base.runtime, health: 'unreachable' as const, endpoints: [{
+            endpointTemplateId: 'chat', status: 'unreachable' as const, activity: 'idle' as const,
+            observedAt: 1, errorCode: error.code, retryAt: null,
+        }] } };
+        expect(presentProviderConnectionDetail(failed, error)).toMatchObject({
+            probeError: null, lastCheck: { error },
+        });
+        expect(presentProviderConnectionDetail(base, error).probeError).toBeNull();
+        const actionRefusal = createProviderErrorV1('agent_error', {
+            failureCause: { phase: 'actions.execute', errorClass: 'Error', errorCode: 'EIO', httpStatus: null },
+        });
+        expect(presentProviderConnectionDetail(base, actionRefusal).probeError).toBe(actionRefusal);
+    });
+    it('presents pending source declarations as loading without reporting attention', () => {
+        expect(presentProviderConnection({ ...base, sourceStatus: 'loading' })).toMatchObject({ status: 'loading' });
+        expect(providerConnectionNeedsAttention('loading')).toBe(false);
+    });
+    it('names a source once when its connection name already says its provider', () => {
+        const identity = (displayName: string) => presentProviderConnectionIdentity({
+            providerName: 'Vercel AI Gateway', displayName, role: 'named', displayNameMode: 'custom',
+        }).sourceLabel;
+        expect(identity('Work Vercel AI Gateway')).toBe('Work Vercel AI Gateway');
+        expect(identity('Work')).toBe('Vercel AI Gateway · Work');
+    });
+
     it.each([
         { accountEnabled: true, enabledMachineIds: [] },
         { accountEnabled: false, enabledMachineIds: ['another-machine'] },

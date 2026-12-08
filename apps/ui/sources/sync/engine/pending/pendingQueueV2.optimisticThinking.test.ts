@@ -151,6 +151,7 @@ describe('pendingQueueV2 optimistic thinking', () => {
         });
         const [row] = await loadPendingOutboxForSession(sessionId, testOutboxScope);
         expect(row).toMatchObject({ text: 'approved prompt', displayText: 'approved display', rawRecord });
+        expect(JSON.parse(row!.request.body).usageTimingV1).toEqual({ v: 1, minMs: null, maxMs: null });
         expect(storage.getState().sessionPending[sessionId]?.messages[0]).toMatchObject({ text: 'approved prompt', rawRecord });
     });
 
@@ -223,7 +224,8 @@ describe('pendingQueueV2 optimistic thinking', () => {
         ]);
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).toBeNull();
         expect(requests[1]?.body).toEqual(requests[0]?.body);
-        expect(requests[0]?.body).toMatchObject({ v: 1, targetMachineId: 'machine-a', content: { t: 'plain' } });
+        expect(requests[0]?.body).toMatchObject({ v: 1, targetMachineId: 'machine-a', content: { t: 'plain' },
+            usageTimingV1: { v: 1, minMs: null, maxMs: null } });
     });
 
     it('refuses incompatible reset routing and activation options before custody', async () => {
@@ -309,6 +311,7 @@ describe('pendingQueueV2 optimistic thinking', () => {
         const ensureSessionRuntimeForPendingInput = vi.fn(async () => { throw new Error('Unexpected parent wake'); });
         const sendMessage = vi.fn(async () => { throw new Error('Unexpected main send'); });
         const port: SessionSubmitPort = {
+            blockPendingDelivery: async () => { throw new Error('Unexpected parent delivery block'); },
             enqueuePendingMessage: (id, text, displayText, metaOverrides, options) => enqueuePendingMessageV2Impl({
                 sessionId: id, text, displayText, metaOverrides, ...options, localId: options?.localId ?? undefined,
                 targetMachineId: 'machine-a', encryption: null, outboxScope: testOutboxScope, serverWireMode: 'pending_input_v3',
@@ -345,10 +348,10 @@ describe('pendingQueueV2 optimistic thinking', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages[0]?.deliveryStatus).toBe('accepted');
     });
 
-    it('marks encrypted pending enqueue payloads as user messages', async () => {
+    it.each(['plain', 'e2ee'] as const)('publishes authored %s user message timing before encryption', async encryptionMode => {
         const sessionId = 's_test_encrypted_message_role';
-        storage.getState().applySessions([buildSession({ sessionId })]);
-        const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 7 });
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode } })]);
+        const encryption = encryptionMode === 'e2ee' ? await createPendingQueueEncryption({ sessionId, seedByte: 7 }) : null;
 
         const bodies: unknown[] = [];
         await enqueuePendingMessageV2({
@@ -363,8 +366,9 @@ describe('pendingQueueV2 optimistic thinking', () => {
 
         expect(bodies).toHaveLength(1);
         expect(bodies[0]).toEqual(expect.objectContaining({
-            ciphertext: expect.any(String),
+            ...(encryptionMode === 'e2ee' ? { ciphertext: expect.any(String) } : { content: { t: 'plain', v: expect.any(Object) } }),
             messageRole: 'user',
+            usageTimingV1: { v: 1, minMs: null, maxMs: null },
         }));
     });
 
@@ -1266,105 +1270,6 @@ describe('pendingQueueV2 optimistic thinking', () => {
         await staleRefresh;
 
         expect(storage.getState().sessionPending[sessionId]?.discarded ?? []).toEqual([]);
-    });
-
-    it('lets the exact-scope server row retire colliding durable enqueue custody', async () => {
-        const sessionId = 's_test_scoped_refresh_collision';
-        const localId = 'same-refresh-local';
-        storage.getState().applySessions([buildSession({
-            sessionId,
-            overrides: { encryptionMode: 'plain' },
-        })]);
-        (await persistLocalPending({
-            sessionId,
-            localId,
-            text: 'durable projection',
-            scope: testOutboxScope,
-        }));
-        const encryption = await createPendingQueueEncryption({ sessionId });
-
-        await fetchAndApplyPendingMessagesV2({
-            sessionId,
-            encryption,
-            outboxScope: testOutboxScope,
-            isOutboxScopeCurrent: () => true,
-            request: async () => new Response(JSON.stringify({
-                pending: [{
-                    localId,
-                    content: {
-                        t: 'plain',
-                        v: { role: 'user', content: { type: 'text', text: 'server projection' }, meta: {} },
-                    },
-                    status: 'queued',
-                    position: 0,
-                    createdAt: 222,
-                    updatedAt: 222,
-                }],
-            }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
-        });
-
-        expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
-            expect.objectContaining({
-                localId,
-                source: 'server_pending',
-                text: 'server projection',
-                pendingOutboxScope: testOutboxScope,
-                pendingDeliveryStatus: 'server_queued',
-            }),
-        ]);
-        expect((await loadPendingOutboxForSession(sessionId, testOutboxScope))).toEqual([]);
-    });
-
-    it('publishes server-discarded authority while retaining durable cancellation custody', async () => {
-        const sessionId = 's_test_scoped_discarded_collision';
-        const localId = 'same-discarded-local';
-        storage.getState().applySessions([buildSession({
-            sessionId,
-            overrides: { encryptionMode: 'plain' },
-        })]);
-        (await persistLocalPending({
-            sessionId,
-            localId,
-            text: 'durable cancellation',
-            scope: testOutboxScope,
-            operation: 'cancel',
-        }));
-        const encryption = await createPendingQueueEncryption({ sessionId });
-
-        await fetchAndApplyPendingMessagesV2({
-            sessionId,
-            encryption,
-            outboxScope: testOutboxScope,
-            isOutboxScopeCurrent: () => true,
-            request: async () => new Response(JSON.stringify({
-                pending: [{
-                    localId,
-                    content: {
-                        t: 'plain',
-                        v: { role: 'user', content: { type: 'text', text: 'server discarded row' }, meta: {} },
-                    },
-                    status: 'discarded',
-                    position: 0,
-                    createdAt: 222,
-                    updatedAt: 223,
-                    discardedAt: 223,
-                    discardedReason: 'manual',
-                }],
-            }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
-        });
-
-        expect(storage.getState().sessionPending[sessionId]).toEqual(expect.objectContaining({
-            messages: [],
-            discarded: [expect.objectContaining({
-                localId,
-                source: 'server_pending',
-                text: 'server discarded row',
-                pendingOutboxScope: testOutboxScope,
-            })],
-        }));
-        expect((await loadPendingOutboxForSession(sessionId, testOutboxScope))).toEqual([
-            expect.objectContaining({ localId, operation: 'cancel' }),
-        ]);
     });
 
     it('follows an ambiguously committed held POST with DELETE and retains cancel until confirmation', async () => {

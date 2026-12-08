@@ -14,7 +14,10 @@ import type {
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
+import { configuration } from '@/configuration';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import { readDaemonPluginCatalog } from '@/daemon/controlClient';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
@@ -27,7 +30,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createDefaultPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import { createPluginTranscriptFileFollowService } from '@/plugins/runtime/context/transcripts/fileFollow';
-import { createTranscriptFileFollowPathGrantRegistry } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
+import { createTranscriptFileFollowPathGrantRegistry, type MemberTranscriptFilesystem } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import {
     createSessionHooksService,
     type HostSessionHooksOwner,
@@ -92,19 +95,50 @@ export type NativeAgentSessionHostServiceOwners = Readonly<{
 
 type Disposable = Readonly<{ dispose(): void | Promise<void> }>;
 
+/** One verified-image boundary for Session and detached Run lifetimes. */
+export function createNativeAgentInputFilesService(params: Readonly<{
+    signal: AbortSignal;
+    directory: string;
+    sessionId?: string;
+    assertAvailable(): void;
+}>): NonNullable<AgentSessionHostServices['inputFiles']> {
+    return Object.freeze({
+        async readVerifiedImage(input, options) {
+            params.assertAvailable();
+            const signal = options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal;
+            signal.throwIfAborted();
+            const verification = await verifySessionStructuredImageInput({
+                cwd: params.directory,
+                ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+                image: input,
+                maxBytes: configuration.filesUploadMaxFileBytes,
+            });
+            params.assertAvailable();
+            signal.throwIfAborted();
+            if (verification.status !== 'verified') return null;
+            return Object.freeze({
+                url: `data:${verification.mimeType};base64,${verification.bytes.toString('base64')}`,
+                mimeType: verification.mimeType,
+                filename: verification.filename,
+            });
+        },
+    });
+}
+
 export function createNativeAgentFeatureService(
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null,
+    resolveServerFeaturesSnapshot: (() => CliServerFeaturesSnapshot | undefined) | undefined = runtimeRegistry?.resolveServerFeaturesSnapshot,
 ): AgentSessionHostServices['features'] {
     return Object.freeze({
         // Decided at every read through the canonical CLI feature-decision owner.
-        // An unknown id is permanently unsupported, but a known id's decision is a
-        // property of the current environment and policy, not of one Session or Run.
+        // An unknown id is permanently unsupported; known ids use the invoking
+        // Session's current environment and its Home's server policy.
         isEnabled: (featureId: string): boolean => {
             if (!isFeatureId(featureId)) return false;
-            const serverSnapshot = runtimeRegistry?.resolveServerFeaturesSnapshot?.();
+            const serverSnapshot = resolveServerFeaturesSnapshot?.();
             return resolveCliFeatureDecision({
                 featureId,
-                env: process.env,
+                env: sessionProcessEnvironment(),
                 ...(serverSnapshot ? { serverSnapshot } : {}),
             }).state === 'enabled';
         },
@@ -182,6 +216,7 @@ function createNativeAgentToolExecutionOwner(params: Readonly<{
  * Happier Session id and must never be used to manufacture Session custody.
  */
 export function createNativeAgentExecutionRunHostServices(params: Readonly<{
+    permissions?: AgentExecutionRunHostServicesV1['permissions'];
     signal: AbortSignal;
     executionRunId: string;
     directory: string;
@@ -237,10 +272,7 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
                 scope,
                 path: request.transcriptPath,
                 reason: 'providerTranscriptSource',
-                evidence: {
-                    kind: 'sessionStartTranscriptPath',
-                    providerSessionId: request.providerSessionId,
-                },
+                evidence: request.evidence,
             });
         },
     });
@@ -282,6 +314,7 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
         ? createDaemonRuntimeAuthRefreshService({ refreshViaDaemon: params.refreshRuntimeAuthViaDaemon })
         : null;
     return Object.freeze({
+        ...(params.permissions ? { permissions: params.permissions } : {}),
         ...(params.nativeHome ? { nativeHome: Object.freeze({
             async readFiles(fileIds: readonly string[]) {
                 assertActive();
@@ -290,6 +323,11 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
                 return files;
             },
         }) } : {}),
+        inputFiles: createNativeAgentInputFilesService({
+            signal: params.signal,
+            directory: params.directory,
+            assertAvailable: assertActive,
+        }),
         ...(authServices ? { auth: Object.freeze({ services: Object.freeze({
             async refreshRuntimeAuth(...args: Parameters<typeof authServices.refreshRuntimeAuth>) {
                 assertActive();
@@ -305,6 +343,10 @@ export function createNativeAgentExecutionRunHostServices(params: Readonly<{
             ),
         }),
         hooks: Object.freeze({
+            async observeSessionHook(request: Parameters<AgentExecutionRunHostServicesV1['hooks']['observeSessionHook']>[0]) {
+                assertActive();
+                await sessionHooksOwner.observeSessionHook({ ...request, providerId: params.agentId, scope });
+            },
             async startServer(request: Parameters<AgentExecutionRunHostServicesV1['hooks']['startServer']>[0]) {
                 assertActive();
                 return await sessionHooksOwner.startServer({
@@ -381,7 +423,7 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
     backend: EngineResolutionBackend;
     agent: EngineResolutionAgent;
     hostSession: Readonly<{
-        session: Pick<ApiSessionClient, 'getMetadataSnapshot'>;
+        session: Pick<ApiSessionClient, 'getMetadataSnapshot'> & Partial<Pick<ApiSessionClient, 'getServerFeaturesSnapshot'>>;
         machineId: string;
         accountSettings?: AccountSettings | null;
         resolveAccountSettingsSnapshot?: (input?: Readonly<{ mcpServerCatalog?: boolean; savedSecretReferences?: readonly import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationReferenceV1[]; signal?: AbortSignal }>) => Promise<ActiveAccountSettingsSnapshot | null>;
@@ -395,6 +437,7 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
     signal: AbortSignal;
     happyHomeDir?: string;
     currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
+    memberTranscriptFilesystem?: MemberTranscriptFilesystem;
 }>): NativeAgentSessionHostServiceOwners {
     const runtimeId = `native-agent-session:${params.identity.pluginId}:${params.identity.agentId}:${randomUUID()}`;
     const storePaths = resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir });
@@ -426,17 +469,14 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
         happyHomeDir: storePaths.happyHomeDir,
         hasCapability,
         addDisposable,
-        grantTranscriptFileFollowPath: async (request) => {
+        grantTranscriptFileFollowPath: params.memberTranscriptFilesystem ? undefined : async (request) => {
             await fileFollowPathGrants.grant({
                 pluginId: params.identity.pluginId,
                 runtimeId,
                 scope: { kind: 'session', sessionId: params.sessionId },
                 path: request.transcriptPath,
                 reason: 'providerTranscriptSource',
-                evidence: {
-                    kind: 'sessionStartTranscriptPath',
-                    providerSessionId: request.providerSessionId,
-                },
+                evidence: request.evidence,
             });
         },
     });
@@ -446,8 +486,12 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
         runtimeId,
         readSessionId: () => params.sessionId,
         fileFollowPathGrants,
+        memberFilesystem: params.memberTranscriptFilesystem,
     });
-    const features = createNativeAgentFeatureService(params.runtimeRegistry);
+    const features = createNativeAgentFeatureService(params.runtimeRegistry,
+        params.hostSession.session.getServerFeaturesSnapshot
+            ? () => params.hostSession.session.getServerFeaturesSnapshot!()
+            : undefined);
     const happierTools = Object.freeze({
         async readPluginToolCatalog(signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> {
             signal?.throwIfAborted();
@@ -505,6 +549,7 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
         sessionId: params.sessionId,
     });
     const accountUsage = createNativeAgentAccountUsageService({
+        pluginId: params.identity.pluginId,
         sessionId: params.sessionId,
         session: params.hostSession.session,
         signal: params.signal,

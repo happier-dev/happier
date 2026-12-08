@@ -1,3 +1,5 @@
+import { normalizePluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '@happier-dev/protocol/actions/pluginAccountAdministrationActionIds';
 import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentSetActionInputV1Schema,
@@ -33,7 +35,7 @@ export type ActivePluginAccountAvailabilityIntentSetterDependencies = Readonly<{
     getServerSnapshot: () => AvailabilityIntentSetServerSnapshot;
     captureRequestAuthority: (scope: ServerAccountScope) => Promise<AvailabilityIntentSetRequestAuthority>;
     retirePluginAuthority: (pluginId: string) => void;
-    refreshAvailability: () => Promise<void>;
+    refreshAvailability: (pluginId: string) => Promise<void>;
 }>;
 
 export type ActivePluginAccountAvailabilityIntentSetResult =
@@ -66,7 +68,7 @@ function defaultDependencies(): ActivePluginAccountAvailabilityIntentSetterDepen
         retirePluginAuthority: (pluginId) => retirePluginAccountAvailabilityProjection([pluginId]),
         // Resolve Sync only when an acknowledged mutation needs publication;
         // this adapter is also imported while the Sync graph initializes.
-        refreshAvailability: async () => { await sync.refreshPluginAccountAvailability(); },
+        refreshAvailability: async pluginId => { await sync.refreshPluginAccountAvailability([pluginId]); },
     };
 }
 
@@ -88,10 +90,13 @@ function responseMatchesRequest(input: Readonly<{
     request: PluginAvailabilityIntentSetActionInputV1;
 }>): boolean {
     const { intent } = input.response;
+    const requestedProjects = input.request.projectScope;
     return intent.pluginId === input.request.pluginId
         && intent.desiredVersion === input.request.desiredVersion
         && intent.enabled === input.request.enabled
         && intent.offlineUiHosting === input.request.offlineUiHosting
+        && (requestedProjects === undefined || JSON.stringify(intent.projectScope) === JSON.stringify(
+            requestedProjects === null ? undefined : normalizePluginProjectScopeV1(requestedProjects)))
         && JSON.stringify(intent.writableCollections) === JSON.stringify(input.request.writableCollections);
 }
 
@@ -110,7 +115,7 @@ function isWritableCollectionsPreparationRequiredResponse(value: unknown): boole
 }
 
 /**
- * The one direct-UI Account Availability intent-CAS transport. It captures the
+ * The Account Availability intent-CAS transport used by the Action handlers. It captures the
  * active Account lifetime and server generation, but deliberately accepts no
  * Account id from the caller and does not own candidate/data readiness.
  */
@@ -159,7 +164,7 @@ export function createActivePluginAccountAvailabilityIntentSetter(
                 let response: Response;
                 try {
                     response = await authority.request(
-                        PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set'],
+                        PluginAvailabilityActionHttpPathsV1[PLUGIN_PROJECT_SCOPE_SET_ACTION_ID],
                         {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -217,7 +222,7 @@ export function createActivePluginAccountAvailabilityIntentSetter(
                 // The CAS receipt is authoritative independently of its reread.
                 // Wake the existing scoped publisher without waiting for network
                 // recovery or turning an applied write into a replayable failure.
-                fireAndForget(Promise.resolve().then(() => dependencies.refreshAvailability()), {
+                fireAndForget(Promise.resolve().then(() => dependencies.refreshAvailability(output.data.intent.pluginId)), {
                     tag: 'PluginAvailability.refreshAfterIntentSet',
                 });
                 return Object.freeze({ kind: 'updated', intent: output.data.intent });

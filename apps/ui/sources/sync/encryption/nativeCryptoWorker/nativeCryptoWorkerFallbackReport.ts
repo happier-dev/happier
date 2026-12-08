@@ -125,6 +125,15 @@ export function reportNativeCryptoWorkerFallback(params: ReportNativeCryptoWorke
     }
 }
 
+export function reportRequiredNativeCryptoWorkerFailure(
+    params: Readonly<{ operation: NativeCryptoWorkerOperation; reason: NativeCryptoWorkerFallbackReason; failureReason: number }>,
+): void {
+    const kind = `required:${params.operation}:${params.reason}:${params.failureReason}`;
+    if (loggedKinds.has(kind)) return;
+    loggedKinds.add(kind);
+    log.log(`⚠️ native crypto worker required: operation=${params.operation} reason=${params.reason} failureReason=${params.failureReason}`);
+}
+
 export type ReportNativeCryptoWorkerRoutingDeclineParams = Readonly<{
     operation: NativeCryptoWorkerOperation;
     reason: NativeCryptoWorkerRoutingDeclineReason;

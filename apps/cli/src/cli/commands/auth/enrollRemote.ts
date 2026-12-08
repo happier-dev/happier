@@ -1,8 +1,10 @@
 import {
   parseHomeTargetInput,
+  createTransferableHomeTargetInput,
   type HomeTargetInput,
 } from '@happier-dev/cli-common/homeTarget';
-import { ManagedEnrollmentCorrelationV1Schema, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { runRemoteTerminalEnrollment } from '@/auth/remoteTerminalEnrollment';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -10,6 +12,7 @@ import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { applyResolvedServerSelectionNonFocusing } from '@/server/serverSelection';
 import {
   adoptServerProfileHomeConnectionDescriptor,
+  setServerProfileEndpointsById,
   upsertServerProfileByUrl,
   useServerProfile,
 } from '@/server/serverProfiles';
@@ -20,11 +23,11 @@ const DEFAULT_REMOTE_ENROLLMENT_TIMEOUT_MS = 10 * 60_000;
 
 type EnrollRemoteDeps = Readonly<{
   readHomeTargetInput: () => Promise<HomeTargetInput>;
-  prepareHomeTarget: typeof prepareRemoteEnrollmentHomeTarget;
+  prepareHomeTarget: (input: HomeTargetInput) => Promise<Readonly<{ target: Awaited<ReturnType<typeof resolveCliHomeTarget>> }>>;
   runEnrollment: typeof runRemoteTerminalEnrollment;
   useHomeProfile: typeof useServerProfile;
   writeOutput: typeof writeJsonStdout;
-  readManagedEnrollmentInput: () => Promise<Readonly<{ homeTarget: HomeTargetInput; managedEnrollment: ManagedEnrollmentCorrelationV1 }>>;
+  readManagedEnrollmentInput: typeof readManagedEnrollmentInputFromStdin;
 }>;
 
 async function readBoundedStdin(input: Readable = process.stdin): Promise<string> {
@@ -54,17 +57,25 @@ export async function readHomeTargetInputFromStdin(input?: Readable): Promise<Ho
 
 export async function readManagedEnrollmentInputFromStdin(input?: Readable): Promise<Readonly<{
   homeTarget: HomeTargetInput;
-  managedEnrollment: ManagedEnrollmentCorrelationV1;
+  managedEnrollment: MachineEnrollmentCorrelationV1;
+  machineDisplayName?: string;
+  initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
+  deploymentAppBinding?: DeploymentAppMachineBindingV1;
 }>> {
   const value: unknown = JSON.parse(await readBoundedStdin(input));
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).some((key) => key !== 'homeTarget' && key !== 'managedEnrollment')) {
+    || Object.keys(value).some((key) => key !== 'homeTarget' && key !== 'managedEnrollment' && key !== 'machineDisplayName' && key !== 'initialMachineMetadata' && key !== 'deploymentAppBinding')) {
     throw new Error('Invalid managed enrollment input.');
   }
   const envelope = value as Record<string, unknown>;
   return {
     homeTarget: parseHomeTargetInput(envelope.homeTarget),
-    managedEnrollment: ManagedEnrollmentCorrelationV1Schema.parse(envelope.managedEnrollment),
+    ...(envelope.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(envelope.deploymentAppBinding) } : {}),
+    managedEnrollment: MachineEnrollmentCorrelationV1Schema.parse(envelope.managedEnrollment),
+    ...(envelope.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(envelope.initialMachineMetadata) } : {}),
+    ...(envelope.machineDisplayName !== undefined ? {
+      machineDisplayName: MachinePublishedMetadataV1Schema.shape.displayName.parse(envelope.machineDisplayName),
+    } : {}),
   };
 }
 
@@ -78,14 +89,21 @@ function parseTimeoutMs(args: readonly string[]): number {
   return value;
 }
 
+async function resolveTransferableRemoteEnrollmentInput(input: HomeTargetInput) {
+  if (input.kind === 'saved_profile') {
+    throw new Error('Remote enrollment input must contain a transferable Home descriptor or HTTPS URL.');
+  }
+  // Use the same transfer decision for stdin URL inputs and controller-produced profiles.
+  return createTransferableHomeTargetInput(await resolveCliHomeTarget(input));
+}
+
 export async function prepareRemoteEnrollmentHomeTarget(input: HomeTargetInput): Promise<Readonly<{
   profileId: string;
   target: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
 }>> {
-  if (input.kind === 'saved_profile') {
-    throw new Error('Remote enrollment input must contain a transferable Home descriptor or HTTPS URL.');
-  }
-  const profile = input.kind === 'descriptor'
+  input = await resolveTransferableRemoteEnrollmentInput(input);
+  const guestTarget = await resolveCliHomeTarget(input);
+  const adopted = input.kind === 'descriptor'
     ? (await adoptServerProfileHomeConnectionDescriptor({
         descriptor: input.descriptor,
         suggestedName: input.descriptor.homeServerIdentityId,
@@ -99,6 +117,10 @@ export async function prepareRemoteEnrollmentHomeTarget(input: HomeTargetInput):
         webappUrl: input.webappUrl ?? new URL(input.url).origin,
         use: false,
       });
+  // Explicitly replace a route retained from a previous controller-local enrollment.
+  const profile = await setServerProfileEndpointsById({ id: adopted.id,
+    serverUrl: adopted.serverUrl, localServerUrl: guestTarget.applicationUrl,
+    webappUrl: adopted.webappUrl, use: false });
   const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id });
   await applyResolvedServerSelectionNonFocusing({
     homeTarget: target,
@@ -132,7 +154,9 @@ export async function handleAuthEnrollRemote(
   const timeoutMs = parseTimeoutMs(args);
   const deps: EnrollRemoteDeps = {
     readHomeTargetInput: readHomeTargetInputFromStdin,
-    prepareHomeTarget: prepareRemoteEnrollmentHomeTarget,
+    prepareHomeTarget: async input => input.kind === 'https_url'
+      ? { target: await resolveCliHomeTarget(await resolveTransferableRemoteEnrollmentInput(input)) }
+      : await prepareRemoteEnrollmentHomeTarget(input),
     runEnrollment: runRemoteTerminalEnrollment,
     useHomeProfile: useServerProfile,
     writeOutput: writeJsonStdout,
@@ -157,7 +181,7 @@ export async function handleAuthEnrollRemote(
       target: prepared.target,
       signal,
       timeoutMs,
-      ...(managed ? { managedEnrollment: managed.managedEnrollment } : {}),
+      ...(managed ? { managedEnrollment: managed.managedEnrollment, machineDisplayName: managed.machineDisplayName, initialMachineMetadata: managed.initialMachineMetadata, deploymentAppBinding: managed.deploymentAppBinding } : {}),
       onPairingRequest: async (request) => {
         await deps.writeOutput({
           kind: 'remote_home_enrollment_pairing_request',
@@ -167,13 +191,12 @@ export async function handleAuthEnrollRemote(
       },
     });
     signal.throwIfAborted();
-    await deps.useHomeProfile(prepared.profileId);
+    await deps.useHomeProfile(result.remoteProfileId);
     signal.throwIfAborted();
     await deps.writeOutput({
       kind: 'remote_home_enrollment_result',
       protocolVersion: 1,
       ...result,
-      remoteProfileId: prepared.profileId,
     });
   } finally {
     process.removeListener('SIGINT', onSignal);

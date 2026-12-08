@@ -5,7 +5,7 @@ import type { PromptDocInstructionWriteFacts } from '@/components/approvals/prom
 import { Text } from '@/components/ui/text/Text';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { getStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
@@ -18,7 +18,7 @@ type Actor = NonNullable<PromptDocInstructionWriteFacts['provenance']['changedBy
  */
 export function usePromptDocActorName(actor: Actor | undefined, serverId: string): string | null {
   const accountId = actor?.kind === 'person' ? actor.accountId : null;
-  const personName = getStorage()((state) => {
+  const personName = useStorage((state) => {
     if (!accountId) return null;
     const own = state.profileScope;
     if (own && own.accountId === accountId && areServerProfileIdentifiersEquivalent(own.serverId, serverId)) {

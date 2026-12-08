@@ -49,6 +49,9 @@ installDropdownCommonModuleMocks({
 
 // This runtime-bearing icon adapter must load after the native/web boundary is installed.
 const { renderDropdownItemIcon } = await import('@/components/settings/pickers/renderDropdownItemIcon');
+const { preloadPhosphorIconRegistry } = await import('@/components/ui/icons/resolvePhosphorIconGlyph');
+await preloadPhosphorIconRegistry();
+const { DropdownMenu } = await import('./DropdownMenu');
 
 describe('DropdownMenu model-style text node guard', () => {
     let restoreWebGlobals: (() => void) | undefined;
@@ -66,8 +69,6 @@ describe('DropdownMenu model-style text node guard', () => {
         restoreWebGlobals?.();
     });
     it('does not emit raw period text nodes under non-Text parents when a model-id dropdown is open', async () => {
-        const { DropdownMenu } = await import('./DropdownMenu');
-
         const items = [
             {
                 id: '__refresh_models__',

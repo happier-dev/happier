@@ -18,13 +18,15 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
+// test-policy-boundary: React-test-renderer has no DOM; exercise the real modal host above its Radix platform leaf.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { getStorage } = await import('@/sync/domains/state/storage');
-const { buildSessionMessagesPath, SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol');
+const [{ buildSessionMessagesPath}, { SessionCurrentProjectionRecordV1Schema}] = await Promise.all([import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1'), import('@happier-dev/protocol/sessions/listing/response')]);
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 const { SessionViewerProjectionV1Schema } = await import('@happier-dev/protocol/sessions/personal/viewer');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -33,11 +35,16 @@ const { invokeNextPendingRequest, markSessionPendingAnswer, useSessionPendingAns
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
 const { NextPendingNavigationHost } = await import('./NextPendingNavigationHost');
+const { usePrimaryFocusReturn } = await import('@/keyboard/focusReturn');
+const { useInboxEmptyFocusRequest } = await import('@/activity/source/pendingNavigationRuntime');
+const { View } = await import('react-native');
+await import('@/components/inbox/actionOperations/ActionOperationDetailModal');
 const initialState = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 beforeEach(() => {
     // The real keyboard owner leaves the process only at the browser event target.
     vi.stubGlobal('window', new EventTarget());
+    getStorage().setState({ artifactsLoaded: true });
 });
 afterEach(async () => {
     standardCleanup();
@@ -52,6 +59,39 @@ afterEach(async () => {
 });
 
 describe('mounted app-shell Next navigation', () => {
+    it('advances an answered request to the failed operation dialog, whose seen row then leaves the Inbox empty', async () => {
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
+        const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
+        const serverId = await homes.addHome({ name: 'Failed operation Home', serverUrl: 'https://failed-next.test', accountId: 'next-owner' });
+        await homes.selectHomes([serverId]);
+        getStorage().setState({ isDataReady: true, profileScope: { serverId, accountId: 'next-owner' },
+            sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {} });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: 'failed-create', revision: 1,
+            actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'next-owner', machineId: 'machine' },
+            title: 'Create session', createdAt: Date.now(), settledAt: Date.now(), cancellation: 'unsupported',
+            error: { errorCode: 'agent_signed_out', error: 'Agent signed out' } }], snapshotComplete: true });
+        let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+        function Observe() { modals = useModal().state.modals; return null; }
+        try {
+            await renderScreen(<ModalProvider><Observe /><KeyboardShortcutProvider handlers={{}}>
+                <NextPendingNavigationHost />
+            </KeyboardShortcutProvider></ModalProvider>);
+            await act(async () => { markSessionPendingAnswer({ serverId, sessionId: 'answered' }, 'write'); });
+            await waitForHomeGovernance(() => expect(modals.some(modal => modal.visible)).toBe(true));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(modals).toMatchObject([{ type: 'custom', props: { serverId, operationId: 'failed-create' } }]);
+            expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(true);
+            let next!: ReturnType<typeof invokeNextPendingRequest>;
+            await act(async () => { next = invokeNextPendingRequest(); });
+            await act(async () => { expect(await next).toEqual({ status: 'none' }); });
+            expect(navigation.routes.at(-1)).toBe('/inbox');
+            expect(modals.some(modal => modal.visible)).toBe(true);
+        } finally {
+            actionOperationStore.reset();
+            actionOperationPresentationCoordinator.reset();
+        }
+    });
     it('navigates a real pending request through the mounted runtime and keyboard seam, and retires on unmount', async () => {
         const serverId = await homes.addHome({ name: 'Next Home', serverUrl: 'https://next-home.test', accountId: 'next-owner' });
         await homes.selectHomes([serverId]);
@@ -117,7 +157,9 @@ describe('mounted app-shell Next navigation', () => {
         const executor = createDefaultActionExecutor();
         const context = { serverId, surface: 'ui' as const, expectedAccountId: 'next-owner' };
         let result: Awaited<ReturnType<typeof executor.execute>> | undefined;
-        await act(async () => { result = await executor.execute('session.pending.next', {}, context); });
+        let execution!: ReturnType<typeof executor.execute>;
+        await act(async () => { execution = executor.execute('session.pending.next', {}, context); });
+        await act(async () => { result = await execution; });
         expect(result, `HTTP paths: ${homes.requests.map(request => request.path).join(', ')}`)
             .toEqual({ ok: true, result: { status: 'opened' } });
         if (!result?.ok) throw new Error('Expected a successful Next Action');
@@ -130,8 +172,11 @@ describe('mounted app-shell Next navigation', () => {
         });
         await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(2));
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { status: 503, body: { error: 'unavailable' } });
-        await expect(executor.execute('session.pending.next', {}, context)).resolves.toEqual({ ok: true,
-            result: { status: 'unavailable', reason: 'details_unavailable' } });
+        await act(async () => { execution = executor.execute('session.pending.next', {}, context); });
+        await act(async () => {
+            await expect(execution).resolves.toEqual({ ok: true,
+                result: { status: 'unavailable', reason: 'details_unavailable' } });
+        });
         expect(navigation.routes).toHaveLength(2);
         await expect(invokeNextPendingRequest({ expectedServerId: 'another-home' })).resolves.toEqual({ status: 'unavailable', reason: 'scope_changed' });
         const cancel = new AbortController();
@@ -166,9 +211,45 @@ describe('mounted app-shell Next navigation', () => {
             profileScope: { serverId, accountId: 'next-owner' },
             sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
         });
-        await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /></KeyboardShortcutProvider>);
-        await expect(invokeNextPendingRequest()).resolves.toEqual({ status: 'none' });
-        expect(navigation.routes).toHaveLength(0);
+        let focused = 0;
+        function EmptyInbox() {
+            const ref = usePrimaryFocusReturn(useInboxEmptyFocusRequest());
+            return <View ref={ref} testID="empty-inbox" tabIndex={-1} />;
+        }
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /><EmptyInbox /></KeyboardShortcutProvider>, {
+            createNodeMock: element => element.props.testID === 'empty-inbox' ? { focus: () => { focused++; } } : null,
+        });
+        focused = 0;
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
+        expect(navigation.routes).toEqual(['/inbox']);
+        expect(focused).toBe(1);
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
+        expect(focused).toBe(2);
+    });
+
+    it('does not redraw when a Session update leaves the pending Homes unchanged', async () => {
+        // The host reads only which Homes hold pending requests; every message on the Account redrew it.
+        const serverId = await homes.addHome({ name: 'Quiet Home', serverUrl: 'https://quiet-next-home.test', accountId: 'next-owner' });
+        const session = createSessionFixture({ id: 'quiet', serverId, active: true, activeAt: Date.now(), updatedAt: Date.now() });
+        getStorage().setState({
+            isDataReady: true,
+            profileScope: { serverId, accountId: 'next-owner' },
+            sessions: { [session.id]: session }, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
+        });
+        let commits = 0;
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <React.Profiler id="next" onRender={() => { commits += 1; }}><NextPendingNavigationHost /></React.Profiler>
+        </KeyboardShortcutProvider>);
+        const before = commits;
+        await act(async () => {
+            for (let seq = 2; seq < 5; seq += 1) {
+                getStorage().setState((state) => ({ sessions: { ...state.sessions, [session.id]: { ...session, seq, updatedAt: session.updatedAt + seq } } }));
+            }
+        });
+        expect(commits - before).toBe(0);
     });
 
     it('says once, quietly, that nothing waits when the key finds no request (lab fnext ST), and stays silent for Actions', async () => {
@@ -188,16 +269,18 @@ describe('mounted app-shell Next navigation', () => {
         }
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /><KeyboardProbe /></KeyboardShortcutProvider>);
         // An Agent or MCP caller gets the typed `none`; the person's screen is not interrupted.
-        await expect(invokeNextPendingRequest()).resolves.toEqual({ status: 'none' });
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
         expect(readPresentationNotice()).toBeNull();
         await act(async () => {
             expect(invokeCommand('session.pending.next')).toBe(true);
-            await waitForHomeGovernance(() => expect(readPresentationNotice()).toEqual(expect.objectContaining({
+        });
+        await waitForHomeGovernance(() => expect(readPresentationNotice()).toEqual(expect.objectContaining({
                 severity: 'info',
                 message: t('pendingNavigation.nothingWaiting'),
-            })));
-        });
-        expect(navigation.routes).toHaveLength(0);
+        })));
+        expect(navigation.routes).toEqual(['/inbox', '/inbox']);
         retirePresentationNotice();
     });
 });

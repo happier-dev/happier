@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
+import { Console } from 'node:console';
+import { AxiosError, AxiosHeaders } from 'axios';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
 describe('logger.debugLargeJson', () => {
-    const envKeys = ['DEBUG', 'HAPPIER_HOME_DIR', 'HAPPIER_LOG_LEVEL', 'HAPPIER_DAEMON_LOG_KEEP_COUNT', 'HAPPIER_SESSION_LOG_KEEP_COUNT', 'HAPPIER_CRASHED_SESSION_LOG_KEEP_COUNT', 'DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING', 'HAPPIER_SERVER_URL', 'TZ'] as const;
+    const envKeys = ['DEBUG', 'HAPPIER_HOME_DIR', 'HAPPIER_LOG_LEVEL', 'HAPPIER_WEB_LATENCY_TRACE', 'HAPPIER_DAEMON_LOG_KEEP_COUNT', 'HAPPIER_SESSION_LOG_KEEP_COUNT', 'HAPPIER_CRASHED_SESSION_LOG_KEEP_COUNT', 'DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING', 'HAPPIER_SERVER_URL', 'TZ'] as const;
     let envScope = createEnvKeyScope(envKeys);
     let tempDir: string;
 
@@ -39,6 +41,133 @@ describe('logger.debugLargeJson', () => {
         logger.flushSync();
 
         expect(existsSync(logger.getLogPath())).toBe(false);
+    });
+
+    it.each(['warn', 'debug'])('keeps routine Action and RPC tracing below warnings at file level %s', async level => {
+        envScope.patch({ HAPPIER_LOG_LEVEL: level, HAPPIER_WEB_LATENCY_TRACE: '1' });
+        const { logger } = await import('@/ui/logger');
+        const { runTracedExternalActionStage, runTracedExternalActionInnerStage, refuseExternalActionPhase } = await import('@/daemon/externalActions/externalActionPhase');
+        const { withWebLatencyTrace, timeWebLatencyPhase } = await import('@/daemon/externalActions/webLatencyTrace');
+        const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+        const value = await withWebLatencyTrace(requestId, () => runTracedExternalActionStage('action.invoke', requestId, 'target_resolution', () =>
+            runTracedExternalActionInnerStage('collection.encryption.currentness', () => timeWebLatencyPhase('machine.rpc', () => 42))));
+        expect(value).toBe(42);
+        refuseExternalActionPhase('requester_prepare', 'machine', undefined, { refusalBranch: 'custody' });
+        logger.flushSync();
+        const content = readFileSync(logger.getLogPath(), 'utf8');
+        expect(content).toContain('[WARN] [external-action-phase]');
+        if (level === 'warn') {
+            expect(content).not.toContain('[external-action-stage]');
+            expect(content).not.toContain('[web-latency]');
+        } else {
+            expect(content).toContain('[external-action-stage]');
+            expect(content).toContain('[web-latency]');
+            expect(content).not.toContain('[WARN] [external-action-stage]');
+            expect(content).not.toContain('[WARN] [web-latency]');
+        }
+    });
+
+    it('keeps local debug diagnostics redacted and out of opt-in remote logging', async () => {
+        envScope.patch({ HAPPIER_LOG_LEVEL: 'debug', DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: '1',
+            HAPPIER_SERVER_URL: 'https://debug-logs.example.test' });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        try {
+            const { logger } = await import('@/ui/logger');
+            logger.debugLocalFile('[TEST] local debug', 'Authorization: Bearer private-fixture-token');
+            logger.flushSync();
+            const content = readFileSync(logger.getLogPath(), 'utf8');
+            expect(content).toContain('[TEST] local debug');
+            expect(content).not.toContain('private-fixture-token');
+            expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+            fetchSpy.mockRestore();
+            consoleSpy.mockRestore();
+        }
+    });
+
+    it.each([undefined, '1'])('keeps shared logger diagnostics scoped to interleaved Sessions (host DEBUG %s)', async hostDebug => {
+        envScope.patch({ DEBUG: hostDebug, HAPPIER_LOG_LEVEL: 'silent' });
+        const { Logger } = await import('@/ui/logger');
+        const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+        const logPath = join(tempDir, 'shared-session.log');
+        const sharedLogger = new Logger({ logFilePath: logPath, pruneCurrentProcessLogs: false });
+        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        try {
+            await Promise.all([true, false].map(debugEnabled => runAddedHostedSession({
+                environment: { NODE_ENV: 'test', DEBUG: debugEnabled ? '1' : undefined }, workingDirectory: tempDir, end: () => {},
+            }, async () => {
+                await Promise.resolve();
+                const label = debugEnabled ? 'debug-session' : 'quiet-session';
+                sharedLogger.debug(`${label} debug`);
+                sharedLogger.debugLargeJson(`${label} json`, { value: label });
+                sharedLogger.infoDeveloper(`${label} developer`);
+                sharedLogger.infoFile(`${label} info`);
+            })));
+            sharedLogger.debug('host debug');
+            sharedLogger.flushSync();
+            expect(existsSync(logPath)).toBe(true);
+            const content = readFileSync(logPath, 'utf8');
+            expect(content).toContain('debug-session debug');
+            expect(content).toContain('debug-session json');
+            expect(content).toContain('debug-session developer');
+            expect(content).toContain('debug-session info');
+            expect(content).toContain('quiet-session info');
+            expect(content).not.toContain('quiet-session debug');
+            expect(content).not.toContain('quiet-session json');
+            expect(content).not.toContain('quiet-session developer');
+            expect(content).not.toContain('host debug');
+            expect(consoleSpy.mock.calls.flat().join(' ')).toContain('debug-session developer');
+            expect(consoleSpy.mock.calls.flat().join(' ')).not.toContain('quiet-session developer');
+        } finally { consoleSpy.mockRestore(); }
+    });
+
+    it('routes opt-in remote diagnostics by Session and preserves an explicitly local-only sink', async () => {
+        envScope.patch({ DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: '1', HAPPIER_SERVER_URL: 'https://host-logs.example.test' });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const { Logger } = await import('@/ui/logger');
+        const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+        const sharedLogger = new Logger({ logFilePath: join(tempDir, 'remote-sessions.log'), pruneCurrentProcessLogs: false });
+        const localOnlyLogger = new Logger({ logFilePath: join(tempDir, 'local-sessions.log'), pruneCurrentProcessLogs: false,
+            allowDangerousRemoteLogging: false, redactFileOutput: true });
+        try {
+            await Promise.all(['first', 'second', 'quiet'].map(id => runAddedHostedSession({
+                environment: { NODE_ENV: 'test', ...(id === 'quiet' ? {} : { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: '1' }),
+                    HAPPIER_SERVER_URL: `https://${id}-logs.example.test` }, workingDirectory: tempDir, end: () => {},
+            }, async () => {
+                await Promise.resolve();
+                sharedLogger.infoFile(`${id} remote`);
+                localOnlyLogger.infoFile(`${id} local Authorization: Bearer private-fixture-token`);
+            })));
+            sharedLogger.infoFile('host remote');
+            sharedLogger.flushSync(); localOnlyLogger.flushSync();
+            expect(fetchSpy.mock.calls.map(call => String(call[0]))).toEqual([
+                'https://first-logs.example.test/logs-combined-from-cli-and-mobile-for-simple-ai-debugging',
+                'https://second-logs.example.test/logs-combined-from-cli-and-mobile-for-simple-ai-debugging',
+                'https://host-logs.example.test/logs-combined-from-cli-and-mobile-for-simple-ai-debugging',
+            ]);
+            expect(readFileSync(localOnlyLogger.logFilePath, 'utf8')).not.toContain('private-fixture-token');
+        } finally { consoleSpy.mockRestore(); fetchSpy.mockRestore(); }
+    });
+
+    it.each([undefined, '1'])('retains Session DEBUG for file failures flushed after the Session ends (host DEBUG %s)', async hostDebug => {
+        envScope.patch({ DEBUG: hostDebug });
+        const { Logger } = await import('@/ui/logger');
+        const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+        const blockedParent = join(tempDir, 'blocked-parent');
+        writeFileSync(blockedParent, 'not a directory');
+        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            for (const debugEnabled of [false, true]) {
+                const sharedLogger = new Logger({ logFilePath: join(blockedParent, `${debugEnabled}.log`), pruneCurrentProcessLogs: false });
+                runAddedHostedSession({ environment: { NODE_ENV: 'test', DEBUG: debugEnabled ? '1' : undefined }, workingDirectory: tempDir,
+                    end: () => {} }, () => sharedLogger.infoFile('deferred write failure'));
+                consoleSpy.mockClear();
+                sharedLogger.flushSync();
+                expect(consoleSpy.mock.calls.length > 0).toBe(debugEnabled);
+            }
+        } finally { consoleSpy.mockRestore(); }
     });
 
     it.each(['UTC', 'Europe/Amsterdam', 'America/New_York'])('preserves local millisecond timestamps in %s across midnight and daylight saving', async timeZone => {
@@ -150,6 +279,57 @@ describe('logger.debugLargeJson', () => {
         }
     });
 
+    it.each([
+        { label: 'HTTP provider', error: Object.assign(new Error('request failed'), { status: 429 }),
+            cause: { phase: 'cli.log', errorClass: 'Error', errorCode: null, httpStatus: 429 } },
+        { label: 'Action refusal', error: Object.assign(new Error('refused'), { failureCause: {
+            phase: 'execution_authorization', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503 } }),
+            cause: { phase: 'execution_authorization', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503 } },
+        { label: 'native session', error: Object.assign(new Error('turn failed'), { details: { failureCause: {
+            phase: 'turn', failureReason: 'rate_limit', providerErrorCode: 'rate_limit_exceeded', httpStatus: 429 } } }),
+            cause: { phase: 'turn', failureReason: 'rate_limit', providerErrorCode: 'rate_limit_exceeded', httpStatus: 429 } },
+    ])('retains typed $label causes in top-level, nested and large JSON file logs', async ({ error, cause }) => {
+        process.env.DEBUG = '1';
+        const { logger } = await import('@/ui/logger');
+        logger.debug('typed-top', error);
+        logger.debug('typed-nested', { error });
+        logger.debugLargeJson('typed-large', { error });
+        logger.flushSync();
+        const content = readFileSync(logger.getLogPath(), 'utf8');
+        for (const marker of ['typed-top', 'typed-nested', 'typed-large']) {
+            const section = content.split(marker)[1]?.split(/\n\[/)[0] ?? '';
+            expect(JSON.parse(section.trim())).toMatchObject(marker === 'typed-top'
+                ? { failureCause: cause } : { error: { failureCause: cause } });
+        }
+    });
+
+    it('logs a nested HTTP failure without visiting its request configuration graph', async () => {
+        process.env.DEBUG = '1';
+        const { logger } = await import('@/ui/logger');
+
+        let requestGraphVisits = 0;
+        let graph: object = {
+            get diagnosticLeaf() {
+                ++requestGraphVisits;
+                return 'private request state';
+            },
+        };
+        for (let depth = 0; depth < 8; depth++) {
+            graph = { left: graph, right: graph };
+        }
+        // The same subgraph can be reachable through several branches of a live HTTP agent.
+        const requestConfig = { headers: new AxiosHeaders(), httpsAgent: graph };
+        const error = new AxiosError('startup request refused', 'ERR_BAD_REQUEST', requestConfig);
+        logger.debug('failed startup', { errors: [error] });
+        logger.flushSync();
+
+        expect(requestGraphVisits).toBe(0);
+        const log = readFileSync(logger.getLogPath(), 'utf8');
+        expect(log).toContain('startup request refused');
+        expect(log).toContain('ERR_BAD_REQUEST');
+        expect(log).not.toContain('private request state');
+    });
+
     it('does not throw when a nested error causes a cycle', async () => {
         process.env.DEBUG = '1';
 
@@ -249,16 +429,31 @@ describe('logger.debugLargeJson', () => {
         }
     });
 
+    it('keeps warning diagnostics on stderr so stdout remains available for JSON output', async () => {
+        const { logger } = await import('@/ui/logger');
+        const stdout = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            logger.warn('bundled declaration unavailable', { code: 'bundled_declaration_asset_stale' });
+            expect(stdout).not.toHaveBeenCalled();
+            expect(stderr.mock.calls.flat()).toContain('bundled declaration unavailable');
+            expect(stderr.mock.calls.flat()).toContainEqual({ code: 'bundled_declaration_asset_stale' });
+        } finally {
+            stdout.mockRestore();
+            stderr.mockRestore();
+        }
+    });
+
     it('does not throw when console logging hits EPIPE', async () => {
         const { logger } = (await import('@/ui/logger')) as typeof import('@/ui/logger');
         const epipeError = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
-        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {
+        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {
             throw epipeError;
         });
 
         try {
             expect(() => {
-                logger.warn('[TEST] warn survives broken stdout');
+                logger.warn('[TEST] warn survives broken stderr');
             }).not.toThrow();
         } finally {
             consoleSpy.mockRestore();
@@ -308,6 +503,18 @@ describe('logger.debugLargeJson', () => {
         fetchSpy.mockRestore();
     });
 
+    it('redacts sensitive tokens in file logs by default without explicit redactFileOutput', async () => {
+        const { Logger } = await import('@/ui/logger');
+        const logPath = join(tempDir, 'logs', 'default-redacted.log');
+        const defaultLogger = new Logger({ logFilePath: logPath, pruneCurrentProcessLogs: false });
+        defaultLogger.infoFile('[DAEMON] auth header Authorization: Bearer super-secret-default-token');
+        defaultLogger.flushSync();
+
+        const written = readFileSync(logPath, 'utf8');
+        expect(written).toContain('[DAEMON] auth header');
+        expect(written).not.toContain('super-secret-default-token');
+    });
+
     it('keeps local file warnings actionable at warn level without forwarding them to console or remote logging', async () => {
         process.env.HAPPIER_LOG_LEVEL = 'warn';
         process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING = '1';
@@ -335,6 +542,34 @@ describe('logger.debugLargeJson', () => {
             consoleSpy.mockRestore();
             fetchSpy.mockRestore();
         }
+    });
+
+    it.each(['ordinary', 'axios'] as const)('writes sanitized %s error diagnostics to stderr even when file logging is silent', async kind => {
+        envScope.patch({ HAPPIER_LOG_LEVEL: 'silent' });
+        const { Logger } = await import('@/ui/logger');
+        const { serializeAxiosErrorForLog } = await import('@/api/client/serializeAxiosErrorForLog');
+        const { AxiosError } = await import('axios');
+        const { captureStderr } = await import('@/testkit/logger/captureOutput');
+        const output = captureStderr();
+        // Vitest replaces console.error; retain Node's real stderr binding.
+        const errorConsole = vi.spyOn(console, 'error').mockImplementation(new Console(process.stdout, process.stderr).error);
+        try {
+            const isolatedLogger = new Logger({ logFilePath: join(tempDir, 'logs', 'startup.log'), pruneCurrentProcessLogs: false });
+            // Exercise the real serializer -> stderr path used by fatal startup.
+            const message = 'native initialization failed password=PRIVATE_PASSWORD api_key=PRIVATE_API_KEY {"client_secret":"PRIVATE_QUOTED_SECRET"}';
+            const code = 'ERR_NATIVE token=PRIVATE_CODE_SECRET';
+            const error = kind === 'axios' ? new AxiosError(message, code) : Object.assign(new Error(message), { code });
+            error.stack = 'Error: native initialization failed\n    at bootstrap secret=PRIVATE_STACK_SECRET';
+            isolatedLogger.error('Daemon startup failed', serializeAxiosErrorForLog(error));
+            expect(output.text()).toContain('native initialization failed');
+            expect(output.text()).toContain('ERR_NATIVE');
+            if (kind === 'ordinary') expect(output.text()).toContain('at bootstrap');
+            for (const secret of ['PRIVATE_PASSWORD', 'PRIVATE_API_KEY', 'PRIVATE_QUOTED_SECRET', 'PRIVATE_CODE_SECRET', 'PRIVATE_STACK_SECRET']) {
+                expect(output.text()).not.toContain(secret);
+            }
+            isolatedLogger.flushSync();
+            expect(existsSync(isolatedLogger.logFilePath)).toBe(false);
+        } finally { errorConsole.mockRestore(); output.restore(); }
     });
 
     it('durably records sanitized fatal errors without serializing argv or env fields', async () => {

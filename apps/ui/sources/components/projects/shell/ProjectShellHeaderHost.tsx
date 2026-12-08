@@ -1,30 +1,54 @@
+import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
+import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import * as React from 'react';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
-import { ProjectAtmosphereLookChip } from '@/components/atmosphere/ProjectAtmosphereFrame';
+import { ProjectAtmosphereLookChip, ProjectLookPopover } from '@/components/atmosphere/ProjectAtmosphereFrame';
+import { ProjectHeaderActions, type ProjectHeaderActionsProps } from '@/components/projects/detail/ProjectHeaderActions';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useProjectNewSessionAction } from '@/components/projects/useProjectNewSessionAction';
-import {
-  PROJECT_PAGES,
-  type ProjectPageV1,
-} from '@/components/workspaceCockpit/project/projectCockpitState';
+import { type ProjectPageV1, type ProjectPageSelection } from '@/components/workspaceCockpit/project/projectCockpitState';
+import { ProjectPageCatalogProvider, useOptionalProjectPageCatalog, useProjectPageCatalog } from '../navigation/useProjectPageCatalog';
+import { ProjectPageChromeCounts } from '../navigation/ProjectPageChromeCounts';
+import { resolveProjectNavigationCustomizer } from '../navigation/projectNavigationCustomizer';
+import { resolveNavigationPlacements } from '@/sync/domains/settings/navigationPlacement';
+import { useNavigationSurfacePlacement, useNavigationSurfacePlacementActionWriter } from '@/components/ui/navigation/useNavigationSurfacePlacement';
+import { Modal } from '@/modal';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useAllMachines, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { resolveWorkspaceRefById, resolveWorkspaceRefByScope, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
+import { resolveProjectCheckoutWorkspaceRef, resolveWorkspaceRefById, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { resolveMachineDisplayNameParts, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { useProjectMachineDisplays } from '../useProjectMachineDisplays';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { readManagedLaunchName, readManagedProviderPluginId, useManagedMachineIdentity } from '@/components/approvals/approvalReferenceReading';
+import {
+  checkoutPlaceKey,
+  describeLocalManagedCheckoutItem,
+  describeManagedCheckoutPlace,
+  describeSiblingCheckoutPlace,
+} from './projectCheckoutPlace';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
 import { useOpenProject } from '../useOpenProject';
 import { useProjectRouteActions } from '../detail/useProjectRouteActions';
+import { readProjectRouteCheckoutRootPath } from '../detail/projectRouteState';
+import { useProjectSource } from '../sources/useProjectSources';
+import { projectPageLabel } from '../navigation/projectPageDisplay';
 import {
   ProjectCheckoutChip,
   ProjectShellHeader,
@@ -33,6 +57,22 @@ import {
 } from './ProjectShellHeader';
 
 const OPEN_ELSEWHERE = '\u0000open-elsewhere';
+const SOURCE_HEADER_PAGES: readonly ProjectShellPage[] = [];
+const SOURCE_HEADER_MENU: readonly PageHeaderMenuAction[] = [];
+const keepSourcePage = () => {};
+
+/** A stored Project's header uses its exact admitted Source; it has no checkout or checkout-only destinations. */
+export const ProjectSourceShellHeaderHost = React.memo(function ProjectSourceShellHeaderHost(props: Readonly<{
+  serverId: string | null;
+  sourceId: string | null;
+  presented: boolean;
+}>) {
+  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  const { source } = useProjectSource(props.presented ? binding : null, props.sourceId);
+  return <ProjectShellHeader projectName={source?.source.name ?? projectPageLabel('deployments')}
+    checkout={null} pages={SOURCE_HEADER_PAGES} activePage="deployments" onSelectPage={keepSourcePage}
+    onNewSession={null} menuActions={SOURCE_HEADER_MENU} />;
+});
 
 function lastPathSegment(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
@@ -42,6 +82,7 @@ type ProjectShellScope = Readonly<{
   workspaceRef: WorkspaceRefV1;
   activeRootPath: string;
   activeWorktreeId?: string | null;
+  selection?: ProjectPageSelection;
   onSelectRootPath: (path: string) => void;
   onSelectWorkspace?: (workspaceRef: WorkspaceRefV1) => void;
 }>;
@@ -61,77 +102,113 @@ export function useProjectShellCheckout(
   const { theme } = useUnistyles();
   const navigateToOpen = useNavigateToProjectOpen();
   const openProject = useOpenProject();
-  const machines = useAllMachines();
+  const machines = useActiveMachineFacts();
   const refs = useWorkspaceRefs();
+  // An attached workspace reads its branch from the workspace itself, through its controller (remote workspaces U1).
   const scope = React.useMemo(
-    () => ({
-      serverId: props.workspaceRef.serverId,
-      machineId: props.workspaceRef.machineId,
-      rootPath: props.activeRootPath,
-    }),
-    [
-      props.activeRootPath,
-      props.workspaceRef.machineId,
-      props.workspaceRef.serverId,
-    ],
+    () => workspaceScopeFromProject(props.workspaceRef, props.activeRootPath),
+    [props.activeRootPath, props.workspaceRef],
   );
-  const { snapshot } = useWorkspaceScmSnapshotController(scope);
-  const machineName = React.useCallback(
-    (machineId: string) => {
-      const machine =
-        machines.find((candidate) => candidate.id === machineId) ?? null;
-      return getMachineDisplayName(machine) ?? machineId;
-    },
-    [machines],
-  );
+  const managedRef = isManagedWorkspaceRefV2(props.workspaceRef) ? props.workspaceRef : null;
+  const managedIdentity = useManagedMachineIdentity(managedRef ? props.workspaceRef.serverId : null, managedRef?.managedId ?? null);
+  const managedName = managedIdentity.name;
+  const managedProviderPluginId = managedIdentity.providerPluginId;
+  // Changes owns its measured read. Its header observes the same branch, worktrees and full counts.
+  const changesPresented = props.selection?.kind === 'builtin' && props.selection.page === 'changes';
+  const { snapshot } = useWorkspaceScmSnapshotController(scope, { refreshOnMount: props.selection?.kind !== 'plugin' && !changesPresented, detail: 'summary' });
+  // The Projects tree's naming: a Machine whose name is still resolving has none yet, never its id or a placeholder.
+  const machineDisplays = useProjectMachineDisplays(machines);
+  const names = React.useMemo(() => ({
+    settled: resolveSettledMachineDisplayNames(machineDisplays),
+    parts: resolveMachineDisplayNameParts(machineDisplays),
+  }), [machineDisplays]);
+  const machineName = React.useCallback((machineId: string) => names.settled.get(machineId) ?? '', [names]);
+  const machineNameParts = (names.settled.has(props.workspaceRef.machineId) ? names.parts.get(props.workspaceRef.machineId) : null)
+    ?? RESOLVING_MACHINE_NAME;
   // Only a branch the checkout reported: a folder name is not a branch (an unread checkout shows its machine).
   const branch = snapshot?.branch.head ?? null;
   const worktrees = snapshot?.repo.worktrees;
   const { onSelectRootPath } = props;
+  // Other checkouts of this Project at another place (a Machine or an attached workspace), from their exact addresses.
+  const placeKey = checkoutPlaceKey(workspaceAddressFromRefV2(props.workspaceRef));
+  const siblings = React.useMemo(() => (Array.isArray(refs) ? refs : []).filter((ref) =>
+    ref.id !== props.workspaceRef.id &&
+    areServerProfileIdentifiersEquivalent(ref.serverId, props.workspaceRef.serverId) &&
+    checkoutPlaceKey(workspaceAddressFromRefV2(ref)) !== placeKey &&
+    sameWorkspaceProject(ref, props.workspaceRef)), [placeKey, props.workspaceRef, refs]);
+  // An attached sibling is named by its managed resource; read only while one exists.
+  const siblingInventory = useManagedMachineInventory(siblings.some(isManagedWorkspaceRefV2) ? [props.workspaceRef.serverId] : []);
+  const siblingManagedRow = React.useCallback((managedId: string) => (
+    Object.values(siblingInventory.machinesByServerId).flat().find(machine => machine?.id === managedId)
+  ), [siblingInventory.machinesByServerId]);
+  const siblingManagedName = React.useCallback((managedId: string) => readManagedLaunchName(siblingManagedRow(managedId)) ?? null, [siblingManagedRow]);
+  const siblingManagedProviderPluginId = React.useCallback((managedId: string) => readManagedProviderPluginId(siblingManagedRow(managedId)), [siblingManagedRow]);
+
+  const place = React.useMemo(() => (
+    managedRef
+      ? describeManagedCheckoutPlace({
+          controllerMachineId: managedRef.controller.machineId,
+          machineNameParts: (id) => (names.settled.has(id) ? names.parts.get(id) ?? null : null),
+          managedName,
+          providerPluginId: managedProviderPluginId,
+        })
+      : { machineName: machineName(props.workspaceRef.machineId), machineNameParts, machineIcon: 'desktop' as const }
+  ), [machineName, machineNameParts, managedName, managedProviderPluginId, managedRef, names, props.workspaceRef.machineId]);
 
   const choices = React.useMemo((): DropdownMenuItem[] => {
-    const glyph = (name: 'git-branch' | 'desktop' | 'plus') => (
+    const glyph = (name: IconName) => (
       <Icon
         name={name}
         size={ICON_SIZE.sm}
         color={theme.colors.text.secondary}
       />
     );
+    const localItem = (itemPath: string, itemBranch: string | null, checked: boolean): DropdownMenuItem => {
+      const fallbackTitle = lastPathSegment(itemPath);
+      if (managedRef) {
+        const managedItem = describeLocalManagedCheckoutItem({
+          place,
+          branch: itemBranch,
+          path: itemPath,
+          fallbackTitle,
+        });
+        return {
+          id: `path:${itemPath}`,
+          title: managedItem.title,
+          subtitle: managedItem.subtitle,
+          category: t('projects.checkouts.thisMachine'),
+          icon: glyph(managedItem.icon),
+          checked,
+        };
+      }
+      return {
+        id: `path:${itemPath}`,
+        title: itemBranch ?? fallbackTitle,
+        subtitle: itemPath,
+        category: t('projects.checkouts.thisMachine'),
+        icon: glyph('git-branch'),
+        checked,
+      };
+    };
     const local: DropdownMenuItem[] =
       worktrees && worktrees.length > 0
-        ? worktrees.map((worktree) => ({
-            id: `path:${worktree.path}`,
-            title: worktree.branch ?? lastPathSegment(worktree.path),
-            subtitle: worktree.path,
-            category: t('projects.checkouts.thisMachine'),
-            icon: glyph('git-branch'),
-            checked: worktree.path === props.activeRootPath,
-          }))
-        : [
-            {
-              id: `path:${props.activeRootPath}`,
-              title: branch ?? lastPathSegment(props.activeRootPath),
-              subtitle: props.activeRootPath,
-              category: t('projects.checkouts.thisMachine'),
-              icon: glyph('git-branch'),
-              checked: true,
-            },
-          ];
-    const elsewhere: DropdownMenuItem[] = (Array.isArray(refs) ? refs : [])
-      .filter(
-        (ref) =>
-          ref.id !== props.workspaceRef.id &&
-          areServerProfileIdentifiersEquivalent(ref.serverId, props.workspaceRef.serverId) &&
-          ref.machineId !== props.workspaceRef.machineId &&
-          sameWorkspaceProject(ref, props.workspaceRef),
-      )
-      .map((ref) => ({
-        id: `ref:${ref.id}`,
-        title: ref.label ?? lastPathSegment(ref.rootPath),
-        subtitle: `${machineName(ref.machineId)} · ${ref.rootPath}`,
-        category: t('projects.checkouts.otherMachines'),
-        icon: glyph('desktop'),
-      }));
+        ? worktrees.map((worktree) => localItem(worktree.path, worktree.branch ?? null, worktree.path === props.activeRootPath))
+        : [localItem(props.activeRootPath, branch, true)];
+    const elsewhere: DropdownMenuItem[] = siblings
+      .map((ref) => {
+        const siblingPlace = describeSiblingCheckoutPlace(ref, {
+          machineName,
+          managedName: siblingManagedName,
+          managedProviderPluginId: siblingManagedProviderPluginId,
+        });
+        return {
+          id: `ref:${ref.id}`,
+          title: ref.label ?? lastPathSegment(ref.rootPath),
+          subtitle: siblingPlace.subtitle,
+          category: siblingPlace.category,
+          icon: glyph(siblingPlace.icon),
+        };
+      });
     return [
       ...local,
       ...elsewhere,
@@ -145,9 +222,12 @@ export function useProjectShellCheckout(
   }, [
     branch,
     machineName,
+    managedRef,
+    place,
     props.activeRootPath,
-    props.workspaceRef,
-    refs,
+    siblingManagedName,
+    siblingManagedProviderPluginId,
+    siblings,
     theme.colors.text.secondary,
     worktrees,
   ]);
@@ -168,12 +248,10 @@ export function useProjectShellCheckout(
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.workspaceRef.serverId)) return;
         const actualRef = snapshot?.branch.head;
-        const selected = resolveWorkspaceRefByScope(refs, { serverId: props.workspaceRef.serverId,
-          machineId: props.workspaceRef.machineId, rootPath: props.activeRootPath });
+        const selected = resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath);
         fireAndForget(seedAndOpenProjectDraft({ lifetime, selection: { serverId: lifetime.scope.serverId,
-          ...(selected.kind === 'resolved' ? { source: { kind: 'workspace' as const, workspaceId: selected.ref.id },
-            editing: { checkout: { serverId: selected.ref.serverId, workspaceId: selected.ref.id,
-              machineId: selected.ref.machineId, rootPath: selected.ref.rootPath } } } : { editing: { folderPath: props.activeRootPath } }),
+          ...(selected ? { source: { kind: 'workspace' as const, workspaceId: selected.id, checkout: workspaceAddressFromRefV2(selected) } }
+            : { editing: { folderPath: props.activeRootPath } }),
           ...(actualRef ? { ref: actualRef } : {}) },
           navigate: navigateToOpen }), { tag: 'project.openElsewhere' });
       }
@@ -182,9 +260,7 @@ export function useProjectShellCheckout(
       branch,
       onSelectRootPath,
       openProject,
-      props.workspaceRef.id,
-      props.workspaceRef.serverId,
-      props.workspaceRef.machineId,
+      props.workspaceRef,
       props.activeRootPath,
       snapshot?.branch.head,
       props.onSelectWorkspace,
@@ -195,15 +271,29 @@ export function useProjectShellCheckout(
 
   return {
     checkout: {
-      machineName: machineName(props.workspaceRef.machineId),
-      machineIcon: 'desktop',
+      ...place,
+      ...(managedRef ? { isRemoteWorkspace: true } : {}),
       branch,
       choices,
       onSelect,
     },
-    changeCount: snapshot?.entries.length ?? 0,
+    changeCount: snapshot ? selectScmChangedFileCount(snapshot) : 0,
     branch,
   };
+}
+
+/**
+ * Orders Project overflow actions so Customize sits below ordinary Project actions and destructive/retire
+ * operations (Forget <workspace>…) always land last behind a visual divider (lab `project-more`).
+ */
+export function orderProjectHeaderMenuActions(
+  actions: readonly PageHeaderMenuAction[],
+  customizeAction: PageHeaderMenuAction,
+): readonly PageHeaderMenuAction[] {
+  const isTrailing = (action: PageHeaderMenuAction) => action.category === 'retire' || action.destructive === true;
+  const leading = actions.filter((action) => !isTrailing(action));
+  const trailing = actions.filter(isTrailing);
+  return [...leading, customizeAction, ...trailing];
 }
 
 /**
@@ -211,73 +301,153 @@ export function useProjectShellCheckout(
  * host projects them and routes each choice through the existing owners — page tabs through the
  * Project route, New session through 23's editable draft (never auto-Send).
  */
-export const ProjectShellHeaderHost = React.memo(
-  function ProjectShellHeaderHost(
-    props: ProjectShellScope &
-      Readonly<{
+type ProjectShellHeaderHostProps = ProjectShellScope & Readonly<{
         page: ProjectPageV1;
         /** Defaults to the Project route's own page navigation. */
         onSelectPage?: (page: ProjectPageV1) => void;
         /** Context's body is Fork D's 65s2; the tab stays a destination either way (D44). */
         pages?: readonly ProjectPageV1[];
         menuActions?: readonly PageHeaderMenuAction[];
-      }>,
-  ) {
+        /** The key the shown plugin tab lends its actions under (`projectPageActionsKey`). */
+        pageActionsKey?: string;
+      }>;
+
+export const ProjectShellHeaderHost = React.memo(function ProjectShellHeaderHost(props: ProjectShellHeaderHostProps) {
+    const catalog = useOptionalProjectPageCatalog();
+    const sameScope = catalog?.target.workspaceRefId === props.workspaceRef.id
+      && catalog.authority?.isCurrent() !== false
+      && areServerProfileIdentifiersEquivalent(catalog.target.serverId, props.workspaceRef.serverId)
+      && readProjectRouteCheckoutRootPath({ rawWorktreeId: catalog.target.rawWorktreeId ?? undefined,
+        rawLegacyActiveRootPath: catalog.target.rawActiveRootPath ?? undefined,
+        defaultRootPath: props.workspaceRef.rootPath }) === props.activeRootPath;
+    return sameScope ? <ProjectShellHeaderContent {...props} />
+      : <ProjectPageCatalogProvider workspaceRef={props.workspaceRef} activeRootPath={props.activeRootPath}
+          activeWorktreeId={props.activeWorktreeId} selection={props.selection}><ProjectShellHeaderContent {...props} /></ProjectPageCatalogProvider>;
+});
+
+function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
+    const catalog = useProjectPageCatalog();
+    const { preferences } = useNavigationSurfacePlacement('projectTabBar');
+    const writePlacement = useNavigationSurfacePlacementActionWriter('projectTabBar');
+    const pages = React.useMemo(() => props.pages
+      ? catalog.pages.filter(page => page.kind === 'plugin' || props.pages?.includes(page.selection.kind === 'builtin' ? page.selection.page : 'overview'))
+      : catalog.pages, [catalog.pages, props.pages]);
+    const placementItems = React.useMemo(() => pages.map(page => {
+      const source = page.pluginPage ? catalog.projection?.installedPackagesById[page.pluginPage.pluginId]?.displayName : undefined;
+      return source ? { ...page, menuTitle: t('navigationPlacement.tabMenuTitle', { title: page.title, source }) } : page;
+    }), [pages, catalog.projection?.installedPackagesById]);
+    const placements = React.useMemo(() => resolveNavigationPlacements(pages, preferences), [pages, preferences]);
     const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef,
       activeRootPath: props.activeRootPath, page: props.page });
-    const { navigateToSegment } = useProjectRouteActions({
-      workspaceRef: props.workspaceRef,
-      activeRootPath: props.activeRootPath,
-      activeWorktreeId: props.activeWorktreeId,
-    });
-    const { onSelectPage } = props;
-    const selectPage = React.useCallback(
-      (page: ProjectPageV1) => {
-        if (onSelectPage) onSelectPage(page);
-        else navigateToSegment({ segment: page });
-      },
-      [navigateToSegment, onSelectPage],
-    );
+    const executeNavigation = useMountedScopeActionCommand(catalog.authority?.scope ?? null);
+    const selectPage = React.useCallback((id: string) => {
+        void executeNavigation('shell.column.set', { column: 'main', visible: true, tab: id }, {
+            kind: 'shell.column', column: 'main', read: () => catalog.readColumn('main'),
+        });
+    }, [catalog.readColumn, executeNavigation]);
     const { checkout, changeCount } = useProjectShellCheckout(props);
-    const pages = React.useMemo(
-      (): readonly ProjectShellPage[] =>
-        (props.pages ?? PROJECT_PAGES).map((page) =>
-          page === 'changes' && changeCount > 0
-            ? { id: page, count: String(changeCount) }
-            : { id: page },
-        ),
-      [changeCount, props.pages],
-    );
+    const customize = React.useCallback(() => {
+      fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ DetailNavigationCustomizer }) => {
+        Modal.show({ component: DetailNavigationCustomizer,
+          props: resolveProjectNavigationCustomizer({ items: catalog.items, device: 'desktop' }) });
+      }), { tag: 'ProjectShellHeader.customize' });
+    }, [catalog.items]);
+    const menuActions = React.useMemo(() => orderProjectHeaderMenuActions(props.menuActions ?? [], {
+      id: 'customize-project-tabs',
+      title: t('navigationPlacement.customize'),
+      testID: 'project-shell-header.customize',
+      category: 'customize',
+      onSelect: customize,
+    }), [props.menuActions, customize]);
+    const orderedPageIds = React.useMemo(() => placements.ordered.map(page => page.id), [placements.ordered]);
 
     return (
       <>
-        <ProjectShellHeader
+        <ProjectPageChromeCounts pages={pages} context={catalog.context} projection={catalog.projection}
+          authority={catalog.authority} preferences={preferences}>{countedPages => {
+          const countedPlacements = resolveNavigationPlacements(countedPages, preferences);
+          return <ProjectShellHeader
           projectName={resolveWorkspaceRefDisplayName(props.workspaceRef)}
           checkout={checkout}
-          pages={pages}
-          activePage={props.page}
+          pages={countedPlacements.pinned}
+          overflowPages={countedPlacements.overflow}
+          orderedPageIds={orderedPageIds}
+          activePage={catalog.activePageId}
+          changeCount={changeCount}
+          onCustomizeTabs={customize}
+          placement={{ items: placementItems, preferences, scope: catalog.authority?.scope ?? null, onChange: writePlacement }}
           onSelectPage={selectPage}
           onNewSession={newSession.open}
-          menuActions={props.menuActions ?? []}
+          menuActions={menuActions}
+          {...(props.pageActionsKey === undefined ? {} : { pageActionsKey: props.pageActionsKey })}
           look={<ProjectAtmosphereLookChip />}
-        />
-        {newSession.approvalNotice}
+        />;
+        }}</ProjectPageChromeCounts>
       </>
     );
-  },
-);
+}
 
-/** Phones (lab `p-overview` HOMEp): the checkout as one full-width row under the navigation bar. */
-export const ProjectPhoneCheckoutRow = React.memo(
-  function ProjectPhoneCheckoutRow(props: ProjectShellScope) {
-    const { checkout } = useProjectShellCheckout(props);
-    return (
-      <ProjectCheckoutChip
-        checkout={checkout}
-        compact={false}
-        presentation="row"
-        testID="project-phone-checkout"
-      />
-    );
-  },
-);
+/**
+ * A phone Project page's head line (owner P1 11-15; lab `project-okp`): Back stays the bar's own, the
+ * route's launchers and `+` sit on its right, then `⋯` with the Project's Look. The checkout chip moves
+ * onto its own dedicated row directly under the title (`ProjectPhoneCheckoutRow`) so workspace name,
+ * `via <controller>`, and branch never crush against the nav icons.
+ */
+export const ProjectPhoneHead = React.memo(function ProjectPhoneHead(
+  props: ProjectShellScope & Readonly<{ launchers: ProjectHeaderActionsProps }>,
+) {
+  const { serverId, projectKey, id } = props.workspaceRef;
+  const project = React.useMemo(() => ({ serverId, projectKey: projectKey ?? id }), [id, projectKey, serverId]);
+  // The same Project-launched composer the wide header's New session opens (one launcher, one draft owner).
+  const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef, activeRootPath: props.activeRootPath });
+  return <ProjectPhoneHeadView project={project} launchers={props.launchers} onNewSession={newSession.open} />;
+});
+
+const PHONE_CHECKOUT_ROW_STYLE = {
+  flexDirection: 'row',
+  alignItems: 'center',
+  paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
+  paddingBottom: 8,
+  width: '100%',
+  minWidth: 0,
+} as const;
+const RESOLVING_MACHINE_NAME = Object.freeze({ name: '', hint: null });
+
+export function ProjectPhoneHeadView(props: Readonly<{
+  checkout?: ProjectShellCheckout;
+  project: Readonly<{ serverId: string; projectKey: string }>;
+  launchers: ProjectHeaderActionsProps;
+  onNewSession?: () => void;
+}>) {
+  const lookAnchorRef = React.useRef<View | null>(null);
+  const [lookOpen, setLookOpen] = React.useState(false);
+  const closeLook = React.useCallback(() => setLookOpen(false), []);
+  const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => [{
+    id: 'look', title: t('settingsAppearance.glassControls.look'), testID: 'project-phone-head.look',
+    onSelect: () => setLookOpen(true),
+  }], []);
+  return (
+    <ProjectHeaderActions
+      {...props.launchers}
+      {...(props.onNewSession ? { onNewSession: props.onNewSession } : {})}
+      trailing={<View ref={lookAnchorRef} collapsable={false}>
+        <PageHeaderMenu actions={menuActions} testID="project-phone-head.menu" />
+        {lookOpen ? <ProjectLookPopover project={props.project} anchorRef={lookAnchorRef} onRequestClose={closeLook} /> : null}
+      </View>}
+    />
+  );
+}
+
+/** Dedicated phone row under the Project title holding the full-width checkout chip (lab `project-okp`). */
+export const ProjectPhoneCheckoutRow = React.memo(function ProjectPhoneCheckoutRow(props: ProjectShellScope) {
+  const { checkout } = useProjectShellCheckout(props);
+  return <ProjectPhoneCheckoutRowView checkout={checkout} />;
+});
+
+export function ProjectPhoneCheckoutRowView(props: Readonly<{ checkout: ProjectShellCheckout }>) {
+  return (
+    <View testID="project-phone-checkout-row" style={PHONE_CHECKOUT_ROW_STYLE}>
+      <ProjectCheckoutChip checkout={props.checkout} compact={false} fullWidth testID="project-phone-checkout" />
+    </View>
+  );
+}

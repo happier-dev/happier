@@ -1,5 +1,5 @@
 import { resolvePdfjsAssetPaths } from './pdfjsAssets';
-import { createPdfDocumentLoader } from './pdfDocumentLoader';
+import { createPdfDocumentLoader, type PdfPasswordReason } from './pdfDocumentLoader';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 
 let pending: Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')> | undefined;
@@ -22,8 +22,15 @@ export async function readPdfBlobBytes(uri: string, signal: AbortSignal): Promis
     return new Uint8Array(await response.arrayBuffer());
 }
 
-export async function createWebPdfDocumentLoader(setDocument: (document: PDFDocumentProxy | null, signal?: AbortSignal) => void) {
+export async function createWebPdfDocumentLoader(
+    setDocument: (document: PDFDocumentProxy | null, signal?: AbortSignal) => void,
+    onPasswordChallenge?: (reason: PdfPasswordReason) => void,
+) {
     const pdfjs = await loadPdfjs();
     const { workerSrc: _workerSrc, ...assets } = resolvePdfjsAssetPaths(pdfjs.version);
-    return createPdfDocumentLoader({ setDocument, getDocument: bytes => pdfjs.getDocument({ data: bytes, ...assets, cMapPacked: true }) });
+    return createPdfDocumentLoader({
+        setDocument,
+        getDocument: bytes => pdfjs.getDocument({ data: bytes, ...assets, cMapPacked: true }),
+        ...(onPasswordChallenge ? { passwordPrompt: { responses: pdfjs.PasswordResponses, onChallenge: onPasswordChallenge } } : {}),
+    });
 }

@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { assertConnectedAccountOperationTransportV1 } from '@happier-dev/protocol';
+import { createConnectedAccountDaemonRuntime, createUnavailableConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
+import { createPluginReloadController } from './reload/controller';
+import { createCredentialedConnectedAccountAuthenticationHost } from './connectedAccounts/authenticationHost';
 
 import type {
     ConnectedAccountBindingSummary as PluginConnectedAccountBindingSummary,
@@ -11,6 +16,9 @@ import type {
     ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { GITHUB_CI_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/actions/actionIds';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 
 import type {
     StablePluginConnectedAccountsOwner,
@@ -29,20 +37,26 @@ import {
 } from '../projection/registry/createResolvedContributionRegistry';
 import {
     resolveExecutablePluginRuntimeRegistry,
-    type PluginRuntimeNetworkDependencies,
     type ResolvedExecutablePluginRuntimeRegistry,
 } from './resolveExecutablePluginRuntimeRegistry';
-import type {
-    PinnedHttpStreamRequest,
-    PinnedHttpStreamResponse,
-} from '@/network/pinnedHttp';
 import type { AccountPluginDataStorageHostDependencies } from './context/accountPluginDataStorage';
 import {
     createConnectedAccountAuthenticationAttemptOwner,
-} from './connectedAccounts/authenticationAttemptOwner';
+    type ConnectedAccountOAuthCallbackCompletion,
+} from '@happier-dev/cli-common/connectedAccounts';
 import {
     ConnectedAccountRuntimeInvocationNotStartedError,
 } from './connectedAccounts/contributionRegistry';
+
+const vendorFetch = vi.hoisted(() => vi.fn<typeof globalThis.fetch>());
+// Node dispatches through the package HTTP transport. Keep host policy and request construction real.
+vi.mock('undici/index.js', async importOriginal => {
+    const native = await importOriginal<typeof import('undici/index.js')>();
+    const fetch = (url: string, init?: RequestInit) => vendorFetch.getMockImplementation()
+        ? vendorFetch(url, init)
+        : native.fetch(url, init as Parameters<typeof native.fetch>[1]);
+    return { ...native, default: { ...native.default, fetch }, fetch };
+});
 
 const temporaryRoots: string[] = [];
 
@@ -57,6 +71,8 @@ const resolveDevelopmentSourceAuthority = ({
 });
 
 afterEach(async () => {
+    vendorFetch.mockReset();
+    vi.unstubAllGlobals();
     await Promise.all(temporaryRoots.splice(0).map(async (root) => {
         await rm(root, { recursive: true, force: true });
     }));
@@ -126,77 +142,122 @@ function createBundledAccountDataDependencies(): AccountPluginDataStorageHostDep
     });
 }
 
-/**
- * A public-classified address no bundled service actually answers on. The host
- * admits an origin by resolving it once and then connects to exactly that
- * answer, so seeing this address on the socket proves the connection used the
- * admitted DNS result rather than resolving the hostname a second time.
- */
-const FIXTURE_VALIDATED_ADDRESS = '203.0.114.10';
-
-type ObservedPinnedRequest = Readonly<{
+type ObservedHttpRequest = Readonly<{
     url: string;
     method: string | undefined;
     headers: Readonly<Record<string, string>>;
-    validatedAddresses: readonly string[];
 }>;
 
-function pinnedJsonResponse(
-    body: unknown,
-    init: Readonly<{
-        status?: number;
-        headers?: Readonly<Record<string, string>>;
-    }> = {},
-): PinnedHttpStreamResponse {
-    const bytes = new TextEncoder().encode(JSON.stringify(body));
-    let delivered = false;
-    return Object.freeze({
+function jsonResponse(body: unknown, init: Readonly<{
+    status?: number;
+    headers?: Readonly<Record<string, string>>;
+}> = {}): Response {
+    return new Response(JSON.stringify(body), {
         status: init.status ?? 200,
-        headers: Object.freeze({
-            'content-type': 'application/json',
-            ...(init.headers ?? {}),
-        }),
-        contentLength: bytes.byteLength,
-        read: async () => {
-            if (delivered) return null;
-            delivered = true;
-            return bytes;
-        },
-        cancel: () => {},
+        headers: { 'content-type': 'application/json', ...(init.headers ?? {}) },
     });
 }
 
-/**
- * Substitutes the two process-owned network boundaries the plugin HTTP host
- * finally crosses — the DNS answer that admits an origin and the socket pinned
- * to it — so these cases exercise the real admission, credential and
- * currentness path without leaving the machine.
- */
-function createPinnedNetworkFixture(
-    respond: (request: PinnedHttpStreamRequest) => PinnedHttpStreamResponse,
-) {
-    const observed: ObservedPinnedRequest[] = [];
-    const openPinnedStream = vi.fn(async (request: PinnedHttpStreamRequest) => {
-        observed.push(Object.freeze({
-            url: request.url,
-            method: request.method,
-            headers: request.headers,
-            validatedAddresses: request.validatedAddresses,
-        }));
+/** Replace the external HTTP boundary while retaining real host admission. */
+function createNetworkFixture(respond: (request: ObservedHttpRequest) => Response) {
+    const observed: ObservedHttpRequest[] = [];
+    const fetch = vendorFetch.mockImplementation(async (input, init) => {
+        const request = Object.freeze({
+            url: input instanceof Request ? input.url : String(input),
+            method: init?.method,
+            headers: Object.freeze(Object.fromEntries(new Headers(init?.headers).entries())),
+        });
+        observed.push(request);
         return respond(request);
     });
-    const networkDependencies = Object.freeze({
-        openPinnedStream,
-        resolveNetworkAddresses: async () => Object.freeze([FIXTURE_VALIDATED_ADDRESS]),
-    }) satisfies PluginRuntimeNetworkDependencies;
-    return Object.freeze({
-        observed: observed as readonly ObservedPinnedRequest[],
-        openPinnedStream,
-        networkDependencies,
-    });
+    vi.stubGlobal('fetch', fetch);
+    return Object.freeze({ observed: observed as readonly ObservedHttpRequest[], fetch });
 }
 
 describe('executable plugin runtime Connected Accounts integration', () => {
+    it.each([
+        ['happier.agent.muse', 'muse-account', true],
+        ['happier.agent.codex', 'openai-codex', true],
+        ['happier.agent.claude', 'claude-subscription', true],
+        ['happier.agent.kimi', 'kimi-code', true],
+        ['happier.agent.antigravity', 'antigravity-account', true],
+        ['happier.agent.grok', 'xai', true],
+        [GITHUB_PLUGIN_ID, 'github-account', false],
+    ] as const)('admits %s quota refresh from its registered capability through the authentication host', async (pluginId, localId, supportsQuota) => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-muse-quota-admission-'));
+        temporaryRoots.push(happyHomeDir);
+        const registry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, resolveDevelopmentSourceAuthority,
+            pluginIds: [pluginId] });
+        const reloadController = createPluginReloadController({ resolveRuntimeRegistry: async () => registry });
+        const daemon = createConnectedAccountDaemonRuntime({ reloadController,
+            persistence: createUnavailableConnectedAccountDaemonPersistence(),
+            resolvePeerOperationTransport: () => ({ kind: 'v4' }),
+            configurationConsequences: { assertAvailable: async () => {}, apply: async () => {} },
+            revocation: {} as never,
+        });
+        const service = { pluginId, localId };
+        // Home HTTP is the boundary; registration and both admission hosts stay real.
+        const home = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { service, accounts: [] } });
+        try {
+            const authentication = createCredentialedConnectedAccountAuthenticationHost({
+                credentials: { token: 'quota-admission-fixture', encryption: null }, serverHttpBaseUrl: 'https://quota-admission.invalid',
+                contributions: registry.connectedAccountContributions!, invoker: registry.connectedAccountRuntimeInvoker!,
+            });
+            const result = await authentication.controlCommand('selected-machine',
+                { operation: 'describeService', service, requiredOperation: 'quota_refresh' },
+                { native: async (_machineId, command) => daemon.control(command) });
+            if (supportsQuota) {
+                expect(result).toMatchObject({ status: 'described', operationTransport: { kind: 'v4' } });
+                expect(() => assertConnectedAccountOperationTransportV1(result, service, { kind: 'v4' })).not.toThrow();
+            } else {
+                expect(result).toEqual({ status: 'unavailable', code: 'connected_account_v4_operation_unsupported' });
+            }
+            const deletion = await authentication.controlCommand('selected-machine',
+                { operation: 'describeService', service, requiredOperation: 'credential_delete' },
+                { native: async (_machineId, command) => daemon.control(command) });
+            expect(() => assertConnectedAccountOperationTransportV1(deletion, service, { kind: 'v4' })).not.toThrow();
+            await expect(authentication.controlCommand(undefined,
+                { operation: 'describeService', service, requiredOperation: 'quota_refresh' },
+                { native: async () => { throw new Error('No Machine was selected'); } }))
+                .resolves.toEqual({ status: 'unavailable', code: 'connected_account_peer_operation_admission_unavailable' });
+        } finally {
+            home.mockRestore();
+            daemon.dispose();
+            registry.retireConsumers();
+            await registry.dispose();
+        }
+    });
+    it('admits the real native CI authority port and carries its owner retirement without invoking a native read', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-ci-authority-port-'));
+        temporaryRoots.push(happyHomeDir);
+        const invalidations = new Set<() => void>();
+        const noCredentialEffect = async () => { throw new Error('Authority observation cannot select, enumerate or materialize credentials'); };
+        const owner = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: noCredentialEffect, subscribe: () => ({ dispose() {} }) },
+            selectTarget: noCredentialEffect, resolveTarget: async () => null, materializeAccount: noCredentialEffect,
+            projectTargetAccounts: noCredentialEffect, assertTargetAccountMaterializable: noCredentialEffect,
+            subscribeInvalidations(listener) { invalidations.add(listener); return { dispose() { invalidations.delete(listener); } }; },
+        });
+        const network = createNetworkFixture(() => { throw new Error('Authority observation cannot issue a provider request'); });
+        const runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, resolveDevelopmentSourceAuthority,
+            pluginIds: [GITHUB_PLUGIN_ID], connectedAccounts: owner, actionFormConnectedAccounts: owner });
+        try {
+            await runtime.activateContributionsOnDemand([{ pluginId: GITHUB_PLUGIN_ID, family: 'actions', localId: GITHUB_CI_ACTION_IDS_V1.listWorkflows }]);
+            const occurrence = runtime.readPluginOccurrenceId?.(GITHUB_PLUGIN_ID);
+            if (!occurrence || !runtime.openUiResourceWatch || !runtime.pollUiResourceWatch) throw new Error('Expected the current native UI watch owner');
+            const address = { callerPluginId: GITHUB_PLUGIN_ID, expectedCallerOccurrenceId: occurrence, subscriptionId: 'native-ci-authority' };
+            await expect(runtime.openUiResourceWatch({ ...address, readAuthority: {
+                consumer: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_CI_ACTION_IDS_V1.listWorkflows },
+                purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+                input: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' } },
+            } })).resolves.toEqual({ subscriptionId: address.subscriptionId });
+            expect(invalidations.size).toBeGreaterThan(0);
+            for (const listener of [...invalidations]) listener();
+            await expect(runtime.pollUiResourceWatch(address)).resolves.toMatchObject({ status: 'event', event: { kind: 'error', code: 'expired_resource' } });
+            expect(network.observed).toEqual([]);
+        } finally { runtime.retireConsumers(); await runtime.dispose(); }
+        expect(invalidations.size).toBe(0);
+    });
 
     it('exposes the single host established-account owner only while the registry generation is current', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-connected-account-established-owner-'));
@@ -271,11 +332,11 @@ describe('executable plugin runtime Connected Accounts integration', () => {
         temporaryRoots.push(happyHomeDir);
         let configurationCurrent = true;
         let invalidateConfigurationDuringFetch = false;
-        const network = createPinnedNetworkFixture(() => {
+        const network = createNetworkFixture(() => {
             if (invalidateConfigurationDuringFetch) {
                 configurationCurrent = false;
             }
-            return pinnedJsonResponse({
+            return jsonResponse({
                 id: 42,
                 login: 'octocat',
                 email: 'octocat@example.test',
@@ -288,7 +349,6 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 happyHomeDir,
                 resolveDevelopmentSourceAuthority,
                 pluginIds: ['happier.scm.forge.github'],
-                networkDependencies: network.networkDependencies,
             });
             const service = Object.freeze({
                 pluginId: 'happier.scm.forge.github',
@@ -296,6 +356,8 @@ describe('executable plugin runtime Connected Accounts integration', () => {
             });
             const lease = await runtime.resolveConnectedAccountRuntime?.(service);
             if (!lease) throw new Error('Expected the bundled GitHub Connected Account runtime');
+            const mode = lease.descriptor.authentication.modes.find(({ id }) => id === 'fine-grained-pat');
+            if (!mode) throw new Error('Expected GitHub fine-grained token authentication');
             const configuration: PluginConnectedAccountRuntimeConfiguration = Object.freeze({
                 target: Object.freeze({
                     kind: 'service',
@@ -319,11 +381,11 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 },
             });
 
-            await expect(runtime.connectedAccountRuntimeInvoker?.invokeAuthentication({
+            const result = await runtime.connectedAccountRuntimeInvoker?.invokeAuthentication({
                 admission: Object.freeze({
                     service,
-                    descriptor: lease.descriptor.authentication.modes[0]!,
-                    modeId: 'fine-grained-pat',
+                    descriptor: mode,
+                    modeId: mode.id,
                     occurrenceId: lease.occurrenceId,
                     sourceCustody: lease.sourceCustody,
                 }),
@@ -337,20 +399,17 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                     configuration,
                     attemptCredentials,
                 }),
-                isConfigurationCurrent: async () => true,
                 signal: new AbortController().signal,
-            })).resolves.toMatchObject({
+            });
+            expect(result).toMatchObject({
                 status: 'connected',
-                accountId: '42',
+                providerIdentity: { accountId: '42' },
                 displayName: 'octocat',
             });
-            expect(network.openPinnedStream).toHaveBeenCalledOnce();
-            // The admitted address — not a second DNS answer — is what the socket
-            // connected to, so the manifest origin and the connection identity
-            // that carried its credential are asserted together.
+            expect(network.fetch).toHaveBeenCalledOnce();
+            // The credential reaches only the declared exact origin.
             expect(network.observed[0]).toMatchObject({
                 url: 'https://api.github.com/user',
-                validatedAddresses: [FIXTURE_VALIDATED_ADDRESS],
             });
             expect(staged.get('token')).toBe('github_pat_test');
 
@@ -411,7 +470,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 headers: { Authorization: 'Bearer github_pat_test' },
             });
             invalidateConfigurationDuringFetch = true;
-            await expect(runtime.connectedAccountRuntimeInvoker?.invokeEstablished({
+            const readStatus = () => runtime?.connectedAccountRuntimeInvoker?.invokeEstablished({
                 target: establishedTarget,
                 operation: Object.freeze({ kind: 'status' }),
                 context: Object.freeze({
@@ -422,8 +481,10 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 isConfigurationCurrent: async () => configurationCurrent,
                 isCredentialRevisionCurrent: async () => true,
                 signal: new AbortController().signal,
-            })).rejects.toThrow('target is no longer current');
-            expect(network.openPinnedStream).toHaveBeenCalledTimes(3);
+            });
+            await expect(readStatus()).resolves.toMatchObject({ status: 'connected' });
+            await expect(readStatus()).rejects.toMatchObject({ code: 'connected_account_producer_result_stale' });
+            expect(network.fetch).toHaveBeenCalledTimes(3);
         } finally {
             await runtime?.dispose();
         }
@@ -461,7 +522,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
             // answers `limits: []` locally and never reaches a host boundary, so
             // it cannot prove anything about the configured-origin path.
             modeId: 'oauth',
-            usageUrl: 'https://api.anthropic.com/api/oauth/usage',
+            usageUrl: 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1',
             credentials: new Map([
                 ['accessToken', 'sk-ant-oat01-access-token'],
             ]),
@@ -490,7 +551,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
     }) => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-connected-account-quota-'));
         temporaryRoots.push(happyHomeDir);
-        const network = createPinnedNetworkFixture(() => pinnedJsonResponse(response));
+        const network = createNetworkFixture(() => jsonResponse(response));
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
@@ -498,7 +559,6 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 happyHomeDir,
                 resolveDevelopmentSourceAuthority,
                 pluginIds: [pluginId],
-                networkDependencies: network.networkDependencies,
             });
             const service = Object.freeze({ pluginId, localId: serviceId });
             const lease = await runtime.resolveConnectedAccountRuntime?.(service);
@@ -534,11 +594,9 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 limits: expect.arrayContaining([expect.objectContaining(expectedLimit)]),
             });
             const usageRequests = network.observed.filter((request) => request.url === usageUrl);
-            expect(usageRequests).toEqual([expect.objectContaining({
-                url: usageUrl,
-                method: 'GET',
-                validatedAddresses: [FIXTURE_VALIDATED_ADDRESS],
-            })]);
+            // Claude's separately admitted reset inventory read uses the same evaluated usage URL.
+            const expectedUsageReads = serviceId === 'claude-subscription' ? 2 : 1;
+            expect(usageRequests.map(request => request.method)).toEqual(Array(expectedUsageReads).fill('GET'));
         } finally {
             await runtime?.dispose();
         }
@@ -562,7 +620,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
     }) => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-connected-account-oauth-'));
         temporaryRoots.push(happyHomeDir);
-        const network = createPinnedNetworkFixture(() => {
+        const network = createNetworkFixture(() => {
             throw new Error('simulated response loss after remote effect');
         });
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
@@ -572,7 +630,6 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 happyHomeDir,
                 resolveDevelopmentSourceAuthority,
                 pluginIds: [pluginId],
-                networkDependencies: network.networkDependencies,
             });
             const service = Object.freeze({ pluginId, localId: serviceId });
             const configuration: PluginConnectedAccountRuntimeConfiguration = Object.freeze({
@@ -611,7 +668,6 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                     isCurrent: async () => true,
                     invoke: async (input) => await runtime!.connectedAccountRuntimeInvoker!.invokeAuthentication({
                         ...input,
-                        isConfigurationCurrent: async () => true,
                     }),
                 }),
                 oauth: Object.freeze({
@@ -629,11 +685,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                         // party that completes the callback with it. Returning the
                         // bare callback fields would hand the runtime an
                         // `undefined` secret to register for redaction.
-                        acceptCompletion: async (completion: Readonly<{
-                            code: string;
-                            callbackUrl: string;
-                            state: string;
-                        }>) => Object.freeze({
+                        acceptCompletion: async <Completion extends ConnectedAccountOAuthCallbackCompletion>(completion: Completion) => ({
                             ...completion,
                             pkceVerifier: 'pkce-verifier-1',
                         }),
@@ -657,26 +709,26 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                     callbackUrl: 'http://127.0.0.1:32123/oauth/callback',
                     state: 'oauth-state-1',
                 },
-            })).resolves.toEqual({
+            })).resolves.toMatchObject({
                 status: 'reconnectRequired',
                 attemptId: 'oauth-attempt-1',
                 code: expect.stringContaining('outcome_unknown'),
+                diagnostic: { code: expect.stringContaining('outcome_unknown') },
             });
-            expect(network.openPinnedStream).toHaveBeenCalledOnce();
+            expect(network.fetch).toHaveBeenCalledOnce();
             expect(network.observed[0]).toMatchObject({
                 url: tokenUrl,
                 method: 'POST',
-                validatedAddresses: [FIXTURE_VALIDATED_ADDRESS],
             });
             expect(settle).not.toHaveBeenCalled();
             await expect(attempts.reconcile({
                 attemptId: 'oauth-attempt-1',
-            })).resolves.toEqual({
+            })).resolves.toMatchObject({
                 status: 'reconnectRequired',
                 attemptId: 'oauth-attempt-1',
                 code: expect.stringContaining('outcome_unknown'),
             });
-            expect(network.openPinnedStream).toHaveBeenCalledOnce();
+            expect(network.fetch).toHaveBeenCalledOnce();
         } finally {
             await runtime?.dispose();
         }

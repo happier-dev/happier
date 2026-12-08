@@ -1,11 +1,12 @@
 import * as React from 'react';
 import type { Href } from 'expo-router';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { useDestinationParams, useDestinationRouter, useDestinationFocus, useDestinationVisibility, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
-import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanel';
+import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
 import {
     applySessionPaneUrlState,
     buildActiveDetailsRouteParams,
@@ -20,6 +21,7 @@ import { usePersistSessionLastMobileSurface } from '@/sync/domains/state/storage
 import { useFullscreenDetailsRouteController } from '@/components/workspaceCockpit/useFullscreenDetailsRouteController';
 import { useFullscreenDetailsRouteParamSync } from '@/components/workspaceCockpit/useFullscreenDetailsRouteParamSync';
 import { usePersistSessionMobileSurface } from '@/components/workspaceCockpit/session/usePersistSessionMobileSurface';
+import { useSessionCockpitLegacyLeafRedirect } from '@/components/workspaceCockpit/session/useSessionCockpitLegacyLeafRedirect';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { resolveFullscreenDetailsRouteSelection } from '@/components/workspaceCockpit/resolveFullscreenDetailsRouteSelection';
 import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
@@ -27,11 +29,9 @@ import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForR
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { isSessionRouteHydrationAvailable, isSessionRouteHydrationMissing } from '@/sync/domains/session/sessionRouteHydrationState';
 import { SessionFullscreenPaneSafeAreaView } from '@/components/sessions/panes/SessionFullscreenPaneSafeAreaView';
-import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SessionBoardControllerProvider } from '@/components/sessions/board/SessionBoardControllerProvider';
-import { useSessionBoardPrimaryMountResolver } from '@/components/sessions/board/useSessionBoardPrimaryMountHost';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
@@ -42,19 +42,9 @@ function createDetailsRouteParamsSignature(params: SessionDetailsRouteParamsShap
     return JSON.stringify([details ? serializeSessionPaneUrlState({ details }) : {}, params.sourceSurface ?? '']);
 }
 
-function ClassicSessionDetailsSurface(props: React.ComponentProps<typeof SessionDetailsPanel> & Readonly<{
-    presented: boolean;
-    detailsDestinationKey?: string | null;
-}>) {
-    const { presented, detailsDestinationKey, ...panelProps } = props;
-    const address = React.useMemo(() => normalizeSessionAddress(panelProps.routeServerId, panelProps.sessionId),
-        [panelProps.routeServerId, panelProps.sessionId]);
-    const resolvePrimaryHost = useSessionBoardPrimaryMountResolver({
-        address, paneScopeId: panelProps.scopeId, presented, detailsDestinationKey,
-    });
-    return <SessionBoardControllerProvider sessionId={panelProps.sessionId} serverId={panelProps.routeServerId}
-        resolvePrimaryHost={resolvePrimaryHost}>
-        <SessionDetailsPanel {...panelProps} resolveBoardPrimaryHost={resolvePrimaryHost} />
+function ClassicSessionDetailsSurface(props: React.ComponentProps<typeof SessionDetailsPanel>) {
+    return <SessionBoardControllerProvider sessionId={props.sessionId} serverId={props.routeServerId}>
+        <SessionDetailsPanel {...props} />
     </SessionBoardControllerProvider>;
 }
 
@@ -88,6 +78,10 @@ export function SessionDetailsDestinationBody() {
     // sits beside the cockpit's one Chat composer (phone Ask raises it over the page).
     const cockpitEnabled = mobileExperience.cockpitEnabled;
     const { sidebarTabAvailable: terminalTabAvailable } = useSessionTerminalAvailability(routeScope.serverId);
+    // A phone cockpit's Tabs surface lives on the Session route; only a link that names a page stays here.
+    const redirectingToCockpit = useSessionCockpitLegacyLeafRedirect({
+        leaf: 'details', sessionId, params, cockpitEnabled, terminalTabAvailable,
+    });
     const scopeId = createSessionPaneScopeId(sessionId, routeScope.serverId, instanceKey);
     const pane = useAppPaneScope(scopeId);
     const detailsState = pane.scopeState?.details ?? null;
@@ -196,6 +190,8 @@ export function SessionDetailsDestinationBody() {
         serverId: routeScope.serverId,
     });
 
+    if (redirectingToCockpit) return null;
+
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
         return <SessionInvalidLinkFallback />;
     }
@@ -208,8 +204,6 @@ export function SessionDetailsDestinationBody() {
             {sessionHydrated ? (
                 cockpitEnabled ? (
                     <SessionCockpitShell
-                        surfaceFocusedOverride={isFocused}
-                        surfaceVisibleOverride={visible}
                         sessionId={sessionId}
                         scopeId={scopeId}
                         surface="tabs"
@@ -224,14 +218,16 @@ export function SessionDetailsDestinationBody() {
                             scopeId={scopeId}
                             presentation="screen"
                             routeServerId={routeHydrationState.serverId ?? routeScope.serverId}
-                            presented={visible && (instanceKey !== null || isFocused)}
                             onRequestClose={instanceKey ? returnToSession : onRequestClose}
                             {...(instanceKey ? { destinationTab, destinationActive: visible,
-                                detailsDestinationKey: destinationTab?.key ?? null, onOpenDestinationTab: openDestinationTab } : {})}
+                                onOpenDestinationTab: openDestinationTab } : {})}
                         />
                 )
             ) : (
-                <PaneLoadingFallback />
+                <DestinationBodyLoading
+                    holdLaunchCurtain={routeHydrationState.kind === 'loading'}
+                    routeServerId={routeHydrationState.serverId ?? routeScope.serverId}
+                />
             )}
         </SessionFullscreenPaneSafeAreaView>
     );

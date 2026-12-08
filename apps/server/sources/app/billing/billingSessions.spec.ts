@@ -1,0 +1,264 @@
+import { createHmac } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { billingRoutes } from "./registerBillingRoutes";
+
+const accountId = "authenticated-account";
+const headers = { "x-test-user-id": accountId };
+const productId = "897b5f06-d925-45a8-8de7-af2815372d02";
+const checkoutUrl = "https://buy.polar.sh/session";
+const portalUrl = "https://polar.sh/portal/session";
+const env = {
+    POLAR_ACCESS_TOKEN: "test-token",
+    HAPPIER_PLANS__CONFIG: JSON.stringify({
+        v: 1, graceDays: 0, teams: null,
+        plans: [{
+            id: "plus", name: "Plus",
+            limits: {
+                sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                pinnedSessions: null, artifactStorageBytes: null,
+            },
+            prices: [
+                { interval: "month", amountMinor: 1200, currency: "usd", polarProductId: productId },
+                { interval: "year", amountMinor: 12000, currency: "usd", polarProductId: productId },
+            ],
+        }],
+        supporter: {
+            suggestedMonthlyMinor: 500, minimumMinor: 300, currency: "usd",
+            presets: { monthly: [500], once: [500] }, polarProductIds: { once: productId },
+        },
+    }),
+};
+
+describe("authenticated billing sessions", () => {
+    it("re-reads a signed dispute's order identity and retries unavailable provider reads", async () => {
+        const key = Buffer.from("dispute-fixture-key");
+        const webhookEnv = { POLAR_ACCESS_TOKEN: "fixture", POLAR_WEBHOOK_SECRET: `whsec_${key.toString("base64")}` };
+        const fetchImpl = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ id: "order-provider", created_at: "2026-12-03T00:00:00Z", status: "paid",
+                metadata: { reference_id: accountId }, customer: { external_id: accountId } }))
+            .mockResolvedValueOnce(new Response(null, { status: 503 }));
+        const body = JSON.stringify({ type: "dispute.updated", data: { id: "dispute-event", order_id: "order-provider", status: "lost",
+            metadata: { reference_id: "untrusted-event-reference" } } });
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = createHmac("sha256", key).update(`dispute-event.${timestamp}.${body}`).digest("base64");
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: webhookEnv, fetchImpl }), async (app) => {
+            const request = { method: "POST", url: "/v1/billing/polar", payload: body, headers: {
+                "content-type": "application/json", "webhook-id": "dispute-event", "webhook-timestamp": timestamp,
+                "webhook-signature": `v1,${signature}`,
+            } } as const;
+            expect((await app.inject({ ...request, headers: { ...request.headers, "webhook-signature": "v1,invalid" } })).statusCode).toBe(403);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            const dispute = await app.inject(request);
+            expect(dispute.statusCode, dispute.body).toBe(200);
+            expect(fetchImpl.mock.calls[0][0]).toBe("https://api.polar.sh/v1/orders/order-provider");
+            const failed = await app.inject(request);
+            expect(failed.statusCode).toBe(502);
+            expect(failed.json()).toEqual({ error: "provider_unavailable" });
+        });
+    });
+
+    it("rejects invalid Voice Pack checkout requests before contacting Polar", async () => {
+        const fetchImpl = vi.fn<typeof fetch>();
+        const packEnv = {
+            POLAR_ACCESS_TOKEN: "test-token", POLAR_WEBHOOK_SECRET: "test-secret",
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+                { minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" },
+            ] }),
+        };
+        const webPack = { product: "voice_pack:200", returnUrl: "https://app.happier.dev/settings/plan" };
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: packEnv, fetchImpl }), async (app) => {
+            const checkout = { method: "POST", url: "/v1/billing/checkout", headers } as const;
+            expect((await app.inject({ ...checkout, payload: { ...webPack, amountCents: 1 } })).statusCode).toBe(400);
+            expect((await app.inject({ ...checkout, payload: { ...webPack, product: "voice_pack:500" } })).statusCode).toBe(404);
+            for (const returnUrl of ["happier://settings/plan", undefined]) {
+                const refusal = await app.inject({ ...checkout, payload: { product: webPack.product, returnUrl } });
+                expect(refusal.statusCode).toBe(400);
+                expect(refusal.json()).toEqual({ error: "web_checkout_required" });
+            }
+            expect((await app.inject({ method: "POST", url: checkout.url, payload: { product: "voice_pack:200" } })).statusCode).toBe(401);
+            expect(fetchImpl).not.toHaveBeenCalled();
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: { ...packEnv, POLAR_WEBHOOK_SECRET: undefined }, fetchImpl }), async (app) => {
+            expect((await app.inject({ method: "POST", url: "/v1/billing/checkout", headers, payload: webPack })).statusCode).toBe(503);
+        });
+    });
+
+    it("binds checkout and portal sessions to the authenticated account", async () => {
+        const fetchImpl = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ url: checkoutUrl }))
+            .mockResolvedValueOnce(Response.json({ customer_portal_url: portalUrl }));
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const checkout = { method: "POST", url: "/v1/billing/checkout", headers } as const;
+            const result = await app.inject({
+                ...checkout, payload: { product: "supporter:once", amountCents: 800, returnUrl: "https://app.happier.dev/settings/plan" },
+            });
+            expect(result.statusCode).toBe(200);
+            expect(result.json()).toEqual({ url: checkoutUrl });
+            expect(fetchImpl.mock.calls[0][0]).toBe("https://api.polar.sh/v1/checkouts/");
+            expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({
+                products: [productId], external_customer_id: accountId, metadata: { reference_id: accountId },
+                success_url: "https://app.happier.dev/settings/plan", amount: 800,
+            });
+
+            const portal = await app.inject({ method: "POST", url: "/v1/billing/portal", headers, payload: {} });
+            expect(portal.statusCode).toBe(200);
+            expect(portal.json()).toEqual({ url: portalUrl });
+            expect(portal.headers["cache-control"]).toBe("no-store");
+            expect(fetchImpl.mock.calls[1][0]).toBe("https://api.polar.sh/v1/customer-sessions/");
+            expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toEqual({ external_customer_id: accountId });
+
+            for (const payload of [
+                { product: "supporter:once", amountCents: 299 },
+                { product: "supporter:once", returnUrl: "https://cloud.happier.dev.attacker.test/settings/plan" },
+            ]) {
+                expect((await app.inject({ ...checkout, payload })).statusCode).toBe(400);
+            }
+            expect((await app.inject({ method: "POST", url: "/v1/billing/portal" })).statusCode).toBe(401);
+            expect(fetchImpl).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it("rejects yearly checkout (monthly-only launch) and uses an HTTP(S) success URL for native monthly checkout", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
+                return Response.json({ url: checkoutUrl });
+            }
+            return new Response("{}", { status: 404 });
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const checkout = { method: "POST", url: "/v1/billing/checkout", headers } as const;
+            expect((await app.inject({ ...checkout, payload: { product: "plan:plus:year" } })).statusCode).toBe(404);
+            expect((await app.inject({ ...checkout, payload: { product: "plan:pro:month" } })).statusCode).toBe(404);
+            expect((await app.inject({ ...checkout, payload: { product: "plan:plus:month", amountCents: 1 } })).statusCode).toBe(400);
+            const result = await app.inject({
+                ...checkout, payload: { product: "plan:plus:month", returnUrl: "happier://settings/plan" },
+            });
+            expect(result.statusCode).toBe(200);
+            const checkoutCall = fetchImpl.mock.calls.find(([input]) => new URL(String(input)).pathname === "/v1/checkouts/");
+            expect(JSON.parse(String(checkoutCall?.[1]?.body))).toEqual({
+                products: [productId], external_customer_id: accountId, metadata: { reference_id: accountId },
+                success_url: "https://cloud.happier.dev/settings/plan",
+            });
+        });
+    });
+
+    it("updates an existing live Polar plan subscription in place instead of opening a second checkout", async () => {
+        const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const switchEnv = {
+            POLAR_ACCESS_TOKEN: "test-token",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, teams: null, supporter: null,
+                plans: [
+                    {
+                        id: "lite", name: "Lite",
+                        limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 14, pinnedSessions: 100, artifactStorageBytes: null },
+                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: liteProductId }],
+                    },
+                    {
+                        id: "plus", name: "Plus",
+                        limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: 30, pinnedSessions: 500, artifactStorageBytes: null },
+                        prices: [{ interval: "month", amountMinor: 699, currency: "usd", polarProductId: productId }],
+                    },
+                ],
+            }),
+        };
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({
+                    items: [{
+                        id: "sub-live-lite", status: "active", product_id: liteProductId, recurring_interval: "month",
+                        product: { metadata: { happier_kind: "lite" } }, metadata: { reference_id: accountId },
+                    }],
+                    pagination: { total_count: 1, max_page: 1 },
+                });
+            }
+            if (url.pathname === "/v1/subscriptions/sub-live-lite" && init?.method === "PATCH") {
+                return Response.json({ id: "sub-live-lite", status: "active", product_id: productId });
+            }
+            return new Response("{}", { status: 404 });
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: switchEnv, fetchImpl }), async (app) => {
+            const result = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" },
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ url: "https://app.happier.dev/settings/plan" });
+            const calls = fetchImpl.mock.calls.map(([input, init]) => [new URL(String(input)).pathname, init?.method ?? "GET", init?.body ? JSON.parse(String(init.body)) : null]);
+            expect(calls).toContainEqual(["/v1/subscriptions/sub-live-lite", "PATCH", {
+                product_id: productId, proration_behavior: "prorate",
+            }]);
+            expect(calls.some(([path]) => path === "/v1/checkouts/")).toBe(false);
+        });
+    });
+
+    it("does not create another checkout when an in-place plan switch fails", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: [{ id: "sub-live-plus", status: "active", product_id: "old-product",
+                    recurring_interval: "month", product: { metadata: { happier_kind: "plus" } },
+                    metadata: { reference_id: accountId } }], pagination: { total_count: 1, max_page: 1 } });
+            }
+            if (path === "/v1/subscriptions/sub-live-plus" && init?.method === "PATCH") {
+                return new Response("{}", { status: 503 });
+            }
+            throw new Error(`unexpected Polar call: ${path}`);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: "provider_unavailable" });
+            expect(fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname))
+                .toEqual(["/v1/subscriptions/", "/v1/subscriptions/sub-live-plus"]);
+        });
+    });
+
+    it("refuses an ambiguous live plan subscription instead of choosing one payer contract", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: ["first", "second"].map((id) => ({
+                    id, status: "active", product_id: productId, recurring_interval: "month",
+                    product: { metadata: { happier_kind: "plus" } }, metadata: { reference_id: accountId },
+                })), pagination: { total_count: 2, max_page: 1 } });
+            }
+            throw new Error(`unexpected Polar mutation: ${path}`);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: "provider_unavailable" });
+            expect(fetchImpl).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it("returns 404 for a missing Polar customer and 503 for provider or configuration failures", async () => {
+        const fetchImpl = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ detail: [
+                { loc: ["body", "external_customer_id"], msg: "Customer does not exist.", type: "value_error" },
+            ] }, { status: 422 }))
+            .mockResolvedValueOnce(new Response(null, { status: 502 }));
+        const request = { method: "POST", url: "/v1/billing/portal", headers } as const;
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const missing = await app.inject(request);
+            expect(missing.statusCode).toBe(404);
+            expect(missing.json()).toEqual({ error: "customer_not_found" });
+            const failed = await app.inject(request);
+            expect(failed.statusCode).toBe(503);
+            expect(failed.json()).toEqual({ error: "provider_unavailable" });
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: {} }), async (app) => {
+            expect((await app.inject(request)).statusCode).toBe(503);
+        });
+    });
+});

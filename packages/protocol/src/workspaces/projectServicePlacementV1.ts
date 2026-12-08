@@ -1,13 +1,13 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema,
   LocalServiceLaunchTargetV1Schema, type DaemonLocalServiceLauncherSnapshotRequestV1 } from '../local/services/launcher/v1.js';
 import { getWorkspaceSyncWorkerCopyV1, type WorkspaceSyncRelationshipV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
-import type { WorkspaceRefV1 } from './workspaceRefV1.js';
-import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncEndpoint, selectWorkspaceSyncEndpointAliases,
-  type WorkspaceSyncChildMachineFacts, type WorkspaceSyncChildMachineProjection } from './workspaceSyncTopology.js';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from './workspaceRefV1.js';
+import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncEndpoint,
+  type WorkspaceSyncChildMachineFacts } from './workspaceSyncTopology.js';
 import { resolveWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from './workspaceRefResolutionV1.js';
 import { createProjectServiceDeclarationTargetIdV1 } from '../local/services/actions/v1.js';
 import { ProjectExecutionChoiceV1Schema, WorkspaceExecutionConfigAddressV1Schema,
@@ -102,7 +102,6 @@ export async function observeProjectServicePlacementActualV1(input: Readonly<{
   workspace: ProjectServicePlacementGetV1['workspace']; serviceName: string;
   workspaceRefs: readonly WorkspaceRefV1[]; relationships: readonly WorkspaceSyncRelationshipV1[];
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
-  childMachineProjections?: readonly WorkspaceSyncChildMachineProjection[];
   readChildMachines?(machineIds: readonly string[]): Promise<readonly WorkspaceSyncChildMachineFacts[]>;
   context?: WorkspaceRefResolutionContextV1;
   readSnapshot(request: DaemonLocalServiceLauncherSnapshotRequestV1): Promise<unknown>;
@@ -114,6 +113,7 @@ export async function observeProjectServicePlacementActualV1(input: Readonly<{
   if (!await input.isCurrent()) return unavailable('observation_changed');
   const source = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: input.workspace.serverId, id: input.workspace.refId }, input.context);
   if (source.kind !== 'resolved') return unavailable('workspace_unavailable');
+  if (isManagedWorkspaceRefV2(source.ref)) return unavailable('external_observation_unsupported');
   try {
     const sourceFacts = input.readChildMachines ? await input.readChildMachines([source.ref.machineId]) : input.childMachines;
     if (!await input.isCurrent()) return unavailable('observation_changed');
@@ -133,10 +133,11 @@ export async function observeProjectServicePlacementActualV1(input: Readonly<{
     const physicalIds = new Set([sourceEndpoint.endpoint.id,
       ...(component?.relationships.flatMap(edge => [edge.alphaWorkspaceRefId, edge.betaWorkspaceRefId]) ?? [])]);
     const server = (id: string) => input.context?.normalizeServerId?.(id.trim()) ?? id.trim();
-    const scopedRefs = selectWorkspaceSyncEndpointAliases({ workspaceRefs: input.workspaceRefs.filter(ref => server(ref.serverId) === server(source.ref.serverId)),
-      physicalWorkspaceRefIds: physicalIds, childMachines: input.childMachineProjections ?? input.childMachines ?? [], context: input.context });
+    const scopedRefs = input.workspaceRefs.filter(ref => physicalIds.has(ref.id)
+      && server(ref.serverId) === server(source.ref.serverId));
     const childMachines = input.readChildMachines ? [...(sourceFacts ?? []), ...await input.readChildMachines(
-      [...new Set(scopedRefs.map(ref => ref.machineId))].filter(machineId => machineId !== source.ref.machineId))] : input.childMachines;
+      [...new Set(scopedRefs.flatMap(ref => isManagedWorkspaceRefV2(ref) ? [] : [ref.machineId]))]
+        .filter(machineId => machineId !== source.ref.machineId))] : input.childMachines;
     if (!await input.isCurrent()) return unavailable('observation_changed');
     const ids = new Set<string>();
     for (const workspace of scopedRefs) {
@@ -150,6 +151,10 @@ export async function observeProjectServicePlacementActualV1(input: Readonly<{
       if (!await input.isCurrent()) return unavailable('observation_changed');
       const ref = resolveWorkspaceRefV1(input.workspaceRefs, { serverId: input.workspace.serverId, id }, input.context);
       if (ref.kind !== 'resolved') return unavailable('workspace_unavailable');
+      if (isManagedWorkspaceRefV2(ref.ref)) {
+        unreadable ??= unavailable('external_observation_unsupported');
+        continue;
+      }
       const request = DaemonLocalServiceLauncherSnapshotRequestV1Schema.parse({ machineId: ref.ref.machineId,
         scope: 'workspace', workspaceRoot: ref.ref.rootPath, projection: 'managed_bindings' });
       let raw: unknown;
@@ -175,6 +180,8 @@ export async function observeProjectServicePlacementActualV1(input: Readonly<{
         const target = observed.data;
         if (target.workspaceId !== ref.ref.id) continue;
         if (!target.workspace || resolveWorkspaceRefV1([ref.ref], target.workspace, input.context).kind !== 'resolved') { invalidBinding = true; break; }
+        // A confirmed stopped lifetime is retained history, not an actual placement.
+        if (target.serviceState === 'stopped') continue;
         const selection = target.declaration?.selection;
         if (selection?.kind === 'manifest' ? selection.name === input.serviceName
           : selection && createProjectServiceDeclarationTargetIdV1(source.ref, selection) === input.serviceName) observedTargets.push(target);

@@ -1,10 +1,19 @@
+import { createReviewCommentHostActionMaterializer } from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
 import { createHash } from 'node:crypto';
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
+import { sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
-import { createCliReviewCommentActionExecutorFromCredentials } from './executor';
+import { createCliReviewCommentActionExecutorFromCredentials, createCliReviewCommentRpcActionExecutorFromCredentials } from './executor';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewCommentActionOutputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import {
     REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
     ReviewCommentPrincipalHeaderV1Schema,
@@ -32,6 +41,7 @@ const plainEventStorageParams = {
 
 vi.mock('axios', () => ({
     default: {
+        defaults: {},
         post: vi.fn(),
         get: vi.fn(),
         patch: vi.fn(),
@@ -127,8 +137,116 @@ function settlementResponseFor(body: unknown): unknown {
 }
 
 describe('createCliReviewCommentActionExecutorFromCredentials', () => {
+    it('retains the server refusal reason and request reference through the RPC adapter', async () => {
+        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } })
+            .mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        axiosPostMock.mockResolvedValueOnce({ status: 403, data: {
+            error: 'review_comment_permission_denied', message: 'Review Edit access is required to publish findings',
+            requestId: 'review-request-1',
+        } });
+        const executor = createCliReviewCommentRpcActionExecutorFromCredentials({ credentials: {
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'rpc-account-1' })).toString('base64url')}.signature`, encryption: null } });
+        expect(await executor.execute('reviews.comments.transition', { commentId: 'comment-1', projectId: 'project-1',
+            expectedState: 'open', toState: 'dismissed', reason: 'Reviewed', expectedServerRevision: 1, clientMutationId: 'mutation-1' }))
+            .toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied',
+                error: 'Review Edit access is required to publish findings', requestId: 'review-request-1',
+                failureCause: { errorCode: 'review_comment_permission_denied', httpStatus: 403 } });
+    });
+
+    it('carries a typed transport refusal intact through the RPC adapter', async () => {
+        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } })
+            .mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        const failure = { ok: false as const, errorCode: 'review_comment_permission_denied', error: 'Review Edit access is required',
+            requestId: 'review-request-2', details: { reviewId: 'review-1' }, effectAttempted: false,
+            failureCause: { phase: 'review.transport', errorClass: 'HttpStatusError', errorCode: 'review_comment_permission_denied', httpStatus: 403 } } satisfies ActionExecuteFailure;
+        axiosPostMock.mockRejectedValueOnce(createActionExecuteFailureError(failure));
+        const executor = createCliReviewCommentRpcActionExecutorFromCredentials({ credentials: {
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'rpc-account-2' })).toString('base64url')}.signature`, encryption: null } });
+        expect(await executor.execute('reviews.comments.transition', { commentId: 'comment-1', projectId: 'project-1',
+            expectedState: 'open', toState: 'dismissed', reason: 'Reviewed', expectedServerRevision: 1, clientMutationId: 'mutation-1' }))
+            .toMatchObject(failure);
+    });
+
+    it.each([
+        { status: 403, expectedCode: 'review_comment_permission_denied' },
+        { status: 401, expectedCode: 'not_authenticated' },
+    ])('preserves a server permission refusal through native Action projection ($status)', async ({ status, expectedCode }) => {
+        axiosPostMock.mockResolvedValueOnce({ status, data: { error: 'review_comment_permission_denied' } });
+        const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token: 'token-1', encryption: null },
+            ...plainEventStorageParams });
+        const result = await execute('reviews.comments.transition', { commentId: 'comment-1', projectId: 'project-1', expectedState: 'open',
+            toState: 'dismissed', reason: 'Reviewed', expectedServerRevision: 1, clientMutationId: 'mutation-1' })
+            .then(() => { throw new Error('Expected the server refusal'); }, error => normalizeActionExecutorThrownError(error));
+        expect(axiosPostMock).toHaveBeenCalledTimes(1);
+        expect(result, JSON.stringify(result)).toMatchObject({ errorCode: expectedCode,
+            failureCause: { errorCode: expectedCode, httpStatus: status } });
+    });
+
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+
+    it.each([true, false])('reads shared Review content through the admitted Artifact codec (explicit Review scope: %s)', async scoped => {
+        const credentials = { token: 'recipient-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) } };
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
+        if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource fixture');
+        const source: ReviewCommentV1 = { v: 1, id: 'shared-comment', reviewId: 'shared-review', accountId: 'owner',
+            anchor: { kind: 'file', filePath: 'private.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'private shared finding',
+            bodyVersion: 1, edits: [], author: { kind: 'user', userId: 'owner' }, state: 'open', flags: {}, dispositions: {},
+            threadId: 'shared-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+        const { structural, sensitive } = splitReviewCommentV1(source);
+        const plain = sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' });
+        if (plain.t !== 'plain') throw new Error('Expected logical fixture');
+        const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
+        const artifact = { id: source.reviewId, ownerAccountId: 'owner', access: 'view', publicAudience: 'none', encryptionMode: 'e2ee',
+            dataEncryptionKey: resource.dataEncryptionKey,
+            header: encode(ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: source.reviewId, title: 'Review' })),
+            body: encode({ body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [] })) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const stored = { v: 1, structural, sensitiveEnvelope: { t: 'encrypted', c: encode(plain.v) } };
+        const reads: string[] = [];
+        vi.mocked(axios.get).mockReset().mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            reads.push(path);
+            if (path === `/v1/artifacts/${source.reviewId}`) return { status: 200, data: artifact };
+            if (path === `/v1/reviews/comments/${source.id}`) return { status: 200, data: { comment: stored } };
+            throw new Error(`Unexpected resource read: ${path}`);
+        });
+        try {
+            const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials, resolveAccountId: () => 'recipient',
+                resolveAccountEncryptionMode: async () => { throw new Error('Comment reads use the admitted resource mode'); } });
+            await expect(execute('reviews.comments.get', { commentId: source.id, ...(scoped ? { reviewId: source.reviewId } : {}) }))
+                .resolves.toEqual({ comment: source });
+            expect(reads).toEqual(scoped
+                ? [`/v1/artifacts/${source.reviewId}`, `/v1/reviews/comments/${source.id}`]
+                : [`/v1/reviews/comments/${source.id}`, `/v1/artifacts/${source.reviewId}`]);
+        } finally { vi.mocked(axios.get).mockReset(); }
+    });
+
+    it.each(['before', 'after'] as const)('opens a private Review Comment %s recovery rotation', async rotation => {
+        const original = { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) };
+        const comment: ReviewCommentV1 = { v: 1, id: 'private-comment', accountId: 'owner',
+            projectId: 'project', anchor: { kind: 'file', filePath: 'private.ts' },
+            snapshot: { kind: 'none', capturedAt: 1 }, body: 'private finding',
+            bodyVersion: 1, edits: [], author: { kind: 'user', userId: 'owner' }, state: 'open', flags: {}, dispositions: {},
+            threadId: 'private-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+        const { structural, sensitive } = splitReviewCommentV1(comment);
+        const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({
+            structural, sensitive, mode: 'e2ee', material: original, randomBytes: size => new Uint8Array(size).fill(23),
+        });
+        vi.mocked(axios.get).mockReset().mockResolvedValue({ status: 200, data: { comment: { v: 1, structural, sensitiveEnvelope } } });
+        const execute = createCliReviewCommentActionExecutorFromCredentials({
+            credentials: { token: 'token', encryption: rotation === 'before' ? original : {
+                type: 'legacy', secret: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(31),
+                legacyContentKey: resolveAccountContentSecretKey(original),
+            } },
+            resolveAccountId: () => 'owner', resolveAccountEncryptionMode: async () => 'e2ee',
+        });
+        try {
+            await expect(execute('reviews.comments.get', { commentId: comment.id })).resolves.toMatchObject({ comment: { body: comment.body } });
+        } finally {
+            vi.mocked(axios.get).mockReset();
+        }
     });
 
     it('creates an E2EE comment through authorized structure and sealed content without leaking sensitive HTTP bytes', async () => {
@@ -200,13 +318,99 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                 privateKeyBase64Url: Buffer.from(keys.secretKey).toString('base64url') }),
             assertPrincipalCurrent: (observed) => {
                 expect(observed).toBe(principal);
-                if (++checks === 3) throw new Error('execution_run_host_action_stale');
+                if (++checks === 2) throw new Error('execution_run_host_action_stale');
             },
         });
         await expect(executor('reviews.comments.create', { ...input, body: 'substituted' }, { principal })).rejects.toMatchObject({ code: 'review_comment_permission_denied' });
         expect(axiosPostMock).not.toHaveBeenCalled();
         await expect(executor('reviews.comments.create', input, { principal })).rejects.toThrow('execution_run_host_action_stale');
         expect(axiosPostMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['individual', 'shared-host', 'shared-findings'] as const)('keeps valid batch siblings and bounds signing reads for %s principals', async kind => {
+        const ids = ['prepare-stale', 'commit-stale', 'valid'];
+        const inputs = Array.from({ length: kind !== 'individual' ? 15 : 3 }, (_, index) => ({
+            workspace: { machineId: 'machine-1', path: '/repo' }, runId: 'run-1',
+            anchor: { kind: 'run' as const, runId: 'run-1' }, snapshot: { kind: 'none' as const, capturedAt: 1 },
+            body: `Body ${ids[index % 3]}`, clientMutationId: `${ids[index % 3]}-${index}`,
+        }));
+        const principals = inputs.map((input, index) => ReviewCommentPrincipalHeaderV1Schema.parse({
+            actor: { kind: 'agent', agentId: ids[index % 3], sessionId: 'session-1' },
+            ...(kind === 'shared-host' ? { currentIntent: {
+                v: 1, kind: 'execution_run_host_action', actionId: 'reviews.comments.create',
+                subjectFingerprint: 'a'.repeat(64),
+                effectBodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(input)).digest('base64url'),
+                sessionId: 'session-1', runId: 'run-1', callId: `call-${index}`, profileId: 'acme.review/review',
+                pluginId: index % 3 === 2 ? 'acme.other' : 'acme.review', agentId: ids[index % 3],
+                projectId: 'project-1', workspaceId: 'workspace-1',
+                sourceCustody: { kind: 'managed', immutableGenerationId: index % 3 === 0 ? 'generation-1' : 'generation-2', installSource: 'archive' },
+            } } : kind === 'shared-findings' ? { currentIntent: {
+                v: 1, kind: 'review_findings_materialization', actionId: 'reviews.comments.create',
+                effectBodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(input)).digest('base64url'),
+                sessionId: 'session-1', runId: 'run-1', callId: 'call-1', agentId: ids[index % 3],
+                workspace: input.workspace,
+            } } : {}),
+        }));
+        const structures = new Map<string, ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number]['structural']>();
+        const sent: string[][] = [];
+        let nextId = 0;
+        axiosPostMock.mockImplementation(async (url, body) => {
+            const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+            if (String(url).endsWith('/prepareBatch')) {
+                sent.push(batch.items.map(item => ReviewCommentPrepareMutationRequestV1Schema.parse(item.input).mutation.input.clientMutationId!));
+                return { status: 200, data: { items: batch.items.map(item => {
+                    const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+                    const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader!, 'base64url').toString('utf8')));
+                    const result = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1',
+                        actor: principal.actor, current: [], runtime: { now: () => 100, createId: prefix => `${prefix}-${++nextId}` } });
+                    const receipt = request.mutation.input.clientMutationId!;
+                    structures.set(receipt, result.records[0]!.structural);
+                    return { ok: true, value: { v: 1, receipt, request, ...result, replayed: false } };
+                }) } };
+            }
+            const commits = batch.items.map(item => ReviewCommentCommitMutationRequestV1Schema.parse(item.input));
+            sent.push(commits.map(item => item.receipt));
+            return { status: 200, data: { items: commits.map(item => ({ ok: true, value: {
+                v: 1, comments: [{ v: 1, structural: structures.get(item.receipt), sensitiveEnvelope: item.records[0]!.sensitiveEnvelope }],
+                replayed: false, failed: [],
+            } })) } };
+        });
+        const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+        const checks = new Map<string, number>();
+        const resolvePrincipalSigningContext = vi.fn(async () => ({ machineId: 'machine-1', installationId: 'installation-1',
+            privateKeyBase64Url: Buffer.from(keys.secretKey).toString('base64url') }));
+        const execute = createCliReviewCommentActionExecutorFromCredentials({
+            credentials: { token: 'token-1', encryption: null }, ...plainEventStorageParams,
+            resolvePrincipalSigningContext,
+            assertPrincipalCurrent: principal => {
+                if (principal.actor.kind !== 'agent') throw new Error('Unexpected fixture principal');
+                const id = principal.actor.agentId;
+                const count = (checks.get(id) ?? 0) + 1;
+                checks.set(id, count);
+                if (id === 'prepare-stale' || (id === 'commit-stale' && count === 2)) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'review_comment_permission_denied', error: 'Principal became stale',
+                        requestId: `stale-${id}`, effectAttempted: false, details: { principalId: id },
+                        failureCause: { phase: 'review.comments.sign', errorClass: 'HttpStatusError', errorCode: 'review_comment_permission_denied', httpStatus: 403 } });
+                }
+            },
+        });
+        const expected = [
+            { ok: false, errorCode: 'review_comment_permission_denied', requestId: 'stale-prepare-stale', effectAttempted: false,
+                details: { principalId: 'prepare-stale' },
+                failureCause: { phase: 'review.comments.sign', errorCode: 'review_comment_permission_denied', httpStatus: 403 } },
+            { ok: false, errorCode: 'review_comment_permission_denied', requestId: 'stale-commit-stale', effectAttempted: false,
+                details: { principalId: 'commit-stale' },
+                failureCause: { phase: 'review.comments.sign', errorCode: 'review_comment_permission_denied', httpStatus: 403 } },
+            { ok: true, comment: { body: 'Body valid' } },
+        ];
+        await expect(execute.createBatch!(inputs.map((input, index) => ({ input, principal: principals[index] })))).resolves.toMatchObject(
+            inputs.map((_, index) => expected[index % 3]));
+        expect(sent).toEqual([
+            inputs.filter((_, index) => index % 3 !== 0).map(input => input.clientMutationId),
+            inputs.filter((_, index) => index % 3 === 2).map(input => input.clientMutationId),
+        ]);
+        expect(resolvePrincipalSigningContext).toHaveBeenCalledTimes(1);
+        expect(Object.fromEntries(checks)).toEqual({ 'prepare-stale': 1, 'commit-stale': 2, valid: 2 });
     });
 
     it('keeps the complete private E2EE publication plan out of actual HTTP bytes', async () => {
@@ -441,9 +645,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             assertPrincipalCurrent: () => {
                 const currentness = Promise.resolve().then(() => {
                     events.push('currentness-check');
-                    if (events.filter((event) => event === 'currentness-check').length === 2) {
-                        throw new Error('execution_run_host_action_stale');
-                    }
+                    throw new Error('execution_run_host_action_stale');
                 });
                 // The regression discards this promise; observe its rejection so
                 // RED reports the dispatched effect rather than a harness error.
@@ -484,43 +686,8 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             },
         })).rejects.toThrow('execution_run_host_action_stale');
 
-        expect(events).toEqual(['signing-context', 'currentness-check', 'currentness-check']);
+        expect(events).toEqual(['signing-context', 'currentness-check']);
         expect(axiosPostMock).not.toHaveBeenCalled();
-    });
-
-    it('preserves direct-write denial without publishing a legacy plugin grant request', async () => {
-        axiosPostMock.mockResolvedValueOnce({
-            status: 400,
-            data: {
-                error: 'review_comment_direct_write_permission_required',
-                message: 'reviews.comments.write.direct is required',
-            },
-        });
-        const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-        const executor = createCliReviewCommentActionExecutorFromCredentials({
-            ...plainEventStorageParams,
-            credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
-            resolvePrincipalSigningContext: async () => ({
-                machineId: 'machine-1',
-                installationId: 'installation-1',
-                privateKeyBase64Url: Buffer.from(signingKeyPair.secretKey).toString('base64url'),
-            }),
-        });
-
-        await expect(executor('reviews.comments.create', {
-            projectId: 'project-1',
-            anchor: { kind: 'file', filePath: 'src/a.ts' },
-            snapshot: { kind: 'too_large', filePath: 'src/a.ts', sizeBytes: 2, capBytes: 1, capturedAt: 1 },
-            body: 'Fix this directly.',
-            authorIntent: 'open',
-            clientMutationId: 'mutation-1',
-        }, {
-            principal: {
-                actor: { kind: 'plugin', pluginId: 'happier.review.coderabbit' },
-            },
-        })).rejects.toMatchObject({ code: 'review_comment_direct_write_permission_required' });
-
-        expect(axiosPostMock).toHaveBeenCalledTimes(1);
     });
 
     it('seals the verified user mutation binding into the single plain POST', async () => {
@@ -733,4 +900,53 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         })).rejects.toThrow('review_comment_encryption_material_unavailable');
         expect(axiosPostMock).not.toHaveBeenCalled();
     });
+});
+
+
+it('materializes a proposal wave through the real batch transport in two HTTP requests with partial refusals', async () => {
+    axiosPostMock.mockReset();
+    const posted: string[] = [];
+    const structures = new Map<string, ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number]['structural']>();
+    let id = 0;
+    axiosPostMock.mockImplementation(async (url, body) => {
+        posted.push(String(url));
+        const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+        if (String(url).endsWith('/prepareBatch')) {
+            return { status: 200, data: { items: batch.items.map((item, index) => {
+                if (index === 1) return { ok: false, errorCode: 'review_comment_conflict', error: 'Changed', requestId: 'server-refusal' };
+                const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+                const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader!, 'base64url').toString('utf8')));
+                const result = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1', actor: principal.actor,
+                    current: [], runtime: { now: () => 100, createId: prefix => `${prefix}-${++id}` } });
+                const receipt = request.mutation.input.clientMutationId!;
+                structures.set(receipt, result.records[0]!.structural);
+                return { ok: true, value: { v: 1, receipt, request, ...result, replayed: false } };
+            }) } };
+        }
+        return { status: 200, data: { items: batch.items.map(item => {
+            const request = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
+            return { ok: true, value: { v: 1, comments: [{ v: 1, structural: structures.get(request.receipt),
+                sensitiveEnvelope: request.records[0]!.sensitiveEnvelope }], replayed: false, failed: [] } };
+        }) } };
+    });
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const signingContext = vi.fn(async () => ({ machineId: 'machine-1', installationId: 'installation-1',
+        privateKeyBase64Url: Buffer.from(keys.secretKey).toString('base64url') }));
+    const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token: 'token-1', encryption: null },
+        ...plainEventStorageParams, resolvePrincipalSigningContext: signingContext });
+    const materialize = createReviewCommentHostActionMaterializer({ cwd: process.cwd(), isRunActive: () => true,
+        readCurrentCandidate: () => ({ actionId: 'reviews.comments.create', sessionId: 'session-1', runId: 'run-1', callId: 'call-1',
+            profileId: 'acme.review/review', pluginId: 'acme.review', agentId: 'claude', proposals: [1, 2, 3].map(index => ({
+                findingId: `finding-${index}`, body: `Finding ${index}`, anchor: { kind: 'line', filePath: 'package.json', line: 1 } })) }),
+        readCurrentPluginAuthority: async () => ({ sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } }),
+        resolveWorkspace: async () => ({ projectId: 'project-1', workspaceId: 'workspace-1', serverId: 'server-1' }),
+        requestCurrentIntent: async subject => ({ status: 'approved', fingerprint: subject.subjectFingerprint }),
+        createBatch: execute.createBatch!,
+    });
+    expect(await materialize()).toMatchObject({ ok: true, result: { status: 'partial',
+        comments: [{ findingId: 'finding-1' }, { findingId: 'finding-3' }],
+        failures: [{ findingId: 'finding-2', errorCode: 'review_comment_conflict', requestId: 'server-refusal' }],
+    } });
+    expect(posted.map(url => url.split('/').at(-1))).toEqual(['prepareBatch', 'commitBatch']);
+    expect(signingContext).toHaveBeenCalledTimes(1);
 });

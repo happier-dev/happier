@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import type { PluginInvocationLogQuery } from '@/ui/logger';
 
@@ -65,16 +65,17 @@ function projectCurrentMachineTarget(params: Readonly<{
  */
 export async function resolvePluginInvocationLogTarget(params: Readonly<{
   requestedMachineId?: string;
+  account?: Readonly<{ credentials: StoredCredentials; serverUrl: string }>;
   signal?: AbortSignal;
 }>): Promise<PluginInvocationLogTargetResolution> {
   params.signal?.throwIfAborted();
-  const credentials = await readStoredCredentials().catch(() => null);
+  const credentials = params.account?.credentials ?? await readStoredCredentials().catch(() => null);
   params.signal?.throwIfAborted();
   if (!credentials) {
     return unavailable('not_authenticated', 'Sign in before reading plugin logs from a machine.');
   }
 
-  const serverUrl = resolveServerHttpBaseUrl();
+  const serverUrl = params.account?.serverUrl ?? resolveServerHttpBaseUrl();
   const snapshot = await fetchServerFeaturesSnapshot({
     serverUrl,
     ...(params.signal ? { signal: params.signal } : {}),

@@ -4,6 +4,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { act } from 'react-test-renderer';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -26,7 +27,7 @@ import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/rem
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import sodium from '@/encryption/libsodium.lib';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -44,7 +45,8 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { createVoiceAgentSettingsCatalogReader } = await import('@/sync/ops/actions/voiceAgentSettingsCatalog');
 const { createScmDiffSummarySettingsCatalogReader } = await import('@/sync/ops/actions/scmDiffSummarySettingsCatalog');
 const { useResumeCapabilityOptions } = await import('@/agents/hooks/useResumeCapabilityOptions');
-const { useAcpCatalog } = await import('@/sync/store/useAcpCatalog');
+const { useAcpCatalog, useAcpCatalogForServer } = await import('@/sync/store/useAcpCatalog');
+const { resetAccountSettingsRawSnapshotsForTests, retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
 beforeAll(loadSyncSingletonForTests);
 let scope: { serverId: string; accountId: string };
 let raw: Record<string, unknown>;
@@ -55,10 +57,15 @@ let catalogReads = 0;
 let pendingCatalogResponse: Promise<Response> | null = null;
 const promotionActionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {},
     approvalWaivedSurfaces: { 'secrets.shared.promote': ['ui'] } });
-const credentialsFor = (name: string): AuthCredentials => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: `account-${name}` })).toString('base64url')}.signature` });
+// The fake backend resets every test; its credentials identify a new fixture lifetime as well.
+let credentialFixtureRevision = 0;
+const credentialsFor = (name: string): AuthCredentials => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: `account-${name}`,
+    jti: `acp-fixture-${credentialFixtureRevision}` })).toString('base64url')}.signature` });
+const testHomes = new Map<string, string>();
 async function activateHome(name: string) {
     await disconnectActiveServerConnection();
     const profile = await upsertAndActivateServer({ serverUrl: `https://acp-home-${name}.example.test`, name });
+    testHomes.set(profile.serverUrl, profile.id);
     const credentials = credentialsFor(name);
     await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }, credentials);
     await restoreConnectionToActiveServer(credentials);
@@ -67,6 +74,7 @@ async function activateHome(name: string) {
     return next;
 }
 beforeEach(async () => {
+    credentialFixtureRevision += 1;
     catalogReads = 0;
     pendingCatalogResponse = null;
     raw = {};
@@ -86,13 +94,79 @@ beforeEach(async () => {
         return new Response(null, { status: 404 });
     });
     scope = await activateHome('a');
+    // Tests replace the served Settings document without moving its version; start each without an admitted copy.
+    resetAccountSettingsRawSnapshotsForTests();
 });
 afterEach(async () => {
     await standardCleanup();
     resetAcpCatalogEngineForTests(); resetAcpCatalogSnapshotsForTests();
-    await disconnectActiveServerConnection(); retireActiveServerAccountScopeLifetime(); resetRuntimeFetch();
+    // Each test serves its own Settings document at a reused version; the admitted document is per fixture lifetime.
+    resetAccountSettingsRawSnapshotsForTests();
+    await disconnectActiveServerConnection();
+    // Account-owned maintenance outlives the focused view; retire the fixture credentials too.
+    for (const [serverUrl, serverId] of testHomes) await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+    testHomes.clear();
+    retireActiveServerAccountScopeLifetime(); resetRuntimeFetch();
 });
 describe('ACP captured Account row snapshots', () => {
+    it('settles an unknown Home without borrowing the active Account catalog', async () => {
+        const hook = await renderHook(() => useAcpCatalogForServer('unknown-resume-home'));
+        await vi.waitFor(() => expect(hook.getCurrent().catalog).toEqual({ status: 'unavailable', reason: 'unknown_home' }));
+        expect(hook.getCurrent().snapshot).toBeNull();
+    });
+
+    it.each([null, undefined])('observes the active Home when the route Home is %s', async serverId => {
+        const hook = await renderHook(() => useAcpCatalogForServer(serverId));
+        await vi.waitFor(() => expect(hook.getCurrent().snapshot?.catalog).toMatchObject({ status: 'ready', revision: 3 }));
+        expect(hook.getCurrent().snapshot?.scope).toEqual(scope);
+    });
+
+    it('observes a routed Home using its own credential-bound Account', async () => {
+        const routedScope = scope;
+        await activateHome('b');
+        const hook = await renderHook(() => useAcpCatalogForServer(routedScope.serverId));
+        await vi.waitFor(() => expect(hook.getCurrent().snapshot?.catalog).toMatchObject({ status: 'ready', revision: 3 }));
+        expect(hook.getCurrent().snapshot?.scope).toEqual(routedScope);
+    });
+
+    it.each([false, true])('retains a cold stale catalog only while its captured Account is admitted (retired: %s)', async retired => {
+        const first = createDeferred<Response>();
+        const trailing = createDeferred<Response>();
+        pendingCatalogResponse = first.promise;
+        const hook = await renderHook(() => useAcpCatalog(scope));
+        try {
+            await vi.waitFor(() => expect(catalogReads).toBe(1));
+            pendingCatalogResponse = trailing.promise;
+            await act(async () => { publishHomeAccountChange(scope.serverId, [ACP_CATALOG_ACCOUNT_ROW_KEY_V1]); });
+            if (retired) {
+                // Request Account custody follows credentials, independently of the UI's active lifetime.
+                await act(async () => { await TokenStorage.setCredentialsForServerUrl('https://acp-home-a.example.test',
+                    { serverId: scope.serverId }, credentialsFor('replacement')); });
+                const settled = refreshAcpCatalog(scope);
+                await act(async () => {
+                    first.resolve(Response.json(row));
+                    trailing.resolve(Response.json(row));
+                    await settled;
+                });
+                expect(hook.getCurrent().snapshot?.data).toBeNull();
+                await expect(hook.getCurrent().write({ v: 1, definitions: [definition] })).rejects.toMatchObject({ code: 'catalog-unavailable' });
+                return;
+            }
+            await act(async () => { first.resolve(Response.json(row)); });
+            await vi.waitFor(() => expect(catalogReads).toBe(2));
+            await vi.waitFor(() => expect(hook.getCurrent().snapshot?.data?.definitions).toEqual([definition]));
+            expect(hook.getCurrent().snapshot).toMatchObject({ stale: true, catalog: { status: 'loading' }, revision: 3 });
+            await expect(hook.getCurrent().write({ v: 1, definitions: [definition] })).rejects.toMatchObject({ code: 'catalog-unavailable' });
+            await act(async () => { trailing.resolve(Response.json(row)); });
+            await vi.waitFor(() => expect(hook.getCurrent().snapshot).toMatchObject({ stale: false, catalog: { status: 'ready' } }));
+            expect(catalogReads).toBe(2);
+        } finally {
+            first.resolve(Response.json(row));
+            trailing.resolve(Response.json(row));
+            await hook.unmount();
+        }
+    });
+
     it.each(['picker', 'retained-page'] as const)('defers a closed picker catalog and revalidates retained rows once on reopen (%s)', async mode => {
         let active = false;
         let renders = 0;
@@ -118,6 +192,7 @@ describe('ACP captured Account row snapshots', () => {
         renders = 0;
         await act(async () => applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 4,
             record: { v: 1, definitions: [definition] } }, true));
+        row = { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, definitions: [definition] } } };
         expect(renders).toBe(0);
         const pending = createDeferred<Response>();
         pendingCatalogResponse = pending.promise;
@@ -159,11 +234,32 @@ describe('ACP captured Account row snapshots', () => {
             record: { definitions: [{ launch: { kind: 'command', command: 'custom-kiro-cli', args: ['acp'] },
                 runtime: { stderrRules: KIRO_ACP_STDERR_RULES } }] } } });
     });
+    it('projects an absent row from the Settings document Sync already admitted instead of reading it again', async () => {
+        row = { status: 'absent' };
+        let settingsReads = 0;
+        setRuntimeFetch(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 4 }));
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v2/account/settings') { settingsReads += 1; return Response.json({ version: 4, content: { t: 'plain', v: raw } }); }
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(row);
+            return new Response(null, { status: 404 });
+        });
+        retainAccountSettingsRawSnapshot(scope, 4, null);
+        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'ready', revision: 'absent' }, source: { raw: {}, version: 4 } });
+        expect(settingsReads).toBe(0);
+    });
     it('retains the admitted row revision when malformed sibling definitions make the inventory partial', async () => {
         row = { status: 'present', revision: 10, content: { t: 'plain', v: { v: 1,
             definitions: [definition, { id: 'malformed-sibling' }] } } };
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'partial', revision: 10,
             record: { definitions: [definition] } } });
+    });
+    it('retains unreadable present row revision without granting catalog authority', async () => {
+        row = { status: 'present', revision: 10, content: { t: 'plain', v: { v: 99, definitions: [] } } };
+        expect(await readAcpCatalog(scope)).toMatchObject({ catalog: {
+            status: 'unavailable', reason: 'invalid-stored-content', revision: 10,
+        } });
     });
     it('renews a retired cold catalog read when the same Account is restored while another observer survives', async () => {
         const pending = createDeferred<Response>();
@@ -220,11 +316,13 @@ describe('ACP captured Account row snapshots', () => {
             }).contentPublicKeyFingerprint) : null;
         // Both canonical credential modes open unrelated retained roots through the tagged Settings envelope.
         const storedSettings = encrypted ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings', material, payload: raw, randomBytes: length => new Uint8Array(length).fill(11),
         }) } : { t: 'plain' as const, v: raw };
         const mutations: string[] = [];
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             // Other sync domains use POST for reads; count the actual ACP/source activation boundaries.
             if (init?.method === 'POST' && (path === ACP_CATALOG_ROWS_ROUTE_V1 || path === '/v2/account/settings'
                 || path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']
@@ -276,8 +374,8 @@ describe('ACP captured Account row snapshots', () => {
         const options = { agentId: 'row-review', machineId: null, serverId: invoked.serverId,
             accountScope: invoked, settings: getStorage().getState().settings, enabled: false };
         const hook = await renderHook(() => useResumeCapabilityOptions(options));
-        expect(hook.getCurrent().resumeCapabilityOptions.acpCatalogSnapshot).toMatchObject({ status: 'ready', revision: 3,
-            record: { definitions: [expect.objectContaining({ id: 'row-review' })] } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().resumeCapabilityOptions.acpCatalogSnapshot).toMatchObject({ status: 'ready', revision: 3,
+            record: { definitions: [expect.objectContaining({ id: 'row-review' })] } }));
     });
     it.each(['record', 'action', 'foreign-source'] as const)('promotes the captured personal bindings before atomically transferring the original ACP row and cleanup, then its numeric user delta (%s)', async (entry) => {
         const { launch: _launch, ...predecessorDefinition } = definition;
@@ -318,12 +416,15 @@ describe('ACP captured Account row snapshots', () => {
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
             if (path === '/v1/artifacts') return Response.json([]);
             if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
-            if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: promotions.map(input => ({
-                resourceId: input.resourceId, encryptionMode: 'plain', recipientEnvelope: null, storedContent: input.storedContent,
-                entry: { ref: formatSharedSavedSecretRefV1(input.resourceId), source: 'shared_resource', relationship: 'owner',
-                    name: input.displayName, kind: input.kind, revision: 1, materialStatus: 'ready',
-                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-            })) });
+            if (path === '/v1/account/saved-secrets/resources' || path === '/v1/account/saved-secrets/resources/materials') {
+                const resources = promotions.map(input => ({
+                    resourceId: input.resourceId, encryptionMode: 'plain', recipientEnvelope: null, storedContent: input.storedContent,
+                    entry: { ref: formatSharedSavedSecretRefV1(input.resourceId), source: 'shared_resource', relationship: 'owner',
+                        name: input.displayName, kind: input.kind, revision: 1, materialStatus: 'ready',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                }));
+                return Response.json({ resources: path.endsWith('/materials') ? resources : resources.map(resource => resource.entry) });
+            }
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
                 const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
                 promotions.push(input);
@@ -483,7 +584,7 @@ describe('ACP captured Account row snapshots', () => {
                     sourceVersion += 1;
                     row = { status: 'present', revision: 1, content: mutation.content };
                     // The server committed the original source; retirement must not erase that ACK.
-                    retireActiveServerAccountScopeLifetime();
+                    await TokenStorage.removeCredentialsForServerUrl('https://acp-home-a.example.test', { serverId: scope.serverId });
                     return Response.json({ status: 'updated', revision: 1, cursor: 1 });
                 }
                 return Response.json(row);
@@ -577,7 +678,7 @@ describe('ACP captured Account row snapshots', () => {
                     if (mutation.settingsCleanup?.nextSettings?.t === 'plain') raw = mutation.settingsCleanup.nextSettings.v;
                     sourceVersion += 1;
                     acknowledged = true;
-                    if (maintenance === 'retired') retireActiveServerAccountScopeLifetime();
+                    if (maintenance === 'retired') await TokenStorage.removeCredentialsForServerUrl('https://acp-home-a.example.test', { serverId: scope.serverId });
                     return Response.json({ status: 'updated', revision: 1, cursor: 1 });
                 }
                 return Response.json(row);
@@ -657,11 +758,9 @@ describe('ACP captured Account row snapshots', () => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
-            if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [{
-                resourceId: 'catalog-token', encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: 'private' } },
-                entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Token', kind: 'token', revision: 5,
-                    materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            if (path === '/v1/account/saved-secrets/resources') return Response.json({ resources: [{
+                ref, source: 'shared_resource', relationship: 'owner', name: 'Token', kind: 'token', revision: 5,
+                materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
             }] });
             if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
                 if (init?.method === 'POST') {
@@ -735,7 +834,9 @@ describe('ACP captured Account row snapshots', () => {
         try {
             const settings = getStorage().getState().settings;
             const reader = createVoiceAgentSettingsCatalogReader(account);
-            const entries = (await reader(settings))?.entries;
+            const admitted = await reader(settings);
+            expect(admitted?.isCurrent(settings)).toBe(true);
+            const entries = admitted?.entries;
             expect(entries).toEqual(expect.arrayContaining([definition, secondDefinition].map(entry => expect.objectContaining({
                 backendTargetKey: `agent:happier.agent.custom-acp/custom-acp:definition:${entry.id}`, title: entry.title,
             }))));
@@ -745,7 +846,10 @@ describe('ACP captured Account row snapshots', () => {
                     'agent:happier.agent.custom-acp/custom-acp:definition:second-review',
                 ]);
             row = { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, definitions: [definition, { id: 'broken' }] } } };
-            expect(await reader(settings)).toBeNull();
+            // Since 572f6780f34, incomplete ACP facts retain choices but refuse configured mutation currentness.
+            const incomplete = await reader(settings);
+            expect(incomplete).not.toBeNull();
+            expect(incomplete?.isCurrent(settings)).toBe(false);
         } finally { account.dispose(); }
     });
     it('retires a captured Voice Settings catalog when the Account disables its selected Agent', async () => {
@@ -834,6 +938,7 @@ describe('ACP captured Account row snapshots', () => {
             record: { v: 1, definitions: [definition] }, randomBytes: length => new Uint8Array(length).fill(11) }) };
         setRuntimeFetch(async url => {
             const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption/currentness') return Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(),
                 mode: 'e2ee', contentKeyFingerprint: fingerprint, recipientEnvelopeReadiness: { status: 'available' } });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
@@ -850,7 +955,7 @@ describe('ACP captured Account row snapshots', () => {
         row = { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, definitions: [definition] } } };
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'account-mode-mismatch' } });
     });
-    it('rejects mode mismatch before disclosure and does not publish a response from a retired Home', async () => {
+    it('rejects mode mismatch before disclosure and does not publish a response from a retired Account', async () => {
         row = { status: 'present', revision: 3, content: { t: 'encrypted', c: 'opaque' } };
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable' } });
         const pending = createDeferred<Response>();
@@ -867,6 +972,7 @@ describe('ACP captured Account row snapshots', () => {
         const loading = refreshAcpCatalog(original);
         await vi.waitFor(() => expect(issued).toBe(true));
         scope = await activateHome('b');
+        await TokenStorage.setCredentialsForServerUrl('https://acp-home-a.example.test', { serverId: original.serverId }, credentialsFor('replacement'));
         pending.resolve(Response.json({ status: 'present', revision: 9, content: { t: 'plain', v: { v: 1, definitions: [definition] } } }));
         await loading;
         expect(getAcpCatalogSnapshot(original)?.catalog.status).not.toBe('ready');

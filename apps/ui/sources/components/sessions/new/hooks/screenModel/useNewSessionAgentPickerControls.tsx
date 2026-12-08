@@ -9,21 +9,25 @@ import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
-import type { Settings } from '@/sync/domains/settings/settings';
-import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
+import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
+import { favoriteModelRefIdentityKey } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { toggleFavoriteBackendTargetKey } from '@/sync/domains/session/authoring/favoriteBackendTargets';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { RememberedEngineSelectionsByScopeV1 } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import {
     favoriteModelSelectionMatchesBackend,
     getFavoriteModelRef,
-    normalizeFavoriteModelId,
+    rememberFavoriteModelReasoningEffort,
     toggleFavoriteModelSelection,
     type FavoriteModelSelectionV1,
 } from '@/sync/domains/models/favoriteModelSelections';
 import { buildNewSessionAgentPickerOptions } from './buildNewSessionAgentPickerOptions';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { MachineAgentSetupPane } from '@/components/machines/agents/MachineAgentSetupPane';
+import { useMachineAgentRowActions } from '@/components/machines/agents/useMachineAgentRowActions';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import {
     FAVORITE_MODELS_AGENT_PICKER_OPTION_ID,
     type FavoriteModelTogglePayload,
@@ -31,15 +35,21 @@ import {
 import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteModelBackendIdentity';
 import { resolveNewSessionAgentPickerSingleSelectFallbackEntry } from './resolveNewSessionAgentPickerDispatch';
 import { useSessionAgentPickerControls } from '@/components/sessions/agentPicker/useSessionAgentPickerControls';
-import { useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
+import type { useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
 import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+
+// The picker row is the form here: pressing the install glyph also opens the row.
+const openNoForm = () => {};
 
 export function useNewSessionAgentPickerControls(params: Readonly<{
+    engineSelectionState: ReturnType<typeof useNewSessionAgentPickerEngineSelectionState>;
     useProfiles: boolean;
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
+    machineAllowedAgentIds?: readonly string[];
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
@@ -47,7 +57,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     selectedBackendTargetKey: string;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     modelMode: ModelMode;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0]['modelSelection'];
     canRetainModelSelection?: Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0]['canRetainModelSelection'];
     setModelMode: React.Dispatch<React.SetStateAction<ModelMode>>;
     acpSessionModeId: string | null;
@@ -58,16 +68,18 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     selectedMachineId: string | null;
     /** The composer machine's display name (rail group headings: "Not on devbox yet"). */
     selectedMachineName?: string | null;
+    /** The composer machine's inventory status (`useMachineAgents`): an offline machine is said once in the pane. */
+    machineAgentsStatus?: MachineAgentsSnapshot['status'];
     /** The agent on the composer's machine, from the one inventory owner (`useMachineAgents`). */
     getBackendEntryMachineAgent?: (entry: ResolvedBackendCatalogEntry) => MachineAgent | null;
     capabilityServerId: string;
     projectionCurrent: boolean;
     selectedPath: string | null;
-    readSettings: () => Settings;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     setFavoriteModelSelections?: (favorites: FavoriteModelSelectionV1[]) => void;
     favoriteBackendTargetKeys?: ReadonlyArray<string>;
     setFavoriteBackendTargetKeys?: (favorites: string[]) => void;
+    initialAgentPickerView?: NewSessionAgentPickerViewV1;
     onRememberAgentPickerView?: (view: NewSessionAgentPickerViewV1) => void;
     rememberEngineSelectionsEnabled?: boolean;
     rememberedEngineSelectionsByScope?: RememberedEngineSelectionsByScopeV1 | null;
@@ -90,9 +102,10 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     handleAgentPickerSelect: (selectedId: string) => void;
     handleAgentClick: () => void;
 }> {
-    // Account echoes remember the next opening; they do not steer this mounted picker.
+    const canManage = useServerScopedMachine(params.capabilityServerId, params.selectedMachineId, canManageMachine);
+    // Focus memory seeds the next opening; it never steers the mounted picker.
     const [rememberedAgentPickerView, setRememberedAgentPickerView] = React.useState(
-        () => params.readSettings().lastNewSessionAgentPickerViewV1,
+        () => params.initialAgentPickerView ?? null,
     );
     const rememberAgentPickerView = React.useCallback((view: NewSessionAgentPickerViewV1) => {
         setRememberedAgentPickerView((previous) => {
@@ -103,30 +116,21 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         });
         params.onRememberAgentPickerView?.(view);
     }, [params.onRememberAgentPickerView]);
-    const {
-        getEngineSelectionForTargetKey,
-        selectEngineSelection,
-    } = useNewSessionAgentPickerEngineSelectionState({
-        selectedBackendEntry: params.selectedBackendEntry,
-        selectedBackendTargetKey: params.selectedBackendTargetKey,
-        modelMode: params.modelMode,
-        modelSelection: params.modelSelection ?? null,
-        canRetainModelSelection: params.canRetainModelSelection,
-        acpSessionModeId: params.acpSessionModeId,
-        sessionConfigOptionOverrides: params.sessionConfigOptionOverrides,
-        setBackendTarget: params.setBackendTarget,
-        setModelMode: params.setModelMode,
-        setAcpSessionModeId: params.setAcpSessionModeId,
-        setSessionConfigOptionOverrides: params.setSessionConfigOptionOverrides,
-        setEngineSelectionForBackendTarget: params.setEngineSelectionForBackendTarget,
-        rememberEngineSelectionsEnabled: params.rememberEngineSelectionsEnabled,
-        rememberedEngineSelectionsByScope: params.rememberedEngineSelectionsByScope,
-        rememberedEngineSelectionServerId: params.rememberedEngineSelectionServerId,
-        onRememberEngineSelection: params.onRememberEngineSelection,
-        onExplicitBackendTargetSelection: params.onExplicitBackendTargetSelection,
-    });
+    const { getEngineSelectionForTargetKey } = params.engineSelectionState;
+    // Keep the row projection keyed on presented facts. Its actions still enter the current draft.
+    const selectEngineSelection = useEventCallback(params.engineSelectionState.selectEngineSelection);
+    const selectBackendTarget = useEventCallback(params.engineSelectionState.selectBackendTarget);
 
     const selectedBackendTargetKey = params.selectedBackendEntry?.backendTargetKey ?? params.selectedBackendTargetKey;
+
+    // The rail's install glyph starts the same install Action the setup form does; the row's own press
+    // opens the setup pane, which follows the job.
+    const runMachineAgentAction = useMachineAgentRowActions({
+        serverId: params.capabilityServerId,
+        machineId: params.selectedMachineId ?? '',
+        machineName: params.selectedMachineName ?? '',
+        onOpenForm: openNoForm,
+    });
 
     const handleToggleFavoriteBackendTarget = React.useCallback((targetKey: string) => {
         if (!params.setFavoriteBackendTargetKeys) return;
@@ -155,6 +159,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
             modelLabel: model.modelLabel,
             backendLabel: entry.title,
             providerDisplaySnapshot: model.providerDisplaySnapshot,
+            reasoningEffort: model.reasoningEffort,
             addedAtMs: Date.now(),
         }));
     }, [
@@ -194,16 +199,25 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
                 [configId]: valueId,
             },
         });
-    }, [getEngineSelectionForTargetKey, params.teamModels, selectEngineSelection]);
+    }, [
+        getEngineSelectionForTargetKey,
+        params.teamModels,
+        selectEngineSelection,
+    ]);
+
+    const handleUpdateFavoriteModelReasoningEffort = React.useCallback((
+        ref: SessionModelSelectionV1['ref'],
+        reasoningEffort: string,
+    ) => {
+        const nextFavorites = rememberFavoriteModelReasoningEffort(params.favoriteModelSelections ?? [], ref, reasoningEffort);
+        if (nextFavorites) params.setFavoriteModelSelections?.(nextFavorites);
+    }, [params.favoriteModelSelections, params.setFavoriteModelSelections]);
 
     const handleRemoveFavoriteModelSelection = React.useCallback((favorite: FavoriteModelSelectionV1) => {
         if (!params.setFavoriteModelSelections) return;
-        const favoriteRef = getFavoriteModelRef(favorite);
-        const favoriteModelId = normalizeFavoriteModelId(favoriteRef.modelId);
+        const identity = favoriteModelRefIdentityKey(getFavoriteModelRef(favorite));
         params.setFavoriteModelSelections((params.favoriteModelSelections ?? []).filter((candidate) => (
-            normalizeFavoriteModelId(getFavoriteModelRef(candidate).modelId) !== favoriteModelId
-            || getFavoriteModelRef(candidate).providerConnectionId !== favoriteRef.providerConnectionId
-            || getFavoriteModelRef(candidate).agentTargetKey !== favoriteRef.agentTargetKey
+            favoriteModelRefIdentityKey(getFavoriteModelRef(candidate)) !== identity
         )));
     }, [
         params.favoriteModelSelections,
@@ -218,25 +232,27 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         selectedProfileId: params.selectedProfileId,
         profileMap: params.profileMap,
         resolvedBackendEntries: params.resolvedBackendEntries,
+        machineAllowedAgentIds: params.machineAllowedAgentIds,
         getCompatibleProfileBackendEntries: params.getCompatibleProfileBackendEntries,
         isBackendEntrySelectable: params.isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason: params.getBackendEntryUnavailabilityReason,
         getEngineSelectionForTargetKey,
         selectEngineSelection,
         selectedMachineId: params.selectedMachineId,
+        selectBackendTarget,
         capabilityServerId: params.capabilityServerId,
         projectionCurrent: params.projectionCurrent,
         selectedPath: params.selectedPath,
         selectedBackendTargetKey,
         selectedModelId: String(params.modelMode),
         selectedModelSelection: params.modelSelection ?? null,
-        readSettings: params.readSettings,
         refreshProbe: params.refreshProbe,
         favoriteModelSelections: params.favoriteModelSelections ?? [],
         favoriteBackendTargetKeys: params.favoriteBackendTargetKeys ?? [],
         onSelectFavoriteModel: handleSelectFavoriteModel,
         selectedConfigOverrides: getEngineSelectionForTargetKey(selectedBackendTargetKey).configOverrides,
         onSelectFavoriteModelOptionValue: handleSelectFavoriteModelOptionValue,
+        onUpdateFavoriteModelReasoningEffort: params.setFavoriteModelSelections ? handleUpdateFavoriteModelReasoningEffort : undefined,
         onToggleFavoriteModel: handleToggleFavoriteModel,
         onToggleFavoriteBackendTarget: params.setFavoriteBackendTargetKeys ? handleToggleFavoriteBackendTarget : undefined,
         onRemoveFavoriteModelSelection: handleRemoveFavoriteModelSelection,
@@ -249,6 +265,9 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         ...(params.getBackendEntryMachineAgent && params.selectedMachineId ? {
             getBackendEntryMachineAgent: params.getBackendEntryMachineAgent,
             selectedMachineName: params.selectedMachineName ?? null,
+            machineAgentsStatus: params.machineAgentsStatus,
+            installMachineAgent: (agent: MachineAgent) => runMachineAgentAction(agent, { kind: 'install' }),
+            canManageMachine: canManage,
             renderMachineAgentSetup: (_entry: ResolvedBackendCatalogEntry, agent: MachineAgent) => (
                 <MachineAgentSetupPane
                     agent={agent}
@@ -259,10 +278,14 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
             ),
         } : {}),
     }), [
+        canManage,
         params.getBackendEntryMachineAgent,
         params.selectedMachineName,
+        params.machineAgentsStatus,
+        runMachineAgentAction,
         getEngineSelectionForTargetKey,
         handleSelectFavoriteModelOptionValue,
+        handleUpdateFavoriteModelReasoningEffort,
         params.capabilityServerId,
         params.favoriteBackendTargetKeys,
         params.favoriteModelSelections,
@@ -279,12 +302,13 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.selectedConnectedServices,
         params.refreshProbe,
         params.resolvedBackendEntries,
+        params.machineAllowedAgentIds,
         params.selectedMachineId,
         params.selectedPath,
         params.selectedProfileId,
         params.setFavoriteBackendTargetKeys,
+        params.setFavoriteModelSelections,
         selectedBackendTargetKey,
-        params.readSettings,
         params.useProfiles,
         rememberAgentPickerView,
         params.experimentalConfirmation,
@@ -293,6 +317,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         handleToggleFavoriteBackendTarget,
         handleToggleFavoriteModel,
         selectEngineSelection,
+        selectBackendTarget,
     ]);
 
     const fallbackOptionId = params.selectedBackendEntry?.backendTargetKey ?? params.selectedBackendTargetKey;
@@ -321,7 +346,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
                 kind: 'backend',
                 backendTargetKey: nextEntry.backendTargetKey,
             });
-            selectEngineSelection(nextEntry, getEngineSelectionForTargetKey(nextEntry.backendTargetKey));
+            selectBackendTarget(nextEntry);
         },
         onSelectNonEntryOption: (selectedId) => {
             if (selectedId !== FAVORITE_MODELS_AGENT_PICKER_OPTION_ID) return;
@@ -335,10 +360,10 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
             selectedBackendTargetKey,
         });
         if (nextEntry) {
-            params.setBackendTarget(nextEntry.backendTarget);
+            selectBackendTarget(nextEntry);
         }
     }, [
-        params.setBackendTarget,
+        selectBackendTarget,
         selectedBackendTargetKey,
         selectableBackendEntries,
     ]);

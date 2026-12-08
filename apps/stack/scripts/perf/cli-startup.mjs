@@ -3,21 +3,21 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { loadavg, cpus, freemem } from 'node:os';
+import { loadavg, cpus, freemem, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const phase = process.argv[2] ?? 'baseline';
-const evidenceRoot = process.env.CLISTART_OUTPUT_ROOT ?? join('/tmp', 'perf-e2e/CLISTART');
+const evidenceRoot = process.env.CLISTART_OUTPUT_ROOT ?? join(tmpdir(), 'perf-e2e', 'CLISTART');
 await mkdir(evidenceRoot, { recursive: true });
 const root = await mkdtemp(join(evidenceRoot, `${phase}-`));
 const repeats = Number(process.env.CLISTART_REPEATS ?? 5);
 const plain = process.env.CLISTART_PLAIN === '1';
 const interactive = process.env.CLISTART_CREDENTIAL === 'interactive';
 const token = interactive ? 'interactive' : `hap_v1_11111111-1111-4111-8111-111111111111_${'a'.repeat(43)}`;
-const fixture = { v: 1, encryptionMode: 'plain', terminalPresentUserPolicy: 'disallowed', nativeEmail: null,
+const fixture = { v: 1, encryptionMode: 'plain', nativeEmail: null,
   password: { status: 'not_enrolled', revision: null } };
 let activeRequests = [];
 const server = createServer((req, res) => {
@@ -57,7 +57,7 @@ async function run(runtime, command, args, index, profile = false) {
     seed.stderr.on('data', chunk => { failure += chunk; });
     const status = await new Promise((resolve, reject) => {
       seed.once('error', reject);
-      seed.once('exit', resolve);
+      seed.once('close', resolve);
     });
     if (status !== 0) throw new Error(`Interactive fixture admission failed (${status}): ${failure.slice(-1500)}`);
   }
@@ -72,7 +72,8 @@ async function run(runtime, command, args, index, profile = false) {
   const start = performance.now();
   const nodeArgs = [...(plain ? [] : ['--require', probe]),
     ...(profile ? ['--cpu-prof', `--cpu-prof-dir=${root}`, `--cpu-prof-name=${runtime}-${command}.cpuprofile`] : []),
-    ...(runtime === 'source' ? ['--import', 'tsx', 'src/index.ts'] : [process.env.CLISTART_BUNDLE]), ...args];
+    ...(runtime === 'source' ? ['--conditions=happier-source', '--import', join(repo, 'packages/cli-common/registerSourceRuntime.mjs'), 'src/index.ts']
+      : [process.env.CLISTART_BUNDLE]), ...args];
   const child = spawn(process.execPath, nodeArgs, { cwd: join(repo, 'apps/cli'), env: { ...envBase,
     HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: baseUrl, HAPPIER_API_SERVER_URL: baseUrl,
     ...(interactive ? {} : { HAPPIER_TOKEN: token }),
@@ -82,11 +83,12 @@ async function run(runtime, command, args, index, profile = false) {
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
+  let elapsedMs;
   const exit = await new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('exit', (code, signal) => resolve({ code, signal }));
+    child.once('exit', () => { elapsedMs = performance.now() - start; });
+    child.once('close', (code, signal) => resolve({ code, signal }));
   });
-  const elapsedMs = performance.now() - start;
   const stdoutPath = join(root, `${runtime}-${command}-${index}${profile ? '-profile' : ''}.stdout`);
   await writeFile(stdoutPath, stdout);
   const data = plain ? { events: [], modules: [] } : JSON.parse(await readFile(trace, 'utf8'));

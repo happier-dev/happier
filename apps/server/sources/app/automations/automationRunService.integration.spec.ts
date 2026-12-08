@@ -14,12 +14,13 @@ import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/ev
 import { db } from "@/storage/db";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readSessionPendingReviewRunCountsInTx } from '@/app/session/awareness/sessionManagerProjection';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
-import { invalidateSessionReviewProjectionsForAutomationInTx } from './sessionReviewProjectionInvalidation';
+import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { createSessionMessageFromPending } from "@/app/session/pending/pendingMessageTranscriptCommit";
 
 import {
@@ -39,7 +40,7 @@ import {
 } from "./automationAccountCurrentness";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
-import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 
 const TEST_TEMPLATE_ENVELOPE = JSON.stringify({
     kind: "happier_automation_template_encrypted_v1",
@@ -82,27 +83,27 @@ const TEST_STRICT_PLAIN_RECIPE = (() => {
     return serialized.serialized;
 })();
 
-const TEST_STRICT_PLAIN_EXECUTION_RECIPE = (() => {
+const TEST_STRICT_PLAIN_ACTION_RECIPE = (() => {
     const serialized = serializeAutomationRunExecutionRecipeV1({
         v: 1,
         templateVersion: 1,
         assignmentMachineIds: [],
-        template: { t: "plain", v: { v: 1, prompt: "Run the detached task." } },
+        template: {
+            t: "plain",
+            v: {
+                v: 1,
+                prompt: "",
+                actionInput: { kind: "literal", value: {} },
+            },
+        },
         triggerEvidence: null,
         target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
+            kind: "contributedAction",
+            action: { pluginId: "happier.test", localId: "noop" },
         },
     });
     if (serialized.kind !== "available") {
-        throw new Error("Failed to construct strict detached Automation Run test recipe");
+        throw new Error("Failed to construct strict contributedAction Automation Run test recipe");
     }
     return serialized.serialized;
 })();
@@ -198,7 +199,7 @@ async function createAccountMachineAutomation(params: {
             enabled: true,
             targetType: params.targetType ?? "new_session",
             templateCiphertext: params.targetType === "execution_run"
-                ? TEST_STRICT_PLAIN_EXECUTION_RECIPE
+                ? TEST_STRICT_PLAIN_RECIPE
                 : TEST_PLAIN_TEMPLATE_ENVELOPE,
             templateVersion: 1,
             triggers: {
@@ -319,7 +320,7 @@ describe("automationRunService (integration)", () => {
         ]);
     });
 
-    it('projects the turn-end run barrier from actual cause source and releases it through Session/lead hints', async () => {
+    it('projects the turn-end run barrier and invalidates only the changed Run source and its lead', async () => {
         const seeded = await createAccountMachineAutomation({ publicKey: 'pk-review-projection', machineId: 'review-machine', automationName: 'Turn review' });
         const source = await db.session.create({ data: { accountId: seeded.accountId, tag: 'review-source', encryptionMode: 'plain', metadata: '{}' } });
         const lead = await db.session.create({ data: { accountId: seeded.accountId, tag: 'review-lead', encryptionMode: 'plain', metadata: '{}' } });
@@ -343,14 +344,15 @@ describe("automationRunService (integration)", () => {
         if (definition.kind !== 'available') throw new Error('Lifecycle review definition unavailable');
         await db.automation.update({ where: { id: seeded.automationId }, data: { templateCiphertext: definition.serialized } });
         const trigger = await db.automationTrigger.create({ data: {
-            automationId: seeded.automationId, kind: 'sessionLifecycle', revision: 1,
-            ...encodeAutomationSessionLifecycleConfiguration({
+            automationId: seeded.automationId, kind: 'sessionLifecycle',
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId: seeded.automationId,
                 kind: 'sessionLifecycle', sourceSessionId: source.id, events: ['parentTurnCompleted'],
                 policy: { kind: 'currentTurn', sourceTurnId },
             }),
         } });
         const admissions = await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
-            tx, accountId: seeded.accountId,
+            tx, accountId: seeded.accountId, sourceSession: source, recipientAccountIds: [seeded.accountId],
+            sourceTurnFacts: { initiator: 'user', workDepth: 0 },
             occurrence: {
                 v: 1, kind: 'sessionLifecycle', event: 'parentTurnCompleted',
                 sourceSessionId: source.id, sourceTurnId, occurredAt: occurredAt.getTime(),
@@ -365,15 +367,60 @@ describe("automationRunService (integration)", () => {
         // The real Automation admission writes causeSourceSessionId, not originSessionId.
         expect(run.originSessionId).toBeNull();
         expect(await inTx(async (tx) => readSessionPendingReviewRunCountsInTx(tx, [source.id]))).toEqual(new Map([[source.id, 1]]));
+        const unrelated = await db.session.create({ data: { accountId: seeded.accountId,
+            tag: 'other-review-source', encryptionMode: 'plain', metadata: '{}' } });
+        await db.sessionTurn.create({ data: { sessionId: unrelated.id, turnId: sourceTurnId,
+            initiator: 'user', workDepth: 0, status: 'completed', startedAt: 1n, updatedAt: 2n } });
+        await db.automationTrigger.create({ data: {
+            automationId: seeded.automationId, kind: 'sessionLifecycle',
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId: seeded.automationId,
+                kind: 'sessionLifecycle', sourceSessionId: unrelated.id, events: ['parentTurnCompleted'],
+                policy: { kind: 'currentTurn', sourceTurnId },
+            }),
+        } });
+        const unrelatedAdmissions = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
+            tx, accountId: seeded.accountId, sourceSession: unrelated, recipientAccountIds: [seeded.accountId],
+            sourceTurnFacts: { initiator: 'user', workDepth: 0 },
+            occurrence: { v: 1, kind: 'sessionLifecycle', event: 'parentTurnCompleted',
+                sourceSessionId: unrelated.id, sourceTurnId, occurredAt: occurredAt.getTime() },
+        }));
+        expect(unrelatedAdmissions[0]?.result.kind).toBe('admitted');
+        const definitionAudience = await inTx(tx => getWorkflowPublicationAudienceInTx(tx, {
+            accountId: seeded.accountId, automationIds: [seeded.automationId],
+        }));
+        expect.soft(definitionAudience.sessionIds).toEqual([]);
+        const runAudience = await inTx(tx => getWorkflowPublicationAudienceInTx(tx, {
+            accountId: seeded.accountId, runIds: [run.id],
+        }));
+        expect.soft(runAudience.sessionIds).toEqual([source.id]);
+        const runReadBatchSizes: number[] = [];
+        const stopObserving = observeSqliteRequests({ before(request) {
+            if (request.model !== 'AutomationRun' || request.action !== 'findMany') return;
+            // Observe the real Prisma IO argument; every query still reaches SQLite.
+            const args = request.args as { where?: { id?: { in?: string[] }; OR?: { id?: { in?: string[] } }[] } };
+            const ids = args.where?.id?.in ?? args.where?.OR?.find(part => part.id?.in)?.id?.in;
+            if (ids) runReadBatchSizes.push(ids.length);
+        } });
+        try {
+            const largeAudience = await inTx(tx => getWorkflowPublicationAudienceInTx(tx, {
+                accountId: seeded.accountId,
+                runIds: [run.id, ...Array.from({ length: 35_000 }, (_, index) => `missing-review-run-${index}`)],
+            }));
+            expect(largeAudience.runIds).toEqual([run.id]);
+            expect(largeAudience.sessionIds).toEqual([source.id]);
+            expect(runReadBatchSizes.length).toBeGreaterThan(1);
+            expect(Math.max(...runReadBatchSizes)).toBeLessThanOrEqual(999);
+        } finally {
+            stopObserving();
+        }
         // Admission also publishes hints; observe only the later barrier-release hints below.
         await db.accountChange.deleteMany({ where: { accountId: seeded.accountId, kind: 'session' } });
-        await inTx(async (tx) => {
-            await tx.automationRun.update({ where: { id: run.id }, data: { state: 'cancelled' } });
-            await invalidateSessionReviewProjectionsForAutomationInTx(tx, seeded.automationId);
-        });
-        expect(await inTx(async (tx) => readSessionPendingReviewRunCountsInTx(tx, [source.id]))).toEqual(new Map());
+        await expect(cancelAutomationRun({ accountId: seeded.accountId, runId: run.id }))
+            .resolves.toMatchObject({ state: 'cancelled' });
+        expect(await inTx(async (tx) => readSessionPendingReviewRunCountsInTx(tx, [source.id, unrelated.id])))
+            .toEqual(new Map([[unrelated.id, 1]]));
         const sessionChanges = await db.accountChange.findMany({ where: { accountId: seeded.accountId, kind: 'session' }, select: { entityId: true } });
-        expect(sessionChanges.map(({ entityId }) => entityId)).toEqual(expect.arrayContaining([source.id, lead.id]));
+        expect(sessionChanges.map(({ entityId }) => entityId).sort()).toEqual([source.id, lead.id].sort());
     });
 
 
@@ -396,7 +443,7 @@ describe("automationRunService (integration)", () => {
                 claimedByMachineId: seeded.machineId,
                 leaseExpiresAt: new Date(Date.now() + 30_000),
                 attempt: 1,
-                executionInputEnvelope: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                executionInputEnvelope: TEST_STRICT_PLAIN_RECIPE,
                 executionDispatchState: "notStarted",
             },
             select: { id: true },
@@ -499,7 +546,7 @@ describe("automationRunService (integration)", () => {
                 name: `Detached execution ${params.id}`,
                 enabled: true,
                 targetType: "execution_run",
-                templateCiphertext: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                templateCiphertext: TEST_STRICT_PLAIN_RECIPE,
                 templateVersion: 1,
                 triggers: {
                     create: {
@@ -523,10 +570,12 @@ describe("automationRunService (integration)", () => {
             data: {
                 id: params.id,
                 automationId: automation.id,
+                // Admission freezes this snapshot even for retained execution inputs.
+                assignments: { create: { machineId: machine.id, priority: 0 } },
                 ...scheduleRunCause(automation.triggers[0]!.id),
                 accountId: account.id,
                 state,
-                executionInputEnvelope: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                executionInputEnvelope: TEST_STRICT_PLAIN_RECIPE,
                 executionDispatchState: params.executionDispatchState ?? "notStarted",
                 executionAttempt: params.executionAttempt ?? 0,
                 ...(params.executionDispatchState === "dispatchPermitted"
@@ -552,7 +601,7 @@ describe("automationRunService (integration)", () => {
      */
     async function seedOrdinaryCancelRun(params: Readonly<{
         id: string;
-        targetKind: "newSession" | "existingSession" | "executionRun";
+        targetKind: "newSession" | "existingSession";
         state: "queued" | "claimed" | "running";
         /** Freeze the predecessor execution input the released V2 seam admits. */
         retainedV2?: boolean;
@@ -575,9 +624,7 @@ describe("automationRunService (integration)", () => {
             })
             : params.targetKind === "newSession"
                 ? TEST_STRICT_PLAIN_RECIPE
-                : params.targetKind === "existingSession"
-                    ? strictPlainExistingSessionRecipe(`session-${params.id}`)
-                    : TEST_STRICT_PLAIN_EXECUTION_RECIPE;
+                : strictPlainExistingSessionRecipe(`session-${params.id}`);
         if (params.targetKind === "existingSession") {
             await db.session.create({
                 data: {
@@ -597,9 +644,7 @@ describe("automationRunService (integration)", () => {
                 enabled: true,
                 targetType: params.targetKind === "newSession"
                     ? "new_session"
-                    : params.targetKind === "existingSession"
-                        ? "existing_session"
-                        : "execution_run",
+                    : "existing_session",
                 templateCiphertext: executionInputEnvelope,
                 templateVersion: 1,
                 triggers: {
@@ -623,11 +668,13 @@ describe("automationRunService (integration)", () => {
             data: {
                 id: params.id,
                 automationId: automation.id,
+                // Admission freezes this snapshot even for retained execution inputs.
+                assignments: { create: { machineId: machine.id, priority: 0 } },
                 ...scheduleRunCause(automation.triggers[0]!.id),
                 accountId: account.id,
                 state: params.state,
                 executionInputEnvelope,
-                executionDispatchState: params.targetKind === "executionRun" ? "notStarted" : null,
+                executionDispatchState: null,
                 scheduledAt: new Date(Date.now() - 60_000),
                 dueAt: new Date(Date.now() - 30_000),
                 ...(params.state === "queued"
@@ -915,6 +962,8 @@ describe("automationRunService (integration)", () => {
         const run = await db.automationRun.create({
             data: {
                 id: `run-conversation-result-validation-${suffix}`,
+                // Admission freezes this snapshot even for retained execution inputs.
+                assignments: { create: { machineId: machine.id, priority: 0 } },
                 automationId: automation.id,
                 accountId: account.id,
                 state: "running",
@@ -1061,128 +1110,14 @@ describe("automationRunService (integration)", () => {
                 triggers: { select: { id: true, nextRunAt: true } },
             },
         });
-        expect(automation?.lastRunAt).not.toBeNull();
+        expect(automation?.lastRunAt).toBeNull();
         expect(automation?.triggers).toEqual([{
             id: seeded.triggerId,
             nextRunAt: expect.any(Date),
         }]);
     });
 
-    it("atomically persists execution dispatch permission and terminalizes an exhausted retry through the incumbent failed-run lifecycle", async () => {
-        const first = await seedExecutionDispatchRun({ id: "run-execution-dispatch-first" });
-        const started = await startAutomationRun({
-            accountId: first.account.id,
-            runId: first.run.id,
-            machineId: first.machine.id,
-            attempt: 1,
-            accountCurrentness: await readAutomationAccountCurrentness(first.account.id),
-        });
-
-        expect(started?.run).toEqual(expect.objectContaining({
-            state: "running",
-            executionDispatchState: "dispatchPermitted",
-            executionAttempt: 1,
-        }));
-        expect(started?.run.executionDispatchCommittedAt).not.toBeNull();
-
-        const exhausted = await seedExecutionDispatchRun({
-            id: "run-execution-dispatch-exhausted",
-            executionDispatchState: "retryWaiting",
-            executionAttempt: 3,
-        });
-        const updates: UpdatePayload[] = [];
-        const observer = createMachineConnection({
-            accountId: exhausted.account.id,
-            machineId: exhausted.machine.id,
-            updates,
-        });
-        eventRouter.addConnection(exhausted.account.id, observer);
-        try {
-            await expect(startAutomationRun({
-                accountId: exhausted.account.id,
-                runId: exhausted.run.id,
-                machineId: exhausted.machine.id,
-                attempt: 1,
-                accountCurrentness: await readAutomationAccountCurrentness(exhausted.account.id),
-            })).resolves.toBeNull();
-            expect(updates).toEqual([
-                expect.objectContaining({
-                    body: expect.objectContaining({
-                        t: "automation-run-state-changed",
-                        runId: exhausted.run.id,
-                        automationId: exhausted.automation.id,
-                        runCause: expect.objectContaining({
-                            kind: "trigger",
-                            triggerId: exhausted.automation.triggers[0]!.id,
-                            triggerKind: "schedule",
-                        }),
-                        previousState: "claimed",
-                        currentState: "failed",
-                        claimedByMachineId: null,
-                    }),
-                }),
-            ]);
-        } finally {
-            eventRouter.removeConnection(exhausted.account.id, observer);
-        }
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: exhausted.run.id },
-            select: {
-                state: true,
-                executionDispatchState: true,
-                executionAttempt: true,
-                executionDispatchCommittedAt: true,
-                executionDispatchDueAt: true,
-                executionNativeRunId: true,
-                executionNativeCallId: true,
-                executionNativeSidechainId: true,
-                finishedAt: true,
-                claimedByMachineId: true,
-                leaseExpiresAt: true,
-                errorCode: true,
-                errorMessage: true,
-                revision: true,
-            },
-        })).resolves.toEqual({
-            state: "failed",
-            executionDispatchState: "settled",
-            executionAttempt: 3,
-            executionDispatchCommittedAt: null,
-            executionDispatchDueAt: null,
-            executionNativeRunId: null,
-            executionNativeCallId: null,
-            executionNativeSidechainId: null,
-            finishedAt: expect.any(Date),
-            claimedByMachineId: null,
-            leaseExpiresAt: null,
-            errorCode: "execution_run_retry_exhausted",
-            errorMessage: null,
-            revision: 1,
-        });
-        await expect(db.automationRunEvent.findMany({
-            where: { runId: exhausted.run.id },
-            select: { type: true },
-        })).resolves.toEqual([{ type: "run_failed" }]);
-        await expect(db.automationRun.findMany({
-            where: { automationId: exhausted.automation.id },
-            orderBy: [{ createdAt: "asc" }],
-            select: { state: true, dueAt: true },
-        })).resolves.toEqual([
-            expect.objectContaining({ state: "failed" }),
-        ]);
-        await expect(db.automation.findUniqueOrThrow({
-            where: { id: exhausted.automation.id },
-            select: {
-                lastRunAt: true,
-                triggers: { select: { nextRunAt: true } },
-            },
-        })).resolves.toEqual({
-            lastRunAt: null,
-            triggers: [{ nextRunAt: null }],
-        });
-    });
-
-    it("does not terminalize an exhausted execution retry from stale currentness or claim authority", async () => {
+    it("refuses a further execution retry from stale content identity or claim authority", async () => {
         const seeded = await seedExecutionDispatchRun({
             id: "run-execution-dispatch-exhausted-stale-authority",
             executionDispatchState: "retryWaiting",
@@ -1222,7 +1157,7 @@ describe("automationRunService (integration)", () => {
             runId: seeded.run.id,
             machineId: seeded.machine.id,
             attempt: 1,
-            accountCurrentness: { ...currentness, version: currentness.version + 1 },
+            accountCurrentness: { mode: "e2ee", version: currentness.version, contentKeyFingerprint: "different-content-key" },
         })).resolves.toBeNull();
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: seeded.run.id },
@@ -1240,54 +1175,6 @@ describe("automationRunService (integration)", () => {
         await expect(db.automationRunEvent.count({
             where: { runId: seeded.run.id },
         })).resolves.toBe(0);
-    });
-
-    it("allows only one concurrent worker to terminalize an exhausted execution retry", async () => {
-        const seeded = await seedExecutionDispatchRun({
-            id: "run-execution-dispatch-exhausted-concurrent",
-            executionDispatchState: "retryWaiting",
-            executionAttempt: 3,
-        });
-        const currentness = await readAutomationAccountCurrentness(seeded.account.id);
-
-        await expect(Promise.all([
-            startAutomationRun({
-                accountId: seeded.account.id,
-                runId: seeded.run.id,
-                machineId: seeded.machine.id,
-                attempt: 1,
-                accountCurrentness: currentness,
-            }),
-            startAutomationRun({
-                accountId: seeded.account.id,
-                runId: seeded.run.id,
-                machineId: seeded.machine.id,
-                attempt: 1,
-                accountCurrentness: currentness,
-            }),
-        ])).resolves.toEqual([null, null]);
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: seeded.run.id },
-            select: {
-                state: true,
-                executionDispatchState: true,
-                finishedAt: true,
-                claimedByMachineId: true,
-                leaseExpiresAt: true,
-                revision: true,
-            },
-        })).resolves.toEqual({
-            state: "failed",
-            executionDispatchState: "settled",
-            finishedAt: expect.any(Date),
-            claimedByMachineId: null,
-            leaseExpiresAt: null,
-            revision: 1,
-        });
-        await expect(db.automationRunEvent.findMany({
-            where: { runId: seeded.run.id },
-            select: { type: true },
-        })).resolves.toEqual([{ type: "run_failed" }]);
     });
 
     it("durably requeues only a strict noRunCreated dispatch result under the same Automation Run", async () => {
@@ -1364,11 +1251,11 @@ describe("automationRunService (integration)", () => {
                 leaseExpiresAt: true,
             },
         })).resolves.toEqual({
-            state: "failed",
-            executionDispatchState: "settled",
+            state: "queued",
+            executionDispatchState: "retryWaiting",
             executionAttempt: 3,
-            executionDispatchDueAt: null,
-            finishedAt: expect.any(Date),
+            executionDispatchDueAt: expect.any(Date),
+            finishedAt: null,
             claimedByMachineId: null,
             leaseExpiresAt: null,
         });
@@ -1467,6 +1354,13 @@ describe("automationRunService (integration)", () => {
             executionDispatchDueAt: null,
             executionNativeRunId: null,
         });
+        await expect(startAutomationRun({
+            accountId: seeded.account.id,
+            runId: seeded.run.id,
+            machineId: seeded.machine.id,
+            attempt: 1,
+            accountCurrentness: await readAutomationAccountCurrentness(seeded.account.id),
+        })).resolves.toBeNull();
     });
 
     it("commits outcomeUnknown after an unrelated Account write moves only the global sequence", async () => {
@@ -1727,7 +1621,7 @@ describe("automationRunService (integration)", () => {
         });
     });
 
-    it("still refuses a noRunCreated redispatch permission after an unrelated Account write", async () => {
+    it("preserves proven noRunCreated retry permission after an unrelated Account write", async () => {
         const seeded = await seedExecutionDispatchRun({
             id: "run-execution-dispatch-unrelated-seq-retry",
             state: "running",
@@ -1743,9 +1637,8 @@ describe("automationRunService (integration)", () => {
             });
         });
 
-        // Redispatch permission is a pre-effect decision. It keeps the exact
-        // witness: nothing external has run, so a stale claimant may not
-        // re-authorize a new attempt.
+        // Typed proof that no Run was created permits retry under the same
+        // mode/key and exact Run claim; an unrelated publication is not revocation.
         const settle = readExecutionDispatchSettlementOwner();
         await expect(settle({
             accountId: seeded.account.id,
@@ -1754,13 +1647,13 @@ describe("automationRunService (integration)", () => {
             attempt: 1,
             accountCurrentness: startWitness,
             outcome: { kind: "noRunCreated", errorCode: "execution_run_not_created" },
-        })).resolves.toBeNull();
+        })).resolves.toMatchObject({ state: "queued", executionDispatchState: "retryWaiting" });
         await expect(db.automationRun.findUniqueOrThrow({
             where: { id: seeded.run.id },
             select: { state: true, executionDispatchState: true, executionAttempt: true },
         })).resolves.toEqual({
-            state: "running",
-            executionDispatchState: "dispatchPermitted",
+            state: "queued",
+            executionDispatchState: "retryWaiting",
             executionAttempt: 1,
         });
     });
@@ -1867,9 +1760,6 @@ describe("automationRunService (integration)", () => {
         ["existingSession", "queued", "cancelled"],
         ["existingSession", "claimed", "cancelled"],
         ["existingSession", "running", "outcome_uncertain"],
-        ["executionRun", "queued", "cancelled"],
-        ["executionRun", "claimed", "cancelled"],
-        ["executionRun", "running", "outcome_uncertain"],
     ] as const)("cancels a %s Run in the %s state as %s through the ordinary cancel owner", async (targetKind, state, expectedState) => {
         const seeded = await seedOrdinaryCancelRun({
             id: `run-ordinary-cancel-${targetKind}-${state}`,
@@ -1903,11 +1793,7 @@ describe("automationRunService (integration)", () => {
             errorCode: expectedState === "cancelled"
                 ? null
                 : "execution_run_outcome_unknown",
-            executionDispatchState: targetKind !== "executionRun"
-                ? null
-                : state === "running"
-                    ? "outcomeUnknown"
-                    : "notStarted",
+            executionDispatchState: null,
             executionDispatchDueAt: null,
         });
         await expect(db.automationRunEvent.findFirstOrThrow({
@@ -2645,7 +2531,7 @@ describe("automationRunService (integration)", () => {
             replyHandoffDueAt: null,
         });
         const now = new Date();
-        await expect(findNextAutomationReplyHandoffDueAt({ now })).resolves.toBeNull();
+        await expect(findNextAutomationReplyHandoffDueAt()).resolves.toBeNull();
         await expect(claimNextAutomationReplyHandoff({ now })).resolves.toBeNull();
     });
 
@@ -2730,9 +2616,9 @@ describe("automationRunService (integration)", () => {
                 state: terminalState === "cancelled" ? "outcome_uncertain" : terminalState,
                 replyHandoffState: "blocked",
                 replyHandoffDueAt: null,
-                revision: before.revision + 2,
+                revision: before.revision + 1,
             }));
-            await expect(findNextAutomationReplyHandoffDueAt({ now: new Date() })).resolves.toBeNull();
+            await expect(findNextAutomationReplyHandoffDueAt()).resolves.toBeNull();
             await expect(claimNextAutomationReplyHandoff({ now: new Date() })).resolves.toBeNull();
         },
     );
@@ -2760,7 +2646,7 @@ describe("automationRunService (integration)", () => {
                 claimedByMachineId: seeded.machineId,
                 leaseExpiresAt: new Date(Date.now() + 30_000),
                 attempt: 1,
-                executionInputEnvelope: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                executionInputEnvelope: TEST_STRICT_PLAIN_RECIPE,
             },
             select: { id: true },
         });
@@ -2830,7 +2716,6 @@ describe("automationRunService (integration)", () => {
             publicKey: "pk-automation-run-unknown-produced-session",
             machineId: "machine-3",
             automationName: "Unknown produced session",
-            targetType: "execution_run",
         });
         const run = await db.automationRun.create({
             data: {
@@ -2844,7 +2729,7 @@ describe("automationRunService (integration)", () => {
                 claimedByMachineId: seeded.machineId,
                 leaseExpiresAt: new Date(Date.now() + 30_000),
                 attempt: 1,
-                executionInputEnvelope: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                executionInputEnvelope: TEST_STRICT_PLAIN_ACTION_RECIPE,
             },
             select: { id: true },
         });
@@ -3179,6 +3064,7 @@ describe("automationRunService (integration)", () => {
                 leaseExpiresAt: new Date(Date.now() + 30_000),
                 attempt: 1,
                 executionInputEnvelope: TEST_STRICT_PLAIN_RECIPE,
+                workflowCustodyState: "pending",
             },
             select: { id: true },
         });
@@ -3205,7 +3091,16 @@ describe("automationRunService (integration)", () => {
             where: { id: run.id },
             select: { state: true },
         })).resolves.toEqual({ state: "failed" });
+        await expect(db.accountChange.findMany({
+            where: {
+                accountId: seeded.accountId,
+                kind: "account",
+                entityId: `workflow-run:${run.id}`,
+            },
+            select: { entityId: true },
+        })).resolves.toEqual([{ entityId: `workflow-run:${run.id}` }]);
     });
+
 
 
     it("still refuses terminal settlement from stale claim authority after the Account sequence moved", async () => {
@@ -3418,6 +3313,8 @@ describe("automationRunService (integration)", () => {
         const cancelledRun = await db.automationRun.create({
             data: {
                 id: "run-cancelled-known-produced-session",
+                // Admission freezes this snapshot even for retained execution inputs.
+                assignments: { create: { machineId: seeded.machineId, priority: 0 } },
                 automationId: seeded.automationId,
                 ...scheduleRunCause(seeded.triggerId),
                 accountId: seeded.accountId,
@@ -3528,6 +3425,8 @@ describe("automationRunService (integration)", () => {
         const run = await db.automationRun.create({
             data: {
                 id: "run-retain-before-cancel",
+                // Admission freezes this snapshot even for retained execution inputs.
+                assignments: { create: { machineId: seeded.machineId, priority: 0 } },
                 automationId: seeded.automationId,
                 ...scheduleRunCause(seeded.triggerId),
                 accountId: seeded.accountId,
@@ -3649,6 +3548,8 @@ describe("automationRunService (integration)", () => {
         const run = await db.automationRun.create({
             data: {
                 id: "run-cancel-before-retain",
+                // Admission freezes this snapshot even for retained execution inputs.
+                assignments: { create: { machineId: seeded.machineId, priority: 0 } },
                 automationId: seeded.automationId,
                 ...scheduleRunCause(seeded.triggerId),
                 accountId: seeded.accountId,
@@ -3812,7 +3713,7 @@ describe("automationRunService (integration)", () => {
                 claimedByMachineId: seeded.machineId,
                 leaseExpiresAt: new Date(Date.now() + 30_000),
                 attempt: 1,
-                executionInputEnvelope: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                executionInputEnvelope: TEST_STRICT_PLAIN_ACTION_RECIPE,
             },
             select: { id: true },
         });

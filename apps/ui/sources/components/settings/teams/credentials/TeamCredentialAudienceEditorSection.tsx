@@ -1,16 +1,18 @@
 import * as React from 'react';
-import type { TeamCredentialDeliveryModeV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import type { TeamCredentialRouteV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
+import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 
 import type { TeamSectionContext } from '../teamSectionContext';
-import { deliveryModeLabel } from './teamCredentialPresentation';
+import { credentialDirectExportFailureMessage, deliveryModeLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
 import {
     offeredDeliveryModes,
@@ -19,7 +21,6 @@ import {
     type TeamCredentialResourceDraft,
 } from './teamCredentialEditorDraft';
 
-const PRINCIPAL_AVATAR_SIZE = 32;
 
 export const TeamCredentialAudienceEditorSection = React.memo(function TeamCredentialAudienceEditorSection(props: Readonly<{
     context: TeamSectionContext;
@@ -50,9 +51,11 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         filter: 'all',
         enabled: true,
     });
+    const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
     const modes = offeredDeliveryModes({
-        disclosureCeiling: draft.disclosureCeiling,
+        deliveryPolicy: draft.deliveryPolicy,
         directExportSupport: resource.directExportSupport,
+        directExportFailure: resource.directExportFailure,
     });
     const savedGroupIds = React.useMemo(
         () => resource.groupGrants.map((grant) => grant.teamGroupId),
@@ -97,8 +100,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     const renderChooser = (
         principalKey: string,
         principalName: string,
-        currentMode: TeamCredentialDeliveryModeV1 | null,
-        apply: (mode: TeamCredentialDeliveryModeV1 | null) => void,
+        currentMode: readonly TeamCredentialRouteV1[] | null,
+        apply: (mode: readonly TeamCredentialRouteV1[] | null) => void,
     ) => expanded !== principalKey ? null : (
         <TeamCredentialDeliveryModeChooser
             principalKey={principalKey}
@@ -117,9 +120,9 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         <>
             <ItemGroup
                 title={t('teams.credentials.audience.title')}
-                description={draft.disclosureCeiling === 'brokered_only'
+                description={credentialDirectExportFailureMessage(resource.directExportFailure, resource.directExportSupport) ?? (draft.deliveryPolicy.preferredAllowedModes.length === 1 && draft.deliveryPolicy.preferredAllowedModes[0] === 'brokered'
                     ? t('teams.credentials.audience.ceilingBlocked')
-                    : t('teams.credentials.audience.limitsNote')}
+                    : t('teams.credentials.audience.limitsNote'))}
             >
                 <Item
                     testID="team-credential-audience-everyone"
@@ -144,7 +147,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     {groupPrincipals.map((groupId) => {
                         const mode = draft.audience.groups.get(groupId) ?? null;
                         const group = groups.rows.find((row) => row.id === groupId);
-                        const name = group?.name
+                        const name = (group === undefined ? null : groupDisplayNames.get(group.id))
                             ?? pickedNames.get(`group:${groupId}`)
                             ?? t('teams.credentials.limits.unknownSubject');
                         const key = `group:${groupId}`;
@@ -185,7 +188,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                                     testID={`team-credential-audience-member:${membershipId}`}
                                     title={name}
                                     leftElement={membership ? (
-                                        <Avatar id={membership.accountId} size={PRINCIPAL_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} />
+                                        <Avatar id={membership.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={membership.account.avatarUrl} monogram={name} />
                                     ) : undefined}
                                     detail={mode === null ? t('teams.credentials.audience.none') : deliveryModeLabel(mode)}
                                     accessibilityLabel={[name, mode === null ? t('teams.credentials.audience.none') : deliveryModeLabel(mode)].join(', ')}
@@ -210,12 +213,12 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     address={context.address}
                     excludedGroupIds={groupPrincipals}
                     excludedMemberIds={memberPrincipals}
-                    disabled={busy}
+                    disabled={busy || modes.length === 0 || draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native')}
                     onChoose={(principal) => {
                         setPickedNames((names) => new Map(names).set(`${principal.kind}:${principal.id}`, principal.name));
                         requestAudienceChange(principal.kind === 'group'
-                            ? { ...draft.audience, groups: withAudienceEntry(draft.audience.groups, principal.id, 'brokered') }
-                            : { ...draft.audience, members: withAudienceEntry(draft.audience.members, principal.id, 'brokered') });
+                            ? { ...draft.audience, groups: withAudienceEntry(draft.audience.groups, principal.id, [...draft.deliveryPolicy.preferredAllowedModes]) }
+                            : { ...draft.audience, members: withAudienceEntry(draft.audience.members, principal.id, [...draft.deliveryPolicy.preferredAllowedModes]) });
                         setExpanded(`${principal.kind}:${principal.id}`);
                     }}
                 />

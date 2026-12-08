@@ -4,10 +4,10 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import axios from 'axios';
 import { ConnectedServiceBindingsV2IngressSchema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { buildConnectedServiceCredentialRecord, FeaturesResponseSchema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, sealAccountScopedBlobCiphertext, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildConnectedServiceCredentialRecord, buildProviderAccountUsageRecordId, FeaturesResponseSchema, ProviderAccountUsageSnapshotV1Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, sealAccountScopedBlobCiphertext, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import type { ApiClient } from '@/api/api';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -15,13 +15,16 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from './qualif
 import { createConnectedAccountPurposeBindingOwner } from './purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { resolveConnectedServiceAuthForSpawn } from './resolveConnectedServiceAuthForSpawn';
+import { buildConnectedServiceCredentialSpawnErrorResult } from './diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { ConnectedServiceRefreshCoordinator, persistConnectedServiceCredentialHealthForMaterializationFailure } from './refresh/ConnectedServiceRefreshCoordinator';
 import { readQualifiedConnectedAccountCredentialV4, acquireQualifiedConnectedAccountRefreshLeaseV4, mutateQualifiedConnectedAccountCredentialV4, mutateQualifiedConnectedAccountCredentialHealthV4, listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from './accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { buildQualifiedConnectedAccountAuthGroupSwitchState } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
+import { GROK_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-grok/connected-account-service';
 import { resolveAgentSpawnPurposeDeclarations } from './requestAuth/agentPurposeDeclarations';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentRuntimeContext, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -43,8 +46,19 @@ import { scopeConnectedAccountSessionPurposeBindingLease } from './purposeBindin
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { assertOpenCodeManagedPrompt } from './requestAuth/openCodeManagedPrompt.test-support';
 import { logger } from '@/ui/logger';
+import { preparePiQualifiedConnectedAccounts } from '../../../../../packages/plugins/pi/src/agent/runtime/qualifiedConnectedAccounts';
+import { createProviderAccountUsageStore } from './accountUsage/store';
+import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
+
+// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
+vi.mock('undici', async importOriginal => {
+  const runtime = await importOriginal<typeof import('undici')>();
+  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+});
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
+// Keep real loopback HTTP separate from the provider transport replaced below.
+const loopbackFetch = globalThis.fetch;
 const credentials = { token: 'test-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
 const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
 let lease: PluginRuntimeRegistryLease;
@@ -52,10 +66,15 @@ let directory: string;
 let providerRejectsRefresh = false;
 let groupActiveAccount: { service: typeof service; accountId: string } | null = null;
 const purposeInvalidations = new Set<() => void>();
+let freshAuthorityModeReads = 0;
 const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({
   reloadController: pluginReloadController,
   credentials,
-  getAccountEncryptionMode: async () => 'e2ee',
+  // Counts fresh-authority mode reads: the Home fences mode on credential writes.
+  getAccountEncryptionMode: async (_signal?: AbortSignal, options?: Readonly<{ usage?: 'fresh-authority' }>) => {
+    if (options?.usage === 'fresh-authority') freshAuthorityModeReads += 1;
+    return 'e2ee';
+  },
   configuration: {
     read: async () => null,
     secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
@@ -82,6 +101,17 @@ const purposeOwner = createConnectedAccountPurposeBindingOwner({
   assertTargetAccountMaterializable: async () => { throw new Error('unexpected listed materialization'); },
 });
 
+beforeEach(() => {
+  // Provider responses use the same genuine HTTP boundary for Node and Bun.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url !== 'https://auth.openai.com/oauth/token') throw new Error('Unexpected provider transport');
+    return new Response(JSON.stringify(providerRejectsRefresh
+      ? { error: 'invalid_grant' }
+      : { access_token: 'refreshed-access', refresh_token: 'refreshed-refresh', id_token: 'fixture-id', expires_in: 3600 }),
+    { status: providerRejectsRefresh ? 400 : 200 });
+  });
+});
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'happier-qualified-spawn-'));
   lease = await pluginReloadController.acquireRuntimeRegistry({
@@ -90,17 +120,6 @@ beforeAll(async () => {
       resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({ kind: 'development', registeredRootId: `qualified-spawn:${pluginId}`, canonicalRoot: rootPath, observedRevision: 1 }),
       connectedAccounts: purposeOwner,
       qualifiedConnectedAccountEstablishedRuntimeOwner: established,
-      networkDependencies: {
-        resolveNetworkAddresses: async () => ['8.8.8.8'],
-        openPinnedStream: async (request) => {
-          if (request.url !== 'https://auth.openai.com/oauth/token') throw new Error('Unexpected provider transport');
-          const body = new TextEncoder().encode(JSON.stringify(providerRejectsRefresh
-            ? { error: 'invalid_grant' }
-            : { access_token: 'refreshed-access', refresh_token: 'refreshed-refresh', id_token: 'fixture-id', expires_in: 3600 }));
-          let delivered = false;
-          return { status: providerRejectsRefresh ? 400 : 200, headers: {}, contentLength: body.length, read: async () => { if (delivered) return null; delivered = true; return body; }, cancel() {} };
-        },
-      },
     }),
   });
 });
@@ -113,9 +132,438 @@ afterAll(async () => {
 
 describe('qualified first-party spawn credential authority', () => {
   it.each([
+    { agentId: 'pi', selection: 'profile' },
+    { agentId: 'opencode', selection: 'profile' },
+    { agentId: 'fx', selection: 'profile' },
+    { agentId: 'droid', selection: 'profile' },
+    { agentId: 'pi', selection: 'group' },
+  ] as const)('refuses an incompatible selected subscription for $agentId $selection before acquiring its credential', async ({ agentId, selection }) => {
+    const service = GROK_CONNECTED_ACCOUNT_SERVICE;
+    const account = { service, accountId: `${agentId}-${selection}-subscription` };
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service, groupId: 'subscription-pool' }, incarnation: 'subscription-pool-1',
+      displayName: 'Subscription pool', policy: { v: 2, autoSwitch: false, preTurnProbeMode: 'when_stale' },
+      activeConnectedAccountId: account.accountId, generation: 1, runtimeStateRevision: 0,
+      state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true,
+        state: {}, createdAt: 1, updatedAt: 1 }],
+    });
+    const listing = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+      ref: account, authenticationModeId: 'device', revisionSemantics: 'revisioned',
+      credentialRevision: revision, configurationReady: false, configurationRevision: null,
+      status: 'connected', kind: 'oauth', scopes: [],
+    }] });
+    const catalogEntry = await lease.registry.acquireAgentCatalogEntry!(agentId);
+    const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected credential acquisition'));
+    const outcome: { result: Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>> } = { result: null };
+    try {
+      await expect(resolveConnectedServiceAuthForSpawn({ agentId,
+        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          [service.pluginId + '/' + service.localId]: selection === 'group'
+            ? { source: 'connected', selection, groupId: group.ref.groupId }
+            : { source: 'connected', selection, profileId: account.accountId },
+        } },
+        materializationKey: account.accountId, activeServerDir: directory, baseDir: directory,
+        processEnv: { HOME: directory }, credentials,
+        api: { getAccountEncryptionMode: async () => 'e2ee' } as ApiClient,
+        connectedAccountsOwner: purposeOwner,
+        qualifiedConnectedAccountApi: { listAccounts: async () => listing, readGroup: async () => group },
+        resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId, bindings, contributions: lease.registry.contributes, catalogEntry }),
+        activateQualifiedPurposeBindings: binding => purposeOwner.activateSessionPurposeBindings({
+          sessionId: account.accountId, purposes: binding.purposes, bindings: binding.bindings }),
+      }).then(value => { outcome.result = value; return value; })).rejects.toMatchObject({
+        code: 'provider_incompatible_with_agent', retryable: false,
+      });
+      expect(http).not.toHaveBeenCalled();
+    } finally {
+      await outcome.result?.cleanupOnExit?.();
+      http.mockRestore();
+    }
+  });
+
+  it('reports a missing requester-selected profile without acquiring another Account credential', async () => {
+    const listing = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [] });
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/accounts');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      return { status: 200, data: listing };
+    });
+    try {
+      const admission = resolveConnectedServiceAuthForSpawn({ agentId: 'codex',
+        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'absent-private-profile' },
+        } },
+        materializationKey: 'missing-requester-profile', activeServerDir: directory, baseDir: directory,
+        processEnv: { HOME: directory }, credentials,
+        api: { getAccountEncryptionMode: async () => 'e2ee' } as ApiClient,
+        connectedAccountsOwner: purposeOwner,
+        resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId: 'codex', bindings, contributions: lease.registry.contributes }),
+        activateQualifiedPurposeBindings: binding => purposeOwner.activateSessionPurposeBindings({
+          sessionId: 'missing-requester-profile', purposes: binding.purposes, bindings: binding.bindings }),
+      });
+      const result = await admission.catch(error => {
+        expect(error).toMatchObject({ name: 'ConnectedServiceCredentialResolutionError', kind: 'confirmed_missing' });
+        return buildConnectedServiceCredentialSpawnErrorResult({ agentId: 'codex', error });
+      });
+      expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: expect.stringMatching(/select.*profile.*own Account/i),
+        errorDetail: { kind: 'launch_error', code: 'connected_service_profile_missing',
+          message: expect.stringMatching(/Workflow.*edit|edit.*Workflow/i) } });
+      expect(JSON.stringify(result)).not.toContain('absent-private-profile');
+    } finally { http.mockRestore(); }
+  });
+
+  it.each([
+    { agentId: 'claude', service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, authenticationModeId: 'oauth' } as const,
+    { agentId: 'codex', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, authenticationModeId: 'device' } as const,
+    { agentId: 'ohMyPi', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, authenticationModeId: 'device' } as const,
+    { agentId: 'ohMyPi', service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, authenticationModeId: 'oauth' } as const,
+    { agentId: 'pi', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, authenticationModeId: 'device' } as const,
+  ].flatMap(provider => (provider.agentId === 'ohMyPi' || provider.agentId === 'pi' ? ['healthy'] as const
+    : ['healthy', 'expired', 'rejected', 'stored_rejected', 'stored_rejected_refresh_window'] as const).map(state => ({ ...provider, state }))))('handles $state $agentId credentials through real spawn preflight', async ({ agentId, service, authenticationModeId, state }) => {
+    if (agentId === 'ohMyPi' && process.platform === 'win32') return;
+    const catalogEntry = await lease.registry.acquireAgentCatalogEntry!(agentId);
+    const account = { service, accountId: agentId === 'ohMyPi' ? `${state}-${agentId}-${service.localId}` : `${state}-${agentId}` };
+    const serviceId = `${service.pluginId}/${service.localId}`;
+    const rejected = state === 'rejected' || state === 'stored_rejected' || state === 'stored_rejected_refresh_window';
+    const content = sealQualifiedConnectedAccountContentEnvelope({
+      kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
+      payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh',
+        idToken: 'fixture-id', providerAccountId: 'fixture-account',
+        expiresAtMs: String(Date.now() + (state === 'expired' ? -1 : 3_600_000)) } },
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    let snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account,
+      authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: revision,
+      configurationRevision: null, content, metadata: { scopes: [] },
+      health: { v: 1, status: rejected ? 'needs_reauth' : 'connected', reconnectRequired: rejected } });
+    const listing = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{ ref: account,
+      authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: revision,
+      configurationReady: false, configurationRevision: null, status: state === 'rejected' ? 'needs_reauth' : 'connected',
+      kind: null, expiresAt: state === 'stored_rejected_refresh_window' ? Date.now() + 60_000 : null, scopes: [] }] });
+    // Only the HTTP/storage boundary is replaced. Exercise opaque listings and
+    // the existing refresh window; health, purpose and materialization stay real.
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/credential');
+      return { status: 200, data: snapshot };
+    });
+    const exchanges: string[] = [];
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.endsWith('/oauth/token')) throw new Error('Unexpected provider request');
+      exchanges.push(url);
+      return new Response(JSON.stringify({ access_token: 'refreshed-access', refresh_token: 'refreshed-refresh',
+        id_token: 'fixture-id', expires_in: 3600, account: { uuid: 'fixture-account' },
+        organization: { uuid: 'fixture-organization' } }), { status: 200 });
+    });
+    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v4/connect/qualified/credential/refresh-lease') {
+        const request = QualifiedConnectedAccountRefreshLeaseV4Schema.parse(body);
+        return { status: 200, data: { acquired: true, leaseUntil: Date.now() + request.ttlMs,
+          ownerId: request.ownerId, credentialRevision: snapshot.credentialRevision } };
+      }
+      expect(path).toBe('/v4/connect/qualified/credential');
+      const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(body);
+      expect(mutation.authenticationModeId).toBe(authenticationModeId);
+      snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...snapshot, content: mutation.content,
+        metadata: mutation.metadata, credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' });
+      return { status: 200, data: { success: true, credentialRevision: snapshot.credentialRevision, configurationRevision: null } };
+    });
+    const healthWrites = vi.spyOn(axios, 'patch').mockImplementation(async () => ({
+      status: 200, data: { success: true, credentialRevision: snapshot.credentialRevision, configurationRevision: null },
+    }));
+    const api = { getAccountEncryptionMode: async () => 'e2ee' } as ApiClient;
+    const coordinator = new ConnectedServiceRefreshCoordinator({ credentials, api,
+      machineIdProvider: () => 'test-machine', activeServerDir: directory, baseDir: directory,
+      refreshWindowMs: 300_000, refreshLeaseMs: 60_000, now: Date.now,
+      qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4',
+        establishedRuntimeOwner: established, readCredential: readQualifiedConnectedAccountCredentialV4,
+        acquireRefreshLease: acquireQualifiedConnectedAccountRefreshLeaseV4,
+        mutateCredential: mutateQualifiedConnectedAccountCredentialV4,
+        mutateCredentialHealth: mutateQualifiedConnectedAccountCredentialHealthV4 },
+    });
+    let result: Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>> = null;
+    try {
+      const admission = resolveConnectedServiceAuthForSpawn({ agentId,
+        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'connected', selection: 'profile', profileId: account.accountId } } },
+        materializationKey: account.accountId, activeServerDir: directory, baseDir: directory,
+        processEnv: { HOME: directory }, credentials, api, connectedAccountsOwner: purposeOwner,
+        qualifiedConnectedAccountApi: { listAccounts: async () => listing, readGroup: async () => null },
+        resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId, bindings, contributions: lease.registry.contributes, catalogEntry }),
+        activateQualifiedPurposeBindings: binding => purposeOwner.activateSessionPurposeBindings({
+          sessionId: account.accountId, purposes: binding.purposes, bindings: binding.bindings }),
+        credentialRefreshService: coordinator,
+      });
+      if (rejected) {
+        await expect(admission.catch(error => buildConnectedServiceCredentialSpawnErrorResult({ agentId, error })))
+          .resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+            errorMessage: 'connected_service_credential_reconnect_required',
+            errorDetail: { uxDiagnostic: { diagnostics: {
+              reconnectCause: state === 'rejected' ? 'listed_needs_reauth' : 'stored_health_rejected',
+            } } } });
+      } else {
+        result = await admission;
+        expect(JSON.parse(result!.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON!)[0].credentialRevision).toBe(snapshot.credentialRevision);
+        if (agentId === 'pi') {
+          // Pi retains the selected Account for request-time headers; spawn does not copy its credentials.
+          expect(result?.requestAuthPurposeBindings).toEqual([expect.objectContaining({
+            target: { kind: 'account', account },
+          })]);
+          expect(result?.sessionConnectedAccounts).toBeUndefined();
+          const declarations = resolveAgentSpawnPurposeDeclarations({ agentId, contributions: lease.registry.contributes, catalogEntry })!;
+          const controller = new AbortController();
+          const host = createStablePluginConnectedAccountsHost(purposeOwner);
+          const connectedAccounts = host.bind({
+            plugin: { id: 'happier.agent.pi', version: '1.0.0' },
+            contribution: { id: 'pi', qualifiedId: 'happier.agent.pi/agents/pi' },
+            occurrenceId: account.accountId, correlationId: account.accountId, surface: 'agent', session: { id: account.accountId },
+            signal: controller.signal, isOccurrenceCurrent: () => !controller.signal.aborted,
+          }, declarations.snapshot.authorizedPurposes.map(scope => ({
+            purpose: scope.purpose.purpose, serviceRefs: scope.serviceRefs, operations: ['use'],
+            materializationKinds: declarations.declarations.find(row => row.purpose === scope.purpose.purpose)?.materializationKinds,
+          })));
+          try {
+            const request: AgentSessionOpenRequest = { kind: 'create', sessionId: account.accountId, cwd: directory,
+              configuration: { mode: { value: null, updatedAtMs: 0 },
+                model: { value: 'openai-codex/gpt-6-luna', updatedAtMs: 1, selectionSource: 'explicit' },
+                permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
+            };
+            const prepared = await preparePiQualifiedConnectedAccounts({ request,
+              launchEnvironment: resolveNativeAgentLaunchEnvironment({ processEnv: {}, environmentVariables: result!.env }),
+              context: { signal: controller.signal, services: { connectedAccounts } },
+            });
+            try {
+              expect(JSON.parse(await readFile(join(prepared.launchEnvironment.values.PI_CODING_AGENT_DIR!, 'auth.json'), 'utf8'))).toEqual({});
+            } finally { await prepared.dispose(); }
+          } finally { controller.abort(); host.retire(); }
+        } else {
+          expect(result?.sessionConnectedAccounts).toEqual(expect.arrayContaining([expect.objectContaining({ account })]));
+        }
+        if (agentId === 'ohMyPi') {
+          expect(result!.env.PI_CODING_AGENT_DIR).toEqual(expect.any(String));
+          await expect(access(result!.env.PI_CODING_AGENT_DIR!)).resolves.toBeUndefined();
+          // The native process boundary reproduces r1109c: unprepared qualified
+          // credentials produce an empty chat catalog, despite successful install.
+          const key = service.pluginId === 'happier.agent.codex'
+            ? 'OPENAI_CODEX_OAUTH_TOKEN' : 'ANTHROPIC_OAUTH_TOKEN';
+          const command = writeExecutableShimSync({ dir: directory, fileName: `omp-${service.localId}`,
+            contents: `#!/bin/sh
+if [ "$${key}" = 'fixture-access' ]; then
+  printf '%s\n' '{"models":[{"provider":"fixture","id":"chat-model","kind":"chat"}]}'
+else
+  printf '%s\n' '{"models":[]}'
+fi
+` });
+          const withProfile = service.pluginId === 'happier.agent.claude';
+          const profileEnvironmentVariables: Record<string, string> = withProfile ? { FIXTURE_PROFILE_MARKER: 'selected-profile' } : {};
+          const launchInput = {
+            happyHomeDir: directory, pluginRuntimeRegistry: lease.registry, resolvedAgentId: agentId,
+            options: { directory, ...(withProfile ? { profileId: 'fixture-claude-profile' } : {}),
+              backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } },
+            profileEnvironmentVariables,
+            daemonSpawnHooks: null,
+            processEnv: { PATH: '', HOME: directory, HAPPIER_HOME_DIR: directory, HAPPIER_OHMYPI_PATH: command },
+            connectedServiceAuth: result, logDebug() {}, logInfo() {}, logWarn() {},
+          } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
+          const launch = await resolveSpawnChildEnvironment(launchInput);
+          expect(launch, JSON.stringify(launch)).toMatchObject({ ok: true,
+            agentCliLaunchSpec: { resolvedPath: command }, extraEnvForChild: { [key]: 'fixture-access' } });
+          expect(JSON.stringify(launch)).not.toContain('fixture-refresh');
+        }
+      }
+      expect(exchanges).toHaveLength(state === 'expired' ? 1 : 0);
+      if (state !== 'expired') {
+        expect(writes).not.toHaveBeenCalled();
+        expect(healthWrites).not.toHaveBeenCalled();
+      }
+    } finally {
+      await result?.cleanupOnExit?.();
+      await result?.materializationPurposeLease?.dispose();
+      http.mockRestore(); writes.mockRestore(); healthWrites.mockRestore(); provider.mockRestore();
+    }
+  });
+  it.each([false, true])('uses group quota freshness and reads admitted credentials only at required boundaries (retryable member: %s)', async retryableMember => {
+    const account = { service, accountId: retryableMember ? 'leeroy_bat' : 'launch-freshness-primary' };
+    const backup = { service, accountId: retryableMember ? 'lb_batiplus' : 'launch-freshness-backup' };
+    const members = retryableMember
+      ? [account, backup, ...['leeroy', 'batiplus', 'ai3_bat', 'codex3'].map(accountId => ({ service, accountId }))]
+      : [account, backup];
+    const now = Date.now();
+    const observedAtMs = now - 120_000;
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service, groupId: retryableMember ? 'happier' : 'launch-freshness' }, incarnation: 'launch-freshness-1',
+      displayName: 'Launch freshness', policy: { v: 2, autoSwitch: true, preTurnProbeMode: 'when_stale' },
+      activeConnectedAccountId: account.accountId, generation: 1, runtimeStateRevision: 0,
+      state: {}, createdAt: now, updatedAt: now,
+      members: members.map((ref, index) => ({
+        v: 1, connectedAccountId: ref.accountId, priority: index + 1, enabled: true,
+        state: {}, createdAt: now, updatedAt: now,
+      })),
+    });
+    const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+      accounts: members.map(ref => ({
+        ref, authenticationModeId: 'oauth', status: ref.accountId === 'codex3' ? 'refresh_failed_retryable' : 'connected', kind: 'oauth', expiresAt: now + 3_600_000,
+        revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true,
+        configurationRevision: null, scopes: [],
+      })),
+    });
+    const usage = createProviderAccountUsageStore();
+    for (const ref of members) {
+      const recordKey = { providerId: 'openai-codex', accountSubjectId: ref.accountId,
+        subjectKind: 'subscription', quotaScope: 'account' } as const;
+      usage.recordSnapshot(ProviderAccountUsageSnapshotV1Schema.parse({
+        v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: recordKey.providerId,
+        accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs, fetchedAtMs: observedAtMs,
+        staleAfterMs: 300_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
+        meters: [{ meterId: 'weekly', label: 'Weekly', remainingPct: 80, utilizationPct: 20,
+          used: 20, limit: 100, remaining: 80, usedPct: 20, resetsAt: null, resetAtMs: null,
+          unit: 'credits', status: 'ok', limitScope: 'account', confidence: 'exact',
+          details: { limitCategory: 'usage_limit' } }],
+      }), { sources: [{ serviceId: 'happier.agent.codex/openai-codex', profileId: ref.accountId,
+        bindingKind: 'group_member', groupId: group.ref.groupId, groupGeneration: group.generation }] });
+    }
+    const content = sealQualifiedConnectedAccountContentEnvelope({
+      kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
+      payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh',
+        idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(now + 3_600_000) } },
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+      credentialRevision: revision, configurationRevision: null, content, metadata: { scopes: [] },
+    });
+    // Only Home HTTP is replaced; group freshness, usage projection, purpose
+    // admission, envelope opening and plugin materialization remain real.
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v4/connect/qualified/credential') return { status: 200, data: snapshot };
+      if (path === '/v4/connect/qualified/accounts') return { status: 200, data: accounts };
+      throw new Error(`Unexpected HTTP read: ${path}`);
+    });
+    groupActiveAccount = account;
+    const prepare = (probeFreshnessMs: number) => prepareDaemonConnectedServices({
+      options: { directory, connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: group.ref.groupId },
+      } } },
+      normalizedExistingSessionId: '', requestedSessionId: `freshness-${probeFreshnessMs}`,
+      effectiveResume: '', catalogAgentId: 'codex', credentials,
+      api: { getAccountEncryptionMode: async () => 'e2ee' } as ApiClient,
+      qualifiedConnectedAccountApi: {
+        readGroup: async () => QualifiedConnectedAccountGroupV4Schema.parse({ ...group,
+          policy: { ...group.policy, probeIfSnapshotOlderThanMs: probeFreshnessMs } }),
+        listAccounts: async () => accounts,
+      },
+      providerAccountUsageStore: usage, connectedServiceRefreshCoordinator: null,
+      processEnv: { HOME: directory }, activeServerDir: directory,
+      connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+      pluginRuntimeRegistry: lease.registry, connectedAccountsOwner: purposeOwner,
+      activatePurposeBindings: purposeOwner.activatePurposeBindings,
+    });
+    let fresh: Awaited<ReturnType<typeof prepare>> | undefined;
+    let stale: Awaited<ReturnType<typeof prepare>> | undefined;
+    let rotated: Awaited<ReturnType<typeof prepareDaemonConnectedServices>> | undefined;
+    try {
+      // The parsed group owns probe freshness. With no probe coordinator, an
+      // observation stale under that policy cannot silently permit launch.
+      fresh = await prepare(300_000);
+      expect(fresh, fresh.ok ? 'fresh launch admitted' : fresh.result.errorMessage).toMatchObject({ ok: true });
+      expect(fresh.ok ? JSON.parse(fresh.auth?.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON ?? 'null') : null)
+        .toEqual([expect.objectContaining({ kind: 'group', groupId: group.ref.groupId, activeProfileId: account.accountId })]);
+      // One admitted credential snapshot per materialization (R6): no
+      // after-callback re-read. The unused pool member needs no secret read.
+      expect(http.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v4/connect/qualified/credential'))
+        .toHaveLength(1);
+      stale = await prepare(60_000);
+      expect(stale).toMatchObject({ ok: false });
+      const profiles = { ...accounts, accounts: accounts.accounts.map(profile => ({ ...profile,
+        status: profile.ref.accountId === account.accountId ? 'needs_reauth' as const : 'connected' as const,
+        kind: null, expiresAt: null,
+      })) };
+      let selectedGroup = QualifiedConnectedAccountGroupV4Schema.parse({ ...group,
+        policy: { ...group.policy, preTurnProbeMode: 'never' } });
+      const api = { getAccountEncryptionMode: async () => 'e2ee' } as ApiClient;
+      const refresh = new ConnectedServiceRefreshCoordinator({ credentials, api,
+        machineIdProvider: () => 'test-machine', activeServerDir: directory, baseDir: directory,
+        refreshWindowMs: 300_000, refreshLeaseMs: 60_000, now: Date.now,
+        qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4',
+          establishedRuntimeOwner: established, readCredential: readQualifiedConnectedAccountCredentialV4,
+          acquireRefreshLease: acquireQualifiedConnectedAccountRefreshLeaseV4,
+          mutateCredential: mutateQualifiedConnectedAccountCredentialV4,
+          mutateCredentialHealth: mutateQualifiedConnectedAccountCredentialHealthV4 },
+      });
+      http.mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v4/connect/qualified/credential') return { status: 200, data: { ...snapshot, ref: backup,
+          health: { v: 1, status: 'connected', reconnectRequired: false } } };
+        if (path === '/v4/connect/qualified/accounts') return { status: 200, data: profiles };
+        throw new Error(`Unexpected HTTP read: ${path}`);
+      });
+      http.mockClear();
+      const diagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+      const state = async () => ({ ...buildQualifiedConnectedAccountAuthGroupSwitchState({
+        group: selectedGroup, profiles: profiles.accounts }), serviceId: service });
+      try {
+        freshAuthorityModeReads = 0;
+        rotated = await prepareDaemonConnectedServices({
+          options: { directory, connectedServices: { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: group.ref.groupId },
+          } } }, normalizedExistingSessionId: '', requestedSessionId: 'prepared-pool-member',
+          effectiveResume: '', catalogAgentId: 'codex', credentials, api,
+          qualifiedConnectedAccountApi: { readGroup: async () => selectedGroup, listAccounts: async () => profiles },
+          connectedServiceRefreshCoordinator: refresh, processEnv: { HOME: directory }, activeServerDir: directory,
+          connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+          pluginRuntimeRegistry: lease.registry, connectedAccountsOwner: purposeOwner,
+          activatePurposeBindings: purposeOwner.activatePurposeBindings,
+          createConnectedServiceLaunchAuthGroupCoordinator: async selection =>
+            new ConnectedServiceAuthGroupSwitchCoordinator<QualifiedConnectedAccountServiceRef>({
+              leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<QualifiedConnectedAccountServiceRef>(),
+              // HEAD's legacy constructor dependency; current group policy owns freshness.
+              ...{ quotaFreshnessMs: 60_000 },
+              nowMs: Date.now, loadState: state, applyGeneration: selection.applyGeneration,
+              // In-memory group CAS is the storage boundary; selection and
+              // candidate health use the real coordinator and established runtime.
+              commitSwitch: async input => {
+                selectedGroup = { ...selectedGroup, activeConnectedAccountId: input.toProfileId,
+                  generation: selectedGroup.generation + 1 };
+                groupActiveAccount = backup;
+                return state();
+              },
+              prepareCandidateForSwitch: selection.prepareCandidateForSwitch ?? (async () => {
+                const result = await refresh.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile: profiles.accounts[1]! });
+                return result.status === 'ready' ? { status: 'ready' } : { status: 'ineligible',
+                  memberState: { credentialHealthStatus: 'needs_reauth' } };
+              }),
+            }),
+        });
+        expect(rotated, rotated.ok ? 'prepared pool member admitted' : rotated.result.errorMessage).toMatchObject({ ok: true });
+        const reads = diagnostics.mock.calls.filter(([message, fields]) => message === '[CONNECTED ACCOUNT] Materialization phase'
+          && fields && typeof fields === 'object' && 'phase' in fields && fields.phase === 'established_credential_read'
+          && 'status' in fields && fields.status === 'started');
+        // Selected member status and material acquisition; no publication re-read (R6).
+        expect(reads).toHaveLength(2);
+        // The refreshed replacement is sealed with the admitted mode; the Home's
+        // fenced credential write refuses a stale mode (storage_mode_mismatch).
+        expect(freshAuthorityModeReads).toBe(0);
+      } finally { diagnostics.mockRestore(); }
+    } finally {
+      for (const prepared of [fresh, stale, rotated]) {
+        if (prepared?.ok) await prepared.auth?.cleanupOnExit?.();
+      }
+      groupActiveAccount = null;
+      http.mockRestore();
+    }
+  });
+
+  it.each([
     { provider: 'anthropic' as const, service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, purpose: 'anthropic-model-request' },
     { provider: 'openai' as const, service, purpose: 'openai-codex-model-request' },
   ])('prepares OpenCode $provider OAuth startup from qualified authority without pre-seeded native auth', async ({ provider, service: selectedService, purpose }) => {
+    const model = provider === 'openai' ? 'gpt-5.4-mini' : 'claude-haiku-4-5';
     const sessionId = `opencode-${provider}`;
     const expiresAt = Date.now() + 3_600_000;
     const account = { service: selectedService, accountId: sessionId };
@@ -130,6 +578,7 @@ describe('qualified first-party spawn credential authority', () => {
       resolveQualifiedConnectedAccountV4Support: () => 'advertised',
       store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }), subscribe: () => ({ dispose() {} }) },
       qualifiedApi: {
+        listAccountsForServices: (services, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal }),
         listAccounts: (service, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, service, signal }),
         listGroups: async () => { throw new Error('Unexpected group inventory'); },
         readGroup: async () => { throw new Error('Unexpected group read'); },
@@ -235,6 +684,9 @@ describe('qualified first-party spawn credential authority', () => {
       const scoped = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(child.extraEnvForChild);
       const request: AgentSessionOpenRequest = {
         kind: 'create', sessionId, cwd: directory,
+        configuration: { mode: { value: null, updatedAtMs: 0 },
+          model: { value: `${provider}/${model}`, updatedAtMs: 1, selectionSource: 'explicit' },
+          modelOverrides: {}, provider: { value: null, updatedAtMs: 0 } },
         // The daemon marks host materialization as explicit child environment;
         // runner dispatch forwards exactly that scope to the shared launch owner.
         launchEnvironment: resolveNativeAgentLaunchEnvironment({ processEnv: child.extraEnvForChild, environmentVariables: scoped?.env }),
@@ -244,10 +696,10 @@ describe('qualified first-party spawn credential authority', () => {
       // Prove the exact selected credential is available through the real established plugin owner.
       expect(await established.readCredentialRevision({ account })).toBe(revision);
       prepared = await prepareOpenCodeQualifiedConnectedAccounts(request, context);
-      // A reconnect invalidates the Account projection, not necessarily this
-      // purpose's credential. The real host watch must preserve this launch.
+      // Reconnect this selected service through the daemon's scoped invalidation
+      // contract. A global source invalidation also retires unversioned native reads.
       for (const invalidate of purposeInvalidations) invalidate();
-      purposeOwner.invalidate();
+      purposeOwner.invalidate({ services: [selectedService] });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(prepared.isInvalidated()).toBe(false);
       const requestAuth = await connectedAccounts.materialize(purpose, {
@@ -285,7 +737,8 @@ describe('qualified first-party spawn credential authority', () => {
         establishedRuntimeOwner: established, reloadController: pluginReloadController,
         resolveQualifiedConnectedAccountV4Support: () => 'advertised',
         store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }), subscribe: () => ({ dispose() {} }) },
-        qualifiedApi: { listAccounts: (service, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, service, signal }),
+        qualifiedApi: { listAccountsForServices: (services, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal }),
+          listAccounts: (service, signal) => listQualifiedConnectedAccountsV4({ token: credentials.token, service, signal }),
           listGroups: async () => ({ groups: [] }), readGroup: async () => null },
       });
       let requesterCurrent = true;
@@ -316,7 +769,6 @@ describe('qualified first-party spawn credential authority', () => {
       const held = new Promise<void>(resolve => { releaseRead = resolve; });
       const started = new Promise<void>(resolve => { readStarted = resolve; });
       const requests: Array<{ authorization: string | null; accountId: string | null; model: string }> = [];
-      const model = provider === 'openai' ? 'gpt-5.4-mini' : 'claude-haiku-4-5';
       let descriptor: Awaited<ReturnType<typeof registry.activate>> | undefined;
       let restoreTimeout: (() => void) | undefined;
       try {
@@ -334,7 +786,7 @@ describe('qualified first-party spawn credential authority', () => {
         expect(descriptor.path).toBe(capabilityPath);
         process.env[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV] = env[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV];
         globalThis.fetch = async (input, init) => {
-          if (String(input).startsWith(`http://127.0.0.1:${address.port}/`)) return await originalFetch(input, init);
+          if (String(input).startsWith(`http://127.0.0.1:${address.port}/`)) return await loopbackFetch(input, init);
           const headers = new Headers(init?.headers);
           requests.push({ authorization: headers.get('authorization'), accountId: headers.get('chatgpt-account-id'), model: JSON.parse(String(init?.body)).model });
           return new Response('READY', { status: 200 });
@@ -373,7 +825,7 @@ describe('qualified first-party spawn credential authority', () => {
             configHome, spec, provider, model });
           // The next negative still consumes the generated leaf in this process.
           globalThis.fetch = async (input, init) => {
-            if (String(input).startsWith(`http://127.0.0.1:${address.port}/`)) return await originalFetch(input, init);
+            if (String(input).startsWith(`http://127.0.0.1:${address.port}/`)) return await loopbackFetch(input, init);
             throw new Error('A refused capability reached vendor IO');
           };
         }
@@ -497,11 +949,62 @@ describe('qualified first-party spawn credential authority', () => {
     expect(diagnostic.mock.calls.filter(([event]) => event === '[ConnectedServiceRefreshCoordinator] credential health write'))
       .toEqual([['[ConnectedServiceRefreshCoordinator] credential health write', {
         path: 'materialization-failure', serviceKind: service.localId,
+        account, credentialRevision: revision, configurationRevision: null,
         beforeStatus: knownHealth ? 'refresh_failed_retryable' : 'connected',
         afterStatus: 'refresh_failed_retryable', substantiveChanged: knownHealth ? false : null,
       }]]);
     diagnostic.mockRestore();
     http.mockRestore();
+  });
+  it.each([
+    { category: 'provider_401', providerStatus: 401 },
+    { category: 'provider_403', providerStatus: 403 },
+  ] as const)('keeps qualified $category materialization health retryable without notifying reauth', async ({ category, providerStatus }) => {
+    const account = { service, accountId: 'device-health' };
+    const onReauthRequired = vi.fn(async () => undefined);
+    const http = vi.spyOn(axios, 'patch').mockImplementation(async () => ({
+      status: 200, data: { success: true, credentialRevision: revision, configurationRevision: null },
+    }));
+    try {
+      await persistConnectedServiceCredentialHealthForMaterializationFailure({
+        binding: { serviceId: 'openai-codex', profileId: account.accountId },
+        qualifiedCredential: { token: credentials.token, ref: account, expectedCredentialRevision: revision,
+          expectedConfigurationRevision: null, previousStatus: 'connected' },
+        diagnostic: { code: 'provider_auth_rejected', severity: 'blocking',
+          credentialRefreshFailure: { category, providerStatus } },
+        now: 10, onReauthRequired,
+      });
+      expect(http.mock.calls[0]?.[1]).toMatchObject({ ref: account, health: {
+        status: 'refresh_failed_retryable', reconnectRequired: false,
+        lastRefreshFailureKind: category, providerHttpStatus: providerStatus,
+      } });
+      expect(onReauthRequired).not.toHaveBeenCalled();
+    } finally { http.mockRestore(); }
+  });
+  it.each(['invalid_grant', 'missing_refresh_token'] as const)('notifies once when qualified %s materialization failure enters reauth health', async category => {
+    const account = { service, accountId: 'device-health' };
+    const onReauthRequired = vi.fn(async () => undefined);
+    const http = vi.spyOn(axios, 'patch').mockImplementation(async () => ({
+      status: 200, data: { success: true, credentialRevision: revision, configurationRevision: null },
+    }));
+    try {
+      const input = {
+        binding: { serviceId: 'openai-codex', profileId: account.accountId },
+        qualifiedCredential: { token: credentials.token, ref: account, expectedCredentialRevision: revision,
+          expectedConfigurationRevision: null, previousStatus: 'connected' },
+        diagnostic: { code: 'provider_auth_rejected', severity: 'blocking',
+          credentialRefreshFailure: { category } },
+        now: 10, onReauthRequired,
+      } as const;
+      await persistConnectedServiceCredentialHealthForMaterializationFailure(input);
+      expect(http.mock.calls[0]?.[1]).toMatchObject({ ref: account, health: {
+        status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: category,
+      } });
+      expect(onReauthRequired).toHaveBeenCalledExactlyOnceWith({ account, credentialRevision: revision });
+      await persistConnectedServiceCredentialHealthForMaterializationFailure({ ...input,
+        qualifiedCredential: { ...input.qualifiedCredential, previousStatus: 'needs_reauth' } });
+      expect(onReauthRequired).toHaveBeenCalledTimes(1);
+    } finally { http.mockRestore(); }
   });
   it.each([
     { authenticationModeId: 'device', refresh: false, groupRecovery: false, cachedFeatures: true },
@@ -526,7 +1029,7 @@ describe('qualified first-party spawn credential authority', () => {
     let activeAccountId = account.accountId;
     let group = QualifiedConnectedAccountGroupV4Schema.parse({
       v: 1, ref: { service, groupId: 'recovery' }, incarnation: 'recovery-1', displayName: 'Recovery',
-      policy: { v: 1, autoSwitch: true }, activeConnectedAccountId: activeAccountId,
+      policy: { v: 2, autoSwitch: true }, activeConnectedAccountId: activeAccountId,
       generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
       members: [account, backup].map((ref, index) => ({ v: 1, connectedAccountId: ref.accountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
     });
@@ -540,7 +1043,7 @@ describe('qualified first-party spawn credential authority', () => {
     });
     const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
       leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<string>(),
-      nowMs: Date.now, quotaFreshnessMs: 60_000, loadState,
+      nowMs: Date.now, loadState,
       // This is the persistent group CAS boundary, not a mocked selector.
       commitSwitch: async (input) => {
         expect(input.expectedGeneration).toBe(group.generation);
@@ -613,6 +1116,13 @@ describe('qualified first-party spawn credential authority', () => {
       resolveQualifiedPurposeBindingSnapshot: (bindings) => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'codex', bindings, contributions: lease.registry.contributes }),
       activateQualifiedPurposeBindings: (snapshot) => purposeOwner.activateSessionPurposeBindings({ sessionId: `qualified-${account.accountId}`, purposes: snapshot.purposes, bindings: snapshot.bindings }),
       credentialRefreshService: refreshCoordinator,
+    }).catch(error => {
+      if (refresh && !groupRecovery) {
+        expect(healthPatches).not.toContainEqual(expect.objectContaining({
+          health: expect.objectContaining({ reconnectRequired: true }),
+        }));
+      }
+      throw error;
     });
     expect(result).not.toBeNull();
     expect(result!.targetMaterializedRoot).toBe(result!.env.CODEX_HOME);
@@ -648,7 +1158,7 @@ describe('qualified first-party spawn credential authority', () => {
 
   it('materializes retained released 0.2 credential data through the qualified reader', async () => {
     const record = buildConnectedServiceCredentialRecord({ now: 10, serviceId: 'openai-codex', profileId: 'legacy', kind: 'oauth', expiresAt: null, oauth: { accessToken: 'legacy-access', refreshToken: 'legacy-refresh', idToken: 'legacy-id', scope: null, tokenType: null, providerAccountId: 'legacy-account', providerEmail: null } });
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'connected_service_credential', material: credentials.encryption, payload: record, randomBytes: (length) => new Uint8Array(length).fill(4) });
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'connected_service_credential', material: credentials.encryption, payload: record, randomBytes: (length) => new Uint8Array(length).fill(4) });
     const legacyRead = vi.fn(async () => { throw new Error('Unexpected legacy credential projection'); });
     const account = { service, accountId: 'legacy' };
     const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {

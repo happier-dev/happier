@@ -1,0 +1,34 @@
+import { z } from 'zod';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { serverAccountScopedStorageKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { EMPTY_SIDE_CHAT_DEVICE, type SideChatDeviceState } from './sideChatPresentation';
+
+// One device-local view projection. Session history and record associations belong to Sessions.
+const localKey = (scope: ServerAccountScope) => serverAccountScopedStorageKey('side-chat-presentation-v1', scope);
+const savedStateSchema = z.object({
+    recents: z.array(z.object({ serverId: z.string(), sessionId: z.string().min(1) })),
+    placement: z.enum(['docked', 'floating']),
+    rects: z.record(z.string(), z.object({
+        x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(),
+    })),
+    dockWidth: z.number().positive().optional(),
+});
+
+export function readSideChatDeviceState(scope: ServerAccountScope): SideChatDeviceState {
+    try {
+        const value = getPersistenceStorage().getString(localKey(scope));
+        if (!value) return EMPTY_SIDE_CHAT_DEVICE;
+        const parsed = savedStateSchema.safeParse(JSON.parse(value));
+        return parsed.success ? parsed.data : EMPTY_SIDE_CHAT_DEVICE;
+    } catch {
+        return EMPTY_SIDE_CHAT_DEVICE;
+    }
+}
+
+export function saveSideChatDeviceState(scope: ServerAccountScope, state: SideChatDeviceState): void {
+    try {
+        getPersistenceStorage().set(localKey(scope), JSON.stringify(state));
+    } catch {
+        // The current overlay retains its position and recents for the lifetime of the shell.
+    }
+}

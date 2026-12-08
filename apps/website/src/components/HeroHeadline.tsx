@@ -42,8 +42,11 @@ type WordSpec = {
     gradient?: boolean;
 };
 
-/** A run of words that must never be split across two lines. */
-type Group = { words: ReadonlyArray<WordSpec> };
+/**
+ * A run of words that must never be split across two lines. `separator` is the
+ * text emitted after the group; it defaults to a space.
+ */
+type Group = { words: ReadonlyArray<WordSpec>; separator?: string };
 
 const BASE_DELAY = 120;
 const STAGGER = 45;
@@ -167,7 +170,7 @@ function WordsLine({ groups, startIndex }: { groups: ReadonlyArray<Group>; start
                 const next = !isLastGroup ? positioned[groupIdx + 1].group : undefined;
                 // The small aside sets its own `margin-left`, so an extra space
                 // in front of it would double the gap.
-                const separator = isLastGroup || next?.words[0]?.small ? '' : ' ';
+                const separator = isLastGroup || next?.words[0]?.small ? '' : (group.separator ?? ' ');
                 // The joiners between words are plain text nodes in THIS span, so
                 // they take their width from THIS span's font-size — not from the
                 // 16/18px the small words set on themselves. Left at the headline
@@ -208,7 +211,14 @@ export function HeroHeadline() {
     const lineTwo: Group[] = aside
         ? [...named, { words: words(aside, { small: true }) }]
         : named;
-    const lineThree: Group[] = [{ words: words(HERO.headlineLineThree, { gradient: true }) }];
+    // One group per word, not one group for the line: as a single nowrap group a
+    // translated line ("Überall, wohin du gehst.") could not wrap and ran 73px past
+    // the hero edge at 360. Each word keeps its own joiner as the separator, so CJK
+    // stays unspaced and Latin keeps exactly one space.
+    const lineThree: Group[] = words(HERO.headlineLineThree, { gradient: true }).map((word) => ({
+        words: [{ ...word, joiner: '' }],
+        separator: word.joiner,
+    }));
 
     const lineTwoStart = countWords(lineOne);
     const lineThreeStart = lineTwoStart + countWords(lineTwo);

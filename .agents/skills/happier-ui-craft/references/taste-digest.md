@@ -7,6 +7,9 @@ conflict; exact values come from the named code owners, never from generic taste
 ## Read the surface before styling it
 
 - Name the person, task, frequency, urgency, consequence, and one primary purpose.
+- Shape the information before picking components: inventory, three tiers (glance, scan, on
+  demand), a content kind per region. Settings rows on sheets are for configuration only
+  (SKILL.md → "Information design comes before components").
 - Establish identity first, then blockers, common actions, rare detail, and destructive actions last.
 - Choose one primary action per view. Make alternatives quieter and keep destructive work separate.
 - Start from the approved lab scene or closest shipped Happier screen, not a blank composition.
@@ -20,11 +23,12 @@ Sources: `DESIGN.md`; `happier-ui-craft/SKILL.md`; `design-taste-frontend/SKILL.
 
 - Use position, scale, weight, spacing, and contrast before adding boxes, color, icons, or labels.
 - Give each surface one typographic anchor. Step section titles, row titles, and metadata down clearly.
-- Use the eight owned roles: `display`, `title`, `heading`, `label`, `reading`, `body`, `meta`, `micro`.
+- Use the nine owned roles: `display`, `title`, `lead`, `heading`, `label`, `reading`, `body`, `meta`, `micro`.
 - Read roles from `packages/plugin-ui/src/presentation/text/typeScale.ts#HAPPIER_TYPE_SCALE`; apply
   them through app `Text`/`TextInput` `variant` + `emphasis` or `Typography.variant(...)`.
-- Inter and its shipped 400/500/600 faces are owned by `apps/ui/sources/constants/Typography.ts`.
-  Never import a taste skill's font stack or invent an in-between weight.
+- Inter and its faces are owned by `apps/ui/sources/constants/Typography.ts` and `bundledFonts.ts`
+  (variable Inter at 450/500/600 on web and desktop, static 400/500/600 on native). Never import a
+  taste skill's font stack or set a weight outside an emphasis.
 - Use mono only for identifiers, paths, code, commands, and shortcuts. Use tabular numerals for
   changing counts, times, quotas, usage, and aligned numeric columns.
 - Keep headings short; use balanced wrapping where the platform supports it. Do not truncate the
@@ -60,8 +64,9 @@ Sources: `DESIGN.md` (Spacing, shape, and alignment; Accessibility); `happier-ui
   shadows, blur values, border colors, or radii into a feature component.
 - Borders, dividers, hover, and selection are low-alpha ink, never fixed gray.
 - In-flow rows, controls, cards, grouped sheets, and the composer use the flat edge.
-- Floating menus, popovers, dialogs, over-content sheets, toasts, tooltips, and message bubbles use
-  the directional rim from `@happier-dev/plugin-ui/presentation` raised-edge owners. Keep it a whisper.
+- Floating menus, popovers, dialogs, over-content sheets, toasts and tooltips use the directional rim
+  from `@happier-dev/plugin-ui/presentation` raised-edge owners. Keep it a whisper. The message bubble
+  is a fill only.
 - Use glass only for a functional floating layer or an Elements surface with real atmosphere behind
   it. Unbacked Elements retain their solid paint. Do not stack translucent coats.
 - `glassSurfacePaint` and the glass/material host decide paint once for core, plugin, and embedded
@@ -160,6 +165,26 @@ Sources: `DESIGN.md` (Interaction and agency; Accessibility); `happier-ui-craft/
 
 Sources: `DESIGN.md` (Product copy and voice); `happier-ui-craft/references/copy.md`;
 `design-taste-frontend/SKILL.md`; `minimalist-ui/SKILL.md`.
+
+## Flow sheets and facts
+
+- Making, connecting, inviting or running is a flow sheet (`ModalCardFrame`, `md`, width fixed for
+  the flow, a step keeps its size, a new step may fit its content; a phone gets a bottom sheet
+  bounded to the viewport). Editing an existing thing is a page.
+- Head (`HappierModalHeader` question head): dot band, `WizardStepDots` (centred dots, current a
+  short pill, none for one step), the step's question centred, subtitle close under it. Nothing sits
+  above the title.
+- Body: stacked fields on one left edge, two short ones paired (`HappierFieldRow`); choice rows
+  (`HappierRadioChoiceList`) with the lightest tint edge to edge, the chosen one opening its follow-up
+  in place; pickers are fields. No section headings, no dividers; the release connector
+  (`HappierSectionRule`) is the only line.
+- Footer: a quiet result note, Back, one primary naming the result. Run, failure and result stay in
+  the sheet; a result has no standalone mark. Confirm dialogs are unchanged.
+- Dotted leaders (`HappierMetadata presentation="leaders"`) are for purchase, receipt and plan facts only; prices use
+  the price line; record pages are titled sections with plain label-over-value facts.
+
+Sources: `DESIGN.md` (Flow surfaces; Configuration surfaces → record pages);
+`happier-ui-craft/references/anatomy.md` (Flow sheet).
 
 ## Composer anatomy
 

@@ -1,5 +1,7 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { db } from "@/storage/db";
-import { assertSessionCapabilityInTx, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, buildPublicShareCreatedUpdate, buildPublicShareUpdatedUpdate, buildPublicShareDeletedUpdate, } from "@/app/events/eventRouter";
 import { createHash, timingSafeEqual, randomUUID } from "crypto";
@@ -14,11 +16,11 @@ import { beforeAccountChangePublication, markAccountChanged } from "@/app/change
 import { acquireArtifactPublicationLocksInTx } from "@/app/artifacts/artifactAccessService";
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { tryParseEncryptedDataKeyV0 } from "@/app/api/routes/share/encryptedDataKeyValidation";
-import { resolvePublicShareUseLimit } from "@/app/api/routes/share/publicShareMessageAccessGrant";
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT, } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { isSessionMetadataPrivacyUpgradeRequiredError, projectSessionMetadataForRecipient, readSessionMetadataOwnerAccountMode, } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { decodeArtifactKindV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import * as privacyKit from "privacy-kit";
 import { enforceSessionPublicLinkExternalSharingPolicyInTx, type SessionExternalSharingPolicyError } from "@/app/session/access/sessionAccessExternalSharingPolicy";
@@ -60,9 +62,6 @@ export async function deleteSessionPublicShare(input: Pick<SessionPublicShareWri
     }
     const result = await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [userId]);
-        const authority = await assertSessionCapabilityInTx({ tx, accountId: userId, sessionId, capability: "managePublicLink", authentication });
-        if (!authority.ok)
-            return { type: "forbidden" as const };
         const existing = await tx.publicSessionShare.findUnique({
             where: { sessionId }
         });
@@ -90,7 +89,7 @@ export async function deleteSessionPublicShare(input: Pick<SessionPublicShareWri
 export type SessionPublicShareWrite = Readonly<{
     userId: string;
     sessionId: string;
-    authentication: Parameters<typeof assertSessionCapabilityInTx>[0]["authentication"];
+    authentication: SessionAccessAuthentication;
     lookupId?: string;
     keyDerivation?: "fragment_v1";
     encryptedDataKey?: string;
@@ -116,12 +115,9 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
     }
     const result = await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [userId]);
-        const authority = await assertSessionCapabilityInTx({ tx, accountId: userId, sessionId, capability: "managePublicLink", authentication });
-        if (!authority.ok)
-            return { type: "forbidden" as const };
         const session = await tx.session.findUnique({
             where: { id: sessionId },
-            select: {
+            select: withSessionContentSelect({
                 encryptionMode: true,
                 metadata: true,
                 metadataVersion: true,
@@ -131,8 +127,8 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
                 agentStateVersion: true,
                 primaryTeamId: true,
                 ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-            },
-        });
+            }),
+        }).then(decodeSessionStoredContent);
         if (!session) {
             return { type: 'error' as const, error: 'session not found' as const };
         }
@@ -330,24 +326,6 @@ export function checkStoredContentPublicShareRateLimit(shareId: string, clientKe
         return "unavailable";
     return checker({ exposure: { exposureId: shareId, rateLimitProfileId: "stored-content" }, clientKey, nowMs: Date.now() }) ? "allowed" : "limited";
 }
-export async function resolveStoredContentPublicShareShell(lookupId: string, hostname: string, env: NodeJS.ProcessEnv, clientKey: string) {
-    const row = await db.publicSessionShare.findUnique({ where: { tokenHash: createHash("sha256").update(lookupId, "utf8").digest() } });
-    if (!row || row.keyDerivation !== "fragment_v1" || !isPublicSessionShareActive(row))
-        return null;
-    if (row.artifactId && !await db.artifact.findFirst({ where: { id: row.artifactId, ...artifactVisibleWhere }, select: { id: true } }))
-        return null;
-    const useLimit = resolvePublicShareUseLimit(row.maxUses);
-    if (useLimit.type === "invalid" || (useLimit.type === "capped" && row.useCount >= useLimit.maxUses)) return null;
-    const origin = resolveStoredContentPublicShareSubjectOrigin(row, env);
-    if (!origin || new URL(origin).hostname !== hostname)
-        return null;
-    const admission = checkStoredContentPublicShareRateLimit(row.id, clientKey, env);
-    if (admission === "unavailable")
-        return null;
-    if (admission === "limited")
-        return { error: "rate_limited" as const };
-    return { origin, shareId: row.id };
-}
 export async function writeArtifactPublicShare(input: Omit<SessionPublicShareWrite, "sessionId"> & {
     artifactId: string;
 }) {
@@ -364,15 +342,18 @@ export async function writeArtifactPublicShare(input: Omit<SessionPublicShareWri
         if (!opened) {
             return { type: "error" as const, error: "account_content_encryption_mismatch" as const };
         }
-        // Only Plain Account headers are server-readable, including sealed-at-rest storage.
-        // E2EE admission belongs to the clients that can open the header.
+        const indexedKind = decodeArtifactKindV1(artifact.kind).kindHint;
+        let shareKind: unknown = indexedKind;
         if (mode.mode === "plain") {
             const header = decodePlainArtifactStoredContent(privacyKit.encodeBase64(opened.header));
-            const kind = header && typeof header === "object" && !Array.isArray(header) && "kind" in header
+            shareKind = header && typeof header === "object" && !Array.isArray(header) && "kind" in header
                 ? header.kind : undefined;
-            if (!getArtifactKindPolicyV1(kind).publicLinkAllowed) {
-                return { type: "error" as const, error: "artifact_kind_not_shareable" as const };
-            }
+        }
+        // A Design preview is frozen by the stored marker at write admission.
+        // Plaintext headers alone cannot establish that the writer will freeze this row.
+        if (((isDesignArtifactKindV1(indexedKind) || isDesignArtifactKindV1(shareKind)) && shareKind !== indexedKind)
+            || !getArtifactKindPolicyV1(shareKind).publicLinkAllowed) {
+            return { type: "error" as const, error: "artifact_kind_not_shareable" as const };
         }
         const existing = await tx.publicSessionShare.findUnique({ where: { artifactId: artifact.id } });
         const result = await persistStoredContentPublicShare(tx, { ...input, subject: { kind: "artifact", id: artifact.id }, mode: mode.mode,

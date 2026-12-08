@@ -5,6 +5,7 @@ import {
   createLiveDeliveryState,
   disposeLiveDeliveryState,
   markLiveDeliveryFailure,
+  markLiveDeliveryRewrite,
   queueLiveDeliveryIntent,
   shouldPublishLiveDelta,
   takePendingLiveDeliveryIntent,
@@ -23,7 +24,6 @@ describe('liveDeliveryState', () => {
       tick: 1,
       epoch: 3,
       acceptedAtMs: 100,
-      wasCheckpoint: true,
     });
 
     expect(state.locallyAccepted).toMatchObject({ text: 'hello', tick: 1, epoch: 3 });
@@ -37,31 +37,30 @@ describe('liveDeliveryState', () => {
       tick: 1,
       epoch: 3,
       acceptedAtMs: 100,
-      wasCheckpoint: true,
     });
 
     expect(shouldPublishLiveDelta(state, {
-      state: 'streaming',
-      nowMs: 101,
-      epoch: 3,
-      liveCheckpointIntervalMs: 1_000,
-      supportsDelta: true,
+      epoch: 3, liveDeltas: true, supportsDelta: true,
     })).toBe(true);
 
+    expect(shouldPublishLiveDelta(state, {
+      epoch: 4, liveDeltas: true, supportsDelta: true,
+    })).toBe(false);
+
+    markLiveDeliveryRewrite(state);
+    expect(shouldPublishLiveDelta(state, {
+      epoch: 3, liveDeltas: true, supportsDelta: true,
+    })).toBe(false);
+
+    acceptLivePublication(state, {
+      text: 'rewritten', tick: 2, epoch: 3, acceptedAtMs: 103,
+    });
+    expect(shouldPublishLiveDelta(state, {
+      epoch: 3, liveDeltas: true, supportsDelta: true,
+    })).toBe(true);
     markLiveDeliveryFailure(state);
     expect(shouldPublishLiveDelta(state, {
-      state: 'streaming',
-      nowMs: 102,
-      epoch: 3,
-      liveCheckpointIntervalMs: 1_000,
-      supportsDelta: true,
-    })).toBe(false);
-    expect(shouldPublishLiveDelta(createLiveDeliveryState(), {
-      state: 'streaming',
-      nowMs: 102,
-      epoch: 4,
-      liveCheckpointIntervalMs: 1_000,
-      supportsDelta: true,
+      epoch: 3, liveDeltas: true, supportsDelta: true,
     })).toBe(false);
   });
 
@@ -83,7 +82,6 @@ describe('liveDeliveryState', () => {
       tick: 1,
       epoch: 1,
       acceptedAtMs: 1,
-      wasCheckpoint: true,
     });
 
     expect(takePendingLiveDeliveryIntent(state)).toBeNull();

@@ -1,5 +1,4 @@
 import type {
-    ActionExecuteResult,
     ExternalSessionTakeoverPersistResponse,
 } from '@happier-dev/protocol';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
@@ -8,13 +7,10 @@ import type { ExternalSessionTakeoverErrorCodeV1, ExternalSessionTakeoverResultV
 
 import { logger } from '@/ui/logger';
 import {
-    ExternalSessionViewerLeaseCapacityExceededError,
-} from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
-import {
     isExternalSessionFollowFailureError,
     type ExternalSessionFollowFailureKind,
 } from '@/session/external/externalSessionFollowFailure';
-import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { isExternalSessionProviderFailureError, readExternalSessionJsonlRecordLimit } from '@/session/external/providerOps';
 import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
@@ -45,24 +41,6 @@ export function externalSessionsError(
     return { ok: false, errorCode, error: typeof error === 'string' && error.trim() ? error : errorCode };
 }
 
-export function mapActionFailureToExternalSessionsError(
-    result: Extract<ActionExecuteResult, { ok: false }>,
-): { ok: false; errorCode: ExternalSessionsErrorCode; error: string } {
-    const errorCode = result.errorCode === 'machine_offline'
-        ? 'machine_offline'
-        : result.errorCode === 'agent_unavailable'
-            ? 'agent_unavailable'
-            : result.errorCode === 'invalid_request' || result.errorCode === 'invalid_parameters'
-                ? 'invalid_request'
-                : 'internal_error';
-    return externalSessionsError(
-        errorCode,
-        result.error === 'external_session_takeover_failed'
-            ? result.error
-            : undefined,
-    );
-}
-
 /**
  * Contribution failure codes that name a malformed request rather than an
  * unavailable Agent. Every other code the SDK admits is an Agent-side failure.
@@ -86,6 +64,8 @@ function mapProviderFailureCodeToExternalSessionsErrorCode(code: string): Extern
     if (AGENT_FAILURE_CODES_ANSWERED_AS_INVALID_REQUEST.has(code)) return 'invalid_request';
     if (code === 'timeout') return 'agent_timeout';
     if (code === 'agent_error') return 'agent_error';
+    if (code === 'format_unsupported') return 'agent_format_unsupported';
+    if (code === 'JSONL_RECORD_TOO_LARGE') return code;
     if (isAgentExternalSessionsFailureCode(code)) return 'agent_unavailable';
     return 'internal_error';
 }
@@ -154,6 +134,9 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
 ): { ok: false; errorCode: ExternalSessionsErrorCode; error: string; retryable: boolean } | null {
     if (!isExternalSessionProviderFailureError(error)) return null;
     const errorCode = mapProviderFailureCodeToExternalSessionsErrorCode(error.code);
+    const localHistoryRefusal = error.operation === 'localHistory' && error.code === 'unavailable'
+        && (error.message === 'local_history_session_in_use' || error.message === 'local_history_session_activity_unavailable')
+        ? error.message : undefined;
     const diagnostic = readExternalSessionsSafeDiagnostic(error.message)
         ?? (error.code === 'source_invalid' ? { failureClass: 'source_validity', reason: 'source_validation' }
             : error.operation === 'pageTranscript' ? { failureClass: 'agent_failure', reason: 'transcript_agent_failure' } : {});
@@ -164,9 +147,19 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
         ...diagnostic,
     });
     return {
-        ...externalSessionsError(errorCode),
-        retryable: error.retryable,
+        ...externalSessionsError(errorCode, readExternalSessionJsonlRecordLimit(error)?.message ?? localHistoryRefusal
+            ?? (errorCode === 'agent_format_unsupported' ? readUnsupportedFormatToken(error.message) : undefined)),
+        retryable: errorCode === 'agent_format_unsupported' ? false : error.retryable,
     };
+}
+
+/**
+ * An unsupported-format failure names its native format with a plugin-authored
+ * token such as `cursor_cli_store_format_unsupported`. Only a token shape
+ * crosses; any other message stays behind and the code stands alone.
+ */
+function readUnsupportedFormatToken(message: string): string | undefined {
+    return /^[a-z][a-z0-9_.-]{0,95}$/u.test(message) ? message : undefined;
 }
 
 /** Host-owned page branches use the same closed safe-token diagnostic owner. */
@@ -225,12 +218,6 @@ export function mapExternalSessionCorridorFailureToExternalSessionsError(
     }
     const providerFailure = mapExternalSessionProviderFailureToExternalSessionsError(error);
     if (providerFailure) return providerFailure;
-    if (error instanceof ExternalSessionViewerLeaseCapacityExceededError) {
-        return externalSessionsError(
-            'agent_unavailable',
-            'external_session_viewer_capacity_exceeded',
-        );
-    }
     if (isExternalSessionFollowFailureError(error)) {
         const response = EXTERNAL_SESSION_FOLLOW_FAILURE_RESPONSES[error.kind];
         return {

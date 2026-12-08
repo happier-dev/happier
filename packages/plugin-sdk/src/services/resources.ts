@@ -1,4 +1,8 @@
+import type { PluginServices } from './index.js';
+import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
+import type { AccountNoticeActivityV1, ReviewAttentionV1 } from '../protocol/reviews.js';
 /** @moduleRealm daemon */
+import type { InputTypeOptionsQueryV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type {
     PluginResourceContextV1,
     PluginResourceKind,
@@ -17,14 +21,31 @@ export type {
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue, PluginContributionRef, PluginJsonSchema } from '../identity.js';
 import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
-import type { PluginAccountStorageScope } from '../storage.js';
+import type { DaemonDatabaseService } from '../storage/database.js';
+import type { PluginAccountStorageScope, StorageScopeService } from '../storage.js';
+import type { PluginInvocationContext } from '../invocation.js';
+import type { ActionExecuteResult } from '../actions/service.js';
+import type { TriageEntryRefV1 } from '../protocol/triageEntryRef.js';
+import type { SecretsService } from '../secrets.js';
+import type { DeploymentDatabasesServiceV1 } from './deployments.js';
 
 export type { PluginResourceKind } from '@happier-dev/protocol';
+/** @realm any */
 export type PluginResourceDescriptor = Readonly<{ id: string; kind: PluginResourceKind; contentType: string; digest: string; size: number }>;
+/** @realm any */
 export interface ResourcesService {
+    /** Invoke an already open Resource demand from this admitted Action. */
+    invokeDemand(input: Readonly<{ subscriptionId: string; resourceId: string; input: JsonValue }>, options?: PluginCancellationOptions): Promise<JsonValue>;
+    /** Publish a committed change to this Account's currently open same-plugin demands. */
+    notifyDemands(input: Readonly<{ resourceId: string; input: JsonValue }>, options?: PluginCancellationOptions): Promise<void>;
     describe(id: string): PluginResourceDescriptor;
     read(id: string, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<{ kind: PluginResourceKind; contentType: string; digest: string; bytes: Uint8Array }>;
-    watch(id: string, listener: (change: { digest: string }) => void): Disposable;
+    /**
+     * Await installation before treating the dependency as live. Rejection
+     * preserves the source failure; the bound invocation lifetime cancels
+     * pending attachment and disposes any subscription that arrives late.
+     */
+    watch(id: string, listener: (change: { digest: string }) => void): Promise<Disposable>;
 }
 
 /**
@@ -40,18 +61,70 @@ export interface ResourcesService {
  *
  * A packaged resource has no runtime and registers nothing.
  */
+/** @realm any */
 export type PluginDynamicResourceInvocationOptionsV1 = Readonly<{
     /** The exact host-owned read or observe lifetime. */
     signal: AbortSignal;
-    /** Host-stamped Resource scope; never caller-provided metadata. */
+    /** Host-stamped scope and exact admitted physical target/SCM facts; never caller-provided metadata. */
     context: PluginResourceContextV1;
+    /** Finite input-options operands; these never establish Resource authority or a mounted surface. */
+    query?: InputTypeOptionsQueryV1;
+    /** Producer-reported partitions and purposes for this refresh. Omitted means a full read. */
+    invalidatedScopes?: readonly Readonly<{ partition: string; purpose: string }>[];
+    /** Own-plugin Resources in this exact host context. Reads share live demanded snapshots. */
+    resources: ResourcesService;
     /** Present only when this dynamic Resource declares an admitted storage.account request. */
     accountStorage?: PluginAccountStorageScope;
+    /** Private Account custody exists only for an authenticated own-Account demand. */
+    requesterAccount?: Readonly<{ accountId: string }>;
+    secrets?: Pick<SecretsService, 'readSavedSecret'>;
+    chosenMachine?: PluginInvocationContext['chosenMachine'];
+    agentCaller?: PluginInvocationContext['agentCaller'];
+    authority?: PluginInvocationContext['authority'];
+    /** Existing plugin-scoped daemon storage, captured with the admitted Resource custody. */
+    daemonStorage?: Pick<StorageScopeService, 'get' | 'set' | 'delete' | 'list'> & Partial<Pick<DaemonDatabaseService, 'database'>>;
+    /** Existing deployment-role attachment captured for this admitted own-Account demand. */
+    databaseEngines?: DatabaseEnginesServiceV1;
+    worktreeEnvironment?: PluginServices['worktreeEnvironment'];
+    deploymentDatabases?: DeploymentDatabasesServiceV1;
+    /** Explicit read operands only, through the canonical Action executor as this Resource's plugin. */
+    readAction(ref: PluginContributionRef, input: JsonValue, options?: PluginCancellationOptions): Promise<ActionExecuteResult>;
+    /** Installs the target Action's own qualified dependencies without executing its read handler. */
+    observeAction(ref: PluginContributionRef, input: JsonValue, invalidate: () => void, options?: PluginCancellationOptions): Promise<Disposable>;
 }>;
 
-export type PluginDynamicResourceRuntime = Readonly<{
+/** @realm any */
+export type PluginDynamicResourceProducer = Readonly<{
+    /** Runs an already admitted operation against this producer's captured target. */
+    invoke?(input: JsonValue, options: Readonly<{ signal: AbortSignal }>): JsonValue | Promise<JsonValue>;
+    /** Consume a committed change from an admitted Action of this Account and plugin occurrence. */
+    notify?(input: JsonValue): void | Promise<void>;
     read(options: PluginDynamicResourceInvocationOptionsV1): Promise<Uint8Array | string> | Uint8Array | string;
-    observe(invalidate: () => void, options: PluginDynamicResourceInvocationOptionsV1): Disposable;
+    /**
+     * Return the installed dependency subscription, awaiting asynchronous
+     * admission. Rejection fails watch establishment; the host disposes late
+     * subscriptions if options.signal aborts while admission is pending.
+     */
+    observe(invalidate: (change?: PluginDynamicResourceInvocationOptionsV1['invalidatedScopes'] | { digest: string }) => void,
+        options: PluginDynamicResourceInvocationOptionsV1): Disposable | Promise<Disposable>;
+    /** Releases this exact admitted context's producer and all of its pending work. */
+    dispose(): void | Promise<void>;
+}>;
+
+/** @realm any */
+export type PluginDynamicResourceRuntime = Readonly<{
+    read: PluginDynamicResourceProducer['read'];
+    observe: PluginDynamicResourceProducer['observe'];
+    /**
+     * Daemon-only context lifetime. The host creates one producer for the exact
+     * admitted context, independently of individual read/observe callbacks,
+     * and aborts/disposes it when that context or its authority retires.
+     * Other placements must reject this arm explicitly. Direct callbacks must
+     * fail explicitly on a host without context-producer support.
+     */
+    createProducer?(options: Pick<PluginDynamicResourceInvocationOptionsV1,
+        'signal' | 'context' | 'readAction' | 'observeAction' | 'requesterAccount' | 'secrets' | 'accountStorage'
+        | 'chosenMachine' | 'agentCaller' | 'authority' | 'daemonStorage' | 'deploymentDatabases' | 'databaseEngines' | 'worktreeEnvironment'>): PluginDynamicResourceProducer | Promise<PluginDynamicResourceProducer>;
 }>;
 
 export type PluginMcpContributionRef = PluginContributionRef;
@@ -154,10 +227,20 @@ export type PluginNotificationSendResult =
     | Readonly<{ deliveryId: string; channelId: string; status: 'suppressed'; code: string }>
     | Readonly<{ deliveryId: string; channelId: string; status: 'failed'; code: string; retryable?: boolean }>
     | Readonly<{ deliveryId: string; channelId: string; status: 'outcomeUnknown'; code: 'plugin_notification_outcome_unknown' }>;
+/** Bytes are supplied by the admitted sender and remain private to selected destinations. */
+export type PluginNotificationAttachment = Readonly<{
+    cid?: string;
+    filename: string;
+    mime: string;
+    bytes: Uint8Array;
+}>;
 export type PluginNotificationDeliveryResult = PluginNotificationSendResult;
 export type PluginNotificationBatchResult = Readonly<{
     deliveries: readonly PluginNotificationSendResult[];
     replayed: boolean;
+    /** Present for itemId sends after private notice custody acknowledges them.
+     * Only a new/recovered opening reports opened; equal writes and replay do not. */
+    notice?: Readonly<{ artifactId: string; changed: boolean; opened: boolean }>;
 }>;
 export type PluginNotificationChannelSummary = Readonly<{
     id: string;
@@ -178,10 +261,22 @@ export type PluginNotificationPreferences = Readonly<{
     revision: string;
 }>;
 export interface NotificationsService {
-    /** itemId is stable across sends; clientRequestId identifies one immutable send. */
-    send(request: { clientRequestId: string; categoryId: string; title: string; body?: string; channelIds?: readonly string[]; data?: JsonValue;
+    /** itemId is stable across sends; clientRequestId identifies one immutable send.
+     * type also selects attention without an Inbox notice; page/resolved require itemId. */
+    send(request: { clientRequestId: string; categoryId: string; title: string; body?: string; html?: string;
+        attachments?: readonly PluginNotificationAttachment[]; channelIds?: readonly string[]; data?: JsonValue;
+        /** Per-notification operands for declared Action buttons; references remain category-owned. */
+        buttonInputs?: Readonly<Record<string, JsonValue>>;
         itemId?: string; type?: 'decision' | 'approval' | 'blocked' | 'update' | 'mention';
-        page?: Readonly<{ pageId: string; subPath?: string }>; resolved?: boolean }, options?: { signal?: AbortSignal }): Promise<PluginNotificationBatchResult>;
+        page?: Readonly<{ pageId: string; subPath?: string }>; resolved?: boolean;
+        /** Opts this notice into open/recovered health lifecycle; ordinary notices omit it. */
+        healthPhase?: 'open' | 'recovered';
+        /** Data-only manual Investigate intent. Requires itemId; current Action admission owns execution. */
+        investigation?: Readonly<{ kind: 'alertEntry'; entry: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }> }>;
+        /** Review-owned presentation facts; does not change notice identity or admission. */
+        reviewAttention?: ReviewAttentionV1;
+        noticeActivity?: AccountNoticeActivityV1;
+    }, options?: { signal?: AbortSignal }): Promise<PluginNotificationBatchResult>;
     listChannels(options?: { cursor?: string; limit?: number; signal?: AbortSignal }): Promise<{ items: readonly PluginNotificationChannelSummary[]; nextCursor?: string }>;
     listCategories(options?: { cursor?: string; limit?: number; signal?: AbortSignal }): Promise<{ items: readonly PluginNotificationCategorySummary[]; nextCursor?: string }>;
     preferences(categoryId: string, options?: { signal?: AbortSignal }): Promise<PluginNotificationPreferences>;

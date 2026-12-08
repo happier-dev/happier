@@ -1,9 +1,10 @@
-import { parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedAccountCatalog, type ConnectedAccountCatalogSourceAdmission } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { applyConnectedAccountCatalogSnapshot, beginConnectedAccountCatalogLoad, getConnectedAccountCatalogSnapshot,
-    invalidateConnectedAccountCatalogsForServer } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { accountCatalogSettingsSourceChanged, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { applyConnectedAccountCatalogSnapshot, beginConnectedAccountCatalogLoad, getConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 type Target = ScopedLoadTarget & ConnectedAccountCatalogSourceAdmission & Readonly<{ scope: ServerAccountScope; catalogKey: ConnectedAccountCatalogKeyV1 }>;
 const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalogKeyV1,
     sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Target => ({
@@ -12,14 +13,25 @@ const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalo
         ? { sourceMachineId: sourceAdmission.sourceMachineId.trim() } : {}),
 });
 const publicationGuards = new Map<string, () => void>();
+/** Targets whose last completed read left source or history cleanup pending. */
+const sourceCleanupPending = new Set<string>();
+const CONNECTED_ACCOUNT_LEGACY_SETTINGS_KEYS: readonly string[] = [
+    ...new Set(Object.values(CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1).flat()),
+];
 const loader = createScopedSnapshotLoader<Target>({
+    subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     load: async ({ key, scope, catalogKey, sourceMachineId }, context) => {
         const guard = publicationGuards.get(key);
         try { guard?.(); } catch { return; }
         beginConnectedAccountCatalogLoad(scope, catalogKey);
         return context.readWithMaintenance<Awaited<ReturnType<typeof readConnectedAccountCatalog>>>({
-            read: publication => readConnectedAccountCatalog(scope, catalogKey, undefined, guard, publication, { sourceMachineId }),
+            read: publication => readConnectedAccountCatalog(scope, catalogKey, undefined, guard,
+                { ...publication, sourceCleanupPending: sourceCleanupPending.has(key) }, { sourceMachineId }),
             publish: (catalog, current) => {
+                if (catalog.status === 'ready' && catalog.cleanup) {
+                    if (catalog.cleanup.status === 'cleanup-pending') sourceCleanupPending.add(key);
+                    else sourceCleanupPending.delete(key);
+                }
                 try { guard?.(); } catch { return; }
                 applyConnectedAccountCatalogSnapshot(scope, catalogKey, catalog, current);
             },
@@ -27,10 +39,21 @@ const loader = createScopedSnapshotLoader<Target>({
         });
     },
     shouldLoadOnObserve: ({ scope, catalogKey }) => getConnectedAccountCatalogSnapshot(scope, catalogKey)?.status !== 'ready',
-    invalidateServer: invalidateConnectedAccountCatalogsForServer,
-    invalidateTarget: ({ scope, catalogKey }) => beginConnectedAccountCatalogLoad(scope, catalogKey),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.some(id =>
-        id === 'self' || parseConnectedAccountCatalogPhysicalKeyV1(id) !== null),
+    // Advisory wakes schedule a read without withdrawing the admitted snapshot.
+    invalidateServer: () => undefined,
+    invalidateTarget: ({ scope, catalogKey }, reason) => beginConnectedAccountCatalogLoad(scope, catalogKey, reason !== 'reload'),
+    matchesWake: event => event.entityIds === undefined
+        || accountCatalogSettingsSourceChanged(event, CONNECTED_ACCOUNT_LEGACY_SETTINGS_KEYS)
+        || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) !== null),
+    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined
+        || accountCatalogSettingsSourceChanged(event, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[catalogKey])
+        || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey))
+        // This client's own write echoes back; its acknowledged receipt already holds that revision.
+        && !homeAccountChangeRowsAlreadyHeld(event, id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey,
+            () => {
+                const held = getConnectedAccountCatalogSnapshot(scope, catalogKey);
+                return held && 'revision' in held ? numericRevision(held.revision) : undefined;
+            }),
     onCredentialMutation: (_event, { scope, catalogKey }) => {
         applyConnectedAccountCatalogSnapshot(scope, catalogKey, { status: 'unavailable', reason: 'unauthorized' }, true);
         return true;
@@ -47,7 +70,12 @@ export function observeConnectedAccountCatalog(scope: ServerAccountScope, key: C
     }
     return loader.observe(target);
 }
-export function refreshConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): Promise<void> { return loader.refresh(targetFor(scope, key)); }
+export function retainAcknowledgedConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): void {
+    // The successful write supplies the row. Keep its change subscription without creating a reader.
+    loader.retain(targetFor(scope, key)).release();
+}
+export function refreshConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
+    sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Promise<void> { return loader.refresh(targetFor(scope, key, sourceAdmission)); }
 export function invalidateConnectedAccountCatalogProjection(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): Promise<void> { return loader.invalidate(targetFor(scope, key)); }
 export function invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
     assertCapturedAccountCurrent: () => void): Promise<void> {
@@ -58,4 +86,7 @@ export function invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope
         if (publicationGuards.get(target.key) === assertCapturedAccountCurrent) publicationGuards.delete(target.key);
     });
 }
-export function resetConnectedAccountCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); }
+export function resetConnectedAccountCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); sourceCleanupPending.clear(); }
+function numericRevision(revision: number | 'absent' | undefined): number | undefined {
+    return typeof revision === 'number' ? revision : undefined;
+}

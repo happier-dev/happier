@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
+import { assertPortableGitWorkspaceEntries } from '../workspaceIntegration.js';
 
 import {
     createRealGitScmBackendRuntimeServices,
@@ -103,6 +104,63 @@ describe('portable Git workspace transfer', () => {
         }
     });
 
+    it('copies an unborn Git checkout with staged and untracked bytes without source administration', async () => {
+        const repositoryRoot = await mkdtemp(join(tmpdir(), 'portable-git-unborn-'));
+        const artifactDirectory = await mkdtemp(join(tmpdir(), 'portable-git-artifacts-'));
+        const targetPath = await mkdtemp(join(tmpdir(), 'portable-git-target-'));
+        try {
+            await runGit(repositoryRoot, ['init', '--quiet']);
+            await runGit(repositoryRoot, ['symbolic-ref', 'HEAD', 'refs/heads/fresh-copy']);
+            await runGit(repositoryRoot, ['config', 'credential.helper', 'source-only-helper']);
+            await writeFile(join(repositoryRoot, 'staged.txt'), 'not committed yet\n');
+            await runGit(repositoryRoot, ['add', 'staged.txt']);
+            const binary = Buffer.from([0, 255, 4]);
+            await writeFile(join(repositoryRoot, 'sentinel.bin'), binary);
+            const prepared = await runWithRealGitScmRuntime(() => preparePortableGitWorkspaceTransfer({
+                context: { cwd: repositoryRoot, projectKey: `test:${repositoryRoot}`,
+                    detection: { isRepo: true, rootPath: repositoryRoot, mode: '.git' } },
+                workspaceTransfer: { strategy: 'transfer_snapshot', includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
+                artifactDirectory,
+            }));
+            expect(prepared.metadata).toMatchObject({ provider: 'git', checkoutKind: 'branch', branchName: 'fresh-copy' });
+            expect(prepared.metadata).not.toHaveProperty('headRevision');
+            expect(prepared.entries.every(entry => entry.relativePath !== '.git' && !entry.relativePath.startsWith('.git/'))).toBe(true);
+            await copyTransferEntries(prepared.entries, targetPath);
+            await runWithRealGitScmRuntime(() => materializePortableGitWorkspaceBundle({ targetPath,
+                workspaceIntegrationMetadata: prepared.metadata }));
+            await expect(runGit(targetPath, ['rev-parse', '--is-inside-work-tree'])).resolves.toBe('true');
+            await expect(runGit(targetPath, ['symbolic-ref', '--short', 'HEAD'])).resolves.toBe('fresh-copy');
+            await expect(runGit(targetPath, ['rev-parse', '--verify', 'HEAD'])).rejects.toThrow();
+            await expect(readFile(join(targetPath, 'staged.txt'), 'utf8')).resolves.toBe('not committed yet\n');
+            await expect(readFile(join(targetPath, 'sentinel.bin'))).resolves.toEqual(binary);
+            await expect(runGit(targetPath, ['config', '--local', '--get', 'credential.helper'])).rejects.toThrow();
+            await expect(runGit(repositoryRoot, ['rev-parse', '--verify', 'HEAD'])).rejects.toThrow();
+        } finally {
+            await rm(repositoryRoot, { recursive: true, force: true });
+            await rm(artifactDirectory, { recursive: true, force: true });
+            await rm(targetPath, { recursive: true, force: true });
+        }
+    });
+
+    it.each(['named branch', 'detached HEAD'] as const)('refuses a %s whose HEAD object is missing instead of exporting an unborn checkout', async kind => {
+        const repositoryRoot = await createRepositoryFixture();
+        const artifactDirectory = await mkdtemp(join(tmpdir(), 'portable-git-artifacts-'));
+        try {
+            const head = await runGit(repositoryRoot, ['rev-parse', '--verify', 'HEAD']);
+            if (kind === 'detached HEAD') await runGit(repositoryRoot, ['update-ref', '--no-deref', 'HEAD', head]);
+            await rm(join(repositoryRoot, '.git', 'objects', head.slice(0, 2), head.slice(2)));
+            await expect(runWithRealGitScmRuntime(() => preparePortableGitWorkspaceTransfer({
+                context: { cwd: repositoryRoot, projectKey: `test:${repositoryRoot}`,
+                    detection: { isRepo: true, rootPath: repositoryRoot, mode: '.git' } },
+                workspaceTransfer: { strategy: 'transfer_snapshot', includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
+                artifactDirectory,
+            }))).rejects.toMatchObject({ code: 'git_selection_unavailable' });
+        } finally {
+            await rm(repositoryRoot, { recursive: true, force: true });
+            await rm(artifactDirectory, { recursive: true, force: true });
+        }
+    });
+
     it('fails closed when the staged bundle does not advertise one unambiguous HEAD', async () => {
         const repositoryRoot = await createRepositoryFixture();
         const artifactDirectory = await mkdtemp(join(tmpdir(), 'portable-git-artifacts-'));
@@ -137,7 +195,7 @@ describe('portable Git workspace transfer', () => {
         }
     });
 
-    for (const sourceKind of ['primary', 'linked'] as const) {
+    for (const sourceKind of ['primary', 'linked', 'separate', 'submodule'] as const) {
         for (const sessionLocation of ['root', 'nested'] as const) {
             it(`materializes a portable ${sourceKind} checkout from a ${sessionLocation} session without copying Git administration`, async () => {
             const repositoryRoot = await createRepositoryFixture();
@@ -153,6 +211,17 @@ describe('portable Git workspace transfer', () => {
                     await writeFile(join(sourcePath, 'linked-untracked.txt'), 'linked untracked\n', 'utf8');
                 }
 
+                if (sourceKind === 'separate') {
+                    await runGit(repositoryRoot, ['init', '--separate-git-dir', join(artifactDirectory, 'admin')]);
+                }
+                if (sourceKind === 'submodule') {
+                    await rm(join(repositoryRoot, '.git', 'index.lock'), { force: true });
+                    await runGit(repositoryRoot, ['-c', 'protocol.file.allow=always', 'submodule', 'add', repositoryRoot, 'child']);
+                    sourcePath = join(repositoryRoot, 'child');
+                    await writeFile(join(sourcePath, 'tracked.txt'), 'working copy\n');
+                    await writeFile(join(sourcePath, 'untracked.txt'), 'untracked\n');
+                }
+
                 const sessionPath = sessionLocation === 'nested' ? join(sourcePath, 'packages', 'empty') : sourcePath;
                 if (sessionLocation === 'nested') await mkdir(sessionPath, { recursive: true });
                 const prepared = await runWithRealGitScmRuntime(() => preparePortableGitWorkspaceTransfer({
@@ -165,10 +234,12 @@ describe('portable Git workspace transfer', () => {
                         strategy: 'transfer_snapshot',
                         includeIgnoredMode: 'exclude',
                         ignoredIncludeGlobs: [],
+                        includeAllIgnored: true,
                     },
                     artifactDirectory,
                 }));
 
+                await assertPortableGitWorkspaceEntries({ entries: prepared.entries });
                 expect(prepared.entries.some((entry) => entry.relativePath.startsWith('.git/'))).toBe(false);
                 expect(prepared.metadata).toMatchObject({
                     sessionRelativeCwd: sessionLocation === 'nested' ? 'packages/empty' : '',
@@ -187,11 +258,11 @@ describe('portable Git workspace transfer', () => {
                 }));
 
                 await expect(runGit(targetPath, ['rev-parse', '--is-inside-work-tree'])).resolves.toBe('true');
-                await expect(runGit(targetPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).resolves.toBe(sourceKind === 'primary' ? 'main' : 'feature');
-                await expect(readFile(join(targetPath, 'tracked.txt'), 'utf8')).resolves.toBe(sourceKind === 'primary' ? 'working copy\n' : 'linked working copy\n');
+                await expect(runGit(targetPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).resolves.toBe(sourceKind !== 'linked' ? 'main' : 'feature');
+                await expect(readFile(join(targetPath, 'tracked.txt'), 'utf8')).resolves.toBe(sourceKind !== 'linked' ? 'working copy\n' : 'linked working copy\n');
                 const status = await runGit(targetPath, ['status', '--short']);
                 expect(status).toContain('M tracked.txt');
-                expect(status).toContain(sourceKind === 'primary' ? '?? untracked.txt' : '?? linked-untracked.txt');
+                expect(status).toContain(sourceKind !== 'linked' ? '?? untracked.txt' : '?? linked-untracked.txt');
                 await expect(runGit(targetPath, ['diff', '--cached', '--quiet'])).resolves.toBe('');
                 await expect(runGit(targetPath, ['diff', '--quiet'])).rejects.toThrow();
                 await expect(runGit(targetPath, ['config', '--local', '--get', 'credential.helper'])).rejects.toThrow();

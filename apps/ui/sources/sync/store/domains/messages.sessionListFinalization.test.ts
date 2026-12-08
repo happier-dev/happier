@@ -7,10 +7,12 @@ import type { Session } from '../../domains/state/storageTypes';
 import type { StoreGet, StoreSet } from './_shared';
 import type { MessagesDomain } from './messages';
 import type { SessionPending } from './pending';
+import type { SessionListRenderableDelta } from './sessionListIndexFinalization';
 
 type HarnessState = MessagesDomain & {
     sessions: Record<string, Session>;
     sessionPending: Record<string, SessionPending>;
+    sessionListRenderableDelta: SessionListRenderableDelta;
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
     ordinarySessionListMembershipByServerId: Readonly<Record<string, readonly string[] | undefined>>;
     sessionListIndexByServerId: Readonly<Record<string, SessionListIndexItem[] | null | undefined>>;
@@ -19,9 +21,7 @@ type HarnessState = MessagesDomain & {
     machineDisplayById: Record<string, never>;
     profile: { id?: string | null } | null;
     settings: {
-        sessionListActiveGroupingV1?: 'project' | 'date';
-        sessionListInactiveGroupingV1?: 'project' | 'date';
-        sessionListSectionModeV1?: 'activity' | 'single';
+        sessionListLayoutV1?: 'projects' | 'recent_activity';
     };
     getProjectForSession?: (sessionId: string) => null;
 };
@@ -104,7 +104,7 @@ async function createHarness() {
         const next = typeof updater === 'function' ? updater(state) : updater;
         state = replace ? (next as HarnessState) : { ...state, ...next };
     };
-    const domain = createMessagesDomain({ get, set });
+    const domain = createMessagesDomain<HarnessState>({ get, set });
     state = {
         ...domain,
         sessions: {
@@ -125,6 +125,7 @@ async function createHarness() {
             }),
         },
         sessionPending: {},
+        sessionListRenderableDelta: { revision: 0, changedSessionIds: [], removedSessionIds: [], rebuiltSessionListIndex: false },
         sessionListRowsByServerId: { server_1: { s1: renderable } },
         ordinarySessionListMembershipByServerId: { server_1: ['s1'] },
         sessionListIndexByServerId: { server_1: null },
@@ -133,9 +134,7 @@ async function createHarness() {
         machineDisplayById: {},
         profile: null,
         settings: {
-            sessionListActiveGroupingV1: 'project',
-            sessionListInactiveGroupingV1: 'date',
-            sessionListSectionModeV1: 'activity',
+            sessionListLayoutV1: 'projects',
         },
     };
 

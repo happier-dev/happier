@@ -1,4 +1,4 @@
-import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { DEFAULT_PERSONAL_HOME_PORT } from './personalHome/personalHomeRuntimeSpec.js';
 
 type RelayRuntimeMode = 'user' | 'system';
@@ -74,8 +74,7 @@ export type RelayRuntimeHealthResult = Readonly<{
 
 function resolveChannelSuffix(channel: PublicReleaseRingId): string {
   if (channel === 'stable') return '';
-  if (channel === 'preview') return 'preview';
-  return 'dev';
+  return getReleaseRingCatalogEntry(channel).publicLabel;
 }
 
 function appendChannelSuffix(base: string, channel: PublicReleaseRingId): string {
@@ -88,10 +87,7 @@ function normalizeMode(raw: unknown): RelayRuntimeMode {
 }
 
 function normalizeChannel(raw: unknown): PublicReleaseRingId {
-  const normalized = normalizePublicReleaseRingId(String(raw ?? '').trim());
-  return normalized === 'stable' || normalized === 'preview' || normalized === 'publicdev'
-    ? normalized
-    : 'stable';
+  return normalizePublicReleaseRingId(raw) || 'stable';
 }
 
 function buildRelayRuntimeUrl(params: Readonly<{
@@ -150,16 +146,6 @@ function normalizeSchtasksStatus(raw: RelayRuntimeServiceRaw): RelayRuntimeNorma
   };
 }
 
-const DEFAULT_RELAY_RUNTIME_PORTS: Readonly<Record<PublicReleaseRingId, number>> = Object.freeze({
-  stable: DEFAULT_PERSONAL_HOME_PORT,
-  preview: DEFAULT_PERSONAL_HOME_PORT,
-  publicdev: DEFAULT_PERSONAL_HOME_PORT,
-});
-
-function resolveDefaultRelayRuntimePort(channel: PublicReleaseRingId): number {
-  return DEFAULT_RELAY_RUNTIME_PORTS[channel] ?? DEFAULT_RELAY_RUNTIME_PORTS.stable;
-}
-
 export function resolveRelayRuntimeDefaults(params: Readonly<{
   platform?: RelayRuntimePlatform;
   mode?: RelayRuntimeMode;
@@ -170,7 +156,7 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
   const mode = normalizeMode(params.mode);
   const channel = normalizeChannel(params.channel);
   const homeDir = String(params.homeDir ?? '').trim();
-  const serverPort = resolveDefaultRelayRuntimePort(channel);
+  const serverPort = DEFAULT_PERSONAL_HOME_PORT;
 
   if (mode === 'system' && platform === 'win32') {
     const systemRoot = 'C:\\ProgramData\\happier';

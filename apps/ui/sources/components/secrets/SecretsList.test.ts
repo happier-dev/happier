@@ -10,8 +10,10 @@ import {
     renderScreen,
 } from '@/dev/testkit';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol';
-import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol';
+import { Modal } from '@/modal';
+import { HappyError } from '@/utils/errors/errors';
+import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SecretsList } from './SecretsList';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -107,6 +109,8 @@ async function renderSecretsList(params?: {
     includeNoneRow?: boolean;
     defaultId?: string | null;
     sharedEntries?: readonly SavedSecretCatalogEntryV1[];
+    sharedCatalogError?: import('@/sync/domains/scope/scopedSnapshotFacts').ScopedSnapshotError | null;
+    resolveSharedReference?: import('./SecretsList').SecretsListProps['resolveSharedReference'];
     sharedCatalogStale?: boolean;
     onRetrySharedCatalog?: () => void;
     onCreatePersonal?: () => Promise<string | null>;
@@ -131,7 +135,9 @@ async function renderSecretsList(params?: {
             includeNoneRow: params?.includeNoneRow,
             allowAdd: params?.allowAdd,
             sharedEntries: params?.sharedEntries,
+            resolveSharedReference: params?.resolveSharedReference,
             sharedCatalogStale: params?.sharedCatalogStale,
+            sharedCatalogError: params?.sharedCatalogError,
             onRetrySharedCatalog: params?.onRetrySharedCatalog,
         }),
     );
@@ -150,6 +156,32 @@ describe('SecretsList', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    // C89 visual acceptance P1: a group with no rows is a label over a bare rule, read as broken or loading.
+    it('draws no empty personal group when only shared-with-you secrets exist, and keeps it once it has a row', async () => {
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const { t } = await import('@/text');
+        const recipient = SavedSecretCatalogEntryV1Schema.parse({
+            ref: 'happier:shared-secret:v1:shared-only', source: 'shared_resource', relationship: 'recipient',
+            name: 'Team key', kind: 'apiKey', encryptionMode: null,
+            owner: { kind: 'account', accountId: 'owner-a', firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
+            accessSources: [{ kind: 'account' }],
+            audience: null, ownerAccountId: null, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
+        });
+        const groupTitles = (screen: Awaited<ReturnType<typeof renderSecretsList>>['screen']) =>
+            screen.root.findAll((node) => node.type === ItemGroup).map((node) => node.props.title);
+
+        const sharedOnly = await renderSecretsList({ sharedEntries: [recipient] });
+        expect(groupTitles(sharedOnly.screen)).not.toContain(t('secrets.catalog.relationship.owner'));
+        expect(groupTitles(sharedOnly.screen)).toContain(t('secrets.catalog.relationship.recipient'));
+        expect(sharedOnly.screen.findByTestId(`saved-secret:${recipient.ref}`)).toBeTruthy();
+
+        const withPersonal = await renderSecretsList({ sharedEntries: [recipient], secrets: [{
+            id: 'mine', name: 'My key', kind: 'apiKey', encryptedValue: { _isSecretValue: true, value: 'sk' }, createdAt: 1, updatedAt: 1,
+        }] });
+        expect(groupTitles(withPersonal.screen)).toContain(t('secrets.catalog.relationship.owner'));
     });
 
     it('states who shared a recipient row and which access carries it', async () => {
@@ -179,10 +211,70 @@ describe('SecretsList', () => {
         expect(rendered).toContain('secrets.catalog.provenance.direct');
     });
 
+    it('shows a passkey in a value picker as not choosable, since it is not a value', async () => {
+        const passkey = SavedSecretCatalogEntryV1Schema.parse({
+            ref: 'happier:shared-secret:v1:passkey-a', source: 'shared_resource', relationship: 'owner',
+            name: 'GitHub passkey', kind: 'other', encryptionMode: 'e2ee', owner: null, accessSources: [],
+            audience: { accounts: [], teams: [], groups: [] }, ownerAccountId: 'owner-a', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            storage: { kind: 'passkey' },
+        });
+        const { screen, onSelectId } = await renderSecretsList({ sharedEntries: [passkey] });
+        const row = screen.findAll(node => node.props.testID === `saved-secret:${passkey.ref}` && typeof node.props.subtitle === 'string')[0];
+        expect(row?.props.disabled).toBe(true);
+        expect(String(row?.props.subtitle)).toContain('secretsSettings.kindPasskey');
+        await screen.pressByTestIdAsync(`saved-secret:${passkey.ref}`).catch(() => undefined);
+        expect(onSelectId).not.toHaveBeenCalled();
+    });
+
+    it('says once that the Home is out of reach instead of repeating it on every shared row', async () => {
+        const base = SavedSecretCatalogEntryV1Schema.parse({
+            ref: 'happier:shared-secret:v1:a', source: 'shared_resource', relationship: 'owner',
+            name: 'Deploy key', kind: 'apiKey', encryptionMode: null, owner: null, accessSources: [],
+            audience: null, ownerAccountId: null, revision: 1, materialStatus: 'temporarily_unavailable',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        });
+        const entries = [base, { ...base, ref: 'happier:shared-secret:v1:b', name: 'Registry token' },
+            { ...base, ref: 'happier:shared-secret:v1:c', name: 'Sentry DSN' }];
+        const { screen } = await renderSecretsList({ sharedEntries: entries });
+
+        expect(screen.getTextContent().split('secrets.catalog.status.temporarily_unavailable')).toHaveLength(2);
+        expect(screen.findHostByTestId('saved-secret-catalog-unreachable')).not.toBeNull();
+    });
+
+    it('presents the typed credential cause and retry step', async () => {
+        const { screen } = await renderSecretsList({ sharedCatalogStale: true,
+            sharedCatalogError: { kind: 'unknown', code: 'credential_unavailable', retryable: true },
+            onRetrySharedCatalog: vi.fn() });
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.credential_unavailable');
+        expect(screen.getTextContent()).toContain('common.retry');
+        expect(screen.getTextContent()).not.toContain('secrets.catalog.operationFailed');
+    });
+
+    it('presents a row material cause retained by the snapshot resolver', async () => {
+        const { applySavedSecretCatalogPage, resolveSavedSecretReference, resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const entry = SavedSecretCatalogEntryV1Schema.parse({
+            ref: 'happier:shared-secret:v1:row-cause', source: 'shared_resource', relationship: 'owner',
+            name: 'Row cause', kind: 'apiKey', revision: 1, materialStatus: 'temporarily_unavailable',
+            capabilities: { use: false, rename: true, rotate: true, manageAccess: true, delete: true },
+        });
+        const scope = { serverId: 'row-cause-home', accountId: 'row-cause-account' };
+        applySavedSecretCatalogPage({ scope, entries: [entry], observedAt: 1,
+            materialErrors: { [entry.ref]: { kind: 'invalid', retryable: false, code: 'credential_unavailable' } } });
+        const { screen } = await renderSecretsList({ sharedEntries: [entry],
+            resolveSharedReference: ref => resolveSavedSecretReference(scope, [], ref) });
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.credential_unavailable');
+        expect(screen.findHostByTestId('saved-secret-catalog-unreachable')).toBeNull();
+        resetSavedSecretCatalogSnapshotsForTests();
+    });
+
     it('offers a working refresh action when the shared catalog is stale', async () => {
         const onRetrySharedCatalog = vi.fn();
         const { screen } = await renderSecretsList({ sharedCatalogStale: true, onRetrySharedCatalog });
 
+        // What failed leads the notice; Retry is its inline action, not the row's title.
+        expect(screen.findHostByTestId('saved-secret-catalog-failed')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('secrets.catalog.operationFailed');
         await screen.pressByTestIdAsync('saved-secret-catalog-retry');
 
         expect(onRetrySharedCatalog).toHaveBeenCalledOnce();
@@ -223,6 +315,25 @@ describe('SecretsList', () => {
             value: '  sk-test\n',
         });
         expect(onAfterAddSelectId).toHaveBeenCalledWith('uuid-1');
+    });
+
+    it('keeps an inline create draft after a typed refusal', async () => {
+        const { screen, onAfterAddSelectId } = await renderSecretsList({ onCreatePersonal: async () => {
+            throw new HappyError('Creation declined', false, { code: 'resource_changed' });
+        } });
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen, 'Pressable', 'common.add'), 'add');
+        const name = findTestInstanceByTypeWithProps(screen, 'TextInput', { placeholder: 'secrets.placeholders.nameExample' });
+        const value = findTestInstanceByTypeWithProps(screen, 'TextInput', { placeholder: 'secrets.placeholders.valueExample' });
+        act(() => {
+            changeTextTestInstance(name, 'Workspace token', 'name');
+            changeTextTestInstance(value, 'dummy-workspace-token', 'value');
+        });
+        await pressTestInstanceAsync(findTestInstanceByTypeWithProps(screen, 'Pressable', {
+            accessibilityLabel: 'common.save',
+        }), 'save');
+        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.conflictFailure');
+        expect(name?.props.value).toBe('Workspace token');
+        expect(onAfterAddSelectId).not.toHaveBeenCalled();
     });
 
     it.each(['closes', 'cancels adding'] as const)('does not select a late-created secret after its picker %s', async (retirement) => {
@@ -344,6 +455,17 @@ describe('SecretsList', () => {
         await pressTestInstanceAsync(noneItem, 'secrets.none row');
 
         expect(onSelectId).toHaveBeenCalledWith('');
+    });
+
+    it('lets the None and empty-list instructions wrap instead of cutting them off', async () => {
+        const { screen } = await renderSecretsList({ includeNoneRow: true, allowAdd: false });
+        const linesOf = (text: string) => screen.findAllByType('Text')
+            .filter((node: any) => node.props?.children === text)
+            .map((node: any) => node.props.numberOfLines);
+
+        // The rows explain the alternatives to a saved secret; a truncated instruction cannot be followed.
+        expect(linesOf('secrets.noneSubtitle')).toEqual([undefined]);
+        expect(linesOf('secrets.emptySubtitle')).toEqual([undefined]);
     });
 
     it('keeps a selected shared secret visible, unavailable and repairable after the Home stops authorizing it', async () => {

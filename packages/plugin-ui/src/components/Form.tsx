@@ -1,5 +1,6 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
+import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 
 import {
   actionInputOptionValueKey,
@@ -15,6 +16,7 @@ import {
 import {
   HappierField,
   HappierForm,
+  happierFormMarksOptionalFields,
   HappierFormActions,
   HappierSelect,
   HappierTextField,
@@ -22,6 +24,7 @@ import {
   HappierToggle,
   HappierValidationMessage,
   planHappierSelectOptions,
+  resolveHappierFieldTextColors,
   useHappierFormSubmission,
   useHappierIsWithinField,
 } from '../presentation/form/Fields.js';
@@ -62,8 +65,8 @@ const FORM_CANCEL_TRANSLATION_KEY = 'happier.plugin-ui.form.cancel';
 
 type FormOptionValue = ActionInputOptionValue;
 
-// Re-export the canonical narrowed Action vocabulary alongside FormProps so
-// callers can author against the same type without reaching into internals.
+// Action declarations keep their canonical vocabulary; FormProps narrows the
+// presentation inputs supported by an author Form.
 export type { ActionFormFieldHint, ActionFormHints } from '@happier-dev/plugin-sdk/actions';
 
 type FormOption = Readonly<{
@@ -147,9 +150,14 @@ export type TextFieldProps = Readonly<{
    * `form` (default): a form field with its visible label. `field`: the
    * configuration page's bordered field box, placed as an `Item` row's
    * `accessory` — the row's title names it, so `label` is its accessible name
-   * only — exactly like Happier's own page text fields.
+   * only — exactly like Happier's own page text fields. `document`: text
+   * written in place in a document (a task draft's title and notes), with no
+   * well or box; its placeholder says what goes there and `label` is its
+   * accessible name.
    */
-  presentation?: 'form' | 'field';
+  presentation?: 'form' | 'field' | 'document';
+  /** `document` only: the document's `title` (title type, wraps as one paragraph) or its `body` (reading type, the default). */
+  documentRole?: 'title' | 'body';
   /**
    * `field` only: typed in place and saved on leaving. The field keeps a local
    * draft (reported through `onChange`) and calls this once when focus leaves
@@ -162,8 +170,19 @@ export type TextFieldProps = Readonly<{
   kind?: 'text' | 'integer' | 'decimal';
   /** A number that may be left empty ("not set"); otherwise an emptied number returns to `value`. */
   allowEmpty?: boolean;
+  /** `field` only: the value is an identifier, path or header value, set in the host's mono face once typed. */
+  monospace?: boolean;
+  /** `multiline` `field` or `document`: starts this many lines tall and grows with what is typed (a one-line comment box). */
+  minLines?: number;
   /** `field` only: the field's refusal, shown beneath the box and announced. */
   error?: string;
+  /**
+   * A fixed mark inside the field before the value, which the value continues (the `/` of a
+   * shortcut field). It is decoration: assistive technology reads the field's `label`.
+   */
+  leading?: ReactNode;
+  /** A decorative mark inside the field after the value (a key hint), hidden from assistive technology. */
+  trailing?: ReactNode;
   testID?: string;
 }>;
 
@@ -183,6 +202,7 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
     placeholder,
     placeholderKey,
     presentation = 'form',
+    documentRole,
     onCommit,
     kind,
     allowEmpty,
@@ -195,15 +215,22 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
   const palette = useOptionalHappierUiPalette(theme);
   const resolvedLabel = resolveAuthorText(translate, label, labelKey) ?? label;
   const resolvedPlaceholder = resolveAuthorText(translate, placeholder, placeholderKey);
+  if (presentation === 'document') {
+    return (
+      <HappierTextField
+        {...rest}
+        appearance="document"
+        documentRole={documentRole ?? 'body'}
+        label={resolvedLabel}
+        placeholder={resolvedPlaceholder}
+        onChangeText={onChange}
+        controlRef={focusBinding}
+        theme={theme}
+      />
+    );
+  }
   if (presentation === 'field' && palette !== null) {
-    const fieldColors = {
-      borderColor: palette.controlBorder,
-      backgroundColor: palette.fieldBackground,
-      edge: palette.controlEdge,
-      valueColor: theme.colors.text,
-      placeholderColor: palette.placeholder,
-      errorColor: theme.colors.danger,
-    };
+    const fieldColors = resolveHappierFieldTextColors(palette, theme);
     if (onCommit !== undefined) {
       return (
         <CommittingFieldTextField
@@ -253,7 +280,7 @@ function CommittingFieldTextField(props: Omit<TextFieldProps, 'dictation' | 'lab
   fieldColors: NonNullable<HappierTextFieldProps['fieldColors']>;
   controlRef: HappierTextFieldProps['controlRef'];
 }>): ReactElement {
-  const { value, onChange, onCommit, kind, allowEmpty, error, fieldColors, controlRef, onSubmitEditing, ...rest } = props;
+  const { value, onChange, onCommit, kind, allowEmpty, error, fieldColors, controlRef, onSubmitEditing, onEscape, ...rest } = props;
   const theme = usePluginTheme();
   const field = useHappierFieldValueDraft({ value, onCommit, onDraftChange: onChange, kind, allowEmpty });
   return (
@@ -266,6 +293,7 @@ function CommittingFieldTextField(props: Omit<TextFieldProps, 'dictation' | 'lab
       onChangeText={field.change}
       onBlur={field.commit}
       onSubmitEditing={() => { field.commit(); onSubmitEditing?.(); }}
+      onEscape={() => { field.cancel(); return onEscape?.() ?? true; }}
       keyboardType={resolveHappierFieldKeyboardType(kind) ?? rest.keyboardType}
       controlRef={controlRef}
       theme={theme}
@@ -273,15 +301,37 @@ function CommittingFieldTextField(props: Omit<TextFieldProps, 'dictation' | 'lab
   );
 }
 
-export type ToggleProps = Readonly<{
+type ToggleCommonProps = Readonly<{
+  size?: ComponentProps<typeof HappierToggle>['size'];
   label: string;
+  accessibilityLabel?: string;
   value: boolean;
-  onChange: (value: boolean) => void;
   disabled?: boolean;
   testID?: string;
 }>;
 
+type ToggleLocalProps = ToggleCommonProps & Readonly<{
+  onChange: (value: boolean) => void;
+}>;
+
+export type ToggleProps = ToggleCommonProps & (
+  | Readonly<{ onChange: ToggleLocalProps['onChange']; action?: never }>
+  | Readonly<{ action: PluginUiActionBinding<boolean>; onChange?: never }>
+);
+
 export function Toggle(props: ToggleProps): ReactElement {
+  const host = useOptionalPluginUiPresentationHost();
+  if (props.action !== undefined) {
+    if (host?.renderActionToggle) return <>{host.renderActionToggle(props)}</>;
+    const { action, ...local } = props;
+    return <ToggleLocal {...local}
+      accessibilityLabel={action.accessibilityLabel ?? local.accessibilityLabel}
+      disabled onChange={() => undefined} />;
+  }
+  return <ToggleLocal {...props} />;
+}
+
+function ToggleLocal(props: ToggleLocalProps): ReactElement {
   return <HappierToggle {...props} theme={usePluginTheme()} />;
 }
 
@@ -360,7 +410,13 @@ const SELECT_MENU_SEPARATOR = ' · ';
 const SELECT_FIELD_PLACEHOLDER_TRANSLATION_KEY = 'happier.plugin-ui.select.choose';
 const SELECT_FIELD_COUNT_TRANSLATION_KEY = 'happier.plugin-ui.select.count';
 
-function planFormSelect(props: SelectProps) {
+type FormSelectPlanInputs = Readonly<{
+  options: SelectProps['options']; value?: SelectProps['value'] | undefined; multiple?: SelectProps['multiple'] | undefined;
+  maxSelections?: SelectProps['maxSelections'] | undefined; minimumSelections?: SelectProps['minimumSelections'] | undefined;
+  required?: SelectProps['required'] | undefined;
+}>;
+
+function planFormSelect(props: FormSelectPlanInputs) {
   return planHappierSelectOptions({
     options: props.options,
     value: props.value,
@@ -373,11 +429,17 @@ function planFormSelect(props: SelectProps) {
   });
 }
 
+const NO_SELECT_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
+
 function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field' }>): ReactElement {
   const [open, setOpen] = useState(false);
   const translate = usePluginTranslation();
-  const plan = planFormSelect(props);
-  const chosen = plan.options.filter((entry) => entry.selected);
+  // The planner is the one judge of the choice (duplicates, floors, a held unavailable value). Its plan follows its own
+  // inputs, so a form re-rendering around a closed Select (a rename beside it) neither replans nor re-describes rows.
+  const { options, value, multiple, maxSelections, minimumSelections, required } = props;
+  const plan = useMemo(() => planFormSelect({ options, value, multiple, maxSelections, minimumSelections, required }),
+    [maxSelections, minimumSelections, multiple, options, required, value]);
+  const chosen = useMemo(() => plan.options.filter((entry) => entry.selected), [plan]);
   // One choice is named; several are counted, so the trigger stays compact. A field box stands alone
   // beside its row title, so its count says what it counts; a toolbar menu's trailing number is enough.
   const summary = chosen.length === 0
@@ -394,9 +456,11 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
     ? props.label
     : `${props.label}: ${chosen.map((entry) => entry.option.label).join(', ')}`;
   const radioGroupId = 'select';
-  const items: MenuItem[] = plan.options.map((entry) => (props.multiple
+  // The menu's rows exist only while it is open; the closed trigger needs the chosen names alone.
+  const items = useMemo<readonly MenuItem[]>(() => !open ? NO_SELECT_MENU_ITEMS : plan.options.map((entry): MenuItem => (multiple
     ? { id: entry.key, label: entry.option.label, kind: 'checkbox', checked: entry.selected, disabled: entry.disabled }
-    : { id: entry.key, label: entry.option.label, kind: 'radio', radioGroupId, disabled: entry.disabled }));
+    : { id: entry.key, label: entry.option.label, kind: 'radio', radioGroupId, disabled: entry.disabled })), [multiple, open, plan]);
+  const hasChoices = plan.options.length > 0;
   const dropdown = (
     <Dropdown
       open={open}
@@ -408,10 +472,10 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
         ? { triggerAppearance: 'control' as const }
         : { triggerAppearance: 'text' as const, triggerDisclosure: true })}
       triggerAccessibilityLabel={accessibilityLabel}
-      disabled={props.disabled || items.length === 0}
+      disabled={props.disabled || !hasChoices}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       items={items}
-      {...(props.multiple || items.length === 0
+      {...(props.multiple || !hasChoices
         ? {}
         : {
             radioGroups: [{
@@ -429,7 +493,7 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
   );
   return props.appearance === 'field'
     ? (
-      <OverlayFieldTriggerContext.Provider value={{ value: summary, placeholder }}>
+      <OverlayFieldTriggerContext.Provider value={{ value: summary, placeholder, menuWidth: 'anchor' }}>
         {dropdown}
       </OverlayFieldTriggerContext.Provider>
     )
@@ -501,13 +565,14 @@ function SelectSegmented(props: SelectProps): ReactElement {
 
 /**
  * A local wall-clock reading: `YYYY-MM-DD` and `HH:mm` where the reader is. Read the instant it names
- * with `resolveHappierFutureLocalDateTime` from `@happier-dev/plugin-ui/components`.
+ * with `parseHappierLocalDateTime`, or `resolveHappierFutureLocalDateTime` when a future instant is required,
+ * from `@happier-dev/plugin-ui/components`.
  */
 export type LocalDateTimeValue = HappierLocalDateTimeDraft;
 
 export type LocalDateTimeFieldProps = Readonly<{
-  /** The instant the reading must be after; also the picker's earliest day. */
-  nowMs: number;
+  /** When supplied, the reading must be after this instant; omitted for historical readings. */
+  nowMs?: number;
   value: LocalDateTimeValue;
   onChange: (value: LocalDateTimeValue) => void;
   labels: Readonly<{ date: string; time: string; pastInstant: string }>;
@@ -563,11 +628,13 @@ function FormActions({ children, trailing, footnote, footnoteKey, footnoteTone, 
   );
 }
 
-export type FormProps = Readonly<{
-  hints: ActionFormHints;
+type FormCommonProps = Readonly<{
+  // Custom-entry hints belong to the host's shared input controls, rather than author Form fields.
+  hints: Omit<ActionFormHints, 'fields'> & Readonly<{
+    fields: readonly Omit<ActionFormHints['fields'][number], 'allowCustomValue'>[];
+  }>;
   value: Readonly<Record<string, unknown>>;
   onChange: (value: Record<string, unknown>) => void;
-  onSubmit: (value: Record<string, unknown>) => unknown;
   onCancel?: () => unknown;
   /** Author override for the host-localized default Cancel label. */
   cancelLabel?: string;
@@ -575,9 +642,22 @@ export type FormProps = Readonly<{
   disabled?: boolean;
   /** Prevent submission of an incomplete draft while keeping fields and Cancel usable. */
   submitDisabled?: boolean;
+  /** `secondary`: a form opened under an action row that already holds the view's one filled action. */
+  submitVariant?: 'primary' | 'secondary';
+  /** Accessible name of the physical submit control, when different from its visible label. */
+  submitAccessibilityLabel?: string;
   busy?: boolean;
   testID?: string;
 }>;
+
+type FormLocalProps = FormCommonProps & Readonly<{
+  onSubmit: (value: Record<string, unknown>) => unknown;
+}>;
+
+export type FormProps = FormCommonProps & (
+  | Readonly<{ onSubmit: FormLocalProps['onSubmit']; action?: never }>
+  | Readonly<{ action: PluginUiActionBinding<Record<string, unknown>>; onSubmit?: never }>
+);
 
 function readActionInputSelectionForPresentation(
   field: Pick<ActionFormHints['fields'][number], 'widget'>,
@@ -596,6 +676,18 @@ function readActionInputSelectionForPresentation(
 }
 
 function FormRoot(props: FormProps): ReactElement {
+  const host = useOptionalPluginUiPresentationHost();
+  if (props.action !== undefined) {
+    if (host?.renderActionForm) return <>{host.renderActionForm(props)}</>;
+    const { action, ...local } = props;
+    return <FormLocal {...local}
+      submitAccessibilityLabel={action.accessibilityLabel ?? local.submitAccessibilityLabel}
+      submitDisabled onSubmit={() => undefined} />;
+  }
+  return <FormLocal {...props} />;
+}
+
+function FormLocal(props: FormLocalProps): ReactElement {
   const hints = props.hints;
   const spec = { inputHints: hints };
   // Defaults describe the opening draft. Later author replacements, including
@@ -619,7 +711,8 @@ function FormRoot(props: FormProps): ReactElement {
     ?? translate(FORM_CANCEL_TRANSLATION_KEY, 'Cancel');
 
   return (
-    <HappierForm accessibilityLabel={hints.title} testID={props.testID} busy={submission.pending}>
+    <HappierForm accessibilityLabel={hints.title} testID={props.testID} busy={submission.pending}
+      marksOptionalFields={happierFormMarksOptionalFields(fields)}>
       <Stack gap="medium">
       {hints.title ? <Heading value={hints.title} level={2} /> : null}
       {hints.description ? <Text value={hints.description} tone="secondary" /> : null}
@@ -649,6 +742,8 @@ function FormRoot(props: FormProps): ReactElement {
       <FormActions>
         <Button
           title={submitLabel}
+          accessibilityLabel={props.submitAccessibilityLabel}
+          {...(props.submitVariant === undefined ? {} : { variant: props.submitVariant })}
           busy={submission.pending}
           disabled={formDisabled || props.submitDisabled === true}
           onPress={() => submission.submit(() => props.onSubmit(

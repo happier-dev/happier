@@ -1,9 +1,13 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import axios from 'axios';
+import type { AxiosResponse } from 'axios';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import axios from '@/api/client/credentialAxios';
 
 import {
-  PROJECT_ACCOUNT_ROWS_ROUTE_V1,
+  PROJECT_ACCOUNT_ROWS_ROUTE_V1, PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1,
+  ProjectAccountRowInvalidParamsResponseV1Schema, ProjectAccountRowInternalErrorResponseV1Schema,
   ProjectAccountRowListResponseV1Schema, ProjectAccountRowReadResponseV1Schema, ProjectAccountRowMutationRequestV1Schema,
   ProjectAccountRowMutationResponseV1Schema,
   assertProjectAccountRowPayloadBindingV1,
@@ -14,20 +18,20 @@ import {
   type ProjectAccountRowListRequestV1, type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
-  assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1,
+  assertIndexedProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1,
   type ProjectAccountSnapshotV1,
 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { StoredCredentials } from '@/persistence';
-import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial, requireAccountSettingsEncryptionCredentials } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
-import { resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { createWorkspaceRefResolverV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { isPromptStackSystemAppendPlacementV1 } from '@happier-dev/protocol/prompts/library/promptPlacementV1';
@@ -41,11 +45,26 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import {
+  activeProjectAccountRowsSnapshot as active,
+  publishActiveProjectAccountRowsSnapshot,
+  withdrawActiveProjectAccountRowsSnapshot,
+} from './activeProjectAccountRowsSnapshot';
+export { getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot,
+  type ProjectAccountRowsSnapshotListener } from './activeProjectAccountRowsSnapshot';
 
 export type OpenedProjectAccountRow = Readonly<{ key: ProjectAccountRowKeyV1; revision: number; payload: ProjectAccountRowPayloadV1 | null }>;
+function payloadHasKind<K extends ProjectAccountRowKeyV1['kind']>(payload: ProjectAccountRowPayloadV1, kind: K):
+  payload is Extract<ProjectAccountRowPayloadV1, { key: { kind: K } }> {
+  return payload.key.kind === kind;
+}
 export type ActiveProjectAccountRowsSnapshot = ProjectAccountSnapshotV1 & Readonly<{
   source: 'network';
+  accountMode: 'plain' | 'e2ee';
   organizations: readonly Readonly<{
     key: Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>;
     revision: number;
@@ -56,13 +75,50 @@ export type ActiveProjectAccountRowsSnapshot = ProjectAccountSnapshotV1 & Readon
   loadedAtMs: number;
   scopeKey: string;
 }>;
-export type ProjectAccountRowsSnapshotListener = (previous: ActiveProjectAccountRowsSnapshot | null, next: ActiveProjectAccountRowsSnapshot | null) => void;
-let active: ActiveProjectAccountRowsSnapshot | null = null;
-const listeners = new Set<ProjectAccountRowsSnapshotListener>();
-export function getActiveProjectAccountRowsSnapshot(): ActiveProjectAccountRowsSnapshot | null { return active; }
-export function subscribeActiveProjectAccountRowsSnapshot(listener: ProjectAccountRowsSnapshotListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+function replaceProjectFacts<T>(previous: readonly T[], incoming: readonly T[], changed: ReadonlySet<string>, order: Iterable<string>, identity: (value: T) => string): readonly T[] {
+  if (changed.size === 0) return previous;
+  const facts = new Map(previous.map(value => [identity(value), value]));
+  const replacements = new Map(incoming.filter(value => changed.has(identity(value))).map(value => [identity(value), value]));
+  for (const key of changed) {
+    const replacement = replacements.get(key);
+    if (replacement === undefined) facts.delete(key); else facts.set(key, replacement);
+  }
+  // Tombstones retain their physical slot; restoring one also restores its
+  // projection position rather than appending after unaffected facts.
+  const result: T[] = [];
+  for (const key of order) {
+    const fact = facts.get(key);
+    if (fact !== undefined) result.push(fact);
+  }
+  return result;
+}
+function mergeProjectSnapshots(previous: ActiveProjectAccountRowsSnapshot, incoming: ActiveProjectAccountRowsSnapshot): ActiveProjectAccountRowsSnapshot {
+  const rows = new Map(previous.rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row]));
+  const refs = new Set<string>();
+  const organizations = new Set<string>();
+  let graphChanged = false;
+  for (const row of incoming.rows) {
+    const identity = buildProjectAccountRowPhysicalKeyV1(row.key);
+    const known = rows.get(identity);
+    if (!known || row.revision > known.revision) {
+      rows.set(identity, row);
+      if (row.key.kind === 'workspace-ref') refs.add(identity);
+      else if (row.key.kind === 'project-organization') organizations.add(identity);
+      else if (row.key.kind === 'relationship-graph') graphChanged = true;
+    }
+  }
+  // Admitted rows and their projected facts are immutable within a revision.
+  if (refs.size === 0 && organizations.size === 0 && !graphChanged) return previous;
+  const workspaceRefs = replaceProjectFacts(previous.workspaceRefs, incoming.workspaceRefs, refs, rows.keys(),
+    ref => buildProjectAccountRowPhysicalKeyV1({ kind: 'workspace-ref', serverId: ref.serverId, id: ref.id }));
+  const relationships = graphChanged ? incoming.relationships : previous.relationships;
+  // Organization updates cannot change topology. Validate the winning graph
+  // and endpoints together only when one of those domains actually changed.
+  const topology = refs.size > 0 || graphChanged ? parseProjectAccountSnapshotV1({ workspaceRefs, relationships }) : previous;
+  return { ...incoming, workspaceRefs: topology.workspaceRefs, relationships: topology.relationships,
+    rows: [...rows.values()], graphRevision: graphChanged ? incoming.graphRevision : previous.graphRevision,
+    organizations: replaceProjectFacts(previous.organizations, incoming.organizations, organizations, rows.keys(),
+      organization => buildProjectAccountRowPhysicalKeyV1(organization.key)) };
 }
 function publish(snapshot: ActiveProjectAccountRowsSnapshot): ActiveProjectAccountRowsSnapshot;
 function publish(snapshot: null): null;
@@ -70,29 +126,11 @@ function publish(snapshot: ActiveProjectAccountRowsSnapshot | null): ActiveProje
   const previous = active;
   if (snapshot === previous) return previous;
   if (snapshot && previous?.scopeKey === snapshot.scopeKey) {
-    const rows = new Map(previous.rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row]));
-    let changed = false;
-    for (const row of snapshot.rows) {
-      const identity = buildProjectAccountRowPhysicalKeyV1(row.key);
-      const known = rows.get(identity);
-      if (!known || row.revision > known.revision) {
-        rows.set(identity, row);
-        changed = true;
-      }
-    }
-    // Rows, including reserved tombstones, are immutable within a revision.
-    if (!changed) return previous;
-    // Reproject the winning graph and refs together before notifying consumers.
-    snapshot = projectSnapshotFromRows([...rows.values()], snapshot.scopeKey);
+    snapshot = mergeProjectSnapshots(previous, snapshot);
   }
-  active = snapshot;
-  for (const listener of listeners) {
-    try { listener(previous, snapshot); }
-    catch { /* Publication is already accepted; a consumer wake cannot roll it back. */ }
-  }
+  publishActiveProjectAccountRowsSnapshot(snapshot);
   return snapshot;
 }
-export function withdrawActiveProjectAccountRowsSnapshot(): void { publish(null); }
 function rowError(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 /** Private admitted Session custody, separate from a finite Action's signed HTTP port. */
 export type ProjectAccountSessionCustody = Readonly<{ serverId: string; accountId: string; serverHttpBaseUrl: string; isCurrent(): Promise<boolean> }>;
@@ -103,10 +141,15 @@ export type ProjectAccountRowsInput = Readonly<({ credentials: StoredCredentials
     publication?: 'installed';
     /** A host-owned effect also retains its captured Machine/lifecycle authority at each HTTP admission. */
     assertCurrentAuthority?: () => Promise<void> }>;
-export type ProjectAccountRowsReadInput = ProjectAccountRowsInput & Readonly<{
-  /** Exact/domain reads may refresh an existing same-scope census, never establish one. */
-  selection?: ProjectAccountRowListRequestV1 | Readonly<{ key: ProjectAccountRowKeyV1 }>;
-}>;
+export type ProjectAccountRowsSelection = Readonly<{ key: ProjectAccountRowKeyV1 }>
+  | Readonly<{ kinds: NonNullable<ProjectAccountRowListRequestV1['kinds']>; serverId?: string }>;
+export type ProjectAccountRowsReadInput = ProjectAccountRowsInput & (
+  Readonly<{ selection: ProjectAccountRowsSelection; changedKeys?: never }>
+  // Only the installed owner establishes or recovers completeness. A finite
+  // requester must name its projection, even when its Account is installed.
+  | Readonly<{ publication: 'installed'; sessionCustody?: never; authorization?: never; selection?: never;
+    changedKeys?: readonly ProjectAccountRowKeyV1[] }>
+);
 export type ProjectRuntimeAccountAccess = Readonly<{ credentials: StoredCredentials; sessionCustody?: ProjectAccountSessionCustody; accountAuthorization?: never }>
   | Readonly<{ credentials?: never; accountAuthorization: ExternalActionExecutionAuthorizationV1 }>;
 
@@ -121,7 +164,9 @@ async function assertRequesterCurrent(input: ReadInput): Promise<void> {
   await input.assertCurrentAuthority?.();
   if (input.sessionCustody && (!await input.sessionCustody.isCurrent()
     || input.serverId && !await isServerProfileHomeIdentity(input.sessionCustody.serverId, input.serverId))) {
-    throw rowError('project_requester_authority_unavailable');
+    // The person sees this step: the admitted Session custody these rows are read with is no longer current.
+    throw Object.assign(rowError('project_requester_authority_unavailable'), { failureCause: { phase: 'project_rows.requester_custody',
+      errorClass: 'Error', errorCode: 'project_requester_authority_unavailable', httpStatus: null } });
   }
   input.signal?.throwIfAborted();
   if (!input.authorization) return;
@@ -154,6 +199,17 @@ function canPublish(input: ReadInput): boolean {
   return !input.authorization && !input.sessionCustody
     && (input.publication === 'installed' || active?.scopeKey === scopeKey(input));
 }
+/** Installed consumers may borrow the projection owned by the Machine Account feed. */
+export async function readInstalledProjectAccountRowsSnapshot(input: ReadInput): Promise<ActiveProjectAccountRowsSnapshot | null> {
+  const snapshot = active;
+  const serverId = configuration.activeServerId;
+  if (!snapshot || input.authorization || input.sessionCustody || !input.credentials
+    || snapshot.scopeKey !== scopeKey({ ...input, serverId })) return null;
+  if (input.serverId && input.serverId !== serverId && !await isServerProfileHomeIdentity(serverId, input.serverId)) return null;
+  await assertRequesterCurrent(input);
+  return active?.scopeKey === snapshot.scopeKey ? active : null;
+}
+
 async function withSnapshotReadFailurePolicy<T>(input: ReadInput, read: () => Promise<T>): Promise<T> {
   try { return await read(); }
   catch (error) {
@@ -163,28 +219,67 @@ async function withSnapshotReadFailurePolicy<T>(input: ReadInput, read: () => Pr
     throw error;
   }
 }
-function acceptSnapshot(input: ProjectAccountRowsReadInput, snapshot: ActiveProjectAccountRowsSnapshot) {
+function acceptSnapshot(input: ReadInput & Readonly<{ selection?: ProjectAccountRowsSelection }>, snapshot: ActiveProjectAccountRowsSnapshot) {
   if (input.selection) {
-    if (canPublish(input) && active?.scopeKey === snapshot.scopeKey) publish(snapshot);
+    // An isolated ref deletion cannot be merged against an older graph. Only
+    // complete topology reads may refresh its installed projection; finite
+    // refs/organization consumers still receive their freshly admitted rows.
+    const selection = input.selection;
+    const completeTopology = !('key' in selection) && !selection.serverId
+      && selection.kinds.includes('workspace-ref') && selection.kinds.includes('relationship-graph');
+    if (completeTopology && canPublish(input) && active?.scopeKey === snapshot.scopeKey) publish(snapshot);
     return snapshot;
   }
   return canPublish(input) ? publish(snapshot) : snapshot;
 }
+async function acceptMutationSnapshot(input: ReadInput, snapshot: ActiveProjectAccountRowsSnapshot) {
+  // A retained requester Session writes with its own Account custody. Its
+  // acknowledged rows also settle an already installed projection of that
+  // same Account/Home; private reads still cannot establish that projection.
+  const installed = active;
+  if (input.sessionCustody && installed
+    && installed.scopeKey === `${configuration.activeServerId}:${resolveAccountSettingsScopeKey(input.credentials)}`
+    && await isServerProfileHomeIdentity(configuration.activeServerId, input.serverId ?? input.sessionCustody.serverId)
+    && active?.scopeKey === installed.scopeKey) {
+    publish({ ...snapshot, scopeKey: installed.scopeKey });
+    return snapshot;
+  }
+  return acceptSnapshot(input, snapshot);
+}
+function selectedProjection(snapshot: ActiveProjectAccountRowsSnapshot, selection: ProjectAccountRowsSelection) {
+  if ('key' in selection) {
+    const key = selection.key;
+    if (key.kind === 'workspace-ref') return resolveWorkspaceRefById(snapshot.workspaceRefs, key.id, key.serverId);
+    if (key.kind === 'relationship-graph') return snapshot.relationships;
+    if (key.kind === 'project-session-defaults') return snapshot.rows.find(row =>
+      buildProjectAccountRowPhysicalKeyV1(row.key) === buildProjectAccountRowPhysicalKeyV1(key));
+    const identity = buildProjectAccountRowPhysicalKeyV1(key);
+    return snapshot.organizations.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === identity);
+  }
+  // The installed owner already projects these domains. A refs-only fence must
+  // not scan unrelated organization rows merely to observe its selected refs.
+  return {
+    workspaceRefs: selection.kinds.includes('workspace-ref')
+      ? selection.serverId ? snapshot.workspaceRefs.filter(ref => ref.serverId === selection.serverId) : snapshot.workspaceRefs : undefined,
+    relationships: selection.kinds.includes('relationship-graph') ? snapshot.relationships : undefined,
+    organizations: selection.kinds.includes('project-organization')
+      ? selection.serverId ? snapshot.organizations.filter(row => row.key.serverId === selection.serverId) : snapshot.organizations : undefined,
+  };
+}
 function headers(credentials: StoredCredentials) {
   return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' };
 }
-function cryptoMaterial(credentials: StoredCredentials) {
-  const encryption = requireAccountSettingsEncryptionCredentials(credentials).encryption;
-  return encryption.type === 'legacy'
-    ? { type: 'legacy' as const, secret: encryption.secret }
-    : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-}
-async function readMode(input: ReadInput): Promise<'plain' | 'e2ee'> {
+/**
+ * `identity` (snapshot reads only) borrows the held Account observation; mutations keep the
+ * default fresh read until their seal moves under the server write fence (P03 R2).
+ */
+async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<'plain' | 'e2ee'> {
   await assertRequesterCurrent(input);
   if (input.authorization) {
     return input.authorization.requesterAccountProjection!.accountEncryptionMode;
   }
   const result = await readAccountEncryptionModeOnce({
+    credentials: input.credentials, usage,
     ...(input.credentials ? { scope: { token: input.credentials.token, serverBaseUrl: baseUrl(input), signal: input.signal } } : {}),
     request: () => axios.get(`${baseUrl(input)}/v1/account/encryption`, {
     headers: headers(input.credentials), validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
@@ -198,13 +293,13 @@ async function readMode(input: ReadInput): Promise<'plain' | 'e2ee'> {
 function openRow(key: ProjectAccountRowKeyV1, content: ProjectAccountRowContentV1, mode: 'plain' | 'e2ee', input: ReadInput): ProjectAccountRowPayloadV1 {
   if ((mode === 'plain') !== (content.t === 'plain')) throw rowError('project_account_mode_mismatch');
   const cipher = input.authorization?.requesterAccountProjection?.projectAccountRowCipher
-    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : cryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) });
+    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : resolveCliAccountScopedCryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) });
   try { return cipher.open(key, content); }
   catch { throw rowError('project_account_row_invalid'); }
 }
 function sealRow(payload: ProjectAccountRowPayloadV1, mode: 'plain' | 'e2ee', input: ReadInput): ProjectAccountRowContentV1 {
   return (input.authorization?.requesterAccountProjection?.projectAccountRowCipher
-    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : cryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) })).seal(payload);
+    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : resolveCliAccountScopedCryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) })).seal(payload);
 }
 export type OpenedProjectAccountRowMutationRequest = Readonly<{
   mutations: readonly Readonly<{
@@ -263,20 +358,36 @@ export async function mutateProjectAccountRows(input: ReadInput & Readonly<{
   if (input.snapshot && input.snapshot.scopeKey !== scopeKey(input)) throw rowError('project_requester_authority_unavailable');
   return await runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
     const result = await submitOpenedRows(input, await readMode(input));
-    if (result.status === 'updated' && input.snapshot) acceptSnapshot(input, applyAcknowledgedRows(input.snapshot, result.openedRows));
+    if (result.status === 'updated' && input.snapshot) await acceptMutationSnapshot(input, applyAcknowledgedRows(input.snapshot, result.openedRows));
     return result;
   });
 }
-async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: NonNullable<ProjectAccountRowsReadInput['selection']> = {}): Promise<ActiveProjectAccountRowsSnapshot> {
+async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListRequestV1 | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
   const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${'key' in selection ? 'read' : 'list'}`;
   const admittedHeaders = await timeWebLatencyPhase('projectRows.requestAdmission', () => requestHeaders(input, path, selection));
-  const response = await timeWebLatencyPhase('projectRows.http', () => axios.post(`${baseUrl(input)}${path}`, selection, {
-    headers: admittedHeaders, validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
-  }));
+  const send = (signal?: AbortSignal) => axios.post<unknown>(`${baseUrl(input)}${path}`, selection, {
+    headers: admittedHeaders, validateStatus: () => true, ...(signal ? { signal } : {}),
+  });
+  const response = await timeWebLatencyPhase('projectRows.http', () => 'key' in selection
+    ? send(input.signal) : readHeldSessionProjectRowList(input, selection, send));
   // The predecessor Home has no Project-row route. Keep unsupported distinct
   // from an empty census; explicit accepted Project addresses must still refuse.
   if (response.status === 404) throw rowError('project_account_rows_unsupported');
-  if (response.status !== 200) throw createHttpStatusError(response.status, 'Project rows are unavailable', 'project_account_rows_unavailable');
+  if (response.status !== 200) {
+    const isAuthRefusal = isAuthenticationStatus(response.status);
+    const routeError = response.status === 400 ? ProjectAccountRowInvalidParamsResponseV1Schema
+      : response.status === 500 ? ProjectAccountRowInternalErrorResponseV1Schema : undefined;
+    const typedCode = routeError
+      ? routeError.safeParse(response.data).data?.error
+      : readServerRefusalCode(response.data);
+    const errorCode = typedCode ?? 'project_account_rows_unavailable';
+    const authReason = isAuthRefusal && response.data && typeof response.data === 'object'
+      ? Reflect.get(response.data, 'authorizationRefusal') : undefined;
+    throw Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode), {
+      failureCause: readActionFailureCauseV1({ phase: 'project_rows.read', errorClass: 'HttpStatusError', errorCode,
+        httpStatus: response.status, nativeErrorReason: authReason }),
+    });
+  }
   let selectedRows: readonly ProjectAccountRowV1[];
   if ('key' in selection) {
     const result = ProjectAccountRowReadResponseV1Schema.parse(response.data);
@@ -294,10 +405,31 @@ async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection
     selectedRows = result.rows;
   }
   await timeWebLatencyPhase('projectRows.responseAdmission', () => assertRequesterCurrent(input));
-  const rows = selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : openRow(row.key, row.content, mode, input) }));
-  return projectSnapshotFromRows(rows, scopeKey(input));
+  return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : openRow(row.key, row.content, mode, input) }));
 }
-function projectSnapshotFromRows(rows: readonly OpenedProjectAccountRow[], scopeKey: string): ActiveProjectAccountRowsSnapshot {
+async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListRequestV1 | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<ActiveProjectAccountRowsSnapshot> {
+  return projectSnapshotFromRows(await fetchRows(input, mode, selection), scopeKey(input), mode);
+}
+async function fetchChangedSnapshot(input: ProjectAccountRowsReadInput, mode: 'plain' | 'e2ee', keys: readonly ProjectAccountRowKeyV1[]): Promise<ActiveProjectAccountRowsSnapshot> {
+  if (input.publication !== 'installed' || !canPublish(input) || input.selection) throw rowError('project_requester_authority_unavailable');
+  // Pinned services and demanded defaults are outside the daemon's Project census.
+  const uniqueKeys = [...new Map(keys.filter(key => key.kind !== 'services-organization' && key.kind !== 'project-session-defaults')
+    .map(key => [buildProjectAccountRowPhysicalKeyV1(key), key])).values()];
+  // Graph endpoints and their hints may straddle feed pages. Read their complete
+  // domain together, never an isolated graph against potentially missing refs.
+  const topologyRequired = uniqueKeys.some(key => key.kind !== 'project-organization');
+  const selections: NonNullable<ProjectAccountRowsReadInput['selection']>[] = uniqueKeys
+    .filter(key => key.kind === 'project-organization').map(key => ({ key }));
+  if (topologyRequired) selections.unshift({ kinds: ['workspace-ref', 'relationship-graph'] });
+  const batches = await Promise.all(selections.map(selection => fetchRows(input, mode, selection)));
+  await assertRequesterCurrent(input);
+  // Keep the fetched delta separate until publication merges it into the
+  // then-current admitted projection, preserving concurrent winning revisions.
+  if (active?.scopeKey !== scopeKey(input)) throw rowError('project_requester_authority_unavailable');
+  return projectSnapshotFromRows(batches.flat(), scopeKey(input), mode);
+}
+function openedProjectFactsFromRows(rows: readonly OpenedProjectAccountRow[], scopeKey: string,
+  accountMode: ActiveProjectAccountRowsSnapshot['accountMode']): ActiveProjectAccountRowsSnapshot {
   const workspaceRefs: ProjectAccountSnapshotV1['workspaceRefs'][number][] = [];
   const relationships: ProjectAccountSnapshotV1['relationships'][number][] = [];
   const organizations: ActiveProjectAccountRowsSnapshot['organizations'][number][] = [];
@@ -307,29 +439,133 @@ function projectSnapshotFromRows(rows: readonly OpenedProjectAccountRow[], scope
     const identity = buildProjectAccountRowPhysicalKeyV1(row.key);
     if (keys.has(identity)) throw rowError('project_account_row_duplicate');
     keys.add(identity);
-    if (!row.payload) {
+    const payload = row.payload;
+    if (!payload) {
       if (row.key.kind === 'relationship-graph') throw rowError('project_account_graph_deleted');
       continue;
     }
     if (row.key.kind === 'workspace-ref') {
-      const payload = assertProjectAccountRowPayloadBindingV1(row.key, row.payload);
-      if ('id' in payload.value) workspaceRefs.push(payload.value);
+      const bound = assertProjectAccountRowPayloadBindingV1(row.key, payload);
+      if ('id' in bound.value) workspaceRefs.push(bound.value);
     } else if (row.key.kind === 'relationship-graph') {
       graphRevision = row.revision;
-      if ('relationships' in row.payload.value) relationships.push(...row.payload.value.relationships);
-    } else {
-      const value = row.payload.value;
-      if (!('id' in value) && !('relationships' in value)) organizations.push({ key: row.key, revision: row.revision, value });
+      if ('relationships' in payload.value) relationships.push(...payload.value.relationships);
+    } else if (row.key.kind === 'project-organization') {
+      if (payloadHasKind(payload, 'project-organization')) organizations.push({ key: row.key, revision: row.revision, value: payload.value });
     }
   }
-  return { ...parseProjectAccountSnapshotV1({ workspaceRefs, relationships }), source: 'network', organizations, rows, graphRevision,
+  return { workspaceRefs, relationships, source: 'network', accountMode, organizations, rows, graphRevision,
     loadedAtMs: Date.now(), scopeKey };
 }
-function applyAcknowledgedRows(snapshot: ActiveProjectAccountRowsSnapshot, rows: readonly OpenedProjectAccountRow[]): ActiveProjectAccountRowsSnapshot {
-  const accepted = new Map(snapshot.rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row]));
-  for (const row of rows) accepted.set(buildProjectAccountRowPhysicalKeyV1(row.key), row);
-  return projectSnapshotFromRows([...accepted.values()], snapshot.scopeKey);
+function projectSnapshotFromRows(rows: readonly OpenedProjectAccountRow[], scopeKey: string,
+  accountMode: ActiveProjectAccountRowsSnapshot['accountMode'], previous?: ActiveProjectAccountRowsSnapshot): ActiveProjectAccountRowsSnapshot {
+  const snapshot = openedProjectFactsFromRows(rows, scopeKey, accountMode);
+  return previous ? mergeProjectSnapshots(previous, snapshot)
+    : { ...snapshot, ...parseProjectAccountSnapshotV1(snapshot) };
 }
+function applyAcknowledgedRows(snapshot: ActiveProjectAccountRowsSnapshot, rows: readonly OpenedProjectAccountRow[]): ActiveProjectAccountRowsSnapshot {
+  return projectSnapshotFromRows(rows, snapshot.scopeKey, snapshot.accountMode, snapshot);
+}
+/**
+ * Private Session reads held per Account and Home while a live Session owner receives the Account
+ * wakes that announce project-row changes (`holdSessionProjectAccountRows`). The owner drops them
+ * on a wake naming a project row (or a coarse wake) and on disconnect; with no owner every read goes
+ * to the Home as before. Held reads never publish into the daemon's Active Account projection.
+ */
+type PendingProjectRowList = {
+  controller: AbortController;
+  response: Promise<AxiosResponse<unknown>>;
+  consumers: number;
+};
+type HeldSessionProjectRows = {
+  owners: number;
+  generation: number;
+  reads: Map<string, ActiveProjectAccountRowsSnapshot>;
+  pendingLists: Map<string, PendingProjectRowList>;
+};
+const heldSessionProjectRows = new Map<string, HeldSessionProjectRows>();
+const heldSessionScopeKey = (custody: Readonly<{ serverHttpBaseUrl: string; accountId: string }>) =>
+  JSON.stringify([normalizeServerHttpBaseUrl(custody.serverHttpBaseUrl), custody.accountId]);
+const heldSelectionKey = (serverId: string, selection: unknown) => JSON.stringify([serverId, selection]);
+
+function invalidateHeldSessionProjectRows(held: HeldSessionProjectRows): void {
+  held.generation++;
+  held.reads.clear();
+  held.pendingLists.clear();
+}
+
+/** Share the wire result. Each Session still admits the request and opens the rows under its own custody. */
+async function readHeldSessionProjectRowList(input: ReadInput, selection: ProjectAccountRowListRequestV1,
+  send: (signal?: AbortSignal) => Promise<AxiosResponse<unknown>>): Promise<AxiosResponse<unknown>> {
+  const held = input.sessionCustody && heldSessionProjectRows.get(heldSessionScopeKey(input.sessionCustody));
+  if (!held || !input.credentials) return send(input.signal);
+
+  input.signal?.throwIfAborted();
+  const key = JSON.stringify([input.credentials.token, input.serverId, selection]);
+  let pending = held.pendingLists.get(key);
+  if (!pending) {
+    const controller = new AbortController();
+    // One stalled Home reply must release all callers within the Session HTTP budget.
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs)]);
+    pending = { controller, response: send(signal), consumers: 0 };
+    held.pendingLists.set(key, pending);
+  }
+  pending.consumers++;
+  try {
+    return await raceWithAbort(pending.response, input.signal);
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    throw error;
+  } finally {
+    if (--pending.consumers === 0) {
+      if (held.pendingLists.get(key) === pending) held.pendingLists.delete(key);
+      pending.controller.abort();
+    }
+  }
+}
+
+export type SessionProjectAccountRowsHold = Readonly<{ invalidate(): void; release(): void }>;
+export function holdSessionProjectAccountRows(custody: Readonly<{ serverHttpBaseUrl: string; accountId: string }>): SessionProjectAccountRowsHold {
+  const key = heldSessionScopeKey(custody);
+  const held = heldSessionProjectRows.get(key)
+    ?? { owners: 0, generation: 0, reads: new Map(), pendingLists: new Map() };
+  heldSessionProjectRows.set(key, held);
+  held.owners++;
+  let released = false;
+  const invalidate = () => invalidateHeldSessionProjectRows(held);
+  return {
+    invalidate,
+    release() {
+      if (released) return;
+      released = true;
+      invalidate();
+      if (--held.owners === 0 && heldSessionProjectRows.get(key) === held) heldSessionProjectRows.delete(key);
+    },
+  };
+}
+
+/** An Account wake that may change project rows: it names a project row, or it names nothing. */
+export function isProjectAccountRowsAccountWake(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || (body as { t?: unknown }).t !== 'account-change') return false;
+  const entityIds = (body as { entityIds?: unknown }).entityIds;
+  return !Array.isArray(entityIds)
+    || entityIds.some(entityId => typeof entityId === 'string' && entityId.startsWith(PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1));
+}
+
+function heldSessionReadSlot(input: ReadInput, serverId: string, selection: unknown) {
+  const held = input.sessionCustody ? heldSessionProjectRows.get(heldSessionScopeKey(input.sessionCustody)) : undefined;
+  if (!held) return null;
+  const key = heldSelectionKey(serverId, selection);
+  const generation = held.generation;
+  return {
+    read: () => held.reads.get(key) ?? null,
+    isGenerationCurrent: () => held.generation === generation,
+    store(snapshot: ActiveProjectAccountRowsSnapshot) { if (held.generation === generation) held.reads.set(key, snapshot); },
+    invalidate() { invalidateHeldSessionProjectRows(held); },
+    current: (snapshot: ActiveProjectAccountRowsSnapshot) => held.reads.get(key) === snapshot,
+  };
+}
+
 export type ProjectAccountRowsObservation = Readonly<{
   snapshot: ActiveProjectAccountRowsSnapshot;
   isCurrent(): Promise<boolean>;
@@ -337,17 +573,42 @@ export type ProjectAccountRowsObservation = Readonly<{
 
 export async function readProjectAccountRowsObservation(input: ProjectAccountRowsReadInput): Promise<ProjectAccountRowsObservation> {
   const bound = { ...input, serverId: input.serverId ?? input.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId };
+  if (bound.selection ? !('key' in bound.selection) && !bound.selection.kinds
+    : bound.publication !== 'installed' || !canPublish(bound)) throw rowError('project_account_rows_selection_required');
   const trace = <T>(stage: string, operation: () => T | Promise<T>) => runTracedExternalActionStage(
     bound.authorization?.binding.actionId ?? '', bound.authorization?.binding.requestId, stage, operation);
-  return await runWithServerHttpBaseUrl(baseUrl(bound), () => withSnapshotReadFailurePolicy(bound, async () => {
+  const installedBeforeRead = bound.selection && canPublish(bound) && active?.scopeKey === scopeKey(bound)
+    ? { value: selectedProjection(active, bound.selection) } : null;
+  const heldSlot = bound.selection ? heldSessionReadSlot(bound, bound.serverId, bound.selection) : null;
+  const heldSnapshot = heldSlot?.read();
+  if (heldSlot && heldSnapshot) {
+    await assertRequesterCurrent(bound);
+    return { snapshot: heldSnapshot, isCurrent: async () => {
+      try { await assertRequesterCurrent(bound); }
+      catch { return false; }
+      return heldSlot.current(heldSnapshot);
+    } };
+  }
+  const observation = await runWithServerHttpBaseUrl(baseUrl(bound), () => withSnapshotReadFailurePolicy(bound, async () => {
       input.signal?.throwIfAborted();
-      const mode = await timeWebLatencyPhase('projectRows.mode', () => trace('project_rows.mode', () => readMode(bound)));
-      const snapshot = await trace('project_rows.fetch', () => fetchSnapshot(bound, mode, bound.selection));
+      const mode = await timeWebLatencyPhase('projectRows.mode', () => trace('project_rows.mode', () => readMode(bound, 'identity')));
+      // Only a complete installed baseline can consume incremental hints.
+      // Connect/reconnect, withdrawn state and a changed Account still recover.
+      if (bound.changedKeys && (bound.publication !== 'installed' || !canPublish(bound) || bound.selection)) {
+        throw rowError('project_requester_authority_unavailable');
+      }
+      const changedKeys = active?.scopeKey === scopeKey(bound) ? bound.changedKeys : undefined;
+      const snapshot = await trace('project_rows.fetch', () => changedKeys === undefined
+        ? fetchSnapshot(bound, mode, bound.selection ?? {}) : fetchChangedSnapshot(bound, mode, changedKeys));
       // Source-backed Projects take their current context from shared attachments;
       // the personal organization remains stored but is not their context layer.
       if (bound.credentials && !bound.selection && canPublish(bound)) {
+        const workspaceRefs = changedKeys?.every(key => key.kind === 'project-organization')
+          ? active?.workspaceRefs ?? snapshot.workspaceRefs : snapshot.workspaceRefs;
+        // Incremental snapshots contain only fetched organizations; recovery
+        // snapshots contain the complete organization domain.
         for (const organization of snapshot.organizations) {
-          if (snapshot.workspaceRefs.some(ref => ref.serverId === organization.key.serverId
+          if (workspaceRefs.some(ref => ref.serverId === organization.key.serverId
             && ref.projectKey === organization.key.projectKey && ref.source)) continue;
           await migrateProjectPromptStackSkillRules({ credentials: bound.credentials, serverId: organization.key.serverId,
             projectKey: organization.key.projectKey, entries: organization.value.promptStack ?? [],
@@ -355,18 +616,40 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
         }
       }
       input.signal?.throwIfAborted();
+      if (changedKeys !== undefined) {
+        await assertRequesterCurrent(bound);
+        if (active?.scopeKey !== scopeKey(bound)) throw rowError('project_requester_authority_unavailable');
+      }
+      // Never hand a raw consumer an older response after its admitted facts
+      // changed in flight. Check before our own complete-topology publication;
+      // an unrelated organization update does not retire a refs observation.
+      if (installedBeforeRead && bound.selection && (!active || active.scopeKey !== snapshot.scopeKey
+        || !isDeepStrictEqual(selectedProjection(active, bound.selection), installedBeforeRead.value))) return null;
       const published = !bound.selection && canPublish(bound);
       const accepted = acceptSnapshot(bound, snapshot);
+      // Follow the consumed rows, not unrelated organization changes. A finite
+      // read never establishes a scope, but keeps its installed-currentness
+      // fence when the same Account already has an admitted projection.
+      const installedSelection = bound.selection && canPublish(bound) && active?.scopeKey === accepted.scopeKey
+        ? { value: selectedProjection(active, bound.selection) } : null;
       return { snapshot: accepted, isCurrent: async () => {
         try { await assertRequesterCurrent(bound); }
         catch { return false; }
-        // Private reads belong to the captured invocation, not the installed
-        // Account projection. Only published reads follow its topology changes.
+        if (installedSelection && bound.selection) return active !== null && active.scopeKey === accepted.scopeKey
+          && isDeepStrictEqual(selectedProjection(active, bound.selection), installedSelection.value);
+        // A private read without an installed baseline belongs only to its
+        // captured invocation. Complete published reads follow topology changes.
         return !published || active !== null && active.scopeKey === accepted.scopeKey
           && isDeepStrictEqual(active.workspaceRefs, accepted.workspaceRefs)
           && isDeepStrictEqual(active.relationships, accepted.relationships);
       } };
   }));
+  // Retirement is not an authentication/content failure: preserve any newer
+  // admitted projection instead of withdrawing it through the failure policy.
+  if (!observation || heldSlot && !heldSlot.isGenerationCurrent()) throw rowError('project_account_rows_changed');
+  heldSlot?.store(observation.snapshot);
+  return heldSlot ? { snapshot: observation.snapshot,
+    isCurrent: async () => await observation.isCurrent() && heldSlot.current(observation.snapshot) } : observation;
 }
 
 export async function readProjectAccountRows(input: ProjectAccountRowsReadInput): Promise<ActiveProjectAccountRowsSnapshot> {
@@ -387,7 +670,7 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
       const store = createCliPromptLibraryStore(input);
       const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
       const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-      const catalog = await store.readPromptLibraryCatalog();
+      const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false, demandKey: 'skill-rules' });
       const rules = readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules' });
       if (rules.status !== 'ready' || rules.record.key !== 'skill-rules') return { status: 'unavailable' };
       const layer = { kind: 'project' as const, projectKey: input.projectKey };
@@ -402,9 +685,10 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
         expectedRevision: rules.revision });
       if (result.status !== 'updated') return { status: 'unavailable' };
       if (input.operationContext) {
-        const catalog = await store.readPromptLibraryCatalog();
+        const launchRead = input.operationContext.captureLaunchCatalogRead?.('skillRules');
+        const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
         const snapshot = input.operationContext.readSnapshot();
-        if (!snapshot || !await input.operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog })) {
+        if (!snapshot || !await input.operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead })) {
           return { status: 'unavailable' };
         }
       } else {
@@ -416,14 +700,67 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
   });
 }
 
+/** Defaults are opened only on demand; this exact read never establishes a Project census. */
+export async function readProjectSessionDefaults(input: ReadInput & Readonly<{
+  serverId: string; projectKey: string;
+}>): Promise<Readonly<{ revision: number; defaults: ProjectSessionDefaultsV1 | null }> | null> {
+  return runWithServerHttpBaseUrl(baseUrl(input), async () => {
+    const key = { kind: 'project-session-defaults' as const, serverId: input.serverId, projectKey: input.projectKey };
+    const [row] = await fetchRows(input, await readMode(input), { key });
+    if (!row) return null;
+    if (!row.payload) return { revision: row.revision, defaults: null };
+    if (!payloadHasKind(row.payload, 'project-session-defaults')) throw rowError('project_account_row_invalid');
+    return { revision: row.revision, defaults: row.payload.value };
+  });
+}
+
+/** The editor supplies its observed revision, so a changed pick needs no pre-read. */
+export async function mutateProjectSessionDefaults(input: ReadInput & Readonly<{
+  serverId: string; projectKey: string; expectedRevision: number | 'absent'; defaults: ProjectSessionDefaultsV1 | null;
+}>): Promise<Readonly<{ status: 'updated'; revision: number; value: ProjectSessionDefaultsV1 | null }>
+  | Readonly<{ status: 'conflict'; revision: number }>> {
+  return runWithServerHttpBaseUrl(baseUrl(input), async () => {
+    const key = { kind: 'project-session-defaults' as const, serverId: input.serverId, projectKey: input.projectKey };
+    const result = await submitOpenedRows({ ...input, request: {
+      mutations: [{ key, expectedRevision: input.expectedRevision, payload: input.defaults === null ? null : { key, value: input.defaults } }],
+      expectedRefs: [], topologyChange: false,
+    } }, await readMode(input));
+    if (result.status === 'conflict') return { status: 'conflict', revision: result.revision };
+    if (result.status !== 'updated') throw rowError(`project_account_rows_${result.status}`);
+    const acknowledged = result.openedRows[0];
+    if (!acknowledged) throw rowError('project_account_row_acknowledgement_invalid');
+    if (!acknowledged.payload) return { status: 'updated', revision: acknowledged.revision, value: null };
+    if (!payloadHasKind(acknowledged.payload, 'project-session-defaults')) throw rowError('project_account_row_invalid');
+    return { status: 'updated', revision: acknowledged.revision, value: acknowledged.payload.value };
+  });
+}
+
 export async function mutateProjectAccountOrganization(input: ReadInput & Readonly<{
   serverId: string;
   projectKey: string;
+  /** The installed projection admitted for this invocation can settle a pure no-op. */
+  installedSnapshot?: ActiveProjectAccountRowsSnapshot;
+}> & Readonly<{
+  /** Pure edits may inspect a held row; an async content producer needs an explicit CAS basis. */
   expectedRevision?: number | 'absent';
-  mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1;
+  mutate(value: ProjectAccountOrganizationV1, mode: ActiveProjectAccountRowsSnapshot['accountMode']): ProjectAccountOrganizationV1;
+} | {
+  expectedRevision: number | 'absent';
+  mutate(value: ProjectAccountOrganizationV1, mode: ActiveProjectAccountRowsSnapshot['accountMode']): ProjectAccountOrganizationV1 | Promise<ProjectAccountOrganizationV1>;
 }>): Promise<Readonly<{ status: 'updated'; key: Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>; revision: number; value: ProjectAccountOrganizationV1 }> | Readonly<{ status: 'conflict'; revision: number }>> {
   return await runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
     const key = { kind: 'project-organization' as const, serverId: input.serverId, projectKey: input.projectKey };
+    const heldSlot = input.expectedRevision === undefined ? heldSessionReadSlot(input, input.serverId, { key }) : null;
+    const observedSnapshot = input.expectedRevision === undefined ? input.installedSnapshot ?? heldSlot?.read() : null;
+    if (observedSnapshot) {
+      // An admitted row this mutation would leave intact needs no fresh read or write.
+      const heldIdentity = buildProjectAccountRowPhysicalKeyV1(key);
+      const observedRow = observedSnapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === heldIdentity);
+      if (observedRow && isDeepStrictEqual(await input.mutate(observedRow.value, observedSnapshot.accountMode), observedRow.value)) {
+        await assertRequesterCurrent(input);
+        return { status: 'updated', key, revision: observedRow.revision, value: observedRow.value };
+      }
+    }
     const { mode, snapshot } = await withSnapshotReadFailurePolicy(input, async () => {
       const mode = await readMode(input);
       return { mode, snapshot: await fetchSnapshot(input, mode, { key }) };
@@ -432,11 +769,14 @@ export async function mutateProjectAccountOrganization(input: ReadInput & Readon
     const row = snapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity);
     const observedRevision = snapshot.rows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity)?.revision ?? 'absent';
     if (input.expectedRevision !== undefined && input.expectedRevision !== observedRevision) return { status: 'conflict', revision: observedRevision === 'absent' ? -1 : observedRevision };
-    const value = input.mutate(row?.value ?? {});
+    const value = await input.mutate(row?.value ?? {}, mode);
     if (row && isDeepStrictEqual(value, row.value)) {
       if (active?.scopeKey === snapshot.scopeKey) acceptSnapshot(input, snapshot);
+      heldSlot?.store(snapshot);
       return { status: 'updated', key, revision: row.revision, value: row.value };
     }
+    // This write changes project rows; held reads of this Account are retired before it lands.
+    heldSlot?.invalidate();
     const result = await submitOpenedRows({ ...input, request: {
       mutations: [{ key, expectedRevision: observedRevision, payload: { key, value } }],
       expectedRefs: [], topologyChange: false,
@@ -446,31 +786,43 @@ export async function mutateProjectAccountOrganization(input: ReadInput & Readon
     const acknowledged = result.openedRows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity);
     if (!acknowledged?.payload) throw rowError('project_account_row_acknowledgement_invalid');
     const payload = acknowledged.payload;
-    if ('id' in payload.value || 'relationships' in payload.value) throw rowError('project_account_row_invalid');
-    if (active?.scopeKey === snapshot.scopeKey) acceptSnapshot(input, applyAcknowledgedRows(snapshot, result.openedRows));
+    if (!payloadHasKind(payload, 'project-organization')) throw rowError('project_account_row_invalid');
+    await acceptMutationSnapshot(input, applyAcknowledgedRows(snapshot, result.openedRows));
     return { status: 'updated', key, revision: acknowledged.revision, value: payload.value };
   });
 }
 
-export type ProjectAccountSnapshotMutationResult =
-  | Readonly<{ status: 'applied' | 'unchanged'; version: number; snapshot: ProjectAccountSnapshotV1 }>
+export type ProjectAccountSnapshotMutationOptions = Readonly<{
+  /** Best-effort Project listing piggybacked onto the same `/mutate` batch when opening a Project. */
+  ensureProjectListed?: (snapshot: ProjectAccountSnapshotV1) => Readonly<{ serverId: string; projectKey: string }> | null | undefined;
+}>;
+export type ProjectAccountSnapshotMutationResult<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> =
+  | Readonly<{ status: 'applied' | 'unchanged'; version: number; snapshot: T; projectListed?: boolean }>
   | Readonly<{ status: 'conflict' | 'cancelled' | 'unavailable' }>
   | Readonly<{ status: 'outcomeUnknown'; lastKnownVersion: number }>;
-export type ProjectAccountSnapshotMutation = (mutate: (snapshot: ProjectAccountSnapshotV1) => ProjectAccountSnapshotV1 | Promise<ProjectAccountSnapshotV1>, signal?: AbortSignal) => Promise<ProjectAccountSnapshotMutationResult>;
+export type ProjectAccountSnapshotMutation<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> = (
+  mutate: (snapshot: ProjectAccountSnapshotV1) => ProjectAccountSnapshotV1 | Promise<ProjectAccountSnapshotV1>,
+  signal?: AbortSignal,
+  options?: ProjectAccountSnapshotMutationOptions,
+) => Promise<ProjectAccountSnapshotMutationResult<T>>;
 
 /** The existing semantic owner re-admits on each fresh graph/ref census; the server commits its complete CAS atomically. */
-export function createProjectAccountSnapshotMutation(authority: StoredCredentials | ReadInput): ProjectAccountSnapshotMutation {
-  return async (mutate, signal) => runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
+export function createProjectAccountSnapshotMutation(authority: StoredCredentials | ReadInput): ProjectAccountSnapshotMutation<ActiveProjectAccountRowsSnapshot> {
+  return async (mutate, signal, options) => runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
     const input: ReadInput = { ...('token' in authority ? { credentials: authority } : authority),
       serverId: 'token' in authority ? configuration.activeServerId : authority.serverId
         ?? authority.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId,
       ...(signal ? { signal } : {}) };
     signal?.throwIfAborted();
     const mode = await readMode(input);
-    const before = await fetchSnapshot(input, mode);
-    const base = parseProjectAccountSnapshotV1(before);
-    const next = parseProjectAccountSnapshotV1(await mutate(base));
-    assertProjectAccountSnapshotTransition(base, next);
+    const kinds: ProjectAccountRowListRequestV1['kinds'] = options?.ensureProjectListed
+      ? ['workspace-ref', 'relationship-graph', 'project-organization'] : ['workspace-ref', 'relationship-graph'];
+    const opened = openedProjectFactsFromRows(await fetchRows(input, mode, { kinds }), scopeKey(input), mode);
+    const base = parseIndexedProjectAccountSnapshotV1(opened);
+    const before = { ...opened, ...base.snapshot };
+    const proposal = parseIndexedProjectAccountSnapshotV1(await mutate(base.snapshot));
+    const { snapshot: next } = proposal;
+    assertIndexedProjectAccountSnapshotTransition(base, proposal);
     const byKey = new Map(before.rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row]));
     const mutations: OpenedProjectAccountRowMutationRequest['mutations'][number][] = [];
     const visited = new Set<string>();
@@ -480,10 +832,12 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
       const identity = buildProjectAccountRowPhysicalKeyV1(key);
       if (visited.has(identity)) continue;
       visited.add(identity);
-      const prior = resolveWorkspaceRefById(before.workspaceRefs, ref.id, ref.serverId) ?? undefined;
-      const value = resolveWorkspaceRefById(next.workspaceRefs, ref.id, ref.serverId) ?? undefined;
+      const previousResolution = base.resolveRef(key);
+      const nextResolution = proposal.resolveRef(key);
+      const prior = previousResolution.kind === 'resolved' ? previousResolution.ref : undefined;
+      const value = nextResolution.kind === 'resolved' ? nextResolution.ref : undefined;
       if (isDeepStrictEqual(prior, value)) continue;
-      if (!prior || !value || prior.machineId !== value.machineId || prior.rootPath !== value.rootPath) topologyChange = true;
+      if (!prior || !value || !isDeepStrictEqual(workspaceAddressFromRefV2(prior), workspaceAddressFromRefV2(value))) topologyChange = true;
       mutations.push({ key, expectedRevision: byKey.get(identity)?.revision ?? 'absent', payload: value ? { key, value } : null });
     }
     // Narrow mitigation while retained Home/Artifact repair is owed: a known
@@ -492,9 +846,11 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
     const homeId = input.serverId ? await resolveServerProfileHomeIdentityId(input.serverId) : null;
     if (homeId && homeId !== input.serverId) {
       const retained = before.workspaceRefs.filter(ref => ref.serverId === input.serverId).map(ref => ({ ...ref, serverId: homeId }));
+      const resolveRetainedRef = createWorkspaceRefResolverV1(retained);
       for (const ref of next.workspaceRefs) {
-        if (ref.serverId !== homeId || resolveWorkspaceRefById(before.workspaceRefs, ref.id, homeId)) continue;
-        const resolution = resolveWorkspaceRefV1(retained, { serverId: homeId, machineId: ref.machineId, rootPath: ref.rootPath });
+        if (ref.serverId !== homeId || base.resolveRef({ serverId: homeId, id: ref.id }).kind === 'resolved') continue;
+        const { workspaceId: _id, ...locator } = workspaceAddressFromRefV2(ref);
+        const resolution = resolveRetainedRef(locator);
         if (resolution.kind !== 'missing') throw rowError('project_home_reconciliation_required');
       }
     }
@@ -502,40 +858,83 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
       const key = { kind: 'relationship-graph' as const };
       mutations.push({ key, expectedRevision: before.graphRevision, payload: { key, value: { relationships: [...next.relationships] } } });
     }
+    const listing = options?.ensureProjectListed?.(next) ?? null;
+    let orgMutation: OpenedProjectAccountRowMutationRequest['mutations'][number] | undefined;
+    let alreadyListed = false;
+    if (listing) {
+      const orgKey = { kind: 'project-organization' as const, serverId: listing.serverId, projectKey: listing.projectKey };
+      const orgIdentity = buildProjectAccountRowPhysicalKeyV1(orgKey);
+      const existingOrg = before.organizations.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === orgIdentity);
+      if (existingOrg?.value.hidden === false) {
+        alreadyListed = true;
+      } else {
+        orgMutation = { key: orgKey, expectedRevision: byKey.get(orgIdentity)?.revision ?? 'absent',
+          payload: { key: orgKey, value: { ...(existingOrg?.value ?? {}), hidden: false } } };
+      }
+    }
     const version = before.graphRevision === 'absent' ? -1 : before.graphRevision;
     if (mutations.length === 0) {
+      if (orgMutation) {
+        let orgResult: OpenedProjectAccountRowMutationResponse | undefined;
+        try {
+          orgResult = await submitOpenedRows({ ...input, request: { mutations: [orgMutation], topologyChange: false, expectedRefs: [] } }, mode);
+        } catch {
+          signal?.throwIfAborted();
+        }
+        if (orgResult?.status === 'updated') {
+          const accepted = await acceptMutationSnapshot(input, applyAcknowledgedRows(before, orgResult.openedRows));
+          return { status: 'unchanged', version: accepted.graphRevision === 'absent' ? -1 : accepted.graphRevision, snapshot: accepted, projectListed: true };
+        }
+        await assertRequesterCurrent(input);
+        const accepted = acceptSnapshot(input, before);
+        return { status: 'unchanged', version: accepted.graphRevision === 'absent' ? -1 : accepted.graphRevision, snapshot: accepted, projectListed: false };
+      }
       await assertRequesterCurrent(input);
       const accepted = acceptSnapshot(input, before);
-      return { status: 'unchanged', version: accepted.graphRevision === 'absent' ? -1 : accepted.graphRevision, snapshot: accepted };
+      return { status: 'unchanged', version: accepted.graphRevision === 'absent' ? -1 : accepted.graphRevision, snapshot: accepted,
+        ...(listing ? { projectListed: alreadyListed } : {}) };
     }
     const reached = new Map<string, Extract<ProjectAccountRowKeyV1, { kind: 'workspace-ref' }>>();
-    const previousRelationships = new Map(base.relationships.map(relationship => [relationship.relationshipId, relationship]));
+    const previousRelationships = new Map(before.relationships.map(relationship => [relationship.relationshipId, relationship]));
     const nextRelationships = new Map(next.relationships.map(relationship => [relationship.relationshipId, relationship]));
     const mutatedKeys = new Set(mutations.map(mutation => buildProjectAccountRowPhysicalKeyV1(mutation.key)));
-    for (const relationship of [...base.relationships, ...next.relationships]) {
+    for (const relationship of [...before.relationships, ...next.relationships]) {
       if (isDeepStrictEqual(previousRelationships.get(relationship.relationshipId), nextRelationships.get(relationship.relationshipId))) continue;
       for (const id of [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId]) {
-        const ref = resolveWorkspaceRefById(base.workspaceRefs, id) ?? resolveWorkspaceRefById(next.workspaceRefs, id);
-        if (!ref) throw rowError('project_account_relationship_ref_invalid');
-        const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+        const previous = base.resolveRef({ id });
+        const resolved = previous.kind === 'resolved' ? previous : proposal.resolveRef({ id });
+        if (resolved.kind !== 'resolved') throw rowError('project_account_relationship_ref_invalid');
+        const key = { kind: 'workspace-ref' as const, serverId: resolved.ref.serverId, id: resolved.ref.id };
         const identity = buildProjectAccountRowPhysicalKeyV1(key);
         // Touched ref mutations carry their own CAS; only separately reached endpoints need an assertion.
         if (!mutatedKeys.has(identity)) reached.set(identity, key);
       }
     }
-    const request: OpenedProjectAccountRowMutationRequest = { mutations, topologyChange,
+    const baseRequest: OpenedProjectAccountRowMutationRequest = { mutations, topologyChange,
       expectedRefs: [...reached.entries()].map(([identity, key]) => ({ key, expectedRevision: byKey.get(identity)?.revision ?? 'absent' })),
     };
-    let result: OpenedProjectAccountRowMutationResponse;
-    try {
-      result = await submitOpenedRows({ ...input, request }, mode);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'project_account_row_outcome_unknown') return { status: 'outcomeUnknown', lastKnownVersion: version };
-      throw error;
+    let orgIncluded = orgMutation !== undefined;
+    const submit = async (request: OpenedProjectAccountRowMutationRequest) => {
+      try {
+        return await submitOpenedRows({ ...input, request }, mode);
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'project_account_row_outcome_unknown') return null;
+        throw error;
+      }
+    };
+    let result = await submit(orgMutation ? { ...baseRequest, mutations: [...mutations, orgMutation] } : baseRequest);
+    if (result === null) return { status: 'outcomeUnknown', lastKnownVersion: version };
+    // Best-effort org listing must never fail workspace-ref acceptance on org row contention.
+    if (result.status === 'conflict' && orgIncluded && orgMutation
+      && buildProjectAccountRowPhysicalKeyV1(result.key) === buildProjectAccountRowPhysicalKeyV1(orgMutation.key)) {
+      orgIncluded = false;
+      result = await submit(baseRequest);
+      if (result === null) return { status: 'outcomeUnknown', lastKnownVersion: version };
     }
     if (result.status === 'conflict') return { status: 'conflict' };
     if (result.status !== 'updated') throw rowError(`project_account_rows_${result.status}`);
-    const accepted = acceptSnapshot(input, applyAcknowledgedRows(before, result.openedRows));
-    return { status: 'applied', version: accepted.graphRevision === 'absent' ? -1 : accepted.graphRevision, snapshot: accepted };
+    const accepted = await acceptMutationSnapshot(input, applyAcknowledgedRows(before, result.openedRows));
+    return { status: 'applied', version: accepted.graphRevision === 'absent' ? -1 : accepted.graphRevision, snapshot: accepted,
+      ...(listing ? { projectListed: alreadyListed || orgIncluded } : {}) };
   });
 }

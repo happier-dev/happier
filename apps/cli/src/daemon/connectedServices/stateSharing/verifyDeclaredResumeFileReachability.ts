@@ -1,5 +1,5 @@
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type {
   AgentConnectedAccountResumeFileCandidateV1,
@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
+import type { VerifyResumeReachableResult } from '../verifyResumeReachableTypes';
 import { isSafeConnectedServiceStateSharingEntry } from './connectedServiceStateSharingManifest';
 
 const RESUME_SESSION_FILE_NOT_FOUND_REASON = 'resume_session_file_not_found';
@@ -20,46 +21,53 @@ type VerifyResumeReachable = (
   input: AgentConnectedAccountResumeReachabilityInputV1,
 ) => Promise<AgentConnectedAccountResumeReachabilityResultV1>;
 
-export type VerifyDeclaredResumeFileReachabilityResult =
-  | Readonly<{ ok: true; resolvedPath: string }>
-  | Readonly<{ ok: false; reason: string }>;
+export type VerifyDeclaredResumeFileReachabilityResult = Exclude<VerifyResumeReachableResult, { proof: 'native_session' }>;
 
 function isWithinRoot(root: string, candidate: string): boolean {
   const pathFromRoot = relative(root, candidate);
   return pathFromRoot === '' || (!pathFromRoot.startsWith('..') && !isAbsolute(pathFromRoot));
 }
 
-async function readCandidate(path: string, stateEntryPath: string): Promise<AgentConnectedAccountResumeFileCandidateV1> {
+async function realpathIfPresent(path: string): Promise<string | null> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function readCandidate(path: string, root: string, stateEntryPath: string, includeNativeSessionId: boolean): Promise<AgentConnectedAccountResumeFileCandidateV1> {
   const fileName = basename(path);
   return Object.freeze({
     fileName,
     stateEntryPath,
-    nativeSessionId:
-      await readSessionIdFromFileHead(path)
-      ?? parseSessionIdFromFileName(fileName),
+    relativePath: relative(root, path).split(sep).join('/'),
+    nativeSessionId: includeNativeSessionId
+      ? await readSessionIdFromFileHead(path, { throwOnReadError: true }) ?? parseSessionIdFromFileName(fileName)
+      : null,
   });
 }
 
 async function findDeclaredCandidateInRoot(input: Readonly<{
   root: string;
   stateEntryPath: string;
+  includeNativeSessionId: boolean;
   matchesCandidate(candidate: AgentConnectedAccountResumeFileCandidateV1): boolean;
 }>): Promise<string | null> {
   const walk = async (directory: string): Promise<string | null> => {
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => null);
-    if (!entries) return null;
+    const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
+      if (!entry.isDirectory() && !entry.isFile()) continue;
       const joinedPath = join(directory, entry.name);
-      const canonicalPath = await realpath(joinedPath).catch(() => null);
-      if (!canonicalPath || !isWithinRoot(input.root, canonicalPath)) continue;
+      const canonicalPath = await realpath(joinedPath);
+      if (!isWithinRoot(input.root, canonicalPath)) continue;
       if (entry.isDirectory()) {
         const nested = await walk(canonicalPath);
         if (nested) return nested;
         continue;
       }
-      if (!entry.isFile()) continue;
-      const candidate = await readCandidate(canonicalPath, input.stateEntryPath);
+      const candidate = await readCandidate(canonicalPath, input.root, input.stateEntryPath, input.includeNativeSessionId);
       if (input.matchesCandidate(candidate)) {
         return canonicalPath;
       }
@@ -72,31 +80,49 @@ async function findDeclaredCandidateInRoot(input: Readonly<{
 /**
  * Resolves resume evidence beneath the Agent's already-declared state-sharing
  * entries. The host owns roots, traversal, file reads, and the resolved path;
- * the Agent receives only bounded filename/session-id facts for correlation.
+ * the Agent receives only relative-layout/filename/session-id facts for correlation.
  */
-export async function verifyDeclaredResumeFileReachability(input: Readonly<{
+type DeclaredResumeReachabilityInput = Readonly<{
   targetMaterializedRoot: string;
-  stateSharingDescriptor: ConnectedServiceStateSharingDescriptor;
+  stateSharingDescriptor?: ConnectedServiceStateSharingDescriptor;
   vendorResumeId: string | null;
   candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: AgentConnectedAccountResumeReachabilityInputV1['runtimeDescriptorV1'];
   verifyResumeReachable: VerifyResumeReachable;
+  nativeInspection?: AgentConnectedAccountResumeReachabilityInputV1['nativeInspection'];
+}>;
+
+/** File adoption retains its exact path proof and never supplies a native inspector. */
+export async function verifyDeclaredResumeFileReachability(input: Omit<DeclaredResumeReachabilityInput, 'nativeInspection'> & Readonly<{
+  stateSharingDescriptor: ConnectedServiceStateSharingDescriptor;
 }>): Promise<VerifyDeclaredResumeFileReachabilityResult> {
+  const result = await verifyDeclaredResumeReachability({ ...input, nativeInspection: undefined });
+  return result.ok && result.proof === 'native_session'
+    ? { ok: false, reason: RESUME_SESSION_FILE_NOT_FOUND_REASON }
+    : result;
+}
+
+/** Invoke native correlation once, with file custody remaining at this owner. */
+export async function verifyDeclaredResumeReachability(input: DeclaredResumeReachabilityInput): Promise<VerifyResumeReachableResult> {
   const targetMaterializedRoot = input.targetMaterializedRoot.trim();
-  if (!targetMaterializedRoot || !isAbsolute(targetMaterializedRoot)) {
+  const validRoot = targetMaterializedRoot.length > 0 && isAbsolute(targetMaterializedRoot);
+  if (!validRoot && !input.nativeInspection) {
     return { ok: false, reason: RESUME_SESSION_FILE_NOT_FOUND_REASON };
   }
+  const stateEntries = validRoot ? input.stateSharingDescriptor?.state.entries ?? [] : [];
   let matchedPath: string | null = null;
+  const requiredPaths = new Set<string>();
   const sessionFiles = Object.freeze({
     verifyDeclaredPaths: async (request: Parameters<
       AgentConnectedAccountResumeReachabilityInputV1['sessionFiles']['verifyDeclaredPaths']
     >[0]) => {
       if (request.paths.length === 0) return Object.freeze({ found: false });
+      const verifiedPaths: string[] = [];
       for (const required of request.paths) {
         if (!isSafeConnectedServiceStateSharingEntry(required.path)) return Object.freeze({ found: false });
         const candidate = resolve(targetMaterializedRoot, ...required.path.split(/[\\/]+/));
         let found = false;
-        for (const entry of input.stateSharingDescriptor.state.entries) {
+        for (const entry of stateEntries) {
           if (!isSafeConnectedServiceStateSharingEntry(entry.path)) continue;
           const lexicalRoot = resolve(targetMaterializedRoot, ...entry.path.split(/[\\/]+/));
           if (!isWithinRoot(lexicalRoot, candidate)) continue;
@@ -110,31 +136,40 @@ export async function verifyDeclaredResumeFileReachability(input: Readonly<{
             if (!contents || typeof contents !== 'object' || Array.isArray(contents)) continue;
           }
           found = true;
+          verifiedPaths.push(canonicalPath);
           break;
         }
         if (!found) return Object.freeze({ found: false });
       }
+      for (const path of verifiedPaths) requiredPaths.add(path);
       return Object.freeze({ found: true });
     },
     findDeclaredCandidate: async (request: Parameters<
       AgentConnectedAccountResumeReachabilityInputV1['sessionFiles']['findDeclaredCandidate']
     >[0]) => {
+      const includeNativeSessionId = request.includeNativeSessionId !== false;
       const hint = input.candidatePersistedSessionFile?.trim();
-      const hintedPath = hint && isAbsolute(hint) ? await realpath(hint).catch(() => null) : null;
-      for (const entry of input.stateSharingDescriptor.state.entries) {
+      const hintedPath = hint && isAbsolute(hint) ? await realpathIfPresent(hint) : null;
+      for (const entry of stateEntries) {
         if (!isSafeConnectedServiceStateSharingEntry(entry.path)) continue;
-        const declaredRoot = await realpath(resolve(targetMaterializedRoot, entry.path)).catch(() => null);
+        const entryPath = resolve(targetMaterializedRoot, entry.path);
+        // A directory promised by materialization must be reachable to prove a miss.
+        const declaredRoot = entry.createIfMissing === 'directory'
+          ? await realpath(entryPath)
+          : await realpathIfPresent(entryPath);
         if (!declaredRoot) continue;
         if (hintedPath && isWithinRoot(declaredRoot, hintedPath)) {
-          const hintedStat = await stat(hintedPath).catch(() => null);
-          if (hintedStat?.isFile() && request.matchesCandidate(await readCandidate(hintedPath, entry.path))) {
+          const hintedStat = await stat(hintedPath);
+          if (hintedStat.isFile() && request.matchesCandidate(await readCandidate(hintedPath, declaredRoot, entry.path, includeNativeSessionId))) {
             matchedPath = hintedPath;
             return Object.freeze({ found: true });
           }
         }
+        if (entry.createIfMissing === 'file') continue;
         const found = await findDeclaredCandidateInRoot({
           root: declaredRoot,
           stateEntryPath: entry.path,
+          includeNativeSessionId,
           matchesCandidate: request.matchesCandidate,
         });
         if (!found) continue;
@@ -148,9 +183,19 @@ export async function verifyDeclaredResumeFileReachability(input: Readonly<{
     vendorResumeId: input.vendorResumeId,
     ...(input.runtimeDescriptorV1 ? { runtimeDescriptorV1: input.runtimeDescriptorV1 } : {}),
     sessionFiles,
+    ...(input.nativeInspection ? { nativeInspection: input.nativeInspection } : {}),
   })).catch(() => ({ ok: false as const, reason: 'resume_reachability_check_failed' }));
   if (!result.ok) return result;
-  return matchedPath
-    ? { ok: true, resolvedPath: matchedPath }
+  if (result.proof === 'native_session') {
+    return input.nativeInspection
+      ? { ok: true, proof: 'native_session' }
+      : { ok: false, reason: RESUME_SESSION_FILE_NOT_FOUND_REASON };
+  }
+  // Exact declared paths already carry Agent-owned native correlation. Keep
+  // the candidate as primary when supplied, and preserve every companion for
+  // the retained-state importer rather than copying only one trajectory.
+  const resolvedPath = matchedPath ?? requiredPaths.values().next().value;
+  return resolvedPath
+    ? { ok: true, resolvedPath, ...(requiredPaths.size ? { requiredPaths: [...requiredPaths] } : {}) }
     : { ok: false, reason: RESUME_SESSION_FILE_NOT_FOUND_REASON };
 }

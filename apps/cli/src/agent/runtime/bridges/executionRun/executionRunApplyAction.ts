@@ -1,20 +1,32 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@/ui/logger';
 
 import type { BackendTargetRefV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { refreshReviewNewRoundCostConsentV1, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
 import { ReviewFollowUpInputSchema } from '@happier-dev/protocol/reviews/reviewFollowUp';
+import { ReviewNativeNewRoundInputV1Schema, resolveReviewRunContinuityV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, isReviewRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import {
   resolveExecutionRunIntentProfile,
   resolveExecutionRunIntentProfileFromCatalog,
+  resolveExecutionRunProfileContributionDescriptor,
+  resolveExecutionRunProfileSelectionForAgent,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { normalizeVoiceAgentTurnError } from '@/agent/voice/agent/voiceAgentTurnError';
 import { buildExecutionRunProfileStartParams } from './profileStart';
-import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState } from './publicState';
 import type {
   ExecutionRunActionParams,
@@ -30,7 +42,8 @@ import type {
 } from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
-import { readExecutionRunErrorCode } from './errors';
+import { projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
+import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -45,7 +58,7 @@ function backendTargetsEqual(left: BackendTargetRefV1, right: BackendTargetRefV1
       : false;
 }
 
-export async function applyExecutionRunAction(args: Readonly<{
+type ApplyExecutionRunActionArgs = Readonly<{
   runId: string;
   params: ExecutionRunActionParams;
   runs: Map<string, ExecutionRunState>;
@@ -66,12 +79,50 @@ export async function applyExecutionRunAction(args: Readonly<{
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   materializeReviewHostAction?: (
     readCurrentCandidate: () => ReviewCommentHostActionCandidate | null,
+    isRunActive: () => boolean,
   ) => Promise<ReviewCommentHostActionMaterializationResult>;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
+  reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
   applyReviewNarrationAction?: (actionId: 'review.walkthrough' | 'review.explain_findings', input: unknown) => Promise<ExecutionRunActionResult>;
-}>): Promise<ExecutionRunActionResult> {
+}>;
+
+function projectActionFailure(
+  error: unknown,
+  runId: string,
+  fallbackCode = 'execution_run_failed',
+): ExecutionRunActionResult {
+  if (error instanceof VoiceAgentError) {
+    if (error.code === 'VOICE_AGENT_BUSY') {
+      return { ok: false, errorCode: 'execution_run_busy', error: readExecutionRunErrorMessage(error) };
+    }
+    if (error.code === 'VOICE_AGENT_NOT_FOUND') {
+      return { ok: false, errorCode: 'execution_run_not_found', error: readExecutionRunErrorMessage(error) };
+    }
+  }
+
+  const failure = projectExecutionRunError(normalizeVoiceAgentTurnError(error), { runId });
+  const { runtimeIssueV1, uxDiagnostic } = failure;
+  return {
+    ok: false,
+    errorCode: failure.code === 'execution_run_failed' ? fallbackCode : failure.code,
+    error: failure.message,
+    ...(runtimeIssueV1 || uxDiagnostic ? {
+      details: { ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) },
+    } : {}),
+  };
+}
+
+export async function applyExecutionRunAction(args: ApplyExecutionRunActionArgs): Promise<ExecutionRunActionResult> {
+  try {
+    return await dispatchExecutionRunAction(args);
+  } catch (error) {
+    return projectActionFailure(error, args.runId);
+  }
+}
+
+async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Promise<ExecutionRunActionResult> {
   const run = args.runs.get(args.runId);
   if (args.params.actionId === 'review.triage') {
     // A finding's decision lives only in its ReviewComment; the run's result is not rewritten.
@@ -90,24 +141,88 @@ export async function applyExecutionRunAction(args: Readonly<{
       : { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Review narration host services are unavailable' };
   }
 
-  if (run.intent === 'review' && String(args.params.actionId ?? '').trim() === 'review.follow_up') {
+  if (run.intent === 'review' && isReviewRunStartActionIdV1(args.params.actionId)) {
     // This stays runtime-owned because follow-up orchestration needs the live run and
     // startRun/retention plumbing, not just a pure profile transform.
     const current = projectExecutionRunPublicState(run, args.controllers.get(args.runId) ?? null);
     if (isExecutionRunActive(current) || current.lifecycle?.state === 'recovering') {
       return { ok: false, errorCode: 'execution_run_busy', error: 'The review is still running or retiring' };
     }
-    if (run.status === 'cancelled' || run.status === 'failed' || run.status === 'timeout') {
-      return { ok: false, errorCode: 'review_follow_up_ended', error: 'The review ended without a resumable result' };
+    const newRound = args.params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+      ? ReviewNativeNewRoundInputV1Schema.safeParse(args.params.input ?? {}) : null;
+    if (newRound && !newRound.success) {
+      return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid new-round input' };
     }
-    // A live controller owns its conversation directly. A provider resume handle
-    // is needed only when that controller has gone away.
-    const lifecycle = resolveExecutionRunLifecycle(run, args.controllers.get(args.runId) ?? null);
-    if (run.retentionPolicy !== 'resumable' || lifecycle.unavailableReason === 'not_resumable') {
-      return { ok: false, errorCode: 'review_follow_up_not_resumable', error: 'The review was not retained for follow-up' };
-    }
-    if (lifecycle.projection.state !== 'current' && lifecycle.projection.state !== 'recoverable' && lifecycle.projection.state !== 'recoverable_with_input') {
-      return { ok: false, errorCode: 'review_follow_up_resume_unavailable', error: 'The retained reviewer session is unavailable' };
+    const continuity = resolveReviewRunContinuityV1(current, newRound?.success
+      ? { kind: 'new_round', ...newRound.data } : { kind: 'follow_up' });
+    if (!continuity.ok) return continuity;
+    const continueRetained = continuity.continuity === 'continues';
+    const retainedStartContext = {
+      ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
+      // A later round consumes its parent's start admission.
+      ...(run.installedReviewCustody ? { installedReviewCustody: run.installedReviewCustody } : {}),
+      ...(run.roleId ? { roleId: run.roleId } : {}),
+    };
+
+    if (newRound?.success) {
+      let paidSelection: ReviewEngineListItem | undefined;
+      try {
+        const selected = args.profileCatalog ? resolveExecutionRunProfileSelectionForAgent(args.profileCatalog, {
+          intent: 'review', agentId: run.backendId, profileId: run.profileId, profileSourceCustody: run.profileSourceCustody,
+        }) : null;
+        const profile = selected && args.profileCatalog ? resolveExecutionRunProfileContributionDescriptor(args.profileCatalog, selected.profileId) : null;
+        const costConsent = readReviewProfileCostConsent(profile);
+        if (costConsent) paidSelection = {
+          engineId: run.backendId, value: buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)),
+          label: profile?.title ?? run.backendId, enabled: true,
+          capabilities: { structuredNarration: false }, costConsent, ...(selected ? { profileId: selected.profileId } : {}),
+        };
+      } catch (error) {
+        return projectActionFailure(error, args.runId, 'invalid_input');
+      }
+      if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
+      let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
+      try { preparedReview = await args.reviewComments.prepareNewRound(run, args.reviewRoundCapture); }
+      catch (error) {
+        return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
+      }
+      const { reviewInput, ...prepared } = preparedReview;
+      const roundInput = paidSelection
+        ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, newRound.data.costConsent)
+        : run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
+      const { start: retainedStart, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
+      const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
+      const previousRoundContext = {
+        reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
+        reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
+      };
+      try {
+        const started = await args.startRun({ ...retainedStart, ...selection, ...retainedStartContext,
+          sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
+          instructions: run.instructions,
+          intentInput: { ...roundInput,
+            ...prepared, previousRoundContext, reviewRoundSettlement: 'execution' },
+          ...(run.runtimeSettings?.accountSettings ? { accountSettings: run.runtimeSettings.accountSettings } : {}),
+          ...(run.display ? { display: run.display } : {}),
+          permissionMode: args.effectiveCallerPermissionMode ?? run.permissionMode,
+          approvalProfileId: run.approvalProfileId ?? null,
+          approvalProfileTeamOrGroupDerived: run.approvalProfileTeamOrGroupDerived === true,
+          ...(args.causalPermissionAuthority ? { causalPermissionAuthority: args.causalPermissionAuthority } : {}),
+          retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
+          ...(continueRetained ? (run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}) : { resumeHandle: null }),
+          parentRunId: run.runId,
+        });
+        return { ok: true, result: { ...started, reviewRound: prepared.reviewRound,
+          ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
+      } catch (error) {
+        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound); }
+        catch (cleanupError) {
+          logger.debug('[execution-run] Failed to settle an unstarted review round', {
+            errorCode: readExecutionRunErrorCode(cleanupError) ?? 'action_failed',
+          });
+        }
+        return projectActionFailure(error, args.runId, 'action_failed');
+      }
     }
 
     const parsed = ReviewFollowUpInputSchema.safeParse(args.params.input ?? {});
@@ -122,7 +237,7 @@ export async function applyExecutionRunAction(args: Readonly<{
 
     const threadId = parsed.data.threadId ?? `review_thread_${randomUUID()}`;
     let started: ExecutionRunStartResult;
-    try { started = await args.startRun({
+    try { started = await args.startRun({ ...retainedStartContext,
       sessionId: run.sessionId,
       intent: 'review',
       backendTarget: run.backendTarget,
@@ -143,6 +258,8 @@ export async function applyExecutionRunAction(args: Readonly<{
       },
       ...(run.display ? { display: run.display } : {}),
       permissionMode: args.effectiveCallerPermissionMode ?? run.permissionMode,
+      approvalProfileId: run.approvalProfileId ?? null,
+      approvalProfileTeamOrGroupDerived: run.approvalProfileTeamOrGroupDerived === true,
       ...(args.causalPermissionAuthority
         ? { causalPermissionAuthority: args.causalPermissionAuthority }
         : {}),
@@ -170,65 +287,47 @@ export async function applyExecutionRunAction(args: Readonly<{
       if (!ctrl || ctrl.kind !== 'voice_agent') {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
       }
-      try {
-        const maxChars = (() => {
-          const v: any = args.params.input ?? null;
-          const raw = Number(v?.maxChars ?? 0);
-          return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
-        })();
-        const committed = await args.voiceAgentManager.commit({
-          voiceAgentId: ctrl.voiceAgentId,
-          ...(maxChars ? { maxChars } : {}),
-          ...(args.causalPermissionAuthority
-            ? { causalPermissionAuthority: args.causalPermissionAuthority }
-            : {}),
-        });
-        const updatedResumeHandle = run.retentionPolicy === 'resumable' ? args.voiceAgentManager.getResumeHandle(ctrl.voiceAgentId) : null;
-        if (updatedResumeHandle && run.retentionPolicy === 'resumable') {
-          const latest = args.runs.get(args.runId) ?? null;
-          if (latest && latest.status === 'running') {
-            args.runs.set(args.runId, { ...latest, resumeHandle: updatedResumeHandle });
-          }
+      const maxChars = (() => {
+        const v: any = args.params.input ?? null;
+        const raw = Number(v?.maxChars ?? 0);
+        return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
+      })();
+      const committed = await args.voiceAgentManager.commit({
+        voiceAgentId: ctrl.voiceAgentId,
+        ...(maxChars ? { maxChars } : {}),
+        ...(args.causalPermissionAuthority
+          ? { causalPermissionAuthority: args.causalPermissionAuthority }
+          : {}),
+      });
+      const updatedResumeHandle = run.retentionPolicy === 'resumable' ? args.voiceAgentManager.getResumeHandle(ctrl.voiceAgentId) : null;
+      if (updatedResumeHandle && run.retentionPolicy === 'resumable') {
+        const latest = args.runs.get(args.runId) ?? null;
+        if (latest && latest.status === 'running') {
+          args.runs.set(args.runId, { ...latest, resumeHandle: updatedResumeHandle });
         }
-        return { ok: true, result: { commitText: committed.commitText } };
-      } catch (e) {
-        if (e instanceof VoiceAgentError) {
-          if (e.code === 'VOICE_AGENT_BUSY') return { ok: false, errorCode: 'execution_run_busy', error: e.message };
-          if (e.code === 'VOICE_AGENT_NOT_FOUND') return { ok: false, errorCode: 'execution_run_not_found', error: e.message };
-          return { ok: false, errorCode: 'execution_run_failed', error: e.message };
-        }
-        return { ok: false, errorCode: 'execution_run_failed', error: e instanceof Error ? e.message : 'Commit failed' };
       }
+      return { ok: true, result: { commitText: committed.commitText } };
     }
     if (actionId === 'voice_agent.welcome') {
       const ctrl = args.controllers.get(args.runId);
       if (!ctrl || ctrl.kind !== 'voice_agent') {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
       }
-      try {
-        const welcomeText = (() => {
-          const input = args.params.input;
-          const raw: unknown = input && typeof input === 'object' ? Reflect.get(input, 'welcomeText') : undefined;
-          return typeof raw === 'string' ? raw : undefined;
-        })();
-        const welcomed = await args.voiceAgentManager.welcome({
-          voiceAgentId: ctrl.voiceAgentId,
-          ...(welcomeText !== undefined ? { welcomeText } : {}),
-          ...(args.causalPermissionAuthority
-            ? { causalPermissionAuthority: args.causalPermissionAuthority }
-            : {}),
-        });
-        await args.onVoiceAgentWelcomed?.(args.runId, ctrl.transcript.epoch);
-        return { ok: true, result: { assistantText: welcomed.assistantText,
-          ...(welcomed.preparedInstructionsFor ? { preparedInstructionsFor: welcomed.preparedInstructionsFor } : {}) } };
-      } catch (e) {
-        if (e instanceof VoiceAgentError) {
-          if (e.code === 'VOICE_AGENT_BUSY') return { ok: false, errorCode: 'execution_run_busy', error: e.message };
-          if (e.code === 'VOICE_AGENT_NOT_FOUND') return { ok: false, errorCode: 'execution_run_not_found', error: e.message };
-          return { ok: false, errorCode: 'execution_run_failed', error: e.message };
-        }
-        return { ok: false, errorCode: 'execution_run_failed', error: e instanceof Error ? e.message : 'Welcome failed' };
-      }
+      const welcomeText = (() => {
+        const input = args.params.input;
+        const raw: unknown = input && typeof input === 'object' ? Reflect.get(input, 'welcomeText') : undefined;
+        return typeof raw === 'string' ? raw : undefined;
+      })();
+      const welcomed = await args.voiceAgentManager.welcome({
+        voiceAgentId: ctrl.voiceAgentId,
+        ...(welcomeText !== undefined ? { welcomeText } : {}),
+        ...(args.causalPermissionAuthority
+          ? { causalPermissionAuthority: args.causalPermissionAuthority }
+          : {}),
+      });
+      await args.onVoiceAgentWelcomed?.(args.runId, ctrl.transcript.epoch);
+      return { ok: true, result: { assistantText: welcomed.assistantText,
+        ...(welcomed.preparedInstructionsFor ? { preparedInstructionsFor: welcomed.preparedInstructionsFor } : {}) } };
     }
   }
 
@@ -288,13 +387,29 @@ export async function applyExecutionRunAction(args: Readonly<{
     };
     let materialized: ReviewCommentHostActionMaterializationResult;
     try {
-      materialized = await args.materializeReviewHostAction(readCurrentCandidate);
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'execution_run_host_action_failed',
-        error: 'Review host-action materialization failed',
-      };
+      materialized = await args.materializeReviewHostAction(readCurrentCandidate,
+        () => args.runs.get(args.runId)?.status === 'succeeded');
+    } catch (error) {
+      const normalized = normalizeActionExecutorThrownError(
+        error,
+        'execution.run.host_action',
+        'execution_run_host_action_failed',
+      );
+      const isUnclassifiedFallback = normalized.errorCode === 'execution_run_host_action_failed'
+        && parseActionExecuteFailure(error) === null;
+      return carryActionFailureDiagnostic(
+        readActionFailureEnvelope({
+          ...normalized,
+          ok: false,
+          ...(isUnclassifiedFallback ? { error: 'Review host-action materialization failed' } : {}),
+        }) ?? {
+          ok: false,
+          errorCode: normalized.errorCode,
+          error: isUnclassifiedFallback ? 'Review host-action materialization failed' : normalized.error,
+          failureCause: normalized.failureCause,
+        },
+        normalized,
+      );
     }
     return materialized.ok
       ? { ok: true, result: materialized.result }
@@ -312,7 +427,10 @@ export async function applyExecutionRunAction(args: Readonly<{
   });
 
   if (!acted.ok) {
-    return { ok: false, errorCode: acted.errorCode, error: acted.error };
+    return carryActionFailureDiagnostic(
+      readActionFailureEnvelope(acted) ?? { ok: false, errorCode: acted.errorCode, error: acted.error },
+      acted,
+    );
   }
 
   args.runs.set(args.runId, {

@@ -15,7 +15,7 @@ import type {
   ToolNameContext,
 } from './TransportHandler';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
-import { filterJsonObjectOrArrayLine } from './utils/jsonStdoutFilter';
+import { filterJsonObjectOrArrayLine, markPureJsonObjectOrArrayStdoutFilter } from './utils/jsonStdoutFilter';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
 
@@ -72,6 +72,12 @@ export class DefaultTransport implements TransportHandler {
     if (!trimmed) return { message: null, suppress: true };
 
     const lower = trimmed.toLowerCase();
+    // ACP request-handler dumps include the request as well as the failure.
+    // The matching JSON-RPC response owns the error code and message; treating
+    // its stderr echo as terminal races it and can publish request content.
+    if (lower.startsWith('error handling request {')) {
+      return { message: null, suppress: false };
+    }
     const outputFailure = classifyProviderOutputFailure(trimmed);
 
     // During long-running investigations, keep stderr as diagnostics but avoid noisy UI errors.
@@ -171,14 +177,6 @@ export class DefaultTransport implements TransportHandler {
   }
 
   /**
-   * Generic ACP has no provider-owned evidence that a tool is stuck. Callers
-   * remain cancellable, while providers with a real deadline override this.
-   */
-  getToolCallTimeout(_toolCallId: string, _toolKind?: string): number | null {
-    return null;
-  }
-
-  /**
    * Default: no tool name extraction (return null)
    */
   extractToolNameFromId(_toolCallId: string): string | null {
@@ -213,6 +211,8 @@ export class DefaultTransport implements TransportHandler {
   }
 
 }
+
+markPureJsonObjectOrArrayStdoutFilter(DefaultTransport.prototype.filterStdoutLine);
 
 /**
  * Singleton instance for convenience

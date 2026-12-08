@@ -1,0 +1,146 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as databases from '@happier-dev/databases';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import type { DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
+
+const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'account', connectionId: 'selected' };
+const directories: string[] = [];
+const connections: DatabaseWorkbenchConnection[] = [];
+afterEach(async () => {
+    await Promise.all(connections.splice(0).map(connection => connection.close()));
+    await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+});
+
+it('describes database endpoints without loading any network driver modules', async () => {
+    const { describeDatabaseConnection } = await import('./connection.js');
+    expect(describeDatabaseConnection('postgresql://alice:private@[::1]:5432/billing?token=private'))
+        .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
+    expect(describeDatabaseConnection('mysql://alice:private@db/billing')).toMatchObject({ endpointLabel: 'db' });
+    expect(describeDatabaseConnection('file:///private/billing.sqlite')).not.toHaveProperty('endpointLabel');
+
+    const loadedNetworkDriverModules = Object.keys(createRequire(import.meta.url).cache)
+        .filter(path => /[\\/]node_modules[\\/](pg|mysql2)[\\/]/u.test(path));
+    expect(loadedNetworkDriverModules).toHaveLength(0);
+});
+
+it('parses the selected builtin connection once to describe its engine and public endpoint', () => {
+    const parse = vi.spyOn(databases, 'parseDatabaseConnectionUrl');
+    try {
+        expect(findDatabaseConnectionDescriptor('postgresql://alice:private@[::1]:5432/billing?token=private'))
+            .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
+        expect(parse).toHaveBeenCalledTimes(1);
+    } finally { parse.mockRestore(); }
+});
+
+describe('manual Saved Secret native connection selection', () => {
+    it.each(['file', 'sqlite'])('opens the selected %s SQLite path and enforces the admitted read or write opening mode', async scheme => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-')); directories.push(directory);
+        const path = join(directory, 'selected database.sqlite');
+        const db = openSqliteDatabaseSync(path);
+        db.exec("CREATE TABLE selected(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO selected VALUES (1,'selected');"); db.close();
+        const secretValue = pathToFileURL(path).toString().replace(/^file:/u, `${scheme}:`);
+        const read = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(read);
+        expect(read.engine).toBe('sqlite');
+        expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
+            .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'selected' }] }] }] });
+        expect(await read.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql: "UPDATE selected SET label='forbidden'", parameters: [] }] }))
+            .toMatchObject({ ok: false, status: 'failed' });
+        const write = await openDatabaseConnection({ connectionString: secretValue, access: 'write' }); connections.push(write);
+        expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql: "UPDATE selected SET label='changed'", parameters: [] }] }))
+            .toMatchObject({ ok: true });
+        expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
+            .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'changed' }] }] }] });
+        expect(JSON.stringify(write)).not.toContain(secretValue);
+    });
+
+    it.skipIf(process.platform === 'win32')('keeps a remote file host from selecting an unrelated local SQLite file', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-host-')); directories.push(directory);
+        const path = join(directory, 'local.sqlite');
+        const db = openSqliteDatabaseSync(path); db.exec('CREATE TABLE local_only(id INTEGER)'); db.close();
+        const address = pathToFileURL(path); address.hostname = 'other-machine';
+        await expect(openDatabaseConnection({ connectionString: address.toString(), access: 'read' }))
+            .rejects.toMatchObject({ code: 'ERR_INVALID_FILE_URL_HOST' });
+    });
+
+    it('reports the URL owner error without disclosing malformed secret content', async () => {
+        const secretValue = '{"url":"postgresql://user:private-credential@host/db"}';
+        await expect(openDatabaseConnection({ connectionString: secretValue, access: 'read' })).rejects.toMatchObject({
+            code: 'invalid_database_connection_url', message: 'The database connection URL is invalid',
+        });
+    });
+
+    it('honors cancellation before opening a selected SQLite file and never creates a missing file', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-abort-')); directories.push(directory);
+        const path = join(directory, 'missing.sqlite');
+        const controller = new AbortController(); controller.abort();
+        await expect(openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write', signal: controller.signal }))
+            .rejects.toMatchObject({ name: 'AbortError' });
+        expect(existsSync(path)).toBe(false);
+    });
+});
+
+describe('manual Saved Secret selection through the real PostgreSQL driver', () => {
+    const run = promisify(execFile);
+    const binaries = process.env.HAPPIER_TEST_POSTGRES_BIN ?? '/usr/lib/postgresql/16/bin';
+    let directory: string;
+    let started = false;
+    let secretValue: string;
+    beforeAll(async () => {
+        directory = await mkdtemp(join(tmpdir(), 'dbw-manual-pg-'));
+        await run(join(binaries, 'initdb'), ['-D', join(directory, 'data'), '-A', 'trust', '-U', 'fixture', '--no-locale', '-E', 'UTF8']);
+        await run(join(binaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-l', join(directory, 'postgres.log'), '-o', `-c listen_addresses='' -k ${directory}`, '-w', 'start']);
+        started = true;
+        secretValue = `postgresql://fixture@localhost/postgres?host=${encodeURIComponent(directory)}`;
+    });
+    afterAll(async () => {
+        if (started) await run(join(binaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-m', 'immediate', '-w', 'stop']);
+        if (directory) await rm(directory, { recursive: true, force: true });
+    });
+    it('uses the acquired address on its private native connection', async () => {
+        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(connection);
+        expect(connection.engine).toBe('postgresql');
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-postgresql'::text", parameters: [] } }))
+            .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-postgresql' }] }] }] });
+        expect(JSON.stringify(connection)).not.toContain(secretValue);
+    });
+
+    it('preserves the native PostgreSQL refusal and can reopen the same Saved Secret', async () => {
+        const psql = join(binaries, 'psql');
+        const admin = ['-X', '-h', directory, '-U', 'fixture', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
+        await run(psql, [...admin, '-c', 'CREATE DATABASE dbw_reconnect']);
+        const address = new URL(secretValue);
+        address.pathname = '/dbw_reconnect';
+        const input = { connectionString: address.href, access: 'read' } as const;
+        await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS false']);
+        try {
+            await expect(openDatabaseConnection(input)).rejects.toMatchObject({
+                code: 'database_engine_error',
+                data: { failureCause: { nativeErrorCode: '55000' } },
+            });
+        } finally {
+            await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS true']);
+        }
+        const connection = await openDatabaseConnection(input); connections.push(connection);
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
+            sql: 'SELECT current_database()', parameters: [],
+        } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'dbw_reconnect' }] }] }] });
+    });
+});
+
+const mysqlAddress = process.env.HAPPIER_TEST_MYSQL_URL;
+it.skipIf(!mysqlAddress)('selects the real MySQL adapter for an acquired manual address', async () => {
+    const connection = await openDatabaseConnection({ connectionString: mysqlAddress!, access: 'read' }); connections.push(connection);
+    expect(connection.engine).toBe('mysql');
+    expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-mysql'", parameters: [] } }))
+        .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-mysql' }] }] }] });
+    expect(JSON.stringify(connection)).not.toContain(mysqlAddress!);
+});

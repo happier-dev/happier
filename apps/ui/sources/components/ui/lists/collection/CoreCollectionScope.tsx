@@ -3,8 +3,9 @@ import { View } from 'react-native';
 import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext, useHappierPageSection } from '@happier-dev/plugin-ui/presentation';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { BareRowBleedContext, useBareRowBleedPx } from '@/components/ui/lists/bareRowBleed';
+import { BareRowBleedContext, SectionRowBleedContext, useBareRowBleedPx } from '@/components/ui/lists/bareRowBleed';
 import { useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
+import { useInPageContentColumn } from '@/components/ui/lists/PageContentColumn';
 
 /**
  * Happier core's binding of the public `Collection` on a core page: the environment, host renderers and facts a
@@ -24,7 +25,9 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
     // second inset; the column edge is told once, here, instead of each consumer cancelling it. Inside a sheet's
     // row (an expanded row's body) there is no column edge: its content draws its own.
     const inSheet = useHappierPageSection() !== null;
-    const onPageColumn = useListPresentation() === 'page' && usePageListInsets() === 'standard' && !inSheet;
+    // A page content column (`PageContentColumn`) draws no edge, so a Collection in it insets from its own edge.
+    const inContentColumn = useInPageContentColumn();
+    const onPageColumn = useListPresentation() === 'page' && usePageListInsets() === 'standard' && !inSheet && !inContentColumn;
     const inner = (
         <CorePluginUiPresentationScope renderPageScroller={props.renderPageScroller}>
             {props.children}
@@ -34,12 +37,17 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
         ? <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>{inner}</HappierColumnEdgeContext.Provider>
         : inner;
     // A Collection owns its edge on the page (its sheet inset, its resting list on the page's edges). A bare
-    // section's bleed is for its own rows, so a Collection inside one gets the inset back like any free content,
-    // and the sections it draws in its header start unbled.
+    // section's row bleed is for that section's own rows, so the Collection's rows start unbled; in a menu section
+    // the Collection takes the rows' inset like any free content, and the sections it draws in its header start
+    // without it.
     const bleedPx = useBareRowBleedPx();
-    return bleedPx > 0 ? (
-        <BareRowBleedContext.Provider value={0}>
-            <View style={{ paddingHorizontal: bleedPx }}>{scope}</View>
-        </BareRowBleedContext.Provider>
-    ) : scope;
+    return (
+        <SectionRowBleedContext.Provider value={0}>
+            {bleedPx > 0 ? (
+                <BareRowBleedContext.Provider value={0}>
+                    <View style={{ paddingHorizontal: bleedPx }}>{scope}</View>
+                </BareRowBleedContext.Provider>
+            ) : scope}
+        </SectionRowBleedContext.Provider>
+    );
 });

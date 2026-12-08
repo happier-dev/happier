@@ -1,5 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { serializeAutomationRunExecutionRecipeV1 } from "@happier-dev/protocol";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { deriveAutomationOccurrenceKeyV1, serializeAutomationRunExecutionRecipeV1 } from "@happier-dev/protocol";
+import { ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } from "@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1";
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from "@happier-dev/protocol/sessions/follow/changes";
 
 import type {
     AutomationExecutionDispatchState,
@@ -7,12 +9,20 @@ import type {
     AutomationRunState,
 } from "@/app/automations/automationTypes";
 import { clearAutomationRunHistory } from "@/app/automations/automationCrudService";
+import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
+import { eventRouter } from "@/app/events/eventRouter";
+import { sourceKeyForSessionFollowSourceV1 } from "@/app/session/follow/sessionFollowSourceIdentity";
 import { db } from "@/storage/db";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { createAutomationRunRetentionRule } from "./automationRunRetentionRule";
+
+const RETENTION_SOURCE_SELECTOR_ID = "6fa513cc-05db-44c3-8a5e-13bb991f4001";
+const CONTENT_SOURCE_SELECTOR_ID = "6fa513cc-05db-44c3-8a5e-13bb991f4002";
+const CLEAR_RELEASED_SOURCE_SELECTOR_ID = "6fa513cc-05db-44c3-8a5e-13bb991f4003";
+const RETENTION_RELEASED_SOURCE_SELECTOR_ID = "6fa513cc-05db-44c3-8a5e-13bb991f4004";
 
 function createPolicy(automationRunDays = 1): RetentionPolicy {
     const keepForever = { mode: "keep_forever" as const };
@@ -25,11 +35,12 @@ function createPolicy(automationRunDays = 1): RetentionPolicy {
         domains: {
             sessions: keepForever,
             sessionSidechainMessages: keepForever,
+            toolOutputs: keepForever,
             accountChanges: keepForever,
             usageEvents: keepForever,
+            providerAccountUsageHistory: { mode: 'keep_forever' },
             voiceSessionLeases: keepForever,
             userFeedItems: keepForever,
-            sessionShareAccessLogs: keepForever,
             publicShareAccessLogs: keepForever,
             terminalAuthRequests: keepForever,
             accountAuthRequests: keepForever,
@@ -39,6 +50,7 @@ function createPolicy(automationRunDays = 1): RetentionPolicy {
             automationRuns: { mode: "delete_older_than", days: automationRunDays },
             automationRunEvents: keepForever,
             homeAdministrationEvents: keepForever,
+            reviews: keepForever,
         },
     };
 }
@@ -74,15 +86,8 @@ const RETENTION_FROZEN_EXECUTION_INPUT = (() => {
         template: { t: "plain", v: { v: 1, prompt: "Retained work" } },
         triggerEvidence: null,
         target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
+            kind: "existingSession",
+            sessionId: "session-retention",
         },
     });
     if (serialized.kind !== "available") throw new Error("invalid retention Run fixture");
@@ -103,6 +108,44 @@ function conversationReplyHandoffFixture(
         replyHandoffId: `handoff-${id}`,
         replyHandoffState: state,
     } as const;
+}
+
+function pluginEventOccurrenceKey(params: Readonly<{
+    triggerId: string;
+    eventLocalId: string;
+    sourceSelectorId: string;
+    occurrenceId: string;
+    occurredAt: Date;
+}>) {
+    return deriveAutomationOccurrenceKeyV1({
+        triggerId: params.triggerId,
+        evidence: {
+            v: 1,
+            kind: "pluginEvent",
+            eventRef: { pluginId: "plugin.retention", localId: params.eventLocalId },
+            sourceSelectorId: params.sourceSelectorId,
+            occurrenceId: params.occurrenceId,
+            occurredAt: params.occurredAt.getTime(),
+            payload: {},
+        },
+    });
+}
+
+function conversationOccurrenceKey(occurrenceId: string, occurredAt: Date) {
+    return deriveAutomationOccurrenceKeyV1({
+        v: 1,
+        kind: "conversation",
+        bindingId: "retention-conversation-binding",
+        occurrenceId,
+        occurredAt: occurredAt.getTime(),
+        caller: {
+            pluginId: "happier.channels",
+            contributionLocalId: "automation/result-deliver-v1",
+            machineId: "machine-retention",
+        },
+        input: {},
+        replyContextIdentity: "retention-reply-context",
+    });
 }
 
 describe("automationRunRetentionRule", () => {
@@ -128,6 +171,124 @@ describe("automationRunRetentionRule", () => {
             () => db.automation.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it.each([true, false])("wakes the receiver Account on Run retention only when a Workflow Follow edge existed (%s)", async withEdge => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const receiver = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: receiver.id, tag: "workflow-receiver", metadata: "{}" },
+        });
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
+        } });
+        if (withEdge) {
+            const sourceKey = sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: run.id });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey, sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+            await db.accountSessionFollow.create({ data: { accountId: owner.id, sourceKey, sourceWorkflowRunId: run.id } });
+        }
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(createAutomationRunRetentionRule().run({
+                policy: createPolicy(), batchSize: 100, dryRun: false, maxDeletesPerRulePerRun: 100,
+                now: new Date("2026-08-12T00:00:00.000Z"),
+            })).resolves.toMatchObject({ deleted: 1 });
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
+            const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === "account-change" && payload.body.entityIds?.includes(entityId))
+                .map(wake => wake.userId);
+            expect(recipientsFor(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID)).toEqual(withEdge ? [receiver.id] : []);
+            expect(recipientsFor(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)).toEqual(withEdge ? [owner.id] : []);
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
+    it.each([true, false])("wakes Follow receivers on manual deleteWorkflowRun only when Follow rows existed (%s)", async withEdge => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const receiver = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: receiver.id, tag: "workflow-delete-receiver", metadata: "{}" },
+        });
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, state: "failed", originKind: "direct", causeKind: null,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
+        } });
+        if (withEdge) {
+            const sourceKey = sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: run.id });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey, sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+            await db.accountSessionFollow.create({ data: { accountId: owner.id, sourceKey, sourceWorkflowRunId: run.id } });
+        }
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(deleteWorkflowRun({
+                accountId: owner.id,
+                runId: run.id,
+                expectedRevision: run.revision,
+            })).resolves.toEqual({ deleted: true, runId: run.id });
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
+            const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === "account-change" && payload.body.entityIds?.includes(entityId))
+                .map(wake => wake.userId);
+            expect(recipientsFor(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID)).toEqual(withEdge ? [receiver.id] : []);
+            expect(recipientsFor(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)).toEqual(withEdge ? [owner.id] : []);
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
+    it.each([true, false])("wakes Follow receivers on clearAutomationRunHistory only when Follow rows existed (%s)", async withEdge => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const receiver = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: receiver.id, tag: "workflow-clear-receiver", metadata: "{}" },
+        });
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Clear Follow Wakes", enabled: true, templateCiphertext: "{}",
+        } });
+        const finishedAt = new Date("2026-07-01T00:00:00.000Z");
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, automationId: automation.id, state: "failed", causeKind: "manual",
+            causeOccurredAt: finishedAt, workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "{}",
+            scheduledAt: finishedAt, dueAt: finishedAt, finishedAt,
+        } });
+        if (withEdge) {
+            const sourceKey = sourceKeyForSessionFollowSourceV1({ kind: "workflow_run", runId: run.id });
+            await db.sessionFollowEdge.create({ data: {
+                sourceKey, sourceWorkflowRunId: run.id, destinationSessionId: session.id, policyJson: '{"preset":"quiet"}',
+            } });
+            await db.accountSessionFollow.create({ data: { accountId: owner.id, sourceKey, sourceWorkflowRunId: run.id } });
+        }
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(clearAutomationRunHistory({
+                accountId: owner.id,
+                automationId: automation.id,
+            })).resolves.toEqual({ status: "cleared", clearedRuns: 1 });
+            expect(await db.sessionFollowEdge.count({ where: { destinationSessionId: session.id } })).toBe(0);
+            expect(await db.accountSessionFollow.count({ where: { accountId: owner.id } })).toBe(0);
+            const recipientsFor = (entityId: string) => emitUpdate.mock.calls.map(([update]) => update)
+                .filter(({ payload }) => payload.body.t === "account-change" && payload.body.entityIds?.includes(entityId))
+                .map(wake => wake.userId);
+            expect(recipientsFor(ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID)).toEqual(withEdge ? [receiver.id] : []);
+            expect(recipientsFor(ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID)).toEqual(withEdge ? [owner.id] : []);
+        } finally {
+            emitUpdate.mockRestore();
+        }
     });
 
     it("prunes expired signed-claim receipts through the existing Automation retention owner", async () => {
@@ -216,7 +377,7 @@ describe("automationRunRetentionRule", () => {
                 kind: "pluginEvent",
                 eventPluginId: "plugin.retention",
                 eventLocalId: "event/retention",
-                sourceSelectorId: "retention-source-selector",
+                sourceSelectorId: RETENTION_SOURCE_SELECTOR_ID,
                 sourceContractVersion: 1,
                 observationTransport: "checkpointedPull",
                 definitionEnvelope: JSON.stringify({ t: "plain", v: {} }),
@@ -237,10 +398,16 @@ describe("automationRunRetentionRule", () => {
             causeTriggerKind: "pluginEvent" as const,
             causeTriggerRevision: 0,
             causeOccurredAt: finishedAt,
-            occurrenceKey: `retention-event-${fixture.id}`,
+            occurrenceKey: pluginEventOccurrenceKey({
+                triggerId: "trigger-event-retention",
+                eventLocalId: "event/retention",
+                sourceSelectorId: RETENTION_SOURCE_SELECTOR_ID,
+                occurrenceId: `retention-event-${fixture.id}`,
+                occurredAt: finishedAt,
+            }),
             causeEventPluginId: "plugin.retention",
             causeEventLocalId: "event/retention",
-            causeSourceSelectorId: "retention-source-selector",
+            causeSourceSelectorId: RETENTION_SOURCE_SELECTOR_ID,
             triggerEvidenceEnvelope,
             scheduledAt: finishedAt,
             dueAt: finishedAt,
@@ -257,7 +424,7 @@ describe("automationRunRetentionRule", () => {
                 triggerId: null,
                 causeKind: "conversation" as const,
                 causeOccurredAt: finishedAt,
-                occurrenceKey: `retention-conversation-${fixture.id}`,
+                occurrenceKey: conversationOccurrenceKey(`retention-conversation-${fixture.id}`, finishedAt),
                 legacyManualIdempotencyKey: null,
                 triggerEvidenceEnvelope,
                 ...(hasReplyHandoff
@@ -647,7 +814,7 @@ describe("automationRunRetentionRule", () => {
                     kind: "pluginEvent",
                     eventPluginId: "plugin.retention",
                     eventLocalId: "event/compaction",
-                    sourceSelectorId: "retention-compaction-source",
+                    sourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
                     sourceContractVersion: 1,
                     observationTransport: "checkpointedPull",
                     definitionEnvelope: "opaque-definition",
@@ -671,6 +838,21 @@ describe("automationRunRetentionRule", () => {
         const eventEvidence = JSON.stringify({ t: "encrypted", c: "opaque-event-evidence" });
         const conversationEvidence = JSON.stringify({ t: "encrypted", c: "opaque-conversation-evidence" });
         const activeEvidence = JSON.stringify({ t: "encrypted", c: "opaque-active-evidence" });
+        const eventOccurrenceKey = pluginEventOccurrenceKey({
+            triggerId: "trigger-retention-content-event",
+            eventLocalId: "event/compaction",
+            sourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
+            occurrenceId: "retention-compaction-event",
+            occurredAt: finishedAt,
+        });
+        const conversationKey = conversationOccurrenceKey("retention-compaction-conversation", finishedAt);
+        const activeOccurrenceKey = pluginEventOccurrenceKey({
+            triggerId: "trigger-retention-content-event",
+            eventLocalId: "event/compaction",
+            sourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
+            occurrenceId: "retention-compaction-active",
+            occurredAt: finishedAt,
+        });
         await db.automationRun.createMany({
             data: [
                 {
@@ -683,11 +865,11 @@ describe("automationRunRetentionRule", () => {
                     causeTriggerKind: "pluginEvent",
                     causeTriggerRevision: 0,
                     causeOccurredAt: finishedAt,
-                    occurrenceKey: "retention-compaction-event",
+                    occurrenceKey: eventOccurrenceKey,
                     occurrenceEvidenceEqualityTag: equalityTag,
                     causeEventPluginId: "plugin.retention",
                     causeEventLocalId: "event/compaction",
-                    causeSourceSelectorId: "retention-compaction-source",
+                    causeSourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
                     triggerEvidenceEnvelope: eventEvidence,
                     executionInputEnvelope: "opaque-event-input",
                     resultEnvelope: "opaque-event-result",
@@ -704,7 +886,7 @@ describe("automationRunRetentionRule", () => {
                     state: "succeeded",
                     causeKind: "conversation",
                     causeOccurredAt: finishedAt,
-                    occurrenceKey: "retention-compaction-conversation",
+                    occurrenceKey: conversationKey,
                     legacyManualIdempotencyKey: null,
                     occurrenceEvidenceEqualityTag: equalityTag,
                     triggerEvidenceEnvelope: conversationEvidence,
@@ -734,11 +916,11 @@ describe("automationRunRetentionRule", () => {
                     causeTriggerKind: "pluginEvent",
                     causeTriggerRevision: 0,
                     causeOccurredAt: finishedAt,
-                    occurrenceKey: "retention-compaction-active",
+                    occurrenceKey: activeOccurrenceKey,
                     occurrenceEvidenceEqualityTag: equalityTag,
                     causeEventPluginId: "plugin.retention",
                     causeEventLocalId: "event/compaction",
-                    causeSourceSelectorId: "retention-compaction-source",
+                    causeSourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
                     triggerEvidenceEnvelope: activeEvidence,
                     executionInputEnvelope: "opaque-active-input",
                     scheduledAt: finishedAt,
@@ -788,8 +970,8 @@ describe("automationRunRetentionRule", () => {
                 causeOccurredAt: finishedAt,
                 causeEventPluginId: "plugin.retention",
                 causeEventLocalId: "event/compaction",
-                causeSourceSelectorId: "retention-compaction-source",
-                occurrenceKey: "retention-compaction-active",
+                causeSourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
+                occurrenceKey: activeOccurrenceKey,
                 triggerEvidenceEnvelope: activeEvidence,
                 occurrenceEvidenceEqualityTag: equalityTag,
                 executionInputEnvelope: "opaque-active-input",
@@ -808,7 +990,7 @@ describe("automationRunRetentionRule", () => {
                 causeEventPluginId: null,
                 causeEventLocalId: null,
                 causeSourceSelectorId: null,
-                occurrenceKey: "retention-compaction-conversation",
+                occurrenceKey: conversationKey,
                 triggerEvidenceEnvelope: conversationEvidence,
                 occurrenceEvidenceEqualityTag: equalityTag,
                 executionInputEnvelope: "opaque-conversation-input",
@@ -826,8 +1008,8 @@ describe("automationRunRetentionRule", () => {
                 causeOccurredAt: finishedAt,
                 causeEventPluginId: "plugin.retention",
                 causeEventLocalId: "event/compaction",
-                causeSourceSelectorId: "retention-compaction-source",
-                occurrenceKey: "retention-compaction-event",
+                causeSourceSelectorId: CONTENT_SOURCE_SELECTOR_ID,
+                occurrenceKey: eventOccurrenceKey,
                 triggerEvidenceEnvelope: eventEvidence,
                 occurrenceEvidenceEqualityTag: equalityTag,
                 executionInputEnvelope: "opaque-event-input",
@@ -969,7 +1151,7 @@ describe("automationRunRetentionRule", () => {
                 deletedAt: new Date("2026-08-01T00:00:00.000Z"),
                 eventPluginId: "plugin.retention",
                 eventLocalId: "event/retention",
-                sourceSelectorId: "clear-released-event-selector",
+                sourceSelectorId: CLEAR_RELEASED_SOURCE_SELECTOR_ID,
                 sourceContractVersion: 1,
             },
         });
@@ -989,9 +1171,15 @@ describe("automationRunRetentionRule", () => {
                 causeTriggerRevision: 0,
                 causeEventPluginId: "plugin.retention",
                 causeEventLocalId: "event/retention",
-                causeSourceSelectorId: "clear-released-event-selector",
+                causeSourceSelectorId: CLEAR_RELEASED_SOURCE_SELECTOR_ID,
                 causeOccurredAt: finishedAt,
-                occurrenceKey: `${id}-occurrence`,
+                occurrenceKey: pluginEventOccurrenceKey({
+                    triggerId: "trigger-clear-released-event",
+                    eventLocalId: "event/retention",
+                    sourceSelectorId: CLEAR_RELEASED_SOURCE_SELECTOR_ID,
+                    occurrenceId: `${id}-occurrence`,
+                    occurredAt: finishedAt,
+                }),
                 triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: {} }),
                 scheduledAt: finishedAt,
                 dueAt: finishedAt,
@@ -1042,7 +1230,7 @@ describe("automationRunRetentionRule", () => {
                 deletedAt: new Date("2026-08-01T00:00:00.000Z"),
                 eventPluginId: "plugin.retention",
                 eventLocalId: "event/retention",
-                sourceSelectorId: "retention-released-event-selector",
+                sourceSelectorId: RETENTION_RELEASED_SOURCE_SELECTOR_ID,
                 sourceContractVersion: 1,
             },
         });
@@ -1062,9 +1250,15 @@ describe("automationRunRetentionRule", () => {
                 causeTriggerRevision: 0,
                 causeEventPluginId: "plugin.retention",
                 causeEventLocalId: "event/retention",
-                causeSourceSelectorId: "retention-released-event-selector",
+                causeSourceSelectorId: RETENTION_RELEASED_SOURCE_SELECTOR_ID,
                 causeOccurredAt: finishedAt,
-                occurrenceKey: "retention-released-event-occurrence",
+                occurrenceKey: pluginEventOccurrenceKey({
+                    triggerId: "trigger-retention-released-event",
+                    eventLocalId: "event/retention",
+                    sourceSelectorId: RETENTION_RELEASED_SOURCE_SELECTOR_ID,
+                    occurrenceId: "retention-released-event-occurrence",
+                    occurredAt: finishedAt,
+                }),
                 triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: {} }),
                 scheduledAt: finishedAt,
                 dueAt: finishedAt,
@@ -1097,7 +1291,7 @@ describe("automationRunRetentionRule", () => {
         })).resolves.toEqual({ eventSourceDefinitionsRevision: 11n });
     });
 
-    it("deletes a soft-deleted Automation's custody-terminal history even when the Account keeps live history forever", async () => {
+    it("retains a deleted Automation's history until the Run retention policy expires it", async () => {
         const account = await db.account.create({
             data: {
                 id: "account-automation-finalize",
@@ -1150,7 +1344,7 @@ describe("automationRunRetentionRule", () => {
                     state: "cancelled",
                     causeKind: "conversation",
                     triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: {} }),
-                    occurrenceKey: "retention-finalize-expired",
+                    occurrenceKey: conversationOccurrenceKey("retention-finalize-expired", finishedAt),
                     legacyManualIdempotencyKey: null,
                     causeOccurredAt: finishedAt,
                     scheduledAt: finishedAt,
@@ -1165,7 +1359,7 @@ describe("automationRunRetentionRule", () => {
                     state: "running",
                     causeKind: "conversation",
                     triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: {} }),
-                    occurrenceKey: "retention-finalize-retained",
+                    occurrenceKey: conversationOccurrenceKey("retention-finalize-retained", finishedAt),
                     legacyManualIdempotencyKey: null,
                     causeOccurredAt: finishedAt,
                     executionInputEnvelope: RETENTION_FROZEN_EXECUTION_INPUT,
@@ -1183,10 +1377,23 @@ describe("automationRunRetentionRule", () => {
             dryRun: false,
             maxDeletesPerRulePerRun: 100,
             now: new Date("2026-08-12T00:00:00.000Z"),
+        })).resolves.toMatchObject({ id: "automationRuns", deleted: 0 });
+
+        await expect(db.automationRun.findUnique({
+            where: { id: "run-finalize-expired" }, select: { id: true },
+        })).resolves.toEqual({ id: "run-finalize-expired" });
+        // Even terminal history keeps its deleted parent while keepForever applies.
+        await expect(db.automation.count({ where: { accountId: account.id } })).resolves.toBe(3);
+
+        // An explicit operator age policy still expires terminal history normally.
+        await expect(rule.run({
+            policy: createPolicy(),
+            batchSize: 100,
+            dryRun: false,
+            maxDeletesPerRulePerRun: 100,
+            now: new Date("2026-08-12T00:00:00.000Z"),
         })).resolves.toMatchObject({ id: "automationRuns", deleted: 1 });
 
-        // The parent whose last Run just disappeared is gone; the one that still
-        // restricts its parent, and the live definition, are untouched.
         await expect(db.automation.findMany({
             where: { accountId: account.id },
             orderBy: { id: "asc" },

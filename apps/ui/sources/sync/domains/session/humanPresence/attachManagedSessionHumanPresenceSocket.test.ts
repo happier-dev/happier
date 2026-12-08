@@ -11,6 +11,23 @@ import { registerDiscussionHumanPresence, reportDiscussionTypingEdit } from './s
 import { storage } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { sessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { UiFocusStateV1Schema } from '@happier-dev/protocol/rpc/answeringClient';
+import { observeDesktopAppWindowSurfaces, type DesktopAppWindowSurface } from '@/desktop/window/appWindowSurface';
+
+const nativeWindows = vi.hoisted(() => ({
+    surfaces: [] as readonly DesktopAppWindowSurface[],
+    listener: undefined as ((surface: DesktopAppWindowSurface) => void) | undefined,
+}));
+// Native window snapshots/events are the boundary; held-window projection stays real.
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    invokeDesktopHost: async () => nativeWindows.surfaces,
+    listenDesktopHostEvent: async (_event: string, listener: (surface: DesktopAppWindowSurface) => void) => {
+        nativeWindows.listener = listener;
+        return () => { nativeWindows.listener = undefined; };
+    },
+}));
 
 /** Real JWT-shaped authenticated subject; the adapter must read the Account from it. */
 function token(accountId: string): string {
@@ -47,6 +64,10 @@ function managedSocket() {
     };
 }
 
+function focusEvents(home: ReturnType<typeof managedSocket>) {
+    return home.emitted.filter(([event]) => event === 'ui-focus').map(([, value]) => UiFocusStateV1Schema.parse(value));
+}
+
 const cleanup: Array<() => void> = [];
 beforeAll(() => {
     vi.spyOn(AppState, 'addEventListener').mockImplementation(() => ({ remove() {} }) as never);
@@ -78,7 +99,7 @@ describe('managed Home socket presence attachment', () => {
             serverId: target.serverId, token: token('self'), socket: boundary.socket as never, transport: boundary.transport as never,
         }));
         await settle();
-        expect(boundary.emitted).toEqual([['session-human-presence:visible-replace', {
+        expect(boundary.emitted).toEqual([['ui-focus', { computer: false, focused: false, sessionIds: ['same-id'] }], ['session-human-presence:visible-replace', {
             v: 1, sessionIds: ['same-id'], locations: [{ discussionId: 'same-id' }],
         }]]);
         boundary.snapshot({ v: 1, discussionId: 'same-id', observedAt: 7, viewers: [
@@ -133,6 +154,7 @@ describe('managed Home socket presence attachment', () => {
         vi.stubGlobal('navigator', { userAgent: 'Windows NT', maxTouchPoints: 0 });
         vi.stubGlobal('document', document);
         vi.stubGlobal('window', { addEventListener: document.addEventListener, removeEventListener: document.removeEventListener });
+        markSessionSurfaceVisible('desktop-session', 'a');
         const a = managedSocket(); const b = managedSocket();
         const detachA = attachManagedSessionHumanPresenceSocket({ serverId: 'a', token: token('self'),
             socket: a.socket as never, transport: a.transport as never });
@@ -140,26 +162,100 @@ describe('managed Home socket presence attachment', () => {
             socket: b.socket as never, transport: b.transport as never });
         try {
             await settle();
-            const focusEvents = (home: typeof a) => home.emitted.filter(([event]) => event === 'ui-focus').map(([, value]) => value);
-            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: true });
-            expect(focusEvents(b).at(-1)).toEqual({ computer: true, focused: true });
+            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: true, sessionIds: ['desktop-session'] });
+            expect(focusEvents(b).at(-1)).toEqual({ computer: true, focused: true, sessionIds: [] });
             document.visibilityState = 'hidden'; listeners.get('visibilitychange')?.forEach((listener) => listener());
-            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: false });
+            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: false, sessionIds: ['desktop-session'] });
             focused = false; listeners.get('blur')?.forEach((listener) => listener());
+            expect(focusEvents(a)).toHaveLength(2);
             a.changeConnected(false);
             document.visibilityState = 'visible'; focused = true;
             listeners.get('focus')?.forEach((listener) => listener());
-            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: false });
+            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: false, sessionIds: ['desktop-session'] });
             a.changeConnected(true);
             await settle();
-            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: true });
+            expect(focusEvents(a).at(-1)).toEqual({ computer: true, focused: true, sessionIds: ['desktop-session'] });
         } finally {
             // Restore the process-wide host observer through its real lifecycle boundary.
             document.visibilityState = 'visible'; focused = true;
             listeners.get('visibilitychange')?.forEach((listener) => listener());
             detachA(); detachB();
+            markSessionSurfaceHidden('desktop-session', 'a');
             vi.unstubAllGlobals();
             Object.defineProperty(Platform, 'OS', { value: originalPlatform, configurable: true });
+        }
+    });
+    it('advertises phone Session membership once per switch on its Home socket and replays it after reconnect', async () => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+        const a = managedSocket(); const b = managedSocket();
+        markSessionSurfaceVisible('old', 'phone-a');
+        markSessionSurfaceVisible('other', 'phone-b');
+        const detachA = attachManagedSessionHumanPresenceSocket({ serverId: 'phone-a', token: token('self'),
+            socket: a.socket as never, transport: a.transport as never });
+        const detachB = attachManagedSessionHumanPresenceSocket({ serverId: 'phone-b', token: token('self'),
+            socket: b.socket as never, transport: b.transport as never });
+        try {
+            await settle();
+            expect(focusEvents(a)).toEqual([{ computer: false, focused: false, sessionIds: ['old'] }]);
+            expect(focusEvents(b)).toEqual([{ computer: false, focused: false, sessionIds: ['other'] }]);
+            markSessionSurfaceHidden('old', 'phone-a');
+            markSessionSurfaceVisible('new', 'phone-a');
+            await settle();
+            expect(focusEvents(a)).toEqual([
+                { computer: false, focused: false, sessionIds: ['old'] },
+                { computer: false, focused: false, sessionIds: ['new'] },
+            ]);
+            expect(focusEvents(b)).toHaveLength(1);
+            markSessionSurfaceVisible('new', 'phone-a');
+            markSessionSurfaceHidden('new', 'phone-a');
+            await settle();
+            expect(focusEvents(a)).toHaveLength(2);
+            a.changeConnected(false);
+            a.changeConnected(true);
+            await settle();
+            expect(focusEvents(a)).toHaveLength(3);
+            expect(focusEvents(a).at(-1)).toEqual({ computer: false, focused: false, sessionIds: ['new'] });
+            detachA();
+            expect(focusEvents(a).at(-1)).toEqual({ computer: false, focused: false, sessionIds: [] });
+        } finally {
+            detachA(); detachB();
+            markSessionSurfaceHidden('old', 'phone-a');
+            markSessionSurfaceHidden('new', 'phone-a');
+            markSessionSurfaceHidden('other', 'phone-b');
+            Object.defineProperty(Platform, 'OS', { value: originalPlatform, configurable: true });
+        }
+    });
+    it('advertises Session responders held in another desktop window only for the same Home and Account', async () => {
+        const surface = { windowId: 'aux', homeId: 'desktop-home', accountId: 'self', sessionId: 'aux-session',
+            focused: false, methods: [sessionUiActionClientRpcMethod()] };
+        nativeWindows.surfaces = [surface,
+            { ...surface, windowId: 'other-account', accountId: 'peer', sessionId: 'private' },
+            { ...surface, windowId: 'other-home', homeId: 'elsewhere', sessionId: 'foreign' },
+            { ...surface, windowId: 'side-chat', sessionId: 'side-chat-only', methods: ['side-chat-method'] }];
+        const stopWindows = await observeDesktopAppWindowSurfaces();
+        const boundary = managedSocket();
+        markSessionSurfaceVisible('main-session', 'desktop-home');
+        const detach = attachManagedSessionHumanPresenceSocket({ serverId: 'desktop-home', token: token('self'),
+            socket: boundary.socket as never, transport: boundary.transport as never });
+        try {
+            await settle();
+            expect(focusEvents(boundary)).toEqual([{ computer: false, focused: false, sessionIds: ['aux-session', 'main-session'] }]);
+            expect(boundary.emitted.filter(([event]) => event === 'session-human-presence:visible-replace'))
+                .toEqual([['session-human-presence:visible-replace', { v: 1, sessionIds: ['main-session'] }]]);
+            nativeWindows.listener?.({ ...surface, sessionId: 'aux-next' });
+            await settle();
+            expect(focusEvents(boundary)).toHaveLength(2);
+            expect(focusEvents(boundary).at(-1)).toEqual({ computer: false, focused: false, sessionIds: ['aux-next', 'main-session'] });
+            nativeWindows.listener?.({ ...surface, sessionId: 'aux-next', focused: true });
+            await settle();
+            expect(focusEvents(boundary)).toHaveLength(2);
+            nativeWindows.listener?.({ ...surface, methods: [] });
+            await settle();
+            expect(focusEvents(boundary).at(-1)).toEqual({ computer: false, focused: false, sessionIds: ['main-session'] });
+        } finally {
+            detach(); stopWindows(); nativeWindows.surfaces = [];
+            markSessionSurfaceHidden('main-session', 'desktop-home');
         }
     });
     it('declares only its own Home surfaces over the supplied carrier and excludes the token Account', async () => {
@@ -182,6 +278,7 @@ describe('managed Home socket presence attachment', () => {
         }));
         await settle();
         expect(secondary.emitted).toEqual([
+            ['ui-focus', { computer: false, focused: false, sessionIds: ['only-b', 'shared-session'] }],
             ['session-human-presence:visible-replace', { v: 1, sessionIds: ['only-b', 'shared-session'] }],
         ]);
         secondary.snapshot({

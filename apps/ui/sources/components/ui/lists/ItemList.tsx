@@ -3,17 +3,18 @@ import { ScrollView, View, StyleProp, ViewStyle, Platform, ScrollViewProps, Styl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BASE_CONTENT_PADDING_BOTTOM } from '@/components/ui/lists/pageListBottomPadding';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
-import { ListPresentationProvider, type ListPresentation } from './listPresentation';
+import { ListPresentationProvider, SCROLL_CONTENT_EDGE_CLIP, useContainedPageGutterPx, type ListPresentation } from './listPresentation';
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
-import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
+import { usePageContentBackgroundColor } from './usePageContentBackgroundColor';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { HAPPIER_PAGE_METRICS, useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { usePageScroller, type PageScrollTarget } from './pageScroller';
 
 
-export interface ItemListProps extends ScrollViewProps {
+export interface ItemListProps extends Omit<ScrollViewProps, 'innerViewRef'> {
     children: React.ReactNode;
+    innerViewRef?: React.RefObject<View | null>;
     style?: StyleProp<ViewStyle>;
     containerStyle?: StyleProp<ViewStyle>;
     /**
@@ -40,21 +41,27 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
     },
-    groupedBackground: {
-        backgroundColor: glassSurfaceBackgroundColor(theme.colors.background.canvas, 'content', true),
-    },
     contentContainer: {
         paddingBottom: Platform.select({ ios: 34, default: 16 }),
         paddingTop: 0,
     },
     // A card modal's body has no padding of its own and its sections add none (`ItemGroup`, contained),
-    // so a grouped list owns the card's gutter: the header's text edge, which a sheet and a bare button
-    // row (which bleeds by its row inset into that gutter) both sit on.
+    // so the list owns the card's gutter, grouped or page: the header's text edge, which a sheet and a
+    // bare button row (which bleeds by its row inset into that gutter) both sit on.
     fill: {
         flexGrow: 1,
     },
-    containedGroupedGutter: {
+    containedGutter: {
         paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
+    },
+    // A page's bottom run-out is for a scrolled page; in a card the footer follows, so the list ends one inset above it.
+    containedBottom: {
+        paddingBottom: HAPPIER_PAGE_METRICS.sheetInsetPx,
+    },
+    // A flow sheet's footer stands its own 24 under the last row (deploy-flow-final), so the list ends at that row and
+    // the sheet is its content's height.
+    flowBottom: {
+        paddingBottom: 0,
     },
 }));
 
@@ -106,6 +113,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         scrollEventThrottle,
     });
     const { onWheel: pageOnWheel, ...pageHandlers } = page.handlers;
+    const containedGutterPx = useContainedPageGutterPx();
 
     const setRefs = React.useCallback((node: ScrollView | null) => {
         internalRef.current = node;
@@ -123,8 +131,10 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         contentContainerStyle: [
             styles.contentContainer,
             presentation === 'page' ? { paddingBottom: 0 } : null,
-            page.contained && presentation === 'grouped' ? styles.containedGroupedGutter : null,
+            page.contained ? (containedGutterPx === null ? styles.containedGutter : { paddingHorizontal: containedGutterPx }) : null,
             fill ? styles.fill : null,
+            // A flow sheet's list ends at its last row (`flowBottom`): that row's decoration is not something to scroll to.
+            page.contained && containedGutterPx !== null ? SCROLL_CONTENT_EDGE_CLIP : null,
             containerStyle,
             page.bottomChromeHeight > 0 ? { paddingBottom: (presentation === 'page' ? 0 : BASE_CONTENT_PADDING_BOTTOM) + page.bottomChromeHeight } : null,
         ],
@@ -132,13 +142,15 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
             ? scrollViewProps.showsVerticalScrollIndicator
             : true,
         contentInsetAdjustmentBehavior: (isIOS && !isWeb) ? 'automatic' as const : undefined,
-        ...(!isWeb && innerViewRef ? { innerViewRef } : {}),
+        // The native implementation sets this ref to null on detach. Its TypeScript declaration excludes null.
+        ...(!isWeb && innerViewRef ? { innerViewRef: innerViewRef as ScrollViewProps['innerViewRef'] } : {}),
         ...restScrollViewProps,
         ...pageHandlers,
         ...(pageOnWheel ? ({ onWheel: pageOnWheel } as any) : {}),
     };
     const listContent = presentation === 'page' ? (
-        <PageFrame column={pageColumn} content="sections" testID="page-frame" style={fill ? styles.fill : undefined}>
+        <PageFrame column={pageColumn} content="sections" testID="page-frame"
+            style={[fill ? styles.fill : null, page.contained ? (containedGutterPx === null ? styles.containedBottom : styles.flowBottom) : null]}>
             <RoundButtonSizeScope size="normal">{children}</RoundButtonSizeScope>
         </PageFrame>
     ) : children;
@@ -166,6 +178,7 @@ export const ItemListStatic = React.memo<ItemListStaticProps>((props) => {
     const { theme } = useUnistyles();
     const materialRole = useContainingHappierMaterialRole();
     const paintColor = useHappierMaterialColorResolver();
+    const pageBackground = usePageContentBackgroundColor(theme.colors.surface.base);
     const {
         children,
         style,
@@ -176,7 +189,7 @@ export const ItemListStatic = React.memo<ItemListStaticProps>((props) => {
 
     return (
         <ListPresentationProvider value={presentation}>
-            <View style={[materialRole === undefined ? stylesheet.groupedBackground : { backgroundColor: paintColor(theme.colors.background.canvas, 'transparent') }, style, materialRole !== undefined && typeof authoredBackground === 'string' ? { backgroundColor: paintColor(authoredBackground, 'transparent') } : null]}>
+            <View style={[{ backgroundColor: pageBackground }, style, materialRole !== undefined && typeof authoredBackground === 'string' ? { backgroundColor: paintColor(authoredBackground, 'transparent') } : null]}>
                 <View style={containerStyle}>
                     {children}
                 </View>

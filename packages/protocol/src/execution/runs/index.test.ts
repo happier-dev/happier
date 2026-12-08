@@ -26,6 +26,8 @@ import {
   withExecutionRunStartFailureDetails,
   projectExecutionRunResolvedSelection,
 } from './index.js';
+import { ExecutionRunStartInputSchema } from '../../actions/specs/executionRuns.js';
+import { executionRunKindForIntent } from './startRequest.js';
 import { ReviewFindingSchema } from '../../reviews/ReviewFinding.js';
 import { ReviewFollowUpInputSchema } from '../../reviews/reviewFollowUp.js';
 import { ReviewFindingsV1Schema } from '../../messages/structured/reviewFindingsV1.js';
@@ -40,6 +42,83 @@ import type { ExecutionRunAgentIntentInputV1 } from '../../index.js';
 import { buildScmComparisonIdentity } from '../../scm/comparison.js';
 
 describe('executionRuns protocol', () => {
+  it('accepts named Voice task input without a caller prompt or Agent choice', () => {
+    const request = {
+      sessionId: 'session', intent: 'task', permissionMode: 'no_tools',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    };
+    expect(ExecutionRunStartInputSchema.safeParse({ ...request,
+      intentInput: { taskId: 'voice_cleanup', input: { transcript: 'check build' } },
+    }).success).toBe(true);
+    expect(ExecutionRunStartInputSchema.safeParse({ ...request,
+      intentInput: { taskId: 'voice_cleanup', input: { transcript: 'check build', unfinalizedAudio: 'irrelevant' } },
+    }).success).toBe(false);
+    expect(ExecutionRunStartInputSchema.safeParse({ ...request, intentInput: { input: { transcript: 'check build' } } }).success).toBe(false);
+  });
+
+  it('routes a generic SCM task to the released scoped commit-message input', () => {
+    const request = {
+      sessionId: null, cwd: '/repo', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    };
+    const input = { instructions: 'Keep the title concise', scope: { kind: 'paths', include: ['changed.txt'] } };
+    const generic = ExecutionRunStartInputSchema.parse({ ...request, intent: 'task', kind: executionRunKindForIntent('task'),
+      intentInput: { taskId: 'scm_commit_message', input } });
+    const released = ExecutionRunStartInputSchema.parse({ ...request, intent: 'scm_commit_message',
+      kind: executionRunKindForIntent('scm_commit_message'), intentInput: input });
+    expect(generic).toEqual(released);
+    expect(generic.intentInput).toEqual(input);
+  });
+
+  it.each([ExecutionRunStartInputSchema, ExecutionRunStartRequestSchema])(
+    'rejects a discarded start prompt and requires meaningful delegate and plan instructions',
+    schema => {
+      const start = {
+        intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      };
+      const wireResult = schema.safeParse({ ...start, prompt: 'Check the changes.' });
+      expect(wireResult.success ? 'prompt accepted' : wireResult.error.issues.map(issue => issue.path))
+        .toContainEqual(['prompt']);
+      for (const intent of ['delegate', 'plan']) {
+        for (const instructions of [undefined, '  ']) {
+          const result = schema.safeParse({ ...start, intent, instructions });
+          expect(result.success ? 'empty instructions accepted' : result.error.issues.map(issue => issue.path))
+            .toContainEqual(['instructions']);
+        }
+        expect(schema.safeParse({ ...start, intent, instructions: 'Check the changes.' })).toMatchObject({
+          success: true, data: { instructions: 'Check the changes.' },
+        });
+      }
+    },
+  );
+
+  it.each([ExecutionRunStartInputSchema, ExecutionRunStartRequestSchema])(
+    'carries the exact model for a Session Run draft that sends its first turn through Pending',
+    schema => {
+      const modelSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+      const start = {
+        sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        modelSelection,
+      };
+      const launchOrigin = { kind: 'session', sessionId: 'session-1', draftCorrelationId: 'draft-1' };
+      expect(schema.safeParse({ ...start, launchOrigin })).toMatchObject({ success: true, data: { modelSelection } });
+      for (const invalid of [
+        start,
+        { ...start, launchOrigin, sessionId: null },
+        { ...start, launchOrigin, sessionId: 'other-session' },
+        { ...start, launchOrigin, intent: 'plan' },
+        { ...start, launchOrigin, instructions: ' ' },
+        { ...start, launchOrigin, runClass: 'bounded' },
+      ]) {
+        const result = schema.safeParse(invalid);
+        expect(result.success ? 'empty instructions accepted' : result.error.issues.map(issue => issue.path))
+          .toContainEqual(['instructions']);
+      }
+    },
+  );
+
   it('preserves an explicit native model reset instead of treating it as omitted child input', () => {
     expect(ExecutionRunStartRequestSchema.safeParse({
       intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -437,13 +516,17 @@ describe('executionRuns protocol', () => {
   });
 
   it('preserves content-free input repair issues alongside Run start certainty', () => {
-    const details = withExecutionRunStartFailureDetails({ issues: [{ code: 'invalid_value', path: ['retentionPolicy'],
+    const rawDetails = { issues: [{ code: 'invalid_value', path: ['retentionPolicy'],
       acceptedValues: ['ephemeral', 'resumable'], message: 'private rejected value', input: 'private rejected value' }],
-      privateDiagnostic: 'private rejected value' }, 'noRunCreated');
-    expect(ExecutionRunStartFailureDetailsV1Schema.parse(details)).toEqual({
+      privateDiagnostic: 'private rejected value' };
+    const details = withExecutionRunStartFailureDetails(rawDetails, 'noRunCreated');
+    const expected = {
       executionRunStart: { v: 1, runCreation: 'noRunCreated' },
       issues: [{ code: 'invalid_value', path: ['retentionPolicy'], acceptedValues: ['ephemeral', 'resumable'] }],
-    });
+    };
+    expect(details).toEqual(expected);
+    expect(ExecutionRunStartFailureDetailsV1Schema.parse({ executionRunStart: expected.executionRunStart,
+      issues: rawDetails.issues })).toEqual(expected);
     expect(withExecutionRunStartFailureDetails(details, 'outcomeUnknown')).toEqual({ ...details,
       executionRunStart: { v: 1, runCreation: 'outcomeUnknown' } });
     expect(withExecutionRunStartFailureDetails({ issues: [{ message: 'private rejected value' }] }, 'noRunCreated'))
@@ -472,6 +555,25 @@ describe('executionRuns protocol', () => {
     expect(withExecutionRunStartFailureDetails(privateDetails, 'noRunCreated')).toEqual({
       executionRunStart: { v: 1, runCreation: 'noRunCreated' },
     });
+  });
+
+  it('preserves content-free preflight cause and phase through Start classification', () => {
+    const executionRunPreflight = { phase: 'capabilities.describe', cause: { code: 'not_authenticated' } };
+    const details = withExecutionRunStartFailureDetails({ executionRunPreflight }, 'noRunCreated');
+    expect(details).toEqual({ executionRunStart: { v: 1, runCreation: 'noRunCreated' }, executionRunPreflight });
+    expect(ExecutionRunStartFailureDetailsV1Schema.parse(details)).toEqual(details);
+    expect(withExecutionRunStartFailureDetails(details, 'outcomeUnknown')).toEqual({ ...details,
+      executionRunStart: { v: 1, runCreation: 'outcomeUnknown' } });
+    for (const unsafe of [
+      { phase: 'private phase', cause: { code: 'not_authenticated' } },
+      { phase: 'capabilities.describe', cause: { code: 'private receiver content' } },
+      { phase: 'capabilities.describe', cause: { code: 'not_authenticated', message: 'private receiver content' } },
+      { ...executionRunPreflight, request: 'private instructions' },
+    ]) {
+      expect(ExecutionRunStartFailureDetailsV1Schema.safeParse({ ...details, executionRunPreflight: unsafe }).success).toBe(false);
+      expect(withExecutionRunStartFailureDetails({ executionRunPreflight: unsafe }, 'noRunCreated'))
+        .toEqual({ executionRunStart: { v: 1, runCreation: 'noRunCreated' } });
+    }
   });
 
   it('preserves a closed, content-free role admission refusal through start projection', () => {
@@ -570,8 +672,16 @@ describe('executionRuns protocol', () => {
     expect(ExecutionRunStartRequestSchema.safeParse({
       ...base,
       intent: 'voice_agent',
-      instructions: 'Voice uses its own chat and commit model binding contract.',
+      instructions: 'Voice uses the shared Team launch owner for both roles.',
+      chatModelId: teamCredentialModel.modelId,
+      commitModelId: teamCredentialModel.modelId,
       teamCredentialModel,
+      intentInput: { commitTeamCredentialModel: teamCredentialModel },
+    }).success).toBe(true);
+    expect(ExecutionRunStartRequestSchema.safeParse({
+      ...base, intent: 'voice_agent', chatModelId: teamCredentialModel.modelId,
+      commitModelId: 'different-model', teamCredentialModel,
+      intentInput: { commitTeamCredentialModel: teamCredentialModel },
     }).success).toBe(false);
   });
 
@@ -1818,7 +1928,8 @@ describe('executionRuns protocol', () => {
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_target_not_selected')).toBe('execution_run_target_not_selected');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_target_unavailable')).toBe('execution_run_target_unavailable');
     expect(ExecutionRunTransportErrorCodeSchema.parse('execution_run_scope_mismatch')).toBe('execution_run_scope_mismatch');
-    expect(ExecutionRunTransportErrorCodeSchema.parse('run_depth_exceeded')).toBe('run_depth_exceeded');
+    expect(ExecutionRunTransportErrorCodeSchema.safeParse('run_depth_exceeded').success).toBe(false);
+    expect(Protocol.SessionControlErrorCodeSchema.safeParse('run_depth_exceeded').success).toBe(false);
     expect(ExecutionRunTransportErrorCodeSchema.parse('permission_denied')).toBe('permission_denied');
 
     expect(() => ExecutionRunTransportErrorCodeSchema.parse('execution_run_send_failed')).toThrow();

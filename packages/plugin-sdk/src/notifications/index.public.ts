@@ -1,4 +1,5 @@
 export type { NotificationBatchResult } from '../notifications.js';
+export type { NotificationAttachment } from '../notifications.js';
 export type { NotificationCategoryContribution } from '../notifications.js';
 export type { NotificationCategorySummary } from '../notifications.js';
 export type { NotificationChannelContribution } from '../notifications.js';

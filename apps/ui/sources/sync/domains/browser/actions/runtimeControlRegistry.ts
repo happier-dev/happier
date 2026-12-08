@@ -4,7 +4,8 @@ import type {
     BrowserRuntimeControlAdapter,
     BrowserRuntimeWorkspaceOpeningAdapter,
 } from './runtimeActionExecutor';
-import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
 type BrowserRuntimeControlRegistrationToken = Readonly<{
     id: symbol;
@@ -32,12 +33,15 @@ const workspaceOpeners = new Map<string, BrowserRuntimeWorkspaceOpeningAdapter[]
 export function registerBrowserRuntimeWorkspaceOpeningAdapter(owner: BrowserRuntimeWorkspaceOpeningAdapter): () => void {
     const lifetime = owner.accountLifetime;
     if (!lifetime?.isCurrent()) return () => {};
-    const key = serverAccountScopedResourceKey(lifetime.scope, owner.scopeId);
-    workspaceOpeners.set(key, [...(workspaceOpeners.get(key) ?? []), owner]);
+    const keys = [...new Set([owner.scopeId, ...(owner.sessionAddress ? [owner.sessionAddress.sessionId] : [])])]
+        .map(scopeId => serverAccountScopedResourceKey(lifetime.scope, scopeId));
+    for (const key of keys) workspaceOpeners.set(key, [...(workspaceOpeners.get(key) ?? []), owner]);
     const dispose = () => {
-        const remaining = (workspaceOpeners.get(key) ?? []).filter(candidate => candidate !== owner);
-        if (remaining.length) workspaceOpeners.set(key, remaining);
-        else workspaceOpeners.delete(key);
+        for (const key of keys) {
+            const remaining = (workspaceOpeners.get(key) ?? []).filter(candidate => candidate !== owner);
+            if (remaining.length) workspaceOpeners.set(key, remaining);
+            else workspaceOpeners.delete(key);
+        }
     };
     const retirement = lifetime.onRetire(dispose);
     return () => { retirement.dispose(); dispose(); };
@@ -75,10 +79,21 @@ export function readClaimedBrowserRuntimeWorkspaceOpenRegion(
 export function readRegisteredBrowserRuntimeWorkspaceOpeningAdapter(
     scope: ServerAccountScope,
     scopeId: string,
+    context?: ActionExecutorContext,
 ): BrowserRuntimeWorkspaceOpeningAdapter | null {
     const owners = workspaceOpeners.get(serverAccountScopedResourceKey(scope, scopeId)) ?? [];
     for (let index = owners.length - 1; index >= 0; index--) {
-        if (owners[index].accountLifetime?.isCurrent()) return owners[index];
+        if (owners[index].scopeId === scopeId && owners[index].accountLifetime?.isCurrent()) return owners[index];
+    }
+    // Only the asker's own Session id is an additional address form. The validated
+    // replay origin retains the Agent caller after approval executes as the person.
+    const origin = context?.approvedActionReplay?.origin;
+    if (origin?.surface !== 'agent' || origin.accountId !== scope.accountId
+        || origin.caller?.kind !== 'session' || origin.caller.sessionId !== scopeId) return null;
+    for (let index = owners.length - 1; index >= 0; index--) {
+        const owner = owners[index];
+        if (owner.accountLifetime?.isCurrent() && owner.sessionAddress?.sessionId === scopeId
+            && owner.sessionAddress.isAvailable()) return owner;
     }
     return null;
 }
@@ -114,13 +129,17 @@ export function registerBrowserRuntimeControlAdapter(
     };
 }
 
-function readRegistration(browserSessionId: string, viewId?: string): BrowserRuntimeControlRegistration | null {
+function readRegistration(browserSessionId: string, viewId?: string, scope?: ServerAccountScope,
+    capability?: 'saveDownload'): BrowserRuntimeControlRegistration | null {
     const sessionId = normalizeBrowserSessionId(browserSessionId);
     const registrations = registrationsBySessionId.get(sessionId) ?? [];
     // A Session can have several mounted tabs. Resolve an existing view at its actual host;
     // registration order only selects the host for a new view, or a relocated copy of one view.
     for (let index = registrations.length - 1; index >= 0; index--) {
         const registration = registrations[index];
+        if (scope && (!registration.control.accountLifetime?.isCurrent()
+            || !areServerAccountScopesEqual(scope, registration.control.accountLifetime.scope))) continue;
+        if (capability && !registration.control[capability]) continue;
         if (!viewId || registration.control.readState()?.viewsById[viewId]?.browserSessionId === sessionId) return registration;
     }
     return null;
@@ -129,15 +148,26 @@ function readRegistration(browserSessionId: string, viewId?: string): BrowserRun
 export function readRegisteredBrowserRuntimeControlAdapter(
     browserSessionId: string,
     viewId?: string,
+    scope?: ServerAccountScope,
 ): BrowserRuntimeControlAdapter | null {
-    return readRegistration(browserSessionId, viewId)?.control ?? null;
+    return readRegistration(browserSessionId, viewId, scope)?.control ?? null;
+}
+
+/** A retained copy without an admitted stream cannot shadow the view's live byte owner. */
+export function readRegisteredBrowserRuntimeDownloadSaver(
+    browserSessionId: string,
+    viewId: string,
+    scope: ServerAccountScope,
+): BrowserRuntimeControlAdapter['saveDownload'] | null {
+    return readRegistration(browserSessionId, viewId, scope, 'saveDownload')?.control.saveDownload ?? null;
 }
 
 export function readRegisteredBrowserRuntimeAutomationAdapter(
     browserSessionId: string,
     viewId?: string,
+    scope?: ServerAccountScope,
 ): BrowserRuntimeAutomationAdapter | null {
-    return readRegistration(browserSessionId, viewId)?.automation ?? null;
+    return readRegistration(browserSessionId, viewId, scope)?.automation ?? null;
 }
 
 export function readRegisteredBrowserRuntimeDiagnosticsAdapter(browserSessionId: string, viewId: string): BrowserRuntimeDiagnosticsAdapter | null {

@@ -74,13 +74,13 @@ export function shouldExcludeCanonicalFingerprintSource(source) {
 
 /**
  * @param {{ hash?: string; sources?: ExpoFingerprintSource[] }} fingerprint
- * @param {{ hashAlgorithm?: string }} [opts]
+ * @param {{ hashAlgorithm?: string; includeBareNativeDirs?: boolean }} [opts]
  * @returns {{ hash: string; sources: ExpoFingerprintSource[]; rawHash: string }}
  */
 export function createCanonicalFingerprintFromExpoFingerprint(fingerprint, opts = {}) {
   const hashAlgorithm = String(opts.hashAlgorithm ?? 'sha1').trim() || 'sha1';
   const sources = (Array.isArray(fingerprint?.sources) ? fingerprint.sources : [])
-    .filter((source) => !shouldExcludeCanonicalFingerprintSource(source))
+    .filter((source) => (opts.includeBareNativeDirs && source.type === 'dir' && source.reasons?.includes('bareNativeDir')) || !shouldExcludeCanonicalFingerprintSource(source))
     .sort(compareSource);
 
   const hasher = createHash(hashAlgorithm);

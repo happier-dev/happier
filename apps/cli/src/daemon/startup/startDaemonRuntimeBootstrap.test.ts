@@ -1,3 +1,6 @@
+import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import * as tailscaleCommands from '@happier-dev/cli-common/tailscale';
+import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from "@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator";
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +13,7 @@ import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/s
 import {
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   sealQualifiedConnectedAccountContentEnvelope,
+  type QualifiedConnectedAccountProfileV4,
   type QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -25,6 +29,10 @@ import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope }
 import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+// The daemon owner verifies the running closure; these fixtures run from source.
+const UNVERIFIED_RUNTIME = { entrypoint: null, tree: null, builtAt: null, manifestVerified: false } as const;
+
+const healthSwitchContext = { credentialHealthSwitchLeases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<import("@happier-dev/protocol").QualifiedConnectedAccountServiceRef>(), };
 
 const sessionsHttp = vi.hoisted(() => ({
   fetchSessionByIdCompat: vi.fn(),
@@ -35,7 +43,7 @@ const composerMediaStageMaintenance = vi.hoisted(() => ({
 const qualifiedConnectedAccountApi = vi.hoisted(() => ({
   listAccounts: vi.fn(async ({ service }: { service: QualifiedConnectedAccountServiceRef }) => ({
     service,
-    accounts: [],
+    accounts: [] as QualifiedConnectedAccountProfileV4[],
   })),
   listGroups: vi.fn(async () => ({ groups: [] })),
   resolveUsageSource: vi.fn(async () => null),
@@ -61,9 +69,6 @@ vi.mock('@/api/client/qualifiedConnectedAccountApi', async (importOriginal) => (
 vi.mock('../connectedServices/quotas/startConnectedServiceQuotasLoop', () => ({
   startConnectedServiceQuotasLoop: vi.fn(() => ({ stop: vi.fn(), pause: vi.fn(), resume: vi.fn(), wake: vi.fn() })),
 }));
-vi.mock('@/settings/accountSettings/warmActiveAccountSettingsSnapshot', () => ({
-  warmActiveAccountSettingsSnapshotBestEffort: vi.fn(async () => true),
-}));
 
 vi.mock('../connectedServices/refresh/ConnectedServiceRefreshCoordinator', () => ({
   ConnectedServiceRefreshCoordinator: class {
@@ -73,6 +78,18 @@ vi.mock('../connectedServices/refresh/ConnectedServiceRefreshCoordinator', () =>
 vi.mock('../connectedServices/refresh/startConnectedServiceRefreshLoop', () => ({
   startConnectedServiceRefreshLoop: vi.fn(() => ({ stop: vi.fn(), pause: vi.fn(), resume: vi.fn() })),
 }));
+
+const codexQuotaProfile: QualifiedConnectedAccountProfileV4 = {
+  ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' },
+  status: 'connected',
+  authenticationModeId: 'oauth',
+  revisionSemantics: 'revisioned',
+  credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+  configurationReady: true,
+  configurationRevision: null,
+  providerIdentity: { accountId: 'acct-work' },
+  scopes: [],
+};
 
 function createQualifiedV4RuntimeFixture() {
   return {
@@ -102,6 +119,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     stubQuotaFeatureHttp(false);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     resetServerFeaturesClientForTests();
@@ -123,32 +141,50 @@ describe('startDaemonRuntimeBootstrap', () => {
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT', String(await reserveEphemeralPort()));
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_ENABLED', 'true');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
+    const probe = vi.spyOn(tailscaleCommands, 'runTailscaleStatusJson')
+      .mockResolvedValue(tailscaleCommands.parseTailscaleStatusJson('{"BackendState":"Stopped"}'));
     const encodeClaim = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
     const capturedToken = `${encodeClaim({ alg: 'none' })}.${encodeClaim({ sub: 'alice' })}.signature`;
     let published: unknown;
+    let recoveryActivated = false;
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,
       credentials: { token: capturedToken, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(true),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233, machineId: 'machine-1', machineIdProvider: () => 'machine-1',
-      runtimeId: 'runtime-1', cliVersion: '0.0.0-test', startupSource: 'manual', serviceLabel: undefined,
+      runtimeId: 'runtime-1', cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME, startupSource: 'manual', serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log', controlToken: 'control-token',
       // Persisting the daemon publication is an OS boundary. Its assembly and
       // Account projection run through the actual bootstrap owner.
       publishDaemonState: state => { published = state; return true; },
+      onDaemonStatePublished: () => { expect(published).toBeDefined(); recoveryActivated = true; },
       happyHomeDir: '/tmp/happy-home', activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' }, publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(), pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(), trackedSessionsByKey: new Map(),
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
-        applyCommittedGeneration: vi.fn(async input => ({ status: 'session_not_found', generation: input.generation })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
         applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
       },
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
     });
+    try {
+      expect(probe).not.toHaveBeenCalled();
+      let publishedTransferState = result.initialDaemonState;
+      await result.transferRuntimeStatePublisher.attachApiMachine({
+        async updateDaemonState(update) { publishedTransferState = update(publishedTransferState); },
+      });
+      await result.observeInitialTailscaleTransferState();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(publishedTransferState.transfer?.listenerClasses.tailscale_serve_https)
+        .toMatchObject({ enabled: false, active: false, available: true });
+    } finally { probe.mockRestore(); }
     expect(published).toMatchObject({ machineId: 'machine-1', runtimeId: 'runtime-1', accountId: 'alice' });
+    expect(recoveryActivated).toBe(true);
     expect(JSON.stringify(published)).not.toContain(capturedToken);
     const source = result.transferLiveWorkProducer;
     expect(result.initialDaemonState.transfer?.supported).toEqual({ import: true, export: true });
@@ -189,22 +225,40 @@ describe('startDaemonRuntimeBootstrap', () => {
     } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); inventory.dispose(); }
   });
 
-  it('keeps quota automation disabled when authoritative current-source hydration fails', async () => {
+  it.each(['settings', 'Home inventory', 'mixed stored inventory', 'quota loop startup'] as const)('settles quota startup for %s and keeps manual recovery available', async boundary => {
     stubQuotaFeatureHttp(true);
-    qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
+    if (boundary === 'Home inventory') {
+      qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
+    }
+    const loopFailed = boundary === 'quota loop startup';
+    if (loopFailed) {
+      vi.mocked(startConnectedServiceQuotasLoop).mockImplementationOnce(() => { throw new Error('quota loop unavailable'); });
+    }
+    const hostProfile = { ...codexQuotaProfile, ref: { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'oauth-server' } };
+    const mixed = boundary === 'mixed stored inventory';
+    const unprojectableProfile = { ...codexQuotaProfile, ref: { ...codexQuotaProfile.ref, accountId: 'legacy account label' } };
+    if (mixed) {
+      qualifiedConnectedAccountApi.listAccounts.mockImplementation(async ({ service }) => ({
+        service,
+        accounts: service.pluginId === HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1.pluginId
+          ? [hostProfile] : [unprojectableProfile, codexQuotaProfile],
+      }));
+    }
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const result = await startDaemonRuntimeBootstrap({
       api: {} as never,
       credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(boundary !== 'settings'),
+      quotaStartupSignal: mixed || loopFailed ? new AbortController().signal : undefined,
       logger,
       processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 41233,
       machineId: 'machine-1',
       machineIdProvider: () => 'machine-1',
       runtimeId: 'runtime-1',
-      cliVersion: '0.0.0-test',
+      cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME,
       startupSource: 'manual',
       serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log',
@@ -214,21 +268,56 @@ describe('startDaemonRuntimeBootstrap', () => {
       activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' },
       publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(),
-      pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
-        applyCommittedGeneration: vi.fn(async (input) => ({ status: 'session_not_found', generation: input.generation })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
         applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
       },
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'openai-codex',
-        createFetcher: () => ({ serviceId: 'openai-codex', loadQuota: async () => null }),
-      }],
+      ...createQualifiedV4RuntimeFixture(),
+      listScheduledQualifiedConnectedAccounts: async () => mixed ? [hostProfile, unprojectableProfile, codexQuotaProfile] : [codexQuotaProfile],
     });
+    try {
+      if (mixed) {
+        expect(await result.quotaAutomationStatus).toEqual({ status: 'partial', reason: 'invalid_local_usage_source' });
+        expect(result.connectedServiceQuotasCoordinator).toBeTruthy();
+        expect(qualifiedConnectedAccountApi.resolveUsageSource).toHaveBeenCalledWith(
+          expect.objectContaining({ source: { ref: hostProfile.ref, bindingKind: 'account' } }),
+        );
+        expect(qualifiedConnectedAccountApi.resolveUsageSource).toHaveBeenCalledWith(
+          expect.objectContaining({ source: { ref: codexQuotaProfile.ref, bindingKind: 'account' } }),
+        );
+        expect(startConnectedServiceQuotasLoop).toHaveBeenCalledOnce();
+        return;
+      }
+    } finally {
+      result.connectedServiceQuotasLoopHandle?.stop();
+      result.connectedServiceQuotasCoordinator?.disposeInBandQuotaPersistence();
+    }
     expect(result.connectedServiceQuotasCoordinator).toBeNull();
+    if (loopFailed) {
+      expect(await result.quotaAutomationStatus).toEqual({ status: 'unavailable', reason: 'quota_start_failed' });
+      expect(result.connectedServiceQuotasLoopHandle).toBeNull();
+      return;
+    }
+    expect(await result.quotaAutomationStatus).toEqual({
+      status: 'unavailable',
+      reason: boundary === 'settings' ? 'account_settings_unavailable' : 'usage_hydration_failed',
+    });
+    if (boundary === 'Home inventory') {
+      expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(
+        expect.objectContaining({ service: codexQuotaProfile.ref.service }),
+      );
+    }
+    qualifiedConnectedAccountApi.listAccounts.mockRejectedValueOnce(new Error('selected account lookup unavailable'));
+    expect(await result.connectedServiceQuotaRuntime?.consumeRecoveryCreditForProfile({
+      serviceId: 'claude-subscription', profileId: 'work', providerCreditId: 'launch-fable', idempotencyKey: 'manual-reset',
+    })).toMatchObject({ ok: false, error: 'selected account lookup unavailable' });
+
     expect(startConnectedServiceRefreshLoop).not.toHaveBeenCalled();
     expect(startConnectedServiceQuotasLoop).not.toHaveBeenCalled();
     expect(
@@ -241,6 +330,7 @@ describe('startDaemonRuntimeBootstrap', () => {
   });
 
   it('delegates scheduler enablement to the canonical gates instead of inferring a server-wide legacy mode', async () => {
+    const codexService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     stubQuotaFeatureHttp(true);
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     const getServerFeaturesSnapshot = vi.fn(async () => ({
@@ -254,9 +344,9 @@ describe('startDaemonRuntimeBootstrap', () => {
         capabilities: {},
       },
     }));
-    const loadQuota = vi.fn();
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         getServerFeaturesSnapshot,
         push: () => ({}),
@@ -276,7 +366,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       machineId: 'machine-1',
       machineIdProvider: () => 'machine-1',
       runtimeId: 'runtime-1',
-      cliVersion: '0.0.0-test',
+      cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME,
       startupSource: 'manual',
       serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log',
@@ -286,29 +376,21 @@ describe('startDaemonRuntimeBootstrap', () => {
       activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' },
       publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(),
-      pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
       ...createQualifiedV4RuntimeFixture(),
+      listScheduledQualifiedConnectedAccounts: async () => [codexQuotaProfile],
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({
           status: 'session_not_found' as const,
         })),
-        applyCommittedGeneration: vi.fn(async (input) => ({
-          status: 'session_not_found',
-          generation: input.generation,
-        })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
         applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
       },
       connectedServiceRuntimeQuotaSnapshots:
         new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'openai-codex',
-        createFetcher: () => ({
-          serviceId: 'openai-codex',
-          loadQuota,
-        }),
-      }],
     });
 
     expect(result.connectedServiceRefreshCoordinator).not.toBeNull();
@@ -316,9 +398,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     expect(getServerFeaturesSnapshot).not.toHaveBeenCalled();
     expect(startConnectedServiceRefreshLoop).toHaveBeenCalledOnce();
     expect(startConnectedServiceQuotasLoop).toHaveBeenCalledOnce();
-    expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalled();
-    expect(qualifiedConnectedAccountApi.listGroups).toHaveBeenCalled();
-    expect(loadQuota).not.toHaveBeenCalled();
+    expect(qualifiedConnectedAccountApi.listAccounts).toHaveBeenCalledWith(expect.objectContaining({ service: codexService }));
 
     const tickError = Object.assign(new Error('request failed token=private-refresh-token at /private/account/auth.json'), {
       code: 'ECONNRESET',
@@ -353,6 +433,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     };
 
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         listConnectedServiceProfiles: async ({ serviceId }: { serviceId: 'github' }) => ({ serviceId, profiles: [] }),
       } as never,
@@ -368,7 +449,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       machineId: 'machine-1',
       machineIdProvider: () => 'machine-1',
       runtimeId: 'runtime-1',
-      cliVersion: '0.0.0-test',
+      cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME,
       startupSource: 'manual',
       serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log',
@@ -378,11 +459,12 @@ describe('startDaemonRuntimeBootstrap', () => {
       activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' },
       publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(),
-      pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
-        applyCommittedGeneration: vi.fn(async (input) => ({ status: 'session_not_found', generation: input.generation })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
         applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
       },
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
@@ -430,11 +512,50 @@ describe('startDaemonRuntimeBootstrap', () => {
     );
   });
 
+  it('publishes the runtime identity its daemon owner verified instead of re-verifying the closure', async () => {
+    vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
+    // startDaemon verifies the running closure once (a full read + hash of every bundled file);
+    // the daemon state must carry that identity, not a second verification of its own.
+    const runningRuntime = { entrypoint: '/opt/happier/cli/versions/v1/package-dist/index.mjs', tree: 'package-dist' as const,
+      builtAt: '2026-11-14T02:13:36.653Z', manifestVerified: true };
+    let published: Record<string, unknown> | undefined;
+    const result = await startDaemonRuntimeBootstrap({
+      api: {} as never,
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(true),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
+      controlPort: 41235, machineId: 'machine-1', machineIdProvider: () => 'machine-1',
+      runtimeId: 'runtime-1', cliVersion: '0.0.0-test', startupSource: 'manual', serviceLabel: undefined,
+      daemonLogPath: '/tmp/happier-daemon.log', controlToken: 'control-token', runningRuntime,
+      publishDaemonState: state => { published = state as unknown as Record<string, unknown>; return true; },
+      happyHomeDir: '/tmp/happy-home', activeServerDir: '/tmp/happy-active-server',
+      filesystemAccessPolicy: { kind: 'osUser' }, publicReleaseChannel: 'dev',
+      connectedServicesRestartRequestedSessions: new Set(), trackedSessionsByKey: new Map(),
+      connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
+        switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
+        applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
+      },
+      connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+      providerAccountUsageStore: createProviderAccountUsageStore(),
+    });
+    try {
+      expect(published).toMatchObject({
+        startedWithRuntimeEntrypoint: runningRuntime.entrypoint,
+        startedWithRuntimeBuiltAt: runningRuntime.builtAt,
+      });
+    } finally { await result.stopDirectPeerServer(); await result.stopTailscaleTransferServeLifecycle(); }
+  });
+
   it('routes refreshed runtime credentials through the canonical session application owner', async () => {
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const applyCredentialUpdate = vi.fn(async () => ({ status: 'hot_applied' as const }));
     const authGroupCoordinator = Object.assign({
+      ...healthSwitchContext,
       switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
       applyCommittedGeneration: vi.fn(async (input: Readonly<{ generation: number }>) => ({
         status: 'session_not_found',
@@ -456,6 +577,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     });
 
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: { push: () => ({}), listConnectedServiceProfiles: () => ({}) } as never,
       credentials: {
         token: 'token',
@@ -470,7 +592,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       machineId: 'machine-1',
       machineIdProvider: () => 'machine-1',
       runtimeId: 'runtime-1',
-      cliVersion: '0.0.0-test',
+      cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME,
       startupSource: 'manual',
       serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log',
@@ -480,8 +602,8 @@ describe('startDaemonRuntimeBootstrap', () => {
       activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' },
       publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(),
-      pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
       connectedServiceAuthGroupPreTurnSwitchCoordinator: authGroupCoordinator,
       connectedServiceRuntimeRegistry: runtimeRegistry,
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
@@ -537,6 +659,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       return snapshot;
     });
     const result = await startDaemonRuntimeBootstrap({
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         push: () => ({}),
         listConnectedServiceProfiles: async ({ serviceId }: { serviceId: 'openai-codex' }) => ({
@@ -554,7 +677,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       machineId: 'machine-1',
       machineIdProvider: () => 'machine-1',
       runtimeId: 'runtime-1',
-      cliVersion: '0.0.0-test',
+      cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME,
       startupSource: 'manual',
       serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log',
@@ -564,29 +687,20 @@ describe('startDaemonRuntimeBootstrap', () => {
       activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' },
       publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(),
-      pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
       ...createQualifiedV4RuntimeFixture(),
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({
           status: 'session_not_found' as const,
         })),
-        applyCommittedGeneration: vi.fn(async (input) => ({
-          status: 'session_not_found',
-          generation: input.generation,
-        })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
         applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
       },
       connectedServiceRuntimeQuotaSnapshots:
         new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore: createProviderAccountUsageStore(),
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'openai-codex',
-        createFetcher: () => ({
-          serviceId: 'openai-codex',
-          loadQuota: async () => null,
-        }),
-      }],
     });
     const coordinator = result.connectedServiceQuotasCoordinator;
     if (!coordinator) throw new Error('Expected activated quota coordinator');
@@ -634,6 +748,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     const providerAccountUsageStore = createProviderAccountUsageStore();
 
     const input = {
+      nativeAccountSettingsReady: Promise.resolve(true),
       api: {
         listConnectedServiceProfiles: async ({ serviceId }: { serviceId: 'github' }) => ({ serviceId, profiles: [] }),
       } as never,
@@ -649,7 +764,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       machineId: 'machine-1',
       machineIdProvider: () => 'machine-1',
       runtimeId: 'runtime-1',
-      cliVersion: '0.0.0-test',
+      cliVersion: '0.0.0-test', runningRuntime: UNVERIFIED_RUNTIME,
       startupSource: 'manual',
       serviceLabel: undefined,
       daemonLogPath: '/tmp/happier-daemon.log',
@@ -659,23 +774,17 @@ describe('startDaemonRuntimeBootstrap', () => {
       activeServerDir: '/tmp/happy-active-server',
       filesystemAccessPolicy: { kind: 'osUser' },
       publicReleaseChannel: 'dev',
-      connectedServicesRestartRequestedPids: new Set(),
-      pidToTrackedSession: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
       ...createQualifiedV4RuntimeFixture(),
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
-        applyCommittedGeneration: vi.fn(async (input) => ({ status: 'session_not_found', generation: input.generation })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
         applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
       },
       connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       providerAccountUsageStore,
-      connectedServiceQuotaFetcherDescriptors: [{
-        id: 'github',
-        createFetcher: () => ({
-          serviceId: 'github',
-          loadQuota: async () => null,
-        }),
-      }],
     } satisfies Parameters<typeof startDaemonRuntimeBootstrap>[0] & {
       providerAccountUsageStore: ReturnType<typeof createProviderAccountUsageStore>;
     };
@@ -690,8 +799,5 @@ describe('startDaemonRuntimeBootstrap', () => {
     expect((result.connectedServiceQuotasCoordinator as unknown as {
       accountUsageStore?: unknown;
     }).accountUsageStore).toBe(providerAccountUsageStore);
-    expect((result.connectedServiceQuotasCoordinator as unknown as {
-      quotaFetchersByServiceId?: ReadonlyMap<string, unknown>;
-    }).quotaFetchersByServiceId?.has('github')).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS as inputs, ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS as outputs } from '../accountLifecycleActionFamily.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { AccountLifecycleActionId } from '../accountLifecycleActionFamily.js';
@@ -21,8 +22,8 @@ const common = {
     { path: 'accountId', title: 'Your Account', widget: 'text', required: true },
   ] },
 } as const;
-export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec[] = [
-  { ...common, id: 'account.signOut', approval: {result: 'required'}, title: 'Sign out of this Home',
+export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec[] = lazyActionSpecArray(() => [
+  { ...common, id: 'account.signOut', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, title: 'Sign out of this Home',
     accountAuthorityRetirementStatuses: ['signed_out'],
     description: 'Forget this Account’s sign-in on this device. Other Homes and the sign-in service remain signed in.',
     safety: 'safe', sideEffectClass: 'write', bindings: { mcpToolName: 'account_sign_out' },
@@ -37,8 +38,8 @@ export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec
     inputSchema: inputs['account.credentials.forgetAll'], outputSchema: outputs['account.credentials.forgetAll'] },
   { ...common, id: 'account.delete', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, title: 'Delete your Account on this Home',
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
-    accountAuthorityRetirementStatuses: ['deleted', 'deleted_cleanup_pending'],
+    accountAuthorityRetirementStatuses: ['deleted', 'deleted_cleanup_pending', 'disabled_pending_completion'],
     description: 'Permanently erase your Account on this Home, reviewing retained resources before removing its local credentials.',
     safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'account_delete' },
     inputSchema: inputs['account.delete'], outputSchema: outputs['account.delete'] },
-] as const satisfies readonly PreNormalizedActionSpec[];
+] as const satisfies readonly PreNormalizedActionSpec[]);

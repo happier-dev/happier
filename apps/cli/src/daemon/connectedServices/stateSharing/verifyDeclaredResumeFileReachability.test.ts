@@ -1,13 +1,26 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import fileSystem from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { sessionFileNameMatchesSessionId } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { GROK_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/grok/src/agent/connectedAccount';
+import { verifyResumeReachableCodex } from '../../../../../../packages/plugins/codex/src/agent/auth/services/runtime/control/verifyResumeReachable';
+import { verifyResumeReachableClaude } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/verifyResumeReachable';
+import { antigravityConnectedAccountLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/connectedServices/continuity';
+import { FX_STATE_SHARING, verifyFxResumeReachable } from '../../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 
 import { verifyDeclaredResumeFileReachability } from './verifyDeclaredResumeFileReachability';
+import { importConnectedServiceSessionFiles } from './importConnectedServiceSessionFiles';
+
+// Keep the OS read boundary observable even when a plugin loads the SDK first.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, open: (...args: Parameters<typeof actual.open>) => actual.open(...args) };
+});
 
 const descriptor = {
   providerId: 'test-agent',
@@ -23,6 +36,223 @@ const descriptor = {
 } as const;
 
 describe('verifyDeclaredResumeFileReachability', () => {
+  it('reports permanent Claude conversation loss after a complete lookup misses the native identity', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-claude-miss-'));
+    try {
+      const sessions = join(root, 'sessions');
+      await mkdir(sessions);
+      await writeFile(join(sessions, 'sibling.jsonl'), '{"sessionId":"sibling"}\n');
+      await expect(verifyDeclaredResumeFileReachability({
+        targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
+        vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
+      })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('reports an unavailable Claude lookup when the declared root cannot be enumerated', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-claude-enumeration-'));
+    try {
+      await writeFile(join(root, 'sessions'), 'not a directory');
+      await expect(verifyDeclaredResumeFileReachability({
+        targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
+        vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
+      })).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('preserves a failed Claude transcript header read and can recover on a later lookup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-claude-header-'));
+    const candidate = join(root, 'sessions', 'transcript.jsonl');
+    try {
+      await mkdir(join(root, 'sessions'));
+      await writeFile(candidate, '{"sessionId":"selected-claude-session"}\n');
+      const verify = () => verifyDeclaredResumeFileReachability({
+        targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
+        vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
+      });
+      const open = vi.spyOn(fileSystem, 'open').mockRejectedValueOnce(Object.assign(new Error('Read denied'), { code: 'EACCES' }));
+      syncBuiltinESMExports();
+      try {
+        await expect(verify()).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
+      } finally { open.mockRestore(); syncBuiltinESMExports(); }
+      await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('resolves Grok fixed native history filenames and requires the selected session summary', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-grok-'));
+    const id = 'fake-native-grok';
+    const directory = join(root, 'sessions', 'workspace', id);
+    const history = join(directory, 'chat_history.jsonl');
+    const summary = join(directory, 'summary.json');
+    const launch: AgentConnectedAccountLaunchContributionV1 = GROK_CONNECTED_ACCOUNT_LAUNCH;
+    try {
+      await mkdir(directory, { recursive: true });
+      await writeFile(history, 'fake native history');
+      await writeFile(summary, '{}');
+      const verifyResumeReachable = launch.continuity?.verifyResumeReachable;
+      if (!verifyResumeReachable) throw new Error('Grok resume hook unavailable');
+      const verify = () => verifyDeclaredResumeFileReachability({
+        targetMaterializedRoot: root, stateSharingDescriptor: { ...descriptor, ...launch.stateSharingDescriptor },
+        vendorResumeId: id, verifyResumeReachable,
+      });
+      await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: history, requiredPaths: [history, summary, directory] });
+      await rm(summary);
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'grok_session_state_not_found' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each([false, true])('correlates fixed filenames by declared-root-relative path (hinted=%s)', async hinted => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-relative-path-'));
+    const id = 'selected-native-session';
+    const selectedSession = join(root, 'sessions', 'workspace', id);
+    const selectedState = join(selectedSession, 'state.json');
+    const otherSession = join(root, 'sessions', 'workspace', 'another-session');
+    try {
+      await mkdir(selectedSession, { recursive: true });
+      await mkdir(otherSession);
+      await writeFile(selectedState, '{}');
+      await writeFile(join(otherSession, 'state.json'), '{}');
+      const verify = () => verifyDeclaredResumeFileReachability({
+        targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
+        vendorResumeId: id,
+        ...(hinted ? { candidatePersistedSessionFile: selectedState } : {}),
+        verifyResumeReachable: async input => {
+          const found = await input.sessionFiles.findDeclaredCandidate({
+            includeNativeSessionId: false,
+            matchesCandidate: candidate => candidate.fileName === 'state.json'
+              && candidate.stateEntryPath === 'sessions'
+              && candidate.relativePath === `workspace/${input.vendorResumeId}/state.json`,
+          });
+          return found.found ? { ok: true } : { ok: false, reason: 'native_state_not_found' };
+        },
+      });
+      await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: selectedState });
+      await rm(selectedState);
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'native_state_not_found' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves Antigravity trajectory filenames without reading database bodies and still requires companion state', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-agy-names-'));
+    const id = 'native-conversation';
+    const conversations = join(root, 'antigravity-acp', 'conversations');
+    const candidate = join(conversations, `${id}.db`);
+    const verifyResumeReachable = antigravityConnectedAccountLaunch.continuity?.verifyResumeReachable;
+    if (!verifyResumeReachable) throw new Error('Antigravity resume hook unavailable');
+    const verify = () => verifyDeclaredResumeFileReachability({
+      targetMaterializedRoot: root,
+      stateSharingDescriptor: { ...descriptor, ...antigravityConnectedAccountLaunch.stateSharingDescriptor },
+      vendorResumeId: id, verifyResumeReachable,
+    });
+    try {
+      await mkdir(conversations, { recursive: true });
+      await mkdir(join(root, 'antigravity-acp', 'brain', id), { recursive: true });
+      await writeFile(candidate, 'native trajectory database');
+      await writeFile(join(conversations, `${id}.meta`), '{}');
+      const opens = vi.spyOn(fileSystem, 'open');
+      syncBuiltinESMExports();
+      try {
+        await expect(verify()).resolves.toEqual({ ok: true, resolvedPath: candidate, requiredPaths: [
+          candidate, join(conversations, `${id}.meta`), join(root, 'antigravity-acp', 'brain', id),
+        ] });
+        expect(opens.mock.calls).toEqual([]);
+        await rm(join(conversations, `${id}.meta`));
+        await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found' });
+      } finally { opens.mockRestore(); syncBuiltinESMExports(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('resolves FX exact native state without correlating another session fixed filename', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-fx-'));
+    const id = 'native-fx-session';
+    const session = join(root, '.fx', 'sessions', id);
+    const events = join(session, 'events.jsonl');
+    const metadata = join(session, 'session.json');
+    const verify = () => verifyDeclaredResumeFileReachability({
+      targetMaterializedRoot: root, stateSharingDescriptor: { providerId: 'fx', ...FX_STATE_SHARING },
+      vendorResumeId: id, verifyResumeReachable: verifyFxResumeReachable,
+    });
+    try {
+      await mkdir(session, { recursive: true });
+      await mkdir(join(root, '.fx', 'sessions', 'another-session'));
+      await writeFile(join(root, '.fx', 'sessions', 'another-session', 'events.jsonl'), '{}\n');
+      await writeFile(events, '{}\n');
+      await writeFile(metadata, JSON.stringify({ schema_version: 4, id }));
+      await mkdir(join(session, 'images'));
+      await writeFile(join(session, 'images', 'native-snapshot.png'), 'native image sidecar');
+      const proof = await verify();
+      expect(proof).toEqual({ ok: true, resolvedPath: events, requiredPaths: [events, metadata, session] });
+      if (!proof.ok) throw new Error('FX state not reachable');
+      const sessions = join(root, '.fx', 'sessions');
+      const destination = join(root, 'target', '.fx', 'sessions');
+      await importConnectedServiceSessionFiles({ roots: [{ sourceRoot: sessions, destinationRoot: destination,
+        includePaths: proof.requiredPaths?.map(path => relative(sessions, path)),
+      }] });
+      expect(await readFile(join(destination, id, 'events.jsonl'), 'utf8')).toBe('{}\n');
+      expect(JSON.parse(await readFile(join(destination, id, 'session.json'), 'utf8'))).toEqual({ schema_version: 4, id });
+      expect(await readFile(join(destination, id, 'images', 'native-snapshot.png'), 'utf8')).toBe('native image sidecar');
+      await expect(readFile(join(destination, 'another-session', 'events.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await rm(metadata);
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'fx_session_not_found' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('retains FX v2 session logs and blobs through resume proof and import', async () => {
+    // FX481104fdbc24 session_adapter.zig:178 and session_manager/session.zig:541–578:
+    // the native writer publishes v2/<id>/log.jsonl with per-session blobs.
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-fx-v2-'));
+    const id = 'agREN7IUrM7Q';
+    const sessions = join(root, '.fx', 'sessions');
+    const session = join(sessions, 'v2', id);
+    const log = join(session, 'log.jsonl');
+    const verify = (vendorResumeId = id) => verifyDeclaredResumeFileReachability({
+      targetMaterializedRoot: root, stateSharingDescriptor: { providerId: 'fx', ...FX_STATE_SHARING },
+      vendorResumeId, verifyResumeReachable: verifyFxResumeReachable,
+    });
+    try {
+      await mkdir(join(session, 'blobs'), { recursive: true });
+      await writeFile(log, 'native framed log bytes');
+      await writeFile(join(session, 'blobs', 'snapshot'), 'native blob bytes');
+      const proof = await verify();
+      expect(proof).toEqual({ ok: true, resolvedPath: log, requiredPaths: [log, session] });
+      if (!proof.ok) throw new Error('FX v2 state not reachable');
+      const destination = join(root, 'target', '.fx', 'sessions');
+      await importConnectedServiceSessionFiles({ roots: [{ sourceRoot: sessions, destinationRoot: destination,
+        includePaths: proof.requiredPaths?.map(path => relative(sessions, path)),
+      }] });
+      expect(await readFile(join(destination, 'v2', id, 'log.jsonl'), 'utf8')).toBe('native framed log bytes');
+      expect(await readFile(join(destination, 'v2', id, 'blobs', 'snapshot'), 'utf8')).toBe('native blob bytes');
+      await expect(verify('another-session')).resolves.toEqual({ ok: false, reason: 'fx_session_not_found' });
+      await rm(log);
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'fx_session_not_found' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['.jsonl', '.jsonl.zst'])('resolves a Codex %s resume without opening transcript bodies', async extension => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-codex-names-'));
+    const sessions = join(root, 'sessions');
+    const id = '019e7327-46cc-7dca-bb14-8473727db321';
+    const candidate = join(sessions, `rollout-2026-11-08T15-02-00-${id}${extension}`);
+    try {
+      await mkdir(sessions);
+      await writeFile(join(sessions, 'rollout-2026-11-07T12-00-00-unrelated.jsonl'), '{}\n');
+      await writeFile(candidate, 'native transcript');
+      const opens = vi.spyOn(fileSystem, 'open');
+      syncBuiltinESMExports();
+      try {
+        await expect(verifyDeclaredResumeFileReachability({
+          targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
+          vendorResumeId: id, verifyResumeReachable: verifyResumeReachableCodex,
+        })).resolves.toEqual({ ok: true, resolvedPath: candidate });
+        // Codex correlates by filename, independently of store size or body format.
+        expect(opens.mock.calls).toEqual([]);
+      } finally { opens.mockRestore(); syncBuiltinESMExports(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each([false, true])('uses a target-visible persisted hint without reading unrelated file heads (linked=%s)', async linked => {
     const root = await mkdtemp(join(tmpdir(), 'happier-resume-visible-hint-'));
     const sessions = join(root, linked ? 'native-sessions' : 'target/sessions');

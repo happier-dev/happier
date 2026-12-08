@@ -8,7 +8,7 @@ import type { MetadataRoute } from 'next';
  */
 export const dynamic = 'force-static';
 
-import { SITE_URL } from '@/lib/site';
+import { IS_NEXT_DEPLOYMENT, SITE_URL } from '@/lib/site';
 
 /**
  * `docs.happier.dev/robots.txt` did not exist before this file. Neither did
@@ -25,6 +25,7 @@ import { SITE_URL } from '@/lib/site';
  * than no line.
  */
 export default function robots(): MetadataRoute.Robots {
+  if (IS_NEXT_DEPLOYMENT) return { rules: [{ userAgent: '*', disallow: '/' }] };
   return {
     rules: [{ userAgent: '*', allow: '/' }],
     sitemap: `${SITE_URL}/sitemap.xml`,

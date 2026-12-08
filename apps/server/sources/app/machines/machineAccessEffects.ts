@@ -1,62 +1,106 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 
-import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
+import { contributions, expandMachineIdsWithManagedGuestsInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx } from './machineRole';
+import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
-    resolveCurrentMachineRecipientAccountIdsInTx,
     resolveEffectiveMachineAccessForMachinesInTx,
 } from "./machineAccess";
 
 const captured = Symbol("Machine access impact");
+
+/** Account erasure follows retained grants, including grants authored on foreign Machines. */
+export async function readMachineAccessGrantsForAccountErasureInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const [owned, received, authored] = await Promise.all([
+        tx.machine.findMany({ where: { accountId }, select: { id: true } }),
+        tx.machineGrant.findMany({ where: { accountId }, select: { machineId: true } }),
+        tx.machineGrant.findMany({ where: { createdByAccountId: accountId }, select: { machineId: true } }),
+    ]);
+    return [...new Set([...owned.map(machine => machine.id), ...received.map(grant => grant.machineId),
+        ...authored.map(grant => grant.machineId)])];
+}
+
+interface MachineAccessProjection {
+    readonly role: MachineAccessRoleV1 | null;
+    readonly sources: ReadonlySet<PrincipalRefV1>;
+}
+
+async function readMachineAccessProjectionsInTx(tx: Tx, machineIds: readonly string[], accountIds: readonly string[]): Promise<Map<string, Map<string, MachineAccessProjection>>> {
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, accountIds);
+    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
+    const roles = projectMachineRoles(graph, accountIds, sources);
+    return new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
+        role: roles.get(machineId)?.get(accountId) ?? null,
+        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => source.principal)),
+    }]))]));
+}
 
 /** Transaction-local structural before-state, never persisted or supplied by a caller over transport. */
 export interface MachineAccessImpact {
     readonly [captured]: Readonly<{
         tx: Tx;
         accountId: string;
-        machines: ReadonlyMap<string, MachineAccessRoleV1 | null>;
+        machines: ReadonlyMap<string, MachineAccessProjection>;
     }>;
 }
 
-async function readMachineManageRecipientAccountIdsInTx(tx: Tx, machineId: string): Promise<readonly string[]> {
-    const recipientIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId);
-    const current = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds: [machineId], accountIds: recipientIds });
-    return recipientIds.filter(accountId => current.get(machineId)?.get(accountId) === "manage");
+async function readMachineManageRecipientsInTx(tx: Tx, machineIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
+    const accountIds = [...new Set([...audiences.values()].flat())];
+    const current = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds, accountIds });
+    return new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => current.get(id)?.get(accountId) === 'manage')]));
 }
 
 /** Pure complete publication/lifecycle census before an enclosing membership mutation. */
 export async function readMachineAccessImpactPublicationAudienceInTx(
     tx: Tx, input: Readonly<{ machineIds: readonly string[]; accountIds: readonly string[] }>,
 ): Promise<readonly string[]> {
-    const machineIds = [...new Set(input.machineIds)];
-    const machines = machineIds.length === 0 ? [] : await tx.machine.findMany({
-        where: { id: { in: machineIds } }, select: { accountId: true },
-    });
-    const accountIds = new Set([...input.accountIds, ...machines.map(machine => machine.accountId)]);
-    for (const machineId of machineIds) {
-        for (const accountId of await readMachineManageRecipientAccountIdsInTx(tx, machineId)) accountIds.add(accountId);
+    const machineIds = await expandMachineIdsWithManagedGuestsInTx(tx, input.machineIds);
+    const accountIds = new Set(input.accountIds);
+    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
+        const machines = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { accountId: true } });
+        for (const machine of machines) accountIds.add(machine.accountId);
+    }
+    for (const recipients of (await readMachineManageRecipientsInTx(tx, machineIds)).values()) {
+        for (const accountId of recipients) accountIds.add(accountId);
     }
     return [...accountIds].sort();
 }
 
 export async function captureMachineAccessImpactsInTx(
     tx: Tx,
-    input: Readonly<{ machineIds: readonly string[]; accountIds: readonly string[] }>,
+    input: Readonly<{
+        machineIds: readonly string[];
+        accountIds: readonly string[];
+        expandedMachineIds?: readonly string[];
+    }>,
 ): Promise<ReadonlyMap<string, MachineAccessImpact>> {
     const accountIds = [...new Set(input.accountIds)];
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true });
-    const machineIds = [...new Set(input.machineIds)];
+    const machineIds = input.expandedMachineIds
+        ? [...input.expandedMachineIds]
+        : await expandMachineIdsWithManagedGuestsInTx(tx, input.machineIds);
     const access = accountIds.length === 0 || machineIds.length === 0
-        ? new Map<string, Map<string, MachineAccessRoleV1 | null>>()
-        : await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds, accountIds });
+        ? new Map<string, Map<string, MachineAccessProjection>>()
+        : await readMachineAccessProjectionsInTx(tx, machineIds, accountIds);
     return new Map(accountIds.map(accountId => [accountId, {
-        [captured]: { tx, accountId, machines: new Map(machineIds.map(machineId => [machineId, access.get(machineId)?.get(accountId) ?? null])) },
+        [captured]: { tx, accountId, machines: new Map(machineIds.map(machineId => [machineId, access.get(machineId)!.get(accountId)!])) },
     }]));
+}
+
+export interface AppliedMachineAccessImpactsWithPostState {
+    readonly changedAccountIds: readonly string[];
+    readonly revokedAccountIds: readonly string[];
+    readonly roles: ReadonlyMap<string, ReadonlyMap<string, MachineAccessRoleV1 | null>>;
+    readonly sources: ReadonlyMap<string, ReturnType<typeof contributions>>;
 }
 
 /**
@@ -69,60 +113,84 @@ export async function applyMachineAccessImpactsInTx(
     tx: Tx,
     input: Readonly<{
         impacts: Iterable<MachineAccessImpact>;
-        directGrantChangedAccountId?: string;
         grantRosterChanged?: boolean;
     }>,
 ): Promise<Readonly<{ changedAccountIds: readonly string[]; revokedAccountIds: readonly string[] }>> {
-    const beforeByMachine = new Map<string, Map<string, MachineAccessRoleV1 | null>>();
+    const { changedAccountIds, revokedAccountIds } = await applyMachineAccessImpactsWithPostStateInTx(tx, input);
+    return { changedAccountIds, revokedAccountIds };
+}
+
+/** Same canonical transition producer, also exposing its computed post-mutation role graph. */
+export async function applyMachineAccessImpactsWithPostStateInTx(
+    tx: Tx,
+    input: Readonly<{
+        impacts: Iterable<MachineAccessImpact>;
+        grantRosterChanged?: boolean;
+    }>,
+): Promise<AppliedMachineAccessImpactsWithPostState> {
+    const beforeByMachine = new Map<string, Map<string, MachineAccessProjection>>();
     for (const wrapper of input.impacts) {
         const impact = wrapper[captured];
         if (impact.tx !== tx) throw new Error("Machine access impact must be applied in its capture transaction");
-        for (const [machineId, beforeRole] of impact.machines) {
-            const before = beforeByMachine.get(machineId) ?? new Map<string, MachineAccessRoleV1 | null>();
-            before.set(impact.accountId, beforeRole);
+        for (const [machineId, beforeAccess] of impact.machines) {
+            const before = beforeByMachine.get(machineId) ?? new Map<string, MachineAccessProjection>();
+            before.set(impact.accountId, beforeAccess);
             beforeByMachine.set(machineId, before);
         }
     }
-    if (beforeByMachine.size === 0) return { changedAccountIds: [], revokedAccountIds: [] };
+    if (beforeByMachine.size === 0) return { changedAccountIds: [], revokedAccountIds: [], roles: new Map(), sources: new Map() };
 
+    const machineIds = [...beforeByMachine.keys()];
     const accountIds = [...new Set([...beforeByMachine.values()].flatMap(before => [...before.keys()]))];
-    const after = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds: [...beforeByMachine.keys()], accountIds });
+    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
+    const allAccountIds = [...new Set([...accountIds, ...[...audiences.values()].flat()])];
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, allAccountIds);
+    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
+    const roles = projectMachineRoles(graph, allAccountIds, sources);
+    const after = new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
+        role: roles.get(machineId)?.get(accountId) ?? null,
+        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => source.principal)),
+    }]))]));
+    const managers = new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => roles.get(id)?.get(accountId) === 'manage')]));
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
-    const publications: Array<{ machineId: string; changed: Set<string>; revoked: Set<string> }> = [];
+    const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; manageLost: Set<string> }> = [];
     for (const [machineId, before] of beforeByMachine) {
         const changed = new Set<string>();
         const revoked = new Set<string>();
-        for (const [accountId, beforeRole] of before) {
-            const afterRole = after.get(machineId)?.get(accountId) ?? null;
-            if (beforeRole === afterRole && accountId !== input.directGrantChangedAccountId) continue;
+        const manageLost = new Set<string>();
+        for (const [accountId, beforeAccess] of before) {
+            const afterAccess = after.get(machineId)!.get(accountId)!;
+            const beforeRole = beforeAccess.role;
+            const afterRole = afterAccess.role;
+            if (beforeRole === afterRole && isDeepStrictEqual(beforeAccess.sources, afterAccess.sources)) continue;
             changed.add(accountId);
             changedAccountIds.add(accountId);
             if (beforeRole !== null && afterRole === null) {
                 revoked.add(accountId);
                 revokedAccountIds.add(accountId);
             }
+            if (beforeRole === 'manage' && afterRole === 'use') manageLost.add(accountId);
         }
         if (changed.size === 0 && !input.grantRosterChanged) continue;
 
         // Current Manage holders consume the same changed-Machine projection to
         // refresh sharing and current recipient work; this creates no key queue.
-        for (const accountId of await readMachineManageRecipientAccountIdsInTx(tx, machineId)) changed.add(accountId);
-        publications.push({ machineId, changed, revoked });
+        for (const accountId of managers.get(machineId) ?? []) changed.add(accountId);
+        publications.push({ machineId, recipients: [...changed], revoked, manageLost });
     }
 
-    await acquireAccountChangePublicationLocksInTx(tx, publications.flatMap(publication => [...publication.changed]));
-    for (const { machineId, changed, revoked } of publications) {
-        await markAccountsChanged(tx, { accountIds: [...changed], kind: MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, entityId: machineId });
-
-        if (revoked.size === 0) continue;
-        const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accountId: true, installationId: true } });
+    await acquireAccountChangePublicationLocksInTx(tx, publications.flatMap(publication => publication.recipients));
+    await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
+        new Map(publications.map(({ machineId, recipients }) => [machineId, recipients])));
+    for (const { machineId, revoked, manageLost } of publications) {
+        const machine = graph.get(machineId);
         if (!machine) continue;
-        const sessionBindings = await readMachineAccessKeySessionBindingsInTx(tx, { accountId: machine.accountId, machineId });
-        for (const accountId of revoked) {
-            const actorBindings = sessionBindings.filter(binding => binding.accountId === accountId);
+        for (const accountId of new Set([...revoked, ...manageLost])) {
             afterTx(tx, () => {
-                eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: actorBindings });
+                // Retire open Machine access, but retain the admitted Session
+                // publisher until its work ends. New Send/reconnect admits anew.
+                if (revoked.has(accountId)) eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
                 if (!machine.installationId) {
                     log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
                         reason: "installation_unavailable" }, "Requester Session access-loss cleanup remains incomplete: installation unavailable");
@@ -141,5 +209,5 @@ export async function applyMachineAccessImpactsInTx(
             });
         }
     }
-    return { changedAccountIds: [...changedAccountIds], revokedAccountIds: [...revokedAccountIds] };
+    return { changedAccountIds: [...changedAccountIds], revokedAccountIds: [...revokedAccountIds], roles, sources };
 }

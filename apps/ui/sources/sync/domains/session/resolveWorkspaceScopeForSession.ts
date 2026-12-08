@@ -1,7 +1,7 @@
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import { resolveWorkspaceTargetForSessionFromState, type WorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
 import type { StorageState } from '@/sync/store/types';
 
@@ -30,7 +30,7 @@ export function useWorkspaceScopeForSession(
         }, normalizedServerId ? { sessionId: normalizedSessionId, serverId: normalizedServerId } : normalizedSessionId);
     });
     const workspaceState = typeof storage === 'function'
-        ? storage(selector)
+        ? useStorage(selector)
         : (
             (storage as unknown as { getState?: () => StorageState }).getState
                 ? selector((storage as unknown as { getState: () => StorageState }).getState())

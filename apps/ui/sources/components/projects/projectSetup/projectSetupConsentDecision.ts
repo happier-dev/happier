@@ -1,24 +1,69 @@
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { normalizeWorkspaceRootPathV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
-import {
-  ProjectTrustOperationError,
-  readProjectTrust,
-  rememberReviewedProjectEffect,
-} from '@/sync/api/account/apiProjectTrust';
-import { storage } from '@/sync/domains/state/storage';
-import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { publishActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationRuntime';
-import { getActionOperation } from '@/sync/ops/actionOperations';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createProjectManifestActionClient } from './projectManifestActionClient';
+import { matchesRetainedCheckout } from '@/sync/ops/actions/projectSetupTrustConsent';
+import type { ProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
+import type { ProjectSetupSetInputV1, ProjectSetupSetOutputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
+import type { ProjectPrepareResultV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 
 export type ProjectSetupDecision = 'thisTime' | 'untilChanged' | 'skip';
+export type ProjectSharedSetupUpdateDecision = 'keep' | Exclude<ProjectSetupDecision, 'skip'>;
+export type ProjectSharedSetupUpdateRequest = Readonly<{
+  projectRef: ProjectSetupSetInputV1['projectRef'];
+  expectedRevision: ProjectSetupSetInputV1['expectedRevision'];
+  review: Extract<ProjectSharedSetupChangeV1, { kind: 'changed' }>;
+}>;
+type AcceptedSetup = Extract<ProjectSetupSetOutputV1, { ok: true }>;
+export type ProjectSharedSetupUpdateDecisionResult =
+  | Readonly<{ kind: 'kept' }>
+  | Readonly<{ kind: 'unavailable'; code: string }>
+  | Readonly<{ kind: 'accepted'; setup: AcceptedSetup; preparation: ProjectPrepareResultV1 }>
+  | Readonly<{ kind: 'acceptedConsentUnavailable'; setup: AcceptedSetup; code: string }>;
+
+/** One human update choice commits the reviewed copy, preparing only when the target needs setup.
+ * The controller consumes that operation's pushed review to finish the same choice; no Trust is
+ * written from proposed facts and a failed preparation leaves its accepted-copy receipt visible.
+ */
+export async function decideProjectSharedSetupUpdate(input: ProjectSharedSetupUpdateRequest & Readonly<{
+  scope: ServerAccountScope;
+  workspace: WorkspaceAddressV1;
+  decision: ProjectSharedSetupUpdateDecision;
+  signal?: AbortSignal;
+  execute?: Parameters<typeof createProjectManifestActionClient>[0]['execute'];
+  onApprovalPending?: Parameters<typeof createProjectManifestActionClient>[0]['onApprovalPending'];
+}>): Promise<ProjectSharedSetupUpdateDecisionResult> {
+  if (input.decision === 'keep') return { kind: 'kept' };
+  const readiness = input.review.setupReadiness;
+  const reviewedEffectDigest = readiness.kind === 'notRequired' || readiness.kind === 'current'
+    ? readiness.reviewedEffectDigest : input.review.setupReview?.reviewedEffectDigest;
+  if (!reviewedEffectDigest) return { kind: 'unavailable',
+    code: readiness.kind === 'unknown' || readiness.kind === 'needsReview' ? readiness.code : 'project_setup_review_unavailable' };
+  const client = createProjectManifestActionClient({ workspace: input.workspace, expectedAccountId: input.scope.accountId,
+    signal: input.signal, execute: input.execute, onApprovalPending: input.onApprovalPending });
+  let setup: AcceptedSetup | undefined;
+  try {
+    const accepted = await client.setSetup({ projectRef: input.projectRef, expectedRevision: input.expectedRevision,
+      intent: { kind: 'accept', sourceId: input.review.selection.sourceId, expectedSelection: input.review.selection } });
+    if (!accepted.ok) return { kind: 'unavailable', code: accepted.errorCode };
+    setup = accepted;
+    if (readiness.kind === 'notRequired') return { kind: 'accepted', setup,
+      preparation: { kind: 'notRequired', reviewedEffectDigest: readiness.reviewedEffectDigest } };
+    if (readiness.kind === 'current') return { kind: 'accepted', setup,
+      preparation: { kind: 'success', reviewedEffectDigest: readiness.reviewedEffectDigest } };
+    const preparation = await client.prepare({ phase: 'setup', expectedEffectDigest: reviewedEffectDigest });
+    return { kind: 'accepted', setup, preparation };
+  } catch (error) {
+    const code = (error instanceof HappyError ? error.code : readRpcErrorCode(error)) ?? 'project_setup_review_unavailable';
+    return setup ? { kind: 'acceptedConsentUnavailable', setup, code } : { kind: 'unavailable', code };
+  }
+}
 
 export type ProjectSetupConsentDecisionResult =
   | Readonly<{ kind: 'remembered'; operation: ActionOperationSnapshotV1 }>
@@ -27,9 +72,8 @@ export type ProjectSetupConsentDecisionResult =
   | Readonly<{ kind: 'unavailable'; code: string }>;
 
 /**
- * One human setup decision owner for Scripts, Services and Session. One-time/Skip goes to the
- * retained target's projects.prepare path; Until it changes writes the approving Account's Project
- * Trust row and refreshes that same retained producer. Neither path starts a second setup runner.
+ * All human setup choices enter the retained target's projects.prepare Action.
+ * Its admitted effect owns Trust and refreshes the same retained producer.
  */
 export async function decideProjectSetupConsent(
   input: Readonly<{
@@ -49,128 +93,32 @@ export async function decideProjectSetupConsent(
   if (retained.serverId !== input.scope.serverId || !matchesRetainedCheckout(retained.snapshot, retained.snapshot, input.scope, workspace)) {
     return { kind: 'unavailable', code: 'project_setup_review_unavailable' };
   }
-  if (input.decision !== 'untilChanged') {
-    const target = retained.snapshot.domainRef;
-    if (target?.kind !== 'projectCommand') return { kind: 'unavailable', code: 'project_setup_review_unavailable' };
-    try {
-      const client = createProjectManifestActionClient({
-        workspace: { serverId: target.serverId, machineId: target.machineId, workspaceId: target.workspaceRefId, rootPath: target.cwd },
-        expectedAccountId: input.scope.accountId, signal: input.signal, execute: input.execute, onApprovalPending: input.onApprovalPending,
-      });
-      const result = await client.prepare({ phase: target.purpose === 'teardown' ? 'teardown' : 'setup',
-        heldOperationId: retained.snapshot.operationId, expectedEffectDigest: input.reviewedEffectDigest,
-        ...(input.decision === 'skip' ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
-      });
-      if (!('operation' in result) || result.operation.operationId !== retained.snapshot.operationId
-        || !matchesRetainedCheckout(result.operation, retained.snapshot, input.scope, workspace)) {
-        return { kind: 'unavailable', code: 'project_setup_review_unavailable' };
-      }
-      const resumed = result.operation;
-      publishActionOperationObservation({ serverId: retained.serverId, machineId: retained.snapshot.scope.machineId,
-        observation: 'available', snapshots: [resumed] });
-      if (resumed.setupReview) return resumed.setupReview.reviewedEffectDigest !== input.reviewedEffectDigest
-        || resumed.setupReview.code === 'project_setup_effect_changed'
-        ? { kind: 'changed' } : { kind: 'unavailable', code: resumed.setupReview.code };
-      if (resumed.state === 'failed' || resumed.state === 'cancelled') return { kind: 'unavailable', code: resumed.error?.errorCode ?? 'cancelled' };
-      return { kind: 'continued' };
-    } catch (error) {
-      return { kind: 'unavailable', code: (error instanceof HappyError ? error.code : readRpcErrorCode(error)) ?? 'project_setup_review_unavailable' };
-    }
-  }
-  const projectId = resolveProjectSetupProjectId(input.scope, workspace);
-  if (!projectId) return { kind: 'unavailable', code: 'project_unavailable' };
-  const project = { serverId: workspace.serverId, projectId };
-  const refresh = async () => {
-    if (input.signal?.aborted) throw new ProjectTrustOperationError('cancelled');
-    const response = await getActionOperation({ serverId: retained.serverId, accountId: input.scope.accountId,
-      machineId: retained.snapshot.scope.machineId, operationId: retained.snapshot.operationId,
-      requireCurrentDomainFacts: true, refreshSetupReview: true });
-    if (input.signal?.aborted) throw new ProjectTrustOperationError('cancelled');
-    if (response.kind !== 'found' || !matchesRetainedCheckout(response.operation, retained.snapshot, input.scope, workspace)) return null;
-    publishActionOperationObservation({ serverId: retained.serverId, machineId: retained.snapshot.scope.machineId,
-      observation: 'available', snapshots: [response.operation] });
-    return response.operation;
-  };
+  const target = retained.snapshot.domainRef;
+  if (target?.kind !== 'projectCommand') return { kind: 'unavailable', code: 'project_setup_review_unavailable' };
   try {
-    // The retained producer remeasures the actual target's review before any Trust read or CAS.
-    // A displayed digest (or an already matching grant) is not current review evidence.
-    const before = await refresh();
-    if (!before?.setupReview) return { kind: 'unavailable', code: before?.error?.errorCode ?? 'project_setup_review_unavailable' };
-    const currentEffectDigest = before.setupReview.reviewedEffectDigest;
-    if (currentEffectDigest !== input.reviewedEffectDigest) return { kind: 'changed' };
-    const current = await readProjectTrust(input.scope, project, input.signal);
-    if (!(
-      current.status === 'present' &&
-      current.value.reviewedEffectDigest === input.reviewedEffectDigest
-    )) {
-      const response = await rememberReviewedProjectEffect(
-        input.scope,
-        {
-          project,
-          reviewedEffectDigest: input.reviewedEffectDigest,
-          currentEffectDigest,
-          approvedAtMs: Date.now(),
-          expectedRevision:
-            current.status === 'absent' ? 'absent' : current.revision,
-        },
-        input.signal,
-      );
-      if (response.status !== 'updated') return { kind: 'changed' };
+    const client = createProjectManifestActionClient({
+      workspace: { serverId: target.serverId, machineId: target.machineId, workspaceId: target.workspaceRefId, rootPath: target.cwd },
+      expectedAccountId: input.scope.accountId, signal: input.signal, execute: input.execute, onApprovalPending: input.onApprovalPending,
+    });
+    const result = await client.prepare({ phase: target.purpose === 'teardown' ? 'teardown' : 'setup',
+      heldOperationId: retained.snapshot.operationId, expectedEffectDigest: input.reviewedEffectDigest,
+      ...(input.decision === 'skip' ? { skipForInvocation: true } : { consentScope: input.decision }),
+    }, { confirmed: true });
+    if (!('operation' in result) || result.operation.operationId !== retained.snapshot.operationId
+      || !matchesRetainedCheckout(result.operation, retained.snapshot, input.scope, workspace)) {
+      return { kind: 'unavailable', code: 'project_setup_review_unavailable' };
     }
-    // Reading the same retained owner wakes its original wait only if canonical review now consents.
-    // A changed effect can rehold after the Trust write and must never become a local Allowed line.
-    const resumed = await refresh();
-    if (!resumed) return { kind: 'unavailable', code: 'project_setup_review_unavailable' };
+    const resumed = result.operation;
+    publishActionOperationObservation({ serverId: retained.serverId, machineId: retained.snapshot.scope.machineId,
+      observation: 'available', snapshots: [resumed] });
     if (resumed.setupReview) return resumed.setupReview.reviewedEffectDigest !== input.reviewedEffectDigest
+      || resumed.setupReview.code === 'project_setup_effect_changed'
       ? { kind: 'changed' } : { kind: 'unavailable', code: resumed.setupReview.code };
-    if (resumed.state === 'failed' || resumed.state === 'cancelled') {
-      return { kind: 'unavailable', code: resumed.error?.errorCode ?? 'cancelled' };
-    }
-    return { kind: 'remembered', operation: resumed };
+    if (resumed.state === 'failed' || resumed.state === 'cancelled') return { kind: 'unavailable', code: resumed.error?.errorCode ?? 'cancelled' };
+    return input.decision === 'untilChanged' ? { kind: 'remembered', operation: resumed } : { kind: 'continued' };
   } catch (error) {
-    if (error instanceof ProjectTrustOperationError) {
-      return error.code === 'project_setup_effect_changed'
-        ? { kind: 'changed' }
-        : { kind: 'unavailable', code: error.code };
-    }
-    return { kind: 'unavailable', code: (error instanceof HappyError ? error.code : readRpcErrorCode(error)) ?? 'project_setup_requester_review_unavailable' };
+    const code = (error instanceof HappyError ? error.code : readRpcErrorCode(error)) ?? 'project_setup_review_unavailable';
+    return input.decision === 'untilChanged' && code === 'project_setup_effect_changed'
+      ? { kind: 'changed' } : { kind: 'unavailable', code };
   }
-}
-
-/** Bind the current target review to the same retained invocation and its original Source checkout. */
-function matchesRetainedCheckout(
-  current: ActionOperationSnapshotV1,
-  retained: ActionOperationSnapshotV1,
-  scope: ServerAccountScope,
-  workspace: WorkspaceAddressV1,
-): boolean {
-  const target = current.domainRef;
-  const original = retained.domainRef;
-  if (target?.kind !== 'projectCommand' || original?.kind !== 'projectCommand') return false;
-  // Once review clears, the same invocation's producer may project only its target.
-  // Its validated retained review still binds Source; a supplied Source must match.
-  const source = target.sourceWorkspace ?? (!current.setupReview ? original.sourceWorkspace : undefined);
-  return current.operationId === retained.operationId && current.actionId === retained.actionId
-    && current.scope.accountId === scope.accountId && current.scope.machineId === retained.scope.machineId
-    && target.serverId === scope.serverId && target.machineId === current.scope.machineId
-    && target.workspaceRefId === original.workspaceRefId
-    && (!current.setupReview || normalizeWorkspaceRootPathV1(target.cwd) === normalizeWorkspaceRootPathV1(original.cwd))
-    && source !== undefined && source.serverId === scope.serverId && source.serverId === workspace.serverId
-    && source.machineId === workspace.machineId && source.workspaceId === workspace.workspaceId
-    && normalizeWorkspaceRootPathV1(source.rootPath) === normalizeWorkspaceRootPathV1(workspace.rootPath);
-}
-
-/** The accepted Project of a qualified checkout (its workspace row's Project association). */
-function resolveProjectSetupProjectId(
-  scope: ServerAccountScope,
-  workspace: WorkspaceAddressV1,
-): string | null {
-  const rows = readCurrentProjectAccountRows({
-    projectAccountRows: storage.getState().projectAccountRows,
-    profileScope: scope,
-  });
-  const resolved = resolveWorkspaceRefV1(rows?.workspaceRefs ?? [], workspace, {
-    normalizeServerId: resolveServerProfileScopeIdForIdentifier,
-  });
-  return resolved.kind === 'resolved' ? resolved.ref.projectKey ?? null : null;
 }

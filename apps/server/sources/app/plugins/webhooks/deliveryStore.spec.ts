@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createAccountCursorRawQueryTransactionModel, createPrismaTransactionBoundary } from "@/app/api/testkit/txHarness";
+import { inTxPostgresControlStatementMock } from "@/app/api/testkit/dbMocks";
 
 import {
+    serializeStoredPluginWebhookDeliveryContentV1,
     type PluginWebhookDeliveryContentV1,
 } from "@happier-dev/protocol";
 
@@ -9,11 +12,14 @@ const mocks = vi.hoisted(() => {
         findUnique: vi.fn(),
         findMany: vi.fn(),
         count: vi.fn(),
-        aggregate: vi.fn(),
         create: vi.fn(),
         updateMany: vi.fn(),
     };
+    const account = { update: vi.fn(async () => ({ seq: 123 })) };
+    const accountChange = { upsert: vi.fn(async () => ({})) };
     const tx = {
+        account, accountChange,
+        automationTrigger: { findFirst: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 0 })) },
         pluginWebhookEndpoint: { findFirst: vi.fn(), updateMany: vi.fn() },
         pluginWebhookDelivery: delivery,
     };
@@ -22,17 +28,24 @@ const mocks = vi.hoisted(() => {
         delivery,
         acquireFence: vi.fn(),
         resolveTarget: vi.fn(),
-        afterTx: vi.fn((_tx: unknown, callback: () => void) => callback()),
-        markAccountChanged: vi.fn(async () => 123),
+
     };
 });
 
-vi.mock("@/storage/inTx", () => ({
-    inTx: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
-    afterTx: mocks.afterTx,
-}));
 vi.mock("@/storage/db", () => ({
-    db: { pluginWebhookDelivery: mocks.delivery },
+    getDbProviderFromEnv: () => "postgres",
+    db: { pluginWebhookDelivery: mocks.delivery,
+        $transaction: createPrismaTransactionBoundary(() => ({
+            ...inTxPostgresControlStatementMock, ...mocks.tx,
+            $queryRawUnsafe: (query: string, ...values: unknown[]) => query.includes('FROM "ManagedMachine"')
+                ? Promise.resolve([])
+                : createAccountCursorRawQueryTransactionModel(mocks.tx)(query, ...values),
+            $queryRaw: async (query: TemplateStringsArray | { sql: string }, ...values: unknown[]) => {
+                if ("raw" in query) return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
+                if (!query.sql.includes("AS endpoint_quota")) throw new Error("Unexpected webhook fixture SQL");
+                return [{ endpoint_rows: 0, account_rows: 0, endpoint_bytes: 0n, account_bytes: 0n, terminal_rows: 0 }];
+            },
+        })) },
     isPrismaErrorCode: (error: unknown, code: string) => (
         typeof error === "object"
         && error !== null
@@ -43,15 +56,14 @@ vi.mock("@/storage/db", () => ({
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({
     acquireAccountEncryptionTransitionFenceInTx: mocks.acquireFence,
 }));
-vi.mock("@/app/plugins/availability/operations", () => ({
+vi.mock("@/app/plugins/availability/claimableMaterializations", () => ({
     resolveCurrentClaimablePluginMachineMaterializationTx: mocks.resolveTarget,
 }));
 vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     getOrCreateServerIdentityId: async () => "server-1",
+    readCurrentServerIdentityId: async () => "server-1",
 }));
-vi.mock("./accountChange", () => ({
-    markPluginWebhookAccountChangedInTxV1: mocks.markAccountChanged,
-}));
+
 
 import { admitPluginWebhookDeliveryV1, movePendingPluginWebhookDeliveriesV1 } from "./deliveryStore";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
@@ -96,6 +108,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             routeId: "route-1",
             revision: 2,
             providerConfirmedAt: null,
+            providerRepositoryHookId: null,
             targetMachineId: "machine-1",
             targetMachineInstallationId: "installation-1",
             targetMaterializationId: "materialization-1",
@@ -116,7 +129,6 @@ describe("plugin webhook delivery store exact-target admission", () => {
         });
         mocks.resolveTarget.mockResolvedValue({ kind: "current", materialization: {} });
         mocks.delivery.count.mockResolvedValue(0);
-        mocks.delivery.aggregate.mockResolvedValue({ _sum: { payloadBytes: 0n } });
         mocks.delivery.create.mockResolvedValue({ id: "delivery-1" });
         mocks.tx.pluginWebhookEndpoint.updateMany.mockResolvedValue({ count: 1 });
     });
@@ -124,17 +136,26 @@ describe("plugin webhook delivery store exact-target admission", () => {
     it("uses the authenticated server origin and freezes only the server-scoped materialization tuple", async () => {
         const wake = vi.fn();
         const stored = plainStoredEnvelope();
-        await expect(admitPluginWebhookDeliveryV1({
-            endpointId: "endpoint-1",
-            expectedEndpointRevision: 2,
-            routeId: "route-1",
-            verifierKind: "github_hmac_sha256_v1",
-            credentialVersionId: "credential-1",
-            deliveryIdentityDigest: "a".repeat(64),
-            stored,
-            now: new Date("2026-08-10T00:00:00.000Z"),
-            onCommittedWake: wake,
-        })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
+        const encodedEnvelope = new TextDecoder().decode(serializeStoredPluginWebhookDeliveryContentV1(stored.envelope));
+        const parse = vi.spyOn(JSON, "parse");
+        let envelopeParseCount: number;
+        try {
+            await expect(admitPluginWebhookDeliveryV1({
+                endpointId: "endpoint-1",
+                expectedEndpointRevision: 2,
+                routeId: "route-1",
+                verifierKind: "github_hmac_sha256_v1",
+                credentialVersionId: "credential-1",
+                deliveryIdentityDigest: "a".repeat(64),
+                stored,
+                now: new Date("2026-08-10T00:00:00.000Z"),
+                onCommittedWake: wake,
+            })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
+            envelopeParseCount = parse.mock.calls.filter(([input]) => input === encodedEnvelope).length;
+        } finally {
+            parse.mockRestore();
+        }
+        expect(envelopeParseCount).toBe(0);
 
         expect(mocks.resolveTarget).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
@@ -156,13 +177,15 @@ describe("plugin webhook delivery store exact-target admission", () => {
                 endpointWebhookContributionId: "github-events",
                 endpointHandlerActionId: "handle-webhook",
                 endpointSourceInstanceId: "source-1",
-                payload: JSON.parse(new TextDecoder().decode(stored.canonicalEnvelopeBytes)),
-                payloadBytes: BigInt(stored.canonicalEnvelopeBytes.byteLength),
+                payload: stored.envelope,
+                payloadBytes: BigInt(Buffer.byteLength(encodedEnvelope)),
                 metadataDeleteAt: new Date("2026-08-17T00:00:00.000Z"),
             }),
         }));
         expect(mocks.delivery.create.mock.calls[0]?.[0]?.data).not.toHaveProperty("targetServerIdentityId");
-        expect(mocks.afterTx).toHaveBeenCalledTimes(1);
+        expect(mocks.tx.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            create: expect.objectContaining({ accountId: "account-1", cursor: 123, kind: "pluginDomain" }),
+        }));
         expect(wake).toHaveBeenCalledWith({
             accountId: "account-1",
             targetMachineId: "machine-1",
@@ -185,7 +208,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
         // Readiness projections read this column; without the write an enabled
         // endpoint the provider really is delivering to stays unconfirmed.
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).toHaveBeenCalledWith({
-            where: { id: "endpoint-1", providerConfirmedAt: null },
+            where: { id: "endpoint-1", providerConfirmedAt: null, providerRepositoryHookId: null },
             data: { providerConfirmedAt: new Date("2026-08-10T00:00:00.000Z") },
         });
 
@@ -214,9 +237,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
         });
         mocks.resolveTarget.mockResolvedValue({ kind: "current", materialization: {} });
         mocks.delivery.count.mockResolvedValue(0);
-        mocks.delivery.aggregate.mockResolvedValue({ _sum: { payloadBytes: 0n } });
         mocks.delivery.create.mockResolvedValue({ id: "delivery-2" });
-        mocks.markAccountChanged.mockResolvedValue(123);
 
         await expect(admitPluginWebhookDeliveryV1({
             endpointId: "endpoint-1",
@@ -229,6 +250,40 @@ describe("plugin webhook delivery store exact-target admission", () => {
             now: new Date("2026-08-11T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-2" });
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("keeps a duplicate insert race inside the original ingress deadline", async () => {
+        let releaseRead!: (row: null) => void;
+        let reportSecondAttempt!: () => void;
+        const pendingRead = new Promise<null>(resolve => { releaseRead = resolve; });
+        const secondAttemptEntered = new Promise<void>(resolve => { reportSecondAttempt = resolve; });
+        mocks.delivery.create.mockImplementationOnce(async () => {
+            mocks.tx.pluginWebhookEndpoint.findFirst.mockImplementationOnce(() => {
+                reportSecondAttempt();
+                return pendingRead;
+            });
+            throw { code: "P2002" };
+        });
+        const result = admitPluginWebhookDeliveryV1({
+            endpointId: "endpoint-1",
+            expectedEndpointRevision: 2,
+            routeId: "route-1",
+            verifierKind: "github_hmac_sha256_v1",
+            credentialVersionId: "credential-1",
+            deliveryIdentityDigest: "a".repeat(64),
+            stored: plainStoredEnvelope(),
+            deadlineAtMs: Date.now() + 2_000,
+        }).then(value => ({ value }), error => ({ error }));
+        try {
+            await Promise.race([secondAttemptEntered, result.then(resolved => {
+                throw new Error("Delivery did not reach duplicate recovery", { cause: resolved });
+            })]);
+            await expect.poll(() => Promise.race([result, Promise.resolve("pending")]), { timeout: 1_600 })
+                .toMatchObject({ error: { name: "TransactionDeadlineExceededError" } });
+        } finally {
+            releaseRead(null);
+            await result;
+        }
     });
 
     it("restores provider confirmation from an authenticated duplicate after credential rotation", async () => {
@@ -246,7 +301,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
         })).resolves.toEqual({ kind: "duplicate", deliveryId: "delivery-existing" });
 
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).toHaveBeenCalledWith({
-            where: { id: "endpoint-1", providerConfirmedAt: null },
+            where: { id: "endpoint-1", providerConfirmedAt: null, providerRepositoryHookId: null },
             data: { providerConfirmedAt: new Date("2026-08-10T00:00:00.000Z") },
         });
         expect(mocks.delivery.create).not.toHaveBeenCalled();
@@ -264,6 +319,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             routeId: "route-1",
             revision: 2,
             providerConfirmedAt: null,
+            providerRepositoryHookId: null,
             targetMachineId: "machine-1",
             targetMachineInstallationId: "installation-1",
             targetMaterializationId: "materialization-1",
@@ -307,7 +363,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             now: new Date("2026-08-11T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).toHaveBeenCalledWith({
-            where: { id: "endpoint-1", providerConfirmedAt: null },
+            where: { id: "endpoint-1", providerConfirmedAt: null, providerRepositoryHookId: null },
             data: { providerConfirmedAt: new Date("2026-08-11T00:00:00.000Z") },
         });
     });
@@ -323,6 +379,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             routeId: "route-1",
             revision: 2,
             providerConfirmedAt: null,
+            providerRepositoryHookId: null,
             targetMachineId: "machine-1",
             targetMachineInstallationId: "installation-1",
             targetMaterializationId: "materialization-1",
@@ -371,7 +428,7 @@ describe("plugin webhook delivery pending-target movement", () => {
             { id: "delivery-2", state: "claimed", revision: 2 },
             { id: "delivery-3", state: "dead_letter", revision: 3 },
         ]);
-        mocks.delivery.updateMany.mockResolvedValue({ count: 1 });
+        mocks.delivery.updateMany.mockImplementation(async ({ where }) => ({ count: where.id.in.length }));
     });
 
     it("moves eligible rows monotonically while excluding an active claim", async () => {
@@ -391,9 +448,8 @@ describe("plugin webhook delivery pending-target movement", () => {
             nextCursor: null,
             done: true,
         });
-        expect(mocks.delivery.updateMany).toHaveBeenCalledTimes(2);
-        expect(mocks.delivery.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ id: "delivery-2" }),
+        expect(mocks.delivery.updateMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            where: expect.objectContaining({ id: { in: ["delivery-1", "delivery-3"] } }),
         }));
     });
 

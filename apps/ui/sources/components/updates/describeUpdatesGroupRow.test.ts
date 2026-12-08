@@ -11,6 +11,7 @@ vi.mock('@/text', async () => {
 
 import type { UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
+import { resolveMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 
 import { describeUpdatesGroupRow } from './describeUpdatesGroupRow';
 
@@ -33,7 +34,11 @@ const codex: UpdateItem = { ...cli, id: 'studio:agent:codex', subject: { kind: '
 const current = (item: UpdateItem): UpdateItem => ({ ...item, state: 'upToDate', action: { kind: 'none' }, latestVersion: item.currentVersion });
 
 function machine(items: UpdateItem[], overrides: Partial<UpdatesGroup> = {}): UpdatesGroup {
-    return { id: 'machine:studio', kind: 'machine', machineName: 'Studio', machineId: 'studio', online: true, lastSeenAt: null, items, ...overrides };
+    const group: UpdatesGroup = { id: 'machine:studio', kind: 'machine', machineName: 'Studio', machineId: 'studio', online: true, lastSeenAt: null, items, ...overrides };
+    return { ...group, fleetPresence: overrides.fleetPresence ?? resolveMachineFleetPresence(
+        group.online === null ? null : { serverId: 'home', accountId: 'account' },
+        { id: group.machineId ?? 'studio', active: group.online !== false, activeAt: 0 },
+    ) };
 }
 
 describe('describeUpdatesGroupRow — one row per machine, one state, at most one action', () => {
@@ -44,6 +49,19 @@ describe('describeUpdatesGroupRow — one row per machine, one state, at most on
             tone: 'ok',
             action: null,
         });
+    });
+
+
+    it('keeps a cached manual CLI check explicit in the machine summary and visible on the page', async () => {
+        const { partitionUpdatesPageGroups } = await import('./describeUpdatesGroupRow');
+        const cached: UpdateItem = {
+            ...cli, state: 'unknown', cachedRelease: { channel: 'dev' },
+            action: { kind: 'manual', command: 'hdev self update' },
+        };
+        const group = machine([cached]);
+        expect(describeUpdatesGroupRow(group).status).toContain('updates.row.cachedReleaseChannel');
+        expect(describeUpdatesGroupRow(group).action).toBeNull();
+        expect(partitionUpdatesPageGroups([group]).sections).toEqual([group]);
     });
 
     it('names the one waiting update and runs exactly that item', () => {
@@ -133,6 +151,36 @@ describe('partitionUncheckedItems — one cause is said once', () => {
         });
         // A single unchecked tool is just its row.
         expect(partitionUncheckedItems([cli, unchecked(codex)])).toEqual({ rows: [cli, unchecked(codex)], unchecked: [] });
+    });
+});
+
+describe('a Machine\'s Store items (UPDATES-UNIFY-1113 group.storeItems)', () => {
+    async function appEntries(state: 'update_available' | 'current') {
+        const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+        const { buildStoreUpdates, captureStoreUpdateBasis } = await import('@/components/store/updates/storeUpdatesModel');
+        const detail = createDeploymentEnvironmentDetailV1();
+        const row = { kind: 'app' as const, key: 'app:env', scope: { serverId: 'home', accountId: 'account' },
+            native: { environment: detail.environment, title: detail.content.name, chip: null }, home: '/environment', projectKeys: null };
+        const view = buildStoreUpdates([row], [{ kind: 'app', key: detail.environment.id,
+            upstream: state === 'current' ? { state: 'current' } : { state: 'update_available', latest: { kind: 'version', version: '2.0' } } }],
+            { checkedAt: 20, failed: false, basis: captureStoreUpdateBasis([row]) });
+        return view.sections.flatMap((section) => section.entries);
+    }
+
+    it('keeps a Machine whose only waiting change is a Store item as its own section and says it is waiting', async () => {
+        const { partitionUpdatesPageGroups } = await import('./describeUpdatesGroupRow');
+        const waiting = await appEntries('update_available');
+        expect(waiting).toHaveLength(1);
+        const studio = machine([current(cli)], { storeItems: waiting });
+        expect(partitionUpdatesPageGroups([studio]).sections.map((group) => group.id)).toEqual(['machine:studio']);
+        // Each Store item opens its own owner's review, so the Machine row says it waits but offers no Update all.
+        expect(describeUpdatesGroupRow(studio)).toMatchObject({ status: 'updates.summary.available(count=1)', tone: 'info', action: null });
+    });
+
+    it('still folds a Machine whose Store items are all current', async () => {
+        const { partitionUpdatesPageGroups } = await import('./describeUpdatesGroupRow');
+        const quiet = machine([current(cli)], { storeItems: await appEntries('current') });
+        expect(partitionUpdatesPageGroups([quiet]).quiet.map((group) => group.id)).toEqual(['machine:studio']);
     });
 });
 

@@ -12,8 +12,10 @@ import { getSessionBoardWidgetFootprintV1, resolveSessionBoardWidgetSizeV1 } fro
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { WidgetFrame, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { focusNativeAccessibilityTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import {
@@ -26,16 +28,13 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
-    resolveSessionBoardMountMode,
-    sessionBoardSourceRequiresExclusiveMount,
-    type SessionBoardExecutableCurrentness,
     type SessionBoardItemProjection,
     type SessionBoardMountHost,
 } from '@/sync/domains/session/board';
 
 import { SessionBoardDeclarativeContent } from './SessionBoardDeclarativeContent';
 import { SessionWalkthroughWidgetContent } from './SessionWalkthroughWidgetContent';
-import { UnavailableInstalledWidget } from '@/components/widgets/InstalledWidgetSurface';
+import { UnavailableInstalledWidget, WidgetAboutContext } from '@/components/widgets/InstalledWidgetSurface';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { useSessionWidgetSurface, useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/sessionWidgetContext';
@@ -46,7 +45,7 @@ import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/w
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
 import { WIDGET_MENU_MAX_HEIGHT_PX } from '@/components/widgets/frame/widgetFrameMenu';
-import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
+import { useSessionHostWidgetDescriptor } from '@/components/widgets/surface/useSessionHostWidgetDescriptor';
 import { resolveWidgetSizeChoicesV1, canPromoteSessionWidgetDefinitionSourceV1, projectWidgetDefinitionPromotionBindingsV1, type WidgetInputBindingsV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { useWidgetInstanceDescriptor } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
@@ -54,7 +53,7 @@ import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useUs
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { resolveBoardWidgetProvenance } from '@/components/widgets/boardWidgetProvenance';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
@@ -73,9 +72,14 @@ import {
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityTargetFeedback, useSessionSurfaceEntityDrag, type SessionSurfaceEntityBinding } from './SessionSurfaceEntityDrag';
 import { buildSessionBoardItemActions, type SessionBoardItemMenuInput } from './sessionBoardItemMenu';
 import { SessionVisualCopyPanel } from './SessionVisualCopyPanel';
+import { copySessionVisualToSession } from './sessionVisualSessionCopy';
+import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
+import { storage } from '@/sync/domains/state/storage';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { SessionVisualNetworkPanel } from './SessionVisualNetworkPanel';
 import { readSessionVisualNetworkChoice, type SessionVisualNetworkChoice } from './sessionBoardVisualNetwork';
 import { WidgetFlowShell } from '@/components/widgets/flow/WidgetFlowShell';
+import { useSessionVisualPresentationActive } from './useSessionVisualPresentationActive';
 
 /**
  * The ONE durable Board item shell.
@@ -95,7 +99,7 @@ export type SessionWidgetDensity =
     | 'full'
     /** The one-column sidebar monitor/navigator. */
     | 'compact'
-    /** An inert reference: inline transcript results and non-primary placements. */
+    /** A compact reference presentation. */
     | 'preview';
 
 export type SessionWidgetHostProps = Readonly<{
@@ -108,16 +112,11 @@ export type SessionWidgetHostProps = Readonly<{
     session?: Session;
     item: SessionBoardItemProjection;
     host: SessionBoardMountHost;
-    /** The locally derived executable placement for this item, or `null`. */
-    primaryHost: SessionBoardMountHost | null;
+    /** Whether this surface consumes the body; transcript repeats select one occurrence. */
+    bodyActive?: boolean;
     density: SessionWidgetDensity;
     /** Lane 04 `editSessionRecords`. Actions the person cannot perform are absent, not disabled. */
     canEdit: boolean;
-    /**
-     * Exact Board-record/access/reachability proof for executable sources.
-     * Stale retained bytes remain visible, but never keep Host API authority.
-     */
-    executableCurrentness: SessionBoardExecutableCurrentness;
     /** Shared layout width intent, reported to assistive technology; the grid applies it. */
     width?: SessionBoardItemWidth;
     /**
@@ -164,6 +163,11 @@ export type SessionWidgetHostProps = Readonly<{
     onEdit?: () => void;
     /** An HTML visual's network access (none, exact sites, any site), through the Board's item update. Editors only. */
     onSetNetwork?: (network: SessionVisualNetworkChoice) => Promise<WidgetSetupSubmitResult>;
+    /**
+     * The Board facts this card's menu and Network access flow read (Pin, Edit, Network access, Delete), demanded only
+     * while one of them is open: a transcript reply has no Board of its own to keep that inventory loaded.
+     */
+    acquireMenuContent?: () => () => void;
     /** Persist one semantic Board width. Full density only. */
     onResize?: (width: SessionBoardItemWidth) => void;
     /** Persist one anchored move within the current Board view. */
@@ -189,6 +193,8 @@ export type SessionWidgetHostProps = Readonly<{
     /** Drop this view's placement. The shared item record survives. */
     /** Places this same item on the Board (a transcript reply offers it while the Board places it nowhere). */
     onPinToBoard?: () => void;
+    /** A reply's Board facts are loading for a viewer who may edit; see `SessionBoardItemMenuInput.boardFactsPending`. */
+    boardFactsPending?: boolean;
     onUnpin?: () => void;
     /** Exact one-shot focus handoff after this item replaces its editor. */
     focusHeadingRequestId?: number;
@@ -293,13 +299,24 @@ function actionLabel(kind: SessionBoardItemActionKind): string {
     }
 }
 
-export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactElement {
+type SessionInstalledWidgetSurfaceProps = Omit<React.ComponentProps<typeof WidgetSurface>, 'appRuntime'>;
+
+/** Isolates AppShell plugin-projection currentness to widget cards so declarative/hostedHtml/walkthrough cards never subscribe. */
+const SessionInstalledWidgetSurface = React.memo(function SessionInstalledWidgetSurface(
+    props: SessionInstalledWidgetSurfaceProps,
+): React.ReactElement {
+    const appRuntime = useAppShellPluginUiProjectionCurrentness();
+    return <WidgetSurface {...props} appRuntime={appRuntime} />;
+});
+
+const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: SessionWidgetHostProps): React.ReactElement {
     const viewerScope = useActiveServerAccountScope();
     const viewerLifetime = useActiveServerAccountScopeLifetime();
-    const appRuntime = useAppShellPluginUiProjection();
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const testID = props.testID ?? `session-board-item-${props.item.itemId}`;
+    const [bodyCaption, setBodyCaption] = React.useState<string | null>(null);
+    const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
     const [hostedFrameReportedHeight, setHostedFrameReportedHeight] = React.useState<number | null>(props.reportedHeight ?? null);
     const measuredHeightRef = React.useRef<number | null>(null);
     const onReportIntrinsicHeight = React.useCallback((height: number) => {
@@ -329,20 +346,16 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         props.onHeadingFocusHandled?.(requestId);
     }, [props.focusHeadingRequestId, props.onHeadingFocusHandled]);
     const state = props.item.state;
-    const mountMode = resolveSessionBoardMountMode({
-        host: props.host,
-        primaryHost: props.primaryHost,
-        state,
-    });
+    const presented = useSessionVisualPresentationActive();
+    const bodyActive = props.bodyActive !== false && presented;
+    const mountMode = state.kind !== 'ready' ? 'inert' : bodyActive ? 'executable' : 'preview';
     const canOpenElsewhere = props.onOpenHere !== undefined;
     const embeddedPresentation = props.expanded === true ? 'fill' as const : 'content' as const;
     // This resolver proves renderer presence only. Both executable bodies and
     // inert widget references delegate exact-target admission to WidgetSurface.
     const presentation = resolveSessionBoardItemPresentation({
         state,
-        // `density` is visual chrome; whether this placement runs the item is answered
-        // once by `resolveSessionBoardMountMode`. A second rule here made the compact
-        // sidebar inert even when it was the elected primary host.
+        // Density is chrome; this surface's actual presentation controls its body.
         mountMode,
         canEdit: props.canEdit,
         canOpenElsewhere,
@@ -357,10 +370,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
     // A configured widget's inputs: Edit inputs… in the menu and the card's repair line open the
     // same step, for this copy only. The Board fills "This session" with its own Session.
     const widgetInstance = state.kind === 'ready' && state.item.source.kind === 'widget' ? state.item.source.instance : null;
-    const installedDescriptor = React.useMemo(
-        () => (widgetInstance ? readWidgetDescriptor(appRuntime.pluginUiProjection, widgetInstance.definition) : null),
-        [appRuntime.pluginUiProjection, widgetInstance],
-    );
+    const installedDescriptor = useSessionHostWidgetDescriptor({ serverId: props.serverId ?? null, sessionId: props.sessionId, instance: widgetInstance });
     const boardSurface = useSessionWidgetSurface({ owner: 'sessionBoard', serverId: props.serverId, sessionId: props.sessionId, session: props.session ?? null });
     const widgetDescriptor = useWidgetInstanceDescriptor(boardSurface.scope, widgetInstance, installedDescriptor);
     // A widget card is named by the shared widget-name owner (its own name, else its definition's title) so an
@@ -451,6 +461,10 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
     const [copyFlow, setCopyFlow] = React.useState<'save' | 'share' | null>(null);
     const [networkFlow, setNetworkFlow] = React.useState(false);
     const closeNetworkFlow = React.useCallback(() => setNetworkFlow(false), []);
+    const [menuOpen, setMenuOpen] = React.useState(false);
+    const menuDemand = menuOpen || networkFlow;
+    const acquireMenuContent = props.acquireMenuContent;
+    React.useEffect(() => (menuDemand ? acquireMenuContent?.() : undefined), [acquireMenuContent, menuDemand]);
     const onSetNetwork = props.onSetNetwork;
     const editNetwork = React.useMemo(() => props.canEdit && onSetNetwork && readyItem && readSessionVisualNetworkChoice(readyItem) !== null
         ? () => { card.reveal(); setNetworkFlow(true); } : undefined, [card, onSetNetwork, props.canEdit, readyItem]);
@@ -459,6 +473,28 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
     const copyable = Boolean(readyItem && canPromoteSessionWidgetDefinitionSourceV1(readyItem.source) && copyAccount);
     const saveHtml = React.useMemo(() => copyable && readyItem?.source.kind === 'hostedHtml' ? () => { card.reveal(); setCopyFlow('save'); } : undefined, [card, copyable, readyItem?.source.kind]);
     const shareVisual = React.useMemo(() => copyable ? () => { card.reveal(); setCopyFlow('share'); } : undefined, [card, copyable]);
+    // Copy to another session (V-OP-02): the exact revision on screen, into a Session the viewer may edit,
+    // through the same upsert copySource an agent sends. The picker is the incumbent Session picker.
+    const sourceRevision = props.item.revision;
+    const copyServerId = boardSurface.scope?.serverId ?? null;
+    const copyToSession = React.useMemo(() => readyItem && sourceRevision !== null && copyServerId ? () => {
+        const source = { sessionId: props.sessionId, itemId: props.item.itemId, revision: sourceRevision };
+        void (async () => {
+            const picked = await presentSessionAddressSelection(copyServerId, { kind: 'view', ref: card.anchorRef },
+                { excludedSessionId: source.sessionId, capability: 'editSessionRecords', title: t('widgetDefinition.visualCopyToSessionTitle') }).result;
+            if (!picked || picked.kind !== 'existingSession') return;
+            const outcome = await copySessionVisualToSession({ serverId: copyServerId, source, destinationSessionId: picked.sessionId });
+            const destination = storage.getState().sessions[picked.sessionId];
+            const name = destination ? getSessionName(destination, copyServerId) : t('session.untitled');
+            const key = `${source.sessionId}:${source.itemId}:copyToSession`;
+            publishPresentationNotice(outcome.status === 'ok'
+                ? { key, severity: 'info', message: t('widgetDefinition.visualCopiedToSession', { session: name }), emphasis: name }
+                : outcome.status === 'pending_approval' ? { key, severity: 'info', message: t('widgetAdd.areaApprovalPending') }
+                : outcome.status === 'refused' && outcome.error.error === 'session_board_revision_conflict'
+                    ? { key, severity: 'warning', message: t('widgetDefinition.visualCopySourceChanged') }
+                    : { key, severity: 'error', message: t('widgetDefinition.visualCopyFailed') });
+        })();
+    } : undefined, [card.anchorRef, copyServerId, props.item.itemId, props.sessionId, readyItem, sourceRevision]);
     // The source's own mark (a widget's glyph), the same on the card and in its flows.
     const itemMark = widgetDescriptor?.icon ?? sessionWidgetMark(state);
     const sessionItem = React.useMemo((): WidgetDefinitionSessionItem | null => {
@@ -479,12 +515,9 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
             renderPreview: () => readyItem.source.kind === 'declarative'
                 ? <SessionBoardDeclarativeContent testID={`${testID}.save.document`} document={readyItem.source.document}
                     snapshot={readyItem.snapshot !== undefined} actionBinding={null} />
-                : readyItem.source.kind === 'widget' && boardSurface.scope && props.item.revision
-                    ? <WidgetSurface scope={boardSurface.scope} providedContext={readSessionWidgetProvidedContext({ serverId: boardSurface.scope.serverId, sessionId: props.sessionId, session: props.session })}
-                        instance={readyItem.source.instance} descriptor={widgetDescriptor} appRuntime={appRuntime} presentation="content"
-                        recordRevision={props.item.revision} testID={`${testID}.save.widget`} /> : null,
+                : null,
         };
-    }, [props.canEdit, props.density, props.item.itemId, props.item.revision, props.sessionId, readyItem, title, widgetDescriptor, appRuntime, boardSurface.scope, testID, itemMark]);
+    }, [props.canEdit, props.density, props.item.itemId, readyItem, title, widgetDescriptor, testID, itemMark]);
     const definitionFlows = useWidgetDefinitionFlows({
         instance: widgetInstance,
         scope: boardSurface.scope,
@@ -540,7 +573,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         editInputs: inputs.editInputs,
         definition: { onAbout: definitionFlows.about, onAddTo: definitionFlows.addTo, onSaveAsYours: definitionFlows.saveAsYours, onPostSnapshot: definitionFlows.postSnapshot },
         onEditNetwork: editNetwork,
-        visualCopy: { onSaveArtifact: saveHtml, onShare: shareVisual },
+        visualCopy: { onSaveArtifact: saveHtml, onShare: shareVisual, onCopyToSession: copyToSession },
         onMove: props.onMove,
         canMoveBefore: props.canMoveBefore,
         canMoveAfter: props.canMoveAfter,
@@ -553,6 +586,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         onAddToCompanion: props.onAddToCompanion,
         onRemoveFromCompanion: props.onRemoveFromCompanion,
         onPinToBoard: props.onPinToBoard,
+        boardFactsPending: props.boardFactsPending,
         onUnpin: props.onUnpin,
         // Removal belongs with the other card operations, marked destructive and
         // last, rather than as the one control drawn louder than every
@@ -568,6 +602,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         definitionFlows.postSnapshot,
         saveHtml,
         shareVisual,
+        copyToSession,
         editNetwork,
         props.canEdit,
         props.canMoveAfter,
@@ -587,6 +622,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         props.onAddToCompanion,
         props.onRemoveFromCompanion,
         props.onPinToBoard,
+        props.boardFactsPending,
         props.onUnpin,
         props.frameOverride,
         props.width,
@@ -594,24 +630,25 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         state,
     ]);
 
+    const { onRemove, onOpenHere, onManagePlugin, onPrepareEncryption } = props;
     const runAction = React.useCallback((kind: SessionBoardItemActionKind | 'openHere' | null) => {
         switch (kind) {
             case 'remove':
-                props.onRemove?.();
+                onRemove?.();
                 return;
             case 'openHere':
-                props.onOpenHere?.();
+                onOpenHere?.();
                 return;
             case 'managePlugin':
-                props.onManagePlugin?.();
+                onManagePlugin?.();
                 return;
             case 'prepareEncryption':
-                props.onPrepareEncryption?.();
+                onPrepareEncryption?.();
                 return;
             case null:
                 return;
         }
-    }, [props]);
+    }, [onManagePlugin, onOpenHere, onPrepareEncryption, onRemove]);
 
     const stateActions = presentation.kind === 'state'
         ? presentation.card.actionKinds.flatMap((kind) => {
@@ -624,15 +661,30 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                         : kind === 'openHere' ? props.onOpenHere !== undefined
                             : false;
             return available ? [{
+                key: kind,
                 label: actionLabel(kind),
                 onPress: () => runAction(kind),
             }] : [];
         })
         : [];
 
+    useCurrentUiContextLocalCommands(stateActions.filter(action => action.key !== 'remove').map((action) => ({
+        key: action.key,
+        title: action.label,
+        invoke: action.onPress,
+    })), { contextKey: testID, unbound: 'local' });
+
     // A reply that runs elsewhere keeps no slot for the body it does not draw: the declared height
     // belongs to the live copy, and holding it here left a large empty box around one line.
-    const resolvedHeight = state.kind === 'ready' && props.expanded !== true
+    const resolvedHeight = state.kind === 'ready' && props.expanded === true && state.item.source.kind === 'hostedHtml'
+        // Expanded HTML follows the document without the card's viewport cap;
+        // its semantic policy supplies room until the first intrinsic report.
+        ? resolveSessionBoardReplyHeight({
+            height: { mode: 'auto', fallback: state.item.height.mode === 'fixed' ? state.item.height.size : state.item.height.fallback },
+            reportedHeight: props.reportedHeight ?? hostedFrameReportedHeight,
+            measuresIntrinsicHeight: true,
+        })
+        : state.kind === 'ready' && props.expanded !== true
         && !(reply && presentation.kind === 'preview')
         ? props.heightBounds === undefined
             ? resolveSessionBoardReplyHeight({
@@ -647,16 +699,6 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                 bounds: props.heightBounds,
             })
         : null;
-
-    const executablePaused = presentation.kind === 'content'
-        && state.kind === 'ready'
-        && sessionBoardSourceRequiresExclusiveMount(state.item.source.kind)
-        && props.executableCurrentness !== 'current';
-    const executablePausedReason = props.executableCurrentness === 'offline'
-        ? t('sessionBoard.board.offline')
-        : props.executableCurrentness === 'stale'
-            ? t('sessionBoard.board.stale')
-            : t('sessionBoard.board.unavailable.reason');
 
     const previewAction = presentation.kind === 'preview' ? presentation.actionKind : null;
     const configuredReference = presentation.kind === 'preview' && widgetInstance !== null;
@@ -682,20 +724,23 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
         />
     );
 
-    const body = executablePaused
-        ? (
-            <SurfaceStateCard
-                testID={`${testID}-executable-${props.executableCurrentness}`}
-                size={props.expanded ? undefined : 'line'}
-                kind={props.executableCurrentness === 'unverified' ? 'unavailable' : 'warning'}
-                title={t('sessionBoard.board.unavailable.title')}
-                reason={props.expanded ? executablePausedReason : undefined}
-                detail={props.expanded ? undefined : executablePausedReason}
-                diagnosticCode={`session_board_executable_${props.executableCurrentness}`}
-                accessibilitySemantics="status"
-            />
-        )
-        : presentation.kind === 'state'
+    const widgetScope = React.useMemo(
+        () => viewerScope && viewerScope.serverId === props.serverId
+            ? { ...viewerScope, owner: { kind: 'sessionBoard' as const, sessionId: props.sessionId } }
+            : null,
+        [props.serverId, props.sessionId, viewerScope],
+    );
+    const widgetProvidedContext = React.useMemo(
+        () => widgetScope
+            ? readSessionWidgetProvidedContext({ serverId: widgetScope.serverId, sessionId: props.sessionId, session: props.session })
+            : undefined,
+        [props.session, props.sessionId, widgetScope],
+    );
+    const widgetRecordRevision = React.useMemo(
+        () => widgetInstance ? stableJsonStringify(widgetInstance) : null,
+        [widgetInstance],
+    );
+    const body = presentation.kind === 'state'
         ? (
             <SurfaceStateCard
                 testID={`${testID}-state`}
@@ -719,10 +764,10 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                 importantForAccessibility="no-hide-descendants"
             />
         )
-        : state.kind === 'ready' && state.item.source.kind === 'walkthrough'
+        : presentation.kind === 'content' && state.kind === 'ready' && state.item.source.kind === 'walkthrough'
             ? <SessionWalkthroughWidgetContent sessionId={props.sessionId} serverId={props.serverId ?? null}
                 comparisonKind={state.item.source.comparison} interactive={presentation.kind === 'content'} testID={`${testID}-walkthrough`} />
-        : state.kind === 'ready' && state.item.source.kind === 'declarative'
+        : presentation.kind === 'content' && state.kind === 'ready' && state.item.source.kind === 'declarative'
             ? (
                 // Native content reports what it draws, as a frame or an installed widget does, so an
                 // `auto` card fits it instead of standing at its fallback size.
@@ -744,23 +789,22 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                 ? (
                     // The same admission owner checks the exact bound target for
                     // both modes. A reference replaces the body before execution.
-                    viewerScope && viewerScope.serverId === props.serverId ? <WidgetSnapshotCaptureContext.Provider value={definitionFlows.snapshotSlot}><WidgetSurface
+                    widgetScope && widgetRecordRevision !== null ? <WidgetSnapshotCaptureContext.Provider value={definitionFlows.snapshotSlot}><WidgetAboutContext.Provider value={definitionFlows.about ?? null}><SessionInstalledWidgetSurface
                         testID={testID}
-                        scope={{ ...viewerScope, owner: { kind: 'sessionBoard', sessionId: props.sessionId } }}
-                        providedContext={readSessionWidgetProvidedContext({ serverId: viewerScope.serverId, sessionId: props.sessionId, session: props.session })}
+                        scope={widgetScope}
+                        providedContext={widgetProvidedContext}
                         instance={state.item.source.instance}
                         descriptor={widgetDescriptor}
                         // Presentation-only native height revisions do not change this configured executable.
-                        recordRevision={stableJsonStringify(state.item.source.instance)}
+                        recordRevision={widgetRecordRevision}
                         // The embedded plugin presentation describes the actual
                         // host composition, not persisted outer card chrome.
                         presentation={embeddedPresentation}
-                        appRuntime={appRuntime}
                         {...(configuredReference ? { reference: runningElsewhere } : {})}
                         onIntrinsicHeightChange={onReportIntrinsicHeight}
                         {...(props.onManagePlugin ? { onManagePlugin: props.onManagePlugin } : {})}
                         {...(inputs.onRepairInputs ? { onRepairInputs: inputs.onRepairInputs } : {})}
-                    /></WidgetSnapshotCaptureContext.Provider> : <UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_viewer_scope_mismatch' }} testID={testID} />
+                    /></WidgetAboutContext.Provider></WidgetSnapshotCaptureContext.Provider> : <UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_viewer_scope_mismatch' }} testID={testID} />
                 )
                 : presentation.kind === 'content'
                     && state.kind === 'ready' && state.item.source.kind === 'hostedHtml'
@@ -858,16 +902,16 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
             testID={`${testID}-provenance`}
             style={styles.provenanceStack}
             accessible
-            accessibilityLabel={asOfLabel ? `${provenance.accessibilityLabel} · ${asOfLabel}` : provenance.accessibilityLabel}
+            accessibilityLabel={[provenance.accessibilityLabel, bodyCaption, asOfLabel].filter(Boolean).join(' · ')}
         >
             {asOfLabel && narrow ? (
                 <>
-                    <Text style={styles.provenance} numberOfLines={1}>{provenance.label}</Text>
+                    <Text style={styles.provenance} numberOfLines={1}>{bodyCaption ?? provenance.label}</Text>
                     <Text style={styles.provenance} numberOfLines={1}>{asOfLabel}</Text>
                 </>
             ) : (
                 <Text style={styles.provenance} numberOfLines={1}>
-                    {asOfLabel ? `${provenance.label} · ${asOfLabel}` : provenance.label}
+                    {asOfLabel ? `${bodyCaption ?? provenance.label} · ${asOfLabel}` : bodyCaption ?? provenance.label}
                 </Text>
             )}
         </View>
@@ -896,7 +940,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                     actions={itemActions}
                     compactThreshold={Number.POSITIVE_INFINITY}
                     overflowTriggerTestID={`${testID}-actions`}
-                    overflowTriggerAccessibilityLabel={t('common.moreActions')}
+                    onOverflowOpenChange={setMenuOpen}
                     onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
                     renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `${testID}.size`)}
                     overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
@@ -918,7 +962,7 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
             {networkFlow && readyItem ? <WidgetFlowShell anchorRef={card.anchorRef}
                 title={t('sessionBoard.item.network.title')}
                 onRequestClose={closeNetworkFlow} testID={`${testID}.networkShell`}>
-                <SessionVisualNetworkPanel item={readyItem} testID={`${testID}.network`} onClose={closeNetworkFlow}
+                <SessionVisualNetworkPanel current={readSessionVisualNetworkChoice(readyItem)} testID={`${testID}.network`} onClose={closeNetworkFlow}
                     onSave={(choice) => onSetNetwork?.(choice) ?? Promise.resolve({ ok: false, message: t('sessionBoard.item.network.failed') })} />
             </WidgetFlowShell> : null}
             {copyFlow && readyItem && copyAccount ? <WidgetFlowShell anchorRef={card.anchorRef}
@@ -944,8 +988,9 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                 // A narrow card (the Board in a pane) reads its source whole, on its own line beneath the title; "Snapshot
                 // by you · as of 10:42" and a plugin's name are never squeezed out beside a long title.
                 {...(source && narrow ? { sourcePlacement: 'below' as const } : {})}
-                meta={meta}
+                meta={bodyMeta ? <>{meta}{bodyMeta}</> : meta}
                 menu={controls}
+                livePicture={readyItem?.source.kind === 'hostedHtml'}
                 {...(moveHandle ? { grip: moveHandle } : {})}
                 fresh={props.fresh === true}
                 widgetPresentation={widgetPresentation}
@@ -955,7 +1000,8 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                 body={{
                     kind: 'content',
                     children: (
-                        <>
+                        <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
+                        <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
                             <View
                                 testID={`${testID}-body`}
                                 style={[styles.body, resolvedHeight ? { height: resolvedHeight.height } : null]}
@@ -964,7 +1010,8 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
                                     <SurfaceStateSizeProvider size={props.expanded ? 'pane' : 'line'}>{body}</SurfaceStateSizeProvider>
                                 ) : body}
                             </View>
-                        </>
+                        </WidgetFrameBodyMetaContext.Provider>
+                        </WidgetFrameBodyCaptionContext.Provider>
                     ),
                 }}
             />
@@ -978,6 +1025,10 @@ export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactEle
               */}
         </View>
     );
+});
+
+export function SessionWidgetHost(props: SessionWidgetHostProps): React.ReactElement {
+    return <SessionWidgetHostMemo {...props} />;
 }
 
 /** The widget's mark in the frame header: what kind of thing it is, by its source. */

@@ -1,12 +1,19 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AccountSettingsV2UpdateRequestSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, BUILT_IN_ROLES_V1, RoleActionOutputSchemasV1,
     buildRoleArtifactHeaderV1, encodePlainArtifactStoredContent, readLegacyRolesV1 } from '@happier-dev/protocol';
 import { ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -28,7 +35,8 @@ const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 async function addHome(options: Parameters<typeof harness.addHome>[0]) {
     const serverId = await harness.addHome(options);
-    await network.addHome(options.serverUrl, options.accountId ?? 'alice');
+    await network.addHome(options.serverUrl, options.accountId ?? 'alice',
+        options.serverIdentityId ? { serverIdentityId: options.serverIdentityId } : {});
     return serverId;
 }
 // These imports must follow the harness's doMock boundary installation. Load
@@ -54,6 +62,7 @@ describe('UI machine Agent inventory Action transport', () => {
         network.setHttpResponder(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname.startsWith('/v1/machines/')) return null;
+            if (url.pathname === '/v2/sessions/read-batch') return null;
             if (url.pathname.startsWith('/v2/sessions/')) {
                 const sessionId = url.pathname.split('/').at(-1)!;
                 return Response.json({ session: createPlainV2SessionRecordFixture({ id: sessionId }) });
@@ -95,11 +104,27 @@ describe('UI machine Agent inventory Action transport', () => {
             method: RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH, payload: { rootPath: '/project', query: 'needle', regex: false } }));
     });
 
+    it('refreshes workflow events through the shared conditional projection read', async () => {
+        const serverId = await addHome({ name: 'Workflow Events Home', serverUrl: 'https://workflow-events.test', accountId: 'alice' });
+        rpc.machine.mockResolvedValue({ protocolVersion: 1, projectionDigest: 'workflow-events-digest',
+            projection: { v: 2, generation: 1 }, automationEligibleEvents: [] });
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, serverId, signal: new AbortController().signal };
+        for (let read = 0; read < 2; read += 1) {
+            expect(await executor.execute('workflow.events.list', { machineId: 'machine', serverId }, context))
+                .toEqual({ ok: true, result: { machineId: 'machine', events: [] } });
+        }
+        const describes = rpc.machine.mock.calls.map(([request]) => request).filter(request =>
+            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+        expect(describes).toHaveLength(2);
+        expect(describes[1].payload).toMatchObject({ knownProjectionDigest: 'workflow-events-digest' });
+    });
+
     it.each([false, true])('lists Role content without reading unrelated Artifact bodies (unclassified=%s)', async unclassified => {
         const serverId = await addHome({ name: 'Selected Roles Home', serverUrl: `https://selected-roles-${unclassified}.test`, accountId: 'alice' });
         const rows = harness.artifacts(serverId);
-        const seed = (id: string, header: Record<string, unknown>, kind: Artifact['kind'], body: string) => rows.replaceStoredRow({
-            id, kind, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        const seed = (id: string, header: Record<string, unknown>, kind: Artifact['kind'], body: string, classified = true) => rows.replaceStoredRow({
+            id, kind, ...(classified && typeof header.kind === 'string' ? { kindHint: header.kind } : {}), ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -107,7 +132,7 @@ describe('UI machine Agent inventory Action transport', () => {
         for (let index = 0; index < 48; index++) seed(`other-${index}`, { kind: 'memory_doc.v1', title: 'Unrelated' }, 'other', 'Unrelated body');
         seed('prompt', { kind: 'prompt', title: 'Prompt' }, 'prompt', 'Unrelated prompt');
         seed('role-selected', buildRoleArtifactHeaderV1(BUILT_IN_ROLES_V1.reviewer), 'other', JSON.stringify(BUILT_IN_ROLES_V1.reviewer));
-        seed('role-legacy', buildRoleArtifactHeaderV1(BUILT_IN_ROLES_V1.builder), unclassified ? null : 'other', JSON.stringify(BUILT_IN_ROLES_V1.builder));
+        seed('role-legacy', buildRoleArtifactHeaderV1(BUILT_IN_ROLES_V1.builder), unclassified ? null : 'other', JSON.stringify(BUILT_IN_ROLES_V1.builder), !unclassified);
         const urls: URL[] = [];
         network.setHttpResponder(async (input, init) => {
             const url = new URL(String(input));
@@ -123,7 +148,9 @@ describe('UI machine Agent inventory Action transport', () => {
         expect(urls.filter(url => url.searchParams.get('includeBody') === 'true')).toHaveLength(0);
         expect(harness.requestsFor('/v1/artifacts/read').flatMap(request => ArtifactReadBatchInputV1Schema.parse(request.input).artifactIds).sort())
             .toEqual(['role-legacy', 'role-selected']);
-        expect(urls.map(url => url.searchParams.get('kind'))).toEqual(unclassified ? ['other', null] : ['other']);
+        expect(urls.map(url => ({ kinds: url.searchParams.get('kinds'), unclassified: url.searchParams.get('unclassified') })))
+            .toEqual([{ kinds: JSON.stringify(['role.v1']), unclassified: null },
+                ...(unclassified ? [{ kinds: null, unclassified: 'true' }] : [])]);
     });
 
     it('lists and mutates Account roles through the ordinary UI executor without a running Session', async () => {
@@ -164,6 +191,34 @@ describe('UI machine Agent inventory Action transport', () => {
         expect(await execute('roles.delete', { roleId: 'my-role', expectedRevision: { headerVersion: 2, bodyVersion: 2 } }, context))
             .toEqual({ ok: true, result: { deleted: true } });
         expect(harness.artifacts(serverId).read('my-role')).toBeNull();
+    });
+
+    it('deletes an imported Role through the public Action while preserving neighboring predecessor guidance', async () => {
+        const serverId = await addHome({ name: 'Deleting Roles Home', serverUrl: 'https://deleting-roles.test', accountId: 'alice' });
+        const neighbor = { id: 'unreadable-neighbor', description: null };
+        let raw: Record<string, unknown> = { executionRunsGuidanceEntries: [
+            { id: 'legacy-review', description: 'Review carefully.' }, neighbor,
+        ], futureSetting: { keep: true } };
+        const [legacy] = readLegacyRolesV1(raw, 'alice');
+        if (!legacy) throw new Error('Expected retained Role identity');
+        let version = 7;
+        harness.answer(serverId, '/v2/account/settings', { select: input => {
+            if (input === undefined || input === null) return { body: { content: { t: 'plain', v: raw }, version } };
+            const request = AccountSettingsV2UpdateRequestSchema.parse(input);
+            expect(request.expectedVersion).toBe(version);
+            if (request.content?.t !== 'plain') throw new Error('Expected Plain Account settings');
+            raw = request.content.v;
+            return { body: { success: true, version: ++version } };
+        } });
+        await harness.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+            id: legacy.artifactId, header: encodePlainArtifactStoredContent(buildRoleArtifactHeaderV1(legacy.role)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(legacy.role) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        }) });
+        expect(await createDefaultActionExecutor().execute('roles.delete', {
+            roleId: legacy.artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+        }, { surface: 'ui', authority: 'present_user', serverId })).toMatchObject({ ok: true, result: { deleted: true } });
+        expect(raw).toEqual({ executionRunsGuidanceEntries: [neighbor], futureSetting: { keep: true } });
+        expect(harness.artifacts(serverId).read(legacy.artifactId)).toBeNull();
     });
 
     it('retains predecessor guidance Artifacts before the first Account role override cuts off read-through', async () => {
@@ -273,10 +328,14 @@ describe('UI machine Agent inventory Action transport', () => {
         let dispatched!: () => void;
         const pendingResponse = new Promise<void>((resolve) => { release = resolve; });
         const reachedTransport = new Promise<void>((resolve) => { dispatched = resolve; });
-        harness.answer(serverId, 'GET /v1/artifacts?limit=500&kind=other', { select: () => {
-            dispatched();
-            return { body: [], respondAfter: pendingResponse };
-        } });
+        network.setHttpResponder(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
+                dispatched();
+                await pendingResponse;
+            }
+            return harness.request(input, init);
+        });
         const pending = createDefaultActionExecutor().execute('roles.list', {}, { surface: 'ui', serverId, expectedAccountId: 'alice' });
         await reachedTransport;
         await harness.switchAccount(serverId, 'bob');
@@ -286,7 +345,8 @@ describe('UI machine Agent inventory Action transport', () => {
 
     it('keeps built-in role reads available when the serving daemon cannot supply a projection', async () => {
         const serverId = await addHome({ name: 'Offline Plugin Home', serverUrl: 'https://offline-plugin.test', accountId: 'alice' });
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ activeAt: Date.now() })] } });
+        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ activeAt: Date.now(),
+            access: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' }).access })] } });
         rpc.machine.mockRejectedValue(new Error('Daemon transport unavailable'));
         const result = await createDefaultActionExecutor().execute('roles.list', {}, { surface: 'ui', serverId });
         expect(result.ok).toBe(true);
@@ -299,7 +359,8 @@ describe('UI machine Agent inventory Action transport', () => {
         const serverId = await addHome({ name: 'Plugin Roles Home', serverUrl: 'https://plugin-roles.test', accountId: 'alice' });
         const catalog = createPromptLibraryCatalogBoundary();
         catalogs.set(serverId, catalog.handle);
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ activeAt: Date.now() })] } });
+        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ activeAt: Date.now(),
+            access: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' }).access })] } });
         rpc.machine.mockResolvedValue({ protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {},
             installedPackagesById: { acme: { id: 'acme', displayName: 'Roles plugin', version: '1.0.0', enabled: true,
                 source: { kind: 'path', locator: '/plugins/acme' }, occurrenceId: 'roles-plugin-occurrence' } }, familiesById: {
@@ -358,7 +419,8 @@ describe('UI machine Agent inventory Action transport', () => {
         ]);
     });
 
-    it('includes the captured Account managed definitions in definition-qualified Machine inventory', async () => {
+    it.each([undefined, 'custom-acp', buildConfiguredAcpAgentSelectionV1('managed-definition').agentId])(
+        'includes the captured Account managed definitions in Machine inventory selected by %s', async (agentId) => {
         const serverId = await addHome({ name: 'Managed Inventory Home', serverUrl: 'https://managed-inventory.test', accountId: 'alice' });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'managed-definition',
@@ -379,16 +441,17 @@ describe('UI machine Agent inventory Action transport', () => {
             }] } }] });
             expect(JSON.stringify(payload)).not.toContain('PRIVATE_ENV');
             return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 1,
-                data: { items: [{ ...facts, agentId: 'custom-acp', definitionId: 'managed-definition',
+                data: { items: [{ ...facts, agentId: buildConfiguredAcpAgentSelectionV1('managed-definition').agentId, definitionId: 'managed-definition',
                     title: 'Managed definition', installed: true, managed: true, version: '1.0.0',
                     fit: { kind: 'can_run', via: 'npm' }, dependencies: [] }] },
             } } };
         });
         const inventory = await createDefaultActionExecutor().execute('machines.agents.list', {
-            machineId: 'machine-1', definitionId: 'managed-definition',
+            machineId: 'machine-1', ...(agentId ? { agentId } : {}), definitionId: 'managed-definition',
         }, { surface: 'ui', authority: 'present_user', serverId });
         expect(inventory, JSON.stringify({ inventory, paths: harness.requests.map(request => request.path) })).toMatchObject({ ok: true,
-            result: { items: [{ agentId: 'custom-acp', definitionId: 'managed-definition', installed: true, version: '1.0.0' }] },
+            result: { items: [{ agentId: buildConfiguredAcpAgentSelectionV1('managed-definition').agentId,
+                definitionId: 'managed-definition', installed: true, version: '1.0.0' }] },
         });
     });
 
@@ -406,7 +469,7 @@ describe('UI machine Agent inventory Action transport', () => {
             }] } }] });
             expect(JSON.stringify(payload)).not.toContain('PRIVATE_ENV');
             return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 1,
-                data: { items: [{ ...facts, agentId: 'custom-acp', definitionId: 'draft-agent', title: 'Draft agent',
+                data: { items: [{ ...facts, agentId: buildConfiguredAcpAgentSelectionV1('draft-agent').agentId, definitionId: 'draft-agent', title: 'Draft agent',
                     installed: true, managed: false, fit: { kind: 'can_run', via: 'command' }, dependencies: [] }] },
             } } };
         });
@@ -446,14 +509,101 @@ describe('UI machine Agent inventory Action transport', () => {
             definitionId: 'registry-definition' })?.jobId).toBe('registry-job');
     });
 
+    it('retains a finite catalog install failure through the exact Home Action receiver', async () => {
+        const serverId = await addHome({ name: 'Finite Install Home', serverUrl: 'https://finite-install.test', accountId: 'alice',
+            serverIdentityId: 'srv_finite_install', currentAccount: true });
+        const refusal = { ok: false as const, errorCode: 'native_effect_failed', error: 'Agent installation failed.',
+            details: { jobId: 'finite-job', outcome: { kind: 'failed', code: 'rate_limited', stepId: 'cli.acme/helper',
+                message: 'External download refused.' } } };
+        harness.answer(serverId, '/v1/actions/machines.agents.install', { select: body => {
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            expect(request.input).toMatchObject({ machineId: 'machine-1', agentId: 'acme/helper',
+                intent: 'install', waitForTerminal: true, consent: { vendorRecipe: true } });
+            return { body: { v: 1, actionId: 'machines.agents.install', requestId: request.requestId, execution: refusal } };
+        } });
+        expect(await createDefaultActionExecutor().execute('machines.agents.install', {
+            machineId: 'machine-1', agentId: 'acme/helper', intent: 'install', waitForTerminal: true,
+        }, { surface: 'ui', authority: 'present_user', serverId })).toMatchObject(refusal);
+    });
+
+    it('starts the same Agent update from UI and Agent regardless of the mounted Updates row', async () => {
+        const serverId = await addHome({ name: 'Agent Update Home', serverUrl: 'https://agent-update.test', accountId: 'alice',
+            serverIdentityId: 'srv_agent_update', currentAccount: true });
+        await harness.setActionPolicy(serverId, 'machines.agents.install', 'ui', 'allowed');
+        await harness.setActionPolicy(serverId, 'machines.agents.install', 'agent', 'allowed');
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' };
+        const { registerUpdatesActionOwner } = await import('@/updates/updatesActionRuntime');
+        const unregister = registerUpdatesActionOwner(() => ({ scope, check: async () => {}, executeItem: async () => {},
+            groups: [{ id: 'machine:machine-1', kind: 'machine', machineId: 'machine-1', machineName: 'Dev', online: true,
+                lastSeenAt: null, items: [{ id: 'machine-1:agent-cli:acme/helper', machineId: 'machine-1', title: 'Helper',
+                    subject: { kind: 'agent-cli', agentId: 'acme/helper' }, state: 'upToDate', action: { kind: 'none' },
+                    currentVersion: '1.0.0', latestVersion: '1.0.0', managedBy: 'happier', progressPercent: null,
+                    step: null, failure: null, skipped: false }] }] }));
+        const receipt = { ok: true, jobId: 'update-job' };
+        rpc.machine.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START
+            ? receipt : method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST ? { ok: true, jobs: [] }
+                : { error: 'Unsupported fixture RPC' });
+        const executor = createDefaultActionExecutor();
+        const input = { machineId: 'machine-1', agentId: 'acme/helper', intent: 'update', consent: { vendorRecipe: true } };
+        const context = { serverId, expectedAccountId: 'alice' };
+        try {
+            expect(await executor.execute('machines.agents.install', input,
+                { ...context, expectedAccountId: 'other', surface: 'agent' })).toMatchObject({
+                ok: false, errorCode: 'action_account_scope_changed',
+            });
+            expect(rpc.machine.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START)).toHaveLength(0);
+            for (const surface of ['ui', 'agent'] as const) {
+                expect(await executor.execute('machines.agents.install', input,
+                    { ...context, surface, authority: surface === 'ui' ? 'present_user' : 'account_automation' }))
+                    .toEqual({ ok: true, result: receipt });
+            }
+        } finally { unregister(); }
+    });
+
+    it('reads the exact enrolled Machine details for UI and Agent through the Account reader', async () => {
+        const serverId = await addHome({ name: 'Machine Details Home', serverUrl: 'https://machine-details.test',
+            serverIdentityId: 'srv_machine_details', accountId: 'alice', currentAccount: true });
+        const machine = createMachineFixture({ id: 'studio', activeAt: 123 });
+        const metadata = { ...machine.metadata!, host: 'studio-host', username: 'operator', homeDir: '/home/operator',
+            platform: 'linux', arch: 'x64' };
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine: { ...machine, metadata } });
+        network.setHttpResponder(async (request, init) => {
+            const path = new URL(String(request)).pathname;
+            if (path === '/v1/machines/read-batch') {
+                const { machineIds } = JSON.parse(String(init?.body)) as { machineIds: string[] };
+                return Response.json({ results: machineIds.map(machineId => machineId === row.id
+                    ? { machineId, status: 'found', machine: row } : { machineId, status: 'not_found' }) });
+            }
+            return harness.request(request, init);
+        });
+        const executor = createDefaultActionExecutor();
+        const context = { serverId, expectedAccountId: 'alice' };
+        const ui = await executor.execute('machines.detail', { machineId: machine.id }, { ...context, surface: 'ui' });
+        expect(ui).toEqual({ ok: true, result: { status: 'ready', machineId: machine.id, host: metadata.host,
+            username: metadata.username, homeDir: metadata.homeDir, platform: metadata.platform, arch: metadata.arch,
+            lastSeenAt: 123, metadataVersion: machine.metadataVersion } });
+        const agent = { ...context, surface: 'agent', authority: 'account_automation' } as const;
+        await expect(executor.execute('machines.detail', { machineId: machine.id }, agent)).resolves.toEqual(ui);
+        await expect(executor.execute('machines.detail', { machineId: 'hidden' }, agent))
+            .resolves.toMatchObject({ ok: false, errorCode: 'machine_not_found' });
+    });
+
     it.each(['install', 'update'] as const)('starts a %s job on the captured Home with explicit vendor consent', async (intent) => {
-        const serverId = await addHome({ name: 'Setup Home', serverUrl: 'https://setup.test', accountId: 'alice' });
+        const serverId = await addHome({ name: 'Setup Home', serverUrl: 'https://setup.test', accountId: 'alice',
+            serverIdentityId: 'srv_install_observation', currentAccount: true });
         const signal = new AbortController().signal;
         const job = { jobId: 'job-1', agentId: 'acme/helper', intent, startedAt: 1, steps: [], progress: [], done: true,
             outcome: { kind: 'succeeded', version: '1.1.0' } };
         rpc.machine.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START
             ? { ok: true, jobId: job.jobId } : method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST
                 ? { ok: true, jobs: [job] } : { error: 'Unsupported fixture RPC' });
+        harness.answer(serverId, '/v1/actions/machines.agents.install.status', { select: body => {
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            expect(request.input).toMatchObject({ machineId: 'machine-1', jobId: job.jobId });
+            return { body: { v: 1, actionId: 'machines.agents.install.status', requestId: request.requestId,
+                execution: { ok: true, result: { ok: true, steps: job.steps, progress: job.progress,
+                    events: [], nextCursor: 0, done: job.done, outcome: job.outcome } } } };
+        } });
         const result = await createDefaultActionExecutor().execute('machines.agents.install', {
             machineId: 'machine-1', agentId: 'acme/helper', intent,
             ...(intent === 'update' ? { consent: { vendorRecipe: true }, force: true } : {}),
@@ -462,12 +612,13 @@ describe('UI machine Agent inventory Action transport', () => {
         const start = rpc.machine.mock.calls.find(([request]) => request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START)?.[0];
         expect(start).toMatchObject({
             machineId: 'machine-1', serverId, method: RPC_METHODS.DAEMON_AGENTS_INSTALL_START,
-            payload: { agentId: 'acme/helper', intent, consent: { vendorRecipe: intent === 'update' },
+            payload: { agentId: 'acme/helper', intent, consent: { vendorRecipe: true },
                 ...(intent === 'update' ? { force: true } : {}),
             },
         });
         const { readAgentInstallJob, waitForAgentInstallJob } = await import('@/agents/machineAgents/installJobs/installJobStore');
-        const target = { serverId, accountId: 'alice', machineId: 'machine-1', agentId: 'acme/helper' };
+        const target = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice',
+            machineId: 'machine-1', agentId: 'acme/helper' };
         expect(readAgentInstallJob(target)?.jobId).toBe(job.jobId);
         expect(await waitForAgentInstallJob(target)).toEqual(job.outcome);
     });
@@ -491,28 +642,61 @@ describe('UI machine Agent inventory Action transport', () => {
         },
     );
 
-    it('preserves current job progress at a consumed cursor and exposes cancellation failure', async () => {
-        const serverId = await addHome({ name: 'Setup Home', serverUrl: 'https://setup.test', accountId: 'alice' });
+    it('reads and cancels a shared Machine job through its admitted Actions', async () => {
+        const serverUrl = 'https://setup.test';
+        const homeId = 'srv_install_status';
+        const serverId = await harness.addHome({ name: 'Setup Home', serverUrl, serverIdentityId: homeId, accountId: 'alice', currentAccount: true });
+        await network.addHome(serverUrl, 'alice', { serverIdentityId: homeId });
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'custodian' }),
+            kind: 'persistent', active: true, installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey),
+            revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null } as const;
+        harness.answer(serverId, '/v1/machines', { body: [machine] });
+        harness.answer(serverId, '/v1/machines/machine-1', { body: { machine } });
+        network.setHttpResponder((input, init) => harness.request(input, init));
         const signal = new AbortController().signal;
         const progress = [{ stepId: 'cli', bytesDone: 128, bytesTotal: 256 }];
         const snapshot = { ok: true, steps: [{ stepId: 'cli', label: 'Install CLI', state: 'running' }],
             progress, events: [], nextCursor: 4, done: false, outcome: null };
-        rpc.machine.mockResolvedValueOnce(snapshot)
-            .mockResolvedValueOnce({ ok: false, errorCode: 'job_not_found', error: 'No job' });
+        const calls: Array<{ actionId: string; input: unknown; invocation: unknown }> = [];
+        for (const actionId of ['machines.agents.install.status', 'machines.agents.install.cancel'] as const) {
+            harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-install-job', binding: {
+                    accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
+                    machineId: 'machine-1', installationId: 'installation', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+                    actionId, requestId: request.envelope.requestId, target: request.envelope.target,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                } }) };
+            } });
+            harness.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                const codecTarget = { authorization: request.executionAuthorization, machineId: 'machine-1',
+                    installationId: 'installation', serverIdentityId: homeId, installationPrivateKey: installation.secretKey };
+                const codec = openManagedControllerActionCodecV1({ ...codecTarget, includeInvocation: true });
+                expect(codec?.material).toMatchObject({ type: 'dataKey', machineKey: expect.any(Uint8Array) });
+                expect(openExternalActionRequesterAccountContextV1({ ...codecTarget,
+                    purpose: { kind: 'external_action' } })).toBeNull();
+                calls.push({ actionId, input: request.envelope.v === 1 ? request.envelope.input : null, invocation: codec?.invocation });
+                return { body: { v: 1, actionId, requestId: request.envelope.requestId,
+                    execution: actionId === 'machines.agents.install.status'
+                        ? { ok: true, result: snapshot } : { ok: false, errorCode: 'job_not_found', error: 'No job' } } };
+            } });
+        }
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId, signal };
         expect(await executor.execute('machines.agents.install.status', {
-            machineId: 'machine-1', jobId: 'job-1', cursor: 4,
+            machineId: 'machine-1', jobId: 'job-1', cursor: 4, waitForTerminal: true,
         }, context)).toEqual({ ok: true, result: snapshot });
         expect(await executor.execute('machines.agents.install.cancel', {
             machineId: 'machine-1', jobId: 'job-1',
         }, context)).toMatchObject({ ok: false, errorCode: 'job_not_found' });
-        expect(rpc.machine.mock.calls.map(([request]) => request)).toEqual([
-            { machineId: 'machine-1', serverId, method: RPC_METHODS.DAEMON_AGENTS_INSTALL_READ,
-                payload: { jobId: 'job-1', cursor: 4 } },
-            { machineId: 'machine-1', serverId, method: RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL,
-                payload: { jobId: 'job-1' } },
+        const invocation = expect.objectContaining({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
+        expect(calls).toEqual([
+            { actionId: 'machines.agents.install.status', invocation, input: { machineId: 'machine-1', jobId: 'job-1', cursor: 4, waitForTerminal: true } },
+            { actionId: 'machines.agents.install.cancel', invocation, input: { machineId: 'machine-1', jobId: 'job-1' } },
         ]);
+        expect(rpc.machine).not.toHaveBeenCalled();
     });
 
     it('launches native sign-in through the terminal owner and reads the daemon status', async () => {
@@ -551,8 +735,11 @@ describe('UI machine Agent inventory Action transport', () => {
             machineId: 'machine-1', agentId: 'gemini', method: 'connected', serviceId: 'gemini-account',
         }, { surface, authority: 'present_user', serverId, signal });
         if (surface === 'agent') {
-            // An Agent cannot bypass the existing present-user approval gate.
-            expect(result).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
+            // An Agent cannot bypass the existing present-user approval gate; it is held for human approval.
+            expect(result).toMatchObject({
+                ok: true,
+                result: { kind: 'approval_request_created', actionId: 'machines.agents.signIn.start' },
+            });
             expect(rpc.machine).not.toHaveBeenCalled();
             return;
         }

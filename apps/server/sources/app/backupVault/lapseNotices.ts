@@ -1,0 +1,156 @@
+import { AccountNoticePushDataV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+
+import { sendAccountExpoPushMessages } from '@/app/activity/accountPushTransport';
+import { writeAccountNotice } from '@/app/activity/writeAccountNotice';
+import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
+import type { AuthEmailDelivery } from '@/app/auth/email/authEmailDelivery';
+import { createHomeAuthEmailDelivery } from '@/app/auth/email/homeAuthEmailDelivery';
+import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
+import { isIdentifiedBackupVaultOrder } from '@/app/billing/polarProductFacts';
+import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { db } from '@/storage/db';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { log } from '@/utils/logging/log';
+import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
+import { BACKUP_VAULT_GRACE_MS, BACKUP_VAULT_WARNING_MS, backupVaultLapseKey } from './lapseWindow';
+
+const logModule = 'backup-vault-notices';
+const source = { kind: 'host', topic: 'backup_vault' } as const;
+type Phase = 'read_only' | 'deletion_warning';
+type Channel = 'in_app' | 'push' | 'email';
+type Lapse = Readonly<{ accountId: string; lapsedAt: string }>;
+type NoticeDelivery = Readonly<{
+    now: Date;
+    env: NodeJS.ProcessEnv;
+    polar?: Pick<PolarClient, 'listOrdersForRef'>;
+    mailDelivery?: AuthEmailDelivery;
+}>;
+
+const noticeKey = (accountId: string, lapsedAt: string, phase: Phase, channel: Channel) =>
+    `backup-vault.notice.v1:${accountId}:${lapsedAt}:${phase}:${channel}`;
+
+async function rememberSent(key: string, value: string): Promise<void> {
+    await inTx(tx => tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: {} }));
+}
+
+async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
+    polar?: Pick<PolarClient, 'listOrdersForRef'>): Promise<ReturnType<typeof normalizeVerifiedEmail>> {
+    const verified = await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, accountId));
+    if (verified) return verified;
+    const purchaseRow = await inReadSnapshot(tx => tx.simpleCache.findUnique({
+        where: { key: lapsePurchaseKey(accountId) }, select: { value: true },
+    }), { singleStatementRead: true });
+    const purchase = parseBackupVaultLapsePurchase(purchaseRow?.value);
+    if (purchaseRow && !purchase) return null;
+    const catalog = purchase ? null : readBackupVaultConfig(env);
+    if (catalog && !catalog.ok) return null;
+    const polarConfig = readPolarConfig(env);
+    const provider = polar ?? (polarConfig ? createPolarClient(polarConfig) : null);
+    if (!provider) return null;
+    const orders = await provider.listOrdersForRef(accountId);
+    const receipt = orders.filter(order => (order.paid === true || order.status === 'paid' || order.status === 'partially_refunded')
+        && order.email && (purchase
+            ? order.product_id === purchase.productId
+                && (!purchase.subscriptionId || order.subscription_id === purchase.subscriptionId)
+            : isIdentifiedBackupVaultOrder(order, catalog?.config ?? null)))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    return receipt?.email ? normalizeVerifiedEmail(receipt.email) : null;
+}
+
+/** Select unfinished channels across the sweep in one read. Retry only during the grace window. */
+export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & Readonly<{ lapses: readonly Lapse[] }>): Promise<void> {
+    const now = input.now.getTime();
+    const candidates = input.lapses.flatMap(lapse => {
+        const lapsedMs = Date.parse(lapse.lapsedAt);
+        const deletionAt = new Date(lapsedMs + BACKUP_VAULT_GRACE_MS);
+        if (!Number.isFinite(lapsedMs) || now < lapsedMs || now >= deletionAt.getTime()) return [];
+        const phases: Phase[] = now >= lapsedMs + BACKUP_VAULT_WARNING_MS
+            ? ['read_only', 'deletion_warning'] : ['read_only'];
+        return [{ ...lapse, deletionAt, phases: phases.map(phase => ({
+            phase,
+            artifactKey: noticeKey(lapse.accountId, lapse.lapsedAt, phase, 'in_app'),
+            pushKey: noticeKey(lapse.accountId, lapse.lapsedAt, phase, 'push'),
+            emailKey: noticeKey(lapse.accountId, lapse.lapsedAt, phase, 'email'),
+        })) }];
+    });
+    const keys = candidates.flatMap(candidate => candidate.phases.flatMap(({ artifactKey, pushKey, emailKey }) =>
+        [artifactKey, pushKey, emailKey]));
+    if (keys.length === 0) return;
+    const receipts = await inReadSnapshot(tx => tx.simpleCache.findMany({
+        where: { key: { in: keys } }, select: { key: true, value: true },
+    }));
+    const sent = new Map(receipts.map(row => [row.key, row.value]));
+    for (const candidate of candidates) {
+        const phases = candidate.phases.filter(({ artifactKey, pushKey, emailKey }) =>
+            !sent.has(artifactKey) || !sent.has(pushKey) || !sent.has(emailKey));
+        if (phases.length > 0) await deliverPendingNotices(input, { ...candidate, phases }, sent);
+    }
+}
+
+type PendingPhase = Readonly<{ phase: Phase; artifactKey: string; pushKey: string; emailKey: string }>;
+
+async function deliverPendingNotices(
+    input: NoticeDelivery,
+    lapse: Lapse & Readonly<{ deletionAt: Date; phases: readonly PendingPhase[] }>,
+    sent: ReadonlyMap<string, string>,
+): Promise<void> {
+    const { accountId, deletionAt } = lapse;
+    const current = await inReadSnapshot(tx => tx.simpleCache.findUnique({
+        where: { key: backupVaultLapseKey(accountId) }, select: { value: true },
+    }), { singleStatementRead: true });
+    if (current?.value !== lapse.lapsedAt) return;
+    let recipientRead: ReturnType<typeof readMailRecipient> | undefined;
+    for (const { phase, artifactKey, pushKey, emailKey } of lapse.phases) {
+        const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
+        const body = phase === 'read_only'
+            ? `Your Vault subscription has lapsed. Backups are read-only and scheduled for deletion on ${deletionAt.toISOString()}.`
+            : `Your Vault subscription is still inactive. Backups are scheduled for deletion on ${deletionAt.toISOString()}.`;
+        let artifactId = sent.get(artifactKey) ?? null;
+        if (!artifactId) {
+            try {
+                artifactId = await writeAccountNotice({ accountId, title,
+                    body: { v: 1, source, type: 'update', resolved: false, body }, logModule });
+                if (artifactId) await rememberSent(artifactKey, artifactId);
+            } catch {
+                log({ module: logModule, level: 'warn', reason: 'notice_write_failed' }, 'Vault Inbox notice pending');
+            }
+        }
+        if (!sent.has(pushKey)) {
+            try {
+                const phones = await db.accountPushToken.findMany({ where: { accountId },
+                    select: { token: true, clientServerUrl: true } });
+                const serverId = artifactId && phones.length ? await getOrCreateServerIdentityId() : null;
+                const result = await sendAccountExpoPushMessages(phones.map(phone => ({
+                    accountId, token: phone.token,
+                    message: { to: phone.token, title, body,
+                        ...(artifactId && serverId ? { data: AccountNoticePushDataV1Schema.parse({
+                            v: 1, topic: 'account_notice', accountId, artifactId, source, serverId,
+                            ...(phone.clientServerUrl ? { serverUrl: phone.clientServerUrl } : {}),
+                        }) } : {}),
+                    },
+                })), logModule);
+                if (result.failedCount === 0) await rememberSent(pushKey, 'sent');
+            } catch {
+                log({ module: logModule, level: 'warn', reason: 'push_delivery_failed' }, 'Vault push notice pending');
+            }
+        }
+        if (!sent.has(emailKey)) {
+            try {
+                const recipient = await (recipientRead ??= readMailRecipient(accountId, input.env, input.polar));
+                if (!recipient) {
+                    log({ module: logModule, level: 'warn', reason: 'email_recipient_unavailable' }, 'Vault notice email pending');
+                    continue;
+                }
+                const result = await (input.mailDelivery ?? createHomeAuthEmailDelivery()).deliver({
+                    kind: 'backup_vault_lapse_notice', to: recipient, phase, deletionAt,
+                });
+                if (result.status === 'sent') await rememberSent(emailKey, 'sent');
+                else log({ module: logModule, level: 'warn', reason: result.reason }, 'Vault notice email pending');
+            } catch {
+                log({ module: logModule, level: 'warn', reason: 'email_delivery_failed' }, 'Vault notice email pending');
+            }
+        }
+    }
+}

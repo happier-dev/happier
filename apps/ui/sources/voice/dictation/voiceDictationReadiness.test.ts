@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
+import { describe, expect, it, vi } from 'vitest';
+import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
+import { applyVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import {
   readLocalConversationVoiceSettings,
@@ -22,6 +25,23 @@ import {
 
 describe('resolveVoiceDictationReadiness', () => {
   const registry = createDefaultVoiceProviderRegistry();
+
+  it('resolves followed hosted Dictation independently of the local speech engine', () => {
+    const disabled = createDefaultVoiceProviderRegistry({ enabledPluginIds: new Set() });
+    const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, disabled, 'hosted');
+    expect(hosted?.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    if (!hosted) throw new Error('Expected the published Happier Voice option');
+    const voice = { ...hosted,
+      dictation: { ...voiceSettingsDefaults.dictation, sttBinding: 'same_as_local' as const },
+    };
+    const result = resolveVoiceDictationReadiness({
+      registry: disabled, settings: { voice }, platform: 'web', connectedPurposes: null,
+      executionMachineId: null, localAvailability: resolveVoiceProviderLocalAvailability({
+        platformOs: 'web', daemonFeatureEnabled: false, serverFeatures: null,
+      }),
+    });
+    expect(result.providerId).toBe('hosted');
+  });
 
   function addCredential(
     settings: Settings,
@@ -86,6 +106,19 @@ describe('resolveVoiceDictationReadiness', () => {
     daemonModelState: 'ready',
     daemonRuntimeState: 'available',
     daemonPcmCapture: 'available',
+  });
+
+  it('consumes the normalized Dictation snapshot without another root Voice parse', () => {
+    const parse = vi.spyOn(voiceSettings, 'voiceSettingsParse');
+    try {
+      expect(resolveVoiceDictationNativeLocalNeuralPackId({ registry, platform: 'ios', settings: { voice: {
+        dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural', localNeural: {
+          execution: 'device', assetId: 'dictation-pack',
+        } } },
+      } } })).toBe('dictation-pack');
+      // The snapshot producer currently owns two parses; readiness adds none.
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally { parse.mockRestore(); }
   });
 
   it('keeps an unobserved daemon target retryable ahead of stale runtime and model facts', () => {
@@ -444,7 +477,7 @@ describe('resolveVoiceDictationReadiness', () => {
         providerId: 'local_neural',
         status: 'unavailable',
         code: 'model_unknown',
-        recoveryAction: 'install_model',
+        recoveryAction: 'retry',
       });
       expect(resolveVoiceDictationExecutionMachineRequirement({
         registry,
@@ -719,8 +752,9 @@ describe('resolveVoiceDictationReadiness', () => {
       },
     })).toMatchObject({
       providerId: 'local_neural',
-      status: 'incompatible',
+      status: 'unavailable',
       code: 'execution_machine_incompatible',
+      recoveryAction: 'select_execution_machine',
     });
   });
 

@@ -1,9 +1,20 @@
 const path = require("node:path");
+const { createArtifactAssetResponse } = require('./scripts/metroArtifactAssetResponse.cjs');
 const fs = require("node:fs");
+const { resolveLocaleAsset } = require('./scripts/metroLocaleAssets.cjs');
+const { selectNativeBundleResponse } = require('./scripts/metroNativeBundleResponse.cjs');
+const { isIP } = require('node:net');
+const { createHash } = require('node:crypto');
+const { createMetroCacheStore } = require('./scripts/metroCache.cjs');
+const { protectMetroDependencyConsumption, processMetroDependencyChanges } = require('./scripts/metroDependencyConsumption.cjs');
 const { builtinModules } = require("node:module");
+const { createNodeBuiltinBoundary } = require('./scripts/metroNodeBuiltinBoundary.cjs');
+const { matchPackageExport, substitutePackageExportTarget } = require('../../packages/cli-common/packageExportMatch.cjs');
 const {
   getSentryExpoConfig
 } = require("@sentry/react-native/metro");
+const { getDefaultConfig } = require("expo/metro-config");
+const { keyWebDebugIdsByScriptUrl, runWebModulesFromMicrotask } = require('./scripts/metroWebScriptStart.cjs');
 
 const generatedWorkletModulePrefixes = [
   "react-native-worklets/__generatedWorklets/",
@@ -120,28 +131,57 @@ function resolveGeneratedWorkletsWatchFolders() {
 const config = getSentryExpoConfig(__dirname, {
   // Enable CSS support for web
   isCSSEnabled: true,
+  // Sentry appends its debug-id plugin to this list; the web registration rewrites that module, so it follows it.
+  getDefaultConfig: (projectRoot, options) => getDefaultConfig(projectRoot, {
+    ...options,
+    unstable_beforeAssetSerializationPlugins: [...options.unstable_beforeAssetSerializationPlugins, keyWebDebugIdsByScriptUrl],
+  }),
 });
 
+// METROPOOL 2026-10-25: ~377 MiB/worker, no host-admission Metro share; measured latency knee is 16; MEM's 8-worker trial lowered peaks but slowed bundles.
+config.maxWorkers = 16;
+
 // Expo's transform cache key omits the project root and app Babel config.
-// Router transforms embed the root's route directory, so partition captures
-// while retaining invalidation for the web import.meta Babel transform.
+// Stack adds its dependency/configuration lifetime; standalone Expo still
+// invalidates Babel and the shared worklets mode at this configuration owner.
 config.cacheVersion = JSON.stringify([
   `${config.cacheVersion ?? '1.0'}-web-script-import-meta-v1`,
   config.projectRoot,
+  createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'babel.config.js'))).digest('hex'),
+  workletsBundleModeEnabled,
+  process.env.HAPPIER_UI_METRO_CACHE_IDENTITY ?? '',
 ]);
 
-// Web development's large presentation entries overlap almost entirely with
-// index. Lazy bundling retains another transitive graph (including raw maps)
-// for each entry. Include dynamic imports in the initial web graph instead;
-// inlineRequires still defers their evaluation. HTTP, source maps and HMR all
-// consume this canonical rewrite hook. Native and production keep Expo's mode.
+// Retain one source revision per Metro file/options slot, not every edit ever
+// transformed. Stack supplies the current configuration generation's root.
+const metroCacheRoot = process.env.HAPPIER_UI_METRO_CACHE_ROOT
+  || path.join(require('node:os').tmpdir(), 'metro-cache-latest-v1');
+config.cacheStores = ({ FileStore }) => [createMetroCacheStore({ FileStore, root: metroCacheRoot })];
+
+// Development presentation entries share most of their dependencies. Lazy chunk
+// requests create another transitive Metro graph per entry, repeating traversal
+// and retaining overlapping code/maps. Keep one graph; inlineRequires still
+// defers evaluation. HTTP, maps and HMR consume this URL policy. Production
+// keeps Expo's mode.
 const rewriteExpoRequestUrl = config.server.rewriteRequestUrl;
+// Let Expo resolve the app's configured entry; stale lazy URLs must not make
+// their former dependency path a second root after this policy changes.
+const webDevelopmentEntryPath = new URL(rewriteExpoRequestUrl(
+  '/.expo/.virtual-metro-entry.bundle?platform=web&dev=true',
+), 'http://localhost').pathname.replace(/\.bundle$/, '');
 config.server.rewriteRequestUrl = (requestUrl) => {
   const rewritten = rewriteExpoRequestUrl(requestUrl);
   const url = new URL(rewritten, 'http://localhost');
   const isDev = !url.searchParams.has('dev') || ['true', '1'].includes(url.searchParams.get('dev'));
-  if (url.searchParams.get('platform') !== 'web' || !isDev || !/\.(bundle|map|delta)$/.test(url.pathname)) {
+  if (!['web', 'ios', 'android'].includes(url.searchParams.get('platform')) || !isDev || !/\.(bundle|map|delta)$/.test(url.pathname)) {
     return rewritten;
+  }
+  if (url.searchParams.get('platform') === 'web') {
+    const extension = url.pathname.match(/\.(bundle|map|delta)$/)[0];
+    url.pathname = `${webDevelopmentEntryPath}${extension}`;
+    url.searchParams.delete('bundleEntry');
+    // Retain modulesOnly/runModule: old chunk readers need definitions without
+    // reinstalling the Metro runtime or executing the app entry again.
   }
   url.searchParams.set('lazy', 'false');
   return rewritten.startsWith('/') ? `${url.pathname}${url.search}${url.hash}` : url.toString();
@@ -152,6 +192,7 @@ const existingGetModulesRunBeforeMainModule = existingSerializer.getModulesRunBe
 const existingCreateModuleIdFactory = existingSerializer.createModuleIdFactory;
 config.serializer = {
   ...existingSerializer,
+  customSerializer: runWebModulesFromMicrotask(existingSerializer.customSerializer),
   getModulesRunBeforeMainModule(dirname) {
     const existingModules = typeof existingGetModulesRunBeforeMainModule === "function"
       ? existingGetModulesRunBeforeMainModule(dirname)
@@ -327,9 +368,9 @@ function resolveInternalWorkspaceWatchFolders() {
 }
 
 const internalWorkspacePackages = collectInternalWorkspacePackages(path.resolve(monorepoRoot, "packages"));
-const internalWorkspaceSourceRoots = [...internalWorkspacePackages.values()]
+const internalWorkspaceSourceRoots = new Set([...internalWorkspacePackages.values()]
   // Public authoring examples also supply live UI modules with NodeNext .js imports.
-  .flatMap((packageRoot) => ["src", "examples"].map((folder) => path.resolve(packageRoot, folder)));
+  .flatMap((packageRoot) => ["src", "examples"].map((folder) => path.resolve(packageRoot, folder))));
 const internalWorkspaceWatchFolders = resolveInternalWorkspaceWatchFolders();
 const internalWorkspaceBundledPluginUiArtifactRoots = internalWorkspaceWatchFolders.flatMap((packageRoot) => {
   const packageJson = safeReadJson(path.resolve(packageRoot, "package.json"));
@@ -391,6 +432,9 @@ config.resolver.assetExts.push('wasm', ...artifactOnlyAssetExts);
 // Source: https://shopify.github.io/react-native-skia/docs/getting-started/web/
 // Without this, Skia throws "react-native-reanimated is not installed" error
 // This is cross-platform compatible (iOS, Android, web)
+// Keep development identifiers and source maps while omitting formatting from
+// the source that Hermes and the browser must download and compile.
+config.transformer.unstable_compactOutput = true;
 config.transformer.getTransformOptions = async () => ({
   transform: {
     experimentalImportSupport: false,
@@ -401,7 +445,9 @@ config.transformer.getTransformOptions = async () => ({
 // Tests anywhere in the watched workspace are never runtime bundle inputs.
 // Colocated tests can import Vitest or use dynamic imports Metro cannot transform.
 const testModuleBlockList = /\.(test|spec)\.[cm]?[jt]sx?$/;
-const projectArtifactsBlockList = /[\\/]\.project[\\/]/;
+// Match directory roots as well as descendants: the fallback watcher must
+// prune transient Cargo trees before enumerating or attaching watches.
+const projectArtifactsBlockList = /[\\/](?:\.project|(?:rust|src-tauri|runner-native-shell)[\\/](?:[^\\/]+[\\/])*target)(?:[\\/]|$)/;
 const nextBuildArtifactsBlockList = /[\\/]\.next[\\/]/;
 const hstackWebArtifactExportBlockList = /[\\/]\.expo[\\/]hstack[\\/]web-artifact-export[\\/]/;
 // Package builders and the packer publish transient siblings of canonical output trees.
@@ -420,10 +466,14 @@ const cliRunnerSnapshotsBlockList = /[\\/]apps[\\/]cli[\\/]\.runner-snapshots(?:
 // with ENOENT before it ever reaches the package's canonical source or `dist` tree.
 const typescriptPackageBuildCacheBlockList =
   /[\\/]\.happier[\\/]typescript-package-build(?:[\\/]|$)/;
-// Package-manager executable shims are never bundle inputs. Excluding them also prevents a retained
-// Metro file-map entry for a symlink from being read as a symlink after a synced install replaces it
-// with a regular wrapper script.
-const packageManagerBinBlockList = /[\\/]node_modules[\\/]\.bin(?:[\\/]|$)/;
+// Package-manager shims, mutable workspace state, task locks and Skia's postinstall extraction tree
+// are not bundle inputs. The installed Skia script creates this monorepo-
+// relative scratch path, copies its contents to the package's real libs, then
+// deletes it. Pacquet and pnpm likewise publish through temporary package
+// directories. Prune each directory itself before FallbackWatcher descends,
+// retaining the physical .pnpm store and ordinary package source trees.
+const packageManagerTransientBlockList =
+  /[\\/]node_modules[\\/](?:\.bin|\.pnpm-workspace-state-v1\.json|\.pnpm-task-run-state-v1|packages[\\/]skia[\\/]artifacts|(?:\.pnpm[\\/])?(?:@[^\\/]+[\\/])?[^\\/]+(?:_pacquet-stage_[^\\/]+|_tmp_[0-9]+))(?:[\\/]|$)/;
 // Resolve workspace dependencies through the retained app/root trees, rather than crawling their
 // duplicate private copies. Use the discovered roots so nested plugin packages follow the same rule.
 const workspaceNodeModulesBlockList = new RegExp([
@@ -443,21 +493,50 @@ const workspaceNodeModulesBlockList = new RegExp([
 // React Native, and narrowed Metro runs must still crawl the resolved source files.
 // Pierre also declares an ESM-only private theming package. Retain that exact
 // subtree (and its scope directory) so Metro can apply its public exports.
+// Noble's post-quantum package likewise needs its private Noble dependencies;
+// the app's older Noble packages cannot initialize the hybrid KEM.
+// A dependency generation's own tree (`.happier/deps/node_modules/<generation>/node_modules`,
+// the real path behind every linked node_modules) is a top-level tree, not a nested copy.
 const nestedDependencyNodeModulesBlockList =
-  /[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$))(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
+  /(?<![\\/]\.happier[\\/]deps)[\\/]node_modules[\\/](?!react-native[\\/]node_modules[\\/]@react-native[\\/]|@pierre[\\/]diffs[\\/]node_modules[\\/]@pierre(?:[\\/]theming(?:[\\/]|$)|$)|@noble[\\/]post-quantum[\\/]node_modules[\\/]@noble(?:[\\/]|$))(?:@[^\\/]+[\\/])?[^\\/]+[\\/]node_modules[\\/]/;
 const existingBlockList = config.resolver.blockList;
-  config.resolver.blockList = Array.isArray(existingBlockList)
-  ? [...existingBlockList, testModuleBlockList, projectArtifactsBlockList, nextBuildArtifactsBlockList, hstackWebArtifactExportBlockList, packTransientPublicationBlockList, repositoryMetadataBlockList, cliRunnerSnapshotsBlockList, typescriptPackageBuildCacheBlockList, packageManagerBinBlockList, workspaceNodeModulesBlockList, nestedDependencyNodeModulesBlockList, ...internalWorkspaceDistBlockList]
-  : existingBlockList
-    ? [existingBlockList, testModuleBlockList, projectArtifactsBlockList, nextBuildArtifactsBlockList, hstackWebArtifactExportBlockList, packTransientPublicationBlockList, repositoryMetadataBlockList, cliRunnerSnapshotsBlockList, typescriptPackageBuildCacheBlockList, packageManagerBinBlockList, workspaceNodeModulesBlockList, nestedDependencyNodeModulesBlockList, ...internalWorkspaceDistBlockList]
-    : [testModuleBlockList, projectArtifactsBlockList, nextBuildArtifactsBlockList, hstackWebArtifactExportBlockList, packTransientPublicationBlockList, repositoryMetadataBlockList, cliRunnerSnapshotsBlockList, typescriptPackageBuildCacheBlockList, packageManagerBinBlockList, workspaceNodeModulesBlockList, nestedDependencyNodeModulesBlockList, ...internalWorkspaceDistBlockList];
+const inheritedBlockList = Array.isArray(existingBlockList) ? existingBlockList : existingBlockList ? [existingBlockList] : [];
+config.resolver.blockList = [
+  ...inheritedBlockList,
+  testModuleBlockList, projectArtifactsBlockList, nextBuildArtifactsBlockList,
+  hstackWebArtifactExportBlockList, packTransientPublicationBlockList, repositoryMetadataBlockList,
+  cliRunnerSnapshotsBlockList, typescriptPackageBuildCacheBlockList, packageManagerTransientBlockList,
+  workspaceNodeModulesBlockList, nestedDependencyNodeModulesBlockList,
+  ...internalWorkspaceDistBlockList,
+];
 
 addInternalWorkspaceWatchFolders();
+
+// Stack pins this child to the dependency generation selected immediately before
+// spawn. Resolve and watch that immutable tree for the whole Metro lifetime;
+// following the checkout's mutable links lets a publication move resolution
+// outside the captured file map.
+const pinnedDependencyGenerationRoot = String(process.env.HAPPIER_UI_METRO_GENERATION_ROOT ?? '').trim();
+const dependencyGenerationRoot = pinnedDependencyGenerationRoot && path.isAbsolute(pinnedDependencyGenerationRoot)
+  ? path.resolve(pinnedDependencyGenerationRoot)
+  : null;
+const rootNodeModules = dependencyGenerationRoot
+  ? path.join(dependencyGenerationRoot, 'node_modules')
+  : path.resolve(__dirname, "../../node_modules");
+const appNodeModules = dependencyGenerationRoot
+  ? path.join(dependencyGenerationRoot, path.relative(monorepoRoot, __dirname), 'node_modules')
+  : path.resolve(__dirname, "node_modules");
 
 const existingWatchFolders = Array.isArray(config.watchFolders) ? config.watchFolders : [];
 config.watchFolders = existingWatchFolders.filter(
   (folder, index, all) => typeof folder === 'string' && folder.length > 0 && all.indexOf(folder) === index,
 );
+if (dependencyGenerationRoot) {
+  for (const folder of [rootNodeModules, appNodeModules]) {
+    if (!config.watchFolders.includes(folder)) config.watchFolders.push(folder);
+  }
+  config.resolver.nodeModulesPaths = [appNodeModules, rootNodeModules];
+}
 // Every source Expo consumer owns an inventory and retained inputs. Finite
 // exports and interactive Metro share this transport, not a writable inventory.
 const privatePluginUiInventory = String(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY ?? '').trim();
@@ -466,8 +545,6 @@ if (privatePluginUiInventory && !path.isAbsolute(privatePluginUiInventory)) {
 }
 if (privatePluginUiInventory) config.watchFolders.push(path.dirname(privatePluginUiInventory));
 const pluginUiAvailabilityRoot = path.resolve(__dirname, 'sources/sync/domains/plugins/availability');
-const rootNodeModules = path.resolve(__dirname, "../../node_modules");
-const appNodeModules = path.resolve(__dirname, "node_modules");
 const reactNativePrivateNodeModules = path.resolve(appNodeModules, "react-native/node_modules");
 const patchedEnrichedMarkdownStreamingRevealModule =
   "react-native-enriched-markdown/lib/module/web/streamingReveal.js";
@@ -598,30 +675,10 @@ if (shouldNarrowWatchFolders) {
 // Admit the installed modules roots for every resolution path (including app-
 // local and scoped packages), after narrowing, without adding live workspace
 // source roots or relying on a package-manager-specific layout/dependency list.
-const installedModuleWatchRoots = new Set();
-for (const modulesDir of new Set([appNodeModules, rootNodeModules, ...(config.resolver.nodeModulesPaths ?? [])])) {
-  if (!fs.existsSync(modulesDir)) continue;
-  const entries = fs.readdirSync(modulesDir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.name.startsWith('.') || entry.name === '@happier-dev') continue;
-    const entryPath = path.join(modulesDir, entry.name);
-    const candidates = entry.name.startsWith('@')
-      ? fs.readdirSync(entryPath).map(name => path.join(entryPath, name)) : [entryPath];
-    for (const candidate of candidates) {
-      if (!fs.existsSync(candidate)) continue;
-      const target = fs.realpathSync(candidate);
-      if (target === candidate) continue; // An ordinary installed directory is already subject to the configured watch policy.
-      if (!fs.statSync(target).isDirectory()) continue;
-      let installedRoot = null;
-      for (let parent = path.dirname(target); parent !== path.dirname(parent); parent = path.dirname(parent)) {
-        if (path.basename(parent) === 'node_modules') installedRoot = parent;
-      }
-      // Links to authored workspaces are source roots, not installed modules.
-      // Their existing source-resolution/watch owner decides which are live.
-      if (installedRoot) installedModuleWatchRoots.add(installedRoot);
-    }
-  }
-}
+const { resolveInstalledModuleWatchRoots } = require('./scripts/metroInstalledModuleWatchRoots.cjs');
+const installedModuleWatchRoots = resolveInstalledModuleWatchRoots([
+  appNodeModules, rootNodeModules, ...(config.resolver.nodeModulesPaths ?? []),
+]);
 for (const folder of installedModuleWatchRoots) {
   const covered = [config.projectRoot, ...config.watchFolders].some(root => {
     const relative = path.relative(root, folder);
@@ -671,13 +728,16 @@ function isFileBlockedByMetro(blockList, filePath) {
   return false;
 }
 
-function resolveExplicitRelativeImportFromOrigin({ originModulePath, moduleName, blockList }) {
+function resolveExplicitRelativeImportFromOrigin({ originModulePath, moduleName, blockList, assetExts }) {
   if (typeof originModulePath !== 'string' || originModulePath.length === 0) return null;
   if (typeof moduleName !== 'string' || moduleName.length === 0) return null;
   if (!moduleName.startsWith('.')) return null;
 
   const ext = path.extname(moduleName);
   if (!ext) return null;
+  // Relative assets must go through Metro's asset resolver, including its file-map
+  // lookup and platform/scale variants. This shortcut only resolves source files.
+  if (assetExts?.has(ext.slice(1))) return null;
 
   // Respect packages that explicitly import `*.node.js` files but ship a browser mapping
   // (via package.json "browser") that rewrites them to the non-node variant. Our CI/stack
@@ -743,10 +803,14 @@ function resolvePackageSourceExportTarget(entry, platform) {
 
 function isInternalWorkspaceSourcePath(filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) return false;
-  const absoluteFilePath = path.resolve(filePath);
-  return internalWorkspaceSourceRoots.some(
-    (sourceRoot) => absoluteFilePath === sourceRoot || absoluteFilePath.startsWith(`${sourceRoot}${path.sep}`),
-  );
+  // Visit this path's ancestors instead of scanning every workspace source root.
+  let candidate = path.resolve(filePath);
+  while (true) {
+    if (internalWorkspaceSourceRoots.has(candidate)) return true;
+    const parent = path.dirname(candidate);
+    if (parent === candidate) return false;
+    candidate = parent;
+  }
 }
 
 function resolveExistingSourceCandidate(basePath, blockList) {
@@ -766,9 +830,9 @@ function resolveExistingSourceCandidate(basePath, blockList) {
 }
 
 function resolveInternalWorkspaceSourceImport(candidate, blockList) {
-  if (!isInternalWorkspaceSourcePath(candidate)) return null;
   const ext = path.extname(candidate);
   if (ext !== ".js" && ext !== ".mjs" && ext !== ".cjs") return null;
+  if (!isInternalWorkspaceSourcePath(candidate)) return null;
   const basePath = candidate.slice(0, -ext.length);
   return resolveExistingSourceCandidate(basePath, blockList);
 }
@@ -819,7 +883,7 @@ function resolveBundledPluginUiArtifactAsset(moduleName) {
   }
 }
 
-function resolveInternalWorkspacePackageExport(moduleName, blockList, platform) {
+function resolveInternalWorkspacePackageExport(moduleName, blockList, platform, context) {
   if (typeof moduleName !== "string" || !moduleName.startsWith("@happier-dev/")) return null;
 
   const parts = moduleName.split("/");
@@ -829,14 +893,20 @@ function resolveInternalWorkspacePackageExport(moduleName, blockList, platform) 
   const packageRoot = internalWorkspacePackages.get(packageName);
   if (!packageRoot) return null;
   const packageJsonPath = path.resolve(packageRoot, "package.json");
-  if (!fs.existsSync(packageJsonPath)) return null;
-
-  const packageJson = safeReadJson(packageJsonPath);
+  // Metro owns manifest caching and invalidates it on file-map changes.
+  // Standalone resolver callers without that context keep uncached reads.
+  const packageJson = typeof context?.getPackage === "function"
+    ? context.getPackage(packageJsonPath)
+    : safeReadJson(packageJsonPath);
   if (!packageJson || typeof packageJson !== "object") return null;
   const exportKey = subpath.length > 0 ? `./${subpath}` : ".";
-  const exportEntry = packageJson.exports?.[exportKey] ?? (subpath.length === 0 ? packageJson.main : null);
+  const exportsMap = packageJson.exports;
+  // Subpath maps use the repository's single Node-precedence matcher (exact key, then `*` patterns).
+  const exportMatch = exportsMap && typeof exportsMap === "object" && Object.keys(exportsMap).some((key) => key.startsWith("."))
+    ? matchPackageExport(exportsMap, exportKey) : null;
+  const exportEntry = exportMatch?.declaration ?? (subpath.length === 0 ? packageJson.main : null);
   if (!exportEntry) return null;
-  const exportTarget = resolvePackageSourceExportTarget(exportEntry, platform);
+  const exportTarget = substitutePackageExportTarget(resolvePackageSourceExportTarget(exportEntry, platform), exportMatch?.replacement);
   if (!exportTarget) {
     throw new Error(`Workspace export ${moduleName} must declare a happier-source target for ${platform ?? "default"}`);
   }
@@ -883,7 +953,13 @@ function resolvePackageNameShadowedByArtifactAssetExt(context, moduleName) {
 }
 
 const defaultResolveRequest = config.resolver.resolveRequest;
-config.resolver.resolveRequest = (context, moduleName, platform) => {
+const shikiGrammarRegistryPath = require('./scripts/shikiGrammarRegistry.cjs').resolveShikiGrammarRegistry(__dirname);
+const resolveAppRequest = (context, moduleName, platform) => {
+  if (platform === 'web' && context?.originModulePath && moduleName.startsWith('.')
+    && path.resolve(path.dirname(context.originModulePath), moduleName) === shikiGrammarRegistryPath) {
+    return { type: 'sourceFile', filePath: path.join(__dirname,
+      'sources/components/ui/code/highlighting/shiki/shikiGrammarRegistry.web.ts') };
+  }
   const inventoryImportPath = privatePluginUiInventory
     ? moduleName.startsWith('@/')
       ? path.resolve(__dirname, 'sources', moduleName.slice(2))
@@ -900,12 +976,6 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       throw createModuleNotFoundError('Prepared Plugin UI inventory is missing', context?.originModulePath);
     }
     return { type: 'sourceFile', filePath: privatePluginUiInventory };
-  }
-  // Mermaid imports KaTeX as ESM while enriched Markdown requires it. Both
-  // consume its default renderer; selecting the public ESM build once avoids
-  // retaining two copies of the same parser, fonts and symbol tables on web.
-  if (platform === "web" && moduleName === "katex") {
-    return { type: "sourceFile", filePath: require.resolve("katex/dist/katex.mjs") };
   }
   // Unistyles' Babel-generated component requires otherwise select its source
   // exports, while theme setup imports the packaged ESM runtime. Both must use
@@ -935,6 +1005,12 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       nodeModulesPaths: [path.join(pierrePackageRoot, "node_modules"), ...(context.nodeModulesPaths ?? [])],
     };
   }
+  // Keep the installed version of Noble's private dependency graph in narrowed
+  // builds, while React and other peers still resolve through the app roots.
+  if (context?.disableHierarchicalLookup && moduleName.startsWith("@noble/")
+    && /[\\/]node_modules[\\/]@noble[\\/]/u.test(context.originModulePath ?? "")) {
+    context = { ...context, disableHierarchicalLookup: false };
+  }
   // Expo CLI normally projects this platform fact before delegating to Metro,
   // but other legitimate consumers of the canonical config (release/proof
   // builders using Metro's public runBuild API) reach this resolver directly.
@@ -953,8 +1029,13 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   const patchedEnrichedMarkdownResolution = resolvePatchedEnrichedMarkdownModule(moduleName, context?.originModulePath);
   if (patchedEnrichedMarkdownResolution) return patchedEnrichedMarkdownResolution;
 
-  // Fix event-target-shim/index import - exports define "." not "./index"
   let resolvedModuleName = moduleName;
+  // Mermaid and enriched Markdown share one web renderer. Select its ESM
+  // entry through Metro so it stays in the generation the file map watches.
+  if (platform === "web" && moduleName === "katex") {
+    resolvedModuleName = "katex/dist/katex.mjs";
+  }
+  // Fix event-target-shim/index import - exports define "." not "./index"
   if (moduleName === "event-target-shim/index") {
     resolvedModuleName = "event-target-shim";
   }
@@ -970,6 +1051,9 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   const bundledPluginUiArtifactAsset = resolveBundledPluginUiArtifactAsset(resolvedModuleName);
   if (bundledPluginUiArtifactAsset) return bundledPluginUiArtifactAsset;
 
+  const localeAsset = resolveLocaleAsset(config.projectRoot, context.originModulePath, resolvedModuleName);
+  if (localeAsset) return localeAsset;
+
   const internalWorkspaceRelativeSourceImport = resolveInternalWorkspaceRelativeSourceImportFromOrigin({
     originModulePath: context?.originModulePath,
     moduleName: resolvedModuleName,
@@ -984,6 +1068,7 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       originModulePath: context?.originModulePath,
       moduleName: resolvedModuleName,
       blockList: config.resolver.blockList,
+      assetExts: context?.assetExts,
     });
     if (explicit) {
       return { type: "sourceFile", filePath: explicit };
@@ -994,6 +1079,7 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     resolvedModuleName,
     config.resolver.blockList,
     platform,
+    context,
   );
   if (internalWorkspacePackagePath) {
     return { type: "sourceFile", filePath: internalWorkspacePackagePath };
@@ -1184,12 +1270,26 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   );
 };
 
+const refuseStubbedFirstPartyNodeBuiltin = createNodeBuiltinBoundary({
+  repoRoot: monorepoRoot,
+  stubDirectory: path.dirname(nodeEmptyBuiltinShim),
+});
+config.resolver.resolveRequest = (context, moduleName, platform) =>
+  refuseStubbedFirstPartyNodeBuiltin(context, moduleName, platform, resolveAppRequest(context, moduleName, platform));
+
 // A source Expo owns its inventory for its entire serving lifetime. Reuse
 // Metro's change feed and the startup producer for managed and standalone dev.
+config.watcher.unstable_processFileChanges = (processChanges, signal) =>
+  processMetroDependencyChanges(config.projectRoot, processChanges, signal);
+
 const enhanceMiddleware = config.server.enhanceMiddleware;
 config.server.enhanceMiddleware = (middleware, metroServer) => {
-  const enhanced = enhanceMiddleware ? enhanceMiddleware(middleware, metroServer) : middleware;
-  if (privatePluginUiInventory) {
+  protectMetroDependencyConsumption(metroServer, config.projectRoot);
+  const upstream = enhanceMiddleware ? enhanceMiddleware(middleware, metroServer) : middleware;
+  let enhanced = upstream;
+  // Expo disables Metro watching in CI, including finite source exports.
+  // Their inventory is already prepared and must not start a live producer.
+  if (privatePluginUiInventory && !parseBooleanEnv('CI', false)) {
     const refresh = import(require('node:url').pathToFileURL(path.join(__dirname, 'scripts/ensureWorkspacePackagesBuilt.mjs')).href)
       .then(({ watchUiSourcePluginInventory }) => watchUiSourcePluginInventory({ metroServer, metroConfig: config, uiPackageDir: __dirname }));
     void refresh.catch(error => console.error('[plugin-ui] source inventory watcher failed:', error));
@@ -1197,7 +1297,7 @@ config.server.enhanceMiddleware = (middleware, metroServer) => {
     metroServer.end = async () => {
       try { await (await refresh).close(); } finally { await end(); }
     };
-    return (req, res, next) => {
+    enhanced = (req, res, next) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const isArtifactPath = value => artifactOnlyAssetExts.some(ext => value.endsWith(`.${ext}`));
       // Expo serves artifact assets through this query route. Ordinary images
@@ -1205,11 +1305,40 @@ config.server.enhanceMiddleware = (middleware, metroServer) => {
       const assetPath = url.searchParams.get('unstable_path')?.split('?')[0] ?? '';
       const inventoryRequest = isArtifactPath(url.pathname) || url.pathname.endsWith('.assets')
         || (/^\/assets(?:\/|$)/.test(url.pathname) && isArtifactPath(assetPath));
-      if (!inventoryRequest) return enhanced(req, res, next);
-      void refresh.then(owner => owner.ready()).then(() => enhanced(req, res, next), next);
+      if (!inventoryRequest) return upstream(req, res, next);
+      void refresh.then(owner => owner.ready()).then(() => upstream(req, res, next), next);
     };
   }
-  return enhanced;
+  const artifactAssetResponse = createArtifactAssetResponse(enhanced, artifactOnlyAssetExts);
+  return (req, res, next) => {
+    selectNativeBundleResponse(req);
+    // Remove this diagnostic once the caller of platform-less bundle requests is fixed.
+    const requestUrl = req.url ?? '/';
+    if (requestUrl.split('?')[0].endsWith('.bundle')) {
+      let url;
+      try { url = new URL(requestUrl, 'http://localhost'); } catch { /* Diagnostics must not reject malformed URLs. */ }
+      if (url?.pathname.endsWith('.bundle') && !url.searchParams.has('platform')) {
+        const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
+        const userAgentFamily = /\b(?:Mozilla|Chrome|Safari|Firefox|Edg)\//i.test(userAgent) ? 'browser'
+          : /^curl(?:\/|\s|$)/i.test(userAgent) ? 'curl'
+            : /\b(?:node(?:\.js)?|undici)(?:\/|\s|$)/i.test(userAgent) ? 'node' : 'other';
+        const forwarded = typeof req.headers['x-forwarded-for'] === 'string'
+          ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
+        let callerHost = isIP(forwarded) ? forwarded : null;
+        if (!callerHost && typeof req.headers.referer === 'string') {
+          try { callerHost = new URL(req.headers.referer).host || null; } catch { /* No usable referer host. */ }
+        }
+        const readFlag = name => {
+          const value = url.searchParams.get(name);
+          return value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : null;
+        };
+        console.info('[metro-request-attribution] ' + JSON.stringify({
+          path: url.pathname, userAgentFamily, callerHost, lazy: readFlag('lazy'), modulesOnly: readFlag('modulesOnly'),
+        }));
+      }
+    }
+    return artifactAssetResponse(req, res, next);
+  };
 };
 
 module.exports = config;

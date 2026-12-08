@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol';
+import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
@@ -25,6 +25,7 @@ export function PetsAccountLibrarySection(props: PetsAccountLibrarySectionProps)
             source: {
                 kind: 'accountPet',
                 accountPetId: pet.accountPetId,
+                spriteVersionNumber: pet.manifest.spriteVersionNumber,
                 sourceKey: pet.accountPetId,
                 mediaType: pet.spritesheetAssetRef.mediaType,
                 digest: pet.spritesheetAssetRef.digest,

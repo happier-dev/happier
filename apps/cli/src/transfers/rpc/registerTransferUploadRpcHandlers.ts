@@ -9,21 +9,27 @@ import { sanitizeAttachmentFileName } from '@happier-dev/protocol/transfers/atta
 
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { createFilesystemEffectRpcRegistrar, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import {
   resolveTransferUploadInitTarget,
   type TransferUploadInitRequest,
   type TransferUploadInitAttachmentDeps,
 } from '../targets/resolveTransferUploadInitTarget';
 import type { ComposerMediaStageUploadTargetDeps } from '../targets/resolveComposerMediaStageUploadTarget';
-import { registerUploadTransferLifecycleHandlers } from './registerUploadTransferLifecycleHandlers';
+import { registerUploadTransferLifecycleHandlers, type ResolvedUploadInit } from './registerUploadTransferLifecycleHandlers';
+import { createNativeFilesystemTransferRpcRegistrar, type PrepareNativeFilesystemTransfer } from './nativeTransferRpcRegistrar';
+import type { WorkspaceFinalizeFileOperationsFactory } from '../targets/resolveWorkspaceFileUploadTarget';
 import { sniffSessionMediaMimeTypeFromFile } from '@/session/media/mime';
+import { isDeploymentRestoreUploadKind, resolveDeploymentRestoreUploadTarget } from '../targets/deploymentRestoreUpload';
+import { bindWorkspaceSourceRegistrar } from '@/workspaces/source/workspaceSource';
 
 type TransferUploadInitResponse =
   | Readonly<{ success: true; uploadId: string; chunkSizeBytes: number; recipientPublicKeyBase64: string; expiresAt?: number }>
-  | Readonly<{ success: false; error: string }>;
+  | Readonly<{ success: false; error: string; errorCode?: string }>;
 
 type TransferUploadFinalizeResponse =
   | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string; result?: unknown; attachmentHandle?: SessionAttachmentHandleV1 }>
+  | Readonly<{ success: true; transferId: string; sizeBytes: number; sha256: string }>
   | Readonly<{ success: false; error: string; errorCode?: string; expiresAt?: number }>;
 
 export function registerTransferUploadRpcHandlers(
@@ -31,19 +37,29 @@ export function registerTransferUploadRpcHandlers(
   deps: Readonly<{
     workingDirectory: string;
     accessPolicy?: FilesystemAccessPolicy;
+    effectAdmission?: FilesystemEffectAdmission;
+    prepareNativeTransfer?: PrepareNativeFilesystemTransfer;
+    finalizeFileOperations?: WorkspaceFinalizeFileOperationsFactory;
     store: TransferSessionStore;
     getAdditionalAllowedWriteDirs?: () => ReadonlyArray<string>;
     sessionRpcTransferMaxBytes?: number | null;
     attachmentUpload?: TransferUploadInitAttachmentDeps;
     composerMediaStage?: ComposerMediaStageUploadTargetDeps;
-    /** Immutable Session namespace: only attachments are accepted, never caller paths. */
-    sessionAttachment?: Readonly<{ sessionId: string }>;
+    /** Fixed by the already admitted native process, never by an upload DTO. */
+    requesterAccountId?: string;
+    /** Immutable Session namespace; native hosts can fix placement inside the workspace. */
+    sessionAttachment?: Readonly<{ sessionId: string; uploadLocation?: 'workspace' }>;
   }>,
 ): RpcHandlerInvoker {
   const tempUploadRoot = join(tmpdir(), 'happier', 'uploads', randomUUID());
 
   return registerUploadTransferLifecycleHandlers<TransferUploadInitResponse, TransferUploadFinalizeResponse, unknown>({
-    rpcHandlerManager,
+    rpcHandlerManager: deps.prepareNativeTransfer ? createNativeFilesystemTransferRpcRegistrar(deps.effectAdmission
+      ? bindWorkspaceSourceRegistrar(rpcHandlerManager, (context, input) => deps.effectAdmission!.selectWorkspaceSource(context, input))
+      : rpcHandlerManager, {
+      direction: 'upload', store: deps.store, prepareNativeTransfer: deps.prepareNativeTransfer,
+      fallbackAdmission: deps.effectAdmission?.rpc,
+    }) : deps.effectAdmission ? createFilesystemEffectRpcRegistrar(rpcHandlerManager, deps.effectAdmission) : rpcHandlerManager,
     store: deps.store,
     methods: {
       init: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
@@ -51,7 +67,16 @@ export function registerTransferUploadRpcHandlers(
       finalize: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
       abort: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT,
     },
-    resolveInit: async (data) => {
+    resolveInit: async (data, context): Promise<ResolvedUploadInit<TransferUploadInitResponse, unknown>> => {
+      if (data && typeof data === 'object' && 't' in data && isDeploymentRestoreUploadKind(data.t)) {
+        if (deps.sessionAttachment) return { kind: 'rejected', response: { success: false, error: 'Restore uploads require Machine scope' } };
+        const resolved = resolveDeploymentRestoreUploadTarget({ request: data,
+          accountId: deps.requesterAccountId ?? context?.machineAdmission?.actorAccountId,
+          store: deps.store, sessionRpcTransferMaxBytes: deps.sessionRpcTransferMaxBytes });
+        return resolved.success ? { kind: 'accepted', target: resolved.target,
+          diagnosticContext: { transferKind: 'deployment_restore' } }
+          : { kind: 'rejected', response: { success: false, error: resolved.error } };
+      }
       const request = data as TransferUploadInitRequest | null;
       if (!request || typeof request !== 'object') {
         return { kind: 'rejected', response: { success: false, error: 'Invalid request' } };
@@ -82,7 +107,7 @@ export function registerTransferUploadRpcHandlers(
             ...(request.relativePath === undefined ? {} : { relativePath: request.relativePath }),
             ...(request.directoryEntries === undefined ? {} : { directoryEntries: request.directoryEntries }),
             sizeBytes: request.sizeBytes,
-            uploadLocation: request.uploadLocation,
+            uploadLocation: deps.sessionAttachment.uploadLocation ?? request.uploadLocation,
             workspaceRelativeDir: request.workspaceRelativeDir,
             vcsIgnoreStrategy: request.vcsIgnoreStrategy,
             vcsIgnoreWritesEnabled: request.vcsIgnoreWritesEnabled,
@@ -96,13 +121,14 @@ export function registerTransferUploadRpcHandlers(
         tempUploadRoot,
         additionalAllowedWriteDirs: deps.getAdditionalAllowedWriteDirs?.(),
         sessionRpcTransferMaxBytes: deps.sessionRpcTransferMaxBytes ?? null,
+        ...(deps.finalizeFileOperations ? { finalizeFileOperations: deps.finalizeFileOperations } : {}),
         ...(deps.attachmentUpload ? { attachmentUpload: deps.attachmentUpload } : {}),
         ...(deps.composerMediaStage ? { composerMediaStage: deps.composerMediaStage } : {}),
       });
       if (!resolved.success) {
         return {
           kind: 'rejected',
-          response: { success: false, error: resolved.error },
+          response: resolved,
         };
       }
 
@@ -154,7 +180,9 @@ export function registerTransferUploadRpcHandlers(
     buildFinalizeHashMismatchResponse: () => ({ success: false, error: 'Upload hash mismatch' }),
     buildFinalizeErrorResponse: (error) => ({ success: false, error: error instanceof Error ? error.message : 'Upload finalize failed' }),
     buildFinalizeFailureResponse: (error, errorCode, expiresAt) => ({ success: false, error, ...(errorCode ? { errorCode, expiresAt } : {}) }),
-    buildFinalizeSuccessResponse: ({ finalized, sha256, uploadId }) => ({
+    buildFinalizeSuccessResponse: ({ finalized, sha256, uploadId }) => deps.store.readCompletedUpload(uploadId) ? ({
+      success: true, transferId: uploadId, sizeBytes: finalized.sizeBytes, sha256,
+    }) : ({
       success: true,
       path: finalized.path,
       sizeBytes: finalized.sizeBytes,

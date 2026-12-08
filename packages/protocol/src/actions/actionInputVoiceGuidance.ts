@@ -1,5 +1,9 @@
 import type { ActionInputFieldHint, ActionSpec } from './actionSpecs.js';
 import type { ActionInputPredicate } from './actionInputPredicates.js';
+import { APPROVAL_REQUEST_LIST_ACTION_ID_V1, INBOX_GET_ACTION_ID_V1 } from './actionIds.js';
+import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from './voiceConversationActionIdsV1.js';
+
+export const VOICE_SPAWN_NAMED_MODEL_GUIDANCE = 'When the person names a model for a new coding Session, pass the name you heard in spokenModelName on the first spawn call. Keep the coding Agent separate from its model. Send the model name in spokenModelName and never reinterpret a requested model as an additional Agent. An unclear model name still counts as a model request, including a garbled name introduced as the model or followed by version words. Pass the words you heard in spokenModelName. If no model words are intelligible, ask which model they meant before creating the Session. If the spawn returns provider_model_ambiguous or provider_model_not_found, offer the relevant selectable labels in details.candidates as a short closed question. Read each offered label in full, including its version, variant, and qualifier. If the reply is incomplete, garbled, or could match more than one label, ask the person to confirm a complete label or choose between complete labels before calling spawn again. When the person unambiguously chooses, submit the chosen label in spokenModelName exactly as returned. For any label marked needsModelPicker, say that the model is available from more than one of their credentials and ask them to choose it in the model picker on the device. You can also offer the other selectable labels. If no labels are returned, say you could not resolve the requested model and ask for an exact name. Omit the model fields only when the person names no model.';
 
 type VoiceGuidanceNote = Readonly<{
   text: string;
@@ -117,13 +121,17 @@ const FIELD_GUIDANCE_BY_ACTION_ID: Readonly<Record<string, Readonly<Record<strin
     ],
   },
   'session.spawn_new': {
-    'executionTarget.serverId': [{ text: 'Use listServers to discover the authenticated server scope before choosing an exact target internally', requiresActionIds: ['servers.list'] }],
-    'executionTarget.machineId': [{ text: 'Use listMachines to discover the exact execution machine before creating a Session', requiresActionIds: ['machines.list'] }],
+    'executionTarget.serverId': [{ text: 'Use the supplied admitted executionTarget.serverId; use listServers when the person chooses another Home', requiresActionIds: ['servers.list'] }],
+    'executionTarget.machineId': [{ text: 'Use the supplied admitted executionTarget.machineId; use listMachines when the person chooses another Machine', requiresActionIds: ['machines.list'] }],
     directory: [
       { text: 'Use listRecentPaths when you need a recent path handle', requiresActionIds: ['paths.list_recent'] },
     ],
-    agentTarget: [{ text: 'Use listAgentBackends to discover the exact Agent target before creating a Session', requiresActionIds: ['agents.backends.list'] }],
-    modelSelection: [{ text: 'Use listAgentModels after choosing the Agent target so you can select a compatible model', requiresActionIds: ['agents.models.list'] }],
+    agentTarget: [{ text: 'Omit when no coding Agent was named so the host binds the ready default; use listAgentBackends to resolve an explicitly named Agent to its exact target', requiresActionIds: ['agents.backends.list'] }],
+    modelSelection: [{ text: 'Use modelSelection only to reuse a model ref already supplied by the Session status when the person asks to reuse that model' }],
+    modelSelectionInput: [{ text: 'Use spokenModelName when the person names a model or chooses a returned label' }],
+    connectedServices: [{ text: 'Use listSpawnConnectedServices or a content-free binding returned by Session status. Preserve the exact requested credential binding, without reading credentials or copying bindings the person did not ask to reuse', requiresActionIds: ['sessions.spawn.connected_services.list'] }],
+    connectedServicesAuthIntent: [{ text: 'Use listSpawnConnectedServices to resolve the named profile or group for that Agent. Pass the exact choice as the auth intent when the catalog did not already return a binding', requiresActionIds: ['sessions.spawn.connected_services.list'] }],
+    teamCredentialBindings: [{ text: 'For a requested Team credential, use its catalog or Session selection reference. Pass its exact binding when required. Submit the chosen Team model label in spokenModelName. For a label marked needsModelPicker, use the device model picker', requiresActionIds: ['sessions.spawn.connected_services.list'] }],
   },
   'session.permission.respond': {
     requestId: [{ text: 'Optional when only one permission request is pending' }],
@@ -170,18 +178,29 @@ const FIELD_GUIDANCE_BY_ACTION_ID: Readonly<Record<string, Readonly<Record<strin
 
 const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanceNote[]>> = Object.freeze({
   'settings.list': [{
-    text: 'For Happier preferences, use settings_list to discover the displayed setting and its exact anchor, then settings_get to read it. Use settings_set for a writable value or settings_invoke for a declared operation. Perform these through Happier tools rather than forwarding the request to a coding session',
+    text: 'For Happier preferences, use settings_list to discover the displayed setting and its exact anchor, then settings_get to read it. Discovery returns full declarations in delivery-sized pages: continue with cursor equal to nextCursor and the same pageId until nextCursor is absent, or narrow by an exact pageId. Use settings_set for a writable value or settings_invoke for a declared operation. Perform these through Happier tools rather than forwarding the request to a coding session',
     requiresActionIds: ['settings.list', 'settings.get', 'settings.set', 'settings.invoke'],
   }],
+  [VOICE_BRIEF_REQUEST_ACTION_ID_V1]: [{
+    text: 'For a spoken Account Inbox briefing, use requestVoiceBrief. Its mounted Brief owner supplies names, reasons, totals and exact remainders and delivers the spoken answer. Let that owner deliver the answer without speaking a second summary',
+    requiresActionIds: [VOICE_BRIEF_REQUEST_ACTION_ID_V1],
+  }],
+  'inbox.get': [{
+    text: 'For an Account Inbox read, use inbox_get. Its Account-wide work and coverage are broader than the current sidebar Needs-you shelf; do not present its item or approval counts as that shelf total',
+    requiresActionIds: [INBOX_GET_ACTION_ID_V1],
+  }, {
+    text: 'approval_request_list covers Account approval requests only, not the whole Inbox',
+    requiresActionIds: [INBOX_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1],
+  }],
   'approval.request.list': [{
-    text: 'For Inbox approval requests, use approval_request_list with status open, then approval_request_get with the returned artifactId. Account requests are separate from native Session permission requests and need not appear in coding-session updates',
+    text: 'For Account approval requests, use approval_request_list with status open, then approval_request_get with the returned artifactId. Account requests are separate from native Session permission requests and need not appear in coding-session updates',
     requiresActionIds: ['approval.request.list', 'approval.request.get'],
   }],
   'approval.request.decide': [{
-    text: 'Use approval_request_decide with the discovered artifactId for an Account request. For a native Session permission request, use session_permission_respond with its sessionId and requestId. Read the request and ask the person before deciding; the Voice delegation preference and canonical permission policy still apply',
+    text: 'Use approval_request_decide with the discovered artifactId for an Account request. For a native Session permission request, use session_permission_respond with its sessionId and requestId. The person’s spoken request confirms the decision when Voice approvals are enabled; read back the request before deciding. When disabled, explain that a tap in the request UI is required. The canonical permission policy still applies',
     requiresActionIds: ['approval.request.list', 'approval.request.get', 'approval.request.decide', 'session.permission.respond'],
   }],
-  'review.start': [{ text: 'Use listReviewEngines before guessing engineIds from engine names', requiresActionIds: ['review.engines.list'] }],
+  'review.start': [{ text: 'Use listReviewEngines before choosing engineId for engine entries in reviewers', requiresActionIds: ['review.engines.list'] }],
   'subagents.plan.start': [{ text: 'Use listAgentBackends before choosing provider/backend targets in backendTargetKeys internally', requiresActionIds: ['agents.backends.list'] }],
   'subagents.delegate.start': [{ text: 'Use listAgentBackends before choosing provider/backend targets in backendTargetKeys internally', requiresActionIds: ['agents.backends.list'] }],
   'voice_agent.start': [{ text: 'Use listAgentBackends before choosing provider/backend targets in backendTargetKeys internally', requiresActionIds: ['agents.backends.list'] }],
@@ -204,9 +223,9 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
   ],
   'session.spawn_new': [
     { text: 'Use listRecentPaths instead of guessing raw paths', requiresActionIds: ['paths.list_recent'] },
-    { text: 'Use listMachines and listServers before choosing the exact execution target', requiresActionIds: ['machines.list', 'servers.list'] },
-    { text: 'Use listAgentBackends before setting agentTarget internally', requiresActionIds: ['agents.backends.list'] },
-    { text: 'Use listAgentModels before setting modelSelection internally', requiresActionIds: ['agents.models.list'] },
+    { text: 'Use the admitted Voice execution target when one is supplied; use listMachines and listServers only when choosing a different execution target, and never invent Machine or Home identifiers', requiresActionIds: ['machines.list', 'servers.list'] },
+    { text: 'When the person does not name a coding Agent, omit agentTarget so the host selects the canonical ready default. If using listAgentBackends, use its exact executionTarget and the ready row identified by defaultTargetKey; never choose a coding Agent because it shares the Voice provider name. Preserve an Agent the person explicitly names, and report unavailable when no ready default exists', requiresActionIds: ['agents.backends.list'] },
+    { text: 'When the person names a credential source, resolve it with listSpawnConnectedServices or use an exact Session selection reference when the person requests reuse. Submit the exact source in connectedServices, connectedServicesAuthIntent, or teamCredentialBindings as applicable. Ask if the source is ambiguous or unavailable instead of spawning with a different source', requiresActionIds: ['sessions.spawn.connected_services.list'] },
   ],
   'session.target.primary.set': [
     { text: 'Use listSessions before choosing the exact serverId and sessionId internally', requiresActionIds: ['session.list'] },

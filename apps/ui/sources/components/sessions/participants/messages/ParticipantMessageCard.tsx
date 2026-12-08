@@ -3,14 +3,14 @@ import React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { ParticipantMessageV1 } from '@happier-dev/protocol';
+import type { ParticipantMessageV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { StructuredFindText, type StructuredFindTextBlock } from '@/components/sessions/transcript/structured/structuredFindText';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { findTranscriptExecutionRunState } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
@@ -68,7 +68,7 @@ function useParticipantRecipientLabel(payload: ParticipantMessageV1): string {
             return label;
         };
     }, [source, payload, activeServerId, language]);
-    const label = getStorage()(selector);
+    const label = useStorage(selector);
     if (source?.kind !== 'readOnly') return label;
     const messages = source.useMessagesById({ textUpdates: false });
     return describeParticipantRecipient(payload, Object.values(messages));

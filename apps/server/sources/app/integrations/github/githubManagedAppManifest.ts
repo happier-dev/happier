@@ -1,16 +1,19 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod/mini";
 
 import type { ProviderCatalogContext } from "@/app/auth/providers/providerReference";
 import { auth } from "@/app/auth/auth";
 import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { resolveOauthStateAttemptTtlMsFromEnv } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { createOutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
+import { CHANNELS_REPOSITORY_PERMISSIONS, readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
+import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedUserOAuth";
 import {
     authorizeGitHubAppManagementInTx,
     type GitHubAppManagementRefusal,
@@ -47,12 +50,17 @@ const GitHubManifestSetupContinuationSchema = z.strictObject({
     authentication: z.optional(GitHubAppManagementAuthenticationV1Schema),
 });
 
-export function isGitHubAppManifestSetupContinuationValue(value: string): boolean {
+function parseGitHubAppManifestSetupContinuation(value: string): z.output<typeof GitHubManifestSetupContinuationSchema> | null {
     try {
-        return GitHubManifestSetupContinuationSchema.safeParse(JSON.parse(value)).success;
+        const parsed = GitHubManifestSetupContinuationSchema.safeParse(JSON.parse(value));
+        return parsed.success ? parsed.data : null;
     } catch {
-        return false;
+        return null;
     }
+}
+
+export function isGitHubAppManifestSetupContinuationValue(value: string): boolean {
+    return parseGitHubAppManifestSetupContinuation(value) !== null;
 }
 
 export function createGitHubAppManifest(input: Readonly<{
@@ -61,6 +69,7 @@ export function createGitHubAppManifest(input: Readonly<{
     callbackUrl: string;
     userAuthorizationCallbackUrl: string;
     setupUrl: string;
+    enableChannels?: boolean;
 }>): string {
     return JSON.stringify({
         name: input.appName,
@@ -74,7 +83,11 @@ export function createGitHubAppManifest(input: Readonly<{
         setup_url: input.setupUrl,
         setup_on_update: false,
         public: false,
-        default_permissions: { metadata: "read", members: "read" },
+        default_permissions: {
+            metadata: "read",
+            members: "read",
+            ...(input.enableChannels ? CHANNELS_REPOSITORY_PERMISSIONS : {}),
+        },
         default_events: [],
     });
 }
@@ -93,7 +106,9 @@ const GitHubManifestConversionSchema = z.looseObject({
     slug: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     client_id: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     client_secret: z.string().check(z.trim(), z.minLength(1)),
-    webhook_secret: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    // GitHub always sends this field and sends null when the manifest has no
+    // webhook, as Happier's never does.
+    webhook_secret: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
     pem: z.string().check(z.trim(), z.minLength(1)),
     owner: z.looseObject({
         id: z.number().check(z.int(), z.positive(), z.int()),
@@ -115,6 +130,11 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
     const authentication = projectGitHubAppManagementAuthenticationV1(params);
     const publicServerUrl = resolveConfiguredPublicServerUrl(params.env);
     if (!publicServerUrl) return { status: "github_app_not_configured" };
+    const enableChannels = params.owner.kind === "team"
+        && isServerFeatureEnabledForRequest("plugins.githubChannelsApp", params.env);
+    // The setup URL selects this registration once it exists. GitHub's setup
+    // return can arrive after the one-time registration OAuth state expires.
+    const registrationId = randomUUID();
 
     const expiresAt = new Date(Date.now() + resolveOauthStateAttemptTtlMsFromEnv(params.env));
     let sid = "";
@@ -129,6 +149,7 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
                         purpose: GITHUB_MANIFEST_PURPOSE,
                         githubAppManifestSetup: {
                             owner: params.owner,
+                            registrationId,
                             ...(authentication ? { authentication } : {}),
                         },
                         // The shared attempt parser retains these fields for all
@@ -160,10 +181,11 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
         throw error;
     }
 
-    const callbackUrl = `${publicServerUrl}/v1/oauth/github/callback`;
+    const callbackUrl = oauthCallbackUrl(publicServerUrl, GITHUB_CALLBACK_PROVIDER_ID);
     const userAuthorizationCallbackUrl = managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl);
     const setupUrl = new URL("/v1/identity/github-apps/manifest-setup/complete", publicServerUrl);
     setupUrl.searchParams.set("state", state);
+    setupUrl.searchParams.set("registration_id", registrationId);
     const appName = params.appName.trim();
     const manifest = createGitHubAppManifest({
         appName,
@@ -171,6 +193,7 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
         callbackUrl,
         userAuthorizationCallbackUrl,
         setupUrl: setupUrl.toString(),
+        enableChannels,
     });
     const submitUrl = params.githubOwner.kind === "account"
         ? new URL("https://github.com/settings/apps/new")
@@ -262,53 +285,51 @@ export async function persistGitHubAppManifestSetupContinuation(input: Readonly<
 }
 
 export async function completeGitHubAppManifestInstallationSetup(input: Readonly<{
-    state: string;
+    state?: string;
+    registrationId?: string;
     githubInstallationId: bigint;
     env: NodeJS.ProcessEnv;
 }>): Promise<BeginGitHubAppInstallationVerificationResult | Readonly<{
     status: "invalid_state" | "github_installation_evidence_invalid" | "github_app_mismatch";
 }>> {
-    const state = await auth.verifyOauthStateToken(input.state);
-    if (!state || state.purpose !== GITHUB_MANIFEST_PURPOSE || !state.sid || !state.userId) {
+    const state = input.state ? await auth.verifyOauthStateToken(input.state) : null;
+    const key = state?.purpose === GITHUB_MANIFEST_PURPOSE && state.sid && state.userId
+        ? `oauth_state_${state.sid}` : null;
+    const row = key ? await db.repeatKey.findUnique({ where: { key } }) : null;
+    const continuation = row && row.expiresAt.getTime() > Date.now()
+        ? parseGitHubAppManifestSetupContinuation(row.value) : null;
+    if (continuation && (continuation.actorAccountId !== state?.userId
+        || input.registrationId && continuation.registrationId !== input.registrationId)) {
         return { status: "invalid_state" };
     }
-    const key = `oauth_state_${state.sid}`;
-    const row = await db.repeatKey.findUnique({ where: { key } });
-    if (!row || row.expiresAt.getTime() <= Date.now()) return { status: "invalid_state" };
-    let decoded: unknown;
-    try {
-        decoded = JSON.parse(row.value);
-    } catch {
-        return { status: "invalid_state" };
-    }
-    const parsed = GitHubManifestSetupContinuationSchema.safeParse(decoded);
-    if (!parsed.success || parsed.data.actorAccountId !== state.userId) return { status: "invalid_state" };
-    const authentication = parsed.data.authentication;
-    const authority = await inTx(async (tx) => await authorizeGitHubAppManagementInTx(tx, {
-        ...authentication,
-        actorAccountId: state.userId!,
-        owner: parsed.data.owner,
-    }));
-    if (authority.status !== "authorized") return { status: authority.status };
-    const consumed = await db.repeatKey.deleteMany({
-        where: { key, value: row.value, expiresAt: { gt: new Date() } },
-    });
-    if (consumed.count !== 1) return { status: "invalid_state" };
 
-    const runtime = await readGitHubAppRegistrationRuntime(parsed.data.registrationId);
+    const registrationId = continuation?.registrationId ?? input.registrationId;
+    if (!registrationId) return { status: "invalid_state" };
+    const runtime = await readGitHubAppRegistrationRuntime(registrationId);
     if (runtime.status !== "resolved") return { status: "not_found" };
     const registration = runtime.runtime.registration;
-    if (registration.owner.kind !== parsed.data.owner.kind
-        || (registration.owner.kind === "team"
-            && parsed.data.owner.kind === "team"
-            && registration.owner.teamId !== parsed.data.owner.teamId)) {
-        return { status: "not_found" };
-    }
-    if (registration.revision !== parsed.data.registrationRevision) {
-        return { status: "registration_revision_conflict" };
+    if (registration.githubHost !== "https://github.com") return { status: "not_found" };
+    // The public selector supplies no Home identity. A delayed return may
+    // start a fresh GitHub administrator proof only for the registered App's
+    // creator, subject to current Home and Team policy. Restricted Teams use
+    // the authenticated verify-installation entry point once their proof expires.
+    const actorAccountId = continuation?.actorAccountId ?? (await db.gitHubAppRegistration.findUnique({
+        where: { id: registrationId },
+        select: { createdByAccountId: true },
+    }))?.createdByAccountId;
+    if (!actorAccountId) return { status: "invalid_state" };
+    const management = { ...continuation?.authentication, actorAccountId, owner: registration.owner, env: input.env };
+    const authority = await inTx(async (tx) => await authorizeGitHubAppManagementInTx(tx, management));
+    if (authority.status !== "authorized") return { status: authority.status };
+    if (continuation && row && key) {
+        if (registration.revision !== continuation.registrationRevision) return { status: "registration_revision_conflict" };
+        const consumed = await db.repeatKey.deleteMany({
+            where: { key, value: row.value, expiresAt: { gt: new Date() } },
+        });
+        if (consumed.count !== 1) return { status: "invalid_state" };
     }
     if (!runtime.runtime.secrets.privateKey) return { status: "github_app_not_configured" };
-    const network = await inTx(async (tx) => await resolveManagedIdentityNetworkPolicyInTx(tx, {
+    const network = await inReadSnapshot(async (tx) => await resolveManagedIdentityNetworkPolicyInTx(tx, {
         env: input.env,
         timeoutSeconds: 30,
     }));
@@ -327,7 +348,10 @@ export async function completeGitHubAppManifestInstallationSetup(input: Readonly
     // A returned installation id that GitHub will not describe is the same
     // unverified state as a thrown transport failure: the setup callback's
     // `installation_id` is a hint until authenticated evidence confirms it.
-    if (!evidence) return { status: "github_installation_evidence_invalid" };
+    if (!evidence || evidence.githubInstallationId !== input.githubInstallationId || evidence.suspended
+        || (input.registrationId && registration.owner.kind === "team" && evidence.githubOrganizationId !== registration.githubOwnerId)) {
+        return { status: "github_installation_evidence_invalid" };
+    }
     if (evidence.githubAppId !== registration.githubAppId) {
         return { status: "github_app_mismatch" };
     }
@@ -336,15 +360,12 @@ export async function completeGitHubAppManifestInstallationSetup(input: Readonly
         select: { revision: true },
     });
     return await beginGitHubAppInstallationVerification({
-        ...authentication,
-        actorAccountId: state.userId,
-        owner: parsed.data.owner,
+        ...management,
         registrationId: registration.id,
         expectedRegistrationRevision: registration.revision,
         expectedInstallationRevision: current?.revision ?? 0,
         githubInstallationId: input.githubInstallationId,
         githubOrganizationId: evidence.githubOrganizationId,
-        env: input.env,
     });
 }
 
@@ -384,6 +405,7 @@ export async function completeGitHubAppManifestSetup(
     params: Partial<TeamOperationAuthenticationContext> & Readonly<{
         actorAccountId: string;
         owner: ProviderCatalogContext;
+        registrationId?: string;
         code: string;
         env: NodeJS.ProcessEnv;
     }>,
@@ -445,12 +467,4 @@ export async function completeGitHubAppManifestSetup(
     return { status: "github_app_already_registered" };
 }
 
-/**
- * The user-authorization callback registered on a managed GitHub App. The
- * identity runtime presents exactly this value as `redirect_uri`, and the
- * administration projection shows exactly this value to copy, so the two can
- * never disagree.
- */
-export function managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl: string): string {
-    return `${publicServerUrl.replace(/\/$/u, "")}/v1/oauth/github-app/callback`;
-}
+export { managedGitHubAppUserAuthorizationCallbackUrl };

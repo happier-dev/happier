@@ -1,3 +1,4 @@
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import * as React from 'react';
 
 import {
@@ -8,7 +9,6 @@ import {
 import { getAgentCore } from '@/agents/catalog/catalog';
 import { buildSessionScmSummary } from '@/components/sessions/sourceControl/status/statusSummary';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
-import { t } from '@/text';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { EMPTY_SESSION_LIST_SERVER_KEY } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -16,7 +16,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
     useOpenApprovalArtifactsForSession,
-    useSessionProjectScmSnapshot,
+    useSessionProjectScmSummarySnapshot,
     useSessionUsage,
 } from '@/sync/domains/state/storage';
 
@@ -26,12 +26,10 @@ import {
     type SessionSummaryUsageFacts,
 } from './sessionSummaryProjection';
 import { useSessionRecap } from './useSessionRecap';
-import { projectSessionAgentPlan } from '../plan/sessionAgentPlan';
-import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { listSessionPendingPermissions, type SessionPendingPermission } from '@/sync/ops/sessionPendingPermissions';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import type { SessionPendingRequestLists } from '@happier-dev/session-core/pending';
+import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useSessionSummaryAwareness } from './useSessionSummaryAwareness';
 
 type SessionUsageLike = Readonly<{
@@ -53,12 +51,10 @@ const REALM_UNAVAILABLE_SUMMARY: SessionSummaryCardModel = Object.freeze({
     rows: Object.freeze([]),
     needsYou: null,
     sinceMs: null,
-    progress: null,
     plan: null,
     facts: Object.freeze([]),
 });
 
-const NO_PENDING_PERMISSIONS: readonly SessionPendingPermission[] = Object.freeze([]);
 const NO_PENDING_REQUESTS: SessionPendingRequestLists = Object.freeze({
     permissionRequests: Object.freeze([]),
     userActionRequests: Object.freeze([]),
@@ -77,11 +73,24 @@ function readUsageFacts(usage: SessionUsageLike): SessionSummaryUsageFacts | nul
     return Object.freeze({ tokens, contextPercent, stale });
 }
 
-function readAgentLabel(session: Session): string | null {
+/**
+ * The Session's context use, read once from the Session usage owner for every Companion reader (the
+ * status block's model and the Usage section): tokens and the context ratio, stale when last-known.
+ */
+export function useSessionContextUsageFacts(session: Session, serverId: string | null): SessionSummaryUsageFacts | null {
+    const usage = useSessionUsage(
+        session.id,
+        { serverId: serverId ?? EMPTY_SESSION_LIST_SERVER_KEY, session },
+    ) as SessionUsageLike;
+    return React.useMemo(() => readUsageFacts(usage), [usage]);
+}
+
+/** The Session's Agent by name ("Claude", "Codex"); the one label the status block and Usage use. */
+export function readSessionAgentLabel(session: Session): string | null {
     const agentId = readSessionPresentationAgentId(session);
     if (!agentId) return null;
     const core = getAgentCore(agentId);
-    return core ? t(core.displayNameKey) : null;
+    return core ? formatAgentLikeIdForDisplay(core.id) : null;
 }
 
 /**
@@ -100,21 +109,18 @@ export function useSessionSummaryModel(input: Readonly<{
     serverId?: string | null;
 }>): SessionSummaryCardModel {
     const { session } = input;
-    const { address, awarenessSource, awareness, turnStartedAtMs } = useSessionSummaryAwareness(input);
+    const { address, awarenessSource, awareness, turnStartedAtMs, plan } = useSessionSummaryAwareness(input);
     const approvals = useOpenApprovalArtifactsForSession(address);
     const activity = useSessionAgentActivity({
         sessionId: session.id,
         serverId: address?.serverId ?? EMPTY_SESSION_LIST_SERVER_KEY,
         session: address ? session : null,
     });
-    const scmSnapshot = useSessionProjectScmSnapshot(
+    const scmSnapshot = useSessionProjectScmSummarySnapshot(
         address?.sessionId ?? null,
         address?.serverId ?? null,
     );
-    const usage = useSessionUsage(
-        session.id,
-        { serverId: address?.serverId ?? EMPTY_SESSION_LIST_SERVER_KEY, session },
-    ) as SessionUsageLike;
+    const usageFacts = useSessionContextUsageFacts(session, address?.serverId ?? null);
 
     const transcriptSource = useOptionalSessionTranscriptSource();
     const transcriptPendingRequests = transcriptSource?.usePendingRequests();
@@ -132,19 +138,22 @@ export function useSessionSummaryModel(input: Readonly<{
         // transcript storage keyed only by a same-id Session from another Home.
         return listPendingRequestListsFromSession(awarenessSource, []);
     }, [address, awarenessSource, transcriptPendingRequests, transcriptSource]);
+    // Only what this viewer can answer now waits for them: the request owner's one verdict,
+    // the same the chat tray and the Inbox consume. A Session whose runtime is away holds
+    // its asks until it is back, and its freshness line says why.
+    const answerableRequests = React.useMemo((): SessionPendingRequestLists => {
+        const answerable = (request: SessionPendingRequestLists['permissionRequests'][number]) =>
+            isTranscriptPendingRequestAnswerable(awarenessSource, request);
+        const permissionRequests = pendingRequests.permissionRequests.filter(answerable);
+        const userActionRequests = pendingRequests.userActionRequests.filter(answerable);
+        return permissionRequests.length === pendingRequests.permissionRequests.length
+            && userActionRequests.length === pendingRequests.userActionRequests.length
+            ? pendingRequests
+            : Object.freeze({ permissionRequests, userActionRequests });
+    }, [awarenessSource, pendingRequests]);
     const recap = useSessionRecap(address);
-    const accountScopeResolution = useServerCredentialAccountScopeResolution(address?.serverId);
-    const accountScope = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
-    // Pending asks and the Plan come from the live row: both are exactly the facts
-    // the stabilised shell Session omits from its render signature.
-    const pendingPermissions = React.useMemo(
-        () => (address ? listSessionPendingPermissions(awarenessSource, accountScope, pendingRequests.permissionRequests) : NO_PENDING_PERMISSIONS),
-        [accountScope, address, awarenessSource, pendingRequests.permissionRequests],
-    );
-    const plan = projectSessionAgentPlan(awarenessSource.todos);
     const scm = React.useMemo(() => buildSessionScmSummary(scmSnapshot), [scmSnapshot]);
-    const usageFacts = React.useMemo(() => readUsageFacts(usage), [usage]);
-    const agentLabel = React.useMemo(() => readAgentLabel(session), [session]);
+    const agentLabel = React.useMemo(() => readSessionAgentLabel(session), [session]);
     const agentId = React.useMemo(() => readSessionPresentationAgentId(session), [session]);
     const activityHeadline = React.useMemo(() => {
         const entry = activity.entries[0];
@@ -170,9 +179,10 @@ export function useSessionSummaryModel(input: Readonly<{
         scm,
         usage: usageFacts,
         recap,
-        pendingPermissions,
-        pendingUserActions: pendingRequests.userActionRequests,
+        pendingPermissions: answerableRequests.permissionRequests,
+        pendingUserActions: answerableRequests.userActionRequests,
         plan,
         turnStartedAtMs,
+        lastObservedAtMs: awarenessSource.activeAt,
     });
 }

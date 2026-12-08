@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   afterEach,
-  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -11,15 +10,17 @@ import {
 import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
-let AgentInputChipPickerPopover: typeof import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover').AgentInputChipPickerPopover;
 
 import type {
-  AgentExecutionTargetV1,
+  AgentExecutionTargetV1} from '@happier-dev/protocol/agents/executionTargetV1';
+import type {
   PluginProjectedAgentConnectedAccountPurposeV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 /**
  * The shared authoring controls are controlled and inert: values in, one
@@ -108,13 +109,13 @@ const connectedServicesContentProps = vi.hoisted(() => ({
 // decides it — stay real.
 const teamCredentialCatalog = vi.hoisted(() => ({
   resources: [] as Array<Record<string, unknown>>,
-  currentResourceKeys: new Set<string>(),
+  resourceStatusByKey: new Map(),
   teamNameById: {} as Record<string, string>,
 }));
 vi.mock('@/hooks/teams/useHomeTeamCredentialModelCatalog', () => ({
   useHomeTeamCredentialModelCatalog: () => ({
     resources: teamCredentialCatalog.resources,
-    currentResourceKeys: teamCredentialCatalog.currentResourceKeys,
+    resourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
     teamNameById: teamCredentialCatalog.teamNameById,
     homeNameByTeamId: {},
     current: true,
@@ -325,14 +326,38 @@ function selectOption(
   popover.props.onSelect(optionId);
 }
 
-// Module transform is paid once, outside any single case's time budget.
-beforeAll(async () => {
-  ({ AgentInputChipPickerPopover } =
-    await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover'));
-  await import('./SessionAuthoringControls');
-}, 300_000);
+// Collect the real UI graph before behavior deadlines, as in the adjacent composer suites.
+const { AgentInputChipPickerPopover } =
+  await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+await import('./SessionAuthoringControls');
 
 describe('SessionAuthoringControls', () => {
+  it('lets an engine group supply the field title while retaining the accessible engine trigger', async () => {
+    const { screen } = await renderControls({ presentation: 'fields', fields: ['agentTarget', 'modelSelection'],
+      onChangeFields: () => {}, engineFieldTitle: null, values: baseValues() });
+    expect(screen.findByTestId('session-authoring-control-agentTarget-row')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-agentTarget')?.props.accessibilityLabel).toBeTruthy();
+    await screen.unmount();
+  });
+  it('leads the engine chip with the Session list agent mark, read on the picker Machine', async () => {
+    // One Session-agent-mark owner: Agents whose artwork only a Machine contributes (Muse) keep their mark here too.
+    const { SessionAgentCatalogIdentityIcon } = await import('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon');
+    const { screen } = await renderControls({ presentation: 'chips', fields: ['agentTarget', 'modelSelection'],
+      onChangeFields: () => {}, values: baseValues(),
+      facts: { agentTargets: [directCapableClaude()], agentPickerContext: { machineId: 'machine-a', serverId: null, directory: '/p' } } });
+    expect(screen.findByType(SessionAgentCatalogIdentityIcon)?.props).toMatchObject({ agentId: 'claude', machineId: 'machine-a' });
+    await screen.unmount();
+  });
+  it('leaves an unset Profile out of the fields form and retains an authored Profile', async () => {
+    const facts = { profilesEnabled: true, profiles: [{ id: 'available-profile', label: 'Release' }] };
+    const { screen } = await renderControls({ presentation: 'fields', fields: ['profileId'], values: baseValues(), facts });
+    expect(screen.findAllByTestId('session-authoring-control-profileId-row')).toHaveLength(0);
+    const { SessionAuthoringControls } = await import('./SessionAuthoringControls');
+    await screen.update(<SessionAuthoringControls presentation="fields" fields={['profileId']}
+      values={{ ...baseValues(), profileId: 'retained-profile' }} facts={facts} onChangeField={() => {}} />);
+    expect(screen.findAllByTestId('session-authoring-control-profileId-row').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
   it('uses the same honest empty engine summary in chips and fields', async () => {
     const { useSessionAuthoringEngineSummary, SessionAuthoringControls } =
       await import('./SessionAuthoringControls');
@@ -402,7 +427,7 @@ describe('SessionAuthoringControls', () => {
     // the field must still be visible as unavailable — a missing chip reads
     // as "this step has no MCP setting", which is a different claim.
     const { screen } = await renderControls({
-      fields: ['capabilitySelection'],
+      fields: ['capabilitySelection', 'approvalProfileId'],
     });
 
     expect(
@@ -410,6 +435,8 @@ describe('SessionAuthoringControls', () => {
         'session-authoring-control-capabilitySelection-unavailable',
       ),
     ).toBeTruthy();
+    // Approval profiles have their own selectable control, even without an Agent.
+    expect(screen.findByTestId('session-authoring-control-approvalProfileId')).toBeTruthy();
     await screen.unmount();
   });
 
@@ -418,13 +445,35 @@ describe('SessionAuthoringControls', () => {
     // decision this step has; an "Unavailable" row for it is noise (Step options, DESIGN-ACCEPT-3).
     const { screen } = await renderControls({
       presentation: 'fields',
-      fields: ['windowsTerminalWindowName', 'windowsRemoteSessionConsole', 'capabilitySelection', 'profileId'],
+      fields: ['windowsTerminalWindowName', 'windowsRemoteSessionConsole', 'capabilitySelection', 'approvalProfileId', 'profileId'],
+      values: { ...baseValues(), profileId: 'retained-profile' },
       facts: { targetIsWindows: false, profilesEnabled: false, profiles: [] },
     });
     expect(screen.findByTestId('session-authoring-control-windowsTerminalWindowName-row')).toBeNull();
     expect(screen.findByTestId('session-authoring-control-windowsRemoteSessionConsole-row')).toBeNull();
-    expect(screen.findByTestId('session-authoring-control-capabilitySelection-unavailable')).toBeTruthy();
+    // A control this host never supplies is not a decision this form has (owner 2026-11-06).
+    expect(screen.findByTestId('session-authoring-control-capabilitySelection-row')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-approvalProfileId-row')).toBeNull();
     expect(screen.findByTestId('session-authoring-control-profileId-unavailable')).toBeTruthy();
+    await screen.unmount();
+  });
+
+  it('leads each chip of a whole Session set with its field mark and leaves out a feature turned off', async () => {
+    // FIN-DESIGN-ACCEPT-3 R2: Step options' summary read as loose words ("Default", "Happier"), with a
+    // "Profiles are off…" help sentence inside it.
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const { screen } = await renderControls({
+      presentation: 'chips',
+      engineChipBeside: true,
+      fields: ['permissionMode', 'unlistedTools', 'transcriptStorage', 'profileId'],
+      facts: { agentTargets: [directCapableClaude()], profilesEnabled: false, profiles: [] },
+    });
+    for (const field of ['permissionMode', 'unlistedTools', 'transcriptStorage']) {
+      const chip = screen.root.find((node) => node.props?.testID === `session-authoring-control-${field}`
+        && typeof node.props?.onPress === 'function');
+      expect(chip.findAllByType(Icon).length).toBeGreaterThan(0);
+    }
+    expect(screen.findByTestId('session-authoring-control-profileId-unavailable')).toBeNull();
     await screen.unmount();
   });
 
@@ -495,6 +544,26 @@ describe('SessionAuthoringControls', () => {
     await screen.unmount();
   });
 
+  it('names its field on an inherited chip whose value alone would not, and keeps the value in a field row (FIN-DESIGN-ACCEPT-4 F)', async () => {
+    const chips = await renderControls({
+      fields: ['transcriptStorage', 'terminal'],
+      facts: { agentTargets: [directCapableClaude()] },
+    });
+    const text = chips.screen.getTextContent();
+    expect(text).toContain('workflows.editor.sessionTypeHappierChip');
+    expect(text).toContain('workflows.editor.terminalDefaultChip');
+    await chips.screen.unmount();
+    const fields = await renderControls({
+      fields: ['transcriptStorage', 'terminal'],
+      facts: { agentTargets: [directCapableClaude()] },
+      presentation: 'fields',
+    });
+    const rows = fields.screen.getTextContent();
+    expect(rows).toContain('sessionsList.storagePersistedTab');
+    expect(rows).not.toContain('workflows.editor.sessionTypeHappierChip');
+    await fields.screen.unmount();
+  });
+
   it('presents one field model as chips or as labelled field rows, and marks a changed field', async () => {
     const chips = await renderControls({
       fields: ['permissionMode', 'transcriptStorage'],
@@ -542,6 +611,200 @@ describe('SessionAuthoringControls', () => {
     await fields.screen.unmount();
   });
 
+  // Round 1116b step options: a changed chip's own picker is the way back to the inherited value.
+  it('leads a changed chip’s picker with the way back to the inherited value, and only a changed one', async () => {
+    const onResetField = vi.fn();
+    const chips = await renderControls({
+      fields: ['permissionMode', 'transcriptStorage'],
+      facts: { agentTargets: [directCapableClaude()] },
+      overriddenFields: new Set(['permissionMode']),
+      resetOverride: { label: 'Use workflow’s', onResetField },
+    });
+    const openPicker = () => chips.screen.findAllByType(AgentInputChipPickerPopover).find((node) => node.props.open);
+    await act(async () => { chips.screen.pressByTestId('session-authoring-control-transcriptStorage'); });
+    expect(openPicker()?.props.options.some((option: { label: string }) => option.label === 'Use workflow’s')).toBe(false);
+    await act(async () => { openPicker()?.props.onRequestClose(); });
+    await act(async () => { chips.screen.pressByTestId('session-authoring-control-permissionMode'); });
+    expect(openPicker()?.props.options[0]?.label).toBe('Use workflow’s');
+    await act(async () => { selectOption(chips.screen, openPicker()!.props.options[0].id); });
+    expect(onResetField).toHaveBeenCalledWith('permissionMode');
+    expect(chips.onChangeField).not.toHaveBeenCalled();
+    await chips.screen.unmount();
+  });
+
+  it('keeps Roles as the first group of a changed engine picker, after its way back and ahead of the Agents', async () => {
+    const { buildAgentInputChipPickerSections } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerTypes');
+    const { ROLES_RAIL_PICKER_OPTION_ID } = await import('@/components/roles/rail/buildRolesRailPickerOption');
+    const chips = await renderControls({
+      presentation: 'chips', fields: ['agentTarget', 'modelSelection'], values: baseValues(),
+      onChangeFields: () => {}, onChangeEngine: () => {}, workflowRoles: [],
+      facts: { agentTargets: [directCapableClaude()] },
+      // An unsectioned choice after Roles, as the Agents are.
+      engineLeadingOption: { option: { id: 'auto', label: 'Auto' }, selected: false, valueLabel: 'Auto' },
+      overriddenFields: new Set(['agentTarget']),
+      resetOverride: { label: 'Use workflow’s', onResetField: () => {} },
+    });
+    await act(async () => { chips.screen.pressByTestId('session-authoring-control-agentTarget'); });
+    const picker = chips.screen.findAllByType(AgentInputChipPickerPopover).find((node) => node.props.open);
+    const sections = buildAgentInputChipPickerSections(picker!.props.options);
+    expect(sections[0]?.options.map((option) => option.label)).toEqual(['Use workflow’s']);
+    expect(sections[1]?.options.map((option) => option.id)).toEqual([ROLES_RAIL_PICKER_OPTION_ID]);
+    await chips.screen.unmount();
+  });
+
+  it('returns a changed Windows window name to inheritance rather than an explicit blank', async () => {
+    const { SessionAuthoringControls } = await import('./SessionAuthoringControls');
+    const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+    const { resolveEffectiveWorkflowStepExecution, listWorkflowStepOverriddenFields } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const { setWorkflowDefaultField, setWorkflowStepExecutionField } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+    const initial = createWorkflowEditorDraft({ draftId: 'window-name-reset',
+      defaults: { windowsTerminalWindowName: 'Workflow window' },
+      blocks: [{ kind: 'step', id: 'check', document: { text: 'Check', references: [], attachments: [] },
+        input: [], result: { kind: 'text' }, execution: { windowsTerminalWindowName: 'Step window' } }] });
+    let current = initial;
+    let changeDefault = (_name: string) => {};
+    function Field() {
+      const [draft, setDraft] = React.useState(initial);
+      current = draft;
+      changeDefault = (name) => setDraft(value => setWorkflowDefaultField(value, 'windowsTerminalWindowName', name));
+      const step = draft.blocks[0];
+      if (step?.kind !== 'step') throw new Error('Expected the authored step');
+      return <SessionAuthoringControls fields={['windowsTerminalWindowName']}
+        values={resolveEffectiveWorkflowStepExecution(draft, step)} facts={{ targetIsWindows: true }}
+        overriddenFields={new Set(listWorkflowStepOverriddenFields(step))}
+        onChangeField={(field, value) => setDraft(draft => setWorkflowStepExecutionField(draft, step.id, field, value))}
+        resetOverride={{ label: 'Use workflow’s',
+          onResetField: (field) => setDraft(draft => setWorkflowStepExecutionField(draft, step.id, field, undefined)) }} />;
+    }
+    const screen = await renderScreen(<Field />);
+    const inputId = 'session-authoring-control-windowsTerminalWindowName-input';
+    const resetId = 'session-authoring-control-windowsTerminalWindowName-reset';
+    expect(screen.findByTestId(inputId)?.props.value).toBe('Step window');
+    await act(async () => { screen.changeTextByTestId(inputId, ''); });
+    expect(current.blocks[0]).toMatchObject({ execution: { windowsTerminalWindowName: null } });
+    expect(screen.findHostByTestId(resetId), 'an explicit blank still needs a way back to inheritance').not.toBeNull();
+    await screen.pressByTestIdAsync(resetId);
+    expect(current.blocks[0]).not.toHaveProperty('execution');
+    expect(screen.findByTestId(inputId)?.props.value).toBe('Workflow window');
+    expect(screen.findHostByTestId(resetId)).toBeNull();
+    await act(async () => { changeDefault('Renamed workflow window'); });
+    expect(screen.findByTestId(inputId)?.props.value).toBe('Renamed workflow window');
+    await screen.unmount();
+  });
+
+  it('draws the selects presentation as unlabelled field selects that open the chip picker and write the same value', async () => {
+    const { HappierFieldBoxTrigger } = await import('@happier-dev/plugin-ui/presentation');
+    const selects = await renderControls({
+      fields: ['permissionMode'],
+      presentation: 'selects',
+      facts: { agentTargets: [directCapableClaude()] },
+    });
+    // No settings row and no per-field label: the host's group names the set.
+    expect(selects.screen.findByTestId('session-authoring-control-permissionMode-row')).toBeNull();
+    expect(selects.screen.getTextContent()).not.toContain('settingsSession.permissions.title');
+    // The trigger is the bordered field select, still named for assistive technology.
+    expect(selects.screen.findAllByType(HappierFieldBoxTrigger).length).toBe(1);
+    expect(selects.screen.findByTestId('session-authoring-control-permissionMode')?.props.accessibilityLabel)
+      .toContain('settingsSession.permissions.title');
+    await act(async () => {
+      selects.screen.pressByTestId('session-authoring-control-permissionMode');
+    });
+    await act(async () => {
+      selectOption(selects.screen, 'yolo');
+    });
+    expect(selects.onChangeField).toHaveBeenCalledWith('permissionMode', 'yolo');
+    await selects.screen.unmount();
+  });
+
+  // WF-ACCEPT-1119 item 7: on a step card the inherited "Machine default" Approval chip kept a border while
+  // "CLI settings" beside it read quiet. Every chip in the row is quiet while it inherits and bordered once changed.
+  it('draws an inherited Approval chip as quietly as its neighbours, and bordered with them once changed', async () => {
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const fields = ['permissionMode', 'approvalProfileId'] as const;
+    const facts = { agentTargets: [directCapableClaude()] };
+    const inherited = await renderControls({ fields: [...fields], facts, values: baseValues(), inheritsUnsetValues: true });
+    expect(inherited.screen.getTextContent()).toContain('workflows.triggers.guided.profile.machineDefault');
+    // The chip is a memo component: the screen's query resolves it (a raw root query never matches).
+    expect(inherited.screen.findAllByType(SelectionListFilterChip)).toHaveLength(0);
+    await inherited.screen.unmount();
+
+    const changed = await renderControls({ fields: [...fields], facts, values: baseValues(), inheritsUnsetValues: true,
+      overriddenFields: new Set(fields), overriddenAccessibilityHint: 'Changed for this step' });
+    const bordered = changed.screen.findAllByType(SelectionListFilterChip);
+    expect(bordered).toHaveLength(2);
+    for (const chip of bordered) expect(chip.props.filter.accessibilityHint).toBe('Changed for this step');
+    await changed.screen.unmount();
+  });
+
+  // WF-ACCEPT-1118B item 5 (lab round 1116b bhow-card): a workflow's unset Approval inherits the Machine's default, so
+  // its select names that value, as a step's chip does; the composer's empty field keeps naming its field (QA-SHELL-1114 F3).
+  it('names the inherited Machine default for an unset Approval where unset values inherit, and the field otherwise', async () => {
+    const inherits = await renderControls({ presentation: 'selects', fields: ['approvalProfileId'], values: {}, inheritsUnsetValues: true });
+    expect(inherits.screen.getTextContent()).toContain('workflows.triggers.guided.profile.machineDefault');
+    expect(inherits.screen.getTextContent()).not.toContain('workflows.triggers.guided.profile.title');
+    await inherits.screen.unmount();
+    const composer = await renderControls({ presentation: 'chips', fields: ['approvalProfileId'], values: {} });
+    expect(composer.screen.getTextContent()).toContain('workflows.triggers.guided.profile.title');
+    await composer.screen.unmount();
+  });
+
+  it('keeps a field select\'s choices inside the panel that holds the selects', async () => {
+    const { SessionAuthoringControls } = await import('./SessionAuthoringControls');
+    const { PopoverBoundaryProvider } = await import('@/components/ui/popover/PopoverBoundary');
+    const panelRef = React.createRef<unknown>();
+    const screen = await renderScreen(
+      <PopoverBoundaryProvider boundaryRef={panelRef}>
+        <SessionAuthoringControls fields={['permissionMode']} values={baseValues()} onChangeField={() => {}}
+          presentation="selects" facts={{ agentTargets: [directCapableClaude()] }} />
+      </PopoverBoundaryProvider>,
+    );
+    await act(async () => { screen.pressByTestId('session-authoring-control-permissionMode'); });
+    // A labelled select in a panel (Step options) opens within it (WF-ACCEPT-1118 item 1), not across the page.
+    const popover = screen.root.findAllByType(AgentInputChipPickerPopover).find((node) => node.props.open);
+    expect(popover?.props.boundaryRef).toBe(panelRef);
+    await screen.unmount();
+  });
+
+  it('draws no field select for an Agent-owned field while its engine sits beside the selects (a step card header)', async () => {
+    const { screen } = await renderControls({
+      presentation: 'selects',
+      fields: ['permissionMode', 'approvalProfileId'],
+      values: {},
+      engineChipBeside: true,
+    });
+    // The engine chip beside asks for the Agent once; its fields add only "Unavailable".
+    expect(screen.findByTestId('session-authoring-control-permissionMode')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-permissionMode-unavailable')).toBeNull();
+    await screen.unmount();
+  });
+
+  it('says once that the Agent comes first instead of listing each Agent-owned field as unavailable', async () => {
+    const { screen } = await renderControls({
+      presentation: 'fields',
+      fields: ['permissionMode', 'transcriptStorage'],
+      values: {},
+    });
+    // No Agent chosen: its fields have nothing to answer yet, so the form says what to do once.
+    expect(screen.findByTestId('session-authoring-control-permissionMode-row')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-transcriptStorage-row')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-requires-agent')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('newSession.chooseAgentFirst');
+    await screen.unmount();
+  });
+
+  it('draws no chip for an Agent-owned field while no Agent is chosen (the engine chip already asks for one)', async () => {
+    const { screen } = await renderControls({
+      presentation: 'chips',
+      fields: ['agentTarget', 'permissionMode', 'transcriptStorage'],
+      values: {},
+      onChangeFields: vi.fn(),
+    });
+    // A row of chips is not a form: two "Unavailable" words would repeat what the Agent chip says.
+    expect(screen.findByTestId('session-authoring-control-permissionMode-unavailable')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-transcriptStorage-unavailable')).toBeNull();
+    await screen.unmount();
+  });
+
   it('authors the unattended tool policy: other tools ask or deny, and the allowed list as typed', async () => {
     const { screen, onChangeField } = await renderControls({
       presentation: 'fields',
@@ -575,6 +838,19 @@ describe('SessionAuthoringControls', () => {
     expect(onChangeField).toHaveBeenLastCalledWith('allowedTools', undefined);
 
     await screen.unmount();
+  });
+
+  it('names an empty allowed-tools list by its field in a set of chips, never by wire-syntax examples (R2)', async () => {
+    const chips = await renderControls({ presentation: 'chips', fields: ['allowedTools'], values: baseValues() });
+    const chipInput = chips.screen.findByTestId('session-authoring-control-allowedTools-input');
+    expect(chipInput?.props.placeholder).toBe('settingsSession.toolPolicy.allowedTitle');
+    await chips.screen.unmount();
+
+    // A form row names the field beside the input, so its placeholder shows how to type the list.
+    const form = await renderControls({ presentation: 'fields', fields: ['allowedTools'], values: baseValues() });
+    expect(form.screen.findByTestId('session-authoring-control-allowedTools-input')?.props.placeholder)
+      .toBe('settingsSession.toolPolicy.allowedPlaceholder');
+    await form.screen.unmount();
   });
 
   it('reports the chosen permission mode without writing any preference', async () => {
@@ -687,7 +963,7 @@ describe('SessionAuthoringControls', () => {
     const teamResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: 'res-1',
       teamId: 'team-1',
-      displayName: 'Shared GitHub app',
+      displayName: teamCredentialDisplayNameFixture('Shared GitHub app'),
       resourceRevision: 3,
       readiness: { kind: 'available' },
       recoveryAction: null,
@@ -724,7 +1000,7 @@ describe('SessionAuthoringControls', () => {
       connectedServiceSelections: [],
     });
     teamCredentialCatalog.resources = [teamResource, staleResource];
-    teamCredentialCatalog.currentResourceKeys = new Set(['team-1:res-1']);
+    teamCredentialCatalog.resourceStatusByKey = new Map([['team-1:res-1', { kind: 'current' as const }]]);
     teamCredentialCatalog.teamNameById = { 'team-1': 'Platform' };
 
     const { screen, onChangeField } = await renderControls({
@@ -760,8 +1036,8 @@ describe('SessionAuthoringControls', () => {
       connectedServicesContentProps.value?.teamCredentialResources,
     ).toEqual([teamResource, staleResource]);
     expect(
-      connectedServicesContentProps.value?.teamCredentialResourceCurrentKeys,
-    ).toEqual(new Set(['team-1:res-1']));
+      connectedServicesContentProps.value?.teamCredentialResourceStatusByKey,
+    ).toEqual(new Map([['team-1:res-1', { kind: 'current' }]]));
     expect(connectedServicesContentProps.value?.teamNameById).toEqual({
       'team-1': 'Platform',
     });
@@ -1130,12 +1406,10 @@ describe('SessionAuthoringControls', () => {
 
   /** Every field a host can list has a canonical localized name. */
   it('names every field with its canonical control title', async () => {
-    const {
-      resolveSessionAuthoringFieldTitle,
-      SESSION_AUTHORING_CONTROL_FIELD_IDS,
-    } = await import('./sessionAuthoringFieldControls');
+    const { resolveSessionAuthoringFieldTitle } = await import('./sessionAuthoringFieldControls');
+    const { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } = await import('@happier-dev/protocol/workflows/workflowV1');
 
-    for (const field of SESSION_AUTHORING_CONTROL_FIELD_IDS) {
+    for (const field of WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS) {
       const title = resolveSessionAuthoringFieldTitle(field);
       expect(title, `no canonical title for ${field}`).toBeTruthy();
       // A title is a name, never the schema id a reader cannot act on.
@@ -1270,9 +1544,7 @@ describe('SessionAuthoringControls', () => {
    * pointer floor of a desktop web environment.
    */
   it('keeps the chip and the window-name input at their design height, never the touch target', async () => {
-    const { resolveMinimumInteractiveTargetSize } =
-      await import('@/components/ui/interactiveTargetSize');
-    const target = resolveMinimumInteractiveTargetSize('ios');
+    const target = resolveHappierMinimumInteractiveTargetSize('ios');
     const { screen } = await renderControls({
       fields: ['permissionMode', 'windowsTerminalWindowName'],
       facts: { agentTargets: [directCapableClaude()], targetIsWindows: true },

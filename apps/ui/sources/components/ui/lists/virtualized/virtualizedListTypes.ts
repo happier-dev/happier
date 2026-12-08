@@ -52,6 +52,13 @@ export type VirtualizedListProps<T> = Readonly<{
     data: readonly T[] | null | undefined;
     renderItem: VirtualizedListRenderItem<T>;
     keyExtractor: (item: T, index: number) => string;
+    /** Keep an active interaction's rows mounted while the viewport moves past them. */
+    retainedItemKeys?: readonly string[];
+    /**
+     * Web: the role of the element that holds only the items, never the header, footer or empty state, so a
+     * composite (a tree) owns only its items (axe aria-required-children).
+     */
+    itemsRole?: 'tree';
 
     testID?: string;
     nativeID?: string;
@@ -66,6 +73,7 @@ export type VirtualizedListProps<T> = Readonly<{
     keyboardShouldPersistTaps?: 'always' | 'never' | 'handled' | boolean;
     keyboardDismissMode?: 'none' | 'on-drag' | 'interactive';
     horizontal?: boolean;
+    nestedScrollEnabled?: boolean;
     showsVerticalScrollIndicator?: boolean;
     showsHorizontalScrollIndicator?: boolean;
     scrollEventThrottle?: number;
@@ -94,6 +102,8 @@ export type VirtualizedListProps<T> = Readonly<{
     onStartReachedThreshold?: number;
 
     initialScrollIndex?: number;
+    /** Where a newly mounted list starts, in pixels: a remounted list resumes the reader's place in its first layout. */
+    initialScrollOffset?: number;
     initialNumToRender?: number;
     maxToRenderPerBatch?: number;
     disableVirtualization?: boolean;
@@ -107,6 +117,8 @@ export type VirtualizedListProps<T> = Readonly<{
         index: number,
     ) => { length: number; offset: number; index: number };
     getFixedItemSize?: (item: T, index: number, itemType?: string | number) => number | undefined;
+    /** A row's expected height before it is measured (it is still measured once drawn); undefined uses the type's average. */
+    getEstimatedItemSize?: (item: T, index: number, itemType?: string | number) => number | undefined;
     drawDistance?: number;
     recycleItems?: boolean;
     maintainVisibleContentPosition?: boolean | Readonly<Record<string, unknown>>;
@@ -123,6 +135,8 @@ export type VirtualizedListProps<T> = Readonly<{
     webScrollHandlers?: Readonly<{
         onWheel?: (event: unknown) => void;
         onTouchMove?: (event: unknown) => void;
+        onPointerMove?: React.PointerEventHandler<HTMLElement>;
+        onPointerLeave?: React.PointerEventHandler<HTMLElement>;
     }>;
 
     /**

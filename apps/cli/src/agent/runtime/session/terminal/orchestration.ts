@@ -6,12 +6,9 @@ import type {
 } from './contract';
 
 import { createTerminalRuntimeInputTriggerService } from './inputTrigger';
-import {
-    createTerminalRuntimeProcessService,
-    type TerminalRuntimeExecutableGrantRegistrar,
-    type TerminalRuntimeExecutableGrantVerifier,
-} from './launchProcess';
+import { createTerminalRuntimeProcessService } from './launchProcess';
 import { createTerminalRuntimeSwitchHandlerService } from './switchHandler';
+import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 
 type TerminalHostMessageQueue = Parameters<typeof createTerminalRuntimeInputTriggerService>[0]['messageQueue'];
 type TerminalHostSession = Readonly<{
@@ -26,23 +23,14 @@ export function createTerminalRuntimeHostOrchestration(params: Readonly<{
     process?: HostTerminalProcessService;
     projection?: HostTerminalProjectionService;
     transcriptFollow?: HostTerminalTranscriptFollowService;
-    verifyExecutableGrant?: TerminalRuntimeExecutableGrantVerifier;
-    registerExecutableGrant?: TerminalRuntimeExecutableGrantRegistrar;
+    readNativeLaunchAuthority?(): HostAgentNativeLaunchAuthority | null;
 }>): HostTerminalOrchestration | null {
     const registerHandler = params.session.rpcHandlerManager?.registerHandler?.bind(params.session.rpcHandlerManager);
     if (!params.messageQueue || !registerHandler) {
         return null;
     }
     const process = params.process
-        ?? (params.verifyExecutableGrant
-            ? createTerminalRuntimeProcessService({
-                verifyExecutableGrant: params.verifyExecutableGrant,
-                registerExecutableGrant: params.registerExecutableGrant,
-            })
-            : null);
-    if (!process) {
-        return null;
-    }
+        ?? createTerminalRuntimeProcessService({ readNativeLaunchAuthority: params.readNativeLaunchAuthority });
     if (!params.projection) {
         return null;
     }

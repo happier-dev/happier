@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
-import { View } from 'react-native';
+import { Platform, useWindowDimensions, View } from 'react-native';
+
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { resolveAgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/MessageView';
-import { UserMessageBubble } from '@/components/sessions/transcript/UserMessageBubble';
+import { UserMessageBubble, userMessageBubbleAlignerStyle } from '@/components/sessions/transcript/UserMessageBubble';
 import type { Theme } from '@/theme';
 import { ToolCallsGroupViewWithSessionCommon } from '@/components/sessions/transcript/turns/toolCalls/ToolCallsGroupView';
 import type {
@@ -19,7 +22,7 @@ import { createAgentSelectionActionChip } from '@/components/sessions/agentInput
 import { createPermissionActionChip } from '@/components/sessions/agentInput/definitions/createPermissionActionChip';
 import { AgentInputFolderChip, type AgentInputFolderChipState } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
 import { AgentInputSubmitButton } from '@/components/sessions/agentInput/components/AgentInputSubmitButton';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from '@/components/ui/forms/multiTextInputTypography';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 
 const PREVIEW_FOLDER_STATE: AgentInputFolderChipState = { kind: 'folder', path: '~/happier' };
 import { createActionMenuTriggerChip } from '@/components/sessions/agentInput/definitions/createActionMenuTriggerChip';
@@ -34,6 +37,7 @@ import type { AgentTextMessage, Message, ToolCallMessage, UserTextMessage } from
 import type { Settings } from '@/sync/domains/settings/settings';
 import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
+import { applyTranscriptDensityOverlay, type TranscriptDensity } from '@/sync/domains/settings/transcriptDensity';
 import { resolveThinkingDisplayChoiceDelta, type ThinkingDisplayChoice } from '@/components/settings/session/thinkingDisplayChoice';
 
 /**
@@ -63,7 +67,7 @@ const FORK_COMMON: TranscriptForkCommon = {
     sessionForkSupportSource: null,
 };
 
-const TOOL_ROUTE_COMMON: TranscriptToolRouteCommon = { messagesById: {}, reducerState: null };
+const TOOL_ROUTE_COMMON: TranscriptToolRouteCommon = { reducerState: null };
 
 type ThinkingDisplay = Pick<Settings, 'sessionThinkingDisplayMode' | 'sessionThinkingInlinePresentation' | 'sessionThinkingInlineChrome'>;
 type ToolChromeMode = TranscriptToolChromeCommon['toolViewTimelineChromeMode'];
@@ -85,6 +89,7 @@ function messageDisplayCommon(thinking: ThinkingDisplay): TranscriptMessageDispl
         transcriptStreamingPartialOutputEnabled: true,
         transcriptStreamingSettleDelayMs: 0,
         transcriptStreamingSmoothingEnabled: false,
+        transcriptHideSuggestedRepliesAfterReply: true,
         workspacePath: null,
         debugInformationEnabled: false,
     };
@@ -206,6 +211,63 @@ export const TranscriptLayoutPreview = React.memo(function TranscriptLayoutPrevi
                 tools.map((tool) => <TranscriptRow key={tool.id} message={tool} toolChrome="activity_feed" />)
             )}
             <TranscriptRow message={agentMessage()} />
+        </PreviewStage>
+    );
+});
+
+/**
+ * A transcript density drawn by the real rows (#996): a thought, a turn's Tool calls group and the answer, as
+ * Compact folds them (one line each, a digest title) or as Full shows them (the summary and preview rows).
+ */
+export const TranscriptDensityPreview = React.memo(function TranscriptDensityPreview(props: Readonly<{ density: TranscriptDensity }>) {
+    const tools = React.useMemo(() => [
+        readToolMessage('density-read', 'relay/reconnect.ts'),
+        editToolMessage('density-edit', 'relay/reconnect.ts'),
+        toolMessage('density-test', 'yarn test reconnect'),
+    ], []);
+    const thought = React.useMemo<AgentTextMessage>(() => ({ ...thinkingMessage(), sourceCreatedAt: 0, sourceUpdatedAt: 6_000 }), []);
+    const display = React.useMemo<TranscriptMessageDisplayCommon>(() => ({
+        ...messageDisplayCommon(DEFAULT_THINKING),
+        transcriptDensity: props.density,
+    }), [props.density]);
+    const chrome = React.useMemo<TranscriptToolChromeCommon>(() => ({
+        ...toolChromeCommon('activity_feed'),
+        // The same overlay the transcript reads (`applyTranscriptDensityOverlay`): Compact previews no rows.
+        transcriptToolCallsCollapsedPreviewCount: applyTranscriptDensityOverlay('transcriptToolCallsCollapsedPreviewCount', 2, props.density),
+    }), [props.density]);
+    const row = (message: Message) => (
+        <MessageViewWithSessionCommon
+            key={message.id}
+            message={message}
+            metadata={null}
+            sessionId={PREVIEW_SESSION_ID}
+            interaction={READ_ONLY_INTERACTION}
+            forkCommon={FORK_COMMON}
+            messageDisplayCommon={display}
+            toolChromeCommon={chrome}
+            toolRouteCommon={TOOL_ROUTE_COMMON}
+            thinkingExpanded={false}
+            onThinkingExpandedChange={NOOP}
+        />
+    );
+    return (
+        <PreviewStage>
+            {row(thought)}
+            <ToolCallsGroupViewWithSessionCommon
+                id="density-group"
+                status="completed"
+                toolMessages={tools}
+                metadata={null}
+                sessionId={PREVIEW_SESSION_ID}
+                expanded={false}
+                setExpanded={NOOP}
+                interaction={READ_ONLY_INTERACTION}
+                forkCommon={FORK_COMMON}
+                messageDisplayCommon={display}
+                toolChromeCommon={chrome}
+                toolRouteCommon={TOOL_ROUTE_COMMON}
+            />
+            {row(agentMessage())}
         </PreviewStage>
     );
 });
@@ -335,7 +397,7 @@ export const SessionTranscriptSample = React.memo(function SessionTranscriptSamp
 type ChipLabels = 'all' | 'core' | 'none';
 
 /** The composer panel with the real action chips, as `AgentInput` lays them out. */
-export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll' | 'collapsed'; labels: ChipLabels; width?: number | '100%' }>) {
+export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll'; labels: ChipLabels; width?: number | '100%' }>) {
     const { theme } = useUnistyles();
     const tint = theme.colors.composer.chipTint;
     const textStyle = React.useMemo(() => resolveAgentInputActionChipTextStyle(theme), [theme]);
@@ -348,16 +410,13 @@ export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll
         props.labels === 'all' ? AGENT_INPUT_ACTION_CHIP_STYLE : [AGENT_INPUT_ACTION_CHIP_STYLE, AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE]
     ), [props.labels]);
     const anchor = React.useRef<View | null>(null);
-    const chips = props.layout === 'collapsed'
-        ? [
-            createActionMenuTriggerChip({ anchorRef: anchor, tint, showLabel: props.labels !== 'none', chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
-        ]
-        : [
-            createAgentSelectionActionChip({ anchorRef: anchor, agentId: 'claude', tint, showLabel: props.labels !== 'none', label: 'Claude', chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
-            createPermissionActionChip({ anchorRef: anchor, tint, showLabel: props.labels !== 'none', label: getPermissionModeLabelForAgentType('claude', 'default'), chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
-            <AgentInputFolderChip key="path" anchorRef={anchor} state={PREVIEW_FOLDER_STATE} tint={tint} chipStyle={extraChipStyle} textStyle={textStyle} onPress={NOOP} />,
-            createActionMenuTriggerChip({ anchorRef: anchor, tint, showLabel: props.labels === 'all', chipStyle: extraChipStyle, textStyle, onPress: NOOP }),
-        ];
+    // The leading + first, as the live row draws it (calm-shell C2).
+    const chips = [
+        createActionMenuTriggerChip({ anchorRef: anchor, tint, chipStyle: extraChipStyle, open: false, openStyle: null, onPress: NOOP }),
+        createAgentSelectionActionChip({ anchorRef: anchor, agentId: 'claude', tint, showLabel: props.labels !== 'none', label: 'Claude', chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
+        createPermissionActionChip({ anchorRef: anchor, tint, showLabel: props.labels !== 'none', label: getPermissionModeLabelForAgentType('claude', 'default'), chipStyle: coreChipStyle, textStyle, onPress: NOOP }),
+        <AgentInputFolderChip key="path" anchorRef={anchor} state={PREVIEW_FOLDER_STATE} tint={tint} chipStyle={extraChipStyle} textStyle={textStyle} onPress={NOOP} />,
+    ];
     return (
         <View style={{ flex: props.width === undefined ? 1 : undefined, overflow: 'hidden', justifyContent: 'flex-end' }} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             <View style={{ width: props.width ?? CANVAS_WIDTH, transform: [{ scale: props.width === undefined ? CANVAS_SCALE : 1 }], transformOrigin: 'bottom left', padding: theme.space.s10 }}>
@@ -375,10 +434,12 @@ export function SessionComposerSample(props: Readonly<{ layout: 'wrap' | 'scroll
 }
 
 export const ComposerActionBarPreview = React.memo(function ComposerActionBarPreview(props: Readonly<{
-    layout: 'auto' | 'wrap' | 'scroll' | 'collapsed';
+    layout: 'auto' | 'wrap' | 'scroll';
 }>) {
-    // Auto wraps on wide screens (where this page is usually read) and scrolls on phones.
-    return <SessionComposerSample layout={props.layout === 'auto' ? 'wrap' : props.layout} labels="all" />;
+    // Auto shows the flow it resolves to on this device, through the live composer's own rule.
+    const isMobileLayout = isMobileLayoutWidth(useWindowDimensions().width);
+    const layout = resolveAgentInputActionBarLayout({ configuredLayout: props.layout, platform: Platform.OS, isMobileLayout });
+    return <SessionComposerSample layout={layout} labels="all" />;
 });
 
 export const ComposerChipDensityPreview = React.memo(function ComposerChipDensityPreview(props: Readonly<{
@@ -402,6 +463,7 @@ export const EmbeddedChatPreview = React.memo(function EmbeddedChatPreview(props
     const textStyle = React.useMemo(() => resolveAgentInputActionChipTextStyle(theme), [theme]);
     const panelStyle = React.useMemo(() => resolveAgentInputPanelStyle(theme), [theme]);
     const anchor = React.useRef<View | null>(null);
+    const fieldTextStyle = useComposerFieldTextStyle();
     return (
         <SessionTranscriptSourceProvider source={PREVIEW_SOURCE}>
             <View
@@ -421,13 +483,13 @@ export const EmbeddedChatPreview = React.memo(function EmbeddedChatPreview(props
                 accessibilityElementsHidden
             >
                 <View style={{ width: EMBEDDED_CHAT_CANVAS_WIDTH, transform: [{ scale }], transformOrigin: 'bottom left', padding: theme.space.s10, gap: theme.space.s10 }}>
-                    <View style={{ alignSelf: 'flex-end', maxWidth: '100%' }}>
+                    <View style={userMessageBubbleAlignerStyle}>
                         <UserMessageBubble theme={theme}>
                             <Text style={{ color: theme.colors.message.user.foreground }}>{t('settingsSessionPages.preview.userMessage')}</Text>
                         </UserMessageBubble>
                     </View>
                     <View style={panelStyle}>
-                        <Text style={{ paddingHorizontal: theme.space.s8, paddingVertical: theme.space.s10, color: theme.colors.input.placeholder, fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE }}>
+                        <Text style={{ paddingHorizontal: theme.space.s8, paddingVertical: theme.space.s10, color: theme.colors.input.placeholder, fontSize: fieldTextStyle.fontSize }}>
                             {t('session.inputPlaceholder')}
                         </Text>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

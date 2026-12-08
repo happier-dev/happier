@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
+import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import {
     normalizePluginUiDestinationBindingV1,
     normalizePluginUiSettingsPageBindingV1,
@@ -21,6 +21,31 @@ import {
 } from './pluginSurfaceDestinationNavigation';
 
 const destination = Object.freeze({ pluginId: 'acme.notes', localId: 'notes' });
+
+describe('plugin window presentation', () => {
+    it('never silently opens an ordinary container for an unsupported window request', async () => {
+        const selected: string[] = [];
+        const page = placement({ container: 'appPage' });
+        const binding = createPluginSurfaceDestinationNavigationBinding({ placements: [page], targetKind: 'app' });
+        binding.registerOwner({ container: 'appPage', handler: () => { selected.push('ordinary'); return { ok: true }; } });
+        expect(await binding.openSurface({ destination, presentation: 'window' })).toMatchObject({ ok: false, code: 'unsupported_method' });
+        expect(selected).toEqual([]);
+        expect(await binding.openSurface({ destination })).toEqual({ ok: true });
+        expect(selected).toEqual(['ordinary']);
+    });
+
+    it('dispatches one admitted destination to its window owner and preserves its exact launch request', async () => {
+        const opened: unknown[] = [];
+        const binding = createPluginSurfaceDestinationNavigationBinding({
+            placements: [placement({ container: 'appPage' })], targetKind: 'app',
+        });
+        binding.registerOwner({ container: 'appPage', handler: () => { throw new Error('must use window owner'); },
+            openWindow: resolution => { opened.push(resolution.request); return { ok: true }; } });
+        const request = { destination, subPath: 'recent', presentation: 'window' as const };
+        expect(await binding.openSurface(request)).toEqual({ ok: true });
+        expect(opened).toEqual([request]);
+    });
+});
 
 function executionOrigin(input: Readonly<{
     pluginId?: string;
@@ -123,6 +148,24 @@ const retiredAccountLifetime: ActiveServerAccountScopeLifetime = Object.freeze({
 });
 
 describe('plugin surface destination navigation', () => {
+    it('opens an account-scoped shared row only in its own Account', async () => {
+        const accountLifetime = { ...retiredAccountLifetime, isCurrent: () => true };
+        const appPage = placement({ container: 'appPage' });
+        const open = vi.fn(async () => ({ ok: true as const }));
+        const binding = createPluginSurfaceDestinationNavigationBinding({ placements: [appPage], targetKind: 'app', accountLifetime });
+        binding.registerOwner({ container: 'appPage', handler: open });
+        const request = {
+            destination,
+            input: { pluginId: destination.pluginId, collectionId: 'documents', ownerAccountId: 'owner', rowId: 'doc-1' },
+        };
+
+        await expect(binding.openSurface(request, { ...accountLifetime.scope, accountId: 'other' }))
+            .resolves.toMatchObject({ ok: false, reason: 'plugin_surface_open_origin_unavailable' });
+        expect(open).not.toHaveBeenCalled();
+        await expect(binding.openSurface(request, accountLifetime.scope)).resolves.toEqual({ ok: true });
+        expect(open).toHaveBeenCalledWith(expect.objectContaining({ request }));
+    });
+
     it('registers the current owner before descendant layout navigation on mount and replacement', async () => {
         const appPage = placement({ container: 'appPage' });
         const firstOwner = vi.fn(async () => ({ ok: true as const }));
@@ -487,6 +530,24 @@ describe('plugin surface destination navigation', () => {
             reason: 'plugin_surface_open_destination_unknown',
         });
         expect(openPage).not.toHaveBeenCalled();
+    });
+
+    it('hands a Settings page its plugin-local location, the way an App Page route receives one', async () => {
+        const page = settingsPage();
+        const openSettingsPage = vi.fn(async () => ({ ok: true as const }));
+        const open = createPluginSurfaceDestinationOpenSurfaceHandler({
+            placements: [],
+            settingsPages: [page],
+            targetKind: 'app',
+            handlers: { settingsPage: openSettingsPage },
+        });
+        const located: PluginSurfaceOpenRequest = Object.freeze({
+            destination: { pluginId: 'acme.settings', localId: 'preferences' },
+            subPath: 'bots/connection-1',
+        });
+
+        await expect(open(located)).resolves.toEqual({ ok: true });
+        expect(openSettingsPage).toHaveBeenCalledWith(expect.objectContaining({ placement: page, request: located }));
     });
 
     it('rejects a sub-path for a pane destination instead of selecting it and dropping the location', async () => {

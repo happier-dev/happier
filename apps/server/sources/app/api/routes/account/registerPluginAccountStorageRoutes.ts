@@ -3,13 +3,13 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { z } from "zod/mini";
 
 import {
-    mutatePluginAccountStorageInTx,
-    readPluginAccountStorageInTx,
+    mutatePluginAccountStorage,
+    readPluginAccountStorage,
 } from "@/app/kv/pluginAccountStorage";
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { isTransactionStorageError } from '@/storage/transactionErrors';
 
 import { type Fastify } from "../../types";
 
@@ -30,7 +30,7 @@ function unavailable() {
 }
 
 function readResponseForStorageResult(
-    result: Awaited<ReturnType<typeof readPluginAccountStorageInTx>>,
+    result: Awaited<ReturnType<typeof readPluginAccountStorage>>,
 ) {
     if (result.status === "absent" || result.status === "deleted") return result;
     if (result.status !== "present") return null;
@@ -66,14 +66,15 @@ export function registerPluginAccountStorageRoutes(app: Fastify): void {
             return reply.code(503).send(unavailable());
         }
         try {
-            const result = await inReadSnapshot(async (tx) => await readPluginAccountStorageInTx(tx, {
+            const result = await readPluginAccountStorage({
                 accountId: request.userId,
                 pluginId: request.params.pluginId,
-            }));
+            });
             const response = readResponseForStorageResult(result);
             if (response === null) return reply.code(503).send(unavailable());
             return reply.send(response);
-        } catch {
+        } catch (error) {
+            if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });
         }
     });
@@ -98,17 +99,18 @@ export function registerPluginAccountStorageRoutes(app: Fastify): void {
             return reply.code(503).send(unavailable());
         }
         try {
-            const result = await inTx(async (tx) => await mutatePluginAccountStorageInTx(tx, {
+            const result = await mutatePluginAccountStorage({
                 accountId: request.userId,
                 pluginId: request.params.pluginId,
                 expectedRevision: request.body.expectedRevision,
                 envelope: request.body.content,
-            }));
+            });
             if (result.status === "updated" || result.status === "conflict") {
                 return reply.send({ status: result.status, revision: result.revision });
             }
             return reply.code(503).send(unavailable());
-        } catch {
+        } catch (error) {
+            if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });
         }
     });

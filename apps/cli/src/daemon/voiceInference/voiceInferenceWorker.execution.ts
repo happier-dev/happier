@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, realpath, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { lstat, realpath, rm } from 'node:fs/promises';
+import { isAbsolute, relative } from 'node:path';
 
 import { DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH } from '@happier-dev/protocol/daemon/voiceInference';
 import type {
@@ -12,6 +11,7 @@ import type {
 import { createInferenceDiagnostics, createUnavailableInferenceDiagnostics } from '@/daemon/inference/inferenceDiagnostics';
 
 import { validateDaemonVoiceInferenceAudioInput } from './validateDaemonVoiceInferenceAudioInput';
+import { resolveSttPackId } from './resolveSttPackId';
 import {
   createVoiceInferenceError,
   normalizePackId,
@@ -20,6 +20,7 @@ import {
 } from './voiceInferenceWorker.shared';
 import type { VoiceInferenceWorkerLifecycleContext } from './voiceInferenceWorker.lifecycle';
 import { resolveVoiceInferencePaths } from './voiceInferencePaths';
+import type { VoiceLatencyTrace } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 import type { VoiceInferenceStreamingTranscriptionSession } from './voiceInferenceRuntimeTypes';
 
 export type VoiceInferenceWorkerStreamingTranscriptionSession = VoiceInferenceStreamingTranscriptionSession & Readonly<{
@@ -35,10 +36,11 @@ export type VoiceInferenceWorkerExecutionHandle = Readonly<{
     speed: number | null;
     output: DaemonVoiceInferenceAudioOutput;
     signal?: AbortSignal | null;
+    trace?: VoiceLatencyTrace;
   }>) => Promise<Readonly<{
     requestId: string;
     output: DaemonVoiceInferenceAudioOutput;
-    filePath: string;
+    bytes: Uint8Array;
     sizeBytes: number;
     name: string;
   }>>;
@@ -83,7 +85,6 @@ type RequestCancellationState = {
 };
 
 export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecutionDeps): Readonly<VoiceInferenceWorkerExecutionHandle & Readonly<{ abortAllRequests: () => Promise<void> }>> {
-  const paths = resolveVoiceInferencePaths();
   const ttsCancellationState = createRequestCancellationState();
   const sttCancellationState = createRequestCancellationState();
 
@@ -103,17 +104,6 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
     const normalized = lastPart.trim();
     if (!normalized || normalized === '.' || normalized === '..') return fallback;
     return normalized;
-  }
-
-  function sanitizeOpaqueIdForFileName(candidate: string, fallback: string): string {
-    // Ensure RPC-controlled ids cannot escape via `/`, `\\`, or absolute path patterns.
-    const trimmed = candidate.trim();
-    if (!trimmed) return fallback;
-    const lastPart = trimmed.split(/[\\/]/).pop() ?? '';
-    const normalized = lastPart.trim();
-    if (!normalized || normalized === '.' || normalized === '..') return fallback;
-    const safe = normalized.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64);
-    return safe.length > 0 ? safe : fallback;
   }
 
   function isValidRequestId(requestId: string): boolean {
@@ -195,7 +185,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
   }
 
   async function assertTempUploadPath(filePath: string): Promise<void> {
-    const resolvedTempDir = await realpath(paths.tempDir);
+    const resolvedTempDir = await realpath(resolveVoiceInferencePaths().tempDir);
     const fileStats = await lstat(filePath).catch(() => {
       throw createVoiceInferenceError('invalid_audio_input', 'voice_inference_invalid_upload_path');
     });
@@ -240,7 +230,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
 
   return {
     abortAllRequests,
-    synthesizeTts: async ({ requestId, text, packId, voiceId, speed, output, signal }) => {
+    synthesizeTts: async ({ requestId, text, packId, voiceId, speed, output, signal, trace }) => {
       if (params.lifecycle.isStopped()) {
         throw createVoiceInferenceError('internal_error', 'voice_inference_worker_stopped');
       }
@@ -252,7 +242,6 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
       const abortController = new AbortController();
       const unlinkAbortSignal = linkAbortSignal(signal, abortController);
       const unregisterRequest = registerRequestAbortController(ttsCancellationState, requestId, abortController);
-      let stagedOutputFilePath: string | null = null;
       try {
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
@@ -266,6 +255,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
             if (abortController.signal.aborted) {
               throw createVoiceInferenceError('cancelled');
             }
+            trace?.({ phase: 'synthesis_started' });
             const synthesized = await runtime.synthesizeTts({
               requestId,
               text,
@@ -279,6 +269,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
               output,
               signal: abortController.signal,
             });
+            trace?.({ phase: 'synthesis_first_audio_ready' });
             if (abortController.signal.aborted) {
               throw createVoiceInferenceError('cancelled');
             }
@@ -293,29 +284,19 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
               typeof synthesized.name === 'string' ? synthesized.name : '',
               fallbackFileName,
             );
-            const safeRequestId = sanitizeOpaqueIdForFileName(requestId, 'request');
-            const filePath = join(paths.tempDir, `${safeRequestId}-${randomUUID()}-${fileName}`);
             const synthesizedBytes = synthesized.bytes;
-            stagedOutputFilePath = filePath;
-            await writeFile(filePath, synthesizedBytes);
-            if (abortController.signal.aborted) {
-              throw createVoiceInferenceError('cancelled');
-            }
+            if (abortController.signal.aborted) throw createVoiceInferenceError('cancelled');
             const result = {
               requestId,
               output: synthesized.output,
-              filePath,
+              bytes: synthesizedBytes,
               sizeBytes: synthesizedBytes.byteLength,
               name: fileName,
             };
-            stagedOutputFilePath = null;
             return result;
           });
         }, { signal: abortController.signal });
       } catch (error) {
-        if (stagedOutputFilePath) {
-          await rm(stagedOutputFilePath, { force: true }).catch(() => undefined);
-        }
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
         }
@@ -347,15 +328,16 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
         }
         await assertTempUploadPath(filePath);
         cleanupFilePath = filePath;
+        const resolvedPackId = resolveSttPackId(normalizedPackId, language, false);
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
         }
-        const transcribed = await params.lifecycle.runExclusive(normalizedPackId, async () => {
+        const transcribed = await params.lifecycle.runExclusive(resolvedPackId, async () => {
           if (abortController.signal.aborted) {
             throw createVoiceInferenceError('cancelled');
           }
           return await runWithRuntimeErrorHandling(async () => {
-            const { runtime, packDir, manifest, runtimeDescriptor, supportArtifacts } = await params.lifecycle.warmRuntimeForPack(normalizedPackId, abortController.signal);
+            const { runtime, packDir, manifest, runtimeDescriptor, supportArtifacts } = await params.lifecycle.warmRuntimeForPack(resolvedPackId, abortController.signal);
             if (abortController.signal.aborted) {
               throw createVoiceInferenceError('cancelled');
             }
@@ -371,7 +353,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
               requestId,
               filePath: validatedInput.filePath,
               inputMimeType: validatedInput.inputMimeType,
-              packId: normalizedPackId,
+              packId: resolvedPackId,
               packDir,
               manifest,
               runtimeDescriptor,
@@ -387,7 +369,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
               requestId,
               text: transcribed.text,
               language: transcribed.language,
-              modelPackId: normalizedPackId,
+              modelPackId: resolvedPackId,
             };
           });
         }, { signal: abortController.signal });
@@ -423,10 +405,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
         throw createVoiceInferenceError('internal_error', 'voice_inference_worker_stopped');
       }
       assertValidRequestId(requestId);
-      const normalizedPackId = normalizePackId(packId);
-      if (!normalizedPackId) {
-        throw createVoiceInferenceError('model_not_installed');
-      }
+      const normalizedPackId = resolveSttPackId(packId, language, true);
 
       const abortController = new AbortController();
       const unlinkAbortSignal = linkAbortSignal(signal, abortController);
@@ -457,6 +436,9 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
       };
 
       const abortListener = () => {
+        // The stream has retired. Its native close may still be running while
+        // the next utterance reuses this admitted call's request identity.
+        releaseRequestOwnership();
         void closeRuntimeSession({ cancel: true });
       };
       abortController.signal.addEventListener('abort', abortListener, { once: true });

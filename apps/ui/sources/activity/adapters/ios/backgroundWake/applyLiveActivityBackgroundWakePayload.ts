@@ -27,6 +27,9 @@ const BackgroundWakePayloadSchema = z.strictObject({
     snapshotFingerprint: z.string().check(z.trim(), z.minLength(1)),
     contentState: z.optional(z.nullable(HappierFocusLiveActivityContentStateV1Schema)),
 }).check(z.superRefine((payload, ctx) => {
+    if (payload.contentState && payload.contentState.sessionId !== payload.activityKey.sessionId) {
+        ctx.addIssue({ code: "custom", path: ['contentState', 'sessionId'], message: 'Live Activity Session must match its activity key' });
+    }
     if (payload.event !== 'update') return;
     if (payload.contentState !== null && payload.contentState !== undefined) return;
     ctx.addIssue({

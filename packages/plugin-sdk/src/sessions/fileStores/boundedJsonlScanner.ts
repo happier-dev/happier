@@ -44,6 +44,8 @@ export type JsonlByteCursorV1 = Readonly<{ v: 1; kind: 'byteOffset'; offset: num
 
 export type JsonlParsedLineV1 = Readonly<{
   value: unknown;
+  /** Complete nonblank input that could not be decoded as JSON. */
+  malformed?: true;
   startOffsetBytes: number;
   endOffsetBytes: number;
 }>;
@@ -57,13 +59,14 @@ export type JsonlForwardLineV1 = Readonly<{
 
 export type JsonlSourceDiagnosticV1 = Readonly<{
   code: 'malformed_source_utf8';
+  severity: 'required';
   count: number;
   positions: readonly number[];
 }>;
 
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_MAX_OVERSIZE_LINE_BYTES = 8 * 1024 * 1024;
-const MAX_SOURCE_DIAGNOSTIC_POSITIONS = 200;
+export const MAX_SOURCE_DIAGNOSTIC_POSITIONS = 200;
 
 const defaultFileSystem: JsonlScannerFileSystemV1 = {
   async stat(filePath) {
@@ -188,16 +191,54 @@ function buildMalformedSourceDiagnostics(
 ): readonly JsonlSourceDiagnosticV1[] | undefined {
   return count === 0
     ? undefined
-    : [{ code: 'malformed_source_utf8', count, positions }];
+    : [malformedUtf8Diagnostic(count, positions)];
 }
 
-function splitLines(buffer: Buffer): string[] {
-  return splitCompleteLineBuffers(buffer, true).flatMap((line) => {
-    const decoded = decodeSourceLine(line.value);
-    if (!decoded.ok) return [];
+function malformedUtf8Diagnostic(count: number, positions: readonly number[]): JsonlSourceDiagnosticV1 {
+  return { code: 'malformed_source_utf8', severity: 'required', count, positions };
+}
+
+function forEachDecodedLineForward(
+  buffer: Buffer,
+  visitor: (line: string) => boolean,
+): void {
+  let startOffsetBytes = 0;
+  for (
+    let index = buffer.indexOf(0x0a, 0);
+    index >= 0;
+    index = buffer.indexOf(0x0a, startOffsetBytes)
+  ) {
+    const decoded = decodeSourceLine(buffer.subarray(startOffsetBytes, index));
+    startOffsetBytes = index + 1;
+    if (!decoded.ok) continue;
     const trimmed = decoded.value.trim();
-    return trimmed.length > 0 ? [trimmed] : [];
-  });
+    if (trimmed.length > 0 && visitor(trimmed)) return;
+  }
+  if (startOffsetBytes < buffer.byteLength) {
+    const decoded = decodeSourceLine(buffer.subarray(startOffsetBytes));
+    if (decoded.ok) {
+      const trimmed = decoded.value.trim();
+      if (trimmed.length > 0) visitor(trimmed);
+    }
+  }
+}
+
+function forEachDecodedLineBackward(
+  buffer: Buffer,
+  visitor: (line: string) => boolean,
+): void {
+  let endOffsetBytes = buffer.byteLength;
+  while (endOffsetBytes > 0) {
+    const newlineIndex = buffer.lastIndexOf(0x0a, endOffsetBytes - 1);
+    const startOffsetBytes = newlineIndex + 1;
+    const slice = buffer.subarray(startOffsetBytes, endOffsetBytes);
+    endOffsetBytes = newlineIndex;
+    if (slice.byteLength === 0) continue;
+    const decoded = decodeSourceLine(slice);
+    if (!decoded.ok) continue;
+    const trimmed = decoded.value.trim();
+    if (trimmed.length > 0 && visitor(trimmed)) return;
+  }
 }
 
 function splitCompleteLineBuffers(
@@ -214,8 +255,11 @@ function splitCompleteLineBuffers(
     endOffsetBytes: number;
   }>> = [];
   let startOffsetBytes = 0;
-  for (let index = 0; index < buffer.byteLength; index += 1) {
-    if (buffer[index] !== 0x0a) continue;
+  for (
+    let index = buffer.indexOf(0x0a, 0);
+    index >= 0;
+    index = buffer.indexOf(0x0a, startOffsetBytes)
+  ) {
     lines.push({
       value: buffer.subarray(startOffsetBytes, index),
       startOffsetBytes,
@@ -233,54 +277,56 @@ function splitCompleteLineBuffers(
   return lines;
 }
 
-function findTitleFromTail(records: readonly unknown[], fallback: string | null): string | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index];
-    if (!isRecord(record)) continue;
-    if (record.type === 'session_info') {
-      const title = readString(record.name);
-      if (title) return title;
+/**
+ * `scanJsonlSessionFile`'s `lastActivityAtMs` without its title and message
+ * reads: the same tail window, and the head only when the tail holds no
+ * timestamp. For ordering a whole store by activity before reading any page's
+ * titles. `null` when the file is unreadable or (head read) has no header.
+ */
+export async function readJsonlSessionLastActivityMs(
+  filePath: string,
+  bounds: JsonlScanBoundsV1 = {},
+): Promise<number | null> {
+  const fileSystem = bounds.fileSystem ?? defaultFileSystem;
+  try {
+    const fileStat = await fileSystem.stat(filePath);
+    const tailBytes = normalizePositiveInteger(bounds.tailBytes, DEFAULT_TAIL_BYTES);
+    const tailStart = Math.max(0, fileStat.size - tailBytes);
+    const tail = await fileSystem.read(filePath, tailStart, Math.min(tailBytes, fileStat.size - tailStart));
+    let tailTimestampMs: number | null = null;
+    forEachDecodedLineBackward(tail, (line) => {
+      const record = parseJsonLine(line);
+      if (!isRecord(record)) return false;
+      const timestamp = parseTimestampMs(record.timestamp);
+      if (timestamp != null) {
+        tailTimestampMs = timestamp;
+        return true;
+      }
+      return false;
+    });
+    if (tailTimestampMs !== null) {
+      return tailTimestampMs;
     }
+    const headBytes = normalizePositiveInteger(bounds.headBytes, DEFAULT_HEAD_BYTES);
+    const head = await fileSystem.read(filePath, 0, Math.min(headBytes, fileStat.size));
+    let header: ReturnType<typeof parseDefaultSessionHeader> = null;
+    forEachDecodedLineForward(head, (line) => {
+      const record = parseJsonLine(line);
+      if (record === null) return false;
+      const candidate = parseDefaultSessionHeader(record);
+      if (candidate !== null) {
+        header = candidate;
+        return true;
+      }
+      return false;
+    });
+    return header !== null
+      ? (header as NonNullable<ReturnType<typeof parseDefaultSessionHeader>>).createdAtMs
+        ?? Math.max(0, Math.trunc(fileStat.mtimeMs))
+      : null;
+  } catch {
+    return null;
   }
-  return fallback;
-}
-
-function findTitleFromHead(records: readonly unknown[], fallback: string | null): string | null {
-  for (const record of records) {
-    if (!isRecord(record) || record.type !== 'title') continue;
-    const title = readString(record.title);
-    if (title) return title;
-  }
-  return fallback;
-}
-
-function findLastUserMessage(records: readonly unknown[]): string | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const text = extractUserMessageText(records[index]);
-    if (text) return text;
-  }
-  return null;
-}
-
-function findLastTimestampMs(records: readonly unknown[]): number | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index];
-    if (!isRecord(record)) continue;
-    const timestamp = parseTimestampMs(record.timestamp);
-    if (timestamp != null) return timestamp;
-  }
-  return null;
-}
-
-function findFirstUserMessage(lines: readonly string[], limit: number): string | null {
-  for (const line of lines.slice(0, limit)) {
-    const text = extractUserMessageText(parseJsonLine(line));
-    if (text) {
-      const userText = readSessionInputPromptUserTextV1(text);
-      if (userText.trim()) return userText;
-    }
-  }
-  return null;
 }
 
 export async function scanJsonlSessionFile(
@@ -294,28 +340,68 @@ export async function scanJsonlSessionFile(
     const tailBytes = normalizePositiveInteger(bounds.tailBytes, DEFAULT_TAIL_BYTES);
     const fullScanLineLimit = normalizePositiveInteger(bounds.fullScanLineLimit, DEFAULT_FULL_SCAN_LINE_LIMIT);
     const head = await fileSystem.read(filePath, 0, Math.min(headBytes, fileStat.size));
-    const headLines = splitLines(head);
-    const headRecords = headLines.map(parseJsonLine).filter((record): record is unknown => record !== null);
-    const header = headRecords
-      .map(parseDefaultSessionHeader)
-      .find((candidate) => candidate !== null) ?? null;
+
+    let header: ReturnType<typeof parseDefaultSessionHeader> = null;
+    let headTitle: string | null = null;
+    let firstUserMessage: string | null = null;
+    let headLineIndex = 0;
+
+    forEachDecodedLineForward(head, (line) => {
+      const lineNumber = headLineIndex;
+      headLineIndex += 1;
+      const record = parseJsonLine(line);
+      if (record === null) return false;
+      if (header === null) {
+        header = parseDefaultSessionHeader(record);
+      }
+      if (headTitle === null && isRecord(record) && record.type === 'title') {
+        headTitle = readString(record.title);
+      }
+      if (firstUserMessage === null && lineNumber < fullScanLineLimit) {
+        const text = extractUserMessageText(record);
+        if (text) {
+          const userText = readSessionInputPromptUserTextV1(text);
+          if (userText.trim()) firstUserMessage = userText;
+        }
+      }
+      return header !== null && headTitle !== null && (firstUserMessage !== null || headLineIndex >= fullScanLineLimit);
+    });
     if (!header) return null;
+    const resolvedHeader = header as NonNullable<ReturnType<typeof parseDefaultSessionHeader>>;
 
     const tailStart = Math.max(0, fileStat.size - tailBytes);
     const tail = await fileSystem.read(filePath, tailStart, Math.min(tailBytes, fileStat.size - tailStart));
-    const tailRecords = splitLines(tail).map(parseJsonLine).filter((record): record is unknown => record !== null);
-    const lastTimestampMs = findLastTimestampMs(tailRecords);
-    const fallbackActivity = header.createdAtMs ?? Math.max(0, Math.trunc(fileStat.mtimeMs));
+    let tailTitle: string | null = null;
+    let lastUserMessage: string | null = null;
+    let lastTimestampMs: number | null = null;
+
+    forEachDecodedLineBackward(tail, (line) => {
+      const record = parseJsonLine(line);
+      if (record === null) return false;
+      if (lastTimestampMs === null && isRecord(record)) {
+        const timestamp = parseTimestampMs(record.timestamp);
+        if (timestamp != null) lastTimestampMs = timestamp;
+      }
+      if (lastUserMessage === null) {
+        const text = extractUserMessageText(record);
+        if (text) lastUserMessage = text;
+      }
+      if (headTitle === null && tailTitle === null && isRecord(record) && record.type === 'session_info') {
+        const name = readString(record.name);
+        if (name) tailTitle = name;
+      }
+      return lastTimestampMs !== null && lastUserMessage !== null && (headTitle !== null || tailTitle !== null);
+    });
 
     return {
       filePath,
-      sessionId: header.sessionId,
-      cwd: header.cwd,
-      createdAtMs: header.createdAtMs,
-      title: findTitleFromHead(headRecords, null) ?? findTitleFromTail(tailRecords, header.title),
-      firstUserMessage: findFirstUserMessage(headLines, fullScanLineLimit),
-      lastUserMessage: findLastUserMessage(tailRecords),
-      lastActivityAtMs: lastTimestampMs ?? fallbackActivity,
+      sessionId: resolvedHeader.sessionId,
+      cwd: resolvedHeader.cwd,
+      createdAtMs: resolvedHeader.createdAtMs,
+      title: headTitle ?? tailTitle ?? resolvedHeader.title,
+      firstUserMessage,
+      lastUserMessage,
+      lastActivityAtMs: lastTimestampMs ?? resolvedHeader.createdAtMs ?? Math.max(0, Math.trunc(fileStat.mtimeMs)),
     };
   } catch {
     return null;
@@ -519,7 +605,7 @@ async function scanSparseJsonlBackwardPage(
   params: Parameters<typeof readJsonlFileBackwardPage>[0] & { fileSystem: JsonlScannerFileSystemV1 },
   initialEnd: number,
 ): ReturnType<typeof readJsonlFileBackwardPage> {
-  const offsets = [...new Set(params.candidateByteOffsets)].filter(offset => offset < initialEnd).sort((a, b) => b - a);
+  const offsets = params.candidateByteOffsets!;
   const maxBytes = normalizePositiveInteger(params.maxBytes, DEFAULT_TAIL_BYTES);
   const maxItems = normalizePositiveInteger(params.maxItems, 100);
   let bytesRead = 0;
@@ -542,8 +628,9 @@ async function scanSparseJsonlBackwardPage(
   let malformedCount = 0;
   const malformedPositions: number[] = [];
   const damagedRow = new Error('Admitted row has invalid UTF-8');
-  let offsetIndex = 0;
-  for (; offsetIndex < offsets.length && itemCount < maxItems && bytesRead < maxBytes; offsetIndex++) {
+  let offsetIndex = offsets.length - 1;
+  while (offsetIndex >= 0 && offsets[offsetIndex]! >= initialEnd) offsetIndex--;
+  for (; offsetIndex >= 0 && itemCount < maxItems && bytesRead < maxBytes; offsetIndex--) {
     const offset = offsets[offsetIndex]!;
     let selected: JsonlForwardLineV1 | undefined;
     try {
@@ -578,7 +665,7 @@ async function scanSparseJsonlBackwardPage(
     // Also commits diagnosed/empty rows without inventing a decoded item.
     params.onSkippedRange?.(offset, offset, tailOffsetBytes);
   }
-  if (offsetIndex === offsets.length) {
+  if (offsetIndex < 0) {
     if (nextEndOffsetBytes > 0) params.onSkippedRange?.(0, nextEndOffsetBytes, tailOffsetBytes);
     nextEndOffsetBytes = 0;
   }
@@ -688,7 +775,7 @@ async function scanJsonlBackwardPage(
       }
       if (!decoded.ok) {
         malformedCount += 1;
-        params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1, positions: [startOffsetAbs + decoded.malformedOffsetBytes] });
+        params.onDiagnostic?.(malformedUtf8Diagnostic(1, [startOffsetAbs + decoded.malformedOffsetBytes]));
         if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
           malformedPositions.push(startOffsetAbs + decoded.malformedOffsetBytes);
         }
@@ -696,7 +783,8 @@ async function scanJsonlBackwardPage(
       }
       if (parsed === null && (!params.includeMalformedRecords || decoded.value.trim().length === 0
         || (endOffsetAbs === initialEnd && decoded.value.trim() !== 'null'))) continue;
-      acceptLine({ value: parsed, startOffsetBytes: startOffsetAbs, endOffsetBytes: endOffsetAbs });
+      acceptLine({ value: parsed, startOffsetBytes: startOffsetAbs, endOffsetBytes: endOffsetAbs,
+        ...(parsed === null && decoded.value.trim() !== 'null' ? { malformed: true } : {}) });
     }
 
     if (segmentEndIndex > 0) {
@@ -718,7 +806,7 @@ async function scanJsonlBackwardPage(
       const decoded = decodeSourceLine(carry);
       if (!decoded.ok) {
         malformedCount += 1;
-        params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1, positions: [decoded.malformedOffsetBytes] });
+        params.onDiagnostic?.(malformedUtf8Diagnostic(1, [decoded.malformedOffsetBytes]));
         if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
           malformedPositions.push(decoded.malformedOffsetBytes);
         }
@@ -729,7 +817,8 @@ async function scanJsonlBackwardPage(
         }
         if (parsed !== null || (params.includeMalformedRecords && decoded.value.trim().length > 0
           && (carry.length < initialEnd || decoded.value.trim() === 'null'))) {
-          acceptLine({ value: parsed, startOffsetBytes: 0, endOffsetBytes: carry.length });
+          acceptLine({ value: parsed, startOffsetBytes: 0, endOffsetBytes: carry.length,
+            ...(parsed === null && decoded.value.trim() !== 'null' ? { malformed: true } : {}) });
         }
       }
     }
@@ -853,8 +942,7 @@ async function scanJsonlForwardLines(
         if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
           malformedPositions.push(lineOffset + decoded.malformedOffsetBytes);
         }
-        params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1,
-          positions: [lineOffset + decoded.malformedOffsetBytes] });
+        params.onDiagnostic?.(malformedUtf8Diagnostic(1, [lineOffset + decoded.malformedOffsetBytes]));
         lineStartIndex = index + 1;
         continue;
       }
@@ -885,8 +973,7 @@ async function scanJsonlForwardLines(
       if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) {
         malformedPositions.push(carryStartOffset + decoded.malformedOffsetBytes);
       }
-      params.onDiagnostic?.({ code: 'malformed_source_utf8', count: 1,
-        positions: [carryStartOffset + decoded.malformedOffsetBytes] });
+      params.onDiagnostic?.(malformedUtf8Diagnostic(1, [carryStartOffset + decoded.malformedOffsetBytes]));
       carryChunks = [];
       carryLength = 0;
       carryStartOffset = fileSize;
@@ -952,6 +1039,7 @@ export async function readJsonlFileForward(params: Readonly<{
         ? []
         : [{
           value: line.value,
+          ...(line.value === null && line.rawLine !== 'null' ? { malformed: true as const } : {}),
           startOffsetBytes: line.startOffsetBytes,
           endOffsetBytes: line.endOffsetBytes,
         }],

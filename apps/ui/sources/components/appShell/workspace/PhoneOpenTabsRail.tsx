@@ -6,6 +6,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { DocumentTabStrip, type DocumentTabItem, type DocumentTabEntityDragSource } from '@/components/ui/navigation/DocumentTabStrip';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
+import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useActiveServerAccountScope, useSession } from '@/sync/domains/state/storage';
@@ -15,7 +17,7 @@ import { t } from '@/text';
 import { Modal } from '@/modal';
 import { hrefForDestinationRef, resolveCurrentAppDestination, useDestinationInstanceTitles } from '../destinations/compactAppDestinationCatalog';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { useOptionalWorkspaceNavigation } from './WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, type WorkspacePhoneControls } from './WorkspaceNavigationContext';
 import { usePhoneWorkspaceTabs, type PhoneWorkspaceTab } from './usePhoneWorkspaceTabs';
 import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
 
@@ -31,9 +33,9 @@ type RailItem = DocumentTabItem & Readonly<{
 }>;
 
 const styles = StyleSheet.create((theme) => ({
+    // The strip keeps a finger's room above and below its pills inside its own viewport (44 pt tab targets).
     root: {
-        paddingTop: theme.space.s2,
-        paddingBottom: theme.space.s8,
+        paddingBottom: theme.space.s2,
     },
     synced: {
         flexDirection: 'row',
@@ -95,7 +97,12 @@ const styles = StyleSheet.create((theme) => ({
  * history step); the open tab carries its close. Hidden below two tabs.
  */
 export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
-    const phoneTabs = usePhoneWorkspaceTabs();
+    // Session content is demanded for the pills the rail has mounted (its window), not every open tab.
+    const [mountedTabKeys, setMountedTabKeys] = React.useState<ReadonlySet<string>>(NO_MOUNTED_TABS);
+    const reportMountedTabKeys = React.useCallback((keys: readonly string[]) => {
+        setMountedTabKeys(current => current.size === keys.length && keys.every(key => current.has(key)) ? current : new Set(keys));
+    }, []);
+    const phoneTabs = usePhoneWorkspaceTabs(mountedTabKeys);
     const scope = useActiveServerAccountScope();
     const runtime = useEntityDragDropRuntime();
     const dragBindingId = React.useId();
@@ -186,8 +193,8 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
                 renderLeadingIcon={renderLeadingIcon}
                 entityDragSource={entityDragSource}
                 tabNativeId={railTabNativeId}
-                panelNativeId={railPanelNativeId}
                 railTrailing={trailing}
+                onMountedTabKeysChange={reportMountedTabKeys}
                 testIds={RAIL_TEST_IDS}
             />
             {activeTab && activeTab.panes.length > 1 && catalog ? (
@@ -203,7 +210,7 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
  */
 const PhoneSplitPager = React.memo(function PhoneSplitPager(props: Readonly<{
     tab: PhoneWorkspaceTab;
-    catalog: NonNullable<NonNullable<ReturnType<typeof useOptionalWorkspaceNavigation>>['phone']>['catalog'];
+    catalog: WorkspacePhoneControls['catalog'];
     onShowPane: (paneId: string) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -229,7 +236,6 @@ const PhoneSplitPager = React.memo(function PhoneSplitPager(props: Readonly<{
                 onPress={() => props.onShowPane(next.id)}
                 accessibilityRole="button"
                 accessibilityLabel={`${t('phoneNav.rail.nextPane')}: ${paneName(next)}`}
-                hitSlop={8}
             >
                 <Text style={styles.pagerNextLabel}>{paneName(next)}</Text>
                 <Icon name="caret-right" size={14} color={theme.colors.text.link} />
@@ -239,17 +245,19 @@ const PhoneSplitPager = React.memo(function PhoneSplitPager(props: Readonly<{
 });
 
 const noop = () => {};
+const NO_MOUNTED_TABS: ReadonlySet<string> = new Set();
 const railTabNativeId = (key: string) => `phone-rail-tab-${key}`;
-const railPanelNativeId = (key: string) => `phone-rail-panel-${key}`;
 const RAIL_TEST_IDS = {
     tab: (key: string) => `phone-rail-tab-${key}`,
     tabClose: (key: string) => `phone-rail-tab-close-${key}`,
 };
 
-/** A session tab carries its agent's mark, like the session row and header do. */
+/** A session tab carries the mark its row and header carry: a Bot's face, otherwise its Agent's mark. */
 const RailSessionMark = React.memo(function RailSessionMark(props: Readonly<{ sessionId: string; serverId: string | null }>) {
     const { theme } = useUnistyles();
     const session = useSession(props.sessionId, props.serverId);
+    const botFace = session ? readSessionBotFaceFacts(session, props.serverId) : null;
+    if (botFace) return <SessionBotFace facts={botFace} size={14} />;
     const agentId = session ? readSessionPresentationAgentId(session) ?? '' : '';
     const machineId = session ? readSessionOwnerMetadataView(session)?.machineId ?? null : null;
     return (

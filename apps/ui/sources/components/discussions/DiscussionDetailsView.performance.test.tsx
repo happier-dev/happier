@@ -13,6 +13,9 @@ import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifa
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -22,8 +25,13 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
 const counters = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
+const transcriptList = vi.hoisted(() => ({ state: null as null | Readonly<{ props: unknown }> }));
 vi.mock('react-native', async () => {
     const React = await import('react');
     const { createRenderCommitCounter, useRenderCommitCounter } = await import('@/dev/testkit/performance/counts');
@@ -34,7 +42,7 @@ vi.mock('react-native', async () => {
         const id = props.testID ?? '';
         const counter = React.useMemo(() => {
             const counter = createRenderCommitCounter();
-            if (id.startsWith('session-discussion-message-group-')) counters.set(id, counter);
+            if (id === 'session-discussion-details' || id.startsWith('session-discussion-message-group-')) counters.set(id, counter);
             return counter;
         }, [id]);
         useRenderCommitCounter(counter);
@@ -43,15 +51,21 @@ vi.mock('react-native', async () => {
     return { ...native, View };
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+// Observe settled disclosures; the default native animation boundary leaves timing callbacks pending.
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated'))
+    .createReanimatedModuleMock({ settleTimingCallbacks: true }));
+const approvalRouterPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: approvalRouterPush } }).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@legendapp/list/react-native', async importOriginal => {
     const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
     // The host renderer has no measured viewport. Use the canonical native-list
     // presentation boundary (eight visible rows), retaining the real screen,
     // Markdown and data owners. No Discussion logic or row is mocked.
-    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(),
-        renderItemLimit: 8, memoizeItems: true }).module;
+    const mock = createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(),
+        renderItemLimit: 8, memoizeItems: true });
+    transcriptList.state = mock.state;
+    return mock.module;
 });
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: (text: string) => [{ text, reveal: false }],
@@ -79,8 +93,42 @@ const { flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sess
 const { DiscussionComposer } = await import('./DiscussionComposer');
 const { DiscussionRouteScreen } = await import('./DiscussionRouteScreen');
 const { DiscussionPhoneSurfaceHost } = await import('./DiscussionRightSidebar');
+const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
 const { TranscriptListShell } = await import('@/components/sessions/transcript/viewport/shell/TranscriptListShell');
 const { Modal } = await import('@/modal');
+
+it('keeps the mounted thread out of unrelated pane, Session visibility and Discussion list updates', async () => {
+    const { serverId, scope, client, accountLifetime } = await prepareLongDiscussion();
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { markSessionSurfaceVisible, markSessionSurfaceHidden } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    let openBottom: () => void;
+    function PaneControls() {
+        openBottom = useAppPaneScope('discussion').openBottom;
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionDetailsView active standaloneSurface
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-details')).not.toBeNull());
+    await flushHookEffects();
+    const counter = counters.get('session-discussion-details')!;
+    const before = homes.requestsFor('/v1/discussions/committed-thread').length;
+    counter.reset();
+    await act(async () => openBottom());
+    const pane = counter.read();
+    counter.reset();
+    await act(async () => markSessionSurfaceVisible('unrelated-session', serverId));
+    const visibility = counter.read();
+    await act(async () => markSessionSurfaceHidden('unrelated-session', serverId));
+    counter.reset();
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime });
+    await act(async () => { await repository.refreshList('archived'); });
+    const list = counter.read();
+    const requests = homes.requestsFor('/v1/discussions/committed-thread').length - before;
+    console.info('DISCUSSION_UNRELATED_SCOPE_COST', JSON.stringify({ pane, visibility, list, requests }));
+    const idle = { renders: 0, commits: 0 };
+    expect({ pane, visibility, list, requests }).toEqual({ pane: idle, visibility: idle, list: idle, requests: 0 });
+    await screen.unmount();
+});
 function discussionSuggestions(screen: Awaited<ReturnType<typeof renderScreen>>) {
     const props: React.ComponentProps<typeof AgentInput> = screen.root.findByType(AgentInput).props;
     const source = props.autocompleteSuggestions;
@@ -88,6 +136,7 @@ function discussionSuggestions(screen: Awaited<ReturnType<typeof renderScreen>>)
     return (query: string, signal: AbortSignal) => source(query, signal, () => {});
 }
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let homeSequence = 0;
 afterEach(async () => {
     await standardCleanup();
     await connection?.dispose();
@@ -97,11 +146,20 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void) {
-    const serverUrl = 'https://discussion-cost.test';
-    const serverIdentityId = 'srv_discussion_cost';
+async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void, options?: Readonly<{
+    losePost?: boolean;
+    projectRows?: Parameters<typeof createPlainProjectAccountRowListFixture>[0];
+}>) {
+    // Each fixture is a cold Home. Reusing an identity also reuses retained
+    // Account projections, turning later cold-read cases into warm refreshes.
+    const sequence = ++homeSequence;
+    const serverUrl = `https://discussion-cost-${sequence}.test`;
+    const serverIdentityId = `srv_discussion_cost_${sequence}`;
     const localServerId = await homes.addHome({ name: 'Discussion costs', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true });
     const serverId = resolveServerProfileScopeIdForIdentifier(localServerId);
+    if (options?.projectRows) homes.answer(serverId, 'POST /v1/account/project-rows/list', {
+        body: createPlainProjectAccountRowListFixture(options.projectRows),
+    });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -120,11 +178,18 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void)
     homes.answer(serverId, '/v2/session-organization', { body: SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
         schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
     } }) });
-    const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false, losePost: options?.losePost });
     let roster = DiscussionParticipantsListResponseV1Schema.parse({
         discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', participants: [],
         grants: Array.from({ length: 4 }, (_, index) => ({ principal: { kind: 'account', accountId: `person-${index}` },
             accessLevel: 'edit', createdByAccountId: 'alice', createdAt: 1, display: { name: `Person ${index}`, username: null } })),
+        accountActors: ['alice', ...Array.from({ length: 4 }, (_, index) => `person-${index}`)].map(accountId => ({
+            v: 1 as const, accountId, accessibility: 'current' as const, profile: {
+                name: accountId === 'alice' ? 'Alice' : `Person ${accountId.at(-1)}`,
+                firstName: accountId === 'alice' ? 'Alice' : `Person ${accountId.at(-1)}`,
+                lastName: null, username: accountId, avatarUrl: null,
+            },
+        })),
     });
     homes.answer(serverId, '/v1/discussions/committed-thread/participants', { select: () => ({ body: roster }) });
     for (const id of ['alice', ...Array.from({ length: 4 }, (_, index) => `person-${index}`)]) {
@@ -136,17 +201,19 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void)
     await prepareSessionDraftPersistenceStorage();
     const scope = { serverId, accountId: 'alice' };
     const client = createDiscussionClient({ scope, availability: 'available' });
+    return { serverId, serverUrl, serverIdentityId, scope, fixture, client, roster,
+        setRoster: (value: typeof roster) => { roster = value; } };
+}
+
+async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void, options?: Parameters<typeof prepareDiscussionHome>[1]) {
+    const home = await prepareDiscussionHome(configureSocket, options);
+    const { serverId, serverUrl, scope, fixture, client, roster } = home;
     const created = await client.create({ creationLocalId: 'cost-thread', messageLocalId: 'cost-root', title: 'Long discussion',
         content: { v: 1, parts: [{ t: 'text', text: '**Root** question' }] } });
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const root = fixture.messages[0]!;
     let archived = false;
-    const participantAccounts = ['alice', ...Array.from({ length: 4 }, (_, index) => `person-${index}`)]
-        .map(accountId => SessionMessageAccountActorV1Schema.parse({ v: 1, accountId, profile: {
-            name: accountId === 'alice' ? 'Alice' : `Person ${accountId.at(-1)}`,
-            firstName: accountId === 'alice' ? 'Alice' : `Person ${accountId.at(-1)}`,
-            lastName: null, username: accountId, avatarUrl: null,
-        } }));
+    let participantAccounts = roster.accountActors ?? [];
     const newMessage = (seq: number): typeof root => ({ ...root, id: `message-${seq}`, localId: `local-${seq}`, seq,
         authorAccountId: `person-${seq % 4}`, accountActor: { v: 1, accountId: `person-${seq % 4}`,
             profile: { name: `Person ${seq % 4}`, firstName: null, lastName: null, username: null, avatarUrl: null } },
@@ -158,6 +225,22 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void)
             { t: 'mention', participant: { kind: 'account', accountId: 'person-0' } },
         ] } }, mentionedAccountIds: ['person-0'], createdAt: seq });
     fixture.messages.push(...Array.from({ length: 299 }, (_, index) => newMessage(index + 2)));
+    // Protected Workflow replies require their exact Run summaries before the
+    // timeline can commit its bands. Answer the storage boundary with real
+    // accepted-snapshot/key producers, retaining the real Action and reader.
+    const workflowRows = await createWorkflowRunListStorageFixture({
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Review the answer', references: [], attachments: [] }, result: { kind: 'text' } }] }),
+        runs: [1, 2, 3].map(index => createWorkflowRunSummaryFixture({
+            id: `run-${index}`, ownerAccountId: 'alice', state: 'succeeded', workflowCustodyState: 'settled',
+            origin: { kind: 'direct', discussion: { discussion: { serverId, discussionId: 'committed-thread' },
+                messageId: root.id, throughSeq: 1 } },
+        })),
+    });
+    homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: body => {
+        expect(body).toMatchObject({ operation: 'list' });
+        return { body: workflowRows };
+    } });
     // The current server's summary query already projects the admitted roster's
     // complete profiles, independently of the paged authored messages.
     homes.answer(serverId, 'GET /v1/discussions/committed-thread', { select: () => {
@@ -176,14 +259,358 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void)
     } });
     const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
     const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
-    return { serverId, serverUrl, fixture, newMessage, repository, accountLifetime: binding.getCurrent().get(serverId)!,
-        roster, setRoster: (value: typeof roster) => { roster = value; },
+    return { ...home, repository, accountLifetime: binding.getCurrent().get(serverId)!, newMessage, workflowRows,
+        setParticipantAccounts: (value: typeof participantAccounts) => { participantAccounts = value; },
         setArchived: (value: boolean) => { archived = value; } };
 }
 
-it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post from %s before historical approval paging settles', async arrival => {
+it('reads check-in settings once when the Discussion menu opens and zero times while closed', async () => {
+    const { serverId, client } = await prepareDiscussionHome();
+    const created = await client.create({ creationLocalId: 'check-in-thread', messageLocalId: 'check-in-root', title: 'Human discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root question' }] } });
+    expect(created.kind).toBe('succeeded');
+    const route = '/v1/discussions/committed-thread/settings';
+    homes.answer(serverId, `GET ${route}`, { body: { discussionId: 'committed-thread', settings: { coordination: { autonomousCheckIn: { afterTurns: null } } } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root question'));
+    await flushHookEffects();
+    expect(homes.requestsFor(route)).toHaveLength(0);
+    await screen.pressByTestIdAsync('session-discussion-actions-menu');
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-dont-pause')?.props.accessibilityState?.checked).toBe(true));
+    expect(homes.requestsFor(route)).toHaveLength(1);
+});
+
+it('keeps the focused composer mounted when the first draft message becomes a thread', async () => {
+    const { serverId, serverUrl } = await prepareDiscussionHome();
+    const pendingCreate = createDeferred<void>();
+    const answer = homes.findByServerUrl(serverUrl)!.answers.get('POST /v1/discussions')!;
+    homes.answer(serverId, 'POST /v1/discussions', { select: async (input, request) => ({
+        ...await answer.select!(input, request), respondAfter: pendingCreate.promise,
+    }) });
+    const { readComposerPresentationSnapshot } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    function DraftConversation() {
+        const [target, setTarget] = React.useState<React.ComponentProps<typeof DiscussionDetailsView>['target']>({
+            kind: 'new', address: { serverId }, draftId: '00000000-0000-4000-8000-000000001111',
+        });
+        return <DiscussionDetailsView target={target} active onCreated={discussion => setTarget({
+            kind: 'discussion', address: { serverId }, discussionId: discussion.id,
+        })} />;
+    }
+    const screen = await renderScreen(<AppPaneProvider><DraftConversation /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.root.findByType(AgentInput).props.disabled).toBe(false));
+    const composer = screen.root.findByType(AgentInput);
+    await act(async () => {
+        screen.changeTextByTestId('session-discussion-title', 'First message continuity');
+        composer.props.onChangeText!('The first message stays here');
+        composer.props.onComposerFocusChange!(true);
+    });
+    await act(async () => { await screen.root.findByType(AgentInput).props.onSend!(); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-new-empty')).toBeNull());
+    try {
+        expect(screen.root.findByType(AgentInput) === composer, 'the optimistic opener must retain the editor instance').toBe(true);
+        expect(composer.props.disabled, 'sending must keep the focused editor editable').toBe(false);
+        await act(async () => { composer.props.onChangeText!('The next question'); });
+    } finally {
+        pendingCreate.resolve();
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-details'), screen.getTextContent()).not.toBeNull());
+    expect(screen.getTextContent()).toContain('The first message stays here');
+    expect(screen.root.findAllByType(AgentInput)).toHaveLength(1);
+    expect(screen.root.findByType(AgentInput) === composer, 'the first Send must retain the editor instance').toBe(true);
+    expect(composer.props.value, 'confirmation must preserve edits made while the first Send was pending').toBe('The next question');
+    expect(readComposerPresentationSnapshot({ kind: 'discussion', discussionId: 'committed-thread' },
+        { serverId, accountId: 'alice' })?.state.focused).toBe(true);
+    await screen.unmount();
+});
+
+it('names a busy Discussion read and retries the same conversation', async () => {
+    const { serverId, fixture, repository } = await prepareLongDiscussion();
+    let busy = true;
+    homes.answer(serverId, 'GET /v1/discussions/committed-thread/messages', { select: () => busy
+        ? { status: 503, body: { error: 'database_transaction_timeout' } }
+        : { body: { messages: fixture.messages, hasMoreOlder: false, messageSeq: fixture.messages.length } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Server busy'));
+    expect(screen.findByTestId('session-discussion-thread-state')).not.toBeNull();
+    busy = false;
+    await screen.pressByTestIdAsync('session-discussion-thread-state-action');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root'));
+    expect(screen.findByTestId('session-discussion-thread-state')).toBeNull();
+    busy = true;
+    await act(async () => { await repository.refreshDiscussion('committed-thread'); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-freshness')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Server busy');
+    expect(screen.getTextContent()).toContain('Root');
+    busy = false;
+    await screen.pressByTestIdAsync('session-discussion-freshness-action');
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-freshness')).toBeNull());
+    await screen.unmount();
+});
+
+it('retains a busy post cause through the real Action and retries the same message', async () => {
+    const { DiscussionPostRequestV1Schema } = await import('@happier-dev/protocol/discussions/api');
+    const { serverId, fixture, repository } = await prepareLongDiscussion();
+    fixture.messages.splice(1);
+    let busy = true;
+    const bodies: unknown[] = [];
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/messages', { select: input => {
+        bodies.push(input);
+        if (busy) return { status: 503, body: { error: 'database_transaction_timeout' } };
+        const request = DiscussionPostRequestV1Schema.parse(input);
+        const message = { ...fixture.messages[0]!, id: 'retried-message', localId: request.localId, seq: 2, content: request.content };
+        return { body: { message, messageSeq: 2 } };
+    } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
+    await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [{ t: 'text', text: 'Keep this question' }] }));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Server busy'));
+    expect(Object.values(repository.getSnapshot().mutations)).toEqual([expect.objectContaining({
+        failureCause: expect.objectContaining({ errorCode: 'database_transaction_timeout' }),
+    })]);
+    busy = false;
+    await screen.pressByTestIdAsync('session-discussion-mutation-retry');
+    await vi.waitFor(() => expect(Object.values(repository.getSnapshot().mutations).every(mutation => mutation.status === 'observed_success')).toBe(true));
+    expect(bodies.at(-1)).toEqual(bodies[0]);
+    await screen.unmount();
+});
+
+it.each(['linked message', 'summary round', 'open details', 'open phone details'] as const)('loads Discussion Runs only on demand (%s)', async demand => {
+    const sessionId = 'run-source-session';
+    const attachedRunRead = vi.fn();
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const { serverId, client, fixture } = await prepareDiscussionHome(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        socket.emitWithAck = vi.fn(async (event: string, payload: unknown) => {
+            if (event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+                && 'method' in payload && payload.method === `${sessionId}:execution.run.list` && 'params' in payload) {
+                attachedRunRead();
+                const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+                return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { runs: [] }, request.callId) };
+            }
+            return { ok: false, errorCode: 'target_unavailable', error: 'Session host is unavailable' };
+        });
+    });
+    const created = await client.create({ creationLocalId: 'run-demand', messageLocalId: 'run-demand-root', title: 'Run demand',
+        content: { v: 1, parts: [{ t: 'text', text: 'A human question' }] } });
+    expect(created.kind).toBe('succeeded');
+    const root = fixture.messages[0]!;
+    fixture.stored()!.discussion.anchor = { kind: 'session', sessionId };
+    const { storage } = await import('@/sync/domains/state/storage');
+    const session = createSessionFixture({ id: sessionId, serverId, active: false, metadata: {
+        machineId: 'run-source-machine', path: '/repo', host: 'run-source', homeDir: '/home/alice',
+    } });
+    await act(async () => { storage.getState().applySessions([session]); });
+    const { createPlainV2SessionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: createPlainV2SessionRecordFixture({
+        id: sessionId, active: false, metadata: session.metadata,
+    }) } });
+    if (demand === 'linked message') {
+        fixture.messages.push({ ...root, id: 'run-reply', localId: 'run-reply', seq: 2,
+            producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'workflow', runId: 'run-1',
+                invocationRecordId: 'invocation-1', invocationAttempt: '0',
+                execution: { kind: 'action', actionId: 'review.verdict' }, outcome: 'answer' }) });
+    }
+    if (demand === 'summary round') {
+        fixture.stored()!.discussion.roundOutcomeV1 = { runId: 'run-1', pattern: 'fresh_opinions',
+            answerCount: 0, synthesized: false, settled: false };
+    }
+    const workflowRows = await createWorkflowRunListStorageFixture({
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'answer',
+            document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } }] }),
+        runs: [createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: 'alice',
+            origin: { kind: 'direct', discussion: { discussion: { serverId, discussionId: 'committed-thread' },
+                messageId: root.id, throughSeq: 1 } } })],
+    });
+    const workflowPath = '/v3/automations/runs/workflow-storage';
+    const executionPath = '/v1/actions/execution.run.list';
+    const settingsPath = '/v1/discussions/committed-thread/settings';
+    homes.answer(serverId, `GET ${settingsPath}`, { body: { discussionId: 'committed-thread', settings: {} } });
+    homes.answer(serverId, `POST ${workflowPath}`, { select: input => {
+        if (input && typeof input === 'object' && 'operation' in input && input.operation === 'invocations.list') {
+            return { body: { invocations: [], parentRevision: 1, keyCensus: workflowRows.keyCensusByRunId['run-1'],
+                progressEnvelopesByInvocationId: {} } };
+        }
+        return { body: workflowRows };
+    } });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const paneRef: { current?: ReturnType<typeof useAppPaneScope> } = {};
+    function PaneControls() { paneRef.current = useAppPaneScope('discussion'); return null; }
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    let openPhoneDetails: () => void;
+    function MountedDiscussion() {
+        const [surface, setSurface] = React.useState<'chat' | 'details'>('chat');
+        openPhoneDetails = () => setSurface('details');
+        return <DiscussionPaneHost discussionId="committed-thread" scope={{ serverId, accountId: 'alice' }}
+            phoneSurface={demand === 'open phone details' ? surface : null} main={<DiscussionDetailsView
+                target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />} />;
+    }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><MountedDiscussion /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('A human question'));
+        await flushHookEffects();
+        if (demand === 'open details' || demand === 'open phone details') {
+            expect([homes.requestsFor(workflowPath).length, homes.requestsFor(executionPath).length]).toEqual([0, 0]);
+            expect(homes.requestsFor(settingsPath)).toHaveLength(0);
+            expect(attachedRunRead).not.toHaveBeenCalled();
+            await act(async () => {
+                if (demand === 'open phone details') openPhoneDetails();
+                else paneRef.current!.openRight({ tabId: 'discussionDetails' });
+            });
+            await vi.waitFor(() => expect(homes.requestsFor(settingsPath)).toHaveLength(1));
+        }
+        await vi.waitFor(() => expect(homes.requestsFor(workflowPath)
+            .filter(request => (request.input as { operation?: string } | undefined)?.operation === 'list')).toHaveLength(1));
+        await vi.waitFor(() => expect(attachedRunRead).toHaveBeenCalledTimes(1));
+        expect(homes.requestsFor(executionPath)).toHaveLength(0);
+        const visibleSurface = demand === 'open phone details' ? 'discussion-phone-surface-details' : 'discussion-workflow-run:run-1';
+        await vi.waitFor(() => expect(screen.findByTestId(visibleSurface)).not.toBeNull());
+    } finally { await screen.unmount(); }
+});
+
+it('loads one-round Debate facts for Agent returns on a cold Discussion and folds around the digest', async () => {
+    const { serverId, fixture, newMessage, workflowRows } = await prepareLongDiscussion();
+    const root = fixture.messages[0]!;
+    // REPLAY4-1108: native Session leaves publish Agent returns, with their exact
+    // Workflow invocation under replyReturn.workflow rather than producer kind workflow.
+    const rows = [
+        { id: 'f4a83613-647f-43ca-bdf5-9fb61e17b3fd', blockId: 'reply', sessionId: 'speaker', text: 'Tea offers a gentler caffeine lift.' },
+        { id: 'f9872160-6c15-493a-be44-28414a9ebd41', blockId: 'default-digest', sessionId: 'summarizer', text: 'The round summary.' },
+    ].map((leaf, index) => {
+        const invocation = createWorkflowInvocationIndexFixture({ id: leaf.id, runId: 'run-1', sequence: String(index + 1), lifecycle: 'completed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            logicalInvocationRecordId: leaf.id, invocationPath: { blockId: leaf.blockId,
+                scope: [{ kind: 'iteration', blockId: 'rounds', index: 0 },
+                    ...(leaf.blockId === 'reply' ? [{ kind: 'iteration', blockId: 'speakers', index: 0 }] : [])] },
+            blockKind: 'step', attempt: '0', result: leaf.text,
+            execution: { kind: 'session', sessionId: leaf.sessionId, localInputId: `input-${leaf.id}` } });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId: 'run-1', recordId: leaf.id,
+                sequence: invocation.sequence, parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal, attempt: '0' }, progress }));
+        const message = { ...newMessage(index + 2), id: `answer-${leaf.blockId}`, replyTarget: { kind: 'message' as const, messageId: root.id },
+            producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: leaf.sessionId, runId: 'run-1',
+                replyReturn: { serverId, requestLocalId: `input-${leaf.id}`, outcome: 'answer',
+                    workflow: { runId: 'run-1', invocationRecordId: leaf.id, invocationAttempt: '0' } } }),
+            content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: leaf.text }] } } };
+        return { invocation, contentEnvelope, message };
+    });
+    fixture.messages.splice(1, fixture.messages.length - 1, ...rows.map(row => row.message));
+    const route = '/v3/automations/runs/workflow-storage';
+    homes.answer(serverId, `POST ${route}`, { select: input => {
+        if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected storage operation');
+        if (input.operation === 'list') return { body: workflowRows };
+        if (input.operation === 'invocations.list') return { body: { invocations: rows.map(row => row.invocation), parentRevision: 1,
+            keyCensus: workflowRows.keyCensusByRunId['run-1'],
+            progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.invocation.id, row.contentEnvelope])) } };
+        throw new Error(`Unexpected storage operation:${input.operation}`);
+    } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-round:run-1:0')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('The round summary.');
+    expect(screen.getTextContent()).not.toContain('Tea offers a gentler caffeine lift.');
+    const reads = () => homes.requestsFor(route).map(request => request.input)
+        .filter(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'invocations.list');
+    expect(reads()).toEqual([expect.objectContaining({ runId: 'run-1', progressEnvelopes: true })]);
+    await screen.pressByTestIdAsync('workflow-run-fold-toggle:run-1:round:0');
+    expect(screen.getTextContent()).toContain('Tea offers a gentler caffeine lift.');
+    expect(screen.getTextContent()).toContain('The round summary.');
+    await screen.pressByTestIdAsync('workflow-run-fold-toggle:run-1:round:0');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Tea offers a gentler caffeine lift.'));
+    expect(reads()).toHaveLength(1);
+});
+
+it('resolves no pattern speakers for the retained messages outside the viewport until the panel opens', async () => {
+    const { serverId, fixture, newMessage, repository } = await prepareLongDiscussion();
+    const root = fixture.messages[0]!;
+    fixture.messages.splice(1, fixture.messages.length - 1, ...Array.from({ length: 20 }, (_, i) => newMessage(i + 2)),
+        { ...newMessage(22), replyTarget: { kind: 'message' as const, messageId: root.id },
+            producerV1: { v: 1, kind: 'workflow', runId: 'run-1', invocationRecordId: 'invocation-22', invocationAttempt: '0',
+                execution: { kind: 'action', actionId: 'review.verdict' }, outcome: 'answer' } });
+    const projection = await import('./discussionTimelineProjection');
+    const resolveSpeaker = vi.spyOn(projection, 'resolveDiscussionMessageSpeakerLabel');
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(22));
+        const hiddenRows = fixture.messages.slice(10, 20);
+        for (const row of hiddenRows) expect(screen.findByTestId(`session-discussion-message-actor-${row.id}`)).toBeNull();
+        const patternCalls = () => resolveSpeaker.mock.calls.filter(([row]) => hiddenRows.some(hidden => hidden.createdAt === row.createdAt));
+        expect(patternCalls()).toHaveLength(0);
+        const menu = screen.find(node => node.props.triggerTestID === 'session-discussion-actions-menu'
+            && Array.isArray(node.props.actions));
+        const save = menu.props.actions.find((action: { id: string }) => action.id === 'save-as-pattern');
+        expect(save).toBeDefined();
+        vi.stubGlobal('window', new EventTarget());
+        await act(async () => save.onSelect());
+        expect(new Set(patternCalls().map(([row]) => row.createdAt))).toEqual(new Set(hiddenRows.map(row => row.createdAt)));
+    } finally {
+        resolveSpeaker.mockRestore();
+        await screen.unmount();
+    }
+});
+
+it('offers no Run again or Another round once the Discussion is archived, keeping Save as pattern', async () => {
+    const { serverId, fixture, newMessage, repository, setArchived } = await prepareLongDiscussion();
+    const root = fixture.messages[0]!;
+    // One answer the Run published here, so its end row carries the Run's operations.
+    fixture.messages.splice(1, fixture.messages.length - 1, { ...newMessage(2), replyTarget: { kind: 'message' as const, messageId: root.id },
+        producerV1: { v: 1, kind: 'workflow', runId: 'run-1', invocationRecordId: 'invocation-2', invocationAttempt: '0',
+            execution: { kind: 'action', actionId: 'review.verdict' }, outcome: 'answer' } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-run-again:run-1')).not.toBeNull());
+        await act(async () => { setArchived(true); await repository.refreshSummary('committed-thread'); });
+        await flushHookEffects();
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-run-again:run-1')).toBeNull());
+        expect(screen.findByTestId('discussion-workflow-run-another-round:run-1')).toBeNull();
+        expect(screen.findByTestId('discussion-workflow-run-save-pattern:run-1')).not.toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each(['pending', 'failed'] as const)('shows readable cold-thread messages when the optional Run read is %s', async phase => {
+    const { serverId, workflowRows } = await prepareLongDiscussion();
+    const requested = createDeferred<void>();
+    const release = createDeferred<void>();
+    homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: async () => {
+        requested.resolve();
+        if (phase === 'pending') await release.promise;
+        return { status: 503, body: { error: 'unavailable' } };
+    } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await requested.promise;
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root'));
+        expect(screen.findByTestId('session-discussion-thread-state')).toBeNull();
+        if (phase === 'failed') {
+            await vi.waitFor(() => expect(screen.findByTestId('session-discussion-workflow-runs-state')).not.toBeNull());
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const card = screen.root.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'session-discussion-workflow-runs-state');
+            expect(card?.props.kind).toBe('unavailable');
+            homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: workflowRows });
+            const retry = card?.props.action;
+            if (!retry) throw new Error('Expected the workflow runs retry action');
+            await act(async () => { await retry.onPress(); });
+            await vi.waitFor(() => expect(screen.findByTestId('session-discussion-workflow-runs-state')).toBeNull());
+            expect(screen.getTextContent()).toContain('Root');
+            expect(screen.findByTestId('discussion-workflow-run:run-1')).not.toBeNull();
+        }
+    } finally {
+        release.resolve();
+        await screen.unmount();
+    }
+});
+
+it.each(['inventory-page', 'catch-up', 'fallback'] as const)('mounts a cold private Post from %s before historical approval paging settles', async arrival => {
     const sockets: Socket[] = [];
-    const { serverId, repository, fixture, newMessage } = await prepareLongDiscussion(value => {
+    const { serverId, serverIdentityId, repository, fixture, newMessage } = await prepareLongDiscussion(value => {
         sockets.push(value);
         configureConnectedServerSocketBoundary(value);
     });
@@ -196,16 +623,19 @@ it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post fro
     const actionArgs = { discussionId: 'committed-thread', localId: 'original-return',
         content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'A private answer' }] },
         replyTarget: { kind: 'message' as const, messageId: question.id } };
-    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    const openApproval = { v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent', actionId: 'discussion.reply',
         actionArgs, discussionDraftReview: true, summary: 'Review the answer',
         executionOriginV1: buildApprovalExecutionOriginV1({ actionId: 'discussion.reply', input: actionArgs,
             targetSessionId: null, context: { surface: 'agent', authority: 'account_automation',
-                serverId: 'daemon-local-profile', serverIdentityId: 'srv_discussion_cost', runtimeAccountId: 'alice',
+                serverId: 'daemon-local-profile', serverIdentityId, runtimeAccountId: 'alice',
                 actionCaller: { kind: 'host' }, defaultSessionId: sessionId, defaultSessionMachineId: 'machine',
                 actionRequestId: actionArgs.localId,
-                discussionReplyReturn: { serverId: 'srv_discussion_cost', requestLocalId: 'original-input', acceptedTurnId: 'turn' } } }),
-    });
+                discussionReplyReturn: { serverId: serverIdentityId, requestLocalId: 'original-input', acceptedTurnId: 'turn' } } }),
+    };
+    // A retained legacy request needs its full page; the same attention row must not expose an inline decision.
+    const { ApprovalRequestV1Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+    const approval = arrival === 'fallback' ? ApprovalRequestV1Schema.parse({ ...openApproval, v: 1 }) : ApprovalRequestV2Schema.parse(openApproval);
     const artifactId = '11111111-1111-4111-8111-111111112919';
     const artifact = createPlainArtifactHttpFixture({ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(approval),
         title: approval.summary, body: JSON.stringify(approval), isDecrypted: true,
@@ -214,11 +644,10 @@ it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post fro
     const releaseInventory = createDeferred<void>();
     const bodyReads: string[][] = [];
     let changed = false;
-    // A full first page makes the canonical transport continue into old receipts. A current
-    // private draft must not wait for that trailing history to be read or declared complete.
-    const oldRequest = ApprovalRequestV2Schema.parse({ ...approval, status: 'rejected', updatedAtMs: 2,
-        executionOriginV1: { ...approval.executionOriginV1, sessionId: 'unrelated-history' },
-        decision: { kind: 'reject', decidedAtMs: 2 } });
+    // The Inbox reads open requests. Fill that actual selected inventory so the
+    // current private draft cannot wait for its trailing pages to complete.
+    const oldRequest = ApprovalRequestV2Schema.parse({ ...openApproval, updatedAtMs: 2,
+        executionOriginV1: { ...openApproval.executionOriginV1, sessionId: 'unrelated-history' } });
     const oldArtifact = createPlainArtifactHttpFixture({ id: '11111111-1111-4111-8111-111111112918',
         header: buildApprovalRequestArtifactHeaderV1(oldRequest), title: oldRequest.summary,
         body: JSON.stringify(oldRequest), isDecrypted: true, headerVersion: 1, bodyVersion: 1,
@@ -233,7 +662,7 @@ it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post fro
             inventoryRequested.resolve();
             await releaseInventory.promise;
         }
-        return { body: await createArtifactListHttpResponse(url, arrival === 'inventory-page'
+        return { body: await createArtifactListHttpResponse(url, arrival !== 'catch-up'
             ? [newest, ...historical] : historical).json() };
     } });
     homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => {
@@ -248,10 +677,19 @@ it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post fro
         && Number(new URL(request.url).searchParams.get('after') ?? 0) < 1 ? [{
         cursor: 1, kind: 'artifact', entityId: artifactId, changedAt: 1000, hint: null,
     }] : [], nextCursor: changed ? 1 : 0 } }) });
-    const screen = await renderScreen(<AppPaneProvider>
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+    const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    function Publication() {
+        const commands = useCurrentUiContextComposedCommands();
+        usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+        return null;
+    }
+    const screen = await renderMountedCurrentUiContext(<CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}><Publication /><AppPaneProvider>
         <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }}
             active standaloneSurface />
-    </AppPaneProvider>);
+    </AppPaneProvider></CurrentUiContextCommandsProvider>);
     try {
         await inventoryRequested.promise;
         await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(301));
@@ -272,8 +710,44 @@ it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post fro
         }
         const { storage } = await import('@/sync/domains/state/storage');
         await vi.waitFor(() => expect(storage.getState().artifacts[artifactId]?.body).toBe(JSON.stringify(approval)));
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+        const executor = createDefaultActionExecutor();
+        const readCommands = async () => {
+            const read = await executor.execute('ui.current_context.read', {}, { surface: 'agent' });
+            if (!read.ok) throw new Error('Expected Discussion approval context');
+            return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
+        };
+        const { t } = await import('@/text');
+        if (arrival === 'fallback') {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-waiting-approval-review')).not.toBeNull());
+            const inventory = await readCommands();
+            expect(inventory.map(command => command.title).sort()).toEqual([t('approvals.review'), t('workflows.start.runPatternTitle')].sort());
+            const reviewCommand = inventory.find(command => command.title === t('approvals.review'))!;
+            approvalRouterPush.mockClear();
+            await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
+                { commandId: reviewCommand.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
+            const commandRoute = approvalRouterPush.mock.calls.at(-1)?.[0];
+            expect(commandRoute).toMatch(/^\/inbox\/approvals\/[^?]+\?/);
+            expect(commandRoute).toContain(`serverId=${encodeURIComponent(serverId)}`);
+            await screen.pressByTestIdAsync('session-discussion-waiting-approval-review');
+            expect(approvalRouterPush.mock.calls.at(-1)?.[0]).toBe(commandRoute);
+            await screen.unmount();
+            expect(await executor.execute('ui.current_context.command.invoke', { commandId: reviewCommand.id }, { surface: 'agent' }))
+                .toMatchObject({ ok: false });
+            return;
+        }
         await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-waiting-approval-approve')).not.toBeNull());
+        expect((await readCommands()).map(command => command.title)).toEqual([t('workflows.start.runPatternTitle')]);
         expect(screen.findHostByTestId('session-discussion-waiting-approval-decline')).not.toBeNull();
+        // A rich approval must scroll with the conversation. In the composer band
+        // it can consume the entire host and give the real list a zero-height viewport.
+        const approvalOwners: string[] = [];
+        for (let node = screen.findHostByTestId('session-discussion-waiting-approval-approve')?.parent; node; node = node.parent) {
+            if (typeof node.props.testID === 'string') approvalOwners.push(node.props.testID);
+        }
+        expect(approvalOwners).toContain('agent-content-layer');
+        expect(approvalOwners).not.toContain('agent-content-input-footer');
         // The private draft reads as the answer it is, not as the Action's operands.
         expect(JSON.stringify(screen.findHostByTestId('session-discussion-waiting-approval-draft')?.props.children)).toContain('A private answer');
         // Who is waiting leads the card once the draft's Session is known; until then the generic line stands.
@@ -284,6 +758,50 @@ it.each(['inventory-page', 'catch-up'] as const)('mounts a cold private Post fro
         expect(storage.getState().artifactInventoryKindsLoaded).not.toContain('approval_request.v1');
         expect(bodyReads.filter(ids => ids.includes(artifactId))).toEqual([[artifactId]]);
     } finally { releaseInventory.resolve(); await screen.unmount(); }
+});
+
+it('publishes the default unavailable-request review only while its waiting card is displayed', async () => {
+    const { serverId } = await prepareDiscussionHome();
+    const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+    const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+    const { t } = await import('@/text');
+    function Publication() {
+        const commands = useCurrentUiContextComposedCommands();
+        usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+        return null;
+    }
+    function Surface({ visible = true }) {
+        return <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}><Publication />
+            {visible ? <DiscussionWaitingApprovalCard approvalId="unavailable-approval" serverId={serverId} /> : null}
+        </CurrentUiContextCommandsProvider>;
+    }
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('waiting-review');
+    const screen = await renderMountedCurrentUiContext(<Surface />);
+    const executor = createDefaultActionExecutor();
+    const readCommands = async () => {
+        const read = await executor.execute('ui.current_context.read', {}, { surface: 'agent' });
+        if (!read.ok) throw new Error('Expected Discussion waiting-card context');
+        return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
+    };
+    const inventory = await readCommands();
+    expect(inventory.map(command => command.title)).toEqual([t('approvals.review')]);
+    await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
+        { commandId: inventory[0]!.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
+    expect(show.mock.calls.at(-1)?.[0].props).toMatchObject({ artifactId: 'unavailable-approval', serverId });
+    const modal = show.mock.calls.at(-1)?.[0];
+    await act(async () => { modal?.onRequestClose?.(); });
+    await screen.pressByTestIdAsync('session-discussion-waiting-approval-review');
+    expect(show.mock.calls.at(-1)?.[0].props).toMatchObject({ artifactId: 'unavailable-approval', serverId });
+    await screen.update(<Surface visible={false} />);
+    expect(await readCommands()).toEqual([]);
+    expect(await executor.execute('ui.current_context.command.invoke', { commandId: inventory[0]!.id }, { surface: 'agent' }))
+        .toMatchObject({ ok: false });
+    await screen.unmount();
 });
 
 it('keeps phone-covered and unfocused messages unread while the active Discussion stays live', async () => {
@@ -304,6 +822,12 @@ it('keeps phone-covered and unfocused messages unread while the active Discussio
     const screen = await renderScreen(frame('chat'));
     await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
     const observe = async (seq: number) => {
+        // Message acquisition precedes the exact Run reads and their composed
+        // timeline commit. Observe the rendered viewport, not the storage edge.
+        await vi.waitFor(() => expect(screen.root.findByType(TranscriptListShell).props.data.some(row =>
+            row !== null && typeof row === 'object' && 'kind' in row && row.kind === 'human_message'
+            && 'message' in row && row.message !== null && typeof row.message === 'object'
+            && 'seq' in row.message && row.message.seq === seq)).toBe(true));
         const props = screen.root.findByType(TranscriptListShell).props;
         const index = props.data.findIndex(row => row !== null && typeof row === 'object' && 'kind' in row
             && row.kind === 'human_message' && 'message' in row && row.message !== null && typeof row.message === 'object'
@@ -364,8 +888,8 @@ it('gives a bare New route a fresh document while preserving the abandoned singl
     expect(getSessionDraftSnapshot(scope, { kind: 'newDiscussion' })?.document).toMatchObject({ composer: { text: { value: 'An older abandoned draft' } } });
 });
 
-it.each([false, true])('clears only after canonical creation and reports a device persistence failure (%s)', async failClear => {
-    const { serverId } = await prepareLongDiscussion();
+it.each([false, true])('opens the confirmed thread once and reports a device persistence failure (%s)', async failClear => {
+    const { serverId } = await prepareDiscussionHome();
     const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const scope = { serverId, accountId: 'alice' };
     const address = { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000008' };
@@ -394,10 +918,11 @@ it.each([false, true])('clears only after canonical creation and reports a devic
         if (failClear) {
             await vi.waitFor(() => expect(refused).toBe(true));
             await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
-            expect(onCreated).not.toHaveBeenCalled();
+            expect(onCreated).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('session-discussion-details')).not.toBeNull();
         } else {
             await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
-            expect(getSessionDraftSnapshot(scope, address)).toBeNull();
+            await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, address)).toBeNull());
         }
     } finally {
         put.mockRestore();
@@ -405,19 +930,33 @@ it.each([false, true])('clears only after canonical creation and reports a devic
     }
 });
 
-it('reads a cold Discussion title without reading its 300 message bodies', async () => {
-    const { serverId, repository } = await prepareLongDiscussion();
+it('reads three cold Discussion titles with one summary request and no message reads', async () => {
+    const { serverId, repository, fixture } = await prepareLongDiscussion();
+    const discussion = fixture.stored()!.discussion;
+    const entries = [['committed-thread', 'Long discussion'], ['second-thread', 'Second'], ['third-thread', 'Third']] as const;
+    const discussions = entries.map(([id, title]) => ({ ...discussion, id, titleContent: { t: 'plain', v: { v: 1, title } } }));
+    for (const summary of discussions.slice(1)) {
+        homes.answer(serverId, `GET /v1/discussions/${summary.id}`, { body: { discussion: summary } });
+    }
+    homes.answer(serverId, 'POST /v1/discussions/read-batch', { select: input => {
+        expect(input).toEqual({ discussionIds: entries.map(([id]) => id) });
+        return { body: { discussions } };
+    } });
     const start = homes.requests.length;
     const address = { serverId };
-    const discussionIds = ['committed-thread'];
+    const discussionIds = [...entries.map(([id]) => id), 'second-thread'];
     const titles = await renderHook(() => useDiscussionTitles({ address, discussionIds }));
-    await vi.waitFor(() => expect(titles.getCurrent().get('committed-thread')).toBe('Long discussion'));
+    await vi.waitFor(() => expect(titles.getCurrent()).toEqual(new Map(entries)));
     await flushHookEffects();
-    const reads = homes.requests.slice(start).filter(request => request.path.includes('/v1/discussions/'))
+    const reads = () => homes.requests.slice(start).filter(request => request.path.includes('/v1/discussions/'))
         .map(request => request.path);
-    console.info('Discussion title reads', reads);
-    expect(reads.filter(path => path.includes('/messages'))).toEqual([]);
+    expect(reads()).toEqual(['/v1/discussions/read-batch']);
     expect(repository.getSnapshot().threads['committed-thread']?.messages ?? []).toHaveLength(0);
+
+    const warm = await renderHook(() => useDiscussionTitles({ address, discussionIds }));
+    expect(warm.getCurrent()).toEqual(new Map(entries));
+    await flushHookEffects();
+    expect(reads()).toEqual(['/v1/discussions/read-batch']);
 });
 
 it('keeps unaffected mounted message rows quiet when one message arrives in a 300-message Discussion', async () => {
@@ -429,7 +968,7 @@ it('keeps unaffected mounted message rows quiet when one message arrives in a 30
     const screen = await renderScreen(frame);
     await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
     await flushHookEffects();
-    expect(counters.size).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(counters.size).toBeGreaterThan(0));
     const routesSince = (start: number) => homes.requests.slice(start).reduce<Record<string, number>>((counts, request) => {
         const route = new URL(request.path, serverUrl).pathname;
         counts[route] = (counts[route] ?? 0) + 1;
@@ -443,6 +982,7 @@ it('keeps unaffected mounted message rows quiet when one message arrives in a 30
     await flushHookEffects();
     const counts = mounted.reduce((sum, [, counter]) => ({ renders: sum.renders + counter.read().renders,
         commits: sum.commits + counter.read().commits }), { renders: 0, commits: 0 });
+    const changedRows = mounted.filter(([, counter]) => counter.read().renders > 0).map(([id]) => id);
     console.info('Discussion arrival cost', { history: 300, mounted: mounted.length, ...counts });
     expect(screen.getTextContent()).toContain('Long discussion');
     // Empty message reads now preserve identity. Real metadata changes must still
@@ -462,7 +1002,128 @@ it('keeps unaffected mounted message rows quiet when one message arrives in a 30
     console.info('Discussion screen open reads', { cold, warm });
     expect(cold['/v1/account/project-rows/list'] ?? 0).toBe(0);
     expect(warm['/v1/account/project-rows/list'] ?? 0).toBe(0);
-    expect(counts).toEqual({ renders: 0, commits: 0 });
+    expect(counts, changedRows.join(', '))
+        .toEqual({ renders: 0, commits: 0 });
+});
+
+it('updates retained former rows from the current summary and exposes that author to the demanded composer roster', async () => {
+    const { serverId, fixture, newMessage, repository, roster, setRoster, setParticipantAccounts } = await prepareLongDiscussion();
+    const bobActor = SessionMessageAccountActorV1Schema.parse({
+        v: 1,
+        accountId: 'bob',
+        accessibility: 'current',
+        profile: { name: 'QA N3 Bob', firstName: null, lastName: null, username: 'qa-n3b', avatarUrl: null },
+    });
+    const root = fixture.messages[0]!;
+    const unrelated = {
+        ...newMessage(2),
+        id: 'unrelated-message',
+        localId: 'unrelated-local',
+        authorAccountId: 'carol',
+        accountActor: SessionMessageAccountActorV1Schema.parse({
+            v: 1,
+            accountId: 'carol',
+            accessibility: 'current',
+            profile: { name: 'Carol', firstName: null, lastName: null, username: 'carol', avatarUrl: null },
+        }),
+        producerV1: null,
+    };
+    const historicalFormerBob = SessionMessageAccountActorV1Schema.parse({ ...bobActor, accessibility: 'former' });
+    const bobStart = {
+        ...newMessage(3),
+        id: 'bob-group-start',
+        localId: 'bob-group-start-local',
+        authorAccountId: 'bob',
+        accountActor: historicalFormerBob,
+        producerV1: null,
+    };
+    const bobOlder = {
+        ...newMessage(4),
+        id: 'bob-group-older',
+        localId: 'bob-group-older-local',
+        authorAccountId: 'bob',
+        accountActor: historicalFormerBob,
+        producerV1: null,
+    };
+    const carolLatest = {
+        ...newMessage(5),
+        id: 'carol-latest',
+        localId: 'carol-latest-local',
+        authorAccountId: 'carol',
+        accountActor: unrelated.accountActor,
+        producerV1: null,
+    };
+    fixture.messages.splice(0, fixture.messages.length, root, unrelated, bobStart, bobOlder, carolLatest);
+    setParticipantAccounts([...(roster.accountActors ?? []), bobActor]);
+    setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), bobActor] });
+    await repository.refreshDiscussion('committed-thread');
+    expect(repository.getSnapshot().threads['committed-thread']?.messages.slice(2, 4)
+        .map(message => message.accountActor?.accessibility)).toEqual(['former', 'former']);
+
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(5));
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-message-actor-bob-group-start')?.props.children)
+        .toBe('QA N3 Bob'));
+    expect(screen.findHostByTestId('session-discussion-reply-bob-group-older')?.props.accessibilityLabel).toContain('QA N3 Bob');
+    expect(screen.findHostByTestId('session-discussion-message-actor-carol-latest')?.props.children).toBe('Carol');
+    expect((await discussionSuggestions(screen)('@', new AbortController().signal))
+        .find(row => row.key === 'bob')).toMatchObject({ label: 'QA N3 Bob' });
+    await flushHookEffects();
+
+    const unrelatedCounters = [
+        counters.get(`session-discussion-message-group-start-${root.id}`),
+        counters.get('session-discussion-message-group-start-unrelated-message'),
+        counters.get('session-discussion-message-group-start-carol-latest'),
+    ];
+    const bobCounters = [
+        counters.get('session-discussion-message-group-start-bob-group-start'),
+        counters.get('session-discussion-message-group-continuation-bob-group-older'),
+    ];
+    expect([...unrelatedCounters, ...bobCounters].every(Boolean)).toBe(true);
+    for (const counter of [...unrelatedCounters, ...bobCounters]) counter?.reset();
+
+    setParticipantAccounts([...(roster.accountActors ?? []), historicalFormerBob]);
+    setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), historicalFormerBob] });
+    await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
+        { kind: 'discussion', entityId: 'committed-thread', cursor: 1, changedAt: 2, hint: null },
+    ] }); });
+    await flushHookEffects();
+
+    expect(repository.getSnapshot().threads['committed-thread']?.messages[2]?.accountActor?.accessibility).toBe('former');
+    expect(repository.getSnapshot().threads['committed-thread']?.messages[3]?.accountActor?.accessibility).toBe('former');
+    expect(repository.getSnapshot().threads['committed-thread']?.messages[4]?.authorAccountId).toBe('carol');
+    expect(screen.findHostByTestId('session-discussion-message-actor-bob-group-start')?.props.children).toBe('Former member');
+    expect(screen.findHostByTestId('session-discussion-reply-bob-group-older')?.props.accessibilityLabel).toContain('Former member');
+    expect(screen.findHostByTestId('session-discussion-message-actor-carol-latest')?.props.children).toBe('Carol');
+    expect((await discussionSuggestions(screen)('@', new AbortController().signal))
+        .find(row => row.key === 'bob')).toMatchObject({ label: 'Former member' });
+    expect(bobCounters.map(counter => counter?.read().renders ?? 0).every(renders => renders > 0)).toBe(true);
+    expect(unrelatedCounters.map(counter => counter?.read())).toEqual([
+        { renders: 0, commits: 0 },
+        { renders: 0, commits: 0 },
+        { renders: 0, commits: 0 },
+    ]);
+
+    for (const counter of [...unrelatedCounters, ...bobCounters]) counter?.reset();
+    setParticipantAccounts([...(roster.accountActors ?? []), bobActor]);
+    setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), bobActor] });
+    await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
+        { kind: 'discussion', entityId: 'committed-thread', cursor: 2, changedAt: 3, hint: null },
+    ] }); });
+    await flushHookEffects();
+    expect(screen.findHostByTestId('session-discussion-message-actor-bob-group-start')?.props.children).toBe('QA N3 Bob');
+    expect(screen.findHostByTestId('session-discussion-reply-bob-group-older')?.props.accessibilityLabel).toContain('QA N3 Bob');
+    expect(screen.findHostByTestId('session-discussion-message-actor-carol-latest')?.props.children).toBe('Carol');
+    expect((await discussionSuggestions(screen)('@', new AbortController().signal))
+        .find(row => row.key === 'bob')).toMatchObject({ label: 'QA N3 Bob' });
+    expect(bobCounters.map(counter => counter?.read().renders ?? 0).every(renders => renders > 0)).toBe(true);
+    expect(unrelatedCounters.map(counter => counter?.read())).toEqual([
+        { renders: 0, commits: 0 },
+        { renders: 0, commits: 0 },
+        { renders: 0, commits: 0 },
+    ]);
 });
 
 it('catches up replies when a retained Discussion is reopened without a reload', async () => {
@@ -495,19 +1156,107 @@ it('catches up replies when a retained Discussion is reopened without a reload',
     await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages.at(-1)?.seq).toBe(301));
     expect(homes.requests.slice(start).some(request => new URL(request.path, serverUrl).pathname
         === '/v1/discussions/committed-thread/messages')).toBe(true);
-    const list = screen.root.findByType(TranscriptListShell).props;
-    expect(list.data.some(row => row !== null && typeof row === 'object' && 'kind' in row
+    await vi.waitFor(() => expect(screen.root.findByType(TranscriptListShell).props.data.some(row => row !== null && typeof row === 'object' && 'kind' in row
         && row.kind === 'human_message' && 'message' in row && row.message !== null
-        && typeof row.message === 'object' && 'id' in row.message && row.message.id === 'message-301')).toBe(true);
+        && typeof row.message === 'object' && 'id' in row.message && row.message.id === 'message-301')).toBe(true));
 });
 
 it('keeps the workspace census demanded by real Workflow editors', async () => {
-    const { accountLifetime } = await prepareLongDiscussion();
-    const start = homes.requests.length;
+    const workspace = { id: 'editor-checkout', serverId: 'workspace-home', machineId: 'editor-machine',
+        rootPath: '/projects/editor', label: 'Editor checkout', createdAtMs: 1 } satisfies WorkspaceRefV1;
+    const { accountLifetime } = await prepareLongDiscussion(undefined, { projectRows: { workspaceRefs: [workspace] } });
     const memory = await renderHook(() => useWorkflowEditorAccountMemory(accountLifetime));
-    await vi.waitFor(() => expect(homes.requests.slice(start).filter(request => request.path === '/v1/account/project-rows/list')).toHaveLength(1));
+    // The Account row owner may already hold the bootstrap census. The editor must
+    // consume its real rows whether this mount needs HTTP or reuses that owner.
+    await vi.waitFor(() => expect(memory.getCurrent().workspaceRefs).toEqual([workspace]));
+});
+
+it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['reply', 'secondary']] as const)
+    ('commits an opened Discussion %s once and consumes its append echo without reads (%s Home)', async (kind, home) => {
+    const { serverId, serverUrl, repository, fixture, newMessage } = await prepareLongDiscussion();
+    const id = 'committed-thread';
+    const detailPath = `/v1/discussions/${id}`;
+    const count = (start: number) => homes.requests.slice(start).flatMap(request => {
+        const path = request.path.split('?')[0];
+        return path === detailPath || path === `${detailPath}/messages` ? [`${request.method} ${path}`] : [];
+    });
+    const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const publish = (seq: number) => {
+        const update = UpdateContainerSchema.parse({ id: `append-${seq}`, seq, createdAt: seq,
+            body: { t: 'account-change', changeKinds: ['discussion'], entityIds: [id] },
+            discussionAppend: { discussionId: id, seq } });
+        if (update.body.t !== 'account-change') throw new Error('Expected the Account wake');
+        publishHomeAccountChangeWake(serverId, update.body, home === 'secondary' ? 'socket' : 'catch-up-pending', undefined, update);
+        if (home === 'focused') publishMountedDiscussionChanges({ serverId, accountId: 'alice', afterCursor: seq - 1, changes: [
+            { kind: 'discussion', entityId: id, cursor: seq, changedAt: seq,
+                hint: { v: 1, discussions: true, changes: { resource: true },
+                    messageChanges: { latestSeq: seq, append: true, previousResourceCursor: seq - 1, previous: [] } } },
+        ] });
+    };
+    const unmount = repository.mount({ discussionId: id });
+    const releaseResponse = createDeferred<void>();
+    try {
+        await repository.refreshDiscussion(id);
+        const start = homes.requests.length;
+        const earlyEcho = kind === 'reply';
+        if (earlyEcho) {
+            const route = `POST ${detailPath}/messages`;
+            const append = homes.findByServerUrl(serverUrl)!.answers.get(route)!;
+            homes.answer(serverId, route, { select: async (input, request) => ({
+                ...await append.select!(input, request), respondAfter: releaseResponse.promise,
+            }) });
+        }
+        const pending = repository.post({ discussionId: id, localId: 'cost-post',
+            content: { v: 1, parts: [{ t: 'text', text: 'My new message' }] },
+            ...(kind === 'reply' ? { replyTarget: { kind: 'message' as const, messageId: fixture.messages[0]!.id } } : {}) });
+        if (earlyEcho) {
+            await vi.waitFor(() => expect(fixture.messages.at(-1)?.seq).toBe(301));
+            publish(301);
+            await flushHookEffects();
+            releaseResponse.resolve();
+        }
+        const result = await pending;
+        expect(result).toMatchObject({ kind: 'succeeded', value: { message: { seq: 301 } } });
+        if (!earlyEcho) publish(301);
+        await flushHookEffects();
+        const ownRequests = count(start);
+
+        fixture.messages.push(newMessage(302));
+        const remoteStart = homes.requests.length;
+        publish(302);
+        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.at(-1)?.seq).toBe(302));
+        expect({ ownRequests, remoteRequests: count(remoteStart) }).toEqual({
+            ownRequests: [`POST ${detailPath}/messages`],
+            remoteRequests: [`GET ${detailPath}`, `GET ${detailPath}/messages`, `GET ${detailPath}`],
+        });
+    } finally { releaseResponse.resolve(); unmount(); }
+});
+
+it('loads the participant roster only when Invite or mention suggestions are requested', async () => {
+    const { serverId, repository } = await prepareLongDiscussion();
+    const path = '/v1/discussions/committed-thread/participants';
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
     await flushHookEffects();
-    expect(memory.getCurrent().workspaceRefs).toEqual([]);
+    const openReads = homes.requestsFor(path).length;
+    await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
+        { kind: 'discussion', entityId: 'committed-thread', cursor: 1, changedAt: 2, hint: null },
+    ] }); });
+    await flushHookEffects();
+    const closedReads = homes.requestsFor(path).length - openReads;
+    const beforeMention = homes.requestsFor(path).length;
+    await act(async () => {
+        const rows = await discussionSuggestions(screen)('@person', new AbortController().signal);
+        expect(rows.some(row => row.label === 'Person 0')).toBe(true);
+    });
+    const mentionReads = homes.requestsFor(path).length - beforeMention;
+    const beforeInvite = homes.requestsFor(path).length;
+    await act(async () => screen.pressByTestId('session-discussion-invite'));
+    await flushHookEffects();
+    const inviteReads = homes.requestsFor(path).length - beforeInvite;
+    expect({ openReads, closedReads, mentionReads, inviteReads }).toEqual({ openReads: 0, closedReads: 0, mentionReads: 1, inviteReads: 1 });
 });
 
 it('shares the mounted roster across queries, refreshes one invalidation, and still denies Send at the server', async () => {
@@ -526,7 +1275,9 @@ it('shares the mounted roster across queries, refreshes one invalidation, and st
     }
     const queryReads = homes.requestsFor(path).length - start;
     setRoster({ ...roster, grants: [...roster.grants, { principal: { kind: 'account', accountId: 'new-person' },
-        accessLevel: 'edit', createdByAccountId: 'alice', createdAt: 2, display: { name: 'New person', username: null } }] });
+        accessLevel: 'edit', createdByAccountId: 'alice', createdAt: 2, display: { name: 'New person', username: null } }],
+        accountActors: [...(roster.accountActors ?? []), { v: 1, accountId: 'new-person', accessibility: 'current',
+            profile: { name: 'New person', firstName: 'New', lastName: 'person', username: 'new-person', avatarUrl: null } }] });
     const membershipStart = homes.requestsFor(path).length;
     await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
         { kind: 'discussion', entityId: 'committed-thread', cursor: 1, changedAt: 2, hint: null },
@@ -552,7 +1303,55 @@ it('shares the mounted roster across queries, refreshes one invalidation, and st
     expect(fixture.messages).toHaveLength(300);
     console.info('Discussion roster cost', { queries: 4, queryReads, membershipReads, deniedSends });
     expect(await retainedSuggestions('@person', new AbortController().signal)).toEqual([]);
-    expect({ queryReads, membershipReads, hasNewMember }).toEqual({ queryReads: 0, membershipReads: 1, hasNewMember: true });
+    expect({ queryReads, membershipReads, hasNewMember }).toEqual({ queryReads: 1, membershipReads: 0, hasNewMember: true });
+});
+
+it('presents a refused Session invitation during Send without an unknown delivery or Retry', async () => {
+    const { serverId, repository, fixture } = await prepareLongDiscussion();
+    fixture.messages.splice(1);
+    const invitePath = '/v1/discussions/committed-thread/participants/invite';
+    homes.answer(serverId, `POST ${invitePath}`, { status: 403, body: { error: 'discussion_access_forbidden' } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
+    const postsBefore = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
+    await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [
+        { t: 'mention', participant: { kind: 'session', sessionId: 'uninvitable-session' } },
+        { t: 'text', text: ' Please review this passage' },
+    ] }));
+    await vi.waitFor(() => expect(homes.requestsFor(invitePath)).toHaveLength(1));
+    await flushHookEffects();
+    expect(Object.values(repository.getSnapshot().mutations)).toEqual([expect.objectContaining({
+        status: 'failed', errorCode: 'discussion_access_forbidden', recovery: 'dismiss',
+    })]);
+    expect(screen.getTextContent()).toContain('Permission denied');
+    expect(screen.getTextContent()).not.toContain('Delivery unknown');
+    expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
+    expect(screen.findByTestId('session-discussion-mutation-dismiss')).not.toBeNull();
+    expect(repository.getSnapshot().threads['committed-thread']?.summary).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Root');
+    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(postsBefore);
+    expect(fixture.messages).toHaveLength(1);
+    await screen.unmount();
+});
+
+it('keeps the transcript and its page out of a redraw while the person types a message', async () => {
+    const { serverId } = await prepareLongDiscussion();
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(counters.size).toBeGreaterThan(0));
+    await flushHookEffects();
+    const input = (): React.ComponentProps<typeof AgentInput> => screen.root.findByType(AgentInput).props;
+    const listProps = transcriptList.state?.props;
+    expect(listProps).toBeTruthy();
+    for (const text of ['D', 'Dr', 'Dra', 'Draft']) await act(async () => { input().onChangeText?.(text); });
+    await flushHookEffects();
+    expect(input().value).toBe('Draft');
+    // Each keystroke belongs to the composer; the transcript list receives no new props.
+    expect(transcriptList.state?.props).toBe(listProps);
+    await screen.unmount();
 });
 
 it('retries an unavailable roster through the mounted acquisition owner, not through another query', async () => {
@@ -569,13 +1368,13 @@ it('retries an unavailable roster through the mounted acquisition owner, not thr
     const rows = await discussionSuggestions(screen)('@person', new AbortController().signal);
     const retry = rows.find(row => row.listStatus?.kind === 'retry')?.listStatus;
     expect(retry?.kind).toBe('retry');
-    expect(homes.requestsFor(path)).toHaveLength(starts);
+    expect(homes.requestsFor(path)).toHaveLength(starts + 1);
     unavailable = false;
     await act(async () => { if (retry?.kind === 'retry') retry.retry(); });
     await flushHookEffects();
     const refreshed = await discussionSuggestions(screen)('@person', new AbortController().signal);
     expect(refreshed.some(row => row.label === 'Person 0')).toBe(true);
-    expect(homes.requestsFor(path)).toHaveLength(starts + 1);
+    expect(homes.requestsFor(path)).toHaveLength(starts + 2);
 });
 
 it('advances a visible message age without rerendering its message body', async () => {
@@ -606,4 +1405,435 @@ it('advances a visible message age without rerendering its message body', async 
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
         expect(clockFires).toHaveBeenCalledTimes(1);
     } finally { unsubscribe(); }
+});
+
+it('starts a no-input Pattern with the current Discussion draft after its panel opened empty', async () => {
+    const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { useWorkflowComposerStart } = await import('@/components/workflows/run/useWorkflowComposerStart');
+    const { serverId, fixture, accountLifetime, repository } = await prepareLongDiscussion();
+    const discussion = { serverId, discussionId: 'committed-thread' };
+    const address = { kind: 'discussion' as const, discussionId: discussion.discussionId };
+    writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: '' } });
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
+        { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
+    const scope = { kind: 'global' as const };
+    const screen = await renderScreen(<DiscussionWorkflowStartDetails input={{ tab, active: true, scope, region: 'details', callbacks: {},
+        descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    expect(body.retainedDraft).toBe('');
+    const start = await renderHook(() => useWorkflowComposerStart({ accountLifetime, project: { machineId: 'machine-1', directory: '/repo' },
+        prepareOrigin: body.prepareOrigin, onStarted: () => undefined }));
+    const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'wait',
+        document: { text: 'Continue when ready', references: [], attachments: [] } }] });
+    await act(async () => { start.getCurrent().start({ id: 'wait-pattern', name: 'Pause for thought', description: '', definition,
+        source: { kind: 'saved', definitionId: 'wait-pattern', revision: { headerVersion: 1, bodyVersion: 1 } } }, { retainedDraft: '' }); });
+    await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'A fresh question' } }); });
+    const postsBefore = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
+    await act(async () => { start.getCurrent().composerProps!.onRun(undefined); });
+    await vi.waitFor(() => expect(fixture.messages.some(message => message.localId?.startsWith('workflow-run:')
+        && JSON.stringify(message.content).includes('A fresh question'))).toBe(true));
+    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(postsBefore + 1);
+    const submission = Object.values(repository.getSnapshot().mutations).find(mutation => mutation.localId.startsWith('workflow-run:'))?.draftSubmission;
+    expect(submission).toBeDefined();
+    const { useDiscussionDraft } = await import('./useDiscussionDraft');
+    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address }));
+    await act(async () => { await draft.getCurrent().clearAfterObservedSuccess(submission!); });
+    expect(draft.getCurrent().text).toBe('');
+    await draft.unmount();
+    await start.unmount();
+    await screen.unmount();
+});
+
+it.each([false, true])('reveals the original Session composer after a Discussion selection handoff (standalone=%s)', async standaloneSurface => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { router } = await import('expo-router');
+    const { TranscriptSelectionToolbar } = await import('@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbar');
+    const { getSessionComposerDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
+    const { serverId, fixture, repository, accountLifetime } = await prepareLongDiscussion();
+    const stored = fixture.stored();
+    if (!stored) throw new Error('Expected the created Discussion boundary record');
+    stored.discussion.anchor = { kind: 'session', sessionId: 'origin-session' };
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }}
+        active standaloneSurface={standaloneSurface} hostSessionAddress={standaloneSurface ? undefined : { serverId, sessionId: 'origin-session' }} /></AppPaneProvider>);
+    await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
+    await act(async () => { storage.getState().applySessions([createSessionFixture({ id: 'origin-session', serverId })]); });
+    const toolbar = () => screen.root.findByType(TranscriptSelectionToolbar);
+    await vi.waitFor(() => expect(toolbar().props.sendToSessionEnabled).toBe(true));
+    const selected = toolbar().props.selectableMessagesInOrder.slice(0, 1);
+    await act(async () => { await toolbar().props.onSendToSession(selected); });
+    const target = { kind: 'session' as const, sessionId: 'origin-session' };
+    expect(getSessionComposerDraftSnapshot(accountLifetime.scope, target).composer?.text.value).toContain('Root');
+    expect(readSessionDiscussionSelectionSourceFromDraft(getSessionDraftSnapshot(accountLifetime.scope, target).document)).toMatchObject({
+        serverId, discussionId: 'committed-thread', messageIds: ['committed-root'],
+    });
+    if (standaloneSurface) expect(router.replace).toHaveBeenCalledWith(buildScopedSessionRouteHref({ serverId, sessionId: 'origin-session' }));
+    else expect(router.replace).not.toHaveBeenCalled();
+    await screen.unmount();
+});
+
+it('opens a Discussion selection conversation in its original Session and Home', async () => {
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { SessionInteractiveExecutionRunDraftView } = await import('@/components/sessions/runs/launcher/SessionInteractiveExecutionRunDraftView');
+    const { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab } = await import('@/components/sessions/runs/launcher/executionRunLauncherModel');
+    const { serverId, accountLifetime } = await prepareLongDiscussion();
+    const source = { kind: 'discussion' as const, serverId, discussionId: 'committed-thread',
+        messageIds: ['selected-message'], draftCorrelationId: 'selection-draft' };
+    const draft = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({ source, sessionId: 'origin-session', initialText: 'Investigate selected evidence' });
+    // A retained resource can already carry its Session: registration must consume it.
+    const tab = { ...draft, resource: { ...draft.resource, sessionId: 'origin-session' } };
+    const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
+    function ObservePane() {
+        paneRef.current = useAppPaneScope('discussion');
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost scope={accountLifetime.scope} main={<ObservePane />} /></AppPaneProvider>);
+    await act(async () => paneRef.current!.openDetailsTab(tab, { intent: 'preview', start: true }));
+    await vi.waitFor(() => expect(screen.root.findAllByType(Reflect.get(SessionInteractiveExecutionRunDraftView, 'type'))).toHaveLength(1));
+    expect(screen.root.findByType(Reflect.get(SessionInteractiveExecutionRunDraftView, 'type')).props).toMatchObject({
+        sessionId: 'origin-session', serverId, initialText: 'Investigate selected evidence', launchOrigin: source,
+    });
+    await screen.unmount();
+});
+
+it.each([false, true])('lets the mounted Workflow Start commit and rejoin its ordinary question before returning the Discussion origin (lost response=%s)', async losePost => {
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { discussionWorkflowRunListFilterId, workflowRunListWindowStoreKey } = await import('@/sync/store/domains/workflowRuns');
+    const { serverId, repository, fixture, accountLifetime } = await prepareLongDiscussion(undefined, { losePost });
+    const discussion = { serverId, discussionId: 'committed-thread' };
+    const address = { kind: 'discussion' as const, discussionId: discussion.discussionId };
+    writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'Retained question' } });
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
+        { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
+    const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
+    function ObservePane() {
+        paneRef.current = useAppPaneScope('discussion');
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost main={<ObservePane />} /></AppPaneProvider>);
+    await act(async () => paneRef.current!.openDetailsTab(tab, { intent: 'pinned', start: true }));
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    expect(body.retainedDraft).toBe('Retained question');
+    // The thread remains editable while Start reviews its retained question.
+    await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'Next unsent question' } }); });
+    expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(0);
+    const before = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
+    let origin: Awaited<ReturnType<NonNullable<typeof body.prepareOrigin>>> | undefined;
+    await act(async () => {
+        origin = await body.prepareOrigin!({ runId: 'workflow-question', inputs: undefined,
+            retainedDraft: 'Retained question', submittedDraft: 'Reviewed workflow question' });
+    });
+    const committed = fixture.messages.find(message => message.localId === 'workflow-run:workflow-question');
+    expect(committed).toMatchObject({ content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Reviewed workflow question' }] } } });
+    expect(origin).toEqual({ kind: 'discussion', discussion, addressingMessageId: committed!.id });
+    expect(fixture.messages.filter(message => message.localId === 'workflow-run:workflow-question')).toHaveLength(1);
+    expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(before + 1);
+    expect(repository.getSnapshot().mutations['workflow-run:workflow-question']?.draftSubmission).toMatchObject({ scope: accountLifetime.scope, address });
+    const { useDiscussionDraft } = await import('./useDiscussionDraft');
+    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address }));
+    await act(async () => { await draft.getCurrent().clearAfterObservedSuccess(repository.getSnapshot().mutations['workflow-run:workflow-question']!.draftSubmission!); });
+    expect(draft.getCurrent().text).toBe('Next unsent question');
+    expect(draft.getCurrent().submitted).toBeNull();
+    await draft.unmount();
+    const run = createWorkflowRunSummaryFixture({ id: 'workflow-question', ownerAccountId: 'alice', origin: {
+        kind: 'direct', discussion: { discussion, messageId: committed!.id, throughSeq: committed!.seq },
+    } });
+    await act(async () => body.onStarted({ admission: 'created', run }, serverId));
+    expect(paneRef.current!.scopeState?.details.tabs).toEqual([expect.objectContaining({
+        resource: { kind: 'workflowRunPeek', serverId, runId: run.id } })]);
+    const windowId = workflowRunListWindowStoreKey(discussionWorkflowRunListFilterId(discussion.discussionId), accountLifetime.scope);
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    expect(getStorage().getState().workflowRunListWindows[windowId]?.runIds).toContain(run.id);
+    await screen.unmount();
+    // The committed composer question and acknowledged Run outlive this process's
+    // projection. Reopen without any retained id and before its first reply.
+    expect(committed!.producerV1).toBeNull();
+    getStorage().setState({ workflowRunsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {} });
+    const coldRows = await createWorkflowRunListStorageFixture({ definition: createWorkflowDefinitionFixture({ blocks: [{
+        kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' },
+    }] }), runs: [run] });
+    homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: body => {
+        expect(body).toMatchObject({ operation: 'list' });
+        return { body: coldRows };
+    } });
+    const { useDiscussionManagedWorkflowRuns } = await import('./useDiscussionManagedWorkflowRuns');
+    const reloaded = await renderHook(() => useDiscussionManagedWorkflowRuns({ discussion, accountLifetime }));
+    await flushHookEffects({ cycles: 40 });
+    expect(reloaded.getCurrent().runs.map(value => value.id)).toEqual([run.id]);
+    await reloaded.unmount();
+});
+
+it.each([
+    { text: '', refusal: null, code: 'discussion_invalid_content' },
+    { text: 'A question', refusal: 'discussion_invalid_mention', code: 'discussion_invalid_mention' },
+])('preserves the Discussion cause before Workflow admission ($code)', async ({ text, refusal, code }) => {
+    const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+    const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+    const { discussionFailureLabel } = await import('./discussionFailureLabel');
+    const { serverId } = await prepareLongDiscussion();
+    if (refusal) homes.answer(serverId, 'POST /v1/discussions/committed-thread/messages', {
+        select: () => ({ status: 400, body: { error: refusal } }),
+    });
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
+        { kind: 'discussion', discussion: { serverId, discussionId: 'committed-thread' } }), isPinned: true, isPreview: false };
+    const scope = { kind: 'global' as const };
+    const screen = await renderScreen(<DiscussionWorkflowStartDetails input={{ tab, active: true, scope, region: 'details', callbacks: {},
+        descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    let failure: unknown;
+    await act(async () => {
+        try { await body.prepareOrigin!({ runId: 'workflow-refused-question', inputs: undefined, retainedDraft: text, submittedDraft: text }); }
+        catch (error) { failure = error; }
+    });
+    expect(failure).toBeInstanceOf(WorkflowActionError);
+    expect(failure).toMatchObject({ rawCode: code });
+    expect(resolveWorkflowProblemPresentation(failure)).toMatchObject({ message: discussionFailureLabel(code), repair: 'none' });
+    if (text === '') expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(0);
+    await screen.unmount();
+});
+
+it('keeps the current Discussion post attempt in custody while Workflow Start is open', async () => {
+    const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { useDiscussionDraft } = await import('./useDiscussionDraft');
+    const { serverId, repository, fixture, accountLifetime } = await prepareLongDiscussion();
+    const discussion = { serverId, discussionId: 'committed-thread' };
+    const address = { kind: 'discussion' as const, discussionId: discussion.discussionId };
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
+        { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
+    const scope = { kind: 'global' as const };
+    const screen = await renderScreen(<DiscussionWorkflowStartDetails input={{ tab, active: true, scope, region: 'details', callbacks: {},
+        descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address }));
+    const requested = createDeferred<void>();
+    const release = createDeferred<void>();
+    const { DiscussionPostRequestV1Schema } = await import('@happier-dev/protocol/discussions/api');
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/messages', { select: async input => {
+        const request = DiscussionPostRequestV1Schema.parse(input);
+        if (request.localId === 'ordinary-post') { requested.resolve(); await release.promise; }
+        const message = { ...fixture.messages[0]!, id: `committed-${request.localId}`, localId: request.localId,
+            seq: fixture.messages.length + 1, content: request.content };
+        return { body: { message, messageSeq: message.seq } };
+    } });
+    let ordinaryPost: ReturnType<typeof repository.post>;
+    await act(async () => {
+        ordinaryPost = repository.post({ discussionId: discussion.discussionId, localId: 'ordinary-post',
+            content: { v: 1, parts: [{ t: 'text', text: 'Ordinary question' }] }, draftSubmission: draft.getCurrent().captureSubmittedCurrentness() });
+        await requested.promise;
+    });
+    const before = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
+    const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    try {
+        await act(async () => {
+            await expect(body.prepareOrigin!({ runId: 'competing-workflow', inputs: undefined, retainedDraft: '', submittedDraft: 'Workflow question' })).rejects.toThrow('discussion_post_unavailable');
+        });
+        expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST')).toHaveLength(before);
+        expect(repository.getSnapshot().mutations['ordinary-post']).toBeDefined();
+        expect(repository.getSnapshot().mutations['workflow-run:competing-workflow']).toBeUndefined();
+    } finally { await act(async () => { release.resolve(); await ordinaryPost!; }); }
+    await draft.unmount();
+    await screen.unmount();
+});
+
+it('replaces a dismissable refused Discussion post with the reviewed Workflow question', async () => {
+    const { DiscussionWorkflowStartDetails } = await import('./DiscussionWorkflowStartDetails');
+    const { WorkflowStartDetailsBody, createWorkflowStartDetailsTab } = await import('@/components/workflows/run/WorkflowStartDetails');
+    const { useDiscussionDraft } = await import('./useDiscussionDraft');
+    const { DiscussionPostRequestV1Schema } = await import('@happier-dev/protocol/discussions/api');
+    const { serverId, repository, fixture, accountLifetime } = await prepareLongDiscussion();
+    const discussion = { serverId, discussionId: 'committed-thread' };
+    const address = { kind: 'discussion' as const, discussionId: discussion.discussionId };
+    writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'Retained question' } });
+    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address }));
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/messages', { select: input => {
+        const request = DiscussionPostRequestV1Schema.parse(input);
+        if (request.localId === 'refused-question') return { status: 400, body: { error: 'discussion_invalid_mention' } };
+        const message = { ...fixture.messages[0]!, id: `committed-${request.localId}`, localId: request.localId,
+            seq: fixture.messages.length + 1, content: request.content };
+        return { body: { message, messageSeq: message.seq } };
+    } });
+    const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Refused question' }] };
+    await act(async () => {
+        const draftSubmission = draft.getCurrent().captureSubmittedCurrentness({ kind: 'post', discussionId: discussion.discussionId,
+            localId: 'refused-question' }, { content });
+        await repository.post({ discussionId: discussion.discussionId, localId: 'refused-question', content, draftSubmission });
+    });
+    expect(repository.getSnapshot().mutations['refused-question']).toMatchObject({ status: 'failed', recovery: 'dismiss' });
+    const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
+        { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
+    const scope = { kind: 'global' as const };
+    const screen = await renderScreen(<DiscussionWorkflowStartDetails input={{ tab, active: true, scope, region: 'details', callbacks: {},
+        descriptor: { surfaceId: 'discussion-workflow-start', resourceKey: tab.key, scope, region: 'details', status: 'available' } }} />);
+    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
+    const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;
+    await act(async () => {
+        await body.prepareOrigin!({ runId: 'fresh-workflow-question', inputs: undefined, retainedDraft: 'Retained question', submittedDraft: 'Reviewed workflow question' });
+    });
+    expect(repository.getSnapshot().mutations['refused-question']).toBeUndefined();
+    expect(repository.getSnapshot().mutations['workflow-run:fresh-workflow-question']).toMatchObject({ status: 'observed_success' });
+    expect(draft.getCurrent().pendingMutationAttempt).toMatchObject({ localId: 'workflow-run:fresh-workflow-question' });
+    expect(draft.getCurrent().submitted?.content).toEqual({ v: 1, parts: [{ t: 'text', text: 'Reviewed workflow question' }] });
+    await draft.unmount();
+    await screen.unmount();
+});
+
+it('detail-navigation.T2 demands the real Discussion companion only while open and publishes no unrelated Discussion chrome commits', async () => {
+    const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+    let command: ReturnType<typeof useKeyboardCommand>;
+    function Commands() { command = useKeyboardCommand(); return null; }
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+    const { serverId, accountLifetime, repository } = await prepareLongDiscussion();
+    vi.stubGlobal('window', new EventTarget());
+    const publication: { current: ReturnType<typeof usePresentedDetailNavigationChrome> } = { current: null };
+    let commits = 0;
+    function Chrome() {
+        publication.current = usePresentedDetailNavigationChrome();
+        React.useLayoutEffect(() => { commits += 1; });
+        return null;
+    }
+    const selected: string[] = [];
+    const main = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />;
+    function MountedDiscussion() {
+        const [surface, setSurface] = React.useState<import('@/components/workspaceCockpit/discussion/discussionCockpitState').DiscussionMobileSurface>('chat');
+        return <DiscussionPaneHost discussionId="committed-thread" scope={accountLifetime.scope} phoneSurface={surface}
+            onSurfaceChange={next => { selected.push(next); setSurface(next); }} main={main} />;
+    }
+    const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><PresentedDetailNavigationProvider><AppPaneProvider>
+        <Commands /><MountedDiscussion /><Chrome />
+    </AppPaneProvider></PresentedDetailNavigationProvider></KeyboardShortcutProvider>);
+    await vi.waitFor(() => expect(publication.current?.identity).toBe('committed-thread'));
+    await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
+    await flushHookEffects();
+    expect(publication.current!.items.map(item => item.id)).toEqual(['chat', 'discussionParticipants', 'discussionAgents', 'discussionDetails']);
+    expect(screen.findHostByTestId('discussion-participants-tab')).toBeNull();
+    expect(screen.findHostByTestId('discussion-agents-tab')).toBeNull();
+    const input = screen.root.findByType(AgentInput);
+    const rosterReads = homes.requestsFor('/v1/discussions/committed-thread/participants').length;
+    expect(rosterReads).toBe(0);
+    const before = homes.requests.length;
+    const read = (column: 'main' | 'side') => ({ kind: 'shell.column' as const, column, read: () => publication.current!.readColumn(column) });
+    expect(publication.current!.readColumn('main').openNavigationCustomizer).toBeTypeOf('function');
+    expect(await invokeScopeAction('shell.column.get', { column: 'main' }, undefined, read('main')))
+        .toMatchObject({ tabs: ['chat'], activeTab: 'chat' });
+    await act(async () => { expect(command('session.panel.discussionParticipants.open')).toBe(true); });
+    await vi.waitFor(() => expect(selected).toEqual(['participants']));
+    expect(command('session.panel.git.open')).toBe(false);
+    expect(selected).toEqual(['participants']);
+    expect(screen.findHostByTestId('discussion-participants-tab')).not.toBeNull();
+    expect(screen.findHostByTestId('discussion-agents-tab')).toBeNull();
+    expect(screen.root.findByType(AgentInput)).toBe(input);
+    await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
+    await vi.waitFor(() => expect(selected).toEqual(['participants', 'chat']));
+    expect(screen.findHostByTestId('discussion-participants-tab')).toBeNull();
+    expect(screen.root.findByType(AgentInput)).toBe(input);
+    expect(homes.requestsFor('/v1/discussions/committed-thread/participants')).toHaveLength(rosterReads + 1);
+    const companionRequests = homes.requests.slice(before).map(request => request.path);
+    console.info('detail-navigation.T2 additional Home paths', companionRequests);
+    expect(companionRequests.filter(path => path.startsWith('/v1/discussions/'))).toEqual(['/v1/discussions/committed-thread/participants']);
+    const settled = commits;
+    await act(async () => publishMountedDiscussionChanges({ serverId, accountId: accountLifetime.scope.accountId,
+        changes: [{ kind: 'discussion', entityId: 'another-discussion', cursor: 2, changedAt: 2, hint: null }] }));
+    expect(commits).toBe(settled);
+    console.info('detail-navigation.T2 Discussion', { selected, rosterReads, addedCompanionReads: companionRequests.filter(path => path.startsWith('/v1/discussions/')).length, additionalHomePaths: companionRequests,
+        unrelatedChromeCommits: commits - settled });
+    await screen.unmount();
+});
+
+it('edits Discussion desktop placement once without seeding or changing Project App or phone choices', async () => {
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { DiscussionNavigationContext } = await import('@/components/workspaceCockpit/discussion/discussionNavigation');
+    const { useNavigationSurfacePlacementActionWriter } = await import('@/components/ui/navigation/useNavigationSurfacePlacement');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { accountLifetime } = await prepareLongDiscussion();
+    const workspaceRail = { orderedIds: ['git'], placements: { git: 'hidden' as const, discussionParticipants: 'hidden' as const } };
+    const phoneItems = { orderedIds: [], placements: { discussionAgents: 'overflow' as const } };
+    storage.setState({ localSettings: { ...storage.getState().localSettings,
+        navigationSurfacePlacementsV1: { workspaceRail, detailPages: { discussion: { phone: { items: phoneItems } } } } } });
+    const observed: { navigation: React.ContextType<typeof DiscussionNavigationContext>;
+        write?: ReturnType<typeof useNavigationSurfacePlacementActionWriter> } = { navigation: null };
+    function Probe() {
+        observed.navigation = React.useContext(DiscussionNavigationContext);
+        observed.write = useNavigationSurfacePlacementActionWriter({ pageKind: 'discussion', device: 'desktop', section: 'companions' });
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost discussionId="committed-thread"
+        scope={accountLifetime.scope} paneEnabled={false} main={<Probe />} /></AppPaneProvider>);
+    const participantPlacement = () => observed.navigation?.readColumn('side').items?.find(item => item.id === 'discussionParticipants')?.placement;
+    expect(participantPlacement()).toBe('pinned');
+    expect(storage.getState().localSettings.navigationSurfacePlacementsV1.detailPages?.discussion?.desktop).toBeUndefined();
+    let commits = 0;
+    const unsubscribe = storage.subscribe((state, previous) => {
+        if (state.localSettings.navigationSurfacePlacementsV1 !== previous.localSettings.navigationSurfacePlacementsV1) commits += 1;
+    });
+    const reads = homes.requests.length;
+    try {
+        await act(async () => { expect(await observed.write!({ orderedIds: [], placements: { discussionParticipants: 'hidden' } })).toBe(true); });
+        expect(participantPlacement()).toBe('hidden');
+        expect(commits).toBe(1);
+        const saved = storage.getState().localSettings.navigationSurfacePlacementsV1;
+        expect(saved.workspaceRail).toBe(workspaceRail);
+        expect(saved.detailPages?.discussion?.phone?.items).toBe(phoneItems);
+        expect(homes.requests).toHaveLength(reads);
+        await act(async () => { expect(await observed.write!({ orderedIds: [], placements: { discussionParticipants: 'hidden' } })).toBe(true); });
+        expect(commits).toBe(1);
+    } finally { unsubscribe(); await screen.unmount(); }
+});
+
+it('detail-navigation.T4 commits one addressed Discussion phone edit and opens More Customize without body reads', async () => {
+    await prepareLongDiscussion();
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    const restorePopoverGlobals = withPopoverWebGlobals();
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { resolveDetailNavigationItems } = await import('@/components/appShell/rightSidebar/detailNavigationItems');
+    const { DiscussionCockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { DetailNavigationCustomizer } = await import('@/components/ui/navigation/NavigationPlacementCustomizer');
+    const { resolveDiscussionNavigationCustomizer } = await import('@/components/workspaceCockpit/discussion/discussionNavigationCustomizer');
+    const workspaceRail = { orderedIds: ['git'], placements: { git: 'hidden' as const } };
+    const desktop = { companions: { orderedIds: [], placements: { discussionParticipants: 'hidden' as const } } };
+    storage.setState({ localSettings: { ...storage.getState().localSettings,
+        navigationSurfacePlacementsV1: { workspaceRail, detailPages: { discussion: { desktop } } } } });
+    const items = resolveDetailNavigationItems({ scope: 'discussion' });
+    const screen = await renderScreen(<DiscussionCockpitTabBar discussionId="committed-thread" items={items}
+        activeSurface="chat" onSurfacePress={() => { throw new Error('Customize must not select a body'); }} />);
+    await flushHookEffects();
+    let commits = 0;
+    const unsubscribe = storage.subscribe((state, previous) => {
+        if (state.localSettings.navigationSurfacePlacementsV1 !== previous.localSettings.navigationSurfacePlacementsV1) commits += 1;
+    });
+    const reads = homes.requests.length;
+    try {
+        await act(async () => screen.pressByTestId('discussion-cockpit-tab-more'));
+        expect(commits).toBe(0);
+        await act(async () => screen.root.findByType(DropdownMenu).props.onSelect('customize'));
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ component: DetailNavigationCustomizer,
+            props: expect.objectContaining({ pageKind: 'discussion', device: 'phone' }) })));
+        const editor = await renderScreen(<DetailNavigationCustomizer {...resolveDiscussionNavigationCustomizer({ items, device: 'phone' })}
+            onClose={() => {}} />);
+        expect(homes.requests).toHaveLength(reads);
+        expect(commits).toBe(0);
+        await act(async () => editor.pressByTestId('discussion-navigation-customizer.items.placement:discussionAgents:overflow'));
+        await vi.waitFor(() => expect(commits).toBe(1));
+        const saved = storage.getState().localSettings.navigationSurfacePlacementsV1;
+        expect(saved.detailPages?.discussion?.phone?.items?.placements.discussionAgents).toBe('overflow');
+        expect(saved.detailPages?.discussion?.desktop).toBe(desktop);
+        expect(saved.workspaceRail).toBe(workspaceRail);
+        expect(homes.requests).toHaveLength(reads);
+        await act(async () => editor.pressByTestId('discussion-navigation-customizer.items.placement:discussionAgents:overflow'));
+        expect(commits).toBe(1);
+        console.info('detail-navigation.T4 Discussion', { completedEditCommits: commits, moreCustomizeBodyReads: homes.requests.length - reads });
+        await editor.unmount();
+    } finally { unsubscribe(); await screen.unmount(); restorePopoverGlobals(); }
 });

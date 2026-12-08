@@ -64,6 +64,16 @@ function invocation(overrides: Partial<{
 }
 
 describe('OpenCode public External Sessions contribution', () => {
+  it('describes native database sessions without offering deletion', async () => {
+    const remoteSessionId = 'ses_fixture';
+    stubV1ServerFetch(async () => Response.json({ id: remoteSessionId }));
+    const history = createOpenCodeExternalSessionsContribution({ env }).localHistory;
+    expect(history?.storage).toBe('database');
+    await expect(history?.describeLogs({ ...invocation(), source, candidates: [{ remoteSessionId }] }))
+      .resolves.toMatchObject({ ok: true, value: { logs: [{ remoteSessionId, exists: true }] } });
+    expect(history?.remove).toBeUndefined();
+  });
+
   it('preserves literal whitespace in a content query', async () => {
     stubV1ServerFetch(async (input) => new Response(JSON.stringify(new URL(input).pathname === '/experimental/session'
       ? [{ id: 'content-session', title: 'Unrelated', time: { updated: 3 } }]

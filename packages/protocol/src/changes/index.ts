@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 export { buildChangesReadRequest, CHANGES_AFTER_CURSOR_HTTP_HEADER } from './readRequest.js';
-import { z } from 'zod/mini';
+export { changeRowsAlreadyHeld } from './heldRevisions.js';
+import { z } from '../zodRuntimePolicy.js';
 
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -10,6 +11,51 @@ import { ProviderAccountUsageRecordIdSchema } from '../connect/providerAccountUs
 import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import type { QualifiedConnectedAccountServiceRef } from '../connect/qualifiedConnectedAccountsV4.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
+import { decodeArtifactKindV1 } from '../artifacts/artifactKindV1.js';
+
+/** Complete content-free type routing; any unclassified member keeps recovery coarse. */
+export function readArtifactKindsV1(value: unknown): readonly string[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const kinds = new Set<string>();
+  for (const candidate of value) {
+    const kind = decodeArtifactKindV1(candidate);
+    if (typeof candidate !== 'string' || !kind.classified) return null;
+    kinds.add(candidate);
+  }
+  return [...kinds];
+}
+
+export function readArtifactKindsChangeHintV1(hint: unknown): readonly string[] | null {
+  return hint !== null && typeof hint === 'object' && !Array.isArray(hint) && 'artifactKinds' in hint
+    ? readArtifactKindsV1(hint.artifactKinds) : null;
+}
+
+/** Run-local impact of the latest write. The coalescing writer supplies the replaced cursor. */
+const workflowRunChangeHintV1Schema = lazyZodSchema(() => z.object({
+  summary: z.nullable(z.object({
+    sourceArtifactId: z.nullable(z.string().check(z.minLength(1))),
+    automationId: z.nullable(z.string().check(z.minLength(1))),
+  })),
+  attentionChanged: z.boolean(),
+  previousCursor: z.nullable(z.int().check(z.minimum(0))),
+}));
+
+export type WorkflowRunChangeHintV1 = z.infer<typeof workflowRunChangeHintV1Schema>;
+
+export function readWorkflowRunChangeHintV1(hint: unknown): WorkflowRunChangeHintV1 | null {
+  if (hint === null || typeof hint !== 'object' || !('workflowRun' in hint)) return null;
+  const result = workflowRunChangeHintV1Schema.safeParse(hint.workflowRun);
+  return result.success ? result.data : null;
+}
+
+/** Exact content-free hints exclude unrelated kinds; coarse/unknown hints retain recovery. */
+export function artifactKindsMayIncludeKindV1(value: unknown, selectedKinds: readonly string[]): boolean {
+  const kinds = readArtifactKindsV1(value);
+  return kinds === null || kinds.some(encoded => {
+    const { kindHint } = decodeArtifactKindV1(encoded);
+    return kindHint === null || selectedKinds.includes(kindHint);
+  });
+}
 
 export {
   PluginDomainAvailabilityChangeHintSchema,
@@ -54,23 +100,182 @@ export const ChangeKindSchema = lazyZodSchema(() => z.enum([
 
 export type ChangeKind = z.infer<typeof ChangeKindSchema>;
 
+export const AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID = 'automation-source-status';
+export const AUTOMATION_SETTINGS_CHANGE_ENTITY_ID = 'automation-settings';
+const AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1 = 'automation-run-summary:';
+
+/** Both the legacy per-Automation key and the current per-Run key identify a wake projection. */
+export function readAutomationRunSummaryAutomationIdV1(entityId: string): string | null {
+  if (!entityId.startsWith(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1)) return null;
+  const [automationId, runId, extra] = entityId.slice(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1.length).split(':');
+  return automationId && runId !== '' && extra === undefined ? automationId : null;
+}
+
+export function buildAutomationRunSummaryChangeEntityIdV1(automationId: string, runId?: string): string {
+  const legacyKey = AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1 + automationId;
+  return runId === undefined ? legacyKey : `${legacyKey}:${runId}`;
+}
+
+/** Run summaries occupy a separate coalescing key so they cannot overwrite a pending definition edit. */
+export function isAutomationDefinitionChangeV1(change: Readonly<{ kind: string; entityId: string }>): boolean {
+  return change.kind === 'automation'
+    && change.entityId !== AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID
+    && !change.entityId.startsWith(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1);
+}
+
+type AccountChangeHintRow = Readonly<{ kind: string; entityId: string; hint?: unknown }>;
+
+const deploymentSavedCheckChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  deploymentSavedCheckEnvironmentId: z.nullable(z.string().check(z.minLength(1))),
+}));
+
+/** Automation definitions belong to one immutable Deployment Environment, or none. */
+export function readDeploymentSavedCheckChangeTargetsV1(changes: readonly AccountChangeHintRow[]): string[] | undefined {
+  if (changes.length === 0 || !changes.every(change => change.kind === 'automation')) return undefined;
+  const environments = new Set<string>();
+  for (const change of changes) {
+    if (!isAutomationDefinitionChangeV1(change)) continue;
+    const hint = deploymentSavedCheckChangeHintV1Schema.safeParse(change.hint);
+    if (!hint.success) return undefined;
+    if (hint.data.deploymentSavedCheckEnvironmentId !== null) environments.add(hint.data.deploymentSavedCheckEnvironmentId);
+  }
+  return [...environments];
+}
+
+/** Only an exact settings-version fact can exclude Account currentness/access changes. */
+export function readAccountSettingsVersionChangeV1(
+  change: Readonly<{ kind: string; entityId: string; hint?: unknown }>,
+): number | null {
+  if (change.kind !== 'account' || change.entityId !== 'self') return null;
+  const hint = change.hint;
+  if (hint === null || typeof hint !== 'object' || Array.isArray(hint)
+    || Object.keys(hint).length !== 1 || !('settingsVersion' in hint)) return null;
+  const version = hint.settingsVersion;
+  return typeof version === 'number' && Number.isSafeInteger(version) && version >= 0 ? version : null;
+}
+
 export function isMachineProjectionChangeKindV1(kind: string): kind is 'machine' | typeof MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 {
   return kind === 'machine' || kind === MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1;
 }
 
 /** AccountChange entity identities for reconstructible Home administration projections. */
 export const HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'home-governance' as const;
+
+const homeGovernanceFacetV1Schema = lazyZodSchema(() => z.enum([
+  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp', 'communityIndex',
+]));
+export type HomeGovernanceChangeFacetV1 = z.infer<typeof homeGovernanceFacetV1Schema>;
+
+const homeGovernanceChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  homeGovernance: z.strictObject({
+    v: z.literal(1),
+    facet: homeGovernanceFacetV1Schema,
+    sessionVisibilityChangedAtCursor: z.nullable(z.int().check(z.minimum(0))),
+  }),
+}));
+
+export function buildHomeGovernanceChangeHintV1(facet: HomeGovernanceChangeFacetV1) {
+  // The AccountChange publisher fills in the cursor under the Account writer fence.
+  return { homeGovernance: { v: 1, facet, sessionVisibilityChangedAtCursor: null } } as const;
+}
+
+export function readHomeGovernanceChangeHintV1(hint: unknown) {
+  const result = homeGovernanceChangeHintV1Schema.safeParse(hint);
+  return result.success ? result.data.homeGovernance : null;
+}
+
+export function homeGovernanceFacetAffectsSessionVisibilityV1(facet: HomeGovernanceChangeFacetV1): boolean {
+  // A lifecycle or role change of the affected Account arrives on its own self row.
+  return facet === 'policy';
+}
+
+export function homeGovernanceChangeAffectsSessionVisibilityV1(
+  change: Readonly<{ hint?: unknown; cursor: number }>,
+  afterCursor?: number,
+): boolean {
+  const hint = readHomeGovernanceChangeHintV1(change.hint);
+  if (!hint || homeGovernanceFacetAffectsSessionVisibilityV1(hint.facet)) return true;
+  return hint.sessionVisibilityChangedAtCursor !== null
+    && (afterCursor === undefined || hint.sessionVisibilityChangedAtCursor > afterCursor
+      || hint.sessionVisibilityChangedAtCursor > change.cursor);
+}
 export const TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'teams' as const;
+
+const teamChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: z.string().check(z.minLength(1)),
+  previousCursor: z.nullable(z.number().check(z.int(), z.minimum(0))),
+}));
+
+export function readTeamChangeHintV1(hint: unknown): z.infer<typeof teamChangeHintV1Schema> | null {
+  const parsed = teamChangeHintV1Schema.safeParse(hint);
+  return parsed.success ? parsed.data : null;
+}
+
+/** An unseen predecessor can cover another Team even if paging has advanced past its cursor. */
+export function readTeamChangeTargetsV1(
+  changes: readonly AccountChangeHintRow[],
+  coveredPreviousTeamChange: (cursor: number) => boolean,
+): string[] | undefined {
+  const teamIds = new Set<string>();
+  for (const change of changes) {
+    if (isAccountCurrentnessChangeV1(change)) return undefined;
+    if (change.kind !== 'account' || change.entityId !== TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) continue;
+    const hint = readTeamChangeHintV1(change.hint);
+    if (!hint || (hint.previousCursor !== null && !coveredPreviousTeamChange(hint.previousCursor))) return undefined;
+    teamIds.add(hint.teamId);
+  }
+  return teamIds.size > 0 ? [...teamIds] : undefined;
+}
 /** Delivered/withdrawn credential material changes no Team or source authority.
  * A separate coalescing row preserves any pending Team-authority invalidation. */
 export const TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'team-credential-material' as const;
-/** Separate coalescing rows keep service invalidations relative to the reader's cursor. */
+/**
+ * Linked identity lifetime (link, unlink, relink, eligibility or provider projection) changes
+ * which authentication methods an Account can satisfy, including restricted Team admission.
+ * A separate coalescing row keeps this fact cursor-relative: a later or same-transaction
+ * `self` profile/settings/security write cannot replace it.
+ */
+export const ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'linked-identities' as const;
+
+export function buildAccountIdentitiesChangeV1() {
+  return { kind: 'account', entityId: ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: { linkedProviders: true } } as const;
+}
+
+/** Also reads content-free wakes and the coarse `self` flag from retained rows and 0.2 servers. */
+export function readAccountIdentitiesChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): boolean {
+  if (change.kind !== 'account') return false;
+  if (change.entityId === ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
+  const hint = change.hint;
+  return change.entityId === 'self' && hint !== null && typeof hint === 'object' && !Array.isArray(hint)
+    && 'linkedProviders' in hint && hint.linkedProviders === true;
+}
+
+/**
+ * Content-free wake/feed-id form of Account currentness, for readers that ignore hints:
+ * a `self` id or the linked-identities id can change Team/Home qualification.
+ */
+export function isAccountCurrentnessEntityIdV1(entityId: string): boolean {
+  return entityId === 'self' || entityId === ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1;
+}
+
+/**
+ * Account/credential currentness consumed by Team admission and shared-material readers: every
+ * linked-identity change and every `self` change except an exact settings-version fact.
+ */
+export function isAccountCurrentnessChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): boolean {
+  if (change.kind !== 'account') return false;
+  if (change.entityId === ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
+  return change.entityId === 'self' && readAccountSettingsVersionChangeV1(change) === null;
+}
+/** Coalesce service and shared-source facts independently so neither can replace the other. */
 const CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1 = 'connected-service:';
+const CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1 = 'connected-service-source:';
 const CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'connected-services';
+const CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1 = 'connected-services-source';
 export const ConnectedServicesAccountChangeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     kind: z.literal('account'),
-    entityId: z.literal(CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1),
+    entityId: z.enum([CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1, CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1]),
     hint: z.strictObject({ connectedServices: z.literal(true) }),
   }),
   z.strictObject({
@@ -80,19 +285,34 @@ export const ConnectedServicesAccountChangeV1Schema = lazyZodSchema(() => z.unio
       connectedServices: z.literal(true),
       connectedServiceRef: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
     }),
-  }).check(z.refine(change => change.entityId === `${CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1}${buildQualifiedPluginContributionKey(change.hint.connectedServiceRef)}`)),
+  }).check(z.refine(change => {
+    const key = buildQualifiedPluginContributionKey(change.hint.connectedServiceRef);
+    return change.entityId === `${CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1}${key}`
+      || change.entityId === `${CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1}${key}`;
+  })),
 ]));
 
-export function buildConnectedServicesAccountChangeV1(service?: QualifiedConnectedAccountServiceRef) {
-  return ConnectedServicesAccountChangeV1Schema.parse(service
-    ? { kind: 'account', entityId: `${CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1}${buildQualifiedPluginContributionKey(service)}`,
-      hint: { connectedServices: true, connectedServiceRef: service } }
-    : { kind: 'account', entityId: CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: { connectedServices: true } });
+export function buildConnectedServicesAccountChangeV1(
+  service?: QualifiedConnectedAccountServiceRef,
+  options?: Readonly<{ sharedSource?: boolean }>,
+) {
+  if (service) {
+    const prefix = options?.sharedSource ? CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1 : CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1;
+    return ConnectedServicesAccountChangeV1Schema.parse({
+      kind: 'account', entityId: `${prefix}${buildQualifiedPluginContributionKey(service)}`,
+      hint: { connectedServices: true, connectedServiceRef: service },
+    });
+  }
+  return ConnectedServicesAccountChangeV1Schema.parse({ kind: 'account',
+    entityId: options?.sharedSource ? CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1 : CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    hint: { connectedServices: true },
+  });
 }
 
-export type ConnectedServicesAccountChangeScopeV1 =
+export type ConnectedServicesAccountChangeScopeV1 = (
   | Readonly<{ scope: 'service'; ref: QualifiedConnectedAccountServiceRef }>
-  | Readonly<{ scope: 'all' }>;
+  | Readonly<{ scope: 'all' }>
+) & Readonly<{ sharedSource?: true }>;
 
 /** Also reads content-free wake identities; a supplied durable hint must agree with its entity. */
 export function readConnectedServicesAccountChangeV1(
@@ -105,37 +325,51 @@ export function readConnectedServicesAccountChangeV1(
     return hint !== null && typeof hint === 'object' && !Array.isArray(hint)
       && 'connectedServices' in hint && hint.connectedServices === true ? { scope: 'all' } : null;
   }
-  if (change.entityId !== CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1
-    && !change.entityId.startsWith(CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1)) return null;
+  const sharedSource = change.entityId === CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1
+    || change.entityId.startsWith(CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1);
+  const all = change.entityId === CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1
+    || change.entityId === CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1;
+  const prefix = sharedSource ? CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1 : CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1;
+  if (!all && !change.entityId.startsWith(prefix)) return null;
+  const sourceFact = sharedSource ? { sharedSource: true as const } : {};
   if (change.hint === undefined) {
-    if (change.entityId === CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1) return { scope: 'all' };
-    const key = change.entityId.slice(CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1.length);
+    if (all) return { scope: 'all', ...sourceFact };
+    const key = change.entityId.slice(prefix.length);
     const separator = key.indexOf('/');
     const ref = ConnectedAccountServiceIdentityV1Schema.safeParse({ pluginId: key.slice(0, separator), localId: key.slice(separator + 1) });
-    return separator > 0 && ref.success ? { scope: 'service', ref: ref.data } : null;
+    return separator > 0 && ref.success ? { scope: 'service', ref: ref.data, ...sourceFact } : null;
   }
   const parsed = ConnectedServicesAccountChangeV1Schema.safeParse({ kind: change.kind, entityId: change.entityId, hint: change.hint });
   if (!parsed.success) return null;
   return 'connectedServiceRef' in parsed.data.hint
-    ? { scope: 'service', ref: parsed.data.hint.connectedServiceRef } : { scope: 'all' };
+    ? { scope: 'service', ref: parsed.data.hint.connectedServiceRef, ...sourceFact } : { scope: 'all', ...sourceFact };
 }
 
-/** Content-free invalidation for accepted material Provider Account allowance observations. */
-export const PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'provider-account-usage' as const;
+/** A content-free wake shared by committed Account Usage writes and Changes consumers. */
+export const USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'usage-accounting';
+
+export { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from './providerAccountUsage.js';
 /** Advisory refresh routing on the existing Account feed; never credential authority. */
+const PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX = 'provider-account-usage-refresh:';
 export const ProviderAccountUsageRefreshChangeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('account'),
   entityId: z.string(),
   hint: z.strictObject({ providerAccountUsageRefresh: z.literal(true), recordId: ProviderAccountUsageRecordIdSchema }),
-}).check(z.refine(change => change.entityId === `provider-account-usage-refresh:${change.hint.recordId}`)));
+}).check(z.refine(change => change.entityId === `${PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX}${change.hint.recordId}`)));
 
 export function buildProviderAccountUsageRefreshChangeV1(recordId: string) {
   return ProviderAccountUsageRefreshChangeV1Schema.parse({ kind: 'account',
-    entityId: `provider-account-usage-refresh:${recordId}`, hint: { providerAccountUsageRefresh: true, recordId } });
+    entityId: `${PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX}${recordId}`, hint: { providerAccountUsageRefresh: true, recordId } });
+}
+
+/** Identifies the Account feed key on content-free socket wakes. */
+export function isProviderAccountUsageRefreshChangeEntityIdV1(entityId: string): boolean {
+  return entityId.startsWith(PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX)
+    && ProviderAccountUsageRecordIdSchema.safeParse(entityId.slice(PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX.length)).success;
 }
 
 export function readProviderAccountUsageRefreshRecordIdV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): string | null {
-  if (change.kind !== 'account' || !change.entityId.startsWith('provider-account-usage-refresh:')) return null;
+  if (change.kind !== 'account' || !change.entityId.startsWith(PROVIDER_ACCOUNT_USAGE_REFRESH_PREFIX)) return null;
   const parsed = ProviderAccountUsageRefreshChangeV1Schema.safeParse({ kind: change.kind, entityId: change.entityId, hint: change.hint });
   return parsed.success ? parsed.data.hint.recordId : null;
 }
@@ -149,10 +383,24 @@ export function readProviderAccountUsageRefreshRecordIdV1(change: Readonly<{ kin
  */
 export const EPHEMERAL_RUNNER_ACTIVATION_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'ephemeral-runner-activation' as const;
 
+export const SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 = 'session-organization-folders';
+const WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1 = 'session-organization-workflow:';
+
+export function buildWorkflowFolderAssignmentChangeEntityIdV1(workflowId: string): string {
+  return WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1 + workflowId;
+}
+
+export function readWorkflowFolderAssignmentChangeEntityIdV1(entityId: string): string | null {
+  if (!entityId.startsWith(WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1)) return null;
+  return entityId.slice(WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1.length) || null;
+}
+
 /** Additive-open advisory hint for the canonical Session Organization owner. */
 export const SessionOrganizationChangeHintSchema = lazyZodSchema(() => z.looseObject({
   sessionOrganization: z.literal(true),
-  scope: z.enum(['pins', 'folders', 'folderAssignments', 'tags', 'tagAssignments', 'order', 'labels', 'attentionStandings', 'sessionAppearances']),
+  scope: z.enum(['pins', 'folders', 'folderAssignments', 'tags', 'tagAssignments', 'order', 'labels', 'attentionStandings', 'sessionAppearances', 'resourceSpaceMemberships']),
+  spaceIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
+  resourceIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   sessionIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   folderIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   tagIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
@@ -199,6 +447,23 @@ export const ChangeEntrySchema = lazyZodSchema(() => z.strictObject({
 
 export type ChangeEntry = z.infer<typeof ChangeEntrySchema>;
 
+/** The last potentially count-affecting Account cursor before a run of private Session read writes. */
+export function readSessionTeamSharedResourcesUnchangedSinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const record = hint as Record<string, unknown>;
+  const cursor = record.teamSharedResourcesUnchangedSinceCursor;
+  return record.teamSharedResourcesAffect === false && typeof cursor === 'number'
+    && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
+export function sessionChangeAffectsTeamSharedResourcesV1(
+  change: Readonly<{ cursor: number; hint?: unknown }>, afterCursor: number | undefined,
+): boolean {
+  const since = readSessionTeamSharedResourcesUnchangedSinceCursorV1(change.hint);
+  return since === null || since >= change.cursor || afterCursor === undefined
+    || !Number.isSafeInteger(afterCursor) || afterCursor < since;
+}
+
 /** The existing Account cursor preceding a run of projection-only Session writes. */
 export function readSessionFollowProjectionOnlySinceCursorV1(hint: unknown): number | null {
   if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
@@ -213,6 +478,82 @@ export function readSessionFollowSourceChangedV1(
   change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
 ): boolean {
   const since = change.kind === 'session' ? readSessionFollowProjectionOnlySinceCursorV1(change.hint) : null;
+  return since === null || !Number.isSafeInteger(afterCursor) || afterCursor < since || since >= change.cursor;
+}
+
+/** Cursor floor of a server-owned proof of unchanged Workflow origin delivery. */
+export function readSessionWorkflowOriginUnchangedSinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const cursor = (hint as Record<string, unknown>).workflowOriginUnchangedSinceCursor;
+  return typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
+/** Null preserves recovery for missing or malformed facts and older Homes. */
+export function readSessionWorkflowOriginChangedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean | null {
+  if (change.kind !== 'session') return null;
+  if (change.hint && typeof change.hint === 'object' && 'kind' in change.hint
+      && change.hint.kind === 'workflow-run-delivery') return true;
+  const since = readSessionWorkflowOriginUnchangedSinceCursorV1(change.hint);
+  return since === null || since >= change.cursor || !Number.isSafeInteger(afterCursor) ? null : afterCursor < since;
+}
+
+/** The Account cursor preceding coalesced writes proven not to change server accounting. */
+export function readSessionUsageAccountingProjectionOnlySinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const record = hint as Record<string, unknown>;
+  const cursor = record.usageAccountingUnchangedSinceCursor;
+  return record.usageAccountingChanged === false && typeof cursor === 'number'
+    && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
+/** Accounting-only proof is independent of Follow: Agent state and turn status still change Follow evidence. */
+export function readSessionUsageAccountingChangedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  const since = change.kind === 'session' ? readSessionUsageAccountingProjectionOnlySinceCursorV1(change.hint) : null;
+  return since === null || !Number.isSafeInteger(afterCursor) || afterCursor < since || since >= change.cursor;
+}
+
+/** The Account cursor preceding coalesced writes proven not to change daemon Memory inputs. */
+export function readSessionMemoryInputsProjectionOnlySinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const record = hint as Record<string, unknown>;
+  const cursor = record.memoryInputsUnchangedSinceCursor;
+  return record.memoryInputsChanged === false && typeof cursor === 'number'
+    && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
+/**
+ * Memory eligibility reads the Session row (seq, archive, timestamps, owner locality). Activity,
+ * presence and ready-projection writes leave those inputs unchanged; any other write withdraws the proof.
+ */
+export function readSessionMemoryInputsChangedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  const since = change.kind === 'session' ? readSessionMemoryInputsProjectionOnlySinceCursorV1(change.hint) : null;
+  return since === null || !Number.isSafeInteger(afterCursor) || afterCursor < since || since >= change.cursor;
+}
+
+/** The Account cursor preceding coalesced writes proven not to change the Session's owner metadata (Memory locality). */
+export function readSessionMemoryLocalityProjectionOnlySinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const record = hint as Record<string, unknown>;
+  const cursor = record.memoryLocalityUnchangedSinceCursor;
+  return record.memoryLocalityChanged === false && typeof cursor === 'number'
+    && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
+/**
+ * Memory's only Session input besides the transcript seq and its own carriers (archive, removal,
+ * access) is owner-metadata locality. Transcript writers and every Memory-unchanged writer leave it
+ * unchanged; any other write withdraws the proof.
+ */
+export function readSessionMemoryLocalityChangedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  const since = change.kind === 'session' ? readSessionMemoryLocalityProjectionOnlySinceCursorV1(change.hint) : null;
   return since === null || !Number.isSafeInteger(afterCursor) || afterCursor < since || since >= change.cursor;
 }
 
@@ -232,6 +573,16 @@ export function readSessionFollowReceiverAvailabilityChangedV1(
   return !Number.isSafeInteger(afterCursor) || afterCursor < at;
 }
 
+/** Only a usage-wait marker committed after the caller's checkpoint can wake recovery. */
+export function readSessionUsageLimitWaitChangedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  if (change.kind !== 'session' || !change.hint || typeof change.hint !== 'object'
+    || !('usageLimitWaitChangedAtCursor' in change.hint)) return false;
+  const at = change.hint.usageLimitWaitChangedAtCursor;
+  return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor && afterCursor < at;
+}
+
 /** Append and revision hints share the existing Session transcript carrier. */
 export function readSessionTranscriptChangeHintV1(
   change: Readonly<{ kind: string; hint?: unknown }>,
@@ -248,10 +599,44 @@ export function readSessionTranscriptChangeHintV1(
   return messageId ? { seq, messageId } : { seq };
 }
 
+/**
+ * Whether a transcript row was revised after `afterCursor`. Session coalescing replaces a revision
+ * hint with a later append hint but retains the revision's own Account cursor, so a reader that
+ * consumed the revision sees a plain append. Other kinds keep no such fact and stay conservative.
+ */
+export function readSessionTranscriptRevisedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  if (!readSessionTranscriptChangeHintV1(change)) return false;
+  const record = change.hint as Record<string, unknown>;
+  if (change.kind !== 'session' || typeof record.lastMessageSeq !== 'number') return true;
+  const at = record.transcriptRevisedAtCursor;
+  return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor
+    && (!Number.isSafeInteger(afterCursor) || afterCursor < at);
+}
+
+/**
+ * Memory facts a coalesced Session change row carries: the Session's current transcript seq
+ * (every projection writer stamps it; an append hint carries it too) and whether owner-metadata
+ * locality is proven unchanged since `afterCursor`. Absent facts are unknown.
+ */
+export function readSessionMemoryPushedFactsV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): Readonly<{ transcriptSeq?: number; localityUnchanged?: true }> {
+  if (change.kind !== 'session') return {};
+  const hint = change.hint;
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return {};
+  const record = hint as Record<string, unknown>;
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const transcriptSeq = count(record.transcriptSeq) ?? count(record.lastMessageSeq);
+  return { ...(transcriptSeq !== undefined ? { transcriptSeq } : {}),
+    ...(readSessionMemoryLocalityChangedV1(change, afterCursor) ? {} : { localityUnchanged: true as const }) };
+}
+
 /** The server's existing advisory hint for a durable row revised at unchanged seq. */
 export function readSessionUpdatedMessageChangeHintV1(
   change: Readonly<{ kind: string; hint?: unknown }>,
-): Readonly<{ seq: number; messageId: string }> | null {
+): Readonly<{ seq: number; messageId: string; updatedAt?: number }> | null {
   if (change.kind !== 'session' && change.kind !== 'share') return null;
   const hint = change.hint;
   if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
@@ -259,7 +644,11 @@ export function readSessionUpdatedMessageChangeHintV1(
   const seq = record.updatedMessageSeq;
   const messageId = typeof record.updatedMessageId === 'string' ? record.updatedMessageId.trim() : '';
   if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0 || !messageId) return null;
-  return { seq: Math.trunc(seq), messageId };
+  // The committed row revision (ms). Absent or malformed keeps the conservative read.
+  const updatedAt = record.updatedMessageUpdatedAt;
+  return typeof updatedAt === 'number' && Number.isSafeInteger(updatedAt) && updatedAt >= 0
+    ? { seq: Math.trunc(seq), messageId, updatedAt }
+    : { seq: Math.trunc(seq), messageId };
 }
 
 /**
@@ -363,6 +752,11 @@ export type SessionAccessProbeV1 = z.infer<typeof SessionAccessProbeV1Schema>;
 export const ChangesResponseSchema = lazyZodSchema(() => z.strictObject({
   changes: z.array(ChangeEntrySchema),
   nextCursor: z.number().check(z.int(), z.minimum(0)),
+  /**
+   * More stored rows follow `nextCursor`: the reader reads on. Judged by the server on the rows it
+   * read, before any filter, so a filtered page with fewer `changes` than the limit is not "done".
+   */
+  full: z.optional(z.boolean()),
   sessionAccessWitness: z.optional(SessionAccessWitnessV1Schema),
   sessionAccessProbe: z.optional(SessionAccessProbeV1Schema),
 }).check(z.superRefine((response, context) => {
@@ -404,3 +798,94 @@ export const CursorGoneErrorSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export type CursorGoneError = z.infer<typeof CursorGoneErrorSchema>;
+
+/**
+ * A consumer socket's standing demand for pushed Account change pages, declared
+ * in its socket auth. The server reads each pushed page through the same feed
+ * owner as `GET /v2/changes`, with this socket's credential, these kinds and the
+ * feed page limit; it never widens what that read would return.
+ */
+export const ACCOUNT_CHANGE_ROWS_SOCKET_AUTH_KEY_V1 = 'accountChangeRows' as const;
+
+/** The feed's default page size; also the most rows one pushed page carries (more rows: `full`, read on). */
+export const ACCOUNT_CHANGES_PAGE_LIMIT_V1 = 200;
+
+/** Whether a page has more rows after `nextCursor`: the server's explicit `full`, else (older server) a page of `limit` rows. */
+export function isChangesPageFull(page: Pick<ChangesResponse, 'changes' | 'full'>, limit: number): boolean {
+  return page.full ?? page.changes.length >= limit;
+}
+
+export const AccountChangeRowsDemandV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kinds: z.array(ChangeKindSchema).check(z.minLength(1), z.maxLength(64)),
+}));
+
+export type AccountChangeRowsDemandV1 = z.infer<typeof AccountChangeRowsDemandV1Schema>;
+
+export function buildAccountChangeRowsSocketAuthV1(kinds: readonly ChangeKind[]) {
+  return { [ACCOUNT_CHANGE_ROWS_SOCKET_AUTH_KEY_V1]: { v: 1 as const, kinds: [...kinds] } };
+}
+
+/** Absent or malformed demand: the socket receives the content-free wake only. */
+export function readAccountChangeRowsDemandV1(auth: unknown): AccountChangeRowsDemandV1 | null {
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) return null;
+  const parsed = AccountChangeRowsDemandV1Schema.safeParse((auth as Record<string, unknown>)[ACCOUNT_CHANGE_ROWS_SOCKET_AUTH_KEY_V1]);
+  return parsed.success ? { v: 1, kinds: [...new Set(parsed.data.kinds)] } : null;
+}
+
+/**
+ * One recipient's authorized feed page carried by an Account wake: exactly the
+ * page `GET /v2/changes?after=<after>` returns to that socket's credential at
+ * fan-out. A consumer applies it only when its own cursor lies in
+ * `[after, page.nextCursor)`; any other cursor is a gap it reads through the feed.
+ */
+export const PushedAccountChangesPageV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  after: z.number().check(z.int(), z.minimum(0)),
+  page: ChangesResponseSchema,
+}).check(z.superRefine((pushed, context) => {
+  if (pushed.page.sessionAccessProbe !== undefined) {
+    context.addIssue({ code: 'custom', message: 'A pushed change page never carries a Session access probe.' });
+  }
+  if (pushed.page.nextCursor < pushed.after || pushed.page.changes.some(change => change.cursor <= pushed.after)) {
+    context.addIssue({ code: 'custom', message: 'A pushed change page covers only cursors after its start.' });
+  }
+})));
+
+export type PushedAccountChangesPageV1 = z.infer<typeof PushedAccountChangesPageV1Schema>;
+
+/**
+ * The pushed page an Account wake body carries, parsed explicitly: `undefined` when the wake
+ * carries none (a bare wake), `null` when it carries one that does not parse. A malformed page
+ * is unknown wake content (it may hold rows the wake's routing omits), so every consumer reads
+ * the feed for it rather than trusting the routing alone.
+ */
+export function readPushedAccountChangesPageV1(body: unknown): PushedAccountChangesPageV1 | null | undefined {
+  if (!body || typeof body !== 'object' || !('rows' in body)) return undefined;
+  const parsed = PushedAccountChangesPageV1Schema.safeParse((body as { rows: unknown }).rows);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * What a consumer at `cursor` applies from one pushed page, or null when the page does not cover
+ * that cursor (`after <= cursor < nextCursor`): a gap the feed read covers, or a page already
+ * applied. The page is the server's read of `(after, nextCursor]` for this socket, so a consumer
+ * already past `after` applies only its rows after `cursor`, which is what a read from `cursor`
+ * at that snapshot returns.
+ */
+export function projectPushedChangesPageAt(
+  pushed: PushedAccountChangesPageV1, cursor: number,
+): Readonly<{ page: ChangesResponse; full: boolean }> | null {
+  if (cursor < pushed.after || cursor >= pushed.page.nextCursor) return null;
+  const full = isChangesPageFull(pushed.page, ACCOUNT_CHANGES_PAGE_LIMIT_V1);
+  if (pushed.after === cursor) return { page: pushed.page, full };
+  const witness = pushed.page.sessionAccessWitness;
+  return {
+    page: {
+      ...pushed.page,
+      changes: pushed.page.changes.filter(change => change.cursor > cursor),
+      ...(witness ? { sessionAccessWitness: { ...witness, entries: witness.entries.filter(entry => entry.cursor > cursor) } } : {}),
+    },
+    full,
+  };
+}

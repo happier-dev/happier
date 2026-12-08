@@ -9,6 +9,7 @@ import { activityCache } from "@/app/presence/sessionCache";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { startSocket } from "./socket";
+import { createFakeSocket, createSocketRoomDiscoveryHarness } from "./testkit/socketHarness";
 import type { Fastify as AppFastify } from "./types";
 
 const serverCtor = vi.hoisted(() => vi.fn());
@@ -20,7 +21,7 @@ vi.mock("socket.io", () => ({
 }));
 
 function createHandshakeServer() {
-    const server = { on: vi.fn(), use: vi.fn(), close: vi.fn(), to: vi.fn(() => ({ emit: vi.fn() })) };
+    const server = { ...createSocketRoomDiscoveryHarness(async () => []), on: vi.fn(), use: vi.fn(), close: vi.fn(), to: vi.fn(() => ({ emit: vi.fn() })) };
     serverCtor.mockReturnValue(server);
     return server;
 }
@@ -47,23 +48,60 @@ describe("startSocket handshake cache warmup", () => {
 
     afterAll(async () => { await harness.close(); });
 
-    async function runHandshake() {
+    async function runHandshake(ids: { sessionId: string; machineId: string } = { sessionId: "warmup-session", machineId: "warmup-machine" }) {
         const account = await db.account.create({ data: { publicKey: `warmup-${randomUUID()}` } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const server = createHandshakeServer();
         startSocket(app);
         const middleware = server.use.mock.calls[0]?.[0] as
             (socket: Record<string, unknown>, next: (error?: unknown) => void) => Promise<void>;
         const socket = {
-            id: "warmup-socket",
-            handshake: { auth: { token, clientType: "session-scoped", sessionId: "warmup-session", machineId: "warmup-machine" }, headers: {} },
+            ...createFakeSocket({ id: "warmup-socket" }),
+            handshake: { auth: { token, clientType: "session-scoped", ...ids }, headers: {} },
             conn: { transport: { name: "websocket" } },
             data: {} as Record<string, unknown>,
         };
         return { account, middleware, socket };
     }
 
-    it("seeds session and machine validity from a successful machine-bound session handshake", async () => {
+    it('retains handshake labels only on ordinary app sync sockets and projects reconnect discovery', async () => {
+        const { selectRpcTarget } = await import('./socket/rpc/rpcTargetSelection');
+        for (const [clientPurpose, deviceLabel, expected] of [
+            ['sync', '  My  phone  ', 'My phone'], ['sync', 'x'.repeat(121), 'x'.repeat(120)], ['sync', null, null],
+            ['scoped-rpc', 'Not an app', null], ['sync', 42, null],
+        ] as const) {
+            const { middleware, socket } = await runHandshake();
+            Object.assign(socket.handshake.auth, { clientType: 'user-scoped', clientPurpose, deviceLabel });
+            const next = vi.fn();
+            await middleware(socket, next);
+            expect(next).toHaveBeenCalledWith();
+            expect(socket.data.rpcDeviceLabel ?? null).toBe(expected);
+            const target = { id: 'app', data: socket.data, timeout: () => ({ emitWithAck: async () => null }) };
+            expect(selectRpcTarget({ targets: [target], answeringClient: { requireSingle: true, includeCandidates: true } }))
+                .toMatchObject({ type: 'target', clients: [{ id: 'app', deviceLabel: expected }] });
+        }
+    });
+
+    // Admission trims the handshake ids. socket.data carries the admitted ones, the same ids its rooms
+    // use, so no later reader of socket.data can key a Session-scoped socket by the raw handshake.
+    it("stores the admitted Session and Machine ids on a Session-scoped socket, not the raw handshake ids", async () => {
+        const sessionId = `trim-session-${randomUUID()}`;
+        const machineId = `trim-machine-${randomUUID()}`;
+        const { account, middleware, socket } = await runHandshake({ sessionId: ` ${sessionId} `, machineId: `${machineId} ` });
+        Object.assign(socket.handshake.auth, { deviceLabel: 'Not an app' });
+        await db.session.create({ data: { id: sessionId, tag: sessionId, accountId: account.id, metadata: "{}", active: true } });
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: "{}", active: true } });
+        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId, data: "key" } });
+        const next = vi.fn();
+
+        await middleware(socket, next);
+        expect(socket.data.rpcDeviceLabel).toBeNull();
+
+        expect(next).toHaveBeenCalledWith();
+        expect(socket.data).toMatchObject({ sessionId, machineId });
+    });
+
+    it("records the session publisher observation from a successful machine-bound session handshake", async () => {
         const { account, middleware, socket } = await runHandshake();
         const lastActiveAt = new Date("2026-04-19T18:00:00.000Z");
         await db.session.create({ data: { id: "warmup-session", tag: "warmup-session", accountId: account.id, metadata: "{}", active: true, lastActiveAt } });
@@ -76,13 +114,7 @@ describe("startSocket handshake cache warmup", () => {
 
         expect(next).toHaveBeenCalledWith();
         expect(socket.data.sessionScopedBinding).toEqual({ sessionId: "warmup-session", machineId: "warmup-machine", proof: "machine-access-key" });
-        // Warm validity must survive a storage outage without doing another lookup.
-        const sessionLookup = vi.spyOn(db.session, "findUnique").mockRejectedValue(new Error("database unavailable"));
-        const machineLookup = vi.spyOn(db.machine, "findUnique").mockRejectedValue(new Error("database unavailable"));
-        expect(await activityCache.isSessionValid("warmup-session", account.id)).toBe(true);
-        expect(await activityCache.isMachineValid("warmup-machine", account.id)).toBe(true);
-        expect(sessionLookup).not.toHaveBeenCalled();
-        expect(machineLookup).not.toHaveBeenCalled();
+        expect(activityCache.isSessionObservedActive("warmup-session")).toBe(true);
         for (const stage of ["verify-token", "login-eligibility", "session-binding"]) {
             expect(stages).toHaveBeenCalledWith(expect.objectContaining({ clientType: "session-scoped", transport: "websocket", stage, result: "ok" }));
         }

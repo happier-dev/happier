@@ -89,11 +89,21 @@ export interface AccountKvTransaction {
  * @realm any
  */
 export interface AccountKvService extends AccountKvTransaction {
+    get<TValue extends JsonValue = JsonValue>(
+        key: string,
+        options?: Readonly<{
+            signal?: AbortSignal;
+            /** Start a fresh read for an explicit retry. */
+            fresh?: boolean;
+        }>,
+    ): Promise<AccountKvEntry<TValue> | null>;
     list(options?: Readonly<{
         cursor?: string;
         limit?: number;
         prefix?: string;
         signal?: AbortSignal;
+        /** Start a fresh read for an explicit retry. */
+        fresh?: boolean;
     }>): Promise<Readonly<{
         items: readonly AccountKvListItem[];
         nextCursor?: string;

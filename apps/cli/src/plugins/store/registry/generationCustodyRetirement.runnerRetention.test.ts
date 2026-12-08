@@ -1,3 +1,4 @@
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ import {
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import {
   verifySessionMarkerProcessLiveness as verifyMarkerProcessLiveness,
-} from '@/daemon/processLivenessVerifier';
+} from '@/daemon/processIdentity';
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
@@ -51,6 +52,26 @@ function managedSourceCustody(immutableGenerationId: string) {
 }
 
 describe('live Runner Agent generation retention', () => {
+  it('can attach a runner with no managed generations while the registry is unavailable', async () => {
+    const paths = resolvePluginStorePaths({ happyHomeDir: tmpdir() });
+    const withCommitFence = async () => {
+      throw new Error('the plugin registry is busy with a generation transaction');
+    };
+
+    await expect(attachExactRunnerRetainedPluginGenerations({
+      paths,
+      immutableGenerationIds: [],
+      attach: async () => true,
+      withCommitFence,
+    })).resolves.toBe(true);
+    await expect(attachExactRunnerRetainedPluginGenerations({
+      paths,
+      immutableGenerationIds: [],
+      attach: async () => false,
+      withCommitFence,
+    })).resolves.toBe(false);
+  });
+
   it('retains a live generation while pruning an obsolete bundled copy without remote generation retirement', async () => {
     const happyHomeDir = await mkdtemp(
       join(tmpdir(), 'happier-current-bundled-retention-'),
@@ -253,6 +274,7 @@ describe('live Runner Agent generation retention', () => {
   it('retains only exact live Agent and managed-source pins without an effect-authority document', async () => {
       const marker: DaemonSessionMarker = {
         pid: 4_201,
+        trackingKey: legacyPidSessionTrackingKey(4_201),
         happySessionId: 'session-live-runner',
         happyHomeDir: '/private/happier',
         createdAt: 1,
@@ -285,6 +307,7 @@ describe('live Runner Agent generation retention', () => {
       };
       const secondMarker: DaemonSessionMarker = {
         pid: secondRunner.pid,
+        trackingKey: legacyPidSessionTrackingKey(secondRunner.pid),
         happySessionId: 'session-live-runner-g2',
         happyHomeDir: '/private/happier',
         createdAt: 2,
@@ -347,6 +370,7 @@ describe('live Runner Agent generation retention', () => {
   it('retains exact Agent, Provider, and dependency generations when cleanup cannot prove the last runner stopped', async () => {
     const marker: DaemonSessionMarker = {
       pid: 4_211,
+      trackingKey: legacyPidSessionTrackingKey(4_211),
       happySessionId: 'session-unknown-runner',
       happyHomeDir: '/private/happier',
       createdAt: 1,
@@ -438,6 +462,7 @@ describe('live Runner Agent generation retention', () => {
   it('releases exact pins only after an identity-consistent verified stop', async () => {
       const marker: DaemonSessionMarker = {
         pid: 4_201,
+        trackingKey: legacyPidSessionTrackingKey(4_201),
         happySessionId: 'session-live-runner',
         happyHomeDir: '/private/happier',
         createdAt: 1,
@@ -840,6 +865,7 @@ describe('live Runner Agent generation retention', () => {
     };
     const marker: DaemonSessionMarker = {
       pid: 4_203,
+      trackingKey: legacyPidSessionTrackingKey(4_203),
       happySessionId: 'session-provider-live-p',
       happyHomeDir,
       createdAt: 1,

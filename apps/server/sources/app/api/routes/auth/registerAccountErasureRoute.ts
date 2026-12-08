@@ -1,8 +1,37 @@
-import { ACCOUNT_ERASURE_HTTP_PATH_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from '@happier-dev/protocol/auth/accountErasure';
-import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
-import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
+import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from '@happier-dev/protocol/auth/accountErasure';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { accountErasureFailureResponse, deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
+import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { readAccountErasurePreviewInTx } from "@/app/deployments/deploymentAccountPurge";
+import { inTx } from "@/storage/inTx";
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { createRevenueCatClient, readRevenueCatErasureStoreCancellations, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
+import { readBillingConfig } from '@/app/billing/readBillingConfig';
 import { type Fastify } from "../../types";
-export function registerAccountErasureRoute(app: Fastify): void {
+export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetchImpl?: typeof fetch }> = {}): void {
+    const readStoreCancellations = async (request: object, accountId: string) => {
+        const config = readBillingConfig(await readRequestHomeEnv(request));
+        if (!config.revenueCat) return readRevenueCatErasureStoreCancellations(null);
+        try {
+            const subscriber = await createRevenueCatClient(config.revenueCat.secret, deps.fetchImpl).readSubscriber(accountId);
+            return readRevenueCatErasureStoreCancellations(subscriber);
+        } catch (error) {
+            if (!(error instanceof RevenueCatRequestError)) throw error;
+            return readRevenueCatErasureStoreCancellations(undefined);
+        }
+    };
+    app.get(
+        ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+        { preHandler: app.authenticate, schema: { response: { 200: AccountErasurePreviewResponseV1Schema } } },
+        async (request, reply) => {
+            const [storeCancellations, deploymentPreview] = await Promise.all([
+                readStoreCancellations(request, request.userId),
+                inTx(tx => readAccountErasurePreviewInTx(tx, request.userId)),
+            ]);
+            return await reply.send({ ...deploymentPreview, ...(storeCancellations.length ? { storeCancellations } : {}) });
+        },
+    );
     app.post(
         ACCOUNT_ERASURE_HTTP_PATH_V1,
         {
@@ -13,7 +42,8 @@ export function registerAccountErasureRoute(app: Fastify): void {
                 response: {
                     200: AccountErasureResponseV1Schema,
                     400: AccountErasureErrorV1Schema,
-                    403: PresentUserRequiredResponseSchema,
+                    403: AccountErasureErrorV1Schema,
+                    404: AccountErasureErrorV1Schema,
                     409: AccountErasureErrorV1Schema,
                 },
             },
@@ -22,26 +52,20 @@ export function registerAccountErasureRoute(app: Fastify): void {
             if (request.validationError) {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
+            if (request.body.storeCancellationAcknowledged !== true) {
+                const storeCancellations = await readStoreCancellations(request, request.userId);
+                if (storeCancellations.length) return await reply.code(409).send({
+                    error: 'account_erasure_store_cancellation_review_required',
+                    warning: ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1,
+                    storeCancellations,
+                });
+            }
             const result = await deleteAccountForErasure({ accountId: request.userId, managedResourceDispositions: request.body.managedResourceDispositions });
-            if (result.status === "failed" && result.code === "account_erasure_managed_resources_review_required") {
-                return await reply.code(409).send({ error: result.code, resources: [...result.resources] });
-            }
-            if (result.status === "failed" && result.code === "account_erasure_transition_cleanup_pending") {
-                return await reply.code(409).send({ error: result.code });
-            }
-            if (result.status === "failed" && result.code === "home_owner_transfer_required") {
-                // Actionable, and refused before any external object was
-                // deleted: the Account still owns this Home.
-                return await reply.code(409).send({ error: "home_owner_transfer_required" });
-            }
-            if (result.status === "failed" && result.code === "team_owner_transfer_required") {
-                // The same shape of answer for a live, staffed Team this
-                // Account is the last owner of: transfer ownership, then retry.
-                return await reply.code(409).send({ error: "team_owner_transfer_required" });
-            }
             if (result.status === "failed") {
-                throw new Error(`Account erasure failed before Account deletion: ${result.code}`);
+                const error = accountErasureFailureResponse(result);
+                return await reply.code(homeGovernanceErrorHttpStatusV1(result.code)).send(error);
             }
+            if (result.status === "disabled_pending_completion") return await reply.send(result);
             app.disconnectAccountSockets(request.userId);
             return await reply.send({ status: "deleted" });
         },

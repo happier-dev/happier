@@ -1,11 +1,14 @@
-import type { MachineInstallationProofPayloadV1 } from '@happier-dev/protocol';
+import type { MachineInstallationIdentityV1, MachineInstallationProofPayloadV1 } from '@happier-dev/protocol';
 
 import type { MachineRegistrationIdentity } from '@/api/types';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { readMachineReplacementCandidateForActiveServer } from './machineReplacementCandidates';
+import { readPairedInstallationBinding } from './pairedInstallationBinding';
 
 export type ResolvedMachineRegistrationIdentity = MachineRegistrationIdentity & Readonly<{
     payload: MachineInstallationProofPayloadV1;
@@ -15,15 +18,26 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     machineId: string;
     token: string;
     contentPublicKey?: Uint8Array;
+    rePairInstallation?: MachineInstallationIdentityV1;
 }>): Promise<ResolvedMachineRegistrationIdentity> {
-    const identity = await readOrCreateInstallationIdentity();
     const accountId = readAccountIdFromToken(params.token);
-    const replacementCandidate = await readMachineReplacementCandidateForActiveServer({ accountId });
+    const rePairSignInId = params.rePairInstallation ? readAccountSignInIdFromToken(params.token) : null;
+    if (params.rePairInstallation && !rePairSignInId) {
+        throw new MachineSignInRePairUnavailableError('The new terminal sign-in has no Home device sign-in ID.');
+    }
+    const identity = params.rePairInstallation ?? await readOrCreateInstallationIdentity();
+    const replacementCandidate = params.rePairInstallation ? null : await readMachineReplacementCandidateForActiveServer({ accountId });
+    const installationXWingPublicKey = await readInstallationXWingPublicKey(identity);
+    const installationBinding = await readPairedInstallationBinding({
+        machineId: params.machineId, accountId, installation: identity, installationXWingPublicKey,
+    });
     const proof = buildInstallationProofForMachine({
         identity,
+        installationXWingPublicKey,
         machineId: params.machineId,
         token: params.token,
         contentPublicKey: params.contentPublicKey,
+        ...(rePairSignInId ? { rePairSignInId } : {}),
         replacementIntent: replacementCandidate
             ? {
                 replacesMachineId: replacementCandidate.machineId,
@@ -35,11 +49,13 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     return {
         installationId: proof.installationId,
         installationPublicKey: proof.installationPublicKey,
+        installationXWingPublicKey: proof.installationXWingPublicKey,
         installationProof: proof.installationProof,
         payload: proof.payload,
         ...(proof.replacesMachineId ? { replacesMachineId: proof.replacesMachineId } : null),
         ...(proof.replacementReason ? { replacementReason: proof.replacementReason } : null),
         ...(proof.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint } : null),
         ...(proof.replacesMachineId && accountId ? { replacementCandidateAccountId: accountId } : null),
+        ...(installationBinding ? { installationBinding } : null),
     };
 }

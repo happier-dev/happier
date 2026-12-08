@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import {
   FrameBridgeIdentityV1Schema,
   wireIdentitiesEqual,
@@ -13,10 +13,22 @@ import {
 import {
   PluginUiHostApiDiagnosticRemediationV1Schema,
   PluginUiHostApiDiagnosticV1Schema,
-} from './hostApiRequests.js';
-import { PluginUiSelectActionInputTargetedSubmittedV1Schema } from './hostApiRequests.js';
-import { pluginUiSelectedActionInputMatchesOperation } from './selectedActionInput.js';
+} from './hostApiWireDiagnostics.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
+import { PluginUiSelectActionInputTargetedSubmittedV1Schema, pluginUiSelectedActionInputMatchesOperation } from './selectedActionInput.js';
 import { PluginUiTargetedContributionOperationV1Schema } from './targetedContributions.js';
+import { ArtifactHumanPresenceLocationV1Schema, ArtifactHumanPresenceSnapshotV1Schema } from '../../sessions/presence/sessionHumanPresenceV1.js';
+
+/** Location is relative to the mounted Home. Null clears a disconnected or hidden projection. */
+export const PluginUiPresenceLocationV1Schema = ArtifactHumanPresenceLocationV1Schema;
+export const PluginUiPresenceSnapshotV1Schema = z.nullable(ArtifactHumanPresenceSnapshotV1Schema);
+export const PluginUiWatchPresenceRequestV1Schema = z.strictObject({
+  location: PluginUiPresenceLocationV1Schema,
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+});
+export type PluginUiPresenceLocationV1 = z.infer<typeof PluginUiPresenceLocationV1Schema>;
+export type PluginUiPresenceSnapshotV1 = z.infer<typeof PluginUiPresenceSnapshotV1Schema>;
+export type PluginUiWatchPresenceRequestV1 = z.infer<typeof PluginUiWatchPresenceRequestV1Schema>;
 
 export const PLUGIN_UI_HOST_API_WIRE_VERSION_V1 = 1 as const;
 
@@ -116,6 +128,31 @@ const PluginUiHostApiWireRequestEnvelopeV1Schema = (<T extends z.ZodMiniObject>(
   }
 }));
 
+const PluginUiHostApiWireSubscriptionEnvelopeV1Schema = z.strictObject({
+  ...RequestBase.shape,
+  kind: z.literal('subscribe'),
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+  method: PluginUiHostSubscriptionMethodV1Schema,
+  payload: z.optional(PluginUiJsonValueV1Schema),
+  targetedOperation: z.optional(PluginUiTargetedContributionOperationV1Schema),
+  selectedActionInput: z.optional(PluginUiSelectActionInputTargetedSubmittedV1Schema),
+}).check(z.superRefine((request, ctx) => {
+  if ((request.targetedOperation !== undefined || request.selectedActionInput !== undefined)
+    && request.method !== 'watchResource') {
+    ctx.addIssue({ code: 'custom', path: ['targetedOperation'],
+      message: 'A selected operation may accompany only a Resource subscription.' });
+  }
+  if ((request.targetedOperation === undefined) !== (request.selectedActionInput === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['selectedActionInput'],
+      message: 'A selected operation requires its complete selected settlement.' });
+  }
+  if (request.targetedOperation !== undefined && request.selectedActionInput !== undefined
+    && !pluginUiSelectedActionInputMatchesOperation(request.selectedActionInput, request.targetedOperation)) {
+    ctx.addIssue({ code: 'custom', path: ['selectedActionInput'],
+      message: 'A selected settlement must name its exact targeted operation.' });
+  }
+}));
+
 export const PluginUiHostApiWireEnvelopeV1Schema = z.discriminatedUnion('kind', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WireBase, { kind: z.literal('negotiate'), apiRange: z.string().check(z.trim(), z.minLength(1)) })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WireBase, { kind: z.literal('negotiated'), apiVersion: z.string().check(z.trim(), z.minLength(1)), methods: z.array(PluginUiHostMethodV1Schema) })),
@@ -131,11 +168,13 @@ export const PluginUiHostApiWireEnvelopeV1Schema = z.discriminatedUnion('kind', 
       message: z.optional(z.string()),
       retryable: z.optional(z.boolean()),
       details: z.optional(PluginUiJsonValueV1Schema),
+      failureCause: z.optional(ActionFailureCauseV1Schema),
       remediation: z.optional(PluginUiHostApiDiagnosticRemediationV1Schema),
       diagnostics: z.optional(z.array(PluginUiHostApiDiagnosticV1Schema)),
+      actionHandlerInvocation: z.optional(z.literal('notStarted')),
     }),
   })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RequestBase, { kind: z.literal('subscribe'), subscriptionId: z.string().check(z.trim(), z.minLength(1)), method: PluginUiHostSubscriptionMethodV1Schema, payload: z.optional(PluginUiJsonValueV1Schema) })),
+  PluginUiHostApiWireSubscriptionEnvelopeV1Schema,
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WireBase, { kind: z.literal('subscription'), subscriptionId: z.string().check(z.trim(), z.minLength(1)), event: PluginUiJsonValueV1Schema })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RequestBase, { kind: z.literal('disposeHostResource'), subscriptionId: z.string().check(z.trim(), z.minLength(1)) })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WireBase, { kind: z.literal('disconnected'), reason: z.string().check(z.trim(), z.minLength(1)) })),

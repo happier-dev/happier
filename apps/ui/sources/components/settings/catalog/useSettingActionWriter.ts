@@ -3,13 +3,13 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { SettingsDeclarationTargetV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import type { SettingRef, SettingValue } from './settingDeclarations';
 
 export type SettingActionAddress = Pick<SettingRef, 'anchor'> & Readonly<{ key?: string; target?: SettingsDeclarationTargetV1 }>;
@@ -18,7 +18,7 @@ export type SettingActionAddress = Pick<SettingRef, 'anchor'> & Readonly<{ key?:
 export function useSettingActionWriter(options: Readonly<{ serverId?: string; beforeLocalCommit?: () => void;
     executorOptions?: NonNullable<Parameters<typeof useMountedActionExecution>[1]>['executorOptions'];
 }> = {}) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     // The same Account can become available after this control mounts, or reconnect after
     // retiring its previous runtime. Scope identity alone does not identify that lifetime.
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -26,7 +26,7 @@ export function useSettingActionWriter(options: Readonly<{ serverId?: string; be
     const suppliedExecutorOptions = options.executorOptions;
     const executorOptions = React.useMemo(() => ({ ...suppliedExecutorOptions, beforeLocalSettingCommit: beforeLocalCommit }), [beforeLocalCommit, suppliedExecutorOptions]);
     // A setting control has no inline decision surface: an Ask-first wait opens the existing Inbox review.
-    const mounted = useMountedActionExecution(scope, { executorOptions, openOnRequest: true });
+    const mounted = useMountedActionExecution(scope, { executorOptions });
     const localFrontDoor = React.useMemo(() => createFrontDoorActionExecute(undefined, executorOptions), [executorOptions]);
     const localLifetime = React.useMemo(() => ({ controller: new AbortController() }), [scope]);
     React.useEffect(() => {
@@ -35,46 +35,59 @@ export function useSettingActionWriter(options: Readonly<{ serverId?: string; be
         return () => controller.abort();
     }, [localLifetime]);
     const serverId = options.serverId;
-    const isCurrent = React.useCallback((setting?: SettingActionAddress) => {
+    const isAccountCurrent = React.useCallback((setting?: SettingActionAddress) => {
         if (!scope && !lifetime && serverId === undefined && !getActiveServerAccountScope()
-            && !localLifetime.controller.signal.aborted && setting
+            && setting
             && readBuiltInSettingDeclarationV1(setting.anchor)?.storage?.scope === 'local') return true;
         return Boolean(scope && lifetime?.isCurrent()
         && areAccountSettingsScopesEqual(scope, lifetime.scope)
         && areAccountSettingsScopesEqual(scope, getStorage().getState().settingsScope)
-        && (serverId === undefined || selectActiveServerAccountScopeForServer(scope, serverId))
-        && mounted.isCurrent());
-    }, [lifetime, localLifetime, mounted.isCurrent, scope, serverId]);
+        && (serverId === undefined || selectActiveServerAccountScopeForServer(scope, serverId)));
+    }, [lifetime, scope, serverId]);
+    const isCurrent = React.useCallback((setting?: SettingActionAddress) => isAccountCurrent(setting)
+        && (!lifetime ? !localLifetime.controller.signal.aborted : mounted.isCurrent()),
+    [isAccountCurrent, lifetime, localLifetime, mounted.isCurrent]);
     const write = React.useCallback(async (setting: SettingActionAddress, value: SettingValue,
-        operation?: Readonly<{ signal?: AbortSignal }>): Promise<ActionExecuteResult> => {
+        operation?: Readonly<{ signal?: AbortSignal; expectedSettingsVersion?: number;
+            /** This control's deliberate press already confirms this exact preference value. */
+            confirmed?: true;
+            invocation?: CurrentUiContextCommandInvocation;
+            onApprovalPending?: () => void;
+            executorOptions?: NonNullable<Parameters<typeof useMountedActionExecution>[1]>['executorOptions'];
+        }>): Promise<ActionExecuteResult> => {
+        const revision = operation?.expectedSettingsVersion === undefined ? {}
+            : { expectedSettingsVersion: operation.expectedSettingsVersion };
+        const accountCurrent = isAccountCurrent(setting);
         // Device preferences remain available before sign-in, through the same executor policy.
-        if (!lifetime && isCurrent(setting)) {
-            const cancellation = mergeAbortSignals([localLifetime.controller.signal, operation?.signal]);
-            try {
-                return await localFrontDoor('settings.set', { anchor: setting.anchor,
-                    ...(setting.key !== undefined ? { key: setting.key } : {}),
-                    ...(setting.target ? { target: setting.target } : {}), value }, {
-                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal: cancellation.signal,
-                });
-            } finally { cancellation.dispose(); }
-        }
-        if (!lifetime || !isCurrent()) {
-            return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-        }
-        const controller = new AbortController();
-        const retirement = lifetime.onRetire(() => controller.abort());
-        const cancellation = mergeAbortSignals([controller.signal, operation?.signal]);
-        try {
-            return await mounted.execute('settings.set', { anchor: setting.anchor, ...(setting.key !== undefined ? { key: setting.key } : {}),
+        if (!lifetime && accountCurrent && !localLifetime.controller.signal.aborted && !operation?.invocation) {
+            return await (operation?.confirmed ? localFrontDoor.confirmed : localFrontDoor)('settings.set', { anchor: setting.anchor,
+                ...revision,
+                ...(setting.key !== undefined ? { key: setting.key } : {}),
                 ...(setting.target ? { target: setting.target } : {}), value }, {
-                signal: cancellation.signal,
-                ...(setting.target?.kind === 'public_profile_draft' || readBuiltInSettingDeclarationV1(setting.anchor)?.storage?.scope === 'local'
-                    ? { retainInvocation: true as const } : {}),
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                signal: operation?.signal,
             });
-        } finally {
-            cancellation.dispose();
-            retirement.dispose();
         }
-    }, [isCurrent, lifetime, localFrontDoor, localLifetime, mounted.execute, scope, serverId]);
-    return React.useMemo(() => Object.assign(write, { isCurrent }), [isCurrent, write]);
+        if (!lifetime || !accountCurrent || !mounted.isCurrent()) {
+            // A current view can receive input while its credential binding is still being resolved.
+            const errorCode = lifetime && accountCurrent && !localLifetime.controller.signal.aborted && !operation?.signal?.aborted
+                ? 'setting_not_bound' : 'action_account_scope_changed';
+            return { ok: false, errorCode, error: errorCode };
+        }
+        const input = { anchor: setting.anchor, ...revision, ...(setting.key !== undefined ? { key: setting.key } : {}),
+            ...(setting.target ? { target: setting.target } : {}), value };
+        const mountedOperation = {
+            ...(operation?.confirmed ? { confirmed: true as const } : {}),
+            signal: operation?.signal,
+            onApprovalPending: operation?.onApprovalPending,
+            ...(operation?.executorOptions ? { executorOptions: operation.executorOptions } : {}),
+            ...(setting.target?.kind === 'public_profile_draft' || readBuiltInSettingDeclarationV1(setting.anchor)?.storage?.scope === 'local'
+                ? { retainInvocation: true as const } : {}),
+        };
+        return await (operation?.invocation
+            ? operation.invocation.execute(mounted, 'settings.set', input, mountedOperation)
+            : mounted.execute('settings.set', input, mountedOperation));
+    }, [isAccountCurrent, lifetime, localFrontDoor, localLifetime, mounted.isCurrent, mounted.execute, mounted.executeForCaller, mounted.binding]);
+    return React.useMemo(() => Object.assign(write, { isCurrent, isAccountCurrent,
+        ready: mounted.ready, approval: mounted.approval }), [isCurrent, isAccountCurrent, write, mounted.ready, mounted.approval]);
 }

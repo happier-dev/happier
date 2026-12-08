@@ -40,26 +40,39 @@ describe('web overlay material composition', () => {
             return { playState: 'running', effect: { target: this }, cancel } as unknown as Animation;
         });
         Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
-        function Scene({ visible, preset }: { visible: boolean; preset: 'auto' | 'solid' }) {
+        function Scene({ visible, preset, disabled }: { visible: boolean; preset: 'auto' | 'solid'; disabled?: boolean }) {
             return <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials(preset) }}>
-                <OverlayMotionFrame visible={visible} kind="popover" direction="bottom">
+                <OverlayMotionFrame visible={visible} disabled={disabled} kind="popover" direction="bottom">
                     {/* A card's elevation drawn on an ancestor of its paint (ModalCardFrame, floating chrome). */}
                     <div data-testid="elevation" style={{ boxShadow: '0px 8px 24px rgba(0, 0, 0, 0.2)' }}>
+                        {/* The card's clipping edge, also an ancestor of its paint (ModalCardFrame's clip surface). */}
+                        <div data-testid="edge" style={{ border: '1px solid rgba(0, 0, 0, 0.1)' }}>
                         <GlassSurface testID="material" finishRole={null} style={{ padding: 12, gap: 8, alignItems: 'stretch' }}>
                             <input data-testid="draft" defaultValue="keep this draft" />
                             <button>Continue</button>
-                            <GlassSurface finishRole={null}><button>Nested action</button></GlassSurface>
+                            {/* A card drawn solid on the material (an item group on a sheet): its paint samples no backdrop. */}
+                            <GlassSurface testID="nested" finishRole={null} style={{ borderWidth: 1, borderColor: 'rgba(0, 0, 0, 0.08)' }}><button>Nested action</button></GlassSurface>
                         </GlassSurface>
+                        </div>
                     </div>
                 </OverlayMotionFrame>
             </GlassMaterialSettingsProvider>;
         }
         try {
+            const styleReads = vi.spyOn(globalThis, 'getComputedStyle');
+            // The placement owner keeps this subtree hidden until its geometry is published.
+            // There is no presented frame to animate out or material to sample yet.
+            await act(async () => root.render(<Scene visible={false} disabled preset="auto" />));
+            const hiddenMaterial = container.querySelector<HTMLElement>('[data-testid="material"]')!;
+            const hiddenFrame = hiddenMaterial.parentElement!.parentElement!.parentElement!;
+            expect(styleReads.mock.calls.filter(([element]) => hiddenFrame.contains(element))).toHaveLength(0);
+            expect(runs).toHaveLength(0);
             await act(async () => root.render(<Scene visible preset="auto" />));
             const material = container.querySelector<HTMLElement>('[data-testid="material"]')!;
             const elevation = container.querySelector<HTMLElement>('[data-testid="elevation"]')!;
             const frame = elevation.parentElement!;
-            const paint = Array.from(material.children).find(child => (child as HTMLElement).style.backdropFilter.includes('blur')) as HTMLElement;
+            const paint = Array.from(material.querySelectorAll<HTMLElement>(':scope > [data-happy-glass-backdrop], :scope > * > [data-happy-glass-backdrop]'))
+                .find(child => (child.style.backdropFilter ?? '').includes('blur'))!;
             expect(paint).toBeTruthy();
             // One run, on the frame: the material's own edge and fill (its ancestors of the paint) move with it.
             expect(runs.map(run => run.target)).toEqual([frame]);
@@ -83,7 +96,13 @@ describe('web overlay material composition', () => {
             expect(shadowFades[0]!.frames.at(-1)).toMatchObject({ boxShadow: 'none' });
             expect(shadowFades[0]!.options).toMatchObject({ duration: motionTokens.overlay.popover.exitMs, fill: 'forwards' });
             expect(elevation.style.opacity).toBe('');
-            const fades = leaving.filter(run => !shadowFades.includes(run));
+            // Its clipping edge drops its colour with it: no empty rim stands where the card was (ghost rim).
+            const edge = container.querySelector<HTMLElement>('[data-testid="edge"]')!;
+            const edgeFades = leaving.filter(run => 'borderColor' in run.frames.at(-1)!);
+            expect(edgeFades.map(run => run.target)).toEqual([edge]);
+            expect(edgeFades[0]!.frames.at(-1)).toMatchObject({ borderColor: 'transparent' });
+            expect(edge.style.opacity).toBe('');
+            const fades = leaving.filter(run => !shadowFades.includes(run) && !edgeFades.includes(run));
             expect(exit!.target).toBe(frame);
             expect(exit!.frames[1]).toHaveProperty('transform', 'translate(0px, -8px) scale(0.98)');
             expect(exit!.frames[1]).not.toHaveProperty('opacity');
@@ -92,10 +111,14 @@ describe('web overlay material composition', () => {
             expect(frame.style.pointerEvents).toBe('none');
             expect(frame.style.opacity).toBe('');
             // Leaving, the paint itself and everything beside it fade out and hold until unmount, so the
-            // surface does not end in a cut; no ancestor of a paint fades, so every blur keeps its backdrop.
-            const paints = Array.from(frame.querySelectorAll<HTMLElement>('[data-happy-glass-backdrop]'));
+            // surface does not end in a cut; no ancestor of a blurring paint fades, so every blur keeps its backdrop.
+            const paints = Array.from(frame.querySelectorAll<HTMLElement>('[data-happy-glass-backdrop]'))
+                .filter(layer => (layer.style.backdropFilter ?? '').includes('blur'));
             const faded = fades.map(run => run.target);
             for (const layer of paints) expect(faded).toContain(layer);
+            // A card drawn solid on it fades whole, edge and all, by opacity: an edge faded by its colour runs on the main
+            // thread and stood as an empty outline while a busy close held that thread (MACH-SANDBOX r10 add-close).
+            expect(faded).toContain(container.querySelector('[data-testid="nested"]'));
             expect(faded).toContain(input);
             expect(faded).toContain(Array.from(material.children).find(child => child.textContent === 'Continue'));
             for (const target of faded) expect(paints.some(layer => layer !== target && target.contains(layer))).toBe(false);

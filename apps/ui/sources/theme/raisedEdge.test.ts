@@ -72,7 +72,8 @@ describe('raised edge colours', () => {
         for (const theme of [darkTheme, tinted]) {
             const surface = Color(theme.colors.edge.cardFill);
             const ink = Color(theme.colors.effect.surfaceFinish);
-            expect(ink.hue()).toBeCloseTo(surface.hue(), -1);
+            // A near-neutral surface has no stable hue at 8-bit precision; its ink only has to stay as neutral.
+            if (surface.saturationl() >= 5) expect(ink.hue()).toBeCloseTo(surface.hue(), -1);
             // The owner rounds the ink to 8-bit channels, which moves low saturation slightly.
             expect(Math.abs(ink.saturationl() - surface.saturationl())).toBeLessThan(1.5);
             expect(ink.lightness()).toBeCloseTo(80, 0);
@@ -133,17 +134,20 @@ describe('raised edge colours', () => {
         expect(lightTheme.colors.edge.fill).toBe(lightTheme.colors.surface.base);
     });
 
-    it('steps dark cards and floating surfaces up in the page\'s warm hue, cards at the authored raised surface', () => {
+    it('steps dark cards and floating surfaces up in the page\'s neutral hue, cards at the authored raised surface', () => {
         const card = Color(darkTheme.colors.edge.cardFill);
         const floating = Color(darkTheme.colors.edge.floatingFill);
-        // 0.2's ladder: page #191717 → raised #221C1C, a warm step that keeps the hue.
+        // Page #1B1A19 → raised #222120: a step of light in a low-chroma neutral with only a breath of warmth
+        // (owner 2026-12-01; the red-leaning #191717 → #221C1C ramp read muddy).
         expect(card.rgb().string()).toBe(Color(darkTheme.colors.surface.elevated).rgb().string());
         for (const fill of [card, floating]) {
             const [r, g, b] = fill.rgb().array();
-            expect(r! - g!).toBeGreaterThanOrEqual(5);
-            expect(g).toBe(b);
+            expect(r).toBeGreaterThanOrEqual(g!);
+            expect(g).toBeGreaterThanOrEqual(b!);
+            expect(r! - b!).toBeLessThanOrEqual(4);
         }
-        expect(floating.hue()).toBeCloseTo(card.hue(), 0);
+        // A near-neutral fill has no stable hue at 8-bit precision; the channel order above keeps it in the card's family.
+        if (card.saturationl() >= 5) expect(floating.hue()).toBeCloseTo(card.hue(), 0);
         expect(floating.lightness() - card.lightness()).toBeGreaterThan(1.5);
         expect(floating.lightness() - card.lightness()).toBeLessThan(4);
     });

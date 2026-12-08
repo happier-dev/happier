@@ -1,15 +1,30 @@
+import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { presentDirectDeliveryDisclosure } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 import { describe, expect, it, vi } from 'vitest';
+import type { GestureResponderEvent } from 'react-native';
 import { buildConnectedServiceAccountGroupOptionsByServiceId } from '../modules/connectedServicesNewSessionBindings';
+import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import {
     buildNewSessionConnectedServicesSelectionListModel,
+    createConnectServiceOptionId,
     createConnectedServiceGroupOptionId,
     createConnectedServiceOptionId,
     createNativeServiceOptionId,
     createReauthServiceOptionId,
     createTeamResourceServiceOptionId,
+    foldUnavailableSelectionRows,
     type NewSessionConnectedServicesSelectionListModel,
 } from './buildNewSessionConnectedServicesSelectionListModel';
+import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
+import { t } from '@/text';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { getBundledAgentDeclaration } from '@/agents/catalog/catalog';
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { applyProjectedCredentialKindRestrictions, buildQualifiedConnectedAccountProfileOptionsByServiceId,
+    buildQualifiedConnectedAccountGroupOptionsByServiceId,
+    resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 
 function firstStaticSection(model: NewSessionConnectedServicesSelectionListModel) {
     const section = model.rootStep.sections[0];
@@ -32,7 +47,6 @@ function buildModel(overrides: Partial<Parameters<typeof buildNewSessionConnecte
         },
         groupOptionsByServiceId: {},
         bindingsByServiceId: { anthropic: { source: 'native' } },
-        quotaBadgesByKey: {},
         setBindingForService: vi.fn(),
         onOpenSettings: vi.fn(),
         translate: ((key: string, params?: { profileId?: string }) =>
@@ -43,13 +57,216 @@ function buildModel(overrides: Partial<Parameters<typeof buildNewSessionConnecte
         renderRowIcon: ({ kind }) => `icon:${kind}`,
         renderBrowseMark: () => 'browse-mark',
         renderSettingsIcon: () => 'settings-icon',
-        renderQuotaBadges: (badges) => `badges:${badges.map((badge) => badge.text).join(',')}`,
-        renderNeedsReauthPill: () => 'needs-reauth',
         ...overrides,
     });
 }
 
 describe('buildNewSessionConnectedServicesSelectionListModel', () => {
+    it.each(['needs_reauth', 'unsupported_kind', 'connected'] as const)(
+        'keeps the no-account prompt out of an existing %s account inventory', (status) => {
+            const model = buildModel({
+                profileOptionsByServiceId: { anthropic: [
+                    { profileId: 'work', status },
+                    { profileId: 'personal', status },
+                ] },
+            });
+            const options = firstStaticSection(model).options;
+            expect(options.some(option => option.id === createConnectServiceOptionId('anthropic'))).toBe(false);
+            expect(options).toHaveLength(3);
+        },
+    );
+
+    it.each([false, true])('shows a continuity refusal for own sign-in with a native route descriptor: %s', (withNativeRoute) => {
+        const onBrowse = vi.fn();
+        const model = buildModel({
+            bindingsByServiceId: { anthropic: { source: 'connected', selection: 'profile', profileId: 'work' } },
+            unavailableNativeSignInServiceIds: ['anthropic'],
+            nativeRoute: withNativeRoute ? {
+                agentTargetKey: 'agent:happier.agent.claude/claude', active: false, onBrowse,
+            } : undefined,
+        });
+        const nativeId = withNativeRoute
+            ? 'route-source:native:agent%3Ahappier.agent.claude%2Fclaude'
+            : createNativeServiceOptionId('anthropic');
+        expect(firstStaticSection(model).options.find(option => option.id === nativeId))
+            .toMatchObject({ disabled: true, selected: false });
+        expect(model.optionAvailabilityById.get(nativeId)).toMatchObject({ availability: 'unavailable' });
+    });
+    it.each(['muse', 'pi', 'opencode', 'codex'])('filters brokered Team sources using %s provider declarations while retaining personal login', agentId => {
+        const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        const key = `${service.pluginId}/${service.localId}`;
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'shared-muse', teamId: 'team-1', displayName: { content: { t: 'plain' as const, v: 'Shared Muse' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, resourceRevision: 1,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+            sourcePresentation: { kind: 'connected_service', service },
+            connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared-muse', deliveryMode: 'brokered' }],
+        });
+        const model = buildModel({ supportedServiceIds: [key],
+            profileOptionsByServiceId: { [key]: [{ profileId: 'own-muse', status: 'connected' }] },
+            nativeRoute: { agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, active: true },
+            teamCredentialResources: [resource], teamCredentialDisplayNames: { [resource.id]: 'Shared Muse' },
+        });
+        const options = model.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+        expect(options.some(option => option.id === createTeamResourceServiceOptionId(resource.connectedServiceSelections[0]!))).toBe(agentId !== 'muse');
+        expect(options.some(option => option.id === createConnectedServiceOptionId(key, 'own-muse'))).toBe(true);
+    });
+    it.each([
+        { agentId: 'codex', pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+        { agentId: 'opencode', pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+        { agentId: 'opencode', pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+    ] as const)('selects recorded null-kind $localId accounts and their pool for $agentId without reconnecting', ({ agentId, pluginId, localId }) => {
+        const service = { pluginId, localId };
+        const serviceKey = `${service.pluginId}/${service.localId}`;
+        const profile = AccountProfileSchema.parse({ id: 'recorded-null-kind-owner', connectedAccountsV4: [{
+            ref: { service, accountId: 'primary' }, status: 'connected', kind: null, authenticationModeId: 'oauth',
+            configurationReady: false, configurationRevision: null, revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+        }], connectedAccountGroupsV4: [{ v: 1, ref: { service, groupId: 'work' }, displayName: 'Work',
+            incarnation: 'work:1', generation: 2, runtimeStateRevision: 3, policy: { autoSwitch: true },
+            activeConnectedAccountId: 'primary', state: {}, createdAt: 0, updatedAt: 0,
+            members: [{ v: 1, connectedAccountId: 'primary', priority: 0, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+        }] });
+        const declaration = getBundledAgentDeclaration(agentId);
+        if (!declaration) throw new Error(`Missing bundled ${agentId} declaration`);
+        const connectedAccounts = (declaration.connectedAccounts ?? []).map(purpose => ({ ...purpose,
+            service: qualifyPluginContributionReferenceV1(purpose.service, declaration.identity.pluginId) }));
+        const supportedServiceIds = resolveProjectedConnectedAccountServiceKeys(connectedAccounts)
+            .filter(key => key === serviceKey);
+        const profileOptionsByServiceId = applyProjectedCredentialKindRestrictions({
+            optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({ accounts: profile.connectedAccountsV4,
+                supportedServiceIds, labelsByKey: {} }),
+            connectedAccounts,
+        });
+        const setBindingForService = vi.fn();
+        const onOpenSettings = vi.fn();
+        const model = buildModel({ supportedServiceIds, profileOptionsByServiceId,
+            groupOptionsByServiceId: buildQualifiedConnectedAccountGroupOptionsByServiceId({
+                groups: profile.connectedAccountGroupsV4, supportedServiceIds }),
+            bindingsByServiceId: {}, setBindingForService, onOpenSettings });
+        const rows = firstStaticSection(model).options;
+        const account = rows.find(row => row.id === createConnectedServiceOptionId(serviceKey, 'primary'));
+        const pool = rows.find(row => row.id === createConnectedServiceGroupOptionId(serviceKey, 'work'));
+        expect(account).toBeDefined();
+        expect(pool).toBeDefined();
+        account?.onSelect?.();
+        pool?.onSelect?.();
+        expect(setBindingForService).toHaveBeenCalledWith(serviceKey, { source: 'connected', selection: 'profile', profileId: 'primary' });
+        expect(setBindingForService).toHaveBeenCalledWith(serviceKey, { source: 'connected', selection: 'group', groupId: 'work' });
+        expect(onOpenSettings).not.toHaveBeenCalled();
+    });
+    it('creates freshness visuals only for mounted pool rows in a thousand-pool chooser', () => {
+        const renderPoolFreshness = vi.fn(() => 'reading-age');
+        const model = buildModel({ renderPoolFreshness,
+            quotaSnapshotsByKey: { 'anthropic/work': { meters: [], fetchedAt: Date.now(), staleAfterMs: 60_000 } },
+            groupOptionsByServiceId: { anthropic: Array.from({ length: 1000 }, (_, index) => ({
+                groupId: `pool-${index}`, label: `Pool ${index}`, status: 'ready' as const, activeProfileId: 'work',
+                memberProfileIds: ['work'], enabledMemberCount: 1, autoSwitch: true,
+            })) } });
+        expect(firstStaticSection(model).options.filter(row => row.id.includes(':group:'))).toHaveLength(1000);
+        expect(renderPoolFreshness).toHaveBeenCalledTimes(0);
+        const pool = firstStaticSection(model).options.find(row => row.id === createConnectedServiceGroupOptionId('anthropic', 'pool-999'))!;
+        expect(typeof pool.subtitleContent).toBe('function');
+        if (typeof pool.subtitleContent === 'function') pool.subtitleContent();
+        expect(renderPoolFreshness).toHaveBeenCalledTimes(1);
+    });
+    it('shows only the pool selected limits, retains raw account limits and passes the reading age to the row', () => {
+        const now = 1_800_000_000_000;
+        vi.spyOn(Date, 'now').mockReturnValue(now);
+        const snapshot = ConnectedServiceQuotaSnapshotV1Schema.parse({ v: 1, serviceId: 'anthropic', profileId: 'work',
+            fetchedAt: now - 120_000, staleAfterMs: 60_000, planLabel: null, accountLabel: null,
+            meters: [
+                { meterId: 'session', label: 'Session', remainingPct: 0, status: 'ok', unit: 'requests', used: 100, limit: 100, utilizationPct: 100, resetsAt: now + 60_000, details: {} },
+                { meterId: 'weekly', label: 'Weekly', remainingPct: 75, status: 'ok', unit: 'requests', used: 25, limit: 100, utilizationPct: 25, resetsAt: now + 600_000, details: {} },
+            ] });
+        const renderPoolFreshness = vi.fn(() => 'reading-age');
+        const model = buildModel({ quotaSnapshotsByKey: { 'anthropic/work': snapshot },
+            quotaErrorsByKey: { 'anthropic/work': 'quota_unavailable' }, renderPoolFreshness,
+            groupOptionsByServiceId: { anthropic: [{ groupId: 'pool', label: 'Pool', status: 'ready', activeProfileId: 'work',
+                memberProfileIds: ['work'], enabledMemberCount: 1, autoSwitch: true,
+                quotaLimitSelection: { mode: 'selected', providerLimitIds: ['weekly'] } }] } });
+        const rows = firstStaticSection(model).options;
+        const pool = rows.find(row => row.id === createConnectedServiceGroupOptionId('anthropic', 'pool'))!;
+        expect(pool.subtitle).toContain('75%');
+        expect(pool.subtitle).not.toContain('Session');
+        expect(rows.find(row => row.id === createConnectedServiceOptionId('anthropic', 'work'))?.subtitle).toContain('Session');
+        expect(typeof pool.subtitleContent).toBe('function');
+        if (typeof pool.subtitleContent === 'function') pool.subtitleContent();
+        expect(renderPoolFreshness).toHaveBeenCalledWith(expect.objectContaining({ asOf: snapshot.fetchedAt, isStale: true, notAnswering: true }), expect.any(String), expect.any(String));
+        vi.restoreAllMocks();
+    });
+    it('keeps ready accounts visible with their switch restriction instead of calling their credentials unavailable', () => {
+        const model = buildModel({ includeNativeAuthOption: false,
+            resolveOptionAvailability: () => ({ disabled: true, availability: 'available' as const,
+                subtitle: 'Finish or stop the current turn' }),
+        });
+        const sections = foldUnavailableSelectionRows(model.rootStep.sections, model.optionAvailabilityById, 'Unavailable');
+        expect(sections.some(section => section.id === 'unavailable')).toBe(false);
+        expect(firstStaticSection(model).options[0]).toMatchObject({ disabled: true, subtitle: 'Finish or stop the current turn' });
+    });
+
+    it('keeps usable accounts before unavailable credentials even when recovery remains actionable', () => {
+        const unavailableId = createConnectedServiceOptionId('anthropic', 'blocked');
+        const signedOutId = createReauthServiceOptionId('anthropic', 'signed-out');
+        const model = buildModel({ includeNativeAuthOption: false,
+            profileOptionsByServiceId: {
+                anthropic: [
+                    { profileId: 'blocked', status: 'connected' }, { profileId: 'ready', status: 'connected' },
+                    { profileId: 'signed-out', status: 'needs_reauth' },
+                ],
+                'another-service': [{ profileId: 'other-agent', status: 'connected' }],
+            },
+            resolveOptionAvailability: ({ optionId }) => optionId === unavailableId
+                ? { disabled: true, subtitle: 'Not usable on this Machine' } : {},
+        });
+        expect(firstStaticSection(model).options.map(option => option.id)).toEqual([
+            createConnectedServiceOptionId('anthropic', 'ready'), unavailableId, signedOutId,
+        ]);
+        expect(model.optionAvailabilityById.get(unavailableId)).toEqual({
+            availability: 'unavailable', unavailableReason: 'Not usable on this Machine',
+        });
+        expect(model.optionAvailabilityById.get(signedOutId)?.availability).toBe('unavailable');
+        expect(firstStaticSection(model).options.at(-1)?.onSelect).toEqual(expect.any(Function));
+    });
+    it('shows the same exhausted weekly quota and reset for a connected account and its pool without changing selection', () => {
+        vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+        const snapshot = ConnectedServiceQuotaSnapshotV1Schema.parse({
+            v: 1, serviceId: 'anthropic', profileId: 'work', fetchedAt: Date.now(), staleAfterMs: 60_000,
+            planLabel: null, accountLabel: null, meters: [{ meterId: 'weekly', label: 'Weekly',
+                used: 100, limit: 100, remainingPct: 0, unit: 'requests', utilizationPct: 100,
+                resetsAt: Date.now() + 3600_000, status: 'ok', details: {}, windowDurationMs: 604800_000 }],
+        });
+        const model = buildModel({ quotaSnapshotsByKey: { 'anthropic/work': snapshot,
+            'anthropic/signed-out': { ...snapshot, meters: snapshot.meters.map(meter => ({ ...meter, remainingPct: 100 })) } },
+            profileOptionsByServiceId: { anthropic: [{ profileId: 'work', status: 'connected' }, { profileId: 'signed-out', status: 'needs_reauth' }] },
+            groupOptionsByServiceId: { anthropic: [{ groupId: 'pool', label: 'Pool', status: 'ready',
+                activeProfileId: 'work', memberProfileIds: ['work', 'signed-out'], enabledMemberCount: 2, autoSwitch: true }] },
+        });
+        const rows = firstStaticSection(model).options;
+        const account = rows.find(row => row.id === createConnectedServiceOptionId('anthropic', 'work'))!;
+        const pool = rows.find(row => row.id === createConnectedServiceGroupOptionId('anthropic', 'pool'))!;
+        expect(account.subtitle).toContain('0%');
+        expect(pool.subtitle).toContain('0%');
+        expect(account.subtitle).toContain('1h');
+        expect(pool.subtitle).toContain('1h');
+        expect(account.disabled).toBe(false);
+        expect(pool.disabled).toBe(false);
+        vi.restoreAllMocks();
+    });
+    it.each([false, true])('opens Connect from the relevant control for a signed-out service: %s', (signedOut) => {
+        const onOpenSettings = vi.fn();
+        const trigger = { getBoundingClientRect: () => ({ left: 30, top: 40, width: 24, height: 24 }) };
+        // Only currentTarget crosses this platform press boundary; domain selection does not read other fields.
+        const event = { currentTarget: trigger } as unknown as GestureResponderEvent;
+        const model = buildModel({ profileOptionsByServiceId: { anthropic: signedOut ? [{ profileId: 'work', status: 'needs_reauth' }] : [] }, onOpenSettings });
+        const rows = firstStaticSection(model).options;
+        const id = signedOut ? createReauthServiceOptionId('anthropic', 'work') : createConnectServiceOptionId('anthropic');
+        const row = rows.find(candidate => candidate.id === id);
+        expect(row).toBeDefined();
+        row?.onSelect?.(event);
+        expect(onOpenSettings).toHaveBeenLastCalledWith('anthropic', { kind: 'view', ref: { current: trigger } });
+    });
+
     it('leads each row with what it is and marks the current choice with a trailing check (RT1)', () => {
         const model = buildModel({
             profileOptionsByServiceId: {
@@ -67,7 +284,6 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
                 }] }],
             }),
             bindingsByServiceId: { anthropic: { source: 'connected', selection: 'group', groupId: 'pool' } },
-            quotaBadgesByKey: { 'anthropic/work': [{ meterId: 'weekly', text: 'Weekly 18%' }] },
         });
         const rows = firstStaticSection(model).options;
         const byId = new Map(rows.map(row => [row.id, row]));
@@ -78,9 +294,9 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         expect(pool?.icon).toBe('icon:group');
         expect(work?.icon).toBe('icon:account');
         expect(native?.icon).toBe('icon:native');
-        // Exactly the chosen row is current; an account keeps its own quota accessory.
+        // Exactly the chosen row is current; usage is the row's one subtitle line, never a second chip.
         expect(rows.filter(isSelectedRow).map(row => row.id)).toEqual([pool?.id]);
-        expect(work?.rightAccessory).toBe('badges:Weekly 18%');
+        expect(work?.rightAccessory).toBeUndefined();
     });
 
     it('projects one Agent-native browse row across services without authoring credentials', () => {
@@ -100,6 +316,17 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         nativeRows[0]?.onSelect?.();
         expect(onBrowse).toHaveBeenCalledOnce();
         expect(setBindingForService).not.toHaveBeenCalled();
+    });
+
+    it('keeps a native source choice disabled when its auth owner refuses a service change', () => {
+        const model = buildModel({
+            supportedServiceIds: ['anthropic', 'anthropic-api-key'],
+            bindingsByServiceId: { anthropic: { source: 'connected', profileId: 'work' } },
+            nativeRoute: { agentTargetKey: 'agent:happier.agent.claude/claude', active: false, onBrowse: vi.fn() },
+            resolveOptionAvailability: ({ serviceId, binding }) => serviceId === 'anthropic' && binding.source === 'native'
+                ? { disabled: true } : {},
+        });
+        expect(firstStaticSection(model).options[0].disabled).toBe(true);
     });
 
     it('does not check dormant native credentials while a Provider route is applied', () => {
@@ -144,9 +371,10 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         });
         const row = firstStaticSection(model).options.find((option) => option.id === createConnectedServiceOptionId('anthropic', 'opaque-route-42'));
         expect(row).toMatchObject({ label: 'Work', subtitle: 'wo•••@e•••.com' });
+        expect(row?.accessibilityLabel).toContain('wo•••@e•••.com');
         expect(row?.accessibilityLabel).not.toContain('opaque-route-42');
         expect(firstStaticSection(model).options.find((option) => option.id === createConnectedServiceOptionId('anthropic', 'unnamed-route-43')))
-            .toMatchObject({ label: 'service:anthropic' });
+            .toMatchObject({ label: t('connectedServicesCollection.accountLabel', { service: 'service:anthropic' }) });
         row?.onSelect?.();
         expect(setBindingForService).toHaveBeenCalledWith('anthropic', { source: 'connected', selection: 'profile', profileId: 'opaque-route-42' });
     });
@@ -160,8 +388,8 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         ].map(({ id, displayName }) => ({
             id,
             teamId: 'team-1',
-            displayName,
-            resourceRevision: 7,
+            displayName: { content: { t: 'plain' as const, v: displayName }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1,
+            sourceOwnerDisplayName: null, resourceRevision: 7,
             readiness: { kind: 'available' as const },
             recoveryAction: null,
             deliveryMode: 'brokered' as const,
@@ -183,7 +411,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             bindingsByServiceId: {},
             includeNativeAuthOption: false,
             setBindingForService,
-            teamCredentialResources: resources,
+            teamCredentialResources: resources, teamCredentialDisplayNames: { 'account-resource': 'Brokered account', 'pool-resource': 'Brokered pool' },
             teamNameById: { 'team-1': 'Acme' },
         });
 
@@ -199,15 +427,37 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         const providerRoute = buildModel({
             supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {},
             bindingsByServiceId: { 'service.plugin/mail': resources[1]!.connectedServiceSelections[0] },
-            teamCredentialResources: resources,
+            teamCredentialResources: resources, teamCredentialDisplayNames: { 'account-resource': 'Brokered account', 'pool-resource': 'Brokered pool' },
             nativeRoute: { agentTargetKey: 'agent:acme.agent/reviewer', active: false, onBrowse: vi.fn() },
         });
         const providerRouteRows = providerRoute.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
         expect(providerRouteRows.filter(option => option.label === 'Brokered pool')).toHaveLength(1);
         expect(providerRouteRows.filter(isSelectedRow)).toEqual([]);
+
+        // Applied route identity remains authoritative even before the Agent's
+        // native browse descriptor is available, including a retained missing binding.
+        for (const resourceId of ['account-resource', 'resource-gone']) {
+            const applied = buildModel({
+                supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {},
+                bindingsByServiceId: { 'service.plugin/mail': { source: 'team_resource', resourceId, deliveryMode: 'brokered' } },
+                teamCredentialResources: resources, teamCredentialDisplayNames: { 'account-resource': 'Brokered account', 'pool-resource': 'Brokered pool' },
+                appliedTeamRoute: { teamId: 'team-1', resourceId: 'pool-resource', deliveryMode: 'brokered' },
+            });
+            const appliedRows = firstStaticSection(applied).options;
+            const expectedId = createTeamResourceServiceOptionId(resources[1]!.connectedServiceSelections[0]!);
+            expect(appliedRows.filter(isSelectedRow).map(row => row.id)).toEqual([expectedId]);
+            expect(applied.selectedOptionId).toBe(expectedId);
+        }
+        const missingApplied = buildModel({
+            supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {}, bindingsByServiceId: {},
+            teamCredentialResources: resources, teamCredentialDisplayNames: { 'account-resource': 'Brokered account', 'pool-resource': 'Brokered pool' },
+            appliedTeamRoute: { teamId: 'team-1', resourceId: 'resource-gone', deliveryMode: 'brokered' },
+        });
+        expect(firstStaticSection(missingApplied).options.filter(isSelectedRow)).toEqual([]);
+        expect(missingApplied.selectedOptionId).toBeNull();
     });
 
-    it('writes the exact recipient-safe Team resource witness selected in New Session', () => {
+    it.each(['available', 'limit_reached'] as const)('writes the exact recipient-safe Direct Team witness when broker readiness is %s', readinessKind => {
         const setBindingForService = vi.fn();
         const selection = {
             source: 'team_resource' as const,
@@ -224,11 +474,14 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             bindingsByServiceId: {},
             includeNativeAuthOption: false,
             setBindingForService,
+            teamCredentialDisplayNames: { 'resource-1': 'Shared mail' },
             teamCredentialResources: [{
-                id: 'resource-1', teamId: 'team-1', displayName: 'Shared mail',
-                resourceRevision: 7, readiness: { kind: 'available' }, recoveryAction: null,
+                id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain' as const, v: 'Shared mail' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1,
+                sourceOwnerDisplayName: null, resourceRevision: 7,
+                readiness: readinessKind === 'available' ? { kind: 'available' }
+                    : { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-11-18T00:00:00Z' }, recoveryAction: null,
                 mayBroker: false, mayReceiveDirect: true,
-                directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
+                directMaterialState: 'current', directDeliveryRecorded: true, sessionUsePolicy: 'personal_allowed',
                 providerModels: [],
                 sourcePresentation: {
                     kind: 'connected_service',
@@ -243,11 +496,40 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             candidate.id === createTeamResourceServiceOptionId(selection)
         ));
         expect(option).toMatchObject({ label: 'Shared mail' });
+        // Disclosure stays on the choice even when first delivery was already recorded.
+        expect(option?.subtitle).toContain('teams.credentials.directUse.ownerVisibility');
+        expect(option?.subtitle).toContain('teams.credentials.directUse.sharedUserVisibility');
+        expect(setBindingForService).not.toHaveBeenCalled();
         option?.onSelect?.();
         expect(setBindingForService).toHaveBeenCalledWith('service.plugin/mail', selection);
     });
 
-    it('keeps an unavailable Team resource keyboard-action and routes its recovery without changing the binding', () => {
+    it('says where agents run on the selected target now: their own user once separate users are effective', () => {
+        const selection = { source: 'team_resource' as const, resourceId: 'resource-1', deliveryMode: 'direct' as const,
+            disclosedMember: { service: { pluginId: 'service.plugin', localId: 'mail' }, accountId: 'shared-account' } };
+        const model = buildModel({
+            supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {}, bindingsByServiceId: {},
+            includeNativeAuthOption: false, setBindingForService: vi.fn(),
+            teamCredentialDisplayNames: { 'resource-1': 'Shared mail' },
+            teamCredentialResources: [{
+                id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain' as const, v: 'Shared mail' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 7,
+                readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
+                directMaterialState: 'current', directDeliveryRecorded: true, sessionUsePolicy: 'personal_allowed',
+                providerModels: [], sourcePresentation: { kind: 'connected_service', service: selection.disclosedMember.service },
+                connectedServiceSelections: [selection],
+            }],
+            directDelivery: presentDirectDeliveryDisclosure({ platform: 'linux',
+                isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
+                isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }),
+        });
+        const subtitle = firstStaticSection(model).options.find((candidate) => (
+            candidate.id === createTeamResourceServiceOptionId(selection)))?.subtitle;
+        expect(subtitle).toContain('teams.credentials.directUse.separatePlacement');
+        expect(subtitle).toContain('teams.credentials.directUse.sharedBeforeSeparation');
+        expect(subtitle).not.toContain('teams.credentials.directUse.sharedUserVisibility');
+    });
+
+    it.each([false, true])('keeps Team recovery actionable without changing the binding while switching is blocked: %s', (switchBlocked) => {
         const recover = vi.fn();
         const setBindingForService = vi.fn();
         const selection = {
@@ -260,7 +542,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             },
         };
         const resource = {
-            id: 'resource-1', teamId: 'team-1', displayName: 'Shared mail', resourceRevision: 7,
+            id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain' as const, v: 'Shared mail' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 7,
             readiness: { kind: 'source_unavailable' as const }, recoveryAction: 'source_owner_action' as const,
             deliveryMode: 'direct' as const, mayBroker: false, mayReceiveDirect: true,
             directMaterialState: 'stale' as const, sessionUsePolicy: 'personal_allowed' as const,
@@ -271,8 +553,10 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         const model = buildModel({
             supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {},
             bindingsByServiceId: {}, includeNativeAuthOption: false,
-            setBindingForService, teamCredentialResources: [resource],
+            setBindingForService, teamCredentialResources: [resource], teamCredentialDisplayNames: { [resource.id]: 'Shared mail' },
             onRecoverTeamCredentialResource: recover,
+            resolveOptionAvailability: () => switchBlocked
+                ? { disabled: true, availability: 'available', subtitle: 'Finish the current turn' } : {},
         });
 
         const option = firstStaticSection(model).options.find((candidate) => (
@@ -294,8 +578,8 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         const resource = {
             id: selection.resourceId,
             teamId: 'team-1',
-            displayName: 'Shared build account',
-            resourceRevision: 8,
+            displayName: { content: { t: 'plain' as const, v: 'Shared build account' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1,
+            sourceOwnerDisplayName: null, resourceRevision: 8,
             readiness: { kind: 'available' as const },
             recoveryAction: null,
             mayBroker: true,
@@ -314,8 +598,8 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             profileOptionsByServiceId: {},
             bindingsByServiceId: {},
             includeNativeAuthOption: false,
-            teamCredentialResources: [resource],
-            teamCredentialResourceCurrentKeys: new Set(),
+            teamCredentialResources: [resource], teamCredentialDisplayNames: { [resource.id]: 'Shared build account' },
+            teamCredentialResourceStatusByKey: new Map(),
             teamNameById: { 'team-1': 'Acme' },
             onRecoverTeamCredentialResource: recover,
         });
@@ -325,7 +609,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         ));
         expect(option).toMatchObject({
             disabled: false,
-            subtitle: 'Acme · teams.unavailable.retry',
+            subtitle: 'Acme ·\u00A0Unavailable ·\u00A0Try again',
         });
         option?.onSelect?.();
         expect(recover).toHaveBeenCalledWith(resource);
@@ -362,8 +646,8 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         const resource = {
             id: binding.resourceId,
             teamId: 'team-1',
-            displayName: 'Shared build account',
-            resourceRevision: 8,
+            displayName: { content: { t: 'plain' as const, v: 'Shared build account' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1,
+            sourceOwnerDisplayName: null, resourceRevision: 8,
             readiness: { kind: 'source_unavailable' as const },
             recoveryAction: 'source_owner_action' as const,
             mayBroker: true,
@@ -384,7 +668,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             profileOptionsByServiceId: {},
             bindingsByServiceId: { 'service.plugin/mail': binding },
             includeNativeAuthOption: true,
-            teamCredentialResources: [resource],
+            teamCredentialResources: [resource], teamCredentialDisplayNames: { [resource.id]: 'Shared build account' },
             teamNameById: { 'team-1': 'Acme' },
             onRecoverTeamCredentialResource: recover,
         });
@@ -394,7 +678,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         ));
         expect(option).toMatchObject({
             label: 'Shared build account',
-            subtitle: 'Acme · teams.credentials.delivery.brokered · teams.credentials.recovery.ownerHandoff',
+            subtitle: 'Acme ·\u00A0Source removed ·\u00A0Ask the owner',
             disabled: false,
         });
         option?.onSelect?.();
@@ -587,11 +871,11 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         const reauthOption = firstStaticSection(model).options.find((option) => option.id === createReauthServiceOptionId('anthropic', 'work'));
         reauthOption?.onSelect?.();
 
-        expect(reauthOption).toEqual(expect.objectContaining({
-            rightAccessory: 'needs-reauth',
-        }));
+        // One vocabulary for a signed-out account, as a row line rather than a rose pill.
+        expect(reauthOption?.subtitle).toBe(presentConnectedAccountSignedOut().phrase);
+        expect(reauthOption?.rightAccessory).toBeUndefined();
         expect(setBindingForService).not.toHaveBeenCalled();
-        expect(onOpenSettings).toHaveBeenCalledWith('anthropic');
+        expect(onOpenSettings).toHaveBeenCalledWith('anthropic', undefined);
     });
 
     it('keeps retryable refresh-failure profiles selectable instead of routing them to reconnect', () => {
@@ -639,7 +923,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
 
         expect(setBindingForService).not.toHaveBeenCalled();
         expect(onOpenSettings).not.toHaveBeenCalled();
-        expect(onReconnectProfile).toHaveBeenCalledWith('anthropic', 'work');
+        expect(onReconnectProfile).toHaveBeenCalledWith('anthropic', 'work', undefined);
     });
 
     it('shows unsupported connected account kinds as action-required setup guidance rows', () => {
@@ -666,25 +950,55 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         expect(unsupportedOption).toEqual(expect.objectContaining({
             id: createReauthServiceOptionId('anthropic', 'oauth-work'),
             subtitle: 'connectedServices.detail.connectSetupTokenSubtitle',
-            rightAccessory: 'needs-reauth',
         }));
+        expect(unsupportedOption?.rightAccessory).toBeUndefined();
         expect(setBindingForService).not.toHaveBeenCalled();
-        expect(onOpenSettings).toHaveBeenCalledWith('anthropic');
+        expect(onOpenSettings).toHaveBeenCalledWith('anthropic', undefined);
     });
 
-    it('adds quota accessories to connected account rows', () => {
+    it('folds signed-out accounts and unusable Team resources into one trailing Unavailable section', () => {
+        const selection = { source: 'team_resource' as const, resourceId: 'resource-1', deliveryMode: 'brokered' as const };
+        const resource = {
+            id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain' as const, v: 'Shared Codex' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 1,
+            readiness: { kind: 'broker_unavailable' as const }, recoveryAction: 'source_owner_action' as const,
+            deliveryMode: 'brokered' as const, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered' as const, sessionUsePolicy: 'personal_allowed' as const,
+            providerModels: [],
+            sourcePresentation: { kind: 'connected_service' as const, service: { pluginId: 'service.plugin', localId: 'mail' } },
+            connectedServiceSelections: [selection],
+        };
         const model = buildModel({
-            bindingsByServiceId: { anthropic: { source: 'connected', profileId: 'work' } },
-            quotaBadgesByKey: {
-                'anthropic/work': [{ meterId: 'weekly', text: 'Weekly 18%' }],
-            },
+            supportedServiceIds: ['service.plugin/mail'],
+            profileOptionsByServiceId: { 'service.plugin/mail': [
+                { profileId: 'old', status: 'needs_reauth', providerEmail: 'old@example.com' },
+                { profileId: 'work', status: 'connected', providerEmail: 'work@example.com' },
+            ] },
+            bindingsByServiceId: {}, teamCredentialResources: [resource], teamCredentialDisplayNames: { [resource.id]: 'Shared Codex' },
+            onRecoverTeamCredentialResource: vi.fn(),
         });
+        const browse = { kind: 'static' as const, id: 'route-sources:providers', title: 'Providers', options: [
+            { id: 'route-source:ready', label: 'Ready' },
+            { id: 'route-source:other', label: 'Other agent', disabled: true },
+        ] };
 
-        const accountOption = firstStaticSection(model).options[0];
-
-        expect(model.selectedOptionId).toBe(createConnectedServiceOptionId('anthropic', 'work'));
-        expect(accountOption && isSelectedRow(accountOption)).toBe(true);
-        expect(accountOption?.rightAccessory).toBe('badges:Weekly 18%');
+        const sections = foldUnavailableSelectionRows([...model.rootStep.sections, browse], model.optionAvailabilityById, 'Unavailable');
+        const last = sections[sections.length - 1];
+        expect(last?.kind === 'static' && last.title).toBe('Unavailable (3)');
+        expect(last?.kind === 'static' && last.options.map(option => option.id)).toEqual([
+            createTeamResourceServiceOptionId(selection),
+            createReauthServiceOptionId('service.plugin/mail', 'old'),
+            'route-source:other',
+        ]);
+        // Every row above the group is usable, in its own section.
+        expect(sections.slice(0, -1).flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []))
+            .toEqual([createConnectedServiceOptionId('service.plugin/mail', 'work'), createNativeServiceOptionId('service.plugin/mail'), 'route-source:ready']);
+        // A short reason with the step the viewer can take, not the Home's long sentence.
+        const team = last?.kind === 'static' ? last.options[0] : undefined;
+        expect(team?.subtitle).toBe('Broker offline ·\u00A0Ask the owner');
+        expect(model.optionAvailabilityById.get(createReauthServiceOptionId('service.plugin/mail', 'old')))
+            .toEqual({ availability: 'unavailable', unavailableReason: presentConnectedAccountSignedOut().state });
+        expect(model.optionAvailabilityById.get(createConnectedServiceOptionId('service.plugin/mail', 'work')))
+            .toEqual({ availability: 'available', unavailableReason: null });
     });
 
     it('qualifies repeated service fallback rows for assistive technology', () => {

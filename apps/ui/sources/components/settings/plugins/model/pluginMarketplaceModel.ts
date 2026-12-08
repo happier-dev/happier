@@ -1,4 +1,8 @@
 import { z } from 'zod/mini';
+import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol';
+import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
+import type { PluginContentNotImportedV1 } from '@happier-dev/protocol/plugins/source-spec';
+import type { RegistryVendorPluginSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
@@ -10,6 +14,7 @@ import type {
     PluginDevelopmentStatusV1,
 } from '@happier-dev/protocol/capabilities';
 import { InstalledPluginCapabilityEntryV1Schema, PluginDevelopmentStatusV1Schema } from '@happier-dev/protocol/capabilities';
+import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import {
@@ -88,6 +93,7 @@ export type InstalledPluginEntry = InstalledPluginCapabilityEntryV1 & Readonly<{
 const ACCOUNT_INSTALLATION_SOURCE_KIND = {
     registryPackage: 'npm',
     versionedArchive: 'archive',
+    gitRepository: 'git',
     localPath: 'localPath',
     bundledFirstParty: 'bundled',
 } as const satisfies Record<PluginAccountInstalledPluginInstallation['materialization']['sourceClass'], string>;
@@ -95,32 +101,42 @@ const ACCOUNT_INSTALLATION_SOURCE_KIND = {
 /** Account discovery extends the display; the administered daemon's records stay exact. */
 export function projectAccountInstalledPlugins(
     administered: readonly InstalledPluginEntry[],
-    admission: PluginAccountInstalledPluginsAdmission | null,
+    accountPlugins: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
 ): readonly InstalledPluginEntry[] {
-    if (admission?.kind !== 'available') return administered;
+    if (!accountPlugins?.length) return administered;
     const administeredIds = new Set(administered.map((entry) => entry.pluginId));
     const observed: InstalledPluginEntry[] = [];
-    for (const plugin of admission.plugins) {
+    for (const plugin of accountPlugins) {
         if (administeredIds.has(plugin.pluginId) || plugin.installations.length === 0) continue;
+        observed.push(projectAccountInstalledPlugin(plugin));
+    }
+    return observed.length === 0 ? administered : Object.freeze([...administered, ...observed]);
+}
+
+/** The same recorded installation presentation for cross-kind inventory and Plugins management. */
+export function projectAccountInstalledPlugin(plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number]): InstalledPluginEntry {
         const first = plugin.installations[0]!;
         const declaration = plugin.installations.find((installation) => installation.declaration)?.declaration;
         const presentation = declaration ?? BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[plugin.pluginId];
         const versions = [...new Set(plugin.installations.map((installation) => installation.materialization.version))];
-        observed.push(Object.freeze({
+        const trustStates = new Set(plugin.installations.map((installation) => installation.materialization.trustState));
+        const trustPolicy = trustStates.size === 1
+            ? first.materialization.trustState === 'trusted' ? 'trusted' : 'untrusted'
+            : undefined;
+        return Object.freeze({
             pluginId: plugin.pluginId,
             title: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.displayName })
                 || plugin.pluginId,
             description: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.description }) || null,
             version: versions.length === 1 ? versions[0]! : '',
             enabled: plugin.installations.some((installation) => installation.materialization.enabled),
-            source: { kind: ACCOUNT_INSTALLATION_SOURCE_KIND[first.materialization.sourceClass], locator: '' },
+            source: { kind: ACCOUNT_INSTALLATION_SOURCE_KIND[first.materialization.sourceClass], locator: '',
+                ...(trustPolicy ? { trustPolicy } : {}) },
             install: { mode: 'observed', manifestVersion: '' },
             compatibility: { status: 'unknown', diagnostics: [] },
             diagnostics: [],
             accountInstallations: plugin.installations,
-        }));
-    }
-    return observed.length === 0 ? administered : Object.freeze([...administered, ...observed]);
+        });
 }
 
 export type InstalledPluginLifecycleCapabilities = Readonly<{
@@ -145,23 +161,39 @@ export type InstalledPluginLifecycleCapabilities = Readonly<{
 
 /**
  * Projects only lifecycle operations the canonical catalog can perform for
- * this exact installed source. Bundled entries are host-derived, always-on
- * inventory: presenting ordinary install mutations for them would promise a
- * lifecycle the daemon deliberately rejects.
+ * this exact installed source. Bundled package custody stays with the host;
+ * desired enablement remains an ordinary lifecycle operation.
  */
 export function projectInstalledPluginLifecycleCapabilities(
     installed: InstalledPluginEntry,
+    scope: 'account' | 'machine' = 'machine',
 ): InstalledPluginLifecycleCapabilities {
     const userManaged = installed.accountInstallations === undefined && installed.source.kind !== 'bundled';
     const trusted = installed.source.trustPolicy !== 'untrusted';
+    const canChangeEnablement = installed.accountInstallations === undefined;
+    const enabled = scope === 'account' ? installed.accountEnabled : installed.machineEnabled ?? installed.enabled;
     return Object.freeze({
-        canEnable: userManaged && !installed.enabled,
-        canDisable: userManaged && installed.enabled,
+        canEnable: canChangeEnablement && enabled === false,
+        canDisable: canChangeEnablement && enabled === true,
         canRollback: userManaged && installed.rollbackAvailability === 'available',
         canUninstall: userManaged,
         canForgetTrust: userManaged && trusted,
         canUpdate: userManaged && trusted,
     });
+}
+
+/**
+ * The one Enabled switch decision for an installed plugin on its Machine: the value it shows, the lifecycle Action a
+ * press runs and whether that Action exists. The plugin card's footer and the detail head both draw it.
+ */
+export function resolveInstalledPluginEnablementToggle(installed: InstalledPluginEntry): Readonly<{
+    value: boolean;
+    action: 'enable' | 'disable';
+    canToggle: boolean;
+}> {
+    const value = (installed.machineEnabled ?? installed.enabled) === true;
+    const capabilities = projectInstalledPluginLifecycleCapabilities(installed);
+    return { value, action: value ? 'disable' : 'enable', canToggle: value ? capabilities.canDisable : capabilities.canEnable };
 }
 
 export type DevelopmentPluginEntry = PluginDevelopmentStatusV1['plugins'][number] & Readonly<{
@@ -183,33 +215,33 @@ export type PluginMarketplaceActionRequest = Readonly<{
     pluginId: string;
     sourceId?: string;
     policy?: PluginUpdatePolicyV1;
+    scope?: 'account' | 'machine';
 }>;
 
 /**
  * Why the plugin surfaces fell back to cached, read-only truth.
  *
- * `disconnected` is the machine being unreachable. `projectionUnavailable` is a
+ * `noTarget` asks for a Machine without claiming an outage. `disconnected` is the
+ * selected machine being unreachable. `projectionUnavailable` is a
  * reachable machine whose contribution-registry projection failed or is not
  * served — a recoverable condition the user can retry, and one that must never
  * be reported as a disconnect. `accountRecovery` is Account-only truth with no
  * claim about a reachable machine or a retryable machine registry.
  */
-export type PluginReadOnlySnapshotReason = 'disconnected' | 'projectionUnavailable' | 'installationUnavailable' | 'refreshing' | 'accountRecovery';
+export type PluginReadOnlySnapshotReason = 'noTarget' | 'disconnected' | 'projectionUnavailable' | 'installationUnavailable' | 'refreshing' | 'accountRecovery';
 
 export type PluginReadOnlySnapshotNoticeState = Readonly<{
     reason: PluginReadOnlySnapshotReason;
 }>;
 
 export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
+    hasSelectedTarget: boolean;
     daemonOperationsAvailable: boolean;
     daemonTransportOnline: boolean;
     projectionPhase: DaemonMergedProjectionPhase;
     hasCapabilitySnapshot: boolean;
     installedPluginCount: number;
     developmentPluginCount: number;
-    hasCatalog: boolean;
-    hasMarketplaceSourceRegistry: boolean;
-    hasProjectionInputs: boolean;
     capabilityReadFailed?: boolean;
     /**
      * The selected machine reads online, but its live connection cannot be resolved yet (the
@@ -218,6 +250,7 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
      */
     targetResolving?: boolean;
 }>): PluginReadOnlySnapshotNoticeState | null {
+    if (!params.hasSelectedTarget) return { reason: 'noTarget' };
     if (params.targetResolving && !params.daemonTransportOnline) {
         return params.hasCapabilitySnapshot || params.installedPluginCount > 0 || params.developmentPluginCount > 0
             ? { reason: 'refreshing' }
@@ -242,45 +275,6 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
     };
 }
 
-export function isPluginMutationVisibleAfterRefresh(params: Readonly<{
-    method: 'install' | 'update' | 'rollback' | 'uninstall' | 'forgetTrust' | 'disable';
-    pluginId: string;
-    before: InstalledPluginEntry | null;
-    after: InstalledPluginEntry | null;
-    targetVersion: string | null;
-}>): boolean {
-    if (params.method === 'uninstall') {
-        return params.after === null;
-    }
-    if (params.method === 'disable') {
-        return params.after?.pluginId === params.pluginId && params.after.enabled === false;
-    }
-    if (params.method === 'forgetTrust') {
-        return params.after?.source.trustPolicy === 'untrusted' && params.after.enabled === false;
-    }
-    if (params.method === 'install') {
-        return params.before === null
-            && params.after?.pluginId === params.pluginId
-            && (params.targetVersion === null || params.after.version === params.targetVersion);
-    }
-    if (!params.before || !params.after || params.after.pluginId !== params.pluginId) {
-        return false;
-    }
-    if (params.method === 'update' && params.targetVersion !== null) {
-        return params.after.version === params.targetVersion
-            && params.after.version !== params.before.version;
-    }
-    // An update the user never reviewed a candidate for has no caller-known
-    // target: the canonical update owner reads the installed record, enforces its
-    // policy and selects the newest compatible version, which is not the version
-    // any catalog listing happens to advertise. The installed record advancing is
-    // therefore the only honest evidence the change landed.
-    return params.after.version !== params.before.version
-        || params.after.admittedIntegrity !== params.before.admittedIntegrity
-        || params.after.desiredGeneration !== params.before.desiredGeneration
-        || params.after.appliedGeneration !== params.before.appliedGeneration;
-}
-
 /**
  * UI-local decision projection over the protocol-owned serialized review.
  *
@@ -291,6 +285,7 @@ export function isPluginMutationVisibleAfterRefresh(params: Readonly<{
  * parsed review is a UI-local carrier.
  */
 export type PendingPluginChangeReview = Readonly<{
+    authority: MachineAuthorityPresentationV1;
     pendingChangeId: string;
     reason: 'firstInstall' | 'authorityExpansion';
     currentVersion: string | null;
@@ -308,7 +303,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function readNonEmptyString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
-    return trimmed.length > 0 && trimmed.length <= 32_768 ? trimmed : null;
+    return trimmed.length > 0 ? trimmed : null;
 }
 
 function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -358,6 +353,17 @@ export type PendingPluginChangeDecision =
     | Readonly<{ kind: 'projectTrust'; projectTrustReview: PendingPluginDevelopmentProjectTrustReview }>
     | Readonly<{ kind: 'installation'; installationReview: PendingPluginChangeReview }>;
 
+function projectPendingInstallationReview(change: Extract<PluginChangePendingReviewResult, { reviewKind: 'installation' }>): PendingPluginChangeReview {
+    return {
+        pendingChangeId: change.pendingChangeId,
+        reason: change.reason,
+        currentVersion: change.currentVersion,
+        authorityExpansion: change.authorityExpansion,
+        review: change.review,
+        authority: presentMachineAuthorityV1({ observation: change.review.daemonRights?.observation, freshness: 'stale' }),
+    };
+}
+
 export function readPendingPluginChangeDecision(change: unknown): PendingPluginChangeDecision | null {
     if (!isRecord(change)) return null;
     const parsed = PluginChangePendingReviewResultSchema.safeParse(change);
@@ -372,23 +378,9 @@ export function readPendingPluginChangeDecision(change: unknown): PendingPluginC
         }
         : {
             kind: 'installation',
-            installationReview: {
-                pendingChangeId: parsed.data.pendingChangeId,
-                reason: parsed.data.reason,
-                currentVersion: parsed.data.currentVersion,
-                authorityExpansion: parsed.data.authorityExpansion,
-                review: parsed.data.review,
-            },
+            installationReview: projectPendingInstallationReview(parsed.data),
         };
 }
-
-/** The daemon-issued id of whichever decision this change is currently at. */
-export function readPendingPluginChangeDecisionId(decision: PendingPluginChangeDecision): string {
-    return decision.kind === 'projectTrust'
-        ? decision.projectTrustReview.pendingChangeId
-        : decision.installationReview.pendingChangeId;
-}
-
 
 /**
  * One entry of the daemon's outstanding-decision enumeration.
@@ -410,10 +402,6 @@ export function readPendingPluginChangeListing(value: unknown): PendingPluginCha
             : null;
     }
     return readPendingPluginChangeDecision(value);
-}
-
-export function readPendingPluginChangeListingId(entry: PendingPluginChangeListing): string {
-    return entry.kind === 'applying' ? entry.pendingChangeId : readPendingPluginChangeDecisionId(entry);
 }
 
 /**
@@ -469,13 +457,7 @@ export function readPluginInstallationReviewChange(
     const parsed = PluginChangePendingReviewResultSchema.safeParse(change);
     if (!parsed.success || parsed.data.reviewKind !== 'installation') return null;
     if (expectedPluginId !== null && parsed.data.review.pluginId !== expectedPluginId) return null;
-    return {
-        pendingChangeId: parsed.data.pendingChangeId,
-        reason: parsed.data.reason,
-        currentVersion: parsed.data.currentVersion,
-        authorityExpansion: parsed.data.authorityExpansion,
-        review: parsed.data.review,
-    };
+    return projectPendingInstallationReview(parsed.data);
 }
 
 export function readPendingPluginChangeReview(
@@ -492,86 +474,73 @@ export function readPendingPluginChangeReview(
     return readPluginInstallationReviewChange(value.change, expectedPluginId);
 }
 
-/**
- * The registry selection a marketplace install or update owes before the
- * daemon will fetch anything, read from the change owner's typed result.
- */
-export function readPluginRegistryProfileRequirement(
-    value: unknown,
-    action: 'install' | 'update',
-    expectedPluginId: string,
-): MarketplaceRegistryProfileRequirementV1 | null {
-    if (
-        !isRecord(value)
-        || value.action !== action
-        || value.pluginId !== expectedPluginId
-    ) return null;
-    const parsed = MarketplaceRegistryProfileRequiredResultV1Schema.safeParse(value.change);
-    if (!parsed.success) return null;
-    const { kind: _kind, ...requirement } = parsed.data;
-    return requirement;
+/** Join a Git listing to the installed identity recorded by the selected Machine. */
+export function indexInstalledPluginIdsByCatalogEntry(installedById: ReadonlyMap<string, InstalledPluginEntry>) {
+    const installedByGitCatalogItem = new Map<string, string>();
+    for (const [pluginId, entry] of installedById) {
+        const distribution = entry.install?.trust?.distribution;
+        if (distribution?.kind === 'git' && distribution.catalog) {
+            installedByGitCatalogItem.set(JSON.stringify([distribution.catalog.sourceId, distribution.catalog.itemId]), pluginId);
+        }
+    }
+    return (entry: PluginMarketplaceCatalogEntry): string | null => entry.gitCatalogItemId
+        ? installedByGitCatalogItem.get(JSON.stringify([entry.sourceId, entry.gitCatalogItemId])) ?? null
+        : installedById.has(entry.id) ? entry.id : null;
 }
 
-export function readPluginChangeKind(
-    value: unknown,
-    action: PluginMarketplaceActionRequest['method'],
-    expectedPluginId: string,
-): string | null {
-    if (
-        !isRecord(value)
-        || value.action !== action
-        || value.pluginId !== expectedPluginId
-        || !isRecord(value.change)
-        || ('pluginId' in value.change && value.change.pluginId !== expectedPluginId)
-    ) return null;
-    return readNonEmptyString(value.change.kind);
-}
+export type PluginMutationResult = Readonly<{
+    kind: string | null;
+    failureReason: string | null;
+    managedResources: readonly ManagedResourceDependencyV1[] | null;
+    registryRequirement: MarketplaceRegistryProfileRequirementV1 | null;
+    disabledNoop: boolean;
+}>;
 
-/**
- * The daemon's safe, value-redacted reason for a refused change (plugin,
- * contribution and field identity), when the change owner supplied one.
- */
-export function readPluginChangeFailureReason(
+/** Interpret one native response once, retaining its exact requested Action and Plugin identity. */
+export function projectPluginMutationResult(
     value: unknown,
     action: PluginMarketplaceActionRequest['method'],
-    expectedPluginId: string,
-): string | null {
-    if (readPluginChangeKind(value, action, expectedPluginId) !== 'failed'
-        || !isRecord(value) || !isRecord(value.change)) return null;
-    return readNonEmptyString(value.change.message);
-}
-
-/** Projects the installed owner's Action result into the existing UI mutation reader. */
-export function projectPluginInstallActionResult(value: unknown, action: 'install' | 'update', pluginId: string) {
-    const change = isRecord(value) && isRecord(value.change)
-        ? value.change
-        : isRecord(value) && 'outcome' in value
-            ? value.outcome === 'applied'
-                ? { kind: 'committed' as const }
-                : { kind: 'failed' as const, code: 'plugin_install_failed' }
-            : null;
-    return { action, pluginId, change };
-}
-
-/** Only the daemon's exact, strict recovery census can become a removal acknowledgment. */
-export function readPluginManagedResourceRemovalReview(
-    value: unknown,
-    action: 'disable' | 'uninstall',
-    expectedPluginId: string,
-): readonly ManagedResourceDependencyV1[] | null {
-    if (readPluginChangeKind(value, action, expectedPluginId) !== 'managedResourcesReviewRequired'
-        || !isRecord(value) || !isRecord(value.change)
-        || value.change.pluginId !== expectedPluginId
-        || !hasOnlyKeys(value.change, ['kind', 'pluginId', 'resources'])) return null;
-    const parsed = z.array(ManagedResourceDependencyV1Schema).safeParse(value.change.resources);
-    return parsed.success ? parsed.data : null;
-}
-
-/** The canonical capability owner returns its current disabled entry when no change was needed. */
-export function isPluginDisableNoopResult(value: unknown, expectedPluginId: string): boolean {
-    return isRecord(value) && value.action === 'disable' && value.pluginId === expectedPluginId
-        && value.change === null && isRecord(value.entry)
-        && value.entry.pluginId === expectedPluginId && value.entry.enabled === false;
+    expectedPluginId: string | null,
+): PluginMutationResult {
+    const empty: PluginMutationResult = { kind: null, failureReason: null, managedResources: null,
+        registryRequirement: null, disabledNoop: false };
+    if (!isRecord(value)) return empty;
+    if ((action === 'enable' || action === 'disable') && value.scope === 'account') {
+        const intent = PluginAccountPluginIntentV1Schema.safeParse(value.intent);
+        return value.ok === true && value.kind === `plugins_${action}` && value.pluginId === expectedPluginId
+            && intent.success && intent.data.pluginId === expectedPluginId
+            && intent.data.enabled === (action === 'enable') && value.enabled === intent.data.enabled
+            ? { ...empty, kind: 'committed' }
+            : empty;
+    }
+    const nativeInstall = (action === 'install' || action === 'update') && value.kind === 'plugins_install';
+    if (!nativeInstall && (value.action !== action || value.pluginId !== expectedPluginId)) return empty;
+    if (action === 'disable' && value.change === null && isRecord(value.entry)
+        && value.entry.pluginId === expectedPluginId && value.entry.enabled === false) {
+        return { ...empty, disabledNoop: true };
+    }
+    const change = nativeInstall && !isRecord(value.change)
+        ? value.outcome === 'applied' ? { kind: 'committed' } : { kind: 'failed' }
+        : value.change;
+    const catalogGitInstall = nativeInstall && action === 'install' && expectedPluginId === null;
+    if (!isRecord(change) || !catalogGitInstall && 'pluginId' in change && change.pluginId !== expectedPluginId) return empty;
+    const kind = readNonEmptyString(change.kind);
+    let managedResources: PluginMutationResult['managedResources'] = null;
+    let registryRequirement: PluginMutationResult['registryRequirement'] = null;
+    if ((action === 'disable' || action === 'uninstall') && kind === 'managedResourcesReviewRequired'
+        && change.pluginId === expectedPluginId && hasOnlyKeys(change, ['kind', 'pluginId', 'resources'])) {
+        const parsed = z.array(ManagedResourceDependencyV1Schema).safeParse(change.resources);
+        if (parsed.success) managedResources = parsed.data;
+    }
+    if ((action === 'install' || action === 'update') && kind === 'registryProfileRequired') {
+        const parsed = MarketplaceRegistryProfileRequiredResultV1Schema.safeParse(change);
+        if (parsed.success) {
+            const { kind: _kind, ...requirement } = parsed.data;
+            registryRequirement = requirement;
+        }
+    }
+    return { kind, failureReason: kind === 'failed' ? readNonEmptyString(change.message) : null,
+        managedResources, registryRequirement, disabledNoop: false };
 }
 
 function readMarketplaceCapabilityData(
@@ -726,107 +695,76 @@ export function readPluginEditTargetResult(
         : null;
 }
 
-/**
- * What a listed pending change is asking for, in the user's own terms. The
- * locator and the package identity are the whole security payload of the two
- * decisions, so both are shown verbatim rather than summarised away.
- */
-export function formatPendingPluginChangeTitle(entry: PendingPluginChangeListing): string {
-    if (entry.kind === 'applying') return t('settingsPlugins.pendingChangeApplying');
-    return entry.kind === 'projectTrust'
-        ? t('settingsPlugins.developmentTrustProjectSourceTitle')
-        : t('settingsPlugins.marketplaceInstallReviewTitle', {
-            name: entry.installationReview.review.displayName,
-            version: entry.installationReview.review.version,
-        });
-}
-
-export function formatPendingPluginChangeSubtitle(entry: PendingPluginChangeDecision): string {
-    return entry.kind === 'projectTrust'
-        ? t('settingsPlugins.pendingChangeSourceRootSubtitle', {
-            path: entry.projectTrustReview.review.source.locator,
-        })
-        : t('settingsPlugins.pendingChangeInstallSubtitle', {
-            pluginId: entry.installationReview.review.pluginId,
-            source: entry.installationReview.review.source.locator,
-        });
-}
-
 export function formatCatalogEntryVersion(version: string | null): string | undefined {
     return version ?? undefined;
 }
 
 /** One listing's review state, as a reader names it. */
 export function catalogReviewStatusLabel(entry: PluginMarketplaceCatalogEntry): string {
+    if (entry.reviewStatus === null) return t('common.unknown');
     if (entry.warning === 'withdrawn') return t('settingsPlugins.discover.reviewStatus.withdrawn');
     if (entry.sourceKind === 'curated' && entry.reviewStatus === 'approved') return t('settingsPlugins.discover.reviewStatus.curated');
     return t('settingsPlugins.discover.reviewStatus.unreviewed');
 }
 
-/** A Browse shelf: the results of one provenance, which carries real trust meaning. */
-export type DiscoverShelf = Readonly<{
-    id: PluginMarketplaceCatalogEntry['sourceKind'];
+/** A compact Browse section shows one row of cards; "All" focuses the section and shows every card. */
+export const BROWSE_SECTION_PREVIEW_COUNT = 3;
+
+/**
+ * A Browse section (lab ideas-1118-platform scene 1 B): the results of one category, or, for results whose catalog
+ * names none, the results of one source. Source stays the toolbar filter and the first word of each card's facts.
+ */
+export type BrowseSection = Readonly<{
+    id: string;
+    title: string;
     entries: readonly PluginMarketplaceCatalogEntry[];
+    hiddenCount: number;
 }>;
 
-/**
- * Reviewed listings lead, the user's own sources follow, and unreviewed community packages come
- * last; inside a shelf the query's own order is kept, and a provenance with no results has no shelf.
- */
-const DISCOVER_SHELF_ORDER = ['curated', 'user', 'community-npm'] as const satisfies readonly DiscoverShelf['id'][];
-
-export function groupDiscoverEntriesByShelf(entries: readonly PluginMarketplaceCatalogEntry[]): readonly DiscoverShelf[] {
-    return DISCOVER_SHELF_ORDER
-        .map((id) => ({ id, entries: entries.filter((entry) => entry.sourceKind === id) }))
-        .filter((shelf) => shelf.entries.length > 0);
+/** A catalog category as people read it: the catalog's word, capitalised. Browse sections and listing facts share it. */
+export function browseCategoryTitle(category: string): string {
+    return category.charAt(0).toLocaleUpperCase() + category.slice(1);
 }
 
-/** A compact shelf shows one row of cards; "See all" focuses the shelf and shows every card. */
-export const BROWSE_SHELF_PREVIEW_COUNT = 3;
-
-export type BrowseShelfView = DiscoverShelf & Readonly<{ hiddenCount: number }>;
-
 /**
- * What Browse shows for the loaded results: the categories they carry (the chips, first-seen
- * order; none when the catalog has none), and the shelves narrowed to the chosen category — each
- * compact unless it is the focused one, which shows all of its cards alone.
+ * Browse's sections for the loaded results: one per category in first-seen order (a listing sits in its first
+ * category), then one per source for listings without a category. Each is compact unless it is the focused one,
+ * which shows all of its cards alone; inside a section the query's own order is kept.
  */
-export function projectBrowseShelves(
+export function projectBrowseSections(
     entries: readonly PluginMarketplaceCatalogEntry[],
-    params: Readonly<{ category: string | null; focusedShelfId: DiscoverShelf['id'] | null }>,
+    params: Readonly<{ focusedSectionId: string | null }>,
 ): Readonly<{
-    categories: readonly string[];
-    shelves: readonly BrowseShelfView[];
-    /** The chosen category if the results still carry it, else `null` (All). */
-    category: string | null;
-    /** The focused shelf if it still has results in `category`, else `null` (every shelf, compact). */
-    focusedShelfId: DiscoverShelf['id'] | null;
+    sections: readonly BrowseSection[];
+    /** The focused section if the results still carry it, else `null` (every section, compact). */
+    focusedSectionId: string | null;
 }> {
-    const categories: string[] = [];
+    const categories = new Map<string, { title: string; entries: PluginMarketplaceCatalogEntry[] }>();
+    const sources = new Map<string, { title: string; entries: PluginMarketplaceCatalogEntry[] }>();
     for (const entry of entries) {
-        for (const category of entry.categories) {
-            if (!categories.includes(category)) categories.push(category);
-        }
+        const category = entry.categories[0];
+        const [groups, id, title] = category !== undefined
+            ? [categories, `category:${category}`, browseCategoryTitle(category)]
+            : [sources, `source:${entry.sourceId}`, entry.sourceTitle];
+        const group = groups.get(id);
+        if (group) group.entries.push(entry);
+        else groups.set(id, { title, entries: [entry] });
     }
-    // A chip or a focus the current results cannot honour would render no cards at all, so both
-    // fall back to the whole result set rather than an empty grid.
-    const category = params.category !== null && categories.includes(params.category) ? params.category : null;
-    const matching = category === null ? entries : entries.filter((entry) => entry.categories.includes(category));
-    const grouped = groupDiscoverEntriesByShelf(matching);
-    const focusedShelfId = params.focusedShelfId !== null && grouped.some((shelf) => shelf.id === params.focusedShelfId)
-        ? params.focusedShelfId
+    const all = [...categories, ...sources].map(([id, group]) => ({ id, ...group }));
+    // A focus the current results cannot honour would render no cards, so it falls back to every section.
+    const focusedSectionId = params.focusedSectionId !== null && all.some((section) => section.id === params.focusedSectionId)
+        ? params.focusedSectionId
         : null;
-    const shelves = grouped
-        .filter((shelf) => focusedShelfId === null || shelf.id === focusedShelfId)
-        .map((shelf): BrowseShelfView => {
-            if (focusedShelfId !== null) return { ...shelf, hiddenCount: 0 };
-            return {
-                id: shelf.id,
-                entries: shelf.entries.slice(0, BROWSE_SHELF_PREVIEW_COUNT),
-                hiddenCount: Math.max(0, shelf.entries.length - BROWSE_SHELF_PREVIEW_COUNT),
-            };
-        });
-    return { categories, shelves, category, focusedShelfId };
+    const sections = all
+        .filter((section) => focusedSectionId === null || section.id === focusedSectionId)
+        .map((section): BrowseSection => focusedSectionId !== null
+            ? { ...section, hiddenCount: 0 }
+            : {
+                ...section,
+                entries: section.entries.slice(0, BROWSE_SECTION_PREVIEW_COUNT),
+                hiddenCount: Math.max(0, section.entries.length - BROWSE_SECTION_PREVIEW_COUNT),
+            });
+    return { sections, focusedSectionId };
 }
 
 /**
@@ -879,8 +817,8 @@ function resolveInstalledRowStatusId(entry: InstalledPluginEntry): PluginRowStat
 }
 
 /** A concise origin label. The exact locator stays on the plugin detail route. */
-function resolveInstalledSourceLabel(entry: InstalledPluginEntry): string {
-    switch (entry.source.kind) {
+export function pluginSourceKindLabel(kind: string): string {
+    switch (kind) {
         case 'bundled':
             return t('settingsPlugins.rowSource.bundled');
         case 'npm':
@@ -918,7 +856,7 @@ export function projectInstalledPluginPresentation(
                 : null;
     return Object.freeze({
         status: createPluginRowStatus(statusId),
-        sourceLabel: resolveInstalledSourceLabel(entry),
+        sourceLabel: pluginSourceKindLabel(entry.source.kind),
         attentionLabel,
     });
 }
@@ -958,6 +896,12 @@ export function partitionInstalledPlugins(entries: readonly InstalledPluginEntry
 
 export type InstalledPluginStatusFilter = 'all' | 'enabled' | 'disabled' | 'attention';
 
+/** The existing Installed status condition, shared by toolbar and scoped filter facts. */
+export function installedPluginFilterStatus(entry: InstalledPluginEntry): Exclude<InstalledPluginStatusFilter, 'all'> {
+    const statusId = resolveInstalledRowStatusId(entry);
+    return statusId === 'enabled' || statusId === 'disabled' ? statusId : 'attention';
+}
+
 /**
  * The Installed view's search and status filter over the machine's installed plugins. Status
  * follows the one the row shows (`projectInstalledPluginPresentation`): "attention" is every row
@@ -971,11 +915,7 @@ export function filterInstalledPlugins(
     if (!query && params.status === 'all') return entries;
     return entries.filter((entry) => {
         if (params.status !== 'all') {
-            const statusId = resolveInstalledRowStatusId(entry);
-            const matchesStatus = params.status === 'attention'
-                ? statusId !== 'enabled' && statusId !== 'disabled'
-                : statusId === params.status;
-            if (!matchesStatus) return false;
+            if (installedPluginFilterStatus(entry) !== params.status) return false;
         }
         if (!query) return true;
         return [entry.title, entry.description ?? '', entry.pluginId]
@@ -1060,4 +1000,26 @@ function readDevelopmentDiagnosticCopy(
     if (diagnostic?.code === 'plugin_manifest_missing') return t('settingsPlugins.developmentDiagnostic.manifestMissing');
     if (diagnostic?.code === 'plugin_dev_project_missing') return t('settingsPlugins.developmentDiagnostic.projectMissing');
     return diagnostic?.message ?? null;
+}
+
+export function describePluginContentOmissions(omissions: Partial<PluginContentNotImportedV1> | undefined): string[] {
+  if (!omissions) return [];
+  return [
+    ...(omissions.hooks ? [t('settingsPlugins.gitInstall.omittedHooks', { count: omissions.hooks })] : []),
+    ...(omissions.commands ? [t('settingsPlugins.gitInstall.omittedCommands', { count: omissions.commands })] : []),
+    ...(omissions.agents ? [t('settingsPlugins.gitInstall.omittedAgents', { count: omissions.agents })] : []),
+    ...(omissions.mcpServers ? [t('settingsPlugins.gitInstall.omittedMcp', { count: omissions.mcpServers })] : []),
+    ...(omissions.other ?? []),
+  ];
+}
+
+/** What a vendor package contains ("8 skills", "1 MCP server"), in the catalog's own counts; absent counts stay unknown. */
+export function describePluginContentCounts(counts: RegistryVendorPluginSummaryV1['contentCounts']): string[] {
+  if (!counts) return [];
+  return [
+    ...(counts.skills ? [t('settingsPlugins.surfaces.countSkills', { count: counts.skills })] : []),
+    ...(counts.commands ? [t('settingsPlugins.surfaces.countCommands', { count: counts.commands })] : []),
+    ...(counts.agents ? [t('settingsPlugins.surfaces.countAgents', { count: counts.agents })] : []),
+    ...(counts.mcpServers ? [t('settingsPlugins.surfaces.countMcpServers', { count: counts.mcpServers })] : []),
+  ];
 }

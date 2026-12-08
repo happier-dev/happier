@@ -1,8 +1,18 @@
+import type { LocalInferenceService } from './localInference.js';
+export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
+import type { DatabaseWorktreeTargetV1 } from '../database/index.js';
+import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
 /** @moduleRealm daemon */
+export type { DeploymentSourceMaterializationRequestV1, DeploymentSourceMaterializationV1, DeploymentSourceMaterializationPortV1, DeploymentTelemetryAssignmentV1, DeploymentTelemetryServiceV1 } from './deployments.js';
+import type { DeploymentSourceMaterializationPortV1, DeploymentTelemetryServiceV1 } from './deployments.js';
+export type { DeploymentDatabasesServiceV1 } from './deployments.js';
+import type { DeploymentDatabasesServiceV1 } from './deployments.js';
 import type { PluginOperationAvailability } from '../availability.js';
 import type { BackgroundServicesService } from '../backgroundServices.js';
 export type { BackgroundServiceDemandHandle, BackgroundServicesService } from '../backgroundServices.js';
 import type { ActionsService } from '../actions/service.js';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { CanvasEditDecisionInputV1, DocEditDecisionResultV1, PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
 import type { ComposerContentService } from './composerContent.js';
 import type { InteractionsService } from '../interactions.js';
@@ -15,8 +25,9 @@ import type {
     HttpService,
     FileSystemService,
 } from './io.js';
-import type { ExecService } from '../exec.js';
-import type { SecretsService } from '../secrets.js';
+import type { ExecService, DeploymentExecEnvPortV1 } from '../exec.js';
+import type { MachineConnectorSecretsService, SecretsService } from '../secrets.js';
+export type { SharedSecretAudience, SharedSecretSaveInput, SharedSecretSaveResult } from '../secrets.js';
 import type { StorageService } from '../storage.js';
 import type { ManagedServices } from '../managed-services/contract.js';
 import type { ProvidersService } from '../providers/projections.js';
@@ -28,8 +39,9 @@ import type {
 import type { SessionsService } from './sessions.js';
 import type { TargetedContributionsService } from './targetedContributions.js';
 import type { MachineProvisionersService } from './machineProvisioners.js';
+import type { HealthChecksService } from '../healthCheckKinds.js';
 
-export type { MachineProvisionersService, MachineProvisionerBootstrapCredentialLeaseV1 } from './machineProvisioners.js';
+export type { MachineProvisionersService, MachineProvisionerBootstrapCredentialLeaseV1, MachineProvisionerNativeCredentialHeadersResultV1 } from './machineProvisioners.js';
 
 export type {
     ApprovalQueueListItem,
@@ -133,6 +145,7 @@ export type {
 export type {
     SecretMutationResult as PluginSecretMutationResult,
     SecretStatus as PluginSecretStatus,
+    MachineConnectorSecretsService,
     SecretsService,
 } from '../secrets.js';
 export type {
@@ -177,6 +190,8 @@ export type {
     PluginEvents,
 } from '../events.js';
 export type {
+    DeploymentExecEnvAttachmentV1,
+    DeploymentExecEnvPortV1,
     HttpMethod,
     ManagedExecutableRef,
     PluginAgentCliReadinessRequest,
@@ -295,6 +310,7 @@ export type {
     SessionRuntimeAuthRefreshRequest,
     CurrentSessionHandle,
     SessionMediaPublishGeneratedRequest,
+    SessionMediaPublishToolResultRequest,
     SessionMediaService,
     SessionMediaSourceRoot,
     SessionMessagePart,
@@ -331,25 +347,87 @@ export type PluginServiceId =
     | 'storage'
     | 'settings'
     | 'secrets'
+    | 'machineConnectorSecrets'
+    | 'decideCanvasEditProposal'
     | 'events'
     | 'http'
+    | 'healthChecks'
     | 'fs'
     | 'exec'
     | 'providers'
     | 'managedServices'
     | 'machineProvisioners'
+    | 'deploymentSource'
+    | 'deploymentExecEnv'
+    | 'deploymentDatabases'
+    | 'deploymentTelemetry'
+    | 'databaseEngines'
+    | 'worktreeEnvironment'
+    | 'localInference'
     | 'sessions'
     | 'resources'
     | 'mcp'
     | 'notifications'
+    | 'reportAutomationReplyDelivered'
     | 'connectedAccounts'
     | 'actions'
     | 'targetedContributions'
     | 'interactions'
-    | 'composerContent';
+    | 'composerContent'
+    | 'growthPlacement';
+
+/** Private, requester-bound Project input on the executing daemon. Values must stay in-process. */
+export type WorktreeEnvironmentServiceV1 = Readonly<{
+    readDotenv(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
+        Readonly<{ path: string; variable: string }>): Promise<string | undefined>;
+    listDotenv(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'>):
+        Promise<Readonly<{
+            candidates: readonly Readonly<{ path: string; variable: string; value: string }>[];
+            /** Relative filenames read by the same preparation, including files with no matching binding. */
+            filesRead: readonly string[];
+        }> | undefined>;
+    /** Reads files inside one requester-admitted checkout. Unavailable files retain their input position. */
+    readFiles?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
+        Readonly<{ paths: readonly string[] }>): Promise<readonly (Uint8Array | undefined)[] | undefined>;
+    /** A private local filesystem path for the admitted existing file in this exact checkout. */
+    resolveExistingFile?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
+        Readonly<{ path: string }>): Promise<string | undefined>;
+    /** Admit the exact requester-owned checkout on this daemon for this invocation. */
+    admitCheckout?(input: Readonly<{ workspaceId: string; machineId: string; access: 'read' | 'write' }>): Promise<Readonly<{
+        /** Batch of checkout-relative files; missing files retain their input position. */
+        readFiles(paths: readonly string[]): Promise<readonly (Uint8Array | undefined)[]>;
+        /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
+        listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
+        /** Only available for write admission. Related hashes are checked at the same publication boundary. */
+        replaceFile?(input: Readonly<{ path: string; bytes: Uint8Array; expectedHash: string | null;
+            expectedOperandHashes?: Readonly<Record<string, string | null>> }>): Promise<
+            Readonly<{ success: true; hash: string }> | Readonly<{ success: false; errorCode: string; error: string }>>;
+    }> | undefined>;
+}>;
+
+/** Settles a committed proposal through the present person's keyholding Artifact host. */
+export type DecideCanvasEditProposalService = (
+    input: CanvasEditDecisionInputV1,
+    prepare: PrepareCanvasEditCandidateV1,
+) => Promise<DocEditDecisionResultV1 | ActionExecuteFailure>;
+
+/** Reports provider-confirmed final-result delivery using the handoff's opaque identity. */
+export type ReportAutomationReplyDeliveredService = (
+    input: Readonly<{ runId: string; handoffId: string }>,
+) => Promise<void>;
+
+/** Home-owned placement for the invocation's admitted requester Account. */
+export type GrowthPlacementService = Readonly<{
+    read(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<
+        Readonly<{ revision: number; placement: Readonly<{ kind: 'cloud' | 'machine' | 'moving' }> }> | null>;
+}>;
 
 export interface PluginServices {
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
+    /** Present only for a controller invocation with its captured connector sink. @realm cli */
+    readonly machineConnectorSecrets?: MachineConnectorSecretsService;
+    /** Bound only on Account Action invocation by the keyholding host. */
+    readonly decideCanvasEditProposal?: DecideCanvasEditProposalService;
     readonly logger: LoggerService;
     readonly backgroundServices: BackgroundServicesService;
     readonly storage: StorageService;
@@ -357,16 +435,28 @@ export interface PluginServices {
     readonly secrets: SecretsService;
     readonly events: EventsService;
     readonly http: HttpService;
+    readonly healthChecks: HealthChecksService;
     readonly fs: FileSystemService;
     readonly exec: ExecService;
     readonly providers: ProvidersService;
     readonly managedServices: ManagedServices;
     readonly machineProvisioners: MachineProvisionersService;
+    readonly deploymentSource: DeploymentSourceMaterializationPortV1;
+    readonly deploymentExecEnv: DeploymentExecEnvPortV1;
+    readonly databaseEngines?: DatabaseEnginesServiceV1;
+    readonly localInference?: LocalInferenceService;
+    readonly worktreeEnvironment?: WorktreeEnvironmentServiceV1;
+    readonly deploymentDatabases?: DeploymentDatabasesServiceV1;
+    readonly deploymentTelemetry: DeploymentTelemetryServiceV1;
     readonly sessions: SessionsService;
     readonly resources: ResourcesService;
     readonly mcp: McpService;
     readonly notifications: NotificationsService;
+    /** Present for daemon background work that can observe external delivery. */
+    readonly reportAutomationReplyDelivered?: ReportAutomationReplyDeliveredService;
     readonly connectedAccounts: ConnectedAccountsService;
+    /** Home-owned placement for the invocation's admitted requester Account. */
+    readonly growthPlacement?: GrowthPlacementService;
     readonly actions: ActionsService;
     readonly targetedContributions: TargetedContributionsService;
     readonly interactions: InteractionsService;

@@ -55,7 +55,7 @@ export async function applyTodoSocketUpdates(params: {
     requireCurrent();
     const context = await resolveTodoAccountStorageContext(
         params.credentials,
-        { encryption, request },
+        { encryption, request, usage: 'identity' },
     );
     requireCurrent();
 
@@ -78,7 +78,7 @@ export async function applyTodoSocketUpdates(params: {
         const key = change.key;
         let opened;
         try {
-            opened = await openUiAccountKvJsonRow({ credentials: params.credentials, row: change, context, request, requireCurrent });
+            opened = await openUiAccountKvJsonRow({ credentials: params.credentials, row: change, context, requireCurrent });
         } catch (error) { throw toTodoStoredContentUnavailableError(key, error); }
         updatedVersions[key] = opened.version;
         if (opened.tombstone) {
@@ -95,7 +95,7 @@ export async function applyTodoSocketUpdates(params: {
         if (content.kind === 'index') {
             newUndoneOrder = content.value.undoneOrder;
             newDoneOrder = content.value.completedOrder;
-        } else {
+        } else if (content.kind === 'item') {
             updatedTodos[content.todoId] = content.value;
         }
     }

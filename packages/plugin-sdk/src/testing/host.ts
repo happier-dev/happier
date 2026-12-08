@@ -1,6 +1,6 @@
 /** @moduleRealm daemon */
 import { arePluginMachineMaterializationRefsEqual, PluginMachineExecutionOriginV1Schema, PluginMachineMaterializationExecutionOriginV1Schema, PluginMachineExecutionRoutingV1Schema, getPluginMachineExecutionRouting, arePluginMachineExecutionRoutingsEqual, type PluginMachineExecutionRoutingV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { createPluginActionInvocation, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { createPluginActionInvocation, pluginActionDeclarationIsReadOnlyForInput, readPluginActionFailureAuthorPayload, type PluginActionInvocationHandlerInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { MessageActionAvailableSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginContributionPointProtocolV1Schema, rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
@@ -9,7 +9,7 @@ import type {
     PluginMachineMaterializationRefV1,
     RehydratedPluginContributionPointOperationV1,
 } from '@happier-dev/protocol';
-import { derivePluginDaemonContributionRegistrationRights, derivePluginContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { derivePluginContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { formatPluginManifestIngestionDiagnostics } from '@happier-dev/protocol/plugins/manifest/ingest';
 
 import type {
@@ -17,11 +17,16 @@ import type {
     PluginAccountActionHandler,
     AdmittedTargetedOperationExecutionHandle,
     ActionsService,
+    ActionExecutionOptions,
     ContributedActionExecutionWithOriginOptions,
     ContributedActionExecutionWithOriginResult,
 } from '../actions/service.js';
 import type { PluginCleanup } from '../activation.js';
-import { readPluginActionInputParser } from '../host/registration/actionInputParser.js';
+import { readPluginActionInputParser, readPluginActionResultParser, readPluginActionReadObserver } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
+import type { PluginActionReadInvalidation } from '../actions/contracts.js';
+import { DEFINE_PLUGIN_FAMILY_POLICY_V2 } from '../definePlugin.js';
+import type { Disposable } from '../lifecycle.js';
+import { createActionObservationScope } from './actionObservation.js';
 import { PluginError } from '../errors.js';
 import {
     parsePluginManifest,
@@ -39,12 +44,11 @@ import type {
 import { arePluginMachineExecutionOriginsEqual } from '../executionOrigin.js';
 import type { PresentationService } from '../interactions.js';
 import type { PluginCancellationOptions } from '../lifecycle.js';
-import {
-    createPluginActionHandlerNotStartedError,
-    createPluginRegistrationScope,
-    readPluginActionResultParser,
-    type PluginRuntimeRegistration,
-} from '../host/registration/index.js';
+import { createPluginAccountActionSettingsService } from '@happier-dev/cli-common/plugins/registration/accountActionSettings';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
+import { invalidAdmittedTargetedOperationHandle } from '@happier-dev/cli-common/plugins/registration';
+import { createPluginRegistrationScope } from '../registration/scope.js';
+import type { PluginRuntimeRegistration } from '../registration/valueByFamily.js';
 import type { PluginServiceId, PluginServices } from '../services/index.js';
 import type {
     TargetedContributionPointRef,
@@ -65,6 +69,7 @@ import type {
 
 type PluginActionCaller = Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
 type TestkitActionTargetInvocation = Readonly<{
+    requestId?: string;
     localId: PluginContributionLocalId;
     input: unknown;
     caller: PluginActionCaller;
@@ -100,6 +105,7 @@ type TestkitActionTarget = Readonly<{
 }>;
 
 type TestkitActionServiceSource = Readonly<{
+    requestId?: string;
     localId: PluginContributionLocalId;
     qualifiedId: string;
     surface: PluginInvocationSurface;
@@ -108,7 +114,9 @@ type TestkitActionServiceSource = Readonly<{
     signal: AbortSignal;
 }>;
 
-type TestkitRegisteredActionInvocation = Readonly<{
+type TestkitRegisteredActionInvocation = Readonly<Pick<PluginTestkitInvokeActionOptions,
+    'requesterAccount' | 'chosenMachine' | 'agentCaller' | 'authority'> & {
+    requestId?: string;
     localId: PluginContributionLocalId;
     input: unknown;
     surface: PluginInvocationSurface;
@@ -116,9 +124,16 @@ type TestkitRegisteredActionInvocation = Readonly<{
     caller?: PluginActionCaller;
     sessionId?: string;
     messageAction?: PluginTestkitInvokeActionOptions['messageAction'];
+    accountScope?: PluginTestkitInvokeActionOptions['accountScope'];
+    sessionTargetsV1?: PluginTestkitInvokeActionOptions['sessionTargetsV1'];
     services?: PluginTestServicesFixture;
     presentation?: PresentationService;
     contributedTarget?: true;
+    observation?: Readonly<{
+        invalidate: PluginActionReadInvalidation;
+        signal: AbortSignal;
+        subscribed(subscription: Disposable): void;
+    }>;
 }>;
 
 const actionTargetsByTestkit = new WeakMap<PluginTestkit, TestkitActionTarget>();
@@ -232,7 +247,16 @@ function createUnavailableService<K extends Exclude<keyof PluginServices, 'avail
     serviceId: K,
 ): PluginServices[K] {
     const unavailable = new Proxy(Object.freeze({}), {
-        get() {
+        get(_target, property) {
+            if (serviceId === 'machineProvisioners' && property === 'materializeNativeCredentialHeaders') {
+                return async () => ({ ok: false as const, code: 'native_credential_binding_unavailable' as const });
+            }
+            if (serviceId === 'actions' && property === 'observe') {
+                return async () => {
+                    throw unavailableBoundaryError('plugin_action_read_observation_unavailable',
+                        'Use the composed Action owner harness for dependency observation');
+                };
+            }
             throw unavailableBoundaryError(
                 'plugin_test_service_unavailable',
                 `Plugin test service '${serviceId}' is unavailable; pass an explicit services fixture`,
@@ -315,13 +339,6 @@ function createSyntheticPluginImmutableGenerationId(pluginId: string): string {
     return `plugin-testkit-generation-${pluginId}-${syntheticPluginGenerationSequence}`;
 }
 
-function invalidAdmittedTargetedOperationHandle(): PluginError {
-    return createPluginActionHandlerNotStartedError({
-        code: 'plugin_admitted_targeted_operation_handle_invalid',
-        message: 'Admitted targeted operation handle is invalid',
-    });
-}
-
 /**
  * The target's own operation parsers run around the contributor invocation,
  * exactly as the daemon Action executor runs them in production. A testkit
@@ -391,6 +408,11 @@ function createPluginServices(
     actionService?: ActionsService,
 ): PluginServices {
     return Object.freeze({
+        ...(fixture.machineConnectorSecrets ? { machineConnectorSecrets: fixture.machineConnectorSecrets } : {}),
+        ...(fixture.deploymentDatabases ? { deploymentDatabases: fixture.deploymentDatabases } : {}),
+        ...(fixture.localInference ? { localInference: fixture.localInference } : {}),
+        ...(fixture.worktreeEnvironment ? { worktreeEnvironment: fixture.worktreeEnvironment } : {}),
+        ...(fixture.growthPlacement ? { growthPlacement: fixture.growthPlacement } : {}),
         availability(serviceId: PluginServiceId) {
             return (serviceId === 'actions' && actionService !== undefined)
                 || fixtureHasService(fixture, serviceId)
@@ -406,11 +428,15 @@ function createPluginServices(
         secrets: fixtureService(fixture, 'secrets'),
         events: fixtureService(fixture, 'events'),
         http: fixtureService(fixture, 'http'),
+        healthChecks: fixtureService(fixture, 'healthChecks'),
         fs: fixtureService(fixture, 'fs'),
         exec: fixtureService(fixture, 'exec'),
         providers: fixtureService(fixture, 'providers'),
         managedServices: fixtureService(fixture, 'managedServices'),
         machineProvisioners: fixtureService(fixture, 'machineProvisioners'),
+        deploymentSource: fixtureService(fixture, 'deploymentSource'),
+        deploymentExecEnv: fixtureService(fixture, 'deploymentExecEnv'),
+        deploymentTelemetry: fixtureService(fixture, 'deploymentTelemetry'),
         sessions: fixtureService(fixture, 'sessions'),
         resources: fixtureService(fixture, 'resources'),
         mcp: fixtureService(fixture, 'mcp'),
@@ -424,8 +450,15 @@ function createPluginServices(
     });
 }
 
+function isPublicTestkitRegistrationFamily(
+    family: PluginRuntimeRegistration['family'],
+): family is keyof PluginTestkitRegistrationByFamily {
+    const policy = DEFINE_PLUGIN_FAMILY_POLICY_V2[family];
+    return !('hostPrivate' in policy && policy.hostPrivate);
+}
+
 function registrationValue<F extends keyof PluginTestkitRegistrationByFamily>(
-    registrations: readonly PluginRuntimeRegistration[],
+    registrations: readonly PluginRuntimeRegistration<'daemon' | 'account'>[],
     family: F,
     localId: PluginContributionLocalId,
 ): PluginTestkitRegistrationByFamily[F] | undefined {
@@ -454,20 +487,22 @@ export async function createPluginTestkit(
         TestkitFixtureProtocol,
         ReadonlyMap<string, RehydratedPluginContributionPointOperationV1>
     >();
-    const rights = derivePluginDaemonContributionRegistrationRights(
+    const rights = derivePluginContributionRegistrationRights(
         manifest.contributes as Readonly<Record<string, unknown>>,
     );
     const registrationScope = createPluginRegistrationScope({
         pluginId: manifest.id,
         target: { realm: 'daemon' },
-        rights,
+        rights: rights.filter(right => right.target.realm === 'daemon'),
     });
-    const accountTargets = [...new Map(manifest.contributes.actions.flatMap(action => action.execution.target === 'account'
-        ? [[JSON.stringify(action.execution.account), action.execution.account] as const] : [])).values()];
+    const accountTargets = [...new Map(rights.flatMap(right => right.target.realm === 'account'
+        ? [[JSON.stringify([right.target.artifactId, right.target.exportName]), {
+            artifactId: right.target.artifactId, exportName: right.target.exportName,
+        }] as const] : [])).values()];
     const accountRegistrationScopes = options.module.activateAccount ? accountTargets.map(account => ({
         account,
         scope: createPluginRegistrationScope({ pluginId: manifest.id, target: { realm: 'account', ...account },
-            rights: derivePluginContributionRegistrationRights(manifest.contributes as Readonly<Record<string, unknown>>)
+            rights: rights
                 .filter(right => right.target.realm === 'account'
                     && right.target.artifactId === account.artifactId && right.target.exportName === account.exportName) }),
     })) : [];
@@ -475,6 +510,7 @@ export async function createPluginTestkit(
         await Promise.all([registrationScope.dispose(), ...accountRegistrationScopes.map(({ scope }) => scope.dispose())]);
     }
     const invocationLifetime = new AbortController();
+    const actionObservations = createActionObservationScope();
     const defaultServicesFixture = options.services ?? {};
     const defaultPresentation = options.presentation ?? createUnavailablePresentation();
     const fixtureContributorTestkits = options.targetedContributionContributors ?? [];
@@ -488,7 +524,7 @@ export async function createPluginTestkit(
     const currentnessListeners = new Set<() => void>();
     let disposalPromise: Promise<void> | null = null;
     let pluginCleanup: PluginCleanup | null = null;
-    let registrations: readonly PluginRuntimeRegistration[] = Object.freeze([]);
+    let registrations: readonly PluginRuntimeRegistration<'daemon' | 'account'>[] = Object.freeze([]);
     const actionDefinitions = new Map(
         manifest.contributes.actions.map((definition) => [definition.id, definition] as const),
     );
@@ -593,6 +629,7 @@ export async function createPluginTestkit(
                 return [[registration.localId, createPluginActionInvocation({
                     pluginId: manifest.id,
                     localId: registration.localId,
+                    declaration: definition,
                     ...(definition.inputSchema === undefined ? {} : { inputSchema: definition.inputSchema }),
                     ...(inputParser === undefined ? {} : { inputParser }),
                     ...(definition.resultSchema === undefined ? {} : { resultSchema: definition.resultSchema }),
@@ -645,6 +682,8 @@ export async function createPluginTestkit(
         currentnessListeners.clear();
         disposalPromise = (async () => {
             const errors: unknown[] = [];
+            try { await actionObservations.dispose(); }
+            catch (error) { errors.push(error); }
             try {
                 await disposeRegistrationScopes();
             } catch (error) {
@@ -830,6 +869,7 @@ export async function createPluginTestkit(
                 pluginId: contributor.pluginId,
                 contributionId: declaration.id,
                 occurrenceId: contributor.occurrenceId,
+                sourceCustody: contributor.sourceCustody,
             }),
             role,
         });
@@ -1049,7 +1089,11 @@ export async function createPluginTestkit(
                     message: `Plugin contributed Action target '${action.pluginId}' is unavailable`,
                 });
             }
-            const result = await target.invokeFromPlugin({
+            // Like the host, the caller is admitted once before dispatch; a
+            // settled effect is reported as it happened.
+            throwIfContributedActionCallerInactive(source, signal, caller);
+            return await target.invokeFromPlugin({
+                ...(source.requestId === undefined ? {} : { requestId: source.requestId }),
                 localId: action.localId,
                 input,
                 caller,
@@ -1061,8 +1105,6 @@ export async function createPluginTestkit(
                     : { admittedTargetedOperation }),
                 signal,
             });
-            throwIfContributedActionCallerInactive(source, signal, caller);
-            return result;
         };
         const requireCurrentAdmittedTargetedOperationBinding = (
             operation: unknown,
@@ -1082,12 +1124,12 @@ export async function createPluginTestkit(
         const execute = async (
             actionOrRef: string | PluginContributionRef,
             input: unknown,
-            options?: PluginCancellationOptions,
+            options?: ActionExecutionOptions,
         ): Promise<unknown> => {
             const signal = composeActionSignal(source.signal, options?.signal);
             throwIfActionInvocationInactive(signal);
             if (typeof actionOrRef === 'string') {
-                return await fixtureActions.execute(actionOrRef as never, input as never, { signal });
+                return await fixtureActions.execute(actionOrRef as never, input as never, { ...options, signal });
             }
 
             const action = readPluginContributionRef(actionOrRef);
@@ -1200,7 +1242,13 @@ export async function createPluginTestkit(
                 return caller?.executionOrigin === undefined ? null : Object.freeze(getPluginMachineExecutionRouting(caller.executionOrigin));
             },
             execute,
+            async observe() {
+                throw new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'Use the composed Action owner harness for dependency observation' });
+            },
             executeAdmittedTargetedOperation,
+            async observeAdmittedTargetedOperation() {
+                throw new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'Use the composed Resource owner harness for dependency observation' });
+            },
             executeWithExecutionOrigin,
             executeAdmittedTargetedOperationWithExecutionOrigin,
         }) as ActionsService;
@@ -1246,10 +1294,23 @@ export async function createPluginTestkit(
         const messageAction = invocationOptions.messageAction === undefined
             ? undefined
             : Object.freeze(MessageActionAvailableSnapshotV1Schema.parse(invocationOptions.messageAction));
-        const result = await invocation.invoke(invocationOptions.input, {
-            ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
-            handler: async ({ input, qualifiedId, signal }) => {
+        const invokeHandler = async ({ input, qualifiedId, signal: invocationSignal }: PluginActionInvocationHandlerInput) => {
+                // Installation uses canonical invocation admission; the observer
+                // keeps a signal linked for its whole subscription lifetime.
+                const observation = invocationOptions.observation;
+                const signal = observation?.signal ?? invocationSignal;
+                async function executeOrObserve<TContext>(actionHandler: (input: JsonValue, context: TContext) => JsonValue | void | Promise<JsonValue | void>, context: TContext) {
+                    if (!observation) return await actionHandler(input, context);
+                    const observer = readPluginActionReadObserver(actionHandler);
+                    if (!definition || !pluginActionDeclarationIsReadOnlyForInput(definition, input) || !observer) {
+                        throw new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'This Action does not declare an observable read' });
+                    }
+                    const subscription = await observer(input, observation.invalidate, context);
+                    observation.subscribed(actionObservations.track(subscription, signal, observation.invalidate));
+                    return null;
+                }
                 const invocationServices = createInvocationServices(invocationOptions.services, {
+                    ...(invocationOptions.requestId === undefined ? {} : { requestId: invocationOptions.requestId }),
                     localId: invocationOptions.localId, qualifiedId, surface: invocationOptions.surface,
                     ...(invocationOptions.caller === undefined ? {} : { caller: invocationOptions.caller }),
                     ...(invocationOptions.sessionId === undefined ? {} : { sessionId: invocationOptions.sessionId }),
@@ -1260,6 +1321,7 @@ export async function createPluginTestkit(
                     contribution: Object.freeze({ id: invocationOptions.localId, qualifiedId }),
                     surface: invocationOptions.surface,
                     invokedAtMs: Date.now(),
+                    ...(invocationOptions.requestId === undefined ? {} : { requestId: invocationOptions.requestId }),
                     ...(invocationOptions.caller === undefined ? {} : { caller: invocationOptions.caller }),
                     signal,
                 };
@@ -1267,7 +1329,14 @@ export async function createPluginTestkit(
                     // The test host supplies only the portable public capability
                     // set. Machine services cannot accidentally make this test pass.
                     const accountHandler = handler as unknown as PluginAccountActionHandler;
-                    return await accountHandler(input, Object.freeze({ ...commonContext, services: Object.freeze({
+                    return await executeOrObserve(accountHandler, Object.freeze({ ...commonContext,
+                        ...(invocationOptions.accountScope ? { accountScope: invocationOptions.accountScope } : {}),
+                        ...(invocationOptions.sessionTargetsV1 ? { sessionTargetsV1: invocationOptions.sessionTargetsV1 } : {}),
+                        services: Object.freeze({
+                        http: invocationServices.http,
+                        secrets: invocationServices.secrets,
+                        connectedAccounts: invocationServices.connectedAccounts,
+                        machineProvisioners: invocationServices.machineProvisioners,
                         storage: Object.freeze({ get account() {
                             const account = invocationServices.storage.account;
                             if (!account) throw unavailableBoundaryError('plugin_test_service_unavailable', 'Account storage fixture is unavailable');
@@ -1275,14 +1344,21 @@ export async function createPluginTestkit(
                         } }),
                         actions: Object.freeze({
                             get execute() { return invocationServices.actions.execute.bind(invocationServices.actions); },
+                            get observe() { return invocationServices.actions.observe.bind(invocationServices.actions); },
                             get executeAdmittedTargetedOperation() { return invocationServices.actions.executeAdmittedTargetedOperation.bind(invocationServices.actions); },
+                            get observeAdmittedTargetedOperation() { return invocationServices.actions.observeAdmittedTargetedOperation.bind(invocationServices.actions); },
                         }),
                         targetedContributions: invocationServices.targetedContributions,
+                        settings: createPluginAccountActionSettingsService(invocationServices.settings),
                     }) }));
                 }
                 const context = Object.freeze({
                     ...commonContext,
                     invocationId: globalThis.crypto.randomUUID(),
+                    ...(invocationOptions.requesterAccount ? { requesterAccount: Object.freeze({ ...invocationOptions.requesterAccount }) } : {}),
+                    ...(invocationOptions.chosenMachine ? { chosenMachine: Object.freeze({ ...invocationOptions.chosenMachine }) } : {}),
+                    ...(invocationOptions.agentCaller === undefined ? {} : { agentCaller: invocationOptions.agentCaller }),
+                    ...(invocationOptions.authority ? { authority: invocationOptions.authority } : {}),
                     ...(invocationOptions.sessionId === undefined
                         ? {}
                         : { session: Object.freeze({ id: invocationOptions.sessionId }) }),
@@ -1290,9 +1366,16 @@ export async function createPluginTestkit(
                     services: invocationServices,
                     ui: invocationOptions.presentation ?? defaultPresentation,
                 });
-                return await handler(input, context);
-            },
+                return await executeOrObserve(handler, context);
+        };
+        const prepared = invocation.prepare(invocationOptions.input, {
+            ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
         });
+        const dispatch = { handler: invokeHandler, ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}) };
+        const result = prepared.kind === 'settled' ? prepared.result
+            : invocationOptions.observation
+                ? await prepared.observe(dispatch)
+                : await prepared.invoke(dispatch);
         if (result.status === 'executed') return result.value;
         // The canonical projection carries the target's own `retryable` signal
         // and published payload, so an author's test observes the same failure
@@ -1394,6 +1477,7 @@ export async function createPluginTestkit(
                 });
             }
             const value = await invokeRegisteredAction({
+                ...(targetInvocation.requestId === undefined ? {} : { requestId: targetInvocation.requestId }),
                 localId: targetInvocation.localId,
                 input: targetInvocation.input,
                 surface: 'plugin',
@@ -1401,33 +1485,17 @@ export async function createPluginTestkit(
                 caller: targetInvocation.caller,
                 contributedTarget: true,
             });
+            // Like the host, origin is decided at admission; the settled effect
+            // reports that admitted origin.
             if (!beforeExecutionOrigin) return Object.freeze({ value });
-            const afterExecutionOrigin = resolveCurrentPluginExecutionOrigin();
-            if (!afterExecutionOrigin) {
-                throw new PluginError({
-                    code: 'plugin_action_execution_origin_unavailable',
-                    message: 'Current target execution origin is unavailable',
-                });
-            }
-            if (!arePluginMachineExecutionOriginsEqual(beforeExecutionOrigin, afterExecutionOrigin)
-                || (targetInvocation.expectedExecutionOrigin !== undefined
-                    && !arePluginMachineExecutionOriginsEqual(
-                        targetInvocation.expectedExecutionOrigin,
-                        afterExecutionOrigin,
-                    ))) {
-                throw new PluginError({
-                    code: 'plugin_action_execution_origin_changed',
-                    message: 'Target execution origin changed while the contributed Action was running',
-                });
-            }
-            return Object.freeze({ value, executionOrigin: afterExecutionOrigin });
+            return Object.freeze({ value, executionOrigin: beforeExecutionOrigin });
         },
     } satisfies TestkitActionTarget);
 
     const testkit: PluginTestkit = Object.freeze({
         registrations(): readonly PluginTestkitRegistration[] {
-            return Object.freeze(registrations.map(({ family, localId }) => (
-                Object.freeze({ family, localId })
+            return Object.freeze(registrations.flatMap(({ family, localId }) => (
+                isPublicTestkitRegistrationFamily(family) ? [Object.freeze({ family, localId })] : []
             )));
         },
         registration<F extends keyof PluginTestkitRegistrationByFamily>(
@@ -1442,23 +1510,30 @@ export async function createPluginTestkit(
             invocationOptions: PluginTestkitInvokeActionOptions = {},
         ) {
             return await invokeRegisteredAction({
+                ...invocationOptions,
                 localId,
                 input: actionInput,
                 surface: invocationOptions.surface ?? 'cli',
-                ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
-                ...(invocationOptions.sessionId === undefined
-                    ? {}
-                    : { sessionId: invocationOptions.sessionId }),
-                ...(invocationOptions.messageAction === undefined
-                    ? {}
-                    : { messageAction: invocationOptions.messageAction }),
-                ...(invocationOptions.services === undefined
-                    ? {}
-                    : { services: invocationOptions.services }),
-                ...(invocationOptions.presentation === undefined
-                    ? {}
-                    : { presentation: invocationOptions.presentation }),
             });
+        },
+        async observeAction(
+            localId: PluginContributionLocalId,
+            input: JsonValue,
+            invalidate: PluginActionReadInvalidation,
+            invocationOptions: PluginTestkitInvokeActionOptions = {},
+        ): Promise<Disposable> {
+            let subscription: Disposable | undefined;
+            const signal = composeActionSignal(invocationLifetime.signal, invocationOptions.signal);
+            await invokeRegisteredAction({
+                ...invocationOptions,
+                localId,
+                input,
+                surface: invocationOptions.surface ?? 'cli',
+                signal,
+                observation: { invalidate, signal, subscribed(value) { subscription = value; } },
+            });
+            if (!subscription) throw new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'Action observation was not installed' });
+            return subscription;
         },
         readTargetedContributionFixture,
         issueAdmittedTargetedOperation,

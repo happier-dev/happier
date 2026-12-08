@@ -1,3 +1,4 @@
+import type { SessionBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
 
 
 export type WidgetAddTranslation = Readonly<{
@@ -25,12 +26,7 @@ export type WidgetAddTranslation = Readonly<{
     sessionDetails: string;
     prompts: Readonly<{ project: string; projects: string; session: string; workspace: string; checkout: string; machine: string }>;
     inputLabels: Readonly<Record<'session' | 'metric' | 'breakdown' | 'groupBy' | 'apiEquivalent' | 'agent' | 'model' | 'project' | 'workspace' | 'backendMode' | 'source' | 'machine', string>>;
-    nativeDescriptions: Readonly<{
-        session_summary: string;
-        agent_plan: string;
-        changes: string;
-        local_services: string;
-    }>;
+    nativeDescriptions: Readonly<Record<SessionBuiltinWidgetIdV1, string>>;
     noMatch: (params: Readonly<{ query: string }>) => string;
     pickTitle: string;
     pickHint: string;
@@ -75,6 +71,9 @@ export type WidgetAddTranslation = Readonly<{
     yoursFailed: string;
     invalidValue: string;
     invalidReason: string;
+    inheritedValue: (params: Readonly<{ value: string; source: string }>) => string;
+    severalValues: string;
+    groupChildInputsInvalid: (params: Readonly<{ widget: string }>) => string;
     inputsInvalid: string;
     inputsUnavailable: string;
     connectionNeeded: (params: Readonly<{ field: string }>) => string;
@@ -96,6 +95,8 @@ export type WidgetAddTranslation = Readonly<{
     saveFailed: string;
     homeTitle: string;
     homeHint: string;
+    /** The sentence Ask the agent drafts into a new Session from Home (open-ended, the person finishes it). */
+    homeAskDraft: string;
     addWidgets: string;
     addToHome: string;
     addToBoard: string;
@@ -133,7 +134,7 @@ export type WidgetAddTranslation = Readonly<{
     valueNotFound: (params: Readonly<{ value: string }>) => string;
     chooseAnother: (params: Readonly<{ field: string }>) => string;
     chooseField: (params: Readonly<{ field: string }>) => string;
-    widgetOptions: string;
+    widgetOptions: (params: Readonly<{ title: string }>) => string;
     moveTo: string;
 }>;
 
@@ -148,7 +149,7 @@ export const widgetAddTranslationsEnglish = { en: {
         added: 'Added',
         boardTitle: 'Add to the board',
         boardHint: 'Everyone here sees what you add',
-        companionTitle: 'Add to Companion',
+        companionTitle: 'Add to companion',
         companionHint: 'Only you see your Companion',
         searchWidgets: 'Search widgets',
         searchCompanion: 'Search glances and panes',
@@ -174,6 +175,10 @@ export const widgetAddTranslationsEnglish = { en: {
             agent_plan: 'Follow the agent’s plan for the session you choose.',
             changes: 'Review file changes in the session you choose.',
             local_services: 'Open local services running for the session you choose.',
+            environment: 'Where the session you choose runs, and what changed.',
+            running: 'What’s running now in the session you choose.',
+            usage: 'Context and usage for the session you choose.',
+            links: 'Pull requests and links for the session you choose.',
         },
         noMatch: ({ query }) => `No widgets match “${query}”`,
         pickTitle: 'Pick a widget to see it here',
@@ -216,6 +221,9 @@ export const widgetAddTranslationsEnglish = { en: {
         optionsFailed: 'Couldn’t load the choices',
         yoursFailed: 'Couldn’t load your widgets',
         invalidValue: 'not found',
+        inheritedValue: ({ value, source }) => `${value} (${source})`,
+        severalValues: "Several values",
+        groupChildInputsInvalid: ({ widget }) => `Check the inputs for ${widget} before saving the group.`,
         inputsInvalid: 'Review this widget’s inputs',
         inputsUnavailable: 'A selected input is unavailable',
         connectionNeeded: ({ field }) => `Connect your ${field}`,
@@ -233,10 +241,11 @@ export const widgetAddTranslationsEnglish = { en: {
         saveFailed: 'Couldn’t save. Try again.',
         homeTitle: 'Add to Home',
         homeHint: 'Only you see your Home · on every device',
+        homeAskDraft: 'Put something on my Home that shows ',
         addWidgets: 'Add widgets',
         addToHome: 'Add to Home',
         addToBoard: 'Add to the board',
-        addToCompanion: 'Add to Companion',
+        addToCompanion: 'Add to companion',
         editInputs: 'Edit inputs…',
         width: 'Width',
         size: 'Size',
@@ -283,6 +292,6 @@ export const widgetAddTranslationsEnglish = { en: {
         valueNotFound: ({ value }) => `${value} can’t be found`,
         chooseAnother: ({ field }) => `Choose another ${inSentence(field)}`,
         chooseField: ({ field }) => `Choose the ${inSentence(field)}`,
-        widgetOptions: 'Widget options',
+        widgetOptions: ({ title }) => `Options for ${title}`,
         moveTo: 'Move…',
     } } satisfies Pick<Readonly<Record<string, WidgetAddTranslation>>, "en">;

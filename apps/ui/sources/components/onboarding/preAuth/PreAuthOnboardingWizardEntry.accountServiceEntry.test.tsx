@@ -71,7 +71,6 @@ const wizardControllerMock = vi.hoisted(() => {
             stepId: 'welcome',
             currentStepIndex: 0,
             stepCount: 4,
-            contentTransitionDirection: 'replace',
             showBack: false,
             showSkip: undefined,
             navigationLocked: false,
@@ -146,12 +145,6 @@ vi.mock('@/hooks/server/useFeatureDecision', () => ({
     }),
 }));
 
-vi.mock('@/components/onboarding/tour/state/journeySession', () => ({
-    useOnboardingJourneySessionActive: () => false,
-}));
-vi.mock('@/components/onboarding/state/usePendingSetupIntent', () => ({
-    usePendingSetupIntent: () => null,
-}));
 vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({
     getPendingSetupIntent: () => null,
     clearPendingSetupIntent: () => {},
@@ -191,7 +184,6 @@ vi.mock('@/components/onboarding/surfaces/useOnboardingWizardController', () => 
 vi.mock('@/components/onboarding/unauthShell', () => ({
     UnauthenticatedSplitShell: (props: Record<string, unknown>) =>
         React.createElement('UnauthenticatedSplitShell', props, props.children as React.ReactNode),
-    useApplyBrandHeroSeen: () => vi.fn(),
 }));
 
 vi.mock('@/components/updates/UpdatesPopoverButton', () => ({
@@ -415,7 +407,7 @@ describe('PreAuthOnboardingWizardEntry — Account Service welcome sign-in', () 
         expect(getAccountServiceEndpointSnapshot()).not.toHaveProperty('serverIdentityId');
     });
 
-    it('does not open a late Account Service OAuth URL after the journey cancels', async () => {
+    it('does not open a late Account Service OAuth URL after the step cancels', async () => {
         let resolveOAuth!: (result: typeof accountDirectoryStartResult) => void;
         startOAuthMock.mockImplementation(() => new Promise<typeof accountDirectoryStartResult>((resolve) => {
             resolveOAuth = resolve;

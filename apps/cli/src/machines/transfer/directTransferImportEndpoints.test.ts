@@ -1,13 +1,15 @@
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createEncryptedTransferChunkEnvelope, createTransferManifestHash, startFiniteTransfer, TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
 import { createDirectPeerTransferApp } from './directPeerTransport';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
-import type { DirectTransferImportOpenRequest, DirectTransferImportSessionManager } from './directTransferImportSession';
+import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
+import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConfig';
+import type { DirectTransferImportOpenRequest } from './directTransferImportSession';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 
@@ -16,6 +18,74 @@ async function expectPathMissing(path: string): Promise<void> {
 }
 
 describe('direct transfer import endpoints', () => {
+  it('pins a finite upload on its first PUT and refuses a replay on another carrier', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-finite-upload-'));
+    const bytes = Buffer.alloc(TRANSFER_CHUNK_HARD_MAX_BYTES + 1, 23);
+    const actor = { homeId: 'home', accountId: 'requester' };
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const prepared = await lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
+        path: 'finite.bin', sizeBytes: bytes.length, sha256: createTransferManifestHash(bytes).slice('sha256:'.length), overwrite: false },
+        { rootPath: directory, requesterAccountId: actor.accountId }, undefined, true);
+      const { uploadId, chunkSizeBytes, recipientPublicKeyBase64 } = prepared;
+      const admission = { ...actor, grantId: uploadId };
+      let activeAdmission = admission;
+      const totalChunks = Math.ceil(bytes.length / chunkSizeBytes);
+      const sender = await startFiniteTransfer({ context: { ...admission, transferId: uploadId, direction: 'upload' },
+        manifest: { transferId: uploadId, sizeBytes: bytes.length, totalChunks, manifestHash: createTransferManifestHash(bytes) }, recipientPublicKeyBase64 });
+      const base = new URL(prepared.endpointCandidates[0]!.url).pathname;
+      const parts = await Promise.all(Array.from({ length: totalChunks }, (_, sequence) =>
+        sender.sealChunk(sequence, bytes.subarray(sequence * chunkSizeBytes, (sequence + 1) * chunkSizeBytes))));
+      const put = (sequence: number, envelope?: string) => lifecycle.requestPreparedTransfer({ t: 'prepared_machine_transfer_v1',
+        httpMethod: 'PUT', path: `${base}/chunks/${sequence}`,
+        body: { payloadBase64: parts[sequence]!, ...(envelope ? { encryptedDataKeyEnvelopeBase64: envelope } : {}) } }, activeAdmission);
+      expect((await put(0, `${sender.manifest.encryptedDataKeyEnvelopeBase64}A`)).status).toBe(400);
+      expect((await put(0, sender.manifest.encryptedDataKeyEnvelopeBase64)).status).toBe(200);
+      activeAdmission = { ...admission, grantId: 'different-grant' };
+      expect((await put(0, sender.manifest.encryptedDataKeyEnvelopeBase64)).status).toBe(400);
+      activeAdmission = admission;
+      expect((await put(0, sender.manifest.encryptedDataKeyEnvelopeBase64)).status).toBe(200);
+      for (let sequence = 1; sequence < totalChunks; sequence++) expect((await put(sequence)).status).toBe(200);
+      const finalize = { t: 'prepared_machine_transfer_v1', httpMethod: 'POST', path: `${base}/finalize` } as const;
+      expect((await lifecycle.requestPreparedTransfer(finalize, { ...admission, grantId: 'different-grant' })).status).toBe(400);
+      await expectPathMissing(join(directory, 'finite.bin'));
+      expect((await lifecycle.requestPreparedTransfer(finalize, admission)).status).toBe(200);
+      expect(await readFile(join(directory, 'finite.bin'))).toEqual(bytes);
+    } finally {
+      await lifecycle.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('authenticates the empty finite upload on its existing finalize request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-empty-finite-upload-'));
+    const admission = { homeId: 'home', accountId: 'requester', grantId: 'verified-carrier-grant' };
+    let activeAdmission = { ...admission, grantId: 'different-grant' };
+    const manager = createDirectTransferImportSessionManager({});
+    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null,
+      readTransferEnvelope: () => activeAdmission ? { format: 'finite_manifest_v1', admission: activeAdmission } : undefined,
+      importSessionManager: manager });
+    try {
+      const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
+        path: 'empty.bin', sizeBytes: 0, overwrite: false }, { rootPath: directory, requesterAccountId: admission.accountId }, undefined, true);
+      if (!prepared.success) throw new Error(prepared.error);
+      const { uploadId, recipientPublicKeyBase64 } = prepared.response;
+      const sender = await startFiniteTransfer({ context: { ...admission, transferId: uploadId, direction: 'upload' },
+        manifest: { transferId: uploadId, sizeBytes: 0, totalChunks: 1 }, recipientPublicKeyBase64 });
+      const url = `/machine-transfers/direct/imports/${uploadId}/finalize`;
+      const payload = { encryptedDataKeyEnvelopeBase64: sender.manifest.encryptedDataKeyEnvelopeBase64 };
+      expect((await app.inject({ method: 'POST', url })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(400);
+      await expectPathMissing(join(directory, 'empty.bin'));
+      activeAdmission = admission;
+      expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(200);
+      expect(await readFile(join(directory, 'empty.bin'))).toEqual(Buffer.alloc(0));
+    } finally {
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('responds to browser preflight requests for import routes with loopback-safe CORS headers', async () => {
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
@@ -68,95 +138,6 @@ describe('direct transfer import endpoints', () => {
       });
 
       expect(open.statusCode).toBe(401);
-    } finally {
-      await app.close();
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-  });
-
-  it('forwards a scoped bearer token into the import session manager when opening a session', async () => {
-    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-transfer-import-scoped-'));
-    const destinationPath = join(tempDir, 'payload.bin');
-
-    const importSessionManager = {
-      ...createDirectTransferImportSessionManager(),
-      issueImportOpenAuthorizationToken: () => ({
-        authorizationToken: 'scoped-import-open-token',
-        expiresAt: 1_000,
-      }),
-      openTrustedImportSession: async () => ({
-        success: true as const,
-        response: {
-          uploadId: 'trusted-upload-id',
-          destDisplayPath: 'payload.bin',
-          expectedSizeBytes: 4,
-          chunkSizeBytes: 8,
-          recipientPublicKeyBase64: 'recipient-public-key',
-          expiresAt: 1_000,
-        },
-      }),
-      openImportSession: async (input: DirectTransferImportOpenRequest & Readonly<{ authorizationToken?: string }>) => {
-        expect(input.authorizationToken).toBe('scoped-import-open-token');
-        return {
-          success: true as const,
-          response: {
-            uploadId: 'scoped-upload-id',
-            destDisplayPath: 'payload.bin',
-            expectedSizeBytes: 4,
-            chunkSizeBytes: 8,
-            recipientPublicKeyBase64: 'recipient-public-key',
-            expiresAt: 1_000,
-          },
-        };
-      },
-      writeImportTransferChunk: async () => ({ success: true as const }),
-      finalizeImportTransferSession: async () => ({
-        success: true as const,
-        finalized: {
-          success: true as const,
-          path: destinationPath,
-          sizeBytes: 4,
-        },
-        sha256: 'sha256:test',
-      }),
-      abortImportTransferSession: async () => {},
-      cleanupExpiredImportSessions: () => {},
-      getNextImportSessionExpiryAt: () => null,
-      countActiveImportSessions: () => 0,
-      close: async () => {},
-    } satisfies DirectTransferImportSessionManager;
-
-    const app = createDirectPeerTransferApp({
-      readPublishedTransfer: () => null,
-      importSessionManager,
-    });
-
-    try {
-      await app.ready();
-
-      const open = await app.inject({
-        method: 'POST',
-        url: '/machine-transfers/direct/imports/open',
-        headers: {
-          origin: 'https://app.happier.dev',
-          authorization: 'Bearer scoped-import-open-token',
-        },
-        payload: {
-          t: 'session_file_upload_v1',
-          workingDirectory: tempDir,
-          path: 'payload.bin',
-          sizeBytes: 4,
-          overwrite: true,
-        },
-      });
-
-      expect(open.statusCode).toBe(200);
-      expect(open.headers['access-control-allow-origin']).toBe('https://app.happier.dev');
-      expect(open.headers.vary).toContain('Origin');
-      expect(open.json()).toMatchObject({
-        uploadId: 'scoped-upload-id',
-        destDisplayPath: 'payload.bin',
-      });
     } finally {
       await app.close();
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
@@ -285,6 +266,7 @@ describe('direct transfer import endpoints', () => {
         method: 'POST',
         url: '/machine-transfers/direct/imports/open',
         headers: {
+          origin: 'https://app.happier.dev',
           authorization: `Bearer ${openAuthorization.authorizationToken}`,
         },
         payload: {
@@ -297,6 +279,8 @@ describe('direct transfer import endpoints', () => {
       });
 
       expect(open.statusCode).toBe(200);
+      expect(open.headers['access-control-allow-origin']).toBe('https://app.happier.dev');
+      expect(open.headers.vary).toContain('Origin');
       const opened = open.json() as {
         uploadId: string;
         recipientPublicKeyBase64: string;
@@ -368,6 +352,17 @@ describe('direct transfer import endpoints', () => {
 
     try {
       await app.ready();
+      const oversizedOpen = await app.inject({
+        method: 'POST',
+        url: '/machine-transfers/direct/imports/open',
+        headers: {
+          authorization: `Bearer ${openAuthorization.authorizationToken}`,
+          'content-type': 'application/json',
+        },
+        payload: JSON.stringify(request).padEnd(resolveDirectPeerTransferOpenBodyMaxBytes() + 1, ' '),
+      });
+      expect(oversizedOpen.statusCode).toBe(413);
+
       const open = await app.inject({
         method: 'POST',
         url: '/machine-transfers/direct/imports/open',
@@ -554,7 +549,7 @@ describe('direct transfer import endpoints', () => {
         success: true,
         finalized: {
           success: true,
-          path: expect.stringMatching(/^\.happier\/uploads\/messages\/message-4\/[0-9a-f]{8}-hello\.txt$/),
+          path: expect.stringMatching(/^\.happier\/uploads\/messages\/session-a\/message-4\/[0-9a-f]{8}-hello\.txt$/),
           sizeBytes: payload.length,
         },
       });
@@ -688,9 +683,9 @@ describe('direct transfer import endpoints', () => {
         url: `/machine-transfers/direct/imports/${opened.uploadId}/finalize`,
       });
       expect(finalize.statusCode).toBe(400);
-      expect(finalize.json()).toEqual({
+      expect(finalize.json()).toMatchObject({
         success: false,
-        error: 'Destination already exists',
+        errorCode: 'EEXIST',
         keepSession: true,
       });
 
@@ -707,124 +702,28 @@ describe('direct transfer import endpoints', () => {
     }
   });
 
-  it('maps keepSession finalize failures from the import session manager to a structured 400 response', async () => {
-    const abortImportTransferSession = vi.fn(async () => {});
-    const importSessionManager = {
-      ...createDirectTransferImportSessionManager(),
-      issueImportOpenAuthorizationToken: () => ({
-        authorizationToken: 'unused-token',
-        expiresAt: 1_000,
-      }),
-      openTrustedImportSession: async () => ({
-        success: true as const,
-        response: {
-          uploadId: 'unused-upload-id',
-          destDisplayPath: 'unused.txt',
-          expectedSizeBytes: 1,
-          chunkSizeBytes: 1,
-          recipientPublicKeyBase64: 'recipient-public-key',
-          expiresAt: 1_000,
-        },
-      }),
-      openImportSession: async () => ({
-        success: true as const,
-        response: {
-          uploadId: 'unused-upload-id',
-          destDisplayPath: 'unused.txt',
-          expectedSizeBytes: 1,
-          chunkSizeBytes: 1,
-          recipientPublicKeyBase64: 'recipient-public-key',
-          expiresAt: 1_000,
-        },
-      }),
-      writeImportTransferChunk: async () => ({ success: true as const }),
-      finalizeImportTransferSession: async () => ({
-        success: false as const,
-        error: 'Destination already exists',
-        keepSession: true,
-      }),
-      abortImportTransferSession,
-      cleanupExpiredImportSessions: () => {},
-      getNextImportSessionExpiryAt: () => null,
-      countActiveImportSessions: () => 0,
-      close: async () => {},
-    } satisfies DirectTransferImportSessionManager;
-
-    const app = createDirectPeerTransferApp({
-      readPublishedTransfer: () => null,
-      importSessionManager,
-    });
-
-    try {
-      await app.ready();
-
-      const finalize = await app.inject({
-        method: 'POST',
-        url: '/machine-transfers/direct/imports/upload-123/finalize',
-      });
-      expect(finalize.statusCode).toBe(400);
-      expect(finalize.json()).toEqual({
-        success: false,
-        error: 'Destination already exists',
-        keepSession: true,
-      });
-
-      const abort = await app.inject({
-        method: 'POST',
-        url: '/machine-transfers/direct/imports/upload-123/abort',
-      });
-      expect(abort.statusCode).toBe(200);
-      expect(abort.json()).toEqual({ success: true });
-      expect(abortImportTransferSession).toHaveBeenCalledWith({ uploadId: 'upload-123' });
-    } finally {
-      await app.close();
-    }
-  });
-
   it('maps finalize recovery failures to an exact application/json 500 response', async () => {
-    const importSessionManager = {
-      ...createDirectTransferImportSessionManager(),
-      issueImportOpenAuthorizationToken: () => ({
-        authorizationToken: 'unused-token',
-        expiresAt: 1_000,
-      }),
-      openTrustedImportSession: async () => ({
-        success: true as const,
-        response: {
-          uploadId: 'unused-upload-id',
-          destDisplayPath: 'unused.txt',
-          expectedSizeBytes: 1,
-          chunkSizeBytes: 1,
-          recipientPublicKeyBase64: 'recipient-public-key',
-          expiresAt: 1_000,
-        },
-      }),
-      openImportSession: async () => ({
-        success: true as const,
-        response: {
-          uploadId: 'unused-upload-id',
-          destDisplayPath: 'unused.txt',
-          expectedSizeBytes: 1,
-          chunkSizeBytes: 1,
-          recipientPublicKeyBase64: 'recipient-public-key',
-          expiresAt: 1_000,
-        },
-      }),
-      writeImportTransferChunk: async () => ({ success: true as const }),
-      finalizeImportTransferSession: async () => ({
-        success: false as const,
-        error: 'Destination recovery requires operator action',
-        errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED' as const,
-        keepSession: true as const,
-        expiresAt: 9_000,
-      }),
-      abortImportTransferSession: async () => {},
-      cleanupExpiredImportSessions: () => {},
-      getNextImportSessionExpiryAt: () => null,
-      countActiveImportSessions: () => 1,
-      close: async () => {},
-    };
-
+    const tempDir = await mkdtemp(join(tmpdir(), 'happier-direct-transfer-import-recovery-'));
+    const destinationPath = join(tempDir, 'payload.bin');
+    const payload = Buffer.from('retained-recovery-payload');
+    let stagedPath = '';
+    const importSessionManager = createDirectTransferImportSessionManager({
+      ttlMs: 10_000,
+      // Fail only OS cleanup; the real finalize, session and HTTP owners classify recovery.
+      finalizeFileOperations: ({ tempPath, destPath }) => {
+        stagedPath = tempPath;
+        return {
+          copyFile,
+          rename,
+          rm: async (path, options) => {
+            if (path === tempPath || path === destPath) {
+              throw Object.assign(new Error('simulated filesystem cleanup failure'), { code: 'EPERM' });
+            }
+            await rm(path, options);
+          },
+        };
+      },
+    });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
       importSessionManager,
@@ -832,25 +731,58 @@ describe('direct transfer import endpoints', () => {
 
     try {
       await app.ready();
+      const request = {
+        t: 'session_file_upload_v1' as const,
+        workingDirectory: tempDir,
+        path: destinationPath,
+        sizeBytes: payload.length,
+        overwrite: false,
+      };
+      const authorization = importSessionManager.issueImportOpenAuthorizationToken(request);
+      const open = await app.inject({
+        method: 'POST',
+        url: '/machine-transfers/direct/imports/open',
+        headers: { authorization: `Bearer ${authorization.authorizationToken}` },
+        payload: request,
+      });
+      expect(open.statusCode).toBe(200);
+      const opened = open.json() as { uploadId: string; recipientPublicKeyBase64: string };
+      const chunk = await app.inject({
+        method: 'PUT',
+        url: `/machine-transfers/direct/imports/${opened.uploadId}/chunks/0`,
+        payload: createEncryptedTransferChunkEnvelope({
+          transferId: opened.uploadId,
+          sequence: 0,
+          payload,
+          recipientPublicKeyBase64: opened.recipientPublicKeyBase64,
+        }),
+      });
+      expect(chunk.statusCode).toBe(200);
 
       const finalize = await app.inject({
         method: 'POST',
-        url: '/machine-transfers/direct/imports/upload-recovery/finalize',
+        url: `/machine-transfers/direct/imports/${opened.uploadId}/finalize`,
       });
       expect(finalize.statusCode).toBe(500);
       expect(finalize.headers['content-type']).toMatch(/^application\/json\b/);
-      expect(finalize.headers['x-happier-transfer-session-expires-at']).toBe('9000');
+      const expiresAt = importSessionManager.getNextImportSessionExpiryAt();
+      expect(expiresAt).toEqual(expect.any(Number));
+      expect(finalize.headers['x-happier-transfer-session-expires-at']).toBe(String(expiresAt));
       expect(finalize.headers['access-control-expose-headers']).toContain(
         'x-happier-transfer-session-expires-at',
       );
       expect(finalize.json()).toEqual({
         success: false,
-        error: 'Destination recovery requires operator action',
+        error: expect.any(String),
         errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED',
         keepSession: true,
       });
+      expect(importSessionManager.countActiveImportSessions()).toBe(1);
+      await expect(readFile(stagedPath)).resolves.toEqual(payload);
+      await expect(readFile(destinationPath)).resolves.toEqual(payload);
     } finally {
       await app.close();
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });

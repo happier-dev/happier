@@ -1,1 +1,67 @@
-export const DEFAULT_HAPPIER_CLOUD_SERVER_URL = 'https://api.happier.dev' as const;
+import { BuildDefaultProfileSchema, type BuildDefaultProfile } from '@happier-dev/protocol/organizationPolicy/buildDefaultProfile';
+export { BuildDefaultProfileFields, BuildDefaultProfileSchema, type BuildDefaultProfile } from '@happier-dev/protocol/organizationPolicy/buildDefaultProfile';
+import { BAKED_BUILD_DEFAULT_PROFILE_JSON } from './bakedBuildDefaultProfile.js';
+
+export class BuildDefaultProfileError extends Error {
+  readonly name = 'BuildDefaultProfileError';
+  constructor(readonly path: string, readonly code: string) {
+    super(`Invalid build default profile at ${path}: ${code}`);
+  }
+}
+
+/**
+ * The distributor's profile from the environment. A browser realm without Node's `process` (the hosted
+ * HTML guest bootstrap bundles this module) has none and reads only the baked profile; the literal
+ * `process.env.EXPO_PUBLIC_*` read stays for Expo's inlining.
+ */
+function readBuildDefaultProfileEnv(): string | undefined {
+  if (typeof process === 'undefined') return undefined;
+  return process.env.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON ?? process.env.HAPPIER_BUILD_DEFAULT_PROFILE_JSON;
+}
+
+const ALPHA_API_URL = 'https://api-alpha.happier.dev';
+
+export function resolveBuildDefaultProfile(
+  raw?: string,
+  releaseChannel = typeof process === 'undefined' ? undefined : process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL,
+): BuildDefaultProfile {
+  if (raw === undefined && releaseChannel === 'alpha') {
+    return {
+      accountService: { url: ALPHA_API_URL },
+      home: { url: ALPHA_API_URL, webappUrl: 'https://alpha.happier.dev' },
+      personalHome: { value: 'offer' },
+    };
+  }
+  const profileJson = raw ?? readBuildDefaultProfileEnv() ?? BAKED_BUILD_DEFAULT_PROFILE_JSON;
+  if (!profileJson?.trim()) return {};
+  let value: unknown;
+  try { value = JSON.parse(profileJson); }
+  catch { throw new BuildDefaultProfileError('$', 'invalid_json'); }
+  const parsed = BuildDefaultProfileSchema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new BuildDefaultProfileError(issue.path.join('.') || '$', issue.code);
+  }
+  return parsed.data;
+}
+
+export const HAPPIER_CLOUD_ORIGIN = 'https://api.happier.dev';
+
+/** Hosted identity classification is independent of a distributor's selected defaults. */
+export function isHappierCloudServerUrl(serverUrl: string): boolean {
+  return serverUrl.trim().replace(/\/+$/u, '') === HAPPIER_CLOUD_ORIGIN;
+}
+
+/** Retained export for Cloud-specific consumers; custom and unconfigured builds have none. */
+export const DEFAULT_HAPPIER_CLOUD_SERVER_URL = isHappierCloudServerUrl(resolveBuildDefaultProfile().home?.url ?? '')
+  ? HAPPIER_CLOUD_ORIGIN : '';
+
+/** One owner for the configured Home's separate web client, otherwise the Home's own origin. */
+export function resolveDefaultWebappUrl(serverUrl: string, profile?: BuildDefaultProfile): string {
+  const normalized = serverUrl.trim().replace(/\/+$/u, '');
+  if (!normalized) return '';
+  const home = (profile ?? resolveBuildDefaultProfile()).home;
+  if (home?.url === normalized && home.webappUrl) return home.webappUrl;
+  try { return new URL(normalized).origin; }
+  catch { return normalized; }
+}

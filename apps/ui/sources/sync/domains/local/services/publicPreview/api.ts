@@ -8,9 +8,10 @@ import type {
     DaemonLocalServicePublicPreviewStatusRequestV1,
     LocalServicePublicExposureV1,
     LocalServicePublicPreviewSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/local/services/public/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { LocalServicePreviewServiceTargetV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
 
 export type LocalServicePublicPreviewFailureReason =
     | 'unavailable'
@@ -18,9 +19,15 @@ export type LocalServicePublicPreviewFailureReason =
     | 'request_failed'
     | 'invalid_response';
 
+type LocalServicePublicPreviewFailureResult = LocalServiceRpcFailureMetadata & Readonly<{
+    ok: false;
+    reason: LocalServicePublicPreviewFailureReason;
+}>;
+
 export type LocalServicePublicPreviewStatusClientInput = Readonly<{
     request: DaemonLocalServicePublicPreviewStatusRequestV1;
     serverId?: string | null;
+    accountId?: string | null;
     signal?: AbortSignal;
 }>;
 
@@ -44,19 +51,19 @@ export type LocalServicePublicPreviewCopyUrlClientInput = Readonly<{
 
 export type LocalServicePublicPreviewStatusClientResult =
     | Readonly<{ ok: true; snapshot: LocalServicePublicPreviewSnapshotV1 }>
-    | Readonly<{ ok: false; reason: LocalServicePublicPreviewFailureReason }>;
+    | LocalServicePublicPreviewFailureResult;
 
 export type LocalServicePublicPreviewCreateClientResult =
     | Readonly<{ ok: true; response: DaemonLocalServicePublicPreviewCreateResponseV1 }>
-    | Readonly<{ ok: false; reason: LocalServicePublicPreviewFailureReason }>;
+    | LocalServicePublicPreviewFailureResult;
 
 export type LocalServicePublicPreviewRevokeClientResult =
     | Readonly<{ ok: true; response: DaemonLocalServicePublicPreviewRevokeResponseV1 }>
-    | Readonly<{ ok: false; reason: LocalServicePublicPreviewFailureReason }>;
+    | LocalServicePublicPreviewFailureResult;
 
 export type LocalServicePublicPreviewCopyUrlClientResult =
     | Readonly<{ ok: true; response: DaemonLocalServicePublicPreviewCopyUrlResponseV1 }>
-    | Readonly<{ ok: false; reason: LocalServicePublicPreviewFailureReason }>;
+    | LocalServicePublicPreviewFailureResult;
 
 function exposureMatchesRequest(
     exposure: LocalServicePublicExposureV1,
@@ -103,6 +110,7 @@ export function isPublicPreviewCreateResponseForRequest(
     request: DaemonLocalServicePublicPreviewCreateRequestV1,
 ): boolean {
     return exposureMatchesRequest(response.exposure, request)
+        && response.exposure.temporaryRoute?.provider === request.temporaryProvider
         && (!response.snapshot || snapshotMatchesRequest(response.snapshot, request));
 }
 

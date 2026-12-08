@@ -90,6 +90,27 @@ or daemon opens it locally at the point of use.
 If you would rather not store a provider key as account data at all, put it in a
 machine environment variable on the execution machine instead.
 
+## Signed-in devices
+
+In the 0.3 development app, open **Settings → Account** and find **Devices**.
+Your current device appears first. **Last seen** shows when a device last
+connected. From the CLI, run `happier auth devices list` to identify a sign-in,
+then run `happier auth devices sign-out <sign-in-id>` to revoke it.
+
+In 0.3, **Signed in before this update** lets you sign out older devices
+together while keeping this device signed in. The group can appear even if
+all older devices have already signed out. If this device also signed in before
+the update, sign in again first. The group disappears after you confirm the
+group sign-out or choose **Sign out everywhere**.
+
+Use **Log out** in the app or `happier auth logout` to sign out your current
+device. If your Home is unreachable, local logout still completes and you are
+told that Home sign-out could not be confirmed. Another signed-in device can
+revoke that sign-in.
+
+Signing out a device also stops Sessions, Workflows and wakes it started on
+other people's Machines the next time they contact Home.
+
 ## API tokens and Action API traffic
 
 In the current Developer Preview source, API Tokens are server-side credentials:
@@ -124,13 +145,12 @@ permission modes and browser websites. Your backend can issue an expiring child
 credential for a browser, with access no wider than its parent. Revoking or
 changing the parent's grant revokes its children and disconnects their sockets.
 
-CLI and daemon credentials can approve and change Account controls by default.
-The Account policy and `HAPPIER_CLI_PRESENT_USER=disallowed` machine override
-can restrict that authority, with the most restrictive choice winning. This
-guarantees that supported automation paths cannot raise their own authority;
-it does not isolate processes running as the same OS user. Such a process can
-read local credentials, and, when approvals are allowed, can approve through
-the CLI or daemon control route.
+A CLI login is the person's own tool: it can approve and change Account
+controls like the signed-in app. Agent, MCP and plugin calls made through the
+CLI or daemon keep automation authority and follow your approval settings, so
+supported automation paths cannot raise their own authority. This does not
+isolate processes running as the same OS user: such a process can read local
+credentials and approve through the CLI or daemon control route.
 
 The Developer Preview Action API is a separate transport boundary. A configured
 server can read a request and response when it mediates that traffic, even when

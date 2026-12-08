@@ -1,4 +1,4 @@
-import type { SessionAudienceSelectionV1, SessionListQueryV1 } from '@happier-dev/protocol';
+import { SessionListMembershipFilterV1Schema, type SessionAudienceSelectionV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 
 function audienceIdentity(audience: SessionAudienceSelectionV1): readonly string[] {
     if (audience.kind === 'outside_teams') return ['outside_teams'];
@@ -32,10 +32,21 @@ export function buildSessionListQueryKey(serverIdRaw: string, query: SessionList
         query.includeInactive,
         query.scope,
         query.attention,
-        sortedIdentities(query.audiences.map(audienceIdentity)),
-        [...query.tagIds].sort(),
+        { include: sortedIdentities(query.audiences.include.map(audienceIdentity)), exclude: sortedIdentities(query.audiences.exclude.map(audienceIdentity)) },
+        { include: [...query.tagIds.include].sort(), exclude: [...query.tagIds.exclude].sort() },
         query.includeAttention === true,
+        ...(query.accountFollowCandidates ? [{ accountFollowCandidates: true }] : []),
         ...(query.coordinator === undefined ? [] : [{ coordinator: query.coordinator }]),
         ...(query.underSessionId === undefined ? [] : [query.underSessionId]),
+        ...(query.folderIds?.length ? [{ folderIds: [...new Set(query.folderIds)].sort() }] : []),
+        ...(query.projectKeys && (query.projectKeys.include.length || query.projectKeys.exclude.length || query.projectKeys.none) ? [{ projectKeys: {
+            include: [...new Set(query.projectKeys.include)].sort(), exclude: [...new Set(query.projectKeys.exclude)].sort(),
+            ...(query.projectKeys.none ? { none: true } : {}),
+        } }] : []),
+        ...(query.membership ? [{ membership: {
+            mode: query.membership.mode,
+            tagIds: [...new Set(query.membership.tagIds)].sort(),
+            ...(query.membership.filter ? { filter: SessionListMembershipFilterV1Schema.parse(query.membership.filter) } : {}),
+        } }] : []),
     ]);
 }

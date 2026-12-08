@@ -1,0 +1,568 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import 'fake-indexeddb/auto';
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createDeploymentReadControllerV1,
+  type DeploymentReadTransportV1,
+} from '@happier-dev/deployments';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import {
+  createDeploymentEnvironmentHeaderV1,
+  createDeploymentReceiptHeaderV1,
+} from '@happier-dev/deployment-protocol/testing/v1';
+import {
+  MachineServiceRowV1Schema,
+  MachineServicesListResultV1Schema,
+} from '@happier-dev/protocol';
+import {
+  ExternalActionExecutionAuthorizationRequestV1Schema,
+  ExternalActionRequestEnvelopeV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+
+import { act, standardCleanup } from '@/dev/testkit';
+import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
+import {
+  createMachineReadBatchResponseFixture,
+  createPlainMachineRowFixture,
+} from '@/dev/testkit/fixtures/machineFixtures';
+import {
+  createHomeGovernanceHarness,
+  installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
+  type HomeDomainAnswer,
+} from '@/dev/testkit/harness/homeGovernanceHarness';
+import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('@/utils/web/reactDomCjs', async () =>
+  (
+    await import('@/dev/testkit/mocks/reactDomCjs')
+  ).createReactDomCjsRendererMock(),
+);
+vi.mock('@/utils/web/radixCjs', async () =>
+  (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock(),
+);
+const routerMock = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock(),
+);
+vi.mock('expo-router', () => routerMock.module);
+vi.mock(
+  '@/modal',
+  async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+      renderCustomModals: true,
+    }).module,
+);
+
+// The Machine RPC transport is a system boundary: an Action placed on the Machine reaches its daemon through it.
+const machineTransport = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
+  (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(machineTransport.rpc));
+
+// Only the Home HTTP and Machine RPC boundaries are substituted: the Environment page, the Machine services Resource, the Action
+// front door and the shared Run a command sheet run for real (L-A-1107, P1 §3 service row ⋯).
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { DeploymentEnvironmentDetail } =
+  await import('./DeploymentEnvironmentDetail');
+const { createDeploymentActions } = await import('./deploymentActions');
+
+const accountId = 'account-owner';
+const serverIdentityId = 'srv_environment_service_rows';
+const machineId = 'machine-a';
+let serverId: string;
+type Envelope = ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
+type Request = Parameters<NonNullable<HomeDomainAnswer['select']>>[1];
+
+function answerAction(
+  actionId: string,
+  read: (envelope: Envelope, request: Request) => unknown | Promise<unknown>,
+) {
+  const path = `/v1/actions/${actionId}`;
+  homes.answer(serverId, `${path}/execution-authorization`, {
+    select: (body) => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(
+        (body as { envelope: unknown }).envelope,
+      );
+      return {
+        body: {
+          v: 1,
+          token: 'service-rows-admission',
+          binding: {
+            serverIdentityId,
+            accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            actionId,
+            requestId: envelope.requestId,
+            target: { kind: 'machine', machineId },
+            machineId,
+            installationId: 'installation-a',
+            custodianAccountId: accountId,
+            accountEncryptionMode: 'plain',
+            requestEnvelopeDigest:
+              computeExternalActionRequestEnvelopeDigestV1(envelope),
+          },
+        },
+      };
+    },
+  });
+  homes.answer(serverId, path, {
+    select: async (body, request) => {
+      const authorized =
+        ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(
+        authorized.success ? authorized.data.envelope : body,
+      );
+      return {
+        body: {
+          v: 1,
+          actionId,
+          requestId: envelope.requestId,
+          execution: { ok: true, result: await read(envelope, request) },
+        },
+      };
+    },
+  });
+}
+
+/** The daemon's Resource wire for one services snapshot; the production Resource store owns demand. */
+type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
+type RowMenu = Readonly<{ secondaryActions: readonly Readonly<{ id: string }>[]; onSecondaryAction: (id: string) => void }>;
+/** A service row's one ⋯ menu: the list row's own, its operations beside Select (DESIGN-ACCEPT-OWNED-1202 §1 e). */
+function serviceRowMenu(screen: RenderedScreen, service: string): RowMenu | null {
+  const node = screen.findAll((candidate) => candidate.props.testID === `project-deployments.environment.services.${service}`
+    && Array.isArray(candidate.props.secondaryActions))[0];
+  return node ? node.props as RowMenu : null;
+}
+async function pressServiceRowAction(screen: RenderedScreen, service: string, id: string) {
+  await waitForHomeGovernance(() => expect(serviceRowMenu(screen, service)?.secondaryActions.map(action => action.id)).toContain(id));
+  await act(async () => serviceRowMenu(screen, service)!.onSecondaryAction(id));
+}
+
+function answerServices(value: unknown, forInput?: (input: unknown) => unknown) {
+  const bytes = Buffer.from(JSON.stringify(value));
+  const content = {
+    contentType: 'application/json',
+    bytesBase64: bytes.toString('base64'),
+    digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+  };
+  answerAction('machines.services.list', (envelope, request) => {
+    const continuation = envelope.resourceContinuation;
+    if (!continuation) return forInput ? forInput(envelope.input) : value;
+    if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)
+      return { ok: true, resource: continuation.params.resource, ...content };
+    if (
+      continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
+    )
+      return {
+        ok: true,
+        subscriptionId: continuation.params.subscriptionId,
+        digest: content.digest,
+      };
+    if (
+      continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE
+    )
+      return { ok: true, closed: true };
+    return new Promise((resolve) => {
+      const idle = () => resolve({ ok: true, status: 'idle' });
+      request.signal?.addEventListener('abort', idle, { once: true });
+      if (request.signal?.aborted) idle();
+    });
+  });
+}
+
+beforeEach(async () => {
+  await homes.reset();
+  await initializeRealAppRuntimeForTests();
+  installHomeGovernanceBoundaries(homes);
+  serverId = await homes.addHome({
+    name: 'Service rows',
+    serverUrl: 'https://service-rows.test',
+    serverIdentityId,
+    accountId,
+    currentAccount: true,
+    active: true,
+  });
+  const machine = {
+    ...createPlainMachineRowFixture({ id: machineId, accountId }),
+    installationId: 'installation-a',
+  };
+  homes.answer(serverId, 'POST /v1/machines/read-batch', {
+    select: async (input) => ({
+      body: await createMachineReadBatchResponseFixture(input, (id) =>
+        id === machineId ? machine : null,
+      ).json(),
+    }),
+  });
+});
+afterEach(async () => {
+  const { Modal } = await import('@/modal');
+  await act(async () => {
+    Modal.hideAll();
+  });
+  await standardCleanup();
+  await homes.reset();
+});
+
+function environment(declared: Readonly<{ domains?: readonly unknown[]; services?: readonly string[];
+  template?: ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['template'] }> = {}) {
+  const base = createDeploymentEnvironmentDetailV1();
+  const detail = {
+    ...base,
+    content: declared.template ? { ...base.content, template: declared.template } : base.content,
+    environment: createDeploymentEnvironmentHeaderV1({
+      ...base.environment,
+      serverId,
+    }),
+  };
+  const servingId = detail.targetLinks.find(
+    (row) => row.targetLink.id === detail.environment.runtimeTargetLinkId,
+  )!.targetLink.activeDeploymentId!;
+  const receipt = createDeploymentReceiptDetailV1();
+  const servingHeader = createDeploymentReceiptHeaderV1({
+    id: servingId,
+    state: 'succeeded',
+  });
+  const serving = createDeploymentReceiptDetailV1({
+    deployment: { ...servingHeader, contentArtifactId: servingHeader.contentArtifactId ?? 'artifact-serving' },
+    ...(declared.services ? { content: { ...receipt.content,
+      images: declared.services.map(service => ({ ...receipt.content.images[0]!, service })),
+      ...(receipt.content.ownServer ? { ownServer: { ...receipt.content.ownServer,
+        approvedInputBasis: { ...receipt.content.ownServer.approvedInputBasis, services: [...declared.services] } } } : {}),
+    } } : {}),
+  });
+  const transport: DeploymentReadTransportV1 = {
+    listDomains: async () => ({
+      ok: true,
+      value: { items: (declared.domains ?? []) as never, nextCursor: null },
+    }),
+    listEnvironments: async () => ({
+      ok: true,
+      value: {
+        items: [
+          { environment: detail.environment, title: detail.content.name },
+        ],
+        nextCursor: null,
+      },
+    }),
+    readEnvironment: async () => ({ ok: true, value: detail }),
+    listHistory: async () => ({
+      ok: true,
+      value: { ok: true, items: [serving.deployment], nextCursor: null },
+    }),
+    readReceipt: async () => ({ ok: true, value: serving }),
+  };
+  const scope = { serverId, accountId, projectSourceId: 'source-app' };
+  return {
+    detail,
+    serving,
+    controller: createDeploymentReadControllerV1({ scope, transport }),
+    scope,
+  };
+}
+
+describe('Environment service row ⋯ (P1 §3)', () => {
+  it.each(['refused', 'unknown'] as const)('restarts eligible selected services through the existing Action and keeps mixed typed %s outcomes per service', async workerOutcome => {
+    const { detail, serving, controller, scope } = environment({ services: ['app', 'worker', 'locked'] });
+    const rows = ['app', 'worker', 'locked'].map(service => MachineServiceRowV1Schema.parse({
+      serviceId: `instance-a/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+      generation: `generation-${service}`, state: 'running', environmentId: detail.environment.id,
+      deployment: { deploymentId: serving.deployment.id, installationId: 'installation-a', service: {
+        kind: 'deployment', machineId, environmentId: detail.environment.id, environmentInstanceId: 'instance-a',
+        composeService: service, serviceId: `instance-a/${service}`,
+      } }, capabilities: { start: true, stop: true, restart: service !== 'locked', logs: true, accounting: false },
+    }));
+    answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: rows }));
+    homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+      ok: true, environment: { ...detail.environment, serverId: serverIdentityId }, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    const calls: unknown[] = [];
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, serverId, {
+      actionId: 'deployments.restart', machineId, installationId: 'installation-a', tokenEpoch: 0,
+      execute: input => {
+        calls.push(input);
+        return JSON.stringify(input).includes('instance-a/worker') ? workerOutcome === 'refused'
+          ? { refusal: 'deployment_conflict' } : { kind: 'outcome_unknown', operation: { operationId: 'restart-worker' } }
+          : { kind: 'accepted', operation: { operationId: 'restart-app' } };
+      },
+      failure: result => result && typeof result === 'object' && 'refusal' in result
+        ? { error: 'deployment_conflict', errorCode: 'deployment_conflict' } : null,
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const { ModalProvider, Modal } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request() {}, open() {} }}
+      onOpenReceipt={() => {}} lifetime={lifetime} restart={createDeploymentActions(lifetime, 'source-app').restart} /></ModalProvider>);
+    try {
+      const { Collection } = await import('@happier-dev/plugin-ui');
+      await waitForHomeGovernance(() => expect(serviceRowMenu(screen, 'app')).not.toBeNull());
+      // One ⋯ per row: no second menu of the row's own beside the list's.
+      expect(screen.findByTestId('project-deployments.environment.services.app.menu')).toBeNull();
+      const collection = screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.services.table')!;
+      const store = collection.props.selection?.multiple?.store;
+      expect(store, 'Services opts into shared selection').toBeDefined();
+      const pressKey = async (service: string, key: string, modifiers = {}) => {
+        const id = `project-deployments.environment.services.${service}`;
+        await act(async () => screen.findHostByTestId(id)!.props.onFocus?.({}));
+        await act(async () => screen.findHostByTestId(id)!.props.onKeyDown({
+          key, preventDefault() {}, stopPropagation() {}, ...modifiers,
+        }));
+      };
+      await pressKey('app', 'x');
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app']);
+      await pressKey('app', 'ArrowDown', { shiftKey: true });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
+      await pressKey('worker', ' ');
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app']);
+      await pressKey('app', 'a', { ctrlKey: true });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
+      await pressKey('app', 'Escape');
+      expect([...store.getSnapshot().selectedKeys]).toEqual([]);
+      await pressKey('app', 'a', { ctrlKey: true });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['app', 'worker']);
+      expect(screen.findAllHostsByTestId('project-deployments.environment.services.selection')).toHaveLength(1);
+      expect(screen.findByTestId('happier-list-selection-bar')).toBeNull();
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+      await screen.pressByTestIdAsync('project-deployments.environment.services.restart-selected');
+      expect(calls).toHaveLength(0);
+      vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+      await screen.pressByTestIdAsync('project-deployments.environment.services.restart-selected');
+      await waitForHomeGovernance(() => expect(calls).toHaveLength(2));
+      const workerState = workerOutcome === 'refused' ? 'failed' : 'unknown';
+      await waitForHomeGovernance(() => expect(screen.findByTestId(`project-deployments.environment.services.worker.restart.${workerState}`)).not.toBeNull());
+      expect(screen.findByTestId('project-deployments.environment.services.app.restart.accepted')).not.toBeNull();
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const workerFeedback = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `project-deployments.environment.services.worker.restart.${workerState}`)!;
+      if (workerOutcome === 'refused') expect(workerFeedback.props.diagnosticCode).toBe('deployment_conflict');
+      else expect(workerFeedback.props.title).toContain('worker');
+      expect(calls.map(input => JSON.stringify(input))).toEqual([
+        expect.stringContaining('generation-app'), expect.stringContaining('generation-worker'),
+      ]);
+    } finally { await act(async () => controller.retire()); }
+  });
+
+  it('restarts the exact serving service through deployments.restart, and opens Run a command on its running container', async () => {
+    const { detail, serving, controller, scope } = environment();
+    const service =
+      serving.content.ownServer?.approvedInputBasis.services[0] ??
+      serving.content.images[0]!.service;
+    const instance = 'instance-a';
+    const row = MachineServiceRowV1Schema.parse({
+      serviceId: `${instance}/${service}`,
+      name: service,
+      authority: 'project',
+      lifecyclePurpose: 'deployment',
+      generation: 'generation-7',
+      state: 'running',
+      environmentId: detail.environment.id,
+      deployment: {
+        deploymentId: serving.deployment.id,
+        installationId: 'installation-a',
+        service: {
+          kind: 'deployment',
+          machineId,
+          environmentId: detail.environment.id,
+          environmentInstanceId: instance,
+          composeService: service,
+          serviceId: `${instance}/${service}`,
+        },
+      },
+      capabilities: {
+        exec: true,
+        start: true,
+        stop: true,
+        restart: true,
+        logs: true,
+        accounting: false,
+      },
+    });
+    answerServices(
+      MachineServicesListResultV1Schema.parse({
+        kind: 'snapshot',
+        services: [row],
+      }),
+    );
+    // The Action owner reads the Environment's current record before it admits the restart.
+    homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+      ok: true, environment: { ...detail.environment, serverId: serverIdentityId }, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    const restarts: unknown[] = [];
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, serverId, {
+      actionId: 'deployments.restart', machineId, installationId: 'installation-a', tokenEpoch: 0,
+      execute: input => {
+        restarts.push(input);
+        return { kind: 'accepted', operation: { operationId: 'restart-1' } };
+      },
+    });
+    const lifetime = {
+      scope,
+      isCurrent: () => true,
+      onRetire: () => ({ dispose() {} }),
+    };
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(
+      <ModalProvider><DeploymentEnvironmentDetail
+        controller={controller}
+        environmentId={detail.environment.id}
+        demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId}
+        serverId={serverId}
+        phone={false}
+        deploy={null}
+        review={{ pendingId: null, request: () => {}, open: () => {} }}
+        onOpenReceipt={() => {}}
+        lifetime={lifetime}
+        restart={createDeploymentActions(lifetime, 'source-app').restart}
+      /></ModalProvider>,
+    );
+    try {
+      await pressServiceRowAction(screen, service, 'restart');
+      const restartCalls = () => [...restarts, ...machineTransport.rpc.mock.calls.map(([call]) => call)
+        .filter(call => JSON.stringify(call).includes('deployments.restart'))];
+      await waitForHomeGovernance(() => expect(restartCalls(), screen.getTextContent()).toHaveLength(1));
+      // The exact serving generation and its admitted identity reach the boundary; no source operands.
+      const sent = JSON.stringify(restartCalls()[0]);
+      for (const operand of [detail.environment.id, serving.deployment.id, String(detail.environment.runtimeTargetLinkId),
+        machineId, 'installation-a', row.deployment!.service.serviceId, 'generation-7']) expect(sent).toContain(operand);
+
+      await pressServiceRowAction(screen, service, 'command');
+      // The shared sheet, at the generation the row shows: one press runs machines.services.exec there.
+      await waitForHomeGovernance(() =>
+        expect(screen.findByTestId('service-command.input')).not.toBeNull(),
+      );
+      expect(restartCalls()).toHaveLength(1);
+    } finally {
+      await act(async () => {
+        controller.retire();
+      });
+    }
+  });
+
+  it('names the domains a service serves and the volumes it stores data in, on that service\'s row only (#23)', async () => {
+    const receipt = createDeploymentReceiptDetailV1();
+    const service = receipt.content.ownServer?.approvedInputBasis.services[0] ?? receipt.content.images[0]!.service;
+    const domain = (id: string, hostname: string, target: Record<string, unknown>) => ({
+      domain: { v: 1, id, environmentId: 'environment-staging', targetLinkId: 'target-a', revision: 1, state: 'active',
+        contentArtifactId: `content-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: accountId,
+        createdAtMs: 1, updatedAtMs: 1 },
+      title: hostname, content: { hostname, target: { containerPort: 3000, ...target }, healthCheck: { path: '/', expectStatus: 200 } } });
+    const base = createDeploymentEnvironmentDetailV1();
+    const { detail, controller } = environment({
+      // The Environment-level domain names no service: it is not attached to a row by inference.
+      domains: [domain('served', 'app.example.test', { service }), domain('loose', 'loose.example.test', {})],
+      template: { templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+        definition: base.content.definition.kind === 'folder' ? { kind: 'repository', ref: 'main' } : base.content.definition, services: [service],
+        volumes: [{ id: 'storage', service, target: '/data', persistent: true, backup: true }] },
+    });
+    answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
+      onOpenReceipt={() => {}} />);
+    // The row names its declared Domain (Reached at, or the line under its name on a phone) and its volume mount.
+    const row = () => screen.findAll(node => node.props.testID === `project-deployments.environment.services.${service}`)[0];
+    const rowText = () => JSON.stringify(row()?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children) ?? []);
+    try {
+      await waitForHomeGovernance(() => expect(rowText()).toContain('app.example.test'));
+      expect(String(screen.findByTestId(`project-deployments.environment.services.${service}.connections`)!.props.children)).toContain('/data');
+      expect(rowText()).not.toContain('loose.example.test');
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('says a service the person stopped as that stop, through the service state owner (FIDELITY G10)', async () => {
+    const { detail, serving, controller, scope } = environment();
+    const service = serving.content.ownServer?.approvedInputBasis.services[0] ?? serving.content.images[0]!.service;
+    const instance = 'instance-a';
+    const stopped = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [MachineServiceRowV1Schema.parse({
+      serviceId: `${instance}/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+      generation: 'generation-7', state: 'stopped', environmentId: detail.environment.id,
+      health: { status: 'down', observedAtMs: 1, freshness: 'current', expectedDown: 'stop' },
+      deployment: { deploymentId: serving.deployment.id, installationId: 'installation-a', service: { kind: 'deployment', machineId,
+        environmentId: detail.environment.id, environmentInstanceId: instance, composeService: service, serviceId: `${instance}/${service}` } },
+      capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+    })] });
+    answerServices(stopped);
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
+      onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
+    try {
+      const row = `project-deployments.environment.services.${service}`;
+      await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+      const { t } = await import('@/text');
+      // The owner's word for a stop the person asked for, never the bare state; the row's accessible name says it too.
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machineServices.expectedDown.stopped')));
+      expect(screen.root.findAll(node => node.props.testID === row && typeof node.props.accessibilityLabel === 'string'
+        && node.props.accessibilityLabel.includes(t('machineServices.expectedDown.stopped'))).length).toBeGreaterThan(0);
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('shows Runtime logs for the row the Environment list knows, the same list the rows read (PAGE-ACCEPT-100 D6b)', async () => {
+    const { detail, serving, controller, scope } = environment();
+    const service = serving.content.ownServer?.approvedInputBasis.services[0] ?? serving.content.images[0]!.service;
+    const instance = 'instance-a';
+    const running = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [MachineServiceRowV1Schema.parse({
+      serviceId: `${instance}/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+      generation: 'generation-7', state: 'running', environmentId: detail.environment.id,
+      deployment: { deploymentId: serving.deployment.id, installationId: 'installation-a', service: { kind: 'deployment', machineId,
+        environmentId: detail.environment.id, environmentInstanceId: instance, composeService: service, serviceId: `${instance}/${service}` } },
+      capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+    })] });
+    // Observed on #100: the service-scoped list came back empty while the Environment list named the running row.
+    answerServices(running, (input) => (input as { composeService?: string }).composeService
+      ? MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }) : running);
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
+      onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
+    try {
+      await pressServiceRowAction(screen, service, 'logs');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.runtime')).not.toBeNull());
+      expect(screen.findByTestId('environment-logs.empty')).toBeNull();
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('opens the Logs companion on the row\'s service, and Build shows the serving receipt\'s own steps (P11)', async () => {
+    const { detail, serving, controller, scope } = environment();
+    const service = serving.content.ownServer?.approvedInputBasis.services[0] ?? serving.content.images[0]!.service;
+    const instance = 'instance-a';
+    answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [MachineServiceRowV1Schema.parse({
+      serviceId: `${instance}/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+      generation: 'generation-7', state: 'running', environmentId: detail.environment.id,
+      deployment: { deploymentId: serving.deployment.id, installationId: 'installation-a', service: { kind: 'deployment', machineId,
+        environmentId: detail.environment.id, environmentInstanceId: instance, composeService: service, serviceId: `${instance}/${service}` } },
+      capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+    })] }));
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
+      onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
+    try {
+      // Nothing reads or renders logs until the companion is open.
+      expect(screen.findByTestId('environment-logs.runtime')).toBeNull();
+      await pressServiceRowAction(screen, service, 'logs');
+      // The row's service opens on Runtime.
+      await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.runtime')).not.toBeNull());
+      await screen.pressByTestIdAsync('environment-logs.view:build');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.build')).not.toBeNull());
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+});

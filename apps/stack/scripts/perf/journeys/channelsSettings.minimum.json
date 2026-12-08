@@ -1,0 +1,45 @@
+{
+  "basis": "Cut 91 retained Channels rollout, empty Account-local fallback for Connections. Each of the three distinct first pages has one consumer and a one-page bound. One READ per displayed unit. Byte limits are the larger legitimate paired request plus decoded response for that unit; no count margin.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "home-eligibility",
+      "consumer": "Home governance eligibility owner for settings",
+      "reason": "security",
+      "why": "Read the active Home\u2019s authority once when absent so settings expose only admitted controls.",
+      "http": [
+        {
+          "endpoint": "POST /v1/home/governance/eligibility/get",
+          "count": 1,
+          "bytes": 205
+        }
+      ]
+    },
+    {
+      "id": "installation-presentation",
+      "consumer": "Plugin Availability materialization reader",
+      "reason": "feature",
+      "why": "Read the retained Account\u2019s plugin status for visible rows once when absent.",
+      "http": [
+        {
+          "endpoint": "POST /v1/plugins/availability/materializations/read",
+          "count": 1,
+          "bytes": 896
+        }
+      ]
+    },
+    {
+      "id": "account-local-projection",
+      "consumer": "AccountLocalBindingsSurface / useAccountLocalChannels / useIngressAttentionRows",
+      "reason": "feature",
+      "why": "Read the first connection and binding policy pages and ingress attention page; pending ingress can be visible even when the daemon is unavailable.",
+      "http": [
+        {
+          "endpoint": "POST /v1/plugins/data/query",
+          "count": 3,
+          "bytes": 956
+        }
+      ]
+    }
+  ]
+}

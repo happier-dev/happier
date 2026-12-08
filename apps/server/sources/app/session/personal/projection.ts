@@ -1,3 +1,5 @@
+import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
 import { projectViewerReadStateV1, resolveSessionPersonalRelevanceV1 } from '@happier-dev/protocol/sessions';
@@ -13,6 +15,7 @@ import {
     buildSessionAccessProjectionSelect,
     buildSessionAccessProjectionSelectForAccounts,
     projectEffectiveSessionAccess,
+    readSessionAccessProjectionContextInTx,
     type EffectiveSessionAccess,
     type SessionAccessProjectionContext,
 } from "@/app/session/access/sessionAccess";
@@ -29,18 +32,27 @@ import {
     type SessionPersonalDiscussionFacts,
 } from "./discussionFacts";
 import { projectSessionFollowFacts } from "./followFacts";
+import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
+import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
+import { mapPendingActivationAuthorization } from "@/app/session/pending/pendingActivationAuthorization";
 
 /** Select only the requesting Account's private relations beside canonical access facts. */
 export function createSessionPersonalProjectionSelect(accountId: string, context: SessionAccessProjectionContext = {}) {
     return {
         ...buildSessionAccessProjectionSelect(accountId, context),
+        active: true,
         archivedAt: true,
         responsibleAccountId: true,
         latestReadyEventSeq: true,
         latestTurnId: true,
         latestTurnStatus: true,
+        runtimeActivityScheduledWake: true,
         lastRuntimeIssue: true,
         pendingBlockedCount: true,
+        pendingActivationRequestId: true,
+        pendingActivationRequestedAt: true,
+        pendingActivationStatus: true,
+        pendingActivationFailureCode: true,
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
@@ -71,13 +83,19 @@ export function createSessionPersonalAttentionProjectionSelectForAccounts(accoun
     const ids = [...new Set(accountIds)];
     return {
         ...buildSessionAccessProjectionSelectForAccounts(ids),
+        active: true,
         archivedAt: true,
         responsibleAccountId: true,
         latestReadyEventSeq: true,
         latestTurnId: true,
         latestTurnStatus: true,
+        runtimeActivityScheduledWake: true,
         lastRuntimeIssue: true,
         pendingBlockedCount: true,
+        pendingActivationRequestId: true,
+        pendingActivationRequestedAt: true,
+        pendingActivationStatus: true,
+        pendingActivationFailureCode: true,
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
@@ -100,10 +118,15 @@ type SelectedSessionPersonalProjectionRow = Prisma.SessionGetPayload<{ select: R
 type SelectedSessionPersonalAttentionProjectionRow = Prisma.SessionGetPayload<{
     select: ReturnType<typeof createSessionPersonalAttentionProjectionSelect>;
 }>;
-export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, "responsibleAccountId">
-    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, "responsibleAccountId">>;
-export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, "responsibleAccountId">
-    & Partial<Pick<SelectedSessionPersonalProjectionRow, "responsibleAccountId">>;
+// Legacy list projections omit activation columns; the activation mapper already
+// treats their absence as no retained activation, just as responsibility is optional.
+type OptionalPersonalProjectionField = "responsibleAccountId"
+    | Extract<keyof SelectedSessionPersonalProjectionRow, `pendingActivation${string}`>;
+
+export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>
+    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>>;
+export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>
+    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>>;
 
 /** Exact current failed turns only, shared by row, badge and coordinator batches. */
 export async function loadSessionLatestFailureSequencesInTx(
@@ -195,10 +218,15 @@ function projectSessionViewerAttentionState(params: Readonly<{
     const ownedByMe = row.accountId === viewerAccountId;
     const responsible = row.responsibleAccountId === viewerAccountId;
     const live = resolveSessionTranscriptPublicationCeiling(row) === null;
+    const nativeRequests = readLiveNativeRequestCounts(row, live);
     const issue = live ? parseStoredSessionRuntimeIssue(row.lastRuntimeIssue) : null;
-    const hasPrimarySessionFailure = row.latestTurnStatus === "failed" && issue?.scope === "primary_session" && issue.status === "failed";
-    const latestFailureSeq = hasPrimarySessionFailure && params.latestFailureSeq !== null
-        && params.latestFailureSeq <= sequences.seq ? params.latestFailureSeq : null;
+    const wakeOutcome = live && row.latestTurnStatus === "completed" && row.runtimeActivityScheduledWake !== null
+        ? SessionRuntimeScheduledWakeSchema.safeParse(row.runtimeActivityScheduledWake).data?.outcome : undefined;
+    const hasPrimarySessionFailure = wakeOutcome !== undefined
+        || row.latestTurnStatus === "failed" && issue?.scope === "primary_session" && issue.status === "failed";
+    const failureSeq = wakeOutcome ? sequences.seq : params.latestFailureSeq;
+    const latestFailureSeq = hasPrimarySessionFailure && failureSeq !== null
+        && failureSeq <= sequences.seq ? failureSeq : null;
     const attention = resolveSessionPersonalAttentionV1({
         tracked, accessible: access?.capabilities.readTranscript === true, accountSuspended: false,
         contentAvailable: params.contentAvailable,
@@ -206,9 +234,12 @@ function projectSessionViewerAttentionState(params: Readonly<{
         latestReadyEventSeq: sequences.latestReadyEventSeq ?? null,
         latestFailureSeq,
         hasPrimarySessionFailure,
-        pendingBlockedCount: live ? row.pendingBlockedCount : 0,
-        pendingPermissionRequestCount: live ? row.pendingPermissionRequestCount + row.pendingSharedActionConfirmationCount : 0,
-        pendingUserActionRequestCount: live ? row.pendingUserActionRequestCount : 0,
+        // A definite activation failure blocks delivery even while its original
+        // input remains queued. The activation owner clears this fact on recovery.
+        pendingBlockedCount: live ? row.pendingBlockedCount
+            + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0) : 0,
+        pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount : 0),
+        pendingUserActionRequestCount: nativeRequests.userAction,
         capabilities: {
             canSubmitAgentInput: access?.capabilities.submitAgentInput === true,
             canApprovePermissions: access?.capabilities.approveRuntimePermissions === true,
@@ -244,6 +275,7 @@ export function doesSessionViewerNeedAttention(params: Parameters<typeof project
 export function projectSessionViewer(params: Readonly<{
     row: SessionPersonalProjectionRow;
     latestFailureSeq: number | null;
+    ruleReadStates?: SessionRuleReadStates;
     viewerAccountId: string;
     discussion: SessionPersonalDiscussionFacts;
     qualifiedTeamIds?: ReadonlySet<string>;
@@ -259,6 +291,7 @@ export function projectSessionViewer(params: Readonly<{
     });
     return {
         readState: state.readState,
+        ...(params.ruleReadStates?.length ? { ruleReadStates: params.ruleReadStates } : {}),
         latestFailureSeq: state.latestFailureSeq,
         follow: { ...state.follow, ...(state.access && row.responsibleAccountId !== undefined ? {
             defaultRelationships: projectSessionFollowDefaultRelationshipsV1({ responsibleForMe: state.responsible,
@@ -293,8 +326,6 @@ export function projectSessionViewer(params: Readonly<{
 /** Current Account/access admission also protects private read acknowledgments and push candidates. */
 export async function loadSessionViewerProjection(params: Readonly<{ accountId: string; sessionId: string; authentication: import("@/app/session/access/sessionAccessAuthentication").SessionAccessAuthentication }>): Promise<SessionViewerProjectionV1 | null> {
     return inReadSnapshot(async tx => {
-        const account = await tx.account.findUnique({ where: { id: params.accountId }, select: { status: true } });
-        if (account?.status !== "active") return null;
         const accessResolution = await resolveEffectiveSessionAccessWhere({
             tx,
             accountId: params.accountId,
@@ -302,12 +333,18 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
             mode: "effective_access_v1",
             authentication: params.authentication,
         });
+        const projectionContext = accessResolution.collectiveAccessSnapshot
+            ? { collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot }
+            : await readSessionAccessProjectionContextInTx(tx, [params.accountId]);
         const row = await tx.session.findFirst({
             where: { AND: [{ id: params.sessionId }, accessResolution.where] },
-            select: createSessionPersonalProjectionSelect(params.accountId),
-        });
+            select: withSessionContentSelect(createSessionPersonalProjectionSelect(params.accountId, projectionContext)),
+        }).then(decodeSessionStoredContent);
         if (!row) return null;
         const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, [row]);
+        const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, {
+            ...params, rows: [row], collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+        });
         const discussion = await loadSessionPersonalDiscussionFactsInTx(tx, {
             accountId: params.accountId,
             sessionIds: [params.sessionId],
@@ -315,6 +352,7 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
         return projectSessionViewer({
             row,
             latestFailureSeq: failureSequences.get(row.id) ?? null,
+            ruleReadStates: ruleReadStates.get(row.id),
             viewerAccountId: params.accountId,
             discussion: discussion.get(params.sessionId) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
             qualifiedTeamIds: accessResolution.qualifiedTeamIds,

@@ -54,6 +54,7 @@ export function sealRunnerMachineContentKeyVerifierFactV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: RUNNER_MACHINE_CONTENT_KEY_VERIFIER_BLOB_KIND,
     material: params.material,
     payload: RunnerMachineContentKeyVerifierFactPayloadV1Schema.parse(params.payload),

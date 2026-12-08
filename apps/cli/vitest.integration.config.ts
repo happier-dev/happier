@@ -4,10 +4,7 @@ import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs'
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating'
-import {
-    workspacePackageOptimizationExcludes,
-    workspacePackageSourcesPlugin,
-} from './scripts/vitestWorkspacePackageResolution'
+import cliVitestConfig from './vitest.config'
 
 const testEnv = dotenv.config({
     path: '.env.integration-test'
@@ -20,6 +17,7 @@ const mergedTestEnv: NodeJS.ProcessEnv = {
 const workspaceSyncRealIntegrationTest = 'src/daemon/startup/createDaemonWorkspaceSyncRuntime.real.integration.test.ts';
 const workspaceSyncBrokerGoRealIntegrationTest = 'src/workspaces/sync/transport/workspaceSyncBroker.go.real.integration.test.ts';
 const workspaceMachineCarrierRealIntegrationTest = 'src/daemon/peer/iroh/workspaceMachineCarrierLane08.real.integration.test.ts';
+const privateServiceReferenceRecoveryRealIntegrationTest = 'src/deployments/targets/ownServer/privateServiceReferenceRecovery.real.integration.test.ts';
 const workspaceMachineCarrierMutagenRealIntegrationTest = 'src/daemon/peer/iroh/workspaceMachineCarrierMutagen.real.integration.test.ts';
 // The external Session-Agent author-journey canary runs the real managed
 // author toolchain: it materializes dependencies from real registries and
@@ -37,9 +35,11 @@ if (mergedTestEnv.HAPPIER_SERVER_URL && !mergedTestEnv.HAPPIER_WEBAPP_URL) {
 mergedTestEnv.HAPPIER_FEATURE_POLICY_ENV = '';
 
 export default defineConfig({
+    ...cliVitestConfig,
     // Vite/Vitest source maps for large TS module graphs can consume a lot of memory.
     // Integration tests in this repo don't require sourcemaps to assert behavior.
     esbuild: {
+        ...cliVitestConfig.esbuild,
         sourcemap: false,
     },
     test: {
@@ -48,6 +48,7 @@ export default defineConfig({
         isolate: true,
         globals: false,
         environment: 'node',
+        server: { deps: cliVitestConfig.test?.server?.deps },
         testTimeout: 60_000,
         hookTimeout: 60_000,
         // These integration tests mutate `process.env` (PATH overrides, server URLs, etc).
@@ -58,7 +59,7 @@ export default defineConfig({
                 singleFork: true,
             },
         },
-        setupFiles: [fileURLToPath(new URL('../../scripts/testing/vitestHomeSetup.mjs', import.meta.url)), './src/configureZodLocale.ts', './src/vitestHomeGuard.ts'],
+        setupFiles: [fileURLToPath(new URL('../../scripts/testing/vitestAgentSetup.mjs', import.meta.url)), './src/configureZodLocale.ts', './src/vitestHomeGuard.ts'],
         sequence: { setupFiles: 'list' },
         include: [
             'src/**/*.integration.test.ts',
@@ -76,7 +77,7 @@ export default defineConfig({
                 : [workspaceSyncRealIntegrationTest, workspaceSyncBrokerGoRealIntegrationTest]),
             ...(process.env.HAPPIER_RUN_HOME_IROH_REAL_INTEGRATION === '1'
                 ? []
-                : [workspaceMachineCarrierRealIntegrationTest]),
+                : [workspaceMachineCarrierRealIntegrationTest, privateServiceReferenceRecoveryRealIntegrationTest]),
             ...(process.env.HAPPIER_RUN_MUTAGEN_REAL_INTEGRATION === '1'
                 && process.env.HAPPIER_RUN_HOME_IROH_REAL_INTEGRATION === '1'
                 ? []
@@ -102,16 +103,4 @@ export default defineConfig({
             ...createTestHomeEnvironment().env,
         }
     },
-    optimizeDeps: {
-        exclude: workspacePackageOptimizationExcludes,
-    },
-    resolve: {
-        alias: [
-            {
-                find: '@',
-                replacement: fileURLToPath(new URL('./src', import.meta.url)),
-            },
-        ],
-    },
-    plugins: [workspacePackageSourcesPlugin],
 })

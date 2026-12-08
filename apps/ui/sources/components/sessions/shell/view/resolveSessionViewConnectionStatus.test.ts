@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveSessionViewConnectionStatus } from './resolveSessionViewConnectionStatus';
+import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus } from './resolveSessionViewConnectionStatus';
 import { canResumeOrContinueSessionWithOptions } from '@/agents/runtime/resumeCapabilities';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
@@ -20,6 +20,40 @@ const baseInput = {
 } as const;
 
 describe('resolveSessionViewConnectionStatus', () => {
+    it('yields the status sentence to the blocking tray, start failure, and footer in order', () => {
+        const notices = { blockingQuestionTrayShown: true, startFailureNoticeShown: true, footerNoticeShown: true };
+        const blocking = resolveSessionComposerNotice(notices);
+        expect(blocking).toBe('blocking_question');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, composerNotice: blocking })).toBeNull();
+        const startFailure = resolveSessionComposerNotice({ ...notices, blockingQuestionTrayShown: false });
+        expect(startFailure).toBe('start_failure');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, composerNotice: startFailure })).toBeNull();
+        const footer = resolveSessionComposerNotice({ ...notices, blockingQuestionTrayShown: false, startFailureNoticeShown: false });
+        expect(footer).toBe('footer');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, composerNotice: footer })).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, sessionStatusState: 'failed', sessionStatusText: 'Lead failed' })?.text)
+            .toBe('Lead failed');
+    });
+    it.each([false, true])('keeps the withdrawal explanation while using existing resume availability (%s)', available => {
+        const status = resolveSessionViewConnectionStatus({ ...baseInput, endedReasonText: 'withdrawal explanation',
+            inactiveResumeAvailable: available,
+            pendingQueue: { line: { text: 'queued', action: 'resume', color: 'quiet' }, countText: null } });
+        expect(status?.text).toBe('withdrawal explanation');
+        expect(status?.inactiveAction).toBe(available ? 'resume' : undefined);
+        expect(status?.pendingQueueAction).toBeUndefined();
+    });
+
+    it('says a signed-out Account before any other cause, with Sign in as the one way forward', () => {
+        const line = resolveSessionViewConnectionStatus({
+            ...baseInput,
+            accountSignedOut: { text: 'signed out', detail: 'sign in again', color: 'attention' },
+            providerBinding: { text: 'binding changed', action: 'restart', color: 'attention' },
+            pendingQueue: { line: { text: 'queued', action: 'resume', color: 'q' }, countText: '1 queued' },
+        });
+        expect(line).toEqual({ text: 'signed out', detail: 'sign in again', color: 'attention', dotColor: 'attention',
+            isPulsing: false, accountAction: 'sign_in' });
+    });
+
     it.each([
         { state: 'person stopped', active: false, reachable: true, canWrite: true, resumable: true, expected: 'resume' },
         { state: 'active', active: true, reachable: true, canWrite: true, resumable: true, expected: undefined },
@@ -210,8 +244,24 @@ describe('resolveSessionViewConnectionStatus', () => {
             });
         });
 
+        it('keeps failed-turn news and queued input visible alongside specific Provider recovery', () => {
+            const status = resolveSessionViewConnectionStatus({
+                ...baseInput,
+                sessionStatusState: 'failed',
+                sessionStatusText: 'Error',
+                sessionUnservable: true,
+                providerBinding,
+                pendingQueue: { line: null, countText: '1 queued' },
+            });
+            expect(status).toMatchObject({
+                text: 'Error · 1 queued',
+                providerBindingAction: 'restart',
+                detail: providerBinding.detail,
+            });
+        });
+
         it.each(['permission_required', 'action_required'] as const)(
-            'yields to a request that needs the person now (%s)',
+            'keeps a request visible alongside binding recovery (%s)',
             (state) => {
                 const status = resolveSessionViewConnectionStatus({
                     ...baseInput,
@@ -219,8 +269,10 @@ describe('resolveSessionViewConnectionStatus', () => {
                     sessionStatusState: state,
                     sessionStatusText: 'Permission required',
                     providerBinding,
+                    pendingQueue: { line: null, countText: '1 queued' },
                 });
-                expect(status?.text).toBe('Permission required');
+                expect(status?.text).toBe('Permission required · 1 queued');
+                expect(status?.providerBindingAction).toBe('restart');
                 expect(status).not.toHaveProperty('inactiveAction');
             },
         );
@@ -392,5 +444,94 @@ describe('resolveSessionViewConnectionStatus', () => {
                 },
             })?.text).toBe('Stopped by the machine guard');
         });
+    });
+
+    it('leaves the usage limit to its recovery card while that card is shown', () => {
+        const usageLimited = { ...baseInput, sessionStatusState: 'usage_limited', sessionStatusText: 'Usage limit reached' } as const;
+        expect(resolveSessionViewConnectionStatus({ ...usageLimited, usageLimitRecoveryCardShown: true })).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...usageLimited, usageLimitRecoveryCardShown: true,
+            pendingQueue: { line: null, countText: '1 queued' } })?.text).toBe('1 queued');
+        // Hidden behind its badge, the card no longer says it, so the line does.
+        expect(resolveSessionViewConnectionStatus({ ...usageLimited, usageLimitRecoveryCardShown: false })?.text)
+            .toBe('Usage limit reached');
+    });
+
+    it('says a waiting permission request once: its card, a reason when it cannot be answered here, nothing when none waits', () => {
+        const asking = { ...baseInput, sessionStatusState: 'permission_required', sessionStatusText: 'Permission required',
+            permissionUnreachableLine: { text: 'Permission required · machine offline', detail: 'answer it when the machine is back' } } as const;
+        // The approval card says it: the line yields (only a queue count remains).
+        const card = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 1, machineReachable: false });
+        expect(card).toBe('card');
+        expect(resolveSessionViewConnectionStatus({ ...asking, permissionRequest: card })).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...asking, permissionRequest: card,
+            pendingQueue: { line: null, countText: '1 queued' } })?.text).toBe('1 queued');
+        // Status says a request waits, no card can show it and the machine is offline: the line gives the reason.
+        const unreachable = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, machineReachable: false });
+        expect(unreachable).toBe('unreachable');
+        expect(resolveSessionViewConnectionStatus({ ...asking, permissionRequest: unreachable })).toMatchObject({
+            text: 'Permission required · machine offline', detail: 'answer it when the machine is back' });
+        // Reachable and nothing pending: no request waits, so no permission line.
+        const none = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, machineReachable: true });
+        expect(none).toBe('none');
+        expect(resolveSessionViewConnectionStatus({ ...asking, permissionRequest: none })).toBeNull();
+        expect(resolvePermissionRequestWait({ statusSaysPermission: false, presentedRequestCount: 0, machineReachable: false })).toBe('none');
+    });
+
+    it('offers no second Resume on the status line while the usage-limit card shows', () => {
+        const online = { ...baseInput, sessionStatusState: 'ready' as const, sessionStatusText: 'Online', inactiveResumeAvailable: true };
+        expect(resolveSessionViewConnectionStatus(online)?.inactiveAction).toBe('resume');
+        const withCard = resolveSessionViewConnectionStatus({ ...online, usageLimitRecoveryCardShown: true });
+        expect(withCard?.text).toBe('Online');
+        expect(withCard?.inactiveAction).toBeUndefined();
+    });
+
+    it('leaves a usage limit to its recovery card even when queued input is blocked behind it', () => {
+        const blocked = { ...baseInput, sessionStatusState: 'action_required', inactiveStatusText: null,
+            pendingQueue: { line: { text: 'Runtime configuration is blocking delivery', action: 'choose_account', color: 'attention' },
+                countText: '1 queued' } } as const;
+        expect(resolveSessionViewConnectionStatus(blocked)?.text).toBe('Runtime configuration is blocking delivery');
+        expect(resolveSessionViewConnectionStatus({ ...blocked, usageLimitRecoveryCardShown: true })).toMatchObject({ text: '1 queued' });
+        expect(resolveSessionViewConnectionStatus({ ...blocked, usageLimitRecoveryCardShown: true })).not.toHaveProperty('pendingQueueAction');
+    });
+
+    it('leaves a refused start to its "Couldn\'t start" notice: no second Inactive line or Resume', () => {
+        const inactive = { ...baseInput, sessionStatusState: 'disconnected', inactiveStatusText: 'Inactive (resumable)',
+            inactiveResumeAvailable: true } as const;
+        expect(resolveSessionViewConnectionStatus(inactive)).toMatchObject({ text: 'Inactive (resumable)', inactiveAction: 'resume' });
+        expect(resolveSessionViewConnectionStatus({ ...inactive, composerNotice: 'start_failure' })).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...inactive, composerNotice: 'start_failure',
+            pendingQueue: { line: null, countText: '1 queued' } })).toMatchObject({ text: '1 queued' });
+    });
+
+    it('lets a refused start\'s notice keep its one cause and Retry over a queue line that would resume the same Session', () => {
+        // DESIGN-ACCEPT-152 #38: the notice said the cause with Retry while the line said "Stopped by you · Resume" (PF1: one handler).
+        const stopped = { ...baseInput, sessionStatusState: 'disconnected', inactiveStatusText: 'Inactive (resumable)',
+            inactiveResumeAvailable: true, composerNotice: 'start_failure',
+            pendingQueue: { line: { text: 'Stopped by you', action: 'resume', color: 'status-color' }, countText: '1 queued' } } as const;
+        expect(resolveSessionViewConnectionStatus(stopped)).toEqual({ text: '1 queued', color: 'status-color', dotColor: 'dot-color', isPulsing: false });
+        // A different cause with its own recovery still speaks.
+        const account = { ...stopped, pendingQueue: { line: { text: 'Choose an account', action: 'choose_account', color: 'attention' }, countText: '1 queued' } } as const;
+        expect(resolveSessionViewConnectionStatus(account)).toMatchObject({ text: 'Choose an account', pendingQueueAction: 'choose_account' });
+    });
+
+    it('leaves a starting launch to its first message: no second "Starting session…" line, Resume or Ask Happier', () => {
+        // QA-SESSION-1109 D18: the first bubble and the line both said "Starting session…".
+        const starting = { ...baseInput, sessionStatusState: 'disconnected', inactiveStatusText: 'Inactive (resumable)',
+            inactiveResumeAvailable: true, launchOutcomeShown: true } as const;
+        expect(resolveSessionViewConnectionStatus(starting)).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...starting, pendingQueue: { line: null, countText: '1 queued' } }))
+            .toEqual({ text: '1 queued', color: 'status-color', dotColor: 'dot-color', isPulsing: false });
+    });
+
+    it('does not say Ready while an approval ask waits in its card, and keeps the queue count', () => {
+        // DESIGN-ACCEPT-152 fix 17 (#1, #14, #21, #31): "Ready" read beside a waiting Take-a-screenshot ask.
+        const waiting = { ...baseInput, sessionStatusText: 'Ready', approvalAskWaiting: true };
+        expect(resolveSessionViewConnectionStatus(waiting)).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...waiting, pendingQueue: { line: null, countText: '1 queued' } }))
+            .toEqual({ text: '1 queued', color: 'status-color', dotColor: 'dot-color', isPulsing: false });
+        // A working, failed or stopped Session still says so; only the all-clear word stands down.
+        expect(resolveSessionViewConnectionStatus({ ...waiting, sessionStatusState: 'thinking', sessionStatusText: 'Thinking' })?.text)
+            .toBe('Thinking');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, sessionStatusText: 'Ready' })?.text).toBe('Ready');
     });
 });

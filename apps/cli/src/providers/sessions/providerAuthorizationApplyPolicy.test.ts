@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol';
 import type { ProviderSpawnAuthorization } from '../spawn/resolve';
 import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from '@happier-dev/plugins-claude';
+import { PLUGIN_MANIFEST as ohMyPiManifest } from '@happier-dev/plugins-ohmypi/manifest';
 import { projectProviderRuntimeBindingBasis } from '../spawn/runtimeBindingBasis';
 
 import {
@@ -41,6 +42,16 @@ function resolveApplyPolicyForObservedAuthorization(input: Readonly<{
   });
 }
 
+it('requires a new Oh My Pi conversation for a different custom Responses model', () => {
+  const support = ohMyPiManifest.contributes.agents[0].providerRequirements!;
+  const current = authorization('qr12-native-old');
+  const next = authorization('qr12-native-next');
+  expect(resolveApplyPolicyForObservedAuthorization({
+    current: { ...current, support },
+    next: { ...next, support },
+  })).toBe('unsupported');
+});
+
 it.each([
   { pins: {}, expected: 'restart_session' },
   { pins: { fast: 'fast', default: 'default', strongest: 'strongest' }, expected: 'live' },
@@ -52,7 +63,7 @@ it.each([
       agentTargetKey: result.binding.agentTargetKey,
       connectionId: result.binding.selection.connectionId!,
       model: result.binding.selection.model,
-      claudeHelperModels: pins,
+      roleModels: pins,
     });
     return {
       ...result,
@@ -331,7 +342,7 @@ function withChangedManagedConnectedAccountMaterializationKinds(
   };
 }
 
-function withChangedManagedConnectedAccountTitle(
+function withChangedManagedConnectedAccountPresentation(
   input: ManagedAuthorization,
 ): ManagedAuthorization {
   const [first, ...rest] =
@@ -348,6 +359,7 @@ function withChangedManagedConnectedAccountTitle(
           connectedAccounts: [{
             ...first,
             title: 'Use the renamed upstream account',
+            operationRestriction: { summary: 'Chat only', sentence: 'This vendor supports chat only.' },
           }, ...rest],
         },
       },
@@ -629,17 +641,6 @@ describe('resolveProviderAuthorizationApplyPolicyForActiveBinding', () => {
     })).toBe('live');
   });
 
-  it('requires restart instead of silently adopting different managed-purpose facts', () => {
-    expect(resolveApplyPolicyForObservedAuthorization({
-      current: managedAuthorization('old', 'account-a'),
-      next: managedAuthorization('next', 'account-a'),
-    })).toBe('live');
-    expect(resolveApplyPolicyForObservedAuthorization({
-      current: managedAuthorization('old', 'account-a'),
-      next: managedAuthorization('next', 'account-b'),
-    })).toBe('restart_session');
-  });
-
   it('requires restart when current settings no longer reproduce the active launch binding', () => {
     const launch = withRuntimeBindingBasis(authorization('old'));
     const currentBase = authorization('old');
@@ -783,7 +784,7 @@ describe('resolveProviderAuthorizationApplyPolicyForActiveBinding', () => {
         ['ä-upstream', 'Z-upstream'],
       ),
     );
-    const retitled = withChangedManagedConnectedAccountTitle(
+    const retitled = withChangedManagedConnectedAccountPresentation(
       managedAuthorization(
         'next',
         'account-a',
@@ -794,8 +795,10 @@ describe('resolveProviderAuthorizationApplyPolicyForActiveBinding', () => {
     if (retitledRuntimeBinding.deployment.kind !== 'managedLocal') {
       throw new TypeError('Expected a managed runtime binding');
     }
-    expect(retitledRuntimeBinding.deployment.managedRuntime.connectedAccounts[0])
-      .not.toHaveProperty('title');
+    for (const declaration of retitledRuntimeBinding.deployment.managedRuntime.connectedAccounts) {
+      expect(declaration).not.toHaveProperty('title');
+      expect(declaration).not.toHaveProperty('operationRestriction');
+    }
     const originalLocaleCompare = String.prototype.localeCompare;
     String.prototype.localeCompare = () => {
       throw new Error('localeCompare must not participate in Provider binding identity');

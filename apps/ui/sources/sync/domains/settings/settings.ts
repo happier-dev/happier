@@ -1,18 +1,24 @@
 import {
     ACCOUNT_SETTING_ARTIFACTS,
+    ACCOUNT_SETTING_KEYS,
     ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
     accountSettingsParse as parseProtocolAccountSettings,
+    readAccountAttentionDeliveryPolicy,
     type AccountSettings,
     type AccountSettingsDefaults,
 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { z } from 'zod/mini';
+import { KEYBOARD_COMMAND_ALIASES, canonicalKeyboardCommandId } from '@/keyboard/commandAliases';
 
 import {
+    MIGRATED_SESSION_ORGANIZATION_ACCOUNT_SETTING_KEYS,
     stripDeprecatedSessionOnlyKeys,
 } from './parse/accountSettingsLegacyCleanup';
 import { applyAccountSettingsCompatibilityMigrations } from './parse/accountSettingsCompatibilityMigrations';
 import {
     LOCAL_ACCOUNT_SETTING_ARTIFACTS,
+    LOCAL_ACCOUNT_SETTING_DEFINITIONS,
+    LOCAL_ACCOUNT_SETTING_KEYS,
     parseLocalAccountSettings,
     type LocalAccountSettings,
 } from './registry/local/localAccountSettingDefinitions';
@@ -25,7 +31,8 @@ import {
     attachCurrentSessionAuthoringSelectionsRuntimeProjection,
     type CurrentSessionAuthoringSelectionsRuntimeProjection,
 } from './sessionAuthoringSelectionPersistence';
-import { migrateLegacyVoiceOpenAiChatProvider } from '@/voice/adapters/localConversation/migrateLegacyOpenAiChatProvider';
+import { migrateLegacyVoiceOpenAiChatProvider } from '@happier-dev/protocol/voice/settings/legacyOpenAiChatProviderMigration';
+import { stripRetiredNewSessionSettings } from './localOnlyAccountSettings';
 
 // NOTE: We intentionally do NOT support legacy provider config objects (e.g. `openaiConfig`).
 // Profiles must use `environmentVariables` + `envVarRequirements` only.
@@ -45,10 +52,36 @@ type SettingsSchemaShape = {
     -readonly [Key in keyof SettingsSchemaCatalogShape]: SettingsSchemaCatalogShape[Key];
 };
 
-export const SettingsSchema: z.ZodMiniObject<SettingsSchemaShape> = z.object({
-    ...ACCOUNT_SETTING_ARTIFACTS.shape,
-    ...LOCAL_ACCOUNT_SETTING_ARTIFACTS.shape,
-});
+let materializedSettingsSchema: z.ZodMiniObject<SettingsSchemaShape> | undefined;
+function readSettingsSchema(): z.ZodMiniObject<SettingsSchemaShape> {
+    return materializedSettingsSchema ??= z.object({
+        ...ACCOUNT_SETTING_ARTIFACTS.shape,
+        ...LOCAL_ACCOUNT_SETTING_ARTIFACTS.shape,
+    });
+}
+
+export const SettingsSchema: z.ZodMiniObject<SettingsSchemaShape> = new Proxy(
+    {} as z.ZodMiniObject<SettingsSchemaShape>,
+    {
+        get(_target, property) {
+            const concrete = readSettingsSchema();
+            const value: unknown = Reflect.get(concrete, property, concrete);
+            return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(concrete) : value;
+        },
+        has(_target, property) {
+            return Reflect.has(readSettingsSchema(), property);
+        },
+        ownKeys() {
+            return Reflect.ownKeys(readSettingsSchema());
+        },
+        getOwnPropertyDescriptor(_target, property) {
+            return Reflect.getOwnPropertyDescriptor(readSettingsSchema(), property);
+        },
+        getPrototypeOf() {
+            return Reflect.getPrototypeOf(readSettingsSchema());
+        },
+    },
+);
 
 /**
  * Protocol owns the persisted shape, including bounded compatibility roots.
@@ -70,6 +103,8 @@ export type Settings = KnownSettings;
 export type WritableSettingsKey = Exclude<
     keyof Settings,
     | 'currentFavoriteModelSelectionsV1'
+    | 'lastUsedBackendTarget'
+    | 'lastUsedAgent'
 >;
 
 /** Public generic Account Settings write shape. */
@@ -86,18 +121,142 @@ export type AccountSettingsWriteDelta = SettingsWriteDelta & Partial<Pick<
 
 export { ACCOUNT_SETTING_ARTIFACTS };
 
-const protocolAndLocalSettingsDefaults: AccountSettings & LocalAccountSettings = {
-    ...parseProtocolAccountSettings({}),
-    ...LOCAL_ACCOUNT_SETTING_ARTIFACTS.defaults,
-};
+const fastDefaultSettingsSnapshots = new WeakSet<object>();
 
-export const settingsDefaults: Settings = projectRuntimeAccountSettings(
-    projectVoiceSettingsIntoRuntimeSettings({
-        parsed: protocolAndLocalSettingsDefaults,
-        raw: {},
-    }),
-) as Settings;
-Object.freeze(settingsDefaults);
+export function isFastDefaultSettingsSnapshot(value: object): boolean {
+    return fastDefaultSettingsSnapshots.has(value);
+}
+
+export function markFastDefaultSettingsSnapshot<T extends object>(value: T): T {
+    fastDefaultSettingsSnapshots.add(value);
+    return value;
+}
+
+const PROTOCOL_SETTING_KEY_SET: ReadonlySet<string> = new Set<string>(ACCOUNT_SETTING_KEYS);
+const LOCAL_ACCOUNT_SETTING_KEY_SET: ReadonlySet<string> = new Set<string>(LOCAL_ACCOUNT_SETTING_KEYS);
+
+/**
+ * Keys that participate in cross-field Protocol transforms, UI compatibility migrations,
+ * Voice runtime projection, keyboard aliasing, secret-carrier projections, or retired roots.
+ * Any input carrying one of these keys falls back to the full canonical parse/migration pipeline.
+ */
+const FAST_PATH_EXCLUDED_KEYS: ReadonlySet<string> = new Set<string>([
+    'voice',
+    'voiceSettingsV1',
+    'favoriteModelSelectionsV1',
+    'keyboardShortcutOverridesV1',
+    'keyboardShortcutDisabledCommandIdsV1',
+    'experiments',
+    'featureToggles',
+    'notificationsSettingsV1',
+    'attentionDeliveryPolicyV1',
+    'scmIncludeCoAuthoredBy',
+    'usePickerSearch',
+    'terminalUseTmux',
+    'terminalTmuxSessionName',
+    'terminalTmuxIsolated',
+    'terminalTmuxTmpDir',
+    'terminalTmuxByMachineId',
+    'messageSendMode',
+    'transcriptMessageTimestampsEnabled',
+    'sessionDefaultPermissionModeByAgent',
+    'lastUsedPermissionMode',
+    'newSessionDefaultPersistenceModeByAgentV1',
+    'tabBarBlurEnabled',
+    'tabBarBlurIntensity',
+    'serverSelectionGroups',
+    'serverSelectionActiveTargetKind',
+    'serverSelectionActiveTargetId',
+    'scmCommitMessageGeneratorBackendId',
+    'scmCommitMessageGeneratorInstructions',
+    'scmCommitMessageGeneratorEnabled',
+    'scmCommitMessageRunner',
+    'sessionListDensity',
+    'groupInactiveSessionsByProject',
+    'hideInactiveSessions',
+    'sessionListLayoutV1',
+    'sessionListActiveGroupingV1',
+    'sessionListInactiveGroupingV1',
+    'backendEnabledById',
+    'backendEnabledByTargetKey',
+    'lastUsedAgent',
+    'lastUsedBackendTarget',
+    'claudeRemoteAgentSdkEnabled',
+    'sessionUseUnifiedTerminalResponseLocation',
+    'mcpServersSettingsV1',
+    'acpCatalogSettingsV1',
+    'providerSettingsV1',
+    'connectedAccountServiceConfigurationsV1',
+    'petsDesktopOverlayDefaultVisibilityMode',
+    'lastNewSessionAgentPickerViewV1',
+    'newSessionOrdinaryEntryDraftId',
+    'profiles',
+    'secrets',
+    'secretBindingsByProfileId',
+    'pluginSecretBindingsV1',
+]);
+
+const EMPTY_FAVORITE_MODEL_SELECTIONS = Object.freeze([]);
+
+function defineLazyMemoizedGetter(target: Record<string, unknown>, key: string, resolve: () => unknown): void {
+    let hasValue = false;
+    let cached: unknown;
+    Object.defineProperty(target, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+            if (!hasValue) {
+                cached = resolve();
+                hasValue = true;
+            }
+            return cached;
+        },
+    });
+}
+
+function createLazySettingsDefaults(): Settings {
+    const defaults: Record<string, unknown> = {};
+    let voiceProjectionCache: Readonly<Record<string, unknown>> | null = null;
+    const readVoiceProjection = (): Readonly<Record<string, unknown>> => {
+        if (!voiceProjectionCache) {
+            voiceProjectionCache = projectVoiceSettingsIntoRuntimeSettings({
+                parsed: {
+                    voice: ACCOUNT_SETTING_ARTIFACTS.defaults.voice,
+                    voiceSettingsV1: ACCOUNT_SETTING_ARTIFACTS.defaults.voiceSettingsV1,
+                    voiceDiagnosticsV1: (ACCOUNT_SETTING_ARTIFACTS.defaults as Record<string, unknown>).voiceDiagnosticsV1,
+                } as unknown as AccountSettings,
+                raw: {},
+            }) as unknown as Record<string, unknown>;
+        }
+        return voiceProjectionCache;
+    };
+    for (const key of ACCOUNT_SETTING_KEYS) {
+        if (key === 'scmIncludeCoAuthoredBy' || MIGRATED_SESSION_ORGANIZATION_ACCOUNT_SETTING_KEYS.has(key)) continue;
+        if (key === 'attentionDeliveryPolicyV1') {
+            defineLazyMemoizedGetter(defaults, key, () => readAccountAttentionDeliveryPolicy({}));
+        } else if (key === 'voice' || key === 'voiceSettingsV1' || key === 'voiceDiagnosticsV1') {
+            defineLazyMemoizedGetter(defaults, key, () => readVoiceProjection()[key]);
+        } else {
+            defineLazyMemoizedGetter(defaults, key, () =>
+                (ACCOUNT_SETTING_ARTIFACTS.defaults as Record<string, unknown>)[key],
+            );
+        }
+    }
+    for (const key of LOCAL_ACCOUNT_SETTING_KEYS) {
+        defaults[key] = (LOCAL_ACCOUNT_SETTING_ARTIFACTS.defaults as Record<string, unknown>)[key];
+    }
+    Object.defineProperty(defaults, 'currentFavoriteModelSelectionsV1', {
+        configurable: false,
+        enumerable: false,
+        value: EMPTY_FAVORITE_MODEL_SELECTIONS,
+        writable: false,
+    });
+    Object.freeze(defaults);
+    fastDefaultSettingsSnapshots.add(defaults);
+    return defaults as unknown as Settings;
+}
+
+export const settingsDefaults: Settings = createLazySettingsDefaults();
 
 /**
  * Apply the remaining Settings-owned runtime projections after Protocol and
@@ -113,13 +272,107 @@ function asSettingsRecord(value: unknown): Record<string, unknown> {
         : {};
 }
 
+function isEmptySettingsInput(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+    for (const _key in value as Record<string, unknown>) {
+        if (Object.hasOwn(value, _key)) return false;
+    }
+    return true;
+}
+
+function tryFastParseCleanSettings(input: unknown): Settings | null {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const raw = input as Record<string, unknown>;
+    if (raw.schemaVersion !== undefined && raw.schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+        return null;
+    }
+    const keys = Object.keys(raw);
+    for (const key of keys) {
+        if (FAST_PATH_EXCLUDED_KEYS.has(key) || MIGRATED_SESSION_ORGANIZATION_ACCOUNT_SETTING_KEYS.has(key)) return null;
+        if (!PROTOCOL_SETTING_KEY_SET.has(key) && !LOCAL_ACCOUNT_SETTING_KEY_SET.has(key)) {
+            return null;
+        }
+    }
+    let overrides: Record<string, unknown> | null = null;
+    const defaultsRecord = settingsDefaults as unknown as Record<string, unknown>;
+    const protocolDefinitions = ACCOUNT_SETTING_ARTIFACTS.definitions as Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }>;
+    const localDefinitions = LOCAL_ACCOUNT_SETTING_DEFINITIONS as Record<string, { schema: { safeParse: (v: unknown) => { success: boolean; data?: unknown } } }>;
+    for (const key of keys) {
+        const value = raw[key];
+        if (value === undefined) continue;
+        if (key === 'preferredLanguage' && value === 'zh') return null;
+        if (key === 'sessionBusySteerSendPolicy' && value === 'queue_for_review') return null;
+        const defaultValue = defaultsRecord[key];
+        if (Object.is(value, defaultValue)) continue;
+        // Complex object/array overrides (maps, target-keyed tables, nested policy envelopes)
+        // always route through the full Protocol parse/migration path so key rewrites and
+        // nested compatibility transforms cannot be bypassed.
+        if (typeof value === 'object' && value !== null) {
+            return null;
+        }
+        // Fail closed to the full protocol recovery path on primitive type mismatches so
+        // catch-wrapped stored schemas never silently bypass recovery semantics.
+        if (
+            (typeof defaultValue === 'boolean' || typeof defaultValue === 'number' || typeof defaultValue === 'string')
+            && typeof value !== typeof defaultValue
+        ) {
+            return null;
+        }
+        const definition = PROTOCOL_SETTING_KEY_SET.has(key)
+            ? protocolDefinitions[key]
+            : localDefinitions[key];
+        if (!definition) return null;
+        const parsed = definition.schema.safeParse(value);
+        if (!parsed.success) return null;
+        if (overrides === null) overrides = {};
+        overrides[key] = parsed.data;
+    }
+    if (overrides === null) return settingsDefaults;
+    const result: Record<string, unknown> = {};
+    const descriptors = Object.getOwnPropertyDescriptors(settingsDefaults);
+    for (const [key, value] of Object.entries(overrides)) {
+        descriptors[key] = {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        };
+    }
+    Object.defineProperties(result, descriptors);
+    fastDefaultSettingsSnapshots.add(result);
+    return result as unknown as Settings;
+}
+
 /**
  * Protocol parses every server-synced key and preserves forward-compatible unknown keys. UI
  * migrations translate predecessor shapes and reparse changed migration inputs; device-local
  * fields are projected separately and are never part of the Protocol persistence contract.
  */
 export function settingsParse(settings: unknown): Settings {
-    const raw = asSettingsRecord(settings);
+    if (isEmptySettingsInput(settings)) {
+        return settingsDefaults;
+    }
+    const fastParsed = tryFastParseCleanSettings(settings);
+    if (fastParsed !== null) {
+        return fastParsed;
+    }
+    const raw = { ...asSettingsRecord(settings) };
+    // Read the development-era duplicate id once at Settings ingress. Subsequent
+    // edits/reset write only the original command, preserving its existing bindings.
+    if (raw.keyboardShortcutOverridesV1 && typeof raw.keyboardShortcutOverridesV1 === 'object') {
+        const overrides = { ...raw.keyboardShortcutOverridesV1 } as Record<string, unknown>;
+        for (const [alias, canonical] of Object.entries(KEYBOARD_COMMAND_ALIASES)) {
+            if (Object.hasOwn(overrides, alias)) {
+                if (!Object.hasOwn(overrides, canonical)) overrides[canonical] = overrides[alias];
+                delete overrides[alias];
+            }
+        }
+        raw.keyboardShortcutOverridesV1 = overrides;
+    }
+    if (Array.isArray(raw.keyboardShortcutDisabledCommandIdsV1)) {
+        raw.keyboardShortcutDisabledCommandIdsV1 = [...new Set(raw.keyboardShortcutDisabledCommandIdsV1
+            .map(id => typeof id === 'string' ? canonicalKeyboardCommandId(id) : id))];
+    }
     const inputSchemaVersion = typeof raw.schemaVersion === 'number'
         ? raw.schemaVersion
         : SUPPORTED_SCHEMA_VERSION;
@@ -130,7 +383,7 @@ export function settingsParse(settings: unknown): Settings {
         inputSchemaVersion,
         supportedSchemaVersion: SUPPORTED_SCHEMA_VERSION,
     });
-    const canonical = migrated === initial ? initial : parseProtocolAccountSettings(migrated);
+    const canonical = stripRetiredNewSessionSettings(migrated === initial ? initial : parseProtocolAccountSettings(migrated));
     const local = parseLocalAccountSettings(raw);
     const merged = {
         ...canonical,
@@ -155,7 +408,7 @@ export function settingsParse(settings: unknown): Settings {
     if (migrated === initial && !migratedLegacyChat) {
         return projectRuntimeAccountSettings(projected) as Settings;
     }
-    const migratedCanonical = parseProtocolAccountSettings(migrationInput);
+    const migratedCanonical = stripRetiredNewSessionSettings(parseProtocolAccountSettings(migrationInput));
     const migratedMerged = {
         ...migratedCanonical,
         ...local,

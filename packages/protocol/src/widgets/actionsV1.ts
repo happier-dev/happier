@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WidgetPublicSnapshotPresentationV1Schema } from './widgetPublicSnapshotV1.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { InputFieldHintSchema, InputPathSchema } from '../inputs/inputFields.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
@@ -13,10 +13,11 @@ import { SessionBoardItemPlacementV1Schema } from '../sessions/board/layoutOpera
 import { SessionBoardTabIdSchema } from '../sessions/board/ids.js';
 import { UiSurfaceNetworkRequestV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { SessionSystemRecordRevisionSchema } from '../sessions/system/records/sessionSystemRecordRevision.js';
-import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
+import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { WidgetInstanceActionIdV1 } from './actionIdsV1.js';
+import type { WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import { WidgetLayoutGroupV1Schema, WidgetLayoutItemV1Schema, WidgetLayoutItemsV1Schema, type WidgetLayoutItemIntentV1 } from './widgetLayoutItemV1.js';
 import { WidgetGroupWidthV1Schema, supportsWidgetGroupsV1, type WidgetGroupWidthV1 } from './widgetPresentationV1.js';
 import { WidgetProjectAreaV1Schema, WidgetExpectedPresentationV1Schema, WidgetSizeV1Schema, WidgetSizeDeclarationV1Schema, WidgetFrameStyleV1Schema, WidgetSurfacePresentationV1Schema, type WidgetProjectAreaV1, type WidgetExpectedPresentationV1, type WidgetSizeDeclarationV1 } from './widgetPresentationV1.js';
@@ -34,8 +35,8 @@ const WidgetInstanceRefV1Schema = z.lazy(() => InstanceRefSchema);
 const WidgetInstanceV1Schema = z.lazy(() => InstanceSchema);
 const WidgetSurfaceRefV1Schema = z.lazy(() => SurfaceRefSchema);
 const WidgetAreaLayoutSummaryV1Schema = z.lazy(() => LayoutSummarySchema);
-const WidgetAreaPresetUndoV1Schema = z.lazy(() => PresetUndoSchema);
-const WidgetAreaPresetResultV1Schema = z.lazy(() => PresetResultSchema);
+const WidgetAreaPresetUndoV1Schema: z.ZodMiniLazy<typeof PresetUndoSchema> = z.lazy(() => PresetUndoSchema);
+const WidgetAreaPresetResultV1Schema: z.ZodMiniLazy<typeof PresetResultSchema> = z.lazy(() => PresetResultSchema);
 const WidgetAreaPresetStateV1Schema = z.lazy(() => PresetStateSchema);
 export { WidgetProjectAreaV1Schema } from './widgetPresentationV1.js';
 export type { WidgetProjectAreaV1 } from './widgetPresentationV1.js';
@@ -78,13 +79,28 @@ const nativeIndex = z.number().check(z.int(), z.nonnegative(), z.int(), z.descri
 export { WidgetSizeV1Schema, WidgetFrameStyleV1Schema, WidgetExpectedPresentationV1Schema } from './widgetPresentationV1.js';
 export type { WidgetExpectedPresentationV1 } from './widgetPresentationV1.js';
 /** Ephemeral native-owner facts, never a persisted receipt or a public Action result. */
-export const WidgetMoveCaptureV1Schema = lazyZodSchema(() => z.strictObject({
+export const WidgetMoveCaptureV1Schema: z.ZodMiniObject<{
+    expectedInstance: typeof WidgetInstanceV1Schema;
+    expectedPresentation: z.ZodMiniOptional<typeof WidgetExpectedPresentationV1Schema>;
+    boardRevisions: z.ZodMiniOptional<z.ZodMiniObject<{
+        itemRevision: typeof SessionSystemRecordRevisionSchema;
+        layoutRevision: typeof SessionSystemRecordRevisionSchema;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   expectedInstance: WidgetInstanceV1Schema, expectedPresentation: z.optional(WidgetExpectedPresentationV1Schema),
   boardRevisions: z.optional(z.strictObject({ itemRevision: SessionSystemRecordRevisionSchema, layoutRevision: SessionSystemRecordRevisionSchema })),
 }).check(z.refine(value => value.expectedPresentation !== undefined || value.boardRevisions !== undefined, 'Native presentation or exact Board revisions required')));
 export type WidgetMoveCaptureV1 = z.infer<typeof WidgetMoveCaptureV1Schema>;
 export const WidgetMoveDestinationV1Schema = lazyZodSchema(() => z.strictObject({ surface: WidgetSurfaceRefV1Schema, tabId: z.optional(SessionBoardTabIdSchema), area: z.optional(WidgetProjectAreaV1Schema), index: nativeIndex, groupId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))) }));
-export const WidgetTransferFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+export const WidgetTransferFailureDetailsV1Schema: z.ZodMiniObject<{
+    fromRef: typeof WidgetInstanceRefV1Schema;
+    toRef: typeof WidgetInstanceRefV1Schema;
+    phase: z.ZodMiniEnum<{ "preflight": "preflight"; "destination_add": "destination_add"; "source_remove": "source_remove"; "compensation": "compensation" }>;
+    source: z.ZodMiniEnum<{ "present": "present"; "absent": "absent"; "unknown": "unknown" }>;
+    destination: z.ZodMiniEnum<{ "present": "present"; "absent": "absent"; "unknown": "unknown" }>;
+    reasonCode: z.ZodMiniString<string>;
+    instance: z.ZodMiniOptional<typeof WidgetInstanceV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   fromRef: WidgetInstanceRefV1Schema, toRef: WidgetInstanceRefV1Schema,
   phase: z.enum(['preflight', 'destination_add', 'source_remove', 'compensation']),
   source: z.enum(['present', 'absent', 'unknown']), destination: z.enum(['present', 'absent', 'unknown']),
@@ -94,16 +110,118 @@ export const WidgetTransferFailureDetailsV1Schema = lazyZodSchema(() => z.strict
 export type WidgetTransferFailureDetailsV1 = z.infer<typeof WidgetTransferFailureDetailsV1Schema>;
 const surfaceInput = z.strictObject({ surface: WidgetSurfaceRefV1Schema });
 const refInput = z.strictObject({ ref: WidgetInstanceRefV1Schema });
-const groupSurface = WidgetSurfaceRefV1Schema.check(z.refine(surface => supportsWidgetGroupsV1(surface.owner.kind), 'Group-capable surface required'));
+const groupSurface: typeof WidgetSurfaceRefV1Schema = WidgetSurfaceRefV1Schema.check(z.refine(surface => supportsWidgetGroupsV1(surface.owner.kind), 'Group-capable surface required'));
 const groupRef = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InstanceRefSchema, { surface: groupSurface })));
 const groupRefInput = z.strictObject({ ref: groupRef });
 const bindingsInput = z.strictObject({ ref: WidgetInstanceRefV1Schema, bindings: WidgetInputBindingsV1Schema });
-const areaSurface = WidgetSurfaceRefV1Schema.check(z.refine(surface => surface.owner.kind === 'project' || surface.owner.kind === 'pluginArea' || surface.owner.kind === 'corePage', 'Area surface required'));
-const layoutSurface = areaSurface;
+const areaSurface: typeof WidgetSurfaceRefV1Schema = WidgetSurfaceRefV1Schema.check(z.refine(surface => surface.owner.kind === 'project' || surface.owner.kind === 'pluginArea' || surface.owner.kind === 'corePage', 'Area surface required'));
+const layoutSurface: typeof areaSurface = areaSurface;
 const layoutInput = z.strictObject({ surface: layoutSurface });
 const layoutMutationInput = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(layoutInput, { expectedRevision: z.nullable(ArtifactRevisionV1Schema) }));
 const layoutName = z.string().check(z.trim(), z.minLength(1));
-export const WidgetInstanceActionInputSchemasV1 = {
+export const WidgetInstanceActionInputSchemasV1: Readonly<{
+    'widgets.area.layout.reset': z.ZodMiniObject<{
+        surface: typeof areaSurface;
+        expectedRevision: z.ZodMiniNullable<typeof ArtifactRevisionV1Schema>;
+    }, z.core.$strict>;
+    'widgets.area.layout.undo': z.ZodMiniObject<{
+        capture: typeof WidgetAreaPresetUndoV1Schema;
+    }, z.core.$strict>;
+    'widgets.group.add': z.ZodMiniObject<{
+        surface: typeof groupSurface;
+        group: typeof WidgetLayoutGroupV1Schema;
+        toIndex: z.ZodMiniOptional<typeof index>;
+    }, z.core.$strict>;
+    'widgets.group.create': z.ZodMiniObject<{
+        surface: typeof groupSurface;
+        groupId: z.ZodMiniString<string>;
+        instanceIds: z.ZodMiniArray<z.ZodMiniString<string>>;
+        width: z.ZodMiniOptional<typeof WidgetGroupWidthV1Schema>;
+        title: z.ZodMiniOptional<z.ZodMiniString<string>>;
+        context: z.ZodMiniOptional<typeof WidgetInputBindingsV1Schema>;
+    }, z.core.$strict>;
+    'widgets.group.ungroup': typeof groupRefInput;
+    'widgets.group.set': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof groupRefInput, {
+        width: z.ZodMiniOptional<typeof WidgetGroupWidthV1Schema>;
+        dividers: z.ZodMiniOptional<z.ZodMiniEnum<{ "hairline": "hairline"; "none": "none" }>>;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.group.inputs.set': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof groupRefInput, {
+        bindings: typeof WidgetInputBindingsV1Schema;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.area.layout.list': typeof layoutInput;
+    'widgets.area.layout.create': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof layoutInput, {
+        layoutId: z.ZodMiniString<string>;
+        name: typeof layoutName;
+        fromSurface: z.ZodMiniOptional<typeof areaSurface>;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.area.layout.rename': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof layoutMutationInput, {
+        name: typeof layoutName;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.area.layout.delete': typeof layoutMutationInput;
+    'widgets.area.layout.reorder': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof layoutMutationInput, {
+        position: typeof AnchoredListPositionV1Schema;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.area.layout.select': z.ZodMiniObject<{
+        surface: typeof areaSurface;
+    }, z.core.$strict>;
+    'widgets.catalog.list': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof surfaceInput, {
+        boundSession: z.ZodMiniOptional<typeof VoiceTrackedSessionAddressV1Schema>;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.item.list': typeof surfaceInput;
+    'widgets.item.add': z.ZodMiniObject<{
+        surface: typeof WidgetSurfaceRefV1Schema;
+        instance: typeof WidgetInstanceV1Schema;
+        area: z.ZodMiniOptional<typeof WidgetProjectAreaV1Schema>;
+        size: z.ZodMiniOptional<typeof WidgetSizeV1Schema>;
+        toIndex: z.ZodMiniOptional<typeof index>;
+        placement: z.ZodMiniOptional<typeof SessionBoardItemPlacementV1Schema>;
+        groupId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    }, z.core.$strict>;
+    'widgets.item.remove': typeof refInput;
+    'widgets.item.move': z.ZodMiniUnion<readonly [
+        z.ZodMiniObject<{
+            ref: typeof WidgetInstanceRefV1Schema;
+            toIndex: typeof index;
+            area: z.ZodMiniOptional<typeof WidgetProjectAreaV1Schema>;
+            groupId: z.ZodMiniOptional<z.ZodMiniNullable<z.ZodMiniString<string>>>;
+        }, z.core.$strict>,
+        z.ZodMiniObject<{
+            ref: typeof WidgetInstanceRefV1Schema;
+            to: typeof WidgetMoveDestinationV1Schema;
+        }, z.core.$strict>,
+    ]>;
+    'widgets.item.rename': z.ZodMiniObject<{
+        ref: typeof WidgetInstanceRefV1Schema;
+        displayName: z.ZodMiniNullable<z.ZodMiniString<string>>;
+    }, z.core.$strict>;
+    'widgets.item.size.set': z.ZodMiniUnion<readonly [
+        z.ZodMiniObject<{
+            ref: typeof WidgetInstanceRefV1Schema;
+            size: typeof WidgetSizeV1Schema;
+        }, z.core.$strict>,
+        z.ZodMiniObject<{
+            ref: typeof groupRef;
+            width: typeof WidgetGroupWidthV1Schema;
+        }, z.core.$strict>,
+    ]>;
+    'widgets.item.frame.set': z.ZodMiniObject<{
+        ref: typeof WidgetInstanceRefV1Schema;
+        frameStyle: z.ZodMiniNullable<typeof WidgetFrameStyleV1Schema>;
+    }, z.core.$strict>;
+    'widgets.item.network.set': z.ZodMiniObject<{
+        ref: typeof WidgetInstanceRefV1Schema;
+        network: typeof UiSurfaceNetworkRequestV1Schema;
+    }, z.core.$strict>;
+    'widgets.item.inputs.get': typeof refInput;
+    'widgets.item.inputs.validate': typeof bindingsInput;
+    'widgets.item.inputs.set': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof bindingsInput, {
+        paths: z.ZodMiniOptional<z.ZodMiniArray<typeof InputPathSchema>>;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.item.inputs.reset': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof refInput, {
+        paths: z.ZodMiniOptional<z.ZodMiniArray<typeof InputPathSchema>>;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.item.refresh': typeof refInput;
+}> = {
   'widgets.area.layout.reset': z.strictObject({ surface: areaSurface, expectedRevision: z.nullable(ArtifactRevisionV1Schema) }),
   'widgets.area.layout.undo': z.strictObject({ capture: WidgetAreaPresetUndoV1Schema }),
   'widgets.group.add': z.strictObject({ surface: groupSurface, group: WidgetLayoutGroupV1Schema, toIndex: z.optional(index) }),
@@ -144,11 +262,31 @@ export const WidgetPlacementV1Schema = lazyZodSchema(() => z.strictObject({
   instance: WidgetInstanceV1Schema, area: z.optional(WidgetProjectAreaV1Schema), size: z.optional(WidgetSizeV1Schema), frameStyle: z.optional(WidgetFrameStyleV1Schema),
 }));
 export type WidgetPlacementV1 = z.infer<typeof WidgetPlacementV1Schema>;
-export const WidgetSurfaceReadV1Schema = lazyZodSchema(() => z.strictObject({
+export const WidgetSurfaceReadV1Schema: z.ZodMiniObject<{
+    surface: typeof WidgetSurfaceRefV1Schema;
+    instances: z.ZodMiniArray<typeof WidgetPlacementV1Schema>;
+    context: z.ZodMiniOptional<typeof WidgetInputBindingsV1Schema>;
+    canEdit: z.ZodMiniBoolean<boolean>;
+    items: z.ZodMiniOptional<typeof WidgetLayoutItemsV1Schema>;
+    preset: z.ZodMiniOptional<typeof WidgetAreaPresetStateV1Schema>;
+    state: z.ZodMiniOptional<z.ZodMiniEnum<{ "missing": "missing"; "present": "present" }>>;
+    isShared: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    othersCanWrite: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    revision: z.ZodMiniOptional<z.ZodMiniNullable<typeof ArtifactRevisionV1Schema>>;
+    dashboard: z.ZodMiniOptional<z.ZodMiniObject<{
+        name: z.ZodMiniString<string>;
+        ownerAccountId: z.ZodMiniString<string>;
+        access: typeof ArtifactCallerAccessV1Schema;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   surface: WidgetSurfaceRefV1Schema, instances: z.array(WidgetPlacementV1Schema), canEdit: z.boolean(),
+  /** Shared group-style inputs supplied by a WorkBoard's admitted document. */
+  context: z.optional(WidgetInputBindingsV1Schema),
   items: z.optional(WidgetLayoutItemsV1Schema),
   preset: z.optional(WidgetAreaPresetStateV1Schema),
   state: z.optional(z.enum(['missing', 'present'])), isShared: z.optional(z.boolean()),
+  /** Someone besides the owner can change this surface; readers count a missing value as true. */
+  othersCanWrite: z.optional(z.boolean()),
   revision: z.optional(z.nullable(ArtifactRevisionV1Schema)),
   /** Admitted selected-document facts, independent of Source membership and acting viewer. */
   dashboard: z.optional(z.strictObject({ name: z.string().check(z.trim(), z.minLength(1)), ownerAccountId: z.string().check(z.minLength(1)), access: ArtifactCallerAccessV1Schema })),
@@ -156,7 +294,17 @@ export const WidgetSurfaceReadV1Schema = lazyZodSchema(() => z.strictObject({
   if (new Set(value.instances.map(entry => entry.instance.id)).size !== value.instances.length) context.addIssue({ code: 'custom', path: ['instances'], message: 'Duplicate widget instance identity' });
 })));
 export type WidgetSurfaceReadV1 = z.infer<typeof WidgetSurfaceReadV1Schema>;
-export const WidgetCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
+export const WidgetCatalogEntryV1Schema: z.ZodMiniObject<{
+    publicPresentation: z.ZodMiniOptional<typeof WidgetPublicSnapshotPresentationV1Schema>;
+    sizeDeclaration: typeof WidgetSizeDeclarationV1Schema;
+    presentation: typeof WidgetSurfacePresentationV1Schema;
+    definition: typeof WidgetDefinitionRefV1Schema;
+    title: z.ZodMiniString<string>;
+    fields: z.ZodMiniArray<typeof InputFieldHintSchema>;
+    inputSchema: z.ZodMiniOptional<typeof PluginJsonSchemaV2Schema>;
+    availability: z.ZodMiniEnum<{ "available": "available"; "unavailable": "unavailable"; "denied": "denied" }>;
+    instanceCount: z.ZodMiniNumber<number>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   publicPresentation: z.optional(WidgetPublicSnapshotPresentationV1Schema),
   sizeDeclaration: WidgetSizeDeclarationV1Schema, presentation: WidgetSurfacePresentationV1Schema,
   definition: WidgetDefinitionRefV1Schema, title: z.string().check(z.trim(), z.minLength(1)),
@@ -167,7 +315,7 @@ export const WidgetCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
   instanceCount: z.number().check(z.int(), z.nonnegative(), z.int()),
 }));
 export type WidgetCatalogEntryV1 = z.infer<typeof WidgetCatalogEntryV1Schema>;
-export type WidgetCatalogSourceEntryV1 = Omit<WidgetCatalogEntryV1, 'presentation'>;
+export type WidgetCatalogSourceEntryV1 = Omit<WidgetCatalogEntryV1, 'presentation'> & Pick<WidgetInputDescriptorV1, 'target'>;
 export const WidgetBindingResolutionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), input: z.record(z.string(), StrictJsonValueSchema) }),
   ...(['selection_required', 'invalid', 'unavailable', 'denied'] as const).map(status => z.strictObject({
@@ -178,7 +326,53 @@ export const WidgetBindingResolutionV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 const mutationResult = z.strictObject({ ref: WidgetInstanceRefV1Schema, instance: z.nullable(WidgetInstanceV1Schema), item: z.optional(z.nullable(WidgetLayoutItemV1Schema)), area: z.optional(WidgetProjectAreaV1Schema) });
 const inputsResult = z.strictObject({ ref: WidgetInstanceRefV1Schema, bindings: WidgetInputBindingsV1Schema });
-export const WidgetInstanceActionOutputSchemasV1 = {
+export const WidgetInstanceActionOutputSchemasV1: Readonly<{
+    'widgets.area.layout.reset': typeof WidgetAreaPresetResultV1Schema;
+    'widgets.area.layout.undo': typeof WidgetAreaPresetResultV1Schema;
+    'widgets.group.add': typeof mutationResult;
+    'widgets.group.create': typeof mutationResult;
+    'widgets.group.ungroup': typeof mutationResult;
+    'widgets.group.set': typeof mutationResult;
+    'widgets.group.inputs.set': typeof mutationResult;
+    'widgets.area.layout.list': z.ZodMiniObject<{
+        surface: typeof layoutSurface;
+        layouts: z.ZodMiniArray<typeof WidgetAreaLayoutSummaryV1Schema>;
+    }, z.core.$strict>;
+    'widgets.area.layout.create': typeof WidgetAreaLayoutSummaryV1Schema;
+    'widgets.area.layout.rename': typeof WidgetAreaLayoutSummaryV1Schema;
+    'widgets.area.layout.delete': z.ZodMiniObject<{
+        surface: typeof layoutSurface;
+        artifactId: z.ZodMiniString<string>;
+    }, z.core.$strict>;
+    'widgets.area.layout.reorder': typeof WidgetAreaLayoutSummaryV1Schema;
+    'widgets.area.layout.select': z.ZodMiniObject<{
+        surface: typeof areaSurface;
+    }, z.core.$strict>;
+    'widgets.catalog.list': z.ZodMiniObject<{
+        surface: typeof WidgetSurfaceRefV1Schema;
+        entries: z.ZodMiniArray<typeof WidgetCatalogEntryV1Schema>;
+        presentation: typeof WidgetSurfacePresentationV1Schema;
+    }, z.core.$strict>;
+    'widgets.item.list': typeof WidgetSurfaceReadV1Schema;
+    'widgets.item.add': typeof mutationResult;
+    'widgets.item.remove': typeof mutationResult;
+    'widgets.item.move': z.ZodMiniObject<(ReturnType<typeof z.extend<typeof mutationResult, {
+        fromRef: z.ZodMiniOptional<typeof WidgetInstanceRefV1Schema>;
+        status: z.ZodMiniOptional<z.ZodMiniLiteral<"moved">>;
+    }>>)['shape'], z.core.$strict>;
+    'widgets.item.rename': typeof mutationResult;
+    'widgets.item.size.set': typeof mutationResult;
+    'widgets.item.frame.set': typeof mutationResult;
+    'widgets.item.network.set': typeof mutationResult;
+    'widgets.item.inputs.get': typeof inputsResult;
+    'widgets.item.inputs.validate': typeof WidgetBindingResolutionV1Schema;
+    'widgets.item.inputs.set': typeof mutationResult;
+    'widgets.item.inputs.reset': typeof mutationResult;
+    'widgets.item.refresh': z.ZodMiniObject<{
+        ref: typeof WidgetInstanceRefV1Schema;
+        status: z.ZodMiniLiteral<"refreshed">;
+    }, z.core.$strict>;
+}> = {
   'widgets.area.layout.reset': WidgetAreaPresetResultV1Schema,
   'widgets.area.layout.undo': WidgetAreaPresetResultV1Schema,
   'widgets.group.add': mutationResult,
@@ -189,7 +383,7 @@ export const WidgetInstanceActionOutputSchemasV1 = {
   'widgets.area.layout.rename': WidgetAreaLayoutSummaryV1Schema,
   'widgets.area.layout.delete': z.strictObject({ surface: layoutSurface, artifactId: z.string().check(z.minLength(1)) }),
   'widgets.area.layout.reorder': WidgetAreaLayoutSummaryV1Schema,
-  'widgets.area.layout.select': WidgetSurfaceReadV1Schema,
+  'widgets.area.layout.select': z.strictObject({ surface: areaSurface }),
   'widgets.catalog.list': z.strictObject({ surface: WidgetSurfaceRefV1Schema, entries: z.array(WidgetCatalogEntryV1Schema), presentation: WidgetSurfacePresentationV1Schema }),
   'widgets.item.list': WidgetSurfaceReadV1Schema,
   'widgets.item.add': mutationResult, 'widgets.item.remove': mutationResult,
@@ -214,7 +408,9 @@ export type WidgetSurfaceMutationV1 =
   | Readonly<{ kind: 'size'; instanceId: string; size: z.infer<typeof WidgetSizeV1Schema> }>
   | Readonly<{ kind: 'frame'; instanceId: string; frameStyle: 'card' | 'plain' | null }>
   | Readonly<{ kind: 'inputs'; instanceId: string; bindings: WidgetInstanceV1['bindings']; paths?: readonly string[] }>
-  | Readonly<{ kind: 'inputs_reset'; instanceId: string; paths?: readonly string[] }>;
+  | Readonly<{ kind: 'inputs_reset'; instanceId: string; paths?: readonly string[]; usageFollow?: Readonly<{
+      definition: WidgetInstanceV1['definition']; bindings: WidgetInstanceV1['bindings'];
+    }> }>;
 /** Captured adapters delegate document identity, inventory and CAS to the Artifact owner. */
 export type WidgetAreaLayoutActionPortV1 = Readonly<{
   list(args: Readonly<{ surface: WidgetSurfaceRefV1 }>, context: ActionExecutorContext, signal?: AbortSignal): Promise<readonly WidgetAreaLayoutSummaryV1[] | Extract<ActionExecuteResult, { ok: false }>>;
@@ -232,7 +428,10 @@ export type WidgetActionSurfacePortV1 = Readonly<{
 }>;
 export type WidgetActionInputResolverV1 = Readonly<{
   resolve(args: Readonly<{ ref: WidgetInstanceRefV1; instance: WidgetInstanceV1; context: ActionExecutorContext; groupBindings?: WidgetInstanceV1['bindings']; admission?: 'configuration' | 'execution';
+    /** Internal host admission from this execution; never an Action input or persisted value. */
+    admittedSurfaceRead?: WidgetSurfaceReadV1;
     /** Owner-read bindings before an exact-path edit; absent mounted slots may retain only unchanged references. */
     configurationPatch?: Readonly<{ paths: readonly string[]; previousBindings: WidgetInstanceV1['bindings'] }>; signal?: AbortSignal }>): Promise<WidgetBindingResolutionV1>;
-  readSizeDeclaration(args: Readonly<{ ref: WidgetInstanceRefV1; instance: WidgetInstanceV1; context: ActionExecutorContext; groupBindings?: WidgetInstanceV1['bindings']; signal?: AbortSignal }>): Promise<WidgetSizeDeclarationV1 | null>;
+  readUsagePageFollowBindings?(args: Parameters<WidgetActionInputResolverV1['resolve']>[0]): Promise<WidgetInstanceV1['bindings'] | null>;
+  readSizeDeclaration(args: Readonly<{ ref: WidgetInstanceRefV1; instance: WidgetInstanceV1; context: ActionExecutorContext; groupBindings?: WidgetInstanceV1['bindings']; admittedSurfaceRead?: WidgetSurfaceReadV1; signal?: AbortSignal }>): Promise<WidgetSizeDeclarationV1 | null>;
 }>;

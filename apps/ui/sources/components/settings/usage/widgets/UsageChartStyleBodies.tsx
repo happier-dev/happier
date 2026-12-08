@@ -1,39 +1,68 @@
 import * as React from 'react';
+import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { View } from 'react-native';
 import {
+  formatHappierDataValue,
   UsageAgentRiver, UsageConstellation, UsageCrew, UsageDayInAgents, UsageDaylight, UsageOrbit, UsagePlanetPortrait, UsageRunLength,
   UsageChartGhost, UsagePersonalRecords, UsageScore, UsageShipped, UsageSkyOfDays, UsageSteeringTide, UsageWeekTide, type UsageChartGhostShape,
 } from '@happier-dev/plugin-ui/presentation';
+import { countUsageCalendarActiveDays } from '@happier-dev/protocol/usage/usageAgentCalendar';
+import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { t } from '@/text';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { usageCrewLabels, usageOrbitLabels, usagePlanetLabels, usageShippedLabels, usageSkyLabels } from './usageChartLabels';
-import { formatUsageDuration } from './usageHowYouWorkPresentation';
+import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
-  UsageBodyInsufficient, UsageBodyReading, UsageCoverageLine, isUsageReadOutstanding, type UsageBodyProps,
+  usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels,
+  usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
+} from './usageChartLabels';
+import { formatUsageDuration, usagePlanetLabels } from './usageHowYouWorkPresentation';
+import {
+  UsageBodyInsufficient, UsageBodyNothingYet, UsageBodyPageLine, UsageBodyReadFailed, UsageBodyReading, UsageCoverageLine, isUsageReadFailed, isUsageReadOutstanding, usageAdmittedAccountingCoverage, type UsageBodyProps,
+  joinUsageCaption, usagePeriodPhrase, useUsageCardCaptionFacts, useUsageAnalyticsView, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
 } from './usageBodyKit';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useUsageWidgetPageHasCoverageDetail, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import {
-  formatUsageChartMetric, usageChartClock, usageChartDateLabels, usageChartMetricName, usageChartPercent, usageChartValuesLabels,
+  formatUsageChartMetric, usageActiveDayBasis, usageChartClock, usageChartDateLabels, usageChartMetricName, usageChartPercent, usageChartValuesLabels,
   usageChartWeekdays, useUsageChartHost, type UsageChartMetric,
 } from './usageChartHost';
 import {
-  projectUsageAgentShares, projectUsageConstellationModel, projectUsageDayModel, projectUsageDaylight, projectUsageRiverModel,
-  projectUsageRunLengthModel, projectUsageScoreModel, projectUsageShippedModel, projectUsageSkyModel, projectUsageSteeringModel,
-  projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, resolveUsageChartDay, resolveUsageChartMetric,
+  projectUsageAgentShares, projectUsageConstellationModel, projectUsageDayModel, projectUsageDaylight, projectUsageRiverModel, usageRiverHasShape,
+  projectUsageRunLengthModel, projectUsageScoreModel, projectUsageShippedModel, projectUsageSkyModel, projectUsageSteeringModel, readUsageCalendarMetricCoverage,
+  usageSteeringRecorded,
+  projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, readUsagePersonalCalendar, resolveUsageChartDay, resolveUsageChartMetric,
 } from './usageChartModels';
+import { readUsageChartSources } from './usageSourceSelection';
+import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
+import { UsageWorkPendingNotice, UsageWorkReading, usageWorkLinksNotice, usageWorkPageEmptyLine } from './UsageWorkParts';
 
 export type UsageChartStyleBodyProps = UsageBodyProps;
-
-const HOW_YOU_WORK = ['how_you_work'] as const;
-const LEVEL_NAMES = () => [t('usage.board.charts.levelNone'), t('usage.board.charts.levelQuiet'), t('usage.board.charts.levelSteady'),
-  t('usage.board.charts.levelBusy'), t('usage.board.charts.levelBusiest')];
 
 /**
  * Reading, then "needs data" with its reason; one cause, one line — over the chart's empty frame when it has one.
  * While activity is still being read the chart says it is reading, even when accounting has already answered.
  */
-export function UsageChartPending(props: Readonly<{ slice: UsageBodyProps['slice']; testID: string; title: string; reason: string; ghost?: React.ReactNode }>) {
-  if (isUsageReadOutstanding(props.slice, HOW_YOU_WORK) || isUsageReadOutstanding(props.slice, [...HOW_YOU_WORK, 'accounting']))
-    return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: [...HOW_YOU_WORK] }} />;
+export function UsageChartPending(props: Readonly<{ slice: UsageBodyProps['slice']; testID: string; title: string; reason: string; ghost?: React.ReactNode; onRetry: () => void;
+  /** The measure is unrecorded for this dependency: on a page the view says it once (81 R4). */
+  dependency?: UsagePageDependency;
+}>) {
+  const sources = readUsageChartSources(props.slice);
+  const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
+  const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const cardId = React.useContext(WidgetFrameInstanceIdContext);
+  const presented = useLayoutPresentationActive();
+  const outstanding = isUsageReadOutstanding(props.slice, sources) || isUsageReadOutstanding(props.slice, [...sources, 'accounting']);
+  const failed = !outstanding && isUsageReadFailed(props.slice, sources);
+  const dependency = !outstanding && !failed && !pageNothingRecorded && presented ? props.dependency : undefined;
+  // Registered before paint, so the view's line and this quiet body arrive together.
+  React.useLayoutEffect(() => dependency ? registerDependency?.(dependency, cardId) : undefined, [dependency, registerDependency, cardId]);
+  if (outstanding) return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources }} />;
+  // A failed read is unknown, never "needs data".
+  if (failed) return <UsageBodyReadFailed slice={props.slice} sources={sources} testID={props.testID} onRetry={props.onRetry} />;
+  // Nothing was recorded in the period: the page says so once; the chart keeps one quiet line.
+  if (pageNothingRecorded) return <UsageBodyNothingYet testID={props.testID} />;
+  // The view names the dependency once; the chart keeps its quiet axes (or one quiet line without them).
+  if (dependency && registerDependency) return props.ghost ? <>{props.ghost}</> : <UsageBodyNothingYet testID={props.testID} />;
   const state = <UsageBodyInsufficient testID={`${props.testID}.needsData`} title={props.title} reason={props.reason} replacesContent={!props.ghost} />;
   return props.ghost ? <View style={{ gap: 12 }}>{state}{props.ghost}</View> : state;
 }
@@ -48,7 +77,7 @@ function useChartGhost(serverId: string | null) {
 }
 
 function UsageChartFooter(props: Readonly<{ slice: UsageBodyProps['slice']; testID: string; onRetry: () => void }>) {
-  return <UsageCoverageLine testID={`${props.testID}.coverage`} slice={props.slice} sources={[...HOW_YOU_WORK]} onRetry={props.onRetry} />;
+  return <UsageCoverageLine testID={`${props.testID}.coverage`} slice={props.slice} sources={readUsageChartSources(props.slice)} onRetry={props.onRetry} />;
 }
 
 function useCalendar(props: UsageBodyProps) {
@@ -58,8 +87,12 @@ function useCalendar(props: UsageBodyProps) {
 type UsageAgentCalendarCoverage = NonNullable<ReturnType<typeof useCalendar>>['coverage'];
 /** The selected measure has no admitted population this period (not the same as a quiet period). */
 function isMeasureUnrecorded(coverage: UsageAgentCalendarCoverage, metric: UsageChartMetric): boolean {
-  const owner = metric === 'busy' || metric === 'peakParallel' ? coverage.busy : metric === 'steering' ? coverage.steering : coverage.accounting;
-  return owner === 'unavailable';
+  return readUsageCalendarMetricCoverage(coverage, metric) === 'unavailable';
+}
+
+/** Busy time comes only from read Happier sessions: its absence is the view's one dependency line, not each card's (81 R4). */
+function busyDependency(coverage: UsageAgentCalendarCoverage, metric: UsageChartMetric): Readonly<{ dependency?: UsagePageDependency }> {
+  return (metric === 'busy' || metric === 'peakParallel') && isMeasureUnrecorded(coverage, metric) ? { dependency: 'busy' } : {};
 }
 
 /** The frame names the Style and its measure; the definition title alone ("Rhythm") does not say which chart this is. */
@@ -67,14 +100,36 @@ export function useStyleCaption(style: string, detail?: string | null) {
   useWidgetFrameBodyCaption(detail ? `${style} · ${detail}` : style);
 }
 
+/**
+ * A Rhythm Style is the card's name ("Sky of days", "Week tide"): sibling Rhythm cards must not all read "Rhythm"
+ * (USAGE-ACCEPT #11). The caption keeps only the measure. A name the person gave the widget still wins at the frame.
+ */
+export function useRhythmStyleName(style: string, detail: string | null) {
+  const identity = React.useMemo(() => ({ title: style }), [style]);
+  useWidgetFrameBodyIdentity(identity);
+  useWidgetFrameBodyCaption(detail);
+}
+
 /* ═════ Rhythm · Sky of days | Week tide | Daylight ═════ */
+
+/** Each chart Style's own name, shared by its body and by the frame while its first read is in flight. */
+export const USAGE_RHYTHM_CHART_STYLE_NAME = {
+  sky: 'usage.board.charts.inputSky',
+  weekTide: 'usage.board.charts.inputWeekTide',
+  daylight: 'usage.board.charts.inputDaylight',
+} as const;
 
 export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const calendar = useCalendar(props);
   const metric = resolveUsageChartMetric(props.query.metric, 'busy');
   const colourBy = props.presentation?.colourBy === 'leadingAgent' ? 'leadingAgent' : 'intensity';
-  const model = React.useMemo(() => calendar ? projectUsageSkyModel(calendar, metric, colourBy, Date.now()) : null, [calendar, metric, colourBy]);
+  const period = props.query.period;
+  const readsCostLeaders = metric === 'cost' && colourBy === 'leadingAgent';
+  const pageCost = useUsageAnalyticsView(props.slice, props.query, readsCostLeaders)?.pageCost;
+  const model = React.useMemo(() => calendar ? projectUsageSkyModel(calendar, metric, colourBy, Date.now(), period,
+    readsCostLeaders ? { timeline: pageCost?.accounting.engineTimeline, selection: pageCost?.selection ?? null } : undefined, props.slice.accounting) : null,
+    [calendar, metric, colourBy, period, pageCost, readsCostLeaders, props.slice.accounting]);
   const agents = React.useMemo(() => {
     const ids = new Set<string>();
     for (const day of model?.days ?? []) {
@@ -85,15 +140,16 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   }, [model, host.agent]);
   const metricName = usageChartMetricName(metric);
   const ghost = useChartGhost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputSky'), metricName);
-  if (!model) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+  // The caption names the plotted measure (W2). The streak describes recorded usage.
+  useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.sky), usageActiveDayBasis(metric));
+  if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   if (calendar && (isMeasureUnrecorded(calendar.coverage, metric) || !model.days.some((day) => day.state !== 'unknown')))
-    return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.metricNotRecordedTitle', { metric: metricName })} reason={t('usage.board.charts.metricNotRecordedHint')}
-      ghost={ghost('sky', props.testID, { count: model.days.length, ticks: [] })} />;
+    return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.metricNotRecordedTitle', { metric: metricName })} reason={t('usage.board.charts.metricNotRecordedHint')}
+      ghost={ghost('sky', props.testID, { count: model.days.length, ticks: [] })} {...busyDependency(calendar.coverage, metric)} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.sky`}>
     <UsageSkyOfDays theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.skyChart`}
       label={t('usage.board.charts.skyA11y', { metric: metricName, count: model.days.length })}
-      labels={usageSkyLabels({ query: props.query, metricName, formatValue: (value) => formatUsageChartMetric(metric, value), colourBy })} />
+      labels={usageSkyLabels({ query: props.query, metricName, streakLowerBound: model.streakLowerBound, formatValue: (value) => formatUsageChartMetric(metric, value), colourBy: model.colourBy })} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -104,16 +160,14 @@ export function UsageWeekTideStyleBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'busy');
   const model = React.useMemo(() => calendar ? projectUsageWeekHours(calendar, metric) : null, [calendar, metric]);
   const ghost = useChartGhost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputWeekTide'), usageChartMetricName(metric));
-  if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} testID={props.testID}
-    ghost={calendar ? ghost('tide', props.testID, { rows: usageChartWeekdays() }) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
+  useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.weekTide), usageChartMetricName(metric));
+  if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
+    ghost={calendar ? ghost('tide', props.testID, { rows: usageChartWeekdays() }) : undefined} {...(calendar ? busyDependency(calendar.coverage, metric) : {})} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
       ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.metricNotByHourReason', { metric: usageChartMetricName(metric) })} />;
-  const weekdays = usageChartWeekdays();
   return <View style={{ gap: 12 }} testID={`${props.testID}.tide`}>
     <UsageWeekTide theme={host.theme} paint={host.paint} model={model} label={t('usage.board.charts.tideA11y', { metric: usageChartMetricName(metric) })} testID={`${props.testID}.tideChart`}
-      labels={{ weekdays, clock: usageChartClock, peak: (weekday, hour, value) => t('usage.board.charts.tidePeak', { when: `${weekdays[weekday]} ${usageChartClock(hour)}`, value: formatUsageChartMetric(metric, value) }),
-        values: { ...usageChartValuesLabels(), weekdayColumn: t('usage.board.charts.weekdayColumn'), formatValue: (value) => formatUsageChartMetric(metric, value), levelNames: LEVEL_NAMES() } }} />
+      labels={usageWeekTideLabels(value => formatUsageChartMetric(metric, value))} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -124,19 +178,15 @@ export function UsageDaylightStyleBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'busy');
   const model = React.useMemo(() => calendar ? projectUsageDaylight(calendar, metric, props.slice) : null, [calendar, metric, props.slice]);
   const ghost = useChartGhost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputDaylight'), usageChartMetricName(metric));
-  if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} testID={props.testID}
-    ghost={calendar ? ghost('daylight', props.testID) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
+  useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.daylight), usageChartMetricName(metric));
+  if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
+    ghost={calendar ? ghost('daylight', props.testID) : undefined} {...(calendar ? busyDependency(calendar.coverage, metric) : {})} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
       ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.metricNotByHourReason', { metric: usageChartMetricName(metric) })} />;
-  const window = (from: number, to: number) => `${usageChartClock(from)}–${usageChartClock(to)}`;
   return <View style={{ gap: 12 }} testID={`${props.testID}.daylight`}>
     <UsageDaylight theme={host.theme} paint={host.paint} model={model} label={t('usage.board.charts.daylightA11y', { metric: usageChartMetricName(metric) })} testID={`${props.testID}.daylightChart`}
-      labels={{ clock: usageChartClock,
-        night: (from, to, share) => share === null ? t('usage.board.charts.nightWindow', { window: window(from, to) }) : t('usage.board.charts.nightWindowShare', { window: window(from, to), share: usageChartPercent(share) }),
-        caption: (peak, share) => peak === null ? (share === null ? t('usage.board.charts.daylightCaptionNoPeak') : t('usage.board.charts.daylightCaptionNightOnly', { share: usageChartPercent(share) }))
-          : share === null ? t('usage.board.charts.daylightCaption', { hour: usageChartClock(peak) }) : t('usage.board.charts.daylightCaptionNight', { hour: usageChartClock(peak), share: usageChartPercent(share) }),
-        values: { ...usageChartValuesLabels(), hourColumn: t('usage.board.charts.hourColumn'), valueColumn: usageChartMetricName(metric), formatValue: (value) => formatUsageChartMetric(metric, value), levelNames: LEVEL_NAMES() } }} />
+      labels={usageDaylightLabels(usageChartMetricName(metric),
+        value => formatUsageChartMetric(metric, value))} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -151,18 +201,13 @@ export function UsageDayStyleBody(props: UsageChartStyleBodyProps & Readonly<{ s
   const agents = React.useMemo(() => (model?.lanes ?? []).flatMap(lane => lane.agentId === null ? [] : [host.agent(lane.agentId)]), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);
   useStyleCaption(t('usage.board.charts.dayTitle'), model ? usageChartDateLabels(props.query).day(model.date) : null);
-  if (!model || model.lanes.length === 0) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.dayEmptyTitle')} reason={t('usage.board.charts.dayEmptyReason')}
+  if (!model || model.lanes.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.dayEmptyTitle')} reason={t('usage.board.charts.dayEmptyReason')}
     ghost={calendar ? ghost('lanes', props.testID) : undefined} />;
   const dates = usageChartDateLabels(props.query);
   return <View style={{ gap: 12 }} testID={`${props.testID}.day`}>
     <UsageDayInAgents theme={host.theme} paint={host.paint} agents={agents} model={model} style={props.style} testID={`${props.testID}.dayChart`}
       label={t('usage.board.charts.dayA11y', { day: dates.day(model.date), count: model.peak.count })}
-      labels={{ unknownAgent: t('usage.board.charts.unknownAgent'), peakOnlyCaption: t('usage.board.charts.peakOnlyCaption'), clock: usageChartClock, duration: formatUsageDuration, atOnce: t('usage.board.charts.atOnce'), turns: t('usage.board.charts.turns'), agentTime: t('usage.board.charts.agentTime'),
-        peak: (count, at) => t('usage.board.charts.peakAt', { count, time: usageChartClock(at) }), peakCount: (count) => t('usage.board.charts.atOnceCount', { count }),
-        peakLine: (at, byAgent) => `${usageChartClock(at)} · ${byAgent.map((entry) => `${entry.name} ${entry.count}`).join(', ')}`,
-        waiting: t('usage.board.charts.waitingForYou'), caption: { lanes: t('usage.board.charts.lanesCaption'), dial: t('usage.board.charts.dialCaption') },
-        values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), agentTimeColumn: t('usage.board.charts.agentTime'), spansColumn: t('usage.board.charts.spansColumn'),
-          formatSpan: (from, to) => `${usageChartClock(from)}–${usageChartClock(to)}` } }} />
+      labels={usageParallelLabels()} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -174,65 +219,93 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
   const calendar = useCalendar(props);
   const model = React.useMemo(() => calendar ? projectUsageScoreModel(calendar, props.presentation?.day) : null, [calendar, props.presentation?.day]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId === null ? [] : [host.agent(row.agentId)]), [model, host.agent]);
-  useWidgetFrameBodyCaption(model ? t('usage.board.charts.scoreSubtitle', { week: usageChartDateLabels(props.query).short(model.weekStart) }) : null);
-  if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, 'busy'))) return <UsageChartPending slice={props.slice} testID={props.testID}
+  const dates = usageChartDateLabels(props.query);
+  const shown = useUsageCardCaptionFacts(props.query);
+  const period = model && props.presentation?.day
+    ? (model.weekStart === model.endDate ? dates.short(model.weekStart) : `${dates.short(model.weekStart)} – ${dates.short(model.endDate)}`)
+    : shown.period;
+  // A longer period is folded onto one Mon–Sun week: the caption says so, never the period alone over a weekday axis.
+  const caption = joinUsageCaption(period, model?.byWeekday ? t('usage.board.charts.scoreByWeekday') : null);
+  useWidgetFrameBodyCaption(caption);
+  if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, 'busy'))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
+    {...(calendar ? busyDependency(calendar.coverage, 'busy') : {})}
     title={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }) : t('usage.board.charts.needsDataTitle')}
     reason={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.needsCalendarReason')} />;
-  const dates = usageChartDateLabels(props.query);
   const start = Date.parse(`${model.weekStart}T12:00:00Z`);
   const dayDate = (index: number) => new Date(start + index * 86_400_000).toISOString().slice(0, 10);
+  const weekdays = model.byWeekday ? usageChartWeekdays() : null;
   return <View style={{ gap: 12 }} testID={`${props.testID}.score`}>
     <UsageScore theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.scoreChart`}
-      label={t('usage.board.charts.scoreA11y', { week: dates.short(model.weekStart) })}
-      labels={{ day: (index) => dates.weekday(dayDate(index)), clock: usageChartClock,
+      label={`${t('usage.widgets.usage_score')} · ${caption}`}
+      labels={{ day: (index) => weekdays?.[index] ?? dates.weekday(dayDate(index)), clock: usageChartClock,
         key: { light: t('usage.board.charts.scoreLight'), medium: t('usage.board.charts.scoreMedium'), strong: t('usage.board.charts.scoreStrong'),
           presence: t('usage.board.charts.scorePresence'), presenceNote: t('usage.board.charts.scorePresenceNote') },
-        unknownAgent: t('usage.board.charts.unknownAgent'),
+        unknownAgent: usageAgentTitle(''), other: t('usage.modelMix.other'),
         values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), dayColumn: t('usage.board.charts.dateColumn'), hoursColumn: t('usage.board.charts.busyHoursColumn'),
-          formatHours: (minutes) => minutes.flatMap((value, hour) => value ? [`${usageChartClock(hour)} ${t('usage.board.charts.minutes', { count: value })}`] : []).join(', ') } }} />
+          formatHours: (minutes) => minutes.flatMap((value, hour) => value ? [`${usageChartClock(hour)} ${formatUsageDuration(value * 60_000)}`] : []).join(', ') } }} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
 
-function useAgentShares(props: UsageChartStyleBodyProps, metric: UsageChartMetric) {
-  const calendar = useCalendar(props);
-  return React.useMemo(() => calendar ? projectUsageAgentShares(calendar, metric) : null, [calendar, metric]);
+function useAgentShares(props: UsageChartStyleBodyProps, metric: UsageChartMetric, formatCoverage?: Parameters<typeof projectUsageAgentShares>[2]) {
+  const calendar = React.useMemo(() => readUsageAgentAccountingCalendar(props.slice), [props.slice]);
+  const shares = React.useMemo(() => calendar ? projectUsageAgentShares(calendar, metric, formatCoverage) : null, [calendar, metric, formatCoverage]);
+  return { calendar, shares };
 }
 
 export function UsageOrbitBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useWidgetFrameBodyCaption(t('usage.board.charts.shareOf', { metric: usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) }));
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  const shares = useAgentShares(props, metric);
+  const { calendar, shares } = useAgentShares(props, metric);
+  const metricName = usageChartMetricName(metric);
+  // On the Usage page the lens already names the metric the shares are of (design clarity 1203 #7).
+  const shownOrbit = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(shownOrbit.metric ? t('usage.board.charts.shareOf', { metric: metricName }) : false);
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
-  if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+  if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.orbit`}>
     <UsageOrbit theme={host.theme} paint={host.paint} agents={agents} model={shares} renderPlanet={host.renderPlanet} testID={`${props.testID}.orbitChart`}
-      label={t('usage.board.charts.orbitA11y', { metric: usageChartMetricName(metric) })}
+      label={t('usage.board.charts.orbitA11y', { metric: metricName })}
       labels={usageOrbitLabels()} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
 
+function usageCrewCoverageLabel(status: UsageAgentCalendarCoverage['accounting']) {
+  // Unknown coverage makes no claim on the row; the page's own coverage line says why once.
+  return status === 'complete_for_supplied_facts' ? { long: t('usage.board.charts.coverageMeasured'), short: t('usage.board.charts.coverageMeasuredShort') }
+    : status === 'partial' ? { long: t('usage.board.charts.coveragePartial'), short: t('usage.board.charts.coveragePartialShort') }
+    : undefined;
+}
+
+/**
+ * Where the Crew says its coverage. A caveat every row shares is one indicator in the card's header ("Partial"), never the
+ * same sentence on each row; rows carry their own only when they differ (USAGE-DESIGN-PASS-57 #17).
+ */
+function resolveUsageCrewCoverage(statuses: readonly UsageAgentCalendarCoverage['accounting'][]): Readonly<{
+  rows: typeof usageCrewCoverageLabel | undefined; header: string | null }> {
+  const shared = statuses.length > 0 && statuses.every(status => status === statuses[0]);
+  if (!shared) return { rows: usageCrewCoverageLabel, header: null };
+  return { rows: undefined, header: statuses[0] === 'partial' ? t('usage.board.charts.coveragePartialShort') : null };
+}
+
 export function UsageCrewBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputCrew'), usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')));
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  const shares = useAgentShares(props, metric);
+  const calendar = React.useMemo(() => readUsageAgentAccountingCalendar(props.slice), [props.slice]);
+  const coverage = React.useMemo(() => resolveUsageCrewCoverage((calendar?.periodSummary.agents ?? []).map(entry => entry.coverage.accounting)),
+    [calendar]);
+  const shares = React.useMemo(() => calendar ? projectUsageAgentShares(calendar, metric, coverage.rows) : null, [calendar, metric, coverage.rows]);
+  // The frame already titles the card; the caption keeps only what the rows need: the metric when the lens does not say
+  // it, what an active day is, and a coverage word every row shares (design clarity 1203 #8).
+  const shownCrew = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(shownCrew.period, shownCrew.metric ? usageChartMetricName(metric) : null,
+    shares?.length ? usageActiveDayBasis('usage') : null, coverage.header));
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
-  const calendar = useCalendar(props);
-  // How each Agent is measured comes from its own admitted source members, never one global badge.
-  const model = React.useMemo(() => {
-    const label = (status: string | undefined) => status === 'complete_for_supplied_facts' ? { long: t('usage.board.charts.coverageMeasured'), short: t('usage.board.charts.coverageMeasuredShort') }
-      : status === 'partial' ? { long: t('usage.board.charts.coveragePartial'), short: t('usage.board.charts.coveragePartialShort') }
-      // Unknown coverage makes no claim on the row; the page's own coverage line says why once.
-      : undefined;
-    return calendar ? projectUsageAgentShares(calendar, metric, label) : [];
-  }, [calendar, metric]);
-  if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
-  const activeDays = props.slice.howYouWork?.agentCalendar?.days.filter((day) => (day.totals.eventCount ?? 0) > 0).length ?? null;
+  if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+  const activeDays = calendar ? countUsageCalendarActiveDays(calendar.days) : null;
   return <View style={{ gap: 12 }} testID={`${props.testID}.crew`}>
-    <UsageCrew theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.crewChart`} label={t('usage.board.charts.crewA11y')}
+    <UsageCrew theme={host.theme} paint={host.paint} agents={agents} model={shares} testID={`${props.testID}.crewChart`} label={t('usage.board.charts.crewA11y')}
       labels={usageCrewLabels(activeDays)} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
@@ -240,41 +313,55 @@ export function UsageCrewBody(props: UsageChartStyleBodyProps) {
 
 export function UsageRiverStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputRiver'), usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')));
+  const shownRiver = useUsageCardCaptionFacts(props.query);
+  useStyleCaption(t('usage.board.charts.inputRiver'), shownRiver.metric ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : null);
   const calendar = useCalendar(props);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  const model = React.useMemo(() => calendar ? projectUsageRiverModel(calendar, metric) : null, [calendar, metric]);
-  const agents = React.useMemo(() => [...new Set((model?.weeks ?? []).flatMap((week) => week.shares.flatMap(row => row.agentId === null ? [] : [row.agentId])))].map(host.agent), [model, host.agent]);
-  if (!model) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.riverEmptyTitle')} reason={t('usage.board.charts.riverEmptyReason')} />;
-  const dates = usageChartDateLabels(props.query);
+  const accounting = props.slice.accounting;
+  const model = React.useMemo(() => calendar
+    ? projectUsageRiverModel(calendar, metric, usageAdmittedAccountingCoverage(accounting))
+    : null, [calendar, metric, accounting]);
+  const agents = React.useMemo(() => [...new Set((model?.weeks ?? []).flatMap((week) => (week.shares ?? []).flatMap(row => row.agentId === null ? [] : [row.agentId])))].map(host.agent), [model, host.agent]);
+  if (!model || !usageRiverHasShape(model)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.riverEmptyTitle')} reason={t('usage.board.charts.riverEmptyReason')} />;
+  // Weeks were read but no agent holds a share of any: the chart has nothing to draw, so it says so like its siblings.
+  if (!model.weeks.some(week => (week.shares?.length ?? 0) > 0)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.river`}>
     <UsageAgentRiver theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.riverChart`}
       label={t('usage.board.charts.riverA11y', { metric: usageChartMetricName(metric) })}
-      labels={{ week: dates.short, inline: (name, share) => `${name} ${usageChartPercent(share)}`, caption: t('usage.board.charts.riverCaption'), unknownAgent: t('usage.board.charts.unknownAgent'),
-        partialWeek: (start, end) => t('usage.board.charts.partialWeek', { from: dates.short(start), to: dates.short(end) }),
-        values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'), totalColumn: usageChartMetricName(metric),
-          formatTotal: (total) => formatUsageChartMetric(metric, total), percent: usageChartPercent } }} />
+      labels={usageRiverLabels(props.query, model, {
+        totalColumn: usageChartMetricName(metric),
+        formatTotal: value => formatUsageChartMetric(metric, value),
+      })} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
 
 export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputShipped'));
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const title = t('usage.board.charts.inputShipped');
+  useStyleCaption(title);
   const model = React.useMemo(() => projectUsageShippedModel(props.slice), [props.slice]);
-  const agents = React.useMemo(() => [...new Set(model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
-    [model, host.agent]);
+  const colourBy = props.presentation?.colourBy === 'accent' ? 'accent' : 'agent';
+  const agents = React.useMemo(() => [...new Set(colourBy === 'agent' && model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
+    [model, host.agent, colourBy]);
+  const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   if (!model || model.total === 0) {
-    if (isUsageReadOutstanding(props.slice, ['work'])) return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: ['work'] }} />;
-    // "None merged" is only true when pull requests were read; the page header already says why they weren't.
-    if (!props.slice.sources.some((source) => source.source === 'work' && ['available', 'partial', 'stale'].includes(source.status)))
-      return <UsageBodyInsufficient testID={`${props.testID}.unavailable`} title={t('usage.board.charts.shippedUnavailableTitle')} />;
-    return <UsageBodyInsufficient testID={`${props.testID}.empty`} title={t('usage.board.charts.shippedEmptyTitle')} reason={t('usage.board.charts.shippedEmptyReason')} />;
+    const evidence = readUsageWorkOutcomesEvidence(props.slice, 'mergedOutcomes');
+    if (evidence === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;
+    const { cause } = notice;
+    if (evidence === 'unavailable' || evidence === 'partial')
+      return pageHasDetail ? <UsageBodyPageLine testID={`${props.testID}.unavailable`} title={usageWorkPageEmptyLine(readUsagePageWorkOffline([props.slice]))} />
+        : <UsageBodyInsufficient testID={`${props.testID}.unavailable`} title={t('usage.board.charts.shippedUnavailableTitle')} reason={cause ?? undefined} />;
+    return <UsageBodyInsufficient testID={`${props.testID}.empty`} title={t('usage.board.charts.shippedEmptyTitle')} reason={cause ?? t('usage.board.charts.shippedEmptyReason')} />;
   }
   return <View style={{ gap: 12 }} testID={`${props.testID}.shipped`}>
     <UsageShipped theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.shippedChart`}
-      label={t('usage.board.charts.shippedA11y', { count: model.total })}
-      labels={usageShippedLabels(props.query, 'agent')} />
+      label={model.total === null
+        ? `${title} · ${t('usage.board.page.mergedPrs')} · ${t('usage.board.page.notMeasuredYet')}`
+        : t('usage.board.charts.shippedA11y', { count: model.total })}
+      labels={usageShippedLabels(props.query, colourBy)} />
+    <UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -282,17 +369,22 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
 export function UsageConstellationBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   useWidgetFrameBodyCaption(t('usage.board.charts.constellationSubtitle'));
-  const shares = useAgentShares(props, 'tokens');
+  const { shares } = useAgentShares(props, 'tokens');
   const model = React.useMemo(() => projectUsageConstellationModel(props.slice, shares ?? []), [props.slice, shares]);
   const agents = React.useMemo(() => model.nodes.flatMap((node) => node.agentId === null ? [] : [host.agent(node.agentId)]), [model, host.agent]);
-  if (model.nodes.length === 0) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCollaborationReason')} />;
+  if (model.nodes.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCollaborationReason')} />;
+  // No link to draw is one quiet line, as Human loop says it, never the whole cast in a ring (USAGE-ACCEPT-1118 #8).
+  // An unread summary says so; a read one with no links says none happened, or how many starts had no named source.
+  if (!model.edges && isUsageReadOutstanding(props.slice, ['how_you_work']))
+    return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: ['how_you_work'] }} />;
+  if (!model.edges?.length) return <UsageBodyInsufficient testID={`${props.testID}.empty`}
+    title={model.edges ? t('usage.board.charts.nodesOnly') : t('usage.board.charts.collaborationNotRecorded')}
+    {...(model.edges ? { reason: model.unknownStarts ? t('usage.board.charts.unknownStarts', { count: model.unknownStarts }) : t('usage.board.charts.needsCollaborationReason') } : {})} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.constellation`}>
     <UsageConstellation theme={host.theme} paint={host.paint} agents={agents} model={model} renderPlanet={host.renderPlanet} testID={`${props.testID}.constellationChart`}
       label={t('usage.board.charts.constellationA11y')}
-      labels={{ kinds: { session: t('usage.board.charts.edgeSession'), run: t('usage.board.charts.edgeRun'), native: t('usage.board.charts.edgeNative') },
-        arrowNote: t('usage.board.charts.edgeNote'), unknownStarts: (count) => t('usage.board.charts.unknownStarts', { count }),
-        nodesOnly: props.slice.howYouWork?.collaboration ? t('usage.board.charts.nodesOnly') : t('usage.board.charts.collaborationNotRecorded'),
-        unknownAgent: t('usage.board.charts.unknownAgent') }} />
+      labels={usageConstellationLabels(props.slice.howYouWork?.collaboration
+        ? t('usage.board.charts.nodesOnly') : t('usage.board.charts.collaborationNotRecorded'))} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -301,51 +393,58 @@ export function UsageConstellationBody(props: UsageChartStyleBodyProps) {
 
 export function UsagePlanetBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  const calendar = useCalendar(props);
-  const intervals = props.slice.howYouWork?.intervals ?? null;
+  const calendar = readUsagePersonalCalendar(props.slice);
   const model = React.useMemo(() => {
-    return calendar ? projectUsagePortraitModel(calendar, intervals?.maxParallel ?? null, Date.now()) : null;
-  }, [calendar, intervals]);
-  if (!model) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+    return calendar ? projectUsagePortraitModel(calendar, Date.now(), props.slice.accounting) : null;
+  }, [calendar, props.slice.accounting]);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, usageActiveDayBasis('usage')));
+  if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.planet`}>
     <UsagePlanetPortrait theme={host.theme} paint={host.paint} model={model} renderPlanet={host.renderPlanet} testID={`${props.testID}.planetChart`} label={t('usage.board.charts.planetA11y')}
-      labels={usagePlanetLabels()} />
+      labels={usagePlanetLabels(model.streakLowerBound)} />
   </View>;
 }
 
 export function UsageSteeringStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
+  const unknown = formatHappierDataValue(null);
   useStyleCaption(t('usage.board.charts.inputSteering'));
   const model = React.useMemo(() => projectUsageSteeringModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId ? [host.agent(row.agentId)] : []), [model, host.agent]);
-  if (!model || model.rows.length === 0) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.steeringEmptyTitle')} reason={t('usage.board.charts.steeringEmptyReason')} />;
+  // Busy agents that nobody steered or answered from a phone are a measured zero, said once ("No steering recorded"),
+  // never a lane each of flat zeros; once one agent was steered, the others' zero rates compare against it.
+  if (!model || !usageSteeringRecorded(model)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.steeringEmptyTitle')} reason={t('usage.board.charts.steeringEmptyReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.steering`}>
     <UsageSteeringTide theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.steeringChart`} label={t('usage.board.charts.steeringA11y')}
-      labels={{ clock: usageChartClock, unknownAgent: t('usage.board.charts.unknownAgent'), perBusyHourHeader: t('usage.board.charts.steersPerBusyHour'),
+      labels={{ clock: usageChartClock, unknownAgent: usageAgentTitle(''), perBusyHourHeader: t('usage.board.charts.steersPerBusyHour'),
         fromPhoneHeader: t('usage.board.charts.fromPhone'), perBusyHourUnit: t('usage.board.charts.steersPerBusyHourUnit'), answers: t('usage.board.charts.answers'),
-        rate: (value) => value === null ? '—' : (Math.round(value * 10) / 10).toString(),
-        detail: (steers, busyMs) => t('usage.board.charts.steersDetail', { steers: steers ?? '—', busy: busyMs === null ? '—' : formatUsageDuration(busyMs) }),
-        count: (value) => value === null ? '—' : String(value), caption: t('usage.board.charts.steeringCaption') }} />
+        rate: (value) => value === null ? unknown : (Math.round(value * 10) / 10).toString(),
+        detail: (steers, busyMs) => busyMs === null
+          ? steers === null ? '' : t('usage.board.charts.steersCount', { count: steers })
+          : t('usage.board.charts.steersDetail', { steers: steers ?? unknown, busy: formatUsageDuration(busyMs) }),
+        count: (value) => value === null ? unknown : String(value), caption: t('usage.board.charts.steeringCaption'),
+        unsteered: (names) => names.length <= 3 ? t('usage.board.charts.notSteered', { names: names.join(', ') })
+          : t('usage.board.charts.notSteeredMore', { names: names.slice(0, 3).join(', '), count: names.length - 3 }),
+        values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), steersColumn: t('usage.board.charts.metric_steering') } }} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
 
 export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useWidgetFrameBodyCaption(t('usage.board.charts.runSubtitle'));
+  const galaxy = props.presentation?.style === 'galaxy';
+  useStyleCaption(galaxy ? t('usage.board.charts.inputGalaxy') : t('usage.board.charts.runSubtitle'));
   const model = React.useMemo(() => projectUsageRunLengthModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId ? [host.agent(row.agentId)] : []), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);
-  if (!model) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.runEmptyTitle')} reason={t('usage.board.charts.runEmptyReason')}
+  if (!model || (model.rows.length === 0 && model.openCount === 0 && model.croppedCount === 0)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.runEmptyTitle')} reason={t('usage.board.charts.runEmptyReason')}
     ghost={props.slice.howYouWork ? ghost('runs', props.testID, { ticks: [t('usage.board.charts.tickMinute'), t('usage.board.charts.tickTenMinutes'), t('usage.board.charts.tickHour'), t('usage.board.charts.tickFourHours')] }) : undefined} />;
+  const geometryCaption = t(galaxy ? 'usage.board.charts.galaxyCaption' : 'usage.board.charts.runCaption');
   return <View style={{ gap: 12 }} testID={`${props.testID}.runLength`}>
-    <UsageRunLength theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.runLengthChart`} label={t('usage.board.charts.runA11y')}
-      labels={{ duration: formatUsageDuration, unknownAgent: t('usage.board.charts.unknownAgent'),
-        detail: (p90, samples) => t('usage.board.charts.runDetail', { p90: formatUsageDuration(p90), count: samples }),
-        ticks: { minute: t('usage.board.charts.tickMinute'), tenMinutes: t('usage.board.charts.tickTenMinutes'), hour: t('usage.board.charts.tickHour'), fourHours: t('usage.board.charts.tickFourHours') },
-        caption: model.openCount > 0 ? t('usage.board.charts.runCaptionOpen', { count: model.openCount }) : t('usage.board.charts.runCaption'),
-        values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), medianColumn: t('usage.board.charts.median'), p90Column: t('usage.board.charts.p90'),
-          samplesColumn: t('usage.board.charts.closedTurns'), formatCount: (count) => count.toLocaleString() } }} />
+    <UsageRunLength theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.runLengthChart`} label={t(galaxy ? 'usage.board.charts.inputGalaxy' : 'usage.board.charts.runA11y')}
+      style={galaxy ? 'galaxy' : 'runLength'} renderPlanet={host.renderPlanet}
+      labels={usageRunLengthLabels(geometryCaption)} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
@@ -354,27 +453,30 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
 
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputPersonalRecords'));
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
+  useRhythmStyleName(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis('usage'));
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
-  if (!facts) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+  if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);
   const agents = new Set((props.slice.howYouWork?.agentCalendar?.days ?? []).flatMap((day) => day.agents.flatMap((entry) => entry.agentId ? [entry.agentId] : [])));
   const records = [
-    facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: t('usage.board.charts.daysCount', { count: facts.longestStreak.days }),
+    facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
+      t('usage.board.charts.daysCount', { count: facts.longestStreak.days })].filter(Boolean).join(' '),
       detail: facts.longestStreak.ongoing ? t('usage.board.charts.recordRangeOngoing', { from: dates.short(facts.longestStreak.startDate), to: dates.short(facts.longestStreak.endDate) })
         : t('usage.board.charts.recordRange', { from: dates.short(facts.longestStreak.startDate), to: dates.short(facts.longestStreak.endDate) }) } : null,
     facts.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value),
       detail: `${usageChartMetricName(metric)} · ${dates.day(facts.busiestDay.date)}` } : null,
     facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,
     facts.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
-      detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : t('usage.board.charts.unknownAgent') } : null,
+      detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : usageAgentTitle('') } : null,
+    facts.mergedPrs === null ? null : { id: 'merged', title: t('usage.board.page.mergedPrs'), value: formatHappierDataValue(facts.mergedPrs),
+      detail: usagePeriodPhrase(props.query) },
     facts.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
       detail: dates.day(facts.mostAgents.date) } : null,
   ].filter((record): record is NonNullable<typeof record> => record !== null);
-  if (records.length === 0) return <UsageChartPending slice={props.slice} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+  if (records.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.records`}>
-    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} caption={t('usage.board.charts.recordsCaption')} testID={`${props.testID}.recordsList`} />
+    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} testID={`${props.testID}.recordsList`} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

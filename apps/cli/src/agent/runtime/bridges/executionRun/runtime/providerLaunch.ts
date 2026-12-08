@@ -1,41 +1,60 @@
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { join } from 'node:path';
 
+import { createExecutionRunProviderRefusal } from '../errors';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import type { BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1, ProviderErrorV1 } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, TeamCredentialProviderModelSelectionV1, ProviderErrorV1 } from '@happier-dev/protocol';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { prepareDirectProviderLaunch, type DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
-import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
+import type { PrepareProviderLaunchInput } from '@/providers/lifecycle/prepareLaunch';
+import type { ManagedPurposeLaunchContext } from '@/providers/lifecycle/managedPurposeLaunch';
 import type { ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { createExecutionRunCodedError } from '../errors';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
+import { bindBackgroundTaskGeneration, type BackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
+import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
 
 type Cleanup = (() => void | Promise<void>) | null;
 
+export type ExecutionRunConnectedAccountProviderLaunch = Pick<ManagedPurposeLaunchContext,
+    'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport'
+    | 'observeConnectedAccountSourceModels' | 'resolveProviderAddresses'>;
+
 export type ExecutionRunProviderSelectionInput = Readonly<{
     signal?: AbortSignal;
-    selection: ProviderBoundModelRef;
+    backgroundTaskDirect?: true | 'voice_auto';
+    selection: PersonalSessionModelRef;
+    sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     backendTarget: BackendTargetRefV2Input;
     machineId?: string;
     agentId: string;
     runId: string;
     connectedServices?: ConnectedServiceBindingsV2 | null;
-    featureEnabled: boolean;
+    featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
     happyHomeDir: string;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+    resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+    managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
+    connectedAccountProviderLaunch?: ExecutionRunConnectedAccountProviderLaunch;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
     /** Borrowed from this Run's pinned daemon snapshot; its owner releases it. */
     runtimeRegistryLease?: PluginRuntimeRegistryLease;
@@ -43,45 +62,31 @@ export type ExecutionRunProviderSelectionInput = Readonly<{
 
 /** Only the caller's exact choice crosses the existing snapshot service seam. */
 export type ExecutionRunProviderLaunchRequest = Readonly<{
-    selection: ProviderBoundModelRef;
+    runnerAgentTarget?: AgentExecutionTargetV1;
+    selection?: PersonalSessionModelRef;
+    teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     backendTarget: BackendTargetRefV2Input;
     agentId: string;
     runId: string;
     controllerOccurrenceId?: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
     expectedAccountSettingsScopeKey: string;
 }>;
 
 export type ExecutionRunProviderLaunchServices = Readonly<{
-    admitInheritedSelection(input: ExecutionRunProviderLaunchRequest, signal?: AbortSignal): Promise<void>;
     prepareLaunch(input: ExecutionRunProviderLaunchRequest, signal?: AbortSignal): Promise<PreparedExecutionRunProviderLaunch>;
 }>;
-
-/** Authorizes a rematched child choice without materializing credentials or launching a runtime. */
-export async function admitExecutionRunInheritedProviderSelection(input: ExecutionRunProviderSelectionInput): Promise<void> {
-    if (input.selection.providerConnectionId === null) return;
-    validateExecutionRunProviderSelectionInput(input);
-    const lease = input.runtimeRegistryLease ?? await acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: input.happyHomeDir });
-    try {
-        const prepared = await prepareProviderLaunch(createExecutionRunProviderPreparation(input, lease));
-        if (!prepared.ok) throw inheritedProviderRefusal(prepared.error);
-        if (prepared.kind !== 'provider') {
-            throw inheritedProviderRefusal(createProviderErrorV1('provider_incompatible_with_agent', {
-                connectionId: input.selection.providerConnectionId,
-                ...(input.machineId ? { machineId: input.machineId } : {}),
-            }));
-        }
-        await prepared.attempt.cleanupOnFailure();
-    } finally {
-        if (!input.runtimeRegistryLease) await lease.release();
-    }
-}
 
 export type PreparedExecutionRunProviderLaunch = Readonly<{
     environment: Readonly<Record<string, string>>;
     unsetEnvKeys: readonly string[];
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerBinding?: AgentSessionProviderBinding;
+    /** Raw binding-selected bytes for native member projection; never persisted host config. */
+    memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
+    generateBackgroundTaskText?: GenerateBackgroundTaskText;
     sanitizeDiagnosticText: (value: string) => string;
     additionalRedactionValues: readonly string[];
     revalidateBeforeCommit: (signal?: AbortSignal) => Promise<Readonly<
@@ -100,48 +105,33 @@ export type ExecutionRunTeamCredentialProviderBindingPreparer = (input: Readonly
     agentId: string;
     machineId?: string;
     selection?: TeamCredentialProviderModelSelectionV1;
+    providerSettingsOperationContext?: SavedSecretOperationContextV1;
 }>) => Promise<Readonly<{
     providerBinding: AgentSessionProviderBinding;
+    memberNativeConfig?: PreparedExecutionRunProviderLaunch['memberNativeConfig'];
+    backgroundTaskRequest?: BackgroundTaskBrokerRequest;
     environmentOverlay: import('@happier-dev/protocol').SessionEnvOverlayV1;
     additionalRedactionValues: readonly string[];
     cleanup(): void | Promise<void>;
 }> | null>;
 
-function refusal(error: ProviderErrorV1): Error & { code: string } {
-    return Object.assign(new Error(error.code), { code: error.code, details: { providerError: error } });
-}
-
-function inheritedProviderRefusal(error: ProviderErrorV1): Error {
-    switch (error.code) {
-        case 'provider_incompatible_with_agent':
-        case 'provider_compatibility_unverified':
-        case 'provider_agent_runtime_unsupported':
-        case 'provider_model_not_found':
-        case 'provider_model_unloaded': {
-            const code = 'execution_run_child_choice_required';
-            return Object.assign(createExecutionRunCodedError(code,
-                'Choose a Provider and exact model supported by the child Agent.'), { code, details: { providerError: error } });
-        }
-        default: return refusal(error);
-    }
-}
-
 function validateExecutionRunProviderSelectionInput(input: ExecutionRunProviderSelectionInput): void {
+    const connectionId = readSessionModelRefProviderConnectionId(input.selection);
     const context = {
-        connectionId: input.selection.providerConnectionId ?? undefined,
+        connectionId: connectionId ?? undefined,
         ...(input.machineId ? { machineId: input.machineId } : {}),
     };
-    if (!input.runId.trim()) throw refusal(createProviderErrorV1('provider_agent_runtime_unsupported', context));
-    if (!input.accountSettingsSnapshot) throw refusal(createProviderErrorV1('provider_connection_not_found', context));
+    if (!input.runId.trim()) throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_agent_runtime_unsupported', context));
+    if (connectionId !== null && !input.accountSettingsSnapshot) throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_connection_not_found', context));
 }
 
 function createExecutionRunProviderPreparation(
-    input: ExecutionRunProviderSelectionInput,
+    input: Omit<ExecutionRunProviderSelectionInput, 'selection'> & Readonly<{ selection?: PersonalSessionModelRef }>,
     lease: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>,
-): Parameters<typeof prepareProviderLaunch>[0] {
+): PrepareProviderLaunchInput {
     const operationContext = input.savedSecretOperationContext;
     return {
-        selection: { v: 1, ref: input.selection, updatedAt: Date.now() },
+        ...(input.selection ? { selection: createPersonalSessionModelSelection(input.selection, Date.now()) } : {}),
         backendTarget: input.backendTarget,
         machineId: input.machineId,
         agentId: input.agentId,
@@ -149,12 +139,21 @@ function createExecutionRunProviderPreparation(
         confirmation: null,
         connectedServices: input.connectedServices ?? null,
         featureEnabled: input.featureEnabled,
+        managedPurposeContext: { lease, happyHomeDir: input.happyHomeDir, signal: input.signal,
+            ...input.connectedAccountProviderLaunch,
+            readModelProjection: input.readModelProjection,
+            readProviderSettings: () => prepareProviderSettingsForCli({
+                readSnapshot: input.readAccountSettingsSnapshot ?? (() => input.accountSettingsSnapshot ?? null),
+                operationContext, signal: input.signal,
+            }),
+            resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
+            accountAuthority: input.managedProviderAccountAuthority },
         resolvePrerequisites: async () => {
             const requirements = readLeasedAgentProviderRequirements({ lease, agentId: input.agentId });
             return requirements
                 ? { ok: true as const }
                 : { ok: false as const, error: createProviderErrorV1('provider_incompatible_with_agent', {
-                    connectionId: input.selection.providerConnectionId ?? undefined,
+                    connectionId: input.selection ? readSessionModelRefProviderConnectionId(input.selection) ?? undefined : undefined,
                     ...(input.machineId ? { machineId: input.machineId } : {}),
                 }) };
         },
@@ -162,6 +161,8 @@ function createExecutionRunProviderPreparation(
             createRuntimeProviderSpawnAuthorizationAttempt({
                 signal: input.signal,
                 selection, machineId, agentTargetKey, agentId, lease,
+                backgroundTaskDirect: input.backgroundTaskDirect ? true : undefined,
+                sessionConfigOptionOverrides: input.sessionConfigOptionOverrides,
                 // Each child is authorized against its owning Account, never
                 // the process-global Account of another active Session.
                 getAccountSettingsSnapshot: input.readAccountSettingsSnapshot
@@ -192,32 +193,44 @@ const nativeLaunch = Object.freeze({
  * runtime creation; only the resulting bounded SDK inputs live for the run.
  */
 export async function prepareExecutionRunProviderLaunch(input: Readonly<{
+    runnerAgentTarget?: AgentExecutionTargetV1;
     signal?: AbortSignal;
-    selection?: ProviderBoundModelRef;
+    selection?: PersonalSessionModelRef;
+    sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     backendTarget: BackendTargetRefV2Input;
     machineId?: string;
     agentId: string;
     runId: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
-    featureEnabled: boolean;
+    featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
     happyHomeDir: string;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     prepareTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
+    resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
+    managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
+    connectedAccountProviderLaunch?: ExecutionRunConnectedAccountProviderLaunch;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     retainCleanup?: (cleanup: ProviderLaunchCleanup) => void;
     runtimeRegistryLease?: PluginRuntimeRegistryLease;
 }>): Promise<PreparedExecutionRunProviderLaunch> {
-    if (!input.selection && input.prepareTeamCredentialProviderBinding) {
+    if (input.runnerAgentTarget) {
+        input = { ...input, backendTarget: resolveExecutionRunRuntimeBackendTarget(input.runnerAgentTarget,
+            input.runtimeRegistryLease?.registry.contributes)!,
+            agentId: resolveExecutionRunRuntimeBackendId(input.runnerAgentTarget) };
+    }
+    if ((!input.selection || input.teamCredentialModel) && input.prepareTeamCredentialProviderBinding) {
         const teamBinding = await input.prepareTeamCredentialProviderBinding({
             runId: input.runId,
             agentId: input.agentId,
             ...(input.machineId ? { machineId: input.machineId } : {}),
             ...(input.teamCredentialModel ? { selection: input.teamCredentialModel } : {}),
+            ...(input.savedSecretOperationContext ? { providerSettingsOperationContext: input.savedSecretOperationContext } : {}),
         });
         if (teamBinding) {
             const environment: Record<string, string> = {};
@@ -229,6 +242,25 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             const redaction = createProviderRedactionLease({
                 values: teamBinding.additionalRedactionValues,
             });
+            const cleanupOnExit = async () => {
+                try { await teamBinding.cleanup(); } finally { redaction.close(); }
+            };
+            let generateBackgroundTaskText: GenerateBackgroundTaskText | undefined;
+            const route = input.backgroundTaskDirect
+                ? readProviderBrokerGenerationRouteV1(teamBinding.providerBinding.upstream.protocol)
+                : null;
+            const request = teamBinding.backgroundTaskRequest;
+            if (input.backgroundTaskDirect === true || (route && (request || input.teamCredentialModel?.deliveryMode === 'brokered'))) {
+                if (!route || !request) {
+                    try { await cleanupOnExit(); } catch (error) { logProviderUnexpectedFailure('launch', error); }
+                    throw createExecutionRunProviderRefusal(createProviderErrorV1(
+                        route ? 'provider_endpoint_unavailable' : 'provider_incompatible_with_agent'));
+                }
+                generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request,
+                    modelId: teamBinding.providerBinding.model.id, redaction,
+                    configOptions: input.sessionConfigOptionOverrides });
+            }
+            input.retainCleanup?.(cleanupOnExit);
             return Object.freeze({
                 environment: Object.freeze(environment),
                 unsetEnvKeys: Object.freeze(unsetEnvKeys),
@@ -236,41 +268,37 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
                     ? { connectedServices: input.connectedServices }
                     : {}),
                 providerBinding: teamBinding.providerBinding,
+                ...(teamBinding.memberNativeConfig ? { memberNativeConfig: teamBinding.memberNativeConfig } : {}),
+                ...(generateBackgroundTaskText ? { generateBackgroundTaskText } : {}),
                 sanitizeDiagnosticText: redaction.redact,
                 additionalRedactionValues: redaction.values(),
                 revalidateBeforeCommit: async () => Object.freeze({ ok: true as const }),
-                cleanupOnExit: async () => {
-                    try { await teamBinding.cleanup(); } finally { redaction.close(); }
-                },
+                cleanupOnExit,
             });
         }
         if (input.teamCredentialModel) {
-            throw refusal(createProviderErrorV1('provider_connection_not_found', {
-                connectionId: input.teamCredentialModel.resourceId,
-                ...(input.machineId ? { machineId: input.machineId } : {}),
-            }));
+            throw new SessionTeamCredentialLaunchUnavailableError();
         }
     }
     if (input.teamCredentialModel) {
-        throw refusal(createProviderErrorV1('provider_connection_not_found', {
-            connectionId: input.teamCredentialModel.resourceId,
-            ...(input.machineId ? { machineId: input.machineId } : {}),
-        }));
+        throw new SessionTeamCredentialLaunchUnavailableError();
     }
-    if (!input.selection || input.selection.providerConnectionId === null) {
+    if ((!input.selection || !isSessionModelRefSourceBound(input.selection)) && !(input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices))) {
         return nativeLaunch;
     }
-    const providerInput = { ...input, selection: input.selection };
-    validateExecutionRunProviderSelectionInput(providerInput);
+    const providerInput = input;
+    if (input.selection) validateExecutionRunProviderSelectionInput({ ...input, selection: input.selection });
 
     const lease = input.runtimeRegistryLease ?? await acquireAuthoritativePluginRuntimeRegistryLease({
         happyHomeDir: input.happyHomeDir,
     });
     const { resolvePrerequisites, createAuthorizationAttempt, ...launchInput } = createExecutionRunProviderPreparation(providerInput, lease);
-    const direct = await prepareDirectProviderLaunch({
+    const direct = await prepareDirectProviderLaunch<never>({
         signal: input.signal,
         ...launchInput,
         scope: { kind: 'execution_run', executionRunId: input.runId },
+        ...(input.backgroundTaskDirect ? { backgroundTaskDirect: input.backgroundTaskDirect,
+            sessionConfigOptionOverrides: input.sessionConfigOptionOverrides } : {}),
     }, {
         initialResources: input.runtimeRegistryLease ? [] : [{
             onFailure: lease.release,
@@ -283,14 +311,27 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     });
 
     if (!direct.ok) {
-        throw refusal(direct.error);
+        throw createExecutionRunProviderRefusal(direct.error);
     }
-    if (direct.kind !== 'provider') {
+    if (direct.kind === 'native') return nativeLaunch;
+    if (direct.kind === 'backgroundTask') return Object.freeze({ ...nativeLaunch,
+        generateBackgroundTaskText: direct.generateBackgroundTaskText,
+        revalidateBeforeCommit: direct.revalidateBeforeCommit,
+        cleanupOnExit: direct.cleanupOnExit,
+    });
+    if (direct.kind === 'managedPurpose') return Object.freeze({
+        environment: direct.environment, unsetEnvKeys: direct.unsetEnvKeys,
+        connectedServices: direct.connectedServices ?? { v: 2, bindingsByServiceId: {} },
+        providerBinding: direct.providerBinding,
+        memberNativeConfig: direct.memberNativeConfig,
+        sanitizeDiagnosticText: direct.sanitizeDiagnosticText, additionalRedactionValues: direct.additionalRedactionValues,
+        revalidateBeforeCommit: direct.revalidateBeforeCommit, cleanupOnExit: direct.cleanupOnExit,
+    });
+    const selection = input.selection;
+    const connectionId = selection ? readSessionModelRefProviderConnectionId(selection) : null;
+    if (!selection || connectionId === null) {
         await direct.cleanupOnExit?.();
-        throw refusal(createProviderErrorV1('provider_incompatible_with_agent', {
-            connectionId: input.selection.providerConnectionId,
-            ...(input.machineId ? { machineId: input.machineId } : {}),
-        }));
+        throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_incompatible_with_agent'));
     }
 
     let projectedProviderBinding: AgentSessionProviderBinding;
@@ -301,18 +342,18 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         });
     } catch {
         await direct.cleanupOnExit?.();
-        throw refusal(createProviderErrorV1('provider_materialization_failed', {
-            connectionId: input.selection.providerConnectionId,
+        throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_materialization_failed', {
+            connectionId,
             ...(input.machineId ? { machineId: input.machineId } : {}),
         }));
     }
     if (
-        projectedProviderBinding.connectionId !== input.selection.providerConnectionId
-        || projectedProviderBinding.model.id !== input.selection.modelId
+        projectedProviderBinding.connectionId !== connectionId
+        || projectedProviderBinding.model.id !== selection.modelId
     ) {
         await direct.cleanupOnExit?.();
-        throw refusal(createProviderErrorV1('provider_authorization_changed', {
-            connectionId: input.selection.providerConnectionId,
+        throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_authorization_changed', {
+            connectionId,
             ...(input.machineId ? { machineId: input.machineId } : {}),
         }));
     }
@@ -324,6 +365,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             ? { connectedServices: direct.connectedServices }
             : {}),
         providerBinding: projectedProviderBinding,
+        memberNativeConfig: direct.memberNativeConfig,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText,
         additionalRedactionValues: direct.additionalRedactionValues,
         revalidateBeforeCommit: direct.revalidateBeforeCommit,

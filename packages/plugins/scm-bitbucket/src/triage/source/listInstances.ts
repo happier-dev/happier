@@ -79,19 +79,23 @@ export async function listBitbucketSourceInstances(
     ? undefined
     : { class: 'unsupportedContract', code: 'account-listing-truncated' };
 
-  const recordFailure = (
-    binding: TriageSourceAccountBindingV1,
-    failure: TriageSourceFailureV1,
-    localInstanceKey?: string,
-  ): void => {
-    failures.push({
-      binding,
-      ...(localInstanceKey === undefined ? {} : { localInstanceKey }),
-      failure,
-    } as InstanceFailure);
-  };
+  const perAccount = await Promise.all(listing.accounts.map(async (listed) => {
+    const accountCandidates: TriageSourceInstanceDraftV1[] = [];
+    const accountFailures: InstanceFailure[] = [];
+    let accountComplete = true;
+    let accountIncompleteFailure: TriageSourceFailureV1 | undefined;
+    const recordAccountFailure = (
+      binding: TriageSourceAccountBindingV1,
+      failure: TriageSourceFailureV1,
+      localInstanceKey?: string,
+    ): void => {
+      accountFailures.push({
+        binding,
+        ...(localInstanceKey === undefined ? {} : { localInstanceKey }),
+        failure,
+      } as InstanceFailure);
+    };
 
-  for (const listed of listing.accounts) {
     const binding: TriageSourceAccountBindingV1 = {
       purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE,
       account: listed.account,
@@ -100,12 +104,12 @@ export async function listBitbucketSourceInstances(
     if (listed.state !== 'connected') {
       // A known-unhealthy account is an explicit exact-binding failure, not a silent omission and
       // not a reason to call the whole enumeration incomplete.
-      recordFailure(binding, toTriageSourceFailure(createBitbucketFailure(
+      recordAccountFailure(binding, toTriageSourceFailure(createBitbucketFailure(
         'authentication',
         'account-not-connected',
         { detail: listed.state },
       )));
-      continue;
+      return { candidates: accountCandidates, failures: accountFailures, complete: accountComplete, incompleteFailure: accountIncompleteFailure };
     }
 
     const authorized = await createAuthorizedBitbucketClient(runtime, {
@@ -113,8 +117,8 @@ export async function listBitbucketSourceInstances(
       account: listed.account,
     });
     if (!authorized.ok) {
-      recordFailure(binding, toTriageSourceFailure(authorized.failure));
-      continue;
+      recordAccountFailure(binding, toTriageSourceFailure(authorized.failure));
+      return { candidates: accountCandidates, failures: accountFailures, complete: accountComplete, incompleteFailure: accountIncompleteFailure };
     }
 
     const workspaces = await listBitbucketWorkspaces({
@@ -123,22 +127,22 @@ export async function listBitbucketSourceInstances(
     });
     if (!workspaces.ok) {
       const failure = toTriageSourceFailure(workspaces.failure);
-      recordFailure(binding, failure);
-      complete = false;
-      incompleteFailure ??= failure;
-      continue;
+      recordAccountFailure(binding, failure);
+      accountComplete = false;
+      accountIncompleteFailure ??= failure;
+      return { candidates: accountCandidates, failures: accountFailures, complete: accountComplete, incompleteFailure: accountIncompleteFailure };
     }
     if (workspaces.failure !== undefined) {
       const failure = toTriageSourceFailure(workspaces.failure);
-      recordFailure(binding, failure);
-      complete = false;
-      incompleteFailure ??= failure;
+      recordAccountFailure(binding, failure);
+      accountComplete = false;
+      accountIncompleteFailure ??= failure;
     }
 
     for (const workspace of workspaces.workspaces) {
       const configuration = encodeBitbucketConfiguration({ v: 1, workspaceUuid: workspace.uuid });
       if (!configuration.ok) {
-        recordFailure(
+        recordAccountFailure(
           binding,
           toTriageSourceFailure(createBitbucketFailure(
             'unsupportedContract',
@@ -149,7 +153,7 @@ export async function listBitbucketSourceInstances(
         );
         continue;
       }
-      candidates.push({
+      accountCandidates.push({
         v: 1,
         binding,
         // The immutable workspace UUID verbatim, braces included: it survives a rename, and it
@@ -159,6 +163,17 @@ export async function listBitbucketSourceInstances(
         configuration: { v: 1, token: configuration.token },
         locator: buildLocator(workspace),
       });
+    }
+
+    return { candidates: accountCandidates, failures: accountFailures, complete: accountComplete, incompleteFailure: accountIncompleteFailure };
+  }));
+
+  for (const entry of perAccount) {
+    candidates.push(...entry.candidates);
+    failures.push(...entry.failures);
+    if (!entry.complete) {
+      complete = false;
+      incompleteFailure ??= entry.incompleteFailure;
     }
   }
 

@@ -2,14 +2,15 @@ import type {
     AgentRuntimeHandoffSurface,
     AgentTerminalSessionStateUpdate,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
 import {
+    ClaudeTranscriptExportRefusal,
+    ClaudeTranscriptImportConflict,
     exportClaudeSessionBundle,
     importClaudeSessionBundle,
 } from './bundle.js';
 import { ClaudeSessionBundleSchema } from './types.js';
-import { resolveClaudeProjectId } from './path.js';
+import { readClaudeRuntimeConfigDir, resolveClaudeProjectId } from './path.js';
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import { resolveClaudeJsonlSessionFile } from '../external/files.js';
 import { resolveCanonicalConfiguredClaudeConfigDir } from '../external/source.js';
@@ -21,6 +22,17 @@ function readNonEmptyString(value: unknown): string | null {
 }
 
 export const claudeHandoffSurface = {
+    resolveNativeTranscriptPathCandidate: async ({ identity, runtimeDescriptorV1 }, context) => {
+        const remoteSessionId = readClaudeProviderIdentityValue(identity.vendorResumeId);
+        const configDir = readClaudeRuntimeConfigDir(runtimeDescriptorV1);
+        if (!remoteSessionId || !configDir) return null;
+        const file = await resolveClaudeJsonlSessionFile({
+            source: { kind: 'claudeConfig', configDir }, env: process.env, remoteSessionId,
+            signal: context.signal,
+        });
+        return file ? { path: file.filePath, containmentRoot: configDir } : null;
+    },
+
     evaluateAvailability: ({ sessionId }) => readClaudeProviderIdentityValue(sessionId)
         ? { available: true as const }
         : { available: false as const, reasonCode: 'missing_metadata' as const },
@@ -29,7 +41,7 @@ export const claudeHandoffSurface = {
             identity.transcriptStorage !== 'direct'
             || runtimeDescriptorV1.agentId !== 'claude'
         ) return null;
-        const configDir = readNonEmptyString(runtimeDescriptorV1.agent.configDir);
+        const configDir = readClaudeRuntimeConfigDir(runtimeDescriptorV1);
         const workingDirectory = readNonEmptyString(identity.workingDirectory);
         if (!configDir && !workingDirectory) return null;
         return {
@@ -93,6 +105,9 @@ export const claudeHandoffSurface = {
                 ok: false,
                 code: 'handoff_failed',
                 message: error instanceof Error ? error.message : 'Claude handoff export failed',
+                ...(error instanceof ClaudeTranscriptExportRefusal ? {
+                    diagnostics: [{ code: error.code, details: { pathKind: error.pathKind } }],
+                } : {}),
             };
         }
     },
@@ -126,12 +141,13 @@ export const claudeHandoffSurface = {
                 },
             };
         } catch (error) {
-            if (isPluginError(error) && error.code === 'target_identity_conflict') {
+            if (error instanceof ClaudeTranscriptImportConflict) {
                 return {
                     ok: false,
                     code: 'target_identity_conflict',
                     message: error.message,
                     retryable: error.retryable,
+                    diagnostics: [error.diagnostic],
                 };
             }
             return {

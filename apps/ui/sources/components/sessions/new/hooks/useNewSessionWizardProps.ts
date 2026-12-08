@@ -10,7 +10,6 @@ import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
-import type { SessionModelSelectionV1 } from '@happier-dev/protocol';
 import type { CLIAvailability } from '@/agents/machineAgents/machineAgentCliAvailability';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
@@ -68,7 +67,7 @@ export function useNewSessionWizardProps(params: Readonly<{
 
     // Secret satisfaction helpers
     machineEnvPresence: UseMachineEnvPresenceResult;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecret[];
     secretBindingsByProfileId: Record<string, Record<string, string>>;
     selectedSecretIdByProfileIdByEnvVarName: SecretChoiceByProfileIdByEnvVarName;
     sessionOnlySecretValueByProfileIdByEnvVarName: SecretChoiceByProfileIdByEnvVarName;
@@ -93,6 +92,8 @@ export function useNewSessionWizardProps(params: Readonly<{
     selectedBackendEntry?: NewSessionWizardAgentProps['selectedBackendEntry'];
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: NewSessionWizardAgentProps['modelOptionsProbe'];
+    onModelPickerOpenChange?: NewSessionWizardAgentProps['onModelPickerOpenChange'];
+    onAgentPickerVisibilityChange?: NewSessionWizardAgentProps['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: NewSessionWizardAgentProps['modelPickerPresentation'];
     favoriteModelSelections?: NewSessionWizardAgentProps['favoriteModelSelections'];
     setFavoriteModelSelections?: NewSessionWizardAgentProps['setFavoriteModelSelections'];
@@ -101,31 +102,42 @@ export function useNewSessionWizardProps(params: Readonly<{
     acpSessionModeId?: NewSessionWizardAgentProps['acpSessionModeId'];
     setAcpSessionModeId?: NewSessionWizardAgentProps['setAcpSessionModeId'];
     acpConfigOptions?: NewSessionWizardAgentProps['acpConfigOptions'];
+    acpModelConfigOptionId?: NewSessionWizardAgentProps['acpModelConfigOptionId'];
     acpConfigOptionsProbe?: NewSessionWizardAgentProps['acpConfigOptionsProbe'];
     acpConfigOptionOverrides?: NewSessionWizardAgentProps['acpConfigOptionOverrides'];
     setAcpConfigOptionOverride?: NewSessionWizardAgentProps['setAcpConfigOptionOverride'];
     modelMode: ModelMode | undefined;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: NewSessionWizardAgentProps['modelSelection'];
     setModelMode: (mode: ModelMode) => void;
     setModelSelection?: NewSessionWizardAgentProps['setModelSelection'];
+    modelSourceBrowse?: NewSessionWizardAgentProps['modelSourceBrowse'];
+    modelCatalogConnectedServices?: NewSessionWizardAgentProps['modelCatalogConnectedServices'];
+    selectedProviderModelGroups?: NewSessionWizardAgentProps['selectedProviderModelGroups'];
     teamCredentialResources?: NewSessionWizardAgentProps['teamCredentialResources'];
+    teamCredentialDisplayNames?: NewSessionWizardAgentProps['teamCredentialDisplayNames'];
     teamNameById?: NewSessionWizardAgentProps['teamNameById'];
     homeNameByTeamId?: NewSessionWizardAgentProps['homeNameByTeamId'];
-    currentTeamCredentialResourceKeys?: NewSessionWizardAgentProps['currentTeamCredentialResourceKeys'];
+    teamCredentialResourceStatusByKey?: NewSessionWizardAgentProps['teamCredentialResourceStatusByKey'];
     selectedTeamCredentialModel?: NewSessionWizardAgentProps['selectedTeamCredentialModel'];
     onSelectTeamCredentialModel?: NewSessionWizardAgentProps['onSelectTeamCredentialModel'];
     providerModelGroups?: NewSessionWizardAgentProps['providerModelGroups'];
     declarationContext?: NewSessionWizardAgentProps['declarationContext'];
     providerModelProjectionAuthoritative?: NewSessionWizardAgentProps['providerModelProjectionAuthoritative'];
+    providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: NewSessionWizardAgentProps['providerModelProjectionError'];
     providerModelProjectionFailures?: NewSessionWizardAgentProps['providerModelProjectionFailures'];
     retryProviderModelProjection?: NewSessionWizardAgentProps['retryProviderModelProjection'];
+    providerModelProjectionApproval?: NewSessionWizardAgentProps['providerModelProjectionApproval'];
     providerCurrentSelectionRecovery?: NewSessionWizardAgentProps['providerCurrentSelectionRecovery'];
     hiddenNativeModelKeys?: NewSessionWizardAgentProps['hiddenNativeModelKeys'];
     experimentalModelConfirmation?: NewSessionWizardAgentProps['experimentalModelConfirmation'];
     selectedIndicatorColor: string;
     profileMap: Map<string, AIBackendProfile>;
     permissionMode: PermissionMode;
+    nativeSandbox?: NewSessionWizardAgentProps['nativeSandbox'];
+    permissionModeLock?: NewSessionWizardAgentProps['permissionModeLock'];
+    allowedPermissionModes?: NewSessionWizardAgentProps['allowedPermissionModes'];
+    permissionModeAttribution?: NewSessionWizardAgentProps['permissionModeAttribution'];
     handlePermissionModeChange: (mode: PermissionMode) => void;
 
     // Machine section
@@ -144,7 +156,6 @@ export function useNewSessionWizardProps(params: Readonly<{
     setSelectedPath: (path: string) => void;
     setDraftSelectedPath?: (path: string) => void;
     favoriteMachines: ReadonlyArray<string>;
-    setFavoriteMachines: (ids: string[]) => void;
     selectedPath: string;
     recentPaths: ReadonlyArray<string>;
     usePathPickerSearch: boolean;
@@ -158,6 +169,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     composerFileScope?: NewSessionWizardFooterProps['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: () => void;
+    newSessionAfterSendMode?: NewSessionWizardFooterProps['newSessionAfterSendMode'];
     registerTemporaryComputerReplacementLaunch?: NewSessionWizardFooterProps['registerTemporaryComputerReplacementLaunch'];
     canCreate: boolean;
     isCreating: boolean;
@@ -173,6 +185,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     connectionStatus?: any;
     statusBadges?: NewSessionWizardFooterProps['statusBadges'];
     composerTopContent?: NewSessionWizardFooterProps['composerTopContent'];
+    composerPickerRequest?: NewSessionWizardFooterProps['composerPickerRequest'];
     composerBottomContent?: NewSessionWizardFooterProps['composerBottomContent'];
     statusTrailingActions?: NewSessionWizardFooterProps['statusTrailingActions'];
     machinePopover?: NewSessionWizardFooterProps['machinePopover'];
@@ -391,6 +404,8 @@ export function useNewSessionWizardProps(params: Readonly<{
             selectedBackendEntry: params.selectedBackendEntry,
             modelOptions: params.modelOptions,
             modelOptionsProbe: params.modelOptionsProbe,
+            onModelPickerOpenChange: params.onModelPickerOpenChange,
+            onAgentPickerVisibilityChange: params.onAgentPickerVisibilityChange,
             modelPickerPresentation: params.modelPickerPresentation,
             favoriteModelSelections: params.favoriteModelSelections,
             setFavoriteModelSelections: params.setFavoriteModelSelections,
@@ -399,6 +414,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             acpSessionModeId: params.acpSessionModeId,
             setAcpSessionModeId: params.setAcpSessionModeId,
             acpConfigOptions: params.acpConfigOptions,
+            acpModelConfigOptionId: params.acpModelConfigOptionId,
             acpConfigOptionsProbe: params.acpConfigOptionsProbe,
             acpConfigOptionOverrides: params.acpConfigOptionOverrides,
             setAcpConfigOptionOverride: params.setAcpConfigOptionOverride,
@@ -406,24 +422,34 @@ export function useNewSessionWizardProps(params: Readonly<{
             modelSelection: params.modelSelection,
             setModelMode: params.setModelMode,
             setModelSelection: params.setModelSelection,
+            modelSourceBrowse: params.modelSourceBrowse,
+            modelCatalogConnectedServices: params.modelCatalogConnectedServices,
+            selectedProviderModelGroups: params.selectedProviderModelGroups,
             teamCredentialResources: params.teamCredentialResources,
+            teamCredentialDisplayNames: params.teamCredentialDisplayNames,
             teamNameById: params.teamNameById,
             homeNameByTeamId: params.homeNameByTeamId,
-            currentTeamCredentialResourceKeys: params.currentTeamCredentialResourceKeys,
+            teamCredentialResourceStatusByKey: params.teamCredentialResourceStatusByKey,
             selectedTeamCredentialModel: params.selectedTeamCredentialModel,
             onSelectTeamCredentialModel: params.onSelectTeamCredentialModel,
             providerModelGroups: params.providerModelGroups,
             declarationContext: params.declarationContext,
             providerModelProjectionAuthoritative: params.providerModelProjectionAuthoritative,
+            providerModelProjectionResolving: params.providerModelProjectionResolving,
             providerModelProjectionError: params.providerModelProjectionError,
             providerModelProjectionFailures: params.providerModelProjectionFailures,
             retryProviderModelProjection: params.retryProviderModelProjection,
+            providerModelProjectionApproval: params.providerModelProjectionApproval,
             providerCurrentSelectionRecovery: params.providerCurrentSelectionRecovery,
             hiddenNativeModelKeys: params.hiddenNativeModelKeys,
             experimentalModelConfirmation: params.experimentalModelConfirmation,
             selectedIndicatorColor: params.selectedIndicatorColor,
             profileMap: params.profileMap,
             permissionMode: params.permissionMode,
+            nativeSandbox: params.nativeSandbox,
+            permissionModeLock: params.permissionModeLock,
+            allowedPermissionModes: params.allowedPermissionModes,
+            permissionModeAttribution: params.permissionModeAttribution,
             handlePermissionModeChange: params.handlePermissionModeChange,
             installableDepInstallers,
         };
@@ -443,14 +469,18 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.providerModelGroups,
         params.declarationContext,
         params.providerModelProjectionAuthoritative,
+        params.providerModelProjectionResolving,
         params.providerModelProjectionError,
         params.providerModelProjectionFailures,
         params.retryProviderModelProjection,
+        params.providerModelProjectionApproval,
         params.providerCurrentSelectionRecovery,
         params.hiddenNativeModelKeys,
         params.experimentalModelConfirmation,
         params.modelOptions,
         params.modelOptionsProbe,
+        params.onModelPickerOpenChange,
+        params.onAgentPickerVisibilityChange,
         params.modelPickerPresentation,
         params.favoriteModelSelections,
         params.setFavoriteModelSelections,
@@ -458,9 +488,14 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.acpSessionModeOptions,
         params.acpSessionModeProbe,
         params.acpConfigOptions,
+        params.acpModelConfigOptionId,
         params.acpConfigOptionsProbe,
         params.acpConfigOptionOverrides,
         params.permissionMode,
+        params.nativeSandbox,
+        params.permissionModeLock,
+        params.allowedPermissionModes,
+        params.permissionModeAttribution,
         params.profileMap,
         params.selectedIndicatorColor,
         params.onAgentPickerSelect,
@@ -469,10 +504,14 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.setAcpSessionModeId,
         params.setModelMode,
         params.setModelSelection,
+        params.modelSourceBrowse,
+        params.modelCatalogConnectedServices,
+        params.selectedProviderModelGroups,
         params.teamCredentialResources,
+        params.teamCredentialDisplayNames,
         params.teamNameById,
         params.homeNameByTeamId,
-        params.currentTeamCredentialResourceKeys,
+        params.teamCredentialResourceStatusByKey,
         params.selectedTeamCredentialModel,
         params.onSelectTeamCredentialModel,
         params.handlePermissionModeChange,
@@ -497,7 +536,6 @@ export function useNewSessionWizardProps(params: Readonly<{
             setSelectedPath: params.setSelectedPath,
             setDraftSelectedPath: params.setDraftSelectedPath,
             favoriteMachines: params.favoriteMachines,
-            setFavoriteMachines: params.setFavoriteMachines,
             selectedPath: params.selectedPath,
             recentPaths: params.recentPaths,
             usePathPickerSearch: params.usePathPickerSearch,
@@ -519,7 +557,6 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.selectedMachine,
         params.selectedPath,
         params.setFavoriteDirectories,
-        params.setFavoriteMachines,
         params.setSelectedMachineId,
         params.setSelectedPath,
         params.setDraftSelectedPath,
@@ -536,6 +573,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             composerFileScope: params.composerFileScope,
             setSessionPrompt: params.setSessionPrompt,
             handleCreateSession: params.handleCreateSession,
+            newSessionAfterSendMode: params.newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch: params.registerTemporaryComputerReplacementLaunch,
             canCreate: params.canCreate,
             isCreating: params.isCreating,
@@ -551,6 +589,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             connectionStatus: params.connectionStatus,
             statusBadges: params.statusBadges,
             composerTopContent: params.composerTopContent,
+            composerPickerRequest: params.composerPickerRequest,
             composerBottomContent: params.composerBottomContent,
             statusTrailingActions: params.statusTrailingActions,
             machinePopover: params.machinePopover,
@@ -576,10 +615,12 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.canCreate,
         params.connectionStatus,
         params.composerTopContent,
+        params.composerPickerRequest,
         params.composerBottomContent,
         params.emptyAutocompleteKinds,
         params.emptyAutocompleteSuggestions,
         params.handleCreateSession,
+        params.newSessionAfterSendMode,
         params.registerTemporaryComputerReplacementLaunch,
         params.isCreating,
         params.isTemporaryComputer,

@@ -1,34 +1,59 @@
+import { readAutomationSessionLifecycleCandidatesInTx } from '@/app/automations/automationSessionLifecycleSubjects';
+import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
 import type { Prisma } from "@prisma/client";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import { readAutomationSessionReviewProjectionIdsInTx } from "@/app/automations/sessionReviewProjectionInvalidation";
+import type { WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
+import { getSessionReviewProjectionIdForRun } from "@/app/automations/sessionReviewProjectionInvalidation";
 import { automationRunCauseSelect } from "@/app/automations/automationPersistenceSelect";
 import { isAutomationCauseRow, retainedV2OriginKindForRun } from "@/app/automations/automationRunCauseCodec";
 import { resolveAutomationPendingInputSessionIdTx } from "@/app/automations/automationRunSessionTarget";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { readManagedWakePublicationAccountIdsInTx } from "@/app/machines/managed/managedWake";
+import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
+import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     resolveWorkflowRunAdmissionRecipientAccountIdsInTx,
     resolveWorkflowRunAdmissionVisibilityInTx,
-    resolveWorkflowRunRecipientAccountIdsInTx,
 } from "./workflowRunAccess";
 
 export interface WorkflowPublicationScope {
     accountId: string;
+    /** Publication recipients of a composed owner outside the Workflow graph. */
+    additionalAccountIds?: readonly string[];
+    /** Composed list projection, admitted with the Workflow's complete publication cohort. */
+    discussionId?: string;
     runIds?: readonly string[];
-    runWhere?: Prisma.AutomationRunWhereInput;
+    /** Multiple filters are OR-equivalent portable query batches. */
+    runWhere?: Prisma.AutomationRunWhereInput | Prisma.AutomationRunWhereInput[];
     automationIds?: readonly string[];
+    /** Prospective structural facts must be admitted before a definition reseal. */
+    automationDefinitionWrite?: Readonly<Pick<AutomationDefinitionCreateRequest, 'workflowDefinitionId' | 'scopeSessionId' | 'executionRecipe'> & {
+        id: string; accountId: string;
+    }>;
     automationWhere?: Prisma.AutomationWhereInput;
     triggerIds?: readonly string[];
-    runSourceTriggerWhere?: Prisma.AutomationTriggerWhereInput;
+    sourceTriggerWhere?: Prisma.AutomationTriggerWhereInput;
     sessionIds?: readonly string[];
     machineIds?: readonly string[];
+    machineTargets?: readonly Readonly<{ accountId: string; machineId: string }>[];
     admission?: Readonly<{
         sourceArtifactId: string | null;
+        consentFor?: WorkflowRunConsentForV1 | null;
         visibleTeamId?: string | null;
         authentication?: TeamOperationAuthenticationContext;
     }>;
+    /** Include runLifecycle watchers & automation audience (default: true). `'if_terminal'` includes them only if a fetched Run is terminal; `'if_schedule_cause'` includes only schedule-caused Automation summary audiences. */
+    includeWatchers?: boolean | 'if_terminal' | 'if_schedule_cause';
+    /** Include sessionFollowEdge destinations (default: true). `'if_terminal'` includes them only if a fetched Run is terminal. */
+    includeFollowDestinations?: boolean | 'if_terminal';
+    /** Include managed-wake publication accounts (default: true). `'if_terminal'` includes them only if a fetched Run is terminal. */
+    includeManagedWakes?: boolean | 'if_terminal';
+    /** Include legacy existingSession/newSession pending-input target Sessions (default: true). Only cancellation clears pending inputs. */
+    includeLegacyPendingInputSessions?: boolean;
+    /** Include shared Workflow Run recipient accounts (default: true). Owner-only mutations can omit this. */
+    includeWorkflowRunRecipients?: boolean;
 }
 
 export interface WorkflowPublicationAudience {
@@ -36,114 +61,271 @@ export interface WorkflowPublicationAudience {
     sessionIds: string[];
 }
 
-async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: readonly string[]): Promise<WorkflowPublicationAudience> {
-    if (automationIds.length === 0) return { accountIds: [], sessionIds: [] };
-    const automations: { accountId: string; scopeSessionId: string | null; assignments: { machineId: string }[] }[] = [];
+async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: readonly string[],
+    definitionWrite?: WorkflowPublicationScope['automationDefinitionWrite'],
+    options?: Readonly<{ includeMachineTargets?: boolean }>): Promise<WorkflowPublicationAudience & {
+        machineTargets: { accountId: string; machineId: string }[];
+    }> {
+    if (automationIds.length === 0 && !definitionWrite) return { accountIds: [], sessionIds: [], machineTargets: [] };
+    const includeMachineTargets = options?.includeMachineTargets ?? true;
+    const automations: { id: string; accountId: string; workflowDefinitionId: string | null;
+        scopeSessionId: string | null; assignments?: { machineId: string }[] }[] = [];
     // The enabled-assignment predicate and portable Prisma offset share the ID budget.
     for (const ids of portableQueryChunks({ values: [...new Set(automationIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: {
-            accountId: true, scopeSessionId: true, assignments: { where: { enabled: true }, select: { machineId: true } },
+            id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true,
+            ...(includeMachineTargets ? { assignments: { where: { enabled: true }, select: { machineId: true } } } : {}),
         } });
         automations.push(...rows);
     }
-    const sessionIds = [...new Set([
-        ...automations.flatMap(automation => automation.scopeSessionId ? [automation.scopeSessionId] : []),
-        ...await readAutomationSessionReviewProjectionIdsInTx(tx, automationIds),
-    ])].sort();
-    const managedAccounts = await readManagedWakePublicationAccountIdsInTx(tx, {
-        machineTargets: automations.flatMap(automation => automation.assignments.map(assignment => ({
+    const sessionIds = [...new Set(automations.flatMap(automation => automation.scopeSessionId ? [automation.scopeSessionId] : []))].sort();
+    const machineTargets = includeMachineTargets
+        ? automations.flatMap(automation => (automation.assignments ?? []).map(assignment => ({
             accountId: automation.accountId, machineId: assignment.machineId,
-        }))),
-        sessionIds,
-    });
-    return { accountIds: [...new Set([...automations.map(automation => automation.accountId), ...managedAccounts])].sort(), sessionIds };
+        })))
+        : [];
+    // Use the Action-index publisher's Artifact audience owner, not the narrower
+    // selected-Team schedule audience. Replacements clear the old readers too.
+    const workflowIds = [...new Set([...automations.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : []),
+        ...(definitionWrite?.workflowDefinitionId ? [definitionWrite.workflowDefinitionId] : [])])];
+    const artifactAccounts = workflowIds.length === 0
+        ? []
+        : [...(await resolveArtifactAudiencesInTx(tx, workflowIds)).values()].flat();
+    return { accountIds: [...new Set([...automations.map(automation => automation.accountId), ...artifactAccounts])].sort(),
+        sessionIds, machineTargets };
 }
 
 /** Session fact writers collect lifecycle admission's review/wake audience before locking their source. */
 export async function getSessionLifecycleAutomationPublicationAudienceInTx(tx: Tx, sourceSessionIds: readonly string[]): Promise<WorkflowPublicationAudience> {
     if (sourceSessionIds.length === 0) return { accountIds: [], sessionIds: [] };
-    const automationIds = new Set<string>();
-    // Kind, both enabled predicates and the portable Prisma offset are fixed bindings.
-    for (const ids of portableQueryChunks({ values: [...new Set(sourceSessionIds)], bindingsPerValue: 1, fixedBindings: 4 })) {
-        const triggers = await tx.automationTrigger.findMany({ where: {
-            kind: "sessionLifecycle", sourceSessionId: { in: [...ids] }, enabled: true, deletedAt: null,
-            automation: { enabled: true, deletedAt: null },
-        }, distinct: ["automationId"], select: { automationId: true } });
-        for (const trigger of triggers) automationIds.add(trigger.automationId);
+    const readSourceChunk = (ids: readonly string[]) => tx.session.findMany({ where: { id: { in: [...ids] } },
+        select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
+    });
+    const sources: Awaited<ReturnType<typeof readSourceChunk>> = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(sourceSessionIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+        sources.push(...await readSourceChunk(ids));
     }
-    return readAutomationPublicationAudienceInTx(tx, [...automationIds]);
+    const candidates = await readAutomationSessionLifecycleCandidatesInTx(tx, sources);
+    const automationIds = [...new Set(candidates.flatMap(({ source, rows }) => rows
+        .filter(row => row.automation.accountId === source.ownerAccountId && row.enabled && row.automation.enabled)
+        .map(row => row.automationId)))];
+    const audience = await readAutomationPublicationAudienceInTx(tx, automationIds);
+    const managedAccounts = audience.machineTargets.length === 0 && audience.sessionIds.length === 0
+        ? []
+        : await readManagedWakePublicationAccountIdsInTx(tx, {
+            machineTargets: audience.machineTargets, sessionIds: audience.sessionIds,
+        });
+    return { accountIds: [...new Set([...audience.accountIds, ...managedAccounts])].sort(),
+        sessionIds: [...new Set([...sources.map(source => source.id), ...audience.sessionIds])].sort() };
+
 }
 
 /** Pure census of the immediate source, watcher, review and managed-wake composition; never acquires locks. */
-export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: WorkflowPublicationScope): Promise<WorkflowPublicationAudience & Readonly<{ runIds: readonly string[] }>> {
-    const selectedAutomations = scope.automationWhere || scope.triggerIds?.length ? await tx.automation.findMany({
-        where: { accountId: scope.accountId, OR: [
-            ...(scope.automationWhere ? [scope.automationWhere] : []),
-            ...(scope.triggerIds?.length ? [{ triggers: { some: { id: { in: [...scope.triggerIds] } } } }] : []),
-        ] }, select: { id: true },
-    }) : [];
-    const automationIds = new Set([...(scope.automationIds ?? []), ...selectedAutomations.map(automation => automation.id)]);
-    // Definition writers validate and catch up their retained Run sources in the
-    // same transaction. Those source owners must precede the target's mode fence.
-    const sourceTriggers = scope.runSourceTriggerWhere ? await tx.automationTrigger.findMany({ where: {
-        AND: [scope.runSourceTriggerWhere], kind: "runLifecycle", sourceRunMachineId: null, deletedAt: null,
-    }, select: { sourceRunId: true } }) : [];
-    const runIds = [...new Set([...(scope.runIds ?? []), ...sourceTriggers.flatMap(trigger => trigger.sourceRunId ? [trigger.sourceRunId] : [])])];
-    const runs = runIds.length > 0 || scope.runWhere ? await tx.automationRun.findMany({ where: { OR: [
-        ...(runIds.length > 0 ? [{ id: { in: runIds } }] : []),
-        ...(scope.runWhere ? [scope.runWhere] : []),
-    ] }, select: { ...automationRunCauseSelect, id: true, accountId: true, automationId: true,
-        originSessionId: true, producedSessionId: true, executionInputEnvelope: true,
-        account: { select: { encryptionMode: true } },
-        workflowCustodyState: true, assignments: { select: { machineId: true } } } }) : [];
-    for (const run of runs) if (run.automationId) automationIds.add(run.automationId);
-    const watchers = runs.length > 0 ? await tx.automationTrigger.findMany({ where: {
-        kind: "runLifecycle", sourceRunId: { in: runs.map(run => run.id) }, sourceRunMachineId: null,
-        enabled: true, deletedAt: null, remainingOccurrences: 1, automation: { enabled: true, deletedAt: null },
-    }, distinct: ["automationId"], select: { automationId: true } }) : [];
-    for (const watcher of watchers) automationIds.add(watcher.automationId);
-    const automationAudience = await readAutomationPublicationAudienceInTx(tx, [...automationIds]);
-    const followDestinations = runs.length ? await tx.sessionFollowEdge.findMany({ where: {
-        sourceWorkflowRunId: { in: runs.map(run => run.id) }, relation: 'follower',
-    }, select: { destinationSessionId: true } }) : [];
-    const pendingTargetSessionIds: string[] = [];
-    for (const run of runs) {
-        if (!isAutomationCauseRow(run)) continue;
-        // This is a pure candidate census, not mode admission. The complete
-        // Account/Session cohort is fenced and reread by the caller afterward.
-        const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(run.account);
-        if (mode.status !== "ready") continue;
-        const sessionId = await resolveAutomationPendingInputSessionIdTx({
-            tx, accountId: run.accountId, automationId: run.automationId, runId: run.id,
-            executionInputEnvelope: run.executionInputEnvelope, accountEncryptionMode: mode.mode,
-            retainedV2OriginKind: retainedV2OriginKindForRun(run),
+export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: WorkflowPublicationScope): Promise<WorkflowPublicationAudience & Readonly<{
+    runIds: readonly string[];
+    includedWatchers?: boolean;
+    includedFollowDestinations?: boolean;
+    includedManagedWakes?: boolean;
+    includedLegacyPendingInputSessions?: boolean;
+    includedWorkflowRunRecipients?: boolean;
+    runRecipientsByAuthority?: ReadonlyMap<string, readonly string[]>;
+}>> {
+    const automationIds = new Set(scope.automationIds ?? []);
+    if (scope.automationWhere) {
+        const selectedAutomations = await tx.automation.findMany({
+            where: { accountId: scope.accountId, AND: [scope.automationWhere] },
+            select: { id: true },
         });
-        if (sessionId !== null) pendingTargetSessionIds.push(sessionId);
+        for (const automation of selectedAutomations) automationIds.add(automation.id);
+    }
+    if (scope.triggerIds?.length) {
+        for (const ids of portableQueryChunks({ values: [...new Set(scope.triggerIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+            const selectedAutomations = await tx.automation.findMany({
+                where: { accountId: scope.accountId, triggers: { some: { id: { in: [...ids] } } } },
+                select: { id: true },
+            });
+            for (const automation of selectedAutomations) automationIds.add(automation.id);
+        }
+    }
+    // Definition writers validate lifecycle sources while holding the same
+    // source locks as settlement, before locking the target Automation.
+    const sourceTriggers = scope.sourceTriggerWhere ? await tx.automationTrigger.findMany({ where: {
+        AND: [scope.sourceTriggerWhere], kind: { in: ["runLifecycle", "sessionLifecycle"] }, deletedAt: null,
+    }, select: { sourceRunId: true, sourceRunMachineId: true, sourceSessionId: true } }) : [];
+    const runIds = [...new Set([...(scope.runIds ?? []), ...sourceTriggers.flatMap(trigger =>
+        trigger.sourceRunId && trigger.sourceRunMachineId === null ? [trigger.sourceRunId] : [])])];
+    const runFilters: Prisma.AutomationRunWhereInput[] = portableQueryChunks({
+        values: runIds, bindingsPerValue: 1, fixedBindings: 2,
+    }).map(ids => ({ id: { in: [...ids] } }));
+    if (scope.runWhere) runFilters.push(...(Array.isArray(scope.runWhere) ? scope.runWhere : [scope.runWhere]));
+    const shouldIncludeLegacyPendingInputSessions = scope.includeLegacyPendingInputSessions ?? true;
+    const shouldIncludeWorkflowRunRecipients = scope.includeWorkflowRunRecipients ?? true;
+    const mayIncludeManagedWakes = scope.includeManagedWakes !== false;
+    const runSelect = { ...automationRunCauseSelect, id: true, accountId: true, automationId: true,
+        state: true,
+        originSessionId: true, producedSessionId: true,
+        ...(shouldIncludeLegacyPendingInputSessions ? { account: { select: { encryptionMode: true } } } : {}),
+        workflowCustodyState: true, sourceArtifactId: true, visibleTeamId: true,
+        ...(mayIncludeManagedWakes ? { assignments: { select: { machineId: true } } } : {}) } satisfies Prisma.AutomationRunSelect;
+    const readRunsChunk = (where: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
+        where, select: runSelect,
+    });
+    const runsById = new Map<string, Awaited<ReturnType<typeof readRunsChunk>>[number]>();
+    for (const where of runFilters) {
+        for (const run of await readRunsChunk(where)) runsById.set(run.id, run);
+    }
+    const runs = [...runsById.values()];
+    const hasTerminalRun = runs.some(run => AUTOMATION_RUN_TERMINAL_STATES.some(state => state === run.state));
+    const watcherMode = scope.includeWatchers === undefined || scope.includeWatchers === true
+        ? 'full'
+        : scope.includeWatchers === false
+            ? 'none'
+            : scope.includeWatchers === 'if_terminal'
+                ? (hasTerminalRun ? 'full' : 'none')
+                : 'schedule_only';
+    const shouldIncludeWatchers = watcherMode === 'full';
+    const shouldIncludeFollowDestinations = scope.includeFollowDestinations === undefined
+        ? true
+        : scope.includeFollowDestinations === 'if_terminal'
+            ? hasTerminalRun
+            : scope.includeFollowDestinations;
+    const shouldIncludeManagedWakes = scope.includeManagedWakes === undefined
+        ? true
+        : scope.includeManagedWakes === 'if_terminal'
+            ? hasTerminalRun
+            : scope.includeManagedWakes;
+
+    if (watcherMode === 'full') {
+        for (const run of runs) if (run.automationId) automationIds.add(run.automationId);
+        const custodyRunIds = runs.filter(run => run.workflowCustodyState !== null).map(run => run.id);
+        for (const ids of portableQueryChunks({
+            values: custodyRunIds, bindingsPerValue: 1, fixedBindings: 7,
+        })) {
+            const watchers = await tx.automationTrigger.findMany({ where: {
+                kind: "runLifecycle", sourceRunId: { in: [...ids] }, sourceRunMachineId: null,
+                enabled: true, deletedAt: null, remainingOccurrences: 1, automation: { enabled: true, deletedAt: null },
+            }, distinct: ["automationId"], select: { automationId: true } });
+            for (const watcher of watchers) automationIds.add(watcher.automationId);
+        }
+    } else if (watcherMode === 'schedule_only') {
+        for (const run of runs) {
+            if (run.automationId && run.causeTriggerKind === 'schedule') automationIds.add(run.automationId);
+        }
+    }
+    const automationAudience = automationIds.size > 0 || scope.automationDefinitionWrite
+        ? await readAutomationPublicationAudienceInTx(tx, [...automationIds], scope.automationDefinitionWrite, {
+            includeMachineTargets: shouldIncludeManagedWakes,
+        })
+        : { accountIds: [], sessionIds: [], machineTargets: [] };
+    const followDestinations: { destinationSessionId: string }[] = [];
+    const followAccounts: { accountId: string }[] = [];
+    if (shouldIncludeFollowDestinations) {
+        const fetchedRunIds = runs.map(run => run.id);
+        for (const ids of portableQueryChunks({ values: fetchedRunIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+            followDestinations.push(...await tx.sessionFollowEdge.findMany({ where: {
+                sourceWorkflowRunId: { in: [...ids] }, relation: 'follower',
+            }, select: { destinationSessionId: true } }));
+        }
+        for (const ids of portableQueryChunks({ values: fetchedRunIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            followAccounts.push(...await tx.accountSessionFollow.findMany({ where: {
+                sourceWorkflowRunId: { in: [...ids] },
+            }, select: { accountId: true } }));
+        }
+    }
+    const pendingTargetSessionIds: string[] = [];
+    // Only legacy non-Workflow Automation runs carry an executionInputEnvelope
+    // targeting an existingSession/newSession; Workflow V2 runs store large
+    // definition envelopes here and never resolve legacy pending input targets.
+    const legacyPendingInputRuns = shouldIncludeLegacyPendingInputSessions
+        ? runs.flatMap(run => run.workflowCustodyState === null && isAutomationCauseRow(run) ? [run] : [])
+        : [];
+    if (legacyPendingInputRuns.length > 0) {
+        const envelopeByRunId = new Map<string, string | null>();
+        for (const ids of portableQueryChunks({ values: legacyPendingInputRuns.map(run => run.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.automationRun.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, executionInputEnvelope: true },
+            });
+            for (const row of rows) envelopeByRunId.set(row.id, row.executionInputEnvelope);
+        }
+        for (const run of legacyPendingInputRuns) {
+            // This is a pure candidate census, not mode admission. The complete
+            // Account/Session cohort is fenced and reread by the caller afterward.
+            const accountRow = 'account' in run ? (run as { account?: { encryptionMode: string | null } }).account : undefined;
+            if (!accountRow) continue;
+            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(accountRow);
+            if (mode.status !== "ready") continue;
+            const sessionId = await resolveAutomationPendingInputSessionIdTx({
+                tx, accountId: run.accountId, automationId: run.automationId, runId: run.id,
+                executionInputEnvelope: envelopeByRunId.get(run.id) ?? null, accountEncryptionMode: mode.mode,
+                retainedV2OriginKind: retainedV2OriginKindForRun(run),
+            });
+            if (sessionId !== null) pendingTargetSessionIds.push(sessionId);
+        }
     }
     const sessionIds = [...new Set([...(scope.sessionIds ?? []), ...automationAudience.sessionIds,
+        ...sourceTriggers.flatMap(trigger => trigger.sourceSessionId ? [trigger.sourceSessionId] : []),
         ...pendingTargetSessionIds,
+        ...runs.flatMap(run => {
+            const sourceSessionId = getSessionReviewProjectionIdForRun(run);
+            return sourceSessionId === null ? [] : [sourceSessionId];
+        }),
         ...followDestinations.map(edge => edge.destinationSessionId),
         ...runs.flatMap(run => [run.originSessionId, run.producedSessionId].filter((id): id is string => id !== null)),
     ])].sort();
-    const accountIds = new Set([scope.accountId, ...runs.map(run => run.accountId), ...automationAudience.accountIds]);
-    for (const run of runs) {
-        if (run.workflowCustodyState !== null) {
-            for (const accountId of await resolveWorkflowRunRecipientAccountIdsInTx(tx, run.id)) accountIds.add(accountId);
+    const accountIds = new Set([scope.accountId, ...runs.map(run => run.accountId), ...automationAudience.accountIds,
+        ...followAccounts.map(follow => follow.accountId),
+        ...scope.additionalAccountIds ?? []]);
+    // Each census rereads live authority. Runs with the same frozen authority
+    // inputs share that decision only within this capture, recheck or precommit.
+    const runRecipientsByAuthority = new Map<string, readonly string[]>();
+    if (shouldIncludeWorkflowRunRecipients) {
+        for (const run of runs) {
+            if (run.workflowCustodyState === null) continue;
+            const authority = JSON.stringify([run.accountId, run.sourceArtifactId, run.visibleTeamId]);
+            if (runRecipientsByAuthority.has(authority)) continue;
+            const recipients = await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, run);
+            runRecipientsByAuthority.set(authority, recipients);
+            for (const accountId of recipients) accountIds.add(accountId);
         }
     }
     if (scope.admission) {
         const visibleTeamId = await resolveWorkflowRunAdmissionVisibilityInTx(tx, {
             actorAccountId: scope.accountId, ...scope.admission,
         });
-        for (const accountId of await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, {
-            accountId: scope.accountId, sourceArtifactId: scope.admission.sourceArtifactId, visibleTeamId,
-        })) accountIds.add(accountId);
+        const authority = JSON.stringify([scope.accountId, scope.admission.sourceArtifactId, visibleTeamId]);
+        const recipients = runRecipientsByAuthority.get(authority)
+            ?? await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, {
+                accountId: scope.accountId, sourceArtifactId: scope.admission.sourceArtifactId, visibleTeamId,
+            });
+        runRecipientsByAuthority.set(authority, recipients);
+        for (const accountId of recipients) accountIds.add(accountId);
     }
-    for (const accountId of await readManagedWakePublicationAccountIdsInTx(tx, {
-        machineTargets: [
-            ...runs.flatMap(run => run.assignments.map(assignment => ({ accountId: run.accountId, machineId: assignment.machineId }))),
+    if (shouldIncludeManagedWakes) {
+        const machineTargets = [
+            ...automationAudience.machineTargets,
+            ...runs.flatMap(run => {
+                const runAssignments = 'assignments' in run ? (run as { assignments?: readonly { machineId: string }[] }).assignments ?? [] : [];
+                return runAssignments.map(assignment => ({ accountId: run.accountId, machineId: assignment.machineId }));
+            }),
             ...(scope.machineIds ?? []).map(machineId => ({ accountId: scope.accountId, machineId })),
-        ], sessionIds,
-    })) accountIds.add(accountId);
-    return { accountIds: [...accountIds].sort(), sessionIds, runIds: runs.map(run => run.id).sort() };
+            ...(scope.machineTargets ?? []),
+        ];
+        if (machineTargets.length > 0 || sessionIds.length > 0) {
+            for (const accountId of await readManagedWakePublicationAccountIdsInTx(tx, {
+                machineTargets, sessionIds,
+            })) accountIds.add(accountId);
+        }
+    }
+    return {
+        accountIds: [...accountIds].sort(),
+        sessionIds,
+        runIds: runs.map(run => run.id).sort(),
+        includedWatchers: shouldIncludeWatchers,
+        includedFollowDestinations: shouldIncludeFollowDestinations,
+        includedManagedWakes: shouldIncludeManagedWakes,
+        includedLegacyPendingInputSessions: shouldIncludeLegacyPendingInputSessions,
+        includedWorkflowRunRecipients: shouldIncludeWorkflowRunRecipients,
+        runRecipientsByAuthority,
+    };
 }

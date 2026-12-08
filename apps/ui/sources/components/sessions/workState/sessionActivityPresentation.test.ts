@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol';
+import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 import { projectSessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
     makeSessionWorkflowActivityHeadline,
     makeSessionWorkflowRunHeadline,
     makeSessionWorkflowRunSnapshot,
 } from '@/dev/testkit';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import {
     resolveSessionActivityStatusBadgePresentation,
@@ -89,6 +91,16 @@ describe('resolveSessionActivityStatusBadgePresentation', () => {
             expect(full).not.toBeNull();
             expect(resolve({ workStateSnapshot: compact, workflowHeadline })).toEqual(full);
         }
+    });
+
+    it.each([
+        ['blocked', 'Goal blocked', true],
+        ['paused', 'Goal paused', true],
+        ['active', 'Goal: Ship', false],
+    ] as const)('says whether a %s goal badge already names the goal state the card would repeat (R4)', (status, label, names) => {
+        const result = resolve({ workStateSnapshot: workState([workStateItem({ id: 'g', kind: 'goal', status, title: 'Ship' })]) });
+        expect(result?.label).toBe(label);
+        expect(result?.namesGoalStatus === true).toBe(names);
     });
 
     it('returns null when there is nothing to show', () => {
@@ -245,6 +257,22 @@ describe('resolveSessionActivityStatusBadgePresentation', () => {
         });
 
         expect(result?.label).toBe('2 workflows · Needs you');
+    });
+
+    it('names the authored managed Wait on the badge while preserving permission priority', () => {
+        const index = createWorkflowInvocationIndexFixture({ id: 'release-wait', runId: 'release-run', lifecycle: 'waiting_for_review' });
+        const detail: WorkflowInvocationDetailV1 = { index, parentRevision: 1, progress: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt,
+            invocationPath: { blockId: 'review', scope: [] }, logicalInvocationRecordId: index.id,
+            input: { document: { text: 'Can the migration proceed?', references: [], attachments: [] }, input: [] },
+            wait: { waitKind: 'Release approval' },
+        } };
+        const facts = {
+            runs: [{ id: index.runId, state: 'running' as const }], attentionRunIds: new Set([index.runId]), activeWaits: [detail],
+        };
+        const managedWorkflowRuns = summarizeSessionManagedWorkflowRuns(facts);
+        expect(resolve({ managedWorkflowRuns })?.label).toContain('Can the migration proceed?');
+        expect(resolve({ managedWorkflowRuns, permissionBlocked: true, permissionBlockedLabel: 'Approve command' })?.label).toBe('Approve command');
     });
 
     it('keeps observed activity authoritative for its own lifecycle when managed work is merely active', () => {

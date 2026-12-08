@@ -119,6 +119,7 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
         memoryEnabled: draft.memoryEnabled ?? null,
         promptStack: draft.promptStack ?? null,
         executionTarget,
+        ...(draft.sessionPlacement === undefined ? {} : { sessionPlacement: draft.sessionPlacement }),
         ...(draft.temporaryComputerActivationRef !== undefined
             ? { temporaryComputerActivationRef: draft.temporaryComputerActivationRef }
             : {}),
@@ -137,6 +138,8 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
             }),
         ...(draft.transcriptStorage !== undefined ? { transcriptStorage: draft.transcriptStorage } : {}),
         profileId: draft.selectedProfileId,
+        ...(draft.approvalProfileId === undefined ? {} : { approvalProfileId: draft.approvalProfileId }),
+        ...(draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: draft.multiProviderPoolId }),
         ...(draft.resumeSessionId ? { resumeSessionId: draft.resumeSessionId } : {}),
         permissionMode: draft.permissionMode,
         ...(draft.modelSelection !== undefined ? { modelSelection: draft.modelSelection } : {}),

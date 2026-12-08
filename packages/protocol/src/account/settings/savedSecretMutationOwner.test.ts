@@ -21,7 +21,8 @@ import { VoiceProviderContributionSchema } from '../../plugins/contributions/voi
 import { LegacyVoiceCredentialBindingV1Schema, VoiceCredentialBindingV1Schema, listLegacyVoiceCredentialMigrationCandidatesV1 } from '../../voice/realtime/providerSettings.js';
 import { SAVED_SECRET_COLLECTION_MAX_ENTRIES, SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
 import { accountSettingsParse } from './accountSettings.js';
-import { ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES } from './catalog/accountSettingBounds.js';
+import { applyAccountSettingMutationV1 } from './accountSettingMutationV1.js';
+import { ACCOUNT_SETTING_MAX_COLLECTION_ENTRIES, ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES } from './catalog/accountSettingBounds.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordV1.js';
 import * as savedSecretOwner from './savedSecretMutationOwner.js';
 import type { ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
@@ -35,6 +36,7 @@ import { ConnectedConfigurationCatalogV1Schema } from '../../connect/connectedAc
 import { NotificationChannelCatalogRecordV1Schema } from './notificationChannelSchemasV1.js';
 import { SecretStringV1Schema } from '../../crypto/settingsSecretStringSchemasV1.js';
 import { RegistrySourcesRecordV1Schema } from '../../registries/registrySourcesV1.js';
+import { connectedEntitySubjectKeyV1 } from '../../connect/connectedAccountPresentationSchemasV1.js';
 
 describe('registry token SavedSecret reference census', () => {
   it('refuses a projected registry inventory that would hide a recognizable token carrier', () => {
@@ -44,6 +46,22 @@ describe('registry token SavedSecret reference census', () => {
     const registrySources = { v: 2, sources, disabledSourceIds: [] };
     expect(() => listAccountSettingsSavedSecretReferences({}, secret.id, { profileRecords: [], registrySources }))
       .toThrow(AccountSettingsSavedSecretMutationError);
+  });
+  it('lists a Connected Account whose key is this record, so delete review names the account', () => {
+    const ref = formatSharedSavedSecretRefV1('anthropic-key');
+    const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
+    const catalogs = { profileRecords: [], connectedAccountCredentials: [
+      { account, displayName: 'Work credential', savedSecretResourceIds: ['anthropic-key'] },
+      { account: { ...account, accountId: 'unnamed' }, savedSecretResourceIds: ['anthropic-key'] },
+      { account: { ...account, accountId: 'other' }, savedSecretResourceIds: ['unrelated-key'] },
+    ] };
+    expect(listAccountSettingsSavedSecretReferences({}, ref, catalogs)).toEqual([
+      { owner: 'connectedAccountCredential', path: 'connectedAccountCredentials["happier.agent.claude"].anthropic.work',
+        referrer: { kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Work credential' } },
+      { owner: 'connectedAccountCredential', path: 'connectedAccountCredentials["happier.agent.claude"].anthropic.unnamed',
+        referrer: { kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account: { ...account, accountId: 'unnamed' } }) } },
+    ]);
+    expect(listAccountSettingsSavedSecretReferences({}, formatSharedSavedSecretRefV1('free-key'), catalogs)).toEqual([]);
   });
   it('blocks deletion and preserves token binding through personal promotion', () => {
     const registrySources = RegistrySourcesRecordV1Schema.parse({ v: 2, disabledSourceIds: [], sources: [{
@@ -62,6 +80,63 @@ describe('registry token SavedSecret reference census', () => {
     expect(listAccountSettingsSavedSecretReferences({}, secret.id, { ...catalogs, registrySources: next })).toEqual([]);
     expect(listAccountSettingsSavedSecretReferences({}, reference, { ...catalogs, registrySources: next })).toHaveLength(1);
     expect(registrySources.sources[0].token?.secretRef).toBe(secret.id);
+  });
+});
+
+describe('SavedSecret referrer identity', () => {
+  it('keeps equal account IDs and labels distinct across services and plugins', () => {
+    const accounts = [
+      { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' },
+      { service: { pluginId: 'happier.agent.claude', localId: 'other' }, accountId: 'work' },
+      { service: { pluginId: 'happier.fixture', localId: 'anthropic' }, accountId: 'work' },
+    ];
+    const references = listAccountSettingsSavedSecretReferences({}, formatSharedSavedSecretRefV1('key'), {
+      profileRecords: [], connectedAccountCredentials: accounts.map(account => ({ account, displayName: 'Work', savedSecretResourceIds: ['key'] })),
+    });
+    expect(references.map(reference => reference.referrer)).toEqual(accounts.map(account => ({
+      kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Work',
+    })));
+    expect(new Set(references.map(reference => reference.referrer?.id)).size).toBe(accounts.length);
+  });
+
+  it('names catalog and retained Profiles by their owned identity, including equal names and unnamed retained bindings', () => {
+    const profile = (id: string) => ({ id, name: 'Work', environmentVariables: [], createdAt: 1, updatedAt: 1 });
+    const profileRecords = ['one', 'two'].map(id => ProfileRecordV1Schema.parse({ v: 1, id,
+      definition: { kind: 'legacy', profile: profile(id) }, enabled: true, promptStack: [], secretBindings: { TOKEN: secret.id, OTHER: secret.id } }));
+    const catalogReferences = listAccountSettingsSavedSecretReferences({}, secret.id, { profileRecords });
+    expect(catalogReferences.map(reference => reference.referrer)).toEqual(['one', 'one', 'two', 'two'].map(id => ({
+      kind: 'profile', id, displayName: 'Work',
+    })));
+    const retainedReferences = listAccountSettingsSavedSecretReferences({ profiles: ['one', 'two'].map(profile),
+      secretBindingsByProfileId: { one: { TOKEN: secret.id }, two: { TOKEN: secret.id }, unavailable: { TOKEN: secret.id },
+        'azure-openai': { TOKEN: secret.id } } }, secret.id);
+    expect(retainedReferences.map(reference => reference.referrer)).toEqual([
+      { kind: 'profile', id: 'one', displayName: 'Work' }, { kind: 'profile', id: 'two', displayName: 'Work' },
+      { kind: 'profile', id: 'unavailable' }, { kind: 'profile', id: 'azure-openai', displayName: 'Azure OpenAI' },
+    ]);
+  });
+});
+
+describe('SavedSecret reference settings projection', () => {
+  it('retains known raw roots, Profile names, and future carriers while excluding unrelated preferences', () => {
+    const profiles = [{ id: 'work', name: 'Renamed work', environmentVariables: [], createdAt: 1, updatedAt: 1 }];
+    const future = { nested: { bootstrapCredentialRef: secret.id } };
+    const project = savedSecretOwner.selectSavedSecretReferenceSettingsV1;
+    const source = { profiles, secretBindingsByProfileId: { work: { TOKEN: secret.id } },
+      providerSettingsV1: 'invalid-known-root', future, customSecretRef: secret.id, themePreference: 'dark' };
+    const projected = project(source);
+    expect(projected).toEqual({ profiles, secretBindingsByProfileId: source.secretBindingsByProfileId,
+      providerSettingsV1: 'invalid-known-root', future, customSecretRef: secret.id });
+    expect(projected.profiles).toBe(profiles);
+    expect(projected.future).toBe(future);
+    expect(project({ ...source, themePreference: 'light' })).toEqual(projected);
+    const withoutCarriers = project({ ...source, future: {}, customSecretRef: undefined });
+    expect(withoutCarriers).not.toHaveProperty('future');
+    expect(withoutCarriers).not.toHaveProperty('customSecretRef');
+    expect(() => listAccountSettingsSavedSecretReferences(projected, secret.id)).toThrow(AccountSettingsSavedSecretMutationError);
+    expect(listAccountSettingsSavedSecretReferences(project({ profiles, future }), secret.id)).toEqual([
+      { owner: 'unknown', path: 'future.nested.bootstrapCredentialRef' },
+    ]);
   });
 });
 
@@ -442,6 +517,10 @@ describe('destination catalog SavedSecret reference ownership', () => {
     const target = formatSharedSavedSecretRefV1('mixed-catalog-secret');
     const references = Reflect.apply(listAccountSettingsSavedSecretReferences, undefined, [settings, secret.id, catalogs]);
     expect(references.map((entry: { owner: string }) => entry.owner).sort()).toEqual(['connectedAccountConfiguration', 'provider', 'provider']);
+    expect(references.filter((entry: { owner: string }) => entry.owner === 'provider')).toEqual([
+      expect.objectContaining({ referrer: { kind: 'provider', id: 'connection.a', displayName: 'Fixture' } }),
+      expect.objectContaining({ referrer: { kind: 'provider', id: 'connection.a', displayName: 'Fixture' } }),
+    ]);
     const rewrite = Reflect.apply(promotePersonalSavedSecretReference, undefined,
       [settings, { secretId: secret.id, expectedUpdatedAt: 1, sharedSecretRef: target }, catalogs]);
     expect(rewrite.providerConnections.secretBindingsByConnectionId['connection.a']).toEqual({
@@ -620,10 +699,9 @@ describe('classified legacy credential import', () => {
 
   it('prepares the named legacy Voice transfer final candidate from its actual bound personal identity', () => {
     const retained = SavedSecretSchema.parse({ ...secret, id: 'actual-bound-eleven-key' });
-    const approvedRecipientContractDigest = `sha256:${'a'.repeat(64)}`;
     const raw = { preferredLanguage: 'de', secrets: [retained, unrelatedSecret], voice: {
       providerId: 'realtime_elevenlabs', credentialBindings: [{ providerId: 'realtime_elevenlabs',
-        approvedRecipientContractDigest, credentialBindings: { account: { api_key: retained.id },
+        credentialBindings: { account: { api_key: retained.id },
           byMachineId: { machine_a: { api_key: unrelatedSecret.id } } } }],
       adapters: { realtime_elevenlabs: { billingMode: 'byo', byo: { apiKey: retained.encryptedValue, agentId: 'agent-eleven' } } },
     } };
@@ -636,7 +714,7 @@ describe('classified legacy credential import', () => {
     }, sharedSecretRef }, { profileRecords: [] });
     expect(result.settings.voiceSettingsV1).toMatchObject({ credentialBindings: [{
       contribution: { pluginId: 'happier.voice.elevenlabs', localId: 'realtime-elevenlabs' },
-      credentialSlotId: 'api_key', credentialSource: { kind: 'savedSecret' }, approvedRecipientContractDigest,
+      credentialSlotId: 'api_key', credentialSource: { kind: 'savedSecret' },
       credentialBindings: { account: { api_key: sharedSecretRef }, byMachineId: { machine_a: { api_key: unrelatedSecret.id } } },
     }] });
     expect(result.settings.voice).toMatchObject({ adapters: { realtime_elevenlabs: {
@@ -912,7 +990,11 @@ describe('explicit reached Artifact SavedSecret reference census', () => {
     const catalogs = { profileRecords: [record], artifactsById: new Map([['selected', artifact], ['unselected', unselected]]) };
     const raw = { secrets: [secret], opaque: { retained: true } };
     expect(listAccountSettingsSavedSecretReferences(raw, secret.id, catalogs)).toEqual([
-      { owner: 'profile', path: 'profileRows.p.secretBindings.TOKEN' },
+      { owner: 'profile', path: 'profileRows.p.secretBindings.TOKEN', referrer: { kind: 'profile', id: 'p', displayName: 'Selected' } },
+    ]);
+    expect(listAccountSettingsSavedSecretReferences({ profiles: [{ artifactId: 'selected' }] }, secret.id,
+      { ...catalogs, profileRecords: [] })).toEqual([
+      { owner: 'profile', path: 'secretBindingsByProfileId.p.TOKEN', referrer: { kind: 'profile', id: 'p', displayName: 'Selected' } },
     ]);
     const promoted = promotePersonalSavedSecretReference(raw, { secretId: secret.id, expectedUpdatedAt: 1,
       sharedSecretRef: 'happier:shared-secret:v1:imported' }, catalogs);
@@ -974,7 +1056,7 @@ describe('SavedSecret census respects the opened Profile transfer authority', ()
       sharedSecretRef: 'happier:shared-secret:v1:imported' }, prepared)).toThrow();
     const knownRaw = { ...raw, profiles: [] };
     expect(listAccountSettingsSavedSecretReferences(knownRaw, secret.id, prepared)).toContainEqual({
-      owner: 'profile', path: 'secretBindingsByProfileId.p.TOKEN' });
+      owner: 'profile', path: 'secretBindingsByProfileId.p.TOKEN', referrer: { kind: 'profile', id: 'p' } });
   });
 });
 
@@ -1232,6 +1314,28 @@ function settingsWithEverySavedSecretReferenceFamily(): Record<string, unknown> 
 }
 
 describe('Account Settings SavedSecret mutation owner', () => {
+  it('keeps new plugin material outside Settings and identifies only unused binding-created resource cleanup', () => {
+    const target = { pluginId: 'acme.settings', localId: 'token' };
+    const ref = formatSharedSavedSecretRefV1('plugin-created');
+    const before = { preferredLanguage: 'fr' };
+    const bound = applyAccountSettingsSavedSecretMutation(before, { kind: 'replacePluginSecret', target,
+      expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings;
+    expect(bound).not.toHaveProperty('secrets');
+    expect(resolveAccountSettingsPluginSecretBinding(bound, target)).toMatchObject({ savedSecretId: ref, createdForBinding: true });
+    const otherTarget = { pluginId: 'acme.settings', localId: 'other' };
+    const reused = applyAccountSettingsSavedSecretMutation(bound, { kind: 'bindPluginSecret', target: otherTarget,
+      expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings;
+    const unbound = applyAccountSettingsSavedSecretMutation(reused, { kind: 'unbindPluginSecret', target,
+      expectedSecretId: ref, expectedSecretUpdatedAt: null }).settings;
+    expect(savedSecretOwner.listUnreferencedPluginCreatedSecretResources(reused, unbound)).toEqual([]);
+    const removed = applyAccountSettingsSavedSecretMutation(bound, { kind: 'unbindPluginSecret', target,
+      expectedSecretId: ref, expectedSecretUpdatedAt: null }).settings;
+    expect(savedSecretOwner.listUnreferencedPluginCreatedSecretResources(bound, removed)).toEqual([ref]);
+    expect(removed).not.toHaveProperty('secrets');
+    const selected = applyAccountSettingsSavedSecretMutation(before, { kind: 'bindPluginSecret', target,
+      expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings;
+    expect(savedSecretOwner.listUnreferencedPluginCreatedSecretResources(selected, before)).toEqual([]);
+  });
   it('round-trips strict shared refs while preserving opaque legacy personal ids', () => {
     const sharedRef = formatSharedSavedSecretRefV1('resource_01');
     const maxResourceId = 'r'.repeat(256 - 'happier:shared-secret:v1:'.length);
@@ -1781,7 +1885,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
       expectedSecretUpdatedAt: secret.updatedAt,
     });
 
-    expect(result.settings.pluginSecretBindingsV1).toBeUndefined();
+    expect(result.settings.pluginSecretBindingsV1).toEqual({});
     expect((result.settings.secrets as readonly { id: string }[]).map(({ id }) => id))
       .toEqual([secret.id]);
   });
@@ -1887,7 +1991,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
         createdAt: 2,
         updatedAt: 2,
       },
-      approvedRecipientContractDigest: `sha256:${'b'.repeat(64)}`,
     });
 
     expect((result.settings.secrets as Array<{ id: string }>).map(({ id }) => id))
@@ -1895,8 +1998,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
     expect(result.settings.voiceSettingsV1).toMatchObject({
       credentialBindings: [{
         contribution: voiceContribution,
-        approvedRecipientContractDigest: `sha256:${'b'.repeat(64)}`,
-        credentialBindings: {
+          credentialBindings: {
           account: { api_key: 'secret-voice-target-local' },
         },
       }],
@@ -2303,7 +2405,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
       selection: { kind: 'connectedAccount', target: selectedTarget },
       binding: { purpose: voicePurpose, target: selectedTarget },
       savedSecret: null,
-      approvedRecipientContractDigest: null,
     });
 
     const result = applyVoiceCredentialSourceMutation(settings, {
@@ -2321,7 +2422,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
       selection: { kind: 'savedSecret' },
       binding: null,
       savedSecret: { secretId: secret.id, source: 'account' },
-      approvedRecipientContractDigest: null,
     });
   });
 
@@ -2376,7 +2476,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
       selection: { kind: 'savedSecret' },
       binding: null,
       savedSecret: { secretId: secret.id, source: 'account' },
-      approvedRecipientContractDigest: null,
     });
   });
 
@@ -2412,7 +2511,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
       selection: { kind: 'savedSecret' },
       binding: null,
       savedSecret: { secretId: other.id, source: 'account' },
-      approvedRecipientContractDigest: null,
     });
   });
 
@@ -2450,7 +2548,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
       selection: { kind: 'savedSecret' },
       binding: null,
       savedSecret: { secretId: secret.id, source: 'account' },
-      approvedRecipientContractDigest: null,
     });
 
     // The assertion is checked, not waived: the same call conflicts once the
@@ -2503,7 +2600,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
       selection: { kind: 'savedSecret' },
       binding: null,
       savedSecret: { secretId: 'secret-reentered', source: 'account' },
-      approvedRecipientContractDigest: null,
     });
   });
 
@@ -2658,16 +2754,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
         },
       },
     },
-    {
-      name: 'a noncanonical recipient-contract digest',
-      binding: {
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        credentialSource: { kind: 'savedSecret' },
-        credentialBindings: { account: { api_key: secret.id } },
-        approvedRecipientContractDigest: 'recipient-contract-not-canonical',
-      },
-    },
   ])('rejects $name at both current qualified owner boundaries', ({ binding }) => {
     const settings = {
       secrets: [secret],
@@ -2687,51 +2773,15 @@ describe('Account Settings SavedSecret mutation owner', () => {
     expect(settings).toEqual(before);
   });
 
-  it('rejects a noncanonical recipient-contract digest on a current qualified approval mutation', () => {
-    expect(() => applyAccountSettingsSavedSecretMutation(referencedSettings(), {
-      kind: 'approveVoiceCredentialRecipientContract',
-      target: {
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        machineId: null,
-      },
-      expectedSecretId: secret.id,
-      expectedSecretUpdatedAt: 1,
-      approvedRecipientContractDigest: 'recipient-contract-not-canonical',
-    })).toThrowError(expect.objectContaining({ code: 'saved_secret_invalid' }));
-  });
-
-  it('renews one Voice recipient approval without replacing or exposing its SavedSecret', () => {
-    const before = referencedSettings();
-    const renewedDigest = `sha256:${'c'.repeat(64)}`;
-    const result = applyAccountSettingsSavedSecretMutation(before, {
-      kind: 'approveVoiceCredentialRecipientContract',
-      target: {
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        machineId: null,
-      },
-      expectedSecretId: secret.id,
-      expectedSecretUpdatedAt: 1,
-      approvedRecipientContractDigest: renewedDigest,
-    });
-
-    expect(result.settings.secrets).toEqual(before.secrets);
-    expect(result.settings.voiceSettingsV1).toMatchObject({
-      credentialBindings: [{
-        contribution: voiceContribution,
-        approvedRecipientContractDigest: renewedDigest,
-        credentialBindings: {
-          account: { api_key: secret.id },
-        },
-      }],
-    });
-  });
-
-  it('persists, approves, and unbinds a strict shared Voice ref without inventing a personal record', () => {
+  it('persists and unbinds a strict shared Voice ref without inventing a personal record', () => {
     const sharedRef = formatSharedSavedSecretRefV1('resource-voice');
     const before = referencedSettings();
-    const bound = applyAccountSettingsSavedSecretMutation(before, {
+    const stored = { ...before, voiceSettingsV1: { ...before.voiceSettingsV1,
+      credentialBindings: before.voiceSettingsV1.credentialBindings.map(binding => ({
+        ...binding, approvedRecipientContractDigest: `sha256:${'e'.repeat(64)}`,
+      })),
+    } };
+    const bound = applyAccountSettingsSavedSecretMutation(stored, {
       kind: 'bindVoiceCredentialSavedSecret',
       target: {
         contribution: voiceContribution,
@@ -2742,18 +2792,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
       expectedSecretUpdatedAt: 1,
       secretId: sharedRef,
     });
-    const approved = applyAccountSettingsSavedSecretMutation(bound.settings, {
-      kind: 'approveVoiceCredentialRecipientContract',
-      target: {
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        machineId: null,
-      },
-      expectedSecretId: sharedRef,
-      expectedSecretUpdatedAt: 7,
-      approvedRecipientContractDigest: `sha256:${'e'.repeat(64)}`,
-    });
-    const removed = applyAccountSettingsSavedSecretMutation(approved.settings, {
+    const removed = applyAccountSettingsSavedSecretMutation(bound.settings, {
       kind: 'removeVoiceCredentialSecret',
       target: {
         contribution: voiceContribution,
@@ -2765,9 +2804,11 @@ describe('Account Settings SavedSecret mutation owner', () => {
     });
 
     expect(bound.settings.secrets).toEqual(before.secrets);
-    expect(approved.settings.voiceSettingsV1).toMatchObject({
+    expect(bound.settings.voiceSettingsV1).toEqual({
       credentialBindings: [{
-        approvedRecipientContractDigest: `sha256:${'e'.repeat(64)}`,
+        contribution: voiceContribution,
+        credentialSlotId: 'api_key',
+        credentialSource: { kind: 'savedSecret' },
         credentialBindings: { account: { api_key: sharedRef } },
       }],
     });
@@ -2810,22 +2851,6 @@ describe('Account Settings SavedSecret mutation owner', () => {
     });
     expect(resolveAccountSettingsPluginSecretBinding(unbound.settings, target)).toBeNull();
     expect(unbound.settings.secrets).toEqual(before.secrets);
-  });
-
-  it('rejects Voice recipient approval when the bound SavedSecret changed concurrently', () => {
-    expect(() => applyAccountSettingsSavedSecretMutation(referencedSettings(), {
-      kind: 'approveVoiceCredentialRecipientContract',
-      target: {
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        machineId: null,
-      },
-      expectedSecretId: secret.id,
-      expectedSecretUpdatedAt: 0,
-      approvedRecipientContractDigest: `sha256:${'d'.repeat(64)}`,
-    })).toThrow(expect.objectContaining({
-      code: 'saved_secret_conflict',
-    }));
   });
 
   it('atomically removes one Voice binding and deletes its secret only when no sibling still references it', () => {
@@ -2909,6 +2934,30 @@ describe('Account Settings SavedSecret mutation owner', () => {
     })).toThrowError(expect.objectContaining<AccountSettingsSavedSecretMutationError>({
       code: 'saved_secret_conflict',
     }));
+  });
+
+  it('reads every plugin binding from a canonically admitted Settings root above 64 KiB', () => {
+    const bindings = Object.fromEntries(Array.from({ length: ACCOUNT_SETTING_MAX_COLLECTION_ENTRIES }, (_, index) => {
+      const target = { pluginId: 'acme.notifications', localId: `field-${index}-${'x'.repeat(100)}` };
+      return [qualifyPluginAccountSecretBindingKey(target), { ...target, custody: 'account',
+        savedSecretId: secret.id, createdForBinding: false }];
+    }));
+    expect(new TextEncoder().encode(JSON.stringify(bindings)).byteLength).toBeGreaterThan(64 * 1024);
+    const admitted = applyAccountSettingMutationV1({ secrets: [secret], pluginSecretBindingsV1: bindings }, {
+      operations: [{ op: 'set', key: 'schemaVersion', value: 1 }],
+    });
+    expect(admitted.status).toBe('applied');
+    if (admitted.status !== 'applied') throw new Error('Expected canonically admitted Settings');
+    expect(listAccountSettingsSavedSecretReferences(admitted.raw, secret.id)).toHaveLength(ACCOUNT_SETTING_MAX_COLLECTION_ENTRIES);
+    const binding = Object.values(bindings)[0]!;
+    expect(resolveAccountSettingsPluginSecret(admitted.raw, { pluginId: binding.pluginId, localId: binding.localId }))
+      .toEqual({ binding, secret });
+    const excess = { ...bindings, [qualifyPluginAccountSecretBindingKey({ pluginId: 'acme.notifications', localId: 'extra' })]: {
+      ...binding, localId: 'extra',
+    } };
+    expect(applyAccountSettingMutationV1({ pluginSecretBindingsV1: excess }, {
+      operations: [{ op: 'set', key: 'schemaVersion', value: 1 }],
+    })).toEqual({ status: 'invalid', reason: 'tooLarge' });
   });
 
   it('does not treat unrelated equal strings or literal refs as SavedSecret references', () => {
@@ -3212,7 +3261,7 @@ describe('SavedSecret complete reference census', () => {
       kind: 'delete', secretId: secret.id, expectedUpdatedAt: 2,
     })).toThrowError(expect.objectContaining({ code: 'saved_secret_in_use' }));
     expect(listAccountSettingsSavedSecretReferences(settings, secret.id)).toEqual([
-      { owner: 'profile', path: 'secretBindingsByProfileId.openai.API_KEY' },
+      { owner: 'profile', path: 'secretBindingsByProfileId.openai.API_KEY', referrer: { kind: 'profile', id: 'openai' } },
     ]);
     const target = formatSharedSavedSecretRefV1('resource-inline');
     const result = promotePersonalSavedSecretReference(settings, {
@@ -3236,7 +3285,8 @@ describe('SavedSecret complete reference census', () => {
     }]]);
     expect(listAccountSettingsSavedSecretReferences({ secrets: [secret] }, secret.id, {
       profileRecords: [record], artifactsById,
-    })).toEqual([{ owner: 'profile', path: 'profileRows["profile-private"].secretBindings.TOKEN' }]);
+    })).toEqual([{ owner: 'profile', path: 'profileRows["profile-private"].secretBindings.TOKEN',
+      referrer: { kind: 'profile', id: 'profile-private', displayName: 'Private' } }]);
     const other = ProfileRecordV1Schema.parse({ ...record, id: 'other-profile', secretBindings: {},
       definition: { kind: 'legacy', profile: { id: 'other-profile', name: 'Other', environmentVariables: [], createdAt: 1, updatedAt: 1 } } });
     const promoted = promotePersonalSavedSecretReference({

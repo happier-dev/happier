@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import Color from 'color';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { standardCleanup } from '@/dev/testkit';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
-import { installModalComponentCommonModuleMocks } from '../modalComponentTestHelpers';
+import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
 
 const windowState = vi.hoisted(() => ({
     width: 1024,
@@ -31,7 +32,7 @@ function hasShadow(style: Record<string, unknown>): boolean {
         || style.elevation !== undefined;
 }
 
-installModalComponentCommonModuleMocks({
+installPopoverCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -45,13 +46,21 @@ installModalComponentCommonModuleMocks({
             }),
         });
     },
-    text: async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    },
 });
 
-afterEach(() => standardCleanup());
+// The platform keyboard adapter (keyboard-controller on native, the visual viewport on web) is the OS boundary.
+const keyboardBoundary = vi.hoisted(() => ({ height: 0 }));
+vi.mock('@/hooks/ui/useKeyboardHeight', () => ({ useKeyboardHeight: () => keyboardBoundary.height }));
+
+// Collect the real component graph before per-test clocks start; its first import can exceed the test budget.
+await import('./ModalCardFrame');
+const { resolvePluginEphemeralInputSurfaceChrome } = await import(
+    '@/components/automations/editor/presentPluginEventAutomationSetupSurface');
+
+afterEach(() => {
+    standardCleanup();
+    keyboardBoundary.height = 0;
+});
 
 describe('ModalCardFrame', () => {
     it.each(['web', 'android'] as const)('retains the edited body and its pending custody when scrolling changes on %s', async (platform) => {
@@ -65,17 +74,22 @@ describe('ModalCardFrame', () => {
             return React.createElement('RetainedInput', { value: draft, onChangeText: setDraft });
         }
         try {
-            const { renderScreen } = await import('@/dev/testkit');
             const { ModalCardFrame } = await import('./ModalCardFrame');
             const content = <RetainedInput />;
             const screen = await renderScreen(<ModalCardFrame framed={false} title="Input" bodyScroll="none">{content}</ModalCardFrame>);
             const { ModalCardHeader } = await import('./ModalCardHeader');
             expect(screen.findAllByType(ModalCardHeader)).toHaveLength(0);
-            expect(screen.findAllByType('ScrollView').every(node => node.props.scrollEnabled === false)).toBe(true);
+            // UI refinements (orchestrator), 2026-11-13 03:17Z: raw native content keeps its View;
+            // custody follows the input's state and lifetime, independently of the container type.
             act(() => screen.findByType('RetainedInput').props.onChangeText('entered'));
             await screen.update(<ModalCardFrame title="Updated" bodyScroll="auto">{content}</ModalCardFrame>);
             expect(screen.findByType('RetainedInput').props.value).toBe('entered');
             expect(retired).not.toHaveBeenCalled();
+            for (const scrollHost of ['bounded', 'body', 'overlay'] as const) {
+                await screen.update(<ModalCardFrame title="Picker" scrollHost={scrollHost} bodyScroll="none">{content}</ModalCardFrame>);
+                expect(screen.findByType('RetainedInput').props.value).toBe('entered');
+                expect(retired).not.toHaveBeenCalled();
+            }
             await screen.update(<ModalCardFrame framed={false} header="none" bodyScroll="none">{content}</ModalCardFrame>);
             expect(screen.findByType('RetainedInput').props.value).toBe('entered');
             expect(retired).not.toHaveBeenCalled();
@@ -85,7 +99,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('registers its own scrolling body as the scroll source of its content, and keeps the modal\'s otherwise', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const { PopoverScrollSourceProvider, usePopoverScrollSourceRef } = await import('@/components/ui/popover/PopoverScrollSource');
         const bodyScroller = { bodyScroller: true };
@@ -101,6 +114,70 @@ describe('ModalCardFrame', () => {
         expect(seen).toBe(modalScroller);
     });
 
+    // F-U5-UI live (U4 finding): pushing a short child (a folder browser) into a bounded sheet shrank it
+    // ~690 → ~350 px under the person's finger. A container keeps its height while its content changes.
+    it('keeps a bounded card at the tallest height it has shown while its content changes', async () => {
+        await pressesThroughTouch();
+        windowState.width = 390;
+        windowState.height = 844;
+        try {
+            const { ModalCardFrame } = await import('./ModalCardFrame');
+            const frame = (child: string) => <ModalCardFrame testID="bounded-sheet" presentation="sheet" scrollHost="bounded"
+                title="Where should it run?" dimensions={{ size: 'md', maxHeightRatio: 0.92 }}>{React.createElement(child)}</ModalCardFrame>;
+            const layout = (height: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } });
+            const screen = await renderScreen(frame('RecipeFields'));
+            expect(flattenStyle(screen.findHostByTestId('bounded-sheet')?.props.style).minHeight || 0).toBe(0);
+            act(() => screen.findHostByTestId('bounded-sheet')?.props.onLayout?.(layout(690)));
+            // The person presses inside it (the folder row that pushes the browser).
+            act(() => personActs(screen.findHostByTestId('bounded-sheet')));
+            await screen.update(frame('FolderBrowser'));
+            act(() => screen.findHostByTestId('bounded-sheet')?.props.onLayout?.(layout(350)));
+            expect(flattenStyle(screen.findHostByTestId('bounded-sheet')?.props.style).minHeight).toBe(690);
+        } finally {
+            windowState.width = 1024;
+            windowState.height = 768;
+        }
+    });
+
+    // AUTO-U1 live: Describe your app settled from its tall progress list to a short notice and kept ~120 px of
+    // empty card under it. A new screen (a wizard's next step, a settled run) fits its own content.
+    it('lets a bounded card fit a new screen while keeping its height within one', async () => {
+        await pressesThroughTouch();
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const frame = (screenKey: string) => <ModalCardFrame testID="bounded-card" scrollHost="bounded" screenKey={screenKey}
+            title="Describe your app" dimensions={{ size: 'md', maxHeightRatio: 0.88 }}>{React.createElement('Body')}</ModalCardFrame>;
+        const layout = (height: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height } } });
+        const minHeight = () => flattenStyle(screen.findHostByTestId('bounded-card')?.props.style).minHeight || 0;
+        const screen = await renderScreen(frame('auto:working'));
+        act(() => screen.findHostByTestId('bounded-card')?.props.onLayout?.(layout(470)));
+        act(() => personActs(screen.findHostByTestId('bounded-card')));
+        act(() => screen.findHostByTestId('bounded-card')?.props.onLayout?.(layout(400)));
+        expect(minHeight(), 'the same screen never shrinks under the person').toBe(470);
+        await screen.update(frame('auto:noAgent'));
+        expect(minHeight(), 'a new screen starts from its own content').toBe(0);
+        act(() => screen.findHostByTestId('bounded-card')?.props.onLayout?.(layout(340)));
+        act(() => personActs(screen.findHostByTestId('bounded-card')));
+        expect(minHeight()).toBe(340);
+    });
+
+    // PFC-BUILD-1113-B1 live: Deploy an app's Where step laid out at 426 px while its tiles measured their width, then
+    // settled at 310 px; the card kept 116 px of empty space. Only a height the person acted on is kept.
+    it('lets a new screen settle before it keeps a height: layouts before the person acts are not a floor', async () => {
+        await pressesThroughTouch();
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const frame = (screenKey: string) => <ModalCardFrame testID="bounded-card" scrollHost="bounded" screenKey={screenKey}
+            title="Deploy an app" dimensions={{ size: 'lg', maxHeightRatio: 0.88 }}>{React.createElement('Body')}</ModalCardFrame>;
+        const layout = (height: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height } } });
+        const minHeight = () => flattenStyle(screen.findHostByTestId('bounded-card')?.props.style).minHeight || 0;
+        const screen = await renderScreen(frame('deploy:where'));
+        act(() => screen.findHostByTestId('bounded-card')?.props.onLayout?.(layout(542)));
+        act(() => screen.findHostByTestId('bounded-card')?.props.onLayout?.(layout(434)));
+        expect(minHeight(), 'the settling layout is not kept').toBe(0);
+        act(() => personActs(screen.findHostByTestId('bounded-card')));
+        act(() => screen.findHostByTestId('bounded-card')?.props.onLayout?.(layout(380)));
+        expect(minHeight(), 'what the person acted on is kept').toBe(434);
+    });
+
     it('fills the viewport for full-page chrome and keeps content mounted across presentation changes', async () => {
         windowState.width = 390;
         windowState.height = 844;
@@ -110,7 +187,6 @@ describe('ModalCardFrame', () => {
             return React.createElement('Child');
         }
         try {
-            const { renderScreen } = await import('@/dev/testkit');
             const { ModalCardFrame } = await import('./ModalCardFrame');
             const content = <RetainedContent />;
             const screen = await renderScreen(<ModalCardFrame testID="full-page" presentation="fullscreen" scrollHost="body"
@@ -130,7 +206,7 @@ describe('ModalCardFrame', () => {
 
     it.each(['card', 'sheet'] as const)('keeps an explicitly solid form opaque in its %s with transparent floating settings', async (presentation) => {
         const { Platform } = await import('react-native');
-        const { storage } = await import('@/sync/domains/state/storage');
+        const { storage } = await import('@/sync/domains/state/storageStore');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
         const previousOS = Platform.OS;
         const previousState = storage.getState();
@@ -138,7 +214,6 @@ describe('ModalCardFrame', () => {
         act(() => storage.setState({ settings: { ...previousState.settings, glassBlurEnabled: true,
             glassSurfaceMaterials: { ...glassPresetMaterials('auto'), floating: { blur: 'strong', opacity: 0 } } } }));
         try {
-            const { renderScreen } = await import('@/dev/testkit');
             const { ModalCardFrame } = await import('./ModalCardFrame');
             const screen = await renderScreen(<ModalCardFrame material="solid" presentation={presentation} testID="solid-form">
                 {React.createElement('Child')}
@@ -153,7 +228,7 @@ describe('ModalCardFrame', () => {
     });
     it.each(['card', 'sheet'] as const)('honors fully transparent floating material in its %s without an opaque shadow underlay', async (presentation) => {
         const { Platform } = await import('react-native');
-        const { storage } = await import('@/sync/domains/state/storage');
+        const { storage } = await import('@/sync/domains/state/storageStore');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
         const previousOS = Platform.OS;
         const previousState = storage.getState();
@@ -161,10 +236,10 @@ describe('ModalCardFrame', () => {
         act(() => storage.setState({ settings: {
             ...previousState.settings,
             glassBlurEnabled: true,
-            glassSurfaceMaterials: { ...glassPresetMaterials('auto'), floating: { blur: 'strong', opacity: 0 } },
+            // Unblurred, so Android (no blur target) honors the Custom coat as set; a blurred material is solid there.
+            glassSurfaceMaterials: { ...glassPresetMaterials('auto'), floating: { blur: 'off', opacity: 0 } },
         } }));
         try {
-            const { renderScreen } = await import('@/dev/testkit');
             const { ModalCardFrame } = await import('./ModalCardFrame');
             const screen = await renderScreen(<ModalCardFrame title="Material card" presentation={presentation} testID="material-frame">
                 {React.createElement('Child', { testID: 'material-card-child' })}
@@ -188,7 +263,6 @@ describe('ModalCardFrame', () => {
         }
     });
     it('keeps a one-line subtitle to one line when the chrome asks for it', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const subtitle = 'Scripts · a-long-project-name · a-long-checkout-name';
         const screen = await renderScreen(React.createElement(ModalCardFrame, {
@@ -205,11 +279,59 @@ describe('ModalCardFrame', () => {
         }));
         expect(screen.findByTestId('sub')?.props.numberOfLines).toBeUndefined();
     });
+    it('draws a flow\'s way back once: the head chevron on a phone sheet, the footer\'s ghost Back before the primary elsewhere', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { ModalCardFooterActions } = await import('./ModalCardFooterActions');
+        const back = { onPress: vi.fn(), title: 'Back', testID: 'flow.back' };
+        const frame = (presentation: 'card' | 'sheet') => React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), header: 'question', title: 'How should it build?', onClose: vi.fn(), presentation, back,
+            footer: React.createElement(ModalCardFooterActions, { note: 'Deploys main on vps-1 · free' },
+                React.createElement('Primary', { testID: 'flow.primary' })),
+        });
+        const wide = await renderScreen(frame('card'));
+        expect(wide.findByTestId('flow.back')).toBeTruthy();
+        expect(wide.findByTestId('flow.back-head')).toBeFalsy();
+        const phone = await renderScreen(frame('sheet'));
+        expect(phone.findByTestId('flow.back-head')).toBeTruthy();
+        expect(phone.findByTestId('flow.back')).toBeFalsy();
+    });
+
+    it.each([
+        { header: 'question', size: undefined, wideHeight: 32 },
+        { header: 'band', size: 'small', wideHeight: 28 },
+        { header: 'band', size: 'normal', wideHeight: 32 },
+    ] as const)('draws a $header sheet footer primary at 44 px with size=$size and preserves its wide control height', async ({ header, size, wideHeight }) => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const frame = (presentation: 'card' | 'sheet') => React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), header, title: 'How should it build?', onClose: vi.fn(), presentation,
+            footer: React.createElement(RoundButton, { title: 'Deploy', testID: 'flow.primary', size, onPress: vi.fn() }),
+        });
+        const pillHeight = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            const label = screen.findByTestId('flow.primary')!.findAll((node) => String(node.type) === 'Text' && node.props.children === 'Deploy')[0]!;
+            let node = label.parent;
+            while (node && flattenStyle(node.props.style).minHeight === undefined) node = node.parent;
+            return flattenStyle(node!.props.style).minHeight;
+        };
+        expect(pillHeight(await renderScreen(frame('sheet')))).toBe(44);
+        expect(pillHeight(await renderScreen(frame('card')))).toBe(wideHeight);
+    });
+
+    it('announces its title as the heading its section titles nest under', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const screen = await renderScreen(React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), title: 'Deploy an app', subtitle: 'Choose where it runs.',
+            titleTestID: 'title', subtitleTestID: 'sub', onClose: vi.fn(),
+        }));
+        // Section titles inside the card announce level 2 (ItemGroup); the card's title is the level above them.
+        expect(screen.findByTestId('title')?.props.accessibilityRole).toBe('header');
+        expect(screen.findByTestId('title')?.props['aria-level']).toBe(1);
+        expect(screen.findByTestId('sub')?.props.accessibilityRole).toBeUndefined();
+    });
     it('gives a phone card’s title the full row and moves wide header actions beneath it', async () => {
         windowState.width = 390;
         windowState.height = 844;
         try {
-            const { renderScreen } = await import('@/dev/testkit');
             const { ModalCardFrame } = await import('./ModalCardFrame');
             const screen = await renderScreen(React.createElement(ModalCardFrame, {
                 children: React.createElement('Child'),
@@ -226,9 +348,26 @@ describe('ModalCardFrame', () => {
             windowState.height = 768;
         }
     });
+    it('keeps a phone form’s completion control on the title row, in the close control’s place', async () => {
+        windowState.width = 390;
+        windowState.height = 844;
+        try {
+            const { ModalCardFrame } = await import('./ModalCardFrame');
+            const screen = await renderScreen(React.createElement(ModalCardFrame, {
+                children: React.createElement('Child'),
+                title: 'Manual',
+                completion: React.createElement('Done'),
+                testID: 'modal-card-frame',
+            }));
+            expect(screen.findByTestId('modal-card-header-actions-row')).toBeNull();
+            expect(screen.findAllByType('Done' as never)).toHaveLength(1);
+        } finally {
+            windowState.width = 1024;
+            windowState.height = 768;
+        }
+    });
 
     it('keeps modal shadows outside the clipped rounded card surface', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const screen = await renderScreen(
@@ -247,21 +386,40 @@ describe('ModalCardFrame', () => {
             throw new Error('expected modal card frame to exist');
         }
         const frameStyle = flattenStyle(frame.props.style);
-        expect(hasShadow(frameStyle)).toBe(true);
         expect(frameStyle.overflow).not.toBe('hidden');
 
         const clippedSurface = screen.findAllByType('View').find((node) => {
             const style = flattenStyle(node.props.style);
-            // The clipped surface rounds exactly like the shadow frame around it.
+            // The clipped surface rounds exactly like the frame around it.
             return style.borderRadius === frameStyle.borderRadius && style.overflow === 'hidden';
         });
         expect(clippedSurface).toBeTruthy();
         const clippedSurfaceStyle = flattenStyle(clippedSurface?.props.style);
         expect(hasShadow(clippedSurfaceStyle)).toBe(false);
+        // The elevation is drawn outside the clip: on web by a plate beside the glass (so a leaving card fades it on
+        // the compositor), never by the clipped surface or anything inside it.
+        const elevation = screen.findAllByType('View').filter(node => hasShadow(flattenStyle(node.props.style)));
+        expect(elevation.length).toBeGreaterThan(0);
+        for (const node of elevation) {
+            expect(clippedSurface?.findAll(inner => inner === node)).toHaveLength(0);
+            expect(flattenStyle(node.props.style).borderRadius).toBe(frameStyle.borderRadius);
+        }
+    });
+
+    it.each([['card', true], ['sheet', true], ['fullscreen', false]] as const)('draws a freshness line in a %s plain on its sheet: %s', async (presentation, plain) => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const screen = await renderScreen(<ModalCardFrame presentation={presentation} title="Bots">
+            <SurfaceFreshnessLine testID="line" reason="Some bots couldn't be loaded." />
+        </ModalCardFrame>);
+        const style = flattenStyle(screen.findHostByTestId('line')?.props.style);
+        // A card or sheet already draws the surface. Fullscreen keeps the shared inset box;
+        // owner 938dadf65f replaced separate top/bottom rules with the all-edge hairline.
+        expect(style.backgroundColor === 'transparent').toBe(plain);
+        expect((style.borderTopWidth ?? style.borderWidth ?? 0) === 0).toBe(plain);
     });
 
     it('renders a flexing body wrapper (so the overlay scroll host can handle overflow)', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const screen = await renderScreen(
@@ -292,8 +450,37 @@ describe('ModalCardFrame', () => {
         );
     });
 
+    async function sheetFoot(props: Readonly<{ keyboard: number; sheetBottomInset: number; footer?: boolean }>) {
+        keyboardBoundary.height = props.keyboard;
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const screen = await renderScreen(React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), title: 'Model', presentation: 'sheet', sheetBottomInset: props.sheetBottomInset, testID: 'sheet',
+            ...(props.footer ? { footer: React.createElement('Footer') } : {}),
+        }));
+        // The sheet's foot: its own padding plus any spacer it keeps below the content.
+        const padded = screen.findAll((node) => typeof node.type === 'string'
+            && typeof flattenStyle(node.props.style).paddingBottom === 'number')
+            .reduce((sum, node) => sum + (flattenStyle(node.props.style).paddingBottom as number), 0);
+        const spacer = screen.findAllHostsByTestId('sheet.safe-area-foot')
+            .reduce((sum, node) => sum + ((flattenStyle(node.props.style).height as number | undefined) ?? 0), 0);
+        return padded + spacer;
+    }
+
+    it('ends a sheet body with its own inset, and adds the home indicator only while no keyboard covers it', async () => {
+        // Without a safe area (a browser) the last control still stands off the sheet's bottom edge.
+        const end = await sheetFoot({ keyboard: 0, sheetBottomInset: 0 });
+        expect(end).toBeGreaterThan(0);
+        expect(await sheetFoot({ keyboard: 0, sheetBottomInset: 34 })).toBe(34 + end);
+        expect(await sheetFoot({ keyboard: 300, sheetBottomInset: 34 })).toBe(end);
+    });
+
+    it('lets a sheet footer keep its own padding as the bottom inset', async () => {
+        const withFooter = await sheetFoot({ keyboard: 0, sheetBottomInset: 34, footer: true });
+        const footerOnly = await sheetFoot({ keyboard: 300, sheetBottomInset: 34, footer: true });
+        expect(withFooter - footerOnly).toBe(34);
+    });
+
     it('renders a close button that calls onClose', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const onClose = vi.fn();
@@ -318,7 +505,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('renders no title band for a headerless card (search, palette) while keeping its content', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const screen = await renderScreen(
@@ -339,8 +525,51 @@ describe('ModalCardFrame', () => {
         expect(screen.findByTestId('modal-card-child')).toBeTruthy();
     });
 
+    it('draws a flow sheet’s question head: the brand band, its top slot, the question and close', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+
+        const screen = await renderScreen(
+            React.createElement(
+                ModalCardFrame,
+                {
+                    children: React.createElement('Child'),
+                    header: 'question',
+                    headerTop: React.createElement('Steps', { testID: 'flow-steps' }),
+                    title: 'How should it build?',
+                    subtitle: 'Set from what Railpack found.',
+                    onClose: vi.fn(),
+                    testID: 'modal-card-frame',
+                },
+            ),
+        );
+
+        expect(screen.findByTestId('modal-card-header-top')?.findAllByProps({ testID: 'flow-steps' })).toHaveLength(1);
+        expect(screen.findByTestId('sheet-head-band')).toBeTruthy();
+        expect(screen.findByTestId('modal-card-header-close-slot')?.findAllByProps({ testID: 'modal-card-close' }).length)
+            .toBeGreaterThan(0);
+    });
+
+    it('keeps the title band for a card that asks for none of the question head', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+
+        const screen = await renderScreen(
+            React.createElement(
+                ModalCardFrame,
+                {
+                    children: React.createElement('Child'),
+                    headerTop: React.createElement('Steps', { testID: 'flow-steps' }),
+                    title: 'Rename',
+                    testID: 'modal-card-frame',
+                },
+            ),
+        );
+
+        expect(screen.findByTestId('modal-card-header')).toBeTruthy();
+        expect(screen.findByTestId('flow-steps')).toBeNull();
+        expect(screen.findByTestId('sheet-head-band')).toBeNull();
+    });
+
     it('renders a leading header slot when provided', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const screen = await renderScreen(
@@ -359,7 +588,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('applies the same constrained sizing to the card container', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         windowState.width = 920;
@@ -399,7 +627,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('does not hard-clamp height (the overlay scroll host owns overflow)', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         windowState.width = 920;
@@ -446,7 +673,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('can constrain the card to the viewport when the modal body owns scrolling', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         windowState.width = 920;
@@ -484,7 +710,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('sizes the card to its content up to the viewport bound when the body owns overflow', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         windowState.width = 920;
@@ -515,7 +740,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('marks the card container as a modal card boundary on web (so backdrop clicks can dismiss without swallowing inner clicks)', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const screen = await renderScreen(
@@ -537,7 +761,6 @@ describe('ModalCardFrame', () => {
     });
 
     it('renders a scrollable body surface when bodyScroll is auto', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { ModalCardFrame } = await import('./ModalCardFrame');
 
         const screen = await renderScreen(
@@ -559,8 +782,29 @@ describe('ModalCardFrame', () => {
         expect(bodyScrollView.type).toBe('ScrollView');
     });
 
+    // PAGE-ACCEPT-176 R12-D1: the Add check / Edit check sheets (a plugin setup form with its actions in the card's
+    // footer) did not move under a wheel, trackpad or touch: the body was a bounded viewport the form could not scroll.
+    it('scrolls a plugin setup form under the pinned footer at every width', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        for (const phone of [false, true]) {
+            const chrome = resolvePluginEphemeralInputSurfaceChrome({
+                title: 'Add check', presentation: 'setup', phone, footer: React.createElement('FooterActions'),
+            });
+            const screen = await renderScreen(React.createElement(ModalCardFrame, {
+                title: chrome.title, scrollHost: chrome.scrollHost, bodyScroll: chrome.bodyScroll,
+                dimensions: chrome.dimensions, footer: chrome.footer, presentation: phone ? 'sheet' : 'card',
+                children: React.createElement('SetupForm'),
+            }));
+            const body = screen.findByTestId('modal-card-body-scroll');
+            expect(body?.props.scrollEnabled).toBe(true);
+            expect(body?.findAllByType('SetupForm')).toHaveLength(1);
+            expect(body?.findAllByType('FooterActions')).toHaveLength(0);
+            expect(screen.findByTestId('modal-card-footer')?.findAllByType('FooterActions')).toHaveLength(1);
+            await screen.unmount();
+        }
+    });
+
     it('keeps card footers divider-free and gives their buttons the dialog action tier (label words, as alerts)', async () => {
-        const { renderScreen } = await import('@/dev/testkit');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const screen = await renderScreen(React.createElement(ModalCardFrame, {
@@ -582,3 +826,21 @@ describe('ModalCardFrame', () => {
         }
     });
 });
+
+/**
+ * The keep-height policy is the same on every platform; these tests drive it through the native touch path.
+ * The web capture listener on the real DOM is covered by `ModalCardFrame.actedHeight.dom.test.tsx`.
+ */
+async function pressesThroughTouch() {
+    const { Platform } = await import('react-native');
+    const previousOS = Platform.OS;
+    Platform.OS = 'android';
+    onTestFinished(() => { Platform.OS = previousOS; });
+}
+
+/** A press or key inside the card: the moment its current height becomes the floor. */
+function personActs(host: { props: Record<string, unknown> } | null | undefined) {
+    const handler = host?.props.onTouchStart as (() => void) | undefined;
+    if (!handler) throw new Error('the card does not observe the person acting');
+    handler();
+}

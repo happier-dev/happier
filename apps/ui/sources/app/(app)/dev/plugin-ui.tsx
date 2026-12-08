@@ -1,5 +1,9 @@
 import {
     Action as PluginAction,
+    ApprovalPrompt as PluginApprovalPrompt,
+    CollectionSavedViewsStrip as PluginCollectionSavedViewsStrip,
+    PageHeader as PluginPageHeader,
+    type CollectionSavedViewStripItem,
     ActionPanel as PluginActionPanel,
     Button as PluginButton,
     Badge as PluginBadge,
@@ -46,6 +50,9 @@ import {
     Tabs as PluginTabs,
 } from '@happier-dev/plugin-ui';
 import { CountedDisclosureItem as PluginCountedDisclosureItem } from '@happier-dev/plugin-ui/components';
+import { PluginCheckboxSpecimen } from '@/components/dev/pluginUi/CheckboxSpecimen';
+import { ReviewPublicationSheetSpecimen } from '@/components/dev/pluginUi/ReviewPublicationSheetSpecimen';
+import { FlowSheetSpecimen } from '@/components/dev/pluginUi/FlowSheetSpecimen';
 import {
     HappierBadge,
     HappierBanner,
@@ -63,8 +70,10 @@ import {
 import type { PluginUiHostApi, RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui';
 import { Ionicons } from '@expo/vector-icons';
-import { CollectionPreviewSample } from '@/components/dev/pluginUi/CollectionPreviewSample';
+import { CollectionPreviewSample, CollectionSingleLineSample } from '@/components/dev/pluginUi/CollectionPreviewSample';
 import { FindBarSpecimen } from '@/components/dev/pluginUi/FindBarSpecimen';
+import { PluginPullRequestPreviewSample } from '@/components/dev/pluginUi/PullRequestPreviewSample';
+import { SavedSkillCardSpecimen } from '@/components/dev/pluginUi/SavedSkillCardSpecimen';
 import { CorePageAnatomySample, PluginPageAnatomySample } from '@/components/dev/pluginUi/PageAnatomySample';
 import { CoreNavigationColumnSample, PluginNavigationColumnSample } from '@/components/dev/pluginUi/NavigationColumnSample';
 import { appShellColumnSurface } from '@/components/navigation/shell/appRail/appShellColumnSurface';
@@ -147,7 +156,6 @@ function useDemoSurfaceContext(): DemoSurfaceContext {
     const accountEncryptionModeReadiness = usePluginSurfaceAccountEncryptionMode({
         accountLifetime,
         credentials,
-        isCurrent: isAccountEncryptionModeCurrent,
     });
     // The hook reports readiness; only a ready disclosure carries the Account mode.
     const accountEncryptionMode = accountEncryptionModeReadiness.status === 'ready'
@@ -211,11 +219,14 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         version: () => ({
             apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
             wireVersion: 1,
-            methods: ['context', 'watchContext'],
+            methods: ['context', 'watchContext', 'openDeployment'],
         }),
         context: async () => current,
         widgetArea: async () => {
             throw new Error('dev surface has no Widget area');
+        },
+        actionControl: async () => {
+            throw Object.assign(new Error('Host Action controls are unavailable in this gallery'), { code: 'unsupported_method' });
         },
         watchContext: async (listener: (context: SurfaceContext) => void) => {
             listeners.add(listener);
@@ -240,6 +251,22 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         openNewSession: async () => {
             throw new Error('dev surface cannot open New Session');
         },
+        openSideChat: async () => {
+            throw new Error('dev surface cannot open Side Chat');
+        },
+        openManagedMachineConfiguration: async () => {
+            throw new Error('dev surface cannot open Machine configuration');
+        },
+        openDeployment: async () => {
+            throw new Error('dev surface cannot open a deployment');
+        },
+        openAutomationEvent: async () => {
+            throw new Error('dev surface cannot open Automation Event authoring');
+        },
+        revealSessionInput: async () => {
+            throw new Error('dev surface cannot reveal Session input');
+        },
+        pickWorkspaceFile: async () => ({ kind: 'unavailable', reason: 'checkout_unavailable' }),
         openConnectedAccounts: async () => {
             throw new Error('dev surface cannot open Connected Accounts');
         },
@@ -288,19 +315,34 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
             throw new Error('dev surface has no Composer');
         },
         readSession: async () => null,
+        readMachineDisplayName: async () => ({ status: 'unavailable' }),
         readEntityDragItem: async () => { throw new Error('dev surface has no mounted entity runtime'); },
         updateEntityDragDrop: async () => { throw new Error('dev surface has no mounted entity runtime'); },
         watchEntityDragDrop: async () => { throw new Error('dev surface has no mounted entity runtime'); },
         readStoredImage: async () => { throw new Error('dev surface has no stored images'); },
+        downloadFile: async () => { throw new Error('dev surface has no download destination'); },
         watchLiveStream: async () => { throw new Error('dev surface has no live streams'); },
+        watchPresence: async () => { throw new Error('dev surface has no Artifact presence'); },
         watchSession: async () => {
             throw new Error('dev surface has no Session store');
         },
         respondToSessionPermission: async () => ({ status: 'refused', reason: 'sessionUnavailable' }),
         publishCurrentUiContext: () => undefined,
         openSurface: async () => undefined,
+        openResource: async () => {
+            throw new Error('dev surface has no openable resources');
+        },
         replacePageLocation: async () => {
             throw new Error('dev surface has no page location');
+        },
+        setUnsavedChanges: async () => {
+            throw new Error('dev surface has no page guard');
+        },
+        deviceState: async () => {
+            throw new Error('dev surface has no device draft storage');
+        },
+        setPageNavigation: async () => {
+            throw new Error('dev surface has no page navigation');
         },
         notify: async () => undefined,
         confirm: async () => false,
@@ -308,6 +350,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         readClipboard: async () => '',
         writeClipboard: async () => undefined,
         openExternalLink: async () => undefined,
+        openDeployment: async () => undefined,
     } satisfies PluginUiHostApi;
 
     const renderContext = {
@@ -318,7 +361,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
     } satisfies RenderContext;
     return {
         renderContext: Object.freeze(renderContext),
-        presentationHost: createPluginUiPrivatePresentationHost({ displayName: 'Happier Dev' }),
+        presentationHost: createPluginUiPrivatePresentationHost({ displayName: 'Happier Dev' }, { pluginId: 'dev.happier.gallery' }),
         push(next: SurfaceContext) {
             current = next;
             for (const listener of listeners) listener(next);
@@ -375,8 +418,14 @@ function Sample({ title, children }: Readonly<{ title: string; children: React.R
 function PluginStateSamples() {
     return (
         <View>
+            <Sample title="Saved skill card — four states">
+                <SavedSkillCardSpecimen />
+            </Sample>
             <Sample title="Plugin Collection — table, peek, table → split">
                 <CollectionPreviewSample />
+            </Sample>
+            <Sample title="Plugin Collection — single-line list rows">
+                <CollectionSingleLineSample />
             </Sample>
             <Sample title="Plugin State — loading">
                 <PluginState resource={{ freshness: 'unknown', pending: 'initial', subscription: 'unsupported' }} />
@@ -400,7 +449,7 @@ function PluginStateSamples() {
                 <PluginLoadingState title="Checking the workspace" description="This usually takes a moment." testID="plugin-loading-state" />
             </Sample>
             <Sample title="Plugin ErrorState">
-                <PluginErrorState title="Could not reach the server" description="Retry once the daemon is back." testID="plugin-error-state" />
+                <PluginErrorState title="Could not reach the server" description="Retry once the daemon is back." details="unavailable · host_api_method_unavailable:executeAction" testID="plugin-error-state" />
             </Sample>
             <Sample title="Plugin Spinner tones">
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -412,6 +461,13 @@ function PluginStateSamples() {
                 <PluginStatus tone="success" label="Connected" testID="plugin-status-success" />
                 <PluginStatus tone="warning" label="Degraded" pulsing />
                 <PluginStatus tone="danger" label="Disconnected" />
+                <PluginStatus
+                    tone="warning"
+                    label="Some sources could not be read"
+                    value="acme/ledger — Not installed or enabled on this machine."
+                    action={<PluginButton title="Manage sources" variant="secondary" size="small" onPress={() => {}} />}
+                    testID="plugin-status-notice-reason"
+                />
             </Sample>
             <Sample title="Plugin ReviewSeverity">
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
@@ -423,6 +479,16 @@ function PluginStateSamples() {
                 </View>
             </Sample>
             <PluginButtonSamples />
+            <PluginBuiltInParitySamples />
+            <Sample title="Plugin Checkbox — Viewed in a Files row">
+                <PluginCheckboxSpecimen />
+            </Sample>
+            <Sample title="Plugin ReviewPublicationSheet">
+                <ReviewPublicationSheetSpecimen />
+            </Sample>
+            <Sample title="Plugin and core flow sheets">
+                <FlowSheetSpecimen />
+            </Sample>
             <PluginActionSamples />
             <PluginExpandedSamples />
         </View>
@@ -636,6 +702,48 @@ function PluginButtonSamples() {
  * wiring, exactly like an external author's component (§3.9). Everything it
  * reads arrives through the environment the artifact entry wrapper installs.
  */
+const PARITY_VIEWS: readonly CollectionSavedViewStripItem[] = [
+    { id: 'mine', label: 'Assigned to me', icon: 'issue' },
+    { id: 'team', label: 'My team', icon: 'pin' },
+    { id: 'open', label: 'Everything open', icon: 'search' },
+];
+
+/** The built-in page pieces through the public components, for side-by-side checks against a core page. */
+function PluginBuiltInParitySamples() {
+    const [viewId, setViewId] = React.useState('mine');
+    const [views, setViews] = React.useState(PARITY_VIEWS);
+    return (
+        <>
+            <Sample title="PageHeader: hanging controls, copyable id">
+                <PluginPageHeader title="Release reviews" description="Everything waiting before the next release." actionsLayout="hang"
+                    leading={<PluginBrandMark externallyLabelled />}
+                    meta={[{ key: 'repo', text: 'acme/payments' }, { key: 'path', text: '/srv/repositories/acme/payments/reviews/2026', mono: true }]}
+                    actions={<PluginButton title="Refresh" variant="plain" onPress={() => undefined} />} testID="parity-header" />
+            </Sample>
+            <Sample title="CollectionSavedViewsStrip">
+                <PluginCollectionSavedViewsStrip scope="dev-gallery" testID="parity-strip" items={views} selectedId={viewId}
+                    labels={{ title: 'Views', add: 'New view' }} onSelect={(id) => { if (id !== null) setViewId(id); }} onAdd={() => undefined}
+                    onReorder={async (id, beforeId) => {
+                        setViews((current) => {
+                            const moved = current.find((view) => view.id === id);
+                            if (moved === undefined) return current;
+                            const rest = current.filter((view) => view.id !== id);
+                            const at = beforeId === null ? rest.length : rest.findIndex((view) => view.id === beforeId);
+                            return [...rest.slice(0, at), moved, ...rest.slice(at)];
+                        });
+                        return true;
+                    }} shortcuts />
+            </Sample>
+            <Sample title="ApprovalPrompt: compact">
+                <View style={{ maxWidth: 360 }}>
+                    <PluginApprovalPrompt chrome="compact" tone="attention" eyebrow="Bash" title="Publish the release notes" testID="parity-compact"
+                        footer={<PluginButton title="Allow" variant="primary" onPress={() => undefined} />} />
+                </View>
+            </Sample>
+        </>
+    );
+}
+
 function PluginSurfaceSamples() {
     return (
         <View>
@@ -684,10 +792,15 @@ function PluginSurfaceSamples() {
  * The artifact's bundle-contract export, produced exactly as a real plugin
  * produces it. The host calls it with the render context and mounts the result.
  */
-const renderPluginDemoSurface = defineUiSurface(PluginSurfaceSamples);
-const renderPageAnatomySurface = defineUiSurface(PluginPageAnatomySample);
-const renderNavigationColumnSurface = defineUiSurface(PluginNavigationColumnSample);
-const renderCollectionPaneSurface = defineUiSurface(CollectionPreviewSample);
+// Defined when the demo first renders: native evaluates every route module at app start.
+let demoSurfaces: Readonly<Record<'demo' | 'pageAnatomy' | 'navigationColumn' | 'collectionPane' | 'pullRequestPreview', ReturnType<typeof defineUiSurface>>> | undefined;
+const readDemoSurfaces = () => (demoSurfaces ??= {
+    demo: defineUiSurface(PluginSurfaceSamples),
+    pageAnatomy: defineUiSurface(PluginPageAnatomySample),
+    navigationColumn: defineUiSurface(PluginNavigationColumnSample),
+    collectionPane: defineUiSurface(CollectionPreviewSample),
+    pullRequestPreview: defineUiSurface(PluginPullRequestPreviewSample),
+});
 
 /**
  * The Collection preview mounted as a page that has the app details pane (as a plugin page does): its items
@@ -706,7 +819,7 @@ function CollectionBesideDetailsPaneSample(props: Readonly<{ host: DemoSurfaceHo
         },
     ), [columnMaxWidthPx, detailsPane, theme]);
     return React.useMemo(() => {
-        const entry = renderCollectionPaneSurface(props.host.renderContext) as React.ReactElement | null;
+        const entry = readDemoSurfaces().collectionPane(props.host.renderContext) as React.ReactElement | null;
         return entry
             ? React.cloneElement(entry as React.ReactElement<Record<string, unknown>>, { presentationHost })
             : null;
@@ -729,7 +842,7 @@ export default function PluginUiSharedPresentationScreen() {
     }, [host, context]);
     const surface = React.useMemo(() => {
         if (!host) return null;
-        const entry = renderPluginDemoSurface(host.renderContext) as React.ReactElement | null;
+        const entry = readDemoSurfaces().demo(host.renderContext) as React.ReactElement | null;
         return entry
             ? React.cloneElement(
                 entry as React.ReactElement<Record<string, unknown>>,
@@ -749,7 +862,7 @@ export default function PluginUiSharedPresentationScreen() {
     ), [columnMaxWidthPx, theme]);
     const anatomySurface = React.useMemo(() => {
         if (!host) return null;
-        const entry = renderPageAnatomySurface(host.renderContext) as React.ReactElement | null;
+        const entry = readDemoSurfaces().pageAnatomy(host.renderContext) as React.ReactElement | null;
         return entry
             ? React.cloneElement(
                 entry as React.ReactElement<Record<string, unknown>>,
@@ -757,9 +870,16 @@ export default function PluginUiSharedPresentationScreen() {
             )
             : null;
     }, [anatomyPresentationHost, host]);
+    const pullRequestPreviewSurface = React.useMemo(() => {
+        if (!host) return null;
+        const entry = readDemoSurfaces().pullRequestPreview(host.renderContext) as React.ReactElement | null;
+        return entry
+            ? React.cloneElement(entry as React.ReactElement<Record<string, unknown>>, { presentationHost: anatomyPresentationHost })
+            : null;
+    }, [anatomyPresentationHost, host]);
     const navigationColumnSurface = React.useMemo(() => {
         if (!host) return null;
-        const entry = renderNavigationColumnSurface(host.renderContext) as React.ReactElement | null;
+        const entry = readDemoSurfaces().navigationColumn(host.renderContext) as React.ReactElement | null;
         return entry
             ? React.cloneElement(
                 entry as React.ReactElement<Record<string, unknown>>,
@@ -777,6 +897,11 @@ export default function PluginUiSharedPresentationScreen() {
     return (
         <ScrollView style={styles.container} testID="dev-plugin-ui-shared-presentation">
             <View style={styles.content}>
+                <View style={styles.section} testID="dev-plugin-ui-pr-preview">
+                    <Text style={styles.sectionTitle}>Pull request preview — GitHub Overview step and Triage badge</Text>
+                    <View style={styles.pluginPaper}>{pullRequestPreviewSurface}</View>
+                </View>
+
                 <View style={styles.section}>
                     <Text style={styles.sectionTitle}>Find bar — every state (Find lab fx / ffind)</Text>
                     <FindBarSpecimen />

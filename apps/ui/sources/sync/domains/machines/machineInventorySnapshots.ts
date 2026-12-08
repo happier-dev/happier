@@ -1,11 +1,12 @@
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import {
     readWarmMachineDisplays,
 } from '@/sync/domains/state/machineDisplayWarmCacheAdapters';
 import type { MachineDisplayCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, type ProfileScopeResolver, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { readLiveMachineInventoryRows, readMachineInventoryRowReadiness, resolveServerScopedMachineInventory } from './resolveServerScopedMachines';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, getServerProfileById, type ProfileScopeResolver, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { readLiveMachineInventoryRows, readMachineInventoryRowReadiness, resolveServerScopedMachineInventory, type MachineInventoryState } from './resolveServerScopedMachines';
 import { isMachineSelectableForFleet } from './administration/fleetUnion';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -16,7 +17,7 @@ import {
 } from './machineDisplayRenderable';
 
 export type MachineInventoryStatus = 'idle' | 'loading' | 'signedOut' | 'error';
-type MachineListStatus = MachineInventoryStatus;
+export type MachineInventoryReadStatus = MachineInventoryStatus | 'missingHome';
 
 export type ServerMachineInventorySnapshotV1 =
     | Readonly<{
@@ -82,16 +83,12 @@ function normalizePortableIdentity(value: unknown): string | null {
 }
 
 function compareMachineDisplays(left: MachineDisplayRenderable, right: MachineDisplayRenderable): number {
-    return left.id.localeCompare(right.id);
+    return compareCodeUnits(left.id, right.id);
 }
 
-function resolveRawMachineList(params: Readonly<{
+function resolveRawMachineList(params: MachineInventoryState<Machine> & Readonly<{
     profile: ServerProfile;
     serverIdentityId: string;
-    activeServerId: string;
-    activeMachines: readonly Machine[];
-    machineListByServerId: Readonly<Record<string, readonly Machine[] | null | undefined>>;
-    machineListStatusByServerId: Readonly<Record<string, MachineListStatus | undefined>>;
 }>, resolveScopeId: ProfileScopeResolver): Readonly<{ machines: readonly Machine[] | null; observation: 'live' | 'stale'; settled: boolean; inventoryStatus: MachineInventoryStatus }> {
     const keys = uniqueNonEmpty([
         params.serverIdentityId,
@@ -99,12 +96,9 @@ function resolveRawMachineList(params: Readonly<{
         ...(params.profile.legacyServerIds ?? []),
     ]);
     const { machines, status } = resolveServerScopedMachineInventory({
+        ...params,
         serverId: params.serverIdentityId,
         serverIdAliases: keys,
-        activeServerId: params.activeServerId,
-        activeMachines: params.activeMachines,
-        machineListByServerId: params.machineListByServerId,
-        machineListStatusByServerId: params.machineListStatusByServerId,
     }, resolveScopeId);
     const inventoryStatus = status ?? 'loading';
     return {
@@ -124,12 +118,10 @@ function resolveRawMachineList(params: Readonly<{
  * warm cache. It preserves raw live rows, but stale cache entries are always
  * explicitly labelled and can never become an RPC target by themselves.
  */
-export function resolveAllProfileMachineInventorySnapshots(params: Readonly<{
+export function resolveAllProfileMachineInventorySnapshots(params: MachineInventoryState<Machine> & Readonly<{
     profiles: readonly ServerProfile[];
-    activeServerId: string;
-    activeMachines: readonly Machine[];
-    machineListByServerId: Readonly<Record<string, readonly Machine[] | null | undefined>>;
-    machineListStatusByServerId: Readonly<Record<string, MachineListStatus | undefined>>;
+    /** Optional admitted Home demand; identity conflicts are still checked against all profiles. */
+    serverId?: string;
     accountScopesByServerId: ReadonlyMap<string, ServerAccountScope>;
     nowMs?: number;
     loadWarmEntries: (
@@ -155,7 +147,8 @@ export function resolveAllProfileMachineInventorySnapshots(params: Readonly<{
 
     const snapshots: ServerMachineInventorySnapshotV1[] = [];
     for (const profile of params.profiles) {
-        const serverName = resolveHomeDisplayLabel(profile, profile.id);
+        if (params.serverId && !areServerProfileIdentifiersEquivalent(profile.serverIdentityId, params.serverId, resolveScopeId)) continue;
+        const serverName = resolveHomeDisplayLabel(profile, profile.id, params.activeServerId);
         const serverIdentityId = normalizePortableIdentity(profile.serverIdentityId);
         if (!serverIdentityId) {
             snapshots.push(Object.freeze({
@@ -179,30 +172,17 @@ export function resolveAllProfileMachineInventorySnapshots(params: Readonly<{
             continue;
         }
 
-        const raw = resolveRawMachineList({
-            profile,
-            serverIdentityId,
-            activeServerId: params.activeServerId,
-            activeMachines: params.activeMachines,
-            machineListByServerId: params.machineListByServerId,
-            machineListStatusByServerId: params.machineListStatusByServerId,
-        }, resolveScopeId);
+        const inventoryInputs = { ...params, profile, serverIdentityId };
+        const raw = resolveRawMachineList(inventoryInputs, resolveScopeId);
         const inventoryStatus = raw.inventoryStatus;
         const scopeCandidate = params.accountScopesByServerId.get(serverIdentityId);
         const accountScope = scopeCandidate?.serverId === serverIdentityId ? scopeCandidate : null;
         if (raw.machines !== null) {
-            const liveRows = readLiveMachineInventoryRows({
-                activeServerId: params.activeServerId,
-                activeMachines: params.activeMachines,
-                machineListByServerId: params.machineListByServerId,
-                machineListStatusByServerId: params.machineListStatusByServerId,
-                profile,
-                serverIdentityId,
-                retainOpenedContent: true,
-            }, resolveScopeId);
+            const liveRows = readLiveMachineInventoryRows({ ...inventoryInputs, retainOpenedContent: true }, resolveScopeId);
             const executionEligibleMachineIds: string[] = [];
             const executionPendingMachineIds: string[] = [];
             const machines: MachineDisplayRenderable[] = [];
+            let warmById: ReadonlyMap<string, MachineDisplayRenderable> | undefined;
             for (const machine of raw.machines) {
                 // Presence is a live, self-expiring fact. Resolve it once for
                 // both projections without making display reuse an admission.
@@ -212,7 +192,14 @@ export function resolveAllProfileMachineInventorySnapshots(params: Readonly<{
                         executionPendingMachineIds.push(machine.id);
                     }
                 }
-                if (isPersistentMachine(machine)) machines.push(buildMachineDisplayRenderableFromMachine(machine));
+                if (isPersistentMachine(machine)) {
+                    if (accountScope && machine.metadata === null && machine.availability === undefined) {
+                        warmById ??= new Map(readWarmMachineDisplays({ profile, serverIdentityId,
+                            accountId: accountScope.accountId, machineId: params.machineId,
+                            loadWarmEntries: params.loadWarmEntries }).map(display => [display.id, display]));
+                    }
+                    machines.push(buildMachineDisplayRenderableFromMachine(machine, warmById?.get(machine.id)));
+                }
             }
             snapshots.push(Object.freeze({
                 kind: 'resolved',
@@ -234,6 +221,7 @@ export function resolveAllProfileMachineInventorySnapshots(params: Readonly<{
             profile,
             serverIdentityId,
             accountId: accountScope.accountId,
+            machineId: params.machineId,
             loadWarmEntries: params.loadWarmEntries,
         }) : [];
         snapshots.push(cached.length > 0
@@ -260,8 +248,8 @@ export function resolveAllProfileMachineInventorySnapshots(params: Readonly<{
     return Object.freeze(snapshots.sort((left, right) => {
         const leftIdentity = left.kind === 'missingIdentity' ? '' : left.serverIdentityId;
         const rightIdentity = right.kind === 'missingIdentity' ? '' : right.serverIdentityId;
-        const identityOrder = leftIdentity.localeCompare(rightIdentity);
-        return identityOrder !== 0 ? identityOrder : left.profileId.localeCompare(right.profileId);
+        const identityOrder = compareCodeUnits(leftIdentity, rightIdentity);
+        return identityOrder !== 0 ? identityOrder : compareCodeUnits(left.profileId, right.profileId);
     }));
 }
 
@@ -277,11 +265,11 @@ export function isMachineInventorySettled(
         && areServerProfileIdentifiersEquivalent(snapshot.serverIdentityId, serverIdentityId));
 }
 
-/** Inventory failures describe the list read, never independently diagnose Home reachability. */
+/** An absent snapshot can mean a pending list read or a Home this device no longer has saved. */
 export function readMachineInventoryStatus(
     snapshots: readonly ServerMachineInventorySnapshotV1[],
     serverIdentityId: string,
-): MachineInventoryStatus {
+): MachineInventoryReadStatus {
     const snapshot = snapshots.find((entry) => entry.kind !== 'missingIdentity'
         && areServerProfileIdentifiersEquivalent(entry.serverIdentityId, serverIdentityId));
     if (snapshot?.kind === 'ambiguousIdentity') return 'error';
@@ -291,5 +279,6 @@ export function readMachineInventoryStatus(
             ? snapshot.inventoryStatus
             : 'loading';
     }
-    return 'loading';
+    // Saved profiles are read synchronously, including before Account and Machine inventory hydrate.
+    return getServerProfileById(serverIdentityId) ? 'loading' : 'missingHome';
 }

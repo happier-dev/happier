@@ -1,9 +1,10 @@
 import type { ReactElement } from 'react';
-import { Circle, Line, Svg } from 'react-native-svg';
+import { Circle, Line } from 'react-native-svg';
 import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../../environment/types.js';
 import {
+  UsageDecorativeSvg as Svg,
   resolveUsageChartInk,
   useUsageChartSvgText,
   useUsageChartWidth,
